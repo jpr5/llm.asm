@@ -25,8 +25,11 @@
 ;      as -inf
 ;   3. w_j = p of the j-th choice; S their float sum in rank order, at least
 ;      2^-14; w_j = w_j / S (expert_weights_norm), then w_j * expert_weights_scale
-;   4. per expert: h = relu(up_e . x)^2, y_e = down_e . h (tp_matmul_q8_0: each
-;      row one dot on one thread, Q8_0 rows never repacked)
+;   4. per expert: h = relu(up_e . x)^2, y_e = down_e . h (each row one dot on
+;      one thread, Q8_0 rows never repacked). One token: x quantized once, the
+;      selected experts' up rows in one pool job by (expert, block of NME_RB
+;      rows) as llama.cpp's mul_mat_id (nme_j_up, matmul_q8_0_range), then
+;      each expert's down rows (tp_matmul_q8_0, its h quantized on its own)
 ;   5. out[r] = fma(1, s[r], fma(w_e, y_e[r], ... fma(w_e0, y_e0[r], 0))) with
 ;      the experts in ascending id (not rank), the shared one last
 ; ============================================================================
@@ -37,6 +40,10 @@ extern g_nme_f
 extern g_nme_norm
 extern g_nme_scale
 extern exp_f64
+extern quantize_x_q8_0
+extern matmul_q8_0_range
+
+%define NME_RB          32              ; rows per item of nme_j_up
 
 section .text
 
@@ -165,6 +172,54 @@ nme_route:
     pop     rbp
     ret
 
+; nme_j_up(rdi = i0, rsi = i1): pool job, items (slot, block of NME_RB rows):
+; the slot's expert's up rows against x (quantized by the caller) into nme_hk
+nme_j_up:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    lea     rbx, [rel g_ctx]
+    mov     r12, rdi
+    mov     r13, rsi
+    mov     r15, [rel nme_up_lt]
+.lp:
+    cmp     r12, r13
+    jae     .done
+    mov     rax, r12
+    xor     edx, edx
+    div     qword [rel nme_up_nb]       ; rax = slot, rdx = block
+    mov     r14, rdx
+    lea     rcx, [rel nme_sel]
+    mov     ecx, [rcx + rax*4]          ; expert
+    imul    rax, [rel g_nme_f]
+    lea     rdx, [rel nme_hk]
+    lea     rdx, [rdx + rax*4]          ; out: the slot's F floats
+    mov     rax, [rbx + CTX_DIM]        ; the expert's up rows (F of dim)
+    mov     r8, rax
+    shr     r8, 4
+    add     rax, r8
+    imul    rax, [rel g_nme_f]
+    imul    rax, rcx
+    mov     rdi, [r15 + GHL_EUP]
+    add     rdi, rax
+    xor     esi, esi
+    mov     rcx, [rbx + CTX_DIM]
+    mov     r8, r14
+    shl     r8, 5                       ; r0 = block * NME_RB
+    lea     r9, [r8 + NME_RB]
+    call    matmul_q8_0_range
+    inc     r12
+    jmp     .lp
+.done:
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
 ; nme_j_rt(rdi = e0, rsi = e1): pool job, nme_logit[e] = router[e] . x for the
 ; experts [e0, e1), each dot on one thread
 nme_j_rt:
@@ -254,6 +309,18 @@ nme_tail:
     xor     edi, edi                    ; Q8_0 rows
     call    matmul_set_wq4
 %endif
+    ; the selected experts' up rows: x quantized once, one pool job
+    mov     rdi, r13
+    mov     rsi, [rbx + CTX_DIM]
+    call    quantize_x_q8_0
+    mov     [rel nme_up_lt], r12
+    mov     rax, [rel g_nme_f]
+    shr     rax, 5                      ; NME_RB rows an item
+    mov     [rel nme_up_nb], rax
+    imul    rax, [rel g_nme_k]
+    lea     rdi, [rel nme_j_up]
+    mov     rsi, rax
+    call    tp_run
     xor     r15d, r15d
 .e:
     cmp     r15, [rel g_nme_k]
@@ -265,19 +332,15 @@ nme_tail:
     vmovss  [rsp], xmm0
     lea     rcx, [rel nme_sel]
     mov     ebp, [rcx + rax*4]          ; expert
-    mov     rdi, rbp
-    call    nme_eup
-    mov     rsi, r13
-    lea     rdx, [rel nme_h]
-    mov     rcx, [rel g_nme_f]
-    mov     r8, [rbx + CTX_DIM]
-    call    tp_matmul_q8_0
-    lea     rdi, [rel nme_h]
+    imul    rax, [rel g_nme_f]          ; its h: nme_hk + slot * F floats
+    lea     rcx, [rel nme_hk]
+    lea     r13, [rcx + rax*4]          ; (x is no longer needed)
+    mov     rdi, r13
     mov     rsi, [rel g_nme_f]
     call    relu2_f32
     mov     rdi, rbp
     call    nme_edn
-    lea     rsi, [rel nme_h]
+    mov     rsi, r13
     lea     rdx, [rel nme_y]
     mov     rcx, [rbx + CTX_DIM]
     mov     r8, [rel g_nme_f]
@@ -525,6 +588,8 @@ nme_one:        dd 0x3F800000
 
 section .bss
 alignb 64
+nme_up_lt:      resq 1                  ; nme_j_up: the layer entry, blocks per expert
+nme_up_nb:      resq 1
 nme_rt_w:       resq 1                  ; nme_j_rt: the router, x
 nme_rt_x:       resq 1
 alignb 64
@@ -536,7 +601,7 @@ nme_sel:        resd NME_MAX_K
 nme_w:          resd NME_MAX_K          ; weights (rank order)
 nme_ord:        resd NME_MAX_K          ; slots in ascending expert id
 alignb 64
-nme_h:          resd NME_MAX_F
+nme_hk:         resd NME_MAX_F * NME_MAX_K ; one token: each slot's up rows, then h
 nme_y:          resd NME_MAX_DIM
 nme_acc:        resd NME_MAX_DIM
 nme_xs:         resd NME_MAX_DIM * PREFILL_BATCH_MAX ; the FFN-normed x of each token

@@ -1,19 +1,20 @@
 slug: nemotron3
 order: 6
 name: Nemotron 3 Nano
-title: NVIDIA Nemotron 3 Nano 4B (GGUF)
-summary: "NVIDIA's Nemotron 3 Nano 4B, a Mamba-2 hybrid, from NVIDIA's own GGUF file on both engines: the same bytes on ARM64 and x86-64 in exact mode, and faster than llama.cpp on the same file at every thread count measured."
-card: Nemotron 3 Nano 4B from NVIDIA's GGUF file, a Mamba-2 hybrid. Both engines.
+title: NVIDIA Nemotron 3 Nano 4B and 30B-A3B (GGUF)
+summary: "NVIDIA's Nemotron 3 Nano 4B and 30B-A3B, Mamba-2 hybrids, from standard GGUF files on both engines: the same bytes on ARM64 and x86-64 in exact mode, and faster than llama.cpp on the same file at 8 and 16 threads."
+card: Nemotron 3 Nano 4B and 30B-A3B (experts) from GGUF files, Mamba-2 hybrids. Both engines.
 lede: >-
   Nemotron 3 Nano 4B runs on both TIE engines straight from NVIDIA's GGUF file. Half of its 42 layers are
   Mamba-2, which keep a fixed-size state in place of a growing KV cache; four are attention and the rest
   feed-forward. Its chat prompts split into the same tokens as llama.cpp's, and ARM64 and x86-64 give the same
   output, byte for byte, in exact mode, at every thread count. On AWS Graviton4 and Sapphire Rapids it reads
-  prompts three times as fast as llama.cpp and writes answers faster too. The 30B-A3B, with experts, is not
-  supported yet. There is no server image: download the file and point the engine at it.
+  prompts three times as fast as llama.cpp and writes answers faster too. The 30B-A3B adds a mixture of 128
+  experts, 6 of them per token: it gives the same bytes on both engines too, reads prompts about twice as fast
+  as llama.cpp and writes faster. There is no server image: download the file and point the engine at it.
 glance:
-  What it is: "NVIDIA's small hybrid chat model (4B): 21 Mamba-2, 4 attention and 17 feed-forward layers. NVIDIA Nemotron Open Model License."
-  Good for: "A small chat model with little memory per conversation: 82.6 MB of Mamba-2 state, and a KV cache in 4 layers only. The 4-bit file is 2.8 GB."
+  What it is: "NVIDIA's hybrid chat models: the 4B (21 Mamba-2, 4 attention and 17 feed-forward layers) and the 30B-A3B (the same kinds of layers, 128 experts in place of the feed-forward blocks, about 3B active per token). NVIDIA Nemotron Open Model License."
+  Good for: "Chat with little memory per conversation: a fixed Mamba-2 state, and a KV cache in a few layers only. The 4B's 4-bit file is 2.8 GB; the 30B-A3B's is 24.6 GB and writes at a 3B model's pace."
   Shipped: "Not as an image. Download the file and point the engine at it."
   Endpoints: "`/v1/chat/completions` (not yet run with this model)."
   Engines: ARM64 and x86-64 (the default x86 build). Exact mode gives the same output on both, at any thread count.
@@ -27,11 +28,15 @@ compare:
     - [m7i.4xlarge (Sapphire Rapids), "reading the prompt", "387", "128"]
     - [m7i.4xlarge (Sapphire Rapids), "writing", "28.6", "25.9"]
     - [m7i.4xlarge (Sapphire Rapids), "writing, 1 thread", "3.6", "3.1"]
+    - [r7g.4xlarge (Graviton3), "30B-A3B, reading the prompt", "145", "71.0"]
+    - [r7g.4xlarge (Graviton3), "30B-A3B, writing", "49.8", "44.4"]
+    - [r7i.4xlarge (Sapphire Rapids), "30B-A3B, reading the prompt", "143", "75.9"]
+    - [r7i.4xlarge (Sapphire Rapids), "30B-A3B, writing", "30.1", "28.1"]
   note: >-
-    Tokens per second at 16 threads unless noted, median of 3 interleaved rounds: a 505-token prompt, then 64
-    written tokens. Graviton4 in fast mode (the server's; exact mode is within 5%), Sapphire Rapids in exact
-    mode. llama.cpp b12855 (`llama-bench`) on the same file and Spot instance, `scripts/bench/reproduce.sh`
-    with the file pinned in `pins.tsv`.
+    Tokens per second at 16 threads unless noted: a 505-token prompt, then 64 written tokens. 4B: median of 3
+    interleaved rounds, Graviton4 in fast mode (the server's; exact mode is within 5%), Sapphire Rapids in exact
+    mode. 30B-A3B: exact mode, 2 rounds. llama.cpp b12855 (`llama-bench`) on the same file and Spot instance,
+    the files pinned in `pins.tsv`.
     [Benchmarks](https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md#nemotron-3-nano-4b-mamba-2-hybrid).
 what:
   - >-
@@ -41,8 +46,8 @@ what:
     [Details](https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#nemotron-3-nano-mamba-2-hybrid-gguf)
   - >-
     The chat prompt is the file's template for one message with thinking off, after the start token the file
-    asks for. NVIDIA's 4-bit file keeps some matrices in a 5-bit format; TIE reads them as its 8-bit rows
-    without changing a weight.
+    asks for. The 4-bit files keep some matrices in a 5-bit format; TIE reads them as its 8-bit rows without
+    changing a weight, and on x86-64 keeps the 30B-A3B's 5-bit experts as they are, as llama.cpp does.
   - >-
     One conversation at a time: no batched requests, slots or speculative decoding yet.
 variants:
@@ -51,10 +56,11 @@ variants:
     status: source
     size: 2.84 GB
     notes: "Apple M5 Max (ARM64): chat prompts split into the same tokens as llama.cpp's on 10 of 10; greedy answers equal on 8 of 10, the other two at near-ties. ARM64 (Graviton4, M5) and x86-64 (Sapphire Rapids; the M5 under Rosetta 2) the same bytes at 1 to 16 threads."
-  - name: NVIDIA-Nemotron-3-Nano-30B-A3B
-    status: unshipped
-    size: "-"
-    notes: "The same blocks with 128 experts: refused for now (`error: unsupported nemotron_h_moe file`)."
+  - name: "[Nemotron-3-Nano-30B-A3B-GGUF](https://huggingface.co/unsloth/Nemotron-3-Nano-30B-A3B-GGUF) (Unsloth), Q4_K_M"
+    recipe: nemotron3-30b
+    status: source
+    size: 24.6 GB
+    notes: "Graviton3 (ARM64): chat prompts split into the same tokens as llama.cpp's on 10 of 10; greedy answers equal on 8 of 10. ARM64 (Graviton3) and x86-64 (Sapphire Rapids) the same bytes at 1, 4 and 16 threads."
 source:
   text: "Build the engine once, then follow the recipe. ARM64 Linux needs the GNU assembler and linker. On x86-64, run `make inference` instead (needs `nasm`) and use `build/asm-llm` in place of `build/a64/asm-llm`. The last line asks a question from the command line."
   code: |-
@@ -69,6 +75,20 @@ source:
         curl -L --create-dirs -o models/NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf \
           https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Nano-4B-GGUF/resolve/ba223d14e45525f7fae81db77ea8cabeb2fc6c25/NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf
         build/a64/asm-llm -m models/NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf -p "What is 2+2?" -n 64
+    - id: nemotron3-30b
+      title: "Nemotron 3 Nano 30B-A3B, Q4_K_M, x86-64"
+      status: tested
+      text: "Unsloth's file, pinned to the one we tested, on the x86-64 build (`make inference`). About 26 GB of memory."
+      code: |-
+        curl -L --create-dirs -o models/Nemotron-3-Nano-30B-A3B-Q4_K_M.gguf \
+          https://huggingface.co/unsloth/Nemotron-3-Nano-30B-A3B-GGUF/resolve/9ad8b366c308f931b2a96b9306f0b41aef9cd405/Nemotron-3-Nano-30B-A3B-Q4_K_M.gguf
+        build/asm-llm -m models/Nemotron-3-Nano-30B-A3B-Q4_K_M.gguf -p "What is the capital of France?" -n 24
+    - id: nemotron3-30b-a64
+      title: "Nemotron 3 Nano 30B-A3B, Q4_K_M, ARM64"
+      status: untested
+      text: "The same file on the ARM64 build (`make inference-a64`). About 33 GB of memory."
+      code: |-
+        build/a64/asm-llm -m models/Nemotron-3-Nano-30B-A3B-Q4_K_M.gguf -p "What is the capital of France?" -n 24
 endpoints:
   - path: POST /v1/chat/completions
     status: untested
@@ -82,6 +102,10 @@ sizing:
     memory: 8 GB
     cpus: 4 to 16
     notes: "2.84 GB file; its 5-bit matrices become 8-bit rows in memory. 82.6 MB of Mamba-2 state, a KV cache in 4 layers only. Peak memory not measured."
+  - model: Nemotron 3 Nano 30B-A3B, Q4_K_M
+    memory: 32 GB (x86-64), 48 GB (ARM64)
+    cpus: 8 to 16
+    notes: "24.6 GB file. Peak memory 25.6 GB on x86-64 (the 5-bit experts kept as they are), about 33 GB on ARM64 (8-bit rows)."
 speed:
   - model: Nemotron 3 Nano 4B, Q4_K_M
     where: AWS m8g.4xlarge (Graviton4), 16 threads
@@ -91,6 +115,14 @@ speed:
     where: AWS m7i.4xlarge (Sapphire Rapids), 16 threads
     vcpu: 16
     tok_s: 28.6
+  - model: Nemotron 3 Nano 30B-A3B, Q4_K_M
+    where: AWS r7g.4xlarge (Graviton3), 16 threads
+    vcpu: 16
+    tok_s: 49.8
+  - model: Nemotron 3 Nano 30B-A3B, Q4_K_M
+    where: AWS r7i.4xlarge (Sapphire Rapids), 16 threads
+    vcpu: 16
+    tok_s: 30.1
 numbers:
   - what: Text split into tokens, vs llama.cpp
     value: identical on 10 of 10 chat prompts
@@ -104,6 +136,9 @@ numbers:
   - what: ARM64 vs x86-64, exact mode
     value: "the same logits and text at 1, 4 and 16 threads, prompt in chunks or one token at a time"
     where: "AWS m8g (Graviton4), m7i (Sapphire Rapids); Apple M5 Max"
+  - what: 30B-A3B, ARM64 vs x86-64, exact mode
+    value: "the same logits and text at 1, 4 and 16 threads, prompt in chunks or one token at a time"
+    where: "AWS r7g (Graviton3), r7i (Sapphire Rapids)"
   - what: Speed vs llama.cpp
     value: "faster reading and writing at 1, 8 and 16 threads on both machines"
     where: AWS m8g, m7i, 16 vCPU
@@ -113,8 +148,8 @@ licence:
   - TIE itself is MIT, and ships none of the weights.
 limits:
   - "Not run yet: the server and `/v1/chat/completions` with this model, slots and batched requests, speculative decoding, `/v1/decide` scoring, the 8-bit KV cache, contexts much past the 505-token benchmark prompt."
-  - "On x86-64, run on Sapphire Rapids (AVX-512, AMX) and under Rosetta 2 (AVX2); not on AMD or an AVX2-only CPU."
-  - "The 30B-A3B (experts) is refused for now."
+  - "On x86-64, run on Sapphire Rapids (AVX-512, AMX) and, the 4B only, under Rosetta 2 (AVX2); not on AMD or an AVX2-only CPU."
+  - "The 30B-A3B: not run on Graviton4, with the server, or past the 505-token prompt."
 docs:
   - label: Nemotron 3 Nano in MODELS.md
     url: https://github.com/jpr5/llm.asm/blob/main/docs/MODELS.md#nemotron-3-nano-mamba-2-hybrid-gguf

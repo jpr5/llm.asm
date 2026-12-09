@@ -348,6 +348,7 @@ model_load:
         str     xzr, [x19, #CTX_LM_PTR]
         str     xzr, [x19, #CTX_MOE_E]          // (CTX_MOE_K too) a dense FFN
         str     xzr, [x19, #CTX_MOE_F]          // (CTX_LIN_TILED too) Hugging Face head order
+        str     xzr, [x19, #CTX_MOE_NORM]       // (CTX_MOE_SCALE too)
         str     xzr, [x19, #CTX_TOK_WHOLE]
         str     xzr, [x19, #CTX_EMB_MUL]        // (CTX_LOGIT_MUL too) no Granite scales
         str     wzr, [x19, #CTX_ATT_SCALE]

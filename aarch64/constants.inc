@@ -248,6 +248,7 @@
 .equ MF_GG_Q6_KEEP,         11          //   Q6_K rows as the file has them (fast mode's copies, engine type 3)
 .equ MF_GG_MXFP4,           12          //   MXFP4 blocks -> MXFP4 rows (gpt-oss's experts, engine type 5; mx.inc)
 .equ MF_GG_Q5_0,            13          //   Q5_0 -> Q8_0 rows: q - 16 and the block's scale (no arithmetic)
+.equ MF_GG_Q5_1,            14          //   Q5_1 -> float32 -> Q8_0 rows
 .equ LD_MAX_MATS,           11 * MODEL_MAX_LAYERS + 2 // q|k, v, o, gate|up, down per layer, fast mode's 4 Q6_K copies and q|k + v copy; embedding, untied LM head
 
 // --- Limits ---
@@ -405,7 +406,10 @@
 .equ CTX_SSM_GSIZE,         760         // inner / G: channels of a norm group
 .equ CTX_YARN_S,            768         // f32 bits: YaRN factor (GGUF rope.scaling.type yarn), 0: none
 .equ CTX_YARN_OCTX,         772         // u32: YaRN rope.scaling.original_context_length
-.equ CTX_SIZE,              776
+.equ CTX_MOE_NORM,          776         // u32 1: the chosen experts' weights divided by their sum
+                                        // (Nemotron-H routing, AF_RELU2 with CTX_MOE_E)
+.equ CTX_MOE_SCALE,         780         // f32 bits: then times this (Nemotron-H routing)
+.equ CTX_SIZE,              784
 .equ MOE_MAX_E,             512         // limits of moe.s (gguf.s refuses more)
 .equ MOE_MAX_K,             16
 .equ MOE_MAX_F,             2048

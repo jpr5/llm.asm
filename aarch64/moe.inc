@@ -104,6 +104,10 @@ moe_ffn:
         mov     x2, #MOE_JOB
         mul     x3, x21, x22
         lsr     x3, x3, #1                      // k * 2F / MOE_RB items
+        ldr     w9, [x19, #CTX_AFLAGS]          // (Nemotron-H: up rows only, k * F / MOE_RB)
+        tst     w9, #AF_RELU2
+        lsr     x9, x3, #1
+        csel    x3, x9, x3, ne
         bl      tp_gqa_attn
 
         // h_e = silu(gate) * up; 5. y_e = down_e . h_e
@@ -118,7 +122,14 @@ moe_ffn:
         mov     x0, x25
         add     x1, x25, x22, lsl #2
         mov     x2, x22
+        ldr     w9, [x19, #CTX_AFLAGS]
+        tbnz    w9, #4, 91f                     // (AF_RELU2)
         bl      silu_mul_avx2
+        b       92f
+91:
+        mov     x1, x22                         // Nemotron-H: h_e = relu(up)^2
+        bl      relu2_f32
+92:
         ldrb    w0, [x27, #LT_MOE_WT_DOWN]
         bl      matmul_set_wq4
         ADDR    x9, moe_sel
@@ -142,13 +153,23 @@ moe_ffn:
         ldr     x1, [x19, #CTX_BUF_XB]
         ldr     x2, [x19, #CTX_BUF_GATE]
         ldr     x3, [x19, #CTX_HIDDEN_DIM]
-        add     x3, x3, x3
+        ldr     w9, [x19, #CTX_AFLAGS]          // (Nemotron-H: up rows only)
+        tst     w9, #AF_RELU2
+        add     x9, x3, x3
+        csel    x3, x3, x9, ne
         mov     x4, x23
         bl      tp_matmul_q8_0
         ldr     x0, [x19, #CTX_BUF_GATE]
         ldr     x1, [x19, #CTX_BUF_UP]
         ldr     x2, [x19, #CTX_HIDDEN_DIM]
+        ldr     w9, [x19, #CTX_AFLAGS]
+        tbnz    w9, #4, 93f
         bl      silu_mul_avx2
+        b       94f
+93:
+        mov     x1, x2                          // Nemotron-H: s = down (relu(up)^2)
+        bl      relu2_f32
+94:
         SET_WT  LT_WT_DOWN
         ldr     x0, [x27, #LT_SLOT + 5*8]
         ldr     x1, [x19, #CTX_BUF_GATE]
@@ -248,6 +269,32 @@ moe_pick:
         ldr     w22, [x19, #CTX_MOE_F]
         ldr     x23, [x19, #CTX_DIM]
 
+        // Nemotron-H (AF_RELU2): p_e = sigmoid(l_e) in f64, as f32 (moe_prob);
+        // the choice is by p_e + exp_probs_b[e] (LT_MOE_SHG), into moe_nsc
+        ldr     w9, [x19, #CTX_AFLAGS]
+        tbz     w9, #4, 13f
+        ldr     x25, [x27, #LT_MOE_SHG]
+        ADDR    x26, moe_prob
+        ADDR    x28, moe_nsc
+        mov     x11, #0
+14:
+        ldr     s0, [x24, x11, lsl #2]
+        fcvt    d0, s0
+        fneg    d0, d0
+        bl      exp_f64                         // (clobbers x9, x10, v0-v3 only)
+        fmov    d1, #1.0
+        fadd    d0, d0, d1
+        fdiv    d1, d1, d0
+        fcvt    s0, d1
+        str     s0, [x26, x11, lsl #2]
+        ldr     s1, [x25, x11, lsl #2]
+        fadd    s0, s0, s1
+        str     s0, [x28, x11, lsl #2]
+        add     x11, x11, #1
+        cmp     x11, x20
+        b.lo    14b
+        mov     x24, x28
+13:
         // 2. top-k: a list in rank order, larger logit first; an equal logit
         // never displaces an entry already there (a lower id)
         ADDR    x25, moe_sel
@@ -294,6 +341,8 @@ moe_pick:
         add     x9, x9, #1
         b       1b
 5:
+        ldr     w9, [x19, #CTX_AFLAGS]
+        tbnz    w9, #4, 15f
         // 3. weights: exp(l_j - l_max) in f64, as f32; S in rank order; w_j = e_j / S
         ADDR    x24, moe_w
         mov     x11, #0                         // (exp_f64 clobbers x9, x10, v0-v3 only)
@@ -318,6 +367,40 @@ moe_pick:
         add     x9, x9, #1
         cmp     x9, x21
         b.lo    7b
+        b       16f
+15:
+        // Nemotron-H: w_j = p of the j-th choice; S their float sum in rank order,
+        // at least 2^-14 (llama.cpp's clamp); w_j = w_j / S with CTX_MOE_NORM;
+        // then w_j times CTX_MOE_SCALE
+        ADDR    x24, moe_w
+        ADDR    x10, moe_prob
+        fmov    s9, wzr
+        mov     x11, #0
+151:
+        ldr     w12, [x25, x11, lsl #2]
+        ldr     s0, [x10, x12, lsl #2]
+        str     s0, [x24, x11, lsl #2]
+        fadd    s9, s9, s0
+        add     x11, x11, #1
+        cmp     x11, x21
+        b.lo    151b
+        movz    w12, #0x3880, lsl #16           // 6.103515625e-5
+        fmov    s1, w12
+        fmax    s9, s9, s1
+        ldr     w13, [x19, #CTX_MOE_NORM]
+        ldr     s2, [x19, #CTX_MOE_SCALE]
+        mov     x11, #0
+152:
+        ldr     s0, [x24, x11, lsl #2]
+        cbz     w13, 153f
+        fdiv    s0, s0, s9
+153:
+        fmul    s0, s0, s2
+        str     s0, [x24, x11, lsl #2]
+        add     x11, x11, #1
+        cmp     x11, x21
+        b.lo    152b
+16:
         // --dump-experts (test hook): the k ids in rank order, u32 each, per token and layer
         ADDR    x9, g_moe_dump_fd
         ldr     x0, [x9]
@@ -350,6 +433,10 @@ moe_pick:
         b.lo    8b
 
         // 6a. the shared expert's gate: sigmoid(shg . x) in f64, as f32
+        // (Nemotron-H: none, 1)
+        fmov    s0, #1.0
+        ldr     w9, [x19, #CTX_AFLAGS]
+        tbnz    w9, #4, 17f
         ldr     x0, [x27, #LT_MOE_SHG]
         ldr     x1, [sp, #MF_X]
         mov     x2, x23
@@ -361,6 +448,7 @@ moe_pick:
         fadd    d0, d0, d1
         fdiv    d1, d1, d0
         fcvt    s0, d1
+17:
         ldp     d8, d9, [sp, #96]
         ldp     x27, x28, [sp, #80]
         ldp     x25, x26, [sp, #64]
@@ -480,11 +568,18 @@ tfb_moe:
         SET_WT  LT_WT_GU
         ldr     x0, [x27, #LT_SLOT + 4*8]
         ldr     x1, [x19, #CTX_HIDDEN_DIM]
-        add     x1, x1, x1
+        ldr     w9, [x19, #CTX_AFLAGS]          // (Nemotron-H: up rows, relu(up)^2)
+        tst     w9, #AF_RELU2
+        add     x9, x1, x1
+        csel    x1, x1, x9, ne
         mov     x2, x23
         mov     x3, #CTX_BUF_GATE
         bl      tfb_mm
+        ldr     w9, [x19, #CTX_AFLAGS]
+        tst     w9, #AF_RELU2
         mov     x0, #PH_SILU
+        mov     x9, #PH_RELU2
+        csel    x0, x9, x0, ne
         bl      tfb_run
         SET_WT  LT_WT_DOWN
         ADDR    x0, moe_bsh
@@ -643,6 +738,8 @@ tfb_moe:
         mov     x2, x23
         mov     x3, x26
         bl      moe_bmm
+        ldr     w9, [x19, #CTX_AFLAGS]          // (Nemotron-H: no gate; its up rows are
+        tbnz    w9, #4, 31f                     // the stack's first E x F)
         ADDR    x0, moe_bgu                     // up: F floats further on
         add     x0, x0, x22, lsl #2
         lsl     x1, x22, #3
@@ -659,6 +756,7 @@ tfb_moe:
         mov     x2, x23
         mov     x3, x26
         bl      moe_bmm
+31:
         // h = silu(gate) * up, quantized as vectors 0 .. n-1
         mov     x0, #1
         bl      moe_qxb
@@ -806,7 +904,15 @@ moe_qxb:
         add     x0, x9, x10, lsl #3             // gate_i
         add     x1, x0, x22, lsl #2             // up_i
         mov     x2, x22
+        ADDR    x9, g_ctx
+        ldr     w9, [x9, #CTX_AFLAGS]
+        tbnz    w9, #4, 21f
         bl      silu_mul_avx2
+        b       22f
+21:
+        mov     x1, x22                         // Nemotron-H: relu(up_i)^2
+        bl      relu2_f32
+22:
         ADDR    x9, moe_bgu
         mul     x10, x20, x22
         add     x0, x9, x10, lsl #3
@@ -863,6 +969,11 @@ moe_range:
 .Lmr_gu:
         ldr     x22, [x19, #MJ_F]
         lsr     x22, x22, #1                    // blocks per slot: 2F / 4
+        ADDR    x9, g_ctx                       // (Nemotron-H: F / 4, the first half only)
+        ldr     w9, [x9, #CTX_AFLAGS]
+        tst     w9, #AF_RELU2
+        lsr     x9, x22, #1
+        csel    x22, x9, x22, ne
 1:
         cmp     x20, x21
         b.hs    .Lmr_done
@@ -1104,7 +1215,13 @@ moe_bgu_range:
         ldr     x9, [sp, #96]
         add     x9, x9, #1
         str     x9, [sp, #96]
-        cmp     x9, #4
+        ADDR    x10, g_ctx                      // (Nemotron-H: the gate tiles only, its up rows)
+        ldr     w10, [x10, #CTX_AFLAGS]
+        tst     w10, #AF_RELU2
+        mov     x10, #4
+        mov     x11, #2
+        csel    x10, x11, x10, ne
+        cmp     x9, x10
         b.lo    3b
         str     x22, [sp, #104]                 // h per pair, quantized
 5:
@@ -1114,7 +1231,15 @@ moe_bgu_range:
         add     x0, x0, x10, lsl #8
         add     x1, x0, #128
         mov     x2, #32
+        ADDR    x9, g_ctx
+        ldr     w9, [x9, #CTX_AFLAGS]
+        tbnz    w9, #4, 51f
         bl      silu_mul_avx2
+        b       52f
+51:
+        mov     x1, #32                         // Nemotron-H: relu(up)^2
+        bl      relu2_f32
+52:
         ldr     x10, [sp, #104]
         add     x9, x27, x27, lsr #1
         sub     x9, x9, x27, lsr #3             // VS(F)
@@ -1311,6 +1436,8 @@ moe_lv:         .skip   4 * MOE_MAX_K           // the top-k list: logits, ids (
 moe_sel:        .skip   4 * MOE_MAX_K
 moe_w:          .skip   4 * MOE_MAX_K           // weights (rank order)
 moe_ord:        .skip   4 * MOE_MAX_K           // slots in ascending expert id
+moe_prob:       .skip   4 * MOE_MAX_E           // Nemotron-H: sigmoid of the logits, the choice
+moe_nsc:        .skip   4 * MOE_MAX_E           // scores (plus exp_probs_b)
         .balign 64
 moe_gu:         .skip   4 * 2 * MOE_MAX_F * MOE_MAX_K
 moe_y:          .skip   4 * MOE_MAX_DIM * (MOE_MAX_K + 1)

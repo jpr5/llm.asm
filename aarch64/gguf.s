@@ -159,7 +159,10 @@
         .equ    GG_YOCTX,       904             // its rope.scaling.original_context_length
         .equ    GG_NEMO,        912             // 1: nemotron_h, 2: nemotron_h_moe (GG_ARCH GA_GRANITEH)
         .equ    GG_NMLAYERS,    920             // nemotron: the engine's layers (a mixer, its FFN block)
-        .equ    GG_SIZE,        928
+        .equ    GG_GHX,         928             // granitehybrid: expert_used_count, expert_feed_forward_length,
+                                                // expert_shared_feed_forward_length, expert_weights_norm,
+                                                // expert_weights_scale (f32 bits)
+        .equ    GG_SIZE,        968
         // tensor record (gg_tens): layer * TN_PER_LAYER + kind; then the embedding, the final norm
         .equ    TN_OFF,         0               // offset in the data section
         .equ    TN_TYPE,        8
@@ -168,7 +171,7 @@
         .equ    TN_SEEN,        32              // 1 + number of dimensions
         .equ    TN_D2,          40
         .equ    TN_SIZE,        48
-        .equ    TN_PER_LAYER,   53
+        .equ    TN_PER_LAYER,   54
         .equ    TN_EMB,         MODEL_MAX_LAYERS * TN_PER_LAYER
         .equ    TN_ONORM,       TN_EMB + 1
         .equ    TN_OUT,         TN_EMB + 2      // output.weight (qwen3, llama, qwen2, granite: an untied LM head)
@@ -239,6 +242,8 @@
         .equ    GG_TYPE_MXFP4,  39
         .equ    KEY_YARN,       166             // 166..168: qwen3 rope.scaling.type, factor,
                                                 // original_context_length
+        .equ    KEY_GHX,        169             // 169..173: granitehybrid's expert keys (GG_GHX)
+        .equ    K_PROBS_B,      53              // nemotron_h_moe: exp_probs_b.bias (F32 [E])
         .equ    GA_LLAMA,       3               // GG_ARCH: 1 qwen3, 2 qwen35, 3 llama, 4 qwen2, 5 granite, 6 phi3
         .equ    GA_QWEN2,       4
         .equ    GA_GRANITE,     5
@@ -802,6 +807,8 @@ gg_parse:
         b       .Lkv
 7:
         str     x27, [x20, #GG_KIDX]
+        cmp     x27, #KEY_GHX
+        b.hs    .Lkv_ghx
         cmp     x27, #KEY_YARN
         b.hs    .Lkv_yarn
         cmp     x27, #KEY_GH                    // granitehybrid.*: .Lkv_gh
@@ -1327,6 +1334,38 @@ gg_parse:
         add     x10, x20, #GG_ADDSP
 4:
         str     x9, [x10]
+        mov     x0, #1
+        bl      gg_adv
+        b       .Lkv
+.Lkv_ghx:                                       // granitehybrid (nemotron_h_moe): expert_used_count,
+        ldr     x10, [x20, #GG_PFX]             // expert_feed_forward_length,
+        orr     x10, x10, #PFX_GH               // expert_shared_feed_forward_length (UINT32),
+        str     x10, [x20, #GG_PFX]             // expert_weights_norm (BOOL), expert_weights_scale
+        sub     x27, x27, #KEY_GHX              // (FLOAT32)
+        bl      gg_u32                          // value type
+        mov     x9, #4
+        cmp     x27, #3
+        b.lo    1f
+        mov     x9, #7
+        b.eq    1f
+        mov     x9, #6
+1:
+        cmp     x0, x9
+        b.ne    .Lkv_type
+        cmp     x27, #3
+        b.eq    2f
+        bl      gg_u32
+        add     x10, x20, #GG_GHX
+        str     x0, [x10, x27, lsl #3]
+        b       .Lkv
+2:
+        mov     x0, #1
+        bl      gg_need
+        ldrb    w9, [x0]
+        cmp     w9, #0
+        cset    x9, ne
+        add     x10, x20, #GG_GHX
+        str     x9, [x10, x27, lsl #3]
         mov     x0, #1
         bl      gg_adv
         b       .Lkv
@@ -1951,8 +1990,6 @@ gg_parse:
         str     x13, [x20, #GG_HEADS_KV]
         ldr     x9, [x20, #GG_NEMO]
         cbz     x9, 1f
-        cmp     x9, #2                          // nemotron_h_moe: experts not yet
-        b.eq    9f
         // nemotron_h: a layer is attention (KV heads), FFN (a width) or Mamba-2
         // (neither). An FFN block joins the mixer before it as one engine layer
         // (gg_nm_map: the mixer's layer, then the FFN's or 0xFF); every FFN block
@@ -1997,6 +2034,35 @@ gg_parse:
         b       7b
 8:
         str     x10, [x20, #GG_NMLAYERS]
+        ldr     x9, [x20, #GG_NEMO]
+        cmp     x9, #2
+        b.ne    1f
+        // nemotron_h_moe: the experts' shape (moe.inc limits); widths a multiple
+        // of 32 (Q8_0 rows); hidden_dim is the shared expert's width
+        ldr     x9, [x20, #GG_GHEXP]            // experts, used
+        ldr     x10, [x20, #GG_GHX]
+        ldr     x11, [x20, #GG_GHX + 8]         // width, shared width
+        ldr     x12, [x20, #GG_GHX + 16]
+        sub     x13, x9, #1
+        cmp     x13, #MOE_MAX_E
+        b.hs    9f
+        sub     x13, x10, #1
+        cmp     x13, #MOE_MAX_K
+        b.hs    9f
+        cmp     x10, x9
+        b.hi    9f
+        cbz     x11, 9f
+        tst     x11, #31
+        b.ne    9f
+        cmp     x11, #MOE_MAX_F
+        b.hi    9f
+        cbz     x12, 9f
+        tst     x12, #31
+        b.ne    9f
+        ldr     x13, [x20, #GG_EMB]
+        cmp     x13, #MOE_MAX_DIM
+        b.hi    9f
+        str     x12, [x20, #GG_FF]
         b       1f
 9:
         FAIL    gg_e_nmmoe
@@ -3844,6 +3910,23 @@ gg_plan:
         // The Mamba-2 shape goes to g_ctx (CTX_SSM_*; the conv channels in
         // CTX_CONV_DIM, z and dt in CTX_VAL_DIM: one projection region) ----
 .Lgp_gh:
+        ldr     x9, [x20, #GG_NEMO]             // nemotron_h_moe: the experts' shape and their
+        cmp     x9, #2                          // routing (gg_parse checked it); expert_weights_scale
+        b.ne    1f                              // absent: 1
+        ldr     x9, [x20, #GG_GHEXP]
+        str     w9, [x19, #CTX_MOE_E]
+        ldr     x9, [x20, #GG_GHX]
+        str     w9, [x19, #CTX_MOE_K]
+        ldr     x9, [x20, #GG_GHX + 8]
+        str     w9, [x19, #CTX_MOE_F]
+        ldr     x9, [x20, #GG_GHX + 24]
+        str     w9, [x19, #CTX_MOE_NORM]
+        ldr     x9, [x20, #GG_GHX + 32]
+        movz    w10, #0x3F80, lsl #16
+        cmp     w9, #0
+        csel    w9, w10, w9, eq
+        str     w9, [x19, #CTX_MOE_SCALE]
+1:
         ldr     x9, [x20, #GG_CONV_K]
         cmp     x9, #LIN_CONV_K
         b.ne    .Lgp_ssm
@@ -4048,6 +4131,9 @@ gg_plan:
         madd    x11, x12, x13, x11
         ldr     x11, [x11, #TN_SEEN]
         cbnz    x11, 2f
+        ldr     x9, [x20, #GG_NEMO]
+        cmp     x9, #2
+        b.eq    .Lgp_nme_ffn
         PLAN_VEC 0, x25, 1                      // the FFN block's attn_norm
         PLAN_RUN 0, 9, x26, x25                 // ffn_up [dim, hidden]
         ldr     x9, [sp, #PL_RT]
@@ -4077,6 +4163,78 @@ gg_plan:
         b       .Lgp_gh_next
 2:
         FAIL    gg_e_nm
+        // nemotron_h_moe: the FFN block's attn_norm; the router (F32 [dim, E]) and
+        // its choice bias exp_probs_b (F32 [E], in LT_MOE_SHG); the experts' up
+        // rows [dim, F, E] and down rows [F, dim, E], Q8_0 rows never repacked;
+        // the shared expert as the dense FFN (slots 4, 5; hidden_dim its width)
+.Lgp_nme_ffn:
+        PLAN_VEC 0, x25, 1
+        ldr     w21, [x19, #CTX_MOE_E]
+        add     x0, x23, #24                    // ffn_gate_inp
+        mov     x1, #GG_TYPE_F32
+        mov     x2, x25
+        mov     x3, x21
+        mul     x4, x25, x21
+        lsl     x4, x4, #2
+        bl      gg_tensor
+        mul     x1, x25, x21
+        lsl     x1, x1, #2
+        add     x2, x24, #LT_MOE_ROUTER
+        bl      ld_add_item
+        cbnz    x0, .Lgp_range
+        PLAN_VECF K_PROBS_B, x21, LT_MOE_SHG
+        str     x21, [x20, #GG_D2]
+        ldr     w9, [x19, #CTX_MOE_F]
+        mul     x27, x9, x21                    // rows of the up stack: E x F
+        PLAN_RUN 0, 26, x27, x25                // ffn_up_exps [dim, F, E]
+        GM_Q8   1
+        mov     x9, #5                          // 5: Q8_0 rows, never repacked
+        str     x9, [sp, #PL_FMT]
+        mov     x0, x27
+        mov     x1, x25
+        add     x2, x24, #LT_MOE_GU
+        mov     x3, #1
+        bl      gg_add_mat
+        strb    w0, [x24, #LT_MOE_WT_GU]
+        mul     x27, x25, x21                   // E x dim rows of F
+        ldr     w28, [x19, #CTX_MOE_F]
+        PLAN_RUN 0, 27, x27, x28                // ffn_down_exps [F, dim, E]
+        GM_Q8   1
+        mov     x9, #5
+        str     x9, [sp, #PL_FMT]
+        mov     x0, x27
+        mov     x1, x28
+        add     x2, x24, #LT_MOE_DOWN
+        mov     x3, #1
+        bl      gg_add_mat
+        strb    w0, [x24, #LT_MOE_WT_DOWN]
+        str     xzr, [x20, #GG_D2]
+        ldr     x27, [x19, #CTX_Q_DIM]
+        ldr     x28, [x19, #CTX_KV_DIM]
+        PLAN_RUN 0, 29, x26, x25                // ffn_up_shexp [dim, hidden]
+        ldr     x9, [sp, #PL_RT]
+        str     x9, [sp, #PL_FMT]
+        mov     x0, x26
+        mov     x1, x25
+        add     x2, x24, #LT_SLOT + 4 * 8
+        mov     x3, #1
+        bl      gg_add_mat
+        strb    w0, [x24, #LT_WT_GU]
+        mov     x0, x26
+        mov     x1, x25
+        PLAN_Q6 2, 1
+        PLAN_SEG 0, 30, x25, x26                // ffn_down_shexp [hidden, dim]
+        mov     x0, x25
+        mov     x1, x26
+        add     x2, x24, #LT_SLOT + 5 * 8
+        mov     x3, #1
+        bl      gg_add_mat
+        strb    w0, [x24, #LT_WT_DOWN]
+        mov     x0, x25
+        mov     x1, x26
+        PLAN_Q6 3, 1
+        strb    wzr, [x24, #LT_NOFFN]
+        b       .Lgp_gh_next
 
         // gemma4: no arch_qk; the global layers' shape and RoPE (rope_freqs.weight:
         // their key_length / 2 divisors, g_gm_ropeff), the window, the scales
@@ -5161,6 +5319,7 @@ gg_item_ba:
         CONV_ENTRY gg_c_f32, MF_GG_F32
         CONV_ENTRY gg_c_f16, MF_GG_F16
         CONV_ENTRY gg_c_bf16, MF_GG_BF16
+        CONV_ENTRY gg_c_q5_1, MF_GG_Q5_1
 
         .type gg_conv_rows, %function
 gg_conv_rows:
@@ -5700,6 +5859,36 @@ gg_d_q5_0:
         sub     w5, w5, #16
         scvtf   s1, w5
         fmul    s1, s1, s0
+        str     s1, [x1, x3, lsl #2]
+        add     x3, x3, #1
+        cmp     x3, #32
+        b.lo    1b
+        ret
+
+// gg_d_q5_1: a Q5_1 block (fp16 d, fp16 m, u32 high bits, 16 bytes of low
+// nibbles) -> 32 float32 weights q * d + m (a product, then a sum; no fused
+// multiply-add). Leaf.
+gg_d_q5_1:
+        ldr     h0, [x0]
+        fcvt    s0, h0
+        ldr     h2, [x0, #2]
+        fcvt    s2, h2
+        ldr     w2, [x0, #4]
+        mov     x3, #0
+1:
+        and     x4, x3, #15
+        add     x5, x0, #8
+        ldrb    w5, [x5, x4]
+        cmp     x3, #16
+        lsr     w6, w5, #4
+        csel    w5, w6, w5, hs
+        and     w5, w5, #15
+        lsr     w6, w2, w3
+        and     w6, w6, #1
+        orr     w5, w5, w6, lsl #4
+        ucvtf   s1, w5
+        fmul    s1, s1, s0
+        fadd    s1, s1, s2
         str     s1, [x1, x3, lsl #2]
         add     x3, x3, #1
         cmp     x3, #32
@@ -7217,6 +7406,11 @@ gg_k103:        .asciz  "qwen35moe.expert_shared_feed_forward_length"
 gg_k166:        .asciz  "qwen3.rope.scaling.type"
 gg_k167:        .asciz  "qwen3.rope.scaling.factor"
 gg_k168:        .asciz  "qwen3.rope.scaling.original_context_length"
+gg_k169:        .asciz  "granitehybrid.expert_used_count"       // granitehybrid's expert keys (GG_GHX)
+gg_k170:        .asciz  "granitehybrid.expert_feed_forward_length"
+gg_k171:        .asciz  "granitehybrid.expert_shared_feed_forward_length"
+gg_k172:        .asciz  "granitehybrid.expert_weights_norm"
+gg_k173:        .asciz  "granitehybrid.expert_weights_scale"
 gg_s_qwen35moe: .ascii  "qwen35moe"
 gg_k104:        .asciz  "gemma4.block_count"            // keys 1..9 of a gemma4 file
 gg_k105:        .asciz  "gemma4.context_length"
@@ -7372,10 +7566,11 @@ gg_x49:         .asciz  "ffn_up_exps.bias"
 gg_x50:         .asciz  "ffn_down_exps.bias"
 gg_x51:         .asciz  "ssm_conv1d.bias"               // granitehybrid: Mamba-2 (ssm_in: kind 44)
 gg_x52:         .asciz  "ssm_d"
+gg_x53:         .asciz  "exp_probs_b.bias"              // nemotron_h_moe: the router's choice bias
 // GGUF matrix types the loader turns into engine rows: {type, MF_*}; 0xFF ends the list
 gg_mtypes:
         .byte   0, MF_GG_F32, 1, MF_GG_F16, 30, MF_GG_BF16, 8, MF_GG_Q8_0, 10, MF_GG_Q2_K, 11, MF_GG_Q3_K
-        .byte   12, MF_GG_Q4_K, 13, MF_GG_Q5_K, 14, MF_GG_Q6_K, 6, MF_GG_Q5_0, 0xFF
+        .byte   12, MF_GG_Q4_K, 13, MF_GG_Q5_K, 14, MF_GG_Q6_K, 6, MF_GG_Q5_0, 7, MF_GG_Q5_1, 0xFF
 // GGUF tensor type numbers and names (for the refusal line); 0xFF ends the list
         .balign 16
 gg_q5_tab:                                      // gg_q5_rows: tbl selectors, then bit masks
@@ -7445,7 +7640,7 @@ gg_e_merge:     .asciz  "error: GGUF tokenizer: a merge names a token that is no
 gg_e_specials35: .asciz "error: GGUF tokenizer: a token the Qwen chat template needs is not in the vocabulary\n"
 gg_e_moe:       .asciz  "error: unsupported mixture of experts (needs 1 to 512 experts, 1 to 16 of them per token, expert widths a multiple of 256 up to 2048)\n"
 gg_e_gh:        .asciz  "error: unsupported granitehybrid file (needs head_count_kv per layer, no experts, no RoPE)\n"
-gg_e_nmmoe:     .asciz  "error: unsupported nemotron_h_moe file (Nemotron-H with experts: not yet)\n"
+gg_e_nmmoe:     .asciz  "error: unsupported nemotron_h_moe file (needs up to 512 experts, up to 16 per token, expert and shared expert widths a multiple of 32)\n"
 gg_e_nm:        .asciz  "error: unsupported nemotron_h file (needs feed_forward_length per layer, one FFN width, each FFN block after a Mamba-2 or attention block, no gate)\n"
 gg_e_ssm:       .asciz  "error: unsupported Mamba-2 shape (needs conv kernel 4, head width a multiple of 16, state size a multiple of 4, groups dividing the heads)\n"
 gg_e_lingroup:  .asciz  "error: GGUF file with fewer Gated DeltaNet key heads than value heads (export it from the Hugging Face files with scripts/export_weights.py)\n"
@@ -7465,7 +7660,7 @@ gg_e_phi3freqs: .asciz  "error: GGUF phi3 file with rope_freqs.weight, which lla
         .global gg_conv
 gg_conv:                                        // by MF_*: (x0 src, x1 dst, x2 rows, x3 K) -> engine rows
         .quad   0, gg_q8_rows, gg_q4k_rows, gg_c_q6k, gg_c_q3k, gg_c_q5k, gg_c_q2k, gg_c_q4k
-        .quad   gg_c_f32, gg_c_f16, gg_c_bf16, gg_q6_keep, gg_mx_rows, gg_q5_rows
+        .quad   gg_c_f32, gg_c_f16, gg_c_bf16, gg_q6_keep, gg_mx_rows, gg_q5_rows, gg_c_q5_1
 .macro  FMT fdec, vdec, bytes, n, d
         .quad   \fdec, \vdec
         .word   \bytes, \n, \d, 0
@@ -7485,6 +7680,7 @@ gg_fmt_tab:                                     // by MF_*, FT_*
         FMT     0, 0, 210, 256, 208             // Q6_K kept (fast mode)
         FMT     0, 0, 17, 32, 0                 // MXFP4 kept (gpt-oss's experts)
         FMT     gg_d_q5_0, 0, 22, 32, 0         // Q5_0 (to Q8_0 rows: gg_q5_rows)
+        FMT     gg_d_q5_1, 0, 24, 32, 0         // Q5_1
 gg_keys:        .quad   gg_k0, gg_k1, gg_k2, gg_k3, gg_k4, gg_k5, gg_k6, gg_k7, gg_k8, gg_k9
                 .quad   gg_k10, gg_k11, gg_k12, gg_k13, gg_k14, gg_k15, gg_k16, gg_k17, gg_k18, gg_k19
                 .quad   gg_k20, gg_k21, gg_k22, gg_k23, gg_k24, gg_k25, gg_k26, gg_k27, gg_k28, gg_k29
@@ -7501,13 +7697,14 @@ gg_keys:        .quad   gg_k0, gg_k1, gg_k2, gg_k3, gg_k4, gg_k5, gg_k6, gg_k7, 
                 .quad   gg_k130, gg_k131, gg_k132, gg_k133, gg_k134, gg_k135, gg_k136, gg_k137, gg_k138, gg_k139
                 .quad   gg_k140, gg_k141, gg_k142, gg_k143, gg_k144, gg_k145, gg_k146, gg_k147, gg_k148, gg_k149
                 .quad   gg_k150, gg_k151, gg_k152, gg_k153, gg_k154, gg_k155, gg_k156, gg_k157, gg_k158, gg_k159
-                .quad   gg_k160, gg_k161, gg_k162, gg_k163, gg_k164, gg_k165, gg_k166, gg_k167, gg_k168, 0
+                .quad   gg_k160, gg_k161, gg_k162, gg_k163, gg_k164, gg_k165, gg_k166, gg_k167, gg_k168, gg_k169
+                .quad   gg_k170, gg_k171, gg_k172, gg_k173, 0
 gg_suffixes:    .quad   gg_x0, gg_x1, gg_x2, gg_x3, gg_x4, gg_x5, gg_x6, gg_x7, gg_x8, gg_x9, gg_x10
                 .quad   gg_x11, gg_x12, gg_x13, gg_x14, gg_x15, gg_x16, gg_x17, gg_x18, gg_x19, gg_x20
                 .quad   gg_x21, gg_x22, gg_x23, gg_x24, gg_x25, gg_x26, gg_x27, gg_x28, gg_x29, gg_x30
                 .quad   gg_x31, gg_x32, gg_x33, gg_x34, gg_x35, gg_x36, gg_x37, gg_x38, gg_x39, gg_x40
                 .quad   gg_x41, gg_x42, gg_x43, gg_x44, gg_x45, gg_x46, gg_x47, gg_x48, gg_x49, gg_x50
-                .quad   gg_x51, gg_x52, 0
+                .quad   gg_x51, gg_x52, gg_x53, 0
 // FNV-1a (64 bit) of the chat templates the built-in template stands for
 gg_templates:
         .quad   0x25c53352722a3ce6              // Qwen3 (Qwen/Qwen3-0.6B-GGUF, 4100 bytes)

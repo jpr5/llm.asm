@@ -28,8 +28,9 @@
 ;   4. per expert: h = relu(up_e . x)^2, y_e = down_e . h (each row one dot on
 ;      one thread, Q8_0 rows never repacked). One token: x quantized once, the
 ;      selected experts' up rows in one pool job by (expert, block of NME_RB
-;      rows) as llama.cpp's mul_mat_id (nme_j_up, matmul_q8_0_range), then
-;      each expert's down rows (tp_matmul_q8_0, its h quantized on its own)
+;      rows) as llama.cpp's mul_mat_id (nme_j_up, matmul_q8_0_range), each h
+;      quantized on its own, then their down rows in one job the same way
+;      (nme_j_dn, matmul_q8_0_range_px on each expert's own h)
 ;   5. out[r] = fma(1, s[r], fma(w_e, y_e[r], ... fma(w_e0, y_e0[r], 0))) with
 ;      the experts in ascending id (not rank), the shared one last
 ; ============================================================================
@@ -42,6 +43,8 @@ extern g_nme_scale
 extern exp_f64
 extern quantize_x_q8_0
 extern matmul_q8_0_range
+extern matmul_q8_0_range_px
+extern quantize_x_q8_0_to
 
 %define NME_RB          32              ; rows per item of nme_j_up
 
@@ -220,6 +223,57 @@ nme_j_up:
     pop     rbx
     ret
 
+; nme_j_dn(rdi = i0, rsi = i1): pool job, items (slot, block of NME_RB rows):
+; the slot's expert's down rows against its own h (nme_xp) into nme_yk
+nme_j_dn:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    lea     rbx, [rel g_ctx]
+    mov     r12, rdi
+    mov     r13, rsi
+    mov     r15, [rel nme_up_lt]
+.lp:
+    cmp     r12, r13
+    jae     .done
+    mov     rax, r12
+    xor     edx, edx
+    div     qword [rel nme_up_nb]       ; rax = slot, rdx = block
+    mov     r14, rdx
+    lea     rsi, [rel nme_xp]
+    mov     rcx, rax
+    shl     rcx, 4
+    add     rsi, rcx                    ; its h
+    lea     rcx, [rel nme_sel]
+    mov     ecx, [rcx + rax*4]          ; expert
+    imul    rax, [rbx + CTX_DIM]
+    lea     rdx, [rel nme_yk]
+    lea     rdx, [rdx + rax*4]          ; out: the slot's dim floats
+    mov     rax, [rel g_nme_f]          ; the expert's down rows (dim of F)
+    mov     r8, rax
+    shr     r8, 4
+    add     rax, r8
+    imul    rax, [rbx + CTX_DIM]
+    imul    rax, rcx
+    mov     rdi, [r15 + GHL_EDN]
+    add     rdi, rax
+    mov     rcx, [rel g_nme_f]
+    mov     r8, r14
+    shl     r8, 5
+    lea     r9, [r8 + NME_RB]
+    call    matmul_q8_0_range_px
+    inc     r12
+    jmp     .lp
+.done:
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
 ; nme_j_rt(rdi = e0, rsi = e1): pool job, nme_logit[e] = router[e] . x for the
 ; experts [e0, e1), each dot on one thread
 nme_j_rt:
@@ -321,33 +375,59 @@ nme_tail:
     lea     rdi, [rel nme_j_up]
     mov     rsi, rax
     call    tp_run
+    ; each h = relu(up)^2, quantized on its own; the experts' down rows in one job
+    xor     r15d, r15d
+.hq:
+    cmp     r15, [rel g_nme_k]
+    jae     .hq_done
+    mov     rax, r15
+    imul    rax, [rel g_nme_f]
+    lea     rcx, [rel nme_hk]
+    lea     r13, [rcx + rax*4]          ; (x is no longer needed)
+    mov     rdi, r13
+    mov     rsi, [rel g_nme_f]
+    call    relu2_f32
+    mov     rax, r15
+    imul    rax, [rel g_nme_f]
+    lea     rdx, [rel nme_hq]
+    add     rdx, rax                    ; codes: F bytes a slot
+    shr     rax, 5
+    lea     rcx, [rel nme_hs]
+    lea     rcx, [rcx + rax*4]          ; scales: F / 32 floats
+    lea     r8, [rel nme_hsum]
+    lea     r8, [r8 + rax*4]
+    lea     r9, [rel nme_xp]
+    mov     r10, r15
+    shl     r10, 4
+    mov     [r9 + r10], rdx
+    mov     [r9 + r10 + 8], rcx
+    mov     rdi, r13
+    mov     rsi, [rel g_nme_f]
+    call    quantize_x_q8_0_to
+    inc     r15
+    jmp     .hq
+.hq_done:
+    mov     rax, [rbx + CTX_DIM]
+    shr     rax, 5                      ; NME_RB rows an item
+    mov     [rel nme_up_nb], rax
+    imul    rax, [rel g_nme_k]
+    lea     rdi, [rel nme_j_dn]
+    mov     rsi, rax
+    call    tp_run
+    ; 5. the fma chain in ascending expert id
     xor     r15d, r15d
 .e:
     cmp     r15, [rel g_nme_k]
     jae     .e_done
     lea     rax, [rel nme_ord]
     mov     eax, [rax + r15*4]          ; slot
-    lea     rcx, [rel nme_w]
-    vmovss  xmm0, [rcx + rax*4]
-    vmovss  [rsp], xmm0
-    lea     rcx, [rel nme_sel]
-    mov     ebp, [rcx + rax*4]          ; expert
-    imul    rax, [rel g_nme_f]          ; its h: nme_hk + slot * F floats
-    lea     rcx, [rel nme_hk]
-    lea     r13, [rcx + rax*4]          ; (x is no longer needed)
-    mov     rdi, r13
-    mov     rsi, [rel g_nme_f]
-    call    relu2_f32
-    mov     rdi, rbp
-    call    nme_edn
-    mov     rsi, r13
-    lea     rdx, [rel nme_y]
-    mov     rcx, [rbx + CTX_DIM]
-    mov     r8, [rel g_nme_f]
-    call    tp_matmul_q8_0
+    lea     r8, [rel nme_w]
+    lea     r8, [r8 + rax*4]
+    imul    rax, [rbx + CTX_DIM]
+    lea     rdx, [rel nme_yk]
+    lea     rdx, [rdx + rax*4]
     lea     rcx, [rel nme_acc]
-    lea     rdx, [rel nme_y]
-    NME_FMA rcx, rdx, [rsp]
+    NME_FMA rcx, rdx, [r8]
     inc     r15
     jmp     .e
 .e_done:
@@ -601,8 +681,13 @@ nme_sel:        resd NME_MAX_K
 nme_w:          resd NME_MAX_K          ; weights (rank order)
 nme_ord:        resd NME_MAX_K          ; slots in ascending expert id
 alignb 64
-nme_hk:         resd NME_MAX_F * NME_MAX_K ; one token: each slot's up rows, then h
-nme_y:          resd NME_MAX_DIM
+nme_hk:         resd NME_MAX_F * NME_MAX_K ; one token: each slot's up rows, then h,
+nme_yk:         resd NME_MAX_DIM * NME_MAX_K ; its y,
+alignb 64
+nme_hq:         resb NME_MAX_F * NME_MAX_K ; its h quantized (codes, scales, sums)
+nme_hs:         resd NME_MAX_F / 32 * NME_MAX_K
+nme_hsum:       resd NME_MAX_F / 32 * NME_MAX_K
+nme_xp:         resq 2 * NME_MAX_K      ; nme_j_dn: {codes, scales} of each slot's h
 nme_acc:        resd NME_MAX_DIM
 nme_xs:         resd NME_MAX_DIM * PREFILL_BATCH_MAX ; the FFN-normed x of each token
 nme_accb:       resd NME_MAX_DIM * PREFILL_BATCH_MAX ; nme_chunk: each token's fma chain,

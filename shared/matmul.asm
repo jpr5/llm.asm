@@ -172,6 +172,9 @@ global q8b_xsum
 %endif
 global dequant_row_q8_0
 global matmul_q8_0_range
+%if GH_ON && FAST_Q8
+global matmul_q8_0_range_px
+%endif
 global matmul_q8_0_range_any
 global matmul_q8_0_range_any_lone          ; a pool thread alone on its core (tp_alone)
 global q8b_n
@@ -993,6 +996,9 @@ q8_range_rows:
 %endif
     lea     r11, [rel q8_xq]
     lea     rbp, [rel q8_xs]
+%if GH_ON && FAST_Q8
+..@q8px_body:
+%endif
     mov     r15, rcx                    ; r15 = K
     mov     r13, rcx
     and     r13, -128                   ; r13 = K_128 = K & ~127
@@ -1054,6 +1060,29 @@ align 16
     pop     rbp
     pop     rbx
     ret
+
+%if GH_ON && FAST_Q8
+; matmul_q8_0_range_px(W, xp, out, K, r0, r1): the AVX2 rows above (each row
+; one dot, the same bytes as every 1-token Q8_0 path) on the activation
+; xp = {codes, scales} in place of q8_xq / q8_xs (nemoe.inc: each expert its
+; own h in one pool job). Q8_0 weights, fp16 or fp32 scales.
+matmul_q8_0_range_px:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    mov     r10, rsi
+    mov     rsi, r9
+    sub     rsi, r8
+    jle     q8_range_rows.exit
+    lea     rdx, [rdx + r8 * 4]
+    vpbroadcastw ymm15, [rel q8_one16]
+    mov     r11, [r10]
+    mov     rbp, [r10 + 8]
+    jmp     ..@q8px_body
+%endif
 
 %if Q8V
 ; ----------------------------------------------------------------------------

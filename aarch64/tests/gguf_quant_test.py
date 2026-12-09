@@ -26,7 +26,7 @@ import gguf_to_asmbin as ga  # noqa: E402
 
 K, ROWS = 512, 24
 HALVES = {ga.T_Q2_K: (80, 82), ga.T_Q3_K: (108,), ga.T_Q4_K: (0, 2), ga.T_Q5_K: (0, 2), ga.T_Q6_K: (208,),
-          ga.T_Q8_0: (0,)}
+          ga.T_Q8_0: (0,), ga.T_Q5_0: (0,), ga.T_Q5_1: (0, 2)}
 
 
 def blocks(rng, t):
@@ -51,6 +51,8 @@ def decoded(blk, t):
     """The float32 weights of the file's blocks, as the script has them."""
     if t == ga.T_Q8_0:
         return ga.dequant(ga.q8_rows(blk.reshape(ROWS, -1, 34)), 0, K)
+    if t == ga.T_Q5_0:
+        return ga.dequant(ga.q5_0_rows(blk.reshape(ROWS, -1, 22)), 0, K)
     if t in (ga.T_Q6_K, ga.T_Q3_K):
         v, d = (ga.q6k_ints if t == ga.T_Q6_K else ga.q3k_ints)(blk.reshape(ROWS, -1, ga.BLOCK[t][0]))
         return d.astype("<u2").view("<f2").astype(np.float32).repeat(256, axis=1) * v.astype(np.float32)
@@ -86,7 +88,7 @@ def main():
             check("%-5s decoded weights equal the gguf package's (%s)" % (name, "bit for bit" if exact else
                   "largest difference %.2g units in the last place" % (np.abs(w - ref) / ulp).max()),
                   exact or (t in (ga.T_Q3_K, ga.T_Q6_K) and bool((np.abs(w - ref) <= 2 * ulp).all())))
-        if t in (ga.T_Q8_0, ga.T_Q4_K):
+        if t in (ga.T_Q8_0, ga.T_Q4_K, ga.T_Q5_0):
             continue                                # moved, not recomputed (Q4_K to Q8_0: below)
         rows = (ga.ROWS[t](blk.reshape(ROWS, -1, ga.BLOCK[t][0])) if t in ga.ROWS else ga.f32_q8_rows(w))
         got = ga.dequant(rows, 0, K)

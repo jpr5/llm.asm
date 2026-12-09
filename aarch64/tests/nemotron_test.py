@@ -17,10 +17,11 @@ starting with "fast" runs in fast mode: checked against the reference, not byte 
                     Q8_0; untied output; pre-tokenizer pixtral, BOS
   synth-nm-k.gguf   dim 256, the same layers: ssm_in, attn_q / k / v, ffn_up Q4_K, ssm_out and
                     attn_output Q4_K, ffn_down Q6_K; tied embedding; pre-tokenizer tekken
-  synth-nme.gguf    (--files nme) nemotron_h_moe, dim 96: the F blocks are 8 experts of width 32
-                    (4 per token, sigmoid router with a choice bias, weights normalized and times
-                    2.5) beside a shared expert of width 64; the reference runs it, the engines
-                    refuse it for now
+  synth-nme.gguf    nemotron_h_moe, dim 96: the F blocks are 8 experts of width 32 (4 per token,
+                    sigmoid router with a choice bias, weights normalized and times 2.5) beside a
+                    shared expert of width 64; expert up rows Q5_0, down Q8_0, shared up Q5_1 (as
+                    the 30B-A3B's Q4_K_M file)
+  synth-nm51.gguf   synth-nm.gguf's layers with ffn_up Q5_1 (a Q5_1 matrix in a model both engines run)
 
   logits  the last position's logits after prompts of 5, 17 and 40 tokens against the reference
           with matmul inputs rounded to Q8_0 blocks (as granite_test.py)
@@ -29,7 +30,7 @@ starting with "fast" runs in fast mode: checked against the reference, not byte 
   tok     --raw texts on the pixtral / tekken files: the reference tokenizer's ids (BOS first)
   chat    -p TEXT: the ids of the file's template rendered with jinja2 (thinking off), BOS first
   refuse  an FFN block after an FFN block, FFN widths that differ, conv kernel 3, a gated FFN,
-          a nemotron_h_moe file (experts: not yet): exit 2 and the line of each
+          a nemotron_h_moe file with more experts than the engine takes: exit 2 and the line of each
 """
 import argparse
 import os
@@ -48,7 +49,7 @@ from gen_gguf import (ARR, BOOL, F32, I32, STR, T_F32, T_Q4_K, T_Q6_K, T_Q8_0, U
 import arch_ref  # noqa: E402
 import gguf_to_asmbin as ga  # noqa: E402
 
-T_Q5_0 = 6
+T_Q5_0, T_Q5_1 = 6, 7
 # Nemotron 3 Nano's template, its path for one user message: ChatML, an empty system turn, the reply
 # opened by <think></think> with thinking off
 TPL = (b"{%- set enable_thinking = enable_thinking if enable_thinking is defined else True %}"
@@ -71,7 +72,17 @@ def q5_0_tensor(rng, M, K):
     return np.concatenate([d.view(np.uint8).reshape(M, n, 2), body], axis=2).tobytes()
 
 
-MAKE = {T_Q8_0: q8_tensor, T_Q4_K: q4k_tensor, T_Q6_K: q6k_tensor, T_Q5_0: q5_0_tensor}
+def q5_1_tensor(rng, M, K):
+    """Random Q5_1 blocks: w = q * d + m, q five bits (fp16 d, fp16 m, the 32 high bits, 16 low nibbles)."""
+    n = K // 32
+    d = (rng.uniform(0.5, 1.5, (M, n, 1)) / (16 * np.sqrt(K))).astype(np.float16)
+    m = (-16 * d.astype(np.float32) * rng.uniform(0.8, 1.2, (M, n, 1))).astype(np.float16)
+    body = rng.integers(0, 256, (M, n, 20), dtype=np.uint8)
+    return np.concatenate([d.view(np.uint8).reshape(M, n, 2), m.view(np.uint8).reshape(M, n, 2), body],
+                          axis=2).tobytes()
+
+
+MAKE = {T_Q8_0: q8_tensor, T_Q4_K: q4k_tensor, T_Q6_K: q6k_tensor, T_Q5_0: q5_0_tensor, T_Q5_1: q5_1_tensor}
 
 
 def arr(key, et, items):
@@ -133,7 +144,7 @@ def build(rng, vocab, moe=False, dim=96, hidden=256, pattern=PATTERN, heads=4, k
     for k in extra:
         keys = [x for x in keys if x[0] != k[0]] + [k]
     blobs = [kv(*k) for k in keys]
-    blobs.append(arr(a + ".feed_forward_length", U32, [F * K if moe and f else f for f in ffl]))
+    blobs.append(arr(a + ".feed_forward_length", U32, [F if moe and f else f for f in ffl]))
     blobs.append(arr(a + ".attention.head_count_kv", U32, [kvh if c == "A" else 0 for c in pattern]))
 
     tens = []
@@ -172,7 +183,7 @@ def build(rng, vocab, moe=False, dim=96, hidden=256, pattern=PATTERN, heads=4, k
             f32(b + "ssm_norm.weight", (inner // G, G), 0.6, 1.4)
             mat(b + "ssm_out.weight", dim, inner, "out_proj")
         elif moe:
-            f32(b + "ffn_gate_inp.weight", (dim, E), -0.3, 0.3)
+            f32(b + "ffn_gate_inp.weight", (dim, E), -0.8, 0.8)
             f32(b + "exp_probs_b.bias", (E,), -0.1, 0.1)
             mat3(b + "ffn_up_exps.weight", F, dim, E, "up_exps")
             mat3(b + "ffn_down_exps.weight", dim, F, E, "down_exps")
@@ -230,7 +241,7 @@ def main():
     ap.add_argument("--run", default="")
     ap.add_argument("--native", action="append", default=[], help="NAME=PATH, run without --run")
     ap.add_argument("--only", default="")
-    ap.add_argument("--files", default="nm,nm-k", help="nme: the nemotron_h_moe file (not supported yet)")
+    ap.add_argument("--files", default="nm,nm-k,nme,nm51")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     only = set(a.only.split(",")) if a.only else None
@@ -252,7 +263,9 @@ def main():
                       types={"in": T_Q4_K, "q": T_Q4_K, "k": T_Q4_K, "v": T_Q4_K, "up": T_Q4_K, "emb": T_Q8_0,
                              "out_proj": T_Q4_K, "o": T_Q4_K, "down": T_Q6_K}))
     if "nme" in tags:
-        put("nme", build(rng, vocab, moe=True))
+        put("nme", build(rng, vocab, moe=True, types={"up_sh": T_Q5_1}))
+    if "nm51" in tags:
+        put("nm51", build(rng, vocab, types={"up": T_Q5_1}))
     fails = 0
     ga_files = {k: ga.GGUF(p) for k, p in files.items()}
 
@@ -344,7 +357,7 @@ def main():
                  ("widths", dict(hidden_of=lambda l: 256 if l < 4 else 512), "unsupported nemotron_h file"),
                  ("gated", dict(gated=True), "unsupported nemotron_h file"),
                  ("conv3", dict(conv=3), "unsupported Mamba-2 shape"),
-                 ("moe", dict(moe=True), "unsupported nemotron_h_moe file")]
+                 ("moe", dict(moe=True, E=520), "unsupported nemotron_h_moe file")]
         for tag, kw, needle in cases:
             p = os.path.join(a.out, "bad-nm-%s.gguf" % tag)
             open(p, "wb").write(build(rng, vocab, **kw))

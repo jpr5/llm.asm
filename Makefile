@@ -2550,9 +2550,9 @@ test-granite-cross: $(TARGET) $(A64_EXACT_TARGET) $(A64_TARGET) $(A64_FAST_TARGE
 # token at a time and in chunks, and from every exact binary given; token ids (tekken, pixtral,
 # BOS), chat ids, refusals.
 #   make test-nemotron-a64         exact and fast builds (under qemu on x86 hosts)
-#   make test-nemotron-x86         the x86 engine
+#   make test-nemotron-x86         the x86 engine (not the nemotron_h_moe file: the ARM engine only)
 #   make test-nemotron-cross       x86-64 host: the x86 engine and the ARM exact and run-time
-#                                  builds (exact mode), byte for byte
+#                                  builds (exact mode), byte for byte (the dense files)
 .PHONY: test-nemotron-a64 test-nemotron-x86 test-nemotron-cross
 test-nemotron-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
 	$(PYTHON) $(A64_DIR)/tests/nemotron_test.py --out $(BUILD)/nemotron --run "$(A64_RUN)" \
@@ -2561,13 +2561,13 @@ test-nemotron-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
 test-nemotron-x86: $(TARGET)
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
 	$(PYTHON) $(A64_DIR)/tests/nemotron_test.py --out $(BUILD)/nemotron-x86 --run "$(X86_RUN)" --bin x86=$(TARGET) \
-		--bin "fastx86=$(TARGET) --fast" $(NEMOTRON_TEST_ARGS)
+		--bin "fastx86=$(TARGET) --fast" --files nm,nm-k,nm51 $(NEMOTRON_TEST_ARGS)
 
 test-nemotron-cross: $(TARGET) $(A64_EXACT_TARGET) $(A64_TARGET) $(A64_FAST_TARGET)
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ runs the x86 binary: x86_64 host only"; exit 1; }
 	$(PYTHON) $(A64_DIR)/tests/nemotron_test.py --out $(BUILD)/nemotron-cross --run "$(A64_RUN)" \
 		--bin exact=$(A64_EXACT_TARGET) --bin rt=$(A64_TARGET) --native x86=$(TARGET) \
-		--bin fast=$(A64_FAST_TARGET) --native "fastx86=$(TARGET) --fast" $(NEMOTRON_TEST_ARGS)
+		--bin fast=$(A64_FAST_TARGET) --native "fastx86=$(TARGET) --fast" --files nm,nm-k,nm51 $(NEMOTRON_TEST_ARGS)
 
 # Gemma 4 dense (GGUF gemma4): small generated files (sliding-window and global layers,
 # softcapping, a BPE vocabulary with merges; one of Q4_K, Q5_K and Q6_K matrices) against a

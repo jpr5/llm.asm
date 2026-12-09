@@ -156,6 +156,7 @@ extern pt_nomarks                       ; pretok.asm: a qwen3next file takes Qwe
 %define GT_F16          1
 %define GT_Q8_0         8
 %define GT_Q5_0         6
+%define GT_Q5_1         7
 %define GT_Q2_K         10
 %define GT_Q3_K         11
 %define GT_Q4_K         12
@@ -6696,6 +6697,8 @@ gg_fdec:
     je      .bf16
     cmp     ecx, GT_Q2_K
     je      .q2k
+    cmp     ecx, GT_Q5_1
+    je      .q51
     mov     r12, rsi
     mov     r13, rdi
     shr     ebx, 8                      ; super-blocks
@@ -6843,6 +6846,41 @@ gg_fdec:
     inc     ebp
     cmp     ebp, ebx
     jb      .f16_lp
+    jmp     .ret
+.q51:                                   ; Q5_1: d at 0, m at 2, high bits at 4, codes at 8:
+    mov     r12, rsi                    ; q * d + m (a product, then a sum; no fused
+    mov     r13, rdi                    ; multiply-add), as aarch64/gguf.s gg_d_q5_1
+    shr     ebx, 5
+.q51_b:
+    call    .dmin
+    movss   xmm4, [rsp]
+    movss   xmm5, [rsp + 4]
+    mov     r14d, [r12 + 4]
+    xor     r9d, r9d
+.q51_w:
+    mov     eax, r9d
+    and     eax, 15
+    movzx   eax, byte [r12 + 8 + rax]
+    mov     ecx, eax
+    shr     ecx, 4
+    cmp     r9d, 16
+    cmovae  eax, ecx
+    and     eax, 15
+    bt      r14d, r9d
+    jnc     .q51_lo
+    or      eax, 16
+.q51_lo:
+    cvtsi2ss xmm0, eax
+    mulss   xmm0, xmm4
+    addss   xmm0, xmm5
+    movss   [r13 + r9*4], xmm0
+    inc     r9d
+    cmp     r9d, 32
+    jb      .q51_w
+    add     r12, 24
+    add     r13, 128
+    dec     ebx
+    jnz     .q51_b
     jmp     .ret
 .bf16:
     xor     ecx, ecx
@@ -8934,6 +8972,8 @@ gg_fmt:
     db GT_Q8_0, 34
     dw 32
     db GT_Q5_0, 22
+    dw 32
+    db GT_Q5_1, 24
     dw 32
     db GT_Q2_K, 84
     dw 256

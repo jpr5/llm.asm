@@ -41,6 +41,11 @@ jobs:
         run: make all
       - name: make check-all
         run: make check-all
+      - name: AVX1=1 and FAST_Q8=0 builds assemble; AVX1 has no AVX2, FMA or F16C (make isa-check)
+        run: |
+          make -j"$(nproc)" BUILD=build/avx1 AVX1=1 inference os isa-check build/avx1/test_math build/avx1/test_q4
+          make -j"$(nproc)" BUILD=build/fq0 FAST_Q8=0 inference os test-math
+          make -j"$(nproc)" BUILD=build/fq0-avx1 FAST_Q8=0 AVX1=1 inference os isa-check
       - name: ARM64 bare-metal image assembles with the runner's cross binutils
         run: |
           sudo apt-get install -y --no-install-recommends binutils-aarch64-linux-gnu
@@ -56,6 +61,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends python3-numpy
           python3 scripts/test_math.py
           make test-q4
+          python3 scripts/test_math.py build/avx1/test_math
+          python3 scripts/test_math.py build/fq0/test_math
+          python3 scripts/test_q4.py --bin build/avx1/test_q4 --avx1
       - name: scripts/tie check and the template rewrite (make test-tie)
         run: |
           sudo apt-get install -y --no-install-recommends python3-jinja2

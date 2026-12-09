@@ -3268,7 +3268,7 @@ softplus below -110 (log(1 + exp(v)) is 0 in f64 there) and for dA below
 -110 (exp is 0 in f32 there), the values llama.cpp's `expf` gives; Granite's
 bytes are unchanged.
 
-### Experts (`nemotron_h_moe`: Nemotron 3 Nano 30B-A3B; ARM engine)
+### Experts (`nemotron_h_moe`: Nemotron 3 Nano 30B-A3B)
 
 The 30B-A3B's FFN blocks are mixtures: 128 experts of 1856, 6 per token,
 beside a shared expert of 3712; dim 2688, 52 layers (23 Mamba-2, 6
@@ -3298,8 +3298,16 @@ Q8_0 rows (1856 and 2688 are no multiples of 256), turned into Q8_0 rows
 with no arithmetic, the shared expert's up rows Q5_1 (through float32,
 `gg_d_q5_1`, then the exporter's rule): about 31 GB in memory.
 
-The x86 engine refuses `nemotron_h_moe` for now: its `moe.inc` belongs to
-the Qwen3.5 build, and Nemotron-H runs in the default build.
+The x86 engine runs them in `shared/nemoe.inc`, in the default build beside
+`granite.inc` (its `moe.inc` belongs to the Qwen3.5 build, which has no
+Mamba-2 layers). The experts sit past the image (`gg_nme_ext`; the router,
+`exp_probs_b`, up and down rows per FFN block in `g_gh_lt`), the shared
+expert in the dense FFN's place. The dense FFN computes `s`; `nme_tail`
+(one token) and `nme_chunk` (a prompt chunk) add the experts with steps 1-3
+above and the fma chain in ascending expert id, the shared expert last. A
+chunk goes expert by expert, the expert's tokens through one batched matmul
+(`bb_matmul`, each row the bytes of `tp_matmul_q8_0`), so every row's bytes
+are those of one token at a time on both engines.
 
 ## Not tested, or open
 

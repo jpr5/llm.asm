@@ -18,7 +18,8 @@
 ;                       the bytes of tp_matmul_q8_0 per token), into each
 ;                       token's fma chain
 ; Per token:
-;   1. l_e = router[e] . x (dot_f32_avx2); p_e = (float)(1 / (1 + exp_f64(-l_e)));
+;   1. l_e = router[e] . x (dot_f32_avx2; a pool job split by expert only, as
+;      llama.cpp's router matmul and the ARM engine's moe_range kind 0); p_e = (float)(1 / (1 + exp_f64(-l_e)));
 ;      the choice by p_e + exp_probs_b[e]
 ;   2. top-k by (score descending, expert id ascending); -0 counts as +0, NaN
 ;      as -inf
@@ -53,18 +54,19 @@ nme_route:
     push    r13
     sub     rsp, 8
     mov     r13, rsi
-    ; 1. sigmoid probabilities; the scores
+    ; 1. the router's logits (nme_j_rt), sigmoid probabilities, the scores
+    mov     [rel nme_rt_x], rsi
+    mov     rax, [r12 + GHL_ROUT]
+    mov     [rel nme_rt_w], rax
+    lea     rdi, [rel nme_j_rt]
+    mov     rsi, [rel g_nme_e]
+    call    tp_run
     xor     ebp, ebp
 .p:
     cmp     rbp, [rel g_nme_e]
     jae     .p_done
-    mov     rdi, rbp
-    imul    rdi, [rbx + CTX_DIM]
-    shl     rdi, 2
-    add     rdi, [r12 + GHL_ROUT]
-    mov     rsi, r13
-    mov     rdx, [rbx + CTX_DIM]
-    call    dot_f32_avx2
+    lea     rax, [rel nme_logit]
+    vmovss  xmm0, [rax + rbp*4]
     vcvtss2sd xmm0, xmm0, xmm0
     vxorpd  xmm0, xmm0, [rel nme_dsign]
     call    exp_f64
@@ -161,6 +163,35 @@ nme_route:
     add     rsp, 8
     pop     r13
     pop     rbp
+    ret
+
+; nme_j_rt(rdi = e0, rsi = e1): pool job, nme_logit[e] = router[e] . x for the
+; experts [e0, e1), each dot on one thread
+nme_j_rt:
+    push    rbx
+    push    r12
+    push    r13
+    lea     rbx, [rel g_ctx]
+    mov     r12, rdi
+    mov     r13, rsi
+.lp:
+    cmp     r12, r13
+    jae     .done
+    mov     rdi, r12
+    imul    rdi, [rbx + CTX_DIM]
+    shl     rdi, 2
+    add     rdi, [rel nme_rt_w]
+    mov     rsi, [rel nme_rt_x]
+    mov     rdx, [rbx + CTX_DIM]
+    call    dot_f32_avx2
+    lea     rax, [rel nme_logit]
+    vmovss  [rax + r12*4], xmm0
+    inc     r12
+    jmp     .lp
+.done:
+    pop     r13
+    pop     r12
+    pop     rbx
     ret
 
 ; NME_FMA dst, src, weight (memory, f32): dst[0 .. dim) = fma(src, w, dst), one
@@ -494,6 +525,10 @@ nme_one:        dd 0x3F800000
 
 section .bss
 alignb 64
+nme_rt_w:       resq 1                  ; nme_j_rt: the router, x
+nme_rt_x:       resq 1
+alignb 64
+nme_logit:      resd NME_MAX_E          ; the router's logits
 nme_prob:       resd NME_MAX_E          ; sigmoid of the router's logits
 nme_sc:         resd NME_MAX_E          ; the choice scores (plus exp_probs_b)
 nme_lv:         resd NME_MAX_K          ; the top-k list: scores, ids (rank order)

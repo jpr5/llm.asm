@@ -797,9 +797,9 @@ An Apple M5 Max (Linux arm64 container, 18 CPUs, `--fast`), the same script, whi
 
 ## Nemotron 3 Nano 30B-A3B (experts)
 
-Unsloth's `Nemotron-3-Nano-30B-A3B-Q4_K_M.gguf`, `scripts/bench/reproduce.sh` with the file pinned in `pins.tsv` (`MODELS=nemotron-3-nano-30b-a3b-q4_k_m THREADS="1 8 16" ROUNDS=2`), ARM engine, exact mode: prompt = reading `prompt.txt` (505 tokens) against `llama-bench -p 505`; decode = 64 tokens against `llama-bench -n 64`; median of 2 interleaved rounds, TIE / llama.cpp b12855, tok/s.
+Unsloth's `Nemotron-3-Nano-30B-A3B-Q4_K_M.gguf`, pinned in `pins.tsv`, exact mode: prompt = reading `prompt.txt` (505 tokens) against `llama-bench -p 505`; decode = 64 tokens against `llama-bench -n 64`; TIE / llama.cpp b12855, tok/s.
 
-r7g.4xlarge (Graviton3, 16 vCPU):
+r7g.4xlarge (Graviton3, 16 vCPU), ARM engine, `scripts/bench/reproduce.sh` (`MODELS=nemotron-3-nano-30b-a3b-q4_k_m THREADS="1 8 16" ROUNDS=2`), median of 2 interleaved rounds:
 
 | threads | prompt | decode |
 |---:|---:|---:|
@@ -808,6 +808,16 @@ r7g.4xlarge (Graviton3, 16 vCPU):
 | 16 | 145 / 71.0 | 49.8 / 44.4 |
 
 The A/A spread was 1.3% or less. TIE wrote the same text at every thread count and round, as did llama.cpp.
+
+r7i.4xlarge (Xeon, Sapphire Rapids, 16 vCPU), x86 engine (experts as the file's Q5_0), the same prompt and length per run (`-p` with `prompt.txt`, `-n 64`), mean of 2 interleaved rounds at 8 and 16 threads, one run at 1; llama.cpp `llama-bench -r 3`, not run at 1 thread:
+
+| threads | prompt | decode |
+|---:|---:|---:|
+| 1 | 25.1 / — | 3.98 / — |
+| 8 | 146 / 71.5 | 27.1 / 21.4 |
+| 16 | 143 / 75.9 | 30.1 / 28.1 |
+
+The two rounds were within 2% of each other on every row.
 
 ## x86, SmolLM2 and Granite 3.x
 

@@ -3305,9 +3305,17 @@ Mamba-2 layers). The experts sit past the image (`gg_nme_ext`; the router,
 expert in the dense FFN's place. The dense FFN computes `s`; `nme_tail`
 (one token) and `nme_chunk` (a prompt chunk) add the experts with steps 1-3
 above and the fma chain in ascending expert id, the shared expert last. A
-chunk goes expert by expert, the expert's tokens through one batched matmul
-(`bb_matmul`, each row the bytes of `tp_matmul_q8_0`), so every row's bytes
-are those of one token at a time on both engines.
+chunk routes its tokens in one pool job, then goes expert by expert, the
+expert's tokens through one batched matmul, so every row's bytes are those
+of one token at a time on both engines. Where the file has Q5_0 the x86
+engine keeps it (as llama.cpp does: about 25.6 GB resident against the ARM
+engine's 32.7), its bits rearranged at load (`gg_q5p_row`: four blocks'
+nibbles in 64 bytes, the high bits inverted beside them, then the scales)
+and its integer block sums those of the Q8_0 rows: `sum(q * x) - 16 *
+sum(x)`. One token reads it with `matmul_q5_0_range_px` (AVX-512 VNNI or
+AVX2), a chunk with `q5f_amx_range` (the A5 AMX kernel, the A tiles loaded
+from a staging of decoded blocks) or rows widened for the other batched
+kernels.
 
 ## Not tested, or open
 

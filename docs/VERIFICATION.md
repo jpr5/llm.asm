@@ -323,6 +323,18 @@ Unsloth's `Nemotron-3-Nano-30B-A3B-Q4_K_M.gguf` (`unsloth/Nemotron-3-Nano-30B-A3
 
 Not run on this tree: the x86 cross suites of the other families (`test-granite-cross`, `test-gemma-cross`, `test-gptoss-cross`), `test-cpu-line`, `test-fast-e2e-*`, `test-q4kv`, the Qwen3-Next MoE tests.
 
+## Nemotron 3 Nano 30B-A3B (experts): real file, x86-64 against ARM64
+
+The same file (sha256 checked on the machine), r7i.4xlarge (Sapphire Rapids, AVX-512 and AMX, 16 vCPU), the x86 default build (`make inference`). The experts stay Q5_0 where the file has Q5_0 (the up rows of every block, the down rows of 12), read with the integer block sums of their Q8_0 rows; the other 11 blocks' down rows are Q8_0.
+
+| Check | Where | Result |
+|---|---|---|
+| Exact mode at 1, 4 and 16 threads, prompt in chunks and one token at a time | r7i.4xlarge | the ARM64 hashes above (`a567e8b75c006cc4`, `ebba5f468dac6e6c`, `e62cd9a354ebbf4d`) on every run |
+| The 4B and granite-4.0-h-micro Q4_K_M on the same tree and machine, exact mode (4B at 1, 4 and 16 threads, micro at 1 and 16), chunks and one token at a time | the same | their hashes above, unchanged |
+| Generated files, `make test-nemotron-cross` (now with `synth-nme5.gguf`: Q5_0 up and down experts, whole four-block groups and tail blocks) and `make test-granite-cross` | x86-64 (2 vCPU Sapphire Rapids cloud host, AVX-512 and AMX) with ARM64 under qemu | pass; every exact binary gives the same bytes |
+| The generated `nemotron_h_moe` files with Q5_0 experts at 1 and 3 threads and one token at a time, in exact mode, `--fast` and `--kernel avx2`, against the build that widened them to Q8_0 at load | the same | the same bytes on every run |
+| `make AVX1=1 isa-check`, `make FAST_Q8=0 AVX1=1 isa-check` | the same | no instruction past AVX1 in either binary |
+
 ## Decisions: `/v1/decide`, `logprobs`, `logit_bias`
 
 | Check | Where | Result |
@@ -555,7 +567,7 @@ Engines:
 - Qwen3.5: the bare-metal Qwen3.5 kernel of upstream (builds, not booted); Qwen3.5-4B as a chat model and Qwen3.5-9B; sampling with `--temp` on real weights; `verify_export_qwen35.py`, upstream's `ref_numpy.py` and `verify_qwen35.py`; the RSS test and the pool stress driver with DeltaNet jobs; a kernel table tuned for Qwen3.5.
 - NaN / Inf inputs to the four Qwen3.5 math kernels, and overflow inside `conv4_step_avx2` and `deltanet_head_avx2`: their golden vectors are finite, because inf - inf gives a default NaN whose sign differs between x86 and A64 ([aarch64/DESIGN.md](../aarch64/DESIGN.md), "Exactness notes").
 - Granite 4.0-H (Mamba-2): speculative decoding, the worker's SCORE and POINT, slots and the server on these files (ARM64: the state copies are in place, not run; x86-64: one sequence, SPEC refused); `--kv q8`; contexts past a few hundred tokens; Graviton2 and 5, Apple hardware other than the M5 VM, AVX2-only x86; granite-4.0-h-1b against llama.cpp's logits; x86-64 fast mode against ARM64 fast mode on the real files. Granite 4.1 and 4.2: the real files on the x86-64 engine (only the generated files of `make test-granite-cross` ran: pre-tokenizers, templates, an untied head); the 8B and 30B files; the server's rendering of template kinds 14 to 16 against a live engine.
-- Nemotron 3 Nano 4B: the server, slots, batched decode, speculative decoding and the worker's SCORE and POINT on it; `--kv q8`; contexts past the 505-token benchmark prompt; AMD and AVX2-only x86 hardware (the AVX2 kernels ran under Rosetta 2 only, one token at a time); fast mode compared across architectures. Nemotron 3 Nano 30B-A3B: the real file on the x86 engine (generated files only), the server, fast mode on the real file, Graviton4 and x86 hardware. The x86 engine's prompt chunks with any Mamba-2 model under Rosetta 2 (a bus error).
+- Nemotron 3 Nano 4B: the server, slots, batched decode, speculative decoding and the worker's SCORE and POINT on it; `--kv q8`; contexts past the 505-token benchmark prompt; AMD and AVX2-only x86 hardware (the AVX2 kernels ran under Rosetta 2 only, one token at a time); fast mode compared across architectures. Nemotron 3 Nano 30B-A3B: the server, fast mode and `--fast-prompt` on the real file, Graviton4, AMD and AVX2-only x86, prompts past 505 tokens on x86. The x86 engine's prompt chunks with any Mamba-2 model under Rosetta 2 (a bus error).
 
 Bare-metal image (the full list is in [BAREMETAL.md](BAREMETAL.md#not-tested-and-limits)):
 

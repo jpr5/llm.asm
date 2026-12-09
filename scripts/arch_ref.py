@@ -763,8 +763,8 @@ def forward(g, ids, aq=False, verbose=True, kv16=False):
         for t in range(h.shape[0]):
             top = np.argsort(-sel[t], kind="stable")[:k]
             w = prob[t, top]
-            if norm_w:
-                w = w / w.sum()
+            if norm_w:                               # llama.cpp clamps the sum at 2^-14
+                w = w / max(w.sum(), 6.103515625e-5)
             w = w * scale
             for j, e in enumerate(top):
                 out[t] += w[j] * mm(dn_all[e], relu2(mm(up_all[e], h[t:t + 1])))[0]

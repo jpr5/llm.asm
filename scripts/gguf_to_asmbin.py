@@ -55,12 +55,13 @@ HT_BITS, FIB_MULT = 19, 0x9E3779B97F4A7C15
 HT_SIZE, HT_MASK = 1 << HT_BITS, (1 << HT_BITS) - 1
 MAX_SEQ_LEN = 4096                      # export_weights.py's default
 T_F32, T_F16, T_Q8_0, T_Q2_K, T_Q3_K, T_Q4_K, T_Q5_K, T_Q6_K, T_BF16 = 0, 1, 8, 10, 11, 12, 13, 14, 30
-T_Q5_0 = 6
+T_Q5_0, T_Q5_1 = 6, 7
 # bytes of a block in the file and weights in it
 BLOCK = {T_F32: (4, 1), T_F16: (2, 1), T_BF16: (2, 1), T_Q8_0: (34, 32), T_Q2_K: (84, 256), T_Q3_K: (110, 256),
-         T_Q4_K: (144, 256), T_Q5_K: (176, 256), T_Q6_K: (210, 256), T_Q5_0: (22, 32)}
+         T_Q4_K: (144, 256), T_Q5_K: (176, 256), T_Q6_K: (210, 256), T_Q5_0: (22, 32),
+         T_Q5_1: (24, 32)}
 SRC_ROW = {t: (lambda K, b=b, n=n: K // n * b) for t, (b, n) in BLOCK.items()}
-TYPE_NAMES = {0: "F32", 1: "F16", 2: "Q4_0", 6: "Q5_0", 8: "Q8_0", 10: "Q2_K", 11: "Q3_K", 12: "Q4_K", 13: "Q5_K", 14: "Q6_K",
+TYPE_NAMES = {0: "F32", 1: "F16", 2: "Q4_0", 6: "Q5_0", 7: "Q5_1", 8: "Q8_0", 10: "Q2_K", 11: "Q3_K", 12: "Q4_K", 13: "Q5_K", 14: "Q6_K",
               30: "BF16"}
 SCALARS = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}
 TOK_NORMAL, TOK_CONTROL, TOK_USER, TOK_UNUSED = 1, 3, 4, 5
@@ -285,6 +286,13 @@ def float_rows(blk, t):
         return (blk.copy().view("<u2").astype(np.uint32) << 16).view(np.float32)
     b = blk.reshape(n, -1, BLOCK[t][0])
     nsb = b.shape[1]
+    if t == T_Q5_1:                     # q * d + m, q five bits (a product, then a sum)
+        d, m = half(b[:, :, 0:2]), half(b[:, :, 2:4])
+        qh = b[:, :, 4:8].copy().view("<u4")[..., 0].astype(np.uint32)
+        qs = b[:, :, 8:24].astype(np.uint32)
+        hi = (qh[..., None] >> np.arange(32, dtype=np.uint32)) & 1
+        q = (np.concatenate([qs & 15, qs >> 4], axis=2) | (hi << 4)).astype(np.float32)
+        return (q * d + m).astype(np.float32).reshape(n, nsb * 32)
     if t in (T_Q4_K, T_Q5_K):
         d, dmin = half(b[:, :, 0:2]), half(b[:, :, 2:4])
         sc, mn = k4_scales(b[:, :, 4:16])

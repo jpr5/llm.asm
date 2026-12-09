@@ -22,6 +22,8 @@ starting with "fast" runs in fast mode: checked against the reference, not byte 
                     shared expert of width 64; expert up rows Q5_0, down Q8_0, shared up Q5_1 (as
                     the 30B-A3B's Q4_K_M file)
   synth-nm51.gguf   synth-nm.gguf's layers with ffn_up Q5_1 (a Q5_1 matrix in a model both engines run)
+  synth-nme5.gguf   synth-nme.gguf at dim 288, experts of width 160, up and down rows Q5_0 (whole
+                    four-block groups and a tail in both)
 
   logits  the last position's logits after prompts of 5, 17 and 40 tokens against the reference
           with matmul inputs rounded to Q8_0 blocks (as granite_test.py)
@@ -241,7 +243,7 @@ def main():
     ap.add_argument("--run", default="")
     ap.add_argument("--native", action="append", default=[], help="NAME=PATH, run without --run")
     ap.add_argument("--only", default="")
-    ap.add_argument("--files", default="nm,nm-k,nme,nm51")
+    ap.add_argument("--files", default="nm,nm-k,nme,nm51,nme5")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     only = set(a.only.split(",")) if a.only else None
@@ -266,6 +268,8 @@ def main():
         put("nme", build(rng, vocab, moe=True, types={"up_sh": T_Q5_1}))
     if "nm51" in tags:
         put("nm51", build(rng, vocab, types={"up": T_Q5_1}))
+    if "nme5" in tags:
+        put("nme5", build(rng, vocab, moe=True, dim=288, F=160, types={"up_sh": T_Q5_1, "down_exps": T_Q5_0}))
     fails = 0
     ga_files = {k: ga.GGUF(p) for k, p in files.items()}
 

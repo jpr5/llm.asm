@@ -26,11 +26,16 @@
 ;   3. w_j = p of the j-th choice; S their float sum in rank order, at least
 ;      2^-14; w_j = w_j / S (expert_weights_norm), then w_j * expert_weights_scale
 ;   4. per expert: h = relu(up_e . x)^2, y_e = down_e . h (each row one dot on
-;      one thread, Q8_0 rows never repacked). One token: x quantized once, the
-;      selected experts' up rows in one pool job by (expert, block of NME_RB
-;      rows) as llama.cpp's mul_mat_id (nme_j_up, matmul_q8_0_range), each h
-;      quantized on its own, then their down rows in one job the same way
-;      (nme_j_dn, matmul_q8_0_range_px on each expert's own h)
+;      one thread). Experts stay Q5_0 where the file has Q5_0, as llama.cpp
+;      keeps them (the bits rearranged at load: matmul.asm, ET_Q5), Q8_0 rows
+;      otherwise (GHL_EWT). One token: x quantized once, the selected experts'
+;      up rows in one pool job by (expert, block of NME_RB rows) as
+;      llama.cpp's mul_mat_id (nme_j_up: matmul_q8_0_range, or
+;      matmul_q5_0_range_px on Q5_0 rows: the bytes of their Q8_0 rows), each
+;      h quantized on its own, then their down rows in one job the same way
+;      (nme_j_dn, on each expert's own h). A prompt chunk reads Q5_0 rows on
+;      the A5 AMX kernel through a staging of decoded blocks, or widens them a
+;      block of rows at a time for the other batched kernels (nme_bbm)
 ;   5. out[r] = fma(1, s[r], fma(w_e, y_e[r], ... fma(w_e0, y_e0[r], 0))) with
 ;      the experts in ascending id (not rank), the shared one last
 ; ============================================================================
@@ -44,9 +49,28 @@ extern exp_f64
 extern quantize_x_q8_0
 extern matmul_q8_0_range
 extern matmul_q8_0_range_px
+extern matmul_q5_0_range_px
+extern q5_batch_any
+extern q8_xp
 extern quantize_x_q8_0_to
 
 %define NME_RB          32              ; rows per item of nme_j_up
+
+; NME_ROWB reg, type byte: reg = the bytes of an expert row of reg weights,
+; Q8_0 rows (K + K / 16) or, the byte non-zero, Q5_0 blocks (K / 32 * 22).
+; Clobbers r8 (reg not r8).
+%macro NME_ROWB 2
+    cmp     byte %2, 0
+    jne     %%q5
+    mov     r8, %1
+    shr     r8, 4
+    add     %1, r8
+    jmp     %%e
+%%q5:
+    shr     %1, 5
+    imul    %1, %1, 22
+%%e:
+%endmacro
 
 section .text
 
@@ -200,19 +224,24 @@ nme_j_up:
     lea     rdx, [rel nme_hk]
     lea     rdx, [rdx + rax*4]          ; out: the slot's F floats
     mov     rax, [rbx + CTX_DIM]        ; the expert's up rows (F of dim)
-    mov     r8, rax
-    shr     r8, 4
-    add     rax, r8
+    NME_ROWB rax, [r15 + GHL_EWT]
     imul    rax, [rel g_nme_f]
     imul    rax, rcx
     mov     rdi, [r15 + GHL_EUP]
     add     rdi, rax
-    xor     esi, esi
     mov     rcx, [rbx + CTX_DIM]
     mov     r8, r14
     shl     r8, 5                       ; r0 = block * NME_RB
     lea     r9, [r8 + NME_RB]
+    cmp     byte [r15 + GHL_EWT], 0
+    jne     .q5
+    xor     esi, esi
     call    matmul_q8_0_range
+    inc     r12
+    jmp     .lp
+.q5:
+    lea     rsi, [rel q8_xp]            ; Q5_0 rows as in the file
+    call    matmul_q5_0_range_px
     inc     r12
     jmp     .lp
 .done:
@@ -252,9 +281,7 @@ nme_j_dn:
     lea     rdx, [rel nme_yk]
     lea     rdx, [rdx + rax*4]          ; out: the slot's dim floats
     mov     rax, [rel g_nme_f]          ; the expert's down rows (dim of F)
-    mov     r8, rax
-    shr     r8, 4
-    add     rax, r8
+    NME_ROWB rax, [r15 + GHL_EWT + 1]
     imul    rax, [rbx + CTX_DIM]
     imul    rax, rcx
     mov     rdi, [r15 + GHL_EDN]
@@ -263,7 +290,13 @@ nme_j_dn:
     mov     r8, r14
     shl     r8, 5
     lea     r9, [r8 + NME_RB]
+    cmp     byte [r15 + GHL_EWT + 1], 0
+    jne     .q5
     call    matmul_q8_0_range_px
+    inc     r12
+    jmp     .lp
+.q5:
+    call    matmul_q5_0_range_px
     inc     r12
     jmp     .lp
 .done:
@@ -448,27 +481,74 @@ nme_tail:
     pop     rbx
     ret
 
-; nme_eup(rdi = expert) -> rdi = its up rows (F of dim); nme_edn: its down
-; rows (dim of F). r12 = layer entry, rbx = g_ctx. Leaf; clobbers rax, rcx.
+; nme_eup(rdi = expert) -> rdi = its up rows (F of dim), dl = their GHL_EWT
+; byte; nme_edn: its down rows (dim of F). r12 = layer entry, rbx = g_ctx.
+; Leaf; clobbers rax, r8.
 nme_eup:
     mov     rax, [rbx + CTX_DIM]
-    mov     rcx, rax
-    shr     rcx, 4
-    add     rax, rcx
+    NME_ROWB rax, [r12 + GHL_EWT]
     imul    rax, [rel g_nme_f]
     imul    rax, rdi
     mov     rdi, [r12 + GHL_EUP]
     add     rdi, rax
+    mov     dl, [r12 + GHL_EWT]
     ret
 nme_edn:
     mov     rax, [rel g_nme_f]
-    mov     rcx, rax
-    shr     rcx, 4
-    add     rax, rcx
+    NME_ROWB rax, [r12 + GHL_EWT + 1]
     imul    rax, [rbx + CTX_DIM]
     imul    rax, rdi
     mov     rdi, [r12 + GHL_EDN]
     add     rdi, rax
+    mov     dl, [r12 + GHL_EWT + 1]
+    ret
+
+; nme_bbm(rdi = W, rcx = K, r8 = out, r9 = out stride, rax = M rows, dl =
+; their GHL_EWT byte): bb_matmul. Q5_0 rows: a pool job by NME_RB rows on
+; q5_batch_any (the A5 AMX kernel on the rows as they are, or rows widened
+; to Q8_0 for the other batched kernels), so the bytes of Q8_0 rows.
+nme_bbm:
+    test    dl, dl
+    jz      bb_matmul
+    sub     rsp, 8
+    mov     [rel nme_bw], rdi
+    mov     [rel nme_bk], rcx
+    mov     [rel nme_bo], r8
+    mov     [rel q8b_out_stride], r9
+    mov     rdx, [rel bb_n]
+    mov     [rel q8b_n], rdx            ; workers run the batched kernels
+    shr     rax, 5
+    lea     rdi, [rel nme_j_bb]
+    mov     rsi, rax
+    call    tp_run
+    mov     qword [rel q8b_n], 0
+    add     rsp, 8
+    ret
+
+; nme_j_bb(rdi = i0, rsi = i1): pool job of nme_bbm, items blocks of NME_RB rows
+nme_j_bb:
+    push    r12
+    push    r13
+    sub     rsp, 8
+    mov     r12, rdi
+    mov     r13, rsi
+.lp:
+    cmp     r12, r13
+    jae     .done
+    mov     rdi, [rel nme_bw]
+    xor     esi, esi
+    mov     rdx, [rel nme_bo]
+    mov     rcx, [rel nme_bk]
+    mov     r8, r12
+    shl     r8, 5
+    lea     r9, [r8 + NME_RB]
+    call    q5_batch_any
+    inc     r12
+    jmp     .lp
+.done:
+    add     rsp, 8
+    pop     r13
+    pop     r12
     ret
 
 nme_chunk:
@@ -574,7 +654,7 @@ nme_chunk:
     mov     r9, [rel g_nme_f]
     shl     r9, 2
     mov     rax, [rel g_nme_f]
-    call    bb_matmul
+    call    nme_bbm
     xor     r14d, r14d
 .h:
     cmp     r14, r13
@@ -600,7 +680,7 @@ nme_chunk:
     mov     r9, [rbx + CTX_DIM]
     shl     r9, 2
     mov     rax, [rbx + CTX_DIM]
-    call    bb_matmul
+    call    nme_bbm
     ; each token's chain: acc_t = fma(y_j, w_j, acc_t)
     xor     r14d, r14d
 .acc:
@@ -672,6 +752,9 @@ nme_up_lt:      resq 1                  ; nme_j_up: the layer entry, blocks per 
 nme_up_nb:      resq 1
 nme_rt_w:       resq 1                  ; nme_j_rt: the router, x
 nme_rt_x:       resq 1
+nme_bw:         resq 1                  ; nme_j_bb: the Q5_0 rows, K, out
+nme_bk:         resq 1
+nme_bo:         resq 1
 alignb 64
 nme_logit:      resd NME_MAX_E          ; the router's logits
 nme_prob:       resd NME_MAX_E          ; sigmoid of the router's logits

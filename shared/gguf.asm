@@ -171,6 +171,7 @@ extern pt_nomarks                       ; pretok.asm: a qwen3next file takes Qwe
 %define ET_Q8           0               ; engine row types
 %define ET_Q4K          2
 %define ET_Q6K          3               ; Q6_K rows as in the file (HDR_FLAG_Q4_PL layers)
+%define ET_Q5           6               ; Q5_0 rows, bits rearranged (gg_q5p_row; nemotron_h_moe experts)
 
 ; tensor records (gg_tens): layer * TN_PER_LAYER + kind, then the embedding, the final norm
 %define TN_OFF          0               ; offset in the data section
@@ -6032,6 +6033,8 @@ gg_e_mat:
     mov     eax, r12d                   ; bytes of an engine row: K or K / 2, then K / 16
     cmp     r13d, ET_Q6K
     je      .q6
+    cmp     r13d, ET_Q5
+    je      .q5
     test    r13d, r13d
     jz      .q8
     shr     eax, 1
@@ -6043,6 +6046,10 @@ gg_e_mat:
 .q6:
     shr     eax, 8                      ; Q6_K: K / 256 blocks of 210 bytes
     imul    eax, eax, 210
+    jmp     .rows
+.q5:
+    shr     eax, 5                      ; Q5_0: K / 32 blocks of 22 bytes
+    imul    eax, eax, 22
 .rows:
     imul    rax, rbp
     add     [rel gg_wpos], rax
@@ -6490,6 +6497,8 @@ gg_rows:
     mov     eax, r12d
     cmp     r13d, ET_Q6K
     je      .q6
+    cmp     r13d, ET_Q5
+    je      .q5
     test    r13d, r13d
     jz      .q8
     shr     eax, 1
@@ -6501,6 +6510,10 @@ gg_rows:
 .q6:
     shr     eax, 8
     imul    eax, eax, 210
+    jmp     .adv
+.q5:
+    shr     eax, 5
+    imul    eax, eax, 22
 .adv:
     add     [rsp], rax
     dec     ebp
@@ -6519,6 +6532,10 @@ gg_rows:
 gg_row:
     cmp     r8d, ET_Q6K
     je      .q6
+%if GH_ON
+    cmp     r8d, ET_Q5
+    je      .q5
+%endif
     test    r8d, r8d
     jnz     gg_q4k_row                  ; Q4_K kept (the group is Q4_K)
     cmp     ecx, GT_Q8_0
@@ -6550,6 +6567,86 @@ gg_row:
     imul    ecx, ecx, 210
     rep     movsb
     ret
+%if GH_ON
+.q5:
+    jmp     gg_q5p_row                  ; Q5_0 kept, its bits rearranged
+
+; gg_q5p_row(rsi = file row, rdi = engine row, edx = K): Q5_0 blocks as the
+; engine's Q5_0 rows (matmul.asm, ET_Q5): the low nibbles of four blocks to
+; 64 bytes (blocks 4u, 4u+1 low, 4u+2, 4u+3 high), past the last whole four
+; two blocks to 32 bytes and an odd last block's 16 bytes as they are; then
+; each block's high bits inverted, then each block's d. No arithmetic on the
+; values. Leaf; clobbers rax, rcx, rdx, rsi, rdi, r8-r11, ymm0-ymm4.
+gg_q5p_row:
+    push    rbx
+    mov     ebx, edx
+    shr     ebx, 5                      ; nb
+    mov     r8d, ebx
+    shl     r8d, 4
+    add     r8, rdi                     ; high bits
+    lea     r9, [r8 + rbx*4]            ; scales
+    xor     ecx, ecx
+    mov     r10, rsi
+.hd:                                    ; each block's high bits and d
+    mov     eax, [r10 + 2]
+    not     eax
+    mov     [r8 + rcx*4], eax
+    mov     ax, [r10]
+    mov     [r9 + rcx*2], ax
+    add     r10, 22
+    inc     ecx
+    cmp     ecx, ebx
+    jb      .hd
+    vpbroadcastb ymm4, [rel gg_c0f]
+    mov     r11d, ebx
+    and     r11d, -4                    ; blocks in whole fours
+    xor     ecx, ecx
+%macro GG_Q5N 2                         ; ymm%1 = block's 32 nibbles (file block at %2)
+    vmovdqu xmm%1, [%2 + 6]
+    vpsrlw  xmm3, xmm%1, 4
+    vinserti128 ymm%1, ymm%1, xmm3, 1
+    vpand   ymm%1, ymm%1, ymm4
+%endmacro
+.four:
+    cmp     ecx, r11d
+    jae     .rest
+    GG_Q5N  0, rsi
+    GG_Q5N  1, rsi + 22
+    GG_Q5N  2, rsi + 44
+    vpsllw  ymm2, ymm2, 4
+    vpor    ymm0, ymm0, ymm2            ; blocks 0 | 2
+    GG_Q5N  2, rsi + 66
+    vpsllw  ymm2, ymm2, 4
+    vpor    ymm1, ymm1, ymm2            ; blocks 1 | 3
+    vmovdqu [rdi], ymm0
+    vmovdqu [rdi + 32], ymm1
+    add     rsi, 88
+    add     rdi, 64
+    add     ecx, 4
+    jmp     .four
+.rest:
+    mov     eax, ebx
+    sub     eax, ecx
+    cmp     eax, 2
+    jb      .odd
+    GG_Q5N  0, rsi
+    GG_Q5N  1, rsi + 22
+    vpsllw  ymm1, ymm1, 4
+    vpor    ymm0, ymm0, ymm1
+    vmovdqu [rdi], ymm0
+    add     rsi, 44
+    add     rdi, 32
+    sub     eax, 2
+.odd:
+    test    eax, eax
+    jz      .done
+    vmovdqu xmm0, [rsi + 6]
+    vmovdqu [rdi], xmm0
+.done:
+    vzeroupper
+    pop     rbx
+    ret
+%endif
 
 ; gg_frow(rsi = file row, rdi = float32 out, edx = K, ecx = GGUF type): the file's values
 gg_frow:
@@ -7904,11 +8001,28 @@ gg_find:
     ret
 
 %if GH_ON
+; gg_nme_et(edi = record) -> ecx = the engine type of an expert stack, al = its
+; GHL_EWT byte: Q5_0 rows (ET_Q5, 1: the file's Q5_0, read natively as
+; llama.cpp reads it, nemoe.inc), any other type Q8_0 rows (ET_Q8, 0).
+; Keeps edi.
+gg_nme_et:
+    imul    eax, edi, TN_SIZE
+    lea     rcx, [rel gg_tens]
+    cmp     qword [rax + rcx + TN_TYPE], GT_Q5_0
+    mov     ecx, ET_Q8
+    mov     eax, 0
+    jne     .ret
+    mov     ecx, ET_Q5
+    mov     eax, 1
+.ret:
+    ret
+
 ; gg_nme_ext: a nemotron_h_moe file's experts, past the Qwen3 image (gg_walk_ext;
 ; both passes): for each engine layer with an FFN block, from 64-byte boundaries,
 ; the router f32 [E][dim], exp_probs_b f32 [E], the experts' up rows [dim, F, E]
-; and down rows [F, dim, E] as Q8_0 rows (aarch64/gguf.s .Lgp_nme_ffn: never
-; Q4_K); their offsets in the layer's gg_gh_lt entry (GHL_ROUT .. GHL_EDN)
+; and down rows [F, dim, E]: Q5_0 stacks as Q5_0 rows (ET_Q5), others as Q8_0
+; rows (never Q4_K); their offsets in the layer's gg_gh_lt entry (GHL_ROUT ..
+; GHL_EDN), their types in GHL_EWT
 gg_nme_ext:
     push    rbx
     push    rbp
@@ -7944,19 +8058,21 @@ gg_nme_ext:
     mov     [rel gg_d2], rax
     WPOS_TO [r13 + GHL_EUP]
     REC     K_UEXPS
+    call    gg_nme_et
+    mov     [r13 + GHL_EWT], al
     mov     esi, [rel gg_ghx + 8]
     imul    esi, [rel gg_ghexp]
     mov     edx, r14d
-    mov     ecx, ET_Q8
     mov     r8d, 1
     call    gg_e_mat
     PAD64
     WPOS_TO [r13 + GHL_EDN]
     REC     K_DN_EXPS
+    call    gg_nme_et
+    mov     [r13 + GHL_EWT + 1], al
     mov     esi, r14d
     imul    esi, [rel gg_ghexp]
     mov     edx, [rel gg_ghx + 8]
-    mov     ecx, ET_Q8
     mov     r8d, 1
     call    gg_e_mat
     mov     qword [rel gg_d2], 0
@@ -9165,6 +9281,7 @@ gg_lookup:
 
 ; ============================================================================
 section .rodata
+gg_c0f:         db 0x0F
 align 16
 gg_absmask:     dd 0x7FFFFFFF, 0x7FFFFFFF, 0x7FFFFFFF, 0x7FFFFFFF
 gg_w127:        times 8 dw 127

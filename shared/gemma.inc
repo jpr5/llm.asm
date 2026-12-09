@@ -60,6 +60,7 @@ extern q35_rows_xp
 %define GM_MAX_KX 16                    ; experts per token at most (gguf.asm GM_MAX_K)
 
 section .text
+%if GM_ON
 
 ; gm_scale(rdi x, rcx n, eax f32 bits): x[i] *= that, one multiply each,
 ; n a multiple of 8. Clobbers ymm0, ymm1.
@@ -3157,6 +3158,7 @@ f_gm_k1:    dd 1.5957691216057308       ; 2 sqrt(2 / pi)
 f_gm_k2:    dd 0.07135481627159595      ; 0.044715 * 2 sqrt(2 / pi)
 gm_e_mem:   db "error: not enough memory for the Gemma 4 global layers' buffers", 10
 gm_e_mem_len equ $ - gm_e_mem
+%endif
 
 section .bss
 alignb 8
@@ -3180,6 +3182,7 @@ g_gm_ple:       resq 1                  ; per-layer embedding width (0: none; E2
 g_gm_plemb:     resq 1                  ; per_layer_token_embd: Q8_0 rows of layers * ple
 g_gm_plprj:     resq 1                  ; per_layer_model_proj: layers * ple Q8_0 rows of dim
 g_gm_plnrm:     resq 1                  ; per_layer_proj_norm [ple]
+%if GM_ON
 %if PREFILL_BATCHED
 gmc_x:          resq 1                  ; gemma_chunk's rows (gm_setup)
 gmc_xb:         resq 1
@@ -3264,3 +3267,4 @@ gm_sel:         resd GM_MAX_KX          ;   the selected experts in rank order, 
 gm_lv:          resd GM_MAX_KX
 gm_w:           resd GM_MAX_KX
 gm_ws:          resd 1
+%endif

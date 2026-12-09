@@ -67,6 +67,7 @@ extern fast_expf_avx2
 %define GOBUF(i) [rel go_buf + (i) * 8]
 
 section .text
+%if GM_ON
 
 ; go_rs(rdi K, esi weight type) -> rax = bytes of a row of K weights (Q8_0:
 ; K + K/16; MXFP4 (5): K/2 + K/32). Leaf.
@@ -1710,6 +1711,7 @@ go_fa:      dd -1.702
 go_ninf:    dd 0xFF800000
 go_e_mem:   db "error: not enough memory for the gpt-oss buffers", 10
 go_e_mem_len equ $ - go_e_mem
+%endif
 
 section .bss
 alignb 8

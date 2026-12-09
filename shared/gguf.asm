@@ -1434,10 +1434,41 @@ gg_parse:
     mov     ebx, GA_GRANITEH
     jmp     .arch_ok
 .arch_bad:
+%else
+    mov     rdi, r13                    ; granitehybrid, nemotron_h(_moe): not in this
+    mov     rsi, r14                    ; build (GH_ON)
+    lea     rdx, [rel gg_s_graniteh]
+    mov     ecx, 13
+    call    gg_eq
+    test    eax, eax
+    jnz     .arch_isa
+    mov     rdi, r13
+    mov     rsi, r14
+    lea     rdx, [rel gg_s_nemoh]
+    mov     ecx, 10
+    call    gg_eq
+    test    eax, eax
+    jnz     .arch_isa
+    mov     rdi, r13
+    mov     rsi, r14
+    lea     rdx, [rel gg_s_nemoh]
+    mov     ecx, 14
+    call    gg_eq
+    test    eax, eax
+    jz      .arch_bad
+.arch_isa:
+    FAIL    gg_e_isa
+.arch_bad:
 %endif
 %endif
     FAIL    gg_e_arch
 .arch_ok:
+%if ARCH_GG && GM_ON == 0
+    cmp     ebx, GA_GEMMA4              ; Gemma 4, gpt-oss: not in this build (GM_ON)
+    je      .arch_isa
+    cmp     ebx, GA_GPTOSS
+    je      .arch_isa
+%endif
     mov     [rel gg_arch], rbx
     jmp     .kv
 .kv_template:
@@ -2048,7 +2079,9 @@ gg_parse:
     jne     .gh_nm
     FAIL    gg_e_nmmoe
 .gh_nm:
+%if GH_ON
     call    gg_nm_remap
+%endif
     jmp     .gh_ok
 .gh_bad:
     FAIL    gg_e_gh
@@ -9396,6 +9429,9 @@ gg_e_gh:        db "error: unsupported granitehybrid file (needs head_count_kv p
 gg_e_nmmoe:     db "error: unsupported nemotron_h_moe file (Nemotron-H with experts: not yet)", 10, 0
 gg_e_nm:        db "error: unsupported nemotron_h file (needs feed_forward_length per layer, one FFN width, each FFN block after a Mamba-2 or attention block, no gate)", 10, 0
 gg_e_ssm:       db "error: unsupported Mamba-2 shape (needs conv kernel 4, head width a multiple of 16, state size a multiple of 4, groups dividing the heads, 32-channel multiples)", 10, 0
+%if ARCH_GG && GM_ON == 0
+gg_e_isa:       db "error: Gemma 4, gpt-oss, Granite 4.0-H and Nemotron-H require the AVX2 build with FAST_Q8=1", 10, 0
+%endif
 %ifdef QWEN35
 gg_e_moe:       db "error: unsupported mixture of experts (needs 1 to 512 experts, 1 to 16 of them per token, expert widths a multiple of 256 up to 2048)", 10, 0
 gg_e_fambuild:  db "error: this is a Llama 3 or Qwen2 GGUF file; use the default build (make inference)", 10, 0

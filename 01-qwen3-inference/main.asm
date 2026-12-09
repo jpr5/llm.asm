@@ -219,6 +219,8 @@ extern g_gm_on
 extern g_gh_on
 extern kv_reserve
 extern kv_discard
+%elif ARCH_GG
+extern g_gh_on
 %endif
 
 ; CPUID.1:ECX bits the build needs; OSXSAVE(27) and AVX(28) in both builds

@@ -2628,7 +2628,7 @@ kv_discard:
 ; vector in buf_x
 ; ----------------------------------------------------------------------------
 transformer_forward:
-%if ARCH_GG
+%if GM_ON
     cmp     qword [rel g_gm_on], 0      ; Gemma 4 (gemma.inc), gpt-oss (2: gptoss.inc)
     je      .not_own
     cmp     qword [rel g_gm_on], 2
@@ -3558,7 +3558,7 @@ transformer_prefill:
     cmp     dword [rbx + CTX_Q4_EMBED], 0   ; read the prompt token by token
     jne     .per_token
 %endif
-%if ARCH_GG
+%if GM_ON
     cmp     qword [rel g_gm_on], 0      ; Gemma 4: chunks of up to GM_CB tokens
     je      .not_gm                     ; (gemma_chunk), a lone one through
 %if PREFILL_BATCHED                     ; transformer_forward

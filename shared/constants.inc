@@ -237,16 +237,25 @@
 %ifndef ARCH_GG
 %define ARCH_GG             0
 %endif
-; Granite 4.0-H Mamba-2 layers (granite.inc): the default Linux build, AVX2 + FMA
+; Granite 4.0-H / Nemotron-H Mamba-2 layers (granite.inc), Gemma 4 (gemma.inc) and
+; gpt-oss (gptoss.inc): the default Linux build, AVX2 + FMA + F16C, FAST_Q8=1
 %if ARCH_GG
 %ifdef AVX1
 %if AVX1 == 0
+%ifdef FAST_Q8
+%if FAST_Q8
 %define GH_ON               1
+%define GM_ON               1
+%endif
+%endif
 %endif
 %endif
 %endif
 %ifndef GH_ON
 %define GH_ON               0
+%endif
+%ifndef GM_ON
+%define GM_ON               0
 %endif
 %define AF_NO_QKNORM        1           ; g_arch_flags: no per-head QK RMSNorm
 %define AF_QKV_BIAS         2           ; q, k, v biases (g_arch_bias)

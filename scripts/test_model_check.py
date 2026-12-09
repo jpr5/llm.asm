@@ -95,6 +95,68 @@ def get(data, at, fmt):
     return struct.unpack_from(fmt, data, at)[0]
 
 
+V4_DIM = 64
+
+
+def v4_layer_rows(dim, q4_mask):
+    """Return (offset, row stride) of Q, K, V, O, gate, up, down; and the layer stride."""
+    layer = 16 * dim                                  # 4 norm vectors
+    rows = []
+    for proj in range(7):
+        row = (dim >> bool((q4_mask or 0x7F) & (1 << proj))) + (dim >> 4)
+        layer = align64(layer)
+        rows.append((layer, row))
+        layer += dim * row
+    return rows, align64(layer)
+
+
+def make_asmbin_v4(*, q4_mask=0x7F, q4_embed=False, q4k=False):
+    """Valid tied v4 model with a single layer; scales are zero until populated."""
+    dim = 256 if q4k else V4_DIM
+    row_embed = (dim >> q4_embed) + (dim >> 4)
+    tok = bytearray(64)
+    pos = 64
+    for name, data in (
+            ("b2t", struct.pack("<256I", *range(256))),
+            ("offsets", struct.pack(f"<{VOCAB + 1}I", *(min(i, 256) for i in range(VOCAB + 1)))),
+            ("bytes", bytes(range(256))),
+            ("ht", struct.pack("<QII", 0, 0, 0xFFFFFFFF) * HT_SLOTS)):
+        struct.pack_into("<Q", tok, TOK[name][0], pos)
+        tok += data
+        tok += bytes(align64(len(tok)) - len(tok))
+        pos = len(tok)
+
+    _, layer = v4_layer_rows(dim, q4_mask)
+    off_tok = 128
+    off_embed = align64(off_tok + len(tok))
+    off_layers = align64(off_embed + VOCAB * row_embed)
+    off_norm = off_layers + layer
+    size = align64(off_norm + dim * 4)
+    flags = 1 | 2 | 4 | 8                 # tied, QK-norm, fp16, Q4_LAYERS
+    flags |= (16 if q4_embed else 0) | (32 if q4k else 0)
+    header = struct.pack(
+        "<4sIIIIIIIIIffIIIIQQQQQQQI4s", b"ASML", 4, dim, dim, 1, 1, 1, dim, VOCAB, 64,
+        1e-6, 1e6, 151645, 151643, HT_SLOTS - 1, flags,
+        off_tok, off_embed, off_layers, layer, off_norm, size,
+        0, q4_mask, bytes(4))
+    data = bytearray(size)
+    data[:128] = header
+    data[off_tok:off_tok + len(tok)] = tok
+    return data
+
+
+
+def make_untied_q4_embed():
+    """v4 with Q4 layers, Q4-embed flag, and an untied (Q8) lm_head — inconsistent."""
+    data = bytearray(make_asmbin_v4())
+    off_lm_head = len(data)
+    size = align64(off_lm_head + VOCAB * (V4_DIM + (V4_DIM >> 4)))
+    data += bytes(size - off_lm_head)
+    flags = (get(data, *HDR["flags"]) & ~1) | 16  # clear tied, set FLAG_Q4_EMBED
+    for name, value in (("flags", flags), ("off_lm_head", off_lm_head), ("file_size", size)):
+        struct.pack_into(HDR[name][1], data, HDR[name][0], value)
+    return data
+
 class ModelCheckTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

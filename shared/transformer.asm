@@ -630,7 +630,7 @@ model_init:
     ; Verify header magic and version:
     ;   v1 = Q8_0 + fp32 scales, v2 = Q8_0 + fp16 scales,
     ;   v4 = v2 + Q4 tensors (HDR_FLAG_Q4_LAYERS / HDR_FLAG_Q4_EMBED, projection
-    ;        mask at 120; FAST_Q8=1 only). In these three offset 112 is the
+    ;        mask at 120; FAST_Q8=1 only, Q4_K not with AVX1=1). In these three offset 112 is the
     ;        offset of an untied output head, 0 when tied (model_check).
     ;   v3 with a layer stride = the Q4 files this tree wrote before version 4:
     ;        the v4 fields with the projection mask at 112.
@@ -652,6 +652,9 @@ model_init:
 %if Q4_ON
     mov     r10d, HDR_Q4_MASK
     jmp     .ver_q4
+%elif FAST_Q8 == 0 && SSE2 == 0
+    lea     rax, [rel me_q4_fast]
+    jmp     .err_shape
 %else
     jmp     .err_bad_hdr
 %endif
@@ -673,8 +676,13 @@ model_init:
     setnz   r9b
     mov     r11d, 1                     ; Q4 layer type: 1 = Q4_0
     test    edx, HDR_FLAG_Q4K
+%if AVX1
+    lea     rax, [rel me_q4k_isa]       ; AVX1: Q4_0 only
+    jnz     .err_shape
+%else
     jz      .q4_type
     mov     r11d, 2                     ;                2 = Q4_K
+%endif
 .q4_type:
     test    edx, HDR_FLAG_Q4_LAYERS
     jz      .ver_ok
@@ -3544,6 +3552,12 @@ transformer_prefill:
     mov     [rel pf_q8prev], eax
 %endif
     lea     rbx, [rel g_ctx]
+%if AVX1 && Q4_ON
+    cmp     dword [rbx + CTX_Q4_LAYERS], 0  ; AVX1: no batched Q4_0 kernel, so
+    jne     .per_token                      ; Q4 projections or a Q4 LM head
+    cmp     dword [rbx + CTX_Q4_EMBED], 0   ; read the prompt token by token
+    jne     .per_token
+%endif
 %if ARCH_GG
     cmp     qword [rel g_gm_on], 0      ; Gemma 4: chunks of up to GM_CB tokens
     je      .not_gm                     ; (gemma_chunk), a lone one through
@@ -10059,6 +10073,12 @@ me_tiedhead: db "error: model header sets both tied embeddings and an lm_head of
 me_lmhead: db "error: lm_head offset (header off_lm_head) is not 64-byte aligned or points into the header", 10, 0
 me_nohead: db "error: model header has neither tied embeddings nor an lm_head", 10, 0
 me_q4embed: db "error: Q4 embedding / LM head flag is only valid when embeddings are tied", 10, 0
+%if FAST_Q8 == 0 && SSE2 == 0
+me_q4_fast: db "error: v4 Q4 models require FAST_Q8=1", 10, 0
+%endif
+%if AVX1 && Q4_ON
+me_q4k_isa: db "error: Q4_K requires the AVX2 build; AVX1 supports Q4_0", 10, 0
+%endif
 me_qknorm: db "error: model header lacks the QK-norm flag: not a Qwen3 .asmbin", 10, 0
 me_ht:     db "error: tokenizer merge table is not 2^19 slots", 10, 0
 me_zero:   db "error: model header has a zero dimension", 10, 0

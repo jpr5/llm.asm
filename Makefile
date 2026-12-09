@@ -235,20 +235,27 @@ $(BUILD)/pretok.o $(Q35_BUILD)/pretok.o: $(SHARED_DIR)/unicode.inc
 $(BUILD)/matmul.o $(Q35_BUILD)/matmul.o $(OS_BUILD)/matmul.o: $(SHARED_DIR)/matmul_fast.inc $(SHARED_DIR)/matmul_q4kv.inc $(SHARED_DIR)/matmul_q4ka.inc $(SHARED_DIR)/matmul_q4kf.inc $(SHARED_DIR)/matmul_q4kfa.inc $(SHARED_DIR)/matmul_q4kf2.inc $(SHARED_DIR)/matmul_q6k.inc $(SHARED_DIR)/matmul_q8e.inc $(SHARED_DIR)/matmul_mx.inc
 $(BUILD)/transformer.o $(Q35_BUILD)/transformer.o $(OS_BUILD)/transformer.o: $(SHARED_DIR)/gemma.inc $(SHARED_DIR)/gptoss.inc $(SHARED_DIR)/granite.inc
 
-# Q4_0 / Q4_K x86 kernels against a NumPy reference (python3 + numpy)
-$(BUILD)/test_q4.o: $(P1_DIR)/test_q4.asm $(SHARED_DIR)/constants.inc $(FAST_Q8_STAMP) | $(BUILD) q4-avx-guard
+# Q4_0 / Q4_K x86 kernels against a NumPy reference (python3 + numpy);
+# AVX1=1 checks Q4_0 only
+$(BUILD)/test_q4.o: $(P1_DIR)/test_q4.asm $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc $(FAST_Q8_STAMP) | $(BUILD) q4-build-guard
 	$(NASM) $(AFLAGS) $< -o $@
 
-$(TEST_Q4): $(TEST_Q4_OBJS) | q4-avx-guard
+$(TEST_Q4): $(TEST_Q4_OBJS) | q4-build-guard
 	$(LD) $(LDFLAGS) $(TEST_Q4_OBJS) -o $@
 
+.PHONY: q4-build-guard
+q4-build-guard:
+	@test "$(SSE2)" != 1 || { echo "test-q4 has no SSE2 build" >&2; exit 2; }
+	@test "$(FAST_Q8)" = 1 || { echo "test-q4 requires FAST_Q8=1" >&2; exit 2; }
+
+# The AVX2 batched / VNNI kernel tests: no AVX1 or SSE2 build
 .PHONY: q4-avx-guard
 q4-avx-guard:
-	@test "$(AVX1)" != 1 -a "$(SSE2)" != 1 || { echo "test-q4 has no AVX1/SSE2 build (Q4 kernels need AVX2+FMA+F16C)" >&2; exit 2; }
+	@test "$(AVX1)" != 1 -a "$(SSE2)" != 1 || { echo "this test has no AVX1/SSE2 build (its kernels need AVX2+FMA+F16C)" >&2; exit 2; }
 
 .PHONY: test-q4
-test-q4: $(TEST_Q4)
-	$(PYTHON) scripts/test_q4.py --bin $(TEST_Q4)
+test-q4: q4-build-guard $(TEST_Q4)
+	$(PYTHON) scripts/test_q4.py --bin $(TEST_Q4) $(if $(filter 1,$(AVX1)),--avx1)
 
 # Structured output: the grammar code (shared/jgram.asm) against the reference
 # model (scripts/jgram_ref.py) through a test binary; test-jgram runs the ARM
@@ -476,11 +483,12 @@ check-all: check os-check train-check
 qwen3-8b-check:
 	python3 scripts/test_qwen3_8b_geometry.py
 
-# Exporter on fabricated checkpoints (no real weights): single file vs shards,
-# tied lm_head.weight, an untied lm_head, engine loads the result.
+# Offline exporters on fabricated checkpoints (no real weights) with Phase 1
+# loader checks: single file vs shards, tied and untied lm_head, Q8_0 GGUF.
 export-check: qwen3-8b-check $(TARGET)
 	python3 scripts/test_export.py --work $(BUILD)/export-test --engine $(TARGET)
 	python3 scripts/test_verify_export_qwen35.py --work $(BUILD)/verify-qwen35-test
+	python3 scripts/test_export_gguf_qwen3.py --engine $(TARGET)
 
 else
 # --- aarch64 host: the documented top-level targets build the A64 port ---

@@ -140,7 +140,7 @@ def main():
         for M in (15, 16, 17):
             for n in (15, 16, 17):
                 x = make_x(rng, n, 384)
-                w = make_rows(rng, M, 384, fp16)
+                w = make_rows(rng, M, 384, fp16, minus128=0.05)
                 vnni, a, b, c, d, _ = run(args.bin, M, 384, n, fp16, M, 0, x, w)
                 vnni_seen = vnni
                 runs += 1

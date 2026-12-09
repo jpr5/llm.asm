@@ -24,6 +24,33 @@ A complete inference engine for **Qwen/Qwen3-0.6B** written in **100% pure x86-6
 
 ---
 
+## Import a Q8_0 GGUF offline
+
+The engine reads stock GGUF files directly (`-m model.gguf`). To keep an `.asmbin` instead, convert offline:
+
+Use the published [Qwen3-0.6B-Q8_0.gguf](https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/blob/main/Qwen3-0.6B-Q8_0.gguf)
+or another compatible local GGUF. The importer needs Python and NumPy. It reads the tokenizer from the GGUF, so you do not need safetensors, a separate tokenizer file, or network access during conversion.
+
+```bash
+python3 scripts/export_gguf_qwen3.py \
+  --gguf models/Qwen3-0.6B-Q8_0.gguf \
+  --out models/qwen3-0.6b-q8_0.asmbin
+make inference
+./build/asm-llm -m models/qwen3-0.6b-q8_0.asmbin --pretok -p "What is 17 * 23?" -n 32 -t 1
+```
+
+The importer accepts a single little endian GGUF v3 with dense Qwen3 tensors, full attention, unscaled RoPE, and the stock `gpt2` / `qwen2` byte BPE tokenizer. All matrices must be Q8_0 and all norm vectors F32. When the GGUF has `output.weight`, the importer writes a separate Q8_0 output matrix. Otherwise the head uses the embeddings.
+
+Attention and KV head counts can be scalars or arrays with the same count in every layer. If `qwen3.rope.freq_base` is absent, the base defaults to 10,000 as in llama.cpp. Any declared EOT or EOM must use one of the engine's two stop tokens: `<|im_end|>` (151645) or `<|endoftext|>` (151643).
+
+The importer copies the FP16 scale and signed weight bytes into `.asmbin` v2 rows without quantizing them again. It rejects the weight code `-128` because the engine supports `-127` through `127`. It copies F32 norms as is. The runtime uses its built-in Qwen3 chat template. Use `--pretok` for Qwen prompt splitting. The engine does not apply the GGUF chat template or text normalization.
+
+The output context defaults to the smaller of 4,096 and the GGUF context length. Set `--max-seq-len N` to choose a different limit. The engine's `-c` flag sets the context for a run, up to the limit in the file.
+
+The importer refuses merge tables that are full or require more than 128 probes to insert a merge. Invalid input and I/O errors exit with status 2 and leave an existing output file in place.
+
+For an offline check with a synthetic GGUF, run `python3 scripts/test_export_gguf_qwen3.py`. Add `--engine build/asm-llm` to exercise the loader and tokenizer. `make export-check` runs both the GGUF and safetensors checks with the engine.
+
 ## Step-by-Step Guide
 
 ### 1. Download `Qwen/Qwen3-0.6B`
@@ -249,8 +276,11 @@ python3 scripts/test_math.py build/test_math   # after make test-math AVX1=1
 - FMA becomes `vmulps` + `vaddps` (`shared/isa.inc` macros); fp16 block scales are converted in software (exact for all 63,488 finite halves, subnormals included), so `.asmbin` v2 and v1 both work.
 - AVX2-only integer ops elsewhere (`expf` exponent rebuild, `argmax` indices, broadcasts) use 128-bit or fp32 equivalents. The bare-metal kernel checks CPUID for AVX + SSSE3 + SSE4.1 + XSAVE instead of AVX2 + FMA + F16C.
 - `test_math.py` covers the matmul with K = 160 (one 128-byte 4-block body and one 32-byte tail) over rows 0–5 and 5–8 (the `FAST_Q8=0` 4-row body and 1-row tail), for v1 and v2 scales, in all four build modes.
-- Results do not depend on the thread count. They are not bit-exact against the AVX2 build: without FMA a multiply and an add round twice. With `FAST_Q8=0` that stays at fp32 rounding; with `FAST_Q8=1` activations are re-quantized to int8, so a rounding difference can move a value to the next integer and greedy text can part from the AVX2 build's after some tokens.
+- Results do not depend on the thread count within a build. Across builds, AVX2 uses FMA (one rounding), while AVX1 rounds the product and the sum separately. With `FAST_Q8=1`, rounding can also affect the next layer's int8 activation quantization and change greedy token choices.
 - `make train AVX1=1` stops with an error: Phase 3 keeps its AVX2 + FMA kernels.
+- With `FAST_Q8=1`, AVX1 supports v4 Q4_0 projections and tied Q4_0 embeddings / LM head; a Q4 model's prompt is read token by token (there is no batched Q4_0 kernel in AVX1). Q4_K still requires AVX2; `FAST_Q8=0` and the SSE2 OS still only load v1/v2 Q8_0.
+- Both Q4_0 kernels sum each 32-value dot product exactly in int32. They multiply the weight and activation scales in fp32, then accumulate the scaled dot with FMA on AVX2 or a separate multiply and add on AVX1. Compare Q4_0 results across builds with a tolerance for rounding. Bitwise logit parity is not guaranteed.
+- `make test-q4 AVX1=1` checks Q4_0 matmul and dequantization. On Linux with QEMU user mode, build with `make AVX1=1 build/test_q4` and run `python3 scripts/test_q4.py --avx1 --runner 'qemu-x86_64 -cpu SandyBridge'`.
 - Verified under `qemu-x86_64 -cpu SandyBridge` (full Linux ELF forward pass) and `qemu-system-x86_64 -accel tcg -cpu SandyBridge -smp 2` (OS boots, all APs online, chat answers); the stock build stops there with `error: CPU lacks AVX2, FMA or F16C support` (exit 4) / `[FATAL] CPU lacks AVX2+FMA+XSAVE`. `python3 scripts/test_cpu_check.py` runs the Linux ELF's startup check of either build under `qemu-x86_64` CPU models.
 
 ## Live Generation Samples (`build/asm-llm`, `-t 32`)

@@ -151,6 +151,10 @@ default rel
 %define W_FEAT_SCORE_IN_SLOT 1          ; READY feature word: SCORE and POINT in a slot
 %define WS_BIAS_SZ          (W_MAX_BIAS * 8)
 
+%ifndef FAST_Q8
+%define FAST_Q8 1
+%endif
+
 extern g_ctx
 extern jg_vocab, jg_new, jg_compile, jg_mask, jg_check, jg_accept, jg_maskbuf
 extern sys_openat_wr
@@ -5919,7 +5923,11 @@ msg_err_cpu:    db "error: CPU lacks AVX2, FMA or F16C support", 10, 0
 %endif
 msg_usage:
 %if AVX1
+%if FAST_Q8
+    db "asm-llm (pure x86-64 AVX1 Qwen3 Q8_0/Q4_0, zero libc)", 10
+%else
     db "asm-llm (pure x86-64 AVX1 Qwen3-0.6B Q8_0, zero libc)", 10
+%endif
 %else
     db "asm-llm (pure x86-64 AVX2/FMA Qwen3-0.6B Q8_0, zero libc)", 10
 %endif

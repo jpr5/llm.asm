@@ -72,13 +72,7 @@
 %else
 %define Q4_ON               0
 %endif
-; The Q4 kernels are AVX2 + FMA + F16C code: none in an AVX1=1 or SSE2=1 build
-%ifdef AVX1
-%if AVX1
-%undef Q4_ON
-%define Q4_ON               0
-%endif
-%endif
+; No Q4 kernels in an SSE2=1 build; AVX1=1 has Q4_0 only (model_init refuses Q4_K)
 %ifdef SSE2
 %if SSE2
 %undef Q4_ON

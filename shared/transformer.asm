@@ -720,6 +720,11 @@ model_init:
     test    ecx, 0x40
     jz      .ver_ok
     or      r8d, Q4C_DOWN
+%elif FAST_Q8 == 0 && SSE2 == 0
+    lea     rax, [rel me_q4_fast]       ; legacy FP32-activation path has no Q4_0 kernel:
+    cmp     qword [r15 + HDR_LAYER_STRIDE], 0 ; a Q4 file (layer stride), else not this build's
+    jne     .err_shape
+    jmp     .err_bad_hdr
 %else
     jmp     .err_bad_hdr                ; legacy FP32-activation path has no Q4_0 kernel
 %endif
@@ -3011,7 +3016,7 @@ transformer_forward:
 %if SSE2 == 0
     cmp     dword [rel g_kv_f16], 0
     je      .kv_head_lp
-%if AVX1 == 0
+%if AVX1 == 0 && FAST_Q8
     cmp     dword [rel g_kv_f16], 2
     je      .kvq_head_lp
 %endif
@@ -3033,7 +3038,7 @@ transformer_forward:
     dec     r12
     jnz     .kvh_head_lp
     jmp     .kv_stored
-%if AVX1 == 0
+%if AVX1 == 0 && FAST_Q8
     ; --kv q8: each head's K and V row as llama.cpp's q8_0 (kvq_row)
 .kvq_head_lp:
     mov     r10, rsi
@@ -9132,7 +9137,8 @@ gbz_on:
 %endif
 %endif
 
-
+%endif
+%endif
 %ifndef BARE_METAL
 ; ----------------------------------------------------------------------------
 ; ctx_mem_cap(rbx = context): ARM's ctx_mem_cap (transformer.s): with
@@ -9216,7 +9222,8 @@ ctx_mem_cap:
 .ret:
     ret
 %endif
-
+%if FAST_Q8
+%if SSE2 == 0
 ;
 %if SSE2 == 0 && AVX1 == 0
 ; ----------------------------------------------------------------------------
@@ -10074,7 +10081,7 @@ me_lmhead: db "error: lm_head offset (header off_lm_head) is not 64-byte aligned
 me_nohead: db "error: model header has neither tied embeddings nor an lm_head", 10, 0
 me_q4embed: db "error: Q4 embedding / LM head flag is only valid when embeddings are tied", 10, 0
 %if FAST_Q8 == 0 && SSE2 == 0
-me_q4_fast: db "error: v4 Q4 models require FAST_Q8=1", 10, 0
+me_q4_fast: db "error: Q4 models require FAST_Q8=1", 10, 0
 %endif
 %if AVX1 && Q4_ON
 me_q4k_isa: db "error: Q4_K requires the AVX2 build; AVX1 supports Q4_0", 10, 0

@@ -3013,10 +3013,10 @@ transformer_forward:
     mov     rsi, [rbx + CTX_BUF_K]
     mov     r8,  [rbx + CTX_BUF_V]
     mov     r12, [rbx + CTX_N_KV_HEADS]
-%if SSE2 == 0
+%if SSE2 == 0 && AVX1 == 0
     cmp     dword [rel g_kv_f16], 0
     je      .kv_head_lp
-%if AVX1 == 0 && FAST_Q8
+%if FAST_Q8
     cmp     dword [rel g_kv_f16], 2
     je      .kvq_head_lp
 %endif
@@ -3038,7 +3038,7 @@ transformer_forward:
     dec     r12
     jnz     .kvh_head_lp
     jmp     .kv_stored
-%if AVX1 == 0 && FAST_Q8
+%if FAST_Q8
     ; --kv q8: each head's K and V row as llama.cpp's q8_0 (kvq_row)
 .kvq_head_lp:
     mov     r10, rsi
@@ -4155,9 +4155,9 @@ bb_j_prep:
     add     r8,  rsi                    ; v_g
     mov     r9,  [rsp + 8]
     xor     eax, eax
+%if AVX1 == 0
     cmp     dword [rel g_kv_f16], 0
     je      .cp
-%if AVX1 == 0
     cmp     dword [rel g_kv_f16], 2
     jne     .cph
     mov     r10, rsi                    ; --kv q8 (kvq_row)
@@ -4167,7 +4167,6 @@ bb_j_prep:
     mov     r11, rdx
     call    kvq_row
     jmp     .cp_done
-%endif
     ; --kv f16: each value rounded to the nearest 16-bit float, ties to even
 .cph:
     vmovups ymm0, [rsi + rax*2]
@@ -4179,6 +4178,7 @@ bb_j_prep:
     cmp     rcx, r9
     jb      .cph
     jmp     .cp_done
+%endif
 .cp:
     vmovups ymm0, [rsi + rax]
     vmovups ymm1, [r8 + rax]
@@ -6892,7 +6892,7 @@ gqa_attn_ctx:
     mov     rdi, r14
     mov     rsi, r15
     mov     rdx, [rbx + CTX_HEAD_DIM]
-%if SSE2
+%if SSE2 || AVX1
     call    dot_f32_avx2
 %else
     cmp     dword [rel g_kv_f16], 0
@@ -7013,7 +7013,7 @@ gqa_attn_ctx:
     mov     rdi, r14
     mov     rsi, r15
     mov     rdx, [rbx + CTX_HEAD_DIM]
-%if SSE2
+%if SSE2 || AVX1
     call    saxpy_f32_avx2
 %else
     cmp     dword [rel g_kv_f16], 0
@@ -7060,7 +7060,12 @@ gqa_attn_ctx:
     vmovss  xmm1, [rsp + 116]
     vaddss  xmm2, xmm1, xmm0
     vdivss  xmm1, xmm1, xmm2
+%if AVX1
+    vshufps xmm1, xmm1, xmm1, 0
+    vinsertf128 ymm1, ymm1, xmm1, 1
+%else
     vbroadcastss ymm1, xmm1
+%endif
     xor     eax, eax
 .sk_lp:
     vmulps  ymm2, ymm1, [r14 + rax]
@@ -7152,6 +7157,7 @@ gqa_attn_ctx:
     vxorps  ymm6, ymm6, ymm6
     vxorps  ymm7, ymm7, ymm7
     xor     eax, eax
+%if AVX1 == 0
     cmp     dword [rel g_kv_f16], 0
     je      .p_c
     ; --kv f16: the row widened to float32 as it is read (r9: its offset)
@@ -7175,6 +7181,7 @@ gqa_attn_ctx:
     cmp     rax, rbp
     jb      .p_ch
     jmp     .p_red
+%endif
 .p_c:
     prefetcht0 [rsi + rax]
     prefetcht0 [rsi + rax + 64]
@@ -7262,8 +7269,10 @@ gqa_attn_ctx:
     vxorps  ymm6, ymm6, ymm6
     vxorps  ymm7, ymm7, ymm7
     mov     rcx, [rsp + 64]
+%if AVX1 == 0
     cmp     dword [rel g_kv_f16], 0
     jne     .p_vth
+%endif
 .p_vt:
     test    ecx, KV_BLOCK_MASK
     jnz     .p_vt_same_blk
@@ -7293,13 +7302,12 @@ gqa_attn_ctx:
     cmp     rcx, [rsp + 8]
     jbe     .p_vt
     jmp     .p_vst
+%if AVX1 == 0
     ; --kv f16: the V rows widened to float32 as they are read; rdi = this
     ; column's offset in a cached row
 .p_vth:
-%if AVX1 == 0
     cmp     dword [rel g_kv_f16], 2
     je      .p_vtq
-%endif
     mov     rdi, r8
     shr     rdi, 1
 .p_vth_t:
@@ -7333,7 +7341,6 @@ gqa_attn_ctx:
     inc     rcx
     cmp     rcx, [rsp + 8]
     jbe     .p_vth_t
-%if AVX1 == 0
     jmp     .p_vst
     ; --kv q8: the V rows widened to float32 as they are read; rdi = this
     ; column's int8 offset in a cached row, [rsp + 104] from it to its scale
@@ -8026,6 +8033,7 @@ gqa_attn_ctx:
     vxorps  ymm6, ymm6, ymm6
     vxorps  ymm7, ymm7, ymm7
     xor     eax, eax
+%if AVX1 == 0
     cmp     dword [rel g_kv_f16], 1
     jne     .s_c                        ; float32 rows
     ; --kv f16: the K row widened to float32 as it is read (r11: its offset)
@@ -8050,6 +8058,7 @@ gqa_attn_ctx:
     cmp     rax, r9
     jb      .s_ch
     jmp     .s_red
+%endif
 .s_c:
     vmovups ymm12, [r15 + rax]
     vmovups ymm13, [r15 + rax + 32]
@@ -8324,8 +8333,10 @@ gqa_attn_ctx:
 %endif
 .v_go:
     mov     rcx, [rsp + 80]
+%if AVX1 == 0
     cmp     dword [rel g_kv_f16], 1
     je      .v_th                       ; (--kv q8: float32 rows in the stage)
+%endif
     lea     r9, [r15 + r8]
 .v_t:
     vbroadcastss ymm8, [r11 + rcx * 4]
@@ -8347,6 +8358,7 @@ gqa_attn_ctx:
     cmp     rcx, r12
     jbe     .v_t
     jmp     .v_st
+%if AVX1 == 0
     ; --kv f16: the V rows widened to float32 as they are read
 .v_th:
     mov     r9, r8
@@ -8375,6 +8387,7 @@ gqa_attn_ctx:
     inc     rcx
     cmp     rcx, r12
     jbe     .v_tht
+%endif
 .v_st:
     vmovups [r14 + r8], ymm0
     vmovups [r14 + r8 + 32], ymm1

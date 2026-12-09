@@ -178,9 +178,9 @@ global q8b_n
 global q8b_out_stride
 global dot_f32_avx2
 global saxpy_f32_avx2
+%if AVX1 == 0
 global dot_f32h_avx2
 global saxpy_f32h_avx2
-%if AVX1 == 0
 global saxpy_f32q_avx2
 %endif
 global matmul_isa_init
@@ -3256,7 +3256,9 @@ saxpy_f32_avx2:
 ; KV cache with --kv f16): each value is widened exactly to float32 and then
 ; goes through the same operations in the same order, so the result is the
 ; float32 routine's on the widened row.
+; Not in the AVX1 build (no F16C; the KV cache stays 32-bit there).
 ; ----------------------------------------------------------------------------
+%if AVX1 == 0
 dot_f32h_avx2:
     vxorps  ymm0, ymm0, ymm0
     vxorps  ymm1, ymm1, ymm1
@@ -3322,6 +3324,7 @@ saxpy_f32h_avx2:
     jmp     .lp
 .done:
     ret
+%endif
 
 ; ----------------------------------------------------------------------------
 ; void saxpy_f32q_avx2(float *dst, const int8 *row, uint64 n, float alpha)

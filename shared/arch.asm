@@ -268,7 +268,12 @@ arch_logits:
 ; rdi[i] *= eax (f32 bits), i < rcx: one multiply per float, as aarch64/arch.s
 arch_scale:
     vmovd   xmm0, eax
+%if AVX1
+    vshufps xmm0, xmm0, xmm0, 0
+    vinsertf128 ymm0, ymm0, xmm0, 1
+%else
     vbroadcastss ymm0, xmm0
+%endif
 .v8:
     cmp     rcx, 8
     jb      .v1

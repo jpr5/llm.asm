@@ -107,6 +107,11 @@ extern g_go_e
 extern g_go_k
 global g_gh_on
 global g_gh_lt
+global g_nme_e
+global g_nme_k
+global g_nme_f
+global g_nme_norm
+global g_nme_scale
 global g_gh_nssm
 global g_gh_ready
 global g_gh_h
@@ -182,7 +187,7 @@ extern pt_nomarks                       ; pretok.asm: a qwen3next file takes Qwe
 %else
 %define TN_D2           56              ; third dimension (gemma4 26B-A4B's stacked experts), 0: none
 %define TN_SIZE         64
-%define TN_PER_LAYER    48
+%define TN_PER_LAYER    51
 %endif
 %ifdef QWEN35
 %define GG_D2           1               ; stacked matrices (TN_D2): qwen35moe, gemma4 26B-A4B
@@ -273,6 +278,10 @@ extern pt_nomarks                       ; pretok.asm: a qwen3next file takes Qwe
 %define K_SSM_IN        45              ; granitehybrid: Mamba-2 ssm_in, ssm_conv1d.bias, ssm_d
 %define K_CONV_B        46
 %define K_SSM_D         47
+%define K_PROBS_B       48              ; nemotron_h_moe: exp_probs_b.bias (F32 [E]), the shared
+%define K_UP_SHX        49              ; expert's ffn_up_shexp, ffn_down_shexp (the router is
+%define K_DN_SHX        50              ; K_GROUTER, the experts K_UEXPS and K_DN_EXPS)
+%define KEY_GHX         149             ; 149..153: granitehybrid's expert keys (gg_ghx)
 %define KEY_GH          126             ; 126..134: keys 1..9 under the granitehybrid prefix,
                                         ; 135..138 its scales (58..61), 139..143 its ssm keys
                                         ; (16..20), 144 expert_count, 145 rope.scaling.finetuned
@@ -390,6 +399,9 @@ gguf_load:
     mov     ecx, (gg_zero_end - gg_zero_start) / 8
     xor     eax, eax
     rep     stosq
+%if GH_ON
+    mov     qword [rel g_nme_e], 0      ; no experts (nemoe.inc) until the file has them
+%endif
 %ifdef QWEN35
     mov     dword [rel q35_moe_e], 0    ; a dense FFN and Hugging Face's head order
     mov     dword [rel q35_tiled], 0    ; until the file says otherwise
@@ -851,6 +863,10 @@ gg_parse:
     shr     ebp, 1
     mov     [rel gg_kidx], rbp
 %ifndef QWEN35
+%if GH_ON
+    cmp     ebp, KEY_GHX
+    jae     .kv_ghx
+%endif
     cmp     ebp, KEY_YARN
     jae     .kv_yarn
 %endif
@@ -1215,6 +1231,36 @@ gg_parse:
     lea     rcx, [rel gg_val]
     mov     [rcx + rbp*8], rax
     jmp     .kv
+%if GH_ON
+.kv_ghx:                                ; granitehybrid (nemotron_h_moe): expert_used_count,
+    or      qword [rel gg_pfx], 256     ; expert_feed_forward_length,
+    sub     ebp, KEY_GHX                ; expert_shared_feed_forward_length (UINT32),
+    call    gg_u32                      ; expert_weights_norm (BOOL), expert_weights_scale
+    mov     ecx, 4                      ; (FLOAT32)
+    cmp     ebp, 3
+    jb      .ghx_t
+    mov     ecx, 7
+    je      .ghx_t
+    mov     ecx, 6
+.ghx_t:
+    cmp     eax, ecx
+    jne     .kv_type
+    cmp     ebp, 3
+    je      .ghx_bool
+    call    gg_u32
+    lea     rcx, [rel gg_ghx]
+    mov     [rcx + rbp*8], rax
+    jmp     .kv
+.ghx_bool:
+    mov     edi, 1
+    call    gg_adv
+    movzx   eax, byte [rax]
+    test    eax, eax
+    setnz   al
+    lea     rcx, [rel gg_ghx]
+    mov     [rcx + rbp*8], rax
+    jmp     .kv
+%endif
 %ifndef QWEN35
 .kv_yarn:                               ; qwen3 rope.scaling: type (none or yarn),
     or      qword [rel gg_pfx], 1       ; factor (FLOAT32), original_context_length (UINT32)
@@ -2076,14 +2122,43 @@ gg_parse:
     mov     [rel gg_val + 6*8], rdx
     cmp     qword [rel gg_nemo], 0
     je      .gh_ok
-    cmp     qword [rel gg_nemo], 2      ; nemotron_h_moe: experts not yet
-    jne     .gh_nm
-    FAIL    gg_e_nmmoe
+    cmp     qword [rel gg_nemo], 2      ; nemotron_h_moe: the experts' shape (nemoe.inc
+    jne     .gh_nm                      ; limits); widths a multiple of 32 (Q8_0 rows)
+    mov     rax, [rel gg_ghexp]
+    mov     rcx, [rel gg_ghx]           ; experts, used
+    lea     rdx, [rax - 1]
+    cmp     rdx, NME_MAX_E
+    jae     .nme_bad
+    lea     rdx, [rcx - 1]
+    cmp     rdx, NME_MAX_K
+    jae     .nme_bad
+    cmp     rcx, rax
+    ja      .nme_bad
+    mov     rax, [rel gg_ghx + 8]       ; width
+    test    rax, rax
+    jz      .nme_bad
+    test    eax, 31
+    jnz     .nme_bad
+    cmp     rax, NME_MAX_F
+    ja      .nme_bad
+    mov     rax, [rel gg_ghx + 16]      ; shared width
+    test    rax, rax
+    jz      .nme_bad
+    test    eax, 31
+    jnz     .nme_bad
+    cmp     qword [rel gg_val + 3*8], NME_MAX_DIM
+    ja      .nme_bad
 .gh_nm:
 %if GH_ON
     call    gg_nm_remap
+    cmp     qword [rel gg_nemo], 2      ; nemotron_h_moe: hidden_dim is the shared
+    jne     .gh_ok                      ; expert's width
+    mov     rax, [rel gg_ghx + 16]
+    mov     [rel gg_val + 4*8], rax
 %endif
     jmp     .gh_ok
+.nme_bad:
+    FAIL    gg_e_nmmoe
 .gh_bad:
     FAIL    gg_e_gh
 .gh_ok:
@@ -2160,6 +2235,26 @@ gg_nm_remap:
     push    rbx
     push    rbp
     push    r12
+    cmp     qword [rel gg_nemo], 2      ; nemotron_h_moe: the shared expert's records
+    jne     .shx_done                   ; in up's and down's places of its FFN block
+    xor     edx, edx                    ; (the dense FFN's matrices below)
+    lea     r11, [rel gg_gm_ffa]
+.shx:
+    cmp     rdx, [rel gg_gm_nff]
+    jae     .shx_done
+    cmp     dword [r11 + rdx*4], 0
+    je      .shx_n
+    imul    eax, edx, TN_PER_LAYER * TN_SIZE
+    lea     rsi, [rel gg_tens]
+    add     rsi, rax
+    lea     rdi, [rsi + K_UP * TN_SIZE]
+    add     rsi, K_UP_SHX * TN_SIZE
+    mov     ecx, 2 * TN_SIZE / 8        ; up_shexp, down_shexp -> up, down
+    rep     movsq
+.shx_n:
+    inc     edx
+    jmp     .shx
+.shx_done:
     mov     r8, [rel gg_gm_nff]
     cmp     r8, [rel gg_val + 1*8]
     jne     .bad
@@ -2278,6 +2373,28 @@ gg_nm_remap:
     rep     movsq
     pop     rsi
     pop     rdi
+    cmp     qword [rel gg_nemo], 2      ; nemotron_h_moe: the router, exp_probs_b and
+    jne     .mv_n                       ; the experts of the FFN block
+    movzx   eax, byte [rbx + rbp*2 + 1]
+    cmp     eax, 0xFF
+    je      .mv_n
+    imul    eax, eax, TN_PER_LAYER * TN_SIZE
+    lea     rsi, [r12 + rax]
+%macro NM_MV 1
+    push    rdi
+    push    rsi
+    add     rdi, (%1) * TN_SIZE
+    add     rsi, (%1) * TN_SIZE
+    mov     ecx, TN_SIZE / 8
+    rep     movsq
+    pop     rsi
+    pop     rdi
+%endmacro
+    NM_MV   K_GROUTER
+    NM_MV   K_PROBS_B
+    NM_MV   K_UEXPS
+    NM_MV   K_DN_EXPS
+.mv_n:
     inc     ebp
     jmp     .mv
 .done:
@@ -7786,6 +7903,75 @@ gg_find:
     xor     eax, eax
     ret
 
+%if GH_ON
+; gg_nme_ext: a nemotron_h_moe file's experts, past the Qwen3 image (gg_walk_ext;
+; both passes): for each engine layer with an FFN block, from 64-byte boundaries,
+; the router f32 [E][dim], exp_probs_b f32 [E], the experts' up rows [dim, F, E]
+; and down rows [F, dim, E] as Q8_0 rows (aarch64/gguf.s .Lgp_nme_ffn: never
+; Q4_K); their offsets in the layer's gg_gh_lt entry (GHL_ROUT .. GHL_EDN)
+gg_nme_ext:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    lea     rbx, [rel gg_hdr]
+    mov     r14d, [rbx + GH_DIM]
+    xor     ebp, ebp                    ; engine layer
+.l:
+    cmp     ebp, [rbx + GH_LAYERS]
+    jae     .done
+    lea     rax, [rel gg_nm_map]
+    cmp     byte [rax + rbp*2 + 1], 0xFF
+    je      .n
+    imul    r12d, ebp, TN_PER_LAYER
+    imul    r13d, ebp, GHL_SZ
+    lea     rax, [rel gg_gh_lt]
+    add     r13, rax
+    PAD64
+    WPOS_TO [r13 + GHL_ROUT]
+    REC     K_GROUTER
+    mov     esi, r14d
+    mov     edx, [rel gg_ghexp]
+    call    gg_e_f32m
+    PAD64
+    WPOS_TO [r13 + GHL_PB]
+    REC     K_PROBS_B
+    mov     esi, [rel gg_ghexp]
+    call    gg_e_vec
+    PAD64
+    mov     rax, [rel gg_ghexp]
+    mov     [rel gg_d2], rax
+    WPOS_TO [r13 + GHL_EUP]
+    REC     K_UEXPS
+    mov     esi, [rel gg_ghx + 8]
+    imul    esi, [rel gg_ghexp]
+    mov     edx, r14d
+    mov     ecx, ET_Q8
+    mov     r8d, 1
+    call    gg_e_mat
+    PAD64
+    WPOS_TO [r13 + GHL_EDN]
+    REC     K_DN_EXPS
+    mov     esi, r14d
+    imul    esi, [rel gg_ghexp]
+    mov     edx, [rel gg_ghx + 8]
+    mov     ecx, ET_Q8
+    mov     r8d, 1
+    call    gg_e_mat
+    mov     qword [rel gg_d2], 0
+.n:
+    inc     ebp
+    jmp     .l
+.done:
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+%endif
+
 %if ARCH_GG
 ; ----------------------------------------------------------------------------
 ; gg_walk_ext: a llama / qwen2 file's tensors the .asmbin layout has no place
@@ -7802,6 +7988,12 @@ gg_walk_ext:
     push    r12
     push    r13
     push    r14
+%if GH_ON
+    cmp     qword [rel gg_nemo], 2      ; nemotron_h_moe: the experts (gg_nme_ext)
+    jne     .no_nme
+    call    gg_nme_ext
+.no_nme:
+%endif
     lea     rbx, [rel gg_hdr]
     mov     r13d, [rbx + GH_HEADS]
     imul    r13d, [rbx + GH_HEAD_DIM]   ; q_dim
@@ -8812,13 +9004,37 @@ gg_publish:
     lea     r10, [rel gg_nm_map]
 .gh_nf:
     cmp     r8d, [rel gg_hdr + GH_LAYERS]
-    jae     .gh_nf_done
+    jae     .gh_nme
     imul    r9, r8, GHL_SZ
     add     r9, rsi
     cmp     byte [r10 + r8*2 + 1], 0xFF
     sete    byte [r9 + GHL_NOFFN]
+    je      .gh_nf_n
+    cmp     qword [rel gg_nemo], 2      ; nemotron_h_moe: its experts' addresses
+    jne     .gh_nf_n
+    add     [r9 + GHL_ROUT], rcx
+    add     [r9 + GHL_PB], rcx
+    add     [r9 + GHL_EUP], rcx
+    add     [r9 + GHL_EDN], rcx
+.gh_nf_n:
     inc     r8d
     jmp     .gh_nf
+.gh_nme:
+    cmp     qword [rel gg_nemo], 2      ; nemotron_h_moe: the routing (nemoe.inc);
+    jne     .gh_nf_done                 ; expert_weights_scale absent: 1
+    mov     rax, [rel gg_ghexp]
+    mov     [rel g_nme_e], rax
+    mov     rax, [rel gg_ghx]
+    mov     [rel g_nme_k], rax
+    mov     rax, [rel gg_ghx + 8]
+    mov     [rel g_nme_f], rax
+    mov     rax, [rel gg_ghx + 24]
+    mov     [rel g_nme_norm], rax
+    mov     eax, [rel gg_ghx + 32]
+    mov     edx, 0x3F800000
+    test    eax, eax
+    cmovz   eax, edx
+    mov     [rel g_nme_scale], eax
 .gh_nf_done:
     mov     [rel g_gh_lt], rsi
     mov     [rel g_gh_nssm], r11
@@ -9265,8 +9481,16 @@ gg_s_gdocl:     db "granite-docling"
 KS gk146, "qwen3.rope.scaling.type"     ; gg_yarn
 KS gk147, "qwen3.rope.scaling.factor"
 KS gk148, "qwen3.rope.scaling.original_context_length"
-%define GG_NKEYS 149
-%define GG_NSFX  48
+KS gk149, "granitehybrid.expert_used_count" ; granitehybrid's expert keys (gg_ghx)
+KS gk150, "granitehybrid.expert_feed_forward_length"
+KS gk151, "granitehybrid.expert_shared_feed_forward_length"
+KS gk152, "granitehybrid.expert_weights_norm"
+KS gk153, "granitehybrid.expert_weights_scale"
+KS gx48, "exp_probs_b.bias"             ; nemotron_h_moe: the router's choice bias, the shared expert
+KS gx49, "ffn_up_shexp.weight"
+KS gx50, "ffn_down_shexp.weight"
+%define GG_NKEYS 154
+%define GG_NSFX  51
 %endif
 
 align 8
@@ -9466,7 +9690,11 @@ gg_e_phi3rot:   db "error: GGUF phi3.rope.dimension_count is larger than the hea
 gg_e_phi3freqs: db "error: GGUF phi3 file with rope_freqs.weight, which llama.cpp's phi3 does not read", 10, 0
 gg_e_outq4:     db "error: GGUF tensor output.weight has type Q4_K, which is not supported for the LM head", 10, 0
 gg_e_gh:        db "error: unsupported granitehybrid file (needs head_count_kv per layer, no experts, no RoPE)", 10, 0
+%if GH_ON
+gg_e_nmmoe:     db "error: unsupported nemotron_h_moe file (needs up to 512 experts, up to 16 per token, expert and shared expert widths a multiple of 32)", 10, 0
+%else
 gg_e_nmmoe:     db "error: unsupported nemotron_h_moe file (Nemotron-H with experts: not yet)", 10, 0
+%endif
 gg_e_nm:        db "error: unsupported nemotron_h file (needs feed_forward_length per layer, one FFN width, each FFN block after a Mamba-2 or attention block, no gate)", 10, 0
 gg_e_ssm:       db "error: unsupported Mamba-2 shape (needs conv kernel 4, head width a multiple of 16, state size a multiple of 4, groups dividing the heads, 32-channel multiples)", 10, 0
 %if ARCH_GG && GM_ON == 0
@@ -9576,6 +9804,9 @@ gg_nmlayers:    resq 1                  ; nemotron: the engine's layers (a mixer
 gg_nm_dummy:    resb 6 * TN_SIZE        ; gg_nm_remap: the first FFN block's attn_norm, up, down; a copy
 gg_nm_map:      resb 2 * MODEL_MAX_LAYERS + 2 ; per engine layer the file layers of its mixer and FFN (0xFF: none)
 gg_ghexp:       resq 1                  ; granitehybrid: expert_count (0: a dense FFN)
+gg_ghx:         resq 5                  ; granitehybrid: expert_used_count, expert_feed_forward_length,
+                                        ; expert_shared_feed_forward_length, expert_weights_norm,
+                                        ; expert_weights_scale (f32 bits)
 gg_ghrope:      resq 1                  ; granitehybrid: rope.scaling.finetuned (1: RoPE)
 gg_gh_eps:      resq 1                  ; granitehybrid: the file's RMSNorm epsilon (f32 bits)
 gg_gh_ext:      resq 1                  ; granitehybrid: bytes of a Mamba-2 layer's own tensors
@@ -9623,6 +9854,11 @@ gg_cbase:       resq 1                  ; ... the region's offset in the image
 %if ARCH_GG
 g_gh_on:        resq 1                  ; 1: a granitehybrid model (gg_publish; arch_reset clears it)
 g_gh_lt:        resq 1                  ; its layers: GHL_SZ bytes each (constants.inc GHL_*)
+g_nme_e:        resq 1                  ; nemotron_h_moe (nemoe.inc): experts (0: none), per token,
+g_nme_k:        resq 1                  ; their width, 1: weights divided by their sum, then
+g_nme_f:        resq 1                  ; times g_nme_scale (f32 bits)
+g_nme_norm:     resq 1
+g_nme_scale:    resq 1
 g_gh_nssm:      resq 1                  ; Mamba-2 layers
 g_gh_h:         resq 1                  ; H heads of P channels, state size N, G groups of B / C
 g_gh_p:         resq 1

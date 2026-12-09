@@ -1,0 +1,514 @@
+; ============================================================================
+; nemoe.inc -- Nemotron-H's experts (GGUF nemotron_h_moe: Nemotron 3 Nano
+; 30B-A3B) in the default Linux build, included by transformer.asm beside
+; granite.inc. The arithmetic of aarch64/moe.inc with AF_RELU2 (its
+; Nemotron-H routing), so exact mode gives the ARM engine's bytes on every
+; chip and thread count, one token at a time and in prompt chunks.
+;
+; An FFN block is the shared expert (the layer's dense ReLU^2 FFN, hidden_dim
+; its width) plus the routed experts:
+;   nme_save(rdi = rows, rsi = bytes)  the FFN-normed x of the token (or of
+;                       the chunk's tokens) before the dense FFN overwrites it
+;   nme_tail(rdi = layer, rsi = x, rdx = out)  one token. In: out = the shared
+;                       expert's s = down (relu(up)^2); out: the FFN block's output
+;   nme_chunk(rdi = layer, rsi = n)  a prompt chunk (transformer_forward_batch):
+;                       nme_xs rows in, BXB rows (s in, the output out); the
+;                       routes per token, then expert by expert in ascending id
+;                       its tokens' rows in one batched matmul each (bb_matmul:
+;                       the bytes of tp_matmul_q8_0 per token), into each
+;                       token's fma chain
+; Per token:
+;   1. l_e = router[e] . x (dot_f32_avx2); p_e = (float)(1 / (1 + exp_f64(-l_e)));
+;      the choice by p_e + exp_probs_b[e]
+;   2. top-k by (score descending, expert id ascending); -0 counts as +0, NaN
+;      as -inf
+;   3. w_j = p of the j-th choice; S their float sum in rank order, at least
+;      2^-14; w_j = w_j / S (expert_weights_norm), then w_j * expert_weights_scale
+;   4. per expert: h = relu(up_e . x)^2, y_e = down_e . h (tp_matmul_q8_0: each
+;      row one dot on one thread, Q8_0 rows never repacked)
+;   5. out[r] = fma(1, s[r], fma(w_e, y_e[r], ... fma(w_e0, y_e0[r], 0))) with
+;      the experts in ascending id (not rank), the shared one last
+; ============================================================================
+
+extern g_nme_e
+extern g_nme_k
+extern g_nme_f
+extern g_nme_norm
+extern g_nme_scale
+extern exp_f64
+
+section .text
+
+nme_save:
+    mov     rcx, rsi
+    mov     rsi, rdi
+    lea     rdi, [rel nme_xs]
+    rep     movsb
+    ret
+
+; nme_route(r12 = layer entry, rbx = g_ctx, rsi = x): steps 1-3, nme_sel and
+; nme_w in rank order. Keeps rbx, r12-r15.
+nme_route:
+    push    rbp
+    push    r13
+    sub     rsp, 8
+    mov     r13, rsi
+    ; 1. sigmoid probabilities; the scores
+    xor     ebp, ebp
+.p:
+    cmp     rbp, [rel g_nme_e]
+    jae     .p_done
+    mov     rdi, rbp
+    imul    rdi, [rbx + CTX_DIM]
+    shl     rdi, 2
+    add     rdi, [r12 + GHL_ROUT]
+    mov     rsi, r13
+    mov     rdx, [rbx + CTX_DIM]
+    call    dot_f32_avx2
+    vcvtss2sd xmm0, xmm0, xmm0
+    vxorpd  xmm0, xmm0, [rel nme_dsign]
+    call    exp_f64
+    vaddsd  xmm0, xmm0, [rel nme_d1]
+    vmovsd  xmm1, [rel nme_d1]
+    vdivsd  xmm1, xmm1, xmm0
+    vcvtsd2ss xmm0, xmm1, xmm1
+    lea     rax, [rel nme_prob]
+    vmovss  [rax + rbp*4], xmm0
+    mov     rax, [r12 + GHL_PB]
+    vaddss  xmm0, xmm0, [rax + rbp*4]
+    lea     rax, [rel nme_sc]
+    vmovss  [rax + rbp*4], xmm0
+    inc     rbp
+    jmp     .p
+.p_done:
+
+    ; 2. top-k: a list in rank order, larger score first; an equal score never
+    ; displaces an entry already there (a lower id)
+    lea     r8, [rel nme_lv]
+    lea     r9, [rel nme_sel]
+    lea     r10, [rel nme_sc]
+    mov     r11, [rel g_nme_k]
+    xor     ecx, ecx                    ; e
+    xor     edx, edx                    ; entries
+    vxorps  xmm3, xmm3, xmm3
+    vmovss  xmm4, [rel nme_ninf]
+.tk:
+    cmp     rcx, [rel g_nme_e]
+    jae     .tk_done
+    vmovss  xmm0, [r10 + rcx*4]
+    vucomiss xmm0, xmm0
+    jnp     .tk_num
+    vmovaps xmm0, xmm4                  ; NaN -> -inf
+.tk_num:
+    vaddss  xmm0, xmm0, xmm3            ; -0 -> +0
+    cmp     rdx, r11
+    jb      .tk_add
+    vucomiss xmm0, [r8 + r11*4 - 4]
+    jbe     .tk_next                    ; not above the last: out
+    lea     rsi, [r11 - 1]              ; full: the last one drops out
+    jmp     .tk_shift
+.tk_add:
+    mov     rsi, rdx
+    inc     rdx
+.tk_shift:
+    test    rsi, rsi
+    jz      .tk_put
+    vmovss  xmm1, [r8 + rsi*4 - 4]
+    vucomiss xmm1, xmm0
+    jae     .tk_put                     ; stays ahead (larger, or equal with a lower id)
+    vmovss  [r8 + rsi*4], xmm1
+    mov     eax, [r9 + rsi*4 - 4]
+    mov     [r9 + rsi*4], eax
+    dec     rsi
+    jmp     .tk_shift
+.tk_put:
+    vmovss  [r8 + rsi*4], xmm0
+    mov     [r9 + rsi*4], ecx
+.tk_next:
+    inc     rcx
+    jmp     .tk
+.tk_done:
+
+    ; 3. weights: p of each choice, S their sum in rank order (at least 2^-14,
+    ; llama.cpp's clamp), divided by S with expert_weights_norm, times the scale
+    lea     r8, [rel nme_w]
+    lea     r10, [rel nme_prob]
+    vxorps  xmm2, xmm2, xmm2
+    xor     ecx, ecx
+.w:
+    mov     eax, [r9 + rcx*4]
+    vmovss  xmm0, [r10 + rax*4]
+    vmovss  [r8 + rcx*4], xmm0
+    vaddss  xmm2, xmm2, xmm0
+    inc     rcx
+    cmp     rcx, r11
+    jb      .w
+    vmovss  xmm1, [rel nme_clamp]
+    vmaxss  xmm2, xmm1, xmm2            ; (a NaN sum stays NaN, as fmax)
+    vmovss  xmm3, [rel g_nme_scale]
+    xor     ecx, ecx
+.wn:
+    vmovss  xmm0, [r8 + rcx*4]
+    cmp     qword [rel g_nme_norm], 0
+    je      .ws
+    vdivss  xmm0, xmm0, xmm2
+.ws:
+    vmulss  xmm0, xmm0, xmm3
+    vmovss  [r8 + rcx*4], xmm0
+    inc     rcx
+    cmp     rcx, r11
+    jb      .wn
+    add     rsp, 8
+    pop     r13
+    pop     rbp
+    ret
+
+; NME_FMA dst, src, weight (memory, f32): dst[0 .. dim) = fma(src, w, dst), one
+; lane each (aarch64 fmla). Clobbers rax, ymm0, ymm1.
+%macro NME_FMA 3
+    vbroadcastss ymm1, %3
+    xor     eax, eax
+%%f:
+    vmovups ymm0, [%1 + rax*4]
+    vfmadd231ps ymm0, ymm1, [%2 + rax*4]
+    vmovups [%1 + rax*4], ymm0
+    add     rax, 8
+    cmp     rax, [rbx + CTX_DIM]
+    jb      %%f
+%endmacro
+
+nme_tail:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    lea     rbx, [rel g_ctx]
+    imul    r12, rdi, GHL_SZ
+    add     r12, [rel g_gh_lt]
+    mov     r13, rsi
+    mov     r14, rdx
+    call    nme_route
+
+    ; the slots in ascending expert id (insertion sort of k <= 16)
+    lea     r8, [rel nme_ord]
+    lea     r9, [rel nme_sel]
+    xor     ecx, ecx
+.ord:
+    mov     rsi, rcx                    ; slot rcx goes in at its place
+    mov     edx, [r9 + rcx*4]
+.ord_in:
+    test    rsi, rsi
+    jz      .ord_put
+    mov     eax, [r8 + rsi*4 - 4]
+    cmp     [r9 + rax*4], edx
+    jbe     .ord_put
+    mov     [r8 + rsi*4], eax
+    dec     rsi
+    jmp     .ord_in
+.ord_put:
+    mov     [r8 + rsi*4], ecx
+    inc     rcx
+    cmp     rcx, [rel g_nme_k]
+    jb      .ord
+
+    ; 4, 5. the experts in ascending id, each into the fma chain
+    lea     rdi, [rel nme_acc]
+    xor     eax, eax
+    mov     rcx, [rbx + CTX_DIM]
+    rep     stosd
+%if Q4_ON
+    xor     edi, edi                    ; Q8_0 rows
+    call    matmul_set_wq4
+%endif
+    xor     r15d, r15d
+.e:
+    cmp     r15, [rel g_nme_k]
+    jae     .e_done
+    lea     rax, [rel nme_ord]
+    mov     eax, [rax + r15*4]          ; slot
+    lea     rcx, [rel nme_w]
+    vmovss  xmm0, [rcx + rax*4]
+    vmovss  [rsp], xmm0
+    lea     rcx, [rel nme_sel]
+    mov     ebp, [rcx + rax*4]          ; expert
+    mov     rdi, rbp
+    call    nme_eup
+    mov     rsi, r13
+    lea     rdx, [rel nme_h]
+    mov     rcx, [rel g_nme_f]
+    mov     r8, [rbx + CTX_DIM]
+    call    tp_matmul_q8_0
+    lea     rdi, [rel nme_h]
+    mov     rsi, [rel g_nme_f]
+    call    relu2_f32
+    mov     rdi, rbp
+    call    nme_edn
+    lea     rsi, [rel nme_h]
+    lea     rdx, [rel nme_y]
+    mov     rcx, [rbx + CTX_DIM]
+    mov     r8, [rel g_nme_f]
+    call    tp_matmul_q8_0
+    lea     rcx, [rel nme_acc]
+    lea     rdx, [rel nme_y]
+    NME_FMA rcx, rdx, [rsp]
+    inc     r15
+    jmp     .e
+.e_done:
+    lea     rcx, [rel nme_acc]          ; the shared expert last (its gate: 1)
+    NME_FMA rcx, r14, [rel nme_one]
+    mov     rdi, r14
+    lea     rsi, [rel nme_acc]
+    mov     rcx, [rbx + CTX_DIM]
+    shl     rcx, 2
+    rep     movsb
+    vzeroupper
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; nme_eup(rdi = expert) -> rdi = its up rows (F of dim); nme_edn: its down
+; rows (dim of F). r12 = layer entry, rbx = g_ctx. Leaf; clobbers rax, rcx.
+nme_eup:
+    mov     rax, [rbx + CTX_DIM]
+    mov     rcx, rax
+    shr     rcx, 4
+    add     rax, rcx
+    imul    rax, [rel g_nme_f]
+    imul    rax, rdi
+    mov     rdi, [r12 + GHL_EUP]
+    add     rdi, rax
+    ret
+nme_edn:
+    mov     rax, [rel g_nme_f]
+    mov     rcx, rax
+    shr     rcx, 4
+    add     rax, rcx
+    imul    rax, [rbx + CTX_DIM]
+    imul    rax, rdi
+    mov     rdi, [r12 + GHL_EDN]
+    add     rdi, rax
+    ret
+
+nme_chunk:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 24
+    ; [rsp] = n, [rsp + 8] = bb_n kept, [rsp + 16] = tokens of the expert
+    lea     rbx, [rel g_ctx]
+    imul    r12, rdi, GHL_SZ
+    add     r12, [rel g_gh_lt]
+    mov     [rsp], rsi
+    mov     rax, [rel bb_n]
+    mov     [rsp + 8], rax
+    ; the routes of every token (nme_tsel, nme_tw: rank order, NME_MAX_K each)
+    xor     r15d, r15d
+.rt:
+    cmp     r15, [rsp]
+    jae     .rt_done
+    mov     rsi, r15
+    imul    rsi, [rbx + CTX_DIM]
+    lea     rax, [rel nme_xs]
+    lea     rsi, [rax + rsi*4]
+    call    nme_route
+    mov     rcx, r15
+    shl     rcx, 6                      ; NME_MAX_K * 4 bytes
+    lea     rdi, [rel nme_tsel]
+    add     rdi, rcx
+    lea     rsi, [rel nme_sel]
+    mov     edx, NME_MAX_K
+.cps:
+    mov     eax, [rsi]
+    mov     [rdi], eax
+    mov     eax, [rsi + nme_w - nme_sel]
+    mov     [rdi + nme_tw - nme_tsel], eax
+    add     rsi, 4
+    add     rdi, 4
+    dec     edx
+    jnz     .cps
+    inc     r15
+    jmp     .rt
+.rt_done:
+    lea     rdi, [rel nme_accb]
+    mov     rcx, [rsp]
+    imul    rcx, [rbx + CTX_DIM]
+    xor     eax, eax
+    rep     stosd
+%if Q4_ON
+    xor     edi, edi                    ; Q8_0 rows
+    call    matmul_set_wq4
+%endif
+    xor     ebp, ebp                    ; expert, ascending id
+.ex:
+    cmp     rbp, [rel g_nme_e]
+    jae     .ex_done
+    ; its tokens (ascending), their weights; each token's x in batch slot j
+    xor     r13d, r13d                  ; tokens found
+    xor     r14d, r14d                  ; token
+.tf:
+    cmp     r14, [rsp]
+    jae     .tf_done
+    mov     rcx, r14
+    shl     rcx, 6
+    lea     rdx, [rel nme_tsel]
+    add     rdx, rcx
+    xor     r8d, r8d
+.ts:
+    cmp     r8, [rel g_nme_k]
+    jae     .tf_n
+    cmp     [rdx + r8*4], ebp
+    je      .tf_hit
+    inc     r8
+    jmp     .ts
+.tf_hit:
+    mov     eax, [rdx + r8*4 + nme_tw - nme_tsel]
+    lea     rcx, [rel nme_tww]
+    mov     [rcx + r13*4], eax
+    lea     rcx, [rel nme_tok]
+    mov     [rcx + r13*4], r14d
+    mov     rdi, r14
+    imul    rdi, [rbx + CTX_DIM]
+    lea     rax, [rel nme_xs]
+    lea     rdi, [rax + rdi*4]
+    mov     rsi, [rbx + CTX_DIM]
+    mov     rdx, r13
+    call    bb_quant
+    inc     r13
+.tf_n:
+    inc     r14
+    jmp     .tf
+.tf_done:
+    test    r13, r13
+    jz      .ex_n
+    mov     [rel bb_n], r13
+    ; up rows for its tokens; h = relu(up)^2, each h in slot j
+    mov     rdi, rbp
+    call    nme_eup
+    mov     rcx, [rbx + CTX_DIM]
+    lea     r8, [rel nme_hb]
+    mov     r9, [rel g_nme_f]
+    shl     r9, 2
+    mov     rax, [rel g_nme_f]
+    call    bb_matmul
+    xor     r14d, r14d
+.h:
+    cmp     r14, r13
+    jae     .h_done
+    mov     rdi, r14
+    imul    rdi, [rel g_nme_f]
+    lea     rax, [rel nme_hb]
+    lea     rdi, [rax + rdi*4]
+    mov     [rsp + 16], rdi
+    mov     rsi, [rel g_nme_f]
+    call    relu2_f32
+    mov     rdi, [rsp + 16]
+    mov     rsi, [rel g_nme_f]
+    mov     rdx, r14
+    call    bb_quant
+    inc     r14
+    jmp     .h
+.h_done:
+    mov     rdi, rbp
+    call    nme_edn
+    mov     rcx, [rel g_nme_f]
+    lea     r8, [rel nme_yb]
+    mov     r9, [rbx + CTX_DIM]
+    shl     r9, 2
+    mov     rax, [rbx + CTX_DIM]
+    call    bb_matmul
+    ; each token's chain: acc_t = fma(y_j, w_j, acc_t)
+    xor     r14d, r14d
+.acc:
+    cmp     r14, r13
+    jae     .ex_n
+    lea     rax, [rel nme_tok]
+    mov     ecx, [rax + r14*4]
+    imul    rcx, [rbx + CTX_DIM]
+    lea     rax, [rel nme_accb]
+    lea     rcx, [rax + rcx*4]
+    mov     rdx, r14
+    imul    rdx, [rbx + CTX_DIM]
+    lea     rax, [rel nme_yb]
+    lea     rdx, [rax + rdx*4]
+    lea     rax, [rel nme_tww]
+    lea     r8, [rax + r14*4]
+    NME_FMA rcx, rdx, [r8]
+    inc     r14
+    jmp     .acc
+.ex_n:
+    inc     rbp
+    jmp     .ex
+.ex_done:
+    mov     rax, [rsp + 8]
+    mov     [rel bb_n], rax
+    ; the shared expert last: out_t = fma(1, s_t, acc_t)
+    xor     r14d, r14d
+.o:
+    cmp     r14, [rsp]
+    jae     .o_done
+    mov     rcx, r14
+    imul    rcx, [rbx + CTX_DIM]
+    shl     rcx, 2
+    lea     r13, [rel nme_accb]
+    add     r13, rcx
+    mov     rdx, [rbx + CTX_BB_XB]
+    add     rdx, rcx
+    mov     [rsp + 16], rdx
+    NME_FMA r13, rdx, [rel nme_one]
+    mov     rdi, [rsp + 16]
+    mov     rsi, r13
+    mov     rcx, [rbx + CTX_DIM]
+    shl     rcx, 2
+    rep     movsb
+    inc     r14
+    jmp     .o
+.o_done:
+    vzeroupper
+    add     rsp, 24
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+section .rodata
+align 8
+nme_dsign:      dq 0x8000000000000000
+nme_d1:         dq 0x3FF0000000000000
+nme_ninf:       dd 0xFF800000
+nme_clamp:      dd 0x38800000           ; 2^-14 = 6.103515625e-5
+nme_one:        dd 0x3F800000
+
+section .bss
+alignb 64
+nme_prob:       resd NME_MAX_E          ; sigmoid of the router's logits
+nme_sc:         resd NME_MAX_E          ; the choice scores (plus exp_probs_b)
+nme_lv:         resd NME_MAX_K          ; the top-k list: scores, ids (rank order)
+nme_sel:        resd NME_MAX_K
+nme_w:          resd NME_MAX_K          ; weights (rank order)
+nme_ord:        resd NME_MAX_K          ; slots in ascending expert id
+alignb 64
+nme_h:          resd NME_MAX_F
+nme_y:          resd NME_MAX_DIM
+nme_acc:        resd NME_MAX_DIM
+nme_xs:         resd NME_MAX_DIM * PREFILL_BATCH_MAX ; the FFN-normed x of each token
+nme_accb:       resd NME_MAX_DIM * PREFILL_BATCH_MAX ; nme_chunk: each token's fma chain,
+nme_yb:         resd NME_MAX_DIM * PREFILL_BATCH_MAX ; an expert's y and h per token,
+nme_hb:         resd NME_MAX_F * PREFILL_BATCH_MAX
+nme_tsel:       resd NME_MAX_K * PREFILL_BATCH_MAX ; each token's route,
+nme_tw:         resd NME_MAX_K * PREFILL_BATCH_MAX
+nme_tok:        resd PREFILL_BATCH_MAX ; an expert's tokens, their weights
+nme_tww:        resd PREFILL_BATCH_MAX

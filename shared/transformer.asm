@@ -3329,6 +3329,15 @@ transformer_forward:
 .ffn_dense:
 %endif
 %endif
+%if GH_ON
+    cmp     qword [rel g_nme_e], 0      ; nemotron_h_moe: x kept for the experts
+    je      .nme_x                      ; (nemoe.inc), the dense FFN its shared expert
+    mov     rdi, [rbx + CTX_BUF_XB]
+    mov     rsi, [rbx + CTX_DIM]
+    shl     rsi, 2
+    call    nme_save
+.nme_x:
+%endif
     ; Fused gate_proj + up_proj in ONE parallel matmul (contiguous in weights & arena!)
 %ifdef QWEN35
     mov     rdi, [rsp + SLOT(4)]        ; gate_proj (contiguous with up_proj)
@@ -3386,6 +3395,15 @@ transformer_forward:
     call    q35_mm
 %else
     call    tp_matmul_q8_0
+%endif
+%if GH_ON
+    cmp     qword [rel g_nme_e], 0      ; nemotron_h_moe: the experts, then the shared
+    je      .nme_t                      ; expert's output
+    mov     rdi, [rsp + 16]
+    lea     rsi, [rel nme_xs]
+    mov     rdx, [rbx + CTX_BUF_XB]
+    call    nme_tail
+.nme_t:
 %endif
 
 %ifdef QWEN35
@@ -4626,6 +4644,15 @@ transformer_forward_batch:
     lea     rdi, [rel bb_j_norm]
     mov     rsi, [rsp + 136]
     BB_RUN_Q [rbx + CTX_DIM]
+%if GH_ON
+    cmp     qword [rel g_nme_e], 0      ; nemotron_h_moe: the tokens' x kept for the
+    je      .nme_bx                     ; experts (nemoe.inc)
+    mov     rdi, [rbx + CTX_BB_XB]
+    mov     rsi, [rsp + 136]
+    imul    rsi, [rsp + 152]
+    call    nme_save
+.nme_bx:
+%endif
 
     ; 2f. Fused gate|up: BGU[b] = Wgu @ BXB[b]; SwiGLU in place per token
     SET_WQ4 Q4C_GU
@@ -4663,6 +4690,13 @@ transformer_forward_batch:
     mov     r9,  [rsp + 152]
     mov     rax, [rbx + CTX_DIM]
     call    bb_matmul
+%if GH_ON
+    cmp     qword [rel g_nme_e], 0      ; nemotron_h_moe: the chunk's experts, then
+    je      .tb_next_layer              ; the shared expert's output (nemoe.inc)
+    mov     rdi, [rsp + 16]
+    mov     rsi, [rsp + 136]
+    call    nme_chunk
+%endif
 
 %if GH_ON
 .tb_next_layer:
@@ -10045,6 +10079,7 @@ ga_merge:
 %endif
 %if GH_ON
 %include "granite.inc"
+%include "nemoe.inc"
 %endif
 
 section .rodata

@@ -341,7 +341,15 @@
 %define GHL_TYPE            68          ; u8 LAYER_TYPE_MAMBA2, or 0: attention
 %define GHL_WT              69          ; u8 engine types (0 Q8_0, 2 Q4_K) of W_in, W_out
 %define GHL_NOFFN           71          ; u8 1: no FFN block after the mixer (Nemotron-H; every layer)
-%define GHL_SZ              72
+%define GHL_ROUT            72          ; nemotron_h_moe (nemoe.inc): the router f32 [E][dim],
+%define GHL_PB              80          ; exp_probs_b f32 [E], the experts' up rows (E x F, Q8_0,
+%define GHL_EUP             88          ; expert-major) and down rows (E x dim rows of F)
+%define GHL_EDN             96
+%define GHL_SZ              104
+%define NME_MAX_E           512         ; limits of nemoe.inc (aarch64/gguf.s refuses the same)
+%define NME_MAX_K           16
+%define NME_MAX_F           2048
+%define NME_MAX_DIM         8192
 %define LAYER_TYPE_MAMBA2   2           ; GHL_TYPE of a Mamba-2 layer (aarch64/constants.inc's number)
 
 %define GMP_NQ 1                        ; gm_phase steps (gemma.inc)

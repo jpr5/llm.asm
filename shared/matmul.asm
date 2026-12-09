@@ -176,6 +176,7 @@ global matmul_q8_0_range
 global matmul_q8_0_range_px
 global matmul_q5_0_range_px
 global q5_batch_any
+global q8_quant_amx
 global q8_xp
 %endif
 global matmul_q8_0_range_any
@@ -1465,6 +1466,40 @@ q5_rows_q8:
     dec     r13
     jnz     .row
     vzeroupper
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+; q8_quant_amx(rdi = x, rsi = K, rdx = slot): bb_quant's slot (q8v_quant)
+; for the A5 AMX kernel alone: codes, scales and block sums
+; (quantize_x_q8_0_to), the AMX tables (q8f_amx_prep); not the VNNI rows
+q8_quant_amx:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    sub     rsp, 8
+    mov     r12, rsi                    ; K
+    mov     r13, rdx                    ; slot
+    imul    rcx, rdx, Q8B_XS_STRIDE
+    imul    rdx, rdx, Q8B_XQ_STRIDE
+    lea     rax, [rel q8b_xq]
+    add     rdx, rax
+    mov     rbx, rdx                    ; codes
+    lea     r8, [rel q8b_xsum]
+    add     r8, rcx
+    lea     rax, [rel q8b_xs]
+    add     rcx, rax
+    mov     r14, rcx                    ; scales
+    call    quantize_x_q8_0_to
+    mov     rdi, r13
+    mov     rsi, rbx
+    mov     rdx, r14
+    mov     rcx, r12
+    call    q8f_amx_prep
+    add     rsp, 8
     pop     r14
     pop     r13
     pop     r12

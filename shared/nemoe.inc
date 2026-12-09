@@ -13,7 +13,8 @@
 ;                       expert's s = down (relu(up)^2); out: the FFN block's output
 ;   nme_chunk(rdi = layer, rsi = n)  a prompt chunk (transformer_forward_batch):
 ;                       nme_xs rows in, BXB rows (s in, the output out); the
-;                       routes per token, then expert by expert in ascending id
+;                       routes of the tokens in one pool job (nme_j_route), then
+;                       expert by expert in ascending id
 ;                       its tokens' rows in one batched matmul each (bb_matmul:
 ;                       the bytes of tp_matmul_q8_0 per token), into each
 ;                       token's fma chain
@@ -53,6 +54,17 @@ extern matmul_q5_0_range_px
 extern q5_batch_any
 extern q8_xp
 extern quantize_x_q8_0_to
+extern q8_quant_amx
+extern g_q8f_on
+extern g_q8amx
+
+%define NR_LOGIT        0               ; a route's scratch (nme_logit .. nme_w)
+%define NR_PROB         (NME_MAX_E * 4)
+%define NR_SC           (2 * NME_MAX_E * 4)
+%define NR_LV           (3 * NME_MAX_E * 4)
+%define NR_SEL          (NR_LV + NME_MAX_K * 4)
+%define NR_W            (NR_SEL + NME_MAX_K * 4)
+%define NR_SZ           (NR_W + NME_MAX_K * 4)
 
 %define NME_RB          32              ; rows per item of nme_j_up
 
@@ -86,20 +98,31 @@ nme_save:
 nme_route:
     push    rbp
     push    r13
-    sub     rsp, 8
+    push    r15
     mov     r13, rsi
-    ; 1. the router's logits (nme_j_rt), sigmoid probabilities, the scores
+    ; 1. the router's logits (nme_j_rt), then nme_route_rest
     mov     [rel nme_rt_x], rsi
     mov     rax, [r12 + GHL_ROUT]
     mov     [rel nme_rt_w], rax
     lea     rdi, [rel nme_j_rt]
     mov     rsi, [rel g_nme_e]
     call    tp_run
+    lea     r15, [rel nme_logit]        ; (nme_logit .. nme_w: one NR_ scratch)
+    call    nme_route_rest
+    pop     r15
+    pop     r13
+    pop     rbp
+    ret
+
+; nme_route_rest(r12 = layer entry, r15 = NR_ scratch with the logits): the
+; rest of steps 1-3 into the scratch's NR_SEL, NR_W. Keeps rbx, r12-r15.
+nme_route_rest:
+    push    rbp
     xor     ebp, ebp
 .p:
     cmp     rbp, [rel g_nme_e]
     jae     .p_done
-    lea     rax, [rel nme_logit]
+    lea     rax, [r15 + NR_LOGIT]
     vmovss  xmm0, [rax + rbp*4]
     vcvtss2sd xmm0, xmm0, xmm0
     vxorpd  xmm0, xmm0, [rel nme_dsign]
@@ -108,11 +131,11 @@ nme_route:
     vmovsd  xmm1, [rel nme_d1]
     vdivsd  xmm1, xmm1, xmm0
     vcvtsd2ss xmm0, xmm1, xmm1
-    lea     rax, [rel nme_prob]
+    lea     rax, [r15 + NR_PROB]
     vmovss  [rax + rbp*4], xmm0
     mov     rax, [r12 + GHL_PB]
     vaddss  xmm0, xmm0, [rax + rbp*4]
-    lea     rax, [rel nme_sc]
+    lea     rax, [r15 + NR_SC]
     vmovss  [rax + rbp*4], xmm0
     inc     rbp
     jmp     .p
@@ -120,9 +143,9 @@ nme_route:
 
     ; 2. top-k: a list in rank order, larger score first; an equal score never
     ; displaces an entry already there (a lower id)
-    lea     r8, [rel nme_lv]
-    lea     r9, [rel nme_sel]
-    lea     r10, [rel nme_sc]
+    lea     r8, [r15 + NR_LV]
+    lea     r9, [r15 + NR_SEL]
+    lea     r10, [r15 + NR_SC]
     mov     r11, [rel g_nme_k]
     xor     ecx, ecx                    ; e
     xor     edx, edx                    ; entries
@@ -167,8 +190,8 @@ nme_route:
 
     ; 3. weights: p of each choice, S their sum in rank order (at least 2^-14,
     ; llama.cpp's clamp), divided by S with expert_weights_norm, times the scale
-    lea     r8, [rel nme_w]
-    lea     r10, [rel nme_prob]
+    lea     r8, [r15 + NR_W]
+    lea     r10, [r15 + NR_PROB]
     vxorps  xmm2, xmm2, xmm2
     xor     ecx, ecx
 .w:
@@ -194,10 +217,93 @@ nme_route:
     inc     rcx
     cmp     rcx, r11
     jb      .wn
-    add     rsp, 8
-    pop     r13
     pop     rbp
     ret
+
+
+; nme_j_route(rdi = t0, rsi = t1): pool job of nme_chunk, tokens [t0, t1):
+; each token's route in its own scratch (nme_rsb), its logits one expert at
+; a time (dot_f32_avx2, as nme_j_rt: the same bytes), then its rows of
+; nme_tsel and nme_tw. nme_up_lt = the layer entry.
+nme_j_route:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    lea     rbx, [rel g_ctx]
+    mov     r12, [rel nme_up_lt]
+    mov     r13, rdi
+    mov     r14, rsi
+.t:
+    cmp     r13, r14
+    jae     .done
+    imul    r15, r13, NR_SZ
+    lea     rax, [rel nme_rsb]
+    add     r15, rax
+    xor     ebp, ebp
+.e:
+    cmp     rbp, [rel g_nme_e]
+    jae     .rest
+    mov     rdi, rbp
+    imul    rdi, [rbx + CTX_DIM]
+    shl     rdi, 2
+    add     rdi, [r12 + GHL_ROUT]
+    mov     rsi, r13
+    imul    rsi, [rbx + CTX_DIM]
+    lea     rax, [rel nme_xs]
+    lea     rsi, [rax + rsi*4]
+    mov     rdx, [rbx + CTX_DIM]
+    call    dot_f32_avx2
+    vmovss  [r15 + NR_LOGIT + rbp*4], xmm0
+    inc     rbp
+    jmp     .e
+.rest:
+    call    nme_route_rest
+    mov     rcx, r13
+    shl     rcx, 6                      ; NME_MAX_K * 4 bytes
+    lea     rdi, [rel nme_tsel]
+    add     rdi, rcx
+    lea     rsi, [rel nme_tw]
+    add     rsi, rcx
+    xor     edx, edx
+.c:
+    mov     eax, [r15 + NR_SEL + rdx*4]
+    mov     [rdi + rdx*4], eax
+    mov     eax, [r15 + NR_W + rdx*4]
+    mov     [rsi + rdx*4], eax
+    inc     edx
+    cmp     edx, NME_MAX_K
+    jb      .c
+    inc     r13
+    jmp     .t
+.done:
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+
+; nme_quant(rdi = src, rsi = K, rdx = slot): bb_quant; on the A5 AMX kernel
+; (the only reader of these slots there) only the codes, scales and AMX
+; tables (q8_quant_amx), not the VNNI kernels' rows
+nme_quant:
+%if Q8V_QUANT
+    cmp     dword [rel g_q8f_on], 0
+    je      bb_quant
+    cmp     dword [rel g_q8amx], 0
+    je      bb_quant
+    cmp     rsi, Q8F_AMX_MIN_K
+    jbe     bb_quant
+    jmp     q8_quant_amx
+%else
+    jmp     bb_quant
+%endif
 
 ; nme_j_up(rdi = i0, rsi = i1): pool job, items (slot, block of NME_RB rows):
 ; the slot's expert's up rows against x (quantized by the caller) into nme_hk
@@ -566,34 +672,12 @@ nme_chunk:
     mov     [rsp], rsi
     mov     rax, [rel bb_n]
     mov     [rsp + 8], rax
-    ; the routes of every token (nme_tsel, nme_tw: rank order, NME_MAX_K each)
-    xor     r15d, r15d
-.rt:
-    cmp     r15, [rsp]
-    jae     .rt_done
-    mov     rsi, r15
-    imul    rsi, [rbx + CTX_DIM]
-    lea     rax, [rel nme_xs]
-    lea     rsi, [rax + rsi*4]
-    call    nme_route
-    mov     rcx, r15
-    shl     rcx, 6                      ; NME_MAX_K * 4 bytes
-    lea     rdi, [rel nme_tsel]
-    add     rdi, rcx
-    lea     rsi, [rel nme_sel]
-    mov     edx, NME_MAX_K
-.cps:
-    mov     eax, [rsi]
-    mov     [rdi], eax
-    mov     eax, [rsi + nme_w - nme_sel]
-    mov     [rdi + nme_tw - nme_tsel], eax
-    add     rsi, 4
-    add     rdi, 4
-    dec     edx
-    jnz     .cps
-    inc     r15
-    jmp     .rt
-.rt_done:
+    ; the routes of every token (nme_tsel, nme_tw: rank order, NME_MAX_K
+    ; each), one pool job
+    mov     [rel nme_up_lt], r12
+    lea     rdi, [rel nme_j_route]
+    mov     rsi, [rsp]
+    call    tp_run
     lea     rdi, [rel nme_accb]
     mov     rcx, [rsp]
     imul    rcx, [rbx + CTX_DIM]
@@ -637,7 +721,7 @@ nme_chunk:
     lea     rdi, [rax + rdi*4]
     mov     rsi, [rbx + CTX_DIM]
     mov     rdx, r13
-    call    bb_quant
+    call    nme_quant
     inc     r13
 .tf_n:
     inc     r14
@@ -669,7 +753,7 @@ nme_chunk:
     mov     rdi, [rsp + 16]
     mov     rsi, [rel g_nme_f]
     mov     rdx, r14
-    call    bb_quant
+    call    nme_quant
     inc     r14
     jmp     .h
 .h_done:
@@ -780,3 +864,5 @@ nme_tsel:       resd NME_MAX_K * PREFILL_BATCH_MAX ; each token's route,
 nme_tw:         resd NME_MAX_K * PREFILL_BATCH_MAX
 nme_tok:        resd PREFILL_BATCH_MAX ; an expert's tokens, their weights
 nme_tww:        resd PREFILL_BATCH_MAX
+alignb 64
+nme_rsb:        resb NR_SZ * PREFILL_BATCH_MAX ; nme_j_route: each token's scratch

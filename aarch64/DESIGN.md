@@ -3194,8 +3194,8 @@ the M5's 350m / micro hashes) at 1, 4, 8 and 16 threads
 ### Not done
 
 Granite 4.0-H tiny and small
-(Mamba-2 with a mixture of experts), Nemotron-H with experts
-(`nemotron_h_moe`, "Nemotron-H layers" below), batched decode and slots with a
+(Mamba-2 with a mixture of experts), Nemotron-H with experts on the x86
+engine ("Nemotron-H layers" below), batched decode and slots with a
 Mamba-2 model (refused by `tfb_setup` as for Qwen3.5), speculative decoding
 and the worker's SCORE on a Mamba-2 model (the state copies are in place,
 not run).
@@ -3268,13 +3268,38 @@ softplus below -110 (log(1 + exp(v)) is 0 in f64 there) and for dA below
 -110 (exp is 0 in f32 there), the values llama.cpp's `expf` gives; Granite's
 bytes are unchanged.
 
-Not done: `nemotron_h_moe` (Nemotron 3 Nano 30B-A3B): 128 experts of 1856,
-6 per token, a sigmoid router whose choice adds `exp_probs_b`, the chosen
-weights normalized and times 2.5, ReLU² experts without a gate beside a
-ReLU² shared expert of 3712, dim 2688. The engine refuses it (`moe.inc`
-takes softmax routing, SwiGLU experts, widths a multiple of 256). Its
-Q4_K_M files keep the experts as Q5_0 / Q8_0 (2688 and 1856 are no
-multiples of 256): about 31 GB as the engine's Q8_0 rows.
+### Experts (`nemotron_h_moe`: Nemotron 3 Nano 30B-A3B; ARM engine)
+
+The 30B-A3B's FFN blocks are mixtures: 128 experts of 1856, 6 per token,
+beside a shared expert of 3712; dim 2688, 52 layers (23 Mamba-2, 6
+attention, 23 mixtures; 29 engine layers). They run in `moe.inc` (one token:
+`moe_ffn`; a prompt chunk: `tfb_moe`) with Nemotron-H's routing where
+`CTX_AFLAGS` has `AF_RELU2`:
+
+1. `l_e = router[e] . x` as for qwen35moe (`ffn_gate_inp`, F32)
+2. `p_e = (float)(1 / (1 + exp_f64(-l_e)))`; the choice is the top k of
+   `p_e + exp_probs_b[e]` (f32 sum; `LT_MOE_SHG` holds the bias), with
+   moe_pick's order and tie rule (an equal score keeps the lower id)
+3. `w_j = p` of the j-th choice; `S` their f32 sum in rank order, at least
+   2^-14 (llama.cpp's clamp); `w_j = w_j / S` when `expert_weights_norm`
+   (`CTX_MOE_NORM`), then times `expert_weights_scale` (`CTX_MOE_SCALE`, 1
+   when absent)
+4. experts: up rows only (the stack's first E x F rows, where qwen35moe has
+   its gate rows), `relu2_f32`, down; the job of step 4 and the batched
+   gate | up job run the gate half only
+5. the shared expert: the dense ReLU² FFN (slots 4, 5; hidden_dim its width),
+   gate 1, so the fma chain of step 7 is unchanged
+
+Keys under `nemotron_h_moe.` are read as `granitehybrid.` keys
+(`gg_alias_nm`), the five expert keys too (`GG_GHX`). Refused (one line):
+more than 512 experts or 16 per token, an expert or shared width not a
+multiple of 32, dim over 8192. The Q4_K_M file keeps the experts as Q5_0 /
+Q8_0 rows (1856 and 2688 are no multiples of 256), turned into Q8_0 rows
+with no arithmetic, the shared expert's up rows Q5_1 (through float32,
+`gg_d_q5_1`, then the exporter's rule): about 31 GB in memory.
+
+The x86 engine refuses `nemotron_h_moe` for now: its `moe.inc` belongs to
+the Qwen3.5 build, and Nemotron-H runs in the default build.
 
 ## Not tested, or open
 

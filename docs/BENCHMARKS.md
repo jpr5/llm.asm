@@ -795,6 +795,20 @@ The `--fast-prompt` columns (the server's mode on this CPU) ran on a second m7i.
 
 An Apple M5 Max (Linux arm64 container, 18 CPUs, `--fast`), the same script, while other containers ran on the machine (llama.cpp's 16-thread decode, 1.2 tok/s, and the 18% A/A spread there say how much): 1 thread 35.5 / 11.5 prompt, 13.7 / 9.1 decode; 8 threads 194 / 66.4 and 57.7 / 34.6.
 
+## Nemotron 3 Nano 30B-A3B (experts)
+
+Unsloth's `Nemotron-3-Nano-30B-A3B-Q4_K_M.gguf`, `scripts/bench/reproduce.sh` with the file pinned in `pins.tsv` (`MODELS=nemotron-3-nano-30b-a3b-q4_k_m THREADS="1 8 16" ROUNDS=2`), ARM engine, exact mode: prompt = reading `prompt.txt` (505 tokens) against `llama-bench -p 505`; decode = 64 tokens against `llama-bench -n 64`; median of 2 interleaved rounds, TIE / llama.cpp b12855, tok/s.
+
+r7g.4xlarge (Graviton3, 16 vCPU):
+
+| threads | prompt | decode |
+|---:|---:|---:|
+| 1 | 14.3 / 4.8 | 6.6 / 4.3 |
+| 8 | 86.9 / 36.9 | 39.7 / 27.2 |
+| 16 | 145 / 71.0 | 49.8 / 44.4 |
+
+The A/A spread was 1.3% or less. TIE wrote the same text at every thread count and round, as did llama.cpp.
+
 ## x86, SmolLM2 and Granite 3.x
 
 The same files on c7i.4xlarge (Intel Sapphire Rapids, 8 cores, 16 vCPU) and c7a.4xlarge (AMD Zen 4, 16 vCPU), x86 default build, mean of 2 runs; llama.cpp b12855 `llama-bench`, the faster of flash attention off and on. tok/s, TIE / llama.cpp:

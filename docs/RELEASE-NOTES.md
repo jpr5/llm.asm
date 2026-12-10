@@ -51,6 +51,23 @@ The ten newest releases stay public. Any release, any region, made in your own a
 ```
 <!-- /public-amis:open -->
 
+Once the release workflow publishes on Azure and Google Cloud (its `azure`
+and `gcp` jobs ran; their ids are in the release's `*.azure.txt` and
+`*.gcp.txt`), add this block; until then leave it out. GALLERY is the
+community gallery's public name, PROJECT the Google project that holds the
+images.
+
+```markdown
+**Azure and Google Cloud images** (no operating system; pass `TIE_TOKEN=...` as user data). Boot one by name:
+
+| | Azure (westus2), community gallery `GALLERY` | Google Cloud, project `PROJECT` |
+|---|---|---|
+| Qwen3-0.6B | `tie-qwen3-0.6b-q8_0-arm64`, `-amd64`, version `VERSION` | family `tie-qwen3-0-6b-q8-0-arm64`, `-amd64` |
+| Qwen3-1.7B | `tie-qwen3-1.7b-q8_0-arm64`, `-amd64`, version `VERSION` | family `tie-qwen3-1-7b-q8-0-arm64`, `-amd64` |
+
+Azure: `az vm create --image /CommunityGalleries/GALLERY/Images/tie-qwen3-0.6b-q8_0-arm64/Versions/VERSION --specialized --security-type Standard --accelerated-networking false ...`. Google: `gcloud compute instances create --image-family tie-qwen3-0-6b-q8-0-arm64 --image-project PROJECT --no-shielded-secure-boot ...`. Full commands on each model's page at trustedinference.ai.
+```
+
 ```markdown
 **Raw images** for Azure, Google Cloud or your own hardware are attached below, signed (`.sigstore.json`), with sha256.
 ```

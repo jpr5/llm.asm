@@ -28,6 +28,7 @@ Contents: [Settings](#settings) · [Model matrix](#model-matrix) ·
 [Per cloud](#using-the-containers-on-each-cloud) · [Raw image](#the-raw-image) ·
 [Licences](#licences-of-what-is-shipped) · [Secrets and size](#what-is-in-an-image-and-what-is-not) ·
 [The bearer token](#the-bearer-token) · [Scripts](#scripts) ·
+[Azure and Google Cloud](#azure-and-google-cloud-in-the-release) ·
 [Tested and not tested](#tested-and-not-tested) · [Decisions](#decisions-for-the-owner)
 
 ## Settings
@@ -644,24 +645,90 @@ What the clouds' documents say:
   to them. Microsoft gives no support for community images. The gallery,
   the definition and the version must be created in the same region for
   sharing. Limits per subscription and region: 100 galleries, 1000
-  definitions; 100 replicas per version [7]. The x86 image
-  (`RAW_ARCH=amd64`) gets its own image definition, `<project>-<row>-amd64`
-  (an image definition has one architecture); for the NVMe-only v6 and v7
-  sizes, `IMAGE_FEATURES=DiskControllerTypes=SCSI,NVMe`.
+  definitions, 10,000 versions; 100 replicas per version [7]. Each row
+  and architecture has its own image definition, `<project>-<row>-<arch>`
+  (`tie-qwen3-0.6b-q8_0-arm64`, `tie-qwen3-0.6b-q8_0-amd64`: an image
+  definition has one architecture), and each release one version,
+  `X.Y.Z`. Definitions carry `DiskControllerTypes=SCSI,NVMe`, so the
+  same version boots on the SCSI sizes (v5) and the NVMe-only ones (v6,
+  v7).
 - **Google Cloud.** A custom image is shared with everyone by granting
   `allAuthenticatedUsers` the Compute Image User role on it; an instance
   can then be created from the family in the image's project, which gives
-  the newest image that is not deprecated [8]. The x86 image has no gVNIC
-  driver yet, so it is made without the `GVNIC` feature and runs on the
-  machine types whose card is virtio-net (N1, N2, N2D, E2, C2), not on C3
-  and later.
+  the newest image that is not deprecated [8]. Image
+  `<project>-<row>-v<version>-<arch>` in the family
+  `<project>-<row>-<arch>`, dots and underscores as hyphens
+  (`tie-qwen3-0-6b-q8-0-v0-7-0-arm64` in `tie-qwen3-0-6b-q8-0-arm64`).
+  The x86 image has no gVNIC driver yet, so it is made without the
+  `GVNIC` feature and runs on the machine types whose card is virtio-net
+  (N1, N2, N2D, E2, C2), not on C3 and later.
 
-To be checked before the first publication, because no document was found
-or read for it here:
+What was checked, on the 0.6.2 raw images of `qwen3-0.6b-q8_0` (both
+architectures), in a private gallery in westus2 of the Darkridge
+subscription, with the steps and flags of `publish-azure.sh` and
+`boot-azure.sh`:
 
-- prices per GB-month (gallery versions, Google images). EBS snapshots in the standard tier are $0.05 per
-  GB-month (the rate AWS's archive pricing page quotes), billed per
-  region that holds a copy;
+- **The source VHD can go.** An image version made from a VHD in a storage
+  account keeps its own copy: the account was deleted once both versions
+  were `Succeeded`, and VMs created afterwards from each version booted,
+  answered a chat completion with their token and answered 401 without
+  it. `publish-azure.sh` deletes the account as its last step.
+- **Disk controllers.** With `DiskControllerTypes=SCSI,NVMe` on the
+  definition the x86 version booted on Standard_D2as_v5 (SCSI) and on
+  Standard_D2as_v7 (NVMe only), the Arm64 one on Standard_D2pls_v5
+  (SCSI); each VM was created about 107 s after the request and answered
+  within a second of that. The Arm64 v6 sizes
+  (Cobalt 100) are refused to this subscription in westus2
+  (`NotAvailableForSubscription`), so the Arm64 image has not run on an
+  NVMe size from the gallery; the rig booted it on Cobalt with the disk
+  patched for NVMe.
+- **Security type.** A definition without a `SecurityType` feature, and
+  `az vm create --security-type Standard`, gives a VM without Secure Boot,
+  as the unsigned image needs. Nothing else was needed.
+- **`az vm create` and a specialized image.** It wants `--specialized`,
+  `--accelerated-networking false` (the image drives the synthetic NIC)
+  and, although it then leaves the OS profile out, an SSH key: the CLI
+  checks for one before it looks at the image (`--generate-ssh-keys`, or
+  any public key; it never reaches the VM).
+- **Versions are three numbers.** Azure refuses `0.7.0-rc1`: "The image
+  version name should follow Major(int).Minor(int).Patch(int) format,
+  where int is between 0 and 2,147,483,647". A release with a suffix is
+  not published there (`publish-azure.sh` stops first).
+- **Google Cloud names.** Lower-case letters, digits and hyphens, a
+  letter first, at most 63 characters: `tie-qwen3-1-7b-q8-0-v0-7-0-amd64`
+  is 32. Not run against Google (below).
+- **Google Cloud storage location.** `us` (multi-region) is the default
+  of `publish-gcp.sh`: an image is global and can be used in any zone
+  wherever it is stored; Google's price list shows one rate for image
+  storage. Not run against Google (below).
+- **Google Cloud and `allAuthenticatedUsers`.** Not run: the Google CLI
+  on the development host needs a new interactive sign-in. A Workspace
+  organisation created since May 2024 starts with Google's
+  secure-by-default policies, among them `iam.allowedPolicyMemberDomains`
+  limited to its own customer id, which refuses a binding for
+  `allAuthenticatedUsers`; the Darkridge organisation has another of that
+  set in force (`compute.vmExternalIpAccess`, which refuses external
+  addresses), so this one is expected to refuse the public step too. The
+  answer is a project of its own for the public images with that policy
+  overridden there only
+  ([Azure and Google Cloud in the release](#azure-and-google-cloud-in-the-release)).
+
+Prices, from the providers' own price lists:
+
+| | Rate | One release (0.6B and 1.7B, arm64 and amd64) | Ten releases |
+|---|---|---|---|
+| AWS, EBS snapshot (standard) | $0.05 per GB-month, per region | about 5 GB: $0.25 a month | about $2.50 a month |
+| Azure, gallery image version (Standard_LRS replica: Standard HDD managed disk snapshot, LRS, westus2) | $0.05 per GB-month of the used size, per replica and region [9] | about 5 GB: $0.25 a month | about $2.50 a month |
+| Google, custom image storage | $0.000068493 per GiB-hour, about $0.05 per GiB-month [10] | about 5 GiB: $0.25 a month | about $2.50 a month |
+
+The 0.6B image is 0.62 GiB (663,748,608 B), the 1.7B one about 1.8 GiB.
+Azure bills a snapshot on the used size; Google's page does not say
+whether an image is billed on its archive or its disk size (a whole GiB
+per image at most either way). The upload storage (a blob, an object) is
+deleted within the run and costs cents.
+
+Still open for AWS, because no document was found or read for it here:
+
 - that `import-snapshot` takes this RAW file as it is (AWS lists raw among
   its formats; this file was never imported). It needs the `vmimport`
   service role: trusted by `vmie.amazonaws.com` with `sts:Externalid` =
@@ -674,17 +741,6 @@ or read for it here:
   read access to its snapshot, and says nothing of public AMIs. The script
   shares only the AMI; anyone can launch it in us-west-2. The `copy-image`
   line above depends on the answer; the import image does not;
-- Azure: that an image version made straight from a VHD in a storage
-  account may be deleted from that account afterwards, as the script does;
-  the right `--features` for the NVMe-only v6 sizes and for security type
-  Standard (the test rig patches the managed disk for NVMe; the gallery
-  path has no equivalent yet);
-- Google: the storage location to use (`us` is the script's default; the
-  rig used a region), and organisation policies that forbid
-  `allAuthenticatedUsers`;
-- names: a Google image name has no dots or underscores, so the scripts
-  write `qwen3-0-6b-q8-0-v0-1-0`; an Azure image version must be three
-  numbers, so a version with a suffix cannot be published there.
 
 The test rigs (`scripts/baremetal/`, `azure/`, `gcp/`) are not the
 publication path. They build an image with a random token and `trace=1`
@@ -692,6 +748,145 @@ in `LLM.CFG` for one test run (with `TOKEN_FROM=metadata` the token is
 left out of `LLM.CFG` and passed as user data at launch). `publish-*.sh` reuse their pieces (`vhd.py`,
 `pack.py`, the `register-image` and `images create` parameters) on the
 released file instead.
+
+## Azure and Google Cloud in the release
+
+The release workflow publishes every raw image of a tag on Azure and
+Google Cloud too, the way it makes the AMIs, once the repository has
+each cloud's variables; a cloud whose variables are unset is skipped and
+does not hold the release back. For each row and architecture of the
+`raw` job:
+
+1. `azure` and `gcp` download the image from the draft release
+   (`fetch-raw.sh`), check its sha256 and this run's signature, and run
+   `publish-azure.sh` or `publish-gcp.sh` with `VISIBILITY=public`; each
+   attaches its ids (`IMG.azure.txt`, `IMG.gcp.txt`) to the release.
+2. `boot-azure` and `boot-gcp` boot the release's new image of one row per
+   architecture (Qwen3-0.6B) by its public name, as a user would, wait for
+   a chat completion and a 401 without the token, and delete the VM.
+   Azure: Standard_D2pls_v5 (Arm64, SCSI) and Standard_D2as_v7 (x86-64, NVMe), in
+   `tie-boot`. Google: c4a-standard-2 and n2-standard-2 in
+   us-central1-a, reached through IAP (the instance has no external
+   address; the standing firewall rule for the tag `tie-boot` admits
+   IAP's range on 8080).
+3. `publish` needs both, as it needs the AMI boot: a failure leaves the
+   draft. As on AWS, the new image is public before the boot test; a
+   failed boot leaves it there, unannounced, for the re-run.
+4. `prune-azure` and `prune-gcp` keep the newest `DIST_IMAGE_KEEP` (10;
+   `DIST_AMI_KEEP` when unset) release versions of each image definition
+   and family, and the release's own; a failure there does not hold back
+   the release.
+
+What a user runs (the model pages have the full commands):
+
+```bash
+# Azure: the community gallery's public name is GALLERY
+az vm create -g tie -n tie --size Standard_D2pls_v5 \
+  --image /CommunityGalleries/GALLERY/Images/tie-qwen3-0.6b-q8_0-arm64/Versions/latest \
+  --specialized --security-type Standard --accelerated-networking false \
+  --generate-ssh-keys --user-data ud.txt      # ud.txt: TIE_TOKEN=...
+# Google Cloud: the images' project is PROJECT
+gcloud compute instances create tie --zone us-central1-a --machine-type c4a-standard-2 \
+  --image-family tie-qwen3-0-6b-q8-0-arm64 --image-project PROJECT \
+  --boot-disk-type hyperdisk-balanced --network-interface nic-type=GVNIC \
+  --no-shielded-secure-boot --metadata-from-file user-data=ud.txt
+```
+
+### Azure: the identity and the gallery
+
+In the subscription "Darkridge Primary":
+
+- resource groups `tie-images` (the gallery, westus2) and `tie-boot`
+  (the boot test's VMs);
+- the user-assigned managed identity `tie-release-images` in `tie-images`,
+  with the federated credential `github-release-tags`: issuer
+  `https://token.actions.githubusercontent.com`, subject
+  `repo:jpr5/llm.asm:environment:tie-release`, audience
+  `api://AzureADTokenExchange`. Azure matches the subject exactly (no
+  wildcard), so the Azure jobs run in the GitHub environment
+  `tie-release`, which admits tags `v*` only;
+- its roles: the custom role "TIE image publisher" on `tie-images` (read
+  the group and the gallery; write image definitions; write and delete
+  image versions; create, read, delete and list the keys of the upload's
+  storage account; nothing on the gallery itself or its sharing), and
+  Virtual Machine Contributor and Network Contributor on `tie-boot`.
+
+The community gallery is made once, by hand, because its public prefix,
+support address, publisher URL and legal URL are shown to every Azure
+user and cannot be changed freely afterwards:
+
+```bash
+SUBSCRIPTION="Darkridge Primary" RG=tie-images GALLERY=tie_images VISIBILITY=public CREATE_GALLERY=yes \
+  PUBLIC_PREFIX=PREFIX PUBLISHER_EMAIL=EMAIL PUBLISHER_URI=URI EULA_URL=URL \
+  PUBLISH=yes sh scripts/dist/publish-azure.sh qwen3-0.6b-q8_0
+```
+
+(that run also publishes the row's version; the values chosen are under
+[Decisions](#decisions-for-the-owner)). Its public name is the prefix and
+a suffix Azure adds (`az sig show --sharing-profile`). The release
+workflow never creates a gallery or changes its sharing.
+
+### Google Cloud: the project and the federation
+
+The Darkridge organisation's policies keep `allAuthenticatedUsers` out
+(see above), and the project used for the bare-metal tests holds test
+images, buckets and instances. The public images go in a project of their
+own, as the AMIs have their own account: proposed `tie-release-images`,
+on the TIE billing account, with `iam.allowedPolicyMemberDomains`
+overridden in that project only. To be run by the owner, once (the
+policy change needs Organization Policy Administrator on the
+organisation):
+
+```bash
+P=tie-release-images
+gcloud projects create $P --organization ORG_ID --name "TIE release images"
+gcloud billing projects link $P --billing-account BILLING_ACCOUNT
+gcloud services enable compute.googleapis.com iap.googleapis.com iamcredentials.googleapis.com \
+  sts.googleapis.com storage.googleapis.com --project $P
+cat > policy.yaml <<EOP
+name: projects/$P/policies/iam.allowedPolicyMemberDomains
+spec:
+  rules:
+  - allowAll: true
+EOP
+gcloud org-policies set-policy policy.yaml
+N=$(gcloud projects describe $P --format='value(projectNumber)')
+gcloud iam workload-identity-pools create github --project $P --location global
+gcloud iam workload-identity-pools providers create-oidc llm-asm --project $P --location global \
+  --workload-identity-pool github --issuer-uri https://token.actions.githubusercontent.com \
+  --attribute-mapping google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.ref=assertion.ref \
+  --attribute-condition "assertion.repository=='jpr5/llm.asm' && assertion.ref.startsWith('refs/tags/v') && assertion.workflow_ref.startsWith('jpr5/llm.asm/.github/workflows/release.yml@refs/tags/v')"
+gcloud iam service-accounts create tie-release-images --project $P
+SA=tie-release-images@$P.iam.gserviceaccount.com
+gcloud iam service-accounts add-iam-policy-binding $SA --project $P --role roles/iam.workloadIdentityUser \
+  --member "principalSet://iam.googleapis.com/projects/$N/locations/global/workloadIdentityPools/github/attribute.repository/jpr5/llm.asm"
+for r in roles/compute.storageAdmin roles/compute.instanceAdmin.v1 roles/iap.tunnelResourceAccessor; do
+  gcloud projects add-iam-policy-binding $P --member serviceAccount:$SA --role $r --condition None
+done
+gcloud storage buckets create gs://tie-images-$P --project $P --location us \
+  --uniform-bucket-level-access --public-access-prevention
+gcloud storage buckets add-iam-policy-binding gs://tie-images-$P --member serviceAccount:$SA --role roles/storage.admin
+gcloud compute networks describe default --project $P >/dev/null 2>&1 || gcloud compute networks create default --project $P
+gcloud compute firewall-rules create tie-boot-iap --project $P --network default --allow tcp:8080 \
+  --source-ranges 35.235.240.0/20 --target-tags tie-boot
+```
+
+The provider admits only tokens of this repository's release workflow at
+a tag `v*`; `roles/compute.storageAdmin` covers the images and their IAM
+policy, `roles/compute.instanceAdmin.v1` and the IAP role the boot test,
+and the bucket role the upload, on that bucket only. In the same project
+nothing else runs.
+
+### Repository settings
+
+The workflow reads (Settings, Actions variables; `gh variable set`):
+`DIST_AZURE_CLIENT_ID`, `DIST_AZURE_TENANT_ID`,
+`DIST_AZURE_SUBSCRIPTION_ID` (Azure on), `DIST_AZURE_RG`,
+`DIST_AZURE_GALLERY`, `DIST_AZURE_LOCATION`, `DIST_AZURE_BOOT_RG`;
+`DIST_GCP_WIF_PROVIDER`, `DIST_GCP_SERVICE_ACCOUNT`, `DIST_GCP_PROJECT`
+(Google on), `DIST_GCP_LOCATION`, `DIST_GCP_BUCKET`, `DIST_GCP_ZONE`;
+`DIST_IMAGE_KEEP`. The environment `tie-release` must exist with a
+deployment rule for tags `v*` before the Azure variables are set.
 
 ## Your own AMI
 
@@ -1022,7 +1217,10 @@ All in `scripts/dist/`; each has its usage in its header.
 | `site-images.sh DIR` | writes that list as `images` into a `gh-pages` checkout, commits and pushes it if it changed |
 | `raw-image.sh ROW` | the raw image: `STEPS="build pack sign upload"` builds, gzips, signs and attaches it |
 | `set-config.sh IMG ...` | edits `LLM.CFG` inside a private copy |
-| `publish-aws.sh`, `publish-azure.sh`, `publish-gcp.sh` | the raw image as a cloud image; nothing without `PUBLISH=yes`; `RAW_ARCH=amd64` for the x86 image: an `x86_64` AMI, an `x64` gallery image definition `<project>-<row>-amd64`, an `X86_64` Compute Engine image without the gVNIC feature (virtio-net machine types), named and in a family ending in `-amd64` |
+| `publish-aws.sh`, `publish-azure.sh`, `publish-gcp.sh` | the raw image as a cloud image; nothing without `PUBLISH=yes`; `RAW_ARCH=amd64` for the x86 image: an `x86_64` AMI, an `x64` gallery image definition `<project>-<row>-amd64` (arm64: `-arm64`), an `X86_64` Compute Engine image without the gVNIC feature (virtio-net machine types), named and in a family ending in `-amd64` (arm64: `-arm64`). `publish-azure.sh` makes the gallery only with `CREATE_GALLERY=yes` |
+| `fetch-raw.sh ROW` | the raw image of a row from the GitHub release (a draft too) into `build/dist/ROW/raw/`, unpacked, with its `.sha256` and bundle, where `publish-*.sh` look for it |
+| `boot-azure.sh ROW IMAGE`, `boot-gcp.sh ROW IMAGE` | boot a gallery image version or Compute Engine image as a user would, wait for `smoke.sh` and a 401 without the token, delete what they made |
+| `prune-azure.sh`, `prune-gcp.sh` | keep the newest `KEEP` (10; the release workflow passes `DIST_IMAGE_KEEP`) release versions of each image definition or family, and `VERSION`; delete the others; nothing without `PUBLISH=yes` |
 | `public-amis.sh ROW[:ARCH]...` | makes a release's AMIs public in the order given, as many as the quota allows |
 | `prune-amis.sh REGION...` | keeps the AMIs of the newest `KEEP` (10; the release workflow passes `DIST_AMI_KEEP`) release versions of each row and architecture, of `VERSION`, and the newest public one of each row and architecture per region; deregisters the older ones and deletes their snapshots; nothing without `PUBLISH=yes` |
 | `smoke.sh ROW URL` | one request a running image of the row must answer: embeddings, rerank, the model list of a Kev row, or a chat completion |
@@ -1046,14 +1244,15 @@ One row by hand, in order:
 push, mirror, sign with OIDC, verify, promote on a tag) and the raw images
 ([The raw image](#the-raw-image)); on a tag, with `DIST_AMI_ROLE_ARN` set,
 the raw job also runs `publish-aws.sh` through that role into
-`DIST_AMI_REGIONS` and attaches `IMG.aws.txt`. It starts only from the Actions tab or
+`DIST_AMI_REGIONS` and attaches `IMG.aws.txt`; with the Azure and Google
+variables set, the `azure` and `gcp` jobs publish the same files there
+([Azure and Google Cloud in the release](#azure-and-google-cloud-in-the-release)). It starts only from the Actions tab or
 from a tag `v*`, and every job is skipped unless the repository variables
 `DIST_PROJECT`, `DIST_OWNER`, `DIST_REGISTRY` and `DIST_COPYRIGHT_NOTICE`
 are set, so a fork does nothing. On a tag it builds the rows of `DIST_ROWS`
 in every form they have (`server`, `eval`, `raw`); from the Actions tab the
 rows and kinds are inputs. It builds only rows `fetch-weights.sh` can
-fetch. The cloud images are not in the workflow: publication needs cloud
-credentials the owner has not decided to give a workflow.
+fetch.
 
 A dry run (from the Actions tab, `dry_run` on a branch; refused on a tag)
 builds and tests what a release would, and publishes nothing: no push to a
@@ -1085,8 +1284,11 @@ Run on the development host (x86-64):
 | `raw-image.sh` with the real Qwen3-0.6B Q8_0 export | the 664 MB image (model 643,469,504 B, `\LICENSES`, `LLM.CFG` of four lines) booted under `qemu-system-aarch64` (2 cores, 3 GB): listening 1.1 s after entry, `GET /v1/models` 200 without any token, `POST /v1/internal/poweroff` 403. No completion was requested |
 | `set-config.sh` | on that image: token from a file, keys replaced and added, token removed, token on the command line refused |
 | `publish-*.sh` | without `PUBLISH=yes`: plan printed, exit status 2, no call made; `--dry-run`; `PUBLISH=yes` with stand-ins for `aws`, `az`, `gcloud` (`vhd.py` and `pack.py` really ran on the small image); blocked public sharing stops before anything is created; an image with a token is refused |
-| `test.sh` (`make test-dist`) | `verify.sh`: a signature or attestation that comes late is waited for (5, 10, 20 s ...), never longer than `VERIFY_WAIT`; another signer, another predicate type and an attestation that does not verify fail without waiting. `build-push.sh`: a tag of an earlier attempt of the run, or signed by this ref, is taken up without a build; one of another commit, another run unsigned, or signed by someone else is refused. `publish-aws.sh`: unblocking only the blocked region and only with `UNBLOCK_PUBLIC_AMIS=yes`, waiting for `unblocked` before the upload; encryption by default and an encrypted snapshot stop it; `metadata=off` without a token and `token=` are refused; `AMI_ID` copies and publishes without an import; the home AMI is available before it is copied; the public AMI quota (one more than the quota in any region stops it before anything is created; a raised quota; an unreadable quota counts as 5; no check for private AMIs) and a deprecation time on every AMI (`DEPRECATE_AFTER_DAYS=0` turns it off). `raw-image.sh`: build and pack (the `.gz` unpacks to the image, no token, metadata lookup on, licences on the volume), keyless signing of both files, what the upload attaches, a new draft, `--clobber` on a draft, refusal on a published release that has the file, refusal of a token, of `metadata=off`, of a `.gz` that is not the image; `cfg_gate` with a token after a carriage return and with no readable `LLM.CFG`. `fetch-weights.sh`: a Kev row from its pin file, and the refusals (wrong sha256, a third repository, short commit, a path, two commits, a base commit other than `models.tsv`'s, an export that differs). `build-push.sh`: a Kev row's labels, attestation and notice name both commits. `images.sh` on a stand-in tag list: header, no `sha256-*` tags, references, versions in version order, `docker run` for server images only, unpublished rows left out, unknown tags kept, mirrors, footer, the same output for the tags in another order. `site-images.sh` against a local bare `gh-pages` that refuses non-fast-forward pushes: one commit with only `images`, none when unchanged, a refused push tried again on top of a commit made meanwhile, a checkout with changes refused. The x86 image: `raw-image.sh` with `RAW_ARCH=amd64` (`make baremetal-x86`, `BOOTX64.EFI`, `engine=--exact`, the manifest's `arch`), `publish-aws.sh` registers `x86_64`, Azure and Google refuse it. `public-amis.sh`: arm64 rows take the free places before amd64 ones, a row without `:ARCH` is arm64, a list file only for a public row. `smoke.sh`: chat, embeddings, rerank and Kev requests, wrong answers fail, the retries and `WAIT` |
+| `test.sh` (`make test-dist`) | `verify.sh`: a signature or attestation that comes late is waited for (5, 10, 20 s ...), never longer than `VERIFY_WAIT`; another signer, another predicate type and an attestation that does not verify fail without waiting. `build-push.sh`: a tag of an earlier attempt of the run, or signed by this ref, is taken up without a build; one of another commit, another run unsigned, or signed by someone else is refused. `publish-aws.sh`: unblocking only the blocked region and only with `UNBLOCK_PUBLIC_AMIS=yes`, waiting for `unblocked` before the upload; encryption by default and an encrypted snapshot stop it; `metadata=off` without a token and `token=` are refused; `AMI_ID` copies and publishes without an import; the home AMI is available before it is copied; the public AMI quota (one more than the quota in any region stops it before anything is created; a raised quota; an unreadable quota counts as 5; no check for private AMIs) and a deprecation time on every AMI (`DEPRECATE_AFTER_DAYS=0` turns it off). `raw-image.sh`: build and pack (the `.gz` unpacks to the image, no token, metadata lookup on, licences on the volume), keyless signing of both files, what the upload attaches, a new draft, `--clobber` on a draft, refusal on a published release that has the file, refusal of a token, of `metadata=off`, of a `.gz` that is not the image; `cfg_gate` with a token after a carriage return and with no readable `LLM.CFG`. `fetch-weights.sh`: a Kev row from its pin file, and the refusals (wrong sha256, a third repository, short commit, a path, two commits, a base commit other than `models.tsv`'s, an export that differs). `build-push.sh`: a Kev row's labels, attestation and notice name both commits. `images.sh` on a stand-in tag list: header, no `sha256-*` tags, references, versions in version order, `docker run` for server images only, unpublished rows left out, unknown tags kept, mirrors, footer, the same output for the tags in another order. `site-images.sh` against a local bare `gh-pages` that refuses non-fast-forward pushes: one commit with only `images`, none when unchanged, a refused push tried again on top of a commit made meanwhile, a checkout with changes refused. The x86 image: `raw-image.sh` with `RAW_ARCH=amd64` (`make baremetal-x86`, `BOOTX64.EFI`, `engine=--exact`, the manifest's `arch`), `publish-aws.sh` registers `x86_64`, `publish-azure.sh` makes an `x64` definition, `publish-gcp.sh` an `X86_64` image without gVNIC. `public-amis.sh`: arm64 rows take the free places before amd64 ones, a row without `:ARCH` is arm64, a list file only for a public row. `smoke.sh`: chat, embeddings, rerank and Kev requests, wrong answers fail, the retries and `WAIT` |
 | `prune-amis.sh` | in `test.sh`: `KEEP` 10 by default; with `KEEP=2`, the newest two versions per row and architecture kept (0.5.10 above 0.5.9), the release's own kept though older, the newest public AMI of a row and architecture kept below the newest two (unless one of those is public), architectures and regions counted apart; an AMI not `available`, of another owner, or named with a version suffix left alone; a snapshot another AMI uses or the account does not own kept; a failed deregistration keeps its snapshots and fails the run; `KEEP=1`; nothing without `PUBLISH=yes`. `--dry-run` against the release account on 2026-12-07 (describe calls only) |
+| `prune-azure.sh`, `prune-gcp.sh` | in `test.sh`: the newest two of each image definition or family kept with `KEEP=2` (0.5.10 above 0.5.9), the release's own kept, a version not `Succeeded` or an image not `READY` left alone, a version with a suffix and another name left alone, `KEEP` 10 by default, nothing without `PUBLISH=yes` |
+| `publish-azure.sh`, `publish-gcp.sh` in `test.sh` | names (`tie-ROW-ARCH`; `tie-qwen3-0-6b-q8-0-v0-5-0-amd64` in `tie-qwen3-0-6b-q8-0-amd64`), the SCSI and NVMe feature, the sha256 as a tag or in the description, the upload deleted, the ids written for the release; no gallery without `CREATE_GALLERY=yes`, a public version only into a community gallery, the gallery not made or shared twice, a version with a suffix refused; `allAuthenticatedUsers` only when public, an image that exists refused |
+| Azure, for real | on the 0.6.2 raw images of `qwen3-0.6b-q8_0`: `vhd.py` and the page-blob upload, a private gallery, both image definitions and versions with the flags of `publish-azure.sh`, the upload's storage account deleted, then `boot-azure.sh` from each version (x86-64 on D2as_v5 and D2as_v7, Arm64 on D2pls_v5: answer, 401 without the token, everything it made deleted), `prune-azure.sh` without `PUBLISH=yes` against that gallery (its plan only). `publish-azure.sh` itself was not run in one piece against Azure, and nothing in a community gallery |
 | `release.yml` | `actionlint` 1.7.12 with shellcheck: clean |
 | `scripts/check_tree.sh`, `shellcheck` | pass; shellcheck's remaining notes are style |
 
@@ -1105,7 +1307,7 @@ Not run, anywhere:
   view` of a draft, and the raw build on a hosted runner;
 - a Kev row's export in the release job, and so whether it gives the
   pinned bytes;
-- any registry, any release upload, any cloud call;
+- any registry, any release upload;
 - a container of any row other than the three published Qwen3 Q8_0 ones
   and the embedding and reranker rows (built with `make image-server` and
   run through `smoke.sh` on c7i and c7g, not through the workflow);
@@ -1113,7 +1315,12 @@ Not run, anywhere:
   against AWS (no AMI has been removed by it yet);
 - the workflow's `smoke` job, the x86 rows of the `raw`, `public` and
   `boot` jobs, and the import image's `--arch amd64`, before their first
-  tag.
+  tag;
+- the workflow's `azure`, `gcp`, `boot-azure`, `boot-gcp`, `prune-azure`
+  and `prune-gcp` jobs, `fetch-raw.sh` against a draft release, the
+  Azure login through the federated credential, `boot-gcp.sh`,
+  `prune-azure.sh` and `prune-gcp.sh` against a cloud, and anything on
+  Google Cloud (see [Azure and Google Cloud in the release](#azure-and-google-cloud-in-the-release)).
 
 ## Decisions for the owner
 
@@ -1164,8 +1371,11 @@ Settled:
 
    The account's public
    AMI quota is 500 per region in us-west-2, us-east-1 and eu-west-1
-   (raised from AWS's default of 5 at the request of 2026-12-03). The Darkridge Google project and Azure
-   subscription for the other clouds.
+   (raised from AWS's default of 5 at the request of 2026-12-03). Azure: the
+   subscription "Darkridge Primary", gallery `tie_images` in `tie-images`
+   (westus2), the identity `tie-release-images`
+   ([Azure and Google Cloud in the release](#azure-and-google-cloud-in-the-release)).
+   Google Cloud: see Still open.
 6. **Versioning**: the first release is 0.5.0; a re-export of weights bumps
    the patch version.
 
@@ -1181,6 +1391,14 @@ Still open:
    been seen working on each cloud (so far only against stand-in metadata
    services under QEMU).
 3. **The licence of upstream pull request #64's code** (question 6 above).
+4. **The Azure community gallery's public values**, shown to every Azure
+   user and fixed once the gallery is shared: proposed public prefix
+   `trustedinference`, support address `jpr5@trustedinference.ai`,
+   publisher URL `https://trustedinference.ai`, legal URL
+   `https://github.com/jpr5/llm.asm/blob/main/LICENSE`.
+5. **Google Cloud**: a project of its own for the public images
+   (proposed `tie-release-images`) with `iam.allowedPolicyMemberDomains`
+   overridden there, as above; until then the `gcp` jobs stay off.
 
 ## Sources
 
@@ -1192,3 +1410,5 @@ Still open:
 6. Amazon EC2, public AMIs and block public access: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/sharingamis-intro.html and https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/block-public-access-to-amis.html
 7. Azure Compute Gallery and community galleries: https://learn.microsoft.com/azure/virtual-machines/azure-compute-gallery and https://learn.microsoft.com/azure/virtual-machines/share-gallery-community
 8. Compute Engine, access to custom images: https://docs.cloud.google.com/compute/docs/images/managing-access-custom-images and https://docs.cloud.google.com/compute/docs/instances/create-vm-from-shared-image
+9. Azure retail prices (Standard HDD managed disk snapshots, LRS, westus2: $0.05 per GB-month): https://prices.azure.com/api/retail/prices and https://azure.microsoft.com/pricing/details/managed-disks/; snapshots are billed on the used size: https://learn.microsoft.com/azure/virtual-machines/disks-understand-billing
+10. Compute Engine disk and image pricing, custom image storage: https://cloud.google.com/compute/disks-image-pricing

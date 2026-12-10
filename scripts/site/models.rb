@@ -366,6 +366,96 @@ class Page
     end
   end
 
+  # release.yml `public_cloud_images`: on once the release workflow's azure
+  # and gcp jobs have published a release (the community gallery and the
+  # Google project exist and hold images); off shows only the recipes that
+  # build the image yourself from the raw file.
+  def public_cloud_images?
+    case r['public_cloud_images']
+    when 'on', true then true
+    when 'off', false, nil then false
+    else raise "release.yml: public_cloud_images is on or off, not #{r['public_cloud_images'].inspect}"
+    end
+  end
+
+  # Boot our public Azure image version by name (community gallery).
+  def azure_public_recipe(row, b)
+    gallery = r['azure_gallery'] or abort 'release.yml: public_cloud_images on needs azure_gallery'
+    code = lambda do |arch, size, nvme|
+      "TOKEN=$(openssl rand -hex 24); echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
+      "az group create -n tie -l westus2\n" \
+      "az network nsg create -g tie -n tie-nsg\n" \
+      "az network nsg rule create -g tie --nsg-name tie-nsg -n http --priority 1000 --protocol Tcp \\\n" \
+      "  --destination-port-ranges 8080 --source-address-prefixes \"$(curl -fsS https://checkip.amazonaws.com)/32\"\n" \
+      "az vm create -g tie -n tie --size #{size} \\\n" \
+      "  --image /CommunityGalleries/#{gallery}/Images/tie-#{row}-#{arch}/Versions/latest \\\n" \
+      "  --specialized --security-type Standard --accelerated-networking false#{nvme ? ' --disk-controller-type NVMe' : ''} \\\n" \
+      "  --nsg tie-nsg --public-ip-sku Standard --generate-ssh-keys --user-data ud.txt\n" \
+      "HOST=$(az vm show -d -g tie -n tie --query publicIps -o tsv)\n" \
+      "until curl -fs -m 5 http://$HOST:8080/healthz >/dev/null; do sleep 5; done   # the model loads first\n" \
+      "curl -s http://$HOST:8080/v1/chat/completions -H \"Authorization: Bearer $TOKEN\" \\\n" \
+      "  -H 'Content-Type: application/json' -d '{\"messages\":[{\"role\":\"user\",\"content\":\"Say hello.\"}]}'"
+    end
+    {
+      'id' => 'azure-public', 'title' => 'Azure, public bare-metal image',
+      'text' => "Our image, no operating system, in Azure's community gallery `#{gallery}`: one image per model and architecture, `tie-<model>-arm64` or `-amd64`, one version per release (`Versions/latest`, or a release number such as `0.7.0`). The ten newest releases stay. Nothing to build or upload: `az vm create` boots it by name. The token goes in the VM's `userData` as `TIE_TOKEN=...`; launched without one, the image refuses every `/v1/` request.",
+      'arch' => [
+        { 'id' => 'arm64', 'tab' => 'arm64', 'status' => r['azure_public_status'] || 'untested',
+          'label' => 'Arm64, on a Standard_D2pls_v5 (Ampere Altra):', 'code' => code.call('arm64', 'Standard_D2pls_v5', false) },
+        { 'id' => 'amd64', 'tab' => 'x86-64', 'status' => r['azure_public_x86_status'] || 'untested',
+          'label' => 'x86-64, on a Standard_D2as_v7 (AMD, NVMe disk):', 'code' => code.call('amd64', 'Standard_D2as_v7', true) }
+      ],
+      'gotchas' => [
+        "`--specialized`: the image has no guest agent and nothing to provision. `az vm create` asks for an SSH key anyway and then leaves it out of the VM (`--generate-ssh-keys` uses yours or makes one); there is no SSH and no shell. To change anything, replace the VM.",
+        "Secure Boot must be off (`--security-type Standard`): the image is not signed. Accelerated networking must be off: the image drives Azure's synthetic network card.",
+        "The v6 and v7 sizes have NVMe disks only and need `--disk-controller-type NVMe`; the v5 sizes take the default (SCSI). The image works with both. Cobalt 100 (`Standard_D2pls_v6`) is not offered to every subscription; where it is, add `--disk-controller-type NVMe`.",
+        "A community image is published by us, not Microsoft, and Microsoft gives no support for it. To check what you run, compare the version's `sha256` tag (`az sig image-version show-community`) with the release's `.img.sha256`.",
+        "The network security group lets only your current address reach 8080. The image has no TLS: keep it private, or behind a load balancer that terminates TLS.",
+        "A size counts against the region's vCPU quota and its family's (4 each on a new subscription). The image version is replicated in westus2; other regions: build the image yourself (next)."
+      ],
+      'teardown' => 'az group delete -n tie --yes'
+    }
+  end
+
+  # Boot our public Compute Engine image by family.
+  def gcp_public_recipe(row, b)
+    proj = r['gcp_image_project'] or abort 'release.yml: public_cloud_images on needs gcp_image_project'
+    fam = lambda { |arch| "tie-#{row}-#{arch}".tr('._', '--') }
+    code = lambda do |arch, type, extra|
+      "TOKEN=$(openssl rand -hex 24); echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
+      "gcloud compute firewall-rules create tie-8080 --allow tcp:8080 --target-tags tie \\\n" \
+      "  --source-ranges \"$(curl -fsS https://checkip.amazonaws.com)/32\"\n" \
+      "gcloud compute instances create tie --zone us-central1-a --machine-type #{type} \\\n" \
+      "  --image-family #{fam.call(arch)} --image-project #{proj} \\\n" \
+      "  #{extra} --no-shielded-secure-boot \\\n" \
+      "  --no-service-account --no-scopes --tags tie --metadata-from-file user-data=ud.txt\n" \
+      "HOST=$(gcloud compute instances describe tie --zone us-central1-a \\\n" \
+      "  --format='value(networkInterfaces[0].accessConfigs[0].natIP)')\n" \
+      "until curl -fs -m 5 http://$HOST:8080/healthz >/dev/null; do sleep 5; done   # the model loads first\n" \
+      "curl -s http://$HOST:8080/v1/chat/completions -H \"Authorization: Bearer $TOKEN\" \\\n" \
+      "  -H 'Content-Type: application/json' -d '{\"messages\":[{\"role\":\"user\",\"content\":\"Say hello.\"}]}'"
+    end
+    {
+      'id' => 'gcp-public', 'title' => 'Google Cloud, public bare-metal image',
+      'text' => "Our image, no operating system, in the project `#{proj}`, open to every Google Cloud user: one image family per model and architecture (`#{fam.call('arm64')}`, `#{fam.call('amd64')}`), one image per release; the family gives the newest. The ten newest releases stay. Nothing to build or upload. The token goes in the `user-data` metadata key as `TIE_TOKEN=...`; launched without one, the image refuses every `/v1/` request.",
+      'arch' => [
+        { 'id' => 'arm64', 'tab' => 'arm64', 'status' => r['gcp_public_status'] || 'untested',
+          'label' => 'Arm64, on a c4a-standard-2 (Axion):', 'code' => code.call('arm64', 'c4a-standard-2', '--boot-disk-type hyperdisk-balanced --network-interface nic-type=GVNIC') },
+        { 'id' => 'amd64', 'tab' => 'x86-64', 'status' => r['gcp_public_x86_status'] || 'untested',
+          'label' => 'x86-64, on an n2-standard-2 (Intel):', 'code' => code.call('amd64', 'n2-standard-2', '--boot-disk-type pd-balanced') }
+      ],
+      'gotchas' => [
+        "To pin a release, use `--image` with its name instead of the family: `#{"tie-#{row}-v0.7.0-arm64".tr('._', '--')}` (dots and underscores become hyphens). Each image's description carries the sha256 of the release's raw image.",
+        "Secure Boot must be off: the image is not signed. The x86-64 image has no gVNIC driver yet, so it needs a machine type whose card is virtio-net (N1, N2, N2D, E2, C2), not C3 or later.",
+        "An organization policy that forbids external IPs (`constraints/compute.vmExternalIpAccess`) refuses the `create`. Then add `no-address` to the network interface (`--network-interface nic-type=GVNIC,no-address`), set the firewall rule's source to `35.235.240.0/20`, and reach it through an IAP tunnel: `gcloud compute start-iap-tunnel tie 8080 --local-host-port=localhost:8080 --zone us-central1-a`, with `HOST=localhost`.",
+        "The firewall rule lets only your current address reach 8080. The image has no TLS: keep it private, or behind a load balancer that terminates TLS.",
+        "Metadata is readable by anyone with read access to the instance. There is no SSH and no shell."
+      ],
+      'teardown' => "gcloud compute instances delete tie --zone us-central1-a --quiet\n" \
+                    'gcloud compute firewall-rules delete tie-8080 --quiet'
+    }
+  end
+
   # Your own AMI from the released raw image, with the import image.
   def aws_import_recipe(row, b, limited)
     img = "#{r['registry']}:import-$V"
@@ -453,9 +543,11 @@ class Page
         "until curl -fs -m 5 http://$(cat .state/ip):8080/healthz >/dev/null; do sleep 5; done   # the model loads first\n" \
         "./5-http-test.sh     # /healthz, /v1/models, a chat"
     end
+    pub = public_cloud_images?
+    out << azure_public_recipe(row, b) if pub
     out << {
-      'id' => 'azure-bm', 'title' => 'Azure, bare-metal image',
-      'text' => "There is no Azure Marketplace image. The repo's Azure scripts turn the released raw image into a VHD, upload it, and boot a generation-2 VM from it: Arm64, or x86-64 with `ARCH=x64`. The token goes in the VM's `userData` as `TIE_TOKEN=...`.",
+      'id' => 'azure-bm', 'title' => pub ? 'Azure, bare-metal image built yourself' : 'Azure, bare-metal image',
+      'text' => (pub ? "For another region, an older release, or an image made in your own subscription from the signed raw file: " : "There is no Azure Marketplace image. ") + "The repo's Azure scripts turn the released raw image into a VHD, upload it, and boot a generation-2 VM from it: Arm64, or x86-64 with `ARCH=x64`. The token goes in the VM's `userData` as `TIE_TOKEN=...`.",
       'arch' => [
         { 'id' => 'arm64', 'tab' => 'arm64', 'status' => b['azure_status'] || 'untested',
           'label' => 'Arm64, on a Standard_D2pls_v5 (Ampere) or v6 (Cobalt 100):', 'code' => azure_code.call('arm64', '') },
@@ -479,9 +571,10 @@ class Page
         "USERDATA=$PWD/ud.txt ./3-launch.sh #{type}\n" \
         "./5-http-test.sh     # through an IAP tunnel"
     end
+    out << gcp_public_recipe(row, b) if pub
     out << {
-      'id' => 'gcp-bm', 'title' => 'Google Cloud, bare-metal image',
-      'text' => "The repo's Google Cloud scripts pack the raw image for Compute Engine and boot it: Arm64 on an Axion (C4A) instance, or x86-64 with `ARCH=x86_64` on an N2 or E2 instance (virtio-net). The token goes in the `user-data` metadata key as `TIE_TOKEN=...`.",
+      'id' => 'gcp-bm', 'title' => pub ? 'Google Cloud, bare-metal image built yourself' : 'Google Cloud, bare-metal image',
+      'text' => (pub ? "For an older release, or an image made in your own project from the signed raw file: " : '') + "The repo's Google Cloud scripts pack the raw image for Compute Engine and boot it: Arm64 on an Axion (C4A) instance, or x86-64 with `ARCH=x86_64` on an N2 or E2 instance (virtio-net). The token goes in the `user-data` metadata key as `TIE_TOKEN=...`.",
       'arch' => [
         { 'id' => 'arm64', 'tab' => 'arm64', 'status' => 'untested',
           'label' => 'Arm64, on a c4a-standard-4 (Axion):', 'code' => gcp_code.call('arm64', '', 'c4a-standard-4') },
@@ -562,7 +655,7 @@ class Page
   PLATFORMS = [%w[docker Docker], %w[k8s Kubernetes], %w[aws AWS], %w[azure Azure], ['gcp', 'Google Cloud'], ['server', 'Your own server']].freeze
   PLATFORM_OF = { 'docker' => 'docker', 'docker-file' => 'docker', 'kubernetes' => 'k8s', 'aws-ec2' => 'aws', 'aws-ami' => 'aws',
                   'aws-import' => 'aws', 'aci' => 'azure', 'azure-vm' => 'azure', 'azure-bm' => 'azure',
-                  'gcp-vm' => 'gcp', 'gcp-bm' => 'gcp' }.freeze
+                  'azure-public' => 'azure', 'gcp-vm' => 'gcp', 'gcp-bm' => 'gcp', 'gcp-public' => 'gcp' }.freeze
   def platform_tabs
     groups = recipes.group_by { |rc| rc['platform'] || PLATFORM_OF[rc['id']] || 'server' }
     bad = groups.keys - PLATFORMS.map(&:first)

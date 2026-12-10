@@ -14,6 +14,20 @@ public_amis: open
 # status badges of the "AWS, your own AMI" recipe: arm64, and x86-64 (--arch amd64)
 import_status: tested
 import_x86_status: untested
+# Public Azure and Google Cloud images (the release workflow's azure and gcp
+# jobs). off: the pages show only the recipes that build the image yourself
+# from the raw file. on: they show booting our public image by name first;
+# set it once a release has published there, with the community gallery's
+# public name (az sig show --sharing-profile, communityGalleryInfo.publicNames)
+# and the Google project that holds the images.
+public_cloud_images: "off"
+azure_gallery: ""
+gcp_image_project: ""
+# status badges of those recipes: arm64 and x86-64 on each cloud
+azure_public_status: untested
+azure_public_x86_status: untested
+gcp_public_status: untested
+gcp_public_x86_status: untested
 
 images:
   server-qwen3-0.6b-q8_0:

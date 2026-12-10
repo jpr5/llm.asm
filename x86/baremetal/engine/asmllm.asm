@@ -268,6 +268,16 @@ engine_info:
     mov     [rdi + EI_THREADS], rax
     mov     rax, [rel g_nslots]
     mov     [rdi + EI_SLOTS], rax
+    mov     eax, [rel g_ready + 4]      ; vocabulary
+    mov     [rdi + EI_VOCAB], rax
+    mov     eax, [rel g_ready + 24]     ; EOS2: <|endoftext|>
+    mov     [rdi + EI_EOS], rax
+    mov     rax, [rel g_features]       ; SCORE / POINT in a slot (one slot: trivially)
+    and     eax, 1
+    mov     ecx, 1
+    cmp     qword [rel g_nslots], 2
+    cmovb   eax, ecx
+    mov     [rdi + EI_VEC_SLOT], rax
     ret
 
 ; ----------------------------------------------------------------------------
@@ -516,7 +526,13 @@ engine_start:
     mov     qword [rbx + GR_ERRMSG], 0
     mov     rdi, rbx
     mov     rsi, r12
+    cmp     dword [rbx + GR_KIND], 0
+    jne     .frame
     call    build_generate
+    jmp     .built
+.frame:
+    call    build_frame
+.built:
     test    rax, rax
     jnz     .r
     lea     rcx, [rel g_sl_req]
@@ -524,6 +540,43 @@ engine_start:
     lea     rcx, [rel g_sl_cancel]
     mov     qword [rcx + r12 * 8], 0
     xor     eax, eax
+.r: add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
+
+; build_frame(rdi = gen_req, rsi = slot) -> rax = 0 and the frame of type
+; GR_KIND (SCORE, POINT) in g_tx, its payload written by GR_BUILD; or
+; GEN_TOO_LONG
+build_frame:
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    mov     rbx, rdi
+    mov     r12, rsi
+    mov     rdi, [rbx + GR_CTX]
+    lea     rsi, [rel g_tx + 8]
+    lea     rdx, [rsi + W_MAX_REQUEST]
+    call    [rbx + GR_BUILD]
+    test    rax, rax
+    jz      .long
+    lea     rcx, [rel g_tx]
+    sub     rax, rcx
+    lea     rdx, [rax - 8]
+    mov     [rcx], edx                  ; payload length
+    mov     edx, [rbx + GR_KIND]        ; version 1, the type, the slot
+    shl     edx, 8
+    or      edx, 1
+    mov     r8d, r12d
+    shl     r8d, 16
+    or      edx, r8d
+    mov     [rcx + 4], edx
+    mov     [rel g_tx_len], rax
+    mov     qword [rel g_tx_pos], 0
+    xor     eax, eax
+    jmp     .r
+.long:
+    mov     eax, GEN_TOO_LONG
 .r: add     rsp, 8
     pop     r12
     pop     rbx
@@ -734,6 +787,10 @@ guest_stdout:
     mov     [rsp], rcx
     cmp     eax, WT_TOKEN
     je      .token
+    cmp     eax, WT_SCORED
+    je      .result
+    cmp     eax, WT_HIDDEN
+    je      .result
     cmp     eax, WT_DONE
     je      .done
     cmp     eax, WT_ERROR
@@ -761,6 +818,12 @@ guest_stdout:
     lea     rax, [rcx + 4]
     cmp     r15, rax
     jb      .frame
+    lea     rdx, [rcx + 8]              ; the feature word after it
+    cmp     r15, rdx
+    jb      .nofeat
+    mov     edx, [r14 + rcx + 4]
+    mov     [rel g_features], rdx
+.nofeat:
     mov     eax, [r14 + rcx]
     test    eax, eax
     jz      .frame
@@ -784,14 +847,30 @@ guest_stdout:
     mov     rdi, rbp                    ; the receiver wants no more
     call    engine_cancel
     jmp     .frame
+.result:                                ; SCORED, HIDDEN: to the request's receiver
+    mov     rcx, [rsp]
+    test    rcx, rcx
+    jz      .frame
+    mov     r8, [rcx + GR_RESULT]
+    test    r8, r8
+    jz      .frame
+    mov     rdi, [rcx + GR_CTX]
+    mov     esi, eax
+    mov     rdx, r14
+    mov     ecx, r15d
+    call    r8
+    jmp     .frame
 .done:
     mov     rcx, [rsp]
     test    rcx, rcx
     jz      .frame
-    mov     eax, [r14]                  ; 1 EOS, 2 max, 3 ctx full, 4 cancelled
+    mov     eax, [r14]                  ; 1 EOS, 2 max, 3 ctx full, 4 cancelled,
+    mov     [rcx + GR_WSTOP], eax       ; 6 scored, 7 pointed
     mov     edx, GS_STOP
     cmp     eax, 1
     je      .stop
+    cmp     eax, WS_SCORED
+    jae     .stop
     mov     edx, GS_CANCELLED
     cmp     eax, 4
     jae     .stop
@@ -894,6 +973,7 @@ g_have_ready:   resq 1
 g_num_s:        resb 24
 g_want_slots:   resq 1                  ; slots asked for (--slots when 2 or more)
 g_nslots:       resq 1                  ; slots the engine has (READY)
+g_features:     resq 1                  ; READY's feature word (bit 0: SCORE / POINT in a slot)
 g_gstate:       resq 1                  ; the guest: 0 waits for input, 2 between two steps
 g_pyield:       resq 1                  ; guest_poll has yielded once for this poll
 g_dead:         resq 1                  ; the guest has exited

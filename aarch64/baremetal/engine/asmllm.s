@@ -387,6 +387,15 @@ engine_info:
         str     x9, [x0, #EI_THREADS]
         LDG     x9, g_nslots
         str     x9, [x0, #EI_SLOTS]
+        ldr     w11, [x10, #4]                  // vocabulary
+        str     x11, [x0, #EI_VOCAB]
+        ldr     w11, [x10, #24]                 // EOS2: <|endoftext|>
+        str     x11, [x0, #EI_EOS]
+        LDG     x11, g_features                 // SCORE / POINT in a slot (one slot: trivially)
+        and     x11, x11, #1
+        cmp     x9, #2
+        csinc   x11, x11, xzr, hs
+        str     x11, [x0, #EI_VEC_SLOT]
         ret
         .size engine_info, . - engine_info
 
@@ -588,6 +597,43 @@ build_generate:
         .size build_generate, . - build_generate
         .ltorg
 
+// build_frame(x0 = gen_req, x1 = slot) -> x0 = 0 and the frame of type
+// GR_KIND (SCORE, POINT) in g_tx, its payload written by GR_BUILD; or
+// GEN_TOO_LONG
+        .type build_frame, %function
+build_frame:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        mov     x19, x0
+        mov     x20, x1
+        ldr     x0, [x19, #GR_CTX]
+        ADRL    x1, g_tx
+        add     x1, x1, #8
+        mov     x2, #W_MAX_REQUEST
+        add     x2, x1, x2
+        ldr     x9, [x19, #GR_BUILD]
+        blr     x9
+        cbz     x0, 8f
+        ADRL    x9, g_tx
+        sub     x10, x0, x9
+        sub     x11, x10, #8
+        str     w11, [x9]                       // payload length
+        ldr     w11, [x19, #GR_KIND]
+        lsl     w11, w11, #8
+        orr     w11, w11, #1                    // version 1, the type, the slot
+        orr     w11, w11, w20, lsl #16
+        str     w11, [x9, #4]
+        STG     x10, g_tx_len
+        STG     xzr, g_tx_pos
+        mov     x0, #0
+        b       9f
+8:      mov     x0, #GEN_TOO_LONG
+9:      ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+        .size build_frame, . - build_frame
+
 // ----------------------------------------------------------------------------
 // engine_start(x0 = gen_req, x1 = slot) -> x0 = 0: the request runs in the slot
 // (free: no request since its GR_DONE); GEN_TOO_LONG: it does not fit a frame;
@@ -615,8 +661,12 @@ engine_start:
         str     xzr, [x19, #GR_ERRMSG]
         mov     x0, x19
         mov     x1, x20
+        ldr     w9, [x19, #GR_KIND]
+        cbnz    w9, 1f
         bl      build_generate
-        cbnz    x0, 9f
+        b       2f
+1:      bl      build_frame
+2:      cbnz    x0, 9f
         ADRL    x9, g_sl_req
         str     x19, [x9, x20, lsl #3]
         ADRL    x9, g_sl_cancel
@@ -823,6 +873,10 @@ guest_stdout:
         ldr     x26, [x10, x27, lsl #3]
 10:     cmp     w9, #WT_TOKEN
         b.eq    .Ltoken
+        cmp     w9, #WT_SCORED
+        b.eq    .Lresult
+        cmp     w9, #WT_HIDDEN
+        b.eq    .Lresult
         cmp     w9, #WT_DONE
         b.eq    .Ldone
         cmp     w9, #WT_ERROR
@@ -851,7 +905,12 @@ guest_stdout:
 11:     add     x11, x10, #4
         cmp     x24, x11
         b.lo    1b
-        ldr     w9, [x25, x10]
+        add     x12, x11, #4                    // the feature word after it
+        cmp     x24, x12
+        b.lo    12f
+        ldr     w12, [x25, x11]
+        STG     x12, g_features
+12:     ldr     w9, [x25, x10]
         cbz     w9, 1b
         cmp     w9, #MAX_SLOTS
         b.hi    1b
@@ -869,12 +928,25 @@ guest_stdout:
         mov     x0, x27                         // the receiver wants no more
         bl      engine_cancel
         b       1b
+.Lresult:                                       // SCORED, HIDDEN: to the request's receiver
+        cbz     x26, 1b
+        ldr     x10, [x26, #GR_RESULT]
+        cbz     x10, 1b
+        ldr     x0, [x26, #GR_CTX]
+        mov     w1, w9
+        mov     x2, x25
+        mov     x3, x24
+        blr     x10
+        b       1b
 .Ldone:
         cbz     x26, 1b
-        ldr     w9, [x25, #0]                   // 1 EOS, 2 max, 3 ctx full, 4 cancelled
+        ldr     w9, [x25, #0]                   // 1 EOS, 2 max, 3 ctx full, 4 cancelled,
+        str     w9, [x26, #GR_WSTOP]            // 6 scored, 7 pointed
         mov     x10, #GS_STOP
         cmp     w9, #1
         b.eq    2f
+        cmp     w9, #WS_SCORED
+        b.hs    2f
         mov     x10, #GS_CANCELLED
         cmp     w9, #4
         b.hs    2f
@@ -975,6 +1047,7 @@ g_num_s:        .skip 24
         .global g_want_slots                    // transformer.s (BM_KV): KV caches for these
 g_want_slots:   .quad 0                         // slots asked for (--slots when 2 or more)
 g_nslots:       .quad 0                         // slots the engine has (READY)
+g_features:     .quad 0                         // READY's feature word (bit 0: SCORE / POINT in a slot)
 g_gstate:       .quad 0                         // the guest: 0 waits for input, 2 between two steps
 g_pyield:       .quad 0                         // guest_poll has yielded once for this poll
 g_dead:         .quad 0                         // the guest has exited

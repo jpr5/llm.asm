@@ -38,6 +38,8 @@ extern g_cfg, g_engine_info, g_power_cut, s_ct_json, s_t_invalid
 section .text
 global api_chat, api_init, api_tick, api_sched, api_has_job, api_stop
 global api_cancel_all, api_active, api_abort_all, job_out, g_stopping, g_reply_job
+global api_vec_job, job_of, gen_error, js_ws, js_str, js_null, js_bool, js_num, js_skip, js_raw
+extern api_vec, vec_done, vec_finalize, vec_path
 
 ; if the key (r14, length r15) is %1, go to %2
 %macro  KEY 2
@@ -988,7 +990,11 @@ api_chat:
 %define J_AB            96              ; which answer buffer pair
 %define J_ID            104             ; 32 bytes
 %define J_GR            136             ; the engine request (GR_SIZE)
-%define J_MSGS          280             ; MAX_MESSAGES * MSG_SIZE
+%define J_VKIND         312             ; 0 chat; 1 embeddings, 2 rerank (vec.asm)
+%define J_MSGS          320             ; MAX_MESSAGES * MSG_SIZE; vec.asm's state
+%if J_GR + GR_SIZE > J_VKIND
+%error "J_GR"
+%endif
 %define J_SIZE          8192
 %if J_MSGS + MAX_MESSAGES * MSG_SIZE > J_SIZE
 %error "J_SIZE"
@@ -1149,6 +1155,8 @@ job_new:
     call    k_memcpy
     lea     rax, [r13 + J_MSGS]
     mov     [r13 + J_GR + GR_MSGS], rax
+    mov     qword [r13 + J_VKIND], 0
+    mov     dword [r13 + J_GR + GR_KIND], 0 ; GENERATE (g_gen may hold a finished vec job's)
     lea     rax, [rel api_emit]
     mov     [r13 + J_GR + GR_EMIT], rax
     mov     [r13 + J_GR + GR_CTX], r13
@@ -1188,6 +1196,32 @@ job_new:
     pop     rbx
     ret
 
+; api_vec_job(rdi = tcb) -> rax = its new job (vec.asm fills in the kind and
+; the request), or 0: queue= jobs wait already (503). Nothing of a chat request.
+api_vec_job:
+    push    rbx
+    mov     rbx, rdi
+    lea     rdi, [rel c_state]
+    xor     esi, esi
+    mov     edx, C_SIZE
+    call    k_memset
+    lea     rdi, [rel g_gen]
+    xor     esi, esi
+    mov     edx, GR_SIZE
+    call    k_memset
+    mov     rdi, rbx
+    call    job_new
+    test    rax, rax
+    jnz     .full
+    mov     rdi, rbx
+    call    job_of
+    pop     rbx
+    ret
+.full:
+    xor     eax, eax
+    pop     rbx
+    ret
+
 ; job_enter(rdi = job): its text buffer, id and flags become what the answer
 ; writers use (g_content, c_id, c_created, c_usage), its answer buffer the
 ; place http_reply and sse_send write to (g_reply_job); job_leave(rdi = job)
@@ -1215,8 +1249,14 @@ job_enter:
     lea     rsi, [rel s_post_m]
     mov     edx, 5
     call    k_memcpy
-    lea     rdi, [rel g_http_path]
     lea     rsi, [rel s_chat_path]
+    cmp     qword [rbx + J_VKIND], 0
+    je      .path
+    mov     rdi, rbx
+    call    vec_path
+    mov     rsi, rax
+.path:
+    lea     rdi, [rel g_http_path]
     mov     edx, 21
     call    k_memcpy
     pop     rbx
@@ -1413,6 +1453,8 @@ api_sched:
     push    r13
     cmp     qword [rel g_stopping], 0
     jne     .r
+    cmp     qword [rel g_excl], 0       ; an embeddings / rerank job runs alone
+    jne     .r
 .again:
     lea     rcx, [rel g_jobs]
     xor     edx, edx
@@ -1431,6 +1473,23 @@ api_sched:
     jb      .l
     test    rbx, rbx
     jz      .r
+    mov     qword [rel g_excl_pending], 0
+    cmp     qword [rbx + J_VKIND], 0    ; embeddings / rerank without the engine's
+    je      .slot                       ; "in a slot": only with every slot free
+    cmp     qword [rel g_engine_info + EI_VEC_SLOT], 0
+    jne     .slot
+    mov     rcx, [rel g_api_slots]
+    lea     rdx, [rel g_slot_job]
+.busy:
+    test    rcx, rcx
+    jz      .alone
+    dec     rcx
+    cmp     qword [rdx + rcx * 8], 0
+    jne     .r                          ; wait (and so does every newer job)
+    jmp     .busy
+.alone:
+    mov     qword [rel g_excl_pending], 1
+.slot:
     call    free_slot
     test    rax, rax
     js      .r
@@ -1443,7 +1502,10 @@ api_sched:
     mov     rdx, rax
     call    job_start
     test    rax, rax
-    jz      .again
+    jnz     .r
+    cmp     qword [rel g_excl_pending], 0
+    je      .again
+    mov     [rel g_excl], rbx           ; it runs alone from now on
 .r: pop     r13
     pop     r12
     pop     rbx
@@ -1480,6 +1542,16 @@ api_tick:
     jne     .flush
     cmp     dword [rbx + J_GR + GR_DONE], 0
     je      .alive
+    cmp     qword [rbx + J_VKIND], 0    ; embeddings, rerank: its next frame,
+    je      .fin                        ; if it has one
+    mov     rdi, rbx
+    call    vec_done
+    test    rax, rax
+    jnz     .n
+    cmp     [rel g_excl], rbx           ; over: no request runs alone now
+    jne     .fin
+    mov     qword [rel g_excl], 0
+.fin:
     mov     rdi, rbx
     call    job_finalize
     cmp     qword [rbx + J_STATE], JS_SEND
@@ -1663,6 +1735,12 @@ job_finalize:
     mov     rbx, [r15 + J_TCB]
     test    qword [r15 + J_FLAGS], JF_GONE | JF_OVER
     jnz     .gone
+    cmp     qword [r15 + J_VKIND], 0
+    je      .chatj
+    mov     rdi, r15                    ; embeddings, rerank
+    call    vec_finalize
+    jmp     .sent
+.chatj:
     movsxd  rax, dword [rbp + GR_STATUS]
     test    qword [r15 + J_FLAGS], JF_STREAM
     jnz     .stream
@@ -2795,6 +2873,8 @@ c_rng:          resq 1
 c_id:           resb 32
 c_param:        resb 48
 g_gen:          resb GR_SIZE
+g_excl:         resq 1                  ; the embeddings / rerank job that runs alone, or 0
+g_excl_pending: resq 1
 c_msgs:         resb MAX_MESSAGES * MSG_SIZE
 g_stopping:     resq 1                  ; a stop request: no job starts
 g_job:          resq 1                  ; the job the answer writers work for

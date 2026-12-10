@@ -178,7 +178,10 @@
 .equ    EI_MAX_TOKENS,  16              // largest completion
 .equ    EI_THREADS,     24
 .equ    EI_SLOTS,       32              // requests engine_start can run at once (1..16)
-.equ    EI_SIZE,        40
+.equ    EI_VOCAB,       40              // vocabulary size (0: an engine without one, e.g. echo)
+.equ    EI_EOS,         48              // <|endoftext|>, the token embeddings pool (READY's EOS2)
+.equ    EI_VEC_SLOT,    56              // 1: SCORE and POINT run in a slot beside the others
+.equ    EI_SIZE,        64
 // struct gen_req, argument of engine_generate and engine_start
 .equ    GR_NMSG,        0
 .equ    GR_MSGS,        8               // -> MSG_SIZE bytes each
@@ -201,7 +204,18 @@
 .equ    GR_GKIND,       128             // u32 structured output: 0 none, 1 any JSON object, 2 a JSON Schema
 .equ    GR_SCHEMA_LEN,  132             // u32 its length
 .equ    GR_SCHEMA,      136             // the schema text (kind 2)
-.equ    GR_SIZE,        144
+.equ    GR_KIND,        144             // u32 0: GENERATE of the messages; else the frame type
+                                        // (GK_SCORE, GK_POINT) built by GR_BUILD
+.equ    GR_BUILD,       152             // build(ctx, dst, end) -> x0 = end of the payload, 0: too long
+.equ    GR_RESULT,      160             // result(ctx, type, payload, len): SCORED and HIDDEN frames
+.equ    GR_WSTOP,       168             // out: u32 the stop of the engine's DONE frame
+.equ    GR_SIZE,        176
+.equ    GK_SCORE,       3
+.equ    GK_POINT,       4
+.equ    WT_SCORED,      0x85
+.equ    WT_HIDDEN,      0x87
+.equ    WS_SCORED,      6               // DONE stops of SCORE and POINT
+.equ    WS_POINTED,     7
 .equ    GRF_THINK,      1
 .equ    MSG_ROLE,       0               // ROLE_*
 .equ    MSG_TEXT,       8

@@ -10,6 +10,7 @@
 //                              X-TIE-TCP-Peer-Cap: N or off (tcp.s)
 //   GET  /v1/models            the one model
 //   POST /v1/chat/completions  api.s (JSON or server-sent events)
+//   POST /v1/embeddings, POST /v1/rerank   vec.s
 //   GET  /v1/internal/boot     boot timings and memory use (boot.s)
 //   GET  /v1/internal/power    the stop signal source and the request, if any
 //   GET  /v1/internal/power/event   answered when a stop or reboot is requested
@@ -554,11 +555,22 @@ http_conn:
         mov     x0, x28
         bl      power_request
         b       .Lhc_close
-173:    mov     x0, x26
+173:    mov     x28, #1                         // embeddings, rerank (vec.s)
+        mov     x0, x26
+        ADRL    x1, s_p_emb
+        bl      k_streq
+        cbnz    x0, 174f
+        mov     x28, #2
+        mov     x0, x26
+        ADRL    x1, s_p_rerank
+        bl      k_streq
+        cbnz    x0, 174f
+        mov     x0, x26
         ADRL    x1, s_p_chat
         bl      k_streq
         cbz     x0, .Lhc_404
-        ADRL    x0, g_http_method
+        mov     x28, #0
+174:    ADRL    x0, g_http_method
         ADRL    x1, s_post
         bl      k_streq
         cbnz    x0, 18f
@@ -575,7 +587,12 @@ http_conn:
         mov     x0, x19
         mov     x1, x27
         mov     x2, x23
-        bl      api_chat                        // a job now, or answered (refused)
+        cbz     x28, 181f
+        mov     x3, x28
+        bl      api_vec                         // a job now, or answered (refused)
+        b       182f
+181:    bl      api_chat                        // a job now, or answered (refused)
+182:
         mov     x0, x19
         bl      api_has_job
         cbz     x0, .Lhc_close
@@ -1140,6 +1157,8 @@ s_p_health:     .asciz "/healthz"
 s_p_ready:      .asciz "/readyz"
 s_p_models:     .asciz "/v1/models"
 s_p_chat:       .asciz "/v1/chat/completions"
+s_p_emb:        .asciz "/v1/embeddings"
+s_p_rerank:     .asciz "/v1/rerank"
 s_p_boot:       .asciz "/v1/internal/boot"
 s_p_off:        .asciz "/v1/internal/poweroff"
 s_p_reboot:     .asciz "/v1/internal/reboot"

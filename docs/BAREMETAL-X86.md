@@ -376,6 +376,9 @@ the QEMU command line ([Verified under QEMU](#verified-under-qemu)).
   `net.asm` hands it the segments for our address (never broadcasts), runs
   its timers from `net_poll`, and now keeps the poll-gap and receive-burst
   counters too.
+- **Embeddings and reranking** (`vec.asm`, `fmt.asm`): `/v1/embeddings` and
+  `/v1/rerank` as on ARM ([BAREMETAL.md](BAREMETAL.md#embeddings-and-reranking)),
+  the same bytes; the numbers with FMA3 where Go's arm64 code fuses.
 - **HTTP** (`http.asm`): the ARM routes, limits and answers (requests at
   once in the engine's slots, `slots=` and `queue=`, answers buffered per
   request: [BAREMETAL.md](BAREMETAL.md#requests-at-once); one request

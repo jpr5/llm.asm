@@ -35,7 +35,7 @@ jobs:
         include:
           - { suite: boot,    accel: kvm, targets: test-baremetal-boot-x86 test-baremetal-wx-x86 test-baremetal-net-x86 test-baremetal-cvm-x86 }
           - { suite: mocks,   accel: kvm, targets: test-hyperv-x86 test-hyperv-cvm-x86 }
-          - { suite: net,     accel: kvm, targets: test-baremetal-echo-x86 test-baremetal-md-x86 test-ena-x86 }
+          - { suite: net,     accel: kvm, targets: test-baremetal-echo-x86 test-baremetal-md-x86 test-ena-x86 test-fmt-x86 }
           - { suite: tcp,     accel: kvm, targets: test-baremetal-tcp-x86 }
           - { suite: sec,     accel: kvm, targets: test-baremetal-sec-x86 }
           - { suite: console, accel: kvm, targets: test-baremetal-console-x86 }
@@ -80,7 +80,7 @@ jobs:
           for t in ${{ matrix.targets }}; do
             echo "::group::$t"
             start=$(date +%s)
-            make "$t" BMX_QEMU="$QEMU_X86" 2>&1 | tee "build/ci-logs/$t.log"
+            make "$t" BMX_QEMU="$QEMU_X86" ${{ matrix.accel == 'kvm' && 'BMX_VEC_SPLIT=--vec-split' || '' }} 2>&1 | tee "build/ci-logs/$t.log"
             rc=${PIPESTATUS[0]}
             echo "::endgroup::"
             echo "$t: rc=$rc, $(( $(date +%s) - start )) s"
@@ -103,7 +103,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { suite: mocks,   targets: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-power-scan-a64 }
+          - { suite: mocks,   targets: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-power-scan-a64 test-fmt-a64 }
           - { suite: net,     targets: test-baremetal-echo-a64 test-baremetal-md-a64 test-baremetal-wx-a64 test-baremetal-net-a64 }
           - { suite: tcp,     targets: test-baremetal-tcp-a64 }
           - { suite: sec,     targets: test-baremetal-sec-a64 }

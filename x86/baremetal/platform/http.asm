@@ -44,7 +44,7 @@
 extern net_key_mix
 extern plat_alloc, plat_clock_ns, plat_unix_time, plat_fatal, k_memcpy, k_streq, k_strlen, k_atou
 extern kputs, kputu, net_poll, net_put_ip, cfg_num, boot_mark, boot_print, boot_json
-extern tcp_write, tcp_send_all, tcp_close, tcp_abort, api_chat
+extern tcp_write, tcp_send_all, tcp_close, tcp_abort, api_chat, api_vec
 extern api_init, api_tick, api_sched, api_has_job, api_stop, api_cancel_all, api_active
 extern api_abort_all, job_out, engine_step, power_late, g_reply_job
 extern power_poll, power_json, power_off, power_request, power_expired
@@ -656,11 +656,25 @@ http_conn:
     call    power_request
     jmp     .close
 .chat:
+    mov     ebp, 1                      ; embeddings, rerank (vec.asm)
+    lea     rdi, [rel g_http_path]
+    lea     rsi, [rel s_p_emb]
+    call    k_streq
+    test    rax, rax
+    jnz     .post
+    mov     ebp, 2
+    lea     rdi, [rel g_http_path]
+    lea     rsi, [rel s_p_rerank]
+    call    k_streq
+    test    rax, rax
+    jnz     .post
+    xor     ebp, ebp
     lea     rdi, [rel g_http_path]
     lea     rsi, [rel s_p_chat]
     call    k_streq
     test    rax, rax
     jz      .e404
+.post:
     call    is_post
     test    rax, rax
     jz      .e405post
@@ -669,7 +683,14 @@ http_conn:
     mov     rdi, rbx
     lea     rsi, [r12 + r14]            ; body
     mov     rdx, r15
+    test    ebp, ebp
+    jz      .api_chat
+    mov     ecx, ebp
+    call    api_vec                     ; a job now, or answered (refused)
+    jmp     .api_done
+.api_chat:
     call    api_chat                    ; a job now, or answered (refused)
+.api_done:
     mov     rdi, rbx
     call    api_has_job
     test    rax, rax
@@ -1260,6 +1281,8 @@ s_p_health:     db "/healthz", 0
 s_p_ready:      db "/readyz", 0
 s_p_models:     db "/v1/models", 0
 s_p_chat:       db "/v1/chat/completions", 0
+s_p_emb:        db "/v1/embeddings", 0
+s_p_rerank:     db "/v1/rerank", 0
 s_p_boot:       db "/v1/internal/boot", 0
 s_p_off:        db "/v1/internal/poweroff", 0
 s_p_reboot:     db "/v1/internal/reboot", 0

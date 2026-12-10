@@ -630,7 +630,7 @@ def cmd_server(args):
             ok = digest(a[0], a[1], a[2], False) == digest(b[0], b[1], b[2], False)
             print("%s %s %s -> %s" % ("ok  " if ok else "FAIL", method, path, digest(a[0], a[1], a[2], False)))
             fails += not ok
-        for name, body in REQUESTS:
+        for name, body in ([] if args.vec_only else REQUESTS):
             if args.arch == "x86" and name in X86_SLOW:
                 print("skip %-40s (x86 under TCG: about 2 s per token)" % name)
                 continue
@@ -643,6 +643,9 @@ def cmd_server(args):
             else:
                 print("FAIL %s\n  bare metal %s\n  go + linux %s" % (name, da, db))
                 fails += 1
+        fails += vec_compare(args, bport, gport)
+        if args.vec_only:
+            return fails
         # logprobs: the Go front end answers them, the image refuses them
         a = post(bport, "/v1/chat/completions", {"messages": [U("a")], "logprobs": True})
         da = digest(a[0], a[1], a[2], False)
@@ -680,6 +683,87 @@ def cmd_server(args):
             go.terminate()
             go.wait()
     fails += token_test(args, model)
+    return fails
+
+
+# POST /v1/embeddings and /v1/rerank (vec.s): an answer must be the Go front
+# end's byte for byte; an error the same status, type, code and param (and
+# message, where it is fixed text).
+VEC_REQUESTS = [
+    ("/v1/embeddings", "one string", {"input": "hello world"}),
+    ("/v1/embeddings", "two strings, model named", {"input": ["hello world", "The quick brown fox"], "model": "qwen3"}),
+    ("/v1/embeddings", "token ids", {"input": [1, 2, 3, 151643]}),
+    ("/v1/embeddings", "lists of token ids", {"input": [[1, 2, 3], [40, 50]]}),
+    ("/v1/embeddings", "mixed strings and ids", {"input": ["a b c", [7, 8]]}),
+    ("/v1/embeddings", "base64", {"input": ["a b c", "d e"], "encoding_format": "base64"}),
+    ("/v1/embeddings", "base64, 5 dimensions", {"input": "padding", "encoding_format": "base64", "dimensions": 5}),
+    ("/v1/embeddings", "dimensions 16", {"input": "hello", "dimensions": 16, "encoding_format": "float"}),
+    ("/v1/embeddings", "dimensions 1", {"input": "hello", "dimensions": 1}),
+    ("/v1/embeddings", "unknown keys, user, escapes", {"input": "caf\u00e9 \"quoted\" \n", "user": "u", "x": [1, {"y": 2}]}),
+    ("/v1/embeddings", "dimensions 0", {"input": "hello", "dimensions": 0}),
+    ("/v1/embeddings", "dimensions too many", {"input": "hello", "dimensions": 100000}),
+    ("/v1/embeddings", "no input", {}),
+    ("/v1/embeddings", "input null", {"input": None}),
+    ("/v1/embeddings", "empty array", {"input": []}),
+    ("/v1/embeddings", "empty string", {"input": ""}),
+    ("/v1/embeddings", "empty string in a list", {"input": ["a", ""]}),
+    ("/v1/embeddings", "empty id list in a list", {"input": [[1], []]}),
+    ("/v1/embeddings", "a number", {"input": 5}),
+    ("/v1/embeddings", "ids mixed with a string", {"input": [1, "a"]}),
+    ("/v1/embeddings", "an id out of the vocabulary", {"input": [[1, 999999999]]}),
+    ("/v1/embeddings", "a negative id", {"input": [5, -1]}),
+    ("/v1/embeddings", "a number in a list of strings", {"input": ["x", 5]}),
+    ("/v1/embeddings", "a fraction first", {"input": [1.5, 2]}),
+    ("/v1/embeddings", "encoding_format hex", {"input": "x", "encoding_format": "hex"}),
+    ("/v1/embeddings", "another model", {"input": "x", "model": "nope"}),
+    ("/v1/embeddings", "2049 strings", {"input": ["a"] * 2049}),
+    ("/v1/rerank", "two documents", {"query": "capital of France", "documents": ["Paris is the capital of France.", "Berlin is in Germany."]}),
+    ("/v1/rerank", "top_n, return_documents, objects", {"query": "q", "documents": [{"text": "one"}, "two <&> \u2028", {"text": "three", "id": 3}], "top_n": 2, "return_documents": True}),
+    ("/v1/rerank", "instruction, top_n over", {"query": "fruit", "documents": ["apple", "car", "banana"], "instruction": "Find fruit", "top_n": 10}),
+    ("/v1/rerank", "no query", {"documents": ["a"]}),
+    ("/v1/rerank", "empty query", {"query": "", "documents": ["a"]}),
+    ("/v1/rerank", "empty instruction", {"query": "q", "documents": ["a"], "instruction": ""}),
+    ("/v1/rerank", "no documents", {"query": "q"}),
+    ("/v1/rerank", "empty documents", {"query": "q", "documents": []}),
+    ("/v1/rerank", "documents \"\"", {"query": "q", "documents": ""}),
+    ("/v1/rerank", "documents not a list", {"query": "q", "documents": "abc"}),
+    ("/v1/rerank", "a number for a document", {"query": "q", "documents": ["a", 5]}),
+    ("/v1/rerank", "an empty document", {"query": "q", "documents": ["a", ""]}),
+    ("/v1/rerank", "text not a string", {"query": "q", "documents": [{"text": 5}]}),
+    ("/v1/rerank", "top_n 0", {"query": "q", "documents": ["a"], "top_n": 0}),
+    ("/v1/rerank", "1025 documents", {"query": "q", "documents": ["a"] * 1025}),
+    ("/v1/rerank", "another model", {"query": "q", "documents": ["a"], "model": "nope"}),
+]
+# messages that differ by design: the image's own text for an unknown model,
+# and Go's decoder's text for a value of the wrong type
+VEC_OWN_MESSAGE = ("another model", "documents not a list")
+# more than one engine frame: 600 inputs (512 a frame) and 300 documents (292 a frame)
+VEC_SPLIT = [
+    ("/v1/embeddings", "600 inputs (two frames)", {"input": [[i % 50 + 1] for i in range(600)]}),
+    ("/v1/rerank", "300 documents (two frames)", {"query": "q", "documents": ["d%d" % i for i in range(300)], "top_n": 3}),
+]
+
+
+def vec_compare(args, bport, gport):
+    fails = 0
+    reqs = VEC_REQUESTS + ([] if args.arch == "x86" and not args.vec_split else VEC_SPLIT)
+    for path, name, body in reqs:
+        a = post(bport, path, body)
+        b = post(gport, path, body)
+        if a[0] == 200 or b[0] == 200:
+            ok = a[0] == b[0] and a[2] == b[2] and a[1].get("content-type") == b[1].get("content-type")
+            info = "%d bytes" % len(a[2])
+        else:
+            da, db = digest(a[0], a[1], a[2], False), digest(b[0], b[1], b[2], False)
+            if name not in VEC_OWN_MESSAGE:
+                da = da + (json.loads(a[2])["error"].get("message"),)
+                db = db + (json.loads(b[2])["error"].get("message"),)
+            ok = da == db
+            info = str(da)[:100]
+        print("%s %-14s %-36s %d %s" % ("ok  " if ok else "FAIL", path[4:], name, a[0], info))
+        if not ok:
+            print("  bare metal %d %r\n  go + linux %d %r" % (a[0], a[2][:600], b[0], b[2][:600]))
+            fails += 1
     return fails
 
 
@@ -1492,6 +1576,10 @@ def main():
     ap.add_argument("--prompts", type=int, default=3, help="console: how many of the built-in prompts")
     ap.add_argument("--qemu", help="default qemu-system-aarch64, or qemu-system-x86_64 with --arch x86")
     ap.add_argument("--go-server", default="build/server/server")
+    ap.add_argument("--vec-split", action="store_true", help="server, x86: the embeddings / rerank requests of more than one frame too")
+    ap.add_argument("--vec-only", action="store_true",
+                    help="server: only the checks before the chat requests and the embeddings / rerank ones (a real"
+                         " Qwen3-Embedding or Qwen3-Reranker model)")
     ap.add_argument("--engine-opts", action="append", help="load, console: engine= words to run (repeatable; load's default: the kernel set)")
     add_arch_args(ap)
     args = ap.parse_args()

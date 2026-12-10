@@ -2193,6 +2193,7 @@ clean:
 #   make baremetal-run-a64 MODEL=x.asmbin               boot it under QEMU, serial on stdio
 #   make test-baremetal-a64                             QEMU boots compared with the Linux binary
 #   make test-ena-a64 / test-gvnic-a64                  ENA / gVNIC driver against a device model
+#   make test-fmt-a64 / test-fmt-x86                    embeddings / rerank numbers and exp against the Go server (Go)
 #   make test-baremetal-tcp-a64                         TCP against a peer that loses and repeats segments
 #   make test-baremetal-sec-a64                         malformed frames and requests, slow clients, a fuzz pass
 #   make test-baremetal-md-a64                          token from a stand-in AWS, Azure, Google metadata service
@@ -2205,7 +2206,7 @@ BM_DIR      := $(A64_DIR)/baremetal
 BM_BUILD    := $(A64_BUILD)/bm
 BM_ENGINE   ?= asmllm
 BM_PLAT_SRC := pe efi cfg util acpi console kernel mmu smp main boot power pci nic virtio_net ena ena_mmio gvnic gvnic_mmio smmu \
-               hv_call vmbus netvsc hv_ic net tcp http api metadata siphash
+               hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata siphash
 BM_PLAT_OBJS := $(foreach o,$(BM_PLAT_SRC),$(BM_BUILD)/platform/$(o).o)
 BM_ASMLLM   := $(BM_BUILD)/engine/linux_abi.o $(BM_BUILD)/engine/asmllm.o \
                $(subst $(A64_BUILD)/transformer.o,$(BM_BUILD)/engine/transformer.o,$(subst @MM@,,$(filter-out @MM@,$(A64_P1_TMPL))))
@@ -2227,7 +2228,7 @@ BM_TEST_SMP ?= 1,4
 BM_TEST_PY  := $(BM_DIR)/tests/bm_test.py
 
 .PHONY: baremetal-a64 baremetal-image-a64 baremetal-run-a64 test-baremetal-a64 \
-        test-baremetal-console-a64 test-baremetal-server-a64 test-baremetal-echo-a64 test-ena-a64 test-gvnic-a64 test-baremetal-big-a64 test-baremetal-models-a64 \
+        test-baremetal-console-a64 test-baremetal-server-a64 test-baremetal-echo-a64 test-ena-a64 test-fmt-a64 test-gvnic-a64 test-baremetal-big-a64 test-baremetal-models-a64 \
         test-baremetal-power-a64 test-power-scan-a64 test-baremetal-big-q4k-a64 test-hyperv-a64 \
         test-baremetal-load-a64 test-baremetal-tcp-a64 test-baremetal-sec-a64 test-baremetal-md-a64 \
         test-baremetal-wx-a64 test-baremetal-net-a64 test-baremetal-multi-a64
@@ -2236,6 +2237,7 @@ baremetal-a64: $(BM_EFI)
 $(BM_BUILD)/platform/%.o: $(BM_DIR)/platform/%.s $(BM_DIR)/platform/bm.inc $(BM_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
 	$(A64_AS) $(BM_ASFLAGS) $< -o $@
+$(BM_BUILD)/platform/fmt.o: $(BM_DIR)/platform/pow10.inc
 
 $(BM_BUILD)/engine/%.o: $(BM_DIR)/engine/%.s $(BM_DIR)/platform/bm.inc
 	@mkdir -p $(dir $@)
@@ -2827,6 +2829,21 @@ $(BM_BUILD)/ena_mock: $(BM_BUILD)/ena_mock.o $(BM_BUILD)/platform/ena.o $(BM_BUI
 test-ena-a64: $(BM_BUILD)/ena_mock
 	$(PYTHON) $(BM_DIR)/tests/ena_test.py --bin $(BM_BUILD)/ena_mock --run "$(A64_RUN)"
 
+# fmt.s (the embeddings and rerank numbers, exp) against the Go server's own
+# strconv / encoding/json output and exactExp, as a Linux program; needs Go.
+# The table of powers of ten is checked against its generator.
+FMT_N ?= 100000
+$(BM_BUILD)/fmt_drv.o: $(BM_DIR)/tests/fmt_drv.s
+	@mkdir -p $(dir $@)
+	$(A64_AS) $(BM_ASFLAGS) $< -o $@
+
+$(BM_BUILD)/fmt_drv: $(BM_BUILD)/fmt_drv.o $(BM_BUILD)/platform/fmt.o
+	$(A64_LD) -static $^ -o $@
+
+test-fmt-a64: $(BM_BUILD)/fmt_drv
+	$(PYTHON) scripts/gen_pow10.py --check
+	$(PYTHON) $(BM_DIR)/tests/fmt_test.py --bin $(BM_BUILD)/fmt_drv --run "$(A64_RUN)" --n $(FMT_N) --go $(GO)
+
 # power.s's scan of the ACPI tables on tables built by the test (QEMU's and an
 # AWS Graviton's layout), as a Linux program
 $(BM_BUILD)/power_scan.o: $(BM_DIR)/tests/power_scan.s $(BM_DIR)/platform/bm.inc
@@ -2922,8 +2939,9 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-baremetal-c
 BMX_DIR      := x86/baremetal
 BMX_BUILD    := $(BUILD)/x86/bm
 BMX_ENGINE   ?= echo
-BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock smp boot main pci nic ena ena_mmio virtio_net hv_call vmbus netvsc hv_ic net tcp http api metadata power siphash
+BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock smp boot main pci nic ena ena_mmio virtio_net hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata power siphash
 BMX_PLAT_OBJS := $(foreach o,$(BMX_PLAT_SRC),$(BMX_BUILD)/platform/$(o).o)
+$(BMX_BUILD)/platform/fmt.o: $(BMX_DIR)/platform/pow10.inc
 BMX_ENG_echo := $(BMX_BUILD)/engine/echo.o
 BMX_ENG_asmllm := $(BMX_BUILD)/engine/linux_abi.o $(BMX_BUILD)/engine/asmllm.o $(P1_OBJS)
 # the Qwen3.5 build of the engine (-DQWEN35=1, build/q35): Qwen3.5 .asmbin v3 and qwen35 GGUF files
@@ -2943,7 +2961,7 @@ BMX_TEST_PY  := $(BMX_DIR)/tests/boot_test.py
 .PHONY: baremetal-x86 baremetal-image-x86 baremetal-run-x86 test-baremetal-boot-x86 \
         test-baremetal-echo-x86 test-baremetal-tcp-x86 test-baremetal-sec-x86 \
         test-baremetal-console-x86 test-baremetal-server-x86 test-baremetal-models-x86 \
-        test-baremetal-power-x86 test-baremetal-md-x86 test-ena-x86 test-baremetal-wx-x86 test-baremetal-net-x86 \
+        test-baremetal-power-x86 test-baremetal-md-x86 test-ena-x86 test-fmt-x86 test-baremetal-wx-x86 test-baremetal-net-x86 \
         test-baremetal-multi-x86 test-baremetal-cvm-x86 test-hyperv-x86 test-hyperv-cvm-x86
 baremetal-x86: $(BMX_EFI)
 
@@ -3084,9 +3102,12 @@ test-baremetal-modes-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(WORKER_DEP
 	$(PYTHON) $(BM_TEST_PY) console $(BMX_TEST_ENG) $(foreach m,$(BM_TEST_MODELS),--model $(m)) \
 		--smp $(BM_TEST_SMP) --prompts 2 --engine-opts=--exact --engine-opts=--fast --engine-opts=--fast-prompt
 
+# BMX_VEC_SPLIT=--vec-split: the embeddings / rerank requests of two frames too
+# (minutes under TCG; CI passes it with KVM)
+BMX_VEC_SPLIT ?=
 test-baremetal-server-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(BUILD)/server/server $(WORKER_DEP)
 	$(PYTHON) $(BM_TEST_PY) server $(BMX_TEST_ENG) --model $(firstword $(BM_TEST_MODELS)) \
-		--smp $(BM_TEST_SMP) --go-server $(BUILD)/server/server
+		--smp $(BM_TEST_SMP) --go-server $(BUILD)/server/server $(BMX_VEC_SPLIT)
 
 # The stop request: QEMU's system_powerdown (q35's ACPI fixed power button) and the
 # HTTP routes, idle, mid-answer of the real engine, at the console prompt
@@ -3127,6 +3148,16 @@ $(BMX_BUILD)/ena_mock: $(BMX_BUILD)/ena_mock.o $(BMX_BUILD)/platform/ena.o $(BMX
 	$(X86_LD) -static $^ -o $@
 test-ena-x86: $(BMX_BUILD)/ena_mock
 	$(PYTHON) $(BM_DIR)/tests/ena_test.py --bin $(BMX_BUILD)/ena_mock --run "$(BMX_MOCK_RUN)"
+
+# fmt.asm against the Go server, as test-fmt-a64 (the same cases)
+$(BMX_BUILD)/fmt_drv.o: $(BMX_DIR)/tests/fmt_drv.asm
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) $< -o $@
+$(BMX_BUILD)/fmt_drv: $(BMX_BUILD)/fmt_drv.o $(BMX_BUILD)/platform/fmt.o
+	$(X86_LD) -static $^ -o $@
+test-fmt-x86: $(BMX_BUILD)/fmt_drv
+	$(PYTHON) scripts/gen_pow10.py --check
+	$(PYTHON) $(BM_DIR)/tests/fmt_test.py --bin $(BMX_BUILD)/fmt_drv --run "$(BMX_MOCK_RUN)" --n $(FMT_N) --go $(GO)
 
 # VMBus, netvsc, the shutdown channel and power.asm's Hyper-V side against a
 # host model (x86/baremetal/tests/hv_mock.asm, a Linux program, and the ARM

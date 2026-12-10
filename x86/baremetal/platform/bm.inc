@@ -155,7 +155,10 @@ default rel
 %define EI_MAX_TOKENS   16
 %define EI_THREADS      24
 %define EI_SLOTS        32              ; requests engine_start can run at once (1..16)
-%define EI_SIZE         40
+%define EI_VOCAB        40              ; vocabulary size (0: an engine without one, e.g. echo)
+%define EI_EOS          48              ; <|endoftext|>, the token embeddings pool (READY's EOS2)
+%define EI_VEC_SLOT     56              ; 1: SCORE and POINT run in a slot beside the others
+%define EI_SIZE         64
 %define GR_NMSG         0
 %define GR_MSGS         8
 %define GR_MAX_TOKENS   16
@@ -177,7 +180,18 @@ default rel
 %define GR_GKIND        128             ; u32 structured output: 0 none, 1 any JSON object, 2 a JSON Schema
 %define GR_SCHEMA_LEN   132             ; u32 its length
 %define GR_SCHEMA       136             ; the schema text (kind 2)
-%define GR_SIZE         144
+%define GR_KIND         144             ; u32 0: GENERATE of the messages; else the frame type
+                                        ; (GK_SCORE, GK_POINT) built by GR_BUILD
+%define GR_BUILD        152             ; build(ctx, dst, end) -> rax = end of the payload, 0: too long
+%define GR_RESULT       160             ; result(ctx, type, payload, len): SCORED and HIDDEN frames
+%define GR_WSTOP        168             ; out: u32 the stop of the engine's DONE frame
+%define GR_SIZE         176
+%define GK_SCORE        3
+%define GK_POINT        4
+%define WT_SCORED       0x85
+%define WT_HIDDEN       0x87
+%define WS_SCORED       6               ; DONE stops of SCORE and POINT
+%define WS_POINTED      7
 %define GRF_THINK       1
 %define MSG_ROLE        0
 %define MSG_TEXT        8

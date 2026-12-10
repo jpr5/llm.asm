@@ -877,7 +877,11 @@ api_chat:
         .equ    J_AB,           96              // which answer buffer pair
         .equ    J_ID,           104             // 32 bytes
         .equ    J_GR,           136             // the engine request (GR_SIZE)
-        .equ    J_MSGS,         280             // MAX_MESSAGES * MSG_SIZE
+        .equ    J_VKIND,        312             // 0 chat; 1 embeddings, 2 rerank (vec.s)
+        .equ    J_MSGS,         320             // MAX_MESSAGES * MSG_SIZE; vec.s's state
+        .if     J_GR + GR_SIZE > J_VKIND
+        .error  "J_GR"
+        .endif
         .equ    J_SIZE,         8192
         .if     J_MSGS + MAX_MESSAGES * MSG_SIZE > J_SIZE
         .error  "J_SIZE"
@@ -900,6 +904,7 @@ api_chat:
 
         .global api_init, api_tick, api_sched, api_has_job, api_stop, api_cancel_all
         .global api_active, api_abort_all, g_stopping, g_reply_job
+        .global api_vec_job, job_of, gen_error, js_ws, js_str, js_null, js_bool, js_num, js_skip, js_raw
 
 // api_init(): two answer buffer pairs per engine slot, the queue limit
         .type api_init, %function
@@ -1043,6 +1048,8 @@ job_new:
         bl      k_memcpy
         add     x9, x20, #J_MSGS
         str     x9, [x20, #J_GR + GR_MSGS]
+        str     xzr, [x20, #J_VKIND]
+        str     wzr, [x20, #J_GR + GR_KIND]     // GENERATE (g_gen may hold a finished vec job's)
         ADRL    x9, api_emit
         str     x9, [x20, #J_GR + GR_EMIT]
         str     x20, [x20, #J_GR + GR_CTX]
@@ -1080,6 +1087,32 @@ job_new:
 8:      mov     x0, #1
 9:      LEAVE
 
+// api_vec_job(x0 = tcb) -> x0 = its new job (vec.s fills in the kind and the
+// request), or 0: queue= jobs wait already (503). Nothing of a chat request.
+api_vec_job:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        str     x19, [sp, #16]
+        mov     x19, x0
+        ADRL    x0, c_state
+        mov     w1, #0
+        mov     x2, #C_SIZE
+        bl      k_memset
+        ADRL    x0, g_gen
+        mov     w1, #0
+        mov     x2, #GR_SIZE
+        bl      k_memset
+        mov     x0, x19
+        bl      job_new
+        cbnz    x0, 1f
+        mov     x0, x19
+        bl      job_of
+        b       2f
+1:      mov     x0, #0
+2:      ldr     x19, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+
 // job_enter(x0 = job): its text buffer, id and flags become what the answer
 // writers use (g_content, c_id, c_created, c_usage), its answer buffer the
 // place http_reply and sse_send write to (g_reply_job); job_leave(x0 = job)
@@ -1108,8 +1141,13 @@ job_enter:
         ADRL    x1, s_post_m
         mov     x2, #5
         bl      k_memcpy
-        ADRL    x0, g_http_path
         ADRL    x1, s_chat_path
+        ldr     x9, [x19, #J_VKIND]
+        cbz     x9, 1f
+        mov     x0, x19
+        bl      vec_path
+        mov     x1, x0
+1:      ADRL    x0, g_http_path
         mov     x2, #21
         bl      k_memcpy
         ldr     x19, [sp, #16]
@@ -1297,6 +1335,8 @@ api_sched:
         ENTER
         LDG     x9, g_stopping
         cbnz    x9, 9f
+        LDG     x9, g_excl                      // an embeddings / rerank job runs alone
+        cbnz    x9, 9f
 1:      ADRL    x19, g_jobs
         mov     x20, #0
         mov     x21, #0                         // the oldest waiting job
@@ -1315,7 +1355,21 @@ api_sched:
         cmp     x20, #TCP_MAX_CONN
         b.lo    2b
         cbz     x21, 9f
-        bl      free_slot
+        ldr     x9, [x21, #J_VKIND]             // embeddings / rerank without the engine's
+        cbz     x9, 4f                          // "in a slot": only with every slot free
+        ADRL    x9, g_engine_info
+        ldr     x9, [x9, #EI_VEC_SLOT]
+        cbnz    x9, 4f
+        LDG     x10, g_api_slots
+        ADRL    x11, g_slot_job
+41:     cbz     x10, 42f
+        sub     x10, x10, #1
+        ldr     x9, [x11, x10, lsl #3]
+        cbnz    x9, 9f                          // wait (and so does every newer job)
+        b       41b
+42:     mov     x9, #1
+        STG     x9, g_excl_pending
+4:      bl      free_slot
         tbnz    x0, #63, 9f
         mov     x23, x0
         bl      free_ab
@@ -1324,7 +1378,11 @@ api_sched:
         mov     x0, x21
         mov     x1, x23
         bl      job_start
-        cbz     x0, 1b
+        LDG     x9, g_excl_pending
+        STG     xzr, g_excl_pending
+        cbnz    x0, 9f
+        cbz     x9, 1b
+        STG     x21, g_excl                     // it runs alone from now on
 9:      LEAVE
         .size api_sched, . - api_sched
 
@@ -1356,7 +1414,17 @@ api_tick:
         b.ne    5f
         ldr     w12, [x19, #J_GR + GR_DONE]
         cbz     w12, 4f
+        ldr     x9, [x19, #J_VKIND]             // embeddings, rerank: its next frame,
+        cbz     x9, 31f                         // if it has one
         mov     x0, x19
+        bl      vec_done
+        cbnz    x0, 9f
+        ldr     x9, [x19, #J_SLOT]              // over: no request runs alone now
+        LDG     x10, g_excl
+        cmp     x10, x19
+        b.ne    31f
+        STG     xzr, g_excl
+31:     mov     x0, x19
         bl      job_finalize
         ldr     x9, [x19, #J_STATE]
         cmp     x9, #JS_SEND
@@ -1519,7 +1587,12 @@ job_finalize:
         ldr     x9, [x28, #J_FLAGS]
         tst     x9, #(JF_GONE | JF_OVER)
         b.ne    .Ljf_gone
-        ldrsw   x0, [x22, #GR_STATUS]
+        ldr     x10, [x28, #J_VKIND]
+        cbz     x10, 0f
+        mov     x0, x28                         // embeddings, rerank
+        bl      vec_finalize
+        b       .Ljf_sent
+0:      ldrsw   x0, [x22, #GR_STATUS]
         tbnz    x9, #0, .Ljf_stream
         cbnz    x0, .Ljf_failed
         // ---- one JSON object ----
@@ -2556,6 +2629,8 @@ c_rng:          .quad 0
 c_id:           .skip 32
 c_param:        .skip 48
 g_gen:          .skip GR_SIZE
+g_excl:         .quad 0                         // the embeddings / rerank job that runs alone, or 0
+g_excl_pending: .quad 0
 c_msgs:         .skip MAX_MESSAGES * MSG_SIZE
 g_stopping:     .quad 0                         // a stop request: no job starts
 g_job:          .quad 0                         // the job the answer writers work for

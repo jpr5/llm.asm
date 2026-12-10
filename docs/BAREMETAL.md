@@ -111,10 +111,35 @@ HTTP routes: `GET /healthz`, `GET /readyz` (`ready`, or `ready; no memory protec
 when the image serves without memory protection), `GET /v1/models`,
 `POST /v1/chat/completions` (JSON or `"stream": true` server-sent events;
 same request fields and answers as `server/`, structured output with
-`response_format` included: [STRUCTURED.md](STRUCTURED.md)), `GET /v1/internal/boot`,
+`response_format` included: [STRUCTURED.md](STRUCTURED.md)), `POST /v1/embeddings`
+and `POST /v1/rerank` (below), `GET /v1/internal/boot`,
 and the [power routes](#stop-and-reboot-requests). Nothing else listens;
 ICMP echo is answered. Up to `slots=` chat requests run at once and every
 route is answered while they do ([Requests at once](#requests-at-once)).
+
+### Embeddings and reranking
+
+`POST /v1/embeddings` and `POST /v1/rerank` take the requests of `server/`
+and give its answers, byte for byte: the same checks in the same order and
+the same error bodies, the inputs packed into engine frames (POINT,
+SCORE) the way `server/` packs them, so `usage` adds up the same, and the
+numbers printed as Go prints them (`platform/fmt.s`,
+`x86/baremetal/platform/fmt.asm`: strconv's shortest digits for the
+float32 embedding values, encoding/json's float64 for `relevance_score`,
+and `server/`'s exactExp for the score). The route a model is for is the
+model's business, as in `server/` ([server/README.md](../server/README.md#embeddings-and-reranking-v1embeddings-v1rerank)):
+an image of Qwen3-Embedding-0.6B answers `/v1/embeddings`, one of
+Qwen3-Reranker-0.6B `/v1/rerank`. An embeddings answer is built in the
+request's 4 MiB answer buffer: one that does not fit gets 413
+`answer_too_large` (`server/` has no such limit; 2048 inputs of 1024
+dimensions fit). Without the engine's "SCORE and POINT in a slot" feature
+a request of either kind runs while no other request does. The echo engine
+has neither route (404).
+
+Checked by `make test-baremetal-server-a64` / `-x86` against the Go server
+on the same model (44 requests and errors, and on ARM, or on x86 with
+`BMX_VEC_SPLIT=--vec-split`, 600 inputs and 300 documents that take two
+frames), and the number formatting by `make test-fmt-a64` / `-x86`.
 
 ### Requests at once
 

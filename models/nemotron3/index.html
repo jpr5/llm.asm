@@ -107,7 +107,7 @@
   <p>Build the engine once, then follow the recipe. ARM64 Linux needs the GNU assembler and linker. On x86-64, run <code>make inference</code> instead (needs <code>nasm</code>) and use <code>build/asm-llm</code> in place of <code>build/a64/asm-llm</code>. The last line asks a question from the command line.</p>
   <div class="cmd multi"><pre class="snippet"><code>git clone https://github.com/jpr5/llm.asm.git &amp;&amp; cd llm.asm
 make inference-a64</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
-  <h4 id="build-nemotron3-4b">Nemotron 3 Nano 4B, Q4_K_M </h4>
+  <h4 id="build-nemotron3-4b">Nemotron 3 Nano 4B, Q4_K_M <span class="badge warn">needs verification</span></h4>
   <p>NVIDIA&#39;s file, pinned to the one we tested.</p>
   <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf \
   https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Nano-4B-GGUF/resolve/ba223d14e45525f7fae81db77ea8cabeb2fc6c25/NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf

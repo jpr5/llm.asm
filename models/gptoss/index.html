@@ -37,7 +37,7 @@
 <main id="main" class="wrap article v has-toc">
   <p class="crumbs"><a href="/models/">Models</a> <span aria-hidden="true">/</span> gpt-oss</p>
   <h1>gpt-oss-20b (GGUF)</h1>
-  <p class="lede">gpt-oss-20b runs on both TIE engines straight from ggml-org&#39;s GGUF file, with its experts in the 4-bit MXFP4 format they were trained in. Its prompts are split into the same tokens as llama.cpp&#39;s, and ARM64 and x86-64 give the same output, byte for byte, in exact mode. On AWS Graviton4 and Intel Sapphire Rapids it reads prompts 1.09 to 1.30 times as fast as llama.cpp on the same file and writes 1.04 to 1.20 times as fast. From the next release a server image downloads the pinned file on first start.</p>
+  <p class="lede">gpt-oss-20b runs on both TIE engines straight from ggml-org&#39;s GGUF file, with its experts in the 4-bit MXFP4 format they were trained in. Its prompts are split into the same tokens as llama.cpp&#39;s, and ARM64 and x86-64 give the same output, byte for byte, in exact mode. On AWS Graviton4 and Intel Sapphire Rapids it reads prompts 1.09 to 1.30 times as fast as llama.cpp on the same file and writes 1.04 to 1.20 times as fast. From release 0.7.1 a server image downloads the pinned file on first start.</p>
 
   <details class="toc" open>
     <summary><span class="toc-label">On this page</span><span class="toc-btn">Contents</span></summary>
@@ -64,7 +64,7 @@
   <dl class="spec glance">
     <div><dt>What it is</dt><dd>A 21-billion-parameter mixture of experts from OpenAI (about 3.6 billion at work per token), text only, with a reasoning channel before each answer. Apache-2.0, with OpenAI&#39;s usage policy.</dd></div>
     <div><dt>Good for</dt><dd>A reasoning model that fits in 16 GB: the whole file is 12.1 GB, and each token reads about 1.9 GB of it.</dd></div>
-    <div><dt>Shipped</dt><dd>From the next release, as a server image that downloads the 12.1 GB file into a volume on first start: <code>server-gpt-oss-20b-mxfp4</code> (linux/amd64 and linux/arm64). The file is over the registry&#39;s 10 GB per layer, so it is not baked in.</dd></div>
+    <div><dt>Shipped</dt><dd>From release 0.7.1, as a server image that downloads the 12.1 GB file into a volume on first start: <code>server-gpt-oss-20b-mxfp4</code> (linux/amd64 and linux/arm64). The file is over the registry&#39;s 10 GB per layer, so it is not baked in.</dd></div>
     <div><dt>Endpoints</dt><dd><code>/v1/chat/completions</code>.</dd></div>
     <div><dt>Engines</dt><dd>ARM64 and x86-64 (the default x86 build). Exact mode gives the same output on both, at any thread count.</dd></div>
   </dl>
@@ -79,7 +79,7 @@
   <div class="table-scroll wide"><table class="bench variants">
     <thead><tr><th>Model</th><th>Status</th><th>Weights</th><th>Notes</th></tr></thead>
     <tbody>
-      <tr><td class="k"><a href="https://huggingface.co/ggml-org/gpt-oss-20b-GGUF">gpt-oss-20b-GGUF</a>, MXFP4</td><td class="st"><span class="badge warn">next release</span> <a class="how" href="#build-gptoss-20b">how</a></td><td class="n" data-label="Weights">12.1 GB</td><td class="q">Apple M5 Max (ARM64) and Sapphire Rapids (x86-64), against llama.cpp on the same file: chat prompts split into the same tokens; 5 of 8 answers word for word, about as close as llama.cpp with and without flash attention are to each other. Graviton4 (ARM64) and Sapphire Rapids the same bytes.</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/ggml-org/gpt-oss-20b-GGUF">gpt-oss-20b-GGUF</a>, MXFP4</td><td class="st"><span class="badge ok">shipped</span> <a class="how" href="#build-gptoss-20b">how</a></td><td class="n" data-label="Weights">12.1 GB</td><td class="q">Apple M5 Max (ARM64) and Sapphire Rapids (x86-64), against llama.cpp on the same file: chat prompts split into the same tokens; 5 of 8 answers word for word, about as close as llama.cpp with and without flash attention are to each other. Graviton4 (ARM64) and Sapphire Rapids the same bytes.</td></tr>
       <tr><td class="k">gpt-oss-120b</td><td class="st"><span class="badge off">not supported</span></td><td class="n" data-label="Weights">-</td><td class="q">The same code path as 20b; not run.</td></tr>
     </tbody>
   </table></div>
@@ -89,7 +89,7 @@
   <div class="table-scroll"><table class="bench images">
     <thead><tr><th>Image</th><th>What it is</th></tr></thead>
     <tbody>
-      <tr><td class="k"><code>ghcr.io/jpr5/tie:server-gpt-oss-20b-mxfp4</code></td><td class="q">API server, from the next release; downloads the 12.1 GB model file into a volume on first start</td></tr>
+      <tr><td class="k"><code>ghcr.io/jpr5/tie:server-gpt-oss-20b-mxfp4</code></td><td class="q">API server, from release 0.7.1; downloads the 12.1 GB model file into a volume on first start</td></tr>
     </tbody>
   </table></div>
   <h3 id="source">Build it yourself</h3>

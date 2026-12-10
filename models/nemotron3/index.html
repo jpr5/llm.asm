@@ -37,7 +37,7 @@
 <main id="main" class="wrap article v has-toc">
   <p class="crumbs"><a href="/models/">Models</a> <span aria-hidden="true">/</span> Nemotron 3 Nano</p>
   <h1>NVIDIA Nemotron 3 Nano 4B and 30B-A3B (GGUF)</h1>
-  <p class="lede">Nemotron 3 Nano 4B runs on both TIE engines straight from NVIDIA&#39;s GGUF file. Half of its 42 layers are Mamba-2, which keep a fixed-size state in place of a growing KV cache; four are attention and the rest feed-forward. Its chat prompts split into the same tokens as llama.cpp&#39;s, and ARM64 and x86-64 give the same output, byte for byte, in exact mode, at every thread count. On AWS Graviton4 and Sapphire Rapids it reads prompts three times as fast as llama.cpp and writes answers faster too. The 30B-A3B adds a mixture of 128 experts, 6 of them per token: it gives the same bytes on both engines too, reads prompts about twice as fast as llama.cpp and writes faster. From the next release the 4B ships as a server image; for the 30B-A3B, download the file and point the engine at it.</p>
+  <p class="lede">Nemotron 3 Nano 4B runs on both TIE engines straight from NVIDIA&#39;s GGUF file. Half of its 42 layers are Mamba-2, which keep a fixed-size state in place of a growing KV cache; four are attention and the rest feed-forward. Its chat prompts split into the same tokens as llama.cpp&#39;s, and ARM64 and x86-64 give the same output, byte for byte, in exact mode, at every thread count. On AWS Graviton4 and Sapphire Rapids it reads prompts three times as fast as llama.cpp and writes answers faster too. The 30B-A3B adds a mixture of 128 experts, 6 of them per token: it gives the same bytes on both engines too, reads prompts about twice as fast as llama.cpp and writes faster. From release 0.7.1 the 4B ships as a server image; for the 30B-A3B, download the file and point the engine at it.</p>
 
   <details class="toc" open>
     <summary><span class="toc-label">On this page</span><span class="toc-btn">Contents</span></summary>
@@ -65,7 +65,7 @@
   <dl class="spec glance">
     <div><dt>What it is</dt><dd>NVIDIA&#39;s hybrid chat models: the 4B (21 Mamba-2, 4 attention and 17 feed-forward layers) and the 30B-A3B (the same kinds of layers, 128 experts in place of the feed-forward blocks, about 3B active per token). NVIDIA Nemotron Open Model License.</dd></div>
     <div><dt>Good for</dt><dd>Chat with little memory per conversation: a fixed Mamba-2 state, and a KV cache in a few layers only. The 4B&#39;s 4-bit file is 2.8 GB; the 30B-A3B&#39;s is 24.6 GB and writes at a 3B model&#39;s pace.</dd></div>
-    <div><dt>Shipped</dt><dd>From the next release, the 4B as a server image: <code>server-nemotron-3-nano-4b-q4_k_m</code> (linux/amd64 and linux/arm64). The 30B-A3B needs more memory than the release&#39;s test machines have, so it has no image yet: download the file and point the engine at it.</dd></div>
+    <div><dt>Shipped</dt><dd>From release 0.7.1, the 4B as a server image: <code>server-nemotron-3-nano-4b-q4_k_m</code> (linux/amd64 and linux/arm64). The 30B-A3B needs more memory than the release&#39;s test machines have, so it has no image yet: download the file and point the engine at it.</dd></div>
     <div><dt>Endpoints</dt><dd><code>/v1/chat/completions</code>.</dd></div>
     <div><dt>Engines</dt><dd>ARM64 and x86-64 (the default x86 build). Exact mode gives the same output on both, at any thread count.</dd></div>
   </dl>
@@ -97,7 +97,7 @@
   <div class="table-scroll wide"><table class="bench variants">
     <thead><tr><th>Model</th><th>Status</th><th>Weights</th><th>Notes</th></tr></thead>
     <tbody>
-      <tr><td class="k"><a href="https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Nano-4B-GGUF">NVIDIA-Nemotron-3-Nano-4B-GGUF</a>, Q4_K_M</td><td class="st"><span class="badge warn">next release</span> <a class="how" href="#build-nemotron3-4b">how</a></td><td class="n" data-label="Weights">2.84 GB</td><td class="q">Apple M5 Max (ARM64): chat prompts split into the same tokens as llama.cpp&#39;s on 10 of 10; greedy answers equal on 8 of 10, the other two at near-ties. ARM64 (Graviton4, M5) and x86-64 (Sapphire Rapids; the M5 under Rosetta 2) the same bytes at 1 to 16 threads.</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Nano-4B-GGUF">NVIDIA-Nemotron-3-Nano-4B-GGUF</a>, Q4_K_M</td><td class="st"><span class="badge ok">shipped</span> <a class="how" href="#build-nemotron3-4b">how</a></td><td class="n" data-label="Weights">2.84 GB</td><td class="q">Apple M5 Max (ARM64): chat prompts split into the same tokens as llama.cpp&#39;s on 10 of 10; greedy answers equal on 8 of 10, the other two at near-ties. ARM64 (Graviton4, M5) and x86-64 (Sapphire Rapids; the M5 under Rosetta 2) the same bytes at 1 to 16 threads.</td></tr>
       <tr><td class="k"><a href="https://huggingface.co/unsloth/Nemotron-3-Nano-30B-A3B-GGUF">Nemotron-3-Nano-30B-A3B-GGUF</a> (Unsloth), Q4_K_M</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-nemotron3-30b">how</a></td><td class="n" data-label="Weights">24.6 GB</td><td class="q">Graviton3 (ARM64): chat prompts split into the same tokens as llama.cpp&#39;s on 10 of 10; greedy answers equal on 8 of 10. ARM64 (Graviton3) and x86-64 (Sapphire Rapids) the same bytes at 1, 4 and 16 threads.</td></tr>
     </tbody>
   </table></div>
@@ -107,7 +107,7 @@
   <div class="table-scroll"><table class="bench images">
     <thead><tr><th>Image</th><th>What it is</th></tr></thead>
     <tbody>
-      <tr><td class="k"><code>ghcr.io/jpr5/tie:server-nemotron-3-nano-4b-q4_k_m</code></td><td class="q">API server, from the next release</td></tr>
+      <tr><td class="k"><code>ghcr.io/jpr5/tie:server-nemotron-3-nano-4b-q4_k_m</code></td><td class="q">API server, from release 0.7.1</td></tr>
     </tbody>
   </table></div>
   <h3 id="source">Build it yourself</h3>

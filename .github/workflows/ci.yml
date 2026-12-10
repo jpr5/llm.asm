@@ -352,6 +352,17 @@ jobs:
           cd server && ASMLLM_ENGINE=$PWD/../build/asm-llm ASMLLM_MODEL=$PWD/../build/synth/synth-s1-v2.asmbin \
             go test -count=1 -run 'Structured|ResponseFormat|EncodeGrammar' .
 
+      # Go is memory-safe only without data races; the race detector checks
+      # the whole front end (queue, pool, streaming, stalls, attestation)
+      # against the x86 engine, default and attest builds.
+      - name: Go front end under the race detector
+        if: matrix.size == '0.6b' && matrix.arch == 'x86'
+        run: |
+          cd server
+          export ASMLLM_ENGINE=$PWD/../build/asm-llm ASMLLM_MODEL=$PWD/../build/synth/synth-s1-v2.asmbin CGO_ENABLED=1
+          go test -race -count=1 -timeout 30m ./...
+          go test -race -count=1 -timeout 30m -tags attest .
+
       - name: Restore converted model cache
         id: model-cache
         uses: actions/cache@v6

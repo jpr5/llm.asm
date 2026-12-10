@@ -346,8 +346,46 @@ until curl -fs $HOST:8080/readyz &gt;/dev/null; do sleep 5; done   # Docker, the
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>az group delete --name tie-rg --yes --no-wait</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
   <section class="recipe">
-    <h3 id="azure-bm" class="notoc">Azure, bare-metal image </h3>
-    <p>There is no Azure Marketplace image. The repo&#39;s Azure scripts turn the released raw image into a VHD, upload it, and boot a generation-2 VM from it: Arm64, or x86-64 with <code>ARCH=x64</code>. The token goes in the VM&#39;s <code>userData</code> as <code>TIE_TOKEN=...</code>.</p>
+    <h3 id="azure-public" class="notoc">Azure, public bare-metal image <span class="badge ok">verified</span></h3>
+    <p>Our image, no operating system, in Azure&#39;s community gallery <code>trustedinference-da42815b-8a2e-4113-818c-c1afab43d4bd</code>: one image per model and architecture, <code>tie-&lt;model&gt;-arm64</code> or <code>-amd64</code>, one version per release (<code>Versions/latest</code>, or a release number such as <code>0.7.0</code>). The ten newest releases stay. Nothing to build or upload: <code>az vm create</code> boots it by name. The token goes in the VM&#39;s <code>userData</code> as <code>TIE_TOKEN=...</code>; launched without one, the image refuses every <code>/v1/</code> request.</p>
+    <div class="arch" data-arch-switch><div class="arch-tabs" role="tablist" aria-label="CPU architecture" hidden><button type="button" role="tab" id="azure-public-arm64-tab" aria-controls="azure-public-arm64" aria-selected="true" tabindex="0" data-arch="arm64">arm64</button><button type="button" role="tab" id="azure-public-amd64-tab" aria-controls="azure-public-amd64" aria-selected="false" tabindex="-1" data-arch="amd64">x86-64</button></div><div class="arch-panel" id="azure-public-arm64" data-arch="arm64"><p class="cmd-label">Arm64, on a Standard_D2pls_v5 (Ampere Altra):</p><div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24); echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.txt
+az group create -n tie -l westus2
+az network nsg create -g tie -n tie-nsg
+az network nsg rule create -g tie --nsg-name tie-nsg -n http --priority 1000 --protocol Tcp \
+  --destination-port-ranges 8080 --source-address-prefixes &quot;$(curl -fsS https://checkip.amazonaws.com)/32&quot;
+az vm create -g tie -n tie --size Standard_D2pls_v5 \
+  --image /CommunityGalleries/trustedinference-da42815b-8a2e-4113-818c-c1afab43d4bd/Images/tie-qwen3-0.6b-q8_0-arm64/Versions/latest \
+  --specialized --security-type Standard --accelerated-networking false \
+  --nsg tie-nsg --public-ip-sku Standard --generate-ssh-keys --user-data ud.txt --accept-term
+HOST=$(az vm show -d -g tie -n tie --query publicIps -o tsv)
+until curl -fs -m 5 http://$HOST:8080/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
+curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
+  -H &#39;Content-Type: application/json&#39; -d &#39;{&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;Say hello.&quot;}]}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div></div><div class="arch-panel" id="azure-public-amd64" data-arch="amd64"><p class="cmd-label">x86-64, on a Standard_D2as_v7 (AMD, NVMe disk):</p><div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24); echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.txt
+az group create -n tie -l westus2
+az network nsg create -g tie -n tie-nsg
+az network nsg rule create -g tie --nsg-name tie-nsg -n http --priority 1000 --protocol Tcp \
+  --destination-port-ranges 8080 --source-address-prefixes &quot;$(curl -fsS https://checkip.amazonaws.com)/32&quot;
+az vm create -g tie -n tie --size Standard_D2as_v7 \
+  --image /CommunityGalleries/trustedinference-da42815b-8a2e-4113-818c-c1afab43d4bd/Images/tie-qwen3-0.6b-q8_0-amd64/Versions/latest \
+  --specialized --security-type Standard --accelerated-networking false --disk-controller-type NVMe \
+  --nsg tie-nsg --public-ip-sku Standard --generate-ssh-keys --user-data ud.txt --accept-term
+HOST=$(az vm show -d -g tie -n tie --query publicIps -o tsv)
+until curl -fs -m 5 http://$HOST:8080/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
+curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
+  -H &#39;Content-Type: application/json&#39; -d &#39;{&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;Say hello.&quot;}]}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div></div></div>
+    <ul class="gotchas">
+      <li><code>--specialized</code>: the image has no guest agent and nothing to provision. <code>az vm create</code> asks for an SSH key anyway and then leaves it out of the VM (<code>--generate-ssh-keys</code> uses yours or makes one); there is no SSH and no shell. To change anything, replace the VM.</li>
+      <li>Secure Boot must be off (<code>--security-type Standard</code>): the image is not signed. Accelerated networking must be off: the image drives Azure&#39;s synthetic network card.</li>
+      <li>The v6 and v7 sizes have NVMe disks only and need <code>--disk-controller-type NVMe</code>; the v5 sizes take the default (SCSI). The image works with both. Cobalt 100 (<code>Standard_D2pls_v6</code>) is not offered to every subscription; where it is, add <code>--disk-controller-type NVMe</code>.</li>
+      <li><code>--accept-term</code> accepts the gallery&#39;s legal terms (the repository&#39;s licence); without it <code>az vm create</code> asks first. A community image is published by us, not Microsoft, and Microsoft gives no support for it. To check what you run, compare the version&#39;s <code>sha256</code> tag (<code>az sig image-version show-community</code>) with the release&#39;s <code>.img.sha256</code>.</li>
+      <li>The network security group lets only your current address reach 8080. The image has no TLS: keep it private, or behind a load balancer that terminates TLS.</li>
+      <li>A size counts against the region&#39;s vCPU quota and its family&#39;s (4 each on a new subscription). The image version is replicated in westus2; other regions: build the image yourself (next).</li>
+    </ul>
+    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>az group delete -n tie --yes</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
+  <section class="recipe">
+    <h3 id="azure-bm" class="notoc">Azure, bare-metal image built yourself </h3>
+    <p>For another region, an older release, or an image made in your own subscription from the signed raw file: The repo&#39;s Azure scripts turn the released raw image into a VHD, upload it, and boot a generation-2 VM from it: Arm64, or x86-64 with <code>ARCH=x64</code>. The token goes in the VM&#39;s <code>userData</code> as <code>TIE_TOKEN=...</code>.</p>
     <div class="arch" data-arch-switch><div class="arch-tabs" role="tablist" aria-label="CPU architecture" hidden><button type="button" role="tab" id="azure-bm-arm64-tab" aria-controls="azure-bm-arm64" aria-selected="true" tabindex="0" data-arch="arm64">arm64</button><button type="button" role="tab" id="azure-bm-amd64-tab" aria-controls="azure-bm-amd64" aria-selected="false" tabindex="-1" data-arch="amd64">x86-64</button></div><div class="arch-panel" id="azure-bm-arm64" data-arch="arm64"><p class="cmd-label">Arm64, on a Standard_D2pls_v5 (Ampere) or v6 (Cobalt 100): <span class="badge warn">needs verification</span></p><div class="cmd multi"><pre class="snippet"><code>V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)   # newest release
 F=tie-qwen3-0.6b-q8_0-$V-arm64.img.gz
 curl -LO https://github.com/jpr5/llm.asm/releases/download/$V/$F -LO https://github.com/jpr5/llm.asm/releases/download/$V/$F.sha256
@@ -415,8 +453,44 @@ until curl -fs $HOST:8080/readyz &gt;/dev/null; do sleep 5; done   # Docker, the
 gcloud compute firewall-rules delete tie-8080 --quiet</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
   <section class="recipe">
-    <h3 id="gcp-bm" class="notoc">Google Cloud, bare-metal image </h3>
-    <p>The repo&#39;s Google Cloud scripts pack the raw image for Compute Engine and boot it: Arm64 on an Axion (C4A) instance, or x86-64 with <code>ARCH=x86_64</code> on an N2 or E2 instance (virtio-net). The token goes in the <code>user-data</code> metadata key as <code>TIE_TOKEN=...</code>.</p>
+    <h3 id="gcp-public" class="notoc">Google Cloud, public bare-metal image <span class="badge warn">needs verification</span></h3>
+    <p>Our image, no operating system, in the project <code>tie-release-images</code>, open to every Google Cloud user: one image family per model and architecture (<code>tie-qwen3-0-6b-q8-0-arm64</code>, <code>tie-qwen3-0-6b-q8-0-amd64</code>), one image per release; the family gives the newest. The ten newest releases stay. Nothing to build or upload. The token goes in the <code>user-data</code> metadata key as <code>TIE_TOKEN=...</code>; launched without one, the image refuses every <code>/v1/</code> request.</p>
+    <div class="arch" data-arch-switch><div class="arch-tabs" role="tablist" aria-label="CPU architecture" hidden><button type="button" role="tab" id="gcp-public-arm64-tab" aria-controls="gcp-public-arm64" aria-selected="true" tabindex="0" data-arch="arm64">arm64</button><button type="button" role="tab" id="gcp-public-amd64-tab" aria-controls="gcp-public-amd64" aria-selected="false" tabindex="-1" data-arch="amd64">x86-64</button></div><div class="arch-panel" id="gcp-public-arm64" data-arch="arm64"><p class="cmd-label">Arm64, on a c4a-standard-2 (Axion):</p><div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24); echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.txt
+gcloud compute firewall-rules create tie-8080 --allow tcp:8080 --target-tags tie \
+  --source-ranges &quot;$(curl -fsS https://checkip.amazonaws.com)/32&quot;
+gcloud compute instances create tie --zone us-central1-a --machine-type c4a-standard-2 \
+  --image-family tie-qwen3-0-6b-q8-0-arm64 --image-project tie-release-images \
+  --boot-disk-type hyperdisk-balanced --network-interface nic-type=GVNIC --no-shielded-secure-boot \
+  --no-service-account --no-scopes --tags tie --metadata-from-file user-data=ud.txt
+HOST=$(gcloud compute instances describe tie --zone us-central1-a \
+  --format=&#39;value(networkInterfaces[0].accessConfigs[0].natIP)&#39;)
+until curl -fs -m 5 http://$HOST:8080/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
+curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
+  -H &#39;Content-Type: application/json&#39; -d &#39;{&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;Say hello.&quot;}]}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div></div><div class="arch-panel" id="gcp-public-amd64" data-arch="amd64"><p class="cmd-label">x86-64, on an n2-standard-2 (Intel):</p><div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24); echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.txt
+gcloud compute firewall-rules create tie-8080 --allow tcp:8080 --target-tags tie \
+  --source-ranges &quot;$(curl -fsS https://checkip.amazonaws.com)/32&quot;
+gcloud compute instances create tie --zone us-central1-a --machine-type n2-standard-2 \
+  --image-family tie-qwen3-0-6b-q8-0-amd64 --image-project tie-release-images \
+  --boot-disk-type pd-balanced --no-shielded-secure-boot \
+  --no-service-account --no-scopes --tags tie --metadata-from-file user-data=ud.txt
+HOST=$(gcloud compute instances describe tie --zone us-central1-a \
+  --format=&#39;value(networkInterfaces[0].accessConfigs[0].natIP)&#39;)
+until curl -fs -m 5 http://$HOST:8080/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
+curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
+  -H &#39;Content-Type: application/json&#39; -d &#39;{&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;Say hello.&quot;}]}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div></div></div>
+    <ul class="gotchas">
+      <li>To pin a release, use <code>--image</code> with its name instead of the family: <code>tie-qwen3-0-6b-q8-0-v0-7-0-arm64</code> (dots and underscores become hyphens). Each image&#39;s description carries the sha256 of the release&#39;s raw image.</li>
+      <li>Secure Boot must be off: the image is not signed. The x86-64 image has no gVNIC driver yet, so it needs a machine type whose card is virtio-net (N1, N2, N2D, E2, C2), not C3 or later.</li>
+      <li>An organization policy that forbids external IPs (<code>constraints/compute.vmExternalIpAccess</code>) refuses the <code>create</code>. Then add <code>no-address</code> to the network interface (<code>--network-interface nic-type=GVNIC,no-address</code>), set the firewall rule&#39;s source to <code>35.235.240.0/20</code>, and reach it through an IAP tunnel: <code>gcloud compute start-iap-tunnel tie 8080 --local-host-port=localhost:8080 --zone us-central1-a</code>, with <code>HOST=localhost</code>.</li>
+      <li>The firewall rule lets only your current address reach 8080. The image has no TLS: keep it private, or behind a load balancer that terminates TLS.</li>
+      <li>Metadata is readable by anyone with read access to the instance. There is no SSH and no shell.</li>
+    </ul>
+    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>gcloud compute instances delete tie --zone us-central1-a --quiet
+gcloud compute firewall-rules delete tie-8080 --quiet</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
+  <section class="recipe">
+    <h3 id="gcp-bm" class="notoc">Google Cloud, bare-metal image built yourself </h3>
+    <p>For an older release, or an image made in your own project from the signed raw file: The repo&#39;s Google Cloud scripts pack the raw image for Compute Engine and boot it: Arm64 on an Axion (C4A) instance, or x86-64 with <code>ARCH=x86_64</code> on an N2 or E2 instance (virtio-net). The token goes in the <code>user-data</code> metadata key as <code>TIE_TOKEN=...</code>.</p>
     <div class="arch" data-arch-switch><div class="arch-tabs" role="tablist" aria-label="CPU architecture" hidden><button type="button" role="tab" id="gcp-bm-arm64-tab" aria-controls="gcp-bm-arm64" aria-selected="true" tabindex="0" data-arch="arm64">arm64</button><button type="button" role="tab" id="gcp-bm-amd64-tab" aria-controls="gcp-bm-amd64" aria-selected="false" tabindex="-1" data-arch="amd64">x86-64</button></div><div class="arch-panel" id="gcp-bm-arm64" data-arch="arm64"><p class="cmd-label">Arm64, on a c4a-standard-4 (Axion): <span class="badge warn">needs verification</span></p><div class="cmd multi"><pre class="snippet"><code>V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)   # newest release
 F=tie-qwen3-0.6b-q8_0-$V-arm64.img.gz
 curl -LO https://github.com/jpr5/llm.asm/releases/download/$V/$F -LO https://github.com/jpr5/llm.asm/releases/download/$V/$F.sha256

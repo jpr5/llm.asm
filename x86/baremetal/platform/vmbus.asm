@@ -50,6 +50,7 @@
 %define MSG_GPADL_HEADER        8
 %define MSG_GPADL_BODY          9
 %define MSG_GPADL_CREATED       10
+%define MSG_RELID_RELEASED      13
 %define MSG_INITIATE            14
 %define MSG_VERSION_RESPONSE    15
 %define MSG_BYTES               240
@@ -82,7 +83,7 @@ global hv_detect, hv_delay, vmbus_init, vmbus_find, vmbus_gpadl, vmbus_open
 global vmbus_write, vmbus_peek, vmbus_next
 global g_hv_on                          ; (tests/hv_mock.asm presets it)
 %ifdef BM_CVM
-global hv_alloc_shared
+global hv_alloc_shared, vmbus_late, vmbus_offer_at, vmbus_release
 
 ; hv_alloc_shared(rdi = bytes) -> rax = memory the host reads and writes,
 ; zeroed, or 0: cvm_share's shared alias in an isolated guest, else plat_alloc
@@ -1199,6 +1200,81 @@ vmbus_next:
     cmp     dword [rax + 12], 0
     jne     vmbus_signal
 .r: ret
+
+%ifdef BM_CVM
+; ----------------------------------------------------------------------------
+; After start (the confidential VM image only: hv_ic.asm keeps reading
+; channel messages there, since the host may take a channel back and offer
+; it again once the guest runs).
+; ----------------------------------------------------------------------------
+
+; vmbus_offer_at(edi = index) -> rax = that offer (OF_*), or 0 past the last
+vmbus_offer_at:
+    mov     eax, edi
+    cmp     rax, [rel g_hv + HV_NOFFER]
+    jae     .no
+    imul    rax, rax, OF_SIZE
+    lea     rcx, [rel g_offers]
+    add     rax, rcx
+    ret
+.no:
+    xor     eax, eax
+    ret
+
+; vmbus_late(rdi = buffer of MSG_BYTES) -> rax = the type of a channel message
+; that arrived after start (0: none, or the bus is not up), the message in
+; the buffer. An offer is remembered as during start: rdx = its record, or 0
+; when the table is full.
+vmbus_late:
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    mov     r12, rdi
+    cmp     qword [rel g_hv + HV_STATE], 1
+    jne     .none
+    call    hv_msg
+    test    rax, rax
+    jz      .none
+    mov     eax, [r12]
+    xor     edx, edx
+    cmp     eax, MSG_OFFER
+    jne     .r
+    mov     rbx, [rel g_hv + HV_NOFFER]
+    mov     rdi, r12
+    call    vmbus_offer
+    xor     edx, edx
+    cmp     rbx, [rel g_hv + HV_NOFFER]
+    je      .o
+    imul    rdx, rbx, OF_SIZE
+    lea     rax, [rel g_offers]
+    add     rdx, rax
+.o: mov     eax, MSG_OFFER
+    jmp     .r
+.none:
+    xor     eax, eax
+.r: add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
+
+; vmbus_release(edi = child relid): the guest is done with a rescinded
+; channel. [linux] vmbus_release_relid: RELID_RELEASED {header 8,
+; u32 child_relid}. -> rax = hypervisor status
+vmbus_release:
+    push    rbx
+    mov     ebx, edi
+    mov     rdi, [rel g_vm_out]
+    xor     esi, esi
+    mov     edx, MSG_BYTES
+    call    k_memset
+    mov     rdi, [rel g_vm_out]
+    mov     dword [rdi], MSG_RELID_RELEASED
+    mov     [rdi + 8], ebx
+    mov     esi, 12
+    call    hv_post
+    pop     rbx
+    ret
+%endif
 
 section .rodata
 align 4

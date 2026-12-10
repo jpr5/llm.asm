@@ -595,6 +595,26 @@ the same VM, larger sizes and more than 2 cores, accelerated networking on,
 the v5 sizes (not offered to the subscription used), the released raw image
 on D2as_v7.
 
+### The confidential VM image
+
+`make baremetal-image-x86-cvm` assembles the platform with `BM_CVM` for an
+Azure confidential VM (AMD SEV-SNP with the paravisor): VMBus through the
+GHCB page and host-visible memory (`cvm.asm`), and measured boot with
+`GET /v1/attestation` ([ATTESTATION.md](ATTESTATION.md#the-bare-metal-image)).
+The default images are built without it, byte for byte the same. Outside an
+isolated guest its CVM paths stay dormant and it boots as the default image.
+What else it does differently:
+
+- **The stop request.** On a confidential VM the shutdown channel opened
+  at start was seen to negotiate and then never carry `az vm stop`'s
+  request. This image opens every offered channel of the shutdown type,
+  keeps reading channel messages after start (a channel of that type
+  offered later is opened; one the host rescinds is dropped and its relid
+  released, as Linux does), prints `hv_ic: shutdown channel open, relid N`
+  for each, and with `trace=1` every message on them (`hv_ic: relid N
+  message T [flags F]`). Whether that is what Azure needs has not been run
+  on a confidential VM.
+
 ## Phase 7, first half: virtio-net on Google Cloud's older x86 machine types
 
 Google Cloud's x86 machine types before the third generation (N1, N2,
@@ -812,7 +832,7 @@ Each row of the ARM verification tables
 | token from stand-in AWS / Azure / Google metadata services | `test-baremetal-md-x86`: `md_test.py --arch x86` | 5 | passes |
 | stop request: `system_powerdown` over QMP, power routes, `stop_ms` | `test-baremetal-power-x86`: `bm_test.py power --arch x86` (q35's power button is the ACPI fixed event) | 5 | passes (an intermittent loss, see [limits](#not-tested-and-limits)) |
 | ARP, DHCP, ICMP | DHCP under QEMU user networking; ping from a peer on a QEMU socket network (user networking does not carry pings to the guest) | 2 | passes |
-| ENA, gVNIC, Hyper-V against device models | the Python decoders with x86 mock programs: `test-ena-x86`, `test-hyperv-x86` (`hv_mock.asm`, rdmsr / wrmsr trapped and sent to the model; the ARM checks and a seeded fuzz pass), `test-hyperv-cvm-x86` (the confidential VM image's objects) | 6, 7, 8 | ENA and Hyper-V pass; gVNIC not built |
+| ENA, gVNIC, Hyper-V against device models | the Python decoders with x86 mock programs: `test-ena-x86`, `test-hyperv-x86` (`hv_mock.asm`, rdmsr / wrmsr trapped and sent to the model; the ARM checks and a seeded fuzz pass), `test-hyperv-cvm-x86` (the confidential VM image's objects, plus several shutdown channels and a rescinded one offered again) | 6, 7, 8 | ENA and Hyper-V pass; gVNIC not built |
 | virtio-net's legacy transport, configuration through ports 0xCF8 / 0xCFC | `test-baremetal-boot-x86`: QEMU's `pc` machine (no MCFG) and `disable-modern=on` cards, DHCP and the HTTP server | 7 | passes |
 | big model (644 MB synthetic, Q4_K 424 MB) | the same files, `--arch x86` | 4 | |
 | cloud runs (EC2, Azure, Google Cloud scripts) | x86 instance types in the same scripts | 6 to 9 | EC2 (a helper, not the rig), Azure (the rig, `ARCH=x64`) and Google Cloud (the rig, `ARCH=x86_64`) run |
@@ -881,7 +901,8 @@ was printed and that QEMU exited by itself after the power-off):
   host offers a MANA or Mellanox function beside netvsc, which this image
   leaves unused (`netvsc: the host has a VF ...` on the console), but that
   has not run. A restart request reached the image as a shutdown (Azure
-  restarts the VM itself), as on ARM.
+  restarts the VM itself), as on ARM. On a confidential VM `az vm stop`
+  has not been seen by the image ([above](#the-confidential-vm-image)).
 - The engine has run the synthetic models (fp16 v2, Q4_K, Q4_0) under TCG
   and Qwen3-0.6B Q8_0 on AWS, Azure and Google Cloud (answers read as sense, not compared byte for
   byte): no GGUF, no Qwen3.5, no big model through the image yet, and no

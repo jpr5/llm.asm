@@ -3121,7 +3121,8 @@ test-ena-x86: $(BMX_BUILD)/ena_mock
 # driver's hv_test.py with --arch x86), no Hyper-V: the same checks as on ARM
 # and a seeded fuzz pass over what the host writes (HV_FUZZ_ITERS, HV_SEED).
 # test-hyperv-cvm-x86: the same with the confidential VM image's objects
-# (BM_CVM; outside an isolated guest its CVM paths stay dormant).
+# (BM_CVM; outside an isolated guest its CVM paths stay dormant) and the
+# cases only that image handles (several shutdown channels, a late offer).
 HV_FUZZ_ITERS ?= 20000
 HV_SEED ?= 1
 HV_TEST_ARGS = --arch x86 --run "$(BMX_MOCK_RUN)" --fuzz-iters $(HV_FUZZ_ITERS) --seed $(HV_SEED)

@@ -1029,11 +1029,13 @@ What the serial log shows, in order, and what a stop at each point means:
 - Accelerated networking left on.
 - The host taking the channel away and offering it again (`RESCIND`), as
   host servicing or a live migration may do: the image does not follow it
-  and would lose the network until restarted. Sub-channels are not used.
+  and would lose the network until restarted (the x86 confidential VM image
+  follows it for the shutdown channel only). Sub-channels are not used.
 - The other integration channels (heartbeat, time synchronization, key-value
   exchange) are not opened: Azure will not show a guest agent or heartbeat.
 - A confidential VM (SEV-SNP, TDX: shared-memory conversions, paravisor) is
-  not supported.
+  not supported on ARM; the x86 image has an SEV-SNP build
+  ([BAREMETAL-X86.md](BAREMETAL-X86.md#the-confidential-vm-image)).
 - Sustained traffic on netvsc: the run was one round of `5-http-test.sh`.
 
 Sources:

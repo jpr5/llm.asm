@@ -14,7 +14,9 @@ it frames, back pressure and malformed input; the fuzz mode then writes
 seeded random packets, transfers, RNDIS messages, shutdown-channel messages,
 channel messages and ring indexes where the host writes them, checking after
 each batch that the guest still receives and that the shutdown channel still
-works (--seed, --fuzz-iters).
+works (--seed, --fuzz-iters). --cvm adds the cases only the confidential VM
+image's objects handle (several shutdown channels, a channel rescinded and
+offered again after start).
 
 Layouts are transcribed from Linux v6.6: include/asm-generic/hyperv-tlfs.h
 (hv_message, hv_input_post_message, synthetic registers in
@@ -214,6 +216,9 @@ class Host:
         self.nic = Nic(self)
         self.ic = Shutdown(self)
         self.seen = []                  # channel message types from the guest, in order
+        self.offers += opt.get("more_offers", [])
+        self.rescinded = set()          # relids taken back, not yet released by the guest
+        self.released = []
 
     # ---- hypercalls -----------------------------------------------------------
     def hypercall(self, x):
@@ -403,12 +408,30 @@ class Host:
             for r in (out_ring, in_ring):
                 check(self.mem.u32(r.hdr) == 0 and self.mem.u32(r.hdr + 4) == 0, "ring indices not zero at open")
                 check(self.mem.u32(r.hdr + 64) == 1, "ring feature bits %#x" % self.mem.u32(r.hdr + 64))
+            check(relid not in self.channels and relid not in self.rescinded, "OPENCHANNEL for channel %d, open or rescinded" % relid)
             ch = self.channels[relid] = Channel(self, offer, out_ring, in_ring)
             self.message(struct.pack("<IIIII", 6, 0, relid, openid, 0))
             if offer["guid"] == SHUTDOWN_GUID:
                 self.ic.opened(ch)
+        elif typ == 13:                 # RELID_RELEASED
+            check(len(m) == 12, "RELID_RELEASED of %d bytes" % len(m))
+            relid = struct.unpack("<I", m[8:12])[0]
+            check(relid in self.rescinded, "RELID_RELEASED for channel %d, not rescinded" % relid)
+            self.rescinded.discard(relid)
+            self.released.append(relid)
         else:
             raise Failure("unexpected channel message %d" % typ)
+
+    def rescind(self, relid):
+        """take an open channel back ([linux] vmbus_onoffer_rescind's message)"""
+        self.channels.pop(relid, None)
+        self.offers = [o for o in self.offers if o["relid"] != relid]
+        self.rescinded.add(relid)
+        self.message(struct.pack("<III", 2, 0, relid))
+
+    def offer_late(self, o):
+        self.offers.append(o)
+        self.message(self.offer_msg(o))
 
     def offer_msg(self, o):
         return struct.pack("<II16s16sQQHH120sHHIBBHI", 1, 0, o["guid"], bytes([o["relid"]]) * 16, 0, 0, 0, 0,
@@ -926,7 +949,55 @@ def run_mode(args, name, opt):
         g.close()
 
 
-CVM_MODES = {}
+CVM_MODES = {
+    # two channels of the shutdown type: both opened, the stop comes on the second
+    "multi": {"power": 1, "more_offers": [dict(guid=SHUTDOWN_GUID, relid=4, conn=0x2004, sub=0)]},
+    # after start the host rescinds the shutdown channel and offers another
+    "late": {"power": 1},
+}
+
+
+def run_cvm(args, name, opt):
+    """The confidential VM image's own cases (its objects; --cvm)."""
+    g = Guest(args, opt)
+    host, ic = g.host, g.host.ic
+    try:
+        check(g.cmd(6)[0] == 0, "power_init")
+        r, mac = g.probe()
+        check(r == 0 and mac == MAC, "netvsc_probe returned %d" % r)
+        poll = lambda: max(g.cmd(7)[0] for _ in range(8))           # power_poll looks every 5 ms
+        if name == "multi":
+            check(3 in host.channels and 4 in host.channels, "shutdown channels open: %s" % sorted(host.channels))
+            check(poll() == 0 and len(ic.answers) == 2, "negotiations answered: %d" % len(ic.answers))
+            ic.ch = host.channels[4]
+            ic.shutdown(1, 21)
+        else:
+            check(3 in host.channels and poll() == 0 and len(ic.answers) == 1, "shutdown channel at start")
+            host.rescind(3)
+            check(poll() == 0, "a stop reported after a rescind")
+            check(host.released == [3] and 3 not in host.channels, "relids released: %s" % host.released)
+            host.offer_late(dict(guid=SHUTDOWN_GUID, relid=5, conn=0x2005, sub=0, dedicated=1))
+            check(poll() == 0, "a stop reported after a late offer")
+            check(5 in host.channels and len(ic.answers) == 2, "late shutdown channel: open %s, answers %d" % (sorted(host.channels), len(ic.answers)))
+            # an offer of a channel nobody takes, and one of another shutdown
+            # channel's sub-channel, after start: neither is opened
+            host.offer_late(dict(guid=HEARTBEAT_GUID, relid=6, conn=0x2006, sub=0, dedicated=1))
+            host.offer_late(dict(guid=SHUTDOWN_GUID, relid=7, conn=0x2007, sub=1, dedicated=1))
+            check(poll() == 0 and sorted(host.channels) == [5, 10], "channels open: %s" % sorted(host.channels))
+            ic.shutdown(1, 22)
+        check(poll() == 1 and ic.answers[-1][:2] == (3, 0), "the stop request: answers %s" % ic.answers[-1:])
+        check(host.eoms == host.delivered and not host.msgs, "%d messages delivered, EOM written %d times" % (host.delivered, host.eoms))
+        check(g.cmd(8)[0] == 1, "plat_exit did not ask for poweroff")
+        g.p.stdin.write(struct.pack("<3Q", 0, 0, 0))
+        g.p.stdin.flush()
+        g.p.wait()
+        print("ok   %-7s shutdown channels %s, released %s, %d hypercalls" % (name, sorted(c for c, ch in host.channels.items() if ch.offer["guid"] == SHUTDOWN_GUID), host.released, g.calls))
+        return True
+    except Failure as e:
+        print("FAIL %-7s %s" % (name, e))
+        return False
+    finally:
+        g.close()
 
 
 def fuzz_ic(rng, ic):
@@ -1096,7 +1167,7 @@ def main():
     ap.add_argument("--mode", action="append")
     ap.add_argument("--trace", action="store_true", help="trace=1 in the guest, its console on stderr")
     ap.add_argument("--arch", choices=("a64", "x86"), default="a64")
-    ap.add_argument("--cvm", action="store_true", help="the confidential VM image's objects")
+    ap.add_argument("--cvm", action="store_true", help="the confidential VM image's objects: its own cases too")
     ap.add_argument("--seed", type=int, default=1, help="fuzz mode: the random seed")
     ap.add_argument("--fuzz-iters", type=int, default=4000, help="fuzz mode: inputs written")
     args = ap.parse_args()
@@ -1106,7 +1177,7 @@ def main():
         modes.update(CVM_MODES)
     ok = True
     for name in args.mode or list(modes):
-        run = run_fuzz if name == "fuzz" else run_mode
+        run = run_fuzz if name == "fuzz" else run_cvm if name in CVM_MODES else run_mode
         ok &= run(args, name, modes[name])
     sys.exit(0 if ok else 1)
 

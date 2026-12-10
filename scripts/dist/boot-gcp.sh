@@ -114,7 +114,7 @@ else
 			if curl -s -m 5 -o /dev/null "$URL/healthz"; then break 2; fi
 			i=$((i + 1)); sleep 3
 		done
-		kill "$TPID" 2>/dev/null; wait "$TPID" 2>/dev/null; TPID=""
+		kill "$TPID" 2>/dev/null || true; wait "$TPID" 2>/dev/null || true; TPID=""
 		[ "$(date +%s)" -lt "$END" ] || { sed 's/^/   /' "$LOG"; die "no answer through IAP"; }
 		sleep 10
 	done

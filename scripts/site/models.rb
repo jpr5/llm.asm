@@ -390,7 +390,7 @@ class Page
       "az vm create -g tie -n tie --size #{size} \\\n" \
       "  --image /CommunityGalleries/#{gallery}/Images/tie-#{row}-#{arch}/Versions/latest \\\n" \
       "  --specialized --security-type Standard --accelerated-networking false#{nvme ? ' --disk-controller-type NVMe' : ''} \\\n" \
-      "  --nsg tie-nsg --public-ip-sku Standard --generate-ssh-keys --user-data ud.txt\n" \
+      "  --nsg tie-nsg --public-ip-sku Standard --generate-ssh-keys --user-data ud.txt --accept-term\n" \
       "HOST=$(az vm show -d -g tie -n tie --query publicIps -o tsv)\n" \
       "until curl -fs -m 5 http://$HOST:8080/healthz >/dev/null; do sleep 5; done   # the model loads first\n" \
       "curl -s http://$HOST:8080/v1/chat/completions -H \"Authorization: Bearer $TOKEN\" \\\n" \
@@ -409,7 +409,7 @@ class Page
         "`--specialized`: the image has no guest agent and nothing to provision. `az vm create` asks for an SSH key anyway and then leaves it out of the VM (`--generate-ssh-keys` uses yours or makes one); there is no SSH and no shell. To change anything, replace the VM.",
         "Secure Boot must be off (`--security-type Standard`): the image is not signed. Accelerated networking must be off: the image drives Azure's synthetic network card.",
         "The v6 and v7 sizes have NVMe disks only and need `--disk-controller-type NVMe`; the v5 sizes take the default (SCSI). The image works with both. Cobalt 100 (`Standard_D2pls_v6`) is not offered to every subscription; where it is, add `--disk-controller-type NVMe`.",
-        "A community image is published by us, not Microsoft, and Microsoft gives no support for it. To check what you run, compare the version's `sha256` tag (`az sig image-version show-community`) with the release's `.img.sha256`.",
+        "`--accept-term` accepts the gallery's legal terms (the repository's licence); without it `az vm create` asks first. A community image is published by us, not Microsoft, and Microsoft gives no support for it. To check what you run, compare the version's `sha256` tag (`az sig image-version show-community`) with the release's `.img.sha256`.",
         "The network security group lets only your current address reach 8080. The image has no TLS: keep it private, or behind a load balancer that terminates TLS.",
         "A size counts against the region's vCPU quota and its family's (4 each on a new subscription). The image version is replicated in westus2; other regions: build the image yourself (next)."
       ],

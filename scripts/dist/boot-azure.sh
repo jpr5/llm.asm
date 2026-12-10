@@ -75,7 +75,7 @@ set -- -g "$RG" -n "$N" -l "$LOCATION" --size "$VM_SIZE" --image "$IMAGE" --spec
 	--public-ip-address "$N-ip" --public-ip-sku Standard --vnet-name "$N-vnet" --nsg "$N-nsg" \
 	--os-disk-name "$N-os" --os-disk-delete-option Delete --nic-delete-option Delete \
 	--admin-username tie --ssh-key-values "$TMPD/key.pub" \
-	--user-data "$UD" --tags "purpose=$(safe "$PROJECT")-boot"
+	--user-data "$UD" --accept-term --tags "purpose=$(safe "$PROJECT")-boot"
 case $VM_SIZE in *_v6|*_v7) set -- "$@" --disk-controller-type NVMe ;; esac
 az_ network nsg create -g "$RG" -n "$N-nsg" -l "$LOCATION" -o none
 az_ network nsg rule create -g "$RG" --nsg-name "$N-nsg" -n http --priority 1000 --direction Inbound --access Allow \

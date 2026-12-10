@@ -20,12 +20,12 @@ import_x86_status: untested
 # set it once a release has published there, with the community gallery's
 # public name (az sig show, communityGalleryInfo.publicNames)
 # and the Google project that holds the images.
-public_cloud_images: "off"
-azure_gallery: ""
-gcp_image_project: ""
+public_cloud_images: "on"
+azure_gallery: "trustedinference-da42815b-8a2e-4113-818c-c1afab43d4bd"
+gcp_image_project: "tie-release-images"
 # status badges of those recipes: arm64 and x86-64 on each cloud
-azure_public_status: untested
-azure_public_x86_status: untested
+azure_public_status: tested
+azure_public_x86_status: tested
 gcp_public_status: untested
 gcp_public_x86_status: untested
 

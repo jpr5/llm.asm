@@ -696,21 +696,18 @@ subscription, with the steps and flags of `publish-azure.sh` and
   not published there (`publish-azure.sh` stops first).
 - **Google Cloud names.** Lower-case letters, digits and hyphens, a
   letter first, at most 63 characters: `tie-qwen3-1-7b-q8-0-v0-7-0-amd64`
-  is 32. Not run against Google (below).
+  is 32.
 - **Google Cloud storage location.** `us` (multi-region) is the default
   of `publish-gcp.sh`: an image is global and can be used in any zone
   wherever it is stored; Google's price list shows one rate for image
-  storage. Not run against Google (below).
-- **Google Cloud and `allAuthenticatedUsers`.** Not run: the Google CLI
-  on the development host needs a new interactive sign-in. A Workspace
-  organisation created since May 2024 starts with Google's
-  secure-by-default policies, among them `iam.allowedPolicyMemberDomains`
-  limited to its own customer id, which refuses a binding for
-  `allAuthenticatedUsers`; the Darkridge organisation has another of that
-  set in force (`compute.vmExternalIpAccess`, which refuses external
-  addresses), so this one is expected to refuse the public step too. The
-  answer is a project of its own for the public images with that policy
-  overridden there only
+  storage.
+- **Google Cloud and `allAuthenticatedUsers`.** The Darkridge
+  organisation limits IAM members to its own domain
+  (`iam.allowedPolicyMemberDomains`, one of Google's secure-by-default
+  policies) and refuses external addresses (`compute.vmExternalIpAccess`).
+  The public images live in a project of their own, `tie-release-images`, with the
+  first policy overridden there only; the boot test reaches the instance
+  through an IAP tunnel, so the second stays.
   ([Azure and Google Cloud in the release](#azure-and-google-cloud-in-the-release)).
 
 Prices, from the providers' own price lists:
@@ -823,7 +820,7 @@ SUBSCRIPTION="Darkridge Primary" RG=tie-images GALLERY=tie_images VISIBILITY=pub
 
 (that run also publishes the row's version; the values chosen are under
 [Decisions](#decisions-for-the-owner)). Its public name is the prefix and
-a suffix Azure adds (`az sig show --sharing-profile`). The release
+a suffix Azure adds (`az sig show`, `sharingProfile.communityGalleryInfo.publicNames`): `trustedinference-da42815b-8a2e-4113-818c-c1afab43d4bd`. The release
 workflow never creates a gallery or changes its sharing.
 
 ### Google Cloud: the project and the federation
@@ -831,9 +828,9 @@ workflow never creates a gallery or changes its sharing.
 The Darkridge organisation's policies keep `allAuthenticatedUsers` out
 (see above), and the project used for the bare-metal tests holds test
 images, buckets and instances. The public images go in a project of their
-own, as the AMIs have their own account: proposed `tie-release-images`,
+own, as the AMIs have their own account: `tie-release-images`,
 on the TIE billing account, with `iam.allowedPolicyMemberDomains`
-overridden in that project only. To be run by the owner, once (the
+overridden in that project only. Run once, on 2026-12-09 (the
 policy change needs Organization Policy Administrator on the
 organisation):
 
@@ -1289,6 +1286,7 @@ Run on the development host (x86-64):
 | `prune-azure.sh`, `prune-gcp.sh` | in `test.sh`: the newest two of each image definition or family kept with `KEEP=2` (0.5.10 above 0.5.9), the release's own kept, a version not `Succeeded` or an image not `READY` left alone, a version with a suffix and another name left alone, `KEEP` 10 by default, nothing without `PUBLISH=yes` |
 | `publish-azure.sh`, `publish-gcp.sh` in `test.sh` | names (`tie-ROW-ARCH`; `tie-qwen3-0-6b-q8-0-v0-5-0-amd64` in `tie-qwen3-0-6b-q8-0-amd64`), the SCSI and NVMe feature, the sha256 as a tag or in the description, the upload deleted, the ids written for the release; no gallery without `CREATE_GALLERY=yes`, a public version only into a community gallery, the gallery not made or shared twice, a version with a suffix refused; `allAuthenticatedUsers` only when public, an image that exists refused |
 | Azure, for real | on the 0.6.2 raw images of `qwen3-0.6b-q8_0`: `vhd.py` and the page-blob upload, a private gallery, both image definitions and versions with the flags of `publish-azure.sh`, the upload's storage account deleted, then `boot-azure.sh` from each version (x86-64 on D2as_v5 and D2as_v7, Arm64 on D2pls_v5: answer, 401 without the token, everything it made deleted), `prune-azure.sh` without `PUBLISH=yes` against that gallery (its plan only). `publish-azure.sh` itself was not run in one piece against Azure, and nothing in a community gallery |
+| Azure and Google Cloud, public, for real (2026-12-09) | the v0.7.0 raw images of `qwen3-0.6b-q8_0`, arm64 and amd64, signature checked: `publish-azure.sh` made the community gallery `trustedinference-da42815b-8a2e-4113-818c-c1afab43d4bd` (with `CREATE_GALLERY=yes`) and both versions; `publish-gcp.sh` both images in `tie-release-images`, `allAuthenticatedUsers` bound. `boot-azure.sh` by the community name (Arm64 on Standard_D2pls_v5, x86-64 on Standard_D2as_v7) and `boot-gcp.sh` by the family through IAP (c4a-standard-2, n2-standard-2): an answer, 401 without the token, everything removed. The release workflow's `azure` and `gcp` jobs have not run on GitHub yet |
 | `release.yml` | `actionlint` 1.7.12 with shellcheck: clean |
 | `scripts/check_tree.sh`, `shellcheck` | pass; shellcheck's remaining notes are style |
 
@@ -1375,7 +1373,11 @@ Settled:
    subscription "Darkridge Primary", gallery `tie_images` in `tie-images`
    (westus2), the identity `tie-release-images`
    ([Azure and Google Cloud in the release](#azure-and-google-cloud-in-the-release)).
-   Google Cloud: see Still open.
+   The community gallery's public values (2026-12-09): prefix
+   `trustedinference`, support address `jpr5@trustedinference.ai`,
+   publisher URL `https://trustedinference.ai`, legal URL the repository's
+   `LICENSE`. Google Cloud: the project `tie-release-images`, policy
+   overridden there only (2026-12-09).
 6. **Versioning**: the first release is 0.5.0; a re-export of weights bumps
    the patch version.
 
@@ -1391,14 +1393,6 @@ Still open:
    been seen working on each cloud (so far only against stand-in metadata
    services under QEMU).
 3. **The licence of upstream pull request #64's code** (question 6 above).
-4. **The Azure community gallery's public values**, shown to every Azure
-   user and fixed once the gallery is shared: proposed public prefix
-   `trustedinference`, support address `jpr5@trustedinference.ai`,
-   publisher URL `https://trustedinference.ai`, legal URL
-   `https://github.com/jpr5/llm.asm/blob/main/LICENSE`.
-5. **Google Cloud**: a project of its own for the public images
-   (proposed `tie-release-images`) with `iam.allowedPolicyMemberDomains`
-   overridden there, as above; until then the `gcp` jobs stay off.
 
 ## Sources
 

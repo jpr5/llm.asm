@@ -166,11 +166,12 @@ class Machine:
         except FileNotFoundError:
             return b""
 
-    def wait_for(self, marker):
+    def wait_for(self, marker, whole_line=True):
         end = time.time() + self.timeout
         while time.time() < end:
             s = self.serial()
-            if marker in s:
+            i = s.find(marker)
+            if i >= 0 and (not whole_line or b"\n" in s[i:]):   # the kernel prints a line in pieces
                 return s
             if self.proc.poll() is not None or b"*** " in s:
                 break
@@ -1273,7 +1274,7 @@ def cmd_power_x86(args):
     # the console prompt
     m = Machine(args, "mode=console\nmodel=LLM.CFG\n", 1, None, qmp=True)
     try:
-        m.wait_for(b"> ")
+        m.wait_for(b"> ", whole_line=False)
         m.powerdown()
         fails += power_check("at the console prompt", m, 20)
     finally:
@@ -1367,7 +1368,7 @@ def cmd_power(args):
     for mach in ("virt", "virt-4.1"):
         m = Machine(args, "mode=console\nmodel=LLM.CFG\n", 1, None, mach, qmp=True)
         try:
-            m.wait_for(b"> ")
+            m.wait_for(b"> ", whole_line=False)
             m.powerdown()
             fails += power_check("%s at the console prompt" % mach, m, 20)
         finally:

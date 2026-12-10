@@ -1,0 +1,3 @@
+# granite-4.0-h-micro, IBM's Q8_0 file: the one checked against llama.cpp and run on both engines (docs/VERIFICATION.md, Granite 4.0-H).
+# sha256 and size: the LFS checksum and size Hugging Face reports for the file at this commit.
+ibm-granite/granite-4.0-h-micro-GGUF	4a3531463f3d8d2294ee6f629e2f691f15f8f5c3	granite-4.0-h-micro-Q8_0.gguf	a009111abf2865b7aad1e66326a6c772cddc29bccd22898f470292068b27bb59	3397676704

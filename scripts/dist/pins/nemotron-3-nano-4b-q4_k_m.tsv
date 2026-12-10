@@ -1,0 +1,3 @@
+# NVIDIA-Nemotron-3-Nano-4B, NVIDIA's Q4_K_M file: the one checked against llama.cpp, the same bytes on both engines (docs/VERIFICATION.md).
+# sha256 and size: the LFS checksum and size Hugging Face reports for the file at this commit.
+nvidia/NVIDIA-Nemotron-3-Nano-4B-GGUF	ba223d14e45525f7fae81db77ea8cabeb2fc6c25	NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf	be5d9a656a51922f24f1f09a759cebb694e1f5d9728bf0ef9f8c972c5a0b5ef2	2837072864

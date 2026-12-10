@@ -136,8 +136,10 @@ model_json() {
 		"$ROW" "$KIND" "$R_MODEL" "$R_QUANT" "$EXT" "$BYTES" "$SHA" "$R_UPSTREAM" "$MODEL_REVISION" "$R_EXTRA" "$EXTRA_REVISION" "$VERSION" "$REVISION" "$LICENSES" \
 		"${MANIFEST_SHA:+,\"build_manifest_sha256\":\"$MANIFEST_SHA\"}" > "$WORK/$KIND.model.json"
 }
-LICENSES="MIT AND Apache-2.0"
-[ "$KIND" = server ] && LICENSES="MIT AND Apache-2.0 AND BSD-3-Clause"
+WLIC=Apache-2.0
+case $R_MODEL in nemotron-3-nano-*) WLIC=LicenseRef-NVIDIA-Nemotron-Open-Model-License ;; esac
+LICENSES="MIT AND $WLIC"
+[ "$KIND" = server ] && LICENSES="MIT AND $WLIC AND BSD-3-Clause"
 RUN_URL=""
 if [ -n "${GITHUB_RUN_ID:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
 	RUN_URL="${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

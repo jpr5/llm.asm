@@ -1,0 +1,3 @@
+# Nemotron-3-Nano-30B-A3B, Unsloth's Q4_K_M file (fetch row, hold: docs/DISTRIBUTION.md, Rows past a hosted runner).
+# The file checked against llama.cpp (docs/VERIFICATION.md). sha256 and size: the LFS checksum and size Hugging Face reports at this commit.
+unsloth/Nemotron-3-Nano-30B-A3B-GGUF	9ad8b366c308f931b2a96b9306f0b41aef9cd405	Nemotron-3-Nano-30B-A3B-Q4_K_M.gguf	0e7f6e51fdd9039928749d07eed9e846dbfd97681646544c5406bcdd788e5940	24574373664

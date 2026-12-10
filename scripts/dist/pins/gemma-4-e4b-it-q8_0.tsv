@@ -1,0 +1,3 @@
+# gemma-4-E4B-it, ggml-org's Q8_0 file: the one checked against llama.cpp (docs/VERIFICATION.md, Gemma 4 real files).
+# sha256 and size: the LFS checksum and size Hugging Face reports for the file at this commit.
+ggml-org/gemma-4-E4B-it-GGUF	8903cb408c7df39cde2ed15fac397e6d7be92951	gemma-4-E4B-it-Q8_0.gguf	49008e7cc7edadf154c8748904a89ee86eb6905d220aac568f6b7b92ca6aa0c6	8031237344

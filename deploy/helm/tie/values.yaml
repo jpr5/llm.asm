@@ -34,6 +34,13 @@ presets:
   phi-4-mini-instruct-q8_0: {memory: 6Gi}
   granite-3.1-2b-instruct-q8_0: {memory: 4Gi}
   gemma-4-12b-it-q4_k_m: {memory: 10Gi}
+  gemma-4-e2b-it-q8_0: {memory: 8Gi}
+  gemma-4-e4b-it-q8_0: {memory: 12Gi}
+  gpt-oss-20b-mxfp4: {memory: 16Gi, cpu: 8, fetch: true, storage: 16Gi, startupTimeout: 15m}
+  granite-4.0-h-micro-q8_0: {memory: 6Gi}
+  granite-4.1-3b-q4_k_m: {memory: 4Gi}
+  granite-4.2-3b-q4_k_m: {memory: 4Gi}
+  nemotron-3-nano-4b-q4_k_m: {memory: 6Gi}
 
 replicaCount: 1
 

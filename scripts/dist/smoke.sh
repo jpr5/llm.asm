@@ -6,6 +6,8 @@
 #   reranker          POST /v1/rerank: the document that answers the query
 #                     ranked first, scored above 0.5
 #   Kev row           GET /v1/models
+#   gpt-oss           POST /v1/chat/completions with reasoning_effort low and
+#                     256 tokens (it reasons first): a non-empty answer
 #   any other row     POST /v1/chat/completions: a non-empty answer
 # URL is where the server listens, e.g. http://127.0.0.1:8080. While the
 # image starts, tries again every 10 s, until it has waited WAIT seconds
@@ -25,6 +27,7 @@ case $R_KIND:$R_MODEL in
 kev:*) WHAT=models ;;
 *:*embedding*) WHAT=embeddings ;;
 *:*reranker*) WHAT=rerank ;;
+*:gpt-oss*) WHAT=reasoning ;;   # thinks before it answers: more tokens, low effort
 *) WHAT=chat ;;
 esac
 
@@ -39,6 +42,8 @@ ask() {
 		-d '{"query":"capital of France","documents":["Berlin is in Germany.","Paris is the capital of France.","Bananas are rich in potassium."]}' ;;
 	chat) curl "$@" -H 'Content-Type: application/json' "$URL/v1/chat/completions" \
 		-d '{"messages":[{"role":"user","content":"Say hello."}],"max_tokens":16}' ;;
+	reasoning) curl "$@" -H 'Content-Type: application/json' "$URL/v1/chat/completions" \
+		-d '{"messages":[{"role":"user","content":"Say hello."}],"reasoning_effort":"low","max_tokens":256}' ;;
 	esac
 }
 

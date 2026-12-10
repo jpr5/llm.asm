@@ -1,0 +1,3 @@
+# gemma-4-26B-A4B-it, ggml-org's Q8_0 file (fetch row, hold: docs/DISTRIBUTION.md, Rows past a hosted runner).
+# The file checked against llama.cpp (docs/VERIFICATION.md). sha256 and size: the LFS checksum and size Hugging Face reports at this commit.
+ggml-org/gemma-4-26B-A4B-it-GGUF	1ca99aae748b4b01f609fa51eb23682ee5f00b85	gemma-4-26B-A4B-it-Q8_0.gguf	b5108fd13147d1c866bb595295bc9d56f5fe744d7209f18421031d0cc47009c6	26859860992

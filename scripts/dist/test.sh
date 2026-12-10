@@ -802,6 +802,16 @@ check "licenses fetch: names the CA list's licence" out_has "MPL-2.0.TXT"
 reset; runs sh "$D/licenses.sh" "phi-4-mini-instruct-q8_0" server "$T/lic-phi"
 check "licenses: a model's own licence file" grep -q "Microsoft Corporation" "$T/lic-phi/WEIGHTS-LICENSE.TXT"
 check "licenses: a model's own notice" grep -q "^Model weights: microsoft/Phi-4-mini-instruct (Microsoft)" "$T/lic-phi/NOTICE.TXT"
+reset; runs sh "$D/licenses.sh" "nemotron-3-nano-4b-q4_k_m" server "$T/lic-nemo"
+check "licenses nemotron: NVIDIA's licence as the weights' licence" grep -q "NVIDIA" "$T/lic-nemo/WEIGHTS-LICENSE.TXT"
+check "licenses nemotron: the line NVIDIA asks for" grep -qx "  Licensed by NVIDIA Corporation under the NVIDIA Nemotron Model License." "$T/lic-nemo/NOTICE.TXT"
+check "licenses nemotron: the GGUF file's commit" grep -qF "nvidia/NVIDIA-Nemotron-3-Nano-4B-GGUF (revision ba223d14e45525f7fae81db77ea8cabeb2fc6c25)" "$T/lic-nemo/NOTICE.TXT"
+for _r in granite-4.0-h-micro-q8_0 granite-4.1-3b-q4_k_m granite-4.2-3b-q4_k_m gemma-4-e2b-it-q8_0 gemma-4-e4b-it-q8_0 gpt-oss-20b-mxfp4; do
+	reset; runs sh "$D/licenses.sh" "$_r" server "$T/lic-$_r"
+	check "licenses $_r: its own notice, no Qwen one" sh -c "grep -q '^Model weights: ' '$T/lic-$_r/NOTICE.TXT' && ! grep -q 'Alibaba' '$T/lic-$_r/NOTICE.TXT'"
+done
+reset; runs sh "$D/build-push.sh" --dry-run nemotron-3-nano-30b-a3b-q4_k_m server
+check "build-push nemotron: the licence label names NVIDIA's licence" out_has "org.opencontainers.image.licenses=MIT AND LicenseRef-NVIDIA-Nemotron-Open-Model-License AND BSD-3-Clause"
 
 # --- build-push.sh: a Kev row names both revisions -----------------------------
 reset; ROW=kev-4b-q8_0; WORK="$R/build/dist/$ROW"
@@ -979,6 +989,10 @@ reset; printf '{"object":"list","data":[{"id":"kev-4b"}]}' > "$STUB/curl.json"
 sm sh "$D/smoke.sh" kev-4b-q8_0 http://h:8080
 check "smoke kev: the model list" rc_is 0
 check "smoke kev: asked /v1/models" calls_have "http://h:8080/v1/models"
+reset; printf '{"choices":[{"message":{"content":"Hello!"}}]}' > "$STUB/curl.json"
+sm sh "$D/smoke.sh" gpt-oss-20b-mxfp4 http://h:8080
+check "smoke gpt-oss: answered" rc_is 0
+check "smoke gpt-oss: low reasoning effort, room to reason" sh -c "grep -q 'reasoning_effort\":\"low\"' '$STUB/calls' && grep -q 'max_tokens\":256' '$STUB/calls'"
 
 # --- images.sh: the site's list of images ----------------------------------------
 printf '%s\n' sha256-0123.sig sha256-0123.att server-qwen3-0.6b-q8_0 server-qwen3-0.6b \

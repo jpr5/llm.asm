@@ -1,0 +1,3 @@
+# Qwen3-Next-80B-A3B-Instruct, Unsloth's Q4_K_M file (fetch row, hold: docs/DISTRIBUTION.md, Rows past a hosted runner).
+# The file checked against llama.cpp (docs/VERIFICATION.md). sha256 and size: the LFS checksum and size Hugging Face reports at this commit.
+unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF	6688872b7a4e5eb8a121ceea08009530a024ba1d	Qwen3-Next-80B-A3B-Instruct-Q4_K_M.gguf	f73551b55e3796526c37772c96227151fa11af328802b8f9865d635104e280fd	48506100512

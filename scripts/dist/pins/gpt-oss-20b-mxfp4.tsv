@@ -1,0 +1,3 @@
+# gpt-oss-20b, ggml-org's MXFP4 file, downloaded by the image on first start (fetch row; over GHCR's 10 GB per layer).
+# The file checked against llama.cpp (docs/VERIFICATION.md, gpt-oss). sha256 and size: the LFS checksum and size Hugging Face reports at this commit.
+ggml-org/gpt-oss-20b-GGUF	41e8a94d15d62070b36cf4553a0250717ecf46b8	gpt-oss-20b-MXFP4.gguf	27cd6c432c7672cb812a92f611cf3ba7bbc35928262bb1e1253ff4ee6ae35901	12109566624

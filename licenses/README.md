@@ -9,8 +9,8 @@ FORM OUTDIR` assembles them from this directory for one row of
 | File here | Shipped as | Covers |
 |---|---|---|
 | `MIT-llm.asm.txt` | `MIT-LLMASM.TXT` | the engine, the bare-metal platform, the server: a copy of the repository's `LICENSE` |
-| `Apache-2.0.txt` | `APACHE-2.0.TXT` | Qwen3 and Qwen3.5 weights, Gemma 4 weights, gpt-oss weights, Kev adapters and heads: the Apache License 2.0 text as Debian ships it in `/usr/share/common-licenses` |
-| `NVIDIA-Nemotron-Open-Model-License.txt` | not shipped (no image row) | Nemotron 3 Nano weights: the licence text as NVIDIA's page has it (v. December 15, 2025) |
+| `Apache-2.0.txt` | `APACHE-2.0.TXT` | Qwen3 and Qwen3.5 weights, Gemma 4 weights, gpt-oss weights, Granite weights, Kev adapters and heads: the Apache License 2.0 text as Debian ships it in `/usr/share/common-licenses` |
+| `NVIDIA-Nemotron-Open-Model-License.txt` | `WEIGHTS-LICENSE.TXT` (Nemotron 3 Nano rows) | Nemotron 3 Nano weights: the licence text as NVIDIA's page has it (v. December 15, 2025) |
 | `BSD-3-Clause-Go.txt` | `GO-LICENSE.TXT` | the Go runtime and standard library linked into `/server`: the `LICENSE` file of the Go distribution |
 | `notices/*.txt` | parts of `NOTICE.TXT` | one fragment per work, with `@FIELDS@` filled in by the script |
 
@@ -36,7 +36,8 @@ What the fragments state, and where it was read:
   or evaluation data is in the image. Nothing from Kev's `evals/` is
   shipped.
 - Gemma 4 (`google/gemma-4-12B-it`, GGUF file from
-  `ggml-org/gemma-4-12B-it-GGUF`; the 31B is under the same terms):
+  `ggml-org/gemma-4-12B-it-GGUF`; the 31B, E2B, E4B and 26B-A4B are under
+  the same terms, and their model cards say `license: apache-2.0`):
   `general.license` in the GGUF file is `apache-2.0` with a link to
   Google's Gemma 4 licence page, and Google released Gemma 4 under Apache
   2.0. The model pages themselves were not read here.
@@ -52,9 +53,8 @@ What the fragments state, and where it was read:
 - Granite 4.0-H, 4.1 and 4.2 (`ibm-granite/granite-4.0-h-micro-GGUF` and
   the other `ibm-granite/granite-4.*-GGUF` repositories): `license:
   apache-2.0` in the cards and `general.license` `apache-2.0` in the GGUF
-  files; no `LICENSE` or `NOTICE` file was read here.
-  `notices/model-granite-4.0-h-micro.txt` is the fragment for an image of
-  it (no image row yet).
+  files; the 4.1 and 4.2 3B repositories hold no `LICENSE` or `NOTICE`
+  file. `notices/model-granite-4.*.txt` are the fragments of their images.
 - Nemotron 3 Nano (`nvidia/NVIDIA-Nemotron-3-Nano-4B-GGUF`,
   `nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16`): the cards say `license:
   other`, `license_name: nvidia-nemotron-open-model-license`, linking the
@@ -71,9 +71,14 @@ What the fragments state, and where it was read:
   `LICENSE` file is empty (0 bytes) and has no `NOTICE` file; some
   third-party 30B-A3B GGUF files carry the older `nvidia-open-model-license`
   in `general.license` (the NVIDIA Open Model License, which adds a
-  guardrail clause and NVIDIA's Trustworthy AI terms). No image of these
-  models is built or shipped; `notices/model-nemotron-3-nano-4b.txt` is the
-  fragment for one.
+  guardrail clause and NVIDIA's Trustworthy AI terms). The 4B's image (and
+  the 30B-A3B's, once it ships) carries the licence text as
+  `WEIGHTS-LICENSE.TXT` and the notice line in `NOTICE.TXT`
+  (`notices/model-nemotron-3-nano-*.txt`); the image label names it
+  `LicenseRef-NVIDIA-Nemotron-Open-Model-License`.
+- Qwen3-Next (`Qwen/Qwen3-Next-80B-A3B-Instruct`, a `hold` row): the
+  repository's `LICENSE` is the Apache License 2.0 with "Copyright 2024
+  Alibaba Cloud"; no `NOTICE` file.
 - llm.asm upstream: MIT, the `LICENSE` at the root of this repository.
 
 The licence files were read through a summarising fetch, not compared byte

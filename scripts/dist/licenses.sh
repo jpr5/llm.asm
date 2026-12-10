@@ -6,7 +6,8 @@
 #   APACHE-2.0.TXT    the model weights (licenses/Apache-2.0.txt)
 #   GO-LICENSE.TXT    Go runtime inside /server (server images only)
 #   WEIGHTS-LICENSE.TXT  the weights' own licence, where it is not Apache 2.0
-#                     (licenses/weights-MODEL.txt; for a row of kind user, the
+#                     (licenses/weights-MODEL.txt; Nemotron 3 Nano: the NVIDIA
+#                     Nemotron Open Model License; for a row of kind user, the
 #                     file USER_LICENSE names)
 #   MODEL-NOTICE.TXT  kind user: the owner's own notice (USER_NOTICE), if any
 #   BUILD.JSON        the build manifest of scripts/tie build (BUILD_MANIFEST),
@@ -123,6 +124,10 @@ if [ "$R_KIND" = user ]; then
 	[ -z "${USER_NOTICE:-}" ] || cp "$USER_NOTICE" "$OUT/MODEL-NOTICE.TXT"
 elif [ -f "$L/weights-$R_MODEL.txt" ]; then
 	cp "$L/weights-$R_MODEL.txt" "$OUT/WEIGHTS-LICENSE.TXT"
+else
+	case $R_MODEL in
+	nemotron-3-nano-*) cp "$L/NVIDIA-Nemotron-Open-Model-License.txt" "$OUT/WEIGHTS-LICENSE.TXT" ;;
+	esac
 fi
 [ -z "${BUILD_MANIFEST:-}" ] || cp "$BUILD_MANIFEST" "$OUT/BUILD.JSON"
 say "$OUT: $(ls "$OUT" | tr '\n' ' ')"

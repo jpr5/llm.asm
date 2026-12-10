@@ -75,6 +75,16 @@ ghcr.io/jpr5/tie:server-granite-4.1-3b-q4_k_m
   versions v0.7.1
   docker run --rm -p 8080:8080 ghcr.io/jpr5/tie:server-granite-4.1-3b-q4_k_m
 
+ghcr.io/jpr5/tie:server-granite-4.2-3b-q4_k_m
+  server image, granite-4.2-3b, Q4_K_M, OpenAI-compatible API on :8080
+  versions v0.7.1
+  docker run --rm -p 8080:8080 ghcr.io/jpr5/tie:server-granite-4.2-3b-q4_k_m
+
+ghcr.io/jpr5/tie:server-nemotron-3-nano-4b-q4_k_m
+  server image, nemotron-3-nano-4b, Q4_K_M, OpenAI-compatible API on :8080
+  versions v0.7.1
+  docker run --rm -p 8080:8080 ghcr.io/jpr5/tie:server-nemotron-3-nano-4b-q4_k_m
+
 ghcr.io/jpr5/tie:server-gemma-4-e2b-it-q8_0
   server image, gemma-4-e2b-it, Q8_0, OpenAI-compatible API on :8080
   also :server-gemma-4-e2b-it; versions v0.7.1

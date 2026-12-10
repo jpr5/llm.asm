@@ -18,7 +18,7 @@ import_x86_status: untested
 # jobs). off: the pages show only the recipes that build the image yourself
 # from the raw file. on: they show booting our public image by name first;
 # set it once a release has published there, with the community gallery's
-# public name (az sig show --sharing-profile, communityGalleryInfo.publicNames)
+# public name (az sig show, communityGalleryInfo.publicNames)
 # and the Google project that holds the images.
 public_cloud_images: "off"
 azure_gallery: ""

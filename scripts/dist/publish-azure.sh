@@ -170,7 +170,7 @@ if [ "$VISIBILITY" = public ]; then
 	if [ "$SHARED" != Community ]; then
 		az_ sig share enable-community -g "$RG" --gallery-name "$GALLERY" -o none
 	fi
-	cap PUBNAME az sig show -g "$RG" --gallery-name "$GALLERY" --sharing-profile \
+	cap PUBNAME az sig show -g "$RG" --gallery-name "$GALLERY" \
 		--query 'sharingProfile.communityGalleryInfo.publicNames[0]' -o tsv --subscription "$SUBSCRIPTION" --only-show-errors
 	PUBID="/CommunityGalleries/$PUBNAME/Images/$DEF/Versions/$VERSION"
 	say "community gallery $PUBNAME: $PUBID"

@@ -1155,7 +1155,7 @@ jobs:
           GALLERY_RG: ${{ vars.DIST_AZURE_RG || 'tie-images' }}
           GALLERY: ${{ vars.DIST_AZURE_GALLERY || 'tie_images' }}
         run: |
-          PUB=$(az sig show -g "$GALLERY_RG" --gallery-name "$GALLERY" --sharing-profile \
+          PUB=$(az sig show -g "$GALLERY_RG" --gallery-name "$GALLERY" \
                 --query 'sharingProfile.communityGalleryInfo.publicNames[0]' -o tsv --subscription "$SUBSCRIPTION")
           sh scripts/dist/boot-azure.sh "$ROW" "/CommunityGalleries/$PUB/Images/$PROJECT-$ROW-$RAW_ARCH/Versions/$VERSION"
 

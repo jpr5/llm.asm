@@ -37,7 +37,7 @@
 <main id="main" class="wrap article v has-toc">
   <p class="crumbs"><a href="/models/">Models</a> <span aria-hidden="true">/</span> Granite 4</p>
   <h1>IBM Granite 4.0-H, 4.1 and 4.2 (GGUF)</h1>
-  <p class="lede">Granite 4.0-H runs on both TIE engines straight from IBM&#39;s GGUF files: micro (3B), 1b and 350m, whose layers are mostly Mamba-2, a fixed-size state in place of a KV cache, with four attention layers among them. Its chat prompts split into the same tokens as llama.cpp&#39;s, and ARM64 and x86-64 give the same output, byte for byte, in exact mode, at every thread count. On AWS Graviton4, Sapphire Rapids and Zen 4 it reads prompts and writes answers faster than llama.cpp on the same files, but for one case: micro&#39;s 4-bit file at one thread on Zen 4. Granite 4.1 and 4.2 are plain transformers and run as Granite 3.x does. There is no server image: download the file and point the engine at it.</p>
+  <p class="lede">Granite 4.0-H runs on both TIE engines straight from IBM&#39;s GGUF files: micro (3B), 1b and 350m, whose layers are mostly Mamba-2, a fixed-size state in place of a KV cache, with four attention layers among them. Its chat prompts split into the same tokens as llama.cpp&#39;s, and ARM64 and x86-64 give the same output, byte for byte, in exact mode, at every thread count. On AWS Graviton4, Sapphire Rapids and Zen 4 it reads prompts and writes answers faster than llama.cpp on the same files, but for one case: micro&#39;s 4-bit file at one thread on Zen 4. Granite 4.1 and 4.2 are plain transformers and run as Granite 3.x does. From the next release micro (8-bit), 4.1 3B and 4.2 3B (4-bit) ship as server images; for the other files, download the file and point the engine at it.</p>
 
   <details class="toc" open>
     <summary><span class="toc-label">On this page</span><span class="toc-btn">Contents</span></summary>
@@ -65,8 +65,8 @@
   <dl class="spec glance">
     <div><dt>What it is</dt><dd>Granite 4.0-H micro (3B), 1b and 350m, IBM&#39;s small hybrid chat models: 36 of micro&#39;s 40 layers are Mamba-2. Granite 4.1 and 4.2 (3B, 8B, 30B) are dense transformers. Apache-2.0.</dd></div>
     <div><dt>Good for</dt><dd>A small chat model with little memory per conversation: micro keeps 75.5 MB of Mamba-2 state, and a KV cache in 4 layers only. The 4-bit micro file is 1.9 GB, 350m is 366 MB.</dd></div>
-    <div><dt>Shipped</dt><dd>Not as an image. Download the file and point the engine at it.</dd></div>
-    <div><dt>Endpoints</dt><dd><code>/v1/chat/completions</code> (not yet run with these models).</dd></div>
+    <div><dt>Shipped</dt><dd>From the next release, as server images (linux/amd64 and linux/arm64): <code>server-granite-4.0-h-micro-q8_0</code>, <code>server-granite-4.1-3b-q4_k_m</code>, <code>server-granite-4.2-3b-q4_k_m</code>. For the other files, download the file and point the engine at it.</dd></div>
+    <div><dt>Endpoints</dt><dd><code>/v1/chat/completions</code>.</dd></div>
     <div><dt>Engines</dt><dd>ARM64 and x86-64 (the default x86 build). Exact mode gives the same output on both, at any thread count.</dd></div>
   </dl>
 
@@ -97,16 +97,27 @@
   <div class="table-scroll wide"><table class="bench variants">
     <thead><tr><th>Model</th><th>Status</th><th>Weights</th><th>Notes</th></tr></thead>
     <tbody>
-      <tr><td class="k"><a href="https://huggingface.co/ibm-granite/granite-4.0-h-micro-GGUF">granite-4.0-h-micro-GGUF</a>, Q8_0</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-granite4-micro-q8">how</a></td><td class="n" data-label="Weights">3.40 GB</td><td class="q">Apple M5 (ARM64): chat prompts split into the same tokens as llama.cpp&#39;s on 10 of 10; greedy answers equal on 9 of 10, the tenth at a near-tie. ARM64 (Graviton4, Graviton3, M5) and x86-64 (Sapphire Rapids, Zen 4) the same bytes at 1 to 16 threads.</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/ibm-granite/granite-4.0-h-micro-GGUF">granite-4.0-h-micro-GGUF</a>, Q8_0</td><td class="st"><span class="badge warn">next release</span> <a class="how" href="#build-granite4-micro-q8">how</a></td><td class="n" data-label="Weights">3.40 GB</td><td class="q">Apple M5 (ARM64): chat prompts split into the same tokens as llama.cpp&#39;s on 10 of 10; greedy answers equal on 9 of 10, the tenth at a near-tie. ARM64 (Graviton4, Graviton3, M5) and x86-64 (Sapphire Rapids, Zen 4) the same bytes at 1 to 16 threads.</td></tr>
       <tr><td class="k"><a href="https://huggingface.co/ibm-granite/granite-4.0-h-micro-GGUF">granite-4.0-h-micro-GGUF</a>, Q4_K_M</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-granite4-micro-q4">how</a></td><td class="n" data-label="Weights">1.94 GB</td><td class="q">ARM64 and x86-64 the same bytes, as Q8_0. Faster than llama.cpp everywhere measured but at one thread on Zen 4 (above).</td></tr>
       <tr><td class="k"><a href="https://huggingface.co/ibm-granite/granite-4.0-h-1b-GGUF">granite-4.0-h-1b-GGUF</a>, Q8_0</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-granite4-1b">how</a></td><td class="n" data-label="Weights">1.56 GB</td><td class="q">ARM64 and x86-64 the same bytes. Benchmarked; its answers not compared with llama.cpp&#39;s.</td></tr>
       <tr><td class="k"><a href="https://huggingface.co/ibm-granite/granite-4.0-h-350m-GGUF">granite-4.0-h-350m-GGUF</a>, Q8_0</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-granite4-350m">how</a></td><td class="n" data-label="Weights">366 MB</td><td class="q">Apple M5: tokens equal llama.cpp&#39;s on 10 of 10 chat prompts; greedy answers equal on 6 of 10, each difference at a near-tie. ARM64 and x86-64 the same bytes.</td></tr>
-      <tr><td class="k"><a href="https://huggingface.co/ibm-granite/granite-4.1-3b">Granite 4.1</a> and <a href="https://huggingface.co/ibm-granite/granite-4.2-8b">Granite 4.2</a>, 3B Q4_K_M</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-granite41-42">how</a></td><td class="n" data-label="Weights">-</td><td class="q">Apple M5 (ARM64), IBM&#39;s 3B Q4_K_M files: tokens equal llama.cpp&#39;s on 10 of 10 chat prompts; greedy answers equal on 6 of 10 (4.1) and 7 of 10 (4.2). On x86-64 only on generated files; the 8B and 30B files not run.</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/ibm-granite/granite-4.1-3b-GGUF">granite-4.1-3b-GGUF</a>, Q4_K_M</td><td class="st"><span class="badge warn">next release</span> <a class="how" href="#build-granite41-3b">how</a></td><td class="n" data-label="Weights">2.10 GB</td><td class="q">Server image from the next release. Apple M5 (ARM64), IBM&#39;s file: tokens equal llama.cpp&#39;s on 10 of 10 chat prompts; greedy answers equal on 6 of 10. On x86-64 only generated files have run.</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/ibm-granite/granite-4.2-3b-GGUF">granite-4.2-3b-GGUF</a>, Q4_K_M</td><td class="st"><span class="badge warn">next release</span> <a class="how" href="#build-granite42-3b">how</a></td><td class="n" data-label="Weights">2.24 GB</td><td class="q">Server image from the next release. Apple M5 (ARM64), IBM&#39;s file: tokens equal llama.cpp&#39;s on 10 of 10 chat prompts; greedy answers equal on 7 of 10. On x86-64 only generated files have run.</td></tr>
+      <tr><td class="k">Granite 4.1 and 4.2, 8B and 30B</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-granite41-42">how</a></td><td class="n" data-label="Weights">-</td><td class="q">The same code path as the 3B files; not run.</td></tr>
       <tr><td class="k">granite-4.0-h-tiny, granite-4.0-h-small</td><td class="st"><span class="badge off">not supported</span></td><td class="n" data-label="Weights">-</td><td class="q">Mamba-2 hybrids with a mixture of experts: refused (<code>error: unsupported granitehybrid file</code>).</td></tr>
     </tbody>
   </table></div>
 
   <h2 id="get">Get it</h2>
+  <p>Container images for linux/amd64 and linux/arm64, from the latest release, signed with cosign (<a href="https://github.com/jpr5/llm.asm/blob/main/docs/DISTRIBUTION.md#what-a-user-runs-to-verify">how to verify</a>). The same tags are mirrored at <code>public.ecr.aws/l8v8o8l0/tie</code>. Every image: <code>curl -L trustedinference.ai/images</code>.</p>
+  <div class="table-scroll"><table class="bench images">
+    <thead><tr><th>Image</th><th>What it is</th></tr></thead>
+    <tbody>
+      <tr><td class="k"><code>ghcr.io/jpr5/tie:server-granite-4.0-h-micro-q8_0</code></td><td class="q">API server, from the next release</td></tr>
+      <tr><td class="k"><code>ghcr.io/jpr5/tie:server-granite-4.1-3b-q4_k_m</code></td><td class="q">API server, from the next release</td></tr>
+      <tr><td class="k"><code>ghcr.io/jpr5/tie:server-granite-4.2-3b-q4_k_m</code></td><td class="q">API server, from the next release</td></tr>
+    </tbody>
+  </table></div>
   <h3 id="source">Build it yourself</h3>
   <p>Build the engine once, then follow a recipe. ARM64 Linux needs the GNU assembler and linker. On x86-64, run <code>make inference</code> instead (needs <code>nasm</code>) and use <code>build/asm-llm</code> in place of <code>build/a64/asm-llm</code>. The last line of each recipe asks a question from the command line.</p>
   <div class="cmd multi"><pre class="snippet"><code>git clone https://github.com/jpr5/llm.asm.git &amp;&amp; cd llm.asm
@@ -131,23 +142,76 @@ build/a64/asm-llm -m models/granite-4.0-h-1b-Q8_0.gguf -p &quot;What is 2+2?&quo
   <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/granite-4.0-h-350m-Q8_0.gguf \
   https://huggingface.co/ibm-granite/granite-4.0-h-350m-GGUF/resolve/ddc201ef6faff3b04a26f28055fe61cba9a8f9e7/granite-4.0-h-350m-Q8_0.gguf
 build/a64/asm-llm -m models/granite-4.0-h-350m-Q8_0.gguf -p &quot;What is 2+2?&quot; -n 64</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
-  <h4 id="build-granite41-42">Granite 4.1 and 4.2 <span class="badge warn">needs verification</span></h4>
-  <p>No pinned file: we have not kept the revision of the files we ran. Download IBM&#39;s GGUF file from its <code>ibm-granite/granite-4.1-*-GGUF</code> or <code>granite-4.2-*-GGUF</code> repository into <code>models/</code>, then run it the same way.</p>
-  <div class="cmd multi"><pre class="snippet"><code>build/a64/asm-llm -m models/granite-4.1-3b-Q4_K_M.gguf -p &quot;What is 2+2?&quot; -n 64</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  <h4 id="build-granite41-3b">granite-4.1-3b, Q4_K_M <span class="badge warn">needs verification</span></h4>
+  <p>IBM&#39;s file, pinned to the one the server image carries.</p>
+  <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/granite-4.1-3b-Q4_K_M.gguf \
+  https://huggingface.co/ibm-granite/granite-4.1-3b-GGUF/resolve/ab4701481089b58a082ef63cc1cee738887293ff/granite-4.1-3b-Q4_K_M.gguf
+build/a64/asm-llm -m models/granite-4.1-3b-Q4_K_M.gguf -p &quot;What is 2+2?&quot; -n 64</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  <h4 id="build-granite42-3b">granite-4.2-3b, Q4_K_M <span class="badge warn">needs verification</span></h4>
+  <p>IBM&#39;s file, pinned to the one the server image carries.</p>
+  <div class="cmd multi"><pre class="snippet"><code>curl -L --create-dirs -o models/granite-4.2-3b-Q4_K_M.gguf \
+  https://huggingface.co/ibm-granite/granite-4.2-3b-GGUF/resolve/c40945d71cd90f249a56985e8155551a9188dc30/granite-4.2-3b-Q4_K_M.gguf
+build/a64/asm-llm -m models/granite-4.2-3b-Q4_K_M.gguf -p &quot;What is 2+2?&quot; -n 64</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  <h4 id="build-granite41-42">Granite 4.1 and 4.2, 8B and 30B <span class="badge warn">needs verification</span></h4>
+  <p>Download IBM&#39;s GGUF file from its <code>ibm-granite/granite-4.1-*-GGUF</code> or <code>granite-4.2-*-GGUF</code> repository into <code>models/</code>, then run it the same way.</p>
+  <div class="cmd multi"><pre class="snippet"><code>build/a64/asm-llm -m models/granite-4.1-8b-Q4_K_M.gguf -p &quot;What is 2+2?&quot; -n 64</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
 
   <h2 id="run">Stand it up</h2>
   <p class="note">Commands marked <span class="badge warn">needs verification</span> follow the docs and the flags of each tool, but we have not run that exact command yet. <span class="badge ok">verified</span> means we have.</p>
   <div class="platforms" data-platforms>
+    <div class="platform-tabs" role="tablist" aria-label="Where to run it" hidden>
+      <button type="button" role="tab" id="tab-docker" aria-controls="stand-docker" aria-selected="true" tabindex="0" data-platform="docker">Docker</button>
+      <button type="button" role="tab" id="tab-k8s" aria-controls="stand-k8s" aria-selected="false" tabindex="-1" data-platform="k8s">Kubernetes</button>
+    </div>
+    <div class="platform-panel" id="stand-docker" data-platform="docker">
+  <section class="recipe">
+    <h3 id="docker" class="notoc">Docker <span class="badge warn">needs verification</span></h3>
+    <p>Any x86-64 (AVX2) or ARM64 host with Docker. The image picks the engine for the CPU. <code>API_KEY</code> turns on the bearer token; without it the server is open to anyone who can reach the port.</p>
+    <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24)
+docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:server-granite-4.0-h-micro-q8_0
+until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the model loads first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <ul class="gotchas">
+      <li>The tag follows the latest release. To pin one, add its number: <code>server-granite-4.0-h-micro-q8_0-v&lt;release&gt;</code>. <code>docker buildx imagetools inspect ghcr.io/jpr5/tie:server-granite-4.0-h-micro-q8_0</code> shows the digest.</li>
+      <li><code>--cpus N</code> limits the engine too: it runs N threads.</li>
+      <li>Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code>.</li>
+      <li>Give it at least 6 GB of memory.</li>
+      <li>For Granite 4.1 or 4.2, use <code>server-granite-4.1-3b-q4_k_m</code> or <code>server-granite-4.2-3b-q4_k_m</code> in its place (about 2.1 and 2.2 GB).</li>
+      <li>Each of the three images, built from the release&#39;s sources and run as linux/arm64 under Docker on an Apple Mac with a 16 GB limit, answered the chat request below. The published images and linux/amd64 have not been run yet.</li>
+    </ul>
+    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
+    </div>
+    <div class="platform-panel" id="stand-k8s" data-platform="k8s">
+  <section class="recipe">
+    <h3 id="kubernetes" class="notoc">Kubernetes (Helm) <span class="badge warn">needs verification</span></h3>
+    <p>The Helm chart in the repository: a Deployment, a ClusterIP Service and a generated bearer token, on arm64 or x86-64 (AVX2) nodes. 4 cores and 6 GiB per pod. The pod runs as a non-root user with a read-only root filesystem.</p>
+    <div class="cmd multi"><pre class="snippet"><code>git clone --depth 1 https://github.com/jpr5/llm.asm.git
+helm install tie llm.asm/deploy/helm/tie --namespace tie --create-namespace \
+  --set model=granite-4.0-h-micro-q8_0
+kubectl -n tie rollout status deployment/tie --timeout 15m   # the model load
+TOKEN=$(kubectl -n tie get secret tie -o jsonpath=&#39;{.data.api-key}&#39; | base64 -d)
+kubectl -n tie port-forward svc/tie 8080:8080 &gt;/dev/null &amp;
+HOST=localhost</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <ul class="gotchas">
+      <li><code>--set cpu=N</code> gives each pod N cores, as both request and limit, and the engine runs N threads. Whole cores give the pod the Guaranteed QoS class.</li>
+      <li>Plain HTTP inside the cluster. To reach it from outside, <code>--set ingress.enabled=true</code> with an ingress controller that terminates TLS.</li>
+      <li>Pin a release with <code>--set image.tag=server-granite-4.0-h-micro-q8_0-v&lt;release&gt;</code>. Node selection, the NetworkPolicy, the PodDisruptionBudget and every other value: <a href="https://github.com/jpr5/llm.asm/blob/main/docs/kubernetes.md">docs/kubernetes.md</a>.</li>
+    </ul>
+    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>helm uninstall tie --namespace tie &amp;&amp; kubectl delete namespace tie</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
+    </div>
   </div>
 
   <h2 id="call">Call it</h2>
   <p>Set <code>HOST</code> to the address and <code>TOKEN</code> to the bearer token from above.</p>
   <section class="endpoint">
-    <h3 id="post-v1-chat-completions"><code>POST /v1/chat/completions</code> <span class="badge warn">needs verification</span></h3>
-    <p>The server has the Granite 4.0, 4.1 and 4.2 chat templates, but has not yet run with these models, not even with a stand-in engine.</p>
-    <div class="cmd multi"><pre class="snippet"><code>build/server/server -engine build/a64/asm-llm -model models/granite-4.0-h-micro-Q4_K_M.gguf
-curl -s http://$HOST:8080/v1/chat/completions -H &#39;Content-Type: application/json&#39; \
-  -d &#39;{&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;What is 2+2?&quot;}],&quot;max_tokens&quot;:64}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <h3 id="post-v1-chat-completions"><code>POST /v1/chat/completions</code> <span class="badge ok">verified</span></h3>
+    <p>Granite 4.0-H&#39;s turns with its default system message; Granite 4.1&#39;s without one; Granite 4.2&#39;s ChatML with thinking off. One request at a time. Run through each of the three server images as linux/arm64 (Apple Mac).</p>
+    <div class="cmd multi"><pre class="snippet"><code>curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
+  -H &#39;Content-Type: application/json&#39; \
+  -d &#39;{&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;What is the capital of France?&quot;}],&quot;max_tokens&quot;:32}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <p class="cmd-label">The answer from each of the three images:</p>
+    <pre class="snippet out"><code>The capital of France is Paris.</code></pre>
   </section>
 
   <h2 id="sizing">Sizing and speed</h2>
@@ -156,7 +220,8 @@ curl -s http://$HOST:8080/v1/chat/completions -H &#39;Content-Type: application/
     <thead><tr><th>Model</th><th>Memory</th><th>CPUs</th><th>Notes</th></tr></thead>
     <tbody>
       <tr><td class="k">granite-4.0-h-micro, Q4_K_M</td><td class="n">4 GB</td><td class="n">4 to 16</td><td class="q">1.94 GB for the model, 75.5 MB of Mamba-2 state, and a KV cache in 4 layers only. Peak memory not measured.</td></tr>
-      <tr><td class="k">granite-4.0-h-micro, Q8_0</td><td class="n">8 GB</td><td class="n">4 to 16</td><td class="q">3.40 GB for the model, plus the same state. Peak memory not measured.</td></tr>
+      <tr><td class="k">granite-4.0-h-micro, Q8_0</td><td class="n">8 GB</td><td class="n">4 to 16</td><td class="q">3.40 GB for the model, plus the same state. 3.3 GB in use in the server image after a chat request (Docker on an Apple Mac, linux/arm64).</td></tr>
+      <tr><td class="k">granite-4.1-3b and granite-4.2-3b, Q4_K_M</td><td class="n">4 GB</td><td class="n">4 to 16</td><td class="q">2.10 and 2.24 GB for the model; 2.3 and 2.5 GB in use in the server image after a chat request (Docker on an Apple Mac, linux/arm64).</td></tr>
       <tr><td class="k">granite-4.0-h-1b, Q8_0</td><td class="n">4 GB</td><td class="n">1 to 16</td><td class="q">1.56 GB for the model. Peak memory not measured.</td></tr>
       <tr><td class="k">granite-4.0-h-350m, Q8_0</td><td class="n">2 GB</td><td class="n">1 to 16</td><td class="q">366 MB for the model. Peak memory not measured.</td></tr>
     </tbody>
@@ -184,6 +249,9 @@ curl -s http://$HOST:8080/v1/chat/completions -H &#39;Content-Type: application/
       <tr class="more"><td class="k rep"><span class="sr-only">granite-4.0-h-350m, Q8_0</span></td><td class="q">AWS m7i.4xlarge (Sapphire Rapids)</td><td class="n t">16</td><td class="n v">234 tok/s</td><td class="tr"><span class="badge ok">good</span></td></tr>
       <tr class="more"><td class="k rep"><span class="sr-only">granite-4.0-h-350m, Q8_0</span></td><td class="q">AWS m7a.4xlarge (AMD Zen 4)</td><td class="n t">16</td><td class="n v">191 tok/s</td><td class="tr"><span class="badge ok">good</span></td></tr>
     </tbody>
+    <tbody class="group">
+      <tr><td class="k">granite-4.1-3b and granite-4.2-3b, Q4_K_M</td><td class="q">-</td><td class="n t"></td><td class="n v">not measured</td><td class="tr"></td></tr>
+    </tbody>
   </table></div>
   <p class="tiers-more"><button type="button" class="more-toggle" aria-controls="tiers-table" aria-expanded="true" data-show="Show all 12 measurements" data-hide="Show fewer" hidden>Show fewer</button></p>
   <p class="note legend"><span class="badge ok">good</span> 20+ tok/s · <span class="badge warn">usable</span> 10 to 20 · <span class="badge off">batch only</span> under 10 · <b class="mark" aria-hidden="true">✓</b> smallest machine measured that reaches good. One request at a time. <a href="#how">Why</a></p>
@@ -210,13 +278,13 @@ curl -s http://$HOST:8080/v1/chat/completions -H &#39;Content-Type: application/
 
   <h2 id="licence">Licence and notices</h2>
   <p>Granite 4.0-H, 4.1 and 4.2 are Apache-2.0 (IBM). The GGUF files are IBM&#39;s own.</p>
-  <p>TIE itself is MIT, and ships none of the weights.</p>
+  <p>TIE itself is MIT. The server images carry IBM&#39;s GGUF files, unmodified, with the Apache-2.0 text and a notice in <code>/licenses</code>.</p>
 
   <h2 id="limits">Limits</h2>
   <ul class="plain">
-    <li>Not run yet: the server and <code>/v1/chat/completions</code> with these models, slots and batched requests, speculative decoding, <code>/v1/decide</code> scoring, the 8-bit KV cache, contexts much past the 513-token benchmark prompt.</li>
+    <li>Not run yet: slots and batched requests, speculative decoding, <code>/v1/decide</code> scoring, the 8-bit KV cache, contexts much past the 513-token benchmark prompt.</li>
     <li>On x86-64, checked on AVX-512 machines only (Sapphire Rapids, Zen 4); the AVX2 kernels on an AVX2-only CPU not yet.</li>
-    <li>Granite 4.1 and 4.2: the 3B files ran on ARM64 only; on x86-64 only generated files. Their 8B and 30B files have not run on either engine.</li>
+    <li>Granite 4.1 and 4.2: the 3B files ran on ARM64 only; on x86-64 only generated files (the release runs each image on an x86-64 runner before it publishes). Their 8B and 30B files have not run on either engine.</li>
     <li>granite-4.0-h-tiny and -small (experts) are refused.</li>
   </ul>
 

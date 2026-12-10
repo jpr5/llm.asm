@@ -37,7 +37,7 @@
 <main id="main" class="wrap article v has-toc">
   <p class="crumbs"><a href="/models/">Models</a> <span aria-hidden="true">/</span> Gemma 4</p>
   <h1>Gemma 4 (GGUF)</h1>
-  <p class="lede">Gemma 4 runs on both TIE engines straight from the published GGUF files: the dense 12B and 31B, the small E2B and E4B (per-layer embeddings, layers that share another layer&#39;s cache) and the 26B-A4B mixture of experts, from ggml-org&#39;s 8-bit files and unsloth&#39;s 4-bit 12B. On the 8-bit files their answers match llama.cpp&#39;s word for word on 6 to 8 of 8 prompts, and ARM64 and x86-64 give the same output, byte for byte, in exact mode. From release 0.6.2 the 4-bit 12B ships as a server image; for the other files, download the file and point the server at it.</p>
+  <p class="lede">Gemma 4 runs on both TIE engines straight from the published GGUF files: the dense 12B and 31B, the small E2B and E4B (per-layer embeddings, layers that share another layer&#39;s cache) and the 26B-A4B mixture of experts, from ggml-org&#39;s 8-bit files and unsloth&#39;s 4-bit 12B. On the 8-bit files their answers match llama.cpp&#39;s word for word on 6 to 8 of 8 prompts, and ARM64 and x86-64 give the same output, byte for byte, in exact mode. From release 0.6.2 the 4-bit 12B ships as a server image, and from the next release the 8-bit E2B and E4B; for the other files, download the file and point the server at it.</p>
 
   <details class="toc" open>
     <summary><span class="toc-label">On this page</span><span class="toc-btn">Contents</span></summary>
@@ -65,7 +65,7 @@
   <dl class="spec glance">
     <div><dt>What it is</dt><dd>Chat models from Google, text only (the image and audio parts are separate files TIE doesn&#39;t read). E2B and E4B (2 and 4 billion parameters at work per token), 12B, 31B, and 26B-A4B (26 billion, 4 billion at work per token). Apache-2.0.</dd></div>
     <div><dt>Good for</dt><dd>E2B and E4B for small machines (8 and 12 GB of memory); 26B-A4B for a strong model that writes fast, since each token reads only 8 of its 128 experts (32 GB); 12B (16 GB) and 31B (40 GB) dense.</dd></div>
-    <div><dt>Shipped</dt><dd>From release 0.6.2, the 4-bit 12B file as a server image: <code>server-gemma-4-12b-it-q4_k_m</code> (linux/amd64 and linux/arm64). For the 8-bit and 31B files, download the file and point the server at it.</dd></div>
+    <div><dt>Shipped</dt><dd>Server images (linux/amd64 and linux/arm64): the 4-bit 12B from release 0.6.2, <code>server-gemma-4-12b-it-q4_k_m</code>; the 8-bit E2B and E4B from the next release, <code>server-gemma-4-e2b-it-q8_0</code> and <code>server-gemma-4-e4b-it-q8_0</code>. The 26B-A4B needs more memory than the release&#39;s test machines have, so it has no image yet. For the other files, download the file and point the server at it.</dd></div>
     <div><dt>Endpoints</dt><dd><code>/v1/chat/completions</code>, <code>/v1/decide</code>.</dd></div>
     <div><dt>Engines</dt><dd>ARM64 and x86-64 (the default x86 build). Exact mode gives the same output on both, at any thread count.</dd></div>
   </dl>
@@ -83,10 +83,10 @@
       <tr><td class="k"><a href="https://huggingface.co/ggml-org/gemma-4-12B-it-GGUF">gemma-4-12B-it-GGUF</a>, Q8_0</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-gemma4-12b">how</a></td><td class="n" data-label="Weights">12.7 GB</td><td class="q">Apple M5 Max (ARM64): the answers to 8 prompts and after a 3,539-token prompt equal llama.cpp&#39;s on the same file; text split into tokens the same way. ARM64 and x86-64 the same bytes.</td></tr>
       <tr><td class="k"><a href="https://huggingface.co/unsloth/gemma-4-12b-it-GGUF">gemma-4-12b-it-GGUF</a>, Q4_K_M (4-bit)</td><td class="st"><span class="badge ok">shipped</span> <a class="how" href="#build-gemma4-12b-q4">how</a></td><td class="n" data-label="Weights">7.12 GB</td><td class="q">Server image from release 0.6.2. Its 4-bit matrices and embedding run as they are; its 6-bit ones become 8-bit in exact mode (<code>--fast-native</code> writes from them as they are), so 6 of 8 answers equal llama.cpp&#39;s and the rest part after a few words. ARM64 and x86-64 the same bytes (AWS, GitHub runners).</td></tr>
       <tr><td class="k"><a href="https://huggingface.co/ggml-org/gemma-4-31B-it-GGUF">gemma-4-31B-it-GGUF</a>, Q8_0</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-gemma4-31b">how</a></td><td class="n" data-label="Weights">32.6 GB</td><td class="q">Graviton4 (ARM64): the answers to 7 of 8 prompts equal llama.cpp&#39;s on the same file, the eighth parts at a near-tie; text split into tokens the same way. ARM64 (Graviton4) and x86-64 (Sapphire Rapids) the same bytes.</td></tr>
-      <tr><td class="k"><a href="https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF">gemma-4-E2B-it-GGUF</a>, Q8_0</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-gemma4-e2b">how</a></td><td class="n" data-label="Weights">4.97 GB</td><td class="q">Apple M5 Max (ARM64): 6 of 8 answers equal llama.cpp&#39;s on the same file, the other two part after 4 and 38 tokens; text split into tokens the same way. ARM64 and x86-64 the same bytes (AWS, GitHub runners).</td></tr>
-      <tr><td class="k"><a href="https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF">gemma-4-E4B-it-GGUF</a>, Q8_0</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-gemma4-e4b">how</a></td><td class="n" data-label="Weights">8.03 GB</td><td class="q">Apple M5 Max (ARM64): 6 of 8 answers equal llama.cpp&#39;s on the same file, the other two part after 4 and 9 tokens; text split into tokens the same way. ARM64 and x86-64 the same bytes (AWS, GitHub runners).</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF">gemma-4-E2B-it-GGUF</a>, Q8_0</td><td class="st"><span class="badge warn">next release</span> <a class="how" href="#build-gemma4-e2b">how</a></td><td class="n" data-label="Weights">4.97 GB</td><td class="q">Server image from the next release. Apple M5 Max (ARM64): 6 of 8 answers equal llama.cpp&#39;s on the same file, the other two part after 4 and 38 tokens; text split into tokens the same way. ARM64 and x86-64 the same bytes (AWS, GitHub runners).</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF">gemma-4-E4B-it-GGUF</a>, Q8_0</td><td class="st"><span class="badge warn">next release</span> <a class="how" href="#build-gemma4-e4b">how</a></td><td class="n" data-label="Weights">8.03 GB</td><td class="q">Server image from the next release. Apple M5 Max (ARM64): 6 of 8 answers equal llama.cpp&#39;s on the same file, the other two part after 4 and 9 tokens; text split into tokens the same way. ARM64 and x86-64 the same bytes (AWS, GitHub runners).</td></tr>
       <tr><td class="k"><a href="https://huggingface.co/ggml-org/gemma-4-26B-A4B-it-GGUF">gemma-4-26B-A4B-it-GGUF</a>, Q8_0</td><td class="st"><span class="badge">build it yourself</span> <a class="how" href="#build-gemma4-26b">how</a></td><td class="n" data-label="Weights">26.9 GB</td><td class="q">Graviton4 and Sapphire Rapids: 6 and 8 of 8 answers equal llama.cpp&#39;s on the same file; text split into tokens the same way. ARM64 (Graviton4) and x86-64 (Sapphire Rapids) the same bytes.</td></tr>
-      <tr><td class="k">Gemma 4 26B-A4B, unsloth&#39;s 4-bit files</td><td class="st"><span class="badge off">not supported</span></td><td class="n" data-label="Weights">-</td><td class="q">Refused with one line. Their experts&#39; down matrices are Q5_1, a type TIE doesn&#39;t read.</td></tr>
+      <tr><td class="k">Gemma 4 26B-A4B, unsloth&#39;s 4-bit files</td><td class="st"><span class="badge off">not supported</span></td><td class="n" data-label="Weights">-</td><td class="q">Their experts&#39; down matrices are Q5_1, which both engines now read; not yet run on these files.</td></tr>
     </tbody>
   </table></div>
 
@@ -96,6 +96,8 @@
     <thead><tr><th>Image</th><th>What it is</th></tr></thead>
     <tbody>
       <tr><td class="k"><code>ghcr.io/jpr5/tie:server-gemma-4-12b-it-q4_k_m</code></td><td class="q">API server, from release 0.6.2</td></tr>
+      <tr><td class="k"><code>ghcr.io/jpr5/tie:server-gemma-4-e2b-it-q8_0</code></td><td class="q">API server, from the next release</td></tr>
+      <tr><td class="k"><code>ghcr.io/jpr5/tie:server-gemma-4-e4b-it-q8_0</code></td><td class="q">API server, from the next release</td></tr>
     </tbody>
   </table></div>
   <h3 id="source">Build it yourself</h3>
@@ -154,6 +156,7 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
       <li>Give it at least 10 GB of memory: the model takes about 7.6 GB once loaded (its 6-bit matrices become 8-bit), plus the context.</li>
       <li>The image is about 7.1 GB; the first pull takes a while.</li>
       <li>Run from release 0.6.2 as linux/arm64 (Docker on an Apple Mac, 12 GB limit): ready in 25 s, answered the chat request below. The linux/amd64 image has not been run.</li>
+      <li>For E2B or E4B, use <code>server-gemma-4-e2b-it-q8_0</code> (about 5.0 GB, give it 8 GB of memory) or <code>server-gemma-4-e4b-it-q8_0</code> (about 8.0 GB, give it 12 GB). Each, built from the release&#39;s sources and run as linux/arm64 under Docker on an Apple Mac with a 16 GB limit, answered the chat request below (4.6 and 7.5 GB in use); the published images and linux/amd64 have not been run yet.</li>
     </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
@@ -217,8 +220,8 @@ HOST=localhost</code></pre><button type="button" class="copy" data-copy>Copy</bu
       <tr><td class="k">gemma-4-12B-it, Q8_0</td><td class="n">16 GB</td><td class="n">12 to 16</td><td class="q">12.7 GB for the model, plus the context. Writing speed follows memory bandwidth, since each token reads the whole file: 18.4 tok/s on Graviton4 and 7.7 on Sapphire Rapids at 16 vCPU.</td></tr>
       <tr><td class="k">gemma-4-12b-it, Q4_K_M</td><td class="n">10 GB</td><td class="n">4 to 16</td><td class="q">About 7.6 GB for the model (its 6-bit matrices become 8-bit at load), plus the context. 25.1 tok/s on Graviton4, 11.9 on Sapphire Rapids, 10.4 on AMD Zen 4 at 16 vCPU.</td></tr>
       <tr><td class="k">gemma-4-31B-it, Q8_0</td><td class="n">40 GB</td><td class="n">16</td><td class="q">32.6 GB for the model, plus the context. 7.9 tok/s on Graviton4 (m8g.4xlarge), 3.0 on Sapphire Rapids (m7i.4xlarge).</td></tr>
-      <tr><td class="k">gemma-4-E2B-it, Q8_0</td><td class="n">8 GB</td><td class="n">4 to 16</td><td class="q">5.0 GB for the model (most of it the per-layer embedding table), plus the context. 82.5 tok/s on Graviton4, 38.9 on Sapphire Rapids at 16 vCPU.</td></tr>
-      <tr><td class="k">gemma-4-E4B-it, Q8_0</td><td class="n">12 GB</td><td class="n">4 to 16</td><td class="q">8.0 GB for the model, plus the context. 44.2 tok/s on Graviton4, 19.3 on Sapphire Rapids at 16 vCPU.</td></tr>
+      <tr><td class="k">gemma-4-E2B-it, Q8_0</td><td class="n">8 GB</td><td class="n">4 to 16</td><td class="q">5.0 GB for the model (most of it the per-layer embedding table), plus the context; 4.6 GB in use in the server image after a chat request (Docker on an Apple Mac, linux/arm64). 82.5 tok/s on Graviton4, 38.9 on Sapphire Rapids at 16 vCPU.</td></tr>
+      <tr><td class="k">gemma-4-E4B-it, Q8_0</td><td class="n">12 GB</td><td class="n">4 to 16</td><td class="q">8.0 GB for the model, plus the context; 7.5 GB in use in the server image after a chat request (Docker on an Apple Mac, linux/arm64). 44.2 tok/s on Graviton4, 19.3 on Sapphire Rapids at 16 vCPU.</td></tr>
       <tr><td class="k">gemma-4-26B-A4B-it, Q8_0</td><td class="n">32 GB</td><td class="n">16</td><td class="q">26.9 GB for the model, plus the context. Each token reads 8 of 128 experts, so it writes about as fast as a 4B dense model: 52.1 tok/s on Graviton4, 22.8 on Sapphire Rapids at 16 vCPU.</td></tr>
     </tbody>
   </table></div>
@@ -278,12 +281,12 @@ HOST=localhost</code></pre><button type="button" class="copy" data-copy>Copy</bu
 
   <h2 id="licence">Licence and notices</h2>
   <p>Gemma 4 is Apache-2.0 (Google), the first Gemma generation under it. The GGUF files are ggml-org&#39;s and unsloth&#39;s conversions, under the same licence.</p>
-  <p>TIE itself is MIT, and ships none of the weights.</p>
+  <p>TIE itself is MIT. The server images carry the GGUF files, unmodified, with the Apache-2.0 text and a notice in <code>/licenses</code>.</p>
 
   <h2 id="limits">Limits</h2>
   <ul class="plain">
     <li>Output checked on an Apple M5 Max (ARM64, in a Linux container), on AWS (Graviton4, Sapphire Rapids, AMD Zen 4) and on GitHub&#39;s x86-64 and ARM64 runners.</li>
-    <li>E2B, E4B and 26B-A4B: 8-bit files only, not yet through the server; unsloth&#39;s 4-bit 26B-A4B files are refused (their experts&#39; Q5_1 down matrices).</li>
+    <li>E2B, E4B and 26B-A4B: 8-bit files only; the 26B-A4B not yet through the server; unsloth&#39;s 4-bit 26B-A4B files not yet run.</li>
     <li>One request at a time: no batched requests or prompt sharing with this model.</li>
     <li>Thinking mode is off; the file&#39;s thinking switch isn&#39;t offered.</li>
   </ul>

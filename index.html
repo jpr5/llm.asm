@@ -395,6 +395,13 @@
         <option value="server-phi-4-mini-instruct">Phi-4-mini &middot; chat</option>
         <option value="server-mistral-7b-instruct-v0.3">Mistral-7B &middot; chat</option>
         <option value="server-gemma-4-12b-it-q4_k_m">Gemma-4-12B &middot; chat (7 GB download)</option>
+        <option value="server-gemma-4-e2b-it">Gemma-4-E2B &middot; chat (5 GB download)</option>
+        <option value="server-gemma-4-e4b-it">Gemma-4-E4B &middot; chat (8 GB download)</option>
+        <option value="server-granite-4.0-h-micro">Granite-4.0-H-micro &middot; chat</option>
+        <option value="server-granite-4.1-3b-q4_k_m">Granite-4.1-3B &middot; chat</option>
+        <option value="server-granite-4.2-3b-q4_k_m">Granite-4.2-3B &middot; chat</option>
+        <option value="server-nemotron-3-nano-4b-q4_k_m">Nemotron-3-Nano-4B &middot; chat</option>
+        <option value="server-gpt-oss-20b-mxfp4" data-flags="-v tie-models:/models">gpt-oss-20b &middot; reasoning (12 GB download)</option>
         <option value="server-qwen3.6-35b-a3b-ud-q4_k_m" data-flags="-v tie-models:/models">Qwen3.6-35B-A3B &middot; chat (22 GB download)</option>
         <option value="server-kev-4b">Kev-4B &middot; decisions</option>
         <option value="server-qwen3-embedding-0.6b">Qwen3-Embedding &middot; vectors</option>
@@ -426,7 +433,10 @@
       <div><dt>Phi, SmolLM2, Granite</dt><dd>Phi-4-mini, SmolLM2-1.7B, and Granite 3.1 2B and 8B.<span class="imgs"><span class="sr-only">Prebuilt images: </span><span class="tag now">Phi-4-mini</span><span class="tag now">Granite 2B</span></span></dd></div>
       <div><dt>Search</dt><dd>Qwen3-Embedding-0.6B for vectors and Qwen3-Reranker-0.6B for ranking.<span class="imgs"><span class="sr-only">Prebuilt images: </span><span class="tag now">Embedding</span><span class="tag now">Reranker</span></span></dd></div>
       <div><dt>Kev</dt><dd>Kev-4B, a trained decision model that picks one of a fixed set of options and gives a probability for each. The open-source take on TypeSafe's Jev.<span class="imgs"><span class="sr-only">Prebuilt images: </span><span class="tag now">Kev-4B</span></span></dd></div>
-      <div><dt>Gemma 4</dt><dd>Gemma 4 12B and 31B, text only, 8-bit or 4-bit, from the standard GGUF files. In exact mode, the same output on ARM64 and x86-64.<span class="imgs"><span class="sr-only">Prebuilt images: </span><span class="tag now">12B &middot; 4-bit</span></span></dd></div>
+      <div><dt>Gemma 4</dt><dd>Gemma 4 E2B, E4B, 12B, 26B-A4B and 31B, text only, from the standard GGUF files. In exact mode, the same output on ARM64 and x86-64.<span class="imgs"><span class="sr-only">Prebuilt images: </span><span class="tag now">12B &middot; 4-bit</span><span class="tag now">E2B</span><span class="tag now">E4B</span></span></dd></div>
+      <div><dt>Granite 4</dt><dd>Granite 4.0-H micro, 1b and 350m, mostly Mamba-2 layers with a fixed-size state, and the dense Granite 4.1 and 4.2. In exact mode, the same output on ARM64 and x86-64.<span class="imgs"><span class="sr-only">Prebuilt images: </span><span class="tag now">4.0-H micro</span><span class="tag now">4.1 3B</span><span class="tag now">4.2 3B</span></span></dd></div>
+      <div><dt>Nemotron 3 Nano</dt><dd>NVIDIA's 4B and 30B-A3B Mamba-2 hybrids, the 30B with 128 experts. In exact mode, the same output on ARM64 and x86-64.<span class="imgs"><span class="sr-only">Prebuilt images: </span><span class="tag now">4B</span></span></dd></div>
+      <div><dt>gpt-oss</dt><dd>OpenAI's gpt-oss-20b, a reasoning mixture of experts with its 4-bit MXFP4 experts run as they are. The image downloads the file on first start.<span class="imgs"><span class="sr-only">Prebuilt images: </span><span class="tag now">20B &middot; 12 GB</span></span></dd></div>
       </dl>
       <p class="byom">Don't see the model you want, or fine-tuned one of these? <a href="/models/build-your-own/">Bring your own model &rarr;</a></p>
     </div>

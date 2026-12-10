@@ -187,7 +187,7 @@ API_KEY=$TOKEN build/server/server -engine build/a64/asm-llm \
 
   <h2 id="limits">Limits</h2>
   <ul class="plain">
-    <li>No image: a 48.5 GB file is past what the release images carry.</li>
+    <li>No image yet: the 48.5 GB file needs a 64 GiB machine, more than the release&#39;s test machines have. The plan is an image that downloads the file on first start, as Qwen3.6-35B-A3B&#39;s does, once it has run on 128 GiB machines of both architectures.</li>
     <li>GGUF files only; there is no <code>.asmbin</code> form.</li>
     <li>One request at a time per engine.</li>
     <li>The Thinking model (Qwen3-Next-80B-A3B-Thinking) is refused: its template opens a think block, which this support does not render yet.</li>

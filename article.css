@@ -166,7 +166,7 @@ section.v-sec { display: block; padding: 0; }
 /* the problem: what each usual option costs, with TIE's column raised */
 .matrix { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; }
 .matrix col.axis { width: 148px; }
-.matrix thead th { text-align: left; font-size: 19px; font-weight: 450; letter-spacing: -0.02em; color: var(--ink); padding: 20px 26px 18px; }
+.matrix thead th { text-align: center; font-size: 19px; font-weight: 450; letter-spacing: -0.02em; color: var(--ink); padding: 20px 26px 18px; }
 .matrix tbody th { text-align: left; font-weight: 400; font-size: 13.5px; line-height: 1.55; color: var(--quiet); padding: 21px 16px 21px 0; vertical-align: top; border-top: 1px solid var(--line); }
 .matrix tbody td { position: relative; padding: 20px 26px 20px 50px; vertical-align: top; border-top: 1px solid var(--line); color: var(--muted); font-size: 15px; line-height: 1.55; }
 /* a dashed box is a cost you take on, a filled one is a cost you don't */

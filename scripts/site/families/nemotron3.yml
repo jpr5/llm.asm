@@ -3,7 +3,7 @@ order: 6
 name: Nemotron 3 Nano
 title: NVIDIA Nemotron 3 Nano 4B and 30B-A3B (GGUF)
 summary: "NVIDIA's Nemotron 3 Nano 4B and 30B-A3B, Mamba-2 hybrids, from standard GGUF files on both engines: the same bytes on ARM64 and x86-64 in exact mode, and faster than llama.cpp on the same file at 8 and 16 threads."
-card: Nemotron 3 Nano 4B and 30B-A3B (experts) from GGUF files, Mamba-2 hybrids. Both engines.
+card: Nemotron 3 Nano 4B and 30B-A3B (experts) from GGUF files, Mamba-2 hybrids. The 4B as a server image from the next release. Both engines.
 lede: >-
   Nemotron 3 Nano 4B runs on both TIE engines straight from NVIDIA's GGUF file. Half of its 42 layers are
   Mamba-2, which keep a fixed-size state in place of a growing KV cache; four are attention and the rest
@@ -11,12 +11,13 @@ lede: >-
   output, byte for byte, in exact mode, at every thread count. On AWS Graviton4 and Sapphire Rapids it reads
   prompts three times as fast as llama.cpp and writes answers faster too. The 30B-A3B adds a mixture of 128
   experts, 6 of them per token: it gives the same bytes on both engines too, reads prompts about twice as fast
-  as llama.cpp and writes faster. There is no server image: download the file and point the engine at it.
+  as llama.cpp and writes faster. From the next release the 4B ships as a server image; for the 30B-A3B,
+  download the file and point the engine at it.
 glance:
   What it is: "NVIDIA's hybrid chat models: the 4B (21 Mamba-2, 4 attention and 17 feed-forward layers) and the 30B-A3B (the same kinds of layers, 128 experts in place of the feed-forward blocks, about 3B active per token). NVIDIA Nemotron Open Model License."
   Good for: "Chat with little memory per conversation: a fixed Mamba-2 state, and a KV cache in a few layers only. The 4B's 4-bit file is 2.8 GB; the 30B-A3B's is 24.6 GB and writes at a 3B model's pace."
-  Shipped: "Not as an image. Download the file and point the engine at it."
-  Endpoints: "`/v1/chat/completions` (not yet run with this model)."
+  Shipped: "From the next release, the 4B as a server image: `server-nemotron-3-nano-4b-q4_k_m` (linux/amd64 and linux/arm64). The 30B-A3B needs more memory than the release's test machines have, so it has no image yet: download the file and point the engine at it."
+  Endpoints: "`/v1/chat/completions`."
   Engines: ARM64 and x86-64 (the default x86 build). Exact mode gives the same output on both, at any thread count.
 compare:
   title: Speed against llama.cpp
@@ -53,7 +54,7 @@ what:
 variants:
   - name: "[NVIDIA-Nemotron-3-Nano-4B-GGUF](https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Nano-4B-GGUF), Q4_K_M"
     recipe: nemotron3-4b
-    status: source
+    status: next
     size: 2.84 GB
     notes: "Apple M5 Max (ARM64): chat prompts split into the same tokens as llama.cpp's on 10 of 10; greedy answers equal on 8 of 10, the other two at near-ties. ARM64 (Graviton4, M5) and x86-64 (Sapphire Rapids; the M5 under Rosetta 2) the same bytes at 1 to 16 threads."
   - name: "[Nemotron-3-Nano-30B-A3B-GGUF](https://huggingface.co/unsloth/Nemotron-3-Nano-30B-A3B-GGUF) (Unsloth), Q4_K_M"
@@ -89,19 +90,29 @@ source:
       text: "The same file on the ARM64 build (`make inference-a64`). About 33 GB of memory."
       code: |-
         build/a64/asm-llm -m models/Nemotron-3-Nano-30B-A3B-Q4_K_M.gguf -p "What is the capital of France?" -n 24
+images: [server-nemotron-3-nano-4b-q4_k_m]
+container:
+  image: server-nemotron-3-nano-4b-q4_k_m
+  image_size: about 2.8 GB
+  docker_status: untested
+  docker_gotchas:
+    - "Give it at least 6 GB of memory: 3.7 GB in use after a chat request."
+    - "Built from the release's sources and run as linux/arm64 under Docker on an Apple Mac with a 16 GB limit, it answered the chat request below. The published image and linux/amd64 have not been run yet."
 endpoints:
   - path: POST /v1/chat/completions
-    status: untested
-    text: "The server has the Nemotron 3 chat template (checked by its unit tests), but has not yet run with this model."
+    status: tested
+    text: "The file's template for the conversation, thinking off. One request at a time. Run through the 4B server image as linux/arm64 (Apple Mac); the 30B-A3B not through the server yet."
     code: |-
-      build/server/server -engine build/a64/asm-llm -model models/NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf
-      curl -s http://$HOST:8080/v1/chat/completions -H 'Content-Type: application/json' \
-        -d '{"messages":[{"role":"user","content":"What is 2+2?"}],"max_tokens":64}'
+      curl -s http://$HOST:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \
+        -H 'Content-Type: application/json' \
+        -d '{"messages":[{"role":"user","content":"What is the capital of France?"}],"max_tokens":32}'
+    answer_label: "The 4B's answer:"
+    answer: The capital of France is Paris.
 sizing:
   - model: Nemotron 3 Nano 4B, Q4_K_M
     memory: 8 GB
     cpus: 4 to 16
-    notes: "2.84 GB file; its 5-bit matrices become 8-bit rows in memory. 82.6 MB of Mamba-2 state, a KV cache in 4 layers only. Peak memory not measured."
+    notes: "2.84 GB file; its 5-bit matrices become 8-bit rows in memory. 82.6 MB of Mamba-2 state, a KV cache in 4 layers only. 3.7 GB in use in the server image after a chat request (Docker on an Apple Mac, linux/arm64)."
   - model: Nemotron 3 Nano 30B-A3B, Q4_K_M
     memory: 32 GB (x86-64), 48 GB (ARM64)
     cpus: 8 to 16
@@ -145,9 +156,9 @@ numbers:
 how: [terms, threads, tiers]
 licence:
   - "Nemotron 3 Nano is under the NVIDIA Nemotron Open Model License: commercial use and derivatives allowed; anyone who passes the weights on gives the licence with them and keeps NVIDIA's notice. The GGUF file is NVIDIA's own."
-  - TIE itself is MIT, and ships none of the weights.
+  - "TIE itself is MIT. The 4B server image carries NVIDIA's GGUF file, unmodified, with the licence text and NVIDIA's notice line in `/licenses`."
 limits:
-  - "Not run yet: the server and `/v1/chat/completions` with this model, slots and batched requests, speculative decoding, `/v1/decide` scoring, the 8-bit KV cache, contexts much past the 505-token benchmark prompt."
+  - "Not run yet: the 30B-A3B through the server, slots and batched requests, speculative decoding, `/v1/decide` scoring, the 8-bit KV cache, contexts much past the 505-token benchmark prompt."
   - "On x86-64, run on Sapphire Rapids (AVX-512, AMX) and, the 4B only, under Rosetta 2 (AVX2); not on AMD or an AVX2-only CPU."
   - "The 30B-A3B: not run on Graviton4, with the server, or past the 505-token prompt."
 docs:

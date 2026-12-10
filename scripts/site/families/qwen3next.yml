@@ -131,7 +131,7 @@ licence:
   - Qwen3-Next-80B-A3B-Instruct is Apache-2.0 (Qwen team, Alibaba Cloud). The GGUF file is Unsloth's conversion, under the same licence.
   - TIE itself is MIT, and ships none of the weights.
 limits:
-  - "No image: a 48.5 GB file is past what the release images carry."
+  - "No image yet: the 48.5 GB file needs a 64 GiB machine, more than the release's test machines have. The plan is an image that downloads the file on first start, as Qwen3.6-35B-A3B's does, once it has run on 128 GiB machines of both architectures."
   - GGUF files only; there is no `.asmbin` form.
   - "One request at a time per engine."
   - "The Thinking model (Qwen3-Next-80B-A3B-Thinking) is refused: its template opens a think block, which this support does not render yet."

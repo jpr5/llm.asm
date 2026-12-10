@@ -26,6 +26,10 @@ archs:
     status: untested
     models: Qwen3.6-35B-A3B, a mixture of experts ([page](/models/qwen36/))
     notes: At 24 GiB and more, container images only.
+  - id: qwen3next
+    status: untested
+    models: Qwen3-Next-80B-A3B ([page](/models/qwen3next/))
+    notes: At 48 GiB and more, container images only. Built on the Qwen3.5 engine build.
   - id: llama
     status: untested
     models: Llama 3.x, Mistral 7B, SmolLM2 ([Llama](/models/llama-qwen25/), [Mistral](/models/mistral/), [SmolLM2](/models/smollm2-granite/))
@@ -36,16 +40,32 @@ archs:
     notes: As Llama.
   - id: granite
     status: untested
-    models: Granite 3.0 and 3.1 ([page](/models/smollm2-granite/))
-    notes: As Llama.
+    models: Granite 3.0 and 3.1, 4.1 and 4.2 ([Granite 3](/models/smollm2-granite/), [Granite 4](/models/granite4/))
+    notes: As Llama. We built our Granite 4.1 and 4.2 3B images this way (`--row`), not yet a fine-tune.
+  - id: granitehybrid
+    status: untested
+    models: Granite 4.0-H, Mamba-2 hybrids ([page](/models/granite4/))
+    notes: Granite 4.0-H tiny and small (experts) are refused. We built our micro image this way (`--row`), not yet a fine-tune.
+  - id: nemotron_h
+    status: untested
+    models: Nemotron 3 Nano 4B ([page](/models/nemotron3/))
+    notes: We built our 4B image this way (`--row`), not yet a fine-tune.
+  - id: nemotron_h_moe
+    status: untested
+    models: Nemotron 3 Nano 30B-A3B ([page](/models/nemotron3/))
+    notes: At 25 GiB and more, container images only.
   - id: phi3
     status: untested
     models: Phi-4-mini ([page](/models/phi4/))
     notes: Phi-3 and Phi-3.5 files are refused (another kind of tokenizer).
   - id: gemma4
     status: untested
-    models: Gemma 4 12B and 31B, dense ([page](/models/gemma4/))
-    notes: The engine recognizes Gemma 4's chat format itself. E2B, E4B and 26B-A4B are refused. We built our 12B image this way (`--row`), not yet a fine-tune.
+    models: Gemma 4 E2B, E4B, 12B, 26B-A4B and 31B ([page](/models/gemma4/))
+    notes: The engine recognizes Gemma 4's chat format itself. We built our 12B, E2B and E4B images this way (`--row`), not yet a fine-tune.
+  - id: gpt-oss
+    status: untested
+    models: gpt-oss-20b ([page](/models/gptoss/))
+    notes: MXFP4 only in the expert matrices, as OpenAI's files have it. We built our gpt-oss-20b image this way (`--row`), not yet a fine-tune.
 
 options:
   - flag: --eval

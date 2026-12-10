@@ -3,18 +3,18 @@ order: 7
 name: Gemma 4
 title: Gemma 4 (GGUF)
 summary: "Google's Gemma 4 chat models, text only, from the standard GGUF files on both engines: the dense 12B and 31B, the small E2B and E4B, and the 26B-A4B mixture of experts. Their answers match llama.cpp's on the same 8-bit files; on ARM64 and x86-64 they give the same bytes in exact mode."
-card: 12B 4-bit ships as a server image from release 0.6.2. E2B, E4B, 12B, 26B-A4B and 31B from GGUF files. Both engines.
+card: 12B 4-bit ships as a server image from release 0.6.2, E2B and E4B 8-bit from the next release. E2B, E4B, 12B, 26B-A4B and 31B from GGUF files. Both engines.
 lede: >-
   Gemma 4 runs on both TIE engines straight from the published GGUF files: the dense 12B and 31B, the small
   E2B and E4B (per-layer embeddings, layers that share another layer's cache) and the 26B-A4B mixture of
   experts, from ggml-org's 8-bit files and unsloth's 4-bit 12B. On the 8-bit files their answers match
   llama.cpp's word for word on 6 to 8 of 8 prompts, and ARM64 and x86-64 give the same output, byte for byte,
-  in exact mode. From release 0.6.2 the 4-bit 12B ships as a server image; for the other files, download the
-  file and point the server at it.
+  in exact mode. From release 0.6.2 the 4-bit 12B ships as a server image, and from the next release the 8-bit
+  E2B and E4B; for the other files, download the file and point the server at it.
 glance:
   What it is: "Chat models from Google, text only (the image and audio parts are separate files TIE doesn't read). E2B and E4B (2 and 4 billion parameters at work per token), 12B, 31B, and 26B-A4B (26 billion, 4 billion at work per token). Apache-2.0."
   Good for: "E2B and E4B for small machines (8 and 12 GB of memory); 26B-A4B for a strong model that writes fast, since each token reads only 8 of its 128 experts (32 GB); 12B (16 GB) and 31B (40 GB) dense."
-  Shipped: "From release 0.6.2, the 4-bit 12B file as a server image: `server-gemma-4-12b-it-q4_k_m` (linux/amd64 and linux/arm64). For the 8-bit and 31B files, download the file and point the server at it."
+  Shipped: "Server images (linux/amd64 and linux/arm64): the 4-bit 12B from release 0.6.2, `server-gemma-4-12b-it-q4_k_m`; the 8-bit E2B and E4B from the next release, `server-gemma-4-e2b-it-q8_0` and `server-gemma-4-e4b-it-q8_0`. The 26B-A4B needs more memory than the release's test machines have, so it has no image yet. For the other files, download the file and point the server at it."
   Endpoints: "`/v1/chat/completions`, `/v1/decide`."
   Engines: ARM64 and x86-64 (the default x86 build). Exact mode gives the same output on both, at any thread count.
 what:
@@ -47,14 +47,14 @@ variants:
     notes: "Graviton4 (ARM64): the answers to 7 of 8 prompts equal llama.cpp's on the same file, the eighth parts at a near-tie; text split into tokens the same way. ARM64 (Graviton4) and x86-64 (Sapphire Rapids) the same bytes."
   - name: "[gemma-4-E2B-it-GGUF](https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF), Q8_0"
     recipe: gemma4-e2b
-    status: source
+    status: next
     size: 4.97 GB
-    notes: "Apple M5 Max (ARM64): 6 of 8 answers equal llama.cpp's on the same file, the other two part after 4 and 38 tokens; text split into tokens the same way. ARM64 and x86-64 the same bytes (AWS, GitHub runners)."
+    notes: "Server image from the next release. Apple M5 Max (ARM64): 6 of 8 answers equal llama.cpp's on the same file, the other two part after 4 and 38 tokens; text split into tokens the same way. ARM64 and x86-64 the same bytes (AWS, GitHub runners)."
   - name: "[gemma-4-E4B-it-GGUF](https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF), Q8_0"
     recipe: gemma4-e4b
-    status: source
+    status: next
     size: 8.03 GB
-    notes: "Apple M5 Max (ARM64): 6 of 8 answers equal llama.cpp's on the same file, the other two part after 4 and 9 tokens; text split into tokens the same way. ARM64 and x86-64 the same bytes (AWS, GitHub runners)."
+    notes: "Server image from the next release. Apple M5 Max (ARM64): 6 of 8 answers equal llama.cpp's on the same file, the other two part after 4 and 9 tokens; text split into tokens the same way. ARM64 and x86-64 the same bytes (AWS, GitHub runners)."
   - name: "[gemma-4-26B-A4B-it-GGUF](https://huggingface.co/ggml-org/gemma-4-26B-A4B-it-GGUF), Q8_0"
     recipe: gemma4-26b
     status: source
@@ -63,7 +63,7 @@ variants:
   - name: Gemma 4 26B-A4B, unsloth's 4-bit files
     status: unshipped
     size: "-"
-    notes: Refused with one line. Their experts' down matrices are Q5_1, a type TIE doesn't read.
+    notes: "Their experts' down matrices are Q5_1, which both engines now read; not yet run on these files."
 source:
   text: "Build the engine and the server once, then follow the recipe for the model you want. ARM64 Linux needs the GNU assembler and linker, and Go 1.22 or newer for the server. On x86-64, run `make inference server` instead (needs `nasm`) and pass `-engine build/asm-llm`."
   code: |-
@@ -118,7 +118,7 @@ source:
         curl -L --create-dirs -o models/gemma-4-31B-it-Q8_0.gguf \
           https://huggingface.co/ggml-org/gemma-4-31B-it-GGUF/resolve/f39d380138390ea246513ff0f087352f3cfc3a1b/gemma-4-31B-it-Q8_0.gguf
         build/server/server -engine build/a64/asm-llm -model models/gemma-4-31B-it-Q8_0.gguf
-images: [server-gemma-4-12b-it-q4_k_m]
+images: [server-gemma-4-12b-it-q4_k_m, server-gemma-4-e2b-it-q8_0, server-gemma-4-e4b-it-q8_0]
 container:
   image: server-gemma-4-12b-it-q4_k_m
   image_size: about 7.1 GB
@@ -127,6 +127,7 @@ container:
     - "Give it at least 10 GB of memory: the model takes about 7.6 GB once loaded (its 6-bit matrices become 8-bit), plus the context."
     - "The image is about 7.1 GB; the first pull takes a while."
     - "Run from release 0.6.2 as linux/arm64 (Docker on an Apple Mac, 12 GB limit): ready in 25 s, answered the chat request below. The linux/amd64 image has not been run."
+    - "For E2B or E4B, use `server-gemma-4-e2b-it-q8_0` (about 5.0 GB, give it 8 GB of memory) or `server-gemma-4-e4b-it-q8_0` (about 8.0 GB, give it 12 GB). Each, built from the release's sources and run as linux/arm64 under Docker on an Apple Mac with a 16 GB limit, answered the chat request below (4.6 and 7.5 GB in use); the published images and linux/amd64 have not been run yet."
   byo:
     image: server-qwen3-0.6b-q8_0
     file: gemma-4-12B-it-Q8_0.gguf
@@ -169,11 +170,11 @@ sizing:
   - model: gemma-4-E2B-it, Q8_0
     memory: 8 GB
     cpus: 4 to 16
-    notes: "5.0 GB for the model (most of it the per-layer embedding table), plus the context. 82.5 tok/s on Graviton4, 38.9 on Sapphire Rapids at 16 vCPU."
+    notes: "5.0 GB for the model (most of it the per-layer embedding table), plus the context; 4.6 GB in use in the server image after a chat request (Docker on an Apple Mac, linux/arm64). 82.5 tok/s on Graviton4, 38.9 on Sapphire Rapids at 16 vCPU."
   - model: gemma-4-E4B-it, Q8_0
     memory: 12 GB
     cpus: 4 to 16
-    notes: "8.0 GB for the model, plus the context. 44.2 tok/s on Graviton4, 19.3 on Sapphire Rapids at 16 vCPU."
+    notes: "8.0 GB for the model, plus the context; 7.5 GB in use in the server image after a chat request (Docker on an Apple Mac, linux/arm64). 44.2 tok/s on Graviton4, 19.3 on Sapphire Rapids at 16 vCPU."
   - model: gemma-4-26B-A4B-it, Q8_0
     memory: 32 GB
     cpus: 16
@@ -243,10 +244,10 @@ numbers:
 how: [terms, threads, context, decide, tiers]
 licence:
   - Gemma 4 is Apache-2.0 (Google), the first Gemma generation under it. The GGUF files are ggml-org's and unsloth's conversions, under the same licence.
-  - TIE itself is MIT, and ships none of the weights.
+  - TIE itself is MIT. The server images carry the GGUF files, unmodified, with the Apache-2.0 text and a notice in `/licenses`.
 limits:
   - "Output checked on an Apple M5 Max (ARM64, in a Linux container), on AWS (Graviton4, Sapphire Rapids, AMD Zen 4) and on GitHub's x86-64 and ARM64 runners."
-  - "E2B, E4B and 26B-A4B: 8-bit files only, not yet through the server; unsloth's 4-bit 26B-A4B files are refused (their experts' Q5_1 down matrices)."
+  - "E2B, E4B and 26B-A4B: 8-bit files only; the 26B-A4B not yet through the server; unsloth's 4-bit 26B-A4B files not yet run."
   - "One request at a time: no batched requests or prompt sharing with this model."
   - "Thinking mode is off; the file's thinking switch isn't offered."
 docs:

@@ -3,20 +3,21 @@ order: 6
 name: Granite 4
 title: IBM Granite 4.0-H, 4.1 and 4.2 (GGUF)
 summary: "IBM's Granite 4.0-H hybrids (micro, 1b, 350m), mostly Mamba-2 layers, from the standard GGUF files on both engines: the same bytes on ARM64 and x86-64 in exact mode, and faster than llama.cpp on the same files in all but one case measured. Granite 4.1 and 4.2 run as Granite 3.x does."
-card: Granite 4.0-H micro, 1b and 350m from GGUF files, Mamba-2 hybrids. 4.1 and 4.2 too. Both engines.
+card: Granite 4.0-H micro, 1b and 350m from GGUF files, Mamba-2 hybrids. 4.1 and 4.2 too. Micro, 4.1 3B and 4.2 3B as server images from the next release. Both engines.
 lede: >-
   Granite 4.0-H runs on both TIE engines straight from IBM's GGUF files: micro (3B), 1b and 350m, whose layers
   are mostly Mamba-2, a fixed-size state in place of a KV cache, with four attention layers among them. Its chat
   prompts split into the same tokens as llama.cpp's, and ARM64 and x86-64 give the same output, byte for byte,
   in exact mode, at every thread count. On AWS Graviton4, Sapphire Rapids and Zen 4 it reads prompts and writes
   answers faster than llama.cpp on the same files, but for one case: micro's 4-bit file at one thread on Zen 4.
-  Granite 4.1 and 4.2 are plain transformers and run as Granite 3.x does. There is no server image: download
-  the file and point the engine at it.
+  Granite 4.1 and 4.2 are plain transformers and run as Granite 3.x does. From the next release micro (8-bit),
+  4.1 3B and 4.2 3B (4-bit) ship as server images; for the other files, download the file and point the
+  engine at it.
 glance:
   What it is: "Granite 4.0-H micro (3B), 1b and 350m, IBM's small hybrid chat models: 36 of micro's 40 layers are Mamba-2. Granite 4.1 and 4.2 (3B, 8B, 30B) are dense transformers. Apache-2.0."
   Good for: "A small chat model with little memory per conversation: micro keeps 75.5 MB of Mamba-2 state, and a KV cache in 4 layers only. The 4-bit micro file is 1.9 GB, 350m is 366 MB."
-  Shipped: "Not as an image. Download the file and point the engine at it."
-  Endpoints: "`/v1/chat/completions` (not yet run with these models)."
+  Shipped: "From the next release, as server images (linux/amd64 and linux/arm64): `server-granite-4.0-h-micro-q8_0`, `server-granite-4.1-3b-q4_k_m`, `server-granite-4.2-3b-q4_k_m`. For the other files, download the file and point the engine at it."
+  Endpoints: "`/v1/chat/completions`."
   Engines: ARM64 and x86-64 (the default x86 build). Exact mode gives the same output on both, at any thread count.
 compare:
   title: Speed against llama.cpp
@@ -57,7 +58,7 @@ what:
 variants:
   - name: "[granite-4.0-h-micro-GGUF](https://huggingface.co/ibm-granite/granite-4.0-h-micro-GGUF), Q8_0"
     recipe: granite4-micro-q8
-    status: source
+    status: next
     size: 3.40 GB
     notes: "Apple M5 (ARM64): chat prompts split into the same tokens as llama.cpp's on 10 of 10; greedy answers equal on 9 of 10, the tenth at a near-tie. ARM64 (Graviton4, Graviton3, M5) and x86-64 (Sapphire Rapids, Zen 4) the same bytes at 1 to 16 threads."
   - name: "[granite-4.0-h-micro-GGUF](https://huggingface.co/ibm-granite/granite-4.0-h-micro-GGUF), Q4_K_M"
@@ -75,11 +76,21 @@ variants:
     status: source
     size: 366 MB
     notes: "Apple M5: tokens equal llama.cpp's on 10 of 10 chat prompts; greedy answers equal on 6 of 10, each difference at a near-tie. ARM64 and x86-64 the same bytes."
-  - name: "[Granite 4.1](https://huggingface.co/ibm-granite/granite-4.1-3b) and [Granite 4.2](https://huggingface.co/ibm-granite/granite-4.2-8b), 3B Q4_K_M"
+  - name: "[granite-4.1-3b-GGUF](https://huggingface.co/ibm-granite/granite-4.1-3b-GGUF), Q4_K_M"
+    recipe: granite41-3b
+    status: next
+    size: 2.10 GB
+    notes: "Server image from the next release. Apple M5 (ARM64), IBM's file: tokens equal llama.cpp's on 10 of 10 chat prompts; greedy answers equal on 6 of 10. On x86-64 only generated files have run."
+  - name: "[granite-4.2-3b-GGUF](https://huggingface.co/ibm-granite/granite-4.2-3b-GGUF), Q4_K_M"
+    recipe: granite42-3b
+    status: next
+    size: 2.24 GB
+    notes: "Server image from the next release. Apple M5 (ARM64), IBM's file: tokens equal llama.cpp's on 10 of 10 chat prompts; greedy answers equal on 7 of 10. On x86-64 only generated files have run."
+  - name: "Granite 4.1 and 4.2, 8B and 30B"
     recipe: granite41-42
     status: source
     size: "-"
-    notes: "Apple M5 (ARM64), IBM's 3B Q4_K_M files: tokens equal llama.cpp's on 10 of 10 chat prompts; greedy answers equal on 6 of 10 (4.1) and 7 of 10 (4.2). On x86-64 only on generated files; the 8B and 30B files not run."
+    notes: "The same code path as the 3B files; not run."
   - name: granite-4.0-h-tiny, granite-4.0-h-small
     status: unshipped
     size: "-"
@@ -122,20 +133,47 @@ source:
         curl -L --create-dirs -o models/granite-4.0-h-350m-Q8_0.gguf \
           https://huggingface.co/ibm-granite/granite-4.0-h-350m-GGUF/resolve/ddc201ef6faff3b04a26f28055fe61cba9a8f9e7/granite-4.0-h-350m-Q8_0.gguf
         build/a64/asm-llm -m models/granite-4.0-h-350m-Q8_0.gguf -p "What is 2+2?" -n 64
-    - id: granite41-42
-      title: "Granite 4.1 and 4.2"
+    - id: granite41-3b
+      title: "granite-4.1-3b, Q4_K_M"
       status: untested
-      text: "No pinned file: we have not kept the revision of the files we ran. Download IBM's GGUF file from its `ibm-granite/granite-4.1-*-GGUF` or `granite-4.2-*-GGUF` repository into `models/`, then run it the same way."
+      text: "IBM's file, pinned to the one the server image carries."
       code: |-
+        curl -L --create-dirs -o models/granite-4.1-3b-Q4_K_M.gguf \
+          https://huggingface.co/ibm-granite/granite-4.1-3b-GGUF/resolve/ab4701481089b58a082ef63cc1cee738887293ff/granite-4.1-3b-Q4_K_M.gguf
         build/a64/asm-llm -m models/granite-4.1-3b-Q4_K_M.gguf -p "What is 2+2?" -n 64
+    - id: granite42-3b
+      title: "granite-4.2-3b, Q4_K_M"
+      status: untested
+      text: "IBM's file, pinned to the one the server image carries."
+      code: |-
+        curl -L --create-dirs -o models/granite-4.2-3b-Q4_K_M.gguf \
+          https://huggingface.co/ibm-granite/granite-4.2-3b-GGUF/resolve/c40945d71cd90f249a56985e8155551a9188dc30/granite-4.2-3b-Q4_K_M.gguf
+        build/a64/asm-llm -m models/granite-4.2-3b-Q4_K_M.gguf -p "What is 2+2?" -n 64
+    - id: granite41-42
+      title: "Granite 4.1 and 4.2, 8B and 30B"
+      status: untested
+      text: "Download IBM's GGUF file from its `ibm-granite/granite-4.1-*-GGUF` or `granite-4.2-*-GGUF` repository into `models/`, then run it the same way."
+      code: |-
+        build/a64/asm-llm -m models/granite-4.1-8b-Q4_K_M.gguf -p "What is 2+2?" -n 64
+images: [server-granite-4.0-h-micro-q8_0, server-granite-4.1-3b-q4_k_m, server-granite-4.2-3b-q4_k_m]
+container:
+  image: server-granite-4.0-h-micro-q8_0
+  image_size: about 3.4 GB
+  docker_status: untested
+  docker_gotchas:
+    - "Give it at least 6 GB of memory."
+    - "For Granite 4.1 or 4.2, use `server-granite-4.1-3b-q4_k_m` or `server-granite-4.2-3b-q4_k_m` in its place (about 2.1 and 2.2 GB)."
+    - "Each of the three images, built from the release's sources and run as linux/arm64 under Docker on an Apple Mac with a 16 GB limit, answered the chat request below. The published images and linux/amd64 have not been run yet."
 endpoints:
   - path: POST /v1/chat/completions
-    status: untested
-    text: "The server has the Granite 4.0, 4.1 and 4.2 chat templates, but has not yet run with these models, not even with a stand-in engine."
+    status: tested
+    text: "Granite 4.0-H's turns with its default system message; Granite 4.1's without one; Granite 4.2's ChatML with thinking off. One request at a time. Run through each of the three server images as linux/arm64 (Apple Mac)."
     code: |-
-      build/server/server -engine build/a64/asm-llm -model models/granite-4.0-h-micro-Q4_K_M.gguf
-      curl -s http://$HOST:8080/v1/chat/completions -H 'Content-Type: application/json' \
-        -d '{"messages":[{"role":"user","content":"What is 2+2?"}],"max_tokens":64}'
+      curl -s http://$HOST:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" \
+        -H 'Content-Type: application/json' \
+        -d '{"messages":[{"role":"user","content":"What is the capital of France?"}],"max_tokens":32}'
+    answer_label: "The answer from each of the three images:"
+    answer: The capital of France is Paris.
 sizing:
   - model: granite-4.0-h-micro, Q4_K_M
     memory: 4 GB
@@ -144,7 +182,11 @@ sizing:
   - model: granite-4.0-h-micro, Q8_0
     memory: 8 GB
     cpus: 4 to 16
-    notes: "3.40 GB for the model, plus the same state. Peak memory not measured."
+    notes: "3.40 GB for the model, plus the same state. 3.3 GB in use in the server image after a chat request (Docker on an Apple Mac, linux/arm64)."
+  - model: granite-4.1-3b and granite-4.2-3b, Q4_K_M
+    memory: 4 GB
+    cpus: 4 to 16
+    notes: "2.10 and 2.24 GB for the model; 2.3 and 2.5 GB in use in the server image after a chat request (Docker on an Apple Mac, linux/arm64)."
   - model: granite-4.0-h-1b, Q8_0
     memory: 4 GB
     cpus: 1 to 16
@@ -224,11 +266,11 @@ numbers:
 how: [terms, threads, tiers]
 licence:
   - Granite 4.0-H, 4.1 and 4.2 are Apache-2.0 (IBM). The GGUF files are IBM's own.
-  - TIE itself is MIT, and ships none of the weights.
+  - TIE itself is MIT. The server images carry IBM's GGUF files, unmodified, with the Apache-2.0 text and a notice in `/licenses`.
 limits:
-  - "Not run yet: the server and `/v1/chat/completions` with these models, slots and batched requests, speculative decoding, `/v1/decide` scoring, the 8-bit KV cache, contexts much past the 513-token benchmark prompt."
+  - "Not run yet: slots and batched requests, speculative decoding, `/v1/decide` scoring, the 8-bit KV cache, contexts much past the 513-token benchmark prompt."
   - "On x86-64, checked on AVX-512 machines only (Sapphire Rapids, Zen 4); the AVX2 kernels on an AVX2-only CPU not yet."
-  - "Granite 4.1 and 4.2: the 3B files ran on ARM64 only; on x86-64 only generated files. Their 8B and 30B files have not run on either engine."
+  - "Granite 4.1 and 4.2: the 3B files ran on ARM64 only; on x86-64 only generated files (the release runs each image on an x86-64 runner before it publishes). Their 8B and 30B files have not run on either engine."
   - "granite-4.0-h-tiny and -small (experts) are refused."
 docs:
   - label: Granite 4.0-H in MODELS.md

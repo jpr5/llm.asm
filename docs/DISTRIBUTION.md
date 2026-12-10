@@ -69,8 +69,9 @@ Four kinds of file:
 - **gguf**: a stock GGUF file of another publisher, shipped as it is, pinned
   by `scripts/dist/pins/ROW.tsv` (repository, commit, file, sha256, size).
   Both engines read GGUF; `arch` is the engine build (`qwen35` for Qwen3.5
-  files on x86-64, `qwen3`, the default build, for Qwen3, Llama, Qwen2,
-  Mistral, Granite and Phi-4-mini files).
+  and Qwen3-Next files on x86-64, `qwen3`, the default build, for Qwen3,
+  Llama, Qwen2, Mistral, Granite (3.x, 4.0-H, 4.1, 4.2), Phi-4-mini,
+  Gemma 4, gpt-oss and Nemotron 3 Nano files).
 - **fetch**: a GGUF file too large for an image. The server image carries
   no model, only the pinned URL, size and sha256 of its pin file, and
   downloads and checks the file into `/models` on first start
@@ -113,6 +114,13 @@ What was verified is taken from [VERIFICATION.md](VERIFICATION.md),
 | `granite-3.1-2b-instruct-q8_0` | gguf (bartowski), 2.7 GB | amd64, arm64 | server image from 0.6.0 | none | Graviton4, c7i, c7a: output matches an independent reference ([MODELS.md](MODELS.md#smollm2-and-granite-3x-gguf)) |
 | `qwen3.6-35b-a3b-ud-q4_k_m` | fetch (Unsloth), 22.1 GB, downloaded on first start | amd64, arm64 | server image from 0.6.0 (no model inside); no smoke run in the release (a hosted runner has neither the disk nor the 25 GiB of memory) | none | M5 Max (ARM engine): correct answers, 24.4 GiB peak; x86 engine reads the same file ([MODELS.md](MODELS.md#qwen36-35b-a3b-mixture-of-experts-gguf-arm-and-x86-engines)) |
 | `gemma-4-12b-it-q4_k_m` | gguf (Unsloth), 7.1 GB | amd64, arm64 | server image from 0.6.2; baked in like Mistral's 7.7 GB file (under GHCR's 10 GB per layer) | none: the file (7,121,861,440 B) is over FAT32's 4 GiB | M5 Max, Graviton4, c7i, c7a and GitHub's runners: one md5 of the exact-mode logits on every machine; 6 of 8 greedy answers equal llama.cpp's on the same file ([VERIFICATION.md](VERIFICATION.md#gemma-4-real-files)) |
+| `gemma-4-e2b-it-q8_0` | gguf (ggml-org), 5.0 GB | amd64, arm64 | server image from the next release; run as `granite-4.0-h-micro-q8_0` (4.6 GB in use). linux/amd64 not run | none: the file (4,967,491,520 B) is over FAT32's 4 GiB | M5 Max: 6 of 8 greedy answers equal llama.cpp's; one md5 of the exact-mode logits on GitHub's runners, Graviton4 and Sapphire Rapids ([VERIFICATION.md](VERIFICATION.md#gemma-4-real-files)) |
+| `gemma-4-e4b-it-q8_0` | gguf (ggml-org), 8.0 GB | amd64, arm64 | server image from the next release; run as `granite-4.0-h-micro-q8_0` (7.5 GB in use). linux/amd64 not run | none: over FAT32's 4 GiB | as E2B |
+| `gpt-oss-20b-mxfp4` | fetch (ggml-org), 12.1 GB, downloaded on first start | amd64, arm64 | server image from the next release (no model inside; the file is over GHCR's 10 GB per layer). Built with `scripts/tie build` as linux/arm64 and run under Docker on an Apple Mac (16 GB limit): it downloaded and checked the file, `smoke.sh` answered, 11.4 GB in use at most, and `tie verify` matched the served manifest in exact mode (a fetch row records no reference answer). linux/amd64 not run; the release smokes it on both runners | none: over FAT32's 4 GiB | Graviton4, Sapphire Rapids, M5 Max, GitHub's runners: one md5 of the exact-mode logits; 5 of 8 greedy answers equal llama.cpp's ([MODELS.md](MODELS.md#gpt-oss-gguf)) |
+| `granite-4.0-h-micro-q8_0` | gguf (IBM), 3.4 GB | amd64, arm64 | server image from the next release. Built with `scripts/tie build` as linux/arm64 and run under Docker on an Apple Mac (16 GB limit): `smoke.sh` answered, 3.3 GB in use, and with `TIE_EXACT=1` `tie verify` found the reference answer. linux/amd64 not run (the release's smoke job is its first run) | none | Graviton3/4, M5, Sapphire Rapids, Zen 4: the same exact-mode bytes; 9 of 10 greedy answers equal llama.cpp's ([MODELS.md](MODELS.md#granite-40-h-mamba-2-hybrid-gguf)) |
+| `granite-4.1-3b-q4_k_m` | gguf (IBM), 2.1 GB | amd64, arm64 | server image from the next release; run as `granite-4.0-h-micro-q8_0` (2.3 GB in use). linux/amd64 not run | none | M5: token ids equal llama.cpp's, 6 of 10 greedy answers equal; x86-64 engine only on generated files ([MODELS.md](MODELS.md#granite-41-and-42-gguf)) |
+| `granite-4.2-3b-q4_k_m` | gguf (IBM), 2.2 GB | amd64, arm64 | server image from the next release; run as `granite-4.0-h-micro-q8_0` (2.5 GB in use). linux/amd64 not run | none | M5: token ids equal llama.cpp's, 7 of 10 greedy answers equal; x86-64 engine only on generated files |
+| `nemotron-3-nano-4b-q4_k_m` | gguf (NVIDIA), 2.8 GB | amd64, arm64 | server image from the next release; run as `granite-4.0-h-micro-q8_0` (3.7 GB in use). linux/amd64 not run. NVIDIA Nemotron Open Model License as `WEIGHTS-LICENSE.TXT` | none | M5 Max, Graviton4, Sapphire Rapids: the same exact-mode bytes; 8 of 10 greedy answers equal llama.cpp's ([MODELS.md](MODELS.md#nemotron-3-nano-mamba-2-hybrid-gguf)) |
 
 Reading it:
 
@@ -161,6 +169,14 @@ weights as it does for a baked image. The volume serves every later
 release that pins the same file. Without network access to Hugging Face,
 put the file into the volume first; it is checked the same way.
 
+The release's `smoke` job runs a fetch row's image only when its file fits
+a hosted runner: at most 13 GB (`FETCH_SMOKE_MAX` in the workflow's plan
+job), so the model plus the server stay inside the runner's 16 GB of
+memory. That job frees the runner's disk first, gives the container a
+volume and waits up to 40 minutes for the download and the answer.
+`gpt-oss-20b-mxfp4` (12.1 GB, over GHCR's 10 GB per layer, so not baked)
+is smoked this way; `qwen3.6-35b-a3b-ud-q4_k_m` is not.
+
 Why Qwen3.6-35B-A3B is not baked in: ghcr.io takes at most 10 GB per layer
 and allows 10 minutes per layer upload, so the 22.1 GB file would have to
 be split across layers, and the engines map one model file. A baked image
@@ -169,6 +185,24 @@ needs a loader that maps a file split into parts at consecutive addresses
 deterministic, uncompressed layers without holding the file several times
 on a runner's disk; then each part's digest is the same in every release,
 nothing is pushed again, and users upgrading pull only the engine layers.
+
+### Rows past a hosted runner
+
+A row whose model needs more than a hosted runner's 16 GB of memory gets
+no image until it has run somewhere that holds it. Three rows are pinned
+and `hold` until then, each a fetch row (download on first start, as
+`qwen3.6-35b-a3b-ud-q4_k_m`):
+
+| Row | File | Memory | Before `ship` turns `yes` |
+|---|---|---|---|
+| `nemotron-3-nano-30b-a3b-q4_k_m` | Unsloth's Q4_K_M, 24.6 GB | 25.6 GB on x86-64 (Q5_0 experts kept), about 33 GB on ARM64 | the fetch image on a 64 GiB machine per architecture (r7g.2xlarge, r7i.2xlarge): `smoke.sh`, then `TIE_EXACT=1` and the same bytes on both |
+| `gemma-4-26b-a4b-it-q8_0` | ggml-org's Q8_0, 26.9 GB | not measured; the model page sizes it at 32 GB | the same, 64 GiB per architecture |
+| `qwen3-next-80b-a3b-instruct-q4_k_m` | Unsloth's Q4_K_M, 48.5 GB | 48.9 GiB peak on x86-64, 48.7 GiB on ARM64 | the same on 128 GiB machines (r7g.4xlarge, r7i.4xlarge) with a 100 GB disk; the Qwen3.5 build of the x86 engine (`arch` `qwen35`) |
+
+The release does not smoke them (over `FETCH_SMOKE_MAX`), as for
+Qwen3.6-35B-A3B. A GitHub larger runner (64 GB) would let the release
+smoke the first two on x86-64; it is paid by the minute, so it is not set
+up. Each also needs a Helm preset and its model page's image once it ships.
 
 ### Kev rows
 
@@ -507,7 +541,9 @@ and asked what its model answers by `smoke.sh ROW URL`: three texts to
 `/v1/embeddings` for an embedding model (unit vectors, the query nearer the
 passage that answers it), a query and three documents to `/v1/rerank` for a
 reranker (the answering document first, above 0.5), `/v1/models` for a Kev
-row, a chat completion for every other row. A draft whose notes are still a placeholder
+row, a chat completion for every other row (gpt-oss: `reasoning_effort`
+low and 256 tokens, since it reasons before it answers). A fetch row is
+run only up to `FETCH_SMOKE_MAX` ([Fetch rows](#fetch-rows)). A draft whose notes are still a placeholder
 gets GitHub's generated notes; the release is marked latest. Any failure
 leaves the draft for a re-run. A job run again replaces its files on a
 draft; on a published release it refuses any file name that is there
@@ -1283,7 +1319,7 @@ Run on the development host (x86-64):
 | `raw-image.sh` with the real Qwen3-0.6B Q8_0 export | the 664 MB image (model 643,469,504 B, `\LICENSES`, `LLM.CFG` of four lines) booted under `qemu-system-aarch64` (2 cores, 3 GB): listening 1.1 s after entry, `GET /v1/models` 200 without any token, `POST /v1/internal/poweroff` 403. No completion was requested |
 | `set-config.sh` | on that image: token from a file, keys replaced and added, token removed, token on the command line refused |
 | `publish-*.sh` | without `PUBLISH=yes`: plan printed, exit status 2, no call made; `--dry-run`; `PUBLISH=yes` with stand-ins for `aws`, `az`, `gcloud` (`vhd.py` and `pack.py` really ran on the small image); blocked public sharing stops before anything is created; an image with a token is refused |
-| `test.sh` (`make test-dist`) | `verify.sh`: a signature or attestation that comes late is waited for (5, 10, 20 s ...), never longer than `VERIFY_WAIT`; another signer, another predicate type and an attestation that does not verify fail without waiting. `build-push.sh`: a tag of an earlier attempt of the run, or signed by this ref, is taken up without a build; one of another commit, another run unsigned, or signed by someone else is refused. `publish-aws.sh`: unblocking only the blocked region and only with `UNBLOCK_PUBLIC_AMIS=yes`, waiting for `unblocked` before the upload; encryption by default and an encrypted snapshot stop it; `metadata=off` without a token and `token=` are refused; `AMI_ID` copies and publishes without an import; the home AMI is available before it is copied; the public AMI quota (one more than the quota in any region stops it before anything is created; a raised quota; an unreadable quota counts as 5; no check for private AMIs) and a deprecation time on every AMI (`DEPRECATE_AFTER_DAYS=0` turns it off). `raw-image.sh`: build and pack (the `.gz` unpacks to the image, no token, metadata lookup on, licences on the volume), keyless signing of both files, what the upload attaches, a new draft, `--clobber` on a draft, refusal on a published release that has the file, refusal of a token, of `metadata=off`, of a `.gz` that is not the image; `cfg_gate` with a token after a carriage return and with no readable `LLM.CFG`. `fetch-weights.sh`: a Kev row from its pin file, and the refusals (wrong sha256, a third repository, short commit, a path, two commits, a base commit other than `models.tsv`'s, an export that differs). `build-push.sh`: a Kev row's labels, attestation and notice name both commits. `images.sh` on a stand-in tag list: header, no `sha256-*` tags, references, versions in version order, `docker run` for server images only, unpublished rows left out, unknown tags kept, mirrors, footer, the same output for the tags in another order. `site-images.sh` against a local bare `gh-pages` that refuses non-fast-forward pushes: one commit with only `images`, none when unchanged, a refused push tried again on top of a commit made meanwhile, a checkout with changes refused. The x86 image: `raw-image.sh` with `RAW_ARCH=amd64` (`make baremetal-x86`, `BOOTX64.EFI`, `engine=--exact`, the manifest's `arch`), `publish-aws.sh` registers `x86_64`, `publish-azure.sh` makes an `x64` definition, `publish-gcp.sh` an `X86_64` image without gVNIC. `public-amis.sh`: arm64 rows take the free places before amd64 ones, a row without `:ARCH` is arm64, a list file only for a public row. `smoke.sh`: chat, embeddings, rerank and Kev requests, wrong answers fail, the retries and `WAIT` |
+| `test.sh` (`make test-dist`) | `verify.sh`: a signature or attestation that comes late is waited for (5, 10, 20 s ...), never longer than `VERIFY_WAIT`; another signer, another predicate type and an attestation that does not verify fail without waiting. `build-push.sh`: a tag of an earlier attempt of the run, or signed by this ref, is taken up without a build; one of another commit, another run unsigned, or signed by someone else is refused. `publish-aws.sh`: unblocking only the blocked region and only with `UNBLOCK_PUBLIC_AMIS=yes`, waiting for `unblocked` before the upload; encryption by default and an encrypted snapshot stop it; `metadata=off` without a token and `token=` are refused; `AMI_ID` copies and publishes without an import; the home AMI is available before it is copied; the public AMI quota (one more than the quota in any region stops it before anything is created; a raised quota; an unreadable quota counts as 5; no check for private AMIs) and a deprecation time on every AMI (`DEPRECATE_AFTER_DAYS=0` turns it off). `raw-image.sh`: build and pack (the `.gz` unpacks to the image, no token, metadata lookup on, licences on the volume), keyless signing of both files, what the upload attaches, a new draft, `--clobber` on a draft, refusal on a published release that has the file, refusal of a token, of `metadata=off`, of a `.gz` that is not the image; `cfg_gate` with a token after a carriage return and with no readable `LLM.CFG`. `fetch-weights.sh`: a Kev row from its pin file, and the refusals (wrong sha256, a third repository, short commit, a path, two commits, a base commit other than `models.tsv`'s, an export that differs). `build-push.sh`: a Kev row's labels, attestation and notice name both commits. `images.sh` on a stand-in tag list: header, no `sha256-*` tags, references, versions in version order, `docker run` for server images only, unpublished rows left out, unknown tags kept, mirrors, footer, the same output for the tags in another order. `site-images.sh` against a local bare `gh-pages` that refuses non-fast-forward pushes: one commit with only `images`, none when unchanged, a refused push tried again on top of a commit made meanwhile, a checkout with changes refused. The x86 image: `raw-image.sh` with `RAW_ARCH=amd64` (`make baremetal-x86`, `BOOTX64.EFI`, `engine=--exact`, the manifest's `arch`), `publish-aws.sh` registers `x86_64`, `publish-azure.sh` makes an `x64` definition, `publish-gcp.sh` an `X86_64` image without gVNIC. `public-amis.sh`: arm64 rows take the free places before amd64 ones, a row without `:ARCH` is arm64, a list file only for a public row. `smoke.sh`: chat, embeddings, rerank and Kev requests, gpt-oss's low reasoning effort and longer answer, wrong answers fail, the retries and `WAIT`. `licenses.sh` for the Nemotron, Granite 4, Gemma 4 E2B / E4B and gpt-oss rows: their own notices, NVIDIA's licence as `WEIGHTS-LICENSE.TXT` and its notice line; `build-push.sh`: the licence label of a Nemotron row |
 | `prune-amis.sh` | in `test.sh`: `KEEP` 10 by default; with `KEEP=2`, the newest two versions per row and architecture kept (0.5.10 above 0.5.9), the release's own kept though older, the newest public AMI of a row and architecture kept below the newest two (unless one of those is public), architectures and regions counted apart; an AMI not `available`, of another owner, or named with a version suffix left alone; a snapshot another AMI uses or the account does not own kept; a failed deregistration keeps its snapshots and fails the run; `KEEP=1`; nothing without `PUBLISH=yes`. `--dry-run` against the release account on 2026-12-07 (describe calls only) |
 | `prune-azure.sh`, `prune-gcp.sh` | in `test.sh`: the newest two of each image definition or family kept with `KEEP=2` (0.5.10 above 0.5.9), the release's own kept, a version not `Succeeded` or an image not `READY` left alone, a version with a suffix and another name left alone, `KEEP` 10 by default, nothing without `PUBLISH=yes` |
 | `publish-azure.sh`, `publish-gcp.sh` in `test.sh` | names (`tie-ROW-ARCH`; `tie-qwen3-0-6b-q8-0-v0-5-0-amd64` in `tie-qwen3-0-6b-q8-0-amd64`), the SCSI and NVMe feature, the sha256 as a tag or in the description, the upload deleted, the ids written for the release; no gallery without `CREATE_GALLERY=yes`, a public version only into a community gallery, the gallery not made or shared twice, a version with a suffix refused; `allAuthenticatedUsers` only when public, an image that exists refused |

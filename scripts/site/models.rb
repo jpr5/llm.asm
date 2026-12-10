@@ -765,7 +765,7 @@ class ByoPage < Page
 
   def byo_archs
     src = File.read(TIE)[/^ARCH_BUILD = \{(.*?)\}/m, 1] or abort "#{TIE}: no ARCH_BUILD"
-    ids = src.scan(/"([a-z0-9]+)":/).flatten.uniq
+    ids = src.scan(/"([a-z0-9_-]+)":/).flatten.uniq
     known = byo['archs'].map { |a| a['id'] }
     abort "build-your-own.yml: archs #{(ids - known).join(', ')} missing, #{(known - ids).join(', ')} not in scripts/tie" unless ids.sort == known.sort
     byo['archs']

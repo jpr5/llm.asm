@@ -2839,7 +2839,8 @@ test-power-scan-a64: $(BM_BUILD)/power_scan
 
 # VMBus, netvsc and the shutdown channel against a model of the Hyper-V host
 # (tests/hv_mock.s + hv_test.py), no Hyper-V: hypercalls, channel messages,
-# ring buffers, NVSP and RNDIS checked against the reference layouts.
+# ring buffers, NVSP and RNDIS checked against the reference layouts, then a
+# seeded fuzz pass (HV_FUZZ_ITERS, HV_SEED; the x86 section sets them).
 $(BM_BUILD)/hv_mock.o: $(BM_DIR)/tests/hv_mock.s $(BM_DIR)/platform/bm.inc
 	@mkdir -p $(dir $@)
 	$(A64_AS) $(BM_ASFLAGS) $< -o $@
@@ -2849,7 +2850,8 @@ $(BM_BUILD)/hv_mock: $(BM_BUILD)/hv_mock.o $(BM_BUILD)/platform/vmbus.o $(BM_BUI
 	$(A64_LD) -static $^ -o $@
 
 test-hyperv-a64: $(BM_BUILD)/hv_mock
-	$(PYTHON) $(BM_DIR)/tests/hv_test.py --bin $(BM_BUILD)/hv_mock --run "$(A64_RUN)"
+	$(PYTHON) $(BM_DIR)/tests/hv_test.py --bin $(BM_BUILD)/hv_mock --run "$(A64_RUN)" \
+		--fuzz-iters $(HV_FUZZ_ITERS) --seed $(HV_SEED)
 
 # gVNIC driver against a device model (tests/gvnic_mock.s), no hardware: probe
 # (PCI, MSI-X), admin commands, both queue formats with either addressing,
@@ -2911,6 +2913,8 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-baremetal-c
 #   make test-baremetal-wx-x86               W^X and guard pages: deliberate faults (test image)
 #   make test-baremetal-net-x86              SipHash, ISNs, SYN cookies, DHCP and ARP checks
 #   make test-baremetal-multi-x86            requests at once in the engine's slots, queue, slow readers
+#   make test-hyperv-x86                     VMBus, netvsc, shutdown channel against a host model; fuzz pass
+#   make test-hyperv-cvm-x86                 the same with the confidential VM image's objects
 BMX_DIR      := x86/baremetal
 BMX_BUILD    := $(BUILD)/x86/bm
 BMX_ENGINE   ?= echo
@@ -2934,7 +2938,7 @@ BMX_TEST_PY  := $(BMX_DIR)/tests/boot_test.py
         test-baremetal-echo-x86 test-baremetal-tcp-x86 test-baremetal-sec-x86 \
         test-baremetal-console-x86 test-baremetal-server-x86 test-baremetal-models-x86 \
         test-baremetal-power-x86 test-baremetal-md-x86 test-ena-x86 test-baremetal-wx-x86 test-baremetal-net-x86 \
-        test-baremetal-multi-x86
+        test-baremetal-multi-x86 test-hyperv-x86 test-hyperv-cvm-x86
 baremetal-x86: $(BMX_EFI)
 
 $(BMX_BUILD)/platform/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
@@ -3111,6 +3115,28 @@ $(BMX_BUILD)/ena_mock: $(BMX_BUILD)/ena_mock.o $(BMX_BUILD)/platform/ena.o $(BMX
 	$(X86_LD) -static $^ -o $@
 test-ena-x86: $(BMX_BUILD)/ena_mock
 	$(PYTHON) $(BM_DIR)/tests/ena_test.py --bin $(BMX_BUILD)/ena_mock --run "$(BMX_MOCK_RUN)"
+
+# VMBus, netvsc, the shutdown channel and power.asm's Hyper-V side against a
+# host model (x86/baremetal/tests/hv_mock.asm, a Linux program, and the ARM
+# driver's hv_test.py with --arch x86), no Hyper-V: the same checks as on ARM
+# and a seeded fuzz pass over what the host writes (HV_FUZZ_ITERS, HV_SEED).
+# test-hyperv-cvm-x86: the same with the confidential VM image's objects
+# (BM_CVM; outside an isolated guest its CVM paths stay dormant).
+HV_FUZZ_ITERS ?= 20000
+HV_SEED ?= 1
+HV_TEST_ARGS = --arch x86 --run "$(BMX_MOCK_RUN)" --fuzz-iters $(HV_FUZZ_ITERS) --seed $(HV_SEED)
+BMX_HV_DRV := vmbus netvsc hv_ic power util
+$(BMX_BUILD)/hv_mock.o: $(BMX_DIR)/tests/hv_mock.asm $(BMX_DIR)/platform/bm.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) $< -o $@
+$(BMX_BUILD)/hv_mock: $(BMX_BUILD)/hv_mock.o $(foreach o,$(BMX_HV_DRV),$(BMX_BUILD)/platform/$(o).o)
+	$(X86_LD) -static $^ -o $@
+$(BMX_BUILD)/hv_mock_cvm: $(BMX_BUILD)/hv_mock.o $(foreach o,$(BMX_HV_DRV) cvm,$(BMX_BUILD)/platform-cvm/$(o).o)
+	$(X86_LD) -static $^ -o $@
+test-hyperv-x86: $(BMX_BUILD)/hv_mock
+	$(PYTHON) $(BM_DIR)/tests/hv_test.py --bin $(BMX_BUILD)/hv_mock $(HV_TEST_ARGS)
+test-hyperv-cvm-x86: $(BMX_BUILD)/hv_mock_cvm
+	$(PYTHON) $(BM_DIR)/tests/hv_test.py --bin $(BMX_BUILD)/hv_mock_cvm --cvm $(HV_TEST_ARGS)
 
 # Q4_K and Q4_0 weights (.asmbin v3 with a layer table), console bytes against the
 # Linux binary (Qwen3.5 needs the engine's QWEN35 build: not in this image). The Q4

@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
 """
-hv_test.py -- check platform/vmbus.s, netvsc.s and hv_ic.s without Hyper-V.
+hv_test.py -- check platform/vmbus.s, netvsc.s and hv_ic.s without Hyper-V;
+with --arch x86 the x86 image's vmbus.asm, netvsc.asm and hv_ic.asm.
 
-hv_mock (tests/hv_mock.s) links the driver objects against a hypercall entry
-that forwards every hypercall to this script, and takes its memory from a
-file both sides map. This script is the host: the hypervisor's synthetic
+hv_mock (tests/hv_mock.s; x86/baremetal/tests/hv_mock.asm) links the driver
+objects against a hypercall entry that forwards every hypercall to this
+script (on x86 also every rdmsr and wrmsr of a synthetic register), and
+takes its memory from a file both sides map. This script is the host: the hypervisor's synthetic
 registers and message page, the VMBus control protocol, the two ring buffers
 of each channel, the NVSP and RNDIS side of a synthetic network card and the
 shutdown channel. It checks what the guest sends field by field, and feeds
-it frames, back pressure and malformed input.
+it frames, back pressure and malformed input; the fuzz mode then writes
+seeded random packets, transfers, RNDIS messages, shutdown-channel messages,
+channel messages and ring indexes where the host writes them, checking after
+each batch that the guest still receives and that the shutdown channel still
+works (--seed, --fuzz-iters).
 
 Layouts are transcribed from Linux v6.6: include/asm-generic/hyperv-tlfs.h
 (hv_message, hv_input_post_message, synthetic registers in
@@ -39,10 +45,18 @@ MEM_SIZE = 16 << 20
 SCRATCH = MEM_BASE + 0x1000
 PAGE = 4096
 CALL_NEXT = 0xFFFF0001
+CALL_RDMSR, CALL_WRMSR = 0xFFFF0002, 0xFFFF0003      # x86: a synthetic register
 U64 = (1 << 64) - 1
 
 REG_VERSION, REG_GUEST_OSID, REG_VP_INDEX = 0x100, 0x00090002, 0x00090003
 REG_SINT0, REG_SCONTROL, REG_SIEFP, REG_SIMP, REG_EOM = 0x000A0000, 0x000A0010, 0x000A0012, 0x000A0013, 0x000A0014
+# x86: the same registers as MSRs ([linux] asm/hyperv-tlfs.h); the hypercall
+# page MSR has no ARM counterpart
+MSR_HYPERCALL = 0x40000001
+MSR_REGS = {0x40000000: REG_GUEST_OSID, 0x40000002: REG_VP_INDEX, 0x40000080: REG_SCONTROL,
+            0x40000082: REG_SIEFP, 0x40000083: REG_SIMP, 0x40000084: REG_EOM}
+MSR_REGS.update({0x40000090 + i: REG_SINT0 + i for i in range(16)})
+X86_VECTOR = 0xF3
 
 NIC_GUID = bytes.fromhex("635161f83edfc546913ff2d2f965ed0e")
 SHUTDOWN_GUID = bytes.fromhex("31600b0e13523449818b38d90ced39db")
@@ -179,6 +193,7 @@ class Host:
     def __init__(self, mem, opt):
         self.mem, self.opt = mem, opt
         self.regs = {REG_VP_INDEX: 0, REG_VERSION: (10 << 48) | (0 << 32) | 26100}
+        self.hypercall_msr = 0
         self.msgs = []                  # channel messages waiting for the message slot
         self.connected = None           # negotiated version
         self.conn_id = None
@@ -219,6 +234,21 @@ class Host:
             return (self.signal(x[1] & 0xFFFFFFFF), 0, 0)
         raise Failure("unknown hypercall %#x" % control)
 
+    def msr(self, write, msr, value):
+        """x86: rdmsr (-> the value) or wrmsr (-> 0, or nonzero for a value refused)"""
+        if msr == MSR_HYPERCALL:
+            if write:
+                check(value & 1 and value & ~0xFFF, "hypercall MSR %#x: page and enable bit" % value)
+                self.hypercall_msr = value
+                return 0
+            return self.hypercall_msr
+        check(msr in MSR_REGS, "%s of MSR %#x, not a synthetic register" % ("wrmsr" if write else "rdmsr", msr))
+        reg = MSR_REGS[msr]
+        if write:
+            return self.set_reg(reg, value)
+        check(reg != REG_EOM, "rdmsr of EOM")
+        return self.regs.get(reg, 1 << 16 if REG_SINT0 <= reg < REG_SINT0 + 16 else 0)
+
     def set_reg(self, reg, value):
         if reg == REG_SINT0 + 2 and self.opt.get("nopoll") and value & (1 << 18):
             return 5                    # this hypervisor has no polling mode
@@ -242,8 +272,11 @@ class Host:
         if self.mem.u32(slot) != 0:
             return                      # the guest has not taken the last one
         m = self.msgs.pop(0)
+        size = len(m)
+        if isinstance(m, tuple):        # (payload, the size the header claims): fuzz
+            m, size = m
         self.delivered += 1
-        self.mem.wr(slot + 4, struct.pack("<BBHQ", len(m), 1 if self.msgs else 0, 0, 0) + m + bytes(240 - len(m)))
+        self.mem.wr(slot + 4, struct.pack("<BBHQ", size, 1 if self.msgs else 0, 0, 0) + m + bytes(240 - len(m)))
         self.mem.set32(slot, 1)
 
     def message(self, m):
@@ -327,8 +360,17 @@ class Host:
             dedicated = 0 if self.connected < 0x50000 else 1
             for o in self.offers:
                 o["dedicated"] = dedicated
-                self.message(struct.pack("<II16s16sQQHH120sHHIBBHI", 1, 0, o["guid"], bytes([o["relid"]]) * 16, 0, 0, 0, 0,
-                                         bytes(120), o["sub"], 0, o["relid"], 0, 0, dedicated, o["conn"]))
+                self.message(self.offer_msg(o))
+            rng = self.opt.get("junk")
+            if rng:                     # fuzz: offers no driver wants, and messages nobody waits for
+                for _ in range(rng.randrange(48)):
+                    if rng.random() < 0.5:
+                        guid = rng.choice([rng.randbytes(16), NIC_GUID, SHUTDOWN_GUID])
+                        sub = rng.randrange(1, 65536) if guid in (NIC_GUID, SHUTDOWN_GUID) else rng.randrange(65536)
+                        self.message(self.offer_msg(dict(guid=guid, relid=rng.randrange(11, 256), conn=rng.randrange(1 << 32),
+                                                         sub=sub, dedicated=rng.randrange(2))))
+                    else:
+                        self.message(junk_message(rng))
             self.message(struct.pack("<II", 4, 0))
         elif typ == 8:                  # GPADL_HEADER
             _, _, relid, handle, buflen, ranges, count, offset = struct.unpack("<IIIIHHII", m[:28])
@@ -368,6 +410,10 @@ class Host:
         else:
             raise Failure("unexpected channel message %d" % typ)
 
+    def offer_msg(self, o):
+        return struct.pack("<II16s16sQQHH120sHHIBBHI", 1, 0, o["guid"], bytes([o["relid"]]) * 16, 0, 0, 0, 0,
+                           bytes(120), o["sub"], 0, o["relid"], 0, 0, o.get("dedicated", 1), o["conn"])
+
     def gpadl_done(self, handle):
         g = self.gpadls[handle]
         if len(g["pfns"]) == g["want"]:
@@ -375,6 +421,21 @@ class Host:
             check(all(p[i] == p[0] + i for i in range(len(p))), "GPADL %#x: frame numbers not in order" % handle)
             self.mem.off(p[0] * PAGE, len(p) * PAGE)
             self.message(struct.pack("<IIIII", 10, 0, g["relid"], handle, 0))
+
+
+# channel message types a driver waits for at some point: never sent as junk
+AWAITED = (4, 6, 10, 15)
+
+
+def junk_message(rng):
+    """a channel message of a random type and size, or one whose header claims more than the slot holds"""
+    typ = rng.choice([0, 2, 3, 5, 7, 8, 9, 11, 12, 13, 14, 16, 17, 22, 24, 0xFFFFFFFF, rng.randrange(1 << 32)])
+    if typ in AWAITED:
+        typ = 0x7777
+    m = struct.pack("<II", typ, 0) + rng.randbytes(rng.randrange(233))
+    if rng.random() < 0.2:
+        return (m, rng.randrange(len(m), 256))
+    return m
 
 
 class Nic:
@@ -551,6 +612,7 @@ class Shutdown:
         self.host = host
         self.ch = None
         self.answers = []
+        self.lenient = False            # fuzz: answers to malformed requests are not held to the format
 
     def message(self, typ, body, tid):
         hdr = struct.pack("<HHHHHHIBBBB", 3, 0, typ, 3, 0, len(body), 0, tid, 3, 0, 0)     # transaction | request
@@ -567,6 +629,10 @@ class Shutdown:
 
     def packet(self, ch, typ, flags, trans, head, body):
         check(typ == PKT_INBAND and flags == 0, "shutdown channel: packet type %d flags %d" % (typ, flags))
+        if self.lenient:
+            check(len(body) >= 28 and body[25] == 5, "shutdown channel: answer of %d bytes, icflags %s" % (len(body), body[25:26].hex()))
+            self.answers.append((struct.unpack("<H", body[12:14])[0], struct.unpack("<I", body[20:24])[0], body[28:28 + 16]))
+            return
         _, size = struct.unpack("<II", body[:8])
         fw, mtype, mv, msize, status, tid, icflags = struct.unpack("<IHIHIBB", body[8:26])
         check(trans == 0x5000 + tid, "answer under transaction id %#x for request %d" % (trans, tid))
@@ -584,6 +650,7 @@ class Guest:
         cmd = shlex.split(args.run) + [args.bin, self.path] + (["1"] if args.trace else [])
         self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE if not args.trace else None)
         self.calls = 0
+        self.x86 = args.arch == "x86"
         self.last = self.run()
 
     def run(self):
@@ -598,7 +665,11 @@ class Guest:
                 return x[1], x[2]
             self.calls += 1
             try:
-                r = self.host.hypercall(x)
+                if x[0] in (CALL_RDMSR, CALL_WRMSR):
+                    check(self.x86, "a register call from the ARM mock")
+                    r = (self.host.msr(x[0] == CALL_WRMSR, x[1], x[2]) & U64, 0, 0)
+                else:
+                    r = self.host.hypercall(x)
             except Failure:
                 self.close()
                 raise
@@ -649,10 +720,12 @@ MODES = {
     "busy": {"busy": 40, "section": 2048, "power": 1},           # HvPostMessage "insufficient buffers"
     "deaf": {"deaf": 1},                                         # no message while SINT2 is in polling mode
 }
+# x86 has no polling mode (nopoll, deaf); its NVSP 1 / short-completion case
+X86_MODES = {k: v for k, v in MODES.items() if k not in ("nopoll", "deaf")}
+X86_MODES["short"] = {"nvsp": 2, "short": 16}
 
 
-def run_mode(args, name):
-    opt = MODES[name]
+def run_mode(args, name, opt):
     g = Guest(args, opt)
     host, nic, ic = g.host, g.host.nic, g.host.ic
     rng = random.Random(1)
@@ -673,8 +746,12 @@ def run_mode(args, name):
             want -= 1
         check(host.connected == want, "VMBus version %#x negotiated, expected %#x" % (host.connected or 0, want))
         sint = host.regs.get(REG_SINT0 + 2, 0)
-        check(sint & 0xFF == 21 and not sint & (1 << 16), "SINT2 %#x: vector 21 from the DSDT, unmasked" % sint)
-        check(bool(sint & (1 << 18)) == (not opt.get("nopoll") and not opt.get("deaf")), "SINT2 %#x polling bit" % sint)
+        if g.x86:                       # Linux's vector, unmasked, no polling mode (a #GP on x86 if refused)
+            check(sint & 0xFF == X86_VECTOR and not sint & ((1 << 16) | (1 << 18)), "SINT2 %#x: vector 0xF3, unmasked" % sint)
+            check(host.hypercall_msr & 1, "hypercall page not enabled")
+        else:
+            check(sint & 0xFF == 21 and not sint & (1 << 16), "SINT2 %#x: vector 21 from the DSDT, unmasked" % sint)
+            check(bool(sint & (1 << 18)) == (not opt.get("nopoll") and not opt.get("deaf")), "SINT2 %#x polling bit" % sint)
         check(host.regs.get(REG_SIMP, 0) & 1 and host.regs.get(REG_SIEFP, 0) & 1 and host.regs.get(REG_SCONTROL, 0) & 1, "SynIC not enabled")
         check(3 in host.channels and len(host.channels) == 1, "channels open after hv_ic_init: %s" % list(host.channels))
         check(stop_poll() == 0, "a stop reported before any was sent")
@@ -828,7 +905,10 @@ def run_mode(args, name):
             j = power_json()
             want_j = ("Hyper-V restart", "reset") if restart else ("Hyper-V shutdown", "poweroff")
             check((j["source"], j["request"], j["action"]) == ("hyperv",) + want_j, "power_json after the request: %s" % j)
-        if power:                       # power_off: PSCI SYSTEM_RESET after a restart request, else SYSTEM_OFF
+        if power and g.x86:             # power_off: plat_exit with onexit= reboot after a restart request, else poweroff
+            how = g.cmd(8)[0]
+            check(how == (2 if restart else 1), "plat_exit asked for %s after a %s request" % ({1: "poweroff"}.get(how, "reboot"), "restart" if restart else "shutdown"))
+        elif power:                     # power_off: PSCI SYSTEM_RESET after a restart request, else SYSTEM_OFF
             psci = g.cmd(8)[0]
             check(psci == (0x84000009 if restart else 0x84000008), "PSCI call %#x after a %s request" % (psci, "restart" if restart else "shutdown"))
             g.p.stdin.write(struct.pack("<3Q", 0, 0, 0))
@@ -846,16 +926,188 @@ def run_mode(args, name):
         g.close()
 
 
+CVM_MODES = {}
+
+
+def fuzz_ic(rng, ic):
+    """a shutdown-channel message with random header fields and body, as the host would frame it"""
+    typ = rng.choice([0, 0, 3, 3, 1, 2, 4, rng.randrange(65536)])
+    if typ == 0 and rng.random() < 0.7:     # NEGOTIATE: counts that may not fit what follows
+        nf, nm = rng.choice([(rng.randrange(4), rng.randrange(6)), (rng.randrange(65536), rng.randrange(65536)), (0, 0)])
+        body = struct.pack("<HHI", nf, nm, 0) + b"".join(struct.pack("<HH", rng.randrange(5), rng.randrange(4))
+                                                       for _ in range(rng.randrange(12)))
+    elif typ == 3 and rng.random() < 0.7:   # SHUTDOWN: flags of any value, a body cut short or not
+        body = struct.pack("<III", 0, 0, rng.choice([0, 1, 2, 3, 4, 5, rng.randrange(1 << 32)]))[:rng.choice([12, 12, 8, 4, 0])]
+    else:
+        body = rng.randbytes(rng.randrange(300))
+    tid = rng.randrange(256)
+    hdr = struct.pack("<HHHHHHIBBBB", rng.randrange(65536), rng.randrange(65536), typ, rng.randrange(65536),
+                      rng.randrange(65536), rng.randrange(65536), rng.randrange(1 << 32), tid, rng.randrange(256), 0, 0)
+    m = struct.pack("<II", 0, len(hdr) + len(body)) + hdr + body
+    if rng.random() < 0.1:
+        m = m[:rng.randrange(len(m))]        # shorter than the headers
+    kind = PKT_INBAND if rng.random() < 0.9 else rng.choice([PKT_XFER, PKT_GPA, PKT_COMP, 1, 0xFFFF])
+    ic.ch.send(descriptor(kind, 16, 16 + len(m), 1, 0x5000 + tid) + m)
+
+
+def run_fuzz(args, name, opt):
+    """Seeded random input wherever the host writes, after a normal bring-up:
+    packets on the network channel with any type, payload offset and NVSP
+    content; transfer-page packets with any ranges, counts, page sets and
+    NVSP types; RNDIS messages taken apart and put back wrong; messages on
+    the shutdown channel with any header and body; ring indexes outside the
+    ring and pending_send_sz of any value; channel messages in the message
+    slot; and at bring-up, offers no driver wants and messages nobody waits
+    for. The guest must not fault (the mock ends with status 5 if it does),
+    every 50 inputs a frame must still arrive and a frame still go out, and
+    at the end a real stop request must still reach power_poll."""
+    rng = random.Random(args.seed)
+    g = Guest(args, dict(opt, junk=random.Random(args.seed + 1)))
+    host, nic, ic = g.host, g.host.nic, g.host.ic
+    kinds = ["nvsp", "comp", "xfer", "xfer", "rndis", "rndis", "type", "ic", "ic", "index", "pending", "slot"]
+    seen = dict.fromkeys(kinds, 0)
+    stops = 0
+    try:
+        check(g.cmd(6)[0] == 0 and 3 in host.channels, "power_init did not open the shutdown channel")
+        check(g.cmd(7)[0] == 0 and len(ic.answers) == 1, "negotiation not answered")
+        ic.lenient = True
+        r, mac = g.probe()
+        check(r == 0 and mac == MAC and 10 in host.channels, "netvsc_probe returned %d" % r)
+        ch, ich = host.channels[10], host.channels[3]
+
+        def drain(n=64):
+            for _ in range(n):
+                if g.rx() is None:
+                    return
+
+        def alive(tag):
+            f = frame(rng, rng.choice([60, 333, 1514]))
+            nic.deliver([nic.rndis_packet(f)])
+            for _ in range(256):
+                got = g.rx()
+                if got == f:
+                    break
+                check(got is not None, "%s: a frame sent did not arrive" % tag)
+            else:
+                raise Failure("%s: the frame never came out" % tag)
+            drain()
+            check(g.tx(f) == 0 and nic.tx[-1][1] == f.ljust(60, b"\0"), "%s: a frame did not go out" % tag)
+
+        alive("before the fuzz pass")
+        for i in range(args.fuzz_iters):
+            k = rng.choice(kinds)
+            seen[k] += 1
+            if k == "nvsp":             # in-band NVSP of any type, length and payload offset
+                body = struct.pack("<I", rng.choice([1, 2, 100, 101, 102, 104, 105, 107, 108, 125, 128, 133, rng.randrange(1 << 32)]))
+                body += rng.randbytes(rng.randrange(120))
+                total = 16 + len(body)
+                off = rng.choice([16, 16, 0, 8, total, total + 8, rng.randrange(0, total + 64)]) & ~7
+                ch.send(descriptor(PKT_INBAND, off, total, 0, rng.randrange(1 << 64)) + body)
+            elif k == "comp":           # completions nobody asked for
+                body = struct.pack("<I", rng.choice([2, 102, 105, 108, rng.randrange(1 << 32)])) + rng.randbytes(rng.randrange(60))
+                ch.send(descriptor(PKT_COMP, 16, 16 + len(body), 0, rng.randrange(1 << 64)) + body)
+            elif k == "xfer":           # transfer-page packets: ranges anywhere, counts that fit or not
+                n = rng.choice([1, 1, 2, 5, 0, rng.randrange(1 << 32)])
+                ranges = b""
+                for _ in range(min(n, rng.randrange(1, 9))):
+                    ln, at = rng.choice([(rng.randrange(1, 2000), rng.randrange(nic.recv[1])),
+                                         (rng.randrange(1 << 32), rng.randrange(1 << 32)),
+                                         (rng.randrange(60), nic.recv[1] - rng.randrange(60))])
+                    if at + 64 <= nic.recv[1] and rng.random() < 0.5:
+                        nic.mem.wr(nic.recv[0] + at, rng.randbytes(min(64, nic.recv[1] - at)))
+                    ranges += struct.pack("<II", ln, at)
+                nic.raw_transfer(ranges, n, control=rng.randrange(2),
+                                 pageset=rng.choice([0xCAFE, 0xCAFE, 0xCAFE, rng.randrange(65536)]),
+                                 nvsp=rng.choice([NVSP_RNDIS, NVSP_RNDIS, NVSP_RNDIS, rng.randrange(1 << 32)]))
+                drain()
+            elif k == "rndis":          # an RNDIS packet with fields or bytes changed, or random bytes
+                m = bytearray(nic.rndis_packet(frame(rng, rng.choice([60, 200, 1514])), ppi=rng.choice([0, 12])))
+                if rng.random() < 0.3:
+                    m = bytearray(rng.randbytes(rng.randrange(1, nic.SUB)))
+                else:
+                    for _ in range(rng.randrange(1, 5)):
+                        at = rng.choice([0, 4, 8, 12, 28, 32, rng.randrange(len(m))]) & ~3
+                        if at + 4 <= len(m):
+                            m[at:at + 4] = struct.pack("<I", rng.choice([0, 1, 7, 0xFFFFFFFF, rng.randrange(1 << 32), rng.randrange(4096)]))
+                nic.deliver([bytes(m)] + ([nic.rndis_packet(frame(rng, 64))] if rng.random() < 0.3 else []),
+                            control=rng.choice([0, 0, 0, 1]))
+                drain()
+            elif k == "type":           # packet types the driver does not take
+                body = rng.randbytes(rng.randrange(8, 100))
+                ch.send(descriptor(rng.choice([0, 1, 5, 8, 10, 12, 0xFFFF, rng.randrange(65536)]), 16, 16 + len(body), 0, 0) + body)
+            elif k == "ic":
+                fuzz_ic(rng, ic)
+                for _ in range(4):
+                    stops += g.cmd(5)[0] != 0
+            elif k == "index":          # ring indexes outside the ring: nothing to read, no room to write
+                r_ = rng.choice([ch.inn, ich.inn])
+                bad = rng.choice([r_.size, r_.size + 8, 0xFFFFFFFF, rng.randrange(r_.size, 1 << 32)])
+                r_.mem.set32(r_.hdr, bad)
+                check(g.rx() is None, "a frame read from a ring whose write index is %#x" % bad)
+                g.cmd(5)
+                r_.mem.set32(r_.hdr, r_.idx)
+                o = ch.out
+                keep = o.mem.u32(o.hdr + 4)
+                bad = rng.choice([o.size, o.size + 8, 0xFFFFFFFF, rng.randrange(o.size, 1 << 32)])
+                o.mem.set32(o.hdr + 4, bad)
+                check(g.tx(frame(rng, 64)) == 1, "a frame written to a ring whose read index is %#x" % bad)
+                o.mem.set32(o.hdr + 4, keep)
+            elif k == "pending":        # the host wants a signal for any amount of room
+                r_ = rng.choice([ch.inn, ich.inn])
+                r_.mem.set32(r_.hdr + 12, rng.choice([0, 1, r_.size, 0xFFFFFFFF, rng.randrange(1 << 32)]))
+                drain(4)
+                g.cmd(5)
+                r_.mem.set32(r_.hdr + 12, 0)
+            elif k == "slot":           # channel messages after start
+                host.message(junk_message(rng))
+                g.cmd(5)
+            if i % 50 == 49:
+                alive("after input %d (%s)" % (i, k))
+        alive("after the fuzz pass")
+
+        # a real stop request still arrives, and is acted on
+        ic.lenient = False
+        ic.answers = []
+        ic.shutdown(1, 200)
+        r = max(g.cmd(7)[0] for _ in range(8))
+        check(r == 1 and ic.answers and ic.answers[-1][:2] == (3, 0), "the stop request after the fuzz pass: poll %d, answers %s" % (r, ic.answers[-1:]))
+        if g.x86:
+            check(g.cmd(8)[0] == 1, "plat_exit did not ask for poweroff")
+        else:
+            check(g.cmd(8)[0] == 0x84000008, "PSCI SYSTEM_OFF expected")
+        g.p.stdin.write(struct.pack("<3Q", 0, 0, 0))
+        g.p.stdin.flush()
+        g.p.wait()
+        print("ok   %-7s seed %d, %d inputs (%s), %d frames in, %d out, %d stop answers, %d hypercalls"
+              % (name, args.seed, args.fuzz_iters, " ".join("%s %d" % kv for kv in seen.items()),
+                 nic.completions, len(nic.tx), stops, g.calls))
+        return True
+    except Failure as e:
+        print("FAIL %-7s seed %d: %s" % (name, args.seed, e))
+        return False
+    finally:
+        g.close()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", required=True)
     ap.add_argument("--run", default="")
     ap.add_argument("--mode", action="append")
     ap.add_argument("--trace", action="store_true", help="trace=1 in the guest, its console on stderr")
+    ap.add_argument("--arch", choices=("a64", "x86"), default="a64")
+    ap.add_argument("--cvm", action="store_true", help="the confidential VM image's objects")
+    ap.add_argument("--seed", type=int, default=1, help="fuzz mode: the random seed")
+    ap.add_argument("--fuzz-iters", type=int, default=4000, help="fuzz mode: inputs written")
     args = ap.parse_args()
+    modes = dict(X86_MODES if args.arch == "x86" else MODES)
+    modes["fuzz"] = {"power": 1}
+    if args.cvm:
+        modes.update(CVM_MODES)
     ok = True
-    for name in args.mode or list(MODES):
-        ok &= run_mode(args, name)
+    for name in args.mode or list(modes):
+        run = run_fuzz if name == "fuzz" else run_mode
+        ok &= run(args, name, modes[name])
     sys.exit(0 if ok else 1)
 
 

@@ -6,7 +6,9 @@ name: Bare metal
 # image are left to make). x86 on ubuntu-24.04 with KVM where the runner has
 # /dev/kvm (TCG for the jobs marked tcg, and when it has not); arm64 on
 # ubuntu-24.04-arm, whose runners have no KVM: TCG. Too slow for every pull
-# request: on a push to main, nightly and by hand.
+# request: on a push to main, nightly and by hand. The Hyper-V host models'
+# fuzz pass (test-hyperv-*) runs with seed 1, and nightly with the run number
+# as its seed (shown in the log: HV_SEED=N make test-hyperv-x86 repeats it).
 
 on:
   push:
@@ -32,6 +34,7 @@ jobs:
       matrix:
         include:
           - { suite: boot,    accel: kvm, targets: test-baremetal-boot-x86 test-baremetal-wx-x86 test-baremetal-net-x86 }
+          - { suite: mocks,   accel: kvm, targets: test-hyperv-x86 test-hyperv-cvm-x86 }
           - { suite: net,     accel: kvm, targets: test-baremetal-echo-x86 test-baremetal-md-x86 test-ena-x86 }
           - { suite: tcp,     accel: kvm, targets: test-baremetal-tcp-x86 }
           - { suite: sec,     accel: kvm, targets: test-baremetal-sec-x86 }
@@ -63,6 +66,8 @@ jobs:
         run: sh scripts/ci_qemu_accel.sh x86 "${{ matrix.accel }}" >> "$GITHUB_ENV"
 
       - name: Run ${{ matrix.targets }}
+        env:
+          HV_SEED: ${{ github.event_name == 'schedule' && github.run_number || 1 }}
         run: |
           set +e
           mkdir -p build/ci-logs
@@ -128,6 +133,8 @@ jobs:
         run: python3 aarch64/tests/gen_synth_model.py --arch qwen35 --out build/golden-q35/models
 
       - name: Run ${{ matrix.targets }}
+        env:
+          HV_SEED: ${{ github.event_name == 'schedule' && github.run_number || 1 }}
         run: |
           set +e
           mkdir -p build/ci-logs

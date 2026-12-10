@@ -80,6 +80,7 @@ extern cvm_init, cvm_ghcb_msr, cvm_hvcall, cvm_share, cvm_alias, g_cvm_on, g_cvm
 section .text
 global hv_detect, hv_delay, vmbus_init, vmbus_find, vmbus_gpadl, vmbus_open
 global vmbus_write, vmbus_peek, vmbus_next
+global g_hv_on                          ; (tests/hv_mock.asm presets it)
 %ifdef BM_CVM
 global hv_alloc_shared
 

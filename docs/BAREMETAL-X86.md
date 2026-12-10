@@ -812,7 +812,7 @@ Each row of the ARM verification tables
 | token from stand-in AWS / Azure / Google metadata services | `test-baremetal-md-x86`: `md_test.py --arch x86` | 5 | passes |
 | stop request: `system_powerdown` over QMP, power routes, `stop_ms` | `test-baremetal-power-x86`: `bm_test.py power --arch x86` (q35's power button is the ACPI fixed event) | 5 | passes (an intermittent loss, see [limits](#not-tested-and-limits)) |
 | ARP, DHCP, ICMP | DHCP under QEMU user networking; ping from a peer on a QEMU socket network (user networking does not carry pings to the guest) | 2 | passes |
-| ENA, gVNIC, Hyper-V against device models | the Python decoders with x86 mock programs | 6, 7, 8 | ENA passes; Hyper-V's mock not ported (the driver ran on Azure instead); gVNIC not built |
+| ENA, gVNIC, Hyper-V against device models | the Python decoders with x86 mock programs: `test-ena-x86`, `test-hyperv-x86` (`hv_mock.asm`, rdmsr / wrmsr trapped and sent to the model; the ARM checks and a seeded fuzz pass), `test-hyperv-cvm-x86` (the confidential VM image's objects) | 6, 7, 8 | ENA and Hyper-V pass; gVNIC not built |
 | virtio-net's legacy transport, configuration through ports 0xCF8 / 0xCFC | `test-baremetal-boot-x86`: QEMU's `pc` machine (no MCFG) and `disable-modern=on` cards, DHCP and the HTTP server | 7 | passes |
 | big model (644 MB synthetic, Q4_K 424 MB) | the same files, `--arch x86` | 4 | |
 | cloud runs (EC2, Azure, Google Cloud scripts) | x86 instance types in the same scripts | 6 to 9 | EC2 (a helper, not the rig), Azure (the rig, `ARCH=x64`) and Google Cloud (the rig, `ARCH=x86_64`) run |
@@ -832,7 +832,7 @@ QEMU first, then the engine, then one cloud at a time.
 | 5 | metadata token client, stop / reboot (PM1 fixed power button, Hyper-V shutdown channel later with phase 8), power routes; `md_test.py`, power tests | 1800 + 230 test | done |
 | 6 | ENA (AWS x86), WC mapping for LLQ; device-model test; runs on c7i and c7a with AMI boot mode `uefi` | 1600 + 724 test (the repository's EC2 rig left arm64-only) | done |
 | 7 | virtio-net on the older shapes (legacy transport, configuration through the 0xCF8 ports, Google's tables name the cloud), image import with `UEFI_COMPATIBLE`; then gVNIC (Google Cloud x86, C3 on) and `UEFI_COMPATIBLE,GVNIC` | 250 + scripts so far; gVNIC about 2000 | virtio-net half done, run on Google Cloud (n2-standard-2); gVNIC not built |
-| 8 | Hyper-V x86 (hypercall page, SynIC MSRs, VMBus, netvsc, shutdown channel); Azure generation 2 x86 VHD | 2200 + scripts (the host-model test left out) | done, run on Azure |
+| 8 | Hyper-V x86 (hypercall page, SynIC MSRs, VMBus, netvsc, shutdown channel); Azure generation 2 x86 VHD | 2200 + scripts + the host model (`hv_mock.asm`) | done, run on Azure |
 | 9 | cold start and Linux baseline on x86 instance types; docs, verification tables | scripts and runs | |
 
 ## Verified under QEMU
@@ -881,8 +881,7 @@ was printed and that QEMU exited by itself after the power-off):
   host offers a MANA or Mellanox function beside netvsc, which this image
   leaves unused (`netvsc: the host has a VF ...` on the console), but that
   has not run. A restart request reached the image as a shutdown (Azure
-  restarts the VM itself), as on ARM. Hyper-V's host-model test
-  (`hv_mock.s`) has no x86 counterpart.
+  restarts the VM itself), as on ARM.
 - The engine has run the synthetic models (fp16 v2, Q4_K, Q4_0) under TCG
   and Qwen3-0.6B Q8_0 on AWS, Azure and Google Cloud (answers read as sense, not compared byte for
   byte): no GGUF, no Qwen3.5, no big model through the image yet, and no

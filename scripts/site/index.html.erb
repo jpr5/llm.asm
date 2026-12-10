@@ -64,7 +64,7 @@
   <p>It prints one line: the chip, the features TIE found on it, the settings it picked, and why. On ARM, this is the tell:</p>
   <div class="cmd multi"><pre class="snippet"><code>cpu: arm64 · unknown (0x48/0xd01) · dotprod · kernels r2pf512 + q4r1 (fallback: chip not recognized)</code></pre></div>
   <p>If it says <code>MIDR unreadable</code> instead, TIE couldn't read the chip's ID where you ran it, as happens in some containers; run it on the machine itself. On x86-64 TIE goes by which instructions the chip has rather than a list of chips, so the line never says this. If a recent x86 chip runs slow, the timings below still show whether another setting would help.</p>
-  <p>TIE prints the same line every time it starts, so the server's log has it too, as <code>engine cpu</code> <%= badge('next') %>.</p>
+  <p>TIE prints the same line every time it starts, so the server's log has it too, as <code>engine cpu</code>.</p>
   <h3>How to help</h3>
   <p>Time every setting on your chip. This downloads a 1.1 GB test model once, answers the same prompt with each setting, checks that every answer is the same, and prints a report ready to paste. It can take half an hour on a big machine, and shows the time left as it goes.</p>
   <%= cmd("scripts/tie chip --bench") %>

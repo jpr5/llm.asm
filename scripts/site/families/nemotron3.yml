@@ -69,7 +69,7 @@ source:
   recipes:
     - id: nemotron3-4b
       title: "Nemotron 3 Nano 4B, Q4_K_M"
-      status: verified
+      status: untested
       text: "NVIDIA's file, pinned to the one we tested."
       code: |-
         curl -L --create-dirs -o models/NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf \

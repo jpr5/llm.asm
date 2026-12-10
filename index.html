@@ -25,7 +25,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=19">
+<link rel="stylesheet" href="style.css?v=20">
 <link rel="stylesheet" href="article.css?v=5">
 <link rel="stylesheet" href="uc.css?v=3">
 <link rel="stylesheet" href="runit-a.css?v=4">
@@ -65,6 +65,15 @@
 </section>
 
 <div class="wrap article v" id="why">
+  <section class="why-now wide" aria-labelledby="why-now-h">
+    <p class="why-now-h" id="why-now-h">Why now</p>
+    <ul>
+      <li><strong>Most AI agent calls don't need a big model.</strong><span>Small models are capable enough and far cheaper for the narrow, repetitive work agents do.</span><a href="https://arxiv.org/abs/2506.02153">NVIDIA Research, 2025</a></li>
+      <li><strong>Open models: about 90% as good, at 10&ndash;25% of the token cost.</strong><span>Most business tasks don't need the most expensive model.</span><a href="https://www.theregister.com/a/5304640">IBM CEO Arvind Krishna, Oct 2026</a></li>
+      <li><strong>Small task models used 3&times; as often as general LLMs by 2027.</strong><span>A forecast, driven by accuracy and cost.</span><a href="https://www.gartner.com/en/newsroom/press-releases/2025-04-09-gartner-predicts-by-2027-organizations-will-use-small-task-specific-ai-models-three-times-more-than-general-purpose-large-language-models">Gartner, 2025</a></li>
+      <li><strong>Uber spent its whole 2026 AI coding budget in four months.</strong><span>Per-token bills grow faster than anyone budgets for.</span><a href="https://fortune.com/2026/05/26/uber-coo-ai-spending-tokens-claude-code/">Fortune, May 2026</a></li>
+    </ul>
+  </section>
   <h2 class="first">What it costs to run a model today</h2>
   <p>Say you have a steady, well-defined job for a language model: classifying tickets, routing requests, pulling fields out of documents. The data is yours to protect, and whatever runs it has to get past a security review. There are two usual ways to run it, and both come with costs that have nothing to do with the model.</p>
   <div class="matrix-wrap wide">
@@ -288,11 +297,11 @@
       </div>
     </div>
   </figure>
-  <p>Three things you can check for yourself.</p>
+  <p>Bruce Schneier argues that integrity, knowing a system does what it claims, will be the main security problem for AI. <span class="cite"><a href="https://www.schneier.com/blog/archives/2025/06/the-age-of-integrity.html">The Age of Integrity, 2025</a></span> Three things you can check for yourself.</p>
   <dl class="spec trust">
-    <div><dt>A tiny surface to secure</dt><dd>Under 50,000 lines of assembly code, where a typical self-hosted stack runs to tens of millions: the inference engine (31,000 to 33,000) and the boot code, network drivers, TCP/IP and HTTP (12,000 to 14,000), not counting comments or blank lines. The ARM image is the larger of the two. That is everything between the cloud's firmware and the model. No shell, no SSH, no package manager, no second process: nobody can log in, and you patch it by replacing the image.</dd></div>
-    <div><dt>Same input, same answer</dt><dd>The model is a file you pick, checksum and keep. Exact mode gives byte-identical output on ARM64 and x86-64, so answers change only when you change the file. Our images use the faster mode on ARM64, on Intel with AMX and on AMD from Zen 4: answers still repeat run to run and match across chips, but can differ from exact mode in the last digits. Set <code>TIE_EXACT=1</code> for exact mode on any image.</dd></div>
-    <div><dt>Data never leaves your network</dt><dd>No outside API is involved. Prompts and outputs stay on your own machines, and the server works air-gapped.</dd></div>
+    <div><dt>A tiny surface to secure</dt><dd>Under 50,000 lines of assembly code, where a typical self-hosted stack runs to tens of millions: the inference engine (31,000 to 33,000) and the boot code, network drivers, TCP/IP and HTTP (12,000 to 14,000), not counting comments or blank lines. The ARM image is the larger of the two. That is everything between the cloud's firmware and the model. No shell, no SSH, no package manager, no second process: nobody can log in, and you patch it by replacing the image. Apple took the same line for its own cloud AI, publishing the software it runs so outsiders can check it. <span class="cite"><a href="https://security.apple.com/blog/private-cloud-compute/">Apple Private Cloud Compute</a></span></dd></div>
+    <div><dt>Same input, same answer</dt><dd>The model is a file you pick, checksum and keep. Exact mode gives byte-identical output on ARM64 and x86-64, so answers change only when you change the file. Our images use the faster mode on ARM64, on Intel with AMX and on AMD from Zen 4: answers still repeat run to run and match across chips, but can differ from exact mode in the last digits. Set <code>TIE_EXACT=1</code> for exact mode on any image. Most servers can't promise this: even at temperature 0, their answers shift with how requests are batched together. <span class="cite"><a href="https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/">Thinking Machines, 2025</a></span></dd></div>
+    <div><dt>Data never leaves your network</dt><dd>No outside API is involved. Prompts and outputs stay on your own machines, and the server works air-gapped. Gartner expects a fifth of current cloud workloads to move to local providers in 2026, driven by sovereignty concerns. <span class="cite"><a href="https://www.gartner.com/en/newsroom/press-releases/2026-02-09-gartner-says-worldwide-sovereign-cloud-iaas-spending-will-total-us-dollars-80-billion-in-2026">Gartner, Feb 2026</a></span></dd></div>
   </dl>
 
   <h2 id="decide">More than chat</h2>

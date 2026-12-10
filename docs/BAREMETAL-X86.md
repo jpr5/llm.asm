@@ -72,6 +72,8 @@ Needs `nasm`, x86-64 binutils (`ld`, `objcopy`; on an aarch64 host
     make test-baremetal-console-x86          # bm_test.py console --arch x86, against build/asm-llm
     make test-baremetal-server-x86           # bm_test.py server --arch x86, against server/ + build/asm-llm
     make test-baremetal-models-x86           # Q4_K and Q4_0 models, console
+    make test-baremetal-gguf-x86             # GGUF files (Q4_K_M types), console
+    make test-baremetal-q35-x86              # the Qwen3.5 image (asmllm-qwen35), console
     make test-ena-x86                        # ENA driver against a device model (no QEMU)
 
 The disk image is the ARM one (`aarch64/baremetal/mkimage.sh`, with
@@ -714,10 +716,21 @@ What is built (`engine/linux_abi.asm` 706 lines, `engine/asmllm.asm`
   host). A 494-token answer streamed in 1071 s at 4 cores with every token
   arriving; the server test leaves out its two requests of hundreds of
   tokens on x86 and shortens the long-answer check to 120 tokens.
-- Not yet: the Qwen3.5 engine (the `QWEN35` build of the same sources,
-  `build/asm-llm-qwen35`), GGUF files and the big model through the image;
-  a load step like ARM's (reading the file into the kernels' layouts);
-  ring 3.
+- Qwen3.5 needs the engine's `QWEN35` build (`build/asm-llm-qwen35`), so it
+  is an image of its own: `make baremetal-x86 BMX_ENGINE=asmllm-qwen35`
+  (`build/x86/bm/asmllm-qwen35/BOOTX64.EFI`), the platform with that build
+  linked in; the glue already takes a v3 model's template ids from READY.
+  `raw-image.sh` builds it for a row of arch `qwen35`.
+  `make test-baremetal-q35-x86` compares its console bytes with the Linux
+  binary on a v3 `.asmbin`, a Qwen3.5 GGUF file and one with the types of a
+  Q4_K_M file; `make test-baremetal-gguf-x86` the Qwen3 image on GGUF files
+  (Q4_K_M types, untied, F32). The stock Qwen3-4B and Qwen3.5-4B Q4_K_M files
+  answered chat requests through the image under TCG.
+- The firmware reads the whole file (`LOAD_WHOLE`) and the engine keeps it
+  beside the weights it lays out: the 4B Q4_K_M images hold about 6 GiB
+  ([DISTRIBUTION.md](DISTRIBUTION.md#instance-sizes)). Not yet: a load step
+  like ARM's (reading the file into the kernels' layouts); the big model
+  through the image; ring 3.
 
 The plan, as written before the work:
 
@@ -836,7 +849,7 @@ Each row of the ARM verification tables
 |---|---|---|---|
 | boots, cores, pool | `test-baremetal-boot-x86`: 1, 2, 4 cores, the pool with every core | 1 | passes |
 | console output against the Linux binary, exact / fast builds, models x prompts x cores | `test-baremetal-console-x86`: `bm_test.py console --arch x86` against `build/asm-llm` | 4 | passes |
-| models: Q4_K, Q4_0, Qwen3.5, GGUF | `test-baremetal-models-x86`: Q4_K and Q4_0; Qwen3.5 and GGUF later | 4 | Q4_K, Q4_0 pass |
+| models: Q4_K, Q4_0, Qwen3.5, GGUF | `test-baremetal-models-x86`: Q4_K and Q4_0; `test-baremetal-gguf-x86`: GGUF; `test-baremetal-q35-x86`: Qwen3.5 (the `asmllm-qwen35` image) | 4 | Q4_K, Q4_0, GGUF, Qwen3.5 pass |
 | HTTP against `server/` driving the Linux binary | `test-baremetal-server-x86`: `bm_test.py server --arch x86` | 4 | passes (curl cases not run here) |
 | HTTP server alone (large bodies, slow clients, 6 clients, token, static address, boot JSON) | `bm_test.py echo --arch x86` | 3 | passes |
 | TCP against a peer that loses and repeats segments | `tcp_test.py --arch x86` | 3 | passes |
@@ -918,8 +931,10 @@ was printed and that QEMU exited by itself after the power-off):
   has not been seen by the image ([above](#the-confidential-vm-image)).
 - The engine has run the synthetic models (fp16 v2, Q4_K, Q4_0) under TCG
   and Qwen3-0.6B Q8_0 on AWS, Azure and Google Cloud (answers read as sense, not compared byte for
-  byte): no GGUF, no Qwen3.5, no big model through the image yet, and no
-  speed figure that means anything.
+  byte), synthetic GGUF and Qwen3.5 files against the Linux binary, and the
+  stock Qwen3-4B and Qwen3.5-4B Q4_K_M files under TCG (answers read as
+  sense): no big model through the image yet, and no speed figure that
+  means anything.
 - The network stack has met QEMU's user network, the test peers (which
   lose, repeat and garble on purpose) and the AWS VPC of two short runs: no
   DHCP renewal (half the lease) observed.

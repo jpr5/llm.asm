@@ -2899,6 +2899,7 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-baremetal-c
 # engine as a guest (build/x86/bm/asmllm).
 #
 #   make baremetal-x86 [BMX_ENGINE=asmllm]   -> build/x86/bm/echo/BOOTX64.EFI (or .../asmllm/)
+#   make baremetal-x86 BMX_ENGINE=asmllm-qwen35   the Qwen3.5 build of the engine (.../asmllm-qwen35/)
 #   make baremetal-image-x86 [BMX_CFG=file] [BMX_ENGINE=asmllm MODEL=x.asmbin] -> .../disk.img (GPT + ESP)
 #   make baremetal-run-x86 [BM_SMP=4 BM_RAM=2G]   boot it under QEMU (q35, OVMF), serial on stdio
 #   make test-baremetal-boot-x86             QEMU boots checked against the serial console
@@ -2908,6 +2909,8 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-baremetal-c
 #   make test-baremetal-console-x86          the asm-llm engine's console bytes against build/asm-llm
 #   make test-baremetal-server-x86           its HTTP answers against the Go front end + build/asm-llm
 #   make test-baremetal-models-x86           Q4_K and Q4_0 models, console bytes
+#   make test-baremetal-gguf-x86             GGUF files (Q4_K_M types), console bytes
+#   make test-baremetal-q35-x86              the Qwen3.5 image against build/asm-llm-qwen35
 #   make test-baremetal-power-x86            the stop request: power button over QMP, HTTP routes
 #   make test-baremetal-md-x86               TIE_TOKEN from stand-in metadata services
 #   make test-baremetal-wx-x86               W^X and guard pages: deliberate faults (test image)
@@ -2923,6 +2926,8 @@ BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock smp boot main pci nic
 BMX_PLAT_OBJS := $(foreach o,$(BMX_PLAT_SRC),$(BMX_BUILD)/platform/$(o).o)
 BMX_ENG_echo := $(BMX_BUILD)/engine/echo.o
 BMX_ENG_asmllm := $(BMX_BUILD)/engine/linux_abi.o $(BMX_BUILD)/engine/asmllm.o $(P1_OBJS)
+# the Qwen3.5 build of the engine (-DQWEN35=1, build/q35): Qwen3.5 .asmbin v3 and qwen35 GGUF files
+BMX_ENG_asmllm-qwen35 := $(BMX_BUILD)/engine/linux_abi.o $(BMX_BUILD)/engine/asmllm.o $(Q35_OBJS)
 BMX_EFI      := $(BMX_BUILD)/$(BMX_ENGINE)/BOOTX64.EFI
 BMX_NASM     := $(NASM) -f elf64 -I$(BMX_DIR)/platform/
 X86_LD       ?= $(if $(filter x86_64,$(HOST_ARCH)),ld,x86_64-linux-gnu-ld)
@@ -2962,7 +2967,7 @@ $(BMX_BUILD)/$(1)/BOOTX64.EFI: $(BMX_BUILD)/$(1)/image.elf
 	truncate -s %4096 $$@
 	@ls -l $$@
 endef
-$(foreach t,echo asmllm,$(eval $(call BMX_IMAGE_RULES,$(t))))
+$(foreach t,echo asmllm asmllm-qwen35,$(eval $(call BMX_IMAGE_RULES,$(t))))
 
 # The test image of the memory protection: the platform assembled with
 # BM_SELFTEST (selftest.asm, LLM.CFG selftest=) and the echo engine. Never shipped.
@@ -3147,9 +3152,26 @@ test-hyperv-cvm-x86: $(BMX_BUILD)/hv_mock_cvm
 	$(PYTHON) $(BM_DIR)/tests/hv_test.py --bin $(BMX_BUILD)/hv_mock_cvm --cvm $(HV_TEST_ARGS)
 
 # Q4_K and Q4_0 weights (.asmbin v3 with a layer table), console bytes against the
-# Linux binary (Qwen3.5 needs the engine's QWEN35 build: not in this image). The Q4
+# Linux binary (Qwen3.5 needs the engine's QWEN35 build: test-baremetal-q35-x86). The Q4
 # kernels run at about 4 s per token under TCG, hence the long timeout per boot.
 BMX_MORE_MODELS ?= $(WORKER_MODELS)/synth-q1-q4k.asmbin $(WORKER_MODELS)/synth-q2-q40.asmbin
 test-baremetal-models-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(WORKER_DEP)
 	$(PYTHON) $(BM_TEST_PY) console $(BMX_TEST_ENG) $(foreach m,$(BMX_MORE_MODELS),--model $(m)) \
 		--smp $(BM_TEST_SMP) --timeout 1200
+
+# GGUF files through the image (the engine's own load step, as on Linux): one
+# with the types of a Q4_K_M file (its vocabulary writes no text: the run and
+# the answer's end are compared), an untied and an F32 one, console bytes
+# against build/asm-llm. Then the Qwen3.5 image (BMX_ENGINE=asmllm-qwen35, the engine's
+# QWEN35 build: the raw images of qwen35 rows) against build/asm-llm-qwen35 on a
+# v3 .asmbin, a Qwen3.5 GGUF file and one with the types of a Q4_K_M file.
+BMX_GGUF_MODELS ?= $(GGUF_DIR)/synth-g4-mix.gguf $(GGUF_DIR)/synth-u1-untied.gguf $(GGUF_DIR)/synth-g10-f32.gguf
+BMX_Q35_MODELS  ?= $(GOLDEN_Q35)/models/synth-q1-v3.asmbin $(GGUF_DIR)/synth-q1.gguf $(GGUF_DIR)/synth-q3-q4km.gguf
+.PHONY: test-baremetal-gguf-x86 test-baremetal-q35-x86
+test-baremetal-gguf-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(GGUF_DIR)/gguf.json
+	$(PYTHON) $(BM_TEST_PY) console $(BMX_TEST_ENG) $(foreach m,$(BMX_GGUF_MODELS),--model $(m)) \
+		--smp $(BM_TEST_SMP) --prompts 2 --timeout 1200
+test-baremetal-q35-x86: $(BMX_BUILD)/asmllm-qwen35/BOOTX64.EFI $(Q35_TARGET) $(GGUF_DIR)/gguf.json
+	$(PYTHON) $(BM_TEST_PY) console --arch x86 --fw $(BMX_FW) --qemu "$(BMX_QEMU)" \
+		--efi $(BMX_BUILD)/asmllm-qwen35/BOOTX64.EFI --linux $(Q35_TARGET) --run "$(X86_RUN)" \
+		$(foreach m,$(BMX_Q35_MODELS),--model $(m)) --smp $(BM_TEST_SMP) --prompts 2 --timeout 1200

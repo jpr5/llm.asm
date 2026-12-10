@@ -85,6 +85,8 @@ The x86-64 image ([BAREMETAL-X86.md](BAREMETAL-X86.md)) needs `nasm`, `qemu-syst
 | `test-hyperv-cvm-x86` | the same with the confidential VM image's objects (`BM_CVM`, dormant outside an isolated guest), plus two shutdown channels (both opened, the stop arriving on the second) and the shutdown channel rescinded after start and another offered (its relid released, the new one opened and carrying the stop) |
 | `test-baremetal-cvm-x86` | the confidential VM image under QEMU: `token=` in `LLM.CFG` stops the boot before boot services end; without it the echo answer |
 | `test-baremetal-boot-x86` | `BOOTX64.EFI` with the model-free engine under QEMU (q35, OVMF): 1, 2 and 4 cores started into the pool, `x2apic=1` (skipped where the CPU has no x2APIC), a payload read whole, 5 GiB of RAM, `clock=` overrides and the clock references compared with `trace=1`, `max_tokens`, server mode falling back to the console prompt with a typed line and Ctrl-D; DHCP under QEMU's user network (transitional and modern-only virtio-net); ARP and echo requests from a peer on a QEMU socket network (four sizes, a broken checksum, ARP for another address); serial console checked line by line, no exception, the machine powers itself off |
+| `test-baremetal-gguf-x86` | GGUF files through the x86 image against `build/asm-llm`'s console bytes: one with the tensor types of a Q4_K_M file, an untied one and an F32 one (generated, `aarch64/tests/gen_gguf.py`) |
+| `test-baremetal-q35-x86` | the Qwen3.5 image (`BMX_ENGINE=asmllm-qwen35`, the engine's `QWEN35` build) against `build/asm-llm-qwen35`'s console bytes: a v3 `.asmbin`, a Qwen3.5 GGUF file and one with the types of a Q4_K_M file |
 
 ## GGUF targets
 

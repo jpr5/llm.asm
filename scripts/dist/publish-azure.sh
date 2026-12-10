@@ -3,7 +3,7 @@
 # image version in an Azure Compute Gallery, shared as a community gallery.
 # Refuses to run without PUBLISH=yes; first it prints what it would create.
 #
-#   SUBSCRIPTION      the Azure subscription id (required)
+#   SUBSCRIPTION      the Azure subscription id or name (required)
 #   LOCATION          region of the gallery (default westus2)
 #   TARGET_REGIONS    regions the version is replicated to (default: $LOCATION)
 #   RG                resource group (default <project>-images)
@@ -13,18 +13,27 @@
 #   have no default:
 #     PUBLIC_PREFIX (default $PROJECT), PUBLISHER_URI (default $SOURCE_URL),
 #     PUBLISHER_EMAIL, EULA_URL
-#   IMAGE_FEATURES    --features of the image definition (default none), e.g.
-#                     "DiskControllerTypes=SCSI,NVMe" for the NVMe-only v6 and v7 sizes
+#   CREATE_GALLERY=yes  create the gallery if it does not exist (and, with
+#                     VISIBILITY=public, share it with the community). Without
+#                     it a missing gallery stops the script: the public prefix,
+#                     support address and legal URL of a community gallery are
+#                     chosen once, by hand, not by a release.
+#   IMAGE_FEATURES    --features of a new image definition (default
+#                     "DiskControllerTypes=SCSI,NVMe": boots on SCSI sizes and
+#                     on the NVMe-only v6 and v7 sizes; "none" for no features)
 #   RAW_ARCH          arm64 (default) or amd64: which of the row's raw images;
-#                     amd64 makes an x64 image definition named <project>-<row>-amd64
+#                     the image definition is <project>-<row>-<arch> (Arm64 or x64)
 #   IMG               the image file (default: what raw-image.sh built)
 #
 # It reuses the test rig's pieces (scripts/baremetal/azure/): vhd.py makes
 # the fixed VHD, the upload is 2-upload.sh's page blob in a storage account
-# without public blob access. Where the rig attaches the VHD as a managed
+# without public blob access, deleted again once the version exists (the
+# version keeps its own copy). Where the rig attaches the VHD as a managed
 # disk, this makes a gallery image version from it: generation 2, Arm64 or x64,
 # "Specialized" (the image has no guest agent, so Azure must not wait for
 # one). VERSION must be three numbers (Azure's rule for image versions).
+# The version carries the raw image's sha256 as the tag sha256; the ids are
+# written to IMG.azure.txt for the release.
 . "$(dirname "$0")/config.sh"
 [ $# -eq 1 ] || die "usage: publish-azure.sh [--dry-run] ROW"
 row "$1"
@@ -39,48 +48,85 @@ need_var SUBSCRIPTION "the Azure subscription id"
 : "${REPLICAS:=1}"
 : "${PUBLIC_PREFIX:=$(safe "$PROJECT")}"
 : "${PUBLISHER_URI:=$SOURCE_URL}"
-: "${IMAGE_FEATURES:=}"
+: "${IMAGE_FEATURES:=DiskControllerTypes=SCSI,NVMe}"
+[ "$IMAGE_FEATURES" != none ] || IMAGE_FEATURES=""
+: "${CREATE_GALLERY:=}"
+case $CREATE_GALLERY in ''|yes) ;; *) die "CREATE_GALLERY is yes or unset" ;; esac
 raw_image
 if [ "$RAW_ARCH" = amd64 ]; then AZ_ARCH=x64; else AZ_ARCH=Arm64; fi
-if [ "$VISIBILITY" = public ]; then
+if [ "$VISIBILITY" = public ] && [ -n "$CREATE_GALLERY" ]; then
 	need_var PUBLISHER_EMAIL "the support address shown publicly on the community gallery"
-	need_var EULA_URL "the legal agreement URL shown publicly (for example the licence notes of the release)"
+	need_var EULA_URL "the legal agreement URL shown publicly (for example the licence of the repository)"
 fi
 need_tool az "the Azure CLI"
 need_tool python3
-DEF="$(safe "$PROJECT")-$(safe "$ROW")"
-[ "$RAW_ARCH" = arm64 ] || DEF="$DEF-$RAW_ARCH"
+DEF="$PROJECT-$ROW-$RAW_ARCH"
+case $DEF in [A-Za-z0-9]*[A-Za-z0-9]) ;; *) die "image definition $DEF must start and end with a letter or digit" ;; esac
+case $DEF in *[!A-Za-z0-9._-]*) die "image definition $DEF: letters, digits, . _ - only" ;; esac
+[ "${#DEF}" -le 80 ] || die "image definition $DEF is longer than 80 characters"
 STATE="$WORK/publish"
 VHD="$STATE/${RAWNAME%.img}.vhd"
 SA=$(cat "$STATE/azure-storage" 2>/dev/null || true)
 [ -n "$SA" ] || SA="img$(LC_ALL=C tr -dc 'a-z0-9' < /dev/urandom | head -c 16)"
 BLOB="https://$SA.blob.core.windows.net/vhds/${RAWNAME%.img}.vhd"
+# shellcheck disable=SC2086
 NREG=$(printf '%s\n' $TARGET_REGIONS | wc -l | tr -d ' ')
+if [ -f "$IMG.sha256" ]; then ISHA=$(cut -d ' ' -f 1 < "$IMG.sha256"); else ISHA="<sha256 of $RAWNAME>"; fi
+
+az_() { run az "$@" --subscription "$SUBSCRIPTION" --only-show-errors; }
+# read-only lookups run under --dry-run too; empty when absent
+azq() { az "$@" --subscription "$SUBSCRIPTION" --only-show-errors 2>/dev/null || true; }
+
+HAVE_GALLERY=$(azq sig show -g "$RG" --gallery-name "$GALLERY" --query name -o tsv)
+SHARED=""
+if [ -n "$HAVE_GALLERY" ]; then
+	SHARED=$(azq sig show -g "$RG" --gallery-name "$GALLERY" --query 'sharingProfile.permissions' -o tsv)
+elif [ -z "$CREATE_GALLERY" ] && [ -z "$DRY_RUN" ]; then
+	die "no gallery $GALLERY in $RG ($SUBSCRIPTION): create it once with CREATE_GALLERY=yes"
+fi
+if [ "$VISIBILITY" = public ] && [ -n "$HAVE_GALLERY" ] && [ "$SHARED" != Community ] && [ -z "$CREATE_GALLERY" ]; then
+	die "gallery $GALLERY is not a community gallery (sharing: ${SHARED:-private}); VISIBILITY=private, or share it once with CREATE_GALLERY=yes"
+fi
+HAVE_DEF=""
+[ -z "$HAVE_GALLERY" ] || HAVE_DEF=$(azq sig image-definition show -g "$RG" --gallery-name "$GALLERY" --gallery-image-definition "$DEF" --query name -o tsv)
+if [ -n "$HAVE_DEF" ]; then
+	HAVE_VER=$(azq sig image-version show -g "$RG" --gallery-name "$GALLERY" --gallery-image-definition "$DEF" --gallery-image-version "$VERSION" --query name -o tsv)
+	[ -z "$HAVE_VER" ] || die "image version $DEF $VERSION exists in $GALLERY already (delete it first to publish it again)"
+fi
 
 say "publish-azure: gallery $GALLERY, image $DEF, version $VERSION ($VISIBILITY), subscription $SUBSCRIPTION"
 say ""
 say "Would create (kept unless noted):"
 say "  - resource group $RG in $LOCATION, if it does not exist                       [free]"
 say "  - storage account $SA with the VHD as a page blob ($GIB GiB), both deleted at the end   [one-time: blob storage]"
-say "  - gallery $GALLERY$([ "$VISIBILITY" = public ] && echo ", shared as a community gallery with the public prefix '$PUBLIC_PREFIX'")"
-say "  - image definition $DEF (publisher $OWNER, offer $PROJECT, sku $ROW$([ "$RAW_ARCH" = arm64 ] || echo "-$RAW_ARCH"); Linux, V2, $AZ_ARCH, Specialized)"
-say "  - image version $VERSION with $REPLICAS replica(s) in each of: $TARGET_REGIONS"
-say "                                              [recurring: charged as snapshot storage, per replica and per region ($NREG region(s))]"
-if [ "$VISIBILITY" = public ]; then
-	say "  - public for every Azure user, with these shown to them: prefix '$PUBLIC_PREFIX', $PUBLISHER_URI, $PUBLISHER_EMAIL, $EULA_URL"
+if [ -z "$HAVE_GALLERY" ]; then
+	say "  - gallery $GALLERY$([ "$VISIBILITY" = public ] && echo ", shared as a community gallery with the public prefix '$PUBLIC_PREFIX'")"
+elif [ "$VISIBILITY" = public ] && [ "$SHARED" != Community ]; then
+	say "  - gallery $GALLERY exists; shared now as a community gallery with the public prefix '$PUBLIC_PREFIX'"
+else
+	say "  - gallery $GALLERY exists (sharing: ${SHARED:-private})"
 fi
-say "To remove: az sig image-version delete, az sig image-definition delete, az sig share reset, az sig delete."
+if [ -z "$HAVE_DEF" ]; then
+	say "  - image definition $DEF (publisher $OWNER, offer $PROJECT, sku $ROW-$RAW_ARCH; Linux, V2, $AZ_ARCH, Specialized${IMAGE_FEATURES:+, $IMAGE_FEATURES})"
+else
+	say "  - image definition $DEF exists"
+fi
+say "  - image version $VERSION with $REPLICAS replica(s) in each of: $TARGET_REGIONS, tag sha256=$ISHA"
+say "                                              [recurring: Standard HDD snapshot storage of the used size, per replica and per region ($NREG region(s))]"
+if [ "$VISIBILITY" = public ]; then
+	say "  - public for every Azure user, with the gallery's prefix, publisher URL, support address and legal URL shown to them"
+fi
+say "To remove: az sig image-version delete (prune-azure.sh), az sig image-definition delete, az sig share reset, az sig delete."
 say ""
 publish_gate
-
-az_() { run az "$@" --subscription "$SUBSCRIPTION" --only-show-errors; }
 
 # 1. fixed VHD (rig: azure/vhd.py)
 [ -n "$DRY_RUN" ] || mkdir -p "$STATE"
 run python3 "$REPO/scripts/baremetal/azure/vhd.py" "$IMG" "$VHD"
 
 # 2. resource group, storage account, page blob (rig: azure/2-upload.sh)
-az_ group create --name "$RG" --location "$LOCATION" --tags "purpose=$(safe "$PROJECT")-images" -o none
+[ -n "$(azq group show --name "$RG" --query name -o tsv)" ] ||
+	az_ group create --name "$RG" --location "$LOCATION" --tags "purpose=$(safe "$PROJECT")-images" -o none
 [ -n "$DRY_RUN" ] || printf '%s\n' "$SA" > "$STATE/azure-storage"
 az_ storage account create -g "$RG" -n "$SA" -l "$LOCATION" --sku Standard_LRS --kind StorageV2 \
 	--min-tls-version TLS1_2 --allow-blob-public-access false -o none
@@ -89,35 +135,47 @@ if [ -z "$DRY_RUN" ]; then export AZURE_STORAGE_ACCOUNT="$SA" AZURE_STORAGE_KEY=
 az_ storage container create --name vhds -o none
 az_ storage blob upload --container-name vhds --name "${RAWNAME%.img}.vhd" --file "$VHD" --type page --overwrite -o none
 
-# 3. gallery, definition, version
-if [ "$VISIBILITY" = public ]; then
-	az_ sig create -g "$RG" --gallery-name "$GALLERY" -l "$LOCATION" --permissions community \
-		--publisher-uri "$PUBLISHER_URI" --publisher-email "$PUBLISHER_EMAIL" --eula "$EULA_URL" \
-		--public-name-prefix "$PUBLIC_PREFIX" -o none
-else
-	az_ sig create -g "$RG" --gallery-name "$GALLERY" -l "$LOCATION" -o none
+# 3. gallery (once), definition (once per row and arch), version
+if [ -z "$HAVE_GALLERY" ]; then
+	if [ "$VISIBILITY" = public ]; then
+		az_ sig create -g "$RG" --gallery-name "$GALLERY" -l "$LOCATION" --permissions community \
+			--publisher-uri "$PUBLISHER_URI" --publisher-email "$PUBLISHER_EMAIL" --eula "$EULA_URL" \
+			--public-name-prefix "$PUBLIC_PREFIX" -o none
+	else
+		az_ sig create -g "$RG" --gallery-name "$GALLERY" -l "$LOCATION" -o none
+	fi
 fi
-set -- sig image-definition create -g "$RG" --gallery-name "$GALLERY" --gallery-image-definition "$DEF" -l "$LOCATION" \
-	--publisher "$OWNER" --offer "$PROJECT" --sku "$ROW$([ "$RAW_ARCH" = arm64 ] || echo "-$RAW_ARCH")" --os-type Linux --os-state Specialized \
-	--hyper-v-generation V2 --architecture "$AZ_ARCH" \
-	--description "$PROJECT, $R_MODEL $R_QUANT, no operating system" -o none
-[ -n "$IMAGE_FEATURES" ] && set -- "$@" --features "$IMAGE_FEATURES"
-az_ "$@"
+if [ -z "$HAVE_DEF" ]; then
+	set -- sig image-definition create -g "$RG" --gallery-name "$GALLERY" --gallery-image-definition "$DEF" -l "$LOCATION" \
+		--publisher "$OWNER" --offer "$PROJECT" --sku "$ROW-$RAW_ARCH" --os-type Linux --os-state Specialized \
+		--hyper-v-generation V2 --architecture "$AZ_ARCH" \
+		--description "$PROJECT, $R_MODEL $R_QUANT, no operating system" -o none
+	[ -n "$IMAGE_FEATURES" ] && set -- "$@" --features "$IMAGE_FEATURES"
+	az_ "$@"
+fi
 # shellcheck disable=SC2086
 az_ sig image-version create -g "$RG" --gallery-name "$GALLERY" --gallery-image-definition "$DEF" \
 	--gallery-image-version "$VERSION" -l "$LOCATION" --os-vhd-storage-account "$SA" --os-vhd-uri "$BLOB" \
-	--target-regions $TARGET_REGIONS --replica-count "$REPLICAS" -o none
+	--target-regions $TARGET_REGIONS --replica-count "$REPLICAS" --tags "sha256=$ISHA" "release=v$VERSION" -o none
 
-# 4. the upload is no longer needed
+# 4. the upload is no longer needed: the version holds its own copy
 az_ storage account delete -g "$RG" -n "$SA" --yes -o none
 [ -n "$DRY_RUN" ] || : > "$STATE/azure-storage"
 
 # 5. public
+cap VID az sig image-version show -g "$RG" --gallery-name "$GALLERY" --gallery-image-definition "$DEF" \
+	--gallery-image-version "$VERSION" --query id -o tsv --subscription "$SUBSCRIPTION" --only-show-errors
+OUTF="$IMG.azure.txt"
 if [ "$VISIBILITY" = public ]; then
-	az_ sig share enable-community -g "$RG" --gallery-name "$GALLERY" -o none
+	if [ "$SHARED" != Community ]; then
+		az_ sig share enable-community -g "$RG" --gallery-name "$GALLERY" -o none
+	fi
 	cap PUBNAME az sig show -g "$RG" --gallery-name "$GALLERY" --sharing-profile \
 		--query 'sharingProfile.communityGalleryInfo.publicNames[0]' -o tsv --subscription "$SUBSCRIPTION" --only-show-errors
-	say "community gallery $PUBNAME: /CommunityGalleries/$PUBNAME/Images/$DEF/Versions/$VERSION"
+	PUBID="/CommunityGalleries/$PUBNAME/Images/$DEF/Versions/$VERSION"
+	say "community gallery $PUBNAME: $PUBID"
+	[ -n "$DRY_RUN" ] || printf '%s\t%s\t%s\n' "$TARGET_REGIONS" "$PUBID" "sha256=$ISHA" > "$OUTF"
 else
-	say "gallery $GALLERY: image $DEF version $VERSION (private)"
+	say "gallery $GALLERY: image $DEF version $VERSION (private): $VID"
+	[ -n "$DRY_RUN" ] || printf '%s\t%s\t%s\n' "$TARGET_REGIONS" "$VID" "sha256=$ISHA" > "$OUTF"
 fi

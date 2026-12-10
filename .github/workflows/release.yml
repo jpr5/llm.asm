@@ -7,8 +7,9 @@ name: Release images
 # architectures and asks it the request its model answers, builds, signs and
 # attaches the raw bare-metal images (arm64 and x86-64) to the draft GitHub
 # release of the tag, makes AMIs of them and as many public as the account's
-# quota allows, boots one per architecture, removes the AMIs of all but the
-# newest ten releases, builds the import image (your own AMI), publishes
+# quota allows, makes public Azure gallery image versions and Compute Engine
+# images of them, boots one per architecture on each cloud, removes the
+# images of all but the newest ten releases, builds the import image (your own AMI), publishes
 # the release once all of that passed, and updates the image list of the
 # site (gh-pages). It runs only
 # when started by hand or by a tag v*, and does nothing unless the repository
@@ -28,6 +29,20 @@ name: Release images
 #   DIST_AMI_REGIONS        regions that get the AMI, space separated (first: home region;
 #                           default and current setting: us-west-2)
 #   DIST_AMI_KEEP           release versions whose AMIs the prune job keeps (default 10)
+#   DIST_IMAGE_KEEP         release versions kept in the Azure gallery and the Google
+#                           project (default: DIST_AMI_KEEP, else 10)
+#   DIST_AZURE_CLIENT_ID    app registration federated with this repository's tags;
+#                           with DIST_AZURE_TENANT_ID and DIST_AZURE_SUBSCRIPTION_ID it
+#                           turns the Azure jobs on
+#   DIST_AZURE_RG, DIST_AZURE_GALLERY, DIST_AZURE_LOCATION   the community gallery
+#                           (default tie-images, tie_images, westus2)
+#   DIST_AZURE_BOOT_RG      resource group of the boot test's VM (default tie-boot)
+#   DIST_GCP_WIF_PROVIDER   workload identity provider of this repository's tags; with
+#                           DIST_GCP_SERVICE_ACCOUNT and DIST_GCP_PROJECT it turns the
+#                           Google Cloud jobs on
+#   DIST_GCP_LOCATION, DIST_GCP_BUCKET, DIST_GCP_ZONE   image storage location (default us),
+#                           upload bucket (default tie-images-PROJECT), boot zone
+#                           (default us-central1-a)
 # Optional secrets: REGISTRY_USERNAME / REGISTRY_PASSWORD (a canonical registry
 # other than ghcr.io), DOCKERHUB_USERNAME / DOCKERHUB_TOKEN, HF_TOKEN.
 #
@@ -980,12 +995,281 @@ jobs:
       - name: Prune
         run: PUBLISH=yes sh scripts/dist/prune-amis.sh us-west-2 us-east-1 eu-west-1
 
+  # Azure and Google Cloud: the same raw images as public cloud images, once
+  # the raw jobs attached them to the draft release. Each job downloads the
+  # file from the draft, checks it as a user would (sha256 and this run's
+  # signature), and publishes it: an image version <version> of the image
+  # definition <project>-<row>-<arch> in the community gallery
+  # (publish-azure.sh), an image <project>-<row>-v<version>-<arch> (dots and
+  # underscores as hyphens) in the family <project>-<row>-<arch>, shared with
+  # allAuthenticatedUsers (publish-gcp.sh). Each cloud is skipped while its
+  # repository variables are unset. The community gallery itself is made once
+  # by hand (publish-azure.sh CREATE_GALLERY=yes), never by a release.
+  azure:
+    name: azure ${{ matrix.row }} ${{ matrix.arch }}
+    needs: [plan, raw]
+    if: >-
+      !cancelled() && github.ref_type == 'tag' && vars.DIST_AZURE_CLIENT_ID != '' &&
+      needs.raw.result == 'success'
+    environment: tie-release   # the federated credential's subject; tags v* only
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write      # read the draft release's assets, upload the image list
+      id-token: write      # Azure workload identity federation
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.raw) }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      ROW: ${{ matrix.row }}
+      RAW_ARCH: ${{ matrix.arch }}
+      SUBSCRIPTION: ${{ vars.DIST_AZURE_SUBSCRIPTION_ID }}
+      RG: ${{ vars.DIST_AZURE_RG || 'tie-images' }}
+      GALLERY: ${{ vars.DIST_AZURE_GALLERY || 'tie_images' }}
+      LOCATION: ${{ vars.DIST_AZURE_LOCATION || 'westus2' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - name: Tools (mtools reads LLM.CFG)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mtools
+      - name: The raw image from the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: sh scripts/dist/fetch-raw.sh "$ROW"
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.DIST_AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.DIST_AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.DIST_AZURE_SUBSCRIPTION_ID }}
+      - name: Image version in the community gallery
+        run: |
+          CERT_IDENTITY_REGEXP="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
+          export CERT_IDENTITY_REGEXP
+          VISIBILITY=public PUBLISH=yes sh scripts/dist/publish-azure.sh "$ROW"
+      - name: Image list to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          f="build/dist/$ROW/raw/$PROJECT-$ROW-v$VERSION-$RAW_ARCH.img.azure.txt"
+          gh release upload "v$VERSION" --clobber "$f"
+          { echo '```'; cat "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  gcp:
+    name: gcp ${{ matrix.row }} ${{ matrix.arch }}
+    needs: [plan, raw]
+    if: >-
+      !cancelled() && github.ref_type == 'tag' && vars.DIST_GCP_WIF_PROVIDER != '' &&
+      needs.raw.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write      # read the draft release's assets, upload the image list
+      id-token: write      # Google workload identity federation
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.raw) }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      ROW: ${{ matrix.row }}
+      RAW_ARCH: ${{ matrix.arch }}
+      GCP_PROJECT: ${{ vars.DIST_GCP_PROJECT }}
+      GCP_LOCATION: ${{ vars.DIST_GCP_LOCATION || 'us' }}
+      BUCKET: ${{ vars.DIST_GCP_BUCKET }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - name: Tools (mtools reads LLM.CFG)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mtools
+      - name: The raw image from the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: sh scripts/dist/fetch-raw.sh "$ROW"
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.DIST_GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.DIST_GCP_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+      - name: Image in its family, shared with every Google Cloud user
+        run: |
+          CERT_IDENTITY_REGEXP="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
+          export CERT_IDENTITY_REGEXP
+          [ -n "$BUCKET" ] || unset BUCKET
+          VISIBILITY=public PUBLISH=yes sh scripts/dist/publish-gcp.sh "$ROW"
+      - name: Image list to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          f="build/dist/$ROW/raw/$PROJECT-$ROW-v$VERSION-$RAW_ARCH.img.gcp.txt"
+          gh release upload "v$VERSION" --clobber "$f"
+          { echo '```'; cat "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  # Boots the new public image of one row per architecture by its public
+  # name, as a user would (Qwen3-0.6B where the release has it), and waits
+  # for an answer and a 401 without the token (boot-azure.sh, boot-gcp.sh).
+  # Everything the boot made is deleted whatever happens.
+  boot-azure:
+    name: boot on azure ${{ matrix.arch }}
+    needs: [plan, azure]
+    if: >-
+      !cancelled() && github.ref_type == 'tag' && vars.DIST_AZURE_CLIENT_ID != '' &&
+      needs.azure.result == 'success'
+    environment: tie-release   # the federated credential's subject; tags v* only
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write      # Azure workload identity federation
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.boot) }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      ROW: ${{ matrix.row }}
+      RAW_ARCH: ${{ matrix.arch }}
+      SUBSCRIPTION: ${{ vars.DIST_AZURE_SUBSCRIPTION_ID }}
+      LOCATION: ${{ vars.DIST_AZURE_LOCATION || 'westus2' }}
+      RG: ${{ vars.DIST_AZURE_BOOT_RG || 'tie-boot' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.DIST_AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.DIST_AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.DIST_AZURE_SUBSCRIPTION_ID }}
+      - name: Boot by the public name
+        env:
+          GALLERY_RG: ${{ vars.DIST_AZURE_RG || 'tie-images' }}
+          GALLERY: ${{ vars.DIST_AZURE_GALLERY || 'tie_images' }}
+        run: |
+          PUB=$(az sig show -g "$GALLERY_RG" --gallery-name "$GALLERY" --sharing-profile \
+                --query 'sharingProfile.communityGalleryInfo.publicNames[0]' -o tsv --subscription "$SUBSCRIPTION")
+          sh scripts/dist/boot-azure.sh "$ROW" "/CommunityGalleries/$PUB/Images/$PROJECT-$ROW-$RAW_ARCH/Versions/$VERSION"
+
+  boot-gcp:
+    name: boot on gcp ${{ matrix.arch }}
+    needs: [plan, gcp]
+    if: >-
+      !cancelled() && github.ref_type == 'tag' && vars.DIST_GCP_WIF_PROVIDER != '' &&
+      needs.gcp.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write      # Google workload identity federation
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.boot) }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      ROW: ${{ matrix.row }}
+      RAW_ARCH: ${{ matrix.arch }}
+      GCP_PROJECT: ${{ vars.DIST_GCP_PROJECT }}
+      ZONE: ${{ vars.DIST_GCP_ZONE || 'us-central1-a' }}
+      FIREWALL_TAG: tie-boot      # the standing rule that admits IAP's range on 8080
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.DIST_GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.DIST_GCP_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+      - name: Boot by the public name
+        run: |
+          NAME=$(printf '%s' "$PROJECT-$ROW-v$VERSION-$RAW_ARCH" | tr 'A-Z._' 'a-z--')
+          sh scripts/dist/boot-gcp.sh "$ROW" "projects/$GCP_PROJECT/global/images/$NAME"
+
+  # Once the new images answered: keep the newest DIST_IMAGE_KEEP (10) release
+  # versions of each image definition and family, and this release's; delete
+  # the rest (prune-azure.sh, prune-gcp.sh). A failure here does not hold
+  # back the release.
+  prune-azure:
+    name: prune old Azure image versions
+    needs: [plan, azure, boot-azure]
+    if: >-
+      !cancelled() && github.ref_type == 'tag' && vars.DIST_AZURE_CLIENT_ID != '' &&
+      needs.azure.result == 'success' && needs.boot-azure.result == 'success'
+    environment: tie-release   # the federated credential's subject; tags v* only
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: prune-azure
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      KEEP: ${{ vars.DIST_IMAGE_KEEP || vars.DIST_AMI_KEEP || '10' }}
+      SUBSCRIPTION: ${{ vars.DIST_AZURE_SUBSCRIPTION_ID }}
+      RG: ${{ vars.DIST_AZURE_RG || 'tie-images' }}
+      GALLERY: ${{ vars.DIST_AZURE_GALLERY || 'tie_images' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.DIST_AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.DIST_AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.DIST_AZURE_SUBSCRIPTION_ID }}
+      - name: Prune
+        run: PUBLISH=yes sh scripts/dist/prune-azure.sh
+
+  prune-gcp:
+    name: prune old Compute Engine images
+    needs: [plan, gcp, boot-gcp]
+    if: >-
+      !cancelled() && github.ref_type == 'tag' && vars.DIST_GCP_WIF_PROVIDER != '' &&
+      needs.gcp.result == 'success' && needs.boot-gcp.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: prune-gcp
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      KEEP: ${{ vars.DIST_IMAGE_KEEP || vars.DIST_AMI_KEEP || '10' }}
+      GCP_PROJECT: ${{ vars.DIST_GCP_PROJECT }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ vars.DIST_GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.DIST_GCP_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+      - name: Prune
+        run: PUBLISH=yes sh scripts/dist/prune-gcp.sh
+
   # Publishes the draft release once every image, smoke and raw job passed
-  # and the AMIs answered (or no AMI was made: no DIST_AMI_ROLE_ARN). A draft whose
-  # notes are still a placeholder gets GitHub's generated notes.
+  # and the AMIs, the Azure image versions and the Compute Engine images
+  # answered (a cloud whose variables are unset makes no image and does not
+  # count). A draft whose notes are still a placeholder gets GitHub's
+  # generated notes.
   publish:
     name: publish the release
-    needs: [plan, image, smoke, importer, draft, raw, public, boot]
+    needs: [plan, image, smoke, importer, draft, raw, public, boot, azure, boot-azure, gcp, boot-gcp]
     if: >-
       !cancelled() && github.ref_type == 'tag' &&
       needs.plan.result == 'success' && needs.draft.result == 'success' &&
@@ -994,7 +1278,11 @@ jobs:
       (needs.importer.result == 'success' || needs.importer.result == 'skipped') &&
       needs.raw.result == 'success' &&
       (needs.public.result == 'success' || (needs.public.result == 'skipped' && vars.DIST_AMI_ROLE_ARN == '')) &&
-      (needs.boot.result == 'success' || (needs.boot.result == 'skipped' && vars.DIST_AMI_ROLE_ARN == ''))
+      (needs.boot.result == 'success' || (needs.boot.result == 'skipped' && vars.DIST_AMI_ROLE_ARN == '')) &&
+      (needs.azure.result == 'success' || (needs.azure.result == 'skipped' && vars.DIST_AZURE_CLIENT_ID == '')) &&
+      (needs.boot-azure.result == 'success' || (needs.boot-azure.result == 'skipped' && vars.DIST_AZURE_CLIENT_ID == '')) &&
+      (needs.gcp.result == 'success' || (needs.gcp.result == 'skipped' && vars.DIST_GCP_WIF_PROVIDER == '')) &&
+      (needs.boot-gcp.result == 'success' || (needs.boot-gcp.result == 'skipped' && vars.DIST_GCP_WIF_PROVIDER == ''))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

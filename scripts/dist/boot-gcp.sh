@@ -1,0 +1,133 @@
+#!/bin/sh
+# boot-gcp.sh ROW IMAGE -- boot a Compute Engine image of a row as a user
+# would and wait for its answer (smoke.sh), then delete everything it made.
+# IMAGE is an image or family path: projects/P/global/images/NAME or
+# projects/P/global/images/family/FAMILY.
+#
+#   GCP_PROJECT    the project that pays for the test instance (required)
+#   ZONE           default us-central1-a
+#   RAW_ARCH       arm64 (default) or amd64: picks the default machine type
+#   MACHINE_TYPE   default c4a-standard-2 (Axion, gVNIC) for arm64,
+#                  n2-standard-2 (Intel, virtio-net) for amd64
+#   NETWORK        default "default"
+#   EXTERNAL_IP=1  give the instance an external address and open port 8080
+#                  to MYIP only; otherwise (default) the port is reached
+#                  through an IAP TCP tunnel and the firewall rule admits
+#                  IAP's range only (35.235.240.0/20), which works where an
+#                  organisation policy forbids external addresses
+#   FIREWALL_TAG   the network tag of a standing firewall rule that admits
+#                  port 8080 (the release's: tie-boot, from IAP's range); the
+#                  instance gets that tag and no rule is made or deleted.
+#                  Unset: a rule for this run only
+#   WAIT           seconds smoke.sh waits for the answer (default 600)
+#
+# The instance: no service account, no SSH key, Secure Boot off (the image
+# is not signed), TIE_TOKEN=<random> in the user-data attribute, and a
+# maximum run time of an hour after which Compute Engine deletes it whatever
+# happens here.
+. "$(dirname "$0")/config.sh"
+[ $# -eq 2 ] || die "usage: boot-gcp.sh ROW IMAGE"
+row "$1"
+IMAGE=$2
+: "${PROJECT:=tie}"
+need_var GCP_PROJECT "the Google Cloud project id"
+: "${ZONE:=us-central1-a}"
+: "${RAW_ARCH:=arm64}"
+: "${NETWORK:=default}"
+: "${EXTERNAL_IP:=}"
+: "${TUNNEL_PORT:=18080}"
+: "${FIREWALL_TAG:=}"
+case $RAW_ARCH in
+arm64) : "${MACHINE_TYPE:=c4a-standard-2}"; NIC_TYPE=GVNIC ;;
+amd64) : "${MACHINE_TYPE:=n2-standard-2}"; NIC_TYPE=VIRTIO_NET ;;
+*) die "RAW_ARCH is arm64 or amd64" ;;
+esac
+case $MACHINE_TYPE in
+n1-*|n2-*|n2d-*|e2-*|c2-*|c2d-*|t2a-*) DISK=pd-balanced ;;
+*) DISK=hyperdisk-balanced ;;
+esac
+need_tool gcloud "the Google Cloud CLI"
+need_tool openssl
+export CLOUDSDK_CORE_PROJECT="$GCP_PROJECT" CLOUDSDK_CORE_DISABLE_PROMPTS=1
+N="$(safe "$PROJECT")-boot-$(date +%s)-$$"
+SUMMARY=${GITHUB_STEP_SUMMARY:-/dev/null}
+TPID=""
+g() { gcloud "$@" --project "$GCP_PROJECT"; }
+
+cleanup() {
+	set +e
+	[ -z "$TPID" ] || { kill "$TPID" 2>/dev/null; wait "$TPID" 2>/dev/null; }
+	say "removing $N ..."
+	g compute instances delete "$N" --zone "$ZONE" --quiet 2>/dev/null
+	[ -n "$FIREWALL_TAG" ] || g compute firewall-rules delete "$N" --quiet 2>/dev/null
+	left=$(g compute instances list --filter="name=$N" --format='value(name)' 2>/dev/null)
+	left="$left$(g compute firewall-rules list --filter="name=$N" --format='value(name)' 2>/dev/null)"
+	[ -z "$left" ] || { say "::error::left behind: $left"; return 1; }
+	return 0
+}
+on_exit() { rc=$?; cleanup || rc=1; exit $rc; }
+trap on_exit EXIT
+
+TOKEN=$(openssl rand -hex 16)
+[ -z "${GITHUB_ACTIONS:-}" ] || echo "::add-mask::$TOKEN"
+UD=$(mktemp "${TMPDIR:-/tmp}/userdata.XXXXXX")
+printf 'TIE_TOKEN=%s\n' "$TOKEN" > "$UD"
+
+if [ -n "$EXTERNAL_IP" ]; then
+	: "${MYIP:=$(curl -fsS https://checkip.amazonaws.com)}"
+	FROM="$MYIP/32" NIC="network=$NETWORK,nic-type=$NIC_TYPE"
+else
+	FROM=35.235.240.0/20 NIC="network=$NETWORK,nic-type=$NIC_TYPE,no-address"
+fi
+say "boot-gcp: $IMAGE on $MACHINE_TYPE in $ZONE as $N"
+if [ -n "$FIREWALL_TAG" ]; then
+	TAG=$FIREWALL_TAG
+else
+	TAG=$N
+	g compute firewall-rules create "$N" --network "$NETWORK" --direction INGRESS --allow tcp:8080 \
+		--source-ranges "$FROM" --target-tags "$N" --description "$PROJECT boot test: HTTP from $FROM" >/dev/null
+fi
+T0=$(date +%s)
+g compute instances create "$N" --zone "$ZONE" --machine-type "$MACHINE_TYPE" --image "$IMAGE" \
+	--boot-disk-size 10GB --boot-disk-type "$DISK" --network-interface "$NIC" --tags "$TAG" \
+	--no-service-account --no-scopes --no-shielded-secure-boot \
+	--max-run-duration=3600s --instance-termination-action=DELETE \
+	--labels "purpose=$(safe "$PROJECT")-boot" --metadata-from-file "user-data=$UD" >/dev/null
+rm -f "$UD"
+say "$N created ($(( $(date +%s) - T0 )) s)"
+
+if [ -n "$EXTERNAL_IP" ]; then
+	IP=$(g compute instances describe "$N" --zone "$ZONE" --format='value(networkInterfaces[0].accessConfigs[0].natIP)')
+	URL="http://$IP:8080"
+else
+	# IAP does not know a new instance at once and refuses while nothing
+	# listens: the tunnel is opened again until the port answers
+	URL="http://localhost:$TUNNEL_PORT"
+	END=$(( $(date +%s) + ${WAIT:-600} ))
+	LOG=$(mktemp "${TMPDIR:-/tmp}/iap.XXXXXX")
+	while :; do
+		gcloud compute start-iap-tunnel "$N" 8080 --local-host-port "localhost:$TUNNEL_PORT" \
+			--zone "$ZONE" --project "$GCP_PROJECT" > "$LOG" 2>&1 &
+		TPID=$!
+		i=0
+		while [ $i -lt 20 ] && kill -0 "$TPID" 2>/dev/null; do
+			if curl -s -m 5 -o /dev/null "$URL/healthz"; then break 2; fi
+			i=$((i + 1)); sleep 3
+		done
+		kill "$TPID" 2>/dev/null; wait "$TPID" 2>/dev/null; TPID=""
+		[ "$(date +%s)" -lt "$END" ] || { sed 's/^/   /' "$LOG"; die "no answer through IAP"; }
+		sleep 10
+	done
+fi
+say "$N reached at $URL ($(( $(date +%s) - T0 )) s after the create started)"
+if TOKEN=$TOKEN sh "$DIST/smoke.sh" "$ROW" "$URL"; then
+	say "answered $(( $(date +%s) - T0 )) s after the create started"
+	echo "### boot $ROW $RAW_ARCH on Google Cloud: $IMAGE answered on $MACHINE_TYPE" >> "$SUMMARY"
+	code=$(curl -s -m 20 -o /dev/null -w '%{http_code}' "$URL/v1/models" || echo 000)
+	[ "$code" = 401 ] || die "/v1/models without the token answered $code, not 401"
+	say "ok: /v1/models without the token -> 401"
+else
+	say "::error::$IMAGE gave no answer"
+	g compute instances get-serial-port-output "$N" --zone "$ZONE" 2>/dev/null | tail -40 || true
+	exit 1
+fi

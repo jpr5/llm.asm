@@ -158,16 +158,36 @@ case "$1 $2" in
 esac
 exit 0
 EOF
-# az, gcloud: every call recorded; a storage key, a gallery's public name
+# az, gcloud: every call recorded; a storage key, a gallery's public name.
+# az: $STUB/az.gallery holds the gallery's sharing (Community, or empty for a
+# private one); no such file: there is no gallery. $STUB/az.defs and
+# $STUB/az.versions.DEF list image definitions and versions (NAME<TAB>STATE).
+# gcloud: $STUB/gcloud.images lists images (NAME<TAB>FAMILY<TAB>STATUS); an
+# image named in $STUB/gcloud.exists exists already.
 cat > "$T/bin/az" <<'EOF'
 #!/bin/sh
 echo "az $*" >> "$STUB/calls"
-case "$1 $2" in "storage account") case "$3" in keys) echo key ;; esac ;; "sig show") echo pub-name ;; esac
+case "$1 $2" in
+"storage account") case "$3" in keys) echo key ;; esac ;;
+"sig show")
+	[ -f "$STUB/az.gallery" ] || exit 3
+	case "$*" in *sharingProfile.permissions*) cat "$STUB/az.gallery" ;; *publicNames*) echo pub-name ;; *) echo gallery ;; esac ;;
+"sig image-definition") case "$3" in list) cat "$STUB/az.defs" 2>/dev/null ;; show) exit 3 ;; esac ;;
+"sig image-version") case "$3" in
+	list) d=$(printf '%s\n' "$*" | sed -n 's/.*--gallery-image-definition \([^ ]*\).*/\1/p'); cat "$STUB/az.versions.$d" 2>/dev/null ;;
+	show) case "$*" in *"--query id"*) echo /subscriptions/s/galleries/g/images/d/versions/v ;; *) exit 3 ;; esac ;;
+	esac ;;
+"group show") exit 3 ;;
+esac
 exit 0
 EOF
 cat > "$T/bin/gcloud" <<'EOF'
 #!/bin/sh
 echo "gcloud $*" >> "$STUB/calls"
+case "$*" in
+"compute images describe "*) grep -qx "$4" "$STUB/gcloud.exists" 2>/dev/null || exit 1 ;;
+"compute images list "*) cat "$STUB/gcloud.images" 2>/dev/null ;;
+esac
 exit 0
 EOF
 # gh: release view answers from $STUB/gh.release (first line isDraft, then
@@ -584,15 +604,44 @@ if command -v mkfs.fat >/dev/null && command -v mcopy >/dev/null && command -v s
 	check "publish-aws amd64: AMI named amd64" calls_have "--name tie-$ROW-v0.5.0-amd64"
 	check "publish-aws amd64: uploads the amd64 image" calls_have "s3 cp $RX "
 	reset; ri RAW_ARCH=amd64 STEPS="build pack"
-	: > "$STUB/calls"; runs env RAW_ARCH=amd64 SUBSCRIPTION=s PUBLISH=yes VISIBILITY=private sh "$D/publish-azure.sh" "$ROW"
+	: > "$STUB/calls"; runs env RAW_ARCH=amd64 SUBSCRIPTION=s PUBLISH=yes VISIBILITY=private CREATE_GALLERY=yes sh "$D/publish-azure.sh" "$ROW"
 	check "publish-azure amd64: published" rc_is 0
-	check "publish-azure amd64: x64 generation 2 definition" calls_re "sig image-definition create .*--gallery-image-definition tie-[a-z0-9-]*-amd64 .*--hyper-v-generation V2 --architecture x64"
+	check "publish-azure amd64: x64 generation 2 definition" calls_have "sig image-definition create -g tie-images --gallery-name tie_images --gallery-image-definition tie-$ROW-amd64 "
+	check "publish-azure amd64: x64, generation 2" calls_re "sig image-definition create .*--hyper-v-generation V2 --architecture x64"
+	check "publish-azure amd64: SCSI and NVMe by default" calls_have "--features DiskControllerTypes=SCSI,NVMe"
 	check "publish-azure amd64: its own sku" calls_have "--sku $ROW-amd64 "
+	check "publish-azure amd64: a private gallery" calls_re "sig create -g tie-images --gallery-name tie_images -l westus2 -o none"
+	check "publish-azure amd64: the sha256 as a tag" calls_re "image-version create .*--tags sha256=[0-9a-f]\{64\} release=v0.5.0"
+	check "publish-azure amd64: the upload is deleted" calls_have "storage account delete"
+	check "publish-azure amd64: the id for the release" grep -q "/versions/v" "$RX.azure.txt"
+	: > "$STUB/calls"; runs env RAW_ARCH=amd64 SUBSCRIPTION=s PUBLISH=yes VISIBILITY=private sh "$D/publish-azure.sh" "$ROW"
+	check "publish-azure: no gallery and no CREATE_GALLERY: refused" rc_not0
+	check "publish-azure: no gallery: nothing created" calls_lack " create "
+	touch "$STUB/az.gallery"
+	: > "$STUB/calls"; runs env RAW_ARCH=amd64 SUBSCRIPTION=s PUBLISH=yes sh "$D/publish-azure.sh" "$ROW"
+	check "publish-azure: public into a gallery that is not shared: refused" rc_not0
+	echo Community > "$STUB/az.gallery"
+	: > "$STUB/calls"; runs env RAW_ARCH=amd64 SUBSCRIPTION=s PUBLISH=yes sh "$D/publish-azure.sh" "$ROW"
+	check "publish-azure: public into the community gallery" rc_is 0
+	check "publish-azure: the gallery is not made again" calls_lack "sig create"
+	check "publish-azure: no second share" calls_lack "enable-community"
+	check "publish-azure: the community id for the release" grep -q "^westus2	/CommunityGalleries/pub-name/Images/tie-$ROW-amd64/Versions/0.5.0	sha256=" "$RX.azure.txt"
+	: > "$STUB/calls"; runs env VERSION=0.5.0-rc1 RAW_ARCH=amd64 SUBSCRIPTION=s PUBLISH=yes sh "$D/publish-azure.sh" "$ROW"
+	check "publish-azure: a version with a suffix: refused" rc_not0
 	reset; ri RAW_ARCH=amd64 STEPS="build pack"
 	: > "$STUB/calls"; runs env RAW_ARCH=amd64 GCP_PROJECT=p PUBLISH=yes VISIBILITY=private sh "$D/publish-gcp.sh" "$ROW"
 	check "publish-gcp amd64: published" rc_is 0
-	check "publish-gcp amd64: X86_64 UEFI image, no gVNIC feature" calls_re "compute images create tie-[a-z0-9-]*-v0-5-0-amd64 .*--architecture X86_64 --guest-os-features UEFI_COMPATIBLE --family"
-	check "publish-gcp amd64: family ends in -amd64" calls_re "--family [^ ]*-amd64 "
+	check "publish-gcp amd64: X86_64 UEFI image, no gVNIC feature" calls_re "compute images create tie-qwen3-0-6b-q8-0-v0-5-0-amd64 .*--architecture X86_64 --guest-os-features UEFI_COMPATIBLE --family"
+	check "publish-gcp amd64: family of the row and arch" calls_have "--family tie-qwen3-0-6b-q8-0-amd64 "
+	check "publish-gcp amd64: private: no IAM binding" calls_lack "add-iam-policy-binding"
+	check "publish-gcp amd64: the sha256 in the description" calls_re "raw image sha256 [0-9a-f]\{64\}"
+	check "publish-gcp amd64: the paths for the release" grep -q "family/tie-qwen3-0-6b-q8-0-amd64" "$RX.gcp.txt"
+	: > "$STUB/calls"; runs env RAW_ARCH=amd64 GCP_PROJECT=p PUBLISH=yes sh "$D/publish-gcp.sh" "$ROW"
+	check "publish-gcp amd64: public: allAuthenticatedUsers" calls_have "add-iam-policy-binding tie-qwen3-0-6b-q8-0-v0-5-0-amd64 --member=allAuthenticatedUsers --role=roles/compute.imageUser"
+	echo tie-qwen3-0-6b-q8-0-v0-5-0-amd64 > "$STUB/gcloud.exists"
+	: > "$STUB/calls"; runs env RAW_ARCH=amd64 GCP_PROJECT=p PUBLISH=yes sh "$D/publish-gcp.sh" "$ROW"
+	check "publish-gcp: an image of that name exists: refused" rc_not0
+	check "publish-gcp: exists: nothing created" calls_lack "images create"
 
 	# cfg_gate: CR ends a line (platform/cfg.s reads it so); no readable LLM.CFG
 	mkimg crtoken.img "$(printf 'trace=0\rtoken=s3cret')"
@@ -1022,6 +1071,37 @@ rm -f "$G/hooks/pre-receive"
 echo dirty > "$T/pages/index.html"
 runs env TAGS_FILE="$T/tags" sh "$D/site-images.sh" "$T/pages"
 check "site-images: a checkout with changes of its own: refused" rc_not0
+
+# --- prune-azure.sh, prune-gcp.sh: newest two versions per definition and family ---
+reset
+printf 'tie-qwen3-0.6b-q8_0-arm64\ntie-qwen3-0.6b-q8_0-amd64\nother-image\n' > "$STUB/az.defs"
+printf '0.5.9\tSucceeded\n0.5.10\tSucceeded\n0.6.0\tSucceeded\n0.4.0\tFailed\n0.3.0\tSucceeded\n' > "$STUB/az.versions.tie-qwen3-0.6b-q8_0-arm64"
+printf '0.6.0\tSucceeded\n0.7.0-rc1\tSucceeded\n' > "$STUB/az.versions.tie-qwen3-0.6b-q8_0-amd64"
+runs env KEEP=2 VERSION=0.3.0 SUBSCRIPTION=s sh "$D/prune-azure.sh"
+check "prune-azure: without PUBLISH=yes nothing is deleted" calls_lack "image-version delete"
+check "prune-azure: plans two deletions" out_has "plan: delete 1 image versions"
+runs env KEEP=2 VERSION=0.6.0 SUBSCRIPTION=s PUBLISH=yes sh "$D/prune-azure.sh"
+check "prune-azure: ran" rc_is 0
+check "prune-azure: 0.5.10 is newer than 0.5.9 (kept)" calls_lack "--gallery-image-version 0.5.10"
+check "prune-azure: 0.5.9 removed" calls_have "--gallery-image-definition tie-qwen3-0.6b-q8_0-arm64 --gallery-image-version 0.5.9"
+check "prune-azure: 0.3.0 removed" calls_have "--gallery-image-version 0.3.0"
+check "prune-azure: a failed version is left alone" calls_lack "--gallery-image-version 0.4.0"
+check "prune-azure: a version with a suffix is left alone" out_has "not X.Y.Z: 0.7.0-rc1"
+check "prune-azure: another definition is left alone" out_has "not a tie image: other-image"
+check "prune-azure: KEEP defaults to 10" sh -c "env VERSION=0.6.0 SUBSCRIPTION=s sh '$D/prune-azure.sh' | grep -q 'newest 10 versions'"
+
+reset
+printf 'tie-qwen3-0-6b-q8-0-v0-5-9-arm64\ttie-qwen3-0-6b-q8-0-arm64\tREADY\ntie-qwen3-0-6b-q8-0-v0-5-10-arm64\ttie-qwen3-0-6b-q8-0-arm64\tREADY\ntie-qwen3-0-6b-q8-0-v0-6-0-arm64\ttie-qwen3-0-6b-q8-0-arm64\tREADY\ntie-qwen3-0-6b-q8-0-v0-4-0-arm64\ttie-qwen3-0-6b-q8-0-arm64\tPENDING\ntie-qwen3-0-6b-q8-0-v0-3-0-arm64\ttie-qwen3-0-6b-q8-0-arm64\tREADY\ntie-qwen3-0-6b-q8-0-v0-3-0-amd64\ttie-qwen3-0-6b-q8-0-amd64\tREADY\ntie-hand-made\t\tREADY\n' > "$STUB/gcloud.images"
+runs env KEEP=2 VERSION=0.6.0 GCP_PROJECT=p PUBLISH=yes sh "$D/prune-gcp.sh"
+check "prune-gcp: ran" rc_is 0
+check "prune-gcp: 0.5.10 is newer than 0.5.9 (kept)" calls_lack "delete tie-qwen3-0-6b-q8-0-v0-5-10-arm64"
+check "prune-gcp: 0.5.9 removed" calls_have "compute images delete tie-qwen3-0-6b-q8-0-v0-5-9-arm64"
+check "prune-gcp: 0.3.0 arm64 removed" calls_have "compute images delete tie-qwen3-0-6b-q8-0-v0-3-0-arm64"
+check "prune-gcp: the only amd64 image kept" calls_lack "delete tie-qwen3-0-6b-q8-0-v0-3-0-amd64"
+check "prune-gcp: a pending image is left alone" calls_lack "delete tie-qwen3-0-6b-q8-0-v0-4-0-arm64"
+check "prune-gcp: another name is left alone" out_has "left alone, name not ...-vX-Y-Z-ARCH: tie-hand-made"
+runs env KEEP=2 VERSION=0.3.0 GCP_PROJECT=p sh "$D/prune-gcp.sh"
+check "prune-gcp: the release being published is kept" out_has "keep tie-qwen3-0-6b-q8-0-v0-3-0-arm64 (the release being published)"
 
 echo "test.sh: $PASS passed, $FAILED failed"
 [ "$FAILED" -eq 0 ]

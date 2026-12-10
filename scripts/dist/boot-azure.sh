@@ -1,0 +1,101 @@
+#!/bin/sh
+# boot-azure.sh ROW IMAGE -- boot a gallery image version of a row as a user
+# would and wait for its answer (smoke.sh), then delete everything it made.
+# IMAGE is the version's id: /subscriptions/.../galleries/G/images/D/versions/V
+# for a private gallery, /CommunityGalleries/NAME/Images/D/Versions/V (or
+# .../Versions/latest) for a community gallery.
+#
+#   SUBSCRIPTION   the Azure subscription that pays for the test VM (required)
+#   RG             an existing resource group for the test VM's resources
+#                  (default <project>-boot); each resource is named for the
+#                  run and deleted at the end, the group is left
+#   LOCATION       region (default westus2; the version must be replicated there)
+#   RAW_ARCH       arm64 (default) or amd64: picks the default size
+#   VM_SIZE        default Standard_D2pls_v5 (Ampere Altra, SCSI) for arm64
+#                  (the Cobalt v6 sizes are not offered to every
+#                  subscription), Standard_D2as_v7 (AMD, NVMe) for amd64
+#   MYIP           the address the HTTP port is opened to (default: this
+#                  machine's public address)
+#   WAIT           seconds smoke.sh waits for the answer (default 600)
+#
+# The VM gets what the image needs: the specialized image as it is, security
+# type Standard (the image is not signed for Secure Boot), accelerated
+# networking off (the image drives the synthetic NIC), the NVMe disk
+# controller on v6 and v7 sizes, and TIE_TOKEN=<random> as user data. The
+# HTTP port 8080 is open to MYIP only.
+. "$(dirname "$0")/config.sh"
+[ $# -eq 2 ] || die "usage: boot-azure.sh ROW IMAGE"
+row "$1"
+IMAGE=$2
+: "${PROJECT:=tie}"
+need_var SUBSCRIPTION "the Azure subscription id"
+: "${RG:=$(safe "$PROJECT")-boot}"
+: "${LOCATION:=westus2}"
+: "${RAW_ARCH:=arm64}"
+case $RAW_ARCH in
+arm64) : "${VM_SIZE:=Standard_D2pls_v5}" ;;
+amd64) : "${VM_SIZE:=Standard_D2as_v7}" ;;
+*) die "RAW_ARCH is arm64 or amd64" ;;
+esac
+need_tool az "the Azure CLI"
+need_tool openssl
+need_tool ssh-keygen
+: "${MYIP:=$(curl -fsS https://checkip.amazonaws.com)}"
+N="$(safe "$PROJECT")-boot-$(date +%s)-$$"
+SUMMARY=${GITHUB_STEP_SUMMARY:-/dev/null}
+az_() { az "$@" --subscription "$SUBSCRIPTION" --only-show-errors; }
+
+cleanup() {
+	set +e
+	rm -rf "${TMPD:-}"
+	say "removing $N ..."
+	az_ vm delete -g "$RG" -n "$N" --yes -o none 2>/dev/null
+	for t in "network public-ip:$N-ip" "network vnet:$N-vnet" "network nsg:$N-nsg"; do
+		az_ ${t%%:*} delete -g "$RG" -n "${t#*:}" -o none 2>/dev/null
+	done
+	az_ disk delete -g "$RG" -n "$N-os" --yes -o none 2>/dev/null
+	left=$(az_ resource list -g "$RG" --query "[?starts_with(name, '$N')].id" -o tsv 2>/dev/null)
+	[ -z "$left" ] || { say "::error::left behind: $left"; return 1; }
+	return 0
+}
+on_exit() { rc=$?; cleanup || rc=1; exit $rc; }
+trap on_exit EXIT
+
+TOKEN=$(openssl rand -hex 16)
+[ -z "${GITHUB_ACTIONS:-}" ] || echo "::add-mask::$TOKEN"
+TMPD=$(mktemp -d "${TMPDIR:-/tmp}/boot-azure.XXXXXX")
+UD="$TMPD/userdata"
+printf 'TIE_TOKEN=%s\n' "$TOKEN" > "$UD"
+# az vm create asks for an SSH key even for a specialized image, then leaves
+# it out of the VM (no OS profile): a throwaway key satisfies it
+ssh-keygen -q -t rsa -b 2048 -N '' -f "$TMPD/key"
+
+set -- -g "$RG" -n "$N" -l "$LOCATION" --size "$VM_SIZE" --image "$IMAGE" --specialized \
+	--security-type Standard --accelerated-networking false \
+	--public-ip-address "$N-ip" --public-ip-sku Standard --vnet-name "$N-vnet" --nsg "$N-nsg" \
+	--os-disk-name "$N-os" --os-disk-delete-option Delete --nic-delete-option Delete \
+	--admin-username tie --ssh-key-values "$TMPD/key.pub" \
+	--user-data "$UD" --tags "purpose=$(safe "$PROJECT")-boot"
+case $VM_SIZE in *_v6|*_v7) set -- "$@" --disk-controller-type NVMe ;; esac
+az_ network nsg create -g "$RG" -n "$N-nsg" -l "$LOCATION" -o none
+az_ network nsg rule create -g "$RG" --nsg-name "$N-nsg" -n http --priority 1000 --direction Inbound --access Allow \
+	--protocol Tcp --source-address-prefixes "$MYIP/32" --destination-port-ranges 8080 -o none
+say "boot-azure: $IMAGE on $VM_SIZE in $LOCATION as $N"
+T0=$(date +%s)
+az_ vm create "$@" -o none
+rm -rf "$TMPD"
+az_ vm boot-diagnostics enable -g "$RG" -n "$N" -o none || true
+IP=$(az_ vm show -d -g "$RG" -n "$N" --query publicIps -o tsv)
+say "$N at $IP ($(( $(date +%s) - T0 )) s to create)"
+if TOKEN=$TOKEN sh "$DIST/smoke.sh" "$ROW" "http://$IP:8080"; then
+	say "answered $(( $(date +%s) - T0 )) s after the create started"
+	echo "### boot $ROW $RAW_ARCH on Azure: $IMAGE answered on $VM_SIZE" >> "$SUMMARY"
+	# without the token the API refuses
+	code=$(curl -s -m 20 -o /dev/null -w '%{http_code}' "http://$IP:8080/v1/models" || echo 000)
+	[ "$code" = 401 ] || die "/v1/models without the token answered $code, not 401"
+	say "ok: /v1/models without the token -> 401"
+else
+	say "::error::$IMAGE gave no answer"
+	az_ vm boot-diagnostics get-boot-log -g "$RG" -n "$N" 2>/dev/null | tail -40 || true
+	exit 1
+fi

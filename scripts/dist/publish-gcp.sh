@@ -7,21 +7,28 @@
 #   GCP_LOCATION      storage location of the image (default us)
 #   BUCKET            bucket for the upload (default <project name>-images-<GCP_PROJECT>;
 #                     created without public access if it does not exist)
-#   FAMILY            image family (default <project>-<model>-<quant>)
+#   FAMILY            image family (default <project>-<row>-<arch>, made safe)
 #   VISIBILITY        public (default) or private
 #   IMG               the image file (default: what raw-image.sh built)
 #   RAW_ARCH          arm64 (default) or amd64: which of the row's raw images;
 #                     amd64 is an X86_64 image without the gVNIC feature, so its
-#                     instances get virtio-net (N1, N2, N2D, E2, C2), named and
-#                     in a family ending in -amd64
+#                     instances get virtio-net (N1, N2, N2D, E2, C2)
 #   CLOUDSDK_CONFIG   gcloud's configuration directory (default: gcloud's own)
+#
+# Names: a Compute Engine name has lower-case letters, digits and hyphens
+# only, so dots and underscores become hyphens: image
+# <project>-<row>-v<version>-<arch> (tie-qwen3-0-6b-q8-0-v0-6-2-arm64) in
+# family <project>-<row>-<arch> (tie-qwen3-0-6b-q8-0-arm64).
 #
 # It reuses the test rig's pieces (scripts/baremetal/gcp/): pack.py packs the
 # image as Compute Engine imports one (disk.raw in a tar.gz, whole GiB, backup
 # GPT at the new end), and the image is created with the rig's parameters:
-# ARM64, UEFI_COMPATIBLE, GVNIC (amd64: X86_64, UEFI_COMPATIBLE). Public means the role Compute Image User
-# for allAuthenticatedUsers on this one image. An organisation policy that
-# restricts sharing to its own domain makes that step fail.
+# ARM64, UEFI_COMPATIBLE, GVNIC (amd64: X86_64, UEFI_COMPATIBLE). Its
+# description carries the raw image's sha256. Public means the role Compute
+# Image User for allAuthenticatedUsers on this one image. An organisation
+# policy that restricts IAM members to its own domain
+# (iam.allowedPolicyMemberDomains) makes that step fail. The image path is
+# written to IMG.gcp.txt for the release.
 . "$(dirname "$0")/config.sh"
 [ $# -eq 1 ] || die "usage: publish-gcp.sh [--dry-run] ROW"
 row "$1"
@@ -32,19 +39,24 @@ need_var GCP_PROJECT "the Google Cloud project id that holds the images"
 : "${BUCKET:=$(safe "$PROJECT")-images-$GCP_PROJECT}"
 raw_image
 if [ "$RAW_ARCH" = amd64 ]; then
-	GCP_ARCH=X86_64 GCP_FEATURES=UEFI_COMPATIBLE SUFFIX=-amd64
+	GCP_ARCH=X86_64 GCP_FEATURES=UEFI_COMPATIBLE
 else
-	GCP_ARCH=ARM64 GCP_FEATURES=UEFI_COMPATIBLE,GVNIC SUFFIX=
+	GCP_ARCH=ARM64 GCP_FEATURES=UEFI_COMPATIBLE,GVNIC
 fi
-: "${FAMILY:=$(safe "$PROJECT-$R_MODEL-$R_QUANT$SUFFIX")}"
+: "${FAMILY:=$(safe "$PROJECT-$ROW-$RAW_ARCH")}"
 need_tool gcloud "the Google Cloud CLI"
 need_tool python3
 export CLOUDSDK_CORE_PROJECT="$GCP_PROJECT" CLOUDSDK_CORE_DISABLE_PROMPTS=1
-NAME=$(safe "$PROJECT-$ROW-v$VERSION$SUFFIX")
+NAME=$(safe "$PROJECT-$ROW-v$VERSION-$RAW_ARCH")
 [ "${#NAME}" -le 63 ] || die "image name $NAME is longer than 63 characters"
+[ "${#FAMILY}" -le 63 ] || die "family $FAMILY is longer than 63 characters"
 STATE="$WORK/publish"
 TAR="$STATE/$NAME.tar.gz"
 OBJ="gs://$BUCKET/dist/$NAME.tar.gz"
+if [ -f "$IMG.sha256" ]; then ISHA=$(cut -d ' ' -f 1 < "$IMG.sha256"); else ISHA="<sha256 of $RAWNAME>"; fi
+if gcloud compute images describe "$NAME" --project "$GCP_PROJECT" --format='value(name)' >/dev/null 2>&1; then
+	die "image $NAME exists in $GCP_PROJECT already (delete it first to publish it again)"
+fi
 
 say "publish-gcp: image $NAME, family $FAMILY, project $GCP_PROJECT ($VISIBILITY)"
 say ""
@@ -52,12 +64,12 @@ say "Would create:"
 say "  - bucket gs://$BUCKET in $GCP_LOCATION, if it does not exist (no public access)   [free while empty]"
 say "  - object $OBJ, deleted again at the end                     [one-time: Cloud Storage]"
 say "  - image $NAME in family $FAMILY, stored in $GCP_LOCATION ($GIB GiB of disk, whole GiB)"
-say "                                                              [recurring: custom image storage, per GB-month]"
+say "                                                              [recurring: custom image storage, per GiB-month]"
 if [ "$VISIBILITY" = public ]; then
 	say "  - IAM binding on that image: allAuthenticatedUsers -> roles/compute.imageUser"
 	say "    any Google Cloud user can then create instances from it; those are billed to them"
 fi
-say "To remove: gcloud compute images delete $NAME --project $GCP_PROJECT (or deprecate it to keep it out of the family)."
+say "To remove: gcloud compute images delete $NAME --project $GCP_PROJECT (prune-gcp.sh)."
 say ""
 publish_gate
 
@@ -79,12 +91,15 @@ g storage cp "$TAR" "$OBJ"
 # 3. image (rig: make_image of gcp/config.sh, plus the family)
 g compute images create "$NAME" --source-uri "$OBJ" --architecture "$GCP_ARCH" \
 	--guest-os-features "$GCP_FEATURES" --family "$FAMILY" --storage-location "$GCP_LOCATION" \
-	--description "$PROJECT $VERSION, $R_MODEL $R_QUANT, no operating system" \
-	--labels "project=$(safe "$PROJECT"),row=$(safe "$ROW"),version=$(safe "v$VERSION")"
+	--description "$PROJECT $VERSION, $R_MODEL $R_QUANT, no operating system, raw image sha256 $ISHA" \
+	--labels "project=$(safe "$PROJECT"),row=$(safe "$ROW"),version=$(safe "v$VERSION"),arch=$RAW_ARCH"
 g storage rm "$OBJ"
+[ -n "$DRY_RUN" ] || rm -f "$TAR"
 
 # 4. public
 if [ "$VISIBILITY" = public ]; then
 	g compute images add-iam-policy-binding "$NAME" --member=allAuthenticatedUsers --role=roles/compute.imageUser
 fi
 say "image projects/$GCP_PROJECT/global/images/$NAME, family projects/$GCP_PROJECT/global/images/family/$FAMILY ($VISIBILITY)"
+[ -n "$DRY_RUN" ] || printf '%s\t%s\t%s\t%s\n' "$GCP_LOCATION" "projects/$GCP_PROJECT/global/images/$NAME" \
+	"projects/$GCP_PROJECT/global/images/family/$FAMILY" "sha256=$ISHA" > "$IMG.gcp.txt"

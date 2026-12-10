@@ -30,12 +30,12 @@ jobs:
         run: sh scripts/check_tree.sh
       - name: Release scripts against stand-ins (make test-dist)
         run: |
-          sudo apt-get update
+          sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends mtools dosfstools gdisk
           make test-dist
       - name: Install toolchain
         run: |
-          sudo apt-get update
+          sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm binutils file
       - name: make all
         run: make all
@@ -92,7 +92,7 @@ jobs:
           cache-dependency-path: server/go.sum
       - name: Install libcrypto headers (the simulator is C)
         run: |
-          sudo apt-get update
+          sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends libssl-dev
       - name: make test-attest
         run: make test-attest
@@ -148,7 +148,7 @@ jobs:
 
       - name: Install toolchain
         run: |
-          sudo apt-get update
+          sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends \
             nasm qemu-system-x86 python3-numpy \
             grub-common grub-pc-bin xorriso mtools
@@ -246,7 +246,7 @@ jobs:
 
       - name: Install toolchain
         run: |
-          sudo apt-get update
+          sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm qemu-system-x86 python3-numpy
 
       - name: Build the OS kernel
@@ -335,7 +335,7 @@ jobs:
 
       - name: Install toolchain
         run: |
-          sudo apt-get update
+          sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
 
       - name: Build the engine and the front end

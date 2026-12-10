@@ -257,7 +257,7 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}   # optional; anonymous download works
         run: |
-          sudo apt-get update
+          sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends python3-numpy
           sh scripts/dist/fetch-weights.sh "$ROW"
 
@@ -443,7 +443,7 @@ jobs:
           BUILD_PLATFORMS: linux/${{ matrix.arch }}
         run: |
           docker run -d --name registry -p 127.0.0.1:80:5000 registry:2
-          sudo apt-get update
+          sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends python3-numpy
           eval "$(sh scripts/dist/fetch-weights.sh "$ROW" | grep -E '^(WEIGHTS|EXTRA_REVISION)=' | sed 's/^/export /')"
           python3 scripts/tie build --row "$ROW" --form server
@@ -748,7 +748,7 @@ jobs:
 
       - name: Tools (cross binutils, nasm, FAT and GPT tools, numpy for the export)
         run: |
-          sudo apt-get update
+          sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends binutils-aarch64-linux-gnu nasm \
             dosfstools mtools gdisk python3-numpy
 
@@ -1051,7 +1051,7 @@ jobs:
           persist-credentials: false
       - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
       - name: Tools (mtools reads LLM.CFG)
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mtools
+        run: sudo sh scripts/ci/apt-update.sh && sudo apt-get install -y --no-install-recommends mtools
       - name: The raw image from the draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1104,7 +1104,7 @@ jobs:
           persist-credentials: false
       - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
       - name: Tools (mtools reads LLM.CFG)
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mtools
+        run: sudo sh scripts/ci/apt-update.sh && sudo apt-get install -y --no-install-recommends mtools
       - name: The raw image from the draft release
         env:
           GH_TOKEN: ${{ github.token }}

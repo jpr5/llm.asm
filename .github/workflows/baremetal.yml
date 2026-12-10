@@ -56,7 +56,7 @@ jobs:
 
       - name: Install toolchain and QEMU
         run: |
-          sudo apt-get update
+          sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends \
             nasm binutils make python3-numpy qemu-system-x86 qemu-user ovmf ipxe-qemu \
             mtools dosfstools gdisk
@@ -117,7 +117,7 @@ jobs:
 
       - name: Install toolchain and QEMU
         run: |
-          sudo apt-get update
+          sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends \
             binutils make python3-numpy qemu-system-arm qemu-efi-aarch64 ipxe-qemu \
             mtools dosfstools gdisk

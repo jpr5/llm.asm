@@ -113,8 +113,9 @@ case " $* " in
 	mkdir -p "$dir/build/a64/bm/asmllm-dual"
 	head -c 4096 /dev/zero > "$dir/build/a64/bm/asmllm-dual/BOOTAA64.EFI" ;;
 *" baremetal-x86 "*)
-	mkdir -p "$dir/build/x86/bm/asmllm"
-	head -c 4096 /dev/zero > "$dir/build/x86/bm/asmllm/BOOTX64.EFI" ;;
+	e=echo; for a in "$@"; do case $a in BMX_ENGINE=*) e=${a#BMX_ENGINE=} ;; esac; done
+	mkdir -p "$dir/build/x86/bm/$e"
+	head -c 4096 /dev/zero > "$dir/build/x86/bm/$e/BOOTX64.EFI" ;;
 esac
 eval "set -- $flags"
 while [ $# -gt 0 ]; do
@@ -287,6 +288,22 @@ runs env VERIFY_WAIT=300 sh "$D/verify.sh" --dry-run "$REF"
 check "verify --dry-run" rc_is 0
 check "verify --dry-run: no cosign call" calls_lack "cosign"
 check "verify --dry-run: says it would wait" out_has "tried again for up to 300 s"
+
+# --- raw-sizes.tsv: a size for every raw row that ships ----------------------
+awk -F '\t' 'NR > 1 && $11 == "yes" && ("," $10 ",") ~ /,raw,/ {print $1}' "$D/models.tsv" > "$T/rawrows"
+while read -r _r; do
+	# shellcheck disable=SC2016
+	check "raw-sizes: $_r has a line" awk -F '\t' -v r="$_r" '$1 == r {f = 1} END {exit !f}' "$D/raw-sizes.tsv"
+done < "$T/rawrows"
+check "raw-sizes: nine fields a line" awk -F '\t' '!/^#/ && NF != 9 {exit 1}' "$D/raw-sizes.tsv"
+check "raw-sizes: every row is in models.tsv" sh -c "for r in \$(awk -F '\t' '!/^#/ && NR > 1 && \$1 != \"row\" {print \$1}' '$D/raw-sizes.tsv'); do awk -F '\t' -v r=\"\$r\" '\$1 == r {f = 1} END {exit !f}' '$D/models.tsv' || exit 1; done"
+# shellcheck disable=SC2016
+_rs() { sh -c '. "$0"; row "$1"; RAW_ARCH=$2; raw_size "$3" && echo "$SIZE"' "$D/config.sh" "$@"; }
+check "raw_size: arm64 AWS of the 0.6B row" [ "$(_rs qwen3-0.6b-q8_0 arm64 aws)" = c7g.large ]
+check "raw_size: amd64 Azure of the 4B row" [ "$(_rs qwen3-4b-q4_k_m amd64 azure)" = Standard_D2as_v7 ]
+check "raw_size: arm64 Azure of the 4B row: 8 GiB" [ "$(_rs qwen3-4b-q4_k_m arm64 azure)" = Standard_D2ps_v5 ]
+check "raw_size: amd64 Google of the Qwen3.5 row" [ "$(_rs qwen3.5-4b-q4_k_m amd64 gcp)" = n2-standard-2 ]
+check "raw_size: a row without a line" [ -z "$(_rs qwen3-4b-q8_0 arm64 aws)" ]
 
 # --- build-push.sh ---------------------------------------------------------
 W="$T/qwen3-0.6b-q8_0.asmbin"
@@ -585,6 +602,7 @@ if command -v mkfs.fat >/dev/null && command -v mcopy >/dev/null && command -v s
 	reset; ri RAW_ARCH=amd64 STEPS="build pack"
 	check "raw-image amd64: built" rc_is 0
 	check "raw-image amd64: through make baremetal-x86" calls_have "baremetal-x86 BMX_ENGINE=asmllm"
+	check "raw-image amd64: the Qwen3 build for a qwen3 row" calls_lack "asmllm-qwen35"
 	check "raw-image amd64: not the arm64 build" calls_lack "baremetal-a64"
 	check "raw-image amd64: image named amd64" [ -s "$RX" ]
 	check "raw-image amd64: boots BOOTX64.EFI" sh -c "MTOOLS_SKIP_CHECK=1 mdir -b -i '$RX@@1048576' ::/EFI/BOOT | grep -q BOOTX64.EFI"
@@ -596,6 +614,12 @@ if command -v mkfs.fat >/dev/null && command -v mcopy >/dev/null && command -v s
 	check "raw-image: an unknown RAW_ARCH: refused" rc_not0
 	reset; runs env WEIGHTS="$RAWW" RAW_ARCH=amd64 sh "$D/raw-image.sh" kev-4b-q8_0
 	check "raw-image: a row without a raw form: refused" rc_not0
+	reset; runs env WEIGHTS="$RAWW" RAW_ARCH=amd64 STEPS=build sh "$D/raw-image.sh" qwen3.5-4b-q4_k_m
+	check "raw-image amd64: a qwen35 row" rc_is 0
+	check "raw-image amd64: a qwen35 row: the Qwen3.5 build" calls_have "baremetal-x86 BMX_ENGINE=asmllm-qwen35"
+	check "raw-image amd64: a qwen35 row: boots it" sh -c "MTOOLS_SKIP_CHECK=1 mdir -b -i '$R/build/dist/qwen3.5-4b-q4_k_m/raw/tie-qwen3.5-4b-q4_k_m-v0.5.0-amd64.img@@1048576' ::/EFI/BOOT | grep -q BOOTX64.EFI"
+	reset; runs env WEIGHTS="$RAWW" STEPS=build sh "$D/raw-image.sh" qwen3.5-4b-q4_k_m
+	check "raw-image arm64: a qwen35 row: the one ARM image" calls_have "baremetal-a64 BM_ENGINE=asmllm"
 
 	reset; ri RAW_ARCH=amd64 STEPS="build pack"
 	: > "$STUB/calls"; runs env RAW_ARCH=amd64 BUCKET=b PUBLISH=yes VISIBILITY=private sh "$D/publish-aws.sh" "$ROW"

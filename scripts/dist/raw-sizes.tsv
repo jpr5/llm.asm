@@ -1,0 +1,14 @@
+# The instance type a raw image of each row boots on, per cloud and architecture, by
+# what the image holds in memory: MiB in use (memory_bytes payload + loaded + in use
+# besides them, GET /v1/internal/boot) with the released LLM.CFG, under QEMU with 2
+# cores, after the first answer. Up to about 3200 MiB: the 4 GiB sizes (c7g.large,
+# c7i.large, Standard_D2pls_v5); more: 8 GiB (m7g.large, m7i.large, Standard_D2ps_v5,
+# Standard_D2as_v7, c4a-standard-2, n2-standard-2). The release boots, per boot
+# file, the row that needs the most (release.yml, boot jobs); boot-azure.sh,
+# boot-gcp.sh and the site's recipes take the row's size from here (config.sh raw_size).
+# A raw row the release builds must have a line (the plan job refuses it otherwise).
+row	arm64_mib	amd64_mib	aws_arm64	aws_amd64	azure_arm64	azure_amd64	gcp_arm64	gcp_amd64
+qwen3-0.6b-q8_0	1780	2498	c7g.large	c7i.large	Standard_D2pls_v5	Standard_D2as_v7	c4a-standard-2	n2-standard-2
+qwen3-1.7b-q8_0	2924	3646	c7g.large	m7i.large	Standard_D2pls_v5	Standard_D2as_v7	c4a-standard-2	n2-standard-2
+qwen3-4b-q4_k_m	3884	6083	m7g.large	m7i.large	Standard_D2ps_v5	Standard_D2as_v7	c4a-standard-2	n2-standard-2
+qwen3.5-4b-q4_k_m	3406	5983	m7g.large	m7i.large	Standard_D2ps_v5	Standard_D2as_v7	c4a-standard-2	n2-standard-2

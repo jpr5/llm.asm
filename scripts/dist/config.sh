@@ -232,6 +232,17 @@ raw_arch() {
 	case ",$R_PLATFORMS," in *",linux/$RAW_ARCH,"*) ;; *) die "row $ROW has no linux/$RAW_ARCH platform ($R_PLATFORMS)" ;; esac
 }
 
+# raw_size CLOUD: SIZE, the instance type of CLOUD (aws, azure, gcp) a raw
+# image of the row and RAW_ARCH boots on, from scripts/dist/raw-sizes.tsv
+# (sized by what the image holds in memory); returns 1 when the row is not
+# listed there.
+raw_size() {
+	case $1 in aws) _c=4 ;; azure) _c=6 ;; gcp) _c=8 ;; *) die "raw_size: aws, azure or gcp" ;; esac
+	[ "${RAW_ARCH:-arm64}" = amd64 ] && _c=$((_c + 1))
+	SIZE=$(awk -F '\t' -v r="$ROW" -v c="$_c" '$1 == r {print $c}' "$DIST/raw-sizes.tsv" 2>/dev/null)
+	[ -n "$SIZE" ]
+}
+
 # raw_image: IMG (default: what raw-image.sh built for the row and
 # RAW_ARCH), checked against its .sha256 and by cfg_gate; GIB its size
 # rounded up.

@@ -7,7 +7,8 @@
 #   GCP_PROJECT    the project that pays for the test instance (required)
 #   ZONE           default us-central1-a
 #   RAW_ARCH       arm64 (default) or amd64: picks the default machine type
-#   MACHINE_TYPE   default c4a-standard-2 (Axion, gVNIC) for arm64,
+#   MACHINE_TYPE   default: the row's type in raw-sizes.tsv, else
+#                  c4a-standard-2 (Axion, gVNIC) for arm64,
 #                  n2-standard-2 (Intel, virtio-net) for amd64
 #   NETWORK        default "default"
 #   EXTERNAL_IP=1  give the instance an external address and open port 8080
@@ -37,6 +38,7 @@ need_var GCP_PROJECT "the Google Cloud project id"
 : "${EXTERNAL_IP:=}"
 : "${TUNNEL_PORT:=18080}"
 : "${FIREWALL_TAG:=}"
+[ -n "${MACHINE_TYPE:-}" ] || ! raw_size gcp || MACHINE_TYPE=$SIZE   # the row's size (raw-sizes.tsv)
 case $RAW_ARCH in
 arm64) : "${MACHINE_TYPE:=c4a-standard-2}"; NIC_TYPE=GVNIC ;;
 amd64) : "${MACHINE_TYPE:=n2-standard-2}"; NIC_TYPE=VIRTIO_NET ;;

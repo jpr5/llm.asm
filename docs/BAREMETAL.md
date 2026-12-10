@@ -47,12 +47,14 @@ The disk image is GPT with one FAT32 EFI system partition:
     \LLM.CFG
     \MODEL.BIN            the model (any name; see model=)
 
-Models: any file the ARM64 engine reads: `.asmbin`, or a Qwen3 GGUF file with
-Q8_0 or Q4_K_M weights ([MODELS.md](MODELS.md#gguf); on the image under QEMU
-with generated files, on EC2 with the stock Qwen3-0.6B Q8_0 and a Qwen3-1.7B
-Q4_K_M file, [Models on the image](#models-on-the-image)). Qwen3 with Q8_0, Q4_0 and Q4_K
-weights and Qwen3.5 (`.asmbin` v3) run in the same image; the chat template
-ids of a v3 model come from the engine.
+Models: any file the ARM64 engine reads: `.asmbin`, or a Qwen3 or Qwen3.5 GGUF
+file with Q8_0 or Q4_K_M weights ([MODELS.md](MODELS.md#gguf); on the image under QEMU
+with generated files and the stock Qwen3-4B and Qwen3.5-4B Q4_K_M files, on EC2 with
+the stock Qwen3-0.6B Q8_0 and a Qwen3-1.7B Q4_K_M file, [Models on the image](#models-on-the-image)).
+Qwen3 with Q8_0, Q4_0 and Q4_K weights and Qwen3.5 (`.asmbin` v3 and GGUF) run in the same
+image; the chat template ids of a v3 model come from the engine. The memory each
+released image needs, and the instance types it boots on:
+[DISTRIBUTION.md](DISTRIBUTION.md#instance-sizes).
 
 Boot sequence: UEFI loads the image; it reads `LLM.CFG`; the engine's load
 step reads the model through the firmware's file protocol (no disk driver of
@@ -126,7 +128,12 @@ not, chunk for chunk; the console says how many slots the engine has:
     http: slots 4, queue 16
 
 A model without batched decode (Qwen3.5, 4-bit weights, an ARM CPU without
-i8mm) has one slot: its requests run one after the other. On ARM the load
+i8mm) has one slot: its requests run one after the other. A Qwen3.5 model
+reads its prompts one token at a time on the image (`[asm-llm] prompt chunks:
+no memory for their buffers` on the console, with 4 GiB and with 8 GiB alike):
+the arenas of the extra sequences a prompt chunk reads are committed memory
+here (address space until touched on Linux), and the engine's allocation of
+them fails for this model. The answer is the same; the prompt takes longer. On ARM the load
 step lays the weights out for the `il8mmla` kernel when there is more than
 one slot and the CPU has i8mm, as the Linux engine does for `--slots`
 (`--kernel` among the `engine=` words wins).

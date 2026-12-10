@@ -1,0 +1,3 @@
+# Qwen3.5-4B, Unsloth's Q4_K_M file: the bare-metal image's model (under FAT32's 4 GiB).
+# sha256 and size: the LFS checksum and size Hugging Face reports for the file at this commit.
+unsloth/Qwen3.5-4B-GGUF	e87f176479d0855a907a41277aca2f8ee7a09523	Qwen3.5-4B-Q4_K_M.gguf	00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4	2740937888

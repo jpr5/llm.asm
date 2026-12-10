@@ -9,7 +9,8 @@
 #
 # build    the boot file (arm64: BOOTAA64.EFI, make baremetal-a64, both
 #          engine modes; amd64: BOOTX64.EFI, make baremetal-x86, AVX2 with the
-#          faster kernels picked at run time), an LLM.CFG, the licence texts
+#          faster kernels picked at run time, BMX_ENGINE=asmllm-qwen35 for a
+#          row of arch qwen35), an LLM.CFG, the licence texts
 #          and notice, and the model on one FAT32 EFI system partition
 #          (aarch64/baremetal/mkimage.sh), as
 #            build/dist/ROW/raw/PROJECT-ROW-vVERSION-ARCH.img
@@ -104,8 +105,11 @@ step_build() {
 		run make -C "$REPO" baremetal-a64 BM_ENGINE=asmllm
 		EFI="$REPO/build/a64/bm/asmllm-dual/BOOTAA64.EFI" BOOT=BOOTAA64.EFI
 	else
-		run make -C "$REPO" baremetal-x86 BMX_ENGINE=asmllm
-		EFI="$REPO/build/x86/bm/asmllm/BOOTX64.EFI" BOOT=BOOTX64.EFI
+		# the x86 engine is two builds: Qwen3 (and the GGUF families), and the
+		# QWEN35 one for Qwen3.5; the ARM image holds both
+		BMX=asmllm; [ "$R_ARCH" = qwen35 ] && BMX=asmllm-qwen35
+		run make -C "$REPO" baremetal-x86 "BMX_ENGINE=$BMX"
+		EFI="$REPO/build/x86/bm/$BMX/BOOTX64.EFI" BOOT=BOOTX64.EFI
 	fi
 	if [ -n "$DRY_RUN" ]; then
 		say "+ $(q sh "$DIST/licenses.sh" "$ROW" raw "$OUT/licenses")"

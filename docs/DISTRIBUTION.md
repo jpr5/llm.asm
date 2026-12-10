@@ -101,9 +101,10 @@ What was verified is taken from [VERIFICATION.md](VERIFICATION.md),
 | `qwen3-4b-q4_k` | export, 2.5 GB | amd64, arm64 | never built | not booted; over GitHub's 2 GiB per asset, uploaded in parts | Graviton2-5. x86: development host only |
 | `qwen3-0.6b-q4_k_m` | gguf | arm64 | never built | no run recorded | Graviton3: perplexity within 0.2% of llama.cpp's on the same file ([VERIFICATION.md](VERIFICATION.md#quality-against-llamacpp)) |
 | `qwen3-1.7b-q4_k_m` | gguf (Unsloth), 1.1 GB | arm64 | never built | the stock file booted on c7g.xlarge, answer equal to the Linux binary's, 40.6 tokens/s | Graviton3: perplexity within 0.4% of llama.cpp's on the same file ([VERIFICATION.md](VERIFICATION.md#quality-against-llamacpp)) |
-| `qwen3-4b-q4_k_m` | gguf | arm64 | never built | no run recorded | no run recorded |
+| `qwen3-4b-q4_k_m` | gguf (Unsloth), 2.5 GB | amd64, arm64 | ships (pinned in `pins/qwen3-4b-q4_k_m.tsv`), built once `DIST_ROWS` names it | the stock file built by `raw-image.sh` for both architectures and booted under QEMU (arm64 on an Apple M5 Max with HVF, x86-64 under TCG): a chat completion from each ("Paris."); 3884 MiB in use on arm64, 6083 MiB on x86-64 ([Instance sizes](#instance-sizes)). Not on a cloud yet | no quality run recorded |
 | `qwen3.5-2b-q8_0` | gguf (Unsloth), 2.0 GB | amd64, arm64 | server image from 0.6.0, Qwen3.5 build of the x86 engine | none | Graviton2-5, M5, EPYC: golden token ids of the Hugging Face reference; the GGUF on the x86 Qwen3.5 build gives the export's image byte for byte ([MODELS.md](MODELS.md#on-the-x86-64-engine)) |
 | `qwen3.5-2b-q4_k_m` | gguf (Unsloth) | arm64 | never built | no run recorded | Graviton3: perplexity within 0.1% of llama.cpp's on the same file ([VERIFICATION.md](VERIFICATION.md#quality-against-llamacpp)). Its Q4_K matrices run as Q4_K; the Q5_K and Q6_K ones become Q8_0 |
+| `qwen3.5-4b-q4_k_m` | gguf (Unsloth), 2.7 GB | amd64, arm64 | ships (pinned in `pins/qwen3.5-4b-q4_k_m.tsv`), built once `DIST_ROWS` names it; the x86-64 server runs the engine's Qwen3.5 build | the stock file built by `raw-image.sh` for both architectures (x86-64: the image of the engine's Qwen3.5 build, `BMX_ENGINE=asmllm-qwen35`) and booted under QEMU as `qwen3-4b-q4_k_m`: a chat completion and a streamed one ("Paris"); 3406 MiB in use on arm64, 5983 MiB on x86-64. On the ARM image prompts are read one token at a time (the prompt-chunk buffers of the extra sequences do not fit, [BAREMETAL.md](BAREMETAL.md#requests-at-once)). Not on a cloud yet | no quality run recorded |
 | `kev-0.8b-q8_0` | kev export, 814 MB + 2 MB head | amd64, arm64 | server image only; never built. Pinned (`pins/kev-0.8b-q8_0.tsv`), `ship` still `hold` | none (no `/v1/systemone` in the image) | development host only: x86-64 natively, ARM64 under qemu. Not on ARM or server hardware |
 | `kev-4b-q8_0` | kev export, 4.5 GB + 5 MB head | amd64, arm64 | server image only; ships: pinned in `pins/kev-4b-q8_0.tsv` ([Kev rows](#kev-rows)), built once `DIST_ROWS` names it | none: no `/v1/systemone` in the bare-metal image, and the model file (4,494,217,152 B) is over FAT32's 4 GiB | Graviton3: the server on the real weights, `transfer-v4` accuracy 0.840 against Kev's 0.838 (MODELS.md). x86 engine on c7a and c7i: 0.838 and 0.837, median 4.7 s and 5.2 s per request |
 | `qwen3-embedding-0.6b-q8_0` | export, 643 MB | amd64, arm64 | server image only; ships from 0.5.7, pinned in `pins/qwen3-embedding-0.6b-q8_0.tsv`. Built on c7i and c7g from the pinned export; `smoke.sh` passed on both (`/v1/embeddings`, the same numbers on both) | none (chat only in the bare-metal image) | Graviton3, Graviton4, c7i, c7a: cosine 0.9985 or more against Hugging Face ([VERIFICATION.md](VERIFICATION.md#embeddings-and-reranking-point-score-v1embeddings-v1rerank)) |
@@ -530,11 +531,12 @@ that does not unpack to the checked `.img`. A `draft` job creates the
 release as a draft beforehand if the tag has none. Nothing is public
 until the `publish` job runs: it needs every image and raw job to pass and,
 with `DIST_AMI_ROLE_ARN`, the `boot` job, which launches the new us-west-2
-AMI of `qwen3-0.6b-q8_0` (or the first raw row) for each architecture, on a
-c7g.large (arm64) and a c7i.large (amd64), with a token in the user data and
-port 8080 open to the runner only, waits up to 10 minutes for a chat
-completion (`smoke.sh`), and always terminates the instance and deletes its
-security group. It also needs the `smoke` job: each server image of the
+AMI of one raw row per boot file (arm64; on x86-64 the engine's Qwen3 build
+and, for qwen35 rows, its Qwen3.5 build), the one that needs the most memory
+([Instance sizes](#instance-sizes)), on that row's instance type, with a
+token in the user data and port 8080 open to the runner only, waits up to
+10 minutes for the answer `smoke.sh` asks of the row, and always terminates
+the instance and deletes its security group. It also needs the `smoke` job: each server image of the
 run, on each platform, pulled by its version tag on a runner of that
 architecture (`ubuntu-latest`, `ubuntu-24.04-arm`; no emulation), started,
 and asked what its model answers by `smoke.sh ROW URL`: three texts to
@@ -784,6 +786,35 @@ left out of `LLM.CFG` and passed as user data at launch). `publish-*.sh` reuse t
 `pack.py`, the `register-image` and `images create` parameters) on the
 released file instead.
 
+### Instance sizes
+
+`scripts/dist/raw-sizes.tsv` gives every raw row that ships the instance
+type it boots on, per cloud and architecture, by what its image holds in
+memory: payload, loaded weights and everything the engine and the platform
+took (`memory_bytes` of `GET /v1/internal/boot`), with the released
+`LLM.CFG`, under QEMU with 2 cores, after the first answer. Up to about
+3200 MiB a 4 GiB size is enough; above it an 8 GiB one. The release's boot
+jobs boot the row that needs the most of each boot file on its size
+(`release.yml`, plan job), `boot-azure.sh` and `boot-gcp.sh` take the row's
+size unless `VM_SIZE` or `MACHINE_TYPE` is set (`config.sh`, `raw_size`),
+and the site's recipes name it. A raw row in `DIST_ROWS` without a line
+there stops the plan job.
+
+| Row | arm64 MiB | x86-64 MiB | AWS | Azure | Google Cloud |
+|---|---|---|---|---|---|
+| `qwen3-0.6b-q8_0` | 1780 | 2498 | c7g.large, c7i.large | Standard_D2pls_v5, Standard_D2as_v7 | c4a-standard-2, n2-standard-2 |
+| `qwen3-1.7b-q8_0` | 2924 | 3646 | c7g.large, m7i.large | Standard_D2pls_v5, Standard_D2as_v7 | c4a-standard-2, n2-standard-2 |
+| `qwen3-4b-q4_k_m` | 3884 | 6083 | m7g.large, m7i.large | Standard_D2ps_v5, Standard_D2as_v7 | c4a-standard-2, n2-standard-2 |
+| `qwen3.5-4b-q4_k_m` | 3406 | 5983 | m7g.large, m7i.large | Standard_D2ps_v5, Standard_D2as_v7 | c4a-standard-2, n2-standard-2 |
+
+The x86-64 image holds more: the firmware reads the whole file and the
+engine keeps it, beside the weights it lays out for its kernels, and every
+slot has a KV cache of 32-bit floats of its own (exact mode). The ARM
+image streams the file into the kernels' layouts and keeps one copy. The
+x86-64 1.7B image left 376 MiB free in 4 GiB under QEMU: too little for a
+c7i.large, hence the m7i.large. On a cloud the firmware keeps some memory
+for itself, so the 4 GiB figures leave less there.
+
 ## Azure and Google Cloud in the release
 
 The release workflow publishes every raw image of a tag on Azure and
@@ -796,11 +827,12 @@ does not hold the release back. For each row and architecture of the
    (`fetch-raw.sh`), check its sha256 and this run's signature, and run
    `publish-azure.sh` or `publish-gcp.sh` with `VISIBILITY=public`; each
    attaches its ids (`IMG.azure.txt`, `IMG.gcp.txt`) to the release.
-2. `boot-azure` and `boot-gcp` boot the release's new image of one row per
-   architecture (Qwen3-0.6B) by its public name, as a user would, wait for
-   a chat completion and a 401 without the token, and delete the VM.
-   Azure: Standard_D2pls_v5 (Arm64, SCSI) and Standard_D2as_v7 (x86-64, NVMe), in
-   `tie-boot`. Google: c4a-standard-2 and n2-standard-2 in
+2. `boot-azure` and `boot-gcp` boot the release's new image of the same rows
+   as the AMI boot by its public name, as a user would,
+   wait for its answer (`smoke.sh`) and a 401 without the token, and delete
+   the VM, on the row's size ([Instance sizes](#instance-sizes)): Azure
+   Standard_D2pls_v5 or D2ps_v5 (Arm64, SCSI) and Standard_D2as_v7 (x86-64,
+   NVMe), in `tie-boot`; Google c4a-standard-2 and n2-standard-2 in
    us-central1-a, reached through IAP (the instance has no external
    address; the standing firewall rule for the tag `tie-boot` admits
    IAP's range on 8080).
@@ -1263,6 +1295,7 @@ All in `scripts/dist/`; each has its usage in its header.
 | `publish-aws.sh`, `publish-azure.sh`, `publish-gcp.sh` | the raw image as a cloud image; nothing without `PUBLISH=yes`; `RAW_ARCH=amd64` for the x86 image: an `x86_64` AMI, an `x64` gallery image definition `<project>-<row>-amd64` (arm64: `-arm64`), an `X86_64` Compute Engine image without the gVNIC feature (virtio-net machine types), named and in a family ending in `-amd64` (arm64: `-arm64`). `publish-azure.sh` makes the gallery only with `CREATE_GALLERY=yes` |
 | `fetch-raw.sh ROW` | the raw image of a row from the GitHub release (a draft too) into `build/dist/ROW/raw/`, unpacked, with its `.sha256` and bundle, where `publish-*.sh` look for it |
 | `boot-azure.sh ROW IMAGE`, `boot-gcp.sh ROW IMAGE` | boot a gallery image version or Compute Engine image as a user would, wait for `smoke.sh` and a 401 without the token, delete what they made |
+| `raw-sizes.tsv` | the instance type each raw row boots on, per cloud and architecture, by its memory in use ([Instance sizes](#instance-sizes)) |
 | `prune-azure.sh`, `prune-gcp.sh` | keep the newest `KEEP` (10; the release workflow passes `DIST_IMAGE_KEEP`) release versions of each image definition or family, and `VERSION`; delete the others; nothing without `PUBLISH=yes` |
 | `public-amis.sh ROW[:ARCH]...` | makes a release's AMIs public in the order given, as many as the quota allows |
 | `prune-amis.sh REGION...` | keeps the AMIs of the newest `KEEP` (10; the release workflow passes `DIST_AMI_KEEP`) release versions of each row and architecture, of `VERSION`, and the newest public one of each row and architecture per region; deregisters the older ones and deletes their snapshots; nothing without `PUBLISH=yes` |
@@ -1327,7 +1360,7 @@ Run on the development host (x86-64):
 | `raw-image.sh` with the real Qwen3-0.6B Q8_0 export | the 664 MB image (model 643,469,504 B, `\LICENSES`, `LLM.CFG` of four lines) booted under `qemu-system-aarch64` (2 cores, 3 GB): listening 1.1 s after entry, `GET /v1/models` 200 without any token, `POST /v1/internal/poweroff` 403. No completion was requested |
 | `set-config.sh` | on that image: token from a file, keys replaced and added, token removed, token on the command line refused |
 | `publish-*.sh` | without `PUBLISH=yes`: plan printed, exit status 2, no call made; `--dry-run`; `PUBLISH=yes` with stand-ins for `aws`, `az`, `gcloud` (`vhd.py` and `pack.py` really ran on the small image); blocked public sharing stops before anything is created; an image with a token is refused |
-| `test.sh` (`make test-dist`) | `verify.sh`: a signature or attestation that comes late is waited for (5, 10, 20 s ...), never longer than `VERIFY_WAIT`; another signer, another predicate type and an attestation that does not verify fail without waiting. `build-push.sh`: a tag of an earlier attempt of the run, or signed by this ref, is taken up without a build; one of another commit, another run unsigned, or signed by someone else is refused. `publish-aws.sh`: unblocking only the blocked region and only with `UNBLOCK_PUBLIC_AMIS=yes`, waiting for `unblocked` before the upload; encryption by default and an encrypted snapshot stop it; `metadata=off` without a token and `token=` are refused; `AMI_ID` copies and publishes without an import; the home AMI is available before it is copied; the public AMI quota (one more than the quota in any region stops it before anything is created; a raised quota; an unreadable quota counts as 5; no check for private AMIs) and a deprecation time on every AMI (`DEPRECATE_AFTER_DAYS=0` turns it off). `raw-image.sh`: build and pack (the `.gz` unpacks to the image, no token, metadata lookup on, licences on the volume), keyless signing of both files, what the upload attaches, a new draft, `--clobber` on a draft, refusal on a published release that has the file, refusal of a token, of `metadata=off`, of a `.gz` that is not the image; `cfg_gate` with a token after a carriage return and with no readable `LLM.CFG`. `fetch-weights.sh`: a Kev row from its pin file, and the refusals (wrong sha256, a third repository, short commit, a path, two commits, a base commit other than `models.tsv`'s, an export that differs). `build-push.sh`: a Kev row's labels, attestation and notice name both commits. `images.sh` on a stand-in tag list: header, no `sha256-*` tags, references, versions in version order, `docker run` for server images only, unpublished rows left out, unknown tags kept, mirrors, footer, the same output for the tags in another order. `site-images.sh` against a local bare `gh-pages` that refuses non-fast-forward pushes: one commit with only `images`, none when unchanged, a refused push tried again on top of a commit made meanwhile, a checkout with changes refused. The x86 image: `raw-image.sh` with `RAW_ARCH=amd64` (`make baremetal-x86`, `BOOTX64.EFI`, `engine=--exact`, the manifest's `arch`), `publish-aws.sh` registers `x86_64`, `publish-azure.sh` makes an `x64` definition, `publish-gcp.sh` an `X86_64` image without gVNIC. `public-amis.sh`: arm64 rows take the free places before amd64 ones, a row without `:ARCH` is arm64, a list file only for a public row. `smoke.sh`: chat, embeddings, rerank and Kev requests, gpt-oss's low reasoning effort and longer answer, wrong answers fail, the retries and `WAIT`. `licenses.sh` for the Nemotron, Granite 4, Gemma 4 E2B / E4B and gpt-oss rows: their own notices, NVIDIA's licence as `WEIGHTS-LICENSE.TXT` and its notice line; `build-push.sh`: the licence label of a Nemotron row |
+| `test.sh` (`make test-dist`) | `verify.sh`: a signature or attestation that comes late is waited for (5, 10, 20 s ...), never longer than `VERIFY_WAIT`; another signer, another predicate type and an attestation that does not verify fail without waiting. `build-push.sh`: a tag of an earlier attempt of the run, or signed by this ref, is taken up without a build; one of another commit, another run unsigned, or signed by someone else is refused. `publish-aws.sh`: unblocking only the blocked region and only with `UNBLOCK_PUBLIC_AMIS=yes`, waiting for `unblocked` before the upload; encryption by default and an encrypted snapshot stop it; `metadata=off` without a token and `token=` are refused; `AMI_ID` copies and publishes without an import; the home AMI is available before it is copied; the public AMI quota (one more than the quota in any region stops it before anything is created; a raised quota; an unreadable quota counts as 5; no check for private AMIs) and a deprecation time on every AMI (`DEPRECATE_AFTER_DAYS=0` turns it off). `raw-image.sh`: build and pack (the `.gz` unpacks to the image, no token, metadata lookup on, licences on the volume), keyless signing of both files, what the upload attaches, a new draft, `--clobber` on a draft, refusal on a published release that has the file, refusal of a token, of `metadata=off`, of a `.gz` that is not the image; `cfg_gate` with a token after a carriage return and with no readable `LLM.CFG`. `fetch-weights.sh`: a Kev row from its pin file, and the refusals (wrong sha256, a third repository, short commit, a path, two commits, a base commit other than `models.tsv`'s, an export that differs). `build-push.sh`: a Kev row's labels, attestation and notice name both commits. `images.sh` on a stand-in tag list: header, no `sha256-*` tags, references, versions in version order, `docker run` for server images only, unpublished rows left out, unknown tags kept, mirrors, footer, the same output for the tags in another order. `site-images.sh` against a local bare `gh-pages` that refuses non-fast-forward pushes: one commit with only `images`, none when unchanged, a refused push tried again on top of a commit made meanwhile, a checkout with changes refused. The x86 image: `raw-image.sh` with `RAW_ARCH=amd64` (`make baremetal-x86`, `BOOTX64.EFI`, `engine=--exact`, the manifest's `arch`; a qwen35 row with `BMX_ENGINE=asmllm-qwen35`, on arm64 the one image), `raw-sizes.tsv` (a line for every raw row that ships, every line a row of `models.tsv`, `raw_size` per cloud and architecture), `publish-aws.sh` registers `x86_64`, `publish-azure.sh` makes an `x64` definition, `publish-gcp.sh` an `X86_64` image without gVNIC. `public-amis.sh`: arm64 rows take the free places before amd64 ones, a row without `:ARCH` is arm64, a list file only for a public row. `smoke.sh`: chat, embeddings, rerank and Kev requests, gpt-oss's low reasoning effort and longer answer, wrong answers fail, the retries and `WAIT`. `licenses.sh` for the Nemotron, Granite 4, Gemma 4 E2B / E4B and gpt-oss rows: their own notices, NVIDIA's licence as `WEIGHTS-LICENSE.TXT` and its notice line; `build-push.sh`: the licence label of a Nemotron row |
 | `prune-amis.sh` | in `test.sh`: `KEEP` 10 by default; with `KEEP=2`, the newest two versions per row and architecture kept (0.5.10 above 0.5.9), the release's own kept though older, the newest public AMI of a row and architecture kept below the newest two (unless one of those is public), architectures and regions counted apart; an AMI not `available`, of another owner, or named with a version suffix left alone; a snapshot another AMI uses or the account does not own kept; a failed deregistration keeps its snapshots and fails the run; `KEEP=1`; nothing without `PUBLISH=yes`. `--dry-run` against the release account on 2026-12-07 (describe calls only) |
 | `prune-azure.sh`, `prune-gcp.sh` | in `test.sh`: the newest two of each image definition or family kept with `KEEP=2` (0.5.10 above 0.5.9), the release's own kept, a version not `Succeeded` or an image not `READY` left alone, a version with a suffix and another name left alone, `KEEP` 10 by default, nothing without `PUBLISH=yes` |
 | `publish-azure.sh`, `publish-gcp.sh` in `test.sh` | names (`tie-ROW-ARCH`; `tie-qwen3-0-6b-q8-0-v0-5-0-amd64` in `tie-qwen3-0-6b-q8-0-amd64`), the SCSI and NVMe feature, the sha256 as a tag or in the description, the upload deleted, the ids written for the release; no gallery without `CREATE_GALLERY=yes`, a public version only into a community gallery, the gallery not made or shared twice, a version with a suffix refused; `allAuthenticatedUsers` only when public, an image that exists refused |

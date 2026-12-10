@@ -11,7 +11,8 @@
 #                  run and deleted at the end, the group is left
 #   LOCATION       region (default westus2; the version must be replicated there)
 #   RAW_ARCH       arm64 (default) or amd64: picks the default size
-#   VM_SIZE        default Standard_D2pls_v5 (Ampere Altra, SCSI) for arm64
+#   VM_SIZE        default: the row's size in raw-sizes.tsv, else
+#                  Standard_D2pls_v5 (Ampere Altra, SCSI) for arm64
 #                  (the Cobalt v6 sizes are not offered to every
 #                  subscription), Standard_D2as_v7 (AMD, NVMe) for amd64
 #   MYIP           the address the HTTP port is opened to (default: this
@@ -32,6 +33,7 @@ need_var SUBSCRIPTION "the Azure subscription id"
 : "${RG:=$(safe "$PROJECT")-boot}"
 : "${LOCATION:=westus2}"
 : "${RAW_ARCH:=arm64}"
+[ -n "${VM_SIZE:-}" ] || ! raw_size azure || VM_SIZE=$SIZE   # the row's size (raw-sizes.tsv)
 case $RAW_ARCH in
 arm64) : "${VM_SIZE:=Standard_D2pls_v5}" ;;
 amd64) : "${VM_SIZE:=Standard_D2as_v7}" ;;

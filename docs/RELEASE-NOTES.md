@@ -11,6 +11,8 @@ The blocks that go between a release's headline and its "Since X:" list
 
 - `ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0`
 - `ghcr.io/jpr5/tie:server-qwen3-1.7b-q8_0`
+- `ghcr.io/jpr5/tie:server-qwen3-4b-q4_k_m`
+- `ghcr.io/jpr5/tie:server-qwen3.5-4b-q4_k_m`
 - `ghcr.io/jpr5/tie:server-kev-4b-q8_0` (Kev decisions at `/v1/systemone`)
 - `ghcr.io/jpr5/tie:eval-qwen3-0.6b-q8_0`
 - `ghcr.io/jpr5/tie:eval-qwen3-1.7b-q8_0`
@@ -27,6 +29,8 @@ All of them: `curl -L trustedinference.ai/images`
 |---|---|
 | Qwen3-0.6B | ami-… |
 | Qwen3-1.7B | ami-… |
+| Qwen3-4B (4-bit) | ami-… |
+| Qwen3.5-4B (4-bit) | ami-… |
 
 Another region: `aws ec2 copy-image --source-region us-west-2 --source-image-id ami-… --region REGION --name NAME` copies one into your own account.
 
@@ -44,6 +48,8 @@ which) gets "not public yet: use the import image" in place of its ids.
 |---|---|
 | Qwen3-0.6B | ami-… |
 | Qwen3-1.7B | ami-… |
+| Qwen3-4B (4-bit) | ami-… |
+| Qwen3.5-4B (4-bit) | ami-… |
 
 Another region: `aws ec2 copy-image --source-region us-west-2 --source-image-id ami-… --region REGION --name NAME` copies one into your own account.
 
@@ -64,6 +70,8 @@ images.
 |---|---|---|
 | Qwen3-0.6B | `tie-qwen3-0.6b-q8_0-arm64`, `-amd64`, version `VERSION` | family `tie-qwen3-0-6b-q8-0-arm64`, `-amd64` |
 | Qwen3-1.7B | `tie-qwen3-1.7b-q8_0-arm64`, `-amd64`, version `VERSION` | family `tie-qwen3-1-7b-q8-0-arm64`, `-amd64` |
+| Qwen3-4B (4-bit) | `tie-qwen3-4b-q4_k_m-arm64`, `-amd64`, version `VERSION` | family `tie-qwen3-4b-q4-k-m-arm64`, `-amd64` |
+| Qwen3.5-4B (4-bit) | `tie-qwen3.5-4b-q4_k_m-arm64`, `-amd64`, version `VERSION` | family `tie-qwen3-5-4b-q4-k-m-arm64`, `-amd64` |
 
 Azure: `az vm create --image /CommunityGalleries/GALLERY/Images/tie-qwen3-0.6b-q8_0-arm64/Versions/VERSION --specialized --security-type Standard --accelerated-networking false ...`. Google: `gcloud compute instances create --image-family tie-qwen3-0-6b-q8-0-arm64 --image-project PROJECT --no-shielded-secure-boot ...`. Full commands on each model's page at trustedinference.ai.
 ```

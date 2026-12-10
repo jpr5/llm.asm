@@ -70,13 +70,16 @@ REF_TOKENS = 32
 # architectures the engines read (docs/MODELS.md); the engine build each needs
 # on x86-64 (the ARM64 engine is one binary for all)
 ARCH_BUILD = {"qwen3": "qwen3", "llama": "qwen3", "qwen2": "qwen3", "granite": "qwen3", "phi3": "qwen3",
-              "gemma4": "qwen3", "qwen35": "qwen35", "qwen35moe": "qwen35"}
+              "gemma4": "qwen3", "gpt-oss": "qwen3", "granitehybrid": "qwen3", "nemotron_h": "qwen3",
+              "nemotron_h_moe": "qwen3", "qwen35": "qwen35", "qwen35moe": "qwen35", "qwen3next": "qwen35"}
 TYPE_NAMES = {0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 6: "Q5_0", 7: "Q5_1", 8: "Q8_0", 9: "Q8_1", 10: "Q2_K",
               11: "Q3_K", 12: "Q4_K", 13: "Q5_K", 14: "Q6_K", 15: "Q8_K", 16: "IQ2_XXS", 17: "IQ2_XS",
               18: "IQ3_XXS", 19: "IQ1_S", 20: "IQ4_NL", 21: "IQ3_S", 22: "IQ2_S", 23: "IQ4_XS", 24: "I8",
               25: "I16", 26: "I32", 27: "I64", 28: "F64", 29: "IQ1_M", 30: "BF16", 34: "TQ1_0", 35: "TQ2_0",
               39: "MXFP4"}
-MATRIX_OK = {"F32", "F16", "BF16", "Q8_0", "Q4_K", "Q5_K", "Q6_K", "Q3_K", "Q2_K"}
+MATRIX_OK = {"F32", "F16", "BF16", "Q8_0", "Q4_K", "Q5_K", "Q6_K", "Q3_K", "Q2_K", "Q5_0", "Q5_1"}
+# MXFP4: only gpt-oss's expert stacks, kept as they are (docs/MODELS.md, gpt-oss)
+MXFP4_OK = re.compile(r"blk\.\d+\.ffn_(gate|up|down)_exps\.weight$")
 K_TYPES = {"Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K"}
 FAT32_MAX = 1 << 32
 # the added tokens of Qwen's own tokenizers: not reported as added by a fine-tune
@@ -357,6 +360,8 @@ def check(path, template_as=None, for_raw=False, quiet=False):
     nh, nkv = g.kv.get(p + "attention.head_count", 0), g.kv.get(p + "attention.head_count_kv", 0)
     if isinstance(ff, list):
         ff = max(ff)
+    if isinstance(nh, list):        # per layer (Mamba-2 hybrids: 0 where a layer has no attention)
+        nh = max(nh)
     if isinstance(nkv, list):
         nkv = max(nkv)
     hd = g.kv.get(p + "attention.key_length") or (dim // nh if nh else 0)
@@ -384,9 +389,12 @@ def check(path, template_as=None, for_raw=False, quiet=False):
             continue
         if tn == "Q4_0":
             q4_0.append(name)
+        elif tn == "MXFP4" and arch == "gpt-oss" and MXFP4_OK.match(name):
+            pass
         elif tn not in MATRIX_OK:
             problems.append("tensor %s has type %s, which is not supported (Q8_0, Q4_K, and Q6_K, Q5_K, Q3_K, Q2_K, "
-                            "F16, BF16, F32, which become Q8_0 at load)" % (name, tn))
+                            "Q5_0, Q5_1, F16, BF16, F32, which become Q8_0 at load; MXFP4 for gpt-oss experts only)"
+                            % (name, tn))
         elif tn in K_TYPES and dims[0] % 256:
             problems.append("tensor %s has type %s on rows of %d weights (a multiple of 256 needed)" % (name, tn, dims[0]))
     if q4_0:

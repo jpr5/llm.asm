@@ -431,7 +431,14 @@ class Page
       want = cloud == 'aws' ? [b['instance'], b['instance_x86']] : [nil, nil]
       "#{b['labels'][row]} (`#{row}`: #{raw_size(row, cloud, 'arm64', want[0])} for arm64, #{raw_size(row, cloud, 'amd64', want[1])} for x86-64)"
     end
-    ["The commands are for #{b['labels'][b['rows'].first]}. The other bare-metal images of this family: #{list.join('; ')}. Put the row in place of `#{b['rows'].first}` (for Google Cloud's image family, with dots and underscores as hyphens) and use its size."]
+    route = lambda do |row|
+      m = ROWS[row]['model']
+      m.include?('embedding') ? '/v1/embeddings' : m.include?('reranker') ? '/v1/rerank' : '/v1/chat/completions'
+    end
+    first = route.call(b['rows'].first)
+    other = rest.reject { |row| route.call(row) == first }.map { |row| "#{b['labels'][row]} answers `#{route.call(row)}`" }
+    note = other.empty? ? '' : " #{and_list(other)} instead of `#{first}`: ask that route (`scripts/dist/smoke.sh ROW URL` sends the request it must answer)."
+    ["The commands are for #{b['labels'][b['rows'].first]}. The other bare-metal images of this family: #{list.join('; ')}. Put the row in place of `#{b['rows'].first}` (for Google Cloud's image family, with dots and underscores as hyphens) and use its size.#{note}"]
   end
 
   # Boot our public Azure image version by name (community gallery).

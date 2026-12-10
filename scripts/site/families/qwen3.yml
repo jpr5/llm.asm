@@ -54,7 +54,7 @@ variants:
   - name: "[Qwen3-Embedding-0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B)"
     status: shipped
     size: about 640 MB
-    notes: "Turns text into vectors for search, through `/v1/embeddings`. Server image."
+    notes: "Turns text into vectors for search, through `/v1/embeddings`. Server image and bare-metal images."
   - name: "[Qwen3-Reranker-0.6B](https://huggingface.co/Qwen/Qwen3-Reranker-0.6B)"
     status: shipped
     size: about 640 MB
@@ -71,11 +71,13 @@ variants:
     notes: "Unsloth's file for 131,072 tokens of context, which asks for YaRN. With the 8-bit KV cache (`--kv q8`, 76.5 KiB a token) the engine found a fact hidden in the middle of 60,331 tokens of text and in the middle of 125,704, on Graviton4."
 images: [server-qwen3-0.6b-q8_0, server-qwen3-1.7b-q8_0, server-qwen3-4b-q4_k_m, eval-qwen3-0.6b-q8_0, eval-qwen3-1.7b-q8_0, server-qwen3-embedding-0.6b-q8_0, server-qwen3-reranker-0.6b-q8_0]
 baremetal:
-  rows: [qwen3-0.6b-q8_0, qwen3-1.7b-q8_0, qwen3-4b-q4_k_m]
+  rows: [qwen3-0.6b-q8_0, qwen3-1.7b-q8_0, qwen3-4b-q4_k_m, qwen3-embedding-0.6b-q8_0, qwen3-reranker-0.6b-q8_0]
   labels:
     qwen3-0.6b-q8_0: Qwen3-0.6B
     qwen3-1.7b-q8_0: Qwen3-1.7B
     qwen3-4b-q4_k_m: Qwen3-4B (4-bit)
+    qwen3-embedding-0.6b-q8_0: Qwen3-Embedding-0.6B
+    qwen3-reranker-0.6b-q8_0: Qwen3-Reranker-0.6B
   instance: c7g.xlarge
   # x86-64 AMI: the 4 GiB size where the row fits (scripts/dist/raw-sizes.tsv picks a larger one otherwise)
   instance_x86: c7i.large

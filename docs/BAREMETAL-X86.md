@@ -616,8 +616,13 @@ What else it does differently:
   offered later is opened; one the host rescinds is dropped and its relid
   released, as Linux does), prints `hv_ic: shutdown channel open, relid N`
   for each, and with `trace=1` every message on them (`hv_ic: relid N
-  message T [flags F]`). Whether that is what Azure needs has not been run
-  on a confidential VM.
+  message T [flags F]`). On a Standard_DC2as_v5 confidential VM (westus,
+  2026-12-10, echo engine) one shutdown channel opened (relid 4); `az vm
+  stop` reached the image 1.1 s after `az` started (`power: Hyper-V
+  shutdown channel`, poweroff; `/healthz` gone 2.2 s in, `PowerState/stopped`),
+  and `az vm restart` did the same and came back running. The token came
+  from the user data (`metadata: token from the Azure user data`), `/v1/`
+  refused requests without it, and a chat and a streamed chat answered.
 - The rig runs it with `CVM=1` (`scripts/baremetal/azure/`, [BAREMETAL.md](BAREMETAL.md#azure-scripts-scriptsbaremetalazure)):
   an SEV-SNP size (Standard_DC2as_v5), a Compute Gallery image definition of
   security type `ConfidentialVMSupported`, the token in the user data.

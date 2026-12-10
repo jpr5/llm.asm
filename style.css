@@ -45,8 +45,10 @@ p { line-height: 1.7; }
 .brand b { font-weight: 650; margin-right: 6px; }
 .brand span { font-weight: 450; }
 .brand .brand-name { color: #c7becd; }
-/* the full name only where the nav still fits beside it; just TIE below */
-@media (max-width: 1200px) { .brand .brand-name { display: none; } }
+/* the full name until it would meet the first menu item (nav.js); just TIE
+   past that, and on phones before the script runs */
+.site-header.brand-short .brand-name { display: none; }
+@media (max-width: 960px) { .brand .brand-name { display: none; } }
 .site-header nav { white-space: nowrap; display: flex; align-items: center; gap: 28px; font-size: 12.5px; color: var(--muted); text-shadow: 0 1px 3px var(--bg); }
 .site-header nav > * { flex-shrink: 0; }
 .site-header nav a:hover, .site-header nav a.on { color: var(--text); }
@@ -183,14 +185,17 @@ section { display: grid; grid-template-columns: .8fr 1.35fr; align-items: center
 .site-footer a { color: var(--muted); }
 .site-footer a:hover { color: var(--text); }
 
+/* the full home menu needs ~1000px beside TIE; below that its links scroll sideways in the bar */
+@media (max-width: 1000px) {
+  /* Narrow screens: the links stay, on one line that scrolls sideways inside the bar. */
+  .site-header nav { min-width: 0; gap: 20px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; padding-inline: 12px; margin-right: -12px; mask-image: linear-gradient(to right, transparent, #000 12px, #000 calc(100% - 12px), transparent); }
+  .site-header nav::-webkit-scrollbar { display: none; }
+}
 @media (max-width: 960px) {
   .wrap { width: calc(100% - 40px); }
   section { grid-template-columns: 1fr; gap: 40px; padding-top: 80px; }
   .stats { grid-template-columns: 1fr 1fr; }
   .site-header.wrap { padding-inline: 20px; }
-  /* Narrow screens: the links stay, on one line that scrolls sideways inside the bar. */
-  .site-header nav { min-width: 0; gap: 20px; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; padding-inline: 12px; margin-right: -12px; mask-image: linear-gradient(to right, transparent, #000 12px, #000 calc(100% - 12px), transparent); }
-  .site-header nav::-webkit-scrollbar { display: none; }
   .cards, .models, .compare { grid-template-columns: 1fr; }
   .section-copy > p:not(.kicker) { max-width: none; }
   section.flip { grid-template-columns: 1fr; }

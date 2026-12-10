@@ -31,3 +31,24 @@
   addEventListener('scroll', () => { if (!queued) { queued = true; requestAnimationFrame(tick); } }, { passive: true });
   tick();
 })();
+
+// The full name beside the mark until it would meet the first menu item;
+// past that, just TIE. Measured, so it holds for any nav and any font.
+(() => {
+  const bar = document.querySelector('.site-header');
+  const brand = bar && bar.querySelector('.brand');
+  const nav = bar && bar.querySelector('nav');
+  if (!brand || !nav || !brand.querySelector('.brand-name')) return;
+  const GAP = 24;
+  const fit = () => {
+    bar.classList.remove('brand-short');
+    const first = nav.firstElementChild;
+    const crowded = nav.scrollWidth > nav.clientWidth + 1 || bar.scrollWidth > bar.clientWidth + 1 ||
+      (first && brand.getBoundingClientRect().right + GAP > first.getBoundingClientRect().left);
+    bar.classList.toggle('brand-short', crowded);
+  };
+  let queued = false;
+  addEventListener('resize', () => { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; fit(); }); } });
+  if (document.fonts) document.fonts.ready.then(fit);
+  fit();
+})();

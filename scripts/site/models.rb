@@ -20,6 +20,21 @@ COSIGN_IMAGE = 'ghcr.io/sigstore/cosign/cosign:v3.1.6'
 # The Helm chart's per-model presets (memory, download), for the Kubernetes recipe.
 CHART_VALUES = File.expand_path('../../deploy/helm/tie/values.yaml', __dir__)
 CHART_PRESETS = YAML.load_file(CHART_VALUES)['presets']
+# The rows of scripts/dist/models.tsv (kind and model of each), and the instance
+# type each raw row boots on per cloud and architecture (scripts/dist/raw-sizes.tsv).
+DIST = File.expand_path('../dist', __dir__)
+ROWS = File.readlines(File.join(DIST, 'models.tsv')).drop(1).map { |l| l.chomp.split("\t") }
+  .to_h { |c| [c[0], { 'model' => c[1], 'kind' => c[3] }] }
+RAW_SIZES = File.readlines(File.join(DIST, 'raw-sizes.tsv'))
+  .reject { |l| l.start_with?('#') || l.start_with?("row\t") || l.strip.empty? }
+  .map { |l| l.chomp.split("\t") }
+  .to_h { |c| [c[0], { 'aws' => { 'arm64' => c[3], 'amd64' => c[4] }, 'azure' => { 'arm64' => c[5], 'amd64' => c[6] },
+                       'gcp' => { 'arm64' => c[7], 'amd64' => c[8] } }] }
+# Memory of the instance types the recipes name (GiB): a family's own choice of
+# a faster type is kept when it holds what the row needs.
+INSTANCE_GIB = { 'c7g.large' => 4, 'c7g.xlarge' => 8, 'm7g.large' => 8, 'c7i.large' => 4, 'c7i.xlarge' => 8,
+                 'm7i.large' => 8, 'Standard_D2pls_v5' => 4, 'Standard_D2ps_v5' => 8, 'Standard_D2as_v7' => 8,
+                 'Standard_D2s_v7' => 8, 'c4a-standard-2' => 8, 'c4a-standard-4' => 16, 'n2-standard-2' => 8 }
 
 out = ARGV[0] or abort 'usage: models.rb OUTDIR'
 abort "#{out}: not a directory" unless File.directory?(out)
@@ -378,6 +393,47 @@ class Page
     end
   end
 
+  # The instance type of a raw row on a cloud (raw-sizes.tsv), or the family's
+  # own choice (want) where that has at least the memory.
+  def raw_size(row, cloud, arch, want = nil)
+    s = RAW_SIZES[row] or abort "#{f['slug']}: #{row} has no line in scripts/dist/raw-sizes.tsv"
+    need = s[cloud][arch]
+    return need unless want
+    (INSTANCE_GIB[want] || 0) >= (INSTANCE_GIB[need] || 1 << 20) ? want : need
+  end
+
+  # The request that shows a bare-metal image of the row answers, by what its
+  # model does (as scripts/dist/smoke.sh asks).
+  def bm_probe(row, host)
+    h = "curl -s http://#{host}:8080"
+    auth = '-H "Authorization: Bearer $TOKEN"'
+    m = (ROWS[row] or abort "#{f['slug']}: no row #{row} in scripts/dist/models.tsv")['model']
+    if m.include?('embedding')
+      "#{h}/v1/embeddings #{auth} \\\n  -H 'Content-Type: application/json' -d '{\"input\":[\"Paris is the capital of France.\"]}'"
+    elsif m.include?('reranker')
+      "#{h}/v1/rerank #{auth} \\\n  -H 'Content-Type: application/json' \\\n" \
+        "  -d '{\"query\":\"capital of France\",\"documents\":[\"Berlin is in Germany.\",\"Paris is the capital of France.\"]}'"
+    else
+      "#{h}/v1/chat/completions #{auth} \\\n  -H 'Content-Type: application/json' -d '{\"messages\":[{\"role\":\"user\",\"content\":\"Say hello.\"}]}'"
+    end
+  end
+
+  # "a, b and c"
+  def and_list(a)
+    a.size < 3 ? a.join(' and ') : "#{a[0..-2].join(', ')} and #{a[-1]}"
+  end
+
+  # A note on the family's other bare-metal rows: their names and sizes.
+  def bm_others(b, cloud)
+    rest = b['rows'].drop(1)
+    return [] if rest.empty?
+    list = rest.map do |row|
+      want = cloud == 'aws' ? [b['instance'], b['instance_x86']] : [nil, nil]
+      "#{b['labels'][row]} (`#{row}`: #{raw_size(row, cloud, 'arm64', want[0])} for arm64, #{raw_size(row, cloud, 'amd64', want[1])} for x86-64)"
+    end
+    ["The commands are for #{b['labels'][b['rows'].first]}. The other bare-metal images of this family: #{list.join('; ')}. Put the row in place of `#{b['rows'].first}` (for Google Cloud's image family, with dots and underscores as hyphens) and use its size."]
+  end
+
   # Boot our public Azure image version by name (community gallery).
   def azure_public_recipe(row, b)
     gallery = r['azure_gallery'] or abort 'release.yml: public_cloud_images on needs azure_gallery'
@@ -392,18 +448,19 @@ class Page
       "  --specialized --security-type Standard --accelerated-networking false#{nvme ? ' --disk-controller-type NVMe' : ''} \\\n" \
       "  --nsg tie-nsg --public-ip-sku Standard --generate-ssh-keys --user-data ud.txt --accept-term\n" \
       "HOST=$(az vm show -d -g tie -n tie --query publicIps -o tsv)\n" \
-      "until curl -fs -m 5 http://$HOST:8080/healthz >/dev/null; do sleep 5; done   # the model loads first\n" \
-      "curl -s http://$HOST:8080/v1/chat/completions -H \"Authorization: Bearer $TOKEN\" \\\n" \
-      "  -H 'Content-Type: application/json' -d '{\"messages\":[{\"role\":\"user\",\"content\":\"Say hello.\"}]}'"
+      "until curl -fs -m 5 http://$HOST:8080/healthz >/dev/null; do sleep 5; done   # the model loads first\n" +
+      bm_probe(row, '$HOST')
     end
+    az = { 'arm64' => raw_size(row, 'azure', 'arm64'), 'amd64' => raw_size(row, 'azure', 'amd64') }
+    nvme = ->(sz) { sz.end_with?('_v6', '_v7') }
     {
       'id' => 'azure-public', 'title' => 'Azure, public bare-metal image',
       'text' => "Our image, no operating system, in Azure's community gallery `#{gallery}`: one image per model and architecture, `tie-<model>-arm64` or `-amd64`, one version per release (`Versions/latest`, or a release number such as `0.7.0`). The ten newest releases stay. Nothing to build or upload: `az vm create` boots it by name. The token goes in the VM's `userData` as `TIE_TOKEN=...`; launched without one, the image refuses every `/v1/` request.",
       'arch' => [
-        { 'id' => 'arm64', 'tab' => 'arm64', 'status' => r['azure_public_status'] || 'untested',
-          'label' => 'Arm64, on a Standard_D2pls_v5 (Ampere Altra):', 'code' => code.call('arm64', 'Standard_D2pls_v5', false) },
-        { 'id' => 'amd64', 'tab' => 'x86-64', 'status' => r['azure_public_x86_status'] || 'untested',
-          'label' => 'x86-64, on a Standard_D2as_v7 (AMD, NVMe disk):', 'code' => code.call('amd64', 'Standard_D2as_v7', true) }
+        { 'id' => 'arm64', 'tab' => 'arm64', 'status' => b.fetch('azure_public_status', r['azure_public_status']) || 'untested',
+          'label' => "Arm64, on a #{az['arm64']} (Ampere Altra):", 'code' => code.call('arm64', az['arm64'], nvme.(az['arm64'])) },
+        { 'id' => 'amd64', 'tab' => 'x86-64', 'status' => b.fetch('azure_public_x86_status', r['azure_public_x86_status']) || 'untested',
+          'label' => "x86-64, on a #{az['amd64']} (AMD, NVMe disk):", 'code' => code.call('amd64', az['amd64'], nvme.(az['amd64'])) }
       ],
       'gotchas' => [
         "`--specialized`: the image has no guest agent and nothing to provision. `az vm create` asks for an SSH key anyway and then leaves it out of the VM (`--generate-ssh-keys` uses yours or makes one); there is no SSH and no shell. To change anything, replace the VM.",
@@ -412,7 +469,7 @@ class Page
         "`--accept-term` accepts the gallery's legal terms (the repository's licence); without it `az vm create` asks first. A community image is published by us, not Microsoft, and Microsoft gives no support for it. To check what you run, compare the version's `sha256` tag (`az sig image-version show-community`) with the release's `.img.sha256`.",
         "The network security group lets only your current address reach 8080. The image has no TLS: keep it private, or behind a load balancer that terminates TLS.",
         "A size counts against the region's vCPU quota and its family's (4 each on a new subscription). The image version is replicated in westus2; other regions: build the image yourself (next)."
-      ],
+      ] + bm_others(b, 'azure'),
       'teardown' => 'az group delete -n tie --yes'
     }
   end
@@ -431,18 +488,18 @@ class Page
       "  --no-service-account --no-scopes --tags tie --metadata-from-file user-data=ud.txt\n" \
       "HOST=$(gcloud compute instances describe tie --zone us-central1-a \\\n" \
       "  --format='value(networkInterfaces[0].accessConfigs[0].natIP)')\n" \
-      "until curl -fs -m 5 http://$HOST:8080/healthz >/dev/null; do sleep 5; done   # the model loads first\n" \
-      "curl -s http://$HOST:8080/v1/chat/completions -H \"Authorization: Bearer $TOKEN\" \\\n" \
-      "  -H 'Content-Type: application/json' -d '{\"messages\":[{\"role\":\"user\",\"content\":\"Say hello.\"}]}'"
+      "until curl -fs -m 5 http://$HOST:8080/healthz >/dev/null; do sleep 5; done   # the model loads first\n" +
+      bm_probe(row, '$HOST')
     end
+    gt = { 'arm64' => raw_size(row, 'gcp', 'arm64'), 'amd64' => raw_size(row, 'gcp', 'amd64') }
     {
       'id' => 'gcp-public', 'title' => 'Google Cloud, public bare-metal image',
       'text' => "Our image, no operating system, in the project `#{proj}`, open to every Google Cloud user: one image family per model and architecture (`#{fam.call('arm64')}`, `#{fam.call('amd64')}`), one image per release; the family gives the newest. The ten newest releases stay. Nothing to build or upload. The token goes in the `user-data` metadata key as `TIE_TOKEN=...`; launched without one, the image refuses every `/v1/` request.",
       'arch' => [
-        { 'id' => 'arm64', 'tab' => 'arm64', 'status' => r['gcp_public_status'] || 'untested',
-          'label' => 'Arm64, on a c4a-standard-2 (Axion):', 'code' => code.call('arm64', 'c4a-standard-2', '--boot-disk-size 10GB --boot-disk-type hyperdisk-balanced --network-interface nic-type=GVNIC') },
-        { 'id' => 'amd64', 'tab' => 'x86-64', 'status' => r['gcp_public_x86_status'] || 'untested',
-          'label' => 'x86-64, on an n2-standard-2 (Intel):', 'code' => code.call('amd64', 'n2-standard-2', '--boot-disk-type pd-balanced') }
+        { 'id' => 'arm64', 'tab' => 'arm64', 'status' => b.fetch('gcp_public_status', r['gcp_public_status']) || 'untested',
+          'label' => "Arm64, on a #{gt['arm64']} (Axion):", 'code' => code.call('arm64', gt['arm64'], '--boot-disk-size 10GB --boot-disk-type hyperdisk-balanced --network-interface nic-type=GVNIC') },
+        { 'id' => 'amd64', 'tab' => 'x86-64', 'status' => b.fetch('gcp_public_x86_status', r['gcp_public_x86_status']) || 'untested',
+          'label' => "x86-64, on an #{gt['amd64']} (Intel):", 'code' => code.call('amd64', gt['amd64'], '--boot-disk-type pd-balanced') }
       ],
       'gotchas' => [
         "To pin a release, use `--image` with its name instead of the family: `#{"tie-#{row}-v0.7.0-arm64".tr('._', '--')}` (dots and underscores become hyphens). Each image's description carries the sha256 of the release's raw image.",
@@ -450,7 +507,7 @@ class Page
         "An organization policy that forbids external IPs (`constraints/compute.vmExternalIpAccess`) refuses the `create`. Then add `no-address` to the network interface (`--network-interface nic-type=GVNIC,no-address`), set the firewall rule's source to `35.235.240.0/20`, and reach it through an IAP tunnel: `gcloud compute start-iap-tunnel tie 8080 --local-host-port=localhost:8080 --zone us-central1-a`, with `HOST=localhost`.",
         "The firewall rule lets only your current address reach 8080. The image has no TLS: keep it private, or behind a load balancer that terminates TLS.",
         "Metadata is readable by anyone with read access to the instance. There is no SSH and no shell."
-      ],
+      ] + bm_others(b, 'gcp'),
       'teardown' => "gcloud compute instances delete tie --zone us-central1-a --quiet\n" \
                     'gcloud compute firewall-rules delete tie-8080 --quiet'
     }
@@ -472,8 +529,8 @@ class Page
         "The import image downloads the bare-metal image from the GitHub release, checks its signature and checksum, uploads it as an EBS snapshot and registers the AMI with the same settings as ours, then prints its id. Launch it with the command above." +
         (limited ? " Once AWS raises our limit, every release will be public again." : ''),
       'arch' => [
-        { 'id' => 'arm64', 'status' => r['import_status'] || 'untested', 'label' => 'arm64 AMI, for Graviton:', 'code' => code.call(nil) },
-        { 'id' => 'amd64', 'status' => r['import_x86_status'] || 'untested', 'label' => 'x86-64 AMI, for Intel and AMD:', 'code' => code.call('amd64') }
+        { 'id' => 'arm64', 'status' => b.fetch('import_status', r['import_status']) || 'untested', 'label' => 'arm64 AMI, for Graviton:', 'code' => code.call(nil) },
+        { 'id' => 'amd64', 'status' => b.fetch('import_x86_status', r['import_x86_status']) || 'untested', 'label' => 'x86-64 AMI, for Intel and AMD:', 'code' => code.call('amd64') }
       ],
       'gotchas' => [
         "Your AWS credentials need `ebs:StartSnapshot`, `ebs:PutSnapshotBlock`, `ebs:CompleteSnapshot`, `ec2:RegisterImage`, `ec2:DescribeImages`, `ec2:DescribeSnapshots` and `ec2:CreateTags`. No S3 bucket, no import role.",
@@ -515,21 +572,22 @@ class Page
       "  --metadata-options HttpTokens=required,HttpEndpoint=enabled \\\n" \
       "  --security-group-ids sg-XXXXXXXX --subnet-id subnet-XXXXXXXX"
     end
-    x86 = b['instance_x86'] or abort "#{f['slug']}: baremetal needs instance_x86"
+    arm = raw_size(row, 'aws', 'arm64', b['instance'])
+    x86 = raw_size(row, 'aws', 'amd64', b['instance_x86'])
     out << {
       'id' => 'aws-ami', 'title' => 'AWS, bare-metal AMI',
       'text' => ami_text,
       'arch' => [
-        { 'id' => 'arm64', 'status' => 'tested', 'label' => "arm64, on a #{b['instance']} (Graviton):", 'code' => ami_code.call('arm64', b['instance']) },
+        { 'id' => 'arm64', 'status' => b['status'] || 'tested', 'label' => "arm64, on a #{arm} (Graviton):", 'code' => ami_code.call('arm64', arm) },
         { 'id' => 'amd64', 'status' => b['x86_status'] || 'untested', 'label' => "x86-64, on a #{x86} (Intel):", 'code' => ami_code.call('amd64', x86) }
       ],
-      'gotchas' => [
-        "The arm64 us-west-2 AMIs passed our boot test launched from a separate account (28 of 28 checks: serving, 401 without the token, answer, power-off).",
-        "Every release boots its new #{b['labels'][row]} AMI of each architecture before it goes out, arm64 on a c7g.large and x86-64 on a #{x86}, and waits for a chat answer. The x86-64 AMI boots in UEFI mode, so it needs a current (Nitro) instance type; built from main, it has booted AMD (c7a.large) too.",
+      'gotchas' => (b['status'] == 'untested' ? [] : [
+        "The arm64 us-west-2 AMIs passed our boot test launched from a separate account (28 of 28 checks: serving, 401 without the token, answer, power-off)."]) + [
+        "Every release boots new AMIs of each architecture before it goes out, of the images that need the most memory, on their own instance types, and waits for their answers. The x86-64 AMI boots in UEFI mode, so it needs a current (Nitro) instance type; built from main, it has booted AMD (c7a.large) too.",
         "The security group must allow TCP 8080 from your clients only. The image has no TLS: keep it private, or behind a load balancer that terminates TLS.",
         "User data is not a secret: anyone who can describe the instance can read it.",
         "There is no SSH and no shell. To change anything, replace the instance."
-      ],
+      ] + bm_others(b, 'aws'),
       'teardown' => 'aws ec2 terminate-instances --region us-west-2 --instance-ids i-XXXXXXXX'
     }
     out << aws_import_recipe(row, b, limited)
@@ -544,13 +602,17 @@ class Page
         "./5-http-test.sh     # /healthz, /v1/models, a chat"
     end
     pub = public_cloud_images?
+    # the Azure scripts pick a 4 GiB Arm64 size and an 8 GiB x86-64 one: a row that
+    # needs more on Arm64 names its size
+    az_arm = raw_size(row, 'azure', 'arm64')
+    az_env = INSTANCE_GIB[az_arm].to_i > 4 ? "export VM_SIZE=#{az_arm}\n" : ''
     out << azure_public_recipe(row, b) if pub
     out << {
       'id' => 'azure-bm', 'title' => pub ? 'Azure, bare-metal image built yourself' : 'Azure, bare-metal image',
       'text' => (pub ? "For another region, an older release, or an image made in your own subscription from the signed raw file: " : "There is no Azure Marketplace image. ") + "The repo's Azure scripts turn the released raw image into a VHD, upload it, and boot a generation-2 VM from it: Arm64, or x86-64 with `ARCH=x64`. The token goes in the VM's `userData` as `TIE_TOKEN=...`.",
       'arch' => [
         { 'id' => 'arm64', 'tab' => 'arm64', 'status' => b['azure_status'] || 'untested',
-          'label' => 'Arm64, on a Standard_D2pls_v5 (Ampere) or v6 (Cobalt 100):', 'code' => azure_code.call('arm64', '') },
+          'label' => (az_env.empty? ? 'Arm64, on a Standard_D2pls_v5 (Ampere) or v6 (Cobalt 100):' : "Arm64, on a #{az_arm} (Ampere):"), 'code' => azure_code.call('arm64', az_env) },
         { 'id' => 'amd64', 'tab' => 'x86-64', 'status' => b['azure_x86_status'] || 'untested',
           'label' => 'x86-64, on a Standard_D2s_v7 (Intel) or D2as_v7 (AMD):', 'code' => azure_code.call('amd64', "export ARCH=x64\n") }
       ],

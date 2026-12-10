@@ -1,17 +1,17 @@
 slug: qwen3
 order: 2
 name: Qwen3
-title: Qwen3 0.6B and 1.7B
+title: Qwen3 0.6B, 1.7B and 4B
 summary: Small Qwen3 chat models, as container images for x86-64 and ARM64, bare-metal images and ready-to-launch AWS images (AMIs). The fastest path from nothing to an answer.
-card: 0.6B and 1.7B ship as containers, bare-metal images and AWS images. Build 4B to 32B yourself.
+card: 0.6B, 1.7B and 4B (4-bit) ship as containers, bare-metal images and cloud images. Build 8B to 32B yourself.
 lede: >-
-  Qwen3 is Alibaba's model family. TIE ships 0.6B and 1.7B with 8-bit weights in every form it has:
-  container images, bare-metal images (no operating system) and public AWS images (AMIs). Both answer chat
-  and decisions.
+  Qwen3 is Alibaba's model family. TIE ships 0.6B and 1.7B with 8-bit weights, and 4B with 4-bit weights,
+  in every form it has: container images, bare-metal images (no operating system) and public cloud images.
+  All answer chat and decisions.
 glance:
   What it is: Alibaba's small Qwen3 text models. Apache-2.0.
   Good for: Classification, routing, extraction and short chat, where a small model is accurate enough.
-  Shipped: 0.6B and 1.7B, 8-bit, as server and eval images, bare-metal images and AMIs in AWS us-west-2. Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B as server images.
+  Shipped: 0.6B and 1.7B, 8-bit, and 4B, 4-bit (Q4_K_M), as server and eval images, bare-metal images, AMIs in AWS us-west-2 and Azure and Google Cloud images. Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B as server images.
   Endpoints: "`/v1/chat/completions` (streaming, logprobs, logit bias), `/v1/decide`; `/v1/embeddings` and `/v1/rerank` with Qwen3-Embedding and Qwen3-Reranker."
   Engines: ARM64 (Graviton2 to 5, Apple silicon, Ampere, Axion) and x86-64 with AVX2. On Intel with AMX (Sapphire Rapids and later) and on AMD from Zen 4 on, prompts are read with AMX and VNNI kernels, for 8-bit and 4-bit (Q4_K) files; exact mode gives the same output bytes as every other machine (Qwen3-1.7B Q4_K_M at 16 threads reads a 512-token prompt at 842 tok/s on c7i.4xlarge in exact mode, 1,029 with `--fast-prompt`). On x86 CPUs without AVX-512 the server's fast mode reads 4-bit prompts with AVX2 kernels at 1.6 to 1.7x exact mode's speed (Qwen3-8B and 14B Q4_K_M on an AMD EPYC 7763, 1.25x llama.cpp's).
 what:
@@ -37,7 +37,11 @@ variants:
     status: shipped
     size: 1.84 GB
     notes: Server and eval images, bare-metal image, AMIs.
-  - name: "[Qwen3-4B](https://huggingface.co/Qwen/Qwen3-4B)"
+  - name: "[Qwen3-4B](https://huggingface.co/Qwen/Qwen3-4B), Q4_K_M"
+    status: shipped
+    size: 2.50 GB
+    notes: "Unsloth's 4-bit file: server and eval images, bare-metal image, cloud images. Needs an 8 GiB instance as a bare-metal image."
+  - name: "[Qwen3-4B](https://huggingface.co/Qwen/Qwen3-4B), 8-bit"
     recipe: qwen3-4b
     status: source
     size: 4.28 GB
@@ -65,14 +69,15 @@ variants:
     status: source
     size: 5.03 GB
     notes: "Unsloth's file for 131,072 tokens of context, which asks for YaRN. With the 8-bit KV cache (`--kv q8`, 76.5 KiB a token) the engine found a fact hidden in the middle of 60,331 tokens of text and in the middle of 125,704, on Graviton4."
-images: [server-qwen3-0.6b-q8_0, server-qwen3-1.7b-q8_0, eval-qwen3-0.6b-q8_0, eval-qwen3-1.7b-q8_0, server-qwen3-embedding-0.6b-q8_0, server-qwen3-reranker-0.6b-q8_0]
+images: [server-qwen3-0.6b-q8_0, server-qwen3-1.7b-q8_0, server-qwen3-4b-q4_k_m, eval-qwen3-0.6b-q8_0, eval-qwen3-1.7b-q8_0, server-qwen3-embedding-0.6b-q8_0, server-qwen3-reranker-0.6b-q8_0]
 baremetal:
-  rows: [qwen3-0.6b-q8_0, qwen3-1.7b-q8_0]
+  rows: [qwen3-0.6b-q8_0, qwen3-1.7b-q8_0, qwen3-4b-q4_k_m]
   labels:
     qwen3-0.6b-q8_0: Qwen3-0.6B
     qwen3-1.7b-q8_0: Qwen3-1.7B
+    qwen3-4b-q4_k_m: Qwen3-4B (4-bit)
   instance: c7g.xlarge
-  # x86-64 AMI: the instance type the release's boot test launches for amd64
+  # x86-64 AMI: the 4 GiB size where the row fits (scripts/dist/raw-sizes.tsv picks a larger one otherwise)
   instance_x86: c7i.large
   x86_status: tested
   # Azure and Google Cloud x86-64: the commands above, run on the 0.6.1 release's file

@@ -44,6 +44,9 @@ p { line-height: 1.7; }
 .brand .mark { width: 30px; height: 36px; }
 .brand b { font-weight: 650; margin-right: 6px; }
 .brand span { font-weight: 450; }
+.brand .brand-name { color: #c7becd; }
+/* the full name only where the nav still fits beside it; just TIE below */
+@media (max-width: 1200px) { .brand .brand-name { display: none; } }
 .site-header nav { white-space: nowrap; display: flex; align-items: center; gap: 28px; font-size: 12.5px; color: var(--muted); text-shadow: 0 1px 3px var(--bg); }
 .site-header nav > * { flex-shrink: 0; }
 .site-header nav a:hover, .site-header nav a.on { color: var(--text); }

@@ -3,9 +3,13 @@
 # release versions of each model row and architecture, in each region given,
 # and the newest public AMI of each there, so a region never loses its last
 # public AMI of a row to a newer one that the quota left private;
-# deregister the others and delete their snapshots.
+# deregister the others and delete their snapshots. The release workflow's
+# `prune` job runs it with KEEP from the repository variable DIST_AMI_KEEP
+# (10 when unset); it can be run by hand too. A removed release's raw image
+# stays on its GitHub release, and the import image makes it into an AMI in
+# the user's own account.
 #
-#   KEEP=2           release versions kept per row and architecture
+#   KEEP=10          release versions kept per row and architecture
 #   VERSION          the release being published: its AMIs are never touched,
 #                    whatever their rank (default: the tag v* on HEAD)
 #   PUBLISH=yes      needed to change anything (publish_gate)
@@ -23,7 +27,7 @@
 : "${PROJECT:=tie}"
 check_name PROJECT "$PROJECT"
 dist_version
-: "${KEEP:=2}"
+: "${KEEP:=10}"
 case $KEEP in ''|*[!0-9]*|0) die "KEEP is a number of release versions, 1 or more" ;; esac
 for R in "$@"; do
 	case $R in [a-z][a-z]-*-[0-9]|[a-z][a-z]-gov-*-[0-9]) ;; *) die "'$R' is not an AWS region name" ;; esac

@@ -19,7 +19,7 @@ The blocks that go between a release's headline and its "Since X:" list
 All of them: `curl -L trustedinference.ai/images`
 ```
 
-<!-- public-amis:limited -->
+<!-- public-amis:limited (switched off)
 ```markdown
 **AMIs** (arm64, no operating system, IMDSv2 only, owner 035136508051). Pass `TIE_TOKEN=...` in the user data. Without a token the image refuses `/v1/`.
 
@@ -35,8 +35,8 @@ AWS lets our new account make only 5 AMIs public per region until it raises the 
 
 A row the release could not make public (the `public` job's summary says
 which) gets "not public yet: use the import image" in place of its ids.
-<!-- /public-amis:limited -->
-<!-- public-amis:open (switched off)
+/public-amis:limited -->
+<!-- public-amis:open -->
 ```markdown
 **AMIs** (arm64, no operating system, IMDSv2 only, owner 035136508051). Pass `TIE_TOKEN=...` in the user data. Without a token the image refuses `/v1/`.
 
@@ -46,8 +46,10 @@ which) gets "not public yet: use the import image" in place of its ids.
 | Qwen3-1.7B | ami-… |
 
 Another region: `aws ec2 copy-image --source-region us-west-2 --source-image-id ami-… --region REGION --name NAME` copies one into your own account.
+
+The ten newest releases stay public. Any release, any region, made in your own account from the signed raw image: `docker run --rm -v ~/.aws:/root/.aws:ro -e AWS_PROFILE ghcr.io/jpr5/tie:import-vVERSION qwen3-0.6b-q8_0 --region us-west-2` prints the AMI id ([how it works](https://github.com/jpr5/llm.asm/blob/main/docs/DISTRIBUTION.md#your-own-ami)).
 ```
-/public-amis:open -->
+<!-- /public-amis:open -->
 
 ```markdown
 **Raw images** for Azure, Google Cloud or your own hardware are attached below, signed (`.sigstore.json`), with sha256.

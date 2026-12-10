@@ -13,7 +13,8 @@
 #   fetch-weights.sh  the Kev recipe from a pin file, against a stand-in curl
 #                  and exporter; gguf and fetch rows from their pin files
 #   public-amis.sh the order and the quota, arm64 and amd64 AMIs
-#   prune-amis.sh  the newest two versions kept per row and architecture,
+#   prune-amis.sh  the newest KEEP versions kept per row and architecture (10
+#                  by default, 2 in most cases here),
 #                  the release being published, the newest public AMI,
 #                  what is never touched
 #   smoke.sh       what is asked of each kind of row, and the retries
@@ -813,7 +814,10 @@ prune_fixture() {
 	for v in 0.5.6 0.5.7 0.5.8; do ami us-east-1 qwen3-0.6b-q8_0 $v arm64 "ami-e$v" available 111122223333 "snap-e$v"; done
 	echo snap-e0.5.6 > "$STUB/foreign"
 }
-pr() { runs env "$@" sh "$D/prune-amis.sh" us-west-2 us-east-1; }
+pr() { runs env KEEP=2 "$@" sh "$D/prune-amis.sh" us-west-2 us-east-1; }
+prune_fixture; runs env VERSION=0.5.9 sh "$D/prune-amis.sh" us-west-2 us-east-1
+check "prune-amis: KEEP defaults to 10" out_has "keeping the newest 10 versions"
+check "prune-amis: KEEP=10 keeps every version of the fixture" calls_lack "deregister-image"
 prune_fixture; pr VERSION=0.5.9
 check "prune-amis: without PUBLISH=yes: status 2" rc_is 2
 check "prune-amis: without PUBLISH=yes: nothing removed" calls_lack "deregister-image"
@@ -861,7 +865,7 @@ pub_fixture() {   # 0.6.0 and 0.5.9 private (quota), 0.5.8 and 0.5.7 public, 0.5
 	ami eu-west-1 qwen3-0.6b-q8_0 0.6.0 arm64 ami-en60; ami eu-west-1 qwen3-0.6b-q8_0 0.5.8 arm64 ami-en58
 	ami eu-west-1 qwen3-0.6b-q8_0 0.5.7 arm64 ami-ep57 available 111122223333 snap-ep57 true
 }
-pub_fixture; runs env VERSION=0.6.0 PUBLISH=yes sh "$D/prune-amis.sh" us-west-2 eu-west-1
+pub_fixture; runs env VERSION=0.6.0 PUBLISH=yes KEEP=2 sh "$D/prune-amis.sh" us-west-2 eu-west-1
 check "prune-amis public: done" rc_is 0
 check "prune-amis public: the newest public AMI kept below the newest two" calls_lack "--image-id ami-p58"
 check "prune-amis public: says why" out_has "keep tie-qwen3-0.6b-q8_0-v0.5.8-arm64 ami-p58 (the newest public AMI of qwen3-0.6b-q8_0 arm64 here)"
@@ -871,7 +875,7 @@ check "prune-amis public: per architecture" calls_lack "--image-id ami-xp57"
 check "prune-amis public: per region, in a region no longer published too" calls_lack "--image-id ami-ep57"
 pub_fixture; ami us-west-2 qwen3-0.6b-q8_0 0.5.9 arm64 ami-p59 available 111122223333 "" True
 sed -i.bak '/ami-n59/d' "$STUB/amis.us-west-2"; rm -f "$STUB/amis.us-west-2.bak"
-runs env VERSION=0.6.0 PUBLISH=yes sh "$D/prune-amis.sh" us-west-2
+runs env VERSION=0.6.0 PUBLISH=yes KEEP=2 sh "$D/prune-amis.sh" us-west-2
 check "prune-amis public: a public AMI among the newest two covers the row" calls_have "deregister-image --region us-west-2 --image-id ami-p58"
 check "prune-amis public: and the rest still go" calls_have "deregister-image --region us-west-2 --image-id ami-p57"
 reset; runs env VERSION=0.5.9 KEEP=0 sh "$D/prune-amis.sh" us-west-2
@@ -932,6 +936,7 @@ printf '%s\n' sha256-0123.sig sha256-0123.att server-qwen3-0.6b-q8_0 server-qwen
 	server-qwen3-0.6b-q8_0-v0.5.0 server-qwen3-0.6b-q8_0-v0.10.0 eval-qwen3-0.6b-q8_0 \
 	eval-qwen3-0.6b-q8_0-v0.5.0 server-qwen3-4b-q8_0-v0.5.0 server-kev-4b-q8_0-v0.5.1 server-qwen3-embedding-0.6b-q8_0-v0.5.7 \
 	server-qwen3-reranker-0.6b-q8_0-v0.5.7 server-qwen3.6-35b-a3b-ud-q4_k_m-v0.6.0 import-v0.5.6 import-v0.5.10 hand-pushed > "$T/tags"
+sed 's/^public_amis:.*/public_amis: limited/' "$SRC/scripts/site/families/release.yml" > "$R/scripts/site/families/release.yml"
 reset; runs env TAGS_FILE="$T/tags" sh "$D/images.sh"
 check "images: built" rc_is 0
 check "images: one-line header" sh -c "head -n 1 '$T/out' | grep -q '^TIE container images' && sed -n 2p '$T/out' | grep -qx ''"
@@ -974,7 +979,7 @@ rm "$R/scripts/site/families/release.yml"
 runs env TAGS_FILE="$T/tags" sh "$D/images.sh"
 check "images: without the site's settings: built" rc_is 0
 check "images: without the site's settings: no AMI limit note" sh -c "! grep -q 'AMIs public' '$T/out'"
-cp "$SRC/scripts/site/families/release.yml" "$R/scripts/site/families/"
+sed 's/^public_amis:.*/public_amis: limited/' "$SRC/scripts/site/families/release.yml" > "$R/scripts/site/families/release.yml"
 reset; runs sh "$D/images.sh" --dry-run
 check "images --dry-run: lists nothing" rc_is 0
 check "images --dry-run: shows the crane call" out_has "crane ls ghcr.io/jpr5/tie"

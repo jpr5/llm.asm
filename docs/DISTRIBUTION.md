@@ -545,8 +545,9 @@ What the clouds' documents say:
   and AWS removes the public sharing of an AMI from which no instance was
   launched for six months or more [6]. An account may hold only so many
   public AMIs per region, deprecated ones included: the Service Quotas
-  quota `ec2` `L-0E3CBAB9` ("Public AMIs"), 5 by default; the total of
-  public and private AMIs is 50,000 [6].
+  quota `ec2` `L-0E3CBAB9` ("Public AMIs"), 5 by default and 500 per
+  region for the release account; the total of public and private AMIs is
+  50,000 [6].
   `publish-aws.sh` checks every region first (read-only): it stops if EBS
   encryption by default is on (the imported or copied snapshot would be
   encrypted) and, unless `UNBLOCK_PUBLIC_AMIS=yes`, if sharing is blocked.
@@ -572,30 +573,33 @@ What the clouds' documents say:
   From 0.5.7 a raw row has an x86-64 AMI too (`--architecture x86_64`,
   named `...-amd64`, booted by the release on a c7i.large). The `public` job
   makes AMIs public in one pass (`public-amis.sh`): every arm64 row first,
-  then the amd64 rows, each in `models.tsv` order. With AWS's default quota
-  of 5 per region and the two AMIs of each of the two previous releases
-  public, that leaves room for one: the arm64 Qwen3-0.6B AMI. The arm64
-  1.7B and both x86 AMIs stay private with a warning, and the import image
-  (`--arch amd64` for x86) makes them in a user's own account. Once the
-  quota is raised (500 requested), the same order makes the arm64 0.6B and
-  1.7B public before any x86 one.
+  then the amd64 rows, each in `models.tsv` order. The release account's
+  quota is 500 public AMIs per region, so every AMI of a release goes
+  public; the order matters only if the quota ever fills, when the arm64
+  0.6B and 1.7B AMIs go first and a row that does not fit stays private
+  with a warning.
 
   The release makes its AMIs in us-west-2 only (`DIST_AMI_REGIONS`; every
   extra region adds its own snapshots to the storage bill). Once the
   `boot` job passed, the `prune` job (`prune-amis.sh`) keeps the AMIs of
-  the two newest release versions of each row and architecture, the
-  release's own, and the newest public AMI of each row and architecture
-  in each region (so a region keeps a public AMI when the quota left the
-  newer ones private), and deregisters the others and deletes their
-  snapshots, in us-west-2 and in us-east-1 and eu-west-1, where releases up
-  to 0.6.0 also had copies. To launch a public AMI in another region, a
-  user copies it into their own account there:
+  the ten newest release versions of each row and architecture (the
+  repository variable `DIST_AMI_KEEP`, 10 when unset), the release's own,
+  and the newest public AMI of each row and architecture in each region
+  (so a region keeps a public AMI when the quota left the newer ones
+  private), and deregisters the others and deletes their snapshots, in
+  us-west-2 and in us-east-1 and eu-west-1, where releases up to 0.6.0
+  also had copies. An AMI's snapshot is 1 to 2 GB, a few cents a month, so
+  ten releases cost little; the limit only stops the bill growing without
+  end. An older release's AMIs are removed, but its raw images stay on its
+  GitHub release, and the import image makes one into an AMI in the user's
+  own account ([Your own AMI](#your-own-ami)). To launch a public AMI in
+  another region, a user copies it into their own account there:
 
   ```bash
   aws ec2 copy-image --source-region us-west-2 --source-image-id ami-... --region eu-central-1 --name tie-qwen3-0.6b-q8_0-arm64
   ```
 
-<!-- public-amis:limited -->
+<!-- public-amis:limited (switched off)
   To launch the newest released AMI of a model without an id, look it up
   by owner and name (the owner is `tie-release`, 035136508051). End the
   name with the architecture: from 0.5.7 `tie-<row>-v*` alone also matches
@@ -616,8 +620,8 @@ What the clouds' documents say:
   While AWS holds the account to its default public AMI quota, only recent
   releases are public; any release can be made into an AMI in the user's own
   account: [Your own AMI](#your-own-ami).
-<!-- /public-amis:limited -->
-<!-- public-amis:open (switched off)
+/public-amis:limited -->
+<!-- public-amis:open -->
   To launch the newest released AMI of a model without an id, look it up
   by owner and name (the owner is `tie-release`, 035136508051). End the
   name with the architecture: from 0.5.7 `tie-<row>-v*` alone also matches
@@ -634,7 +638,7 @@ What the clouds' documents say:
   The name filter is `tie-<row>-v*-arm64` (or `-amd64`, with a c7i or c7a
   instance type); adding `--include-deprecated` also
   finds AMIs past their deprecation time.
-/public-amis:open -->
+<!-- /public-amis:open -->
 - **Azure.** A community gallery is public to every Azure user, and its
   prefix, support address, publisher URL and legal agreement URL are shown
   to them. Microsoft gives no support for community images. The gallery,
@@ -692,7 +696,10 @@ released file instead.
 ## Your own AMI
 
 Any release's bare-metal image can be made into a private AMI in the user's
-own AWS account, in any region, without our public AMIs. Two ways.
+own AWS account, in any region, without our public AMIs: for a release
+older than the ten newest (whose AMIs the release removed), for a region
+other than us-west-2 without a `copy-image`, or to run only an AMI made in
+the user's own account from the signed raw image. Two ways.
 
 **With the import image** (`ghcr.io/jpr5/tie:import-vVERSION`, also on the
 mirrors; linux/amd64 and linux/arm64; built, signed and verified by the
@@ -794,18 +801,22 @@ instead.
 
 An account may make only so many AMIs public per region (Service Quotas,
 `ec2` `L-0E3CBAB9`, 5 by default, deprecated ones counted). The release
-account asked for 500 in us-west-2, us-east-1 and eu-west-1 on 2026-12-03;
-releases now publish in us-west-2 only. Until AWS raises it, a release makes as many of its AMIs public as fit and
+account's quota is 500 per region in us-west-2, us-east-1 and eu-west-1
+(asked for on 2026-12-03, granted; read back in Service Quotas on
+2026-12-09); releases publish in us-west-2 only. With the `prune` job
+keeping ten releases, that leaves plenty of room. Should a quota ever
+fill, a release makes as many of its AMIs public as fit and
 leaves the rest private (the release workflow's `public` job runs
 `scripts/dist/public-amis.sh` once, after the raw jobs made every AMI with
 `publish-aws.sh DEFER_PUBLIC=yes`; rows go public in `models.tsv` order, a
 row is public in all its regions or none, and a full quota is a warning,
-not a failure; `boot` then boots the AMI by name, public or not), and everything a user
-reads says so and offers the import image.
+not a failure; `boot` then boots the AMI by name, public or not).
 
-One switch covers all of it: `public_amis:` in
-`scripts/site/families/release.yml`, `limited` now, `open` once the raise
-is approved:
+One switch covers what a user reads about it: `public_amis:` in
+`scripts/site/families/release.yml`, `open` now (the ten newest releases
+public), `limited` for an account held to the default quota (only recent
+releases public, and every instruction says so). The model pages show the
+import image recipe either way:
 
 ```bash
 python3 scripts/site/public-amis.py open      # or limited; status prints the current one
@@ -1013,7 +1024,7 @@ All in `scripts/dist/`; each has its usage in its header.
 | `set-config.sh IMG ...` | edits `LLM.CFG` inside a private copy |
 | `publish-aws.sh`, `publish-azure.sh`, `publish-gcp.sh` | the raw image as a cloud image; nothing without `PUBLISH=yes`; `RAW_ARCH=amd64` for the x86 image: an `x86_64` AMI, an `x64` gallery image definition `<project>-<row>-amd64`, an `X86_64` Compute Engine image without the gVNIC feature (virtio-net machine types), named and in a family ending in `-amd64` |
 | `public-amis.sh ROW[:ARCH]...` | makes a release's AMIs public in the order given, as many as the quota allows |
-| `prune-amis.sh REGION...` | keeps the AMIs of the newest `KEEP` (2) release versions of each row and architecture, of `VERSION`, and the newest public one of each row and architecture per region; deregisters the older ones and deletes their snapshots; nothing without `PUBLISH=yes` |
+| `prune-amis.sh REGION...` | keeps the AMIs of the newest `KEEP` (10; the release workflow passes `DIST_AMI_KEEP`) release versions of each row and architecture, of `VERSION`, and the newest public one of each row and architecture per region; deregisters the older ones and deletes their snapshots; nothing without `PUBLISH=yes` |
 | `smoke.sh ROW URL` | one request a running image of the row must answer: embeddings, rerank, the model list of a Kev row, or a chat completion |
 | `image-diff.py A B`, `image-diff.py --raw A.img B.img` | two builds of an image compared file by file (sha256), with their labels and config; `--expect-same` files must be identical (the dry run's comparison) |
 | `test.sh` | the scripts against stand-ins for `cosign`, `docker`, `make`, `aws`, `gh`, `curl` (`make test-dist`, also in CI) |
@@ -1075,7 +1086,7 @@ Run on the development host (x86-64):
 | `set-config.sh` | on that image: token from a file, keys replaced and added, token removed, token on the command line refused |
 | `publish-*.sh` | without `PUBLISH=yes`: plan printed, exit status 2, no call made; `--dry-run`; `PUBLISH=yes` with stand-ins for `aws`, `az`, `gcloud` (`vhd.py` and `pack.py` really ran on the small image); blocked public sharing stops before anything is created; an image with a token is refused |
 | `test.sh` (`make test-dist`) | `verify.sh`: a signature or attestation that comes late is waited for (5, 10, 20 s ...), never longer than `VERIFY_WAIT`; another signer, another predicate type and an attestation that does not verify fail without waiting. `build-push.sh`: a tag of an earlier attempt of the run, or signed by this ref, is taken up without a build; one of another commit, another run unsigned, or signed by someone else is refused. `publish-aws.sh`: unblocking only the blocked region and only with `UNBLOCK_PUBLIC_AMIS=yes`, waiting for `unblocked` before the upload; encryption by default and an encrypted snapshot stop it; `metadata=off` without a token and `token=` are refused; `AMI_ID` copies and publishes without an import; the home AMI is available before it is copied; the public AMI quota (one more than the quota in any region stops it before anything is created; a raised quota; an unreadable quota counts as 5; no check for private AMIs) and a deprecation time on every AMI (`DEPRECATE_AFTER_DAYS=0` turns it off). `raw-image.sh`: build and pack (the `.gz` unpacks to the image, no token, metadata lookup on, licences on the volume), keyless signing of both files, what the upload attaches, a new draft, `--clobber` on a draft, refusal on a published release that has the file, refusal of a token, of `metadata=off`, of a `.gz` that is not the image; `cfg_gate` with a token after a carriage return and with no readable `LLM.CFG`. `fetch-weights.sh`: a Kev row from its pin file, and the refusals (wrong sha256, a third repository, short commit, a path, two commits, a base commit other than `models.tsv`'s, an export that differs). `build-push.sh`: a Kev row's labels, attestation and notice name both commits. `images.sh` on a stand-in tag list: header, no `sha256-*` tags, references, versions in version order, `docker run` for server images only, unpublished rows left out, unknown tags kept, mirrors, footer, the same output for the tags in another order. `site-images.sh` against a local bare `gh-pages` that refuses non-fast-forward pushes: one commit with only `images`, none when unchanged, a refused push tried again on top of a commit made meanwhile, a checkout with changes refused. The x86 image: `raw-image.sh` with `RAW_ARCH=amd64` (`make baremetal-x86`, `BOOTX64.EFI`, `engine=--exact`, the manifest's `arch`), `publish-aws.sh` registers `x86_64`, Azure and Google refuse it. `public-amis.sh`: arm64 rows take the free places before amd64 ones, a row without `:ARCH` is arm64, a list file only for a public row. `smoke.sh`: chat, embeddings, rerank and Kev requests, wrong answers fail, the retries and `WAIT` |
-| `prune-amis.sh` | in `test.sh`: the newest two versions per row and architecture kept (0.5.10 above 0.5.9), the release's own kept though older, the newest public AMI of a row and architecture kept below the newest two (unless one of those is public), architectures and regions counted apart; an AMI not `available`, of another owner, or named with a version suffix left alone; a snapshot another AMI uses or the account does not own kept; a failed deregistration keeps its snapshots and fails the run; `KEEP=1`; nothing without `PUBLISH=yes`. `--dry-run` against the release account on 2026-12-07 (describe calls only) |
+| `prune-amis.sh` | in `test.sh`: `KEEP` 10 by default; with `KEEP=2`, the newest two versions per row and architecture kept (0.5.10 above 0.5.9), the release's own kept though older, the newest public AMI of a row and architecture kept below the newest two (unless one of those is public), architectures and regions counted apart; an AMI not `available`, of another owner, or named with a version suffix left alone; a snapshot another AMI uses or the account does not own kept; a failed deregistration keeps its snapshots and fails the run; `KEEP=1`; nothing without `PUBLISH=yes`. `--dry-run` against the release account on 2026-12-07 (describe calls only) |
 | `release.yml` | `actionlint` 1.7.12 with shellcheck: clean |
 | `scripts/check_tree.sh`, `shellcheck` | pass; shellcheck's remaining notes are style |
 
@@ -1131,8 +1142,8 @@ Settled:
    (`tie-release-import-035136508051-usw2`, objects expire after 7 days)
    and `DIST_AMI_REGIONS` (`us-west-2`; it was `us-west-2 us-east-1
    eu-west-1` up to 0.6.0), attaches `IMG.aws.txt` to the release, and
-   prunes AMIs older than the two newest releases in us-west-2, us-east-1
-   and eu-west-1. The role's inline policy `ami` allows the import, the
+   prunes AMIs older than the ten newest releases (`DIST_AMI_KEEP`) in
+   us-west-2, us-east-1 and eu-west-1. The role's inline policy `ami` allows the import, the
    registration, the copy, `ec2:ModifyImageAttribute`,
    `ec2:EnableImageDeprecation`, `ec2:DescribeImages`,
    `ec2:DescribeSnapshots` and the read-only checks in those three
@@ -1152,9 +1163,8 @@ Settled:
    ```
 
    The account's public
-   AMI quota is AWS's default of 5 per region; a raise to 500 was requested
-   on 2026-12-03 in us-west-2, us-east-1 and eu-west-1 and is in AWS's
-   review. The Darkridge Google project and Azure
+   AMI quota is 500 per region in us-west-2, us-east-1 and eu-west-1
+   (raised from AWS's default of 5 at the request of 2026-12-03). The Darkridge Google project and Azure
    subscription for the other clouds.
 6. **Versioning**: the first release is 0.5.0; a re-export of weights bumps
    the patch version.

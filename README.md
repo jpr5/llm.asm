@@ -52,7 +52,7 @@ On Kubernetes, the Helm chart in `deploy/helm/tie` runs any server image on arm6
 
 Every published image, with its `docker run` line: `curl https://trustedinference.ai/images`. The bare-metal image of each released model is on the [GitHub release](https://github.com/jpr5/llm.asm/releases) as `tie-<model>-v<version>-arm64.img.gz`, with its checksum and signature: how to check it and make a cloud image of it is in [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md#the-raw-image).
 
-<!-- public-amis:limited -->
+<!-- public-amis:limited (switched off)
 On AWS recent releases are also public AMIs in us-west-2. Look up the newest one by owner and name rather than copying an id:
 
 ```bash
@@ -78,9 +78,9 @@ AMI=$(docker run --rm -v ~/.aws:/root/.aws:ro -e AWS_PROFILE \
 ```
 
 The permissions it needs, checking the import image yourself, and the manual steps without Docker: [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md#your-own-ami). Once AWS raises our limit, the AMIs of the two newest releases will all be public; older ones are removed.
-<!-- /public-amis:limited -->
-<!-- public-amis:open (switched off)
-On AWS the two newest releases are also public AMIs in us-west-2. Look up the newest one by owner and name rather than copying an id:
+/public-amis:limited -->
+<!-- public-amis:open -->
+On AWS the ten newest releases, from v0.6.2 on, are also public AMIs in us-west-2. Look up the newest one by owner and name rather than copying an id:
 
 ```bash
 AMI=$(aws ec2 describe-images --region us-west-2 --owners 035136508051 \
@@ -96,10 +96,10 @@ To run it in another region, copy it into your own account there first (the copy
 aws ec2 copy-image --source-region us-west-2 --source-image-id "$AMI" --region eu-central-1 --name tie-qwen3-0.6b-q8_0-arm64
 ```
 
-For an older release, or to build the AMI yourself in any region, use the import image: [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md#your-own-ami).
+For an older release, or an AMI made in your own account and region straight from the signed raw image, use the import image: [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md#your-own-ami).
+<!-- /public-amis:open -->
 
 Your own fine-tuned model: `scripts/tie build model.gguf --name NAME --base REPO@COMMIT --license FILE` checks the file, records an exact-mode reference answer and builds the same container, raw and AMI images we ship, in your own environment: [docs/build-your-own.md](docs/build-your-own.md).
-/public-amis:open -->
 
 Proof of which model is running: on an AMD SEV-SNP confidential VM (verified on Azure, AWS and Google Cloud) the server can measure its engine, model and TLS key at start and serve evidence rooted in AMD's signature chain (an image built with `scripts/tie build --attest`, run with `TIE_ATTEST=1`; `scripts/tie verify --attest URL`): [docs/ATTESTATION.md](docs/ATTESTATION.md).
 

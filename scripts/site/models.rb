@@ -354,10 +354,10 @@ class Page
     out
   end
 
-  # release.yml `public_amis`: limited while AWS holds our account to a few
-  # public AMIs per region (only the newest release is public; the pages add
-  # the import image), open once the limit is raised (today's text before
-  # the limit hit). scripts/site/public-amis.py flips it with the docs.
+  # release.yml `public_amis`: limited for an account held to a few public
+  # AMIs per region (only the newest release is public), open with the
+  # release account's quota of 500 per region (the ten newest releases
+  # public). scripts/site/public-amis.py flips it with the docs.
   def public_amis_limited?
     case r['public_amis']
     when 'limited' then true
@@ -367,7 +367,7 @@ class Page
   end
 
   # Your own AMI from the released raw image, with the import image.
-  def aws_import_recipe(row, b)
+  def aws_import_recipe(row, b, limited)
     img = "#{r['registry']}:import-$V"
     code = lambda do |arch|
       "V=$(basename \"$(curl -sLo /dev/null -w '%{url_effective}' #{r['release_url']}/latest)\")   # newest release\n" \
@@ -376,7 +376,11 @@ class Page
     end
     {
       'id' => 'aws-import', 'title' => 'AWS, your own AMI',
-      'text' => "Our AWS account is new, and AWS lets a new account make only 5 AMIs public per region until it raises the limit. We've asked for more; until then only recent releases are public. For any release in any region, this makes a private AMI in your own account. The import image downloads the bare-metal image from the GitHub release, checks its signature and checksum, uploads it as an EBS snapshot and registers the AMI with the same settings as ours, then prints its id. Launch it with the command above. Once AWS raises our limit, every release will be public again.",
+      'text' => (limited ?
+        "Our AWS account is new, and AWS lets a new account make only 5 AMIs public per region until it raises the limit. We've asked for more; until then only recent releases are public. For any release in any region, this makes a private AMI in your own account. " :
+        "For any release in any region, this makes a private AMI in your own account: for a release older than the ten that stay public, for a region other than us-west-2 without a copy, or to run only an AMI you made from the signed raw image. ") +
+        "The import image downloads the bare-metal image from the GitHub release, checks its signature and checksum, uploads it as an EBS snapshot and registers the AMI with the same settings as ours, then prints its id. Launch it with the command above." +
+        (limited ? " Once AWS raises our limit, every release will be public again." : ''),
       'arch' => [
         { 'id' => 'arm64', 'status' => r['import_status'] || 'untested', 'label' => 'arm64 AMI, for Graviton:', 'code' => code.call(nil) },
         { 'id' => 'amd64', 'status' => r['import_x86_status'] || 'untested', 'label' => 'x86-64 AMI, for Intel and AMD:', 'code' => code.call('amd64') }
@@ -409,7 +413,7 @@ class Page
     ami_text = if limited
       "Public AMIs, no operating system, for arm64 (Graviton) and x86-64 (Intel), of recent releases, in us-west-2. The image reads its token from `TIE_TOKEN` in the user data; launched without one it refuses every `/v1/` request. Owner account #{r['ami_owner']}, IMDSv2 only. The command looks up the newest one of #{b['labels'][row]} by name, among AMIs owned by our release account only. For another region, copy it into your own account there (`aws ec2 copy-image --source-region us-west-2 --source-image-id $AMI --region REGION --name NAME`); for an older release, make the AMI in your own account (next)."
     else
-      "Public AMIs, no operating system, for arm64 (Graviton) and x86-64 (Intel), of the two newest releases, in us-west-2. The image reads its token from `TIE_TOKEN` in the user data; launched without one it refuses every `/v1/` request. Owner account #{r['ami_owner']}, IMDSv2 only. The command looks up the newest release of #{b['labels'][row]} by name, among AMIs owned by our release account only, so it keeps working as releases ship. To pin a release, put its tag in place of `v*`. For another region, copy it into your own account there (`aws ec2 copy-image --source-region us-west-2 --source-image-id $AMI --region REGION --name NAME`)."
+      "Public AMIs, no operating system, for arm64 (Graviton) and x86-64 (Intel), of the ten newest releases (from v0.6.2 on), in us-west-2. The image reads its token from `TIE_TOKEN` in the user data; launched without one it refuses every `/v1/` request. Owner account #{r['ami_owner']}, IMDSv2 only. The command looks up the newest release of #{b['labels'][row]} by name, among AMIs owned by our release account only, so it keeps working as releases ship. To pin a release, put its tag in place of `v*`. For another region, copy it into your own account there (`aws ec2 copy-image --source-region us-west-2 --source-image-id $AMI --region REGION --name NAME`); for an older release, make the AMI in your own account (next)."
     end
     ami_code = lambda do |arch, instance|
       "AMI=$(aws ec2 describe-images --region us-west-2 --owners #{r['ami_owner']} \\\n" \
@@ -438,7 +442,7 @@ class Page
       ],
       'teardown' => 'aws ec2 terminate-instances --region us-west-2 --instance-ids i-XXXXXXXX'
     }
-    out << aws_import_recipe(row, b) if limited
+    out << aws_import_recipe(row, b, limited)
     azure_code = lambda do |arch, env|
       fetch.call(arch) + \
         "git clone https://github.com/jpr5/llm.asm.git && cd llm.asm/scripts/baremetal/azure\n" \

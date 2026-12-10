@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """public-amis.py limited|open|status -- one switch for how the AWS AMIs are described.
 
-limited: AWS holds the release account to a few public AMIs per region (5
-until the raise is approved), so only recent releases are public, and every
-instruction adds the import image (your own AMI in your own account).
-open: every release is public again: the text from before the limit.
+limited: an account held to a few public AMIs per region (AWS's default
+is 5), so only recent releases are public, and every instruction adds the
+import image (your own AMI in your own account).
+open: the release account's quota is 500 per region (since 2026-12), so
+every release the prune job keeps (the ten newest) is public.
 
 It sets `public_amis:` in scripts/site/families/release.yml (the model pages
 and /images read it) and, in the Markdown files below, switches the marked

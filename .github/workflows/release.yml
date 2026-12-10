@@ -8,7 +8,7 @@ name: Release images
 # attaches the raw bare-metal images (arm64 and x86-64) to the draft GitHub
 # release of the tag, makes AMIs of them and as many public as the account's
 # quota allows, boots one per architecture, removes the AMIs of all but the
-# newest two releases, builds the import image (your own AMI), publishes
+# newest ten releases, builds the import image (your own AMI), publishes
 # the release once all of that passed, and updates the image list of the
 # site (gh-pages). It runs only
 # when started by hand or by a tag v*, and does nothing unless the repository
@@ -27,6 +27,7 @@ name: Release images
 #   DIST_AMI_BUCKET         S3 bucket of that account for the upload, in its home region
 #   DIST_AMI_REGIONS        regions that get the AMI, space separated (first: home region;
 #                           default and current setting: us-west-2)
+#   DIST_AMI_KEEP           release versions whose AMIs the prune job keeps (default 10)
 # Optional secrets: REGISTRY_USERNAME / REGISTRY_PASSWORD (a canonical registry
 # other than ghcr.io), DOCKERHUB_USERNAME / DOCKERHUB_TOKEN, HF_TOKEN.
 #
@@ -943,8 +944,9 @@ jobs:
             echo "::error::security group $SG not deleted"; exit 1
           fi
 
-  # Once the new AMIs are public and booted: keeps the AMIs of the newest two
-  # release versions of each row and architecture (and this release's), and
+  # Once the new AMIs are public and booted: keeps the AMIs of the newest
+  # DIST_AMI_KEEP (10) release versions of each row and architecture (and
+  # this release's), and
   # the newest public AMI of each per region; deregisters the others and
   # deletes their snapshots
   # (scripts/dist/prune-amis.sh). us-east-1 and eu-west-1 are pruned too:
@@ -966,6 +968,7 @@ jobs:
       id-token: write      # the role for the AMIs
     env:
       VERSION: ${{ needs.plan.outputs.version }}
+      KEEP: ${{ vars.DIST_AMI_KEEP || '10' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

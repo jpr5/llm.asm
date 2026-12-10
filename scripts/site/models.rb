@@ -440,13 +440,13 @@ class Page
       'text' => "Our image, no operating system, in the project `#{proj}`, open to every Google Cloud user: one image family per model and architecture (`#{fam.call('arm64')}`, `#{fam.call('amd64')}`), one image per release; the family gives the newest. The ten newest releases stay. Nothing to build or upload. The token goes in the `user-data` metadata key as `TIE_TOKEN=...`; launched without one, the image refuses every `/v1/` request.",
       'arch' => [
         { 'id' => 'arm64', 'tab' => 'arm64', 'status' => r['gcp_public_status'] || 'untested',
-          'label' => 'Arm64, on a c4a-standard-2 (Axion):', 'code' => code.call('arm64', 'c4a-standard-2', '--boot-disk-type hyperdisk-balanced --network-interface nic-type=GVNIC') },
+          'label' => 'Arm64, on a c4a-standard-2 (Axion):', 'code' => code.call('arm64', 'c4a-standard-2', '--boot-disk-size 10GB --boot-disk-type hyperdisk-balanced --network-interface nic-type=GVNIC') },
         { 'id' => 'amd64', 'tab' => 'x86-64', 'status' => r['gcp_public_x86_status'] || 'untested',
           'label' => 'x86-64, on an n2-standard-2 (Intel):', 'code' => code.call('amd64', 'n2-standard-2', '--boot-disk-type pd-balanced') }
       ],
       'gotchas' => [
         "To pin a release, use `--image` with its name instead of the family: `#{"tie-#{row}-v0.7.0-arm64".tr('._', '--')}` (dots and underscores become hyphens). Each image's description carries the sha256 of the release's raw image.",
-        "Secure Boot must be off: the image is not signed. The x86-64 image has no gVNIC driver yet, so it needs a machine type whose card is virtio-net (N1, N2, N2D, E2, C2), not C3 or later.",
+        "C4A boots from Hyperdisk, which needs a disk of at least 4 GB; the image is 1 GB, hence `--boot-disk-size 10GB`. Secure Boot must be off: the image is not signed. The x86-64 image has no gVNIC driver yet, so it needs a machine type whose card is virtio-net (N1, N2, N2D, E2, C2), not C3 or later.",
         "An organization policy that forbids external IPs (`constraints/compute.vmExternalIpAccess`) refuses the `create`. Then add `no-address` to the network interface (`--network-interface nic-type=GVNIC,no-address`), set the firewall rule's source to `35.235.240.0/20`, and reach it through an IAP tunnel: `gcloud compute start-iap-tunnel tie 8080 --local-host-port=localhost:8080 --zone us-central1-a`, with `HOST=localhost`.",
         "The firewall rule lets only your current address reach 8080. The image has no TLS: keep it private, or behind a load balancer that terminates TLS.",
         "Metadata is readable by anyone with read access to the instance. There is no SSH and no shell."

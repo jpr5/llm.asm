@@ -26,8 +26,8 @@ gcp_image_project: "tie-release-images"
 # status badges of those recipes: arm64 and x86-64 on each cloud
 azure_public_status: tested
 azure_public_x86_status: tested
-gcp_public_status: untested
-gcp_public_x86_status: untested
+gcp_public_status: tested
+gcp_public_x86_status: tested
 
 images:
   server-qwen3-0.6b-q8_0:

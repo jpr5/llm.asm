@@ -706,8 +706,10 @@ subscription, with the steps and flags of `publish-azure.sh` and
   (`iam.allowedPolicyMemberDomains`, one of Google's secure-by-default
   policies) and refuses external addresses (`compute.vmExternalIpAccess`).
   The public images live in a project of their own, `tie-release-images`, with the
-  first policy overridden there only; the boot test reaches the instance
-  through an IAP tunnel, so the second stays.
+  both policies overridden there only (2026-12-09). The release's boot
+  test still reaches the instance through an IAP tunnel; the model page's
+  commands, which use an external address, ran as printed on both
+  architectures.
   ([Azure and Google Cloud in the release](#azure-and-google-cloud-in-the-release)).
 
 Prices, from the providers' own price lists:
@@ -785,7 +787,7 @@ az vm create -g tie -n tie --size Standard_D2pls_v5 \
 # Google Cloud: the images' project is PROJECT
 gcloud compute instances create tie --zone us-central1-a --machine-type c4a-standard-2 \
   --image-family tie-qwen3-0-6b-q8-0-arm64 --image-project PROJECT \
-  --boot-disk-type hyperdisk-balanced --network-interface nic-type=GVNIC \
+  --boot-disk-size 10GB --boot-disk-type hyperdisk-balanced --network-interface nic-type=GVNIC \
   --no-shielded-secure-boot --metadata-from-file user-data=ud.txt
 ```
 

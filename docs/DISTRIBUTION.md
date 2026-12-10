@@ -834,12 +834,20 @@ In the subscription "Darkridge Primary":
 - resource groups `tie-images` (the gallery, westus2) and `tie-boot`
   (the boot test's VMs);
 - the user-assigned managed identity `tie-release-images` in `tie-images`,
-  with the federated credential `github-release-tags`: issuer
+  with the federated credential `github-release-tags-ids`: issuer
   `https://token.actions.githubusercontent.com`, subject
-  `repo:jpr5/llm.asm:environment:tie-release`, audience
-  `api://AzureADTokenExchange`. Azure matches the subject exactly (no
-  wildcard), so the Azure jobs run in the GitHub environment
-  `tie-release`, which admits tags `v*` only;
+  `repo:jpr5@86957/llm.asm@1476643761:environment:tie-release`, audience
+  `api://AzureADTokenExchange`. GitHub gives repositories created after
+  2026-07-15 (this fork: 2026-11-29) the immutable subject, with the
+  owner's and repository's numeric ids after the names
+  (`gh api repos/OWNER/REPO/actions/oidc/customization/sub` shows the
+  prefix); the name-only subject `repo:jpr5/llm.asm:environment:tie-release`
+  (credential `github-release-tags`, kept) never matched, which the first
+  tag's Azure jobs found (v0.7.1, AADSTS700213). Azure matches the subject
+  exactly (no wildcard), so the Azure jobs run in the GitHub environment
+  `tie-release`, which admits tags `v*` only. The AWS role and the Google
+  provider check other claims (repository, ref, workflow) and were not
+  affected;
 - its roles: the custom role "TIE image publisher" on `tie-images` (read
   the group and the gallery; write image definitions; write and delete
   image versions; create, read, delete and list the keys of the upload's

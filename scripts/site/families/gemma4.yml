@@ -3,18 +3,18 @@ order: 7
 name: Gemma 4
 title: Gemma 4 (GGUF)
 summary: "Google's Gemma 4 chat models, text only, from the standard GGUF files on both engines: the dense 12B and 31B, the small E2B and E4B, and the 26B-A4B mixture of experts. Their answers match llama.cpp's on the same 8-bit files; on ARM64 and x86-64 they give the same bytes in exact mode."
-card: 12B 4-bit ships as a server image from release 0.6.2, E2B and E4B 8-bit from the next release. E2B, E4B, 12B, 26B-A4B and 31B from GGUF files. Both engines.
+card: 12B 4-bit ships as a server image from release 0.6.2, E2B and E4B 8-bit from release 0.7.1. E2B, E4B, 12B, 26B-A4B and 31B from GGUF files. Both engines.
 lede: >-
   Gemma 4 runs on both TIE engines straight from the published GGUF files: the dense 12B and 31B, the small
   E2B and E4B (per-layer embeddings, layers that share another layer's cache) and the 26B-A4B mixture of
   experts, from ggml-org's 8-bit files and unsloth's 4-bit 12B. On the 8-bit files their answers match
   llama.cpp's word for word on 6 to 8 of 8 prompts, and ARM64 and x86-64 give the same output, byte for byte,
-  in exact mode. From release 0.6.2 the 4-bit 12B ships as a server image, and from the next release the 8-bit
+  in exact mode. From release 0.6.2 the 4-bit 12B ships as a server image, and from release 0.7.1 the 8-bit
   E2B and E4B; for the other files, download the file and point the server at it.
 glance:
   What it is: "Chat models from Google, text only (the image and audio parts are separate files TIE doesn't read). E2B and E4B (2 and 4 billion parameters at work per token), 12B, 31B, and 26B-A4B (26 billion, 4 billion at work per token). Apache-2.0."
   Good for: "E2B and E4B for small machines (8 and 12 GB of memory); 26B-A4B for a strong model that writes fast, since each token reads only 8 of its 128 experts (32 GB); 12B (16 GB) and 31B (40 GB) dense."
-  Shipped: "Server images (linux/amd64 and linux/arm64): the 4-bit 12B from release 0.6.2, `server-gemma-4-12b-it-q4_k_m`; the 8-bit E2B and E4B from the next release, `server-gemma-4-e2b-it-q8_0` and `server-gemma-4-e4b-it-q8_0`. The 26B-A4B needs more memory than the release's test machines have, so it has no image yet. For the other files, download the file and point the server at it."
+  Shipped: "Server images (linux/amd64 and linux/arm64): the 4-bit 12B from release 0.6.2, `server-gemma-4-12b-it-q4_k_m`; the 8-bit E2B and E4B from release 0.7.1, `server-gemma-4-e2b-it-q8_0` and `server-gemma-4-e4b-it-q8_0`. The 26B-A4B needs more memory than the release's test machines have, so it has no image yet. For the other files, download the file and point the server at it."
   Endpoints: "`/v1/chat/completions`, `/v1/decide`."
   Engines: ARM64 and x86-64 (the default x86 build). Exact mode gives the same output on both, at any thread count.
 what:
@@ -47,14 +47,14 @@ variants:
     notes: "Graviton4 (ARM64): the answers to 7 of 8 prompts equal llama.cpp's on the same file, the eighth parts at a near-tie; text split into tokens the same way. ARM64 (Graviton4) and x86-64 (Sapphire Rapids) the same bytes."
   - name: "[gemma-4-E2B-it-GGUF](https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF), Q8_0"
     recipe: gemma4-e2b
-    status: next
+    status: shipped
     size: 4.97 GB
-    notes: "Server image from the next release. Apple M5 Max (ARM64): 6 of 8 answers equal llama.cpp's on the same file, the other two part after 4 and 38 tokens; text split into tokens the same way. ARM64 and x86-64 the same bytes (AWS, GitHub runners)."
+    notes: "Server image from release 0.7.1. Apple M5 Max (ARM64): 6 of 8 answers equal llama.cpp's on the same file, the other two part after 4 and 38 tokens; text split into tokens the same way. ARM64 and x86-64 the same bytes (AWS, GitHub runners)."
   - name: "[gemma-4-E4B-it-GGUF](https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF), Q8_0"
     recipe: gemma4-e4b
-    status: next
+    status: shipped
     size: 8.03 GB
-    notes: "Server image from the next release. Apple M5 Max (ARM64): 6 of 8 answers equal llama.cpp's on the same file, the other two part after 4 and 9 tokens; text split into tokens the same way. ARM64 and x86-64 the same bytes (AWS, GitHub runners)."
+    notes: "Server image from release 0.7.1. Apple M5 Max (ARM64): 6 of 8 answers equal llama.cpp's on the same file, the other two part after 4 and 9 tokens; text split into tokens the same way. ARM64 and x86-64 the same bytes (AWS, GitHub runners)."
   - name: "[gemma-4-26B-A4B-it-GGUF](https://huggingface.co/ggml-org/gemma-4-26B-A4B-it-GGUF), Q8_0"
     recipe: gemma4-26b
     status: source

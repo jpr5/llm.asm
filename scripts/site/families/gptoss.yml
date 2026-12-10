@@ -3,17 +3,17 @@ order: 8
 name: gpt-oss
 title: gpt-oss-20b (GGUF)
 summary: OpenAI's open-weight 20B mixture of experts, text only, from the standard GGUF file on both engines. Its experts run in their native 4-bit format; on ARM64 and x86-64 it gives the same bytes in exact mode, and it reads and writes faster than llama.cpp on the same machines.
-card: 20B mixture of experts from the GGUF file; a server image from the next release. Both engines.
+card: 20B mixture of experts from the GGUF file; a server image from release 0.7.1. Both engines.
 lede: >-
   gpt-oss-20b runs on both TIE engines straight from ggml-org's GGUF file, with its experts in the 4-bit MXFP4
   format they were trained in. Its prompts are split into the same tokens as llama.cpp's, and ARM64 and x86-64
   give the same output, byte for byte, in exact mode. On AWS Graviton4 and Intel Sapphire Rapids it reads
   prompts 1.09 to 1.30 times as fast as llama.cpp on the same file and writes 1.04 to 1.20 times as fast.
-  From the next release a server image downloads the pinned file on first start.
+  From release 0.7.1 a server image downloads the pinned file on first start.
 glance:
   What it is: A 21-billion-parameter mixture of experts from OpenAI (about 3.6 billion at work per token), text only, with a reasoning channel before each answer. Apache-2.0, with OpenAI's usage policy.
   Good for: "A reasoning model that fits in 16 GB: the whole file is 12.1 GB, and each token reads about 1.9 GB of it."
-  Shipped: "From the next release, as a server image that downloads the 12.1 GB file into a volume on first start: `server-gpt-oss-20b-mxfp4` (linux/amd64 and linux/arm64). The file is over the registry's 10 GB per layer, so it is not baked in."
+  Shipped: "From release 0.7.1, as a server image that downloads the 12.1 GB file into a volume on first start: `server-gpt-oss-20b-mxfp4` (linux/amd64 and linux/arm64). The file is over the registry's 10 GB per layer, so it is not baked in."
   Endpoints: "`/v1/chat/completions`."
   Engines: ARM64 and x86-64 (the default x86 build). Exact mode gives the same output on both, at any thread count.
 what:
@@ -32,7 +32,7 @@ what:
 variants:
   - name: "[gpt-oss-20b-GGUF](https://huggingface.co/ggml-org/gpt-oss-20b-GGUF), MXFP4"
     recipe: gptoss-20b
-    status: next
+    status: shipped
     size: 12.1 GB
     notes: "Apple M5 Max (ARM64) and Sapphire Rapids (x86-64), against llama.cpp on the same file: chat prompts split into the same tokens; 5 of 8 answers word for word, about as close as llama.cpp with and without flash attention are to each other. Graviton4 (ARM64) and Sapphire Rapids the same bytes."
   - name: gpt-oss-120b

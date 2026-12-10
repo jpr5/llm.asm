@@ -153,7 +153,7 @@ release's tags.
 
 ## Published chart
 
-From the next release, each release tag also pushes the chart to
+Each release tag also pushes the chart to
 `oci://ghcr.io/jpr5/charts/tie`, versioned as the release and signed with
 the same keyless identity as the images:
 

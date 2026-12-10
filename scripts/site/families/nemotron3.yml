@@ -3,7 +3,7 @@ order: 6
 name: Nemotron 3 Nano
 title: NVIDIA Nemotron 3 Nano 4B and 30B-A3B (GGUF)
 summary: "NVIDIA's Nemotron 3 Nano 4B and 30B-A3B, Mamba-2 hybrids, from standard GGUF files on both engines: the same bytes on ARM64 and x86-64 in exact mode, and faster than llama.cpp on the same file at 8 and 16 threads."
-card: Nemotron 3 Nano 4B and 30B-A3B (experts) from GGUF files, Mamba-2 hybrids. The 4B as a server image from the next release. Both engines.
+card: Nemotron 3 Nano 4B and 30B-A3B (experts) from GGUF files, Mamba-2 hybrids. The 4B as a server image from release 0.7.1. Both engines.
 lede: >-
   Nemotron 3 Nano 4B runs on both TIE engines straight from NVIDIA's GGUF file. Half of its 42 layers are
   Mamba-2, which keep a fixed-size state in place of a growing KV cache; four are attention and the rest
@@ -11,12 +11,12 @@ lede: >-
   output, byte for byte, in exact mode, at every thread count. On AWS Graviton4 and Sapphire Rapids it reads
   prompts three times as fast as llama.cpp and writes answers faster too. The 30B-A3B adds a mixture of 128
   experts, 6 of them per token: it gives the same bytes on both engines too, reads prompts about twice as fast
-  as llama.cpp and writes faster. From the next release the 4B ships as a server image; for the 30B-A3B,
+  as llama.cpp and writes faster. From release 0.7.1 the 4B ships as a server image; for the 30B-A3B,
   download the file and point the engine at it.
 glance:
   What it is: "NVIDIA's hybrid chat models: the 4B (21 Mamba-2, 4 attention and 17 feed-forward layers) and the 30B-A3B (the same kinds of layers, 128 experts in place of the feed-forward blocks, about 3B active per token). NVIDIA Nemotron Open Model License."
   Good for: "Chat with little memory per conversation: a fixed Mamba-2 state, and a KV cache in a few layers only. The 4B's 4-bit file is 2.8 GB; the 30B-A3B's is 24.6 GB and writes at a 3B model's pace."
-  Shipped: "From the next release, the 4B as a server image: `server-nemotron-3-nano-4b-q4_k_m` (linux/amd64 and linux/arm64). The 30B-A3B needs more memory than the release's test machines have, so it has no image yet: download the file and point the engine at it."
+  Shipped: "From release 0.7.1, the 4B as a server image: `server-nemotron-3-nano-4b-q4_k_m` (linux/amd64 and linux/arm64). The 30B-A3B needs more memory than the release's test machines have, so it has no image yet: download the file and point the engine at it."
   Endpoints: "`/v1/chat/completions`."
   Engines: ARM64 and x86-64 (the default x86 build). Exact mode gives the same output on both, at any thread count.
 compare:
@@ -54,7 +54,7 @@ what:
 variants:
   - name: "[NVIDIA-Nemotron-3-Nano-4B-GGUF](https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Nano-4B-GGUF), Q4_K_M"
     recipe: nemotron3-4b
-    status: next
+    status: shipped
     size: 2.84 GB
     notes: "Apple M5 Max (ARM64): chat prompts split into the same tokens as llama.cpp's on 10 of 10; greedy answers equal on 8 of 10, the other two at near-ties. ARM64 (Graviton4, M5) and x86-64 (Sapphire Rapids; the M5 under Rosetta 2) the same bytes at 1 to 16 threads."
   - name: "[Nemotron-3-Nano-30B-A3B-GGUF](https://huggingface.co/unsloth/Nemotron-3-Nano-30B-A3B-GGUF) (Unsloth), Q4_K_M"

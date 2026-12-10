@@ -59,16 +59,16 @@ images:
   server-gemma-4-12b-it-q4_k_m:
     kind: API server, from release 0.6.2
   server-gemma-4-e2b-it-q8_0:
-    kind: API server, from the next release
+    kind: API server, from release 0.7.1
   server-gemma-4-e4b-it-q8_0:
-    kind: API server, from the next release
+    kind: API server, from release 0.7.1
   server-gpt-oss-20b-mxfp4:
-    kind: API server, from the next release; downloads the 12.1 GB model file into a volume on first start
+    kind: API server, from release 0.7.1; downloads the 12.1 GB model file into a volume on first start
   server-granite-4.0-h-micro-q8_0:
-    kind: API server, from the next release
+    kind: API server, from release 0.7.1
   server-granite-4.1-3b-q4_k_m:
-    kind: API server, from the next release
+    kind: API server, from release 0.7.1
   server-granite-4.2-3b-q4_k_m:
-    kind: API server, from the next release
+    kind: API server, from release 0.7.1
   server-nemotron-3-nano-4b-q4_k_m:
-    kind: API server, from the next release
+    kind: API server, from release 0.7.1

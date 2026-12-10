@@ -156,7 +156,7 @@ func embedFrames(inputs [][]Segment, eos uint32) ([]*PointRequest, []int, *apiEr
 func embedVector(v []float32, n int) []float32 {
 	var ss float64
 	for _, x := range v[:n] {
-		ss += float64(x) * float64(x)
+		ss = math.FMA(float64(x), float64(x), ss) // fused, as arm64 compiles x*x+ss: the same bits on every architecture
 	}
 	out := make([]float32, n)
 	if ss == 0 {

@@ -181,7 +181,7 @@ func softmaxT(z []float64, t float64) []float64 {
 	p := make([]float64, len(z))
 	var sum float64
 	for i, v := range z {
-		p[i] = math.Exp((v - m) / t)
+		p[i] = exactExp((v - m) / t)
 		sum += p[i]
 	}
 	for i := range p {

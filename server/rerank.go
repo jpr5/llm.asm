@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"sort"
 	"unicode/utf8"
@@ -249,7 +248,7 @@ func (s *Server) handleRerank(w http.ResponseWriter, r *http.Request) {
 	results := make([]result, len(docs))
 	for i := range docs {
 		// P(yes) / (P(yes) + P(no)) = 1 / (1 + exp(lp_no - lp_yes))
-		results[i] = result{Index: i, RelevanceScore: 1 / (1 + math.Exp(lp[i][1]-lp[i][0]))}
+		results[i] = result{Index: i, RelevanceScore: 1 / (1 + exactExp(lp[i][1]-lp[i][0]))}
 		if req.ReturnDocuments {
 			results[i].Document = map[string]any{"text": docs[i]}
 		}

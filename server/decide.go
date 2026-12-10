@@ -205,11 +205,11 @@ func decision(q decideQuestion, sc []Scored, ms float64) map[string]any {
 	}
 	var sum float64
 	for _, c := range sc {
-		sum += math.Exp(c.LogProb - m)
+		sum += exactExp(c.LogProb - m)
 	}
 	probs, lps, toks := map[string]any{}, map[string]any{}, map[string]any{}
 	for i, c := range sc {
-		p := math.Exp(c.LogProb-m) / sum
+		p := exactExp(c.LogProb-m) / sum
 		if math.IsNaN(p) {
 			p = 0
 		}
@@ -217,7 +217,7 @@ func decision(q decideQuestion, sc []Scored, ms float64) map[string]any {
 		lps[q.Options[i]] = jsonLogprob(c.LogProb)
 		toks[q.Options[i]] = c.NTokens
 	}
-	mass := math.Exp(m) * sum
+	mass := exactExp(m) * sum
 	if math.IsNaN(mass) || mass > 1 {
 		mass = math.Min(1, math.Max(0, mass))
 	}

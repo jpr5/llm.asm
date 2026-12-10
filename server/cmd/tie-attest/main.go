@@ -9,7 +9,8 @@
 // --server-sha256 H, --snp-measurement H (repeatable), --pcr N=H
 // (repeatable), --allow-no-platform, --fetch-certs; for the bare-metal
 // image, --efi BOOTX64.EFI or --image-digest H (repeatable; PCR 4) and
-// --config LLM.CFG. With --fetch-certs and --save, a VCEK fetched from AMD
+// --config LLM.CFG (one without token=: the image refuses a token in its
+// measured LLM.CFG and reads TIE_TOKEN from the user data). With --fetch-certs and --save, a VCEK fetched from AMD
 // is saved with the evidence.
 // Exit status 0 when every check passes, 1 when one fails, 2 on usage errors.
 package main
@@ -87,6 +88,9 @@ func (c *common) expect(nonce []byte) (verify.Expect, error) {
 		b, err := os.ReadFile(c.config)
 		if err != nil {
 			return e, err
+		}
+		if err := verify.CheckBareMetalConfig(b); err != nil {
+			return e, fmt.Errorf("--config %s: %v", c.config, err)
 		}
 		s := sha256.Sum256(b)
 		e.ConfigSHA256 = hex.EncodeToString(s[:])

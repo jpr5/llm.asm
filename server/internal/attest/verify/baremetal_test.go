@@ -161,3 +161,29 @@ func TestParseEventLogTruncated(t *testing.T) {
 		t.Fatal("an event length past the end was not refused")
 	}
 }
+
+func TestBareMetalConfigToken(t *testing.T) {
+	for _, c := range []string{
+		"mode=server\nport=8080\n",
+		"mode=server\n# token=commented out\n",
+		"tokens=x\ntoken\n",
+		"to\x00ken=x\n",
+		"mode=server\r\n\r\nname=q\r\n",
+		"",
+	} {
+		if err := CheckBareMetalConfig([]byte(c)); err != nil {
+			t.Errorf("%q refused: %v", c, err)
+		}
+	}
+	for _, c := range []string{
+		"token=abc\n",
+		"mode=server\ntoken=\n",
+		"mode=server\rtoken=x",
+		"token=a=b\n",
+		"token=x\x00y\n",
+	} {
+		if err := CheckBareMetalConfig([]byte(c)); err == nil {
+			t.Errorf("%q accepted", c)
+		}
+	}
+}

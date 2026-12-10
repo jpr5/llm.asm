@@ -286,3 +286,23 @@ func verifyBareMetal(r *Result, ev *attest.Evidence, exp Expect) {
 		}
 	}
 }
+
+// CheckBareMetalConfig refuses an LLM.CFG that sets token=: the confidential
+// VM image measures LLM.CFG into PCR 15 and does not start with a token in it
+// (x86/baremetal/platform/efi.asm), so the measurement stays the same across
+// deployments and the token is never part of measured data; the image takes
+// it as TIE_TOKEN from the VM's user data. Lines are read as cfg.asm reads
+// them: CR or LF ends a line, '#' starts a comment, the key is what comes
+// before the first '=' (a NUL before it makes the line no key at all).
+func CheckBareMetalConfig(b []byte) error {
+	for _, line := range bytes.FieldsFunc(b, func(r rune) bool { return r == '\n' || r == '\r' }) {
+		if line[0] == '#' {
+			continue
+		}
+		k, _, ok := bytes.Cut(line, []byte("="))
+		if ok && bytes.IndexByte(k, 0) < 0 && string(k) == "token" {
+			return errors.New("LLM.CFG sets token=: the confidential VM image measures LLM.CFG and refuses a token in it; give TIE_TOKEN in the user data")
+		}
+	}
+	return nil
+}

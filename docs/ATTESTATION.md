@@ -355,11 +355,14 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   `EV_IPL` event named `tie:config`, `tie:manifest`, `tie:model` whose
   SHA-256 is the file's, extended by the server's rule, so PCR 15 replays
   from zero. A missing file is measured as zero bytes and marked absent.
+  `LLM.CFG` holds no token: a `token=` line stops the boot (the image prints
+  why and does not leave boot services). The bearer token is `TIE_TOKEN` in
+  the VM's user data, so the measurement is the same for every deployment
+  of a given configuration and the token is not in measured data.
   The firmware itself measures the image (`BOOTX64.EFI`, its Authenticode
   digest) into PCR 4. The image keeps a copy of the TCG event log.
 - **Cost.** About 7–8 s for a 643 MB model on DC2as_v5 (all three PCR banks
   are active; limiting the TPM to SHA-256 made no difference under OVMF).
-  `LLM.CFG`, and with it the token it holds, is part of the measurement.
 - **Evidence.** `GET /v1/attestation?nonce=HEX` (behind the token) answers
   the server's `tie.attestation/v1` with `"kind":"baremetal"`, events
   `config`, `manifest`, `model`, PCRs 0–7 and 15 quoted by the vTPM's
@@ -374,10 +377,19 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   manifest and model), plus the event log replayed to the quoted PCR 4 and
   PCR 15, PCR 15's events equal to the served measurements, and PCR 4's
   boot application equal to the Authenticode digest of the `BOOTX64.EFI`
-  given (`--image-digest` takes the digest instead).
+  given (`--image-digest` takes the digest instead). `--config` refuses an
+  `LLM.CFG` with a `token=` line (read as `cfg.asm` reads it), since the
+  image would not have started with it.
 - **Not covered.** The token from the VM's user data (read after boot) and
-  anything the host writes later are not measured; the launch measurement
-  is the paravisor's, pinned with `--snp-measurement` as for the server.
+  anything the host writes later are not measured; nor are the other user
+  data lines (`TIE_ALLOW_UNPROTECTED_MEMORY`, `TIE_TCP_PEER_CONNS`,
+  `TIE_ALLOW_UNPROTECTED_TCP`). The token decides who may call the API, not
+  which engine, model or configuration answers; the host that supplies the
+  user data could read it anyway, as it can read the plain HTTP the image
+  serves. The launch measurement is the paravisor's, pinned with
+  `--snp-measurement` as for the server.
+- **Running it.** `CVM=1` in the Azure rig (`scripts/baremetal/azure/`,
+  [BAREMETAL.md](BAREMETAL.md#azure-scripts-scriptsbaremetalazure)).
 
 ## Tested
 

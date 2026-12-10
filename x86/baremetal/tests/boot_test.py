@@ -273,6 +273,21 @@ def main():
     prompt = "mode=console\nprompt=Hello from the x86 image, pool and all!\n"
     answer = ["[generate]\nHELLO FROM THE X86 IMAGE, POOL AND ALL!\n[done status=0 stop=1 prompt=39 completion=3]"]
 
+    if "cvm" in run:
+        # the confidential VM image (make baremetal-image-x86-cvm; --efi its
+        # BOOTX64.EFI), only when asked for: LLM.CFG is measured, so token=
+        # in it stops the boot before boot services end; without it the
+        # image boots as the default one does (no TPM here: nothing measured)
+        b = Boot(args, prompt + "token=not-in-measured-data\n", smp=2)
+        try:
+            ok = b.wait_for("error: token= in LLM.CFG", args.timeout)
+            text = b.text()
+            check("cvm: token= in LLM.CFG refused", ok and "leaving boot services" not in text
+                  and "TIE_TOKEN in the user data" in text, text[-2000:])
+        finally:
+            b.close()
+        boot_case(args, "cvm: no token= in LLM.CFG", prompt, smp=2, want=answer,
+                  has=["attest: no TCG2 protocol"])
     if want("smp"):
         for n in (1, 2, 4):
             boot_case(args, "smp %d" % n, prompt, smp=n, want=answer)

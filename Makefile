@@ -2913,6 +2913,7 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-baremetal-c
 #   make test-baremetal-wx-x86               W^X and guard pages: deliberate faults (test image)
 #   make test-baremetal-net-x86              SipHash, ISNs, SYN cookies, DHCP and ARP checks
 #   make test-baremetal-multi-x86            requests at once in the engine's slots, queue, slow readers
+#   make test-baremetal-cvm-x86              the confidential VM image: token= in LLM.CFG refused
 #   make test-hyperv-x86                     VMBus, netvsc, shutdown channel against a host model; fuzz pass
 #   make test-hyperv-cvm-x86                 the same with the confidential VM image's objects
 BMX_DIR      := x86/baremetal
@@ -2938,7 +2939,7 @@ BMX_TEST_PY  := $(BMX_DIR)/tests/boot_test.py
         test-baremetal-echo-x86 test-baremetal-tcp-x86 test-baremetal-sec-x86 \
         test-baremetal-console-x86 test-baremetal-server-x86 test-baremetal-models-x86 \
         test-baremetal-power-x86 test-baremetal-md-x86 test-ena-x86 test-baremetal-wx-x86 test-baremetal-net-x86 \
-        test-baremetal-multi-x86 test-hyperv-x86 test-hyperv-cvm-x86
+        test-baremetal-multi-x86 test-baremetal-cvm-x86 test-hyperv-x86 test-hyperv-cvm-x86
 baremetal-x86: $(BMX_EFI)
 
 $(BMX_BUILD)/platform/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
@@ -3041,6 +3042,12 @@ baremetal-run-x86: baremetal-image-x86
 test-baremetal-boot-x86: $(BMX_BUILD)/echo/BOOTX64.EFI
 	$(PYTHON) $(BMX_TEST_PY) --efi $(BMX_BUILD)/echo/BOOTX64.EFI --fw $(BMX_FW) \
 		--mkimage $(BM_DIR)/mkimage.sh --qemu "$(BMX_QEMU)"
+
+# The confidential VM image under QEMU (no SEV-SNP, no TPM: its CVM code stays
+# dormant): token= in LLM.CFG stops the boot, without it the echo answer
+test-baremetal-cvm-x86: $(BMX_BUILD)/cvm-echo/BOOTX64.EFI
+	$(PYTHON) $(BMX_TEST_PY) --efi $(BMX_BUILD)/cvm-echo/BOOTX64.EFI --fw $(BMX_FW) \
+		--mkimage $(BM_DIR)/mkimage.sh --qemu "$(BMX_QEMU)" cvm
 
 # The ARM image's HTTP, TCP and hostile-peer rigs (aarch64/baremetal/tests) with
 # --arch x86: q35, OVMF in pflash, the echo engine

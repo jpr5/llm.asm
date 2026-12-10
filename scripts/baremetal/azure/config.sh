@@ -6,6 +6,9 @@
 # ARCH=x64 for the x86-64 image (default arm64).
 #   4-console.sh      5-http-test.sh  6-cleanup.sh
 # Stop and restart requests: 7-stop-test.sh (stoptest.py)
+# CVM=1: the confidential VM image (make baremetal-image-x86-cvm: x64, an
+# AMD SEV-SNP size, booted through a Compute Gallery image definition of
+# security type ConfidentialVMSupported, the token in the user data).
 #
 # Everything the scripts create lives in one resource group ($RG), which
 # 6-cleanup.sh deletes.
@@ -14,6 +17,12 @@ set -eu
 # Account settings (AZURE_CONFIG_DIR, SUBSCRIPTION) come from the environment
 # or from config.local.sh beside this file, which is not in the repository.
 [ -f "$(dirname "$0")/config.local.sh" ] && . "$(dirname "$0")/config.local.sh"
+: "${CVM:=}"                                    # 1: the confidential VM image
+if [ "$CVM" = 1 ]; then
+	ARCH=x64
+	: "${VM_SIZES:=Standard_DC2as_v5 Standard_DC2ads_v5}"   # AMD SEV-SNP, 2 vCPU, 8 GiB
+	: "${SECURITY_TYPE:=ConfidentialVM}"
+fi
 : "${AZURE_CONFIG_DIR:=$HOME/.azure}"
 : "${SUBSCRIPTION:?set SUBSCRIPTION: the Azure subscription id (environment or config.local.sh)}"
 : "${LOCATION:=westus2}"

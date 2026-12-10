@@ -33,7 +33,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { suite: boot,    accel: kvm, targets: test-baremetal-boot-x86 test-baremetal-wx-x86 test-baremetal-net-x86 }
+          - { suite: boot,    accel: kvm, targets: test-baremetal-boot-x86 test-baremetal-wx-x86 test-baremetal-net-x86 test-baremetal-cvm-x86 }
           - { suite: mocks,   accel: kvm, targets: test-hyperv-x86 test-hyperv-cvm-x86 }
           - { suite: net,     accel: kvm, targets: test-baremetal-echo-x86 test-baremetal-md-x86 test-ena-x86 }
           - { suite: tcp,     accel: kvm, targets: test-baremetal-tcp-x86 }

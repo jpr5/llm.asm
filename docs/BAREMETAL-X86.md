@@ -605,6 +605,10 @@ The default images are built without it, byte for byte the same. Outside an
 isolated guest its CVM paths stay dormant and it boots as the default image.
 What else it does differently:
 
+- **No token in `LLM.CFG`.** `LLM.CFG` is measured, so a `token=` line stops
+  the boot before boot services end (`error: token= in LLM.CFG ...`); the
+  token is `TIE_TOKEN` in the VM's user data, read after boot and not
+  measured. The measurement then stays the same across deployments.
 - **The stop request.** On a confidential VM the shutdown channel opened
   at start was seen to negotiate and then never carry `az vm stop`'s
   request. This image opens every offered channel of the shutdown type,
@@ -614,6 +618,9 @@ What else it does differently:
   for each, and with `trace=1` every message on them (`hv_ic: relid N
   message T [flags F]`). Whether that is what Azure needs has not been run
   on a confidential VM.
+- The rig runs it with `CVM=1` (`scripts/baremetal/azure/`, [BAREMETAL.md](BAREMETAL.md#azure-scripts-scriptsbaremetalazure)):
+  an SEV-SNP size (Standard_DC2as_v5), a Compute Gallery image definition of
+  security type `ConfidentialVMSupported`, the token in the user data.
 
 ## Phase 7, first half: virtio-net on Google Cloud's older x86 machine types
 
@@ -833,6 +840,7 @@ Each row of the ARM verification tables
 | stop request: `system_powerdown` over QMP, power routes, `stop_ms` | `test-baremetal-power-x86`: `bm_test.py power --arch x86` (q35's power button is the ACPI fixed event) | 5 | passes (an intermittent loss, see [limits](#not-tested-and-limits)) |
 | ARP, DHCP, ICMP | DHCP under QEMU user networking; ping from a peer on a QEMU socket network (user networking does not carry pings to the guest) | 2 | passes |
 | ENA, gVNIC, Hyper-V against device models | the Python decoders with x86 mock programs: `test-ena-x86`, `test-hyperv-x86` (`hv_mock.asm`, rdmsr / wrmsr trapped and sent to the model; the ARM checks and a seeded fuzz pass), `test-hyperv-cvm-x86` (the confidential VM image's objects, plus several shutdown channels and a rescinded one offered again) | 6, 7, 8 | ENA and Hyper-V pass; gVNIC not built |
+| the confidential VM image refusing `token=` | `test-baremetal-cvm-x86` | 8 | passes |
 | virtio-net's legacy transport, configuration through ports 0xCF8 / 0xCFC | `test-baremetal-boot-x86`: QEMU's `pc` machine (no MCFG) and `disable-modern=on` cards, DHCP and the HTTP server | 7 | passes |
 | big model (644 MB synthetic, Q4_K 424 MB) | the same files, `--arch x86` | 4 | |
 | cloud runs (EC2, Azure, Google Cloud scripts) | x86 instance types in the same scripts | 6 to 9 | EC2 (a helper, not the rig), Azure (the rig, `ARCH=x64`) and Google Cloud (the rig, `ARCH=x86_64`) run |

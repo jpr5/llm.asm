@@ -24,6 +24,8 @@
 ;   2. token= in LLM.CFG;
 ;   3. none: every /v1/ request is refused. A cloud instance never serves
 ;      without a token unless LLM.CFG says metadata=off.
+; The confidential VM image (BM_CVM) does not start with token= in LLM.CFG
+; (efi.asm): LLM.CFG is measured, so there the token is only TIE_TOKEN.
 ; The token is never printed. A line TIE_ALLOW_UNPROTECTED_MEMORY=1 lets the image
 ; serve without memory protection (md_allow, main.asm); TIE_TCP_PEER_CONNS=N
 ; and TIE_ALLOW_UNPROTECTED_TCP=1 set the TCP per-peer cap (md_tcp, tcp.asm).

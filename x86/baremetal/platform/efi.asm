@@ -158,6 +158,10 @@ efi_entry:
     lea     rdi, [rel g_cfg_buf]
     mov     rsi, r14
     call    cfg_parse
+%ifdef BM_CVM
+    cmp     qword [rel g_cfg + CFG_TOKEN], 0 ; LLM.CFG is measured: the token
+    jne     .cvm_token                  ; comes from the user data instead
+%endif
 .cfg_done:
     call    cfg_defaults
 
@@ -372,6 +376,11 @@ efi_entry:
     jmp     .fail
 .no_map:
     lea     rdi, [rel s_err_map]
+%ifdef BM_CVM
+    jmp     .fail
+.cvm_token:
+    lea     rdi, [rel s_err_token]
+%endif
 .fail:
     call    efi_puts
     mov     rax, 0x8000000000000001     ; EFI_LOAD_ERROR
@@ -843,6 +852,9 @@ s_err_volume:   db "error: cannot open the boot volume", 10, 0
 s_err_model:    db 10, "error: cannot read the payload file", 10, 0
 s_err_mem:      db 10, "error: not enough memory for the payload file", 10, 0
 s_err_map:      db "error: ExitBootServices failed", 10, 0
+%ifdef BM_CVM
+s_err_token:    db "error: token= in LLM.CFG; LLM.CFG is measured, so this image takes the token only as TIE_TOKEN in the user data", 10, 0
+%endif
 
 section .bss
 alignb 16

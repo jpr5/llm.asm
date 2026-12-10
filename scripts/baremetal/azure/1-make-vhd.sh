@@ -15,7 +15,16 @@
 # TOKEN= (the token= of its LLM.CFG) for 5-http-test.sh.
 # TOKEN_FROM=metadata leaves token= out of LLM.CFG; 3-launch.sh then passes
 # the token as user data (TIE_TOKEN=...).
+# CVM=1 builds the confidential VM image (make baremetal-image-x86-cvm), always
+# with the token in the user data: that image measures LLM.CFG and does not
+# start with token= in it. LICENSES_DIR=dir puts dir's files (BUILD.JSON: the
+# measured build manifest) in \LICENSES; with BUILD=docker it must be inside
+# the repository.
 . "$(dirname "$0")/config.sh"
+if [ "$CVM" = 1 ]; then
+	[ -z "${TOKEN_FROM:-}" ] || [ "$TOKEN_FROM" = metadata ] || { echo "CVM=1 takes the token from the user data only" >&2; exit 1; }
+	TOKEN_FROM=metadata
+fi
 IMG=${1:-}
 
 RUN=$(date -u +%Y%m%d-%H%M%S)
@@ -47,6 +56,10 @@ CFG
 	if [ "$ARCH" = x64 ]; then
 		[ "$ENGINE" = echo ] || TAGDIR=asmllm
 		MK="baremetal-image-x86 BMX_ENGINE=$([ "$ENGINE" = echo ] && echo echo || echo asmllm) BMX_CFG=$CFG_REL"
+		if [ "$CVM" = 1 ]; then
+			TAGDIR=cvm-$TAGDIR
+			MK="baremetal-image-x86-cvm ${MK#baremetal-image-x86 }"
+		fi
 		PKGS="make nasm binutils mtools dosfstools gdisk"
 		PLATFORM=linux/amd64
 	else
@@ -58,6 +71,13 @@ CFG
 	: "${BUILD:=$([ "$(uname -s)" = Darwin ] && echo docker || echo make)}"
 	if [ "$BUILD" = docker ]; then
 		set -- -v "$REPO:/src"
+		if [ -n "${LICENSES_DIR:-}" ]; then
+			L=$(cd "$LICENSES_DIR" && pwd)
+			case $L in
+			"$REPO"/*) set -- "$@" -e "LICENSES_DIR=/src/${L#"$REPO"/}" ;;
+			*) echo "LICENSES_DIR must be inside $REPO with BUILD=docker" >&2; exit 1 ;;
+			esac
+		fi
 		MARG=""
 		if [ "$ENGINE" != echo ]; then
 			MDIR=$(cd "$(dirname "$MODEL")" && pwd)

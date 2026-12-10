@@ -934,7 +934,14 @@ deletes that group. Names of what exists are kept in `.state/`, results in
 ([BAREMETAL-X86.md](BAREMETAL-X86.md#phase-8-hyper-v-azure)): built with
 `make baremetal-image-x86`, an x64 disk, the sizes `Standard_D2s_v7`,
 `D2as_v7`, `D2s_v5`, `D2as_v5` (the v6 and v7 sizes get the NVMe disk
-controller).
+controller). `CVM=1` runs the x86 confidential VM image
+([BAREMETAL-X86.md](BAREMETAL-X86.md#the-confidential-vm-image)): built with
+`make baremetal-image-x86-cvm` (`LICENSES_DIR=dir` puts its `BUILD.JSON` on
+the volume), always with the token in the user data, the sizes
+`Standard_DC2as_v5`, `DC2ads_v5`; `3-launch.sh` makes a Compute Gallery
+image definition of security type `ConfidentialVMSupported` in the rig's
+group and boots a confidential VM from it (guest state encrypted, vTPM on,
+Secure Boot off).
 
     cd scripts/baremetal/azure
     ./0-check.sh                               # read-only: account, resource providers, sizes offered in the region, vCPU quota

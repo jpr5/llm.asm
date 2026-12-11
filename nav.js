@@ -52,3 +52,32 @@
   if (document.fonts) document.fonts.ready.then(fit);
   fit();
 })();
+
+// Phones: the menu folds behind a button. Without the script the links stay a
+// sideways strip in the bar.
+(() => {
+  const bar = document.querySelector('.site-header');
+  const nav = bar && bar.querySelector('nav');
+  if (!nav) return;
+  nav.id = nav.id || 'site-nav';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'menu-btn';
+  btn.setAttribute('aria-controls', nav.id);
+  btn.setAttribute('aria-expanded', 'false');
+  btn.setAttribute('aria-label', 'Menu');
+  btn.innerHTML = '<svg class="ico-menu" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>' +
+    '<svg class="ico-x" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+  bar.insertBefore(btn, nav);
+  bar.classList.add('has-menu');
+  const set = open => {
+    bar.classList.toggle('menu-open', open);
+    btn.setAttribute('aria-expanded', String(open));
+    btn.setAttribute('aria-label', open ? 'Close menu' : 'Menu');
+  };
+  btn.addEventListener('click', () => set(!bar.classList.contains('menu-open')));
+  nav.addEventListener('click', e => { if (e.target.closest('a')) set(false); });
+  document.addEventListener('click', e => { if (!bar.contains(e.target)) set(false); });
+  addEventListener('keydown', e => { if (e.key === 'Escape' && bar.classList.contains('menu-open')) { set(false); btn.focus(); } });
+  matchMedia('(min-width: 761px)').addEventListener('change', e => { if (e.matches) set(false); });
+})();

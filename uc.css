@@ -37,3 +37,6 @@
 
 /* style.css lays out every <section> as a padded two-column grid; this one is a plain block */
 .article > section.uc{display:block;padding:0;margin-top:var(--figure);min-height:0}
+
+/* phones: swipe is the control, the next case peeks in, the arrows go */
+@media (max-width:600px){.uc .uc-bar{display:none}.uc .tray{gap:12px;margin-inline:-20px;padding-inline:20px;scroll-padding-inline:20px;border-radius:0}.uc .slide{flex-basis:88%}.uc .art{min-height:200px}.uc .dots{margin-top:8px}}

@@ -202,7 +202,11 @@ section { display: grid; grid-template-columns: .8fr 1.35fr; align-items: center
   section.flip > .section-copy { order: 0; }
 }
 @media (max-width: 560px) {
-  .stacks { grid-template-columns: 1fr; height: auto; }
+  /* the two stacks stay side by side: the contrast is the point */
+  .stacks { grid-template-columns: 1fr 1fr; gap: 14px; padding: 20px 14px 22px; height: auto; }
+  .stack-title { font-size: 13px; line-height: 1.3; min-height: 2.6em; display: flex; align-items: flex-end; }
+  .layer { font-size: 11px; line-height: 1.25; height: auto; min-height: 30px; padding: 5px 8px; }
+  .layer.tall { min-height: 64px; }
   .util { grid-template-columns: 1fr; height: auto; }
   .stats { grid-template-columns: 1fr; }
   .hero-actions { flex-direction: column; gap: 18px; }
@@ -266,6 +270,66 @@ section.flip > .section-copy > p:not(.kicker) { max-width: 420px; }
 .why-now a:hover { color: var(--violet); }
 @media (max-width: 1100px) { .why-now ul { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 560px) { .why-now ul { grid-template-columns: 1fr; } }
-.cite { font-size: 12px; white-space: nowrap; }
-.cite a { color: var(--quiet); text-decoration: underline; text-underline-offset: 2px; }
+.cite { font-size: 12px; white-space: nowrap; margin-left: 2px; }
+.cite a { color: var(--quiet); text-decoration: underline; text-underline-offset: 2px; padding: 10px 0; margin: -10px 0; }
 .cite a:hover { color: var(--violet); }
+
+/* phones: the menu folds behind a button (nav.js adds it; without the script
+   the links stay a sideways strip), sources sit on their own line, the why-now
+   cards swipe, and the homepage shows one logo in its first screen */
+.menu-btn { display: none; }
+.menu-btn svg { width: 24px; height: 24px; }
+.menu-btn .ico-x, .menu-open .menu-btn .ico-menu { display: none; }
+.menu-open .menu-btn .ico-x { display: block; }
+@media (max-width: 760px) {
+  .site-header.has-menu .menu-btn { display: grid; place-items: center; width: 44px; height: 44px; margin-right: -10px; border: 0; border-radius: 8px; background: none; color: var(--text); cursor: pointer; }
+  .site-header.has-menu nav { position: fixed; top: var(--bar-h); left: 0; right: 0; flex-direction: column; align-items: stretch; gap: 0; margin: 0; padding: 4px 20px 24px; background: var(--bg); border-bottom: 1px solid var(--line); box-shadow: 0 28px 48px rgb(0 0 0 / .5); font-size: 17px; color: var(--text); text-shadow: none; mask-image: none; overflow-y: auto; max-height: calc(100svh - var(--bar-h)); visibility: hidden; opacity: 0; transform: translateY(-6px); transition: opacity .18s ease-out, transform .18s ease-out, visibility 0s .18s; }
+  .site-header.has-menu.menu-open nav { visibility: visible; opacity: 1; transform: none; transition: opacity .18s ease-out, transform .18s ease-out; }
+  .site-header.has-menu nav a { padding: 14px 0; border-bottom: 1px solid var(--line); }
+  .site-header.has-menu nav a.on { color: var(--violet); }
+  .site-header.has-menu nav .nav-cta { justify-content: center; margin-top: 18px; padding: 14px; border: 1px solid #5d4c6c; }
+  .site-header.over-hero.at-top.menu-open { background-color: var(--bg); box-shadow: 0 1px 0 var(--line); }
+  /* the hero already shows the mark and the full name */
+  .site-header.over-hero.at-top:not(.menu-open) .brand { visibility: hidden; }
+}
+@media (max-width: 600px) {
+  .article > .why-now { width: auto; justify-self: stretch; margin-inline: -20px; }
+  .why-now-h { padding-inline: 20px; }
+  .why-now ul { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: 82%; gap: 12px; overflow-x: auto; scroll-snap-type: x mandatory; scroll-padding-inline: 20px; padding: 0 20px 4px; background: none; border: 0; border-radius: 0; scrollbar-width: none; }
+  .why-now ul::-webkit-scrollbar { display: none; }
+  .why-now li { scroll-snap-align: start; border: 1px solid var(--line); border-radius: 14px; }
+  .why-now a { padding-block: 8px; margin-block: -8px; }
+}
+@media (prefers-reduced-motion: reduce) { .site-header.has-menu nav { transition: none; } }
+/* long lists fold to their first few items on phones (more.js) */
+.more-btn { display: none; }
+@media (max-width: 600px) {
+  [data-more].folded > .more-hidden { display: none; }
+  [data-more].folded > .more-btn { display: flex; }
+  .more-btn { align-items: center; justify-content: center; width: 100%; min-height: 48px; margin-top: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--text); font: inherit; font-size: 15px; cursor: pointer; }
+}
+
+/* the cost comparison on phones: the three options as columns of marks, one
+   row per cost, and a line under each row saying what the marks mean */
+.vs { display: none; }
+@media (max-width: 720px) {
+  .article > .matrix-wrap { display: none; }
+  .article > .vs { display: block; margin-top: var(--figure); }
+  .vs-grid { display: grid; grid-template-columns: minmax(0, 1fr) repeat(3, 58px); column-gap: 6px; align-items: center; }
+  .vs-grid > * { min-width: 0; }
+  .vs-h { font-size: 12px; line-height: 1.25; color: var(--muted); text-align: center; align-self: end; padding: 10px 0 12px; }
+  .vs-h.tie { color: var(--ink); font-weight: 550; background: var(--panel); border: 1px solid var(--edge); border-bottom: 0; border-radius: 10px 10px 0 0; }
+  .vs-q { font-size: 16px; color: var(--ink); padding: 16px 0 8px; border-top: 1px solid var(--line); }
+  .vs-m { display: grid; place-items: center; align-self: stretch; padding-top: 8px; border-top: 1px solid var(--line); }
+  .vs-m.tie { background: var(--panel); border-inline: 1px solid var(--edge); border-top-color: var(--edge); }
+  .vs-m i { width: 12px; height: 12px; border: 1px dashed var(--dim); border-radius: 2px; }
+  .vs-m.ok i { border: 0; background: var(--gold); }
+  .vs-d { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; }
+  .vs-d p { grid-column: 1 / 4; font-size: 14px; line-height: 1.55; color: var(--muted); padding: 0 6px 16px 0; }
+  .vs-d .tie { background: var(--panel); border-inline: 1px solid var(--edge); }
+  .vs-d.last .tie { border-bottom: 1px solid var(--edge); border-radius: 0 0 10px 10px; }
+  .vs-key { margin-top: 14px; font-size: 12.5px; color: var(--quiet); display: flex; gap: 18px; flex-wrap: wrap; }
+  .vs-key span { display: inline-flex; align-items: center; gap: 8px; }
+  .vs-key i { width: 10px; height: 10px; border: 1px dashed var(--dim); border-radius: 2px; }
+  .vs-key i.ok { border: 0; background: var(--gold); }
+}

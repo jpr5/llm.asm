@@ -70,7 +70,8 @@ section.v-sec { display: block; padding: 0; }
 .v .term .o { color: var(--muted); }
 .v .term .cur { background: var(--soft); height: 1.15em; width: .58em; }
 @media (max-width: 560px) {
-  .v .demo-window.terminal .term { font-size: 12px; padding: 16px 16px 20px; }
+  .v .demo-window.terminal .term { font-size: 12.5px; padding: 16px 16px 20px; }
+  .v .demo-window.terminal .term code { font-size: inherit; }
 }
 
 /* syntax colours for the terminal and command snippets (terminal-hl.js) */
@@ -181,9 +182,9 @@ section.v-sec { display: block; padding: 0; }
   /* on a phone each question becomes a block, with the three answers under it */
   .matrix, .matrix tbody, .matrix tr, .matrix tbody th { display: block; }
   .matrix thead, .matrix colgroup { display: none; }
-  .matrix tbody tr + tr { margin-top: 40px; }
+  .matrix tbody tr + tr { margin-top: 32px; }
   .matrix tbody th { font-size: 19px; line-height: 1.3; color: var(--ink); letter-spacing: -0.02em; border: 0; padding: 0 0 12px; }
-  .matrix tbody td, .matrix tbody tr:last-child td { display: flex; flex-direction: column; padding: 14px 0 14px 24px; }
+  .matrix tbody td, .matrix tbody tr:last-child td { display: flex; flex-direction: column; padding: 11px 0 11px 24px; }
   .matrix tbody td::before { left: 0; top: 20px; }
   .matrix tbody td[data-label]::after { content: attr(data-label); order: -1; font-size: 12.5px; color: var(--quiet); margin-bottom: 3px; }
   .matrix tbody td.tie, .matrix tbody tr:last-child td.tie { border: 1px solid var(--edge); border-radius: 10px; padding: 14px 16px 14px 40px; margin-top: 4px; }
@@ -258,7 +259,7 @@ section.v-sec { display: block; padding: 0; }
 .article > .spec dd { color: var(--muted); font-size: 15px; line-height: 1.6; }
 .article > .spec.trust > div { grid-template-columns: 168px minmax(0, 1fr); }
 @media (max-width: 560px) {
-  .article > .spec > div { grid-template-columns: minmax(0, 1fr); }
+  .article > .spec > div, .article > .spec.trust > div { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* closing call to action. A heading, the command with a copy button, and one

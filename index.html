@@ -25,9 +25,9 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=20">
-<link rel="stylesheet" href="article.css?v=6">
-<link rel="stylesheet" href="uc.css?v=3">
+<link rel="stylesheet" href="style.css?v=21">
+<link rel="stylesheet" href="article.css?v=7">
+<link rel="stylesheet" href="uc.css?v=4">
 <link rel="stylesheet" href="runit-a.css?v=4">
 </head>
 <body>
@@ -103,6 +103,18 @@
       </tr>
     </tbody>
   </table>
+  </div>
+  <div class="vs" role="group" aria-label="What each option costs">
+    <div class="vs-grid">
+      <span></span><span class="vs-h">Call an API</span><span class="vs-h">Host it yourself</span><span class="vs-h tie">Run TIE</span>
+      <span class="vs-q">Your prompts stay home</span><span class="vs-m" aria-label="Call an API: no"><i></i></span><span class="vs-m ok" aria-label="Host it yourself: yes"><i></i></span><span class="vs-m ok tie" aria-label="Run TIE: yes"><i></i></span>
+      <div class="vs-d"><p>An API sees every prompt and every output. Hosting it yourself or running TIE keeps them inside your network, and TIE works air-gapped.</p><span class="tie"></span></div>
+      <span class="vs-q">No new bill</span><span class="vs-m" aria-label="Call an API: no"><i></i></span><span class="vs-m" aria-label="Host it yourself: no"><i></i></span><span class="vs-m ok tie" aria-label="Run TIE: yes"><i></i></span>
+      <div class="vs-d"><p>An API adds a per-token line item. Hosting it yourself means new servers sized for the model, while the CPUs you already pay for average 8% utilization. TIE runs on a share of those CPUs, with no GPU.</p><span class="tie"></span></div>
+      <span class="vs-q">Small enough to audit</span><span class="vs-m" aria-label="Call an API: no"><i></i></span><span class="vs-m" aria-label="Host it yourself: no"><i></i></span><span class="vs-m ok tie" aria-label="Run TIE: yes"><i></i></span>
+      <div class="vs-d last"><p>An API brings its outages, rate limits, price changes and retention terms. Hosting it yourself brings a kernel, a Python runtime, a tensor framework and GPU drivers: over 40 million lines to patch and track. TIE is under 50,000 lines of assembly.</p><span class="tie"></span></div>
+    </div>
+    <p class="vs-key"><span><i></i>a cost you take on</span><span><i class="ok"></i>a cost you don't</span></p>
   </div>
   <p class="lede turn center">TIE is built for that job: small enough to secure,<br>and cheap to run.</p>
 
@@ -298,7 +310,8 @@
       </div>
     </div>
   </figure>
-  <p>Bruce Schneier argues that integrity, knowing a system does what it claims, will be the main security problem for AI. <span class="cite"><a href="https://www.schneier.com/blog/archives/2025/06/the-age-of-integrity.html">The Age of Integrity, 2025</a></span> Three things you can check for yourself:</p>
+  <p>Bruce Schneier argues that integrity, knowing a system does what it claims, will be the main security problem for AI. <span class="cite"><a href="https://www.schneier.com/blog/archives/2025/06/the-age-of-integrity.html">The Age of Integrity, 2025</a></span></p>
+  <p>Three things you can check for yourself:</p>
   <dl class="spec trust">
     <div><dt>A tiny surface to secure</dt><dd>Under 50,000 lines of assembly code, where a typical self-hosted stack runs to tens of millions: the inference engine (31,000 to 33,000) and the boot code, network drivers, TCP/IP and HTTP (12,000 to 14,000), not counting comments or blank lines. The ARM image is the larger of the two. That is everything between the cloud's firmware and the model. No shell, no SSH, no package manager, no second process: nobody can log in, and you patch it by replacing the image. Apple took the same line for its own cloud AI, publishing the software it runs so outsiders can check it. <span class="cite"><a href="https://security.apple.com/blog/private-cloud-compute/">Apple Private Cloud Compute</a></span></dd></div>
     <div><dt>Same input, same answer</dt><dd>The model is a file you pick, checksum and keep. Exact mode gives byte-identical output on ARM64 and x86-64, so answers change only when you change the file. Our images use the faster mode on ARM64, on Intel with AMX and on AMD from Zen 4: answers still repeat run to run and match across chips, but can differ from exact mode in the last digits. Set <code>TIE_EXACT=1</code> for exact mode on any image. Most servers can't promise this: even at temperature 0, their answers shift with how requests are batched together. <span class="cite"><a href="https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/">Thinking Machines, 2025</a></span></dd></div>
@@ -327,7 +340,7 @@
 
   <h2 id="numbers">Faster than llama.cpp on the same hardware</h2>
   <p>We measure against llama.cpp on the same machines and the same model files. On AWS Graviton2 to Graviton4, TIE writes text level with llama.cpp or faster for every model we measured, and on Graviton3 and later it reads prompts much faster.</p>
-  <div class="bench-sheet wide">
+  <div class="bench-sheet wide" data-more="Show all {n} results" data-more-items=".brow">
     <p class="bench-key"><span><i class="tie"></i>TIE</span><span><i class="ref"></i>llama.cpp on the same machine</span><span><i class="range"></i>range across what we measured</span></p>
     <div class="brow">
       <div class="what"><h3>Generating text</h3><p>Graviton2 to Graviton4 (16 vCPU), nine model files from 0.6B to 7B, 8-bit and 4-bit, 8 and 16 threads; release 0.5.6 against llama.cpp b12855</p></div>
@@ -466,7 +479,7 @@
   <div class="status wide">
     <div>
       <h3>Done</h3>
-      <ul class="checks done">
+      <ul class="checks done" data-more="Show all {n} done" data-more-items="li">
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Runs where you already are</h4><p>Containers for ARM64 and x86-64, a Helm chart for Kubernetes, and a hardened bare-metal image that boots on AWS, Azure and Google Cloud on both. Ready-made public images on AWS, Azure and Google Cloud, kept for the ten newest releases.</p></div></li>
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Fifteen model families</h4><p>Qwen3, Qwen3.5, Qwen3.6 and Qwen3-Next (mixtures of experts), Gemma 4, OpenAI's gpt-oss, Llama, Qwen2.5, Mistral, Phi, SmolLM2, Granite 3, Granite 4 and NVIDIA's Nemotron 3 Nano 4B and 30B-A3B (Mamba-2 hybrids) and Kev, from standard GGUF files.</p></div></li>
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Proof of which model is running</h4><p>Build it in with <code>tie build --attest</code>. On cloud machines that keep memory encrypted even from the provider, the server proves which model and code it runs, and an HTTPS connection is tied to that proof. Checked on AWS, Azure and Google Cloud; the bare-metal image does it too, on Azure.</p></div></li>
@@ -497,7 +510,8 @@
 <script src="counters.js?v=3" defer></script>
 <script src="terminal-hl.js?v=4" defer></script>
 <script src="motion.js?v=2" defer></script>
-<script src="nav.js?v=2" defer></script>
-<script src="uc.js?v=1" defer></script>
+<script src="nav.js?v=3" defer></script>
+<script src="uc.js?v=2" defer></script>
+<script src="more.js?v=1" defer></script>
 </body>
 </html>

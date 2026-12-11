@@ -462,18 +462,21 @@ def _qkx_search(x, wts, nmax=15, rmin=-1.0, rdelta=0.1, nstep=20):
     xmin = np.minimum(np.min(x, axis=-1, keepdims=True), 0.0)
     xmax = np.max(x, axis=-1, keepdims=True)
     rng = np.where(xmax - xmin > 0, xmax - xmin, 1.0)
+    centered = x - xmin
+    wx = wts * x
     sw = np.sum(wts, axis=-1, keepdims=True)
-    sx = np.sum(wts * x, axis=-1, keepdims=True)
+    sx = np.sum(wx, axis=-1, keepdims=True)
     best_s = (rng / nmax)
     best_m = xmin
-    q = np.clip(np.rint((x - xmin) * (nmax / rng)), 0, nmax)
+    q = np.clip(np.rint(centered * (nmax / rng)), 0, nmax)
     best_err = np.sum(wts * (best_s * q + best_m - x) ** 2, axis=-1, keepdims=True)
     for k in range(nstep + 1):
         iscale = (rmin + rdelta * k + nmax) / rng
-        l = np.clip(np.rint(iscale * (x - xmin)), 0, nmax)
-        sl = np.sum(wts * l, axis=-1, keepdims=True)
-        sl2 = np.sum(wts * l * l, axis=-1, keepdims=True)
-        sxl = np.sum(wts * x * l, axis=-1, keepdims=True)
+        l = np.clip(np.rint(iscale * centered), 0, nmax)
+        wl = wts * l
+        sl = np.sum(wl, axis=-1, keepdims=True)
+        sl2 = np.sum(wl * l, axis=-1, keepdims=True)
+        sxl = np.sum(wx * l, axis=-1, keepdims=True)
         D = sw * sl2 - sl * sl
         ok = D > 0
         Ds = np.where(ok, D, 1.0)

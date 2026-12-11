@@ -167,6 +167,7 @@ Captured from a real PTY (exact 80x24 cells, rendered via a single buffered `wri
 | `--log-every <int>` | `50` | Plain-mode logging interval |
 | `--eval-every <int>` | `100` | Validation evaluation interval (`0` disables) |
 | `--eval-batches <int>` | `20` | Number of fixed validation batches per eval |
+| `--eval-file <path>` | none | Score a separate byte corpus with `--load`, without training |
 | `--sample-every <int>` | `250` | Periodic text sampling interval (`0` disables) |
 | `--sample-tokens <int>` | `200` | Characters generated per sample |
 | `--prompt <text>` | `"ROMEO:\n"` | Sampling prompt (`\n` escape supported) |
@@ -177,10 +178,26 @@ Captured from a real PTY (exact 80x24 cells, rendered via a single buffered `wri
 | `--save-state` | off | Include full training state in the file written by `--save` |
 | `--resume <path>` | none | Continue training from a `--save-state` checkpoint |
 | `--stop-after <int>` | planned total | Stop after this global step. Requires `--save-state` and `--save`. |
+| `--save-every <int>` | none | With `--save-state`, replace the save at each multiple of this positive step interval |
 | `--sample-only` | off | Skip training and generate from `--load` checkpoint |
 | `--dump-debug <dir>` | none | Dump initial weights, batch, step-0 grads, losses, LRs, and final weights for verification |
 
 ---
+
+## Evaluate a saved model
+
+```bash
+./build/asm-gpt-train --load checkpoints/shakespeare.ckpt --eval-file data/heldout.txt -t 4
+```
+
+The command prints `eval_loss` (mean next-byte cross-entropy in nats) and
+`targets` (file size minus one). It scores every byte after the first exactly
+once and weights a short final chunk by its number of targets. Chunks use the
+context length from the checkpoint, reset attention at each boundary, and
+share one byte so no target is skipped. Compare checkpoints using the same
+corpus, vocabulary, and context length. The file must have at least two bytes
+and use only bytes in the checkpoint's vocabulary. Both weight and full-state
+checkpoints are accepted, and neither the corpus nor the checkpoint is changed.
 
 ## Stop and resume training
 
@@ -204,6 +221,13 @@ schedule has no remaining steps. Use ordinary `--load` to start a new schedule
 with fresh optimizer state, or to sample with `--sample-only`. Both old and
 extended checkpoints work with `--load`. The fixed batch `--dump-debug` mode
 does not support full state checkpoints.
+
+Use `--save-every` to keep a rolling checkpoint during long runs. For example,
+`--save checkpoints/latest.ckpt --save-state --save-every 100` saves after
+steps 100, 200, and so on, and at the final step even if it is between those
+boundaries. A resumed run checks the same global step multiples when you
+pass `--save-every` again. After an interruption, resume from the most recent
+successful save. A save error stops training and leaves the prior file intact.
 
 With the same trainer build, floating point behavior, and corpus bytes, a resumed
 run produces the same training batches, LR, optimizer updates, and final weights

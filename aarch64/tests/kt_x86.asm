@@ -259,6 +259,7 @@ h_sample:
     vmovss  xmm1, [r12 + A3]
     OUTP    rcx
     add     rcx, 8
+    xor     r9, r9                      ; top_k disabled
     call    sample_top_p
     OUTP    rcx
     mov     [rcx], rax

@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 jobs:
-  # Pure toolchain check: every phase assembles and links. No model needed.
+  # Build every phase and smoke-test Zero-App OS. No model needed.
   build:
     name: build (all phases)
     runs-on: ubuntu-latest
@@ -36,7 +36,7 @@ jobs:
       - name: Install toolchain
         run: |
           sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils file
+          sudo apt-get install -y --no-install-recommends nasm binutils file qemu-system-x86
       - name: make all
         run: make all
       - name: make check-all
@@ -74,6 +74,8 @@ jobs:
           grub-file --is-x86-multiboot build/asm-llm-os.elf
           grub-file --is-x86-multiboot 06-zero-app-os/build/zero-app-os.elf
           echo "multiboot headers OK"
+      - name: Boot and exercise Phase 6 in QEMU (no model)
+        run: make -C 06-zero-app-os smoke
 
   # Attestation (server/internal/attest; the server with -tags attest):
   # measurement, quote and the TLS key binding against the TCG reference TPM
@@ -209,6 +211,13 @@ jobs:
             --expect-quant "$EXPECT_QUANT" \
             $REPLY_CHECK --max-tokens 8 --min-decode-toks 1.0 \
             --log "build/ci-logs/gen-$SIZE-$QUANT.log"
+
+      - name: Sampling command test (no generation)
+        if: matrix.size == '0.6b' && matrix.quant == 'q8_0'
+        run: |
+          python3 scripts/test_qemu_boot.py samp --accel kvm \
+            --model "$MODEL" --ram "$RAM" \
+            --log "build/ci-logs/samp-$SIZE.log"
 
       - name: Build the GRUB ISO and boot it
         if: matrix.size == '0.6b' && matrix.quant == 'q8_0'

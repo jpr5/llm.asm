@@ -3219,6 +3219,7 @@ pick_next_token:
 %endif
     vmovss  xmm1, [rel opt_topp]
     lea     rcx, [rel opt_rng]
+    xor     r9, r9                      ; top_k disabled
     jmp     sample_top_p
 
 ; ----------------------------------------------------------------------------
@@ -3405,6 +3406,7 @@ pick_gram:
     vmovss  xmm0, [rel opt_temp]
     vmovss  xmm1, [rel opt_topp]
     lea     rcx, [rel opt_rng]
+    xor     r9, r9                      ; top_k disabled
     call    sample_top_p
 .picked:
     mov     r13, rax

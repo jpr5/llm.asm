@@ -4,6 +4,9 @@
 #                            the x86-64 image, x86/baremetal/)
 #   \LLM.CFG                 configuration (see platform/cfg.s)
 #   \<model file>            payload named by model= in LLM.CFG (optional)
+#   \<model name>.CRC        its check file, if MODEL_CRC is set (the name on
+#                            disk with the extension replaced: MODEL.CRC
+#                            beside MODEL.BIN; platform/verify.s)
 #   \LICENSES\*              the files of $LICENSES_DIR, if that is set: licence
 #                            texts and the notice (scripts/dist/licenses.sh)
 # Usage: mkimage.sh OUT.img BOOTAA64.EFI LLM.CFG [MODEL [NAME_ON_DISK]]
@@ -13,6 +16,12 @@ out=$1 efi=$2 cfg=$3 model=${4:-} name=${5:-}
 [ -n "$model" ] && [ -z "$name" ] && name=$(basename "$model")
 bytes=$(stat -c %s "$efi")
 [ -n "$model" ] && bytes=$((bytes + $(stat -c %s "$model")))
+crc=${MODEL_CRC:-}
+if [ -n "$crc" ]; then
+	[ -n "$model" ] || { echo "mkimage: MODEL_CRC without a model file" >&2; exit 1; }
+	bytes=$((bytes + $(stat -c %s "$crc")))
+	case $name in *.*) crcname=${name%.*}.CRC ;; *) crcname=$name.CRC ;; esac
+fi
 # FAT32 holds no file of 4 GiB or more
 if [ -n "$model" ] && [ "$(stat -c %s "$model")" -ge 4294967296 ]; then
 	echo "mkimage: $model is 4 GiB or larger; FAT32 cannot store it" >&2; exit 1
@@ -29,6 +38,7 @@ mmd -i "$part" ::/EFI ::/EFI/BOOT
 mcopy -i "$part" "$efi" "::/EFI/BOOT/${BOOT_NAME:-BOOTAA64.EFI}"
 mcopy -i "$part" "$cfg" ::/LLM.CFG
 [ -n "$model" ] && mcopy -i "$part" "$model" "::/$name"
+[ -n "$crc" ] && mcopy -i "$part" "$crc" "::/$crcname"
 if [ -n "${LICENSES_DIR:-}" ]; then
 	mmd -i "$part" ::/LICENSES
 	mcopy -i "$part" "$LICENSES_DIR"/* ::/LICENSES/

@@ -16,6 +16,8 @@ it with the Linux build of the same engine (python3 stdlib only).
            without any model. With --arch x86 also the checks of the HTTP
            server alone (token, static address, large and slow requests,
            parallel clients, boot JSON, the poweroff route).
+  verify   the model check: a model with its check file (MODEL.CRC), damaged
+           models and check files, none at all, verify=off.
   power    the stop request: system_powerdown on the QEMU monitor (QMP) and
            POST /v1/internal/poweroff, with the machine idle, in the middle
            of an answer and at the console prompt; the machine has to power
@@ -94,7 +96,8 @@ class Machine:
     """One QEMU boot of a disk image built from (efi, cfg text, model)."""
 
     def __init__(self, args, cfg, smp, model=None, machine="virt", net_port=None, timeout=180,
-                 pci_serial=False, qmp=False, netdev=None, reboot=False, cpu="max", tcp_peer_conns=32):
+                 pci_serial=False, qmp=False, netdev=None, reboot=False, cpu="max", tcp_peer_conns=32,
+                 crc=None):
         self.dir = tempfile.mkdtemp(prefix="bm-")
         # QEMU's user network shows every client as 10.0.2.2, and the rigs open
         # more connections at once than one peer gets by default (16): a cap of
@@ -113,13 +116,17 @@ class Machine:
             shutil.copy(cfgf, os.path.join(vol, "LLM.CFG"))
             if model:
                 shutil.copy(model, os.path.join(vol, "model.bin"))
+            if crc:         # the model's check file (platform/verify.s)
+                shutil.copy(crc, os.path.join(vol, "model.CRC"))
             self.img = "fat:rw:" + os.path.realpath(vol)
             self.size = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(vol) for f in fs)
         else:
             cmd = ["sh", MKIMAGE, self.img, args.efi, cfgf]
             if model:
                 cmd += [model, "model.bin"]
-            env = dict(os.environ, BOOT_NAME="BOOTX64.EFI") if x86 else None
+            env = dict(os.environ, BOOT_NAME="BOOTX64.EFI") if x86 else dict(os.environ)
+            if crc:
+                env["MODEL_CRC"] = crc
             subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, env=env)
             self.size = os.path.getsize(self.img)
         self.log = os.path.join(self.dir, "serial.log")
@@ -405,6 +412,165 @@ def cmd_load(args):
     # which gets it whole and refuses the name itself
     fails += refused("unknown kernel name: left to the engine", first, "engine=--kernel nosuch\n",
                      b"unknown --kernel", b"engine_init failed", True)
+    return fails
+
+
+def make_crc(args, model, out, block=65536):
+    """The model's check file: the Go tool (--tie-crc) where given, else scripts/tiecrc.py."""
+    if args.tie_crc:
+        subprocess.run([args.tie_crc, "write", "-block", str(block), "-o", out, model], check=True,
+                       stdout=subprocess.DEVNULL)
+    else:
+        sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "scripts"))
+        import tiecrc
+        with open(model, "rb") as f, open(out, "wb") as g:
+            g.write(tiecrc.build(f.read(), block))
+
+
+def cmd_verify(args):
+    """The model check (platform/verify.s): a model with its check file boots and gives the
+    Linux binary's bytes; a damaged model, a damaged or foreign check file each stop the boot
+    with their own line; no check file boots unverified; verify=off skips the check."""
+    fails = 0
+    smp = args.smp[-1]
+    prompt, n = "Write a short poem about the sea.", 10
+    tmp = tempfile.mkdtemp(prefix="bm-verify-")
+
+    def boot(model, crc, extra=""):
+        cfg = "mode=console\nmodel=model.bin\nthreads=%d\nprompt=%s\nmax_tokens=%d\n%s" % (smp, prompt, n, extra)
+        m = Machine(args, cfg, smp, model, crc=crc)
+        try:
+            return m.wait_exit().replace(b"\r\n", b"\n")
+        finally:
+            m.close()
+
+    def result(name, ok, s):
+        print("%s %s" % ("ok  " if ok else "FAIL", name))
+        if not ok:
+            print(s.decode("latin1")[-1500:])
+        return 0 if ok else 1
+
+    def answer(s):
+        a, b = s.find(b"[generate]\n"), s.rfind(b"\n[done status=0 ")
+        return s[a + 11:b] if a >= 0 and b >= 0 else None
+
+    def refused(s, line):
+        return line in s and b"model check failed\n" in s and b"[exit 2]" in s and b"[generate]" not in s
+
+    try:
+        # clean files verify, the answer is the Linux binary's; the engine's own kernel
+        # choice and a forced interleaved layout (rows through the scratch buffer)
+        for model in args.model:
+            crc = os.path.join(tmp, "m.crc")
+            make_crc(args, model, crc)
+            want = linux_cli(args, model, prompt, n, smp)[:-1]
+            for opts in ([""] if args.arch == "x86" else ["", "engine=--kernel il16sdot --q4-kernel q4il\n"]):
+                s = boot(model, crc, opts)
+                if opts:
+                    want_o = linux_cli(args, model, prompt, n, smp, opts.split("=", 1)[1].strip())[:-1]
+                else:
+                    want_o = want
+                fails += result("%s%s: verified, same bytes as Linux" % (os.path.basename(model), " [%s]" % opts.strip() if opts else ""),
+                                b"model check: verified against model.CRC" in s and answer(s) == want_o, s)
+        model = args.model[0]
+        size = os.path.getsize(model)
+        with open(model, "rb") as f:
+            orig = f.read()
+        crc = os.path.join(tmp, "m.crc")
+        make_crc(args, model, crc)
+        # other block sizes: 4 KiB and 8 MiB
+        for bs in (4096, 8 << 20):
+            c2 = os.path.join(tmp, "bs.crc")
+            make_crc(args, model, c2, bs)
+            s = boot(model, c2)
+            fails += result("block size %d: verified" % bs,
+                            b"model check: verified" in s and answer(s) == linux_cli(args, model, prompt, n, smp)[:-1], s)
+
+        def damaged(name, data):
+            p = os.path.join(tmp, name)
+            with open(p, "wb") as f:
+                f.write(data)
+            return p
+
+        def bad_blocks(data, bs=65536):
+            return {i for i in range(0, max(len(data), len(orig)), bs) if data[i:i + bs] != orig[i:i + bs]}
+
+        # the last 75% zeroed: refused, naming a block that differs
+        z = orig[:size // 4] + bytes(size - size // 4)
+        zp = damaged("zero.bin", z)
+        s = boot(zp, crc)
+        mo = re.search(rb"error: model\.bin is damaged: the block at offset (\d+) does not match model\.CRC\n", s)
+        bad = bad_blocks(z)
+        ok = refused(s, b"is damaged: the block at offset") and mo is not None and int(mo.group(1)) in bad
+        if args.arch == "x86" and ok:   # the whole file is read in order: the first block that differs
+            ok = int(mo.group(1)) == min(bad)
+        fails += result("last 75%% zeroed: refused (%s)" % (mo.group(0).decode().strip() if mo else "no line"), ok, s)
+        # one byte flipped in the middle: refused at its block
+        mid = size // 2
+        f1 = bytearray(orig)
+        f1[mid] ^= 0x01
+        fp = damaged("flip.bin", bytes(f1))
+        s = boot(fp, crc)
+        want = b"error: model.bin is damaged: the block at offset %d does not match model.CRC\n" % (mid // 65536 * 65536)
+        fails += result("one byte flipped at %d: refused at its block" % mid, refused(s, want), s)
+        # the same file with verify=off: no check, it boots
+        s = boot(fp, crc, "verify=off\n")
+        fails += result("verify=off: the damaged file boots unchecked",
+                        b"model check: off (verify=off)" in s and answer(s) is not None, s)
+        # the check file cut short
+        with open(crc, "rb") as f:
+            side = f.read()
+        tp = damaged("cut.crc", side[:len(side) - 4])
+        s = boot(model, tp)
+        fails += result("check file cut short: refused", refused(s, b"error: model.CRC is damaged"), s)
+        # one byte of the check file's table changed (its own CRC catches it)
+        t2 = bytearray(side)
+        t2[40] ^= 0x80
+        s = boot(model, damaged("flip.crc", bytes(t2)))
+        fails += result("check file changed: refused", refused(s, b"error: model.CRC is damaged"), s)
+        # the check file of another model
+        other = args.model[-1] if len(args.model) > 1 and os.path.getsize(args.model[-1]) != size else None
+        if other is None:
+            other = damaged("other.bin", orig + bytes(65536))
+        oc = os.path.join(tmp, "o.crc")
+        make_crc(args, other, oc)
+        s = boot(model, oc)
+        want = b"error: model.bin has %d bytes, model.CRC expects %d: the file is cut short, or model.CRC belongs to another model file\n" % (
+            size, os.path.getsize(other))
+        fails += result("check file of another model: refused", refused(s, want), s)
+        # the model cut short, its own check file beside it
+        cp = damaged("short.bin", orig[:size * 2 // 3])
+        s = boot(cp, crc)
+        want = b"error: model.bin has %d bytes, model.CRC expects %d" % (size * 2 // 3, size)
+        fails += result("model cut short: refused", refused(s, want), s)
+        # no check file: boots, unverified
+        s = boot(model, None)
+        fails += result("no check file: boots, not verified",
+                        b"model check: no model.CRC, the model is not verified" in s and answer(s) is not None, s)
+        # server mode: the state in /v1/internal/boot and on the console
+        for crcf, extra, state in ((crc, "", "verified"), (None, "", "unverified"), (crc, "verify=off\n", "off")):
+            port = free_port()
+            m = Machine(args, "mode=server\nmodel=model.bin\nthreads=%d\nport=8080\n%s" % (smp, extra), smp, model,
+                        net_port=port, crc=crcf)
+            try:
+                s = m.wait_for(b"http: listening")
+                st, _, data = post(port, "/v1/internal/boot", None, method="GET")
+                j = json.loads(data)
+                ok = (st == 200 and j.get("model_check") == state and j["model_check_ms"] >= 0
+                      and (b"model check: %s" % state.encode()) in m.serial())
+                if state == "verified" and args.arch != "x86":   # streamed: some blocks read again
+                    ok = ok and 0 <= j["model_check_reread_bytes"] < size
+                print("%s server, %s: /v1/internal/boot model_check %r, %r ms, %r bytes read again" % (
+                    "ok  " if ok else "FAIL", state, j.get("model_check"), j.get("model_check_ms"),
+                    j.get("model_check_reread_bytes")))
+                fails += not ok
+            except Exception as e:
+                print("FAIL server, %s: %r\n%s" % (state, e, m.serial().decode("latin1")[-1500:]))
+                fails += 1
+            finally:
+                m.close()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
     return fails
 
 
@@ -1563,7 +1729,7 @@ def power_cut(args):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["console", "server", "echo", "power", "load"])
+    ap.add_argument("cmd", choices=["console", "server", "echo", "power", "load", "verify"])
     ap.add_argument("--efi", required=True, help="BOOTAA64.EFI")
     ap.add_argument("--model-efi", help="power: image with the real engine for the mid-answer cases")
     ap.add_argument("--linux", help="Linux asm-llm binary of the same build mode")
@@ -1576,6 +1742,7 @@ def main():
     ap.add_argument("--prompts", type=int, default=3, help="console: how many of the built-in prompts")
     ap.add_argument("--qemu", help="default qemu-system-aarch64, or qemu-system-x86_64 with --arch x86")
     ap.add_argument("--go-server", default="build/server/server")
+    ap.add_argument("--tie-crc", help="verify: the Go tool that writes check files (default: scripts/tiecrc.py)")
     ap.add_argument("--vec-split", action="store_true", help="server, x86: the embeddings / rerank requests of more than one frame too")
     ap.add_argument("--vec-only", action="store_true",
                     help="server: only the checks before the chat requests and the embeddings / rerank ones (a real"
@@ -1587,7 +1754,7 @@ def main():
     args.smp = [int(x) for x in args.smp.split(",")]
     args.machine = args.machine.split(";")
     fails = {"console": cmd_console, "server": cmd_server, "echo": cmd_echo, "power": cmd_power,
-             "load": cmd_load}[args.cmd](args)
+             "load": cmd_load, "verify": cmd_verify}[args.cmd](args)
     print("%s: %s" % (args.cmd, "all passed" if not fails else "%d FAILED" % fails))
     sys.exit(1 if fails else 0)
 

@@ -2209,12 +2209,13 @@ clean:
 #   make test-baremetal-net-a64                         SipHash, ISNs, SYN cookies, DHCP and ARP checks
 #   make test-baremetal-multi-a64                       requests at once in the engine's slots, queue, slow readers
 #   make test-baremetal-big-a64                         644 MB model
+#   make test-baremetal-verify-a64                      the model check (MODEL.CRC): damaged files refused
 #   make test-hyperv-a64                                VMBus, netvsc, shutdown channel against a host model
 BM_DIR      := $(A64_DIR)/baremetal
 BM_BUILD    := $(A64_BUILD)/bm
 BM_ENGINE   ?= asmllm
 BM_PLAT_SRC := pe efi cfg util acpi console kernel mmu smp main boot power pci nic virtio_net ena ena_mmio gvnic gvnic_mmio smmu \
-               hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata siphash
+               hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata siphash verify
 BM_PLAT_OBJS := $(foreach o,$(BM_PLAT_SRC),$(BM_BUILD)/platform/$(o).o)
 BM_ASMLLM   := $(BM_BUILD)/engine/linux_abi.o $(BM_BUILD)/engine/asmllm.o \
                $(subst $(A64_BUILD)/transformer.o,$(BM_BUILD)/engine/transformer.o,$(subst @MM@,,$(filter-out @MM@,$(A64_P1_TMPL))))
@@ -2763,6 +2764,19 @@ test-baremetal-load-a64: $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(A64_FAST_TARGET)
 	$(PYTHON) $(BM_TEST_PY) load --efi $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI --linux $(A64_FAST_TARGET) \
 		--run "$(A64_RUN)" $(foreach m,$(BM_LOAD_MODELS),--model $(m)) --smp 2
 
+# The model check (platform/verify.s): the models with their check files (tie-crc)
+# boot and give the Linux binary's bytes, also through an interleaved layout and
+# at 4 KiB and 8 MiB blocks; a zeroed tail, a flipped byte, a cut-short or
+# foreign check file and a cut-short model each stop the boot with their own
+# line; no check file boots unverified; verify=off skips the check; the state
+# in /v1/internal/boot. First the two check-file writers against each other.
+BM_VERIFY_MODELS ?= $(WORKER_MODELS)/synth-s1-v2.asmbin $(WORKER_MODELS)/synth-q1-q4k.asmbin $(GGUF_DIR)/synth-g1.gguf
+.PHONY: test-baremetal-verify-a64 test-baremetal-verify-x86
+test-baremetal-verify-a64: $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(A64_FAST_TARGET) $(BUILD)/tie-crc $(GGUF_DIR)/gguf.json $(WORKER_DEP)
+	TIE_CRC=$(BUILD)/tie-crc $(PYTHON) scripts/test_tiecrc.py
+	$(PYTHON) $(BM_TEST_PY) verify --efi $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI --linux $(A64_FAST_TARGET) \
+		--run "$(A64_RUN)" $(foreach m,$(BM_VERIFY_MODELS),--model $(m)) --smp 2 --tie-crc $(BUILD)/tie-crc
+
 # The default (both-mode) image: each mode picked by engine= in LLM.CFG gives the
 # Linux binary's bytes with the same flag (released images: engine=--fast).
 test-baremetal-dual-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARGET) $(WORKER_DEP)
@@ -2913,7 +2927,7 @@ test-baremetal-big-q4k-a64: $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(A64_FAST_TARG
 test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-baremetal-console-a64 test-baremetal-server-a64 test-baremetal-models-a64 \
                     test-baremetal-echo-a64 test-baremetal-tcp-a64 test-baremetal-power-a64 test-baremetal-load-a64 \
                     test-baremetal-sec-a64 test-baremetal-md-a64 test-baremetal-wx-a64 test-baremetal-net-a64 \
-                    test-baremetal-multi-a64
+                    test-baremetal-multi-a64 test-baremetal-verify-a64
 
 # --- 10. Bare-metal UEFI image, x86-64 (x86/baremetal/, docs/BAREMETAL-X86.md) ----------
 # The x86 counterpart of section 9: BOOTX64.EFI, nasm objects linked at address 0 as a PIE
@@ -2947,7 +2961,7 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-baremetal-c
 BMX_DIR      := x86/baremetal
 BMX_BUILD    := $(BUILD)/x86/bm
 BMX_ENGINE   ?= echo
-BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock smp boot main pci nic ena ena_mmio virtio_net hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata power siphash
+BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock smp boot main pci nic ena ena_mmio virtio_net hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata power siphash verify
 BMX_PLAT_OBJS := $(foreach o,$(BMX_PLAT_SRC),$(BMX_BUILD)/platform/$(o).o)
 $(BMX_BUILD)/platform/fmt.o: $(BMX_DIR)/platform/pow10.inc
 BMX_ENG_echo := $(BMX_BUILD)/engine/echo.o
@@ -3194,6 +3208,13 @@ test-hyperv-cvm-x86: $(BMX_BUILD)/hv_mock_cvm
 # Linux binary (Qwen3.5 needs the engine's QWEN35 build: test-baremetal-q35-x86). The Q4
 # kernels run at about 4 s per token under TCG, hence the long timeout per boot.
 BMX_MORE_MODELS ?= $(WORKER_MODELS)/synth-q1-q4k.asmbin $(WORKER_MODELS)/synth-q2-q40.asmbin
+# The model check, as test-baremetal-verify-a64 (the x86 image reads the whole
+# file in order: the first block that differs is the one named)
+test-baremetal-verify-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(BUILD)/tie-crc $(GGUF_DIR)/gguf.json $(WORKER_DEP)
+	TIE_CRC=$(BUILD)/tie-crc $(PYTHON) scripts/test_tiecrc.py
+	$(PYTHON) $(BM_TEST_PY) verify $(BMX_TEST_ENG) $(foreach m,$(BM_VERIFY_MODELS),--model $(m)) \
+		--smp 2 --timeout 1200 --tie-crc $(BUILD)/tie-crc
+
 test-baremetal-models-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(WORKER_DEP)
 	$(PYTHON) $(BM_TEST_PY) console $(BMX_TEST_ENG) $(foreach m,$(BMX_MORE_MODELS),--model $(m)) \
 		--smp $(BM_TEST_SMP) --timeout 1200

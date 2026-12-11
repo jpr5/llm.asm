@@ -9,6 +9,7 @@
 //   4. the payload file LLM.CFG names: engine_load reads the byte ranges it
 //      asks for (efi_file_read) into memory it asks for (efi_load_alloc);
 //      if the engine leaves the file alone, read all of it into memory
+//      (the model check of verify.s on the bytes as they arrive)
 //   5. note the wall-clock time
 //   6. GetMemoryMap + ExitBootServices, then jump to kernel_main
 // Nothing here knows what the payload file contains: byte ranges only.
@@ -191,10 +192,17 @@ efi_entry:
         stp     x9, x10, [x25, #ENV_READ]
         ADRL    x9, efi_load_free
         stp     x9, xzr, [x25, #ENV_FREE]       // and no message yet
-        mov     x0, x25
+        cbz     x23, 33f                        // the model check (verify.s), when there is a file
+        mov     x0, x24
+        mov     x1, x25
+        bl      vf_begin
+        tbnz    x0, #63, 38f
+33:     mov     x0, x25
         bl      engine_load
-        cbz     x0, 34f
+        cbz     x0, 37f
         tbz     x0, #63, 32f
+        bl      vf_failed                       // a block did not match: that is the error
+        cbnz    x0, 39f
         mov     w9, #1                          // reported again on the platform's console
         str     x9, [x26, #LOAD_FAILED]
         ADRL    x0, s_nl
@@ -216,10 +224,29 @@ efi_entry:
         mov     x1, x24
         ldr     x2, [x29, #104]
         bl      efi_file_read
-        cbnz    x0, .Lno_model
-        ldr     x9, [x29, #104]
+        cbz     x0, 40f
+        bl      vf_failed
+        cbnz    x0, 39f
+        b       .Lno_model
+40:     ldr     x9, [x29, #104]
         STG     x9, g_payload
         STG     x24, g_payload_len
+37:     ADRL    x0, s_nl
+        bl      efi_puts
+        cbz     x23, 35f
+        mov     x0, x25                         // blocks not yet checked, then the verdict
+        bl      vf_end
+        tbz     x0, #63, 35f
+        b       38f
+39:     mov     x0, x25                         // the message of the block that did not match
+        bl      vf_end
+38:     mov     w9, #LOAD_FAILED_CHECK          // reported again on the platform's console
+        str     x9, [x26, #LOAD_FAILED]
+        ADRL    x0, s_nl
+        bl      efi_puts
+        ldr     x0, [x25, #ENV_ERRMSG]
+        bl      efi_puts
+        b       35f
 34:     ADRL    x0, s_nl
         bl      efi_puts
 35:     cbz     x23, 36f
@@ -362,6 +389,7 @@ efi_file_read:
         mov     x21, x2
         ADRL    x23, g_load
         mrs     x24, cntvct_el0
+        LDG     x25, g_vf_ticks                 // the model check's time is not the read's
         LDG     x22, g_efi_model
         cbz     x22, 8f
         mov     x0, x22
@@ -382,6 +410,13 @@ efi_file_read:
         tbnz    x0, #63, 8f
         ldr     x9, [x29, #96]
         cbz     x9, 8f                          // the file ends early
+        mov     x0, x19                         // the model check, while the bytes are fresh
+        mov     x1, x21
+        mov     x2, x9
+        bl      vf_feed
+        cbnz    x0, 8f
+        ldr     x9, [x29, #96]
+        add     x19, x19, x9
         add     x21, x21, x9
         sub     x20, x20, x9
         ldr     x10, [x23, #LOAD_READ]
@@ -398,12 +433,111 @@ efi_file_read:
 8:      mov     x19, #-1
 9:      mrs     x9, cntvct_el0
         sub     x9, x9, x24
+        LDG     x10, g_vf_ticks
+        sub     x10, x10, x25
+        sub     x9, x9, x10
         ldr     x10, [x23, #LOAD_TICKS]
         add     x10, x10, x9
         str     x10, [x23, #LOAD_TICKS]
         mov     x0, x19
         LEAVE   16
         .size efi_file_read, . - efi_file_read
+
+// ----------------------------------------------------------------------------
+// For the model check (verify.s): memory given back before ExitBootServices,
+// and a small file read whole.
+// efi_pages_alloc(x0 = bytes) -> memory or 0; efi_pages_free(x0 = block, x1 = bytes)
+// efi_slurp(x0 = ASCII name) -> x0 = memory holding the file, x1 = bytes; x0 = 0:
+// no such file; x0 = -1: unreadable, empty, or over 64 MiB
+// ----------------------------------------------------------------------------
+        .global efi_pages_alloc, efi_pages_free, efi_slurp, efi_puts, efi_open
+        .type efi_pages_alloc, %function
+efi_pages_alloc:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        add     x2, x0, #0xFFF
+        lsr     x2, x2, #12
+        mov     x0, #0                          // AllocateAnyPages
+        mov     x1, #2                          // EfiLoaderData
+        add     x3, x29, #16
+        LDG     x9, g_efi_systab
+        ldr     x9, [x9, #ST_BOOT]
+        ldr     x9, [x9, #BS_ALLOC_PAGES]
+        blr     x9
+        mov     x9, x0
+        ldr     x0, [x29, #16]
+        tbz     x9, #63, 1f
+        mov     x0, #0
+1:      ldp     x29, x30, [sp], #32
+        ret
+        .size efi_pages_alloc, . - efi_pages_alloc
+
+        .type efi_pages_free, %function
+efi_pages_free:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        add     x1, x1, #0xFFF
+        lsr     x1, x1, #12
+        LDG     x9, g_efi_systab
+        ldr     x9, [x9, #ST_BOOT]
+        ldr     x9, [x9, #BS_FREE_PAGES]
+        blr     x9
+        ldp     x29, x30, [sp], #16
+        ret
+        .size efi_pages_free, . - efi_pages_free
+
+        .type efi_slurp, %function
+efi_slurp:
+        ENTER   16
+        bl      efi_open
+        cbz     x0, 9f                          // no such file
+        mov     x19, x0
+        mov     x1, #-1                         // size: seek to the end, read the position
+        ldr     x9, [x19, #F_SETPOS]
+        blr     x9
+        mov     x0, x19
+        add     x1, x29, #96
+        ldr     x9, [x19, #F_GETPOS]
+        blr     x9
+        tbnz    x0, #63, 7f
+        ldr     x20, [x29, #96]
+        cbz     x20, 7f
+        mov     x9, #0x4000000
+        cmp     x20, x9
+        b.hi    7f
+        mov     x0, x19
+        mov     x1, #0
+        ldr     x9, [x19, #F_SETPOS]
+        blr     x9
+        mov     x0, x20
+        bl      efi_pages_alloc
+        cbz     x0, 7f
+        mov     x21, x0
+        str     x20, [x29, #96]
+        mov     x0, x19
+        add     x1, x29, #96
+        mov     x2, x21
+        ldr     x9, [x19, #F_READ]
+        blr     x9
+        ldr     x9, [x29, #96]
+        tbnz    x0, #63, 6f
+        cmp     x9, x20
+        b.ne    6f
+        mov     x0, x19
+        ldr     x9, [x19, #F_CLOSE]
+        blr     x9
+        mov     x0, x21
+        mov     x1, x20
+        b       9f
+6:      mov     x0, x21
+        mov     x1, x20
+        bl      efi_pages_free
+7:      mov     x0, x19
+        ldr     x9, [x19, #F_CLOSE]
+        blr     x9
+        mov     x0, #-1
+9:      LEAVE   16
+        .size efi_slurp, . - efi_slurp
 
 // efi_load_alloc(x0 = bytes, x1 = flags, unused) -> memory or 0. Not zeroed.
         .type efi_load_alloc, %function

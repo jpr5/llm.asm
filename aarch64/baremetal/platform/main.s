@@ -108,10 +108,16 @@ plat_main:
         ADRL    x9, g_load
         ldr     x9, [x9, #LOAD_FAILED]
         cbz     x9, 0f
+        mov     x21, x9
         ldr     x0, [x20, #ENV_ERRMSG]          // said on the firmware's console already
         cbz     x0, 1f
         bl      kputs
-1:      KPUTS   "engine_load failed\n"
+1:      cmp     x21, #LOAD_FAILED_CHECK
+        b.ne    2f
+        KPUTS   "model check failed\n"
+        b       3f
+2:      KPUTS   "engine_load failed\n"
+3:
         mov     x0, #2
         bl      plat_exit
 0:

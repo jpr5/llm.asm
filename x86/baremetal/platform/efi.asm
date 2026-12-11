@@ -54,12 +54,14 @@ section .text
 global efi_entry, efi_file_read, efi_load_alloc, efi_load_free
 global g_efi_image, g_efi_systab, g_payload, g_payload_len, g_epoch_base, g_epoch_tsc
 global g_mmap_buf, g_mmap_size, g_mmap_desc_size, g_load
+global efi_puts, efi_open, efi_pages_alloc, efi_pages_free, efi_slurp
+extern vf_begin, vf_end, vf_failed, vf_feed, g_vf_ticks
 %ifdef BM_CVMPROBE
-global efi_puts, efi_puthex, efi_putu
+global efi_puthex, efi_putu
 extern cvm_probe_efi
 %endif
 %ifdef BM_CVM
-global efi_puts, efi_puthex, efi_putu, efi_open
+global efi_puthex, efi_putu
 extern attest_efi_cfg, attest_efi_files
 %endif
 
@@ -223,17 +225,28 @@ efi_entry:
     lea     rax, [rel efi_load_free]
     mov     [r13 + ENV_FREE], rax
     mov     qword [r13 + ENV_ERRMSG], 0
+    test    r15, r15                    ; the model check (verify.asm), when there is a file
+    jz      .load
+    mov     rdi, r14
+    mov     rsi, r13
+    call    vf_begin
+    test    rax, rax
+    js      .vf_fail
+.load:
     mov     rdi, r13
     call    engine_load
     test    rax, rax
     jz      .load_ok
     jns     .load_whole
+    call    vf_failed                   ; a block did not match: that is the error
+    test    rax, rax
+    jnz     .vf_fail_end
     mov     qword [rel g_load + LOAD_FAILED], 1 ; said again on the platform's console
     lea     rdi, [rel s_nl]
     call    efi_puts
     mov     rdi, [r13 + ENV_ERRMSG]
     test    rdi, rdi
-    jz      .load_ok
+    jz      .load_nl
     call    efi_puts
     jmp     .load_close
 .load_whole:
@@ -252,11 +265,36 @@ efi_entry:
     mov     rdx, [rel g_tmp]
     call    efi_file_read
     test    rax, rax
-    jnz     .no_model
+    jz      .whole_ok
+    call    vf_failed
+    test    rax, rax
+    jnz     .vf_fail_end
+    jmp     .no_model
+.whole_ok:
     mov     rax, [rel g_tmp]
     mov     [rel g_payload], rax
     mov     [rel g_payload_len], r14
 .load_ok:
+    lea     rdi, [rel s_nl]
+    call    efi_puts
+    test    r15, r15
+    jz      .load_close
+    mov     rdi, r13                    ; blocks not yet checked, then the verdict
+    call    vf_end
+    test    rax, rax
+    jns     .load_close
+    jmp     .vf_fail
+.vf_fail_end:
+    mov     rdi, r13                    ; the message of the block that did not match
+    call    vf_end
+.vf_fail:
+    mov     qword [rel g_load + LOAD_FAILED], LOAD_FAILED_CHECK ; said again on the platform's console
+    lea     rdi, [rel s_nl]
+    call    efi_puts
+    mov     rdi, [r13 + ENV_ERRMSG]
+    call    efi_puts
+    jmp     .load_close
+.load_nl:
     lea     rdi, [rel s_nl]
     call    efi_puts
 .load_close:
@@ -435,9 +473,12 @@ efi_file_read:
     push    r13
     push    r14
     push    r15
-    sub     rsp, 40                     ; shadow space; rsp 16-aligned
+    sub     rsp, 56                     ; shadow space, offset, check ticks; rsp 16-aligned
     mov     r12, rsi                    ; left
     mov     r13, rdx                    ; destination
+    mov     [rsp + 40], rdi             ; file offset
+    mov     rax, [rel g_vf_ticks]       ; the model check's time is not the read's
+    mov     [rsp + 48], rax
     rdtsc
     shl     rdx, 32
     or      rax, rdx
@@ -446,7 +487,7 @@ efi_file_read:
     test    rbx, rbx
     jz      .fail
     mov     rcx, rbx
-    mov     rdx, rdi
+    mov     rdx, [rsp + 40]
     call    [rbx + F_SETPOS]
     test    rax, rax
     js      .fail
@@ -466,6 +507,14 @@ efi_file_read:
     mov     rax, [rel g_rd_len]
     test    rax, rax
     jz      .fail                       ; the file ends early
+    mov     rdi, [rsp + 40]             ; the model check, while the bytes are fresh
+    mov     rsi, r13
+    mov     rdx, rax
+    call    vf_feed
+    test    rax, rax
+    jnz     .fail
+    mov     rax, [rel g_rd_len]
+    add     [rsp + 40], rax
     add     r13, rax
     sub     r12, rax
     mov     rcx, [rel g_load + LOAD_READ]
@@ -487,15 +536,112 @@ efi_file_read:
     shl     rdx, 32
     or      rax, rdx
     sub     rax, r14
+    mov     rcx, [rel g_vf_ticks]
+    sub     rcx, [rsp + 48]
+    sub     rax, rcx
     add     [rel g_load + LOAD_TICKS], rax
     mov     rax, r15
-    add     rsp, 40
+    add     rsp, 56
     pop     r15
     pop     r14
     pop     r13
     pop     r12
     pop     rbx
     pop     rbp
+    ret
+
+; ----------------------------------------------------------------------------
+; For the model check (verify.asm): memory given back before ExitBootServices,
+; and a small file read whole.
+; efi_pages_alloc(rdi = bytes) -> rax = memory or 0
+; efi_pages_free(rdi = block, rsi = bytes)
+; efi_slurp(rdi = ASCII name) -> rax = memory holding the file, rdx = bytes;
+; rax = 0: no such file; rax = -1: unreadable, empty, or over 64 MiB
+; ----------------------------------------------------------------------------
+efi_pages_alloc:
+    sub     rsp, 56
+    lea     r8, [rdi + 0xFFF]
+    shr     r8, 12
+    xor     ecx, ecx                    ; AllocateAnyPages
+    mov     edx, 2                      ; EfiLoaderData
+    lea     r9, [rsp + 40]
+    mov     rax, [rel g_efi_systab]
+    mov     rax, [rax + ST_BOOT]
+    call    [rax + BS_ALLOC_PAGES]
+    test    rax, rax
+    mov     eax, 0
+    js      .r
+    mov     rax, [rsp + 40]
+.r: add     rsp, 56
+    ret
+
+efi_pages_free:
+    sub     rsp, 40
+    lea     rdx, [rsi + 0xFFF]
+    shr     rdx, 12
+    mov     rcx, rdi
+    mov     rax, [rel g_efi_systab]
+    mov     rax, [rax + ST_BOOT]
+    call    [rax + BS_FREE_PAGES]
+    add     rsp, 40
+    ret
+
+efi_slurp:
+    push    rbx
+    push    r12
+    push    r13
+    sub     rsp, 48
+    call    efi_open
+    test    rax, rax
+    jz      .r                          ; no such file
+    mov     rbx, rax
+    mov     rcx, rbx                    ; size: seek to the end, read the position
+    mov     rdx, -1
+    call    [rbx + F_SETPOS]
+    mov     rcx, rbx
+    lea     rdx, [rsp + 40]
+    call    [rbx + F_GETPOS]
+    test    rax, rax
+    js      .close
+    mov     r12, [rsp + 40]
+    test    r12, r12
+    jz      .close
+    cmp     r12, 0x4000000
+    ja      .close
+    mov     rcx, rbx
+    xor     edx, edx
+    call    [rbx + F_SETPOS]
+    mov     rdi, r12
+    call    efi_pages_alloc
+    test    rax, rax
+    jz      .close
+    mov     r13, rax
+    mov     [rsp + 40], r12
+    mov     rcx, rbx
+    lea     rdx, [rsp + 40]
+    mov     r8, r13
+    call    [rbx + F_READ]
+    test    rax, rax
+    js      .free
+    cmp     [rsp + 40], r12
+    jne     .free
+    mov     rcx, rbx
+    call    [rbx + F_CLOSE]
+    mov     rax, r13
+    mov     rdx, r12
+    jmp     .r
+.free:
+    mov     rdi, r13
+    mov     rsi, r12
+    call    efi_pages_free
+.close:
+    mov     rcx, rbx
+    call    [rbx + F_CLOSE]
+    mov     rax, -1
+.r: add     rsp, 48
+    pop     r13
+    pop     r12
+    pop     rbx
     ret
 
 ; efi_load_alloc(rdi = bytes, rsi = flags, unused) -> rax = memory or 0. Not zeroed.

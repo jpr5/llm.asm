@@ -11,7 +11,7 @@
 %include "bm.inc"
 
 extern kputs, kputu, clock_ms, plat_mem_total, plat_ncpus, g_mem_used, g_load, g_payload_len
-extern g_tsc_hz, g_engine_info, ob_s, ob_c, ob_u, power_json, nic_json
+extern g_tsc_hz, g_engine_info, ob_s, ob_c, ob_u, power_json, nic_json, vf_json, vf_print
 
 section .text
 global boot_mark, boot_mem_mark, boot_print, boot_json, g_boot_t0, g_boot_load_tsc, g_boot_ticks
@@ -74,7 +74,9 @@ boot_print:
     call    clock_ms
     mov     rdi, rax
     call    kputu
-    KPUTS   ` ms\nmemory bytes: payload `
+    KPUTS   ` ms\n`
+    call    vf_print
+    KPUTS   `memory bytes: payload `
     mov     rdi, [rel g_payload_len]
     call    kputu
     KPUTS   ", loaded "
@@ -202,6 +204,7 @@ boot_json:
     mov     rdi, rax
 .load:
     call    ob_u
+    call    vf_json
     lea     r13, [rel g_boot_mem]
     lea     rdi, [rel s_j_mem]
     call    ob_s

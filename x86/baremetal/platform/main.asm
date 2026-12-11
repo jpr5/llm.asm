@@ -146,7 +146,13 @@ plat_main:
     jz      .lf
     call    kputs
 .lf:
+    cmp     qword [rel g_load + LOAD_FAILED], LOAD_FAILED_CHECK
+    jne     .lfe
+    KPUTS   `model check failed\n`
+    jmp     .lfx
+.lfe:
     KPUTS   `engine_load failed\n`
+.lfx:
     mov     edi, 2
     call    plat_exit
 .init:

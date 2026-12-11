@@ -115,11 +115,12 @@
 .equ    CFG_UNPROT,     184             // allow_unprotected_memory=1: serve without memory protection
 .equ    CFG_PEERS,      192             // tcp_peer_conns=N: the TCP per-peer cap (tcp.s)
 .equ    CFG_TCP_OFF,    200             // allow_unprotected_tcp=1: no TCP per-peer cap
+.equ    CFG_VERIFY,     208             // verify=off: no model check (verify.s)
 .ifdef BM_SELFTEST
-.equ    CFG_SELFTEST,   208             // test image only: selftest.s
-.equ    CFG_COUNT,      27
+.equ    CFG_SELFTEST,   216             // test image only: selftest.s
+.equ    CFG_COUNT,      28
 .else
-.equ    CFG_COUNT,      26
+.equ    CFG_COUNT,      27
 .endif
 .equ    CFG_BUF_SIZE,   4096
 
@@ -144,7 +145,8 @@
 .equ    LOAD_READ,      8               // bytes read from it
 .equ    LOAD_TICKS,     16              // timer ticks inside the firmware's read calls
 .equ    LOAD_MEM,       24              // bytes the engine's load step allocated and kept
-.equ    LOAD_FAILED,    32              // engine_load returned an error
+.equ    LOAD_FAILED,    32              // 1: engine_load returned an error; 2: the model check failed
+.equ    LOAD_FAILED_CHECK, 2
 .equ    LOAD_SIZE,      40
 
 // --- UART kinds (g_uart_type) ---

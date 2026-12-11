@@ -102,11 +102,12 @@ default rel
 %define CFG_UNPROT      200             ; allow_unprotected_memory=1: serve without memory protection
 %define CFG_PEERS       208             ; tcp_peer_conns=N: the TCP per-peer cap (tcp.asm)
 %define CFG_TCP_OFF     216             ; allow_unprotected_tcp=1: no TCP per-peer cap
+%define CFG_VERIFY      224             ; verify=off: no model check (verify.asm)
 %ifdef BM_SELFTEST
-%define CFG_SELFTEST    224             ; test image only: selftest.asm
-%define CFG_COUNT       29
+%define CFG_SELFTEST    232             ; test image only: selftest.asm
+%define CFG_COUNT       30
 %else
-%define CFG_COUNT       28
+%define CFG_COUNT       29
 %endif
 %define CFG_BUF_SIZE    4096
 
@@ -131,7 +132,8 @@ default rel
 %define LOAD_READ       8
 %define LOAD_TICKS      16              ; TSC ticks inside the firmware's read calls
 %define LOAD_MEM        24
-%define LOAD_FAILED     32
+%define LOAD_FAILED     32              ; 1: engine_load returned an error; 2: the model check failed
+%define LOAD_FAILED_CHECK 2
 %define LOAD_SIZE       40
 
 ; --- engine interface (docs/BAREMETAL.md, "Engine interface") ---

@@ -99,7 +99,9 @@ boot_print:
         KPUTS   " ms, load step "
         bl      boot_load_ms
         bl      kputu
-        KPUTS   " ms\nmemory bytes: payload "
+        KPUTS   " ms\n"
+        bl      vf_print
+        KPUTS   "memory bytes: payload "
         LDG     x0, g_payload_len
         bl      kputu
         KPUTS   ", loaded "
@@ -224,6 +226,7 @@ boot_json:
         bl      ob_s
         bl      boot_load_ms
         bl      ob_u
+        bl      vf_json
         ADRL    x24, g_boot_mem
         ADRL    x0, s_j_mem
         bl      ob_s

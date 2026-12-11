@@ -48,6 +48,8 @@
 //   allow_unprotected_tcp=1
 //                         no TCP per-peer cap, with a warning;
 //                         TIE_ALLOW_UNPROTECTED_TCP in the user data wins
+//   verify=off            no model check: the payload file is not compared with
+//                         its check file (MODEL.CRC beside MODEL.BIN; verify.s)
 // ============================================================================
 
         .include "bm.inc"
@@ -158,6 +160,7 @@ cfg_keys:                                       // order = CFG_* offsets
         .asciz  "allow_unprotected_memory"
         .asciz  "tcp_peer_conns"
         .asciz  "allow_unprotected_tcp"
+        .asciz  "verify"
 .ifdef BM_SELFTEST
         .asciz  "selftest"
 .endif

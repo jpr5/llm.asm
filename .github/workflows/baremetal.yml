@@ -46,6 +46,7 @@ jobs:
           - { suite: power,   accel: tcg, targets: test-baremetal-power-x86 }
           - { suite: models,  accel: kvm, targets: test-baremetal-models-x86 }
           - { suite: gguf,    accel: kvm, targets: test-baremetal-gguf-x86 test-baremetal-q35-x86 }
+          - { suite: verify,  accel: kvm, targets: test-baremetal-verify-x86 }
           - { suite: multi,   accel: tcg, targets: test-baremetal-multi-x86 }
     steps:
       - uses: actions/checkout@v7
@@ -112,6 +113,7 @@ jobs:
           - { suite: models,  targets: test-baremetal-models-a64 }
           - { suite: power,   targets: test-baremetal-power-a64 }
           - { suite: load,    targets: test-baremetal-load-a64 }
+          - { suite: verify,  targets: test-baremetal-verify-a64 }
           - { suite: multi,   targets: test-baremetal-multi-a64 }
     steps:
       - uses: actions/checkout@v7

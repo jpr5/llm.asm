@@ -149,7 +149,7 @@ func (h *KevHead) project(w, bias []float32, v []float32) []float64 {
 		row := w[i*h.Dim : (i+1)*h.Dim]
 		var acc float64
 		for j, x := range row {
-			acc += float64(x) * float64(v[j])
+			acc = math.FMA(float64(x), float64(v[j]), acc) // fused, as arm64 compiles it
 		}
 		out[i] = acc + float64(bias[i])
 	}
@@ -165,7 +165,7 @@ func (h *KevHead) Logits(opts [][]float32, decide []float32) []float64 {
 		k := h.project(h.kw, h.kb, o)
 		var acc float64
 		for j := range k {
-			acc += k[j] * q[j]
+			acc = math.FMA(k[j], q[j], acc)
 		}
 		out[i] = acc * h.Scale
 	}
@@ -590,7 +590,7 @@ func kevScoreConfidence(p []float64) float64 {
 	var d, e float64
 	for i := 0; i < l; i++ {
 		d += math.Abs(float64(i) - float64(l-1)/2)
-		e += p[i] * math.Abs(float64(i-mode))
+		e = math.FMA(p[i], math.Abs(float64(i-mode)), e)
 	}
 	d /= float64(l)
 	return math.Max(0, 1-e/d)
@@ -660,7 +660,7 @@ func (w *jw) answer(q kevQuestion, p []float64) {
 	default:
 		var score float64
 		for i, x := range p {
-			score += float64(i) * x
+			score = math.FMA(float64(i), x, score)
 		}
 		w.key(&first, "score")
 		w.num(pyRound4(score))

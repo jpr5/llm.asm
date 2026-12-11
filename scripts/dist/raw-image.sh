@@ -11,7 +11,9 @@
 #          engine modes; amd64: BOOTX64.EFI, make baremetal-x86, AVX2 with the
 #          faster kernels picked at run time, BMX_ENGINE=asmllm-qwen35 for a
 #          row of arch qwen35), an LLM.CFG, the licence texts
-#          and notice, and the model on one FAT32 EFI system partition
+#          and notice, the model as MODEL.BIN and its check file MODEL.CRC
+#          (one CRC32C per 64 KiB, make tie-crc or scripts/tiecrc.py: the
+#          image refuses to boot a damaged model) on one FAT32 EFI system partition
 #          (aarch64/baremetal/mkimage.sh), as
 #            build/dist/ROW/raw/PROJECT-ROW-vVERSION-ARCH.img
 #          with .img.sha256 (sha256sum format) and .img.json (what is inside).
@@ -116,7 +118,16 @@ step_build() {
 	else
 		sh "$DIST/licenses.sh" "$ROW" raw "$OUT/licenses"
 	fi
-	run env "LICENSES_DIR=$OUT/licenses" "BOOT_NAME=$BOOT" sh "$REPO/aarch64/baremetal/mkimage.sh" "$IMG" "$EFI" "$CFG" "$WEIGHTS" MODEL.BIN
+	# the model check file: MODEL.CRC beside MODEL.BIN (server/cmd/tie-crc;
+	# without Go, scripts/tiecrc.py writes the same file, more slowly)
+	if command -v go >/dev/null 2>&1; then
+		run make -C "$REPO" tie-crc
+		run "$REPO/build/tie-crc" write -o "$OUT/MODEL.CRC" "$WEIGHTS"
+	else
+		say "# note: no go here: scripts/tiecrc.py writes MODEL.CRC (about 10 MB/s)"
+		run python3 "$REPO/scripts/tiecrc.py" write -o "$OUT/MODEL.CRC" "$WEIGHTS"
+	fi
+	run env "LICENSES_DIR=$OUT/licenses" "BOOT_NAME=$BOOT" "MODEL_CRC=$OUT/MODEL.CRC" sh "$REPO/aarch64/baremetal/mkimage.sh" "$IMG" "$EFI" "$CFG" "$WEIGHTS" MODEL.BIN
 	if [ -n "$DRY_RUN" ]; then
 		say "+ write $IMG.sha256 and $IMG.json"
 		return 0
@@ -127,7 +138,7 @@ step_build() {
 	printf '%s  %s\n' "$ISHA" "$NAME" > "$IMG.sha256"
 	MANIFEST_SHA=""
 	[ -z "${BUILD_MANIFEST:-}" ] || MANIFEST_SHA=$(sha256_of "$BUILD_MANIFEST")
-	printf '{"file":"%s","bytes":%s,"sha256":"%s","arch":"%s","boot":"uefi","row":"%s","model":"%s","quant":"%s","model_file":"MODEL.BIN","model_format":"%s","model_bytes":%s,"model_sha256":"%s","upstream":"%s","upstream_revision":"%s","extra_upstream":"%s","version":"%s","revision":"%s","licenses":"MIT AND Apache-2.0","token_baked":%s%s}\n' \
+	printf '{"file":"%s","bytes":%s,"sha256":"%s","arch":"%s","boot":"uefi","row":"%s","model":"%s","quant":"%s","model_file":"MODEL.BIN","model_check_file":"MODEL.CRC","model_format":"%s","model_bytes":%s,"model_sha256":"%s","upstream":"%s","upstream_revision":"%s","extra_upstream":"%s","version":"%s","revision":"%s","licenses":"MIT AND Apache-2.0","token_baked":%s%s}\n' \
 		"$NAME" "$IBYTES" "$ISHA" "$RAW_ARCH" "$ROW" "$R_MODEL" "$R_QUANT" "${WEIGHTS##*.}" "$BYTES" "$SHA" "$R_UPSTREAM" "$R_REVISION" "$R_EXTRA" "$VERSION" "$REVISION" \
 		"$([ "${BAKE_TOKEN:-}" = yes ] && echo true || echo false)" \
 		"${MANIFEST_SHA:+,\"build_manifest_sha256\":\"$MANIFEST_SHA\"}" > "$IMG.json"

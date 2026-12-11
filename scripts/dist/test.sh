@@ -42,6 +42,7 @@ cp -R "$HERE" "$R/scripts/dist"
 rm -f "$R/scripts/dist/config.local.sh"
 cp -R "$SRC/licenses" "$R/licenses"
 cp "$SRC/aarch64/baremetal/mkimage.sh" "$R/aarch64/baremetal/"
+cp "$SRC/scripts/tiecrc.py" "$R/scripts/"
 mkdir -p "$R/scripts/baremetal/azure" "$R/scripts/baremetal/gcp"
 cp "$SRC/scripts/baremetal/azure/vhd.py" "$R/scripts/baremetal/azure/"
 cp "$SRC/scripts/baremetal/gcp/pack.py" "$R/scripts/baremetal/gcp/"
@@ -116,6 +117,10 @@ case " $* " in
 	e=echo; for a in "$@"; do case $a in BMX_ENGINE=*) e=${a#BMX_ENGINE=} ;; esac; done
 	mkdir -p "$dir/build/x86/bm/$e"
 	head -c 4096 /dev/zero > "$dir/build/x86/bm/$e/BOOTX64.EFI" ;;
+*" tie-crc "*)            # the Go tool, as scripts/tiecrc.py (same files)
+	mkdir -p "$dir/build"
+	printf '#!/bin/sh\nshift; exec python3 "%s/scripts/tiecrc.py" write "$@"\n' "$dir" > "$dir/build/tie-crc"
+	chmod +x "$dir/build/tie-crc" ;;
 esac
 eval "set -- $flags"
 while [ $# -gt 0 ]; do
@@ -543,6 +548,8 @@ if command -v mkfs.fat >/dev/null && command -v mcopy >/dev/null && command -v s
 	check "raw-image: LLM.CFG serves the model" cfg_has '^mode=server'
 	check "raw-image: licences on the volume" sh -c "MTOOLS_SKIP_CHECK=1 mdir -b -i '$RI@@1048576' ::/LICENSES | grep -q NOTICE.TXT"
 	check "raw-image: manifest says no token" grep -q '"token_baked":false' "$RI.json"
+	MTOOLS_SKIP_CHECK=1 mcopy -n -i "$RI@@1048576" ::/MODEL.CRC "$T/raw.crc" 2>/dev/null || :
+	check "raw-image: MODEL.CRC on the volume checks MODEL.BIN" python3 "$SRC/scripts/tiecrc.py" check --crc "$T/raw.crc" "$RAWW"
 
 	runs env WEIGHTS="$RAWW" STEPS=sign sh "$D/raw-image.sh" "$ROW"
 	check "raw-image sign outside Actions without a key: refused" rc_not0

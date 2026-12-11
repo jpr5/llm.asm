@@ -102,6 +102,19 @@ COPY server/ /src/server/
 RUN case "$ATTEST" in 0) tags= ;; 1) tags=attest ;; *) echo "ATTEST is 0 or 1" >&2; exit 1 ;; esac \
  && GOOS="$TARGETOS" GOARCH="$TARGETARCH" go build -trimpath -tags "$tags" -ldflags="-s -w" -o /out/server .
 
+# ---- (c2) the model's check file, model.asmbin.crc: one CRC32C per 64 KiB of
+# the model (server/cmd/tie-crc, on the build platform). The server compares
+# the model with it at every start and refuses a damaged file (TIE_VERIFY=off
+# skips that). Standard library only: nothing is downloaded. ----
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-bookworm AS modelcheck
+ENV GOTOOLCHAIN=local CGO_ENABLED=0
+WORKDIR /src/server
+COPY server/go.mod server/go.sum /src/server/
+COPY server/internal/modelcrc/ /src/server/internal/modelcrc/
+COPY server/cmd/tie-crc/ /src/server/cmd/tie-crc/
+COPY --from=weights /out/model.asmbin /out/model.asmbin
+RUN go build -trimpath -o /tie-crc ./cmd/tie-crc && /tie-crc write /out/model.asmbin && rm /out/model.asmbin
+
 # ---- test: worker and front-end tests on the target platform (make image-test) ----
 FROM golang:${GO_VERSION}-bookworm AS gotoolchain
 FROM ${DEBIAN_IMAGE} AS test
@@ -144,6 +157,7 @@ LABEL org.opencontainers.image.source="https://github.com/jpr5/llm.asm" \
       org.opencontainers.image.licenses="MIT"
 COPY --from=engine /out/asm-llm /asm-llm
 COPY --from=weights /out/model.asmbin /model/model.asmbin
+COPY --from=modelcheck /out/model.asmbin.crc /model/model.asmbin.crc
 COPY --from=weights /out/extra/ /model/
 COPY --from=frontend /out/server /server
 COPY --from=licenses / /licenses/

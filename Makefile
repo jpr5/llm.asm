@@ -2029,7 +2029,7 @@ bench-q4-a64: $(A64_RDIR)/asm-llm $(A64_RDIR)/q8_bench
 # test-server: go vet + unit tests + an integration test that drives the real
 # A64 engine (under A64_RUN when cross) with a synthetic model; test-server-x86
 # the same with the x86 engine (x86_64 host).
-SERVER_SRC := $(wildcard server/*.go server/internal/attest/*.go) server/go.mod
+SERVER_SRC := $(wildcard server/*.go server/internal/attest/*.go server/internal/modelcrc/*.go) server/go.mod
 # Without HOME (cloud-init, some CI runners) go has no build cache directory.
 GO_ENV     := $(if $(HOME)$(GOCACHE),,GOCACHE=$(abspath $(BUILD))/gocache)
 
@@ -2043,6 +2043,14 @@ $(BUILD)/server/server-linux-%: $(SERVER_SRC)
 
 $(BUILD)/server/server-attest-linux-%: $(SERVER_SRC)
 	cd server && $(GO_ENV) CGO_ENABLED=0 GOOS=linux GOARCH=$* $(GO) build -trimpath -tags attest -ldflags="-s -w" -o ../$@ .
+
+# tie-crc: writes and checks model check files (server/cmd/tie-crc; MODEL.CRC
+# on a bare-metal volume, model.asmbin.crc beside a container's model).
+.PHONY: tie-crc
+tie-crc: $(BUILD)/tie-crc
+
+$(BUILD)/tie-crc: server/go.mod $(wildcard server/internal/modelcrc/*.go server/cmd/tie-crc/*.go)
+	cd server && $(GO_ENV) CGO_ENABLED=0 $(GO) build -trimpath -o ../$@ ./cmd/tie-crc
 
 # tie-attest: the attestation verifier (scripts/tie verify --attest) for this host.
 # test-attest: the attestation tests against the TCG reference TPM (go-tpm-tools'

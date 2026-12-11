@@ -387,3 +387,6 @@ section.v-sec { display: block; padding: 0; }
 
 .article > .lede.center { text-align: center; justify-self: center; }
 @media (max-width: 820px) { .article > .lede.center br { display: none; } }
+
+/* why-now inside the flow (not the first block): figure spacing above, the next heading's own space below */
+.article > .why-now:not(:first-child) { margin-block: var(--figure) 0; }

@@ -27,7 +27,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/style.css?v=21">
-<link rel="stylesheet" href="/article.css?v=7">
+<link rel="stylesheet" href="/article.css?v=8">
 <link rel="stylesheet" href="/uc.css?v=4">
 <link rel="stylesheet" href="/runit-a.css?v=4">
 </head>
@@ -41,7 +41,7 @@
     <a href="#cost">Cost</a>
     <a href="#start">Get started</a>
     <a href="#numbers">Benchmarks</a>
-    <a href="#decide">Beyond chat</a>
+    <a href="#decide">Decisions</a>
     <a href="#trust">Why trust it</a>
     <a href="/models/">Models</a>
     <a href="/how-llms-work/">How LLMs work</a>
@@ -278,8 +278,8 @@
     <p class="figure-src">Source: <a href="https://cast.ai/blog/2026-state-of-kubernetes-resource-optimization-cpu-at-8-memory-at-20-and-getting-worse/">Cast AI, 2026 State of Kubernetes Optimization Report</a></p>
   </figure>
   <p>Other measurements agree. Datadog found that most workloads use less than a quarter of the CPU they request, across Kubernetes and the serverless platforms on AWS, Azure and Google Cloud. <span class="cite"><a href="https://www.datadoghq.com/state-of-containers-and-serverless/">Datadog, 2025</a></span> In Flexera's 2026 survey, companies estimated that 29% of their cloud spend is wasted, the first rise in five years. <span class="cite"><a href="https://www.flexera.com/about-us/press-center/flexera-finds-cloud-value-is-rising-while-ai-waste-grows">Flexera, 2026</a></span></p>
-  <p>TIE doesn't need a GPU. Run the container on nodes you've already provisioned, or boot the image on an ordinary instance. Inference becomes a share of a compute bill you already have.</p>
-  <p class="lede turn center">In our own test, Qwen3-4B on one c7g.2xlarge routed 95.2% of 500 synthetic support tickets correctly, at about $0.24 per 1,000.</p>
+  <p>TIE doesn't need a GPU. Run the container on nodes you've already provisioned, or boot the image on an ordinary instance. Inference becomes a share of a compute bill you already paid for.</p>
+  <p class="lede turn center">In our own test, out of the box with no fine-tuning, Qwen3-4B on one c7g.2xlarge routed 95.2% of 500 synthetic support tickets correctly, at about $0.24 per 1,000.</p>
 
   <section class="why-now wide" aria-labelledby="why-now-h">
     <p class="why-now-h" id="why-now-h">Why now</p>
@@ -291,7 +291,7 @@
     </ul>
   </section>
 
-  <h2 id="start">Live in an afternoon</h2>
+  <h2 id="start">Live in <em>minutes</em></h2>
   <p>TIE speaks the OpenAI API, so code and SDKs you already have only need a new base URL. Run the container on servers you already have, install the Helm chart on Kubernetes, or launch a ready-made image on AWS, Azure or Google Cloud. Pick a model and paste the line: a server answers on port 8080.</p>
   <div class="runit runit-a wide" id="hackers">
     <div class="cmd">
@@ -429,7 +429,7 @@
   </div>
   <p>On Graviton, TIE is also the faster of the two for nearly everything we measured, and on AMD it reads prompts faster. On Intel it writes at about llama.cpp's speed or faster, and reads prompts at 1.0 to 1.6 times its speed.</p>
 
-  <h2 id="decide">More than chat</h2>
+  <h2 id="decide">Decisions, not just chat</h2>
   <p>TIE serves chat like any OpenAI-compatible endpoint. But most of these jobs are a choice: route this ticket, flag this message, pick a category. TIE answers those directly. You send the input and the questions; it scores every allowed answer in one pass and returns a probability for each. No coaxing JSON out of a model, no parsing, no answer outside the set.</p>
   <figure class="demo-window terminal " aria-label="Terminal calling the server on a private address">
     <div class="demo-chrome"><span class="window-dots"><i></i><i></i><i></i></span><span>ops@app-01: ~</span></div>

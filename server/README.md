@@ -777,7 +777,7 @@ Every flag has an environment variable; the flag wins.
 | `-engine-args` | `ENGINE_ARGS` | empty | extra engine flags, split on blanks. A mode flag here (`--exact`, `--fast`, `--fast-prompt`, `--fast-native`, or `--kernel avx2`) is used as given, see [Engine mode](#engine-mode) |
 | `-exact` | `TIE_EXACT` | off | keep the engine's exact mode where the server otherwise adds `--fast` (arm64), `--fast-prompt` (Intel CPUs with AMX) or `--fast-native` (AMD CPUs with AVX-512 VNNI, x86 CPUs without AVX-512 VNNI) |
 | `-model` | `MODEL_PATH` | `/model/model.asmbin` | model file |
-| `-verify` | `TIE_VERIFY` | `on` | the [model check](#model-check-at-start): `off` starts without comparing the model file with its check file |
+| `-verify` | `TIE_VERIFY` | `1` | the [model check](#model-check-at-start): `0` starts without comparing the model file with its check file |
 | `-build-manifest` | `BUILD_MANIFEST` | `/licenses/BUILD.JSON` | build manifest served at `GET /v1/build`; a missing file: 404, a file that is not a JSON object under 1 MiB: the server does not start |
 | `-attest` | `TIE_ATTEST` | off | measure the engine, this binary, the build manifest, the model and, with TLS, the certificate's key before the engine starts (on Azure into a vTPM PCR; a reloaded certificate must keep that key), and serve `GET /v1/attestation`; the server does not start if the TPM or SEV-SNP guest device refuses, or if it was built without `-tags attest` ([docs/ATTESTATION.md](../docs/ATTESTATION.md)) |
 | `-attest-platform` | `ATTEST_PLATFORM` | `auto` | `azure` (vTPM), `sev-snp` (`/dev/sev-guest`, AWS and Google Cloud; in a container: `--device /dev/sev-guest` and a group that may open it), `auto`: `sev-snp` when a guest device answers, else `azure` |
@@ -867,7 +867,7 @@ compares).
   and exits with status 1 before the engine starts.
 - No check file: the server starts and logs `model check: no check file, the
   model is not verified`.
-- `TIE_VERIFY=off` (`-verify off`): no check.
+- `TIE_VERIFY=0` (`-verify=0`): no check.
 - `/metrics` carries the result as `asmllm_model_check{state="verified"}`
   (or `unverified`, `off`). A draft model (`DRAFT_MODEL_PATH`) is checked the
   same way.
@@ -875,7 +875,7 @@ compares).
 The blocks are checked by up to 8 goroutines at once. On an Apple M5 Max
 (Linux container, 4 CPUs) Qwen3-1.7B Q8_0 (1.84 GB) in the page cache takes
 46 to 78 ms, and the server is ready 306 to 355 ms after start against 246 to
-253 ms with `TIE_VERIFY=off`; from a cold disk the check reads the file once
+253 ms with `TIE_VERIFY=0`; from a cold disk the check reads the file once
 before the engine does (which then finds it in the page cache). CRC32C
 finds accidental damage, not a deliberate change: the image's signature
 and the model's sha256 pin are what stand against that

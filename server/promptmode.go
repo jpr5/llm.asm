@@ -152,6 +152,16 @@ func envTrue(name string) bool {
 	return false
 }
 
+// envFalse: the variable is set to 0, false, no or off. A safety switch that
+// is on by default reads it, so a typo leaves the switch on.
+func envFalse(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	case "0", "false", "no", "off":
+		return true
+	}
+	return false
+}
+
 // qwen35Model: a Qwen3.5 model (Kev included). The x86 Qwen3.5 engine reads
 // a prompt one token at a time, so --fast-prompt gains nothing there (c7i,
 // Qwen3.5-2B, 1,520-token prompt: 48.4 against 48.5 tok/s) and would only

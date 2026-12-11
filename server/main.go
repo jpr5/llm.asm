@@ -33,7 +33,7 @@ type Config struct {
 	EngineArgs         string
 	Exact              bool   // TIE_EXACT / -exact: never turn on --fast-prompt by itself
 	PromptMode         string // exact, fast, fast-prompt or fast-native, as chosen at start (choosePromptMode)
-	Verify             string // TIE_VERIFY / -verify: on (default) or off, the model check at start (modelcheck.go)
+	Verify             bool   // TIE_VERIFY / -verify: 1 (default) or 0, the model check at start (modelcheck.go)
 	ModelCheck         string // its result: verified, unverified or off
 	ModelPath          string
 	ModelName          string
@@ -130,7 +130,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	str(&c.EngineArgs, "engine-args", "ENGINE_ARGS", "", "extra engine flags, e.g. --fast-prompt (x86 with AMX)")
 	fs.BoolVar(&c.Exact, "exact", envTrue("TIE_EXACT"), "keep the engine's exact mode on Intel CPUs with AMX, AMD CPUs with AVX-512 VNNI and x86 CPUs without AVX-512 VNNI, where the server otherwise adds --fast-prompt (Intel with AMX) or --fast-native (env TIE_EXACT=1)")
 	str(&c.ModelPath, "model", "MODEL_PATH", "/model/model.asmbin", ".asmbin model")
-	str(&c.Verify, "verify", "TIE_VERIFY", "on", "model check at start: on compares the model file with its check file (MODEL_PATH.crc, one CRC32C per block) when there is one and refuses a damaged file; off skips it")
+	fs.BoolVar(&c.Verify, "verify", !envFalse("TIE_VERIFY"), "model check at start: compare the model file with its check file (MODEL_PATH.crc, one CRC32C per block) when there is one and refuse a damaged file; -verify=0 (env TIE_VERIFY=0) skips it")
 	fs.BoolVar(&c.DraftAdapt, "draft-adapt", envTrue("DRAFT_ADAPT"), "with a draft model: per pass, propose the number of tokens (0 to DRAFT_K) that has cost the least time per written token so far, 0 being the model alone (env DRAFT_ADAPT=1)")
 	str(&c.DraftModel, "draft-model", "DRAFT_MODEL_PATH", "", "draft model for speculative decoding of greedy requests (a small model of the same tokenizer, e.g. Qwen3-0.6B for Qwen3-8B); the text is the target's own. Off when empty")
 	str(&c.ModelName, "model-name", "MODEL_NAME", "", "model id served by the API (default qwen3-0.6b; a Llama 3.x or Qwen2 GGUF file: its file name without .gguf)")
@@ -242,8 +242,6 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 		return c, false, errors.New("timeouts must be positive")
 	case c.LogFormat != "text" && c.LogFormat != "json":
 		return c, false, errors.New("log-format must be text or json")
-	case c.Verify != "on" && c.Verify != "off":
-		return c, false, errors.New("verify must be on or off")
 	case (c.TLSCert == "") != (c.TLSKey == ""):
 		return c, false, errors.New("tls-cert and tls-key must be given together")
 	case c.TLSClientCA != "" && c.TLSCert == "":

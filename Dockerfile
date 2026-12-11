@@ -104,7 +104,7 @@ RUN case "$ATTEST" in 0) tags= ;; 1) tags=attest ;; *) echo "ATTEST is 0 or 1" >
 
 # ---- (c2) the model's check file, model.asmbin.crc: one CRC32C per 64 KiB of
 # the model (server/cmd/tie-crc, on the build platform). The server compares
-# the model with it at every start and refuses a damaged file (TIE_VERIFY=off
+# the model with it at every start and refuses a damaged file (TIE_VERIFY=0
 # skips that). Standard library only: nothing is downloaded. ----
 FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-bookworm AS modelcheck
 ENV GOTOOLCHAIN=local CGO_ENABLED=0

@@ -19,7 +19,7 @@
 //   vf_json / vf_print                           /v1/internal/boot, console
 //
 // No check file: the boot goes on, and the model is reported "unverified".
-// verify=off in LLM.CFG: no check at all ("off"). CRC32C finds accidental
+// verify=0 in LLM.CFG: no check at all ("off"). CRC32C finds accidental
 // damage (a cut-short copy, zeroed or flipped bytes); signatures and the
 // sha256 pins are what stand against a deliberate change.
 //
@@ -32,7 +32,7 @@
         .include "bm.inc"
 
         .equ    VF_NONE,        0               // no payload file
-        .equ    VF_OFF,         1               // verify=off
+        .equ    VF_OFF,         1               // verify=0
         .equ    VF_UNVERIFIED,  2               // no check file (or no CRC32 instructions)
         .equ    VF_ON,          3               // checking; after vf_end: verified
         .equ    VF_FAILED,      4
@@ -740,11 +740,11 @@ vf_print:
         .balign 8
 k_2s:   .quad   0xa51b6135                      // x^(8*2*STREAM-33) mod P (reflected)
 k_1s:   .quad   0x170076fa                      // x^(8*STREAM-33) mod P
-s_off:          .asciz "off"
+s_off:          .asciz "0"
 s_dotcrc:       .asciz ".CRC"
 s_nl:           .asciz "\n"
 s_mc:           .asciz "model check: "
-s_is_off:       .asciz "\nmodel check: off (verify=off)\n"
+s_is_off:       .asciz "\nmodel check: off (verify=0)\n"
 s_no_insn:      .asciz "\nmodel check: no CRC32 instructions on this CPU, the model is not verified\n"
 s_no:           .asciz "no "
 s_unverified:   .asciz ", the model is not verified\n"

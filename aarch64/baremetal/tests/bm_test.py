@@ -17,7 +17,7 @@ it with the Linux build of the same engine (python3 stdlib only).
            server alone (token, static address, large and slow requests,
            parallel clients, boot JSON, the poweroff route).
   verify   the model check: a model with its check file (MODEL.CRC), damaged
-           models and check files, none at all, verify=off.
+           models and check files, none at all, verify=0.
   power    the stop request: system_powerdown on the QEMU monitor (QMP) and
            POST /v1/internal/poweroff, with the machine idle, in the middle
            of an answer and at the console prompt; the machine has to power
@@ -430,7 +430,7 @@ def make_crc(args, model, out, block=65536):
 def cmd_verify(args):
     """The model check (platform/verify.s): a model with its check file boots and gives the
     Linux binary's bytes; a damaged model, a damaged or foreign check file each stop the boot
-    with their own line; no check file boots unverified; verify=off skips the check."""
+    with their own line; no check file boots unverified; verify=0 skips the check."""
     fails = 0
     smp = args.smp[-1]
     prompt, n = "Write a short poem about the sea.", 10
@@ -513,10 +513,10 @@ def cmd_verify(args):
         s = boot(fp, crc)
         want = b"error: model.bin is damaged: the block at offset %d does not match model.CRC\n" % (mid // 65536 * 65536)
         fails += result("one byte flipped at %d: refused at its block" % mid, refused(s, want), s)
-        # the same file with verify=off: no check, it boots
-        s = boot(fp, crc, "verify=off\n")
-        fails += result("verify=off: the damaged file boots unchecked",
-                        b"model check: off (verify=off)" in s and answer(s) is not None, s)
+        # the same file with verify=0: no check, it boots
+        s = boot(fp, crc, "verify=0\n")
+        fails += result("verify=0: the damaged file boots unchecked",
+                        b"model check: off (verify=0)" in s and answer(s) is not None, s)
         # the check file cut short
         with open(crc, "rb") as f:
             side = f.read()
@@ -548,7 +548,7 @@ def cmd_verify(args):
         fails += result("no check file: boots, not verified",
                         b"model check: no model.CRC, the model is not verified" in s and answer(s) is not None, s)
         # server mode: the state in /v1/internal/boot and on the console
-        for crcf, extra, state in ((crc, "", "verified"), (None, "", "unverified"), (crc, "verify=off\n", "off")):
+        for crcf, extra, state in ((crc, "", "verified"), (None, "", "unverified"), (crc, "verify=0\n", "off")):
             port = free_port()
             m = Machine(args, "mode=server\nmodel=model.bin\nthreads=%d\nport=8080\n%s" % (smp, extra), smp, model,
                         net_port=port, crc=crcf)

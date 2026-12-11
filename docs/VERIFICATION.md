@@ -171,7 +171,7 @@ engine reads the file, so the output is the same bytes either way.
 
 | Check | Where | Result |
 |---|---|---|
-| `test-baremetal-verify-a64`, `test-baremetal-verify-x86`: clean files verified and the Linux binary's bytes; the last 75% zeroed, one byte flipped, check file cut short, changed or another model's, model cut short: refused; no check file: `unverified`; `verify=off`: unchecked | development host, emulation | pass |
+| `test-baremetal-verify-a64`, `test-baremetal-verify-x86`: clean files verified and the Linux binary's bytes; the last 75% zeroed, one byte flipped, check file cut short, changed or another model's, model cut short: refused; no check file: `unverified`; `verify=0`: unchecked | development host, emulation | pass |
 | `go test ./internal/modelcrc ./cmd/tie-crc` and the server's `TestCheckModels`, `TestFetch*`: the same cases on the Go side, the RFC 3720 check value, `MODEL_PATH.crc` written after a sha256-checked download | development host | pass |
 | `scripts/test_tiecrc.py`: `scripts/tiecrc.py` and `tie-crc` write the same bytes | development host | pass |
 | The bare-metal CRC routines against a table-driven CRC32C, 40,000 random lengths and alignments, one and three streams | Apple M5 Max (arm64), cloud Xeon (x86-64) | no mismatch |

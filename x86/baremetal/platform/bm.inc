@@ -102,7 +102,7 @@ default rel
 %define CFG_UNPROT      200             ; allow_unprotected_memory=1: serve without memory protection
 %define CFG_PEERS       208             ; tcp_peer_conns=N: the TCP per-peer cap (tcp.asm)
 %define CFG_TCP_OFF     216             ; allow_unprotected_tcp=1: no TCP per-peer cap
-%define CFG_VERIFY      224             ; verify=off: no model check (verify.asm)
+%define CFG_VERIFY      224             ; verify=0: no model check (verify.asm)
 %ifdef BM_SELFTEST
 %define CFG_SELFTEST    232             ; test image only: selftest.asm
 %define CFG_COUNT       30

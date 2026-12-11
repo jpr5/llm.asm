@@ -304,7 +304,7 @@ build/server/server -engine build/asm-llm -model models/qwen3-0.6b-q8_0.asmbin
 With a check file beside the model the server refuses a damaged file at
 start (`make tie-crc`, then `build/tie-crc write models/qwen3-0.6b-q8_0.asmbin`
 writes `models/qwen3-0.6b-q8_0.asmbin.crc`); without one it starts and says
-the model is not verified; `TIE_VERIFY=off` skips the check
+the model is not verified; `TIE_VERIFY=0` skips the check
 ([server/README.md](../server/README.md#model-check-at-start)). The
 bare-metal image does the same with `MODEL.CRC` ([BAREMETAL.md](BAREMETAL.md#the-model-check)).
 

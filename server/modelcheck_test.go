@@ -19,7 +19,7 @@ func TestCheckModels(t *testing.T) {
 	os.WriteFile(path, data, 0o644)
 	var logs bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&logs, nil))
-	cfg := Config{ModelPath: path, Verify: "on"}
+	cfg := Config{ModelPath: path, Verify: true}
 
 	if r, err := checkModels(cfg, log); r != modelcrc.Unverified || err != nil {
 		t.Fatalf("no check file: %v %v", r, err)
@@ -43,15 +43,15 @@ func TestCheckModels(t *testing.T) {
 	data[len(data)/2] ^= 1
 	os.WriteFile(path, data, 0o644)
 	_, err := checkModels(cfg, log)
-	if err == nil || !strings.Contains(err.Error(), "CRC32C mismatch at offset") || !strings.Contains(err.Error(), "TIE_VERIFY=off") {
+	if err == nil || !strings.Contains(err.Error(), "CRC32C mismatch at offset") || !strings.Contains(err.Error(), "TIE_VERIFY=0") {
 		t.Fatalf("damaged: %v", err)
 	}
-	cfg.Verify = "off"
+	cfg.Verify = false
 	if r, err := checkModels(cfg, log); r != modelcrc.Off || err != nil {
 		t.Fatalf("off: %v %v", r, err)
 	}
 	// a damaged draft model is refused too
-	cfg = Config{ModelPath: draft, DraftModel: path, Verify: "on"}
+	cfg = Config{ModelPath: draft, DraftModel: path, Verify: true}
 	if _, err := checkModels(cfg, slog.New(slog.NewTextHandler(io.Discard, nil))); err == nil {
 		t.Fatal("damaged draft model passed")
 	}
@@ -59,12 +59,16 @@ func TestCheckModels(t *testing.T) {
 
 func TestVerifyFlag(t *testing.T) {
 	c, _, err := parseConfig(nil, io.Discard)
-	if err != nil || c.Verify != "on" {
-		t.Fatalf("default: %q %v", c.Verify, err)
+	if err != nil || !c.Verify {
+		t.Fatalf("default: %v %v", c.Verify, err)
 	}
-	t.Setenv("TIE_VERIFY", "off")
-	if c, _, err = parseConfig(nil, io.Discard); err != nil || c.Verify != "off" {
-		t.Fatalf("env: %q %v", c.Verify, err)
+	t.Setenv("TIE_VERIFY", "0")
+	if c, _, err = parseConfig(nil, io.Discard); err != nil || c.Verify {
+		t.Fatalf("env: %v %v", c.Verify, err)
+	}
+	t.Setenv("TIE_VERIFY", "of")
+	if c, _, err = parseConfig(nil, io.Discard); err != nil || !c.Verify {
+		t.Fatalf("typo turned the check off: %v %v", c.Verify, err)
 	}
 	if _, _, err = parseConfig([]string{"-verify", "maybe"}, io.Discard); err == nil {
 		t.Fatal("-verify maybe accepted")

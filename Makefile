@@ -2768,7 +2768,7 @@ test-baremetal-load-a64: $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(A64_FAST_TARGET)
 # boot and give the Linux binary's bytes, also through an interleaved layout and
 # at 4 KiB and 8 MiB blocks; a zeroed tail, a flipped byte, a cut-short or
 # foreign check file and a cut-short model each stop the boot with their own
-# line; no check file boots unverified; verify=off skips the check; the state
+# line; no check file boots unverified; verify=0 skips the check; the state
 # in /v1/internal/boot. First the two check-file writers against each other.
 BM_VERIFY_MODELS ?= $(WORKER_MODELS)/synth-s1-v2.asmbin $(WORKER_MODELS)/synth-q1-q4k.asmbin $(GGUF_DIR)/synth-g1.gguf
 .PHONY: test-baremetal-verify-a64 test-baremetal-verify-x86

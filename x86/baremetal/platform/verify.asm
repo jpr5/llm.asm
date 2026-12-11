@@ -8,7 +8,7 @@
 ; block is compared once its bytes have arrived in order; blocks that came
 ; out of order, or not whole, are read again after the load step (vf_end).
 ; A mismatch stops the boot like any other load error; no check file boots
-; "unverified"; verify=off in LLM.CFG skips the check ("off").
+; "unverified"; verify=0 in LLM.CFG skips the check ("off").
 ;
 ;   vf_begin(rdi = payload bytes, rsi = plat_env)  before the load step
 ;   vf_feed(rdi = file offset, rsi = bytes, rdx = length)  efi_file_read
@@ -22,7 +22,7 @@
 %include "bm.inc"
 
 %define VF_NONE         0               ; no payload file
-%define VF_OFF          1               ; verify=off
+%define VF_OFF          1               ; verify=0
 %define VF_UNVERIFIED   2               ; no check file (or no SSE4.2)
 %define VF_ON           3               ; checking; after vf_end: verified
 %define VF_FAILED       4
@@ -755,11 +755,11 @@ section .rodata
 align 8
 k_2s:   dq      0xa51b6135              ; x^(8*2*STREAM-33) mod P (reflected)
 k_1s:   dq      0x170076fa              ; x^(8*STREAM-33) mod P
-s_off:          db "off", 0
+s_off:          db "0", 0
 s_dotcrc:       db ".CRC", 0
 s_nl:           db 10, 0
 s_mc:           db "model check: ", 0
-s_is_off:       db 10, "model check: off (verify=off)", 10, 0
+s_is_off:       db 10, "model check: off (verify=0)", 10, 0
 s_no_insn:      db 10, "model check: no SSE4.2 on this CPU, the model is not verified", 10, 0
 s_no:           db "no ", 0
 s_unverified:   db ", the model is not verified", 10, 0

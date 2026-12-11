@@ -183,7 +183,7 @@
           <div class="t"><b>Today</b><span>People triage by hand, or every ticket becomes a paid API call, a line item that grows with volume and that finance notices.</span></div>
           <div class="w"><b>With TIE</b><span>Send the ticket and the queues. TIE scores every allowed answer in one pass and returns a probability for each, on CPU you already pay for. No answer outside the list.</span></div>
         </div>
-        <p class="proof">Qwen3-4B on a c7g.2xlarge routed 98.8% of 500 synthetic tickets right, at about $0.32 per 1,000. <a href="#decide">How it works</a></p>
+        <p class="proof">Qwen3-4B on a c8g.2xlarge routed 98.8% of 500 synthetic tickets right, at about $0.30 per 1,000. <a href="#decide">How it works</a></p>
       </div>
     </article>
 
@@ -279,7 +279,7 @@
   </figure>
   <p>Other measurements agree. Datadog found that most workloads use less than a quarter of the CPU they request, across Kubernetes and the serverless platforms on AWS, Azure and Google Cloud. <span class="cite"><a href="https://www.datadoghq.com/state-of-containers-and-serverless/">Datadog, 2025</a></span> In Flexera's 2026 survey, companies estimated that 29% of their cloud spend is wasted, the first rise in five years. <span class="cite"><a href="https://www.flexera.com/about-us/press-center/flexera-finds-cloud-value-is-rising-while-ai-waste-grows">Flexera, 2026</a></span></p>
   <p>TIE doesn't need a GPU. Run the container on nodes you've already provisioned, or boot the image on an ordinary instance. Inference becomes a share of a compute bill you already paid for.</p>
-  <p class="lede turn center">In our own test, out of the box with no fine-tuning, Qwen3-4B on one c7g.2xlarge routed 98.8% of 500 synthetic support tickets correctly, at about $0.32 per 1,000.</p>
+  <p class="lede turn center">In our own test, out of the box with no fine-tuning, Qwen3-4B on one c8g.2xlarge routed 98.8% of 500 synthetic support tickets correctly, at about $0.30 per 1,000.</p>
 
   <section class="why-now wide" aria-labelledby="why-now-h">
     <p class="why-now-h" id="why-now-h">Why now</p>

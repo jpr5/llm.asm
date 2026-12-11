@@ -17,6 +17,16 @@ Qwen3 dense text models. All share the vocabulary (151,936), head_dim 128, RMSNo
 
 What "verified" covers is listed in [VERIFICATION.md](VERIFICATION.md).
 
+### Check files
+
+Any model file (`.asmbin` or GGUF) can have a check file beside it, written
+by `build/tie-crc write FILE` (`make tie-crc`; `scripts/tiecrc.py write FILE`
+without Go): `FILE.crc`, one CRC32C per 64 KiB. The server and the
+bare-metal image (`MODEL.CRC`) compare the model with it before the engine
+loads it and refuse a damaged file ([VERIFICATION.md](VERIFICATION.md#the-model-check)).
+The model file itself is not changed. `scripts/tie build`, `raw-image.sh`
+and the Dockerfile write one for every image.
+
 ## Qwen3 with 4-bit weights (Q4_0, Q4_K)
 
 A Qwen3 model can be exported with 4-bit layer matrices, and optionally a 4-bit embedding / LM head: 0.5625 bytes per weight instead of 1.0625. Both engines read these files. The format, the exporter options and the x86 kernels are another contributor's work (upstream pull request [#64](https://github.com/alesha-pro/llm.asm/pull/64)), kept byte for byte.

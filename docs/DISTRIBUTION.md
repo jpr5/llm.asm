@@ -511,6 +511,8 @@ ARCH is `arm64` and, for a row whose platforms include `linux/amd64`,
 one file) or `\EFI\BOOT\BOOTX64.EFI` (amd64, `make baremetal-x86`: the AVX2
 engine, which turns on its AVX-512 kernels at run time where the CPU has
 them; [BAREMETAL-X86.md](BAREMETAL-X86.md)), `\LLM.CFG`, `\MODEL.BIN`,
+`\MODEL.CRC` (its check file: one CRC32C per 64 KiB, so the image refuses
+to boot a damaged model; [BAREMETAL.md](BAREMETAL.md#the-model-check)),
 `\LICENSES\`. `LLM.CFG` has `mode`, `model`, `port`, `name` and `engine`
 only: no token, and the token lookup in the instance metadata left on
 (`metadata=auto`, the default). `engine=--fast` on arm64, as the server
@@ -1180,7 +1182,10 @@ Container images, read from the `Dockerfile` (no image was built here):
 
 - The final stages are `FROM scratch` and receive only `/asm-llm`,
   `/model/model.asmbin`, for a Kev row `/model/model.asmbin.kev`, in the
-  server image `/server`, and `/licenses`. No shell, no package lists, no
+  server image `/server` and `/model/model.asmbin.crc` (the model's check
+  file, written by the `modelcheck` stage; the server compares the model
+  with it at every start, [server/README.md](../server/README.md#model-check-at-start)),
+  and `/licenses`. No shell, no package lists, no
   Go cache, no sources: those stay in the `tools`, `weights`, `engine` and
   `frontend` stages, which are not pushed.
 - The main build context is an allow list (`.dockerignore`: `Makefile`,

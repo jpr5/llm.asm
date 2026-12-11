@@ -156,6 +156,26 @@ Every engine loads its model through `aarch64/loader.s`; nothing is mapped. GGUF
 | `test-export` (124 checks; Q4 files byte-identical with the exporter of upstream pull request #64), `test-compat` (120 checks) | development host | pass |
 | The bare-metal image loading an `.asmbin`, the stock Q8_0 GGUF and a Q4_K_M GGUF | c7g.xlarge | the Linux binary's answer on the same file ([BAREMETAL.md](BAREMETAL.md#models-on-the-image)) |
 
+## The model check
+
+A model file damaged after it was checked at build time loads with no
+error from the format checks if its header and tables survive, and answers
+with garbage. With a check file beside it (`MODEL.CRC` on a bare-metal
+volume, `model.asmbin.crc` in a server image; one CRC32C per 64 KiB) the
+image or the server refuses it before the engine starts, and says which
+block differs ([BAREMETAL.md](BAREMETAL.md#the-model-check),
+[server/README.md](../server/README.md#model-check-at-start)). It is
+there for accidents, not attacks: the signatures and sha256 pins of a
+release are what show a file is the one we built. It runs before the
+engine reads the file, so the output is the same bytes either way.
+
+| Check | Where | Result |
+|---|---|---|
+| `test-baremetal-verify-a64`, `test-baremetal-verify-x86`: clean files verified and the Linux binary's bytes; the last 75% zeroed, one byte flipped, check file cut short, changed or another model's, model cut short: refused; no check file: `unverified`; `verify=off`: unchecked | development host, emulation | pass |
+| `go test ./internal/modelcrc ./cmd/tie-crc` and the server's `TestCheckModels`, `TestFetch*`: the same cases on the Go side, the RFC 3720 check value, `MODEL_PATH.crc` written after a sha256-checked download | development host | pass |
+| `scripts/test_tiecrc.py`: `scripts/tiecrc.py` and `tie-crc` write the same bytes | development host | pass |
+| The bare-metal CRC routines against a table-driven CRC32C, 40,000 random lengths and alignments, one and three streams | Apple M5 Max (arm64), cloud Xeon (x86-64) | no mismatch |
+
 ## x86 builds
 
 | Check | Where | Result |

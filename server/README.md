@@ -777,6 +777,7 @@ Every flag has an environment variable; the flag wins.
 | `-engine-args` | `ENGINE_ARGS` | empty | extra engine flags, split on blanks. A mode flag here (`--exact`, `--fast`, `--fast-prompt`, `--fast-native`, or `--kernel avx2`) is used as given, see [Engine mode](#engine-mode) |
 | `-exact` | `TIE_EXACT` | off | keep the engine's exact mode where the server otherwise adds `--fast` (arm64), `--fast-prompt` (Intel CPUs with AMX) or `--fast-native` (AMD CPUs with AVX-512 VNNI, x86 CPUs without AVX-512 VNNI) |
 | `-model` | `MODEL_PATH` | `/model/model.asmbin` | model file |
+| `-verify` | `TIE_VERIFY` | `on` | the [model check](#model-check-at-start): `off` starts without comparing the model file with its check file |
 | `-build-manifest` | `BUILD_MANIFEST` | `/licenses/BUILD.JSON` | build manifest served at `GET /v1/build`; a missing file: 404, a file that is not a JSON object under 1 MiB: the server does not start |
 | `-attest` | `TIE_ATTEST` | off | measure the engine, this binary, the build manifest, the model and, with TLS, the certificate's key before the engine starts (on Azure into a vTPM PCR; a reloaded certificate must keep that key), and serve `GET /v1/attestation`; the server does not start if the TPM or SEV-SNP guest device refuses, or if it was built without `-tags attest` ([docs/ATTESTATION.md](../docs/ATTESTATION.md)) |
 | `-attest-platform` | `ATTEST_PLATFORM` | `auto` | `azure` (vTPM), `sev-snp` (`/dev/sev-guest`, AWS and Google Cloud; in a container: `--device /dev/sev-guest` and a group that may open it), `auto`: `sev-snp` when a guest device answers, else `azure` |
@@ -834,6 +835,10 @@ makes `MODEL_PATH` hold exactly that file (`fetch.go`):
   size and sha256 and only then renames the file. A file that does not
   check out is deleted. A transfer with no byte for two minutes is cut and
   continued.
+- Once the file is the pinned one, its check file `MODEL_PATH.crc` is
+  written beside it (from the same read as the sha256 where the file was
+  already there), so every later start runs the [model check](#model-check-at-start)
+  instead of trusting the marker alone.
 - Meanwhile the listen address answers `/healthz` with 200 and every other
   path with 503 and the progress; `/readyz` turns 200 once the engine has
   loaded the model. SIGTERM stops the download and keeps the part.
@@ -841,6 +846,40 @@ makes `MODEL_PATH` hold exactly that file (`fetch.go`):
 Mount a volume on the model's directory (`-v tie-models:/models`), or the
 file is downloaded again for every new container. The same volume serves
 every later release that pins the same file.
+
+### Model check at start
+
+A damaged model file (a copy cut short, a block of zeros, a flipped bit) can
+pass the engine's format checks and then answer with confident garbage. The
+image's build pins the model by sha256, but nothing checks it again when the
+container starts. Before the engine starts, the server compares the model
+file with its check file, `MODEL_PATH.crc`: one CRC32C (Castagnoli,
+`hash/crc32`) for every 64 KiB of the file, in the format of
+[internal/modelcrc](internal/modelcrc/modelcrc.go), the same one the
+bare-metal images read as `MODEL.CRC` ([BAREMETAL.md](../docs/BAREMETAL.md#the-model-check)).
+The released images carry it (`/model/model.asmbin.crc`, the Dockerfile's
+`modelcheck` stage); `make tie-crc` builds the tool that writes one
+(`build/tie-crc write model.asmbin` writes `model.asmbin.crc`; `tie-crc check`
+compares).
+
+- A block that does not match, a check file that is damaged or made for a
+  file of another size: the server logs the file, the offset and the reason
+  and exits with status 1 before the engine starts.
+- No check file: the server starts and logs `model check: no check file, the
+  model is not verified`.
+- `TIE_VERIFY=off` (`-verify off`): no check.
+- `/metrics` carries the result as `asmllm_model_check{state="verified"}`
+  (or `unverified`, `off`). A draft model (`DRAFT_MODEL_PATH`) is checked the
+  same way.
+
+The blocks are checked by up to 8 goroutines at once. On an Apple M5 Max
+(Linux container, 4 CPUs) Qwen3-1.7B Q8_0 (1.84 GB) in the page cache takes
+46 to 78 ms, and the server is ready 306 to 355 ms after start against 246 to
+253 ms with `TIE_VERIFY=off`; from a cold disk the check reads the file once
+before the engine does (which then finds it in the page cache). CRC32C
+finds accidental damage, not a deliberate change: the image's signature
+and the model's sha256 pin are what stand against that
+([VERIFICATION.md](../docs/VERIFICATION.md)).
 
 ## TLS
 
@@ -946,6 +985,8 @@ curl -H "Authorization: Bearer $(cat /run/secrets/asm-llm-key)" localhost:8080/v
 `asmllm_prompt_tokens_total`, `asmllm_generated_tokens_total`,
 `asmllm_cancelled_total`, histograms `asmllm_prefill_seconds`,
 `asmllm_decode_seconds`, `asmllm_decode_tokens_per_second`,
+`asmllm_model_check{state}` (the [model check](#model-check-at-start) at
+start: `verified`, `unverified` or `off`),
 `asmllm_decisions_total` (questions answered by `/v1/decide` and
 `/v1/systemone`), histogram `asmllm_decide_seconds` (engine time per such
 request). Their forward passes count as prompt tokens. Code 499 counts

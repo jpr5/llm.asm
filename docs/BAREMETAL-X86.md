@@ -146,6 +146,11 @@ The sequence of the ARM `efi.s`, in the UEFI (Microsoft) calling convention:
    the cores counted from the MADT (for `plat_ncpus` in the load step).
 4. The payload file: `engine_load` with `ENV_READ` / `ENV_ALLOC` /
    `ENV_FREE` as on ARM; `LOAD_WHOLE` reads the file into one allocation.
+   Each 8 MiB the firmware reads is checked against `MODEL.CRC` right after
+   the read (`verify.asm`, [the model check](BAREMETAL.md#the-model-check)):
+   SSE4.2 `crc32`, three streams joined with PCLMULQDQ. The whole file
+   arrives in order, so nothing is read again; a damaged file stops the boot
+   naming the first block that differs.
 5. One page below 1 MiB from the firmware (`AllocatePages`, max address
    0x9F000) for the other cores' start sequence; the TSC counted over the
    firmware's `Stall(20 ms)`; the wall clock from `GetTime`; a line of what
@@ -911,6 +916,8 @@ was printed and that QEMU exited by itself after the power-off):
 | `make test-baremetal-power-x86` (phase 5): QEMU's `system_powerdown` idle at 1 and 2 cores, the poweroff route (no token 403, wrong token 401, GET 405, then off with `onexit=halt`), `/v1/internal/power` and the boot JSON's copy, a waiter on the power event told for the button, `power=pm1:0x600`, the reboot route (reset, listening again) and the poweroff route, a third waiter 503, the event route without the token 401, a stop with a stalled client (`stop_ms=500`), the console prompt, `power=off`, a port with nothing there; then with the asm-llm image: new connections refused after the stop, a JSON answer run out (`stop_ms=60000`), JSON and streamed answers cut at `stop_ms=300` and 0, each powering off after | 36 pass |
 | `make test-ena-x86` (phase 6): `ena_mock` (the device model, an x86-64 Linux program) and `ena_test.py` of the ARM driver: the four device modes (no LLQ; LLQ; LLQ under 256 entries refused; every LLQ queue refused), register order, admin commands field by field, 200 frames over each TX ring placement, a full ring with completions held, 67 received frames, ids and phase bits over several wraps | 4 modes, 426 to 442 checks each |
 | `make test-baremetal-md-x86`: the 17 cases of `md_test.py` (IMDSv2 and IMDSv1, Azure base64, Google chunked and too big, none, empty, unreachable, silent, no ARP, status 500, bad and empty tokens, `metadata=off`, virtio-net with `auto`) | 102 pass |
+| `make test-baremetal-verify-x86`: the model check, the cases of `test-baremetal-verify-a64` ([BAREMETAL.md](BAREMETAL.md#verified-under-qemu)); the zeroed tail is refused at the first block that differs | pass |
+| The model check on Qwen3-1.7B Q8_0 (1.84 GB), TCG on an Apple M5 Max (emulation: indicative only), two boots each | check 8.7 and 8.9 s (QEMU emulates `crc32` and PCLMULQDQ), load step 9.8 to 10.0 s against 0.95 to 0.97 s with `verify=off`. The CRC routine natively on a cloud Xeon (2.3 GHz VM): 10 GB/s on one stream and 25 GB/s on three from cache, 6 and 8 GB/s from memory; it matched a table-driven CRC32C on 40,000 random lengths and alignments. Not yet timed on a real x86 boot |
 | `make test-baremetal-console-x86` (phase 4): the asm-llm engine image, `synth-s1-v2` and `synth-s3-v2`, 1 and 4 cores (`threads=` the same), three prompts each, bytes on the console against `build/asm-llm` on the host | 12 of 12 identical |
 | `make test-baremetal-models-x86`: Q4_K (`synth-q1-q4k`) and Q4_0 (`synth-q2-q40`), the same 12 cases | 12 of 12 identical |
 | `make test-baremetal-server-x86` (4 cores, `synth-s1-v2`): `/healthz`, `/readyz`, `/v1/models`, three refused paths, the request list against the Go front end driving `build/asm-llm` (all but the two long ones, see [Hosting](#hosting-the-x86-engine-phase-4)), logprobs refused, then the HTTP-alone checks with the real engine (200 KB body refused as too long for the context, 413, 7-byte pieces, six clients, a client gone mid-stream, an idle connection, a 120-token answer twice, the boot JSON with the model read whole) and the token cases | 56 pass; the two curl cases could not run (this host's `curl` is a stub of another job) |

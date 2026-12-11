@@ -46,6 +46,7 @@ The disk image is GPT with one FAT32 EFI system partition:
     \EFI\BOOT\BOOTAA64.EFI
     \LLM.CFG
     \MODEL.BIN            the model (any name; see model=)
+    \MODEL.CRC            its check file: the image refuses a damaged model (see The model check)
 
 Models: any file the ARM64 engine reads: `.asmbin`, or a Qwen3 or Qwen3.5 GGUF
 file with Q8_0 or Q4_K_M weights ([MODELS.md](MODELS.md#gguf); on the image under QEMU
@@ -106,6 +107,7 @@ exists even if the platform's own console does not come up.
 | `allow_unprotected_memory` | off | `1`: serve even when memory protection could not be set up, with a warning ([Memory protection](#memory-protection)); `TIE_ALLOW_UNPROTECTED_MEMORY` in the user data wins over it |
 | `tcp_peer_conns` | 16 | the TCP per-peer cap: connections (handshakes included) one client address may hold of the 32, 1 to 32; anything else keeps 16 with a console note ([Settings from the user data](#settings-from-the-user-data)); `TIE_TCP_PEER_CONNS` in the user data wins over it |
 | `allow_unprotected_tcp` | off | `1`: no TCP per-peer cap, with a warning; `TIE_ALLOW_UNPROTECTED_TCP` in the user data wins over it |
+| `verify` | on | `off`: no [model check](#the-model-check); the model loads without being compared with its check file |
 
 HTTP routes: `GET /healthz`, `GET /readyz` (`ready`, or `ready; no memory protection: WHAT`
 when the image serves without memory protection), `GET /v1/models`,
@@ -333,6 +335,7 @@ token like the rest of `/v1/`:
 | `memory_bytes.payload` | the model file in memory as it is on disk: 0 unless the engine left the file to the platform |
 | `memory_bytes.engine` | allocated while the engine started: KV cache and activations (context length times 224 KiB per slot for Qwen3-0.6B), thread stacks |
 | `memory_bytes.page_tables`, `in_use_besides_payload`, `free` | the image's own allocator: page tables, everything handed out (engine included), and what is left. `payload` and `loaded` are in neither |
+| `model_check`, `model_check_ms`, `model_check_reread_bytes` | the [model check](#the-model-check): `verified`, `unverified` (no check file), `off` (`verify=off`), or `none` (no model file); the time it took (hashing and the blocks read again), and the bytes it read again after the load step |
 | `cpus`, `threads` | |
 
 Memory in use is `payload + loaded + in_use_besides_payload`. Time before the
@@ -345,6 +348,42 @@ layout, so the file is never in memory as a whole. If the reads dominate a
 boot, the options are larger pieces, the Block I/O protocol, or reading after
 ExitBootServices with an NVMe driver of the image's own; none of these is
 built.
+
+### The model check
+
+A model file damaged on its way to the disk (a copy cut short, a block of
+zeros, a flipped bit) can load without any error from the format checks and
+then answer with confident garbage. The image compares the file with its
+check file before the engine starts: `MODEL.CRC` beside `MODEL.BIN` (the
+model's name with the extension replaced) holds one CRC32C for every 64 KiB
+of the file. `raw-image.sh`, `scripts/tie build` and `make tie-crc` write it
+(`build/tie-crc write -o MODEL.CRC model.asmbin`; `scripts/tiecrc.py` writes
+the same file without Go). The model file's format is not changed.
+
+The check runs on the bytes as the firmware reads them for the engine
+(`platform/verify.s`): each block's CRC grows while its bytes arrive in order
+and is compared once the block is complete, so the data is hashed while it
+is still fresh in the caches. The engine reads its tensors mostly in file
+order; a block whose bytes come out of order, or that the engine does not
+read whole, is read again after the load step and checked then (about
+2 MiB of a 1.8 GB Qwen3-1.7B file). Nothing of it runs after the load step:
+the engine's output is the same bytes with the check on or off.
+
+- A block that does not match stops the boot like any other load error,
+  before the image leaves the firmware: `error: MODEL.BIN is damaged: the
+  block at offset N does not match MODEL.CRC`, then `model check failed`,
+  exit status 2.
+- A check file that is damaged or cut short, or one made for another file
+  (another size), stops it the same way, with its own line.
+- No check file: the image boots, says `model check: no MODEL.CRC, the model
+  is not verified`, and `/v1/internal/boot` reports `"model_check":"unverified"`.
+- `verify=off` in `LLM.CFG`: no check (`"off"`).
+
+CRC32C uses the CPU's CRC32 instructions (three streams at once, joined with
+PMULL, where the CPU has it). It finds accidental damage, not a deliberate
+change: the sha256 sums and signatures of the release are what stand against
+that ([VERIFICATION.md](VERIFICATION.md)). The check file itself carries a
+CRC of its own contents. What it costs: [The model check, measured](#the-model-check-measured).
 
 ### Memory protection
 
@@ -1495,6 +1534,7 @@ measures speed.
 | | result |
 |---|---|
 | Console output against the Linux binary, exact and fast builds, 2 Qwen3 Q8 models x 3 prompts x {1, 4} cores x {GICv2, GICv3, EL2} | 36 boots per build, generated bytes identical |
+| The model check (`make test-baremetal-verify-a64`): Qwen3 Q8, Q4_K and GGUF models with their check files, the engine's kernels and a forced interleaved layout, blocks of 4 KiB and 8 MiB; the last 75% zeroed, one byte flipped, the check file cut short, changed or made for another model, the model cut short, no check file, `verify=off`, the three states in `/v1/internal/boot` | verified boots give the Linux binary's bytes; each damaged case stops the boot with its own line and `[exit 2]` |
 | The same for Q4_K and Q4_0 weights and for Qwen3.5 (`.asmbin` v3), fast build, 1 and 4 cores; Q4_K and Qwen3.5 also on the exact build | identical |
 | HTTP against `server/` driving the Linux binary (fast build, 4 cores), on a Qwen3 model and on a Qwen3.5 model: 36 chat requests (plain, streamed, sampling, history, system role, content parts, escapes, thinking, refusals) and the other routes | same status, content, finish reason, usage, error type / code / param |
 | HTTP server alone: 200 kB body, oversized body, request in 7-byte pieces, 6 clients at once, client gone mid-stream, idle connection, curl with `Expect: 100-continue`, curl streaming, bearer token, static address, `/v1/internal/boot` | pass |
@@ -1540,6 +1580,28 @@ The load step (`make test-baremetal-load-a64`; the rows above pass with it too):
 | Synthetic model of Qwen3-0.6B's shape and size (644 MB), 2 cores, 3 GiB guest, kernel `il16sdot` (the one a c7g selects) | before: payload 614 MiB + engine 1054 MiB; now: loaded 614 MiB + engine 451 MiB; same generated bytes |
 | The same with the kernel QEMU's CPU gets from the table (`r2pf512`, file layout) | before: payload 614 MiB + engine 451 MiB; now: loaded 614 MiB + engine 451 MiB |
 | Milliseconds from entry to `engine_ready`, same model, 3 interleaved rounds of the image before and after (emulated, on a shared host: a rough comparison only) | `il16sdot`: before 4768 / 4488 / 4724, now 3148 / 2868 / 3678; `r2pf512`: before 3428 / 3572 / 3412, now 3737 / 3652 / 2218 |
+
+### The model check, measured
+
+QEMU with HVF (`-accel hvf -cpu host`, the host's own cores, not
+emulation) on an Apple M5 Max, 4 cores, 6 GiB, the image file in the host's
+page cache, five boots each with the check on and with `verify=off`, server
+mode. The host was busy with other work (load average about 20 on 18 cores),
+so boot-to-boot spread is 20 to 30%; the check's own time is the figure to
+read.
+
+| model file | check (hashing, and the blocks read again) | read again | load step, check on / off (median) | listening, on / off (median) |
+|---|---|---|---|---|
+| Qwen3-1.7B Q8_0 `.asmbin`, 1.84 GB | 86 to 108 ms | 2.2 MB | 840 / 805 ms | 1054 / 1013 ms |
+| Qwen3-4B Q4_K `.asmbin`, 2.47 GB | 97 to 114 ms | 2.9 MB | 938 / 952 ms | 1121 / 1150 ms |
+
+That is about 20 GB/s of checking against firmware reads of 3.4 to 7 GB/s
+from the page cache. On a cloud disk the firmware reads 17 to 530 MiB/s
+([Verified on hardware](#verified-on-hardware)), so the check is under 3% of
+the read there. The CRC routine alone, natively on the same CPU: 10 GB/s on
+one stream, 25 to 27 GB/s on three; it matched a table-driven CRC32C on
+40,000 random lengths and alignments. Not yet timed on Graviton, Ampere or
+Cobalt.
 
 ## Not tested and limits
 

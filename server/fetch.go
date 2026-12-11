@@ -13,6 +13,11 @@ package main
 //     the next start), its size and sha256 checked, and only then renamed to
 //     MODEL_PATH. A part that does not check out is deleted.
 //
+// Once the file is the pinned one, its check file MODEL_PATH.crc is written
+// beside it (internal/modelcrc, from the same read as the sha256 where there
+// is one), so every later start checks the file in a fraction of the time a
+// sha256 takes (modelcheck.go).
+//
 // Meanwhile the listen address answers /healthz with 200 and everything else
 // with 503 and the progress, so readiness stays false until the engine has
 // loaded the model.
@@ -24,7 +29,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"log/slog"
 	"net"
@@ -38,6 +42,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"llm-asm/server/internal/modelcrc"
 )
 
 type fetchSpec struct {
@@ -81,7 +87,7 @@ func markerLine(sha string, st os.FileInfo) string {
 	return fmt.Sprintf("%s %d %d\n", sha, st.Size(), st.ModTime().UnixNano())
 }
 
-func hashFile(path string, h hash.Hash, p *fetchProgress) (int64, error) {
+func hashFile(path string, h io.Writer, p *fetchProgress) (int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return 0, err
@@ -107,15 +113,19 @@ func ensureModel(ctx context.Context, s fetchSpec, client *http.Client, log *slo
 	if st, err := os.Stat(s.Path); err == nil {
 		if m, err := os.ReadFile(s.Path + ".sha256"); err == nil && string(m) == markerLine(s.SHA256, st) {
 			log.Info("model file present", "path", s.Path, "sha256", s.SHA256)
-			return nil
+			return writeCheckFile(s.Path, nil, false, log)
 		}
 		log.Info("model file present: checking its sha256", "path", s.Path, "bytes", st.Size())
 		h := sha256.New()
-		if _, err := hashFile(s.Path, h, nil); err != nil {
+		cw := modelcrc.NewWriter(0)
+		if _, err := hashFile(s.Path, io.MultiWriter(h, cw), nil); err != nil {
 			return err
 		}
 		if got := hex.EncodeToString(h.Sum(nil)); got != s.SHA256 {
 			return fmt.Errorf("%s is not the pinned model file (sha256 %s, expected %s): move it away or mount an empty volume", s.Path, got, s.SHA256)
+		}
+		if err := writeCheckFile(s.Path, cw.Sidecar(), true, log); err != nil {
+			return err
 		}
 		return os.WriteFile(s.Path+".sha256", []byte(markerLine(s.SHA256, st)), 0o644)
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -147,7 +157,29 @@ func ensureModel(ctx context.Context, s fetchSpec, client *http.Client, log *slo
 	if err != nil {
 		return err
 	}
+	if err := writeCheckFile(s.Path, nil, true, log); err != nil {
+		return err
+	}
 	return os.WriteFile(s.Path+".sha256", []byte(markerLine(s.SHA256, st)), 0o644)
+}
+
+// writeCheckFile writes path's check file (always, or only where there is
+// none): sc, or one made by reading the file, just checked against its pin.
+func writeCheckFile(path string, sc *modelcrc.Sidecar, always bool, log *slog.Logger) error {
+	if _, err := os.Stat(path + modelcrc.Suffix); err == nil && !always {
+		return nil
+	}
+	if sc == nil {
+		var err error
+		if sc, err = modelcrc.Build(path, 0); err != nil {
+			return err
+		}
+	}
+	if err := modelcrc.WriteFile(path+modelcrc.Suffix, sc); err != nil {
+		return err
+	}
+	log.Info("model check file written", "path", path+modelcrc.Suffix, "blocks", len(sc.CRCs))
+	return nil
 }
 
 var errFatal = errors.New("model file")

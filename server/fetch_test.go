@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"llm-asm/server/internal/modelcrc"
 )
 
 var fetchBody = []byte(strings.Repeat("GGUF model bytes ", 100000)) // 1.7 MB
@@ -73,6 +75,9 @@ func TestFetchDownloadsAndChecks(t *testing.T) {
 	}
 	if _, err := os.Stat(path + ".part"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("part left behind")
+	}
+	if r, err := modelcrc.CheckFile(path); r != modelcrc.Verified || err != nil {
+		t.Fatalf("check file after the download: %v %v", r, err)
 	}
 	// second start: the marker matches, nothing downloaded
 	if err := ensureModel(context.Background(), s, srv.Client(), quietLog(), &p); err != nil {
@@ -154,12 +159,16 @@ func TestFetchRefusesWrongSizeAnd404(t *testing.T) {
 func TestFetchExistingFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "m.gguf")
 	os.WriteFile(path, fetchBody, 0o644)
+	os.WriteFile(path+modelcrc.Suffix, []byte("a stale check file"), 0o644)
 	s := fetchSpec{URL: "https://unused.invalid/m.gguf", SHA256: fetchSum(fetchBody), Path: path}
 	if err := ensureModel(context.Background(), s, nil, quietLog(), &fetchProgress{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(path + ".sha256"); err != nil {
 		t.Fatal("no marker")
+	}
+	if r, err := modelcrc.CheckFile(path); r != modelcrc.Verified || err != nil {
+		t.Fatalf("check file after the sha256: %v %v", r, err)
 	}
 	// another file under the name: refused, left alone; the old marker no longer matches
 	os.WriteFile(path, []byte("something else entirely"), 0o644)

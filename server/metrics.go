@@ -69,6 +69,7 @@ type Metrics struct {
 	WorkersUp  func() int // workers (slots) running with the model loaded
 	SlotsBusy  func() int // requests running in the engines (nil: InFlight)
 	PromptMode string     // exact, fast, fast-prompt or fast-native ("" not shown)
+	ModelCheck string     // verified, unverified or off ("" not shown)
 	Spec       *SpecStats // speculative decoding (nil: off, not shown)
 }
 
@@ -174,6 +175,9 @@ func (m *Metrics) Write(w io.Writer) {
 	gauge("asmllm_queue_depth", "Requests waiting for the engine.", float64(m.QueueDepth()))
 	if m.PromptMode != "" {
 		fmt.Fprintf(w, "# HELP asmllm_prompt_mode The engine's arithmetic: exact, fast, fast-prompt (fast kernels while reading a prompt) or fast-native (fast-prompt, and generating reads Q6_K rows as the file has them).\n# TYPE asmllm_prompt_mode gauge\nasmllm_prompt_mode{mode=%q} 1\n", m.PromptMode)
+	}
+	if m.ModelCheck != "" {
+		fmt.Fprintf(w, "# HELP asmllm_model_check The model file at start: verified (it matched its check file), unverified (no check file) or off (TIE_VERIFY=off).\n# TYPE asmllm_model_check gauge\nasmllm_model_check{state=%q} 1\n", m.ModelCheck)
 	}
 	gauge("asmllm_engine_up", "1 if at least one engine worker is running and has loaded the model.", b2f(m.EngineUp()))
 	if m.WorkersUp != nil {

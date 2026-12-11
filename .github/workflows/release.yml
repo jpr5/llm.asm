@@ -756,6 +756,13 @@ jobs:
       - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
         if: github.ref_type == 'tag'
 
+      # tie-crc writes MODEL.CRC at memory speed; without Go raw-image.sh
+      # falls back to scripts/tiecrc.py at about 10 MB/s
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
       - name: Tools (cross binutils, nasm, FAT and GPT tools, numpy for the export)
         run: |
           sudo sh scripts/ci/apt-update.sh

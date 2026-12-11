@@ -71,6 +71,32 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(targets, len(corpus) - 1)
         self.assertAlmostEqual(loss, sum(loss * n for loss, n in chunks) / targets, delta=2e-6)
 
+    def test_cross_entropy_keeps_log_partition_at_large_common_offset(self):
+        for vocab in (2, 9):  # scalar only, then a vector and a scalar tail
+            corpus = bytes(range(65, 65 + vocab)) * 32
+            self.train(corpus, layers=0)
+            checkpoint = bytearray(self.checkpoint.read_bytes())
+            for offset in (0, 2**55):
+                with self.subTest(vocab=vocab, offset=offset):
+                    # Unit embeddings and RMS weights give every class the same
+                    # logit for every input, so cross entropy is always ln(V).
+                    weights = [1.] * ((vocab + 1) * 16) + ([offset] + [0.] * 15) * vocab
+                    struct.pack_into(f"<{len(weights)}f", checkpoint, 576, *weights)
+                    self.checkpoint.write_bytes(checkpoint)
+                    loss, targets = self.evaluate(corpus[:13])
+                    self.assertEqual(targets, 12)
+                    self.assertAlmostEqual(loss, math.log(vocab), delta=1e-6)
+
+                    self.data.write_bytes(corpus)
+                    result = self.cli("--data", self.data, "--load", self.checkpoint,
+                                      "--steps", "1", "--batch", "2", "--lr", "0", "-t", "1",
+                                      "--eval-every", "1", "--eval-batches", "2",
+                                      "--sample-every", "0", "--plain")
+                    losses = re.findall(rb"(?:train|val)_loss=(\d+\.\d+)", result.stdout)
+                    self.assertEqual(len(losses), 3, result.stdout)
+                    for logged_loss in losses:
+                        self.assertAlmostEqual(float(logged_loss), math.log(vocab), delta=5e-5)
+
     def test_out_of_range_loss_cannot_be_mistaken_for_zero(self):
         self.train(b"ab" * 128, layers=0)
         checkpoint = bytearray(self.checkpoint.read_bytes())

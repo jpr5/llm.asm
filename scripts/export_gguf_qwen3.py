@@ -145,6 +145,18 @@ def uniform_head_count(gguf, key, layers, default=None):
     return counts[0]
 
 
+def positive_float32(value, key):
+    # GGUF also permits F64 metadata. Validate the value the F32 header
+    # actually stores, including overflow and a positive value rounded to zero.
+    try:
+        value, = struct.unpack("<f", struct.pack("<f", value))
+    except OverflowError:
+        value = math.inf
+    if not math.isfinite(value) or value <= 0:
+        raise ExportError(f"{key} must be finite and positive in the .asmbin float32 header")
+    return value
+
+
 def qwen3_config(gguf, max_seq_len, *, unscaled_rope=False):
     field = gguf.field
     arch = field("general.architecture", str)
@@ -189,10 +201,8 @@ def qwen3_config(gguf, max_seq_len, *, unscaled_rope=False):
     seq = min(context, 4096) if max_seq_len is None else max_seq_len
     if not 0 < seq <= min(context, 0xFFFFFFFF):
         raise ExportError(f"--max-seq-len must be positive and at most the supported context length ({context})")
-    eps = field("qwen3.attention.layer_norm_rms_epsilon", float)
-    theta = field("qwen3.rope.freq_base", float, 10_000.0)
-    if not all(math.isfinite(v) and v > 0 for v in (eps, theta)):
-        raise ExportError("RMSNorm epsilon and RoPE base must be finite and positive")
+    eps = positive_float32(field("qwen3.attention.layer_norm_rms_epsilon", float), "RMSNorm epsilon")
+    theta = positive_float32(field("qwen3.rope.freq_base", float, 10_000.0), "RoPE base")
 
     vocab_size = len(field("tokenizer.ggml.tokens", list))
     if not TOK_THINK_END < vocab_size <= 0xFFFFFFFF:
@@ -372,6 +382,11 @@ def write_tensor(out, gguf, spec):
     for start in range(0, rows, chunk_rows):
         n = min(rows - start, chunk_rows)
         data = gguf.read(n * stride)
+        # Q8_0 and Q1_0 wire blocks both start with a little-endian FP16
+        # scale. A set exponent field (0x7c00) represents infinity or NaN.
+        scales = np.frombuffer(data, dtype="<u2")[::layout.block_bytes // 2]
+        if np.any((scales & 0x7C00) == 0x7C00):
+            raise ExportError(f"{spec.name}: non-finite {layout.name} scale")
         out.write(layout.pack_rows(data, n, cols) if layout.pack_rows else data)
 
 

@@ -205,6 +205,14 @@ def main():
     for t in ["hello world", corpus(700), "a" * 300, "ab" * 150 + "abab", "The capital of France is Paris."]:
         check("reference heap == scan, %d bytes" % len(t), ref.bpe(t.encode()) == ref.slow.encode_bpe(t))
 
+    # Repeated pairs exercise the leftmost tie at the scan/tree boundary and
+    # when the tree has to pad a piece to the next power of two.
+    for n in (31, 32, 33, 63, 64, 65):
+        tied = ("abab" * n)[:n]
+        want = ref.slow.encode_bpe(tied)
+        same("plain, repeated pairs at %d bytes" % n, tied, want)
+        same("--pretok, repeated pairs at %d bytes" % n, tied, want, "--pretok")
+
     long_text = corpus(9918)                                    # one piece without the pre-tokenizer
     word = "".join(c for c in corpus(30000) if c.isalpha())[:9000]  # one piece with it
     plain = ref.bpe(long_text.encode())

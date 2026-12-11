@@ -5,6 +5,7 @@ from pathlib import Path
 import random
 import re
 import resource
+import select
 import signal
 import struct
 import subprocess
@@ -173,6 +174,43 @@ class ResumeTests(unittest.TestCase):
         self.assertIn(b"done: 5 steps in", log)
         self.check_state(resumed, 7, 7, 1, 2)
         self.assertTrue(resumed == direct, "rolling checkpoint changed the training trajectory")
+
+    def test_last_periodic_checkpoint_is_published_before_final_sample(self):
+        for total, every in ((2, 2), (4, 3)):
+            with self.subTest(total=total, every=every):
+                config = (*MODEL, "--steps", str(total), "--warmup", "1")
+                _, expected = self.train("expected", *config, "--stop-after", "2")
+                self.train("rolling", *config, "--stop-after", "1")
+                path = self.root / "rolling"
+                cmd = [BINARY, "--data", self.data, *TRACE, "--resume", path,
+                       "--stop-after", "2", "--save-state", "--save", path,
+                       "--save-every", str(every), "--sample-every", "2",
+                       "--sample-tokens", "0", "--prompt", "a" * 16384]
+                marker = b"--- sample @ step 2 ---\n"
+                with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      pipesize=4096, bufsize=0) as proc:
+                    try:
+                        # Read up to the header, then let the long prompt block the writer.
+                        output = bytearray()
+                        deadline = time.monotonic() + 10
+                        while marker not in output:
+                            ready, _, _ = select.select([proc.stdout], [], [],
+                                                        max(0, deadline - time.monotonic()))
+                            self.assertTrue(ready, output)
+                            chunk = proc.stdout.read(4096)
+                            self.assertTrue(chunk, output)
+                            output.extend(chunk)
+                        self.assertIsNone(proc.poll())
+                        actual = path.read_bytes()
+                        self.assertEqual(struct.unpack_from("<Q", actual, 32), (2,))
+                        self.assertTrue(actual == expected, "last checkpoint changed the trajectory")
+                        proc.terminate()
+                        self.assertEqual(proc.wait(timeout=10), -signal.SIGTERM)
+                        self.assertTrue(path.read_bytes() == expected)
+                    finally:
+                        if proc.poll() is None:
+                            proc.kill()
+                        proc.communicate(timeout=10)
 
     def test_periodic_checkpoint_requires_state_and_positive_interval(self):
         path = self.root / "rolling"

@@ -29,7 +29,6 @@ extern sys_clock_ns
 extern sys_exit_group
 extern str_len
 extern str_eq
-extern parse_u64
 extern write_cstr
 extern write_u64
 extern write_f64_2dp
@@ -140,9 +139,10 @@ _start:
         jz      %%next
         inc     rbx
         cmp     rbx, r12
-        jae     .usage
+        jae     .err_integer
         mov     rdi, [r13 + rbx*8]
-        call    parse_u64
+        call    parse_train_u64
+        jc      .err_integer
         mov     %2, rax
         %if %3
             mov byte [rel opt_train_args], 1
@@ -446,6 +446,8 @@ _start:
     mov     rdi, [rel opt_data]
     test    rdi, rdi
     jz      .usage
+    cmp     qword [rbp + TRN_BATCH], 0
+    je      .err_empty_window
 
     mov     rdi, [rel opt_resume]
     test    rdi, rdi
@@ -467,6 +469,8 @@ _start:
     jmp     .ready_train
 
 .fresh_init:
+    cmp     qword [rbp + TRN_SEQ], 0
+    je      .err_empty_window
     mov     rdi, [rel opt_data]
     xor     esi, esi                    ; discover vocab from dataset
     call    load_dataset
@@ -567,7 +571,14 @@ _start:
 
     mov     rdi, [rel opt_dump_debug]
     call    sys_mkdir
+    test    rax, rax
+    jns     .dump_dir_ready
+    cmp     rax, -EEXIST
+    je      .dump_dir_ready
+    mov     rdi, [rel opt_dump_debug]
+    call    fail_debug_dump
 
+.dump_dir_ready:
     ; Sample the fixed batch used across all steps in --dump-debug mode
     xor     edi, edi                    ; is_val = 0
     lea     rsi, [rbp + TRN_RNG]
@@ -686,12 +697,13 @@ _start:
     test    rcx, rcx
     jz      .schedule_output
     cmp     r13, [rel opt_stop_after]
-    jae     .schedule_output           ; .chk_save writes the last step
+    jae     .save_step                 ; save the last update before reporting it
     mov     rax, r13
     xor     edx, edx
     div     rcx
     test    rdx, rdx
     jnz     .schedule_output
+.save_step:
     mov     rdi, [rel opt_save]
     call    save_checkpoint
     test    rax, rax
@@ -825,9 +837,12 @@ _start:
     mov     rdi, [rel opt_save]
     test    rdi, rdi
     jz      .print_summary
+    cmp     qword [rel opt_save_every], 0
+    jne     .print_saved               ; .save_step already wrote the last update
     call    save_checkpoint
     test    rax, rax
     js      .err_save
+.print_saved:
     mov     edi, 1
     lea     rsi, [rel msg_saved]
     call    write_cstr
@@ -936,15 +951,17 @@ _start:
     call    sys_exit_group
 
 .err_data:
-    mov     edi, 2
     lea     rsi, [rel msg_err_data]
-    call    write_cstr
-    mov     edi, 3
-    call    sys_exit_group
+    jmp     .print_data_error
+
+.err_empty_window:
+    lea     rsi, [rel msg_err_empty_window]
+    jmp     .print_data_error
 
 .err_data_short:
-    mov     edi, 2
     lea     rsi, [rel msg_err_data_short]
+.print_data_error:
+    mov     edi, 2
     call    write_cstr
     mov     edi, 3
     call    sys_exit_group
@@ -987,9 +1004,13 @@ _start:
     mov     edi, 8
     call    sys_exit_group
 
+.err_integer:
+    lea     rsi, [rel msg_err_integer]
+    jmp     .err_number
 .err_float:
-    mov     edi, 2
     lea     rsi, [rel msg_err_float]
+.err_number:
+    mov     edi, 2
     call    write_cstr
     mov     edi, 2
     mov     rsi, r14
@@ -1444,6 +1465,28 @@ eval_file_loss:
     %1 CST_LR_MAX, TRN_LR_MAX, eax
     %1 CST_WD, TRN_WD, eax
 %endmacro
+
+; rdi = unsigned decimal string. Returns a uint64 in rax, or CF on error.
+parse_train_u64:
+    xor     eax, eax
+    mov     r8d, 10
+    movzx   ecx, byte [rdi]
+.digit:
+    sub     ecx, '0'
+    cmp     ecx, 9
+    ja      .bad
+    mul     r8
+    jc      .bad
+    add     rax, rcx
+    jc      .bad
+    inc     rdi
+    movzx   ecx, byte [rdi]
+    test    ecx, ecx
+    jnz     .digit
+    ret
+.bad:
+    stc
+    ret
 
 ; rsi = decimal string. Returns 1..INT64_MAX in rax, or CF on error.
 parse_positive_step:
@@ -2004,7 +2047,7 @@ dump_debug_init:
     lea     rdi, [rsp + 64]
     mov     rsi, rsp
     mov     edx, 64
-    call    write_file_raw
+    call    dump_debug_write
 
     lea     rdi, [rsp + 64]
     mov     rsi, [rel opt_dump_debug]
@@ -2014,7 +2057,7 @@ dump_debug_init:
     mov     rsi, [rbx + TRN_PARAMS]
     mov     rdx, [rbx + TRN_N_PARAMS]
     shl     rdx, 2
-    call    write_file_raw
+    call    dump_debug_write
 
     lea     rdi, [rsp + 64]
     mov     rsi, [rel opt_dump_debug]
@@ -2024,7 +2067,7 @@ dump_debug_init:
     mov     rsi, [rbx + TRN_BUF_BATCH_X]
     mov     rdx, [rbx + TRN_BT]
     shl     rdx, 2
-    call    write_file_raw
+    call    dump_debug_write
 
     lea     rdi, [rsp + 64]
     mov     rsi, [rel opt_dump_debug]
@@ -2034,7 +2077,7 @@ dump_debug_init:
     mov     rsi, [rbx + TRN_BUF_BATCH_Y]
     mov     rdx, [rbx + TRN_BT]
     shl     rdx, 2
-    call    write_file_raw
+    call    dump_debug_write
 
     add     rsp, 576
     pop     rbx
@@ -2052,7 +2095,7 @@ dump_debug_step0_grads:
     mov     rsi, [rbx + TRN_GRADS]
     mov     rdx, [rbx + TRN_N_PARAMS]
     shl     rdx, 2
-    call    write_file_raw
+    call    dump_debug_write
     add     rsp, 512
     pop     rbx
     ret
@@ -2074,7 +2117,7 @@ dump_debug_final:
     mov     rdx, 4096
 .dl_ok:
     shl     rdx, 2
-    call    write_file_raw
+    call    dump_debug_write
 
     mov     rdi, rsp
     mov     rsi, [rel opt_dump_debug]
@@ -2088,7 +2131,7 @@ dump_debug_final:
     mov     rdx, 4096
 .dr_ok:
     shl     rdx, 2
-    call    write_file_raw
+    call    dump_debug_write
 
     mov     rdi, rsp
     mov     rsi, [rel opt_dump_debug]
@@ -2098,7 +2141,7 @@ dump_debug_final:
     mov     rsi, [rbx + TRN_PARAMS]
     mov     rdx, [rbx + TRN_N_PARAMS]
     shl     rdx, 2
-    call    write_file_raw
+    call    dump_debug_write
 
     add     rsp, 512
     pop     rbx
@@ -2345,28 +2388,52 @@ sys_mkdir:
     syscall
     ret
 
-; void write_file_raw(const char *path, const void *buf, uint64 len)
-write_file_raw:
+; void dump_debug_write(const char *path, const void *buf, uint64 len)
+; A debug run can only succeed if every artifact is written and closed.
+dump_debug_write:
     push    rbx
     push    r12
     push    r13
+    mov     rbx, rdi
     mov     r12, rsi
     mov     r13, rdx
     call    sys_openat_wr
     test    rax, rax
-    js      .done
-    mov     rbx, rax
-    mov     edi, ebx
+    js      .fail
+    mov     edi, eax
     mov     rsi, r12
     mov     rdx, r13
+    mov     r13, rax
     call    sys_write_all
-    mov     rdi, rbx
+    mov     r12, rax
+    mov     rdi, r13
     call    sys_close
-.done:
+    or      rax, r12                    ; negative if either write or close failed
+    js      .fail
     pop     r13
     pop     r12
     pop     rbx
     ret
+.fail:
+    mov     rdi, rbx
+    call    fail_debug_dump
+
+; noreturn fail_debug_dump(const char *path)
+fail_debug_dump:
+    push    rbx
+    mov     rbx, rdi
+    mov     edi, 2
+    lea     rsi, [rel msg_err_dump_io]
+    call    write_cstr
+    mov     edi, 2
+    mov     rsi, rbx
+    call    write_cstr
+    mov     edi, 2
+    lea     rsi, [rel msg_nl]
+    mov     edx, 1
+    call    sys_write_all
+    mov     edi, 5
+    call    sys_exit_group
 
 ; void join_path(char *out, const char *dir, const char *file)
 join_path:
@@ -2776,6 +2843,7 @@ dbg_f_g0:          db "step0_grads.bin", 0
 dbg_f_losses:      db "losses.bin", 0
 dbg_f_lrs:         db "lrs.bin", 0
 dbg_f_final_w:     db "final_weights.bin", 0
+msg_err_dump_io:   db "error: --dump-debug failed to write ", 0
 
 msg_nl:            db 10
 msg_hdr_1:         db "[asm-gpt-train] Pure x86-64 Mini-GPT (FP32 AVX2+FMA, zero libc) | L=", 0
@@ -2819,6 +2887,7 @@ msg_err_eval_file: db "error: could not map evaluation file with at least two by
 msg_err_eval_vocab: db "error: evaluation file contains a byte absent from the checkpoint vocabulary", 10, 0
 msg_err_eval_loss: db "error: evaluation loss is nonfinite or out of range", 10, 0
 msg_err_data:      db "error: failed to load dataset", 10, 0
+msg_err_empty_window: db "error: --batch and --seq must be positive for training", 10, 0
 msg_err_data_short: db "error: dataset too short for --seq (the train and val splits need seq + 1 bytes each)", 10, 0
 msg_err_ckpt:      db "error: failed to load checkpoint", 10, 0
 msg_err_resume_ckpt: db "error: --resume needs a valid checkpoint from --save-state", 10, 0
@@ -2826,6 +2895,7 @@ msg_err_save:      db "error: failed to save checkpoint", 10, 0
 msg_err_oom:       db "error: mmap arena allocation failed", 10, 0
 msg_err_shape:     db "error: --dim, --hidden and head_dim must be multiples of 16, and --heads must divide --dim", 10, 0
 msg_err_dump_path: db "error: --dump-debug path is longer than 493 bytes", 10, 0
+msg_err_integer:   db "error: expected an unsigned decimal integer for ", 0
 msg_err_float:     db "error: expected a finite decimal or scientific number for ", 0
 msg_err_state_args: db "error: --stop-after and --save-every need --save-state and --save; --save-state is for training without --dump-debug", 10, 0
 msg_err_resume_args: db "error: --resume restores training settings; omit overrides, --load, --sample-only, and --dump-debug", 10, 0

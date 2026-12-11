@@ -50,6 +50,7 @@ ARG HF_DOWNLOAD=0
 ARG HF_REPO=Qwen/Qwen3-0.6B
 ARG HF_REVISION=main
 COPY scripts/export_weights.py /src/scripts/export_weights.py
+COPY scripts/atomic_output.py /src/scripts/atomic_output.py
 COPY docker/export_weights.sh /src/docker/export_weights.sh
 COPY --from=hf-weights / /weights/
 RUN SCALE_DTYPE="$SCALE_DTYPE" HF_DOWNLOAD="$HF_DOWNLOAD" HF_REPO="$HF_REPO" HF_REVISION="$HF_REVISION" \

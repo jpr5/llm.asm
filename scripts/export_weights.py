@@ -89,7 +89,6 @@ Descriptor slots (slot i = u64 absolute file offset; unused slots are 0):
 """
 
 import argparse
-import contextlib
 import glob
 import json
 import os
@@ -97,6 +96,8 @@ import struct
 import sys
 import time
 import numpy as np
+
+from atomic_output import atomic_output
 
 MAGIC = b"ASML"
 VERSION_V1 = 1
@@ -840,27 +841,6 @@ def asmbin_size(c: dict, tok_blob_len: int, scale_dtype: str = "fp16", q4_mask: 
     if not c.get("tied", True):                  # untied lm_head: Q8_0 rows after the final norm
         pos = align64(pos + c["vocab_size"] * rs(dim))
     return pos
-
-
-@contextlib.contextmanager
-def atomic_output(out_path: str):
-    """Binary output file that appears at out_path only when the block ends
-    without an error. The bytes go to a temporary file in the same directory
-    (same filesystem, so the rename is atomic), which then replaces out_path.
-    On any error the temporary file is removed and an existing out_path keeps
-    its bytes."""
-    tmp_path = f"{out_path}.tmp{os.getpid()}"
-    out = open(tmp_path, "xb")
-    try:
-        with out:
-            yield out
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(tmp_path, out_path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.remove(tmp_path)
-        raise
 
 
 Q4_GROUPS = {"qkv": 0x07, "o": 0x08, "gate_up": 0x30, "down": 0x40}

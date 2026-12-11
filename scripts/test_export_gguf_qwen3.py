@@ -32,7 +32,7 @@ def metadata_value(t, value):
     if t == 9:
         elem, items = value
         return struct.pack("<IQ", elem, len(items)) + b"".join(metadata_value(elem, x) for x in items)
-    return struct.pack({4: "<I", 5: "<i", 6: "<f", 7: "<?"}[t], value)
+    return struct.pack({4: "<I", 5: "<i", 6: "<f", 7: "<?", 12: "<d"}[t], value)
 
 
 def fixture_metadata():
@@ -244,6 +244,10 @@ def verify_refusals(root, metadata, tensors):
     refused("only unscaled RoPE", fields={**metadata, "qwen3.rope.scaling.type": (8, "yarn")})
     refused("only unscaled RoPE", fields={**metadata, "qwen3.rope.scaling.factor": (6, 2.0)})
     refused("--max-seq-len must be positive", args=("--max-seq-len", "257"))
+    refused("finite and positive", fields={
+        **metadata, "qwen3.attention.layer_norm_rms_epsilon": (12, 1e-50),
+    })
+    refused("finite and positive", fields={**metadata, "qwen3.rope.freq_base": (12, 1e40)})
     for key, counts in (("head_count", [4, 8]), ("head_count_kv", [1])):
         refused(f"qwen3.attention.{key}: expected 2 identical integer head counts",
                 fields={**metadata, f"qwen3.attention.{key}": (9, (4, counts))})
@@ -268,6 +272,9 @@ def verify_refusals(root, metadata, tensors):
     dims, kind, wire, split = emb
     # The last weight is in the second chunk, after the temporary output has data.
     refused("Q8_0 weight code -128", entries={**tensors, "token_embd.weight": (dims, kind, wire[:-1] + b"\x80", split)})
+    refused("token_embd.weight: non-finite Q8_0 scale", entries={
+        **tensors, "token_embd.weight": (dims, kind, wire[:-34] + b"\x00\xfc" + wire[-32:], split),
+    })
 
 
 def verify_exit_paths(root, source):
@@ -341,6 +348,17 @@ def verify_q1(root, metadata, engine, *, expect_rejection):
         verify_asmbin(out, entries, tied, version=4, dim=128, hidden=256, seq=128 if tied else 64)
         models.append(out)
     print("PASS Q1_0 tied/untied, packed rows unchanged, YaRN rejects unless opted out, context capped at 128")
+    dst = models[0]
+    previous = dst.read_bytes()
+    dims, kind, wire, packed = tensors["token_embd.weight"]
+    corrupt = wire[:-18] + b"\x01\x7e" + wire[-16:]
+    encode_gguf(src, fields, {
+        **tensors, "token_embd.weight": (dims, kind, corrupt, packed),
+    })
+    result = convert(src, dst, "--unscaled-rope")
+    assert result.returncode == 2 and "token_embd.weight: non-finite Q1_0 scale" in result.stderr, result
+    assert dst.read_bytes() == previous and not list(root.glob(f"{dst.name}.tmp*"))
+    print("PASS refused non-finite Q1_0 scale without replacing the previous export")
     if engine and expect_rejection:
         # no Q1_0 kernel in this tree: model_check refuses the file by its sizes
         diagnostic = b"error: layer_stride is smaller than one layer's tensors"

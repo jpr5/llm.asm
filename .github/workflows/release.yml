@@ -1167,6 +1167,9 @@ jobs:
       id-token: write      # Azure workload identity federation
     strategy:
       fail-fast: false
+      # two VMs of 2 vCPUs at a time: the subscription has 4 cores per region,
+      # and a release with Qwen3.5 rows boots three images
+      max-parallel: 2
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.boot) }}
     env:

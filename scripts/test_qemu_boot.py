@@ -9,6 +9,8 @@ QEMU boot smoke test for the asm-llm bare-metal OS (Phase 2), driven over serial
   single   : check that the one-session help omits session commands.
   sessions : check independent KV histories (requires CHAT_SESSIONS >= 2 build).
   samp     : check the sampling, /system and /stats commands (no generation).
+  net      : NET=1 kernel (--kernel build/asm-llm-os-net.elf) on a virtio-net card with
+             QEMU user-mode networking: get a DHCP lease and check the /net output.
 
 Boots either -kernel/-initrd (default) or a GRUB ISO (--iso). Uses KVM when
 available (--accel kvm, -cpu host), TCG (--accel tcg, -cpu max; very slow),
@@ -57,7 +59,10 @@ def build_cmd(a):
             cmd += ["-append", f'prompt="{a.prompt}" max_tokens={a.max_tokens} think=0 shutdown=1{raw}']
         elif a.mode in ("single", "sessions", "hist"):
             cmd += ["-append", f"max_tokens={a.max_tokens} print_tokens=1"]
-    if a.mode in ("single", "sessions", "hist"):
+        elif a.mode == "net":
+            cmd += ["-append", f"max_tokens={a.max_tokens}",
+                    "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"]
+    if a.mode in ("single", "sessions", "hist", "net"):
         cmd += [
             "-display", "none", "-no-reboot", "-monitor", "none", "-serial", "stdio",
             "-device", "isa-debug-exit,iobase=0x501,iosize=0x02",
@@ -209,6 +214,27 @@ def run_repl(cmd, timeout, lines):
             except subprocess.TimeoutExpired:
                 p.kill()
                 p.wait()
+
+
+NET_CHECKS = [
+    # (what the user types, text that must be in the reply, label)
+    ("/net ip=dhcp", b"ip DHCP (no lease yet)", "/net ip=dhcp selects DHCP"),
+    ("/net start", b"Address: 10.0.2.15  gw 10.0.2.2  (DHCP, lease ", "/net start obtains the lease from QEMU's DHCP server"),
+    ("/net", b"Network started: ip 10.0.2.15  gw 10.0.2.2  (DHCP", "/net reports the address and gateway"),
+    ("/net", b"Card: virtio-net (PCI), link up", "/net reports the card and link"),
+    ("/net stop", b"Network stopped.", "/net stop takes the stack down"),
+]
+
+
+def run_net_test(cmd, timeout):
+    """Boot the NET=1 kernel, get a DHCP lease from QEMU's user-mode network and read it back."""
+    t0 = time.time()
+    buf, outs, rc = run_repl(cmd, timeout, [c[0] for c in NET_CHECKS])
+    for (line, want, label), out in zip(NET_CHECKS, outs):
+        if want not in out:
+            raise AssertionError(f"{label}: {want!r} not in the reply to {line!r}: {out!r}")
+        print(f"[test] PASS: {label}")
+    return buf, time.time() - t0, rc
 
 
 def gen_tokens(output, label):
@@ -391,7 +417,7 @@ def run_samp_test(cmd, timeout):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("mode", choices=["banner", "gen", "single", "sessions", "samp", "hist"])
+    ap.add_argument("mode", choices=["banner", "gen", "single", "sessions", "samp", "hist", "net"])
     ap.add_argument("--kernel", default="build/asm-llm-os.elf")
     ap.add_argument("--model", default="models/qwen3-0.6b-q8_0.asmbin")
     ap.add_argument("--iso", help="boot this GRUB ISO instead of -kernel/-initrd (banner mode only)")
@@ -431,8 +457,8 @@ def main():
 
     cmd = build_cmd(a)
     print("CMD:", " ".join(cmd), flush=True)
-    if a.mode == "samp":
-        buf, elapsed, rc = run_samp_test(cmd, timeout)
+    if a.mode in ("samp", "net"):
+        buf, elapsed, rc = (run_samp_test if a.mode == "samp" else run_net_test)(cmd, timeout)
         if a.log:
             with open(a.log, "wb") as f:
                 f.write(buf)

@@ -74,6 +74,12 @@ jobs:
           grub-file --is-x86-multiboot build/asm-llm-os.elf
           grub-file --is-x86-multiboot 06-zero-app-os/build/zero-app-os.elf
           echo "multiboot headers OK"
+      - name: --tokens bounds vs synthetic tiny model (no HF)
+        run: bash scripts/test_tokens_bounds.sh
+      - name: Replay the network stack seeds (ARP / IPv4 / UDP / ICMP frames, DHCP messages)
+        run: make fuzz-net
+      - name: Short bounded fuzz of the network stack
+        run: make fuzz-net-run FUZZ_SECONDS=30
       - name: Boot and exercise Phase 6 in QEMU (no model)
         run: make -C 06-zero-app-os smoke
 
@@ -158,6 +164,9 @@ jobs:
       - name: Build the OS kernel
         run: make os
 
+      - name: Build the OS kernel with networking (NET=1)
+        run: make os NET=1
+
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
@@ -225,6 +234,12 @@ jobs:
           python3 scripts/test_qemu_boot.py samp --accel kvm \
             --model "$MODEL" --ram "$RAM" \
             --log "build/ci-logs/samp-$SIZE.log"
+
+      - name: Network test (NET=1 on a virtio-net card, DHCP lease from QEMU, /net output)
+        if: matrix.size == '0.6b' && matrix.quant == 'q8_0'
+        run: |
+          python3 scripts/test_qemu_boot.py net --accel kvm --kernel build/asm-llm-os-net.elf \
+            --model "$MODEL" --ram "$RAM" --log "build/ci-logs/net-$SIZE.log"
 
       - name: Build the GRUB ISO and boot it
         if: matrix.size == '0.6b' && matrix.quant == 'q8_0'

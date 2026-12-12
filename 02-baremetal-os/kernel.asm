@@ -75,15 +75,22 @@ extern serial_putc
 extern vga_clear
 extern fb_init
 extern vga_set_color
-; optional token log (make TLOG=1); without it none of its hooks below exist
+; optional features (make TLOG=1 / NET=1); with both off none of their hooks below exist
 %ifndef TLOG
 %define TLOG 0
+%endif
+%ifndef NET
+%define NET 0
 %endif
 %if TLOG
 extern tlogcmd
 extern tlogcmd_init
 extern tlogcmd_opt
 extern tlog_append
+%endif
+%if NET
+extern netcmd
+extern netcmd_opt
 %endif
 extern console_write
 extern console_write_cstr
@@ -702,10 +709,16 @@ kernel_main:
     call    write_cstr
     jmp     .repl_loop
 
-.chk_ext:                               ; commands of the optional build
+.chk_ext:                               ; commands of the optional builds
 %if TLOG
     mov     rdi, r12                    ; /tlog ...
     call    tlogcmd
+    test    eax, eax
+    jnz     .repl_loop
+%endif
+%if NET
+    mov     rdi, r12                    ; /net ...
+    call    netcmd
     test    eax, eax
     jnz     .repl_loop
 %endif
@@ -3138,7 +3151,7 @@ parse_cmdline:
     lea     rsi, [rel key_selftest]
     call    str_eq
     test    eax, eax
-%if TLOG
+%if TLOG || NET
     jz      .chk_ext_opt
 %else
     jz      .tok_lp
@@ -3148,12 +3161,17 @@ parse_cmdline:
     mov     [rel opt_selftest], eax
     jmp     .tok_lp
 
+%if TLOG || NET
+.chk_ext_opt:                           ; options of the optional builds (unknown keys are ignored)
 %if TLOG
-.chk_ext_opt:                           ; options of the optional build (unknown keys are ignored)
-%if TLOG
-    lea     rdi, [rel cmd_key_buf]      ; tlog= tlog_wrap=
+    lea     rdi, [rel cmd_key_buf]      ; tlog= tlog_wrap= (and tlog_host= tlog_port= with NET)
     lea     rsi, [rel cmd_val_buf]
     call    tlogcmd_opt
+%endif
+%if NET
+    lea     rdi, [rel cmd_key_buf]      ; ip= gw= nic=
+    lea     rsi, [rel cmd_val_buf]
+    call    netcmd_opt
 %endif
     jmp     .tok_lp
 %endif
@@ -3219,11 +3237,17 @@ msg_repl_help:  db "Chat: /new /sessions /use N /status /tokens"
 %if TLOG
                 db " /tlog"
 %endif
+%if NET
+                db " /net"
+%endif
                 db " /more /clear /think /nothink /bench /clock /turbo /halt /reboot /help", 10
 %else
 msg_repl_help:  db "Interactive Bare-Metal Chat (/status, /tokens"
 %if TLOG
                 db ", /tlog"
+%endif
+%if NET
+                db ", /net"
 %endif
                 db ", /more, /clear, /new, /think, /nothink, /bench, /clock, /turbo, /halt, /reboot, /help)", 10
 %endif

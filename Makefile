@@ -85,15 +85,24 @@ SMP     ?= 16
 RAM     ?= 2G
 CMDLINE ?=
 CHAT_SESSIONS ?= 1
-# TLOG=1: bare-metal kernel with the token log and /tlog (tlog= tlog_wrap= boot options). Built in its
-# own directory; without it the kernel has none of its code.
+# Optional bare-metal features, independent of each other, each built in its own directory; with
+# both off the kernel has none of their code:
+#   TLOG=1  token log and /tlog (tlog= tlog_wrap= boot options)
+#   NET=1   network drivers (PCI cards) and /net (ip= gw=)
 TLOG ?= 0
+NET ?= 0
 
 ifneq ($(words $(CHAT_SESSIONS)),1)
 $(error CHAT_SESSIONS must be one integer from 1 to 4)
 endif
 ifeq ($(filter 1 2 3 4,$(CHAT_SESSIONS)),)
 $(error CHAT_SESSIONS must be an integer from 1 to 4)
+endif
+ifneq ($(words $(NET)),1)
+$(error NET must be 0 or 1)
+endif
+ifeq ($(filter 0 1,$(NET)),)
+$(error NET must be 0 or 1)
 endif
 
 # Host architecture. On x86_64 the targets below build the x86 projects. On
@@ -167,11 +176,14 @@ P2_DIR     := 02-baremetal-os
 ifeq ($(TLOG),1)
 OS_SUFFIX := $(OS_SUFFIX)-tlog
 endif
+ifeq ($(NET),1)
+OS_SUFFIX := $(OS_SUFFIX)-net
+endif
 OS_BUILD   := $(BUILD)/os$(OS_SUFFIX)
 OS_ELF64   := $(OS_BUILD)/asm-llm-os.elf64
 OS_ELF     := $(BUILD)/asm-llm-os$(OS_SUFFIX).elf
 OS_ISO     := $(BUILD)/asm-llm-os$(OS_SUFFIX).iso
-OS_AFLAGS  := -f elf64 -DBARE_METAL -DFAST_Q8=$(FAST_Q8) -DAVX1=$(AVX1) -DSSE2=$(SSE2) -DMAX_CHAT_SESSIONS=$(CHAT_SESSIONS) -DTLOG=$(TLOG) -I$(SHARED_DIR)/ -I$(P2_DIR)/
+OS_AFLAGS  := -f elf64 -DBARE_METAL -DFAST_Q8=$(FAST_Q8) -DAVX1=$(AVX1) -DSSE2=$(SSE2) -DMAX_CHAT_SESSIONS=$(CHAT_SESSIONS) -DTLOG=$(TLOG) -DNET=$(NET) -I$(SHARED_DIR)/ -I$(P2_DIR)/
 ifeq ($(MODEL_ARCH),qwen35)
 OS_AFLAGS  += -DQWEN35=1
 ifneq ($(AVX1)$(SSE2),00)
@@ -200,6 +212,13 @@ ifeq ($(TLOG),1)
 OS_OBJS += $(OS_BUILD)/tlog.o $(OS_BUILD)/tlogcmd.o
 endif
 
+# NET=1 adds the network drivers (shared/net/) and /net (02-baremetal-os/net/)
+NET_CORE    := nic nicutil netstack dhcp
+NET_DRIVERS := virtio_net
+ifeq ($(NET),1)
+OS_OBJS += $(OS_BUILD)/netcmd.o $(OS_BUILD)/pci.o $(foreach m,$(NET_CORE) $(NET_DRIVERS),$(OS_BUILD)/$(m).o)
+endif
+
 # --- Phase 3: Pure x86-64 Mini-GPT Training & Inference Engine (static ELF) ---
 P3_DIR       := 03-minigpt-train
 TRAIN_BUILD  := $(BUILD)/train
@@ -215,7 +234,7 @@ TRAIN_OBJS := \
 	$(TRAIN_BUILD)/tui.o \
 	$(TRAIN_BUILD)/main.o
 
-.PHONY: all inference inference-qwen35 test-math test-q4 check os os-qwen35 os-check os-iso os-iso-dual os-run isa-check train train-check check-all export-check qwen3-8b-check pretok-check clean
+.PHONY: fuzz-net fuzz-net-run all inference inference-qwen35 test-math test-q4 check os os-qwen35 os-check os-iso os-iso-dual os-run isa-check train train-check check-all export-check qwen3-8b-check pretok-check clean
 
 ifneq ($(HOST_ARCH),aarch64)
 
@@ -417,6 +436,18 @@ $(OS_BUILD)/tlog.o: $(SHARED_DIR)/tlog/tlog.asm | $(OS_BUILD)
 	$(NASM) $(OS_AFLAGS) $< -o $@
 
 $(OS_BUILD)/tlogcmd.o: $(P2_DIR)/tlog/tlogcmd.asm $(P2_DIR)/os_constants.inc | $(OS_BUILD)
+	$(NASM) $(OS_AFLAGS) $< -o $@
+
+$(OS_BUILD)/netcmd.o: $(P2_DIR)/net/netcmd.asm | $(OS_BUILD)
+	$(NASM) $(OS_AFLAGS) $< -o $@
+
+$(foreach m,$(NET_CORE),$(OS_BUILD)/$(m).o): $(OS_BUILD)/%.o: $(SHARED_DIR)/net/%.asm | $(OS_BUILD)
+	$(NASM) $(OS_AFLAGS) $< -o $@
+
+$(OS_BUILD)/pci.o: $(SHARED_DIR)/pci/pci.asm | $(OS_BUILD)
+	$(NASM) $(OS_AFLAGS) $< -o $@
+
+$(foreach m,$(NET_DRIVERS),$(OS_BUILD)/$(m).o): $(OS_BUILD)/%.o: $(SHARED_DIR)/net/drivers/%.asm | $(OS_BUILD)
 	$(NASM) $(OS_AFLAGS) $< -o $@
 
 $(foreach m,usb2ps2 xhci xhci_drivers_hid,$(OS_BUILD)/$(m).o): $(OS_BUILD)/%.o: $(SHARED_DIR)/usb/%.asm $(SHARED_DIR)/usb/xhci.inc | $(OS_BUILD)
@@ -2207,6 +2238,31 @@ image-test:
 # without it) and the default against plain BPE, on a fabricated model.
 pretok-check: $(TARGET)
 	$(PYTHON) scripts/test_pretok.py $(TARGET)
+
+# Parser fuzzers for the network stack (shared/net/fuzz/): the real netstack.asm and dhcp.asm are
+# linked into a shared object with a stand-in for the card, and fuzz_net.py drives them
+# through ctypes. `fuzz-net` replays the committed seeds (the CI gate); `fuzz-net-run`
+# mutates them for FUZZ_SECONDS. Needs nasm, ld and python3 only.
+FUZZ_SECONDS ?= 30
+NETFUZZ_DIR  := shared/net/fuzz
+NETFUZZ_SO   := $(BUILD)/netfuzz/libnetfuzz.so
+NETFUZZ_OBJ  := $(addprefix $(BUILD)/netfuzz/,nicshim.o netstack.o dhcp.o)
+
+$(BUILD)/netfuzz/nicshim.o: $(NETFUZZ_DIR)/nicshim.asm
+	mkdir -p $(BUILD)/netfuzz
+	$(NASM) -Werror -f elf64 $< -o $@
+$(BUILD)/netfuzz/%.o: shared/net/%.asm
+	mkdir -p $(BUILD)/netfuzz
+	$(NASM) -Werror -f elf64 $< -o $@
+$(NETFUZZ_SO): $(NETFUZZ_OBJ)
+	ld -shared -Bsymbolic -z noexecstack -o $@ $^
+
+fuzz-net: $(NETFUZZ_SO)
+	NETFUZZ_SO=$(NETFUZZ_SO) python3 $(NETFUZZ_DIR)/fuzz_net.py replay $(NETFUZZ_DIR)/corpus/*
+
+# A failing input is saved in build/netfuzz/.
+fuzz-net-run: $(NETFUZZ_SO)
+	NETFUZZ_SO=$(NETFUZZ_SO) python3 $(NETFUZZ_DIR)/fuzz_net.py run --seconds $(FUZZ_SECONDS) --dir $(BUILD)/netfuzz $(NETFUZZ_DIR)/corpus/*
 
 clean:
 	rm -rf $(BUILD)

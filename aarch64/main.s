@@ -857,6 +857,9 @@ _start:
         add     x10, x10, #1
         b       .Lcsv_num
 .Lcsv_sep:
+        ldr     x12, [x23, #CTX_VOCAB_SIZE]     // reject ids past n_vocab (as x86)
+        cmp     x13, x12
+        b.hs    .Lerr_token_range
         str     w13, [x11, x19, lsl #2]
         add     x19, x19, #1
         ldrb    w12, [x10]
@@ -1037,6 +1040,21 @@ _start:
 .Lerr_prompt_long:
         PUTS    2, msg_err_prompt_long
         mov     x0, #3
+        bl      sys_exit_group
+
+// A --tokens id >= n_vocab would index the embedding out of bounds (as x86)
+.Lerr_token_range:
+        mov     x19, x13
+        PUTS    2, msg_err_token_range
+        mov     x0, #2
+        mov     x1, x19
+        bl      write_u64
+        PUTS    2, msg_err_vocab_is
+        mov     x0, #2
+        ldr     x1, [x23, #CTX_VOCAB_SIZE]
+        bl      write_u64
+        PUTS    2, msg_close_nl
+        mov     x0, #5
         bl      sys_exit_group
 
 .Lerr_cpu:
@@ -6013,6 +6031,8 @@ msg_err_missing_value: .asciz "error: missing value for "
 msg_err_model:  .asciz "error: failed to load .asmbin model\n"
 msg_err_prompt: .asciz "error: empty prompt\n"
 msg_err_prompt_long: .asciz "error: prompt too long: its tokens do not fit in the prompt buffer (the larger of 8192 and -c)\n"
+msg_err_token_range: .asciz "error: --tokens id out of range: "
+msg_err_vocab_is:   .asciz " (vocab size "
 msg_kernel_lbl: .asciz ", kernel="
 msg_q4kernel_lbl: .asciz ", q4="
 msg_err_q4build: .asciz "error: --q4-kernel needs the default fast build (run-time kernel selection)\n"

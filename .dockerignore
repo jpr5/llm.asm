@@ -7,5 +7,6 @@
 !01-qwen3-inference/
 !server/
 !scripts/export_weights.py
+!scripts/atomic_output.py
 !docker/export_weights.sh
 **/__pycache__

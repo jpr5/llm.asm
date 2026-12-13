@@ -6,6 +6,7 @@ datagrams. Written so any kernel in this tree can use it; 02 is the first (`NET=
 
 ```
 dhcp.asm        DHCPv4 client: acquire, renew when the owner next asks (dhcp_refresh)
+tokxfer.asm     blob GET / PUT over UDP (stop-and-wait, 1 KiB chunks); host side is tools/tokhost.py
 netstack.asm    ARP (answers, announces, a 16-entry cache), ICMP echo replies, UDP send and receive
 nic.asm         picks the first card that answers and gives the stack one interface
 drivers/        one file per chip family (below)
@@ -60,20 +61,34 @@ ICMP checksums are checked); no multicast. The address is set by the caller: `ne
 ## Security
 
 For a trusted LAN only. The stack authenticates nothing, and ARP is unauthenticated, as everywhere.
+Token logs (the conversation) cross the network readable. `tokxfer` takes replies only from the
+configured host and port, which a forged source address defeats; `tools/tokhost.py` listens on 127.0.0.1
+unless given `--bind ADDR`, and refuses to listen on every interface without `--allow ADDR`.
+Every transfer carries a 24-bit id that the host echoes: a late reply to an earlier transfer (same key and
+offset) is not taken for an answer, and the host stages each upload under its own id, so two clients, or an
+old and a new upload, never mix their chunks and a replayed chunk of an old upload cannot replace a newer blob.
+The id is not a secret (it travels in clear text); it keeps honest peers apart, it does not authenticate.
 With DHCP, whoever answers first chooses the address and the gateway; replies are taken only from the
 server that was asked, which a forged source address defeats.
 Malformed frames and DHCP messages are fuzzed in CI (`make fuzz-net`, `make fuzz-net-run`; see
-`shared/net/fuzz/`). `netstack.asm` and `dhcp.asm` are linked unchanged into a shared object with a stand-in for the
-card, and `fuzz_net.py` drives them through `ctypes`. The 0xff-filled receive buffer, the guard page after every buffer
+`shared/net/fuzz/`). `netstack.asm`, `dhcp.asm` and `tokxfer.asm` are linked unchanged into a shared object with a
+stand-in for the card, and `fuzz_net.py` drives them through `ctypes`. The 0xff-filled receive buffer, the guard page after every buffer
 it hands out, and a strict reading of each frame and each DHCP option walk (written in Python from the rules above)
 decide the result: a reply, a queued datagram or a lease that the strict reading does not allow fails the run. Seeds
 cover a header length under 5, a total length beyond the frame, a UDP length under 8, an option running past the end,
-an option 54 that names another server, a zero-length frame, and unusable addresses, masks and gateways. Taking out
+an option 54 that names another server, a zero-length frame, unusable addresses, masks and gateways, and for
+`tokxfer` a total larger than the buffer, a chunk longer than its datagram, a second chunk that runs past the total,
+and a reply with a bad magic or a short header. Taking out
 any one of eight checks (the IP total length against the frame, the UDP length against the IP length, the end of an
 option, the transaction id, and the address, mask, gateway-on-network and gateway-is-not-us tests) makes the replay
-fail. Four more (`ihl >= 20`, `udp length < 8`, the option header bound, the 240-byte minimum) have a second check
+fail, and so does each of the three `tokxfer` length checks (total against the buffer, chunk against the datagram,
+chunk against the total) and the transfer id comparison (seeds whose reply carries another id). Four more (`ihl >= 20`, `udp length < 8`, the option header bound, the 240-byte minimum) have a second check
 behind them, so removing one alone changes nothing a test can see.
 The drivers' descriptor handling is only read, not fuzzed.
+
+## nettest
+
+`make nettest` builds a boot image that only tests the network (no model): [nettest/README.md](nettest/README.md). It links the drivers in `NET_DRIVERS`, so it follows the tree as drivers are added.
 
 ## Testing without hardware
 
@@ -88,3 +103,5 @@ CI boots the `NET=1` kernel in QEMU on a virtio-net card with user-mode networki
 fewer than 16 receive or 8 transmit entries) cannot be tested: QEMU's `rx_queue_size` and `tx_queue_size` start
 at 256. They, the 64-bit BAR path (SeaBIOS puts the BARs below 4 GiB) and out-of-order transmit completion
 were checked by reading the code only.
+
+The `TLOG=1 NET=1` kernel is tested the same way (`scripts/test_qemu_boot.py tlog`): after one chat turn, `/tlog send` stores the log on `tools/tokhost.py`, which runs on the CI machine and is reached through QEMU's `10.0.2.2`. The test checks that the stored blob is the log (a `TLG1` header and the same ids that `/tlog dump` prints), and that `/tlog load` appends them again.

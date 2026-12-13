@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Write the replay seeds for fuzz_net.c into corpus/ (run from this directory).
+"""Write the replay seeds for fuzz_net.py into corpus/ (run from this directory).
 
 Each file is: mode byte, size byte for net_udp_recv's buffer, then the message
-(see the top of fuzz_net.c). The files are committed; this script says what each is."""
+(see the top of fuzz_net.py). The files are committed; this script says what each is."""
 import os, struct
 
 OUT = "corpus"
@@ -72,6 +72,11 @@ def opts(typ=2, server=SRV, mask=bytes([255, 255, 255, 0]), gw=SRV, lease=3600, 
     return o + tail
 
 
+def tkxf(typ=3, total=100, n=100, data=None, magic=b"TKXF", tid=b"\0\0\0"):
+    data = bytes(range(256)) * 5 if data is None else data
+    return magic + bytes([typ]) + tid + struct.pack("<IIII", 0, 0, total, n) + data[:n if n < 1500 else 1500]
+
+
 seeds = {
     # ---- mode 0: Ethernet frames for net_poll ----
     "frame_zero_len": b"",
@@ -115,6 +120,27 @@ seeds = {
     "dhcp_lease_zero": b"\x01\0" + dhcp(opts(lease=0)),
     # ---- mode 2: the same message with nothing patched (wrong transaction id and address) ----
     "dhcp_raw_good": b"\x02\0" + dhcp(opts()),
+    # ---- mode 3: tokxfer fetching a blob; mode 4: tokxfer storing one (byte 1 sets the buffer size) ----
+    "tok_fetch_one_chunk": b"\x03\x7f" + tkxf(),
+    "tok_fetch_two_chunks": b"\x03\x7f" + tkxf(total=2048, n=1024),
+    "tok_fetch_none": b"\x03\x7f" + tkxf(typ=4),
+    "tok_fetch_total_zero": b"\x03\x7f" + tkxf(total=0, n=0),
+    "tok_fetch_len_past_datagram": b"\x03\x7f" + tkxf(total=100, n=1000, data=bytes(10)),
+    "tok_fetch_len_past_datagram_in_total": b"\x03\x7f" + tkxf(total=2000, n=1000, data=bytes(10)),
+    "tok_fetch_second_chunk_past_total": b"\x03\x25" + tkxf(total=1481, n=1024),
+    "tok_fetch_chunk_over_1024": b"\x03\x7f" + tkxf(total=2800, n=1400, data=bytes(range(256)) * 6),
+    "tok_fetch_total_over_buffer": b"\x03\x01" + tkxf(total=6000, n=1024),
+    "tok_fetch_total_huge": b"\x03\x7f" + tkxf(total=0xFFFFFFF0, n=100),
+    "tok_fetch_len_huge": b"\x03\x7f" + tkxf(total=100, n=0xFFFFFFFF, data=bytes(8)),
+    "tok_fetch_bad_magic": b"\x03\x7f" + tkxf(magic=b"TKXG"),
+    "tok_fetch_runt": b"\x03\x7f" + tkxf()[:10],
+    # a reply that carries another transfer's id (the fuzzer leaves a nonzero id as it is): not an answer
+    "tok_fetch_stale_id": b"\x03\x7f" + tkxf(tid=b"\x01\x02\x03"),
+    "tok_fetch_stale_id_none": b"\x03\x7f" + tkxf(typ=4, tid=b"\x01\0\0"),
+    "tok_store_stale_id": b"\x04\x01" + tkxf(typ=5, total=0, n=0, tid=b"\0\0\x80"),
+    "tok_store_small": b"\x04\x01" + tkxf(typ=5, total=0, n=0),
+    "tok_store_five_chunks": b"\x04\x7f" + tkxf(typ=5, total=0, n=0),
+    "tok_store_runt": b"\x04\x7f" + tkxf()[:6],
 }
 
 os.makedirs(OUT, exist_ok=True)

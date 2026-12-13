@@ -11,6 +11,8 @@ QEMU boot smoke test for the asm-llm bare-metal OS (Phase 2), driven over serial
   samp     : check the sampling, /system and /stats commands (no generation).
   net      : NET=1 kernel (--kernel build/asm-llm-os-net.elf) on a virtio-net card with
              QEMU user-mode networking: get a DHCP lease and check the /net output.
+  tlog     : TLOG=1 NET=1 kernel (--kernel build/asm-llm-os-tlog-net.elf): the same card, and
+             /tlog send, /tlog load against tools/tokhost.py running here; checks the stored blob.
 
 Boots either -kernel/-initrd (default) or a GRUB ISO (--iso). Uses KVM when
 available (--accel kvm, -cpu host), TCG (--accel tcg, -cpu max; very slow),
@@ -59,10 +61,10 @@ def build_cmd(a):
             cmd += ["-append", f'prompt="{a.prompt}" max_tokens={a.max_tokens} think=0 shutdown=1{raw}']
         elif a.mode in ("single", "sessions", "hist"):
             cmd += ["-append", f"max_tokens={a.max_tokens} print_tokens=1"]
-        elif a.mode == "net":
+        elif a.mode in ("net", "tlog"):
             cmd += ["-append", f"max_tokens={a.max_tokens}",
                     "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"]
-    if a.mode in ("single", "sessions", "hist", "net"):
+    if a.mode in ("single", "sessions", "hist", "net", "tlog"):
         cmd += [
             "-display", "none", "-no-reboot", "-monitor", "none", "-serial", "stdio",
             "-device", "isa-debug-exit,iobase=0x501,iosize=0x02",
@@ -234,6 +236,54 @@ def run_net_test(cmd, timeout):
         if want not in out:
             raise AssertionError(f"{label}: {want!r} not in the reply to {line!r}: {out!r}")
         print(f"[test] PASS: {label}")
+    return buf, time.time() - t0, rc
+
+
+def run_tlog_test(cmd, timeout):
+    """/tlog send and /tlog load against the real tools/tokhost.py, through QEMU's 10.0.2.2.
+
+    One chat turn gives the log its tokens. The ids that /tlog dump prints must be the ids tokhost
+    stored (a TLG1 header, then u32 ids), and /tlog load must append them again."""
+    import socket
+    import struct
+    import tempfile
+    tokhost = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools", "tokhost.py")
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    t0 = time.time()
+    with tempfile.TemporaryDirectory() as store:
+        host = subprocess.Popen([sys.executable, tokhost, "--dir", store, "--port", str(port)],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:
+            if b"tokhost: udp/127.0.0.1" not in host.stdout.readline():
+                raise AssertionError("tokhost did not start")
+            lines = ["hello", "/tlog dump", "/net ip=dhcp", "/net start", f"/tlog host=10.0.2.2 port={port}",
+                     "/tlog send", "/tlog load", "/tlog dump"]
+            buf, outs, rc = run_repl(cmd, timeout, lines)
+            ids = lambda out: [int(x) for x in re.findall(rb"\d+", re.search(rb"\d+(?:,\d+)+", out).group(0))]
+            before, after = ids(outs[1]), ids(outs[7])
+            if b"Address: 10.0.2.15" not in outs[3]:
+                raise AssertionError(f"/net start did not get the lease: {outs[3]!r}")
+            m = re.search(rb"Sending (\d+) tokens to 10\.0\.2\.2:%d \.\.\. done\." % port, outs[5])
+            if not m or int(m.group(1)) != len(before):
+                raise AssertionError(f"/tlog send: {outs[5]!r} (the log holds {len(before)} tokens)")
+            print(f"[test] PASS: /tlog send sent all {len(before)} tokens")
+            blobs = [f for f in os.listdir(store) if f.endswith(".tok")]
+            if len(blobs) != 1:
+                raise AssertionError(f"tokhost holds {blobs!r}, expected one blob")
+            blob = open(os.path.join(store, blobs[0]), "rb").read()
+            n = len(before)
+            if len(blob) != 16 + 4 * n or blob[:4] != b"TLG1" or list(struct.unpack(f"<{n}I", blob[16:])) != before:
+                raise AssertionError(f"the blob on the host is not the log: {len(blob)} bytes, header {blob[:4]!r}")
+            print("[test] PASS: the blob tokhost stored is the log (TLG1 header, the same ids)")
+            if b"done" not in outs[6] or after != before + before:
+                raise AssertionError(f"/tlog load: {outs[6]!r}; the log now holds {len(after)} tokens, expected {2 * n}")
+            print("[test] PASS: /tlog load appended the ids it fetched")
+        finally:
+            host.kill()
+            host.wait()
+            host.stdout.close()
     return buf, time.time() - t0, rc
 
 
@@ -417,7 +467,7 @@ def run_samp_test(cmd, timeout):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("mode", choices=["banner", "gen", "single", "sessions", "samp", "hist", "net"])
+    ap.add_argument("mode", choices=["banner", "gen", "single", "sessions", "samp", "hist", "net", "tlog"])
     ap.add_argument("--kernel", default="build/asm-llm-os.elf")
     ap.add_argument("--model", default="models/qwen3-0.6b-q8_0.asmbin")
     ap.add_argument("--iso", help="boot this GRUB ISO instead of -kernel/-initrd (banner mode only)")
@@ -457,8 +507,8 @@ def main():
 
     cmd = build_cmd(a)
     print("CMD:", " ".join(cmd), flush=True)
-    if a.mode in ("samp", "net"):
-        buf, elapsed, rc = (run_samp_test if a.mode == "samp" else run_net_test)(cmd, timeout)
+    if a.mode in ("samp", "net", "tlog"):
+        buf, elapsed, rc = {"samp": run_samp_test, "net": run_net_test, "tlog": run_tlog_test}[a.mode](cmd, timeout)
         if a.log:
             with open(a.log, "wb") as f:
                 f.write(buf)

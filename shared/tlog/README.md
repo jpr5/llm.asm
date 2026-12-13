@@ -11,10 +11,13 @@ tlog_put(ring, toks, n, wrap, headroom)   append; returns the notices raised (fu
 tlog_clear(ring)         empty one ring (counts and notices restart); returns what it held
 tlog_print_stat(ring, wrap)   how many held, recorded, dropped
 tlog_print_dump(ring)    the kept tokens, oldest first, one comma separated line
+tlog_info(ring)          NET=1: kept, recorded, dropped as numbers
+tlog_export(ring, dst, cap)   NET=1: copy the kept tokens, oldest first
 ```
 
 The module owns the rings only. Options (`tlog=KiB`, `tlog_wrap`), the commands and the notices belong
 to the kernel: for 02 that is `02-baremetal-os/tlog/`, built with `make os TLOG=1`.
 
-Features built on the log, such as a search over it or moving it off the machine, need only the
-ring: they get a read accessor here and their command file under `02-baremetal-os/tlog/`.
+Anything that wants the history reads it with `tlog_export` (a flat array of token ids, oldest
+first). That is the hook for features built on the log, such as a search over it: they need the ring,
+not the transfer code.

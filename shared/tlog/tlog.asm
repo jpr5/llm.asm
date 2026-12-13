@@ -26,6 +26,13 @@
 ;            empties the ring: kept, recorded and dropped counts and the notices go
 ;            back to zero (the buffer and its size stay). rax = tokens that were
 ;            kept and are now gone; 0 when the log is off
+;   NET=1 builds only:
+;   uint64 tlog_info(uint32 ring /*edi*/)
+;            rax = tokens kept, rdx = tokens recorded in all, rcx = tokens not
+;            recorded (ring full); all 0 when the log is off
+;   uint64 tlog_export(uint32 ring /*edi*/, uint32 *dst /*rsi*/, uint64 cap /*rdx*/)
+;            copies the kept tokens, oldest first, into dst (at most cap of
+;            them); rax = tokens copied
 ; ============================================================================
 
 global tlog_setup
@@ -33,6 +40,13 @@ global tlog_put
 global tlog_print_stat
 global tlog_print_dump
 global tlog_clear
+%ifndef NET
+%define NET 0
+%endif
+%if NET
+global tlog_info
+global tlog_export
+%endif
 extern sys_mmap_anon
 extern sys_write_all
 extern write_cstr
@@ -349,6 +363,73 @@ tlog_print_dump:
     pop     rbx
     ret
 
+%if NET                                 ; accessors for the network dump (02 NET=1)
+; ---------------------------------------------------------------------------
+tlog_info:
+    sub     rsp, 8                      ; keep the stack 16-byte aligned at calls
+    xor     ecx, ecx
+    xor     edx, edx
+    mov     r8, [rel g_tlog_cap]
+    test    r8, r8
+    jz      .off
+    call    ring_ptr                    ; clobbers rcx
+    test    rax, rax
+    jz      .off                        ; no ring for this session
+    mov     rdx, [rax + TL_TOTAL]
+    mov     rcx, [rax + TL_DROP]
+    mov     rax, rdx
+    cmp     rax, r8
+    cmova   rax, r8                     ; kept = min(total, capacity)
+    add     rsp, 8
+    ret
+.off:
+    xor     eax, eax
+    add     rsp, 8
+    ret
+
+tlog_export:
+    push    rbx
+    mov     r9, [rel g_tlog_cap]
+    test    r9, r9
+    jz      .none
+    call    ring_ptr                    ; rax = ring, clobbers rcx
+    test    rax, rax
+    jz      .none
+    mov     r8, rax
+    mov     rax, [r8 + TL_TOTAL]
+    xor     ebx, ebx                    ; index of the oldest kept token
+    cmp     rax, r9
+    jb      .kept
+    mov     rbx, [r8 + TL_HEAD]         ; full: the oldest sits at head
+    mov     rax, r9
+.kept:
+    cmp     rax, rdx
+    cmova   rax, rdx                    ; at most what the caller has room for
+    mov     r11, rax                    ; result
+    mov     rcx, rax
+    mov     r10, [r8 + TL_BUF]
+    test    rcx, rcx
+    jz      .ret
+.cp:
+    mov     eax, [r10 + rbx*4]
+    mov     [rsi], eax
+    add     rsi, 4
+    inc     rbx
+    cmp     rbx, r9
+    jb      .nw
+    xor     ebx, ebx
+.nw:
+    dec     rcx
+    jnz     .cp
+.ret:
+    mov     rax, r11
+    pop     rbx
+    ret
+.none:
+    xor     eax, eax
+    pop     rbx
+    ret
+%endif
 
 section .rodata
 msg_off:   db "Token log: off (boot option tlog=<KiB>, now 0 or no memory)", 10, 0

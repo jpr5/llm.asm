@@ -7,14 +7,16 @@
 ; /tlog commands. The kernel keeps one hook for each of those and nothing else. /clear leaves
 ; the log alone: it is the history, not the context.
 ;
-; /tlog                       what the current session's log holds
+; /tlog                       what the current session's log holds (and, in NET builds, where
+;                             /tlog send goes)
 ; /tlog dump                  the kept tokens, oldest first, one comma separated line
 ; /tlog wrap, /tlog nowrap    overwrite the oldest when full, or stop recording (all sessions)
 ; /tlog clear                 shows what it holds and asks for /tlog clear yes, which empties
 ;                             the current session's log
+; With NET=1 as well, in tlognet.asm: /tlog send, /tlog load, /tlog host=a.b.c.d port=N
 ;
-; A new log feature goes in its own file next to this one with an entry point that takes the
-; line and returns 1 if it handled it, and one more check in tlogcmd below.
+; A new log feature goes in its own file next to this one with an entry point like tlognet_cfg
+; (line in, 1 out if it handled it) and one more check in tlogcmd below.
 ;
 ; API (System V, callee-saved rbx rbp r12-r15 preserved)
 ;   void tlogcmd_init(uint64 headroom /*rdi*/)
@@ -22,7 +24,8 @@
 ;            headroom = tokens one more turn can add (2 * max_tokens + ctx), for the
 ;            "nearly full" notice
 ;   int  tlogcmd_opt(const char *key /*rdi*/, const char *val /*rsi*/)
-;            a boot option: tlog, tlog_wrap. eax = 1 taken, 0 not ours
+;            a boot option: tlog, tlog_wrap; with NET=1 also tlog_host / tlog_port.
+;            eax = 1 taken, 2 bad value, 0 not ours
 ;   void tlog_append(const uint32 *toks /*rdi*/, uint64 count /*rsi*/)
 ;            records into the current session's ring and prints what tlog_put reports
 ;   int  tlogcmd(char *line /*rdi*/)
@@ -31,6 +34,9 @@
 
 %include "os_constants.inc"
 
+%ifndef NET
+%define NET 0
+%endif
 %ifndef MAX_CHAT_SESSIONS
 %define MAX_CHAT_SESSIONS 1
 %endif
@@ -55,6 +61,13 @@ extern tlog_print_stat
 extern tlog_print_dump
 %if MAX_CHAT_SESSIONS > 1
 extern current_session
+%endif
+%if NET
+extern tlognet_opt
+extern tlognet_send
+extern tlognet_load
+extern tlognet_cfg
+extern tlognet_show
 %endif
 
 section .text
@@ -106,7 +119,13 @@ tlogcmd_opt:
     mov     eax, 1
     jmp     .r
 .other:
+%if NET
+    mov     rdi, rbx
+    mov     rsi, r12
+    call    tlognet_opt                 ; tlog_host, tlog_port
+%else
     xor     eax, eax
+%endif
 .r: add     rsp, 8
     pop     r12
     pop     rbx
@@ -242,12 +261,39 @@ tlogcmd:
     call    str_eq
     test    eax, eax
     jz      .c6
-    mov     edi, 1                      ; bare /tlog: usage, then the state
+    mov     edi, 1                      ; bare /tlog: usage, then the state (as /net does)
     lea     rsi, [rel msg_tlog_usage]
     call    write_cstr
     call    tlog_stat
+%if NET
+    call    tlognet_show                ; and where /tlog send goes
+%endif
     jmp     .yes
 .c6:
+%if NET
+    mov     rdi, rbx
+    lea     rsi, [rel cmd_send]
+    call    str_eq
+    test    eax, eax
+    jz      .c7
+    call    tlog_cur
+    call    tlognet_send
+    jmp     .yes
+.c7:
+    mov     rdi, rbx
+    lea     rsi, [rel cmd_load]
+    call    str_eq
+    test    eax, eax
+    jz      .c8
+    call    tlog_cur
+    call    tlognet_load
+    jmp     .yes
+.c8:
+    mov     rdi, rbx                    ; /tlog host=a.b.c.d port=N
+    call    tlognet_cfg
+    test    eax, eax
+    jnz     .yes
+%endif
     cmp     byte [rbx + 5], 0           ; any other "/tlog ..." is a mistake, not chat
     je      .usage
     cmp     byte [rbx + 5], ' '
@@ -277,12 +323,24 @@ cmd_wrap:       db "/tlog wrap", 0
 cmd_nowrap:     db "/tlog nowrap", 0
 cmd_clear:      db "/tlog clear", 0
 cmd_clear_yes:  db "/tlog clear yes", 0
+%if NET
+cmd_send:       db "/tlog send", 0
+cmd_load:       db "/tlog load", 0
+%endif
 msg_tlog_stop:  db "[tlog] token log full: new tokens are not recorded. /tlog wrap overwrites the oldest instead, or raise tlog=KiB", 10, 0
 msg_tlog_near:  db "[tlog] token log nearly full: less than one more turn fits. /tlog dump saves it, /tlog wrap overwrites the oldest, or raise tlog=KiB", 10, 0
 msg_tlog_over:  db "[tlog] token log full: overwriting the oldest tokens", 10, 0
 msg_tlog_oom:   db "Token log: not enough memory, disabled", 10, 0
+%if NET
+msg_tlog_clear_ask: db "This empties the current session's token log; what it holds is lost unless /tlog send or /tlog dump saved it. Type /tlog clear yes to do it.", 10, 0
+%else
 msg_tlog_clear_ask: db "This empties the current session's token log; what it holds is lost unless /tlog dump saved it. Type /tlog clear yes to do it.", 10, 0
+%endif
+%if NET
+msg_tlog_usage: db "Usage: /tlog [dump|wrap|nowrap|clear|send|load] or /tlog [host=a.b.c.d] [port=N]", 10, 0
+%else
 msg_tlog_usage: db "Usage: /tlog [dump|wrap|nowrap|clear]", 10, 0
+%endif
 msg_tlog_cleared1: db "Token log cleared (", 0
 msg_tlog_cleared2: db " tokens dropped).", 10, 0
 

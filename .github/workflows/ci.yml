@@ -19,6 +19,19 @@ permissions:
   contents: read
 
 jobs:
+  arm64-kernels:
+    name: ARMv8-A math and Q8_0 (Cortex-A72, QEMU)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install AArch64 binutils and user-mode emulator
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends binutils-aarch64-linux-gnu qemu-user python3-numpy
+      - name: Check the baseline kernels against NumPy
+        run: make -C shared/arm64 test
+
   # Build every phase and smoke-test Zero-App OS. No model needed.
   build:
     name: build (all phases)
@@ -167,6 +180,15 @@ jobs:
       - name: Build the OS kernel with networking (NET=1)
         run: make os NET=1
 
+      - name: Build the OS kernel with the token log (TLOG=1)
+        run: make os TLOG=1
+
+      - name: Build the OS kernel with the token log over the network (TLOG=1 NET=1)
+        run: make os TLOG=1 NET=1
+
+      - name: Build the network test image (make nettest)
+        run: make nettest
+
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
@@ -240,6 +262,12 @@ jobs:
         run: |
           python3 scripts/test_qemu_boot.py net --accel kvm --kernel build/asm-llm-os-net.elf \
             --model "$MODEL" --ram "$RAM" --log "build/ci-logs/net-$SIZE.log"
+
+      - name: Token log over the network (/tlog send and /tlog load against tools/tokhost.py)
+        if: matrix.size == '0.6b' && matrix.quant == 'q8_0'
+        run: |
+          python3 scripts/test_qemu_boot.py tlog --accel kvm --kernel build/asm-llm-os-tlog-net.elf \
+            --model "$MODEL" --ram "$RAM" --log "build/ci-logs/tlog-$SIZE.log"
 
       - name: Build the GRUB ISO and boot it
         if: matrix.size == '0.6b' && matrix.quant == 'q8_0'

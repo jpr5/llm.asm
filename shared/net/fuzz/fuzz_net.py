@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fuzz the real netstack.asm and dhcp.asm with hostile frames (no C compiler needed).
+"""Fuzz the real netstack.asm, dhcp.asm and tokxfer.asm with hostile frames (no C compiler needed).
 
 The NASM modules are linked unchanged into a shared object (nicshim.asm stands in for the card and
 calls back into this script); ctypes drives them. An input is one mode byte, one size byte, then
@@ -10,13 +10,17 @@ the message:
           address patched to ours so the options reach the parser; it answers our DISCOVER as the
           offer and our REQUEST as the ACK
   mode 2  the same, but the transaction id and address are not patched: nothing may come of it
-  (the size byte: the buffer given to net_udp_recv)
+  mode 3  tokxfer fetching a blob: the message is the host's reply (24-byte header, data), repeated
+          for every request with our key and offset patched in
+  mode 4  tokxfer storing a blob: every PUT is acknowledged
+  (the size byte: the buffer given to net_udp_recv / tok_fetch / tok_store)
 
 The NASM code cannot be seen by a Python or ASan oracle, so the checks are: a guard page after every
 buffer handed out (a read or write past it kills the process with SIGSEGV), a 0xff-filled receive
 buffer, a hang (SIGALRM), and a strict reading of each input written here from the documented rules:
-a frame must give exactly the reply or the queued datagram that reading allows, and a lease must have
-the address, mask, gateway and lease time that the ACK's options give.
+a frame must give exactly the reply or the queued datagram that reading allows, a lease must have
+the address, mask, gateway and lease time that the ACK's options give, a fetch must give the total
+the host named and the data it sent, a store must have sent chunks that cover the blob.
 
   fuzz_net.py replay FILE...             run the inputs once (FUZZ_NET_VERBOSE=1 shows what each did)
   fuzz_net.py run [--seconds N] [--seed S] [--dir D] [FILE...]
@@ -41,12 +45,17 @@ COOKIE = b"\x63\x82\x53\x63"
 lib = ctypes.CDLL(os.path.abspath(LIB))
 libc = ctypes.CDLL(None, use_errno=True)
 libc.mprotect.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+HAVE_TOK = hasattr(lib, "tok_fetch")
 for name in ("net_init", "net_udp_bind", "net_poll", "net_udp_recv", "dhcp_acquire"):
     getattr(lib, name).restype = ctypes.c_int
 lib.net_init.argtypes = [ctypes.c_uint32] * 4
 lib.net_udp_bind.argtypes = [ctypes.c_uint32]
 lib.net_udp_recv.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
 lib.dhcp_acquire.argtypes = [ctypes.c_uint32]
+if HAVE_TOK:
+    lib.tokxfer_init.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+    lib.tok_fetch.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32]
+    lib.tok_store.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32]
 
 
 def sym(name):
@@ -110,7 +119,9 @@ class Card:
         self.last_tx = b""
         self.cur_rx = b""
         self.ack = b""
+        self.put_end = 0
         self.error = None
+        self.stale = False
 
     def nic_send(self, frame, n):
         try:
@@ -118,6 +129,12 @@ class Card:
             if n < 1 or n > 1514:
                 bad("nic_send length", n)
             self.sent += 1
+            if self.mode == 4 and n >= 66 and f[12:14] == b"\x08\x00" and f[23] == 17 and f[42:46] == b"TKXF" and f[46] == 2:
+                off, ln = u32(f, 54), u32(f, 62)
+                if ln > 1024 or n != 66 + ln:
+                    bad("PUT chunk longer than 1024 bytes or not as long as it says", ln, n)
+                if off == self.put_end:
+                    self.put_end += ln                      # in order, as stop-and-wait sends them
             if n >= 42 and f[12:14] == b"\x08\x00" and f[23] == 1:
                 hl = (f[14] & 15) * 4
                 if f[14 + hl] == 0 and self.mode == 0:      # an echo reply holds only bytes of its request
@@ -153,6 +170,8 @@ class Card:
             self.answered = True
             self.cur_rx = msg
             return msg
+        if m >= 3:
+            return self._next_tok()
         t = self.last_tx
         if self.answered or len(t) < 285:
             return None
@@ -175,6 +194,26 @@ class Card:
             self.matched = True                             # a message that is ours
         return frame_udp(True, 67, 68, bytes(d))
 
+    def _next_tok(self):
+        t = self.last_tx
+        if self.answered or len(t) < 42:
+            return None
+        if t[12:14] == b"\x08\x06" and t[21] == 1:          # who has the host's address: it does
+            self.answered = True
+            return (ME_MAC + SRV_MAC + b"\x08\x06" + b"\0\1\x08\0\6\4\0\2" + SRV_MAC + SRV_IP + ME_MAC + ME_IP).ljust(60, b"\0")
+        if len(t) >= 66 and t[12:14] == b"\x08\x00" and t[23] == 17 and t[42:46] == b"TKXF":
+            d = bytearray(self.msg[:1472])
+            if len(d) >= 16:
+                d[8:16] = t[50:58]                          # our key and offset
+                if d[5:8] == b"\0\0\0":
+                    d[5:8] = t[47:50]                       # and the id of this transfer
+                else:
+                    self.stale = True                       # a seed that carries another id: a late reply
+            if self.mode == 4 and len(d) >= 5:
+                d[4] = 5                                    # every PUT is acknowledged
+            self.answered = True
+            return frame_udp(False, 5555, 5556, bytes(d))
+        return None
 
 
 def csum16(b):
@@ -294,7 +333,7 @@ def run_one(data):
     global result, sent
     if len(data) < 2:
         return
-    mode = data[0] % 3
+    mode = data[0] % (5 if HAVE_TOK else 3)
     msg = data[2:2 + 1600]
     card.reset(mode, msg)
     signal.alarm(10)                                         # a hang is a failure too
@@ -330,6 +369,35 @@ def run_one(data):
                     if len(card.ack) < 240:
                         bad("a lease was taken from an ACK shorter than a BOOTP message", len(card.ack))
                     check_options(card.ack)
+        else:
+            lib.net_init(0x3209090A, 0x0109090A, 0x00FFFFFF, 1)
+            lib.tokxfer_init(0x0109090A, 5555)
+            size = (data[1] & 0x7F) * 40 + 1
+            g = Guarded(size)
+            if mode == 3:
+                r = result = lib.tok_fetch(g.addr, size, 0x544C0000)
+                if r > size:
+                    bad("tok_fetch returned more than the buffer", r, size)
+                if card.stale and r >= 0:
+                    bad("tok_fetch took a reply that carries another transfer's id", r)
+                if r > 0:
+                    total = u32(msg, 16) if len(msg) >= 24 else -1
+                    if r != total:
+                        bad("tok_fetch's length is not the total the host gave", r, total)
+                    ln = u32(msg, 20)
+                    if ln == 0 or ln > len(msg) - 24:
+                        bad("tok_fetch took a chunk the reply did not hold", ln, len(msg))
+                    got = g.read(r)
+                    if got != (msg[24:24 + ln] * (r // ln + 1))[:r]:
+                        bad("tok_fetch stored bytes that are not the host's data", r)
+            else:
+                ctypes.memset(g.addr, 7, size)
+                r = result = lib.tok_store(g.addr, size, 0x544C0000)
+                if card.stale and r == 0:
+                    bad("tok_store took an ACK that carries another transfer's id")
+                if r == 0 and card.put_end != size:
+                    bad("tok_store said stored, but the chunks sent do not cover the blob", card.put_end, size)
+            g.close()
         sent = card.sent
     finally:
         signal.alarm(0)
@@ -338,7 +406,9 @@ def run_one(data):
 
 
 def describe(data):
-    mode = data[0] % 3 if len(data) > 1 else 0
+    mode = data[0] % (5 if HAVE_TOK else 3) if len(data) > 1 else 0
+    if mode >= 3:
+        return "mode %d: result %d, sent %d" % (mode, result, sent)
     if mode:
         if result:
             return "mode %d: refused (%d), sent %d" % (mode, result, sent)

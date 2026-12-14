@@ -1,0 +1,13 @@
+# NVIDIA's GSP firmware for TIE's GPU images, taken unmodified from NVIDIA's
+# Linux driver package. scripts/gpu/firmware.sh downloads the package, checks
+# it and the files below against these sizes and sha256 sums, and nothing
+# else. The firmware is NVIDIA's, under the licence extracted beside it, not
+# this repository's MIT licence; it is never committed here.
+#
+# version VERSION
+# run     URL BYTES SHA256          (the driver package)
+# file    PATH BYTES SHA256         (inside the package, kept)
+version 610.43.02
+run https://download.nvidia.com/XFree86/Linux-x86_64/610.43.02/NVIDIA-Linux-x86_64-610.43.02.run 461616501 3034a054bb4cdf7752ff8dc272564cb105513804bff53538945901b16ca77463
+file firmware/gsp_ga10x.bin 84277400 00da3fd9b41db8afd661c9dcec2a32a31d3c14b93e6d7112d4fb3f46876525ce
+file LICENSE 22653 c692fb14ad4f499c6aee1b9e144e6905148c420e6225b17cb2937366c1e507ad

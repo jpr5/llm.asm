@@ -1,0 +1,84 @@
+#!/bin/sh
+# firmware.sh fetch [RUN] -- NVIDIA's GSP firmware and its licence, unmodified,
+#   into build/gpu/firmware/VERSION/, checked against gpu/firmware.pins. Does
+#   nothing when the files there already match. Otherwise downloads NVIDIA's
+#   driver package (or takes RUN, a local copy of it), checks it, and extracts
+#   it with its own extractor.
+# firmware.sh install ESP -- put them on a FAT EFI system partition (mtools
+#   image syntax, such as disk.img@@1M): /GSP.DAT (the name the GPU loader
+#   reads), /NVIDIA/LICENSE.txt and /NVIDIA/README.txt. Reads them back.
+# firmware.sh test -- install onto a scratch FAT image and check it.
+set -eu
+top=$(cd "$(dirname "$0")/../.." && pwd)
+pins=$top/gpu/firmware.pins
+version=$(awk '$1 == "version" { print $2 }' "$pins")
+out=$top/build/gpu/firmware/$version
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+sha() {
+	if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
+}
+matches() { # PATH BYTES SHA256
+	[ -f "$1" ] && [ "$(wc -c < "$1" | tr -d ' ')" = "$2" ] && [ "$(sha "$1")" = "$3" ]
+}
+files() { awk '$1 == "file" { print $2, $3, $4 }' "$pins"; }
+have() {
+	files | while read -r f n h; do matches "$out/${f##*/}" "$n" "$h" || exit 1; done
+}
+
+fetch() {
+	if have; then echo "firmware: $out matches gpu/firmware.pins"; return; fi
+	read -r url n h <<EOF
+$(awk '$1 == "run" { print $2, $3, $4 }' "$pins")
+EOF
+	run=${1:-}
+	if [ -z "$run" ]; then
+		run=$tmp/${url##*/}
+		echo "firmware: downloading $url"
+		curl -fsSL --retry 3 -o "$run" "$url"
+	fi
+	matches "$run" "$n" "$h" || { echo "firmware.sh: $run is not the pinned package ($n bytes, sha256 $h)" >&2; exit 1; }
+	sh "$run" --extract-only --target "$tmp/x" > "$tmp/extract.log" 2>&1 ||
+		{ tail -5 "$tmp/extract.log" >&2; echo "firmware.sh: extracting $run failed" >&2; exit 1; }
+	mkdir -p "$out"
+	files | while read -r f n h; do
+		matches "$tmp/x/$f" "$n" "$h" || { echo "firmware.sh: $f in the package does not match its pin" >&2; exit 1; }
+		cp "$tmp/x/$f" "$out/"
+	done
+	have || { echo "firmware.sh: $out does not match gpu/firmware.pins" >&2; exit 1; }
+	echo "firmware: $out (NVIDIA $version, checked)"
+}
+
+install_esp() { # ESP
+	have || { echo "firmware.sh: no checked firmware in $out (firmware.sh fetch)" >&2; exit 1; }
+	esp=$1
+	cat > "$tmp/README.txt" <<EOF
+GSP.DAT is gsp_ga10x.bin from NVIDIA's Linux driver package $version,
+unmodified (sha256 $(sha "$out/gsp_ga10x.bin")).
+It is NVIDIA's firmware, distributed under the NVIDIA Driver License
+Agreement in LICENSE.txt beside this file, not under TIE's MIT licence.
+EOF
+	mdir -i "$esp" ::/NVIDIA > /dev/null 2>&1 || mmd -i "$esp" ::/NVIDIA
+	mcopy -o -i "$esp" "$out/gsp_ga10x.bin" ::/GSP.DAT
+	mcopy -o -i "$esp" "$out/LICENSE" ::/NVIDIA/LICENSE.txt
+	mcopy -o -i "$esp" "$tmp/README.txt" ::/NVIDIA/README.txt
+	mkdir -p "$tmp/back"
+	mcopy -n -i "$esp" ::/GSP.DAT ::/NVIDIA/LICENSE.txt ::/NVIDIA/README.txt "$tmp/back/"
+	cmp "$tmp/back/GSP.DAT" "$out/gsp_ga10x.bin"
+	cmp "$tmp/back/LICENSE.txt" "$out/LICENSE"
+	cmp "$tmp/back/README.txt" "$tmp/README.txt"
+	echo "firmware: on $esp: /GSP.DAT, /NVIDIA/LICENSE.txt, /NVIDIA/README.txt"
+}
+
+case ${1:-} in
+fetch) shift; fetch "$@" ;;
+install) [ $# -eq 2 ] || { echo "usage: firmware.sh install ESP" >&2; exit 2; }; install_esp "$2" ;;
+test)
+	truncate -s 100M "$tmp/esp.img"
+	mkfs.fat -F 32 "$tmp/esp.img" > /dev/null
+	install_esp "$tmp/esp.img"
+	n=$(mdir -b -i "$tmp/esp.img" ::/ ::/NVIDIA | grep -c .)
+	[ "$n" -eq 4 ] || { echo "firmware.sh: expected GSP.DAT, NVIDIA/ and two files in it, found $n entries" >&2; exit 1; } ;;
+*) echo "usage: firmware.sh fetch [RUN] | install ESP | test" >&2; exit 2 ;;
+esac

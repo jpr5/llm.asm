@@ -1,0 +1,50 @@
+name: GPU
+
+# Upstream's GPU engine and what GPU images need: kept apart from the CPU
+# engine, and NVIDIA's firmware still at its pinned URL and sums.
+on:
+  push:
+    branches: [main]
+    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'Makefile', '.github/workflows/gpu.yml']
+  pull_request:
+    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'Makefile', '.github/workflows/gpu.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: gpu-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  firmware:
+    name: NVIDIA firmware (pinned download, placed on an ESP)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install mtools and dosfstools
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends mtools dosfstools
+      # The checked firmware is cached per pin set, so NVIDIA's 440 MiB driver
+      # package is downloaded only when gpu/firmware.pins changes or the cache
+      # is evicted. firmware.sh checks cached files against the pins too.
+      - uses: actions/cache@v4
+        with:
+          path: build/gpu/firmware
+          key: gpu-firmware-${{ hashFiles('gpu/firmware.pins') }}
+      - run: make test-gpu-firmware
+
+  separation:
+    name: GPU engine kept apart from the CPU engine
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils binutils-aarch64-linux-gnu make python3-numpy mtools dosfstools gdisk
+      - run: make test-gpu-separation

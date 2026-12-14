@@ -208,6 +208,6 @@ The Qwen3.5 format (`.asmbin` v3), its exporter support and the x86 Qwen3.5 kern
 
 Upstream's phases 02 to 06 (bare-metal OS, trainer, hypervisor, eBPF, zero-app OS) are documented in the [upstream README](https://github.com/alesha-pro/llm.asm#readme) and the per-phase READMEs in their directories.
 
-Upstream's GPU engine (`00-engine/`, a bare-metal engine for NVIDIA Ampere cards) is left out of this repository for now. TIE runs on CPUs, and that engine doesn't yet support the GPUs or network cards of the clouds TIE targets. It lives on in upstream, and it can come back here as it grows.
+Upstream's GPU engine (`00-engine/`, a bare-metal engine for NVIDIA cards) is in this repository as upstream has it, kept apart from the CPU engine: nothing TIE ships uses it yet, and the CPU engine, the bare-metal image and the containers build to the same bytes with or without it ([gpu/README.md](gpu/README.md)).
 
 **License:** [MIT](LICENSE). Copyright for the upstream code stays with its authors.

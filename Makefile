@@ -3386,3 +3386,13 @@ test-baremetal-q35-x86: $(BMX_BUILD)/asmllm-qwen35/BOOTX64.EFI $(Q35_TARGET) $(G
 	$(PYTHON) $(BM_TEST_PY) console --arch x86 --fw $(BMX_FW) --qemu "$(BMX_QEMU)" \
 		--efi $(BMX_BUILD)/asmllm-qwen35/BOOTX64.EFI --linux $(Q35_TARGET) --run "$(X86_RUN)" \
 		$(foreach m,$(BMX_Q35_MODELS),--model $(m)) --smp $(BM_TEST_SMP) --prompts 2 --timeout 1200
+
+# Upstream's GPU engine (00-engine), built apart from the CPU engine, against
+# upstream's own shared code in gpu/upstream (gpu/README.md). No CPU target
+# depends on these.
+GPU_TARGET ?= nvidia-ga10x
+.PHONY: gpu test-gpu-separation
+gpu:
+	sh scripts/gpu/build.sh $(GPU_TARGET)
+test-gpu-separation:
+	sh scripts/gpu/test_separation.sh

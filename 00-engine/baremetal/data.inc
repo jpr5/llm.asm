@@ -32,6 +32,10 @@ k_ga102: db `GA102 10de:2204 matches=`,0
 k_rsdp: db `ACPI RSDP=`,0
 k_xsdt: db ` XSDT=`,0
 k_mcfg: db ` MCFG=`,0
+k_pci_ports: db `PCI config: no MCFG, type-1 ports 0xCF8/0xCFC (offsets 0..0xFF)`,0
+k_cfg_ext: db `PCI cfg>0xFF via ports, write=`,0
+k_cfg_ext_h: db ` handle=`,0
+k_cfg_ext_o: db ` width|off=`,0
 k_dmar: db ` DMAR=`,0
 k_ivrs: db ` IVRS=`,0
 k_vector: db `exception vector=`,0

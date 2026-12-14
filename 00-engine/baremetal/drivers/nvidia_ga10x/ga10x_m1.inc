@@ -917,11 +917,11 @@ ga102_run_fwsec_frts:
     mov dword [rdi+80],0x00088000       ; pciConfigMirrorBase (NV_PCFG)
     mov dword [rdi+84],0x00001000       ; pciConfigMirrorSize
     mov rbx,[gpu_ecam]
-    mov eax,[rbx+0x00]
+    CFG_RD 4,rbx,0x00
     mov [rdi+88],eax                    ; PCIDeviceID, read from config space (e.g. 0x250410DE)
-    mov eax,[rbx+0x2c]
+    CFG_RD 4,rbx,0x2c
     mov [rdi+92],eax                    ; PCISubDeviceID
-    movzx eax,byte [rbx+0x08]
+    CFG_RD 1,rbx,0x08
     mov [rdi+96],eax                    ; PCIRevisionID
     ; Keep the verified compute-only GspSystemInfo profile on both VM and real
     ; single-GPU hardware: avoids unaligned consoleMemSize / missing upstream
@@ -941,21 +941,23 @@ ga102_run_fwsec_frts:
     ; Fill additional R610 GspSystemInfo fields (clPdbProperties + PCIe Cap LinkCap/DevCtl2)
     mov qword [gsp_sysinfo_buf+112],1   ; clPdbProperties: PDB_PROP_CL_PCIE_CONFIG_ACCESSIBLE
     mov rbx,[gpu_ecam]
-    movzx ecx,byte [rbx+0x34]
+    CFG_RD 1,rbx,0x34
+    mov ecx,eax
     and ecx,0xfc
 .find_pcie_cap:
     test ecx,ecx
     jz .pcie_cap_done
-    mov al,[rbx+rcx]
+    CFG_RD 1,rbx,rcx
     cmp al,0x10                         ; PCI_CAP_ID_EXP
     je .pcie_cap_found
-    movzx ecx,byte [rbx+rcx+1]
+    CFG_RD 1,rbx,rcx+1
+    mov ecx,eax
     and ecx,0xfc
     jmp .find_pcie_cap
 .pcie_cap_found:
-    mov eax,[rbx+rcx+0x0c]
+    CFG_RD 4,rbx,rcx+0x0c
     mov [gsp_sysinfo_buf+900],eax       ; pcieConfigReg.linkCap
-    mov eax,[rbx+rcx+0x28]
+    CFG_RD 4,rbx,rcx+0x28
     mov [gsp_sysinfo_buf+940],eax       ; pf0DeviceControl2Reg
 .pcie_cap_done:
 

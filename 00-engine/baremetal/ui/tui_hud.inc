@@ -769,18 +769,21 @@ tui_probe_hw_info:
     mov rbx,[gpu_ecam]
     test rbx,rbx
     jz .no_ecam
-    movzx ecx,byte [rbx+0x34]
+    CFG_RD 1,rbx,0x34
+    mov ecx,eax
     and ecx,0xfc
 .cap_lp:
     test ecx,ecx
     jz .no_ecam
-    cmp byte [rbx+rcx],0x10
+    CFG_RD 1,rbx,rcx
+    cmp al,0x10
     je .cap_found
-    movzx ecx,byte [rbx+rcx+1]
+    CFG_RD 1,rbx,rcx+1
+    mov ecx,eax
     and ecx,0xfc
     jmp .cap_lp
 .cap_found:
-    movzx eax,word [rbx+rcx+0x12]
+    CFG_RD 2,rbx,rcx+0x12
     mov edx,eax
     and edx,0x0f
     test edx,edx

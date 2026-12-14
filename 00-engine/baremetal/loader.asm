@@ -561,6 +561,7 @@ check_model:
 
 %include "crc32.inc"
 
+%include "pci_cfg.inc"
 %include "discovery.inc"
 %include "runtime.inc"
 %include "console.inc"

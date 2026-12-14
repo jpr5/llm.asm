@@ -71,10 +71,11 @@ gpu_probe:
     mov r15,[gpu_ecam]
     test r15,r15
     jz .bar0_regs
-    mov ax,[r15+4]
+    CFG_RD 2,r15,4
     or ax,0x0006
-    mov [r15+4],ax
-    movzx esi,word [r15+4]
+    CFG_WR 2,r15,4
+    CFG_RD 2,r15,4
+    mov esi,eax
     lea rdi,[k_pci_cmd]
     call field_reg
     call nl

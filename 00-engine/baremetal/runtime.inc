@@ -337,7 +337,10 @@ build_tables:
     dec r14d
     jmp .device
 .framebuffer:
-    ; Map MCFG ECAM base (16 MiB UC) so PCIe config access works post-ExitBootServices
+    ; Map MCFG ECAM base (16 MiB UC) so PCIe config access works post-ExitBootServices.
+    ; Port mode (no MCFG) has no config memory to map: handles are type-1 addresses.
+    cmp byte [pci_port_mode],0
+    jne .xhci_ecam_done
     mov rsi,[mcfg]
     mov rdi,[rsi+44]
     mov rsi,rdi

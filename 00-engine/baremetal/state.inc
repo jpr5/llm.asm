@@ -13,6 +13,11 @@ fb_size: resq 1
 rsdp: resq 1
 xsdt: resq 1
 mcfg: resq 1
+scan_step: resq 1
+pci_cfg_ext_count: resd 1
+scan_seg: resw 1
+pci_port_mode: resb 1
+    resb 1
 ivrs: resq 1
 dmar: resq 1
 map_ptr: resq 1

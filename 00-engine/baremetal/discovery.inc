@@ -175,7 +175,11 @@ discover_acpi:
     jmp .table
 .done:
     cmp qword [mcfg],0
-    je fail
+    jne .have_mcfg
+    mov byte [pci_port_mode],1
+    say k_pci_ports
+    call nl
+.have_mcfg:
     ret
 aml_small:
     lodsb
@@ -193,6 +197,9 @@ aml_small:
 
 ; Validate ECAM apertures and enumerate every function pre-exit.
 scan_pci:
+    cmp byte [pci_port_mode],0
+    jne .ports
+    mov qword [scan_step],4096
     mov rsi,[mcfg]
     mov r12d,[rsi+4]
     add r12,rsi
@@ -209,13 +216,42 @@ scan_pci:
     shl rax,20
     add rax,r15
     jc fail
+    mov ax,[r13+8]
+    mov [scan_seg],ax
 .bus:
     mov eax,r14d
     shl rax,20
     lea rsi,[r15+rax]
     xor ebx,ebx
+    call .scan_bus
+    inc r14d
+    movzx eax,byte [r13+11]
+    cmp r14d,eax
+    jbe .bus
+    add r13,16
+    cmp r13,r12
+    jb .window
+    ret
+; No MCFG: every bus through type-1 ports, handle = 0x80000000 | bus<<16 | devfn<<8.
+.ports:
+    mov qword [scan_step],256
+    mov word [scan_seg],0
+    xor r14d,r14d
+.pbus:
+    mov esi,r14d
+    shl esi,16
+    or esi,0x80000000
+    xor ebx,ebx
+    call .scan_bus
+    inc r14d
+    cmp r14d,256
+    jb .pbus
+    ret
+; One bus: rsi = config handle of function 0, r14 = bus, 256 functions.
+.scan_bus:
 .function:
-    cmp word [rsi],-1
+    CFG_RD 2,rsi,0
+    cmp ax,0xffff
     je .skip
     cmp dword [pci_count],512
     jae fail
@@ -224,7 +260,7 @@ scan_pci:
     shl rax,6
     lea rdi,[pci_list]
     add rdi,rax
-    mov eax,[rsi]
+    CFG_RD 4,rsi,0
     mov [rdi+4],eax
     call gpu_match_pci_id
     test rax,rax
@@ -252,7 +288,7 @@ scan_pci:
     mov [net_pci_record],rdi
 .chk_xhci:
     ; Detect PCI USB xHCI host controllers (class 0x0C, subclass 0x03, progIF 0x30)
-    mov eax,[rsi+8]
+    CFG_RD 4,rsi,8
     shr eax,8
     cmp eax,0x0c0330
     jne .record
@@ -262,25 +298,30 @@ scan_pci:
     lea r10,[xhci_ecam]
     mov [r10+rax*8],rsi
     ; Read 64-bit BAR0 for xHCI MMIO registers
-    mov r8d,[rsi+16]
+    push rax
+    CFG_RD 4,rsi,16
+    mov r8d,eax
     mov r9d,r8d
     and r8d,-16
     and r9d,6
     cmp r9d,4
     jne .xhci_b32
-    mov r9d,[rsi+20]
+    CFG_RD 4,rsi,20
+    mov r9d,eax
     shl r9,32
     or r8,r9
 .xhci_b32:
+    pop rax
     lea r10,[xhci_bar0]
     mov [r10+rax*8],r8
     inc dword [xhci_count]
 .record:
-    mov ax,[r13+8]
+    mov ax,[scan_seg]
     mov [rdi+2],ax
     mov [rdi+1],r14b
     mov [rdi],bl
-    movzx ecx,byte [rsi+14]
+    CFG_RD 1,rsi,14
+    mov ecx,eax
     and ecx,127
     mov edx,6
     test ecx,ecx
@@ -292,7 +333,7 @@ scan_pci:
 .bars:
     xor ecx,ecx
 .bar:
-    mov eax,[rsi+rcx*4+16]
+    CFG_RD 4,rsi,rcx*4+16
     test al,1
     jz .memory
     and eax,-4
@@ -306,7 +347,10 @@ scan_pci:
     lea r8d,[rcx+1]
     cmp r8d,edx
     jae .skip
-    mov r8d,[rsi+rcx*4+20]
+    push rax
+    CFG_RD 4,rsi,rcx*4+20
+    mov r8d,eax
+    pop rax
     shl r8,32
     or rax,r8
     mov [rdi+8+rcx*8],rax
@@ -318,17 +362,10 @@ scan_pci:
     cmp ecx,edx
     jb .bar
 .skip:
-    add rsi,4096
+    add rsi,[scan_step]
     inc ebx
     cmp ebx,256
     jb .function
-    inc r14d
-    movzx eax,byte [r13+11]
-    cmp r14d,eax
-    jbe .bus
-    add r13,16
-    cmp r13,r12
-    jb .window
     ret
 
 report_pci:

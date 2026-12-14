@@ -82,14 +82,18 @@ net_init:
 
     push rbx
     mov rbx,[net_ecam]
-    mov ax,[rbx+4]
+    CFG_RD 2,rbx,4
     and ax,~0x0004                    ; no DMA with firmware's descriptor bases
     or ax,0x0402                      ; MMIO on, INTx disabled
-    mov [rbx+4],ax
+    CFG_WR 2,rbx,4
     call net_hw_init
     test eax,eax
     jz .done
-    or word [rbx+4],0x0004             ; DMA only after new rings are installed
+    push rax
+    CFG_RD 2,rbx,4
+    or ax,0x0004                      ; DMA only after new rings are installed
+    CFG_WR 2,rbx,4
+    pop rax
 .done:
     pop rbx
     ret

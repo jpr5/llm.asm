@@ -372,9 +372,10 @@ xhci_kbd_init:
     mov [r14+XS_MMIO],r13
 
     ; Intel Lynx Point / Panther Point / C220 (8086:8c31 etc.) USB2/USB3 port routing
-    cmp word [r12],0x8086
+    CFG_RD 2,r12,0
+    cmp ax,0x8086
     jne .no_intel_route
-    mov ax,[r12+2]
+    CFG_RD 2,r12,2
     cmp ax,0x1e31
     je .intel_rt
     cmp ax,0x8c31
@@ -386,16 +387,16 @@ xhci_kbd_init:
     cmp ax,0x9cb1
     jne .no_intel_route
 .intel_rt:
-    mov eax,[r12+0xdc]                  ; USB3PRM
-    mov [r12+0xd8],eax                  ; USB3_PSSEN
-    mov eax,[r12+0xd4]                  ; XUSB2PRM
-    mov [r12+0xd0],eax                  ; XUSB2PR: route USB2 ports to xHCI
+    CFG_RD 4,r12,0xdc                   ; USB3PRM
+    CFG_WR 4,r12,0xd8                   ; USB3_PSSEN
+    CFG_RD 4,r12,0xd4                   ; XUSB2PRM
+    CFG_WR 4,r12,0xd0                   ; XUSB2PR: route USB2 ports to xHCI
 .no_intel_route:
 
     ; Enable PCI Memory Space + Bus Master (0x0006)
-    mov ax,[r12+4]
+    CFG_RD 2,r12,4
     or ax,6
-    mov [r12+4],ax
+    CFG_WR 2,r12,4
 
     ; Parse Capability registers
     movzx eax,byte [r13]                ; CAPLENGTH

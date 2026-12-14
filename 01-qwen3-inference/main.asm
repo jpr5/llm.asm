@@ -230,6 +230,9 @@ CPU_NEED_ECX equ 0x18080200             ; SSSE3(9) | SSE4.1(19) | OSXSAVE(27) | 
 CPU_NEED_ECX equ 0x38001000             ; FMA(12) | OSXSAVE(27) | AVX(28) | F16C(29)
 %endif
 
+%define CHAT_LINE_CAP 65536
+%define STDIN_BUF_SIZE 4096
+
 section .text
 
 global _start
@@ -996,11 +999,7 @@ _start:
     jnz     .parse_csv_toks
 
     mov     rdi, [rel opt_prompt]
-    mov     rsi, [rbp + CTX_BUF_PROMPT]
-    mov     rdx, [rel g_prompt_cap]
-    mov     ecx, [rel opt_raw]
-    mov     r8d, [rel opt_think]
-    call    tok_build_chat_prompt
+    call    .encode_prompt
     test    rax, rax
     js      .err_prompt_long            ; TOK_TOO_LONG
     mov     r12, rax                    ; r12 = n_prompt
@@ -1062,16 +1061,12 @@ _start:
     cmp     dword [rel opt_has_prompt], 0
     je      .chat_loop
     mov     rdi, [rel opt_prompt]
-    mov     rsi, [rbp + CTX_BUF_PROMPT]
-    mov     rdx, [rel g_prompt_cap]
-    mov     ecx, [rel opt_raw]
-    mov     r8d, [rel opt_think]
-    call    tok_build_chat_prompt
+    call    .encode_prompt
     test    rax, rax
-    js      .err_prompt_long            ; TOK_TOO_LONG
     jz      .chat_loop
-    mov     rdi, rax
-    call    run_tokens
+    cmp     rax, [rbp + CTX_MAX_SEQ]
+    ja      .err_prompt_long
+    jmp     .chat_run
 
 .chat_loop:
     mov     edi, 2
@@ -1079,8 +1074,10 @@ _start:
     call    write_cstr
 
     lea     rdi, [rel g_line_buf]
-    mov     rsi, 4096
+    mov     esi, CHAT_LINE_CAP
     call    read_stdin_line
+    cmp     rax, -2
+    je      .bad_line
     test    rax, rax
     js      .shutdown                   ; EOF / Ctrl-D
 
@@ -1193,22 +1190,32 @@ _start:
     call    write_cstr
     jmp     .chat_loop
 
-.chat_infer:
-    mov     rdi, r12
+; rdi = NUL-terminated prompt, returns count or TOK_TOO_LONG
+.encode_prompt:
     mov     rsi, [rbp + CTX_BUF_PROMPT]
     mov     rdx, [rel g_prompt_cap]
     mov     ecx, [rel opt_raw]
     mov     r8d, [rel opt_think]
-    call    tok_build_chat_prompt
+    jmp     tok_build_chat_prompt
+
+.chat_infer:
+    mov     rdi, r12
+    call    .encode_prompt
     test    rax, rax
     jz      .chat_loop
-    js      .chat_long                  ; TOK_TOO_LONG (not with a line of g_line_buf)
+    cmp     rax, [rbp + CTX_MAX_SEQ]
+    ja      .chat_long                  ; includes TOK_TOO_LONG
+.chat_run:
     mov     rdi, rax
     call    run_tokens
     jmp     .chat_loop
+.bad_line:
+    lea     rsi, [rel msg_err_line]
+    jmp     .chat_error
 .chat_long:
-    mov     edi, 2
     lea     rsi, [rel msg_err_prompt_long]
+.chat_error:
+    mov     edi, 2
     call    write_cstr
     jmp     .chat_loop
 
@@ -3157,49 +3164,60 @@ go_emit:
 
 ; ----------------------------------------------------------------------------
 ; int64 read_stdin_line(char *buf in rdi, uint64 max_len in rsi)
-; Raw Linux SYS_read(0, ...) line reader. Returns len >= 0, or -1 on EOF.
+; Return the line length, -1 on EOF or -2 after draining an invalid line.
+; A single read from a pipe can contain several turns.
 ; ----------------------------------------------------------------------------
 read_stdin_line:
-    push    rbx
-    push    r12
-    push    r13
-    sub     rsp, 16                     ; 3 pushes (24) + 16 + ret(8) = 48 -> 16B aligned
-    mov     r12, rdi
-    lea     r13, [rsi - 1]
-    xor     ebx, ebx
-.rd_lp:
-    xor     edi, edi                    ; fd = 0 (stdin)
-    mov     rsi, rsp
-    mov     edx, 1
+    mov     r8, rdi
+    mov     r9, rsi
+    xor     r10d, r10d                  ; length; max_len marks an invalid line
+    lea     rsi, [rel g_stdin_buf]
+    mov     rdx, [rel g_stdin_pos]
+.next:
+    cmp     rdx, [rel g_stdin_end]
+    jb      .byte
+.read:
+    xor     edi, edi
+    mov     edx, STDIN_BUF_SIZE
     mov     eax, SYS_read
     syscall
     cmp     rax, -4                     ; EINTR
-    je      .rd_lp
+    je      .read
+    xor     edx, edx
+    mov     [rel g_stdin_end], rdx
     test    rax, rax
-    jle     .rd_eof
-    movzx   eax, byte [rsp]
-    cmp     al, 10                      ; '\n'
-    je      .rd_done
-    cmp     al, 13                      ; '\r'
-    je      .rd_lp
-    cmp     rbx, r13
-    jae     .rd_lp
-    mov     [r12 + rbx], al
-    inc     rbx
-    jmp     .rd_lp
-.rd_eof:
-    test    rbx, rbx
-    jnz     .rd_done
+    jle     .eof
+    mov     [rel g_stdin_end], rax
+.byte:
+    mov     al, [rsi + rdx]
+    inc     rdx
+    cmp     al, 10
+    je      .done
+    cmp     al, 13
+    je      .next
+    test    al, al                      ; embedded NUL would truncate a command
+    jz      .invalid
+    cmp     r10, r9
+    jae     .next
+    mov     [r8 + r10], al
+    inc     r10
+    jmp     .next
+.invalid:
+    mov     r10, r9
+    jmp     .next
+.eof:
+    test    r10, r10
+    jnz     .done
     mov     rax, -1
-    jmp     .rd_ret
-.rd_done:
-    mov     byte [r12 + rbx], 0
-    mov     rax, rbx
-.rd_ret:
-    add     rsp, 16
-    pop     r13
-    pop     r12
-    pop     rbx
+    ret
+.done:
+    mov     [rel g_stdin_pos], rdx
+    mov     rax, -2
+    cmp     r10, r9
+    jae     .ret
+    mov     byte [r8 + r10], 0
+    mov     rax, r10
+.ret:
     ret
 
 ; ----------------------------------------------------------------------------
@@ -5945,7 +5963,8 @@ msg_err_operand: db "error: unexpected argument: ", 0
 msg_err_missing_value: db "error: missing value for ", 0
 msg_err_model:  db "error: failed to load .asmbin model", 10, 0
 msg_err_prompt: db "error: empty prompt", 10, 0
-msg_err_prompt_long: db "error: prompt too long: its tokens do not fit in the prompt buffer (the larger of 8192 and -c)", 10, 0
+msg_err_line: db "error: chat line too long (>65535 bytes) or contains NUL", 10, 0
+msg_err_prompt_long: db "error: prompt too long: its tokens do not fit in the context or the prompt buffer (the larger of 8192 and -c)", 10, 0
 msg_err_token_range: db "error: --tokens id out of range: ", 0
 msg_err_vocab_is:   db " (vocab size ", 0
 %if AVX1
@@ -6083,7 +6102,10 @@ w_rx_hdr:         resb 16
 w_tx:             resb 256
 w_rx:             resb W_MAX_REQUEST
 w_text:           resb W_MAX_REQUEST + 16
-g_line_buf:       resb 4096
+g_stdin_pos:      resq 1
+g_stdin_end:      resq 1
+g_stdin_buf:      resb STDIN_BUF_SIZE
+g_line_buf:       resb CHAT_LINE_CAP
 %if WS_ON
 alignb 8
 ws_prompt0:       resq 1                ; slot 0's prompt buffer (g_ctx's)

@@ -24,7 +24,7 @@ A complete inference engine for **Qwen/Qwen3-0.6B** written in **100% pure x86-6
 
 ---
 
-## Import a Q8_0 GGUF offline
+## Import a Q8_0 or Q4_0 GGUF offline
 
 The engine reads stock GGUF files directly (`-m model.gguf`). To keep an `.asmbin` instead, convert offline:
 
@@ -39,11 +39,13 @@ make inference
 ./build/asm-llm -m models/qwen3-0.6b-q8_0.asmbin --pretok -p "What is 17 * 23?" -n 32 -t 1
 ```
 
-The importer accepts a single little endian GGUF v3 with dense Qwen3 tensors, full attention, unscaled RoPE, and the stock `gpt2` / `qwen2` byte BPE tokenizer. All matrices must be Q8_0 and all norm vectors F32. When the GGUF has `output.weight`, the importer writes a separate Q8_0 output matrix. Otherwise the head uses the embeddings.
+The importer accepts a single little endian GGUF v3 with dense Qwen3 tensors, F32 norms, full attention, unscaled RoPE, and the stock `gpt2` / `qwen2` byte BPE tokenizer. It detects the matrix types from the tensors. A tied embedding can be Q8_0 or Q4_0. If the file has a separate `output.weight`, both the embedding and the output must be Q8_0.
+
+Each projection group (Q/K/V, attention output, gate/up, down) can use Q4_0 or Q8_0. All matrices in a group must use the same type across all layers. Q4_0 rows need a multiple of 64 weights. The importer repacks pairs of GGML blocks into `.asmbin` v4 rows without changing any codes or FP16 scales. Run these models with `FAST_Q8=1` (the default). Q4_K GGUF tensors are unsupported.
 
 Attention and KV head counts can be scalars or arrays with the same count in every layer. If `qwen3.rope.freq_base` is absent, the base defaults to 10,000 as in llama.cpp. Any declared EOT or EOM must use one of the engine's two stop tokens: `<|im_end|>` (151645) or `<|endoftext|>` (151643).
 
-The importer copies the FP16 scale and signed weight bytes into `.asmbin` v2 rows without quantizing them again. It rejects the weight code `-128` because the engine supports `-127` through `127`. It copies F32 norms as is. The runtime uses its built-in Qwen3 chat template. Use `--pretok` for Qwen prompt splitting. The engine does not apply the GGUF chat template or text normalization.
+All-Q8_0 models still use `.asmbin` v2. The importer copies Q8_0 scales and signed weight bytes without requantizing and rejects the code `-128` because the engine supports `-127` through `127`. It copies F32 norms as is. The runtime uses its built-in Qwen3 chat template. Use `--pretok` for Qwen prompt splitting. The engine does not apply the GGUF chat template or text normalization.
 
 The output context defaults to the smaller of 4,096 and the GGUF context length. Set `--max-seq-len N` to choose a different limit. The engine's `-c` flag sets the context for a run, up to the limit in the file.
 
@@ -136,6 +138,10 @@ On an ARMv8.2-A + dotprod + LSE host (e.g. AWS Graviton2 or newer) `make inferen
 ./build/asm-llm -m models/qwen3-0.6b-q8_0.asmbin \
   -p "Объясни в двух предложениях, как работает стек вызовов в процессоре." -n 128 -t 16
 ```
+
+Chat accepts up to 65,535 bytes per input line. It rejects a line containing
+a NUL byte, a longer line, or a turn whose tokens exceed the context, and
+keeps the previous conversation. A terminal may impose a smaller line limit.
 
 > **Note: `<think>` blocks stay in chat history (known deviation, #12):**
 > In `--chat`, the KV cache is append-only, so the prompt tokens of each

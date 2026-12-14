@@ -433,16 +433,38 @@ enable_avx_fpu:
     ret
 
 ; ----------------------------------------------------------------------------
-; Minimal 64-bit Exception IDT (vectors 0..31) for clean fault diagnostics
+; Exception IDT plus two optional local APIC interrupt gates.
+%ifdef KVM_IDLE
+extern idle_irq
+%define IDT_ENTRIES 256
+idle_spurious:
+    iretq                               ; no EOI for a spurious interrupt
+%else
+%define IDT_ENTRIES 32
+%endif
 ; ----------------------------------------------------------------------------
 idt_setup_and_load:
     lea     rdi, [rel idt64]
     lea     rsi, [rel isr_stub_table]
     xor     ecx, ecx
 .fill:
-    cmp     ecx, 32
+    cmp     ecx, IDT_ENTRIES
     jae     .load
+%ifdef KVM_IDLE
+    cmp     ecx, IDLE_VECTOR
+    jb      .exception
+    ja      .spurious
+    lea     rax, [rel idle_irq]         ; timer or wake IPI
+    jmp     .gate
+.spurious:
+    mov     ecx, 255
+    lea     rdi, [rel idt64 + 255*16]
+    lea     rax, [rel idle_spurious]
+    jmp     .gate
+.exception:
+%endif
     mov     rax, [rsi + rcx*8]          ; handler address
+.gate:
     mov     [rdi + 0], ax               ; offset 15..0
     mov     word [rdi + 2], 0x08        ; 64-bit code selector
     mov     byte [rdi + 4], 0           ; IST = 0
@@ -638,7 +660,7 @@ gdt64_ptr:
 
 align 8
 idt64_ptr:
-    dw 32 * 16 - 1
+    dw IDT_ENTRIES * 16 - 1
     dq idt64
 
 align 8
@@ -667,7 +689,7 @@ pdpt_table:     resb 4096
 pd_tables:      resb 16 * 4096           ; 16 x 512 x 2 MiB = 16 GiB identity map
 
 alignb 16
-idt64:          resb 32 * 16
+idt64:          resb IDT_ENTRIES * 16
 
 alignb 16
 bsp_stack:      resb BSP_STACK_SIZE

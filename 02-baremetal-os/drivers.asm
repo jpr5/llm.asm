@@ -26,6 +26,8 @@ global console_write
 global console_write_cstr
 global console_putc
 global console_readline
+extern completion_commands
+extern msg_repl_prompt
 global ps2_try_getc
 extern usb2ps2_poll
 extern usb2ps2_kbd_byte
@@ -41,6 +43,10 @@ global g_vga_base
 
 extern g_boot_tsc
 extern g_smp_apic_base
+%ifdef KVM_IDLE
+extern console_idle
+extern console_wake
+%endif
 extern fb_draw_cell
 extern fb_redraw
 extern g_fb_on
@@ -720,7 +726,11 @@ console_readline:
     je      .hist_down
     jmp     .got_char                   ; a lone PS/2 Esc (27) is dropped there
 .idle:
+%ifdef KVM_IDLE
+    call    console_idle
+%else
     pause
+%endif
     jmp     .poll
 
     ; Serial arrow keys: ESC [ A / ESC [ B (or ESC O A / ESC O B). Parameter
@@ -788,6 +798,9 @@ console_readline:
     cmp     eax, 127                    ; DEL (Backspace over serial)
     je      .got_bs
 
+    cmp     eax, 9                      ; Tab completion
+    je      .got_tab
+
     ; Accept printable ASCII & UTF-8 bytes >= 0x20
     cmp     eax, 0x20
     jb      .poll
@@ -798,6 +811,10 @@ console_readline:
     inc     rbx
     mov     edi, eax
     call    console_putc
+    jmp     .poll
+
+.got_tab:
+    call    completion_tab
     jmp     .poll
 
 .got_bs:
@@ -823,6 +840,9 @@ console_readline:
     call    hist_save_line
     mov     edi, 10
     call    console_putc
+%ifdef KVM_IDLE
+    call    console_wake
+%endif
     mov     rax, rbx
     pop     r13
     pop     r12
@@ -869,11 +889,174 @@ console_readline:
 
 .got_eof:
     mov     byte [r12 + rbx], 0
+%ifdef KVM_IDLE
+    call    console_wake
+%endif
     mov     rax, -1
     pop     r13
     pop     r12
     pop     rbx
     ret
+
+
+; ----------------------------------------------------------------------------
+; Complete a slash command using its longest common prefix.
+; r12 = input buffer, rbx = current length, r13 = capacity.
+; Updates rbx and echoes only the appended bytes.
+; The input buffer need not be NUL-terminated.
+; ----------------------------------------------------------------------------
+completion_tab:
+    test    rbx, rbx
+    jz      .ret
+    cmp     byte [r12], '/'
+    jne     .ret
+    push    r14
+    push    r15
+    push    rbp
+    xor     ebp, ebp                    ; number of matches
+
+    lea     r8, [rel completion_commands]
+    xor     r14d, r14d                  ; first matching command
+    xor     r15d, r15d                  ; common prefix length
+
+.scan:
+    mov     r9, [r8]                    ; command address
+    test    r9, r9
+    jz      .scan_done
+    mov     r10, [r8 + 8]               ; command length
+    add     r8, 16
+
+    cmp     r10, rbx
+    jb      .scan
+
+    xor     ecx, ecx
+.match:
+    cmp     rcx, rbx
+    jae     .matched
+    mov     al, [r12 + rcx]
+    cmp     al, [r9 + rcx]
+    jne     .scan
+    inc     rcx
+    jmp     .match
+
+.matched:
+    inc     ebp
+    test    r14, r14
+    jnz     .common
+    mov     r14, r9
+    mov     r15, r10
+    jmp     .scan
+
+.common:
+    cmp     r15, r10
+    jbe     .compare
+    mov     r15, r10
+
+.compare:
+    mov     rcx, rbx
+.common_loop:
+    cmp     rcx, r15
+    jae     .scan
+    mov     al, [r14 + rcx]
+    cmp     al, [r9 + rcx]
+    jne     .shorten
+    inc     rcx
+    jmp     .common_loop
+
+.shorten:
+    mov     r15, rcx
+    jmp     .scan
+
+.scan_done:
+    test    r14, r14
+    jz      .done
+    cmp     r15, r13
+    ja      .maybe_list                ; never truncate a completion
+    cmp     rbx, r15
+    jae     .maybe_list
+
+.append:
+    cmp     rbx, r15
+    jae     .done
+    movzx   edi, byte [r14 + rbx]
+    mov     [r12 + rbx], dil
+    inc     rbx
+    call    console_putc
+    jmp     .append
+
+.done:
+    pop     rbp
+    pop     r15
+    pop     r14
+.ret:
+    ret
+
+.maybe_list:
+    cmp     ebp, 2
+    jb      .done
+
+    mov     edi, 10
+    call    console_putc
+
+    lea     r14, [rel completion_commands]
+
+.list_scan:
+    mov     r9, [r14]
+    test    r9, r9
+    jz      .list_end
+    mov     r10, [r14 + 8]
+    add     r14, 16
+
+    cmp     r10, rbx
+    jb      .list_scan
+
+    xor     ecx, ecx
+.list_match:
+    cmp     rcx, rbx
+    jae     .list_print
+    mov     al, [r12 + rcx]
+    cmp     al, [r9 + rcx]
+    jne     .list_scan
+    inc     rcx
+    jmp     .list_match
+
+.list_print:
+    mov     rdi, r9
+    mov     rsi, r10
+    call    console_write
+
+    dec     ebp
+    jz      .list_end
+
+    mov     edi, ' '
+    call    console_putc
+    mov     edi, ' '
+    call    console_putc
+    jmp     .list_scan
+
+.list_end:
+    mov     dil, VGA_ATTR_GREEN
+    call    vga_set_color
+    ; The existing prompt starts with a newline.
+    lea     r15, [rel msg_repl_prompt]
+    xor     esi, esi
+.prompt_len:
+    cmp     byte [r15 + rsi], 0
+    je      .prompt_print
+    inc     rsi
+    jmp     .prompt_len
+
+.prompt_print:
+    mov     rdi, r15
+    call    console_write
+
+    ; Redisplay the current input without changing its contents.
+    mov     dil, VGA_ATTR_WHITE
+    call    vga_set_color
+    mov     rdi, r12
+    mov     rsi, rbx
+    call    console_write
+    jmp     .done
 
 ; ============================================================================
 ; 4. PIT Channel 2 Delay & RDTSC Calibrated Nanosecond Timer

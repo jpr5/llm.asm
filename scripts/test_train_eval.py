@@ -71,6 +71,39 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(targets, len(corpus) - 1)
         self.assertAlmostEqual(loss, sum(loss * n for loss, n in chunks) / targets, delta=2e-6)
 
+    def test_sliding_windows_score_only_new_targets(self):
+        self.train(bytes(range(32)) * 16, layers=1)
+        corpus = bytes([1, 7, 3, 4, 8, 2, 17, 15, 29, 30, 9, 20])
+        baseline = self.evaluate(corpus)
+        for stride in (1, 2, 3, 4):
+            with self.subTest(stride=stride):
+                total = 0
+                for start in range(0, len(corpus) - 1, stride):
+                    window = corpus[start:start + 5]
+                    loss, n = self.evaluate(window)
+                    total += loss * n
+                    if start and stride < 4:
+                        # Subtract the prefix already scored in the previous window.
+                        prefix, count = self.evaluate(window[:5 - stride])
+                        total -= prefix * count
+                    if start + 5 >= len(corpus):
+                        break
+                loss, n = self.evaluate(corpus, "--eval-stride", str(stride), "-t", "2")
+                self.assertEqual(n, len(corpus) - 1)
+                self.assertAlmostEqual(loss, total / n, delta=3e-6)
+                if stride == 4:
+                    self.assertEqual((loss, n), baseline)
+
+    def test_eval_stride_bounds(self):
+        self.train(b"ab" * 128, layers=1)
+        self.assertEqual(self.evaluate(b"aba", "--eval-stride", "1"), self.evaluate(b"aba"))
+        for value in ("0", "5", "-1", "1x", "18446744073709551616"):
+            result = self.cli("--load", self.checkpoint, "--eval-file", self.data,
+                              "--eval-stride", value, rc=2)
+            self.assertIn(b"stride", result.stderr)
+            self.assertEqual(result.stdout, b"")
+        self.cli("--data", self.data, "--eval-stride", "1", rc=2)
+
     def test_cross_entropy_keeps_log_partition_at_large_common_offset(self):
         for vocab in (2, 9):  # scalar only, then a vector and a scalar tail
             corpus = bytes(range(65, 65 + vocab)) * 32
@@ -117,6 +150,10 @@ class EvaluationTests(unittest.TestCase):
                 result = self.cli(*args, rc=3)
                 self.assertIn(error, result.stderr)
                 self.assertEqual(result.stdout, b"")
+        self.data.write_bytes(b"abababbac")
+        result = self.cli(*args, "--eval-stride", "2", rc=3)
+        self.assertIn(b"absent", result.stderr)
+        self.assertEqual(result.stdout, b"")
         self.data.write_bytes(b"abba")
         for conflicting in (("--sample-only",), ("--data", self.data), ("--save", self.data)):
             self.cli(*args, *conflicting, rc=2)

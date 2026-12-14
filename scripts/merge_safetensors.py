@@ -56,15 +56,22 @@ def main() -> int:
     for path in shards:
         with open(path, "rb") as f:
             (n,) = struct.unpack("<Q", f.read(8))
-            header = json.loads(f.read(n))
-        for name, meta in header.items():
+            # Keep duplicate names visible and distinguish objects from JSON arrays.
+            header = json.loads(f.read(n), object_pairs_hook=tuple)
+        if not isinstance(header, tuple):
+            print(f"expected a header object in {path!r}", file=sys.stderr)
+            return 2
+        for name, meta in header:
             if name != "__metadata__":
                 if name in tensor_sources:
                     print(f"duplicate tensor {name!r} in {tensor_sources[name]!r} and {path!r}",
                           file=sys.stderr)
                     return 2
+                if not isinstance(meta, tuple):
+                    print(f"expected an object for tensor {name!r} in {path!r}", file=sys.stderr)
+                    return 2
                 tensor_sources[name] = path
-                tensors.append((name, meta, path, 8 + n))
+                tensors.append((name, dict(meta), path, 8 + n))
 
     out_header, off = {}, 0
     for name, meta, _, _ in tensors:

@@ -201,6 +201,30 @@ def main():
         rc, got, err = run(text, *flags, chat=chat, model=model)
         check(name, rc == 3 and got is None and b"prompt too long" in err, "exit %d, %r" % (rc, err[-200:]))
 
+    # Feed several turns in one write. An unread tail must not become a command.
+    def interactive(data, turns, errors=0):
+        p = subprocess.run(shlex.split(a.run) + [a.bin, "-m", a.model, "--chat", "--raw", "-n", "1", "-t", "1",
+                                                 "-c", "64", "--print-tokens"],
+                           input=data, capture_output=True, timeout=120)
+        actual = re.findall(rb"PROMPT_TOKENS: *([0-9,]+)", p.stderr)
+        want = [",".join(map(str, ref.bpe(text))).encode() for text in turns]
+        check("chat: %d input bytes, %d rejected turns" % (len(data), errors),
+              p.returncode == 0 and actual == want and p.stderr.count(b"too long") == errors,
+              repr(p.stderr[-300:]))
+
+    interactive(b" " * 4095 + b"first\r\nsecond", [b"first", b"second"])
+    interactive(b" " * 65534 + b"x\n/quit\n", [b"x"])
+    interactive(b"a\n" + b" " * 65535 + b"/quit\nb\n", [b"a", b"b"], 1)
+    interactive(b"a\n" + b" " * 65536, [b"a"], 1)
+    interactive(b"/quit\x00suffix\nok\n", [b"ok"], 1)
+    interactive(b"0123456789" * 100 + b"\nok\n", [b"ok"], 1)
+
+    p = subprocess.run(shlex.split(a.run) + [a.bin, "-m", a.model, "--chat", "--raw", "-c", "64", "-t", "1",
+                                             "-p", "0123456789" * 100, "--print-tokens"],
+                       input=b"", capture_output=True, timeout=120)
+    check("chat: oversized initial -p", p.returncode == 3 and b"prompt too long" in p.stderr
+          and b"PROMPT_TOKENS:" not in p.stderr, repr(p.stderr[-300:]))
+
     # the heap against verify_ref's scan
     for t in ["hello world", corpus(700), "a" * 300, "ab" * 150 + "abab", "The capital of France is Paris."]:
         check("reference heap == scan, %d bytes" % len(t), ref.bpe(t.encode()) == ref.slow.encode_bpe(t))

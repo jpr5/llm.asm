@@ -12,6 +12,10 @@ def main():
     short = subprocess.run(command, input=data[:-1], capture_output=True, timeout=10)
     assert short.returncode == 1 and not short.stdout, "accepted truncated input"
 
+    # x86 test_math reference bits. Splitting the fused Horner steps
+    # into separate multiply and add instructions changes these by one ULP.
+    struct.pack_into("<4f", data, 0, -0.05, -0.07, -0.16, -0.22)
+
     # Large RoPE positions expose a sign error in split pi/2 reduction.
     angles = [float(i * 100000) for i in range(-32, 32)]
     struct.pack_into("<64f", data, 256, *angles)
@@ -28,6 +32,7 @@ def main():
 
     raw = subprocess.check_output(command, input=data, timeout=10)
     assert len(raw) == 2112
+    assert struct.unpack_from("<4I", raw) == (0x3f7383c5, 0x3f6eb15d, 0x3f5a2619, 0x3f4d71df)
     for offset, fn in [(256, math.sin), (512, math.cos)]:
         actual = struct.unpack_from("<64f", raw, offset)
         assert all(abs(y - fn(x)) < 1e-6 for x, y in zip(angles, actual)), fn
@@ -35,6 +40,19 @@ def main():
         for scale, y in zip(scales, struct.unpack_from("<8f", raw, offset)):
             expected = struct.unpack("<f", struct.pack("<f", -16260 * scale))[0]
             assert math.isnan(y) if math.isnan(expected) else y == expected, (scale, y)
+    # The first four blocks cancel with x86 pairwise reduction. The
+    # fifth is a separate tail. Serial accumulation gives twice the tail.
+    data = bytearray(5488)
+    for i in range(5):
+        struct.pack_into("<2f", data, 2048 + 128 * i, 1, 127)
+    for base, fmt in [(2688, "f"), (4128, "e")]:
+        for i, weight in enumerate((1, 1, -1, 1, 1)):
+            struct.pack_into("<b", data, base + 32 * i, weight)
+        struct.pack_into("<5" + fmt, data, base + 160, 512, 2**-16, 512, 2**-16, 2**-16)
+    raw = subprocess.check_output(command, input=data, timeout=10)
+    for offset in (2048, 2080):
+        assert struct.unpack_from("<f", raw, offset)[0] == 2**-16
+
     # 127 / 2^-123 overflows FP32, but the second quantized byte is 64.
     data = bytearray(5488)
     struct.pack_into("<2f", data, 2048, 2**-123, 2**-124)

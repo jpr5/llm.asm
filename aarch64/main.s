@@ -168,6 +168,8 @@
         .equ    WS_MAX,     16
         .equ    WS_BIAS_SZ, W_MAX_BIAS * 8
         .equ    JG_ERR,     1536                // jgram.s: the message of a refused schema
+        .equ    CHAT_LINE_CAP,  65536           // --chat: a line of 65535 bytes at most
+        .equ    STDIN_BUF_SIZE, 4096
 
         .text
         .global _start
@@ -893,16 +895,20 @@ _start:
         LDQ     w3, opt_raw
         LDQ     w4, opt_think
         bl      tok_build_chat_prompt
-        tbnz    x0, #63, .Lerr_prompt_long      // TOK_TOO_LONG
         cbz     x0, .Lchat_loop
+        ldr     x10, [x23, #CTX_MAX_SEQ]
+        cmp     x0, x10
+        b.hi    .Lerr_prompt_long               // more than the context, or TOK_TOO_LONG
         bl      run_tokens
 
 .Lchat_loop:
         PUTS    2, msg_chat_prompt
 
         ADDR    x0, g_line_buf
-        mov     x1, #4096
+        mov     x1, #CHAT_LINE_CAP
         bl      read_stdin_line
+        cmn     x0, #2
+        b.eq    .Lbad_line
         tbnz    x0, #63, .Lshutdown             // EOF / Ctrl-D
 
         // Trim leading spaces / tabs
@@ -986,8 +992,13 @@ _start:
         LDQ     w4, opt_think
         bl      tok_build_chat_prompt
         cbz     x0, .Lchat_loop
-        tbnz    x0, #63, .Lchat_long            // TOK_TOO_LONG (not with a line of g_line_buf)
+        ldr     x10, [x23, #CTX_MAX_SEQ]
+        cmp     x0, x10
+        b.hi    .Lchat_long                     // more than the context, or TOK_TOO_LONG
         bl      run_tokens
+        b       .Lchat_loop
+.Lbad_line:
+        PUTS    2, msg_err_line
         b       .Lchat_loop
 .Lchat_long:
         PUTS    2, msg_err_prompt_long
@@ -2367,44 +2378,65 @@ batch_bench:
 
 // ----------------------------------------------------------------------------
 // int64 read_stdin_line(char *buf in x0, uint64 max_len in x1)
-// Raw SYS_read(0, ..., 1) line reader. Returns len >= 0, or -1 on EOF.
-// Leaf: x9 = buf, x10 = max_len - 1, x11 = count, byte buffer at [sp].
+// Returns the line length, -1 on EOF or -2 after draining an invalid line
+// (max_len bytes or more, or a NUL). Reads STDIN_BUF_SIZE bytes at a time: one
+// read from a pipe can hold several turns. As x86's, step for step.
+// Leaf: x9 = buf, x10 = max_len, x11 = length (max_len marks an invalid line),
+// x12 = {g_stdin_pos, g_stdin_end, g_stdin_buf}, x13 = pos, x14 = end.
 // ----------------------------------------------------------------------------
         .type read_stdin_line, %function
 read_stdin_line:
-        sub     sp, sp, #16
         mov     x9, x0
-        sub     x10, x1, #1
+        mov     x10, x1
         mov     x11, #0
+        ADDR    x12, g_stdin_pos
+        ldr     x13, [x12]
 1:
+        ldr     x14, [x12, #8]
+        cmp     x13, x14
+        b.lo    3f
+2:
         mov     x0, #0                          // fd = 0 (stdin)
-        mov     x1, sp
-        mov     x2, #1
+        add     x1, x12, #16
+        mov     x2, #STDIN_BUF_SIZE
         mov     x8, #SYS_read
         svc     #0
         cmn     x0, #4                          // EINTR
-        b.eq    1b
+        b.eq    2b
+        mov     x13, #0
+        str     xzr, [x12, #8]
         cmp     x0, #0
-        b.le    2f
-        ldrb    w12, [sp]
-        cmp     w12, #10                        // '\n'
-        b.eq    3f
-        cmp     w12, #13                        // '\r'
+        b.le    5f
+        str     x0, [x12, #8]
+3:
+        add     x15, x12, #16
+        ldrb    w15, [x15, x13]
+        add     x13, x13, #1
+        cmp     w15, #10                        // '\n'
+        b.eq    6f
+        cmp     w15, #13                        // '\r'
         b.eq    1b
+        cbz     w15, 4f                         // a NUL would cut a command short
         cmp     x11, x10
         b.hs    1b
-        strb    w12, [x9, x11]
+        strb    w15, [x9, x11]
         add     x11, x11, #1
         b       1b
-2:
-        cbnz    x11, 3f
+4:
+        mov     x11, x10
+        b       1b
+5:
+        cbnz    x11, 6f
         mov     x0, #-1
-        add     sp, sp, #16
         ret
-3:
+6:
+        str     x13, [x12]
+        mov     x0, #-2
+        cmp     x11, x10
+        b.hs    7f
         strb    wzr, [x9, x11]
         mov     x0, x11
-        add     sp, sp, #16
+7:
         ret
         .size read_stdin_line, . - read_stdin_line
 
@@ -6030,7 +6062,8 @@ msg_err_operand: .asciz "error: unexpected argument: "
 msg_err_missing_value: .asciz "error: missing value for "
 msg_err_model:  .asciz "error: failed to load .asmbin model\n"
 msg_err_prompt: .asciz "error: empty prompt\n"
-msg_err_prompt_long: .asciz "error: prompt too long: its tokens do not fit in the prompt buffer (the larger of 8192 and -c)\n"
+msg_err_line: .asciz "error: chat line too long (>65535 bytes) or contains NUL\n"
+msg_err_prompt_long: .asciz "error: prompt too long: its tokens do not fit in the context or the prompt buffer (the larger of 8192 and -c)\n"
 msg_err_token_range: .asciz "error: --tokens id out of range: "
 msg_err_vocab_is:   .asciz " (vocab size "
 msg_kernel_lbl: .asciz ", kernel="
@@ -6180,4 +6213,8 @@ w_rx_hdr:         .skip 16
 w_tx:             .skip 256
 w_rx:             .skip W_MAX_REQUEST
 w_text:           .skip W_MAX_REQUEST + 16
-g_line_buf:       .skip 4096
+        .balign 8
+g_stdin_pos:      .skip 8
+g_stdin_end:      .skip 8
+g_stdin_buf:      .skip STDIN_BUF_SIZE
+g_line_buf:       .skip CHAT_LINE_CAP

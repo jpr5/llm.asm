@@ -175,6 +175,7 @@ _start:
     MATCH_VAL_STR flg_save,          [rel opt_save]
     MATCH_VAL_STR flg_load,          [rel opt_load]
     MATCH_VAL_STR flg_eval_file,     [rel opt_eval_file]
+    MATCH_VAL_STR flg_eval_stride,   [rel opt_eval_stride]
     MATCH_VAL_STR flg_resume,        [rel opt_resume]
     MATCH_VAL_STR flg_stop_after,    [rel opt_stop_after]
     MATCH_VAL_STR flg_save_every,    [rel opt_save_every]
@@ -257,6 +258,8 @@ _start:
 .args_done:
     cmp     qword [rel opt_eval_file], 0
     jne     .evaluate_mode
+    cmp     qword [rel opt_eval_stride], 0
+    jne     .err_eval_stride
     cmp     byte [rel opt_save_state], 0
     je      .resume_args
     cmp     qword [rel opt_save], 0
@@ -408,6 +411,16 @@ _start:
     jmp     .checkpoint_inference
 
 .evaluate_file:
+    mov     rsi, [rel opt_eval_stride]
+    mov     rax, [rbp + TRN_SEQ]
+    test    rsi, rsi
+    jz      .stride_ok
+    call    parse_positive_step
+    jc      .err_eval_stride
+    cmp     rax, [rbp + TRN_SEQ]
+    ja      .err_eval_stride
+.stride_ok:
+    mov     rsi, rax
     mov     rdi, [rel opt_eval_file]
     call    eval_file_loss
     test    rax, rax
@@ -930,9 +943,13 @@ _start:
     mov     edi, 2
     call    sys_exit_group
 
+.err_eval_stride:
+    lea     rsi, [rel msg_err_eval_stride]
+    jmp     .eval_usage
 .err_eval_args:
-    mov     edi, 2
     lea     rsi, [rel msg_err_eval_args]
+.eval_usage:
+    mov     edi, 2
     call    write_cstr
     mov     edi, 2
     call    sys_exit_group
@@ -1340,7 +1357,7 @@ eval_val_loss:
     pop     rbx
     ret
 
-; eval_file_loss(path): rax = target bytes, xmm0 = mean cross-entropy (f64).
+; eval_file_loss(path, stride): rax = target bytes, xmm0 = mean cross-entropy (f64).
 ; Errors: -1 I/O or fewer than two bytes, -2 unknown byte, -3 nonfinite loss.
 eval_file_loss:
     push    rbx
@@ -1350,6 +1367,7 @@ eval_file_loss:
     push    r14
     push    r15
     sub     rsp, STAT_SIZE + 8
+    mov     r14, rsi                    ; stride until the mapping is ready
     call    sys_openat_ro
     test    rax, rax
     js      .io_error
@@ -1365,6 +1383,7 @@ eval_file_loss:
     mov     rdi, r13
     mov     rsi, r12
     call    sys_mmap_file
+    mov     [rsp + 8], r14              ; reuse stat buffer after reading st_size
     mov     r14, rax
     mov     rdi, r12
     call    sys_close
@@ -1372,7 +1391,7 @@ eval_file_loss:
     js      .io_error
     mov     r12, r14                    ; mapping
     lea     rbp, [r13 - 1]              ; total targets (first byte has no context)
-    xor     r14d, r14d                  ; targets processed
+    xor     r14d, r14d                  ; window start
     mov     qword [rsp], 0              ; weighted loss sum, reuse stat buffer
     lea     rbx, [rel g_trn]
 
@@ -1406,6 +1425,25 @@ eval_file_loss:
     mov     r8d, 1                      ; compute loss, no gradients
     xor     r9d, r9d
     call    gpt_forward
+    test    r14, r14
+    jz      .whole
+    mov     rcx, [rbx + TRN_SEQ]
+    sub     rcx, [rsp + 8]              ; prefix already scored in the last window
+    jz      .whole
+    mov     rdx, [rbx + TRN_BUF_LOSSES]
+    vmovsd  xmm0, [rsp]
+.suffix:
+    mov     eax, [rdx + rcx*4]
+    and     eax, 0x7fffffff
+    cmp     eax, 0x7f800000
+    jae     .nonfinite
+    vcvtss2sd xmm1, xmm1, [rdx + rcx*4]
+    vaddsd  xmm0, xmm0, xmm1
+    inc     rcx
+    cmp     rcx, r15
+    jb      .suffix
+    jmp     .accumulated
+.whole:
     vmovd   eax, xmm0
     and     eax, 0x7fffffff
     cmp     eax, 0x7f800000
@@ -1414,11 +1452,13 @@ eval_file_loss:
     vcvtsi2sd xmm1, xmm1, r15
     vmulsd  xmm0, xmm0, xmm1
     vaddsd  xmm0, xmm0, [rsp]
+.accumulated:
     vmovsd  [rsp], xmm0
-    add     r14, r15
-    cmp     r14, rbp
-    jb      .chunk
-    jmp     .unmap
+    lea     rax, [r14 + r15]
+    cmp     rax, rbp
+    jae     .unmap
+    add     r14, [rsp + 8]
+    jmp     .chunk
 .unknown_byte:
     mov     rbp, -2
     jmp     .unmap
@@ -2822,6 +2862,7 @@ flg_topp:          db "--topp", 0
 flg_save:          db "--save", 0
 flg_load:          db "--load", 0
 flg_eval_file:     db "--eval-file", 0
+flg_eval_stride:   db "--eval-stride", 0
 flg_save_state:    db "--save-state", 0
 flg_resume:        db "--resume", 0
 flg_stop_after:    db "--stop-after", 0
@@ -2882,6 +2923,7 @@ msg_done_5:        db " train tok/s, threads=", 0
 msg_close_nl:      db ")", 10, 0
 
 msg_err_need_load: db "error: --sample-only requires --load <ckpt>", 10, 0
+msg_err_eval_stride: db "error: --eval-stride requires --eval-file and a value in 1..checkpoint seq", 10, 0
 msg_err_eval_args: db "error: --eval-file requires --load and cannot be used with training or --sample-only", 10, 0
 msg_err_eval_file: db "error: could not map evaluation file with at least two bytes", 10, 0
 msg_err_eval_vocab: db "error: evaluation file contains a byte absent from the checkpoint vocabulary", 10, 0
@@ -2909,7 +2951,7 @@ msg_usage:
     db "asm-gpt-train (100% pure x86-64 AVX2/FMA Mini-GPT trainer & sampler, zero libc)", 10
     db "Usage: asm-gpt-train --data <file> [options]", 10
     db '       asm-gpt-train --load <ckpt> --sample-only --prompt "ROMEO:\n" [options]', 10
-    db "       asm-gpt-train --load <ckpt> --eval-file <path> [-t <threads>]", 10
+    db "       asm-gpt-train --load <ckpt> --eval-file <path> [--eval-stride <n>] [-t <threads>]", 10
     db "  --data <path>         Dataset text file (auto 90%/10% train/val split)", 10
     db "  --steps <N>           Planned total training steps (default: 1500)", 10
     db "  --batch <B>           Batch size (default: 16)", 10
@@ -2927,6 +2969,7 @@ msg_usage:
     db "  --eval-every <K>      Val loss eval interval (default: 100)", 10
     db "  --eval-batches <K>    Val eval batch count (default: 20)", 10
     db "  --eval-file <path>    Report mean next-byte loss on a file using --load", 10
+    db "  --eval-stride <n>     Advance by n targets per evaluation window (default: seq)", 10
     db "  --log-every <K>       Step log interval (default: 50)", 10
     db "  --sample-every <K>    Live sample interval (default: 250)", 10
     db "  --sample-tokens <M>   Generated chars per sample (default: 200)", 10
@@ -2950,6 +2993,7 @@ opt_data:          resq 1
 opt_save:          resq 1
 opt_load:          resq 1
 opt_eval_file:     resq 1
+opt_eval_stride:   resq 1
 opt_resume:        resq 1
 opt_stop_after:    resq 1
 opt_save_every:    resq 1

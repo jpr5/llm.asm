@@ -139,6 +139,9 @@ smp_init:
     or      eax, 0x1FF
     mov     [r13 + APIC_REG_SVR], eax
 
+%ifdef KVM_IDLE
+    call    idle_init
+%endif
     ; Read BSP Local APIC ID
     mov     eax, [r13 + APIC_REG_ID]
     shr     eax, 24
@@ -590,6 +593,12 @@ ap_entry64:
     call    enable_avx_fpu
     call    cpu_pm_init_core            ; apply /turbo policy if already requested
 
+%ifdef KVM_IDLE
+    cmp     byte [rel idle_enabled], 0
+    je      .online
+    call    idle_init_core
+.online:
+%endif
     ; Record own APIC ID in ap_started[] and announce online
     mov     rax, [rel g_smp_apic_base]
     mov     eax, [rax + APIC_REG_ID]
@@ -604,6 +613,14 @@ ap_entry64:
     mov     eax, [rel tp_gen]
     cmp     eax, r13d
     jne     .got_job
+%ifdef KVM_IDLE
+    cmp     byte [rel at_console], 0
+    je      .spin
+    mov     ecx, 12500000               ; 200 ms fallback if wake IPI is lost
+    call    idle_wait
+    jmp     .worker_wait                ; always recheck tp_gen
+.spin:
+%endif
     pause
     jmp     .worker_wait
 
@@ -923,6 +940,90 @@ tp_on_all_cores:
 .just_me:
     jmp     rdi
 
+%ifdef KVM_IDLE
+; Only the idle console may enable interrupts. The BSP periodically rechecks
+; COM1 and PS/2. APs sleep until the line completes, never between matmuls.
+global console_idle
+global console_wake
+global idle_irq
+
+idle_init:
+    push    rbx
+    mov     eax, 1
+    cpuid
+    test    ecx, 1 << 31                ; hypervisor present
+    jz      .done
+    mov     eax, 0x40000000
+    cpuid
+    cmp     ebx, 'KVMK'
+    jne     .done
+    cmp     ecx, 'VMKV'
+    jne     .done
+    cmp     edx, 'M'
+    jne     .done
+    mov     ecx, 0x1B
+    rdmsr
+    and     eax, 0xC00
+    cmp     eax, 0x800                  ; enabled, xAPIC MMIO mode
+    jne     .done
+    mov     al, 0xFF                    ; keep legacy devices polled
+    out     0x21, al
+    out     0xA1, al
+    call    idle_init_core
+    mov     byte [rel idle_enabled], 1
+.done:
+    pop     rbx
+    ret
+
+idle_init_core:
+    mov     rax, [rel g_smp_apic_base]
+    or      dword [rax + APIC_REG_SVR], 0x1FF
+    mov     dword [rax + APIC_REG_TIMER_DIV], 3 ; KVM 1 GHz / 16
+    mov     dword [rax + APIC_REG_LVT_TIMER], IDLE_VECTOR
+    ret
+
+console_idle:
+    cmp     byte [rel idle_enabled], 0
+    jne     .sleep
+    pause
+    ret
+.sleep:
+    mov     byte [rel at_console], 1
+    mov     ecx, 250000                 ; ~4 ms
+idle_wait:
+    mov     rax, [rel g_smp_apic_base]
+    mov     [rax + APIC_REG_TIMER_INIT], ecx
+    ; IF is clear on entry. A pending interrupt cannot slip between STI
+    ; and HLT. Even a stale wake is safe: both callers retest their loop.
+    sti
+    hlt
+    cli
+    mov     dword [rax + APIC_REG_TIMER_INIT], 0
+    ret
+
+idle_irq:
+    push    rax
+    mov     rax, [rel g_smp_apic_base]
+    mov     dword [rax + APIC_REG_EOI], 0
+    pop     rax
+    iretq
+
+console_wake:
+    cmp     byte [rel at_console], 0
+    je      .done
+    xor     eax, eax
+    xchg    al, [rel at_console]        ; publish before sending the IPI
+    cmp     dword [rel g_smp_online_cpus], 1
+    jbe     .done
+    push    r13
+    mov     r13, [rel g_smp_apic_base]
+    mov     dword [r13 + APIC_REG_ICR_LO], 0x000C4000 | IDLE_VECTOR
+    call    apic_wait_icr
+    pop     r13
+.done:
+    ret
+%endif
+
 ; ============================================================================
 ; Position-Independent 16-bit -> 32-bit -> 64-bit AP Trampoline (copied to 0x8000)
 ; ZERO relocations inside this block — all offsets evaluated at assembly time!
@@ -1046,3 +1147,9 @@ ap_started:        resb 256
 
 alignb 64
 ap_stacks:         resb OS_MAX_CPUS * AP_STACK_SIZE
+
+%ifdef KVM_IDLE
+alignb 64
+idle_enabled:      resb 1
+at_console:        resb 1
+%endif

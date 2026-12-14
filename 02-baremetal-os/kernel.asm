@@ -95,6 +95,8 @@ extern netcmd_opt
 extern console_write
 extern console_write_cstr
 extern console_readline
+global completion_commands
+global msg_repl_prompt
 extern timer_init
 extern timer_ns
 extern qemu_shutdown
@@ -3379,6 +3381,58 @@ cmd_turbo_on:   db "on", 0
 cmd_turbo_off:  db "off", 0
 cmd_help:       db "/help", 0
 cmd_more:       db "/more", 0
+
+; Tab completion table: command address, byte length.
+; A zero address terminates the table.
+align 8
+completion_commands:
+    dq cmd_bench, 6
+    dq cmd_clear, 6
+    dq cmd_clock, 6
+    dq cmd_ctx, 4
+    dq cmd_greedy, 7
+    dq cmd_halt, 5
+    dq cmd_help, 5
+    dq cmd_max, 4
+    dq cmd_more, 5
+    dq cmd_new, 4
+    dq cmd_nothink, 8
+    dq cmd_quit, 5
+    dq cmd_reboot, 7
+    dq cmd_reset, 6
+    dq cmd_seed, 5
+%if MAX_CHAT_SESSIONS > 1
+    dq cmd_sessions, 9
+%endif
+    dq cmd_stats, 6
+    dq cmd_status, 7
+%ifndef QWEN35
+    dq cmd_system, 7
+%endif
+    dq cmd_temp, 5
+    dq cmd_think, 6
+    dq cmd_tokens, cmd_tokens_len
+    dq cmd_top_k, 6
+    dq cmd_top_p, 6
+    dq cmd_turbo, 6
+%if MAX_CHAT_SESSIONS > 1
+    dq cmd_use_prefix, 4
+%endif
+%if NET
+    dq completion_net, 4
+%endif
+%if TLOG
+    dq completion_tlog, 5
+%endif
+    dq 0, 0
+
+%if NET
+completion_net:  db "/net"
+%endif
+%if TLOG
+completion_tlog: db "/tlog"
+%endif
+
 
 key_prompt:       db "prompt", 0
 key_max_tokens:   db "max_tokens", 0

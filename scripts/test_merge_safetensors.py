@@ -15,6 +15,10 @@ SCRIPT = Path(__file__).with_name("merge_safetensors.py")
 def make_shard(path, name, data):
     header = json.dumps({name: {"dtype": "U8", "shape": [len(data)],
                                 "data_offsets": [0, len(data)]}}).encode()
+    write_shard(path, header, data)
+
+
+def write_shard(path, header, data):
     header += b" " * (-len(header) % 8)
     path.write_bytes(struct.pack("<Q", len(header)) + header + data)
 
@@ -42,8 +46,13 @@ class MergeSafetensorsTests(unittest.TestCase):
             first, second, output = (Path(tmp) / name for name in ("a", "b", "out"))
             make_shard(first, "x", b"abc")
             make_shard(second, "x", b"def")
-            originals = (first.read_bytes(), second.read_bytes())
-            for inputs in ((first, second), (first, first)):
+            duplicate = Path(tmp) / "duplicate"
+            # A dict would discard the first "x" before we even write the shard.
+            write_shard(duplicate,
+                        b'{"x":{"dtype":"U8","shape":[1],"data_offsets":[0,1]},'
+                        b'"x":{"dtype":"U8","shape":[1],"data_offsets":[1,2]}}', b"ab")
+            for inputs in ((first, second), (first, first), (duplicate,)):
+                originals = [path.read_bytes() for path in inputs]
                 for previous in (None, b"previous good output"):
                     with self.subTest(inputs=inputs, previous=previous):
                         if previous is None:
@@ -56,8 +65,19 @@ class MergeSafetensorsTests(unittest.TestCase):
                         self.assertEqual(result.returncode, 2)
                         self.assertIn("duplicate tensor 'x'", result.stderr)
                         self.assertEqual(output.read_bytes() if output.exists() else None, previous)
-                        self.assertEqual((first.read_bytes(), second.read_bytes()), originals)
+                        self.assertEqual([path.read_bytes() for path in inputs], originals)
                         self.assertEqual(set(Path(tmp).iterdir()), entries)
+
+    def test_rejects_arrays_in_place_of_header_objects(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shard, output = Path(tmp) / "shard", Path(tmp) / "out"
+            for header in (b'[]', b'{"x":[["dtype","U8"],["shape",[1]],["data_offsets",[0,1]]]}'):
+                with self.subTest(header=header):
+                    write_shard(shard, header, b"a")
+                    result = subprocess.run([sys.executable, SCRIPT, output, shard],
+                                            capture_output=True)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertFalse(output.exists())
 
     def test_merges_distinct_shards(self):
         with tempfile.TemporaryDirectory() as tmp:

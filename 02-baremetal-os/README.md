@@ -2,6 +2,8 @@
 
 A standalone bootable x86-64 operating system that runs **Qwen/Qwen3-0.6B** directly on hardware or KVM with **no Linux, no Windows, no C, no Rust, and no libc**.
 
+For the ARMv8-A baseline on QEMU `virt`, see [ARM64 bare-metal inference](arm64/README.md).
+
 - **51,480 bytes** stripped static Multiboot 1 kernel (`FAST_Q8=1`, default: `.text` = 40,307 B, `.rodata` = 6,832 B, `.bss` = 3.1 MiB `NOBITS`, zero dynamic dependencies), or **44,232 bytes** (`FAST_Q8=0`, legacy Q8_0xFP32). This includes the xHCI USB keyboard driver (`shared/usb/`: the controller core `xhci.asm` plus the HID class driver `usb2ps2.asm`, about 6 KB; its DMA buffers are most of the extra `.bss`).
 - **74-94 ms cold boot** to interactive `asm-llm>` multi-turn chat with persistent KV-cache across turns, all SMP cores online, and the `.asmbin` v2 (`614 MiB` FP16 scales), v1 (`649 MiB` FP32 scales), or v4 Q4_0 / Q4_K model bound zero-copy from physical RAM on 2 MiB huge pages. The banner prints `Q8_0`, `Q4_0`, or `Q4_K` (and `-mix` / `-all` when some tensors stay Q8 or the embedding is Q4).
 - **100% token-exact and byte-for-byte parity** with [Phase 1](../01-qwen3-inference/) across `1..32` vCPUs.
@@ -198,6 +200,45 @@ greater than one. In single-session builds `/new` is an alias for `/clear`.
 | `Ctrl-R` or serial BREAK | Same hard reset, works at any time over COM1, including mid-prefill/mid-generation (polled once per token) |
 | `/help` | Show available console commands |
 
+### Tab completion
+
+Press **Tab** at the `asm-llm>` prompt to complete a built-in
+slash command. Completion works with keyboard and COM1 serial
+input, on BIOS VGA and UEFI framebuffer consoles.
+
+| Input | Result |
+|---|---|
+| `/statu` + Tab | `/status` |
+| `/gre` + Tab | `/greedy` |
+| `/st` + Tab | `/stat` |
+| `/stat` + Tab | Lists `/stats` and `/status` |
+| `/top` + Tab | `/top_` |
+| `/top_` + Tab | Lists `/top_k` and `/top_p` |
+| `/cl` + Tab | Lists `/clear` and `/clock` |
+| `/` + Tab | Lists all compiled commands |
+| `/xyz` + Tab | No change |
+| `Hello` + Tab | No change |
+
+If several commands match, Tab extends the input to their longest
+common prefix. When no further extension is possible, Tab lists
+the matches and redisplays the prompt and current input.
+
+An exact command with no other matches is left unchanged.
+Completion neither inserts a trailing space nor executes commands.
+Arguments must be entered manually, for example `/use 2` or
+`/turbo off`. Ordinary chat messages are not completed.
+
+The command list follows the build configuration:
+
+- `/sessions` and `/use` require `CHAT_SESSIONS > 1`.
+- `/net` requires `NET=1`.
+- `/tlog` requires `TLOG=1`.
+- `/system` is available in Qwen3 builds, not Qwen3.5.
+
+Completion uses the existing input buffer without dynamic
+allocation or additional history entries. Backspace and Up/Down
+history navigation continue to work after completion.
+
 ### Multiboot Kernel Cmdline Options
 
 Pass via QEMU `-append "..."`, `make os-run CMDLINE='...'`, or `make os-iso CMDLINE='...'`:
@@ -329,6 +370,44 @@ All 5 parity prompts (English technical, English concise, Russian UTF-8, arithme
 | CPU cache explanation (3 sentences) | 25 | 52 | 286.20 ms (**87.35 tok/s**) | 920.15 ms (**55.43 tok/s**) |
 | Alice & Bob apples word problem | 39 | 96 | 446.86 ms (**87.28 tok/s**) | 1770.49 ms (**53.66 tok/s**) |
 
+### Optional KVM console idle
+
+Use `make os KVM_IDLE=1` or `make os-qwen35 KVM_IDLE=1` to build a separate
+`-idle.elf`. The default kernel keeps polling. The idle build checks for the
+KVM CPUID signature and xAPIC MMIO mode before enabling the sleep path.
+On a supported guest, the boot CPU checks the keyboard and COM1 roughly
+every 4 ms using a one-shot local APIC timer. Input can take an extra poll
+interval plus host scheduling time. Worker CPUs halt until the line ends.
+A broadcast interrupt wakes them, with a 200 ms timer as a fallback.
+Inference continues to use the existing spin barrier.
+
+To compare the Qwen3.5 kernels on Linux, boot each separately with the
+same model and a private COM1 socket. For example, after exporting the
+v3 weights, run the following from the repository root.
+
+```sh
+make os-qwen35
+make os-qwen35 KVM_IDLE=1
+tmp=$(mktemp -d)
+kernel=asm-llm-os-qwen35-idle
+qemu-system-x86_64 -enable-kvm -cpu host -m 4G -smp 8 \
+  -kernel "build/$kernel.elf" -initrd models/qwen35-2b-q8_0-v3.asmbin \
+  -append 'max_tokens=64 single_turn=1 think=0 temp=0 print_tokens=1 ctx=2048' \
+  -display none -monitor none -nic none \
+  -serial "unix:$tmp/serial,server=on,wait=off" &
+pid=$!
+# Allow the guest to reach an empty prompt.
+sleep 5
+python3 scripts/bench_console_idle.py "$pid" "$tmp/serial" > "$tmp/$kernel.log"
+kill "$pid"
+cat "$tmp/$kernel.log"
+```
+
+Repeat with `kernel=asm-llm-os-qwen35`. The probe samples whole-process CPU
+over 10 seconds (100% = one host logical CPU), measures first echo and full
+reply times over 100 `/status` requests, then runs one short and three longer
+generations. Compare the four `GEN_TOKENS:` lines across both successful runs.
+
 ### Query an idle guest from the host
 
 Start the kernel with a dedicated COM1 socket on the loopback interface. QEMU
@@ -392,3 +471,62 @@ The UEFI test uses the model embedded in the ISO.
 Use `--ovmf` to specify a different firmware path if needed.
 
 Expected result: `44/44 cases passed`.
+
+### Tab completion verification
+
+From the repository root:
+
+~~~bash
+MODEL=models/qwen3-0.6b-q8_0.asmbin
+make os FAST_Q8=1
+
+python3 scripts/verify_completion.py --model "$MODEL"
+~~~
+
+Expected result: `RESULT: 35 checks passed`.
+
+To test BIOS VGA with serial and PS/2 input:
+
+~~~bash
+python3 scripts/verify_completion.py --model "$MODEL" \
+    --vga-colors
+
+python3 scripts/verify_completion.py --model "$MODEL" \
+    --input ps2 --vga-colors
+~~~
+
+To test the UEFI GOP framebuffer:
+
+~~~bash
+make os-iso FAST_Q8=1 MODEL="$MODEL"
+
+python3 scripts/verify_completion.py --model "$MODEL" \
+    --boot uefi --fb-colors
+
+python3 scripts/verify_completion.py --model "$MODEL" \
+    --boot uefi --input ps2 --fb-colors
+~~~
+
+Each graphical run expects 44 checks: 35 functional checks
+and 9 graphical checks.
+
+The suite covers unique and ambiguous prefixes, exact and unknown
+commands, conditional commands, ordinary chat input, arguments,
+backspace, history, draft restoration and the full 1023-byte
+input buffer.
+
+Graphical checks verify proposal placement, prompt colour,
+restored input and continued typing.
+
+The suite uses Python's standard library and QEMU/KVM.
+UEFI tests require OVMF (default: `/usr/share/ovmf/OVMF.fd`).
+Pillow is not required.
+
+For non-default builds, select the matching binary with
+`--kernel` or `--iso` and specify the corresponding
+`--sessions`, `--net`, `--tlog` or `--qwen35` options.
+These options describe the build under test.
+
+PS/2 tests take longer because QMP injects individual keystrokes.
+Use `--help` for all options and `--log` to select the raw
+serial transcript output file.

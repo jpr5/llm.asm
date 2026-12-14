@@ -10,6 +10,8 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
+
 import export_weights
 from export_gguf_qwen3 import GGUFReader, qwen3_tokenizer
 
@@ -83,6 +85,32 @@ def matrix(k, m, salt):
         wire.append(b"".join(s + q for s, q in zip(scales, codes)))
         split.append(b"".join(codes + scales))
     return (k, m), 8, *(b"".join(seq) * (m // period) + b"".join(seq[:m % period]) for seq in (wire, split))
+
+
+def q4_matrix(k, m, salt, *, expand=False):
+    wire, split = [], []
+    period = 7
+    for row in range(period):
+        scales, codes, blocks = [], [], []
+        for block in range(k // 32):
+            bits = (0x8000, 0x0001, 0xA234, 0x2270, 0x2400)[(row + block + salt) % 5]
+            scales.append(struct.pack("<H", bits))
+            start = salt * 19 + row * 53 + block * 11
+            q = [(start + j * 3 + j // 16 * 7) % 16 for j in range(32)]
+            codes.extend(q)
+            packed = bytes(q[j] | q[j + 16] << 4 for j in range(16))
+            if expand:
+                packed = struct.pack("<32b", *(x - 8 for x in q))
+            blocks.append(scales[-1] + packed)
+        wire.append(b"".join(blocks))
+        if expand:
+            data = struct.pack(f"<{k}b", *(x - 8 for x in codes))
+        else:
+            data = bytes(codes[i] | codes[i + 32] << 4
+                         for base in range(0, k, 64) for i in range(base, base + 32))
+        split.append(data + b"".join(scales))
+    return (k, m), 8 if expand else 2, *(b"".join(seq) * (m // period) + b"".join(seq[:m % period])
+                                         for seq in (wire, split))
 
 
 def q1_matrix(k, m, salt):
@@ -161,22 +189,34 @@ def verify_tokenizer(buf, start, end):
         assert (got_key, result, got_rank) == (key, expected, rank), (a, b)
 
 
-def verify_asmbin(path, tensors, tied, *, version, dim, hidden, seq):
+def verify_asmbin(path, tensors, tied, *, version, dim, hidden, seq, q4_mask=0):
     buf = path.read_bytes()
     assert struct.unpack_from("<4s9I", buf) == (b"ASML", version, dim, hidden, 2, 4, 1, 32, VOCAB, seq)
     assert struct.unpack_from("<2f", buf, 40) == struct.unpack("<2f", struct.pack("<2f", 1e-6, 1_000_000.0))
-    flags = 6 | int(tied) | (64 if version == 4 else 0)
+    flags = 6 | int(tied) | {8: 0, 2: 16, 41: 64}[tensors["token_embd.weight"][1]]
+    if q4_mask:
+        flags |= 8
     assert struct.unpack_from("<4I", buf, 48) == (151645, 151643, 0x7FFFF, flags)
-    tok, emb, layers, stride, final, size, head, reserved = struct.unpack_from("<8Q", buf, 64)
-    assert tok == 128 and size == len(buf) and reserved == 0
+    tok, emb, layers, stride, final, size, head, mask, reserved = struct.unpack_from("<7Q2I", buf, 64)
+    assert tok == 128 and size == len(buf) and mask == q4_mask and reserved == 0
     verify_tokenizer(buf, tok, emb)
 
     pos = emb
 
     def take(name):
         nonlocal pos
-        data = tensors[name + ".weight"][3]
+        dims, dtype, wire, data = tensors[name + ".weight"]
         assert buf[pos:pos + len(data)] == data, f"bad tensor {name} at offset {pos}"
+        if dtype == 2:
+            k, m = dims
+            # The fixture repeats every seven rows. Decode GGML's two halves
+            # independently of the engine's 64-weight block pairs.
+            n = min(m, 7)
+            expected = []
+            for scale, packed in struct.iter_unpack("<e16s", wire[:n * (k // 32) * 18]):
+                expected.extend(scale * (((x >> shift) & 15) - 8) for shift in (0, 4) for x in packed)
+            decoded = export_weights.dequantize_q4_0_rows(buf[pos:pos + n * k * 9 // 16], n, k)
+            np.testing.assert_array_equal(decoded.ravel(), expected, err_msg=name)
         pos += len(data)
 
     take("token_embd")
@@ -275,6 +315,21 @@ def verify_refusals(root, metadata, tensors):
     refused("token_embd.weight: non-finite Q8_0 scale", entries={
         **tensors, "token_embd.weight": (dims, kind, wire[:-34] + b"\x00\xfc" + wire[-32:], split),
     })
+    q4 = q4_matrix(64, VOCAB, 1)
+    refused("Q4_0 embedding requires a tied", entries={**tensors, "token_embd.weight": q4, "output.weight": emb})
+    refused("output.weight: expected GGML Q8_0", entries={**tensors, "output.weight": q4})
+    refused("token_embd.weight: expected GGML", entries={**tensors, "token_embd.weight": (q4[0], 12, *q4[2:])})
+    refused("only supported for Q1_0", entries={**tensors, "token_embd.weight": q4}, args=("--unscaled-rope",))
+    for name, k, m in (("blk.0.attn_v.weight", 64, 32), ("blk.0.ffn_up.weight", 64, 96),
+                       ("blk.1.attn_output.weight", 128, 64)):
+        refused(f"{name}: expected GGML Q8_0", entries={**tensors, name: q4_matrix(k, m, 2)})
+    refused("Q4_0 requires rows divisible by 64", entries={
+        **tensors, "blk.0.ffn_down.weight": ((96, 64), 2, bytes(64 * 3 * 18), b""),
+    })
+    dims, kind, wire, split = q4
+    refused("token_embd.weight: non-finite Q4_0 scale", entries={
+        **tensors, "token_embd.weight": (dims, kind, wire[:-18] + b"\x00\x7c" + wire[-16:], split),
+    })
 
 
 def verify_exit_paths(root, source):
@@ -304,7 +359,7 @@ def verify_probe_limit(source):
     print("PASS bounded merge probing in a table that is not full")
 
 
-def verify_engine(engine, models, root, label):
+def verify_engine(engine, models, root, label, reference=None):
     def infer(model, logits, *prompt):
         logits.unlink(missing_ok=True)
         run = subprocess.run([engine, "-m", str(model), "-t", "1", "-c", "32", "-n", "1", "--print-tokens",
@@ -322,7 +377,48 @@ def verify_engine(engine, models, root, label):
     untied = infer(models[1], logits, "--raw", "--pretok", "-p", PROMPT)
     assert tied != untied, "untied output did not change logits"
     assert untied == infer(models[1], logits, "--tokens", PROMPT_IDS), "BPE and explicit IDs differ in logits"
+    if reference:
+        expanded = infer(reference, logits, "--tokens", PROMPT_IDS)
+        # Q8_0 and Q4_0 reduce their dot products in different orders.
+        expected = np.frombuffer(expanded, dtype="<f4")
+        assert np.ptp(expected) > 0
+        np.testing.assert_allclose(np.frombuffer(tied, dtype="<f4"), expected, atol=1e-5, rtol=1e-5)
+        print("PASS Phase 1 Q4_0 logits match equivalent Q8_0 weights")
     print(f"PASS Phase 1 {label} tied/untied load, prompt IDs {PROMPT_IDS}, logits match explicit IDs")
+
+
+def verify_q4(root, metadata, engine, *, expect_rejection):
+    src = root / "q4.gguf"
+    tied, mixed = root / "q4-tied.asmbin", root / "q4-mixed.asmbin"
+    fields = {**metadata, "qwen3.embedding_length": (4, 128), "qwen3.feed_forward_length": (4, 192)}
+    tensors = fixture_tensors(128, 192, q4_matrix)
+    encode_gguf(src, fields, tensors)
+    result = convert(src, tied)
+    assert result.returncode == 0, result.stderr
+    verify_asmbin(tied, tensors, True, version=4, dim=128, hidden=192, seq=256, q4_mask=0x7F)
+
+    tensors = fixture_tensors()
+    for i in range(2):
+        for j, name in enumerate(("attn_q", "attn_k", "attn_v", "ffn_gate", "ffn_up")):
+            key = f"blk.{i}.{name}.weight"
+            tensors[key] = q4_matrix(*tensors[key][0], 5 * i + j)
+    tensors["output.weight"] = matrix(64, VOCAB, 42)
+    encode_gguf(src, metadata, tensors)
+    result = convert(src, mixed)
+    assert result.returncode == 0, result.stderr
+    verify_asmbin(mixed, tensors, False, version=4, dim=64, hidden=96, seq=256, q4_mask=0x37)
+    print("PASS Q4_0 tied and mixed Q4_0/Q8_0 untied: masks, every tensor byte and decoded weights")
+    if engine and expect_rejection:
+        run = subprocess.run([engine, "-m", str(tied), "--tokens", PROMPT_IDS, "-n", "1", "-t", "1"],
+                             capture_output=True, timeout=30)
+        assert run.returncode == 2 and b"error: Q4 models require FAST_Q8=1" in run.stderr.splitlines(), run
+        print("PASS Phase 1 Q4_0 rejected by this build")
+    elif engine:
+        reference = root / "q4-expanded.asmbin"
+        encode_gguf(src, fields, fixture_tensors(128, 192, lambda *args: q4_matrix(*args, expand=True)))
+        result = convert(src, reference)
+        assert result.returncode == 0, result.stderr
+        verify_engine(engine, [tied, mixed], root, "Q4_0", reference)
 
 
 def verify_q1(root, metadata, engine, *, expect_rejection):
@@ -376,9 +472,13 @@ def main():
     parser.add_argument("--engine", help="Phase 1 executable (or a QEMU launcher)")
     parser.add_argument("--expect-q1-rejection", action="store_true",
                         help="expect the engine to reject Q1_0 as unsupported")
+    parser.add_argument("--expect-q4-rejection", action="store_true",
+                        help="expect a FAST_Q8=0 engine to reject Q4_0")
     args = parser.parse_args()
     if args.expect_q1_rejection and not args.engine:
         parser.error("--expect-q1-rejection requires --engine")
+    if args.expect_q4_rejection and not args.engine:
+        parser.error("--expect-q4-rejection requires --engine")
     engine = str(Path(args.engine).resolve()) if args.engine else None
     with tempfile.TemporaryDirectory(prefix="qwen3-gguf-") as temp:
         root = Path(temp)
@@ -399,6 +499,7 @@ def main():
         verify_exit_paths(root, src)
         verify_probe_limit(src)
         verify_refusals(root, metadata, tensors)
+        verify_q4(root, metadata, engine, expect_rejection=args.expect_q4_rejection)
         verify_q1(root, metadata, engine, expect_rejection=args.expect_q1_rejection)
         if engine:
             verify_engine(engine, models, root, "Q8_0")

@@ -31,21 +31,31 @@ mm16_out:   .skip 32
 
     .text
     .globl _start
+
+/* AAPCS64 preserves the low 64 bits of v8-v15. Check after each call
+ * so a later kernel cannot mask an earlier clobber. */
+    .macro checked_call target
+    bl      \target
+    bl      check_preserved
+    .endm
+
 _start:
     adr     x1, input
     mov     x2, #input_size
     mov     x8, #SYS_read
     bl      transfer
 
-    /* Catch accidental writes to the preserved halves of v8-v15. */
-    mov     x19, #0x5a5a
-    fmov    d15, x19
-    fmov    d8, x19
+    /* Distinct values catch register swaps as well as 32-bit restores. */
+    movz    x9, #0x5a5a, lsl #48
+    .irp reg,8,9,10,11,12,13,14,15
+    movk    x9, #\reg
+    fmov    d\reg, x9
+    .endr
     mov     x20, #0
 .Lexp:
     adr     x0, exp_in
     ldr     q0, [x0, x20]
-    bl      fast_expf
+    checked_call fast_expf
     adr     x0, exp_out
     str     q0, [x0, x20]
     add     x20, x20, #16
@@ -56,7 +66,7 @@ _start:
 .Lsc:
     adr     x0, angles
     ldr     s0, [x0, x20]
-    bl      fast_sincosf
+    checked_call fast_sincosf
     adr     x0, sin_out
     str     s0, [x0, x20]
     adr     x0, cos_out
@@ -68,7 +78,7 @@ _start:
     adr     x0, freqs
     mov     x1, #128
     ldr     s0, theta
-    bl      init_rope_freqs
+    checked_call init_rope_freqs
 
     /* Five ones, eps=0, weights=1. A sixth (large) value must neither
      * enter the reduction nor be overwritten by the in-place tail. */
@@ -77,7 +87,7 @@ _start:
     mov     x2, x0
     mov     x3, #5
     fmov    s0, wzr
-    bl      rmsnorm
+    checked_call rmsnorm
     adr     x0, ones
     ldr     s0, [x0, #16]
     fmov    s1, #1.0
@@ -93,17 +103,17 @@ _start:
     adr     x2, rms_w
     mov     x3, #128
     ldr     s0, eps
-    bl      rmsnorm
+    checked_call rmsnorm
 
     /* Split at an odd length to exercise both vector and scalar paths. */
     adr     x0, gate
     adr     x1, up
     mov     x2, #61
-    bl      silu_mul
+    checked_call silu_mul
     adr     x0, gate+244
     adr     x1, up+244
     mov     x2, #3
-    bl      silu_mul
+    checked_call silu_mul
     adr     x0, gate
     adr     x1, silu_out
     mov     x2, #16
@@ -116,7 +126,7 @@ _start:
     adr     x0, x
     mov     x1, #160
     adr     x2, packed
-    bl      quantize_x_q8_0
+    checked_call quantize_x_q8_0
 
     /* Two workers' disjoint ranges, including a nonzero start row. */
     .macro rows w, out, first, end, half
@@ -127,19 +137,12 @@ _start:
     mov     x4, #\first
     mov     x5, #\end
     mov     x6, #\half
-    bl      matmul_q8_0_range
+    checked_call matmul_q8_0_range
     .endm
     rows weights, mm_out, 0, 3, 0
     rows weights, mm_out, 3, 8, 0
     rows weights16, mm16_out, 0, 5, 1
     rows weights16, mm16_out, 5, 8, 1
-
-    fmov    x0, d15
-    cmp     x0, x19
-    b.ne    .Lfail
-    fmov    x0, d8
-    cmp     x0, x19
-    b.ne    .Lfail
 
     adr     x1, output
     mov     x2, #output_size
@@ -147,6 +150,16 @@ _start:
     bl      transfer
     mov     x0, #0
     b       .Lexit
+
+check_preserved:
+    movz    x9, #0x5a5a, lsl #48
+    .irp reg,8,9,10,11,12,13,14,15
+    movk    x9, #\reg
+    fmov    x10, d\reg
+    cmp     x10, x9
+    b.ne    .Lfail
+    .endr
+    ret
 
 /* Complete a read or write, retrying EINTR and rejecting premature EOF. */
 transfer:

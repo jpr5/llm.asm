@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Import dense Qwen3 Q8_0 or Bonsai Q1_0 GGUF weights without requantizing."""
+"""Import dense Qwen3 Q8_0, Q4_0 or Bonsai Q1_0 GGUF weights without requantizing."""
 
 import argparse
 import math
@@ -13,7 +13,7 @@ from typing import Callable, Optional
 import numpy as np
 
 from export_weights import (
-    ExportError, FLAG_FP16_SCALES, FLAG_QK_NORM, FLAG_TIED_EMB, HEADER_SIZE,
+    ExportError, FLAG_FP16_SCALES, FLAG_Q4_EMBED, FLAG_Q4_LAYERS, FLAG_QK_NORM, FLAG_TIED_EMB, HEADER_SIZE,
     HT_MASK, MAGIC, MAX_K, MAX_LAYERS, TOK_THINK_END, VERSION_V2, VERSION_V4, asmbin_size,
     atomic_output, bytes_to_unicode, pack_tokenizer_blob, pad64, qwen3_projection_shapes,
 )
@@ -260,7 +260,7 @@ def qwen3_tokenizer(gguf):
 
 @dataclass(frozen=True)
 class MatrixLayout:
-    """Wire block shape and an optional byte reorder that keeps the row size."""
+    """Wire block shape and an optional repack that keeps the row size."""
 
     name: str
     ggml_type: int
@@ -269,10 +269,12 @@ class MatrixLayout:
     pack_rows: Optional[Callable[[bytes, int, int], bytes]] = None
     version: int = VERSION_V2
     header_flags: int = 0
+    blocks_per_group: int = 1
 
     def row_bytes(self, cols):
-        if cols % self.block_values:
-            raise ExportError(f"{self.name} requires rows divisible by {self.block_values}, got {cols}")
+        multiple = self.block_values * self.blocks_per_group
+        if cols % multiple:
+            raise ExportError(f"{self.name} requires rows divisible by {multiple}, got {cols}")
         return cols // self.block_values * self.block_bytes
 
 
@@ -289,6 +291,20 @@ def split_q8_rows(data, rows, cols):
     return dst.tobytes()
 
 
+def split_q4_rows(data, rows, cols):
+    """GGML pairs positions j and j+16; v4 pairs j and j+32 across two blocks."""
+    pairs = cols // 64
+    src = np.frombuffer(data, dtype=np.uint8).reshape(rows, pairs, 2, 18)
+    a, b = src[:, :, 0, 2:], src[:, :, 1, 2:]
+    dst = np.empty((rows, pairs * 36), dtype=np.uint8)
+    packed = dst[:, :cols // 2].reshape(rows, pairs, 32)
+    packed[:, :, :16] = (a & 0x0F) | (b << 4)
+    packed[:, :, 16:] = (a >> 4) | (b & 0xF0)
+    dst[:, cols // 2:].reshape(rows, pairs, 2, 2)[:] = src[:, :, :, :2]
+    return dst.tobytes()
+
+
+Q4_0 = MatrixLayout("Q4_0", 2, 32, 18, split_q4_rows, VERSION_V4, FLAG_Q4_EMBED, blocks_per_group=2)
 Q8_0 = MatrixLayout("Q8_0", 8, 32, 34, split_q8_rows)
 Q1_0 = MatrixLayout("Q1_0", 41, 128, 18, version=VERSION_V4, header_flags=FLAG_Q1)
 
@@ -306,6 +322,11 @@ class TensorPlan:
     layers: tuple
     final_norm: TensorSpec
     lm_head: Optional[TensorSpec]
+    q4_mask: int
+
+    @property
+    def version(self):
+        return VERSION_V4 if self.q4_mask else self.embed.matrix.version
 
     def tensors(self):
         yield self.embed
@@ -317,27 +338,43 @@ class TensorPlan:
             yield self.lm_head
 
 
-def qwen3_layer(c, layer, layout):
+def qwen3_layer(c, layer, layouts):
     prefix = f"blk.{layer}."
     norms = tuple(TensorSpec(prefix + name + ".weight", (size,)) for name, size in (
         ("attn_norm", c["dim"]), ("attn_q_norm", c["head_dim"]),
         ("attn_k_norm", c["head_dim"]), ("ffn_norm", c["dim"]),
     ))
     groups = tuple(
-        tuple(TensorSpec(prefix + PROJECTIONS[name] + ".weight", (cols, rows), layout)
+        tuple(TensorSpec(prefix + PROJECTIONS[name] + ".weight", (cols, rows), layouts[group])
               for name, (rows, cols), _, _ in projections)
-        for _, projections in groupby(qwen3_projection_shapes(c), key=lambda p: p[3])
+        for group, projections in groupby(qwen3_projection_shapes(c), key=lambda p: p[3])
     )
     return (norms, *groups)
 
 
-def qwen3_plan(c, layout):
+def qwen3_plan(gguf, c, layout):
+    if layout is Q4_0 and not c["tied"]:
+        raise ExportError("Q4_0 embedding requires a tied output; untied models need Q8_0 embedding and head")
+
+    # One mask covers every layer. Q/K/V and gate/up each share a fused matmul.
+    layouts = {}
+    q4_mask = 0
+    for name, _, bit, group in qwen3_projection_shapes(c):
+        if group not in layouts:
+            info = gguf.tensors.get(f"blk.0.{PROJECTIONS[name]}.weight")
+            if layout is Q1_0:
+                layouts[group] = Q1_0
+            else:
+                layouts[group] = Q4_0 if info and info.ggml_type == Q4_0.ggml_type else Q8_0
+        if layouts[group] is Q4_0:
+            q4_mask |= 1 << bit
     dims = (c["dim"], c["vocab_size"])
     return TensorPlan(
         TensorSpec("token_embd.weight", dims, layout),
-        tuple(qwen3_layer(c, layer, layout) for layer in range(c["n_layers"])),
+        tuple(qwen3_layer(c, layer, layouts) for layer in range(c["n_layers"])),
         TensorSpec("output_norm.weight", (c["dim"],)),
         None if c["tied"] else TensorSpec("output.weight", dims, layout),
+        q4_mask,
     )
 
 
@@ -382,7 +419,7 @@ def write_tensor(out, gguf, spec):
     for start in range(0, rows, chunk_rows):
         n = min(rows - start, chunk_rows)
         data = gguf.read(n * stride)
-        # Q8_0 and Q1_0 wire blocks both start with a little-endian FP16
+        # All supported wire blocks start with a little-endian FP16
         # scale. A set exponent field (0x7c00) represents infinity or NaN.
         scales = np.frombuffer(data, dtype="<u2")[::layout.block_bytes // 2]
         if np.any((scales & 0x7C00) == 0x7C00):
@@ -411,18 +448,20 @@ def write_asmbin(out, gguf, c, tok_blob, plan):
         write_tensor(out, gguf, plan.lm_head)
     size = pad64(out)
     layout = plan.embed.matrix
-    if layout is Q8_0:
-        expected = asmbin_size(c, len(tok_blob))
+    if layout is not Q1_0:
+        expected = asmbin_size(c, len(tok_blob), q4_mask=plan.q4_mask, q4_embed=layout is Q4_0)
         if size != expected:
             raise ExportError(f".asmbin layout size mismatch: wrote {size}, expected {expected}")
 
     flags = layout.header_flags | FLAG_QK_NORM | FLAG_FP16_SCALES | (FLAG_TIED_EMB if c["tied"] else 0)
+    if plan.q4_mask:
+        flags |= FLAG_Q4_LAYERS
     out.seek(0)
     out.write(struct.pack(
-        "<4s9I2f4I8Q", MAGIC, layout.version, c["dim"], c["hidden_dim"], c["n_layers"],
+        "<4s9I2f4I7QI4x", MAGIC, plan.version, c["dim"], c["hidden_dim"], c["n_layers"],
         c["n_heads"], c["n_kv_heads"], c["head_dim"], c["vocab_size"], c["max_seq_len"],
         c["rms_norm_eps"], c["rope_theta"], *EOS_IDS, HT_MASK, flags, off_tok, off_embed,
-        off_layers, layer_stride, off_norm, size, off_head, 0,
+        off_layers, layer_stride, off_norm, size, off_head, plan.q4_mask,
     ))
     return size
 
@@ -435,13 +474,13 @@ def import_model(gguf_path, out_path, max_seq_len=None, *, unscaled_rope=False):
         input_embed = gguf.tensors.get("token_embd.weight")
         if input_embed is None:
             raise ExportError("missing GGUF tensor 'token_embd.weight'")
-        layout = {Q8_0.ggml_type: Q8_0, Q1_0.ggml_type: Q1_0}.get(input_embed.ggml_type)
+        layout = {m.ggml_type: m for m in (Q8_0, Q4_0, Q1_0)}.get(input_embed.ggml_type)
         if layout is None:
-            raise ExportError("token_embd.weight: expected GGML Q8_0 or Q1_0")
+            raise ExportError("token_embd.weight: expected GGML Q8_0, Q4_0 or Q1_0")
         if unscaled_rope and layout is not Q1_0:
             raise ExportError("--unscaled-rope is only supported for Q1_0 models")
         c = qwen3_config(gguf, max_seq_len, unscaled_rope=unscaled_rope)
-        plan = qwen3_plan(c, layout)
+        plan = qwen3_plan(gguf, c, layout)
         validate_tensors(gguf, plan)
         tok_blob = qwen3_tokenizer(gguf)
 
@@ -450,7 +489,10 @@ def import_model(gguf_path, out_path, max_seq_len=None, *, unscaled_rope=False):
             size = write_asmbin(out, gguf, c, tok_blob, plan)
     if gguf.metadata.get("qwen3.rope.scaling.type") == "yarn":
         print("YaRN disabled by request; this file uses unscaled RoPE at the requested context")
-    print(f"Wrote {out_path}: .asmbin v{layout.version} {layout.name}, {size:,} bytes, "
+    quant = layout.name
+    if plan.q4_mask or layout is Q4_0:
+        quant = f"Q4_0 mask=0x{plan.q4_mask:02x}, embedding={layout.name}"
+    print(f"Wrote {out_path}: .asmbin v{plan.version} {quant}, {size:,} bytes, "
           f"{c['n_layers']} layers, {c['vocab_size']} tokens, context {c['max_seq_len']}, "
           f"{'tied' if c['tied'] else 'untied'} output")
 

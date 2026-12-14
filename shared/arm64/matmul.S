@@ -92,10 +92,9 @@ matmul_q8_0_range:
     mov     x10, x1
     add     x11, x0, x3
     add     x12, x1, x3
-    mov     x13, x7
-    fmov    s16, wzr
-    cbz     x13, .Lmm_store
-.Lmm_block:
+    /* Match ROWDOT_A5 in shared/matmul.asm. Accumulate four blocks
+     * in parallel and add the separate tail after the pairwise sum. */
+    .macro q8_dot
     ldp     q0, q1, [x9], #32
     ldp     q2, q3, [x10], #32
     /* Widen each product before adding. Two (-128)*(-128) products
@@ -110,6 +109,34 @@ matmul_q8_0_range:
     sadalp  v5.4s, v7.8h
     add     v4.4s, v4.4s, v5.4s
     addv    s4, v4.4s
+    .endm
+    lsr     x13, x7, #2
+    movi    v16.4s, #0
+    fmov    s17, wzr
+    cbz     x13, .Lmm_tail
+.Lmm_group:
+    .irp lane,0,1,2,3
+    q8_dot
+    mov     v18.s[\lane], v4.s[0]
+    .endr
+    cbnz    x6, .Lmm_group_half
+    ldr     q1, [x11], #16
+    b       .Lmm_group_scale
+.Lmm_group_half:
+    ldr     d1, [x11], #8
+    fcvtl   v1.4s, v1.4h
+.Lmm_group_scale:
+    ldr     q2, [x12], #16
+    scvtf   v18.4s, v18.4s
+    fmul    v1.4s, v1.4s, v2.4s
+    fmla    v16.4s, v18.4s, v1.4s
+    subs    x13, x13, #1
+    b.ne    .Lmm_group
+.Lmm_tail:
+    and     x13, x7, #3
+    cbz     x13, .Lmm_store
+.Lmm_block:
+    q8_dot
     scvtf   s4, s4
     cbnz    x6, .Lmm_half
     ldr     s1, [x11], #4
@@ -120,10 +147,13 @@ matmul_q8_0_range:
 .Lmm_scale:
     ldr     s2, [x12], #4
     fmul    s1, s1, s2
-    fmadd   s16, s4, s1, s16
+    fmadd   s17, s4, s1, s17
     subs    x13, x13, #1
     b.ne    .Lmm_block
 .Lmm_store:
+    faddp   v16.4s, v16.4s, v16.4s
+    faddp   s16, v16.2s
+    fadd    s16, s16, s17
     str     s16, [x2], #4
     add     x0, x0, x8
     subs    x5, x5, #1

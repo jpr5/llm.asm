@@ -86,11 +86,13 @@ RAM     ?= 2G
 CMDLINE ?=
 CHAT_SESSIONS ?= 1
 # Optional bare-metal features, independent of each other, each built in its own directory; with
-# both off the kernel has none of their code:
+# all off the kernel has none of their code:
 #   TLOG=1  token log and /tlog (tlog= tlog_wrap= boot options)
 #   NET=1   network drivers (PCI cards) and /net (ip= gw=)
+#   KVM_IDLE=1  halt idle vCPUs at the console on KVM with xAPIC
 TLOG ?= 0
 NET ?= 0
+KVM_IDLE ?= 0
 
 ifneq ($(words $(CHAT_SESSIONS)),1)
 $(error CHAT_SESSIONS must be one integer from 1 to 4)
@@ -185,6 +187,10 @@ endif
 ifeq ($(NET),1)
 OS_SUFFIX := $(OS_SUFFIX)-net
 endif
+ifeq ($(KVM_IDLE),1)
+IDLE_SUFFIX := -idle
+OS_SUFFIX := $(OS_SUFFIX)$(IDLE_SUFFIX)
+endif
 OS_BUILD   := $(BUILD)/os$(OS_SUFFIX)
 OS_ELF64   := $(OS_BUILD)/asm-llm-os.elf64
 OS_ELF     := $(BUILD)/asm-llm-os$(OS_SUFFIX).elf
@@ -195,6 +201,9 @@ OS_AFLAGS  += -DQWEN35=1
 ifneq ($(AVX1)$(SSE2),00)
 $(error MODEL_ARCH=qwen35 has no AVX1=1 or SSE2=1 build (the Qwen3.5 kernels need AVX2 + FMA + F16C))
 endif
+endif
+ifeq ($(KVM_IDLE),1)
+OS_AFLAGS  += -DKVM_IDLE=1
 endif
 OS_LDFLAGS := -m elf_x86_64 -T $(P2_DIR)/linker.ld --gc-sections -s -z max-page-size=0x1000 -z noexecstack
 
@@ -515,7 +524,8 @@ MODEL2  ?= models/qwen35-2b-q8_0-v3.asmbin
 os-iso-dual:
 	$(MAKE) os
 	$(MAKE) os-qwen35
-	KERNEL2=$(BUILD)/asm-llm-os-qwen35.elf MODEL2="$(MODEL2)" bash scripts/mkiso.sh $(BUILD)/asm-llm-os.elf "$(MODEL)" $(BUILD)/asm-llm-os-dual.iso '$(CMDLINE)'
+	KERNEL2=$(BUILD)/asm-llm-os-qwen35$(IDLE_SUFFIX).elf MODEL2="$(MODEL2)" \
+	  bash scripts/mkiso.sh $(BUILD)/asm-llm-os$(IDLE_SUFFIX).elf "$(MODEL)" $(BUILD)/asm-llm-os-dual$(IDLE_SUFFIX).iso '$(CMDLINE)'
 
 os-run: $(OS_ELF)
 	qemu-system-x86_64 $(QEMU_ACCEL) -m $(RAM) -smp $(SMP) \
@@ -558,7 +568,8 @@ qwen3-8b-check:
 export-check: qwen3-8b-check $(TARGET)
 	python3 scripts/test_export.py --work $(BUILD)/export-test --engine $(TARGET)
 	python3 scripts/test_verify_export_qwen35.py --work $(BUILD)/verify-qwen35-test
-	python3 scripts/test_export_gguf_qwen3.py --engine $(TARGET) --expect-q1-rejection
+	python3 scripts/test_export_gguf_qwen3.py --engine $(TARGET) --expect-q1-rejection \
+		$(if $(filter 0,$(FAST_Q8)),--expect-q4-rejection)
 
 else
 # --- aarch64 host: the documented top-level targets build the A64 port ---

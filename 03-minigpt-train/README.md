@@ -170,6 +170,7 @@ Integer operands use unsigned decimal digits without signs or suffixes.
 | `--eval-every <int>` | `100` | Validation evaluation interval (`0` disables) |
 | `--eval-batches <int>` | `20` | Number of fixed validation batches per eval |
 | `--eval-file <path>` | none | Score a separate byte corpus with `--load`, without training |
+| `--eval-stride <n>` | `seq` | Advance evaluation by 1 to `seq` targets per window |
 | `--sample-every <int>` | `250` | Periodic text sampling interval (`0` disables) |
 | `--sample-tokens <int>` | `200` | Characters generated per sample |
 | `--prompt <text>` | `"ROMEO:\n"` | Sampling prompt (`\n` escape supported) |
@@ -198,12 +199,19 @@ incomplete dump after an error.
 
 The command prints `eval_loss` (mean next-byte cross-entropy in nats) and
 `targets` (file size minus one). It scores every byte after the first exactly
-once and weights a short final chunk by its number of targets. Chunks use the
+once and weights a short final chunk by its number of targets. By default, chunks use the
 context length from the checkpoint, reset attention at each boundary, and
 share one byte so no target is skipped. Compare checkpoints using the same
 corpus, vocabulary, and context length. The file must have at least two bytes
 and use only bytes in the checkpoint's vocabulary. Both weight and full-state
 checkpoints are accepted, and neither the corpus nor the checkpoint is changed.
+
+Use `--eval-stride N` to give targets near window boundaries more context.
+The first window scores up to `seq` targets. Each later window starts `N`
+bytes after the previous start, reuses `seq - N` inputs as context, and
+scores only the new targets. Choose `1` for the longest available context
+at each position or `seq` (the default) for disjoint target chunks.
+Smaller strides repeat more computation. Use the same stride for comparisons.
 
 ## Stop and resume training
 

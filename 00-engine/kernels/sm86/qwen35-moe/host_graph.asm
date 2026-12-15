@@ -1601,9 +1601,9 @@ p21_imma_multi:
     je .quantized
     mov [imma_input],rax
     mov qword [kq_ss_input],0
+    mov [args+0x10],rax             ; before ARG64_AT, which overwrites RAX
     ARG64_AT 0x00,[imma_q]
     ARG64_AT 0x08,[imma_sc]
-    mov [args+0x10],rax
     mov rax,[state_va]
     sub rax,8
     mov [args+0x18],rax

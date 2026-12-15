@@ -167,6 +167,13 @@ extern saxpy_f32q_avx2
 %endif
 
 extern tp_matmul_q8_0
+%if Q4_ON && ARCH_GG
+%ifndef QWEN35
+%ifndef BARE_METAL
+extern q4k_layout
+%endif
+%endif
+%endif
 %ifdef QWEN35
 %ifdef BARE_METAL
 extern tp_deltanet
@@ -532,6 +539,9 @@ model_init:
     pop     rdi
 %endif
 
+%if ARCH_GG
+    mov     dword [rel mi_anon], 0
+%endif
     ; Open .asmbin read-only
     call    sys_openat_ro
     test    rax, rax
@@ -587,6 +597,12 @@ model_init:
     call    sys_munmap
     mov     r15, [rsp]
     mov     r14, [rsp + 8]
+%if ARCH_GG
+    xor     eax, eax
+    test    r15, r15
+    setnz   al
+    mov     [rel mi_anon], eax          ; the image is ours (anonymous memory)
+%endif
     test    r15, r15
     jnz     .not_gguf
     mov     rax, -3                     ; not GGUF version 3: as a bad header
@@ -1394,6 +1410,18 @@ model_init:
     js      .err_arena
 %endif
 
+%if Q4_ON && ARCH_GG
+%ifndef QWEN35
+%ifndef BARE_METAL
+    ; a GGUF file's image: its Q4_K matrices to the Q4_K kernel family's
+    ; layout (q4k_place); an .asmbin stays the mapped file's rows
+    cmp     dword [rel mi_anon], 0
+    je      .q4k_placed
+    call    q4k_place
+.q4k_placed:
+%endif
+%endif
+%endif
     xor     eax, eax                    ; success!
     jmp     .ret
 
@@ -1454,6 +1482,102 @@ model_init:
     pop     rbp
     pop     rbx
     ret
+
+%if Q4_ON && ARCH_GG
+%ifndef QWEN35
+%ifndef BARE_METAL
+; ----------------------------------------------------------------------------
+; q4k_place: model_init's last step for a GGUF file's image (anonymous
+; memory, the engine's rows): every Q4_K matrix the forward pass multiplies
+; by, found by LAYER_PTRS and given with its matmul's M and K, goes to the
+; Q4_K kernel family's q4k_layout (matmul.asm, q4ksel.inc), which lays it
+; out for its kernels or leaves it. The loader does not know the layout.
+; Not for the models with a forward pass of their own (Gemma 4, gpt-oss,
+; Granite 4.0-H / Nemotron-H): their matrices stay the engine's rows.
+; ----------------------------------------------------------------------------
+q4k_place:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 136                    ; LAYER_PTRS's slots, as transformer_forward
+    lea     rbx, [rel g_ctx]
+%if GM_ON
+    cmp     qword [rel g_gm_on], 0
+    jne     .done
+%endif
+%if GH_ON
+    cmp     qword [rel g_gh_on], 0
+    jne     .done
+%endif
+    cmp     dword [rbx + CTX_Q4_TYPE], 2
+    jne     .done
+    xor     r14d, r14d                  ; layer
+.layer:
+    cmp     r14, [rbx + CTX_N_LAYERS]
+    jae     .done
+    mov     rax, r14
+    LAYER_PTRS
+    mov     r15d, [rbx + CTX_Q4_CUR]
+    test    r15d, Q4C_QKV               ; q | k | v: one matmul
+    jz      .o
+    mov     rdi, [rsp + 56]
+    mov     rsi, [rbx + CTX_Q_DIM]
+    add     rsi, [rbx + CTX_KV_DIM]
+    add     rsi, [rbx + CTX_KV_DIM]
+    mov     rdx, [rbx + CTX_DIM]
+    call    q4k_layout
+.o:
+    test    r15d, Q4C_O
+    jz      .gu
+    mov     rdi, [rsp + 80]
+    mov     rsi, [rbx + CTX_DIM]
+    mov     rdx, [rbx + CTX_Q_DIM]
+    call    q4k_layout
+.gu:
+    test    r15d, Q4C_GU                ; gate | up: one matmul
+    jz      .down
+    mov     rdi, [rsp + 88]
+    mov     rsi, [rbx + CTX_HIDDEN_DIM]
+    add     rsi, rsi
+    mov     rdx, [rbx + CTX_DIM]
+    call    q4k_layout
+.down:
+    test    r15d, Q4C_DOWN
+    jz      .mix
+    mov     rdi, [rsp + 104]
+    mov     rsi, [rbx + CTX_DIM]
+    mov     rdx, [rbx + CTX_HIDDEN_DIM]
+    call    q4k_layout
+.mix:
+%if Q6_ON
+    ; the q|k Q4_K rows of a q|k Q4_K + v Q6_K copy (--fast-native,
+    ; --exact-q6: SET_WQ4's g_q4mw), as q6m_range multiplies by them
+    test    r15d, Q4C_QKV << 12
+    jz      .next
+    mov     rdi, [rel q6m_ptr]
+    mov     rsi, [rbx + CTX_Q_DIM]
+    add     rsi, [rbx + CTX_KV_DIM]
+    mov     rdx, [rbx + CTX_DIM]
+    call    q4k_layout
+.next:
+%endif
+    inc     r14
+    jmp     .layer
+.done:
+    add     rsp, 136
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+%endif
+%endif
+%endif
 
 %ifndef QWEN35
 ; ----------------------------------------------------------------------------
@@ -10289,6 +10413,9 @@ g_prompt_cap: resq 1                    ; prompt buffer tokens: max(MAX_PROMPT_T
 g_kv_rb: resq 1                         ; bytes of a cached K or V row of one head
 g_mem_div: resq 1                       ; ctx_mem_cap: KV cache copies (slots x --mem-share), 0: no check
 g_mem_low: resq 1                       ; ctx_mem_cap: the context asked for, when memory lowered it
+%if ARCH_GG
+mi_anon: resd 1                         ; model_init: the model is gguf_load's image
+%endif
 %if SSE2 == 0
 ; per head: chunks not yet finished (ga_merge), one 64-byte line each, so that
 ; the pool's atomic decrements bounce no line other threads read (heads <=

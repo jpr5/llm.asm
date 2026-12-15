@@ -208,6 +208,8 @@ extern g_prompt_cap
 extern msg_err_kv16
 extern msg_err_kvq8
 extern matmul_isa_init
+extern q4k_kernel_lookup
+extern g_q4k_force
 extern matmul_kernel_name
 extern g_gg_q4any
 extern g_q4kf_off
@@ -730,7 +732,7 @@ _start:
     lea     rsi, [rel flg_kernel]
     call    str_eq
     test    eax, eax
-    jz      .chk_worker
+    jz      .chk_q4kernel
     inc     rbx
     cmp     rbx, r12
     jae     .err_missing_value
@@ -762,6 +764,25 @@ _start:
     jne     .kn_arm_skip
     jmp     .kn_arm_lp
 
+.chk_q4kernel:
+    ; --q4-kernel q4r1 | q4il: the Q4_K kernel family and its weight layout
+    ; (shared/q4ksel.inc), where the CPU and the mode can run it; the names
+    ; are the ARM engine's
+    mov     rdi, r14
+    lea     rsi, [rel flg_q4kernel]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_worker
+    inc     rbx
+    cmp     rbx, r12
+    jae     .err_missing_value
+    mov     rdi, [r13 + rbx*8]
+    call    q4k_kernel_lookup
+    test    eax, eax
+    js      .err_q4kname
+    inc     eax
+    mov     [rel g_q4k_force], eax
+    jmp     .arg_next
 .chk_worker:
     mov     rdi, r14
     lea     rsi, [rel flg_worker]
@@ -1329,6 +1350,12 @@ _start:
 .err_kname:
     mov     edi, 2
     lea     rsi, [rel msg_err_kname]
+    call    write_cstr
+    mov     edi, 1
+    call    sys_exit_group
+.err_q4kname:
+    mov     edi, 2
+    lea     rsi, [rel msg_err_q4kname]
     call    write_cstr
     mov     edi, 1
     call    sys_exit_group
@@ -5915,6 +5942,8 @@ flg_pretok:     db "--pretok", 0
 flg_nopretok:   db "--no-pretok", 0
 flg_nobatch:    db "--no-batch", 0
 flg_kernel:     db "--kernel", 0
+flg_q4kernel:   db "--q4-kernel", 0
+msg_err_q4kname: db "error: unknown --q4-kernel name; one of: q4r1 q4il", 10, 0
 flg_cpuinfo:    db "--cpu-info", 0
 msg_kernel_lbl: db ", kernel=", 0
 kn_avx2:        db "avx2", 0

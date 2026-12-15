@@ -58,6 +58,8 @@ default rel
 
 extern sys_mmap_anon
 extern g_q8v1_paired
+extern q4k_row_unit
+extern g_wq4
 extern g_q4kv1_dense
 extern sys_detect_cpus
 extern sys_openat_ro
@@ -208,11 +210,26 @@ global tp_run
     mov     [rel tp_kind], eax
     mov     eax, 1
     cmp     qword [rel tp_K], TP_JOB_FN
-    jne     %%u
+    jne     %%mm
     mov     rcx, [rel tp_chunk_align]
     test    rcx, rcx
     jz      %%u
     mov     rax, rcx
+    jmp     %%u
+%%mm:
+    jb      %%u                         ; attention
+    ; a matmul of Q4_K rows (g_wq4 2, or 4: rows below the split): the
+    ; Q4_K family's row unit (q4ksel.inc), so that no range cuts its groups
+    mov     ecx, [rel g_wq4]
+    cmp     ecx, 2
+    je      %%q4
+    cmp     ecx, 4
+    jne     %%u
+%%q4:
+    mov     ecx, [rel q4k_row_unit]
+    cmp     ecx, 1
+    jbe     %%u
+    mov     eax, ecx
 %%u:
     mov     [rel tp_unit], rax
     mov     rcx, rax
@@ -230,6 +247,8 @@ global tp_run
     mov     eax, TP_CHUNK_BYTES
     xor     edx, edx
     div     qword [rel tp_K]
+    xor     edx, edx
+    div     qword [rel tp_unit]         ; rows -> units
     mov     ecx, 1
     test    rax, rax
     cmovnz  rcx, rax

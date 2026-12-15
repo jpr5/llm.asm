@@ -105,6 +105,9 @@ default rel
 ; Batched prefill activations: PREFILL_BATCH_MAX tokens x K <= PREFILL_MAX_K,
 ; slot strides Q8B_XQ_STRIDE / Q8B_XS_STRIDE (constants.inc).
 %include "constants.inc"
+%define Q4KSEL_DEFS                     ; q4ksel.inc: its names, Q4K_FIND
+%include "q4ksel.inc"
+%undef Q4KSEL_DEFS
 %define Q8B_MAX_N     PREFILL_BATCH_MAX
 %if (Q8B_MAX_N % 16) != 0
 %error "the VNNI/AMX batched kernels take 16 token slots at a time: Q8B_MAX_N must be a multiple of 16"
@@ -2127,6 +2130,16 @@ matmul_q4k_range_b:
     add     r13, rax
 %endif
 q4k_range_body:
+%if Q8V && !Q4KF35
+    ; a matrix in a Q4_K family's own layout (q4ksel.inc): its kernel
+    cmp     qword [rel q4k_tn], 0
+    je      q4k_range_plain
+    Q4K_FIND rbx, r12, r14
+    test    rax, rax
+    jz      q4k_range_plain
+    jmp     [rel q4k_fn1]
+%endif
+q4k_range_plain:
 %if Q8V
     ; AVX-512 VNNI, the same bytes; on AMD not with more than 2 pool threads
     ; per L3 domain, where decode is bound by memory and the AVX2 rows were
@@ -2252,6 +2265,15 @@ q4_batch_range:
 %if Q8V
     cmp     dword [rel g_wq4], 2
     jne     .avx2
+%if !Q4KF35
+    cmp     qword [rel q4k_tn], 0       ; a matrix in a Q4_K family's own
+    je      .rows                       ; layout (q4ksel.inc): its kernel
+    Q4K_FIND rsi, r10, r11
+    test    rax, rax
+    jz      .rows
+    jmp     [rel q4k_fnb]
+.rows:
+%endif
     cmp     dword [rel g_q8vnni], 0
     je      .avx2
     test    ecx, 255
@@ -4136,6 +4158,9 @@ matmul_isa_init:
 %endif
     mov     eax, r8d
 .ret:
+    push    rax
+    call    q4k_kernel_set              ; the Q4_K family (q4ksel.inc)
+    pop     rax
     pop     rbx
     ret
 
@@ -4220,6 +4245,9 @@ q8_prompt:
 section Q8X_TEXT
 %if Q8V
 %include "matmul_q4k1v.inc"
+%if !Q4KF35
+%include "matmul_q4x.inc"
+%endif
 %endif
 ; q8b_avx2: matmul_q8_0_batch_range's AVX2 rows (Q8B_ROWS), entered with its
 ; registers set up and leaving through its exit
@@ -5338,3 +5366,7 @@ q5_bsel:      times 4 db 1, 2, 4, 8, 16, 32, 64, 128 ; bit i % 8 of it
 align 8
 q8_xp:        dq q8_xq, q8_xs           ; xp of the 1-token activation
 %endif
+
+; The Q4_K kernel families and their layouts (every build; the families
+; other than the engine's rows only where their kernels are built)
+%include "q4ksel.inc"

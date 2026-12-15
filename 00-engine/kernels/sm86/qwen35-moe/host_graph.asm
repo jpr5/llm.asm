@@ -31,7 +31,7 @@
 %define KQ_FX_BYTES (256 * 128 * 64 * 4) ; stream-K partial tiles (<= 256 CTAs)
 extern pack_prefill_gemm_tab, pack_prefill_gemm_n
 extern k_swiglu_quant_q8_batch
-extern k_mv_q4kg, k_mv_q5kg
+extern k_mv_q4kg, k_mv_q5kg, k_swiglu_q8_1_vec, k_quant_q8_xs_batch, k_swiglu_quant_q8_xs_batch
 %ifndef GPU_SM_COUNT_LOCAL
 extern gpu_sm_count                   ; enabled SMs (0: unknown -> 80)
 %endif
@@ -199,6 +199,7 @@ kq_m: resd 1                        ; GEMM rows for kq_pack_gemm (0: the tensor'
 kq_ldy: resd 1                      ; Y row stride for kq_pack_gemm (0: the rows)
 kq_cur_m: resd 1
 kq_cur_ldy: resd 1
+ab_src: resq 1                      ; alpha | beta GEMM rows for k_delta_gates_precompute
 %ifdef SASS_SM120
 sk_part: resq 1
 sk_ctr: resq 1
@@ -1129,7 +1130,13 @@ emit_rmsnorm:
     cmp dword [dim],2048
     je .packed
     cmp dword [dim],1024
+%ifndef SASS_SM120
+    je .packed
+    test dword [dim],127            ; k_norm_quant256's generic loop packs too
+    jnz .float
+%else
     jne .float
+%endif
 .packed:
     ; The decode quantizer and normalized FP32 view share the same reduction.
     mov [decode_q_input],rdx
@@ -1794,7 +1801,13 @@ kq_pack_gemm:
     jb .no
     test r14d,2
     jnz .no
-    test dword [rbx+tensor.n],63
+    mov eax,[kq_m]                  ; the GEMM's rows (kq_m, else the tensor's)
+    test eax,eax
+    jnz .m_chk
+    mov eax,[rbx+tensor.n]
+.m_chk:
+    test eax,63
+    mov eax,0
     jnz .no
     mov ecx,[rbx+tensor.k]
     test ecx,255
@@ -1856,14 +1869,16 @@ kq_pack_gemm:
     sub rax,8
     mov [args+0x18],rax
     ARG32_AT 0x20,[rbx+tensor.k]
+    ARG64_AT 0x28,[kq_ss]           ; and the GEMMs' XS in the same pass
+    mov [kq_ss_input],r12
     mov esi,[batch]
     add esi,127
     and esi,-128
     mov dword [grid_y],1
-    OP_EX k_quant_q8_batch,rsi,256,32,1024
+    OP_EX k_quant_q8_xs_batch,rsi,256,48,1024
 .quantized:
     ; the entry's prep over the Q8 rows (XS: activation scales and block
-    ; sums, step-major), once per x
+    ; sums, step-major), once per x, when the quantizer above did not write it
     cmp qword [r15+PFE_PREP],0
     je .gemm
     cmp r12,[kq_ss_input]
@@ -1951,10 +1966,13 @@ kq_pack_gemm:
     jae .grid
     mov edi,ecx
     mov eax,[rbx+tensor.k]
-    shr eax,6
-    imul eax,esi                    ; at most one CTA per 64-deep step
-    cmp edi,eax
-    cmova edi,eax
+    shr eax,9
+    imul eax,esi                    ; at least eight 64-deep steps a CTA (tiny
+    cmp edi,eax                     ; GEMMs: 64 x 2560 at B = 512 takes 28 us
+    cmova edi,eax                   ; over 20 CTAs, 83 us over 160)
+    test edi,edi
+    jnz .grid
+    inc edi
 .grid:
     mov [args+0x40],edi             ; stream-K CTAs (0: one tile per CTA)
     mov [grid_y],r8d
@@ -2029,8 +2047,9 @@ kq_pack_ok:
 ; Gate | Up into sgate as [B, 2H] (one M = 2H GEMM when the two tensors are
 ; adjacent in the file, as GGUF writers lay them out; else two GEMMs with row
 ; stride 2H; the [B, 2H] rows span the sgate and sup slots), then
-; k_swiglu_quant_q8_batch packs silu(gate) * up straight into the Q8 input of the
-; down projection (imma_input = sup, which stays unwritten). Only when the down
+; k_swiglu_quant_q8_xs_batch packs silu(gate) * up straight into the Q8 input of
+; the down projection and its XS (imma_input = kq_ss_input = sup, which stays
+; unwritten). Only when the down
 ; projection takes the pack's GEMM too. EAX = 1 when emitted, else 0 and nothing
 ; is emitted. Keeps every register but RAX.
 kq_ffn_pack:
@@ -2105,17 +2124,18 @@ kq_ffn_pack:
     mov [args+0x18],rax             ; state (batch at +16)
     mov eax,[ffwidth]
     mov [args+0x20],eax             ; H
+    ARG64_AT 0x28,[kq_ss]           ; and the down GEMM's XS
     mov dword [grid_y],1
     mov dword [grid_z],1
     mov esi,[batch]
     add esi,127
     and esi,-128
-    OP_EX k_swiglu_quant_q8_batch,rsi,256,32,1024
+    OP_EX k_swiglu_quant_q8_xs_batch,rsi,256,48,1024
     mov eax,[batch]
     mov [grid_y],eax
     mov rax,[sup]
     mov [imma_input],rax            ; the down GEMM's x: packed above, sup stays unwritten
-    mov qword [kq_ss_input],0
+    mov [kq_ss_input],rax
     mov eax,1
 .no:
     pop r15
@@ -2175,8 +2195,13 @@ kq_mv_gguf:
     mov [args+0x08],rax             ; W
     ARG64_AT 0x10,[imma_q]
     ARG64_AT 0x18,[imma_sc]
+    mov eax,[kq_m]                  ; rows (Gate | Up as one GEMV: 2 n)
+    test eax,eax
+    jnz .m_set
     mov eax,[rbx+tensor.n]
+.m_set:
     mov [args+0x20],eax             ; M
+    mov esi,eax
     mov eax,[rbx+tensor.k]
     shr eax,8
     mov [args+0x24],eax             ; K / 256
@@ -2187,7 +2212,6 @@ kq_mv_gguf:
     mov [args+0x2c],eax             ; add_res
     mov dword [grid_y],1
     mov dword [grid_z],1
-    mov esi,[rbx+tensor.n]
     add esi,3
     shr esi,2
     OP_EX edi,rsi,128,96,1024
@@ -2199,6 +2223,247 @@ kq_mv_gguf:
     pop rsi
     pop rdx
     pop rcx
+    ret
+%endif
+
+%ifndef SASS_SM120
+; kq_ffn_mv: R13 = layer. One token's dense FFN Gate | Up as one pack GEMV
+; (k_mv_q4kg / k_mv_q5kg over 2H rows into sgate) when the two tensors are
+; adjacent in the file, then SwiGLU into sup. EAX = 1 when emitted, else 0
+; and nothing is emitted. Keeps every register but RAX.
+kq_ffn_mv:
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r15,r13
+    xor eax,eax
+    cmp qword [batch],1
+    jne .no
+    mov rbx,[r15+DG]
+    mov rcx,[r15+DU]
+    mov edx,[rbx+tensor.type]
+    cmp edx,[rcx+tensor.type]
+    jne .no
+    mov edx,[rbx+tensor.k]
+    cmp edx,[rcx+tensor.k]
+    jne .no
+    mov edx,[rbx+tensor.n]
+    cmp edx,[rcx+tensor.n]
+    jne .no
+    cmp edx,[ffwidth]
+    jne .no
+    mov eax,[rbx+tensor.n]
+    imul rax,[rbx+tensor.row]
+    add rax,[rbx+tensor.offset]
+    cmp rax,[rcx+tensor.offset]
+    mov eax,0
+    jne .no
+    mov eax,[rbx+tensor.n]
+    add eax,eax
+    mov [kq_m],eax
+    mov r12,[sx_norm]
+    mov r13,[sgate]
+    xor r14d,r14d
+    call kq_mv_gguf
+    mov dword [kq_m],0
+    test eax,eax
+    jz .no
+    ; SwiGLU: sup = up * silu(gate), up = sgate + H, gate = sgate
+    mov rax,[sgate]
+    mov ecx,[ffwidth]
+    lea rdx,[rax+rcx*4]
+    mov [args+0x00],rdx
+    mov [args+0x08],rax
+    mov rdx,[sup]
+    mov [args+0x10],rdx
+    mov [args+0x18],rcx
+    mov [args+0x20],rcx
+    mov rsi,rcx
+    add rsi,31
+    shr rsi,5
+    ; a down projection that reads Q8_1 (Q4_K/Q5_K/Q6_K, K % 256 == 0): the
+    ; SwiGLU writes its Q8_1 copy too (k_swiglu_q8_1_vec), no quantize launch
+    mov rdx,[r15+DDW]
+    mov eax,[rdx+tensor.type]
+    cmp eax,12
+    jb .plain_sg
+    cmp eax,14
+    ja .plain_sg
+    test ecx,255
+    jnz .plain_sg
+    mov rax,[sup]
+    mov [args+0x10],rdx             ; (placeholder, rewritten below)
+    ARG64_AT 0x00,[imma_q]
+    ARG64_AT 0x08,[imma_sc]
+    mov rax,[sgate]
+    lea rdx,[rax+rcx*4]
+    mov [args+0x10],rdx             ; up
+    mov [args+0x18],ecx             ; K
+    mov [args+0x20],rax             ; gate
+    ARG64_AT 0x28,[sup]             ; out (f32)
+    mov esi,ecx
+    shr esi,8
+    OP_EX k_swiglu_q8_1_vec,rsi,256,32,1024
+    mov rax,[sup]
+    mov [decode_q_input],rax
+    mov eax,1
+    jmp .no
+.plain_sg:
+    OP k_swiglu,rsi
+    mov eax,1
+.no:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    ret
+%endif
+
+%ifndef SASS_SM120
+; ab_multi_mv: R13 = layer. One token's DeltaNet alpha and beta (Q8_0, M = Hv
+; each) as one launch of the multi-projection Q8_0 GEMV (flags 4, the path
+; QKV | Z | alpha | beta takes when all four are Q8_0) with two segments.
+; EAX = 1 when emitted, else 0. Keeps every register but RAX.
+ab_multi_mv:
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r9
+    push r10
+    xor eax,eax
+    cmp qword [batch],1
+    jne .no
+    cmp byte [use_imma],0
+    je .no
+    test dword [dim],255
+    jnz .no
+    test dword [dim],1023            ; k_gemv_q8_planar: f32 x
+    jz .no
+    mov rcx,[r13+ALPHA]
+    cmp dword [rcx+tensor.type],8
+    jne .no
+    mov rdx,[r13+BETA]
+    cmp dword [rdx+tensor.type],8
+    jne .no
+    cmp qword [rcx+tensor.imma],0   ; planar copies (k_gemv_q8_planar's layout)
+    je .no
+    cmp qword [rdx+tensor.imma],0
+    je .no
+    mov eax,[rcx+tensor.row]
+    cmp eax,[rdx+tensor.row]
+    mov eax,0
+    jne .no
+    Q8_DECODE_WEIGHT r9,rcx
+    mov [args+0x00],r9              ; w0 = alpha
+    mov r9,[sx_norm]
+    mov [args+0x08],r9              ; x
+    mov r9,[sa]
+    mov [args+0x10],r9              ; y0
+    mov r9d,[hvalue]
+    mov [args+0x18],r9d             ; M0
+    mov r10d,[dim]
+    mov [args+0x1c],r10d            ; K
+    mov r10,[rcx+tensor.row]
+    mov [args+0x20],r10d            ; row stride
+    mov dword [args+0x24],4         ; multi-projection
+    mov qword [args+0x28],0
+    Q8_DECODE_WEIGHT r10,rdx
+    mov [args+0x30],r10             ; w1 = beta
+    mov [args+0x48],r10             ; (segments 2, 3: empty)
+    mov [args+0x60],r10
+    mov r10,[sb]
+    mov [args+0x38],r10             ; y1
+    mov [args+0x50],r10
+    mov [args+0x68],r10
+    add r9d,[hvalue]
+    mov [args+0x40],r9d             ; M01
+    mov [args+0x58],r9d             ; M012
+    mov [args+0x44],r9d             ; total M
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    lea esi,[r9d+3]
+    shr esi,2
+    OP_EX k_gemv_q8_planar,rsi,128,64,1024
+    mov eax,1
+.no:
+    pop r10
+    pop r9
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    ret
+%endif
+
+%ifndef SASS_SM120
+; ab_pack_gemm: R13 = layer. A prompt chunk's DeltaNet alpha and beta (M = Hv
+; each, under the GEMM's 64-row tile) as one pack GEMM over 2 Hv rows when the
+; two tensors are adjacent in the file: [B, 2 Hv] rows into sgate (free during
+; the DeltaNet), which k_delta_gates_precompute reads (ab_src) and writes to
+; sa, sb as before. EAX = 1 when emitted. Keeps every register but RAX.
+ab_pack_gemm:
+    push rbx
+    push rcx
+    push rdx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r15,r13
+    xor eax,eax
+    mov rbx,[r15+ALPHA]
+    mov rcx,[r15+BETA]
+    mov edx,[rbx+tensor.type]
+    cmp edx,[rcx+tensor.type]
+    jne .no
+    mov edx,[rbx+tensor.n]
+    cmp edx,[rcx+tensor.n]
+    jne .no
+    cmp edx,[hvalue]
+    jne .no
+    lea eax,[rdx-1]
+    test eax,edx                    ; Hv a power of two (the precompute's mask)
+    mov eax,0
+    jnz .no
+    mov eax,[rbx+tensor.n]
+    imul rax,[rbx+tensor.row]
+    add rax,[rbx+tensor.offset]
+    cmp rax,[rcx+tensor.offset]
+    mov eax,0
+    jne .no
+    mov eax,[hvalue]
+    add eax,eax
+    mov [kq_m],eax
+    mov [kq_ldy],eax
+    mov r12,[sx_norm]
+    mov r13,[sgate]
+    xor r14d,r14d
+    call kq_pack_gemm
+    mov dword [kq_m],0
+    mov dword [kq_ldy],0
+    test eax,eax
+    jz .no
+    mov rax,[sgate]
+    mov [ab_src],rax
+    mov eax,1
+.no:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rdx
+    pop rcx
+    pop rbx
     ret
 %endif
 
@@ -3691,6 +3956,14 @@ emit_one_layer:
 .dn_ab_sep:
 %endif
 %endif
+%ifndef SASS_SM120
+    call ab_multi_mv                ; one token: alpha | beta in one multi-projection GEMV
+    test eax,eax
+    jnz .dn_conv
+    call ab_pack_gemm               ; a prompt: alpha | beta as one pack GEMM
+    test eax,eax
+    jnz .dn_conv
+%endif
     mov rdi,[r13+ALPHA]
     mov rsi,[sx_norm]
     mov rdx,[sa]
@@ -3892,6 +4165,9 @@ emit_one_layer:
     mov rcx,[hvalue]
     dec rcx
     mov [args+0x24],ecx             ; hv_mask = hvalue - 1
+    mov rcx,[ab_src]
+    mov [args+0x28],rcx             ; alpha | beta rows of one GEMM, or 0
+    mov qword [ab_src],0
     mov dword [grid_y],1
     mov dword [grid_z],1
     lea rsi,[rax+127]
@@ -4597,6 +4873,9 @@ emit_one_layer:
 .dense_sep:
 %ifndef SASS_SM120
     call kq_ffn_pack                ; Gate | Up GEMM + SwiGLU packed to Q8 for the down GEMM
+    test eax,eax
+    jnz .dense_down
+    call kq_ffn_mv                  ; one token: Gate | Up as one GEMV, then SwiGLU
     test eax,eax
     jnz .dense_down
 %endif

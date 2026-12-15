@@ -1727,6 +1727,9 @@ KERNEL k_moe_scatter_add
 ;    c0[0x178] u64 dt_va           ([Hv] f32)
 ;    c0[0x180] u32 total_elems     (T * Hv)
 ;    c0[0x184] u32 hv_mask         (Hv - 1, Hv is power of 2)
+;    c0[0x188] u64 ab_va           (0: alpha, beta read from sa, sb; else read
+;                                   from [T, 2 Hv] alpha | beta rows, one GEMM's
+;                                   output, and written to sa, sb as always)
 ; ============================================================================
 KERNEL k_delta_gates_precompute
     S_S2R               R0, SR_TID_X,   CTRL_WR(0, 1)
@@ -1750,10 +1753,22 @@ KERNEL k_delta_gates_precompute
     S_IMAD_WIDE_U32_I   R4,  R2, 4, R4,  CTRL_ALU(1)        ; &sa[idx]
     S_IMAD_WIDE_U32_I   R6,  R2, 4, R6,  CTRL_ALU(1)        ; &sb[idx]
     S_IMAD_WIDE_U32_I   R8,  R3, 4, R8,  CTRL_ALU(1)        ; &acoef[h]
-    S_IMAD_WIDE_U32_I   R10, R3, 4, R10, CTRL_ALU(6)        ; &dt_bias[h]
+    S_IMAD_WIDE_U32_I   R10, R3, 4, R10, CTRL_ALU(1)        ; &dt_bias[h]
+    S_MOV_C0            R24, 0x188, CTRL_ALU(1)             ; ab_va
+    S_MOV_C0            R25, 0x18c, CTRL_ALU(1)
+    S_LOP3_I            R27, R13, 0xffffffff, LOP3_XOR, CTRL_ALU(1)  ; ~hv_mask
+    S_IADD3_I           R26, R13, 1, RZ, CTRL_ALU(5)        ; Hv
+    S_LOP3_R            R27, R2, R27, LOP3_AND, CTRL_ALU(1) ; t Hv
+    S_LOP3_R            R23, R24, R25, LOP3_OR, CTRL_ALU(5)
+    S_IADD3_R           R27, R27, R2, RZ, CTRL_ALU(1)       ; t 2Hv + h
+    S_ISETP_U32_I       CMP_NE, P1, R23, 0, CTRL_ALU(5)     ; P1: interleaved source
+    S_IMAD_WIDE_U32_I   R24, R27, 4, R24, CTRL_ALU(6)       ; &ab[t][h]
+    S_IMAD_WIDE_U32_I   R28, R26, 4, R24, CTRL_ALU(6)       ; &ab[t][Hv + h]
 
-    S_LDG_E             R16, R4,  0, CTRL_WR(0, 1)          ; alpha
-    S_LDG_E             R17, R6,  0, CTRL_WR(0, 1)          ; beta
+    S_LDG_E             R16, R4,  0, CTRL_WR(0, 1), PRED_NP1 ; alpha
+    S_LDG_E             R16, R24, 0, CTRL_WR(0, 1), PRED_P1
+    S_LDG_E             R17, R6,  0, CTRL_WR(0, 1), PRED_NP1 ; beta
+    S_LDG_E             R17, R28, 0, CTRL_WR(0, 1), PRED_P1
     S_LDG_E             R18, R8,  0, CTRL_WR(0, 1)          ; A
     S_LDG_E             R19, R10, 0, CTRL_WR(0, 4)          ; dt_bias
 

@@ -2073,6 +2073,20 @@ KERNEL k_gemv_f32_4w
     S_NOP CTRL_WAIT(32, 1)
 %endmacro
 
+; q8 output pointer + tid * 4 (R40), {d, s} pointer + (tid / 8) * 8 (R42),
+; P1 = first lane of each eight (it writes the block's {d, s})
+%macro RMS_QSETUP 0
+    S_MOV_C0 R40, 0x188, CTRL_ALU(1)
+    S_MOV_C0 R41, 0x18c, CTRL_ALU(1)
+    S_MOV_C0 R42, 0x190, CTRL_ALU(1)
+    S_MOV_C0 R43, 0x194, CTRL_ALU(1)
+    S_SHF_R_U32_I R44, R0, 3, CTRL_ALU(1)
+    S_LOP3_I R45, R0, 7, LOP3_AND, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I R40, R0, 4, R40, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I R42, R44, 8, R42, CTRL_ALU(1)
+    S_ISETP_U32_I CMP_EQ, P1, R45, 0, CTRL_YLD(13)
+%endmacro
+
 %macro RMS256 2
 KERNEL %1
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
@@ -2217,15 +2231,7 @@ KERNEL %1
     S_STG_E_128         R36, 0, R16, CTRL_ALU(6)
 %if %2
 .rms256_quant:
-    S_MOV_C0 R40, 0x188, CTRL_ALU(1)
-    S_MOV_C0 R41, 0x18c, CTRL_ALU(1)
-    S_MOV_C0 R42, 0x190, CTRL_ALU(1)
-    S_MOV_C0 R43, 0x194, CTRL_ALU(1)
-    S_SHF_R_U32_I R44, R0, 3, CTRL_ALU(1)
-    S_LOP3_I R45, R0, 7, LOP3_AND, CTRL_ALU(6)
-    S_IMAD_WIDE_U32_I R40, R0, 4, R40, CTRL_ALU(1)
-    S_IMAD_WIDE_U32_I R42, R44, 8, R42, CTRL_ALU(1)
-    S_ISETP_U32_I CMP_EQ, P1, R45, 0, CTRL_YLD(13)
+    RMS_QSETUP
     RMS_QUANT4 16, 0
     S_EXIT PRED_NP3, CTRL_ALU(5)
     RMS_QUANT4 20, 1024
@@ -2234,6 +2240,12 @@ KERNEL %1
 
 .rms256_gen_wr:
     S_SHL_I             R15, R0, 2, CTRL_WAIT(1, 6)     ; wait bar 0 (inv_rms)
+%if %2
+    ; the generic width packs its Q8_1 copy too (dim % 128 == 0: whole warps
+    ; per trip): 1024 elements a trip, the q8 and {d, s} pointers move along
+    RMS_QSETUP
+    S_MOV_I             R47, 1, CTRL_ALU(1)
+%endif
 .rms256_gen_lp:
     S_ISETP_U32_R       CMP_GE, P0, R15, R10, CTRL_YLD(13)
     S_BRA               .rms256_done, PRED_P0, CTRL_ALU(5)
@@ -2252,12 +2264,85 @@ KERNEL %1
     S_FMUL_R            R18, R18, R26, CTRL_ALU(1)
     S_FMUL_R            R19, R19, R27, CTRL_ALU(4)
     S_STG_E_128         R36, 0, R16, CTRL_RD(3, 6)
+%if %2
+    RMS_QUANT4 16, 0
+    S_IMAD_WIDE_U32_I   R40, R47, 1024, R40, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R42, R47, 256, R42, CTRL_ALU(1)
+%endif
     S_BRA               .rms256_gen_lp, PRED_PT, CTRL_ALU(5)
 .rms256_done:
     FINISH
 %endmacro
 RMS256 k_rmsnorm_256, 0
 RMS256 k_norm_quant256, 1
+
+; ============================================================================
+; k_swiglu_q8_1_vec: one token's SwiGLU, up * silu(gate) (k_swiglu's math),
+; written as f32 and as the Q8_1 decode activations of k_quant_q8_1_vec
+; (xq[K] s8, xds[K/32] {f32 d, f32 s_x8}) for the down projection's GEMV.
+;   grid = (K/256), block = 256, regs = 32
+;   c0[0x160] xq  [0x168] xds  [0x170] up  [0x178] u32 K  [0x180] gate
+;   [0x188] out (f32)
+; ============================================================================
+KERNEL k_swiglu_q8_1_vec
+    S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
+    S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
+    S_S2R               R2, SR_LANEID, CTRL_WR(2, 4)
+    S_MOV_C0            R4, 0x160, CTRL_ALU(1)              ; xq
+    S_MOV_C0            R5, 0x164, CTRL_ALU(1)
+    S_MOV_C0            R6, 0x168, CTRL_ALU(1)              ; xds
+    S_MOV_C0            R7, 0x16c, CTRL_ALU(1)
+    S_MOV_C0            R8, 0x170, CTRL_ALU(1)              ; up
+    S_MOV_C0            R9, 0x174, CTRL_ALU(1)
+    S_MOV_C0            R10, 0x178, CTRL_ALU(1)             ; K
+    S_MOV_C0            R22, 0x180, CTRL_ALU(1)             ; gate
+    S_MOV_C0            R23, 0x184, CTRL_ALU(1)
+    S_MOV_C0            R24, 0x188, CTRL_ALU(1)             ; out
+    S_MOV_C0            R25, 0x18c, CTRL_ALU(4)
+    S_IMAD_I            R11, R1, 256, R0, CTRL_WAIT(3, 6)   ; idx
+    S_ISETP_U32_R       CMP_GE, P0, R11, R10, CTRL_YLD(13)
+    S_EXIT              PRED_P0, CTRL_ALU(4)
+    S_ISETP_U32_I       CMP_EQ, P1, R2, 0, CTRL_WAIT(4, 1)  ; P1 = (lane == 0)
+    S_IMAD_WIDE_U32_I   R8, R11, 4, R8, CTRL_ALU(1)         ; &up[idx]
+    S_IMAD_WIDE_U32_I   R22, R11, 4, R22, CTRL_ALU(1)       ; &gate[idx]
+    S_IMAD_WIDE_U32_I   R24, R11, 4, R24, CTRL_ALU(6)       ; &out[idx]
+    S_LDG_E             R14, R8, 0, CTRL_WR(0, 1)           ; up
+    S_LDG_E             R17, R22, 0, CTRL_WR(1, 1)          ; gate
+    S_IMAD_WIDE_U32_I   R4, R11, 1, R4, CTRL_ALU(1)         ; &xq[idx]
+    S_SHF_R_U32_I       R15, R11, 5, CTRL_ALU(6)            ; blk = idx >> 5
+    S_IMAD_WIDE_U32_I   R6, R15, 8, R6, CTRL_ALU(4)         ; &xds[blk]
+    ; silu(gate) * up, as k_swiglu (SIGMOID: ex2(-g log2 e) + 1, rcp)
+    S_FMUL_I            R18, R17, 0xbfb8aa3b, CTRL_WAIT(2, 6)
+    S_MUFU              MUFU_EX2, R18, R18, CTRL_WR(2, 2)
+    S_FADD_I            R18, R18, 0x3f800000, CTRL_WAIT(4, 6)
+    S_MUFU              MUFU_RCP, R18, R18, CTRL_WR(2, 2)
+    S_FMUL_R            R18, R17, R18, CTRL_WAIT(4, 6)
+    S_FMUL_R            R14, R14, R18, CTRL_WAIT(1, 6)
+    S_STG_E             R24, 0, R14, CTRL_RD(3, 2)
+    ; then k_quant_q8_1_vec: warp amax (R16) and sum (R17) of the 32 values
+    S_FMAX_ABS_R        R16, RZ, R14, CTRL_ALU(1)
+    S_MOV_R             R17, R14, CTRL_ALU(4)
+    %assign _d 16
+    %rep 5
+        S_SHFL_BFLY     R18, R16, _d, CTRL_WR(0, 1)
+        S_SHFL_BFLY     R19, R17, _d, CTRL_WR(1, 4)
+        S_FMAX_R        R16, R16, R18, CTRL_WAIT(1, 1)
+        S_FADD_R        R17, R17, R19, CTRL_WAIT(2, 6)
+        %assign _d (_d >> 1)
+    %endrep
+    S_FMUL_I            R12, R16, F32_INV_127, CTRL_ALU(1)
+    S_FMUL_I            R13, R17, 0x3e000000, CTRL_ALU(1)   ; 1/8
+    S_MUFU              MUFU_RCP, R20, R16, CTRL_WR(2, 1)
+    S_FSETP_R           CMP_GT, P2, R16, RZ, CTRL_ALU(4)
+    S_STG_E_64          R6, 0, R12, CTRL_ALU(1), PRED_P1    ; {d_x, s_x8}
+    S_FMUL_I            R20, R20, F32_127, CTRL_WAIT(4, 6)
+    S_FSEL_R            R20, R20, RZ, P2, CTRL_ALU(6)
+    S_FMUL_R            R14, R14, R20, CTRL_WAIT(8, 6)      ; (the f32 store read R14)
+    S_F2I_S32_RN        R14, R14, CTRL_WR(0, 4)
+    S_IMIN_S32_I        R14, R14, 127, CTRL_WAIT(1, 6)
+    S_IMAX_S32_I        R14, R14, -127, CTRL_ALU(6)
+    S_STG_E_U8          R4, 0, R14, CTRL_ALU(6)
+    FINISH
 
 ; ============================================================================
 ; 12. k_conv4_l2_fused

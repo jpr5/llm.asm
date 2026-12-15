@@ -418,7 +418,7 @@ global k_gemm_kq4g_imma_64x128, k_gemm_kq5g_imma_64x128, k_gemm_kq6g_imma_64x128
     S_LDG_E             R7, R10, 8,  CTRL_WR_RD_WAIT(2, 4, 0, 1), PRED_P1
     S_NOP               CTRL_WAIT(2, 1)                     ; bar 1: scale words (P2) / sx (P3)
     S_SHF_R_U32_2R      R44, R44, 16, R45, CTRL_ALU(1), PRED_P6
-    S_LDG_E_U16         R45, R12, 0, CTRL_WR_RD_WAIT(1, 4, 0, 1), PRED_P2
+    S_LDG_E_U16         R45, R12, 0, CTRL_WR_RD_WAIT(1, 4, 0, 2), PRED_P2 ; (2: SB4 set before the wait)
     S_NOP               CTRL_WAIT(21, 1)                    ; bars 0 (pieces, B), 2 (third words), 4 (address reads)
     S_SHF_R_U32_2R      R32, R32, 16, R33, CTRL_ALU(1), PRED_P1
     S_SHF_R_U32_2R      R33, R33, 16, R14, CTRL_ALU(1), PRED_P1

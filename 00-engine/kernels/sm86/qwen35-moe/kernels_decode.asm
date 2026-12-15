@@ -2069,7 +2069,7 @@ KERNEL k_gemv_f32_4w
     S_PRMT_I R34, R34, 0x0040, R35, CTRL_ALU(6)
     S_PRMT_I R32, R32, 0x5410, R34, CTRL_ALU(6)
     S_STG_E R40, %2, R32, CTRL_RD(5, 1)
-    S_STG_E_64 R42, ((%2)/4), R28, CTRL_RD(5, 1), PRED_P1
+    S_STG_E_64 R42, ((%2)/4), R28, CTRL_RD(5, 2), PRED_P1   ; (2: SB5 set before the wait)
     S_NOP CTRL_WAIT(32, 1)
 %endmacro
 
@@ -3125,7 +3125,7 @@ KERNEL %1
     S_IMAD_WIDE_U32_I R4, R8, 1056, R4, CTRL_ALU(6)
     S_ISETP_U32_I CMP_EQ, P0, R0, 0, CTRL_YLD(13)
     S_STG_E R4, 1024, R12, CTRL_RD(0, 1), PRED_P0
-    S_STG_E R4, 1028, R13, CTRL_RD(0, 1), PRED_P0
+    S_STG_E R4, 1028, R13, CTRL_RD(0, 2), PRED_P0           ; (2: SB0 set before the wait)
     S_IMAD_WIDE_U32_I R4, R0, 16, R4, CTRL_WAIT(1, 6)
     S_STG_E_128 R4, 0, R40, CTRL_ALU(1)
     S_STG_E_128 R4, 512, R44, CTRL_ALU(4)

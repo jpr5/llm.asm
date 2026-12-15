@@ -1031,7 +1031,7 @@ k_q8_sums_batch:
     S_MOV_C0            R7, 0x1a0, CTRL_ALU(6)
     S_ISETP_U32_I       CMP_EQ, P0, R7, 0, CTRL_YLD(13)
     S_EXIT              PRED_P0, CTRL_ALU(5)                ; whole-tile grid: one tile
-    S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
+    S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 2)       ; (2: the scoreboard is set before the wait)
     S_IMAD_R            R10, R62, R58, R63, CTRL_WAIT(2, 6) ; the tile just finished
     KQ_NEXT_RANGE
 %%more:

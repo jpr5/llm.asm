@@ -40,5 +40,32 @@ that way: the file is byte-identical to NVIDIA's, and the licence goes on the
 same partition. The booter code the loader embeds comes from NVIDIA's
 open-source kernel modules, not from this firmware.
 
-Not yet: a GPU image built by this project's own targets, or a `tie build`
-option for one.
+## The bare-metal GPU image (BM_GPU)
+
+`scripts/gpu/bm.sh [FAMILY]` builds TIE's x86 bare-metal image with a GPU
+engine linked in place of the CPU one: `build/gpu/bm/FAMILY/BOOTX64.EFI`
+(`nvidia-ga10x`, or `null` for testing without a GPU). `bm.sh image FAMILY
+GGUF OUT [LLM.CFG]` puts it on a GPT disk with `LLM.CFG`, the model as
+`MODEL.GGUF` and, for NVIDIA families, the firmware and licence
+(`firmware.sh install`). The layers, each behind one interface:
+
+| layer | what | interface |
+|---|---|---|
+| platform | TIE's `x86/baremetal/platform`, the same objects as `make baremetal-x86`: UEFI entry, memory, page tables, PCI (ECAM or ports), console, clock, cores | `plat_*`, `pci_*`, `kputs`, ... (docs/BAREMETAL.md) |
+| NIC | TIE's drivers (ENA, gVNIC, netvsc, virtio-net), unchanged | `nic.asm` records |
+| HTTP API | TIE's `http.asm` / `api.asm`: auth, limits, hardening | the engine interface |
+| GPU engine | `gpu/bm/engine.asm`: TIE's engine interface (`engine_load` .. `engine_step`): chat template, request loop, streaming, cancel, timing | `engine_*` (docs/BAREMETAL.md) |
+| model engine + kernel pack | upstream's bare-metal Qwen3.5 engine (`00-engine/baremetal/qwen35`, the qwen35 host code and `kernels/<isa>/qwen35-moe`), linked as a relocatable blob (`gpu/bm/q35blob.ld`, upstream's `m3/m3_blob.py`) | upstream's `hal/llm_ops.inc` table (model side) and `bm_env` (its GPU calls) |
+| GPU family adapter | `gpu/bm/<family>/family.asm`: upstream's `drivers/<family>` sources, unmodified, with the glue that gives them what upstream's loader gave (PCI record, BAR maps, firmware, frames, console) | `gpu/bm/family.inc` (`GF_*`: preload, boot, alloc, dma_copy, submit, wait, fill_qmd, vram_free) |
+
+Adding a family (Ada AD10x, Blackwell GB20x) is a new `gpu/bm/<family>/`
+and a row in `bm.sh`; adding a kernel pack or model engine is a new blob
+behind the same family table. Inside `00-engine` the GA10x family needs two
+small changes meant for upstream: the A10G's PCI ID (10de:2237) in
+`drivers/nvidia_ga10x/pci_ids.inc`, and every PCI configuration access
+through one accessor pair (`pci_cfg.inc`, ECAM or type-1 ports: EC2 x86 has
+no MCFG).
+
+Not yet: a `tie build --gpu` option, dense Qwen3 (upstream's dense engine
+blob, `m3/bm_dense_main.asm`, behind the same family table), sampling (the
+model side is greedy), more than one request at a time.

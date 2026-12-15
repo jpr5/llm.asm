@@ -23,15 +23,15 @@
 ; nothing when every memory BAR slot holds an address, so it changes nothing
 ; on machines whose firmware assigns them (EC2 g5, QEMU). As pci_bar_fix, it takes the
 ; function to be alone behind its bridge (the bridge's window is its own).
-; It writes through the function's ECAM page: without an MCFG table there is
-; no bridge to place under (bus 0 only), and it says so.
+; It writes through the function's ECAM page: without an MCFG table (EC2 g5) it
+; does nothing: configuration is a copy there, and bus 0 has no bridge.
 ; The algorithm is that of the upstream loader's pci_assign.inc (gpuAda),
 ; on this platform's page-per-function configuration access.
 ; ============================================================================
 
 %include "bm.inc"
 
-extern pci_bar, pci_bar_size, pci_bridge_of, pci_bdf, kputs, kputx
+extern pci_bar, pci_bar_size, pci_bridge_of, pci_bdf, acpi_find, kputs, kputx
 
 %define PA_SIZE         0               ; per BAR, 32 bytes: bytes it decodes
 %define PA_INDEX        8               ; BAR index 0..5
@@ -53,6 +53,10 @@ pci_assign_bars:
     push    r15
     sub     rsp, 8
     mov     rbx, rdi
+    mov     edi, 'MCFG'                 ; without ECAM the pages are a copy (pci.asm):
+    call    acpi_find                   ; no sizing through it, and bus 0 has no
+    test    rax, rax                    ; bridge to place under
+    jz      .none
     mov     al, [rbx + 0x0E]
     and     al, 0x7F
     jnz     .none                       ; type 0 headers only

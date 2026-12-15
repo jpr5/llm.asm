@@ -361,6 +361,16 @@ quantize_x_q8_0:
         .set    Q8B_PLAIN, 1
         .endif
         .endif
+        // Q6_K matrices as the 4-row int8 copy (q6k.inc q6i_range, the q4il
+        // family's Q6_K kernel; q8_layout below hands the loader its repack
+        // function): the one-mode exact build (not A64_PORTABLE: sdot by
+        // element). The run-time selection build chooses per Q4 family.
+        .set    Q6COPY, 0
+        .if     A64_EXACT
+        .ifndef A64_PORTABLE
+        .set    Q6COPY, 1
+        .endif
+        .endif
 
         .if     A64_EXACT
 
@@ -1707,22 +1717,45 @@ q8_register:
         mov     x0, #0
         ret
         .size q8_register, . - q8_register
-// The same for loader.s: every kernel of these builds reads the file layout.
+// The same for loader.s: every kernel of these builds reads the file layout,
+// but for the one-mode exact build's Q6_K matrices (Q6COPY): q8_layout(x0 M,
+// x1 K, x2 wtype) -> x0 = q6_repack_rows for weight type 3, x1 = bytes of the
+// 4-row copy (M rounded up to 4, K / 256 * 1096 per group), x2 = 0 (no huge
+// pages); else 0. The loader enters a copy in the table (q8_tab_add); the
+// Q6_K kernel reads it where the layer's slot points (g_q6w), so the table
+// stays empty here.
         .global q8_layout
         .global q8_layout_id
         .global q8_tab_add
         .global q8_emb_row
         .type q8_layout, %function
 q8_layout:
-        .type q8_layout_id, %function
-q8_layout_id:
+        .if     Q6COPY
+        cmp     x2, #3
+        b.ne    8f
+        add     x9, x0, #3
+        lsr     x9, x9, #2                      // groups of 4 rows
+        lsr     x10, x1, #8
+        mov     x11, #1096
+        mul     x10, x10, x11                   // group stride
+        mul     x1, x9, x10
+        adrp    x0, q6_repack_rows
+        add     x0, x0, :lo12:q6_repack_rows
+        mov     x2, #0
+        ret
+8:
+        .endif
         mov     x0, #0
         ret
-        .size q8_layout_id, . - q8_layout_id
         .size q8_layout, . - q8_layout
+        .type q8_layout_id, %function
+q8_layout_id:
+        mov     x0, #(Q6COPY << 18)
+        ret
+        .size q8_layout_id, . - q8_layout_id
         .type q8_tab_add, %function
 q8_tab_add:
-        mov     x0, #-1
+        mov     x0, #(Q6COPY - 1)               // (the Q6_K copies: nothing to enter)
         ret
         .size q8_tab_add, . - q8_tab_add
         .type q8_emb_row, %function

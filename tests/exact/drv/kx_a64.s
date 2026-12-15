@@ -5,7 +5,8 @@
 // selection build's matmul.o (the kernels the default binary's exact mode
 // runs; EXC_SELECT forces one Q8 and one Q4 kernel, as --kernel /
 // --q4-kernel do) or against the A64_EXACT=1 build's (EXC_SELECT then does
-// nothing). Interleaved kernels repack each matrix per call (q8sel.inc's
+// nothing; its Q6_K kernel reads the 4-row copy, which the driver writes for
+// each Q6_K record as the loader does: mm_q6_copy). Interleaved kernels repack each matrix per call (q8sel.inc's
 // test mode); EXC_SELECT a2 = 1 also gives Q6_K rows the Q6_K kernel of the
 // selected Q4 family on its own copy (q6_kdesc: q4il -> q6i_range on
 // q6_repack_rows' 4-row layout), which the test mode alone would not.
@@ -49,10 +50,18 @@
         .weak   q6i_range, q6i_range_x, q6_repack_rows
         .weak   q8_miss_fn, q8_hit_fn, q8_miss_xfn, q8_hit_xfn, q4_sel_id
         .weak   q8_rt_init, q8_sel_why, q8_sel_id, q8_exact
+        // the one-mode exact build: its Q6_K kernel reads the 4-row copy
+        .weak   mm_q6_copy
 
         .text
         .global _start
 _start:
+        ldr     x9, =mm_q6_copy                 // a build whose Q6_K kernel reads the
+        cbz     x9, 1f                          // 4-row copy: Q6_K records get one
+        ldr     x9, [x9]                        // (set_wtype)
+        ADDR    x10, g_q6own
+        str     x9, [x10]
+1:
         mov     x0, sp                          // auxv: HWCAP2 for il8mmla
         ldr     x9, [x0]
         add     x10, x0, #8

@@ -231,6 +231,12 @@ q6_dispatch:
         add     x1, x1, :lo12:q8_miss_xfn
         ldr     x1, [x1, #24]
         b       q8b_plain
+        .elseif Q6COPY                          // the one-mode exact build: the 4-row copy
+        adrp    x17, q8b_n
+        ldr     x17, [x17, :lo12:q8b_n]
+        cbz     x17, q6i_range
+        adr     x1, q6i_range_x
+        b       q8b_plain
         .elseif Q8B_PLAIN
         adrp    x17, q8b_n
         ldr     x17, [x17, :lo12:q8b_n]
@@ -320,6 +326,8 @@ q6m_range_x:
         add     x9, x9, :lo12:q8_miss_xfn
         ldr     x9, [x9, #24]
         blr     x9
+        .elseif Q6COPY
+        bl      q6i_range_x
         .else
         bl      q6v_range_x
         .endif
@@ -726,6 +734,8 @@ q6_emb_row:
         adrp    x9, q8_rp_fn                    // weight type 3 has a layout: the copy
         ldr     x9, [x9, :lo12:q8_rp_fn + 24]
         cbnz    x9, 1f
+        .elseif Q6COPY
+        b       1f                              // the one-mode exact build: the copy
         .endif
         lsr     x9, x2, #8
         mov     x10, #210
@@ -747,6 +757,14 @@ q6_emb_row:
         .endif
         ret
         .size q6_emb_row, . - q6_emb_row
+
+        .if     Q6COPY                          // tests/exact/drv/kx_a64.s: Q6_K rows as the copy
+        .section .rodata
+        .global mm_q6_copy
+        .balign 8
+mm_q6_copy:     .quad   1
+        .text
+        .endif
 
         .bss
         .balign 16

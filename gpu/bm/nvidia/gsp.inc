@@ -1,19 +1,33 @@
 ; ============================================================================
-; gpu/bm/ga10x/family.asm -- the NVIDIA Ampere (GA10x, SM86) family adapter
-; of TIE's bare-metal image: gpu_family_ga10x, a gpu/bm/family.inc table.
+; gpu/bm/nvidia/gsp.inc -- the glue of TIE's NVIDIA GSP family adapters
+; (gpu/bm/ga10x/family.asm: Ampere GA10x, SM86; gpu/bm/ad10x/family.asm: Ada
+; AD10x, SM89), one gpu/bm/family.inc table each. A family file defines, then
+; includes this file:
+;   NV_TABLE      the table's symbol (gpu_family_ga10x, ...)
+;   NV_NAME       its family name, NV_ISA its kernel ISA (strings)
+;   NV_TIE_IDS    a macro: rows of TIE's cloud SKUs (hal/gpu_ops.inc layout,
+;                 offsets relative to upstream's gpu_pci_id_table)
+;   NV_TIE_NAMES  a macro: the strings those rows name
+;   GPU_TARGET_AD10X  for Ada: upstream's own compile-time selection (AD102
+;                 bindata and signature section, ADA_COMPUTE_A, QMD 0x89, its
+;                 PCI table in drivers/nvidia_ad10x)
 ;
 ; The driver is upstream's, unmodified: 00-engine/baremetal/drivers/
 ; nvidia_ga10x (VBIOS FWSEC-FRTS, SEC2 booter, R610 GSP-RM over RPC, GMMU v2,
-; compute 0xC7C0 and copy 0xC7B5 channels), assembled here with upstream's
-; own data and state files (data.inc, state.inc) and the booter blobs the
-; build extracts from NVIDIA's open-gpu-kernel-modules (build/ga102_blobs.inc).
+; compute 0xC7C0 / 0xC9C0 and copy 0xC7B5 channels), assembled here with
+; upstream's own data and state files (data.inc, state.inc) and the booter
+; blobs the build extracts from NVIDIA's open-gpu-kernel-modules
+; (build/ga102_blobs.inc, GA102 or AD102 bindata).
 ; With `default rel` the whole of it is RIP-relative, so it links into TIE's
 ; position-independent image like the rest of it.
 ;
 ; What upstream's UEFI loader gives the driver, this file gives from TIE's
 ; platform instead:
 ;   - the PCI record of the GPU (pci_list, gpu_pci_record), from TIE's scan
-;     (pci_find, pci_bar); configuration through upstream's pci_cfg.inc
+;     (pci_find, pci_bar), after TIE's platform has placed any memory BARs
+;     the firmware left unassigned (pci_assign_bars: EC2 g6 / g6e leave the
+;     GPU's at zero) and turned on memory decoding and bus mastering
+;     (pci_enable); configuration through upstream's pci_cfg.inc
 ;     accessors with an ECAM handle, or a type-1 port handle when ACPI has
 ;     no MCFG (EC2 x86: TIE's PCI is in port mode there too);
 ;   - BAR sizes (probed through the same accessors) and their mappings
@@ -66,9 +80,13 @@ default rel
 %endif
 
 extern kputc, plat_alloc, plat_map_mmio, pci_find, pci_bar, pci_bdf, acpi_find
+extern pci_assign_bars, pci_enable
 extern efi_open, efi_pages_alloc, efi_puts
 
-global gpu_family_ga10x
+%ifndef NV_TABLE
+%error "a family file defines NV_TABLE, NV_NAME, NV_ISA, NV_TIE_IDS, NV_TIE_NAMES"
+%endif
+global NV_TABLE
 
 section .text
 %include "pci_cfg.inc"
@@ -348,6 +366,12 @@ ga10x_boot:
     test rax,rax
     jz .no_gpu
     mov rbx,rax                         ; TIE's page of the function
+    ; memory BARs the firmware left at zero (EC2 g6, g6e): placed by TIE's
+    ; platform inside the parent bridge's windows; nothing where they are set
+    mov rdi,rbx
+    call pci_assign_bars
+    mov rdi,rbx                         ; memory decoding and bus mastering on
+    call pci_enable
     mov rdi,rbx
     call pci_bdf
     mov r12,rax                         ; bus << 8 | devfn
@@ -623,35 +647,40 @@ ga10x_vram_free:
 
 section .rodata
 align 8
-gpu_family_ga10x:
+NV_TABLE:
     dq k_family, k_isa, ga10x_preload, ga10x_boot
     dq ga10x_alloc, m2_dma_copy, m2_submit_comp, m2_wait_u64, m2_fill_qmd_base, ga10x_vram_free
-k_family:       db "nvidia-ga10x", 0
-k_isa:          db "sm86", 0
+k_family:       db NV_NAME, 0
+k_isa:          db NV_ISA, 0
 k_gsp_name:     db "GSP.DAT", 0
 k_gsp_ok:       db "gpu: GSP.DAT read, length and CRC32 as pinned", 13, 10, 0
 k_gsp_missing:  db "gpu: no GSP.DAT on the boot volume (NVIDIA's firmware: scripts/gpu/firmware.sh install)", 13, 10, 0
 k_gsp_bad:      db "gpu: GSP.DAT unreadable, or not the pinned length and CRC32", 13, 10, 0
 k_no_fw:        db "gpu: no firmware loaded", 10, 0
-k_no_gpu_tie:   db "gpu: no NVIDIA GA10x GPU on PCI", 10, 0
+k_no_gpu_tie:   db "gpu: no ", NV_NAME, " GPU on PCI", 10, 0
 k_no_map:       db "gpu: no memory for the BAR mappings", 10, 0
 k_bad_fw:       db "gpu: GSP.DAT sections not as expected", 10, 0
-k_failed:       db "gpu: GA10x bring-up stopped (see above)", 10, 0
-k_ready:        db "gpu: GA10x ready: GSP-RM up, GMMU, compute and copy channels", 10, 0
+k_failed:       db "gpu: ", NV_NAME, " bring-up stopped (see above)", 10, 0
+k_ready:        db "gpu: ", NV_NAME, " ready: GSP-RM up, GMMU, compute and copy channels", 10, 0
 
 ; upstream's data (strings, tables, the PCI ID table) and the booter blobs
 section .data
 %include "data.inc"
 %include "build/ga102_blobs.inc"
-; NVIDIA GPUs of cloud instances that upstream's table does not list; the
-; entries' offsets are relative to upstream's table (gpu_match_pci_id)
+; NVIDIA GPUs of cloud instances that upstream's table does not list (the
+; family file's NV_TIE_IDS rows); the entries' offsets are relative to
+; upstream's table (gpu_match_pci_id).
+; TIE_SKU device, flags (3: GSP, no display), name, arch
+%macro TIE_SKU 4
+    dd (%1 << 16) | 0x10de, %2
+    dd (%3 - gpu_pci_id_table), (%4 - gpu_pci_id_table)
+    dd (k_tie_cloud - gpu_pci_id_table), 0
+%endmacro
 align 8, db 0
 tie_gpu_ids:
-    dd 0x223710de, 3                    ; NVIDIA A10G (GA102; AWS g5), GSP, no display
-    dd (k_tie_a10g - gpu_pci_id_table), (k_arch_sm86 - gpu_pci_id_table)
-    dd (k_tie_cloud - gpu_pci_id_table), 0
+    NV_TIE_IDS
     dd 0, 0, 0, 0, 0, 0
-k_tie_a10g:     db ` GPU 0 :: NVIDIA A10G GA102 `, 0
+    NV_TIE_NAMES
 k_tie_cloud:    db `(CLOUD VM)`, 0
 ; data.inc's NIC table names upstream's own NIC drivers, which TIE has no use for
 align 4, db 0

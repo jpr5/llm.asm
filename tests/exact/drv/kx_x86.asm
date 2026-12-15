@@ -38,6 +38,7 @@ extern matmul_q8_0_range, matmul_q8_0_batch_range, q8v_quant, matmul_isa_init
 extern dot_f32_avx2, saxpy_f32_avx2
 extern q8b_n, q8b_out_stride, g_q6w, g_q6nq8
 extern g_cpu_intel, g_q8v1_paired, g_q4kv1_dense, g_q8vnni1
+extern g_q4k_force, q4k_kernel_set, q4k_layout
 ; file-local in matmul.asm; made visible only in the test copy via objcopy
 extern q8_xq, q8_xs, q8_xsum
 
@@ -128,6 +129,21 @@ set_wtype:
     pop     rbx
     ret
 
+; q4_place: a Q4_K record's W (all its M rows, A6) to the selected Q4_K family's
+; layout, as the loader hands it over (transformer.asm q4k_place); nothing for
+; other types or a family that reads the engine's rows
+q4_place:
+    cmp     qword [r12 + A0], 2
+    jne     .r
+    sub     rsp, 8
+    P       rdi, A1
+    mov     rsi, [r12 + A6]
+    mov     rdx, [r12 + A3]
+    call    q4k_layout
+    add     rsp, 8
+.r:
+    ret
+
 ; ------------------------------------------------------------------- ops --
 h_quant:                                ; xq[K], xs[K/32], xsum[K/32]
     P       rdi, A0
@@ -151,6 +167,7 @@ h_matvec:                               ; tp_matmul_q8_0's order: quantize, then
     mov     rdi, [r12 + A0]
     P       rsi, A1
     call    set_wtype
+    call    q4_place
     P       rdi, A2
     mov     rsi, [r12 + A3]
     call    quantize_x_q8_0
@@ -169,6 +186,7 @@ h_batch:                                ; bb_quant per token, then bb_matmul
     mov     rdi, [r12 + A0]
     P       rsi, A1
     call    set_wtype
+    call    q4_place
     xor     ebx, ebx
 .q:
     cmp     rbx, [r12 + A7]
@@ -357,6 +375,13 @@ h_select:                               ; matmul_isa_init(mode, exact), then ove
     mov     eax, [r12 + A5]
     mov     [rel g_q8vnni1], eax
 .s4:
+    test    ecx, 16                     ; the Q4_K family (q4ksel.inc): entry A6
+    jz      .s5
+    mov     eax, [r12 + A6]
+    inc     eax
+    mov     [rel g_q4k_force], eax
+    call    q4k_kernel_set
+.s5:
     OUTP    rax
     movsxd  rbx, ebx
     mov     [rax], rbx

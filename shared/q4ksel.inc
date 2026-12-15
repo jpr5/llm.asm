@@ -20,6 +20,11 @@
 ; count. q4k_kernel_set (end of matmul_isa_init, before the model is read)
 ; takes the family forced with --q4-kernel if the CPU and the mode can run
 ; it, else the rule below; the state is read-only after that.
+; Exact output (g_exact_cert, docs/EXACT.md "Certification"): only a family
+; whose entry is exact-certified (XC_CERT in its flags: the golden suite,
+; make test-exact-contract, passes on it); a forced uncertified family is
+; refused and the automatic choice made, an uncertified automatic choice
+; gives q4r1. -DXC_Q4R1=0 / -DXC_Q4IL=0 clear one (tests).
 ; Rule: q4il where it can run on a CPU that is not Intel (AMD Zen 4, c7a:
 ; the 1-token Q4_K rows were the decode's limit there); Intel keeps q4r1,
 ; whose prompt chunks run on AMX where the CPU has it.
@@ -31,8 +36,15 @@ global q4k_kernel_lookup
 global q4k_kernel_name
 global g_q4k_force
 global q4k_row_unit
+global q4k_kernel_set
 
-%define Q4KD_SZ         40              ; name, 1-token, prompt, layout, row unit
+%ifndef XC_Q4R1
+%define XC_Q4R1 XC_CERT
+%endif
+%ifndef XC_Q4IL
+%define XC_Q4IL XC_CERT
+%endif
+%define Q4KD_SZ         48              ; name, 1-token, prompt, layout, row unit, flags
 %define Q4K_TAB_MAX     4096            ; matrices in a family's layout
 
 ; Q4K_FIND lo, hi, tmp: rdi = W -> rax = W's rows in the family's layout
@@ -68,9 +80,9 @@ global q4k_row_unit
 section .rodata
 align 8
 q4k_kdesc:
-    dq q4kn_r1, 0, 0, 0, 1
+    dq q4kn_r1, 0, 0, 0, 1, XC_Q4R1
 %if Q8V && !Q4KF35
-    dq q4kn_il, q4x_range, q4x_batch_range, q4x_repack, 16
+    dq q4kn_il, q4x_range, q4x_batch_range, q4x_repack, 16, XC_Q4IL
 %endif
 q4k_kdesc_end:
 q4kn_r1:    db "q4r1", 0
@@ -147,11 +159,17 @@ q4k_kernel_set:
     test    eax, eax
     jz      .rule
     lea     r8d, [rax - 1]
-    jmp     .set
+    call    .uncert
+    jz      .set                        ; certified, or no exact output asked for
 .rule:
+    xor     r8d, r8d
     cmp     dword [rel g_cpu_intel], 0
-    jne     .set
+    jne     .auto
     mov     r8d, 1
+.auto:
+    call    .uncert
+    jz      .set
+    xor     r8d, r8d                    ; q4r1
 %endif
 .set:
     mov     [rel q4k_sel], r8d
@@ -166,6 +184,19 @@ q4k_kernel_set:
     mov     [rel q4k_fnl], rax
     mov     eax, [rcx + 32]
     mov     [rel q4k_row_unit], eax
+    ret
+; ZF clear when exact output is asked for and entry r8d is not certified
+.uncert:
+    xor     eax, eax
+    cmp     dword [rel g_exact_cert], 0
+    je      .u
+    imul    ecx, r8d, Q4KD_SZ
+    lea     rdx, [rel q4k_kdesc]
+    mov     eax, [rdx + rcx + 40]
+    not     eax
+    and     eax, 1
+.u:
+    test    eax, eax
     ret
 
 ; ----------------------------------------------------------------------------
@@ -201,6 +232,17 @@ q4k_layout:
     mov     rcx, [rel q4k_tn]           ; {W, rows}, kept in ascending W
     lea     r8, [rel q4k_tw]
     lea     r9, [rel q4k_tm]
+    xor     eax, eax                    ; W already in the table: update it
+.find:
+    cmp     rax, rcx
+    jae     .ins
+    cmp     [r8 + rax * 8], r12
+    je      .upd
+    inc     rax
+    jmp     .find
+.upd:
+    mov     [r9 + rax * 8], r13
+    jmp     .out
 .ins:
     test    rcx, rcx
     jz      .put
@@ -216,6 +258,7 @@ q4k_layout:
     mov     [r8 + rcx * 8], r12
     mov     [r9 + rcx * 8], r13
     inc     qword [rel q4k_tn]
+.out:
     pop     r15
     pop     r14
     pop     r13

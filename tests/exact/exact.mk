@@ -57,10 +57,13 @@ EXACT_X86_RUN ?=
 # AVX-512 VNNI as on Intel (1-token Q8_0 on q8v_range, Q4_K on q4k1v_body);
 # the same with threads sharing cores (Q8_0 rows on AVX2); as on AMD (Q8_0
 # rows on q8z_rows, Q4_K on q4k1v_body or, many threads per L3, AVX2);
-# auto (AMX where the CPU and kernel allow it). Variants the CPU cannot run
-# are skipped.
+# auto (AMX where the CPU and kernel allow it); the Q4_K families forced
+# (select bit 16, shared/q4ksel.inc): q4r1 (the engine's rows) and q4il (the
+# 16-row interleaved copy, q4x_range / q4x_batch_range, each Q4_K record's W
+# laid out as the loader does). Variants the CPU cannot run are skipped.
 EXACT_X86_VARIANTS ?= avx2@1 vnni@2:3 vnni-paired@2,2,0,1:3 vnni-amd@2,15,0,0,0,0:1 \
-                      vnni-amd-dense@2,15,0,0,1,0:1 auto@0
+                      vnni-amd-dense@2,15,0,0,1,0:1 auto@0 \
+                      q4r1@2,16,0,0,0,0,0:1 q4il@2,16,0,0,0,0,1:1 q4il-intel@2,31,1,0,0,1,1:1
 $(EXACT_X86):
 	mkdir -p $@
 # EXACT_X86_XFLAGS / EXACT_A64_XFLAGS: extra assembler flags (cert_test.py:

@@ -12,6 +12,8 @@
 #                              them; arm64: every Q8 / Q4 / Q6_K kernel of the
 #                              run-time selection build, and the A64_EXACT=1
 #                              build)
+#   make test-exact-cert       exact mode refuses / avoids kernels whose
+#                              descriptor is not exact-certified (cert_test.py)
 #   make test-exact-plant      breaks the contract on purpose in throwaway
 #                              copies of the kernels and requires the suite to
 #                              fail on each (tests/exact/plant.py)
@@ -132,3 +134,7 @@ endif
 test-exact-plant:
 	$(PYTHON) $(EXACT_DIR)/plant.py --arch $(HOST_ARCH)
 
+# certification in dispatch: exact mode selects exact-certified kernels only
+.PHONY: test-exact-cert
+test-exact-cert:
+	$(PYTHON) $(EXACT_DIR)/cert_test.py --arch $(HOST_ARCH)

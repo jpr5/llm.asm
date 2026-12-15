@@ -628,6 +628,7 @@ _start:
     jz      .chk_fastp
     mov     dword [rel opt_fast], 1
     mov     dword [rel g_q6mode], 0
+    mov     dword [rel opt_exq6], 0
     jmp     .arg_next
 .chk_fastp:
     mov     rdi, r14
@@ -637,6 +638,7 @@ _start:
     jz      .chk_fastn
     mov     dword [rel opt_fast], 2
     mov     dword [rel g_q6mode], 0
+    mov     dword [rel opt_exq6], 0
     jmp     .arg_next
 .chk_fastn:
     ; --fast-native: --fast-prompt, and generating reads Q6_K matrices (and
@@ -648,6 +650,7 @@ _start:
     jz      .chk_exact
     mov     dword [rel opt_fast], 2
     mov     dword [rel g_q6mode], 1
+    mov     dword [rel opt_exq6], 0
     jmp     .arg_next
 .chk_exact:
     mov     rdi, r14
@@ -657,6 +660,7 @@ _start:
     jz      .chk_exactq6
     mov     dword [rel opt_fast], 0
     mov     dword [rel g_q6mode], 0
+    mov     dword [rel opt_exq6], 0
     jmp     .arg_next
 .chk_exactq6:
     ; --exact-q6: exact arithmetic with a GGUF file's Q6_K matrices kept as the
@@ -669,6 +673,7 @@ _start:
     jz      .chk_noq4kb
     mov     dword [rel opt_fast], 2
     mov     dword [rel g_q6mode], 1
+    mov     dword [rel opt_exq6], 1
     mov     dword [rel g_q4kf_off], 1
     cmp     dword [rel opt_kv], 0
     jne     .arg_next
@@ -927,7 +932,13 @@ _start:
 .no_ptest:
     mov     edi, [rel opt_isa_mode]
     mov     esi, [rel opt_fast]
+    xor     edx, edx                        ; exact output asked for (--exact, the
+    cmp     esi, 0                          ; default, or --exact-q6): certified
+    sete    dl                              ; kernel paths only (docs/EXACT.md)
+    or      edx, [rel opt_exq6]
     call    matmul_isa_init
+    cmp     eax, -2
+    je      .err_kexact
     test    eax, eax
     js      .err_fast
     cmp     dword [rel opt_cpuinfo], 0      ; --cpu-info: the line on stdout, no model
@@ -1345,6 +1356,13 @@ _start:
     lea     rsi, [rel msg_err_fast]
     call    write_cstr
     mov     edi, EXIT_CPU
+    call    sys_exit_group
+
+.err_kexact:
+    mov     edi, 2
+    lea     rsi, [rel msg_err_kexact]
+    call    write_cstr
+    mov     edi, 1
     call    sys_exit_group
 
 .err_kname:
@@ -5960,6 +5978,7 @@ kv_f16n:        db "f16", 0
 kv_f32n:        db "f32", 0
 kv_q8n:         db "q8", 0
 flg_noq4kb:     db "--no-q4k-batch", 0
+msg_err_kexact: db "error: --kernel vnni selects kernels that are not certified for exact mode (docs/EXACT.md); use --fast, or --kernel avx2", 10, 0
 msg_err_fast:   db "error: --fast, --fast-prompt and --fast-native need AVX-512 VNNI (AVX512F, DQ, BW, VL and AVX512_VNNI) and no --kernel avx2", 10, 0
 flg_nobatch_prompt: db "--no-batch-prompt", 0
 flg_h:          db "-h", 0
@@ -6089,6 +6108,7 @@ opt_worker:       resd 1
 opt_isa_mode:     resd 1                  ; --kernel: 0 auto, 1 avx2, 2 vnni
 opt_cpuinfo:      resd 1                  ; --cpu-info
 cl_buf:           resb 256                ; cpu_line
+opt_exq6:         resd 1                  ; 1: --exact-q6 (exact output: certified kernels only)
 opt_fast:         resd 1                  ; 0 --exact, 1 --fast, 2 --fast-prompt (FAST_DEFAULT)
 opt_kv:           resd 1                  ; 0 default, 1 --kv f32, 2 --kv f16, 3 --kv q8
 opt_slots:        resd 1

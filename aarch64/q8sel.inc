@@ -84,6 +84,50 @@
         .equ    Q8_WHY_NOROW, 3
         .equ    Q8_WHY_NOMIDR, 4
         .equ    Q8_WHY_NOI8MM, 5
+        .equ    Q8_WHY_EXACT, 7                 // the choice is not certified for exact mode: the default
+        // Exact-mode certification (docs/EXACT.md "Certification"): bit 0 of
+        // a descriptor's flags says the kernel gives the contract's bytes on
+        // every input of the golden suite (make test-exact-contract, all of
+        // its variants passing on this family's CPUs). With exact output
+        // asked for (q8_exact: --exact, the default, or --exact-q6) q8_rt_init
+        // only selects certified kernels: a forced uncertified kernel is
+        // refused, an automatic choice falls back to the default kernel. A new
+        // kernel enters a table with XC_CERT clear until the suite passes on
+        // it. --defsym XC_<NAME>=0 clears one for tests (tests/exact/cert_test.py).
+        .equ    XC_CERT, 1
+        .ifndef XC_R1LEGACY
+        .equ    XC_R1LEGACY, XC_CERT
+        .endif
+        .ifndef XC_R1NONE
+        .equ    XC_R1NONE, XC_CERT
+        .endif
+        .ifndef XC_R2PF512
+        .equ    XC_R2PF512, XC_CERT
+        .endif
+        .ifndef XC_IL16SDOT
+        .equ    XC_IL16SDOT, XC_CERT
+        .endif
+        .ifndef XC_IL8MMLA
+        .equ    XC_IL8MMLA, XC_CERT
+        .endif
+        .ifndef XC_IL4SDOT
+        .equ    XC_IL4SDOT, XC_CERT
+        .endif
+        .ifndef XC_Q4R1
+        .equ    XC_Q4R1, XC_CERT
+        .endif
+        .ifndef XC_Q4IL
+        .equ    XC_Q4IL, XC_CERT
+        .endif
+        .ifndef XC_Q6V
+        .equ    XC_Q6V, XC_CERT
+        .endif
+        .ifndef XC_Q6I
+        .equ    XC_Q6I, XC_CERT
+        .endif
+        .equ    Q8_KDESC, 40                    // q8_kdesc entry
+        .equ    Q4_KDESC, 64                    // q4_kdesc entry
+        .equ    Q6_KDESC, 32                    // q6_kdesc entry
 
         .global matmul_q8_0_range
         .global q8_kernel_lookup
@@ -155,15 +199,15 @@ q8_sel_tab:
         .byte   0, 0, 0, 0, 0, 0, 0, 0
 
 // Kernel descriptors: name, function for registered (copied) W, function for
-// any other W, repack function (0: no copy).
+// any other W, repack function (0: no copy), flags (XC_CERT: exact-certified).
         .balign 8
 q8_kdesc:
-        .quad   q8_kn0, q8k_r1legacy, q8k_r1legacy, 0
-        .quad   q8_kn1, q8k_r1none, q8k_r1none, 0
-        .quad   q8_kn2, q8k_r2pf512, q8k_r2pf512, 0
-        .quad   q8_kn3, q8i_range_il16, q8k_r2pf512, q8_repack_rows_il16
-        .quad   q8_kn4, q8i_range_il8m, q8k_r2pf512, q8_repack_rows_il8m
-        .quad   q8_kn5, q8i_range_il4, q8k_r2pf512, q8_repack_rows_il4
+        .quad   q8_kn0, q8k_r1legacy, q8k_r1legacy, 0, XC_R1LEGACY
+        .quad   q8_kn1, q8k_r1none, q8k_r1none, 0, XC_R1NONE
+        .quad   q8_kn2, q8k_r2pf512, q8k_r2pf512, 0, XC_R2PF512
+        .quad   q8_kn3, q8i_range_il16, q8k_r2pf512, q8_repack_rows_il16, XC_IL16SDOT
+        .quad   q8_kn4, q8i_range_il8m, q8k_r2pf512, q8_repack_rows_il8m, XC_IL8MMLA
+        .quad   q8_kn5, q8i_range_il4, q8k_r2pf512, q8_repack_rows_il4, XC_IL4SDOT
 // Per kernel, for prompt chunks (q8b_plain): its entry taking the activation
 // codes / scales in x7 / x8, for registered W and for any other W. 0: il8mmla,
 // which has its own batched kernel (q8b_range) and pair layout (q8b_quant).
@@ -185,22 +229,23 @@ q8_kn3: .asciz  "il16sdot"
 q8_kn4: .asciz  "il8mmla"
 q8_kn5: .asciz  "il4sdot"
 // Q4 kernel descriptors: name, then for Q4_0 and for Q4_K: function for a
-// registered (copied) W, function for any other W, repack function (0: none).
+// registered (copied) W, function for any other W, repack function (0: none);
+// flags (XC_CERT: exact-certified).
         .balign 8
 q4_kdesc:
         .quad   q4_kn0, matmul_q4_0_range, matmul_q4_0_range, 0
-        .quad           matmul_q4k_range, matmul_q4k_range, 0
+        .quad           matmul_q4k_range, matmul_q4k_range, 0, XC_Q4R1
         .quad   q4_kn1, q4i_range_0, matmul_q4_0_range, q4_repack_rows_0
-        .quad           q4i_range_k, matmul_q4k_range, q4_repack_rows_k
-        .equ    Q4_KDESC, 56
+        .quad           q4i_range_k, matmul_q4k_range, q4_repack_rows_k, XC_Q4IL
 // Q6_K kernels (weight type 3: --fast-native / --exact-q6 generating), one
 // per Q4 kernel family, same bytes (q6k.inc): one-token function, its _x entry
 // for prompt chunks (q8b_plain), repack function for the loader (0: the file's
-// rows). q4il's is a 4-row copy of the integer codes (274 bytes / 256 weights).
+// rows), flags (XC_CERT: exact-certified). q4il's is a 4-row copy of the
+// integer codes (274 bytes / 256 weights).
         .balign 8
 q6_kdesc:
-        .quad   q6v_range, q6v_range_x, 0                       // q4r1
-        .quad   q6i_range, q6i_range_x, q6_repack_rows          // q4il
+        .quad   q6v_range, q6v_range_x, 0, XC_Q6V               // q4r1
+        .quad   q6i_range, q6i_range_x, q6_repack_rows, XC_Q6I  // q4il
 // Per Q4 kernel, for prompt chunks (q8b_plain): the _x entries (q4.inc) for
 // Q4_0 (registered W, any other W), then for Q4_K.
 q4_kxdesc:
@@ -248,6 +293,7 @@ q8_why:         .quad   Q8_WHY_TABLE            // q8_sel_why
 q8_held:        .quad   0                       // q8_sel_hold: q8_why kept
 q8_hwcap2:      .quad   0
 q8_test_mode:   .quad   0                       // kernel-test drivers: repack misses on the fly
+q8_xforced:     .quad   0                       // q8_rt_init: bit 0 --kernel, bit 1 --q4-kernel
 q8_numa_on:     .quad   0                       // copy weights under an interleave policy
 q8_numa_mask:   .quad   0                       // online nodes 0..63
         .text
@@ -511,7 +557,8 @@ q8_kernel_name_of:
         b.hs    1f
         adrp    x9, q8_kdesc
         add     x9, x9, :lo12:q8_kdesc
-        lsl     x0, x0, #5
+        mov     x10, #Q8_KDESC
+        mul     x0, x0, x10
         ldr     x0, [x9, x0]
         ret
 1:
@@ -655,7 +702,7 @@ q4_kernel_set:
         csel    x10, x0, xzr, eq
         adrp    x9, q6_kdesc
         add     x9, x9, :lo12:q6_kdesc
-        mov     x11, #24
+        mov     x11, #Q6_KDESC
         madd    x9, x10, x11, x9
         ldp     x10, x11, [x9]                  // one token, prompt chunks
         ldr     x12, [x9, #16]                  // repack (0: the file's rows)
@@ -709,7 +756,8 @@ q8_kernel_set:
 1:
         adrp    x9, q8_kdesc
         add     x9, x9, :lo12:q8_kdesc
-        add     x9, x9, x0, lsl #5
+        mov     x10, #Q8_KDESC
+        madd    x9, x0, x10, x9
         ldp     x10, x11, [x9, #8]              // hit, miss
         ldr     x12, [x9, #24]                  // repack
         cbz     x12, 2f
@@ -815,7 +863,10 @@ q8_parse_hex:
 // comes from q8_sel_tab: MIDR_EL1 from x3 (test hook --midr) or from sysfs
 // (unreadable -> 0, which matches no row). Records why (q8_sel_why) unless
 // q8_sel_hold was called. Returns 0, or 1 when the forced Q8 kernel needs
-// i8mm and the CPU lacks it (nothing selected).
+// i8mm and the CPU lacks it (nothing selected), or -2 when exact output is
+// asked for (q8_exact) and a kernel forced with --kernel / --q4-kernel is not
+// exact-certified (XC_CERT; nothing selected). With q8_exact an uncertified
+// kernel from the table is replaced by the default one (Q8_WHY_EXACT).
 // ----------------------------------------------------------------------------
         .type q8_rt_init, %function
 q8_rt_init:
@@ -831,6 +882,14 @@ q8_rt_init:
         mov     x20, x1                         // threads
         mov     x23, x2                         // forced Q8 kernel
         mov     x24, x4                         // forced Q4 kernel
+        mov     x9, #0                          // forced by the user (not the slots
+        tbnz    x23, #63, 13f                   // rule): exact mode refuses such a
+        tbnz    x5, #0, 13f                     // kernel when it is not certified
+        orr     x9, x9, #1                      // --kernel
+13:     tbnz    x24, #63, 14f
+        orr     x9, x9, #2                      // --q4-kernel
+14:     adrp    x10, q8_xforced
+        str     x9, [x10, :lo12:q8_xforced]
         mov     x25, #Q8_WHY_TABLE              // why
         mov     x26, #0                         // 1: MIDR unreadable
         tbnz    x24, #63, 10f
@@ -941,6 +1000,58 @@ q8_rt_init:
         tbnz    x23, #63, 82f
         mov     x0, x23                         // forced Q8 kernel
 82:
+        // Exact output asked for (q8_exact): certified kernels only. A kernel
+        // the user forced is refused (-2); the table's choice falls back to
+        // the default kernels (Q8_WHY_EXACT).
+        adrp    x9, q8_exact
+        ldr     x9, [x9, :lo12:q8_exact]
+        cbz     x9, 89f
+        adrp    x12, q8_xforced
+        ldr     x12, [x12, :lo12:q8_xforced]
+        cmp     x0, #Q8K_N
+        b.hs    84f                             // out of range: q8_kernel_set says so
+        adrp    x10, q8_kdesc
+        add     x10, x10, :lo12:q8_kdesc
+        mov     x11, #Q8_KDESC
+        madd    x10, x0, x11, x10
+        ldr     x10, [x10, #32]                 // flags
+        tbnz    x10, #0, 84f
+        tbnz    x12, #0, 88f                    // --kernel: refused
+        mov     x0, #Q8K_DEFAULT
+        mov     x25, #Q8_WHY_EXACT
+        adrp    x10, q8_kdesc
+        add     x10, x10, :lo12:q8_kdesc
+        ldr     x10, [x10, #(Q8K_DEFAULT * Q8_KDESC + 32)]
+        tbz     x10, #0, 88f                    // no certified kernel at all
+84:
+        cmp     x21, #Q4K_N
+        b.hs    89f
+        adrp    x10, q4_kdesc                   // the Q4 family: its Q4 kernels and its
+        add     x10, x10, :lo12:q4_kdesc        // Q6_K kernel (q6_kdesc)
+        mov     x11, #Q4_KDESC
+        madd    x10, x21, x11, x10
+        ldr     x10, [x10, #56]
+        adrp    x11, q6_kdesc
+        add     x11, x11, :lo12:q6_kdesc
+        add     x11, x11, x21, lsl #5
+        ldr     x11, [x11, #24]
+        and     x10, x10, x11
+        tbnz    x10, #0, 89f
+        tbnz    x12, #1, 88f                    // --q4-kernel: refused
+        mov     x21, #Q4K_DEFAULT
+        mov     x25, #Q8_WHY_EXACT
+        adrp    x10, q4_kdesc
+        add     x10, x10, :lo12:q4_kdesc
+        ldr     x10, [x10, #(Q4K_DEFAULT * Q4_KDESC + 56)]
+        adrp    x11, q6_kdesc
+        add     x11, x11, :lo12:q6_kdesc
+        ldr     x11, [x11, #(Q4K_DEFAULT * Q6_KDESC + 24)]
+        and     x10, x10, x11
+        tbnz    x10, #0, 89f
+88:
+        mov     x22, #-2                        // refused: nothing selected
+        b       83f
+89:
         bl      q8_kernel_set
         cmp     x0, #0
         cset    x22, ne                         // only a forced il8mmla can fail

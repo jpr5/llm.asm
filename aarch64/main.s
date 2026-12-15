@@ -476,21 +476,25 @@ _start:
         // --exact (the default), --fast, --fast-prompt: as on x86 (mmdual.s)
         FLAG    flg_exact, .Lchk_fast
         STQ     xzr, opt_mode
+        STQ     xzr, opt_exq6
         b       .Larg_next
 .Lchk_fast:
         FLAG    flg_fast, .Lchk_fastp
         mov     x10, #1
         STQ     x10, opt_mode
+        STQ     xzr, opt_exq6
         b       .Larg_next
 .Lchk_fastp:
         FLAG    flg_fastp, .Lchk_fastn
         mov     x10, #2
         STQ     x10, opt_mode
+        STQ     xzr, opt_exq6
         b       .Larg_next
 .Lchk_fastn:
         FLAG    flg_fastn, .Lchk_exq6          // --fast-native: --fast-prompt, and
         mov     x10, #3                         // generating reads Q6_K rows (gguf.s)
         STQ     x10, opt_mode
+        STQ     xzr, opt_exq6
         b       .Larg_next
 .Lchk_exq6:
         // --exact-q6: exact arithmetic with Q6_K rows for generating, as on x86:
@@ -499,6 +503,7 @@ _start:
         mov     x10, #3
         STQ     x10, opt_mode
         mov     x10, #1
+        STQ     x10, opt_exq6
         STQ     x10, q4kb_off
         LDQ     x10, opt_kv
         cbnz    x10, .Larg_next
@@ -625,6 +630,13 @@ _start:
         sub     x0, x0, x10
         bl      mm_mode_set
         tbnz    x0, #63, .Lerr_mode
+        // exact output asked for (the exact mode, or --exact-q6): the kernel
+        // selection takes exact-certified kernels only (q8sel.inc, docs/EXACT.md)
+        cmp     x0, #0
+        cset    x11, eq
+        LDQ     x10, opt_exq6
+        orr     x11, x11, x10
+        STQ     x11, q8_exact
         // KV cache precision (g_kv_f16: 0 f32, 1 f16 by default, 2 --kv f16,
         // 3 --kv q8; model_init settles it)
         LDQ     x10, opt_kv
@@ -719,6 +731,8 @@ _start:
         LDQ     x4, opt_q4_id
         LDQ     x5, g_ksel_rule
         bl      q8_rt_init
+        cmn     x0, #2
+        b.eq    .Lerr_kernel_exact
         cbnz    x0, .Lerr_kernel_cpu
         LDQ     x0, opt_cpuinfo                 // the cpu line: --cpu-info alone on
         cbz     x0, 6f                          // stdout, else on stderr at startup
@@ -1133,6 +1147,10 @@ _start:
 .Lerr_kernel_cpu:
         PUTS    2, msg_err_kcpu
         mov     x0, #EXIT_CPU
+        bl      sys_exit_group
+.Lerr_kernel_exact:
+        PUTS    2, msg_err_kexact
+        mov     x0, #1
         bl      sys_exit_group
 
 // ============================================================================
@@ -5765,7 +5783,7 @@ cpu_line:
         b       7f
 6:      CLCAT   cl_s_kfixed
 7:      bl      q8_sel_why
-        cmp     x0, #6
+        cmp     x0, #7
         mov     x9, #6
         csel    x0, x9, x0, hi
         ADDR    x9, cl_why_tab
@@ -5905,6 +5923,7 @@ cpu_names:
         .quad   0, 0
 cl_why_tab:                                     // q8sel.inc Q8_WHY_*
         .quad   cl_w_table, cl_w_feat, cl_w_forced, cl_w_norow, cl_w_nomidr, cl_w_noi8mm, cl_w_build
+        .quad   cl_w_exact
 cn_n1:          .asciz "Neoverse N1"
 cn_v1:          .asciz "Neoverse V1"
 cn_v2:          .asciz "Neoverse V2"
@@ -5935,6 +5954,7 @@ cl_w_norow:     .asciz " (fallback: chip not recognized)\n"
 cl_w_nomidr:    .asciz " (fallback: MIDR unreadable)\n"
 cl_w_noi8mm:    .asciz " (fallback: no i8mm)\n"
 cl_w_build:     .asciz " (build)\n"
+cl_w_exact:     .asciz " (exact mode: certified kernels)\n"
 cl_midr_path:   .asciz "/sys/devices/system/cpu/cpu0/regs/identification/midr_el1"
         .balign 8
 d_consts:
@@ -6091,6 +6111,7 @@ msg_err_kbuild: .asciz "error: --kernel needs the default fast build (run-time k
 msg_err_nbuild: .asciz "error: --numa-interleave needs the default fast build (run-time kernel selection)\n"
 msg_err_kname:  .asciz "error: unknown --kernel name; one of: r1legacy r1none r2pf512 il16sdot il8mmla il4sdot (ARM), avx2 vnni (x86)\n"
 msg_err_kcpu:   .asciz "error: --kernel il8mmla needs the i8mm extension (HWCAP2_I8MM), which this CPU lacks\n"
+msg_err_kexact: .asciz "error: the kernel given with --kernel or --q4-kernel is not certified for exact mode (docs/EXACT.md); use --fast, or another kernel\n"
 msg_err_cpu:    .asciz "error: this CPU lacks AArch64 dotprod (asimddp) and/or LSE atomics, required by asm-llm\n"
 msg_usage:
         .ascii "asm-llm (pure AArch64 NEON Qwen3-0.6B Q8_0, zero libc)\n"
@@ -6130,6 +6151,7 @@ opt_dump_logits:  .skip 8
 opt_embed:        .skip 8
 opt_kernel:       .skip 8
 opt_mode:         .skip 8
+opt_exq6:         .skip 8               // 1: --exact-q6 (exact output: certified kernels only)
 opt_kv:           .skip 8                 // 0 default, 1 --kv f32, 2 --kv f16, 3 --kv q8
 opt_batch:        .skip 8
 opt_nopfb:        .skip 8

@@ -102,6 +102,22 @@ default rel
 
 %define Q8_MAX_K 32768
 
+; exact-mode certification of the kernel paths (x86_kdesc, matmul_isa_init)
+%define XC_CERT 1
+%ifndef XC_AVX2
+%define XC_AVX2 XC_CERT
+%endif
+%ifndef XC_VNNI
+%define XC_VNNI XC_CERT
+%endif
+%ifndef XC_VNNI1
+%define XC_VNNI1 XC_CERT
+%endif
+%ifndef XC_AMX
+%define XC_AMX XC_CERT
+%endif
+%define X86_KDESC 24
+
 ; Batched prefill activations: PREFILL_BATCH_MAX tokens x K <= PREFILL_MAX_K,
 ; slot strides Q8B_XQ_STRIDE / Q8B_XS_STRIDE (constants.inc).
 %include "constants.inc"
@@ -3963,6 +3979,7 @@ saxpy_f32q_avx2:
 matmul_isa_init:
     push    rbx
     xor     r8d, r8d
+    mov     [rel g_exact_cert], edx     ; exact output asked for (main.asm)
 %if Q8V && !Q4KF35
     mov     r11d, esi                   ; fast
     mov     [rel g_q8freq], esi         ; (r11 does not survive q8f_amx_init's syscall)
@@ -4042,6 +4059,27 @@ matmul_isa_init:
     jz      .store
     or      r8d, 8
 .store:
+    ; exact output asked for (rdx at entry): certified kernel paths only
+    ; (x86_kdesc, docs/EXACT.md "Certification"). Paths the CPU has but the
+    ; table does not certify are left off (AVX2 rows instead); with --kernel
+    ; vnni (mode 2) an uncertified VNNI path is refused (-2), and so is any
+    ; run when the AVX2 rows themselves are not certified.
+    cmp     dword [rel g_exact_cert], 0
+    je      .xc_ok
+    call    x86_cert_mask               ; eax = certified path bits, -1: none
+    test    eax, eax
+    js      .xc_no
+    mov     ecx, r8d
+    and     ecx, 15
+    andn    ecx, eax, ecx               ; paths on but not certified
+    jz      .xc_ok
+    cmp     r9d, 2
+    jne     .xc_clr
+    test    ecx, 3                      ; --kernel vnni's own paths
+    jnz     .xc_no
+.xc_clr:
+    and     r8d, eax
+.xc_ok:
     mov     eax, r8d
     and     eax, 1
     mov     [rel g_q8vnni], eax
@@ -4164,6 +4202,45 @@ matmul_isa_init:
     pop     rbx
     ret
 
+%if Q8V && !Q4KF35
+.xc_no:
+    mov     eax, -2
+    jmp     .ret
+
+; x86_cert_mask -> eax: the path bits of matmul_isa_init (bit 0 the AVX-512
+; VNNI kernels with bit 2 their A5 Q8_0 chunk kernels, bit 1 q8v_range, bit 3
+; AMX) whose x86_kdesc entry is exact-certified; a path that needs the VNNI
+; kernels is off when they are; -1 when the AVX2 rows (the base every other
+; path falls back to) are not certified. Leaf; clobbers rcx, rdx.
+x86_cert_mask:
+    xor     eax, eax
+    lea     rdx, [rel x86_kdesc]
+.lp:
+    mov     rcx, [rdx]
+    test    rcx, rcx
+    jz      .end
+    test    byte [rdx + 16], 1          ; flags: XC_CERT
+    jz      .nx
+    or      eax, [rdx + 8]
+.nx:
+    add     rdx, X86_KDESC
+    jmp     .lp
+.end:
+    test    eax, 1 << 31                ; the AVX2 rows
+    jz      .none
+    and     eax, 15
+    mov     ecx, eax
+    and     ecx, 5
+    cmp     ecx, 5
+    je      .r
+    xor     eax, eax                    ; no VNNI kernels: none of their paths
+.r:
+    ret
+.none:
+    mov     eax, -1
+    ret
+%endif
+
 ; ----------------------------------------------------------------------------
 ; matmul_kernel_name() -> rax = the name of the matmul kernels matmul_isa_init
 ; chose, for the cpu line and the statistics line (docs/USAGE.md "The cpu
@@ -4207,6 +4284,27 @@ matmul_kernel_name:
 %endif
 
 section .rodata
+; The x86 engine's kernel paths as matmul_isa_init selects them, with their
+; exact-mode certification (docs/EXACT.md "Certification"): name, the path's
+; bits in matmul_isa_init's result (bit 31: the AVX2 rows, always there),
+; flags (bit 0, XC_CERT: the golden suite passes on it, make
+; test-exact-contract, every variant on the CPUs that have the path). A new
+; path enters with XC_CERT clear; -DXC_<NAME>=0 clears one for tests
+; (tests/exact/cert_test.py). Paths and kernels:
+;   avx2      ROWDOT_A5 rows, q8b_avx2, Q4_0 / Q4_K A5 rows and chunks, q6v2
+;   vnni      AVX-512 VNNI: q8f_batch_range (Q8_0 chunks), q4k1v_body,
+;             q4kv_batch_range, q6v_range, q8z_rows (not Intel), bits 0 and 2
+;   vnni1     q8v_range, the 1-token Q8_0 rows (Intel, or --kernel vnni)
+;   amx       AMX-INT8 for the Q8_0 chunk kernel (q8f_batch_range)
+align 8
+x86_kdesc:
+    dq kn_s_avx2,  1 << 31, XC_AVX2
+    dq kn_s_vnni,  5, XC_VNNI
+    dq kn_c_vnni1, 2, XC_VNNI1
+    dq kn_c_amx,   8, XC_AMX
+    dq 0
+kn_c_vnni1:     db "vnni1", 0
+kn_c_amx:       db "amx", 0
 kn_s_avx2:      db "avx2", 0             ; matmul_kernel_name
 kn_s_avx:       db "avx", 0
 kn_s_f32:       db "f32", 0
@@ -4958,6 +5056,7 @@ g_q35vnni:    resd 1
 g_q35fast:    resd 1                    ; 1 --fast, 2 --fast-prompt (with g_q35vnni)
 g_q35f_on:    resd 1                    ; 1: fast Q4_K prompt arithmetic now
 %endif
+g_exact_cert:   resd 1                  ; 1: exact output asked for (matmul_isa_init rdx)
 %if Q8V
 g_cpu_intel:    resd 1                  ; 1: GenuineIntel (matmul_isa_init)
 %endif

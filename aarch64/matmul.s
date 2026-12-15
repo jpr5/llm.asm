@@ -2061,9 +2061,12 @@ q8_wtype:                                       // 0 Q8_0, 1 Q4_0, 2 Q4_K, 3 Q6_
         .skip   4
         .balign 8
         .global q4kb_off
+        .global q8_exact
         .ifndef A64_DUAL
 q4kb_off:                                       // --no-q4k-batch (q4kb.inc)
         .skip   8
+q8_exact:                                       // 1: exact output asked for (main.s):
+        .skip   8                               // certified kernels only (q8sel.inc)
         .comm   g_q6w, 8, 8                     // --fast-native's matmul state (q6k.inc):
         .comm   g_q6nq8, 8, 8                   // defined in transformer.s, common symbols
         .comm   g_q6pf, 8, 8                    // for links without it

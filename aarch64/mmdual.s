@@ -27,6 +27,7 @@
         .global q8b_out
         .global q8_prefer_mmla
         .global q4kb_off
+        .global q8_exact
         .global mm_mode_set
         .global mm_prompt
         .global mm_mode
@@ -37,6 +38,7 @@ q8b_n:          .skip   8
 q8b_out:        .skip   TFB_PF_MAX * 8          // = Q8B_MAX of both builds
 q8_prefer_mmla: .skip   8
 q4kb_off:       .skip   8
+q8_exact:       .skip   8                       // 1: exact output asked for (main.s; q8sel.inc)
 mm_mode:        .skip   8                       // 0 --exact, 1 --fast, 2 --fast-prompt
 mm_sel:         .skip   8                       // object of the current phase: 0 mx, 1 mf
         .text

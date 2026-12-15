@@ -26,9 +26,79 @@ null_boot:
     sub rsp,8
     lea rdi,[k_boot]
     call kputs
+%ifdef NULL_PCI_ASSIGN_TEST
+    call assign_test
+%endif
     add rsp,8
     xor eax,eax
     ret
+
+%ifdef NULL_PCI_ASSIGN_TEST
+; A test of the platform's pci_assign_bars under QEMU (q35): a modern-only
+; virtio-rng-pci (1af4:1044: BAR1 4 KiB of MSI-X table, BAR4 a 64-bit
+; prefetchable 16 KiB window of virtio registers) behind a pcie-root-port
+; stands in for a GPU whose firmware left its BARs at zero, as EC2 g6 does.
+; Its memory BARs are cleared, placed again by pci_assign_bars, and a
+; register in BAR4 (common config: device_feature_select) is written and
+; read back at its new address.
+extern pci_find, pci_bar, pci_assign_bars, plat_map_mmio, kputx
+assign_test:
+    push rbx
+    push r12
+    push r13
+    mov edi,0x1af4
+    lea rsi,[k_testdev]
+    call pci_find
+    test rax,rax
+    jz .none
+    mov rbx,rax
+    and word [rbx+4],~2                 ; decoding off, BARs forgotten
+    mov dword [rbx+0x14],0
+    mov dword [rbx+0x20],0
+    mov dword [rbx+0x24],0
+    lea rdi,[k_at_cleared]
+    call kputs
+    mov rdi,rbx
+    call pci_assign_bars
+    mov r12,rax
+    lea rdi,[k_at_placed]
+    call kputs
+    mov rdi,r12
+    call kputx
+    mov rdi,rbx
+    mov esi,4
+    call pci_bar
+    mov r13,rax
+    lea rdi,[k_at_bar2]
+    call kputs
+    mov rdi,r13
+    call kputx
+    test r13,r13
+    jz .bad
+    mov rdi,r13
+    mov esi,4096
+    call plat_map_mmio
+    test rax,rax
+    jnz .bad
+    mov dword [r13],1                   ; device_feature_select
+    mfence
+    cmp dword [r13],1
+    jne .bad
+    lea rdi,[k_at_ok]
+    call kputs
+    jmp .r
+.bad:
+    lea rdi,[k_at_bad]
+    call kputs
+    jmp .r
+.none:
+    lea rdi,[k_at_none]
+    call kputs
+.r: pop r13
+    pop r12
+    pop rbx
+    ret
+%endif
 ; (bytes, flags) -> host memory, zeroed
 null_alloc:
     sub rsp,8
@@ -60,3 +130,13 @@ gpu_family_null:
 k_family:   db "null", 0
 k_isa:      db "none", 0
 k_boot:     db "gpu: null family: no GPU, kernel launches do nothing (a test image)", 10, 0
+%ifdef NULL_PCI_ASSIGN_TEST
+align 2
+k_testdev:  dw 0x1044, 0
+k_at_cleared: db "assign test: virtio-rng BAR1 and BAR4 cleared", 10, 0
+k_at_placed: db "assign test: pci_assign_bars -> ", 0
+k_at_bar2:  db 10, "assign test: BAR4 now ", 0
+k_at_ok:    db 10, "assign test: PASS: a BAR4 register written and read back at its new address", 10, 0
+k_at_bad:   db 10, "assign test: FAIL", 10, 0
+k_at_none:  db "assign test: no virtio-rng (1af4:1044) device", 10, 0
+%endif

@@ -905,6 +905,16 @@ ARGMAX k_argmax_token,1
 global k_gemm_imma_16x16_sk4_q8_0
 global k_quant_q8_batch,k_gemm_imma_q8_0,k_gemm_imma_64x128_q8_0
 %include "q8_imma.inc"
+%ifndef SASS_SM120
+; The dense pack's K-quant IMMA prefill GEMMs (Q8 activations, Q4_K block sums,
+; stream-K fixup) with the loaders for raw GGUF blocks, as this engine keeps
+; its weights (no repacked or converted copies): k_gemm_kq4g/kq6g_imma_64x128.
+%include "kq_imma.inc"
+; The dense pack's k_swiglu_quant_q8_batch: silu(gate) * up of [B, Gate | Up]
+; rows packed as the Q8 input of the down projection's GEMM.
+global k_swiglu_quant_q8_batch
+%include "swiglu_q8.inc"
+%endif
 %undef S_PAD_256
 %define S_Q4K_PAD_256
 %define F32_EIGHTH 0x3e000000
@@ -923,3 +933,49 @@ KERNEL k_profile_marker
     FINISH
 %endif
 sass_end:
+
+; ----------------------------------------------------------------------------
+; Prefill GEMM dispatch of this kernel pack (the dense pack's table format):
+; weight class + weight layout -> batched GEMM that reads those weights as
+; stored, with the Q8 activations (int8 + FP32 scale per 32) of k_quant_q8_batch.
+; host_graph.asm looks entries up by (class, layout) and knows nothing else
+; about the kernels. Entry (PFE_SIZE = 72 bytes):
+;   +0  dd class (1 Q4_K, 2 Q6_K, 3 Q5_K)
+;   +4  dd layout (0: device rows as the dense loader packs them, 1: GGUF blocks)
+;   +8  dq kernel                            +16 dd QMD dw17, dw18, dw20
+;       (smem_cfg = dw17 bits 18..23)
+;   +28 dd tile_m shift, tile_n shift        +36 dd block, regs, smem
+;   +48 dq prep kernel or 0: run once over the Q8 activations before the GEMM
+;       (grid B_pad, block 256, regs 64; c0[0x160] out, [0x168] q8, [0x170]
+;       scales, [0x178] K/32, [0x180] state (batch_B at +16)); output XS
+;       (per 64-deep step s, token t < T = B rounded up to 128: 16 bytes
+;       {sx_2s, sx_2s+1, sx_2s * sum q_2s, sx_2s+1 * sum q_2s+1} at (s T + t) 16)
+;       passed to the GEMM at c0[0x198]
+;   +56 dq stream-K fixup kernel or 0 (grid n_ctas, block 256, regs 56)
+;   +64 dd stream-K CTAs per SM (0: never); the host multiplies it by the GPU's
+;       SM count (gpu_sm_count), at most 256 CTAs (the partial-tile buffer)
+;   +68 dd W alignment mask the kernel needs (W & mask == 0)
+; ----------------------------------------------------------------------------
+%ifndef SASS_SM120
+%define SM86_SK_PER_SM 2               ; 64x128 tiles: 2 CTAs per SM
+global pack_prefill_gemm_tab, pack_prefill_gemm_n
+section .data
+align 8
+pack_prefill_gemm_tab:
+    dd 1, 1
+    dq k_gemm_kq4g_imma_64x128
+    dd 0x34447C00, 0x01000030, 0x00228001, 6, 7, 256, 128, 0x7C00
+    dq k_q8_sums_batch, k_kq_fixup
+    dd SM86_SK_PER_SM, 15
+    dd 2, 1
+    dq k_gemm_kq6g_imma_64x128
+    dd 0x34447C00, 0x01000030, 0x00228001, 6, 7, 256, 128, 0x7C00
+    dq k_q8_sums_batch, k_kq_fixup
+    dd SM86_SK_PER_SM, 1
+    dd 3, 1
+    dq k_gemm_kq5g_imma_64x128
+    dd 0x34447C00, 0x01000030, 0x00228001, 6, 7, 256, 128, 0x7C00
+    dq k_q8_sums_batch, k_kq_fixup
+    dd SM86_SK_PER_SM, 15
+pack_prefill_gemm_n: dd ($ - pack_prefill_gemm_tab) / 72
+%endif

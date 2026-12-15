@@ -893,6 +893,15 @@ bm_model_name:  resb 64
 bm_model_arch:  resb 32
 bm_model_short: resb 24
 
+; The GPU's enabled SMs for the pack's stream-K GEMMs (host_graph.asm): the
+; loader writes it before the entry (0: unknown, the host assumes 80).
+section .data
+global gpu_sm_count
+align 4
+gpu_sm_count:   dd 0
+%define GPU_SM_COUNT_LOCAL
+section .bss
+
 ; Include the EXACT unmodified battle-tested Qwen3.5/3.6 MoE engine modules!
 %include "gguf_qwen35.asm"
 %include "host_device.asm"

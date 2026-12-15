@@ -11,6 +11,9 @@
 ;   GPU_TARGET_AD10X  for Ada: upstream's own compile-time selection (AD102
 ;                 bindata and signature section, ADA_COMPUTE_A, QMD 0x89, its
 ;                 PCI table in drivers/nvidia_ad10x)
+;   NV_BEFORE_PROBE  optional, a macro: the family's own step after the BARs
+;                 are mapped and before the driver's probe (BAR 0 at
+;                 [pci_list+8]); may clobber rax, rcx, rdx, rsi, rdi, r8-r11
 ;
 ; The driver is upstream's, unmodified: 00-engine/baremetal/drivers/
 ; nvidia_ga10x (VBIOS FWSEC-FRTS, SEC2 booter, R610 GSP-RM over RPC, GMMU v2,
@@ -448,6 +451,11 @@ ga10x_boot:
     call fw_sections
     test eax,eax
     jz .bad_fw
+    ; the family's own step before the driver touches the GPU, if it has one
+    ; (AD10x: the ERoT's grant of the EEPROM, so the VBIOS can be read)
+%ifmacro NV_BEFORE_PROBE 0
+    NV_BEFORE_PROBE
+%endif
     mov byte [ga10x_ready],0
     call gpu_probe
     cmp byte [ga10x_ready],0

@@ -2501,9 +2501,9 @@ $(GGUF_DIR)/gguf.json: $(A64_DIR)/tests/gen_gguf.py $(A64_DIR)/tests/qwen3_chat_
 test-gguf-quant:
 	$(PYTHON) $(A64_DIR)/tests/gguf_quant_test.py
 
-test-gguf-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(GGUF_DIR)/gguf.json test-gguf-quant
+test-gguf-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(A64_DUAL_TARGET) $(GGUF_DIR)/gguf.json test-gguf-quant
 	$(PYTHON) $(A64_DIR)/tests/gguf_test.py --dir $(GGUF_DIR) --run "$(A64_RUN)" \
-		--bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET)
+		--bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET) --dual $(A64_DUAL_TARGET)
 
 # --- Mixture of experts (aarch64/moe.inc; GGUF qwen35moe, Qwen3.6-35B-A3B) ---
 # gen_moe_gguf.py writes small qwen35moe files (router ties, Q8_0 and Q4_K_M-shaped
@@ -2787,9 +2787,9 @@ test-gptoss-cross: $(TARGET) $(A64_EXACT_TARGET) $(A64_TARGET)
 		--bin "fastn=$(A64_TARGET) --fast-native" --native "fastnx86=$(TARGET) --fast-native" \
 		--native "fastnavx2=$(TARGET) --fast-native --kernel avx2"
 
-test-gguf-real-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET)
+test-gguf-real-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(A64_DUAL_TARGET)
 	$(PYTHON) $(A64_DIR)/tests/gguf_test.py --real "$(GGUF)" $(if $(GGUF_ASMBIN),--real-asmbin "$(GGUF_ASMBIN)") \
-		--run "$(A64_RUN)" --bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET)
+		--run "$(A64_RUN)" --bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET) --dual $(A64_DUAL_TARGET)
 
 # The x86 engines' GGUF loader (shared/gguf.asm, x86-64 hosts): the same generated files, each
 # against the .asmbin `scripts/gguf_to_asmbin.py --widen` makes of it (the default build on the
@@ -2936,8 +2936,9 @@ test-baremetal-dual-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARGET)
 		--engine-opts=--fast --engine-opts=--exact --engine-opts=--fast-prompt \
 		"--engine-opts=--fast --kernel il16sdot --q4-kernel q4il"
 
-# Exact mode on GGUF files with Q6_K tensors through the default and the exact
-# image (docs/EXACT.md): the load step lays the model out for the mode before
+# Exact mode (no engine= word, --exact, --exact-q6) on GGUF files with Q6_K
+# tensors through the default and the exact image (docs/EXACT.md): the load
+# step lays the model out for the mode before
 # the engine starts (main.s mode_settle), and the engine refuses a model laid
 # out for another mode (loader.s ld_layout_key); console bytes against the
 # Linux binary with the same words.
@@ -2947,7 +2948,7 @@ test-baremetal-gguf-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(BM_BUILD)/asmllm
                          $(A64_DUAL_TARGET) $(GGUF_DIR)/gguf.json
 	$(foreach i,dual exact,$(PYTHON) $(BM_TEST_PY) load --models-only --efi $(BM_BUILD)/asmllm-$(i)/BOOTAA64.EFI \
 		--linux $(A64_DUAL_TARGET) --run "$(A64_RUN)" $(foreach m,$(BM_GGUF_MODELS),--model $(m)) --smp 2 \
-		--engine-opts=--exact-q6 &&) true
+		--engine-opts= --engine-opts=--exact --engine-opts=--exact-q6 &&) true
 
 test-baremetal-echo-a64: $(BM_BUILD)/echo/BOOTAA64.EFI
 	$(PYTHON) $(BM_TEST_PY) echo --efi $(BM_BUILD)/echo/BOOTAA64.EFI --smp $(BM_TEST_SMP)

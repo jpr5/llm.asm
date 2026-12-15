@@ -213,6 +213,7 @@ extern g_q4k_force
 extern matmul_kernel_name
 extern g_gg_q4any
 extern g_q4kf_off
+extern g_q6_able
 %if WS_ON
 extern transformer_forward_batch
 extern transformer_q4kf_ok
@@ -653,31 +654,22 @@ _start:
     mov     dword [rel opt_exq6], 0
     jmp     .arg_next
 .chk_exact:
+    ; --exact (the default) and its old name --exact-q6: exact mode, settled
+    ; after the options (.args_done)
     mov     rdi, r14
     lea     rsi, [rel flg_exact]
     call    str_eq
     test    eax, eax
-    jz      .chk_exactq6
-    mov     dword [rel opt_fast], 0
-    mov     dword [rel g_q6mode], 0
-    mov     dword [rel opt_exq6], 0
-    jmp     .arg_next
-.chk_exactq6:
-    ; --exact-q6: exact arithmetic with a GGUF file's Q6_K matrices kept as the
-    ; file has them for generating: --fast-native with --no-q4k-batch and a
-    ; 32-bit KV cache (unless --kv says otherwise); prompts read the Q8_0 rows
+    jnz     .exact
     mov     rdi, r14
     lea     rsi, [rel flg_exactq6]
     call    str_eq
     test    eax, eax
     jz      .chk_noq4kb
-    mov     dword [rel opt_fast], 2
-    mov     dword [rel g_q6mode], 1
-    mov     dword [rel opt_exq6], 1
-    mov     dword [rel g_q4kf_off], 1
-    cmp     dword [rel opt_kv], 0
-    jne     .arg_next
-    mov     dword [rel opt_kv], 1
+.exact:
+    mov     dword [rel opt_fast], 0
+    mov     dword [rel g_q6mode], 0
+    mov     dword [rel opt_exq6], 0
     jmp     .arg_next
 .chk_noq4kb:
     ; --kv f16 | f32: the KV cache in 16-bit or 32-bit floats; without it,
@@ -922,6 +914,29 @@ _start:
     jmp     .arg_lp
 
 .args_done:
+    ; Exact mode (docs/EXACT.md): generating reads a GGUF file's Q6_K matrices
+    ; (and the q|k|v groups whose v is Q6_K) as the file's rows, with the
+    ; contract's Q6_K order; prompts read the Q8_0 rows the loader also keeps.
+    ; That is --fast-native's arithmetic with Q4_K prompt chunks off
+    ; (--no-q4k-batch) and a 32-bit KV cache unless --kv says otherwise:
+    ; every matmul then has exact mode's order. The bare-metal image runs this
+    ; build. Builds without the Q6_K rows (transformer.asm g_q6_able 0) keep
+    ; the widened Q8_0 rows: the Qwen3.5 build, whose files keep them on every
+    ; build (docs/EXACT.md), and the AVX1=1 and FAST_Q8=0 builds, which are
+    ; outside exact mode's definition (no fused multiply-add, or 32-bit
+    ; activations) and read no Q4_K files.
+    cmp     dword [rel opt_fast], 0
+    jne     .mode_set
+    cmp     dword [rel g_q6_able], 0
+    je      .mode_set
+    mov     dword [rel opt_fast], 2
+    mov     dword [rel g_q6mode], 1
+    mov     dword [rel opt_exq6], 1
+    mov     dword [rel g_q4kf_off], 1
+    cmp     dword [rel opt_kv], 0
+    jne     .mode_set
+    mov     dword [rel opt_kv], 1
+.mode_set:
     mov     rdi, [rel opt_ptest]
     test    rdi, rdi
     jz      .no_ptest
@@ -6067,7 +6082,7 @@ msg_usage:
     db "  --fast               Faster Q4_K prompts (8-bit blocks of 256), not exact", 10
     db "  --fast-prompt        The same as --fast", 10
     db "  --fast-native        --fast-prompt, and generating reads Q6_K rows as the file has them", 10
-    db "  --exact-q6           Exact arithmetic, and generating reads Q6_K rows as the file has them", 10
+    db "  --exact-q6           The same as --exact (kept for scripts)", 10
     db "  --kv f16|f32|q8      KV cache in 16- or 32-bit floats or 8-bit blocks (default: f16 with --fast, f32 with --exact)", 10
     db "  -h, --help           Show this help", 10, 0
 

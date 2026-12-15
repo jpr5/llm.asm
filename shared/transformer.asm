@@ -248,6 +248,10 @@ extern tp_run
 section .text
 
 global g_ctx
+global g_q6_able
+section .rodata
+g_q6_able:      dd Q6_ON                ; 1: this build reads Q6_K rows natively (exact mode, main.asm)
+section .text
 global g_model_err
 global model_init
 global model_free

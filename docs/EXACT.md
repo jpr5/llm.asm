@@ -1,12 +1,16 @@
 # The exact-mode contract
 
-Exact mode (`--exact`, the default, and `--exact-q6`) promises that the same model and the same input give the same output bytes on every supported machine, architecture and thread count. This file is that promise written down as arithmetic: for every operation exact mode runs, the exact sequence of rounding steps. Code that performs that sequence is correct on any chip; code that moves a rounding point is wrong, however close its numbers are.
+Exact mode (`--exact`, the default; `--exact-q6` is the same option under its earlier name) promises that the same model and the same input give the same output bytes on every supported machine, architecture and thread count. This file is that promise written down as arithmetic: for every operation exact mode runs, the exact sequence of rounding steps. Code that performs that sequence is correct on any chip; code that moves a rounding point is wrong, however close its numbers are.
 
 - Integer arithmetic is exact, so it may be done in any order, with any instructions, in any lanes.
 - Every floating-point step is fixed: which values are rounded, in what order, which ones are fused.
 - A kernel family (AVX2, AVX-512 VNNI, AMX, NEON `sdot`/`smmla`, a GPU) may change everything else: data layout, interleaving and repacking, prefetch, tiling, which integer instructions, how many rows or tokens a pass computes, fusion of steps that are separate kernels here, and how rows are split over threads. Threads split work by output rows (and by tokens in a batch) only, never inside a row's sum.
 
-The contract is derived from the kernels as they stand (x86 `shared/*.asm`, arm64 `aarch64/*.s`), which agree byte for byte. Its executable form is `tests/exact/ref/exact_ref.c`, portable C written as the steps below, and the golden suite built from it (`make test-exact-contract`, "Golden suite"). Fast mode (`--fast`, `--fast-prompt`) is not bound by it.
+The contract is derived from the kernels as they stand (x86 `shared/*.asm`, arm64 `aarch64/*.s`), which agree byte for byte. Its executable form is `tests/exact/ref/exact_ref.c`, portable C written as the steps below, and the golden suite built from it (`make test-exact-contract`, "Golden suite"). Fast mode (`--fast`, `--fast-prompt`, `--fast-native`) is not bound by it.
+
+Since December 15, 2026, exact mode reads a GGUF file's Q6_K matrices as the file has them while generating (the Q6_K order below; before, the loader widened them to Q8_0 rows by the integer route and exact mode read those). Prompts still read the Q8_0 rows, which the loader keeps beside the Q6_K ones. This changes the output of files with Q6_K tensors (Q4_K_M, Q5_K_M, Q6_K files), not of Q8_0, Q4_0 or BF16 files or of .asmbin files (an .asmbin has no Q6_K rows: its converter widens them). It is one definition on every build that has an exact mode: the x86-64 engine (AVX2, AVX-512 VNNI, AMX) and the x86 bare-metal image, which runs that engine; the arm64 default build, the one-mode exact build (`A64_EXACT=1`), the ARMv8.0 build (`A64_PORTABLE=1`, whose Q6_K rows take their integer totals without `sdot`) and both arm64 bare-metal images, which lay the model out for the mode before the engine starts. `make test-exact-builds` and `make test-baremetal-gguf-a64` hold them to it ("Golden suite").
+
+Outside it: Qwen3.5 files (the `qwen35` and `qwen35moe` architectures) keep the widened Q8_0 rows on every build, the x86 Qwen3.5 build included, so they too have one set of bytes per file. The x86 `AVX1=1` and `SSE2=1` builds have no fused multiply-add and `FAST_Q8=0` keeps activations in 32-bit floats: none of them gives exact mode's bytes for any file (Qwen3-0.6B Q8_0: `54aa60f3` for `AVX1=1` and `d6fe4c60` for `FAST_Q8=0` against `41844d28`), and none reads Q4_K files. The arm64 one-mode fast build (`A64_EXACT=0`) has no exact mode.
 
 ## Notation
 
@@ -66,7 +70,7 @@ Row: the codes as Q4_0's (4 bits, `0..15`, no offset), then per super-block of 2
 
 `j mod 4` counts over the whole row (blocks `0, 1, 2, ...`); `G` and `F` are independent, so their relative order does not matter.
 
-### Q6_K (`--exact-q6`, generating)
+### Q6_K (generating)
 
 Rows as GGUF stores them: per 256 weights 210 bytes `ql[128] qh[64] sc[16] d` (int8 scales, fp16 `d`). Weight `w` of a super-block (`h = w / 128`, `l = w mod 128`, `quad = l / 32`, `j = l mod 32`): `lo = ql[64h + j + 32 (quad & 1)]`, low nibble for `quad < 2`, high nibble otherwise; `q = lo | ((qh[32h + j] >> 2 quad) & 3) << 4`; value `d * sc[w / 16] * (q - 32)`.
 
@@ -74,7 +78,7 @@ Rows as GGUF stores them: per 256 weights 210 bytes `ql[128] qh[64] sc[16] d` (i
     F[b mod 4] = fma(float(T_b), fl(d * xs_b), F[b mod 4])
     out = fl(fl(fl(F0 + F1) + fl(F2 + F3)) + 0)
 
-This is Q8_0's order with `ws_b = d` of the super-block. Prompts under `--exact-q6` read the Q8_0 rows the loader also keeps; the LM head and a tied embedding are Q6_K rows only.
+This is Q8_0's order with `ws_b = d` of the super-block. Prompts read the Q8_0 rows the loader also keeps; the LM head and a tied embedding are Q6_K rows only.
 
 ### Load-time conversions
 
@@ -140,11 +144,11 @@ Residual add (`vec_add`): `x_i = fl(x_i + y_i)`.
 
 ### Embeddings
 
-A token's row of a Q8_0 embedding: `x_i = fl(float(w_i) * ws_b)`; Q4_0: `fl(float(c - 8) * d)`. A Q6_K embedding under `--exact-q6` is widened to its Q8_0 row by the integer route first.
+A token's row of a Q8_0 embedding: `x_i = fl(float(w_i) * ws_b)`; Q4_0: `fl(float(c - 8) * d)`. A Q6_K embedding is widened to its Q8_0 row by the integer route first.
 
 ### LM head, argmax, sampling
 
-The LM head is a matrix-vector product above (Q8_0 rows, or Q6_K rows with `--exact-q6`). Greedy decoding takes `argmax`: the first index of the largest value for inputs without NaN; exactly: `n < 8` one at a time (strictly greater replaces); else 8 lanes over the whole groups of 8 (strictly greater replaces), the lanes merged in order 1..7 (greater replaces, equal keeps the smaller index, unordered never replaces), then the elements after the last whole group (strictly greater replaces).
+The LM head is a matrix-vector product above (Q8_0 rows, or a file's Q6_K rows). Greedy decoding takes `argmax`: the first index of the largest value for inputs without NaN; exactly: `n < 8` one at a time (strictly greater replaces); else 8 lanes over the whole groups of 8 (strictly greater replaces), the lanes merged in order 1..7 (greater replaces, equal keeps the smaller index, unordered never replaces), then the elements after the last whole group (strictly greater replaces).
 
 Sampling (`sample_top_p`): `p_i = fl(logit_i * fl(1 / temp))`, softmax as above; xorshift64* (`s ^= s >> 12; s ^= s << 25; s ^= s >> 27`, output `s * 0x2545F4914F6CDD1D`), `u = fl(float(top 24 bits) * 2^-24)`; if not `fl(1 - topp) > 1e-5`: the first `i` whose running sum `c = fl(c + p_i)` is `>= u`, else the last index; otherwise `thr = fl(fl(max p * 1) * fl(1 - topp))` (max by `max` from `p_0`, in order), `target = fl(u * K)` with `K` the in-order sum of the `p_i >= thr`, and the first kept `i` whose running sum of kept values is `>= target`, else the last kept index. Top-k is not part of exact mode (the x86 routine has it, always off; the arm64 routine has none).
 
@@ -171,12 +175,13 @@ Positions `0 .. pos` are split into chunks of 512 starting at 0 (`ATT_CHUNK`). W
 - `ref/exact_gen.c`: writes the golden records from fixed seeds into `build/exact/golden/` (21 groups, 1,507 records, about 20 MB): `quant`, `dequant`, `rmsnorm`, `rope` (frequencies, sin/cos, apply), `softmax`, `elem` (SwiGLU, residual add, dot, saxpy), `argmax_sample`, `transc` (exp, sin/cos, log, exp64), `mv_q8_0`, `mv_q8_0f32`, `mv_q4_0`, `mv_q4_k`, `mv_q6_k` (one token: K from 32 to 4,096 with every tail length, 1 to 33 rows, row ranges that start and end inside interleave groups), `mm_*` (batches of 1 to 33 tokens, row ranges), `mm_q8_0_q4model` (Q8_0 chunks in a model with Q4 matrices), and three edge groups. Inputs include large and tiny magnitudes, subnormal blocks, ties of the code rounding, cancelling pairs, extreme codes (127, -127, -128, 0 / 15 nibbles, Q6_K scales -128 and 127) and extreme fp16 scales (65504, subnormal, zero, negative).
 - `golden.sha256`: the goldens' bytes; `make exact-golden` regenerates them and checks.
 - `exc_proto.h`: the record format every family's driver speaks (stdin: records; stdout: each record's output region).
-- `drv/kx_x86.asm`, `drv/kx_a64.s`: the two CPU families' drivers. They call the engines' own entry points (quantize, then `matmul_q8_0_range` / `matmul_q8_0_batch_range` with the engine's dispatch), so the suite tests what the transformer runs. `EXC_SELECT` puts the driver on one kernel path: x86 `matmul_isa_init` modes and the start-up flags other CPUs get (AVX2; AVX-512 VNNI as on Intel; the same with threads sharing cores; as on AMD with q8z_rows and either Q4_K kernel; automatic, which takes AMX where the CPU has it); arm64 every Q8 kernel (`r1legacy`, `r1none`, `r2pf512`, `il16sdot`, `il8mmla`, `il4sdot`) with each Q4 kernel (`q4r1`, `q4il`) and its Q6_K kernel (`q6v_range`, or `q6i_range` on the 4-row copy), each on the copy the loader makes, plus the `A64_EXACT=1` build and the kernel-test way of repacking per call.
+- `drv/kx_x86.asm`, `drv/kx_a64.s`: the two CPU families' drivers. They call the engines' own entry points (quantize, then `matmul_q8_0_range` / `matmul_q8_0_batch_range` with the engine's dispatch), so the suite tests what the transformer runs. `EXC_SELECT` puts the driver on one kernel path: x86 `matmul_isa_init` modes and the start-up flags other CPUs get (AVX2; AVX-512 VNNI as on Intel; the same with threads sharing cores; as on AMD with q8z_rows and either Q4_K kernel; automatic, which takes AMX where the CPU has it); arm64 every Q8 kernel (`r1legacy`, `r1none`, `r2pf512`, `il16sdot`, `il8mmla`, `il4sdot`) with each Q4 kernel (`q4r1`, `q4il`) and its Q6_K kernel (`q6v_range`, or `q6i_range` on the 4-row copy), each on the copy the loader makes, plus the `A64_EXACT=1` build, the ARMv8.0 build (`A64_PORTABLE=1`, assembled for ARMv8.0; its one-token groups, since it reads prompts one token at a time) and the kernel-test way of repacking per call.
 - `run_exact.py`: runs a driver on every group and requires byte equality record by record; reports the first differing value.
 - `plant.py` (`make test-exact-plant`): breaks the contract on purpose in throwaway copies (reassociated block sums, FMA split into multiply and add, another lane tree, flush-to-zero, an approximate reciprocal square root, `m / 127` for `m * fl(1/127)`) and requires the suite to fail on each.
 - `cert_test.py` (`make test-exact-cert`): the certification check below.
+- `builds_test.py` (`make test-exact-builds`): the builds end to end, where a build can differ although its kernels pass (which rows a mode reads, how it is set up before the model is laid out). On generated GGUF files (Q8_0 only, every matrix Q6_K, the types of a Q4_K_M and of a Q5_K_M file, a Q6_K head) every build with an exact mode on the host (arm64: default, `A64_EXACT=1`, `A64_PORTABLE=1`; x86-64: the build and its AVX2 kernels) must give the same logits after 12 written tokens, the same logits of every prompt position and the same text, at 1 and 3 threads, with no mode flag, `--exact`, `--exact-q6` and `--exact --no-batch`; and for files with Q6_K tensors not the bytes of exact arithmetic on the widened Q8_0 rows. `make test-baremetal-gguf-a64` boots the arm64 images on such files; `make test-baremetal-gguf-x86` the x86 image.
 
-Targets: `make test-exact-ref` (goldens as recorded), `make test-exact-contract` (this host's family), `make test-exact-plant`, `make test-exact-cert`. CI: `.github/workflows/exact-contract.yml` (x86-64 and arm64 runners).
+Targets: `make test-exact-ref` (goldens as recorded), `make test-exact-contract` (this host's family), `make test-exact-plant`, `make test-exact-cert`, `make test-exact-builds`. CI: `.github/workflows/exact-contract.yml` (x86-64 and arm64 runners).
 
 A GPU family plugs in the same way: a driver that reads the records of the groups it implements (`QUANT`, `MATVEC` for Q8_0 / Q4_K, `RMSNORM`, and so on) and writes the output regions, run by `run_exact.py --driver gpu=<cmd> --groups 'quant,mv_q8_0,mv_q4_k,rmsnorm'`; or a harness that reads `build/exact/golden/<group>.bin` / `.exp` directly. The goldens are generated, so the GPU box runs `make exact-golden` (a C compiler and python3) and checks `golden.sha256`.
 
@@ -184,7 +189,7 @@ A GPU family plugs in the same way: a driver that reads the records of the group
 
 Each kernel in a family's dispatch tables carries an exact-certified flag (`XC_CERT`, bit 0 of the descriptor's flags): set only once the golden suite passes on that kernel on the family's CPUs.
 
-- arm64 (`aarch64/q8sel.inc`): `q8_kdesc`, `q4_kdesc` and `q6_kdesc` entries have a flags word. With exact output asked for (`q8_exact`: `--exact`, the default, or `--exact-q6`; set by `main.s`), `q8_rt_init` selects certified kernels only: a kernel the user forced (`--kernel`, `--q4-kernel`; a Q4 family counts with its Q6_K kernel) that is not certified is refused (exit 1, "not certified for exact mode"); an uncertified kernel from the CPU table is replaced by the default kernel, and the cpu line says `(exact mode: certified kernels)`.
+- arm64 (`aarch64/q8sel.inc`): `q8_kdesc`, `q4_kdesc` and `q6_kdesc` entries have a flags word. With exact output asked for (`q8_exact`: `--exact`, the default; set by `main.s`), `q8_rt_init` selects certified kernels only: a kernel the user forced (`--kernel`, `--q4-kernel`; a Q4 family counts with its Q6_K kernel) that is not certified is refused (exit 1, "not certified for exact mode"); an uncertified kernel from the CPU table is replaced by the default kernel, and the cpu line says `(exact mode: certified kernels)`.
 - x86-64 (`shared/matmul.asm` `x86_kdesc`): the kernel paths `matmul_isa_init` selects (AVX2 rows, the AVX-512 VNNI kernels, the VNNI one-token Q8_0 rows, AMX) with their flags. With exact output asked for (`main.asm`: `--exact` or `--exact-q6`), uncertified paths are left off (their rows fall back to AVX2); `--kernel vnni` with an uncertified VNNI path is refused, as is any run if the AVX2 rows are not certified.
 - The kernel-test hooks (`q8_kernel_test`, `EXC_SELECT`) bypass the check, so a new kernel can be tested before it is certified. `XC_<NAME>=0` at assembly time clears a flag (`cert_test.py`).
 

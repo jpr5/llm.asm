@@ -9,7 +9,9 @@ writes. For every file the engine loads, `scripts/gguf_to_asmbin.py --widen`
 writes the .asmbin the loader builds in memory, and the engine must print the
 same stdout (text, prompt and generated token ids), the same stderr (timing
 masked) and write the same logits file (--dump-all-logits) for the GGUF as
-for that .asmbin, over several prompts and thread counts. That covers the
+for that .asmbin, both run with exact mode's arithmetic on those widened rows
+(--fast-prompt --no-q4k-batch --kv f32: exact mode itself reads Q6_K rows as
+the file has them), over several prompts and thread counts. That covers the
 files with types that change by layer: on x86 they have an .asmbin form (a
 group Q4_K in some layers only holds Q4_K rows in those layers). Qwen3.5
 files with Q4_K matrices ("mixed35") run them as Q4_K, as ARM64 does, so they
@@ -51,6 +53,11 @@ import gguf_to_asmbin  # noqa: E402
 
 PROMPTS = ["hello world", "The quick brown fox\n\njumps over the lazy dog.",
            "def f(x):\n    return x  # café ☕"]
+
+
+# The arithmetic of exact mode on the Q8_0 rows the loader widens a file's Q6_K matrices to
+# (the rows prompts read): Q4_K prompt chunks off, a 32-bit KV cache (docs/USAGE.md).
+WIDENED = ("--fast-prompt", "--no-q4k-batch", "--kv", "f32")
 
 
 def run(binary, model, prompt, n, t, tmp, tag, extra=(), runner=()):
@@ -134,10 +141,13 @@ def main():
                       % (name, os.path.getsize(ref)), same, "" if ok else "gdb wrote no image")
                 if ok:
                     os.unlink(img)
+            # exact mode reads a file's Q6_K rows as they are (docs/EXACT.md); the widened image
+            # is what --fast-prompt --no-q4k-batch --kv f32 reads, with exact mode's arithmetic
+            mode = list(WIDENED) if binary == a.bin else []
             for prompt in prompts:
                 for t in threads:
-                    g = run(binary, gguf, prompt, n, t, tmp, "g")
-                    r = run(binary, ref, prompt, n, t, tmp, "r")
+                    g = run(binary, gguf, prompt, n, t, tmp, "g", extra=mode)
+                    r = run(binary, ref, prompt, n, t, tmp, "r", extra=mode)
                     desc = "%s %s -t %d %r" % (name, os.path.basename(binary), t, prompt[:24])
                     check(desc + ": same as the .asmbin made from it (%d logits bytes)" % len(g[3]),
                           g[0] == 0 and g == r and len(g[3]) > 0, (g[2] + r[2]).decode(errors="replace"))

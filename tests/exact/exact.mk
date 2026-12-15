@@ -157,8 +157,9 @@ test-exact-cert:
 # is read). On generated GGUF files (gen_gguf.py: Q8_0 only, every matrix
 # Q6_K, the types of a Q4_K_M file, a Q6_K head, the types of a Q5_K_M file),
 # every build that has an exact mode gives the same logits and text, at 1 and
-# 3 threads, with prompt chunks and one token at a time, and the files with
-# Q6_K tensors not the widened rows' bytes. arm64: the default build, the
+# 3 threads, with prompt chunks and one token at a time, however exact mode
+# is asked for (no flag, --exact, --exact-q6), and the files with Q6_K
+# tensors not the widened rows' bytes. arm64: the default build, the
 # one-mode exact build (A64_EXACT=1) and the ARMv8.0 build (A64_PORTABLE=1;
 # EXACT_PORTABLE_RUN="qemu-aarch64 -cpu cortex-a72" runs it on a core without
 # dotprod); x86-64: the build and its AVX2 kernels (--kernel avx2). The
@@ -167,7 +168,7 @@ test-exact-cert:
 #   make test-exact-builds
 EXACT_BUILDS_MODELS ?= $(GGUF_DIR)/synth-g1.gguf $(GGUF_DIR)/synth-g3-q6k.gguf $(GGUF_DIR)/synth-g4-mix.gguf \
                        $(GGUF_DIR)/synth-u3-q6k.gguf $(GGUF_DIR)/synth-g5-q5km.gguf
-EXACT_BUILDS_SAME ?= --same "default,--exact" --same "--exact-q6,--exact-q6 --no-batch"
+EXACT_BUILDS_SAME ?= --same "default,--exact,--exact-q6,--exact --no-batch"
 EXACT_PORTABLE_RUN ?= $(A64_RUN)
 EXACT_BUILDS_PY = $(PYTHON) $(EXACT_DIR)/builds_test.py $(EXACT_BUILDS_SAME) $(foreach m,$(EXACT_BUILDS_MODELS),--model $(m))
 .PHONY: test-exact-builds test-exact-builds-a64 test-exact-builds-x86

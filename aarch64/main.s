@@ -493,15 +493,10 @@ _start:
         STQ     x10, opt_mode
         b       .Larg_next
 .Lchk_exq6:
-        // --exact-q6: exact arithmetic with Q6_K rows for generating, as on x86
-        // (mode_settle), a 32-bit KV cache unless --kv says otherwise
+        // --exact-q6: the name exact mode had while it was optional, kept as the
+        // same option (mode_settle)
         FLAG    flg_exq6, .Lchk_kv
-        mov     x10, #4
-        STQ     x10, opt_mode
-        LDQ     x10, opt_kv
-        cbnz    x10, .Larg_next
-        mov     x10, #1
-        STQ     x10, opt_kv
+        STQ     xzr, opt_mode
         b       .Larg_next
 .Lchk_kv:
         // --kv f16 | f32 | q8: the KV cache in 16-bit or 32-bit floats or 8-bit
@@ -2807,19 +2802,20 @@ write_tok_csv_stderr:
 
 // ----------------------------------------------------------------------------
 // int64 mode_settle(x0 mode: -1 the default (exact), 0 --exact, 1 --fast,
-// 2 --fast-prompt, 3 --fast-native, 4 --exact-q6) -> x0 the matmul mode in
-// effect (mm_mode_set: 0 exact, 1 fast, 2 fast-prompt), or -1 for a mode this
-// build does not have. Before q8_rt_init and model_init: _start, and bare
-// metal's engine_load, which lays the model out before the engine starts.
-// Sets g_gg_q6 (gguf.s: Q6_K matrices keep the file's rows for generating),
-// q4kb_off and q8_exact (exact output: certified kernels only, q8sel.inc).
+// 2 --fast-prompt, 3 --fast-native, 4 --exact-q6, the same as --exact) ->
+// x0 the matmul mode in effect (mm_mode_set: 0 exact, 1 fast, 2 fast-prompt),
+// or -1 for a mode this build does not have. Before q8_rt_init and
+// model_init: _start, and bare metal's engine_load, which lays the model out
+// before the engine starts. Sets g_gg_q6 (gguf.s: Q6_K matrices keep the
+// file's rows for generating), q4kb_off and q8_exact (exact output:
+// certified kernels only, q8sel.inc).
 //
-// --exact-q6 (docs/EXACT.md): exact arithmetic, generating reads a GGUF
+// Exact mode (docs/EXACT.md): exact arithmetic; generating reads a GGUF
 // file's Q6_K matrices as the file's rows (q6k.inc), prompts the Q8_0 rows
 // the loader also keeps (matmul.s Q6ROUTE). The default build runs it as
 // --fast-prompt without Q4_K prompt chunks (mmdual.s, every kernel exact
 // there); a one-mode exact build (A64_EXACT=1, also A64_PORTABLE) in its own
-// mode.
+// mode. The one-mode fast build has no exact mode: its default is its own.
 // ----------------------------------------------------------------------------
         .global mode_settle
         .type mode_settle, %function
@@ -2828,18 +2824,21 @@ mode_settle:
         mov     x29, sp
         stp     x19, x20, [sp, #16]
         mov     x19, x0
-        cmp     x19, #3                         // --fast-native, --exact-q6: Q6_K rows
-        cset    x20, ge
-        STQ     x20, g_gg_q6
-        cmp     x19, #4
+        cmp     x19, #0                         // the default, --exact
+        b.le    2f
+        cmp     x19, #4                         // --exact-q6
         b.eq    2f
-        sub     x0, x19, x20                    // --fast-native: --fast-prompt
+        cmp     x19, #3                         // --fast-native: --fast-prompt, and
+        cset    x20, eq                         // Q6_K rows for generating
+        STQ     x20, g_gg_q6
+        sub     x0, x19, x20
         bl      mm_mode_set
         tbnz    x0, #63, 9f
-        cmp     x0, #0                          // the exact mode: exact output
-        cset    x10, eq
+        mov     x10, #0
         b       8f
-2:      mov     x0, #2                          // --exact-q6, the default build
+2:      mov     x10, #1                         // exact mode: Q6_K rows for generating
+        STQ     x10, g_gg_q6
+        mov     x0, #2                          // the default build
         bl      mm_mode_set
         tbnz    x0, #63, 3f
         mov     x10, #1                         // no Q4_K prompt chunks
@@ -2847,12 +2846,18 @@ mode_settle:
         b       8f
 3:      mov     x0, #0                          // a one-mode exact build
         bl      mm_mode_set
-        tbnz    x0, #63, 9f
-        cbnz    x0, 7f                          // (the fast build: not here)
+        tbnz    x0, #63, 4f
+        cbnz    x0, 4f
         mov     x10, #1
+        b       8f
+4:      STQ     xzr, g_gg_q6                    // the one-mode fast build: no exact
+        mov     x0, #-1                         // mode; the default is its own
+        cmn     x19, #1
+        b.ne    9f
+        bl      mm_mode_set
+        tbnz    x0, #63, 9f
+        mov     x10, #0
 8:      STQ     x10, q8_exact
-        b       9f
-7:      mov     x0, #-1
 9:      ldp     x19, x20, [sp, #16]
         ldp     x29, x30, [sp], #32
         ret
@@ -6171,7 +6176,7 @@ msg_usage:
         .ascii "  --fast               Faster Q4_K prompts (8-bit blocks of 256), not exact\n"
         .ascii "  --fast-prompt        The same as --fast\n"
         .ascii "  --fast-native        --fast-prompt, and generating reads Q6_K rows as the file has them\n"
-        .ascii "  --exact-q6           Exact arithmetic, and generating reads Q6_K rows as the file has them\n"
+        .ascii "  --exact-q6           The same as --exact (kept for scripts)\n"
         .ascii "  --kv f16|f32|q8      KV cache in 16- or 32-bit floats or 8-bit blocks (default: f16 with --fast, f32 with --exact)\n"
         .asciz "  -h, --help           Show this help\n"
 

@@ -16,6 +16,14 @@ without an .asmbin form (types that change by layer; Qwen3.5 with Q4_K
 matrices) are compared with the numpy forward pass of scripts/gguf_ref.py.
 Every bad file must end the engine with exit status 2 and its one line.
 
+Exact mode reads a GGUF file's Q6_K matrices as the file has them while
+generating (docs/EXACT.md); an .asmbin has only the widened Q8_0 rows. So
+for a file with Q6_K tensors (not Qwen3.5, which widens them in every mode)
+an exact build's run on the GGUF is compared with --dual's (the default
+build, whose exact mode is the reference of every build), and the loader's
+widened rows with the .asmbin by --dual in exact arithmetic on them
+(--fast-prompt --no-q4k-batch --kv f32).
+
 Untied LM heads ("untied") are also compared with the numpy forward pass,
 which reads output.weight itself; "untied_same" (the head is the embedding's bytes) must give the
 output of the same file without the head. "wide" files (rows longer than 16384
@@ -50,6 +58,16 @@ KERNELS = [[], ["--kernel", "r1legacy"], ["--kernel", "il16sdot"], ["--kernel", 
            ["--kernel", "r1legacy", "--q4-kernel", "q4r1"], ["--kernel", "il16sdot", "--q4-kernel", "q4il"]]
 # each build's own KV cache precision (--fast stores 16-bit rows), for gguf_ref.py to round the same way
 KV = {"exact": "f32", "fast": "f16"}
+# exact arithmetic on the widened Q8_0 rows (the default build): what an .asmbin of a Q6_K file gives
+WIDENED = ["--fast-prompt", "--no-q4k-batch", "--kv", "f32"]
+
+
+def native_q6(path):
+    """A file whose Q6_K matrices exact mode reads as the file has them: Q6_K tensors, not Qwen3.5."""
+    g = gguf_to_asmbin.GGUF(path)
+    arch = g.kv.get("general.architecture", b"")
+    return arch not in (b"qwen35", b"qwen35moe") and any(
+        t[1] == gguf_to_asmbin.T_Q6_K for t in g.tensors.values())
 
 
 def run(runner, binary, model, prompt, n, t, extra, tmp, tag):
@@ -69,6 +87,7 @@ def main():
     ap.add_argument("--real")
     ap.add_argument("--real-asmbin")
     ap.add_argument("-n", type=int, default=8)
+    ap.add_argument("--dual", help="the default build: exact mode's reference for files with Q6_K tensors")
     a = ap.parse_args()
     runner = shlex.split(a.run)
     bins = [b.split("=", 1) for b in a.bin]
@@ -82,10 +101,36 @@ def main():
                 print("    " + detail[-1500:].replace("\n", "\n    "))
 
     with tempfile.TemporaryDirectory(prefix="gguf-") as tmp:
+        def same(desc, g, r, what):
+            check(desc + ": %s (%d logits bytes)" % (what, len(g[3])),
+                  g[0] == 0 and g == r and len(g[3]) > 0, (g[2] + r[2]).decode(errors="replace"))
+
+        def q6pair(gguf, ref, name, prompt, n, t, k, desc):
+            """exact build on a file with Q6_K tensors: --dual's exact mode; the widened rows: the .asmbin"""
+            g = run(runner, binary_of[name], gguf, prompt, n, t, k, tmp, "g")
+            d = run(runner, a.dual, gguf, prompt, n, t, [], tmp, "d")
+            # (stdout and logits: the startup line on stderr names each build's own kernels)
+            check(desc + ": the default build's exact mode, Q6_K rows as the file has them (%d logits bytes)"
+                  % len(g[3]), g[0] == 0 and d[0] == 0 and g[1] == d[1] and g[3] == d[3] and len(g[3]) > 0,
+                  (g[2] + d[2]).decode(errors="replace"))
+            w = run(runner, a.dual, gguf, prompt, n, t, WIDENED, tmp, "w")
+            r = run(runner, a.dual, ref, prompt, n, t, WIDENED, tmp, "r")
+            same(desc, w, r, "widened rows: the .asmbin made from it, exact arithmetic (default build)")
+            return g
+
+        binary_of = dict(bins)
+
         def pair(gguf, prompts, threads, kernels, n):
             ref = os.path.join(tmp, "ref.asmbin")
             gguf_to_asmbin.convert(gguf_to_asmbin.GGUF(gguf), ref)
+            q6 = a.dual and native_q6(gguf)
             for name, binary in bins:
+                if q6 and name == "exact":
+                    for prompt in prompts:
+                        for t in threads:
+                            desc = "%s %s -t %d %r" % (os.path.basename(gguf), name, t, prompt[:24])
+                            yield name, [], prompt, q6pair(gguf, ref, name, prompt, n, t, [], desc)
+                    continue
                 # kernels this binary and CPU run (a build without selection: none; no i8mm: not il8mmla)
                 usable = [k for k in kernels if not k or subprocess.run(
                     runner + [binary, "-m", ref, "-n", "1"] + k, capture_output=True).returncode == 0]
@@ -117,6 +162,9 @@ def main():
                 ref = os.path.join(tmp, "widen.asmbin")
                 gguf_to_asmbin.convert(gguf_to_asmbin.GGUF(os.path.join(a.dir, f)), ref, widen=True)
                 for name, binary in bins:
+                    if name == "exact" and a.dual and native_q6(os.path.join(a.dir, f)):
+                        q6pair(os.path.join(a.dir, f), ref, name, PROMPTS[1], a.n, 2, [], "%s %s" % (f, name))
+                        continue
                     g = run(runner, binary, os.path.join(a.dir, f), PROMPTS[1], a.n, 2, [], tmp, "g")
                     r = run(runner, binary, ref, PROMPTS[1], a.n, 2, [], tmp, "r")
                     check("%s %s: same as its --widen .asmbin (%d logits bytes)" % (f, name, len(g[3])),

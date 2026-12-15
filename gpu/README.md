@@ -44,21 +44,29 @@ open-source kernel modules, not from this firmware.
 
 `scripts/gpu/bm.sh [FAMILY]` builds TIE's x86 bare-metal image with a GPU
 engine linked in place of the CPU one: `build/gpu/bm/FAMILY/BOOTX64.EFI`
-(`nvidia-ga10x`, or `null` for testing without a GPU). `bm.sh image FAMILY
+(`nvidia-ga10x`: A10G, AWS g5; `nvidia-ad10x`: L4 and L40S, AWS g6 and g6e,
+GCP G2; or `null` for testing without a GPU).
+`scripts/tie build MODEL.gguf ... --gpu FAMILY[,FAMILY]` (or `--row ROW
+--form gpu --gpu FAMILY`) makes the product image: `scripts/gpu/image.sh`
+puts that EFI, `LLM.CFG` (no token: `TIE_TOKEN` comes from the instance's
+user data), the model with its `MODEL.CRC`, the licences with `BUILD.JSON`
+(its `gpu` object: family, EFI sha256, firmware pin) and NVIDIA's firmware
+on one GPT disk. Nothing GPU is built without `--gpu`, and a checkout
+without the GPU paths refuses it. `bm.sh image FAMILY
 GGUF OUT [LLM.CFG]` puts it on a GPT disk with `LLM.CFG`, the model as
 `MODEL.GGUF` and, for NVIDIA families, the firmware and licence
 (`firmware.sh install`). The layers, each behind one interface:
 
 | layer | what | interface |
 |---|---|---|
-| platform | TIE's `x86/baremetal/platform`, the same objects as `make baremetal-x86`: UEFI entry, memory, page tables, PCI (ECAM or ports), console, clock, cores | `plat_*`, `pci_*`, `kputs`, ... (docs/BAREMETAL.md) |
+| platform | TIE's `x86/baremetal/platform`, the same objects as `make baremetal-x86`: UEFI entry, memory, page tables, PCI (ECAM or ports, and `pci_assign.asm`: memory BARs the firmware left unassigned, placed in the parent bridge's windows, as on EC2 g6 / g6e), console, clock, cores | `plat_*`, `pci_*`, `kputs`, ... (docs/BAREMETAL.md) |
 | NIC | TIE's x86 drivers (ENA, netvsc, virtio-net), unchanged; gVNIC exists on ARM only so far | `nic.asm` records |
 | HTTP API | TIE's `http.asm` / `api.asm`: auth, limits, hardening | the engine interface |
-| GPU engine | `gpu/bm/engine.asm`: TIE's engine interface (`engine_load` .. `engine_step`): chat template, request loop, streaming, cancel, timing | `engine_*` (docs/BAREMETAL.md) |
+| GPU engine | `gpu/bm/engine.asm`: TIE's engine interface (`engine_load` .. `engine_step`): chat template, request loop, streaming, cancel, timing, sampling (TIE's CPU sampler, `shared/math.asm` `sample_top_p`, on the logits copied out of VRAM; temperature 0 is the GPU's argmax) | `engine_*` (docs/BAREMETAL.md) |
 | model engine + kernel pack | upstream's bare-metal Qwen3.5 engine (`00-engine/baremetal/qwen35`, the qwen35 host code and `kernels/<isa>/qwen35-moe`), linked as a relocatable blob (`gpu/bm/q35blob.ld`, upstream's `m3/m3_blob.py`) | upstream's `hal/llm_ops.inc` table (model side) and `bm_env` (its GPU calls) |
-| GPU family adapter | `gpu/bm/<family>/family.asm`: upstream's `drivers/<family>` sources, unmodified, with the glue that gives them what upstream's loader gave (PCI record, BAR maps, firmware, frames, console) | `gpu/bm/family.inc` (`GF_*`: preload, boot, alloc, dma_copy, submit, wait, fill_qmd, vram_free) |
+| GPU family adapter | `gpu/bm/<family>/family.asm` (`ga10x`, `ad10x`): upstream's `drivers/nvidia_ga10x` sources, unmodified (Ada through upstream's own `GPU_TARGET_AD10X`), with TIE's glue `gpu/bm/nvidia/gsp.inc` that gives them what upstream's loader gave (PCI record, BAR maps, firmware, frames, console); each family file holds only its name, ISA and the cloud SKUs upstream's tables lack (A10G 2237; L4 27b8, L40S 26b9) | `gpu/bm/family.inc` (`GF_*`: preload, boot, alloc, dma_copy, submit, wait, fill_qmd, vram_free) |
 
-Adding a family (Ada AD10x, Blackwell GB20x) is a new `gpu/bm/<family>/`
+Adding a family (Blackwell GB20x next) is a new `gpu/bm/<family>/`
 and a row in `bm.sh`; adding a kernel pack or model engine is a new blob
 behind the same family table. Cloud specifics stay out of `00-engine`
 (the A10G's PCI ID is in the GA10x adapter's own table). The one edit inside
@@ -70,6 +78,11 @@ changes it): upstream's sm86 qwen35 prefill gives wrong results for calls of
 172 tokens or more on the A10G (Qwen3.5-4B Q4_K_M); 64-token calls match
 TIE's CPU engine exactly.
 
-Not yet: a `tie build --gpu` option, dense Qwen3 (upstream's dense engine
-blob, `m3/bm_dense_main.asm`, behind the same family table), sampling (the
-model side is greedy), more than one request at a time.
+Requests run one at a time; the platform's API queues the rest (`queue=`).
+Embeddings and rerank are refused (404, "the served engine does not compute
+embeddings or rerank scores"), structured output too (400).
+
+Not yet: dense Qwen3 (upstream's dense engine blob, `m3/bm_dense_main.asm`,
+behind the same family table), more than one request at a time on the GPU,
+embeddings / rerank, structured output, a `gpu` column in
+`scripts/dist/models.tsv`.

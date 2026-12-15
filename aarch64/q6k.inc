@@ -186,6 +186,9 @@ q6v_range_x:
 // q6v_range; several (q8b_n): q6v_range_x per vector through q8b_plain.
         .type q6_dispatch, %function
 q6_dispatch:
+        adrp    x17, q6_il_on                   // the loader wrote the 4-row copy
+        ldr     x17, [x17, :lo12:q6_il_on]
+        cbnz    x17, q6i_dispatch
         .if     Q8B_PLAIN
         adrp    x17, q8b_n
         ldr     x17, [x17, :lo12:q8b_n]
@@ -201,8 +204,8 @@ q6_dispatch:
 // Weight type 4 (--fast-native): a q | k | v group whose q and k are Q4_K and
 // v is Q6_K in the file (shared/matmul_q6k.inc q6m_range, the same bytes).
 // gguf.s keeps a copy for generating: rows below g_q6split are Q4_K rows at
-// g_q4mw (matmul_q4k_range), the others Q6_K rows (q6v_range; row r at
-// g_q6w + r * row bytes). q6m_range (x2 out, x3 K, x4 r0, x5 r1): one token;
+// g_q4mw (matmul_q4k_range, or q4i_range_k on q4il's copy), the others v's Q6_K rows at g_q6w (its row 0;
+// q6v_range, or q6i_range on the 4-row copy). q6m_range (x2 out, x3 K, x4 r0, x5 r1): one token;
 // q6m_range_x: x7 codes, x8 block scales, x16 block sums.
 // ----------------------------------------------------------------------------
         .type q6m_range, %function
@@ -243,18 +246,33 @@ q6m_range_x:
         mov     x7, x23
         mov     x8, x24
         mov     x16, x25
+        adrp    x9, q6_il_on                    // q4il (its copy, gguf.s gg_add_mat)
+        ldr     x9, [x9, :lo12:q6_il_on]
+        cbnz    x9, 4f
         bl      matmul_q4k_range_x
+        b       1f
+4:
+        .if     Q8_RTSEL
+        bl      q4i_range_k_x
+        .endif
 1:
         cmp     x22, x26
         b.ls    2f
         cmp     x21, x26
         csel    x4, x21, x26, hi                // max(r0, split)
-        mov     x2, x19
+        sub     x4, x4, x26                     // v's rows, from the split
+        sub     x5, x22, x26
+        add     x2, x19, x26, lsl #2
         mov     x3, x20
-        mov     x5, x22
         mov     x7, x23
         mov     x8, x24
+        adrp    x9, q6_il_on
+        ldr     x9, [x9, :lo12:q6_il_on]
+        cbnz    x9, 3f
         bl      q6v_range_x
+        b       2f
+3:
+        bl      q6i_range_x
 2:
         ldp     x25, x26, [sp, #64]
         ldp     x23, x24, [sp, #48]
@@ -280,6 +298,360 @@ q6m_dispatch:
         .endif
         .size q6m_dispatch, . - q6m_dispatch
 
+// ============================================================================
+// The 4-row copy of a Q6_K matrix (when the Q4 kernel is q4il: q4_kernel_set
+// sets q6_il_on and q8_rp_fn[3]; the loader writes the copy through
+// q6_repack_rows). The file's integers, unpacked once at load: group of 4
+// rows (4g .. 4g+3), per super-block (256 weights) 1096 bytes = 4 x 274:
+//   +0           8 B   fp16 d of rows 0..3
+//   +8 + 136i    block i (weights 32i .. 32i+31), i = 0..7:
+//                128 B codes q - 32 (int8): weights 4c .. 4c+3 of the block
+//                      (c = 0..7) of row r at 16c + 4r
+//                8 B   int8 scales: sub-block 2i of rows 0..3, then 2i+1
+// Group stride = K / 256 * 1096, the bytes of the Q8_0 rows exact mode reads
+// (272 per 256 weights) plus 2. M is padded to a multiple of 4 with zero rows
+// (outputs discarded).
+// Arithmetic = q6v_range's, per lane (row): S_j = sum over the 16 weights of
+// sub-block j of (q - 32) * x (exact), T_b = sc_2b * S_2b + sc_2b+1 * S_2b+1
+// (exact), F[b % 4] += float(T_b) * fl(d * xs_b) fused, out = ((F0 + F1) +
+// (F2 + F3)) + 0: identical bytes. The indexed sdot puts the row totals
+// straight into the lanes (q8il.inc il4sdot, q4il.inc), so there is no
+// reduction per block and no 6-bit unpack in the loop.
+// ============================================================================
+        .equ    Q6I_SB, 1096
+        .equ    Q6I_BLK, 136
+        .global q6_repack_rows, q6_unpack_row
+
+// One block of 32 weights of the 4 rows at x15 against the codes at x13:
+// v<f> += float(T) * (d * xs.s[lane]); d in v28, xs in v<xs>.
+.macro  Q6IBLK f, xs, lane
+        ldp     q0, q1, [x13], #32
+        ldp     q2, q3, [x15]
+        ldp     q4, q5, [x15, #32]
+        ldp     q6, q7, [x15, #64]
+        ldp     q16, q17, [x15, #96]
+        ldr     d18, [x15, #128]
+        add     x15, x15, #Q6I_BLK
+        movi    v19.4s, #0
+        movi    v20.4s, #0
+        movi    v21.4s, #0
+        movi    v22.4s, #0
+        sdot    v19.4s, v2.16b, v0.4b[0]        // sub-block 2i: weights 0 .. 15
+        sdot    v20.4s, v3.16b, v0.4b[1]
+        sdot    v21.4s, v6.16b, v1.4b[0]        // sub-block 2i + 1: 16 .. 31
+        sdot    v22.4s, v7.16b, v1.4b[1]
+        sdot    v19.4s, v4.16b, v0.4b[2]
+        sdot    v20.4s, v5.16b, v0.4b[3]
+        sdot    v21.4s, v16.16b, v1.4b[2]
+        sdot    v22.4s, v17.16b, v1.4b[3]
+        sxtl    v18.8h, v18.8b
+        add     v19.4s, v19.4s, v20.4s          // S_2i, rows 0..3
+        add     v21.4s, v21.4s, v22.4s          // S_2i+1
+        sxtl    v20.4s, v18.4h                  // sc_2i
+        sxtl2   v22.4s, v18.8h                  // sc_2i+1
+        mul     v19.4s, v19.4s, v20.4s
+        mla     v19.4s, v21.4s, v22.4s          // T
+        scvtf   v19.4s, v19.4s
+        fmul    v23.4s, v28.4s, v\xs\().s[\lane]
+        fmla    v\f\().4s, v19.4s, v23.4s
+.endm
+
+// store lane l of v24 if r0 <= first_row + l < r1 (x13 first row, x14 out)
+.macro  Q6ILANE l
+        add     x15, x13, #\l
+        cmp     x15, x4
+        b.lo    8f
+        cmp     x15, x5
+        b.hs    8f
+        add     x17, x14, #(4 * \l)
+        st1     {v24.s}[\l], [x17]
+8:
+.endm
+
+// ----------------------------------------------------------------------------
+// q6i_range (x2 out, x3 K, x4 r0, x5 r1): one token (q8_xq, q8_xs) on the
+// copy at g_q6w. q6i_range_x: x7 codes, x8 block scales (q8b_plain).
+// Leaf; clobbers x0, x1, x6, x9-x17, v0-v7, v16-v31.
+// ----------------------------------------------------------------------------
+        .type q6i_range, %function
+q6i_range:
+        adrp    x7, q8_xq
+        add     x7, x7, :lo12:q8_xq
+        adrp    x8, q8_xs
+        add     x8, x8, :lo12:q8_xs
+q6i_range_x:
+        cmp     x4, x5
+        b.hs    9f
+        adrp    x0, g_q6w
+        ldr     x0, [x0, :lo12:g_q6w]
+        lsr     x10, x3, #8
+        mov     x9, #Q6I_SB
+        mul     x10, x10, x9                    // group stride
+        lsr     x1, x4, #2                      // g
+        add     x6, x5, #3
+        lsr     x6, x6, #2                      // g_end
+        madd    x12, x1, x10, x0                // group ptr
+1:
+        mov     x13, x7
+        mov     x14, x8
+        mov     x15, x12
+        movi    v24.2d, #0                      // F0 .. F3, lanes = rows
+        movi    v25.2d, #0
+        movi    v26.2d, #0
+        movi    v27.2d, #0
+        mov     x17, x3
+2:
+        ldr     d28, [x15], #8
+        fcvtl   v28.4s, v28.4h                  // d, rows 0..3
+        ldp     q29, q30, [x14], #32            // xs of the 8 blocks
+        Q6IBLK  24, 29, 0
+        Q6IBLK  25, 29, 1
+        Q6IBLK  26, 29, 2
+        Q6IBLK  27, 29, 3
+        Q6IBLK  24, 30, 0
+        Q6IBLK  25, 30, 1
+        Q6IBLK  26, 30, 2
+        Q6IBLK  27, 30, 3
+        subs    x17, x17, #256
+        b.hi    2b
+        fadd    v24.4s, v24.4s, v25.4s
+        fadd    v26.4s, v26.4s, v27.4s
+        fadd    v24.4s, v24.4s, v26.4s
+        movi    v25.2d, #0
+        fadd    v24.4s, v24.4s, v25.4s          // + t (0), as q6v_range
+        lsl     x13, x1, #2                     // first row of the group
+        add     x14, x2, x13, lsl #2
+        cmp     x13, x4
+        b.lo    6f
+        add     x15, x13, #4
+        cmp     x15, x5
+        b.hi    6f
+        str     q24, [x14]
+        b       7f
+6:
+        Q6ILANE 0
+        Q6ILANE 1
+        Q6ILANE 2
+        Q6ILANE 3
+7:
+        add     x12, x12, x10
+        add     x1, x1, #1
+        cmp     x1, x6
+        b.lo    1b
+9:
+        ret
+        .size q6i_range, . - q6i_range
+
+// q6i_dispatch (q6_dispatch on the copy): one token: q6i_range; several
+// (q8b_n): q6i_range_x per vector through q8b_plain.
+        .type q6i_dispatch, %function
+q6i_dispatch:
+        .if     Q8B_PLAIN
+        adrp    x17, q8b_n
+        ldr     x17, [x17, :lo12:q8b_n]
+        cbz     x17, q6i_range
+        adr     x1, q6i_range_x
+        b       q8b_plain
+        .else
+        b       q6i_range
+        .endif
+        .size q6i_dispatch, . - q6i_dispatch
+
+// ----------------------------------------------------------------------------
+// q6_repack_rows(x0 W, x1 row_lo, x2 row_hi, x3 K, x4 dst, x5 g0): rows
+// [row_lo, row_hi) of the Q6_K rows W (K / 256 * 210 bytes each, the file's
+// blocks: ql[128], qh[64], 16 int8 scales, fp16 d) into the copy dst whose
+// first group is g0 (as q8_repack_rows). A super-block's 256 codes q - 32 go
+// through 256 bytes of stack, unpacked as q6v_range does. Leaf; clobbers
+// x6-x17, v0-v7, v16, v29-v31.
+// ----------------------------------------------------------------------------
+.macro  Q6RPSUB i, h
+        .if     \i == 0
+        and     v16.16b, v0.16b, v29.16b
+        shl     v6.16b, v4.16b, #4
+        bit     v16.16b, v6.16b, v30.16b
+        .elseif \i == 1
+        and     v16.16b, v1.16b, v29.16b
+        shl     v6.16b, v5.16b, #4
+        bit     v16.16b, v6.16b, v30.16b
+        .elseif \i == 2
+        and     v16.16b, v2.16b, v29.16b
+        shl     v6.16b, v4.16b, #2
+        bit     v16.16b, v6.16b, v30.16b
+        .elseif \i == 3
+        and     v16.16b, v3.16b, v29.16b
+        shl     v6.16b, v5.16b, #2
+        bit     v16.16b, v6.16b, v30.16b
+        .elseif \i == 4
+        ushr    v16.16b, v0.16b, #4
+        bit     v16.16b, v4.16b, v30.16b
+        .elseif \i == 5
+        ushr    v16.16b, v1.16b, #4
+        bit     v16.16b, v5.16b, v30.16b
+        .elseif \i == 6
+        ushr    v16.16b, v2.16b, #4
+        ushr    v6.16b, v4.16b, #2
+        bit     v16.16b, v6.16b, v30.16b
+        .else
+        ushr    v16.16b, v3.16b, #4
+        ushr    v6.16b, v5.16b, #2
+        bit     v16.16b, v6.16b, v30.16b
+        .endif
+        sub     v16.16b, v16.16b, v31.16b       // q - 32
+        str     q16, [sp, #(128 * \h + 16 * \i)]
+.endm
+
+        .type q6_repack_rows, %function
+q6_repack_rows:
+        sub     sp, sp, #256
+        lsr     x10, x3, #8                     // super-blocks
+        mov     x9, #210
+        mul     x8, x10, x9                     // row stride
+        mov     x9, #Q6I_SB
+        mul     x9, x10, x9                     // group stride
+        movi    v29.16b, #0x0F
+        movi    v30.16b, #0x30
+        movi    v31.16b, #32
+1:
+        cmp     x1, x2
+        b.hs    9f
+        madd    x11, x1, x8, x0                 // src row
+        lsr     x12, x1, #2
+        sub     x12, x12, x5
+        madd    x15, x12, x9, x4                // group base -> super-block
+        and     x13, x1, #3                     // r
+        mov     x16, x10
+2:
+        .irp    h, 0, 1
+        ldp     q0, q1, [x11, #(64 * \h)]       // ql
+        ldp     q2, q3, [x11, #(64 * \h + 32)]
+        ldp     q4, q5, [x11, #(128 + 32 * \h)] // qh
+        .irp    i, 0, 1, 2, 3, 4, 5, 6, 7
+        Q6RPSUB \i, \h
+        .endr
+        .endr
+        ldrh    w6, [x11, #208]
+        add     x7, x15, x13, lsl #1
+        strh    w6, [x7]                        // d
+        add     x7, x15, x13, lsl #2            // this row's code slots
+        add     x14, x15, x13                   // and scale slots
+        .irp    i, 0, 1, 2, 3, 4, 5, 6, 7
+        .irp    c, 0, 2, 4, 6
+        ldp     w6, w17, [sp, #(32 * \i + 4 * \c)]
+        str     w6, [x7, #(8 + 136 * \i + 16 * \c)]
+        str     w17, [x7, #(8 + 136 * \i + 16 * \c + 16)]
+        .endr
+        ldrb    w6, [x11, #(192 + 2 * \i)]
+        strb    w6, [x14, #(8 + 136 * \i + 128)]
+        ldrb    w6, [x11, #(193 + 2 * \i)]
+        strb    w6, [x14, #(8 + 136 * \i + 132)]
+        .endr
+        add     x11, x11, #210
+        add     x15, x15, #Q6I_SB
+        subs    x16, x16, #1
+        b.ne    2b
+        add     x1, x1, #1
+        b       1b
+9:
+        add     sp, sp, #256
+        ret
+        .size q6_repack_rows, . - q6_repack_rows
+
+// ----------------------------------------------------------------------------
+// q6_unpack_row(x0 copy, x1 row, x2 K, x3 dst): the reverse of
+// q6_repack_rows for one row: its K / 256 * 210 bytes as in the file (token
+// lookups in a tied Q6_K embedding). Leaf; clobbers x6-x17, v0-v7, v16-v19,
+// v29, v31.
+// ----------------------------------------------------------------------------
+        .type q6_unpack_row, %function
+q6_unpack_row:
+        sub     sp, sp, #256
+        lsr     x10, x2, #8
+        mov     x9, #Q6I_SB
+        mul     x9, x10, x9                     // group stride
+        lsr     x11, x1, #2
+        madd    x15, x11, x9, x0                // group
+        and     x13, x1, #3
+        movi    v29.16b, #0x0F
+        movi    v31.16b, #32
+1:
+        add     x7, x15, x13, lsl #2
+        add     x14, x15, x13
+        .irp    i, 0, 1, 2, 3, 4, 5, 6, 7
+        .irp    c, 0, 2, 4, 6
+        ldr     w6, [x7, #(8 + 136 * \i + 16 * \c)]
+        ldr     w17, [x7, #(8 + 136 * \i + 16 * \c + 16)]
+        stp     w6, w17, [sp, #(32 * \i + 4 * \c)]
+        .endr
+        ldrb    w6, [x14, #(8 + 136 * \i + 128)]
+        strb    w6, [x3, #(192 + 2 * \i)]
+        ldrb    w6, [x14, #(8 + 136 * \i + 132)]
+        strb    w6, [x3, #(193 + 2 * \i)]
+        .endr
+        add     x7, x15, x13, lsl #1
+        ldrh    w6, [x7]
+        strh    w6, [x3, #208]
+        .irp    h, 0, 1
+        ldp     q0, q1, [sp, #(128 * \h)]       // q of weights l, l + 32, l + 64, l + 96
+        ldp     q2, q3, [sp, #(128 * \h + 32)]
+        ldp     q4, q5, [sp, #(128 * \h + 64)]
+        ldp     q6, q7, [sp, #(128 * \h + 96)]
+        add     v0.16b, v0.16b, v31.16b
+        add     v1.16b, v1.16b, v31.16b
+        add     v2.16b, v2.16b, v31.16b
+        add     v3.16b, v3.16b, v31.16b
+        add     v4.16b, v4.16b, v31.16b
+        add     v5.16b, v5.16b, v31.16b
+        add     v6.16b, v6.16b, v31.16b
+        add     v7.16b, v7.16b, v31.16b
+        and     v16.16b, v0.16b, v29.16b        // ql[l] = q(l) & 15 | q(l + 64) << 4
+        shl     v17.16b, v4.16b, #4
+        orr     v16.16b, v16.16b, v17.16b
+        str     q16, [x3, #(64 * \h)]
+        and     v16.16b, v1.16b, v29.16b
+        shl     v17.16b, v5.16b, #4
+        orr     v16.16b, v16.16b, v17.16b
+        str     q16, [x3, #(64 * \h + 16)]
+        and     v16.16b, v2.16b, v29.16b        // ql[l + 32] = q(l + 32) & 15 | q(l + 96) << 4
+        shl     v17.16b, v6.16b, #4
+        orr     v16.16b, v16.16b, v17.16b
+        str     q16, [x3, #(64 * \h + 32)]
+        and     v16.16b, v3.16b, v29.16b
+        shl     v17.16b, v7.16b, #4
+        orr     v16.16b, v16.16b, v17.16b
+        str     q16, [x3, #(64 * \h + 48)]
+        // qh[l] = q(l) >> 4 | (q(l + 32) >> 4) << 2 | (q(l + 64) >> 4) << 4 | (q(l + 96) >> 4) << 6
+        ushr    v16.16b, v0.16b, #4
+        ushr    v17.16b, v2.16b, #4
+        shl     v17.16b, v17.16b, #2
+        orr     v16.16b, v16.16b, v17.16b
+        ushr    v17.16b, v4.16b, #4
+        shl     v17.16b, v17.16b, #4
+        orr     v16.16b, v16.16b, v17.16b
+        ushr    v17.16b, v6.16b, #4
+        shl     v17.16b, v17.16b, #6
+        orr     v16.16b, v16.16b, v17.16b
+        str     q16, [x3, #(128 + 32 * \h)]
+        ushr    v16.16b, v1.16b, #4
+        ushr    v17.16b, v3.16b, #4
+        shl     v17.16b, v17.16b, #2
+        orr     v16.16b, v16.16b, v17.16b
+        ushr    v17.16b, v5.16b, #4
+        shl     v17.16b, v17.16b, #4
+        orr     v16.16b, v16.16b, v17.16b
+        ushr    v17.16b, v7.16b, #4
+        shl     v17.16b, v17.16b, #6
+        orr     v16.16b, v16.16b, v17.16b
+        str     q16, [x3, #(128 + 32 * \h + 16)]
+        .endr
+        add     x3, x3, #210
+        add     x15, x15, #Q6I_SB
+        subs    x10, x10, #1
+        b.ne    1b
+        add     sp, sp, #256
+        ret
+        .size q6_unpack_row, . - q6_unpack_row
+
         .else   // A64_PORTABLE: the ARMv8.0 exact build has no fast modes (no sdot here)
         .type q6v_range, %function
 q6v_range:
@@ -288,6 +660,49 @@ q6_dispatch:
 q6m_range:
 q6m_range_x:
 q6m_dispatch:
+q6_repack_rows:
+q6_unpack_row:
         brk     #0
         .size q6v_range, . - q6v_range
         .endif
+
+// ----------------------------------------------------------------------------
+// q6_emb_row(x0 W, x1 row, x2 K) -> x0: row `row` of the Q6_K matrix W in
+// the file's layout (K / 256 * 210 bytes): in place, or, on the 4-row copy
+// (q6_il_on), unpacked into q6_rowtmp (one caller at a time: transformer.s
+// emb_row). Keeps x2. Clobbers x3, x6-x17, v0-v7, v16-v19, v29, v31.
+// ----------------------------------------------------------------------------
+        .global q6_emb_row
+        .type q6_emb_row, %function
+q6_emb_row:
+        adrp    x9, q6_il_on
+        ldr     x9, [x9, :lo12:q6_il_on]
+        cbnz    x9, 1f
+        lsr     x9, x2, #8
+        mov     x10, #210
+        mul     x9, x9, x10
+        madd    x0, x1, x9, x0
+        ret
+1:
+        .ifndef A64_PORTABLE
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        str     x2, [sp, #16]
+        adrp    x3, q6_rowtmp
+        add     x3, x3, :lo12:q6_rowtmp
+        bl      q6_unpack_row
+        ldr     x2, [sp, #16]
+        adrp    x0, q6_rowtmp
+        add     x0, x0, :lo12:q6_rowtmp
+        ldp     x29, x30, [sp], #32
+        .endif
+        ret
+        .size q6_emb_row, . - q6_emb_row
+
+        .bss
+        .balign 16
+q6_il_on:       .skip   8                       // 1: Q6_K matrices are 4-row copies (q4_kernel_set)
+        .balign 16
+q6_rowtmp:      .skip   16384                   // q6_emb_row: one Q6_K row (K up to 19968)
+        .text
+

@@ -3352,7 +3352,7 @@ gg_plan:
         mov     x10, #MF_GG_Q4_K
         str     x10, [sp, #PL_RUNS + 16]
         str     x10, [sp, #PL_RUNS + 48]
-        mov     x10, #4                         // (Q4_K, the file layout)
+        mov     x10, #7                         // (Q4_K, the Q4 kernel's layout)
         str     x10, [sp, #PL_FMT]
         add     x0, x27, x28
         mov     x1, x25
@@ -3768,7 +3768,7 @@ gg_plan:
         mov     x10, #MF_GG_Q4_K
         str     x10, [sp, #PL_RUNS + 16]
         str     x10, [sp, #PL_RUNS + 48]
-        mov     x10, #4                         // (Q4_K, the file layout)
+        mov     x10, #7                         // (Q4_K, the Q4 kernel's layout)
         str     x10, [sp, #PL_FMT]
         add     x0, x27, x28
         mov     x1, x25
@@ -5084,10 +5084,15 @@ gg_add_mat:
         mov     x12, #0
         mov     x21, #1
 12:
-        cmp     x12, #4                         // 4: Q4_K in the file layout, never
-        b.ne    11f                             // repacked (--fast-native's q | k copy)
+        cmp     x12, #4                         // 4: Q4_K rows, never repacked (the
+        b.ne    14f                             // experts: moe.inc reads the file's rows)
         mov     x12, #2
         mov     x21, #1
+        b       11f
+14:
+        cmp     x12, #7                         // 7: Q4_K (--fast-native's q | k copy):
+        b.ne    11f                             // the Q4 kernel's layout (q6k.inc
+        mov     x12, #2                         // q6m_range reads it)
 11:
         mov     x20, #0                         // engine type and row bytes: Q8_0, K + K/16
         add     x9, x1, x1, lsr #4

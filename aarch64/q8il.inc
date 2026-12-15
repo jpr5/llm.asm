@@ -428,7 +428,8 @@ q8_unpack_row\sfx:
 // Q8_0 (K + K/8 or K + K/16 by g_fp16_scales); 1 / 2: Q4_0 / Q4_K
 // (K/2 + K/16). Leaf; clobbers x9.
 // q8_group_stride(x0 K, x1 wtype) -> x0: bytes per 4-row group of the
-// interleaved copy: 4 * row stride, Q4_K: K/256 * 592 (q4il.inc).
+// interleaved copy: 4 * row stride, Q4_K: K/256 * 592 (q4il.inc), Q6_K:
+// K/256 * 1096 (q6k.inc).
 // ----------------------------------------------------------------------------
         .type q8_row_stride, %function
 q8_row_stride:
@@ -449,6 +450,8 @@ q8_row_stride:
 
         .type q8_group_stride, %function
 q8_group_stride:
+        cmp     x1, #3                          // Q6_K: K/256 * 1096 (q6k.inc)
+        b.eq    2f
         cmp     x1, #2
         b.eq    1f
         mov     x10, x30
@@ -459,6 +462,11 @@ q8_group_stride:
         add     x9, x0, x0, lsl #2
         add     x9, x9, x0, lsl #5
         lsr     x0, x9, #4                      // K * 37 / 16
+        ret
+2:
+        lsr     x0, x0, #8
+        mov     x9, #1096
+        mul     x0, x0, x9
         ret
         .size q8_group_stride, . - q8_group_stride
 

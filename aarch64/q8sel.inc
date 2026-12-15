@@ -639,6 +639,24 @@ q4_kernel_set:
         stp     x11, x13, [x15, #8]
         adrp    x9, q4_sel_id
         str     x0, [x9, :lo12:q4_sel_id]
+        // Q6_K rows (--fast-native, --exact-q6): with q4il a 4-row copy of
+        // the codes too (q6k.inc q6i_range), else the file's rows
+        mov     x10, #0
+        mov     x11, #0
+        cmp     x0, #Q4K_IL
+        b.ne    3f
+        adrp    x9, q8_test_mode                // (test drivers: the file's rows)
+        ldr     x9, [x9, :lo12:q8_test_mode]
+        cbnz    x9, 3f
+        mov     x10, #1
+        adrp    x11, q6_repack_rows
+        add     x11, x11, :lo12:q6_repack_rows
+3:
+        adrp    x9, q6_il_on
+        str     x10, [x9, :lo12:q6_il_on]
+        adrp    x9, q8_rp_fn
+        add     x9, x9, :lo12:q8_rp_fn
+        str     x11, [x9, #24]                  // weight type 3
         mov     x0, #0
         ret
 8:

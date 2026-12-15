@@ -6808,20 +6808,14 @@ ga_merge:
         ldr     x9, [x27, #LT_QKM]              // --fast-native, q | k Q4_K and v Q6_K:
         cbz     x9, 804f                        // 4, generating reads the copy (gguf.s):
         mov     w0, #4                          // rows below q_dim + kv_dim as Q4_K
-        ADDR    x10, g_q4mw                     // at g_q4mw, the rest as Q6_K (row r
-        str     x9, [x10]                       // at g_q6w + r * row bytes)
+        ADDR    x10, g_q4mw                     // at g_q4mw, the rest as Q6_K (v's
+        str     x9, [x10]                       // rows at g_q6w)
         ldr     x9, [x19, #CTX_Q_DIM]
         ldr     x10, [x19, #CTX_KV_DIM]
         add     x9, x9, x10
         ADDR    x10, g_q6split
         str     x9, [x10]
-        ldr     x10, [x19, #CTX_DIM]
-        lsr     x10, x10, #8
-        mov     x11, #210
-        mul     x10, x10, x11
-        mul     x10, x10, x9
-        ldr     x9, [x27, #(LT_QKM + 8)]
-        sub     x9, x9, x10
+        ldr     x9, [x27, #(LT_QKM + 8)]       // v's rows (row 0: q6k.inc q6m_range)
         ADDR    x10, g_q6w
         str     x9, [x10]
         ADDR    x10, g_q6nq8
@@ -6905,10 +6899,7 @@ emb_row:
         cbz     x9, q8_emb_row
         stp     x29, x30, [sp, #-16]!
         mov     x29, sp
-        lsr     x9, x2, #8
-        mov     x10, #210
-        mul     x9, x9, x10
-        madd    x0, x1, x9, x0                  // the Q6_K row
+        bl      q6_emb_row                      // the Q6_K row (also of matmul's 4-row copy)
         mov     x3, x2
         ADDR    x1, emb_q6
         mov     x2, #1

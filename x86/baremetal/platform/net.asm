@@ -26,6 +26,7 @@
 %define DHCP_FIRST_NS   250000000
 %define SEC_NS          1000000000
 
+extern nic_retry
 extern net_secret_init, net_rand
 extern nic_init, nic_tx, nic_rx, g_nic_mac, g_nic_name, g_nic_trace, g_nic_sent, g_nic_rcvd
 extern g_net_stat, g_cfg, kputs, kputu, kputc, k_atou, k_memcpy, k_memset
@@ -128,7 +129,11 @@ net_start:
     mov     rdi, [rel g_nic_rcvd]
     call    kputu
     KPUTS   `\n`
-    jmp     .fail
+    call    nic_retry                   ; a card with another way to run: once more
+    test    rax, rax
+    jnz     .fail
+    mov     qword [rel g_dhcp_sent], 0
+    jmp     .dhcp
 .up:
     mov     edi, BOOT_DHCP
     call    boot_mark

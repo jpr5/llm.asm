@@ -3112,7 +3112,7 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-baremetal-c
 BMX_DIR      := x86/baremetal
 BMX_BUILD    := $(BUILD)/x86/bm
 BMX_ENGINE   ?= echo
-BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock smp boot main pci pci_assign nic ena ena_mmio virtio_net hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata power siphash verify
+BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock smp boot main pci pci_assign nic ena ena_mmio gvnic gvnic_mmio virtio_net hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata power siphash verify
 BMX_PLAT_OBJS := $(foreach o,$(BMX_PLAT_SRC),$(BMX_BUILD)/platform/$(o).o)
 $(BMX_BUILD)/platform/fmt.o: $(BMX_DIR)/platform/pow10.inc
 BMX_ENG_echo := $(BMX_BUILD)/engine/echo.o

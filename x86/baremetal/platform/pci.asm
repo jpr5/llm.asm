@@ -23,7 +23,7 @@ extern acpi_find, plat_map_mmio, plat_alloc, kputs, kputu, kputx
 
 section .text
 global pci_find, pci_bar, pci_bar_size, pci_bar_fix, pci_enable, pci_enable_io, pci_bar_io
-global pci_bdf, pci_dump, pci_bridge_of
+global pci_bdf, pci_dump, pci_bridge_of, pci_write16
 
 ; pci_ecam() -> rax = ECAM base, or 0. Clobbers rcx, rdx, rsi, rdi, r8, r9.
 pci_ecam:
@@ -401,6 +401,32 @@ pci_bar_fix:
     pop     r12
     pop     rbx
     ret
+
+; pci_write16(rdi = function's page, esi = register offset, edx = value): a
+; 16-bit configuration write, through ports 0xCF8 / 0xCFC as well when the
+; pages are a copy (no MCFG). Clobbers rax, rcx, rdx, r8.
+pci_write16:
+    mov     eax, esi
+    mov     [rdi + rax], dx
+    cmp     qword [rel g_pci_ports], 0
+    je      .r
+    mov     r8d, edx
+    mov     rcx, rdi
+    sub     rcx, [rel g_pci_ecam]
+    shr     rcx, 12                     ; devfn on bus 0
+    shl     ecx, 8
+    mov     eax, esi
+    and     eax, 0xFC
+    or      eax, ecx
+    or      eax, 0x80000000
+    mov     edx, 0xCF8
+    out     dx, eax
+    mov     edx, esi
+    and     edx, 2
+    add     edx, 0xCFC
+    mov     eax, r8d
+    out     dx, ax
+.r: ret
 
 ; pci_enable(rdi = function's page): memory space, bus master, no INTx
 pci_enable:

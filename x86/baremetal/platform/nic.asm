@@ -9,9 +9,11 @@
 ;   mac                 6 bytes, valid after probe
 ;
 ; plus retry() and json() (or 0), as on ARM. All polled. nic_init tries each
-; driver of nic_drivers in turn; nic_json reports the counters for
-; /v1/internal/boot. The counterpart of aarch64/baremetal/platform/nic.s,
-; with the ENA, virtio-net and netvsc drivers.
+; driver of nic_drivers in turn; nic_retry asks the card's driver to run it
+; another way when DHCP got no answer (gVNIC: the next queue format); nic_json
+; reports the counters for /v1/internal/boot. The counterpart of
+; aarch64/baremetal/platform/nic.s, with the ENA, virtio-net, netvsc and gVNIC
+; drivers.
 ; ============================================================================
 
 %include "bm.inc"
@@ -20,10 +22,11 @@ extern g_cfg, cfg_num, pci_dump, k_memcpy, ob_s, ob_c, ob_u
 extern virtio_net_probe, virtio_net_tx, virtio_net_rx, virtio_net_mac
 extern ena_probe, ena_tx, ena_rx, ena_mac
 extern netvsc_probe, netvsc_tx, netvsc_rx, netvsc_mac
+extern gvnic_probe, gvnic_tx, gvnic_rx, gvnic_mac, gvnic_retry, gvnic_json
 
 section .text
 global nic_init, nic_tx, nic_rx, g_nic_mac, g_nic_name, g_nic_trace
-global g_nic_sent, g_nic_rcvd, g_nic_mtu, g_net_stat, nic_json
+global g_nic_sent, g_nic_rcvd, g_nic_mtu, g_net_stat, nic_json, nic_retry
 
 ; nic_init() -> rax = 0 if a card is up
 nic_init:
@@ -84,6 +87,17 @@ nic_rx:
 .r: add     rsp, 8
     ret
 
+; nic_retry() -> rax = 0 if the driver restarted its card in another way
+nic_retry:
+    mov     rax, [rel g_nic]
+    mov     rax, [rax + NICD_RETRY]
+    test    rax, rax
+    jz      .no
+    jmp     rax
+.no:
+    mov     eax, 1
+    ret
+
 ; nic_json(): append {"driver":"..","frames_sent":..,...} to the HTTP body
 ; buffer (ob_* of http.asm): the stack's counters, then the driver's own
 nic_json:
@@ -135,6 +149,7 @@ nic_drivers:
     dq      ena_probe, ena_tx, ena_rx, ena_mac, s_ena, 0, 0
     dq      virtio_net_probe, virtio_net_tx, virtio_net_rx, virtio_net_mac, s_virtio, 0, 0
     dq      netvsc_probe, netvsc_tx, netvsc_rx, netvsc_mac, s_netvsc, 0, 0
+    dq      gvnic_probe, gvnic_tx, gvnic_rx, gvnic_mac, s_gvnic, gvnic_retry, gvnic_json
     dq      0
 ; largest IP packet the network carries (a driver may lower it in probe)
 g_nic_mtu:      dq 1500
@@ -146,6 +161,7 @@ section .rodata
 s_ena:          db "ena", 0
 s_virtio:       db "virtio-net", 0
 s_netvsc:       db "netvsc", 0
+s_gvnic:        db "gvnic", 0
 s_none:         db "none", 0
 s_j_driver:     db `{"driver":"`, 0
 s_j_sent:       db `","frames_sent":`, 0

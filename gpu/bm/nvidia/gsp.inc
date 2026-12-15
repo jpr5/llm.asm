@@ -394,6 +394,12 @@ ga10x_boot:
     jb .bar
     mov dword [pci_count],1
     mov [gpu_pci_record],r13
+    ; registers (BAR 0) and aperture (BAR 1) must have addresses: the driver
+    ; would otherwise write through address 0 into RAM
+    cmp qword [r13+8],0
+    je .no_bar
+    cmp qword [r13+16],0
+    je .no_bar
     ; configuration handle: ECAM when ACPI has an MCFG, else type-1 ports
     mov edi,'MCFG'
     call acpi_find
@@ -468,6 +474,9 @@ ga10x_boot:
     jmp .fail
 .no_map:
     say k_no_map
+    jmp .fail
+.no_bar:
+    say k_no_bar
     jmp .fail
 .bad_fw:
     say k_bad_fw
@@ -659,6 +668,7 @@ k_gsp_bad:      db "gpu: GSP.DAT unreadable, or not the pinned length and CRC32"
 k_no_fw:        db "gpu: no firmware loaded", 10, 0
 k_no_gpu_tie:   db "gpu: no ", NV_NAME, " GPU on PCI", 10, 0
 k_no_map:       db "gpu: no memory for the BAR mappings", 10, 0
+k_no_bar:       db "gpu: the GPU's BAR 0 or BAR 1 has no address (see the pci: lines); not started", 10, 0
 k_bad_fw:       db "gpu: GSP.DAT sections not as expected", 10, 0
 k_failed:       db "gpu: ", NV_NAME, " bring-up stopped (see above)", 10, 0
 k_ready:        db "gpu: ", NV_NAME, " ready: GSP-RM up, GMMU, compute and copy channels", 10, 0

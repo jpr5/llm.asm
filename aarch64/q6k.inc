@@ -182,14 +182,28 @@ q6v_range_x:
         ret
         .size q6v_range, . - q6v_range
 
-// q6_dispatch (matmul_q8_0_range's arguments, weight type 3): one token:
-// q6v_range; several (q8b_n): q6v_range_x per vector through q8b_plain.
+// q6_dispatch (matmul_q8_0_range's arguments, weight type 3): one token: the
+// selected Q6_K kernel; several (q8b_n): its _x entry per vector through
+// q8b_plain. The run-time selection build takes them from the dispatch
+// tables (q8_miss_fn / q8_miss_xfn [3]), which q4_kernel_set fills from
+// q6_kdesc with the Q4 kernel (q8sel.inc): q6v_range on the file's rows, or
+// q6i_range on the 4-row copy its repack function wrote at load.
         .type q6_dispatch, %function
 q6_dispatch:
-        adrp    x17, q6_il_on                   // the loader wrote the 4-row copy
-        ldr     x17, [x17, :lo12:q6_il_on]
-        cbnz    x17, q6i_dispatch
-        .if     Q8B_PLAIN
+        .if     Q8_RTSEL
+        adrp    x17, q8b_n
+        ldr     x17, [x17, :lo12:q8b_n]
+        cbnz    x17, 1f
+        adrp    x17, q8_miss_fn
+        add     x17, x17, :lo12:q8_miss_fn
+        ldr     x17, [x17, #24]
+        br      x17
+1:
+        adrp    x1, q8_miss_xfn
+        add     x1, x1, :lo12:q8_miss_xfn
+        ldr     x1, [x1, #24]
+        b       q8b_plain
+        .elseif Q8B_PLAIN
         adrp    x17, q8b_n
         ldr     x17, [x17, :lo12:q8b_n]
         cbz     x17, q6v_range
@@ -204,8 +218,9 @@ q6_dispatch:
 // Weight type 4 (--fast-native): a q | k | v group whose q and k are Q4_K and
 // v is Q6_K in the file (shared/matmul_q6k.inc q6m_range, the same bytes).
 // gguf.s keeps a copy for generating: rows below g_q6split are Q4_K rows at
-// g_q4mw (matmul_q4k_range, or q4i_range_k on q4il's copy), the others v's Q6_K rows at g_q6w (its row 0;
-// q6v_range, or q6i_range on the 4-row copy). q6m_range (x2 out, x3 K, x4 r0, x5 r1): one token;
+// g_q4mw (the selected Q4_K kernel, on its copy if it has one), the others
+// v's Q6_K rows at g_q6w (its row 0; the selected Q6_K kernel, q6_dispatch).
+// q6m_range (x2 out, x3 K, x4 r0, x5 r1): one token;
 // q6m_range_x: x7 codes, x8 block scales, x16 block sums.
 // ----------------------------------------------------------------------------
         .type q6m_range, %function
@@ -246,14 +261,20 @@ q6m_range_x:
         mov     x7, x23
         mov     x8, x24
         mov     x16, x25
-        adrp    x9, q6_il_on                    // q4il (its copy, gguf.s gg_add_mat)
-        ldr     x9, [x9, :lo12:q6_il_on]
-        cbnz    x9, 4f
+        .if     Q8_RTSEL                        // the selected Q4_K kernel: on its copy when
+        adrp    x9, q8_rp_fn                    // it has a layout (the loader asked q8_layout),
+        add     x9, x9, :lo12:q8_rp_fn          // else on the file's rows
+        ldr     x9, [x9, #16]
+        adrp    x10, q8_hit_xfn
+        add     x10, x10, :lo12:q8_hit_xfn
+        adrp    x11, q8_miss_xfn
+        add     x11, x11, :lo12:q8_miss_xfn
+        cmp     x9, #0
+        csel    x10, x10, x11, ne
+        ldr     x9, [x10, #16]
+        blr     x9
+        .else
         bl      matmul_q4k_range_x
-        b       1f
-4:
-        .if     Q8_RTSEL
-        bl      q4i_range_k_x
         .endif
 1:
         cmp     x22, x26
@@ -266,13 +287,14 @@ q6m_range_x:
         mov     x3, x20
         mov     x7, x23
         mov     x8, x24
-        adrp    x9, q6_il_on
-        ldr     x9, [x9, :lo12:q6_il_on]
-        cbnz    x9, 3f
+        .if     Q8_RTSEL                        // the selected Q6_K kernel (q6_dispatch)
+        adrp    x9, q8_miss_xfn
+        add     x9, x9, :lo12:q8_miss_xfn
+        ldr     x9, [x9, #24]
+        blr     x9
+        .else
         bl      q6v_range_x
-        b       2f
-3:
-        bl      q6i_range_x
+        .endif
 2:
         ldp     x25, x26, [sp, #64]
         ldp     x23, x24, [sp, #48]
@@ -299,9 +321,10 @@ q6m_dispatch:
         .size q6m_dispatch, . - q6m_dispatch
 
 // ============================================================================
-// The 4-row copy of a Q6_K matrix (when the Q4 kernel is q4il: q4_kernel_set
-// sets q6_il_on and q8_rp_fn[3]; the loader writes the copy through
-// q6_repack_rows). The file's integers, unpacked once at load: group of 4
+// The 4-row copy of a Q6_K matrix: the layout of the Q6_K kernel of the q4il
+// family (q8sel.inc q6_kdesc). q4_kernel_set enters q6_repack_rows as weight
+// type 3's repack function, so the loader writes the copy through it as for
+// any interleaved kernel (q8_layout), without knowing the layout. The file's integers, unpacked once at load: group of 4
 // rows (4g .. 4g+3), per super-block (256 weights) 1096 bytes = 4 x 274:
 //   +0           8 B   fp16 d of rows 0..3
 //   +8 + 136i    block i (weights 32i .. 32i+31), i = 0..7:
@@ -669,15 +692,17 @@ q6_unpack_row:
 // ----------------------------------------------------------------------------
 // q6_emb_row(x0 W, x1 row, x2 K) -> x0: row `row` of the Q6_K matrix W in
 // the file's layout (K / 256 * 210 bytes): in place, or, on the 4-row copy
-// (q6_il_on), unpacked into q6_rowtmp (one caller at a time: transformer.s
+// (q8_rp_fn[3] set: q6_repack_rows wrote it), unpacked into q6_rowtmp (one caller at a time: transformer.s
 // emb_row). Keeps x2. Clobbers x3, x6-x17, v0-v7, v16-v19, v29, v31.
 // ----------------------------------------------------------------------------
         .global q6_emb_row
         .type q6_emb_row, %function
 q6_emb_row:
-        adrp    x9, q6_il_on
-        ldr     x9, [x9, :lo12:q6_il_on]
+        .if     Q8_RTSEL
+        adrp    x9, q8_rp_fn                    // weight type 3 has a layout: the copy
+        ldr     x9, [x9, :lo12:q8_rp_fn + 24]
         cbnz    x9, 1f
+        .endif
         lsr     x9, x2, #8
         mov     x10, #210
         mul     x9, x9, x10
@@ -700,8 +725,6 @@ q6_emb_row:
         .size q6_emb_row, . - q6_emb_row
 
         .bss
-        .balign 16
-q6_il_on:       .skip   8                       // 1: Q6_K matrices are 4-row copies (q4_kernel_set)
         .balign 16
 q6_rowtmp:      .skip   16384                   // q6_emb_row: one Q6_K row (K up to 19968)
         .text

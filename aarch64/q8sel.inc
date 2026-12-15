@@ -193,6 +193,14 @@ q4_kdesc:
         .quad   q4_kn1, q4i_range_0, matmul_q4_0_range, q4_repack_rows_0
         .quad           q4i_range_k, matmul_q4k_range, q4_repack_rows_k
         .equ    Q4_KDESC, 56
+// Q6_K kernels (weight type 3: --fast-native / --exact-q6 generating), one
+// per Q4 kernel family, same bytes (q6k.inc): one-token function, its _x entry
+// for prompt chunks (q8b_plain), repack function for the loader (0: the file's
+// rows). q4il's is a 4-row copy of the integer codes (274 bytes / 256 weights).
+        .balign 8
+q6_kdesc:
+        .quad   q6v_range, q6v_range_x, 0                       // q4r1
+        .quad   q6i_range, q6i_range_x, q6_repack_rows          // q4il
 // Per Q4 kernel, for prompt chunks (q8b_plain): the _x entries (q4.inc) for
 // Q4_0 (registered W, any other W), then for Q4_K.
 q4_kxdesc:
@@ -639,24 +647,33 @@ q4_kernel_set:
         stp     x11, x13, [x15, #8]
         adrp    x9, q4_sel_id
         str     x0, [x9, :lo12:q4_sel_id]
-        // Q6_K rows (--fast-native, --exact-q6): with q4il a 4-row copy of
-        // the codes too (q6k.inc q6i_range), else the file's rows
-        mov     x10, #0
-        mov     x11, #0
-        cmp     x0, #Q4K_IL
-        b.ne    3f
-        adrp    x9, q8_test_mode                // (test drivers: the file's rows)
+        // weight type 3, Q6_K rows (--fast-native, --exact-q6): the Q6_K
+        // kernel of the same family (q6_kdesc; test drivers: the file's rows)
+        adrp    x9, q8_test_mode
         ldr     x9, [x9, :lo12:q8_test_mode]
-        cbnz    x9, 3f
-        mov     x10, #1
-        adrp    x11, q6_repack_rows
-        add     x11, x11, :lo12:q6_repack_rows
-3:
-        adrp    x9, q6_il_on
-        str     x10, [x9, :lo12:q6_il_on]
+        cmp     x9, #0
+        csel    x10, x0, xzr, eq
+        adrp    x9, q6_kdesc
+        add     x9, x9, :lo12:q6_kdesc
+        mov     x11, #24
+        madd    x9, x10, x11, x9
+        ldp     x10, x11, [x9]                  // one token, prompt chunks
+        ldr     x12, [x9, #16]                  // repack (0: the file's rows)
+        adrp    x9, q8_hit_fn
+        add     x9, x9, :lo12:q8_hit_fn
+        str     x10, [x9, #24]
+        adrp    x9, q8_miss_fn
+        add     x9, x9, :lo12:q8_miss_fn
+        str     x10, [x9, #24]
+        adrp    x9, q8_hit_xfn
+        add     x9, x9, :lo12:q8_hit_xfn
+        str     x11, [x9, #24]
+        adrp    x9, q8_miss_xfn
+        add     x9, x9, :lo12:q8_miss_xfn
+        str     x11, [x9, #24]
         adrp    x9, q8_rp_fn
         add     x9, x9, :lo12:q8_rp_fn
-        str     x11, [x9, #24]                  // weight type 3
+        str     x12, [x9, #24]
         mov     x0, #0
         ret
 8:

@@ -488,9 +488,22 @@ _start:
         STQ     x10, opt_mode
         b       .Larg_next
 .Lchk_fastn:
-        FLAG    flg_fastn, .Lchk_kv            // --fast-native: --fast-prompt, and
+        FLAG    flg_fastn, .Lchk_exq6          // --fast-native: --fast-prompt, and
         mov     x10, #3                         // generating reads Q6_K rows (gguf.s)
         STQ     x10, opt_mode
+        b       .Larg_next
+.Lchk_exq6:
+        // --exact-q6: exact arithmetic with Q6_K rows for generating, as on x86:
+        // --fast-native, --no-q4k-batch, a 32-bit KV cache unless --kv says otherwise
+        FLAG    flg_exq6, .Lchk_kv
+        mov     x10, #3
+        STQ     x10, opt_mode
+        mov     x10, #1
+        STQ     x10, q4kb_off
+        LDQ     x10, opt_kv
+        cbnz    x10, .Larg_next
+        mov     x10, #1
+        STQ     x10, opt_kv
         b       .Larg_next
 .Lchk_kv:
         // --kv f16 | f32 | q8: the KV cache in 16-bit or 32-bit floats or 8-bit
@@ -5973,6 +5986,7 @@ flg_fast:       .asciz "--fast"
 flg_fastp:      .asciz "--fast-prompt"
 flg_fastn:      .asciz "--fast-native"
 flg_exact:      .asciz "--exact"
+flg_exq6:       .asciz "--exact-q6"
 flg_kv:         .asciz "--kv"
 kv_f16n:        .asciz "f16"
 kv_f32n:        .asciz "f32"
@@ -6100,6 +6114,7 @@ msg_usage:
         .ascii "  --fast               Faster Q4_K prompts (8-bit blocks of 256), not exact\n"
         .ascii "  --fast-prompt        The same as --fast\n"
         .ascii "  --fast-native        --fast-prompt, and generating reads Q6_K rows as the file has them\n"
+        .ascii "  --exact-q6           Exact arithmetic, and generating reads Q6_K rows as the file has them\n"
         .ascii "  --kv f16|f32|q8      KV cache in 16- or 32-bit floats or 8-bit blocks (default: f16 with --fast, f32 with --exact)\n"
         .asciz "  -h, --help           Show this help\n"
 

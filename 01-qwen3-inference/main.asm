@@ -652,9 +652,25 @@ _start:
     lea     rsi, [rel flg_exact]
     call    str_eq
     test    eax, eax
-    jz      .chk_noq4kb
+    jz      .chk_exactq6
     mov     dword [rel opt_fast], 0
     mov     dword [rel g_q6mode], 0
+    jmp     .arg_next
+.chk_exactq6:
+    ; --exact-q6: exact arithmetic with a GGUF file's Q6_K matrices kept as the
+    ; file has them for generating: --fast-native with --no-q4k-batch and a
+    ; 32-bit KV cache (unless --kv says otherwise); prompts read the Q8_0 rows
+    mov     rdi, r14
+    lea     rsi, [rel flg_exactq6]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_noq4kb
+    mov     dword [rel opt_fast], 2
+    mov     dword [rel g_q6mode], 1
+    mov     dword [rel g_q4kf_off], 1
+    cmp     dword [rel opt_kv], 0
+    jne     .arg_next
+    mov     dword [rel opt_kv], 1
     jmp     .arg_next
 .chk_noq4kb:
     ; --kv f16 | f32: the KV cache in 16-bit or 32-bit floats; without it,
@@ -5909,6 +5925,7 @@ flg_fast:       db "--fast", 0
 flg_fastp:      db "--fast-prompt", 0
 flg_fastn:      db "--fast-native", 0
 flg_exact:      db "--exact", 0
+flg_exactq6:    db "--exact-q6", 0
 flg_kv:         db "--kv", 0
 kv_f16n:        db "f16", 0
 kv_f32n:        db "f32", 0
@@ -6002,6 +6019,7 @@ msg_usage:
     db "  --fast               Faster Q4_K prompts (8-bit blocks of 256), not exact", 10
     db "  --fast-prompt        The same as --fast", 10
     db "  --fast-native        --fast-prompt, and generating reads Q6_K rows as the file has them", 10
+    db "  --exact-q6           Exact arithmetic, and generating reads Q6_K rows as the file has them", 10
     db "  --kv f16|f32|q8      KV cache in 16- or 32-bit floats or 8-bit blocks (default: f16 with --fast, f32 with --exact)", 10
     db "  -h, --help           Show this help", 10, 0
 

@@ -3964,11 +3964,11 @@ gg_prescan:
     ret
 
 ; gg_layer_q6(edi = layer) -> edx = GQ_* groups whose tensors are all Q6_K in
-; that layer, in fast mode (g_gg_q6; none in exact mode). Keeps eax, r8, r9,
-; r11.
+; that layer, when Q6_K matrices keep the file's rows (g_gg_q6: exact mode and
+; --fast-native; none with --fast / --fast-prompt). Keeps eax, r8, r9, r11.
 gg_layer_q6:
     xor     edx, edx
-    cmp     dword [rel g_gg_q6], 0      ; exact mode: Q6_K widens to Q8_0
+    cmp     dword [rel g_gg_q6], 0      ; --fast, --fast-prompt: Q6_K widens to Q8_0
     je      .ret
     cmp     qword [rel gg_arch], 6      ; (GA_PHI3: its fused tensors stay as they are)
     je      .ret
@@ -3980,7 +3980,7 @@ gg_layer_q6:
     ret
 
 ; gg_layer_mix(edi = layer) -> edx = GQ_QKV where that layer's attn_q and
-; attn_k are Q4_K and attn_v is Q6_K, with g_gg_q6 (--fast-native); else 0.
+; attn_k are Q4_K and attn_v is Q6_K, with g_gg_q6 (exact mode, --fast-native); else 0.
 ; Keeps eax, edi, r8, r9, r11.
 gg_layer_mix:
     xor     edx, edx
@@ -9954,7 +9954,7 @@ gg_zero_end:
 
 section .bss
 alignb 8
-g_gg_q6:        resd 1                  ; 1: --fast-native, Q6_K matrices keep their rows
+g_gg_q6:        resd 1                  ; 1: exact mode, --fast-native: Q6_K matrices keep their rows
 g_gg_embq6:     resd 1                  ; ... the tied embedding / LM head is Q6_K rows
 g_gg_lmq6:      resd 1                  ; ... the untied LM head is Q6_K rows
 g_gg_q4any:     resd 1                  ; GQ_* groups Q4_K in some layer (gg_prescan)

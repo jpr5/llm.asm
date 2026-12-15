@@ -1392,6 +1392,11 @@ model:
 - The Q4_K_M file takes 141 MiB more in memory than on disk: its Q6_K
   tensors become 8-bit at load ([MODELS.md](MODELS.md#q4_k_m-files)), about
   2.3 s of the load step on one core.
+  (Measured before December 15, 2026. Exact mode now also keeps a Q6_K
+  copy of those tensors for generating, which the load step lays out for
+  the mode before the engine starts, [EXACT.md](EXACT.md): more memory,
+  not measured on the image. The released arm64 images run `--fast`; the
+  amd64 ones run exact mode, `scripts/dist/raw-image.sh`.)
 
 ### What the load step saves
 

@@ -7,6 +7,14 @@ SHARED    := ../../../../shared
 BUILD     := build
 NASMFLAGS := -Werror -f elf64 -I. -I../../../runtime/http-server -I$(SHARED)
 NASMFLAGS += $(SASS_DEFINES)
+# SM86 decode GEMVs with 128-bit loads and the Q4_K header plane (A10G: faster
+# than llama.cpp CUDA decode). Q4K_VEC=0 builds the previous kernels.
+Q4K_VEC ?= 1
+ifeq ($(Q4K_VEC),1)
+ifeq ($(findstring SASS_SM120,$(SASS_DEFINES)),)
+NASMFLAGS += -DQ4K_VEC -DQ4K_COMPACT
+endif
+endif
 # SSE2=1: x86-64 baseline host code (no AVX, AVX2, FMA, F16C or BMI), for hosts
 # such as Westmere-EP. The GPU kernels are the same; `make verify-sse2` builds
 # with SSE2=1 and fails on any instruction newer than SSE2.

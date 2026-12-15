@@ -20,8 +20,10 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
       --gpu FAMILY[,FAMILY]: also the no-OS GPU disk image for each GPU family
       (nvidia-ga10x: A10G, AWS g5; nvidia-ad10x: L4 and L40S, AWS g6 / g6e,
       GCP G2): TIE's x86 bare-metal platform with the GPU engine, the model
-      and NVIDIA's GSP firmware (scripts/gpu/image.sh). Qwen3.5 GGUFs only;
-      needs this checkout's GPU paths (gpu/, scripts/gpu/) and
+      and NVIDIA's GSP firmware (scripts/gpu/image.sh). Qwen3.5 GGUFs, and
+      Qwen3 dense GGUFs of F32 / Q4_K / Q6_K tensors (the op-interface
+      engine, greedy only); a model over 4000 MiB goes on the disk in two
+      parts. Needs this checkout's GPU paths (gpu/, scripts/gpu/) and
       a Linux host. --platforms "" with --gpu: the GPU images only.
       --skip-reference: no reference answer (no docker at hand)
 
@@ -91,12 +93,21 @@ MATRIX_OK = {"F32", "F16", "BF16", "Q8_0", "Q4_K", "Q5_K", "Q6_K", "Q3_K", "Q2_K
 # MXFP4: only gpt-oss's expert stacks, kept as they are (docs/MODELS.md, gpt-oss)
 MXFP4_OK = re.compile(r"blk\.\d+\.ffn_(gate|up|down)_exps\.weight$")
 K_TYPES = {"Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K"}
-# the no-OS GPU image (--gpu): its families (scripts/gpu/bm.sh), and what its
-# model engine reads (upstream's bare-metal Qwen3.5 engine, gpu/README.md)
+# the no-OS GPU image (--gpu): its families (scripts/gpu/bm.sh), and per GGUF
+# architecture the model engine the image picks and the tensor types it reads
+# (gpu/README.md): upstream's bare-metal Qwen3.5 engine, and the op-interface
+# engine for Qwen3 dense (its sm86 pack has device layouts for F32, Q4_K, Q6_K)
 GPU_FAMILIES = ("nvidia-ga10x", "nvidia-ad10x")
-GPU_ARCHS = {"qwen35", "qwen35moe"}
-GPU_TYPES = {"F32", "F16", "BF16", "Q8_0", "Q4_K", "Q5_K", "Q6_K", "IQ4_XS"}
+GPU_Q35 = ("upstream's bare-metal Qwen3.5 engine (gpu/README.md)",
+           {"F32", "F16", "BF16", "Q8_0", "Q4_K", "Q5_K", "Q6_K", "IQ4_XS"})
+GPU_ENGINES = {"qwen35": GPU_Q35, "qwen35moe": GPU_Q35,
+               "qwen3": ("the op-interface engine, Qwen3 dense (gpu/bm/families/qwen3.asm, gpu/README.md)",
+                         {"F32", "Q4_K", "Q6_K"})}
 FAT32_MAX = 1 << 32
+# scripts/gpu/image.sh puts a model over 4000 MiB on the disk in two parts
+# (MODEL.GGUF, MODEL.GGUF.2; gpu/bm/engine.asm's engine_load joins them)
+GPU_SPLIT = 4000 << 20
+GPU_MAX = GPU_SPLIT + FAT32_MAX - 1
 # the added tokens of Qwen's own tokenizers: not reported as added by a fine-tune
 QWEN_ADDED = {"<|endoftext|>", "<|im_start|>", "<|im_end|>", "<|object_ref_start|>", "<|object_ref_end|>",
               "<|box_start|>", "<|box_end|>", "<|quad_start|>", "<|quad_end|>", "<|vision_start|>",
@@ -692,15 +703,21 @@ def gpu_families(a):
 
 
 def gpu_check(report):
-    """What the GPU image's model engine reads, before anything is built."""
+    """What the GPU image's model engine reads, before anything is built.
+    Returns that engine's description (for the manifest)."""
     arch = report["architecture"]
-    if arch not in GPU_ARCHS:
-        raise Refused("the GPU image runs %s GGUFs only (upstream's bare-metal Qwen3.5 engine); %s runs on the "
-                      "CPU images (server, raw)" % (" and ".join(sorted(GPU_ARCHS)), arch))
-    bad = sorted(set(report["tensor_types"]) - GPU_TYPES)
+    if arch not in GPU_ENGINES:
+        raise Refused("the GPU image runs %s GGUFs only; %s runs on the CPU images (server, raw)"
+                      % (", ".join(sorted(GPU_ENGINES)), arch))
+    engine, types = GPU_ENGINES[arch]
+    bad = sorted(set(report["tensor_types"]) - types)
     if bad:
-        raise Refused("the GPU engine does not read tensors of type %s (it reads %s)"
-                      % (", ".join(bad), ", ".join(sorted(GPU_TYPES))))
+        raise Refused("the GPU engine for %s does not read tensors of type %s (it reads %s)"
+                      % (arch, ", ".join(bad), ", ".join(sorted(types))))
+    if report["bytes"] > GPU_MAX:
+        raise Refused("the file is %d bytes: the GPU image holds a model of at most %d bytes (two FAT32 files)"
+                      % (report["bytes"], GPU_MAX))
+    return engine
 
 
 def gpu_firmware_pin():
@@ -715,7 +732,7 @@ def gpu_firmware_pin():
     return fw
 
 
-def build_gpu(rowname, fams, weights, m, out, env, model_name):
+def build_gpu(rowname, fams, weights, m, out, env, model_name, engine):
     """The no-OS GPU disk image of each family: the EFI first (its sha256
     goes into the manifest), then the licences with that manifest, then the
     disk (scripts/gpu/image.sh)."""
@@ -729,7 +746,7 @@ def build_gpu(rowname, fams, weights, m, out, env, model_name):
         g["form"] = "gpu-" + fam
         g.pop("attest", None)
         g["gpu"] = {"family": fam, "efi_sha256": sha256_of(efi), "firmware": gpu_firmware_pin(),
-                    "model_engine": "upstream's bare-metal Qwen3.5 engine (gpu/README.md)",
+                    "model_engine": engine,
                     "platform": "TIE x86 bare metal (x86/baremetal/platform)"}
         path = write_manifest(g, os.path.join(out, "BUILD-gpu-%s.json" % fam))
         lic = os.path.join(out, "gpu", "licenses-" + fam)
@@ -767,7 +784,7 @@ def build_row(a):
     os.makedirs(work, exist_ok=True)
     weights = os.environ.get("WEIGHTS") or None
     dry = a.dry_run or os.environ.get("DRY_RUN")
-    report, ref, pin = None, None, None
+    report, ref, pin, engine = None, None, None, None
     if row["kind"] == "fetch":
         pin = read_pin(row["row"])
         weights = None
@@ -776,11 +793,12 @@ def build_row(a):
         raise Refused("set WEIGHTS to the model file of row %s (scripts/dist/fetch-weights.sh %s)" % (row["row"], row["row"]))
     if weights:
         if weights.endswith(".gguf"):
-            report, (g, fixed) = check(weights, for_raw=(form in ("raw", "gpu")))
+            # the raw image's FAT32 limit; the GPU image's own limits: gpu_check
+            report, (g, fixed) = check(weights, for_raw=(form == "raw"))
             if fixed is not None:
                 raise Refused("row %s: a release file must carry a known chat template as published" % row["row"])
             if form == "gpu":
-                gpu_check(report)
+                engine = gpu_check(report)
         elif form == "gpu":
             raise Refused("the GPU image takes a GGUF file (WEIGHTS)")
         else:
@@ -804,7 +822,7 @@ def build_row(a):
         if a.dry_run:
             say("# dry run: would build the GPU images of %s for %s" % (row["row"], ", ".join(fams)))
             return 0
-        for fam, img in build_gpu(row["row"], fams, weights, m, work, env, row["model"]):
+        for fam, img in build_gpu(row["row"], fams, weights, m, work, env, row["model"], engine):
             say("  GPU image (%s): %s" % (fam, img))
         return 0
     m["form"] = form
@@ -874,11 +892,10 @@ def build_user(a):
         raise Refused("--ami makes an AMI of a raw image: give --raw too")
     fams = gpu_families(a)
     say("# checking %s" % src)
-    report, (g, fixed) = check(src, template_as=a.template_as, for_raw=bool(raws) or bool(fams))
+    report, (g, fixed) = check(src, template_as=a.template_as, for_raw=bool(raws))
     for n in report["notes"]:
         say("# note: " + n)
-    if fams:
-        gpu_check(report)
+    engine = gpu_check(report) if fams else None
     arch = report["architecture"]
     weights = os.path.join(out, name + ".gguf")
     if fixed is not None:
@@ -980,7 +997,7 @@ def build_user(a):
             e2 = dict(e, VISIBILITY="private", PUBLISH="yes")
             e2.pop("STEPS", None)
             run_dist("publish-aws.sh", [name], e2)
-    gpus = build_gpu(name, fams, weights, m, out, env, name) if fams else []
+    gpus = build_gpu(name, fams, weights, m, out, env, name, engine) if fams else []
     say("")
     say("built %s: model sha256 %s" % (name, m["model"]["sha256"]))
     for f, where in results.items():

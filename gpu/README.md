@@ -51,7 +51,10 @@ GCP G2; or `null` for testing without a GPU).
 puts that EFI, `LLM.CFG` (no token: `TIE_TOKEN` comes from the instance's
 user data), the model with its `MODEL.CRC`, the licences with `BUILD.JSON`
 (its `gpu` object: family, EFI sha256, firmware pin) and NVIDIA's firmware
-on one GPT disk. Nothing GPU is built without `--gpu`, and a checkout
+on one GPT disk. It takes Qwen3.5 GGUFs (the Qwen3.5 engine) and Qwen3
+dense GGUFs whose tensors are F32, Q4_K and Q6_K (the op-interface engine,
+the types its sm86 pack has layouts for); the manifest's `gpu` object
+names the engine. Nothing GPU is built without `--gpu`, and a checkout
 without the GPU paths refuses it. `bm.sh image FAMILY
 GGUF OUT [LLM.CFG]` puts it on a GPT disk with `LLM.CFG`, the model as
 `MODEL.GGUF` and, for NVIDIA families, the firmware and licence
@@ -97,8 +100,11 @@ prefills it in chunks of up to 512 tokens. It is greedy only so far: a
 request with temperature above 0 is refused (400) with a clear error.
 
 A model file over FAT32's 4 GiB limit (Qwen3-8B Q4_K_M) goes on the image in
-two parts, `MODEL.GGUF` (the first 4000 MiB) and `MODEL.GGUF.2`;
+two parts, `MODEL.GGUF` (the first 4000 MiB) and `MODEL.GGUF.2`
+(`scripts/gpu/image.sh`, so `tie build --gpu`, and `bm.sh image`);
 `engine_load` joins them in one allocation before ExitBootServices.
+`MODEL.CRC` covers `MODEL.GGUF`, the file the platform reads and checks;
+the second part is read by the engine and is not checked yet.
 
 `scripts/gpu/ops.sh` also builds `build/gpu/ops/tieq3`, the same model
 engine as a static Linux program on upstream's `nvrm.o` (NVIDIA's kernel

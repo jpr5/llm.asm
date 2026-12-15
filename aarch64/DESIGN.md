@@ -3972,11 +3972,13 @@ Steps:
    matrix is entered in `q8_tab` under its own address, so the dispatcher of
    `matmul_q8_0_range` finds it as before.
 7. The scratch buffer is given back. `g_ld.LD_STATE` = 1 and
-   `g_ld.LD_LAYOUT` = `q8_layout_id()` (the selected kernels).
+   `g_ld.LD_LAYOUT` = `ld_layout_key()`: `q8_layout_id()` (the selected
+   kernels), bit 32 set when Q6_K matrices keep the file's rows (`g_gg_q6`:
+   exact mode, `--fast-native`; `main.s` `mode_settle`).
 
 `model_init` with a model already loaded (`LD_STATE`) checks that the kernels
-selected now are the ones the weights were laid out for
-(`error: the model was loaded for another kernel than the one selected`) and
+selected now and the mode are the ones the weights were laid out for
+(`error: the model was loaded for another kernel or mode than the one selected`) and
 allocates the arena; the layer table is the loader's (static, 255 entries),
 not part of the arena.
 

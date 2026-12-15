@@ -187,11 +187,11 @@ engine_load:
         ldr     x23, [x20, x9, lsl #3]
 21:     add     x24, x24, #1
         b       1b
-3:      mov     x27, #-1                        // --exact / --fast / --fast-prompt among the
-        mov     x24, #1                         // engine= words (the last wins, as in main.s):
-30:     cmp     x24, x21                        // the mode before q8_rt_init and the load
-        b.hs    34f
-        ldr     x0, [x20, x24, lsl #3]
+3:      mov     x27, #-1                        // --exact / --fast / --fast-prompt /
+        mov     x24, #1                         // --fast-native / --exact-q6 among the
+30:     cmp     x24, x21                        // engine= words (the last wins, as in
+        b.hs    34f                             // main.s): the mode before q8_rt_init
+        ldr     x0, [x20, x24, lsl #3]          // and the load
         ADRL    x1, s_exact
         bl      str_eq
         cbz     x0, 31f
@@ -204,12 +204,22 @@ engine_load:
 32:     ldr     x0, [x20, x24, lsl #3]
         ADRL    x1, s_fastp
         bl      str_eq
-        cbz     x0, 33f
+        cbz     x0, 321f
         mov     x27, #2
+321:    ldr     x0, [x20, x24, lsl #3]
+        ADRL    x1, s_fastn
+        bl      str_eq
+        cbz     x0, 322f
+        mov     x27, #3
+322:    ldr     x0, [x20, x24, lsl #3]
+        ADRL    x1, s_exq6
+        bl      str_eq
+        cbz     x0, 33f
+        mov     x27, #4
 33:     add     x24, x24, #1
         b       30b
-34:     mov     x0, x27
-        bl      mm_mode_set
+34:     mov     x0, x27                         // main.s's mode_settle: the same layout
+        bl      mode_settle                     // (Q6_K rows) the engine then expects
         tbnz    x0, #63, .Lel_whole             // a one-mode build: the engine refuses it
         mov     x25, #-1
         mov     x26, #-1
@@ -1023,6 +1033,8 @@ s_q4kernel:     .asciz "--q4-kernel"
 s_exact:        .asciz "--exact"
 s_fast:         .asciz "--fast"
 s_fastp:        .asciz "--fast-prompt"
+s_fastn:        .asciz "--fast-native"
+s_exq6:         .asciz "--exact-q6"
 s_slots:        .asciz "--slots"
 s_il8mmla:      .asciz "il8mmla"
 s_load_err:     .asciz "error: failed to load .asmbin model\n"

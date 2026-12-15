@@ -1066,7 +1066,7 @@ model_load:
         b       14b
 19:
         bl      ld_free_scratch
-        bl      q8_layout_id
+        bl      ld_layout_key
         str     x0, [x21, #LD_LAYOUT]
         mov     x9, #1
         str     x9, [x21, #LD_STATE]
@@ -1420,6 +1420,26 @@ ld_scratch:
 1:
         ret
         .size ld_scratch, . - ld_scratch
+
+// uint64 ld_layout_key(): what the weights are laid out for: q8_layout_id()
+// (the kernels' layouts), bit 32 set when Q6_K matrices keep the file's rows
+// (g_gg_q6, main.s mode_settle: exact mode, --fast-native). A model loaded
+// before the engine starts (bare metal) must have the key the engine then
+// asks for (transformer.s model_init). Clobbers x0-x17 as q8_layout_id.
+        .global ld_layout_key
+        .type ld_layout_key, %function
+ld_layout_key:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        bl      q8_layout_id
+        ADDR    x9, g_gg_q6
+        ldr     x9, [x9]
+        cmp     x9, #0
+        cset    x9, ne
+        orr     x0, x0, x9, lsl #32
+        ldp     x29, x30, [sp], #16
+        ret
+        .size ld_layout_key, . - ld_layout_key
 
 // ld_free_scratch(): give the scratch buffer back
         .type ld_free_scratch, %function

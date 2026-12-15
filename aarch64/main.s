@@ -476,35 +476,28 @@ _start:
         // --exact (the default), --fast, --fast-prompt: as on x86 (mmdual.s)
         FLAG    flg_exact, .Lchk_fast
         STQ     xzr, opt_mode
-        STQ     xzr, opt_exq6
         b       .Larg_next
 .Lchk_fast:
         FLAG    flg_fast, .Lchk_fastp
         mov     x10, #1
         STQ     x10, opt_mode
-        STQ     xzr, opt_exq6
         b       .Larg_next
 .Lchk_fastp:
         FLAG    flg_fastp, .Lchk_fastn
         mov     x10, #2
         STQ     x10, opt_mode
-        STQ     xzr, opt_exq6
         b       .Larg_next
 .Lchk_fastn:
         FLAG    flg_fastn, .Lchk_exq6          // --fast-native: --fast-prompt, and
         mov     x10, #3                         // generating reads Q6_K rows (gguf.s)
         STQ     x10, opt_mode
-        STQ     xzr, opt_exq6
         b       .Larg_next
 .Lchk_exq6:
-        // --exact-q6: exact arithmetic with Q6_K rows for generating, as on x86:
-        // --fast-native, --no-q4k-batch, a 32-bit KV cache unless --kv says otherwise
+        // --exact-q6: exact arithmetic with Q6_K rows for generating, as on x86
+        // (mode_settle), a 32-bit KV cache unless --kv says otherwise
         FLAG    flg_exq6, .Lchk_kv
-        mov     x10, #3
+        mov     x10, #4
         STQ     x10, opt_mode
-        mov     x10, #1
-        STQ     x10, opt_exq6
-        STQ     x10, q4kb_off
         LDQ     x10, opt_kv
         cbnz    x10, .Larg_next
         mov     x10, #1
@@ -624,27 +617,17 @@ _start:
         cbz     x0, .Lusage
 1:
         LDQ     x0, opt_mode                    // before q8_rt_init and model_init
-        cmp     x0, #3                          // --fast-native: --fast-prompt, and Q6_K
-        cset    x10, eq                         // matrices keep their rows for generating
-        STQ     x10, g_gg_q6                    // (gguf.s)
-        sub     x0, x0, x10
-        bl      mm_mode_set
+        bl      mode_settle
         tbnz    x0, #63, .Lerr_mode
-        // exact output asked for (the exact mode, or --exact-q6): the kernel
-        // selection takes exact-certified kernels only (q8sel.inc, docs/EXACT.md)
-        cmp     x0, #0
-        cset    x11, eq
-        LDQ     x10, opt_exq6
-        orr     x11, x11, x10
-        STQ     x11, q8_exact
         // KV cache precision (g_kv_f16: 0 f32, 1 f16 by default, 2 --kv f16,
-        // 3 --kv q8; model_init settles it)
+        // 3 --kv q8; model_init settles it): 32 bits by default when exact
+        // output is asked for (q8_exact, mode_settle)
         LDQ     x10, opt_kv
         mov     x11, x10
         cmp     x10, #2
         b.hs    1f
-        cmp     x0, #1
-        cset    x11, ge                         // the mode in effect: fast
+        LDQ     x11, q8_exact
+        eor     x11, x11, #1                    // not exact: 16 bits
         cmp     x10, #1
         csel    x11, xzr, x11, eq               // --kv f32
 1:      STQ     x11, g_kv_f16
@@ -2821,6 +2804,59 @@ write_tok_csv_stderr:
         ldp     x29, x30, [sp], #48
         ret
         .size write_tok_csv_stderr, . - write_tok_csv_stderr
+
+// ----------------------------------------------------------------------------
+// int64 mode_settle(x0 mode: -1 the default (exact), 0 --exact, 1 --fast,
+// 2 --fast-prompt, 3 --fast-native, 4 --exact-q6) -> x0 the matmul mode in
+// effect (mm_mode_set: 0 exact, 1 fast, 2 fast-prompt), or -1 for a mode this
+// build does not have. Before q8_rt_init and model_init: _start, and bare
+// metal's engine_load, which lays the model out before the engine starts.
+// Sets g_gg_q6 (gguf.s: Q6_K matrices keep the file's rows for generating),
+// q4kb_off and q8_exact (exact output: certified kernels only, q8sel.inc).
+//
+// --exact-q6 (docs/EXACT.md): exact arithmetic, generating reads a GGUF
+// file's Q6_K matrices as the file's rows (q6k.inc), prompts the Q8_0 rows
+// the loader also keeps (matmul.s Q6ROUTE). The default build runs it as
+// --fast-prompt without Q4_K prompt chunks (mmdual.s, every kernel exact
+// there); a one-mode exact build (A64_EXACT=1, also A64_PORTABLE) in its own
+// mode.
+// ----------------------------------------------------------------------------
+        .global mode_settle
+        .type mode_settle, %function
+mode_settle:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        mov     x19, x0
+        cmp     x19, #3                         // --fast-native, --exact-q6: Q6_K rows
+        cset    x20, ge
+        STQ     x20, g_gg_q6
+        cmp     x19, #4
+        b.eq    2f
+        sub     x0, x19, x20                    // --fast-native: --fast-prompt
+        bl      mm_mode_set
+        tbnz    x0, #63, 9f
+        cmp     x0, #0                          // the exact mode: exact output
+        cset    x10, eq
+        b       8f
+2:      mov     x0, #2                          // --exact-q6, the default build
+        bl      mm_mode_set
+        tbnz    x0, #63, 3f
+        mov     x10, #1                         // no Q4_K prompt chunks
+        STQ     x10, q4kb_off
+        b       8f
+3:      mov     x0, #0                          // a one-mode exact build
+        bl      mm_mode_set
+        tbnz    x0, #63, 9f
+        cbnz    x0, 7f                          // (the fast build: not here)
+        mov     x10, #1
+8:      STQ     x10, q8_exact
+        b       9f
+7:      mov     x0, #-1
+9:      ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+        .size mode_settle, . - mode_settle
 
 
 // ============================================================================
@@ -6151,7 +6187,6 @@ opt_dump_logits:  .skip 8
 opt_embed:        .skip 8
 opt_kernel:       .skip 8
 opt_mode:         .skip 8
-opt_exq6:         .skip 8               // 1: --exact-q6 (exact output: certified kernels only)
 opt_kv:           .skip 8                 // 0 default, 1 --kv f32, 2 --kv f16, 3 --kv q8
 opt_batch:        .skip 8
 opt_nopfb:        .skip 8

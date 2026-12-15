@@ -308,7 +308,7 @@ model_init:
         ldr     x10, [x9, #LD_STATE]
         cbz     x10, 1f
         ldr     x21, [x9, #LD_LAYOUT]
-        bl      q8_layout_id
+        bl      ld_layout_key                   // the kernels' layouts and the mode's Q6_K rows
         cmp     x0, x21
         b.eq    .Lmi_loaded
         adr     x0, me_layout
@@ -1462,7 +1462,7 @@ me_v3_q4tab: .asciz "error: .asmbin v3 with a uniform layer stride and a 256-byt
 me_lin:    .asciz "error: unsupported Gated DeltaNet shape (needs 1 to 64 value heads, a whole number of them per key head, head dim 128, conv kernel 4)\n"
 me_slot:   .asciz "error: a layer tensor is missing from the layer table\n"
 me_qtype:  .asciz "error: descriptor weight types need flags2 EXT_QUANT, Q8_0 or Q4_0 on slots 2..5, and K a multiple of 64\n"
-me_layout: .asciz "error: the model was loaded for another kernel than the one selected\n"
+me_layout: .asciz "error: the model was loaded for another kernel or mode than the one selected\n"
         .balign 4
 // Qwen3 template ids, in the order of the v3 header fields (HDR_TOK_ENDOFTEXT ..)
 mc_tok_default:

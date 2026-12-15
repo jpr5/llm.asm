@@ -591,14 +591,24 @@ matmul_q4k_range_x:
 
 // matmul_q8_0_range branches here when q8_wtype != 0 (plain kernels: every
 // build except the run-time selection build). w16 = q8_wtype. Prompt chunks
-// (q8b_n not 0): the kernel's _x entry through q8b_plain.
+// (q8b_n not 0): the kernel's _x entry through q8b_plain. Weight types 3 and
+// 4 (Q6_K rows kept for generating) read W's Q8_0 rows while a prompt is
+// read (Q6ROUTE, as the run-time selection build's dispatcher does), so
+// every build gives exact mode's bytes.
         .type q4_plain_dispatch, %function
 q4_plain_dispatch:
         cmp     w16, #5
         b.eq    mxf4_dispatch                     // MXFP4 rows (mx.inc)
         cmp     w16, #3
+        b.lo    1f
+        .if     !Q8_RTSEL
+        Q6ROUTE                                 // a prompt: W's Q8_0 rows
+        cbnz    x9, q8_rows
+        cmp     w16, #3
+        .endif
         b.eq    q6_dispatch                     // Q6_K rows (q6k.inc)
-        b.hi    q6m_dispatch                    // q | k Q4_K + v Q6_K (q6k.inc)
+        b       q6m_dispatch                    // q | k Q4_K + v Q6_K (q6k.inc)
+1:
         .if     Q8B_PLAIN
         adrp    x17, q8b_n
         ldr     x17, [x17, :lo12:q8b_n]

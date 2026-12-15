@@ -1,19 +1,3 @@
-// Q6ROUTE: x9 = 1 when a matmul of weight type 3 or 4 (--fast-native: W the
-// Q8_0 matrix, g_q6w its Q6_K copy) reads W as Q8_0 rows: while a prompt is
-// read (g_q6pf, main.s mm_prompt_q6: the x86 engine's q8_prompt) and W has
-// Q8_0 rows (not the LM head: g_q6nq8). Else 0. Clobbers x9, x17 only.
-.macro  Q6ROUTE
-        mov     x9, #0
-        adrp    x17, g_q6pf
-        ldr     x17, [x17, :lo12:g_q6pf]
-        cbz     x17, 809f
-        adrp    x17, g_q6nq8
-        ldr     x17, [x17, :lo12:g_q6nq8]
-        cbnz    x17, 809f
-        mov     x9, #1
-809:
-.endm
-
 // ============================================================================
 // q8sel.inc -- run-time kernel selection (included by matmul.s in the
 // Q8_RTSEL=1 build, the default fast build; see DESIGN.md "Run-time kernel

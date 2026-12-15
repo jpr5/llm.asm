@@ -90,6 +90,24 @@
         .endm
         .endif
 
+// Q6ROUTE: x9 = 1 when a matmul of weight type 3 or 4 (W the Q8_0 matrix,
+// g_q6w its Q6_K copy: exact mode and --fast-native) reads W as Q8_0 rows:
+// while a prompt is read (g_q6pf, transformer.s mm_prompt_q6: the x86
+// engine's q8_prompt) and W has Q8_0 rows (not the LM head: g_q6nq8). Else
+// 0. Clobbers x9, x17 only. Used by every build's dispatcher (q8sel.inc,
+// q4.inc q4_plain_dispatch).
+.macro  Q6ROUTE
+        mov     x9, #0
+        adrp    x17, g_q6pf
+        ldr     x17, [x17, :lo12:g_q6pf]
+        cbz     x17, 809f
+        adrp    x17, g_q6nq8
+        ldr     x17, [x17, :lo12:g_q6nq8]
+        cbnz    x17, 809f
+        mov     x9, #1
+809:
+.endm
+
         .equ    Q8_MAX_K, 32768
         .ifndef TFB_PF_MAX
         .equ    TFB_PF_MAX, 128                 // prompt chunk, = constants.inc
@@ -374,6 +392,7 @@ matmul_q8_0_range:
         adrp    x16, q8_wtype
         ldr     w16, [x16, :lo12:q8_wtype]
         cbnz    w16, q4_plain_dispatch          // Q4_0 / Q4_K weights (q4.inc)
+q8_rows:                                        // (q4_plain_dispatch: a Q6_K matrix's Q8_0 rows)
         .if     Q8B_PLAIN
         adrp    x16, q8b_n
         ldr     x16, [x16, :lo12:q8b_n]
@@ -1381,6 +1400,7 @@ matmul_q8_0_range:
         adrp    x16, q8_wtype
         ldr     w16, [x16, :lo12:q8_wtype]
         cbnz    w16, q4_plain_dispatch          // Q4_0 / Q4_K weights (q4.inc)
+q8_rows:                                        // (q4_plain_dispatch: a Q6_K matrix's Q8_0 rows)
         .if     Q8_REPACK
         // W registered by q8_register (model weights, q8_bench)? -> the
         // interleaved copy. Table written before any thread starts, then

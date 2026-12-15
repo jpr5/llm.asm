@@ -7766,7 +7766,7 @@ gg_specials:
 
         .bss
         .balign 8
-g_gg_q6:        .skip   8                       // 1: fast mode keeps Q6_K rows (mm_mode_set)
+g_gg_q6:        .skip   8                       // 1: Q6_K matrices keep their rows (main.s mode_settle)
 g_gg_embq6:     .skip   8                       // ... the tied embedding / LM head is Q6_K rows
 g_gg_lmq6:      .skip   8                       // ... the untied LM head is Q6_K rows
 g_gg_q6any:     .skip   8                       // ... some matrix has them (tfb_setup)

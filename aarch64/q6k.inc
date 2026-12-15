@@ -1,16 +1,47 @@
 // ============================================================================
-// q6k.inc -- Q6_K rows in fast mode (--fast, --fast-prompt), included by
-// matmul.s. The arithmetic of shared/matmul_q6k.inc, the same bytes: per row
+// q6k.inc -- a GGUF file's Q6_K rows (--exact-q6, --fast-native), included by
+// matmul.s in every build. The arithmetic of shared/matmul_q6k.inc and
+// docs/EXACT.md "Q6_K", the same bytes: per row
 // and 32-weight block b of super-block s (b = 8s + i),
 //   T_b = sum of x * sc_j * (q - 32) over the block, exact (integer)
 //   F[b % 4] += float(T_b) * fl(d_s * xs_b)     (fused, in order of b)
 //   out = ((F0 + F1) + (F2 + F3)) + 0
 // Rows as the GGUF file has them: K / 256 blocks of 210 bytes (ql[128],
 // qh[64], 16 int8 scales, fp16 d).
+// The ARMv8.0 build (A64_PORTABLE) has no sdot: Q6DOT0 and Q6SUM16 take the
+// same integer lane totals with ARMv8.0 instructions (a code times an
+// activation is at most 63 * 127 and fits int16; pairs are summed in 32
+// bits), so its bytes are the other builds' (docs/EXACT.md).
 // ============================================================================
 
+// Q6DOT0 s: v\s = sdot(0, v14, v22) (lane i: bytes 4i .. 4i + 3). Clobbers
+// v15, v22 in the ARMv8.0 build.
+.macro  Q6DOT0 s
+        .ifdef A64_PORTABLE
+        smull   v15.8h, v14.8b, v22.8b
+        smull2  v22.8h, v14.16b, v22.16b
+        saddlp  v15.4s, v15.8h
+        saddlp  v22.4s, v22.8h
+        addp    v\s\().4s, v15.4s, v22.4s
+        .else
+        movi    v\s\().2d, #0
+        sdot    v\s\().4s, v14.16b, v22.16b
+        .endif
+.endm
 
-        .ifndef A64_PORTABLE
+// Q6SUM16: s1 = the sum of the 16 signed bytes of v0 (v29 = 1 bytes in the
+// sdot build). Clobbers v1.
+.macro  Q6SUM16
+        .ifdef A64_PORTABLE
+        saddlp  v1.8h, v0.16b
+        saddlp  v1.4s, v1.8h
+        .else
+        movi    v1.2d, #0
+        sdot    v1.4s, v0.16b, v29.16b          // sums of 4
+        .endif
+        addv    s1, v1.4s                       // sum of 16
+.endm
+
 // Q6SUB i, s: sub-block i (16 weights) of the half in v8-v13 (ql in v8-v11,
 // qh in v12-v13) at code offset \xoff: the codes q (0 .. 63) into v14, then
 // v\s = sdot(0, q, x). v15, v22 temps; v29 = 0x0F, v30 = 0x30 bytes.
@@ -47,8 +78,7 @@
         bit     v14.16b, v15.16b, v30.16b
         .endif
         ldr     q22, [x13, #\xoff]
-        movi    v\s\().2d, #0
-        sdot    v\s\().4s, v14.16b, v22.16b
+        Q6DOT0  \s
 .endm
 // Q6HALF h, scA, scB, out: half h (weights 128h .. 128h + 127) of the
 // super-block at x12 against the codes at x13: block totals T of blocks
@@ -114,9 +144,7 @@ q6v_range_x:
         mov     x10, x16
 3:
         ldr     q0, [x7, x9]
-        movi    v1.2d, #0
-        sdot    v1.4s, v0.16b, v29.16b          // sums of 4
-        addv    s1, v1.4s                       // sum of 16
+        Q6SUM16                                 // sum of 16
         shl     v1.4s, v1.4s, #5                // times 32
         str     s1, [x10], #4
         add     x9, x9, #16
@@ -341,6 +369,7 @@ q6m_dispatch:
 // straight into the lanes (q8il.inc il4sdot, q4il.inc), so there is no
 // reduction per block and no 6-bit unpack in the loop.
 // ============================================================================
+        .ifndef A64_PORTABLE
         .equ    Q6I_SB, 1096
         .equ    Q6I_BLK, 136
         .global q6_repack_rows, q6_unpack_row
@@ -675,18 +704,13 @@ q6_unpack_row:
         ret
         .size q6_unpack_row, . - q6_unpack_row
 
-        .else   // A64_PORTABLE: the ARMv8.0 exact build has no fast modes (no sdot here)
-        .type q6v_range, %function
-q6v_range:
-q6v_range_x:
-q6_dispatch:
-q6m_range:
-q6m_range_x:
-q6m_dispatch:
+        .else   // A64_PORTABLE: no q4il family, so no 4-row copy (it needs sdot by element)
+        .global q6_repack_rows, q6_unpack_row
+        .type q6_repack_rows, %function
 q6_repack_rows:
 q6_unpack_row:
         brk     #0
-        .size q6v_range, . - q6v_range
+        .size q6_repack_rows, . - q6_repack_rows
         .endif
 
 // ----------------------------------------------------------------------------

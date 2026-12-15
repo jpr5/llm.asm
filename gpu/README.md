@@ -60,7 +60,7 @@ GGUF OUT [LLM.CFG]` puts it on a GPT disk with `LLM.CFG`, the model as
 | layer | what | interface |
 |---|---|---|
 | platform | TIE's `x86/baremetal/platform`, the same objects as `make baremetal-x86`: UEFI entry, memory, page tables, PCI (ECAM or ports, and `pci_assign.asm`: memory BARs the firmware left unassigned, placed in the parent bridge's windows, as on EC2 g6 / g6e), console, clock, cores | `plat_*`, `pci_*`, `kputs`, ... (docs/BAREMETAL.md) |
-| NIC | TIE's x86 drivers (ENA, netvsc, virtio-net), unchanged; gVNIC exists on ARM only so far | `nic.asm` records |
+| NIC | TIE's x86 drivers (ENA, netvsc, virtio-net, and gVNIC, ported from ARM: all four queue formats; built, not yet run against a device or its model) | `nic.asm` records |
 | HTTP API | TIE's `http.asm` / `api.asm`: auth, limits, hardening | the engine interface |
 | GPU engine | `gpu/bm/engine.asm`: TIE's engine interface (`engine_load` .. `engine_step`): chat template, request loop, streaming, cancel, timing, sampling (TIE's CPU sampler, `shared/math.asm` `sample_top_p`, on the logits copied out of VRAM; temperature 0 is the GPU's argmax) | `engine_*` (docs/BAREMETAL.md) |
 | model engine + kernel pack | upstream's bare-metal Qwen3.5 engine (`00-engine/baremetal/qwen35`, the qwen35 host code and `kernels/<isa>/qwen35-moe`), linked as a relocatable blob (`gpu/bm/q35blob.ld`, upstream's `m3/m3_blob.py`) | upstream's `hal/llm_ops.inc` table (model side) and `bm_env` (its GPU calls) |

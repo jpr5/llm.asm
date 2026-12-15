@@ -290,7 +290,7 @@ api_vec:
     add     rax, rcx
     mov     [rel g_vreq + V_IN], rax
     mov     rax, [rel g_engine_info + EI_VOCAB]
-    test    rax, rax                    ; an engine without a vocabulary (echo): no such route
+    test    rax, rax                    ; an engine without a vocabulary (echo, the GPU engine): refused
     jz      .not_found
     mov     rax, [rel g_engine_info + EI_EOS]
     mov     [rel g_vreq + V_EOS], rax
@@ -537,7 +537,7 @@ api_vec:
 .no_model:
     FAIL    "model_not_found", "model", "this server does not serve that model", 404
 .not_found:
-    FAIL    "not_found", "", "no such route", 404
+    FAIL    "not_supported", "", "the served engine does not compute embeddings or rerank scores", 404
 .fail:
     lea     rsi, [rel s_t_invalid]      ; edi = status, rdx code, rcx param, r8 message
 .fail_typed:

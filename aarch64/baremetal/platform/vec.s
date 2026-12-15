@@ -294,7 +294,7 @@ api_vec:
         madd    x10, x9, x11, x10
         str     x10, [x22, #V_IN]
         ADRL    x9, g_engine_info               // an engine without a vocabulary (echo):
-        ldr     x10, [x9, #EI_VOCAB]            // no such route
+        ldr     x10, [x9, #EI_VOCAB]            // none (echo, a GPU engine): refused
         cbz     x10, .Lnot_found
         ldr     x10, [x9, #EI_EOS]
         str     x10, [x22, #V_EOS]
@@ -515,7 +515,7 @@ api_vec:
 .Lno_model:
         FAIL    "model_not_found", "model", "this server does not serve that model", 404
 .Lnot_found:
-        FAIL    "not_found", "", "no such route", 404
+        FAIL    "not_supported", "", "the served engine does not compute embeddings or rerank scores", 404
 .Lfail: ADRL    x1, s_t_invalid                 // w0 = status, x2 code, x3 param, x4 message
 .Lfail_typed:
         bl      vec_fail

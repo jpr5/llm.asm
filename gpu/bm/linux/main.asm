@@ -1,0 +1,540 @@
+; ============================================================================
+; gpu/bm/linux/main.asm -- the Linux (NVRM) host of TIE's op-interface model
+; engine: the same objects as the bare-metal blob (families/qwen3.asm, the op
+; runtime, the sm86 pack, upstream's GGUF reader and tokenizer), with
+; upstream's nvrm.o (NVIDIA's kernel driver through its ioctls, unmodified)
+; as the family's data path. A test and benchmark harness for a Linux GPU
+; box; the product path is the bare-metal image.
+;
+;   tieq3 MODEL.gguf ids FILE N    prompt ids from FILE (decimal, any
+;                                  separators): prefill, then N greedy
+;                                  tokens; prints GEN_TOKENS and the text
+;   tieq3 MODEL.gguf bench PP TG R prefill of PP tokens and TG decoded
+;                                  tokens, R runs, tok/s each (stderr)
+; ============================================================================
+bits 64
+default rel
+
+%define QE_SIZE         240
+%define QE_GGUF_BASE    0
+%define QE_GGUF_SIZE    8
+%define QE_GPU_ALLOC    16
+%define QE_GPU_DMA      24
+%define QE_GPU_SUBMIT   32
+%define QE_GPU_WAIT     40
+%define QE_GPU_QMD      48
+%define QE_EMIT         56
+%define QE_VRAM_FREE    152
+%define QE_NET_POLL     160
+%define QE_LLM_OPS      208
+%define LO_RESET        0
+%define LO_ENCODE       8
+%define LO_PIECE        16
+%define LO_PREFILL      24
+%define LO_HEAD         32
+%define LO_STEP         40
+%define LO_INFO         56
+%define MAX_IDS         65536
+
+extern gpu_init, gpu_alloc, gpu_dma_copy, gpu_submit_compute, gpu_wait_u64
+extern gpu_fill_qmd_base
+extern sys_openat_ro, sys_fstat, sys_mmap_file, sys_clock_ns, sys_exit_group
+extern write_cstr, write_u64, parse_u64, sys_write_all
+extern tie_qwen3_entry
+
+global _start
+
+section .text
+_start:
+    mov rbp,rsp
+    and rsp,-16
+    mov rax,[rbp]
+    mov [rel argc],rax
+    lea rax,[rbp+8]
+    mov [rel argv],rax
+    cmp qword [rel argc],5
+    jb usage
+    ; the model, mapped
+    mov rax,[rel argv]
+    mov rdi,[rax+8]
+    call sys_openat_ro
+    test rax,rax
+    js no_model
+    mov r12,rax
+    mov rdi,r12
+    lea rsi,[rel statbuf]
+    call sys_fstat
+    mov r13,[rel statbuf+48]
+    mov rdi,r13
+    mov rsi,r12
+    call sys_mmap_file
+    test rax,rax
+    js no_model
+    mov [rel env+QE_GGUF_BASE],rax
+    mov [rel env+QE_GGUF_SIZE],r13
+    ; the GPU, or (a command starting "null") no GPU: host memory, copies,
+    ; launches that do nothing -- every host path, off a GPU
+    mov rax,[rel argv]
+    mov rax,[rax+16]
+    cmp dword [rax],'null'
+    jne .gpu
+    add qword [rel argv],0              ; (the command's tail is parsed below)
+    mov byte [rel nullfam],1
+    lea rax,[rel null_alloc]
+    mov [rel env+QE_GPU_ALLOC],rax
+    lea rax,[rel null_dma]
+    mov [rel env+QE_GPU_DMA],rax
+    lea rax,[rel null_submit]
+    mov [rel env+QE_GPU_SUBMIT],rax
+    lea rax,[rel null_wait]
+    mov [rel env+QE_GPU_WAIT],rax
+    jmp .fam
+.gpu:
+    xor edi,edi
+    call gpu_init
+    test rax,rax
+    js no_gpu
+    lea rax,[rel gpu_alloc]
+    mov [rel env+QE_GPU_ALLOC],rax
+    lea rax,[rel gpu_dma_copy]
+    mov [rel env+QE_GPU_DMA],rax
+    lea rax,[rel gpu_submit_compute]
+    mov [rel env+QE_GPU_SUBMIT],rax
+    lea rax,[rel wait_timed]
+    mov [rel env+QE_GPU_WAIT],rax
+.fam:
+    lea rax,[rel gpu_fill_qmd_base]
+    mov [rel env+QE_GPU_QMD],rax
+    lea rax,[rel emit]
+    mov [rel env+QE_EMIT],rax
+    mov rax,21 << 30                    ; A10G: 24 GB, about 22 free
+    mov [rel env+QE_VRAM_FREE],rax
+    mov qword [rel env+QE_NET_POLL],0
+    lea rax,[rel ops]
+    mov [rel env+QE_LLM_OPS],rax
+    call sys_clock_ns
+    mov r14,rax
+    lea rdi,[rel env]
+    call tie_qwen3_entry
+    test rax,rax
+    jnz load_fail
+    call sys_clock_ns
+    sub rax,r14
+    xor edx,edx
+    mov ecx,1000000
+    div rcx
+    mov r15,rax
+    mov edi,2
+    lea rsi,[rel s_load]
+    call write_cstr
+    mov rsi,r15
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_ms_nl]
+    call write_cstr
+    mov rax,[rel argv]
+    mov rax,[rax+16]
+    cmp byte [rel nullfam],0
+    je .cmd
+    add rax,4                           ; "nullids" / "nullbench"
+.cmd:
+    cmp dword [rax],'benc'
+    je bench
+    cmp word [rax],'id'
+    je ids
+    jmp usage
+
+; wait_timed(rdi = u64 pointer, rsi = target) -> eax 1, or 0 after 30 s (nvrm's
+; gpu_wait_u64 spins without end; a faulted launch would hang the program)
+wait_timed:
+    push rbx
+    push r12
+    push r13
+    mov rbx,rdi
+    mov r12,rsi
+    call sys_clock_ns
+    mov r13,rax
+.l: mov ecx,4096
+.s: mov rax,[rbx]
+    cmp rax,r12
+    jae .ok
+    pause
+    dec ecx
+    jnz .s
+    call sys_clock_ns
+    sub rax,r13
+    mov rcx,30000000000
+    cmp rax,rcx
+    jb .l
+    xor eax,eax
+    jmp .r
+.ok:
+    lfence
+    mov eax,1
+.r: pop r13
+    pop r12
+    pop rbx
+    ret
+
+; the null family
+null_alloc:                             ; (bytes, flags) -> zeroed host memory
+    extern sys_mmap_anon
+    jmp sys_mmap_anon
+null_dma:                               ; (dst, src, bytes)
+    mov rcx,rdx
+    rep movsb
+    mov eax,1
+    ret
+null_submit:
+    ret
+null_wait:
+    mov eax,1
+    ret
+
+; ---------------------------------------------------------------------------
+ids:
+    mov rax,[rel argv]
+    mov rdi,[rax+24]
+    call sys_openat_ro
+    test rax,rax
+    js usage
+    mov r12,rax
+    mov rdi,r12
+    lea rsi,[rel statbuf]
+    call sys_fstat
+    mov r13,[rel statbuf+48]
+    mov rdi,r13
+    mov rsi,r12
+    call sys_mmap_file
+    test rax,rax
+    js usage
+    ; decimal numbers, any separators
+    mov rsi,rax
+    lea r8,[rax+r13]
+    xor ebx,ebx                         ; count
+.num:
+    cmp rsi,r8
+    jae .parsed
+    movzx eax,byte [rsi]
+    sub eax,'0'
+    cmp eax,9
+    jbe .digits
+    inc rsi
+    jmp .num
+.digits:
+    xor ecx,ecx
+.d: cmp rsi,r8
+    jae .put
+    movzx eax,byte [rsi]
+    sub eax,'0'
+    cmp eax,9
+    ja .put
+    imul ecx,ecx,10
+    add ecx,eax
+    inc rsi
+    jmp .d
+.put:
+    lea rax,[rel idbuf]
+    mov [rax+rbx*4],ecx
+    inc ebx
+    cmp ebx,MAX_IDS
+    jb .num
+.parsed:
+    mov [rel nids],rbx
+    mov rax,[rel argv]
+    mov rdi,[rax+32]
+    call parse_u64
+    mov [rel ngen],rax
+    call [rel ops+LO_RESET]
+    call sys_clock_ns
+    mov r14,rax
+    lea rdi,[rel idbuf]
+    mov rsi,[rel nids]
+    call [rel ops+LO_PREFILL]
+    call [rel ops+LO_HEAD]
+    mov r15d,eax
+    call sys_clock_ns
+    sub rax,r14
+    mov [rel t_pf],rax
+    xor ebx,ebx
+    call sys_clock_ns
+    mov r14,rax
+.gen:
+    lea rax,[rel genbuf]
+    mov [rax+rbx*4],r15d
+    inc rbx
+    cmp rbx,[rel ngen]
+    jae .gen_done
+    mov edi,r15d
+    call [rel ops+LO_STEP]
+    mov r15d,eax
+    jmp .gen
+.gen_done:
+    call sys_clock_ns
+    sub rax,r14
+    mov [rel t_dec],rax
+    mov [rel ngot],rbx
+    ; GEN_TOKENS:a,b,c
+    mov edi,1
+    lea rsi,[rel s_gen]
+    call write_cstr
+    xor r12d,r12d
+.pi:
+    cmp r12,[rel ngot]
+    jae .pd
+    test r12,r12
+    jz .nc
+    mov edi,1
+    lea rsi,[rel s_comma]
+    call write_cstr
+.nc:
+    lea rax,[rel genbuf]
+    mov esi,[rax+r12*4]
+    mov edi,1
+    call write_u64
+    inc r12
+    jmp .pi
+.pd:
+    mov edi,1
+    lea rsi,[rel s_nl]
+    call write_cstr
+    xor r12d,r12d
+.pt:
+    cmp r12,[rel ngot]
+    jae .ptd
+    lea rax,[rel genbuf]
+    mov edi,[rax+r12*4]
+    call [rel ops+LO_PIECE]
+    mov rsi,rax
+    mov edi,1
+    call sys_write_all
+    inc r12
+    jmp .pt
+.ptd:
+    mov edi,1
+    lea rsi,[rel s_nl]
+    call write_cstr
+    ; timings
+    mov edi,2
+    lea rsi,[rel s_pf]
+    call write_cstr
+    mov rsi,[rel nids]
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_tok_in]
+    call write_cstr
+    mov rax,[rel t_pf]
+    xor edx,edx
+    mov ecx,1000
+    div rcx
+    mov rsi,rax
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_us_dec]
+    call write_cstr
+    mov rsi,[rel ngot]
+    dec rsi
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_tok_in]
+    call write_cstr
+    mov rax,[rel t_dec]
+    xor edx,edx
+    mov ecx,1000
+    div rcx
+    mov rsi,rax
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_us_nl]
+    call write_cstr
+    xor edi,edi
+    call sys_exit_group
+
+; ---------------------------------------------------------------------------
+; bench PP TG R: R x (reset, prefill PP ids, head, TG steps); times in us
+bench:
+    mov rax,[rel argv]
+    mov rdi,[rax+24]
+    call parse_u64
+    mov [rel nids],rax
+    mov rax,[rel argv]
+    cmp qword [rel argc],6
+    jb .one
+    mov rdi,[rax+32]
+    call parse_u64
+    mov [rel ngen],rax
+    mov rax,[rel argv]
+    mov rdi,[rax+40]
+    call parse_u64
+    mov [rel nrep],rax
+    jmp .fill
+.one:
+    mov rdi,[rax+32]
+    call parse_u64
+    mov [rel ngen],rax
+    mov qword [rel nrep],1
+.fill:
+    ; ids: a spread of ordinary tokens
+    xor ecx,ecx
+.f: cmp rcx,[rel nids]
+    jae .runs
+    mov eax,ecx
+    imul eax,eax,7919
+    xor edx,edx
+    mov r8d,30000
+    div r8d
+    add edx,1000
+    lea rax,[rel idbuf]
+    mov [rax+rcx*4],edx
+    inc rcx
+    jmp .f
+.runs:
+    cmp qword [rel nrep],0
+    je .end
+    dec qword [rel nrep]
+    call [rel ops+LO_RESET]
+    call sys_clock_ns
+    mov r14,rax
+    lea rdi,[rel idbuf]
+    mov rsi,[rel nids]
+    call [rel ops+LO_PREFILL]
+    call [rel ops+LO_HEAD]
+    mov r15d,eax
+    call sys_clock_ns
+    sub rax,r14
+    mov [rel t_pf],rax
+    call sys_clock_ns
+    mov r14,rax
+    xor ebx,ebx
+.st:
+    cmp rbx,[rel ngen]
+    jae .st_d
+    mov edi,r15d
+    call [rel ops+LO_STEP]
+    mov r15d,eax
+    inc rbx
+    jmp .st
+.st_d:
+    call sys_clock_ns
+    sub rax,r14
+    mov [rel t_dec],rax
+    mov edi,2
+    lea rsi,[rel s_bpp]
+    call write_cstr
+    mov rsi,[rel nids]
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_us]
+    call write_cstr
+    mov rax,[rel t_pf]
+    xor edx,edx
+    mov ecx,1000
+    div rcx
+    mov rsi,rax
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_btg]
+    call write_cstr
+    mov rsi,[rel ngen]
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_us]
+    call write_cstr
+    mov rax,[rel t_dec]
+    xor edx,edx
+    mov ecx,1000
+    div rcx
+    mov rsi,rax
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_nl]
+    call write_cstr
+    jmp .runs
+.end:
+    xor edi,edi
+    call sys_exit_group
+
+; emit(al): one console byte to stderr; keeps every register
+emit:
+    push rax
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r11
+    mov [rel ebyte],al
+    mov eax,1
+    mov edi,2
+    lea rsi,[rel ebyte]
+    mov edx,1
+    syscall
+    pop r11
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rax
+    ret
+
+usage:
+    lea rsi,[rel s_usage]
+    jmp die
+no_model:
+    lea rsi,[rel s_no_model]
+    jmp die
+no_gpu:
+    lea rsi,[rel s_no_gpu]
+    jmp die
+load_fail:
+    lea rsi,[rel s_load_fail]
+die:
+    mov edi,2
+    call write_cstr
+    mov edi,1
+    call sys_exit_group
+
+section .rodata
+s_usage:     db "usage: tieq3 MODEL.gguf ids FILE N | tieq3 MODEL.gguf bench PP TG [R]", 10, 0
+s_no_model:  db "tieq3: cannot map the model", 10, 0
+s_no_gpu:    db "tieq3: gpu_init failed", 10, 0
+s_load_fail: db "tieq3: the model engine did not start", 10, 0
+s_load:      db "tieq3: loaded in ", 0
+s_ms_nl:     db " ms", 10, 0
+s_gen:       db "GEN_TOKENS:", 0
+s_comma:     db ",", 0
+s_nl:        db 10, 0
+s_pf:        db "prefill ", 0
+s_tok_in:    db " tokens in ", 0
+s_us_dec:    db " us; decode ", 0
+s_us_nl:     db " us", 10, 0
+s_bpp:       db "bench: prefill ", 0
+s_us:        db " tokens us ", 0
+s_btg:       db "; decode ", 0
+
+section .bss
+alignb 16
+env:        resb QE_SIZE
+ops:        resq 8
+statbuf:    resb 144
+argc:       resq 1
+argv:       resq 1
+nids:       resq 1
+ngen:       resq 1
+ngot:       resq 1
+nrep:       resq 1
+t_pf:       resq 1
+t_dec:      resq 1
+ebyte:      resb 8
+nullfam:    resb 8
+alignb 16
+idbuf:      resd MAX_IDS
+genbuf:     resd MAX_IDS

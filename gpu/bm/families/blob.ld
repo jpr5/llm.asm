@@ -1,0 +1,35 @@
+/* blob.ld -- the op-interface model engine blob (families/qwen3.asm with the
+ * op runtime, the kernel pack and upstream's GGUF reader and tokenizer),
+ * laid out as q35blob.ld: a fixed base, code alone in its pages up to
+ * __tie_text_end, relocations kept (-q) for upstream's m3/m3_blob.py. */
+ENTRY(tie_qwen3_entry)
+SECTIONS
+{
+    . = 0x400000;
+    .text : {
+        *(.text.entry)
+        *(.text .text.*)
+    }
+    . = ALIGN(4096);
+    __tie_text_end = .;
+    .rodata : {
+        *(.rodata .rodata.*)
+    }
+    . = ALIGN(64);
+    .data : {
+        *(.data .data.*)
+    }
+    . = ALIGN(64);
+    __bss_start = .;
+    .bss : {
+        *(.bss .bss.*)
+        *(COMMON)
+    }
+    . = ALIGN(4096);
+    __bss_end = .;
+    /DISCARD/ : {
+        *(.comment)
+        *(.note.*)
+        *(.eh_frame*)
+    }
+}

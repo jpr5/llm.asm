@@ -30,6 +30,10 @@ default rel
     TIE_SKU 0x27b8, 3, k_tie_l4,   k_arch_sm89   ; NVIDIA L4 (AD104; AWS g6, GCP G2)
     TIE_SKU 0x26b9, 3, k_tie_l40s, k_arch_sm89   ; NVIDIA L40S (AD102; AWS g6e)
 %endmacro
+%macro NV_TIE_SMS 0
+    dd 0x27b8, 58                                ; L4: 29 TPCs x 2
+    dd 0x26b9, 142                               ; L40S: 71 TPCs x 2
+%endmacro
 %macro NV_TIE_NAMES 0
 k_tie_l4:       db ` GPU 0 :: NVIDIA L4 AD104 `, 0
 k_tie_l40s:     db ` GPU 0 :: NVIDIA L40S AD102 `, 0

@@ -16,6 +16,9 @@ default rel
 %macro NV_TIE_IDS 0
     TIE_SKU 0x2237, 3, k_tie_a10g, k_arch_sm86   ; NVIDIA A10G (GA102; AWS g5)
 %endmacro
+%macro NV_TIE_SMS 0
+    dd 0x2237, 80                                ; A10G: 40 TPCs x 2
+%endmacro
 %macro NV_TIE_NAMES 0
 k_tie_a10g:     db ` GPU 0 :: NVIDIA A10G GA102 `, 0
 %endmacro

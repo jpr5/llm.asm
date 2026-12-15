@@ -126,6 +126,9 @@ null_wait:
     ret
 null_fill_qmd:
     ret
+null_sm_count:                          ; no GPU: unknown
+    xor eax,eax
+    ret
 null_vram_free:
     mov rax,NULL_VRAM_BYTES
     ret
@@ -135,6 +138,7 @@ align 8
 gpu_family_null:
     dq k_family, k_isa, null_preload, null_boot
     dq null_alloc, null_dma_copy, null_submit, null_wait, null_fill_qmd, null_vram_free
+    dq null_sm_count
 k_family:   db "null", 0
 k_isa:      db "none", 0
 k_boot:     db "gpu: null family: no GPU, kernel launches do nothing (a test image)", 10, 0

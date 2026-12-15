@@ -93,6 +93,9 @@ text_end=$(sym __tie_text_end)
 # of the logits of the last token, the vocabulary size, and the temperature
 # word its decode path checks (gpu/bm/engine.asm, "Sampling")
 blobsyms="-DBLOB_LOGITS=$(sym logits) -DBLOB_VOCAB=$(sym vocab) -DBLOB_TEMP=$(sym temperature)"
+# and the GPU's SM count, which the GPU engine writes before the entry (the
+# kernel pack's stream-K GEMM grids)
+blobsyms="$blobsyms -DBLOB_SMS=$(sym gpu_sm_count)"
 
 # 2. the family adapter
 famflags=

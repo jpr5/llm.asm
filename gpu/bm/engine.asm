@@ -48,6 +48,9 @@
 %ifndef BLOB_LOGITS
 %error "BLOB_LOGITS, BLOB_VOCAB and BLOB_TEMP come from scripts/gpu/bm.sh"
 %endif
+%ifndef BLOB_SMS
+%error "BLOB_SMS (the model engine's gpu_sm_count) comes from scripts/gpu/bm.sh"
+%endif
 
 ; upstream's bm_env (qwen35/bm_qwen35_main.asm ENV_*)
 %define QE_GGUF_BASE    0
@@ -99,7 +102,7 @@
 
 %define ES_STACK        (16 << 20)      ; the engine's own stack
 %define MAX_GEN         8192
-%define DEF_CHUNK       64
+%define DEF_CHUNK       0               ; whole prompts (the model engine takes 512 a call)
 
 extern GPU_FAMILY
 extern plat_alloc, plat_alloc_low, plat_stack_alloc, plat_clock_ns, pt_set
@@ -146,11 +149,10 @@ engine_init:
     mov rax,[rbx+ENV_NAME]
     mov [rel g_file_name],rax
     ; engine= words: chunk=N, the most prompt tokens one prefill call takes
-    ; (0: the whole prompt). Default 64: on the A10G, upstream's qwen35 sm86
-    ; prefill gives wrong, run-to-run different results for the Qwen3.5-4B
-    ; when one call takes 172 tokens or more (115 and fewer are right; g5
-    ; boots 1 and 2); calls of 64 match TIE's CPU engine exactly, at the
-    ; same prefill speed (Q4_K prefill runs as per-token GEMVs on sm86).
+    ; (0: the whole prompt, the default). The k_rmsnorm_256 race that made
+    ; long calls wrong is fixed (2e212dc), and the prompt's projections run
+    ; as the kernel pack's GEMMs over the whole call (64-token calls were
+    ; 2.2x slower at 512 tokens on the A10G, Linux).
     mov qword [rel g_chunk],DEF_CHUNK
     mov rdi,[rbx+ENV_OPTIONS]
     call parse_options
@@ -225,6 +227,12 @@ engine_init:
     jmp .fix
 .fixed:
     mov [rel g_blob],r13
+    ; the GPU's enabled SMs (the family's GF_SM_COUNT, from GSP-RM) into the
+    ; model engine's gpu_sm_count: its stream-K GEMM grids are CTAs per SM
+    ; times this (0: it assumes 80)
+    lea rax,[rel GPU_FAMILY]
+    call [rax+GF_SM_COUNT]
+    mov [r13+BLOB_SMS],eax
     mov rdi,r13                         ; code: read/execute; the rest stays read/write
     lea rsi,[r13+BLOB_TEXT_END]
     mov edx,3                           ; PG_CODE (mmu.asm)

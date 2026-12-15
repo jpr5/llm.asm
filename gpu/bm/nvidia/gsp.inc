@@ -82,7 +82,7 @@ default rel
 %error "GSP_BYTES and GSP_CRC32 come from gpu/firmware.pins (scripts/gpu/bm.sh)"
 %endif
 
-extern kputc, plat_alloc, plat_map_mmio, pci_find, pci_bar, pci_bdf, acpi_find
+extern kputc, kputu, plat_alloc, plat_map_mmio, pci_find, pci_bar, pci_bdf, acpi_find
 extern pci_assign_bars, pci_enable
 extern efi_open, efi_pages_alloc, efi_puts
 
@@ -472,6 +472,7 @@ ga10x_boot:
     mov [ga_vram_va_cur],rax
     mov [ga_vram_va_mapped],rax
     say k_ready
+    call nv_query_sms
     xor eax,eax
     jmp .ret
 .no_fw:
@@ -662,11 +663,80 @@ ga10x_vram_free:
     sub rax,[m2_vram_cur]
     ret
 
+; ---------------------------------------------------------------------------
+; GF_SM_COUNT: the enabled SMs found at boot (nv_query_sms), 0 if unknown.
+; nv_query_sms asks GSP-RM, on the driver's own client and subdevice,
+; NV2080_CTRL_CMD_GR_GET_INFO_V2 (0x20801228, NVIDIA's ctrl2080gr.h, 528-byte
+; NV0080_CTRL_GR_GET_INFO_V2_PARAMS with the list inline) for
+; SHADER_PIPE_SUB_COUNT (0x09: enabled TPCs) and LITTER_NUM_SM_PER_TPC (0x20),
+; as the Linux engine does through NVRM. If GSP-RM refuses, the family's SKU
+; row (NV_TIE_SMS, by PCI device id) gives it; else 0.
+; ---------------------------------------------------------------------------
+ga10x_sm_count:
+    mov eax,[nv_sms]
+    ret
+
+nv_query_sms:
+    push rbx
+    lea rdi,[m2_params]
+    mov rcx,528
+    call m2_zero
+    mov dword [m2_params+0],2           ; grInfoListSize
+    mov dword [m2_params+4],0x09        ; SHADER_PIPE_SUB_COUNT
+    mov dword [m2_params+12],0x20       ; LITTER_NUM_SM_PER_TPC
+    mov edi,M2_H_CLIENT
+    mov esi,M2_H_SUBDEV
+    mov edx,0x20801228                  ; NV2080_CTRL_CMD_GR_GET_INFO_V2
+    lea rcx,[m2_params]
+    mov r8d,528
+    call m2_rm_control
+    test eax,eax
+    jz .sku
+    mov eax,[m2_params+8]
+    imul eax,[m2_params+16]
+    test eax,eax
+    jz .sku
+    cmp eax,1024
+    ja .sku
+    mov [nv_sms],eax
+    lea rbx,[k_sms_gsp]
+    jmp .say
+.sku:
+    lea rdx,[tie_gpu_sms]
+    mov ecx,[pci_list+4]
+    shr ecx,16                          ; device id
+.row:
+    mov eax,[rdx]
+    test eax,eax
+    jz .none
+    cmp eax,ecx
+    je .hit
+    add rdx,8
+    jmp .row
+.hit:
+    mov eax,[rdx+4]
+    mov [nv_sms],eax
+    lea rbx,[k_sms_sku]
+    jmp .say
+.none:
+    say k_sms_none
+    pop rbx
+    ret
+.say:
+    say k_sms
+    mov edi,[nv_sms]
+    call kputu
+    mov rdi,rbx
+    call puts
+    pop rbx
+    ret
+
 section .rodata
 align 8
 NV_TABLE:
     dq k_family, k_isa, ga10x_preload, ga10x_boot
     dq ga10x_alloc, m2_dma_copy, m2_submit_comp, m2_wait_u64, m2_fill_qmd_base, ga10x_vram_free
+    dq ga10x_sm_count
 k_family:       db NV_NAME, 0
 k_isa:          db NV_ISA, 0
 k_gsp_name:     db "GSP.DAT", 0
@@ -680,6 +750,10 @@ k_no_bar:       db "gpu: the GPU's BAR 0 or BAR 1 has no address (see the pci: l
 k_bad_fw:       db "gpu: GSP.DAT sections not as expected", 10, 0
 k_failed:       db "gpu: ", NV_NAME, " bring-up stopped (see above)", 10, 0
 k_ready:        db "gpu: ", NV_NAME, " ready: GSP-RM up, GMMU, compute and copy channels", 10, 0
+k_sms:          db "gpu: ", 0
+k_sms_gsp:      db " SMs (GSP-RM GR_GET_INFO_V2)", 10, 0
+k_sms_sku:      db " SMs (the family's SKU row; GSP-RM did not answer)", 10, 0
+k_sms_none:     db "gpu: SM count unknown (the model engine assumes 80)", 10, 0
 
 ; upstream's data (strings, tables, the PCI ID table) and the booter blobs
 section .data
@@ -700,6 +774,14 @@ tie_gpu_ids:
     dd 0, 0, 0, 0, 0, 0
     NV_TIE_NAMES
 k_tie_cloud:    db `(CLOUD VM)`, 0
+; enabled SMs of TIE's cloud SKUs (NV_TIE_SMS rows: dd device, SMs), used
+; only if GSP-RM does not answer GR_GET_INFO_V2
+align 4, db 0
+tie_gpu_sms:
+%ifmacro NV_TIE_SMS 0
+    NV_TIE_SMS
+%endif
+    dd 0, 0
 ; data.inc's NIC table names upstream's own NIC drivers, which TIE has no use for
 align 4, db 0
 e1000_ops:      dd 0, 0, 0, 0
@@ -716,3 +798,4 @@ ga_sys_end:         resq 1
 ga_vram_va_cur:     resq 1
 ga_vram_va_mapped:  resq 1
 ga10x_ids:          resw 64
+nv_sms:             resd 1

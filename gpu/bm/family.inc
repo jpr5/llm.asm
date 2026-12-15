@@ -24,4 +24,7 @@
 %define GF_FILL_QMD     64      ; (qmd, prog VA, prog bytes, cbuf0 VA, regs,
                                 ;   shared bytes; r10 = cbuf0 CPU pointer)
 %define GF_VRAM_FREE    72      ; () -> device memory bytes not yet handed out
-%define GF_SIZE         80
+%define GF_SM_COUNT     80      ; () -> eax = the GPU's enabled SMs after
+                                ;   GF_BOOT, 0 if unknown (the kernel pack's
+                                ;   stream-K GEMMs size their grids by it)
+%define GF_SIZE         88

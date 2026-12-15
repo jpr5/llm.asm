@@ -38,9 +38,10 @@ null_boot:
 ; virtio-rng-pci (1af4:1044: BAR1 4 KiB of MSI-X table, BAR4 a 64-bit
 ; prefetchable 16 KiB window of virtio registers) behind a pcie-root-port
 ; stands in for a GPU whose firmware left its BARs at zero, as EC2 g6 does.
-; Its memory BARs are cleared, placed again by pci_assign_bars, and a
-; register in BAR4 (common config: device_feature_select) is written and
-; read back at its new address.
+; Its memory BARs are cleared (NULL_PCI_ASSIGN_TEST=1; =2: BAR1 only, as EC2
+; g6e.2xlarge leaves the L40S's register BAR alone unassigned), placed again
+; by pci_assign_bars, and a register in BAR4 (common config:
+; device_feature_select) is written and read back at its address.
 extern pci_find, pci_bar, pci_assign_bars, plat_map_mmio, kputx
 assign_test:
     push rbx
@@ -54,8 +55,10 @@ assign_test:
     mov rbx,rax
     and word [rbx+4],~2                 ; decoding off, BARs forgotten
     mov dword [rbx+0x14],0
+%if NULL_PCI_ASSIGN_TEST != 2               ; 2: BAR4 keeps the firmware's address
     mov dword [rbx+0x20],0
     mov dword [rbx+0x24],0
+%endif
     lea rdi,[k_at_cleared]
     call kputs
     mov rdi,rbx
@@ -65,6 +68,11 @@ assign_test:
     call kputs
     mov rdi,r12
     call kputx
+    mov rdi,rbx
+    mov esi,1
+    call pci_bar
+    test rax,rax
+    jz .bad                             ; BAR1 placed
     mov rdi,rbx
     mov esi,4
     call pci_bar
@@ -133,7 +141,11 @@ k_boot:     db "gpu: null family: no GPU, kernel launches do nothing (a test ima
 %ifdef NULL_PCI_ASSIGN_TEST
 align 2
 k_testdev:  dw 0x1044, 0
+%if NULL_PCI_ASSIGN_TEST == 2
+k_at_cleared: db "assign test: virtio-rng BAR1 cleared, BAR4 left as the firmware set it", 10, 0
+%else
 k_at_cleared: db "assign test: virtio-rng BAR1 and BAR4 cleared", 10, 0
+%endif
 k_at_placed: db "assign test: pci_assign_bars -> ", 0
 k_at_bar2:  db 10, "assign test: BAR4 now ", 0
 k_at_ok:    db 10, "assign test: PASS: a BAR4 register written and read back at its new address", 10, 0

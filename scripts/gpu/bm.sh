@@ -116,7 +116,7 @@ EOF
 	gsp=$fw/gsp_ga10x.bin
 	famflags="-DGSP_BYTES=$(stat -c %s "$gsp") -DGSP_CRC32=0x$(python3 -c 'import sys,zlib; print("%08x" % zlib.crc32(open(sys.argv[1],"rb").read()))' "$gsp")"
 fi
-# BM_FAMFLAGS: test builds only (-DNULL_PCI_ASSIGN_TEST, gpu/bm/null/family.asm)
+# BM_FAMFLAGS: test builds only (-DNULL_PCI_ASSIGN_TEST=1 or 2, gpu/bm/null/family.asm)
 nasm -f elf64 $famflags ${BM_FAMFLAGS:-} -I"$top/gpu/bm/" -I"$bm/" "$top/gpu/bm/$dir/family.asm" -o "$out/family.o"
 
 # 3. the GPU engine, and the sampler of TIE's CPU engine (shared/math.asm:

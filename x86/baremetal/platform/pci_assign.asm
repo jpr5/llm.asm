@@ -17,9 +17,11 @@
 ; aligned inside its parent bridge's windows, largest first, first fit:
 ; prefetchable BARs in the prefetchable window (64-bit ones anywhere in it,
 ; 32-bit ones only while it lies below 4 GiB), the rest in the memory
-; window. I/O BARs are left alone. It does nothing for a function that has
-; any memory BAR assigned already, so it changes nothing on machines whose
-; firmware assigns them (EC2 g5, QEMU). As pci_bar_fix, it takes the
+; window. I/O BARs are left alone. BARs the firmware did assign stay where
+; they are and keep their ranges from the others (EC2 g6e.2xlarge assigns
+; the L40S's two 64-bit BARs but not its 32-bit register BAR). It does
+; nothing when every memory BAR slot holds an address, so it changes nothing
+; on machines whose firmware assigns them (EC2 g5, QEMU). As pci_bar_fix, it takes the
 ; function to be alone behind its bridge (the bridge's window is its own).
 ; It writes through the function's ECAM page: without an MCFG table there is
 ; no bridge to place under (bus 0 only), and it says so.
@@ -33,7 +35,8 @@ extern pci_bar, pci_bar_size, pci_bridge_of, pci_bdf, kputs, kputx
 
 %define PA_SIZE         0               ; per BAR, 32 bytes: bytes it decodes
 %define PA_INDEX        8               ; BAR index 0..5
-%define PA_FLAGS        16              ; 1: 64-bit, 2: prefetchable
+%define PA_FLAGS        16              ; 1: 64-bit, 2: prefetchable, 4: the firmware's (PA_FIXED)
+%define PA_FIXED        4
 %define PA_ADDR         24              ; placed address; -1 not yet, -2 does not fit
 
 section .text
@@ -53,7 +56,7 @@ pci_assign_bars:
     mov     al, [rbx + 0x0E]
     and     al, 0x7F
     jnz     .none                       ; type 0 headers only
-    ; a memory BAR assigned already: the firmware did its part
+    ; every memory BAR slot holding an address: the firmware did its part
     xor     r12d, r12d
 .chk:
     mov     eax, [rbx + 0x10 + r12 * 4]
@@ -63,7 +66,8 @@ pci_assign_bars:
     mov     esi, r12d
     call    pci_bar
     test    rax, rax
-    jnz     .none
+    jz      .size                       ; one without: size them all
+.chk_half:
     mov     eax, [rbx + 0x10 + r12 * 4]
     and     eax, 6
     cmp     eax, 4
@@ -73,9 +77,13 @@ pci_assign_bars:
     inc     r12d
     cmp     r12d, 6
     jb      .chk
+    jmp     .none
 
-    ; size them (pci_bar_size: decoding off while probed)
+    ; size them (pci_bar_size: decoding off while probed). A BAR the firmware
+    ; did assign stays where it is (PA_FIXED) and keeps its range from the others.
+.size:
     mov     qword [rel g_pa_n], 0
+    mov     qword [rel g_pa_free], 0
     xor     r12d, r12d
 .sz:
     cmp     r12d, 6
@@ -108,6 +116,21 @@ pci_assign_bars:
     mov     [rdx + PA_FLAGS], rcx
     mov     qword [rdx + PA_ADDR], -1
     inc     qword [rel g_pa_n]
+    mov     rdi, rbx
+    mov     esi, r12d
+    call    pci_bar
+    mov     rcx, [rel g_pa_n]
+    dec     rcx
+    shl     rcx, 5
+    lea     rdx, [rel g_pa]
+    add     rdx, rcx
+    test    rax, rax
+    jz      .unassigned
+    mov     [rdx + PA_ADDR], rax
+    or      qword [rdx + PA_FLAGS], PA_FIXED
+    jmp     .sz_half
+.unassigned:
+    inc     qword [rel g_pa_free]
 .sz_half:
     mov     eax, r13d
     and     eax, 6
@@ -118,8 +141,8 @@ pci_assign_bars:
     inc     r12d
     jmp     .sz
 .sized:
-    cmp     qword [rel g_pa_n], 0
-    je      .none                       ; no memory BAR at all
+    cmp     qword [rel g_pa_free], 0
+    je      .none                       ; every implemented memory BAR has an address
 
     ; the parent bridge's windows
     mov     rdi, rbx
@@ -273,6 +296,8 @@ pci_assign_bars:
     shl     r14, 5
     lea     rax, [rel g_pa]
     add     r14, rax
+    test    byte [r14 + PA_FLAGS], PA_FIXED
+    jnz     .wn                         ; the firmware's
     mov     rcx, [r14 + PA_INDEX]
     mov     rax, [r14 + PA_ADDR]
     cmp     rax, -2
@@ -338,5 +363,6 @@ pci_assign_bars:
 section .bss
 alignb 8
 g_pa_n:         resq 1
+g_pa_free:      resq 1                  ; of them, BARs without an address
 g_pa_win:       resq 4                  ; memory base, limit; prefetchable base, limit
 g_pa:           resb 32 * 6

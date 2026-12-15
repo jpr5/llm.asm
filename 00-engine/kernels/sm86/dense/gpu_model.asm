@@ -2217,7 +2217,7 @@ gpu_model_init:
     cmp     eax, QCLASS_Q6K
     jne     .dec_emb_alloc
     lea     rsi, [rel k_embed_q6_k]
-    mov     r8d, 32
+    mov     r8d, 40
 .dec_emb_alloc:
     mov     rdx, [rbx + CTX_DIM]
     add     rdx, 255
@@ -2943,7 +2943,7 @@ gpu_model_init:
     cmp     eax, QCLASS_Q6K
     jne     .bp_emb_alloc
     lea     rsi, [rel k_embed_batch_q6_k]
-    mov     r8d, 32
+    mov     r8d, 40
 .bp_emb_alloc:
     mov     rdx, [rbx + CTX_DIM]
     add     rdx, 255

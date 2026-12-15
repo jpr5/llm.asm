@@ -57,10 +57,13 @@ image() { # FAMILY GGUF OUT [CFG]
 if [ "${1:-}" = image ]; then shift; image "$@"; exit 0; fi
 
 fam=${1:-nvidia-ga10x}
+# family: adapter directory, its table, the kernel pack's directory, the
+# chip whose booter bindata NVIDIA's sources give (gpu/bm/<dir>/family.asm)
 case $fam in
 nvidia-ga10x) dir=ga10x table=gpu_family_ga10x isa=sm86 chip=GA102 ;;
+nvidia-ad10x) dir=ad10x table=gpu_family_ad10x isa=sm86 chip=AD102 ;;
 null)         dir=null table=gpu_family_null isa=sm86 chip= ;;
-*) echo "bm.sh: no family $fam (nvidia-ga10x, null)" >&2; exit 2 ;;
+*) echo "bm.sh: no family $fam (nvidia-ga10x, nvidia-ad10x, null)" >&2; exit 2 ;;
 esac
 out=$top/build/gpu/bm/$fam
 src=$top/build/gpu/bm-src
@@ -79,13 +82,21 @@ q=$bm/qwen35/build
 ld -static -nostdlib -q -z noexecstack -T "$top/gpu/bm/q35blob.ld" -o "$out/q35.elf" \
 	"$q/bm_qwen35_main.o" "$q/kernels.o" "$q/math.o" "$q/tokenizer.o" "$q/pretok.o"
 python3 "$bm/m3/m3_blob.py" "$out/q35.elf" "$out/q35.blob"
+sym() { # offset of a symbol of the blob from its base
+	_a=$(nm "$out/q35.elf" | awk -v s="$1" '$3 == s { print $1; exit }')
+	[ -n "$_a" ] || { echo "bm.sh: the model engine has no symbol $1" >&2; exit 1; }
+	echo $(( 0x$_a - 0x$base ))
+}
 base=$(nm "$out/q35.elf" | awk '$3 == "bm_qwen35_entry" { print $1 }')
-tend=$(nm "$out/q35.elf" | awk '$3 == "__tie_text_end" { print $1 }')
-text_end=$(( 0x$tend - 0x$base ))
+text_end=$(sym __tie_text_end)
+# what the GPU engine's sampler reads in the model engine: the VRAM address
+# of the logits of the last token, the vocabulary size, and the temperature
+# word its decode path checks (gpu/bm/engine.asm, "Sampling")
+blobsyms="-DBLOB_LOGITS=$(sym logits) -DBLOB_VOCAB=$(sym vocab) -DBLOB_TEMP=$(sym temperature)"
 
 # 2. the family adapter
 famflags=
-if [ "$dir" = ga10x ]; then
+if [ "$dir" != null ]; then
 	sh "$top/scripts/gpu/firmware.sh" fetch
 	read -r url n h <<EOF
 $(awk '$1 == "source" { print $2, $3, $4 }' "$pins")
@@ -103,13 +114,16 @@ EOF
 	tar -xzf "$tgz" -C "$bm/build"
 	(cd "$bm" && python3 tests/extract_ga102_blobs.py "build/open-gpu-kernel-modules-$version" build/ga102_blobs.inc $chip)
 	gsp=$fw/gsp_ga10x.bin
-	famflags="-DGSP_BYTES=$(stat -c %s "$gsp") -DGSP_CRC32=0x$(python3 -c 'import sys,zlib; print("%08x" % zlib.crc32(open(sys.argv[1],"rb").read()))' "$gsp") -DGPU_TARGET_GA10X"
+	famflags="-DGSP_BYTES=$(stat -c %s "$gsp") -DGSP_CRC32=0x$(python3 -c 'import sys,zlib; print("%08x" % zlib.crc32(open(sys.argv[1],"rb").read()))' "$gsp")"
 fi
-nasm -f elf64 $famflags -I"$top/gpu/bm/" -I"$bm/" "$top/gpu/bm/$dir/family.asm" -o "$out/family.o"
+# BM_FAMFLAGS: test builds only (-DNULL_PCI_ASSIGN_TEST, gpu/bm/null/family.asm)
+nasm -f elf64 $famflags ${BM_FAMFLAGS:-} -I"$top/gpu/bm/" -I"$bm/" "$top/gpu/bm/$dir/family.asm" -o "$out/family.o"
 
-# 3. the GPU engine
+# 3. the GPU engine, and the sampler of TIE's CPU engine (shared/math.asm:
+#    sample_top_p, the same temperature / top-p / xorshift64* sampling)
 nasm -f elf64 -I"$top/x86/baremetal/platform/" -I"$top/gpu/bm/" -DGPU_FAMILY=$table \
-	-DBLOB_FILE="'$out/q35.blob'" -DBLOB_TEXT_END=$text_end "$top/gpu/bm/engine.asm" -o "$out/engine.o"
+	-DBLOB_FILE="'$out/q35.blob'" -DBLOB_TEXT_END=$text_end $blobsyms "$top/gpu/bm/engine.asm" -o "$out/engine.o"
+nasm -f elf64 -I"$top/shared/" "$top/shared/math.asm" -o "$out/math.o"
 
 # 4. TIE's platform objects, as make baremetal-x86 builds them, and the image
 make -s -C "$top" baremetal-x86 > /dev/null
@@ -117,7 +131,7 @@ plat=$(sed -n 's/^BMX_PLAT_SRC := //p' "$top/Makefile")
 objs=
 for o in $plat; do objs="$objs $top/build/x86/bm/platform/$o.o"; done
 ld -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
-	-T "$top/x86/baremetal/platform/link.ld" $objs "$out/engine.o" "$out/family.o" -o "$out/image.elf"
+	-T "$top/x86/baremetal/platform/link.ld" $objs "$out/engine.o" "$out/math.o" "$out/family.o" -o "$out/image.elf"
 objcopy -O binary "$out/image.elf" "$out/BOOTX64.EFI"
 truncate -s %4096 "$out/BOOTX64.EFI"
 echo "bm: $out/BOOTX64.EFI ($fam, $(stat -c %s "$out/BOOTX64.EFI") bytes, sha256 $(sha "$out/BOOTX64.EFI"))"

@@ -18,10 +18,23 @@
 ; streaming, cancel and timing are this file's, as for TIE's other engines;
 ; the HTTP API, auth and limits are TIE's platform, unchanged.
 ;
-; Not yet: sampling (temperature is ignored: greedy; the llm_ops table has
-; no sampler), SCORE / POINT, more than one request at a time (one slot),
-; dense Qwen3 (upstream's dense engine blob speaks m3_env; a second model
-; engine behind the same family table).
+; Sampling: temperature 0 is greedy, the GPU's own argmax (llm_ops returns
+; it). Above 0 the logits of the last position (VRAM, written by the model
+; engine's LM head before its argmax) are copied to coherent system memory
+; and drawn from by TIE's CPU engine's own sampler, shared/math.asm
+; sample_top_p, as TIE's CPU engine does: probabilities of logits/temp,
+; top-p, xorshift64* seeded per request (seed 0 counts as 1), no top-k.
+; The model engine exposes no logits call, so the build reads three of its
+; symbols (scripts/gpu/bm.sh: logits, vocab, temperature) and this file
+; reads them at those offsets from the blob's base.
+;
+; Requests run one at a time (one slot): the platform's API queues the others
+; (queue= in LLM.CFG) and starts each when the slot is free.
+;
+; Not yet: SCORE / POINT (embeddings, rerank: the API answers that the route
+; is not served, as for an engine without a vocabulary), structured output
+; (refused with a clear error), dense Qwen3 (upstream's dense engine blob
+; speaks m3_env; a second model engine behind the same family table).
 ; ============================================================================
 %include "bm.inc"
 %include "family.inc"
@@ -31,6 +44,9 @@
 %endif
 %ifndef BLOB_FILE
 %error "BLOB_FILE and BLOB_TEXT_END come from scripts/gpu/bm.sh"
+%endif
+%ifndef BLOB_LOGITS
+%error "BLOB_LOGITS, BLOB_VOCAB and BLOB_TEMP come from scripts/gpu/bm.sh"
 %endif
 
 ; upstream's bm_env (qwen35/bm_qwen35_main.asm ENV_*)
@@ -88,6 +104,7 @@
 extern GPU_FAMILY
 extern plat_alloc, plat_alloc_low, plat_stack_alloc, plat_clock_ns, pt_set
 extern kputs, kputc, kputu, kputx
+extern sample_top_p
 
 section .text
 global engine_load, engine_init, engine_info, engine_generate
@@ -239,6 +256,32 @@ engine_init:
     test rax,rax
     jz .no_mem
     mov [rel g_ids],rax
+    ; the sampler's buffers: the logits' copy in coherent system memory (the
+    ; copy engine writes it), the probabilities in host memory
+    mov rax,[rel g_blob]
+    mov rax,[rax+BLOB_VOCAB]
+    mov [rel g_vocab],rax
+    lea rdi,[rax*4+4095]
+    and rdi,-4096
+    mov esi,2
+    lea rax,[rel GPU_FAMILY]
+    mov rax,[rax+GF_ALLOC]
+    call call_es
+    test rax,rax
+    jz .no_sampler
+    mov r15,rax
+    mov rdi,[rel g_vocab]
+    shl rdi,2
+    call plat_alloc
+    test rax,rax
+    jz .no_sampler
+    mov [rel g_probs],rax
+    mov [rel g_lhost],r15
+    jmp .sampler
+.no_sampler:
+    lea rdi,[rel s_no_sampler]
+    call kputs
+.sampler:
     lea rdi,[rel s_ready]
     call kputs
     mov rdi,[rel g_info+LI_NAME]
@@ -514,6 +557,26 @@ engine_start:
     jne .again
     cmp dword [rbx+GR_KIND],0
     jne .bad
+    cmp dword [rbx+GR_GKIND],0
+    jne .no_schema
+    ; sampling (the API gives temperature 0..2, top_p in (0, 1] and a seed)
+    mov eax,[rbx+GR_TEMP]
+    mov [rel g_temp],eax
+    mov eax,[rbx+GR_TOP_P]
+    mov [rel g_topp],eax
+    mov rax,[rbx+GR_SEED]
+    test rax,rax
+    jnz .seed
+    mov eax,1                           ; xorshift64* needs a state other than 0
+.seed:
+    mov [rel g_rng],rax
+    mov byte [rel g_sample],0
+    test dword [rel g_temp],0x7fffffff
+    jz .greedy
+    cmp qword [rel g_lhost],0
+    je .no_sampling
+    mov byte [rel g_sample],1
+.greedy:
     mov dword [rbx+GR_DONE],0
     mov dword [rbx+GR_STATUS],GEN_OK
     mov qword [rbx+GR_ERRMSG],0
@@ -575,6 +638,11 @@ engine_start:
     jc .too_long
     ENC_LIT r_nl2
 .prompt:
+    ; the model engine's decode path takes its single-token graph (logits
+    ; whole in VRAM) whenever its temperature word is not 0
+    mov rax,[rel g_blob]
+    movzx ecx,byte [rel g_sample]
+    mov [rax+BLOB_TEMP],ecx
     mov [rel g_req],rbx
     mov byte [rel g_cancel],0
     mov qword [rel g_ngen],0
@@ -604,6 +672,10 @@ engine_start:
 .pf_done:
     mov rax,[rel g_ops+LO_HEAD]
     call call_es
+    cmp byte [rel g_sample],0
+    je .pf_tok
+    call sample_tok
+.pf_tok:
     mov [rel g_tok],eax
     call plat_clock_ns
     sub rax,r14
@@ -617,6 +689,16 @@ engine_start:
     jmp .ret
 .bad:
     lea rax,[rel s_bad_kind]
+    mov [rbx+GR_ERRMSG],rax
+    mov eax,GEN_BAD_REQUEST
+    jmp .ret
+.no_schema:
+    lea rax,[rel s_no_schema]
+    mov [rbx+GR_ERRMSG],rax
+    mov eax,GEN_BAD_SCHEMA
+    jmp .ret
+.no_sampling:
+    lea rax,[rel s_no_sampling]
     mov [rbx+GR_ERRMSG],rax
     mov eax,GEN_BAD_REQUEST
     jmp .ret
@@ -677,6 +759,10 @@ engine_step:
     mov edi,r13d
     mov rax,[rel g_ops+LO_STEP]
     call call_es
+    cmp byte [rel g_sample],0
+    je .step_tok
+    call sample_tok
+.step_tok:
     mov [rel g_tok],eax
     call plat_clock_ns
     sub rax,r12
@@ -698,6 +784,30 @@ engine_step:
     pop r13
     pop r12
     pop rbx
+    ret
+
+; sample_tok() -> eax: the next token drawn from the logits of the last
+; position, copied out of VRAM, with TIE's CPU engine's sampler and this
+; request's temperature, top-p and generator state
+sample_tok:
+    sub rsp,8
+    mov rax,[rel g_blob]
+    mov rsi,[rax+BLOB_LOGITS]           ; VRAM address of the logits
+    mov rdi,[rel g_lhost]
+    mov rdx,[rel g_vocab]
+    shl rdx,2
+    lea rax,[rel GPU_FAMILY]
+    mov rax,[rax+GF_DMA_COPY]
+    call call_es
+    mov rdi,[rel g_lhost]
+    mov rsi,[rel g_probs]
+    mov rdx,[rel g_vocab]
+    movss xmm0,[rel g_temp]
+    movss xmm1,[rel g_topp]
+    lea rcx,[rel g_rng]
+    xor r9d,r9d                         ; no top-k, as TIE's CPU engine
+    call sample_top_p
+    add rsp,8
     ret
 
 ; engine_generate(rdi = request) -> GEN_*: the console's call, start then step
@@ -739,6 +849,9 @@ s_no_ops:       db "gpu engine: the model engine stopped before it was ready (se
 s_no_mem:       db "gpu engine: out of memory", 10, 0
 s_fw_bad:       db "the GPU's firmware could not be read (GSP.DAT)", 0
 s_bad_kind:     db "this engine only generates (no score or point requests)", 0
+s_no_schema:    db "structured output (response_format) is not supported by the GPU engine", 0
+s_no_sampling:  db "sampling (temperature above 0) is not available: the GPU engine had no memory for the logits at boot; use temperature 0", 0
+s_no_sampler:   db "gpu engine: no memory for the sampler's logits: only temperature 0 will be served", 10, 0
 align 16
 blob:           incbin BLOB_FILE
 
@@ -761,6 +874,13 @@ g_req:          resq 1
 g_ngen:         resq 1
 g_decode_ns:    resq 1
 g_chunk:        resq 1
+g_vocab:        resq 1
+g_lhost:        resq 1                  ; the logits' copy (coherent), or 0: no sampling
+g_probs:        resq 1
+g_rng:          resq 1
+g_temp:         resd 1
+g_topp:         resd 1
 g_tok:          resd 1
+g_sample:       resb 1
 g_cancel:       resb 1
 g_on_es:        resb 1

@@ -64,20 +64,17 @@ ghcr.io/jpr5/tie:server-qwen3-0.6b</code></pre>
       </p>
     </div>
 
-    <figure class="replay" aria-labelledby="replay-cap">
-      <div class="replay-head">
-        <p class="replay-title">Same 32 tokens, five kinds of CPU</p>
-        <button class="replay-again" type="button">Run again</button>
+    <figure class="ask" aria-labelledby="ask-cap">
+      <p class="ask-label">Ask it something</p>
+      <div class="cmd cmd-ask">
+        <pre tabindex="0"><code id="ask-cmd">curl localhost:8080/v1/chat/completions -d '
+{"messages": [{"role": "user", "content":
+  "Explain why the sky is blue, briefly."}]}'</code></pre>
+        <button class="copy" type="button" data-copy="ask-cmd">Copy</button>
       </div>
-      <p class="replay-sub">Qwen3-0.6B in exact mode, asked <q>Explain why the sky is blue, briefly.</q></p>
-      <ol class="replay-rows">
-        <li><span class="m-name">Graviton2 <span>c6g</span></span><span class="cells" aria-hidden="true"><i style="--i:0;--c:#f2c14e"></i><i style="--i:1;--c:#f1b84b"></i><i style="--i:2;--c:#f1af48"></i><i style="--i:3;--c:#f0a645"></i><i style="--i:4;--c:#f09d42"></i><i style="--i:5;--c:#ef943f"></i><i style="--i:6;--c:#ee8c40"></i><i style="--i:7;--c:#ec8442"></i><i style="--i:8;--c:#ea7b43"></i><i style="--i:9;--c:#e87345"></i><i style="--i:10;--c:#e76b46"></i><i style="--i:11;--c:#e3664e"></i><i style="--i:12;--c:#dd6357"></i><i style="--i:13;--c:#d86161"></i><i style="--i:14;--c:#d35e6b"></i><i style="--i:15;--c:#ce5b75"></i><i style="--i:16;--c:#c75b80"></i><i style="--i:17;--c:#c05d8d"></i><i style="--i:18;--c:#b95f99"></i><i style="--i:19;--c:#b261a6"></i><i style="--i:20;--c:#ab63b3"></i><i style="--i:21;--c:#a465be"></i><i style="--i:22;--c:#9d68c5"></i><i style="--i:23;--c:#966bcd"></i><i style="--i:24;--c:#8f6ed4"></i><i style="--i:25;--c:#8871dc"></i><i style="--i:26;--c:#8175e2"></i><i style="--i:27;--c:#797ae5"></i><i style="--i:28;--c:#727ee7"></i><i style="--i:29;--c:#6a83ea"></i><i style="--i:30;--c:#6388ec"></i><i style="--i:31;--c:#5b8def"></i></span><code class="m-hash">41844d28</code></li>
-        <li><span class="m-name">Graviton3 <span>c7g</span></span><span class="cells" aria-hidden="true"><i style="--i:0;--c:#f2c14e"></i><i style="--i:1;--c:#f1b84b"></i><i style="--i:2;--c:#f1af48"></i><i style="--i:3;--c:#f0a645"></i><i style="--i:4;--c:#f09d42"></i><i style="--i:5;--c:#ef943f"></i><i style="--i:6;--c:#ee8c40"></i><i style="--i:7;--c:#ec8442"></i><i style="--i:8;--c:#ea7b43"></i><i style="--i:9;--c:#e87345"></i><i style="--i:10;--c:#e76b46"></i><i style="--i:11;--c:#e3664e"></i><i style="--i:12;--c:#dd6357"></i><i style="--i:13;--c:#d86161"></i><i style="--i:14;--c:#d35e6b"></i><i style="--i:15;--c:#ce5b75"></i><i style="--i:16;--c:#c75b80"></i><i style="--i:17;--c:#c05d8d"></i><i style="--i:18;--c:#b95f99"></i><i style="--i:19;--c:#b261a6"></i><i style="--i:20;--c:#ab63b3"></i><i style="--i:21;--c:#a465be"></i><i style="--i:22;--c:#9d68c5"></i><i style="--i:23;--c:#966bcd"></i><i style="--i:24;--c:#8f6ed4"></i><i style="--i:25;--c:#8871dc"></i><i style="--i:26;--c:#8175e2"></i><i style="--i:27;--c:#797ae5"></i><i style="--i:28;--c:#727ee7"></i><i style="--i:29;--c:#6a83ea"></i><i style="--i:30;--c:#6388ec"></i><i style="--i:31;--c:#5b8def"></i></span><code class="m-hash">41844d28</code></li>
-        <li><span class="m-name">Graviton4 <span>c8g</span></span><span class="cells" aria-hidden="true"><i style="--i:0;--c:#f2c14e"></i><i style="--i:1;--c:#f1b84b"></i><i style="--i:2;--c:#f1af48"></i><i style="--i:3;--c:#f0a645"></i><i style="--i:4;--c:#f09d42"></i><i style="--i:5;--c:#ef943f"></i><i style="--i:6;--c:#ee8c40"></i><i style="--i:7;--c:#ec8442"></i><i style="--i:8;--c:#ea7b43"></i><i style="--i:9;--c:#e87345"></i><i style="--i:10;--c:#e76b46"></i><i style="--i:11;--c:#e3664e"></i><i style="--i:12;--c:#dd6357"></i><i style="--i:13;--c:#d86161"></i><i style="--i:14;--c:#d35e6b"></i><i style="--i:15;--c:#ce5b75"></i><i style="--i:16;--c:#c75b80"></i><i style="--i:17;--c:#c05d8d"></i><i style="--i:18;--c:#b95f99"></i><i style="--i:19;--c:#b261a6"></i><i style="--i:20;--c:#ab63b3"></i><i style="--i:21;--c:#a465be"></i><i style="--i:22;--c:#9d68c5"></i><i style="--i:23;--c:#966bcd"></i><i style="--i:24;--c:#8f6ed4"></i><i style="--i:25;--c:#8871dc"></i><i style="--i:26;--c:#8175e2"></i><i style="--i:27;--c:#797ae5"></i><i style="--i:28;--c:#727ee7"></i><i style="--i:29;--c:#6a83ea"></i><i style="--i:30;--c:#6388ec"></i><i style="--i:31;--c:#5b8def"></i></span><code class="m-hash">41844d28</code></li>
-        <li><span class="m-name">Intel Xeon <span>c7i</span></span><span class="cells" aria-hidden="true"><i style="--i:0;--c:#f2c14e"></i><i style="--i:1;--c:#f1b84b"></i><i style="--i:2;--c:#f1af48"></i><i style="--i:3;--c:#f0a645"></i><i style="--i:4;--c:#f09d42"></i><i style="--i:5;--c:#ef943f"></i><i style="--i:6;--c:#ee8c40"></i><i style="--i:7;--c:#ec8442"></i><i style="--i:8;--c:#ea7b43"></i><i style="--i:9;--c:#e87345"></i><i style="--i:10;--c:#e76b46"></i><i style="--i:11;--c:#e3664e"></i><i style="--i:12;--c:#dd6357"></i><i style="--i:13;--c:#d86161"></i><i style="--i:14;--c:#d35e6b"></i><i style="--i:15;--c:#ce5b75"></i><i style="--i:16;--c:#c75b80"></i><i style="--i:17;--c:#c05d8d"></i><i style="--i:18;--c:#b95f99"></i><i style="--i:19;--c:#b261a6"></i><i style="--i:20;--c:#ab63b3"></i><i style="--i:21;--c:#a465be"></i><i style="--i:22;--c:#9d68c5"></i><i style="--i:23;--c:#966bcd"></i><i style="--i:24;--c:#8f6ed4"></i><i style="--i:25;--c:#8871dc"></i><i style="--i:26;--c:#8175e2"></i><i style="--i:27;--c:#797ae5"></i><i style="--i:28;--c:#727ee7"></i><i style="--i:29;--c:#6a83ea"></i><i style="--i:30;--c:#6388ec"></i><i style="--i:31;--c:#5b8def"></i></span><code class="m-hash">41844d28</code></li>
-        <li><span class="m-name">AMD EPYC <span>c7a</span></span><span class="cells" aria-hidden="true"><i style="--i:0;--c:#f2c14e"></i><i style="--i:1;--c:#f1b84b"></i><i style="--i:2;--c:#f1af48"></i><i style="--i:3;--c:#f0a645"></i><i style="--i:4;--c:#f09d42"></i><i style="--i:5;--c:#ef943f"></i><i style="--i:6;--c:#ee8c40"></i><i style="--i:7;--c:#ec8442"></i><i style="--i:8;--c:#ea7b43"></i><i style="--i:9;--c:#e87345"></i><i style="--i:10;--c:#e76b46"></i><i style="--i:11;--c:#e3664e"></i><i style="--i:12;--c:#dd6357"></i><i style="--i:13;--c:#d86161"></i><i style="--i:14;--c:#d35e6b"></i><i style="--i:15;--c:#ce5b75"></i><i style="--i:16;--c:#c75b80"></i><i style="--i:17;--c:#c05d8d"></i><i style="--i:18;--c:#b95f99"></i><i style="--i:19;--c:#b261a6"></i><i style="--i:20;--c:#ab63b3"></i><i style="--i:21;--c:#a465be"></i><i style="--i:22;--c:#9d68c5"></i><i style="--i:23;--c:#966bcd"></i><i style="--i:24;--c:#8f6ed4"></i><i style="--i:25;--c:#8871dc"></i><i style="--i:26;--c:#8175e2"></i><i style="--i:27;--c:#797ae5"></i><i style="--i:28;--c:#727ee7"></i><i style="--i:29;--c:#6a83ea"></i><i style="--i:30;--c:#6388ec"></i><i style="--i:31;--c:#5b8def"></i></span><code class="m-hash">41844d28</code></li>
-      </ol>
-      <figcaption id="replay-cap">md5 of the 32 tokens' logits, first 8 hex digits. Each machine ran at 1, 8 and 16 threads: one hash across all 15 runs. AWS instance types shown.</figcaption>
+      <p class="ask-label">It answers</p>
+      <p class="ask-reply">The sky appears blue because of the way light interacts with the Earth's atmosphere. When sunlight (which is mostly in the visible spectrum) enters the atmosphere, it is scattered by molecules and small particles in the air. This scattered light, which is in the blue part of the spectrum, is what we see as the sky's color.</p>
+      <figcaption id="ask-cap">The reply from the 0.7.2 container on a Mac: Qwen3-0.6B in exact mode, 67 tokens. Ask again and it comes back word for word.</figcaption>
     </figure>
   </div>
 </section>
@@ -135,7 +132,8 @@ ghcr.io/jpr5/tie:server-qwen3-0.6b</code></pre>
       <div class="console-controls">
         <label for="model">Model</label>
         <select id="model">
-          <option value="server-qwen3-0.6b" selected>Qwen3-0.6B, chat</option>
+          <option value="server-qwen3-4b-q4_k_m" selected>Qwen3-4B, chat</option>
+          <option value="server-qwen3-0.6b">Qwen3-0.6B, chat</option>
           <option value="server-qwen3-1.7b">Qwen3-1.7B, chat</option>
           <option value="server-qwen3.5-2b">Qwen3.5-2B, chat</option>
           <option value="server-qwen2.5-0.5b-instruct">Qwen2.5-0.5B, chat</option>
@@ -158,7 +156,7 @@ ghcr.io/jpr5/tie:server-qwen3-0.6b</code></pre>
         <label class="check"><input type="checkbox" id="exact"> Exact mode</label>
       </div>
       <div class="cmd">
-        <pre tabindex="0"><code id="run-cmd">docker run --rm -p 8080:8080 ghcr.io/jpr5/tie:server-qwen3-0.6b</code></pre>
+        <pre tabindex="0"><code id="run-cmd">docker run --rm -p 8080:8080 ghcr.io/jpr5/tie:server-qwen3-4b-q4_k_m</code></pre>
         <button class="copy" type="button" data-copy="run-cmd">Copy</button>
       </div>
       <div class="cmd cmd-second">
@@ -180,7 +178,7 @@ ghcr.io/jpr5/tie:server-qwen3-0.6b</code></pre>
       <div class="cloud-pane" role="tabpanel" id="pane-aws" aria-labelledby="tab-aws">
         <div class="cmd">
           <pre tabindex="0"><code id="aws-cmd">AMI=$(aws ec2 describe-images --region us-west-2 --owners 035136508051 \
-  --filters 'Name=name,Values=tie-qwen3-0.6b-q8_0-v*-arm64' \
+  --filters 'Name=name,Values=tie-qwen3-4b-q4_k_m-v*-arm64' \
   --query 'sort_by(Images,&amp;CreationDate)[-1].ImageId' --output text)
 TOKEN=$(openssl rand -hex 24); echo "TIE_TOKEN=$TOKEN" &gt; ud.txt
 aws ec2 run-instances --region us-west-2 --image-id $AMI \
@@ -198,8 +196,8 @@ az group create -n tie -l westus2
 az network nsg create -g tie -n tie-nsg
 az network nsg rule create -g tie --nsg-name tie-nsg -n http --priority 1000 --protocol Tcp \
   --destination-port-ranges 8080 --source-address-prefixes "$(curl -fsS https://checkip.amazonaws.com)/32"
-az vm create -g tie -n tie --size Standard_D2pls_v5 \
-  --image /CommunityGalleries/trustedinference-da42815b-8a2e-4113-818c-c1afab43d4bd/Images/tie-qwen3-0.6b-q8_0-arm64/Versions/latest \
+az vm create -g tie -n tie --size Standard_D2ps_v5 \
+  --image /CommunityGalleries/trustedinference-da42815b-8a2e-4113-818c-c1afab43d4bd/Images/tie-qwen3-4b-q4_k_m-arm64/Versions/latest \
   --specialized --security-type Standard --accelerated-networking false \
   --nsg tie-nsg --public-ip-sku Standard --generate-ssh-keys --user-data ud.txt --accept-term</code></pre>
           <button class="copy" type="button" data-copy="azure-cmd">Copy</button>
@@ -212,7 +210,7 @@ az vm create -g tie -n tie --size Standard_D2pls_v5 \
 gcloud compute firewall-rules create tie-8080 --allow tcp:8080 --target-tags tie \
   --source-ranges "$(curl -fsS https://checkip.amazonaws.com)/32"
 gcloud compute instances create tie --zone us-central1-a --machine-type c4a-standard-2 \
-  --image-family tie-qwen3-0-6b-q8-0-arm64 --image-project tie-release-images \
+  --image-family tie-qwen3-4b-q4-k-m-arm64 --image-project tie-release-images \
   --boot-disk-size 10GB --boot-disk-type hyperdisk-balanced --network-interface nic-type=GVNIC --no-shielded-secure-boot \
   --no-service-account --no-scopes --tags tie --metadata-from-file user-data=ud.txt</code></pre>
           <button class="copy" type="button" data-copy="gcp-cmd">Copy</button>
@@ -229,7 +227,7 @@ gcloud compute instances create tie --zone us-central1-a --machine-type c4a-stan
       </div>
       <div>
         <dt>Kubernetes</dt>
-        <dd>The Helm chart runs any server image on ARM64 or x86-64 nodes, with a generated token: <code>helm install tie deploy/helm/tie --set model=qwen3-0.6b-q8_0</code>. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/kubernetes.md">Kubernetes guide</a></dd>
+        <dd>The Helm chart runs any server image on ARM64 or x86-64 nodes, with a generated token: <code>helm install tie deploy/helm/tie --set model=qwen3-4b-q4_k_m</code>. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/kubernetes.md">Kubernetes guide</a></dd>
       </div>
       <div>
         <dt>Bare-metal image</dt>

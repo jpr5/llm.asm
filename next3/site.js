@@ -1,4 +1,4 @@
-// trustedinference.ai /next3/: model picker, copy buttons, the hero replay, the nav menu
+// trustedinference.ai /next3/: model picker, copy buttons, the hero reply, the nav menu
 (function () {
   "use strict";
 
@@ -90,22 +90,21 @@
     });
   }
 
-  // Hero replay: the five rows fill in lockstep. Visible without it; motion only if allowed.
-  var replay = document.querySelector(".replay");
-  var again = document.querySelector(".replay-again");
+  // Hero reply: the recorded answer appears word by word once, when motion is allowed.
+  var reply = document.querySelector(".ask-reply");
   var still = window.matchMedia("(prefers-reduced-motion: reduce)");
-  function play() {
-    if (!replay) return;
-    replay.classList.remove("run");
-    void replay.offsetWidth;
-    replay.classList.add("run");
-  }
-  if (replay) {
-    if (still.matches) {
-      if (again) again.hidden = true;
-    } else {
-      play();
-      if (again) again.addEventListener("click", play);
-    }
+  if (reply && !still.matches) {
+    var words = reply.textContent.split(/(\s+)/);
+    reply.textContent = "";
+    var n = 0;
+    words.forEach(function (w) {
+      if (/^\s+$/.test(w) || w === "") { reply.appendChild(document.createTextNode(w)); return; }
+      var span = document.createElement("span");
+      span.className = "w";
+      span.style.setProperty("--i", n++);
+      span.textContent = w;
+      reply.appendChild(span);
+    });
+    requestAnimationFrame(function () { requestAnimationFrame(function () { reply.classList.add("shown"); }); });
   }
 })();

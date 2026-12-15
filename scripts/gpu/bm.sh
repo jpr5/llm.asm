@@ -45,7 +45,19 @@ image() { # FAMILY GGUF OUT [CFG]
 	mmd -i "$part" ::/EFI ::/EFI/BOOT
 	mcopy -i "$part" "$efi" ::/EFI/BOOT/BOOTX64.EFI
 	mcopy -i "$part" "$cfg" ::/LLM.CFG
-	mcopy -i "$part" "$gguf" ::/MODEL.GGUF
+	gb=$(stat -c %s "$gguf")
+	lim=${SPLIT_BYTES:-4194304000}
+	if [ "$gb" -le "$lim" ]; then
+		mcopy -i "$part" "$gguf" ::/MODEL.GGUF
+	else
+		# FAT32 holds files under 4 GiB: the first 4000 MiB as MODEL.GGUF,
+		# the rest as MODEL.GGUF.2 (gpu/bm/engine.asm's engine_load joins them)
+		head -c "$lim" "$gguf" > "$tmp/p1"
+		tail -c +$((lim + 1)) "$gguf" > "$tmp/p2"
+		mcopy -i "$part" "$tmp/p1" ::/MODEL.GGUF
+		mcopy -i "$part" "$tmp/p2" ::/MODEL.GGUF.2
+		rm -f "$tmp/p1" "$tmp/p2"
+	fi
 	case $fam in nvidia-*) sh "$top/scripts/gpu/firmware.sh" install "$part" ;; esac
 	rm -f "$out"
 	truncate -s "$((mib + 2))M" "$out"
@@ -96,6 +108,11 @@ blobsyms="-DBLOB_LOGITS=$(sym logits) -DBLOB_VOCAB=$(sym vocab) -DBLOB_TEMP=$(sy
 # and the GPU's SM count, which the GPU engine writes before the entry (the
 # kernel pack's stream-K GEMM grids)
 blobsyms="$blobsyms -DBLOB_SMS=$(sym gpu_sm_count)"
+# 1b. TIE's op-interface model engine (Qwen3 dense on gpu/bm/ops, the sm86
+#     pack), the second blob: scripts/gpu/ops.sh
+sh "$top/scripts/gpu/ops.sh" > "$out/ops.log"
+cp "$top/build/gpu/ops/tq3.blob" "$out/tq3.blob"
+text_end2=$(cat "$top/build/gpu/ops/tq3.text_end")
 
 # 2. the family adapter
 famflags=
@@ -125,7 +142,8 @@ nasm -f elf64 $famflags ${BM_FAMFLAGS:-} -I"$top/gpu/bm/" -I"$bm/" "$top/gpu/bm/
 # 3. the GPU engine, and the sampler of TIE's CPU engine (shared/math.asm:
 #    sample_top_p, the same temperature / top-p / xorshift64* sampling)
 nasm -f elf64 -I"$top/x86/baremetal/platform/" -I"$top/gpu/bm/" -DGPU_FAMILY=$table \
-	-DBLOB_FILE="'$out/q35.blob'" -DBLOB_TEXT_END=$text_end $blobsyms "$top/gpu/bm/engine.asm" -o "$out/engine.o"
+	-DBLOB_FILE="'$out/q35.blob'" -DBLOB_TEXT_END=$text_end $blobsyms \
+	-DBLOB2_FILE="'$out/tq3.blob'" -DBLOB2_TEXT_END=$text_end2 "$top/gpu/bm/engine.asm" -o "$out/engine.o"
 nasm -f elf64 -I"$top/shared/" "$top/shared/math.asm" -o "$out/math.o"
 
 # 4. TIE's platform objects, as make baremetal-x86 builds them, and the image

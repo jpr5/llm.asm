@@ -26,6 +26,129 @@
 ; ============================================================================
 
 
+; Software prefetch of the row stream, as the Q8_0 rows' kernels do (the
+; 6-bit rows had none: on Sapphire Rapids one thread then read them at about
+; half the rate of q8v_range's prefetched rows). Intel: prefetcht0 Q6V_PFR
+; rows ahead (q8v_range's Q8V_PFR); other CPUs: prefetchnta Q6Z_PFD bytes
+; ahead, the rows being read once (q8z_rows' Q8Z_PFD). Per super-block (210
+; bytes) the 4 lines from the prefetch point on, so every line is covered.
+; 0 turns either off.
+%ifndef Q6V_PFR
+%define Q6V_PFR 4
+%endif
+%ifndef Q6Z_PFD
+%define Q6Z_PFD 4096
+%endif
+%macro Q6V_PF 1
+%if %1
+%if Q6Z_PFD
+    prefetchnta [rsi + Q6Z_PFD]
+    prefetchnta [rsi + Q6Z_PFD + 64]
+    prefetchnta [rsi + Q6Z_PFD + 128]
+    prefetchnta [rsi + Q6Z_PFD + 192]
+%endif
+%else
+%if Q6V_PFR
+    prefetcht0 [rsi + rax]
+    prefetcht0 [rsi + rax + 64]
+    prefetcht0 [rsi + rax + 128]
+    prefetcht0 [rsi + rax + 192]
+%endif
+%endif
+%endmacro
+
+; Q6V_ROWS amd: rows [r8, r9) of q6v_body (rdi = row r8), then .done.
+%macro Q6V_ROWS 1
+%%row:
+    cmp     r8, r9
+    jae     .done
+    vxorps  xmm10, xmm10, xmm10         ; F0..F3
+    mov     rsi, rdi                    ; super-block
+    mov     r10, r11                    ; xq
+    mov     rbx, rbp                    ; xs
+    mov     rcx, rsp                    ; S16
+    mov     r14, r12
+%%sb:
+    Q6V_PF  %1
+    vpmovsxbw ymm26, [rsi + 192]        ; sc[0..15] as words
+    vpbroadcastw xmm27, [rsi + 208]
+    vcvtph2ps ymm27, xmm27              ; d, 8 lanes
+    vpmaddwd ymm28, ymm26, [rcx]        ; per block: sum of sc_j * S16_j
+    vpslld  ymm28, ymm28, 5             ; times 32
+%assign h 0
+%rep 2
+    vmovdqu8 zmm0, [rsi + 64*h]         ; ql
+    vbroadcasti64x4 zmm1, [rsi + 128 + 32*h] ; qh, in both halves
+    vpandd  zmm2, zmm0, zmm16
+    vpsllvw zmm3, zmm1, zmm18
+    vpternlogd zmm2, zmm3, zmm17, 0xF8  ; q of weights 128h + 0 .. 63
+    vpsrlw  zmm4, zmm0, 4
+    vpandd  zmm4, zmm4, zmm16
+    vpsrlvw zmm5, zmm1, zmm19
+    vpternlogd zmm4, zmm5, zmm17, 0xF8  ; q of weights 128h + 64 .. 127
+%assign c 0
+%rep 2
+%if c == 0
+%define QR zmm2
+%else
+%define QR zmm4
+%endif
+%if 2*h + c == 0
+%define ACC zmm8
+%define IDX zmm21
+%elif 2*h + c == 1
+%define ACC zmm9
+%define IDX zmm22
+%elif 2*h + c == 2
+%define ACC zmm11
+%define IDX zmm23
+%else
+%define ACC zmm12
+%define IDX zmm24
+%endif
+    vpmaddubsw zmm6, QR, [r10 + 128*h + 64*c] ; pairs of q * x
+    vpermw  zmm7, IDX, zmm26            ; sc of each pair
+    vpmaddwd ACC, zmm6, zmm7            ; 4-weight totals times sc
+%assign c c+1
+%endrep
+%assign h h+1
+%endrep
+    ; zmm8: blocks 0, 1 (lanes 0-7, 8-15), zmm9: 2, 3, zmm11: 4, 5, zmm12: 6, 7
+    vshufi32x4 zmm13, zmm8, zmm9, 0x88
+    vshufi32x4 zmm14, zmm8, zmm9, 0xDD
+    vpaddd  zmm13, zmm13, zmm14         ; 128-bit lane i: block i (4 parts)
+    vshufi32x4 zmm14, zmm11, zmm12, 0x88
+    vshufi32x4 zmm15, zmm11, zmm12, 0xDD
+    vpaddd  zmm14, zmm14, zmm15         ; lane i: block 4 + i
+    vpunpckldq zmm15, zmm13, zmm14
+    vpunpckhdq zmm13, zmm13, zmm14
+    vpaddd  zmm13, zmm13, zmm15
+    vpshufd zmm14, zmm13, 0x4E
+    vpaddd  zmm13, zmm13, zmm14         ; lane 4i: block i, 4i + 1: block 4 + i
+    vpermd  zmm13, zmm25, zmm13         ; blocks 0 .. 7: sum of sc * q * x
+    vpsubd  ymm13, ymm13, ymm28         ; T_b: sum of sc * (q - 32) * x
+    vcvtdq2ps ymm13, ymm13
+    vmulps  ymm14, ymm27, [rbx]         ; fl(d * xs_b)
+    vfmadd231ps xmm10, xmm13, xmm14     ; blocks 8s .. 8s + 3
+    vextractf128 xmm13, ymm13, 1
+    vextractf128 xmm14, ymm14, 1
+    vfmadd231ps xmm10, xmm13, xmm14     ; blocks 8s + 4 .. 8s + 7
+    add     rsi, 210
+    add     r10, 256
+    add     rbx, 32
+    add     rcx, 32
+    dec     r14
+    jnz     %%sb
+    vhaddps xmm0, xmm10, xmm10          ; F0 + F1, F2 + F3
+    vhaddps xmm0, xmm0, xmm0            ; (F0 + F1) + (F2 + F3)
+    vxorps  xmm1, xmm1, xmm1
+    vaddss  xmm0, xmm0, xmm1            ; + t (0)
+    vmovss  [rdx + r8*4], xmm0
+    add     rdi, r13
+    inc     r8
+    jmp     %%row
+%endmacro
+
 ; ----------------------------------------------------------------------------
 ; q6v_range(W rdi, (unused), out rdx, K rcx, r0 r8, r1 r9): 1 token (q8_xq,
 ; q8_xs). q6v_range_b: the same on batch slot rsi's activations.
@@ -95,93 +218,12 @@ q6v_body:
     vmovdqu16 zmm23, [rel q6v_iw + 128]
     vmovdqu16 zmm24, [rel q6v_iw + 192]
     vmovdqu32 zmm25, [rel q6v_it]
-.row:
-    cmp     r8, r9
-    jae     .done
-    vxorps  xmm10, xmm10, xmm10         ; F0..F3
-    mov     rsi, rdi                    ; super-block
-    mov     r10, r11                    ; xq
-    mov     rbx, rbp                    ; xs
-    mov     rcx, rsp                    ; S16
-    mov     r14, r12
-.sb:
-    vpmovsxbw ymm26, [rsi + 192]        ; sc[0..15] as words
-    vpbroadcastw xmm27, [rsi + 208]
-    vcvtph2ps ymm27, xmm27              ; d, 8 lanes
-    vpmaddwd ymm28, ymm26, [rcx]        ; per block: sum of sc_j * S16_j
-    vpslld  ymm28, ymm28, 5             ; times 32
-%assign h 0
-%rep 2
-    vmovdqu8 zmm0, [rsi + 64*h]         ; ql
-    vbroadcasti64x4 zmm1, [rsi + 128 + 32*h] ; qh, in both halves
-    vpandd  zmm2, zmm0, zmm16
-    vpsllvw zmm3, zmm1, zmm18
-    vpternlogd zmm2, zmm3, zmm17, 0xF8  ; q of weights 128h + 0 .. 63
-    vpsrlw  zmm4, zmm0, 4
-    vpandd  zmm4, zmm4, zmm16
-    vpsrlvw zmm5, zmm1, zmm19
-    vpternlogd zmm4, zmm5, zmm17, 0xF8  ; q of weights 128h + 64 .. 127
-%assign c 0
-%rep 2
-%if c == 0
-%define QR zmm2
-%else
-%define QR zmm4
-%endif
-%if 2*h + c == 0
-%define ACC zmm8
-%define IDX zmm21
-%elif 2*h + c == 1
-%define ACC zmm9
-%define IDX zmm22
-%elif 2*h + c == 2
-%define ACC zmm11
-%define IDX zmm23
-%else
-%define ACC zmm12
-%define IDX zmm24
-%endif
-    vpmaddubsw zmm6, QR, [r10 + 128*h + 64*c] ; pairs of q * x
-    vpermw  zmm7, IDX, zmm26            ; sc of each pair
-    vpmaddwd ACC, zmm6, zmm7            ; 4-weight totals times sc
-%assign c c+1
-%endrep
-%assign h h+1
-%endrep
-    ; zmm8: blocks 0, 1 (lanes 0-7, 8-15), zmm9: 2, 3, zmm11: 4, 5, zmm12: 6, 7
-    vshufi32x4 zmm13, zmm8, zmm9, 0x88
-    vshufi32x4 zmm14, zmm8, zmm9, 0xDD
-    vpaddd  zmm13, zmm13, zmm14         ; 128-bit lane i: block i (4 parts)
-    vshufi32x4 zmm14, zmm11, zmm12, 0x88
-    vshufi32x4 zmm15, zmm11, zmm12, 0xDD
-    vpaddd  zmm14, zmm14, zmm15         ; lane i: block 4 + i
-    vpunpckldq zmm15, zmm13, zmm14
-    vpunpckhdq zmm13, zmm13, zmm14
-    vpaddd  zmm13, zmm13, zmm15
-    vpshufd zmm14, zmm13, 0x4E
-    vpaddd  zmm13, zmm13, zmm14         ; lane 4i: block i, 4i + 1: block 4 + i
-    vpermd  zmm13, zmm25, zmm13         ; blocks 0 .. 7: sum of sc * q * x
-    vpsubd  ymm13, ymm13, ymm28         ; T_b: sum of sc * (q - 32) * x
-    vcvtdq2ps ymm13, ymm13
-    vmulps  ymm14, ymm27, [rbx]         ; fl(d * xs_b)
-    vfmadd231ps xmm10, xmm13, xmm14     ; blocks 8s .. 8s + 3
-    vextractf128 xmm13, ymm13, 1
-    vextractf128 xmm14, ymm14, 1
-    vfmadd231ps xmm10, xmm13, xmm14     ; blocks 8s + 4 .. 8s + 7
-    add     rsi, 210
-    add     r10, 256
-    add     rbx, 32
-    add     rcx, 32
-    dec     r14
-    jnz     .sb
-    vhaddps xmm0, xmm10, xmm10          ; F0 + F1, F2 + F3
-    vhaddps xmm0, xmm0, xmm0            ; (F0 + F1) + (F2 + F3)
-    vxorps  xmm1, xmm1, xmm1
-    vaddss  xmm0, xmm0, xmm1            ; + t (0)
-    vmovss  [rdx + r8*4], xmm0
-    add     rdi, r13
-    inc     r8
-    jmp     .row
+    imul    rax, r13, Q6V_PFR           ; Intel: prefetch distance, Q6V_PFR rows
+    cmp     dword [rel g_cpu_intel], 0
+    je      .amd
+    Q6V_ROWS 0
+.amd:
+    Q6V_ROWS 1
 .done:
     mov     rsp, r15
     vzeroupper

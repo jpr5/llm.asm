@@ -113,6 +113,7 @@ jobs:
           - { suite: models,  targets: test-baremetal-models-a64 }
           - { suite: power,   targets: test-baremetal-power-a64 }
           - { suite: load,    targets: test-baremetal-load-a64 }
+          - { suite: gguf,    targets: test-baremetal-gguf-a64 }
           - { suite: verify,  targets: test-baremetal-verify-a64 }
           - { suite: multi,   targets: test-baremetal-multi-a64 }
     steps:

@@ -26,6 +26,12 @@ PLANTS = [
          new="        fadd    v24.4s, v24.4s, v26.4s\n        fadd    v25.4s, v25.4s, v27.4s\n"
              "        fadd    v24.4s, v24.4s, v25.4s\n        movi    v25.2d, #0\n",
          groups="mv_q6_k,mm_q6_k"),
+    dict(id="a64-portable-q6dot", arch="aarch64",
+         what="ARMv8.0 build's Q6_K rows (Q6DOT0): the upper 8 code bytes of a sub-block dropped",
+         file="aarch64/q6k.inc",
+         old="        smull2  v22.8h, v14.16b, v22.16b\n",
+         new="        movi    v22.2d, #0\n",
+         groups="mv_q6_k"),
     dict(id="a64-q8-unfused", arch="aarch64",
          what="Q8_0 A5 row kernels (ADDP4): F += float(T) * s as fmul + fadd instead of one fmla",
          file="aarch64/matmul.s",

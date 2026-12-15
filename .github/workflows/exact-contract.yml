@@ -7,7 +7,10 @@ name: Exact contract
 # check (exact mode refuses or avoids uncertified kernels). x86-64 on
 # ubuntu-latest: AVX2 always, the AVX-512 VNNI / AMX variants when the runner's
 # CPU has them (otherwise reported as skipped); arm64 on ubuntu-24.04-arm:
-# every Q8 / Q4 / Q6_K kernel (il8mmla only with i8mm).
+# every Q8 / Q4 / Q6_K kernel (il8mmla only with i8mm), of the default, the
+# one-mode exact and the ARMv8.0 builds. Last, every build with an exact mode
+# end to end on generated GGUF files (make test-exact-builds): the same bytes,
+# and a file's Q6_K rows read as the file has them.
 
 on:
   push:
@@ -36,13 +39,13 @@ jobs:
             runner: ubuntu-24.04-arm
             tools: ""
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - name: Install build tools
         run: |
           sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends gcc make python3 binutils ${{ matrix.tools }}
+          sudo apt-get install -y --no-install-recommends gcc make python3 python3-numpy binutils ${{ matrix.tools }}
       - name: CPU
         run: lscpu | sed -n '1,20p'; grep -m1 -o 'avx512_vnni\|amx_int8\|i8mm\|asimddp' /proc/cpuinfo | sort -u || true
       - name: Reference goldens as recorded
@@ -53,3 +56,5 @@ jobs:
         run: make test-exact-plant
       - name: Certification in dispatch
         run: make test-exact-cert
+      - name: Every build with an exact mode gives the same bytes
+        run: make test-exact-builds

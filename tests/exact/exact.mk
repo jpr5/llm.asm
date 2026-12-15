@@ -10,8 +10,8 @@
 #                              against the goldens, byte for byte (x86-64:
 #                              AVX2, AVX-512 VNNI, AMX paths as the CPU has
 #                              them; arm64: every Q8 / Q4 / Q6_K kernel of the
-#                              run-time selection build, and the A64_EXACT=1
-#                              build)
+#                              run-time selection build, the A64_EXACT=1
+#                              build and the ARMv8.0 build, A64_PORTABLE=1)
 #   make test-exact-cert       exact mode refuses / avoids kernels whose
 #                              descriptor is not exact-certified (cert_test.py)
 #   make test-exact-plant      breaks the contract on purpose in throwaway
@@ -112,6 +112,13 @@ $(EXACT_A64)/kx_a64.o: $(EXACT_DIR)/drv/kx_a64.s $(A64_DIR)/constants.inc | $(EX
 	$(A64_AS) $(EXACT_A64_ASFLAGS) $< -o $@
 $(EXACT_A64)/kx_a64-%: $(EXACT_A64)/kx_a64.o $(EXACT_A64)/syscalls.o $(EXACT_A64)/math.o $(EXACT_A64)/matmul-%.o
 	$(A64_LD) $(A64_LDFLAGS) $^ -o $@
+# the ARMv8.0 build (A64_PORTABLE=1: no sdot; its kernels and its own Q6_K rows, q6k.inc Q6DOT0),
+# assembled for ARMv8.0 so that no later instruction gets in; the driver links it as any other.
+# That build reads prompts one token at a time (no prompt chunks), so the batch groups (mm_*)
+# are not its own and are left out for it.
+$(EXACT_A64)/matmul-portable.o: $(A64_MM_DEPS) | $(EXACT_A64)
+	$(A64_AS) -march=armv8-a --defsym A64_PORTABLE=1 -I$(A64_DIR) $(EXACT_A64_XFLAGS) --defsym A64_EXACT=1 $< -o $@.tmp
+	$(A64_OBJCOPY) $(EXACT_A64_GLOBALS) $@.tmp $@ && rm -f $@.tmp
 
 EXACT_A64_DRIVERS := --driver "a64-exact-build=$(EXACT_A64)/kx_a64-exact" \
 	$(foreach q8,$(EXACT_A64_Q8),$(foreach q4,$(EXACT_A64_Q4), \
@@ -121,9 +128,11 @@ EXACT_A64_DRIVERS := --driver "a64-exact-build=$(EXACT_A64)/kx_a64-exact" \
 EXACT_A64_MISS := $(foreach q8,$(EXACT_A64_Q8),$(foreach q4,$(EXACT_A64_Q4), \
 	--driver "a64-$(firstword $(subst :, ,$(q8)))+$(firstword $(subst :, ,$(q4)))-percall=$(EXACT_A64)/kx_a64-rt@$(word 2,$(subst :, ,$(q8))),$(word 2,$(subst :, ,$(q4))),0,0"))
 
-test-exact-contract-a64: exact-golden $(EXACT_A64)/kx_a64-rt $(EXACT_A64)/kx_a64-exact
+test-exact-contract-a64: exact-golden $(EXACT_A64)/kx_a64-rt $(EXACT_A64)/kx_a64-exact $(EXACT_A64)/kx_a64-portable
 	$(EXACT_PY) --golden $(EXACT_GOLDEN) $(if $(EXACT_A64_RUN),--run "$(EXACT_A64_RUN)") $(EXACT_OPTS) $(EXACT_A64_DRIVERS)
 	$(EXACT_PY) --golden $(EXACT_GOLDEN) $(if $(EXACT_A64_RUN),--run "$(EXACT_A64_RUN)") --groups 'mv_*,quant' $(EXACT_A64_MISS)
+	$(EXACT_PY) --golden $(EXACT_GOLDEN) $(if $(EXACT_A64_RUN),--run "$(EXACT_A64_RUN)") $(EXACT_OPTS) \
+		--skip-groups 'mm_*' --driver "a64-portable-build=$(EXACT_A64)/kx_a64-portable"
 
 ifeq ($(HOST_ARCH),x86_64)
 test-exact-contract: test-exact-contract-x86
@@ -141,3 +150,35 @@ test-exact-plant:
 .PHONY: test-exact-cert
 test-exact-cert:
 	$(PYTHON) $(EXACT_DIR)/cert_test.py --arch $(HOST_ARCH)
+
+# ---- every build with an exact mode, end to end (builds_test.py) -----------
+# The kernels above can all pass while a build still reads other rows in exact
+# mode (a GGUF file's Q6_K rows while generating, the Q8_0 rows while a prompt
+# is read). On generated GGUF files (gen_gguf.py: Q8_0 only, every matrix
+# Q6_K, the types of a Q4_K_M file, a Q6_K head, the types of a Q5_K_M file),
+# every build that has an exact mode gives the same logits and text, at 1 and
+# 3 threads, with prompt chunks and one token at a time, and the files with
+# Q6_K tensors not the widened rows' bytes. arm64: the default build, the
+# one-mode exact build (A64_EXACT=1) and the ARMv8.0 build (A64_PORTABLE=1;
+# EXACT_PORTABLE_RUN="qemu-aarch64 -cpu cortex-a72" runs it on a core without
+# dotprod); x86-64: the build and its AVX2 kernels (--kernel avx2). The
+# bare-metal images run the same engines: test-baremetal-gguf-x86 and
+# test-baremetal-gguf-a64 compare them with these on such files.
+#   make test-exact-builds
+EXACT_BUILDS_MODELS ?= $(GGUF_DIR)/synth-g1.gguf $(GGUF_DIR)/synth-g3-q6k.gguf $(GGUF_DIR)/synth-g4-mix.gguf \
+                       $(GGUF_DIR)/synth-u3-q6k.gguf $(GGUF_DIR)/synth-g5-q5km.gguf
+EXACT_BUILDS_SAME ?= --same "default,--exact" --same "--exact-q6,--exact-q6 --no-batch"
+EXACT_PORTABLE_RUN ?= $(A64_RUN)
+EXACT_BUILDS_PY = $(PYTHON) $(EXACT_DIR)/builds_test.py $(EXACT_BUILDS_SAME) $(foreach m,$(EXACT_BUILDS_MODELS),--model $(m))
+.PHONY: test-exact-builds test-exact-builds-a64 test-exact-builds-x86
+test-exact-builds-a64: $(A64_DUAL_TARGET) $(A64_EXACT_TARGET) $(GGUF_DIR)/gguf.json
+	$(PORTABLE_MAKE) inference-a64-exact
+	$(EXACT_BUILDS_PY) --bin "dual=$(A64_RUN) $(A64_DUAL_TARGET)" --bin "exact=$(A64_RUN) $(A64_EXACT_TARGET)" \
+		--bin "portable=$(EXACT_PORTABLE_RUN) $(PORTABLE_BUILD)/a64/exact/asm-llm"
+test-exact-builds-x86: $(TARGET) $(GGUF_DIR)/gguf.json
+	$(EXACT_BUILDS_PY) --bin "x86=$(X86_RUN) $(TARGET)" --bin "x86-avx2=$(X86_RUN) $(TARGET) --kernel avx2"
+ifeq ($(HOST_ARCH),x86_64)
+test-exact-builds: test-exact-builds-x86
+else
+test-exact-builds: test-exact-builds-a64
+endif

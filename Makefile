@@ -2936,6 +2936,19 @@ test-baremetal-dual-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARGET)
 		--engine-opts=--fast --engine-opts=--exact --engine-opts=--fast-prompt \
 		"--engine-opts=--fast --kernel il16sdot --q4-kernel q4il"
 
+# Exact mode on GGUF files with Q6_K tensors through the default and the exact
+# image (docs/EXACT.md): the load step lays the model out for the mode before
+# the engine starts (main.s mode_settle), and the engine refuses a model laid
+# out for another mode (loader.s ld_layout_key); console bytes against the
+# Linux binary with the same words.
+BM_GGUF_MODELS ?= $(GGUF_DIR)/synth-g4-mix.gguf $(GGUF_DIR)/synth-u3-q6k.gguf $(GGUF_DIR)/synth-g3-q6k.gguf
+.PHONY: test-baremetal-gguf-a64
+test-baremetal-gguf-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(BM_BUILD)/asmllm-exact/BOOTAA64.EFI \
+                         $(A64_DUAL_TARGET) $(GGUF_DIR)/gguf.json
+	$(foreach i,dual exact,$(PYTHON) $(BM_TEST_PY) load --models-only --efi $(BM_BUILD)/asmllm-$(i)/BOOTAA64.EFI \
+		--linux $(A64_DUAL_TARGET) --run "$(A64_RUN)" $(foreach m,$(BM_GGUF_MODELS),--model $(m)) --smp 2 \
+		--engine-opts=--exact-q6 &&) true
+
 test-baremetal-echo-a64: $(BM_BUILD)/echo/BOOTAA64.EFI
 	$(PYTHON) $(BM_TEST_PY) echo --efi $(BM_BUILD)/echo/BOOTAA64.EFI --smp $(BM_TEST_SMP)
 

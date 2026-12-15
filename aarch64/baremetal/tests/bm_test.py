@@ -370,6 +370,8 @@ def cmd_load(args):
                 fails += 1
             else:
                 print("ok   %s (%d bytes; file %d, loaded %s)" % (name, b - a - 12, size, k.group(2).decode()))
+    if args.models_only:
+        return fails
 
     def refused(name, model, extra, want_line, want_exit, whole):
         cfg = "mode=console\nmodel=model.bin\nthreads=1\nprompt=hello\nmax_tokens=4\n" + extra
@@ -1748,6 +1750,8 @@ def main():
                     help="server: only the checks before the chat requests and the embeddings / rerank ones (a real"
                          " Qwen3-Embedding or Qwen3-Reranker model)")
     ap.add_argument("--engine-opts", action="append", help="load, console: engine= words to run (repeatable; load's default: the kernel set)")
+    ap.add_argument("--models-only", action="store_true",
+                    help="load: the models only, not the refused files and kernel names (a one-mode image refuses --kernel)")
     add_arch_args(ap)
     args = ap.parse_args()
     fix_arch_args(args)

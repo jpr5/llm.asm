@@ -1076,3 +1076,5 @@ k_matvec_q6_k_q8_1_4w:
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
     S_Q4K_PAD_256
+
+%include "q4k/kernels_q4k_vec_sm86.inc"

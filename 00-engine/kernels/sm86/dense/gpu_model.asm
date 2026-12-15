@@ -31,6 +31,7 @@ extern k_swiglu_batch_outf16
 extern k_quant_q8_1_vec, k_rmsnorm_q8_1
 extern k_matvec_q4_k_q8_1, k_matvec_q4_k_q8_1_4w, k_matvec_swiglu_q4_k_q8_1
 extern k_matvec_q6_k_q8_1, k_matvec_q6_k_q8_1_4w
+extern k_mv_q4k_v4, k_mv_q4k_c4, k_mv_q6k_w4
 %include "nvrm_consts.inc"
 
 %define GPU_ALLOC_SYSMEM    1
@@ -958,6 +959,26 @@ bake_decode_matvec:
     jmp     .do_alloc
 
 .sel_q4k:
+%ifdef Q4K_VEC
+    ; 128-bit nibble loads, eight super-blocks in flight per warp, four warps per
+    ; row for every M (kernels_q4k_vec_sm86.inc).
+%ifdef Q4K_COMPACT
+    ; The header-plane kernel for rows of at least 16 super-blocks; shorter rows
+    ; leave warps idle and run faster on k_mv_q4k_v4 (measured, A10G).
+    lea     rsi, [rel k_mv_q4k_c4]
+    mov     edx, r15d
+    mov     r8d, 88
+    cmp     dword [rsp + 8], 4096       ; K
+    jae     .do_alloc_kq
+    lea     rsi, [rel k_mv_q4k_v4]
+    mov     r8d, 80
+%else
+    lea     rsi, [rel k_mv_q4k_v4]
+    mov     edx, r15d
+    mov     r8d, 80
+%endif
+    jmp     .do_alloc_kq
+%endif
     ; Split K across four warps for projections with at most 5120 output rows.
     cmp     r15d, 5120
     ja      .q4k_1w
@@ -973,6 +994,18 @@ bake_decode_matvec:
     jmp     .do_alloc_kq
 
 .sel_q6k:
+%ifdef Q4K_VEC
+    ; Four warps per row for every M (the 1-warp kernel is slower on the A10G even
+    ; for the LM head); 32 weights per lane per super-block when K/256 is even.
+    lea     rsi, [rel k_matvec_q6_k_q8_1_4w]
+    mov     edx, r15d
+    mov     r8d, 48
+    test    dword [rsp + 8], 256        ; K/256 odd: rows are only 2-byte aligned
+    jnz     .do_alloc_kq
+    lea     rsi, [rel k_mv_q6k_w4]
+    mov     r8d, 72
+    jmp     .do_alloc_kq
+%endif
     cmp     r15d, 5120
     ja      .q6k_1w
     lea     rsi, [rel k_matvec_q6_k_q8_1_4w]
@@ -2700,6 +2733,9 @@ gpu_model_init:
     jz      .dec_ffn_q8
     cmp     eax, QCLASS_Q4K
     jne     .dec_ffn_split
+%ifdef Q4K_VEC
+    jmp     .dec_ffn_split
+%endif
 
     ; Fused Q4_K Gate, Up and SwiGLU. One warp handles each output row.
     mov     r14, [rbx + CTX_HIDDEN_DIM]

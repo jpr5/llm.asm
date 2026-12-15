@@ -104,7 +104,11 @@ gg_matrix_formats:
     times 6*gf_size db 0
     codec 32, 34, 32, 34, pack_q8_row
     times 3*gf_size db 0
+%ifdef Q4K_COMPACT
+    codec 256, 144, 256, 176, pack_q4k_row ; Q4_K: + 16-byte header plane for decode
+%else
     codec 256, 144, 256, 160, pack_q4k_row ; Q4_K
+%endif
 %ifdef RDNA2
     codec 256, 176, 256, 176, gg_no_pack   ; Q5_K: the RDNA2 backend repacks it itself
 %else
@@ -1114,6 +1118,21 @@ pack_q4k_row:
     dec rcx
     jnz .block
     mov rdi, r9
+%ifdef Q4K_COMPACT
+    ; Header plane: each super-block's 16 source header bytes (f16 d, f16 dmin,
+    ; 12 bytes of packed scales and minima), read by k_mv_q4k_c4.
+    mov rcx, r15
+    shr rcx, 8
+    imul r8, rcx, 144
+    sub rsi, r8
+.hdr:
+    movdqu xmm0, [rsi]
+    movdqu [rdi], xmm0
+    add rsi, 144
+    add rdi, 16
+    dec rcx
+    jnz .hdr
+%endif
     ret
 
 pack_q6k_row:

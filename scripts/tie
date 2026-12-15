@@ -17,8 +17,18 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
       --attest: the server image can attest (vTPM or SEV-SNP,
       docs/ATTESTATION.md); without it the image has no attestation code
 
-  scripts/tie build --row ROW --form server|eval|raw [--attest]   (WEIGHTS=FILE, RAW_ARCH, STEPS)
-      a row of scripts/dist/models.tsv, as the release workflow builds it
+      --gpu FAMILY[,FAMILY]: also the no-OS GPU disk image for each GPU family
+      (nvidia-ga10x: A10G, AWS g5; nvidia-ad10x: L4 and L40S, AWS g6 / g6e,
+      GCP G2): TIE's x86 bare-metal platform with the GPU engine, the model
+      and NVIDIA's GSP firmware (scripts/gpu/image.sh). Qwen3.5 GGUFs only;
+      needs this checkout's GPU paths (gpu/, scripts/gpu/, 00-engine/) and
+      a Linux host. --platforms "" with --gpu: the GPU images only.
+      --skip-reference: no reference answer (no docker at hand)
+
+  scripts/tie build --row ROW --form server|eval|raw|gpu [--gpu FAMILY] [--attest]
+                    (WEIGHTS=FILE, RAW_ARCH, STEPS)
+      a row of scripts/dist/models.tsv, as the release workflow builds it;
+      --form gpu --gpu FAMILY[,FAMILY]: its no-OS GPU disk images
 
   scripts/tie verify (--url URL [--token T] | --image REF [--platform P] [--rerun]
                       | --model FILE) [--manifest BUILD.JSON]
@@ -81,6 +91,11 @@ MATRIX_OK = {"F32", "F16", "BF16", "Q8_0", "Q4_K", "Q5_K", "Q6_K", "Q3_K", "Q2_K
 # MXFP4: only gpt-oss's expert stacks, kept as they are (docs/MODELS.md, gpt-oss)
 MXFP4_OK = re.compile(r"blk\.\d+\.ffn_(gate|up|down)_exps\.weight$")
 K_TYPES = {"Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K"}
+# the no-OS GPU image (--gpu): its families (scripts/gpu/bm.sh), and what its
+# model engine reads (upstream's bare-metal Qwen3.5 engine, gpu/README.md)
+GPU_FAMILIES = ("nvidia-ga10x", "nvidia-ad10x")
+GPU_ARCHS = {"qwen35", "qwen35moe"}
+GPU_TYPES = {"F32", "F16", "BF16", "Q8_0", "Q4_K", "Q5_K", "Q6_K", "IQ4_XS"}
 FAT32_MAX = 1 << 32
 # the added tokens of Qwen's own tokenizers: not reported as added by a fine-tune
 QWEN_ADDED = {"<|endoftext|>", "<|im_start|>", "<|im_end|>", "<|object_ref_start|>", "<|object_ref_end|>",
@@ -665,6 +680,72 @@ def run_dist(script, args, env):
         raise Refused("scripts/dist/%s %s failed (exit %d)" % (script, " ".join(args), r.returncode))
 
 
+# ------------------------------------------------------------- GPU images
+def gpu_families(a):
+    fams = [x for x in (getattr(a, "gpu", "") or "").split(",") if x]
+    for f in fams:
+        if f not in GPU_FAMILIES:
+            raise Refused("--gpu takes %s" % ", ".join(GPU_FAMILIES))
+    if fams and not os.path.isfile(os.path.join(REPO, "scripts", "gpu", "image.sh")):
+        raise Refused("--gpu needs the GPU paths (gpu/, scripts/gpu/, 00-engine/); this checkout has none")
+    return fams
+
+
+def gpu_check(report):
+    """What the GPU image's model engine reads, before anything is built."""
+    arch = report["architecture"]
+    if arch not in GPU_ARCHS:
+        raise Refused("the GPU image runs %s GGUFs only (upstream's bare-metal Qwen3.5 engine); %s runs on the "
+                      "CPU images (server, raw)" % (" and ".join(sorted(GPU_ARCHS)), arch))
+    bad = sorted(set(report["tensor_types"]) - GPU_TYPES)
+    if bad:
+        raise Refused("the GPU engine does not read tensors of type %s (it reads %s)"
+                      % (", ".join(bad), ", ".join(sorted(GPU_TYPES))))
+
+
+def gpu_firmware_pin():
+    pins = os.path.join(REPO, "gpu", "firmware.pins")
+    fw = {}
+    for line in open(pins):
+        f = line.split()
+        if f and f[0] == "version":
+            fw["version"] = f[1]
+        elif len(f) >= 4 and f[0] == "file" and f[1].endswith("gsp_ga10x.bin"):
+            fw.update(file="GSP.DAT", source=f[1], bytes=int(f[2]), sha256=f[3])
+    return fw
+
+
+def build_gpu(rowname, fams, weights, m, out, env, model_name):
+    """The no-OS GPU disk image of each family: the EFI first (its sha256
+    goes into the manifest), then the licences with that manifest, then the
+    disk (scripts/gpu/image.sh)."""
+    made = []
+    for fam in fams:
+        say("+ sh scripts/gpu/bm.sh %s" % fam)
+        if subprocess.run(["sh", os.path.join(REPO, "scripts", "gpu", "bm.sh"), fam]).returncode:
+            raise Refused("scripts/gpu/bm.sh %s failed" % fam)
+        efi = os.path.join(REPO, "build", "gpu", "bm", fam, "BOOTX64.EFI")
+        g = dict(m)
+        g["form"] = "gpu-" + fam
+        g.pop("attest", None)
+        g["gpu"] = {"family": fam, "efi_sha256": sha256_of(efi), "firmware": gpu_firmware_pin(),
+                    "model_engine": "upstream's bare-metal Qwen3.5 engine (00-engine/baremetal/qwen35)",
+                    "platform": "TIE x86 bare metal (x86/baremetal/platform)"}
+        path = write_manifest(g, os.path.join(out, "BUILD-gpu-%s.json" % fam))
+        lic = os.path.join(out, "gpu", "licenses-" + fam)
+        if os.path.isdir(lic):
+            shutil.rmtree(lic)
+        os.makedirs(lic)
+        run_dist("licenses.sh", [rowname, "raw", lic], dict(env, BUILD_MANIFEST=path))
+        img = os.path.join(out, "gpu", "%s-%s-v%s-amd64-%s.img" % (env.get("PROJECT", "tie"), rowname, env["VERSION"], fam))
+        e = dict(env, WEIGHTS=weights, MODEL_NAME=model_name, LICENSES_DIR=lic, BUILD_MANIFEST=path, GPU_EFI=efi)
+        say("+ sh scripts/gpu/image.sh %s %s" % (fam, img))
+        if subprocess.run(["sh", os.path.join(REPO, "scripts", "gpu", "image.sh"), fam, img], env=e).returncode:
+            raise Refused("scripts/gpu/image.sh %s failed" % fam)
+        made.append((fam, img))
+    return made
+
+
 # ------------------------------------------------------------------ build
 def build_row(a):
     """A row of models.tsv, as the release workflow builds it: the same
@@ -675,6 +756,13 @@ def build_row(a):
     form = a.form
     if a.attest and form != "server":
         raise Refused("--attest is for a server image (--form server)")
+    fams = gpu_families(a)
+    if form == "gpu" and not fams:
+        raise Refused("--form gpu needs --gpu FAMILY[,FAMILY] (%s)" % ", ".join(GPU_FAMILIES))
+    if fams and form != "gpu":
+        raise Refused("for a row, --gpu goes with --form gpu")
+    if form == "gpu" and row["kind"] == "fetch":
+        raise Refused("row %s is a fetch row (no model file to put on the disk)" % row["row"])
     work = os.path.join(REPO, "build", "dist", row["row"])
     os.makedirs(work, exist_ok=True)
     weights = os.environ.get("WEIGHTS") or None
@@ -688,13 +776,19 @@ def build_row(a):
         raise Refused("set WEIGHTS to the model file of row %s (scripts/dist/fetch-weights.sh %s)" % (row["row"], row["row"]))
     if weights:
         if weights.endswith(".gguf"):
-            report, (g, fixed) = check(weights, for_raw=(form == "raw"))
+            report, (g, fixed) = check(weights, for_raw=(form in ("raw", "gpu")))
             if fixed is not None:
                 raise Refused("row %s: a release file must carry a known chat template as published" % row["row"])
+            if form == "gpu":
+                gpu_check(report)
+        elif form == "gpu":
+            raise Refused("the GPU image takes a GGUF file (WEIGHTS)")
         else:
             report = check_asmbin(weights)
         if dry:
             ref = {"skipped": "dry run"}
+        elif a.skip_reference:
+            ref = {"skipped": "--skip-reference"}
         else:
             arch = native_arch()
             eng = engine_binary(arch, row["arch"], work)
@@ -706,6 +800,13 @@ def build_row(a):
                                                        pin["repository"], pin["commit"], pin["file"]),
                           extra_upstream_revision=pin["commit"], file=pin["file"], sha256=pin["sha256"],
                           bytes=pin["bytes"], format="gguf")
+    if form == "gpu":
+        if a.dry_run:
+            say("# dry run: would build the GPU images of %s for %s" % (row["row"], ", ".join(fams)))
+            return 0
+        for fam, img in build_gpu(row["row"], fams, weights, m, work, env, row["model"]):
+            say("  GPU image (%s): %s" % (fam, img))
+        return 0
     m["form"] = form
     if form == "server":
         m["attest"] = bool(a.attest)
@@ -771,10 +872,13 @@ def build_user(a):
             raise Refused("--raw takes arm64 and/or amd64")
     if a.ami and not raws:
         raise Refused("--ami makes an AMI of a raw image: give --raw too")
+    fams = gpu_families(a)
     say("# checking %s" % src)
-    report, (g, fixed) = check(src, template_as=a.template_as, for_raw=bool(raws))
+    report, (g, fixed) = check(src, template_as=a.template_as, for_raw=bool(raws) or bool(fams))
     for n in report["notes"]:
         say("# note: " + n)
+    if fams:
+        gpu_check(report)
     arch = report["architecture"]
     weights = os.path.join(out, name + ".gguf")
     if fixed is not None:
@@ -796,10 +900,16 @@ def build_user(a):
     for r in raws:
         if "linux/" + r not in platforms:
             raise Refused("--raw %s needs linux/%s in --platforms" % (r, r))
-    forms = ["server"] + (["eval"] if a.eval else []) + (["raw"] if raws else [])
+    if not platforms and not fams:
+        raise Refused("--platforms is empty: nothing to build (with --gpu: the GPU images only)")
+    if not platforms and (a.eval or a.attest or a.push):
+        raise Refused("--eval, --attest and --push are for the container images (--platforms)")
+    # a GPU image is a raw image (licenses.sh: the raw form's notice)
+    forms = ((["server"] + (["eval"] if a.eval else [])) if platforms else []) + (["raw"] if raws or fams else []) \
+        + ["gpu-" + f for f in fams]
     row = {"row": name, "model": name, "quant": report["quant"], "kind": "user", "arch": ARCH_BUILD[arch],
            "upstream": base, "revision": base_rev or "unpinned", "extra_upstream": "-",
-           "platforms": ",".join(platforms), "forms": ",".join(forms), "ship": "yes"}
+           "platforms": ",".join(platforms) or "linux/amd64", "forms": ",".join(forms), "ship": "yes"}
     tsv = os.path.join(out, "models.tsv")
     with open(tsv, "w") as f:
         f.write("\t".join(COLS) + "\n" + "\t".join(row[c] for c in COLS) + "\n")
@@ -823,7 +933,7 @@ def build_user(a):
     work = os.path.join(REPO, "build", "dist", name)
     os.makedirs(work, exist_ok=True)
 
-    nat = native_arch()
+    nat = native_arch() if platforms or not a.skip_reference else None   # docker's
     engines = {}
     for p in platforms:
         ar = p.split("/")[1]
@@ -831,16 +941,21 @@ def build_user(a):
         if ar != nat and a.emulated_check:
             say("# load check on linux/%s (emulated)" % ar)
             load_check(ar, engines[ar], weights, work)
-    refarch = nat if nat in engines else platforms[0].split("/")[1]
-    say("# reference answer, exact mode, linux/%s" % refarch)
-    ref = reference(refarch, engines[refarch], weights, True, work)
+    refarch = nat if nat in engines or not platforms else platforms[0].split("/")[1]
+    if a.skip_reference:
+        ref = {"skipped": "--skip-reference"}
+    else:
+        if refarch not in engines:
+            engines[refarch] = engine_binary(refarch, row["arch"], work)
+        say("# reference answer, exact mode, linux/%s" % refarch)
+        ref = reference(refarch, engines[refarch], weights, True, work)
     extra = {"input": {"file": os.path.basename(a.model), "sha256": in_sha},
              "build": {"command": "scripts/tie build " + " ".join(sys.argv[2:]), "platforms": platforms,
-                       "raw": raws, "llama_cpp": a.llama_cpp or ""}}
+                       "raw": raws, "gpu": fams, "llama_cpp": a.llama_cpp or ""}}
     m = manifest(row, weights, report, ref, extra)
     m["engine"]["version"] = env["VERSION"]
     results = {}
-    for form in ["server"] + (["eval"] if a.eval else []):
+    for form in [f for f in forms if f in ("server", "eval")]:
         m["form"] = form
         if form == "server":
             m["attest"] = bool(a.attest)
@@ -865,15 +980,18 @@ def build_user(a):
             e2 = dict(e, VISIBILITY="private", PUBLISH="yes")
             e2.pop("STEPS", None)
             run_dist("publish-aws.sh", [name], e2)
+    gpus = build_gpu(name, fams, weights, m, out, env, name) if fams else []
     say("")
     say("built %s: model sha256 %s" % (name, m["model"]["sha256"]))
     for f, where in results.items():
         say("  %s image: %s%s" % (f, where, " (attestation: TIE_ATTEST=1)" if a.attest and f == "server" else ""))
     for r in raws:
         say("  raw image (%s): build/dist/%s/raw/" % (r, name))
+    for f, img in gpus:
+        say("  GPU image (%s): %s" % (f, img))
     if ref.get("chat"):
         say("  reference (exact, linux/%s): %r" % (refarch, ref["chat"]["text"][:120]))
-    say("  manifest: %s" % os.path.join(out, "BUILD-server.json"))
+    say("  manifest: %s" % os.path.join(out, "BUILD-%s.json" % ("server" if platforms else "gpu-" + fams[0])))
     return 0
 
 
@@ -1356,7 +1474,9 @@ def main(argv):
     b = sub.add_parser("build", help="build the images of a model")
     b.add_argument("model", nargs="?", help="GGUF file or URL (a model of your own)")
     b.add_argument("--row", help="a row of scripts/dist/models.tsv (the release)")
-    b.add_argument("--form", choices=["server", "eval", "raw"], default="server")
+    b.add_argument("--form", choices=["server", "eval", "raw", "gpu"], default="server")
+    b.add_argument("--gpu", default="", help="the no-OS GPU image for these GPU families: " + ", ".join(GPU_FAMILIES))
+    b.add_argument("--skip-reference", action="store_true", help="no reference answer (no docker for the engine)")
     b.add_argument("--dry-run", action="store_true")
     b.add_argument("--name")
     b.add_argument("--base")

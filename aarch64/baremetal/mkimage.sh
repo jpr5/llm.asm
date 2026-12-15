@@ -10,11 +10,12 @@
 #   \LICENSES\*              the files of $LICENSES_DIR, if that is set: licence
 #                            texts and the notice (scripts/dist/licenses.sh)
 # Usage: mkimage.sh OUT.img BOOTAA64.EFI LLM.CFG [MODEL [NAME_ON_DISK]]
+# EXTRA_BYTES=N leaves room for N more bytes of files added afterwards.
 # Needs dosfstools (mkfs.fat), mtools (mmd, mcopy) and gdisk (sgdisk).
 set -eu
 out=$1 efi=$2 cfg=$3 model=${4:-} name=${5:-}
 [ -n "$model" ] && [ -z "$name" ] && name=$(basename "$model")
-bytes=$(stat -c %s "$efi")
+bytes=$(( $(stat -c %s "$efi") + ${EXTRA_BYTES:-0} ))
 [ -n "$model" ] && bytes=$((bytes + $(stat -c %s "$model")))
 crc=${MODEL_CRC:-}
 if [ -n "$crc" ]; then

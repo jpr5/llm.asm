@@ -1,0 +1,91 @@
+#!/bin/sh
+# image.sh FAMILY OUT.img -- TIE's no-OS GPU disk image (scripts/tie build
+# --gpu FAMILY): one GPT disk, one FAT32 EFI system partition holding
+#   \EFI\BOOT\BOOTX64.EFI   TIE's x86 bare-metal platform with the GPU engine
+#                           and the FAMILY adapter (scripts/gpu/bm.sh)
+#   \LLM.CFG                mode=server, model=MODEL.GGUF, port, name (no token)
+#   \MODEL.GGUF, \MODEL.CRC the model and its check file (platform verify.asm)
+#   \LICENSES\*             LICENSES_DIR (scripts/dist/licenses.sh, BUILD.JSON)
+#   \GSP.DAT, \NVIDIA\*     NVIDIA's GSP firmware and its licence, unmodified
+#                           (scripts/gpu/firmware.sh install)
+# with OUT.img.sha256 and OUT.img.json (what is inside) beside it. The same
+# image boots on AWS (ENA), Azure (netvsc) and other clouds' NICs the
+# platform drives; the GPU must be one of FAMILY's.
+#   WEIGHTS=FILE        the model, a GGUF under 4 GiB (required)
+#   MODEL_NAME=NAME     name= in LLM.CFG (default: the file's name)
+#   LICENSES_DIR=DIR    licence texts and notice for \LICENSES (optional)
+#   BUILD_MANIFEST=FILE its sha256 goes into OUT.img.json
+#   GPU_EFI=FILE        a BOOTX64.EFI built already by bm.sh FAMILY
+#   HTTP_PORT (8080), EXTRA_CFG="key=value ..." (no token= there)
+#   BAKE_TOKEN=yes TOKEN_FILE=FILE  a private image only: token= in LLM.CFG
+# Needs what bm.sh needs, and mkfs.fat, mtools, sgdisk; go (tie-crc) or
+# python3 (scripts/tiecrc.py) for MODEL.CRC.
+set -eu
+top=$(cd "$(dirname "$0")/../.." && pwd)
+die() { echo "image.sh: $*" >&2; exit 1; }
+[ $# -eq 2 ] || die "usage: image.sh FAMILY OUT.img (WEIGHTS=model.gguf)"
+fam=$1 img=$2
+case $fam in nvidia-*) ;; *) die "FAMILY is a GPU family (nvidia-ga10x, nvidia-ad10x)" ;; esac
+: "${WEIGHTS:?WEIGHTS=the model file (GGUF)}"
+[ -f "$WEIGHTS" ] || die "WEIGHTS=$WEIGHTS is not a file"
+case $WEIGHTS in *.gguf|*.GGUF) ;; *) die "the GPU engine reads GGUF files only" ;; esac
+: "${HTTP_PORT:=8080}" "${EXTRA_CFG:=}"
+case " $EXTRA_CFG" in *" token="*) die "no token= in EXTRA_CFG: BAKE_TOKEN=yes TOKEN_FILE=file" ;; esac
+sha() {
+	if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
+}
+size() { wc -c < "$1" | tr -d ' '; }
+bytes=$(size "$WEIGHTS")
+[ "$bytes" -lt 4294967296 ] || die "$WEIGHTS is $bytes bytes: FAT32 holds no file of 4 GiB or more"
+name=${MODEL_NAME:-$(basename "$WEIGHTS" .gguf)}
+out=$(cd "$(dirname "$img")" 2>/dev/null && pwd) || { mkdir -p "$(dirname "$img")"; out=$(cd "$(dirname "$img")" && pwd); }
+img=$out/$(basename "$img")
+tmp=$(mktemp -d "$out/.gpuimg.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+
+efi=${GPU_EFI:-}
+if [ -z "$efi" ]; then
+	sh "$top/scripts/gpu/bm.sh" "$fam"
+	efi=$top/build/gpu/bm/$fam/BOOTX64.EFI
+fi
+[ -f "$efi" ] || die "no $efi"
+sh "$top/scripts/gpu/firmware.sh" fetch
+version=$(awk '$1 == "version" { print $2 }' "$top/gpu/firmware.pins")
+gsp=$top/build/gpu/firmware/$version/gsp_ga10x.bin
+
+cfg=$tmp/LLM.CFG
+{
+	echo "mode=server"
+	echo "model=MODEL.GGUF"
+	echo "port=$HTTP_PORT"
+	echo "name=$name"
+	for kv in $EXTRA_CFG; do echo "$kv"; done
+	if [ "${BAKE_TOKEN:-}" = yes ]; then
+		[ -s "${TOKEN_FILE:-}" ] || die "BAKE_TOKEN=yes needs TOKEN_FILE"
+		printf 'token=%s\n' "$(head -n 1 "$TOKEN_FILE" | tr -d '\r\n')"
+	fi
+} > "$cfg"
+[ "${BAKE_TOKEN:-}" = yes ] && echo "# LLM.CFG has token=: this image is PRIVATE and must not be published"
+
+crc=$tmp/MODEL.CRC
+if command -v go >/dev/null 2>&1; then
+	make -s -C "$top" tie-crc
+	"$top/build/tie-crc" write -o "$crc" "$WEIGHTS"
+else
+	echo "# no go here: scripts/tiecrc.py writes MODEL.CRC (about 10 MB/s)"
+	python3 "$top/scripts/tiecrc.py" write -o "$crc" "$WEIGHTS"
+fi
+
+EXTRA_BYTES=$(( $(size "$gsp") + (4 << 20) )) LICENSES_DIR=${LICENSES_DIR:-} BOOT_NAME=BOOTX64.EFI MODEL_CRC=$crc \
+	sh "$top/aarch64/baremetal/mkimage.sh" "$img" "$efi" "$cfg" "$WEIGHTS" MODEL.GGUF > /dev/null
+sh "$top/scripts/gpu/firmware.sh" install "$img@@1M"
+
+isha=$(sha "$img")
+printf '%s  %s\n' "$isha" "$(basename "$img")" > "$img.sha256"
+msha=
+[ -z "${BUILD_MANIFEST:-}" ] || msha=$(sha "$BUILD_MANIFEST")
+printf '{"file":"%s","bytes":%s,"sha256":"%s","arch":"amd64","boot":"uefi","gpu":{"family":"%s","efi_sha256":"%s","firmware":{"file":"GSP.DAT","source":"NVIDIA driver %s gsp_ga10x.bin","sha256":"%s"}},"model_file":"MODEL.GGUF","model_check_file":"MODEL.CRC","model_bytes":%s,"model_sha256":"%s","name":"%s","token_baked":%s%s}\n' \
+	"$(basename "$img")" "$(size "$img")" "$isha" "$fam" "$(sha "$efi")" "$version" "$(sha "$gsp")" \
+	"$bytes" "$(sha "$WEIGHTS")" "$name" "$([ "${BAKE_TOKEN:-}" = yes ] && echo true || echo false)" \
+	"${msha:+,\"build_manifest_sha256\":\"$msha\"}" > "$img.json"
+echo "$img: $(size "$img") bytes, sha256 $isha ($fam, EFI sha256 $(sha "$efi"))"

@@ -1,0 +1,618 @@
+/*
+ * exact_gen.c -- writes the exact-contract golden suite from fixed seeds:
+ * per group <out>/<group>.bin (records, tests/exact/exc_proto.h), <group>.exp
+ * (the reference's output bytes of every record, in order) and <group>.idx
+ * (one line per record: label, op, out_len). The reference (exact_ref.c)
+ * computes every expected byte; no production kernel is involved.
+ *
+ *   exact_gen <outdir>
+ */
+#include "exact_ref.h"
+#include "../exc_proto.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ---- deterministic inputs --------------------------------------------- */
+static uint64_t rs;
+static uint64_t rnd(void)                       /* splitmix64 */
+{
+    uint64_t z = (rs += 0x9E3779B97F4A7C15ull);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    return z ^ (z >> 31);
+}
+static void seed(uint64_t s) { rs = s * 0x2545F4914F6CDD1Dull + 12345; }
+static uint32_t rnd_below(uint32_t n) { return (uint32_t)(rnd() % n); }
+static float pow2f(int e) { return ref_f32((uint32_t)(127 + e) << 23); }   /* -126 <= e <= 127 */
+static float unif(void) { return (float)(rnd() >> 40) * pow2f(-24); }     /* [0, 1) */
+static float gauss(void) { return (unif() + unif() + unif() + unif()) - 2.0f; }
+
+/* activation-like vector: mostly gaussian, a few outliers, per-block scales */
+static void vec_mixed(float *x, size_t n, int lo_e, int hi_e)
+{
+    for (size_t i = 0; i < n; i++) {
+        int e = lo_e + (int)rnd_below((uint32_t)(hi_e - lo_e + 1));
+        float v = gauss() * pow2f(e);
+        if (rnd_below(64) == 0) v *= 64.0f;          /* outlier */
+        if (rnd_below(97) == 0) v = 0.0f;
+        if (rnd_below(211) == 0) v = -0.0f;
+        x[i] = v;
+    }
+}
+
+static uint16_t f16_rand(int lo_e, int hi_e, int neg)
+{
+    float v = (1.0f + unif()) * pow2f(lo_e + (int)rnd_below((uint32_t)(hi_e - lo_e + 1)));
+    if (neg && rnd_below(4) == 0) v = -v;
+    return ref_f32_to_f16(v);
+}
+
+static void put16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static void put32(uint8_t *p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i)); }
+
+/* weights of M rows in format wt; style 0 random, 1 extreme codes / scales */
+static void make_w(uint8_t *W, int wt, size_t M, size_t K, int style, int m128)
+{
+    size_t rb = ref_row_bytes(wt, K);
+    for (size_t r = 0; r < M; r++) {
+        uint8_t *row = W + r * rb;
+        if (wt == REF_Q8_0 || wt == REF_Q8_0_F32) {
+            for (size_t i = 0; i < K; i++) {
+                int c = (int)rnd_below(255) - 127;
+                if (style == 1) c = rnd_below(2) ? 127 : -127;
+                if (m128 && rnd_below(5) == 0) c = -128;
+                row[i] = (uint8_t)(int8_t)c;
+            }
+            for (size_t b = 0; b < K / 32; b++) {
+                uint16_t h = f16_rand(-14, -4, 1);
+                if (style == 1) {
+                    uint32_t k = rnd_below(6);
+                    h = k == 0 ? 0x7BFF : k == 1 ? 0x0001 : k == 2 ? 0x0000 : k == 3 ? 0x8400 : k == 4 ? 0x03FF : h;
+                }
+                if (wt == REF_Q8_0) put16(row + K + 2 * b, h);
+                else put32(row + K + 4 * b, ref_bits32(ref_f16_to_f32(h) * (style ? 1.0f : 0.75f)));
+            }
+        } else if (wt == REF_Q4_0) {
+            for (size_t i = 0; i < K / 2; i++) row[i] = (uint8_t)(style == 1 ? (rnd_below(2) ? 0xF0 : 0x0F) : rnd());
+            for (size_t b = 0; b < K / 32; b++) put16(row + K / 2 + 2 * b, style == 1 && b % 3 == 0 ? 0x7BFF : f16_rand(-12, -4, 1));
+        } else if (wt == REF_Q4_K) {
+            for (size_t i = 0; i < K / 2; i++) row[i] = (uint8_t)(style == 1 ? (rnd_below(2) ? 0xFF : 0x00) : rnd());
+            for (size_t s = 0; s < K / 256; s++) {
+                uint8_t *h = row + K / 2 + 16 * s;
+                put16(h, f16_rand(-12, -6, 0));
+                put16(h + 2, f16_rand(-14, -8, 0));
+                for (int j = 0; j < 12; j++) h[4 + j] = (uint8_t)rnd();
+                if (style == 1) { for (int j = 4; j < 16; j++) h[j] = rnd_below(2) ? 0xFF : 0x00; put16(h, 0x5BFF); }
+            }
+        } else if (wt == REF_Q6_K) {
+            for (size_t s = 0; s < K / 256; s++) {
+                uint8_t *b = row + 210 * s;
+                for (int i = 0; i < 192; i++) b[i] = (uint8_t)(style == 1 ? (rnd_below(2) ? 0xFF : 0x00) : rnd());
+                for (int i = 0; i < 16; i++) {
+                    int c = (int)rnd_below(256) - 128;
+                    if (style == 1) c = rnd_below(2) ? 127 : -128;
+                    b[192 + i] = (uint8_t)(int8_t)c;
+                }
+                put16(b + 208, style == 1 ? 0x3C00 : f16_rand(-14, -6, 1));
+            }
+        }
+    }
+}
+
+/* ---- record building ---------------------------------------------------- */
+static uint8_t *rec; static size_t rec_n, rec_cap;
+static FILE *fbin, *fexp, *fidx;
+static uint8_t *expbuf; static size_t exp_len;
+
+static size_t rec_add(const void *p, size_t n)
+{
+    size_t off = (rec_n + 63) & ~(size_t)63;
+    if (off + n + 64 > rec_cap) { rec_cap = (off + n + 64) * 2; rec = realloc(rec, rec_cap); }
+    memset(rec + rec_n, 0, off - rec_n);
+    if (p) memcpy(rec + off, p, n); else memset(rec + off, 0, n);
+    rec_n = off + n;
+    return off;
+}
+static void rec_begin(uint64_t op)
+{
+    rec_n = 0;
+    rec_add(NULL, EXC_HDR);
+    memcpy(rec, &op, 8);
+}
+static void arg(int i, uint64_t v) { memcpy(rec + 32 + 8 * i, &v, 8); }
+static size_t rec_out(const void *init, size_t n, uint8_t fill)
+{
+    size_t off = rec_add(NULL, n);
+    if (init) memcpy(rec + off, init, n); else memset(rec + off, fill, n);
+    uint64_t o = off, l = n;
+    memcpy(rec + 16, &o, 8);
+    memcpy(rec + 24, &l, 8);
+    free(expbuf);
+    expbuf = malloc(n ? n : 1);
+    memcpy(expbuf, rec + off, n);
+    exp_len = n;
+    return off;
+}
+static uint64_t nrec;
+static void rec_end(const char *label)
+{
+    size_t len = (rec_n + 63) & ~(size_t)63;
+    rec_add(NULL, len - rec_n);
+    uint64_t l = len;
+    memcpy(rec + 8, &l, 8);
+    fwrite(rec, 1, len, fbin);
+    fwrite(expbuf, 1, exp_len, fexp);
+    uint64_t op; memcpy(&op, rec, 8);
+    fprintf(fidx, "%s\t%llu\t%zu\n", label, (unsigned long long)op, exp_len);
+    nrec++;
+}
+
+static char gdir[1024];
+static void group_begin(const char *name)
+{
+    char p[1200];
+    snprintf(p, sizeof p, "%s/%s.bin", gdir, name); fbin = fopen(p, "wb");
+    snprintf(p, sizeof p, "%s/%s.exp", gdir, name); fexp = fopen(p, "wb");
+    snprintf(p, sizeof p, "%s/%s.idx", gdir, name); fidx = fopen(p, "w");
+    if (!fbin || !fexp || !fidx) { perror(p); exit(1); }
+}
+static void group_end(void) { fclose(fbin); fclose(fexp); fclose(fidx); }
+
+/* ---- matmul records ------------------------------------------------------ */
+static const char *wname(int wt)
+{
+    return wt == REF_Q8_0 ? "q8_0" : wt == REF_Q8_0_F32 ? "q8_0f32" : wt == REF_Q4_0 ? "q4_0" : wt == REF_Q4_K ? "q4_k" : "q6_k";
+}
+
+/* xstyle: 0 mixed, 1 big magnitudes, 2 tiny (normal), 3 subnormal blocks,
+ * 4 cancellation (pairs +a, -a), 5 ties of the code rounding, 6 constant */
+static void make_x(float *x, size_t n, int xstyle)
+{
+    switch (xstyle) {
+    case 0: vec_mixed(x, n, -4, 2); break;
+    case 1: vec_mixed(x, n, 50, 90); break;
+    case 2: vec_mixed(x, n, -100, -90); break;
+    case 3: for (size_t i = 0; i < n; i++) x[i] = ref_f32((uint32_t)rnd_below(0x7FFFFF) | (rnd_below(2) ? 0x80000000u : 0)); break;
+    case 4: for (size_t i = 0; i < n; i += 2) { float a = gauss() * pow2f((int)rnd_below(20) - 10); x[i] = a; if (i + 1 < n) x[i + 1] = -a; } break;
+    case 5: for (size_t i = 0; i < n; i++) {    /* block max 127 * 2^-3, others k + 1/2 steps */
+                size_t b = i % 32;
+                x[i] = b == 0 ? 127.0f * 0.125f : ((float)((int)rnd_below(253) - 126) + 0.5f) * 0.125f;
+            } break;
+    case 6: for (size_t i = 0; i < n; i++) x[i] = 0.75f; break;
+    }
+}
+
+/* NaN as the contract writes it (x86's default NaN, 0xFFC00000): the edge
+ * group only; the reference's own NaN is the host's default NaN */
+static int canon_nan;
+static void canon(float *v, size_t n)
+{
+    if (canon_nan) for (size_t i = 0; i < n; i++) if (v[i] != v[i]) v[i] = ref_f32(0xFFC00000u);
+}
+
+static void matvec_rec(int wt, size_t M, size_t K, size_t r0, size_t r1, int wstyle, int xstyle, int m128, uint64_t s)
+{
+    seed(s);
+    size_t rb = ref_row_bytes(wt, K);
+    uint8_t *W = malloc(M * rb);
+    float *x = malloc(K * 4), *out = malloc(M * 4);
+    make_w(W, wt, M, K, wstyle, m128);
+    make_x(x, K, xstyle);
+    rec_begin(EXC_MATVEC);
+    arg(0, (uint64_t)wt); arg(1, rec_add(W, M * rb)); arg(2, rec_add(x, K * 4));
+    arg(3, K); arg(4, r0); arg(5, r1); arg(6, M);
+    memset(out, 0xA5, M * 4);
+    rec_out(out, M * 4, 0);
+    ref_matvec(wt, W, x, K, r0, r1, out);
+    canon(out + r0, r1 - r0);
+    memcpy(expbuf, out, M * 4);
+    char lb[160];
+    snprintf(lb, sizeof lb, "%s K=%zu M=%zu r=[%zu,%zu) w%d x%d%s s=%llu", wname(wt), K, M, r0, r1, wstyle, xstyle, m128 ? " m128" : "", (unsigned long long)s);
+    rec_end(lb);
+    free(W); free(x); free(out);
+}
+
+static void batch_rec(int wt, size_t M, size_t K, size_t N, size_t r0, size_t r1, int xstyle, int q4m, uint64_t s)
+{
+    seed(s);
+    size_t rb = ref_row_bytes(wt, K);
+    uint8_t *W = malloc(M * rb);
+    float *X = malloc(N * K * 4), *out = malloc(N * M * 4);
+    make_w(W, wt, M, K, 0, 0);
+    for (size_t n = 0; n < N; n++) make_x(X + n * K, K, n % 7 == 3 ? 4 : xstyle);
+    rec_begin(EXC_BATCH);
+    arg(0, (uint64_t)wt); arg(1, rec_add(W, M * rb)); arg(2, rec_add(X, N * K * 4));
+    arg(3, K); arg(4, r0); arg(5, r1); arg(6, M); arg(7, N); arg(8, (uint64_t)q4m);
+    memset(out, 0xA5, N * M * 4);
+    rec_out(out, N * M * 4, 0);
+    ref_matmul_batch(wt, W, X, K, M, N, r0, r1, out);
+    memcpy(expbuf, out, N * M * 4);
+    char lb[160];
+    snprintf(lb, sizeof lb, "batch %s K=%zu M=%zu N=%zu r=[%zu,%zu)%s s=%llu", wname(wt), K, M, N, r0, r1, q4m ? " q4model" : "", (unsigned long long)s);
+    rec_end(lb);
+    free(W); free(X); free(out);
+}
+
+static void g_matvec(int wt)
+{
+    static const size_t K8[] = {32, 64, 96, 128, 160, 224, 256, 384, 1024, 2080, 2176, 4096};
+    static const size_t K4[] = {64, 128, 192, 256, 448, 1024, 2112};
+    static const size_t KK[] = {256, 512, 768, 2048, 4096};
+    const size_t *Ks; size_t nk;
+    if (wt == REF_Q8_0 || wt == REF_Q8_0_F32) { Ks = K8; nk = sizeof K8 / sizeof *K8; }
+    else if (wt == REF_Q4_0) { Ks = K4; nk = sizeof K4 / sizeof *K4; }
+    else { Ks = KK; nk = sizeof KK / sizeof *KK; }
+    static const size_t Ms[] = {1, 3, 4, 7, 9, 16, 33};
+    uint64_t s = 1000 * (uint64_t)(wt + 1);
+    for (size_t i = 0; i < nk; i++) {
+        size_t K = Ks[i];
+        for (size_t j = 0; j < sizeof Ms / sizeof *Ms; j++) {
+            size_t M = Ms[j];
+            if (K >= 2048 && M > 9) continue;
+            matvec_rec(wt, M, K, 0, M, 0, (int)((i + j) % 7), 0, s++);
+            if (M > 2) matvec_rec(wt, M, K, 1, M - 1, 0, 0, 0, s++);
+            if (M > 4) matvec_rec(wt, M, K, M / 2, M, 0, 4, 0, s++);
+        }
+        matvec_rec(wt, 5, K, 0, 5, 1, 0, 0, s++);              /* extreme codes and scales */
+        matvec_rec(wt, 5, K, 0, 5, 1, 2, 0, s++);
+        matvec_rec(wt, 6, K, 2, 3, 0, 5, 0, s++);              /* one row, rounding ties */
+    }
+}
+
+static void g_batch_q(int wt, int q4m)
+{
+    size_t K0 = wt == REF_Q8_0 ? 128 : wt == REF_Q4_0 ? 128 : 256;
+    static const size_t Ns[] = {1, 2, 3, 5, 16, 17, 33};
+    uint64_t s = 5000 + 100 * (uint64_t)wt;
+    for (size_t i = 0; i < sizeof Ns / sizeof *Ns; i++) {
+        size_t N = Ns[i];
+        batch_rec(wt, 37, K0, N, 0, 37, 0, q4m, s++);
+        batch_rec(wt, 16, 4 * K0, N, 3, 13, 0, q4m, s++);
+        batch_rec(wt, 7, K0 * 9, N, 0, 7, 0, q4m, s++);
+        if (wt == REF_Q8_0) batch_rec(wt, 9, 96, N, 1, 8, 0, q4m, s++);    /* tail blocks */
+    }
+}
+
+/* ---- the other ops ------------------------------------------------------- */
+static void g_quant(void)
+{
+    static const size_t Ks[] = {32, 64, 96, 256, 1024};
+    uint64_t s = 1;
+    for (int xs = 0; xs <= 6; xs++)
+        for (size_t i = 0; i < 5; i++) {
+            seed(s++);
+            size_t K = Ks[i];
+            float *x = malloc(K * 4);
+            make_x(x, K, xs);
+            rec_begin(EXC_QUANT);
+            arg(0, rec_add(x, K * 4)); arg(1, K);
+            size_t ol = K + K / 32 * 8;
+            rec_out(NULL, ol, 0xA5);
+            ref_quant_q8(x, K, (int8_t *)expbuf, (float *)(expbuf + K), (float *)(expbuf + K + K / 8));
+            char lb[96]; snprintf(lb, sizeof lb, "quant K=%zu x%d", K, xs);
+            rec_end(lb);
+            free(x);
+        }
+}
+
+/* activation blocks whose largest |x| is below 127 / FLT_MAX: 127 / m is
+ * infinite, so every code is -127 (docs/EXACT.md, "Gaps") */
+static void g_edge_quant(void)
+{
+    static const uint32_t mx[] = {0x00000001u, 0x00800000u, 0x01000000u, 0x01B3A8A2u, 0x01B3A8A3u, 0x02000000u};
+    for (size_t i = 0; i < sizeof mx / sizeof *mx; i++) {
+        seed(900 + i);
+        float x[64];
+        for (int j = 0; j < 64; j++) {
+            uint32_t m = mx[i] ? (uint32_t)rnd_below(mx[i]) : 0;
+            x[j] = ref_f32(m | (rnd_below(2) ? 0x80000000u : 0));
+        }
+        x[5] = ref_f32(mx[i]); x[40] = -ref_f32(mx[i]); x[7] = 0.0f;
+        rec_begin(EXC_QUANT);
+        arg(0, rec_add(x, sizeof x)); arg(1, 64);
+        rec_out(NULL, 64 + 16, 0xA5);
+        ref_quant_q8(x, 64, (int8_t *)expbuf, (float *)(expbuf + 64), (float *)(expbuf + 72));
+        char lb[96]; snprintf(lb, sizeof lb, "quant tiny-max 0x%08x", mx[i]);
+        rec_end(lb);
+    }
+}
+
+static void g_edge_q8(void)
+{
+    /* weight byte -128 (not written by the exporters, legal in Q8_0) */
+    static const size_t Ks[] = {32, 128, 224, 1024, 4096};
+    for (size_t i = 0; i < 5; i++) matvec_rec(REF_Q8_0, 7, Ks[i], 0, 7, 0, 0, 1, 7000 + i);
+}
+
+/* results that overflow to inf and then meet inf - inf or inf * 0: outside
+ * the contract's domain (finite results); here to show what each family does */
+static void g_edge_overflow(void)
+{
+    static const size_t Ks[] = {128, 1024};
+    canon_nan = 1;
+    for (size_t i = 0; i < 2; i++) {
+        matvec_rec(REF_Q8_0, 5, Ks[i], 0, 5, 1, 1, 0, 7100 + i);
+        matvec_rec(REF_Q4_K, 5, 256 * (i + 1), 0, 5, 1, 1, 0, 7200 + i);
+    }
+    seed(7300);
+    size_t n = 1024;
+    float *a = malloc(n * 4), *b = malloc(n * 4);
+    for (size_t j = 0; j < n; j++) { a[j] = (j & 1 ? -1.0f : 1.0f) * pow2f(120); b[j] = pow2f(10) * (1.0f + unif()); }
+    rec_begin(EXC_DOT);
+    arg(0, rec_add(a, n * 4)); arg(1, rec_add(b, n * 4)); arg(2, n);
+    rec_out(NULL, 4, 0xA5);
+    float d = ref_dot_f32(a, b, n);
+    canon(&d, 1);
+    canon_nan = 0;
+    memcpy(expbuf, &d, 4);
+    rec_end("dot overflow n=1024");
+    free(a); free(b);
+}
+
+static void g_dequant(void)
+{
+    static const int wts[] = {REF_Q8_0, REF_Q8_0_F32, REF_Q4_0};
+    uint64_t s = 300;
+    for (int w = 0; w < 3; w++)
+        for (int st = 0; st < 2; st++)
+            for (size_t K = 64; K <= 1024; K *= 4) {
+                seed(s++);
+                size_t rb = ref_row_bytes(wts[w], K);
+                uint8_t *row = malloc(rb);
+                make_w(row, wts[w], 1, K, st, 0);
+                rec_begin(EXC_DEQUANT);
+                arg(0, (uint64_t)wts[w]); arg(1, rec_add(row, rb)); arg(2, K);
+                rec_out(NULL, K * 4, 0xA5);
+                ref_dequant_row(wts[w], row, K, (float *)expbuf);
+                char lb[96]; snprintf(lb, sizeof lb, "dequant %s K=%zu w%d", wname(wts[w]), K, st);
+                rec_end(lb);
+                free(row);
+            }
+}
+
+static void g_rmsnorm(void)
+{
+    static const size_t ns[] = {32, 64, 96, 1024, 2048, 2560};
+    static const float eps[] = {1e-6f, 1e-5f};
+    uint64_t s = 400;
+    for (size_t i = 0; i < 6; i++)
+        for (int xs = 0; xs < 5; xs++) {
+            seed(s++);
+            size_t n = ns[i];
+            float *x = malloc(n * 4), *w = malloc(n * 4);
+            make_x(x, n, xs == 3 ? 2 : xs);
+            vec_mixed(w, n, -2, 1);
+            rec_begin(EXC_RMSNORM);
+            arg(0, rec_add(x, n * 4)); arg(1, rec_add(w, n * 4)); arg(2, n); arg(3, ref_bits32(eps[xs & 1]));
+            rec_out(NULL, n * 4, 0xA5);
+            ref_rmsnorm((float *)expbuf, x, w, n, eps[xs & 1]);
+            char lb[96]; snprintf(lb, sizeof lb, "rmsnorm n=%zu x%d", n, xs);
+            rec_end(lb);
+            free(x); free(w);
+        }
+}
+
+static void g_rope(void)
+{
+    static const size_t hds[] = {64, 128, 256};
+    static const float th[] = {10000.0f, 1000000.0f, 500000.0f};
+    static const uint64_t pos[] = {0, 1, 7, 511, 4095, 40000, 131071};
+    for (int h = 0; h < 3; h++) {
+        size_t hd = hds[h], half = hd / 2;
+        double inv[128];
+        rec_begin(EXC_ROPE_FREQS);
+        arg(0, hd); arg(1, ref_bits32(th[h]));
+        rec_out(NULL, half * 8, 0xA5);
+        ref_rope_freqs(inv, hd, th[h]);
+        memcpy(expbuf, inv, half * 8);
+        char lb[96]; snprintf(lb, sizeof lb, "rope_freqs hd=%zu theta=%g", hd, th[h]);
+        rec_end(lb);
+        for (int p = 0; p < 7; p++) {
+            float cs[256];
+            rec_begin(EXC_ROPE_CS);
+            arg(0, rec_add(inv, half * 8)); arg(1, half); arg(2, pos[p]);
+            rec_out(NULL, half * 8, 0xA5);
+            ref_rope_cs(cs, cs + half, inv, half, pos[p]);
+            memcpy(expbuf, cs, half * 8);
+            snprintf(lb, sizeof lb, "rope_cs hd=%zu pos=%llu", hd, (unsigned long long)pos[p]);
+            rec_end(lb);
+            /* apply to 3 heads */
+            seed(500 + 10 * h + p);
+            float vec[768];
+            make_x(vec, 3 * hd, p % 5);
+            rec_begin(EXC_ROPE_APPLY);
+            arg(0, rec_add(cs, half * 4)); arg(1, rec_add(cs + half, half * 4)); arg(2, 3); arg(3, hd);
+            rec_out(vec, 3 * hd * 4, 0);
+            ref_rope_apply(vec, cs, cs + half, 3, hd);
+            memcpy(expbuf, vec, 3 * hd * 4);
+            snprintf(lb, sizeof lb, "rope_apply hd=%zu pos=%llu", hd, (unsigned long long)pos[p]);
+            rec_end(lb);
+        }
+    }
+}
+
+static void g_softmax(void)
+{
+    static const size_t ns[] = {1, 2, 7, 8, 9, 31, 63, 64, 65, 96, 100, 511, 512, 1000, 4097};
+    uint64_t s = 600;
+    for (size_t i = 0; i < sizeof ns / sizeof *ns; i++)
+        for (int xs = 0; xs < 4; xs++) {
+            seed(s++);
+            size_t n = ns[i];
+            float *x = malloc(n * 4);
+            if (xs == 3) for (size_t j = 0; j < n; j++) x[j] = (float)(int)rnd_below(5) - 2.0f;   /* ties */
+            else make_x(x, n, xs == 1 ? 4 : xs);
+            if (xs == 0) for (size_t j = 0; j < n; j++) x[j] = x[j] * 8.0f;  /* reach exp's clamp */
+            rec_begin(EXC_SOFTMAX_ML);
+            arg(0, n);
+            float *o = malloc(n * 4 + 8);
+            memcpy(o, x, n * 4);
+            memset(o + n, 0xA5, 8);
+            rec_out(o, n * 4 + 8, 0);
+            ref_softmax_ml(o, n, o + n);
+            memcpy(expbuf, o, n * 4 + 8);
+            char lb[96]; snprintf(lb, sizeof lb, "softmax_ml n=%zu x%d", n, xs);
+            rec_end(lb);
+            free(x); free(o);
+        }
+}
+
+static void g_elem(void)
+{
+    static const size_t ns[] = {8, 32, 64, 1024, 3072, 9728};
+    uint64_t s = 700;
+    char lb[96];
+    for (size_t i = 0; i < 6; i++)
+        for (int xs = 0; xs < 4; xs++) {
+            size_t n = ns[i];
+            float *g = malloc(n * 4), *u = malloc(n * 4);
+            seed(s++);
+            make_x(g, n, xs == 2 ? 4 : xs);
+            if (xs == 3) for (size_t j = 0; j < n; j++) g[j] = gauss() * 64.0f;   /* exp clamp, both signs */
+            vec_mixed(u, n, -3, 2);
+            /* silu */
+            rec_begin(EXC_SILU_MUL);
+            arg(0, rec_add(u, n * 4)); arg(1, n);
+            rec_out(g, n * 4, 0);
+            memcpy(expbuf, g, n * 4);
+            ref_silu_mul((float *)expbuf, u, n);
+            snprintf(lb, sizeof lb, "silu_mul n=%zu x%d", n, xs);
+            rec_end(lb);
+            if (n % 32) { free(g); free(u); continue; }
+            /* vec_add */
+            rec_begin(EXC_VEC_ADD);
+            arg(0, rec_add(u, n * 4)); arg(1, n);
+            rec_out(g, n * 4, 0);
+            memcpy(expbuf, g, n * 4);
+            ref_vec_add((float *)expbuf, u, n);
+            snprintf(lb, sizeof lb, "vec_add n=%zu x%d", n, xs);
+            rec_end(lb);
+            /* dot */
+            rec_begin(EXC_DOT);
+            arg(0, rec_add(g, n * 4)); arg(1, rec_add(u, n * 4)); arg(2, n);
+            rec_out(NULL, 4, 0xA5);
+            float d = ref_dot_f32(g, u, n);
+            memcpy(expbuf, &d, 4);
+            snprintf(lb, sizeof lb, "dot n=%zu x%d", n, xs);
+            rec_end(lb);
+            /* saxpy */
+            float al = gauss();
+            rec_begin(EXC_SAXPY);
+            arg(0, rec_add(u, n * 4)); arg(1, n); arg(2, ref_bits32(al));
+            rec_out(g, n * 4, 0);
+            memcpy(expbuf, g, n * 4);
+            ref_saxpy((float *)expbuf, u, n, al);
+            snprintf(lb, sizeof lb, "saxpy n=%zu x%d", n, xs);
+            rec_end(lb);
+            free(g); free(u);
+        }
+}
+
+static void g_argmax_sample(void)
+{
+    static const size_t ns[] = {1, 5, 8, 9, 16, 17, 100, 151936};
+    uint64_t s = 800;
+    char lb[96];
+    for (size_t i = 0; i < sizeof ns / sizeof *ns; i++)
+        for (int xs = 0; xs < 4; xs++) {
+            size_t n = ns[i];
+            float *x = malloc(n * 4), *pr = malloc(n * 4);
+            seed(s++);
+            make_x(x, n, 0);
+            if (xs == 1) for (size_t j = 0; j < n; j++) x[j] = (float)(int)rnd_below(4);  /* many ties */
+            if (xs == 2) { for (size_t j = 0; j < n; j++) x[j] = -1.0f; x[n - 1] = 0.0f; if (n > 3) x[n / 2] = -0.0f; }
+            if (xs == 3) for (size_t j = 0; j < n; j++) x[j] = x[j] * 4.0f;
+            rec_begin(EXC_ARGMAX);
+            arg(0, rec_add(x, n * 4)); arg(1, n);
+            rec_out(NULL, 8, 0xA5);
+            uint64_t a = ref_argmax(x, n);
+            memcpy(expbuf, &a, 8);
+            snprintf(lb, sizeof lb, "argmax n=%zu x%d", n, xs);
+            rec_end(lb);
+            if (n > 4096 && xs) { free(x); free(pr); continue; }
+            static const float temps[] = {0.8f, 1.0f, 0.3f, 1.7f};
+            static const float topps[] = {1.0f, 0.95f, 0.9f, 0.5f};
+            for (int t = 0; t < 2; t++) {
+                float temp = temps[(xs + t) % 4], topp = topps[(xs + 2 * t) % 4];
+                uint64_t rng = rnd() | 1;
+                rec_begin(EXC_SAMPLE);
+                arg(0, rec_add(x, n * 4)); arg(1, n); arg(2, ref_bits32(temp)); arg(3, ref_bits32(topp));
+                uint8_t *o = malloc(16 + n * 4);
+                memset(o, 0xA5, 16 + n * 4);
+                memcpy(o + 8, &rng, 8);
+                rec_out(o, 16 + n * 4, 0);
+                uint64_t idx = ref_sample(x, pr, n, temp, topp, &rng);
+                memcpy(expbuf, &idx, 8); memcpy(expbuf + 8, &rng, 8); memcpy(expbuf + 16, pr, n * 4);
+                snprintf(lb, sizeof lb, "sample n=%zu x%d temp=%g topp=%g", n, xs, temp, topp);
+                rec_end(lb);
+                free(o);
+            }
+            free(x); free(pr);
+        }
+}
+
+static void g_transc(void)
+{
+    char lb[96];
+    seed(77);
+    for (int i = 0; i < 64; i++) {
+        float x[8];
+        for (int l = 0; l < 8; l++) {
+            uint32_t k = rnd_below(8);
+            x[l] = k == 0 ? (unif() - 1.0f) * 120.0f : k == 1 ? -87.33654f - unif() * 0.01f : k == 2 ? 88.3f + unif() : k == 3 ? gauss() * 1e-6f :
+                   k == 4 ? -(float)rnd_below(200) : gauss() * 8.0f;
+        }
+        if (i == 0) { x[0] = -87.3365447504000f; x[1] = 88.3762626647949f; x[2] = 0.0f; x[3] = -0.0f; x[4] = -1e30f; x[5] = 1e30f; x[6] = -87.0f; x[7] = 1.0f; }
+        rec_begin(EXC_EXPF);
+        arg(0, rec_add(x, 32));
+        rec_out(NULL, 32, 0xA5);
+        for (int l = 0; l < 8; l++) { float e = ref_expf(x[l]); memcpy(expbuf + 4 * l, &e, 4); }
+        snprintf(lb, sizeof lb, "expf #%d", i);
+        rec_end(lb);
+    }
+    for (int i = 0; i < 64; i++) {
+        double a = (double)gauss() * (double)pow2f((int)rnd_below(40) - 10);
+        if (i < 4) a = (double)(i * 40000) * 0.0001;
+        rec_begin(EXC_SINCOS); arg(0, ref_bits64(a));
+        rec_out(NULL, 16, 0xA5);
+        double sc[2]; ref_sincos(a, sc, sc + 1); memcpy(expbuf, sc, 16);
+        snprintf(lb, sizeof lb, "sincos #%d", i); rec_end(lb);
+        double p = (double)unif() * (double)pow2f((int)rnd_below(60) - 20) + 1e-300;
+        rec_begin(EXC_LOG64); arg(0, ref_bits64(p));
+        rec_out(NULL, 8, 0xA5);
+        double l = ref_log(p); memcpy(expbuf, &l, 8);
+        snprintf(lb, sizeof lb, "log64 #%d", i); rec_end(lb);
+        double e = (double)gauss() * 30.0;
+        rec_begin(EXC_EXP64); arg(0, ref_bits64(e));
+        rec_out(NULL, 8, 0xA5);
+        double ee = ref_exp(e); memcpy(expbuf, &ee, 8);
+        snprintf(lb, sizeof lb, "exp64 #%d", i); rec_end(lb);
+    }
+}
+
+int main(int argc, char **argv)
+{
+    if (argc != 2) { fprintf(stderr, "usage: exact_gen <outdir>\n"); return 2; }
+    snprintf(gdir, sizeof gdir, "%s", argv[1]);
+    struct { const char *name; void (*fn)(void); } G[] = {
+        {"quant", g_quant}, {"dequant", g_dequant}, {"rmsnorm", g_rmsnorm}, {"rope", g_rope},
+        {"softmax", g_softmax}, {"elem", g_elem}, {"argmax_sample", g_argmax_sample},
+        {"transc", g_transc}, {"edge_quant_tiny", g_edge_quant}, {"edge_q8_m128", g_edge_q8},
+        {"edge_overflow", g_edge_overflow},
+    };
+    for (size_t i = 0; i < sizeof G / sizeof *G; i++) { group_begin(G[i].name); G[i].fn(); group_end(); }
+    static const int wts[] = {REF_Q8_0, REF_Q8_0_F32, REF_Q4_0, REF_Q4_K, REF_Q6_K};
+    for (int w = 0; w < 5; w++) {
+        char nm[64];
+        snprintf(nm, sizeof nm, "mv_%s", wname(wts[w])); group_begin(nm); g_matvec(wts[w]); group_end();
+        if (wts[w] == REF_Q8_0_F32) continue;
+        /* a model with Q4 matrices reads its chunks as q8b_pf_q4 sets up
+         * (the Q4 type: Q4_0 1, Q4_K 2; --exact-q6 files are Q4_K_M) */
+        int q4m = wts[w] == REF_Q4_0 ? 1 : wts[w] == REF_Q8_0 ? 0 : 2;
+        snprintf(nm, sizeof nm, "mm_%s", wname(wts[w])); group_begin(nm); g_batch_q(wts[w], q4m); group_end();
+        if (wts[w] == REF_Q8_0) { group_begin("mm_q8_0_q4model"); g_batch_q(REF_Q8_0, 2); group_end(); }
+    }
+    fprintf(stderr, "exact_gen: %llu records in %s\n", (unsigned long long)nrec, gdir);
+    return 0;
+}

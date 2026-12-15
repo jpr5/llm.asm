@@ -1,0 +1,607 @@
+/*
+ * exact_ref.c -- reference implementation of the exact-mode contract
+ * (docs/EXACT.md). See exact_ref.h. Every float operation below is one
+ * rounding of the contract; fmaf / fma are the contract's fused steps and
+ * nothing else may fuse (-ffp-contract=off).
+ */
+#include "exact_ref.h"
+#include <string.h>
+#include <math.h>   /* fmaf, fma, sqrtf: correctly rounded IEEE operations */
+
+#if defined(__FAST_MATH__)
+#error "exact_ref.c must not be built with -ffast-math"
+#endif
+
+/* ---- bits -------------------------------------------------------------- */
+float ref_f32(uint32_t b) { float f; memcpy(&f, &b, 4); return f; }
+uint32_t ref_bits32(float f) { uint32_t b; memcpy(&b, &f, 4); return b; }
+double ref_f64(uint64_t b) { double d; memcpy(&d, &b, 8); return d; }
+uint64_t ref_bits64(double d) { uint64_t b; memcpy(&b, &d, 8); return b; }
+
+float ref_f16_to_f32(uint16_t h)
+{
+    uint32_t s = (uint32_t)(h >> 15) << 31, e = (h >> 10) & 31, m = h & 1023;
+    if (e == 31) return ref_f32(s | 0x7F800000u | (m << 13));
+    if (e == 0) {
+        if (m == 0) return ref_f32(s);
+        /* subnormal: m * 2^-24, exact in float */
+        float v = (float)m * ref_f32(0x33800000u);
+        return s ? -v : v;
+    }
+    return ref_f32(s | ((e + 112) << 23) | (m << 13));
+}
+
+uint16_t ref_f32_to_f16(float f)
+{
+    uint32_t b = ref_bits32(f), s = (b >> 16) & 0x8000, a = b & 0x7FFFFFFFu;
+    if (a >= 0x7F800000u)                       /* inf, NaN (quiet, payload kept) */
+        return (uint16_t)(s | 0x7C00 | (a > 0x7F800000u ? 0x200 | ((a >> 13) & 0x3FF) : 0));
+    if (a >= 0x477FF000u) return (uint16_t)(s | 0x7C00);   /* rounds to inf */
+    if (a < 0x38800000u) {                      /* below 2^-14: subnormal half */
+        /* value / 2^-24 rounded to an integer (RNE); exact in float */
+        float v = ref_f32(a) * ref_f32(0x4B800000u);        /* * 2^24 */
+        uint32_t q = (uint32_t)ref_rintf(v);
+        return (uint16_t)(s | q);               /* q == 1024 gives the smallest normal */
+    }
+    uint32_t e = (a >> 23) - 112, m = a & 0x7FFFFF;
+    uint32_t h = (e << 10) | (m >> 13), r = m & 0x1FFF;
+    if (r > 0x1000 || (r == 0x1000 && (h & 1))) h++;
+    return (uint16_t)(s | h);
+}
+
+/* ---- primitives -------------------------------------------------------- */
+float ref_max(float a, float b) { return a > b ? a : b; }
+float ref_min(float a, float b) { return a < b ? a : b; }
+
+float ref_rintf(float x)
+{
+    float a = x < 0 ? -x : x;
+    if (!(a < ref_f32(0x4B000000u))) return x;  /* >= 2^23, inf, NaN */
+    float t = (a + ref_f32(0x4B000000u)) - ref_f32(0x4B000000u);  /* RNE */
+    return x < 0 || (x == 0 && (ref_bits32(x) >> 31)) ? -t : t;
+}
+
+double ref_rint(double x)
+{
+    double a = x < 0 ? -x : x;
+    if (!(a < 4503599627370496.0)) return x;    /* >= 2^52, inf, NaN */
+    double t = (a + 4503599627370496.0) - 4503599627370496.0;
+    return x < 0 || (x == 0 && (ref_bits64(x) >> 63)) ? -t : t;
+}
+
+int32_t ref_cvt_i32(float x)
+{
+    float r = ref_rintf(x);
+    if (!(r >= -2147483648.0f && r < 2147483648.0f)) return INT32_MIN;
+    return (int32_t)r;
+}
+
+int64_t ref_cvt_i64(double x)
+{
+    double r = ref_rint(x);
+    if (!(r >= -9223372036854775808.0 && r < 9223372036854775808.0)) return INT64_MIN;
+    return (int64_t)r;
+}
+
+/* ---- formats ----------------------------------------------------------- */
+size_t ref_row_bytes(int wt, size_t K)
+{
+    switch (wt) {
+    case REF_Q8_0:     return K + K / 16;
+    case REF_Q8_0_F32: return K + K / 8;
+    case REF_Q4_0:     return K / 2 + K / 16;
+    case REF_Q4_K:     return K / 2 + K / 16;
+    case REF_Q6_K:     return K / 256 * 210;
+    }
+    return 0;
+}
+
+int ref_k_ok(int wt, size_t K)
+{
+    if (K == 0) return 0;
+    switch (wt) {
+    case REF_Q8_0: case REF_Q8_0_F32: return K % 32 == 0;
+    case REF_Q4_0: return K % 64 == 0;
+    case REF_Q4_K: case REF_Q6_K: return K % 256 == 0;
+    }
+    return 0;
+}
+
+static float f16at(const uint8_t *p) { return ref_f16_to_f32((uint16_t)(p[0] | p[1] << 8)); }
+static float f32at(const uint8_t *p) { uint32_t b = p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; return ref_f32(b); }
+
+/* ---- activations ------------------------------------------------------- */
+/* Per block of 32: m = max |x| by the fixed tree below; xs = fl(m * fl(1/127));
+ * inv = fl(127 / m) if m > 0 else 0; q = clamp(cvt(fl(x * inv)), -127, 127)
+ * with cvt's NaN / overflow value INT32_MIN; xsum = fl(float(sum q) * xs). */
+void ref_quant_q8(const float *x, size_t K, int8_t *xq, float *xs, float *xsum)
+{
+    const float inv127 = ref_f32(0x3C010204u);  /* fl(1 / 127) */
+    for (size_t b = 0; b < K / 32; b++) {
+        const float *v = x + 32 * b;
+        float a[32], t[8];
+        for (int i = 0; i < 32; i++) a[i] = ref_f32(ref_bits32(v[i]) & 0x7FFFFFFFu);
+        for (int l = 0; l < 8; l++)             /* ((a0, a1), (a2, a3)) per lane */
+            t[l] = ref_max(ref_max(a[l], a[8 + l]), ref_max(a[16 + l], a[24 + l]));
+        for (int l = 0; l < 4; l++) t[l] = ref_max(t[l], t[l + 4]);
+        t[0] = ref_max(t[0], t[2]); t[1] = ref_max(t[1], t[3]);
+        float m = ref_max(t[0], t[1]);
+        float s = m * inv127;
+        float inv = (m > 0.0f) ? 127.0f / m : 0.0f;
+        int32_t sum = 0;
+        for (int i = 0; i < 32; i++) {
+            int32_t c = ref_cvt_i32(v[i] * inv);
+            if (c > 127) c = 127;
+            if (c < -127) c = -127;
+            xq[32 * b + i] = (int8_t)c;
+            sum += c;
+        }
+        xs[b] = s;
+        if (xsum) xsum[b] = (float)sum * s;
+    }
+}
+
+/* ---- rows -------------------------------------------------------------- */
+/* Q8_0 / Q4_0 / Q6_K: per block b of 32, T_b exact; s_b = fl(ws_b * xs_b);
+ * F[b % 4] = fma(float(T_b), s_b, F[b % 4]) for the blocks of whole groups
+ * of 128 values, t = fma(float(T_b), s_b, t) for the remaining blocks in
+ * order; out = ((F0 + F1) + (F2 + F3)) + t. Q6_K has no tail (K % 256 == 0)
+ * and ws_b = d of the super-block. */
+static float fold4t(const float F[4], float t) { return ((F[0] + F[1]) + (F[2] + F[3])) + t; }
+
+static float dot_q8_0(const uint8_t *row, const int8_t *xq, const float *xs, size_t K, int f32s)
+{
+    float F[4] = {0, 0, 0, 0}, t = 0;
+    size_t nb = K / 32, ng = (K / 128) * 4;
+    for (size_t b = 0; b < nb; b++) {
+        int32_t T = 0;
+        for (int i = 0; i < 32; i++) T += (int32_t)(int8_t)row[32 * b + i] * xq[32 * b + i];
+        float ws = f32s ? f32at(row + K + 4 * b) : f16at(row + K + 2 * b);
+        float s = ws * xs[b];
+        if (b < ng) F[b % 4] = fmaf((float)T, s, F[b % 4]);
+        else t = fmaf((float)T, s, t);
+    }
+    return fold4t(F, t);
+}
+
+/* Q4_0: group g of 64 weights in 32 bytes: byte j holds weight 64g + j in its
+ * low nibble and 64g + 32 + j in its high nibble; weight = (code - 8) * d. */
+static int q4code(const uint8_t *codes, size_t w)
+{
+    size_t g = w / 64, j = w % 64;
+    uint8_t byte = codes[32 * g + (j % 32)];
+    return j < 32 ? (byte & 15) : (byte >> 4);
+}
+
+static float dot_q4_0(const uint8_t *row, const int8_t *xq, const float *xs, size_t K)
+{
+    float F[4] = {0, 0, 0, 0}, t = 0;
+    size_t nb = K / 32, ng = (K / 128) * 4;
+    for (size_t b = 0; b < nb; b++) {
+        int32_t T = 0;
+        for (int i = 0; i < 32; i++) T += (q4code(row, 32 * b + i) - 8) * xq[32 * b + i];
+        float s = f16at(row + K / 2 + 2 * b) * xs[b];
+        if (b < ng) F[b % 4] = fmaf((float)T, s, F[b % 4]);
+        else t = fmaf((float)T, s, t);
+    }
+    return fold4t(F, t);
+}
+
+/* Q4_K (the engines' layout): codes as Q4_0's; per super-block s a 16-byte
+ * header at K/2 + 16 s: fp16 d, fp16 dmin, 8 bytes b_j = sc_lo | m_lo << 4,
+ * u32 h: sc_j = sc_lo | ((h >> 2j) & 3) << 4, m_j = m_lo | ((h >> 16+2j) & 3) << 4.
+ * Sub-block j (32 weights): S_j = fl(fl(float(sc_j) * d) * xs_j),
+ * M_j = fl(float(m_j) * dmin); F[j % 4] = fma(float(T_j), S_j, F[j % 4]),
+ * G[j % 4] = fma(M_j, xsum_j, G[j % 4]), T_j = sum code * x (codes 0..15);
+ * out = ((F0 + F1) + (F2 + F3)) - ((G0 + G1) + (G2 + G3)). */
+static float dot_q4_k(const uint8_t *row, const int8_t *xq, const float *xs,
+                      const float *xsum, size_t K)
+{
+    float F[4] = {0, 0, 0, 0}, G[4] = {0, 0, 0, 0};
+    for (size_t sb = 0; sb < K / 256; sb++) {
+        const uint8_t *h = row + K / 2 + 16 * sb;
+        float d = f16at(h), dmin = f16at(h + 2);
+        uint32_t hi = h[12] | h[13] << 8 | h[14] << 16 | (uint32_t)h[15] << 24;
+        for (int j = 0; j < 8; j++) {
+            size_t blk = 8 * sb + j;
+            int sc = (h[4 + j] & 15) | (int)((hi >> (2 * j)) & 3) << 4;
+            int mm = (h[4 + j] >> 4) | (int)((hi >> (16 + 2 * j)) & 3) << 4;
+            float S = ((float)sc * d) * xs[blk];
+            float Mj = (float)mm * dmin;
+            G[j % 4] = fmaf(Mj, xsum[blk], G[j % 4]);
+            int32_t T = 0;
+            for (int i = 0; i < 32; i++) T += q4code(row, 32 * blk + i) * xq[32 * blk + i];
+            F[j % 4] = fmaf((float)T, S, F[j % 4]);
+        }
+    }
+    return ((F[0] + F[1]) + (F[2] + F[3])) - ((G[0] + G[1]) + (G[2] + G[3]));
+}
+
+/* Q6_K (GGUF block: ql[128], qh[64], int8 sc[16], fp16 d): weight w of a
+ * super-block = d * sc[w / 16] * (q_w - 32), q_w 6 bits. T_b = sum over the
+ * block's 32 weights of x * sc * (q - 32) (exact); F[b % 4] = fma(float(T_b),
+ * fl(d * xs_b), F[b % 4]); out = ((F0 + F1) + (F2 + F3)) + 0. */
+static int q6code(const uint8_t *blk, int w)
+{
+    int h = w / 128, l = w % 128, quad = l / 32, j = l % 32;
+    const uint8_t *ql = blk + 64 * h, *qh = blk + 128 + 32 * h;
+    int lo = (quad & 1) ? ql[32 + j] : ql[j];
+    lo = (quad & 2) ? (lo >> 4) : (lo & 15);
+    int hb = (qh[j] >> (2 * quad)) & 3;
+    return lo | hb << 4;
+}
+
+static float dot_q6_k(const uint8_t *row, const int8_t *xq, const float *xs, size_t K)
+{
+    float F[4] = {0, 0, 0, 0};
+    for (size_t sb = 0; sb < K / 256; sb++) {
+        const uint8_t *blk = row + 210 * sb;
+        float d = f16at(blk + 208);
+        for (int i = 0; i < 8; i++) {
+            size_t b = 8 * sb + i;
+            int32_t T = 0;
+            for (int w = 32 * i; w < 32 * i + 32; w++)
+                T += (int32_t)xq[256 * sb + w] * (int8_t)blk[192 + w / 16] * (q6code(blk, w) - 32);
+            F[b % 4] = fmaf((float)T, d * xs[b], F[b % 4]);
+        }
+    }
+    return fold4t(F, 0.0f);
+}
+
+float ref_row_dot(int wt, const uint8_t *row, const int8_t *xq, const float *xs,
+                  const float *xsum, size_t K)
+{
+    switch (wt) {
+    case REF_Q8_0:     return dot_q8_0(row, xq, xs, K, 0);
+    case REF_Q8_0_F32: return dot_q8_0(row, xq, xs, K, 1);
+    case REF_Q4_0:     return dot_q4_0(row, xq, xs, K);
+    case REF_Q4_K:     return dot_q4_k(row, xq, xs, xsum, K);
+    case REF_Q6_K:     return dot_q6_k(row, xq, xs, K);
+    }
+    return 0;
+}
+
+#define REF_MAX_K 32768
+static int8_t ref_xq[REF_MAX_K];
+static float ref_xs[REF_MAX_K / 32], ref_xsum[REF_MAX_K / 32];
+
+void ref_matvec(int wt, const uint8_t *W, const float *x, size_t K,
+                size_t r0, size_t r1, float *out)
+{
+    size_t rb = ref_row_bytes(wt, K);
+    ref_quant_q8(x, K, ref_xq, ref_xs, ref_xsum);
+    for (size_t r = r0; r < r1; r++)
+        out[r] = ref_row_dot(wt, W + r * rb, ref_xq, ref_xs, ref_xsum, K);
+}
+
+void ref_matmul_batch(int wt, const uint8_t *W, const float *X, size_t K,
+                      size_t M, size_t N, size_t r0, size_t r1, float *out)
+{
+    for (size_t n = 0; n < N; n++)
+        ref_matvec(wt, W, X + n * K, K, r0, r1, out + n * M);
+}
+
+void ref_dequant_row(int wt, const uint8_t *row, size_t K, float *out)
+{
+    for (size_t w = 0; w < K; w++) {
+        if (wt == REF_Q4_0)
+            out[w] = (float)(q4code(row, w) - 8) * f16at(row + K / 2 + 2 * (w / 32));
+        else if (wt == REF_Q8_0_F32)
+            out[w] = (float)(int8_t)row[w] * f32at(row + K + 4 * (w / 32));
+        else
+            out[w] = (float)(int8_t)row[w] * f16at(row + K + 2 * (w / 32));
+    }
+}
+
+/* ---- exp, sin, cos, log ------------------------------------------------ */
+/* fast_expf: keep = (x >= lo); x = min(max(x, lo), hi); k = rint(fl(x * log2e));
+ * r = fma(-k, ln2_hi, x); r = fma(-k, ln2_lo, r); p = Horner(c6..c2, 1, 1) by
+ * fma; y = p * 2^k (k + 127 in the exponent field); keep ? y : +0. */
+float ref_expf(float x)
+{
+    const float lo = -87.3365447504000f, hi = 88.3762626647949f;
+    const float log2e = 1.4426950408889634f, ln2_hi = 0.693359375f, ln2_lo = -0.000212194440f;
+    const float c2 = 0.5f, c3 = 0.1666666716337204f, c4 = 0.0416666679084301f,
+                c5 = 0.008333333767950535f, c6 = 0.0013888889225199819f;
+    int keep = x >= lo;
+    x = ref_max(x, lo);
+    x = ref_min(x, hi);
+    float kf = ref_rintf(x * log2e);
+    int32_t ki = ref_cvt_i32(kf);
+    float r = fmaf(-kf, ln2_hi, x);
+    r = fmaf(-kf, ln2_lo, r);
+    float p = c6;
+    p = fmaf(p, r, c5);
+    p = fmaf(p, r, c4);
+    p = fmaf(p, r, c3);
+    p = fmaf(p, r, c2);
+    p = fmaf(p, r, 1.0f);
+    p = fmaf(p, r, 1.0f);
+    float y = p * ref_f32((uint32_t)(ki + 127) << 23);
+    return keep ? y : 0.0f;
+}
+
+void ref_sincos(double x, double *s, double *c)
+{
+    const double inv_pio2 = 0.63661977236758134308;
+    const double pio2_hi = ref_f64(0x3FF921FB54400000ull), pio2_lo = ref_f64(0x3DD0B4611A626331ull);
+    double qd = ref_rint(x * inv_pio2);
+    int64_t q = ref_cvt_i64(qd);
+    double r = fma(-qd, pio2_hi, x);
+    r = fma(-qd, pio2_lo, r);
+    double r2 = r * r;
+    double sp = -0.00000002505210838544;
+    sp = fma(sp, r2, 0.00000275573192239859);
+    sp = fma(sp, r2, -0.00019841269841269841);
+    sp = fma(sp, r2, 0.00833333333333333333);
+    sp = fma(sp, r2, -0.16666666666666666667);
+    sp = fma(sp, r2, 1.0);
+    double sr = sp * r;
+    double cp = -0.00000027557319223986;
+    cp = fma(cp, r2, 0.00002480158730158730);
+    cp = fma(cp, r2, -0.00138888888888888889);
+    cp = fma(cp, r2, 0.04166666666666666667);
+    cp = fma(cp, r2, -0.5);
+    cp = fma(cp, r2, 1.0);
+    switch ((uint64_t)q & 3) {
+    case 0: *s = sr; *c = cp; break;
+    case 1: *s = cp; *c = -sr; break;
+    case 2: *s = -sr; *c = -cp; break;
+    default: *s = -cp; *c = sr; break;
+    }
+}
+
+double ref_log(double x)
+{
+    uint64_t b = ref_bits64(x);
+    int64_t e = (int64_t)((b >> 52) & 0x7FF) - 1023;
+    double m = ref_f64((b & 0x000FFFFFFFFFFFFFull) | 0x3FF0000000000000ull);
+    if (!(m < 1.4142135623730951)) { m = m * 0.5; e++; }
+    double u = (m - 1.0) / (m + 1.0);
+    double u2 = u * u;
+    double p = 0.07692307692307692308;
+    p = fma(p, u2, 0.09090909090909090909);
+    p = fma(p, u2, 0.11111111111111111111);
+    p = fma(p, u2, 0.14285714285714285714);
+    p = fma(p, u2, 0.2);
+    p = fma(p, u2, 0.33333333333333333333);
+    p = fma(p, u2, 1.0);
+    p = p * u;
+    p = p + p;
+    return fma((double)e, 0.69314718055994530942, p);
+}
+
+double ref_exp(double x)
+{
+    double kd = ref_rint(x * 1.44269504088896340736);
+    int64_t k = ref_cvt_i64(kd);
+    double r = fma(-kd, 0.69314718055994530942, x);
+    r = fma(-kd, 0.0, r);
+    double p = 0.00000027557319223986;
+    p = fma(p, r, 0.00000275573192239859);
+    p = fma(p, r, 0.00002480158730158730);
+    p = fma(p, r, 0.00019841269841269841);
+    p = fma(p, r, 0.00138888888888888889);
+    p = fma(p, r, 0.00833333333333333333);
+    p = fma(p, r, 0.04166666666666666667);
+    p = fma(p, r, 0.16666666666666666667);
+    p = fma(p, r, 0.5);
+    p = fma(p, r, 1.0);
+    p = fma(p, r, 1.0);
+    return p * ref_f64((uint64_t)(k + 1023) << 52);
+}
+
+/* ---- RoPE (split halves, NeoX / Qwen3) ---------------------------------- */
+void ref_rope_freqs(double *inv, size_t head_dim, float theta)
+{
+    double step = -(ref_log((double)theta) / (double)head_dim);
+    for (size_t i = 0; i < head_dim / 2; i++) inv[i] = ref_exp((double)(2 * i) * step);
+}
+
+void ref_rope_cs(float *co, float *so, const double *inv, size_t half, uint64_t pos)
+{
+    double p = (double)pos;
+    for (size_t i = 0; i < half; i++) {
+        double s, c;
+        ref_sincos(p * inv[i], &s, &c);
+        so[i] = (float)s;
+        co[i] = (float)c;
+    }
+}
+
+void ref_rope_apply(float *vec, const float *cb, const float *sb, size_t nh, size_t hd)
+{
+    size_t half = hd / 2;
+    for (size_t h = 0; h < nh; h++) {
+        float *x1 = vec + h * hd, *x2 = x1 + half;
+        for (size_t i = 0; i < half; i++) {
+            float a = x1[i], b = x2[i];
+            x1[i] = fmaf(-b, sb[i], a * cb[i]);
+            x2[i] = fmaf(a, sb[i], b * cb[i]);
+        }
+    }
+}
+
+/* ---- reductions -------------------------------------------------------- */
+/* The 32-lane tree (rmsnorm's sum of squares, the attention dot): element i
+ * of every group of 32 goes into lane i (acc[i / 8][i % 8]) by fma, in order
+ * of the groups; then v = (acc0 + acc1) + (acc2 + acc3) lane-wise, w_l =
+ * v_l + v_{l+4}, result (w0 + w1) + (w2 + w3). */
+static float tree32(float acc[4][8])
+{
+    float v[8], w[4];
+    for (int l = 0; l < 8; l++) v[l] = (acc[0][l] + acc[1][l]) + (acc[2][l] + acc[3][l]);
+    for (int l = 0; l < 4; l++) w[l] = v[l] + v[l + 4];
+    return (w[0] + w[1]) + (w[2] + w[3]);
+}
+
+void ref_rmsnorm(float *out, const float *x, const float *w, size_t n, float eps)
+{
+    float acc[4][8] = {{0}};
+    for (size_t i = 0; i < n; i++) acc[(i / 8) % 4][i % 8] = fmaf(x[i], x[i], acc[(i / 8) % 4][i % 8]);
+    float ss = tree32(acc);
+    float rms = sqrtf(ss / (float)n + eps);
+    float inv = 1.0f / rms;
+    for (size_t i = 0; i < n; i++) out[i] = (x[i] * inv) * w[i];
+}
+
+float ref_dot_f32(const float *a, const float *b, size_t n)
+{
+    float acc[4][8] = {{0}};
+    for (size_t i = 0; i < n; i++) acc[(i / 8) % 4][i % 8] = fmaf(a[i], b[i], acc[(i / 8) % 4][i % 8]);
+    return tree32(acc);
+}
+
+void ref_saxpy(float *d, const float *s, size_t n, float alpha)
+{
+    for (size_t i = 0; i < n; i++) d[i] = fmaf(alpha, s[i], d[i]);
+}
+
+void ref_vec_add(float *d, const float *s, size_t n)
+{
+    for (size_t i = 0; i < n; i++) d[i] = d[i] + s[i];
+}
+
+/* softmax: max by the fixed order below; e_i = expf(x_i - max); sum: element
+ * i of every whole group of 8 into lane i % 8 (in order), w_l = s_l + s_{l+4},
+ * (w0 + w1) + (w2 + w3), then the elements after the last whole group added
+ * one at a time; x_i = e_i * fl(1 / sum). ml = {max, sum}. */
+void ref_softmax_ml(float *x, size_t n, float ml[2])
+{
+    float m = x[0];
+    size_t i = 1;
+    if (n >= 64) {
+        float a[4][8];
+        for (int k = 0; k < 4; k++) for (int l = 0; l < 8; l++) a[k][l] = x[8 * k + l];
+        for (i = 32; i + 32 <= n; i += 32)
+            for (int k = 0; k < 4; k++) for (int l = 0; l < 8; l++)
+                a[k][l] = ref_max(a[k][l], x[i + 8 * k + l]);
+        float v[8];
+        for (int l = 0; l < 8; l++) v[l] = ref_max(ref_max(a[0][l], a[1][l]), ref_max(a[2][l], a[3][l]));
+        float u[4];
+        for (int l = 0; l < 4; l++) u[l] = ref_max(v[l], v[l + 4]);
+        float y[4] = { ref_max(u[0], u[2]), ref_max(u[1], u[3]), ref_max(u[2], u[0]), ref_max(u[3], u[1]) };
+        m = ref_max(y[0], y[1]);
+    }
+    for (; i < n; i++) m = ref_max(m, x[i]);
+    float s[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    size_t j = 0;
+    for (; j + 8 <= n; j += 8)
+        for (int l = 0; l < 8; l++) { x[j + l] = ref_expf(x[j + l] - m); s[l] = s[l] + x[j + l]; }
+    float w[4];
+    for (int l = 0; l < 4; l++) w[l] = s[l] + s[l + 4];
+    float sum = (w[0] + w[1]) + (w[2] + w[3]);
+    for (; j < n; j++) { x[j] = ref_expf(x[j] - m); sum = sum + x[j]; }
+    if (ml) { ml[0] = m; ml[1] = sum; }
+    float inv = 1.0f / sum;
+    for (j = 0; j < n; j++) x[j] = x[j] * inv;
+}
+
+/* silu(g) * up: e = expf(-|g|); num = sign(g) ? e : 1; out = fl(fl(fl(num * g) / fl(1 + e)) * up) */
+void ref_silu_mul(float *g, const float *up, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        float x = g[i];
+        float e = ref_expf(ref_f32((ref_bits32(x) & 0x7FFFFFFFu) | 0x80000000u));
+        float num = (ref_bits32(x) >> 31) ? e : 1.0f;
+        float y = (num * x) / (e + 1.0f);
+        g[i] = y * up[i];
+    }
+}
+
+/* argmax: n < 8 one at a time; else 8 lanes over the whole groups of 8
+ * (strictly greater replaces), the lanes merged in order 1..7 (greater
+ * replaces, equal keeps the smaller index, unordered never replaces), then
+ * the elements after the last whole group (strictly greater replaces). The
+ * first index of the largest value for any input without NaN. */
+uint64_t ref_argmax(const float *x, size_t n)
+{
+    float best = x[0];
+    uint64_t bi = 0;
+    size_t i = 1;
+    if (n >= 8) {
+        float bv[8]; uint64_t ix[8];
+        for (int l = 0; l < 8; l++) { bv[l] = x[l]; ix[l] = (uint64_t)l; }
+        size_t n8 = n & ~(size_t)7;
+        for (i = 8; i < n8; i += 8)
+            for (int l = 0; l < 8; l++)
+                if (x[i + l] > bv[l]) { bv[l] = x[i + l]; ix[l] = i + (size_t)l; }
+        best = bv[0]; bi = ix[0];
+        for (int l = 1; l < 8; l++) {
+            if (bv[l] > best || (bv[l] == best && ix[l] < bi)) { best = bv[l]; bi = ix[l]; }
+        }
+        i = n8;
+    }
+    for (; i < n; i++) if (x[i] > best) { best = x[i]; bi = i; }
+    return bi;
+}
+
+/* sampling: p_i = logit_i * fl(1 / temp), softmax; xorshift64* draws
+ * u = float(top 24 bits) * 2^-24; 1 - topp <= 1e-5: the first i whose running
+ * sum (in order) is >= u; else keep p >= fl(fl(max p * 1) * (1 - topp)), target
+ * = u * (their sum in order), the first kept i whose running sum is >=
+ * target, else the last kept. */
+uint64_t ref_sample(const float *logits, float *probs, size_t n, float temp,
+                    float topp, uint64_t *rng)
+{
+    float it = 1.0f / temp;
+    for (size_t i = 0; i < n; i++) probs[i] = logits[i] * it;
+    ref_softmax_ml(probs, n, 0);
+    uint64_t s = *rng;
+    s ^= s >> 12; s ^= s << 25; s ^= s >> 27;
+    *rng = s;
+    uint32_t v = (uint32_t)((s * 0x2545F4914F6CDD1Dull) >> 40);
+    float u = (float)(int32_t)v * ref_f32(0x33800000u);
+    float om = 1.0f - topp;
+    if (!(om > 1.0e-5f)) {
+        float c = 0;
+        for (size_t i = 0; i < n; i++) { c = c + probs[i]; if (c >= u) return i; }
+        return n - 1;
+    }
+    float mp = probs[0];
+    for (size_t i = 1; i < n; i++) mp = ref_max(mp, probs[i]);
+    float thr = (mp * 1.0f) * om;
+    float kept = 0;
+    for (size_t i = 0; i < n; i++) if (probs[i] >= thr) kept = kept + probs[i];
+    float target = u * kept, c = 0;
+    uint64_t last = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (!(probs[i] >= thr)) continue;
+        last = i;
+        c = c + probs[i];
+        if (c >= target) return i;
+    }
+    return last;
+}
+
+/* ---- attention --------------------------------------------------------- */
+float ref_att_scale(size_t head_dim) { return 1.0f / sqrtf((float)head_dim); }
+
+/* One chunk [t0, t1]: s_t = fl(dot(q, k_t) * scale); softmax_ml; o = sum_t
+ * fma(p_t, v_t, o) from +0, t ascending. Merge of C chunks (C > 1): M = max
+ * m_c in order of c; w_c = fl(expf(fl(m_c - M)) * l_c); L = sum w_c in order
+ * from +0; a_c = fl(w_c / L); out = sum_c fma(a_c, o_c, out) from +0. */
+void ref_attend_head(const float *q, const float *k, const float *v, size_t n,
+                     size_t hd, float scale, size_t chunk, float *out)
+{
+    size_t nc = (n + chunk - 1) / chunk;
+    float sc[1024], o[64][256], ml[64][2] = {{0}};
+    if (chunk > 1024 || nc > 64 || hd > 256) return;
+    for (size_t c = 0; c < nc; c++) {
+        size_t t0 = c * chunk, t1 = t0 + chunk < n ? t0 + chunk : n;
+        for (size_t t = t0; t < t1; t++) sc[t - t0] = ref_dot_f32(q, k + t * hd, hd) * scale;
+        ref_softmax_ml(sc, t1 - t0, ml[c]);
+        for (size_t i = 0; i < hd; i++) o[c][i] = 0.0f;
+        for (size_t t = t0; t < t1; t++) ref_saxpy(o[c], v + t * hd, hd, sc[t - t0]);
+    }
+    if (nc == 1) { memcpy(out, o[0], hd * 4); return; }
+    float M = ml[0][0], L = 0, a[64];
+    for (size_t c = 1; c < nc; c++) M = ref_max(M, ml[c][0]);
+    for (size_t c = 0; c < nc; c++) { a[c] = ref_expf(ml[c][0] - M) * ml[c][1]; L = L + a[c]; }
+    for (size_t c = 0; c < nc; c++) a[c] = a[c] / L;
+    for (size_t i = 0; i < hd; i++) {
+        float acc = 0;
+        for (size_t c = 0; c < nc; c++) acc = fmaf(a[c], o[c][i], acc);
+        out[i] = acc;
+    }
+}

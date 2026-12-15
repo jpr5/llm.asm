@@ -2237,7 +2237,7 @@ KERNEL %1
 .rms256_gen_lp:
     S_ISETP_U32_R       CMP_GE, P0, R15, R10, CTRL_YLD(13)
     S_BRA               .rms256_done, PRED_P0, CTRL_ALU(5)
-    S_IMAD_WIDE_U32_I   R32, R15, 4, R4, CTRL_WAIT(WB120(8), 1) ; SM120: last trip's STG read R36, R16..R19
+    S_IMAD_WIDE_U32_I   R32, R15, 4, R4, CTRL_WAIT(8, 1) ; last trip's STG read R36, R16..R19 (SM86 too)
     S_IMAD_WIDE_U32_I   R34, R15, 4, R6, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R36, R15, 4, R8, CTRL_ALU(6)
     S_LDG_E_128         R16, R32, 0, CTRL_WR(1, 1)
@@ -2251,7 +2251,7 @@ KERNEL %1
     S_FMUL_R            R17, R17, R25, CTRL_ALU(1)
     S_FMUL_R            R18, R18, R26, CTRL_ALU(1)
     S_FMUL_R            R19, R19, R27, CTRL_ALU(4)
-    S_STG_E_128         R36, 0, R16, CTRL_RD(RB120(3), 6)
+    S_STG_E_128         R36, 0, R16, CTRL_RD(3, 6)
     S_BRA               .rms256_gen_lp, PRED_PT, CTRL_ALU(5)
 .rms256_done:
     FINISH

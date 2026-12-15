@@ -1,0 +1,123 @@
+#!/bin/sh
+# bm.sh [FAMILY] -- TIE's x86 bare-metal image with the GPU engine (BM_GPU):
+# build/gpu/bm/FAMILY/BOOTX64.EFI. FAMILY: nvidia-ga10x (default), or null
+# (no GPU: every path but the GPU's, for QEMU).
+# bm.sh image FAMILY GGUF OUT [LLM.CFG] -- that EFI on a GPT disk image with
+# LLM.CFG, the model as MODEL.GGUF, and (nvidia-*) NVIDIA's GSP firmware and
+# licence (firmware.sh install).
+#
+# Layers (gpu/README.md):
+#   platform, NIC drivers, HTTP API   TIE's x86/baremetal/platform, unchanged
+#                                     (the same objects as make baremetal-x86)
+#   GPU engine                        gpu/bm/engine.asm (TIE's engine interface)
+#   model engine + kernel pack        upstream's bare-metal Qwen3.5 engine and
+#                                     kernels/<isa>/qwen35-moe, as a blob
+#   GPU family adapter                gpu/bm/<family>/family.asm: upstream's
+#                                     drivers/<family> sources, unmodified,
+#                                     with TIE-side glue
+# Upstream's sources are built in a staging tree beside upstream's shared/
+# (gpu/upstream), as build.sh does; nothing here touches the CPU images.
+# Needs nasm, GNU ld / objcopy, python3, make, curl; image: mtools,
+# dosfstools, gdisk.
+set -eu
+top=$(cd "$(dirname "$0")/../.." && pwd)
+pins=$top/gpu/firmware.pins
+version=$(awk '$1 == "version" { print $2 }' "$pins")
+fw=$top/build/gpu/firmware/$version
+sha() {
+	if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
+}
+
+image() { # FAMILY GGUF OUT [CFG]
+	fam=$1 gguf=$2 out=$3 cfg=${4:-}
+	efi=$top/build/gpu/bm/$fam/BOOTX64.EFI
+	[ -f "$efi" ] || { echo "bm.sh: build $fam first" >&2; exit 1; }
+	tmp=$(mktemp -d)
+	if [ -z "$cfg" ]; then
+		cfg=$tmp/LLM.CFG
+		printf 'mode=server\nmodel=MODEL.GGUF\n' > "$cfg"
+	fi
+	bytes=$(( $(stat -c %s "$efi") + $(stat -c %s "$gguf") + (100 << 20) ))
+	mib=$(( (bytes + (bytes >> 6)) / 1048576 + 8 ))
+	part=$tmp/esp.img
+	truncate -s "${mib}M" "$part"
+	mkfs.fat -F 32 -n LLMASM "$part" > /dev/null
+	mmd -i "$part" ::/EFI ::/EFI/BOOT
+	mcopy -i "$part" "$efi" ::/EFI/BOOT/BOOTX64.EFI
+	mcopy -i "$part" "$cfg" ::/LLM.CFG
+	mcopy -i "$part" "$gguf" ::/MODEL.GGUF
+	case $fam in nvidia-*) sh "$top/scripts/gpu/firmware.sh" install "$part" ;; esac
+	rm -f "$out"
+	truncate -s "$((mib + 2))M" "$out"
+	sgdisk -o -n 1:2048:+${mib}M -t 1:ef00 -c 1:"EFI system" "$out" > /dev/null
+	dd if="$part" of="$out" bs=1M seek=1 conv=notrunc status=none
+	rm -rf "$tmp"
+	echo "image: $out ($fam, $(basename "$gguf"), EFI sha256 $(sha "$efi"))"
+}
+if [ "${1:-}" = image ]; then shift; image "$@"; exit 0; fi
+
+fam=${1:-nvidia-ga10x}
+case $fam in
+nvidia-ga10x) dir=ga10x table=gpu_family_ga10x isa=sm86 chip=GA102 ;;
+null)         dir=null table=gpu_family_null isa=sm86 chip= ;;
+*) echo "bm.sh: no family $fam (nvidia-ga10x, null)" >&2; exit 2 ;;
+esac
+out=$top/build/gpu/bm/$fam
+src=$top/build/gpu/bm-src
+rm -rf "$src" "$out"
+mkdir -p "$src/scripts" "$out"
+cp -R "$top/00-engine" "$src/00-engine"
+cp -R "$top/gpu/upstream/shared" "$src/shared"
+cp "$top/gpu/upstream/scripts/check_isa.py" "$src/scripts/"
+bm=$src/00-engine/baremetal
+
+# 1. the model engine blob: upstream's qwen35 objects for the ISA, linked at
+#    upstream's base with relocations kept (gpu/bm/q35blob.ld), packed by
+#    upstream's m3_blob.py
+make -s -C "$bm/qwen35" GPU_ISA=$isa build/bm_qwen35_main.o build/kernels.o build/math.o build/tokenizer.o build/pretok.o
+q=$bm/qwen35/build
+ld -static -nostdlib -q -z noexecstack -T "$top/gpu/bm/q35blob.ld" -o "$out/q35.elf" \
+	"$q/bm_qwen35_main.o" "$q/kernels.o" "$q/math.o" "$q/tokenizer.o" "$q/pretok.o"
+python3 "$bm/m3/m3_blob.py" "$out/q35.elf" "$out/q35.blob"
+base=$(nm "$out/q35.elf" | awk '$3 == "bm_qwen35_entry" { print $1 }')
+tend=$(nm "$out/q35.elf" | awk '$3 == "__tie_text_end" { print $1 }')
+text_end=$(( 0x$tend - 0x$base ))
+
+# 2. the family adapter
+famflags=
+if [ "$dir" = ga10x ]; then
+	sh "$top/scripts/gpu/firmware.sh" fetch
+	read -r url n h <<EOF
+$(awk '$1 == "source" { print $2, $3, $4 }' "$pins")
+EOF
+	tgz=$top/build/gpu/dl/open-gpu-kernel-modules-$version.tar.gz
+	mkdir -p "$(dirname "$tgz")"
+	if ! { [ -f "$tgz" ] && [ "$(sha "$tgz")" = "$h" ]; }; then
+		echo "bm.sh: downloading $url"
+		curl -fsSL --retry 3 -o "$tgz.tmp" "$url"
+		mv "$tgz.tmp" "$tgz"
+	fi
+	[ "$(wc -c < "$tgz" | tr -d ' ')" = "$n" ] && [ "$(sha "$tgz")" = "$h" ] ||
+		{ echo "bm.sh: $tgz is not the pinned source" >&2; exit 1; }
+	mkdir -p "$bm/build"
+	tar -xzf "$tgz" -C "$bm/build"
+	(cd "$bm" && python3 tests/extract_ga102_blobs.py "build/open-gpu-kernel-modules-$version" build/ga102_blobs.inc $chip)
+	gsp=$fw/gsp_ga10x.bin
+	famflags="-DGSP_BYTES=$(stat -c %s "$gsp") -DGSP_CRC32=0x$(python3 -c 'import sys,zlib; print("%08x" % zlib.crc32(open(sys.argv[1],"rb").read()))' "$gsp") -DGPU_TARGET_GA10X"
+fi
+nasm -f elf64 $famflags -I"$top/gpu/bm/" -I"$bm/" "$top/gpu/bm/$dir/family.asm" -o "$out/family.o"
+
+# 3. the GPU engine
+nasm -f elf64 -I"$top/x86/baremetal/platform/" -I"$top/gpu/bm/" -DGPU_FAMILY=$table \
+	-DBLOB_FILE="'$out/q35.blob'" -DBLOB_TEXT_END=$text_end "$top/gpu/bm/engine.asm" -o "$out/engine.o"
+
+# 4. TIE's platform objects, as make baremetal-x86 builds them, and the image
+make -s -C "$top" baremetal-x86 > /dev/null
+plat=$(sed -n 's/^BMX_PLAT_SRC := //p' "$top/Makefile")
+objs=
+for o in $plat; do objs="$objs $top/build/x86/bm/platform/$o.o"; done
+ld -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
+	-T "$top/x86/baremetal/platform/link.ld" $objs "$out/engine.o" "$out/family.o" -o "$out/image.elf"
+objcopy -O binary "$out/image.elf" "$out/BOOTX64.EFI"
+truncate -s %4096 "$out/BOOTX64.EFI"
+echo "bm: $out/BOOTX64.EFI ($fam, $(stat -c %s "$out/BOOTX64.EFI") bytes, sha256 $(sha "$out/BOOTX64.EFI"))"

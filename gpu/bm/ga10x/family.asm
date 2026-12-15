@@ -1,0 +1,618 @@
+; ============================================================================
+; gpu/bm/ga10x/family.asm -- the NVIDIA Ampere (GA10x, SM86) family adapter
+; of TIE's bare-metal image: gpu_family_ga10x, a gpu/bm/family.inc table.
+;
+; The driver is upstream's, unmodified: 00-engine/baremetal/drivers/
+; nvidia_ga10x (VBIOS FWSEC-FRTS, SEC2 booter, R610 GSP-RM over RPC, GMMU v2,
+; compute 0xC7C0 and copy 0xC7B5 channels), assembled here with upstream's
+; own data and state files (data.inc, state.inc) and the booter blobs the
+; build extracts from NVIDIA's open-gpu-kernel-modules (build/ga102_blobs.inc).
+; With `default rel` the whole of it is RIP-relative, so it links into TIE's
+; position-independent image like the rest of it.
+;
+; What upstream's UEFI loader gives the driver, this file gives from TIE's
+; platform instead:
+;   - the PCI record of the GPU (pci_list, gpu_pci_record), from TIE's scan
+;     (pci_find, pci_bar); configuration through upstream's pci_cfg.inc
+;     accessors with an ECAM handle, or a type-1 port handle when ACPI has
+;     no MCFG (EC2 x86: TIE's PCI is in port mode there too);
+;   - BAR sizes (probed through the same accessors) and their mappings
+;     (plat_map_mmio: uncacheable, BAR 1 and 3 above the identity map);
+;   - GSP.DAT, NVIDIA's firmware, read from the ESP before ExitBootServices
+;     (GF_PRELOAD), its length and CRC32 checked against the values the build
+;     took from gpu/firmware.pins, its ELF sections parsed by the driver's
+;     fw_sections;
+;   - 4 KiB frames for the firmware's radix-3 table (frame_alloc), from
+;     plat_alloc (identity-mapped: CPU VA == physical == GPU system address);
+;   - the console (puts, emit, hex, nl) through TIE's kputc;
+;   - the hand-over: upstream's probe ends by calling the engine
+;     (ga102_run_m3); here that returns to GF_BOOT with the GPU ready.
+; After the boot the data path is the driver's own m2_* functions, plus
+; ga10x_alloc: upstream's bm_gpu_alloc (ga10x_qwen35.inc, the loader's glue),
+; carried over: a VRAM bump allocator over 2 MiB GMMU pages, and a coherent
+; system-memory pool identity-mapped into the GPU's address space.
+; ============================================================================
+bits 64
+default rel
+
+; what upstream's loader.asm defines before including the driver
+%define UC_BITS 0x18
+%define WC_BITS 0x80
+%define EFI_ERROR 0x8000000000000000
+%define GUEST 1
+%macro say 1
+    lea rdi,[rel %1]
+    call puts
+%endmacro
+%macro field 2
+    say %1
+    mov rax,%2
+    call hex
+%endmacro
+%imacro reserve_align 1
+    alignb %1
+%endmacro
+
+%include "family.inc"
+
+%define F_CLOSE         16
+%define F_READ          32
+%define F_GETPOS        48
+%define F_SETPOS        56
+%define SYSPOOL_BYTES   (64 << 20)          ; upstream: Q35_SYSPOOL_PAGES * 4 KiB
+%define VRAM_VA_BASE    0x0000002100000000  ; upstream ga102_run_qwen35
+%ifndef GSP_BYTES
+%error "GSP_BYTES and GSP_CRC32 come from gpu/firmware.pins (scripts/gpu/bm.sh)"
+%endif
+
+extern kputc, plat_alloc, plat_map_mmio, pci_find, pci_bar, pci_bdf, acpi_find
+extern efi_open, efi_pages_alloc, efi_puts
+
+global gpu_family_ga10x
+
+section .text
+%include "pci_cfg.inc"
+%include "hal/gpu_ops.inc"
+%include "crc32.inc"
+%include "drivers/nvidia_ga10x/r610_rpc.asm"
+%include "drivers/nvidia_ga10x/radix3.asm"
+%include "drivers/nvidia_ga10x/vbios_fwsec.asm"
+%include "drivers/nvidia_ga10x/gmmu_v2.asm"
+%include "drivers/nvidia_ga10x/ga10x_probe.inc"
+%include "drivers/nvidia_ga10x/ga10x_m1.inc"
+%include "drivers/nvidia_ga10x/ga10x_m2.inc"
+
+; ---------------------------------------------------------------------------
+; The loader services the driver calls. Each keeps every register but rax
+; (upstream's keep at least that much), and aligns the stack for TIE.
+; ---------------------------------------------------------------------------
+%macro TSAVE 0
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    push rbp
+    mov rbp,rsp
+    and rsp,-16
+%endmacro
+%macro TRESTORE 0
+    mov rsp,rbp
+    pop rbp
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+%endmacro
+
+; emit(al)
+emit:
+    push rax
+    TSAVE
+    movzx edi,al
+    cmp edi,13                          ; the driver writes CR LF; TIE's console adds the CR
+    je .r
+    call kputc
+.r: TRESTORE
+    pop rax
+    ret
+; puts(rdi = NUL-terminated)
+puts:
+    push rax
+    push rdi
+.l: mov al,[rdi]
+    test al,al
+    jz .d
+    call emit
+    inc rdi
+    jmp .l
+.d: pop rdi
+    pop rax
+    ret
+nl:
+    push rax
+    mov al,10
+    call emit
+    pop rax
+    ret
+; hex(rax): 16 digits
+hex:
+    push rbx
+    push rcx
+    push rax
+    mov rbx,rax
+    mov ecx,16
+.d: rol rbx,4
+    mov eax,ebx
+    and eax,15
+    add al,'0'
+    cmp al,'9'
+    jbe .e
+    add al,7
+.e: call emit
+    dec ecx
+    jnz .d
+    pop rax
+    pop rcx
+    pop rbx
+    ret
+; frame_alloc() -> rax = a zeroed 4 KiB frame, or 0
+frame_alloc:
+    TSAVE
+    mov edi,4096
+    call plat_alloc
+    TRESTORE
+    ret
+; the loader's GOP framebuffer may live in BAR 1; TIE's console is a UART
+gpu_restore_bar1_fb:
+    ret
+; the probe's last step: upstream runs its engine here; TIE's engine runs
+; after GF_BOOT returns
+ga102_run_m3:
+    mov byte [ga10x_ready],1
+    mov eax,1
+    ret
+
+; ---------------------------------------------------------------------------
+; GF_PRELOAD: GSP.DAT from the boot volume, before ExitBootServices.
+; -> rax = 0, or -1 (missing, unreadable, wrong length or CRC32: printed)
+; ---------------------------------------------------------------------------
+ga10x_preload:
+    push rbx
+    push r12
+    push r13
+    push r14
+    sub rsp,56
+    lea rdi,[k_gsp_name]
+    call efi_open
+    test rax,rax
+    jz .missing
+    mov rbx,rax
+    mov rcx,rbx                         ; size: seek to the end, read the position
+    mov rdx,-1
+    call [rbx+F_SETPOS]
+    mov rcx,rbx
+    lea rdx,[rsp+40]
+    call [rbx+F_GETPOS]
+    mov r12,[rsp+40]
+    cmp r12,GSP_BYTES
+    jne .bad_close
+    mov rcx,rbx
+    xor edx,edx
+    call [rbx+F_SETPOS]
+    mov rdi,r12
+    call efi_pages_alloc
+    test rax,rax
+    jz .bad_close
+    mov r13,rax
+    xor r14d,r14d                       ; bytes read
+.rd:
+    mov rax,r12
+    sub rax,r14
+    jz .read
+    mov ecx,1 << 20
+    cmp rax,rcx
+    cmova rax,rcx
+    mov [rsp+40],rax
+    mov rcx,rbx
+    lea rdx,[rsp+40]
+    lea r8,[r13+r14]
+    call [rbx+F_READ]
+    test rax,rax
+    js .bad_close
+    mov rax,[rsp+40]
+    test rax,rax
+    jz .bad_close
+    add r14,rax
+    jmp .rd
+.read:
+    mov rcx,rbx
+    call [rbx+F_CLOSE]
+    mov rsi,r13
+    mov rcx,r12
+    call crc32
+    cmp eax,GSP_CRC32
+    jne .bad
+    mov [payloads+16],r13
+    mov [payloads+24],r12
+    lea rdi,[k_gsp_ok]
+    call efi_puts
+    xor eax,eax
+    jmp .ret
+.missing:
+    lea rdi,[k_gsp_missing]
+    call efi_puts
+    mov rax,-1
+    jmp .ret
+.bad_close:
+    mov rcx,rbx
+    call [rbx+F_CLOSE]
+.bad:
+    lea rdi,[k_gsp_bad]
+    call efi_puts
+    mov rax,-1
+.ret:
+    add rsp,56
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; ---------------------------------------------------------------------------
+; GF_BOOT: find a GA10x GPU in TIE's PCI scan, give the driver its record,
+; map its BARs, run upstream's gpu_probe (FWSEC-FRTS, booter, GSP-RM, GMMU,
+; channels, hello kernel). -> rax = 0, or -1 (printed)
+; ---------------------------------------------------------------------------
+ga10x_boot:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    cmp qword [payloads+16],0
+    je .no_fw
+    ; device ids of upstream's table (vendor 10de), for TIE's pci_find
+    lea rsi,[gpu_pci_id_table]
+    lea rdi,[ga10x_ids]
+    xor ecx,ecx
+.ids:
+    mov eax,[rsi]
+    test eax,eax
+    jz .ids_done
+    cmp ax,0x10de
+    jne .ids_next
+    shr eax,16
+    mov [rdi+rcx*2],ax
+    inc ecx
+    cmp ecx,63
+    jae .ids_done
+.ids_next:
+    add rsi,GPU_PCI_ENTRY_SIZE
+    jmp .ids
+.ids_done:
+    mov word [rdi+rcx*2],0
+    mov edi,0x10de
+    lea rsi,[ga10x_ids]
+    call pci_find
+    test rax,rax
+    jz .no_gpu
+    mov rbx,rax                         ; TIE's page of the function
+    mov rdi,rbx
+    call pci_bdf
+    mov r12,rax                         ; bus << 8 | devfn
+    ; the upstream record: devfn, bus, segment 0, device:vendor, BARs
+    lea r13,[pci_list]
+    mov [r13],r12b
+    mov rax,r12
+    shr rax,8
+    mov [r13+1],al
+    mov eax,[rbx]
+    mov [r13+4],eax
+    xor r14d,r14d
+.bar:
+    mov rdi,rbx
+    mov esi,r14d
+    call pci_bar
+    mov [r13+8+r14*8],rax
+    inc r14d
+    cmp r14d,6
+    jb .bar
+    mov dword [pci_count],1
+    mov [gpu_pci_record],r13
+    ; configuration handle: ECAM when ACPI has an MCFG, else type-1 ports
+    mov edi,'MCFG'
+    call acpi_find
+    test rax,rax
+    jz .ports
+    mov [gpu_ecam],rbx
+    mov byte [pci_port_mode],0
+    jmp .sizes
+.ports:
+    mov eax,r12d
+    shl eax,8
+    or eax,0x80000000
+    mov [gpu_ecam],rax
+    mov byte [pci_port_mode],1
+.sizes:
+    ; BAR 0, 1, 3 sized through the accessors (TIE's own probe writes only
+    ; its copy in port mode), then mapped
+    mov r15,[gpu_ecam]
+    lea r13,[pci_list]
+    lea r14,[bar_lengths]
+    xor ebx,ebx
+.size:
+    mov rax,[r13+8+rbx*8]
+    test rax,rax
+    jz .size_next
+    mov edi,ebx
+    call ga10x_bar_size
+    mov [r14+8+rbx*8],rax
+    test rax,rax
+    jz .size_next
+    mov rdi,[r13+8+rbx*8]
+    mov rsi,rax
+    call plat_map_mmio
+    test rax,rax
+    jnz .no_map
+.size_next:
+    inc ebx
+    cmp ebx,6
+    jb .size
+    mov qword [gop_owner],-1
+    mov qword [fb],0
+    ; the firmware's ELF sections, as upstream's load_file does
+    mov rdi,[payloads+16]
+    mov rsi,[payloads+24]
+    lea rdx,[fw_ranges]
+    call fw_sections
+    test eax,eax
+    jz .bad_fw
+    mov byte [ga10x_ready],0
+    call gpu_probe
+    cmp byte [ga10x_ready],0
+    je .failed
+    ; the allocators of the data path
+    mov edi,SYSPOOL_BYTES
+    call plat_alloc
+    test rax,rax
+    jz .failed
+    mov [ga_sys_cur],rax
+    add rax,SYSPOOL_BYTES
+    mov [ga_sys_end],rax
+    mov rax,VRAM_VA_BASE
+    mov [ga_vram_va_cur],rax
+    mov [ga_vram_va_mapped],rax
+    say k_ready
+    xor eax,eax
+    jmp .ret
+.no_fw:
+    say k_no_fw
+    jmp .fail
+.no_gpu:
+    say k_no_gpu_tie
+    jmp .fail
+.no_map:
+    say k_no_map
+    jmp .fail
+.bad_fw:
+    say k_bad_fw
+    jmp .fail
+.failed:
+    say k_failed
+.fail:
+    mov rax,-1
+.ret:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; ga10x_bar_size(edi = BAR index; r15 = config handle) -> rax = bytes the
+; memory BAR decodes (64-bit BARs whole), 0 for none or an I/O BAR. Decoding
+; is off while the BAR holds all ones; the BAR and the command register are
+; put back. pci_cfg_read / pci_cfg_write keep every register but eax.
+ga10x_bar_size:
+    push rbx
+    push r12
+    push r13
+    push r14
+    lea ebx,[0x10+rdi*4]                ; the BAR's offset
+    CFG_RD 2,r15,4
+    mov r14d,eax                        ; command register
+    and eax,~2
+    CFG_WR 2,r15,4                      ; memory decoding off
+    mov r10,r15
+    lea r11,[rbx+(4 << 16)]             ; low half, 32 bits wide
+    call pci_cfg_read
+    mov r12d,eax                        ; original low half
+    test eax,1
+    jnz .none                           ; I/O space
+    mov eax,-1
+    call pci_cfg_write
+    call pci_cfg_read
+    mov r13d,eax
+    and r13d,0xFFFFFFF0                 ; probed low half, flags off
+    mov eax,r12d
+    call pci_cfg_write
+    mov ecx,r12d
+    and ecx,6
+    cmp ecx,4
+    jne .b32
+    lea r11,[rbx+4+(4 << 16)]           ; 64-bit: the high half
+    call pci_cfg_read
+    mov r8d,eax                         ; original high half
+    mov eax,-1
+    call pci_cfg_write
+    call pci_cfg_read
+    mov r9d,eax                         ; probed high half
+    mov eax,r8d
+    call pci_cfg_write
+    mov eax,r9d
+    shl rax,32
+    or rax,r13
+    jmp .neg
+.b32:
+    test r13d,r13d
+    jz .none
+    mov eax,0xFFFFFFFF
+    shl rax,32
+    or rax,r13
+.neg:
+    test rax,rax
+    jz .none
+    neg rax                             ; size = ~mask + 1
+    jmp .out
+.none:
+    xor eax,eax
+.out:
+    push rax
+    mov eax,r14d
+    CFG_WR 2,r15,4                      ; command register back
+    pop rax
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; ---------------------------------------------------------------------------
+; GF_ALLOC: upstream's bm_gpu_alloc (ga10x_qwen35.inc), carried over.
+; (rdi = bytes, rsi = flags) -> rax = GPU VA, or 0.
+;   flags & 2: coherent system memory, CPU VA == GPU VA == physical
+;   otherwise: VRAM, 256-byte bump over 2 MiB GMMU pages
+; ---------------------------------------------------------------------------
+ga10x_alloc:
+    push rbx
+    push r12
+    push r13
+    push r14
+    test esi,2
+    jnz .sys
+    lea r12,[rdi+255]
+    and r12,-256
+    test r12,r12
+    jnz .vsz
+    mov r12d,256
+.vsz:
+    mov rbx,[ga_vram_va_cur]
+    lea r13,[rbx+r12]
+    cmp r13,[ga_vram_va_mapped]
+    jbe .vram_ok
+    mov rax,r13
+    sub rax,[ga_vram_va_mapped]
+    add rax,0x1fffff
+    shr rax,21                          ; 2 MiB pages to map
+    mov r14,rax
+    shl rax,21
+    mov rcx,[m2_vram_cur]
+    add rcx,rax
+    cmp rcx,[m2_vram_limit]
+    ja .oom
+    mov rdi,[ga_vram_va_mapped]
+    mov rsi,[m2_vram_cur]
+    mov rdx,r14
+    xor ecx,ecx                         ; aperture 0: video memory
+    xor r8d,r8d                         ; cached in the GPU's L2
+    call m2_map_pages_2m
+    test eax,eax
+    jz .oom
+    shl r14,21
+    add [ga_vram_va_mapped],r14
+    add [m2_vram_cur],r14
+    call m2_tlb_invalidate
+.vram_ok:
+    mov [ga_vram_va_cur],r13
+    mov rax,rbx
+    jmp .out
+.sys:
+    lea r12,[rdi+4095]
+    and r12,-4096
+    test r12,r12
+    jnz .ssz
+    mov r12d,4096
+.ssz:
+    mov rbx,[ga_sys_cur]
+    lea r13,[rbx+r12]
+    cmp r13,[ga_sys_end]
+    ja .oom
+    mov rdi,rbx
+    mov rcx,r12
+    shr rcx,3
+    xor eax,eax
+    rep stosq
+    sfence
+    mov rdi,rbx                         ; GPU VA == physical, coherent system memory
+    mov rsi,rbx
+    mov rdx,r12
+    shr rdx,12
+    mov ecx,2
+    mov r8d,1
+    call m2_map_pages_4k
+    test eax,eax
+    jz .oom
+    call m2_tlb_invalidate
+    mov [ga_sys_cur],r13
+    mov rax,rbx
+    jmp .out
+.oom:
+    xor eax,eax
+.out:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+ga10x_vram_free:
+    mov rax,[m2_vram_limit]
+    sub rax,[m2_vram_cur]
+    ret
+
+section .rodata
+align 8
+gpu_family_ga10x:
+    dq k_family, k_isa, ga10x_preload, ga10x_boot
+    dq ga10x_alloc, m2_dma_copy, m2_submit_comp, m2_wait_u64, m2_fill_qmd_base, ga10x_vram_free
+k_family:       db "nvidia-ga10x", 0
+k_isa:          db "sm86", 0
+k_gsp_name:     db "GSP.DAT", 0
+k_gsp_ok:       db "gpu: GSP.DAT read, length and CRC32 as pinned", 13, 10, 0
+k_gsp_missing:  db "gpu: no GSP.DAT on the boot volume (NVIDIA's firmware: scripts/gpu/firmware.sh install)", 13, 10, 0
+k_gsp_bad:      db "gpu: GSP.DAT unreadable, or not the pinned length and CRC32", 13, 10, 0
+k_no_fw:        db "gpu: no firmware loaded", 10, 0
+k_no_gpu_tie:   db "gpu: no NVIDIA GA10x GPU on PCI", 10, 0
+k_no_map:       db "gpu: no memory for the BAR mappings", 10, 0
+k_bad_fw:       db "gpu: GSP.DAT sections not as expected", 10, 0
+k_failed:       db "gpu: GA10x bring-up stopped (see above)", 10, 0
+k_ready:        db "gpu: GA10x ready: GSP-RM up, GMMU, compute and copy channels", 10, 0
+
+; upstream's data (strings, tables, the PCI ID table) and the booter blobs
+section .data
+%include "data.inc"
+%include "build/ga102_blobs.inc"
+; data.inc's NIC table names upstream's own NIC drivers, which TIE has no use for
+align 4, db 0
+e1000_ops:      dd 0, 0, 0, 0
+rtl8168h_ops:   dd 0, 0, 0, 0
+
+section .bss
+%define TCP_MAX_CONNS 32
+%define TCP_RX_BUF_CAP 16384
+%include "state.inc"
+alignb 8
+ga10x_ready:        resb 8
+ga_sys_cur:         resq 1
+ga_sys_end:         resq 1
+ga_vram_va_cur:     resq 1
+ga_vram_va_mapped:  resq 1
+ga10x_ids:          resw 64

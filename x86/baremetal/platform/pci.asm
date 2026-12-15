@@ -23,7 +23,7 @@ extern acpi_find, plat_map_mmio, plat_alloc, kputs, kputu, kputx
 
 section .text
 global pci_find, pci_bar, pci_bar_size, pci_bar_fix, pci_enable, pci_enable_io, pci_bar_io
-global pci_bdf, pci_dump
+global pci_bdf, pci_dump, pci_bridge_of
 
 ; pci_ecam() -> rax = ECAM base, or 0. Clobbers rcx, rdx, rsi, rdi, r8, r9.
 pci_ecam:

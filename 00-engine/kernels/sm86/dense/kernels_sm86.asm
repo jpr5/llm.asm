@@ -1986,7 +1986,49 @@ k_swiglu_vec:
 %define KERNELS_Q4K_EMBEDDED 1
 %include "q4k/kernels_q4k_sm86.asm"
 %include "q4k/kernels_q4k_dp4a_sm86.asm"
+%ifndef SASS_SM120
+%include "q4k/kernels_kq_imma_sm86.inc"
+%endif
 
 align 256
 %include "kernels_sample_sm86.inc"
 sass_kernels_end:
+
+; ----------------------------------------------------------------------------
+; Prefill GEMM dispatch of this kernel pack: weight class -> batched GEMM that
+; reads those weights as stored (no converted copy) with the Q8 activations
+; (int8 + FP32 scale per 32) of the Q8_0 path. The engine looks entries up by
+; class (pack_prefill_gemm_tab, pack_prefill_gemm_n) and knows nothing else
+; about the kernels. Entry (PFE_SIZE = 72 bytes):
+;   +0  dd class (0 Q8_0, 1 Q4_K, 2 Q6_K)   +4  dd flags (0)
+;   +8  dq kernel                            +16 dd QMD dw17, dw18, dw20
+;   +28 dd tile_m shift, tile_n shift        +36 dd block, regs, smem
+;   +48 dq prep kernel or 0: run once over the Q8 activations before the GEMM
+;       (grid B_pad, block 256, regs 64; c0[0x160] out, [0x168] q8, [0x170]
+;       scales, [0x178] K/32, [0x180] state (batch_B at +16)); output XS (per
+;       64-deep step s, token t < T = B rounded up to 128: 16 bytes
+;       {sx_2s, sx_2s+1, sx_2s * sum q_2s, sx_2s+1 * sum q_2s+1} at (s T + t) 16)
+;       passed to the GEMM at c0[0x198]
+;   +56 dq stream-K fixup kernel or 0 (grid n_ctas, block 256, regs 56)
+;   +64 dd stream-K CTAs per SM (0: never); the engine multiplies it by the
+;       GPU's SM count (gpu_sm_count, from GR_GET_INFO at start-up; 80 if unknown),
+;       at most 256 CTAs (the FX buffer), +68 dd 0
+; ----------------------------------------------------------------------------
+%define SM86_SK_PER_SM 2               ; 64x128 tiles: 2 CTAs per SM
+global pack_prefill_gemm_tab, pack_prefill_gemm_n
+section .data
+align 8
+pack_prefill_gemm_tab:
+%ifndef SASS_SM120
+    dd 1, 0
+    dq k_gemm_kq4_imma_64x128
+    dd 0x34447C00, 0x01000030, 0x00228001, 6, 7, 256, 128, 0x7C00
+    dq k_q8_sums_batch, k_kq_fixup
+    dd SM86_SK_PER_SM, 0
+    dd 2, 0
+    dq k_gemm_kq6_imma_64x128
+    dd 0x34447C00, 0x01000030, 0x00228001, 6, 7, 256, 128, 0x7C00
+    dq k_q8_sums_batch, k_kq_fixup
+    dd SM86_SK_PER_SM, 0
+%endif
+pack_prefill_gemm_n: dd ($ - pack_prefill_gemm_tab) / 72

@@ -73,13 +73,15 @@ Adding a family (Blackwell GB20x next) is a new `gpu/bm/<family>/`
 and a row in `bm.sh`; adding a kernel pack or model engine is a new blob
 behind the same family table. Cloud specifics stay out of `00-engine`
 (the A10G's PCI ID is in the GA10x adapter's own table). The edits inside
-it are the k_rmsnorm_256 fix below and a separate cloud patch: every PCI configuration access through one
+it are TIE's sm86 kernel work (prompt GEMMs on the stored Q4_K/Q5_K/Q6_K
+blocks and decode GEMVs, for the dense and the qwen35 engines; the
+k_rmsnorm_256 fix below; scoreboard stall fixes) and a separate cloud patch: every PCI configuration access through one
 accessor pair (`pci_cfg.inc`, ECAM or type-1 ports: EC2 x86 has no MCFG).
 
 The adapter passes the whole prompt in one prefill call (`engine=chunk=N`
 caps a call at N tokens). Long prompts were nondeterministic on the A10G and the L4 (Qwen3.5-4B
 Q4_K_M): a register race in upstream's sm86 `k_rmsnorm_256` generic loop,
-fixed by the one other edit inside `00-engine` (2e212dc, a general engine fix
+fixed by an edit inside `00-engine` (a general engine fix
 meant for upstream). With it, four runs of a 514-token prompt matched TIE's
 CPU engine exactly on both GPUs, and on the L40S (AWS g6e.xlarge) once the
 AD10x adapter asked the ERoT for the EEPROM. The default was 64-token calls

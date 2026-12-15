@@ -117,6 +117,8 @@ alignb 64
 g_uvm_mapext:   resb UVM_MAPEXT_SIZE            ; 9264 bytes
 alignb 64
 g_tmp_params:   resb 512                        ; generic params scratch
+global gpu_sm_count
+gpu_sm_count:   resd 1                          ; enabled SMs (GR_GET_INFO), 0 if unknown
 g_dev_path:     resb 32                         ; "/dev/nvidiaX\0"
 %ifdef SASS_SM120
 alignb 64
@@ -1327,6 +1329,34 @@ gpu_init:
     mov     esi, NV2080_CTRL_CMD_PERF_BOOST
     mov     ecx, CTRL_BOOST_SIZE
     call    rm_control                  ; ignore failure on non-boostable configs
+
+    ; Step 7b: number of enabled SMs = TPCs x SMs per TPC (NV2080_CTRL_CMD_GR_GET_INFO;
+    ; params {u32 list size, u64 list, route {u32 flags, u64 route}}, list of {u32 index,
+    ; u32 data}: SHADER_PIPE_SUB_COUNT 0x09 = enabled TPCs (40 on the A10G; 0x07 gives
+    ; the GPCs, 7), LITTER_NUM_SM_PER_TPC 0x20 (2)).
+    ; Left 0 on any failure (callers then keep their built-in default).
+    lea     rdi, [rel g_tmp_params]
+    mov     rcx, 96
+    call    zero_mem
+    lea     rdx, [rel g_tmp_params]
+    mov     dword [rdx], 2
+    lea     rax, [rdx + 64]
+    mov     [rdx + 8], rax
+    mov     dword [rdx + 64], 0x09
+    mov     dword [rdx + 72], 0x20
+    mov     edi, [rbx + GPU_HSUBDEV]
+    mov     esi, 0x20801201             ; NV2080_CTRL_CMD_GR_GET_INFO
+    mov     ecx, 32
+    call    rm_control
+    test    eax, eax
+    jnz     .sm_done
+    lea     rdx, [rel g_tmp_params]
+    mov     eax, [rdx + 68]
+    imul    eax, [rdx + 76]
+    cmp     eax, 1024
+    ja      .sm_done
+    mov     [rel gpu_sm_count], eax
+.sm_done:
 
     ; Step 8: Alloc FERMI_VASPACE_A + Get GPU UUID + UVM_REGISTER_GPU + UVM_REGISTER_GPU_VASPACE
     lea     rdi, [rel g_tmp_params]

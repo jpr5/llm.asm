@@ -55,7 +55,7 @@ $(BUILD)/sass.flags: FORCE | $(BUILD)
 $(BUILD)/isa.flags: FORCE | $(BUILD)
 	@echo 'SSE2=$(SSE2)' | cmp -s - $@ || echo 'SSE2=$(SSE2)' > $@
 
-$(BUILD)/kernels_sm86.o: kernels_sm86.asm $(BUILD)/sass.flags kernels_sample_sm86.inc kernels_prefill_sm86.asm matvec_128.inc sass_sm86.inc q4k/sass_q4k_ext.inc q4k/kernels_q4k_sm86.asm q4k/kernels_q4k_prefill_sm86.asm q4k/kernels_q4k_dp4a_sm86.asm q4k/kernels_q4k_vec_sm86.inc | $(BUILD)
+$(BUILD)/kernels_sm86.o: kernels_sm86.asm $(BUILD)/sass.flags kernels_sample_sm86.inc kernels_prefill_sm86.asm matvec_128.inc sass_sm86.inc q4k/sass_q4k_ext.inc q4k/kernels_q4k_sm86.asm q4k/kernels_q4k_prefill_sm86.asm q4k/kernels_q4k_dp4a_sm86.asm q4k/kernels_q4k_vec_sm86.inc q4k/kernels_kq_imma_sm86.inc | $(BUILD)
 	$(NASM) $(NASMFLAGS) -o $@ $<
 
 $(BUILD)/gguf_loader.o: gguf_loader.asm gguf_consts.inc $(SHARED)/constants.inc $(SHARED)/sse2_compat.inc $(SHARED)/f16_sse2.inc $(BUILD)/isa.flags | $(BUILD)

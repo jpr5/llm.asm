@@ -52,7 +52,7 @@ GGUF OUT [LLM.CFG]` puts it on a GPT disk with `LLM.CFG`, the model as
 | layer | what | interface |
 |---|---|---|
 | platform | TIE's `x86/baremetal/platform`, the same objects as `make baremetal-x86`: UEFI entry, memory, page tables, PCI (ECAM or ports), console, clock, cores | `plat_*`, `pci_*`, `kputs`, ... (docs/BAREMETAL.md) |
-| NIC | TIE's drivers (ENA, gVNIC, netvsc, virtio-net), unchanged | `nic.asm` records |
+| NIC | TIE's x86 drivers (ENA, netvsc, virtio-net), unchanged; gVNIC exists on ARM only so far | `nic.asm` records |
 | HTTP API | TIE's `http.asm` / `api.asm`: auth, limits, hardening | the engine interface |
 | GPU engine | `gpu/bm/engine.asm`: TIE's engine interface (`engine_load` .. `engine_step`): chat template, request loop, streaming, cancel, timing | `engine_*` (docs/BAREMETAL.md) |
 | model engine + kernel pack | upstream's bare-metal Qwen3.5 engine (`00-engine/baremetal/qwen35`, the qwen35 host code and `kernels/<isa>/qwen35-moe`), linked as a relocatable blob (`gpu/bm/q35blob.ld`, upstream's `m3/m3_blob.py`) | upstream's `hal/llm_ops.inc` table (model side) and `bm_env` (its GPU calls) |
@@ -60,11 +60,15 @@ GGUF OUT [LLM.CFG]` puts it on a GPT disk with `LLM.CFG`, the model as
 
 Adding a family (Ada AD10x, Blackwell GB20x) is a new `gpu/bm/<family>/`
 and a row in `bm.sh`; adding a kernel pack or model engine is a new blob
-behind the same family table. Inside `00-engine` the GA10x family needs two
-small changes meant for upstream: the A10G's PCI ID (10de:2237) in
-`drivers/nvidia_ga10x/pci_ids.inc`, and every PCI configuration access
-through one accessor pair (`pci_cfg.inc`, ECAM or type-1 ports: EC2 x86 has
-no MCFG).
+behind the same family table. Cloud specifics stay out of `00-engine`
+(the A10G's PCI ID is in the GA10x adapter's own table). The one edit inside
+it is a separate cloud patch: every PCI configuration access through one
+accessor pair (`pci_cfg.inc`, ECAM or type-1 ports: EC2 x86 has no MCFG).
+
+The adapter prefills in calls of at most 64 tokens (`engine=chunk=N`
+changes it): upstream's sm86 qwen35 prefill gives wrong results for calls of
+172 tokens or more on the A10G (Qwen3.5-4B Q4_K_M); 64-token calls match
+TIE's CPU engine exactly.
 
 Not yet: a `tie build --gpu` option, dense Qwen3 (upstream's dense engine
 blob, `m3/bm_dense_main.asm`, behind the same family table), sampling (the

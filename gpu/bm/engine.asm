@@ -127,6 +127,8 @@ engine_init:
     mov [rel g_gguf_len],rax
     mov rax,[rbx+ENV_NAME]
     mov [rel g_file_name],rax
+    mov rdi,[rbx+ENV_OPTIONS]           ; engine= words: chunk=N, the most
+    call parse_options                  ; prompt tokens one prefill call takes
     lea rdi,[rel s_hello]
     call kputs
     lea rax,[rel GPU_FAMILY]
@@ -388,6 +390,35 @@ call_es:
     pop rbp
     ret
 
+; parse_options(rdi = engine= string or 0): "chunk=N" sets g_chunk
+parse_options:
+    test rdi,rdi
+    jz .r
+.w: mov al,[rdi]
+    test al,al
+    jz .r
+    cmp dword [rdi],'chun'
+    jne .skip
+    cmp word [rdi+4],'k='
+    jne .skip
+    add rdi,6
+    xor eax,eax
+.d: movzx ecx,byte [rdi]
+    sub ecx,'0'
+    cmp ecx,9
+    ja .set
+    imul rax,rax,10
+    add rax,rcx
+    inc rdi
+    jmp .d
+.set:
+    mov [rel g_chunk],rax
+    jmp .w
+.skip:
+    inc rdi
+    jmp .w
+.r: ret
+
 engine_info:
     mov rax,[rel g_info+LI_NAME]
     test rax,rax
@@ -544,10 +575,25 @@ engine_start:
     mov r14,rax
     mov rax,[rel g_ops+LO_RESET]
     call call_es
-    mov rdi,[rel g_ids]
+    xor r12d,r12d                       ; prompt tokens prefilled
+.pf:
     mov rsi,[rel g_n]
+    sub rsi,r12
+    jz .pf_done
+    mov rax,[rel g_chunk]
+    test rax,rax
+    jz .pf_go
+    cmp rsi,rax
+    cmova rsi,rax
+.pf_go:
+    mov r13,rsi
+    mov rdi,[rel g_ids]
+    lea rdi,[rdi+r12*4]
     mov rax,[rel g_ops+LO_PREFILL]
     call call_es
+    add r12,r13
+    jmp .pf
+.pf_done:
     mov rax,[rel g_ops+LO_HEAD]
     call call_es
     mov [rel g_tok],eax
@@ -706,6 +752,7 @@ g_cap:          resq 1
 g_req:          resq 1
 g_ngen:         resq 1
 g_decode_ns:    resq 1
+g_chunk:        resq 1
 g_tok:          resd 1
 g_cancel:       resb 1
 g_on_es:        resb 1

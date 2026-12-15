@@ -11,3 +11,9 @@ version 610.43.02
 run https://download.nvidia.com/XFree86/Linux-x86_64/610.43.02/NVIDIA-Linux-x86_64-610.43.02.run 461616501 3034a054bb4cdf7752ff8dc272564cb105513804bff53538945901b16ca77463
 file firmware/gsp_ga10x.bin 84277400 00da3fd9b41db8afd661c9dcec2a32a31d3c14b93e6d7112d4fb3f46876525ce
 file LICENSE 22653 c692fb14ad4f499c6aee1b9e144e6905148c420e6225b17cb2937366c1e507ad
+#
+# source  URL BYTES SHA256          (NVIDIA's open-gpu-kernel-modules at the
+#                                    same release, MIT: the GA10x adapter's
+#                                    booter code is extracted from it at build
+#                                    time; scripts/gpu/bm.sh)
+source https://codeload.github.com/NVIDIA/open-gpu-kernel-modules/tar.gz/refs/tags/610.43.02 27414744 62fbbe29527e30be32cb38b30dfad2e94db1ca87f77a58090e563c7669857e60

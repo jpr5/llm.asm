@@ -72,7 +72,15 @@ global gpu_family_ga10x
 
 section .text
 %include "pci_cfg.inc"
-%include "hal/gpu_ops.inc"
+; hal/gpu_ops.inc's table layout; gpu_match_pci_id is this file's (below),
+; so that TIE's cloud SKUs (tie_gpu_ids) join upstream's table without an edit
+; to it (decision 59: cloud specifics stay TIE-side)
+%define GPU_PCI_ENTRY_SIZE  24
+%define GPU_PCI_DEV_VENDOR  0
+%define GPU_PCI_FLAGS       4
+%define GPU_PCI_NAME_OFF    8
+%define GPU_PCI_ARCH_OFF    12
+%define GPU_PCI_TDP_OFF     16
 %include "crc32.inc"
 %include "drivers/nvidia_ga10x/r610_rpc.asm"
 %include "drivers/nvidia_ga10x/radix3.asm"
@@ -163,6 +171,35 @@ hex:
     pop rcx
     pop rbx
     ret
+; gpu_match_pci_id(eax = device << 16 | vendor) -> rax = table entry or 0:
+; TIE's cloud SKUs first, then upstream's table. Every entry's name, arch
+; and TDP offsets are relative to upstream's gpu_pci_id_table, as its users
+; expect. Keeps every register but rax and rdx.
+gpu_match_pci_id:
+    push rbx
+    lea rbx,[tie_gpu_ids]
+    call .walk
+    test rax,rax
+    jnz .r
+    lea rbx,[gpu_pci_id_table]
+    call .walk
+.r: pop rbx
+    ret
+.walk:
+    mov edx,[rbx+GPU_PCI_DEV_VENDOR]
+    test edx,edx
+    jz .none
+    cmp edx,eax
+    je .found
+    add rbx,GPU_PCI_ENTRY_SIZE
+    jmp .walk
+.found:
+    mov rax,rbx
+    ret
+.none:
+    xor eax,eax
+    ret
+
 ; frame_alloc() -> rax = a zeroed 4 KiB frame, or 0
 frame_alloc:
     TSAVE
@@ -279,24 +316,30 @@ ga10x_boot:
     push r15
     cmp qword [payloads+16],0
     je .no_fw
-    ; device ids of upstream's table (vendor 10de), for TIE's pci_find
-    lea rsi,[gpu_pci_id_table]
+    ; device ids of both tables (vendor 10de), for TIE's pci_find
     lea rdi,[ga10x_ids]
     xor ecx,ecx
+    lea rsi,[tie_gpu_ids]
+    call .ids
+    lea rsi,[gpu_pci_id_table]
+    call .ids
+    jmp .ids_done
 .ids:
     mov eax,[rsi]
     test eax,eax
-    jz .ids_done
+    jz .ids_r
     cmp ax,0x10de
     jne .ids_next
     shr eax,16
     mov [rdi+rcx*2],ax
     inc ecx
     cmp ecx,63
-    jae .ids_done
+    jae .ids_r
 .ids_next:
     add rsi,GPU_PCI_ENTRY_SIZE
     jmp .ids
+.ids_r:
+    ret
 .ids_done:
     mov word [rdi+rcx*2],0
     mov edi,0x10de
@@ -600,6 +643,16 @@ k_ready:        db "gpu: GA10x ready: GSP-RM up, GMMU, compute and copy channels
 section .data
 %include "data.inc"
 %include "build/ga102_blobs.inc"
+; NVIDIA GPUs of cloud instances that upstream's table does not list; the
+; entries' offsets are relative to upstream's table (gpu_match_pci_id)
+align 8, db 0
+tie_gpu_ids:
+    dd 0x223710de, 3                    ; NVIDIA A10G (GA102; AWS g5), GSP, no display
+    dd (k_tie_a10g - gpu_pci_id_table), (k_arch_sm86 - gpu_pci_id_table)
+    dd (k_tie_cloud - gpu_pci_id_table), 0
+    dd 0, 0, 0, 0, 0, 0
+k_tie_a10g:     db ` GPU 0 :: NVIDIA A10G GA102 `, 0
+k_tie_cloud:    db `(CLOUD VM)`, 0
 ; data.inc's NIC table names upstream's own NIC drivers, which TIE has no use for
 align 4, db 0
 e1000_ops:      dd 0, 0, 0, 0

@@ -83,6 +83,7 @@
 
 %define ES_STACK        (16 << 20)      ; the engine's own stack
 %define MAX_GEN         8192
+%define DEF_CHUNK       64
 
 extern GPU_FAMILY
 extern plat_alloc, plat_alloc_low, plat_stack_alloc, plat_clock_ns, pt_set
@@ -127,8 +128,15 @@ engine_init:
     mov [rel g_gguf_len],rax
     mov rax,[rbx+ENV_NAME]
     mov [rel g_file_name],rax
-    mov rdi,[rbx+ENV_OPTIONS]           ; engine= words: chunk=N, the most
-    call parse_options                  ; prompt tokens one prefill call takes
+    ; engine= words: chunk=N, the most prompt tokens one prefill call takes
+    ; (0: the whole prompt). Default 64: on the A10G, upstream's qwen35 sm86
+    ; prefill gives wrong, run-to-run different results for the Qwen3.5-4B
+    ; when one call takes 172 tokens or more (115 and fewer are right; g5
+    ; boots 1 and 2); calls of 64 match TIE's CPU engine exactly, at the
+    ; same prefill speed (Q4_K prefill runs as per-token GEMVs on sm86).
+    mov qword [rel g_chunk],DEF_CHUNK
+    mov rdi,[rbx+ENV_OPTIONS]
+    call parse_options
     lea rdi,[rel s_hello]
     call kputs
     lea rax,[rel GPU_FAMILY]

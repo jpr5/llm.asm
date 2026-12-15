@@ -1,0 +1,55 @@
+name: Exact contract
+
+# The exact-mode contract (docs/EXACT.md): the reference's goldens must have
+# their recorded bytes, and every exact-mode kernel of the runner's family must
+# give them byte for byte (make test-exact-contract). Then the breakage check
+# (every planted contract violation must fail the suite) and the certification
+# check (exact mode refuses or avoids uncertified kernels). x86-64 on
+# ubuntu-latest: AVX2 always, the AVX-512 VNNI / AMX variants when the runner's
+# CPU has them (otherwise reported as skipped); arm64 on ubuntu-24.04-arm:
+# every Q8 / Q4 / Q6_K kernel (il8mmla only with i8mm).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: exact-contract-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  exact:
+    name: exact contract (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86-64
+            runner: ubuntu-latest
+            tools: nasm
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            tools: ""
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install build tools
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends gcc make python3 binutils ${{ matrix.tools }}
+      - name: CPU
+        run: lscpu | sed -n '1,20p'; grep -m1 -o 'avx512_vnni\|amx_int8\|i8mm\|asimddp' /proc/cpuinfo | sort -u || true
+      - name: Reference goldens as recorded
+        run: make test-exact-ref
+      - name: Every exact-mode kernel against the goldens
+        run: make test-exact-contract
+      - name: Planted contract violations are caught
+        run: make test-exact-plant
+      - name: Certification in dispatch
+        run: make test-exact-cert

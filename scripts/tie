@@ -21,7 +21,7 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
       (nvidia-ga10x: A10G, AWS g5; nvidia-ad10x: L4 and L40S, AWS g6 / g6e,
       GCP G2): TIE's x86 bare-metal platform with the GPU engine, the model
       and NVIDIA's GSP firmware (scripts/gpu/image.sh). Qwen3.5 GGUFs only;
-      needs this checkout's GPU paths (gpu/, scripts/gpu/, 00-engine/) and
+      needs this checkout's GPU paths (gpu/, scripts/gpu/) and
       a Linux host. --platforms "" with --gpu: the GPU images only.
       --skip-reference: no reference answer (no docker at hand)
 
@@ -687,7 +687,7 @@ def gpu_families(a):
         if f not in GPU_FAMILIES:
             raise Refused("--gpu takes %s" % ", ".join(GPU_FAMILIES))
     if fams and not os.path.isfile(os.path.join(REPO, "scripts", "gpu", "image.sh")):
-        raise Refused("--gpu needs the GPU paths (gpu/, scripts/gpu/, 00-engine/); this checkout has none")
+        raise Refused("--gpu needs the GPU paths (gpu/, scripts/gpu/; gpu/README.md); this checkout has none")
     return fams
 
 
@@ -729,7 +729,7 @@ def build_gpu(rowname, fams, weights, m, out, env, model_name):
         g["form"] = "gpu-" + fam
         g.pop("attest", None)
         g["gpu"] = {"family": fam, "efi_sha256": sha256_of(efi), "firmware": gpu_firmware_pin(),
-                    "model_engine": "upstream's bare-metal Qwen3.5 engine (00-engine/baremetal/qwen35)",
+                    "model_engine": "upstream's bare-metal Qwen3.5 engine (gpu/README.md)",
                     "platform": "TIE x86 bare metal (x86/baremetal/platform)"}
         path = write_manifest(g, os.path.join(out, "BUILD-gpu-%s.json" % fam))
         lic = os.path.join(out, "gpu", "licenses-" + fam)

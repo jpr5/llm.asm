@@ -10,12 +10,14 @@
 #            --kv-fp16 --bench-pp N --bench-tg N | -p TEXT --raw --tokens
 # A trace of a model needs its GGUF only for the shapes and the tokenizer:
 # a file of the same header with any tensor bytes traces the same.
+# TRACE_DATA=1: the trace also holds the bytes copied to the GPU and the
+# CPU-visible allocations at each submit (scripts/gpu/xemu/replay.py).
 set -eu
 top=$(cd "$(dirname "$0")/../../.." && pwd)
 [ $# -eq 2 ] || { echo "usage: link.sh ops|qwen35|dense OUT" >&2; exit 2; }
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-nasm -f elf64 "$top/scripts/gpu/trace/trace_nvrm.asm" -o "$tmp/trace_nvrm.o"
+nasm -f elf64 ${TRACE_DATA:+-DTRACE_DATA} "$top/scripts/gpu/trace/trace_nvrm.asm" -o "$tmp/trace_nvrm.o"
 L="ld -static -nostdlib -z noexecstack -z muldefs -o $2 $tmp/trace_nvrm.o"
 case $1 in
 ops)

@@ -11,7 +11,10 @@
 ; the QMD's 256 and its constant bank 0's first 768: each launch along the
 ; DEP0 chain from SEND_PCAS_A). The kernels do not run: a trace is the
 ; launch stream, which scripts/gpu/trace/cmp.py compares between engines.
-; gpu_sm_count reads 80 (the A10G's).
+; gpu_sm_count reads 80 (the A10G's). Assembled with -DTRACE_DATA (link.sh
+; with TRACE_DATA=1), a D record is followed by the bytes it copied and an
+; H record by the allocation's bytes, each padded to 8: what scripts/gpu/
+; xemu/replay.py needs to run the launches on the emulator.
 bits 64
 default rel
 global gpu_init, gpu_alloc, gpu_submit_compute, gpu_submit_copy, gpu_wait_u64, gpu_dma_copy
@@ -141,6 +144,11 @@ gpu_dma_copy:
     lea rsi,[rel rec]
     mov edx,32
     call twrite
+%ifdef TRACE_DATA
+    mov rsi,r12
+    mov rdx,rbx
+    call tdata
+%endif
     pop r13
     pop r12
     pop rbx
@@ -219,6 +227,14 @@ gpu_submit_compute:
     lea rsi,[rel rec]
     mov edx,32
     call twrite
+%ifdef TRACE_DATA
+    mov eax,r15d
+    shl eax,4
+    lea rdx,[rel cpu_tab]
+    mov rsi,[rdx+rax]
+    mov rdx,[rdx+rax+8]
+    call tdata
+%endif
     inc r15d
     jmp .hl
 .hd:
@@ -313,6 +329,41 @@ walk:
     pop rbx
     ret
 
+%ifdef TRACE_DATA
+; tdata(rsi = bytes, rdx = length): them, then zeros to a multiple of 8
+tdata:
+    push rbx
+    push r12
+    push r13
+    mov rbx,rsi
+    mov r12,rdx
+    mov r13,rdx
+.l: test r12,r12
+    jz .pad
+    mov rdx,r12
+    cmp rdx,1 << 30
+    jbe .w
+    mov edx,1 << 30
+.w: mov rsi,rbx
+    call twrite
+    test rax,rax
+    jle .pad
+    add rbx,rax
+    sub r12,rax
+    jmp .l
+.pad:
+    mov rdx,r13
+    neg rdx
+    and edx,7
+    jz .r
+    lea rsi,[rel zeros8]
+    call twrite
+.r: pop r13
+    pop r12
+    pop rbx
+    ret
+%endif
+
 ; twrite(rsi = buf, edx = bytes)
 twrite:
     mov eax,1
@@ -322,6 +373,7 @@ twrite:
 
 section .data
 fname: db 'trace.bin',0
+zeros8: dq 0
 section .bss
 alignb 16
 rec: resb 32

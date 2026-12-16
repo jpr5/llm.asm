@@ -1,6 +1,6 @@
-// /next4/field/ preview: the homepage's compute field (/field.js) as the ground
-// the next4 hero stands on, behind the copy and the audit replay. Adapted from
-// the /next3/ previews' field3.js; nothing here is shared with them, and the
+// the homepage's compute field (/field.js) as the ground
+// the hero stands on, behind the copy and the audit replay. Adapted from
+// an earlier field variant; nothing here is shared with them, and the
 // live field.js is untouched.
 //
 // Pace: the field moves at the homepage's tempo. These are field.js's own

@@ -1,9 +1,9 @@
-/* /next4/field/ preview: the compute field (field4.js) is the ground the hero
+/* The compute field (field.js) is the ground the hero
    stands on, behind the copy and the audit replay. The field clears to the
    page's own colour (--field-bg), so it reads as printed on the page; behind
    the copy it fades to paper, and it shows at full strength in the floor
    below the content and around the replay box, which stands on it.
-   Light: pale blocks lit in the lane colours. Dark (theme4.css): the
+   Light: pale blocks lit in the lane colours. Dark (theme.css): the
    homepage's field, with its 1px LED pitch. */
 .field {
   --field-bg: var(--paper); --pitch: 5px; --scrim: none;

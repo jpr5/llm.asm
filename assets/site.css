@@ -1,4 +1,4 @@
-/* trustedinference.ai /next4/: its own styles, nothing shared with the rest of the site */
+/* trustedinference.ai shared styles for / and /developers/ */
 :root {
   --paper: oklch(0.985 0.004 275);
   --ink: oklch(0.235 0.035 280);
@@ -321,8 +321,15 @@ section { padding: var(--space) 0; --bg: var(--paper); }
 }
 
 .figure-line {
-  margin: clamp(3rem, 2rem + 3vw, 4.5rem) 0 0.8rem; display: flex; flex-wrap: wrap; align-items: baseline;
+  margin: clamp(3rem, 2rem + 3vw, 4.5rem) 0 0.8rem; display: flex; flex-wrap: wrap; align-items: flex-end; align-items: last baseline;
   column-gap: 1.1rem; row-gap: 0.2rem; padding-top: clamp(2rem, 1.5rem + 2vw, 3rem); border-top: 1px solid var(--line-strong);
+}
+/* the text sits beside the number, its last line on the number's baseline;
+   it only stacks on a phone */
+@media (min-width: 640px) {
+  .figure-line { flex-wrap: nowrap; }
+  .figure-num { flex: none; }
+  .figure-text { flex: 0 1 auto; min-width: 0; }
 }
 .figure-num { font-size: clamp(3.4rem, 2rem + 6vw, 6rem); font-weight: 600; letter-spacing: -0.04em; line-height: 0.95; color: var(--ember); }
 .figure-text { font-size: clamp(1.3rem, 1rem + 1.4vw, 2rem); font-weight: 560; letter-spacing: -0.015em; line-height: 1.2; max-width: 22ch; }

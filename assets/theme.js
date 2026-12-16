@@ -1,5 +1,5 @@
-// /next4/field/ preview: light and dark. With no saved choice the page follows
-// the system (prefers-color-scheme, in theme4.css). The switch in the nav sets
+// light and dark. With no saved choice the page follows
+// the system (prefers-color-scheme, in theme.css). The switch in the nav sets
 // data-theme on <html> and keeps the choice in localStorage. This file loads
 // in <head>, before the page paints, so a saved choice never flashes the other
 // theme first. It tells the field when the theme changes ('themechange').

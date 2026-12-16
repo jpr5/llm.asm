@@ -1,4 +1,4 @@
-// trustedinference.ai /next4/: model picker, copy buttons, the hero replay, the nav menu
+// trustedinference.ai shared script for / and /developers/: model picker, copy buttons, the hero replay, the nav menu
 (function () {
   "use strict";
 

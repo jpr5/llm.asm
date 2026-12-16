@@ -2,10 +2,10 @@
 (function () {
   "use strict";
 
-  // Nav: a <details> menu below 1360px, where the ten links don't fit on one
-  // line beside the brand; always open from 1360px up. Keep in step with site.css.
+  // Nav: a <details> menu below 1200px, where the ten links don't fit on one
+  // line beside the brand; always open from 1200px up. Keep in step with site.css.
   var menu = document.querySelector(".nav-menu");
-  var wide = window.matchMedia("(min-width: 1360px)");
+  var wide = window.matchMedia("(min-width: 1200px)");
   function syncMenu() { if (menu) menu.open = wide.matches; }
   syncMenu();
   if (wide.addEventListener) wide.addEventListener("change", syncMenu);
@@ -108,6 +108,10 @@
     var still = window.matchMedia("(prefers-reduced-motion: reduce)");
     var steps = [], at = 0, timer = null, visible = false, played = false, running = false;
     var domains = fig.querySelector(".domains");
+    var radios = domains ? [].slice.call(domains.querySelectorAll("input")) : [];
+    // Cycle through the examples on its own until the reader picks one or
+    // presses Replay; never with reduced motion.
+    var auto = radios.length > 1 && !still.matches;
     // Illustrative examples. One fingerprint per example; the stripe is drawn
     // from it, two bits per bar, so a match shows without reading hex.
     var examples = {
@@ -162,15 +166,26 @@
         steps.push([650, function () { state(r, null); }]);
       });
       steps.push([1100, finish]);
+      if (auto) steps.push([4500, advance]);
       at = 0;
       tick();
     }
+    function advance() {
+      var i = 0;
+      radios.forEach(function (r, j) { if (r.checked) i = j; });
+      var n = radios[(i + 1) % radios.length];
+      n.checked = true;
+      show(n.value);
+      start();
+    }
     function finish() {
-      running = false;
+      running = auto; // keep ticking toward the next example while cycling
       state(verdict, null);
       // Refill the status line so screen readers announce it.
-      verdict.textContent = "";
-      setTimeout(function () { verdict.textContent = said; }, 60);
+      if (!auto) {
+        verdict.textContent = "";
+        setTimeout(function () { verdict.textContent = said; }, 60);
+      }
       btn.removeAttribute("aria-disabled");
       label.textContent = "Replay again";
     }
@@ -179,7 +194,9 @@
     btn.hidden = false;
     if (domains) {
       domains.hidden = false;
+      domains.addEventListener("focusin", function () { auto = false; });
       domains.addEventListener("change", function (e) {
+        auto = false;
         show(e.target.value);
         played = true;
         if (still.matches) {
@@ -193,6 +210,7 @@
     }
     btn.addEventListener("click", function () {
       if (btn.getAttribute("aria-disabled") === "true") return;
+      auto = false;
       played = true;
       start();
     });

@@ -1102,6 +1102,59 @@ next release, or `scripts/dist/site-images.sh`, rewrites `/images`). The
 text from before the limit is also kept verbatim in
 [archive/public-amis-open.md](archive/public-amis-open.md).
 
+## GPU images
+
+A row whose model runs on TIE's no-OS GPU engine lists one form
+`gpu-FAMILY` per GPU family in `models.tsv` (`gpu-nvidia-ga10x`: A10G, AWS
+g5; `gpu-nvidia-ad10x`: L4 and L40S, AWS g6 and g6e), as `scripts/tie
+build` writes them for a model of your own. Today: `qwen3-4b-q4_k_m` and
+`qwen3.5-4b-q4_k_m`, both on TIE's op runtime. What the image is:
+[gpu/README.md](../gpu/README.md).
+
+The repository variable `DIST_GPU_ROWS` (rows, space separated; unset: no
+GPU images) turns them on, apart from `DIST_ROWS`, so the CPU jobs stay as
+they are. On a tag the release workflow's `gpu` job, one per row and
+family:
+
+1. downloads NVIDIA's pinned driver package from NVIDIA and checks it and
+   the two files it keeps (`gsp_ga10x.bin`, NVIDIA's licence) against
+   `gpu/firmware.pins` (`scripts/gpu/firmware.sh fetch`; nothing of
+   NVIDIA's is in git);
+2. builds the image (`scripts/tie build --row ROW --form gpu --gpu
+   FAMILY`): `build/dist/ROW/gpu/PROJECT-ROW-vVERSION-amd64-FAMILY.img`,
+   with `/GSP.DAT` (the firmware, unmodified), `/NVIDIA/LICENSE.txt`
+   (NVIDIA's licence, unmodified) and `/NVIDIA/README.txt` on its EFI
+   partition;
+3. checks those three files against the pins (`firmware.sh check`); the
+   upload and the AMI step check them again (`gpu_gate` in `config.sh`) and
+   refuse an image without them or with any of them changed;
+4. gzips, signs (keyless) and verifies it as the raw images, and attaches
+   it to the draft release (`raw-image.sh` with `GPU_FAMILY`);
+5. registers the AMI `PROJECT-ROW-vVERSION-amd64-FAMILY` in each region of
+   `DIST_AMI_REGIONS` (`publish-aws.sh` with `GPU_FAMILY`, `VISIBILITY=public
+   DEFER_PUBLIC=yes`: every check a public AMI needs, then the AMI,
+   **private**). Its description names the GPU and NVIDIA's licence.
+
+No job of `release.yml` boots a GPU (the hosted runners have none) or makes a
+GPU AMI public, and `publish` does not wait for the GPU jobs: a GPU failure
+never holds back the CPU release. The attached image files are public once
+the release is published, as every release asset is.
+
+`gpu-amis.yml`, run by hand on the release's tag (`gh workflow run
+gpu-amis.yml --ref vVERSION`), boots each GPU AMI on its instance types
+(default g5.xlarge for `nvidia-ga10x`, g6.xlarge and g6e.xlarge for
+`nvidia-ad10x`; one at a time, on-demand, terminated whatever happens) and
+waits for the row's `smoke.sh` answer. With `make_public` it then makes the
+GPU AMIs public with `public-amis.sh ROW:amd64:FAMILY` (as the quota allows)
+and attaches their AMI lists, once every row and family answered on at
+least one instance type; a type without capacity counts as not booted.
+It needs, in the release account, the GPU instance types in the role's
+`BootRunInstance` statement and an on-demand G and VT instance quota
+(`L-DB2E81BA`) of at least 4 vCPUs in us-west-2.
+
+`prune-amis.sh` leaves GPU AMIs alone (their names do not parse as
+`PROJECT-ROW-vX.Y.Z-ARCH`); old ones are deregistered by hand.
+
 ## Licences of what is shipped
 
 Mechanism: [`licenses/`](../licenses/README.md) holds the licence texts and

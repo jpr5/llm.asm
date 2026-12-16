@@ -22,6 +22,9 @@ name: Release images
 # Optional variables:
 #   DIST_IMAGE_NAME         repository name on the registry (default: DIST_PROJECT)
 #   DIST_ROWS               rows of scripts/dist/models.tsv built on a tag, space separated
+#   DIST_GPU_ROWS           rows whose no-OS GPU images are built on a tag, space
+#                           separated: one image per GPU family the row lists as a
+#                           form gpu-FAMILY in models.tsv (the `gpu` job). Unset: none
 #   DIST_MIRRORS            mirror repositories, space separated
 #   DIST_AWS_ROLE_ARN       role assumed through OIDC to push to ECR Public
 #   DIST_AMI_ROLE_ARN       role assumed through OIDC to make the public AMIs (tag only)
@@ -55,6 +58,17 @@ name: Release images
 # re-runs the reference answer with that build's engine and model; a last job
 # compares the reference answers recorded on amd64 and arm64.
 #
+# GPU images (DIST_GPU_ROWS): the `gpu` job builds each row's no-OS GPU disk
+# image per family (scripts/tie build --form gpu), signs it like the raw
+# images, checks that it carries NVIDIA's GSP firmware, licence and README
+# unmodified, attaches it to the draft release and registers it as an AMI
+# PROJECT-ROW-vVERSION-amd64-FAMILY, checked for being able to go public but
+# left PRIVATE: no job here boots a GPU (GitHub's runners have none) or
+# makes a GPU AMI public. That is the manual workflow gpu-amis.yml, run on
+# the tag: it boots each GPU AMI on its GPU instance types and, with
+# make_public, makes them public (docs/DISTRIBUTION.md, "GPU images"). The
+# GPU jobs do not gate the release: publish does not wait for them.
+#
 # A fork has none of the variables, so every job is skipped there.
 # The actions are pinned to commit ids; the comment beside each is its tag.
 
@@ -81,6 +95,10 @@ on:
         default: false
       compare_ref:
         description: "Dry run: also build each image as this ref builds it (e.g. main) and show what differs"
+        type: string
+        default: ""
+      gpu_rows:
+        description: "Rows whose no-OS GPU images to build (default: DIST_GPU_ROWS); on a branch built and packed only"
         type: string
         default: ""
   push:
@@ -114,6 +132,7 @@ jobs:
       raw: ${{ steps.matrix.outputs.raw }}
       public: ${{ steps.matrix.outputs.public }}
       boot: ${{ steps.matrix.outputs.boot }}
+      gpu: ${{ steps.matrix.outputs.gpu }}
       version: ${{ steps.matrix.outputs.version }}
       dry: ${{ steps.matrix.outputs.dry }}
     steps:
@@ -127,6 +146,7 @@ jobs:
           IN_ROWS: ${{ inputs.rows || vars.DIST_ROWS }}
           IN_KINDS: ${{ inputs.kinds || 'server eval raw' }}
           IN_DRY: ${{ inputs.dry_run == true }}
+          IN_GPU_ROWS: ${{ inputs.gpu_rows || vars.DIST_GPU_ROWS }}
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then VERSION=${GITHUB_REF_NAME#v}; else VERSION=$IN_VERSION; fi
           if [ "$IN_DRY" = true ] && [ "$GITHUB_REF_TYPE" = tag ]; then echo "::error::a dry run is started by hand on a branch, not by a tag"; exit 1; fi
@@ -134,7 +154,7 @@ jobs:
             [0-9]*.[0-9]*.[0-9]*) ;;
             *) echo "::error::version '$VERSION' is not MAJOR.MINOR.PATCH"; exit 1 ;;
           esac
-          python3 - "$IN_ROWS" "$IN_KINDS" <<'PY'
+          python3 - "$IN_ROWS" "$IN_KINDS" "$IN_GPU_ROWS" <<'PY'
           import csv, json, sys
           rows = {r["row"]: r for r in csv.DictReader(open("scripts/dist/models.tsv"), delimiter="\t")}
           order = list(rows)
@@ -187,7 +207,19 @@ jobs:
                   if mine and not (a == "arm64" and efi == "qwen35"):
                       row = max(mine, key=lambda r: (int(sizes[r][c]) if sizes[r][c] != "-" else 0, -order.index(r)))
                       boot.append({"row": row, "arch": a, "instance": sizes[row][c + 2]})
-          for f, v in (("matrix", images), ("smoke", smoke), ("raw", raw), ("boot", boot)):
+          # the no-OS GPU images: one per row of DIST_GPU_ROWS and GPU family
+          # the row lists as a form gpu-FAMILY (amd64 only)
+          gpu = []
+          for name in sys.argv[3].split():
+              if name not in rows:
+                  sys.exit("::error::no row %s in scripts/dist/models.tsv (DIST_GPU_ROWS)" % name)
+              fams = [f[4:] for f in rows[name]["forms"].split(",") if f.startswith("gpu-")]
+              if not fams:
+                  sys.exit("::error::row %s lists no GPU family (a form gpu-FAMILY in models.tsv)" % name)
+              if rows[name]["kind"] == "fetch":
+                  sys.exit("::error::row %s is a fetch row: a GPU image carries its model" % name)
+              gpu += [{"row": name, "family": f} for f in fams]
+          for f, v in (("matrix", images), ("smoke", smoke), ("raw", raw), ("boot", boot), ("gpu", gpu)):
               json.dump(v, open(f + ".json", "w"))
           open("public.txt", "w").write(public)
           PY
@@ -197,10 +229,11 @@ jobs:
             echo "raw=$(cat raw.json)"
             echo "public=$(cat public.txt)"
             echo "boot=$(cat boot.json)"
+            echo "gpu=$(cat gpu.json)"
             echo "version=$VERSION"
             echo "dry=$IN_DRY"
           } >> "$GITHUB_OUTPUT"
-          cat matrix.json smoke.json raw.json boot.json; echo; cat public.txt
+          cat matrix.json smoke.json raw.json boot.json gpu.json; echo; cat public.txt
 
   image:
     name: ${{ matrix.kind }} ${{ matrix.row }}
@@ -697,7 +730,10 @@ jobs:
   draft:
     name: draft release
     needs: plan
-    if: github.ref_type == 'tag' && needs.plan.outputs.raw != '[]' && needs.plan.outputs.raw != ''
+    if: >-
+      github.ref_type == 'tag' &&
+      ((needs.plan.outputs.raw != '[]' && needs.plan.outputs.raw != '') ||
+       (needs.plan.outputs.gpu != '[]' && needs.plan.outputs.gpu != ''))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -846,6 +882,142 @@ jobs:
             if [ -s "$IMG.gz.sha256" ]; then
               echo "\`$(cat "$IMG.gz.sha256")\` ($(wc -c < "$IMG.gz") bytes)"
               [ "$GITHUB_REF_TYPE" = tag ] || echo "not a tag: not signed, not attached"
+            else
+              echo "no image: the build did not finish"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # The no-OS GPU disk image of each row of DIST_GPU_ROWS and each GPU family
+  # it lists (a form gpu-FAMILY in models.tsv): TIE's x86 bare-metal platform
+  # with the GPU engine, the model, and NVIDIA's GSP firmware with NVIDIA's
+  # licence and a README beside it (scripts/tie build --form gpu; the
+  # firmware is downloaded from NVIDIA here and checked against
+  # gpu/firmware.pins, never kept in git). Built, gzipped, checksummed; on a
+  # tag also signed (keyless), checked as a user would, checked again for
+  # NVIDIA's files unmodified, attached to the draft release, and, with
+  # DIST_AMI_ROLE_ARN, registered as the AMI PROJECT-ROW-vVERSION-amd64-FAMILY
+  # in each region of DIST_AMI_REGIONS, checked for being able to go public
+  # but left PRIVATE. Nothing here boots a GPU or makes a GPU AMI public
+  # (gpu-amis.yml), and publish does not wait for these jobs.
+  gpu:
+    name: gpu ${{ matrix.row }} ${{ matrix.family }}
+    needs: [plan, draft]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      needs.plan.outputs.gpu != '[]' && needs.plan.outputs.gpu != '' &&
+      (needs.draft.result == 'success' || needs.draft.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: write      # upload to the release
+      id-token: write      # keyless signing; the role for the AMIs
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.gpu) }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      ROW: ${{ matrix.row }}
+      GPU_FAMILY: ${{ matrix.family }}
+      RAW_ARCH: amd64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false   # only the upload step gets a token
+
+      - name: Free disk space for the weights
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h /
+
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+        if: github.ref_type == 'tag'
+
+      # tie-crc writes MODEL.CRC at memory speed (scripts/gpu/image.sh)
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      - name: Tools (nasm, FAT and GPT tools, numpy for the checks)
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm dosfstools mtools gdisk python3-numpy
+
+      - name: Model file (pinned sources)
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}   # optional; anonymous download works
+        run: sh scripts/dist/fetch-weights.sh "$ROW"
+
+      # downloads NVIDIA's driver package from NVIDIA, checks its size and
+      # sha256 and those of the two files it keeps against gpu/firmware.pins
+      - name: NVIDIA's GSP firmware and licence (pinned download)
+        run: sh scripts/gpu/firmware.sh fetch
+
+      - name: Build the GPU image (scripts/tie build)
+        run: python3 scripts/tie build --row "$ROW" --form gpu --gpu "$GPU_FAMILY"
+
+      - name: NVIDIA's firmware, licence and README on it, unmodified
+        run: |
+          IMG="build/dist/$ROW/gpu/$PROJECT-$ROW-v$VERSION-amd64-$GPU_FAMILY.img"
+          sh scripts/gpu/firmware.sh check "$IMG@@1M"
+
+      - name: Gzip
+        run: STEPS=pack sh scripts/dist/raw-image.sh "$ROW"
+
+      - name: Sign (keyless, this run's identity)
+        if: github.ref_type == 'tag'
+        run: STEPS=sign sh scripts/dist/raw-image.sh "$ROW"
+
+      - name: Verify what a user would verify
+        if: github.ref_type == 'tag'
+        run: |
+          CERT_IDENTITY_REGEXP="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
+          export CERT_IDENTITY_REGEXP
+          IMG="build/dist/$ROW/gpu/$PROJECT-$ROW-v$VERSION-amd64-$GPU_FAMILY.img"
+          sh scripts/dist/verify.sh --raw "$IMG"
+          sh scripts/dist/verify.sh --raw "$IMG.gz"
+
+      - name: Attach to the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          CERT_IDENTITY_REGEXP="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
+          export CERT_IDENTITY_REGEXP
+          STEPS=upload sh scripts/dist/raw-image.sh "$ROW"
+
+      - name: AWS credentials for the AMIs
+        if: github.ref_type == 'tag' && vars.DIST_AMI_ROLE_ARN != ''
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.DIST_AMI_ROLE_ARN }}
+          aws-region: us-west-2
+          role-duration-seconds: 7200
+
+      # VISIBILITY=public with DEFER_PUBLIC=yes: every check a public AMI
+      # needs (no token in LLM.CFG, NVIDIA's files unmodified, snapshots not
+      # encrypted, public sharing not blocked), then the AMI and its copies,
+      # PRIVATE. No job of this workflow makes them public.
+      - name: AMIs (private)
+        if: github.ref_type == 'tag' && vars.DIST_AMI_ROLE_ARN != ''
+        env:
+          BUCKET: ${{ vars.DIST_AMI_BUCKET }}
+          REGIONS: ${{ vars.DIST_AMI_REGIONS || 'us-west-2' }}
+        run: |
+          AWS_REGION=${REGIONS%% *} PUBLISH_REGIONS="$REGIONS" VISIBILITY=public DEFER_PUBLIC=yes PUBLISH=yes \
+            sh scripts/dist/publish-aws.sh "$ROW"
+
+      - name: Summary
+        if: always()
+        run: |
+          IMG="build/dist/$ROW/gpu/$PROJECT-$ROW-v$VERSION-amd64-$GPU_FAMILY.img"
+          {
+            echo "### gpu $ROW $GPU_FAMILY v$VERSION"
+            if [ -s "$IMG.gz.sha256" ]; then
+              echo "\`$(cat "$IMG.gz.sha256")\` ($(wc -c < "$IMG.gz") bytes)"
+              [ "$GITHUB_REF_TYPE" = tag ] || echo "not a tag: not signed, not attached, no AMI"
             else
               echo "no image: the build did not finish"
             fi

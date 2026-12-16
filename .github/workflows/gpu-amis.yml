@@ -1,0 +1,262 @@
+name: GPU AMIs
+
+# The release's no-OS GPU AMIs, after the release workflow's `gpu` jobs
+# registered them PRIVATE (PROJECT-ROW-vVERSION-amd64-FAMILY in the release
+# account, release.yml): run by hand on the release's tag. Boots each AMI on
+# the GPU instance types of its family (on-demand, us-west-2, one instance
+# per AMI and type, terminated whatever happens), waits for the answer
+# smoke.sh asks of the row (GPU images read their model from EBS cold: up to
+# 25 minutes), and only with make_public, once every row and family answered
+# on at least one of its instance types, makes them public as the account's
+# public AMI quota allows (scripts/dist/public-amis.sh) and attaches the AMI
+# lists to the release. An instance type without capacity counts as not
+# booted, not as a failure; a family none of whose types booted stays
+# private. GitHub's runners have no GPU, so this is the only GPU check of a
+# release; docs/DISTRIBUTION.md, "GPU images".
+#
+# Needs, in the release account: the role DIST_AMI_ROLE_ARN allowed to start
+# the instance types below (its statement BootRunInstance names them), and an
+# on-demand G and VT instance quota (vCPUs, ec2 L-DB2E81BA) of at least 4 in
+# us-west-2 (each of these types has 4 vCPUs; the boots run one at a time).
+on:
+  workflow_dispatch:
+    inputs:
+      rows:
+        description: "Rows (default: DIST_GPU_ROWS)"
+        type: string
+        default: ""
+      instances:
+        description: "FAMILY=INSTANCE_TYPE pairs to boot, space separated (empty: no boots)"
+        type: string
+        default: "nvidia-ga10x=g5.xlarge nvidia-ad10x=g6.xlarge nvidia-ad10x=g6e.xlarge"
+      make_public:
+        description: "Make the AMIs public once each row and family answered (with no boots: without that check)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: gpu-amis-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  PROJECT: ${{ vars.DIST_PROJECT }}
+  OWNER: ${{ vars.DIST_OWNER }}
+  REGISTRY: ${{ vars.DIST_REGISTRY }}
+  IMAGE_NAME: ${{ vars.DIST_IMAGE_NAME || vars.DIST_PROJECT }}
+  SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
+
+jobs:
+  plan:
+    name: plan
+    if: github.ref_type == 'tag' && vars.DIST_PROJECT != '' && vars.DIST_OWNER != '' && vars.DIST_AMI_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      boot: ${{ steps.p.outputs.boot }}
+      public: ${{ steps.p.outputs.public }}
+      version: ${{ steps.p.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: AMIs and instance types
+        id: p
+        env:
+          IN_ROWS: ${{ inputs.rows || vars.DIST_GPU_ROWS }}
+          IN_INSTANCES: ${{ inputs.instances }}
+        run: |
+          python3 - "$IN_ROWS" "$IN_INSTANCES" <<'PY'
+          import csv, json, re, sys
+          rows = {r["row"]: r for r in csv.DictReader(open("scripts/dist/models.tsv"), delimiter="\t")}
+          pairs = [p.split("=", 1) for p in sys.argv[2].split()]
+          for p in pairs:
+              if len(p) != 2 or p[0] not in ("nvidia-ga10x", "nvidia-ad10x") or not re.fullmatch(r"[a-z0-9]+\.[a-z0-9]+", p[1]):
+                  sys.exit("::error::instances: FAMILY=INSTANCE_TYPE pairs, FAMILY nvidia-ga10x or nvidia-ad10x")
+          boot, public = [], []
+          if not sys.argv[1].split():
+              sys.exit("::error::no rows (input rows, or the variable DIST_GPU_ROWS)")
+          for name in sys.argv[1].split():
+              if name not in rows:
+                  sys.exit("::error::no row %s in scripts/dist/models.tsv" % name)
+              fams = [f[4:] for f in rows[name]["forms"].split(",") if f.startswith("gpu-")]
+              if not fams:
+                  sys.exit("::error::row %s lists no GPU family" % name)
+              for f in fams:
+                  public.append("%s:amd64:%s" % (name, f))
+                  boot += [{"row": name, "family": f, "instance": t} for g, t in pairs if g == f]
+          json.dump(boot, open("boot.json", "w"))
+          open("public.txt", "w").write(" ".join(public))
+          PY
+          {
+            echo "boot=$(cat boot.json)"
+            echo "public=$(cat public.txt)"
+            echo "version=${GITHUB_REF_NAME#v}"
+          } >> "$GITHUB_OUTPUT"
+          cat boot.json; echo; cat public.txt
+
+  boot:
+    name: boot ${{ matrix.row }} ${{ matrix.family }} ${{ matrix.instance }}
+    needs: plan
+    if: needs.plan.outputs.boot != '[]' && needs.plan.outputs.boot != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write      # the role for the AMIs
+    strategy:
+      fail-fast: false
+      max-parallel: 1      # one GPU instance at a time (the account's G quota)
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.boot) }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      ROW: ${{ matrix.row }}
+      FAMILY: ${{ matrix.family }}
+      INSTANCE_TYPE: ${{ matrix.instance }}
+      AWS_REGION: us-west-2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.DIST_AMI_ROLE_ARN }}
+          aws-region: us-west-2
+      - name: AMI of the row and family
+        run: |
+          N="$PROJECT-$ROW-v$VERSION-amd64-$FAMILY"
+          AMI=$(aws ec2 describe-images --owners self --filters "Name=name,Values=$N" --query 'Images[0].ImageId' --output text)
+          case "$AMI" in ami-*) ;; *) echo "::error::no us-west-2 AMI named $N"; exit 1 ;; esac
+          echo "AMI=$AMI" >> "$GITHUB_ENV"
+          mkdir -p outcome; echo "$ROW $FAMILY $INSTANCE_TYPE none" > "outcome/$ROW-$FAMILY-$INSTANCE_TYPE"
+      - name: Launch
+        run: |
+          TOKEN=$(openssl rand -hex 16)
+          echo "::add-mask::$TOKEN"
+          echo "TOKEN=$TOKEN" >> "$GITHUB_ENV"
+          MYIP=$(curl -fsS https://checkip.amazonaws.com)
+          VPC=$(aws ec2 describe-vpcs --filters Name=isDefault,Values=true --query 'Vpcs[0].VpcId' --output text)
+          SG=$(aws ec2 create-security-group --group-name "tie-boot-gpu-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$ROW-$FAMILY-$INSTANCE_TYPE" \
+               --description "GPU AMI boot test: HTTP from the runner" --vpc-id "$VPC" \
+               --tag-specifications "ResourceType=security-group,Tags=[{Key=Name,Value=tie-boot-v$VERSION}]" --query GroupId --output text)
+          echo "SG=$SG" >> "$GITHUB_ENV"
+          aws ec2 authorize-security-group-ingress --group-id "$SG" --protocol tcp --port 8080 --cidr "$MYIP/32" > /dev/null
+          printf 'TIE_TOKEN=%s\n' "$TOKEN" > userdata.txt
+          # every subnet of the default VPC in turn: GPU capacity differs by zone
+          ID=""
+          for SUBNET in $(aws ec2 describe-subnets --filters "Name=vpc-id,Values=$VPC" Name=default-for-az,Values=true \
+                          --query 'Subnets[].SubnetId' --output text); do
+            if OUT=$(aws ec2 run-instances --image-id "$AMI" --instance-type "$INSTANCE_TYPE" --subnet-id "$SUBNET" \
+                     --security-group-ids "$SG" --instance-initiated-shutdown-behavior terminate --associate-public-ip-address \
+                     --user-data file://userdata.txt \
+                     --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=tie-boot-v$VERSION}]" \
+                     --query 'Instances[0].InstanceId' --output text 2>&1); then ID=$OUT; break; fi
+            echo "$SUBNET: $OUT"
+            case $OUT in *InsufficientInstanceCapacity*|*Unsupported*) ;; *) rm -f userdata.txt; exit 1 ;; esac
+          done
+          rm -f userdata.txt
+          if [ -z "$ID" ]; then
+            echo "::warning::no $INSTANCE_TYPE capacity in us-west-2: $ROW $FAMILY not booted on it"
+            echo "$ROW $FAMILY $INSTANCE_TYPE no-capacity" > "outcome/$ROW-$FAMILY-$INSTANCE_TYPE"
+            exit 0
+          fi
+          echo "ID=$ID" >> "$GITHUB_ENV"
+          aws ec2 wait instance-running --instance-ids "$ID"
+          IP=$(aws ec2 describe-instances --instance-ids "$ID" --query 'Reservations[0].Instances[0].PublicIpAddress' --output text)
+          echo "IP=$IP" >> "$GITHUB_ENV"
+          echo "$ID ($INSTANCE_TYPE, $AMI) at $IP"
+      - name: Answer
+        if: env.ID != ''
+        env:
+          WAIT: "1500"   # the model is read cold from EBS at boot
+        run: |
+          if sh scripts/dist/smoke.sh "$ROW" "http://$IP:8080"; then
+            echo "$ROW $FAMILY $INSTANCE_TYPE answered" > "outcome/$ROW-$FAMILY-$INSTANCE_TYPE"
+            echo "### $ROW $FAMILY v$VERSION: $AMI answered on $INSTANCE_TYPE" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "$ROW $FAMILY $INSTANCE_TYPE failed" > "outcome/$ROW-$FAMILY-$INSTANCE_TYPE"
+            echo "::error::$AMI gave no answer on $INSTANCE_TYPE"
+            aws ec2 get-console-output --instance-id "$ID" --latest --query Output --output text | tail -60 || true
+            exit 1
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: outcome-${{ matrix.row }}-${{ matrix.family }}-${{ matrix.instance }}
+          path: outcome/
+          retention-days: 7
+      - name: Terminate
+        if: always()
+        run: |
+          if [ -n "${ID:-}" ]; then
+            aws ec2 terminate-instances --instance-ids "$ID" > /dev/null
+            aws ec2 wait instance-terminated --instance-ids "$ID"
+          fi
+          if [ -n "${SG:-}" ]; then
+            for _ in 1 2 3 4 5 6 7 8; do
+              aws ec2 delete-security-group --group-id "$SG" && exit 0
+              sleep 15
+            done
+            echo "::error::security group $SG not deleted"; exit 1
+          fi
+
+  public:
+    name: make the GPU AMIs public
+    needs: [plan, boot]
+    if: >-
+      !cancelled() && inputs.make_public && needs.plan.result == 'success' &&
+      (needs.boot.result == 'success' || needs.boot.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency: public-amis   # with the release's public job: one counts the quota at a time
+    permissions:
+      contents: write      # upload the AMI lists
+      id-token: write      # the role for the AMIs
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      PUBLIC: ${{ needs.plan.outputs.public }}
+      BOOTS: ${{ needs.plan.outputs.boot }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: needs.boot.result == 'success'
+        with:
+          pattern: outcome-*
+          path: outcome
+          merge-multiple: true
+      - name: Every row and family answered on a GPU
+        if: needs.boot.result == 'success'
+        run: |
+          cat outcome/* | tee -a "$GITHUB_STEP_SUMMARY"
+          for X in $PUBLIC; do
+            R=${X%%:*} F=${X##*:}
+            grep -q "^$R $F .* answered\$" outcome/* || { echo "::error::$R $F answered on none of its instance types: nothing made public"; exit 1; }
+          done
+      - name: No boots asked for
+        if: needs.boot.result == 'skipped'
+        run: echo "::warning::made public without a GPU boot in this run (instances was empty)"
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.DIST_AMI_ROLE_ARN }}
+          aws-region: us-west-2
+      - name: Public, as the quota allows
+        env:
+          PUBLISH_REGIONS: ${{ vars.DIST_AMI_REGIONS || 'us-west-2' }}
+        run: |
+          # shellcheck disable=SC2086
+          PUBLISH=yes sh scripts/dist/public-amis.sh $PUBLIC
+      - name: AMI lists to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for f in build/dist/*/gpu/*.aws.txt; do
+            [ -e "$f" ] || continue
+            gh release upload "v$VERSION" --clobber "$f"
+            { echo; echo '```'; cat "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          done

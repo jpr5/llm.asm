@@ -129,8 +129,13 @@ launch stream without a GPU and compares two (docs/GPU-OPS.md,
 
 Not yet: more than one request at a time on the GPU, embeddings / rerank,
 structured output, Qwen3.5 mixture-of-experts on the op runtime, the other
-dense families (docs/GPU-OPS.md, "Next"), a `gpu` column in
-`scripts/dist/models.tsv`.
+dense families (docs/GPU-OPS.md, "Next").
+
+A row of `scripts/dist/models.tsv` lists the GPU families it is released
+for as forms `gpu-FAMILY` (as `tie build` writes them for a model of your
+own); the release builds, signs and registers those images for the rows of
+`DIST_GPU_ROWS`, and leaves their AMIs private
+([docs/DISTRIBUTION.md](../docs/DISTRIBUTION.md), "GPU images").
 
 ## The GPU container (platform linux-vfio)
 

@@ -25,12 +25,19 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
       engine, greedy only); a model over 4000 MiB goes on the disk in two
       parts. Needs this checkout's GPU paths (gpu/, scripts/gpu/) and
       a Linux host. --platforms "" with --gpu: the GPU images only.
+      --gpu FAMILY --form container: the GPU container image instead of the
+      disk (scripts/gpu/container.sh): the Go server in front, as in the CPU
+      images, and the same GPU engine as its worker, a Linux program that
+      drives the GPU itself through VFIO, no NVIDIA kernel driver; the host
+      mounts NVIDIA's firmware read-only (gpu/README.md). The same GGUFs as
+      the disk; the model is one file in the image (no parts, no FAT32 limit)
       --skip-reference: no reference answer (no docker at hand)
 
-  scripts/tie build --row ROW --form server|eval|raw|gpu [--gpu FAMILY] [--attest]
+  scripts/tie build --row ROW --form server|eval|raw|gpu|container [--gpu FAMILY] [--attest]
                     (WEIGHTS=FILE, RAW_ARCH, STEPS)
       a row of scripts/dist/models.tsv, as the release workflow builds it;
-      --form gpu --gpu FAMILY[,FAMILY]: its no-OS GPU disk images
+      --form gpu --gpu FAMILY[,FAMILY]: its no-OS GPU disk images;
+      --form container --gpu FAMILY[,FAMILY]: its GPU container images
 
   scripts/tie verify (--url URL [--token T] | --image REF [--platform P] [--rerun]
                       | --model FILE) [--manifest BUILD.JSON]
@@ -702,9 +709,10 @@ def gpu_families(a):
     return fams
 
 
-def gpu_check(report):
+def gpu_check(report, disk=True):
     """What the GPU image's model engine reads, before anything is built.
-    Returns that engine's description (for the manifest)."""
+    Returns that engine's description (for the manifest). disk: the no-OS
+    disk's limit (two FAT32 files); the container maps one file whole."""
     arch = report["architecture"]
     if arch not in GPU_ENGINES:
         raise Refused("the GPU image runs %s GGUFs only; %s runs on the CPU images (server, raw)"
@@ -714,7 +722,7 @@ def gpu_check(report):
     if bad:
         raise Refused("the GPU engine for %s does not read tensors of type %s (it reads %s)"
                       % (arch, ", ".join(bad), ", ".join(sorted(types))))
-    if report["bytes"] > GPU_MAX:
+    if disk and report["bytes"] > GPU_MAX:
         raise Refused("the file is %d bytes: the GPU image holds a model of at most %d bytes (two FAT32 files)"
                       % (report["bytes"], GPU_MAX))
     return engine
@@ -763,6 +771,42 @@ def build_gpu(rowname, fams, weights, m, out, env, model_name, engine):
     return made
 
 
+def build_gpu_container(rowname, fams, weights, m, out, env, model_name, engine):
+    """The GPU container image of each family (--form container): the
+    program first (its sha256 goes into the manifest), then the licences
+    with that manifest, then the image (scripts/gpu/container.sh). It holds
+    no NVIDIA firmware: the host mounts it (gpu/README.md)."""
+    made = []
+    for fam in fams:
+        say("+ sh scripts/gpu/vfio.sh %s" % fam)
+        if subprocess.run(["sh", os.path.join(REPO, "scripts", "gpu", "vfio.sh"), fam]).returncode:
+            raise Refused("scripts/gpu/vfio.sh %s failed" % fam)
+        prog = os.path.join(REPO, "build", "gpu", "vfio", fam, "tie-gpu")
+        g = dict(m)
+        g["form"] = "gpu-container-" + fam
+        g.pop("attest", None)
+        fw = gpu_firmware_pin()
+        fw["provided_by"] = "the host, mounted read-only at /firmware (scripts/gpu/firmware.sh fetch)"
+        g["gpu"] = {"family": fam, "program_sha256": sha256_of(prog), "firmware": fw,
+                    "model_engine": engine,
+                    "platform": "TIE linux-vfio (gpu/vfio): the GPU through VFIO, no NVIDIA kernel driver",
+                    "front_end": "TIE's Go server (server/), the CPU images' own; the GPU program is its engine worker"}
+        path = write_manifest(g, os.path.join(out, "BUILD-gpu-container-%s.json" % fam))
+        lic = os.path.join(out, "gpu", "licenses-container-" + fam)
+        if os.path.isdir(lic):
+            shutil.rmtree(lic)
+        os.makedirs(lic)
+        run_dist("licenses.sh", [rowname, "raw", lic], dict(env, BUILD_MANIFEST=path))
+        tag = "%s/%s:gpu-%s-%s-v%s" % (env.get("REGISTRY", "localhost"), env.get("IMAGE_NAME") or env.get("PROJECT", "tie"),
+                                      fam, rowname, env["VERSION"])
+        e = dict(env, WEIGHTS=weights, MODEL_NAME=model_name, LICENSES_DIR=lic, GPU_PROGRAM=prog)
+        say("+ sh scripts/gpu/container.sh %s %s" % (fam, tag))
+        if subprocess.run(["sh", os.path.join(REPO, "scripts", "gpu", "container.sh"), fam, tag], env=e).returncode:
+            raise Refused("scripts/gpu/container.sh %s failed" % fam)
+        made.append((fam, tag))
+    return made
+
+
 # ------------------------------------------------------------------ build
 def build_row(a):
     """A row of models.tsv, as the release workflow builds it: the same
@@ -774,10 +818,12 @@ def build_row(a):
     if a.attest and form != "server":
         raise Refused("--attest is for a server image (--form server)")
     fams = gpu_families(a)
-    if form == "gpu" and not fams:
-        raise Refused("--form gpu needs --gpu FAMILY[,FAMILY] (%s)" % ", ".join(GPU_FAMILIES))
-    if fams and form != "gpu":
-        raise Refused("for a row, --gpu goes with --form gpu")
+    if form in ("gpu", "container") and not fams:
+        raise Refused("--form %s needs --gpu FAMILY[,FAMILY] (%s)" % (form, ", ".join(GPU_FAMILIES)))
+    if fams and form not in ("gpu", "container"):
+        raise Refused("for a row, --gpu goes with --form gpu (disk) or --form container")
+    gpu_form = form if fams else None
+    form = "gpu" if fams else form
     if form == "gpu" and row["kind"] == "fetch":
         raise Refused("row %s is a fetch row (no model file to put on the disk)" % row["row"])
     work = os.path.join(REPO, "build", "dist", row["row"])
@@ -798,7 +844,7 @@ def build_row(a):
             if fixed is not None:
                 raise Refused("row %s: a release file must carry a known chat template as published" % row["row"])
             if form == "gpu":
-                engine = gpu_check(report)
+                engine = gpu_check(report, disk=(gpu_form != "container"))
         elif form == "gpu":
             raise Refused("the GPU image takes a GGUF file (WEIGHTS)")
         else:
@@ -820,7 +866,12 @@ def build_row(a):
                           bytes=pin["bytes"], format="gguf")
     if form == "gpu":
         if a.dry_run:
-            say("# dry run: would build the GPU images of %s for %s" % (row["row"], ", ".join(fams)))
+            say("# dry run: would build the GPU %s of %s for %s"
+                % ("containers" if gpu_form == "container" else "images", row["row"], ", ".join(fams)))
+            return 0
+        if gpu_form == "container":
+            for fam, tag in build_gpu_container(row["row"], fams, weights, m, work, env, row["model"], engine):
+                say("  GPU container (%s): %s" % (fam, tag))
             return 0
         for fam, img in build_gpu(row["row"], fams, weights, m, work, env, row["model"], engine):
             say("  GPU image (%s): %s" % (fam, img))
@@ -891,11 +942,15 @@ def build_user(a):
     if a.ami and not raws:
         raise Refused("--ami makes an AMI of a raw image: give --raw too")
     fams = gpu_families(a)
+    gpu_container = a.form == "container"
+    if gpu_container and not fams:
+        raise Refused("--form container is the GPU container form: give --gpu FAMILY[,FAMILY] (%s)"
+                      % ", ".join(GPU_FAMILIES))
     say("# checking %s" % src)
     report, (g, fixed) = check(src, template_as=a.template_as, for_raw=bool(raws))
     for n in report["notes"]:
         say("# note: " + n)
-    engine = gpu_check(report) if fams else None
+    engine = gpu_check(report, disk=not gpu_container) if fams else None
     arch = report["architecture"]
     weights = os.path.join(out, name + ".gguf")
     if fixed is not None:
@@ -997,7 +1052,7 @@ def build_user(a):
             e2 = dict(e, VISIBILITY="private", PUBLISH="yes")
             e2.pop("STEPS", None)
             run_dist("publish-aws.sh", [name], e2)
-    gpus = build_gpu(name, fams, weights, m, out, env, name, engine) if fams else []
+    gpus = (build_gpu_container if gpu_container else build_gpu)(name, fams, weights, m, out, env, name, engine) if fams else []
     say("")
     say("built %s: model sha256 %s" % (name, m["model"]["sha256"]))
     for f, where in results.items():
@@ -1005,10 +1060,10 @@ def build_user(a):
     for r in raws:
         say("  raw image (%s): build/dist/%s/raw/" % (r, name))
     for f, img in gpus:
-        say("  GPU image (%s): %s" % (f, img))
+        say("  GPU %s (%s): %s" % ("container" if gpu_container else "image", f, img))
     if ref.get("chat"):
         say("  reference (exact, linux/%s): %r" % (refarch, ref["chat"]["text"][:120]))
-    say("  manifest: %s" % os.path.join(out, "BUILD-%s.json" % ("server" if platforms else "gpu-" + fams[0])))
+    say("  manifest: %s" % os.path.join(out, "BUILD-%s.json" % ("server" if platforms else ("gpu-container-" if gpu_container else "gpu-") + fams[0])))
     return 0
 
 
@@ -1491,7 +1546,7 @@ def main(argv):
     b = sub.add_parser("build", help="build the images of a model")
     b.add_argument("model", nargs="?", help="GGUF file or URL (a model of your own)")
     b.add_argument("--row", help="a row of scripts/dist/models.tsv (the release)")
-    b.add_argument("--form", choices=["server", "eval", "raw", "gpu"], default="server")
+    b.add_argument("--form", choices=["server", "eval", "raw", "gpu", "container"], default="server")
     b.add_argument("--gpu", default="", help="the no-OS GPU image for these GPU families: " + ", ".join(GPU_FAMILIES))
     b.add_argument("--skip-reference", action="store_true", help="no reference answer (no docker for the engine)")
     b.add_argument("--dry-run", action="store_true")

@@ -249,11 +249,8 @@ for i, seed in enumerate((42, 42, 43)):
     w.send(gen(segs, max_tokens=24, temp=0.8, top_p=0.95, seed=seed))
     toks, d, e = w.until_done()
     s[i] = (b"".join(b for _, b in toks), e)
-if s[0][1] and "not available" in s[0][1][1]:
-    check("sampling: refused by the engine (op-interface model): ERROR 5", s[0][1][0] == 5, s[0][1][1][:80])
-else:
-    check("sampling: seed 42 twice the same", s[0][0] == s[1][0] and not s[0][1], repr(s[0][0][:50]))
-    check("sampling: seed 43 differs", s[0][0] != s[2][0])
+check("sampling: seed 42 twice the same", s[0][0] == s[1][0] and not s[0][1], repr(s[0][0][:50]))
+check("sampling: seed 43 differs", s[0][0] != s[2][0])
 
 # cancel between tokens
 w.send(gen(segs, max_tokens=400))

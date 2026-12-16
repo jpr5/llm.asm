@@ -86,33 +86,38 @@ cp -R "$top/gpu/upstream/shared" "$src/shared"
 cp "$top/gpu/upstream/scripts/check_isa.py" "$src/scripts/"
 bm=$src/00-engine/baremetal
 
-# 1. the model engine blob: upstream's qwen35 objects for the ISA, linked at
-#    upstream's base with relocations kept (gpu/bm/q35blob.ld), packed by
-#    upstream's m3_blob.py
+# 1. the model engine blobs, each linked at a fixed base with its relocations
+#    kept and packed by upstream's m3_blob.py:
+#    - TIE's op runtime with its graph programs and kernel pack
+#      (scripts/gpu/ops.sh: gpu/bm/ops, gpu/bm/families, gpu/bm/packs/<isa>),
+#    - upstream's qwen35 objects for the ISA (gpu/bm/q35blob.ld), for the
+#      Qwen3.5 files no graph program serves (gpu/bm/engine.asm)
+sh "$top/scripts/gpu/ops.sh" > "$out/ops.log"
+cp "$top/build/gpu/ops/tops.blob" "$out/tops.blob"
 make -s -C "$bm/qwen35" GPU_ISA=$isa build/bm_qwen35_main.o build/kernels.o build/math.o build/tokenizer.o build/pretok.o
 q=$bm/qwen35/build
 ld -static -nostdlib -q -z noexecstack -T "$top/gpu/bm/q35blob.ld" -o "$out/q35.elf" \
 	"$q/bm_qwen35_main.o" "$q/kernels.o" "$q/math.o" "$q/tokenizer.o" "$q/pretok.o"
 python3 "$bm/m3/m3_blob.py" "$out/q35.elf" "$out/q35.blob"
-sym() { # offset of a symbol of the blob from its base
-	_a=$(nm "$out/q35.elf" | awk -v s="$1" '$3 == s { print $1; exit }')
-	[ -n "$_a" ] || { echo "bm.sh: the model engine has no symbol $1" >&2; exit 1; }
-	echo $(( 0x$_a - 0x$base ))
+sym() { # ELF BASE_SYMBOL SYMBOL: offset of a symbol of a blob from its base
+	_b=$(nm "$1" | awk -v s="$2" '$3 == s { print $1; exit }')
+	_a=$(nm "$1" | awk -v s="$3" '$3 == s { print $1; exit }')
+	[ -n "$_a" ] && [ -n "$_b" ] || { echo "bm.sh: the model engine $1 has no symbol $3" >&2; exit 1; }
+	echo $(( 0x$_a - 0x$_b ))
 }
-base=$(nm "$out/q35.elf" | awk '$3 == "bm_qwen35_entry" { print $1 }')
-text_end=$(sym __tie_text_end)
-# what the GPU engine's sampler reads in the model engine: the VRAM address
-# of the logits of the last token, the vocabulary size, and the temperature
-# word its decode path checks (gpu/bm/engine.asm, "Sampling")
-blobsyms="-DBLOB_LOGITS=$(sym logits) -DBLOB_VOCAB=$(sym vocab) -DBLOB_TEMP=$(sym temperature)"
-# and the GPU's SM count, which the GPU engine writes before the entry (the
-# kernel pack's stream-K GEMM grids)
-blobsyms="$blobsyms -DBLOB_SMS=$(sym gpu_sm_count)"
-# 1b. TIE's op-interface model engine (Qwen3 dense on gpu/bm/ops, the sm86
-#     pack), the second blob: scripts/gpu/ops.sh
-sh "$top/scripts/gpu/ops.sh" > "$out/ops.log"
-cp "$top/build/gpu/ops/tq3.blob" "$out/tq3.blob"
-text_end2=$(cat "$top/build/gpu/ops/tq3.text_end")
+# what the GPU engine reads in each blob: the end of its code, the VRAM
+# address of the logits of the last token, the vocabulary size and the
+# temperature word (its sampler: gpu/bm/engine.asm, "Sampling"), the GPU's
+# SM count, which it writes before the entry (the stream-K GEMM grids), and
+# the op runtime's probe
+te=$top/build/gpu/ops/tops.elf
+blobsyms="-DBLOB_TEXT_END=$(sym "$te" tie_ops_entry __tie_text_end) -DBLOB_LOGITS=$(sym "$te" tie_ops_entry logits_va)"
+blobsyms="$blobsyms -DBLOB_VOCAB=$(sym "$te" tie_ops_entry vocab) -DBLOB_TEMP=$(sym "$te" tie_ops_entry temperature)"
+blobsyms="$blobsyms -DBLOB_SMS=$(sym "$te" tie_ops_entry gpu_sm_count) -DBLOB_PROBE=$(sym "$te" tie_ops_entry tie_ops_probe)"
+qe=$out/q35.elf
+blobsyms="$blobsyms -DBLOB2_TEXT_END=$(sym "$qe" bm_qwen35_entry __tie_text_end) -DBLOB2_LOGITS=$(sym "$qe" bm_qwen35_entry logits)"
+blobsyms="$blobsyms -DBLOB2_VOCAB=$(sym "$qe" bm_qwen35_entry vocab) -DBLOB2_TEMP=$(sym "$qe" bm_qwen35_entry temperature)"
+blobsyms="$blobsyms -DBLOB2_SMS=$(sym "$qe" bm_qwen35_entry gpu_sm_count)"
 
 # 2. the family adapter
 famflags=
@@ -142,8 +147,8 @@ nasm -f elf64 $famflags ${BM_FAMFLAGS:-} -I"$top/gpu/bm/" -I"$bm/" "$top/gpu/bm/
 # 3. the GPU engine, and the sampler of TIE's CPU engine (shared/math.asm:
 #    sample_top_p, the same temperature / top-p / xorshift64* sampling)
 nasm -f elf64 -I"$top/x86/baremetal/platform/" -I"$top/gpu/bm/" -DGPU_FAMILY=$table \
-	-DBLOB_FILE="'$out/q35.blob'" -DBLOB_TEXT_END=$text_end $blobsyms \
-	-DBLOB2_FILE="'$out/tq3.blob'" -DBLOB2_TEXT_END=$text_end2 "$top/gpu/bm/engine.asm" -o "$out/engine.o"
+	-DBLOB_FILE="'$out/tops.blob'" -DBLOB2_FILE="'$out/q35.blob'" $blobsyms \
+	"$top/gpu/bm/engine.asm" -o "$out/engine.o"
 nasm -f elf64 -I"$top/shared/" "$top/shared/math.asm" -o "$out/math.o"
 
 # 4. TIE's platform objects, as make baremetal-x86 builds them, and the image

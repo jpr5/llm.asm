@@ -21,8 +21,8 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
       (nvidia-ga10x: A10G, AWS g5; nvidia-ad10x: L4 and L40S, AWS g6 / g6e,
       GCP G2): TIE's x86 bare-metal platform with the GPU engine, the model
       and NVIDIA's GSP firmware (scripts/gpu/image.sh). Qwen3.5 GGUFs, and
-      Qwen3 dense GGUFs of F32 / Q4_K / Q6_K tensors (the op-interface
-      engine, greedy only); a model over 4000 MiB goes on the disk in two
+      Qwen3 dense GGUFs of F32 / Q4_K / Q6_K tensors (TIE's op runtime;
+      Qwen3.5 too, but for the files only upstream's engine serves); a model over 4000 MiB goes on the disk in two
       parts. Needs this checkout's GPU paths (gpu/, scripts/gpu/) and
       a Linux host. --platforms "" with --gpu: the GPU images only.
       --gpu FAMILY --form container: the GPU container image instead of the
@@ -101,14 +101,16 @@ MATRIX_OK = {"F32", "F16", "BF16", "Q8_0", "Q4_K", "Q5_K", "Q6_K", "Q3_K", "Q2_K
 MXFP4_OK = re.compile(r"blk\.\d+\.ffn_(gate|up|down)_exps\.weight$")
 K_TYPES = {"Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K"}
 # the no-OS GPU image (--gpu): its families (scripts/gpu/bm.sh), and per GGUF
-# architecture the model engine the image picks and the tensor types it reads
-# (gpu/README.md): upstream's bare-metal Qwen3.5 engine, and the op-interface
-# engine for Qwen3 dense (its sm86 pack has device layouts for F32, Q4_K, Q6_K)
+# architecture the model engine the image runs and the tensor types it reads
+# (gpu/README.md): TIE's op runtime (graph programs gpu/bm/families/*.ops on
+# the sm86 pack: Qwen3 dense on F32, Q4_K, Q6_K; Qwen3.5 on K-quants), and
+# upstream's bare-metal Qwen3.5 engine for the Qwen3.5 files no program serves
 GPU_FAMILIES = ("nvidia-ga10x", "nvidia-ad10x")
-GPU_Q35 = ("upstream's bare-metal Qwen3.5 engine (gpu/README.md)",
-           {"F32", "F16", "BF16", "Q8_0", "Q4_K", "Q5_K", "Q6_K", "IQ4_XS"})
-GPU_ENGINES = {"qwen35": GPU_Q35, "qwen35moe": GPU_Q35,
-               "qwen3": ("the op-interface engine, Qwen3 dense (gpu/bm/families/qwen3.asm, gpu/README.md)",
+Q35_TYPES = {"F32", "F16", "BF16", "Q8_0", "Q4_K", "Q5_K", "Q6_K", "IQ4_XS"}
+GPU_ENGINES = {"qwen35": ("TIE's op runtime (gpu/bm/families/qwen35.ops), or upstream's bare-metal "
+                          "Qwen3.5 engine for a file that program does not serve (gpu/README.md)", Q35_TYPES),
+               "qwen35moe": ("upstream's bare-metal Qwen3.5 engine (gpu/README.md)", Q35_TYPES),
+               "qwen3": ("TIE's op runtime, Qwen3 dense (gpu/bm/families/qwen3.ops, gpu/README.md)",
                          {"F32", "Q4_K", "Q6_K"})}
 FAT32_MAX = 1 << 32
 # scripts/gpu/image.sh puts a model over 4000 MiB on the disk in two parts

@@ -51,10 +51,12 @@ GCP G2; or `null` for testing without a GPU).
 puts that EFI, `LLM.CFG` (no token: `TIE_TOKEN` comes from the instance's
 user data), the model with its `MODEL.CRC`, the licences with `BUILD.JSON`
 (its `gpu` object: family, EFI sha256, firmware pin) and NVIDIA's firmware
-on one GPT disk. It takes Qwen3.5 GGUFs (the Qwen3.5 engine) and Qwen3
-dense GGUFs whose tensors are F32, Q4_K and Q6_K (the op-interface engine,
-the types its sm86 pack has layouts for); the manifest's `gpu` object
-names the engine. Nothing GPU is built without `--gpu`, and a checkout
+on one GPT disk. It takes Qwen3.5 GGUFs and Qwen3
+dense GGUFs whose tensors are F32, Q4_K and Q6_K (the types the sm86 pack
+has layouts for); the manifest's `gpu` object names the engine. Both run on
+TIE's op runtime (below); a Qwen3.5 file its program does not serve
+(`qwen35moe`, or projections of other types) runs on upstream's Qwen3.5
+engine, which the image carries too. Nothing GPU is built without `--gpu`, and a checkout
 without the GPU paths refuses it. `bm.sh image FAMILY
 GGUF OUT [LLM.CFG]` puts it on a GPT disk with `LLM.CFG`, the model as
 `MODEL.GGUF` and, for NVIDIA families, the firmware and licence
@@ -65,11 +67,12 @@ GGUF OUT [LLM.CFG]` puts it on a GPT disk with `LLM.CFG`, the model as
 | platform | TIE's `x86/baremetal/platform`, the same objects as `make baremetal-x86`: UEFI entry, memory, page tables, PCI (ECAM or ports, and `pci_assign.asm`: memory BARs the firmware left unassigned, placed in the parent bridge's windows, as on EC2 g6 / g6e), console, clock, cores | `plat_*`, `pci_*`, `kputs`, ... (docs/BAREMETAL.md) |
 | NIC | TIE's x86 drivers (ENA, netvsc, virtio-net, and gVNIC, ported from ARM: all four queue formats; built, not yet run against a device or its model) | `nic.asm` records |
 | HTTP API | TIE's `http.asm` / `api.asm`: auth, limits, hardening | the engine interface |
-| GPU engine | `gpu/bm/engine.asm`: TIE's engine interface (`engine_load` .. `engine_step`): chat template, request loop, streaming, cancel, timing, sampling (TIE's CPU sampler, `shared/math.asm` `sample_top_p`, on the logits copied out of VRAM; temperature 0 is the GPU's argmax; Qwen3.5 engine only so far) | `engine_*` (docs/BAREMETAL.md) |
-| model family | `gpu/bm/families/<family>.asm`: the forward pass written as ops (Qwen3 dense: `qwen3.asm`), with upstream's GGUF reader and tokenizer, linked with the op runtime and the pack into a blob (`gpu/bm/families/blob.ld`, `scripts/gpu/ops.sh`); the image picks it for `qwen3` GGUFs | `hal/llm_ops.inc` (out), `bm_env` (in); ops through `gpu/bm/ops/ops.inc` |
-| op runtime | `gpu/bm/ops/graph.asm`: records a family's ops into launch chains (decode, prefill chunk), picks each op's row in the pack, settles activation formats between producer and consumer (held producers, conversion rows), resizes batched launches per chunk | `ops_begin` / `ops_record` / `ops_end` / `ops_run` (`ops.inc`) |
-| kernel pack | `gpu/bm/packs/<isa>.asm`: one table per ISA, op x weight type (x condition) -> kernel, registers, shared memory, block, argument writer, launch shape; and each weight type's device layout. `sm86`: upstream's dense sm86 kernels (unmodified objects) and Track G3's decode GEMVs (`packs/sm86/kernels_vec.inc`) | `pack_table`, `pack_layouts` (`ops.inc` `PE_*`, `PL_*`) |
-| model engine + kernel pack (Qwen3.5) | upstream's bare-metal Qwen3.5 engine (`00-engine/baremetal/qwen35`, the qwen35 host code and `kernels/<isa>/qwen35-moe`), linked as a relocatable blob (`gpu/bm/q35blob.ld`, upstream's `m3/m3_blob.py`); not on the op interface yet | upstream's `hal/llm_ops.inc` table (model side) and `bm_env` (its GPU calls) |
+| GPU engine | `gpu/bm/engine.asm`: TIE's engine interface (`engine_load` .. `engine_step`): chat template, request loop, streaming, cancel, timing, sampling (TIE's CPU sampler, `shared/math.asm` `sample_top_p`, on the logits copied out of VRAM; temperature 0 is the GPU's argmax); loads the model engine blob below 2 GiB | `engine_*` (docs/BAREMETAL.md) |
+| model families | `gpu/bm/families/<family>.ops`: a family as data, a graph program (tensors, activations, per-layer state, the forward pass as op calls) that `scripts/gpu/opc.py` compiles; Qwen3 dense (`qwen3.ops`), Qwen3.5 (`qwen35.ops`) | the op vocabulary (`gpu/bm/ops/ops.inc`, [docs/GPU-OPS.md](../docs/GPU-OPS.md)) |
+| op runtime | `gpu/bm/ops/prog.asm` runs a program (GGUF, tokenizer, tensors and their layouts, buffers, decode graphs per regime, prefill chunks), `graph.asm` records its ops into graphs: picks each op's row in the pack, settles activation formats between producer and consumer (held producers, conversion rows), fuses pairs the pack has one kernel for; `tok.asm` (upstream's tokenizers) | `hal/llm_ops.inc` (out), `bm_env` (in), `tie_ops_probe` |
+| graph encoder | `gpu/bm/nvidia/qmd3.asm`: NVIDIA's (QMD v3 launch chains, constant banks, pushbuffer submit) | `enc_*` / `ops_qmd` (docs/GPU-OPS.md, "Backends") |
+| kernel pack | `gpu/bm/packs/<isa>.asm`: one table per ISA, op x weight type x layout x B class x family (x condition, predicate) -> kernel, registers, shared memory, block, argument writer, launch shape; each weight type's device layout. `sm86`: upstream's dense sm86 kernels and Track G3's decode GEMVs for the dense family, upstream's qwen35 kernels for Qwen3.5 (`packs/sm86/qwen35_rows.inc`) | `pack_table`, `pack_layouts` (`ops.inc` `PE_*`, `PL_*`) |
+| model engine blob | the op runtime, programs, encoder and pack linked as one relocatable blob (`gpu/bm/families/blob.ld`, upstream's `m3/m3_blob.py`, `scripts/gpu/ops.sh`); and upstream's bare-metal Qwen3.5 engine (`00-engine/baremetal/qwen35`, `gpu/bm/q35blob.ld`) for the Qwen3.5 files no program serves | upstream's `hal/llm_ops.inc` table (model side) and `bm_env` (its GPU calls) |
 | GPU family adapter | `gpu/bm/<family>/family.asm` (`ga10x`, `ad10x`): upstream's `drivers/nvidia_ga10x` sources, unmodified (Ada through upstream's own `GPU_TARGET_AD10X`), with TIE's glue `gpu/bm/nvidia/gsp.inc` that gives them what upstream's loader gave (PCI record, BAR maps, firmware, frames, console); each family file holds only its name, ISA and the cloud SKUs upstream's tables lack (A10G 2237; L4 27b8, L40S 26b9), and, through the glue's optional `NV_BEFORE_PROBE` hook, any step of its own before the driver's probe (AD10x: the ERoT's grant of the EEPROM, as NVIDIA's driver asks for it on every AD10x; without it the L40S's VBIOS reads as zeros) | `gpu/bm/family.inc` (`GF_*`: preload, boot, alloc, dma_copy, submit, wait, fill_qmd, vram_free) |
 
 Adding a family (Blackwell GB20x next) is a new `gpu/bm/<family>/`
@@ -95,9 +98,7 @@ Requests run one at a time; the platform's API queues the rest (`queue=`).
 Embeddings and rerank are refused (404, "the served engine does not compute
 embeddings or rerank scores"), structured output too (400).
 
-For the op-interface engine (Qwen3) the engine itself
-prefills it in chunks of up to 512 tokens. It is greedy only so far: a
-request with temperature above 0 is refused (400) with a clear error.
+The model engines prefill it in chunks of up to 512 tokens themselves.
 
 A model file over FAT32's 4 GiB limit (Qwen3-8B Q4_K_M) goes on the image in
 two parts, `MODEL.GGUF` (the first 4000 MiB) and `MODEL.GGUF.2`
@@ -106,15 +107,18 @@ two parts, `MODEL.GGUF` (the first 4000 MiB) and `MODEL.GGUF.2`
 `MODEL.CRC` covers `MODEL.GGUF`, the file the platform reads and checks;
 the second part is read by the engine and is not checked yet.
 
-`scripts/gpu/ops.sh` also builds `build/gpu/ops/tieq3`, the same model
-engine as a static Linux program on upstream's `nvrm.o` (NVIDIA's kernel
-driver): `tieq3 MODEL ids FILE N` (greedy from token ids) and `tieq3 MODEL
-bench PP TG R`, for a Linux GPU box; `nullids` / `nullbench` run every host
-path without a GPU.
+`scripts/gpu/ops.sh` also builds `build/gpu/ops/tieops`, the op runtime
+as a static Linux program on upstream's `nvrm.o` (NVIDIA's kernel driver):
+`tieops MODEL ids FILE N` (greedy from token ids), `tieops MODEL bench PP TG
+R` (TG steps after the PP prompt) and `lbench` (TG from an empty context,
+llama-bench's measure), for a Linux GPU box; `nullids` / `nullbench` run
+every host path without a GPU. `scripts/gpu/trace/` records an engine's
+launch stream without a GPU and compares two (docs/GPU-OPS.md,
+"Verification").
 
-Not yet: sampling on the op-interface engine, more than one request at a
-time on the GPU, embeddings / rerank, structured output, the Qwen3.5 engine
-and the embedding / reranker families on the op interface, a `gpu` column in
+Not yet: more than one request at a time on the GPU, embeddings / rerank,
+structured output, Qwen3.5 mixture-of-experts on the op runtime, the other
+dense families (docs/GPU-OPS.md, "Next"), a `gpu` column in
 `scripts/dist/models.tsv`.
 
 ## The GPU container (platform linux-vfio)
@@ -149,8 +153,7 @@ family, the program's sha256, the firmware pin and the front end). Nothing
 GPU is built without `--gpu`.
 
 It takes the GGUFs the disk takes (`tie build` checks them the same
-way): Qwen3.5, and Qwen3 dense of F32 / Q4_K / Q6_K tensors through the
-op-interface engine (greedy only). The model is one file in the image,
+way): Qwen3.5, and Qwen3 dense of F32 / Q4_K / Q6_K tensors. The model is one file in the image,
 mapped whole: no parts and no FAT32 limit, and its check file covers all
 of it.
 
@@ -183,8 +186,7 @@ no-OS image:
   `response_format` (structured output), `/v1/decide` and `/v1/rerank`
   (SCORE), `/v1/embeddings` and `/v1/systemone` (POINT), speculative
   decoding (SPEC), a GENERATE without RESET (continuing a cached
-  conversation), a temperature above 0 without a seed, and on the
-  op-interface engine (Qwen3 dense) any temperature above 0. In a stream
+  conversation), and a temperature above 0 without a seed. In a stream
   the server has already sent its head, so the refusal arrives as an SSE
   error event, as for any engine refusal.
 - The console (the driver's and the engine's log) goes to stderr, which

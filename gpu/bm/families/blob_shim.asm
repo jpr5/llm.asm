@@ -11,7 +11,7 @@ default rel
 %define ARENA_BYTES (96 << 20)
 
 extern fam_dma
-global sys_mmap_anon, str_len, sys_write_all, gpu_dma_copy
+global sys_mmap_anon, str_len, sys_write_all, gpu_dma_copy, gpu_sm_count
 
 section .text
 ; sys_mmap_anon(rdi = bytes) -> zeroed pages, or -12
@@ -48,6 +48,10 @@ sys_write_all:
 
 gpu_dma_copy:
     jmp fam_dma
+
+section .data
+align 4
+gpu_sm_count: dd 0                     ; the GPU's SMs (gpu/bm/engine.asm writes it)
 
 section .bss
 alignb 8

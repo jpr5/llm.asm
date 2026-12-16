@@ -1,8 +1,9 @@
-/* blob.ld -- the op-interface model engine blob (families/qwen3.asm with the
- * op runtime, the kernel pack and upstream's GGUF reader and tokenizer),
+/* blob.ld -- the op runtime's model engine blob (the runtime, the graph
+ * programs, the NVIDIA encoder, the kernel pack and upstream's GGUF reader
+ * and tokenizers),
  * laid out as q35blob.ld: a fixed base, code alone in its pages up to
  * __tie_text_end, relocations kept (-q) for upstream's m3/m3_blob.py. */
-ENTRY(tie_qwen3_entry)
+ENTRY(tie_ops_entry)
 SECTIONS
 {
     . = 0x400000;

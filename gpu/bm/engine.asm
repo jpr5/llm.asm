@@ -3,12 +3,12 @@
 ; engine interface of docs/BAREMETAL.md (engine_load ... engine_step) over
 ;   - a GPU family adapter, gpu/bm/family.inc (GPU_FAMILY at build time:
 ;     gpu_family_ga10x, gpu_family_null, ...), and
-;   - a model engine blob: upstream's bare-metal Qwen3.5 engine (00-engine/
-;     baremetal/qwen35/bm_qwen35_main.asm with the unmodified qwen35 host code
-;     and the ISA's kernel pack, kernels/<isa>/qwen35-moe), linked by
-;     scripts/gpu/bm.sh at a fixed base with its relocations kept and packed
-;     by upstream's m3/m3_blob.py; this file moves it below 2 GiB, applies
-;     the fixups, maps its code read/execute and calls its entry.
+;   - a model engine blob: TIE's op runtime with its graph programs and
+;     kernel pack (gpu/bm/ops, gpu/bm/families, gpu/bm/packs/<isa>:
+;     scripts/gpu/ops.sh; docs/GPU-OPS.md), linked by scripts/gpu/bm.sh at a
+;     fixed base with its relocations kept and packed by upstream's
+;     m3/m3_blob.py; this file moves it below 2 GiB, applies the fixups,
+;     maps its code read/execute and calls its entry.
 ;
 ; The blob speaks upstream's bm_env (the loader's table: GGUF in memory, the
 ; five GPU data-path calls, console, and hooks of upstream's OS, which are
@@ -18,11 +18,13 @@
 ; streaming, cancel and timing are this file's, as for TIE's other engines;
 ; the HTTP API, auth and limits are TIE's platform, unchanged.
 ;
-; Two model engine blobs: upstream's Qwen3.5 engine, and TIE's own model
-; engine on the op interface (gpu/bm/ops, gpu/bm/packs/<isa>,
-; gpu/bm/families: Qwen3 dense today, scripts/gpu/ops.sh). Both speak the
-; same two tables; engine_init picks the second for GGUFs whose
-; general.architecture is "qwen3".
+; Two model engine blobs, both speaking those two tables: the op runtime
+; (Qwen3 dense, Qwen3.5), and upstream's Qwen3.5 engine (00-engine/
+; baremetal/qwen35 with the qwen35 host code and kernels/<isa>/qwen35-moe)
+; for the Qwen3.5 files no graph program serves yet (qwen35moe, and
+; projections of types the op runtime's pack has no rows for). engine_init
+; loads the op runtime and asks it (tie_ops_probe) whether a program serves
+; the GGUF; if none does, the same memory takes upstream's engine instead.
 ;
 ; Sampling: temperature 0 is greedy, the GPU's own argmax (llm_ops returns
 ; it). Above 0 the logits of the last position (VRAM, written by the model
@@ -30,18 +32,19 @@
 ; and drawn from by TIE's CPU engine's own sampler, shared/math.asm
 ; sample_top_p, as TIE's CPU engine does: probabilities of logits/temp,
 ; top-p, xorshift64* seeded per request (seed 0 counts as 1), no top-k.
-; The model engine exposes no logits call, so the build reads three of its
-; symbols (scripts/gpu/bm.sh: logits, vocab, temperature) and this file
-; reads them at those offsets from the blob's base. The op-interface
-; engine has no such symbols yet: with it, temperature above 0 is refused
-; with a clear error, and only greedy requests are served.
+; The model engines expose no logits call, so the build reads three of each
+; one's symbols (scripts/gpu/bm.sh: the logits' VRAM address, vocab,
+; temperature) and this file reads them at those offsets from the blob's
+; base. (The op runtime keeps the logits whole at every step and ignores the
+; temperature word; upstream's engine takes its single-token graph when the
+; word is not 0.)
 ;
 ; Requests run one at a time (one slot): the platform's API queues the others
 ; (queue= in LLM.CFG) and starts each when the slot is free.
 ;
 ; Not yet: SCORE / POINT (embeddings, rerank: the API answers that the route
 ; is not served, as for an engine without a vocabulary), structured output
-; (refused with a clear error), sampling on the op-interface engine.
+; (refused with a clear error).
 ; ============================================================================
 %include "bm.inc"
 %include "family.inc"
@@ -57,6 +60,12 @@
 %endif
 %ifndef BLOB_SMS
 %error "BLOB_SMS (the model engine's gpu_sm_count) comes from scripts/gpu/bm.sh"
+%endif
+%ifndef BLOB_PROBE
+%error "BLOB_PROBE (the op runtime's tie_ops_probe) comes from scripts/gpu/bm.sh"
+%endif
+%ifndef BLOB2_FILE
+%error "BLOB2_FILE, BLOB2_TEXT_END and BLOB2_* (upstream's Qwen3.5 engine) come from scripts/gpu/bm.sh"
 %endif
 
 ; upstream's bm_env (qwen35/bm_qwen35_main.asm ENV_*)
@@ -83,7 +92,8 @@
 %define QE_OS_RUN       216
 %define QE_PLE_BASE     224
 %define QE_PLE_SIZE     232
-%define QE_SIZE         240
+%define QE_MAX_SEQ      240             ; u64, the op runtime's: a context to size (0: its own)
+%define QE_SIZE         256
 ; upstream's hal/llm_ops.inc
 %define LO_RESET        0
 %define LO_ENCODE       8
@@ -264,10 +274,11 @@ engine_init:
     mov rax,[rbx+ENV_NAME]
     mov [rel g_file_name],rax
     ; engine= words: chunk=N, the most prompt tokens one prefill call takes
-    ; (0: the whole prompt, the default). The k_rmsnorm_256 race that made
-    ; long calls wrong is fixed (2e212dc), and the prompt's projections run
-    ; as the kernel pack's GEMMs over the whole call (64-token calls were
-    ; 2.2x slower at 512 tokens on the A10G, Linux).
+    ; (0: the whole prompt, the default; the model engines chunk it at 512
+    ; themselves). The k_rmsnorm_256 race that made long calls wrong is
+    ; fixed (2e212dc), and the prompt's projections run as the kernel pack's
+    ; GEMMs over the whole call (64-token calls were 2.2x slower at 512
+    ; tokens on the A10G, Linux).
     mov qword [rel g_chunk],DEF_CHUNK
     mov rdi,[rbx+ENV_OPTIONS]
     call parse_options
@@ -300,80 +311,71 @@ engine_init:
     test rax,rax
     js .fail
     ; 2. the model engine blob, below 2 GiB (its tables are 32-bit absolute):
-    ;    TIE's op-interface engine for the families written on it (qwen3),
-    ;    else upstream's Qwen3.5 engine
+    ;    the op runtime, or upstream's Qwen3.5 engine for a file no graph
+    ;    program serves; one allocation that fits either
     lea r12,[rel blob]
-    mov qword [rel g_text_end],BLOB_TEXT_END
-    call gguf_arch_is_qwen3
-    test eax,eax
-    jz .q35
-    lea r12,[rel blob2]
-    mov qword [rel g_text_end],BLOB2_TEXT_END
-    mov byte [rel g_ops_engine],1
-    cmp byte [rel g_chunk_set],0
-    jne .q35
-    mov qword [rel g_chunk],0           ; it chunks prompts itself
-.q35:
     cmp qword [r12+BH_MAGIC],0
     je .bad_blob
-    mov rax,'BMDENSE1'
-    cmp [r12+BH_MAGIC],rax
-    jne .bad_blob
+    lea rax,[rel blob2]
     mov rdi,[r12+BH_MEM]
+    cmp rdi,[rax+BH_MEM]
+    cmovb rdi,[rax+BH_MEM]
+    mov [rel g_blob_mem],rdi
     call plat_alloc_low
     test rax,rax
     jz .no_mem
     mov r13,rax                         ; load address
-    add rax,[r12+BH_MEM]
+    add rax,[rel g_blob_mem]
     mov ecx,0x80000000
     cmp rax,rcx
     ja .no_low
-    lea rsi,[r12+BH_SIZE]
+    mov qword [rel g_text_end],BLOB_TEXT_END
+    mov qword [rel g_sym_logits],BLOB_LOGITS
+    mov qword [rel g_sym_vocab],BLOB_VOCAB
+    mov qword [rel g_sym_temp],BLOB_TEMP
+    mov qword [rel g_sym_sms],BLOB_SMS
+    call load_blob
+    test rax,rax
+    jnz .bad_blob
+    call fill_env
+    mov rax,r13
+    add rax,BLOB_PROBE
+    lea rdi,[rel g_env]
+    call call_es                        ; does a graph program serve the GGUF?
+    test rax,rax
+    jz .loaded
+    ; none: upstream's Qwen3.5 engine in the same memory, from zero
+    lea rdi,[rel s_fallback]
+    call kputs
     mov rdi,r13
-    mov rcx,[r12+BH_FILE]
-    rep movsb
-    mov r14,r13
-    sub r14,[r12+BH_BASE]               ; delta
-    lea r15,[r12+BH_SIZE]
-    add r15,[r12+BH_FILE]               ; the fixups
-    mov rcx,[r12+BH_NRELOC]
-.fix:
-    test rcx,rcx
-    jz .fixed
-    mov rax,[r15]                       ; offset
-    cmp qword [r15+8],8
-    jne .fix4
-    add [r13+rax],r14
-    jmp .fnext
-.fix4:
-    mov edx,[r13+rax]
-    add rdx,r14
-    mov [r13+rax],edx
-.fnext:
-    add r15,16
-    dec rcx
-    jmp .fix
-.fixed:
-    mov [rel g_blob],r13
-    ; the GPU's enabled SMs (the family's GF_SM_COUNT, from GSP-RM) into the
-    ; model engine's gpu_sm_count: its stream-K GEMM grids are CTAs per SM
-    ; times this (0: it assumes 80). Not the op-interface engine's: its
-    ; symbols are not the Qwen3.5 blob's, and its pack has no stream-K grids.
-    cmp byte [rel g_ops_engine],0
-    jne .sms_done
-    lea rax,[rel GPU_FAMILY]
-    call [rax+GF_SM_COUNT]
-    mov [r13+BLOB_SMS],eax
-.sms_done:
-    mov rdi,r13                         ; code: read/execute; the rest stays read/write
     mov rsi,r13
     add rsi,[rel g_text_end]
-    mov edx,3                           ; PG_CODE (mmu.asm)
+    mov edx,1                           ; PG_RW
     call pt_set
     test rax,rax
     jnz .no_mem
-    ; 3. the blob's environment
-    call fill_env
+    mov rdi,r13
+    mov rcx,[rel g_blob_mem]
+    xor eax,eax
+    rep stosb
+    lea r12,[rel blob2]
+    mov qword [rel g_text_end],BLOB2_TEXT_END
+    mov qword [rel g_sym_logits],BLOB2_LOGITS
+    mov qword [rel g_sym_vocab],BLOB2_VOCAB
+    mov qword [rel g_sym_temp],BLOB2_TEMP
+    mov qword [rel g_sym_sms],BLOB2_SMS
+    call load_blob
+    test rax,rax
+    jnz .bad_blob
+.loaded:
+    ; the GPU's enabled SMs (the family's GF_SM_COUNT, from GSP-RM) into the
+    ; model engine's gpu_sm_count: its stream-K GEMM grids are CTAs per SM
+    ; times this (0: it assumes 80)
+    lea rax,[rel GPU_FAMILY]
+    call [rax+GF_SM_COUNT]
+    mov rcx,[rel g_sym_sms]
+    mov [r13+rcx],eax
+    ; 3. the blob's environment (filled above)
     lea rdi,[rel s_blob]
     call kputs
     mov rdi,r13
@@ -398,12 +400,10 @@ engine_init:
     jz .no_mem
     mov [rel g_ids],rax
     ; the sampler's buffers: the logits' copy in coherent system memory (the
-    ; copy engine writes it), the probabilities in host memory. None for the
-    ; op-interface engine (greedy only): g_lhost stays 0.
-    cmp byte [rel g_ops_engine],0
-    jne .sampler
+    ; copy engine writes it), the probabilities in host memory
     mov rax,[rel g_blob]
-    mov rax,[rax+BLOB_VOCAB]
+    add rax,[rel g_sym_vocab]
+    mov rax,[rax]
     mov [rel g_vocab],rax
     lea rdi,[rax*4+4095]
     and rdi,-4096
@@ -505,6 +505,7 @@ fill_env:
     mov [rdi+QE_LLM_OPS],rax
     mov qword [rdi+QE_PLE_BASE],0
     mov qword [rdi+QE_PLE_SIZE],0
+    mov qword [rdi+QE_MAX_SEQ],0
     ret
 
 ; the hooks keep every register (the blob's callers expect upstream's)
@@ -608,101 +609,62 @@ parse_options:
     jmp .d
 .set:
     mov [rel g_chunk],rax
-    mov byte [rel g_chunk_set],1
     jmp .w
 .skip:
     inc rdi
     jmp .w
 .r: ret
 
-; gguf_arch_is_qwen3() -> eax 1 when the GGUF's general.architecture is
-; "qwen3" (the families TIE's op-interface engine serves), else 0
-gguf_arch_is_qwen3:
-    push rbx
-    push r12
-    push r13
+; load_blob(r12 = blob header, r13 = load address, zeroed, g_text_end set)
+; -> rax 0 | -1: the blob's image copied, its fixups applied, its code
+; read/execute; g_blob = r13
+load_blob:
     push r14
-    mov r12,[rel g_gguf]
-    mov r14,r12
-    add r14,[rel g_gguf_len]
-    xor eax,eax
-    cmp dword [r12],'GGUF'
-    jne .out
-    mov r13,[r12+16]                    ; KV pairs
-    add r12,24
-.kv:
-    test r13,r13
-    jz .no
-    lea rax,[r12+64]
-    cmp rax,r14
-    ja .no
-    mov rcx,[r12]                       ; key
-    lea rsi,[r12+8]
-    lea r12,[rsi+rcx]
-    cmp rcx,20
-    jne .val
-    mov rax,'general.'
-    cmp [rsi],rax
-    jne .val
-    mov rax,'architec'
-    cmp [rsi+8],rax
-    jne .val
-    cmp dword [rsi+16],'ture'
-    jne .val
-    cmp dword [r12],8                   ; a string
-    jne .no
-    cmp qword [r12+4],5
-    jne .no
-    cmp dword [r12+12],'qwen'
-    jne .no
-    cmp byte [r12+16],'3'
-    jne .no
-    mov eax,1
-    jmp .out
-.val:
-    mov edi,[r12]
-    add r12,4
-    call gguf_skip
-    dec r13
-    jmp .kv
-.no:
-    xor eax,eax
-.out:
-    pop r14
-    pop r13
-    pop r12
-    pop rbx
-    ret
-; gguf_skip(edi = value type, r12 = cursor) -> r12 past the value
-gguf_skip:
-    cmp edi,8
-    jne .arr
-    mov rax,[r12]
-    lea r12,[r12+rax+8]
-    ret
-.arr:
-    cmp edi,9
-    jne .fixed
-    mov edi,[r12]
-    mov rcx,[r12+4]
-    add r12,12
-.el:
+    push r15
+    mov rax,'BMDENSE1'
+    cmp [r12+BH_MAGIC],rax
+    jne .bad
+    lea rsi,[r12+BH_SIZE]
+    mov rdi,r13
+    mov rcx,[r12+BH_FILE]
+    rep movsb
+    mov r14,r13
+    sub r14,[r12+BH_BASE]               ; delta
+    lea r15,[r12+BH_SIZE]
+    add r15,[r12+BH_FILE]               ; the fixups
+    mov rcx,[r12+BH_NRELOC]
+.fix:
     test rcx,rcx
-    jz .r
-    push rcx
-    push rdi
-    call gguf_skip
-    pop rdi
-    pop rcx
+    jz .fixed
+    mov rax,[r15]                       ; offset
+    cmp qword [r15+8],8
+    jne .fix4
+    add [r13+rax],r14
+    jmp .fnext
+.fix4:
+    mov edx,[r13+rax]
+    add rdx,r14
+    mov [r13+rax],edx
+.fnext:
+    add r15,16
     dec rcx
-    jmp .el
+    jmp .fix
 .fixed:
-    cmp edi,12
-    ja .r
-    lea rax,[rel gguf_widths]
-    movzx eax,byte [rax+rdi]
-    add r12,rax
-.r: ret
+    mov [rel g_blob],r13
+    mov rdi,r13                         ; code: read/execute; the rest stays read/write
+    mov rsi,r13
+    add rsi,[rel g_text_end]
+    mov edx,3                           ; PG_CODE (mmu.asm)
+    call pt_set
+    test rax,rax
+    jnz .bad
+    xor eax,eax
+    jmp .r
+.bad:
+    mov rax,-1
+.r: pop r15
+    pop r14
+    ret
 
 engine_info:
     mov rax,[rel g_info+LI_NAME]
@@ -876,15 +838,13 @@ engine_start:
     jc .too_long
     ENC_LIT r_nl2
 .prompt:
-    ; the model engine's decode path takes its single-token graph (logits
-    ; whole in VRAM) whenever its temperature word is not 0 (the Qwen3.5
-    ; blob's word; the op-interface engine samples nothing)
-    cmp byte [rel g_ops_engine],0
-    jne .temp_done
+    ; upstream's decode path takes its single-token graph (logits whole in
+    ; VRAM) whenever its temperature word is not 0 (the op runtime's word is
+    ; read by nothing: its logits are always whole)
     mov rax,[rel g_blob]
+    add rax,[rel g_sym_temp]
     movzx ecx,byte [rel g_sample]
-    mov [rax+BLOB_TEMP],ecx
-.temp_done:
+    mov [rax],ecx
     mov [rel g_req],rbx
     mov byte [rel g_cancel],0
     mov qword [rel g_ngen],0
@@ -941,9 +901,6 @@ engine_start:
     jmp .ret
 .no_sampling:
     lea rax,[rel s_no_sampling]
-    lea rcx,[rel s_no_sampling_ops]
-    cmp byte [rel g_ops_engine],0
-    cmovne rax,rcx
     mov [rbx+GR_ERRMSG],rax
     mov eax,GEN_BAD_REQUEST
     jmp .ret
@@ -1037,7 +994,8 @@ engine_step:
 sample_tok:
     sub rsp,8
     mov rax,[rel g_blob]
-    mov rsi,[rax+BLOB_LOGITS]           ; VRAM address of the logits
+    add rax,[rel g_sym_logits]
+    mov rsi,[rax]                       ; VRAM address of the logits
     mov rdi,[rel g_lhost]
     mov rdx,[rel g_vocab]
     shl rdx,2
@@ -1097,9 +1055,8 @@ s_split_bad:    db "the model's parts could not be read (model= and <model>.2)",
 s_bad_kind:     db "this engine only generates (no score or point requests)", 0
 s_no_schema:    db "structured output (response_format) is not supported by the GPU engine", 0
 s_no_sampling:  db "sampling (temperature above 0) is not available: the GPU engine had no memory for the logits at boot; use temperature 0", 0
-s_no_sampling_ops: db "sampling (temperature above 0) is not available yet for this model on the GPU engine; use temperature 0", 0
+s_fallback:     db "gpu engine: no graph program serves this model; upstream's Qwen3.5 engine instead", 10, 0
 s_no_sampler:   db "gpu engine: no memory for the sampler's logits: only temperature 0 will be served", 10, 0
-gguf_widths:    db 1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8
 align 16
 blob:           incbin BLOB_FILE
 align 16
@@ -1131,10 +1088,13 @@ g_rng:          resq 1
 g_temp:         resd 1
 g_topp:         resd 1
 g_text_end:     resq 1
+g_blob_mem:     resq 1                  ; the model engine's allocation
+g_sym_logits:   resq 1                  ; offsets of the loaded blob's symbols
+g_sym_vocab:    resq 1
+g_sym_temp:     resq 1
+g_sym_sms:      resq 1
 g_tok:          resd 1
 g_sample:       resb 1
-g_chunk_set:    resb 1
-g_ops_engine:   resb 1
 g_split:        resb 1
 g_part2:        resb 256
 g_cancel:       resb 1

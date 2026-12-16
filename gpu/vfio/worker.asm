@@ -38,8 +38,6 @@
 ;   - Sampling: temperature 0 is the GPU's argmax; above 0 the engine's CPU
 ;     sampler (TIE's sample_top_p) with the request's seed. A request with a
 ;     temperature above 0 must carry SEED (the engine reseeds per request).
-;     The op-interface engine (Qwen3 dense) is greedy only: the engine
-;     refuses, and so this worker does (ERROR 5).
 ;   - Context: the engine's (the model's) context; -c N below it caps it.
 ;     Prompt plus max_tokens must fit it (the engine reserves the answer's
 ;     room before it reads the prompt), else ERROR 8. max_tokens 0 reads the
@@ -50,7 +48,7 @@
 ; top_logprobs), BIAS (logit_bias), GRAMMAR (response_format), SCORE
 ; (/v1/decide, /v1/rerank), POINT (/v1/embeddings, /v1/systemone), SPEC
 ; (speculative decoding), GENERATE without RESET (continuing a cached
-; conversation), sampling on the op-interface engine.
+; conversation).
 ;
 ; Fatal, as for the CPU engine: an unsupported version (ERROR 2), a frame
 ; over 1 MiB (3), a truncated frame (11), any frame but CANCEL while a

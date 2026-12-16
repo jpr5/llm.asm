@@ -1,21 +1,31 @@
 ; ============================================================================
-; gpu/bm/linux/main.asm -- the Linux (NVRM) host of TIE's op-interface model
-; engine: the same objects as the bare-metal blob (families/qwen3.asm, the op
-; runtime, the sm86 pack, upstream's GGUF reader and tokenizer), with
-; upstream's nvrm.o (NVIDIA's kernel driver through its ioctls, unmodified)
-; as the family's data path. A test and benchmark harness for a Linux GPU
-; box; the product path is the bare-metal image.
+; gpu/bm/linux/main.asm -- the Linux (NVRM) host of TIE's op runtime (every
+; family with a graph program: gpu/bm/families/*.ops): the same objects as
+; the bare-metal blob (the op runtime, the programs, the NVIDIA encoder, the
+; sm86 pack, upstream's GGUF reader and tokenizers), with upstream's nvrm.o
+; (NVIDIA's kernel driver through its ioctls, unmodified) as the family's
+; data path. A test and benchmark harness for a Linux GPU box; the product
+; paths are the bare-metal image and the container's tie-gpu.
 ;
-;   tieq3 MODEL.gguf ids FILE N    prompt ids from FILE (decimal, any
-;                                  separators): prefill, then N greedy
-;                                  tokens; prints GEN_TOKENS and the text
-;   tieq3 MODEL.gguf bench PP TG R prefill of PP tokens and TG decoded
-;                                  tokens, R runs, tok/s each (stderr)
+;   tieops MODEL.gguf ids FILE N    prompt ids from FILE (decimal, any
+;                                   separators): prefill, then N greedy
+;                                   tokens; prints GEN_TOKENS and the text
+;   tieops MODEL.gguf bench PP TG R prefill of PP tokens and TG decoded
+;                                   tokens after them, R runs, times
+;                                   (stderr)
+;   tieops MODEL.gguf encode FILE   FILE's bytes through the tokenizer: IDS
+;   tieops MODEL.gguf lbench PP TG R  the same, the TG steps from an empty
+;                                   context on the ids (llama-bench's and
+;                                   upstream qwen35 --bench's measure)
+; Environment: TIE_MAX_SEQ=N sizes the context to N positions; TIE_SPLIT=N
+; the first segment of a prompt chunk's graph (launches; 0: no split);
+; TIE_ALLOC_LOG=1 lists the GPU allocations.
 ; ============================================================================
 bits 64
 default rel
 
-%define QE_SIZE         240
+%define QE_SIZE         256
+%define QE_MAX_SEQ      240
 %define QE_GGUF_BASE    0
 %define QE_GGUF_SIZE    8
 %define QE_GPU_ALLOC    16
@@ -40,7 +50,7 @@ extern gpu_init, gpu_alloc, gpu_dma_copy, gpu_submit_compute, gpu_wait_u64
 extern gpu_fill_qmd_base
 extern sys_openat_ro, sys_fstat, sys_mmap_file, sys_clock_ns, sys_exit_group
 extern write_cstr, write_u64, parse_u64, sys_write_all
-extern tie_qwen3_entry
+extern tie_ops_entry
 
 global _start
 
@@ -52,7 +62,7 @@ _start:
     mov [rel argc],rax
     lea rax,[rbp+8]
     mov [rel argv],rax
-    cmp qword [rel argc],5
+    cmp qword [rel argc],4
     jb usage
     ; the model, mapped
     mov rax,[rel argv]
@@ -112,10 +122,53 @@ _start:
     mov qword [rel env+QE_NET_POLL],0
     lea rax,[rel ops]
     mov [rel env+QE_LLM_OPS],rax
+    ; TIE_MAX_SEQ=N in the environment: the context, as asked
+    mov rax,[rel argc]
+    mov rcx,[rel argv]
+    lea rcx,[rcx+rax*8+8]               ; envp
+.env:
+    mov rsi,[rcx]
+    test rsi,rsi
+    jz .env_done
+    add rcx,8
+    mov rax,'TIE_ALLO'                  ; TIE_ALLOC_LOG=1: every GPU allocation
+    cmp [rsi],rax                       ; on stderr
+    jne .maxseq
+    cmp byte [rel nullfam],0
+    jne .env
+    lea rax,[rel log_alloc]
+    mov [rel env+QE_GPU_ALLOC],rax
+    jmp .env
+.maxseq:
+    mov rax,'TIE_SPLI'                  ; TIE_SPLIT=N: a chunk graph's first
+    cmp [rsi],rax                       ; segment (0: one segment)
+    jne .maxseq3
+    cmp word [rsi+8],'T='
+    jne .env
+    push rcx
+    lea rdi,[rsi+10]
+    call parse_u64
+    pop rcx
+    extern enc_split_at
+    mov [rel enc_split_at],eax
+    jmp .env
+.maxseq3:
+    mov rax,'TIE_MAX_'
+    cmp [rsi],rax
+    jne .env
+    cmp dword [rsi+8],'SEQ='
+    jne .env
+    push rcx
+    lea rdi,[rsi+12]
+    call parse_u64
+    pop rcx
+    mov [rel env+QE_MAX_SEQ],rax
+    jmp .env
+.env_done:
     call sys_clock_ns
     mov r14,rax
     lea rdi,[rel env]
-    call tie_qwen3_entry
+    call tie_ops_entry
     test rax,rax
     jnz load_fail
     call sys_clock_ns
@@ -141,6 +194,13 @@ _start:
 .cmd:
     cmp dword [rax],'benc'
     je bench
+    cmp dword [rax],'enco'
+    je encode
+    cmp dword [rax],'lben'
+    jne .ids
+    mov byte [rel lbench],1             ; llama-bench's: the steps from an empty context
+    jmp bench
+.ids:
     cmp word [rax],'id'
     je ids
     jmp usage
@@ -153,9 +213,8 @@ wait_timed:
     push r13
     mov rbx,rdi
     mov r12,rsi
-    call sys_clock_ns
-    mov r13,rax
-.l: mov ecx,4096
+    xor r13d,r13d                       ; the clock read only once a wait is long
+.l: mov ecx,4096                        ; (a syscall costs a decode step ~1 us)
 .s: mov rax,[rbx]
     cmp rax,r12
     jae .ok
@@ -163,7 +222,10 @@ wait_timed:
     dec ecx
     jnz .s
     call sys_clock_ns
-    sub rax,r13
+    test r13,r13
+    jnz .t
+    mov r13,rax
+.t: sub rax,r13
     mov rcx,30000000000
     cmp rax,rcx
     jb .l
@@ -193,7 +255,57 @@ null_wait:
     ret
 
 ; ---------------------------------------------------------------------------
+; encode FILE: the file's bytes through the model's tokenizer (llm_ops
+; encode, no template); prints IDS:a,b,c
+encode:
+    mov rax,[rel argv]
+    mov rdi,[rax+24]
+    call sys_openat_ro
+    test rax,rax
+    js usage
+    mov r12,rax
+    mov rdi,r12
+    lea rsi,[rel statbuf]
+    call sys_fstat
+    mov r13,[rel statbuf+48]
+    mov rdi,r13
+    mov rsi,r12
+    call sys_mmap_file
+    test rax,rax
+    js usage
+    mov rdi,rax
+    mov rsi,r13
+    lea rdx,[rel idbuf]
+    mov ecx,MAX_IDS
+    call [rel ops+LO_ENCODE]
+    mov rbx,rax
+    mov edi,1
+    lea rsi,[rel s_ids]
+    call write_cstr
+    xor r12d,r12d
+.p: cmp r12,rbx
+    jae .d
+    test r12,r12
+    jz .nc
+    mov edi,1
+    lea rsi,[rel s_comma]
+    call write_cstr
+.nc:
+    lea rax,[rel idbuf]
+    mov esi,[rax+r12*4]
+    mov edi,1
+    call write_u64
+    inc r12
+    jmp .p
+.d: mov edi,1
+    lea rsi,[rel s_nl]
+    call write_cstr
+    xor edi,edi
+    call sys_exit_group
+
 ids:
+    cmp qword [rel argc],5
+    jb usage
     mov rax,[rel argv]
     mov rdi,[rax+24]
     call sys_openat_ro
@@ -358,6 +470,8 @@ ids:
 ; ---------------------------------------------------------------------------
 ; bench PP TG R: R x (reset, prefill PP ids, head, TG steps); times in us
 bench:
+    cmp qword [rel argc],5
+    jb usage
     mov rax,[rel argv]
     mov rdi,[rax+24]
     call parse_u64
@@ -408,6 +522,10 @@ bench:
     call sys_clock_ns
     sub rax,r14
     mov [rel t_pf],rax
+    cmp byte [rel lbench],0
+    je .tg
+    call [rel ops+LO_RESET]
+.tg:
     call sys_clock_ns
     mov r14,rax
     xor ebx,ebx
@@ -415,6 +533,11 @@ bench:
     cmp rbx,[rel ngen]
     jae .st_d
     mov edi,r15d
+    cmp byte [rel lbench],0
+    je .step
+    lea rax,[rel idbuf]                 ; lbench: the ids, as upstream's --bench
+    mov edi,[rax+rbx*4]
+.step:
     call [rel ops+LO_STEP]
     mov r15d,eax
     inc rbx
@@ -463,6 +586,49 @@ bench:
     xor edi,edi
     call sys_exit_group
 
+; log_alloc(rdi = bytes, esi = flags): gpu_alloc, then "alloc BYTES FLAGS VA"
+; on stderr (TIE_ALLOC_LOG)
+log_alloc:
+    push rbx
+    push r12
+    push r13
+    push r14
+    sub rsp,8
+    mov r12,rdi
+    mov r13d,esi
+    call gpu_alloc
+    mov rbx,rax
+    mov r14,rdx
+    mov edi,2
+    lea rsi,[rel s_alloc]
+    call write_cstr
+    mov rsi,r12
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_sp]
+    call write_cstr
+    mov esi,r13d
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_sp]
+    call write_cstr
+    mov rsi,rbx
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_nl]
+    call write_cstr
+    mov rax,rbx
+    mov rdx,r14
+    add rsp,8
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 ; emit(al): one console byte to stderr; keeps every register
 emit:
     push rax
@@ -503,13 +669,16 @@ die:
     call sys_exit_group
 
 section .rodata
-s_usage:     db "usage: tieq3 MODEL.gguf ids FILE N | tieq3 MODEL.gguf bench PP TG [R]", 10, 0
-s_no_model:  db "tieq3: cannot map the model", 10, 0
-s_no_gpu:    db "tieq3: gpu_init failed", 10, 0
-s_load_fail: db "tieq3: the model engine did not start", 10, 0
-s_load:      db "tieq3: loaded in ", 0
+s_usage:     db "usage: tieops MODEL.gguf ids FILE N | encode FILE | bench|lbench PP TG [R]", 10, 0
+s_no_model:  db "tieops: cannot map the model", 10, 0
+s_no_gpu:    db "tieops: gpu_init failed", 10, 0
+s_load_fail: db "tieops: the model engine did not start", 10, 0
+s_load:      db "tieops: loaded in ", 0
 s_ms_nl:     db " ms", 10, 0
 s_gen:       db "GEN_TOKENS:", 0
+s_ids:       db "IDS:", 0
+s_alloc:     db "alloc ", 0
+s_sp:        db " ", 0
 s_comma:     db ",", 0
 s_nl:        db 10, 0
 s_pf:        db "prefill ", 0
@@ -535,6 +704,7 @@ t_pf:       resq 1
 t_dec:      resq 1
 ebyte:      resb 8
 nullfam:    resb 8
+lbench:     resb 8
 alignb 16
 idbuf:      resd MAX_IDS
 genbuf:     resd MAX_IDS

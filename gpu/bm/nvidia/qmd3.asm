@@ -1,0 +1,579 @@
+; ============================================================================
+; gpu/bm/nvidia/qmd3.asm -- the graph encoder of TIE's NVIDIA backend (QMD
+; v3: Ampere GA10x, Ada AD10x). The op runtime (gpu/bm/ops/graph.asm) asks
+; it for launch slots, the kernel pack's rows fill them (ops_qmd, then their
+; argument writers), and a finished graph is one hardware chain: each launch
+; starts when the one before it ends (DEPENDENT_QMD0), the last one releases
+; a semaphore, and one pushbuffer submit runs the whole graph.
+;
+; Slots are written in host memory (QMD, then constant bank 0 at +256, 1 KiB
+; each) and copied whole to a device pool of the same layout when the graph
+; ends (BAR-mapped VRAM, write-combined stores), as upstream's qwen35 engine
+; does. Persistent graphs (decode, recorded once per regime) sit at the
+; start of the pool; one dynamic graph (a prefill chunk, recorded per run)
+; sits after them and is rewritten each time.
+;
+; Backend interface (docs/GPU-OPS.md): enc_init, enc_upload_code,
+; enc_kernel_va, enc_reset, enc_begin, enc_slot, ops_qmd, ops_qmd_x,
+; enc_end, enc_run, enc_flush.
+; ============================================================================
+bits 64
+default rel
+
+%include "ops.inc"
+%include "nvrm_consts.inc"
+
+%define SLOT_BYTES      1024            ; 256 B QMD + 768 B constant bank 0
+%define MAX_SLOTS       6144
+%define DYN_SLOT0       3072            ; dynamic graphs start here
+%define PF_DECODE       8192            ; default program prefetch per launch
+%define PF_BATCH        16384
+%define CFG_DEFAULT     9               ; 32 KiB shared / 96 KiB L1
+%define CFG_BATCH       17              ; 64 KiB shared in batched graphs
+%define ALLOC_SYS       (1 | 2 | 8)     ; GPU_ALLOC_SYSMEM | CPU | LOW_VA
+%define ALLOC_BARVRAM   (2 | 8 | 16)    ; CPU-mapped VRAM (BAR1)
+
+; graph record (the runtime owns the storage, 64 bytes)
+%define GRA_KIND        0
+%define GRA_N           4
+%define GRA_SLOT0       8
+%define GRA_DYN         12
+%define GRA_ROOT        16              ; device VA of the first QMD
+%define GRA_INVALL      24              ; u32 1: next run invalidates every cache
+%define GRA_WFI         28              ; u16 1: a segment of it is in flight (its
+                                        ; next submit waits for idle first);
+                                        ; +30 u16 1: split already
+%define GRA_TAIL        32              ; u64 host address of the last QMD
+
+extern sass_kernels_start, sass_kernels_end, pack_code_start, pack_code_end
+extern q35_sass_begin, q35_sass_end
+extern fam_alloc, fam_dma, fam_submit, fam_wait, fam_qmd
+extern ops_ctx
+
+global enc_init, enc_upload_code, enc_kernel_va, enc_reset, enc_begin, enc_slot
+global ops_qmd, ops_qmd_x, enc_end, enc_run, enc_flush, enc_cur_graph
+global enc_row_cfg, enc_row_pf, enc_split_at, enc_maybe_split, enc_submit
+
+section .text
+
+; enc_init(rsi = staging VA) -> rax 0 | -1: the control page (pushbuffers,
+; semaphore) in coherent system memory, the device pool in BAR VRAM
+enc_init:
+    push rbx
+    mov [rel g_stage],rsi
+    mov edi,1 << 20
+    mov esi,ALLOC_SYS
+    call fam_alloc
+    test rax,rax
+    jz .fail
+    mov [rel g_ctrl],rax
+    mov edi,MAX_SLOTS * SLOT_BYTES
+    mov esi,ALLOC_BARVRAM
+    call fam_alloc
+    test rax,rax
+    jz .fail
+    mov [rel g_pool],rax
+    mov dword [rel g_next],0
+    mov qword [rel g_seq],0
+    xor eax,eax
+    pop rbx
+    ret
+.fail:
+    mov rax,-1
+    pop rbx
+    ret
+
+; enc_upload_code() -> rax 0 | -1: the kernel images to device memory (a
+; QMD prefetch may read past a kernel's end: each copy has PF_BATCH slack)
+enc_upload_code:
+    push rbx
+    lea rdi,[rel sass_kernels_start]
+    lea rsi,[rel sass_kernels_end]
+    call .up
+    test rax,rax
+    jz .fail
+    mov [rel ops_ctx+OC_CODE_VA],rax
+    lea rdi,[rel pack_code_start]
+    lea rsi,[rel pack_code_end]
+    call .up
+    test rax,rax
+    jz .fail
+    mov [rel ops_ctx+OC_PACK_VA],rax
+    lea rdi,[rel q35_sass_begin]
+    lea rsi,[rel q35_sass_end]
+    call .up
+    test rax,rax
+    jz .fail
+    mov [rel ops_ctx+OC_CODE2_VA],rax
+    xor eax,eax
+    pop rbx
+    ret
+.fail:
+    mov rax,-1
+    pop rbx
+    ret
+; (rdi = start, rsi = end) -> rax = VA or 0, in staging-sized pieces
+.up:
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12,rdi
+    mov r13,rsi
+    sub r13,rdi                         ; bytes
+    lea rdi,[r13+PF_BATCH]
+    xor esi,esi
+    call fam_alloc
+    test rax,rax
+    jz .up_r
+    mov r14,rax
+    xor r15d,r15d
+.up_l:
+    cmp r15,r13
+    jae .up_done
+    mov rcx,r13
+    sub rcx,r15
+    mov eax,16 << 20
+    cmp rcx,rax
+    cmova rcx,rax
+    push rcx
+    mov rdi,[rel g_stage]
+    lea rsi,[r12+r15]
+    rep movsb
+    sfence
+    pop rdx
+    push rdx
+    lea rdi,[r14+r15]
+    mov rsi,[rel g_stage]
+    call fam_dma
+    pop rdx
+    add r15,rdx
+    jmp .up_l
+.up_done:
+    mov rax,r14
+.up_r:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    ret
+
+; enc_kernel_va(rdi = kernel CPU address) -> rax = device VA (0: unknown)
+enc_kernel_va:
+%macro IMG 3                            ; start, end, ctx VA field
+    lea rax,[rel %1]
+    cmp rdi,rax
+    jb %%no
+    lea rcx,[rel %2]
+    cmp rdi,rcx
+    jae %%no
+    sub rdi,rax
+    mov rax,[rel ops_ctx+%3]
+    add rax,rdi
+    ret
+%%no:
+%endmacro
+    IMG sass_kernels_start, sass_kernels_end, OC_CODE_VA
+    IMG pack_code_start, pack_code_end, OC_PACK_VA
+    IMG q35_sass_begin, q35_sass_end, OC_CODE2_VA
+    xor eax,eax
+    ret
+
+; enc_reset(): the persistent graphs are recorded again from the pool's start
+enc_reset:
+    mov dword [rel g_next],0
+    ret
+
+; enc_begin(rdi = graph record, esi = GK_*, edx = 1 dynamic | 0 persistent)
+enc_begin:
+    mov [rel g_cur],rdi
+    mov [rdi+GRA_KIND],esi
+    mov [rdi+GRA_DYN],edx
+    mov dword [rdi+GRA_N],0
+    mov dword [rdi+GRA_WFI],0
+    mov eax,DYN_SLOT0
+    test edx,edx
+    jnz .s
+    mov eax,[rel g_next]
+.s: mov [rdi+GRA_SLOT0],eax
+    mov [rel g_cur_next],eax
+    ret
+
+; enc_slot(edi = count) -> rax = host QMD of the first (0: out of slots);
+; constant bank 0 at +256, the next slot at +SLOT_BYTES
+enc_slot:
+    mov rcx,[rel g_cur]
+    mov eax,[rel g_cur_next]
+    lea edx,[rax+rdi]
+    cmp dword [rcx+GRA_DYN],0
+    jne .dyn
+    cmp edx,DYN_SLOT0
+    ja .full
+    jmp .ok
+.dyn:
+    cmp edx,MAX_SLOTS
+    ja .full
+.ok:
+    mov [rel g_cur_next],edx
+    add [rcx+GRA_N],edi
+    imul rax,rax,SLOT_BYTES
+    lea rcx,[rel g_host]
+    add rax,rcx
+    ret
+.full:
+    xor eax,eax
+    ret
+
+; ops_qmd(rdi = host QMD, rsi = kernel CPU address, edx = regs, ecx = shared
+; bytes, r8d = threads) -> rax 0 | -1: a launch descriptor with the current
+; row's carveout and prefetch (enc_row_cfg / enc_row_pf, 0: the graph's
+; defaults). ops_qmd_x takes them in r9d / r10d. Grid (1, 1, 1).
+ops_qmd:
+    mov r9d,[rel enc_row_cfg]
+    mov r10d,[rel enc_row_pf]
+ops_qmd_x:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    push rbp
+    sub rsp,8
+    mov rbx,rdi
+    mov r12d,edx
+    mov r13d,ecx
+    mov r14d,r8d
+    mov r15d,r9d
+    mov ebp,r10d
+    mov rcx,[rel g_cur]
+    test r15d,r15d
+    jnz .cfg
+    mov r15d,CFG_DEFAULT
+    cmp dword [rcx+GRA_KIND],GK_BATCH
+    jne .cfg
+    mov r15d,CFG_BATCH
+.cfg:
+    test ebp,ebp
+    jnz .pf
+    mov ebp,PF_DECODE
+    cmp dword [rcx+GRA_KIND],GK_BATCH
+    jne .pf
+    mov ebp,PF_BATCH
+.pf:
+    mov rdi,rsi
+    call enc_kernel_va
+    test rax,rax
+    jz .bad
+    mov rsi,rax
+    mov rdi,rbx
+    mov edx,ebp
+    lea r10,[rbx+256]                   ; the constant bank (host)
+    call dev_of
+    mov rcx,rax                         ; its device VA
+    mov r8d,r12d
+    mov r9d,r13d
+    call fam_qmd
+    mov eax,r14d
+    shl eax,16
+    or eax,0x30
+    mov [rbx+18*4],eax
+    cmp r15d,CFG_DEFAULT
+    je .cfg_done
+    mov eax,[rbx+17*4]
+    and eax,~(0x3f << 18)
+    mov ecx,r15d
+    shl ecx,18
+    or eax,ecx
+    mov [rbx+17*4],eax
+    mov eax,[rbx+20*4]
+    and eax,~(0x3f << 17)
+    mov ecx,r15d
+    shl ecx,17
+    or eax,ecx
+    mov [rbx+20*4],eax
+.cfg_done:
+    ; constant bank 0 at its device address; a dynamic graph's banks change
+    ; between runs: INVALIDATE (bit 18 of its size word)
+    lea r10,[rbx+256]
+    call dev_of
+    mov [rbx+32*4],eax
+    shr rax,32
+    and eax,0x1ffff
+    or eax,(0x30 << 19)
+    mov rcx,[rel g_cur]
+    cmp dword [rcx+GRA_DYN],0
+    je .noinv
+    or eax,(1 << 18)
+.noinv:
+    mov [rbx+33*4],eax
+    xor eax,eax
+    jmp .ret
+.bad:
+    mov rax,-1
+.ret:
+    add rsp,8
+    pop rbp
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; dev_of(r10 = host address in the slots) -> rax = device address
+dev_of:
+    lea rax,[rel g_host]
+    neg rax
+    add rax,r10
+    add rax,[rel g_pool]
+    ret
+
+; enc_end() -> rax 0 | -1: the chain linked, its tail releasing the
+; semaphore, the slots copied to the device pool
+enc_end:
+    push rbx
+    push r12
+    push r13
+    mov rbx,[rel g_cur]
+    mov eax,[rbx+GRA_N]
+    test eax,eax
+    jz .ok
+    cmp dword [rbx+GRA_DYN],0
+    jne .linked
+    mov eax,[rel g_cur_next]
+    mov [rel g_next],eax
+.linked:
+    mov r12d,[rbx+GRA_SLOT0]
+    imul r12,r12,SLOT_BYTES
+    lea rax,[rel g_host]
+    add r12,rax                         ; first host slot
+    mov r10,r12
+    call dev_of
+    mov [rbx+GRA_ROOT],rax
+    mov r13d,[rbx+GRA_N]
+    mov rdi,r12
+.lk:
+    dec r13d
+    jz .tail
+    lea r10,[rdi+SLOT_BYTES]
+    call dev_of
+    shr rax,8
+    mov [rdi+QMD_DEP0_PTR_OFF],eax
+    and dword [rdi+QMD_DEP0_CTRL_OFF],~QMD_DEP0_MASK
+    or dword [rdi+QMD_DEP0_CTRL_OFF],QMD_DEP0_LINK
+    add rdi,SLOT_BYTES
+    jmp .lk
+.tail:
+    and dword [rdi+QMD_DEP0_CTRL_OFF],~QMD_DEP0_MASK
+    mov dword [rdi+11*4],QMD_DW11_SYSMEMBAR
+    mov rax,[rel g_ctrl]
+    add rax,0x2000
+    mov [rdi+24*4],eax
+    shr rax,32
+    or eax,QMD_REL0_FLAGS_64B
+    mov [rdi+25*4],eax
+    mov qword [rdi+26*4],0
+    mov [rbx+GRA_TAIL],rdi
+    ; to the device pool
+    mov r10,r12
+    call dev_of
+    mov rdi,rax
+    mov rsi,r12
+    mov edx,[rbx+GRA_N]
+    shl rdx,10
+    call stream
+    mov dword [rbx+GRA_INVALL],1
+.ok:
+    xor eax,eax
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; stream(rdi = dst, rsi = src, rdx = bytes): write-combined copy
+stream:
+    mov rcx,rdx
+    shr rcx,6
+    jz .t
+.l: movdqu xmm0,[rsi]
+    movdqu xmm1,[rsi+16]
+    movdqu xmm2,[rsi+32]
+    movdqu xmm3,[rsi+48]
+    movntdq [rdi],xmm0
+    movntdq [rdi+16],xmm1
+    movntdq [rdi+32],xmm2
+    movntdq [rdi+48],xmm3
+    add rsi,64
+    add rdi,64
+    dec rcx
+    jnz .l
+.t: mov rcx,rdx
+    and ecx,63
+    rep movsb
+    sfence
+    ret
+
+; enc_run(rdi = graph) -> eax 1 done | 0 timeout: enc_submit, then the wait
+; for its tail (and so for every segment before it)
+enc_run:
+    call enc_submit
+    mov rdi,[rel g_ctrl]
+    add rdi,0x2000
+    mov rsi,[rel g_seq]
+    jmp fam_wait
+
+; enc_submit(rdi = graph): the tail's release value patched, one pushbuffer:
+; wait for idle when a segment of the graph is in flight, invalidate (every
+; cache for a dynamic graph or the first run of a persistent one, else
+; global data), the scheduler's QMD cache, the root. Does not wait.
+enc_submit:
+    push rbx
+    push r12
+    mov rbx,rdi
+    cmp dword [rbx+GRA_N],0
+    je .empty
+    inc qword [rel g_seq]
+    ; the tail in the device pool: its release payload
+    mov r10,[rbx+GRA_TAIL]
+    call dev_of
+    mov rcx,[rel g_seq]
+    mov [rax+26*4],rcx
+    sfence
+    mov edi,[rel g_pbn]                 ; a pushbuffer of its own (the GPU may
+    inc dword [rel g_pbn]               ; not have read the one before)
+    and edi,7
+    shl edi,8
+    add rdi,[rel g_ctrl]
+    add rdi,0x1000
+    xor ecx,ecx
+    cmp word [rbx+GRA_WFI],0
+    je .nowfi
+    mov word [rbx+GRA_WFI],0
+    mov dword [rdi],NVM_HDR(1, NVC7C0_WAIT_FOR_IDLE, 1)
+    mov dword [rdi+4],0
+    mov ecx,8
+.nowfi:
+    mov dword [rdi+rcx],NVM_HDR(1, NVC7C0_INV_SHADER_CACHES_NO_WFI, 1)
+    mov eax,NVC7C0_INV_GLOBAL_DATA_VAL
+    cmp dword [rbx+GRA_DYN],0
+    jne .all
+    cmp dword [rbx+GRA_INVALL],0
+    je .inv
+    mov dword [rbx+GRA_INVALL],0
+.all:
+    mov eax,NVC7C0_INV_ALL_CACHES_VAL
+.inv:
+    mov [rdi+rcx+4],eax
+    mov dword [rdi+rcx+8],NVM_HDR(1, NVC7C0_INVALIDATE_SKED_CACHES, 1)
+    mov dword [rdi+rcx+12],0
+    mov dword [rdi+rcx+16],NVM_HDR(1, NVC7C0_SEND_PCAS_A, 1)
+    mov rax,[rbx+GRA_ROOT]
+    shr rax,8
+    mov [rdi+rcx+20],eax
+    mov dword [rdi+rcx+24],NVM_HDR(1, NVC7C0_SEND_SIGNALING_PCAS2_B, 1)
+    mov dword [rdi+rcx+28],NVC7C0_PCAS_PREFETCH_SCHEDULE
+    sfence
+    lea esi,[rcx+32]
+    shr esi,2
+    call fam_submit
+.empty:
+    pop r12
+    pop rbx
+    ret
+
+; enc_maybe_split(): when the dynamic graph being recorded holds
+; enc_split_at launches and was not split yet, its launches so far go to the
+; GPU as one segment and recording goes on into a second one, which waits
+; for the first: the GPU runs while the host records the rest
+enc_maybe_split:
+    mov eax,[rel enc_split_at]
+    test eax,eax
+    jz .r
+    mov rcx,[rel g_cur]
+    cmp dword [rcx+GRA_DYN],0
+    je .r
+    cmp word [rcx+GRA_WFI+2],0
+    jne .r
+    cmp [rcx+GRA_N],eax
+    jb .r
+    push rbx
+    mov rbx,rcx
+    mov word [rbx+GRA_WFI+2],1
+    call enc_end
+    mov rdi,rbx
+    call enc_submit
+    mov eax,[rel g_cur_next]
+    mov [rbx+GRA_SLOT0],eax
+    mov dword [rbx+GRA_N],0
+    mov word [rbx+GRA_WFI],1
+    pop rbx
+.r: ret
+
+; enc_flush() -> eax 1 | 0: every GPU cache invalidated after the code is
+; written (once, after the first graphs)
+enc_flush:
+    push rbx
+    mov r8,[rel g_ctrl]
+    add r8,0x3000
+    mov r9,[rel g_ctrl]
+    add r9,0x2000
+    inc qword [rel g_seq]
+    mov r10,[rel g_seq]
+    xor ecx,ecx
+    mov dword [r8+rcx*4],NVM_HDR(1, NVC7C0_INV_SHADER_CACHES_NO_WFI, 1)
+    inc ecx
+    mov dword [r8+rcx*4],NVC7C0_INV_ALL_CACHES_VAL
+    inc ecx
+    mov dword [r8+rcx*4],NVM_HDR(1, NVC7C0_WAIT_FOR_IDLE, 1)
+    inc ecx
+    mov dword [r8+rcx*4],0
+    inc ecx
+    mov dword [r8+rcx*4],NVM_HDR(0, NVC56F_SEM_ADDR_LO, 5)
+    inc ecx
+    mov [r8+rcx*4],r9d
+    inc ecx
+    mov rax,r9
+    shr rax,32
+    mov [r8+rcx*4],eax
+    inc ecx
+    mov [r8+rcx*4],r10d
+    inc ecx
+    mov rax,r10
+    shr rax,32
+    mov [r8+rcx*4],eax
+    inc ecx
+    mov dword [r8+rcx*4],NVC56F_SEM_EXEC_REL64
+    inc ecx
+    sfence
+    mov rdi,r8
+    mov esi,ecx
+    call fam_submit
+    mov rdi,[rel g_ctrl]
+    add rdi,0x2000
+    mov rsi,[rel g_seq]
+    call fam_wait
+    pop rbx
+    ret
+
+enc_cur_graph:
+    mov rax,[rel g_cur]
+    ret
+
+section .data
+align 4
+enc_split_at:   dd 24                   ; launches of a dynamic graph's first segment (0: none)
+enc_row_cfg:    dd 0
+enc_row_pf:     dd 0
+
+section .bss
+alignb 64
+g_host:         resb MAX_SLOTS * SLOT_BYTES
+alignb 8
+g_cur:          resq 1
+g_ctrl:         resq 1
+g_pool:         resq 1
+g_stage:        resq 1
+g_seq:          resq 1
+g_pbn:          resd 1                  ; pushbuffers submitted (their ring slot)
+g_next:         resd 1
+g_cur_next:     resd 1

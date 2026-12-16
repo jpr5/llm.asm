@@ -46,55 +46,67 @@ extern k_qk_norm_rope_kv_batch_f16
 extern k_causal_gqa_batch_f16, k_causal_gqa_hmma_batch_f16
 extern k_causal_gqa_batch_f16_outf16, k_causal_gqa_hmma_batch_f16_outf16
 extern k_swiglu_batch_outf16, k_copy_last_x
-extern ops_qmd, ops_kernel_va
+extern ops_qmd, ops_qmd_x, enc_kernel_va, ops_ctx
 
 global pack_table, pack_table_end, pack_layouts, pack_layouts_end
 global pack_code_start, pack_code_end, pack_name, pack_bpad
+global pack_hold_ops, pack_regime, pack_state, pack_out_tok, pack_forms, pack_forms_alloc, pack_derive
 
 %define QMD_DW11_SYSMEMBAR 0x44010000
 
 ; ---------------------------------------------------------------------------
-; The table. ROW op, wt, in_fmt, out_fmt, cond, kernel, regs, smem, block,
-; slots, args, shape. Order matters: the first match wins.
+; The table: ROW op, wt, layout, B class, family, in_fmt, out_fmt, cond,
+; predicate, fused op, kernel, regs, smem, block, slots, args, shape, carveout,
+; prefetch. Order matters: the first match wins. Rows of family 0 serve
+; every family; a family's own rows (its numerics: the kernels its reference
+; engine runs) come before them.
 ; ---------------------------------------------------------------------------
-%macro ROW 12
-    dd %1, %2, %3, %4, PM_FAST, %5
-    dq %6
-    dd %7, %8, %9, %10
-    dq %11, %12
+%macro ROW 19
+    dd %1, %2, %6, %7, PM_FAST, %8
+    dq %11
+    dd %12, %13, %14, %15
+    dq %16, %17, %9
+    dd %10, %3, %4, %5, %18, %19
 %endmacro
+%define ONE PB_ONE
+%define MANY PB_MANY
+%define LP LAY_PACK
+%define LA LAY_ANY
 
 section .data
 align 8
 pack_table:
-; decode
-ROW OP_EMBED,  WT_Q4_K, 0, FMT_F32, PC_ANY, k_embed_q4_k, 32, 0x400, 256, 1, a_embed, 0
+%include "qwen35_rows.inc"
+; ---- dense (the Qwen3 engine's kernels): decode, B = 1 ----
+ROW OP_EMBED,  WT_Q4_K, LP, ONE, FAM_QWEN3, 0, FMT_F32, PC_ANY, 0, 0, k_embed_q4_k, 32, 0x400, 256, 1, a_embed, 0, 0, 0
 ; the Q6_K embeddings use R30: 40 registers, not the 32 upstream launches
 ; them with (Track G3's patch 0001; Qwen3-4B's token_embd is Q6_K)
-ROW OP_EMBED,  WT_Q6_K, 0, FMT_F32, PC_ANY, k_embed_q6_k, 40, 0x400, 256, 1, a_embed, 0
-ROW OP_NORM,   WT_NONE, FMT_F32, FMT_F32, PC_ANY, k_rmsnorm, 40, 0x400, 256, 1, a_norm, 0
-ROW OP_NORM,   WT_NONE, FMT_F32, FMT_F32|FMT_Q8_1, PC_ANY, k_rmsnorm_q8_1, 40, 0x400, 1024, 1, a_norm_q81, 0
-ROW OP_QUANT,  WT_NONE, FMT_F32, FMT_Q8_1, PC_ANY, k_quant_q8_1_vec, 32, 0x400, 256, 1, a_quant_q81, 0
-ROW OP_MATVEC, WT_Q4_K, FMT_Q8_1, FMT_F32, PC_K_GE_4096, k_mv_q4k_c4, 88, 0x400, 128, 1, a_mv_kq, 0
-ROW OP_MATVEC, WT_Q4_K, FMT_Q8_1, FMT_F32, PC_ANY, k_mv_q4k_v4, 80, 0x400, 128, 1, a_mv_kq, 0
-ROW OP_MATVEC, WT_Q6_K, FMT_Q8_1, FMT_F32, PC_KSB_EVEN, k_mv_q6k_w4, 72, 0x400, 128, 1, a_mv_kq, 0
-ROW OP_MATVEC, WT_Q6_K, FMT_Q8_1, FMT_F32, PC_ANY, k_matvec_q6_k_q8_1_4w, 48, 0x400, 128, 1, a_mv_kq, 0
-ROW OP_ATTN,   WT_NONE, FMT_F32, FMT_F32, PC_ANY, k_fused_qk_rope_gqa_f16, 48, 0x2800, 512, 1, a_attn, 0
-ROW OP_SWIGLU, WT_NONE, FMT_F32, FMT_F32, PC_ANY, k_swiglu_vec, 24, 0x400, 256, 1, a_swiglu, 0
-ROW OP_ARGMAX, WT_NONE, FMT_F32, 0, PC_ANY, k_argmax_p1, 32, 0x400, 256, 2, a_argmax, 0
-; prefill (batched)
-ROW OP_EMBED_B, WT_Q4_K, 0, FMT_F32, PC_ANY, k_embed_batch_q4_k, 32, 0x400, 256, 1, a_embed_b, s_gy_b
-ROW OP_EMBED_B, WT_Q6_K, 0, FMT_F32, PC_ANY, k_embed_batch_q6_k, 40, 0x400, 256, 1, a_embed_b, s_gy_b
-ROW OP_NORM_B, WT_NONE, FMT_F32, FMT_F16P, PC_ANY, k_rmsnorm_batch_outf16, 64, 0x400, 256, 1, a_norm_f16p, s_gx_b
-ROW OP_NORM_B, WT_NONE, FMT_F32, FMT_Q8, PC_ANY, k_rmsnorm_quant_q8_batch, 40, 0x400, 256, 1, a_norm_q8b, s_gx_bpad
-ROW OP_QUANT,  WT_NONE, FMT_F32, FMT_Q8, PC_ANY, k_quant_q8_batch, 32, 0x400, 256, 1, a_quant_q8b, s_gx_bpad
-ROW OP_GEMM,   WT_Q4_K, FMT_F16P, FMT_F32, PC_ANY, k_gemm_q4_k_hmma_sm86, 128, 0x4000, 128, 1, a_gemm_hmma, s_gemm_q4k
-ROW OP_GEMM,   WT_Q6_K, FMT_F16P, FMT_F32, PC_ANY, k_gemm_q6_k_hmma_sm86, 128, 0x4000, 128, 1, a_gemm_hmma, s_gemm_q6k
-ROW OP_ROPE_KV_B, WT_NONE, FMT_F32, FMT_F32, PC_ANY, k_qk_norm_rope_kv_batch_f16, 40, 0x400, 32, 1, a_rope_b, s_gy_b
-ROW OP_ATTN_B, WT_NONE, FMT_F32, FMT_F16P, PC_ANY, k_causal_gqa_batch_f16_outf16, 64, 0x4000, 256, 1, a_attn_b_f16p, s_attn_f16p
-ROW OP_ATTN_B, WT_NONE, FMT_F32, FMT_Q8, PC_ANY, k_causal_gqa_batch_f16, 64, 0x4000, 256, 1, a_attn_b_q8, s_attn_q8
-ROW OP_SWIGLU_B, WT_NONE, FMT_F32, FMT_F16P, PC_ANY, k_swiglu_batch_outf16, 32, 0x400, 256, 1, a_swiglu_b, s_gy_b
-ROW OP_LAST_ROW, WT_NONE, FMT_F32, FMT_F32, PC_ANY, k_copy_last_x, 24, 0x400, 256, 1, a_last_row, 0
+ROW OP_EMBED,  WT_Q6_K, LP, ONE, FAM_QWEN3, 0, FMT_F32, PC_ANY, 0, 0, k_embed_q6_k, 40, 0x400, 256, 1, a_embed, 0, 0, 0
+ROW OP_NORM,   WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_rmsnorm, 40, 0x400, 256, 1, a_norm, 0, 0, 0
+ROW OP_NORM,   WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32|FMT_Q8_1, PC_ANY, 0, 0, k_rmsnorm_q8_1, 40, 0x400, 1024, 1, a_norm_q81, 0, 0, 0
+ROW OP_QUANT,  WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_Q8_1, PC_ANY, 0, 0, k_quant_q8_1_vec, 32, 0x400, 256, 1, a_quant_q81, 0, 0, 0
+ROW OP_MATMUL, WT_Q4_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_K_GE_4096, 0, 0, k_mv_q4k_c4, 88, 0x400, 128, 1, a_mv_kq, 0, 0, 0
+ROW OP_MATMUL, WT_Q4_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_ANY, 0, 0, k_mv_q4k_v4, 80, 0x400, 128, 1, a_mv_kq, 0, 0, 0
+ROW OP_MATMUL, WT_Q6_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_KSB_EVEN, 0, 0, k_mv_q6k_w4, 72, 0x400, 128, 1, a_mv_kq, 0, 0, 0
+ROW OP_MATMUL, WT_Q6_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_ANY, 0, 0, k_matvec_q6_k_q8_1_4w, 48, 0x400, 128, 1, a_mv_kq, 0, 0, 0
+; q/k norm + RoPE + KV store and the attention of one token: one kernel
+ROW OP_ROPE_KV, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_attn_pair, OP_ATTENTION, k_fused_qk_rope_gqa_f16, 48, 0x2800, 512, 1, a_attn_fused, 0, 0, 0
+ROW OP_SWIGLU, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_in_place, 0, k_swiglu_vec, 24, 0x400, 256, 1, a_swiglu, 0, 0, 0
+ROW OP_ARGMAX, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, 0, PC_ANY, 0, 0, k_argmax_p1, 32, 0x400, 256, 2, a_argmax, 0, 0, 0
+; ---- dense: a prefill chunk, B > 1 ----
+ROW OP_EMBED,  WT_Q4_K, LP, MANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, 0, 0, k_embed_batch_q4_k, 32, 0x400, 256, 1, a_embed_b, s_gy_b, 0, 0
+ROW OP_EMBED,  WT_Q6_K, LP, MANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, 0, 0, k_embed_batch_q6_k, 40, 0x400, 256, 1, a_embed_b, s_gy_b, 0, 0
+ROW OP_NORM,   WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F16P, PC_ANY, 0, 0, k_rmsnorm_batch_outf16, 64, 0x400, 256, 1, a_norm_f16p, s_gx_b, 0, 0
+ROW OP_NORM,   WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_Q8, PC_ANY, 0, 0, k_rmsnorm_quant_q8_batch, 40, 0x400, 256, 1, a_norm_q8b, s_gx_bpad, 0, 0
+ROW OP_QUANT,  WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_Q8, PC_ANY, 0, 0, k_quant_q8_batch, 32, 0x400, 256, 1, a_quant_q8b, s_gx_bpad, 0, 0
+ROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_F16P, FMT_F32, PC_ANY, 0, 0, k_gemm_q4_k_hmma_sm86, 128, 0x4000, 128, 1, a_gemm_hmma, s_gemm_q4k, 0, 0
+ROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_F16P, FMT_F32, PC_ANY, 0, 0, k_gemm_q6_k_hmma_sm86, 128, 0x4000, 128, 1, a_gemm_hmma, s_gemm_q6k, 0, 0
+ROW OP_ROPE_KV, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_qk_norm_rope_kv_batch_f16, 40, 0x400, 32, 1, a_rope_b, s_gy_b, 0, 0
+ROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F16P, PC_ANY, 0, 0, k_causal_gqa_batch_f16_outf16, 64, 0x4000, 256, 1, a_attn_b_f16p, s_attn_f16p, 0, 0
+ROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_Q8, PC_ANY, 0, 0, k_causal_gqa_batch_f16, 64, 0x4000, 256, 1, a_attn_b_q8, s_attn_q8, 0, 0
+ROW OP_SWIGLU, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F16P, PC_ANY, 0, 0, k_swiglu_batch_outf16, 32, 0x400, 256, 1, a_swiglu_b, s_gy_b, 0, 0
+; the last row of a chunk (the head reads one row)
+ROW OP_LAST_ROW, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_copy_last_x, 24, 0x400, 256, 1, a_last_row, 0, 0, 0
 pack_table_end:
 
 ; ---------------------------------------------------------------------------
@@ -112,6 +124,11 @@ pack_layouts:
 pack_layouts_end:
 
 pack_name:      db "sm86", 0
+align 4
+; the ops whose producer the runtime holds until its consumer says which
+; form it reads (a norm that can also write Q8_1, a chunk's attention or
+; SwiGLU that can write the GEMM's input form)
+pack_hold_ops:  dd (1 << OP_NORM) | (1 << OP_ATTENTION) | (1 << OP_SWIGLU) | (1 << OP_FFN_GLU)
 
 section .text
 
@@ -123,6 +140,54 @@ section .text
     mov word [rcx+13*4],%2
     mov word [rcx+14*4],%3
 %endmacro
+
+; ---------------------------------------------------------------------------
+; Values the dense kernels take that follow from the op's shape: the GQA
+; group, its pair factor and reciprocal, 1/dim, 1/head_dim (rsi = OPA,
+; rdx = context; the qwen3 engine computed them once per model)
+; ---------------------------------------------------------------------------
+ctx_attn:
+    push rax
+    push rcx
+    push rdx
+    push r8
+    mov r8,rdx
+    mov eax,[rsi+ATA_NH]
+    xor edx,edx
+    div dword [rsi+ATA_NKV]
+    mov [r8+OC_GQA_GROUP],eax
+    mov ecx,2
+    test eax,1
+    jz .pair
+    mov ecx,1
+.pair:
+    mov [r8+OC_GQA_PAIR],ecx
+    mov ecx,eax
+    lea eax,[rcx+65535]
+    xor edx,edx
+    div ecx
+    mov [r8+OC_GQA_RECIP],eax
+    mov eax,__float32__(1.0)
+    movd xmm1,eax
+    mov eax,[rsi+ATA_HDIM]
+    cvtsi2ss xmm0,rax
+    divss xmm1,xmm0
+    movd [r8+OC_INV_HDIM],xmm1
+    pop r8
+    pop rdx
+    pop rcx
+    pop rax
+    ret
+ctx_norm:
+    push rax
+    mov eax,__float32__(1.0)
+    movd xmm1,eax
+    mov eax,[rsi+OPA_K]
+    cvtsi2ss xmm0,rax
+    divss xmm1,xmm0
+    movd [rdx+OC_INV_DIM],xmm1
+    pop rax
+    ret
 
 a_embed:
     mov rax,[rsi+OPA_W]
@@ -158,6 +223,7 @@ a_embed_b:
 
 ; k_rmsnorm: one CTA
 a_norm:
+    call ctx_norm
     mov rax,[rsi+OPA_OUT_VA]
     mov [rdi+0x160],rax
     mov rax,[rsi+OPA_IN_VA]
@@ -223,6 +289,7 @@ a_mv_kq:
 ; fused q/k norm + RoPE + KV store + GQA (FP16 KV)
 a_attn:
     push rbx
+    call ctx_attn
     mov rax,[rsi+OPA_OUT_VA]
     mov [rdi+0x160],rax
     mov rax,[rsi+OPA_IN_VA]
@@ -313,6 +380,7 @@ a_argmax:
     ret
 
 a_norm_f16p:
+    call ctx_norm
     mov rax,[rdx+OC_F16P]
     mov [rdi+0x160],rax
     mov rax,[rsi+OPA_IN_VA]
@@ -330,6 +398,7 @@ a_norm_f16p:
     ret
 
 a_norm_q8b:
+    call ctx_norm
     mov rax,[rdx+OC_Q8B]
     mov [rdi+0x160],rax
     mov rax,[rdx+OC_Q8B_SC]
@@ -389,6 +458,7 @@ a_gemm_hmma:
 
 a_rope_b:
     push rbx
+    call ctx_attn
     mov rax,[rsi+OPA_IN_VA]
     mov [rdi+0x160],rax
     mov rax,[rsi+ATA_QNORM]
@@ -430,6 +500,7 @@ a_rope_b:
     ret
 
 a_attn_b_common:
+    call ctx_attn
     mov rax,[rsi+OPA_IN_VA]
     mov [rdi+0x170],rax
     mov rax,[rsi+ATA_KCACHE]
@@ -549,7 +620,7 @@ patch_kernel:
     push r9
     push r10
     mov rdi,rsi
-    call ops_kernel_va
+    call enc_kernel_va
     pop r10
     pop r9
     pop r8
@@ -798,6 +869,160 @@ cv_q6k:
     pop r13
     pop r12
     ret
+
+
+; ---------------------------------------------------------------------------
+; Predicates (rdi = OPA, rsi = OPS context, rdx = the next call of a fused
+; row) -> eax 1 match
+; ---------------------------------------------------------------------------
+; the decode attention reads the q|k|v the RoPE row wrote, into its own output
+p_attn_pair:
+    xor eax,eax
+    test rdx,rdx
+    jz .r
+    mov ecx,[rdi+OPA_OUT]
+    cmp ecx,[rdx+OPA_IN]
+    jne .r
+    mov eax,1
+.r: ret
+
+; k_swiglu_vec writes its gate in place
+p_in_place:
+    xor eax,eax
+    mov ecx,[rdi+OPA_OUT]
+    cmp ecx,[rdi+OPA_IN]
+    sete al
+    ret
+
+; the fused decode attention: the first call's q|k|v and auxiliaries, the
+; second's output
+a_attn_fused:
+    mov rax,[r8+OPA_OUT_VA]
+    mov [rsi+OPA_OUT_VA],rax
+    jmp a_attn
+
+; ---------------------------------------------------------------------------
+; Host-side contracts of the pack's kernels
+; ---------------------------------------------------------------------------
+; pack_regime(edi = position) -> eax: decode choices that change with the
+; position (the Qwen3.5 rows: striped attention from 1024 positions on)
+pack_regime:
+    xor eax,eax
+    cmp dword [rel ops_ctx+OC_FAM],FAM_QWEN35
+    jne .r
+    cmp edi,1024
+    setae al
+.r: ret
+
+; pack_state(rdi = state block, esi = token, edx = start, ecx = B, r8d =
+; family): the block in the layout the family's kernels read
+pack_state:
+    mov [rdi],esi
+    mov [rdi+4],edx
+    cmp r8d,FAM_QWEN35
+    jne .dense
+    mov [rdi+8],ecx                     ; qwen35: +8 B, +12 out token
+    ret
+.dense:
+    cmp ecx,1                           ; dense: +8 out token, +16 B, +20
+    jbe .r                              ; start, +24 padded B
+    mov [rdi+16],ecx
+    mov [rdi+20],edx
+    push rdi
+    mov edi,ecx
+    call pack_bpad
+    pop rdi
+    mov [rdi+24],eax
+.r: ret
+
+; pack_out_tok(edi = family) -> eax: where the argmax writes the token
+pack_out_tok:
+    mov eax,8
+    cmp edi,FAM_QWEN35
+    jne .r
+    mov eax,12
+.r: ret
+
+; pack_forms(edi = family) -> eax: the scratch forms its rows read
+pack_forms:
+    mov eax,FMT_Q8_1 | FMT_F16P | FMT_Q8
+    cmp edi,FAM_QWEN35
+    jne .r
+    mov eax,FMT_Q8_1 | FMT_Q8XS
+.r: ret
+
+extern fam_alloc
+; pack_forms_alloc(edi = family, rsi = max K) -> rax 0 | -1: the GGUF-block
+; IMMA GEMMs' forms (upstream qwen35's sizes) and their stream-K tiles
+pack_forms_alloc:
+    push rbx
+    push r12
+    lea rbx,[rel ops_ctx]
+    mov r12,rsi
+    mov rdi,r12
+    imul rdi,rdi,MAX_CHUNK
+    xor esi,esi
+    call fam_alloc
+    test rax,rax
+    jz .oom
+    mov [rbx+OC_Q8X],rax
+    mov rdi,r12
+    imul rdi,rdi,MAX_CHUNK / 8
+    xor esi,esi
+    call fam_alloc
+    test rax,rax
+    jz .oom
+    mov [rbx+OC_Q8X_SC],rax
+    mov rdi,r12                         ; scales and block sums: K / 64 steps x
+    imul rdi,rdi,MAX_CHUNK / 4          ; 16 bytes per token (upstream's kq_ss)
+    xor esi,esi
+    call fam_alloc
+    test rax,rax
+    jz .oom
+    mov [rbx+OC_Q8X_SS],rax
+    mov edi,KQ_FX_BYTES
+    xor esi,esi
+    call fam_alloc
+    test rax,rax
+    jz .oom
+    mov [rbx+OC_KQ_FX],rax
+    xor eax,eax
+    pop r12
+    pop rbx
+    ret
+.oom:
+    mov rax,-1
+    pop r12
+    pop rbx
+    ret
+
+; pack_derive(rdi = tensor record, esi = family) -> eax = a layout the pack
+; makes on the GPU for it (0: none), rdx = its bytes. Qwen3.5: every 2-D
+; Q8_0 layer matrix with K <= 4096, K % 256 == 0 as planar rows
+; (upstream qwen35's prepare_imma_weights: k_q8_planar)
+pack_derive:
+    xor eax,eax
+    cmp esi,FAM_QWEN35
+    jne .r
+    cmp dword [rdi+TR_TYPE],WT_Q8_0
+    jne .r
+    mov rcx,[rdi+TR_NE0]
+    cmp rcx,4096
+    ja .r
+    test ecx,255
+    jnz .r
+    cmp dword [rdi+TR_NLEN],4
+    jb .r
+    mov rcx,[rdi+TR_NAME]
+    cmp dword [rcx],'blk.'
+    jne .r
+    mov eax,[rdi+TR_SRCSTR]
+    mov rdx,[rdi+TR_NE1]
+    imul rdx,rax
+    mov eax,LAY_Q8PLANAR
+.r: ret
+
+%include "qwen35_args.inc"
 
 ; ---------------------------------------------------------------------------
 ; The pack's own kernels

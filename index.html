@@ -26,7 +26,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css?v=21">
-<link rel="stylesheet" href="article.css?v=8">
+<link rel="stylesheet" href="article.css?v=9">
 <link rel="stylesheet" href="uc.css?v=4">
 <link rel="stylesheet" href="runit-a.css?v=4">
 </head>
@@ -479,26 +479,37 @@
     <div><dt>Data never leaves your network</dt><dd>No outside API is involved. Prompts and outputs stay on your own machines, and the server works air-gapped. Gartner expects a fifth of current cloud workloads to move to local providers in 2026, driven by sovereignty concerns. <span class="cite"><a href="https://www.gartner.com/en/newsroom/press-releases/2026-02-09-gartner-says-worldwide-sovereign-cloud-iaas-spending-will-total-us-dollars-80-billion-in-2026">Gartner, Feb 2026</a></span></dd></div>
   </dl>
 
-  <h2 id="next">What's done and what's next</h2>
-  <div class="status wide">
+  <h2 id="next">Roadmap</h2>
+  <p>What runs today, and what comes next, in the order we're building it. Need something that isn't here? <a href="https://github.com/jpr5/llm.asm/issues/new">Ask for it on GitHub</a>.</p>
+  <div class="status roadmap wide">
     <div>
-      <h3>Done</h3>
-      <ul class="checks done" data-more="Show all {n} done" data-more-items="li">
-        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Runs where you already are</h4><p>Containers for ARM64 and x86-64, a Helm chart for Kubernetes, and a hardened bare-metal image that boots on AWS, Azure and Google Cloud on both. Ready-made public images on AWS, Azure and Google Cloud, kept for the ten newest releases.</p></div></li>
-        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Fifteen model families</h4><p>Qwen3, Qwen3.5, Qwen3.6 and Qwen3-Next (mixtures of experts), Gemma 4, OpenAI's gpt-oss, Llama, Qwen2.5, Mistral, Phi, SmolLM2, Granite 3, Granite 4 and NVIDIA's Nemotron 3 Nano 4B and 30B-A3B (Mamba-2 hybrids) and Kev, from standard GGUF files.</p></div></li>
-        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Proof of which model is running</h4><p>Build it in with <code>tie build --attest</code>. On cloud machines that keep memory encrypted even from the provider, the server proves which model and code it runs, and an HTTPS connection is tied to that proof. Checked on AWS, Azure and Google Cloud; the bare-metal image does it too, on Azure.</p></div></li>
-        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Longer context</h4><p>Up to 128,000 tokens with Qwen3's 128K files, and an 8-bit cache that fits more of it in memory. <a href="/models/qwen3/#build-qwen3-128k">How</a></p></div></li>
-        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Identical behavior across all CPU architectures</h4><p>In exact mode ARM64 and x86-64 give the same bytes, at any thread count, alone or batched.</p></div></li>
-        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Drafting for big models</h4><p>Give a big model a small draft model and it writes up to 1.7 times faster, word for word the answer it would write alone. Off unless you set a draft model. <a href="/models/qwen3/#drafting">How to run it</a>.</p></div></li>
-        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Bring your own fine-tuned model</h4><p>Train a supported model further, convert it to GGUF, and <code>tie build</code> turns it into the same container, AMI and bare-metal images we ship; our own releases are built the same way. <a href="/models/build-your-own/">How</a></p></div></li>
+      <h3>Ships today</h3>
+      <ul class="checks done">
+        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Runs on the CPUs you have</h4><p>x86-64 and Arm64. A container for Docker, Helm or any Linux host, and on a Mac or Windows PC through Docker. Images with no operating system on AWS, Azure and Google Cloud.</p></div></li>
+        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Exact mode</h4><p>The same bytes on every chip and at every thread count.</p></div></li>
+        <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Faster than llama.cpp</h4><p>Overall, on the same CPU. <a href="#numbers">The benchmarks</a></p></div></li>
+      </ul>
+      <h3 class="holds">True of everything we add</h3>
+      <ul class="marks tie">
+        <li>As fast as llama.cpp or faster, overall, on every target.</li>
+        <li>Exact mode costs about 10 to 15% of the speed, overall.</li>
+        <li>Wherever there's more than one option, it's a module you can swap.</li>
       </ul>
     </div>
     <div>
-      <h3>Next</h3>
-      <ul class="checks">
-        <li><span class="box"></span><div><h4>An outside security audit</h4><p>Someone outside the project goes through the code.</p></div></li>
-        <li><span class="box"></span><div><h4>Your idea</h4><p><a href="https://github.com/jpr5/llm.asm/issues/new">Submit an idea or request a feature</a> on GitHub.</p></div></li>
-      </ul>
+      <h3>Coming next, in this order</h3>
+      <ol class="checks queue" data-more="Show all {n} coming next" data-more-items="li">
+        <li class="soon"><span class="box"></span><div><h4>NVIDIA GPU images on AWS</h4><p>A10G, L4 and L40S, with no operating system. Verified, and about to be published.</p></div></li>
+        <li><span class="box"></span><div><h4>GPU container</h4><p>A dedicated GPU handed to the container, behind the same hardened server as on CPU.</p></div></li>
+        <li><span class="box"></span><div><h4>GPU image on Google Cloud</h4></div></li>
+        <li><span class="box"></span><div><h4>More model families on GPU</h4></div></li>
+        <li><span class="box"></span><div><h4>Apple Silicon GPU</h4><p>A native macOS app, using Metal.</p></div></li>
+        <li><span class="box"></span><div><h4>Exact mode on GPU</h4></div></li>
+        <li><span class="box"></span><div><h4>GPU on shared Linux hosts and Kubernetes</h4></div></li>
+        <li><span class="box"></span><div><h4>Physical servers</h4><p>Drivers for more network cards.</p></div></li>
+        <li><span class="box"></span><div><h4>GPU on Azure</h4></div></li>
+      </ol>
+      <p class="after"><b>Help wanted:</b> NVIDIA on Windows. <b>Later:</b> NVIDIA Blackwell.</p>
     </div>
   </div>
 </div>

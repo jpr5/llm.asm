@@ -1,4 +1,4 @@
-// trustedinference.ai /next3/: model picker, copy buttons, the hero reply, the nav menu
+// trustedinference.ai /next3/: model picker, copy buttons, the hero account, the nav menu
 (function () {
   "use strict";
 
@@ -90,21 +90,120 @@
     });
   }
 
-  // Hero reply: the recorded answer appears word by word once, when motion is allowed.
-  var reply = document.querySelector(".ask-reply");
-  var still = window.matchMedia("(prefers-reduced-motion: reduce)");
-  if (reply && !still.matches) {
-    var words = reply.textContent.split(/(\s+)/);
-    reply.textContent = "";
-    var n = 0;
-    words.forEach(function (w) {
-      if (/^\s+$/.test(w) || w === "") { reply.appendChild(document.createTextNode(w)); return; }
-      var span = document.createElement("span");
-      span.className = "w";
-      span.style.setProperty("--i", n++);
-      span.textContent = w;
-      reply.appendChild(span);
+  // Hero: tickets routed inside the buyer's account, at the pace we measured
+  // (one 8-vCPU server, 0.293 tickets a second). The day's count runs from
+  // midnight Pacific. Without the script the box shows one routed ticket.
+  var acct = document.querySelector(".acct");
+  if (acct) heroAccount(acct);
+
+  function heroAccount(fig) {
+    var RATE = 0.293, STEP = 1000 / RATE;
+    var SHARE = { Billing: 0.34, Shipping: 0.27, Accounts: 0.21, Technical: 0.18 };
+    var TICKETS = [
+      ["I was charged twice for order 4471. Please refund one of them.", "Billing"],
+      ["The tracking page has said \u2018label created\u2019 for six days.", "Shipping"],
+      ["The password reset email never arrives, so I can\u2019t sign in.", "Accounts"],
+      ["Exporting to CSV times out on anything over 10,000 rows.", "Technical"],
+      ["Can you send an invoice with our VAT number on it?", "Billing"],
+      ["The box arrived crushed and the lamp inside is broken.", "Shipping"],
+      ["Please give two people on our team admin access.", "Accounts"],
+      ["Sync stopped working after yesterday\u2019s app update.", "Technical"],
+      ["Our card expired. How do I update it before we renew?", "Billing"],
+      ["I moved last week. Can you change the delivery address?", "Shipping"]
+    ];
+    var box = fig.querySelector(".acct-box");
+    var body = fig.querySelector(".t-body");
+    var text = fig.querySelector(".t-text");
+    var route = fig.querySelector(".t-route");
+    var routeTo = route.querySelector("strong");
+    var totalN = fig.querySelector(".total-n");
+    var totalText = fig.querySelector(".total-text");
+    var pause = fig.querySelector(".acct-pause");
+    var clouds = fig.querySelector(".acct-clouds");
+    var where = document.getElementById("acct-where");
+    var noun = fig.querySelector(".noun");
+    var queues = {};
+    fig.querySelectorAll(".queues li").forEach(function (li) { queues[li.dataset.q] = { li: li, n: li.querySelector(".q-n"), count: 0 }; });
+    var still = window.matchMedia("(prefers-reduced-motion: reduce)");
+    var fmt = new Intl.NumberFormat("en-US");
+
+    // Seconds since midnight, Pacific.
+    function pacificSeconds() {
+      var parts = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", hour: "numeric", minute: "numeric", second: "numeric", hourCycle: "h23" }).formatToParts(new Date());
+      var get = function (t) { return +(parts.filter(function (p) { return p.type === t; })[0] || { value: 0 }).value; };
+      return get("hour") * 3600 + get("minute") * 60 + get("second");
+    }
+    var total = Math.floor(pacificSeconds() * RATE);
+    var given = 0;
+    Object.keys(SHARE).forEach(function (q, i, all) {
+      var c = i === all.length - 1 ? total - given : Math.round(total * SHARE[q]);
+      queues[q].count = c; given += c;
     });
-    requestAnimationFrame(function () { requestAnimationFrame(function () { reply.classList.add("shown"); }); });
+    function paint() {
+      totalN.textContent = fmt.format(total);
+      Object.keys(queues).forEach(function (q) { queues[q].n.textContent = fmt.format(queues[q].count); });
+    }
+    totalText.textContent = "routed since midnight Pacific by one 8-vCPU server";
+    paint();
+
+    // The cloud switch only renames the boundary: the account is the buyer's either way.
+    clouds.hidden = false;
+    clouds.querySelectorAll("button").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        clouds.querySelectorAll("button").forEach(function (b) { b.setAttribute("aria-pressed", b === btn ? "true" : "false"); });
+        where.textContent = btn.dataset.cloud;
+        noun.textContent = btn.dataset.noun;
+      });
+    });
+
+    var i = 0, timer = null, playing = false, visible = true;
+    function hit(q) {
+      Object.keys(queues).forEach(function (k) { queues[k].li.classList.toggle("hit", k === q); });
+    }
+    hit("Billing");
+    function show(t, animate) {
+      text.textContent = "\u201c" + t[0] + "\u201d";
+      routeTo.textContent = t[1];
+      if (!animate) { route.classList.remove("waiting"); land(t[1]); return; }
+      route.classList.add("waiting");
+      hit(null);
+      setTimeout(function () { route.classList.remove("waiting"); land(t[1]); }, 1100);
+    }
+    function land(q) {
+      queues[q].count++; total++;
+      hit(q); paint();
+    }
+    function next() {
+      i = (i + 1) % TICKETS.length;
+      var t = TICKETS[i];
+      if (still.matches) { show(t, false); return; }
+      body.classList.add("leaving");
+      setTimeout(function () {
+        body.classList.remove("leaving");
+        body.classList.add("arriving");
+        show(t, true);
+        requestAnimationFrame(function () { requestAnimationFrame(function () { body.classList.remove("arriving"); }); });
+      }, 350);
+    }
+    function run() {
+      var on = playing && visible && !document.hidden;
+      if (on && !timer) timer = setInterval(next, STEP);
+      if (!on && timer) { clearInterval(timer); timer = null; }
+    }
+    function setPlaying(p) {
+      playing = p;
+      pause.textContent = p ? "Pause" : "Play";
+      pause.setAttribute("aria-pressed", p ? "false" : "true");
+      run();
+    }
+    fig.classList.add("live");
+    pause.hidden = false;
+    pause.addEventListener("click", function () { setPlaying(!playing); });
+    document.addEventListener("visibilitychange", run);
+    if ("IntersectionObserver" in window) {
+      new IntersectionObserver(function (es) { visible = es[0].isIntersecting; run(); }).observe(box);
+    }
+    // With reduced motion it waits for Play, and tickets swap without movement.
+    setPlaying(!still.matches);
   }
 })();

@@ -36,6 +36,7 @@
           <li><a href="#start">Start</a></li>
           <li><a href="#speed">Speed</a></li>
           <li><a href="#trust">Trust</a></li>
+          <li><a href="#roadmap">Roadmap</a></li>
           <li class="nav-out nav-split"><a href="/models/">Models</a></li>
           <li class="nav-out"><a href="/how-llms-work/">How LLMs work</a></li>
           <li class="nav-out"><a href="https://github.com/jpr5/llm.asm">GitHub</a></li>
@@ -64,17 +65,40 @@ ghcr.io/jpr5/tie:server-qwen3-0.6b</code></pre>
       </p>
     </div>
 
-    <figure class="ask" aria-labelledby="ask-cap">
-      <p class="ask-label">Ask it something</p>
-      <div class="cmd cmd-ask">
-        <pre tabindex="0"><code id="ask-cmd">curl localhost:8080/v1/chat/completions -d '
-{"messages": [{"role": "user", "content":
-  "Explain why the sky is blue, briefly."}]}'</code></pre>
-        <button class="copy" type="button" data-copy="ask-cmd">Copy</button>
+    <figure class="acct" aria-labelledby="acct-cap">
+      <div class="acct-box" data-noun="account">
+        <p class="acct-name"><span id="acct-where">Your AWS account</span></p>
+        <div class="acct-clouds" role="group" aria-label="Your cloud" hidden>
+          <button type="button" aria-pressed="true" data-cloud="Your AWS account" data-noun="account">AWS</button>
+          <button type="button" aria-pressed="false" data-cloud="Your Azure subscription" data-noun="subscription">Azure</button>
+          <button type="button" aria-pressed="false" data-cloud="Your Google Cloud project" data-noun="project">Google Cloud</button>
+        </div>
+        <div class="acct-ticket">
+          <div class="t-head">
+            <p class="t-label">A support ticket comes in</p>
+            <button class="acct-pause" type="button" aria-pressed="false" hidden>Pause</button>
+          </div>
+          <div class="t-body">
+            <p class="t-text">&ldquo;I was charged twice for order 4471. Please refund one of them.&rdquo;</p>
+            <p class="t-route">Sent to <strong>Billing</strong></p>
+          </div>
+        </div>
+        <ul class="queues" aria-label="Queues">
+          <li data-q="Billing"><span class="q-name">Billing</span> <span class="q-n"></span></li>
+          <li data-q="Shipping"><span class="q-name">Shipping</span> <span class="q-n"></span></li>
+          <li data-q="Accounts"><span class="q-name">Accounts</span> <span class="q-n"></span></li>
+          <li data-q="Technical"><span class="q-name">Technical</span> <span class="q-n"></span></li>
+        </ul>
+        <p class="acct-total"><span class="total-n">25,000</span> <span class="total-text">tickets a day, routed by one 8-vCPU server</span></p>
+        <ul class="gets">
+          <li>No per-token bill: it runs on CPU you already pay for</li>
+          <li>No operating system to patch or log into</li>
+          <li>The same ticket gets the same answer, every time</li>
+          <li>Faster than llama.cpp on the same CPU</li>
+        </ul>
+        <p class="acct-out">Sent outside your <span class="noun">account</span>: <strong>0 bytes</strong></p>
       </div>
-      <p class="ask-label">It answers</p>
-      <p class="ask-reply">The sky appears blue because of the way light interacts with the Earth's atmosphere. When sunlight (which is mostly in the visible spectrum) enters the atmosphere, it is scattered by molecules and small particles in the air. This scattered light, which is in the blue part of the spectrum, is what we see as the sky's color.</p>
-      <figcaption id="ask-cap">The reply from the 0.7.2 container on a Mac: Qwen3-0.6B in exact mode, 67 tokens. Ask again and it comes back word for word.</figcaption>
+      <figcaption id="acct-cap">Simulated at the pace we measured, with example tickets: Qwen3-4B on one 8-vCPU AWS server, out of the box, routed a ticket every 3.4 seconds and sent 98.8% of 500 synthetic tickets to the right queue. Our test, December 11, 2026.</figcaption>
     </figure>
   </div>
 </section>
@@ -304,7 +328,7 @@ gcloud compute instances create tie --zone us-central1-a --machine-type c4a-stan
     <div>
       <h2 id="h-uses">Built for steady, private work</h2>
       <ul class="jobs">
-        <li><strong>Route tickets.</strong> Send the ticket and the queues to <code>/v1/decide</code>: every queue gets a probability in one pass, and no answer falls outside the list.</li>
+        <li><strong>Route tickets.</strong> Send the ticket and the queues to <code>/v1/decide</code>: every queue gets a probability in one pass, and no answer falls outside the list. On 500 test tickets, Qwen3-4B sent 98.8% to the right queue, for 30 cents per 1,000 tickets on one c8g.2xlarge.</li>
         <li><strong>Read documents that can't leave.</strong> Pull the fields out of invoices, claims and intake forms on your own servers.</li>
         <li><strong>Search your own pages.</strong> Embeddings and reranking in place. Vectors match Hugging Face's to a cosine of 0.9985 or better, made 2.3 to 2.7 times as fast as llama.cpp on Graviton.</li>
         <li><strong>Sort alerts and phishing.</strong> Score logs and reported mail inside your network, urgent first.</li>
@@ -316,10 +340,48 @@ gcloud compute instances create tie --zone us-central1-a --machine-type c4a-stan
       <ul>
         <li>You have GPUs. A Mac's GPU counts. llama.cpp or a GPU server will be faster.</li>
         <li>You need a big model, or a family TIE doesn't run yet.</li>
-        <li>You'd buy a new machine just for this, and the data may leave your network. On our test tickets, hosted small models cost about 5 cents per 1,000; TIE on a dedicated c8g.2xlarge cost 30 cents.</li>
+        <li>Your data is allowed to leave your network and you have no machine to run it on. A hosted API is simpler then.</li>
         <li>You want the largest community and tooling. That's llama.cpp.</li>
       </ul>
     </aside>
+  </div>
+</section>
+
+<section id="roadmap" class="band" aria-labelledby="h-roadmap">
+  <div class="wrap">
+    <h2 id="h-roadmap">Roadmap</h2>
+    <p class="intro">What runs today, and what comes next, in the order we're building it. Need something that isn't here? <a href="https://github.com/jpr5/llm.asm/issues/new">Ask for it on GitHub</a>.</p>
+    <div class="road">
+      <div>
+        <h3>Ships today</h3>
+        <ul class="ruled road-today">
+          <li><strong>Any CPU you have</strong> <span>x86-64 and Arm64. A container for Docker, Helm or any Linux host, and on a Mac or Windows PC through Docker. Images with no operating system on AWS, Azure and Google Cloud.</span></li>
+          <li><strong>Exact mode</strong> <span>The same bytes on every chip and at every thread count.</span></li>
+          <li><strong>Faster than llama.cpp</strong> <span>Overall, on the same CPU. <a href="#speed">The numbers</a></span></li>
+        </ul>
+        <h3 class="road-holds">True of everything we add</h3>
+        <ul class="road-promises">
+          <li>As fast as llama.cpp or faster, overall, on every target.</li>
+          <li>Exact mode costs about 10 to 15% of the speed, overall.</li>
+          <li>Wherever there's more than one option, it's a module you can swap.</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Coming next, in this order</h3>
+        <ol class="road-queue">
+          <li class="soon"><strong>NVIDIA GPU images on AWS</strong> <span>A10G, L4 and L40S, with no operating system. Verified, and about to be published.</span></li>
+          <li><strong>GPU container</strong> <span>A dedicated GPU handed to the container, behind the same hardened server as on CPU.</span></li>
+          <li><strong>GPU image on Google Cloud</strong></li>
+          <li><strong>More model families on GPU</strong></li>
+          <li><strong>Apple Silicon GPU</strong> <span>A native macOS app, using Metal.</span></li>
+          <li><strong>Exact mode on GPU</strong></li>
+          <li><strong>GPU on shared Linux hosts and Kubernetes</strong></li>
+          <li><strong>Physical servers</strong> <span>Drivers for more network cards.</span></li>
+          <li><strong>GPU on Azure</strong></li>
+        </ol>
+        <p class="road-after"><strong>Help wanted:</strong> NVIDIA on Windows. <strong>Later:</strong> NVIDIA Blackwell.</p>
+      </div>
+    </div>
   </div>
 </section>
 

@@ -33,9 +33,9 @@
 ; fp16 bits R62 at K + 2 (8 sb + warp) (lane 0)
 %macro XCV_STORE 0
     S_IMAD_I            R12, R1, 256, R0, CTRL_ALU(1)          ; sb 256 + 32 warp + lane
-    S_IMAD_I            R13, R1, 8, R8, CTRL_ALU(4)
-    S_IADD3_R           R12, R12, R26, RZ, CTRL_ALU(1)
-    S_IMAD_I            R13, R13, 2, R24, CTRL_ALU(4)
+    S_IMAD_I            R13, R1, 8, R8, CTRL_ALU(5)
+    S_IADD3_R           R12, R12, R26, RZ, CTRL_ALU(2)
+    S_IMAD_I            R13, R13, 2, R24, CTRL_ALU(6)
     S_IADD3_R           R13, R13, R26, RZ, CTRL_ALU(1)
     S_MOV_C0            R4, 0x160, CTRL_ALU(1)
     S_MOV_C0            R5, 0x164, CTRL_ALU(4)
@@ -68,13 +68,13 @@ k_x_cv_q4k:
     S_SHF_R_U32_I       R10, R8, 1, CTRL_ALU(1)                ; c
     S_LOP3_I            R11, R8, 1, LOP3_AND, CTRL_ALU(4)      ; high nibble
     S_IMAD_I            R12, R1, 128, R9, CTRL_ALU(1)
-    S_IMAD_I            R13, R28, 128, RZ, CTRL_ALU(4)
-    S_IMAD_I            R12, R10, 32, R12, CTRL_ALU(1)         ; code byte
-    S_IMAD_I            R13, R1, 32, R13, CTRL_ALU(5)
+    S_IMAD_I            R13, R28, 128, RZ, CTRL_ALU(5)
+    S_IMAD_I            R12, R10, 32, R12, CTRL_ALU(2)         ; code byte
+    S_IMAD_I            R13, R1, 32, R13, CTRL_ALU(6)
     S_IMAD_I            R13, R10, 8, R13, CTRL_ALU(6)          ; group
     S_IMAD_WIDE_U32_I   R14, R12, 1, R6, CTRL_ALU(1)
-    S_IMAD_WIDE_U32_I   R16, R13, 1, R6, CTRL_ALU(4)
-    S_LDG_E_U8          R30, R14, 0, CTRL_WR(0, 1)             ; code byte
+    S_IMAD_WIDE_U32_I   R16, R13, 1, R6, CTRL_ALU(5)
+    S_LDG_E_U8          R30, R14, 0, CTRL_WR(0, 2)             ; code byte
     S_LDG_E             R31, R16, 0, CTRL_WR(0, 1)             ; d | dmin
     S_LDG_E             R32, R16, 4, CTRL_WR(0, 1)             ; sc_lo sc_hi mn_lo mn_hi
     S_ISETP_U32_I       CMP_NE, P0, R11, 0, CTRL_ALU(4)
@@ -84,16 +84,16 @@ k_x_cv_q4k:
     S_SHF_R_U32_I       R34, R32, 8, CTRL_ALU(1)               ; sc_hi
     S_SHF_R_U32_I       R35, R32, 16, CTRL_ALU(1)              ; mn_lo
     S_SHF_R_U32_I       R36, R32, 24, CTRL_ALU(1)              ; mn_hi
-    S_LOP3_I            R32, R32, 0xff, LOP3_AND, CTRL_ALU(1)
-    S_LOP3_I            R34, R34, 0xff, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R32, R32, 0xff, LOP3_AND, CTRL_ALU(3)
+    S_LOP3_I            R34, R34, 0xff, LOP3_AND, CTRL_ALU(3)
     S_LOP3_I            R35, R35, 0xff, LOP3_AND, CTRL_ALU(4)
     S_SEL_R             R30, R33, R30, P0, CTRL_ALU(1)         ; q
     S_SEL_R             R32, R34, R32, P0, CTRL_ALU(1)         ; sc_j
     S_SEL_R             R35, R36, R35, P0, CTRL_ALU(1)         ; mn_j
     S_F16_TO_F32_H0     R37, R31, CTRL_ALU(1)                  ; d
-    S_F16_TO_F32_H1     R38, R31, CTRL_ALU(1)                  ; dmin
-    S_I2F_S32           R30, R30, CTRL_ALU(1)
-    S_I2F_S32           R32, R32, CTRL_ALU(1)
+    S_F16_TO_F32_H1     R38, R31, CTRL_ALU(2)                  ; dmin
+    S_I2F_S32           R30, R30, CTRL_ALU(2)
+    S_I2F_S32           R32, R32, CTRL_ALU(2)
     S_I2F_S32           R35, R35, CTRL_ALU(6)
     S_FMUL_R            R32, R37, R32, CTRL_ALU(1)             ; fl(d sc)
     S_FMUL_R            R35, R38, R35, CTRL_ALU(5)             ; fl(dmin mn)

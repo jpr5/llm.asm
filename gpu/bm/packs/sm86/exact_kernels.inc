@@ -77,7 +77,7 @@ k_x_quant:
     S_MOV_C0            R9, 0x16c, CTRL_ALU(1)
     S_SHF_R_U32_I       R26, R24, 5, CTRL_WAIT(7, 6)           ; nblk
     S_SHF_R_U32_I       R3, R0, 5, CTRL_ALU(1)                 ; warp
-    S_LOP3_I            R4, R0, 31, LOP3_AND, CTRL_ALU(4)      ; lane
+    S_LOP3_I            R4, R0, 31, LOP3_AND, CTRL_ALU(5)      ; lane
     S_IMAD_I            R5, R1, 8, R3, CTRL_ALU(6)             ; bi
     S_ISETP_U32_R       CMP_GE, P0, R5, R26, CTRL_YLD(13)
     S_EXIT              PRED_P0, CTRL_ALU(5)
@@ -325,13 +325,13 @@ k_x_mv_q4k:
     S_IMAD_WIDE_U32_I   R12, R4, 16, R12, CTRL_ALU(1)
     S_IMAD_WIDE_U32_R   R16, R40, R4, R16, CTRL_ALU(1)
     S_IMAD_WIDE_U32_R   R18, R40, R4, R18, CTRL_ALU(1)
-    S_SHF_R_U32_I       R26, R20, 4, CTRL_ALU(4)
+    S_SHF_R_U32_I       R26, R20, 4, CTRL_ALU(6)
     S_SEL_R             R26, R26, R20, P2, CTRL_ALU(6)
     S_LOP3_I            R26, R26, 0x0f0f0f0f, LOP3_AND, CTRL_ALU(6)
     S_IDP4A_S8          R26, R26, R21, RZ, CTRL_ALU(6)
     XGV_T8              R26, R27                               ; T_j
     ; sc_j, m_j: bytes (p & 1) and 2 + (p & 1) of the group's second word
-    S_SHF_R_U32_I       R28, R23, 8, CTRL_ALU(4)
+    S_SHF_R_U32_I       R28, R23, 8, CTRL_ALU(6)
     S_SEL_R             R28, R28, R23, P2, CTRL_ALU(6)
     S_LOP3_I            R29, R28, 0xff, LOP3_AND, CTRL_ALU(1)  ; sc_j
     S_SHF_R_U32_I       R28, R28, 16, CTRL_ALU(6)
@@ -408,8 +408,8 @@ k_x_mv_q6k:
     S_LOP3_I            R31, R31, 1, LOP3_XOR, CTRL_ALU(1)
     ; code = nibble | ((qh >> 2p) & 3) << 4
     S_SHF_R_U32_I       R28, R20, 4, CTRL_ALU(1)
-    S_SHF_R_U32_I       R29, R21, 2, CTRL_ALU(4)
-    S_SEL_R             R20, R28, R20, P2, CTRL_ALU(1)
+    S_SHF_R_U32_I       R29, R21, 2, CTRL_ALU(5)
+    S_SEL_R             R20, R28, R20, P2, CTRL_ALU(2)
     S_SEL_R             R21, R29, R21, P3, CTRL_ALU(6)
     S_SHF_R_U32_I       R29, R21, 4, CTRL_ALU(6)
     S_SEL_R             R21, R29, R21, P2, CTRL_ALU(6)
@@ -529,7 +529,7 @@ k_x_swiglu:
     S_MOV_C0            R9, 0x16c, CTRL_ALU(1)
     S_SHF_R_U32_I       R26, R24, 5, CTRL_WAIT(7, 6)           ; nblk
     S_SHF_R_U32_I       R3, R0, 5, CTRL_ALU(1)
-    S_LOP3_I            R4, R0, 31, LOP3_AND, CTRL_ALU(4)
+    S_LOP3_I            R4, R0, 31, LOP3_AND, CTRL_ALU(5)
     S_IMAD_I            R5, R1, 8, R3, CTRL_ALU(6)             ; bi
     S_ISETP_U32_R       CMP_GE, P0, R5, R26, CTRL_YLD(13)
     S_EXIT              PRED_P0, CTRL_ALU(5)

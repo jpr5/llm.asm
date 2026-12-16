@@ -39,8 +39,14 @@ PARAM_BASE = 0x160
 WARP = 32
 U32 = np.uint32
 MASK32 = 0xFFFFFFFF
-LAT = 4                 # fixed-latency results: cycles before a dependent may issue (ALU, FMA)
+LAT = int(os.environ.get("XEMU_LAT", 4))                 # fixed-latency results: cycles before a dependent may issue (ALU, FMA)
 LAT_SLOW = {"S_IMAD_WIDE_U32_I": 5, "S_IMAD_WIDE_U32_R": 5, "S_I2F_S32": 5, "S_IDP4A_S8": 5}
+# sm86 runs INT32 at half rate (one of the two FP32 datapaths): a dependent of
+# an integer-pipe result waits 6 cycles (upstream's stall for such chains);
+# XEMU_INT_LAT overrides
+INT_LAT = int(os.environ.get("XEMU_INT_LAT", 6))
+INT_OPS = ("S_IMAD", "S_IADD3", "S_ISUB", "S_LOP3", "S_SHF", "S_SHL", "S_IMIN", "S_IMAX", "S_SEL_R", "S_PRMT",
+           "S_I2F", "S_IDP4A", "S_POPC", "S_FLO", "S_F16_TO_F32", "S_F32_TO_F16")
 LAT_TC = 24             # IMMA / HMMA results
 LAT_PRED_BR = 13        # predicate -> branch / exit / memory guard / barrier
 LAT_PRED = 6            # predicate -> ALU guard or select
@@ -477,7 +483,7 @@ class Cta:
                 w.pend[r] = wr
                 w.ready.pop(r, None)
             else:
-                w.ready[r] = w.cycle + (LAT_TC if "MMA" in n else LAT_SLOW.get(n, LAT))
+                w.ready[r] = w.cycle + (LAT_TC if "MMA" in n else INT_LAT if n.startswith(INT_OPS) else LAT_SLOW.get(n, LAT))
         if pd is not None and pd != 7:
             w.pready[pd] = w.cycle
         if n.startswith(MEM_PREFIX) or "MMA" in n:

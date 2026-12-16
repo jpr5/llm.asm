@@ -58,9 +58,9 @@
     S_SHF_R_U32_I       173, R44, 1, CTRL_ALU(4)              ; wn
     ; first row of the warp: 64 cx + 32 wm + g; first B token: 32 cy + 16 wn + g
     S_IMAD_I            R47, R40, 64, R2, CTRL_ALU(1)
-    S_IMAD_I            R48, R41, 32, R2, CTRL_ALU(4)
-    S_IMAD_I            R47, 172, 32, R47, CTRL_ALU(1)        ; row of (mt 0, g)
-    S_IMAD_I            R48, 173, 16, R48, CTRL_ALU(4)        ; token of (nt 0, g)
+    S_IMAD_I            R48, R41, 32, R2, CTRL_ALU(5)
+    S_IMAD_I            R47, 172, 32, R47, CTRL_ALU(2)        ; row of (mt 0, g)
+    S_IMAD_I            R48, 173, 16, R48, CTRL_ALU(6)        ; token of (nt 0, g)
     S_IMAD_I            R49, R3, 8, RZ, CTRL_ALU(1)            ; 8 t
     S_MOV_C0            R50, 0x168, CTRL_ALU(1)
     S_MOV_C0            R51, 0x16c, CTRL_ALU(4)
@@ -158,11 +158,11 @@
     S_MOV_C0            R51, 0x164, CTRL_ALU(1)
     S_MOV_C0            R52, 0x194, CTRL_ALU(2)                ; add
     S_IMAD_I            R47, R40, 64, R2, CTRL_WAIT(3, 1)      ; row g of mt 0
-    S_IMAD_I            R48, R41, 32, RZ, CTRL_ALU(4)
-    S_IMAD_I            R47, 172, 32, R47, CTRL_ALU(1)
-    S_IMAD_I            R48, 173, 16, R48, CTRL_ALU(4)
+    S_IMAD_I            R48, R41, 32, RZ, CTRL_ALU(5)
+    S_IMAD_I            R47, 172, 32, R47, CTRL_ALU(2)
+    S_IMAD_I            R48, 173, 16, R48, CTRL_ALU(6)
     S_IMAD_I            R48, R3, 2, R48, CTRL_ALU(4)           ; token 2t of nt 0
-    S_ISETP_U32_I       CMP_NE, P3, R52, 0, CTRL_ALU(1)        ; add
+    S_ISETP_U32_I       CMP_NE, P3, R52, 0, CTRL_ALU(2)        ; add
     %assign _mt 0
     %rep 2
     %assign _nt 0
@@ -172,8 +172,8 @@
     %assign _o (8 * _mt + 4 * _nt + _i)
     ; token = R48 + 8 nt + (i & 1), row = R47 + 16 mt + 8 (i >> 1)
     S_IADD3_I           R54, R48, (8 * _nt + (_i & 1)), RZ, CTRL_ALU(4)
-    S_IADD3_I           R55, R47, (16 * _mt + 8 * (_i >> 1)), RZ, CTRL_ALU(1)
-    S_ISETP_U32_R       CMP_LT, P2, R54, R43, CTRL_ALU(4)
+    S_IADD3_I           R55, R47, (16 * _mt + 8 * (_i >> 1)), RZ, CTRL_ALU(2)
+    S_ISETP_U32_R       CMP_LT, P2, R54, R43, CTRL_ALU(5)
     S_IMAD_R            R55, R54, R42, R55, CTRL_ALU(6)        ; token ldy + row
     S_IMAD_WIDE_U32_I   R56, R55, 4, R50, CTRL_ALU(6)
     S_MOV_R             R58, RZ, CTRL_ALU(1)
@@ -272,9 +272,9 @@ k_x_mm_q80:
     %rep 4
     S_SHF_R_U32_I       (164 + _rr), (153 + 2 * _rr), (8 * %1), CTRL_ALU(1)
     %if %2 == 0
-    S_F16_TO_F32_H0     (168 + _rr), (152 + 2 * _rr), CTRL_ALU(4)
+    S_F16_TO_F32_H0     (168 + _rr), (152 + 2 * _rr), CTRL_ALU(5)
     %else
-    S_F16_TO_F32_H1     (168 + _rr), (152 + 2 * _rr), CTRL_ALU(4)
+    S_F16_TO_F32_H1     (168 + _rr), (152 + 2 * _rr), CTRL_ALU(5)
     %endif
     S_LOP3_I            (164 + _rr), (164 + _rr), 0xff, LOP3_AND, CTRL_ALU(6)
     S_I2F_S32           (164 + _rr), (164 + _rr), CTRL_ALU(6)
@@ -331,7 +331,7 @@ k_x_mm_q4k:
     %assign _a 0
     %rep 8
     %if _hb
-    S_SHF_R_U32_I       (32 + _a), (144 + _a), 4, CTRL_ALU(4)
+    S_SHF_R_U32_I       (32 + _a), (144 + _a), 4, CTRL_ALU(6)
     S_LOP3_I            (32 + _a), (32 + _a), 0x0f0f0f0f, LOP3_AND, CTRL_ALU(1)
     %else
     S_LOP3_I            (32 + _a), (144 + _a), 0x0f0f0f0f, LOP3_AND, CTRL_ALU(1)

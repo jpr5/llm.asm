@@ -14,6 +14,7 @@ against the CPU engine on a small file.
                       head over a large vocabulary: its first rows)
   --audit             the scoreboard / latency audit on the pack's kernels
                       (upstream's run without it)
+  --skip K1,K2        do not run launches of these kernels (name prefixes)
   -v                  each launch
 """
 import bisect
@@ -62,6 +63,7 @@ def main():
     max_ctas = opt("--max-ctas", 0)
     audit = "--audit" in sys.argv
     verbose = "-v" in sys.argv
+    skip = opt("--skip", "", str).split(",") if "--skip" in sys.argv else []
     syms = []
     for line in subprocess.run(["nm", engine], capture_output=True, text=True).stdout.split("\n"):
         p = line.split()
@@ -135,6 +137,10 @@ def main():
                     if out:
                         lg.tofile(out)
                     return 0
+            if any(name.startswith(x) for x in skip):
+                if verbose:
+                    print("      skip %s" % name, flush=True)
+                continue
             grid = (q[12], q[13] & 0xffff, q[14] & 0xffff)
             block = (q[18] >> 16) & 0xffff
             smem = q[17] & 0x3ffff

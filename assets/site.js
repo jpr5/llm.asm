@@ -103,8 +103,6 @@
     var rows = [].slice.call(fig.querySelectorAll(".again"));
     var verdict = fig.querySelector(".verdict");
     var said = verdict.textContent;
-    var btn = fig.querySelector(".replay");
-    var label = btn.querySelector(".replay-text");
     var still = window.matchMedia("(prefers-reduced-motion: reduce)");
     var steps = [], at = 0, timer = null, visible = false, played = false, running = false;
     var domains = fig.querySelector(".domains");
@@ -156,8 +154,6 @@
     function start() {
       halt();
       running = true;
-      btn.setAttribute("aria-disabled", "true");
-      label.textContent = "Replaying";
       rows.forEach(function (r) { state(r, "wait"); });
       state(verdict, "wait");
       steps = [];
@@ -186,12 +182,9 @@
         verdict.textContent = "";
         setTimeout(function () { verdict.textContent = said; }, 60);
       }
-      btn.removeAttribute("aria-disabled");
-      label.textContent = "Replay again";
     }
 
     fig.classList.add("live");
-    btn.hidden = false;
     if (domains) {
       domains.hidden = false;
       domains.addEventListener("focusin", function () { auto = false; });
@@ -203,17 +196,9 @@
           halt();
           running = false;
           rows.concat(verdict).forEach(function (el) { state(el, null); });
-          btn.removeAttribute("aria-disabled");
-          label.textContent = "Replay again";
         } else start();
       });
     }
-    btn.addEventListener("click", function () {
-      if (btn.getAttribute("aria-disabled") === "true") return;
-      auto = false;
-      played = true;
-      start();
-    });
     if (still.matches || !("IntersectionObserver" in window)) {
       rows.concat(verdict).forEach(function (el) { state(el, null); });
       played = true;

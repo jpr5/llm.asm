@@ -485,6 +485,4 @@ document.querySelectorAll('.field').forEach((host) => {
   };
   if (host.dataset.fieldNarrow) narrowAt(host).addEventListener('change', swap);
   darkScheme.addEventListener('change', swap);
-  // the nav's theme switch says when it has changed the page's theme
-  document.addEventListener('themechange', swap);
 });

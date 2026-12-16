@@ -3,8 +3,7 @@
    field's own ground (#13131c), so the hero's field and the page are one
    surface, with the gold-to-blue lanes the only colour in it besides ember.
 
-   It comes on with the system (prefers-color-scheme: dark) unless the nav's
-   switch has saved "light", or with the switch (data-theme="dark" on <html>).
+   It follows the system (prefers-color-scheme: dark); there is no switch.
    The two dark blocks below set the same tokens and must stay in step; the
    rules after them only read tokens, so they are written once. */
 
@@ -126,26 +125,9 @@
   .nav-menu[open] ul { box-shadow: 0 18px 40px -18px var(--shadow); }
 }
 
-/* the theme switch: a small round button at the end of the nav. Its circle is
-   half filled, the usual mark for light and dark; pressed means dark. */
 .top-end { display: flex; align-items: center; gap: clamp(0.8rem, 0.4rem + 1vw, 1.4rem); }
-.theme-switch {
-  flex: none; display: inline-grid; place-items: center; padding: 0;
-  color: var(--graphite); background: transparent; border: 1px solid var(--line-strong); border-radius: 50%; cursor: pointer;
-  transition: color 0.2s var(--ease), border-color 0.2s var(--ease);
-}
-.theme-switch[hidden] { display: none; }
-.theme-switch svg { width: 1.05rem; height: 1.05rem; transition: transform 0.4s var(--ease); }
-.theme-switch:hover { color: var(--ink); border-color: var(--ink); }
-.theme-switch[aria-pressed="true"] svg { transform: rotate(180deg); }
-@media (prefers-reduced-motion: reduce) { .theme-switch svg { transition: none; } }
-/* beside the Menu button it matches its height; beside the full row of links
-   (next4 opens the menu into one row from 1200px) it is a little smaller */
-.theme-switch { width: 2.75rem; height: 2.75rem; }
 @media (min-width: 1200px) {
-  .theme-switch { width: 2.4rem; height: 2.4rem; }
-  /* the switch needs about 3.5rem of the row: the links keep next4's
-     1200-1299px spacing at every width, and the long name stays out */
+  /* the links keep the 1200-1299px spacing at every width, and the long name stays out */
   .nav-menu > ul { gap: 1.15rem; }
   .nav-menu .nav-split { margin-left: 0.3rem; padding-left: 1.15rem; }
   .brand-long { display: none; }

@@ -206,7 +206,9 @@ Ahead in 11 of 12 and in aggregate for every model; Qwen3-4B decode is level
 (inside llama.cpp's own spread). Tried for it, A/B under the lock, four
 alternating rounds each: 2 or 8 rows per simdgroup (140, 145 against 151
 tok/s), 4 or 8 simdgroups per threadgroup (151, 145: no gain), the GEMV
-loops unrolled twice (144), unaligned 32-bit loads for Q6_K (no change).
+loops unrolled twice (144), unaligned 32-bit loads for Q6_K (no change),
+the normalized input staged in threadgroup memory as half (135: fewer
+threadgroups fit on a core).
 Earlier the same night, before the op-layer restructuring, a cooler machine
 gave 160-162 against llama.cpp's 152-153 for the same test.
 
@@ -250,6 +252,6 @@ launches.
 6. **Exact mode on Metal** is roadmap item 10.
 7. **Qwen3-4B decode** is level with llama.cpp, not ahead: the GEMVs stream
    the model file once per token in 6.6 ms (about 380 GB/s overall); next
-   to try: a Q4_K GEMV that stages the normalized input in threadgroup
-   memory once per threadgroup, and q/k/v and gate/up as one launch each
-   (stacked rows).
+   to try: q/k/v and gate/up as one launch each (stacked rows, one grid
+   instead of three and two), and a Q4_K GEMV with llama.cpp's
+   arithmetic order (masked 16-bit codes scaled once per sub-block).

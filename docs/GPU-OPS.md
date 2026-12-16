@@ -1,0 +1,300 @@
+# The GPU op layer
+
+TIE's GPU engine runs every model family it serves on one op layer: a family
+is data (a graph program), the op runtime runs any program, a kernel pack says
+which kernel serves each op on one ISA, and a backend encodes and submits the
+graphs on one kind of hardware. A new family is a new program, a new kernel a
+new pack row, a new GPU or backend a new encoder and pack; none of them edits
+the engine.
+
+| piece | where | knows |
+|---|---|---|
+| graph programs | `gpu/bm/families/<family>.ops`, compiled by `scripts/gpu/opc.py` into `.opb` | GGUF metadata keys, tensor names and types, the forward pass as op calls; never kernels or GPUs |
+| op runtime | `gpu/bm/ops/prog.asm` (runs a program), `graph.asm` (records graphs), `tok.asm` (tokenizers), `ops.inc` (the vocabulary) | ops, formats, layouts; picks rows from the pack; never a kernel's arguments |
+| kernel pack | `gpu/bm/packs/<isa>.asm` (+ `packs/<isa>/*.inc`) | one table per ISA: op x weight type x layout x B class x family (x condition, predicate) -> kernel and its argument writer; each weight type's device layout |
+| backend | encoder `gpu/bm/nvidia/qmd3.asm`; family adapter `gpu/bm/<family>/` through `gpu/bm/family.inc` / `bm_env` | launch descriptors, chains, submit, wait, memory |
+| host | `gpu/bm/engine.asm` (bare metal and the container's `tie-gpu`), `gpu/bm/linux/main.asm` (`tieops`, a Linux test harness on NVIDIA's driver) | the engine interface: chat template, requests, sampling |
+
+The runtime, the programs, the NVIDIA encoder and the sm86 pack link into one
+relocatable blob (`scripts/gpu/ops.sh`: `build/gpu/ops/tops.blob`), which
+`gpu/bm/engine.asm` loads below 2 GiB and calls through upstream's `bm_env`
+(GPU calls in) and `hal/llm_ops.inc` (reset, encode, piece, prefill, head,
+step, commit, info out). The same objects make `tieops` for a Linux GPU box.
+
+Apple's Metal backend implements the same interface on arm64 from the same
+`.opb` programs; its contract is in `OPLAYER-INTERFACE.md` beside the work
+trees (the C-ABI form of "Backends" below).
+
+## Ops
+
+One id, one meaning, over the B token rows of the graph being recorded
+(B = 1: a decode step). Operand slots: IN (A0), IN2 (A1), OUT (A2), A3..A7
+activations; W0 (`w`), W1, W2 weights; op parameters in AUX (`ops.inc`
+`OPA_*`, `ATA_*`, `NRA_*`, `CVA_*`, `DTA_*`, `GNA_*`).
+
+| id | op | semantics |
+|---|---|---|
+| 1 | `embed` | OUT[b] = row `ids[b]` of W0 (dequantized), K columns |
+| 2 | `norm` | OUT = rmsnorm(IN) * weight (eps); flag 1: only the last of the B rows |
+| 3 | `matmul` | OUT[b, 0..M) (+)= IN[b] W0^T (ADD), row stride LDY. Stacked: W1, W2 (rows M1, ..) continue W0's output columns (q|k|v) |
+| 4 | `rope_kv` | per-head q/k RMS norm (flag 1), RoPE on `rot` dims (static cos/sin tables or per-run angles), K and V stored to the layer's cache (flag 2: FP16), q written out (flag 8: q and its gate interleaved per head) |
+| 5 | `attention` | causal GQA of q over the cache up to each row's position; flag 16: OUT *= sigmoid(gate) |
+| 6 | `swiglu` | OUT = silu(IN) * IN2 (M, LDY) |
+| 7 | `argmax` | state.out_token = argmax of IN[0..M) |
+| 8 | `last_row` | OUT = IN[B-1] |
+| 9 | `quant` | runtime only: an activation's f32 rows into the form a consumer reads (`OP_QUANT` rows; also the load-time relayout of a derived weight layout) |
+| 10 | `conv_l2` | DeltaNet's causal conv (kernel 4, rolling state) + SiLU on q|k|v, q and k L2-normalized per head; outputs q (OUT), k (IN2), v (A3) |
+| 11 | `delta` | the gated delta rule over the recurrent state: q, k, v, alpha (A4), beta (A5); W0 A_log, W1 dt bias |
+| 12 | `gated_norm` | OUT = rmsnorm per head(IN) * W0 * silu(IN2) |
+| 13 | `ffn_glu` | OUT = silu(IN W0^T) * (IN W1^T); A3 a scratch of 2M per row |
+
+A pack may serve a pair of consecutive calls with one kernel (`PE_FUSE`: the
+row names the second op, its predicate sees both): the dense decode's
+`rope_kv` + `attention`, Qwen3.5's decode alpha+beta GEMV and prompt
+alpha|beta GEMM. The runtime holds a fusable call until the next one arrives.
+
+## Weights and activations
+
+Weight types are GGML's numbers (`WT_F32` 0, `F16` 1, `Q8_0` 8, `Q4_K` 12,
+`Q5_K` 13, `Q6_K` 14, `BF16` 30). A tensor's device layout is one of:
+
+- `LAY_PACK`: converted at upload to the pack's layout for its type
+  (`pack_layouts`: block elements, GGUF and device bytes, row alignment,
+  converter). sm86's dense rows read Q4_K with a header plane and Q6_K
+  repacked, as upstream's dense engine does.
+- `LAY_GGUF`: the file's bytes, the data region uploaded whole, in place.
+- a derived layout the pack makes on the GPU after the upload
+  (`pack_derive`; `LAY_Q8PLANAR`: Qwen3.5's Q8_0 alpha/beta as int8 planes
+  plus scales, upstream's `prepare_imma_weights`), run once as `OP_QUANT`
+  graphs on the weights.
+
+The program says which (`weights pack|gguf`).
+
+Activations are f32 rows unless a producer writes another form for the
+consumer that asked for it (`FMT_Q8_1`, `FMT_F16P`, `FMT_Q8`, `FMT_Q8S`,
+`FMT_Q8XS`). Format settling: the producers a pack may write in several
+forms (`pack_hold_ops`: norm, attention, swiglu, ffn_glu) are held until
+their consumer's row is chosen; the consumer's `PE_IN_FMT` then picks the
+producer's row that writes that form, or a chain of `OP_QUANT` conversion
+rows from a form it has (`FMT_Q8` -> `FMT_Q8S` is the dense IMMA GEMMs' block
+sums). One scratch per form; writing a form disowns the activation that held
+it. A held producer is emitted before any call that writes what it reads.
+
+## Graph programs
+
+A family's source (`gpu/bm/families/qwen3.ops`, `qwen35.ops`; syntax in
+`scripts/gpu/opc.py`) declares:
+
+- `family NAME ID`, `arch` (GGUF `general.architecture` values),
+  `tokenizer dense|qwen35`, `weights pack|gguf`, `flags` (llm_info),
+  `short "Name"`, `scratch E` (largest K of a matmul input).
+- scalars: `u32` / `f32 NAME = E` over `meta(@key)`, `meta_or(@key, E)`,
+  `rows(t)`, `cols(t)`, `has(t)`, arithmetic, `min`/`max`/`sqrt`, `c ? a : b`.
+- `context cap=E per_pos=E reserve=E`: positions, from free VRAM.
+- `tensor` / `ltensor NAME "gguf name"` (`%d`: the layer) `[optional]
+  [types T...]`: the GGUF types the program and its pack serve. A file with
+  another type, a missing tensor or an unknown architecture is not served
+  (`tie_ops_probe`), and the host may run another engine for it.
+- `act NAME E [rows]` (f32 scratch; `rows`: per token of a chunk), `view`,
+  `state NAME E [when E] [zero]` (per layer: KV caches, DeltaNet's conv and
+  recurrent state; `zero`: cleared at reset), `rope NAME static|angles`.
+- `graph forward` (the B rows of a chunk, or a decode step) and `graph head`
+  (last row -> logits -> token): op calls, `for L in E`, `if E ... else ...
+  end`. `B` is the graph's rows.
+
+`.opb` (little-endian): the magic `TIEOPG1\0`, then 35 u32 (version, family
+id, tokenizer, layout, then count / offset pairs of the string table,
+expressions, scalars, tensor declarations, tensor references, activations,
+states, RoPE tables, architectures, forward and head code with their lengths,
+context cap / per-position / reserve expressions, flags, short name, scratch
+expression, tensor type masks), sections 8-aligned. Expressions are RPN byte
+code (`E` in opc.py). Graph code is records: op (1, op id, n fields, then
+per field: OPA offset u16, kind u8, value u32 — an expression, activation,
+state, RoPE table or tensor reference), for (2, count expression, body
+length, body), if (3, condition, then and else lengths, bodies).
+
+## The runtime
+
+`tie_ops_entry(bm_env)`:
+
+1. index the GGUF; pick the program whose `arch` names the file's;
+   tokenizer; scalars.
+2. plan the tensors (types checked, layouts placed: the pack's in
+   declaration order, layer-major; GGUF's in place), size the context, upload,
+   derive layouts.
+3. allocate activations (`rows`: MAX_CHUNK = 512 rows), states, RoPE tables,
+   the forms the family's rows read (`pack_forms`), the state block.
+4. record the decode graph (forward(1) + head) for the current pack regime
+   (`pack_regime`: Qwen3.5's attention kernels change at position 1024); a
+   regime change records it again.
+5. fill `llm_ops`.
+
+`prefill(ids, n)`: chunks of at most 512 rows. A chunk is recorded at each
+run (its kernels and grids depend on B and the start position) into the
+encoder's dynamic graph: forward(B), plus head for the last chunk. The
+state block is written first, so the encoder may submit the chunk's first
+launches as a segment of their own while the host records the rest
+(`enc_maybe_split`, 24 launches; the rest waits for it): the host's
+recording, about 0.6 us a launch, hides behind the GPU. A
+one-token call is a decode step; a one-token tail after other chunks is a
+decode step or a B = 1 chunk graph as the pack says (`pack_tail_batch`: the
+dense engine runs its chunk graph). `step(token)` runs the regime's decode
+graph. The host writes only the state block (token, position, B and what
+the family's kernels read: `pack_state`) and, for RoPE `angles` tables, the
+rows of the chunk's positions (an x87 copy of upstream qwen35's, 1024
+positions cached).
+
+Interpreting a call: fields are evaluated (weights resolve to device VA,
+type, stride, layout, M and K; activations to handles), `OPA_ROWS` = B, and
+`ops_record` selects the row: first in table order whose op, weight type,
+layout, mode, B class, family, condition and predicate match. Adjacent
+stacked matmuls of one type merge into one call (q|k, gate|up) when their
+rows are adjacent in device memory.
+
+## Kernel packs
+
+A pack row (`ops.inc` `PE_*`, 96 bytes): op, weight type, input form, output
+forms, mode (fast / exact), condition on M/K, kernel (an address in a code
+image the encoder uploads), registers, shared memory, block, launch slots,
+argument writer, per-chunk shape function, predicate, fused op, layout, B
+class (one / many), family (0: any; else the family whose reference engine's
+numerics the row reproduces), carveout and prefetch. Its argument writer
+fills the launch's constant bank and grid from the call (VAs resolved) and
+the run context (`OC_*`: state block, scratch forms, SM count, chunk). A row
+may emit more launches than one (`q_new`: a GEMM and its stream-K fixup,
+the FFN's GEMM and SwiGLU).
+
+sm86 today:
+
+- dense family (Qwen3): upstream's dense image (decode GEMVs from Track G3,
+  fused decode attention, prompt GEMMs as int8 IMMA on the repacked Q4_K /
+  Q6_K rows with block sums and stream-K, the dense engine's
+  `pack_prefill_gemm_tab`), the FP16 HMMA GEMMs as the fallback for shapes
+  the IMMA tiles do not take.
+- Qwen3.5: upstream qwen35's kernels (`packs/sm86/qwen35_rows.inc`,
+  `qwen35_args.inc`): its decode GEMVs (Q4_K/Q5_K grouped, Q6_K, Q8_0
+  planar), the GGUF-block IMMA GEMMs with stream-K, the gate|up GEMM + SwiGLU
+  quantizer, conv, delta (prefill gates + chunked rule, decode), gated norm,
+  RoPE, flash / prefill / striped / vector attention, argmax.
+
+A new ISA (sm89, sm120) is a new pack file with its own table and layouts;
+rows of a pack can be added or reordered without touching a program.
+
+## Backends
+
+What an encoder gives the runtime (NVIDIA: `qmd3.asm`):
+
+| call | does |
+|---|---|
+| `enc_init(staging)` | the control page and the launch-slot pool |
+| `enc_upload_code()` | the code images to device memory; `enc_kernel_va(cpu address)` -> device address |
+| `enc_reset()` | the persistent graphs recorded again from the pool's start |
+| `enc_begin(graph, kind, dynamic)` | a graph: persistent (decode, kept) or dynamic (a chunk, rewritten per run) |
+| `enc_slot(n)` | n launch slots (descriptor + constant bank) of the graph |
+| `ops_qmd` / `ops_qmd_x` | a slot's descriptor for a kernel (registers, shared memory, threads, carveout, prefetch) |
+| `enc_end()` | the graph closed: launches chained in order, the tail signals completion |
+| `enc_submit(graph)` / `enc_run(graph)` | one submit (caches invalidated as the graph needs; after a wait for idle when a segment of it is in flight); `enc_run` also waits |
+| `enc_maybe_split()` | (called after each recorded row) a dynamic graph's first launches go to the GPU as a segment of their own |
+| `enc_flush()` | every cache invalidated after code uploads |
+
+and the family adapter (`bm_env`): allocate (VRAM, system, CPU-mapped),
+copy, submit, wait, fill a launch descriptor, free VRAM. A pack's argument
+writers are the only code that knows a kernel's constant-bank layout; the
+encoder knows only descriptors and chains.
+
+A new GPU family (Blackwell GB20x) is a new adapter and, if its ISA differs,
+a new pack; a new backend (Metal) is a new encoder, pack and host, and runs
+the same programs.
+
+## The engine
+
+`gpu/bm/engine.asm` loads the op runtime's blob and asks `tie_ops_probe`
+whether a program serves the GGUF (architecture, every tensor present, types
+in the program's lists, layouts in the pack). If none does, the same memory
+takes upstream's bare-metal Qwen3.5 engine (`00-engine/baremetal/qwen35`),
+which serves the Qwen3.5 files the op runtime does not yet: `qwen35moe`, and
+Q8_0 / F16 / BF16 / IQ4_XS projections. Sampling above temperature 0 reads
+the logits from either blob (`logits_va`, `vocab`; the build passes each
+blob's symbol offsets).
+
+## Verification
+
+`scripts/gpu/trace/` records an engine's launch stream without a GPU:
+`link.sh ops|qwen35|dense OUT` links the op runtime, upstream's Qwen3.5
+engine or upstream's dense engine against `trace_nvrm.asm` (a fake NVRM:
+host memory at fixed addresses, every allocation, copy, submit and launch
+recorded, launch descriptors walked along their chain) and `cmp.py`
+compares two traces launch by launch: kernel, grid, block, registers, shared
+memory, carveout, prefetch, every constant-bank dword, pointers mapped one
+to one between the traces (weights by offset). Synthetic GGUFs (a real
+file's header, any tensor bytes) trace the same as the real files. A
+trace does not check buffer sizes: the first A10G run of the op layer
+faulted (Xid 31, a write past the end of the IMMA GEMMs' block-sum
+buffer, sized for 4 bytes a 32-block where the kernels write 16 bytes a
+64-block) for prompts over about 200 tokens, which no trace could show.
+`TIE_ALLOC_LOG=1 tieops ...` lists every GPU allocation to map such a
+fault address.
+
+What moved, and the evidence (traces on Qwen3.5-4B and Qwen3-4B Q4_K_M
+headers):
+
+- Qwen3.5 (was upstream's qwen35 engine as its own blob): prompts of 1 to
+  1030 tokens (small-B GEMVs, IMMA tiles and stream-K, flash vs prefill
+  attention, 512-row chunks, one-token tails, decode past position 1024),
+  Unsloth's type mix (Q5_K qkv, Q8_0 alpha/beta) and llama-quantize's
+  (Q4_K/Q6_K qkv, Q4_K alpha/beta: the alpha|beta GEMM): the same
+  launches with the same arguments, load-time relayouts included; the only
+  differences are arguments upstream leaves stale and does not read.
+- Qwen3 dense (was the op layer's first program, `families/qwen3.asm`):
+  prompt chunks the same launches as upstream's dense engine with FP16 KV
+  (`asm-llm-gpu --kv-fp16`: IMMA GEMMs, block sums, stream-K fixups, the B
+  = 1 tail chunk); decode the same kernels, with gate and up as one GEMV
+  (one launch per layer fewer, each row computed as before).
+
+### On an A10G (December 16, 2026)
+
+AWS g5.xlarge (A10G, 24 GB), NVIDIA's driver; the op layer's `tieops`
+against the engines it replaces (`qwen35` and `asm-llm-gpu --kv-fp16` built
+from fork main, and main's `tieq3`, the op layer's first form) and llama.cpp
+467be7e23 (`llama-bench`, CUDA, `-p 512 -n 128 -r 3`, the better of flash
+attention on and off: on, for every model). Prompt: 512 tokens; decode: 128
+tokens from an empty context; mean of 3 runs. Files: Qwen3.5-4B Q4_K_M
+(Unsloth), Qwen3-4B, 8B and 14B Q4_K_M.
+
+| model | prompt tok/s: op layer / before / llama.cpp | decode tok/s: op layer / before / llama.cpp |
+|---|---|---|
+| Qwen3.5-4B | 6,539 / 6,528 (`qwen35`) / 6,305 | 143.04 / 143.11 / 139.82 |
+| Qwen3-4B | 7,776 / 6,726 (`tieq3`) / 7,131 | 164.53 / 155.63 / 149.31 |
+| Qwen3-8B | 4,398 / 3,635 / 4,195 | 100.09 / 96.75 / 93.01 |
+| Qwen3-14B | 2,497 / 2,109 / 2,474 | 56.63 / 55.45 (1 run) / 52.43 |
+
+Upstream's dense engine (`asm-llm-gpu --kv-fp16`, prompt without the LM
+head) reads the same prompts at 7,754, 4,420 and 2,504 tok/s: the op layer
+runs its prompt kernels. Splitting a chunk's graph (`TIE_SPLIT=0` turns it
+off) is worth 0.6 to 1% of prompt time. Qwen3.5's decode is 0.05% slower
+than `qwen35`'s (894.8 against 894.4 ms for 128 tokens, every run).
+
+Output, 4 prompts of 12 to 1,517 tokens, 64 generated: Qwen3.5-4B
+(Unsloth's; the llama-quantize mix in an earlier run) the same text as
+`qwen35` up to the end-of-sequence token, where `tieops` stops (8 to 92
+bytes). Qwen3-4B: the same 64 ids as `asm-llm-gpu --kv-fp16` (the engine
+whose prompt kernels the op layer now runs) on all 4 prompts. Qwen3-8B: the
+same on the two short prompts; on the two long ones (921 and 1,489 tokens)
+`asm-llm-gpu`'s ids part from the op layer's, while the op layer's equal
+`tieq3`'s on the longest: a decode difference between the two engines that
+was there before this change. `tieq3` and the op layer's first commit
+give the same ids on every prompt.
+
+## Next (roadmap item 8)
+
+- Qwen2.5, Llama 3.x, Mistral, Granite dense, Phi: programs on the dense
+  ops. Rows to add to sm86: attention with q/k/v bias (`ATF_BIAS`), no q/k
+  norm, partial rotary (`rot`), sliding window, tied or untied heads, Q8_0 /
+  F16 projections; Granite's scalar multipliers (an op parameter or a
+  `scale` op); Phi's fused qkv and gate|up (stacked matmul views).
+- embeddings and the reranker: a pooled head graph (mean / last-token /
+  CLS) and an `l2norm` op; the reranker's score head.
+- Qwen3.5 mixture-of-experts: routing, top-k and grouped expert GEMMs as
+  ops (upstream qwen35-moe's kernels), so upstream's engine can leave the
+  image.
+- dense family rows with `PE_FAM` 0 once a second dense family shares them.

@@ -1109,6 +1109,22 @@ Qwen3-0.6B and 1.7B: `il16sdot` 95 / 261 / 321 / 320 and 34.5 / 99 / 118 /
 128 tok/s at 1 / 4 / 8 / 12 threads against 89 / 221 / 290 / 324 and 28.1 /
 79 / 112 / 124 for `r2pf512`. Change a row, not the code, when new measurements disagree.
 
+The NVIDIA GB10 (DGX Spark) has 10 Cortex-X925 and 10 Cortex-A725 cores on
+one memory node; sysfs gives cpu0's MIDR, an A725's, whatever the process's
+affinity. Without a row it took `r2pf512` + `q4r1`, and exact mode then read a
+Q4_K prompt chunk through `q8b_plain`, one token at a time on the file's rows,
+while `--fast` had `q4kpm`: on a tester's GB10 (v0.7.2, Qwen3-4B Q4_K_M, 10
+X925 cores) exact prompts ran at 142 tok/s against 269 with `--fast`, and
+decode at 37.1 against llama.cpp's 38.6. Both core types now have rows with
+`il8mmla` + `q4il` at every thread count, the choice of every other i8mm chip
+on one node, so exact prompt chunks run `q4cm` and `--fast` ones `q4kb`
+whichever core sysfs shows, and T6 = 4 ("Kernel selection for Q4"): decode
+at 10 cores is bound by memory there, and `q4il`'s Q6_K copy would read more
+bytes per token than the fallback did. No GB10 was reachable for the change: on a
+Graviton5 (c9g.4xlarge, one node; Neoverse V3 is a Cortex-X4-class core, the
+nearest to the X925 to rent) with the two MIDRs given by `--midr`, the numbers
+are in [BENCHMARKS.md](../docs/BENCHMARKS.md#nvidia-gb10-and-graviton5-the-kernels-of-cortex-x925-and-cortex-a725-december-16-2026).
+
 CLI (fast default build only): `--kernel <name>` forces a kernel (unknown
 name: message listing the names, exit 1); `--midr <hex>` replaces the sysfs
 value (a test hook for the table). Matrices with 4-bit weights have their own

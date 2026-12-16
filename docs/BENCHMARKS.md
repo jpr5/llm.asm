@@ -4,6 +4,53 @@ Decode throughput in tok/s, this engine / llama.cpp, Q8_0 unless a section says 
 
 This engine alone: [Time to first response (TTFR)](#time-to-first-response-ttfr) per Graviton generation, and [Thread count and instance size](#thread-count-and-instance-size) on Graviton4 and Graviton5.
 
+## NVIDIA GB10 and Graviton5: the kernels of Cortex-X925 and Cortex-A725, December 16, 2026
+
+A tester's DGX Spark (GB10: 10 Cortex-X925 and 10 Cortex-A725 cores, one memory node), v0.7.2's engine against llama.cpp b13304 (CPU build, `-DGGML_NATIVE=ON`, no OpenMP), Qwen3-4B Q4_K_M, a 510-token prompt (llama.cpp 512) and 128 tokens written, median of 2 rounds, December 15:
+
+| threads (cores) | exact prompt | `--fast` prompt | llama.cpp prompt | exact decode | `--fast` decode | llama.cpp decode |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 (X925) | 15.8 | 31.3 | 8.0 | 6.98 | 6.99 | 6.18 |
+| 10 (the X925s) | 142.0 | 268.6 | 70.5 | 37.12 | 36.77 | 38.64 |
+| 20 (all) | 137.5 | 252.6 | 90.6 | 39.50 | 39.88 | 34.76 |
+
+The engine had no row for either core (its cpu line: `Arm (0x41/0xd87) ... kernels r2pf512 + q4r1 (fallback: chip not recognized)`; sysfs gives cpu0's MIDR, an A725's, whatever the affinity), so exact mode read Q4_K prompt chunks one token at a time on the file's rows, at 0.53 of `--fast`, against the 10 to 15% exact mode may cost; and decode on the X925s was 4% behind llama.cpp. Both cores now have rows: `il8mmla` + `q4il` at every thread count ([aarch64/DESIGN.md](../aarch64/DESIGN.md#run-time-kernel-selection-q8_variantrt-the-default-fast-build)).
+
+No GB10 could be reached for the change. The nearest core to rent is Graviton5's Neoverse V3 (a Cortex-X4-class core, one generation before the X925): a c9g.4xlarge (16 cores, one memory node), the GB10's MIDRs given with `--midr`, everything pinned with `taskset` to cores 0-9 (10 threads) or 0 (1 thread), fork main 4f647ca5 ("before", `--midr 0x410fd871`: the GB10's fallback) against this change, llama.cpp b13304 built as on the GB10, the same prompts, prompt tok/s, median of 3 interleaved rounds (rounds within 1% of each other):
+
+| model, threads | exact before / after | `--fast` before / after | exact / `--fast`, before / after | llama.cpp |
+|---|---:|---:|---:|---:|
+| Qwen3-4B Q4_K_M, 10 | 93.0 / 253.8 | 185.9 / 271.8 | 0.50 / 0.93 | 93.1 |
+| Qwen3-8B Q4_K_M, 10 | 49.6 / 143.7 | 100.5 / 153.0 | 0.49 / 0.94 | 64.6 |
+| Qwen3-4B Q4_K_M, 1 | 9.5 / 26.4 | 19.0 / 28.9 | 0.50 / 0.91 | 10.9 |
+
+With the A725's MIDR (`0x410fd871`) the rows are the X925's: 254.2 / 273.5 at 10 threads. Exact-mode logits md5 of Qwen3-4B and 8B Q4_K_M (`6e143fd2`, `6cb8bbda`) are the published ones at 1, 3, 10 and 16 threads with either MIDR, before and after.
+
+Decode needed one more change. `q4il` reads Q6_K matrices as a 4-row int8 copy (274 bytes per 256 weights against the file's 210), and a decode bound by memory pays for the extra bytes: Qwen3-4B Q4_K_M has about 880M Q6_K weights, so the copy adds about 220 MB to every token's reads. On the GB10, v0.7.2 decoded at 10 cores at about 100 GB/s (2.71 GB a token at 37.1 tok/s), close to the 106 GB/s a copy loop gets on those cores, so the bytes decide. A row's T6 column now keeps `q4il`'s Q6_K matrices on the file's rows (`q6v_range`, the same output bytes) above T6 threads; the GB10 rows have T6 = 4 ([aarch64/DESIGN.md](../aarch64/DESIGN.md#kernel-selection-for-q4)). Peak RSS of Qwen3-4B at 10 threads: 3.26 GB against 3.47 GB with the copy.
+
+The c9g.4xlarge's memory bandwidth changed from round to round (llama.cpp's own decode spread 25 to 53 tok/s on one setting), so decode is given as the median of per-round ratios over 9 interleaved rounds, exact mode, 128 tokens written, with how many rounds were above 1. "Copy" is the same kernels with the Q6_K copy (`--midr 0x410fd841 --q4-kernel q4il`), what the GB10 rows would do without T6:
+
+| model, threads | GB10 rows, file rows / copy | GB10 rows / llama.cpp | copy / llama.cpp | GB10 fallback before / llama.cpp |
+|---|---:|---:|---:|---:|
+| Qwen3-4B Q4_K_M, 10 | 1.14 (9 of 9) | 1.05 (8 of 9) | 0.91 (2 of 9) | 0.95 (3 of 9) |
+| Qwen3-4B Q4_K_M, 16 | 1.08 (7 of 9) | 1.08 (7 of 9) | 0.95 (3 of 9) | 0.98 (3 of 9) |
+| Qwen3-8B Q4_K_M, 10 | 1.04 (5 of 9) | 1.01 (5 of 9) | 0.96 (4 of 9) | 0.99 (3 of 9) |
+
+Medians of the raw tok/s in the same rounds, Qwen3-4B at 10 threads: 48.2 (GB10 rows), 36.8 (copy), 42.4 (before), 44.9 (llama.cpp). At one thread, where decode is bound by arithmetic, the GB10 rows (still on the copy there) decoded at 8.5 against 6.6 before and 7.2 for llama.cpp (medians of 3). Whether the GB10 itself now leads llama.cpp at 10 cores is not measured: on the X925s decode is closer to the memory's limit than on this machine, which favours the file's rows further; a second run on the tester's GB10 is pending.
+
+The same runs showed Graviton5's own row behind: it took `q4r1` above 8 threads, which costs exact prompts the same way (on the c9g.4xlarge at 16 threads, Qwen3-4B: exact prompt 157.6 against 385.7 with `q4il` and llama.cpp's 158.7). Its decode lead at 32 threads on two NUMA nodes ([below](#graviton5-with-llamacpp-interleaved)) came from the Q6_K matrices read as the file has them. The row is now `q4il` at every thread count with T6 = 8. One c9g.16xlarge (64 cores, two NUMA nodes), the engine's own NUMA placement, llama.cpp b13304 under `numactl --interleave=all`, 3 interleaved rounds, median tok/s (rounds within 3%, up to 8% at 64 threads); "q4r1" is the old row, "q4il" the new one without T6 (`--q4-kernel q4il`, the Q6_K copy), "q4il, T6" the new one (measured through the GB10 row, `--midr 0x410fd851`, the same kernels above 8 threads); exact mode unless marked:
+
+| model, threads | prompt: q4r1 / q4il / llama.cpp | `--fast` prompt: q4r1 / q4il | decode: q4r1 / q4il / q4il, T6 / llama.cpp |
+|---|---:|---:|---:|
+| Qwen3-4B Q4_K_M, 16 | 160.7 / 415.8 / 164.3 | 345.4 / 446.8 | 77.6 / 96.3 / 97.2 / 81.0 |
+| Qwen3-4B Q4_K_M, 32 | 312.8 / 760.5 / 308.4 | 654.4 / 821.1 | 104.7 / 98.9 / 106.2 / 96.1 |
+| Qwen3-4B Q4_K_M, 64 | 573.6 / 1236.1 / 581.0 | 1118.2 / 1295.5 | 103.9 / 97.9 / 105.4 / 87.1 |
+| Qwen3-1.7B Q4_K_M, 16 | 407.9 / 1035.8 / 413.5 | 859.2 / 1116.1 | 179.4 / 206.4 / 209.1 / 163.8 |
+| Qwen3-1.7B Q4_K_M, 32 | 787.0 / 1876.7 / 808.2 | 1596.3 / 2014.6 | 233.9 / 208.8 / 241.1 / 186.5 |
+| Qwen3-1.7B Q4_K_M, 64 | 1385.2 / 2810.0 / 1059.2 | 2396.5 / 2818.3 | 224.0 / 208.3 / 228.9 / 156.0 |
+
+So with the old row exact prompts at 16 to 64 threads were 0.97 to 1.31x llama.cpp (behind at four of the six points) and 0.39 to 0.49 of `q4il`'s, exact mode cost 42 to 54% against `--fast`, and at 16 threads Qwen3-4B decoded behind llama.cpp too (77.6 against 81.0). With the new row exact prompts are 2.1 to 2.7x llama.cpp, exact mode costs 0 to 7% against `--fast`, and decode is the fastest of the three at every point. The new row itself (MIDR from sysfs, 2 more rounds): Qwen3-4B exact prompts 413 to 415, 763 to 766 and 1,170 to 1,239 tok/s and decode 96.4 to 98.0, 105.6 to 106.2 and 105.1 at 16, 32 and 64 threads, as in the table's last decode column. Exact logits md5 of Qwen3-4B Q4_K_M with the new row from sysfs at 1, 8, 9, 16, 32 and 64 threads on this machine: `6e143fd2`, the published one. Unsloth's `Qwen3-1.7B-Q4_K_M.gguf` (main branch on December 16, 2026, sha256 `b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897`).
+
 ## Qwen3-Next-80B-A3B, December 2026
 
 Unsloth's Q4_K_M file (48.5 GB), 16 threads, a 492-token prompt (`scripts/bench/prompt.txt`) and 64 tokens written after it in one run; llama.cpp b12855 `llama-bench -p 492` and `-n 64 -d 492` on the same instance. Median of 2 interleaved rounds, tok/s, TIE / llama.cpp; A/A (TIE's second run in each round) within 1.1%.
@@ -1244,7 +1291,7 @@ Qwen3-4B, Graviton5, llama.cpp interleaved:
 | 32 | 53.0 | 86.7 | 88.7 | 90.0 | 78.5 | 85.8 | 56.6 |
 | 64 | 51.2 | 86.7 | 86.5 | 80.2 | 73.0 | 77.9 | 53.8 |
 
-In both Graviton5 sweeps the engine's Q4 table selected `q4r1` from 5 threads up. The shipped table selects `q4il` up to 8 threads, from these runs: at 8 threads on Qwen3-1.7B, forced `q4il` gives 126.1 tok/s for Q4_K against 98.1 for `q4r1`. The 8-thread Graviton5 figures here are therefore those of the slower kernel.
+In both Graviton5 sweeps the engine's Q4 table selected `q4r1` from 5 threads up. The shipped table selects `q4il` up to 8 threads, from these runs: at 8 threads on Qwen3-1.7B, forced `q4il` gives 126.1 tok/s for Q4_K against 98.1 for `q4r1`. The 8-thread Graviton5 figures here are therefore those of the slower kernel. Since December 16, 2026 the table selects `q4il` at every thread count, with the file's Q6_K rows above 8 threads ([above](#nvidia-gb10-and-graviton5-the-kernels-of-cortex-x925-and-cortex-a725-december-16-2026)); the 16- to 64-thread figures here are of `q4r1`.
 
 Best thread count of each side, tok/s (threads). Graviton2 to Graviton4 from the main sweep, Graviton5 from the interleaved one (8 to 64 threads):
 
@@ -2417,7 +2464,8 @@ At the automatic count (16) on the `.4xlarge` machines, before / after, empty an
   - Decode with an empty context at 8 threads, 0.97 to 0.995x: c7i Qwen3-0.6B (both modes), Qwen3-1.7B `--exact`, SmolLM2-1.7B; c8g SmolLM2-1.7B `--exact`; c7g Phi-4-mini and Qwen3-8B Q8_0 `--exact` (Qwen3-8B 19.4 against 20.0 tok/s; `--fast` 20.4). The engine's decode rows here are the average of 64 tokens after one, llama.cpp's of 32 from an empty cache.
   - Graviton2 `--fast` at 8 threads and 2,048 tokens: Qwen2.5-0.5B 0.98x, SmolLM2-1.7B, Llama-3.2-1B and Granite 3.1 2B 0.99x; Granite 3.1 8B and Qwen3-8B (0.97 to 0.99x before the widening) not measured again.
   - c7i Qwen3.5-2B Q8_0 at 8 threads after 2,048 tokens: 0.98 to 0.99x (its attention layers keep a float32 cache).
-- In the Q4 sweeps: Qwen3-4B with Q8_0 on Graviton5 at every thread count from 8 up when llama.cpp is interleaved, and a few 4-bit points, all listed [above](#graviton5-with-llamacpp-interleaved).
+- In the Q4 sweeps: Qwen3-4B with Q8_0 on Graviton5 at every thread count from 8 up when llama.cpp is interleaved, and a few 4-bit points, all listed [above](#graviton5-with-llamacpp-interleaved). The 4-bit points were taken with `q4r1` above 4 threads; with the December 16 row (`q4il`, the file's Q6_K rows above 8 threads) Qwen3-4B and 1.7B Q4_K_M decode ahead of llama.cpp at 16, 32 and 64 threads on a c9g.16xlarge ([above](#nvidia-gb10-and-graviton5-the-kernels-of-cortex-x925-and-cortex-a725-december-16-2026)); 8 threads were not measured again.
+- NVIDIA GB10 (DGX Spark), the 10 Cortex-X925 cores, v0.7.2: decode 37.1 against 38.6 tok/s, from a CPU the kernel table did not know. The new rows were measured on Graviton5 with the GB10's MIDRs, not on a GB10 ([above](#nvidia-gb10-and-graviton5-the-kernels-of-cortex-x925-and-cortex-a725-december-16-2026)).
 - Two one-thread points on Graviton, about 1% (above). One-thread results differ by a few percent between instances of the same type, so treat one thread as a tie.
 - Qwen3-32B writing on a 48-vCPU Graviton4 (c8g.12xlarge) from 44 threads: 0.95 to 0.99× with Q4_K_M, 0.99× with Q8_0 at 48; best thread count against best, 0.99× ([above](#qwen3-14b-and-32b-with-q4_k_m-and-qwen3-32b-on-48-vcpus)). The engine reads about 9% more bytes per token on that file.
 - x86 from 8 threads up is a tie on all three models (the x86 engine is upstream's, with a worker mode added).

@@ -2,9 +2,10 @@
 (function () {
   "use strict";
 
-  // Nav: a <details> menu on small screens, always open from 900px up.
+  // Nav: a <details> menu below 1200px, where the ten links don't fit on one
+  // line beside the brand; always open from 1200px up. Keep in step with site.css.
   var menu = document.querySelector(".nav-menu");
-  var wide = window.matchMedia("(min-width: 900px)");
+  var wide = window.matchMedia("(min-width: 1200px)");
   function syncMenu() { if (menu) menu.open = wide.matches; }
   syncMenu();
   if (wide.addEventListener) wide.addEventListener("change", syncMenu);

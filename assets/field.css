@@ -55,3 +55,13 @@
   -webkit-mask-image: linear-gradient(to bottom, transparent 30%, #000 85%);
   mask-image: linear-gradient(to bottom, transparent 30%, #000 85%);
 }
+
+/* the floor fades out at the bottom of the hero, into the band below, as the
+   original homepage's field did, instead of ending at a hard edge */
+@media (min-width: 1000px) {
+  .hero-floor { background: linear-gradient(to bottom, var(--paper) 74%, var(--band) 100%); }
+  .hero-ground {
+    -webkit-mask-image: linear-gradient(to bottom, #000 74%, transparent 100%);
+    mask-image: linear-gradient(to bottom, #000 74%, transparent 100%);
+  }
+}

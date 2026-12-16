@@ -286,7 +286,6 @@ gcloud compute instances create tie --zone us-central1-a --machine-type c4a-stan
     </figure>
     <ul class="ruled side-facts">
       <li><strong>15.5–22.5 s</strong> <span>from a fresh instance to the first answer, booting the bare-metal image, against 50 s for the same engine on Linux. AWS c7g.xlarge.</span></li>
-      <li><strong>398 tokens a second</strong> <span>at the top end, against 338 for llama.cpp. Qwen3-0.6B with 4-bit weights, Graviton5 c9g.16xlarge, 16 threads.</span></li>
       <li><strong>±0.5%</strong> <span>of llama.cpp's perplexity on nine Qwen3 and Qwen3.5 files: the speed isn't bought with worse answers.</span></li>
     </ul>
     <p class="more"><a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md">Every benchmark, with machines and commands</a></p>

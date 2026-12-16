@@ -148,9 +148,13 @@
 // at 1, 8 and 32 threads (real Qwen3-1.7B, Q4_0 and Q4_K) on Graviton2-5.
 // q4il is faster at 1 and 8 threads on all four; at 32 threads the two are
 // level on Graviton2-4 and q4r1 is faster on Graviton5 (two NUMA nodes).
-// Nothing was measured between 8 and 32 threads, so the Graviton5 threshold
-// is the last point where q4il is ahead (8) and the Graviton2 one stays at
-// the Q8 threshold. Apple: q4il is the faster kernel on an M5 at 1-12 threads.
+// The Graviton2 threshold stays at the Q8 one. Graviton5 had q4r1 above 8
+// threads until December 16, 2026; that lead came from q4r1's Q6_K matrices
+// on the file's rows, and q4r1 costs exact prompts their q4cm chunks (one
+// token at a time through q8b_plain: 0.4-0.5 of q4il's prompt speed on a
+// c9g.4xlarge at 10-16 threads and a c9g.16xlarge at 16-64), so the row is
+// q4il with T6 = 8 (DESIGN.md "Kernel selection for Q4").
+// Apple: q4il is the faster kernel on an M5 at 1-12 threads.
 // Qualcomm Oryon (Snapdragon 8 Elite, MIDR 0x514F0014 / 0x513F0014): il8mmla
 // with q4il, from a user report (issue #3): Qwen3-0.6B Q4_K_M, 4 threads,
 // 600-token prompt, exact mode, prompt 245 -> 542 tok/s against r2pf512 +
@@ -192,7 +196,7 @@ q8_sel_tab:
         Q8SEL   0x41, 0xd0c, 16, Q8K_IL4SDOT, Q8K_R1LEGACY, 16, Q4K_IL, Q4K_R1   // Neoverse N1 (Graviton2, Ampere Altra): il4sdot, q4il <= 16 threads
         Q8SEL   0x41, 0xd40, 64, Q8K_IL16SDOT, Q8K_IL16SDOT, 64, Q4K_IL, Q4K_IL  // Neoverse V1 (Graviton3): il16sdot, q4il
         Q8SEL   0x41, 0xd4f,  8, Q8K_IL16SDOT, Q8K_IL8MMLA, 64, Q4K_IL, Q4K_IL   // Neoverse V2 (Graviton4): il16sdot <= 8 threads; q4il
-        Q8SEL   0x41, 0xd84, 64, Q8K_IL8MMLA, Q8K_IL8MMLA,   8, Q4K_IL, Q4K_R1   // Neoverse V3 (Graviton5): il8mmla, q4il <= 8 threads
+        Q8SEL   0x41, 0xd84, 64, Q8K_IL8MMLA, Q8K_IL8MMLA,  64, Q4K_IL, Q4K_IL, 8 // Neoverse V3 (Graviton5): il8mmla, q4il; Q6_K file rows > 8 threads
         Q8SEL   0x41, 0xd85, 64, Q8K_IL8MMLA, Q8K_IL8MMLA,  64, Q4K_IL, Q4K_IL, 4 // Cortex-X925 (NVIDIA GB10 big cores): il8mmla, q4il; Q6_K file rows > 4 threads
         Q8SEL   0x41, 0xd87, 64, Q8K_IL8MMLA, Q8K_IL8MMLA,  64, Q4K_IL, Q4K_IL, 4 // Cortex-A725 (GB10 small cores, its cpu0): as X925
         Q8SEL   0x61, Q8_SEL_ANY, 64, Q8K_IL16SDOT, Q8K_IL16SDOT, 64, Q4K_IL, Q4K_IL // Apple: il16sdot, q4il

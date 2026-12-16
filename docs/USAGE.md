@@ -117,7 +117,7 @@ The fast build picks its matmul kernel at startup from the CPU (MIDR_EL1, read f
 | Neoverse N1 | Graviton2, Azure Ampere Altra (Dpsv5) | `il4sdot` up to 16 threads, `r1legacy` above | `q4il` up to 16 threads, `q4r1` above |
 | Neoverse V1 | Graviton3 | `il16sdot` | `q4il` |
 | Neoverse V2 | Graviton4 | `il16sdot` up to 8 threads, `il8mmla` above | `q4il` |
-| Neoverse V3 | Graviton5 | `il8mmla` | `q4il` up to 8 threads, `q4r1` above |
+| Neoverse V3 | Graviton5 | `il8mmla` | `q4il` |
 | Cortex-X925, Cortex-A725 | - (NVIDIA GB10, DGX Spark) | `il8mmla` | `q4il` |
 | Apple | - | `il16sdot` | `q4il` |
 | Qualcomm Oryon | - | `il8mmla` | `q4il` |
@@ -128,6 +128,7 @@ The fast build picks its matmul kernel at startup from the CPU (MIDR_EL1, read f
 - `il8mmla` needs i8mm. Without it `--kernel il8mmla` exits with status 4, and a table row that picks it gets `il16sdot`.
 - Where the table names `il16sdot` and the CPU has i8mm, the engine takes `il8mmla`, so that prompts can be read in chunks; turning the chunks off ([below](#prompts-in-chunks-batched-decode)) or `--kernel il16sdot` keeps the table's choice.
 - `il16sdot` and `il8mmla` work on an interleaved layout of the weights, written as the model is loaded (the only copy in memory).
+- With `q4il`, exact mode reads a file's Q6_K matrices as a 4-row int8 copy, except above 8 threads on Graviton5 and above 4 on the GB10, where it reads them as the file has them: fewer bytes per token where decode is bound by memory, the same output ([aarch64/DESIGN.md](../aarch64/DESIGN.md#kernel-selection-for-q4)).
 
 The measurements behind each row are in [aarch64/DESIGN.md](../aarch64/DESIGN.md), "Run-time kernel selection".
 
@@ -159,7 +160,7 @@ The Q4 column comes from forcing each kernel on the real Qwen3-1.7B at 1, 8 and 
 | Graviton5, Q4_0 | 23.4 / 27.7 | 132.3 / 136.7 | 182.4 / 166.1 |
 | Graviton5, Q4_K | 16.0 / 23.4 | 96.4 / 125.7 | 181.8 / 167.6 |
 
-`q4il` is the faster kernel at 1 and 8 threads on all four chips. At 32 threads the two are level on Graviton2 to Graviton4 and `q4r1` is faster on Graviton5. Nothing was measured between 8 and 32 threads: the Graviton5 threshold is the last measured point where `q4il` is ahead, and the Graviton2 threshold is the Q8 one. The Graviton5 threshold of 8 has run under qemu only.
+`q4il` is the faster kernel at 1 and 8 threads on all four chips. At 32 threads the two are level on Graviton2 to Graviton4 and `q4r1` is faster on Graviton5. Nothing was measured between 8 and 32 threads: the Graviton2 threshold is the Q8 one. Graviton5 took `q4r1` above 8 threads until December 16, 2026; it now keeps `q4il` (with the file's Q6_K rows above 8 threads), because `q4r1` read exact-mode prompts at 0.4 to 0.5 of `q4il`'s speed there ([BENCHMARKS.md](BENCHMARKS.md#nvidia-gb10-and-graviton5-the-kernels-of-cortex-x925-and-cortex-a725-december-16-2026)).
 
 ## The cpu line
 

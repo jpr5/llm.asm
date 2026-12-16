@@ -56,7 +56,7 @@ TABLE = [
     (0x41, 0xd0c, 16, "il4sdot", "r1legacy", 16, "q4il", "q4r1"),
     (0x41, 0xd40, 64, "il16sdot", "il16sdot", 64, "q4il", "q4il"),
     (0x41, 0xd4f, 8, "il16sdot", "il8mmla", 64, "q4il", "q4il"),
-    (0x41, 0xd84, 64, "il8mmla", "il8mmla", 8, "q4il", "q4r1"),
+    (0x41, 0xd84, 64, "il8mmla", "il8mmla", 64, "q4il", "q4il"),
     (0x41, 0xd85, 64, "il8mmla", "il8mmla", 64, "q4il", "q4il"),
     (0x41, 0xd87, 64, "il8mmla", "il8mmla", 64, "q4il", "q4il"),
     (0x61, ANY, 64, "il16sdot", "il16sdot", 64, "q4il", "q4il"),

@@ -1768,9 +1768,8 @@ threads the two are level on Graviton2-4 and `q4r1` is 8-10% faster on
 Graviton5 (two NUMA nodes; the Q8 column selects a plain kernel there
 too). Rows: Graviton2 `q4il` up to 16 threads (the Q8
 threshold; 32 threads is a tie), Graviton3 and Graviton4 `q4il`, Graviton5
-`q4il` up to 8 threads and `q4r1` above (nothing was measured between 8 and
-32), Apple `q4il` (M5, 1-12 threads). The Graviton5 threshold was 4 when
-those runs were made; the row with 8 has run under qemu only. Unknown CPUs
+`q4il` (until December 16, 2026: `q4r1` above 8 threads, below), Apple `q4il`
+(M5, 1-12 threads). Unknown CPUs
 get `q4r1` (no copy, no extra memory), like `r2pf512` for Q8. `--q4-kernel <name>` forces the Q4 kernel
 (unknown name: the names listed, exit 1; other builds reject it with exit 1);
 `--kernel` keeps its meaning. For a model with Q4 tensors the decode
@@ -1789,7 +1788,8 @@ weights against the file's 210: it takes the 6-bit unpack out of the loop,
 which pays where decode is bound by arithmetic (few threads), and reads 30%
 more bytes, which costs where it is bound by memory. A row's last column, T6
 (`q6_file`), gives `q4il` the file's rows and `q6v_range` above T6 threads;
-T6 = 0 keeps the copy at every thread count. Every row but the GB10's has 0.
+T6 = 0 keeps the copy at every thread count: the rows of Graviton2-4, Apple
+and Oryon; Graviton5 has 8, the GB10 4.
 Both kernels give the same bytes (the golden suite's `mv_q6_k` groups), so
 T6 changes speed and memory, never output.
 
@@ -1815,7 +1815,7 @@ kernels run it, chosen by what the CPU and the weight layout allow:
   32-bit lanes, d and dmin in `smmla`'s lane order; 576 B per super-block on
   the stack).
 - `q4kpm_range`: `smmla` on the file layout (i8mm, no copy: `--fast-prompt`,
-  and Graviton5 above 8 threads, whose Q4 selection is `q4r1`): q4kb's tile,
+  and `--q4-kernel q4r1`): q4kb's tile,
   the four rows' headers decoded once per super-block and their codes
   gathered 8 bytes at a time.
 - `q4kq_range`: `sdot` on the q4il copy (no i8mm: Neoverse N1 / Graviton2).
@@ -1942,9 +1942,8 @@ Qwen3-1.7B with the 72 / 84-instruction loop and with the current one: `docs/BEN
 
 Not done:
 
-- The kernel table with the Graviton5 threshold at 8 threads has not run on
-  hardware. Forced kernels were not measured between 8 and 32 threads. The
-  prefetch of the plain kernel is unmeasured.
+- Forced kernels were not measured between 8 and 32 threads on Graviton2-4.
+  The prefetch of the plain kernel is unmeasured.
 - Quality on Qwen3-0.6B and 4B, and the reported x86 numbers of `kg/q4`,
   were not measured.
 - x86 hardware with Q4 files.

@@ -1,4 +1,4 @@
-// trustedinference.ai /next4/: model picker, copy buttons, the hero account, the nav menu
+// trustedinference.ai /next4/: model picker, copy buttons, the hero replay, the nav menu
 (function () {
   "use strict";
 
@@ -90,120 +90,126 @@
     });
   }
 
-  // Hero: tickets routed inside the buyer's account, at the pace we measured
-  // (one 8-vCPU server, 0.293 tickets a second). The day's count runs from
-  // midnight Pacific. Without the script the box shows one routed ticket.
-  var acct = document.querySelector(".acct");
-  if (acct) heroAccount(acct);
+  // Hero: a past decision replayed on three machines. It plays once when it
+  // first comes into view, then on the Replay button or a new example from the
+  // switch. It pauses off screen. Without the script the box shows the finished
+  // banking example; with reduced motion every change shows the finished state.
+  var audit = document.querySelector(".audit");
+  if (audit) heroReplay(audit);
 
-  function heroAccount(fig) {
-    var RATE = 0.293, STEP = 1000 / RATE;
-    var SHARE = { Billing: 0.34, Shipping: 0.27, Accounts: 0.21, Technical: 0.18 };
-    var TICKETS = [
-      ["I was charged twice for order 4471. Please refund one of them.", "Billing"],
-      ["The tracking page has said \u2018label created\u2019 for six days.", "Shipping"],
-      ["The password reset email never arrives, so I can\u2019t sign in.", "Accounts"],
-      ["Exporting to CSV times out on anything over 10,000 rows.", "Technical"],
-      ["Can you send an invoice with our VAT number on it?", "Billing"],
-      ["The box arrived crushed and the lamp inside is broken.", "Shipping"],
-      ["Please give two people on our team admin access.", "Accounts"],
-      ["Sync stopped working after yesterday\u2019s app update.", "Technical"],
-      ["Our card expired. How do I update it before we renew?", "Billing"],
-      ["I moved last week. Can you change the delivery address?", "Shipping"]
-    ];
-    var box = fig.querySelector(".acct-box");
-    var body = fig.querySelector(".t-body");
-    var text = fig.querySelector(".t-text");
-    var route = fig.querySelector(".t-route");
-    var routeTo = route.querySelector("strong");
-    var totalN = fig.querySelector(".total-n");
-    var totalText = fig.querySelector(".total-text");
-    var pause = fig.querySelector(".acct-pause");
-    var clouds = fig.querySelector(".acct-clouds");
-    var where = document.getElementById("acct-where");
-    var noun = fig.querySelector(".noun");
-    var queues = {};
-    fig.querySelectorAll(".queues li").forEach(function (li) { queues[li.dataset.q] = { li: li, n: li.querySelector(".q-n"), count: 0 }; });
+  function heroReplay(fig) {
+    var box = fig.querySelector(".audit-box");
+    var rows = [].slice.call(fig.querySelectorAll(".again"));
+    var verdict = fig.querySelector(".verdict");
+    var said = verdict.textContent;
+    var btn = fig.querySelector(".replay");
+    var label = btn.querySelector(".replay-text");
     var still = window.matchMedia("(prefers-reduced-motion: reduce)");
-    var fmt = new Intl.NumberFormat("en-US");
-
-    // Seconds since midnight, Pacific.
-    function pacificSeconds() {
-      var parts = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", hour: "numeric", minute: "numeric", second: "numeric", hourCycle: "h23" }).formatToParts(new Date());
-      var get = function (t) { return +(parts.filter(function (p) { return p.type === t; })[0] || { value: 0 }).value; };
-      return get("hour") * 3600 + get("minute") * 60 + get("second");
+    var steps = [], at = 0, timer = null, visible = false, played = false, running = false;
+    var domains = fig.querySelector(".domains");
+    // Illustrative examples. One fingerprint per example; the stripe is drawn
+    // from it, two bits per bar, so a match shows without reading hex.
+    var examples = {
+      banking: { kind: "Transaction", text: "Wire of $48,200 to a new overseas account, three minutes after a password reset.", answer: "Hold for review", fp: "a71f3c9e" },
+      insurance: { kind: "Claim", text: "Water damage on a policy that started nine days before the loss.", answer: "Refer to investigators", fp: "5d02b8e4" },
+      healthcare: { kind: "Prior authorization", text: "Lumbar MRI after two weeks of back pain, with no prior therapy.", answer: "Needs more information", fp: "9c3e61a7" },
+      legal: { kind: "Contract clause", text: "\u201cVendor may share customer data with its affiliates.\u201d", answer: "Flag: conflicts with policy", fp: "e48b07d2" }
+    };
+    function stripe(hex) {
+      var d = "";
+      for (var i = 0; i < hex.length; i++) {
+        var n = parseInt(hex[i], 16);
+        [n >> 2, n & 3].forEach(function (v, j) {
+          var h = (v + 1) * 4, x = (i * 2 + j) * 4 + 0.75;
+          d += "M" + x + " " + (8 - h / 2) + "h2.5v" + h + "h-2.5z";
+        });
+      }
+      return d;
     }
-    var total = Math.floor(pacificSeconds() * RATE);
-    var given = 0;
-    Object.keys(SHARE).forEach(function (q, i, all) {
-      var c = i === all.length - 1 ? total - given : Math.round(total * SHARE[q]);
-      queues[q].count = c; given += c;
-    });
-    function paint() {
-      totalN.textContent = fmt.format(total);
-      Object.keys(queues).forEach(function (q) { queues[q].n.textContent = fmt.format(queues[q].count); });
+    function show(key) {
+      var ex = examples[key];
+      fig.querySelector(".audit-kind").textContent = ex.kind;
+      fig.querySelector(".audit-ticket").textContent = ex.text;
+      fig.querySelectorAll(".r-ans b").forEach(function (b) { b.textContent = ex.answer; });
+      fig.querySelectorAll(".fp-hex").forEach(function (c) { c.textContent = ex.fp.slice(0, 4) + " " + ex.fp.slice(4); });
+      fig.querySelector("#fp-mark path").setAttribute("d", stripe(ex.fp));
     }
-    totalText.textContent = "tickets routed today, on one ordinary server";
-    paint();
 
-    // The cloud switch only renames the boundary: the account is the buyer's either way.
-    clouds.hidden = false;
-    clouds.querySelectorAll("button").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        clouds.querySelectorAll("button").forEach(function (b) { b.setAttribute("aria-pressed", b === btn ? "true" : "false"); });
-        where.textContent = btn.dataset.cloud;
-        noun.textContent = btn.dataset.noun;
+    function state(el, s) {
+      el.classList.remove("pre", "wait", "going");
+      if (s) el.classList.add(s);
+    }
+    function tick() {
+      if (timer || !running || !visible || document.hidden || at >= steps.length) return;
+      timer = setTimeout(function () {
+        timer = null;
+        steps[at++][1]();
+        tick();
+      }, steps[at][0]);
+    }
+    function halt() { if (timer) { clearTimeout(timer); timer = null; } }
+    function start() {
+      halt();
+      running = true;
+      btn.setAttribute("aria-disabled", "true");
+      label.textContent = "Replaying";
+      rows.forEach(function (r) { state(r, "wait"); });
+      state(verdict, "wait");
+      steps = [];
+      rows.forEach(function (r, i) {
+        steps.push([i ? 1050 : 500, function () { state(r, "going"); }]);
+        steps.push([650, function () { state(r, null); }]);
       });
-    });
+      steps.push([1100, finish]);
+      at = 0;
+      tick();
+    }
+    function finish() {
+      running = false;
+      state(verdict, null);
+      // Refill the status line so screen readers announce it.
+      verdict.textContent = "";
+      setTimeout(function () { verdict.textContent = said; }, 60);
+      btn.removeAttribute("aria-disabled");
+      label.textContent = "Replay again";
+    }
 
-    var i = 0, timer = null, playing = false, visible = true;
-    function hit(q) {
-      Object.keys(queues).forEach(function (k) { queues[k].li.classList.toggle("hit", k === q); });
-    }
-    hit("Billing");
-    function show(t, animate) {
-      text.textContent = "\u201c" + t[0] + "\u201d";
-      routeTo.textContent = t[1];
-      if (!animate) { route.classList.remove("waiting"); land(t[1]); return; }
-      route.classList.add("waiting");
-      hit(null);
-      setTimeout(function () { route.classList.remove("waiting"); land(t[1]); }, 1100);
-    }
-    function land(q) {
-      queues[q].count++; total++;
-      hit(q); paint();
-    }
-    function next() {
-      i = (i + 1) % TICKETS.length;
-      var t = TICKETS[i];
-      if (still.matches) { show(t, false); return; }
-      body.classList.add("leaving");
-      setTimeout(function () {
-        body.classList.remove("leaving");
-        body.classList.add("arriving");
-        show(t, true);
-        requestAnimationFrame(function () { requestAnimationFrame(function () { body.classList.remove("arriving"); }); });
-      }, 350);
-    }
-    function run() {
-      var on = playing && visible && !document.hidden;
-      if (on && !timer) timer = setInterval(next, STEP);
-      if (!on && timer) { clearInterval(timer); timer = null; }
-    }
-    function setPlaying(p) {
-      playing = p;
-      pause.textContent = p ? "Pause" : "Play";
-      pause.setAttribute("aria-pressed", p ? "false" : "true");
-      run();
-    }
     fig.classList.add("live");
-    pause.hidden = false;
-    pause.addEventListener("click", function () { setPlaying(!playing); });
-    document.addEventListener("visibilitychange", run);
-    if ("IntersectionObserver" in window) {
-      new IntersectionObserver(function (es) { visible = es[0].isIntersecting; run(); }).observe(box);
+    btn.hidden = false;
+    if (domains) {
+      domains.hidden = false;
+      domains.addEventListener("change", function (e) {
+        show(e.target.value);
+        played = true;
+        if (still.matches) {
+          halt();
+          running = false;
+          rows.concat(verdict).forEach(function (el) { state(el, null); });
+          btn.removeAttribute("aria-disabled");
+          label.textContent = "Replay again";
+        } else start();
+      });
     }
-    // With reduced motion it waits for Play, and tickets swap without movement.
-    setPlaying(!still.matches);
+    btn.addEventListener("click", function () {
+      if (btn.getAttribute("aria-disabled") === "true") return;
+      played = true;
+      start();
+    });
+    if (still.matches || !("IntersectionObserver" in window)) {
+      rows.concat(verdict).forEach(function (el) { state(el, null); });
+      played = true;
+      visible = true;
+    } else {
+      rows.concat(verdict).forEach(function (el) { state(el, "wait"); });
+    }
+    if ("IntersectionObserver" in window) {
+      new IntersectionObserver(function (es) {
+        visible = es[0].isIntersecting;
+        if (visible && !played) { played = true; start(); }
+        else if (visible) tick();
+        else halt();
+      }, { threshold: 0.35 }).observe(box);
+    }
+    document.addEventListener("visibilitychange", function () { if (document.hidden) halt(); else tick(); });
   }
 })();

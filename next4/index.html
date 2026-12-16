@@ -4,7 +4,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TIE, the Trusted Inference Engine: AI your security team will approve</title>
+<title>TIE, the Trusted Inference Engine: AI built to pass security review</title>
 <meta name="robots" content="noindex, nofollow">
 <meta name="description" content="TIE runs open models in a stack built to get through security and compliance review: small enough to read line by line, no operating system, externally audited, and the same answer every time. On servers you already have, with no per-token bill.">
 <meta name="theme-color" content="#f9fafd">
@@ -32,6 +32,7 @@
         <summary>Menu</summary>
         <ul>
           <li><a href="#trust">Security</a></li>
+          <li><a href="#review">Security review</a></li>
           <li><a href="#proof">Same answer</a></li>
           <li><a href="#pays">Where it pays</a></li>
           <li><a href="#speed">Speed</a></li>
@@ -51,54 +52,90 @@
 <section class="hero" aria-labelledby="h-hero">
   <div class="wrap hero-grid">
     <div class="hero-copy">
-      <h1 id="h-hero">AI your security team will&nbsp;approve.</h1>
-      <p class="lede">TIE runs open models in a stack built to get through security and compliance review: small enough to read line by line, no operating system to secure, externally audited, and the same answer every time. It runs on servers you already have, with no per&#8209;token bill.</p>
-      <div class="cmd cmd-hero">
-        <pre tabindex="0"><code id="hero-cmd">docker run --rm -p 8080:8080 \
-ghcr.io/jpr5/tie:server-qwen3-0.6b</code></pre>
-        <button class="copy" type="button" data-copy="hero-cmd">Copy</button>
-      </div>
-      <p class="hero-note">Then point any OpenAI client at <code>http://localhost:8080/v1</code>. MIT licensed.</p>
+      <h1 id="h-hero">AI built to pass security&nbsp;review.</h1>
+      <p class="lede">TIE runs open models in a stack small enough for your security team to read line by line, with no operating system to secure. It's externally audited, gives the same answer every time, and runs on servers you already have, with no per&#8209;token bill.</p>
       <p class="actions">
-        <a class="btn btn-primary" href="#start">Get started</a>
+        <a class="btn btn-primary" href="mailto:security@trustedinference.ai?subject=Security%20review%20of%20TIE">Talk to us about a security review</a>
         <a class="btn btn-quiet" href="#proof">See how it's checked</a>
       </p>
     </div>
 
-    <figure class="acct" aria-labelledby="acct-cap">
-      <div class="acct-box" data-noun="account">
-        <p class="acct-name"><span id="acct-where">Your AWS account</span></p>
-        <div class="acct-clouds" role="group" aria-label="Your cloud" hidden>
-          <button type="button" aria-pressed="true" data-cloud="Your AWS account" data-noun="account">AWS</button>
-          <button type="button" aria-pressed="false" data-cloud="Your Azure subscription" data-noun="subscription">Azure</button>
-          <button type="button" aria-pressed="false" data-cloud="Your Google Cloud project" data-noun="project">Google Cloud</button>
+    <figure class="audit" aria-labelledby="audit-cap">
+      <svg class="fp-defs" aria-hidden="true" focusable="false">
+        <symbol id="fp-mark" viewBox="0 0 64 16"><path fill="currentColor" d="M.75 2h2.5v12h-2.5zM4.75 2h2.5v12h-2.5zM8.75 4h2.5v8h-2.5zM12.75 0h2.5v16h-2.5zM16.75 6h2.5v4h-2.5zM20.75 4h2.5v8h-2.5zM24.75 0h2.5v16h-2.5zM28.75 0h2.5v16h-2.5zM32.75 6h2.5v4h-2.5zM36.75 0h2.5v16h-2.5zM40.75 0h2.5v16h-2.5zM44.75 6h2.5v4h-2.5zM48.75 2h2.5v12h-2.5zM52.75 4h2.5v8h-2.5zM56.75 0h2.5v16h-2.5zM60.75 2h2.5v12h-2.5z"/></symbol>
+      </svg>
+      <div class="audit-box">
+        <p class="audit-edge">Your network</p>
+        <fieldset class="domains" hidden>
+          <legend class="sr">Example</legend>
+          <label><input type="radio" name="domain" value="banking" checked><span>Banking</span></label>
+          <label><input type="radio" name="domain" value="insurance"><span>Insurance</span></label>
+          <label><input type="radio" name="domain" value="healthcare"><span>Healthcare</span></label>
+          <label><input type="radio" name="domain" value="legal"><span>Legal</span></label>
+        </fieldset>
+        <div class="audit-head">
+          <p class="audit-when"><span class="audit-kind">Transaction</span>, June 12, 2026, 9:14 a.m. Pacific</p>
+          <button class="replay" type="button" hidden><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M13.2 8.6A5.3 5.3 0 1 1 11.6 4.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M12.6 1.4v3.5H9.1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="replay-text">Replay</span></button>
         </div>
-        <div class="acct-ticket">
-          <div class="t-head">
-            <p class="t-label">A support ticket comes in</p>
-            <button class="acct-pause" type="button" aria-pressed="false" hidden>Pause</button>
-          </div>
-          <div class="t-body">
-            <p class="t-text">&ldquo;I was charged twice for order 4471. Please refund one of them.&rdquo;</p>
-            <p class="t-route">Sent to <strong>Billing</strong></p>
-          </div>
-        </div>
-        <ul class="queues" aria-label="Queues">
-          <li data-q="Billing"><span class="q-name">Billing</span> <span class="q-n"></span></li>
-          <li data-q="Shipping"><span class="q-name">Shipping</span> <span class="q-n"></span></li>
-          <li data-q="Accounts"><span class="q-name">Accounts</span> <span class="q-n"></span></li>
-          <li data-q="Technical"><span class="q-name">Technical</span> <span class="q-n"></span></li>
-        </ul>
-        <p class="acct-total"><span class="total-n">25,000</span> <span class="total-text">tickets a day, on one ordinary server</span></p>
-        <ul class="gets">
-          <li>No operating system to patch or log into</li>
-          <li>The same ticket gets the same answer, every time</li>
-          <li>No per-token bill: it runs on servers you already pay for</li>
-          <li>Faster than the usual open-source option</li>
-        </ul>
-        <p class="acct-out">Sent outside your <span class="noun">account</span>: <strong>0 bytes</strong></p>
+        <p class="audit-ticket">Wire of $48,200 to a new overseas account, three minutes after a password reset.</p>
+        <div class="runs-head" aria-hidden="true"><span>Machine</span><span>Answer</span><span>Fingerprint of the answer</span></div>
+        <ol class="runs" aria-label="The original decision, then the same case replayed on three machines">
+          <li class="run run-first">
+            <span class="r-m"><strong>Intel server</strong> <span>June 12, original</span></span>
+            <span class="r-ans"><span class="sr">Answer: </span><b>Hold for review</b></span>
+            <span class="r-fp"><svg viewBox="0 0 64 16" aria-hidden="true" focusable="false"><use href="#fp-mark"/></svg><code><span class="sr">Fingerprint: </span><span class="fp-hex">a71f 3c9e</span></code></span>
+          </li>
+          <li class="run again pre">
+            <span class="r-m"><strong>Intel server</strong> <span>Today</span></span>
+            <span class="r-ans"><span class="sr">Answer: </span><b>Hold for review</b></span>
+            <span class="r-fp"><svg viewBox="0 0 64 16" aria-hidden="true" focusable="false"><use href="#fp-mark"/></svg><code><span class="sr">Fingerprint: </span><span class="fp-hex">a71f 3c9e</span></code></span>
+            <span class="r-ok"><span class="sr">Identical</span></span>
+          </li>
+          <li class="run again pre">
+            <span class="r-m"><strong>AMD server</strong> <span>Today</span></span>
+            <span class="r-ans"><span class="sr">Answer: </span><b>Hold for review</b></span>
+            <span class="r-fp"><svg viewBox="0 0 64 16" aria-hidden="true" focusable="false"><use href="#fp-mark"/></svg><code><span class="sr">Fingerprint: </span><span class="fp-hex">a71f 3c9e</span></code></span>
+            <span class="r-ok"><span class="sr">Identical</span></span>
+          </li>
+          <li class="run again pre">
+            <span class="r-m"><strong>ARM server</strong> <span>Today</span></span>
+            <span class="r-ans"><span class="sr">Answer: </span><b>Hold for review</b></span>
+            <span class="r-fp"><svg viewBox="0 0 64 16" aria-hidden="true" focusable="false"><use href="#fp-mark"/></svg><code><span class="sr">Fingerprint: </span><span class="fp-hex">a71f 3c9e</span></code></span>
+            <span class="r-ok"><span class="sr">Identical</span></span>
+          </li>
+        </ol>
+        <p class="verdict pre" role="status">Identical on every machine. Replayable for any audit.</p>
+        <dl class="locks">
+          <div><dt>Shell or SSH access</dt><dd>None</dd></div>
+          <div><dt>Audited stack</dt><dd>Under 50,000 lines</dd></div>
+          <div><dt>Model verified</dt><dd>Qwen3-4B</dd></div>
+        </dl>
+        <p class="audit-out">Sent outside your network: <strong>0 bytes</strong></p>
       </div>
-      <figcaption id="acct-cap">Example tickets, at the pace we measured. In our test, 98.8% went to the right queue.</figcaption>
+      <figcaption id="audit-cap">An illustration with example data. In exact mode, real replays match byte for byte on Intel, AMD and ARM servers.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="scale" aria-labelledby="h-scale">
+  <div class="wrap">
+    <h2 id="h-scale">The code your security team has to review, drawn to scale</h2>
+    <figure class="bars" aria-labelledby="bars-cap">
+      <div class="bar-row">
+        <p class="bar-name">A typical self-hosted model server</p>
+        <div class="bar-track">
+          <div class="bar bar-big"><span>Linux kernel</span><span>C library</span><span>GPU drivers</span><span>Python</span><span>AI framework</span><span>Packages</span></div>
+        </div>
+        <p class="bar-total">Over 40 million lines</p>
+      </div>
+      <div class="bar-row bar-row-tie">
+        <p class="bar-name">TIE, everything included</p>
+        <div class="bar-track">
+          <div class="bar bar-small"></div>
+        </div>
+        <p class="bar-total">Under 50,000 lines</p>
+      </div>
+      <figcaption id="bars-cap">Everything between the cloud's firmware and the model. Only the two totals are to scale; the layers inside the long bar are not. At this scale TIE would be under 1.5&nbsp;px wide, so it's drawn at 3&nbsp;px to be visible.</figcaption>
     </figure>
   </div>
 </section>
@@ -123,34 +160,48 @@ ghcr.io/jpr5/tie:server-qwen3-0.6b</code></pre>
   </div>
 </section>
 
-<section id="trust" class="band" aria-labelledby="h-trust">
+<section id="trust" aria-labelledby="h-trust">
   <div class="wrap split">
     <div class="prose">
       <h2 id="h-trust">A security surface small enough to audit</h2>
       <p>The whole image, the AI engine plus everything it needs to boot and reach the network, is under 50,000 lines. One person can read it, line by line.</p>
-      <p>Externally audited for security hardening.</p>
-      <dl class="claims">
-        <dt>Nothing to log into</dt>
-        <dd>No operating system, no shell, no remote login, no second program running. You update it by replacing the image.</dd>
-        <dt>Your data stays put</dt>
-        <dd>No outside service is involved. Prompts and answers stay on your machines, and the server works with no internet connection at all.</dd>
-        <dt>Proof of what's running</dt>
-        <dd>On cloud machines that keep memory encrypted even from the provider, TIE proves which model and code it is running. Checked on AWS, Azure and Google Cloud.</dd>
-      </dl>
+      <p class="audited">Externally audited for security hardening.</p>
     </div>
-    <figure class="stack" aria-labelledby="stack-cap">
-      <div class="stack-col">
-        <div class="stack-bar stack-big">
-          <span>Python packages</span><span>Tensor framework</span><span>Python runtime</span><span>GPU drivers</span><span>C library, userland</span><span>Linux kernel</span>
-        </div>
-        <p class="stack-label"><strong>Over 40 million lines</strong> A typical self-hosted model server</p>
-      </div>
-      <div class="stack-col">
-        <div class="stack-bar stack-small"><span class="sr">Under 50,000 lines</span></div>
-        <p class="stack-label"><strong>Under 50,000 lines</strong> TIE's bare-metal image</p>
-      </div>
-      <figcaption id="stack-cap">Everything between the cloud's firmware and the model, drawn to scale. At this scale TIE is under half a pixel tall; it's drawn at 3 px so you can see it.</figcaption>
-    </figure>
+    <dl class="claims">
+      <dt>Nothing to log into</dt>
+      <dd>No operating system, no shell, no remote login, no second program running. You update it by replacing the image.</dd>
+      <dt>Your data stays put</dt>
+      <dd>No outside service is involved. Prompts and answers stay on your machines, and the server works with no internet connection at all.</dd>
+      <dt>Proof of what's running</dt>
+      <dd>On cloud machines that keep memory encrypted even from the provider, TIE proves which model and code it is running. Checked on AWS, Azure and Google Cloud.</dd>
+    </dl>
+  </div>
+</section>
+
+<section id="review" class="band" aria-labelledby="h-review">
+  <div class="wrap split split-review">
+    <div class="prose">
+      <h2 id="h-review">Going through security review</h2>
+      <p>What your infosec team can check today, on this site and in the source. For anything else they need, talk to us.</p>
+      <p class="actions">
+        <a class="btn btn-primary" href="mailto:security@trustedinference.ai?subject=Security%20review%20of%20TIE">Talk to us</a>
+      </p>
+      <p class="review-mail">Or write to <a href="mailto:security@trustedinference.ai?subject=Security%20review%20of%20TIE">security@trustedinference.ai</a>.</p>
+    </div>
+    <dl class="checks">
+      <dt>The full source</dt>
+      <dd>TIE is open source under the MIT license. Every line that runs is on GitHub to read. <a href="https://github.com/jpr5/llm.asm">The source</a></dd>
+      <dt>How much there is</dt>
+      <dd>Under 50,000 lines for the whole image: the AI engine plus everything it needs to boot and reach the network. Your team can count them in the source.</dd>
+      <dt>The external audit</dt>
+      <dd>TIE has been externally audited for security hardening. Talk to us for the details.</dd>
+      <dt>Proof at run time</dt>
+      <dd>On cloud machines that keep memory encrypted even from the provider, your team can check which model and code TIE is running while it runs. Checked on AWS, Azure and Google Cloud.</dd>
+      <dt>Replay</dt>
+      <dd>In exact mode, the same input gives the same answer, byte for byte, on Intel, AMD and ARM. Every check is published with how it was run, so your team can repeat it. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/VERIFICATION.md">Every check</a></dd>
+      <dt>Signed releases</dt>
+      <dd>Each release's image is published on GitHub with its checksum and signature.</dd>
+    </dl>
   </div>
 </section>
 
@@ -198,7 +249,7 @@ ghcr.io/jpr5/tie:server-qwen3-0.6b</code></pre>
         </ul>
         <div class="path-figure">
           <p class="figure-line"><span class="figure-num">25,000</span> <span class="figure-text">support tickets a day, sorted on a server you already pay for.</span></p>
-          <p class="figure-note">99 in 100 reached the right team in our test, right out of the box, with no tuning. Renting a server just for this would cost about $8 a day, and no ticket leaves your network.</p>
+          <p class="figure-note">99 in 100 reached the right team in our test, right out of the box, <em>with no tuning</em>. Renting a server just for this would cost about $8 a day, and no ticket leaves your network.</p>
         </div>
         <dl class="path-points">
           <dt>Fewer machines than llama.cpp</dt>
@@ -317,7 +368,7 @@ ghcr.io/jpr5/tie:server-qwen3-0.6b</code></pre>
 <section id="start" class="band" aria-labelledby="h-start">
   <div class="wrap">
     <h2 id="h-start">Live in minutes</h2>
-    <p class="intro">TIE speaks the OpenAI API, so code and SDKs you already have only need a new base URL. Pick a model and paste the line: a server answers on port 8080.</p>
+    <p class="intro">For your developers. TIE speaks the OpenAI API, so code and SDKs you already have only need a new base URL. Pick a model and paste the line: a server answers on port 8080.</p>
     <div class="console">
       <div class="console-controls">
         <label for="model">Model</label>
@@ -354,6 +405,7 @@ ghcr.io/jpr5/tie:server-qwen3-0.6b</code></pre>
   -d '{"messages":[{"role":"user","content":"What is 2+2?"}],"max_tokens":32}'</code></pre>
         <button class="copy" type="button" data-copy="ask-cmd">Copy</button>
       </div>
+      <p class="console-note">Then point any OpenAI client at <code>http://localhost:8080/v1</code>. MIT licensed.</p>
     </div>
 
 

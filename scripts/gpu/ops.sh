@@ -8,8 +8,9 @@
 #                            Linux GPU box (tests and benchmarks)
 # Upstream's objects (kernels/sm86/dense: kernels_sm86, gguf_loader,
 # tokenizer_gguf, nvrm; kernels/sm86/qwen35-moe: kernels, its symbols
-# prefixed q35_; shared/: tokenizer, pretok, math, syscalls) are built
-# unmodified in a staging tree beside gpu/upstream/shared, as bm.sh does.
+# prefixed q35_; shared/: tokenizer, pretok, math, syscalls) are built in a
+# staging tree beside gpu/upstream/shared, as bm.sh does, unmodified but for
+# the fixes in gpu/bm/packs/sm86/upstream_fixes.py.
 # Needs nasm, GNU ld / objcopy, python3, make.
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
@@ -19,6 +20,8 @@ rm -rf "$src" "$out"
 mkdir -p "$src" "$out"
 cp -R "$top/00-engine" "$src/00-engine"
 cp -R "$top/gpu/upstream/shared" "$src/shared"
+# fixes to upstream's kernels (packs/sm86/upstream_fixes.py), in the copy only
+python3 "$top/gpu/bm/packs/sm86/upstream_fixes.py" "$src"
 dense=$src/00-engine/kernels/sm86/dense
 q35=$src/00-engine/kernels/sm86/qwen35-moe
 sh_=$src/shared

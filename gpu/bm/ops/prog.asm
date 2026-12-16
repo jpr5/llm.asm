@@ -3156,9 +3156,9 @@ lo_prefill:
     test r13,r13
     jz .done
     mov r14,r13
-    cmp r14,MAX_CHUNK
+    cmp r14,[rel g_chunk_max]
     jbe .sz
-    mov r14d,MAX_CHUNK
+    mov r14,[rel g_chunk_max]
 .sz:
     mov eax,[rel g_pos]
     add rax,r14
@@ -3388,6 +3388,8 @@ type_blocks:    dd 0, 1, 4,  1, 1, 2,  8, 32, 34,  12, 256, 144,  13, 256, 176
 section .data
 align 4
 temperature:    dd 0                    ; engine.asm's sampling word (unused: logits stay whole)
+global g_chunk_max
+g_chunk_max:    dq MAX_CHUNK            ; a prompt chunk's tokens at most (tieops: TIE_CHUNK)
 
 section .bss
 alignb 64

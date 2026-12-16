@@ -328,14 +328,27 @@ launches.
 3. **More families on the same ops:** Qwen2.5, Llama, Mistral (no q/k norm,
    biases, other RoPE flags: new pack rows, no new runtime); Qwen3.5 needs
    the CONV_L2, DELTA and GATED_NORM kernels.
-4. **Stacking policy:** stacked gate | up costs Qwen3-0.6B decode 2%
-   (599 vs 612 tok/s) and gains Qwen3-4B 2%; when a stacked call pays
-   should be the pack's call, by matrix size.
+4. **Stacking policy:** stacked gate | up cost Qwen3-0.6B decode 2%
+   (599 vs 612 tok/s, under the lock, 1:51-1:59 am) and gained Qwen3-4B
+   2%; single A/B runs the same night put the loss on gate | up (q | k
+   alone 609-610, none stacked 608-609, gate | up alone 601-602). So matmuls
+   stack only when the first matrix has at least `STACK_MINROWS` rows
+   (build setting, 4096): Qwen3-4B keeps both stacks, Qwen3-0.6B runs its
+   matrices apart. Not yet re-measured on a quiet machine with this rule.
 5. **Limits today:** head dim 128; one MTLBuffer for the whole model file
    (`maxBufferLength`: larger files need the weights split over several
    buffers); context up to 65,536.
 6. **Exact mode on Metal** is roadmap item 10.
-7. **Qwen3-4B decode** is level with llama.cpp, not ahead: the GEMVs stream
+7. **Qwen3-4B decode** is level with llama.cpp, not ahead. A diagnostic
+   build without barriers (wrong results) ran far faster on Dec 16 morning
+   (not a quiet machine, so no figure here): the drain and ramp at the five
+   barriers of each layer, not the GEMVs' bandwidth, is where the time
+   goes. The five phases per layer (q | k | v, attention, wo, gate | up,
+   down) are the dependencies themselves; what is left is shortening each
+   phase's tail. `MV2_MAXM` (build setting, 0 = off) gives the GEMVs of at
+   most that many rows two rows per simdgroup (twice the threadgroups, same
+   results); it is built and checked (same tokens) but not yet measured
+   quietly. Earlier note: the GEMVs stream
    the model file once per token in 6.6 ms (about 380 GB/s overall); next
    to try: q/k/v and gate/up as one launch each (stacked rows, one grid
    instead of three and two), and a Q4_K GEMV with llama.cpp's

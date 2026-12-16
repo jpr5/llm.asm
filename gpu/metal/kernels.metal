@@ -447,6 +447,17 @@ MV_INST("k_mv_q6k_n", k_mv_q6k, MV_NR, IN_NORM)
 MV_INST("k_mv_q80",   k_mv_q80, MV_NR, IN_X)
 MV_INST("k_mv_q80_s", k_mv_q80, MV_NR, IN_SWI)
 MV_INST("k_mv_q80_n", k_mv_q80, MV_NR, IN_NORM)
+// two rows per simdgroup: for the narrow matrices (twice the threadgroups,
+// a shorter tail before the next barrier); pack.s picks them by M
+MV_INST("k_mv_q4k_r2",   k_mv_q4k, 2, IN_X)
+MV_INST("k_mv_q4k_s_r2", k_mv_q4k, 2, IN_SWI)
+MV_INST("k_mv_q4k_n_r2", k_mv_q4k, 2, IN_NORM)
+MV_INST("k_mv_q6k_r2",   k_mv_q6k, 2, IN_X)
+MV_INST("k_mv_q6k_s_r2", k_mv_q6k, 2, IN_SWI)
+MV_INST("k_mv_q6k_n_r2", k_mv_q6k, 2, IN_NORM)
+MV_INST("k_mv_q80_r2",   k_mv_q80, 2, IN_X)
+MV_INST("k_mv_q80_s_r2", k_mv_q80, 2, IN_SWI)
+MV_INST("k_mv_q80_n_r2", k_mv_q80, 2, IN_NORM)
 
 // ----------------------------------------------------------------------------
 // GEMM on the tensor units: Y[B,M] = X[B,K] W[M,K]^T. A threadgroup of 4

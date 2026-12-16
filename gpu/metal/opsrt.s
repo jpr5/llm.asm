@@ -627,8 +627,8 @@ ops_rec:
         b.eq    20f
         ldr     w3, [x19, #OPA_ADD]
         cbz     w3, 20f
-        ldr     w3, [x19, #OPA_M]               // one partial per MV_NR rows
-        mov     w4, #MV_NR
+        ldr     w3, [x19, #OPA_M]               // one partial per simdgroup's rows
+        ldr     w4, [x20, #OC_MVNR]
         udiv    w3, w3, w4
         str     w3, [x9, #AR_NSS]
 20:     tst     w2, #PF_SSQ

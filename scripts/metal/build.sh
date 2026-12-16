@@ -16,6 +16,8 @@ T=${OPS_TREE:-.}
 mkdir -p "$B"
 NR=${MV_NR:-4}
 NSG=${MV_NSG:-2}
+M2=${MV2_MAXM:-0}
+SM=${STACK_MINROWS:-4096}
 if [ ! -f "$T/scripts/gpu/opc.py" ] || [ ! -f "$T/gpu/bm/families/qwen3.ops" ]; then
     echo "build.sh: no scripts/gpu/opc.py and gpu/bm/families/qwen3.ops under $T (set OPS_TREE)" >&2
     exit 1
@@ -34,7 +36,7 @@ done
 clang -c -arch arm64 -I "$B/cpu" -o "$B/cpuglue.o" gpu/metal/cpuglue.s
 OBJS="$OBJS $B/cpuglue.o"
 for f in util mtl gguf opsrt pack backend prog worker main; do
-    clang -c -arch arm64 -I "$B" -I gpu/metal -Wa,--defsym,MV_NR=$NR -Wa,--defsym,MV_NSG=$NSG -o "$B/$f.o" "gpu/metal/$f.s"
+    clang -c -arch arm64 -I "$B" -I gpu/metal -Wa,--defsym,MV_NR=$NR -Wa,--defsym,MV_NSG=$NSG -Wa,--defsym,MV2_MAXM=$M2 -Wa,--defsym,STACK_MINROWS=$SM -o "$B/$f.o" "gpu/metal/$f.s"
     OBJS="$OBJS $B/$f.o"
 done
 clang -arch arm64 -o "$B/tie-metal" $OBJS -framework Metal -framework CoreFoundation -lobjc

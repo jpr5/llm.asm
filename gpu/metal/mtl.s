@@ -474,6 +474,15 @@ kernel_names:
         .asciz  "k_mmf_q6k"
         .asciz  "k_mmf_q80"
         .asciz  "k_lastrow"
+        .asciz  "k_mv_q4k_r2"
+        .asciz  "k_mv_q4k_s_r2"
+        .asciz  "k_mv_q4k_n_r2"
+        .asciz  "k_mv_q6k_r2"
+        .asciz  "k_mv_q6k_s_r2"
+        .asciz  "k_mv_q6k_n_r2"
+        .asciz  "k_mv_q80_r2"
+        .asciz  "k_mv_q80_s_r2"
+        .asciz  "k_mv_q80_n_r2"
 
         .section __TEXT,__cstring
 s_nodev:   .asciz "no Metal device"

@@ -47,7 +47,8 @@
 .equ K_MMF_Q6K,  21
 .equ K_MMF_Q80,  22
 .equ K_LASTROW,  23
-.equ NKERNELS,   24
+.equ K_MV2,      24      // the GEMVs with 2 rows per simdgroup, K_MV_Q4K's order
+.equ NKERNELS,   33
 
 // ---- model record g_m (gguf.s fills the general fields; main.s M_CTX) ------
 .equ M_DIM,      0       // <arch>.embedding_length (shown; the program reads its own)
@@ -78,6 +79,12 @@
 .equ SSQN,       2048
 .ifndef MV_NSG
 .equ MV_NSG,     2       // GEMV simdgroups per threadgroup (kernels.metal MV_NSG)
+.endif
+.ifndef MV2_MAXM
+.equ MV2_MAXM,   0       // GEMVs of at most this many rows take 2 rows per simdgroup (0: none)
+.endif
+.ifndef STACK_MINROWS
+.equ STACK_MINROWS, 4096 // stacked matmuls when the first matrix has at least this many rows
 .endif
 .ifndef MV_NR
 .equ MV_NR,      4       // GEMV rows per simdgroup (kernels.metal MV_NR)

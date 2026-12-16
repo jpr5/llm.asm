@@ -224,8 +224,23 @@ args_mv:
         str     x0, [x23, #MV_W]
         ldr     w0, [x19, #OPA_M]
         str     w0, [x23, #MV_M]
-        add     w1, w0, #(MV_NSG * MV_NR - 1)  // MV_NR rows x MV_NSG simdgroups per threadgroup
-        mov     w2, #(MV_NSG * MV_NR)
+        mov     w3, #MV_NR                      // rows per simdgroup: 2 for a narrow matrix
+        mov     w4, #MV2_MAXM
+        cmp     w0, w4
+        b.hi    1f
+        mov     w4, #(SSQN * 2)                 // (its partial sums must fit)
+        cmp     w0, w4
+        b.hi    1f
+        mov     w3, #2
+        ldr     w4, [x22, #LD_KERNEL]
+        sub     w4, w4, #K_MV_Q4K
+        add     w4, w4, #K_MV2
+        str     w4, [x22, #LD_KERNEL]
+1:      str     w3, [x20, #OC_MVNR]
+        mov     w2, #MV_NSG                     // NR rows x MV_NSG simdgroups per threadgroup
+        mul     w2, w2, w3
+        add     w1, w0, w2
+        sub     w1, w1, #1
         udiv    w1, w1, w2
         str     w1, [x22, #LD_GX]
         ldr     w0, [x19, #OPA_K]

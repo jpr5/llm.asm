@@ -118,6 +118,7 @@
 .equ OC_T,          40      // u32 handle of the runtime's residual scratch
 .equ OC_ROWS,       44      // u32 rows of the op being launched
 .equ OC_SCRATCH,    48      // u64 the pack's scratch (arena)
+.equ OC_MVNR,       56      // u32 rows per simdgroup of the GEMV just launched (its partial sums)
 .equ OC_SIZE,       64
 
 // ---- pack rows (pack.s) -------------------------------------------------------

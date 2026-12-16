@@ -756,7 +756,9 @@ plan_op:
 
 // record_stacked(): a MATMUL over 2 or 3 matrices (g_opa, g_stk): one call
 // per run of matrices of one type and row length whose boundaries fall on
-// 64 rows; each run's rows go to OUT from its first column on
+// 64 rows, when the first has at least STACK_MINROWS rows (a stacked GEMV
+// of small matrices measured slower: Qwen3-0.6B's gate | up); each run's
+// rows go to OUT from its first column on
 record_stacked:
         stp     x29, x30, [sp, #-80]!
         mov     x29, sp
@@ -779,6 +781,9 @@ record_stacked:
         b.hs    3f
         tst     x24, #63
         b.ne    3f
+        ldr     x10, [x9, #TR_NE1]              // small matrices run apart (STACK_MINROWS)
+        cmp     x10, #STACK_MINROWS
+        b.lo    3f
         ldr     x10, [x20, x25, lsl #3]
         ldr     x11, [x9, #TR_TYPE]
         ldr     x12, [x10, #TR_TYPE]

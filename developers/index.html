@@ -33,7 +33,7 @@
 <link rel="stylesheet" href="/assets/site.css?v=2">
 <link rel="stylesheet" href="/assets/theme.css?v=1">
 <link rel="stylesheet" href="/assets/field.css?v=1">
-<link rel="stylesheet" href="/developers/dev.css?v=1">
+<link rel="stylesheet" href="/developers/dev.css?v=3">
 <script src="/assets/site.js?v=1" defer></script>
 <script src="/assets/field.js?v=1" defer></script>
 </head>
@@ -434,17 +434,9 @@ gcloud compute instances create tie --zone us-central1-a --machine-type c4a-stan
 
 <section id="llamacpp" aria-labelledby="h-llamacpp">
   <div class="wrap">
-    <h2 id="h-llamacpp">llama.cpp vs. TIE</h2>
+    <h2 id="h-llamacpp">TIE vs. llama.cpp</h2>
     <p class="intro">llama.cpp runs almost every open model on almost any hardware, and for most people running models themselves it's the right answer. TIE does a narrower job.</p>
     <div class="choose">
-      <div>
-        <h3>Pick llama.cpp if</h3>
-        <ul class="marks">
-          <li>You have GPUs. A Mac's counts.</li>
-          <li>You need a big model, or a model family we don't run yet.</li>
-          <li>You want the largest community and tooling.</li>
-        </ul>
-      </div>
       <div class="choose-tie">
         <h3>Pick TIE if</h3>
         <ul class="marks">
@@ -452,6 +444,14 @@ gcloud compute instances create tie --zone us-central1-a --machine-type c4a-stan
           <li>You want it on CPUs you already pay for.</li>
           <li>The whole stack has to pass a security review.</li>
           <li>You want an appliance with nothing to log into and nothing to patch but the image.</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Pick llama.cpp if</h3>
+        <ul class="marks">
+          <li>You have GPUs. A Mac's counts.</li>
+          <li>You need a big model, or a model family we don't run yet.</li>
+          <li>You want the largest community and tooling.</li>
         </ul>
       </div>
     </div>

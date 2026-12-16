@@ -7,6 +7,9 @@
 # firmware.sh install ESP -- put them on a FAT EFI system partition (mtools
 #   image syntax, such as disk.img@@1M): /GSP.DAT (the name the GPU loader
 #   reads), /NVIDIA/LICENSE.txt and /NVIDIA/README.txt. Reads them back.
+# firmware.sh check ESP -- the three files on an image, read back and checked
+#   against the pins alone (the release checks every GPU image it publishes:
+#   NVIDIA's firmware and licence byte for byte, and the README as written).
 # firmware.sh test -- install onto a scratch FAT image and check it.
 # firmware.sh fetch-amd -- AMD's CP and MES firmware for the V710 VF from
 #   linux-firmware at the pinned commit, with LICENSE.amdgpu, checked, into
@@ -53,15 +56,20 @@ EOF
 	echo "firmware: $out (NVIDIA $version, checked)"
 }
 
-install_esp() { # ESP
-	have || { echo "firmware.sh: no checked firmware in $out (firmware.sh fetch)" >&2; exit 1; }
-	esp=$1
-	cat > "$tmp/README.txt" <<EOF
+pin() { files | awk -v f="$1" '$1 ~ ("(^|/)" f "$") { print $2, $3 }'; } # NAME -> BYTES SHA256
+readme() { # the README.txt beside the firmware: its source and licence
+	cat <<EOF
 GSP.DAT is gsp_ga10x.bin from NVIDIA's Linux driver package $version,
-unmodified (sha256 $(sha "$out/gsp_ga10x.bin")).
+unmodified (sha256 $(pin gsp_ga10x.bin | cut -d' ' -f2)).
 It is NVIDIA's firmware, distributed under the NVIDIA Driver License
 Agreement in LICENSE.txt beside this file, not under TIE's MIT licence.
 EOF
+}
+
+install_esp() { # ESP
+	have || { echo "firmware.sh: no checked firmware in $out (firmware.sh fetch)" >&2; exit 1; }
+	esp=$1
+	readme > "$tmp/README.txt"
 	mdir -i "$esp" ::/NVIDIA > /dev/null 2>&1 || mmd -i "$esp" ::/NVIDIA
 	mcopy -o -i "$esp" "$out/gsp_ga10x.bin" ::/GSP.DAT
 	mcopy -o -i "$esp" "$out/LICENSE" ::/NVIDIA/LICENSE.txt
@@ -98,16 +106,40 @@ fetch_amd() {
 	echo "firmware: $amd_out (AMD, linux-firmware $amd_commit, checked)"
 }
 
+check_esp() { # ESP: what install put there, read back and checked against the pins alone
+	esp=$1
+	mkdir -p "$tmp/chk"
+	MTOOLS_SKIP_CHECK=1 mcopy -n -i "$esp" ::/GSP.DAT ::/NVIDIA/LICENSE.txt ::/NVIDIA/README.txt "$tmp/chk/" 2>/dev/null ||
+		{ echo "firmware.sh: $esp lacks /GSP.DAT, /NVIDIA/LICENSE.txt or /NVIDIA/README.txt" >&2; exit 1; }
+	read -r n h <<EOF
+$(pin gsp_ga10x.bin)
+EOF
+	matches "$tmp/chk/GSP.DAT" "$n" "$h" || { echo "firmware.sh: $esp: /GSP.DAT is not NVIDIA's $version gsp_ga10x.bin" >&2; exit 1; }
+	read -r n h <<EOF
+$(pin LICENSE)
+EOF
+	matches "$tmp/chk/LICENSE.txt" "$n" "$h" || { echo "firmware.sh: $esp: /NVIDIA/LICENSE.txt is not NVIDIA's licence of $version, unmodified" >&2; exit 1; }
+	readme > "$tmp/chk/README.expected"
+	cmp -s "$tmp/chk/README.txt" "$tmp/chk/README.expected" || { echo "firmware.sh: $esp: /NVIDIA/README.txt is not the one firmware.sh writes" >&2; exit 1; }
+	echo "firmware: $esp carries NVIDIA $version gsp_ga10x.bin, its licence and README, unmodified"
+}
+
 case ${1:-} in
 fetch) shift; fetch "$@" ;;
 fetch-amd) fetch_amd ;;
 dir-amd) echo "$amd_out" ;;
 install) [ $# -eq 2 ] || { echo "usage: firmware.sh install ESP" >&2; exit 2; }; install_esp "$2" ;;
+check) [ $# -eq 2 ] || { echo "usage: firmware.sh check ESP" >&2; exit 2; }; check_esp "$2" ;;
 test)
 	truncate -s 100M "$tmp/esp.img"
 	mkfs.fat -F 32 "$tmp/esp.img" > /dev/null
 	install_esp "$tmp/esp.img"
 	n=$(mdir -b -i "$tmp/esp.img" ::/ ::/NVIDIA | grep -c .)
-	[ "$n" -eq 4 ] || { echo "firmware.sh: expected GSP.DAT, NVIDIA/ and two files in it, found $n entries" >&2; exit 1; } ;;
-*) echo "usage: firmware.sh fetch [RUN] | install ESP | test | fetch-amd | dir-amd" >&2; exit 2 ;;
+	[ "$n" -eq 4 ] || { echo "firmware.sh: expected GSP.DAT, NVIDIA/ and two files in it, found $n entries" >&2; exit 1; }
+	check_esp "$tmp/esp.img"
+	# a changed licence text must be caught
+	{ cat "$out/LICENSE"; echo; } > "$tmp/LICENSE.changed"
+	mcopy -o -i "$tmp/esp.img" "$tmp/LICENSE.changed" ::/NVIDIA/LICENSE.txt
+	if (check_esp "$tmp/esp.img") 2>/dev/null; then echo "firmware.sh: check passed a changed licence" >&2; exit 1; fi ;;
+*) echo "usage: firmware.sh fetch [RUN] | install ESP | check ESP | test | fetch-amd | dir-amd" >&2; exit 2 ;;
 esac

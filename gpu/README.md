@@ -116,3 +116,165 @@ Not yet: sampling on the op-interface engine, more than one request at a
 time on the GPU, embeddings / rerank, structured output, the Qwen3.5 engine
 and the embedding / reranker families on the op interface, a `gpu` column in
 `scripts/dist/models.tsv`.
+
+## The GPU container (platform linux-vfio)
+
+Every Linux form puts TIE's Go server (`server/`) in front: TLS through
+Go's `crypto/tls`, the bearer token, limits, the queue and streaming are
+the CPU images' own, and the GPU container is the CPU server image with
+another engine behind it. The assembly HTTP API (`http.asm`, `api.asm`)
+stays in the no-OS images, which have no OS for Go to run on.
+
+The engine is `build/gpu/vfio/FAMILY/tie-gpu` (`scripts/gpu/vfio.sh
+FAMILY`): the same GPU engine, family adapters, kernel packs and model
+engine blobs as the bare-metal image, as one static Linux program that
+drives the GPU itself through Linux VFIO and serves the Go server as its
+engine worker, exactly as `asm-llm --worker` does: the worker protocol
+([aarch64/DESIGN.md](../aarch64/DESIGN.md), "Worker mode") on stdin and
+stdout, started as `tie-gpu -m MODEL.gguf -c CTX -t N --fast --worker`.
+The server needs nothing new: the image sets `ENGINE_PATH=/tie-gpu`,
+`ENGINE_ARGS=--fast` (the GPU's arithmetic is its fast mode; `--exact` is
+refused), `CTX_LEN=auto` (the model's context), `SLOTS=1`, `WORKERS=1`.
+Neither NVIDIA's kernel driver nor its libraries are on the host or in the
+image.
+
+`scripts/tie build --row ROW --form container --gpu FAMILY` (or a model of
+your own: `scripts/tie build MODEL.gguf ... --gpu FAMILY --form container`)
+makes the image with `scripts/gpu/container.sh`: FROM scratch, `/server`
+(built from `server/` with the CPU images' Go version and flags: the same
+bytes as their `/server`), `/tie-gpu`, `/model/model.gguf` with its check
+file `model.gguf.crc` (`server/cmd/tie-crc`; the server checks the model at
+every start), `/licenses` (with `BUILD.JSON`, whose `gpu` object names the
+family, the program's sha256, the firmware pin and the front end). Nothing
+GPU is built without `--gpu`.
+
+It takes the GGUFs the disk takes (`tie build` checks them the same
+way): Qwen3.5, and Qwen3 dense of F32 / Q4_K / Q6_K tensors through the
+op-interface engine (greedy only). The model is one file in the image,
+mapped whole: no parts and no FAT32 limit, and its check file covers all
+of it.
+
+**The worker** (`gpu/vfio/worker.asm`) sits on the engine interface
+(`engine_load` .. `engine_step`), as the platform's HTTP API does on the
+no-OS image:
+
+- READY is the v3 layout: the vocabulary and the template's token ids come
+  from the GGUF's `tokenizer.ggml.tokens`, so the server renders the chat
+  template as for a Qwen3.5 model. The worker reads the messages back out of
+  the GENERATE segments and gives them to `engine_start`, which renders the
+  same template itself (so the GPU sees the no-OS image's tokens). A prompt
+  that is not a conversation in that template (raw text or token
+  segments) is refused: the engine has no raw-prompt entry. One CHAT
+  segment is one user message.
+- TOKEN frames carry each token's bytes with the id 0xFFFFFFFF: the engine
+  gives bytes, not ids. The server uses ids only for templates of its own
+  (`archtmpl.go`), logprobs and speculative decoding.
+- CANCEL and EOF are polled between tokens and between prompt chunks
+  (`GR_POLL`); the fatal errors (version, length, truncated frame, any frame
+  but CANCEL during a request) end the worker with status 5, as the CPU
+  engines do. One request at a time (READY says one slot); every request
+  starts from an empty cache.
+- `-c N` below the model's context caps it; prompt plus `max_tokens` must
+  fit the context (the engine reserves the answer's room), else ERROR 8
+  (the server's 400 `context_length_exceeded`).
+- Refused, never ignored, each with ERROR 5 and its reason, which the
+  server answers as 400 "engine rejected the request: ... is not supported
+  by the GPU engine": `logprobs` / `top_logprobs`, `logit_bias`,
+  `response_format` (structured output), `/v1/decide` and `/v1/rerank`
+  (SCORE), `/v1/embeddings` and `/v1/systemone` (POINT), speculative
+  decoding (SPEC), a GENERATE without RESET (continuing a cached
+  conversation), a temperature above 0 without a seed, and on the
+  op-interface engine (Qwen3 dense) any temperature above 0. In a stream
+  the server has already sent its head, so the refusal arrives as an SSE
+  error event, as for any engine refusal.
+- The console (the driver's and the engine's log) goes to stderr, which
+  the server logs line by line.
+
+`gpu/vfio/worker_test.py TIE_GPU MODEL.gguf` tests the protocol on a GPU
+(as root); `server/integration_worker_test.go` (`ASMLLM_WORKER`,
+`ASMLLM_WORKER_MODEL`) runs the server's integration checks that need no
+engine CLI against it.
+
+`gpu/vfio/` is the platform under those objects, in place of
+`x86/baremetal/platform`'s UEFI, memory, PCI, console and clock modules:
+
+- `loader.asm` (the program's entry): the driver hands the GPU the
+  addresses of its own data and bss (GMMU tables, instance blocks, GPFIFOs,
+  push buffers, the booter's images), of the GSP firmware and of
+  `plat_alloc`'s memory, as physical addresses. The loader takes one 1 GiB
+  hugepage, reads its physical address from `/proc/self/pagemap`, moves it
+  to VA == PA (`mremap`), puts the image's data there and its code and
+  constants (read/execute, read-only) in ordinary pages just below, applies
+  the image's relocations and calls `lv_entry`. `image.ld` links the image.
+- `plat.asm`: `plat_alloc` from the rest of the hugepage; `plat_alloc_low`,
+  stacks and `pt_set` from `mmap` / `mprotect`; one GPU through VFIO (on a
+  host without an IOMMU only with `TIE_GPU_FULL_HOST_ACCESS=1`, below; with
+  an IOMMU the hugepage is mapped for the GPU at IOVA == VA, a path not yet
+  run), its BARs mapped at VA == their bus addresses
+  as the no-OS identity map has them; `efi_open("GSP.DAT")` from
+  `$TIE_FIRMWARE` (default `/firmware`); the console to stderr. Then
+  `lv_main` (`worker.asm`) with the process's arguments.
+- `pci_cfg.inc`: upstream's configuration accessors read and write VFIO's
+  config region instead of ECAM or ports. `vfio.sh` assembles the family
+  adapter with `gpu/vfio/` first on the include path, so neither
+  `gsp.inc` nor upstream's driver changes.
+
+The driver polls; it takes no interrupts. vfio-pci resets the GPU each
+time the group is opened, so each start (and each restart of the worker by
+the server) boots GSP-RM again, about 6 s.
+
+**Firmware.** The image carries no NVIDIA firmware. The host runs
+`scripts/gpu/firmware.sh fetch` (NVIDIA's package, checked against
+`firmware.pins`) and mounts `build/gpu/firmware/VERSION` read-only at
+`/firmware`; the program checks `gsp_ga10x.bin`'s length and CRC32 against
+the pins it was built with, as the no-OS image checks `GSP.DAT`.
+
+**The host**, once per boot (as root). On a host without an IOMMU (EC2 g5)
+VFIO has to be told to work without one:
+
+```sh
+echo 1 > /sys/kernel/mm/hugepages/hugepages-1048576kB/nr_hugepages   # or hugepagesz=1G hugepages=1
+modprobe vfio enable_unsafe_noiommu_mode=1     # only on a host without an IOMMU
+modprobe vfio-pci
+echo vfio-pci > /sys/bus/pci/devices/0000:00:1e.0/driver_override
+echo 0000:00:1e.0 > /sys/bus/pci/drivers_probe   # -> /dev/vfio/noiommu-0 (with an IOMMU: /dev/vfio/N)
+```
+
+and then:
+
+```sh
+docker run -d --name tie -p 8080:8080 -e API_KEY -e TIE_GPU_FULL_HOST_ACCESS=1 \
+  --device /dev/vfio/vfio --device /dev/vfio/noiommu-0 \
+  --cap-add SYS_RAWIO --cap-add SYS_ADMIN \
+  -v /path/to/build/gpu/firmware/610.43.02:/firmware:ro IMAGE
+```
+
+The server's settings are the CPU images' (`server/README.md`): `API_KEY`
+or `API_KEY_FILE` for the bearer token, `TLS_CERT` and `TLS_KEY` (files
+mounted into the container) for HTTPS, `LISTEN`, `QUEUE_SIZE` and the
+rest. The image runs as root: without an IOMMU the VFIO group is root's
+only.
+
+`SYS_RAWIO` is what the kernel asks of anyone who opens a VFIO group that
+has no IOMMU behind it; `SYS_ADMIN` lets the program read physical addresses
+from `/proc/self/pagemap`. No other device, capability or ulimit is needed
+(a hugetlb page is not locked memory, and without an IOMMU there is no DMA
+mapping to make).
+`TIE_GPU=0000:00:1e.0` picks a GPU when more than one is bound to vfio-pci.
+
+**`TIE_GPU_FULL_HOST_ACCESS=1`: what it grants.** Without an IOMMU nothing
+stands between the GPU and the host's memory: the GPU can read and write
+all of it, and whoever controls the GPU's command streams controls what it
+reads and writes. So on such a host the worker refuses to start (it says
+why, and exits) unless `TIE_GPU_FULL_HOST_ACCESS=1` is in its environment.
+Turn it on only on a VM dedicated to TIE. The kernel marks itself tainted
+when such a device is opened. A container given the
+group, `SYS_RAWIO` and `SYS_ADMIN` is therefore as trusted as root on the
+host: a bug in `tie-gpu` or in the firmware, or a compromised image, can
+reach any process's memory and the kernel's. The container boundary still
+keeps the program's own files, network and processes apart, but it is no
+security boundary for the host. On a host with an IOMMU, VFIO's type1 model
+confines the GPU to the memory mapped for it (the hugepage) and the group
+needs no `SYS_RAWIO`; the loader would not need `SYS_ADMIN` either, since
+IOVA == VA does without physical addresses, but it still reads them today.
+That path is written but not yet run.

@@ -1,22 +1,31 @@
 #!/bin/zsh
 # gpu/metal/tests/bench.sh LLAMA_BENCH MODEL.gguf [PP...] -- tie-metal against
 # llama.cpp's llama-bench (Metal) on the same machine, interleaved: for each
-# round, every prompt length and tg128 on both engines. Prints per-engine
-# means (tok/s). Run it alone on the machine.
+# round, every prompt length and tg128 on both engines, each run (one
+# warm-up, one timed) after COOL seconds of idle GPU (default 10: a laptop's
+# GPU slows by 20-30% under minutes of sustained load, which would favour
+# whichever engine runs first). The order of the two engines alternates by
+# round. Prints tok/s per run. Run it alone on the machine (take
+# /tmp/tie-bench.lock around it).
 set -eu
 LB=$1; M=$2; shift 2
 PPS=(${@:-128 512 2048})
 R=${ROUNDS:-3}
+C=${COOL:-10}
 TM=${TIE_METAL:-$(dirname $0)/../../../build/metal/tie-metal}
-for pp in $PPS; do
-  for r in $(seq $R); do
-    t=$($TM -m $M --bench $pp 0 1 2>/dev/null | awk '/^pp.* mean/{print $(NF-1)}')
-    l=$($LB -m $M -p $pp -n 0 -r 1 -o csv 2>/dev/null | awk -F, 'NR>1{gsub(/"/,"",$(NF-1)); print $(NF-1)}' | tail -1)
-    echo "pp$pp round $r tie-metal $t llama.cpp $l"
-  done
-done
+tie() {   # tie PP TG -> tok/s
+  sleep $C
+  if [ $1 -gt 0 ]; then $TM -m $M --bench $1 0 1 2>/dev/null | awk '/^pp.* mean/{print $(NF-1)}'
+  else $TM -m $M --bench 0 $2 1 2>/dev/null | awk '/^tg.* mean/{print $(NF-1)}'; fi
+}
+lla() {   # lla PP TG -> tok/s
+  sleep $C
+  $LB -m $M -p $1 -n $2 -r 1 -o csv 2>/dev/null | awk -F, 'NR>1{gsub(/"/,"",$(NF-1)); print $(NF-1)}' | tail -1
+}
 for r in $(seq $R); do
-  t=$($TM -m $M --bench 0 128 1 2>/dev/null | awk '/^tg.* mean/{print $(NF-1)}')
-  l=$($LB -m $M -p 0 -n 128 -r 1 -o csv 2>/dev/null | awk -F, 'NR>1{gsub(/"/,"",$(NF-1)); print $(NF-1)}' | tail -1)
-  echo "tg128 round $r tie-metal $t llama.cpp $l"
+  for t in $PPS tg; do
+    if [ $t = tg ]; then pp=0; tg=128; name=tg128; else pp=$t; tg=0; name=pp$t; fi
+    if [ $((r % 2)) = 1 ]; then a=$(tie $pp $tg); b=$(lla $pp $tg); else b=$(lla $pp $tg); a=$(tie $pp $tg); fi
+    echo "$name round $r tie-metal $a llama.cpp $b"
+  done
 done

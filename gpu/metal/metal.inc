@@ -31,19 +31,22 @@
 // ---- kernels (order of kernel_names in mtl.s) ------------------------------
 .equ K_EMBED,    0
 .equ K_NORM,     1
-.equ K_MV_Q4K,   2
-.equ K_MV_Q6K,   3
-.equ K_MV_Q80,   4
-.equ K_MM_Q4K,   5
-.equ K_MM_Q6K,   6
-.equ K_MM_Q80,   7
-.equ K_ATTN_DEC, 8
-.equ K_ATTN_RED, 9
-.equ K_ROPE_B,   10
-.equ K_FA,       11
-.equ K_SWIGLU,   12
-.equ K_ARGMAX,   13
-.equ NKERNELS,   14
+.equ K_MV_Q4K,   2       // + 0 plain, + 1 silu(x)*x2, + 2 rmsnorm(x)*nw
+.equ K_MV_Q6K,   5
+.equ K_MV_Q80,   8
+.equ K_MM_Q4K,   11
+.equ K_MM_Q6K,   12
+.equ K_MM_Q80,   13
+.equ K_ATTN_DEC, 14
+.equ K_ATTN_RED, 15
+.equ K_ROPE_B,   16
+.equ K_FA,       17
+.equ K_SWIGLU,   18
+.equ K_ARGMAX,   19
+.equ K_MMF_Q4K,  20
+.equ K_MMF_Q6K,  21
+.equ K_MMF_Q80,  22
+.equ NKERNELS,   23
 
 // ---- model record g_m (gguf.s fills it) ------------------------------------
 .equ M_DIM,      0

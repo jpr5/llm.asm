@@ -109,8 +109,15 @@ _main:
 23:     mov     x1, #65536
         cmp     x23, x1
         csel    x23, x23, x1, ls
+        and     x23, x23, #~63                  // whole blocks of 64 (prompt attention)
         str     x23, [x0, #M_CTX]
-        bl      mtl_init
+        LADR    x0, s_skipenv
+        bl      _getenv
+        cbz     x0, 25f
+        bl      parse_u64
+        adrp    x1, g_skip@PAGE
+        str     x0, [x1, g_skip@PAGEOFF]
+25:     bl      mtl_init
         bl      q3_setup
         bl      print_model
         ldr     x0, [sp, #112]
@@ -661,7 +668,7 @@ kbench:
         LADR    x19, g_m
         LADR    x20, g_a
         mov     x21, #0                         // test
-1:      cmp     x21, #8
+1:      cmp     x21, #12
         b.hs    9f
         adrp    x0, g_gpu_ns@PAGE
         str     xzr, [x0, g_gpu_ns@PAGEOFF]
@@ -678,7 +685,11 @@ kbench:
         mov     w6, #0
         bl      enc_norm
         b       8f
-3:      cmp     x21, #6
+3:      cmp     x21, #8
+        b.lo    30f
+        bl      kb_prompt                       // 8..11: prompt-path kernels
+        b       8f
+30:     cmp     x21, #6
         b.lo    31f
         // 6, 7: decode attention of layer 0 at position 100 / 1000
         add     x9, sp, #-128                   // AttnArgs below the frame
@@ -743,6 +754,7 @@ kbench:
         mov     w5, #MAXB
         mov     x6, x4
         mov     x7, x3
+        mov     x8, #0
         bl      enc_mm
         b       8f
 4:      LADR    x9, kb_tab                      // 1..4: GEMVs {pair offset in g_m, M field, K field}
@@ -785,6 +797,94 @@ kbench:
         ldp     x29, x30, [sp], #64
         ret
 
+// kb_prompt(x21 = test 8..11): one prompt-path dispatch (x19 g_m, x20 g_a)
+kb_prompt:
+        stp     x29, x30, [sp, #-128]!
+        mov     x29, sp
+        add     x9, sp, #16
+        cmp     x21, #10
+        b.hs    2f
+        ldr     x0, [x20, #A_QH]                // FaArgs
+        str     x0, [x9, #FA_Q]
+        ldr     x0, [x20, #A_KC]
+        str     x0, [x9, #FA_KC]
+        ldr     x0, [x20, #A_VC]
+        str     x0, [x9, #FA_VC]
+        ldr     x0, [x20, #A_ATTH]
+        str     x0, [x9, #FA_O]
+        mov     w0, #0
+        mov     w1, #1536
+        cmp     x21, #9
+        csel    w0, w0, w1, ne
+        str     w0, [x9, #FA_SP]
+        ldr     x0, [x19, #M_NH]
+        str     w0, [x9, #FA_NH]
+        ldr     x0, [x19, #M_NKV]
+        str     w0, [x9, #FA_NKV]
+        ldr     x0, [x19, #M_CTX]
+        str     w0, [x9, #FA_CTX]
+        mov     w0, #MAXB
+        str     w0, [x9, #FA_B]
+        mov     w0, #K_FA
+        mov     x1, x9
+        mov     x2, #FA_SIZE
+        ldr     x3, [x19, #M_NH]
+        mov     w4, #(MAXB / 32)
+        mov     w5, #128
+        mov     w6, #0
+        bl      mtl_dispatch
+        b       9f
+2:      b.ne    3f
+        ldr     x0, [x20, #A_X]                 // 10: norm of 512 rows, x += t, half out
+        ldr     x1, [x20, #A_XNH]
+        ldr     x2, [x19, #(M_LAYERS + LR_ANORM)]
+        ldr     x3, [x20, #A_T]
+        ldr     x4, [x19, #M_DIM]
+        mov     w5, #MAXB
+        mov     w6, #3
+        bl      enc_norm
+        b       9f
+3:      ldr     x0, [x20, #A_Q]                 // 11: rope_b, 512 rows
+        str     x0, [x9, #RA_Q]
+        ldr     x0, [x20, #A_K]
+        str     x0, [x9, #RA_K]
+        ldr     x0, [x20, #A_V]
+        str     x0, [x9, #RA_V]
+        ldr     x0, [x19, #(M_LAYERS + LR_QN)]
+        str     x0, [x9, #RA_QN]
+        ldr     x0, [x19, #(M_LAYERS + LR_KN)]
+        str     x0, [x9, #RA_KN]
+        ldr     x0, [x20, #A_KC]
+        str     x0, [x9, #RA_KC]
+        ldr     x0, [x20, #A_VC]
+        str     x0, [x9, #RA_VC]
+        ldr     x0, [x20, #A_QH]
+        str     x0, [x9, #RA_QH]
+        str     wzr, [x9, #RA_SP]
+        ldr     x0, [x19, #M_NH]
+        str     w0, [x9, #RA_NH]
+        ldr     x1, [x19, #M_NKV]
+        str     w1, [x9, #RA_NKV]
+        ldr     x2, [x19, #M_CTX]
+        str     w2, [x9, #RA_CTX]
+        mov     w2, #MAXB
+        str     w2, [x9, #RA_B]
+        ldr     w2, [x19, #M_EPS]
+        str     w2, [x9, #RA_EPS]
+        str     w2, [x9, #RA_SCALE]
+        ldr     w2, [x19, #M_THETA]
+        str     w2, [x9, #RA_THETA]
+        mov     w3, #MAXB
+        mov     w0, #K_ROPE_B
+        mov     x1, x9
+        mov     x2, #RA_SIZE
+        mov     w4, #1
+        mov     w5, #128
+        mov     w6, #0
+        bl      mtl_dispatch
+9:      ldp     x29, x30, [sp], #128
+        ret
+
         .section __DATA,__const
         .p2align 3
 kb_tab:
@@ -802,6 +902,10 @@ kb_names:
         .asciz  "mm ffn_up 512  "
         .asciz  "attn dec p100  "
         .asciz  "attn dec p1000 "
+        .asciz  "fa 512 sp0     "
+        .asciz  "fa 512 sp1536  "
+        .asciz  "norm 512 rows  "
+        .asciz  "rope_b 512     "
 
         .section __DATA,__const
         .p2align 3
@@ -809,6 +913,7 @@ dump_fields:
         .quad   A_X, A_Q, A_K, A_ATT, A_G, A_U, A_LOGITS, 0
         .section __TEXT,__cstring
 s_dumpenv: .asciz "TIE_METAL_DUMP"
+s_skipenv: .asciz "TIE_METAL_SKIP"
 s_us:     .asciz " us\n"
 o_kbench: .asciz "--kbench"
 o_m:      .asciz "-m"

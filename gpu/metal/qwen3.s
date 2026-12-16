@@ -222,7 +222,19 @@ enc_mv:
         b.eq    1f
         LADR    x0, s_wtype
         bl      die
-1:      mov     x1, x9
+1:      ldr     w1, [x9, #MV_FLAGS]             // input mode: the pipeline's twin
+        LDRG    x2, g_skip                      // (development: bit 6 = no fused norm)
+        tbz     x2, #6, 4f
+        and     w1, w1, #~4
+        str     w1, [x9, #MV_FLAGS]
+4:
+        tst     w1, #1
+        b.eq    2f
+        add     w0, w0, #1
+2:      tst     w1, #4
+        b.eq    3f
+        add     w0, w0, #2
+3:      mov     x1, x9
         mov     x2, #MV_SIZE
         mov     w4, #1
         mov     w5, #64
@@ -232,13 +244,14 @@ enc_mv:
         ldp     x29, x30, [sp], #96
         ret
 
-// enc_mm(x0 = weight pair, x1 = x arena off (half rows), x2 = y off (f32
-// rows), w3 = M, w4 = K, w5 = B, w6 = ldx, w7 = ldy)
+// enc_mm(x0 = weight pair, x1 = x arena off (half rows; f32 rows when w8 =
+// 1), x2 = y off (f32 rows), w3 = M, w4 = K, w5 = B, w6 = ldx, w7 = ldy)
         .globl enc_mm
 enc_mm:
         stp     x29, x30, [sp, #-96]!
         mov     x29, sp
         str     x19, [sp, #16]
+        str     w8, [sp, #88]
         ldr     x8, [x0]
         ldr     x19, [x0, #8]
         add     x9, sp, #24                     // MmArgs (56 bytes)
@@ -273,7 +286,10 @@ enc_mm:
         b.eq    1f
         LADR    x0, s_wtype
         bl      die
-1:      mov     x1, x9
+1:      ldr     w8, [sp, #88]                   // f32 input: the k_mmf_* twin
+        cbz     w8, 2f
+        add     w0, w0, #(K_MMF_Q4K - K_MM_Q4K)
+2:      mov     x1, x9
         mov     x2, #MM_SIZE
         mov     w5, #128
         mov     w6, #(64 * 64 * 2)
@@ -415,6 +431,7 @@ q3_step:
         mov     w25, w1
         LADR    x19, g_m
         LADR    x20, g_a
+        LDRG    x28, g_skip                     // TIE_METAL_SKIP (development)
         add     w26, w25, #ACHUNK               // chunks of ACHUNK positions
         mov     w0, #ACHUNK
         udiv    w26, w26, w0
@@ -426,6 +443,7 @@ q3_step:
         add     x22, x19, #M_LAYERS             // layer record
         mov     x27, #0                         // this layer's cache offset
 1:      // q, k, v of rmsnorm(x) (the norm is each GEMV's own)
+        tbnz    w28, #0, 41f
         add     x0, x22, #LR_Q
         ldr     x1, [x20, #A_X]
         ldr     x2, [x20, #A_Q]
@@ -454,7 +472,9 @@ q3_step:
         ldr     x7, [x22, #LR_ANORM]
         bl      enc_mv
         bl      mtl_barrier
+41:
         // attention
+        tbnz    w28, #1, 42f
         add     x9, sp, #96                     // AttnArgs (112 bytes)
         ldr     x0, [x20, #A_Q]
         str     x0, [x9, #AT_Q]
@@ -521,7 +541,9 @@ q3_step:
         mov     w6, #0
         bl      mtl_dispatch
         bl      mtl_barrier
+42:
 2:      // o projection, added into x
+        tbnz    w28, #2, 43f
         add     x0, x22, #LR_O
         ldr     x1, [x20, #A_ATT]
         ldr     x2, [x20, #A_X]
@@ -532,7 +554,9 @@ q3_step:
         mov     x7, #0
         bl      enc_mv
         bl      mtl_barrier
+43:
         // gate, up of rmsnorm(x)
+        tbnz    w28, #3, 44f
         add     x0, x22, #LR_G
         ldr     x1, [x20, #A_X]
         ldr     x2, [x20, #A_G]
@@ -552,7 +576,9 @@ q3_step:
         ldr     x7, [x22, #LR_FNORM]
         bl      enc_mv
         bl      mtl_barrier
+44:
         // down(silu(g) * u), added into x
+        tbnz    w28, #4, 45f
         add     x0, x22, #LR_D
         ldr     x1, [x20, #A_G]
         ldr     x2, [x20, #A_X]
@@ -563,6 +589,7 @@ q3_step:
         mov     x7, #0
         bl      enc_mv
         bl      mtl_barrier
+45:
         ldr     x0, [x20, #A_LKV]
         add     x27, x27, x0
         add     x22, x22, #LR_SIZE
@@ -571,10 +598,12 @@ q3_step:
         cmp     x21, x0
         b.lo    1b
 
+        tbnz    w28, #5, 46f
         ldr     x0, [x20, #A_X]
         mov     x1, #0
         mov     w2, w24
         bl      enc_head
+46:
         ldp     x19, x20, [sp, #16]
         ldp     x21, x22, [sp, #32]
         ldp     x23, x24, [sp, #48]
@@ -635,6 +664,7 @@ q3_prefill:
         mov     w5, w24
         mov     x6, x4
         mov     x7, x3
+        mov     x8, #0
         bl      enc_mm
         add     x0, x22, #LR_K
         ldr     x1, [x20, #A_XNH]
@@ -644,6 +674,7 @@ q3_prefill:
         mov     w5, w24
         mov     x6, x4
         mov     x7, x3
+        mov     x8, #0
         bl      enc_mm
         add     x0, x22, #LR_V
         ldr     x1, [x20, #A_XNH]
@@ -653,6 +684,7 @@ q3_prefill:
         mov     w5, w24
         mov     x6, x4
         mov     x7, x3
+        mov     x8, #0
         bl      enc_mm
         bl      mtl_barrier
         // q/k norm + RoPE, K and V into the cache
@@ -690,11 +722,11 @@ q3_prefill:
         str     w2, [x9, #RA_EPS]
         ldr     w2, [x19, #M_THETA]
         str     w2, [x9, #RA_THETA]
-        add     w3, w0, w1
+        mov     w3, w24
         mov     w0, #K_ROPE_B
         mov     x1, x9
         mov     x2, #RA_SIZE
-        mov     w4, w24
+        mov     w4, #1
         mov     w5, #128
         mov     w6, #0
         bl      mtl_dispatch
@@ -709,7 +741,7 @@ q3_prefill:
         ldr     x0, [x20, #A_VC]
         add     x0, x0, x27
         str     x0, [x9, #FA_VC]
-        ldr     x0, [x20, #A_ATTH]
+        ldr     x0, [x20, #A_Q]
         str     x0, [x9, #FA_O]
         str     w25, [x9, #FA_SP]
         ldr     x0, [x19, #M_NH]
@@ -729,15 +761,16 @@ q3_prefill:
         mov     w6, #0
         bl      mtl_dispatch
         bl      mtl_barrier
-        // o projection -> t
+        // o projection -> t (the attention output is f32 rows in A_Q)
         add     x0, x22, #LR_O
-        ldr     x1, [x20, #A_ATTH]
+        ldr     x1, [x20, #A_Q]
         ldr     x2, [x20, #A_T]
         ldr     x3, [x19, #M_DIM]
         ldr     x4, [x20, #A_QD]
         mov     w5, w24
         mov     x6, x4
         mov     x7, x3
+        mov     x8, #1
         bl      enc_mm
         bl      mtl_barrier
         // ffn norm, x += t
@@ -759,6 +792,7 @@ q3_prefill:
         mov     w5, w24
         mov     x6, x4
         mov     x7, x3
+        mov     x8, #0
         bl      enc_mm
         add     x0, x22, #LR_U
         ldr     x1, [x20, #A_XNH]
@@ -768,6 +802,7 @@ q3_prefill:
         mov     w5, w24
         mov     x6, x4
         mov     x7, x3
+        mov     x8, #0
         bl      enc_mm
         bl      mtl_barrier
         // h = silu(g) * u (half)
@@ -802,6 +837,7 @@ q3_prefill:
         mov     w5, w24
         mov     x6, x4
         mov     x7, x3
+        mov     x8, #0
         bl      enc_mm
         bl      mtl_barrier
         ldr     x0, [x20, #A_LKV]
@@ -842,3 +878,5 @@ s_wtype:  .asciz "weight type without a kernel (Q4_K, Q6_K and Q8_0 matrices run
 
         .globl g_a
         .zerofill __DATA,__bss,g_a,A_REC,4
+        .globl g_skip
+        .zerofill __DATA,__bss,g_skip,8,3

@@ -122,7 +122,7 @@
 .bar-big span { background: var(--bar-2); }
 .bar-big span:first-child { background: var(--bar-1); }
 .why { background: var(--why-bg); box-shadow: inset 0 1px 0 var(--why-edge), inset 0 -1px 0 var(--why-edge); }
-@media (max-width: 1199px) {
+@media (max-width: 1359px) {
   .nav-menu[open] ul { box-shadow: 0 18px 40px -18px var(--shadow); }
 }
 
@@ -140,12 +140,12 @@
 .theme-switch[aria-pressed="true"] svg { transform: rotate(180deg); }
 @media (prefers-reduced-motion: reduce) { .theme-switch svg { transition: none; } }
 /* beside the Menu button it matches its height; beside the full row of links
-   (next4 opens the menu into one row from 1200px) it is a little smaller */
+   (next4 opens the menu into one row from 1360px) it is a little smaller */
 .theme-switch { width: 2.75rem; height: 2.75rem; }
-@media (min-width: 1200px) {
+@media (min-width: 1360px) {
   .theme-switch { width: 2.4rem; height: 2.4rem; }
   /* the switch needs about 3.5rem of the row: the links keep next4's
-     1200-1299px spacing at every width, and the long name stays out */
+     1360-1459px spacing at every width, and the long name stays out */
   .nav-menu > ul { gap: 1.15rem; }
   .nav-menu .nav-split { margin-left: 0.3rem; padding-left: 1.15rem; }
   .brand-long { display: none; }

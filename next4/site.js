@@ -2,10 +2,10 @@
 (function () {
   "use strict";
 
-  // Nav: a <details> menu below 1200px, where the ten links don't fit on one
-  // line beside the brand; always open from 1200px up. Keep in step with site.css.
+  // Nav: a <details> menu below 1360px, where the ten links don't fit on one
+  // line beside the brand; always open from 1360px up. Keep in step with site.css.
   var menu = document.querySelector(".nav-menu");
-  var wide = window.matchMedia("(min-width: 1200px)");
+  var wide = window.matchMedia("(min-width: 1360px)");
   function syncMenu() { if (menu) menu.open = wide.matches; }
   syncMenu();
   if (wide.addEventListener) wide.addEventListener("change", syncMenu);

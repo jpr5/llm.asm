@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""test_xrows.py -- the exact rows' kernels (gpu/bm/packs/sm86/exact_kernels.inc)
+on the emulator against the contract's reference (tests/exact/ref/exact_ref.c),
+byte for byte.  test_xrows.py [GROUP ...]  (default: all)"""
+import struct
+import sys
+
+import numpy as np
+
+import xtest
+import xemu
+
+K = None
+
+
+def kern():
+    global K
+    if K is None:
+        K = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n')
+    return K
+
+
+def act_rows(rng, B, n, kinds=True):
+    """Activation rows with the cases the contract cares about: wide magnitudes, a
+    subnormal block, a zero block, ties of the code rounding, a negative zero."""
+    x = (rng.standard_normal((B, n)) * np.exp2(rng.integers(-8, 8, (B, 1)))).astype(np.float32)
+    if kinds and n >= 128:
+        x[0, 32:64] = (rng.standard_normal(32) * 1e-39).astype(np.float32)       # subnormal block
+        x[0, 64:96] = 0
+        x[-1, 96:128] = np.float32(np.arange(-16, 16)) * np.float32(0.5)       # ties of x * 127/m
+        x[-1, 96] = np.float32(-8.0)
+        x[0, 0] = np.float32(-0.0)
+    return x
+
+
+def t_quant(rng):
+    k, L = kern(), xtest.ref()
+    ok = True
+    for B, n, pad in [(1, 32, 0), (1, 2560, 0), (3, 128, 32), (5, 1024, 0), (2, 9728, 0), (33, 256, 64)]:
+        x = act_rows(rng, B, n)
+        ldx = n + pad
+        xp = np.zeros((B, ldx), np.float32)
+        xp[:, :n] = x
+        mem = xemu.Memory()
+        X = mem.put(xp)
+        ldb = (B + 31) // 32 * 32
+        Q = mem.zeros(B * n, 0xA5)
+        S = mem.zeros(4 * ldb * n // 32, 0xA5)
+        U = mem.zeros(4 * ldb * n // 32, 0xA5)
+        p = xemu.Params().q(0x160, X).q(0x168, Q).q(0x170, S).q(0x178, U).d(0x180, n).d(0x184, ldx).d(0x188, ldb)
+        k.launch("k_x_quant", ((n // 32 + 7) // 8, B, 1), 256, p.bytes(), mem)
+        wq = np.zeros((B, n), np.int8)
+        ws = np.zeros((B, n // 32), np.float32)
+        wu = np.zeros((B, n // 32), np.float32)
+        for b in range(B):
+            row = np.ascontiguousarray(x[b])
+            q, s, u = np.zeros(n, np.int8), np.zeros(n // 32, np.float32), np.zeros(n // 32, np.float32)
+            L.ref_quant_q8(xtest.ptr(row), n, xtest.ptr(q), xtest.ptr(s), xtest.ptr(u))
+            wq[b], ws[b], wu[b] = q, s, u
+        gq = mem.get(Q, np.int8, B * n).reshape(B, n)
+        tag = "quant B=%d K=%d" % (B, n)
+        ok &= xtest.report(tag + " codes", gq.astype(np.float32).ravel(), wq.astype(np.float32).ravel())
+        gs = mem.get(S, np.float32, ldb * n // 32).reshape(n // 32, ldb)[:, :B].T
+        gu = mem.get(U, np.float32, ldb * n // 32).reshape(n // 32, ldb)[:, :B].T
+        ok &= xtest.report(tag + " xs", gs.ravel(), ws.ravel())
+        ok &= xtest.report(tag + " xsum", gu.ravel(), wu.ravel())
+    return ok
+
+
+def t_norm(rng):
+    k, L = kern(), xtest.ref()
+    ok = True
+    for B, n, eps, first in [(1, 32, 1e-6, 0), (2, 128, 1e-6, 0), (3, 2560, 1e-6, 1), (1, 5120, 1e-5, 0), (4, 1024, 1e-6, 2)]:
+        x = act_rows(rng, B + first, n)
+        g = (rng.standard_normal(n) * 0.5 + 1).astype(np.float32)
+        mem = xemu.Memory()
+        X, G = mem.put(x), mem.put(g)
+        Y = mem.zeros(4 * (B + first) * n, 0xA5)
+        p = (xemu.Params().q(0x160, Y).q(0x168, X).q(0x170, G).d(0x178, n).f(0x17c, eps)
+             .d(0x180, n).d(0x184, n).d(0x188, first))
+        k.launch("k_x_norm", (B, 1, 1), 32, p.bytes(), mem)
+        got = mem.get(Y, np.float32, (B + first) * n).reshape(B + first, n)[first:]
+        want = np.zeros((B, n), np.float32)
+        for b in range(B):
+            row = np.ascontiguousarray(x[first + b])
+            out = np.zeros(n, np.float32)
+            L.ref_rmsnorm(xtest.ptr(out), xtest.ptr(row), xtest.ptr(g), n, np.float32(eps))
+            want[b] = out
+        ok &= xtest.report("rmsnorm B=%d n=%d" % (B, n), got.ravel(), want.ravel())
+    return ok
+
+
+def quant_ref(x):
+    """One f32 row -> (codes, xs, xsum) by the reference."""
+    L = xtest.ref()
+    n = len(x)
+    q, s, u = np.zeros(n, np.int8), np.zeros(n // 32, np.float32), np.zeros(n // 32, np.float32)
+    x = np.ascontiguousarray(x, np.float32)
+    L.ref_quant_q8(xtest.ptr(x), n, xtest.ptr(q), xtest.ptr(s), xtest.ptr(u))
+    return q, s, u
+
+
+def t_gemv(rng):
+    import xlayout as XL
+    k, L = kern(), xtest.ref()
+    ok = True
+    cases = [("q4k", 256, 5), ("q4k", 2560, 9), ("q4k", 4096, 3), ("q6k", 256, 4), ("q6k", 2560, 7),
+             ("q6k", 9728, 2), ("q80", 32, 3), ("q80", 96, 2), ("q80", 128, 5), ("q80", 2560, 6), ("q80", 4000, 3),
+             ("q80", 4064, 2)]
+    for typ, K_, M in cases:
+        x = act_rows(rng, 1, K_)[0]
+        q, s, u = quant_ref(x)
+        if typ == "q4k":
+            g = XL.q4k_gguf(rng, M, K_)
+            refrows, dev, wt, kname = XL.q4k_ref_rows(g, K_), XL.q4k_dev_rows(g, K_), XL.REF_Q4_K, "k_x_mv_q4k"
+        elif typ == "q6k":
+            g = XL.q6k_gguf(rng, M, K_)
+            refrows, dev, wt, kname = g, XL.q6k_dev_rows(g, K_), XL.REF_Q6_K, "k_x_mv_q6k"
+        else:
+            refrows = XL.q8_rows(rng, M, K_)
+            pad = (-refrows.shape[1]) % 16
+            dev = np.concatenate([refrows, np.zeros((M, pad), np.uint8)], axis=1)
+            wt, kname = XL.REF_Q8_0, "k_x_mv_q80"
+        want = np.zeros(M, np.float32)
+        for r in range(M):
+            row = np.ascontiguousarray(refrows[r])
+            want[r] = L.ref_row_dot(wt, xtest.ptr(row), xtest.ptr(q), xtest.ptr(s), xtest.ptr(u), K_)
+        for add in (0, 1):
+            mem = xemu.Memory()
+            W = mem.put(np.ascontiguousarray(dev))
+            ldb = 32
+            Xq = mem.put(q)
+            Xs = mem.put(np.repeat(s[:, None], ldb, axis=1))
+            Xu = mem.put(np.repeat(u[:, None], ldb, axis=1))
+            y0 = (rng.standard_normal(M)).astype(np.float32)
+            Y = mem.put(y0) if add else mem.zeros(4 * M, 0xA5)
+            p = (xemu.Params().q(0x160, Y).q(0x168, W).q(0x170, Xq).q(0x178, Xs).q(0x180, Xu)
+                 .d(0x188, M).d(0x18c, K_).d(0x190, dev.shape[1]).d(0x194, add).d(0x198, ldb))
+            k.launch(kname, ((M + 3) // 4, 1, 1), 128, p.bytes(), mem)
+            got = mem.get(Y, np.float32, M)
+            w = (y0 + want).astype(np.float32) if add else want
+            ok &= xtest.report("gemv %s K=%d M=%d%s" % (typ, K_, M, " add" if add else ""), got, w)
+    return ok
+
+
+def gemm_case(rng, typ, K_, M, B, add, ldy_pad=0):
+    """Run the exact GEMM of typ on M rows x B tokens; -> (got, want) [B, M]."""
+    import xlayout as XL
+    k, L = kern(), xtest.ref()
+    X = act_rows(rng, B, K_)
+    Bp = (B + 31) // 32 * 32
+    q = np.zeros((Bp, K_), np.int8)
+    s = np.zeros((K_ // 32, Bp), np.float32)
+    u = np.zeros((K_ // 32, Bp), np.float32)
+    for b in range(B):
+        q[b], s[:, b], u[:, b] = quant_ref(X[b])
+    if typ == "q4k":
+        g = XL.q4k_gguf(rng, M, K_)
+        refrows, dev, wt, kname = XL.q4k_ref_rows(g, K_), XL.q4k_dev_rows(g, K_), XL.REF_Q4_K, "k_x_mm_q4k"
+    else:
+        refrows = XL.q8_rows(rng, M, K_)
+        pad = (-refrows.shape[1]) % 16
+        dev = np.concatenate([refrows, np.zeros((M, pad), np.uint8)], axis=1)
+        wt, kname = XL.REF_Q8_0, "k_x_mm_q80"
+    want = np.zeros((B, M), np.float32)
+    for b in range(B):
+        qb, sb, ub = np.ascontiguousarray(q[b]), np.ascontiguousarray(s[:, b]), np.ascontiguousarray(u[:, b])
+        for r in range(M):
+            row = np.ascontiguousarray(refrows[r])
+            want[b, r] = L.ref_row_dot(wt, xtest.ptr(row), xtest.ptr(qb), xtest.ptr(sb), xtest.ptr(ub), K_)
+    ldy = M + ldy_pad
+    mem = xemu.Memory()
+    W = mem.put(np.ascontiguousarray(dev))
+    Xq, Xs, Xu = mem.put(q), mem.put(s), mem.put(u)
+    y0 = rng.standard_normal((B, ldy)).astype(np.float32)
+    Y = mem.put(y0) if add else mem.zeros(4 * B * ldy, 0xA5)
+    p = (xemu.Params().q(0x160, Y).q(0x168, W).q(0x170, Xq).q(0x178, Xs).q(0x180, Xu)
+         .d(0x188, M).d(0x18c, K_).d(0x190, dev.shape[1]).d(0x194, add).d(0x198, ldy).d(0x19c, B).d(0x1a0, Bp))
+    k.launch(kname, (M // 64, (B + 31) // 32, 1), 128, p.bytes(), mem)
+    got = mem.get(Y, np.float32, B * ldy).reshape(B, ldy)
+    if add:
+        want = (y0[:, :M] + want).astype(np.float32)
+    else:
+        assert (got[:, M:].view(np.uint32) == 0xA5A5A5A5).all(), "GEMM wrote past its rows"
+    return got[:, :M], want
+
+
+def t_gemm(rng):
+    ok = True
+    for typ, K_, M, B, add, pad in [("q80", 128, 64, 8, 0, 0), ("q80", 256, 64, 3, 0, 16), ("q80", 2560, 128, 33, 1, 0),
+                                    ("q80", 512, 192, 40, 0, 0), ("q4k", 256, 64, 8, 0, 0), ("q4k", 2560, 64, 19, 1, 0),
+                                    ("q4k", 1024, 128, 33, 0, 64)]:
+        if typ == "q4k" and "k_x_mm_q4k" not in kern().syms:
+            continue
+        got, want = gemm_case(rng, typ, K_, M, B, add, pad)
+        ok &= xtest.report("gemm %s K=%d M=%d B=%d%s" % (typ, K_, M, B, " add" if add else ""), got.ravel(), want.ravel())
+    return ok
+
+
+GROUPS = {"quant": t_quant, "norm": t_norm, "gemv": t_gemv, "gemm": t_gemm}
+
+
+def main():
+    names = sys.argv[1:] or list(GROUPS)
+    rng = np.random.default_rng(11)
+    ok = True
+    for n in names:
+        ok &= GROUPS[n](rng)
+    print("xrows:", "ok" if ok else "FAIL")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

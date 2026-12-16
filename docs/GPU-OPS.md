@@ -225,10 +225,44 @@ contract; a GPU kernel keeps every floating-point step it writes down and
 may change everything else. Fast and exact are two kernel choices behind the
 same op: a pack row's `PE_MODE` says which modes it serves, and the runtime
 records a run's graphs in one mode (`ops_mode`: `PM_FAST` 1, `PM_EXACT` 2).
-No sm86 row is exact yet: in exact mode (`TIE_EXACT=1 tieops ...`) the
+The sm86 pack's exact rows for the dense family (Qwen3:
+`gpu/bm/packs/sm86/exact_*.inc`) are under test (`PM_XTEST`): `TIE_EXACT=t
+tieops ...` records with them, `TIE_EXACT=1` does not take them yet, so its
 first call finds no row and the runtime stops with `no kernel for an op
-(ops_err 0x00000102 ...)` (op 1, cause 2), so an exact request never gets
-fast bytes. Fast mode's rows, graphs and bytes are unchanged.
+(ops_err 0x00000102 ...)` (op 1, cause 2): an exact request never gets fast
+bytes. Fast mode's rows, graphs and bytes are unchanged. In exact mode the
+program's KV cache is f32 (`EXACT`, 1 in exact mode, in a program's
+expressions), and the scratch forms are `FMT_Q8E` only.
+
+The rows' kernels are checked byte for byte against the contract's reference
+(`tests/exact/ref/exact_ref.c`, `scripts/gguf_to_asmbin.py`'s widening) on a
+SASS emulator, without a GPU: `tests/exact/gpu/test_xmath.py` (division,
+square root, exp), `test_xrows.py` (quantization, RMSNorm, the GEMVs and
+GEMMs), `test_xattn.py` (q/k norm + RoPE + KV store, attention with chunks
+of 512 and the merge, the Q6_K embedding, SwiGLU, the load-time Q8_0 rows),
+each instruction under a scoreboard and latency audit
+(`scripts/gpu/xemu`). A whole model's launches run on the emulator too:
+link `tieops` against the tracing NVRM with `TRACE_DATA=1`
+(`scripts/gpu/trace/link.sh`), run it, and `scripts/gpu/xemu/replay.py`
+runs the trace's launches and writes the prompt's logits, to compare with
+the CPU engine's `--dump-logits` on a small file (`aarch64/tests/gen_gguf.py`'s
+`synth-g4-mix.gguf`: the tensor types of a Q4_K_M file).
+
+How the exact rows map the CPU engines' choices:
+
+- One-token graphs read the file's Q4_K and Q6_K rows (GEMVs, a warp per
+  row, the four residue chains in lanes); prompt chunks read the Q4_K rows
+  and, for a layer's Q6_K matrices and for the Q4_K `attn_q` and `attn_k` of
+  a layer whose `attn_v` is Q6_K, Q8_0 rows made at load on the GPU
+  (`LAY_Q8ROWS`, `pack_derive_alt`, `k_x_cv_q6k` by the integer route,
+  `k_x_cv_q4k` by the float route); a prompt is read through chunk graphs
+  only, one-token tails too. The LM head reads the file's rows.
+- Attention: a CTA per (kv head, token), a warp per query head; scores a
+  lane per position, `o` lanes over head_dim; with more than one chunk of
+  512 a first pass keeps each chunk's max and sum and a second runs the
+  merge in chunk order.
+- `TIE_DUMP_LOGITS=PATH tieops MODEL ids FILE N` writes the prompt's logits
+  (float32, the CPU engine's `--dump-logits`).
 
 ### What every exact row keeps
 

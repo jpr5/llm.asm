@@ -130,7 +130,7 @@ extern ops_init, ops_upload_code, ops_act, ops_act_va, ops_begin, ops_record
 extern ops_end, ops_run, ops_flush, ops_ctx, ops_err, ops_reset_acts, ops_reset
 extern pack_layouts, pack_layouts_end, pack_name, pack_regime, pack_state
 extern pack_out_tok, pack_forms, pack_derive, pack_rope_kind, pack_tail_batch
-extern ops_many
+extern ops_many, ops_mode, pack_derive_alt
 extern prog_table, prog_table_end
 extern tok_init, tok_encode, tok_piece, tok_special
 extern init_rope_freqs, compute_rope_cs
@@ -138,7 +138,8 @@ extern init_rope_freqs, compute_rope_cs
 global tie_ops_entry
 global fam_alloc, fam_dma, fam_submit, fam_wait, fam_qmd
 extern gpu_sm_count
-global logits_va, vocab, temperature, ops_vocab, prog_gguf_meta, g_env, kv_find_typed
+global logits_va, vocab, temperature, ops_vocab, prog_gguf_meta, g_env, kv_find_typed, t_find
+global ops_dump_logits
 
 section .text.entry
 ; ---------------------------------------------------------------------------
@@ -481,6 +482,7 @@ gguf_index:
     mov qword [r14+TR_VA],0
     mov dword [r14+TR_STRIDE],0         ; placed by plan_tensors (a probe may have run)
     mov dword [r14+TR_LAY],0
+    mov qword [r14+TR_VA2],0
     ; file row stride
     mov edi,[r14+TR_TYPE]
     mov rsi,[r14+TR_NE0]
@@ -845,6 +847,7 @@ prog_str:
 %define E_BROWS  10
 %define E_WTS    11
 %define E_MAXSEQ 12
+%define E_EXACT  13
 
 ; eval(edi = expression id) -> rax; ops_err 9 on an absent key
 eval:
@@ -900,6 +903,8 @@ eval:
     je .wts
     cmp eax,E_MAXSEQ
     je .maxseq
+    cmp eax,E_EXACT
+    je .exact
     cmp eax,0x1d
     je .not
     cmp eax,0x1e
@@ -1096,6 +1101,12 @@ eval:
     jmp .l
 .maxseq:
     mov rax,[rel g_max_seq]
+    PUSHV rax
+    jmp .l
+.exact:                                 ; 1 in exact mode (the KV cache's 32 bits)
+    xor eax,eax
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    setnz al
     PUSHV rax
     jmp .l
 .trows:
@@ -1872,7 +1883,7 @@ derive_weights:
     mov esi,[rel ops_ctx+OC_FAM]
     call pack_derive                    ; -> eax layout (0: none), rdx bytes
     test eax,eax
-    jz .sz_n
+    jz .sz_a
     mov [r12+TR_LAY],eax
     mov [rel g_dtmp],rdx
     ; offset + 1 in the derived table
@@ -1880,6 +1891,23 @@ derive_weights:
     lea rax,[r13+1]
     mov [rcx+rbx*8],rax
     add r13,[rel g_dtmp]
+.sz_a:
+    ; a second form for exact mode's prompts (pack_derive_alt): its offset
+    ; + 1 in TR_VA2 until the allocation
+    mov rdi,r12
+    mov esi,[rel ops_ctx+OC_FAM]
+    call pack_derive_alt                ; -> eax layout (0: none), rdx bytes, ecx stride
+    test eax,eax
+    jz .sz_n
+    mov [r12+TR_LAY2],eax
+    mov [r12+TR_STRIDE2],ecx
+    add r13,255
+    and r13,-256
+    lea rax,[r13+1]
+    mov [r12+TR_VA2],rax
+    add rdx,255
+    and rdx,-256
+    add r13,rdx
 .sz_n:
     inc rbx
     jmp .sz
@@ -1903,6 +1931,39 @@ derive_weights:
 .pk:
     cmp rbx,[rel g_nt]
     jae .pk_d
+    imul r12,rbx,TR_SIZE
+    lea rcx,[rel t_rec]
+    add r12,rcx
+    cmp dword [r12+TR_LAY2],0
+    je .pk_p
+    ; exact mode's prompt rows: the relayout call reads the tensor as uploaded
+    mov rax,[r12+TR_VA2]
+    lea r15,[r14+rax-1]
+    lea rdi,[rel g_opa]
+    call opa_clear
+    mov dword [rel g_opa+OPA_OP],OP_QUANT
+    mov eax,[r12+TR_TYPE]
+    mov [rel g_opa+OPA_WT],eax
+    mov eax,[r12+TR_LAY2]
+    mov [rel g_opa+OPA_WLAY],eax
+    mov [rel g_opa+OPA_W],r15
+    mov rax,[r12+TR_VA]
+    mov [rel g_opa+OPA_W1],rax
+    mov eax,[r12+TR_STRIDE]
+    mov [rel g_opa+OPA_WSTRIDE],eax
+    mov eax,[r12+TR_STRIDE2]
+    mov [rel g_opa+OPA_LDY],eax
+    mov rax,[r12+TR_NE1]
+    mov [rel g_opa+OPA_M],eax
+    mov rax,[r12+TR_NE0]
+    mov [rel g_opa+OPA_K],eax
+    mov dword [rel g_opa+OPA_ROWS],1
+    lea rdi,[rel g_opa]
+    call ops_record
+    test rax,rax
+    jnz .bad
+    mov [r12+TR_VA2],r15
+.pk_p:
     lea rcx,[rel t_dofs]
     mov rax,[rcx+rbx*8]
     test rax,rax
@@ -2190,7 +2251,7 @@ alloc_forms:
     jz .oom
     mov [rbx+OC_FX],rax
 .q8x:
-    test r12d,FMT_Q8XS
+    test r12d,FMT_Q8XS | FMT_Q8E
     jz .fx
     ; the pack sizes its own GGUF-block GEMM forms
     mov edi,[rel ops_ctx+OC_FAM]
@@ -2593,6 +2654,33 @@ run_code:
     pop rbx
     ret
 
+; wsel(rdi = tensor record, esi = the call's rows) -> rax VA, edx type, ecx
+; stride, r8d layout: the form of the weight this call reads. Exact mode's
+; prompt chunks (rows > 1, or a one-token chunk recorded as a batch; not
+; the head) read a tensor's prompt rows when it has them (TR_VA2: Q8_0),
+; everything else its own (docs/EXACT.md: the CPU engines' loaders' choice)
+wsel:
+    mov rax,[rdi+TR_VA]
+    mov edx,[rdi+TR_TYPE]
+    mov ecx,[rdi+TR_STRIDE]
+    mov r8d,[rdi+TR_LAY]
+    cmp qword [rdi+TR_VA2],0
+    je .r
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jz .r
+    cmp dword [rel g_head_mode],0
+    jne .r
+    cmp esi,1
+    ja .alt
+    cmp dword [rel ops_many],0
+    je .r
+.alt:
+    mov rax,[rdi+TR_VA2]
+    mov edx,WT_Q8_0
+    mov ecx,[rdi+TR_STRIDE2]
+    mov r8d,[rdi+TR_LAY2]
+.r: ret
+
 ; do_op(rdi = OP instruction) -> rax 0 | -1
 do_op:
     push rbx
@@ -2649,14 +2737,15 @@ do_op:
     call tref_rec
     test rax,rax
     jz .bad
-    mov rcx,[rax+TR_VA]
-    mov [r12+OPA_W],rcx
-    mov ecx,[rax+TR_TYPE]
-    mov [r12+OPA_WT],ecx
-    mov ecx,[rax+TR_STRIDE]
+    push rax
+    mov rdi,rax
+    mov esi,[r12+OPA_ROWS]
+    call wsel
+    mov [r12+OPA_W],rax
+    mov [r12+OPA_WT],edx
     mov [r12+OPA_WSTRIDE],ecx
-    mov ecx,[rax+TR_LAY]
-    mov [r12+OPA_WLAY],ecx
+    mov [r12+OPA_WLAY],r8d
+    pop rax
     mov rcx,[rax+TR_NE1]
     mov [r12+OPA_M],ecx
     mov rcx,[rax+TR_NE0]
@@ -2671,11 +2760,17 @@ do_op:
     pop rcx
     test rax,rax
     jz .bad
+    push rcx
+    push rax
+    mov rdi,rax
+    mov esi,[r12+OPA_ROWS]
+    call wsel
+    mov r9,rax
+    pop rax
+    pop rcx
     cmp ecx,K_W2
     je .w2s
-    mov rdx,[rax+TR_VA]
-    mov [r12+OPA_W1],rdx
-    mov edx,[rax+TR_TYPE]
+    mov [r12+OPA_W1],r9
     mov [r12+OPA_WT1],edx
     mov rdx,[rax+TR_NE1]
     mov [r12+OPA_M1],edx
@@ -2683,9 +2778,7 @@ do_op:
     mov dword [rel g_stk_n],2
     jmp .fn
 .w2s:
-    mov rdx,[rax+TR_VA]
-    mov [r12+OPA_W2],rdx
-    mov edx,[rax+TR_TYPE]
+    mov [r12+OPA_W2],r9
     mov [r12+OPA_WT2],edx
     mov [rel g_stk+16],rax
     mov dword [rel g_stk_n],3
@@ -2803,18 +2896,39 @@ record_stacked:
     mov rdi,[rax+rcx*8]
     lea rax,[rel g_stk]
     mov r8,[rax+rcx*8-8]                ; the previous
-    mov eax,[rdi+TR_TYPE]
-    cmp eax,[r8+TR_TYPE]
-    jne .emit
-    mov eax,[rdi+TR_STRIDE]
-    cmp eax,[r8+TR_STRIDE]
-    jne .emit
-    mov r9,[r8+TR_NE1]
-    mov eax,[r8+TR_STRIDE]
-    imul r9,rax
-    add r9,[r8+TR_VA]
-    cmp r9,[rdi+TR_VA]
-    jne .emit
+    ; the two matrices' forms for this call (wsel): one type and stride, and
+    ; the second right after the first
+    push rcx
+    push rdx
+    push rdi
+    mov rdi,r8
+    mov esi,[r12+OPA_ROWS]
+    push r8
+    call wsel
+    pop r8
+    mov r10,[r8+TR_NE1]
+    imul r10,rcx
+    add r10,rax                         ; the first's end
+    mov r11d,edx                        ; its type
+    mov [rel g_wsel_str],ecx
+    mov rdi,[rsp]
+    mov esi,[r12+OPA_ROWS]
+    call wsel
+    pop rdi
+    cmp edx,r11d
+    jne .ext_no
+    cmp ecx,[rel g_wsel_str]
+    jne .ext_no
+    cmp rax,r10
+    jne .ext_no
+    pop rdx
+    pop rcx
+    jmp .ext_yes
+.ext_no:
+    pop rdx
+    pop rcx
+    jmp .emit
+.ext_yes:
     add rdx,[rdi+TR_NE1]
     inc ecx
     jmp .ext
@@ -2828,17 +2942,15 @@ record_stacked:
     mov ecx,OPA_SIZE
     rep movsb
     pop rcx
-    lea rdi,[rel g_opa2]
     lea rax,[rel g_stk]
-    mov rsi,[rax+rbx*8]
-    mov rax,[rsi+TR_VA]
+    mov rdi,[rax+rbx*8]
+    mov esi,[r12+OPA_ROWS]
+    call wsel
+    lea rdi,[rel g_opa2]
     mov [rdi+OPA_W],rax
-    mov eax,[rsi+TR_TYPE]
-    mov [rdi+OPA_WT],eax
-    mov eax,[rsi+TR_STRIDE]
-    mov [rdi+OPA_WSTRIDE],eax
-    mov eax,[rsi+TR_LAY]
-    mov [rdi+OPA_WLAY],eax
+    mov [rdi+OPA_WT],edx
+    mov [rdi+OPA_WSTRIDE],ecx
+    mov [rdi+OPA_WLAY],r8d
     mov rax,[rsp]
     mov [rdi+OPA_M],eax
     mov qword [rdi+OPA_W1],0
@@ -3353,6 +3465,55 @@ special_ids:
     mov [rel tok_think_end],eax
     ret
 
+; ops_dump_logits(rdi = host-visible VA of vocab floats) -> rax 0 | -1: the
+; last head's logits copied there (a test harness's: tieops TIE_DUMP_LOGITS)
+ops_dump_logits:
+    push rbx
+    push r12
+    push r13
+    mov rbx,rdi
+    mov rdi,[rel logits_va]
+    test rdi,rdi
+    jz .bad
+    call ops_act
+    mov r12d,eax
+    mov rdi,rbx
+    call ops_act
+    mov r13d,eax
+    mov dword [rel ops_ctx+OC_B],1
+    lea rdi,[rel g_pf]
+    mov esi,GK_DECODE
+    mov edx,1
+    call ops_begin
+    lea rdi,[rel g_opa]
+    call opa_clear
+    mov dword [rel g_opa+OPA_OP],OP_LAST_ROW
+    mov [rel g_opa+OPA_IN],r12d
+    mov [rel g_opa+OPA_OUT],r13d
+    mov eax,[rel vocab]
+    mov [rel g_opa+OPA_K],eax
+    mov [rel g_opa+OPA_M],eax
+    mov dword [rel g_opa+OPA_AUX],1
+    lea rdi,[rel g_opa]
+    call ops_record
+    test rax,rax
+    jnz .bad
+    call ops_end
+    test rax,rax
+    jnz .bad
+    lea rdi,[rel g_pf]
+    call ops_run
+    test eax,eax
+    jz .bad
+    xor eax,eax
+    jmp .r
+.bad:
+    mov rax,-1
+.r: pop r13
+    pop r12
+    pop rbx
+    ret
+
 ; ops_vocab() -> rax: the logits' length (engine.asm's sampler)
 ops_vocab:
     mov rax,[rel vocab]
@@ -3458,6 +3619,7 @@ g_L:            resd 1
 g_rows:         resd 1
 g_head_b:       resd 1
 g_head_mode:    resd 1
+g_wsel_str:     resd 1
 g_nlayers:      resd 1
 g_pos:          resd 1
 g_regime:       resd 1

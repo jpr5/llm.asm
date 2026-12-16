@@ -20,8 +20,10 @@
 ; Environment: TIE_MAX_SEQ=N sizes the context to N positions; TIE_SPLIT=N
 ; the first segment of a prompt chunk's graph (launches; 0: no split);
 ; TIE_CHUNK=N prompt chunks of N tokens at most (1..512; a test knob);
+; TIE_DUMP_LOGITS=PATH (ids) writes the prompt's logits there (float32);
 ; TIE_ALLOC_LOG=1 lists the GPU allocations; TIE_EXACT=1 records in exact
-; mode (only PM_EXACT pack rows; sm86 has none yet, so the first op fails).
+; mode (only PM_EXACT pack rows; sm86 has none yet, so the first op fails);
+; TIE_EXACT=t also takes the exact rows under test (PM_XTEST).
 ; ============================================================================
 bits 64
 default rel
@@ -160,10 +162,15 @@ _start:
     jne .maxseq4
     cmp word [rsi+8],'T='
     jne .env
-    cmp byte [rsi+10],'1'
-    jne .env
     extern ops_mode
-    mov dword [rel ops_mode],2          ; PM_EXACT (ops.inc)
+    mov eax,2                           ; 1: PM_EXACT (ops.inc)
+    cmp byte [rsi+10],'1'
+    je .ex
+    mov eax,2 | 4                       ; t: and the rows under test (PM_XTEST)
+    cmp byte [rsi+10],'t'
+    jne .env
+.ex:
+    mov [rel ops_mode],eax
     jmp .env
 .maxseq4:
     mov rax,'TIE_CHUN'                  ; TIE_CHUNK=N: prompt chunks of N
@@ -182,6 +189,16 @@ _start:
     mov [rel g_chunk_max],rax
     jmp .env
 .maxseq5:
+    mov rax,'TIE_DUMP'                  ; TIE_DUMP_LOGITS=PATH: the prompt's
+    cmp [rsi],rax                       ; logits (ids) to PATH, float32
+    jne .maxseq6
+    mov rax,'_LOGITS='
+    cmp [rsi+8],rax
+    jne .env
+    lea rax,[rsi+16]
+    mov [rel dump_path],rax
+    jmp .env
+.maxseq6:
     mov rax,'TIE_MAX_'
     cmp [rsi],rax
     jne .env
@@ -332,6 +349,56 @@ encode:
     xor edi,edi
     call sys_exit_group
 
+; dump_logits(): the last head's logits (ops_dump_logits into host-visible
+; memory) written to dump_path
+extern ops_dump_logits, vocab
+dump_logits:
+    push rbx
+    push r12
+    sub rsp,8
+    mov rdi,[rel vocab]
+    shl rdi,2
+    add rdi,4095
+    and rdi,-4096
+    mov esi,1 | 2 | 8                   ; system memory, CPU-mapped
+    call gpu_alloc
+    test rax,rax
+    jz .bad
+    mov rbx,rax
+    mov rdi,rbx
+    call ops_dump_logits
+    test rax,rax
+    jnz .bad
+    mov eax,257                         ; openat(AT_FDCWD, path, O_WRONLY|O_CREAT|O_TRUNC, 0644)
+    mov edi,-100
+    mov rsi,[rel dump_path]
+    mov edx,0x241
+    mov r10d,0o644
+    syscall
+    test eax,eax
+    js .bad
+    mov r12d,eax
+    mov edi,r12d
+    mov rsi,rbx
+    mov rdx,[rel vocab]
+    shl rdx,2
+    call sys_write_all
+    mov eax,3
+    mov edi,r12d
+    syscall
+    add rsp,8
+    pop r12
+    pop rbx
+    ret
+.bad:
+    mov edi,2
+    lea rsi,[rel s_dumpbad]
+    call write_cstr
+    add rsp,8
+    pop r12
+    pop rbx
+    ret
+
 ids:
     cmp qword [rel argc],5
     jb usage
@@ -398,6 +465,10 @@ ids:
     call sys_clock_ns
     sub rax,r14
     mov [rel t_pf],rax
+    cmp qword [rel dump_path],0
+    je .nodump
+    call dump_logits
+.nodump:
     xor ebx,ebx
     call sys_clock_ns
     mov r14,rax
@@ -706,6 +777,7 @@ s_load:      db "tieops: loaded in ", 0
 s_ms_nl:     db " ms", 10, 0
 s_gen:       db "GEN_TOKENS:", 0
 s_ids:       db "IDS:", 0
+s_dumpbad:   db "tieops: logits dump failed", 10, 0
 s_alloc:     db "alloc ", 0
 s_sp:        db " ", 0
 s_comma:     db ",", 0
@@ -719,6 +791,7 @@ s_us:        db " tokens us ", 0
 s_btg:       db "; decode ", 0
 
 section .bss
+dump_path:      resq 1
 alignb 16
 env:        resb QE_SIZE
 ops:        resq 8

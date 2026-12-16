@@ -97,6 +97,7 @@ ops_begin:
     mov dword [rel g_own_q8b],-1
     mov dword [rel g_own_q8s],-1
     mov dword [rel g_own_q8x],-1
+    mov dword [rel g_own_q8e],-1
     ; nothing held, every activation's f32 form valid
     xor ecx,ecx
 .l: cmp ecx,[rel g_nacts]
@@ -489,7 +490,10 @@ disown:
 .d: cmp [rel g_own_q8x],edi
     jne .e
     mov dword [rel g_own_q8x],-1
-.e: ret
+.e: cmp [rel g_own_q8e],edi
+    jne .f
+    mov dword [rel g_own_q8e],-1
+.f: ret
 
 ; has_fmt(edi = handle, esi = FMT_*) -> eax 1 | 0
 has_fmt:
@@ -529,8 +533,14 @@ has_fmt:
     ret
 .q8x:
     cmp esi,FMT_Q8XS
-    jne .no
+    jne .q8e
     cmp [rel g_own_q8x],edi
+    sete al
+    ret
+.q8e:
+    cmp esi,FMT_Q8E
+    jne .no
+    cmp [rel g_own_q8e],edi
     sete al
 .no:
     ret
@@ -1074,9 +1084,13 @@ note_forms:
     mov [rel g_own_q8s],edi
 .f4:
     test r13d,FMT_Q8XS
-    jz .ret
+    jz .f5
     mov [rel g_own_q8x],edi
     mov dword [rel g_own_q81],-1
+.f5:
+    test r13d,FMT_Q8E
+    jz .ret
+    mov [rel g_own_q8e],edi
 .ret:
     pop r14
     pop r13
@@ -1163,4 +1177,5 @@ g_own_f16p:     resd 1
 g_own_q8b:      resd 1
 g_own_q8s:      resd 1
 g_own_q8x:      resd 1
+g_own_q8e:      resd 1
 ops_err:        resd 1

@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""test_xattn.py -- the exact rows' q/k norm + RoPE + KV store, attention,
+embedding and SwiGLU kernels (gpu/bm/packs/sm86/exact_attn.inc,
+exact_kernels.inc) on the emulator against the contract's reference
+(tests/exact/ref/exact_ref.c, scripts/gguf_to_asmbin.py's widening), byte
+for byte.  test_xattn.py [GROUP ...]  (default: all)"""
+import os
+import sys
+
+import numpy as np
+
+import xlayout
+import xtest
+import xemu
+
+sys.path.insert(0, os.path.join(xtest.ROOT, "scripts"))
+import gguf_to_asmbin as g2a  # noqa: E402
+
+K = None
+HD = 128
+
+
+def kern():
+    global K
+    if K is None:
+        K = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_attn.inc"\n%include "exact_cv.inc"\n')
+    return K
+
+
+def state(mem, start, B):
+    st = np.zeros(16, np.uint32)
+    st[1], st[4], st[5] = start, B, start
+    return mem.put(st)
+
+
+def t_rope(rng):
+    k, L = kern(), xtest.ref()
+    ok = True
+    for nh, nkv, B, start, maxseq, norm in [(4, 2, 3, 0, 64, 1), (8, 2, 2, 37, 64, 1), (2, 1, 1, 5, 16, 0)]:
+        qkvd = (nh + 2 * nkv) * HD
+        x = (rng.standard_normal((B, qkvd)) * np.exp2(rng.integers(-6, 6, (B, 1)))).astype(np.float32)
+        x[0, 5] = np.float32(-0.0)
+        qn = (rng.random(HD) + 0.5).astype(np.float32)
+        kn = (rng.random(HD) + 0.5).astype(np.float32)
+        cos = rng.uniform(-1, 1, (maxseq, HD // 2)).astype(np.float32)
+        sin = rng.uniform(-1, 1, (maxseq, HD // 2)).astype(np.float32)
+        eps = np.float32(1e-6)
+        mem = xemu.Memory()
+        X = mem.put(x)
+        stride = maxseq * HD * 4
+        KC = mem.zeros(nkv * stride, 0xA5)
+        VC = mem.zeros(nkv * stride, 0xA5)
+        p = (xemu.Params().q(0x160, X).q(0x168, mem.put(qn)).q(0x170, mem.put(kn)).q(0x178, KC).q(0x180, VC)
+             .q(0x188, mem.put(cos)).q(0x190, mem.put(sin)).q(0x198, state(mem, start, B)).d(0x1a0, qkvd)
+             .d(0x1a4, nh).d(0x1a8, nkv).d(0x1ac, stride).f(0x1b0, float(eps)).d(0x1b8, norm))
+        k.launch("k_x_rope", (nh + nkv, B, 1), 32, p.bytes(), mem)
+        gx = mem.get(X, np.float32, B * qkvd).reshape(B, qkvd)
+        gk = mem.get(KC, np.float32, nkv * maxseq * HD).reshape(nkv, maxseq, HD)
+        gv = mem.get(VC, np.float32, nkv * maxseq * HD).reshape(nkv, maxseq, HD)
+        wq, gq, wk, gkk, wv, gvv = [], [], [], [], [], []
+        for b in range(B):
+            pos = start + b
+            cb, sb = np.ascontiguousarray(cos[pos]), np.ascontiguousarray(sin[pos])
+            for h in range(nh + nkv):
+                v = np.ascontiguousarray(x[b, h * HD:(h + 1) * HD])
+                y = np.zeros(HD, np.float32)
+                if norm:
+                    L.ref_rmsnorm(xtest.ptr(y), xtest.ptr(v), xtest.ptr(qn if h < nh else kn), HD, eps)
+                else:
+                    y[:] = v
+                L.ref_rope_apply(xtest.ptr(y), xtest.ptr(cb), xtest.ptr(sb), 1, HD)
+                if h < nh:
+                    wq.append(y)
+                    gq.append(gx[b, h * HD:(h + 1) * HD])
+                else:
+                    kv = h - nh
+                    wk.append(y)
+                    gkk.append(gk[kv, pos])
+                    wv.append(x[b, (nh + nkv + kv) * HD:(nh + nkv + kv + 1) * HD])
+                    gvv.append(gv[kv, pos])
+        tag = "nh=%d nkv=%d B=%d start=%d norm=%d" % (nh, nkv, B, start, norm)
+        ok &= xtest.report("rope q " + tag, np.concatenate(gq), np.concatenate(wq))
+        ok &= xtest.report("rope k " + tag, np.concatenate(gkk), np.concatenate(wk))
+        ok &= xtest.report("rope v " + tag, np.concatenate(gvv), np.concatenate(wv))
+    return ok
+
+
+def t_attn(rng):
+    k, L = kern(), xtest.ref()
+    ok = True
+    scale = np.float32(L.ref_att_scale(HD))
+    for nh, nkv, B, start, maxseq in [(4, 2, 3, 0, 64), (2, 1, 2, 60, 128), (4, 2, 2, 100, 128),
+                                      (2, 1, 3, 510, 1024), (4, 1, 1, 1100, 1152)]:
+        group = nh // nkv
+        qkvd = (nh + 2 * nkv) * HD
+        x = rng.standard_normal((B, qkvd)).astype(np.float32)
+        kc = (rng.standard_normal((nkv, maxseq, HD)) * 2).astype(np.float32)
+        vc = rng.standard_normal((nkv, maxseq, HD)).astype(np.float32)
+        mem = xemu.Memory()
+        stride = maxseq * HD * 4
+        O = mem.zeros(B * nh * HD * 4, 0xA5)
+        p = (xemu.Params().q(0x160, O).q(0x168, mem.put(x)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc))
+             .q(0x180, state(mem, start, B)).d(0x188, qkvd).d(0x18c, nh * HD).d(0x190, stride)
+             .f(0x194, float(scale)).d(0x198, group))
+        k.launch("k_x_attn", (nkv, B, 1), 32 * group, p.bytes(), mem, shmem=4096 * group)
+        got = mem.get(O, np.float32, B * nh * HD).reshape(B, nh, HD)
+        want = np.zeros_like(got)
+        for b in range(B):
+            n = start + b + 1
+            for h in range(nh):
+                kv = h // group
+                q = np.ascontiguousarray(x[b, h * HD:(h + 1) * HD])
+                kk = np.ascontiguousarray(kc[kv, :n])
+                vv = np.ascontiguousarray(vc[kv, :n])
+                o = np.zeros(HD, np.float32)
+                L.ref_attend_head(xtest.ptr(q), xtest.ptr(kk), xtest.ptr(vv), n, HD, scale, 512, xtest.ptr(o))
+                want[b, h] = o
+        ok &= xtest.report("attn nh=%d nkv=%d B=%d start=%d" % (nh, nkv, B, start), got.ravel(), want.ravel())
+    return ok
+
+
+def t_embed(rng):
+    k = kern()
+    ok = True
+    for V, Kd, B in [(7, 512, 3), (5, 2560, 1)]:
+        g = xlayout.q6k_gguf(rng, V, Kd)
+        # blocks with every |v| small, and a zero block, as the integer route's edges
+        gb = g.reshape(V, Kd // 256, 210)
+        gb[0, 0, 192:208] = 0                               # m = 0 in every block of the super-block
+        gb[1, 0, 192:208] = 1
+        dev = xlayout.q6k_dev_rows(g, Kd)
+        ids = rng.integers(0, V, B).astype(np.uint32)
+        ids[0] = 0
+        mem = xemu.Memory()
+        W = mem.put(dev)
+        Y = mem.zeros(B * Kd * 4, 0xA5)
+        for mode in (1, 0):
+            if mode:
+                src = mem.put(ids)
+            else:
+                st = np.zeros(16, np.uint32)
+                st[0] = ids[0]
+                src = mem.put(st)
+            p = (xemu.Params().q(0x160, W).q(0x168, Y).q(0x170, src).d(0x178, Kd).d(0x17c, dev.shape[1])
+                 .d(0x180, mode))
+            nb = B if mode else 1
+            k.launch("k_x_embed_q6k", (Kd // 256, nb, 1), 256, p.bytes(), mem)
+            got = mem.get(Y, np.float32, nb * Kd).reshape(nb, Kd)
+            rows = g2a.q6k_rows(g.reshape(V, Kd // 256, 210))
+            q8 = rows[:, :Kd].view(np.int8).astype(np.float32).reshape(V, Kd // 32, 32)
+            sc = rows[:, Kd:].copy().view("<f2").astype(np.float32)
+            want = (q8 * sc[..., None]).astype(np.float32).reshape(V, Kd)[ids[:nb]]
+            ok &= xtest.report("embed q6k V=%d K=%d B=%d mode=%d" % (V, Kd, nb, mode), got.ravel(), want.ravel())
+    return ok
+
+
+def t_swiglu(rng):
+    k, L = kern(), xtest.ref()
+    ok = True
+    for B, M in [(1, 256), (3, 9728 // 4), (33, 64)]:
+        gu = (rng.standard_normal((B, 2 * M)) * np.exp2(rng.integers(-4, 6, (B, 1)))).astype(np.float32)
+        gu[0, 3] = np.float32(-0.0)
+        gu[0, 4] = np.float32(-100.0)
+        gu[-1, 5] = np.float32(1e-40)
+        mem = xemu.Memory()
+        X = mem.put(gu)
+        ldb = (B + 31) // 32 * 32
+        Q = mem.zeros(B * M, 0xA5)
+        S = mem.zeros(4 * ldb * M // 32, 0xA5)
+        U = mem.zeros(4 * ldb * M // 32, 0xA5)
+        F = mem.zeros(4 * B * M, 0xA5)
+        p = (xemu.Params().q(0x160, X).q(0x168, Q).q(0x170, S).q(0x178, U).d(0x180, M).d(0x184, 2 * M)
+             .q(0x188, F).d(0x190, M).d(0x194, ldb))
+        k.launch("k_x_swiglu", ((M // 32 + 7) // 8, B, 1), 256, p.bytes(), mem)
+        wy = np.zeros((B, M), np.float32)
+        wq, ws, wu = np.zeros((B, M), np.int8), np.zeros((B, M // 32), np.float32), np.zeros((B, M // 32), np.float32)
+        for b in range(B):
+            g = np.ascontiguousarray(gu[b, :M])
+            up = np.ascontiguousarray(gu[b, M:])
+            L.ref_silu_mul(xtest.ptr(g), xtest.ptr(up), M)
+            wy[b] = g
+            q, s, u = np.zeros(M, np.int8), np.zeros(M // 32, np.float32), np.zeros(M // 32, np.float32)
+            L.ref_quant_q8(xtest.ptr(g), M, xtest.ptr(q), xtest.ptr(s), xtest.ptr(u))
+            wq[b], ws[b], wu[b] = q, s, u
+        tag = "B=%d M=%d" % (B, M)
+        ok &= xtest.report("swiglu y " + tag, mem.get(F, np.float32, B * M), wy.ravel())
+        ok &= xtest.report("swiglu codes " + tag, mem.get(Q, np.int8, B * M).astype(np.float32), wq.ravel().astype(np.float32))
+        gs = mem.get(S, np.float32, ldb * M // 32).reshape(M // 32, ldb)[:, :B].T
+        gu_ = mem.get(U, np.float32, ldb * M // 32).reshape(M // 32, ldb)[:, :B].T
+        ok &= xtest.report("swiglu xs " + tag, gs.ravel(), ws.ravel())
+        ok &= xtest.report("swiglu xsum " + tag, gu_.ravel(), wu.ravel())
+    return ok
+
+
+def t_cv(rng):
+    k = kern()
+    ok = True
+    for typ, M, Kd in [("q6k", 5, 512), ("q6k", 3, 2560), ("q4k", 6, 512), ("q4k", 2, 2560)]:
+        if typ == "q6k":
+            g = xlayout.q6k_gguf(rng, M, Kd)
+            g.reshape(M, Kd // 256, 210)[0, 0, 192:208] = 0
+            dev = xlayout.q6k_dev_rows(g, Kd)
+            want = g2a.q6k_rows(g.reshape(M, Kd // 256, 210))
+        else:
+            g = xlayout.q4k_gguf(rng, M, Kd)
+            dev = xlayout.q4k_dev_rows(g, Kd)
+            with np.errstate(all="ignore"):
+                want = g2a.f32_q8_rows(g2a.float_rows(g, g2a.T_Q4_K))
+        ds = (Kd + Kd // 16 + 15) // 16 * 16
+        mem = xemu.Memory()
+        S = mem.put(dev)
+        D = mem.zeros(M * ds, 0xA5)
+        p = xemu.Params().q(0x160, D).q(0x168, S).d(0x170, Kd).d(0x174, dev.shape[1]).d(0x178, ds)
+        k.launch("k_x_cv_" + typ, (Kd // 256, M, 1), 256, p.bytes(), mem)
+        got = mem.get(D, np.uint8, M * ds).reshape(M, ds)[:, :Kd + Kd // 16]
+        bad = np.nonzero(got != want)
+        if len(bad[0]):
+            print("FAIL cv %s M=%d K=%d: %d bytes differ, first at %s" % (typ, M, Kd, len(bad[0]), (bad[0][0], bad[1][0])))
+            ok = False
+        else:
+            print("PASS cv %s M=%d K=%d %d bytes" % (typ, M, Kd, got.size))
+    return ok
+
+
+GROUPS = {"cv": t_cv, "rope": t_rope, "attn": t_attn, "embed": t_embed, "swiglu": t_swiglu}
+
+
+def main():
+    groups = sys.argv[1:] or list(GROUPS)
+    ok = True
+    for g in groups:
+        ok &= GROUPS[g](np.random.default_rng(11))
+    print("xattn: %s" % ("ok" if ok else "FAILED"))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -27,7 +27,7 @@ Source syntax (one statement per line, '#' starts a comment):
      OPNAME key=value ...
 
 Expressions: integers, floats, scalar names, L (the layer), B (the graph's
-rows), WTS (weight bytes), MAXSEQ, meta(@key) / meta_or(@key, E) ('@' is
+rows), WTS (weight bytes), MAXSEQ, EXACT (1 in exact mode, else 0), meta(@key) / meta_or(@key, E) ('@' is
 "<general.architecture>."), has(tensor), rows(tensor), cols(tensor),
 f32(E), u32(E), sqrt(E), min/max(E, E), + - * / % << >> == != < <= > >=
 && || ! and c ? a : b. Float arithmetic is used when either side is f32.
@@ -81,7 +81,7 @@ KIND_ORDER = {K_W0: 0, K_W1: 1, K_W2: 2}  # weights first (they set M and K)
 
 # expression byte codes (gpu/bm/ops/prog.asm)
 E = dict(END=0, U32=1, F32=2, META=3, META_OR=4, SCALAR=5, LAYER=6, ROWS=7,
-         COLS=8, HAS=9, BROWS=10, WTS=11, MAXSEQ=12,
+         COLS=8, HAS=9, BROWS=10, WTS=11, MAXSEQ=12, EXACT=13,
          ADD=0x10, SUB=0x11, MUL=0x12, DIV=0x13, MOD=0x14, EQ=0x15, NE=0x16,
          LT=0x17, LE=0x18, GT=0x19, GE=0x1a, LAND=0x1b, LOR=0x1c, NOT=0x1d,
          SEL=0x1e, MIN=0x1f, MAX=0x20, SHL=0x21, SHR=0x22,
@@ -206,6 +206,8 @@ class Prog:
             self.op('WTS'); return False
         if t == 'MAXSEQ':
             self.op('MAXSEQ'); return False
+        if t == 'EXACT':
+            self.op('EXACT'); return False
         if t in ('meta', 'metaf', 'meta_or', 'metaf_or'):
             self.take('(')
             key = self.take()

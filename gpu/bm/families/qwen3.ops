@@ -23,9 +23,12 @@ u32 qkvd   = qd + 2 * kvd
 f32 scale  = 1.0 / sqrt(hd)
 scratch max(max(dim, qd), ff)
 
-# the largest power of two up to min(the model's, 32768) whose FP16 KV fits
+# the KV cache: FP16, or f32 in exact mode (docs/EXACT.md "Attention")
+u32 kvb    = 2 + 2 * EXACT
+
+# the largest power of two up to min(the model's, 32768) whose KV fits
 # beside the weights, the chunk buffers and 384 MiB
-context cap=min(meta_or(@context_length,2048),32768) per_pos=nlayer*kvd*4+1024 reserve=WTS+(7*ff+dim+qd+2*kvd)*2048+402653184
+context cap=min(meta_or(@context_length,2048),32768) per_pos=nlayer*kvd*2*kvb+1024 reserve=WTS+(7*ff+dim+qd+2*kvd)*2048+402653184
 
 # types: the matrices a pack may serve (sm86 lays out Q4_K and Q6_K; a file
 # with Q8_0 matrices is not served there: probe)
@@ -56,8 +59,8 @@ view up    = gu + ff
 act xl     dim
 act logits vocab
 
-state kc   nkv * MAXSEQ * hd * 2
-state vc   nkv * MAXSEQ * hd * 2
+state kc   nkv * MAXSEQ * hd * kvb
+state vc   nkv * MAXSEQ * hd * kvb
 rope  rp   static theta=theta dims=hd
 
 graph forward
@@ -65,8 +68,8 @@ graph forward
   for L in nlayer
     norm in=x out=xn weight=in_norm[L] eps=eps k=dim m=dim
     matmul w=wq[L] w1=wk[L] w2=wv[L] in=xn out=qkv k=dim ldy=qkvd
-    rope_kv in=qkv out=qkv qnorm=q_norm[L] knorm=k_norm[L] kcache=kc vcache=vc cos=rp sin=rp nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*2 scale=scale eps=eps flags=3
-    attention in=qkv out=att qnorm=q_norm[L] knorm=k_norm[L] kcache=kc vcache=vc cos=rp sin=rp nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*2 scale=scale eps=eps flags=3 k=qd
+    rope_kv in=qkv out=qkv qnorm=q_norm[L] knorm=k_norm[L] kcache=kc vcache=vc cos=rp sin=rp nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb scale=scale eps=eps flags=3
+    attention in=qkv out=att qnorm=q_norm[L] knorm=k_norm[L] kcache=kc vcache=vc cos=rp sin=rp nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb scale=scale eps=eps flags=3 k=qd
     matmul w=wo[L] in=att out=x add=1 m=dim k=qd
     norm in=x out=xn weight=ffn_norm[L] eps=eps k=dim m=dim
     matmul w=wgate[L] w1=wup[L] in=xn out=gu k=dim

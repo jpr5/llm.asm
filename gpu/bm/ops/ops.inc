@@ -47,6 +47,9 @@
 %define LAY_GGUF        1               ; the file's bytes, uploaded in place
 %define LAY_Q8PLANAR    2               ; Q8_0 rows as int8 planes + scales, made
                                         ; on the GPU from the file's (pack_derive)
+%define LAY_Q8ROWS      3               ; Q8_0 rows (K int8, then K/32 fp16 scales),
+                                        ; exact mode's prompt rows of a matrix the
+                                        ; file has in Q6_K or Q4_K (pack_derive_alt)
 %define LAY_ANY         0xffffffff
 
 ; ---------------------------------------------------------------------------
@@ -238,7 +241,11 @@
 %define TR_LAY          52              ; u32 LAY_*
 %define TR_SRCSTR       56              ; u32 file row stride
 %define TR_NEXT         60              ; u32 hash chain (index + 1)
-%define TR_SIZE         64
+%define TR_VA2          64              ; u64 exact mode's prompt rows (0: none;
+                                        ;   pack_derive_alt): VA, layout, stride
+%define TR_LAY2         72              ; u32
+%define TR_STRIDE2      76              ; u32
+%define TR_SIZE         80
 
 %define KQ_FX_BYTES     (256 * 128 * 64 * 4)    ; stream-K partial tiles (<= 256 CTAs)
 
@@ -276,7 +283,10 @@
 %define OC_Q8X_SS       168     ; u64 its per-256 sums
 %define OC_CODE2_VA     176     ; u64 a second kernel image VA (qwen35 kernels)
 %define OC_KQ_FX        184     ; u64 stream-K partial tiles (GGUF-block GEMMs)
-%define OC_SIZE         192
+%define OC_Q8E          192     ; u64 FMT_Q8E int8 rows [MAX_CHUNK][max K]
+%define OC_Q8E_XS       200     ; u64 its xs [max K / 32][ldb]
+%define OC_Q8E_XSUM     208     ; u64 its xsum [max K / 32][ldb]
+%define OC_SIZE         216
 
 %define MAX_CHUNK       512     ; tokens per prefill chunk
 

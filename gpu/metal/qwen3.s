@@ -116,6 +116,8 @@ q3_setup:
         ldr     x0, [x19, #M_VOCAB]
         lsl     x0, x0, #2
         ALLOC   A_LOGITS, x0
+        mov     x0, #(2 * SSQN * 4)
+        ALLOC   A_SSQ, x0
         ldr     x0, [x19, #M_NH]
         mov     x1, #(MAXCHUNKS * 132)
         mul     x0, x0, x1
@@ -185,12 +187,12 @@ q3_begin:
 // ----------------------------------------------------------------------------
         .globl enc_mv
 enc_mv:
-        stp     x29, x30, [sp, #-96]!
+        stp     x29, x30, [sp, #-112]!
         mov     x29, sp
         str     x19, [sp, #16]
         ldr     x8, [x0]
         ldr     x19, [x0, #8]                   // type
-        add     x9, sp, #24                     // MvArgs at sp+24 (64 bytes)
+        add     x9, sp, #24                     // MvArgs at sp+24 (80 bytes)
         str     x8, [x9, #MV_W]
         str     x1, [x9, #MV_X]
         str     x2, [x9, #MV_Y]
@@ -199,6 +201,10 @@ enc_mv:
         str     w4, [x9, #MV_K]
         str     w5, [x9, #MV_FLAGS]
         str     x7, [x9, #MV_NW]
+        LDRG    x10, g_mvssq
+        str     x10, [x9, #MV_SSQ]
+        LDRG    x10, g_mvnss
+        str     w10, [x9, #MV_NSS]
         LADR    x10, g_m
         ldr     w10, [x10, #M_EPS]
         str     w10, [x9, #MV_EPS]
@@ -241,7 +247,16 @@ enc_mv:
         mov     w6, #0
         bl      mtl_dispatch
         ldr     x19, [sp, #16]
-        ldp     x29, x30, [sp], #96
+        ldp     x29, x30, [sp], #112
+        ret
+
+// mv_ss(x0 = partial sums arena off, w1 = count): what the next enc_mv
+// reads (IN_NORM) or writes (flags 8)
+mv_ss:
+        adrp    x2, g_mvssq@PAGE
+        str     x0, [x2, g_mvssq@PAGEOFF]
+        adrp    x2, g_mvnss@PAGE
+        str     x1, [x2, g_mvnss@PAGEOFF]
         ret
 
 // enc_mm(x0 = weight pair, x1 = x arena off (half rows; f32 rows when w8 =
@@ -326,7 +341,8 @@ enc_norm:
         ldp     x29, x30, [sp], #64
         ret
 
-// enc_embed(x0 = ids arena off, w1 = n tokens) -> rows of A_X
+// enc_embed(x0 = ids arena off, w1 = n tokens, x2 = partial sums of squares
+// arena off or 0; n = 1 only) -> rows of A_X
 enc_embed:
         stp     x29, x30, [sp, #-64]!
         mov     x29, sp
@@ -345,6 +361,7 @@ enc_embed:
         ldr     x12, [x10, #(M_EMB + 8)]
         str     w12, [x9, #EA_TYPE]
         str     w1, [x9, #EA_N]
+        str     x2, [x9, #EA_SSQ]
         mov     w3, w1
         mov     w0, #K_EMBED
         mov     x1, x9
@@ -437,13 +454,18 @@ q3_step:
         udiv    w26, w26, w0
         ldr     x0, [x20, #A_TOK]
         mov     w1, #1
+        ldr     x2, [x20, #A_SSQ]
         bl      enc_embed
+        mov     x23, #8                         // partial sums of x^2: the embedding's 8
         bl      mtl_barrier
         mov     x21, #0                         // layer
         add     x22, x19, #M_LAYERS             // layer record
         mov     x27, #0                         // this layer's cache offset
 1:      // q, k, v of rmsnorm(x) (the norm is each GEMV's own)
         tbnz    w28, #0, 41f
+        ldr     x0, [x20, #A_SSQ]
+        mov     x1, x23
+        bl      mv_ss
         add     x0, x22, #LR_Q
         ldr     x1, [x20, #A_X]
         ldr     x2, [x20, #A_Q]
@@ -544,12 +566,16 @@ q3_step:
 42:
 2:      // o projection, added into x
         tbnz    w28, #2, 43f
+        ldr     x0, [x20, #A_SSQ]               // x's new partial sums -> slot 1
+        add     x0, x0, #(SSQN * 4)
+        mov     x1, #0
+        bl      mv_ss
         add     x0, x22, #LR_O
         ldr     x1, [x20, #A_ATT]
         ldr     x2, [x20, #A_X]
         ldr     x3, [x19, #M_DIM]
         ldr     x4, [x20, #A_QD]
-        mov     w5, #2
+        mov     w5, #10
         mov     x6, x1
         mov     x7, #0
         bl      enc_mv
@@ -557,6 +583,11 @@ q3_step:
 43:
         // gate, up of rmsnorm(x)
         tbnz    w28, #3, 44f
+        ldr     x0, [x20, #A_SSQ]
+        add     x0, x0, #(SSQN * 4)
+        ldr     x1, [x19, #M_DIM]
+        lsr     x1, x1, #2                      // one partial per 4 rows (MV_NR)
+        bl      mv_ss
         add     x0, x22, #LR_G
         ldr     x1, [x20, #A_X]
         ldr     x2, [x20, #A_G]
@@ -579,12 +610,17 @@ q3_step:
 44:
         // down(silu(g) * u), added into x
         tbnz    w28, #4, 45f
+        ldr     x0, [x20, #A_SSQ]               // x's new partial sums -> slot 0
+        mov     x1, #0
+        bl      mv_ss
+        ldr     x23, [x19, #M_DIM]
+        lsr     x23, x23, #2
         add     x0, x22, #LR_D
         ldr     x1, [x20, #A_G]
         ldr     x2, [x20, #A_X]
         ldr     x3, [x19, #M_DIM]
         ldr     x4, [x19, #M_FFN]
-        mov     w5, #3
+        mov     w5, #11
         ldr     x6, [x20, #A_U]
         mov     x7, #0
         bl      enc_mv
@@ -599,6 +635,9 @@ q3_step:
         b.lo    1b
 
         tbnz    w28, #5, 46f
+        ldr     x0, [x20, #A_SSQ]
+        mov     x1, x23
+        bl      mv_ss
         ldr     x0, [x20, #A_X]
         mov     x1, #0
         mov     w2, w24
@@ -637,6 +676,7 @@ q3_prefill:
         ldr     x0, [x20, #A_PIDS]
         add     x0, x0, x28, lsl #2
         mov     w1, w24
+        mov     x2, #0
         bl      enc_embed
         bl      mtl_barrier
         mov     x21, #0
@@ -880,3 +920,5 @@ s_wtype:  .asciz "weight type without a kernel (Q4_K, Q6_K and Q8_0 matrices run
         .zerofill __DATA,__bss,g_a,A_REC,4
         .globl g_skip
         .zerofill __DATA,__bss,g_skip,8,3
+        .zerofill __DATA,__bss,g_mvssq,8,3
+        .zerofill __DATA,__bss,g_mvnss,8,3

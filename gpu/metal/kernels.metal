@@ -33,8 +33,10 @@ using namespace metal;
 struct MvArgs {                 // GEMV: y[M] (+)= W[M,K] x[K]
     ulong w, x, y, x2;          // W offset; A offsets of x, y, x2 (SwiGLU up)
     uint  M, K, ldw, flags;     // flags: 1 x = silu(x)*x2, 2 y += result,
-    ulong nw;                   //   4 x = rmsnorm(x) * nw (nw: f32 in W)
-    float eps; uint pad;
+    ulong nw;                   //   4 x = rmsnorm(x) * nw (nw: f32 in W),
+    float eps; uint pad;        //   8 write sum of squares partials of y
+    ulong ssq;                  // partial sums of x^2 (read, IN_NORM) or of y^2 (written, flags 8)
+    uint  nss, pad2;            // partials to read
 };
 struct MmArgs {                 // GEMM: Y[B,M] = X[B,K] W[M,K]^T (X half)
     ulong w, x, y;
@@ -48,6 +50,7 @@ struct NormArgs {               // rows of RMSNorm: y = x * rsqrt(mean x^2 + eps
 struct EmbArgs {                // y[i] = row ids[i] of W, f32
     ulong w, ids, y;
     uint  dim, ldw, type, n;
+    ulong ssq;                  // n = 1: partial sums of y^2 (one per simdgroup) here, if not 0
 };
 struct AttnArgs {               // one token's attention (decode)
     ulong q, k, v;              // f32 [nh*HD], [nkv*HD], [nkv*HD] in A
@@ -172,11 +175,17 @@ static inline float deq1(device const uchar *row, uint type, uint k) {
 kernel void k_embed(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
                     constant EmbArgs &a [[buffer(2)]],
                     uint tg [[threadgroup_position_in_grid]], uint tid [[thread_position_in_threadgroup]],
-                    uint nt [[threads_per_threadgroup]]) {
+                    uint nt [[threads_per_threadgroup]],
+                    uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
     uint id = ((device const uint *)(A + a.ids))[tg];
     device const uchar *row = W + a.w + (ulong)id * a.ldw;
     device float *y = (device float *)(A + a.y) + (ulong)tg * a.dim;
-    for (uint k = tid; k < a.dim; k += nt) y[k] = deq1(row, a.type, k);
+    float sq = 0.0f;
+    for (uint k = tid; k < a.dim; k += nt) { float v = deq1(row, a.type, k); y[k] = v; sq += v * v; }
+    if (a.ssq) {
+        sq = simd_sum(sq);
+        if (lane == 0) ((device float *)(A + a.ssq))[sg] = sq;
+    }
 }
 
 // ----------------------------------------------------------------------------
@@ -237,38 +246,38 @@ static inline float4 mv_in(device const float *x, device const float *x2, device
     return v;
 }
 
-// rsqrt(mean(x^2) + eps) of the K inputs, shared by the threadgroup's simdgroups.
-static inline float mv_rs(device const float *x, uint K, float eps, ushort sg, ushort lane, threadgroup float *red) {
+// rsqrt(mean(x^2) + eps) from the partial sums of squares that the kernel
+// which wrote x left (the residual GEMVs, flags 8; the embedding): a few
+// hundred floats per simdgroup instead of the whole vector per threadgroup.
+static inline float mv_rs(device const float *ssq, uint nss, uint K, float eps, ushort lane) {
     float ss = 0.0f;
-    for (uint i = (uint(sg) * 32 + lane) * 4; i < K; i += MV_NSG * 128) {
-        float4 v = *(device const float4 *)(x + i);
-        ss += dot(v, v);
-    }
+    for (uint i = lane; i < nss; i += 32) ss += ssq[i];
     ss = simd_sum(ss);
-    if (lane == 0) red[sg] = ss;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    ss = 0.0f;
-    for (int i = 0; i < MV_NSG; i++) ss += red[i];
     return rsqrt(ss / float(K) + eps);
 }
 
 #define MV_PROLOGUE \
-    threadgroup float red[MV_NSG]; \
     device const float *x  = LOADF(a.x); \
     device const float *x2 = LOADF(a.x2); \
     device const float *nw = (device const float *)(W + a.nw); \
     float rs = 1.0f; \
-    if (FL == IN_NORM) rs = mv_rs(x, a.K, a.eps, sg, lane, red); \
+    if (FL == IN_NORM) rs = mv_rs(LOADF(a.ssq), a.nss, a.K, a.eps, lane); \
     const int row0 = (int(tg) * MV_NSG + sg) * NR; \
     if (row0 >= int(a.M)) return; \
     const int nr = min(NR, int(a.M) - row0);
 
 #define MV_EPILOGUE \
     device float *y = (device float *)(A + a.y) + row0; \
+    float sq = 0.0f; \
     for (int r = 0; r < NR; r++) { \
         float s = simd_sum(acc[r]); \
-        if (lane == r && r < nr) y[r] = (a.flags & 2) ? y[r] + s : s; \
-    }
+        if (r < nr) { \
+            const float v = (a.flags & 2) ? y[r] + s : s; \
+            if (lane == r) y[r] = v; \
+            sq += v * v; \
+        } \
+    } \
+    if ((a.flags & 8) && lane == 0) ((device float *)(A + a.ssq))[tg * MV_NSG + sg] = sq;
 
 // Q4_K: { half d, dmin; u8 scales[12]; u8 qs[128] }. Lane: block slot
 // ix = lane/8 (4 blocks in flight), iq = (lane/4)%2, ir = lane%4; it takes 8

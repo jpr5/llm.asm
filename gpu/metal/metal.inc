@@ -110,6 +110,7 @@
 .equ A_PART,     136
 .equ A_KC,       144
 .equ A_VC,       152
+.equ A_SSQ,      232     // f32 [2][SSQN]: partial sums of squares (decode)
 .equ A_SIZE,     160     // arena bytes
 .equ A_LKV,      168     // bytes of one layer's K (or V) cache
 .equ A_CPU,      176     // arena CPU address
@@ -126,6 +127,7 @@
 .equ MAXPROMPT,  65536
 .equ ACHUNK,     256     // decode attention: positions per threadgroup
 .equ MAXCHUNKS,  256
+.equ SSQN,       2048
 
 // ---- argument block offsets (kernels.metal structs) ------------------------
 // MvArgs
@@ -139,7 +141,9 @@
 .equ MV_FLAGS, 44
 .equ MV_NW, 48
 .equ MV_EPS, 56
-.equ MV_SIZE, 64
+.equ MV_SSQ, 64
+.equ MV_NSS, 72
+.equ MV_SIZE, 80
 // MmArgs
 .equ MM_W, 0
 .equ MM_X, 8
@@ -170,7 +174,8 @@
 .equ EA_LDW, 28
 .equ EA_TYPE, 32
 .equ EA_N, 36
-.equ EA_SIZE, 40
+.equ EA_SSQ, 40
+.equ EA_SIZE, 48
 // AttnArgs
 .equ AT_Q, 0
 .equ AT_K, 8

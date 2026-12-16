@@ -14,8 +14,8 @@
   --night-text: oklch(0.94 0.01 280);
   --night-muted: oklch(0.76 0.02 280);
   --night-line: oklch(1 0 0 / 0.12);
-  --sans: "Schibsted Grotesk", ui-sans-serif, system-ui, sans-serif;
-  --mono: "Martian Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", ui-sans-serif, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
   --wrap: 74rem;
   --gutter: clamp(1.1rem, 0.6rem + 2.4vw, 2.5rem);
@@ -45,10 +45,10 @@ h2 {
   font-size: clamp(1.75rem, 1.2rem + 2.1vw, 2.75rem);
   line-height: 1.08;
   letter-spacing: -0.025em;
-  font-weight: 760;
+  font-weight: 480;
   max-width: 22ch;
 }
-h3 { font-size: 1.15rem; line-height: 1.3; font-weight: 700; letter-spacing: -0.01em; }
+h3 { font-size: 1.15rem; line-height: 1.3; font-weight: 560; letter-spacing: -0.01em; }
 p { margin: 0 0 1em; }
 cite { font-style: normal; color: var(--graphite); }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -65,7 +65,7 @@ cite { font-style: normal; color: var(--graphite); }
 @supports (backdrop-filter: blur(1px)) { .top { background: oklch(0.985 0.004 275 / 0.86); backdrop-filter: blur(10px); } }
 .top-row { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 3.75rem; }
 .brand { flex: none; display: flex; align-items: center; gap: 0.6rem; min-height: 2.75rem; color: var(--ink); text-decoration: none; }
-.brand-name { font-weight: 800; font-size: 1.2rem; letter-spacing: -0.01em; }
+.brand-name { font-weight: 600; font-size: 1.2rem; letter-spacing: -0.01em; }
 .brand-long { color: var(--graphite); font-size: 0.95rem; white-space: nowrap; }
 .nav-menu summary {
   list-style: none; cursor: pointer; font-weight: 600; padding: 0 1rem; min-height: 2.75rem;
@@ -110,7 +110,7 @@ h1 {
   font-size: clamp(2.4rem, 1.3rem + 4vw, 4.1rem);
   line-height: 1;
   letter-spacing: -0.035em;
-  font-weight: 780;
+  font-weight: 450;
   max-width: 14ch;
 }
 .lede { font-size: clamp(1.1rem, 1rem + 0.45vw, 1.3rem); line-height: 1.5; max-width: 40ch; margin: 1.4rem 0 1.8rem; color: var(--ink); }
@@ -127,7 +127,7 @@ h1 {
 }
 .btn {
   display: inline-flex; align-items: center; min-height: 2.9rem; padding: 0.45rem 1.3rem; line-height: 1.25;
-  border-radius: 8px; font-weight: 650; text-decoration: none; font-size: 1rem;
+  border-radius: 8px; font-weight: 580; text-decoration: none; font-size: 1rem;
   transition: background-color 0.2s var(--ease), color 0.2s var(--ease), border-color 0.2s var(--ease);
 }
 .btn-primary { background: var(--ember); color: #fff; }
@@ -173,7 +173,7 @@ h1 {
 }
 .audit-edge {
   position: absolute; top: 0; left: clamp(0.9rem, 0.4rem + 1.6vw, 1.6rem); transform: translateY(-50%);
-  margin: 0; padding: 0 0.55rem; background: var(--bg, var(--paper)); font-weight: 720; font-size: 1.02rem; letter-spacing: -0.01em;
+  margin: 0; padding: 0 0.55rem; background: var(--bg, var(--paper)); font-weight: 600; font-size: 1.02rem; letter-spacing: -0.01em;
 }
 .audit-head { display: flex; justify-content: space-between; align-items: center; gap: 1rem; min-height: 2.5rem; margin-top: 0.9rem; }
 .audit-when { margin: 0; color: var(--graphite); font-size: 0.9rem; line-height: 1.35; }
@@ -197,7 +197,7 @@ h1 {
 /* on touch screens the switch and the Replay button reach 44 px */
 @media (pointer: coarse) { .domains span { min-height: 2.75rem; } }
 .replay {
-  flex: none; display: inline-flex; align-items: center; gap: 0.45rem; font: 650 0.9rem var(--sans); color: var(--ink);
+  flex: none; display: inline-flex; align-items: center; gap: 0.45rem; font: 580 0.9rem var(--sans); color: var(--ink);
   background: var(--paper); border: 1px solid var(--line-strong); border-radius: 999px; padding: 0 0.95rem 0 0.8rem; min-height: 2.5rem; cursor: pointer;
 }
 .replay svg { width: 1rem; height: 1rem; flex: none; }
@@ -219,10 +219,10 @@ h1 {
 .run { padding: 0.6rem 0; border-bottom: 1px solid var(--line); row-gap: 0.45rem; }
 .run-first { border-bottom-color: var(--line-strong); }
 .r-m { grid-area: m; min-width: 0; line-height: 1.25; }
-.r-m strong { display: block; font-weight: 650; font-size: 0.97rem; }
+.r-m strong { display: block; font-weight: 580; font-size: 0.97rem; }
 .r-m > span { font-size: 0.84rem; color: var(--graphite); }
 .r-ans { grid-area: a; position: relative; font-size: 0.97rem; line-height: 1.25; min-width: 4.2rem; }
-.r-ans b { font-weight: 700; }
+.r-ans b { font-weight: 600; }
 .r-fp { grid-area: fp; position: relative; display: flex; align-items: center; gap: 0.6rem; min-height: 1.4rem; }
 .r-fp svg { flex: none; width: 4.8rem; height: 1.2rem; color: var(--ink); }
 .r-fp code { font-size: 0.76rem; color: var(--graphite); white-space: nowrap; }
@@ -236,7 +236,7 @@ h1 {
 .r-ok { grid-area: ok; justify-self: end; }
 .verdict {
   position: relative; display: flex; align-items: center; gap: 0.65rem; margin: 0.85rem 0 0;
-  font-weight: 700; font-size: 1.02rem; line-height: 1.35; color: var(--ok-deep);
+  font-weight: 600; font-size: 1.02rem; line-height: 1.35; color: var(--ok-deep);
 }
 .verdict::before { content: ""; }
 .verdict::after { left: 0.39rem; top: calc(50% - 0.27rem); }
@@ -280,7 +280,7 @@ h1 {
 .locks { margin: 1rem 0 0; padding-top: 0.8rem; border-top: 1px solid var(--line); display: grid; gap: 0.35rem; }
 .locks div { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; font-size: 0.9rem; line-height: 1.35; }
 .locks dt { color: var(--graphite); white-space: nowrap; }
-.locks dd { margin: 0; font-weight: 650; text-align: right; }
+.locks dd { margin: 0; font-weight: 580; text-align: right; }
 @container audit (min-width: 28rem) {
   .locks { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.2rem; }
   .locks div { display: block; }
@@ -291,7 +291,7 @@ h1 {
   position: absolute; bottom: 0; right: clamp(0.9rem, 0.4rem + 1.6vw, 1.6rem); transform: translateY(50%);
   margin: 0; background: var(--ink); color: var(--paper); border-radius: 999px; padding: 0.4rem 0.9rem; font-size: 0.9rem; white-space: nowrap;
 }
-.audit-out strong { font-weight: 760; }
+.audit-out strong { font-weight: 560; }
 /* half the 0-bytes pill hangs below the box, so the caption clears it */
 .audit figcaption { color: var(--graphite); font-size: 0.86rem; line-height: 1.5; margin-top: 2.1rem; max-width: 66ch; }
 
@@ -313,7 +313,7 @@ section { padding: var(--space) 0; --bg: var(--paper); }
 
 .ruled { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line-strong); }
 .ruled li { padding: 1.05rem 0; border-bottom: 1px solid var(--line); display: grid; gap: 0.2rem; }
-.ruled strong { font-size: 1.5rem; font-weight: 760; letter-spacing: -0.02em; line-height: 1.15; }
+.ruled strong { font-size: 1.5rem; font-weight: 560; letter-spacing: -0.02em; line-height: 1.15; }
 .ruled span { color: var(--graphite); max-width: 52ch; }
 .ruled cite { display: inline; font-size: 0.9rem; }
 @media (min-width: 640px) {
@@ -324,8 +324,8 @@ section { padding: var(--space) 0; --bg: var(--paper); }
   margin: clamp(3rem, 2rem + 3vw, 4.5rem) 0 0.8rem; display: flex; flex-wrap: wrap; align-items: baseline;
   column-gap: 1.1rem; row-gap: 0.2rem; padding-top: clamp(2rem, 1.5rem + 2vw, 3rem); border-top: 1px solid var(--line-strong);
 }
-.figure-num { font-size: clamp(3.4rem, 2rem + 6vw, 6rem); font-weight: 800; letter-spacing: -0.04em; line-height: 0.95; color: var(--ember); }
-.figure-text { font-size: clamp(1.3rem, 1rem + 1.4vw, 2rem); font-weight: 650; letter-spacing: -0.015em; line-height: 1.2; max-width: 22ch; }
+.figure-num { font-size: clamp(3.4rem, 2rem + 6vw, 6rem); font-weight: 600; letter-spacing: -0.04em; line-height: 0.95; color: var(--ember); }
+.figure-text { font-size: clamp(1.3rem, 1rem + 1.4vw, 2rem); font-weight: 560; letter-spacing: -0.015em; line-height: 1.2; max-width: 22ch; }
 .figure-note { color: var(--graphite); max-width: 70ch; font-size: 0.98rem; }
 @media (max-width: 899px) { .figure-line { border-top: 0; padding-top: 0; } }
 
@@ -335,7 +335,7 @@ section { padding: var(--space) 0; --bg: var(--paper); }
 .hashes caption { caption-side: bottom; text-align: left; color: var(--graphite); font-size: 0.92rem; padding-top: 0.9rem; line-height: 1.5; }
 .hashes th, .hashes td { text-align: left; padding: 0.8rem 0.9rem 0.8rem 0; border-bottom: 1px solid var(--line); }
 .hashes thead th { font-size: 0.88rem; font-weight: 600; color: var(--graphite); border-bottom: 1px solid var(--line-strong); }
-.hashes tbody th { font-weight: 650; }
+.hashes tbody th { font-weight: 580; }
 .hashes td:last-child { padding-right: 0; }
 .hashes td code { background: none; padding: 0; font-size: 0.9rem; color: var(--ink); }
 .hashes tbody tr:first-child { background: oklch(0.54 0.165 38 / 0.07); }
@@ -345,7 +345,7 @@ section { padding: var(--space) 0; --bg: var(--paper); }
 .console { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.75rem; max-width: 52rem; }
 .console select { flex: 0 1 auto; min-width: 0; width: min(100%, 24rem); }
 .console-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1rem; }
-.console-controls label[for="model"] { font-weight: 650; }
+.console-controls label[for="model"] { font-weight: 580; }
 select {
   font: 500 1rem var(--sans); color: var(--ink); background: var(--paper);
   border: 1px solid var(--line-strong); border-radius: 8px; padding: 0.55rem 0.7rem; min-height: 2.75rem; max-width: 100%;
@@ -356,7 +356,7 @@ select {
 .console-note { color: var(--graphite); font-size: 0.95rem; margin: 0.2rem 0 0; }
 .ways { margin: clamp(2.5rem, 2rem + 2vw, 3.5rem) 0 0; display: grid; gap: 0; border-top: 1px solid var(--line-strong); }
 .ways > div { padding: 1.3rem 0; border-bottom: 1px solid var(--line); }
-.ways dt { font-weight: 720; font-size: 1.15rem; margin-bottom: 0.35rem; }
+.ways dt { font-weight: 560; font-size: 1.15rem; margin-bottom: 0.35rem; }
 .ways dd { margin: 0; color: var(--graphite); max-width: 60ch; }
 @media (min-width: 900px) {
   .ways { grid-template-columns: 1fr 1fr; column-gap: 3rem; }
@@ -384,9 +384,9 @@ select {
 .ranges-axis span { position: absolute; left: calc((var(--x) - var(--min)) / (var(--max) - var(--min)) * 100%); transform: translateX(-50%); font-size: 0.8rem; color: var(--graphite); }
 .ranges-rows { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line-strong); }
 .ranges-rows li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.5rem 1rem; padding: 0.95rem 0; border-bottom: 1px solid var(--line); align-items: baseline; }
-.r-label { margin: 0; font-weight: 650; }
+.r-label { margin: 0; font-weight: 580; }
 .r-label span { display: block; font-weight: 400; color: var(--graphite); font-size: 0.9rem; }
-.r-val { margin: 0; font-weight: 700; text-align: right; grid-column: 2; grid-row: 1; }
+.r-val { margin: 0; font-weight: 600; text-align: right; grid-column: 2; grid-row: 1; }
 .r-track {
   position: relative; height: 0.75rem; grid-column: 1 / -1;
   background: linear-gradient(var(--line-strong), var(--line-strong)) no-repeat
@@ -414,10 +414,10 @@ select {
 @media (min-width: 640px) { .side-facts li { grid-template-columns: 14rem minmax(0, 1fr); } }
 
 /* trust: the claims get the right-hand column */
-.audited { font-weight: 680; }
+.audited { font-weight: 580; }
 #trust .prose > p:not(.audited) { color: var(--graphite); }
 .claims, .checks { margin: 0; border-top: 1px solid var(--line-strong); }
-.claims dt, .checks dt { font-weight: 720; font-size: 1.15rem; letter-spacing: -0.01em; padding-top: 1.1rem; }
+.claims dt, .checks dt { font-weight: 560; font-size: 1.15rem; letter-spacing: -0.01em; padding-top: 1.1rem; }
 /* The rule under each entry runs the full width, like the one above the list;
    the text keeps its measure through padding, not max-width. Same below. */
 .claims dd, .checks dd { margin: 0.25rem 0 0; padding-bottom: 1.1rem; border-bottom: 1px solid var(--line); color: var(--graphite); padding-right: max(0px, 100% - 58ch); }
@@ -449,7 +449,7 @@ select {
 .road { display: grid; grid-template-columns: minmax(0, 1fr); gap: clamp(2.5rem, 1.5rem + 3vw, 4rem); }
 @media (min-width: 900px) { .road { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: clamp(3rem, 1rem + 4vw, 5rem); } }
 .road h3 { margin-bottom: 0.8rem; }
-.road-today strong { font-size: 1.1rem; font-weight: 720; letter-spacing: -0.01em; }
+.road-today strong { font-size: 1.1rem; font-weight: 560; letter-spacing: -0.01em; }
 @media (min-width: 640px) { .road-today li { grid-template-columns: 11rem minmax(0, 1fr); } }
 .road-queue { list-style: none; margin: 0; padding: 0.15rem 0 0; }
 .road-queue li { position: relative; padding: 0 0 1.05rem 2rem; }
@@ -460,11 +460,11 @@ select {
 .road-queue li::after { content: ""; position: absolute; left: calc(0.45rem - 1px); top: 1.2em; bottom: -0.32em; width: 2px; background: var(--line); }
 .road-queue li:last-child { padding-bottom: 0; }
 .road-queue li:last-child::after { display: none; }
-.road-queue strong { font-weight: 680; }
+.road-queue strong { font-weight: 580; }
 .road-queue span { display: block; color: var(--graphite); font-size: 0.95rem; max-width: 50ch; }
 .road-queue .soon::before { border-color: var(--ember); background: linear-gradient(90deg, var(--ember) 50%, var(--bg) 50%); }
 .road-after { margin: 1.6rem 0 0; padding-top: 1rem; border-top: 1px solid var(--line-strong); color: var(--graphite); }
-.road-after strong { color: var(--ink); font-weight: 680; }
+.road-after strong { color: var(--ink); font-weight: 580; }
 
 /* footer */
 .foot { border-top: 1px solid var(--line-strong); padding: 2.5rem 0 3rem; font-size: 0.95rem; }
@@ -501,7 +501,7 @@ select {
 .paths { display: grid; grid-template-columns: minmax(0, 1fr); gap: clamp(3rem, 2rem + 3vw, 4.5rem); }
 @media (min-width: 900px) { .paths { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); column-gap: clamp(2.5rem, 1rem + 4vw, 5rem); } }
 .path { border-top: 3px solid var(--ink); padding-top: 1.4rem; }
-.path h3 { font-size: clamp(1.45rem, 1.2rem + 1vw, 1.9rem); line-height: 1.15; letter-spacing: -0.02em; font-weight: 760; }
+.path h3 { font-size: clamp(1.45rem, 1.2rem + 1vw, 1.9rem); line-height: 1.15; letter-spacing: -0.02em; font-weight: 560; }
 .path-lede { margin: 0.9rem 0 0; font-size: 1.08rem; max-width: 52ch; }
 .path-jobs { list-style: none; margin: 1.3rem 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.45rem; }
 .path-jobs li { border: 1px solid var(--line-strong); border-radius: 999px; padding: 0.3rem 0.85rem; font-size: 0.93rem; font-weight: 550; background: var(--paper); }
@@ -519,10 +519,10 @@ select {
 }
 .path .figure-note { font-size: 0.97rem; max-width: 56ch; margin: 0; }
 .path-points { margin: 1.6rem 0 0; border-top: 1px solid var(--line-strong); }
-.path-points dt { font-weight: 720; font-size: 1.05rem; padding-top: 1rem; }
+.path-points dt { font-weight: 560; font-size: 1.05rem; padding-top: 1rem; }
 .path-points dd { margin: 0.2rem 0 0; padding: 0 max(0px, 100% - 56ch) 1rem 0; border-bottom: 1px solid var(--line); color: var(--graphite); }
 .capacity { margin-top: clamp(3.5rem, 2.5rem + 3vw, 5rem); padding-top: clamp(2rem, 1.5rem + 2vw, 3rem); border-top: 1px solid var(--line-strong); }
-.capacity-head { font-size: clamp(1.4rem, 1.15rem + 1vw, 1.85rem); line-height: 1.15; letter-spacing: -0.02em; font-weight: 760; max-width: 20ch; }
+.capacity-head { font-size: clamp(1.4rem, 1.15rem + 1vw, 1.85rem); line-height: 1.15; letter-spacing: -0.02em; font-weight: 560; max-width: 20ch; }
 .capacity p { max-width: 52ch; margin-top: 1rem; color: var(--graphite); font-size: 1.05rem; }
 /* side by side, the block's own top rule already heads the facts; a second
    rule 3 rem under it read as a stutter */
@@ -543,7 +543,7 @@ select {
 .bar-row { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-areas: "total" "name" "track"; gap: 0.1rem; padding: 0.6rem 0; }
 .bar-name { grid-area: name; margin: 0; font-weight: 600; text-wrap: balance; }
 @media (max-width: 899px) { .bar-name { font-weight: 450; color: var(--graphite); font-size: 0.95rem; } .bar-track { margin-top: 0.3rem; } }
-.bar-total { grid-area: total; margin: 0; font-weight: 760; font-size: 1.1rem; letter-spacing: -0.01em; }
+.bar-total { grid-area: total; margin: 0; font-weight: 600; font-size: 1.1rem; letter-spacing: -0.01em; }
 .bar-row-tie .bar-total { color: var(--ember-deep); }
 .bar-track { grid-area: track; border-left: 2px solid var(--ink); padding: 0.25rem 0; }
 .bar { height: 2.4rem; }

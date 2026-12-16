@@ -111,11 +111,13 @@ void main() {
     if (age > 0.0 && age < 12.0) {
       float d = distance(cc, r.xy);
       float front = (d - age * 7.5) / 2.6;
-      ring += r.w * exp(-front * front) * exp(-age * 0.32) * (0.35 + 0.65 * exp(-d * 0.015));
+      // a click stores its strength negative: it sends out a ring only, as the
+      // original homepage's did; a job also holds its patch lit while it runs
+      ring += abs(r.w) * exp(-front * front) * exp(-age * 0.32) * (0.35 + 0.65 * exp(-d * 0.015));
       // a job takes a small block of idle cells, a few wide, and holds it lit while it runs
       vec2 jd = abs(cc - floor(r.xy) - 0.5);
       vec2 jh = vec2(1.0 + floor(fract(r.x * 0.37) * 3.0), 1.0 + floor(fract(r.y * 0.53) * 2.0));
-      float cell = step(jd.x, jh.x - 0.5) * step(jd.y, jh.y - 0.5);
+      float cell = step(jd.x, jh.x - 0.5) * step(jd.y, jh.y - 0.5) * step(0.0, r.w);
       run += cell * smoothstep(0.0, 0.4, age) * (1.0 - smoothstep(4.0, 6.0, age));
       // as it lands, the job's blocks jump up and settle
       pop += cell * smoothstep(0.0, 0.12, age) * exp(-age * 2.4);
@@ -299,7 +301,7 @@ void main() {
       if (pointer.down !== lastDown) {
         lastDown = pointer.down;
         const p = M.click === false ? null : ground(pointer.x, pointer.y);
-        if (p) drop(p[0], p[1], 1.1);
+        if (p) drop(p[0], p[1], -1.1);
       }
       nextAmbient -= dt;
       if (M.ambient && nextAmbient <= 0) {

@@ -19,7 +19,8 @@
 ;                                   upstream qwen35 --bench's measure)
 ; Environment: TIE_MAX_SEQ=N sizes the context to N positions; TIE_SPLIT=N
 ; the first segment of a prompt chunk's graph (launches; 0: no split);
-; TIE_ALLOC_LOG=1 lists the GPU allocations.
+; TIE_ALLOC_LOG=1 lists the GPU allocations; TIE_EXACT=1 records in exact
+; mode (only PM_EXACT pack rows; sm86 has none yet, so the first op fails).
 ; ============================================================================
 bits 64
 default rel
@@ -153,6 +154,17 @@ _start:
     mov [rel enc_split_at],eax
     jmp .env
 .maxseq3:
+    mov rax,'TIE_EXAC'                  ; TIE_EXACT=1: exact mode's rows only
+    cmp [rsi],rax
+    jne .maxseq4
+    cmp word [rsi+8],'T='
+    jne .env
+    cmp byte [rsi+10],'1'
+    jne .env
+    extern ops_mode
+    mov dword [rel ops_mode],2          ; PM_EXACT (ops.inc)
+    jmp .env
+.maxseq4:
     mov rax,'TIE_MAX_'
     cmp [rsi],rax
     jne .env

@@ -265,7 +265,7 @@ tie_ops_entry:
     call say
     mov eax,[rel ops_err]
     call say_hex
-    lea rdi,[rel s_nl]
+    lea rdi,[rel s_bad_end]
 .fail:
     call say
     mov rax,-1
@@ -3238,7 +3238,7 @@ lo_prefill:
     call say
     mov eax,[rel ops_err]
     call say_hex
-    lea rdi,[rel s_nl]
+    lea rdi,[rel s_bad_end]
     call say
     call gpu_timeout
 .done:
@@ -3370,6 +3370,7 @@ s_bad_meta:     db "tie ops: the GGUF lacks a key the program reads", 10, 0
 s_bad_tensor:   db "tie ops: a tensor is missing or of a type the pack has no layout for: ", 0
 s_oom:          db "tie ops: out of device memory", 10, 0
 s_bad_graph:    db "tie ops: no kernel for an op (ops_err 0x", 0
+s_bad_end:      db ": OP_* << 8 | cause; 2: no pack row for the call)", 10, 0
 s_timeout:      db "tie ops: GPU timeout", 10, 0
 s_noname:       db "model", 0
 k_arch:         db "general.architecture", 0

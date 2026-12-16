@@ -60,6 +60,9 @@
 %define FMT_Q8S         16      ; FMT_Q8 plus per-32 sums (q8_1-style, B rows)
 %define FMT_Q8XS        32      ; int8 + f32 scale per 32 + per-256 sums (B rows,
                                 ; the GGUF-block IMMA GEMMs' form)
+%define FMT_Q8E         64      ; exact mode's: int8 + f32 xs + f32 xsum per 32
+                                ; (docs/EXACT.md "Activations"; B rows); only
+                                ; exact rows write or read it
 
 ; ---------------------------------------------------------------------------
 ; Ops: one id, one meaning, over the B token rows of the graph being
@@ -169,7 +172,7 @@
 %define PE_WT           4       ; u32 WT_*, WT_ANY or WT_NONE
 %define PE_IN_FMT       8       ; u32 FMT_* the row reads from IN (0: none)
 %define PE_OUT_FMT      12      ; u32 FMT_* bits it writes to OUT
-%define PE_MODE         16      ; u32 bit0 fast, bit1 exact
+%define PE_MODE         16      ; u32 PM_* bits: the modes the row serves
 %define PE_COND         20      ; u32 PC_* condition on M / K
 %define PE_KERNEL       24      ; u64 kernel (CPU address in a code image)
 %define PE_REGS         32      ; u32
@@ -191,8 +194,12 @@
 %define PE_PF           92      ; u32 program prefetch bytes (0: the graph's default)
 %define PE_SIZE         96
 
+; modes (PE_MODE, ops_mode). An exact row keeps docs/EXACT.md's steps
+; (docs/GPU-OPS.md, "Exact mode") and is certified on the pack's GPUs; a
+; row under test is PM_XTEST, taken only when a test harness sets that bit.
 %define PM_FAST         1
 %define PM_EXACT        2
+%define PM_XTEST        4
 
 %define PB_ANY          3
 %define PB_ONE          1       ; B == 1 (decode)

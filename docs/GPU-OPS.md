@@ -217,6 +217,114 @@ Q8_0 / F16 / BF16 / IQ4_XS projections. Sampling above temperature 0 reads
 the logits from either blob (`logits_va`, `vocab`; the build passes each
 blob's symbol offsets).
 
+## Exact mode
+
+Exact mode on the GPU is the CPU's: the same model and input give the bytes
+`docs/EXACT.md` defines, on every GPU and every CPU. That file is the
+contract; a GPU kernel keeps every floating-point step it writes down and
+may change everything else. Fast and exact are two kernel choices behind the
+same op: a pack row's `PE_MODE` says which modes it serves, and the runtime
+records a run's graphs in one mode (`ops_mode`: `PM_FAST` 1, `PM_EXACT` 2).
+No sm86 row is exact yet: in exact mode (`TIE_EXACT=1 tieops ...`) the
+first call finds no row and the runtime stops with `no kernel for an op
+(ops_err 0x00000102 ...)` (op 1, cause 2), so an exact request never gets
+fast bytes. Fast mode's rows, graphs and bytes are unchanged.
+
+### What every exact row keeps
+
+- Integer arithmetic in any order, with any instructions: int8 IMMA
+  (`mma.m16n8k32`: one k step is one 32-block), DP4A, IMAD. Every float step
+  as written: IEEE binary32 `FADD`/`FMUL`/`FFMA` rounded to nearest even,
+  never `.FTZ` (subnormals kept), an `FFMA` only where the contract fuses.
+  Division and square root correctly rounded (a `MUFU.RCP`/`MUFU.RSQ` seed
+  is fine only inside a sequence that gives `div.rn` / `sqrt.rn`); no
+  `MUFU.EX2` or other approximation as a value: exp is the contract's
+  polynomial. No HMMA or other tensor-core float math (its products and
+  accumulation order are not the contract's). Hand-written SASS emits each
+  step as written; a CUDA C kernel would need `-fmad=false -ftz=false
+  -prec-div=true -prec-sqrt=true` and explicit `fmaf`.
+- Work splits by output rows and tokens. A float chain the contract writes
+  as one sequence is never split across threads or CTAs, except where the
+  contract itself splits: the four residue accumulators of a matrix row
+  (`F[b mod 4]`, `G[j mod 4]`), attention's 512-position chunks. Stream-K
+  and split-K pass integer totals or whole chains, never float partial sums
+  of one chain.
+- Batch invariance: each (row, token) takes exactly the steps of one token,
+  so B, the chunking of a prompt, one-token tails, graph segments and the
+  decode regime never change a byte.
+- The same weight rows as the CPU's exact mode, tensor by tensor
+  (`docs/EXACT.md`, "Load-time conversions" and the loader's choice): Q4_K
+  rows as the file has them; a dense family's Q6_K projections and LM head
+  as the file has them while generating and as Q8_0 rows widened by the
+  integer route for prompts; Qwen3.5's Q6_K matrices as widened Q8_0 rows
+  always; F16, BF16, F32, Q5_K, Q2_K as Q8_0 rows by the float route. On
+  the GPU these are derived layouts (`pack_derive`, as `LAY_Q8PLANAR` is
+  today) made by exact conversion rows at load, or made by the host.
+- The same KV cache as the CPU run being matched: 32-bit floats (exact
+  mode's default), or `--kv f16` rounded to nearest even when written.
+
+### Each op's exact steps
+
+| op | contract (`docs/EXACT.md`) | an sm86 exact row |
+|---|---|---|
+| `quant` | "Activations": per 32 values the max tree, `xs = fl(m * fl(1/127))`, `inv = fl(127 / m)`, codes `clamp(cvt(fl(x * inv)), -127, 127)`, `xsum` | writes `FMT_Q8E` (int8 per 32, f32 `xs`, f32 `xsum`); one warp per block row; `cvt` of NaN or out of range gives `INT32_MIN` (so -127), not `F2I`'s saturation (gap 1) |
+| `matmul` (Q8_0, Q4_K, Q6_K) | "Matrix-vector products": exact integer block totals `T_b`, then per block `s_b` rounded once and one `fma` into `F[b mod 4]` in order of `b`, the tail chain, the fixed tree; Q4_K's `G` chain of `M_j * xsum_j`; `ADD`: `fl(x + out)` after | prompts: r443's IMMA tiles with the accumulator cleared every k step, so each step yields `T_b` per (row, token); the K loop split by residue class: a CTA runs the chain of blocks `b = p (mod 4)` in order for its tile (one `F` and one `G` accumulator per output), Q8_0's tail blocks a fifth chain, a fixup applies the tree (the stream-K fixup's place). Decode: DP4A totals across a warp, four lanes run the four chains. Q6_K generating: per-16 sums times the int8 scale as integers |
+| `ffn_glu` | a matmul, then SwiGLU | fused is fine: the same steps |
+| `norm` | "RMSNorm": accumulator `i mod 32` is lane `i mod 32` of a warp, sequential `fma`; the written lane tree by shuffles; `sqrt.rn`, `div.rn`; `fl(fl(x * inv) * g)` | one warp per row (q/k norm: per head) |
+| `rope_kv` | "RoPE": frequencies and per-position sin/cos in binary64 with the contract's `log`, `exp`, `fast_sincos_f64`, then `(float)`; two `fma` per pair | the host computes the cos/sin rows of a chunk's positions with the CPU engine's routines (as `angles` tables are written today) and uploads them; K, V stored f32 or f16 RN |
+| `attention` | "Attention": `scale = fl(1 / fl(sqrt(hd)))`, scores by the 32-lane dot tree, softmax (max tree, contract exp, 8-lane sums, reciprocal then multiply), `o` by `fma` over positions ascending, chunks of 512 from 0, merge | per (head, query, chunk): a warp for scores, lanes over `head_dim` for `o` (serial over positions), then the merge; FFMA only, no HMMA; Qwen3.5's output gate as the CPU's sigmoid |
+| `swiglu` | "SwiGLU": `e = exp(-abs(g))`, the sign select, `fl(fl(fl(num * g) / fl(e + 1)) * up)` | elementwise; `div.rn` |
+| `argmax` | the first index of the largest value | any tree that keeps the smaller index on ties gives it (NaN-free inputs); whether fast's row does is to be checked |
+| `embed` | `fl(float(w) * ws)` per value; a Q6_K embedding widened to Q8_0 first | elementwise |
+| `last_row` | a copy | fast's row serves both modes |
+| `conv_l2`, `delta`, `gated_norm` | the CPU engines' Qwen3.5 kernels (x86 and arm64 agree on golden vectors, `docs/VERIFICATION.md` "Qwen3.5"); not written into `docs/EXACT.md` yet | the delta rule token by token in prompts too (the CPU reads a chunk with the arithmetic of one token at a time; fast's chunked prefill form is another rounding), parallel over heads and value columns |
+| sampling | "LM head, argmax, sampling": `sample_top_p` on the host | the host's sampler, on the exact logits |
+
+### How it plugs in
+
+- `PE_MODE`: `PM_FAST` 1, `PM_EXACT` 2 (certified exact on the pack's
+  GPUs), `PM_XTEST` 4 (an exact row under test, taken only when a test
+  harness sets that bit in `ops_mode`). A row whose kernel already keeps the
+  contract (copies, integer-only steps) carries `PM_FAST | PM_EXACT`. Fast
+  and exact rows of one op sit in one table; the row order within a mode is
+  the preference, as in fast.
+- Forms: exact rows read and write `FMT_Q8E` (and f32); fast forms
+  (`FMT_Q8_1`, `FMT_Q8XS`, ...) are never read in exact mode, so format
+  settling cannot mix them: an exact `OP_QUANT` row is the only producer of
+  `FMT_Q8E`.
+- The host asks for a mode before the runtime starts (`tieops`:
+  `TIE_EXACT=1`; the engine: a `bm_env` word, to come with the first exact
+  rows). In exact mode a GGUF is served only if every call finds an exact
+  row; otherwise the host runs the CPU engine or refuses.
+- Certification is per row and per GPU, as on the CPU (`XC_CERT`): a row
+  gets `PM_EXACT` once `tests/exact`'s golden groups for its op pass on the
+  GPUs its pack targets (sm86's: A10G; L4, sm89, runs the same SASS), through
+  a GPU driver for `run_exact.py --driver gpu=<cmd>` (`tieops exact GROUP`:
+  exc_proto records in, one one-op graph per record with the row under
+  test, the output regions out), and once a whole model's exact logits and
+  ids equal the CPU's on real files.
+
+### What it takes to reach the CPU's bytes on A10G and L4
+
+1. The rows above for the dense family: `quant` (`FMT_Q8E`), the IMMA
+   prompt GEMMs with the residue split and its fixup (Q4_K, Q8_0 for the
+   widened Q6_K rows), decode GEMVs (Q4_K, Q6_K, Q8_0), `norm`, `rope_kv`
+   with host cos/sin, `attention` (32-bit and 16-bit caches), `swiglu`,
+   `embed`; the integer-route Q6_K -> Q8_0 layout at load. The integer work
+   of a GEMM is fast's; the float work is one `FMUL` and two `FFMA` per
+   output per 32-block, and one more chain per residue class to reduce.
+2. Qwen3.5: write its conv, delta, gate and gated-norm steps into
+   `docs/EXACT.md` from the CPU kernels (with golden groups), then the rows:
+   a token-by-token delta prefill, the widened Q8_0 rows for every Q6_K
+   matrix.
+3. The GPU golden driver and an end-to-end check against the CPU's exact
+   mode (`--dump-all-logits`, ids), on A10G and L4 in the same session as
+   the speed runs.
+
+Where it costs speed (to be measured): attention without tensor cores on
+long prompts, the token-by-token delta rule in Qwen3.5 prompts, the 32-bit
+cache's bandwidth in decode, and the GEMMs' float epilogue.
+
 ## Verification
 
 `scripts/gpu/trace/` records an engine's launch stream without a GPU:
@@ -286,6 +394,10 @@ was there before this change. `tieq3` and the op layer's first commit
 give the same ids on every prompt.
 
 ## Next (roadmap item 8)
+
+Exact mode's rows come first ("Exact mode" above: the dense family's, then
+Qwen3.5's), so each GPU is measured once, for speed against llama.cpp and
+for the CPU's bytes in the same session. Then:
 
 - Qwen2.5, Llama 3.x, Mistral, Granite dense, Phi: programs on the dense
   ops. Rows to add to sm86: attention with q/k/v bias (`ATF_BIAS`), no q/k

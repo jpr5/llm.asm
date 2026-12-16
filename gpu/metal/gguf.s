@@ -1,17 +1,22 @@
+
 // ============================================================================
-// gpu/metal/gguf.s -- map a GGUF file and read what the Qwen3 dense graph
-// needs: the hyperparameters and each tensor's file offset and type.
-// The file is mapped once (read-only) and later wrapped in one MTLBuffer;
-// kernels read the tensors' blocks where they lie in the file.
+// gpu/metal/gguf.s -- map a GGUF file and index it: every metadata key
+// (name, type, where its value lies) and every tensor (name, dims, type,
+// file offset). The graph program (prog.s) reads both by name. The file is
+// mapped once (read-only) and later wrapped in one MTLBuffer; kernels read
+// the tensors' blocks where they lie in the file.
 // ============================================================================
         .include "metal.inc"
+
+.equ MAXKV,     1024
+.equ MAXT,      8192
 
         .text
         .p2align 2
 
 // ----------------------------------------------------------------------------
-// gguf_load(x0 = path): fills g_m. Dies on anything it cannot run.
-// Register use: x19 cursor, x20 base, x21 count, x22..x28 scratch.
+// gguf_load(x0 = path): maps the file, indexes it, fills g_m's general
+// fields. Dies on a file it cannot read.
 // ----------------------------------------------------------------------------
         .globl gguf_load
 gguf_load:
@@ -23,35 +28,11 @@ gguf_load:
         stp     x25, x26, [sp, #64]
         stp     x27, x28, [sp, #80]
         mov     x19, x0
-        // every pair's type = -1 (absent)
         LADR    x22, g_m
-        mov     x0, #-1
-        str     x0, [x22, #(M_EMB + 8)]
-        str     x0, [x22, #(M_ONORM + 8)]
-        str     x0, [x22, #(M_OUT + 8)]
-        add     x1, x22, #M_LAYERS
-        mov     x2, #(MAXL * LR_NPAIRS)
-        mov     x3, #0
-0:      str     x0, [x1, #8]
-        add     x1, x1, #16
-        add     x3, x3, #1
-        cmp     x3, #LR_NPAIRS
-        b.lo    1f
-        add     x1, x1, #(LR_SIZE - 16 * LR_NPAIRS)
-        mov     x3, #0
-1:      subs    x2, x2, #1
-        b.ne    0b
         mov     x0, #32
         str     x0, [x22, #M_ALIGN]
-        mov     x0, #128
-        str     x0, [x22, #M_HD]
-        str     x0, [x22, #M_HDV]
-        movz    w0, #0x37bd                     // 1e-6f
-        movk    w0, #0x3586, lsl #16
-        str     w0, [x22, #M_EPS]
-        movz    w0, #0x4000                     // 10000.0f
-        movk    w0, #0x461c, lsl #16
-        str     w0, [x22, #M_THETA]
+        mov     x0, #-1
+        str     x0, [x22, #M_EOS]
 
         // open, size, map
         mov     x0, x19
@@ -99,58 +80,26 @@ gguf_load:
         bl      die
 5:      ldr     x26, [x20, #8]                  // tensor count
         ldr     x21, [x20, #16]                 // kv count
+        cmp     x26, #MAXT
+        b.hi    91f
+        cmp     x21, #MAXKV
+        b.hi    91f
+        str     x26, [x22, #M_NT]
+        str     x21, [x22, #M_NKVS]
         add     x19, x20, #24
 
-        // ---- key/value pairs ------------------------------------------------
+        // ---- key/value pairs: {key, key length, type, value} ----------------
+        LADR    x27, g_kv
 6:      cbz     x21, 20f
-        ldr     x27, [x19]                      // key length
-        add     x28, x19, #8                    // key bytes
-        add     x19, x28, x27
-        ldr     w23, [x19]                      // value type
+        ldr     x0, [x19]                       // key length
+        add     x1, x19, #8                     // key bytes
+        add     x19, x1, x0
+        ldr     w2, [x19]                       // value type
         add     x19, x19, #4
-        // match the key against kv_table: {u64 name, u64 len, u32 kind, u32 dest}
-        LADR    x24, kv_table
-7:      ldr     x0, [x24]
-        cbz     x0, 12f                         // not a key we read: skip
-        ldr     x2, [x24, #8]
-        cmp     x2, x27
-        b.ne    11f
-        mov     x1, x28
-        bl      memeq
-        cbz     x0, 11f
-        ldr     w0, [x24, #16]                  // kind
-        ldr     w1, [x24, #20]                  // dest
-        cmp     w0, #1
-        b.eq    9f
-        cmp     w0, #2
-        b.eq    10f
-        // kind 0: integer
-        mov     w0, w23
-        mov     x1, x19
-        bl      read_int
-        ldr     w1, [x24, #20]
-        str     x0, [x22, x1]
-        b       12f
-9:      // kind 1: f32
-        cmp     w23, #6
-        b.ne    12f
-        ldr     w0, [x19]
-        str     w0, [x22, x1]
-        b       12f
-10:     // kind 2: general.architecture must be "qwen3"
-        cmp     w23, #8
-        b.ne    90f
-        ldr     x2, [x19]
-        cmp     x2, #5
-        b.ne    90f
-        add     x0, x19, #8
-        LADR    x1, s_qwen3
-        bl      memeq
-        cbz     x0, 90f
-        b       12f
-11:     add     x24, x24, #24
-        b       7b
-12:     mov     w0, w23
+        stp     x1, x0, [x27]
+        stp     x2, x19, [x27, #16]
+        add     x27, x27, #32
+        mov     w0, w2
         mov     x1, x19
         bl      skip_val
         mov     x19, x1
@@ -159,162 +108,109 @@ gguf_load:
         sub     x21, x21, #1
         b       6b
 
-        // ---- tensor infos ---------------------------------------------------
-20:     cbz     x26, 40f
-        ldr     x27, [x19]                      // name length
-        add     x28, x19, #8                    // name
-        add     x19, x28, x27
+        // ---- tensor infos: {name, length, ne0, ne1, type, offset} -------------
+20:     LADR    x27, g_t
+        mov     x28, x26
+21:     cbz     x28, 40f
+        ldr     x0, [x19]                       // name length
+        add     x1, x19, #8                     // name
+        add     x19, x1, x0
+        stp     x1, x0, [x27]
         ldr     w0, [x19]                       // n_dims
         add     x1, x19, #4                     // dims
         ldr     x2, [x1]                        // dims[0]
-        ldr     x3, [x1, #8]                    // dims[1] (garbage if n_dims == 1)
+        mov     x3, #1
+        cmp     w0, #2
+        b.lo    22f
+        ldr     x3, [x1, #8]                    // dims[1]
+22:     cmp     w0, #3                          // dims beyond 2 fold into ne1
+        b.lo    23f
+        ldr     x4, [x1, #16]
+        mul     x3, x3, x4
+        cmp     w0, #4
+        b.lo    23f
+        ldr     x4, [x1, #24]
+        mul     x3, x3, x4
+23:     stp     x2, x3, [x27, #16]
         add     x19, x1, x0, lsl #3
-        ldr     w23, [x19]                      // type
-        ldr     x24, [x19, #4]                  // offset (relative to data)
+        ldr     w0, [x19]                       // type
+        ldr     x1, [x19, #4]                   // offset (relative to data)
         add     x19, x19, #12
-        stp     x2, x3, [sp, #96]
-        // token_embd / output_norm / output
-        LADR    x0, s_temb
-        mov     x1, x28
-        mov     x2, x27
-        mov     x3, #M_EMB
-        bl      tname
-        cbz     x0, 21f
-        ldp     x2, x3, [sp, #96]
-        str     x2, [x22, #M_EMBDIM]
-        str     x3, [x22, #M_VOCAB]
-        b       30f
-21:     LADR    x0, s_onorm
-        mov     x1, x28
-        mov     x2, x27
-        mov     x3, #M_ONORM
-        bl      tname
-        cbnz    x0, 30f
-        LADR    x0, s_out
-        mov     x1, x28
-        mov     x2, x27
-        mov     x3, #M_OUT
-        bl      tname
-        cbnz    x0, 30f
-        // "blk.N.suffix"
-        cmp     x27, #6
-        b.lo    30f
-        ldr     w0, [x28]
-        movz    w1, #0x6c62                     // "blk."
-        movk    w1, #0x2e6b, lsl #16
-        cmp     w0, w1
-        b.ne    30f
-        add     x0, x28, #4
-        bl      parse_u64                       // x0 layer, x1 -> '.'
-        cmp     x0, #MAXL
-        b.hs    92f
-        ldrb    w2, [x1]
-        cmp     w2, #'.'
-        b.ne    30f
-        mov     x4, #LR_SIZE
-        mul     x4, x0, x4
-        add     x4, x4, #M_LAYERS               // layer record offset in g_m
-        add     x1, x1, #1                      // suffix
-        add     x2, x28, x27
-        sub     x2, x2, x1                      // suffix length
-        stp     x1, x2, [sp, #96]
-        mov     x5, x4
-        LADR    x6, sfx_table                   // {u64 name, u64 len, u64 pair}
-22:     ldr     x0, [x6]
-        cbz     x0, 30f
-        ldr     x7, [x6, #8]
-        ldp     x1, x2, [sp, #96]
-        cmp     x2, x7
-        b.ne    23f
-        stp     x5, x6, [sp, #-16]!
-        bl      memeq
-        ldp     x5, x6, [sp], #16
-        cbz     x0, 23f
-        ldr     x7, [x6, #16]
-        add     x7, x7, x5
-        str     x24, [x22, x7]
-        add     x7, x7, #8
-        str     x23, [x22, x7]
-        b       30f
-23:     add     x6, x6, #24
-        b       22b
-30:     sub     x26, x26, #1
-        b       20b
+        stp     x0, x1, [x27, #32]
+        add     x27, x27, #48
+        cmp     x19, x25
+        b.hi    91f
+        sub     x28, x28, #1
+        b       21b
 
-        // ---- data start, absolute offsets -------------------------------------
-40:     sub     x0, x19, x20
+        // ---- data start, absolute offsets -----------------------------------
+40:     LADR    x0, k_align
+        mov     x1, #17
+        bl      gguf_kv
+        cbz     x0, 41f
+        bl      gguf_val
+        str     x0, [x22, #M_ALIGN]
+41:     sub     x0, x19, x20
         ldr     x1, [x22, #M_ALIGN]
         sub     x2, x1, #1
         add     x0, x0, x2
         udiv    x0, x0, x1
         mul     x0, x0, x1
         str     x0, [x22, #M_DATA]
-        mov     x26, x0
-        ldr     x0, [x22, #(M_EMB + 8)]
-        cmn     x0, #1
-        b.ne    41f
-        LADR    x0, s_noemb
-        bl      die
-41:     ldr     x0, [x22, #M_EMB]
-        add     x0, x0, x26
-        str     x0, [x22, #M_EMB]
-        ldr     x0, [x22, #(M_ONORM + 8)]
-        cmn     x0, #1
-        b.eq    93f
-        ldr     x0, [x22, #M_ONORM]
-        add     x0, x0, x26
-        str     x0, [x22, #M_ONORM]
-        ldr     x0, [x22, #(M_OUT + 8)]
-        cmn     x0, #1
-        b.ne    42f
-        ldp     x0, x1, [x22, #M_EMB]           // tied: output = token_embd
-        stp     x0, x1, [x22, #M_OUT]
-        b       43f
-42:     ldr     x0, [x22, #M_OUT]
-        add     x0, x0, x26
-        str     x0, [x22, #M_OUT]
-43:     ldr     x21, [x22, #M_NL]
-        cbz     x21, 93f
-        cmp     x21, #MAXL
-        b.hi    92f
-        add     x1, x22, #M_LAYERS
-44:     mov     x3, #0
-45:     ldr     x0, [x1, #8]
-        cmn     x0, #1
-        b.eq    93f
-        ldr     x0, [x1]
-        add     x0, x0, x26
-        str     x0, [x1], #16
-        add     x3, x3, #1
-        cmp     x3, #LR_NPAIRS
-        b.lo    45b
-        add     x1, x1, #(LR_SIZE - 16 * LR_NPAIRS)
-        subs    x21, x21, #1
-        b.ne    44b
-        // shapes this engine's kernels take
-        ldr     x0, [x22, #M_HD]
-        cmp     x0, #128
-        b.ne    94f
-        ldr     x0, [x22, #M_HDV]
-        cmp     x0, #128
-        b.ne    94f
+        LADR    x27, g_t
+        mov     x28, x26
+42:     cbz     x28, 43f
+        ldr     x1, [x27, #40]
+        add     x1, x1, x0
+        str     x1, [x27, #40]
+        add     x27, x27, #48
+        sub     x28, x28, #1
+        b       42b
+
+        // ---- general fields -----------------------------------------------------
+43:     LADR    x0, k_arch
+        mov     x1, #20
+        bl      gguf_kv
+        cbz     x0, 90f
+        cmp     w1, #8
+        b.ne    90f
+        ldr     x1, [x0]
+        add     x0, x0, #8
+        cmp     x1, #48
+        b.hi    90f
+        stp     x0, x1, [x22, #M_ARCH]
+        LADR    x0, k_eos
+        mov     x1, #27
+        bl      gguf_kv
+        cbz     x0, 44f
+        bl      gguf_val
+        str     x0, [x22, #M_EOS]
+44:     LADR    x0, k_nl
+        bl      gguf_meta_at
+        str     x0, [x22, #M_NL]
+        LADR    x0, k_dim
+        bl      gguf_meta_at
+        str     x0, [x22, #M_DIM]
+        LADR    x0, k_nh
+        bl      gguf_meta_at
+        str     x0, [x22, #M_NH]
+        LADR    x0, k_nkv
+        bl      gguf_meta_at
+        cbnz    x0, 45f
         ldr     x0, [x22, #M_NH]
-        ldr     x1, [x22, #M_NKV]
-        cbz     x1, 94f
-        udiv    x2, x0, x1
-        msub    x3, x2, x1, x0
-        cbnz    x3, 94f
-        cmp     x2, #8
-        b.hi    94f
-        ldr     x0, [x22, #M_DIM]
-        ldr     x1, [x22, #M_EMBDIM]
-        cmp     x0, x1
-        b.ne    94f
-        tst     x0, #255
-        b.ne    94f
-        ldr     x0, [x22, #M_FFN]
-        tst     x0, #255
-        b.ne    94f
+45:     str     x0, [x22, #M_NKV]
+        LADR    x0, k_ffn
+        bl      gguf_meta_at
+        str     x0, [x22, #M_FFN]
+        LADR    x0, k_ctx
+        bl      gguf_meta_at
+        str     x0, [x22, #M_MCTX]
+        LADR    x0, k_temb
+        mov     x1, #17
+        bl      gguf_tensor
+        cbz     x0, 46f
+        ldr     x0, [x0, #24]
+46:     str     x0, [x22, #M_VOCAB]
 
         ldp     x19, x20, [sp, #16]
         ldp     x21, x22, [sp, #32]
@@ -328,39 +224,129 @@ gguf_load:
         bl      die
 91:     LADR    x0, s_trunc
         bl      die
-92:     LADR    x0, s_layers
-        bl      die
-93:     LADR    x0, s_missing
-        bl      die
-94:     LADR    x0, s_shape
-        bl      die
 
-// tname(x0 = NUL-terminated name, x1 = tensor name, x2 = its length, x3 =
-// pair offset in g_m) -> x0 1 and the pair stored (x24 offset, w23 type)
-// when the names match. Uses gguf_load's x22..x24.
-tname:
-        stp     x29, x30, [sp, #-32]!
+// gguf_kv(x0 = key, x1 = its length) -> x0 the value (0: absent), w1 its type
+        .globl gguf_kv
+gguf_kv:
+        stp     x29, x30, [sp, #-48]!
         mov     x29, sp
-        str     x3, [sp, #16]
-        mov     x4, x0
-1:      ldrb    w5, [x4]
-        cbz     w5, 2f
-        add     x4, x4, #1
-        b       1b
-2:      sub     x4, x4, x0
-        cmp     x4, x2
-        b.ne    3f
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        mov     x19, x0
+        mov     x20, x1
+        LADR    x21, g_kv
+        LADR    x22, g_m
+        ldr     x22, [x22, #M_NKVS]
+1:      cbz     x22, 8f
+        ldr     x2, [x21, #8]
+        cmp     x2, x20
+        b.ne    2f
+        ldr     x0, [x21]
+        mov     x1, x19
         bl      memeq
-        cbz     x0, 3f
-        ldr     x3, [sp, #16]
-        add     x3, x3, x22
-        str     x24, [x3]
-        str     x23, [x3, #8]
-        mov     x0, #1
-        ldp     x29, x30, [sp], #32
+        cbz     x0, 2f
+        ldp     x1, x0, [x21, #16]
+        b       9f
+2:      add     x21, x21, #32
+        sub     x22, x22, #1
+        b       1b
+8:      mov     x0, #0
+        mov     w1, #-1
+9:      ldp     x19, x20, [sp, #16]
+        ldp     x21, x22, [sp, #32]
+        ldp     x29, x30, [sp], #48
         ret
-3:      mov     x0, #0
-        ldp     x29, x30, [sp], #32
+
+// gguf_val(x0 = value, w1 = type) -> x0: integers zero / sign extended,
+// f32 as its bits, f64 as f32 bits, bool as 0 / 1; leaf
+        .globl gguf_val
+gguf_val:
+        mov     x2, x0
+        cmp     w1, #12
+        b.ne    1f
+        ldr     d0, [x2]
+        fcvt    s0, d0
+        fmov    w0, s0
+        ret
+1:      cmp     w1, #6
+        b.ne    2f
+        ldr     w0, [x2]
+        ret
+2:      mov     w0, w1
+        mov     x1, x2
+        b       read_int
+
+// gguf_meta_at(x0 = NUL-terminated key after "<arch>.") -> x0 its value (0:
+// absent)
+        .globl gguf_meta_at
+gguf_meta_at:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        bl      gguf_archkey
+        bl      gguf_kv
+        cbz     x0, 1f
+        bl      gguf_val
+1:      ldp     x29, x30, [sp], #16
+        ret
+
+// gguf_archkey(x0 = NUL-terminated suffix) -> x0 "<arch>.<suffix>" (a
+// buffer), x1 its length; leaf
+        .globl gguf_archkey
+gguf_archkey:
+        LADR    x9, g_m
+        ldp     x10, x11, [x9, #M_ARCH]
+        LADR    x12, g_keybuf
+        mov     x13, #0
+1:      cmp     x13, x11
+        b.hs    2f
+        ldrb    w14, [x10, x13]
+        strb    w14, [x12, x13]
+        add     x13, x13, #1
+        b       1b
+2:      mov     w14, #'.'
+        strb    w14, [x12, x13]
+        add     x13, x13, #1
+3:      ldrb    w14, [x0], #1
+        cbz     w14, 4f
+        cmp     x13, #250
+        b.hs    4f
+        strb    w14, [x12, x13]
+        add     x13, x13, #1
+        b       3b
+4:      mov     x0, x12
+        mov     x1, x13
+        ret
+
+// gguf_tensor(x0 = name, x1 = its length) -> x0 its record (0: absent):
+// {u64 name, u64 length, u64 ne0, u64 ne1 (rows), u64 type, u64 file offset}
+        .globl gguf_tensor
+gguf_tensor:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        mov     x19, x0
+        mov     x20, x1
+        LADR    x21, g_t
+        LADR    x22, g_m
+        ldr     x22, [x22, #M_NT]
+1:      cbz     x22, 8f
+        ldr     x2, [x21, #8]
+        cmp     x2, x20
+        b.ne    2f
+        ldr     x0, [x21]
+        mov     x1, x19
+        bl      memeq
+        cbz     x0, 2f
+        mov     x0, x21
+        b       9f
+2:      add     x21, x21, #48
+        sub     x22, x22, #1
+        b       1b
+8:      mov     x0, #0
+9:      ldp     x19, x20, [sp, #16]
+        ldp     x21, x22, [sp, #32]
+        ldp     x29, x30, [sp], #48
         ret
 
 // read_int(w0 = GGUF type, x1 = value) -> x0 (zero / sign extended)
@@ -379,6 +365,8 @@ read_int:
         b.eq    6f
         cmp     w0, #7
         b.eq    1f
+        cmp     w0, #10
+        b.lo    7f
         ldr     x0, [x1]                        // 10, 11 (and 12: bits)
         ret
 1:      ldrb    w0, [x1]
@@ -392,6 +380,8 @@ read_int:
 5:      ldr     w0, [x1]
         ret
 6:      ldrsw   x0, [x1]
+        ret
+7:      mov     x0, #0                          // strings, arrays: no number
         ret
 
 // skip_val(w0 = GGUF type, x1 = value) -> x1 past it
@@ -438,90 +428,26 @@ skip_val:
 type_size:
         .byte   1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8
 
-        .section __DATA,__const
-        .p2align 3
-kv_table:       // name, length, kind (0 int, 1 f32, 2 arch), destination in g_m
-        .quad   k_arch, 20
-        .long   2, 0
-        .quad   k_nl, 17
-        .long   0, M_NL
-        .quad   k_dim, 22
-        .long   0, M_DIM
-        .quad   k_ffn, 25
-        .long   0, M_FFN
-        .quad   k_nh, 26
-        .long   0, M_NH
-        .quad   k_nkv, 29
-        .long   0, M_NKV
-        .quad   k_hd, 26
-        .long   0, M_HD
-        .quad   k_hdv, 28
-        .long   0, M_HDV
-        .quad   k_theta, 20
-        .long   1, M_THETA
-        .quad   k_eps, 38
-        .long   1, M_EPS
-        .quad   k_ctx, 20
-        .long   0, M_MCTX
-        .quad   k_eos, 27
-        .long   0, M_EOS
-        .quad   k_align, 17
-        .long   0, M_ALIGN
-        .quad   0, 0, 0
-
-sfx_table:      // suffix, length, pair offset in the layer record
-        .quad   x_q, 13, LR_Q
-        .quad   x_k, 13, LR_K
-        .quad   x_v, 13, LR_V
-        .quad   x_o, 18, LR_O
-        .quad   x_g, 15, LR_G
-        .quad   x_u, 13, LR_U
-        .quad   x_d, 15, LR_D
-        .quad   x_an, 16, LR_ANORM
-        .quad   x_fn, 15, LR_FNORM
-        .quad   x_qn, 18, LR_QN
-        .quad   x_kn, 18, LR_KN
-        .quad   0, 0, 0
-
         .section __TEXT,__cstring
 k_arch:   .asciz "general.architecture"
-k_nl:     .asciz "qwen3.block_count"
-k_dim:    .asciz "qwen3.embedding_length"
-k_ffn:    .asciz "qwen3.feed_forward_length"
-k_nh:     .asciz "qwen3.attention.head_count"
-k_nkv:    .asciz "qwen3.attention.head_count_kv"
-k_hd:     .asciz "qwen3.attention.key_length"
-k_hdv:    .asciz "qwen3.attention.value_length"
-k_theta:  .asciz "qwen3.rope.freq_base"
-k_eps:    .asciz "qwen3.attention.layer_norm_rms_epsilon"
-k_ctx:    .asciz "qwen3.context_length"
-k_eos:    .asciz "tokenizer.ggml.eos_token_id"
 k_align:  .asciz "general.alignment"
-s_qwen3:  .asciz "qwen3"
-s_temb:   .asciz "token_embd.weight"
-s_onorm:  .asciz "output_norm.weight"
-s_out:    .asciz "output.weight"
-x_q:      .asciz "attn_q.weight"
-x_k:      .asciz "attn_k.weight"
-x_v:      .asciz "attn_v.weight"
-x_o:      .asciz "attn_output.weight"
-x_g:      .asciz "ffn_gate.weight"
-x_u:      .asciz "ffn_up.weight"
-x_d:      .asciz "ffn_down.weight"
-x_an:     .asciz "attn_norm.weight"
-x_fn:     .asciz "ffn_norm.weight"
-x_qn:     .asciz "attn_q_norm.weight"
-x_kn:     .asciz "attn_k_norm.weight"
+k_eos:    .asciz "tokenizer.ggml.eos_token_id"
+k_nl:     .asciz "block_count"
+k_dim:    .asciz "embedding_length"
+k_nh:     .asciz "attention.head_count"
+k_nkv:    .asciz "attention.head_count_kv"
+k_ffn:    .asciz "feed_forward_length"
+k_ctx:    .asciz "context_length"
+k_temb:   .asciz "token_embd.weight"
 s_open:   .asciz "cannot open the model file"
 s_short:  .asciz "model file too short"
 s_mmap:   .asciz "cannot map the model file"
 s_magic:  .asciz "not a GGUF file"
-s_arch:   .asciz "this engine runs Qwen3 dense GGUF files (general.architecture qwen3)"
+s_arch:   .asciz "GGUF without general.architecture"
 s_trunc:  .asciz "GGUF metadata unreadable"
-s_layers: .asciz "too many layers"
-s_missing: .asciz "a tensor the Qwen3 graph needs is missing"
-s_shape:  .asciz "model shape not supported (head_dim 128, n_heads a multiple of n_kv_heads up to 8x, dims multiples of 256)"
-s_noemb:  .asciz "token_embd.weight missing"
 
         .globl g_m
         .zerofill __DATA,__bss,g_m,M_SIZE,4
+        .zerofill __DATA,__bss,g_kv,(MAXKV * 32),4
+        .zerofill __DATA,__bss,g_t,(MAXT * 48),4
+        .zerofill __DATA,__bss,g_keybuf,256,4

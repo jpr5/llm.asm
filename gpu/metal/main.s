@@ -4,6 +4,9 @@
 //   tie-metal -m MODEL.gguf [-c CTX] --ids 1,2,3 [-n N]   greedy from token ids
 //   tie-metal -m MODEL.gguf [-c CTX] --bench PP TG R       timing, llama-bench style
 //
+// The graph program is the shared qwen3.opb, built in; --opb FILE runs
+// another compiled program instead.
+//
 // Generated ids go to stdout, one line; timings to stderr.
 // ============================================================================
         .include "metal.inc"
@@ -33,6 +36,7 @@ _main:
         str     xzr, [sp, #96]                  // bench: TG
         str     xzr, [sp, #104]                 // bench: R
         str     xzr, [sp, #120]                 // --bench given
+        str     xzr, [sp, #112]                 // --opb FILE
 1:      cmp     w21, w19
         b.hs    20f
         ldr     x27, [x20, x21, lsl #3]
@@ -63,9 +67,16 @@ _main:
 4:      mov     x0, x27
         LADR    x1, o_ids
         bl      streq
-        cbz     x0, 5f
+        cbz     x0, 7f
         bl      next_arg
         mov     x25, x0
+        b       1b
+7:      mov     x0, x27
+        LADR    x1, o_opb
+        bl      streq
+        cbz     x0, 5f
+        bl      next_arg
+        str     x0, [sp, #112]
         b       1b
 5:      mov     x0, x27
         LADR    x1, o_bench
@@ -105,7 +116,8 @@ _main:
         and     x23, x23, #~63                  // whole blocks of 64 (prompt attention)
         str     x23, [x0, #M_CTX]
         bl      mtl_init
-        bl      q3_setup
+        ldr     x0, [sp, #112]
+        bl      prog_setup
         bl      print_model
         ldr     x0, [sp, #120]
         cbz     x0, 30f
@@ -173,7 +185,7 @@ print_model:
         bl      ob_u64
         LADR    x0, s_m7
         bl      ob_str
-        bl      q3_arena
+        bl      prog_arena
         lsr     x0, x0, #20
         bl      ob_u64
         LADR    x0, s_m8
@@ -216,7 +228,7 @@ run_gen:
         mov     x19, x0
         mov     x24, x1                         // max new tokens
         str     xzr, [sp, #104]
-        bl      q3_ids
+        bl      prog_ids
         mov     x22, x0                         // prompt ids
         mov     x23, #0                         // prompt length
 1:      mov     x0, x19
@@ -244,7 +256,7 @@ run_gen:
 5:      mov     x0, #MAXGEN
         cmp     x24, x0
         csel    x24, x24, x0, ls
-        bl      q3_outs
+        bl      prog_outs
         mov     x26, x0                         // generated ids
         // prompt
         bl      now_ns
@@ -253,7 +265,7 @@ run_gen:
         bl      ops_begin
         mov     w0, w23
         mov     w1, #0
-        bl      q3_prefill
+        bl      prog_prefill
         bl      ops_end
         bl      ops_run
         bl      now_ns
@@ -280,7 +292,7 @@ run_gen:
         mov     w0, w19
         add     w1, w23, w19
         sub     w1, w1, #1
-        bl      q3_step
+        bl      prog_step
         bl      ops_end
         and     x1, x19, #3
         add     x2, sp, #112
@@ -443,7 +455,7 @@ run_bench:
         b.ls    3f
 2:      LADR    x0, s_ctx
         bl      die
-3:      bl      q3_ids
+3:      bl      prog_ids
         mov     x23, x0
         mov     x0, #0                          // a fixed spread over ordinary text ids
         mov     x2, #7919
@@ -457,7 +469,7 @@ run_bench:
         str     w1, [x23, x0, lsl #2]
         add     x0, x0, #1
         b       4b
-5:      bl      q3_state
+5:      bl      prog_state
         mov     x22, x0
         fmov    d8, xzr
         fmov    d9, xzr
@@ -477,7 +489,7 @@ run_bench:
         bl      ops_begin
         mov     w0, w19
         mov     w1, #0
-        bl      q3_prefill
+        bl      prog_prefill
         bl      ops_end
         bl      ops_run
         bl      now_ns
@@ -536,7 +548,7 @@ run_bench:
         bl      ops_begin
         mov     w0, w27
         mov     w1, w27
-        bl      q3_step
+        bl      prog_step
         bl      ops_end
         and     x1, x27, #3
         add     x2, sp, #112
@@ -619,7 +631,8 @@ o_c:      .asciz "-c"
 o_n:      .asciz "-n"
 o_ids:    .asciz "--ids"
 o_bench:  .asciz "--bench"
-s_usage:  .asciz "usage: tie-metal -m MODEL.gguf [-c CTX] (--ids 1,2,3 [-n N] | --bench PP TG R)"
+o_opb:    .asciz "--opb"
+s_usage:  .asciz "usage: tie-metal -m MODEL.gguf [-c CTX] [--opb PROGRAM.opb] (--ids 1,2,3 [-n N] | --bench PP TG R)"
 s_noids:  .asciz "no prompt ids (--ids 1,2,3)"
 s_ctx:    .asciz "prompt plus tokens to generate exceed the context (-c)"
 s_m1:     .asciz "tie-metal: qwen3 layers "

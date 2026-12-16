@@ -1,0 +1,1427 @@
+
+// ============================================================================
+// gpu/metal/prog.s -- the graph program interpreter (arm64): runs a family's
+// .opb (scripts/gpu/opc.py from gpu/bm/families/<family>.ops; format in
+// docs/GPU-OPS.md) on the Metal op runtime. The program names the model's
+// tensors, its scalars, activations, per-layer state and the forward and
+// head graphs as op calls; this file resolves them against the GGUF index
+// (gguf.s), fills the shared 304-byte op call record and hands each call to
+// ops_rec (opsrt.s). It knows no family and no kernel.
+//
+//   prog_setup(x0 = .opb path, or 0: the built-in qwen3.opb)
+//                           tensors, scalars, activations, state; the arena
+//   prog_prefill(n, sp)     n prompt ids (at prog_ids()) from position sp, in
+//                           chunks of up to MAXB rows, then the head
+//   prog_step(step, pos)    one token: the id in the state block -> the next
+//                           id, into the state block and outs[step]
+// Both record into the open graph (ops_begin .. ops_end).
+//
+// Metal's reading of the record: a stacked MATMUL becomes one call per run
+// of matrices of one type and row length whose boundaries fall on 64 rows
+// (the kernels take up to three base addresses); the run's rows go to a view
+// of OUT at its first column. RoPE fields carry the rope's theta: the
+// kernels compute the angles, there are no tables.
+// ============================================================================
+        .include "metal.inc"
+        .include "ops.inc"
+
+// .opb header (opc.py emit)
+.equ PH_VER,     8
+.equ PH_STRTAB,  28
+.equ PH_STRDAT,  32
+.equ PH_EXTAB,   40
+.equ PH_EXDAT,   44
+.equ PH_NSC,     48
+.equ PH_SC,      52
+.equ PH_NTE,     56
+.equ PH_TE,      60
+.equ PH_TR,      68
+.equ PH_NAC,     72
+.equ PH_AC,      76
+.equ PH_NST,     80
+.equ PH_ST,      84
+.equ PH_NRO,     88
+.equ PH_RO,      92
+.equ PH_NARCH,   96
+.equ PH_ARCH,    100
+.equ PH_GF,      104
+.equ PH_GFLEN,   108
+.equ PH_GH,      112
+.equ PH_GHLEN,   116
+.equ PH_TMASK,   144
+
+.equ MAX_SC,     64
+.equ MAX_TE,     32
+.equ MAX_AC,     24
+.equ MAX_ST,     8
+.equ MAX_RO,     4
+.equ PMAXL,      128     // layers
+
+// field kinds
+.equ K_U32,      1
+.equ K_F32,      2
+.equ K_W0,       3
+.equ K_W1,       4
+.equ K_W2,       5
+.equ K_TVA,      6
+.equ K_ACT,      7
+.equ K_STATE,    8
+.equ K_ROPE,     9
+
+// GGUF tensor record (gguf.s)
+.equ TR_NAME,    0
+.equ TR_NE0,     16
+.equ TR_NE1,     24
+.equ TR_TYPE,    32
+.equ TR_OFF,     40
+
+        .text
+        .p2align 2
+
+// prog_str(w0 = string id) -> x0 its bytes (NUL-terminated); leaf
+prog_str:
+        LDRG    x1, g_prog
+        ldr     w2, [x1, #PH_STRTAB]
+        add     x2, x1, x2
+        ldr     w2, [x2, w0, uxtw #2]
+        ldr     w3, [x1, #PH_STRDAT]
+        add     x0, x1, x3
+        add     x0, x0, x2
+        ret
+
+// cstrlen(x0) -> x1 length; leaf
+cstrlen:
+        mov     x1, #0
+1:      ldrb    w2, [x0, x1]
+        cbz     w2, 2f
+        add     x1, x1, #1
+        b       1b
+2:      ret
+
+// meta(w0 = key string id) -> x0 value, x1 1 present / 0 absent. A key
+// starting with '@' is "<general.architecture>." and the rest.
+meta:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        bl      prog_str
+        ldrb    w1, [x0]
+        cmp     w1, #'@'
+        b.ne    1f
+        add     x0, x0, #1
+        bl      gguf_archkey
+        b       2f
+1:      bl      cstrlen
+2:      bl      gguf_kv
+        cbz     x0, 3f
+        bl      gguf_val
+        mov     x1, #1
+        ldp     x29, x30, [sp], #16
+        ret
+3:      mov     x1, #0
+        ldp     x29, x30, [sp], #16
+        ret
+
+// tensor_rec(w0 = tensor id) -> x0 its GGUF record at layer g_L (0: absent); leaf
+tensor_rec:
+        LDRG    x1, g_prog
+        ldr     w2, [x1, #PH_TE]
+        add     x2, x1, x2
+        mov     w3, #12
+        umaddl  x2, w0, w3, x2
+        ldr     w3, [x2, #4]                    // per layer?
+        mov     x4, #0
+        cbz     w3, 1f
+        LDRG    x4, g_L
+1:      LADR    x5, g_tres
+        mov     w6, w0
+        lsl     x6, x6, #7
+        add     x6, x6, x4
+        ldr     x0, [x5, x6, lsl #3]
+        ret
+
+// tref_rec(w0 = tensor reference id) -> x0 the record (the fallback's when
+// the tensor is absent; 0: neither)
+tref_rec:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        LDRG    x1, g_prog
+        ldr     w2, [x1, #PH_TR]
+        add     x19, x1, x2
+        add     x19, x19, w0, uxtw #3
+        ldr     w0, [x19]
+        bl      tensor_rec
+        cbnz    x0, 1f
+        ldr     w0, [x19, #4]
+        cmn     w0, #1
+        b.eq    1f
+        bl      tensor_rec
+1:      ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+
+// ----------------------------------------------------------------------------
+// eval(w0 = expression id) -> x0: opc.py's byte code on a stack of u64
+// ----------------------------------------------------------------------------
+.macro POP2                     // x1 = a, x2 = b
+        sub     x21, x21, #2
+        ldr     x1, [x20, x21, lsl #3]
+        add     x3, x21, #1
+        ldr     x2, [x20, x3, lsl #3]
+.endm
+.macro PUSH reg
+        str     \reg, [x20, x21, lsl #3]
+        add     x21, x21, #1
+.endm
+
+eval:
+        stp     x29, x30, [sp, #-320]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        add     x20, sp, #48                    // the stack: 32 slots
+        mov     x21, #0
+        LDRG    x22, g_prog
+        ldr     w1, [x22, #PH_EXTAB]
+        add     x1, x22, x1
+        ldr     w1, [x1, w0, uxtw #2]
+        ldr     w2, [x22, #PH_EXDAT]
+        add     x19, x22, x2
+        add     x19, x19, x1
+.Lnext:
+        ldrb    w0, [x19], #1
+        cbz     w0, .Ldone
+        cmp     w0, #1                          // U32, F32: immediate
+        b.eq    .Limm
+        cmp     w0, #2
+        b.eq    .Limm
+        cmp     w0, #3
+        b.eq    .Lmeta
+        cmp     w0, #4
+        b.eq    .Lmetaor
+        cmp     w0, #5
+        b.eq    .Lscalar
+        cmp     w0, #6
+        b.eq    .Llayer
+        cmp     w0, #7
+        b.eq    .Ltrows
+        cmp     w0, #8
+        b.eq    .Ltcols
+        cmp     w0, #9
+        b.eq    .Lthas
+        cmp     w0, #10
+        b.eq    .Lbrows
+        cmp     w0, #11
+        b.eq    .Lwts
+        cmp     w0, #12
+        b.eq    .Lmaxseq
+        cmp     w0, #0x1d
+        b.eq    .Lnot
+        cmp     w0, #0x1e
+        b.eq    .Lsel
+        cmp     w0, #0x34
+        b.eq    .Lu2f
+        cmp     w0, #0x35
+        b.eq    .Lf2u
+        cmp     w0, #0x36
+        b.eq    .Lfsqrt
+        cmp     w0, #0x30
+        b.hs    .Lfbin
+        cmp     w0, #0x10
+        b.lo    .Lbad
+        POP2
+        cmp     w0, #0x10
+        b.ne    1f
+        add     x0, x1, x2
+        b       .Lpush
+1:      cmp     w0, #0x11
+        b.ne    1f
+        sub     x0, x1, x2
+        b       .Lpush
+1:      cmp     w0, #0x12
+        b.ne    1f
+        mul     x0, x1, x2
+        b       .Lpush
+1:      cmp     w0, #0x13
+        b.ne    1f
+        udiv    x0, x1, x2                      // x / 0 = 0
+        b       .Lpush
+1:      cmp     w0, #0x14
+        b.ne    1f
+        mov     x0, #0
+        cbz     x2, .Lpush
+        udiv    x3, x1, x2
+        msub    x0, x3, x2, x1
+        b       .Lpush
+1:      cmp     w0, #0x15                       // comparisons, unsigned
+        b.ne    1f
+        cmp     x1, x2
+        cset    x0, eq
+        b       .Lpush
+1:      cmp     w0, #0x16
+        b.ne    1f
+        cmp     x1, x2
+        cset    x0, ne
+        b       .Lpush
+1:      cmp     w0, #0x17
+        b.ne    1f
+        cmp     x1, x2
+        cset    x0, lo
+        b       .Lpush
+1:      cmp     w0, #0x18
+        b.ne    1f
+        cmp     x1, x2
+        cset    x0, ls
+        b       .Lpush
+1:      cmp     w0, #0x19
+        b.ne    1f
+        cmp     x1, x2
+        cset    x0, hi
+        b       .Lpush
+1:      cmp     w0, #0x1a
+        b.ne    1f
+        cmp     x1, x2
+        cset    x0, hs
+        b       .Lpush
+1:      cmp     w0, #0x1b
+        b.ne    1f
+        cmp     x1, #0
+        ccmp    x2, #0, #4, ne
+        cset    x0, ne
+        b       .Lpush
+1:      cmp     w0, #0x1c
+        b.ne    1f
+        orr     x0, x1, x2
+        cmp     x0, #0
+        cset    x0, ne
+        b       .Lpush
+1:      cmp     w0, #0x1f
+        b.ne    1f
+        cmp     x1, x2
+        csel    x0, x1, x2, lo
+        b       .Lpush
+1:      cmp     w0, #0x20
+        b.ne    1f
+        cmp     x1, x2
+        csel    x0, x1, x2, hi
+        b       .Lpush
+1:      cmp     w0, #0x21
+        b.ne    1f
+        lsl     x0, x1, x2
+        b       .Lpush
+1:      cmp     w0, #0x22
+        b.ne    .Lbad
+        lsr     x0, x1, x2
+        b       .Lpush
+.Lfbin:
+        cmp     w0, #0x38
+        b.hi    .Lbad
+        POP2
+        fmov    s0, w1
+        fmov    s1, w2
+        cmp     w0, #0x30
+        b.ne    1f
+        fadd    s0, s0, s1
+        b       .Lfpush
+1:      cmp     w0, #0x31
+        b.ne    1f
+        fsub    s0, s0, s1
+        b       .Lfpush
+1:      cmp     w0, #0x32
+        b.ne    1f
+        fmul    s0, s0, s1
+        b       .Lfpush
+1:      cmp     w0, #0x33
+        b.ne    1f
+        fdiv    s0, s0, s1
+        b       .Lfpush
+1:      fcmp    s0, s1
+        cmp     w0, #0x37
+        b.ne    1f
+        fcmp    s0, s1
+        cset    x0, mi
+        b       .Lpush
+1:      fcmp    s0, s1
+        cset    x0, gt
+        b       .Lpush
+.Lfpush:
+        fmov    w0, s0
+        b       .Lpush
+.Limm:
+        ldr     w0, [x19], #4
+        b       .Lpush
+.Lmeta:
+        ldr     w0, [x19], #4
+        str     w0, [sp, #304]
+        bl      meta
+        cbnz    x1, .Lpush
+        ldr     w0, [sp, #304]
+        bl      prog_str
+        mov     x1, x0
+        LADR    x0, s_nokey
+        bl      die2
+.Lmetaor:                                       // the default is on the stack
+        ldr     w0, [x19], #4
+        bl      meta
+        cbz     x1, .Lnext
+        sub     x3, x21, #1
+        str     x0, [x20, x3, lsl #3]
+        b       .Lnext
+.Lscalar:
+        ldr     w0, [x19], #4
+        LADR    x1, g_sc
+        ldr     x0, [x1, w0, uxtw #3]
+        b       .Lpush
+.Llayer:
+        LDRG    x0, g_L
+        b       .Lpush
+.Ltrows:
+        ldr     w0, [x19], #4
+        bl      tref_rec
+        cbz     x0, .Labsent
+        ldr     x0, [x0, #TR_NE1]
+        b       .Lpush
+.Ltcols:
+        ldr     w0, [x19], #4
+        bl      tref_rec
+        cbz     x0, .Labsent
+        ldr     x0, [x0, #TR_NE0]
+        b       .Lpush
+.Lthas:
+        ldr     w0, [x19], #4
+        bl      tref_rec
+        cmp     x0, #0
+        cset    x0, ne
+        b       .Lpush
+.Lbrows:
+        LDRG    x0, g_rows
+        b       .Lpush
+.Lwts:
+        LADR    x1, g_m
+        ldr     x0, [x1, #M_FSIZE]
+        ldr     x1, [x1, #M_DATA]
+        sub     x0, x0, x1
+        b       .Lpush
+.Lmaxseq:
+        LADR    x1, g_m
+        ldr     x0, [x1, #M_CTX]
+        b       .Lpush
+.Lnot:
+        sub     x21, x21, #1
+        ldr     x1, [x20, x21, lsl #3]
+        cmp     x1, #0
+        cset    x0, eq
+        b       .Lpush
+.Lsel:                                          // c ? a : b -> stack c, a, b
+        sub     x21, x21, #3
+        ldr     x1, [x20, x21, lsl #3]
+        add     x3, x21, #1
+        ldr     x2, [x20, x3, lsl #3]
+        add     x3, x21, #2
+        ldr     x3, [x20, x3, lsl #3]
+        cmp     x1, #0
+        csel    x0, x2, x3, ne
+        b       .Lpush
+.Lu2f:
+        sub     x21, x21, #1
+        ldr     x1, [x20, x21, lsl #3]
+        scvtf   s0, x1
+        fmov    w0, s0
+        b       .Lpush
+.Lf2u:
+        sub     x21, x21, #1
+        ldr     x1, [x20, x21, lsl #3]
+        fmov    s0, w1
+        fcvtzs  x0, s0
+        b       .Lpush
+.Lfsqrt:
+        sub     x21, x21, #1
+        ldr     x1, [x20, x21, lsl #3]
+        fmov    s0, w1
+        fsqrt   s0, s0
+        fmov    w0, s0
+.Lpush:
+        cmp     x21, #32
+        b.hs    .Lbad
+        PUSH    x0
+        b       .Lnext
+.Labsent:
+        LADR    x0, s_notensor
+        LADR    x1, s_empty
+        bl      die2
+.Lbad:
+        LADR    x0, s_badexpr
+        bl      die
+.Ldone:
+        mov     x0, #0
+        cbz     x21, 1f
+        sub     x21, x21, #1
+        ldr     x0, [x20, x21, lsl #3]
+1:      ldp     x19, x20, [sp, #16]
+        ldp     x21, x22, [sp, #32]
+        ldp     x29, x30, [sp], #320
+        ret
+
+// ----------------------------------------------------------------------------
+// run_code(x0 = code, w1 = bytes): op calls, for L in E, if E / else
+// ----------------------------------------------------------------------------
+run_code:
+        stp     x29, x30, [sp, #-80]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        stp     x25, x26, [sp, #64]
+        mov     x19, x0
+        add     x20, x0, w1, uxtw
+.Lrc:   cmp     x19, x20
+        b.hs    .Lrcdone
+        ldrb    w0, [x19]
+        cmp     w0, #1
+        b.eq    .Lrcop
+        cmp     w0, #2
+        b.eq    .Lrcfor
+        cmp     w0, #3
+        b.eq    .Lrcif
+        LADR    x0, s_badcode
+        bl      die
+.Lrcop:
+        mov     x0, x19
+        bl      do_op
+        ldrh    w0, [x19, #2]
+        add     x19, x19, x0, lsl #3
+        add     x19, x19, #4
+        b       .Lrc
+.Lrcfor:
+        ldr     w0, [x19, #4]
+        bl      eval
+        mov     x21, x0                         // count
+        ldr     w22, [x19, #8]                  // body bytes
+        add     x23, x19, #12                   // body
+        LDRG    x24, g_L
+        mov     x25, #0
+1:      cmp     x25, x21
+        b.hs    2f
+        adrp    x0, g_L@PAGE
+        str     x25, [x0, g_L@PAGEOFF]
+        mov     x0, x23
+        mov     w1, w22
+        bl      run_code
+        add     x25, x25, #1
+        // a prompt: submit every 4 layers, so the GPU starts while the CPU
+        // records the rest
+        LDRG    x0, g_plan
+        cbnz    x0, 1b
+        LDRG    x0, g_head
+        cbnz    x0, 1b
+        LDRG    x0, g_rows
+        cmp     x0, #1
+        b.ls    1b
+        tst     x25, #3
+        b.ne    1b
+        cmp     x25, x21
+        b.hs    1b
+        bl      ops_flush
+        b       1b
+2:      adrp    x0, g_L@PAGE
+        str     x24, [x0, g_L@PAGEOFF]
+        add     x19, x23, x22
+        b       .Lrc
+.Lrcif:
+        ldr     w0, [x19, #4]
+        bl      eval
+        ldr     w21, [x19, #8]                  // then bytes
+        ldr     w22, [x19, #12]                 // else bytes
+        add     x23, x19, #16
+        cbz     x0, 1f
+        mov     x0, x23
+        mov     w1, w21
+        bl      run_code
+        b       2f
+1:      add     x0, x23, x21
+        mov     w1, w22
+        bl      run_code
+2:      add     x19, x23, x21
+        add     x19, x19, x22
+        b       .Lrc
+.Lrcdone:
+        ldp     x19, x20, [sp, #16]
+        ldp     x21, x22, [sp, #32]
+        ldp     x23, x24, [sp, #48]
+        ldp     x25, x26, [sp, #64]
+        ldp     x29, x30, [sp], #80
+        ret
+
+// ----------------------------------------------------------------------------
+// do_op(x0 = op instruction): the record from the instruction's fields
+// ----------------------------------------------------------------------------
+do_op:
+        stp     x29, x30, [sp, #-80]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        stp     x25, x26, [sp, #64]
+        mov     x19, x0
+        LADR    x20, g_opa
+        mov     x0, #0
+1:      add     x1, x20, x0
+        stp     xzr, xzr, [x1]
+        add     x0, x0, #16
+        cmp     x0, #OPA_SIZE
+        b.lo    1b
+        ldrb    w0, [x19, #1]
+        str     w0, [x20, #OPA_OP]
+        mov     w0, #1                          // the GGUF's own layout
+        str     w0, [x20, #OPA_WLAY]
+        LDRG    x0, g_rows
+        LDRG    x1, g_head
+        cmp     x1, #0
+        csinc   w0, w0, wzr, eq                 // a head: one row
+        str     w0, [x20, #OPA_ROWS]
+        adrp    x0, g_nstk@PAGE
+        str     xzr, [x0, g_nstk@PAGEOFF]
+        ldrh    w21, [x19, #2]                  // fields
+        add     x22, x19, #4
+.Lfld:  cbz     w21, .Lflddone
+        ldrh    w23, [x22]                      // offset
+        ldrb    w24, [x22, #2]                  // kind
+        ldr     w25, [x22, #4]                  // value
+        cmp     w24, #K_F32
+        b.ls    .Lfu32
+        cmp     w24, #K_W0
+        b.eq    .Lfw0
+        cmp     w24, #K_W1
+        b.eq    .Lfw1
+        cmp     w24, #K_W2
+        b.eq    .Lfw2
+        cmp     w24, #K_TVA
+        b.eq    .Lftva
+        cmp     w24, #K_ACT
+        b.eq    .Lfact
+        cmp     w24, #K_STATE
+        b.eq    .Lfstate
+        cmp     w24, #K_ROPE
+        b.eq    .Lfrope
+        LADR    x0, s_badcode
+        bl      die
+.Lfu32:
+        mov     w0, w25
+        bl      eval
+        str     w0, [x20, x23]
+        b       .Lfn
+.Lfw0:
+        mov     w0, w25
+        bl      tref_rec
+        cbz     x0, .Lfmiss
+        mov     x26, x0
+        ldr     x1, [x26, #TR_OFF]
+        str     x1, [x20, #OPA_W]
+        ldr     x1, [x26, #TR_TYPE]
+        str     w1, [x20, #OPA_WT]
+        ldr     x1, [x26, #TR_NE1]
+        str     w1, [x20, #OPA_M]
+        ldr     x1, [x26, #TR_NE0]
+        str     w1, [x20, #OPA_K]
+        ldr     x0, [x26, #TR_TYPE]
+        bl      rowbytes
+        str     w0, [x20, #OPA_WSTRIDE]
+        mov     x0, #0
+        b       .Lfstk
+.Lfw1:
+        mov     w0, w25
+        bl      tref_rec
+        cbz     x0, .Lfmiss
+        mov     x26, x0
+        ldr     x1, [x26, #TR_OFF]
+        str     x1, [x20, #OPA_W1]
+        ldr     x1, [x26, #TR_TYPE]
+        str     w1, [x20, #OPA_WT1]
+        ldr     x1, [x26, #TR_NE1]
+        str     w1, [x20, #OPA_M1]
+        mov     x0, #1
+        b       .Lfstk
+.Lfw2:
+        mov     w0, w25
+        bl      tref_rec
+        cbz     x0, .Lfmiss
+        mov     x26, x0
+        ldr     x1, [x26, #TR_OFF]
+        str     x1, [x20, #OPA_W2]
+        ldr     x1, [x26, #TR_TYPE]
+        str     w1, [x20, #OPA_WT2]
+        mov     x0, #2
+.Lfstk:                                         // g_stk[x0] = x26; g_nstk = x0 + 1
+        LADR    x1, g_stk
+        str     x26, [x1, x0, lsl #3]
+        add     x0, x0, #1
+        adrp    x1, g_nstk@PAGE
+        str     x0, [x1, g_nstk@PAGEOFF]
+        b       .Lfn
+.Lftva:
+        mov     w0, w25
+        bl      tref_rec
+        cbz     x0, 1f
+        ldr     x0, [x0, #TR_OFF]
+1:      str     x0, [x20, x23]
+        b       .Lfn
+.Lfact:
+        LADR    x1, g_acth
+        ldr     w0, [x1, w25, uxtw #2]
+        str     w0, [x20, x23]
+        b       .Lfn
+.Lfstate:
+        LDRG    x0, g_L
+        LADR    x1, g_stslot
+        lsl     x2, x25, #7
+        add     x2, x2, x0
+        ldr     w2, [x1, x2, lsl #2]
+        cmn     w2, #1
+        b.eq    .Lfnostate
+        LADR    x1, g_ststr
+        ldr     x3, [x1, x25, lsl #3]
+        LADR    x1, g_stva
+        ldr     x4, [x1, x25, lsl #3]
+        madd    x4, x3, x2, x4
+        str     x4, [x20, x23]
+        b       .Lfn
+.Lfrope:
+        and     w0, w25, #0x7fffffff
+        LADR    x1, g_rope
+        ldr     x0, [x1, x0, lsl #3]
+        str     x0, [x20, x23]
+.Lfn:   add     x22, x22, #8
+        sub     w21, w21, #1
+        b       .Lfld
+.Lfmiss:
+        LADR    x0, s_notensor
+        LADR    x1, s_empty
+        bl      die2
+.Lfnostate:
+        LADR    x0, s_nostate
+        bl      die
+.Lflddone:
+        LDRG    x0, g_plan
+        cbz     x0, 1f
+        bl      plan_op
+        b       9f
+1:      ldr     w0, [x20, #OPA_OP]
+        cmp     w0, #OP_MATMUL
+        b.ne    2f
+        LDRG    x0, g_nstk
+        cmp     x0, #2
+        b.lo    2f
+        bl      record_stacked
+        b       9f
+2:      mov     x0, x20
+        bl      ops_rec
+9:      ldp     x19, x20, [sp, #16]
+        ldp     x21, x22, [sp, #32]
+        ldp     x23, x24, [sp, #48]
+        ldp     x25, x26, [sp, #64]
+        ldp     x29, x30, [sp], #80
+        ret
+
+// plan_op(): sizes the runtime needs: the widest MATMUL that adds (the
+// residual scratch t), the most query heads (decode attention partials); leaf
+plan_op:
+        LADR    x9, g_opa
+        ldr     w0, [x9, #OPA_OP]
+        cmp     w0, #OP_MATMUL
+        b.ne    1f
+        ldr     w1, [x9, #OPA_ADD]
+        cbz     w1, 9f
+        ldr     w1, [x9, #OPA_M]
+        LDRG    x2, g_tw
+        cmp     x1, x2
+        csel    x1, x1, x2, hi
+        adrp    x2, g_tw@PAGE
+        str     x1, [x2, g_tw@PAGEOFF]
+        ret
+1:      cmp     w0, #OP_ATTENTION
+        b.ne    9f
+        ldr     w1, [x9, #ATA_NH]
+        LDRG    x2, g_nhmax
+        cmp     x1, x2
+        csel    x1, x1, x2, hi
+        adrp    x2, g_nhmax@PAGE
+        str     x1, [x2, g_nhmax@PAGEOFF]
+9:      ret
+
+// record_stacked(): a MATMUL over 2 or 3 matrices (g_opa, g_stk): one call
+// per run of matrices of one type and row length whose boundaries fall on
+// 64 rows; each run's rows go to OUT from its first column on
+record_stacked:
+        stp     x29, x30, [sp, #-80]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        stp     x25, x26, [sp, #64]
+        LADR    x19, g_opa
+        LADR    x20, g_stk
+        ldr     w21, [x19, #OPA_OUT]
+        mov     w22, #0                         // column
+        mov     x23, #0                         // first matrix of the run
+        LDRG    x26, g_nstk
+1:      cmp     x23, x26
+        b.hs    9f
+        ldr     x9, [x20, x23, lsl #3]
+        ldr     x24, [x9, #TR_NE1]              // rows of the run
+        add     x25, x23, #1                    // past its last matrix
+2:      cmp     x25, x26
+        b.hs    3f
+        tst     x24, #63
+        b.ne    3f
+        ldr     x10, [x20, x25, lsl #3]
+        ldr     x11, [x9, #TR_TYPE]
+        ldr     x12, [x10, #TR_TYPE]
+        cmp     x11, x12
+        b.ne    3f
+        ldr     x11, [x9, #TR_NE0]
+        ldr     x12, [x10, #TR_NE0]
+        cmp     x11, x12
+        b.ne    3f
+        ldr     x12, [x10, #TR_NE1]
+        add     x24, x24, x12
+        add     x25, x25, #1
+        b       2b
+3:      LADR    x0, g_opa2                      // the run's call
+        mov     x1, #0
+4:      add     x4, x19, x1
+        ldp     x2, x3, [x4]
+        add     x4, x0, x1
+        stp     x2, x3, [x4]
+        add     x1, x1, #16
+        cmp     x1, #OPA_SIZE
+        b.lo    4b
+        ldr     x9, [x20, x23, lsl #3]
+        ldr     x1, [x9, #TR_OFF]
+        str     x1, [x0, #OPA_W]
+        ldr     x1, [x9, #TR_TYPE]
+        str     w1, [x0, #OPA_WT]
+        str     w24, [x0, #OPA_M]
+        str     xzr, [x0, #OPA_W1]
+        str     xzr, [x0, #OPA_W2]
+        str     wzr, [x0, #OPA_WT1]
+        str     wzr, [x0, #OPA_WT2]
+        str     wzr, [x0, #OPA_M1]
+        str     wzr, [x0, #OPA_M0]
+        sub     x2, x25, x23
+        cmp     x2, #2
+        b.lo    6f
+        ldr     x1, [x9, #TR_NE1]
+        str     w1, [x0, #OPA_M0]
+        add     x3, x23, #1
+        ldr     x10, [x20, x3, lsl #3]
+        ldr     x1, [x10, #TR_OFF]
+        str     x1, [x0, #OPA_W1]
+        ldr     x1, [x10, #TR_TYPE]
+        str     w1, [x0, #OPA_WT1]
+        ldr     x1, [x10, #TR_NE1]
+        str     w1, [x0, #OPA_M1]
+        cmp     x2, #3
+        b.lo    6f
+        add     x3, x23, #2
+        ldr     x10, [x20, x3, lsl #3]
+        ldr     x1, [x10, #TR_OFF]
+        str     x1, [x0, #OPA_W2]
+        ldr     x1, [x10, #TR_TYPE]
+        str     w1, [x0, #OPA_WT2]
+6:      ldr     x0, [x9, #TR_TYPE]
+        ldr     x1, [x9, #TR_NE0]
+        bl      rowbytes
+        LADR    x9, g_opa2
+        str     w0, [x9, #OPA_WSTRIDE]
+        mov     w0, w21
+        mov     w1, w22
+        bl      ops_view
+        LADR    x9, g_opa2
+        str     w0, [x9, #OPA_OUT]
+        mov     x0, x9
+        bl      ops_rec
+        add     w22, w22, w24
+        mov     x23, x25
+        b       1b
+9:      ldp     x19, x20, [sp, #16]
+        ldp     x21, x22, [sp, #32]
+        ldp     x23, x24, [sp, #48]
+        ldp     x25, x26, [sp, #64]
+        ldp     x29, x30, [sp], #80
+        ret
+
+// fmt_name(x0 = name with %d, w1 = layer) -> x0 the name (a buffer), x1 its
+// length; leaf
+fmt_name:
+        LADR    x2, g_namebuf
+        mov     x3, #0
+1:      ldrb    w4, [x0], #1
+        cbz     w4, 9f
+        cmp     x3, #200
+        b.hs    9f
+        cmp     w4, #'%'
+        b.ne    5f
+        ldrb    w5, [x0]
+        cmp     w5, #'d'
+        b.ne    5f
+        add     x0, x0, #1
+        // the layer in decimal
+        mov     w5, w1
+        add     x6, x2, #224                    // digits backwards at the buffer's end
+        mov     x7, x6
+2:      mov     w8, #10
+        udiv    w9, w5, w8
+        msub    w10, w9, w8, w5
+        add     w10, w10, #'0'
+        strb    w10, [x7, #-1]!
+        mov     w5, w9
+        cbnz    w5, 2b
+3:      cmp     x7, x6
+        b.hs    1b
+        ldrb    w10, [x7], #1
+        strb    w10, [x2, x3]
+        add     x3, x3, #1
+        b       3b
+5:      strb    w4, [x2, x3]
+        add     x3, x3, #1
+        b       1b
+9:      mov     x0, x2
+        mov     x1, x3
+        ret
+
+// type_ok(w0 = tensor id, w1 = GGUF type) -> x0 1 when the program serves
+// the type (its list, if any) and the Metal pack has kernels for it; leaf
+type_ok:
+        LDRG    x2, g_prog
+        ldr     w3, [x2, #PH_TMASK]
+        add     x3, x2, x3
+        ldr     w3, [x3, w0, uxtw #2]
+        cbz     w3, 1f
+        cmp     w1, #31
+        b.hi    8f
+        lsr     w3, w3, w1
+        tbz     w3, #0, 6f
+1:      cmp     w1, #WT_F32
+        b.eq    7f
+        cmp     w1, #WT_Q8_0
+        b.eq    7f
+        cmp     w1, #WT_Q4_K
+        b.eq    7f
+        cmp     w1, #WT_Q6_K
+        b.eq    7f
+8:      mov     x0, #0                          // no kernels
+        ret
+6:      mov     x0, #2                          // not in the program's list
+        ret
+7:      mov     x0, #1
+        ret
+
+// ----------------------------------------------------------------------------
+// prog_setup(x0 = .opb path, or 0)
+// ----------------------------------------------------------------------------
+        .globl prog_setup
+prog_setup:
+        stp     x29, x30, [sp, #-96]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        stp     x25, x26, [sp, #64]
+        stp     x27, x28, [sp, #80]
+        LADR    x1, prog_qwen3
+        cbz     x0, 1f
+        bl      map_file
+        mov     x1, x0
+1:      adrp    x2, g_prog@PAGE
+        str     x1, [x2, g_prog@PAGEOFF]
+        mov     x19, x1
+        ldr     x0, [x19]                       // "TIEOPG1\0", version 1
+        movz    x1, #0x4954
+        movk    x1, #0x4f45, lsl #16
+        movk    x1, #0x4750, lsl #32
+        movk    x1, #0x0031, lsl #48
+        cmp     x0, x1
+        b.ne    90f
+        ldr     w0, [x19, #PH_VER]
+        cmp     w0, #1
+        b.ne    90f
+        // the model's architecture among the program's
+        LADR    x20, g_m
+        ldr     w21, [x19, #PH_NARCH]
+        mov     x22, #0
+2:      cmp     x22, x21
+        b.hs    91f
+        ldr     w0, [x19, #PH_ARCH]
+        add     x0, x19, x0
+        ldr     w0, [x0, x22, lsl #2]
+        bl      prog_str
+        mov     x23, x0
+        bl      cstrlen
+        ldr     x2, [x20, #(M_ARCH + 8)]
+        cmp     x1, x2
+        b.ne    3f
+        mov     x0, x23
+        ldr     x1, [x20, #M_ARCH]
+        bl      memeq
+        cbnz    x0, 4f
+3:      add     x22, x22, #1
+        b       2b
+4:      ldr     x0, [x20, #M_NL]
+        cbz     x0, 92f
+        cmp     x0, #PMAXL
+        b.hi    92f
+        ldr     w0, [x19, #PH_NTE]
+        cmp     w0, #MAX_TE
+        b.hi    92f
+        ldr     w0, [x19, #PH_NSC]
+        cmp     w0, #MAX_SC
+        b.hi    92f
+        ldr     w0, [x19, #PH_NAC]
+        cmp     w0, #MAX_AC
+        b.hi    92f
+        ldr     w0, [x19, #PH_NST]
+        cmp     w0, #MAX_ST
+        b.hi    92f
+        ldr     w0, [x19, #PH_NRO]
+        cmp     w0, #MAX_RO
+        b.hi    92f
+        LADR    x0, metal_backend
+        bl      ops_init
+
+        // ---- tensors: each one (each layer's) in the GGUF index --------------
+        mov     x21, #0                         // tensor id
+10:     ldr     w0, [x19, #PH_NTE]
+        cmp     x21, x0
+        b.hs    20f
+        ldr     w0, [x19, #PH_TE]
+        add     x22, x19, x0
+        mov     x0, #12
+        madd    x22, x21, x0, x22               // {name, per layer, optional}
+        mov     x23, #1                         // layers to resolve
+        ldr     w0, [x22, #4]
+        cbz     w0, 11f
+        ldr     x23, [x20, #M_NL]
+11:     mov     x24, #0
+12:     cmp     x24, x23
+        b.hs    15f
+        ldr     w0, [x22]
+        bl      prog_str
+        mov     w1, w24
+        bl      fmt_name
+        bl      gguf_tensor
+        mov     x25, x0
+        cbnz    x25, 13f
+        ldr     w0, [x22, #8]                   // optional
+        cbnz    w0, 14f
+        ldr     w0, [x22]
+        bl      prog_str
+        mov     w1, w24
+        bl      fmt_name
+        mov     x1, x0
+        LADR    x0, s_notensor
+        bl      die2
+13:     mov     w0, w21
+        ldr     x1, [x25, #TR_TYPE]
+        bl      type_ok
+        cmp     x0, #1
+        b.eq    14f
+        mov     x26, x0
+        ldr     w0, [x22]
+        bl      prog_str
+        mov     w1, w24
+        bl      fmt_name
+        mov     x1, x0
+        LADR    x0, s_badtype
+        cmp     x26, #2
+        b.ne    16f
+        LADR    x0, s_unlisted
+16:     bl      die2
+14:     LADR    x0, g_tres
+        lsl     x1, x21, #7
+        add     x1, x1, x24
+        str     x25, [x0, x1, lsl #3]
+        add     x24, x24, #1
+        b       12b
+15:     add     x21, x21, #1
+        b       10b
+
+        // ---- scalars, in order ------------------------------------------------
+20:     mov     x21, #0
+21:     ldr     w0, [x19, #PH_NSC]
+        cmp     x21, x0
+        b.hs    30f
+        ldr     w0, [x19, #PH_SC]
+        add     x0, x19, x0
+        add     x0, x0, x21, lsl #3
+        ldr     w0, [x0]
+        bl      eval
+        LADR    x1, g_sc
+        str     x0, [x1, x21, lsl #3]
+        add     x21, x21, #1
+        b       21b
+
+        // ---- activations: {E, kind (0 one row, 1 MAXB rows, 2 view), base} -------
+30:     mov     x21, #0
+31:     ldr     w0, [x19, #PH_NAC]
+        cmp     x21, x0
+        b.hs    40f
+        ldr     w0, [x19, #PH_AC]
+        add     x22, x19, x0
+        mov     x0, #12
+        madd    x22, x21, x0, x22
+        ldr     w0, [x22]
+        bl      eval
+        mov     x23, x0                         // E
+        ldr     w1, [x22, #4]
+        cmp     w1, #2
+        b.ne    32f
+        ldr     w2, [x22, #8]                   // a view: E into the base's row
+        LADR    x3, g_acth
+        ldr     w0, [x3, w2, uxtw #2]
+        mov     w1, w23
+        bl      ops_view
+        b       33f
+32:     lsl     x0, x23, #2
+        cbz     w1, 34f
+        mov     x2, #MAXB
+        mul     x0, x0, x2
+34:     mov     w1, w23
+        bl      ops_act
+33:     LADR    x1, g_acth
+        str     w0, [x1, x21, lsl #2]
+        add     x21, x21, #1
+        b       31b
+
+        // ---- state: {E bytes per slot, when (or -1), zero} ------------------------
+40:     mov     x21, #0
+41:     ldr     w0, [x19, #PH_NST]
+        cmp     x21, x0
+        b.hs    50f
+        ldr     w0, [x19, #PH_ST]
+        add     x22, x19, x0
+        mov     x0, #12
+        madd    x22, x21, x0, x22
+        ldr     w0, [x22]
+        bl      eval
+        add     x23, x0, #255                   // slot stride
+        and     x23, x23, #~255
+        mov     x24, #0                         // layer
+        mov     x25, #0                         // slots
+42:     ldr     x0, [x20, #M_NL]
+        cmp     x24, x0
+        b.hs    45f
+        mov     w26, #-1
+        ldr     w0, [x22, #4]
+        cmn     w0, #1
+        b.eq    43f
+        adrp    x1, g_L@PAGE
+        str     x24, [x1, g_L@PAGEOFF]
+        bl      eval
+        cbz     x0, 44f
+43:     mov     w26, w25
+        add     x25, x25, #1
+44:     LADR    x0, g_stslot
+        lsl     x1, x21, #7
+        add     x1, x1, x24
+        str     w26, [x0, x1, lsl #2]
+        add     x24, x24, #1
+        b       42b
+45:     adrp    x1, g_L@PAGE
+        str     xzr, [x1, g_L@PAGEOFF]
+        mul     x0, x23, x25                    // (the arena starts zeroed)
+        mov     w1, #1
+        bl      ops_alloc
+        LADR    x1, g_stva
+        str     x0, [x1, x21, lsl #3]
+        LADR    x1, g_ststr
+        str     x23, [x1, x21, lsl #3]
+        add     x21, x21, #1
+        b       41b
+
+        // ---- ropes: {kind, theta, dims} -> theta bits | dims << 32 ----------------
+50:     mov     x21, #0
+51:     ldr     w0, [x19, #PH_NRO]
+        cmp     x21, x0
+        b.hs    60f
+        ldr     w0, [x19, #PH_RO]
+        add     x22, x19, x0
+        mov     x0, #12
+        madd    x22, x21, x0, x22
+        ldr     w0, [x22, #4]
+        bl      eval
+        mov     w23, w0
+        ldr     w0, [x22, #8]
+        bl      eval
+        orr     x0, x23, x0, lsl #32
+        LADR    x1, g_rope
+        str     x0, [x1, x21, lsl #3]
+        add     x21, x21, #1
+        b       51b
+
+        // ---- a dry run of the forward graph: the runtime's own buffers --------
+60:     mov     x0, #1
+        adrp    x1, g_plan@PAGE
+        str     x0, [x1, g_plan@PAGEOFF]
+        adrp    x1, g_rows@PAGE
+        str     x0, [x1, g_rows@PAGEOFF]
+        ldr     w0, [x19, #PH_GF]
+        add     x0, x19, x0
+        ldr     w1, [x19, #PH_GFLEN]
+        bl      run_code
+        adrp    x1, g_plan@PAGE
+        str     xzr, [x1, g_plan@PAGEOFF]
+        LDRG    x21, g_tw                       // t: the residual scratch
+        cmp     x21, #0
+        csinc   x21, x21, xzr, ne
+        lsl     x0, x21, #2
+        mov     x1, #MAXB
+        mul     x0, x0, x1
+        mov     w1, w21
+        bl      ops_act
+        mov     w21, w0
+        bl      ops_ctx
+        str     w21, [x0, #OC_T]
+        ldr     x0, [x20, #M_CTX]               // decode attention's chunk partials
+        add     x0, x0, #(ACHUNK - 1)
+        lsr     x0, x0, #8
+        LDRG    x1, g_nhmax
+        cmp     x1, #0
+        csinc   x1, x1, xzr, ne
+        mul     x0, x0, x1
+        mov     x1, #(132 * 4)
+        mul     x0, x0, x1
+        mov     w1, #1
+        bl      ops_alloc
+        mov     x21, x0
+        bl      ops_ctx
+        str     x21, [x0, #OC_SCRATCH]
+        // host-visible: state block, prompt ids, generated ids
+        mov     x0, #64
+        mov     w1, #3
+        bl      ops_alloc
+        adrp    x1, g_state@PAGE
+        str     x0, [x1, g_state@PAGEOFF]
+        mov     x21, x0
+        bl      ops_ctx
+        str     x21, [x0, #OC_STATE]
+        ldr     x0, [x20, #M_CTX]
+        mov     x1, #MAXPROMPT
+        cmp     x0, x1
+        csel    x0, x0, x1, hi
+        lsl     x0, x0, #2
+        mov     w1, #3
+        bl      ops_alloc
+        adrp    x1, g_ids@PAGE
+        str     x0, [x1, g_ids@PAGEOFF]
+        mov     x0, #(4 * MAXGEN)
+        mov     w1, #3
+        bl      ops_alloc
+        adrp    x1, g_outs@PAGE
+        str     x0, [x1, g_outs@PAGEOFF]
+        mov     x21, x0
+        bl      ops_ctx
+        str     x21, [x0, #OC_OUTS]
+        // make it
+        ldr     x0, [x20, #M_FILE]
+        ldr     x1, [x20, #M_FSIZE]
+        bl      bk_realize
+        ldp     x19, x20, [sp, #16]
+        ldp     x21, x22, [sp, #32]
+        ldp     x23, x24, [sp, #48]
+        ldp     x25, x26, [sp, #64]
+        ldp     x27, x28, [sp, #80]
+        ldp     x29, x30, [sp], #96
+        ret
+90:     LADR    x0, s_badprog
+        bl      die
+91:     LADR    x0, s_noarch
+        LADR    x1, g_m
+        ldr     x1, [x1, #M_ARCH]
+        bl      die2
+92:     LADR    x0, s_limits
+        bl      die
+
+// map_file(x0 = path) -> x0 its bytes (read-only mapping)
+map_file:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        mov     x19, x0
+        mov     w1, #0
+        bl      _open
+        cmp     w0, #0
+        b.lt    9f
+        mov     w20, w0
+        mov     x1, #0
+        mov     w2, #2
+        bl      _lseek
+        cmp     x0, #160
+        b.lt    9f
+        mov     x1, x0
+        mov     x0, #0
+        mov     w2, #1
+        mov     w3, #1
+        mov     w4, w20
+        mov     x5, #0
+        bl      _mmap
+        cmn     x0, #1
+        b.eq    9f
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+9:      LADR    x0, s_noprog
+        mov     x1, x19
+        bl      die2
+
+// ----------------------------------------------------------------------------
+// runs
+// ----------------------------------------------------------------------------
+// forward(w0 = rows): the forward graph into the open graph
+forward:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        mov     w0, w0
+        adrp    x1, g_rows@PAGE
+        str     x0, [x1, g_rows@PAGEOFF]
+        LDRG    x9, g_prog
+        ldr     w0, [x9, #PH_GF]
+        add     x0, x9, x0
+        ldr     w1, [x9, #PH_GFLEN]
+        bl      run_code
+        ldp     x29, x30, [sp], #16
+        ret
+
+// head(): the head graph (one row each; B in its expressions the forward's)
+head:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        mov     x0, #1
+        adrp    x1, g_head@PAGE
+        str     x0, [x1, g_head@PAGEOFF]
+        LDRG    x9, g_prog
+        ldr     w0, [x9, #PH_GH]
+        add     x0, x9, x0
+        ldr     w1, [x9, #PH_GHLEN]
+        bl      run_code
+        adrp    x1, g_head@PAGE
+        str     xzr, [x1, g_head@PAGEOFF]
+        ldp     x29, x30, [sp], #16
+        ret
+
+// prog_step(w0 = step, w1 = pos)
+        .globl prog_step
+prog_step:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        mov     w19, w0
+        mov     w20, w1
+        bl      ops_ctx
+        mov     w2, #1
+        str     w2, [x0, #OC_B]
+        str     w20, [x0, #OC_SP]
+        ldr     x9, [x0, #OC_STATE]             // the token: state +0
+        str     x9, [x0, #OC_IDS]
+        str     w19, [x0, #OC_STEP]
+        mov     w0, #1
+        bl      forward
+        bl      head
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+
+// prog_prefill(w0 = n, w1 = start position)
+        .globl prog_prefill
+prog_prefill:
+        stp     x29, x30, [sp, #-64]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        mov     w19, w0                         // left
+        mov     w20, w1                         // position of the chunk's first row
+        mov     w21, #0                         // index of its first id
+        bl      ops_ctx
+        mov     x22, x0
+        str     wzr, [x22, #OC_STEP]
+1:      mov     w23, #MAXB
+        cmp     w19, w23
+        csel    w23, w19, w23, lo
+        str     w23, [x22, #OC_B]
+        str     w20, [x22, #OC_SP]
+        LDRG    x0, g_ids
+        add     x0, x0, x21, lsl #2
+        str     x0, [x22, #OC_IDS]
+        mov     w0, w23
+        bl      forward
+        add     w20, w20, w23
+        add     w21, w21, w23
+        sub     w19, w19, w23
+        cbnz    w19, 1b
+        bl      head
+        ldp     x19, x20, [sp, #16]
+        ldp     x21, x22, [sp, #32]
+        ldp     x23, x24, [sp, #48]
+        ldp     x29, x30, [sp], #64
+        ret
+
+// prog_ids() -> x0 CPU address of the prompt ids; prog_outs() -> generated
+// ids; prog_state() -> the state block (+0 token)
+        .globl prog_ids, prog_outs, prog_state
+prog_ids:
+        LDRG    x0, g_ids
+        b       ops_map
+prog_outs:
+        LDRG    x0, g_outs
+        b       ops_map
+prog_state:
+        LDRG    x0, g_state
+        b       ops_map
+
+// prog_arena() -> x0 arena bytes
+        .globl prog_arena
+prog_arena:
+        b       bk_arena_size
+
+// ----------------------------------------------------------------------------
+        .section __TEXT,__const
+        .p2align 3
+prog_qwen3:                                     // the shared Qwen3 program
+        .incbin "qwen3.opb"
+
+        .section __TEXT,__cstring
+s_nokey:    .asciz "the GGUF lacks a key the program reads: "
+s_notensor: .asciz "a tensor the program reads is missing: "
+s_badtype:  .asciz "no kernels for the type of tensor "
+s_unlisted: .asciz "the graph program does not list the type of tensor "
+s_nostate:  .asciz "a state the program reads has no slot in this layer"
+s_badexpr:  .asciz "bad expression in the graph program"
+s_badcode:  .asciz "bad op code in the graph program"
+s_badprog:  .asciz "not a graph program (.opb, version 1)"
+s_noarch:   .asciz "the graph program does not serve architecture "
+s_limits:   .asciz "the graph program exceeds this engine's limits"
+s_noprog:   .asciz "cannot read the graph program "
+s_empty:    .asciz ""
+
+        .zerofill __DATA,__bss,g_prog,8,3
+        .zerofill __DATA,__bss,g_L,8,3
+        .zerofill __DATA,__bss,g_rows,8,3
+        .zerofill __DATA,__bss,g_head,8,3
+        .zerofill __DATA,__bss,g_plan,8,3
+        .zerofill __DATA,__bss,g_tw,8,3
+        .zerofill __DATA,__bss,g_nhmax,8,3
+        .zerofill __DATA,__bss,g_nstk,8,3
+        .zerofill __DATA,__bss,g_stk,24,3
+        .zerofill __DATA,__bss,g_ids,8,3
+        .zerofill __DATA,__bss,g_outs,8,3
+        .zerofill __DATA,__bss,g_state,8,3
+        .zerofill __DATA,__bss,g_sc,(MAX_SC * 8),3
+        .zerofill __DATA,__bss,g_tres,(MAX_TE * PMAXL * 8),3
+        .zerofill __DATA,__bss,g_acth,(MAX_AC * 4),3
+        .zerofill __DATA,__bss,g_stva,(MAX_ST * 8),3
+        .zerofill __DATA,__bss,g_ststr,(MAX_ST * 8),3
+        .zerofill __DATA,__bss,g_stslot,(MAX_ST * PMAXL * 4),3
+        .zerofill __DATA,__bss,g_rope,(MAX_RO * 8),3
+        .zerofill __DATA,__bss,g_opa,OPA_SIZE,4
+        .zerofill __DATA,__bss,g_opa2,OPA_SIZE,4
+        .zerofill __DATA,__bss,g_namebuf,256,4

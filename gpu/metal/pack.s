@@ -114,21 +114,37 @@ rowbytes:
         mov     \xd, x0
 .endm
 
+// stacked(): MvArgs / MmArgs fields w1, w2, b1, b2 at x23 + \o (MV_W1 /
+// MM_W1): rows [M0, M0 + M1) from W1, the rest from W2; one matrix: b1 = b2 = M
+.macro STACKED o
+        ldr     w0, [x19, #OPA_M]
+        mov     w1, w0
+        mov     w2, w0
+        ldr     x3, [x19, #OPA_W1]
+        cbz     x3, 1f
+        ldr     w1, [x19, #OPA_M0]
+        ldr     w4, [x19, #OPA_M1]
+        add     w2, w1, w4
+1:      ldr     x3, [x19, #OPA_W1]
+        ldr     x4, [x19, #OPA_W2]
+        stp     x3, x4, [x23, #\o]
+        stp     w1, w2, [x23, #(\o + 16)]
+.endm
+
 args_embed:
         AW_ENTER
-        ldr     x0, [x19, #OPA_W0]
+        ldr     x0, [x19, #OPA_W]
         str     x0, [x23, #EA_W]
         ldr     x0, [x20, #OC_IDS]
         str     x0, [x23, #EA_IDS]
-        AREC    x24, OPA_A2
+        AREC    x24, OPA_OUT
         ldr     x0, [x24, #AR_OFF]
         str     x0, [x23, #EA_Y]
-        ldr     w0, [x19, #OPA_M]
+        ldr     w0, [x19, #OPA_K]
         str     w0, [x23, #EA_DIM]
         ldr     w0, [x19, #OPA_WT]
         str     w0, [x23, #EA_TYPE]
-        ldr     w1, [x19, #OPA_M]
-        bl      rowbytes
+        ldr     w0, [x19, #OPA_WSTRIDE]
         str     w0, [x23, #EA_LDW]
         ldr     w0, [x20, #OC_ROWS]
         str     w0, [x23, #EA_N]
@@ -145,37 +161,56 @@ args_embed:
         str     w0, [x22, #LD_TPT]
         AW_LEAVE 1
 
+// NORM: rows of IN (the last of the chunk's B with NRF_LAST) -> OUT; folds a
+// pending `+ t` (written back unless only the last row is taken)
 args_norm:
         AW_ENTER
-        AREC    x24, OPA_A0
+        AREC    x24, OPA_IN
         ldr     x0, [x24, #AR_OFF]
         str     x0, [x23, #NA_X]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #NA_LDX]
+        mov     w3, #0                          // first row
+        ldr     w1, [x19, #NRA_FLAGS]
+        tst     w1, #NRF_LAST
+        b.eq    1f
+        ldr     w3, [x20, #OC_B]
+        sub     w3, w3, #1
+1:      str     w3, [x23, #NA_ROW0]
         mov     x0, #0
         mov     w2, #0
         ldr     w1, [x24, #AR_FMT]
         cmp     w1, #FMT_MADD
-        b.ne    1f
+        b.ne    2f
         ldr     w0, [x24, #AR_SRC]
         bl      ops_actrec
         ldr     x0, [x0, #AR_OFF]
         mov     w2, #2
-1:      str     x0, [x23, #NA_T]
+        ldr     w3, [x23, #NA_ROW0]
+        cbz     w3, 2f
+        mov     w2, #6                          // t added, x not written back
+2:      str     x0, [x23, #NA_T]
+        str     w2, [x23, #NA_FLAGS]
+        AREC    x24, OPA_OUT
+        ldr     w4, [x24, #AR_LD]
+        ldr     w2, [x23, #NA_FLAGS]
         ldr     w1, [x21, #PE_OUT]
         cmp     w1, #FMT_MH
-        b.ne    2f
+        b.ne    3f
         orr     w2, w2, #1
-2:      str     w2, [x23, #NA_FLAGS]
-        AREC    x24, OPA_A2
+        lsl     w4, w4, #1                      // half rows: in halfs
+3:      str     w2, [x23, #NA_FLAGS]
+        str     w4, [x23, #NA_LDY]
         ldr     x0, [x24, #AR_OFF]
         str     x0, [x23, #NA_Y]
-        ldr     x0, [x19, #OPA_W0]
+        ldr     x0, [x19, #NRA_W]
         str     x0, [x23, #NA_W]
         ldr     w0, [x19, #OPA_K]
         str     w0, [x23, #NA_N]
         ldr     w0, [x20, #OC_ROWS]
         str     w0, [x23, #NA_ROWS]
         str     w0, [x22, #LD_GX]
-        ldr     w0, [x19, #AX_EPS]
+        ldr     w0, [x19, #NRA_EPS]
         str     w0, [x23, #NA_EPS]
         mov     w0, #NA_SIZE
         str     w0, [x22, #LD_BYTES]
@@ -185,7 +220,7 @@ args_norm:
 
 args_mv:
         AW_ENTER
-        ldr     x0, [x19, #OPA_W0]
+        ldr     x0, [x19, #OPA_W]
         str     x0, [x23, #MV_W]
         ldr     w0, [x19, #OPA_M]
         str     w0, [x23, #MV_M]
@@ -195,16 +230,15 @@ args_mv:
         str     w1, [x22, #LD_GX]
         ldr     w0, [x19, #OPA_K]
         str     w0, [x23, #MV_K]
-        ldr     w0, [x19, #OPA_WT]
-        ldr     w1, [x19, #OPA_K]
-        bl      rowbytes
+        ldr     w0, [x19, #OPA_WSTRIDE]
         str     w0, [x23, #MV_LDW]
+        STACKED MV_W1
         str     xzr, [x23, #MV_X2]
         str     xzr, [x23, #MV_NW]
         str     xzr, [x23, #MV_SSQ]
         str     wzr, [x23, #MV_NSS]
         str     wzr, [x23, #MV_EPS]
-        AREC    x24, OPA_A0
+        AREC    x24, OPA_IN
         ldr     w1, [x24, #AR_FMT]
         cmp     w1, #FMT_MNORM
         b.ne    1f
@@ -234,7 +268,7 @@ args_mv:
         b       3f
 2:      ldr     x0, [x24, #AR_OFF]
         str     x0, [x23, #MV_X]
-3:      AREC    x24, OPA_A2
+3:      AREC    x24, OPA_OUT
         ldr     x0, [x24, #AR_OFF]
         str     x0, [x23, #MV_Y]
         mov     w1, #0
@@ -252,38 +286,43 @@ args_mv:
 
 args_mm:
         AW_ENTER
-        ldr     x0, [x19, #OPA_W0]
+        ldr     x0, [x19, #OPA_W]
         str     x0, [x23, #MM_W]
-        AREC    x24, OPA_A0
+        STACKED MM_W1
+        AREC    x24, OPA_IN
         ldr     x0, [x24, #AR_OFF]
         str     x0, [x23, #MM_X]
+        ldr     w0, [x24, #AR_LD]               // row stride: half rows in halfs
+        ldr     w1, [x24, #AR_FMT]
+        cmp     w1, #FMT_MH
+        b.ne    1f
+        lsl     w0, w0, #1
+1:      str     w0, [x23, #MM_LDX]
         ldr     w0, [x19, #OPA_ADD]             // ADD: the product goes to t
-        cbz     w0, 1f
+        cbz     w0, 2f
         ldr     w0, [x20, #OC_T]
         bl      ops_actrec
-        ldr     x0, [x0, #AR_OFF]
-        b       2f
-1:      AREC    x24, OPA_A2
-        ldr     x0, [x24, #AR_OFF]
-2:      str     x0, [x23, #MM_Y]
+        b       3f
+2:      ldr     w0, [x19, #OPA_OUT]
+        bl      ops_actrec
+3:      ldr     x1, [x0, #AR_OFF]
+        str     x1, [x23, #MM_Y]
+        ldr     w1, [x0, #AR_LD]
+        str     w1, [x23, #MM_LDY]
         ldr     w0, [x19, #OPA_M]
         str     w0, [x23, #MM_M]
-        str     w0, [x23, #MM_LDY]
         add     w1, w0, #63
         lsr     w1, w1, #6
         str     w1, [x22, #LD_GY]
         ldr     w0, [x19, #OPA_K]
         str     w0, [x23, #MM_K]
-        str     w0, [x23, #MM_LDX]
         ldr     w0, [x20, #OC_ROWS]
         str     w0, [x23, #MM_B]
         add     w1, w0, #127
         lsr     w1, w1, #7
         str     w1, [x22, #LD_GX]
         str     wzr, [x23, #MM_FLAGS]
-        ldr     w0, [x19, #OPA_WT]
-        ldr     w1, [x19, #OPA_K]
-        bl      rowbytes
+        ldr     w0, [x19, #OPA_WSTRIDE]
         str     w0, [x23, #MM_LDW]
         mov     w0, #MM_SIZE
         str     w0, [x22, #LD_BYTES]
@@ -293,39 +332,48 @@ args_mm:
         str     w0, [x22, #LD_TGM]
         AW_LEAVE 1
 
-// the attention parameters of an OPA (\xs) into RopeArgs / AttnArgs fields
+// kv_ctx(x0 = OPA) -> w0 cache positions (KVSTRIDE / (head dim * 2)); dies
+// on a head dim the kernels do not take
+kv_ctx:
+        ldr     w1, [x0, #ATA_HDIM]
+        cmp     w1, #128
+        b.ne    1f
+        ldr     w2, [x0, #ATA_NH]
+        cmp     w2, #64
+        b.hi    1f
+        ldr     w2, [x0, #ATA_KVSTRIDE]
+        lsr     w0, w2, #8
+        ret
+1:      LADR    x0, s_hd
+        b       die
+
+// prompt rows, in place: q/k norm + RoPE, K and V into the cache, q back as half
 args_rope:
         AW_ENTER
-        AREC    x24, OPA_A0
+        AREC    x24, OPA_IN
         ldr     x0, [x24, #AR_OFF]
-        str     x0, [x23, #RA_Q]
-        AREC    x24, OPA_A1
-        ldr     x0, [x24, #AR_OFF]
-        str     x0, [x23, #RA_K]
-        AREC    x24, OPA_A3
-        ldr     x0, [x24, #AR_OFF]
-        str     x0, [x23, #RA_V]
-        AREC    x24, OPA_A2
-        ldr     x0, [x24, #AR_OFF]
-        str     x0, [x23, #RA_QH]
-        ldp     x0, x1, [x19, #AX_QN]
+        str     x0, [x23, #RA_QKV]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #RA_LD]
+        ldp     x0, x1, [x19, #ATA_QNORM]
         stp     x0, x1, [x23, #RA_QN]
-        ldp     x0, x1, [x19, #AX_KC]
+        ldp     x0, x1, [x19, #ATA_KCACHE]
         stp     x0, x1, [x23, #RA_KC]
         ldr     w0, [x20, #OC_SP]
         str     w0, [x23, #RA_SP]
-        ldp     w0, w1, [x19, #AX_NH]
+        ldp     w0, w1, [x19, #ATA_NH]
         stp     w0, w1, [x23, #RA_NH]
-        ldr     w0, [x19, #AX_CTX]
+        mov     x0, x19
+        bl      kv_ctx
         str     w0, [x23, #RA_CTX]
         ldr     w0, [x20, #OC_ROWS]
         str     w0, [x23, #RA_B]
         str     w0, [x22, #LD_GX]
-        ldr     w0, [x19, #AX_SCALE]
+        ldr     w0, [x19, #ATA_SCALE]
         str     w0, [x23, #RA_SCALE]
-        ldr     w0, [x19, #AX_EPS]
+        ldr     w0, [x19, #ATA_EPS]
         str     w0, [x23, #RA_EPS]
-        ldr     w0, [x19, #AX_THETA]
+        ldr     w0, [x19, #ATA_COS]
         str     w0, [x23, #RA_THETA]
         mov     w0, #RA_SIZE
         str     w0, [x22, #LD_BYTES]
@@ -333,40 +381,39 @@ args_rope:
         str     w0, [x22, #LD_TPT]
         AW_LEAVE 1
 
-// one token: the deferred ROPE_KV call (A0's form MROPE) and this ATTENTION
+// one token: the deferred ROPE_KV call (IN's form MROPE) and this ATTENTION
 // run as k_attn_dec, and k_attn_red when the positions span chunks
 args_attn:
         AW_ENTER
         stp     x25, x26, [sp, #-16]!
-        AREC    x24, OPA_A0
+        AREC    x24, OPA_IN
         ldr     x25, [x24, #AR_OPA]             // the ROPE_KV call
-        ldr     w0, [x25, #OPA_A0]
+        ldr     w0, [x25, #OPA_IN]              // its q | k | v row
         bl      ops_actrec
         ldr     x0, [x0, #AR_OFF]
         str     x0, [x23, #AT_Q]
-        ldr     w0, [x25, #OPA_A1]
-        bl      ops_actrec
-        ldr     x0, [x0, #AR_OFF]
+        ldr     w1, [x25, #ATA_NH]
+        add     x0, x0, x1, lsl #9              // + nh * 128 * 4
         str     x0, [x23, #AT_K]
-        ldr     w0, [x25, #OPA_A3]
-        bl      ops_actrec
-        ldr     x0, [x0, #AR_OFF]
+        ldr     w1, [x25, #ATA_NKV]
+        add     x0, x0, x1, lsl #9
         str     x0, [x23, #AT_V]
-        ldp     x0, x1, [x25, #AX_QN]
+        ldp     x0, x1, [x25, #ATA_QNORM]
         stp     x0, x1, [x23, #AT_QN]
-        ldp     x0, x1, [x25, #AX_KC]
+        ldp     x0, x1, [x25, #ATA_KCACHE]
         stp     x0, x1, [x23, #AT_KC]
-        AREC    x24, OPA_A2
+        AREC    x24, OPA_OUT
         ldr     x0, [x24, #AR_OFF]
         str     x0, [x23, #AT_OUT]
         ldr     x1, [x20, #OC_SCRATCH]
         str     x1, [x23, #AT_PART]
         ldr     w26, [x20, #OC_SP]
         str     w26, [x23, #AT_POS]
-        ldp     w0, w1, [x25, #AX_NH]
+        ldp     w0, w1, [x25, #ATA_NH]
         stp     w0, w1, [x23, #AT_NH]
         str     w0, [x22, #LD_GX]
-        ldr     w0, [x25, #AX_CTX]
+        mov     x0, x25
+        bl      kv_ctx
         str     w0, [x23, #AT_CTX]
         mov     w0, #ACHUNK
         str     w0, [x23, #AT_CHUNK]
@@ -374,11 +421,11 @@ args_attn:
         lsr     w26, w26, #8                    // chunks of 256 positions
         str     w26, [x23, #AT_NCH]
         str     w26, [x22, #LD_GY]
-        ldr     w0, [x25, #AX_SCALE]
+        ldr     w0, [x25, #ATA_SCALE]
         str     w0, [x23, #AT_SCALE]
-        ldr     w0, [x25, #AX_EPS]
+        ldr     w0, [x25, #ATA_EPS]
         str     w0, [x23, #AT_EPS]
-        ldr     w0, [x25, #AX_THETA]
+        ldr     w0, [x25, #ATA_COS]
         str     w0, [x23, #AT_THETA]
         mov     w0, #AT_SIZE
         str     w0, [x22, #LD_BYTES]
@@ -392,7 +439,7 @@ args_attn:
         str     w0, [x9, #LD_KERNEL]
         mov     w0, #RD_SIZE
         str     w0, [x9, #LD_BYTES]
-        ldr     w0, [x25, #AX_NH]
+        ldr     w0, [x25, #ATA_NH]
         str     w0, [x9, #LD_GX]
         str     w0, [x10, #RD_NH]
         mov     w0, #1
@@ -412,20 +459,26 @@ args_attn:
 
 args_fa:
         AW_ENTER
-        AREC    x24, OPA_A0
+        AREC    x24, OPA_IN
         ldr     x0, [x24, #AR_OFF]
         str     x0, [x23, #FA_Q]
-        ldp     x0, x1, [x19, #AX_KC]
+        ldr     w0, [x24, #AR_LD]               // q: half rows, in halfs
+        lsl     w0, w0, #1
+        str     w0, [x23, #FA_LDQ]
+        ldp     x0, x1, [x19, #ATA_KCACHE]
         stp     x0, x1, [x23, #FA_KC]
-        AREC    x24, OPA_A2
+        AREC    x24, OPA_OUT
         ldr     x0, [x24, #AR_OFF]
         str     x0, [x23, #FA_O]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #FA_LDO]
         ldr     w0, [x20, #OC_SP]
         str     w0, [x23, #FA_SP]
-        ldp     w0, w1, [x19, #AX_NH]
+        ldp     w0, w1, [x19, #ATA_NH]
         stp     w0, w1, [x23, #FA_NH]
         str     w0, [x22, #LD_GX]
-        ldr     w0, [x19, #AX_CTX]
+        mov     x0, x19
+        bl      kv_ctx
         str     w0, [x23, #FA_CTX]
         ldr     w0, [x20, #OC_ROWS]
         str     w0, [x23, #FA_B]
@@ -438,36 +491,37 @@ args_fa:
         str     w0, [x22, #LD_TPT]
         AW_LEAVE 1
 
+// prompt rows: h = half(silu(IN) * IN2) into OUT (may be IN's own rows)
 args_swi:
         AW_ENTER
-        AREC    x24, OPA_A0
+        AREC    x24, OPA_IN
         ldr     x0, [x24, #AR_OFF]
         str     x0, [x23, #SW_G]
-        AREC    x24, OPA_A1
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #SW_LDG]
+        AREC    x24, OPA_IN2
         ldr     x0, [x24, #AR_OFF]
         str     x0, [x23, #SW_U]
-        AREC    x24, OPA_A2
+        AREC    x24, OPA_OUT
         ldr     x0, [x24, #AR_OFF]
         str     x0, [x23, #SW_H]
+        ldr     w0, [x24, #AR_LD]
+        lsl     w0, w0, #1
+        str     w0, [x23, #SW_LDH]
         ldr     w0, [x19, #OPA_M]
         str     w0, [x23, #SW_N]
-        str     w0, [x23, #SW_LDG]
-        str     w0, [x23, #SW_LDH]
-        add     w1, w0, #255
-        lsr     w1, w1, #8
-        str     w1, [x22, #LD_GX]
         ldr     w0, [x20, #OC_ROWS]
         str     w0, [x23, #SW_ROWS]
-        str     w0, [x22, #LD_GY]
+        str     w0, [x22, #LD_GX]
         mov     w0, #SW_SIZE
         str     w0, [x22, #LD_BYTES]
-        mov     w0, #256
+        mov     w0, #1024
         str     w0, [x22, #LD_TPT]
         AW_LEAVE 1
 
 args_argmax:
         AW_ENTER
-        AREC    x24, OPA_A0
+        AREC    x24, OPA_IN
         ldr     x0, [x24, #AR_OFF]
         str     x0, [x23, #AM_X]
         ldr     x0, [x20, #OC_STATE]
@@ -486,9 +540,10 @@ args_argmax:
         str     w0, [x22, #LD_TPT]
         AW_LEAVE 1
 
+// the last of the chunk's B rows of IN (+ t when it still owes it) -> OUT
 args_last:
         AW_ENTER
-        AREC    x24, OPA_A0
+        AREC    x24, OPA_IN
         ldr     x0, [x24, #AR_OFF]
         str     x0, [x23, #LA_X]
         mov     x0, #0
@@ -502,14 +557,14 @@ args_last:
         mov     w2, #1
 1:      str     x0, [x23, #LA_T]
         str     w2, [x23, #LA_ADD]
-        AREC    x24, OPA_A2
+        AREC    x24, OPA_OUT
         ldr     x0, [x24, #AR_OFF]
         str     x0, [x23, #LA_Y]
         ldr     x0, [x24, #AR_SSQ]
         str     x0, [x23, #LA_SSQ]
         ldr     w0, [x19, #OPA_K]
         str     w0, [x23, #LA_N]
-        ldr     w0, [x20, #OC_ROWS]
+        ldr     w0, [x20, #OC_B]
         sub     w0, w0, #1
         str     w0, [x23, #LA_ROW]
         mov     w0, #1
@@ -519,3 +574,6 @@ args_last:
         mov     w0, #256
         str     w0, [x22, #LD_TPT]
         AW_LEAVE 1
+
+        .section __TEXT,__cstring
+s_hd:     .asciz "attention shape not supported (head dim 128, at most 64 query heads)"

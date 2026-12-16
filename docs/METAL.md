@@ -103,10 +103,10 @@ a Q4_K_M file) and Q8_0.
 |---|---|---|
 | EMBED | `k_embed`, one row, and the row's partial sums of squares | `k_embed`, B rows |
 | NORM | no launch: the GEMVs that read the normalized vector apply it, from partial sums of squares that the kernel which wrote x left (one per simdgroup) | `k_norm` (adds the previous projection's residual first; writes half rows) |
-| MATMUL | `k_mv_q4k`, `k_mv_q6k`, `k_mv_q80`: 2 simdgroups x 4 rows, codes decoded in registers, input mode (plain, rmsnorm, silu*up) a template parameter; `y += W x` and partial sums for the two residual projections | `k_mm_*`: Metal 4 tensor ops (`matmul2d`, the M5's GPU neural accelerators), 64 weight rows x 128 tokens per threadgroup; weight blocks decoded to half in threadgroup memory per K step of 64, activation rows (half, or f32 for `k_mmf_*`) read in place |
-| ROPE_KV | no launch: done by the attention kernel | `k_rope_b`: a threadgroup per token, angles once, one head per simdgroup |
+| MATMUL | `k_mv_q4k`, `k_mv_q6k`, `k_mv_q80`: 2 simdgroups x 4 rows, up to three stacked matrices per launch (q \| k \| v, gate \| up), codes decoded in registers, input mode (plain, rmsnorm, silu*up) a template parameter; `y += W x` and partial sums for the two residual projections | `k_mm_*`: Metal 4 tensor ops (`matmul2d`, the M5's GPU neural accelerators), 64 weight rows x 128 tokens per threadgroup; weight blocks decoded to half in threadgroup memory per K step of 64, activation rows (half, or f32 for `k_mmf_*`) read in place |
+| ROPE_KV | no launch: done by the attention kernel | `k_rope_b`, in place on the packed q \| k \| v rows: a threadgroup per token, angles once, one head per simdgroup; K and V to the cache, q back into its row as half |
 | ATTENTION | `k_attn_dec`: a threadgroup per (query head, 256 positions), 4 lanes per key, online softmax; `k_attn_red` merges chunks past 256 positions | `k_fa`: flash attention on the tensor units, 32 queries x 64 cache rows per step, lazy rescaling |
-| SWIGLU | no launch: read by the down GEMV | `k_swiglu` (half rows) |
+| SWIGLU | no launch: read by the down GEMV | `k_swiglu`, in place on the packed gate \| up rows (half h over the gate's first bytes, a threadgroup per row) |
 | LAST_ROW | (x is one row) | `k_lastrow`, with the pending residual |
 | ARGMAX | `k_argmax` on the GPU | the same |
 
@@ -115,57 +115,65 @@ it (the state block's token), so decode steps are queued three deep
 without the CPU waiting for each token; the CPU reads ids as their command
 buffers complete and stops at EOS (steps queued past it are discarded). One
 command buffer per token, one concurrent compute encoder, barriers only
-where a launch depends on an earlier one: q, k and v GEMVs run side by side,
-as do gate and up, so a decode layer has five.
+where a launch depends on an earlier one: q | k | v (one or two launches,
+by weight type) and gate | up are one wait each, so a decode layer has five.
 
 ## The op layer (roadmap item 7)
 
-`OPLAYER-INTERFACE.md` v1 (Dec 15, 11:58 pm) defines the shared op numbers,
-the family programs (`.opb`), an op runtime per host ISA and a backend table.
-This engine has that shape (Dec 16):
+`OPLAYER-INTERFACE.md` (v1 Dec 15, 11:58 pm; v2 Dec 16, 1:15 am) defines the
+shared op numbers, the family programs (`.opb`, compiled by
+`scripts/gpu/opc.py` from `gpu/bm/families/<family>.ops`), an op runtime per
+host ISA and a backend table. This engine runs the shared `qwen3.opb`
+(Dec 16):
 
 | piece | here |
 |---|---|
-| op set | `gpu/metal/ops.inc`: the shared numbers (EMBED 1 .. QUANT 9) and an op call record (OPA: op, weight and type, M, K, ADD, rows, activation slots A0..A3, AUX) |
-| family | `gpu/metal/qwen3.s`: Qwen3 dense as op calls; no kernel names. It stands in for `qwen3.opb`: the shared programs did not exist when this was built (the oplayer worktree had no code at 12:30 am); they landed with interface v2 at 1:15 am (below) |
-| op runtime (arm64) | `gpu/metal/opsrt.s`: picks the first pack row whose op, weight type, input form and row count match; keeps each activation's form; asks for a barrier only when a launch reads or overwrites what a launch since the last barrier wrote |
+| op set and record | `gpu/metal/ops.inc`: the shared numbers and the shared 304-byte op call record (OPA v2: W / W1 / W2, M, K, ADD, IN, IN2, OUT, LDY, AUX, A3..A7, ROWS) |
+| family | the shared `qwen3.opb`, compiled at build time from the op layer's `qwen3.ops` and built into the binary (`--opb FILE` runs another) |
+| interpreter (arm64) | `gpu/metal/prog.s`: the `.opb` header, expressions over the GGUF's metadata (`gguf.s` indexes every key and tensor), tensor templates per layer with their type lists, scalars, activations, views, per-layer states, `for` / `if` graph code; fills the record and hands it to the runtime. A dry run of the forward graph at load sizes the runtime's own buffers (the residual scratch, decode attention's partials) |
+| op runtime (arm64) | `gpu/metal/opsrt.s`: picks the first pack row whose op, weight type, input form and row count match; keeps each activation's form; views (columns of another activation's rows); asks for a barrier only when a launch reads or overwrites columns that a launch since the last barrier wrote |
 | pack | `gpu/metal/pack.s` (rows, argument writers) and `kernels.metal` (pipelines); every weight type's layout is the GGUF file's (no conversion, no copy) |
 | backend table | `gpu/metal/backend.s`: `alloc`, `upload`, `download`, `map`, rows, layouts, `graph_begin`, `launch`, `graph_end`, `graph_run`, over `mtl.s` |
+
+How the record is read here:
+
+- **Stacked matmuls** (`w=wq w1=wk w2=wv`, `w=wgate w1=wup`): one call per
+  run of matrices of one type and row length whose boundaries fall on 64
+  rows; the kernels take up to three base addresses (the matrices stay
+  where they are in the file), and a run's rows land in a view of OUT at
+  its first column. In a Q4_K_M file q | k is one launch and v (often
+  Q6_K) another; in a Q8_0 file q | k | v is one.
+- **In-place packed rows**: ROPE_KV `in=qkv out=qkv` and SWIGLU `in=gu
+  in2=up out=gu` write their half-precision outputs over the first bytes of
+  their own rows; the readers take the row stride of the packed activation.
+- **NORM's last-row flag** normalizes row B-1 of the chunk (with its
+  pending residual added, not written back); LAST_ROW and the head's calls
+  are one row while B in expressions stays the chunk's.
+- **RoPE**: the kernels compute the angles, so a rope's fields carry its
+  theta instead of table addresses; no tables are allocated.
+- **Hazards** are column ranges of base activations, so the stacked calls'
+  outputs into different columns of one row run together.
 
 Forms are this backend's private activation formats (the interface leaves
 formats other than f32 to each backend): `MNORM` (rmsnorm of a source, not
 written: computed by the reader), `MSWI` (silu(gate) * up, not written),
 `MROPE` (q/k norm and RoPE, done by the attention kernel), `MH` (half rows,
-the tensor units' operand) and `MADD` (f32 rows that still owe a prompt
-GEMM's residual, folded into the next norm). A pack row that only describes
-its output launches nothing; that is how NORM, SWIGLU and ROPE_KV fuse into
-their readers in decode without the family knowing.
+the tensor units' operand, at twice the f32 row stride in halfs) and `MADD`
+(f32 rows that still owe a prompt GEMM's residual, folded into the next
+norm). A pack row that only describes its output launches nothing; that is
+how NORM, SWIGLU and ROPE_KV fuse into their readers in decode without the
+program knowing.
 
-**Interface v2 (Dec 16, 1:15 am)** put the family programs on the oplayer
-branch (`gpu/bm/families/qwen3.ops`, `scripts/gpu/opc.py`, the x86-64
-interpreter `gpu/bm/ops/prog.asm`, `docs/GPU-OPS.md`) and changed the op
-call record (`OPA_SIZE` 304, stacked `W1`/`W2`, `A3`..`A7`), NORM (weights
-in AUX, a last-row flag), the state block (the pack's) and `graph_begin`
-(persistent graphs). This engine is at v1. Running `qwen3.opb` here needs:
+`qwen3.ops` lists Q4_K and Q6_K (what the sm86 pack lays out); this pack
+also runs Q8_0. A Q8_0 file is refused with the shared program ("does not
+list the type") and runs with a build of the program whose lists add
+`q8_0` (`--opb`).
 
-- an arm64 `.opb` interpreter (the 35-word header, RPN expressions over the
-  GGUF's metadata, tensor templates and type masks, activations, views,
-  states, RoPE tables, `for` / `if` graph code), replacing `qwen3.s`, and a
-  generic GGUF metadata index in `gguf.s`;
-- the shared OPA layout in `ops.inc` and the argument writers;
-- pack rows for what `qwen3.ops` writes differently from `qwen3.s`: q|k|v
-  and gate|up as stacked matmuls into one packed activation (rows `qkvd`
-  and `2 ff` wide), ROPE_KV in place on the packed rows, SWIGLU in place
-  through a view, NORM's last-row flag; the kernels take row strides for
-  that (today they assume dense rows);
-- Q8_0 in the program's type lists (`qwen3.ops` lists Q4_K and Q6_K, what
-  sm86 lays out; this pack also runs Q8_0).
-
-What this backend asks of the interface, for the coordinator: `graph_end`
-submits and `graph_run` waits, so a caller can queue graphs (decode steps)
-before waiting on the first; ARGMAX writes the state block's token as well
-as `out_tok`, so a queued step reads its input on the GPU; and an op call
-needs its row count (the head after LAST_ROW is one row inside a prompt run).
+What this backend asks of the interface (OPLAYER-INTERFACE.md, "Requests
+from Metal"): `graph_end` submits and `graph_run` waits, so decode steps
+queue before the first is waited on; ARGMAX writes the state block's token
+as well as `out_tok`, so a queued step reads its input on the GPU; a call's
+own row count beside the chunk's B; and Q8_0 in `qwen3.ops`.
 
 ## Correctness
 
@@ -177,7 +185,9 @@ linux/arm64 container), gives the ids to tie-metal and to llama-server
 (llama.cpp 3f4c934, Metal, greedy), and compares up to 64 generated tokens.
 
 Measured Dec 16 (op-layer build 19d1afc5; Qwen3-0.6B, 1.7B and 4B again on
-the benchmarked build d2ab727b and its successor, the same counts):
+the benchmarked build d2ab727b and its successor; at 1:50 am all four again
+on the build that runs the shared `qwen3.opb`, Q8_0 with the program's
+type lists widened: the same counts):
 
 | model | tokens equal to llama.cpp, from the first | prompts with identical reruns |
 |---|---|---|
@@ -232,7 +242,16 @@ threadgroups fit on a core).
 Earlier the same night, before the op-layer restructuring, a cooler machine
 gave 160-162 against llama.cpp's 152-153 for the same test.
 
-Memory at `-c 4096`, Qwen3-4B: tie-metal's arena is 681 MiB beside the
+Running the shared `qwen3.opb` (Dec 16, 1:51 to 1:59 am, under the lock,
+69% idle, against the hand-written family of d2ab727b, interleaved, three
+rounds): Qwen3-4B pp128 3,091 vs 3,092, pp512 5,677 vs 5,675, pp2048 5,320
+vs 5,259, tg128 154.7 vs 151.7; Qwen3-0.6B pp128 13,186 vs 13,103, pp512
+28,772 vs 28,855, pp2048 24,973 vs 25,030, tg128 599 vs 612 (the stacked
+gate | up GEMV is slower on this small model; see "What is left").
+The arena at `-c 4096` is 650 MiB for Qwen3-4B (packed q | k | v and
+gate | up rows, no separate q, h or half-q buffers), 31 MiB less.
+
+Memory at `-c 4096`, Qwen3-4B (d2ab727b): tie-metal's arena was 681 MiB beside the
 mapped model file (KV cache 576 MiB); llama-server at the same context
 allocates 576 MiB of KV cache, 81 MiB Metal and 24 MiB CPU compute buffers
 and a 0.6 MiB output buffer (682 MiB), also beside its mapped file.
@@ -264,8 +283,9 @@ launches.
 3. **More families on the same ops:** Qwen2.5, Llama, Mistral (no q/k norm,
    biases, other RoPE flags: new pack rows, no new runtime); Qwen3.5 needs
    the CONV_L2, DELTA and GATED_NORM kernels.
-4. **The shared family programs** (interface v2): the arm64 `.opb`
-   interpreter and the pack changes listed under "The op layer".
+4. **Stacking policy:** stacked gate | up costs Qwen3-0.6B decode 2%
+   (599 vs 612 tok/s) and gains Qwen3-4B 2%; when a stacked call pays
+   should be the pack's call, by matrix size.
 5. **Limits today:** head dim 128; one MTLBuffer for the whole model file
    (`maxBufferLength`: larger files need the weights split over several
    buffers); context up to 65,536; greedy only.

@@ -49,46 +49,24 @@
 .equ K_LASTROW,  23
 .equ NKERNELS,   24
 
-// ---- model record g_m (gguf.s fills it) ------------------------------------
-.equ M_DIM,      0
-.equ M_NL,       8
+// ---- model record g_m (gguf.s fills the general fields; main.s M_CTX) ------
+.equ M_DIM,      0       // <arch>.embedding_length (shown; the program reads its own)
+.equ M_NL,       8       // <arch>.block_count
 .equ M_NH,       16
 .equ M_NKV,      24
-.equ M_HD,       32
 .equ M_FFN,      40
-.equ M_VOCAB,    48
-.equ M_EPS,      56      // f32
-.equ M_THETA,    60      // f32
-.equ M_CTX,      64      // context the engine runs with
+.equ M_VOCAB,    48      // rows of token_embd.weight
+.equ M_CTX,      64      // context the engine runs with (the program's MAXSEQ)
 .equ M_MCTX,     72      // the model's context_length
 .equ M_EOS,      80
 .equ M_FILE,     88      // mapping base
 .equ M_FSIZE,    96      // mapped length (page multiple)
 .equ M_DATA,     104     // tensor data start (file offset)
 .equ M_ALIGN,    112
-.equ M_HDV,      120     // value_length
-.equ M_EMB,      128     // pair: file offset, type
-.equ M_ONORM,    144     // pair
-.equ M_OUT,      160     // pair (output.weight; = M_EMB when tied)
-.equ M_EMBDIM,   176     // token_embd dims[0]
-.equ M_LAYERS,   256     // per layer: LR_SIZE bytes
-.equ LR_SIZE,    192
-.equ MAXL,       96
-.equ M_SIZE,     (256 + 96 * 192)
-
-// pairs (file offset, type) inside a layer record
-.equ LR_Q,       0
-.equ LR_K,       16
-.equ LR_V,       32
-.equ LR_O,       48
-.equ LR_G,       64
-.equ LR_U,       80
-.equ LR_D,       96
-.equ LR_ANORM,   112
-.equ LR_FNORM,   128
-.equ LR_QN,      144
-.equ LR_KN,      160
-.equ LR_NPAIRS,  11
+.equ M_ARCH,     128     // u64 general.architecture bytes, u64 length
+.equ M_NT,       144     // tensors
+.equ M_NKVS,     152     // metadata keys
+.equ M_SIZE,     256
 
 // ---- sizes ------------------------------------------------------------------
 .equ MAXB,       512     // prompt tokens per chunk
@@ -118,7 +96,11 @@
 .equ MV_EPS, 56
 .equ MV_SSQ, 64
 .equ MV_NSS, 72
-.equ MV_SIZE, 80
+.equ MV_W1, 80
+.equ MV_W2, 88
+.equ MV_B1, 96
+.equ MV_B2, 100
+.equ MV_SIZE, 112
 // MmArgs
 .equ MM_W, 0
 .equ MM_X, 8
@@ -130,7 +112,11 @@
 .equ MM_LDX, 40
 .equ MM_LDY, 44
 .equ MM_FLAGS, 48
-.equ MM_SIZE, 56
+.equ MM_W1, 56
+.equ MM_W2, 64
+.equ MM_B1, 72
+.equ MM_B2, 76
+.equ MM_SIZE, 88
 // NormArgs
 .equ NA_X, 0
 .equ NA_Y, 8
@@ -140,7 +126,10 @@
 .equ NA_ROWS, 36
 .equ NA_EPS, 40
 .equ NA_FLAGS, 44
-.equ NA_SIZE, 48
+.equ NA_LDX, 48
+.equ NA_LDY, 52
+.equ NA_ROW0, 56
+.equ NA_SIZE, 64
 // EmbArgs
 .equ EA_W, 0
 .equ EA_IDS, 8
@@ -172,23 +161,21 @@
 .equ AT_THETA, 104
 .equ AT_SIZE, 112
 // RopeArgs
-.equ RA_Q, 0
-.equ RA_K, 8
-.equ RA_V, 16
-.equ RA_QN, 24
-.equ RA_KN, 32
-.equ RA_KC, 40
-.equ RA_VC, 48
-.equ RA_QH, 56
-.equ RA_SP, 64
-.equ RA_NH, 68
-.equ RA_NKV, 72
-.equ RA_CTX, 76
-.equ RA_B, 80
-.equ RA_SCALE, 84
-.equ RA_EPS, 88
-.equ RA_THETA, 92
-.equ RA_SIZE, 96
+.equ RA_QKV, 0
+.equ RA_QN, 8
+.equ RA_KN, 16
+.equ RA_KC, 24
+.equ RA_VC, 32
+.equ RA_SP, 40
+.equ RA_NH, 44
+.equ RA_NKV, 48
+.equ RA_CTX, 52
+.equ RA_B, 56
+.equ RA_LD, 60
+.equ RA_SCALE, 64
+.equ RA_EPS, 68
+.equ RA_THETA, 72
+.equ RA_SIZE, 80
 // FaArgs
 .equ FA_Q, 0
 .equ FA_KC, 8
@@ -199,6 +186,8 @@
 .equ FA_NKV, 40
 .equ FA_CTX, 44
 .equ FA_B, 48
+.equ FA_LDQ, 52
+.equ FA_LDO, 56
 .equ FA_SIZE, 64
 // RedArgs
 .equ RD_PART, 0

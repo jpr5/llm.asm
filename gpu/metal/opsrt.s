@@ -1,7 +1,12 @@
+
 // ============================================================================
-// gpu/metal/opsrt.s -- the op runtime (arm64): a family records op calls;
-// the runtime picks each call's pack row, settles activation forms between
-// producer and consumer, and orders the launches.
+// gpu/metal/opsrt.s -- the op runtime (arm64): the program interpreter
+// (prog.s) records op calls; the runtime picks each call's pack row, settles
+// activation forms between producer and consumer, and orders the launches.
+//
+// Activations: a handle names f32 rows in the arena. A view is a handle on
+// columns of another's rows (the packed q | k | v rows, gate | up); it
+// shares the base's memory and row stride.
 //
 // Forms: an activation is f32 rows unless a producer left another form for
 // its consumers. Some rows launch nothing and only describe their output
@@ -12,27 +17,28 @@
 //
 // Ordering: the backend runs launches of a graph concurrently unless told
 // otherwise; the runtime asks for a barrier before a launch only when it
-// reads something written since the last barrier, or writes something read
-// or written since then. So q, k and v GEMVs share one wait, as do gate
-// and up.
+// reads columns written since the last barrier, or writes columns read or
+// written since then. Hazards are kept as column ranges of base
+// activations, so the matrices of a stacked call that land in different
+// columns of one row (q | k | v) still run together.
 // ============================================================================
         .include "metal.inc"
         .include "ops.inc"
 
+.equ HZ_MAX,    32      // ranges kept between barriers (reads, writes)
+.equ HZ_OPMAX,  16      // ranges of one call
+
         .text
         .p2align 2
 
-// ops_init(x0 = backend table): the runtime's state, the pack's scratch
+// ops_init(x0 = backend table)
         .globl ops_init
 ops_init:
-        stp     x29, x30, [sp, #-16]!
-        mov     x29, sp
         adrp    x1, g_bk@PAGE
         str     x0, [x1, g_bk@PAGEOFF]
         adrp    x1, g_nact@PAGE
         mov     x2, #1                          // handle 0 is "none"
         str     x2, [x1, g_nact@PAGEOFF]
-        ldp     x29, x30, [sp], #16
         ret
 
 // ops_alloc(x0 = bytes, w1 = kind) -> x0 device address (the backend's)
@@ -49,32 +55,37 @@ ops_map:
         ldr     x9, [x9, #BK_MAP]
         br      x9
 
-// ops_act(w0 = bytes per row, w1 = rows) -> w0 handle: an activation of f32
-// rows (and room for 2048 partial sums of squares of its row 0)
+// ops_act(x0 = bytes, w1 = row stride in f32 elements) -> w0 handle: f32
+// rows (and room for SSQN partial sums of squares of row 0)
         .globl ops_act
 ops_act:
         stp     x29, x30, [sp, #-48]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
-        str     x21, [sp, #32]
-        mov     w19, w0
+        stp     x21, x22, [sp, #32]
+        mov     x19, x0
+        mov     w22, w1
         LDRG    x20, g_nact
         cmp     x20, #MAXACT
         b.lo    1f
         LADR    x0, s_acts
         bl      die
-1:      umull   x0, w19, w1
-        mov     w1, #1
-        bl      ops_alloc
-        LADR    x21, g_acts
+1:      LADR    x21, g_acts
         mov     x2, #AR_SIZE
         madd    x21, x20, x2, x21
+        mov     x0, x19
+        mov     w1, #1
+        bl      ops_alloc
+        stp     xzr, xzr, [x21]
+        stp     xzr, xzr, [x21, #16]
+        stp     xzr, xzr, [x21, #32]
+        stp     xzr, xzr, [x21, #48]
         str     x0, [x21, #AR_OFF]
-        str     w19, [x21, #AR_ROWB]
+        str     w22, [x21, #AR_LD]
         mov     w0, #FMT_F32
         str     w0, [x21, #AR_FMT]
-        str     wzr, [x21, #AR_NSS]
-        mov     x0, #(2048 * 4)
+        str     w20, [x21, #AR_BASE]
+        mov     x0, #(SSQN * 4)
         mov     w1, #1
         bl      ops_alloc
         str     x0, [x21, #AR_SSQ]
@@ -83,11 +94,67 @@ ops_act:
         str     x0, [x1, g_nact@PAGEOFF]
         mov     w0, w20
         ldp     x19, x20, [sp, #16]
-        ldr     x21, [sp, #32]
+        ldp     x21, x22, [sp, #32]
         ldp     x29, x30, [sp], #48
         ret
 
-// ops_rec_ptr(w0 = handle) -> x0 its record
+// ops_view(w0 = handle, w1 = column) -> w0 a handle on the same rows from
+// that column on (the handle itself at column 0; one handle per base and
+// column)
+        .globl ops_view
+ops_view:
+        cbz     w1, 9f
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        LADR    x9, g_acts
+        mov     x2, #AR_SIZE
+        umaddl  x10, w0, w2, x9                 // its record
+        ldr     w19, [x10, #AR_BASE]
+        ldr     w3, [x10, #AR_COL]
+        add     w20, w1, w3                     // column in the base
+        umaddl  x10, w19, w2, x9                // the base's record
+        LDRG    x4, g_nact
+        mov     x5, #1
+1:      cmp     x5, x4
+        b.hs    2f
+        madd    x6, x5, x2, x9
+        ldr     w7, [x6, #AR_BASE]
+        ldr     w8, [x6, #AR_COL]
+        cmp     w7, w19
+        ccmp    w8, w20, #0, eq
+        b.ne    3f
+        mov     w0, w5
+        b       8f
+3:      add     x5, x5, #1
+        b       1b
+2:      cmp     x4, #MAXACT
+        b.lo    4f
+        LADR    x0, s_acts
+        bl      die
+4:      madd    x6, x4, x2, x9                  // new: the base's record, moved
+        ldp     x7, x8, [x10]
+        stp     x7, x8, [x6]
+        ldp     x7, x8, [x10, #16]
+        stp     x7, x8, [x6, #16]
+        stp     xzr, xzr, [x6, #32]
+        stp     xzr, xzr, [x6, #48]
+        ldr     x7, [x10, #AR_OFF]
+        add     x7, x7, x20, lsl #2
+        str     x7, [x6, #AR_OFF]
+        mov     w7, #FMT_F32
+        str     w7, [x6, #AR_FMT]
+        str     w19, [x6, #AR_BASE]
+        str     w20, [x6, #AR_COL]
+        add     x7, x4, #1
+        adrp    x8, g_nact@PAGE
+        str     x7, [x8, g_nact@PAGEOFF]
+        mov     w0, w4
+8:      ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #32
+9:      ret
+
+// ops_actrec(w0 = handle) -> x0 its record
         .globl ops_actrec
 ops_actrec:
         LADR    x1, g_acts
@@ -104,13 +171,10 @@ ops_ctx:
 // ops_begin(w0 = graph kind): a new graph (command buffer)
         .globl ops_begin
 ops_begin:
-        adrp    x1, g_dirty@PAGE
-        str     wzr, [x1, g_dirty@PAGEOFF]
-        adrp    x1, g_read@PAGE
-        str     wzr, [x1, g_read@PAGEOFF]
-        adrp    x1, g_first@PAGE
-        mov     w2, #1
-        str     w2, [x1, g_first@PAGEOFF]
+        adrp    x1, g_nrd@PAGE
+        str     xzr, [x1, g_nrd@PAGEOFF]
+        adrp    x1, g_nwr@PAGE
+        str     xzr, [x1, g_nwr@PAGEOFF]
         LDRG    x9, g_bk
         ldr     x9, [x9, #BK_GBEGIN]
         br      x9
@@ -186,45 +250,145 @@ ops_flush:
         ldp     x29, x30, [sp], #16
         ret
 
-// deps(w0 = handle) -> w0 bit set of the activations reading it touches
-deps:
+// ----------------------------------------------------------------------------
+// Hazard ranges: {u32 base handle, u32 first column, u32 end column, pad}
+// ----------------------------------------------------------------------------
+// hz_put(x0 = list, x1 = its count's address, w2 = handle, w3 = columns
+// (0: to the end of the row)); leaf
+hz_put:
+        cbz     w2, 9f
+        ldr     x4, [x1]
+        cmp     x4, #HZ_OPMAX
+        b.hs    8f
+        LADR    x5, g_acts
+        mov     x6, #AR_SIZE
+        umaddl  x5, w2, w6, x5
+        ldr     w6, [x5, #AR_BASE]
+        ldr     w7, [x5, #AR_COL]
+        add     w8, w7, w3
+        cmp     w3, #0
+        mov     w9, #-1
+        csel    w8, w9, w8, eq
+        add     x5, x0, x4, lsl #4
+        stp     w6, w7, [x5]
+        str     w8, [x5, #8]
+        add     x4, x4, #1
+        str     x4, [x1]
+9:      ret
+8:      mov     x4, #1                          // too many: take a barrier
+        adrp    x5, g_hzfull@PAGE
+        str     x4, [x5, g_hzfull@PAGEOFF]
+        ret
+
+// hz_any(x0 = list a, x1 = count a, x2 = list b, x3 = count b) -> x0 1 when
+// a range of a overlaps one of b; leaf
+hz_any:
+        cbz     x1, 8f
+        cbz     x3, 8f
+        mov     x4, #0
+1:      add     x5, x0, x4, lsl #4
+        ldp     w6, w7, [x5]
+        ldr     w8, [x5, #8]
+        mov     x9, #0
+2:      add     x10, x2, x9, lsl #4
+        ldp     w11, w12, [x10]
+        ldr     w13, [x10, #8]
+        cmp     w6, w11
+        b.ne    3f
+        cmp     w7, w13                         // a.lo < b.hi && b.lo < a.hi
+        b.hs    3f
+        cmp     w12, w8
+        b.hs    3f
+        mov     x0, #1
+        ret
+3:      add     x9, x9, #1
+        cmp     x9, x3
+        b.lo    2b
+        add     x4, x4, #1
+        cmp     x4, x1
+        b.lo    1b
+8:      mov     x0, #0
+        ret
+
+// hz_cat(x0 = list, x1 = its count's address, x2 = ranges, x3 = count); leaf
+hz_cat:
+        ldr     x4, [x1]
+        mov     x5, #0
+1:      cmp     x5, x3
+        b.hs    2f
+        add     x6, x2, x5, lsl #4
+        ldp     x7, x8, [x6]
+        add     x6, x0, x4, lsl #4
+        stp     x7, x8, [x6]
+        add     x4, x4, #1
+        add     x5, x5, #1
+        b       1b
+2:      str     x4, [x1]
+        ret
+
+// hz_reads(w0 = handle): the ranges reading it touches (with what its form
+// stands for) into the call's read list
+hz_reads:
         cbz     w0, 9f
-        LADR    x1, g_acts
-        mov     x2, #AR_SIZE
-        umaddl  x3, w0, w2, x1
-        mov     w4, #1
-        lsl     w5, w4, w0
-        ldr     w6, [x3, #AR_FMT]
-        mov     w7, #(FMT_MNORM | FMT_MADD)
-        tst     w6, w7
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        mov     w19, w0
+        LADR    x0, g_ord
+        LADR    x1, g_nord
+        mov     w2, w19
+        mov     w3, #0
+        bl      hz_put
+        LADR    x9, g_acts
+        mov     x10, #AR_SIZE
+        umaddl  x20, w19, w10, x9
+        ldr     w11, [x20, #AR_FMT]
+        mov     w12, #(FMT_MNORM | FMT_MADD | FMT_MSWI)
+        tst     w11, w12
         b.eq    1f
-        ldr     w7, [x3, #AR_SRC]
-        lsl     w7, w4, w7
-        orr     w5, w5, w7
-1:      tst     w6, #FMT_MSWI
+        LADR    x0, g_ord
+        LADR    x1, g_nord
+        ldr     w2, [x20, #AR_SRC]
+        mov     w3, #0
+        bl      hz_put
+        ldr     w11, [x20, #AR_FMT]
+        tst     w11, #FMT_MSWI
+        b.eq    1f
+        LADR    x0, g_ord
+        LADR    x1, g_nord
+        ldr     w2, [x20, #AR_SRC2]
+        mov     w3, #0
+        bl      hz_put
+1:      ldr     w11, [x20, #AR_FMT]
+        tst     w11, #FMT_MROPE
         b.eq    2f
-        ldr     w7, [x3, #AR_SRC]
-        lsl     w7, w4, w7
-        orr     w5, w5, w7
-        ldr     w7, [x3, #AR_SRC2]
-        lsl     w7, w4, w7
-        orr     w5, w5, w7
-2:      tst     w6, #FMT_MROPE
-        b.eq    3f
-        ldr     x8, [x3, #AR_OPA]
-        ldr     w7, [x8, #OPA_A0]
-        lsl     w7, w4, w7
-        orr     w5, w5, w7
-        ldr     w7, [x8, #OPA_A1]
-        lsl     w7, w4, w7
-        orr     w5, w5, w7
-        ldr     w7, [x8, #OPA_A3]
-        lsl     w7, w4, w7
-        orr     w5, w5, w7
-3:      and     w0, w5, #~1                     // handle 0 is none
-        ret
-9:      mov     w0, #0
-        ret
+        ldr     x20, [x20, #AR_OPA]
+        LADR    x0, g_ord
+        LADR    x1, g_nord
+        ldr     w2, [x20, #OPA_IN]
+        mov     w3, #0
+        bl      hz_put
+        LADR    x0, g_ord
+        LADR    x1, g_nord
+        ldr     w2, [x20, #OPA_IN2]
+        mov     w3, #0
+        bl      hz_put
+        LADR    x0, g_ord
+        LADR    x1, g_nord
+        ldr     w2, [x20, #OPA_A3]
+        mov     w3, #0
+        bl      hz_put
+2:      ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #32
+9:      ret
+
+// hz_writes(w0 = handle, w1 = columns, 0: the rest of the row)
+hz_writes:
+        mov     w2, w0
+        mov     w3, w1
+        LADR    x0, g_owr
+        LADR    x1, g_nowr
+        b       hz_put
 
 // ----------------------------------------------------------------------------
 // ops_rec(x0 = OPA): record one op call.
@@ -241,6 +405,19 @@ ops_rec:
         mov     x19, x0
         LADR    x20, g_oc
         LADR    x21, g_acts
+        // NO_ACT -> 0; the activations' arena offsets into the record
+        mov     x0, #OPA_IN
+        mov     x1, #OPA_IN_VA
+        bl      opa_va
+        mov     x0, #OPA_IN2
+        mov     x1, #OPA_IN2_VA
+        bl      opa_va
+        mov     x0, #OPA_OUT
+        mov     x1, #OPA_OUT_VA
+        bl      opa_va
+        mov     x0, #OPA_A3
+        mov     x1, #OPA_A3_VA
+        bl      opa_va
         ldr     w22, [x19, #OPA_ROWS]
         cbnz    w22, 1f
         ldr     w22, [x20, #OC_B]
@@ -250,14 +427,22 @@ ops_rec:
         mov     w0, #PC_MANY
         csel    w23, w23, w0, eq
         ldr     w24, [x19, #OPA_OP]
-        mov     w25, #0                         // form of A0 (0: no input)
-        cmp     w24, #OP_EMBED
-        b.eq    2f
-        ldr     w0, [x19, #OPA_A0]
+        mov     w25, #0                         // form of IN (0: no input)
+        mov     w28, #0
+        ldr     w0, [x19, #OPA_IN]
+        cbz     w0, 2f
         mov     x1, #AR_SIZE
         umaddl  x0, w0, w1, x21
         ldr     w25, [x0, #AR_FMT]
-        ldr     w28, [x0, #AR_NSS]              // partial sums of A0
+        ldr     w28, [x0, #AR_NSS]              // partial sums of IN
+        cmp     w24, #OP_NORM                   // NORM of the last of B rows: not row 0's sums
+        b.ne    2f
+        ldr     w0, [x19, #NRA_FLAGS]
+        tst     w0, #NRF_LAST
+        b.eq    2f
+        ldr     w0, [x20, #OC_B]
+        cmp     w0, #1
+        csel    w28, w28, wzr, eq
 2:      // the pack row
         LDRG    x9, g_bk
         ldr     x26, [x9, #BK_ROWS]
@@ -271,6 +456,10 @@ ops_rec:
         LADR    x0, s_norow2
         bl      ob_str
         mov     x0, x25
+        bl      ob_u64
+        LADR    x0, s_norow3
+        bl      ob_str
+        ldr     w0, [x19, #OPA_WT]
         bl      ob_u64
         LADR    x0, s_empty
         bl      die
@@ -304,22 +493,24 @@ ops_rec:
 5:      add     x26, x26, #PE_SIZE
         b       3b
 
-6:      ldr     w0, [x26, #PE_KERNEL]
+6:      ldr     w0, [x26, #PE_OUT]
+        str     w0, [x19, #OPA_FMT]
+        ldr     w0, [x26, #PE_KERNEL]
         cmn     w0, #1
         b.ne    10f
-        // a form without a launch: describe A2
-        ldr     w0, [x19, #OPA_A2]
+        // a form without a launch: describe OUT
+        ldr     w0, [x19, #OPA_OUT]
         mov     x1, #AR_SIZE
         umaddl  x9, w0, w1, x21
         ldr     w1, [x26, #PE_OUT]
         str     w1, [x9, #AR_FMT]
-        ldr     w1, [x19, #OPA_A0]
+        ldr     w1, [x19, #OPA_IN]
         str     w1, [x9, #AR_SRC]
-        ldr     w1, [x19, #OPA_A1]
+        ldr     w1, [x19, #OPA_IN2]
         str     w1, [x9, #AR_SRC2]
-        ldr     x1, [x19, #OPA_W0]
+        ldr     x1, [x19, #NRA_W]
         str     x1, [x9, #AR_W]
-        ldr     w1, [x19, #AX_EPS]
+        ldr     w1, [x19, #NRA_EPS]
         str     w1, [x9, #AR_EPS]
         str     wzr, [x9, #AR_NSS]
         LADR    x1, g_opas                      // the call itself, for MROPE readers
@@ -334,61 +525,86 @@ ops_rec:
         b.lo    7b
         b       90f
 
-10:     // hazards: reads A0, A1, A3 (and what their forms stand for); writes A2
-        ldr     w0, [x19, #OPA_A0]
-        cmp     w24, #OP_EMBED
-        csel    w0, wzr, w0, eq
-        bl      deps
-        mov     w27, w0
-        ldr     w0, [x19, #OPA_A1]
-        bl      deps
-        orr     w27, w27, w0
+10:     // hazards: the column ranges this launch reads and writes
+        adrp    x0, g_nord@PAGE
+        str     xzr, [x0, g_nord@PAGEOFF]
+        adrp    x0, g_nowr@PAGE
+        str     xzr, [x0, g_nowr@PAGEOFF]
+        ldr     w0, [x19, #OPA_IN]
+        bl      hz_reads
+        ldr     w0, [x19, #OPA_IN2]
+        bl      hz_reads
         ldr     w0, [x19, #OPA_A3]
-        bl      deps
-        orr     w27, w27, w0
-        ldr     w0, [x19, #OPA_A2]
-        mov     w1, #1
-        lsl     w28, w1, w0
+        bl      hz_reads
+        ldr     w0, [x19, #OPA_OUT]             // OUT: M columns (0: the row)
+        ldr     w1, [x19, #OPA_M]
+        bl      hz_writes
         ldr     w2, [x26, #PE_FLAGS]
-        tst     w2, #PF_FOLD                    // folds A0's `+ t`: writes A0
+        tst     w2, #PF_FOLD                    // folds IN's `+ t`: writes IN
         b.eq    11f
-        ldr     w0, [x19, #OPA_A0]
-        lsl     w3, w1, w0
-        orr     w28, w28, w3
-11:     tst     w2, #PF_ADDT                    // writes t (when it adds)
+        cmp     w25, #FMT_MADD
+        b.ne    11f
+        ldr     w0, [x19, #OPA_IN]
+        mov     w1, #0
+        bl      hz_writes
+11:     ldr     w2, [x26, #PE_FLAGS]
+        tst     w2, #PF_ADDT                    // writes t (when it adds)
         b.eq    12f
         ldr     w0, [x19, #OPA_ADD]
         cbz     w0, 12f
         ldr     w0, [x20, #OC_T]
-        lsl     w3, w1, w0
-        orr     w28, w28, w3
-12:     and     w28, w28, #~1
-        LDRG    x0, g_first
-        cbz     x0, 13f
-        adrp    x1, g_first@PAGE
-        str     xzr, [x1, g_first@PAGEOFF]
-        b       14f
-13:     LDRG    x0, g_dirty
-        LDRG    x1, g_read
-        tst     w27, w0
-        b.ne    15f
-        orr     w2, w0, w1
-        tst     w28, w2
-        b.ne    15f
-14:     mov     w0, #1                          // no barrier
+        mov     w1, #0
+        bl      hz_writes
+12:     // barrier when a read meets a write since the last barrier, or a
+        // write meets a read or a write
+        LDRG    x0, g_hzfull
+        cbnz    x0, 15f
+        LDRG    x1, g_nord
+        LDRG    x3, g_nwr
+        LDRG    x4, g_nrd
+        LDRG    x5, g_nowr
+        add     x6, x1, x4
+        cmp     x6, #HZ_MAX
+        b.hi    15f
+        add     x6, x3, x5
+        cmp     x6, #HZ_MAX
+        b.hi    15f
+        LADR    x0, g_ord
+        LADR    x2, g_wr
+        bl      hz_any
+        cbnz    x0, 15f
+        LADR    x0, g_owr
+        LDRG    x1, g_nowr
+        LADR    x2, g_wr
+        LDRG    x3, g_nwr
+        bl      hz_any
+        cbnz    x0, 15f
+        LADR    x0, g_owr
+        LDRG    x1, g_nowr
+        LADR    x2, g_rd
+        LDRG    x3, g_nrd
+        bl      hz_any
+        cbnz    x0, 15f
+        mov     w0, #1                          // no barrier
         str     w0, [x20, #OC_NOBAR]
-        LDRG    x0, g_dirty
-        LDRG    x1, g_read
         b       16f
 15:     str     wzr, [x20, #OC_NOBAR]
-        mov     w0, #0
-        mov     w1, #0
-16:     orr     w0, w0, w28
-        orr     w1, w1, w27
-        adrp    x2, g_dirty@PAGE
-        str     x0, [x2, g_dirty@PAGEOFF]
-        adrp    x2, g_read@PAGE
-        str     x1, [x2, g_read@PAGEOFF]
+        adrp    x0, g_nrd@PAGE
+        str     xzr, [x0, g_nrd@PAGEOFF]
+        adrp    x0, g_nwr@PAGE
+        str     xzr, [x0, g_nwr@PAGEOFF]
+        adrp    x0, g_hzfull@PAGE
+        str     xzr, [x0, g_hzfull@PAGEOFF]
+16:     LADR    x0, g_rd
+        LADR    x1, g_nrd
+        LADR    x2, g_ord
+        LDRG    x3, g_nord
+        bl      hz_cat
+        LADR    x0, g_wr
+        LADR    x1, g_nwr
+        LADR    x2, g_owr
+        LDRG    x3, g_nowr
+        bl      hz_cat
 
         // launch
         LDRG    x9, g_bk
@@ -398,8 +614,9 @@ ops_rec:
         mov     x2, x20
         blr     x9
 
-        // A2's form after the launch
-        ldr     w0, [x19, #OPA_A2]
+        // OUT's form after the launch
+        ldr     w0, [x19, #OPA_OUT]
+        cbz     w0, 90f
         mov     x1, #AR_SIZE
         umaddl  x9, w0, w1, x21
         ldr     w1, [x26, #PE_OUT]
@@ -430,7 +647,15 @@ ops_rec:
         b.eq    90f
         cmp     w25, #FMT_MADD
         b.ne    90f
-        ldr     w0, [x19, #OPA_A0]
+        cmp     w24, #OP_NORM                   // the last row only: IN still owes t
+        b.ne    23f
+        ldr     w0, [x19, #NRA_FLAGS]
+        tst     w0, #NRF_LAST
+        b.eq    23f
+        ldr     w0, [x20, #OC_B]
+        cmp     w0, #1
+        b.ne    90f
+23:     ldr     w0, [x19, #OPA_IN]
         mov     x1, #AR_SIZE
         umaddl  x9, w0, w1, x21
         mov     w3, #FMT_F32
@@ -443,17 +668,40 @@ ops_rec:
         ldp     x29, x30, [sp], #96
         ret
 
+// opa_va(x0 = slot offset, x1 = VA offset): within ops_rec (x19 OPA, x21
+// activations): NO_ACT -> 0; the handle's arena offset into the record; leaf
+opa_va:
+        ldr     w2, [x19, x0]
+        cmn     w2, #1
+        b.ne    1f
+        mov     w2, #0
+        str     w2, [x19, x0]
+1:      mov     x3, #0
+        cbz     w2, 2f
+        mov     x4, #AR_SIZE
+        umaddl  x4, w2, w4, x21
+        ldr     x3, [x4, #AR_OFF]
+2:      str     x3, [x19, x1]
+        ret
+
         .section __TEXT,__cstring
 s_acts:   .asciz "too many activations"
 s_norow:  .asciz "no pack row for op "
 s_norow2: .asciz " reading form "
+s_norow3: .asciz " weight type "
 s_empty:  .asciz ""
 
         .zerofill __DATA,__bss,g_bk,8,3
         .zerofill __DATA,__bss,g_nact,8,3
-        .zerofill __DATA,__bss,g_dirty,8,3
-        .zerofill __DATA,__bss,g_read,8,3
-        .zerofill __DATA,__bss,g_first,8,3
+        .zerofill __DATA,__bss,g_rd,(HZ_MAX * 16),4
+        .zerofill __DATA,__bss,g_nrd,8,3
+        .zerofill __DATA,__bss,g_wr,(HZ_MAX * 16),4
+        .zerofill __DATA,__bss,g_nwr,8,3
+        .zerofill __DATA,__bss,g_ord,(HZ_OPMAX * 16),4
+        .zerofill __DATA,__bss,g_nord,8,3
+        .zerofill __DATA,__bss,g_owr,(HZ_OPMAX * 16),4
+        .zerofill __DATA,__bss,g_nowr,8,3
+        .zerofill __DATA,__bss,g_hzfull,8,3
         .zerofill __DATA,__bss,g_acts,(MAXACT * AR_SIZE),4
         .zerofill __DATA,__bss,g_opas,(MAXACT * OPA_SIZE),4
         .zerofill __DATA,__bss,g_oc,OC_SIZE,4

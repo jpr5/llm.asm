@@ -1,12 +1,13 @@
 // ============================================================================
 // gpu/metal/ops.inc -- the GPU op layer as TIE's Metal engine implements it
-// (OPLAYER-INTERFACE.md v1, roadmap item 7): op numbers and semantics are
-// the shared ones; the op runtime (gpu/metal/opsrt.s) is the arm64 one; the
-// backend table and its pack (gpu/metal/backend.s, gpu/metal/pack.s) are
-// Metal's.
+// (OPLAYER-INTERFACE.md v2, roadmap item 7): op numbers, the op call record
+// and their semantics are the shared ones; the program interpreter
+// (gpu/metal/prog.s) and the op runtime (gpu/metal/opsrt.s) are the arm64
+// ones; the backend table and its pack (gpu/metal/backend.s,
+// gpu/metal/pack.s) are Metal's.
 //
-//   family    gpu/metal/qwen3.s: the forward pass as op calls (OPA records);
-//             knows tensor shapes and weight types, never kernels or GPUs
+//   family    a shared graph program (.opb, qwen3.opb built in), run by
+//             prog.s; knows tensor shapes and weight types, never kernels
 //   runtime   picks each op's pack row, settles activation forms between
 //             producer and consumer, orders launches (barriers only where a
 //             launch reads or overwrites what an earlier one wrote)
@@ -26,36 +27,61 @@
 .equ OP_LAST_ROW,   8
 .equ OP_QUANT,      9
 
-// ---- one op call (OPA): the family fills it, ops_rec reads it ---------------
+// ---- one op call (OPA): the shared 304-byte record (OPLAYER-INTERFACE v2;
+// gpu/bm/ops/ops.inc on the oplayer branch). The program interpreter
+// (prog.s) fills it from a .opb op instruction; ops_rec reads it.
 .equ OPA_OP,        0       // u32 OP_*
-.equ OPA_WT,        4       // u32 W0's GGML type
-.equ OPA_W0,        8       // u64 W0: byte offset in the model file
-.equ OPA_W1,        16      // u64
-.equ OPA_W2,        24      // u64
-.equ OPA_M,         32      // u32 output columns
-.equ OPA_K,         36      // u32 input columns
-.equ OPA_ADD,       40      // u32 1: accumulate into A2
-.equ OPA_ROWS,      44      // u32 rows: 0 = the run's B, else this many (the head: 1)
-.equ OPA_A0,        48      // u32 activation handles A0 .. A3
-.equ OPA_A1,        52
-.equ OPA_A2,        56      // out
-.equ OPA_A3,        60
-.equ OPA_AUX,       64      // op parameters (below)
-.equ OPA_SIZE,      160
+.equ OPA_WT,        4       // u32 GGML type of W
+.equ OPA_W,         8       // u64 W: byte offset in the model file (the weights buffer)
+.equ OPA_WSTRIDE,   16      // u32 W row stride in bytes
+.equ OPA_M,         20      // u32 output columns (a stacked call: all its matrices' rows)
+.equ OPA_K,         24      // u32 input columns
+.equ OPA_ADD,       28      // u32 1: accumulate into OUT
+.equ OPA_IN,        32      // u32 activation handles (ops_act; 0: none)
+.equ OPA_IN2,       36
+.equ OPA_OUT,       40
+.equ OPA_LDY,       44      // u32 OUT row stride in elements (0: M)
+.equ OPA_AUX,       48      // op parameters (below)
+.equ OPA_IN_VA,     176     // runtime: the activations' arena offsets
+.equ OPA_IN2_VA,    184
+.equ OPA_OUT_VA,    192
+.equ OPA_FMT,       200     // runtime: the form this call leaves in OUT
+.equ OPA_WLAY,      204     // u32 weight layout (Metal: 1, the GGUF's own)
+.equ OPA_A3,        208     // u32 x 5: A3 .. A7
+.equ OPA_M0,        228     // u32 (Metal, in the record's pad) a stacked call: W's rows
+.equ OPA_A3_VA,     232
+.equ OPA_W1,        272     // u64 stacked: the second matrix
+.equ OPA_WT1,       280     // u32
+.equ OPA_M1,        284     // u32 its rows
+.equ OPA_W2,        288     // u64 the third
+.equ OPA_WT2,       296     // u32
+.equ OPA_ROWS,      300     // u32 rows of this call (the interpreter: B, or 1 in a head)
+.equ OPA_SIZE,      304
+.equ NO_ACT,        0xffffffff
 
-// AUX of ROPE_KV and ATTENTION (one layer's attention)
-.equ AX_QN,         64      // u64 q norm weights (file offset; 0: none)
-.equ AX_KN,         72      // u64 k norm weights
-.equ AX_KC,         80      // u64 this layer's K cache (arena offset)
-.equ AX_VC,         88      // u64 V cache
-.equ AX_NH,         96      // u32 query heads
-.equ AX_NKV,        100     // u32 kv heads
-.equ AX_HD,         104     // u32 head dim
-.equ AX_CTX,        108     // u32 cache rows per head
-.equ AX_THETA,      112     // f32 RoPE base
-.equ AX_EPS,        116     // f32 (NORM too)
-.equ AX_SCALE,      120     // f32 1/sqrt(head dim)
-.equ AX_FLAGS,      124     // u32 bit 0 q/k RMS norm, bit 1 f16 KV
+// AUX of ROPE_KV and ATTENTION
+.equ ATA_QNORM,     48      // u64 q norm weights (file offset)
+.equ ATA_KNORM,     56      // u64 k norm weights
+.equ ATA_KCACHE,    64      // u64 this layer's K cache (arena)
+.equ ATA_VCACHE,    72      // u64 V cache
+.equ ATA_COS,       80      // u64 Metal: the rope's theta (f32, low word); angles are
+.equ ATA_SIN,       88      //   computed in the kernels, no tables
+.equ ATA_NH,        96      // u32 query heads
+.equ ATA_NKV,       100     // u32 kv heads
+.equ ATA_HDIM,      104     // u32 head dim
+.equ ATA_KVSTRIDE,  108     // u32 bytes per kv head in the cache (positions = this / (hd * 2))
+.equ ATA_SCALE,     112     // f32
+.equ ATA_EPS,       116     // f32
+.equ ATA_FLAGS,     120     // u32 ATF_*
+.equ ATA_ROT,       124     // u32 rotary dims (0: head dim)
+.equ ATA_MAXSEQ,    152     // u32
+.equ ATF_QKNORM,    1
+.equ ATF_F16KV,     2
+// AUX of NORM
+.equ NRA_W,         48      // u64 weights (file offset)
+.equ NRA_EPS,       56      // f32
+.equ NRA_FLAGS,     60      // u32 NRF_*
+.equ NRF_LAST,      1       // only the last of the B rows
 
 // ---- activation forms (FMT_F32 shared; the rest are this backend's own) ----
 .equ FMT_F32,       1       // f32 rows
@@ -66,16 +92,18 @@
 .equ FMT_MROPE,     1024    // not written: q/k norm + RoPE, done by the attention
 
 // ---- activation table (opsrt.s): one record per handle ---------------------
-.equ AR_OFF,        0       // u64 arena offset
+.equ AR_OFF,        0       // u64 arena offset (of row 0, column AR_COL of the base)
 .equ AR_SSQ,        8       // u64 partial sums of squares of row 0 (arena)
 .equ AR_W,          16      // u64 MNORM weights (file offset)
-.equ AR_ROWB,       24      // u32 bytes per f32 row
+.equ AR_LD,         24      // u32 row stride in f32 elements (the base's row)
 .equ AR_FMT,        28      // u32 current form
 .equ AR_SRC,        32      // u32 MNORM / MSWI source; MADD: the handle of t
 .equ AR_SRC2,       36      // u32 MSWI: up
 .equ AR_NSS,        40      // u32 partial sums written for row 0 (0: none)
 .equ AR_EPS,        44      // f32 MNORM eps
-.equ AR_OPA,        48      // u64 MROPE: the deferred ROPE_KV call (a copy, below)
+.equ AR_OPA,        48      // u64 MROPE: the deferred ROPE_KV call (a copy)
+.equ AR_BASE,       56      // u32 the handle whose memory this is (itself, or a view's base)
+.equ AR_COL,        60      // u32 first column in the base's rows
 .equ AR_SIZE,       64
 .equ MAXACT,        32
 

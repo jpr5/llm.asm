@@ -139,6 +139,28 @@ die:
         mov     w0, #1
         bl      _exit
 
+// die2(x0 = message, x1 = what it is about): "error: message what"
+        .globl die2
+die2:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        mov     x19, x0
+        mov     x20, x1
+        mov     w0, #2
+        bl      ob_flush
+        LADR    x0, s_err
+        bl      ob_str
+        mov     x0, x19
+        bl      ob_str
+        mov     x0, x20
+        bl      ob_str
+        mov     w0, #10
+        bl      ob_ch
+        mov     w0, #2
+        bl      ob_flush
+        mov     w0, #1
+        bl      _exit
+
 // now_ns() -> x0 nanoseconds (CLOCK_UPTIME_RAW)
         .globl now_ns
 now_ns:

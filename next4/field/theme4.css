@@ -1,0 +1,152 @@
+/* /next4/field/ preview: a dark theme for next4, on top of /next4/site.css.
+   Light stays exactly as next4. Dark is the homepage's night: the page is the
+   field's own ground (#13131c), so the hero's field and the page are one
+   surface, with the gold-to-blue lanes the only colour in it besides ember.
+
+   It comes on with the system (prefers-color-scheme: dark) unless the nav's
+   switch has saved "light", or with the switch (data-theme="dark" on <html>).
+   The two dark blocks below set the same tokens and must stay in step; the
+   rules after them only read tokens, so they are written once. */
+
+:root {
+  color-scheme: light;
+  /* tokens next4 writes as literals, named here so dark can change them */
+  --card: oklch(1 0 0);
+  --card-edge: oklch(0.235 0.035 280 / 0.42);
+  --top-bg: oklch(0.985 0.004 275 / 0.94);
+  --top-bg-blur: oklch(0.985 0.004 275 / 0.86);
+  --btn: var(--ember);
+  --btn-hover: var(--ember-deep);
+  --figure: var(--ember);
+  --figure-deep: var(--ember-deep);
+  --code-bg: var(--night);
+  --code-edge: transparent;
+  --why-bg: var(--night);
+  --why-edge: transparent;
+  --ok-fill: oklch(0.5 0.12 155);
+  --ok-text: oklch(0.42 0.11 155);
+  --row-mark: oklch(0.54 0.165 38 / 0.07);
+  --bar-1: oklch(0.8 0.02 280);
+  --bar-2: oklch(0.86 0.016 280);
+  --shadow: oklch(0.2 0.03 285 / 0.35);
+  --logo-light: block;
+  --logo-dark: none;
+  --field-look: light;
+  --field-grid: none;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --paper: #13131c;
+    --band: #191823;
+    --ink: oklch(0.94 0.012 300);
+    --graphite: oklch(0.75 0.02 290);
+    --ember: oklch(0.72 0.15 52);
+    --ember-deep: oklch(0.78 0.13 58);
+    --indigo: oklch(0.8 0.1 285);
+    --line: oklch(0.94 0.012 300 / 0.13);
+    --line-strong: oklch(0.94 0.012 300 / 0.27);
+    --card: #1c1a27;
+    --card-edge: oklch(0.94 0.012 300 / 0.36);
+    --top-bg: rgb(19 19 28 / 0.94);
+    --top-bg-blur: rgb(19 19 28 / 0.8);
+    --btn: oklch(0.54 0.165 38);
+    --btn-hover: oklch(0.49 0.155 38);
+    --figure: oklch(0.74 0.15 52);
+    --figure-deep: oklch(0.78 0.13 58);
+    --code-bg: #211d2d;
+    --code-edge: oklch(1 0 0 / 0.08);
+    --why-bg: #0d0d14;
+    --why-edge: oklch(1 0 0 / 0.08);
+    --ok-fill: oklch(0.6 0.13 155);
+    --ok-text: oklch(0.8 0.13 155);
+    --row-mark: oklch(0.72 0.15 52 / 0.12);
+    --bar-1: oklch(0.38 0.03 290);
+    --bar-2: oklch(0.31 0.025 290);
+    --shadow: oklch(0 0 0 / 0.6);
+    --logo-light: none;
+    --logo-dark: block;
+    --field-look: dark;
+    --field-grid: block;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #13131c;
+  --band: #191823;
+  --ink: oklch(0.94 0.012 300);
+  --graphite: oklch(0.75 0.02 290);
+  --ember: oklch(0.72 0.15 52);
+  --ember-deep: oklch(0.78 0.13 58);
+  --indigo: oklch(0.8 0.1 285);
+  --line: oklch(0.94 0.012 300 / 0.13);
+  --line-strong: oklch(0.94 0.012 300 / 0.27);
+  --card: #1c1a27;
+  --card-edge: oklch(0.94 0.012 300 / 0.36);
+  --top-bg: rgb(19 19 28 / 0.94);
+  --top-bg-blur: rgb(19 19 28 / 0.8);
+  --btn: oklch(0.54 0.165 38);
+  --btn-hover: oklch(0.49 0.155 38);
+  --figure: oklch(0.74 0.15 52);
+  --figure-deep: oklch(0.78 0.13 58);
+  --code-bg: #211d2d;
+  --code-edge: oklch(1 0 0 / 0.08);
+  --why-bg: #0d0d14;
+  --why-edge: oklch(1 0 0 / 0.08);
+  --ok-fill: oklch(0.6 0.13 155);
+  --ok-text: oklch(0.8 0.13 155);
+  --row-mark: oklch(0.72 0.15 52 / 0.12);
+  --bar-1: oklch(0.38 0.03 290);
+  --bar-2: oklch(0.31 0.025 290);
+  --shadow: oklch(0 0 0 / 0.6);
+  --logo-light: none;
+  --logo-dark: block;
+  --field-look: dark;
+  --field-grid: block;
+}
+
+/* next4's literals, now read from the tokens */
+.top { background: var(--top-bg); }
+@supports (backdrop-filter: blur(1px)) { .top { background: var(--top-bg-blur); } }
+.logo-light { display: var(--logo-light); }
+.logo-dark { display: var(--logo-dark); }
+.btn-primary { background: var(--btn); }
+.btn-primary:hover { background: var(--btn-hover); }
+.cmd { background: var(--code-bg); box-shadow: inset 0 0 0 1px var(--code-edge); }
+.audit { --ok: var(--ok-fill); --ok-deep: var(--ok-text); }
+.audit-box { background: var(--card); border-color: var(--card-edge); }
+.figure-num { color: var(--figure); }
+.bar-row-tie .bar-total { color: var(--figure-deep); }
+.hashes tbody tr:first-child { background: var(--row-mark); }
+.bar-big span { background: var(--bar-2); }
+.bar-big span:first-child { background: var(--bar-1); }
+.why { background: var(--why-bg); box-shadow: inset 0 1px 0 var(--why-edge), inset 0 -1px 0 var(--why-edge); }
+@media (max-width: 1199px) {
+  .nav-menu[open] ul { box-shadow: 0 18px 40px -18px var(--shadow); }
+}
+
+/* the theme switch: a small round button at the end of the nav. Its circle is
+   half filled, the usual mark for light and dark; pressed means dark. */
+.top-end { display: flex; align-items: center; gap: clamp(0.8rem, 0.4rem + 1vw, 1.4rem); }
+.theme-switch {
+  flex: none; display: inline-grid; place-items: center; padding: 0;
+  color: var(--graphite); background: transparent; border: 1px solid var(--line-strong); border-radius: 50%; cursor: pointer;
+  transition: color 0.2s var(--ease), border-color 0.2s var(--ease);
+}
+.theme-switch[hidden] { display: none; }
+.theme-switch svg { width: 1.05rem; height: 1.05rem; transition: transform 0.4s var(--ease); }
+.theme-switch:hover { color: var(--ink); border-color: var(--ink); }
+.theme-switch[aria-pressed="true"] svg { transform: rotate(180deg); }
+@media (prefers-reduced-motion: reduce) { .theme-switch svg { transition: none; } }
+/* beside the Menu button it matches its height; beside the full row of links
+   (next4 opens the menu into one row from 1200px) it is a little smaller */
+.theme-switch { width: 2.75rem; height: 2.75rem; }
+@media (min-width: 1200px) {
+  .theme-switch { width: 2.4rem; height: 2.4rem; }
+  /* the switch needs about 3.5rem of the row: the links keep next4's
+     1200-1299px spacing at every width, and the long name stays out */
+  .nav-menu > ul { gap: 1.15rem; }
+  .nav-menu .nav-split { margin-left: 0.3rem; padding-left: 1.15rem; }
+  .brand-long { display: none; }
+}

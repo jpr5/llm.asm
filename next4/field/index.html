@@ -1,0 +1,514 @@
+<!doctype html>
+<html lang="en">
+<!-- impeccable-disable em-dash-overuse -- every "--" on this page is a command-line flag inside <code>; the prose has no em dashes -->
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>[Field preview] TIE, the Trusted Inference Engine: AI built to pass security review</title>
+<meta name="robots" content="noindex, nofollow">
+<meta name="description" content="TIE runs open models in a stack built to get through security and compliance review: small enough to read line by line, no operating system, externally audited, and the same answer every time. On servers you already have, with no per-token bill.">
+<meta name="theme-color" content="#f9fafd" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#13131c" media="(prefers-color-scheme: dark)">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="/brand/apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Martian+Mono:wght@400;500&family=Schibsted+Grotesk:wght@400..800&display=swap" rel="stylesheet">
+<script src="/next4/field/theme4.js"></script>
+<link rel="stylesheet" href="/next4/site.css?v=3">
+<link rel="stylesheet" href="/next4/field/theme4.css">
+<link rel="stylesheet" href="/next4/field/field4.css">
+<script src="/next4/site.js?v=3" defer></script>
+<script src="/next4/field/field4.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <div class="wrap top-row">
+    <a class="brand" href="/next4/field/" aria-label="TIE, Trusted Inference Engine, home">
+      <img class="logo-light" src="/brand/tie-color-light.svg" width="26" height="32" alt="">
+      <img class="logo-dark" src="/brand/tie-color-dark.svg" width="26" height="32" alt="">
+      <span class="brand-name">TIE</span>
+      <span class="brand-long">Trusted Inference Engine</span>
+    </a>
+    <div class="top-end">
+    <nav class="nav" aria-label="Main">
+      <details class="nav-menu">
+        <summary>Menu</summary>
+        <ul>
+          <li><a href="#trust">Security</a></li>
+          <li><a href="#review">Security review</a></li>
+          <li><a href="#proof">Same answer</a></li>
+          <li><a href="#pays">Where it pays</a></li>
+          <li><a href="#speed">Speed</a></li>
+          <li><a href="#roadmap">Roadmap</a></li>
+          <li><a href="#start">Start</a></li>
+          <li class="nav-out nav-split"><a href="/models/">Models</a></li>
+          <li class="nav-out"><a href="/how-llms-work/">How LLMs work</a></li>
+          <li class="nav-out"><a href="https://github.com/jpr5/llm.asm">GitHub</a></li>
+        </ul>
+      </details>
+    </nav>
+    <button class="theme-switch" type="button" aria-pressed="false" hidden><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.75a6.25 6.25 0 0 1 0 12.5z" fill="currentColor"/></svg><span class="sr">Dark theme</span></button>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+
+<section class="hero hero-floor" aria-labelledby="h-hero">
+  <div class="wrap hero-grid">
+    <div class="hero-copy">
+      <h1 id="h-hero">AI built to pass security&nbsp;review.</h1>
+      <p class="lede">TIE runs open models in a stack small enough for your security team to read line by line, with no operating system to secure. It's externally audited, gives the same answer every time, and runs on servers you already have, with no per&#8209;token bill.</p>
+      <p class="actions">
+        <a class="btn btn-primary" href="mailto:security@trustedinference.ai?subject=Security%20review%20of%20TIE">Talk to us about a security review</a>
+        <a class="btn btn-quiet" href="#proof">See how it's checked</a>
+      </p>
+    </div>
+
+    <div class="field hero-ground" data-field="ground" data-field-narrow="ground-narrow" data-field-narrow-max="999" data-field-skip=".audit, .hero-copy h1, .hero-copy p" aria-hidden="true"><canvas></canvas></div>
+
+    <figure class="audit" aria-labelledby="audit-cap">
+      <svg class="fp-defs" aria-hidden="true" focusable="false">
+        <symbol id="fp-mark" viewBox="0 0 64 16"><path fill="currentColor" d="M.75 2h2.5v12h-2.5zM4.75 2h2.5v12h-2.5zM8.75 4h2.5v8h-2.5zM12.75 0h2.5v16h-2.5zM16.75 6h2.5v4h-2.5zM20.75 4h2.5v8h-2.5zM24.75 0h2.5v16h-2.5zM28.75 0h2.5v16h-2.5zM32.75 6h2.5v4h-2.5zM36.75 0h2.5v16h-2.5zM40.75 0h2.5v16h-2.5zM44.75 6h2.5v4h-2.5zM48.75 2h2.5v12h-2.5zM52.75 4h2.5v8h-2.5zM56.75 0h2.5v16h-2.5zM60.75 2h2.5v12h-2.5z"/></symbol>
+      </svg>
+      <div class="audit-box">
+        <p class="audit-edge">Your network</p>
+        <fieldset class="domains" hidden>
+          <legend class="sr">Example</legend>
+          <label><input type="radio" name="domain" value="banking" checked><span>Banking</span></label>
+          <label><input type="radio" name="domain" value="insurance"><span>Insurance</span></label>
+          <label><input type="radio" name="domain" value="healthcare"><span>Healthcare</span></label>
+          <label><input type="radio" name="domain" value="legal"><span>Legal</span></label>
+        </fieldset>
+        <div class="audit-head">
+          <p class="audit-when"><span class="audit-kind">Transaction</span>, June 12, 2026, 9:14 a.m. Pacific</p>
+          <button class="replay" type="button" hidden><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M13.2 8.6A5.3 5.3 0 1 1 11.6 4.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M12.6 1.4v3.5H9.1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="replay-text">Replay</span></button>
+        </div>
+        <p class="audit-ticket">Wire of $48,200 to a new overseas account, three minutes after a password reset.</p>
+        <div class="runs-head" aria-hidden="true"><span>Machine</span><span>Answer</span><span>Fingerprint of the answer</span></div>
+        <ol class="runs" aria-label="The original decision, then the same case replayed on three machines">
+          <li class="run run-first">
+            <span class="r-m"><strong>Intel server</strong> <span>June 12, original</span></span>
+            <span class="r-ans"><span class="sr">Answer: </span><b>Hold for review</b></span>
+            <span class="r-fp"><svg viewBox="0 0 64 16" aria-hidden="true" focusable="false"><use href="#fp-mark"/></svg><code><span class="sr">Fingerprint: </span><span class="fp-hex">a71f 3c9e</span></code></span>
+          </li>
+          <li class="run again pre">
+            <span class="r-m"><strong>Intel server</strong> <span>Today</span></span>
+            <span class="r-ans"><span class="sr">Answer: </span><b>Hold for review</b></span>
+            <span class="r-fp"><svg viewBox="0 0 64 16" aria-hidden="true" focusable="false"><use href="#fp-mark"/></svg><code><span class="sr">Fingerprint: </span><span class="fp-hex">a71f 3c9e</span></code></span>
+            <span class="r-ok"><span class="sr">Identical</span></span>
+          </li>
+          <li class="run again pre">
+            <span class="r-m"><strong>AMD server</strong> <span>Today</span></span>
+            <span class="r-ans"><span class="sr">Answer: </span><b>Hold for review</b></span>
+            <span class="r-fp"><svg viewBox="0 0 64 16" aria-hidden="true" focusable="false"><use href="#fp-mark"/></svg><code><span class="sr">Fingerprint: </span><span class="fp-hex">a71f 3c9e</span></code></span>
+            <span class="r-ok"><span class="sr">Identical</span></span>
+          </li>
+          <li class="run again pre">
+            <span class="r-m"><strong>ARM server</strong> <span>Today</span></span>
+            <span class="r-ans"><span class="sr">Answer: </span><b>Hold for review</b></span>
+            <span class="r-fp"><svg viewBox="0 0 64 16" aria-hidden="true" focusable="false"><use href="#fp-mark"/></svg><code><span class="sr">Fingerprint: </span><span class="fp-hex">a71f 3c9e</span></code></span>
+            <span class="r-ok"><span class="sr">Identical</span></span>
+          </li>
+        </ol>
+        <p class="verdict pre" role="status">Identical on every machine. Replayable for any audit.</p>
+        <dl class="locks">
+          <div><dt>Shell or SSH access</dt><dd>None</dd></div>
+          <div><dt>Audited stack</dt><dd>Under 50,000 lines</dd></div>
+          <div><dt>Model verified</dt><dd>Qwen3-4B</dd></div>
+        </dl>
+        <p class="audit-out">Sent outside your network: <strong>0 bytes</strong></p>
+      </div>
+      <figcaption id="audit-cap">In exact mode, real replays match byte for byte on Intel, AMD and ARM servers.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="scale" aria-labelledby="h-scale">
+  <div class="wrap">
+    <h2 id="h-scale">What your security team has to review</h2>
+    <figure class="bars" aria-labelledby="bars-cap">
+      <div class="bar-row">
+        <p class="bar-name">A typical self&#8209;hosted model server</p>
+        <div class="bar-track">
+          <div class="bar bar-big"><span>Linux kernel</span><span>C library</span><span>GPU drivers</span><span>Python</span><span>AI framework</span><span>Packages</span></div>
+        </div>
+        <p class="bar-total">Over 40 million lines</p>
+      </div>
+      <div class="bar-row bar-row-tie">
+        <p class="bar-name">TIE, everything included</p>
+        <div class="bar-track">
+          <div class="bar bar-small"></div>
+        </div>
+        <p class="bar-total">Under 50,000 lines</p>
+      </div>
+      <figcaption id="bars-cap">Everything between the cloud's firmware and the model. Only the two totals are to scale; the layers inside the long bar are not.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section id="why" class="why" aria-labelledby="h-why">
+  <div class="wrap">
+    <h2 id="h-why">Small open models already cut the token bill. TIE is the best place to run them.</h2>
+    <div class="why-grid">
+      <div class="why-item">
+        <h3>A stack your security team can approve</h3>
+        <p>No operating system, no GPU drivers, under 50,000 lines, and externally audited. That matters when the data is regulated. <a href="#trust">What's in it</a></p>
+      </div>
+      <div class="why-item">
+        <h3>The same answer on any hardware</h3>
+        <p>Change machines without re-validating, and replay any past decision for an auditor. <a href="#proof">How it's checked</a></p>
+      </div>
+      <div class="why-item">
+        <h3>Runs on the servers you already have</h3>
+        <p>No GPU required: TIE runs on servers you already own and have already approved, even on-premises or air-gapped. On AWS Graviton it reads prompts 1.2 to 3.4 times as fast as llama.cpp, so the same work takes fewer servers. GPU support is coming for teams that want it. <a href="#speed">The numbers</a></p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="trust" aria-labelledby="h-trust">
+  <div class="wrap split">
+    <div class="prose">
+      <h2 id="h-trust">A security surface small enough to audit</h2>
+      <p>The whole image, the AI engine plus everything it needs to boot and reach the network, is under 50,000 lines. One person can read it, line by line.</p>
+      <p class="audited">Externally audited for security hardening.</p>
+    </div>
+    <dl class="claims">
+      <dt>Nothing to log into</dt>
+      <dd>No operating system, no shell, no remote login, no second program running. You update it by replacing the image.</dd>
+      <dt>Your data stays put</dt>
+      <dd>No outside service is involved. Prompts and answers stay on your machines, and the server works with no internet connection at all.</dd>
+      <dt>Proof of what's running</dt>
+      <dd>On cloud machines that keep memory encrypted even from the provider, TIE proves which model and code it is running. Checked on AWS, Azure and Google Cloud.</dd>
+    </dl>
+  </div>
+</section>
+
+<section id="review" class="band" aria-labelledby="h-review">
+  <div class="wrap split split-review">
+    <div class="prose">
+      <h2 id="h-review">Going through security review</h2>
+      <p>What your infosec team can check today, on this site and in the source. For anything else they need, talk to us.</p>
+      <p class="actions">
+        <a class="btn btn-primary" href="mailto:security@trustedinference.ai?subject=Security%20review%20of%20TIE">Talk to us</a>
+      </p>
+      <p class="review-mail">Or write to <a href="mailto:security@trustedinference.ai?subject=Security%20review%20of%20TIE">security@trustedinference.ai</a>.</p>
+    </div>
+    <dl class="checks">
+      <dt>The full source</dt>
+      <dd>TIE is open source under the MIT license. Every line that runs is on GitHub to read. <a href="https://github.com/jpr5/llm.asm">The source</a></dd>
+      <dt>How much there is</dt>
+      <dd>Under 50,000 lines for the whole image: the AI engine plus everything it needs to boot and reach the network. Your team can count them in the source.</dd>
+      <dt>The external audit</dt>
+      <dd>TIE has been externally audited for security hardening. Talk to us for the details.</dd>
+      <dt>Proof at run time</dt>
+      <dd>On cloud machines that keep memory encrypted even from the provider, your team can check which model and code TIE is running while it runs. Checked on AWS, Azure and Google Cloud.</dd>
+      <dt>Replay</dt>
+      <dd>In exact mode, the same input gives the same answer, byte for byte, on Intel, AMD and ARM. Every check is published with how it was run, so your team can repeat it. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/VERIFICATION.md">Every check</a></dd>
+      <dt>Signed releases</dt>
+      <dd>Each release's image is published on GitHub with its checksum and signature.</dd>
+    </dl>
+  </div>
+</section>
+
+<section id="proof" aria-labelledby="h-proof">
+  <div class="wrap split split-wide">
+    <div class="prose">
+      <h2 id="h-proof">Same question, same answer. Across every chip, every time.</h2>
+      <p>The vast majority of model servers can't promise that. Their answers shift with the hardware and with how requests are batched together, even with randomness turned off. Move to cheaper servers and the testing starts over; a decision disputed months later can't be reproduced.</p>
+      <p>TIE's exact mode gives byte-identical output on ARM, Intel and AMD alike. Keep the model file and the input, and any past answer replays exactly: for an auditor, for a dispute, or after a move to new hardware, with nothing to re-validate.</p>
+      <p>Exact mode is one switch, on any image. Without it, TIE uses a faster mode on newer chips, whose answers can differ from exact mode's.</p>
+    </div>
+    <div>
+      <div class="table-scroll">
+        <table class="hashes">
+          <caption>The fingerprint of each model's raw output in exact mode. Every ARM, Intel and AMD machine we ran it on gave the same one.</caption>
+          <thead><tr><th scope="col">Model file</th><th scope="col">Weights</th><th scope="col">Fingerprint (md5)</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Qwen3-0.6B</th><td>8-bit</td><td><code>41844d28</code></td></tr>
+            <tr><th scope="row">Qwen3-1.7B</th><td>8-bit</td><td><code>40b9b2b0</code></td></tr>
+            <tr><th scope="row">Qwen3-1.7B</th><td>4-bit</td><td><code>3d6ee86f</code></td></tr>
+            <tr><th scope="row">Mistral-7B-Instruct</th><td>4-bit</td><td><code>cb1dcec6</code></td></tr>
+            <tr><th scope="row">Qwen3-8B</th><td>8-bit</td><td><code>5b90e1be</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="small">A longer run gave one fingerprint across 48 runs on five different kinds of chip, an Apple laptop among them: <code class="hash">ca255f4897e95bc184049598898c36f7</code>. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/VERIFICATION.md">Every check, with how it was run</a></p>
+    </div>
+  </div>
+</section>
+
+<section id="pays" class="band" aria-labelledby="h-pays">
+  <div class="wrap">
+    <h2 id="h-pays">Where it pays off</h2>
+    <p class="intro">Two kinds of team get the most from TIE: those paying a per-token bill for work a small open model can do, and those whose data can't leave at all.</p>
+    <div class="paths">
+      <article class="path path-bill" aria-labelledby="h-bill">
+        <h3 id="h-bill">Cutting a token bill</h3>
+        <p class="path-lede">A hosted API charges for every token, so the bill grows with every ticket, document and alert. Move the high-volume, narrow jobs to TIE and they run at a fixed cost on servers you already pay for. No meter.</p>
+        <ul class="path-jobs" aria-label="Jobs that fit">
+          <li>Routing support tickets</li>
+          <li>Classifying messages and documents</li>
+          <li>Pulling fields out of forms</li>
+          <li>Triaging alerts</li>
+          <li>Embeddings and reranking for search</li>
+        </ul>
+        <div class="path-figure">
+          <p class="figure-line"><span class="figure-num">25,000</span> <span class="figure-text">support tickets a day, sorted on a server you already pay for.</span></p>
+          <p class="figure-note">99 in 100 reached the right team in our test, right out of the box, <em>with no tuning</em>. Renting a server just for this would cost about $8 a day, and no ticket leaves your network.</p>
+        </div>
+        <dl class="path-points">
+          <dt>Fewer machines than llama.cpp</dt>
+          <dd>Jobs like these are mostly reading, and TIE reads prompts 1.2 to 3.4 times as fast as llama.cpp on AWS Graviton. <a href="#speed">The numbers</a></dd>
+          <dt>Frontier models keep the open-ended work</dt>
+          <dd>Chat, coding and long reasoning stay where they are. TIE takes the steady, repetitive jobs underneath.</dd>
+        </dl>
+      </article>
+      <article class="path path-keep" aria-labelledby="h-keep">
+        <h3 id="h-keep">Data that can't leave</h3>
+        <p class="path-lede">In insurance, healthcare and finance, prompts and records often have to stay inside. TIE brings the model to the data.</p>
+        <dl class="path-points">
+          <dt>No GPU required</dt>
+          <dd>It runs on the servers you already have and have already approved, on-premises or air-gapped, with no internet connection needed. GPU support is on the way for teams that want it. <a href="#roadmap">Roadmap</a></dd>
+          <dt>A stack your security team can approve</dt>
+          <dd>Under 50,000 lines, no operating system, nothing to log into, externally audited. <a href="#trust">What's in it</a></dd>
+          <dt>Replay for audit</dt>
+          <dd>Any past decision reproduces exactly, months later, for an auditor or a dispute. <a href="#proof">How it's checked</a></dd>
+          <dt>Proof of what's running</dt>
+          <dd>On encrypted cloud machines, TIE proves which model is answering.</dd>
+        </dl>
+      </article>
+    </div>
+    <div class="split capacity">
+      <div>
+        <h3 class="capacity-head">The capacity is already on your bill.</h3>
+        <p>Most cloud servers sit mostly idle. TIE runs on capacity you've already bought: as a container beside your other workloads, or as a small server of its own. No per-token bill, and no new hardware.</p>
+      </div>
+      <ul class="ruled facts">
+        <li><strong>8%</strong> <span>average CPU use across Kubernetes clusters on AWS, Google Cloud and Azure, with 69% of CPU overprovisioned. <cite>Cast AI, 2026 State of Kubernetes Optimization Report</cite></span></li>
+        <li><strong>Under a quarter</strong> <span>of the CPU they request is what most workloads use. <cite>Datadog, 2025</cite></span></li>
+        <li><strong>29%</strong> <span>of cloud spend is wasted, by companies' own estimate. <cite>Flexera, 2026 State of the Cloud</cite></span></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="speed" aria-labelledby="h-speed">
+  <div class="wrap">
+    <h2 id="h-speed">Faster than llama.cpp on the same hardware</h2>
+    <p class="intro">Measured against llama.cpp, the usual open-source choice, on the same machines with the same model files. On AWS Graviton, TIE is level or faster at nearly everything we measured. On AMD and Intel it reads prompts faster.</p>
+    <figure class="ranges" aria-labelledby="ranges-cap">
+      <div class="ranges-axis" aria-hidden="true">
+        <span style="--x:1">1×</span><span style="--x:2">2×</span><span style="--x:3">3×</span>
+      </div>
+      <ul class="ranges-rows">
+        <li style="--lo:1.0;--hi:1.6"><p class="r-label">Writing text <span>AWS Graviton, small and mid-size models</span></p><div class="r-track" role="img" aria-label="1.0 to 1.6 times llama.cpp"><i></i></div><p class="r-val">1.0–1.6×</p></li>
+        <li style="--lo:1.02;--hi:1.82"><p class="r-label">Writing after a long prompt <span>the same machines and models</span></p><div class="r-track" role="img" aria-label="2 to 82 percent faster"><i></i></div><p class="r-val">2–82% faster</p></li>
+        <li style="--lo:1.22;--hi:1.31"><p class="r-label">Sixteen requests at once <span>AWS Graviton</span></p><div class="r-track" role="img" aria-label="22 to 31 percent faster"><i></i></div><p class="r-val">22–31% faster</p></li>
+        <li style="--lo:1.2;--hi:3.4"><p class="r-label">Reading the prompt on ARM <span>AWS Graviton</span></p><div class="r-track" role="img" aria-label="1.2 to 3.4 times llama.cpp"><i></i></div><p class="r-val">1.2–3.4×</p></li>
+        <li style="--lo:1.2;--hi:1.9"><p class="r-label">Reading the prompt on AMD <span>AMD EPYC servers</span></p><div class="r-track" role="img" aria-label="1.2 to 1.9 times llama.cpp"><i></i></div><p class="r-val">1.2–1.9×</p></li>
+        <li style="--lo:1.0;--hi:1.6"><p class="r-label">Reading the prompt on Intel <span>writing is about level</span></p><div class="r-track" role="img" aria-label="1.0 to 1.6 times llama.cpp"><i></i></div><p class="r-val">1.0–1.6×</p></li>
+      </ul>
+      <figcaption id="ranges-cap">TIE's speed as a multiple of llama.cpp's on the same machine. Each bar spans the range across what we measured; the line at 1× is llama.cpp.</figcaption>
+    </figure>
+    <ul class="ruled side-facts">
+      <li><strong>About 20 seconds</strong> <span>from a cold start to the first answer, under half the time compared to a typical Linux stack.</span></li>
+      <li><strong>Same quality</strong> <span>Faster without worse answers: quality matches llama.cpp's.</span></li>
+    </ul>
+    <p class="more"><a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md">Every benchmark, with machines and commands</a></p>
+  </div>
+</section>
+
+<section id="uses" class="band" aria-labelledby="h-uses">
+  <div class="wrap split split-uses">
+    <div>
+      <h2 id="h-uses">Built for steady, repeatable work</h2>
+      <ul class="jobs">
+        <li><strong>Route tickets.</strong> Send the ticket and your list of queues: every queue gets a score in one pass, and no answer falls outside the list. In our test of 500 tickets, 99 in 100 reached the right queue.</li>
+        <li><strong>Read documents that can't leave.</strong> Pull the fields out of invoices, claims and intake forms on your own servers.</li>
+        <li><strong>Search your own pages.</strong> Embeddings and reranking in place, matching the original models' results almost exactly, and made 2.3 to 2.7 times as fast as llama.cpp on AWS Graviton.</li>
+        <li><strong>Sort alerts and phishing.</strong> Score logs and reported mail inside your network, urgent first.</li>
+        <li><strong>Approve a decision once.</strong> Exact mode replays any past answer, so testing carries over to new hardware.</li>
+      </ul>
+    </div>
+    <aside class="else" aria-labelledby="h-else">
+      <h3 id="h-else">Pick something else if</h3>
+      <ul>
+        <li>The work is open-ended: chat, coding, long reasoning. Frontier models are the right choice there.</li>
+        <li>You have GPUs to use today, a Mac's included. llama.cpp or a GPU server will be faster until TIE's GPU support ships. <a href="#roadmap">Roadmap</a></li>
+        <li>You need a big model, or a family TIE doesn't run yet.</li>
+        <li>Your data can leave, your volume is low and you have no server to run it on. A hosted API is simpler then.</li>
+        <li>You want the largest community and tooling. That's llama.cpp.</li>
+      </ul>
+    </aside>
+  </div>
+</section>
+
+<section id="roadmap" aria-labelledby="h-roadmap">
+  <div class="wrap">
+    <h2 id="h-roadmap">Roadmap</h2>
+    <p class="intro">What runs today, and what comes next, in the order we're building it. Need something that isn't here? <a href="https://github.com/jpr5/llm.asm/issues/new">Ask for it on GitHub</a>.</p>
+    <div class="road">
+      <div>
+        <h3>Ships today</h3>
+        <ul class="ruled road-today">
+          <li><strong>Any CPU you have</strong> <span>x86-64 and Arm64. A container for Docker, Helm or any Linux host, and on a Mac or Windows PC through Docker. Images with no operating system on AWS, Azure and Google Cloud.</span></li>
+          <li><strong>Exact mode</strong> <span>The same answer on every chip, every time.</span></li>
+          <li><strong>Faster than llama.cpp</strong> <span>Overall, on the same CPU. <a href="#speed">The numbers</a></span></li>
+        </ul>
+      </div>
+      <div>
+        <h3>Coming next, in this order</h3>
+        <ol class="road-queue">
+          <li class="soon"><strong>NVIDIA GPUs in the cloud</strong> <span>AWS first (verified, about to be published), then Google Cloud and Azure.</span></li>
+          <li><strong>NVIDIA GPUs in containers</strong> <span>On your own Linux hosts and on Kubernetes.</span></li>
+          <li><strong>Apple Silicon GPUs</strong> <span>A native macOS app.</span></li>
+          <li><strong>More models and exact mode on GPU</strong></li>
+        </ol>
+        <p class="road-after"><strong>Help wanted:</strong> NVIDIA on Windows. <strong>Later:</strong> NVIDIA Blackwell.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="start" class="band" aria-labelledby="h-start">
+  <div class="wrap">
+    <h2 id="h-start">Live in minutes</h2>
+    <p class="intro">For your developers. TIE speaks the OpenAI API, so code and SDKs you already have only need a new base URL. Pick a model and paste the line: a server answers on port 8080.</p>
+    <div class="console">
+      <div class="console-controls">
+        <label for="model">Model</label>
+        <select id="model">
+          <option value="server-qwen3-4b-q4_k_m" selected>Qwen3-4B, chat</option>
+          <option value="server-qwen3-0.6b">Qwen3-0.6B, chat</option>
+          <option value="server-qwen3-1.7b">Qwen3-1.7B, chat</option>
+          <option value="server-qwen3.5-2b">Qwen3.5-2B, chat</option>
+          <option value="server-qwen2.5-0.5b-instruct">Qwen2.5-0.5B, chat</option>
+          <option value="server-granite-3.1-2b-instruct">Granite-3.1-2B, chat</option>
+          <option value="server-phi-4-mini-instruct">Phi-4-mini, chat</option>
+          <option value="server-mistral-7b-instruct-v0.3">Mistral-7B, chat</option>
+          <option value="server-gemma-4-12b-it-q4_k_m">Gemma-4-12B, chat (7 GB download)</option>
+          <option value="server-gemma-4-e2b-it">Gemma-4-E2B, chat (5 GB download)</option>
+          <option value="server-gemma-4-e4b-it">Gemma-4-E4B, chat (8 GB download)</option>
+          <option value="server-granite-4.0-h-micro">Granite-4.0-H-micro, chat</option>
+          <option value="server-granite-4.1-3b-q4_k_m">Granite-4.1-3B, chat</option>
+          <option value="server-granite-4.2-3b-q4_k_m">Granite-4.2-3B, chat</option>
+          <option value="server-nemotron-3-nano-4b-q4_k_m">Nemotron-3-Nano-4B, chat</option>
+          <option value="server-gpt-oss-20b-mxfp4" data-flags="-v tie-models:/models">gpt-oss-20b, reasoning (12 GB download)</option>
+          <option value="server-qwen3.6-35b-a3b-ud-q4_k_m" data-flags="-v tie-models:/models">Qwen3.6-35B-A3B, chat (22 GB download)</option>
+          <option value="server-kev-4b">Kev-4B, decisions</option>
+          <option value="server-qwen3-embedding-0.6b">Qwen3-Embedding, vectors</option>
+          <option value="server-qwen3-reranker-0.6b">Qwen3-Reranker, ranking</option>
+        </select>
+        <label class="check"><input type="checkbox" id="exact"> Exact mode</label>
+      </div>
+      <div class="cmd">
+        <pre tabindex="0"><code id="run-cmd">docker run --rm -p 8080:8080 ghcr.io/jpr5/tie:server-qwen3-4b-q4_k_m</code></pre>
+        <button class="copy" type="button" data-copy="run-cmd">Copy</button>
+      </div>
+      <div class="cmd cmd-second">
+        <pre tabindex="0"><code id="ask-cmd">curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"messages":[{"role":"user","content":"What is 2+2?"}],"max_tokens":32}'</code></pre>
+        <button class="copy" type="button" data-copy="ask-cmd">Copy</button>
+      </div>
+      <p class="console-note">Then point any OpenAI client at <code>http://localhost:8080/v1</code>. MIT licensed.</p>
+    </div>
+
+
+    <div class="cloud" id="cloud">
+      <h3>Or boot the image on a cloud, with no operating system</h3>
+      <p class="cloud-intro">Public images for ARM64 and x86-64 on AWS, Azure and Google Cloud, kept for the ten newest releases. The commands find the newest release by name, so they keep working as releases ship. The image reads its token from <code>TIE_TOKEN</code> in the user data and refuses every <code>/v1/</code> request without one.</p>
+      <div class="cloud-tabs" role="tablist" aria-label="Cloud">
+        <button type="button" role="tab" id="tab-aws" aria-controls="pane-aws" aria-selected="true">AWS</button>
+        <button type="button" role="tab" id="tab-azure" aria-controls="pane-azure" aria-selected="false" tabindex="-1">Azure</button>
+        <button type="button" role="tab" id="tab-gcp" aria-controls="pane-gcp" aria-selected="false" tabindex="-1">Google Cloud</button>
+      </div>
+      <div class="cloud-pane" role="tabpanel" id="pane-aws" aria-labelledby="tab-aws">
+        <div class="cmd">
+          <pre tabindex="0"><code id="aws-cmd">AMI=$(aws ec2 describe-images --region us-west-2 --owners 035136508051 \
+  --filters 'Name=name,Values=tie-qwen3-4b-q4_k_m-v*-arm64' \
+  --query 'sort_by(Images,&amp;CreationDate)[-1].ImageId' --output text)
+TOKEN=$(openssl rand -hex 24); echo "TIE_TOKEN=$TOKEN" &gt; ud.txt
+aws ec2 run-instances --region us-west-2 --image-id $AMI \
+  --instance-type c7g.xlarge --user-data file://ud.txt \
+  --metadata-options HttpTokens=required,HttpEndpoint=enabled \
+  --security-group-ids sg-XXXXXXXX --subnet-id subnet-XXXXXXXX</code></pre>
+          <button class="copy" type="button" data-copy="aws-cmd">Copy</button>
+        </div>
+        <p class="cloud-note">Public AMIs in us-west-2 from our release account, 035136508051, IMDSv2 only. For another region, copy the AMI into your own account there with <code>aws ec2 copy-image</code>.</p>
+      </div>
+      <div class="cloud-pane" role="tabpanel" id="pane-azure" aria-labelledby="tab-azure">
+        <div class="cmd">
+          <pre tabindex="0"><code id="azure-cmd">TOKEN=$(openssl rand -hex 24); echo "TIE_TOKEN=$TOKEN" &gt; ud.txt
+az group create -n tie -l westus2
+az network nsg create -g tie -n tie-nsg
+az network nsg rule create -g tie --nsg-name tie-nsg -n http --priority 1000 --protocol Tcp \
+  --destination-port-ranges 8080 --source-address-prefixes "$(curl -fsS https://checkip.amazonaws.com)/32"
+az vm create -g tie -n tie --size Standard_D2ps_v5 \
+  --image /CommunityGalleries/trustedinference-da42815b-8a2e-4113-818c-c1afab43d4bd/Images/tie-qwen3-4b-q4_k_m-arm64/Versions/latest \
+  --specialized --security-type Standard --accelerated-networking false \
+  --nsg tie-nsg --public-ip-sku Standard --generate-ssh-keys --user-data ud.txt --accept-term</code></pre>
+          <button class="copy" type="button" data-copy="azure-cmd">Copy</button>
+        </div>
+        <p class="cloud-note">From Azure's community gallery: one image per model and architecture, one version per release (<code>Versions/latest</code> or a release number).</p>
+      </div>
+      <div class="cloud-pane" role="tabpanel" id="pane-gcp" aria-labelledby="tab-gcp">
+        <div class="cmd">
+          <pre tabindex="0"><code id="gcp-cmd">TOKEN=$(openssl rand -hex 24); echo "TIE_TOKEN=$TOKEN" &gt; ud.txt
+gcloud compute firewall-rules create tie-8080 --allow tcp:8080 --target-tags tie \
+  --source-ranges "$(curl -fsS https://checkip.amazonaws.com)/32"
+gcloud compute instances create tie --zone us-central1-a --machine-type c4a-standard-2 \
+  --image-family tie-qwen3-4b-q4-k-m-arm64 --image-project tie-release-images \
+  --boot-disk-size 10GB --boot-disk-type hyperdisk-balanced --network-interface nic-type=GVNIC --no-shielded-secure-boot \
+  --no-service-account --no-scopes --tags tie --metadata-from-file user-data=ud.txt</code></pre>
+          <button class="copy" type="button" data-copy="gcp-cmd">Copy</button>
+        </div>
+        <p class="cloud-note">From the project <code>tie-release-images</code>, open to every Google Cloud user: one image family per model and architecture, and the family gives the newest release.</p>
+      </div>
+      <p class="cloud-more">Then call it with <code>Authorization: Bearer $TOKEN</code>. <a href="/models/qwen3/">The full recipes</a>, with x86-64, waiting for the model to load, and teardown.</p>
+    </div>
+
+    <dl class="ways">
+      <div>
+        <dt>Container</dt>
+        <dd>x86-64 or ARM64, anywhere Docker runs. A small Go server in front of the assembly engine, with TLS and bearer tokens built in.</dd>
+      </div>
+      <div>
+        <dt>Kubernetes</dt>
+        <dd>The Helm chart runs any server image on ARM64 or x86-64 nodes, with a generated token: <code>helm install tie deploy/helm/tie --set model=qwen3-4b-q4_k_m</code>. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/kubernetes.md">Kubernetes guide</a></dd>
+      </div>
+      <div>
+        <dt>Bare-metal image</dt>
+        <dd>Boots straight from the VM's firmware with no operating system, ARM64 and x86-64. Public images on AWS, Azure and Google Cloud (<a href="#cloud">above</a>); each release's raw image is also on GitHub with its checksum and signature, to make your own. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BAREMETAL.md">How it works</a></dd>
+      </div>
+      <div>
+        <dt>Your own model</dt>
+        <dd>Standard GGUF files from Hugging Face load as they are. Fine-tuned one? <code>tie build</code> turns it into the same container and images we ship. <a href="/models/build-your-own/">Bring your own model</a></dd>
+      </div>
+    </dl>
+    <p class="more"><a href="/models/">Every model family</a>, with how to get it, stand it up and call it.</p>
+  </div>
+</section>
+
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-row">
+    <p class="foot-brand"><img class="logo-light" src="/brand/tie-color-light.svg" width="20" height="24" alt=""><img class="logo-dark" src="/brand/tie-color-dark.svg" width="20" height="24" alt=""> <span>TIE, the Trusted Inference Engine. MIT licensed, built by <a href="https://www.linkedin.com/in/jordanritter">Jordan Ritter</a>.</span></p>
+    <ul class="foot-links">
+      <li><a href="https://github.com/jpr5/llm.asm">GitHub</a></li>
+      <li><a href="/models/">Models</a></li>
+      <li><a href="/how-llms-work/">How LLMs work</a></li>
+      <li><a href="/models/build-your-own/">Build your own model</a></li>
+      <li><a href="https://github.com/jpr5/llm.asm/issues/new">Ask for a feature</a></li>
+    </ul>
+  </div>
+</footer>
+</body>
+</html>

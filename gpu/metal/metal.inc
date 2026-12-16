@@ -90,39 +90,7 @@
 .equ LR_KN,      160
 .equ LR_NPAIRS,  11
 
-// ---- arena layout g_a (qwen3.s fills it): byte offsets in the arena --------
-.equ A_TOK,      0
-.equ A_OUTS,     8
-.equ A_PIDS,     16
-.equ A_X,        24
-.equ A_XN,       32      // f32 [dim] (decode)
-.equ A_XNH,      40      // half [B][dim]
-.equ A_Q,        48
-.equ A_K,        56
-.equ A_V,        64
-.equ A_QH,       72      // half [B+32][q_dim]
-.equ A_ATT,      80      // f32 [q_dim]
-.equ A_ATTH,     88      // half [B][q_dim]
-.equ A_T,        96      // f32 [B][dim]
-.equ A_G,        104
-.equ A_U,        112
-.equ A_H,        120     // half [B][ffn]
-.equ A_LOGITS,   128
-.equ A_PART,     136
-.equ A_KC,       144
-.equ A_VC,       152
-.equ A_SSQ,      232     // f32 [2][SSQN]: partial sums of squares (decode)
-.equ A_SIZE,     160     // arena bytes
-.equ A_LKV,      168     // bytes of one layer's K (or V) cache
-.equ A_CPU,      176     // arena CPU address
-.equ A_BUF,      184     // arena MTLBuffer
-.equ A_WBUF,     192     // weights MTLBuffer
-.equ A_QD,       200     // nh * hd
-.equ A_KVD,      208     // nkv * hd
-.equ A_LDE,      216     // token_embd row bytes
-.equ A_LDO,      224     // output row bytes
-.equ A_REC,      256
-
+// ---- sizes ------------------------------------------------------------------
 .equ MAXB,       512     // prompt tokens per chunk
 .equ MAXGEN,     65536   // generated ids kept in the arena
 .equ MAXPROMPT,  65536

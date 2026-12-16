@@ -411,7 +411,8 @@ ops_rec:
         ldr     w3, [x19, #OPA_ADD]
         cbz     w3, 20f
         ldr     w3, [x19, #OPA_M]               // one partial per MV_NR rows
-        lsr     w3, w3, #2
+        mov     w4, #MV_NR
+        udiv    w3, w3, w4
         str     w3, [x9, #AR_NSS]
 20:     tst     w2, #PF_SSQ
         b.eq    21f

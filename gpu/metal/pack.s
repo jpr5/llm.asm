@@ -189,8 +189,9 @@ args_mv:
         str     x0, [x23, #MV_W]
         ldr     w0, [x19, #OPA_M]
         str     w0, [x23, #MV_M]
-        add     w1, w0, #7
-        lsr     w1, w1, #3                      // MV_NR x MV_NSG = 8 rows per threadgroup
+        add     w1, w0, #(MV_NSG * MV_NR - 1)  // MV_NR rows x MV_NSG simdgroups per threadgroup
+        mov     w2, #(MV_NSG * MV_NR)
+        udiv    w1, w1, w2
         str     w1, [x22, #LD_GX]
         ldr     w0, [x19, #OPA_K]
         str     w0, [x23, #MV_K]
@@ -245,7 +246,7 @@ args_mv:
 4:      str     w1, [x23, #MV_FLAGS]
         mov     w0, #MV_SIZE
         str     w0, [x22, #LD_BYTES]
-        mov     w0, #64
+        mov     w0, #(32 * MV_NSG)
         str     w0, [x22, #LD_TPT]
         AW_LEAVE 1
 

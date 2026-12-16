@@ -233,7 +233,9 @@ kernel void k_norm(device const uchar *W [[buffer(0)]], device uchar *A [[buffer
 //   IN_NORM  rmsnorm(x) * nw: each threadgroup takes the sum of squares
 // flags bit 1 (runtime): y += result (the residual projections).
 // ----------------------------------------------------------------------------
+#ifndef MV_NSG
 #define MV_NSG 2
+#endif
 #define IN_X    0
 #define IN_SWI  1
 #define IN_NORM 4

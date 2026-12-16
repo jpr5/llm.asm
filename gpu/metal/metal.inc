@@ -97,6 +97,12 @@
 .equ ACHUNK,     256     // decode attention: positions per threadgroup
 .equ MAXCHUNKS,  256
 .equ SSQN,       2048
+.ifndef MV_NSG
+.equ MV_NSG,     2       // GEMV simdgroups per threadgroup (kernels.metal MV_NSG)
+.endif
+.ifndef MV_NR
+.equ MV_NR,      4       // GEMV rows per simdgroup (kernels.metal MV_NR)
+.endif
 
 // ---- argument block offsets (kernels.metal structs) ------------------------
 // MvArgs

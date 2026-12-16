@@ -4,6 +4,12 @@ Upstream's GPU engine lives in [`../00-engine`](../00-engine), exactly as
 upstream has it, so upstream merges take its changes as they come. Nothing
 in the CPU engine, the bare-metal platform, the server or the images uses it.
 
+Apple GPUs (M-series, Metal) have their own engine in [`metal/`](metal):
+`tie-metal`, a native macOS program in arm64 assembly that drives Metal
+through the Objective-C runtime, built with `scripts/metal/build.sh`. It
+shares none of the NVIDIA code; design, results and status are in
+[`../docs/METAL.md`](../docs/METAL.md).
+
 `upstream/` holds the files it builds against that are not its own:
 upstream's `shared/` and `scripts/check_isa.py`, at the commit in
 `upstream/COMMIT`. This repository's `shared/` belongs to the CPU engine and has

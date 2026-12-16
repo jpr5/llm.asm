@@ -488,7 +488,7 @@ s_empty:   .asciz ""
         .section __TEXT,__const
         .p2align 4
 metallib_start:
-        .incbin "build/metal/tie.metallib"
+        .incbin "tie.metallib"                  // from the build directory (-I)
 metallib_end:
 
         .zerofill __DATA,__bss,g_sel,(NSEL*8),3

@@ -156,7 +156,8 @@ prompts (6 short, 542 and 1,972 tokens) with TIE's CPU engine (`--fast`,
 linux/arm64 container), gives the ids to tie-metal and to llama-server
 (llama.cpp 3f4c934, Metal, greedy), and compares up to 64 generated tokens.
 
-Measured Dec 16 (op-layer build, 19d1afc5):
+Measured Dec 16 (op-layer build 19d1afc5; Qwen3-0.6B, 1.7B and 4B again on
+the benchmarked build d2ab727b and its successor, the same counts):
 
 | model | tokens equal to llama.cpp, from the first | prompts with identical reruns |
 |---|---|---|
@@ -173,4 +174,82 @@ CPU engine in fast mode parts from tie-metal at the same token.
 ## Speed
 
 `gpu/metal/tests/bench.sh` runs `tie-metal --bench` and `llama-bench`
-interleaved, round by round, under the shared benchmark lock.
+(llama.cpp 3f4c934, its Metal backend with the M5's tensor API, flash
+attention on, n_ubatch 512) interleaved: for each round, every test on both
+engines, the order alternating by round, each run after 10 s of idle GPU (a
+laptop GPU slows by 20-30% under minutes of sustained load, which would favour
+whichever engine runs first). pp N: a prompt of N tokens from an empty cache;
+tg128: 128 tokens one at a time from an empty cache. One warm-up run, then the
+timed run; tok/s.
+
+Measured Dec 16, 12:58 to 1:28 am Pacific, tie-metal d2ab727b, M5 Max, three
+rounds, under the benchmark lock; the machine as quiet as it got that night
+(57-69% idle: other agents' containers, Spotlight and a backup, no other
+GPU work). Means, with the range of the three rounds:
+
+| model | test | tie-metal | llama.cpp Metal | tie-metal vs llama.cpp |
+|---|---|---:|---:|---:|
+| Qwen3-0.6B Q4_K_M | pp128 | 13,170 (13,144-13,213) | 11,101 (11,094-11,115) | +18.6% |
+| | pp512 | 28,798 (28,703-28,898) | 24,313 (24,133-24,468) | +18.4% |
+| | pp2048 | 24,900 (24,879-24,916) | 19,998 (19,931-20,039) | +24.5% |
+| | tg128 | 604 (599-608) | 481 (469-493) | +25.6% |
+| Qwen3-1.7B Q4_K_M | pp128 | 7,475 (7,395-7,565) | 6,614 (6,610-6,618) | +13.0% |
+| | pp512 | 12,747 (12,713-12,778) | 11,110 (9,857-11,769) | +14.7% |
+| | pp2048 | 12,037 (12,022-12,046) | 10,619 (10,581-10,661) | +13.4% |
+| | tg128 | 316 (315-317) | 285 (278-290) | +10.9% |
+| Qwen3-4B Q4_K_M | pp128 | 3,080 (3,072-3,092) | 2,812 (2,808-2,817) | +9.5% |
+| | pp512 | 5,673 (5,657-5,686) | 5,108 (5,088-5,126) | +11.1% |
+| | pp2048 | 5,231 (5,179-5,307) | 4,492 (4,425-4,615) | +16.5% |
+| | tg128 | 151 (150-152) | 153 (147-157) | -1.0% |
+
+Ahead in 11 of 12 and in aggregate for every model; Qwen3-4B decode is level
+(inside llama.cpp's own spread). Tried for it, A/B under the lock, four
+alternating rounds each: 2 or 8 rows per simdgroup (140, 145 against 151
+tok/s), 4 or 8 simdgroups per threadgroup (151, 145: no gain), the GEMV
+loops unrolled twice (144), unaligned 32-bit loads for Q6_K (no change).
+Earlier the same night, before the op-layer restructuring, a cooler machine
+gave 160-162 against llama.cpp's 152-153 for the same test.
+
+Memory at `-c 4096`, Qwen3-4B: tie-metal's arena is 681 MiB beside the
+mapped model file (KV cache 576 MiB); llama-server at the same context
+allocates 576 MiB of KV cache, 81 MiB Metal and 24 MiB CPU compute buffers
+and a 0.6 MiB output buffer (682 MiB), also beside its mapped file.
+
+What made the difference, in order: queuing decode steps without a CPU
+round trip (argmax and embedding on the GPU); decode attention per query
+head with RoPE angles computed once; norm and SwiGLU fused into the GEMVs
+(and the sum of squares carried from the kernel that wrote x); prompt
+attention and GEMMs on the tensor units; no barrier between independent
+launches.
+
+## What is left
+
+1. **`--worker`, so the Go server can run it.** The worker loop itself is
+   small (the NVIDIA worker, `gpu/vfio/worker.asm`, is the pattern: GENERATE
+   with CHAT, TEXT and TOKENS segments, TOKEN / DONE / ERROR frames, CANCEL
+   between tokens; SCORE, POINT, SPEC and logprobs refused at first). The
+   work is the tokenizer: the CPU engine's byte-level BPE (`tokenizer.s`,
+   `pretok.s`, `unicode.inc`) reads tables that `gguf.s` builds in its
+   context at load (byte to token, the merge hash, the vocabulary). Plan:
+   assemble those files for Mach-O through a mechanical transform (ELF
+   directives and `:lo12:` relocations to Mach-O's `@PAGE` / `@PAGEOFF`,
+   `.type` / `.size` dropped, sections renamed) with a Darwin layer in place
+   of their `svc` calls, so both engines tokenize with the same code. Then
+   `tie build --form macos` (directory and launchd plist, server built for
+   darwin/arm64) and a smoke test through the server.
+2. **Sampling** (temperature, top-p, seed): the logits are already in shared
+   memory; the CPU engine's sampler can read them where they lie.
+3. **More families on the same ops:** Qwen2.5, Llama, Mistral (no q/k norm,
+   biases, other RoPE flags: new pack rows, no new runtime); Qwen3.5 needs
+   the CONV_L2, DELTA and GATED_NORM kernels.
+4. **The shared family programs:** when item 7 publishes the `.opb`
+   encoding, an arm64 interpreter replaces `qwen3.s`.
+5. **Limits today:** head dim 128; one MTLBuffer for the whole model file
+   (`maxBufferLength`: larger files need the weights split over several
+   buffers); context up to 65,536; greedy only.
+6. **Exact mode on Metal** is roadmap item 10.
+7. **Qwen3-4B decode** is level with llama.cpp, not ahead: the GEMVs stream
+   the model file once per token in 6.6 ms (about 380 GB/s overall); next
+   to try: a Q4_K GEMV that stages the normalized input in threadgroup
+   memory once per threadgroup, and q/k/v and gate/up as one launch each
+   (stacked rows).

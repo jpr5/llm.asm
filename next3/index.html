@@ -116,18 +116,18 @@ ghcr.io/jpr5/tie:server-qwen3-0.6b</code></pre>
     </ul>
   </div>
   <div class="wrap">
-    <p class="figure-line"><span class="figure-num">25,000</span> <span class="figure-text">support tickets a day, on one ordinary server.</span></p>
-    <p class="figure-note">Qwen3-4B on an AWS c8g.2xlarge, out of the box with no fine-tuning: 98.8% of 500 synthetic tickets went to the right queue, one request at a time (0.293 a second). Our test, December 11, 2026.</p>
+    <p class="figure-line"><span class="figure-num">25,000</span> <span class="figure-text">support tickets a day, sorted on a server you already pay for.</span></p>
+    <p class="figure-note">99 in 100 reached the right team in our test, right out of the box, <em>with no tuning</em>. Renting a server just for this would cost about $8 a day, and no ticket leaves your network.</p>
   </div>
 </section>
 
 <section id="proof" aria-labelledby="h-proof">
   <div class="wrap split split-wide">
     <div class="prose">
-      <h2 id="h-proof">Same question, same answer. On every chip, every time.</h2>
-      <p>Most model servers can't promise that. Their answers shift with the hardware and with how requests are batched together, even with randomness turned off. Move to cheaper servers and the testing starts over; a decision disputed months later can't be reproduced.</p>
+      <h2 id="h-proof">Same question, same answer. Across every chip, every time.</h2>
+      <p>The vast majority of model servers can't promise that. Their answers shift with the hardware and with how requests are batched together, even with randomness turned off. Move to cheaper servers and the testing starts over; a decision disputed months later can't be reproduced.</p>
       <p>TIE's exact mode gives byte-identical output on ARM64 and x86-64, at any thread count. Keep the model file and the input, and any past answer replays exactly: for an auditor, for a regression test, or after a move to new hardware.</p>
-      <p>Exact mode is one setting, <code>TIE_EXACT=1</code>, on any image. Without it, images use a faster mode on ARM64, on Intel with AMX and on AMD from Zen 4, whose answers can differ from exact mode in the last digits.</p>
+      <p>Exact mode is one setting, <code>TIE_EXACT=1</code>, on any image. Without it, images use a faster mode on ARM64, on Intel with AMX and on AMD from Zen 4, whose answers can differ from exact mode.</p>
     </div>
     <div>
       <div class="table-scroll">

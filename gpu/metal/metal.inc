@@ -46,7 +46,8 @@
 .equ K_MMF_Q4K,  20
 .equ K_MMF_Q6K,  21
 .equ K_MMF_Q80,  22
-.equ NKERNELS,   23
+.equ K_LASTROW,  23
+.equ NKERNELS,   24
 
 // ---- model record g_m (gguf.s fills it) ------------------------------------
 .equ M_DIM,      0
@@ -232,12 +233,21 @@
 .equ RD_NCH, 20
 .equ RD_SIZE, 32
 // ArgmaxArgs
-.equ AX_X, 0
-.equ AX_TOK, 8
-.equ AX_OUTS, 16
-.equ AX_N, 24
-.equ AX_STEP, 28
-.equ AX_SIZE, 32
+.equ AM_X, 0
+.equ AM_TOK, 8
+.equ AM_OUTS, 16
+.equ AM_N, 24
+.equ AM_STEP, 28
+.equ AM_SIZE, 32
+// LastArgs
+.equ LA_X, 0
+.equ LA_T, 8
+.equ LA_Y, 16
+.equ LA_SSQ, 24
+.equ LA_N, 32
+.equ LA_ROW, 36
+.equ LA_ADD, 40
+.equ LA_SIZE, 48
 // SwiArgs
 .equ SW_G, 0
 .equ SW_U, 8

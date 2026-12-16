@@ -7,8 +7,9 @@
 // Generated ids go to stdout, one line; timings to stderr.
 // ============================================================================
         .include "metal.inc"
+        .include "ops.inc"
 
-.equ INFLIGHT, 3                        // decode command buffers queued ahead
+.equ INFLIGHT, 3                        // decode graphs queued ahead
 
         .text
         .p2align 2
@@ -31,7 +32,6 @@ _main:
         mov     x26, #0                         // bench: PP
         str     xzr, [sp, #96]                  // bench: TG
         str     xzr, [sp, #104]                 // bench: R
-        str     xzr, [sp, #112]                 // --kbench
         str     xzr, [sp, #120]                 // --bench given
 1:      cmp     w21, w19
         b.hs    20f
@@ -68,13 +68,6 @@ _main:
         mov     x25, x0
         b       1b
 5:      mov     x0, x27
-        LADR    x1, o_kbench
-        bl      streq
-        cbz     x0, 51f
-        mov     x0, #1
-        str     x0, [sp, #112]
-        b       1b
-51:     mov     x0, x27
         LADR    x1, o_bench
         bl      streq
         cbz     x0, 6f
@@ -111,20 +104,10 @@ _main:
         csel    x23, x23, x1, ls
         and     x23, x23, #~63                  // whole blocks of 64 (prompt attention)
         str     x23, [x0, #M_CTX]
-        LADR    x0, s_skipenv
-        bl      _getenv
-        cbz     x0, 25f
-        bl      parse_u64
-        adrp    x1, g_skip@PAGE
-        str     x0, [x1, g_skip@PAGEOFF]
-25:     bl      mtl_init
+        bl      mtl_init
         bl      q3_setup
         bl      print_model
-        ldr     x0, [sp, #112]
-        cbz     x0, 24f
-        bl      kbench
-        b       40f
-24:     ldr     x0, [sp, #120]
+        ldr     x0, [sp, #120]
         cbz     x0, 30f
         mov     x0, x26
         ldr     x1, [sp, #96]
@@ -137,9 +120,6 @@ _main:
 31:     mov     x0, x25
         mov     x1, x24
         bl      run_gen
-        LADR    x0, g_a                         // TIE_METAL_DUMP: first values (bits)
-        ldr     x0, [x0, #A_CPU]
-        bl      dbg_dump
 40:     mov     w0, #1
         bl      ob_flush
         mov     w0, #2
@@ -193,8 +173,7 @@ print_model:
         bl      ob_u64
         LADR    x0, s_m7
         bl      ob_str
-        LADR    x0, g_a
-        ldr     x0, [x0, #A_SIZE]
+        bl      q3_arena
         lsr     x0, x0, #20
         bl      ob_u64
         LADR    x0, s_m8
@@ -222,6 +201,9 @@ is_eos:
 
 // ----------------------------------------------------------------------------
 // run_gen(x0 = "1,2,3" ids, x1 = max new tokens): greedy, stops at EOS.
+// Steps are queued INFLIGHT deep: each step's embedding reads the id the
+// step before left in the state block, so the CPU reads ids only to stop.
+// Frame: [sp+96] prompt ns, [sp+104] decode ns, [sp+112..] graph ring.
 // ----------------------------------------------------------------------------
 run_gen:
         stp     x29, x30, [sp, #-160]!
@@ -234,10 +216,8 @@ run_gen:
         mov     x19, x0
         mov     x24, x1                         // max new tokens
         str     xzr, [sp, #104]
-        LADR    x20, g_a
-        ldr     x21, [x20, #A_CPU]
-        ldr     x0, [x20, #A_PIDS]
-        add     x22, x21, x0                    // prompt ids (CPU view of the arena)
+        bl      q3_ids
+        mov     x22, x0                         // prompt ids
         mov     x23, #0                         // prompt length
 1:      mov     x0, x19
         bl      parse_u64
@@ -264,28 +244,28 @@ run_gen:
 5:      mov     x0, #MAXGEN
         cmp     x24, x0
         csel    x24, x24, x0, ls
+        bl      q3_outs
+        mov     x26, x0                         // generated ids
         // prompt
         bl      now_ns
         mov     x25, x0
-        bl      q3_begin
+        mov     w0, #1
+        bl      ops_begin
         mov     w0, w23
         mov     w1, #0
         bl      q3_prefill
-        bl      mtl_commit
-        bl      mtl_wait
+        bl      ops_end
+        bl      ops_run
         bl      now_ns
         sub     x0, x0, x25
-        str     x0, [sp, #96]                   // prompt ns
-        ldr     x0, [x20, #A_OUTS]
-        add     x26, x21, x0                    // generated ids (CPU view)
-        mov     x27, #1                         // ids known (A_OUTS[0])
+        str     x0, [sp, #96]
+        mov     x27, #1                         // ids known (outs[0])
+        mov     x28, #0                         // decode steps run
         ldr     w0, [x26]
         bl      is_eos
-        mov     x28, #0                         // decode steps queued
-        cbnz    x0, 30f                         // first token is EOS: nothing to decode
+        cbnz    x0, 30f
         bl      now_ns
         mov     x25, x0
-        // queue steps 1 .. max-1; ring of command buffers at sp+112
         mov     x19, #1                         // next step to queue
         mov     x22, #0                         // steps completed (beyond 0)
 10:     cmp     x19, x24
@@ -293,44 +273,40 @@ run_gen:
         sub     x0, x19, x22
         cmp     x0, #INFLIGHT
         b.ls    11f
-        bl      wait_one                        // completes step x22+1
-        cbnz    x0, 21f                         // EOS seen
-11:     bl      q3_begin
+        bl      wait_one
+        cbnz    x0, 21f
+11:     mov     w0, #0
+        bl      ops_begin
         mov     w0, w19
         add     w1, w23, w19
         sub     w1, w1, #1
         bl      q3_step
-        bl      mtl_commit
+        bl      ops_end
         and     x1, x19, #3
         add     x2, sp, #112
         str     x0, [x2, x1, lsl #3]
         add     x19, x19, #1
         b       10b
-20:     cmp     x22, x19
-        b.hs    22f
-        add     x0, x22, #1
+20:     add     x0, x22, #1                     // drain
         cmp     x0, x19
         b.hs    22f
         bl      wait_one
         cbnz    x0, 21f
         b       20b
-21:     // EOS: let the steps already queued finish, keep what came before
-        add     x0, x22, #1
+21:     add     x0, x22, #1                     // EOS: let the queued steps finish
         cmp     x0, x19
         b.hs    22f
         add     x22, x22, #1
         and     x1, x22, #3
         add     x2, sp, #112
         ldr     x0, [x2, x1, lsl #3]
-        bl      mtl_wait
+        bl      ops_run
         b       21b
 22:     bl      now_ns
         sub     x0, x0, x25
-        str     x0, [sp, #104]                  // decode ns
-        mov     x28, x19                        // steps run
-        sub     x28, x28, #1
-30:     // print the ids up to (not including) the first EOS
-        mov     x19, #0
+        str     x0, [sp, #104]
+        sub     x28, x19, #1
+30:     mov     x19, #0                         // ids up to the first EOS
 31:     cmp     x19, x24
         b.hs    33f
         cmp     x19, x27
@@ -345,12 +321,11 @@ run_gen:
         bl      ob_u64
         add     x19, x19, #1
         b       31b
-33:     mov     x22, x19                        // tokens kept
+33:     mov     x22, x19
         mov     w0, #10
         bl      ob_ch
         mov     w0, #1
         bl      ob_flush
-        // timings
         LADR    x0, s_t1
         bl      ob_str
         mov     x0, x23
@@ -385,54 +360,19 @@ run_gen:
         ldp     x29, x30, [sp], #160
         ret
 
-// wait_one(): run_gen's helper (its frame at x29): wait for step x22+1,
+// wait_one(): run_gen's helper (x29 = its frame): wait for step x22+1,
 // x22 += 1, x27 = ids known; -> x0 1 if that step's id is EOS
 wait_one:
         stp     x29, x30, [sp, #-16]!
         add     x22, x22, #1
         and     x1, x22, #3
-        ldr     x29, [sp]                       // run_gen's frame
         add     x2, x29, #112
         ldr     x0, [x2, x1, lsl #3]
-        bl      mtl_wait
+        bl      ops_run
         add     x27, x22, #1
         ldr     w0, [x26, x22, lsl #2]
         bl      is_eos
         ldp     x29, x30, [sp], #16
-        ret
-
-// dbg_dump(x0 = arena CPU address): 6 u32s of A_X, A_Q, A_K, A_ATT, A_G, A_LOGITS
-dbg_dump:
-        stp     x29, x30, [sp, #-48]!
-        mov     x29, sp
-        stp     x19, x20, [sp, #16]
-        stp     x21, x22, [sp, #32]
-        mov     x19, x0
-        LADR    x0, s_dumpenv
-        bl      _getenv
-        cbz     x0, 9f
-        LADR    x20, dump_fields
-1:      ldr     x0, [x20], #8
-        cbz     x0, 8f
-        LADR    x1, g_a
-        ldr     x0, [x1, x0]
-        add     x21, x19, x0
-        mov     x22, #0
-2:      ldr     w0, [x21, x22, lsl #2]
-        bl      ob_u64
-        mov     w0, #' '
-        bl      ob_ch
-        add     x22, x22, #1
-        cmp     x22, #6
-        b.lo    2b
-        mov     w0, #10
-        bl      ob_ch
-        b       1b
-8:      mov     w0, #2
-        bl      ob_flush
-9:      ldp     x19, x20, [sp, #16]
-        ldp     x21, x22, [sp, #32]
-        ldp     x29, x30, [sp], #48
         ret
 
 // ob_rate(x0 = ns, x1 = tokens): "T ms (R tok/s)"
@@ -464,11 +404,22 @@ ob_rate:
         ldp     x29, x30, [sp], #48
         ret
 
+// ob_tps(x0 = ns, x1 = tokens) -> d0 tokens per second
+tps:
+        ucvtf   d0, x1
+        movz    x2, #0xca00
+        movk    x2, #0x3b9a, lsl #16
+        ucvtf   d1, x2
+        fmul    d0, d0, d1
+        ucvtf   d1, x0
+        fdiv    d0, d0, d1
+        ret
+
 // ----------------------------------------------------------------------------
 // run_bench(x0 = PP, x1 = TG, x2 = R): llama-bench's two tests. pp: a prompt
 // of PP tokens from an empty cache; tg: TG tokens one at a time from an
-// empty cache. One warm-up round of each, then R timed rounds; prints each
-// round and the mean.
+// empty cache, queued INFLIGHT deep. One warm-up round, then R timed rounds;
+// each round and the means are printed.
 // ----------------------------------------------------------------------------
 run_bench:
         stp     x29, x30, [sp, #-176]!
@@ -484,8 +435,7 @@ run_bench:
         mov     x21, x2
         cbnz    x21, 1f
         mov     x21, #1
-1:      LADR    x22, g_a
-        LADR    x0, g_m
+1:      LADR    x0, g_m
         ldr     x0, [x0, #M_CTX]
         cmp     x19, x0
         b.hi    2f
@@ -493,11 +443,9 @@ run_bench:
         b.ls    3f
 2:      LADR    x0, s_ctx
         bl      die
-3:      ldr     x0, [x22, #A_CPU]
-        ldr     x1, [x22, #A_PIDS]
-        add     x23, x0, x1
-        // prompt ids: a fixed spread over ordinary text ids
-        mov     x0, #0
+3:      bl      q3_ids
+        mov     x23, x0
+        mov     x0, #0                          // a fixed spread over ordinary text ids
         mov     x2, #7919
         mov     x3, #50000
 4:      cmp     x0, x19
@@ -509,21 +457,23 @@ run_bench:
         str     w1, [x23, x0, lsl #2]
         add     x0, x0, #1
         b       4b
-5:      fmov    d8, xzr                         // sum of pp tok/s
-        fmov    d9, xzr                         // sum of tg tok/s
+5:      bl      q3_state
+        mov     x22, x0
+        fmov    d8, xzr
+        fmov    d9, xzr
         mov     x24, #-1                        // round (-1: warm-up)
 10:     cmp     x24, x21
         b.ge    30f
-        // pp
-        cbz     x19, 12f
+        cbz     x19, 12f                        // pp
         bl      now_ns
         mov     x25, x0
-        bl      q3_begin
+        mov     w0, #1
+        bl      ops_begin
         mov     w0, w19
         mov     w1, #0
         bl      q3_prefill
-        bl      mtl_commit
-        bl      mtl_wait
+        bl      ops_end
+        bl      ops_run
         bl      now_ns
         sub     x26, x0, x25
         tbnz    x24, #63, 12f
@@ -540,20 +490,13 @@ run_bench:
         bl      ob_ch
         mov     w0, #2
         bl      ob_flush
-        ucvtf   d0, x19
-        movz    x2, #0xca00
-        movk    x2, #0x3b9a, lsl #16
-        ucvtf   d1, x2
-        fmul    d0, d0, d1
-        ucvtf   d1, x26
-        fdiv    d0, d0, d1
+        mov     x0, x26
+        mov     x1, x19
+        bl      tps
         fadd    d8, d8, d0
-12:     // tg: TG steps from an empty cache, queued INFLIGHT deep
-        cbz     x20, 20f
-        ldr     x0, [x22, #A_CPU]
-        ldr     x1, [x22, #A_TOK]
-        mov     w2, #1000
-        str     w2, [x0, x1]
+12:     cbz     x20, 20f                        // tg
+        mov     w0, #1000
+        str     w0, [x22]
         adrp    x0, g_gpu_ns@PAGE
         str     xzr, [x0, g_gpu_ns@PAGEOFF]
         bl      now_ns
@@ -568,13 +511,14 @@ run_bench:
         and     x1, x28, #3
         add     x2, sp, #112
         ldr     x0, [x2, x1, lsl #3]
-        bl      mtl_wait
+        bl      ops_run
         add     x28, x28, #1
-14:     bl      q3_begin
+14:     mov     w0, #0
+        bl      ops_begin
         mov     w0, w27
         mov     w1, w27
         bl      q3_step
-        bl      mtl_commit
+        bl      ops_end
         and     x1, x27, #3
         add     x2, sp, #112
         str     x0, [x2, x1, lsl #3]
@@ -585,7 +529,7 @@ run_bench:
         and     x1, x28, #3
         add     x2, sp, #112
         ldr     x0, [x2, x1, lsl #3]
-        bl      mtl_wait
+        bl      ops_run
         add     x28, x28, #1
         b       15b
 16:     bl      now_ns
@@ -609,19 +553,14 @@ run_bench:
         bl      ob_ch
         mov     w0, #2
         bl      ob_flush
-        ucvtf   d0, x20
-        movz    x2, #0xca00
-        movk    x2, #0x3b9a, lsl #16
-        ucvtf   d1, x2
-        fmul    d0, d0, d1
-        ucvtf   d1, x26
-        fdiv    d0, d0, d1
+        mov     x0, x26
+        mov     x1, x20
+        bl      tps
         fadd    d9, d9, d0
 20:     add     x24, x24, #1
         b       10b
-30:     ucvtf   d1, x21
-        cbz     x19, 31f
-        LADR    x0, s_ppm
+30:     cbz     x19, 31f
+        LADR    x0, s_pp
         bl      ob_str
         mov     x0, x19
         bl      ob_u64
@@ -633,7 +572,7 @@ run_bench:
         LADR    x0, s_tps2
         bl      ob_str
 31:     cbz     x20, 32f
-        LADR    x0, s_tgm
+        LADR    x0, s_tg
         bl      ob_str
         mov     x0, x20
         bl      ob_u64
@@ -655,267 +594,7 @@ run_bench:
         ldp     x29, x30, [sp], #176
         ret
 
-// ----------------------------------------------------------------------------
-// kbench(): GPU time per call of single kernels, 64 calls with a barrier
-// between each (development aid: where a decode step's time goes).
-// ----------------------------------------------------------------------------
-.equ KB_N, 64
-kbench:
-        stp     x29, x30, [sp, #-64]!
-        mov     x29, sp
-        stp     x19, x20, [sp, #16]
-        stp     x21, x22, [sp, #32]
-        LADR    x19, g_m
-        LADR    x20, g_a
-        mov     x21, #0                         // test
-1:      cmp     x21, #12
-        b.hs    9f
-        adrp    x0, g_gpu_ns@PAGE
-        str     xzr, [x0, g_gpu_ns@PAGEOFF]
-        bl      q3_begin
-        mov     x22, #KB_N
-2:      cmp     x21, #0
-        b.ne    3f
-        ldr     x0, [x20, #A_X]                 // 0: a tiny norm (dispatch + barrier cost)
-        ldr     x1, [x20, #A_XN]
-        ldr     x2, [x19, #(M_LAYERS + LR_ANORM)]
-        mov     x3, #0
-        ldr     x4, [x19, #M_DIM]
-        mov     w5, #1
-        mov     w6, #0
-        bl      enc_norm
-        b       8f
-3:      cmp     x21, #8
-        b.lo    30f
-        bl      kb_prompt                       // 8..11: prompt-path kernels
-        b       8f
-30:     cmp     x21, #6
-        b.lo    31f
-        // 6, 7: decode attention of layer 0 at position 100 / 1000
-        add     x9, sp, #-128                   // AttnArgs below the frame
-        sub     sp, sp, #128
-        ldr     x0, [x20, #A_Q]
-        str     x0, [x9, #AT_Q]
-        ldr     x0, [x20, #A_K]
-        str     x0, [x9, #AT_K]
-        ldr     x0, [x20, #A_V]
-        str     x0, [x9, #AT_V]
-        ldr     x0, [x19, #(M_LAYERS + LR_QN)]
-        str     x0, [x9, #AT_QN]
-        ldr     x0, [x19, #(M_LAYERS + LR_KN)]
-        str     x0, [x9, #AT_KN]
-        ldr     x0, [x20, #A_KC]
-        str     x0, [x9, #AT_KC]
-        ldr     x0, [x20, #A_VC]
-        str     x0, [x9, #AT_VC]
-        ldr     x0, [x20, #A_ATT]
-        str     x0, [x9, #AT_OUT]
-        ldr     x0, [x20, #A_PART]
-        str     x0, [x9, #AT_PART]
-        mov     w0, #100
-        mov     w1, #1000
-        cmp     x21, #7
-        csel    w0, w0, w1, ne
-        str     w0, [x9, #AT_POS]
-        add     w4, w0, #ACHUNK
-        lsr     w4, w4, #8
-        str     w4, [x9, #AT_NCH]
-        ldr     x0, [x19, #M_NH]
-        str     w0, [x9, #AT_NH]
-        ldr     x0, [x19, #M_NKV]
-        str     w0, [x9, #AT_NKV]
-        ldr     x0, [x19, #M_CTX]
-        str     w0, [x9, #AT_CTX]
-        mov     w0, #ACHUNK
-        str     w0, [x9, #AT_CHUNK]
-        movz    w0, #0x04f3
-        movk    w0, #0x3db5, lsl #16
-        str     w0, [x9, #AT_SCALE]
-        ldr     w0, [x19, #M_EPS]
-        str     w0, [x9, #AT_EPS]
-        ldr     w0, [x19, #M_THETA]
-        str     w0, [x9, #AT_THETA]
-        mov     w0, #K_ATTN_DEC
-        mov     x1, x9
-        mov     x2, #AT_SIZE
-        ldr     x3, [x19, #M_NH]
-        mov     w5, #128
-        mov     w6, #0
-        bl      mtl_dispatch
-        add     sp, sp, #128
-        b       8f
-31:     cmp     x21, #5
-        b.ne    4f
-        add     x0, x19, #(M_LAYERS + LR_U)     // 5: prompt GEMM, 512 rows of ffn_up
-        ldr     x1, [x20, #A_XNH]
-        ldr     x2, [x20, #A_G]
-        ldr     x3, [x19, #M_FFN]
-        ldr     x4, [x19, #M_DIM]
-        mov     w5, #MAXB
-        mov     x6, x4
-        mov     x7, x3
-        mov     x8, #0
-        bl      enc_mm
-        b       8f
-4:      LADR    x9, kb_tab                      // 1..4: GEMVs {pair offset in g_m, M field, K field}
-        sub     x10, x21, #1
-        mov     x11, #24
-        madd    x9, x10, x11, x9
-        ldr     x0, [x9]
-        add     x0, x19, x0
-        ldr     x3, [x9, #8]
-        ldr     x3, [x19, x3]
-        ldr     x4, [x9, #16]
-        ldr     x4, [x19, x4]
-        ldr     x1, [x20, #A_G]
-        ldr     x2, [x20, #A_LOGITS]
-        mov     w5, #0
-        mov     x6, x1
-        mov     x7, #0
-        bl      enc_mv
-8:      bl      mtl_barrier
-        subs    x22, x22, #1
-        b.ne    2b
-        bl      mtl_commit
-        bl      mtl_wait
-        LADR    x0, kb_names
-        mov     x1, #16
-        madd    x0, x21, x1, x0
-        bl      ob_str
-        LDRG    x0, g_gpu_ns
-        mov     x1, #(KB_N * 1000)
-        udiv    x0, x0, x1
-        bl      ob_u64                          // microseconds per call
-        LADR    x0, s_us
-        bl      ob_str
-        mov     w0, #2
-        bl      ob_flush
-        add     x21, x21, #1
-        b       1b
-9:      ldp     x19, x20, [sp, #16]
-        ldp     x21, x22, [sp, #32]
-        ldp     x29, x30, [sp], #64
-        ret
-
-// kb_prompt(x21 = test 8..11): one prompt-path dispatch (x19 g_m, x20 g_a)
-kb_prompt:
-        stp     x29, x30, [sp, #-128]!
-        mov     x29, sp
-        add     x9, sp, #16
-        cmp     x21, #10
-        b.hs    2f
-        ldr     x0, [x20, #A_QH]                // FaArgs
-        str     x0, [x9, #FA_Q]
-        ldr     x0, [x20, #A_KC]
-        str     x0, [x9, #FA_KC]
-        ldr     x0, [x20, #A_VC]
-        str     x0, [x9, #FA_VC]
-        ldr     x0, [x20, #A_ATTH]
-        str     x0, [x9, #FA_O]
-        mov     w0, #0
-        mov     w1, #1536
-        cmp     x21, #9
-        csel    w0, w0, w1, ne
-        str     w0, [x9, #FA_SP]
-        ldr     x0, [x19, #M_NH]
-        str     w0, [x9, #FA_NH]
-        ldr     x0, [x19, #M_NKV]
-        str     w0, [x9, #FA_NKV]
-        ldr     x0, [x19, #M_CTX]
-        str     w0, [x9, #FA_CTX]
-        mov     w0, #MAXB
-        str     w0, [x9, #FA_B]
-        mov     w0, #K_FA
-        mov     x1, x9
-        mov     x2, #FA_SIZE
-        ldr     x3, [x19, #M_NH]
-        mov     w4, #(MAXB / 32)
-        mov     w5, #128
-        mov     w6, #0
-        bl      mtl_dispatch
-        b       9f
-2:      b.ne    3f
-        ldr     x0, [x20, #A_X]                 // 10: norm of 512 rows, x += t, half out
-        ldr     x1, [x20, #A_XNH]
-        ldr     x2, [x19, #(M_LAYERS + LR_ANORM)]
-        ldr     x3, [x20, #A_T]
-        ldr     x4, [x19, #M_DIM]
-        mov     w5, #MAXB
-        mov     w6, #3
-        bl      enc_norm
-        b       9f
-3:      ldr     x0, [x20, #A_Q]                 // 11: rope_b, 512 rows
-        str     x0, [x9, #RA_Q]
-        ldr     x0, [x20, #A_K]
-        str     x0, [x9, #RA_K]
-        ldr     x0, [x20, #A_V]
-        str     x0, [x9, #RA_V]
-        ldr     x0, [x19, #(M_LAYERS + LR_QN)]
-        str     x0, [x9, #RA_QN]
-        ldr     x0, [x19, #(M_LAYERS + LR_KN)]
-        str     x0, [x9, #RA_KN]
-        ldr     x0, [x20, #A_KC]
-        str     x0, [x9, #RA_KC]
-        ldr     x0, [x20, #A_VC]
-        str     x0, [x9, #RA_VC]
-        ldr     x0, [x20, #A_QH]
-        str     x0, [x9, #RA_QH]
-        str     wzr, [x9, #RA_SP]
-        ldr     x0, [x19, #M_NH]
-        str     w0, [x9, #RA_NH]
-        ldr     x1, [x19, #M_NKV]
-        str     w1, [x9, #RA_NKV]
-        ldr     x2, [x19, #M_CTX]
-        str     w2, [x9, #RA_CTX]
-        mov     w2, #MAXB
-        str     w2, [x9, #RA_B]
-        ldr     w2, [x19, #M_EPS]
-        str     w2, [x9, #RA_EPS]
-        str     w2, [x9, #RA_SCALE]
-        ldr     w2, [x19, #M_THETA]
-        str     w2, [x9, #RA_THETA]
-        mov     w3, #MAXB
-        mov     w0, #K_ROPE_B
-        mov     x1, x9
-        mov     x2, #RA_SIZE
-        mov     w4, #1
-        mov     w5, #128
-        mov     w6, #0
-        bl      mtl_dispatch
-9:      ldp     x29, x30, [sp], #128
-        ret
-
-        .section __DATA,__const
-        .p2align 3
-kb_tab:
-        .quad   M_OUT, M_VOCAB, M_DIM
-        .quad   (M_LAYERS + LR_U), M_FFN, M_DIM
-        .quad   (M_LAYERS + LR_D), M_DIM, M_FFN
-        .quad   (M_LAYERS + LR_SIZE + LR_D), M_DIM, M_FFN
-        .section __TEXT,__const
-kb_names:
-        .asciz  "norm 1 row     "
-        .asciz  "mv lm head     "
-        .asciz  "mv ffn_up l0   "
-        .asciz  "mv ffn_down l0 "
-        .asciz  "mv ffn_down l1 "
-        .asciz  "mm ffn_up 512  "
-        .asciz  "attn dec p100  "
-        .asciz  "attn dec p1000 "
-        .asciz  "fa 512 sp0     "
-        .asciz  "fa 512 sp1536  "
-        .asciz  "norm 512 rows  "
-        .asciz  "rope_b 512     "
-
-        .section __DATA,__const
-        .p2align 3
-dump_fields:
-        .quad   A_X, A_Q, A_K, A_ATT, A_G, A_U, A_LOGITS, 0
         .section __TEXT,__cstring
-s_dumpenv: .asciz "TIE_METAL_DUMP"
-s_skipenv: .asciz "TIE_METAL_SKIP"
-s_us:     .asciz " us\n"
-o_kbench: .asciz "--kbench"
 o_m:      .asciz "-m"
 o_c:      .asciz "-c"
 o_n:      .asciz "-n"
@@ -940,8 +619,6 @@ s_ms:     .asciz " ms ("
 s_tps:    .asciz " tok/s)"
 s_pp:     .asciz "pp"
 s_tg:     .asciz "tg"
-s_ppm:    .asciz "pp"
-s_tgm:    .asciz "tg"
 s_mean:   .asciz " mean "
 s_tps2:   .asciz " tok/s\n"
 s_gpu:    .asciz ", gpu "

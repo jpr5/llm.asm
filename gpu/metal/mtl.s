@@ -465,6 +465,7 @@ kernel_names:
         .asciz  "k_mmf_q4k"
         .asciz  "k_mmf_q6k"
         .asciz  "k_mmf_q80"
+        .asciz  "k_lastrow"
 
         .section __TEXT,__cstring
 s_nodev:   .asciz "no Metal device"

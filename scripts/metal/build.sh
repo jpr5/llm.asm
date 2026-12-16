@@ -8,9 +8,9 @@ B=build/metal
 mkdir -p "$B"
 xcrun -sdk macosx metal -std=metal4.0 -O3 -c gpu/metal/kernels.metal -o "$B/kernels.air"
 xcrun -sdk macosx metallib "$B/kernels.air" -o "$B/tie.metallib"
-for f in util mtl gguf qwen3 main; do
+for f in util mtl gguf opsrt pack backend qwen3 main; do
     clang -c -arch arm64 -I gpu/metal -o "$B/$f.o" "gpu/metal/$f.s"
 done
-clang -arch arm64 -o "$B/tie-metal" "$B/util.o" "$B/mtl.o" "$B/gguf.o" "$B/qwen3.o" "$B/main.o" \
+clang -arch arm64 -o "$B/tie-metal" "$B/util.o" "$B/mtl.o" "$B/gguf.o" "$B/opsrt.o" "$B/pack.o" "$B/backend.o" "$B/qwen3.o" "$B/main.o" \
     -framework Metal -framework CoreFoundation -lobjc
 echo "$B/tie-metal"

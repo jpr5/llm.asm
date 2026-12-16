@@ -81,6 +81,10 @@ struct ArgmaxArgs {
     ulong x, tok, outs;
     uint  n, step;
 };
+struct LastArgs {               // y = x[row] (+ t[row]); partial sums of y^2 per simdgroup
+    ulong x, t, y, ssq;
+    uint  n, row, add, pad;
+};
 struct SwiArgs {                // h[i] = half(silu(g[i]) * u[i]) over rows
     ulong g, u, h;
     uint  n, rows, ldg, ldh;
@@ -786,8 +790,31 @@ kernel void k_argmax(device const uchar *W [[buffer(0)]], device uchar *A [[buff
             if (ov > best || (ov == best && oi < idx)) { best = ov; idx = oi; }
         }
         if (lane == 0) {
-            *(device uint *)(A + a.tok) = idx;
+            ((device uint *)(A + a.tok))[0] = idx;      // state: the next step's token
+            ((device uint *)(A + a.tok))[3] = idx;      //        out_tok
             ((device uint *)(A + a.outs))[a.step] = idx;
         }
     }
+}
+
+// ----------------------------------------------------------------------------
+// LAST_ROW: y = x[row] (+ t[row] when x still owes a residual); leaves one
+// partial sum of y^2 per simdgroup for the norm that reads it. 256 threads.
+// ----------------------------------------------------------------------------
+kernel void k_lastrow(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                      constant LastArgs &a [[buffer(2)]],
+                      uint tid [[thread_index_in_threadgroup]],
+                      uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+    device const float *x = LOADF(a.x) + (ulong)a.row * a.n;
+    device const float *t = LOADF(a.t) + (ulong)a.row * a.n;
+    device float *y = (device float *)(A + a.y);
+    float sq = 0.0f;
+    for (uint k = tid; k < a.n; k += 256) {
+        float v = x[k];
+        if (a.add) v += t[k];
+        y[k] = v;
+        sq += v * v;
+    }
+    sq = simd_sum(sq);
+    if (lane == 0) ((device float *)(A + a.ssq))[sg] = sq;
 }

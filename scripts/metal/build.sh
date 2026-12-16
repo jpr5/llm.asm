@@ -3,6 +3,9 @@
 # Apple silicon). Needs Xcode's command-line tools and its Metal toolchain
 # (xcodebuild -downloadComponent MetalToolchain). Output: build/metal/tie-metal.
 #
+# The worker's tokenizer and sampler are the CPU engine's own code
+# (aarch64/), assembled for Mach-O through scripts/metal/macho.py.
+#
 # The shared Qwen3 graph program is compiled from gpu/bm/families/qwen3.ops
 # with scripts/gpu/opc.py (the op layer's tree) and built in; OPS_TREE names
 # another checkout that has them.
@@ -20,8 +23,17 @@ fi
 python3 "$T/scripts/gpu/opc.py" "$T/gpu/bm/families/qwen3.ops" "$B/qwen3.opb" >/dev/null
 xcrun -sdk macosx metal -std=metal4.0 -O3 -DMV_NR=$NR -DMV_NSG=$NSG -c gpu/metal/kernels.metal -o "$B/kernels.air"
 xcrun -sdk macosx metallib "$B/kernels.air" -o "$B/tie.metallib"
+# the CPU engine's tokenizer and sampler (aarch64/), assembled for Mach-O
+python3 scripts/metal/macho.py "$B/cpu" aarch64/constants.inc aarch64/unicode.inc \
+    aarch64/gguf.s aarch64/tokenizer.s aarch64/pretok.s aarch64/arch.s aarch64/math.s
 OBJS=
-for f in util mtl gguf opsrt pack backend prog main; do
+for f in gguf tokenizer pretok arch math; do
+    clang -c -arch arm64 -march=armv8.2-a+dotprod -I "$B/cpu" -o "$B/cpu/$f.o" "$B/cpu/$f.s"
+    OBJS="$OBJS $B/cpu/$f.o"
+done
+clang -c -arch arm64 -I "$B/cpu" -o "$B/cpuglue.o" gpu/metal/cpuglue.s
+OBJS="$OBJS $B/cpuglue.o"
+for f in util mtl gguf opsrt pack backend prog worker main; do
     clang -c -arch arm64 -I "$B" -I gpu/metal -Wa,--defsym,MV_NR=$NR -Wa,--defsym,MV_NSG=$NSG -o "$B/$f.o" "gpu/metal/$f.s"
     OBJS="$OBJS $B/$f.o"
 done

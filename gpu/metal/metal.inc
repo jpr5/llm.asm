@@ -66,6 +66,7 @@
 .equ M_ARCH,     128     // u64 general.architecture bytes, u64 length
 .equ M_NT,       144     // tensors
 .equ M_NKVS,     152     // metadata keys
+.equ M_FBYTES,   160     // the file's length in bytes
 .equ M_SIZE,     256
 
 // ---- sizes ------------------------------------------------------------------

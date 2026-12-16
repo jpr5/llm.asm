@@ -701,7 +701,13 @@ do_op:
         LADR    x0, s_nostate
         bl      die
 .Lflddone:
-        LDRG    x0, g_plan
+        ldr     w0, [x20, #OPA_OP]              // ARGMAX's input: the logits (prog_logits)
+        cmp     w0, #OP_ARGMAX
+        b.ne    1f
+        ldr     w0, [x20, #OPA_IN]
+        adrp    x1, g_logh@PAGE
+        str     w0, [x1, g_logh@PAGEOFF]
+1:      LDRG    x0, g_plan
         cbz     x0, 1f
         bl      plan_op
         b       9f
@@ -1378,6 +1384,18 @@ prog_state:
         LDRG    x0, g_state
         b       ops_map
 
+// prog_logits() -> x0 CPU address of the logits ARGMAX reads (f32, vocab)
+        .globl prog_logits
+prog_logits:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        LDRG    x0, g_logh
+        bl      ops_actrec
+        ldr     x0, [x0, #AR_OFF]
+        bl      ops_map
+        ldp     x29, x30, [sp], #16
+        ret
+
 // prog_arena() -> x0 arena bytes
         .globl prog_arena
 prog_arena:
@@ -1411,6 +1429,7 @@ s_empty:    .asciz ""
         .zerofill __DATA,__bss,g_tw,8,3
         .zerofill __DATA,__bss,g_nhmax,8,3
         .zerofill __DATA,__bss,g_nstk,8,3
+        .zerofill __DATA,__bss,g_logh,8,3
         .zerofill __DATA,__bss,g_stk,24,3
         .zerofill __DATA,__bss,g_ids,8,3
         .zerofill __DATA,__bss,g_outs,8,3

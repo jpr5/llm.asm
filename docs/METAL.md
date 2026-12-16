@@ -175,6 +175,59 @@ queue before the first is waited on; ARGMAX writes the state block's token
 as well as `out_tok`, so a queued step reads its input on the GPU; a call's
 own row count beside the chunk's B; and Q8_0 in `qwen3.ops`.
 
+## The worker (`--worker`)
+
+`tie-metal -m MODEL.gguf -c CTX|auto [-t N] [--fast] --worker` speaks the
+CPU engines' worker protocol (aarch64/DESIGN.md, "Worker mode") on stdin and
+stdout, so TIE's Go server (`server/`) runs it as it runs `asm-llm`:
+`ENGINE_PATH=tie-metal`, `MODEL_PATH=MODEL.gguf`, `SLOTS=1`, `WORKERS=1`
+(`-t` and `--fast`, which the server passes, are accepted and change
+nothing). `gpu/metal/worker.s`:
+
+- READY: 36 bytes, one slot; the server renders the Qwen3 template itself
+  and sends TOKENS and TEXT segments (CHAT works too).
+- GENERATE with RESET: greedy runs as `--ids` does (the GPU's argmax feeds
+  the next step, steps queued three deep) and sends each TOKEN as its step
+  completes; with a temperature the CPU engine's `sample_top_p` picks from
+  the logits where the GPU left them (shared memory), one step at a time.
+  Stops at EOS, `max_tokens` or the context; CANCEL and end of input are
+  polled between tokens, as the CPU engine does.
+- SCORE (`/v1/decide`): the prefix once, each group's own tokens after it,
+  each candidate's first token from the group's logits and one pass per
+  further token; ln p as the CPU engine computes it (`rs_prep` / `rs_lp`:
+  `softmax_avx2`, `argmax_f32`, `log_f64`), SCORED frames, DONE.
+- Refused with ERROR 5 and the reason (the server answers 400 "... is not
+  supported"): LOGPROBS, BIAS, GRAMMAR (logprobs, logit_bias,
+  response_format), POINT (embeddings, systemone), a GENERATE without RESET.
+
+**The tokenizer is the CPU engine's own code.** `scripts/metal/macho.py`
+turns `aarch64/gguf.s`, `tokenizer.s`, `pretok.s`, `arch.s`, `math.s` and
+their includes into Apple-assembler sources (`adrp`/`:lo12:` to
+`@PAGE`/`@PAGEOFF`, `.type`/`.size`/`.arch` dropped, `.rodata` to
+`__DATA,__const`, `.L` labels to Mach-O's `L`), and the build assembles and
+links them; nothing in them is edited. `gpu/metal/cpuglue.s` gives that code
+what the rest of the CPU engine would: its context and loader state, the
+loader's read and allocation functions over tie-metal's mapping of the
+file, and `tok_load`, which runs the CPU engine's `gg_parse` and
+`gg_tokenizer` as its loader does for a GGUF file. `tie-metal --tokenize
+TEXT` prints the chat prompt's ids; `gpu/metal/tests/tokcheck.py` compares
+them with the CPU engine's (Dec 16: the same ids for all 14 prompts,
+compare.py's eight and six of accented Latin, CJK and emoji, Greek,
+Cyrillic, Hebrew and Arabic, code with tabs, runs of spaces, URLs).
+
+Checked end to end (Dec 16, 10:16 to 10:22 am, the server built for
+darwin/arm64 from `server/`, Qwen3-4B Q4_K_M, `CTX_LEN=4096`):
+`/v1/chat/completions` greedy, streamed, sampled with a seed (twice the same
+text), with thinking on, multi-turn with a system message, a 1,383-token
+prompt (three chunks), `max_tokens` reached (`length`), a prompt past the
+context (400 `context_length_exceeded`), a client that disconnects mid-stream
+(`cancelled`, no engine restart), logprobs refused (400); `/v1/decide` with a
+bool and a four-option question. The same SCORE frame on the CPU engine
+(`--fast`) gives scores within 0.3 of tie-metal's (-28.44 / -31.23 / -38.87
+against -28.69 / -31.36 / -38.70). `server/integration_worker_test.go`
+(written for the NVIDIA worker) expects `/v1/decide` to be refused, which
+tie-metal serves, so it stops at that check.
+
 ## Correctness
 
 The GPU's fast-mode arithmetic is checked against llama.cpp's Metal backend
@@ -265,21 +318,13 @@ launches.
 
 ## What is left
 
-1. **`--worker`, so the Go server can run it.** The worker loop itself is
-   small (the NVIDIA worker, `gpu/vfio/worker.asm`, is the pattern: GENERATE
-   with CHAT, TEXT and TOKENS segments, TOKEN / DONE / ERROR frames, CANCEL
-   between tokens; SCORE, POINT, SPEC and logprobs refused at first). The
-   work is the tokenizer: the CPU engine's byte-level BPE (`tokenizer.s`,
-   `pretok.s`, `unicode.inc`) reads tables that `gguf.s` builds in its
-   context at load (byte to token, the merge hash, the vocabulary). Plan:
-   assemble those files for Mach-O through a mechanical transform (ELF
-   directives and `:lo12:` relocations to Mach-O's `@PAGE` / `@PAGEOFF`,
-   `.type` / `.size` dropped, sections renamed) with a Darwin layer in place
-   of their `svc` calls, so both engines tokenize with the same code. Then
-   `tie build --form macos` (directory and launchd plist, server built for
-   darwin/arm64) and a smoke test through the server.
-2. **Sampling** (temperature, top-p, seed): the logits are already in shared
-   memory; the CPU engine's sampler can read them where they lie.
+1. **The worker's refusals:** logprobs and logit_bias (the logits are in
+   shared memory; the CPU engine's `w_emit_logprobs` and bias code can run
+   on them), structured output (the CPU engine's `jgram.s` through the same
+   Mach-O path), POINT, continuing a conversation without RESET, more than
+   one slot. Then `tie build --form macos` (directory and launchd plist).
+2. **Sampling** is the CPU engine's `sample_top_p`, one step at a time;
+   sampled decode does not queue steps on the GPU yet.
 3. **More families on the same ops:** Qwen2.5, Llama, Mistral (no q/k norm,
    biases, other RoPE flags: new pack rows, no new runtime); Qwen3.5 needs
    the CONV_L2, DELTA and GATED_NORM kernels.
@@ -288,7 +333,7 @@ launches.
    should be the pack's call, by matrix size.
 5. **Limits today:** head dim 128; one MTLBuffer for the whole model file
    (`maxBufferLength`: larger files need the weights split over several
-   buffers); context up to 65,536; greedy only.
+   buffers); context up to 65,536.
 6. **Exact mode on Metal** is roadmap item 10.
 7. **Qwen3-4B decode** is level with llama.cpp, not ahead: the GEMVs stream
    the model file once per token in 6.6 ms (about 380 GB/s overall); next

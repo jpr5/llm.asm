@@ -56,6 +56,7 @@ gguf_load:
         add     x1, x24, x1
         and     x1, x1, #~0x3FFF
         str     x1, [x22, #M_FSIZE]
+        str     x24, [x22, #M_FBYTES]
         mov     x0, #0
         mov     w2, #1                          // PROT_READ
         mov     w3, #1                          // MAP_SHARED

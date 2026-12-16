@@ -1,0 +1,1290 @@
+
+// ============================================================================
+// gpu/metal/worker.s -- tie-metal --worker: the CPU engines' worker protocol
+// (aarch64/DESIGN.md, "Worker mode") on stdin / stdout, so TIE's Go server
+// (server/) drives the Metal engine as it drives asm-llm.
+//
+//   READY      36 bytes: one slot, the vocabulary, the context
+//   GENERATE   TOKENS, TEXT and CHAT segments; RESET; greedy on the GPU
+//              (argmax feeds the next step, steps queued three deep) or
+//              sampled (the CPU engine's sample_top_p on the logits where
+//              the GPU left them); TOKEN frames as ids arrive; CANCEL and EOF
+//              polled between tokens; DONE
+//   SCORE      per candidate the sum of its tokens' ln p, as the CPU engine
+//              computes them (rs_prep / rs_lp: softmax_avx2, argmax_f32,
+//              log_f64); SCORED frames, DONE
+//
+// Text goes through the CPU engine's own tokenizer (tok_encode_bpe,
+// tok_build_chat_prompt; cpuglue.s), token bytes from its tables. Refused
+// with ERROR 5 and a reason: LOGPROBS, BIAS, GRAMMAR, a GENERATE without
+// RESET, POINT.
+// ============================================================================
+        .include "metal.inc"
+        .include "ops.inc"
+
+// frames
+.equ FR_GENERATE,   0x01
+.equ FR_CANCEL,     0x02
+.equ FR_SCORE,      0x03
+.equ FR_POINT,      0x04
+.equ FR_READY,      0x81
+.equ FR_TOKEN,      0x82
+.equ FR_DONE,       0x83
+.equ FR_ERROR,      0x84
+.equ FR_SCORED,     0x85
+.equ MAXREQ,        (1 << 20)
+.equ PMAX,          65536           // prompt tokens (the larger of 8192 and the context)
+.equ MAXMARKS,      1024
+.equ RING,          8
+.equ WINFLIGHT,     3
+
+// g_ctx fields of the CPU engine (aarch64/constants.inc) the worker reads
+.equ CTX_TOK_OFFS_PTR, 40
+.equ CTX_TOK_BYTES_PTR, 48
+.equ CTX_VOCAB_SIZE, 152
+.equ CTX_EOS_1,     184
+.equ CTX_EOS_2,     192
+
+        .text
+        .p2align 2
+
+// w_read(x0 = buffer, x1 = bytes) -> x0 0 read, 1 end of input before any
+// byte, 2 end of input inside
+w_read:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        mov     x19, x0
+        mov     x20, x1
+        mov     x21, #0
+1:      cmp     x21, x20
+        b.hs    8f
+        mov     w0, #0
+        add     x1, x19, x21
+        sub     x2, x20, x21
+        bl      _read
+        cmp     x0, #0
+        b.le    2f
+        add     x21, x21, x0
+        b       1b
+2:      cmp     x21, #0
+        mov     x0, #1
+        mov     x1, #2
+        csel    x0, x0, x1, eq
+        b       9f
+8:      mov     x0, #0
+9:      ldp     x19, x20, [sp, #16]
+        ldp     x21, x22, [sp, #32]
+        ldp     x29, x30, [sp], #48
+        ret
+
+// w_send(w0 = type, x1 = payload, x2 = bytes); a write error exits 5
+w_send:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        mov     x19, x1
+        mov     x20, x2
+        LADR    x1, g_shdr
+        str     w20, [x1]
+        mov     w3, #1
+        strb    w3, [x1, #4]
+        strb    w0, [x1, #5]
+        strh    wzr, [x1, #6]
+        mov     w0, #1
+        mov     x2, #8
+        bl      sys_write_all
+        cbnz    x0, 9f
+        cbz     x20, 1f
+        mov     w0, #1
+        mov     x1, x19
+        mov     x2, x20
+        bl      sys_write_all
+        cbnz    x0, 9f
+1:      ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #48
+        ret
+9:      mov     w0, #5
+        bl      _exit
+
+// w_err(w0 = code, x1 = NUL-terminated reason): ERROR
+w_err:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        LADR    x19, g_out
+        str     w0, [x19]
+        mov     x20, #0
+1:      ldrb    w2, [x1, x20]
+        cbz     w2, 2f
+        add     x3, x19, #8
+        strb    w2, [x3, x20]
+        add     x20, x20, #1
+        b       1b
+2:      str     w20, [x19, #4]
+        mov     w0, #FR_ERROR
+        mov     x1, x19
+        add     x2, x20, #8
+        bl      w_send
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+
+// w_fatal(w0 = code, x1 = reason): ERROR, exit 5
+w_fatal:
+        bl      w_err
+        mov     w0, #5
+        bl      _exit
+
+// w_done(w0 = stop, w1 = flags, w2 = prompt tokens, w3 = generated, x4 =
+// prefill ns, x5 = decode ns, w6 = KV position)
+w_done:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        LADR    x9, g_out
+        stp     w0, w1, [x9]
+        stp     w2, w3, [x9, #8]
+        stp     x4, x5, [x9, #16]
+        str     w6, [x9, #32]
+        LADR    x10, g_m
+        ldr     x10, [x10, #M_CTX]
+        str     w10, [x9, #36]
+        mov     w0, #FR_DONE
+        mov     x1, x9
+        mov     x2, #40
+        bl      w_send
+        ldp     x29, x30, [sp], #16
+        ret
+
+// w_poll() -> x0 0 nothing pending, 4 CANCEL (stop reason 4), 6 end of
+// input (stop 4, then exit 0), 5 another frame (stop 5, then ERROR 10, exit 5)
+w_poll:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        LADR    x0, g_pfd
+        str     wzr, [x0]                       // fd 0, events POLLIN
+        mov     w1, #1
+        strh    w1, [x0, #4]
+        strh    wzr, [x0, #6]
+        mov     w1, #1
+        mov     w2, #0
+        bl      _poll
+        cmp     w0, #1
+        b.lt    8f
+        LADR    x0, g_phdr
+        mov     x1, #8
+        bl      w_read
+        cbnz    x0, 6f
+        LADR    x0, g_phdr
+        ldrb    w1, [x0, #5]
+        ldr     w2, [x0]
+        cmp     w1, #FR_CANCEL
+        b.ne    5f
+        cbnz    w2, 5f
+        mov     x0, #4
+        b       9f
+5:      mov     x0, #5
+        b       9f
+6:      mov     x0, #6
+        b       9f
+8:      mov     x0, #0
+9:      ldp     x29, x30, [sp], #32
+        ret
+
+// w_after(w0 = w_poll's 5 or 6): what follows the DONE of a request that
+// another frame or the end of input stopped
+w_after:
+        cmp     w0, #6
+        b.ne    1f
+        mov     w0, #0
+        bl      _exit
+1:      mov     w0, #10
+        LADR    x1, s_e10
+        b       w_fatal
+
+// is_eos(w0 = id) -> x0 1 for EOS 1 or 2
+is_eos:
+        LADR    x9, g_ctx
+        ldr     x10, [x9, #CTX_EOS_1]
+        ldr     x11, [x9, #CTX_EOS_2]
+        cmp     x0, x10
+        ccmp    x0, x11, #4, ne
+        cset    x0, eq
+        ret
+
+// w_token(w0 = id): TOKEN {id, n, bytes}
+w_token:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        LADR    x9, g_ctx
+        ldr     x10, [x9, #CTX_TOK_OFFS_PTR]
+        add     x10, x10, w0, uxtw #2
+        ldp     w11, w12, [x10]
+        sub     w12, w12, w11
+        ldr     x13, [x9, #CTX_TOK_BYTES_PTR]
+        add     x13, x13, x11
+        LADR    x9, g_out
+        str     w0, [x9]
+        str     w12, [x9, #4]
+        mov     x14, #0
+1:      cmp     x14, x12
+        b.hs    2f
+        ldrb    w15, [x13, x14]
+        add     x16, x9, #8
+        strb    w15, [x16, x14]
+        add     x14, x14, #1
+        b       1b
+2:      mov     w0, #FR_TOKEN
+        mov     x1, x9
+        add     x2, x12, #8
+        bl      w_send
+        ldp     x29, x30, [sp], #16
+        ret
+
+// ----------------------------------------------------------------------------
+// w_segments(x0 = first segment, x1 = end of payload, w2 = segments, w3 =
+// THINK, w4 = 1: GROUP / CAND markers allowed) -> x0 tokens in g_toks (and
+// markers in g_marks), or a negative error code with x1 its reason; x2 = where
+// the segments end
+// ----------------------------------------------------------------------------
+w_segments:
+        stp     x29, x30, [sp, #-96]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        stp     x25, x26, [sp, #64]
+        stp     x27, x28, [sp, #80]
+        mov     x19, x0                         // cursor
+        mov     x20, x1                         // end
+        mov     w21, w2                         // segments left
+        mov     w22, w3
+        mov     w23, w4
+        mov     x24, #0                         // tokens
+        LADR    x25, g_toks
+        LADR    x9, g_ctx
+        ldr     x26, [x9, #CTX_VOCAB_SIZE]
+        adrp    x9, g_nmarks@PAGE
+        str     xzr, [x9, g_nmarks@PAGEOFF]
+1:      cbz     w21, 90f
+        sub     w21, w21, #1
+        sub     x9, x20, x19
+        cmp     x9, #8
+        b.lo    e6seg
+        ldp     w27, w28, [x19]                 // kind, n
+        add     x19, x19, #8
+        sub     x9, x20, x19                    // bytes left
+        cmp     w27, #1
+        b.eq    10f
+        cmp     w27, #2
+        b.eq    20f
+        cmp     w27, #3
+        b.eq    30f
+        cmp     w27, #4
+        b.eq    40f
+        cmp     w27, #5
+        b.eq    40f
+        b       e6kind
+10:     // TOKENS
+        lsl     x10, x28, #2
+        cmp     x10, x9
+        b.hi    e6seg
+        add     x10, x24, x28
+        mov     x11, #PMAX
+        cmp     x10, x11
+        b.hi    e8
+11:     cbz     w28, 1b
+        ldr     w10, [x19], #4
+        cmp     x10, x26
+        b.hs    e7
+        str     w10, [x25, x24, lsl #2]
+        add     x24, x24, #1
+        sub     w28, w28, #1
+        b       11b
+20:     // TEXT: the CPU engine's BPE
+        cmp     x28, x9
+        b.hi    e6seg
+        cbz     w28, 1b
+        mov     x0, x19
+        mov     x1, x28
+        add     x2, x25, x24, lsl #2
+        mov     x3, #PMAX
+        sub     x3, x3, x24
+        bl      tok_encode_bpe
+        cmp     x0, #0
+        b.lt    e8
+        add     x24, x24, x0
+        add     x19, x19, x28
+        b       1b
+30:     // CHAT: the CPU engine's template
+        cmp     x28, x9
+        b.hi    e6seg
+        mov     x10, #PMAX
+        sub     x10, x10, x24
+        add     x11, x28, #16
+        cmp     x11, x10
+        b.hi    e8
+        LADR    x12, g_cbuf
+        mov     x13, #0
+31:     cmp     x13, x28
+        b.hs    32f
+        ldrb    w14, [x19, x13]
+        cbz     w14, e6nul
+        strb    w14, [x12, x13]
+        add     x13, x13, #1
+        b       31b
+32:     strb    wzr, [x12, x13]
+        mov     x0, x12
+        add     x1, x25, x24, lsl #2
+        mov     x2, #PMAX
+        sub     x2, x2, x24
+        mov     x3, #0
+        mov     w4, w22
+        bl      tok_build_chat_prompt
+        cmp     x0, #0
+        b.lt    e8
+        add     x24, x24, x0
+        add     x19, x19, x28
+        b       1b
+40:     // GROUP, CAND
+        cbz     w23, e6mark
+        cbnz    w28, e6data
+        LDRG    x10, g_nmarks
+        cmp     x10, #MAXMARKS
+        b.hs    e6many
+        LADR    x11, g_marks
+        add     x11, x11, x10, lsl #3
+        stp     w27, w24, [x11]
+        add     x10, x10, #1
+        adrp    x11, g_nmarks@PAGE
+        str     x10, [x11, g_nmarks@PAGEOFF]
+        b       1b
+90:     mov     x0, x24
+        b       99f
+e6seg:  mov     x0, #-6
+        LADR    x1, s_seg
+        b       99f
+e6kind: mov     x0, #-6
+        LADR    x1, s_kind
+        b       99f
+e6nul:  mov     x0, #-6
+        LADR    x1, s_nul
+        b       99f
+e6mark: mov     x0, #-6
+        LADR    x1, s_mark
+        b       99f
+e6data: mov     x0, #-6
+        LADR    x1, s_mdata
+        b       99f
+e6many: mov     x0, #-6
+        LADR    x1, s_many
+        b       99f
+e7:     mov     x0, #-7
+        LADR    x1, s_tok
+        b       99f
+e8:     mov     x0, #-8
+        LADR    x1, s_long
+99:     mov     x2, x19
+        ldp     x19, x20, [sp, #16]
+        ldp     x21, x22, [sp, #32]
+        ldp     x23, x24, [sp, #48]
+        ldp     x25, x26, [sp, #64]
+        ldp     x27, x28, [sp, #80]
+        ldp     x29, x30, [sp], #96
+        ret
+
+// w_prefill(x0 = first token in g_toks, w1 = count, w2 = position): run them
+// (the logits of the last are in the logits buffer, its argmax in outs[0])
+w_prefill:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        str     x21, [sp, #32]
+        mov     x19, x0
+        mov     w20, w1
+        mov     w21, w2
+        bl      prog_ids
+        LADR    x1, g_toks
+        mov     x2, #0
+1:      cmp     w2, w20
+        b.hs    2f
+        add     x3, x19, x2
+        ldr     w4, [x1, x3, lsl #2]
+        str     w4, [x0, x2, lsl #2]
+        add     x2, x2, #1
+        b       1b
+2:      mov     w0, #1
+        bl      ops_begin
+        mov     w0, w20
+        mov     w1, w21
+        bl      prog_prefill
+        bl      ops_end
+        bl      ops_run
+        ldp     x19, x20, [sp, #16]
+        ldr     x21, [sp, #32]
+        ldp     x29, x30, [sp], #48
+        ret
+
+// rs_prep(): ln p of any id from the last pass's logits: g_lmax, g_logz
+// (the CPU engine's rs_prep: softmax_avx2 on a copy, argmax_f32, log_f64)
+rs_prep:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        bl      prog_logits
+        mov     x19, x0
+        LADR    x9, g_ctx
+        ldr     x20, [x9, #CTX_VOCAB_SIZE]
+        LDRG    x0, g_probs
+        mov     x1, x19
+        lsl     x2, x20, #2
+        bl      _memcpy
+        LDRG    x0, g_probs
+        mov     x1, x20
+        bl      softmax_avx2
+        mov     x0, x19
+        mov     x1, x20
+        bl      argmax_f32
+        ldr     w9, [x19, x0, lsl #2]
+        adrp    x10, g_lmax@PAGE
+        str     w9, [x10, g_lmax@PAGEOFF]
+        LDRG    x10, g_probs
+        ldr     s0, [x10, x0, lsl #2]
+        fcvt    d0, s0
+        bl      log_f64
+        adrp    x10, g_logz@PAGE
+        str     d0, [x10, g_logz@PAGEOFF]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+
+// rs_lp(w0 = id) -> d0 ln p(id), after rs_prep
+rs_lp:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        str     x19, [sp, #16]
+        mov     w19, w0
+        bl      prog_logits
+        ldr     s0, [x0, w19, uxtw #2]
+        LADR    x9, g_lmax
+        ldr     s1, [x9]
+        fcvt    d0, s0
+        fcvt    d1, s1
+        fsub    d0, d0, d1
+        LADR    x9, g_logz
+        ldr     d1, [x9]
+        fadd    d0, d0, d1
+        ldr     x19, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+
+// w_sample() -> x0 an id from the last pass's logits (the CPU engine's
+// sample_top_p: temperature, top-p, xorshift64*)
+w_sample:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        bl      prog_logits
+        LDRG    x1, g_probs
+        LADR    x9, g_ctx
+        ldr     x2, [x9, #CTX_VOCAB_SIZE]
+        LADR    x9, g_temp
+        ldr     s0, [x9]
+        ldr     s1, [x9, #4]
+        LADR    x3, g_rng
+        bl      sample_top_p
+        ldp     x29, x30, [sp], #16
+        ret
+
+// ----------------------------------------------------------------------------
+// tok_print(x0 = text): the ids of the CPU engine's chat prompt for it (its
+// `-p TEXT`: user turn, assistant header, empty think block), comma-separated
+// on stdout -- a check of the tokenizer against the CPU engine. Exits 0.
+// ----------------------------------------------------------------------------
+        .globl tok_print
+tok_print:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        mov     x19, x0
+        LADR    x9, g_m
+        ldr     x0, [x9, #M_FILE]
+        ldr     x1, [x9, #M_FBYTES]
+        bl      tok_load
+        cbz     x0, 1f
+        bl      die
+1:      mov     x0, x19
+        LADR    x1, g_toks
+        mov     x2, #PMAX
+        mov     x3, #0
+        mov     x4, #0
+        bl      tok_build_chat_prompt
+        mov     x19, x0
+        mov     x20, #0
+2:      cmp     x20, x19
+        b.hs    3f
+        cbz     x20, 21f
+        mov     w0, #','
+        bl      ob_ch
+21:     LADR    x9, g_toks
+        ldr     w0, [x9, x20, lsl #2]
+        bl      ob_u64
+        add     x20, x20, #1
+        b       2b
+3:      mov     w0, #10
+        bl      ob_ch
+        mov     w0, #1
+        bl      ob_flush
+        mov     w0, #0
+        bl      _exit
+
+// ----------------------------------------------------------------------------
+// worker_main(): never returns
+// ----------------------------------------------------------------------------
+        .globl worker_main
+worker_main:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        LADR    x9, g_m
+        ldr     x0, [x9, #M_FILE]
+        ldr     x1, [x9, #M_FBYTES]
+        bl      tok_load
+        cbz     x0, 1f
+        bl      die
+1:      LADR    x9, g_ctx
+        ldr     x0, [x9, #CTX_VOCAB_SIZE]
+        lsl     x0, x0, #2
+        mov     x1, #0
+        bl      ld_alloc
+        adrp    x1, g_probs@PAGE
+        str     x0, [x1, g_probs@PAGEOFF]
+        mov     x0, #1
+        adrp    x1, g_rng@PAGE
+        str     x0, [x1, g_rng@PAGEOFF]
+        // READY
+        LADR    x9, g_out
+        LADR    x10, g_ctx
+        LADR    x11, g_m
+        mov     w0, #1
+        str     w0, [x9]
+        ldr     x0, [x10, #CTX_VOCAB_SIZE]
+        str     w0, [x9, #4]
+        ldr     x0, [x11, #M_CTX]
+        str     w0, [x9, #8]
+        mov     x1, #8192
+        cmp     x0, x1
+        csel    x0, x0, x1, hi
+        str     w0, [x9, #12]
+        mov     w0, #8192
+        str     w0, [x9, #16]
+        ldr     x0, [x10, #CTX_EOS_1]
+        str     w0, [x9, #20]
+        ldr     x0, [x10, #CTX_EOS_2]
+        str     w0, [x9, #24]
+        mov     w0, #1
+        str     w0, [x9, #28]
+        str     w0, [x9, #32]
+        mov     w0, #FR_READY
+        mov     x1, x9
+        mov     x2, #36
+        bl      w_send
+        // requests
+2:      LADR    x0, g_hdr
+        mov     x1, #8
+        bl      w_read
+        cmp     x0, #1
+        b.ne    3f
+        mov     w0, #0                          // end of input at a frame boundary
+        bl      _exit
+3:      cbz     x0, 4f
+        mov     w0, #11
+        LADR    x1, s_trunc
+        bl      w_fatal
+4:      LADR    x9, g_hdr
+        ldrb    w0, [x9, #4]
+        cmp     w0, #1
+        b.eq    5f
+        mov     w0, #2
+        LADR    x1, s_ver
+        bl      w_fatal
+5:      ldr     w1, [x9]
+        mov     w2, #MAXREQ
+        cmp     w1, w2
+        b.ls    6f
+        mov     w0, #3
+        LADR    x1, s_big
+        bl      w_fatal
+6:      LADR    x0, g_in
+        bl      w_read
+        cbz     x0, 7f
+        mov     w0, #11
+        LADR    x1, s_trunc
+        bl      w_fatal
+7:      LADR    x9, g_hdr
+        ldrh    w0, [x9, #6]
+        cbz     w0, 8f
+        mov     w0, #1
+        LADR    x1, s_res
+        bl      w_err
+        b       2b
+8:      ldrb    w1, [x9, #5]
+        ldr     w0, [x9]
+        cmp     w1, #FR_GENERATE
+        b.ne    9f
+        bl      w_generate
+        b       2b
+9:      cmp     w1, #FR_SCORE
+        b.ne    10f
+        bl      w_score
+        b       2b
+10:     cmp     w1, #FR_CANCEL                  // idle: ignored
+        b.ne    11f
+        cbz     w0, 2b
+        mov     w0, #1
+        LADR    x1, s_cpay
+        bl      w_err
+        b       2b
+11:     cmp     w1, #FR_POINT
+        b.ne    12f
+        mov     w0, #5
+        LADR    x1, s_point
+        bl      w_err
+        b       2b
+12:     mov     w0, #4
+        LADR    x1, s_type
+        bl      w_err
+        b       2b
+
+// ----------------------------------------------------------------------------
+// w_generate(w0 = payload bytes in g_in)
+// ----------------------------------------------------------------------------
+w_generate:
+        stp     x29, x30, [sp, #-192]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        stp     x25, x26, [sp, #64]
+        stp     x27, x28, [sp, #80]
+        str     xzr, [sp, #104]
+        LADR    x19, g_in
+        mov     w20, w0
+        cmp     w20, #32
+        b.lo    .Lg_e5fix
+        ldr     w21, [x19]                      // flags
+        tst     w21, #~0x3f
+        b.ne    .Lg_e5flags
+        tst     w21, #(8 | 16 | 32)
+        b.ne    .Lg_e5unsup
+        tbz     w21, #0, .Lg_e5reset
+        ldr     w22, [x19, #4]                  // max_tokens
+        mov     w9, #8192
+        cmp     w22, w9
+        b.hi    .Lg_e5max
+        ldr     s0, [x19, #8]                   // temperature: 0 .. 100
+        fcmp    s0, #0.0
+        b.vs    .Lg_e5temp
+        b.mi    .Lg_e5temp
+        mov     w9, #0x42c80000
+        fmov    s1, w9
+        fcmp    s0, s1
+        b.gt    .Lg_e5temp
+        ldr     s2, [x19, #12]                  // top_p: (0, 1]
+        fcmp    s2, #0.0
+        b.vs    .Lg_e5topp
+        b.ls    .Lg_e5topp
+        fmov    s1, #1.0
+        fcmp    s2, s1
+        b.gt    .Lg_e5topp
+        LADR    x9, g_temp
+        str     s0, [x9]
+        str     s2, [x9, #4]
+        ldr     w23, [x19, #24]                 // segments
+        cbz     w23, .Lg_e5nseg
+        cmp     w23, #4096
+        b.hi    .Lg_e5nseg
+        ldr     w9, [x19, #28]
+        cbnz    w9, .Lg_e5topn
+        tbz     w21, #2, 1f                     // SEED (0 is 1)
+        ldr     x9, [x19, #16]
+        cmp     x9, #0
+        csinc   x9, x9, xzr, ne
+        adrp    x10, g_rng@PAGE
+        str     x9, [x10, g_rng@PAGEOFF]
+1:      add     x0, x19, #32
+        add     x1, x19, x20
+        mov     w2, w23
+        ubfx    w3, w21, #1, #1
+        mov     w4, #0
+        bl      w_segments
+        cmp     x0, #0
+        b.ge    2f
+        neg     w0, w0
+        bl      w_err
+        b       .Lg_ret
+2:      add     x9, x19, x20
+        cmp     x2, x9
+        b.ne    .Lg_e6trail
+        mov     x24, x0                         // prompt tokens
+        cbz     x24, .Lg_e9
+        LADR    x9, g_m
+        ldr     x25, [x9, #M_CTX]               // context
+        cmp     x24, x25
+        b.hi    .Lg_e8
+        // the prompt
+        bl      now_ns
+        mov     x26, x0
+        mov     x0, #0
+        mov     w1, w24
+        mov     w2, #0
+        bl      w_prefill
+        bl      now_ns
+        sub     x0, x0, x26
+        str     x0, [sp, #96]                   // prefill ns
+        bl      now_ns
+        mov     x26, x0                         // decode start
+        // ids this request may make: max_tokens, and the context
+        sub     x9, x25, x24
+        add     x9, x9, #1
+        mov     x27, x22
+        cmp     x9, x27
+        csel    x27, x9, x27, lo                // limit
+        mov     w9, #2                          // stop: max_tokens
+        cmp     x27, x22
+        mov     w10, #3                         // the context
+        csel    w9, w10, w9, lo
+        str     w9, [sp, #104]                  // stop reason; [108]: w_poll's code
+        mov     x28, #0                         // ids sent
+        cbz     x27, .Lg_done
+        LADR    x9, g_temp
+        ldr     s0, [x9]
+        fcmp    s0, #0.0
+        b.ne    .Lg_sampled
+
+        // ---- greedy: argmax on the GPU, steps queued WINFLIGHT deep -------------
+        bl      prog_outs
+        str     x0, [sp, #112]                  // outs
+        mov     x21, #1                         // next step to queue
+        mov     x23, #0                         // steps done
+        ldr     w0, [x0]                        // outs[0]: the prompt's
+        bl      .Lg_emit
+        cbnz    w0, .Lg_drain
+20:     // queue
+        cmp     x21, x27
+        b.hs    21f
+        sub     x9, x21, x23
+        cmp     x9, #WINFLIGHT
+        b.hi    21f
+        mov     w0, #0
+        bl      ops_begin
+        mov     w0, w21
+        add     w1, w24, w21
+        sub     w1, w1, #1
+        bl      prog_step
+        bl      ops_end
+        and     x9, x21, #(RING - 1)
+        add     x10, sp, #120
+        str     x0, [x10, x9, lsl #3]
+        add     x21, x21, #1
+        b       20b
+21:     add     x9, x23, #1
+        cmp     x9, x21
+        b.hs    .Lg_done                        // nothing queued: the limit
+        mov     x23, x9                         // wait for step x23
+        and     x9, x23, #(RING - 1)
+        add     x10, sp, #120
+        ldr     x0, [x10, x9, lsl #3]
+        bl      ops_run
+        ldr     x9, [sp, #112]
+        ldr     w0, [x9, x23, lsl #2]
+        bl      .Lg_emit
+        cbnz    w0, .Lg_drain
+        b       20b
+.Lg_drain:                                      // let the queued steps finish
+        add     x9, x23, #1
+        cmp     x9, x21
+        b.hs    .Lg_done
+        mov     x23, x9
+        and     x9, x23, #(RING - 1)
+        add     x10, sp, #120
+        ldr     x0, [x10, x9, lsl #3]
+        bl      ops_run
+        b       .Lg_drain
+
+        // ---- sampled: one step at a time, the id written where the next reads it
+.Lg_sampled:
+        bl      prog_state
+        str     x0, [sp, #112]
+        mov     x21, #1                         // next step
+        bl      w_sample
+        bl      .Lg_emit
+        cbnz    w0, .Lg_done
+30:     cmp     x21, x27
+        b.hs    .Lg_done
+        ldr     x9, [sp, #112]
+        str     w25, [x9]                       // (w25: the last id, .Lg_emit)
+        mov     w0, #0
+        bl      ops_begin
+        mov     w0, w21
+        add     w1, w24, w21
+        sub     w1, w1, #1
+        bl      prog_step
+        bl      ops_end
+        bl      ops_run
+        add     x21, x21, #1
+        bl      w_sample
+        bl      .Lg_emit
+        cbnz    w0, .Lg_done
+        b       30b
+
+.Lg_done:
+        bl      now_ns
+        sub     x5, x0, x26
+        ldr     w0, [sp, #104]
+        mov     w1, #0
+        mov     w2, w24
+        mov     w3, w28
+        ldr     x4, [sp, #96]
+        add     w6, w24, w28
+        bl      w_done
+        ldr     w0, [sp, #108]
+        cbz     w0, .Lg_ret
+        bl      w_after
+.Lg_ret:
+        ldp     x19, x20, [sp, #16]
+        ldp     x21, x22, [sp, #32]
+        ldp     x23, x24, [sp, #48]
+        ldp     x25, x26, [sp, #64]
+        ldp     x27, x28, [sp, #80]
+        ldp     x29, x30, [sp], #192
+        ret
+
+// .Lg_emit(w0 = id) -> w0 1 when the request stops ([sp+104] the reason):
+// EOS (not sent), else TOKEN; the limit; then CANCEL / end of input / other
+// frames. Inside w_generate's frame (x28 ids sent, x27 the limit, w25 = id).
+.Lg_emit:
+        stp     x29, x30, [sp, #-16]!
+        mov     w25, w0
+        bl      is_eos
+        cbz     x0, 1f
+        mov     w9, #1                          // EOS (x29: w_generate's frame)
+        b       2f
+1:      mov     w0, w25
+        bl      w_token
+        add     x28, x28, #1
+        cmp     x28, x27
+        b.hs    8f
+        bl      w_poll
+        cbz     x0, 7f
+        cmp     x0, #4
+        b.eq    3f
+        mov     w9, #5                          // another frame or the end of input
+        str     w0, [x29, #108]                 // (then w_after)
+        cmp     w0, #6
+        mov     w10, #4
+        csel    w9, w10, w9, eq
+        str     w9, [x29, #104]
+        b       8f
+3:      mov     w9, #4
+        str     w9, [x29, #104]
+        b       8f
+2:      str     w9, [x29, #104]
+8:      mov     w0, #1
+        ldp     x29, x30, [sp], #16
+        ret
+7:      mov     w0, #0
+        ldp     x29, x30, [sp], #16
+        ret
+
+.Lg_e5fix:
+        LADR    x1, s_fix
+        b       .Lg_e5
+.Lg_e5flags:
+        LADR    x1, s_flags
+        b       .Lg_e5
+.Lg_e5unsup:
+        LADR    x1, s_unsup
+        b       .Lg_e5
+.Lg_e5reset:
+        LADR    x1, s_reset
+        b       .Lg_e5
+.Lg_e5max:
+        LADR    x1, s_max
+        b       .Lg_e5
+.Lg_e5temp:
+        LADR    x1, s_temp
+        b       .Lg_e5
+.Lg_e5topp:
+        LADR    x1, s_topp
+        b       .Lg_e5
+.Lg_e5nseg:
+        LADR    x1, s_nseg
+        b       .Lg_e5
+.Lg_e5topn:
+        LADR    x1, s_topn
+.Lg_e5: mov     w0, #5
+        bl      w_err
+        b       .Lg_ret
+.Lg_e6trail:
+        mov     w0, #6
+        LADR    x1, s_trail
+        bl      w_err
+        b       .Lg_ret
+.Lg_e9:
+        mov     w0, #9
+        LADR    x1, s_empty
+        bl      w_err
+        b       .Lg_ret
+.Lg_e8:
+        mov     w0, #8
+        LADR    x1, s_ctx
+        bl      w_err
+        b       .Lg_ret
+
+// ----------------------------------------------------------------------------
+// w_score(w0 = payload bytes in g_in)
+// ----------------------------------------------------------------------------
+// marks: g_marks[i] = {u32 kind (4 GROUP, 5 CAND), u32 its first token}
+.macro MARK idx, kind, tok              // \kind, \tok = mark \idx (a register); x17
+        LADR    x17, g_marks
+        add     x17, x17, \idx, lsl #3
+        ldp     \kind, \tok, [x17]
+.endm
+
+w_score:
+        stp     x29, x30, [sp, #-176]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        stp     x25, x26, [sp, #64]
+        stp     x27, x28, [sp, #80]
+        stp     d8, d9, [sp, #160]
+        LADR    x19, g_in
+        mov     w20, w0
+        cmp     w20, #16
+        b.lo    .Ls_e5fix
+        ldr     w21, [x19]                      // flags: THINK only
+        tst     w21, #~2
+        b.ne    .Ls_e5flags
+        ldr     w23, [x19, #4]
+        cbz     w23, .Ls_e5nseg
+        cmp     w23, #4096
+        b.hi    .Ls_e5nseg
+        ldr     x9, [x19, #8]
+        cbnz    x9, .Ls_e5res
+        add     x0, x19, #16
+        add     x1, x19, x20
+        mov     w2, w23
+        ubfx    w3, w21, #1, #1
+        mov     w4, #1
+        bl      w_segments
+        cmp     x0, #0
+        b.ge    1f
+        neg     w0, w0
+        bl      w_err
+        b       .Ls_ret
+1:      add     x9, x19, x20
+        cmp     x2, x9
+        b.ne    .Ls_e6trail
+        mov     x24, x0                         // tokens in all
+        LDRG    x25, g_nmarks
+        // structure: GROUP first; every group has candidates; a later group
+        // has tokens of its own; no empty candidate; lengths within the context
+        cbz     x25, .Ls_e6nogroup
+        mov     x9, #0
+        MARK    x9, w10, w11
+        cmp     w10, #4
+        b.ne    .Ls_e6cand
+        mov     x26, x11                        // prefix tokens
+        LADR    x9, g_m
+        ldr     x27, [x9, #M_CTX]
+        mov     x20, #0                         // mark
+2:      cmp     x20, x25
+        b.hs    5f
+        MARK    x20, w10, w11
+        add     x12, x20, #1                    // the next mark's first token (or the end)
+        mov     x13, x24
+        cmp     x12, x25
+        b.hs    3f
+        MARK    x12, w14, w13
+3:      cmp     w10, #4
+        b.ne    4f
+        // GROUP: candidates follow; own tokens unless the first group
+        cmp     x12, x25
+        b.hs    .Ls_e6nocand
+        MARK    x12, w14, w15
+        cmp     w14, #5
+        b.ne    .Ls_e6nocand
+        sub     x15, x13, x11                   // own tokens
+        cbz     x20, 31f
+        cbz     x15, .Ls_e6own
+31:     add     x16, x26, x15
+        cbz     x16, .Ls_e9
+        cmp     x16, x27
+        b.hi    .Ls_e8
+        str     x16, [sp, #96]                  // prefix + own of this group
+        b       41f
+4:      sub     x15, x13, x11                   // CAND: tokens
+        cbz     x15, .Ls_e9cand
+        ldr     x16, [sp, #96]
+        add     x16, x16, x15
+        sub     x16, x16, #1
+        cmp     x16, x27
+        b.hi    .Ls_e8
+41:     add     x20, x20, #1
+        b       2b
+
+5:      // run it. [104] start, [112] SCORED frames, [120] after the prefix,
+        // [128] w_poll's code, [136] j, [144] m, d8 the candidate's sum
+        bl      now_ns
+        str     x0, [sp, #104]
+        str     xzr, [sp, #112]
+        str     xzr, [sp, #120]
+        str     xzr, [sp, #128]
+        mov     x28, #0                         // passes
+        cbz     x26, 6f
+        bl      w_poll
+        cbnz    x0, .Ls_stop
+        mov     x0, #0
+        mov     w1, w26
+        mov     w2, #0
+        bl      w_prefill
+        add     x28, x28, x26
+6:      bl      now_ns
+        str     x0, [sp, #120]
+        mov     x20, #0                         // mark: a GROUP
+        mov     x21, #-1                        // group number
+7:      cmp     x20, x25
+        b.hs    .Ls_done
+        add     x21, x21, #1
+        MARK    x20, w10, w11
+        add     x23, x20, #1                    // its first candidate
+        MARK    x23, w14, w13                   // own tokens: [w11, w13)
+        sub     x22, x13, x11
+        cbz     x22, 8f
+        bl      w_poll
+        cbnz    x0, .Ls_stop
+        MARK    x20, w10, w11
+        mov     x0, x11
+        mov     w1, w22
+        mov     w2, w26
+        bl      w_prefill
+        add     x28, x28, x22
+8:      add     x22, x22, x26                   // base: prefix + own
+        bl      rs_prep
+        mov     x20, x23                        // every candidate's first token from this pass
+9:      cmp     x20, x25
+        b.hs    10f
+        MARK    x20, w10, w11
+        cmp     w10, #5
+        b.ne    10f
+        LADR    x10, g_toks
+        ldr     w0, [x10, x11, lsl #2]
+        bl      rs_lp
+        LADR    x10, g_first
+        str     d0, [x10, x20, lsl #3]
+        add     x20, x20, #1
+        b       9b
+10:     mov     x27, x20                        // the next group's mark
+        mov     x20, x23                        // then each candidate's other tokens
+11:     cmp     x20, x27
+        b.hs    7b
+        MARK    x20, w10, w11                   // tokens [x19, end)
+        mov     x19, x11
+        add     x12, x20, #1
+        mov     x13, x24
+        cmp     x12, x25
+        b.hs    12f
+        MARK    x12, w14, w13
+12:     sub     x13, x13, x19
+        str     x13, [sp, #144]                 // m
+        LADR    x9, g_first
+        ldr     d8, [x9, x20, lsl #3]
+        mov     x9, #1
+        str     x9, [sp, #136]                  // j
+13:     ldp     x9, x10, [sp, #136]
+        cmp     x9, x10
+        b.hs    15f
+        bl      w_poll
+        cbnz    x0, .Ls_stop
+        ldr     x9, [sp, #136]
+        add     x0, x19, x9                     // token j-1 at base + j-1
+        sub     x0, x0, #1
+        mov     w1, #1
+        add     w2, w22, w9
+        sub     w2, w2, #1
+        bl      w_prefill
+        add     x28, x28, #1
+        bl      rs_prep
+        ldr     x9, [sp, #136]
+        add     x9, x19, x9
+        LADR    x10, g_toks
+        ldr     w0, [x10, x9, lsl #2]
+        bl      rs_lp
+        fadd    d8, d8, d0
+        ldr     x9, [sp, #136]
+        add     x9, x9, #1
+        str     x9, [sp, #136]
+        b       13b
+15:     LADR    x9, g_out                       // SCORED {group, candidate, tokens, first, score}
+        str     w21, [x9]
+        sub     x10, x20, x23
+        str     w10, [x9, #4]
+        ldr     x10, [sp, #144]
+        str     w10, [x9, #8]
+        LADR    x10, g_toks
+        ldr     w11, [x10, x19, lsl #2]
+        str     w11, [x9, #12]
+        str     d8, [x9, #16]
+        mov     w0, #FR_SCORED
+        mov     x1, x9
+        mov     x2, #24
+        bl      w_send
+        ldr     x9, [sp, #112]
+        add     x9, x9, #1
+        str     x9, [sp, #112]
+        add     x20, x20, #1
+        b       11b
+
+.Ls_stop:                                       // CANCEL, end of input, another frame
+        str     x0, [sp, #128]
+        cmp     x0, #5
+        mov     w9, #4
+        mov     w10, #5
+        csel    w9, w10, w9, eq
+        str     w9, [sp, #96]
+        mov     w9, #2                          // the cache is discarded
+        str     w9, [sp, #100]
+        b       .Ls_fin
+.Ls_done:
+        mov     w9, #6
+        str     w9, [sp, #96]
+        str     wzr, [sp, #100]
+.Ls_fin:
+        bl      now_ns
+        ldr     x10, [sp, #120]                 // the prefix's end, or now
+        cmp     x10, #0
+        csel    x10, x0, x10, eq
+        sub     x5, x0, x10
+        ldr     x9, [sp, #104]
+        sub     x4, x10, x9
+        ldp     w0, w1, [sp, #96]
+        mov     w2, w28
+        ldr     x3, [sp, #112]
+        mov     w6, #0
+        bl      w_done
+        ldr     x0, [sp, #128]
+        cmp     x0, #5
+        b.lo    .Ls_ret
+        bl      w_after
+.Ls_ret:
+        ldp     d8, d9, [sp, #160]
+        ldp     x19, x20, [sp, #16]
+        ldp     x21, x22, [sp, #32]
+        ldp     x23, x24, [sp, #48]
+        ldp     x25, x26, [sp, #64]
+        ldp     x27, x28, [sp, #80]
+        ldp     x29, x30, [sp], #176
+        ret
+
+.Ls_e5fix:
+        LADR    x1, s_fix
+        b       .Ls_e5
+.Ls_e5flags:
+        LADR    x1, s_sflags
+        b       .Ls_e5
+.Ls_e5nseg:
+        LADR    x1, s_nseg
+        b       .Ls_e5
+.Ls_e5res:
+        LADR    x1, s_sres
+.Ls_e5: mov     w0, #5
+        bl      w_err
+        b       .Ls_ret
+.Ls_e6trail:
+        LADR    x1, s_trail
+        b       .Ls_e6
+.Ls_e6nogroup:
+        LADR    x1, s_nogroup
+        b       .Ls_e6
+.Ls_e6cand:
+        LADR    x1, s_candfirst
+        b       .Ls_e6
+.Ls_e6nocand:
+        LADR    x1, s_nocand
+        b       .Ls_e6
+.Ls_e6own:
+        LADR    x1, s_own
+.Ls_e6: mov     w0, #6
+        bl      w_err
+        b       .Ls_ret
+.Ls_e9:
+        LADR    x1, s_empty
+        mov     w0, #9
+        bl      w_err
+        b       .Ls_ret
+.Ls_e9cand:
+        LADR    x1, s_ecand
+        mov     w0, #9
+        bl      w_err
+        b       .Ls_ret
+.Ls_e8:
+        LADR    x1, s_ctx
+        mov     w0, #8
+        bl      w_err
+        b       .Ls_ret
+
+        .section __TEXT,__cstring
+s_e10:      .asciz "a frame other than CANCEL arrived during a request"
+s_trunc:    .asciz "truncated frame"
+s_ver:      .asciz "unsupported protocol version"
+s_big:      .asciz "frame too large"
+s_res:      .asciz "reserved header bits set"
+s_cpay:     .asciz "CANCEL with a payload"
+s_point:    .asciz "POINT (hidden vectors) is not supported by tie-metal"
+s_type:     .asciz "unknown frame type"
+s_fix:      .asciz "the request is shorter than its fixed part"
+s_flags:    .asciz "unknown flags"
+s_sflags:   .asciz "SCORE takes only the THINK flag"
+s_sres:     .asciz "reserved field not 0"
+s_unsup:    .asciz "logprobs, logit_bias and response_format are not supported by tie-metal"
+s_reset:    .asciz "a GENERATE without RESET (continuing a cached conversation) is not supported by tie-metal"
+s_max:      .asciz "max_tokens out of range (0..8192)"
+s_temp:     .asciz "temperature out of range (0..100)"
+s_topp:     .asciz "top_p out of range (0, 1]"
+s_nseg:     .asciz "segment count out of range (1..4096)"
+s_topn:     .asciz "top_n without LOGPROBS"
+s_trail:    .asciz "bytes after the last segment"
+s_seg:      .asciz "a segment outside the payload"
+s_kind:     .asciz "unknown segment kind"
+s_nul:      .asciz "a CHAT segment with a NUL byte"
+s_mark:     .asciz "GROUP or CAND markers in a GENERATE"
+s_mdata:    .asciz "a marker with data"
+s_many:     .asciz "more than 1024 markers"
+s_tok:      .asciz "token id out of range"
+s_long:     .asciz "prompt too long for the prompt buffer"
+s_ctx:      .asciz "prompt too long for the context"
+s_empty:    .asciz "empty prompt"
+s_ecand:    .asciz "an empty candidate"
+s_nogroup:  .asciz "no group"
+s_candfirst: .asciz "a candidate before the first group"
+s_nocand:   .asciz "a group without candidates"
+s_own:      .asciz "a later group without tokens of its own"
+
+        .zerofill __DATA,__bss,g_hdr,8,3
+        .zerofill __DATA,__bss,g_shdr,8,3
+        .zerofill __DATA,__bss,g_phdr,8,3
+        .zerofill __DATA,__bss,g_pfd,8,3
+        .zerofill __DATA,__bss,g_probs,8,3
+        .zerofill __DATA,__bss,g_rng,8,3
+        .zerofill __DATA,__bss,g_temp,8,3
+        .zerofill __DATA,__bss,g_lmax,8,3
+        .zerofill __DATA,__bss,g_logz,8,3
+        .zerofill __DATA,__bss,g_nmarks,8,3
+        .zerofill __DATA,__bss,g_marks,(MAXMARKS * 8),3
+        .zerofill __DATA,__bss,g_first,(MAXMARKS * 8),3
+        .zerofill __DATA,__bss,g_out,(65536 + 64),4
+        .zerofill __DATA,__bss,g_in,(MAXREQ + 64),4
+        .zerofill __DATA,__bss,g_cbuf,(MAXREQ + 64),4
+        .zerofill __DATA,__bss,g_toks,(PMAX * 4 + 256),4

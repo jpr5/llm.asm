@@ -7,6 +7,10 @@
 // The graph program is the shared qwen3.opb, built in; --opb FILE runs
 // another compiled program instead.
 //
+//   tie-metal -m MODEL.gguf [-c CTX|auto] [-t N] [--fast] --worker
+//       the worker protocol on stdin / stdout (gpu/metal/worker.s), for
+//       TIE's Go server; -t and --fast are the CPU engines' flags, accepted
+//
 // Generated ids go to stdout, one line; timings to stderr.
 // ============================================================================
         .include "metal.inc"
@@ -18,7 +22,7 @@
         .p2align 2
         .globl _main
 _main:
-        stp     x29, x30, [sp, #-128]!
+        stp     x29, x30, [sp, #-144]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
         stp     x21, x22, [sp, #32]
@@ -37,6 +41,8 @@ _main:
         str     xzr, [sp, #104]                 // bench: R
         str     xzr, [sp, #120]                 // --bench given
         str     xzr, [sp, #112]                 // --opb FILE
+        str     xzr, [sp, #128]                 // --worker
+        str     xzr, [sp, #136]                 // --tokenize TEXT
 1:      cmp     w21, w19
         b.hs    20f
         ldr     x27, [x20, x21, lsl #3]
@@ -53,6 +59,12 @@ _main:
         bl      streq
         cbz     x0, 3f
         bl      next_arg
+        mov     x27, x0
+        LADR    x1, o_auto
+        bl      streq
+        mov     x23, #-1                        // auto: the model's context (capped below)
+        cbnz    x0, 1b
+        mov     x0, x27
         bl      parse_u64
         mov     x23, x0
         b       1b
@@ -79,6 +91,30 @@ _main:
         str     x0, [sp, #112]
         b       1b
 5:      mov     x0, x27
+        LADR    x1, o_worker
+        bl      streq
+        cbz     x0, 51f
+        mov     x0, #1
+        str     x0, [sp, #128]
+        b       1b
+51:     mov     x0, x27
+        LADR    x1, o_t                         // -t N: threads, a CPU engine's flag (ignored)
+        bl      streq
+        cbz     x0, 52f
+        bl      next_arg
+        b       1b
+52:     mov     x0, x27
+        LADR    x1, o_tok                       // --tokenize TEXT: the CPU engine's chat ids
+        bl      streq
+        cbz     x0, 53f
+        bl      next_arg
+        str     x0, [sp, #136]
+        b       1b
+53:     mov     x0, x27
+        LADR    x1, o_fast                      // --fast: the GPU's arithmetic is its fast mode
+        bl      streq
+        cbnz    x0, 1b
+        mov     x0, x27
         LADR    x1, o_bench
         bl      streq
         cbz     x0, 6f
@@ -118,7 +154,13 @@ _main:
         bl      mtl_init
         ldr     x0, [sp, #112]
         bl      prog_setup
-        bl      print_model
+        ldr     x0, [sp, #136]
+        cbz     x0, 25f
+        bl      tok_print                       // (never returns)
+25:     ldr     x0, [sp, #128]
+        cbz     x0, 24f
+        bl      worker_main                     // (never returns)
+24:     bl      print_model
         ldr     x0, [sp, #120]
         cbz     x0, 30f
         mov     x0, x26
@@ -632,7 +674,12 @@ o_n:      .asciz "-n"
 o_ids:    .asciz "--ids"
 o_bench:  .asciz "--bench"
 o_opb:    .asciz "--opb"
-s_usage:  .asciz "usage: tie-metal -m MODEL.gguf [-c CTX] [--opb PROGRAM.opb] (--ids 1,2,3 [-n N] | --bench PP TG R)"
+o_worker: .asciz "--worker"
+o_t:      .asciz "-t"
+o_fast:   .asciz "--fast"
+o_tok:    .asciz "--tokenize"
+o_auto:   .asciz "auto"
+s_usage:  .asciz "usage: tie-metal -m MODEL.gguf [-c CTX] [--opb PROGRAM.opb] (--worker | --ids 1,2,3 [-n N] | --bench PP TG R)"
 s_noids:  .asciz "no prompt ids (--ids 1,2,3)"
 s_ctx:    .asciz "prompt plus tokens to generate exceed the context (-c)"
 s_m1:     .asciz "tie-metal: qwen3 layers "

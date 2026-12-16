@@ -127,7 +127,7 @@ This engine has that shape (Dec 16):
 | piece | here |
 |---|---|
 | op set | `gpu/metal/ops.inc`: the shared numbers (EMBED 1 .. QUANT 9) and an op call record (OPA: op, weight and type, M, K, ADD, rows, activation slots A0..A3, AUX) |
-| family | `gpu/metal/qwen3.s`: Qwen3 dense as op calls; no kernel names. It stands in for `qwen3.opb` until the shared programs and their encoding exist (the oplayer worktree had no code yet on Dec 16, 12:45 am); then an arm64 interpreter of the `.opb` replaces it and nothing else changes |
+| family | `gpu/metal/qwen3.s`: Qwen3 dense as op calls; no kernel names. It stands in for `qwen3.opb`: the shared programs did not exist when this was built (the oplayer worktree had no code at 12:30 am); they landed with interface v2 at 1:15 am (below) |
 | op runtime (arm64) | `gpu/metal/opsrt.s`: picks the first pack row whose op, weight type, input form and row count match; keeps each activation's form; asks for a barrier only when a launch reads or overwrites what a launch since the last barrier wrote |
 | pack | `gpu/metal/pack.s` (rows, argument writers) and `kernels.metal` (pipelines); every weight type's layout is the GGUF file's (no conversion, no copy) |
 | backend table | `gpu/metal/backend.s`: `alloc`, `upload`, `download`, `map`, rows, layouts, `graph_begin`, `launch`, `graph_end`, `graph_run`, over `mtl.s` |
@@ -140,6 +140,26 @@ the tensor units' operand) and `MADD` (f32 rows that still owe a prompt
 GEMM's residual, folded into the next norm). A pack row that only describes
 its output launches nothing; that is how NORM, SWIGLU and ROPE_KV fuse into
 their readers in decode without the family knowing.
+
+**Interface v2 (Dec 16, 1:15 am)** put the family programs on the oplayer
+branch (`gpu/bm/families/qwen3.ops`, `scripts/gpu/opc.py`, the x86-64
+interpreter `gpu/bm/ops/prog.asm`, `docs/GPU-OPS.md`) and changed the op
+call record (`OPA_SIZE` 304, stacked `W1`/`W2`, `A3`..`A7`), NORM (weights
+in AUX, a last-row flag), the state block (the pack's) and `graph_begin`
+(persistent graphs). This engine is at v1. Running `qwen3.opb` here needs:
+
+- an arm64 `.opb` interpreter (the 35-word header, RPN expressions over the
+  GGUF's metadata, tensor templates and type masks, activations, views,
+  states, RoPE tables, `for` / `if` graph code), replacing `qwen3.s`, and a
+  generic GGUF metadata index in `gguf.s`;
+- the shared OPA layout in `ops.inc` and the argument writers;
+- pack rows for what `qwen3.ops` writes differently from `qwen3.s`: q|k|v
+  and gate|up as stacked matmuls into one packed activation (rows `qkvd`
+  and `2 ff` wide), ROPE_KV in place on the packed rows, SWIGLU in place
+  through a view, NORM's last-row flag; the kernels take row strides for
+  that (today they assume dense rows);
+- Q8_0 in the program's type lists (`qwen3.ops` lists Q4_K and Q6_K, what
+  sm86 lays out; this pack also runs Q8_0).
 
 What this backend asks of the interface, for the coordinator: `graph_end`
 submits and `graph_run` waits, so a caller can queue graphs (decode steps)
@@ -182,7 +202,7 @@ whichever engine runs first). pp N: a prompt of N tokens from an empty cache;
 tg128: 128 tokens one at a time from an empty cache. One warm-up run, then the
 timed run; tok/s.
 
-Measured Dec 16, 12:58 to 1:28 am Pacific, tie-metal d2ab727b, M5 Max, three
+Measured Dec 16, 12:52 to 1:05 am Pacific, tie-metal d2ab727b, M5 Max, three
 rounds, under the benchmark lock; the machine as quiet as it got that night
 (57-69% idle: other agents' containers, Spotlight and a backup, no other
 GPU work). Means, with the range of the three rounds:
@@ -244,8 +264,8 @@ launches.
 3. **More families on the same ops:** Qwen2.5, Llama, Mistral (no q/k norm,
    biases, other RoPE flags: new pack rows, no new runtime); Qwen3.5 needs
    the CONV_L2, DELTA and GATED_NORM kernels.
-4. **The shared family programs:** when item 7 publishes the `.opb`
-   encoding, an arm64 interpreter replaces `qwen3.s`.
+4. **The shared family programs** (interface v2): the arm64 `.opb`
+   interpreter and the pack changes listed under "The op layer".
 5. **Limits today:** head dim 128; one MTLBuffer for the whole model file
    (`maxBufferLength`: larger files need the weights split over several
    buffers); context up to 65,536; greedy only.

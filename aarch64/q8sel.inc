@@ -133,9 +133,13 @@
 // Selection table: THE place where the kernel choice per CPU lives.
 // Row: implementer (MIDR[31:24]), part number (MIDR[15:4], Q8_SEL_ANY = any
 // part), T, Q8 kernel when threads <= T, Q8 kernel when threads > T, T4, Q4
-// kernel when threads <= T4, Q4 kernel when threads > T4. First match wins; no
-// match -> Q8K_DEFAULT, Q4K_DEFAULT. "threads" is the -t value clamped to
-// [1, 64] (the pool size asked for). The Q8 columns come from measurement:
+// kernel when threads <= T4, Q4 kernel when threads > T4, and T6 (default 0):
+// when threads > T6 > 0, q4il's Q6_K matrices stay on the file's rows
+// (q6v_range, 210 bytes per 256 weights) instead of its 4-row int8 copy
+// (q6i_range, 274): the same bytes out, fewer read where decode is bound by
+// memory. First match wins; no match -> Q8K_DEFAULT, Q4K_DEFAULT. "threads"
+// is the -t value clamped to [1, 64] (the pool size asked for). The Q8
+// columns come from measurement:
 // native decode throughput (real Qwen3-0.6B, 1.7B and 4B weights) of these
 // kernels forced with --kernel, at 1 to 64 threads on AWS Graviton2 (N1),
 // Graviton3 (V1), Graviton4 (V2) and Graviton5 (V3) and at 1 to 12 threads in
@@ -178,9 +182,9 @@
 // "Run-time kernel selection".
 // ----------------------------------------------------------------------------
         .equ    Q8_SEL_ROW, 12
-.macro  Q8SEL impl, part, t, k_le, k_gt, t4, q4_le, q4_gt
+.macro  Q8SEL impl, part, t, k_le, k_gt, t4, q4_le, q4_gt, t6=0
         .hword  \impl, \part
-        .byte   \t, \k_le, \k_gt, \q4_le, \q4_gt, \t4, 0, 0
+        .byte   \t, \k_le, \k_gt, \q4_le, \q4_gt, \t4, \t6, 0
 .endm
         .section .rodata
         .balign 8
@@ -189,8 +193,8 @@ q8_sel_tab:
         Q8SEL   0x41, 0xd40, 64, Q8K_IL16SDOT, Q8K_IL16SDOT, 64, Q4K_IL, Q4K_IL  // Neoverse V1 (Graviton3): il16sdot, q4il
         Q8SEL   0x41, 0xd4f,  8, Q8K_IL16SDOT, Q8K_IL8MMLA, 64, Q4K_IL, Q4K_IL   // Neoverse V2 (Graviton4): il16sdot <= 8 threads; q4il
         Q8SEL   0x41, 0xd84, 64, Q8K_IL8MMLA, Q8K_IL8MMLA,   8, Q4K_IL, Q4K_R1   // Neoverse V3 (Graviton5): il8mmla, q4il <= 8 threads
-        Q8SEL   0x41, 0xd85, 64, Q8K_IL8MMLA, Q8K_IL8MMLA,  64, Q4K_IL, Q4K_IL   // Cortex-X925 (NVIDIA GB10 big cores): il8mmla, q4il
-        Q8SEL   0x41, 0xd87, 64, Q8K_IL8MMLA, Q8K_IL8MMLA,  64, Q4K_IL, Q4K_IL   // Cortex-A725 (GB10 small cores, its cpu0): as X925
+        Q8SEL   0x41, 0xd85, 64, Q8K_IL8MMLA, Q8K_IL8MMLA,  64, Q4K_IL, Q4K_IL, 4 // Cortex-X925 (NVIDIA GB10 big cores): il8mmla, q4il; Q6_K file rows > 4 threads
+        Q8SEL   0x41, 0xd87, 64, Q8K_IL8MMLA, Q8K_IL8MMLA,  64, Q4K_IL, Q4K_IL, 4 // Cortex-A725 (GB10 small cores, its cpu0): as X925
         Q8SEL   0x61, Q8_SEL_ANY, 64, Q8K_IL16SDOT, Q8K_IL16SDOT, 64, Q4K_IL, Q4K_IL // Apple: il16sdot, q4il
         Q8SEL   0x51, 0x001, 64, Q8K_IL8MMLA, Q8K_IL8MMLA, 64, Q4K_IL, Q4K_IL    // Qualcomm Oryon (Snapdragon 8 Elite): il8mmla, q4il
         .hword  0, 0                                         // end
@@ -289,6 +293,7 @@ q8_prefer_mmla: .quad   0
 q4_sel_id:      .quad   Q4K_DEFAULT
 q8_why:         .quad   Q8_WHY_TABLE            // q8_sel_why
 q8_held:        .quad   0                       // q8_sel_hold: q8_why kept
+q6_file:        .quad   0                       // 1: Q6_K matrices on the file's rows (q6v_range), the row's T6
 q8_hwcap2:      .quad   0
 q8_test_mode:   .quad   0                       // kernel-test drivers: repack misses on the fly
 q8_xforced:     .quad   0                       // q8_rt_init: bit 0 --kernel, bit 1 --q4-kernel
@@ -698,6 +703,10 @@ q4_kernel_set:
         ldr     x9, [x9, :lo12:q8_test_mode]
         cmp     x9, #0
         csel    x10, x0, xzr, eq
+        adrp    x9, q6_file                     // the row's T6: q6v_range on the file's
+        ldr     x9, [x9, :lo12:q6_file]         // rows instead of the family's copy
+        cmp     x9, #0
+        csel    x10, x10, xzr, eq
         adrp    x9, q6_kdesc
         add     x9, x9, :lo12:q6_kdesc
         mov     x11, #Q6_KDESC
@@ -961,6 +970,12 @@ q8_rt_init:
         csel    x0, x13, x14, ls
         cmp     x20, x17
         csel    x1, x15, x16, ls
+        ldrb    w12, [x9, #10]                  // T6 (0: none)
+        cmp     x12, #0
+        ccmp    x20, x12, #0, ne                // threads > T6: the file's Q6_K rows
+        cset    x12, hi
+        adrp    x13, q6_file
+        str     x12, [x13, :lo12:q6_file]
         b       7f
 6:
         add     x9, x9, #Q8_SEL_ROW
@@ -1029,9 +1044,13 @@ q8_rt_init:
         mov     x11, #Q4_KDESC
         madd    x10, x21, x11, x10
         ldr     x10, [x10, #56]
+        adrp    x13, q6_file                    // its Q6_K kernel, or q6v_range on the
+        ldr     x13, [x13, :lo12:q6_file]       // file's rows (the row's T6)
+        cmp     x13, #0
+        csel    x13, x21, xzr, eq
         adrp    x11, q6_kdesc
         add     x11, x11, :lo12:q6_kdesc
-        add     x11, x11, x21, lsl #5
+        add     x11, x11, x13, lsl #5
         ldr     x11, [x11, #24]
         and     x10, x10, x11
         tbnz    x10, #0, 89f

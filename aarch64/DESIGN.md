@@ -1782,6 +1782,17 @@ the kernel table, the loader's layout choice (`q8_layout`: file layout for
 matrix with its type. The fixed-variant, tunable and repack builds run Q4
 matrices with the plain Q4 kernels on the file layout.
 
+Q6_K matrices (exact mode's decode, `--fast-native`) take the Q4 family's
+Q6_K kernel (`q6_kdesc`): `q6v_range` on the file's rows for `q4r1`,
+`q6i_range` on a 4-row int8 copy for `q4il`. The copy is 274 bytes per 256
+weights against the file's 210: it takes the 6-bit unpack out of the loop,
+which pays where decode is bound by arithmetic (few threads), and reads 30%
+more bytes, which costs where it is bound by memory. A row's last column, T6
+(`q6_file`), gives `q4il` the file's rows and `q6v_range` above T6 threads;
+T6 = 0 keeps the copy at every thread count. Every row but the GB10's has 0.
+Both kernels give the same bytes (the golden suite's `mv_q6_k` groups), so
+T6 changes speed and memory, never output.
+
 ### Prompt chunks with Q4_K matrices (q4kb, q4kpm, q4kq, q4kp)
 
 With `--fast` or `--fast-prompt` (and no `--no-q4k-batch`), the tokens of a

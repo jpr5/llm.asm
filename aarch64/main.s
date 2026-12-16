@@ -5949,6 +5949,12 @@ cpu_names:
         .hword  0x41, 0xd84
         .word   0
         .quad   cn_v3
+        .hword  0x41, 0xd85
+        .word   0
+        .quad   cn_x925
+        .hword  0x41, 0xd87
+        .word   0
+        .quad   cn_a725
         .hword  0x51, 0x001
         .word   0
         .quad   cn_oryon
@@ -5969,6 +5975,8 @@ cn_n1:          .asciz "Neoverse N1"
 cn_v1:          .asciz "Neoverse V1"
 cn_v2:          .asciz "Neoverse V2"
 cn_v3:          .asciz "Neoverse V3"
+cn_x925:        .asciz "Cortex X925"
+cn_a725:        .asciz "Cortex A725"
 cn_oryon:       .asciz "Qualcomm Oryon"
 cn_apple:       .asciz "Apple"
 cn_arm:         .asciz "Arm"

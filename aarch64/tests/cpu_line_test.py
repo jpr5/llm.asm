@@ -57,11 +57,14 @@ TABLE = [
     (0x41, 0xd40, 64, "il16sdot", "il16sdot", 64, "q4il", "q4il"),
     (0x41, 0xd4f, 8, "il16sdot", "il8mmla", 64, "q4il", "q4il"),
     (0x41, 0xd84, 64, "il8mmla", "il8mmla", 8, "q4il", "q4r1"),
+    (0x41, 0xd85, 64, "il8mmla", "il8mmla", 64, "q4il", "q4il"),
+    (0x41, 0xd87, 64, "il8mmla", "il8mmla", 64, "q4il", "q4il"),
     (0x61, ANY, 64, "il16sdot", "il16sdot", 64, "q4il", "q4il"),
     (0x51, 0x001, 64, "il8mmla", "il8mmla", 64, "q4il", "q4il"),
 ]
 NAMES = {(0x41, 0xd0c): "Neoverse N1", (0x41, 0xd40): "Neoverse V1", (0x41, 0xd4f): "Neoverse V2",
-         (0x41, 0xd84): "Neoverse V3", (0x51, 0x001): "Qualcomm Oryon", (0x61, ANY): "Apple",
+         (0x41, 0xd84): "Neoverse V3", (0x41, 0xd85): "Cortex X925", (0x41, 0xd87): "Cortex A725",
+         (0x51, 0x001): "Qualcomm Oryon", (0x61, ANY): "Apple",
          (0x41, ANY): "Arm", (0x51, ANY): "Qualcomm"}
 # the examples of docs/USAGE.md, which the grammar must take
 DOC_EXAMPLES = [
@@ -167,7 +170,8 @@ def test_arm(a):
               "arm64 without the sysfs MIDR file: unknown (0x00/0x000), fallback: MIDR unreadable (%s)" % feat["why"])
     for bin_, tag in ((a.a64, "dual"), (a.a64_rt, "rt")):
         for midr, ts in ((0x413fd0c1, (1, 16, 17)), (0x410fd401, (4,)), (0x410fd4f1, (4, 8, 9)),
-                         (0x410fd840, (4, 9, 32)), (0x514f0014, (4, 64)), (0x513f0014, (4,)),
+                         (0x410fd840, (4, 9, 32)), (0x410fd851, (1, 10, 20)), (0x410fd871, (20,)),
+                         (0x514f0014, (4, 64)), (0x513f0014, (4,)),
                          (0x611f0320, (8,)), (0x481fd010, (4,)), (0x410fd080, (4,)), (0x00000000, (2,))):
             for t in ts:
                 d = cpu_info(run_max, bin_, ["--midr", "0x%x" % midr, "-t", str(t)], "%s midr 0x%x -t %d" % (tag, midr, t))

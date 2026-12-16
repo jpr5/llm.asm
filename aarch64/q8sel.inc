@@ -164,6 +164,18 @@
 // two-node machine came from huge pages under the interleave policy (223
 // against 284 tok/s), not from the kernel. DESIGN.md "Run-time kernel
 // selection".
+// Cortex-X925 / Cortex-A725 (NVIDIA GB10, DGX Spark: 10 + 10 cores, one
+// memory node, cpu0 an A725): without a row the chip fell back to r2pf512 +
+// q4r1, so exact-mode Q4_K prompt chunks read the file's rows one token at a
+// time (q8b_plain): on the GB10 exact prompts ran at 0.53 of --fast and
+// decode on the 10 X925 cores was 4% behind llama.cpp. Both core types get
+// il8mmla + q4il at every thread count (q4cm / q4kb prompt chunks), so the
+// choice does not depend on which core's MIDR sysfs shows (cpu0's, whatever
+// the affinity). Not measured on a GB10 yet: on Graviton5 (Neoverse V3, an
+// X4-class core, the nearest to the X925 to rent; c9g.4xlarge, one node)
+// with these MIDRs given by --midr, Qwen3-4B Q4_K_M at 10 threads, exact
+// prompts 93 -> 254 tok/s and --fast 186 -> 272 (llama.cpp 93). DESIGN.md
+// "Run-time kernel selection".
 // ----------------------------------------------------------------------------
         .equ    Q8_SEL_ROW, 12
 .macro  Q8SEL impl, part, t, k_le, k_gt, t4, q4_le, q4_gt
@@ -177,6 +189,8 @@ q8_sel_tab:
         Q8SEL   0x41, 0xd40, 64, Q8K_IL16SDOT, Q8K_IL16SDOT, 64, Q4K_IL, Q4K_IL  // Neoverse V1 (Graviton3): il16sdot, q4il
         Q8SEL   0x41, 0xd4f,  8, Q8K_IL16SDOT, Q8K_IL8MMLA, 64, Q4K_IL, Q4K_IL   // Neoverse V2 (Graviton4): il16sdot <= 8 threads; q4il
         Q8SEL   0x41, 0xd84, 64, Q8K_IL8MMLA, Q8K_IL8MMLA,   8, Q4K_IL, Q4K_R1   // Neoverse V3 (Graviton5): il8mmla, q4il <= 8 threads
+        Q8SEL   0x41, 0xd85, 64, Q8K_IL8MMLA, Q8K_IL8MMLA,  64, Q4K_IL, Q4K_IL   // Cortex-X925 (NVIDIA GB10 big cores): il8mmla, q4il
+        Q8SEL   0x41, 0xd87, 64, Q8K_IL8MMLA, Q8K_IL8MMLA,  64, Q4K_IL, Q4K_IL   // Cortex-A725 (GB10 small cores, its cpu0): as X925
         Q8SEL   0x61, Q8_SEL_ANY, 64, Q8K_IL16SDOT, Q8K_IL16SDOT, 64, Q4K_IL, Q4K_IL // Apple: il16sdot, q4il
         Q8SEL   0x51, 0x001, 64, Q8K_IL8MMLA, Q8K_IL8MMLA, 64, Q4K_IL, Q4K_IL    // Qualcomm Oryon (Snapdragon 8 Elite): il8mmla, q4il
         .hword  0, 0                                         // end

@@ -181,6 +181,8 @@ SEL_CASES = [
     ("0x410fd4f1", 64, "il8mmla"),
     ("0x410fd840", 1, "il8mmla"), ("0x410fd840", 4, "il8mmla"), ("0x410fd840", 5, "il8mmla"),
     ("0x410fd840", 64, "il8mmla"),
+    ("0x410fd851", 1, "il8mmla"), ("0x410fd851", 10, "il8mmla"), ("0x410fd851", 64, "il8mmla"),  # Cortex-X925
+    ("0x410fd871", 1, "il8mmla"), ("0x410fd871", 20, "il8mmla"),       # Cortex-A725 (GB10's cpu0)
     ("0x610f0220", 1, "il16sdot"), ("0x611f0390", 16, "il16sdot"),     # Apple, any part
     ("0x514f0014", 4, "il8mmla"), ("0x513f0014", 8, "il8mmla"),       # Qualcomm Oryon
     ("0x510f8020", 4, "r2pf512"),                                       # Qualcomm, other part
@@ -296,6 +298,8 @@ def cmd_sel(a):
                                 ("0x410fd4f1", 8, "il16sdot", "q4il"), ("0x410fd4f1", 9, "il8mmla", "q4il"),
                                 ("0x410fd840", 4, "il8mmla", "q4il"), ("0x410fd840", 5, "il8mmla", "q4il"),
                                 ("0x410fd840", 8, "il8mmla", "q4il"), ("0x410fd840", 9, "il8mmla", "q4r1"),
+                                ("0x410fd851", 10, "il8mmla", "q4il"), ("0x410fd851", 64, "il8mmla", "q4il"),
+                                ("0x410fd871", 20, "il8mmla", "q4il"),
                                 ("0x610f0220", 3, "il16sdot", "q4il"),
                                 ("0x514f0014", 4, "il8mmla", "q4il"),
                                 ("0x410fd0b0", 1, "r2pf512", "q4r1"), ("0x0", 2, "r2pf512", "q4r1")]:

@@ -1039,6 +1039,7 @@ for `il16sdot` and `il8mmla`. The table is `q8_sel_tab` in `q8sel.inc`:
 | Arm 0x41 / Neoverse V1 0xd40 | Graviton3 | `il16sdot` |
 | Arm 0x41 / Neoverse V2 0xd4f | Graviton4 | `il16sdot` at <= 8 threads, else `il8mmla` |
 | Arm 0x41 / Neoverse V3 0xd84 | Graviton5 | `il8mmla` |
+| Arm 0x41 / Cortex-X925 0xd85, Cortex-A725 0xd87 | - (NVIDIA GB10, DGX Spark) | `il8mmla` |
 | Apple 0x61 / any | - | `il16sdot` |
 | Qualcomm 0x51 / Oryon 0x001 | - | `il8mmla` (user report, issue #3) |
 | anything else, unreadable MIDR | - | `r2pf512` |

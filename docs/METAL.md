@@ -101,21 +101,51 @@ a Q4_K_M file) and Q8_0.
 
 | op | decode (one token) | prompt (chunks of up to 512 tokens) |
 |---|---|---|
-| embedding | `k_embed`, one row | `k_embed`, B rows |
-| RMSNorm | fused into the GEMVs that read the normalized vector: each threadgroup takes the sum of squares itself | `k_norm` (rows; adds the previous projection's residual first; writes half) |
-| projections | `k_mv_q4k`, `k_mv_q6k`, `k_mv_q80`: 2 simdgroups x 4 rows, 8 lanes per 256-weight block, codes decoded in registers; `y += W x` for the two residual projections; down reads `silu(gate) * up` on the fly | `k_mm_*`: Metal 4 tensor ops (`matmul2d`, the M5's GPU neural accelerators), 64 weight rows x 128 tokens per threadgroup; weight blocks decoded to half in threadgroup memory per K step, activation rows read in place |
-| q/k norm, RoPE (NeoX), KV store | inside `k_attn_dec` | `k_rope_b` |
-| attention | `k_attn_dec`: a threadgroup per (query head, 256 positions), 4 lanes per key, online softmax; `k_attn_red` merges chunks past 256 positions | `k_fa`: causal flash attention on simdgroup matrices, 32 queries x 32 keys per step |
-| SwiGLU | fused into the down GEMV | `k_swiglu` |
-| LM head, argmax | GEMV with the final norm fused, `k_argmax` on the GPU | the last row only |
+| EMBED | `k_embed`, one row, and the row's partial sums of squares | `k_embed`, B rows |
+| NORM | no launch: the GEMVs that read the normalized vector apply it, from partial sums of squares that the kernel which wrote x left (one per simdgroup) | `k_norm` (adds the previous projection's residual first; writes half rows) |
+| MATMUL | `k_mv_q4k`, `k_mv_q6k`, `k_mv_q80`: 2 simdgroups x 4 rows, codes decoded in registers, input mode (plain, rmsnorm, silu*up) a template parameter; `y += W x` and partial sums for the two residual projections | `k_mm_*`: Metal 4 tensor ops (`matmul2d`, the M5's GPU neural accelerators), 64 weight rows x 128 tokens per threadgroup; weight blocks decoded to half in threadgroup memory per K step of 64, activation rows (half, or f32 for `k_mmf_*`) read in place |
+| ROPE_KV | no launch: done by the attention kernel | `k_rope_b`: a threadgroup per token, angles once, one head per simdgroup |
+| ATTENTION | `k_attn_dec`: a threadgroup per (query head, 256 positions), 4 lanes per key, online softmax; `k_attn_red` merges chunks past 256 positions | `k_fa`: flash attention on the tensor units, 32 queries x 64 cache rows per step, lazy rescaling |
+| SWIGLU | no launch: read by the down GEMV | `k_swiglu` (half rows) |
+| LAST_ROW | (x is one row) | `k_lastrow`, with the pending residual |
+| ARGMAX | `k_argmax` on the GPU | the same |
 
 The argmax writes the next token id where the next step's embedding reads
-it, so decode steps are queued three deep without the CPU waiting for each
-token; the CPU reads ids as their command buffers complete and stops at EOS
-(steps queued past it are discarded). One command buffer per token, one
-concurrent compute encoder, explicit buffer barriers only between dependent
-dispatches (q, k and v GEMVs run side by side, as do gate and up): five
-barriers per layer in decode.
+it (the state block's token), so decode steps are queued three deep
+without the CPU waiting for each token; the CPU reads ids as their command
+buffers complete and stops at EOS (steps queued past it are discarded). One
+command buffer per token, one concurrent compute encoder, barriers only
+where a launch depends on an earlier one: q, k and v GEMVs run side by side,
+as do gate and up, so a decode layer has five.
+
+## The op layer (roadmap item 7)
+
+`OPLAYER-INTERFACE.md` v1 (Dec 15, 11:58 pm) defines the shared op numbers,
+the family programs (`.opb`), an op runtime per host ISA and a backend table.
+This engine has that shape (Dec 16):
+
+| piece | here |
+|---|---|
+| op set | `gpu/metal/ops.inc`: the shared numbers (EMBED 1 .. QUANT 9) and an op call record (OPA: op, weight and type, M, K, ADD, rows, activation slots A0..A3, AUX) |
+| family | `gpu/metal/qwen3.s`: Qwen3 dense as op calls; no kernel names. It stands in for `qwen3.opb` until the shared programs and their encoding exist (the oplayer worktree had no code yet on Dec 16, 12:45 am); then an arm64 interpreter of the `.opb` replaces it and nothing else changes |
+| op runtime (arm64) | `gpu/metal/opsrt.s`: picks the first pack row whose op, weight type, input form and row count match; keeps each activation's form; asks for a barrier only when a launch reads or overwrites what a launch since the last barrier wrote |
+| pack | `gpu/metal/pack.s` (rows, argument writers) and `kernels.metal` (pipelines); every weight type's layout is the GGUF file's (no conversion, no copy) |
+| backend table | `gpu/metal/backend.s`: `alloc`, `upload`, `download`, `map`, rows, layouts, `graph_begin`, `launch`, `graph_end`, `graph_run`, over `mtl.s` |
+
+Forms are this backend's private activation formats (the interface leaves
+formats other than f32 to each backend): `MNORM` (rmsnorm of a source, not
+written: computed by the reader), `MSWI` (silu(gate) * up, not written),
+`MROPE` (q/k norm and RoPE, done by the attention kernel), `MH` (half rows,
+the tensor units' operand) and `MADD` (f32 rows that still owe a prompt
+GEMM's residual, folded into the next norm). A pack row that only describes
+its output launches nothing; that is how NORM, SWIGLU and ROPE_KV fuse into
+their readers in decode without the family knowing.
+
+What this backend asks of the interface, for the coordinator: `graph_end`
+submits and `graph_run` waits, so a caller can queue graphs (decode steps)
+before waiting on the first; ARGMAX writes the state block's token as well
+as `out_tok`, so a queued step reads its input on the GPU; and an op call
+needs its row count (the head after LAST_ROW is one row inside a prompt run).
 
 ## Correctness
 
@@ -123,31 +153,24 @@ The GPU's fast-mode arithmetic is checked against llama.cpp's Metal backend
 on the same token ids and for identical reruns, not against the CPU's exact
 bytes (decision 63). `gpu/metal/tests/compare.py` tokenizes eight chat
 prompts (6 short, 542 and 1,972 tokens) with TIE's CPU engine (`--fast`,
-linux/arm64 container), gives the ids to tie-metal and to llama-server, and
-compares 64 greedy tokens.
+linux/arm64 container), gives the ids to tie-metal and to llama-server
+(llama.cpp 3f4c934, Metal, greedy), and compares up to 64 generated tokens.
+
+Measured Dec 16 (op-layer build, 19d1afc5):
+
+| model | tokens equal to llama.cpp, from the first | prompts with identical reruns |
+|---|---|---|
+| Qwen3-0.6B Q4_K_M | 295 of 327 | 8 of 8 |
+| Qwen3-1.7B Q4_K_M | 335 of 335 | 8 of 8 |
+| Qwen3-4B Q4_K_M | 265 of 265 | 8 of 8 |
+| Qwen3-0.6B Q8_0 | 311 of 311 | 8 of 8 |
+
+The one place they part (Qwen3-0.6B, the 542-token prompt, token 28) is a
+near tie: llama.cpp's own log-probabilities there are -0.799 (" multiple",
+tie-metal's pick) and -0.820 (" tasks", what llama.cpp's decode picked); TIE's
+CPU engine in fast mode parts from tie-metal at the same token.
 
 ## Speed
 
 `gpu/metal/tests/bench.sh` runs `tie-metal --bench` and `llama-bench`
 interleaved, round by round, under the shared benchmark lock.
-
-## The op layer (roadmap item 7)
-
-`OPLAYER-INTERFACE.md` v1 (Dec 15, 11:58 pm) defines the shared op numbers,
-the family programs (`.opb`), an op runtime per host ISA and a backend table
-(`alloc`, `upload`, `download`, `map`, pack rows and layouts, `graph_begin`,
-`launch`, `graph_end`, `graph_run`). Mapping of this engine onto it:
-
-- backend table: `mtl.s` (alloc = `mtl_new` / `mtl_wrap`, map = the shared
-  buffer's `contents`, graph = one command buffer and encoder, launch =
-  `mtl_dispatch` + `mtl_barrier`, graph_run = commit + wait);
-- pack: `kernels.metal` plus a row table (op x weight type -> pipeline,
-  argument writer, grid); the layout of every weight type is `GGUF`;
-- op runtime: an arm64 interpreter of the family programs, replacing
-  `qwen3.s`, which is today's hand-written Qwen3 graph in the same ops
-  (EMBED, NORM, MATMUL, ROPE_KV, ATTENTION, SWIGLU, ARGMAX, LAST_ROW).
-
-Two needs of this backend for the interface: decode steps that are queued
-without a wait (the state block's `out_tok` feeding the next step's `token`
-on the GPU), and fused rows (NORM into MATMUL; ROPE_KV into ATTENTION;
-SWIGLU into the down MATMUL).

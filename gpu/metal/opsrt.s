@@ -115,7 +115,8 @@ ops_begin:
         ldr     x9, [x9, #BK_GBEGIN]
         br      x9
 
-// ops_end() -> x0 graph handle (submitted); ops_run(x0) waits for it
+// ops_end() -> x0 graph handle (submitted); ops_run(x0) waits for it (and
+// for the graphs ops_flush submitted before it)
         .globl ops_end
 ops_end:
         LDRG    x9, g_bk
@@ -124,9 +125,66 @@ ops_end:
 
         .globl ops_run
 ops_run:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        mov     x19, x0
+        LADR    x20, g_pend
+1:      LDRG    x0, g_npend
+        cbz     x0, 2f
+        sub     x0, x0, #1
+        adrp    x1, g_npend@PAGE
+        str     x0, [x1, g_npend@PAGEOFF]
+        ldr     x0, [x20, x0, lsl #3]
         LDRG    x9, g_bk
         ldr     x9, [x9, #BK_GRUN]
-        br      x9
+        blr     x9
+        b       1b
+2:      mov     x0, x19
+        LDRG    x9, g_bk
+        ldr     x9, [x9, #BK_GRUN]
+        blr     x9
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+
+// ops_flush(): submit what the open graph holds and open the next one, so
+// the GPU starts on the first layers of a prompt while the CPU records the
+// rest. The graphs run in submission order; ops_run waits for them all.
+        .globl ops_flush
+ops_flush:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        LDRG    x9, g_bk
+        ldr     x9, [x9, #BK_GEND]
+        blr     x9
+        LDRG    x1, g_npend
+        cmp     x1, #64
+        b.lo    1f
+        stp     x0, xzr, [sp, #-16]!            // full: wait for those before
+        LADR    x9, g_pend
+        mov     x10, #0
+2:      LDRG    x0, g_bk
+        ldr     x0, [x0, #BK_GRUN]
+        mov     x11, x0
+        ldr     x0, [x9, x10, lsl #3]
+        stp     x9, x10, [sp, #-16]!
+        blr     x11
+        ldp     x9, x10, [sp], #16
+        add     x10, x10, #1
+        cmp     x10, #64
+        b.lo    2b
+        ldp     x0, xzr, [sp], #16
+        mov     x1, #0
+1:      LADR    x2, g_pend
+        str     x0, [x2, x1, lsl #3]
+        add     x1, x1, #1
+        adrp    x2, g_npend@PAGE
+        str     x1, [x2, g_npend@PAGEOFF]
+        mov     w0, #1
+        bl      ops_begin
+        ldp     x29, x30, [sp], #16
+        ret
 
 // deps(w0 = handle) -> w0 bit set of the activations reading it touches
 deps:
@@ -297,8 +355,10 @@ ops_rec:
         ldr     w0, [x19, #OPA_A0]
         lsl     w3, w1, w0
         orr     w28, w28, w3
-11:     tst     w2, #PF_ADDT                    // writes t
+11:     tst     w2, #PF_ADDT                    // writes t (when it adds)
         b.eq    12f
+        ldr     w0, [x19, #OPA_ADD]
+        cbz     w0, 12f
         ldr     w0, [x20, #OC_T]
         lsl     w3, w1, w0
         orr     w28, w28, w3
@@ -396,3 +456,5 @@ s_empty:  .asciz ""
         .zerofill __DATA,__bss,g_acts,(MAXACT * AR_SIZE),4
         .zerofill __DATA,__bss,g_opas,(MAXACT * OPA_SIZE),4
         .zerofill __DATA,__bss,g_oc,OC_SIZE,4
+        .zerofill __DATA,__bss,g_pend,(64 * 8),3
+        .zerofill __DATA,__bss,g_npend,8,3

@@ -465,6 +465,12 @@ run_bench:
 10:     cmp     x24, x21
         b.ge    30f
         cbz     x19, 12f                        // pp
+        adrp    x0, g_gpu_ns@PAGE
+        str     xzr, [x0, g_gpu_ns@PAGEOFF]
+        adrp    x0, g_nbar@PAGE
+        str     xzr, [x0, g_nbar@PAGEOFF]
+        adrp    x0, g_ndisp@PAGE
+        str     xzr, [x0, g_ndisp@PAGEOFF]
         bl      now_ns
         mov     x25, x0
         mov     w0, #1
@@ -486,6 +492,19 @@ run_bench:
         mov     x0, x26
         mov     x1, x19
         bl      ob_rate
+        LADR    x0, s_gpu
+        bl      ob_str
+        LDRG    x0, g_gpu_ns
+        mov     x1, x19
+        bl      ob_rate
+        LADR    x0, s_launches                  // launches and barriers per run
+        bl      ob_str
+        LDRG    x0, g_ndisp
+        bl      ob_u64
+        mov     w0, #'/'
+        bl      ob_ch
+        LDRG    x0, g_nbar
+        bl      ob_u64
         mov     w0, #10
         bl      ob_ch
         mov     w0, #2
@@ -622,3 +641,4 @@ s_tg:     .asciz "tg"
 s_mean:   .asciz " mean "
 s_tps2:   .asciz " tok/s\n"
 s_gpu:    .asciz ", gpu "
+s_launches: .asciz ", launches/barriers "

@@ -349,6 +349,10 @@ mtl_gputime:
 mtl_dispatch:
         stp     x29, x30, [sp, #-112]!
         mov     x29, sp
+        LDRG    x9, g_ndisp
+        add     x9, x9, #1
+        adrp    x10, g_ndisp@PAGE
+        str     x9, [x10, g_ndisp@PAGEOFF]
         stp     x19, x20, [sp, #16]
         stp     x21, x22, [sp, #32]
         stp     x23, x24, [sp, #48]
@@ -404,6 +408,10 @@ mtl_dispatch:
 // buffer writes.
         .globl mtl_barrier
 mtl_barrier:
+        LDRG    x0, g_nbar
+        add     x0, x0, #1
+        adrp    x1, g_nbar@PAGE
+        str     x0, [x1, g_nbar@PAGEOFF]
         LDRG    x0, g_enc
         SEL     x1, S_barrier
         mov     x2, #1                          // MTLBarrierScopeBuffers
@@ -491,5 +499,7 @@ metallib_end:
         .zerofill __DATA,__bss,g_enc,8,3
         .zerofill __DATA,__bss,g_pool,8,3
         .zerofill __DATA,__bss,g_lastpso,8,3
-        .globl g_gpu_ns
+        .globl g_gpu_ns, g_nbar, g_ndisp
         .zerofill __DATA,__bss,g_gpu_ns,8,3
+        .zerofill __DATA,__bss,g_nbar,8,3
+        .zerofill __DATA,__bss,g_ndisp,8,3

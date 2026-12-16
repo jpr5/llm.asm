@@ -431,7 +431,14 @@ q3_layers:
         bl      rec_mm
         add     x22, x22, #LR_SIZE
         add     x21, x21, #1
-        ldr     x0, [x19, #M_NL]
+        bl      ops_ctx                         // a prompt: submit every 4 layers
+        ldr     w0, [x0, #OC_B]
+        cmp     w0, #1
+        b.eq    2f
+        tst     x21, #3
+        b.ne    2f
+        bl      ops_flush
+2:      ldr     x0, [x19, #M_NL]
         cmp     x21, x0
         b.lo    1b
         ldp     x19, x20, [sp, #16]

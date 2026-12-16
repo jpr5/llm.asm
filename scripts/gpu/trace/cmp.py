@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""cmp.py OLDBIN OLDTRACE NEWBIN NEWTRACE [options] -- two engines' launch
+streams (scripts/gpu/trace/trace_nvrm.asm), launch by launch: kernel (by its
+symbol in each binary), grid, block, registers, shared memory, carveout,
+prefetch, and the constant bank's parameters dword by dword.
+
+Pointers must map one to one between the traces, learned as they appear
+(the weights: the same offset from each trace's weight allocation, the one
+the most DMA bytes went to). A new 0 where the old value equals the old
+previous launch's at that dword is the old engine's stale argument (not
+written for that launch): counted per (kernel, dword), not a difference.
+Upstream's k_embed_* arguments it does not write are skipped the same way.
+
+  --all          every submit (default: all but the first, a load-time one)
+  --max N        differences printed (30)
+  --n N          compare the first N launches only
+  --skip-old K / --skip-new K   drop the first K launches of a stream
+  --reset I,J    forget the pointer map at these launches (graphs that
+                 reuse buffers differently)
+  --wshift       the weights may sit at a constant other offset
+"""
+import struct, sys, subprocess, bisect, collections
+args = sys.argv
+MAX = int(args[args.index('--max') + 1]) if '--max' in args else 30
+def opt(n, d):
+    return int(args[args.index(n) + 1]) if n in args else d
+def load(binp, trp):
+    syms = []
+    for l in subprocess.run(['nm', binp], capture_output=True, text=True).stdout.split('\n'):
+        p = l.split()
+        if len(p) == 3: syms.append((int(p[0], 16), p[2]))
+    symd = dict((n, a) for a, n in syms); syms.sort(); sa = [a for a, _ in syms]
+    b = open(trp, 'rb').read(); p = 0
+    allocs = []; dmas = []; subs = []
+    while p < len(b):
+        t = chr(b[p])
+        if t in 'ADSWH':
+            x, y, z = struct.unpack_from('<QQQ', b, p + 8); p += 32
+            if t == 'A': allocs.append((x, y))
+            elif t == 'D': dmas.append((x, y))
+            elif t == 'S': subs.append([]); p += 4 * x      # the pushbuffer follows
+        elif t == 'L':
+            q = b[p + 16:p + 16 + 256]; c = b[p + 16 + 256:p + 16 + 1024]; p += 16 + 1024
+            subs[-1].append((q, c))
+    starts = [a for a, s in allocs]
+    def alloc_of(v):
+        i = bisect.bisect_right(starts, v) - 1
+        if i >= 0 and v < allocs[i][0] + allocs[i][1]: return i
+        return None
+    dmad = collections.Counter()
+    for d, n in dmas:
+        i = alloc_of(d)
+        if i is not None: dmad[i] += n
+    wid = max(dmad, key=lambda i: dmad[i])
+    ends = {'sass_begin': 'sass_end', 'sass_kernels_start': 'sass_kernels_end',
+            'q35_sass_begin': 'q35_sass_end', 'pack_code_start': 'pack_code_end'}
+    def kname(q):
+        d = struct.unpack_from('<64I', q)
+        return d[48] | ((d[49] & 0x1ffff) << 32)
+    progs = collections.Counter(alloc_of(kname(q)) for s in subs for q, c in s)
+    img_of = {}
+    for i in progs:
+        best = None
+        for st, en in ends.items():
+            if st not in symd: continue
+            size = symd[en] - symd[st]
+            if allocs[i][1] >= size and allocs[i][1] - size < 0x100000 and (best is None or size > best[1]):
+                best = (st, size)
+        img_of[i] = best[0]
+    def kernel(q):
+        pa = kname(q); i = alloc_of(pa); a = symd[img_of[i]] + pa - allocs[i][0]
+        j = bisect.bisect_right(sa, a) - 1
+        n = syms[j][1]; o = a - syms[j][0]
+        if n.startswith('q35_'): n = n[4:]
+        return n if o == 0 else '%s+%x' % (n, o)
+    flat = []
+    for s in (subs if "--all" in args else subs[1:]):
+        for q, c in s:
+            d = struct.unpack_from('<64I', q)
+            shape = 'g(%d,%d,%d) b%d r%d s%d c%d pf%x' % (d[12], d[13] & 0xffff, d[14] & 0xffff, (d[18] >> 16) & 0xffff,
+                    (d[20] >> 8) & 0x1ff, d[17] & 0x3ffff, (d[17] >> 18) & 0x3f, (d[51] >> 9) & 0x7fff)
+            flat.append((kernel(q), shape, struct.unpack_from('<64I', c[0x160:0x260]), (d[33] >> 18) & 1))
+    return flat, alloc_of, allocs, wid
+A, aof, aal, aw = load(args[1], args[2]); B, bof, bal, bw = load(args[3], args[4])
+A = A[opt('--skip-old', 0):]; B = B[opt('--skip-new', 0):]
+print('launches: old %d, new %d' % (len(A), len(B)))
+WSH = [0 if '--wshift' not in args else None]
+o2n = {}; n2o = {}; nd = 0; stale = collections.Counter(); invd = 0
+def ptr_ok(vo, vn):
+    io = aof(vo) if vo > 0x100000 else None; inn = bof(vn) if vn > 0x100000 else None
+    if io is None or inn is None: return None
+    if io == aw and inn == bw:
+        d = (vo - aal[aw][0]) - (vn - bal[bw][0])
+        if WSH[0] is None: WSH[0] = d
+        return d == WSH[0]
+    if vo in o2n: return o2n[vo] == vn
+    if vn in n2o: return False
+    o2n[vo] = vn; n2o[vn] = vo; return True
+resets = [int(x) for x in args[args.index('--reset') + 1].split(',')] if '--reset' in args else []
+for li in range(min(len(A), len(B), opt('--n', 1 << 30))):
+    if li in resets: o2n.clear(); n2o.clear()
+    ka, sa_, pa, ia = A[li]; kb, sb, pb, ib = B[li]
+    bad = []
+    if ka != kb: bad.append('kernel %s vs %s' % (ka, kb))
+    if sa_ != sb: bad.append('shape %s vs %s' % (sa_, sb))
+    invd += ia != ib
+    i = 0
+    while i < 64:
+        if i % 2 == 0:
+            vo = pa[i] | (pa[i + 1] << 32); vn = pb[i] | (pb[i + 1] << 32)
+            r = ptr_ok(vo, vn) if vo != vn else True
+            if r is True: i += 2; continue
+            if r is False: bad.append('p@%x ptr %x vs %x' % (i * 4, vo, vn)); i += 2; continue
+        if pa[i] != pb[i]:
+            if pb[i] == 0 and li > 0 and pa[i] == A[li - 1][2][i]: stale[(ka, i * 4)] += 1
+            elif pb[i] == 0 and ka.startswith('k_embed_') and (2 <= i < 4 or i >= 12): stale[(ka, i * 4)] += 1
+            else: bad.append('d@%x %x vs %x' % (i * 4, pa[i], pb[i]))
+        i += 1
+    if bad:
+        nd += 1
+        if nd <= MAX: print('launch %d %s: %s' % (li, ka, '; '.join(bad)))
+print('launch differences: %d (cbuf-invalidate bit differs on %d)' % (nd, invd))
+ks = collections.defaultdict(list)
+for (k, off), n in stale.items(): ks[k].append(off)
+for k in sorted(ks): print('  stale skipped %-34s %s' % (k, ' '.join('%x' % o for o in sorted(ks[k]))))

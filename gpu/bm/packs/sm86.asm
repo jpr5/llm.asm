@@ -5,16 +5,19 @@
 ; weight type (PL_*).
 ;
 ; Kernels:
-;   - upstream's dense sm86 image (00-engine/kernels/sm86/dense, kernels_sm86.o,
-;     unmodified): embeddings, norms, the Q8_1 quantizer, the fused decode
-;     attention, the batched prefill kernels, the FP16 HMMA K-quant GEMMs,
-;     argmax;
+;   - upstream's dense sm86 image (00-engine/kernels/sm86/dense, kernels_sm86.o):
+;     embeddings, norms, the Q8_1 / Q8 quantizers, the fused decode
+;     attention, the batched prefill kernels, the int8 IMMA K-quant GEMMs on
+;     the repacked rows (pack_prefill_gemm_tab: Track G4/G5's) with their
+;     block sums and stream-K fixup, the FP16 HMMA GEMMs, argmax; the dense
+;     family's rows are its dense engine's choices (gpu_model.asm);
 ;   - this pack's own code (pack_code_start .. pack_code_end): Track G3's
 ;     decode GEMVs (packs/sm86/kernels_vec.inc: k_mv_q4k_c4 / _v4, k_mv_q6k_w4;
 ;     128-bit weight loads, the Q4_K header plane), which beat llama.cpp's
-;     decode on the A10G.
-; Track G4's direct Q4_K / Q6_K IMMA prefill GEMMs register here as OP_GEMM
-; rows reading FMT_Q8S when they are ready (no model change).
+;     decode on the A10G;
+;   - upstream's qwen35 kernels (kernels/sm86/qwen35-moe, symbols q35_*) for
+;     the Qwen3.5 family's rows (packs/sm86/qwen35_rows.inc, its argument
+;     writers packs/sm86/qwen35_args.inc: upstream host_graph.asm's choices).
 ;
 ; Device layouts (the dense engine's, gguf_loader.asm pack_q4k_row /
 ; pack_q6k_row, plus G3's header plane):
@@ -45,6 +48,8 @@ extern k_gemm_q4_k_hmma_64x128, k_gemm_q6_k_hmma_64x128
 extern k_qk_norm_rope_kv_batch_f16
 extern k_causal_gqa_batch_f16, k_causal_gqa_hmma_batch_f16
 extern k_causal_gqa_batch_f16_outf16, k_causal_gqa_hmma_batch_f16_outf16
+extern k_gemm_kq4_imma_64x128, k_gemm_kq6_imma_64x128, k_q8_sums_batch
+extern k_swiglu_quant_q8_batch, pack_prefill_gemm_tab, pack_prefill_gemm_n
 extern k_swiglu_batch_outf16, k_copy_last_x
 extern ops_qmd, ops_qmd_x, enc_kernel_va, ops_ctx
 
@@ -99,6 +104,14 @@ ROW OP_EMBED,  WT_Q6_K, LP, MANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, 0, 0, k_embed_b
 ROW OP_NORM,   WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F16P, PC_ANY, 0, 0, k_rmsnorm_batch_outf16, 64, 0x400, 256, 1, a_norm_f16p, s_gx_b, 0, 0
 ROW OP_NORM,   WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_Q8, PC_ANY, 0, 0, k_rmsnorm_quant_q8_batch, 40, 0x400, 256, 1, a_norm_q8b, s_gx_bpad, 0, 0
 ROW OP_QUANT,  WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_Q8, PC_ANY, 0, 0, k_quant_q8_batch, 32, 0x400, 256, 1, a_quant_q8b, s_gx_bpad, 0, 0
+; the projections as int8 IMMA GEMMs on the repacked rows (Track G4/G5's,
+; the dense engine's pack_prefill_gemm_tab: gpu_prefill_batch .pack), on
+; FMT_Q8S rows (the Q8 rows' block sums first); the FP16 HMMA GEMMs below
+; for a shape they do not take
+ROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kqd, 0, k_gemm_kq4_imma_64x128, 128, 0x7C00, 256, 1, q_kq, 0, 0, 0
+ROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kqd, 0, k_gemm_kq6_imma_64x128, 128, 0x7C00, 256, 1, q_kq, 0, 0, 0
+ROW OP_QUANT,  WT_NONE, LA, MANY, FAM_QWEN3, FMT_Q8, FMT_Q8S, PC_ANY, 0, 0, k_q8_sums_batch, 64, 0x400, 256, 1, a_q8_sums, s_gx_bpad, 0, 0
+ROW OP_SWIGLU, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_Q8, PC_ANY, p_glu_rows, 0, k_swiglu_quant_q8_batch, 32, 0x400, 256, 1, a_swiglu_q8b, s_gx_bpad, 0, 0
 ROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_F16P, FMT_F32, PC_ANY, 0, 0, k_gemm_q4_k_hmma_sm86, 128, 0x4000, 128, 1, a_gemm_hmma, s_gemm_q4k, 0, 0
 ROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_F16P, FMT_F32, PC_ANY, 0, 0, k_gemm_q6_k_hmma_sm86, 128, 0x4000, 128, 1, a_gemm_hmma, s_gemm_q6k, 0, 0
 ROW OP_ROPE_KV, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_qk_norm_rope_kv_batch_f16, 40, 0x400, 32, 1, a_rope_b, s_gy_b, 0, 0
@@ -415,6 +428,35 @@ a_norm_q8b:
     mov [rdi+0x18c],eax
     mov eax,[rdx+OC_INV_DIM]
     mov [rdi+0x190],eax
+    ret
+
+; the block sums of the Q8 rows (the IMMA GEMMs' FMT_Q8S): one CTA per row
+a_q8_sums:
+    mov rax,[rdx+OC_Q8B_SS]
+    mov [rdi+0x160],rax
+    mov rax,[rdx+OC_Q8B]
+    mov [rdi+0x168],rax
+    mov rax,[rdx+OC_Q8B_SC]
+    mov [rdi+0x170],rax
+    mov eax,[rsi+OPA_K]
+    shr eax,5
+    mov [rdi+0x178],eax
+    mov rax,[rdx+OC_STATE]
+    mov [rdi+0x180],rax
+    ret
+
+; SwiGLU of gate|up rows (IN, LDY = 2 M) quantized for the down projection
+a_swiglu_q8b:
+    mov rax,[rdx+OC_Q8B]
+    mov [rdi+0x160],rax
+    mov rax,[rdx+OC_Q8B_SC]
+    mov [rdi+0x168],rax
+    mov rax,[rsi+OPA_IN_VA]
+    mov [rdi+0x170],rax
+    mov rax,[rdx+OC_STATE]
+    mov [rdi+0x178],rax
+    mov eax,[rsi+OPA_M]
+    mov [rdi+0x180],eax
     ret
 
 a_quant_q8b:
@@ -886,6 +928,38 @@ p_attn_pair:
     mov eax,1
 .r: ret
 
+; the dense IMMA GEMMs (gpu_model.asm pf_retarget: every projection whose
+; class has a pack GEMM): 64-row tiles, 256-deep blocks, any chunk
+p_kqd:
+    xor eax,eax
+    cmp dword [rdi+OPA_M1],0
+    jne .r
+    test dword [rdi+OPA_M],63
+    jnz .r
+    mov ecx,[rdi+OPA_K]
+    test ecx,255
+    jnz .r
+    cmp ecx,32768
+    ja .r
+    mov edx,[rdi+OPA_WT]
+    call kq_entry
+    test r11,r11
+    jz .r
+    mov rcx,[rdi+OPA_W]
+    test ecx,[r11+68]
+    jnz .r
+    mov eax,1
+.r: ret
+
+; k_swiglu_quant_q8_batch: gate and up in one row of 2 M (LDY), up after gate
+p_glu_rows:
+    xor eax,eax
+    mov ecx,[rdi+OPA_M]
+    add ecx,ecx
+    cmp ecx,[rdi+OPA_LDY]
+    sete al
+    ret
+
 ; k_swiglu_vec writes its gate in place
 p_in_place:
     xor eax,eax
@@ -924,9 +998,8 @@ pack_state:
     mov [rdi+8],ecx                     ; qwen35: +8 B, +12 out token
     ret
 .dense:
-    cmp ecx,1                           ; dense: +8 out token, +16 B, +20
-    jbe .r                              ; start, +24 padded B
-    mov [rdi+16],ecx
+    mov [rdi+16],ecx                    ; dense: +8 out token, +16 B, +20
+                                        ; start, +24 padded B
     mov [rdi+20],edx
     push rdi
     mov edi,ecx
@@ -942,6 +1015,16 @@ pack_out_tok:
     jne .r
     mov eax,12
 .r: ret
+
+; pack_tail_batch(edi = family) -> eax 1: a one-token chunk after others
+; runs the chunk graph at B = 1 (the dense engine's gpu_prefill_batch does),
+; 0: the decode graph (upstream qwen35)
+global pack_tail_batch
+pack_tail_batch:
+    xor eax,eax
+    cmp edi,FAM_QWEN3
+    sete al
+    ret
 
 ; pack_forms(edi = family) -> eax: the scratch forms its rows read
 pack_forms:

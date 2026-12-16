@@ -37,7 +37,7 @@ extern enc_maybe_split, enc_init, enc_upload_code, enc_begin, enc_slot, enc_end,
 extern enc_reset, ops_qmd, enc_row_cfg, enc_row_pf
 
 global ops_init, ops_upload_code, ops_act, ops_act_va, ops_begin, ops_record, ops_end
-global ops_run, ops_flush, ops_ctx, ops_mode, ops_err, ops_reset_acts, ops_reset
+global ops_run, ops_flush, ops_ctx, ops_mode, ops_many, ops_err, ops_reset_acts, ops_reset
 
 section .text
 
@@ -671,10 +671,12 @@ conv_row:
 
 ; bclass_fam_ok(rbx = row) -> eax 1 when its B class and family fit
 bclass_fam_ok:
-    mov ecx,PB_ONE
-    cmp dword [rel ops_ctx+OC_B],1
-    jbe .b
     mov ecx,PB_MANY
+    cmp dword [rel ops_many],0          ; a one-row chunk recorded as a batch
+    jne .b
+    cmp dword [rel ops_ctx+OC_B],1
+    ja .b
+    mov ecx,PB_ONE
 .b: test [rbx+PE_BCLASS],ecx
     jz .no
     mov ecx,[rbx+PE_FAM]
@@ -1143,6 +1145,7 @@ out_slots:
 section .data
 align 4
 ops_mode:       dd PM_FAST
+ops_many:       dd 0                    ; 1: B = 1 takes the B > 1 rows (pack_tail_batch)
 
 section .bss
 alignb 64

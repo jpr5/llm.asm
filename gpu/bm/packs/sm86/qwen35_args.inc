@@ -165,8 +165,9 @@ p_ab_pair:
     mov eax,1
 .r: ret
 
-; kq_class(edx = weight type) -> r11 = its prefill GEMM entry (GGUF layout)
-; or 0
+; kq_entry(edx = weight type) -> r11 = its prefill GEMM entry, or 0: the
+; Qwen3.5 kernels' table (GGUF blocks) for Qwen3.5, the dense image's
+; (its repacked rows) for the dense family (clobbers r8 - r10)
 kq_entry:
     mov r9d,1
     cmp edx,WT_Q4_K
@@ -179,11 +180,17 @@ kq_entry:
     jne .no
 .c: lea r11,[rel q35_pack_prefill_gemm_tab]
     mov r10d,[rel q35_pack_prefill_gemm_n]
+    mov r8d,1                           ; Qwen3.5: GGUF blocks (layout 1)
+    cmp dword [rel ops_ctx+OC_FAM],FAM_QWEN35
+    je .f
+    lea r11,[rel pack_prefill_gemm_tab] ; dense: the dense engine's table,
+    mov r10d,[rel pack_prefill_gemm_n]  ; its repacked rows (layout 0)
+    xor r8d,r8d
 .f: test r10d,r10d
     jz .no
     cmp [r11],r9d
     jne .n
-    cmp dword [r11+4],1
+    cmp [r11+4],r8d
     je .r
 .n: add r11,72
     dec r10d
@@ -620,6 +627,26 @@ q_gemv_bn:
 ; kq_pack_gemm .gemm: the GGUF-block IMMA GEMM over Q8XS rows, stream-K
 ; (then its fixup) or tiles. (rsi = OPA with M the call's, rdx = context,
 ; rcx = QMD of the GEMM, rdi = its bank) -> rax = the last launch's QMD
+; kq_bufs() -> r8 = the family's GEMM buffers (KB_*: ops_ctx offsets of
+; the int8 rows, scales, sums, stream-K tiles; the state pointer's bias; the
+; fixup's QMD shape; whether the fixup runs without stream-K too; the k
+; step that caps the stream-K CTAs)
+%define KB_Q        0
+%define KB_SC       4
+%define KB_SS       8
+%define KB_FX       12
+%define KB_STATE    16
+%define KB_ALWAYS   20
+%define KB_CFG      24
+%define KB_PF       28
+%define KB_KSH      32
+kq_bufs:
+    lea r8,[rel kb_q35]
+    cmp dword [rel ops_ctx+OC_FAM],FAM_QWEN35
+    je .r
+    lea r8,[rel kb_dense]
+.r: ret
+
 q_kq:
     push rbx
     push r12
@@ -634,6 +661,8 @@ q_kq:
     mov edx,[rbx+OPA_WT]
     call kq_entry
     mov r15,r11                         ; the table entry
+    call kq_bufs                        ; r8 = this family's buffers
+    mov [rsp],r8
     mov ebp,[rbx+OPA_LDY]               ; ldy (0: M)
     test ebp,ebp
     jnz .ld
@@ -641,10 +670,16 @@ q_kq:
 .ld:
     A64 0x00, [rbx+OPA_OUT_VA]
     A64 0x08, [rbx+OPA_W]
-    A64 0x10, [r12+IMMA_Q]
-    A64 0x18, [r12+IMMA_SC]
+    mov r8,[rsp]
+    mov eax,[r8+KB_Q]
+    mov rax,[r12+rax]
+    mov [rdi+QA(0x10)],rax
+    mov eax,[r8+KB_SC]
+    mov rax,[r12+rax]
+    mov [rdi+QA(0x18)],rax
     mov rax,[r12+OC_STATE]
-    sub rax,8
+    movsxd rcx,dword [r8+KB_STATE]
+    add rax,rcx
     mov [rdi+QA(0x20)],rax
     mov [rdi+QA(0x28)],ebp
     A32 0x2c, [rbx+OPA_K]
@@ -652,13 +687,19 @@ q_kq:
     mov eax,[rbx+OPA_ADD]
     and eax,1
     mov [rdi+QA(0x34)],eax
-    A64 0x38, [r12+KQ_SS]
+    mov r8,[rsp]
+    mov eax,[r8+KB_SS]
+    mov rax,[r12+rax]
+    mov [rdi+QA(0x38)],rax
     mov eax,[rbx+OPA_M]
     mov ecx,[r15+28]
     shr eax,cl
     mov [rdi+QA(0x44)],eax
+    mov r8,[rsp]
+    mov ecx,[r8+KB_FX]
+    mov rcx,[r12+rcx]
+    mov [rdi+QA(0x48)],rcx
     mov r8d,eax                         ; tiles in M
-    A64 0x48, [r12+OC_KQ_FX]
     mov ecx,[r15+32]
     mov edx,1
     shl edx,cl
@@ -700,7 +741,9 @@ q_kq:
     jae .grid
     mov r14d,ecx
     mov eax,[rbx+OPA_K]
-    shr eax,9
+    mov r9,[rsp]
+    mov ecx,[r9+KB_KSH]                 ; no empty CTAs: at most one per k step
+    shr eax,cl
     imul eax,esi
     cmp r14d,eax
     cmova r14d,eax
@@ -721,25 +764,33 @@ q_kq:
     mov dword [r13+14*4],1
 .launched:
     mov rax,r13
+    mov r8,[rsp]
     test r14d,r14d
-    jz .ret
+    jnz .fx
+    cmp dword [r8+KB_ALWAYS],0          ; the dense engine's graph has it always
+    je .ret
+.fx:
     cmp qword [r15+56],0
     je .ret
     ; the fixup of the stream-K partial tiles
     mov rsi,[r15+56]
     mov edx,56
     mov ecx,0x400
+    mov r9d,[r8+KB_CFG]
+    mov r10d,[r8+KB_PF]
     mov r8d,256
-    mov r9d,9
-    mov r10d,4096
     call q_new
     test rax,rax
     jz .ret
     lea rdi,[rax+256]
     A64 0x00, [rbx+OPA_OUT_VA]
-    A64 0x08, [r12+OC_KQ_FX]
+    mov r8,[rsp]
+    mov ecx,[r8+KB_FX]
+    mov rcx,[r12+rcx]
+    mov [rdi+QA(0x08)],rcx
     mov rcx,[r12+OC_STATE]
-    sub rcx,8
+    movsxd r9,dword [r8+KB_STATE]
+    add rcx,r9
     mov [rdi+QA(0x10)],rcx
     mov [rdi+QA(0x18)],ebp
     mov ecx,[rbx+OPA_K]
@@ -749,7 +800,12 @@ q_kq:
     shr ecx,6
     mov [rdi+QA(0x20)],ecx
     mov [rdi+QA(0x24)],r14d
-    mov dword [rax+12*4],r14d
+    mov ecx,r14d
+    test ecx,ecx
+    jnz .fxg
+    inc ecx                             ; no stream-K: one CTA that does nothing
+.fxg:
+    mov dword [rax+12*4],ecx
     mov dword [rax+13*4],1
     mov dword [rax+14*4],1
 .ret:
@@ -1264,6 +1320,15 @@ q_argmax:
     pop r12
     pop rbx
     ret
+
+section .data
+align 4
+; Qwen3.5 (upstream qwen35's kq_pack_gemm): FMT_Q8XS, its state at -8 (B at
+; +8), the fixup only with stream-K
+kb_q35:     dd OC_Q8X, OC_Q8X_SC, OC_Q8X_SS, OC_KQ_FX, -8, 0, 9, 4096, 9
+; dense (upstream dense's gpu_prefill_batch pack GEMMs): FMT_Q8S, its state
+; (B at +16), the fixup always (a grid of one without stream-K)
+kb_dense:   dd OC_Q8B, OC_Q8B_SC, OC_Q8B_SS, OC_FX, 0, 1, 0, 0, 6
 
 section .bss
 alignb 16

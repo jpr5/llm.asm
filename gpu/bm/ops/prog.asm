@@ -129,7 +129,8 @@ default rel
 extern ops_init, ops_upload_code, ops_act, ops_act_va, ops_begin, ops_record
 extern ops_end, ops_run, ops_flush, ops_ctx, ops_err, ops_reset_acts, ops_reset
 extern pack_layouts, pack_layouts_end, pack_name, pack_regime, pack_state
-extern pack_out_tok, pack_forms, pack_derive, pack_rope_kind
+extern pack_out_tok, pack_forms, pack_derive, pack_rope_kind, pack_tail_batch
+extern ops_many
 extern prog_table, prog_table_end
 extern tok_init, tok_encode, tok_piece, tok_special
 extern init_rope_freqs, compute_rope_cs
@@ -2182,6 +2183,12 @@ alloc_forms:
     test rax,rax
     jz .oom
     mov [rbx+OC_Q8B_SS],rax
+    mov edi,KQ_FX_BYTES                 ; stream-K partial tiles of its GEMMs
+    xor esi,esi
+    call fam_alloc
+    test rax,rax
+    jz .oom
+    mov [rbx+OC_FX],rax
 .q8x:
     test r12d,FMT_Q8XS
     jz .fx
@@ -3144,6 +3151,7 @@ lo_prefill:
     mov byte [rel g_stage_zero],0
     mov r12,rdi
     mov r13,rsi
+    mov [rel g_pf_n],rsi                ; the call's tokens
 .chunk:
     test r13,r13
     jz .done
@@ -3161,6 +3169,13 @@ lo_prefill:
     sete r15b                           ; the last chunk: with the head
     cmp r14,1
     jne .batch
+    cmp qword [rel g_pf_n],1            ; a one-token call: a decode step
+    je .dec
+    mov edi,[rel ops_ctx+OC_FAM]
+    call pack_tail_batch                ; a one-token tail: the pack says
+    test eax,eax
+    jnz .batch
+.dec:
     mov edi,[r12]
     mov esi,r15d
     call run_decode
@@ -3184,8 +3199,13 @@ lo_prefill:
     mov esi,GK_BATCH
     mov edx,1
     call ops_begin
+    cmp r14,1
+    sete al
+    movzx eax,al
+    mov [rel ops_many],eax              ; B = 1: the chunk's rows all the same
     mov edi,r14d
     call record_forward
+    mov dword [rel ops_many],0
     test rax,rax
     jnz .fail
     test r15d,r15d
@@ -3408,6 +3428,7 @@ g_prog:         resq 1
 g_arch:         resq 1
 g_miss:         resq 1
 g_tcache:       resq MAX_TDECL * MAX_LAYERS
+g_pf_n:         resq 1                  ; lo_prefill's tokens this call
 g_miss_buf:     resb 136
 g_bad_type:     resb 1
 g_nt:           resq 1

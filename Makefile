@@ -3419,4 +3419,4 @@ test-gpu-firmware: gpu-firmware
 	sh scripts/gpu/firmware.sh test
 
 # The exact-mode contract: reference, golden suite, harness (docs/EXACT.md)
-include tests/exact/exact.mk
+-include tests/exact/exact.mk

@@ -51,6 +51,20 @@ The same runs showed Graviton5's own row behind: it took `q4r1` above 8 threads,
 
 So with the old row exact prompts at 16 to 64 threads were 0.97 to 1.31x llama.cpp (behind at four of the six points) and 0.39 to 0.49 of `q4il`'s, exact mode cost 42 to 54% against `--fast`, and at 16 threads Qwen3-4B decoded behind llama.cpp too (77.6 against 81.0). With the new row exact prompts are 2.1 to 2.7x llama.cpp, exact mode costs 0 to 7% against `--fast`, and decode is the fastest of the three at every point. The new row itself (MIDR from sysfs, 2 more rounds): Qwen3-4B exact prompts 413 to 415, 763 to 766 and 1,170 to 1,239 tok/s and decode 96.4 to 98.0, 105.6 to 106.2 and 105.1 at 16, 32 and 64 threads, as in the table's last decode column. Exact logits md5 of Qwen3-4B Q4_K_M with the new row from sysfs at 1, 8, 9, 16, 32 and 64 threads on this machine: `6e143fd2`, the published one. Unsloth's `Qwen3-1.7B-Q4_K_M.gguf` (main branch on December 16, 2026, sha256 `b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897`).
 
+## x86 without AVX-512 VNNI: exact Q4_K prompts with rows in lanes, December 16, 2026
+
+On x86 CPUs without AVX-512 VNNI exact mode read Q4_K prompt chunks one row at a time (`q4kb2_rows`), and with Q4_K_M files it trailed llama.cpp in prompts by about a quarter and cost about 40% against `--fast-prompt`. `q4k8_batch` puts 8 rows in the lanes for chunks of 4 tokens or more ([aarch64/DESIGN.md](../aarch64/DESIGN.md#x86-exact-q4_k-prompt-chunks-without-avx-512-vnni-q4k8_batch)). One c6a.2xlarge (AMD EPYC 7R13, Zen 3, AVX2 only, 4 cores / 8 threads), fork main 4f647ca5 against this change, llama.cpp b13304 (`-DGGML_NATIVE=ON`, no OpenMP), Qwen's Qwen3-4B and Qwen3-8B Q4_K_M, a 510-token prompt (llama.cpp 512) and 128 tokens written, 3 interleaved rounds, median tok/s (rounds within 3%):
+
+| model, threads | exact prompt: before / after | `--fast-prompt` prompt | llama.cpp prompt | exact / `--fast-prompt`, before / after | exact decode, before / after | llama.cpp decode |
+|---|---:|---:|---:|---:|---:|---:|
+| Qwen3-4B Q4_K_M, 8 | 42.9 / 63.4 | 72.1 | 57.9 | 0.59 / 0.88 | 15.45 / 15.45 | 14.83 |
+| Qwen3-4B Q4_K_M, 4 | 39.8 / 56.8 | 64.5 | 53.5 | 0.62 / 0.88 | 15.37 / 15.37 | 13.98 |
+| Qwen3-8B Q4_K_M, 8 | 23.0 / 34.9 | 39.5 | 31.4 | 0.58 / 0.88 | 8.29 / 8.31 | 8.10 |
+
+Exact prompts are 1.43 to 1.52x what they were and 1.06 to 1.11x llama.cpp (were 0.73 to 0.74x); decode is unchanged. Exact-mode logits md5 of both files (`6e143fd2`, `6cb8bbda`) and of the 510-token prompt's last position are main's at 1, 3 and 8 threads and with `--no-batch` (one token at a time). On the same machine type `test-exact-ref`, `-contract` (the AVX2 variant's `mm_q4_k` group runs the new kernel), `-plant` (with the new plant `x86-q4k8-gorder`), `-cert`, `-builds`, `test-q4`, `test-gguf-x86` and `test-threads-x86` pass.
+
+For comparison, the same 4B runs on a c7a.2xlarge (Zen 4, AVX-512 VNNI, 8 threads, fork main as it is, 3 rounds): exact prompt 254.6, `--fast-prompt` 225.0, llama.cpp 154.2 tok/s; decode 15.61 / 13.88 / 15.40.
+
 ## Qwen3-Next-80B-A3B, December 2026
 
 Unsloth's Q4_K_M file (48.5 GB), 16 threads, a 492-token prompt (`scripts/bench/prompt.txt`) and 64 tokens written after it in one run; llama.cpp b12855 `llama-bench -p 492` and `-n 64 -d 492` on the same instance. Median of 2 interleaved rounds, tok/s, TIE / llama.cpp; A/A (TIE's second run in each round) within 1.1%.
@@ -2468,6 +2482,7 @@ At the automatic count (16) on the `.4xlarge` machines, before / after, empty an
 - NVIDIA GB10 (DGX Spark), the 10 Cortex-X925 cores, v0.7.2: decode 37.1 against 38.6 tok/s, from a CPU the kernel table did not know. The new rows were measured on Graviton5 with the GB10's MIDRs, not on a GB10 ([above](#nvidia-gb10-and-graviton5-the-kernels-of-cortex-x925-and-cortex-a725-december-16-2026)).
 - Two one-thread points on Graviton, about 1% (above). One-thread results differ by a few percent between instances of the same type, so treat one thread as a tie.
 - Qwen3-32B writing on a 48-vCPU Graviton4 (c8g.12xlarge) from 44 threads: 0.95 to 0.99× with Q4_K_M, 0.99× with Q8_0 at 48; best thread count against best, 0.99× ([above](#qwen3-14b-and-32b-with-q4_k_m-and-qwen3-32b-on-48-vcpus)). The engine reads about 9% more bytes per token on that file.
+- x86 without AVX-512 VNNI (Zen 3, c6a), exact mode, Qwen3 Q4_K_M: prompts were 0.73 to 0.74x llama.cpp until December 16, 2026; now 1.06 to 1.11x ([above](#x86-without-avx-512-vnni-exact-q4_k-prompts-with-rows-in-lanes-december-16-2026)). Exact mode still costs 12% against `--fast-prompt` there.
 - x86 from 8 threads up is a tie on all three models (the x86 engine is upstream's, with a worker mode added).
 - AMD (c7a) decode of Q4_K_M files: Mistral-7B, Qwen3-1.7B and Qwen3-14B, mostly at 0.90 to 0.98 of llama.cpp, from the 8-bit rows the loader makes of their 6-bit tensors ([above](#x86-q8_0-decode-on-amd-at-4-threads-per-ccd)).
 - The c7i.16xlarge with 64 threads (both hardware threads of every core, now the automatic count) decodes Qwen3-0.6B after 2,000 tokens at 0.98 of 32 threads (169.2 against 173.5 tok/s); Qwen3-1.7B Q4_K_M and Mistral-7B are faster at 64 ([above](#x86-every-cpu)).

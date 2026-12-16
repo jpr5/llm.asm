@@ -4439,6 +4439,7 @@ q8v_k:
 %ifndef Q4B_TILE
 %define Q4B_TILE 16
 %endif
+%include "matmul_q4k8.inc"
 q4b_avx2:
     push    rbx
     push    rbp
@@ -4466,6 +4467,24 @@ q4b_avx2:
 .t0:
 %endif
     mov     [rsp + 8], rax
+    ; Q4_K chunks of Q4K8_MIN tokens or more: rows in lanes (q4k8_batch,
+    ; matmul_q4k8.inc), the same bytes
+    cmp     dword [rel g_wq4], 2
+    jne     .tile
+    test    r12d, 255
+    jnz     .tile
+    mov     rsi, [rel q8b_n]
+    sub     rsi, rax
+    cmp     rsi, Q4K8_MIN
+    jb      .tile
+    mov     rsi, rax
+    mov     rdi, rbx
+    mov     rdx, rbp
+    mov     rcx, r12
+    mov     r8, r13
+    mov     r9, r14
+    call    q4k8_batch
+    jmp     .done
 .tile:
     cmp     r13, r14
     jae     .done
@@ -4914,6 +4933,8 @@ align 32
 q4k_sh_sc:    dd 0, 2, 4, 6, 8, 10, 12, 14
 q4k_sh_m:     dd 16, 18, 20, 22, 24, 26, 28, 30
 q4k_dw3:      times 8 dd 3
+q4k8_ffff:    dd 0xFFFF                 ; matmul_q4k8.inc
+q4k8_dw15:    dd 15
 align 64
 q4kv_idx:     times 8 dd 0
               times 8 dd 1

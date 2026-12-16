@@ -1429,6 +1429,28 @@ bare-metal image's Linux ABI layer answers it with 0.
 Tests: `make test-q8b` (the 1-token Q8_0 rows against the reference);
 exact-mode logits of real files unchanged (docs/BENCHMARKS.md).
 
+### x86 exact Q4_K prompt chunks without AVX-512 VNNI (`q4k8_batch`)
+
+Without the VNNI kernels (AVX2-only CPUs such as Zen 2 and 3 and Intel's
+client cores, AVX-512 CPUs without VNNI, `--kernel avx2`) exact mode read a
+Q4_K prompt chunk with `q4kb2_rows`: one row at a time, two tokens per load
+of the codes, each sub-block's eight lanes of products summed to T_j by a
+horizontal tree per row and token. `shared/matmul_q4k8.inc` (`q4k8_batch`,
+from 4 tokens; `q4b_avx2` calls it) puts 8 rows in the 8 dword lanes, as the
+AVX-512 kernel `q4ke_batch_range` puts 16: per super-block the 8 rows' scales
+are decoded once (a table for the block of rows, up to K = 16384; the
+bare-metal image decodes per pass), per group of 64 weights their code bytes
+are transposed once (an 8 x 8 dword transpose), and per token and sub-block 8
+`vpmaddubsw` against the token's activation codes broadcast 4 at a time give
+int16 pairs of every row; at most 2 x 15 x 127 each, a sum of 8 at most
+30,480, so `vpaddw` adds them exactly and one `vpmaddwd` makes T_j of the 8
+rows. The float steps of each (row, token) are the 1-token kernel's, in its
+order (F[j % 4] and G[j % 4] chains, then ((F0 + F1) + (F2 + F3)) -
+((G0 + G1) + (G2 + G3))), so the bytes are those of one token at a time.
+The golden suite's `mm_q4_k` group runs it on the x86 AVX2 variant, and the
+plant `x86-q4k8-gorder` (`tests/exact/plant.py`) checks that it is caught
+there.
+
 ## The two version 3 layouts
 
 Two independent pieces of work gave the number 3 to different extensions of

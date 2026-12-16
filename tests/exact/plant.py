@@ -97,6 +97,17 @@ PLANTS = [
          new="_start:\n    and     rsp, -16\n    sub     rsp, 16\n    stmxcsr [rsp]\n    or      dword [rsp], 0x8040\n"
              "    ldmxcsr [rsp]\n    add     rsp, 16\n",
          groups="quant,mv_q8_0,dequant,rmsnorm,elem"),
+    dict(id="x86-q4k8-gorder", arch="x86_64",
+         what="Q4_K AVX2 prompt chunks, rows in lanes (q4k8_batch): the min term "
+              "folded as ((G0+G2)+(G1+G3)) instead of ((G0+G1)+(G2+G3))",
+         file="shared/matmul_q4k8.inc",
+         old="    vaddps      ymm2, ymm2, [r10 + Q4K8_MIN_G + Q4K8_AS]\n"
+             "    vmovaps     ymm3, [r10 + Q4K8_MIN_G + 2 * Q4K8_AS]\n"
+             "    vaddps      ymm3, ymm3, [r10 + Q4K8_MIN_G + 3 * Q4K8_AS]\n",
+         new="    vaddps      ymm2, ymm2, [r10 + Q4K8_MIN_G + 2 * Q4K8_AS]\n"
+             "    vmovaps     ymm3, [r10 + Q4K8_MIN_G + Q4K8_AS]\n"
+             "    vaddps      ymm3, ymm3, [r10 + Q4K8_MIN_G + 3 * Q4K8_AS]\n",
+         groups="mm_q4_k"),
     dict(id="x86-q6v-reassoc", arch="x86_64", needs="avx512vnni",
          what="Q6_K AVX-512 VNNI rows (q6v_range): F folded as (F0+F2)+(F1+F3)",
          file="shared/matmul_q6k.inc",

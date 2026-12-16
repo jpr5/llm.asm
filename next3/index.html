@@ -285,8 +285,8 @@ gcloud compute instances create tie --zone us-central1-a --machine-type c4a-stan
       <figcaption id="ranges-cap">TIE's speed as a multiple of llama.cpp's on the same machine. Each bar spans the range across what we measured; the line at 1× is llama.cpp.</figcaption>
     </figure>
     <ul class="ruled side-facts">
-      <li><strong>15.5–22.5 s</strong> <span>from a fresh instance to the first answer, booting the bare-metal image, against 50 s for the same engine on Linux. AWS c7g.xlarge.</span></li>
-      <li><strong>±0.5%</strong> <span>of llama.cpp's perplexity on nine Qwen3 and Qwen3.5 files: the speed isn't bought with worse answers.</span></li>
+      <li><strong>About 20 seconds</strong> <span>from a cold start to the first answer, under half the time on Linux.</span></li>
+      <li><strong>Same quality</strong> <span>Faster without worse answers: quality matches llama.cpp's.</span></li>
     </ul>
     <p class="more"><a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md">Every benchmark, with machines and commands</a></p>
   </div>
@@ -295,8 +295,9 @@ gcloud compute instances create tie --zone us-central1-a --machine-type c4a-stan
 <section id="trust" class="band" aria-labelledby="h-trust">
   <div class="wrap split">
     <div class="prose">
-      <h2 id="h-trust">Small enough to check line by line</h2>
+      <h2 id="h-trust">Trustworthy by design</h2>
       <p>The whole image is the inference engine (31,000 to 33,000 lines) plus boot code, network drivers, TCP/IP and HTTP (12,000 to 14,000), not counting comments or blank lines. One person can read it.</p>
+      <p>It has been through an outside security audit, and a deeper audit is under way.</p>
       <dl class="claims">
         <dt>Nothing to log into</dt>
         <dd>No shell, no SSH, no package manager, no second process. You patch it by replacing the image.</dd>

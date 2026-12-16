@@ -26,7 +26,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..600&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css?v=21">
-<link rel="stylesheet" href="article.css?v=9">
+<link rel="stylesheet" href="article.css?v=11">
 <link rel="stylesheet" href="uc.css?v=4">
 <link rel="stylesheet" href="runit-a.css?v=4">
 </head>
@@ -481,7 +481,7 @@
 
   <h2 id="next">Roadmap</h2>
   <p>What runs today, and what comes next, in the order we're building it. Need something that isn't here? <a href="https://github.com/jpr5/llm.asm/issues/new">Ask for it on GitHub</a>.</p>
-  <div class="status roadmap wide">
+  <div class="status ahead wide">
     <div>
       <h3>Ships today</h3>
       <ul class="checks done">
@@ -489,25 +489,14 @@
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Exact mode</h4><p>The same bytes on every chip and at every thread count.</p></div></li>
         <li><span class="box"><svg class="tick" viewBox="0 0 18 18" aria-hidden="true"><path d="M4.5 9.4l3 3 6-6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><div><h4>Faster than llama.cpp</h4><p>Overall, on the same CPU. <a href="#numbers">The benchmarks</a></p></div></li>
       </ul>
-      <h3 class="holds">True of everything we add</h3>
-      <ul class="marks tie">
-        <li>As fast as llama.cpp or faster, overall, on every target.</li>
-        <li>Exact mode costs about 10 to 15% of the speed, overall.</li>
-        <li>Wherever there's more than one option, it's a module you can swap.</li>
-      </ul>
     </div>
     <div>
       <h3>Coming next, in this order</h3>
-      <ol class="checks queue" data-more="Show all {n} coming next" data-more-items="li">
-        <li class="soon"><span class="box"></span><div><h4>NVIDIA GPU images on AWS</h4><p>A10G, L4 and L40S, with no operating system. Verified, and about to be published.</p></div></li>
-        <li><span class="box"></span><div><h4>GPU container</h4><p>A dedicated GPU handed to the container, behind the same hardened server as on CPU.</p></div></li>
-        <li><span class="box"></span><div><h4>GPU image on Google Cloud</h4></div></li>
-        <li><span class="box"></span><div><h4>More model families on GPU</h4></div></li>
-        <li><span class="box"></span><div><h4>Apple Silicon GPU</h4><p>A native macOS app, using Metal.</p></div></li>
-        <li><span class="box"></span><div><h4>Exact mode on GPU</h4></div></li>
-        <li><span class="box"></span><div><h4>GPU on shared Linux hosts and Kubernetes</h4></div></li>
-        <li><span class="box"></span><div><h4>Physical servers</h4><p>Drivers for more network cards.</p></div></li>
-        <li><span class="box"></span><div><h4>GPU on Azure</h4></div></li>
+      <ol class="checks queue">
+        <li class="soon"><span class="box"></span><div><h4>NVIDIA GPUs in the cloud</h4><p>AWS first (verified, about to be published), then Google Cloud and Azure.</p></div></li>
+        <li><span class="box"></span><div><h4>NVIDIA GPUs in containers</h4><p>On your own Linux hosts and on Kubernetes.</p></div></li>
+        <li><span class="box"></span><div><h4>Apple Silicon GPUs</h4><p>A native macOS app.</p></div></li>
+        <li><span class="box"></span><div><h4>More models and exact mode on GPU</h4></div></li>
       </ol>
       <p class="after"><b>Help wanted:</b> NVIDIA on Windows. <b>Later:</b> NVIDIA Blackwell.</p>
     </div>

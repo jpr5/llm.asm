@@ -143,7 +143,7 @@
       totalN.textContent = fmt.format(total);
       Object.keys(queues).forEach(function (q) { queues[q].n.textContent = fmt.format(queues[q].count); });
     }
-    totalText.textContent = "routed since midnight Pacific by one 8-vCPU server";
+    totalText.textContent = "tickets routed today, on one ordinary server";
     paint();
 
     // The cloud switch only renames the boundary: the account is the buyer's either way.

@@ -243,13 +243,13 @@ section.v-sec { display: block; padding: 0; }
 .checks.done .box { border-color: var(--jade); background: var(--jade); color: #13231d; }
 .checks .tick { width: 18px; height: 18px; }
 .checks p { margin-top: 3px; font-size: 13.5px; line-height: 1.55; color: var(--muted); }
-/* the roadmap: what ships, what holds, and the queue. The first queued item is
+/* the roadmap: what ships and the queue. The first queued item is
    built and verified, so its box is half lit. */
-.status.roadmap .holds { padding-top: 44px; }
 .checks.queue .soon .box { border-color: var(--jade); }
 .checks.queue .soon .box::after { content: ""; width: 10px; height: 10px; border-radius: 2px; background: var(--jade); }
-.status.roadmap .after { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 13.5px; line-height: 1.55; color: var(--muted); }
-.status.roadmap .after b { font-weight: 500; color: var(--text); }
+.article > .status.ahead { margin-top: 36px; }
+.status.ahead .after { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 13.5px; line-height: 1.55; color: var(--muted); }
+.status.ahead .after b { font-weight: 500; color: var(--text); }
 @media (max-width: 720px) {
   .article > .choose, .article > .status { grid-template-columns: minmax(0, 1fr); gap: 44px; }
 }

@@ -93,6 +93,8 @@
 %define QE_PLE_BASE     224
 %define QE_PLE_SIZE     232
 %define QE_MAX_SEQ      240             ; u64, the op runtime's: a context to size (0: its own)
+%define QE_HOST_ALLOC   248             ; the op runtime's: (rdi = bytes) -> zeroed host
+                                        ; memory or 0, every register but rax kept
 %define QE_SIZE         256
 ; upstream's hal/llm_ops.inc
 %define LO_RESET        0
@@ -506,6 +508,8 @@ fill_env:
     mov qword [rdi+QE_PLE_BASE],0
     mov qword [rdi+QE_PLE_SIZE],0
     mov qword [rdi+QE_MAX_SEQ],0
+    lea rax,[rel hook_host_alloc]
+    mov [rdi+QE_HOST_ALLOC],rax
     ret
 
 ; the hooks keep every register (the blob's callers expect upstream's)
@@ -537,6 +541,32 @@ fill_env:
     pop rax
 %endmacro
 hook_ret:
+    ret
+; host_alloc(rdi = bytes) -> rax: zeroed host memory anywhere (the op
+; runtime's GGUF index and tokenizer tables; not the blob's low memory)
+hook_host_alloc:
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    push rbp
+    mov rbp,rsp
+    and rsp,-16
+    call plat_alloc
+    mov rsp,rbp
+    pop rbp
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
     ret
 ; emit(al): the blob's console (load progress) to TIE's
 hook_emit:

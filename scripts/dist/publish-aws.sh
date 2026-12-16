@@ -28,6 +28,14 @@
 #   DEPRECATE_AFTER_DAYS  days until each AMI's deprecation time (default
 #                     365; 0: leave AWS's own). A deprecated AMI still
 #                     launches by id; it only drops out of default listings.
+#   GPU_FAMILY        nvidia-ga10x or nvidia-ad10x: the row's no-OS GPU image
+#                     of that family (scripts/tie build --form gpu; config.sh
+#                     gpu_family), amd64, as the AMI PROJECT-ROW-vVERSION-
+#                     amd64-FAMILY; refused unless it carries NVIDIA's
+#                     firmware, licence and README unmodified (gpu_gate). The
+#                     release registers these with DEFER_PUBLIC=yes and no
+#                     job of it makes them public (docs/DISTRIBUTION.md, GPU
+#                     images).
 #
 # How the image gets in: the file is uploaded to S3 and imported as an EBS
 # snapshot (aws ec2 import-snapshot, format RAW; the account needs the
@@ -58,7 +66,7 @@
 . "$(dirname "$0")/config.sh"
 [ $# -eq 1 ] || die "usage: publish-aws.sh [--dry-run] ROW"
 row "$1"
-has_form raw || die "row $ROW has no raw image (forms: $R_FORMS)"
+[ -n "${GPU_FAMILY:-}" ] || has_form raw || die "row $ROW has no raw image (forms: $R_FORMS)"
 dist_names; dist_version
 : "${AWS_REGION:=us-west-2}"
 : "${PUBLISH_REGIONS:=$AWS_REGION}"
@@ -85,11 +93,16 @@ export AWS_REGION AWS_DEFAULT_REGION="$AWS_REGION"
 [ -n "$SNAPSHOT_ID$AMI_ID" ] || need_var BUCKET "the S3 bucket the image is uploaded to"
 raw_image
 need_tool aws "the AWS CLI"
-AMI_NAME="$PROJECT-$ROW-v$VERSION-$RAW_ARCH"
+AMI_NAME="$PROJECT-$ROW-v$VERSION-$RAW_ARCH$GPU_SUFFIX"
 KEY="$PREFIX/$RAWNAME"
 STATE="$WORK/publish"
 if [ -f "$IMG.sha256" ]; then ISHA=$(cut -d ' ' -f 1 < "$IMG.sha256"); else ISHA="<sha256 of $RAWNAME>"; fi
-DESC="$PROJECT $VERSION, $R_MODEL $R_QUANT, no operating system, raw image sha256 $ISHA"
+case ${GPU_FAMILY:-} in
+'') GPU_DESC="" ;;
+nvidia-ga10x) GPU_DESC=", NVIDIA A10G (g5), with NVIDIA's GSP firmware under NVIDIA's licence" ;;
+nvidia-ad10x) GPU_DESC=", NVIDIA L4 and L40S (g6, g6e), with NVIDIA's GSP firmware under NVIDIA's licence" ;;
+esac
+DESC="$PROJECT $VERSION, $R_MODEL $R_QUANT, no operating system$GPU_DESC, raw image sha256 $ISHA"
 case " $PUBLISH_REGIONS " in *" $AWS_REGION "*) ;; *) PUBLISH_REGIONS="$AWS_REGION $PUBLISH_REGIONS" ;; esac
 # shellcheck disable=SC2086
 NREG=$(printf '%s\n' $PUBLISH_REGIONS | wc -l | tr -d ' ')

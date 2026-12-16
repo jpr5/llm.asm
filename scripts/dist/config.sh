@@ -232,6 +232,31 @@ raw_arch() {
 	case ",$R_PLATFORMS," in *",linux/$RAW_ARCH,"*) ;; *) die "row $ROW has no linux/$RAW_ARCH platform ($R_PLATFORMS)" ;; esac
 }
 
+# gpu_family: GPU_FAMILY (unset: a CPU raw image), the GPU family of a no-OS
+# GPU image (scripts/tie build --row ROW --form gpu --gpu FAMILY): the row
+# must list the form gpu-FAMILY in models.tsv. Such an image is x86-64 only
+# (RAW_ARCH=amd64); GPU_SUFFIX is -FAMILY, the end of its file and AMI names
+# (PROJECT-ROW-vVERSION-amd64-FAMILY), and RAW_DIR the folder tie puts it in.
+gpu_family() {
+	GPU_SUFFIX="" RAW_DIR="$WORK/raw"
+	[ -n "${GPU_FAMILY:-}" ] || return 0
+	case $GPU_FAMILY in nvidia-ga10x|nvidia-ad10x) ;; *) die "GPU_FAMILY is nvidia-ga10x or nvidia-ad10x" ;; esac
+	has_form "gpu-$GPU_FAMILY" || die "row $ROW has no form gpu-$GPU_FAMILY in models.tsv (forms: $R_FORMS)"
+	: "${RAW_ARCH:=amd64}"
+	[ "$RAW_ARCH" = amd64 ] || die "a GPU image is amd64 (RAW_ARCH=$RAW_ARCH)"
+	GPU_SUFFIX="-$GPU_FAMILY" RAW_DIR="$WORK/gpu"
+}
+
+# gpu_gate IMG: a GPU image carries NVIDIA's GSP firmware, its licence and the
+# README beside them exactly as scripts/gpu/firmware.sh install puts them
+# (firmware.sh check: byte for byte against gpu/firmware.pins), or it is not
+# uploaded or registered (NVIDIA's licence: the firmware unmodified, with
+# the licence).
+gpu_gate() {
+	[ -n "${GPU_FAMILY:-}" ] || return 0
+	sh "$REPO/scripts/gpu/firmware.sh" check "$1@@1048576" || die "$1: NVIDIA's firmware, licence or README is missing or changed"
+}
+
 # raw_size CLOUD: SIZE, the instance type of CLOUD (aws, azure, gcp) a raw
 # image of the row and RAW_ARCH boots on, from scripts/dist/raw-sizes.tsv
 # (sized by what the image holds in memory); returns 1 when the row is not
@@ -244,14 +269,15 @@ raw_size() {
 }
 
 # raw_image: IMG (default: what raw-image.sh built for the row and
-# RAW_ARCH), checked against its .sha256 and by cfg_gate; GIB its size
-# rounded up.
+# RAW_ARCH, or with GPU_FAMILY the GPU image tie built), checked against its
+# .sha256 and by cfg_gate (and gpu_gate); GIB its size rounded up.
 raw_image() {
 	: "${VISIBILITY:=public}"
 	case $VISIBILITY in public|private) ;; *) die "VISIBILITY is public or private" ;; esac
+	gpu_family
 	raw_arch
-	RAWNAME="$PROJECT-$ROW-v$VERSION-$RAW_ARCH.img"
-	: "${IMG:=$WORK/raw/$RAWNAME}"
+	RAWNAME="$PROJECT-$ROW-v$VERSION-$RAW_ARCH$GPU_SUFFIX.img"
+	: "${IMG:=$RAW_DIR/$RAWNAME}"
 	if [ ! -f "$IMG" ]; then
 		[ -n "$DRY_RUN" ] || die "no $IMG: run raw-image.sh $ROW first (or IMG=file)"
 		say "# note: $IMG does not exist yet; sizes below are unknown"
@@ -261,6 +287,7 @@ raw_image() {
 	sh "$DIST/verify.sh" --raw "$IMG" >/dev/null || die "$IMG does not match its checksum or signature"
 	GIB=$(( ($(wc -c < "$IMG") + 1073741823) / 1073741824 ))
 	cfg_gate "$IMG"
+	gpu_gate "$IMG"
 }
 
 # publish_gate: after the plan was printed. Under --dry-run the commands are

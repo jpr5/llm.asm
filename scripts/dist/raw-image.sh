@@ -6,6 +6,14 @@
 #                  volume as \LICENSES\BUILD.JSON, its sha256 in .img.json
 #   RAW_ARCH=arm64 (default) or amd64 (x86-64)
 #   STEPS="build" (default), or any of: build pack sign upload
+#   GPU_FAMILY=nvidia-ga10x|nvidia-ad10x   the row's no-OS GPU image of that
+#                  family instead (amd64; the row lists the form gpu-FAMILY):
+#                  scripts/tie build --row ROW --form gpu --gpu FAMILY builds
+#                  it as build/dist/ROW/gpu/PROJECT-ROW-vVERSION-amd64-FAMILY.img
+#                  (the build step here refuses); pack, sign and upload as
+#                  below, and upload refuses it unless it carries NVIDIA's
+#                  firmware, licence and README unmodified (gpu_gate in
+#                  config.sh: scripts/gpu/firmware.sh check)
 #
 # build    the boot file (arm64: BOOTAA64.EFI, make baremetal-a64, both
 #          engine modes; amd64: BOOTX64.EFI, make baremetal-x86, AVX2 with the
@@ -47,13 +55,13 @@
 . "$(dirname "$0")/config.sh"
 [ $# -eq 1 ] || die "usage: raw-image.sh [--dry-run] ROW   (WEIGHTS=file, STEPS=\"build pack sign upload\")"
 row "$1"
-has_form raw || die "row $ROW has no raw image (forms: $R_FORMS)"
-dist_names; dist_version; cert_identity; raw_arch
+[ -n "${GPU_FAMILY:-}" ] || has_form raw || die "row $ROW has no raw image (forms: $R_FORMS)"
+dist_names; dist_version; cert_identity; gpu_family; raw_arch
 : "${STEPS:=build}"
 : "${HTTP_PORT:=8080}"
 : "${EXTRA_CFG:=}"
-OUT="$WORK/raw"
-NAME="$PROJECT-$ROW-v$VERSION-$RAW_ARCH.img"
+OUT=$RAW_DIR
+NAME="$PROJECT-$ROW-v$VERSION-$RAW_ARCH$GPU_SUFFIX.img"
 IMG="$OUT/$NAME"
 GZ="$IMG.gz"
 LIMIT=2147483648                                # GitHub: each release asset under 2 GiB
@@ -63,6 +71,7 @@ for S in $STEPS; do
 done
 
 step_build() {
+	[ -z "${GPU_FAMILY:-}" ] || die "a GPU image is built by scripts/tie build --row $ROW --form gpu --gpu $GPU_FAMILY"
 	dist_revision
 	need_var WEIGHTS "the model file of row $ROW (.asmbin or .gguf)"
 	[ -f "$WEIGHTS" ] || die "WEIGHTS=$WEIGHTS is not a file"
@@ -188,6 +197,7 @@ step_upload() {
 		done
 		# a release asset is public once the release is: the gate of publish-*.sh
 		VISIBILITY=public cfg_gate "$IMG"
+		gpu_gate "$IMG"
 		sh "$DIST/verify.sh" --raw "$IMG" >/dev/null || die "$IMG does not match its checksum or signature"
 		sh "$DIST/verify.sh" --raw "$GZ" >/dev/null || die "$GZ does not match its checksum or signature"
 		_unz=$(gzip -dc "$GZ" | sha256sum | cut -d ' ' -f 1)

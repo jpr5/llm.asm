@@ -12,7 +12,10 @@
 #                  refusal of an image with a token
 #   fetch-weights.sh  the Kev recipe from a pin file, against a stand-in curl
 #                  and exporter; gguf and fetch rows from their pin files
-#   public-amis.sh the order and the quota, arm64 and amd64 AMIs
+#   public-amis.sh the order and the quota, arm64 and amd64 AMIs, GPU AMIs
+#   GPU images     raw-image.sh and publish-aws.sh with GPU_FAMILY: names, the
+#                  form the row must list, NVIDIA's files checked (against a
+#                  stand-in firmware pin set: no NVIDIA files here)
 #   prune-amis.sh  the newest KEEP versions kept per row and architecture (10
 #                  by default, 2 in most cases here),
 #                  the release being published, the newest public AMI,
@@ -43,6 +46,19 @@ rm -f "$R/scripts/dist/config.local.sh"
 cp -R "$SRC/licenses" "$R/licenses"
 cp "$SRC/aarch64/baremetal/mkimage.sh" "$R/aarch64/baremetal/"
 cp "$SRC/scripts/tiecrc.py" "$R/scripts/"
+# scripts/gpu/firmware.sh with a stand-in pin set (two small files in place
+# of NVIDIA's firmware and licence, already "fetched" into build/), so the
+# GPU image checks run without NVIDIA's package
+mkdir -p "$R/scripts/gpu" "$R/gpu" "$T/fw/firmware"
+cp "$SRC/scripts/gpu/firmware.sh" "$R/scripts/gpu/"
+head -c 70000 /dev/urandom > "$T/fw/firmware/gsp_ga10x.bin"
+printf 'Stand-in licence text.\n' > "$T/fw/LICENSE"
+{
+	echo "version 0.0-test"
+	echo "run https://stub.invalid/x.run 1 $(printf x | sha256sum | cut -d ' ' -f 1)"
+	echo "file firmware/gsp_ga10x.bin 70000 $(sha256sum < "$T/fw/firmware/gsp_ga10x.bin" | cut -d ' ' -f 1)"
+	echo "file LICENSE $(wc -c < "$T/fw/LICENSE" | tr -d ' ') $(sha256sum < "$T/fw/LICENSE" | cut -d ' ' -f 1)"
+} > "$R/gpu/firmware.pins"
 mkdir -p "$R/scripts/baremetal/azure" "$R/scripts/baremetal/gcp"
 cp "$SRC/scripts/baremetal/azure/vhd.py" "$R/scripts/baremetal/azure/"
 cp "$SRC/scripts/baremetal/gcp/pack.py" "$R/scripts/baremetal/gcp/"
@@ -674,6 +690,64 @@ if command -v mkfs.fat >/dev/null && command -v mcopy >/dev/null && command -v s
 	check "publish-gcp: an image of that name exists: refused" rc_not0
 	check "publish-gcp: exists: nothing created" calls_lack "images create"
 
+	# --- GPU images: raw-image.sh, publish-aws.sh with GPU_FAMILY ---------------
+	GR=qwen3-4b-q4_k_m
+	GD="$R/build/dist/$GR/gpu"
+	GI="$GD/tie-$GR-v0.5.0-amd64-nvidia-ga10x.img"
+	gpuimg() {  # the GPU image as scripts/gpu/image.sh leaves it: LLM.CFG, NVIDIA's files, .sha256
+		mkdir -p "$GD" "$R/build/gpu/firmware/0.0-test"
+		cp "$T/fw/firmware/gsp_ga10x.bin" "$T/fw/LICENSE" "$R/build/gpu/firmware/0.0-test/"
+		printf '%s\n' mode=server model=MODEL.GGUF port=8080 name=qwen3-4b > "$T/llm.cfg"
+		head -c 4096 /dev/zero > "$T/efi"
+		EXTRA_BYTES=1048576 sh "$R/aarch64/baremetal/mkimage.sh" "$GI" "$T/efi" "$T/llm.cfg" >/dev/null
+		sh "$R/scripts/gpu/firmware.sh" install "$GI@@1M" >/dev/null
+		(cd "$GD" && sha256sum "$(basename "$GI")" > "$(basename "$GI").sha256")
+		echo '{"stub":"img.json"}' > "$GI.json"
+	}
+	reset; gpuimg
+	runs sh "$R/scripts/gpu/firmware.sh" check "$GI@@1M"
+	check "firmware.sh check: what install put there passes" rc_is 0
+	reset; runs env GPU_FAMILY=nvidia-ga10x STEPS=build WEIGHTS="$T/efi" sh "$D/raw-image.sh" "$GR"
+	check "raw-image GPU: the build step refuses (tie build makes it)" rc_not0
+	check "raw-image GPU: says how it is built" out_has "form gpu --gpu nvidia-ga10x"
+	reset; gpuimg; runs env GPU_FAMILY=nvidia-ga10x STEPS=pack sh "$D/raw-image.sh" "$GR"
+	check "raw-image GPU pack" rc_is 0
+	check "raw-image GPU: .gz beside the GPU image" grep -q "  tie-$GR-v0.5.0-amd64-nvidia-ga10x.img.gz\$" "$GI.gz.sha256"
+	runs env GPU_FAMILY=nvidia-ga10x STEPS=sign ACTIONS_ID_TOKEN_REQUEST_URL=https://stub.invalid sh "$D/raw-image.sh" "$GR"
+	check "raw-image GPU sign" calls_have "sign-blob --yes --bundle $GI.gz.sigstore.json $GI.gz"
+	rm -f "$STUB/gh.release"; : > "$STUB/calls"
+	runs env GPU_FAMILY=nvidia-ga10x STEPS=upload sh "$D/raw-image.sh" "$GR"
+	check "raw-image GPU upload" rc_is 0
+	check "raw-image GPU upload: the .gz and what checks it" calls_have "release upload v0.5.0 --repo jpr5/llm.asm $GI.gz $GI.gz.sha256 $GI.sha256"
+	runs env GPU_FAMILY=nvidia-ga10x BUCKET=b PUBLISH=yes VISIBILITY=public DEFER_PUBLIC=yes sh "$D/publish-aws.sh" "$GR"
+	check "publish-aws GPU: registered" rc_is 0
+	check "publish-aws GPU: AMI named ROW-vVERSION-amd64-FAMILY" calls_have "--name tie-$GR-v0.5.0-amd64-nvidia-ga10x "
+	check "publish-aws GPU: x86_64 UEFI ENA" calls_re "register-image .*--architecture x86_64 --boot-mode uefi --ena-support"
+	check "publish-aws GPU: description names the GPU, NVIDIA's licence and the sha256" calls_re "NVIDIA A10G (g5), with NVIDIA's GSP firmware under NVIDIA's licence, raw image sha256 [0-9a-f]\{64\}"
+	check "publish-aws GPU: uploads the GPU image" calls_have "s3 cp $GI "
+	check "publish-aws GPU: left private" calls_lack "Group=all"
+	# a changed licence on the image: refused before anything
+	printf 'changed\n' > "$T/lic"; mcopy -o -i "$GI@@1M" "$T/lic" ::/NVIDIA/LICENSE.txt
+	(cd "$GD" && sha256sum "$(basename "$GI")" > "$(basename "$GI").sha256")
+	: > "$STUB/calls"; runs env GPU_FAMILY=nvidia-ga10x BUCKET=b PUBLISH=yes VISIBILITY=public DEFER_PUBLIC=yes sh "$D/publish-aws.sh" "$GR"
+	check "publish-aws GPU: changed NVIDIA licence: refused" rc_not0
+	check "publish-aws GPU: changed licence: says so" out_has "LICENSE.txt is not NVIDIA's licence"
+	check "publish-aws GPU: changed licence: no aws call" calls_lack "aws "
+	runs env GPU_FAMILY=nvidia-ga10x STEPS=upload sh "$D/raw-image.sh" "$GR"
+	check "raw-image GPU upload: changed licence: refused" rc_not0
+	check "raw-image GPU upload: changed licence: no gh call" calls_lack "gh release"
+	reset; gpuimg; MTOOLS_SKIP_CHECK=1 mdel -i "$GI@@1M" ::/NVIDIA/README.txt
+	(cd "$GD" && sha256sum "$(basename "$GI")" > "$(basename "$GI").sha256")
+	runs env GPU_FAMILY=nvidia-ga10x BUCKET=b PUBLISH=yes VISIBILITY=private sh "$D/publish-aws.sh" "$GR"
+	check "publish-aws GPU: no README beside the firmware: refused, private too" rc_not0
+	reset; runs env GPU_FAMILY=nvidia-ga10x BUCKET=b PUBLISH=yes VISIBILITY=private sh "$D/publish-aws.sh" qwen3-0.6b-q8_0
+	check "publish-aws GPU: a row without the form gpu-FAMILY: refused" rc_not0
+	check "publish-aws GPU: names the missing form" out_has "no form gpu-nvidia-ga10x"
+	reset; runs env GPU_FAMILY=nvidia-tu10x BUCKET=b PUBLISH=yes VISIBILITY=private sh "$D/publish-aws.sh" "$GR"
+	check "publish-aws GPU: an unknown family: refused" rc_not0
+	reset; runs env GPU_FAMILY=nvidia-ga10x RAW_ARCH=arm64 STEPS=pack sh "$D/raw-image.sh" "$GR"
+	check "raw-image GPU: arm64: refused" rc_not0
+
 	# cfg_gate: CR ends a line (platform/cfg.s reads it so); no readable LLM.CFG
 	mkimg crtoken.img "$(printf 'trace=0\rtoken=s3cret')"
 	reset; runs env IMG="$T/crtoken.img" BUCKET=b PUBLISH=yes sh "$D/publish-aws.sh" "$ROW"
@@ -888,6 +962,14 @@ check "public-amis: amd64 with room: public" calls_have "--image-id ami-x86 --la
 check "public-amis: amd64 list written" grep -q "^us-west-2 ami-x86\$" "$R/build/dist/qwen3-0.6b-q8_0/raw/tie-qwen3-0.6b-q8_0-v0.5.0-amd64.img.aws.txt"
 reset; runs env PUBLISH=yes sh "$D/public-amis.sh" qwen3-0.6b-q8_0:x86
 check "public-amis: unknown arch refused" rc_not0
+reset
+printf 'ami-g5\tFalse\t111122223333\ttie 0.5.0, raw image sha256 %064d\n' 9 > "$STUB/img.us-west-2.tie-qwen3-4b-q4_k_m-v0.5.0-amd64-nvidia-ga10x"
+runs env PUBLISH=yes sh "$D/public-amis.sh" qwen3-4b-q4_k_m:amd64:nvidia-ga10x
+check "public-amis GPU: public" calls_have "--image-id ami-g5 --launch-permission"
+check "public-amis GPU: looked up by the GPU name" calls_have "Values=tie-qwen3-4b-q4_k_m-v0.5.0-amd64-nvidia-ga10x"
+check "public-amis GPU: list beside the GPU image" grep -q "^us-west-2 ami-g5\$" "$R/build/dist/qwen3-4b-q4_k_m/gpu/tie-qwen3-4b-q4_k_m-v0.5.0-amd64-nvidia-ga10x.img.aws.txt"
+reset; runs env PUBLISH=yes sh "$D/public-amis.sh" qwen3-0.6b-q8_0:amd64:nvidia-ga10x
+check "public-amis GPU: a row without that GPU form: refused" rc_not0
 
 # --- prune-amis.sh: newest two versions per row and arch ------------------------------
 ami() { printf 'tie-%s-v%s-%s\t%s\t%s\t%s\t%s\t%s\n' "$2" "$3" "$4" "$5" "${6:-available}" "${7:-111122223333}" "${9:-False}" "${8:-}" >> "$STUB/amis.$1"; }   # REGION ROW VER ARCH ID [STATE OWNER SNAPS PUBLIC]

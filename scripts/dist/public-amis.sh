@@ -1,7 +1,11 @@
 #!/bin/sh
-# public-amis.sh [--dry-run] ROW[:ARCH]... -- make a release's AMIs public,
-# as many as the account's public AMI quota allows, in the order given. ARCH
-# is arm64 (default) or amd64. The release workflow passes the arm64 rows
+# public-amis.sh [--dry-run] ROW[:ARCH[:FAMILY]]... -- make a release's AMIs
+# public, as many as the account's public AMI quota allows, in the order
+# given. ARCH is arm64 (default) or amd64; FAMILY (nvidia-ga10x,
+# nvidia-ad10x) names a no-OS GPU image's AMI, PROJECT-ROW-vVERSION-amd64-
+# FAMILY. The release workflow never passes a GPU AMI: those are made public
+# by hand or by the GPU workflow (gpu-amis.yml) once they answered on their
+# GPUs. The release workflow passes the arm64 rows
 # first, then the amd64 ones, each in models.tsv order, so the ARM 0.6B and
 # 1.7B AMIs take the free places before any x86 one. Runs once, after
 # every raw job made its AMIs with publish-aws.sh DEFER_PUBLIC=yes, so the
@@ -19,7 +23,7 @@
 # release carries. It never makes an older AMI private: that is the owner's
 # call (docs/DISTRIBUTION.md, "Public AMIs: the limit and the switch").
 . "$(dirname "$0")/config.sh"
-[ $# -ge 1 ] || die "usage: public-amis.sh [--dry-run] ROW[:ARCH]..."
+[ $# -ge 1 ] || die "usage: public-amis.sh [--dry-run] ROW[:ARCH[:FAMILY]]..."
 dist_names; dist_version
 : "${PUBLISH_REGIONS:=us-west-2}"
 need_tool aws "the AWS CLI"
@@ -44,8 +48,9 @@ take() { ROOM=$(printf '%s\n' $ROOM | awk -F= -v r="$1" '{ if ($1 == r) $2 = $2 
 { echo "### public AMIs v$VERSION"; } >> "$SUMMARY"
 for ARG in "$@"; do
 	case $ARG in *:*) RAW_ARCH=${ARG#*:} ;; *) RAW_ARCH=arm64 ;; esac
-	row "${ARG%%:*}"; raw_arch
-	NAME="$PROJECT-$ROW-v$VERSION-$RAW_ARCH"
+	case $RAW_ARCH in *:*) GPU_FAMILY=${RAW_ARCH#*:} RAW_ARCH=${RAW_ARCH%%:*} ;; *) GPU_FAMILY="" ;; esac
+	row "${ARG%%:*}"; gpu_family; raw_arch
+	NAME="$PROJECT-$ROW-v$VERSION-$RAW_ARCH$GPU_SUFFIX"
 	LIST="" NEED="" MISSING="" SHA="" OWNER=""
 	for R in $PUBLISH_REGIONS; do
 		LINE=$(aws ec2 describe-images --region "$R" --owners self --filters "Name=name,Values=$NAME" \
@@ -76,7 +81,7 @@ for ARG in "$@"; do
 		run aws ec2 modify-image-attribute --region "$R" --image-id "$AMI" --launch-permission "Add=[{Group=all}]"
 		take "$R"
 	done
-	OUT="$REPO/build/dist/$ROW/raw/$NAME.img.aws.txt"
+	OUT="$RAW_DIR/$NAME.img.aws.txt"
 	if [ -n "$DRY_RUN" ]; then
 		say "+ write $OUT"
 	else
@@ -87,5 +92,5 @@ for ARG in "$@"; do
 		} > "$OUT"
 	fi
 	say "$NAME: public in $PUBLISH_REGIONS"
-	echo "- $ROW $RAW_ARCH: public" >> "$SUMMARY"
+	echo "- $ROW $RAW_ARCH${GPU_FAMILY:+ $GPU_FAMILY}: public" >> "$SUMMARY"
 done

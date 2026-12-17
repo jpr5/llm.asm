@@ -14,6 +14,7 @@
 %define CHUNK           256             ; bytes per parallel-for index
 %define BUF_SIZE        262144
 %define CHECK_N         1000
+%define CHECK_WAIT_NS   2000000000      ; how long an index waits for the other cores
 %define DEF_SLOTS       4
 ; a slot: its request, the upper-cased text, how much of it is out
 %define ES_REQ          0
@@ -24,7 +25,7 @@
 %define ES_BUF          40              ; BUF_SIZE bytes
 %define ES_SIZE         48
 
-extern plat_alloc, plat_parallel_for, plat_ncpus, kputs, kputu
+extern plat_alloc, plat_parallel_for, plat_ncpus, plat_clock_ns, kputs, kputu
 
 section .text
 global engine_load, engine_init, engine_info, engine_generate
@@ -59,6 +60,11 @@ engine_init:
     dec     rbx
     jnz     .buf
     mov     qword [rel g_sum], 0
+    call    plat_ncpus
+    mov     [rel g_check_n], rax
+    call    plat_clock_ns
+    add     rax, CHECK_WAIT_NS
+    mov     [rel g_check_end], rax
     lea     rdi, [rel check_fn]
     xor     esi, esi
     mov     edx, CHECK_N
@@ -83,16 +89,21 @@ engine_init:
     pop     rbx
     ret
 
-; (arg, index, worker); each index takes a little while, so that every
-; core of the pool gets some
+; (arg, index, worker); an index is held until every core of the pool has
+; taken one (or CHECK_WAIT_NS has passed), so that each core gets some
+; however late the host runs it: a fixed wait per index left a vCPU the host
+; ran late with none (x2apic=1 under KVM, "3 of 4 cores took part")
 check_fn:
     lock add [rel g_sum], rsi
     lock bts qword [rel g_workers], rdx
-    mov     ecx, 200
-.w: pause
-    dec     ecx
-    jnz     .w
-    ret
+.w: popcnt  rax, [rel g_workers]
+    cmp     rax, [rel g_check_n]
+    jae     .r
+    pause
+    call    plat_clock_ns
+    cmp     rax, [rel g_check_end]
+    jb      .w
+.r: ret
 
 engine_info:
     push    rbx
@@ -309,6 +320,8 @@ g_buf:  resq 1
 global g_workers
 g_workers: resq 1                       ; bit per worker id that ran a piece
 g_sum:  resq 1
+g_check_n: resq 1                       ; cores in the pool check
+g_check_end: resq 1                     ; plat_clock_ns deadline of its wait
 g_src:  resq 1
 g_len:  resq 1
 g_nslots: resq 1

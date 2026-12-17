@@ -21,9 +21,40 @@ USB_OUT ?= build/llm-asm-$(TARGET)-usb.img
 NVIDIA ?= build/open-gpu-kernel-modules-610.43.02
 NVPROBE := build/nvprobe
 
-.PHONY: all qwen35-efi iso usb-img media boot verify test-net clean fuzz fuzz-replay nvprobe nvprobe-audit bmnet bmnet-test netprobe netprobe-test bmload test-bmload bmload-test bmb-media bmb-blobs-test bmb bmb-audit bmb-audit-all bmb-sim-m1 bmb-sim-m2 ehsim ehsim-test m3blob m3sim m3hw m3hw-audit
+.PHONY: all qwen35-efi iso usb-img media boot verify test-net clean fuzz fuzz-replay nvprobe nvprobe-audit bmnet bmnet-test netprobe netprobe-test bmload test-bmload bmload-test bmb-media bmb-blobs-test bmb bmb-audit bmb-audit-all bmb-sim-m1 bmb-sim-m2 ehsim ehsim-test m3blob m3sim m3hw m3hw-audit m5blob m5sim m5sim-test m5hw m5hw-audit
 
+NET_DEPS := $(wildcard hal/*.inc drivers/net_*/*.inc drivers/usb_xhci/*.inc net/*.inc)
+
+ifeq ($(GPU_DRIVER),amd_polaris10)
+# AMD Polaris: one EFI image with the RLC/MEC/SDMA/SMC microcode linked in, no ESP payloads.
+AMD_FW_DIR ?= /lib/firmware/amdgpu
+POLARIS_FW := $(addprefix build/polaris10_,$(addsuffix .bin,rlc mec ce pfp me sdma sdma1 smc smc_sk k_smc k2_smc))
+
+all: build/BOOTX64.EFI
+
+build/polaris10_%.bin: | build
+	@src="$(AMD_FW_DIR)/polaris10_$*.bin"; \
+	if [ -f "$$src" ]; then cp -f "$$src" $@; \
+	elif [ -f "$$src.zst" ]; then zstd -q -d -f "$$src.zst" -o $@; \
+	elif [ -f "$$src.xz" ]; then xz -d -c "$$src.xz" > $@; \
+	else echo "missing $$src[.zst|.xz]: install linux-firmware or set AMD_FW_DIR"; exit 1; fi
+
+# gfx803 kernel pack (llvm-mc with the AMDGPU target)
+GFX803_SRC := ../kernels/gfx803/decode_base.s ../kernels/gfx803/decode_qwen35.s
+# One run writes both files: the .bin owns the recipe and the .inc follows it,
+# so make -j never starts build_gfx803.py twice.
+build/gfx803_kernels.bin: $(GFX803_SRC) ../tools/build_gfx803.py | build
+	python3 ../tools/build_gfx803.py $(GFX803_SRC) build/
+build/gfx803_kernels.inc: build/gfx803_kernels.bin ;
+
+build/gfx803_tests.bin: build/gfx803_kernels.inc ../tools/gfx803_testpack.py
+	python3 ../tools/gfx803_testpack.py build/gfx803_kernels.inc $@
+
+build/BOOTX64.EFI: loader.asm $(wildcard *.inc ui/*.inc $(DRV_DIR)/* drivers/nvidia_ga10x/*.asm tests/*.inc) $(NET_DEPS) $(POLARIS_FW) build/gfx803_kernels.bin build/gfx803_kernels.inc build/gfx803_tests.bin build/nasm.flags
+	nasm -Wall -Werror $(EFI_RELOC_FLAGS) $(BAREMETAL_DEFINES) $(NASMFLAGS) -f bin $< -o $@
+else
 all: build/BOOTX64.EFI build/libgpu.so
+endif
 
 build:
 	mkdir -p $@
@@ -39,24 +70,26 @@ build/.gsp-chip-$(GSP_CHIP): | build
 build/ga102_blobs.inc: tests/extract_ga102_blobs.py build/.gsp-chip-$(GSP_CHIP) | build
 	python3 $< "$(NVIDIA)" $@ $(GSP_CHIP)
 
-NET_DEPS := $(wildcard hal/*.inc drivers/net_*/*.inc drivers/usb_xhci/*.inc net/*.inc)
 OS_DEPS := $(wildcard os/*.inc)
 
 .PHONY: build/nasm.flags.force
 build/nasm.flags: build/nasm.flags.force | build
-	@printf '%s\n' '$(NASMFLAGS)' > $@.tmp
+	@printf '%s\n' '$(TARGET) $(BAREMETAL_DEFINES) $(NASMFLAGS)' > $@.tmp
 	@cmp -s $@ $@.tmp 2>/dev/null && rm -f $@.tmp || mv -f $@.tmp $@
 
 # The flat EFI loader uses intentional absolute relocations, including in its PE fixups.
 EFI_RELOC_FLAGS := -w-reloc-abs-dword -w-reloc-abs-qword
 
+ifneq ($(GPU_DRIVER),amd_polaris10)
 build/BOOTX64.EFI: loader.asm $(wildcard *.inc ui/*.inc $(DRV_DIR)/* drivers/$(GPU_DRIVER)/* tests/*.inc) $(NET_DEPS) build/manifest.inc build/ga102_blobs.inc build/nasm.flags
 	nasm -Wall -Werror $(EFI_RELOC_FLAGS) $(TARGET_DEFINES) $(NASMFLAGS) -f bin $< -o $@
+endif
 
 qwen35/build/qwen35_bm.bin: qwen35/Makefile qwen35/bm_qwen35_main.asm qwen35/bm_qwen35.ld \
 		../../shared/tokenizer.asm ../../shared/constants.inc \
+		gpu_strings.inc build/.gsp-chip-$(GSP_CHIP) \
 		$(wildcard ../kernels/$(KERNEL_DIR)/qwen35-moe/*.asm ../kernels/$(KERNEL_DIR)/qwen35-moe/*.inc)
-	$(MAKE) -C qwen35 GPU_ISA=$(KERNEL_DIR)
+	$(MAKE) -C qwen35 GPU_ISA=$(KERNEL_DIR) TARGET_DEFINES="$(TARGET_DEFINES)"
 
 build/BOOTX64_QWEN35.EFI: loader.asm $(wildcard *.inc ui/*.inc $(DRV_DIR)/* drivers/$(GPU_DRIVER)/* tests/*.inc) $(NET_DEPS) $(OS_DEPS) qwen35/build/qwen35_bm.bin build/manifest.inc build/ga102_blobs.inc build/nasm.flags
 	nasm -Wall -Werror $(EFI_RELOC_FLAGS) $(BAREMETAL_DEFINES) $(NASMFLAGS) -f bin $< -o $@
@@ -350,22 +383,44 @@ build/test_tiny_c: tests/native_tiny_c.asm os/tiny_c.inc os/tiny_c_state.inc | b
 	nasm -Werror -f elf64 $< -o build/native_tiny_c.o
 	ld -z noexecstack -o $@ build/native_tiny_c.o
 
+build/test_mouse: tests/native_mouse.asm mouse.inc os/wm_split.inc os/app_fs.inc os/tiny_c.inc os/theme.inc os/os_data.inc state.inc | build
+	nasm -Werror -f elf64 $< -o build/native_mouse.o
+	ld -z noexecstack -o $@ build/native_mouse.o
+
 build/native_http_sec: tests/native_http_sec.asm net/http_openai.inc net/net_data.inc net/net_state.inc net/tcp_layout.inc net/web_ui.inc hal/net_layout.inc state.inc os/tiny_c_state.inc build/nasm.flags | build
 	nasm -Werror $(NASMFLAGS) -f elf64 $< -o build/native_http_sec.o
 	ld -z noexecstack -o $@ build/native_http_sec.o
+
+build/native_json_gate: tests/native_json_gate.asm qwen35/json_gate.inc | build
+	nasm -Werror -f elf64 $< -o build/native_json_gate.o
+	ld -z noexecstack -o $@ build/native_json_gate.o
+
+SAMPLER_DIR := ../kernels/sm86/qwen35-moe
+build/native_sample_gate: tests/native_sample_gate.asm $(SAMPLER_DIR)/host_sampling.asm ../../shared/math.asm | build
+	nasm -Werror -f elf64 -I$(SAMPLER_DIR)/ $< -o build/native_sample_gate.o
+	nasm -Werror -f elf64 -I../../shared/ ../../shared/math.asm -o build/native_sample_math.o
+	ld -z noexecstack -o $@ build/native_sample_gate.o build/native_sample_math.o
 
 build/test_rtl8168h: tests/native_rtl8168h.asm $(NET_DEPS) | build
 	nasm -Werror -f elf64 $< -o build/native_rtl8168h.o
 	ld -z noexecstack -o $@ build/native_rtl8168h.o
 
-test-net: build/test_rtl8168h
-	$<
+build/test_arp: tests/native_arp.asm $(NET_DEPS) | build
+	nasm -Werror -f elf64 $< -o build/native_arp.o
+	ld -z noexecstack -o $@ build/native_arp.o
 
-verify: build/libgpu.so build/native build/test_tiny_c build/native_http_sec test-net
+test-net: build/test_rtl8168h build/test_arp
+	build/test_rtl8168h
+	build/test_arp
+
+verify: build/libgpu.so build/native build/test_tiny_c build/test_mouse build/native_http_sec build/native_json_gate build/native_sample_gate test-net
 	build/native "$(FIRMWARE)"
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/verify.py "$(FIRMWARE)" "$(NVIDIA)" "$(TARGET)"
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/test_tiny_c.py build/test_tiny_c
+	build/test_mouse
 	PYTHONDONTWRITEBYTECODE=1 python3 tests/test_http_security.py build/native_http_sec
+	PYTHONDONTWRITEBYTECODE=1 python3 tests/test_json_gate.py build/native_json_gate
+	build/native_sample_gate
 
 # ---- Parser fuzzers (host libFuzzer; see tests/fuzz/README.md) ------------------
 # Build the REAL HTTP and DHCP parsers host-side and drive them with a PROT_NONE guard-page
@@ -502,7 +557,9 @@ M3HW_BMB_ARGS = BMB_STEP=9 BMB_FW=610 BMB_TAG=$(1) \
 	BMB_DEFS="-DBMB_ENGINE -DM3_SERVE_S=$(M3HW_SERVE_S) -Ibuild/bmload$(1)/"
 
 m3hw: m3blob
-	grep -q bm_engine_fetch drivers/nvidia_gb20x/bmb.asm || { echo 'm3hw: bmb.asm missing engine hook'; exit 1; }
+	grep -q bm_engine_fetch drivers/nvidia_gb20x/bmb.asm || { echo 'missing bm_engine_fetch hook'; exit 1; }
+	grep -q 'call bm_engine_run' drivers/nvidia_gb20x/bmb_rm.inc || { echo 'missing bm_engine_run call in bmb_rm.inc'; exit 1; }
+	grep -q 'call bm_engine_end' drivers/nvidia_gb20x/bmb_rm.inc || { echo 'missing bm_engine_end call in bmb_rm.inc'; exit 1; }
 	$(MAKE) build/bmload-m3hw/manifest.inc BMLOAD_TAG=-m3hw BMLOAD_SERVER=$(M3HW_SERVER) \
 		BMLOAD_FILES=$(M3HW_MODEL)
 	rm -f build/bmb-610-s9-m3hw/BOOTX64.EFI
@@ -528,8 +585,123 @@ $(M3HW_AUDIT_MODEL): tests/test_bmload.py
 
 # Regenerate both manifest includes and force the EFI, whose rule does not track the manifest or blob.
 m3hw-audit: m3blob
+	grep -q bm_engine_fetch drivers/nvidia_gb20x/bmb.asm || { echo 'missing bm_engine_fetch hook'; exit 1; }
+	grep -q 'call bm_engine_run' drivers/nvidia_gb20x/bmb_rm.inc || { echo 'missing bm_engine_run call in bmb_rm.inc'; exit 1; }
+	grep -q 'call bm_engine_end' drivers/nvidia_gb20x/bmb_rm.inc || { echo 'missing bm_engine_end call in bmb_rm.inc'; exit 1; }
 	$(MAKE) -B $(M3HW_AUDIT_LOAD)/manifest.inc BMLOAD_TAG=$(M3HW_AUDIT_TAG) BMLOAD_SERVER=$(M3HW_SERVER) \
 		BMLOAD_FILES=$(M3HW_AUDIT_MODEL)
 	rm -f $(M3HW_AUDIT_EFI)
 	$(MAKE) $(M3HW_AUDIT_EFI) $(call M3HW_BMB_ARGS,$(M3HW_AUDIT_TAG))
 	python3 tests/bmb_audit.py 9 $(M3HW_AUDIT_EFI) --engine $(M3HW_AUDIT_LOAD) --serve-s $(M3HW_SERVE_S)
+
+# M5 engine blob (m5/): unmodified qwen35-moe engine (SASS_SM120) with our
+# VRAM-resident SM120 device layer (m5/m5_device.asm) + Blackwell QMD v5 PDL.
+M5B := build/m5blob
+M5_Q35 := ../kernels/sm86/qwen35-moe
+M5_NASM := nasm -Werror -f elf64 -DSASS_SM120 -DSSE2=0 -I$(M5B)/ -I$(M5_Q35)/ -I$(M3_DENSE)/ -I$(M3_SHARED)/ -I../runtime/http-server/ -Im3/ -Im5/
+M5_SHARED_OBJS := syscalls tokenizer math
+
+m5blob: $(M5B)/m5_blob.bin
+
+$(M5B)/q8_imma.inc: $(M5_Q35)/base_kernels/kernels_prefill_sm86.asm
+	mkdir -p $(@D)
+	awk '/^; PREFILL KERNEL / { keep = ($$4 == "3:" || $$4 == "5:" || $$4 == "5A2:" || $$4 == "5B:") } keep { if ($$0 == "align 256") print "KERNEL_ALIGN"; else print; if ($$0 ~ /^k_[a-z0-9_]*:$$/) print "    L2_ENTRY" }' $< > $@
+
+$(M5B)/decode_quant.inc: $(M5_Q35)/base_kernels/kernels_q4k_dp4a_sm86.asm
+	mkdir -p $(@D)
+	awk '/^; KERNEL / { keep = ($$3 == "1:" || $$3 == "6:") } /^%macro EMIT_Q4K_DP4A_COMPUTE/ { macro = 1 } /^%macro EMIT_Q6K_DP4A_LD_A/ { keep = 1 } keep || macro { if ($$0 == "align 256") print "KERNEL_ALIGN"; else print; if ($$0 ~ /^k_[a-z0-9_]*:$$/) print "    L2_ENTRY" } /^%endmacro/ { macro = 0 }' $< > $@
+
+$(M5B)/swiglu_q8.inc: $(M3_DENSE)/kernels_prefill_sm86.asm
+	mkdir -p $(@D)
+	awk '/^; PREFILL KERNEL / { keep = ($$4 == "4:") } keep { if ($$0 == "align 256") print "KERNEL_ALIGN"; else print; if ($$0 ~ /^k_[a-z0-9_]*:$$/) print "    L2_ENTRY" }' $< > $@
+
+$(M5B)/kernels.o: $(M5_Q35)/kernels.asm $(wildcard $(M5_Q35)/kernels_*.asm $(M5_Q35)/*.inc) $(M5B)/swiglu_q8.inc $(M5B)/q8_imma.inc $(M5B)/decode_quant.inc $(M3_DENSE)/sass_sm86.inc
+	mkdir -p $(@D)
+	$(M5_NASM) $< -o $@
+
+$(M5B)/k_externs.inc: $(M5B)/kernels.o
+	$(M3_NM) -g --defined-only $< | awk '{print "extern " $$3}' > $@
+
+$(M5B)/nvrm.o: $(M3_DENSE)/nvrm.asm $(M3_DENSE)/nvrm_consts.inc $(M3_DENSE)/qmd_v5_table.inc m3/bm_syscall.mac
+	mkdir -p $(@D)
+	$(M5_NASM) -P m3/bm_syscall.mac $< -o $@
+
+$(M5B)/nvrm_weak.o: $(M5B)/nvrm.o
+	$(M3_OBJCOPY) $(addprefix -W ,$(M3_WEAK)) $< $@
+
+$(M5B)/%.o: $(M3_SHARED)/%.asm $(M3_SHARED)/constants.inc $(M3_SHARED)/isa.inc m3/bm_syscall.mac
+	mkdir -p $(@D)
+	$(M5_NASM) -P m3/bm_syscall.mac $< -o $@
+
+$(M5B)/pretok.o: $(M3_SHARED)/pretok.asm $(M3_SHARED)/unicode.inc $(M3_SHARED)/constants.inc m3/bm_syscall.mac
+	mkdir -p $(@D)
+	(cd $(M3_SHARED) && nasm -Werror -f elf64 -P $(CURDIR)/m3/bm_syscall.mac pretok.asm -o $(CURDIR)/$@)
+
+$(M5B)/bm_qwen35_main.o: m5/bm_qwen35_main.asm m5/m5_device.asm m3/m3_env.inc $(M5B)/k_externs.inc \
+		$(M3_SHARED)/constants.inc $(M3_DENSE)/nvrm_consts.inc $(M3_DENSE)/qmd_v5_table.inc \
+		$(wildcard $(M5_Q35)/host_*.asm $(M5_Q35)/gguf_*.asm $(M5_Q35)/*.inc)
+	mkdir -p $(@D)
+	$(M5_NASM) $< -o $@
+
+M5_OBJS := $(M5B)/bm_qwen35_main.o $(M5B)/kernels.o $(M5B)/nvrm_weak.o $(addprefix $(M5B)/,$(addsuffix .o,$(M5_SHARED_OBJS))) $(M5B)/pretok.o
+
+$(M5B)/m5_blob.elf: $(M5_OBJS)
+	$(M3_LD) -static -nostdlib -q -z noexecstack -z max-page-size=4096 \
+		-e bm_qwen35_entry -o $@ $(M5_OBJS)
+
+$(M5B)/m5_blob.bin: $(M5B)/m5_blob.elf m3/m3_blob.py
+	python3 m3/m3_blob.py $< $@
+	$(M3_OBJCOPY) -O binary -j .rodata $(M5B)/kernels.o $(M5B)/kernels_rodata.bin
+	$(M3_SHA256) $(M5B)/kernels_rodata.bin | sed 's#  .*# qwen35-moe kernels.o .rodata#'
+
+# M5 in QEMU (SIM only): synthetic 2-layer hybrid qwen35moe GGUF served over slirp
+M5SIM_SERVER ?= 10.0.2.2:8473
+M5SIM_SYNTH := build/m5sim/synth-qwen35-moe.gguf
+M5SIM_GGUF ?= $(M5SIM_SYNTH)
+$(M5SIM_SYNTH): tests/mk_synth_qwen35.py
+	python3 $< $@
+m5sim-test: m5blob tests/m5sim_qemu_test.py
+	python3 tests/m5sim_qemu_test.py
+
+m5sim: m5blob $(M5SIM_GGUF)
+	$(MAKE) bmload BMLOAD_TAG=-m5sim BMLOAD_SERVER=$(M5SIM_SERVER) BMLOAD_FILES=$(M5SIM_GGUF) \
+		BMLOAD_DEFS="-DBM_M3SIM -DBM_M5 -DSIM_FB=0x20000000 -DWD_RUN_S=1800"
+build/bmload-m5sim/BOOTX64.EFI: $(M5B)/m5_blob.bin tests/m3_sim.inc tests/eh_simgpu.inc drivers/nvidia_gb20x/gb20x_eh.inc drivers/nvidia_gb20x/gb20x_m3.inc m3/m3_env.inc
+
+# M5 hardware image: BM-B S9 + PERF_BOOST + VRAM-resident qwen35-moe (35B-A3B).
+M5HW_SERVER ?= $(M3HW_SERVER)
+M5HW_SERVE_S ?= $(M3HW_SERVE_S)
+M5HW_MODEL ?= $(HOME)/models/Qwen3.5-35B-A3B-Q4_K_M.gguf
+M5HW_BMB_ARGS = BMB_STEP=9 BMB_FW=610 BMB_TAG=$(1) BMB_DEFS="-DBMB_ENGINE -DBM_M5 -DM3_SERVE_S=$(M5HW_SERVE_S) -Ibuild/bmload$(1)/"
+m5hw: m5blob
+	grep -q bm_engine_fetch drivers/nvidia_gb20x/bmb.asm || { echo 'missing bm_engine_fetch hook'; exit 1; }
+	grep -q 'call bm_engine_run' drivers/nvidia_gb20x/bmb_rm.inc || { echo 'missing bm_engine_run call in bmb_rm.inc'; exit 1; }
+	grep -q 'call bm_engine_end' drivers/nvidia_gb20x/bmb_rm.inc || { echo 'missing bm_engine_end call in bmb_rm.inc'; exit 1; }
+	$(MAKE) -B build/bmload-m5hw/manifest.inc BMLOAD_TAG=-m5hw BMLOAD_SERVER=$(M5HW_SERVER) \
+		BMLOAD_FILES=$(M5HW_MODEL)
+	rm -f build/bmb-610-s9-m5hw/BOOTX64.EFI
+	$(MAKE) bmb $(call M5HW_BMB_ARGS,-m5hw)
+	python3 tests/bmb_audit.py 9 build/bmb-610-s9-m5hw/BOOTX64.EFI --engine build/bmload-m5hw --serve-s $(M5HW_SERVE_S) \
+		--blob $(M5B)/m5_blob.bin $(M5B)/m5_blob.elf bm_qwen35_entry
+	@if [ -n "$(IPXE_EFI)" ]; then \
+	  mmd -i build/bmb-610-s9-m5hw/optical/esp.img ::/EFI/NET && \
+	  mcopy -i build/bmb-610-s9-m5hw/optical/esp.img $(IPXE_EFI) ::/EFI/NET/IPXE.EFI && \
+	  rm -f build/bmb-610-s9-m5hw/bmb.iso build/bmb-610-s9-m5hw/bmb.img && \
+	  $(MAKE) bmb $(call M5HW_BMB_ARGS,-m5hw); \
+	fi
+	$(M3_SHA256) build/bmb-610-s9-m5hw/BOOTX64.EFI build/bmb-610-s9-m5hw/bmb.iso $(IPXE_EFI)
+
+# Audit the M5 hardware EFI and qwen35-moe blob with a synthetic 2-layer GGUF (no firmware media).
+M5HW_AUDIT_TAG := -m5hw-audit
+M5HW_AUDIT_LOAD := build/bmload$(M5HW_AUDIT_TAG)
+M5HW_AUDIT_EFI := build/bmb-610-s9$(M5HW_AUDIT_TAG)/BOOTX64.EFI
+m5hw-audit: m5blob $(M5SIM_SYNTH)
+	grep -q bm_engine_fetch drivers/nvidia_gb20x/bmb.asm || { echo 'missing bm_engine_fetch hook'; exit 1; }
+	grep -q 'call bm_engine_run' drivers/nvidia_gb20x/bmb_rm.inc || { echo 'missing bm_engine_run call in bmb_rm.inc'; exit 1; }
+	grep -q 'call bm_engine_end' drivers/nvidia_gb20x/bmb_rm.inc || { echo 'missing bm_engine_end call in bmb_rm.inc'; exit 1; }
+	$(MAKE) -B $(M5HW_AUDIT_LOAD)/manifest.inc BMLOAD_TAG=$(M5HW_AUDIT_TAG) BMLOAD_SERVER=$(M5HW_SERVER) \
+		BMLOAD_FILES=$(M5SIM_SYNTH)
+	rm -f $(M5HW_AUDIT_EFI)
+	$(MAKE) $(M5HW_AUDIT_EFI) $(call M5HW_BMB_ARGS,$(M5HW_AUDIT_TAG))
+	python3 tests/bmb_audit.py 9 $(M5HW_AUDIT_EFI) --engine $(M5HW_AUDIT_LOAD) --serve-s $(M5HW_SERVE_S) \
+		--blob $(M5B)/m5_blob.bin $(M5B)/m5_blob.elf bm_qwen35_entry

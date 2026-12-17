@@ -183,6 +183,8 @@ s_moe_out: resq 1
 route_deferred: resd 1
 alignb 8
 decode_q_input: resq 1
+decode_q_len: resd 1             ; elements quantized from decode_q_input
+alignb 8
 imma_input: resq 1
 imma_q: resq 1
 imma_sc: resq 1
@@ -192,7 +194,8 @@ token_ids_va: resq 1
 kq_ss: resq 1                       ; Q4_K block sums of the Q8 rows (pack prefill GEMMs)
 kq_ss_input: resq 1                 ; x whose sums kq_ss holds (0: none)
 kq_fx: resq 1                       ; stream-K partial tiles of the pack prefill GEMMs
-kq_gemm_off: resb 1                 ; 1: no pack prefill GEMMs (--no-kq-gemm)
+kq_gemm_off: resb 1                 ; 1 (--no-kq-gemm): none of the pack GEMMs and GEMVs,
+                                    ; the alpha | beta GEMV or the general-width norm's Q8_1
 kq_probe: resb 1                    ; 1: kq_pack_gemm only answers whether it would run
 alignb 8
 kq_m: resd 1                        ; GEMM rows for kq_pack_gemm (0: the tensor's n)
@@ -642,7 +645,135 @@ section .text
     and rax,~255
     mov [%1],r12
     add r12,rax
+%xdefine ACT_SLOT_PREV %1
+%xdefine ACT_SLOT_PREV_N %2
 %endmacro
+
+; ACT_SLOT_NEXT slot, prev, n: ACT_SLOT_BYTES for a buffer that a kernel may
+; run into from the slot before it; the build fails unless that slot is prev,
+; of the same size.
+%macro ACT_SLOT_NEXT 3
+%ifnidn ACT_SLOT_PREV,%2
+%error activation slot %1 must come right after %2
+%endif
+%ifnidn ACT_SLOT_PREV_N,%3
+%error activation slot %1 must be as large as %2
+%endif
+    ACT_SLOT_BYTES %1,%3
+%endmacro
+
+; alloc_state(rdi = bytes) -> rax = VRAM VA. Allocates one per-layer state buffer (attention
+; KV or DeltaNet conv/SSM state) in graph_alloc's .layer loop, which runs last and keeps the
+; layer index in r12. On failure the host build reports the largest --max-seq that fits.
+alloc_state:
+    xor esi,esi
+    call gpu_alloc
+    test rax,rax
+%ifdef BAREMETAL_BRIDGE
+    jz fail_gpu                     ; bare metal has no --max-seq and must not leak probe allocations
+%else
+%ifdef PAGED_KV
+    jne .ok
+    cmp byte [mtp_ready],0
+    je fail_gpu
+    jmp fail_state
+.ok:
+%else
+    jz fail_state
+%endif
+%endif
+    ret
+
+%ifndef BAREMETAL_BRIDGE
+STATE_PROBE_BYTES equ 2<<20         ; granule used to measure the VRAM still free
+STATE_PROBE_MAX equ 65536           ; probe at most 128 GiB
+STATE_MARGIN equ 64<<20             ; page rounding of the 2 MiB-paged state buffers
+STATE_SEQ_ALIGN equ 256             ; suggested --max-seq is a multiple of this
+
+; Per-layer state did not fit. Every other buffer is already allocated, so measure the free
+; VRAM and solve for the attention cache length that fits:
+;   free + KV already allocated - DeltaNet state still to allocate - margin
+;   >= 2 * attention layers * bytes per position * max_seq
+; The process exits through fatal, which releases the probe allocations.
+fail_state:
+    xor ebx,ebx                     ; attention layers in total
+    xor r13d,r13d                   ; attention layers already allocated (index < r12)
+    xor r15d,r15d                   ; DeltaNet state bytes still needed (index >= r12)
+    mov r10,[nlayer]
+    movzx eax,byte [mtp_ready]
+    add r10,rax
+    xor ecx,ecx
+    lea rdx,[layers]
+.walk:
+    cmp qword [rdx+QKV],0
+    jne .deltanet
+    inc rbx
+    cmp rcx,r12
+    jae .walk_next
+    inc r13
+    jmp .walk_next
+.deltanet:
+    cmp rcx,r12
+    jb .walk_next
+    add r15,[conv_bytes]
+    add r15,[ssm_bytes]
+.walk_next:
+    add rdx,320
+    inc rcx
+    cmp rcx,r10
+    jb .walk
+    xor r14d,r14d                   ; free VRAM found by the probe
+.probe:
+    mov rax,STATE_PROBE_MAX*STATE_PROBE_BYTES
+    cmp r14,rax
+    jae .probed
+    mov edi,STATE_PROBE_BYTES
+    xor esi,esi
+    call gpu_alloc
+    test rax,rax
+    jz .probed
+    add r14,STATE_PROBE_BYTES
+    jmp .probe
+.probed:
+    test rbx,rbx
+    jz .no_fit
+    mov rax,[kv_bytes]
+    imul rax,r13
+    shl rax,1                       ; K and V of the attention layers already allocated
+    add rax,r14
+    sub rax,r15
+    sub rax,STATE_MARGIN
+    jle .no_fit
+    mov r8,rax                      ; budget for the whole attention cache
+    mov rax,[kv_bytes]
+    xor edx,edx
+    div qword [max_seq]             ; exact: kv_bytes = max_seq * bytes per position
+    imul rax,rbx
+    shl rax,1                       ; cache bytes per position over all attention layers
+    mov rcx,rax
+    mov rax,r8
+    xor edx,edx
+    div rcx
+    and rax,~(STATE_SEQ_ALIGN-1)
+    cmp rax,STATE_SEQ_ALIGN
+    jb .no_fit
+    cmp rax,[max_seq]
+    jae .no_fit                     ; the shortfall is not the cache: keep the generic message
+    mov r12,rax
+    lea rdi,[bad_seq_head]
+    call sys_write_str
+    mov rdi,[max_seq]
+    call sys_print_u64
+    lea rdi,[bad_seq_mid]
+    call sys_write_str
+    mov rdi,r12
+    call sys_print_u64
+    lea rdi,[bad_seq_tail]
+    jmp fatal
+.no_fit:
+    lea rdi,[bad_gpu]
+    jmp fatal
+%endif
 
 graph_alloc:
     push r12
@@ -717,7 +848,9 @@ graph_alloc:
     ACT_SLOT_BYTES sa,rsi
     ACT_SLOT_BYTES sb,rsi
     ACT_SLOT_BYTES sgate,rcx
-    ACT_SLOT_BYTES sup,rcx
+    ; kq_ffn_pack writes Gate | Up as [B, 2 H] rows (H <= w_ff) from sgate on
+    ; into sup.
+    ACT_SLOT_NEXT sup,sgate,rcx
     ACT_SLOT_BYTES sroute,rdx
     ACT_SLOT_BYTES ssroute,1
     ACT_SLOT_BYTES sids,r11
@@ -897,6 +1030,23 @@ graph_alloc:
     lea r13,[layers]
     lea r14,[state_ptrs]
 .layer:
+%ifdef PAGED_KV
+    cmp byte [mtp_ready],0
+    jne .eager
+    cmp qword [r13+QKV],0
+    jne .eager
+    mov rdi,[kv_bytes]
+    add rdi,4095
+    and rdi,-4096
+    mov [kv_span],rdi
+    call gpu_reserve_kv
+    mov [r14],rax
+    mov rdi,[kv_span]
+    call gpu_reserve_kv
+    mov [r14+8],rax
+    jmp .allocated
+.eager:
+%endif
     mov rdi,[kv_bytes]
     mov r15,rdi
     cmp qword [r13+QKV],0
@@ -904,13 +1054,14 @@ graph_alloc:
     mov rdi,[conv_bytes]
     mov r15,[ssm_bytes]
 .alloc:
-    xor esi,esi
-    call alloc_checked
+    call alloc_state
     mov [r14],rax
     mov rdi,r15
-    xor esi,esi
-    call alloc_checked
+    call alloc_state
     mov [r14+8],rax
+%ifdef PAGED_KV
+.allocated:
+%endif
     inc r12
     add r13,320
     add r14,16
@@ -1132,6 +1283,8 @@ emit_rmsnorm:
     cmp dword [dim],1024
 %ifndef SASS_SM120
     je .packed
+    cmp byte [kq_gemm_off],0
+    jne .float
     test dword [dim],127            ; k_norm_quant256's generic loop packs too
     jnz .float
 %else
@@ -1140,6 +1293,8 @@ emit_rmsnorm:
 .packed:
     ; The decode quantizer and normalized FP32 view share the same reduction.
     mov [decode_q_input],rdx
+    mov eax,[dim]
+    mov [decode_q_len],eax
     ARG64_AT 0x28,[imma_q]
     ARG64_AT 0x30,[imma_sc]
 %ifdef SASS_SM120
@@ -1697,8 +1852,10 @@ p20_ab_fuse_ok:
     je .no
     cmp qword [batch],64
     jb .no
+%ifndef WY_MASK_TAIL
     test dword [batch],31
     jnz .no
+%endif
     test dword [valuewidth],31
     jnz .no
     mov rcx,[hvalue]
@@ -1766,6 +1923,73 @@ p20_sgu_ok:
     pop rbx
 %endif
     ret
+%ifdef SASS_SM120
+; Two-token verify matvec that reads the weights once, bit-identical to single-token decode.
+; Takes emit_fast_gemv's registers. CF=1 if launched; CF=0 leaves RAX and RCX untouched.
+try_pair_gemv:
+    push rax
+    push rcx
+    cmp qword [batch],2
+    jne .no
+    test r14d,r14d
+    jnz .no
+    cmp eax,13
+    je .q5k
+    cmp byte [use_imma],0
+    je .no
+    cmp eax,14
+    je .q6k
+    cmp eax,8
+    jne .no
+    cmp qword [rbx+tensor.imma],0
+    je .no
+    test ecx,1023
+    jnz .no
+    call .quantize
+    ARG64_AT 0x00,[rbx+tensor.imma]
+    mov edi,k_gemv_q8_dp4a_pair
+    jmp .int8
+.q6k:
+    test ecx,255
+    jnz .no
+    call .quantize
+    WEIGHT_VA 0x00,rbx
+    mov edi,k_matvec_q6_k_pair
+.int8:
+    ARG64_AT 0x10,[imma_q]
+    ARG64_AT 0x28,[imma_sc]
+    jmp .launch
+.q5k:
+    test ecx,255
+    jnz .no
+    WEIGHT_VA 0x00,rbx
+    mov [args+0x10],r12
+    mov edi,k_gemv_q5k_pair
+.launch:
+    mov [args+0x08],r13
+    ARG32_AT 0x18,[rbx+tensor.n]
+    ARG32_AT 0x1c,[rbx+tensor.k]
+    ARG32_AT 0x20,[rbx+tensor.row]
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    mov esi,[rbx+tensor.n]
+    add esi,3
+    shr esi,2
+    OP_EX edi,rsi,128,64,1024
+    pop rcx
+    pop rax
+    stc
+    ret
+.no:
+    pop rcx
+    pop rax
+    clc
+    ret
+.quantize:
+    mov rdi,r12
+    add ecx,ecx
+    jmp emit_decode_quant
+%endif
 %endif
 
 %ifndef SASS_SM120
@@ -2046,10 +2270,10 @@ kq_pack_ok:
 ; kq_ffn_pack: R13 = layer. The dense FFN of a prompt chunk on the pack's GEMMs:
 ; Gate | Up into sgate as [B, 2H] (one M = 2H GEMM when the two tensors are
 ; adjacent in the file, as GGUF writers lay them out; else two GEMMs with row
-; stride 2H; the [B, 2H] rows span the sgate and sup slots), then
-; k_swiglu_quant_q8_xs_batch packs silu(gate) * up straight into the Q8 input of
-; the down projection and its XS (imma_input = kq_ss_input = sup, which stays
-; unwritten). Only when the down
+; stride 2H; the [B, 2H] rows span the sgate and sup slots, which graph_alloc
+; lays out back to back (ACT_SLOT_NEXT)), then k_swiglu_quant_q8_xs_batch packs
+; silu(gate) * up straight into the Q8 input of the down projection and its XS
+; (imma_input = kq_ss_input = sup, which stays unwritten). Only when the down
 ; projection takes the pack's GEMM too. EAX = 1 when emitted, else 0 and nothing
 ; is emitted. Keeps every register but RAX.
 kq_ffn_pack:
@@ -2062,7 +2286,8 @@ kq_ffn_pack:
     push r14
     push r15
     mov r15,r13
-    xor eax,eax
+    xor r14d,r14d                   ; flags of the probes and GEMMs below: none
+    xor eax,eax                     ; (the down GEMM adds the residual, no mul_sigmoid)
     mov rbx,[r15+DDW]
     call kq_pack_ok
     test eax,eax
@@ -2096,7 +2321,6 @@ kq_ffn_pack:
     mov [kq_ldy],eax
     mov r12,[sx_norm]
     mov r13,[sgate]
-    xor r14d,r14d
     mov eax,[rbx+tensor.n]
     imul rax,[rbx+tensor.row]
     add rax,[rbx+tensor.offset]
@@ -2341,6 +2565,8 @@ ab_multi_mv:
     push r9
     push r10
     xor eax,eax
+    cmp byte [kq_gemm_off],0
+    jne .no
     cmp qword [batch],1
     jne .no
     cmp byte [use_imma],0
@@ -2431,6 +2657,8 @@ ab_pack_gemm:
     jne .no
     cmp edx,[hvalue]
     jne .no
+    cmp edx,128                     ; [B, 2 Hv] rows within sgate (w_ff >= 256)
+    ja .no
     lea eax,[rdx-1]
     test eax,edx                    ; Hv a power of two (the precompute's mask)
     mov eax,0
@@ -2484,6 +2712,60 @@ emit_fast_gemv:
     mov r15,r8                      ; scale_va
     mov eax,[rbx+tensor.type]
     mov ecx,[rbx+tensor.k]
+%ifdef SASS_SM120
+    ; MTP verify must pick the token that single-token decode picks, so it runs
+    ; the int8-activation kernels too. They read one shared quantized vector
+    ; (imma_q), so emit them once per token. SM120 only: SM86 has no paired
+    ; kernels and keeps the batched verify (not measured there).
+    cmp byte [mtp_verify_snap],0
+    je .dispatch
+    cmp qword [batch],1
+    je .dispatch
+    call try_pair_gemv
+    jc .done
+    cmp eax,14
+    jne .verify_q8
+    cmp byte [use_imma],0
+    je .dispatch
+    test ecx,255
+    jz .per_token
+    jmp .dispatch
+.verify_q8:
+    cmp eax,8
+    jne .dispatch
+    cmp qword [rbx+tensor.imma],0
+    je .dispatch
+    test ecx,1023
+    jnz .dispatch
+.per_token:
+    push qword [batch]
+    push rbp
+    xor ebp,ebp
+    mov qword [batch],1
+.per_token_next:
+    mov rdi,rbx
+    mov rsi,r12
+    mov rdx,r13
+    mov ecx,r14d
+    mov r8,r15
+    xor r9d,r9d
+    call emit_fast_gemv
+    mov eax,[rbx+tensor.k]
+    lea r12,[r12+rax*4]
+    mov eax,[rbx+tensor.n]
+    lea r13,[r13+rax*4]
+    test r15,r15
+    jz .per_token_unscaled
+    add r15,4
+.per_token_unscaled:
+    inc rbp
+    cmp rbp,[rsp+8]
+    jb .per_token_next
+    pop rbp
+    pop qword [batch]
+    jmp .done
+.dispatch:
+%endif
     cmp eax,8
     je .try_q8
     cmp eax,12
@@ -2922,7 +3204,6 @@ emit_fast_gemv:
     test eax,eax
     jnz .done
 %endif
-%ifdef SASS_SM120
     cmp qword [batch],16
     jb .try_q4k_gemv
     mov eax,[rbx+tensor.n]
@@ -2950,13 +3231,18 @@ emit_fast_gemv:
     mov [grid_y],r8d
     mov dword [grid_z],1
     mov dword [k_block_x],128
+%ifdef SASS_SM120
     mov dword [k_regs],122          ; max R119 -> 122+2=124 <= 128 (4 CTAs/SM)
+%else
+    mov dword [k_regs],128          ; max R119 -> 128 regs/thread (4 CTAs/SM on SM86/SM89)
+%endif
     mov dword [k_shmem],0x4000
     mov dword [k_smem_cfg],17
     mov dword [k_prefetch],4096
     mov esi,eax
     shr esi,6
     mov edi,k_gemm_q4k_hmma_sm86
+%ifdef SASS_SM120
     cmp qword [batch],512
     ja .q4k_hmma_go
     cmp eax,2048
@@ -2972,10 +3258,10 @@ emit_fast_gemv:
     mov dword [grid_z],2
     mov edi,k_gemm_q4k_hmma_sk
 .q4k_hmma_go:
+%endif
     call launch_ex
     jmp .done
 .try_q4k_gemv:
-%endif
     test r14d,2
     jnz .fallback
     mov rax,[rbx+tensor.offset]
@@ -3086,6 +3372,10 @@ emit_fast_gemv:
     mov dword [grid_z],1
     cmp dword [rbx+tensor.n],256
     jb .q5_1w
+%ifdef SASS_SM120
+    cmp byte [mtp_verify_snap],0    ; same kernel as single-token decode
+    jne .q5_1w
+%endif
     mov edi,k_gemv_q5k_b4
     cmp qword [batch],4
     je .q5_bn_go
@@ -3209,6 +3499,10 @@ emit_fast_gemv:
     mov dword [grid_z],1
     cmp dword [rbx+tensor.n],256
     jb .q6_1w
+%ifdef SASS_SM120
+    cmp byte [mtp_verify_snap],0    ; same kernel as single-token decode
+    jne .q6_1w
+%endif
     mov edi,k_gemv_q6k_b4
     cmp qword [batch],4
     je .q6_bn_go
@@ -3336,6 +3630,10 @@ emit_fast_gemv:
 .try_bf16:
     cmp qword [batch],2
     jb .fallback
+%ifdef SASS_SM120
+    cmp byte [mtp_verify_snap],0    ; same kernel as single-token decode
+    jne .fallback
+%endif
     mov eax,[rbx+tensor.n]
     test eax,63
     jnz .fallback
@@ -4075,15 +4373,19 @@ emit_one_layer:
 
 %ifdef SASS_SM120
 %ifndef NO_DELTA_WY
-    ; Chunkwise WY form (kernels_sm120.asm) for T >= 64, T % 32 == 0: gates and
-    ; log2 g, one record per (head, 32-token chunk), then the state carried through
-    ; the chunks on HMMA. Other T stay on k_delta128_prefill_c2.
+%ifdef WY_MASK_TAIL
+    %define DWY_RESUME_C2 1
+%endif
+    ; WY_MASK_TAIL lets the last record cover fewer than 32 tokens.
+    ; CHUNK is a multiple of 32, so the rounded count fits delta_ws.
     cmp qword [delta_ws],0
     je .dn_c2
     cmp qword [batch],64
     jb .dn_c2
+%ifndef WY_MASK_TAIL
     test dword [batch],31
     jnz .dn_c2
+%endif
     ARG64_AT 0x00,[sa]
     ARG64_AT 0x08,[sb]
     WEIGHT_VA 0x10,[r13+ACOEF]
@@ -4120,6 +4422,20 @@ emit_one_layer:
     ARG32_AT 0x34,[hvalue]
     ARG32_AT 0x38,[valuewidth]      ; v_stride
     mov eax,[batch]
+%ifdef WY_MASK_TAIL
+    mov [args+0x40],eax             ; T
+    ; RTX 5060 Ti: a short C2 suffix beats another WY record below
+    ; 7 rows at T=64+r and 10 at T=128+r. At 256+r, always mask.
+    mov ecx,32-7
+    cmp eax,128
+    jb .dn_round
+    mov ecx,32-10
+    cmp eax,256
+    jb .dn_round
+    mov ecx,32-1
+.dn_round:
+    add eax,ecx
+%endif
     shr eax,5
     mov [args+0x3c],eax             ; nC
     mov [grid_y],eax
@@ -4138,8 +4454,13 @@ emit_one_layer:
     ARG64_AT 0x08,[r14+8]           ; ssm_state
     ARG64_AT 0x10,[sout]
     ARG32_AT 0x18,[valuewidth]
+%ifdef WY_MASK_TAIL
+    ARG32_AT 0x20,[batch]           ; T
+    mov eax,[args+0x3c]
+%else
     mov eax,[batch]
     shr eax,5
+%endif
     mov [args+0x1c],eax             ; nC
     mov dword [grid_y],8            ; 16 value columns per CTA
     mov dword [grid_z],1
@@ -4151,6 +4472,14 @@ emit_one_layer:
     mov edi,k_delta_chunk_state
     mov rsi,[hvalue]
     call launch_ex
+%ifdef WY_MASK_TAIL
+    ; Both gate arrays already cover the entire batch. Resume directly
+    ; from the state written by the complete WY records.
+    mov r10d,[args+0x1c]
+    shl r10d,5
+    cmp r10d,[batch]
+    jb .dn_c2_args
+%endif
     jmp .dn_after_delta
 .dn_c2:
 %endif
@@ -4173,7 +4502,10 @@ emit_one_layer:
     lea rsi,[rax+127]
     shr rsi,7
     OP_EX k_delta_gates_precompute,rsi,128,32,1024
-
+%ifdef DWY_RESUME_C2
+    xor r10d,r10d
+.dn_c2_args:
+%endif
     ARG64_AT 0x00,[sq]
     ARG64_AT 0x08,[sk]
     ARG64_AT 0x10,[sv]
@@ -4185,6 +4517,26 @@ emit_one_layer:
     ARG32_AT 0x3c,[hvalue]
     ARG32_AT 0x40,[valuewidth]
     ARG32_AT 0x44,[batch]
+%ifdef DWY_RESUME_C2
+    ; Offset the C2 views only. Later projections still see all T rows.
+    test r10d,r10d
+    jz .dn_launch_c2
+    sub [args+0x44],r10d
+    shl r10,2
+    mov rax,[keywidth]
+    imul rax,r10
+    add [args+0x00],rax
+    add [args+0x08],rax
+    mov rax,[valuewidth]
+    imul rax,r10
+    add [args+0x10],rax
+    add [args+0x30],rax
+    imul r10,[hvalue]
+    add [args+0x18],r10
+    add [args+0x20],r10
+.dn_launch_c2:
+    %undef DWY_RESUME_C2
+%endif
     mov dword [grid_y],1
     mov dword [grid_z],1
 %ifdef SASS_SM120
@@ -4249,6 +4601,7 @@ emit_one_layer:
     mov byte [d4_conv_folded],0
     mov rax,[snorm]
     mov [decode_q_input],rax
+    mov dword [decode_q_len],0      ; length unknown: batch>1 quantizes again
     jmp .dn_sn_done
 %endif
     ; D5 Cut 4: each warp convolves one q/k channel pair, shared through SMEM; 44 registers.
@@ -4319,6 +4672,7 @@ emit_one_layer:
     ARG64_AT 0x30,[imma_sc]
     mov rax,[snorm]
     mov [decode_q_input],rax
+    mov dword [decode_q_len],0      ; length unknown: batch>1 quantizes again
 %ifndef NO_D4_DELTA_CONV4
     cmp byte [d4_conv_folded],0
     je .dn_sn_q8_plain
@@ -4628,7 +4982,7 @@ emit_one_layer:
 .fa_attn_dec:
     cmp qword [batch],4
     ja .fa_vector
-    cmp qword [position],512
+    cmp qword [position],STRIPE_POSITION
     jb .fa_vector
     cmp qword [hdim],256
     jne .fa_vector
@@ -4637,10 +4991,32 @@ emit_one_layer:
     ; The V projection is already cached. Reuse its CHUNK-row arena for stripes.
     ; For batch=1..4: 4 * 16 * 32 * 1056 = 2.16 MiB <= sv (8 MiB at CHUNK=512).
     ARG64_AT 0x40,[sv]
+%ifdef SASS_SM120
+    cmp qword [gqa_shift],3
+    jne .fa_stripes
+    ; The eight heads of a KV group share their cache reads.
+    ARG32_AT 0x48,[batch]
+    mov eax,[batch]
+    inc eax
+    shr eax,1
+    mov [grid_y],eax
+    mov dword [grid_z],32
+    mov dword [k_block_x],128
+    mov dword [k_regs],252
+    mov dword [k_shmem],0x3000
+    mov dword [k_smem_cfg],9
+    mov dword [k_prefetch],12288
+    mov edi,k_flash256_decode
+    mov rsi,[nkv]
+    call launch_ex
+    jmp .fa_merge
+%endif
+.fa_stripes:
     mov eax,[batch]
     mov [grid_y],eax
     mov dword [grid_z],8
     OP_EX k_attn_gate_256_stripes,[nhead],128,56,1024
+.fa_merge:
     mov eax,[batch]
     mov [grid_y],eax
     mov dword [grid_z],1
@@ -4654,6 +5030,7 @@ emit_one_layer:
     ARG64_AT 0x50,[imma_sc]
     mov rax,[snorm]
     mov [decode_q_input],rax
+    mov dword [decode_q_len],0      ; length unknown: batch>1 quantizes again
     OP_EX k_attn_merge_stripes_q8_1,[nhead],256,34,1024
     jmp .fa_wo
 .fa_merge_std:
@@ -4676,6 +5053,7 @@ emit_one_layer:
     ARG64_AT 0x48,[imma_sc]
     mov rax,[snorm]
     mov [decode_q_input],rax
+    mov dword [decode_q_len],0      ; length unknown: batch>1 quantizes again
     mov dword [grid_y],1
     mov dword [grid_z],1
     mov dword [k_block_x],128
@@ -4786,6 +5164,7 @@ emit_one_layer:
     mov qword [kq_ss_input],0
     mov rax,[sx_norm]
     mov [decode_q_input],rax
+    mov dword [decode_q_len],0      ; length unknown: batch>1 quantizes again
     jmp .ffn_norm_done
 .q35_ffn_norm_d4_no:
 %endif
@@ -4804,6 +5183,7 @@ emit_one_layer:
     mov qword [kq_ss_input],0
     mov rax,[sx_norm]
     mov [decode_q_input],rax
+    mov dword [decode_q_len],0      ; length unknown: batch>1 quantizes again
     jmp .ffn_norm_done
 .q35_ffn_norm_run:
 %endif
@@ -4964,7 +5344,15 @@ emit_one_layer:
     cmp qword [dim],2048
     jne .router_gemv
     cmp qword [batch],1
+%ifdef SASS_SM120
+    je .router_b1
+    cmp byte [mtp_verify_snap],0
+    je .router_gemv
+    jmp .router_single              ; MTP verify: the per-token router below
+.router_b1:
+%else
     jne .router_gemv
+%endif
 %ifdef SASS_SM120
 %ifndef NO_D4_ROUTER_NORM_BF16
     ; D4 Cut 1: BF16 router, two rows per CTA (129 CTAs), with the top-8 rank folded in
@@ -5099,7 +5487,28 @@ emit_one_layer:
 .router_d3_f32:
 %endif
 %endif
+%ifdef SASS_SM120
+.router_single:
+    ; MTP verify repeats the decode kernel, which handles one token.
+    mov rbx,[batch]
+.router_next:
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    mov rsi,[experts]
+    inc rsi
+%endif
     OP_EX k_router_gemv2048,rsi,256,40,1024
+%ifdef SASS_SM120
+    mov eax,[dim]
+    shl rax,2
+    add [args+0x08],rax
+    mov eax,[experts]
+    shl rax,2
+    add [args+0x10],rax
+    add qword [args+0x30],4
+    dec rbx
+    jnz .router_next
+%endif
     jmp .moe_topk
 .router_gemv:
     OP_EX k_gemv_f32_4w,rsi,128,48,1024
@@ -5597,7 +6006,11 @@ emit_one_layer:
     mov rsi,[ffwidth]
     add rsi,3
     shr rsi,2
+%ifdef SASS_SM120
+    OP_EX k_moe_gate_up_swiglu_iq4xs_pairs,rsi,128,64,0x900
+%else
     OP_EX k_moe_gate_up_swiglu_iq4xs,rsi,128,64,1024
+%endif
     mov eax,[batch]
     mov [grid_y],eax
     mov dword [grid_z],1
@@ -6214,6 +6627,11 @@ emit_head_argmax:
 %endif
 
 emit_argmax:
+%ifdef RESIDENT_TOP2
+    cmp qword [resident_pairs],0
+    jne emit_resident_top2
+emit_greedy_argmax:
+%endif
 %ifdef SASS_SM120
     mov rdi,[ctrl]
     add rdi,0x300c
@@ -6240,7 +6658,7 @@ emit_argmax_from:
 
 ; Build a reusable single-submit graph for the current attention geometry.
 build_decode_graph:
-    cmp qword [position],1024
+    cmp qword [position],DECODE_LONG_POSITION
     setae byte [dec_long]
     mov rax,[dec_pool]
     mov [target_pool],rax
@@ -6271,7 +6689,8 @@ build_decode_graph:
     ret
 
 ; Fast single-token decode + argmax in ONE BAR0 doorbell ring!
-; EDI = input token ID -> returns EAX = next greedy token ID.
+; EDI = input token ID. Synchronous calls return the next greedy ID in EAX.
+; With abi_inflight set, NEXT reads the ID after the completion fence.
 decode_step_and_head:
     mov eax,edi
     cmp rax,[vocab]
@@ -6287,6 +6706,12 @@ decode_step_and_head:
     inc rcx
     cmp rcx,[max_seq]
     ja .capacity
+%ifdef PAGED_KV
+    push rax
+    mov rdi,rcx
+    call kv_cover
+    pop rax
+%endif
     mov rdx,[state_va]
     mov [rdx],eax                   ; state[0] = token_id
     mov ecx,[position]
@@ -6313,12 +6738,19 @@ decode_step_and_head:
     mov rax,[sR]
 .dec_hi:
     mov [head_in],rax
+%ifdef ABI_AHEAD
+    cmp byte [abi_inflight],0
+    jne .await_next
+%endif
 %ifdef SASS_SM120
     mov rdx,[ctrl]
     mov eax,[rdx+0x300c]            ; winning token ID from GPU (sysmem, zero BAR read!)
 %else
     mov rdx,[state_va]
     mov eax,[rdx+12]                ; winning token ID from GPU!
+%endif
+%ifdef ABI_AHEAD
+.await_next:
 %endif
     ret
 .capacity:
@@ -6356,6 +6788,14 @@ forward:
     add rax,rdx
     cmp rax,[max_seq]
     ja .capacity
+%ifdef PAGED_KV
+    push rsi
+    push rdx
+    mov rdi,rax
+    call kv_cover
+    pop rdx
+    pop rsi
+%endif
 
     cmp byte [is_qwen4],0
     je .fwd_no_ple
@@ -6454,7 +6894,12 @@ greedy_head:
     call emit_head_argmax
 %else
     call project_head
+%ifdef RESIDENT_TOP2
+    ; This caller reads state_va+12, not the sampled ID.
+    call emit_greedy_argmax
+%else
     call emit_argmax
+%endif
 %endif
     call flush_graph
 %ifdef SASS_SM120
@@ -6489,8 +6934,21 @@ quant_multi_input:
 emit_decode_quant:
     ; RDI is the FP32 input and ECX is the number of elements.
     cmp rdi,[decode_q_input]
+%ifdef SASS_SM120
+    jne .quantize
+    ; The length matters only for the two-token MTP verify (try_pair_gemv). The
+    ; inline-Q8 writers (D2, D4, D8) set decode_q_input with length 0. D2's run at
+    ; batch 1 only; at batch>1 a zero length re-quantizes the same FP32 rows.
+    cmp qword [batch],1
+    jbe .done
+    cmp ecx,[decode_q_len]
+    jbe .done
+.quantize:
+%else
     je .done
+%endif
     mov [decode_q_input],rdi
+    mov [decode_q_len],ecx
     ARG64_AT 0x00,[imma_q]
     ARG64_AT 0x08,[imma_sc]
     mov [args+0x10],rdi
@@ -6692,3 +7150,12 @@ d3_router_emit:
 %endif
 %endif
 %include "host_qwen4.asm"
+
+%ifdef PAGED_KV
+extern gpu_reserve_kv, gpu_commit_kv, gpu_free_kv
+section .bss
+kv_span: resq 1
+kv_backed: resq 1
+section .text
+%include "kv_cover.inc"
+%endif

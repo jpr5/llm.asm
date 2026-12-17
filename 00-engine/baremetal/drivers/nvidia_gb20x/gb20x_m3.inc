@@ -356,6 +356,20 @@ m3_serve:
 
 
 %macro M3_DATA 0
+%ifdef BM_M5
+m3_k_model_name: db 'qwen3.5-35b-a3b',0
+m3_k_blob: db 'M5 blob at ',0
+m3_k_rc: db 'M5 engine rc ',0
+m3_k_fault: db ' fault ',0
+m3_k_serving: db 'M5 SERVING /v1/chat/completions (real engine)',13,10,0
+m3_k_requests: db 'M5 HTTP requests ',0
+m3_k_serve_time: db 'M5 serving time is up',13,10,0
+m3_k_gen_fault: db 'M5 GPU fault while serving, stopping: ',0
+m3_k_fail: db 'M5 FAIL why ',0
+m3_k_nl: db 13,10,0
+align 16, db 0
+m3_blob: incbin "build/m5blob/m5_blob.bin"
+%else
 m3_k_model_name: db 'qwen3-0.6b-q8_0',0
 m3_k_blob: db 'M3 blob at ',0
 m3_k_rc: db 'M3 engine rc ',0
@@ -368,6 +382,7 @@ m3_k_fail: db 'M3 FAIL why ',0
 m3_k_nl: db 13,10,0
 align 16, db 0
 m3_blob: incbin "build/m3blob/m3_blob.bin"
+%endif
 %endmacro
 
 %macro M3_BSS 0

@@ -1,7 +1,8 @@
 # Target profile: NVIDIA Kepler GK210 (SM37)
 # Target SKUs: Tesla K80 (102D), two GK210 GPUs per board
-# Status: KERNEL PACK ONLY. Nothing runs on a K80 yet: no R470 driver path
-#         and no inference kernels.
+# Status: KERNEL PACK ONLY. Nothing runs on a K80 yet: the pack's smoke and
+#         inference kernels are checked on the CPU (kernels/sm37/README.md),
+#         and there is no R470 driver path or host inference path.
 # Notes:
 #   - Kepler SASS is 64-bit instructions in 64-byte groups. kernels/sm37/ is
 #     built by NASM with sass_sm37.inc; `make verify-sass` checks it with

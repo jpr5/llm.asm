@@ -146,6 +146,9 @@ for a, a_flag in [("E4M3", 0), ("E5M2", 0x4000)]:
         form(f"QMMA.16832.F32.{a}.{b}", 0x027a, 0x2c00 | a_flag | b_flag,
              "{D}, {A}.ROW, {B}.COL, {C}", ada_only=True)
 form("HMMA.16816.F32", 0x023c, 0x1800, "{D}, {A}, {B}, {C}", arches=SM8X)
+# m16n8k16 int8 and m16n8k4 TF32 (nvdisasm 12.8 -b SM86): A is two registers, B one.
+form("IMMA.16816.S8.S8", 0x0237, 0x405400, "{D}, {A}.ROW, {B}.COL, {C}", arches=SM8X)
+form("HMMA.1684.F32.TF32", 0x023c, 0x85000, "{D}, {A}, {B}, {C}", arches=SM8X)
 form("I2IP.S8.S32.SAT", 0x0239, 0x1000, "{D}, {A}, {B}, {C}", arches=SM8X)
 form("F2FP.PACK_AB", 0x023e, 0xff, "{D}, {A}, {B}", arches=SM8X)
 for pred, bit in [("PT", 0x3800000), ("!PT", 0x7800000)]:

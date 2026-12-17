@@ -3,6 +3,8 @@ bits 64
 default rel
 global _start
 
+%define MMIO_BYTES 0x6000               ; up to the I219 FWSM register (0x5b54)
+
 section .text
 %include "hal/net_ops.inc"
 %include "drivers/net_e1000/e1000.inc"
@@ -135,6 +137,51 @@ _start:
     require jz
     cmp dword [net_tx_cur],0
     require je
+
+    ; I219 (PCH LAN, NET_PCI_F_PCH): BAR0, no ME (FWSM = 0), so the LANPHYPC
+    ; path. A zero or broadcast MAC fails init without enabling DMA; a valid
+    ; one is programmed back with AV set and DMA goes on.
+    lea rdi,[mmio]
+    xor eax,eax
+    mov ecx,MMIO_BYTES
+    rep stosb
+    lea rax,[pci_list]
+    mov dword [rax+4],0x15b88086
+    lea rdx,[mmio]
+    mov [rax+8],rdx                      ; BAR0
+    mov qword [bar_lengths+8],MMIO_BYTES
+    mov word [ecam+4],4
+    call net_init
+    test eax,eax
+    require jz
+    test word [ecam+4],4
+    require jz
+    cmp byte [net_pci_flags],NET_PCI_F_PCH
+    require je
+    mov dword [mmio+0x5400],0xffffffff   ; RAL0/RAH0 = ff:ff:ff:ff:ff:ff
+    mov dword [mmio+0x5404],0xffff
+    call net_init
+    test eax,eax
+    require jz
+    test word [ecam+4],4
+    require jz
+    mov dword [mmio+0x5400],0x33221100
+    mov dword [mmio+0x5404],0x5544
+    or dword [mmio+0x08],2               ; STATUS.LU
+    call net_init
+    cmp eax,1
+    require je
+    test word [ecam+4],4
+    require jnz
+    cmp dword [net_mac],0x33221100
+    require je
+    cmp word [net_mac+4],0x5544
+    require je
+    cmp dword [mmio+0x5404],0x80005544  ; AV | MAC[5:4]
+    require je
+    test dword [mmio+0x00],1 << 6       ; CTRL.SLU
+    require jnz
+
     xor edi,edi
     mov eax,60
     syscall
@@ -171,12 +218,13 @@ net_rx_cur:     resd 1
 net_tx_cur:     resd 1
 ticks:          resd 1
 net_mac:        resb 8
+net_pci_flags:  resb 1
 timer_port:     resw 1
 fault:          resb 1
 pci_list:       resb 64
 bar_lengths:    resb 64
 ecam:           resb 4096
-mmio:           resb 4096
+mmio:           resb MMIO_BYTES
 frame:          resb 64
 alignb 256
 net_rx_ring:    resb NET_RX_DESC_CNT * 16

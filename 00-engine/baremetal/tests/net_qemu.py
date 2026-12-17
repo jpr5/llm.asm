@@ -63,6 +63,7 @@ ap.add_argument("media")
 ap.add_argument("log")
 ap.add_argument("--nic", action="append")
 ap.add_argument("--rom", action="store_true")
+ap.add_argument("--edu", action="store_true")
 ap.add_argument("--fwd", type=int)
 ap.add_argument("--until")
 ap.add_argument("--on")
@@ -90,6 +91,8 @@ args = ["qemu-system-x86_64", "-machine", "q35,accel=tcg", "-cpu", "max", "-m", 
         *(["-object", f"filter-dump,id=pcap0,netdev=n0,file={a.pcap}"] if a.pcap else []),
         "-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={ovmf_code}",
         "-drive", f"if=pflash,unit=1,format=raw,file={vars_path}"]
+if a.edu:
+    args += ["-device", "edu"]
 if a.media.endswith(".iso"):
     args += ["-drive", f"if=none,id=cd,format=raw,readonly=on,media=cdrom,file={a.media}",
              "-device", "ide-cd,drive=cd,bootindex=1"]

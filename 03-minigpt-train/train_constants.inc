@@ -8,7 +8,9 @@
 ; Additional Linux x86-64 syscalls not in Phase 1 constants.inc
 %define SYS_getpid          39
 %define SYS_fsync           74
+%define SYS_fchmod          91
 %define SYS_mkdir           83
+%define SYS_newfstatat      262
 %define SYS_unlinkat        263
 %define SYS_renameat        264
 
@@ -16,6 +18,7 @@
 %define O_WRONLY_CREAT_EXCL 0xC1            ; O_WRONLY | O_CREAT | O_EXCL
 %define EEXIST              17
 %define CKPT_PATH_MAX       4096
+%define STAT_ST_MODE        24
 
 ; SGEMM flags
 %define SGEMM_BETA_ZERO     0

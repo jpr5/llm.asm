@@ -410,7 +410,10 @@ def validate_tensors(gguf, plan):
 def write_tensor(out, gguf, spec):
     gguf.file.seek(gguf.data_start + gguf.tensors[spec.name].offset)
     if spec.matrix is None:
-        out.write(gguf.read(4 * spec.dims[0]))
+        data = gguf.read(4 * spec.dims[0])
+        if not np.isfinite(np.frombuffer(data, dtype="<f4")).all():
+            raise ExportError(f"{spec.name}: non-finite F32 weight")
+        out.write(data)
         return
     cols, rows = spec.dims
     layout = spec.matrix

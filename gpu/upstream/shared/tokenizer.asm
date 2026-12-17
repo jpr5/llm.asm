@@ -289,18 +289,25 @@ tok_bpe_piece:
     lea     rdi, [rel g_ctx]
     mov     rcx, [rdi + CTX_HT_PTR]
     mov     r11, [rdi + CTX_HT_MASK]
+    and     rdx, r11
+    push    rdx                         ; start_slot
 .probe:
     mov     rdi, rdx
     shl     rdi, 4
     mov     eax, [rcx + rdi + HT_RANK]
     cmp     eax, HT_EMPTY_RANK
-    je      .absent
+    je      .absent_pop
     cmp     [rcx + rdi + HT_KEY], r10
     je      .hit
     inc     rdx
     and     rdx, r11
-    jmp     .probe
+    cmp     rdx, [rsp]
+    jne     .probe
+.absent_pop:
+    add     rsp, 8
+    jmp     .absent
 .hit:
+    add     rsp, 8
     mov     edx, [rcx + rdi + HT_MERGED]
     mov     [r9 + BPE_MERGED], edx
     shl     rax, 32
@@ -420,23 +427,31 @@ tok_bpe_scan:
     mov     edx, [r15 + rcx*4 + 4]
     or      rax, rdx                    ; rax = key
 
-    ; slot = (key * FIB_MULT_64) >> 45
+    ; slot = ((key * FIB_MULT_64) >> 45) & ht_mask
     mov     rdx, rax
     imul    rdx, rsi
     shr     rdx, HT_SHIFT
+    and     rdx, r14
+    push    rdx                         ; start_slot
 
 .probe_lp:
     mov     rdi, rdx
     shl     rdi, 4                      ; slot * 16 bytes
     mov     r8d, [r13 + rdi + HT_RANK]
     cmp     r8d, HT_EMPTY_RANK
-    je      .scan_next                  ; empty slot -> pair not in merge table
+    je      .probe_miss                 ; empty slot -> pair not in merge table
     cmp     [r13 + rdi + HT_KEY], rax
-    je      .found_pair
+    je      .found_pair_pop
     inc     rdx
     and     rdx, r14                    ; (slot + 1) & ht_mask
-    jmp     .probe_lp
+    cmp     rdx, [rsp]
+    jne     .probe_lp
+.probe_miss:
+    add     rsp, 8
+    jmp     .scan_next
 
+.found_pair_pop:
+    add     rsp, 8
 .found_pair:
     cmp     r8d, ebp                    ; rank < best_rank?
     jae     .scan_next

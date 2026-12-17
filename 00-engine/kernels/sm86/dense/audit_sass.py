@@ -60,6 +60,49 @@ def check_scoreboards(instructions, raw, start, end):
     return sorted(collisions)
 
 
+def check_early_waits(instructions, raw, start, end):
+    """(setter, waiter, barrier) for every instruction that waits on a barrier the
+    instruction issued just before it set with a stall below 2. A variable-latency
+    instruction sets its write or read barrier a cycle after it issues, so a wait
+    in the next cycle can find the barrier not yet set and go ahead (#500). The
+    waiter is any control-flow successor of the setter, as in check_scoreboards."""
+    sites = set()
+    for pc in range(start, end, 16):
+        high = int.from_bytes(raw[pc + 8:pc + 16], "little")
+        barriers = [b for b in ((high >> 46) & 7, (high >> 49) & 7) if b < 6]
+        if not barriers or (high >> 41) & 15 >= 2:
+            continue
+        for target in successors(pc, instructions[pc]):
+            if start <= target < end:
+                wait = (int.from_bytes(raw[target + 8:target + 16], "little") >> 52) & 63
+                sites |= {(pc, target, b) for b in barriers if wait >> b & 1}
+    return sorted(sites)
+
+
+# Kernels whose early waits (check_early_waits) are masked: the waiter also waits
+# on a barrier (the same one or another) that a load or S2R issued before the
+# setter still holds. Neither returns within a cycle, so the waiter cannot issue
+# until after the late barrier is set. Each entry is the number of such sites in
+# that kernel, checked by hand; a new site in the kernel fails the audit.
+EARLY_WAITS_MASKED = {
+    # q4k/kernels_q4k_dp4a_sm86.asm: IMAD R19 waits on SB0 | SB1 right after
+    # S2R R19 sets SB1; the LDS of rrms, issued four cycles before the S2R, holds SB0.
+    "k_rmsnorm_q8_1": 1,
+    # q4k/kernels_q4k_imma_sm86.inc (bench only): each wait follows two or four
+    # LDGs on one write barrier; the first of them holds it.
+    "k_gemm_q4_k_imma_sm86": 2,
+    "k_gemm_q6_k_imma_sm86": 42,
+    # ../qwen35-moe/kernels_dp4a.asm: LOP3 R1 | R2 waits on SB0..2 right after
+    # S2R R2 sets SB2; S2R R1, issued the cycle before, holds SB1.
+    "k_moe_gate_up_dp4a_softmax": 1,
+}
+
+
+def unmasked_early_waits(name, sites):
+    """The early waits of kernel name, or none if EARLY_WAITS_MASKED covers them all."""
+    return sites if len(sites) > EARLY_WAITS_MASKED.get(name, 0) else []
+
+
 # SM120 decoupled instructions (memory, SHFL, MUFU, conversions, LDC, ...; Mesa NAK
 # sm120_instr_latencies.rs) read their source registers when their pipe serves
 # them, not at issue. NVIDIA's SM100 register tables (reg_war.csv) give "1 & sb"
@@ -410,11 +453,17 @@ def audit(obj, executable, sm120=False):
         if (stall >= 12 or sm120 and stall == 0) and (high >> 45) & 1:
             raise ValueError(f"illegal stall/yield at {pc:#x}")
     ends = [pc for pc, _ in entries[1:]] + [len(raw)]
-    late, early, guards = {}, {}, {}
+    late, early, guards, waits = {}, {}, {}, {}
+    masked = 0
     for (start, name), end in zip(entries, ends):
         collisions = check_scoreboards(instructions, raw, start, end)
         if collisions:
             raise ValueError(f"{name} has XU write-barrier reuses at {collisions}")
+        found = check_early_waits(instructions, raw, start, end)
+        if unmasked_early_waits(name, found):
+            waits[name] = found
+        else:
+            masked += len(found)
         races = check_late_reads(instructions, raw, start, end) if sm120 else []
         if races:
             late[name] = races
@@ -431,15 +480,23 @@ def audit(obj, executable, sm120=False):
             print(f"{name}: {reader:#x} {instructions[reader]} issues {cycles} cycles after "
                   f"{writer:#x} {instructions[writer]} writes {predicate}, path "
                   + " -> ".join(f"{pc:#x}" for pc in path))
-    if late or early:
+    for name, found in waits.items():
+        for setter, waiter, barrier in found:
+            print(f"{name}: {waiter:#x} {instructions[waiter]} waits on barrier {barrier} that "
+                  f"{setter:#x} {instructions[setter]} sets with stall "
+                  f"{int.from_bytes(raw[setter + 8:setter + 16], 'little') >> 41 & 15}")
+    if late or early or waits:
         raise ValueError(f"{len(late)} kernels, {sum(map(len, late.values()))} late register reads; "
                          f"{len(early)} kernels, {sum(map(len, early.values()))} guards under "
-                         f"{GUARD_CYCLES} cycles after their predicate write")
+                         f"{GUARD_CYCLES} cycles after their predicate write; "
+                         f"{len(waits)} kernels, {sum(map(len, waits.values()))} waits on a barrier "
+                         f"set the cycle before (stall < 2)")
     at_limit = sum(cycles == GUARD_CYCLES for cycles, _ in guards.values())
     closest = min((cycles for cycles, _ in guards.values()), default=None)
     print(f"{executable}: {len(entries)} kernels, {len(instructions)} "
           f"{'SM120' if sm120 else 'SM86'} slots, {len(raw)} bytes, zero illegal stall/yield "
-          f"slots and zero XU write-barrier reuses"
+          f"slots, zero XU write-barrier reuses and zero waits on a barrier set the cycle before "
+          f"({masked} masked, see EARLY_WAITS_MASKED)"
           + (f", zero late register reads, zero guards under {GUARD_CYCLES} cycles after their "
              f"predicate write ({at_limit} at {GUARD_CYCLES}, minimum "
              f"{closest if closest is not None else f'over {GUARD_CYCLES}'})" if sm120 else ""))

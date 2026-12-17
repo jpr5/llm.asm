@@ -9,11 +9,11 @@ dhcp.asm        DHCPv4 client: acquire, renew when the owner next asks (dhcp_ref
 tokxfer.asm     blob GET / PUT over UDP (stop-and-wait, 1 KiB chunks); host side is tools/tokhost.py
 netstack.asm    ARP (answers, announces, a 16-entry cache), ICMP echo replies, UDP send and receive
 nic.asm         picks the first card that answers and gives the stack one interface
-drivers/        one file per chip family (below)
+drivers/        one file per chip family (below); usb_ecm.asm is a USB class driver
 ```
 
 `nic_init(tsc_mhz)` tries the drivers in the table at the end of `nic.asm`, in order, and stops at the
-first that finds a card. `nic_skip_pci` set non-zero skips the ones marked PCI. The stack talks only to
+first that finds a card (PCI cards, then a USB adapter). `nic_skip_pci` set non-zero skips the ones marked PCI and goes straight to the USB adapter. The stack talks only to
 `nic_send` / `nic_recv` / `nic_link` / `nic_mac`, so it does not know which card it is on.
 
 A new card is one file in `drivers/` that exports `NAME_init`, `NAME_link`, `NAME_send`, `NAME_recv` and a
@@ -42,7 +42,15 @@ The rules a driver follows:
 
 | File | Cards | Verified |
 |---|---|---|
+| `r8169.asm` | Realtek RTL8168 / RTL8111 (PCI 10ec:8168), MMIO. Written from Realtek's public RTL8111B/8168B registers datasheet and the MIT-licensed Redox `rtl8168d` driver; no Linux or BSD code | One RTL8168G (10ec:8168, hardware revision bits 4c0) on real hardware: 1000 Mb/s full duplex, DHCP, `make nettest`, token log over UDP. No other revision has run; QEMU has no RTL8168 model |
+| `e1000.asm` | Intel 8254x family (QEMU's `-device e1000`), 82574L IDs | QEMU only |
+| `rtl8139.asm` | Realtek RTL8139 (10/100, port I/O only) | QEMU only |
 | `virtio_net.asm` | virtio-net, legacy (1af4:1000) and modern (1af4:1041) interfaces | QEMU only (both interfaces) |
+| `i219.asm` | Intel I217, I218 (8 ids) and I219 (55 ids, 8086:156f on Sunrise Point up to 57ba) - the PCH LAN port of Intel chipsets since 2013 (`nic_type` 6) | One board on real hardware: an I219-LM (8086:15bb, ThinkCentre M920s, Q370): link up, DHCP lease, ARP and ping answered. No other id has run on hardware. QEMU has no I217/I218/I219 model, so only the shared receive and transmit paths run there (see below) |
+| `usb_ecm.asm` | USB Ethernet adapters with a CDC-ECM configuration, on an xHCI root port (class driver on `shared/usb/xhci.asm`) | Passes on real hardware, TP-Link UE300 (2357:0601, RTL8153, SuperSpeed): DHCP lease, ARP and ping answered. QEMU: see below |
+| `xhci_drivers_net.asm` | the class driver table for a kernel with a USB keyboard / mouse and an adapter | - |
+
+`i219.asm` is only the PCH LAN parts; it follows FreeBSD's `sys/dev/e1000` start-up (ME and ULP handshake, PHY semaphore, SMBus and LANPHYPC recovery, the I219 descriptor-ring flush) and its header names the FreeBSD function behind every step (FreeBSD's BSD-3-Clause notice is reproduced there). Every step can be logged on COM1 as `[i219] ...` lines (`nicutil.asm` `nic_log_*`; off by default, on with `make os NET=1 NIC_LOG=1`, and always on in `nettest-serial.elf`), so the first boot on new hardware can be diagnosed from the serial console alone. Known gaps are listed at the end of the header (for example the Sunrise Point TARC0 / IOSFPC errata and the ME-less ULP clean-up); the ids of those parts are in the table anyway, as in FreeBSD.
 
 ## What a consumer provides
 
@@ -56,7 +64,9 @@ The rules a driver follows:
 Nothing runs in the background, so a DHCP lease is renewed only when the owner calls `dhcp_refresh`,
 and an idle machine's lease can run out. No address conflict probe. One card; one bound UDP port; one received
 datagram queued; no IP fragmentation or options; UDP checksums not generated or checked (IPv4 header and
-ICMP checksums are checked); no multicast. The address is set by the caller: `net_init(ip, gateway, mask, tsc_mhz)`, or by `dhcp_acquire`.
+ICMP checksums are checked); virtio-net and the USB driver cap frames at 1514 bytes; no multicast.
+The USB adapter must be on a root port (no hubs), with one adapter at a time, and have a CDC-ECM
+configuration. It has to be plugged in when the kernel boots (the USB code has no hotplug). The address is set by the caller: `net_init(ip, gateway, mask, tsc_mhz)`, or by `dhcp_acquire`.
 
 ## Security
 
@@ -84,7 +94,9 @@ option, the transaction id, and the address, mask, gateway-on-network and gatewa
 fail, and so does each of the three `tokxfer` length checks (total against the buffer, chunk against the datagram,
 chunk against the total) and the transfer id comparison (seeds whose reply carries another id). Four more (`ihl >= 20`, `udp length < 8`, the option header bound, the 240-byte minimum) have a second check
 behind them, so removing one alone changes nothing a test can see.
-The drivers' descriptor handling is only read, not fuzzed.
+The drivers' descriptor handling is only read, not fuzzed. The USB class drivers' descriptor parsing was fuzzed once,
+outside CI (2 million mutated or random configurations each for `usb_ecm` and the HID driver, against a stub of the
+controller code); the controller code was reviewed by reading only.
 
 ## nettest
 
@@ -96,7 +108,7 @@ QEMU models virtio-net (`virtio-net-pci`, and other PCI cards, with
 `disable-legacy=on` for the modern interface). A UDP socket netdev
 (`-netdev socket,udp=127.0.0.1:7001,localaddr=127.0.0.1:7002`) lets a script send raw Ethernet frames
 and check the replies, which is how ARP, ICMP and bulk transfers were checked. There is no QEMU model of
-the RTL8168 or of the Intel I2xx parts.
+the Intel I2xx parts.
 
 CI boots the `NET=1` kernel in QEMU on a virtio-net card with user-mode networking and checks the lease and the
 `/net` output over serial (`scripts/test_qemu_boot.py net`). The virtio queue-size checks (a device that offers
@@ -105,3 +117,7 @@ at 256. They, the 64-bit BAR path (SeaBIOS puts the BARs below 4 GiB) and out-of
 were checked by reading the code only.
 
 The `TLOG=1 NET=1` kernel is tested the same way (`scripts/test_qemu_boot.py tlog`): after one chat turn, `/tlog send` stores the log on `tools/tokhost.py`, which runs on the CI machine and is reached through QEMU's `10.0.2.2`. The test checks that the stored blob is the log (a `TLG1` header and the same ids that `/tlog dump` prints), and that `/tlog load` appends them again.
+
+With QEMU 5.2, `usb-net` (behind `qemu-xhci`) holds a transmitted frame of 64 bytes or more until a
+shorter one follows, so large frames, DHCP and anything bulk fail there; the same traffic works over a
+real adapter. Small frames (ARP, a ping with an 18-byte payload) work.

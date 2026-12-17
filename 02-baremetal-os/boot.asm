@@ -597,11 +597,12 @@ msr_rd_safe:
     mov     ecx, ebx
     rdmsr
     mov     dword [rel g_msr_probe], 0
+    mov     ebx, [rel g_msr_ok]
     mov     dword [rel g_msr_lock], 0
     shl     rdx, 32
     or      rax, rdx
-    cmp     dword [rel g_msr_ok], 0
-    je      .fail
+    test    ebx, ebx
+    jz      .fail
     pop     rbx
     clc
     ret
@@ -631,9 +632,10 @@ msr_wr_safe:
     mov     ecx, ebx
     wrmsr
     mov     dword [rel g_msr_probe], 0
+    mov     ebx, [rel g_msr_ok]
     mov     dword [rel g_msr_lock], 0
-    cmp     dword [rel g_msr_ok], 0
-    je      .fail
+    test    ebx, ebx
+    jz      .fail
     pop     rbx
     clc
     ret

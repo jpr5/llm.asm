@@ -216,7 +216,7 @@ KERNEL k_hc_norm4
 .hcn_gen_lp:
     S_ISETP_U32_R       CMP_GE, P0, R15, R10, CTRL_YLD(13)
     S_BRA               .hcn_done, PRED_P0, CTRL_ALU(5)
-    S_IMAD_WIDE_U32_I   R32, R15, 4, R4, CTRL_WAIT(WB120(8), 1) ; SM120: STG read R16/R36 (3.7)
+    S_IMAD_WIDE_U32_I   R32, R15, 4, R4, CTRL_WAIT(8, 1) ; last trip's STG read R16/R36
     S_IMAD_WIDE_U32_I   R34, R15, 4, R6, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R36, R15, 4, R8, CTRL_ALU(6)
     S_LDG_E_128         R16, R32, 0, CTRL_WR(1, 1)
@@ -230,7 +230,7 @@ KERNEL k_hc_norm4
     S_FMUL_R            R17, R17, R25, CTRL_ALU(1)
     S_FMUL_R            R18, R18, R26, CTRL_ALU(1)
     S_FMUL_R            R19, R19, R27, CTRL_ALU(4)
-    S_STG_E_128         R36, 0, R16, CTRL_RD(RB120(3), 6)
+    S_STG_E_128         R36, 0, R16, CTRL_RD(3, 6)
     S_BRA               .hcn_gen_lp, PRED_PT, CTRL_ALU(5)
 .hcn_done:
     FINISH
@@ -468,7 +468,7 @@ KERNEL k_ple_gate_bcast
     S_LOP3_I            R26, R13, 0x80000000, LOP3_AND, CTRL_ALU(1) ; sign_bit
     S_LOP3_I            R27, R13, 0x7fffffff, LOP3_AND, CTRL_ALU(6) ; abs_s
     S_ISETP_U32_I       CMP_EQ, P2, R27, 0, CTRL_ALU(1)
-    S_MOV_I             R28, 0x358637bd, CTRL_ALU(4)    ; 1e-6f
+    S_MOV_I             R28, 0x358637bd, CTRL_ALU(PAD120(4, 1)) ; 1e-6f (SM120: FMNMX reads R28 5 cycles on, 3.2)
     S_FMAX_R            R28, R27, R28, CTRL_ALU(6)      ; clamped = max(|s|, 1e-6)
     S_MUFU              MUFU_RSQ, R29, R28, CTRL_WR(0, 4)
     S_FMUL_R            R28, R28, R29, CTRL_WAIT(1, 6)  ; sqrt(clamped)
@@ -486,7 +486,7 @@ KERNEL k_ple_gate_bcast
 .pg_wr_lp:
     S_ISETP_U32_R       CMP_GE, P0, R15, R10, CTRL_YLD(13)
     S_BRA               .pg_done, PRED_P0, CTRL_ALU(5)
-    S_IMAD_WIDE_U32_I   R32, R15, 4, R8,  CTRL_WAIT(WB120(8), 1) ; val (SM120: STG read R16/R34, 3.7)
+    S_IMAD_WIDE_U32_I   R32, R15, 4, R8,  CTRL_WAIT(8, 1) ; val (last trip's STG read R16/R34)
     S_IMAD_WIDE_U32_I   R34, R15, 4, R24, CTRL_ALU(6)   ; gated
     S_LDG_E_128         R16, R32, 0, CTRL_WR(1, 2)
     S_IADD3_I           R15, R15, 1024, RZ, CTRL_ALU(2)
@@ -494,7 +494,7 @@ KERNEL k_ple_gate_bcast
     S_FMUL_R            R17, R17, R28, CTRL_ALU(1)
     S_FMUL_R            R18, R18, R28, CTRL_ALU(1)
     S_FMUL_R            R19, R19, R28, CTRL_ALU(4)
-    S_STG_E_128         R34, 0, R16, CTRL_RD(RB120(3), 6)
+    S_STG_E_128         R34, 0, R16, CTRL_RD(3, 6)
     S_BRA               .pg_wr_lp, PRED_PT, CTRL_ALU(5)
 .pg_done:
     FINISH
@@ -694,6 +694,77 @@ KERNEL k_moe_gate_up_swiglu_iq4xs
     S_MOV_I             R29, F32_ZERO, CTRL_ALU(1)      ; acc_up
     S_MOV_I             R51, 0, CTRL_ALU(4)             ; k = 0
 
+%assign Q4_IQ_PIPELINE 0
+%ifdef SASS_SM120
+%ifdef PP_Q4_IQ
+    %assign Q4_IQ_PIPELINE 1
+%endif
+%endif
+%if Q4_IQ_PIPELINE
+    S_IADD3_I           R56, R48, 8, RZ, CTRL_ALU(1)    ; invariant qs lane offset
+    S_MOV_I             R15, 0x4b000000, CTRL_ALU(1)   ; exact scale conversion bias
+
+    ; Four slots per warp. Refill each slot for ib+4 after both FFMAs read x.
+    ; Each slot has its own LDG barrier (1..4); LDS uses 0 and 5.
+    %macro IQ4GU_LOAD 2
+        S_LDG_E         (57 + %1), R8,  (%2)*128, CTRL_WR(1 + %1, 2)
+        S_LDG_E_U8      (32 + %1), R52, (%2)*16,  CTRL_WR(1 + %1, 2)
+        S_LDG_E_U8      (36 + %1), R54, (%2)*16,  CTRL_WR(1 + %1, 2)
+    %endmacro
+
+.iq4gu_blk:
+    ; Keep the original 4-byte alignment. H0 is d; H1 holds scales_h.
+    S_LDG_E             R16, R4, 0, CTRL_WR(0, 2)
+    S_LDG_E             R17, R4, 4, CTRL_WR(0, 2)
+    S_LDG_E             R20, R6, 0, CTRL_WR(0, 2)
+    S_LDG_E             R21, R6, 4, CTRL_WR(0, 2)
+    S_IMAD_WIDE_U32_I   R52, R56, 1, R4, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R54, R56, 1, R6, CTRL_ALU(3)
+    %assign _j 0
+    %rep 4
+        IQ4GU_LOAD _j, _j
+        %assign _j _j+1
+    %endrep
+    S_F16_TO_F32_H0     R18, R16, CTRL_WAIT(1, 1)
+    S_F16_TO_F32_H0     R19, R20, CTRL_ALU(1)
+
+    %assign _ib 0
+    %rep 8
+        %assign _j (_ib & 3)
+        S_NOP               CTRL_WAIT(2 << _j, 1)       ; x and both qs for this slot
+        ; Interleave nibble addressing and scale extraction. Shift the packed
+        ; header's bits 16+2*ib directly into bits 4:5 of the mantissa.
+        S_SHF_R_U32_I       (32 + _j), (32 + _j), 4, CTRL_ALU(1), PRED_P1
+        S_SHF_R_U32_I       (36 + _j), (36 + _j), 4, CTRL_ALU(1), PRED_P1
+        S_SHF_R_U32_I       R10, R16, 12+2*_ib, CTRL_ALU(1)
+        S_SHF_R_U32_I       R11, R20, 12+2*_ib, CTRL_ALU(2)
+        S_LOP3_I            R23, (32 + _j), 15, LOP3_AND, CTRL_ALU(1)
+        S_LOP3_I            R24, (36 + _j), 15, LOP3_AND, CTRL_ALU(1)
+        S_SHF_R_U32_I       R12, R17, 4*_ib, CTRL_ALU(1)
+        S_SHF_R_U32_I       R13, R21, 4*_ib, CTRL_ALU(2)
+        S_SHL_I             R23, R23, 2, CTRL_ALU(1)
+        S_SHL_I             R24, R24, 2, CTRL_ALU(1)
+        S_LOP3_3I           R25, R12, 15, R15, LOP3_AB_OR_C, CTRL_ALU(1)
+        S_LOP3_3I           R26, R13, 15, R15, LOP3_AB_OR_C, CTRL_ALU(2)
+        S_LDS               R30, R23, 0, CTRL_WR(0, 2)
+        S_LDS               R31, R24, 0, CTRL_WR(5, 2)
+        S_LOP3_3I           R25, R10, 0x30, R25, LOP3_AB_OR_C, CTRL_ALU(1)
+        S_LOP3_3I           R26, R11, 0x30, R26, LOP3_AB_OR_C, CTRL_ALU(4)
+        S_FADD_I            R25, R25, 0xcb000020, CTRL_ALU(1)
+        S_FADD_I            R26, R26, 0xcb000020, CTRL_ALU(3)
+        S_FMUL_R            R25, R25, R18, CTRL_ALU(1)
+        S_FMUL_R            R26, R26, R19, CTRL_ALU(3)
+        S_FMUL_R            R30, R30, R25, CTRL_WAIT(1, 1)
+        S_FMUL_R            R31, R31, R26, CTRL_WAIT(32, 3)
+        S_FFMA_R            R28, R30, (57 + _j), R28, CTRL_ALU(1)
+        S_FFMA_R            R29, R31, (57 + _j), R29, CTRL_ALU(1)
+        %if _ib < 4
+            IQ4GU_LOAD _j, _ib+4
+        %endif
+        %assign _ib _ib+1
+    %endrep
+    %unmacro IQ4GU_LOAD 2
+%else
 .iq4gu_blk:
     ; Load headers of Gate (R4) and Up (R6) super-blocks (136 B each)
     S_LDG_E_U16         R16, R4, 0, CTRL_WR(0, 1)       ; g_d (fp16)
@@ -782,6 +853,8 @@ KERNEL k_moe_gate_up_swiglu_iq4xs
         %endrep
         %assign _half _half+1
     %endrep
+%endif
+%undef Q4_IQ_PIPELINE
 
     S_IMAD_WIDE_U32_I   R4, R49, 1, R4, CTRL_ALU(1)     ; +136
     S_IMAD_WIDE_U32_I   R6, R49, 1, R6, CTRL_ALU(1)     ; +136
@@ -812,6 +885,192 @@ KERNEL k_moe_gate_up_swiglu_iq4xs
     S_FMUL_R            R28, R28, R29, CTRL_ALU(6)
     S_STG_E             R40, 0, R28, CTRL_ALU(6)
     FINISH
+
+%ifdef SASS_SM120 ; launched only by the SM120 host path
+; ============================================================================
+; 8b. k_moe_gate_up_swiglu_iq4xs_pairs
+;    Same ABI, grid and block as k_moe_gate_up_swiglu_iq4xs, shmem = 0x900.
+;    There a lane takes one weight of every sub-block, so all 32 lanes decode the
+;    same eight scales. Here a lane takes eight weights of one sub-block: one
+;    scale, one 32-bit word of codes, four table reads. The table maps a byte of
+;    qs to the FP32 values of its two nibbles. The FP32 summation order differs.
+;    Two block buffers: while one is computed, the next one loads.
+; ============================================================================
+%define IQ4_BLOCK_BYTES 136
+%define IQ4_PAIRS 64            ; table offset, after the 16 code values
+; %1 = buffer (0, 1), %2 = block offset, %3 = read barrier, %4 = predicate
+%macro IQ4P_LOAD 4
+    S_LDG_E_64  (16+16*%1), R4,  (%2*IQ4_BLOCK_BYTES), CTRL_WR_RD_WAIT((2*%1), %3, 0, 1), %4
+    S_LDG_E_64  (18+16*%1), R6,  (%2*IQ4_BLOCK_BYTES), CTRL_WR_RD_WAIT((2*%1), %3, 0, 1), %4
+    S_LDG_E     (20+16*%1), R12, (%2*IQ4_BLOCK_BYTES), CTRL_WR_RD_WAIT((2*%1), %3, 0, 1), %4
+    S_LDG_E     (21+16*%1), R14, (%2*IQ4_BLOCK_BYTES), CTRL_WR_RD_WAIT((2*%1), %3, 0, 1), %4
+    S_LDG_E_128 (24+16*%1), R8,  (%2*1024),      CTRL_WR_RD_WAIT((2*%1+1), %3, 0, 1), %4
+    S_LDG_E_128 (28+16*%1), R8,  (%2*1024+64),   CTRL_WR_RD_WAIT((2*%1+1), %3, 0, 2), %4
+%endmacro
+; Add buffer %1 to R0 (gate) and R1 (up). Clobbers R22, R23, R38, R39, R48..63.
+%macro IQ4P_BLOCK 1
+    %assign _h (16+16*%1)
+    %assign _x (24+16*%1)
+    %assign _w 0
+    %rep 2
+        S_SHL_I         (48+8*_w), (_h+4+_w), 3, CTRL_WAIT((_w==0) << (2*%1), 1)
+        S_SHF_R_U32_I   (50+8*_w), (_h+4+_w), 5,  CTRL_ALU(1)
+        S_SHF_R_U32_I   (52+8*_w), (_h+4+_w), 13, CTRL_ALU(1)
+        S_SHF_R_U32_I   (54+8*_w), (_h+4+_w), 21, CTRL_ALU(1)
+        %assign _w _w+1
+    %endrep
+    ; Scale = d * (6-bit ls - 32)
+    S_SHF_R_U32_R       R22, _h,     R10, CTRL_ALU(1)
+    S_SHF_R_U32_R       R23, (_h+1), R11, CTRL_ALU(1)
+    S_SHF_R_U32_R       R38, (_h+2), R10, CTRL_ALU(1)
+    S_SHF_R_U32_R       R39, (_h+3), R11, CTRL_ALU(1)
+    %assign _i 0
+    %rep 8
+        S_LOP3_I        (48+2*_i), (48+2*_i), 0x7f8, LOP3_AND, CTRL_ALU(1)
+        %assign _i _i+1
+    %endrep
+    S_LOP3_I            R22, R22, 0x30, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R23, R23, 15,   LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R38, R38, 0x30, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R39, R39, 15,   LOP3_AND, CTRL_ALU(1)
+    %assign _i 0
+    %rep 8
+        S_LDS_64        (48+2*_i), (48+2*_i), IQ4_PAIRS, CTRL_WR(4, 1)
+        %assign _i _i+1
+    %endrep
+    S_LOP3_3I           R22, R22, 0x4b000000, R23, 0xfe, CTRL_ALU(1)
+    S_LOP3_3I           R38, R38, 0x4b000000, R39, 0xfe, CTRL_ALU(1)
+    S_F16_TO_F32_H0     _h, _h, CTRL_ALU(1)
+    S_F16_TO_F32_H0     (_h+2), (_h+2), CTRL_ALU(4)
+    S_FADD_I            R22, R22, 0xcb000020, CTRL_ALU(1)
+    S_FADD_I            R38, R38, 0xcb000020, CTRL_ALU(6)
+    S_FMUL_R            _h, _h, R22, CTRL_ALU(1)
+    S_FMUL_R            (_h+2), (_h+2), R38, CTRL_ALU(6)
+    S_FMUL_R            R22, R48, _x,     CTRL_WAIT(16 | (2 << (2*%1)), 1)
+    S_FMUL_R            R23, R49, (_x+4), CTRL_ALU(1)
+    S_FMUL_R            R38, R56, _x,     CTRL_ALU(1)
+    S_FMUL_R            R39, R57, (_x+4), CTRL_ALU(2)
+    %assign _i 1
+    %rep 3
+        S_FFMA_R        R22, (48+2*_i), (_x+_i),   R22, CTRL_ALU(1)
+        S_FFMA_R        R23, (49+2*_i), (_x+4+_i), R23, CTRL_ALU(1)
+        S_FFMA_R        R38, (56+2*_i), (_x+_i),   R38, CTRL_ALU(1)
+        S_FFMA_R        R39, (57+2*_i), (_x+4+_i), R39, CTRL_ALU(2+(_i==3)*3)
+        %assign _i _i+1
+    %endrep
+    S_FADD_R            R22, R22, R23, CTRL_ALU(1)
+    S_FADD_R            R38, R38, R39, CTRL_ALU(6)
+    S_FFMA_R            R0, R22, _h,     R0, CTRL_ALU(1)
+    S_FFMA_R            R1, R38, (_h+2), R1, CTRL_ALU(4)
+%endmacro
+
+KERNEL k_moe_gate_up_swiglu_iq4xs_pairs
+    S_S2R               R0,  SR_TID_X,   CTRL_WR(0, 1)
+    S_S2R               R1,  SR_CTAID_X, CTRL_WR(1, 1)
+    S_S2R               R2,  SR_CTAID_Y, CTRL_WR(2, 1)  ; rank
+    S_S2R               R3,  SR_CTAID_Z, CTRL_WR(3, 1)  ; tok
+    S_NOP               CTRL_WAIT(15, 1)
+    EMIT_INIT_IQ4NL_SMEM
+    ; Thread t fills the table's entries t and t + 128.
+    S_LOP3_I            R16, R0, 15, LOP3_AND, CTRL_ALU(1)
+    S_SHF_R_U32_I       R17, R0, 4, CTRL_ALU(6)
+    S_SHL_I             R16, R16, 2, CTRL_ALU(1)
+    S_SHL_I             R17, R17, 2, CTRL_ALU(1)
+    S_SHL_I             R22, R0, 3, CTRL_ALU(6)
+    S_LDS               R18, R16, 0,  CTRL_WR(0, 2)
+    S_LDS               R19, R17, 0,  CTRL_WR(0, 2)
+    S_LDS               R21, R17, 32, CTRL_WR(0, 2)
+    S_MOV_R             R20, R18, CTRL_WAIT(1, 6)
+    S_STS_64            R22, IQ4_PAIRS,        R18, CTRL_RD(RB120(5), 2)
+    S_STS_64            R22, (IQ4_PAIRS+1024), R20, CTRL_RD(RB120(5), 2)
+    S_BAR_SYNC          CTRL_WAIT(WB120(32), 6)
+
+    S_MOV_C0            R4,  0x160, CTRL_ALU(1)         ; w_gate_va
+    S_MOV_C0            R5,  0x164, CTRL_ALU(1)
+    S_MOV_C0            R6,  0x168, CTRL_ALU(1)         ; w_up_va
+    S_MOV_C0            R7,  0x16c, CTRL_ALU(1)
+    S_MOV_C0            R8,  0x170, CTRL_ALU(1)         ; x_va
+    S_MOV_C0            R9,  0x174, CTRL_ALU(1)
+    S_MOV_C0            R42, 0x180, CTRL_ALU(1)         ; ids_va
+    S_MOV_C0            R43, 0x184, CTRL_ALU(1)
+    S_MOV_C0            R44, 0x188, CTRL_ALU(1)         ; N
+    S_MOV_C0            R45, 0x18c, CTRL_ALU(1)         ; K
+    S_MOV_C0            R46, 0x190, CTRL_ALU(1)         ; row_stride
+    S_MOV_C0            R47, 0x194, CTRL_ALU(4)         ; topk
+    S_SHF_R_U32_I       R12, R0, 5, CTRL_ALU(1)
+    S_LOP3_I            R0, R0, 31, LOP3_AND, CTRL_ALU(6) ; lane
+    S_IMAD_I            R1, R1, 4, R12, CTRL_ALU(6)     ; row
+    S_ISETP_U32_R       CMP_GE, P0, R1, R44, CTRL_YLD(13)
+    S_EXIT              PRED_P0, CTRL_ALU(4)
+
+    S_IMAD_R            R13, R3, R47, R2, CTRL_ALU(6)   ; slot = tok*topk + rank
+    S_IMAD_WIDE_U32_I   R42, R13, 4, R42, CTRL_ALU(6)
+    S_LDG_E             R14, R42, 0, CTRL_WR(0, 1)      ; expert
+    S_IMAD_R            R2, R13, R44, R1, CTRL_ALU(1)   ; output index
+    S_SHF_R_U32_I       R16, R0, 2, CTRL_ALU(1)         ; sub-block
+    S_LOP3_I            R17, R0, 3, LOP3_AND, CTRL_ALU(6)
+    S_IMAD_I            R17, R17, 16, RZ, CTRL_ALU(1)
+    S_IMAD_R            R15, R3, R45, RZ, CTRL_ALU(6)
+    S_IMAD_I            R17, R16, 128, R17, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R8, R15, 4, R8, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R8, R17, 1, R8, CTRL_ALU(1)     ; lane's first x
+    S_SHL_I             R11, R16, 2, CTRL_ALU(1)        ; shift of the low scale bits
+    S_IMAD_R            R14, R14, R44, R1, CTRL_WAIT(1, 6)
+    S_IMAD_WIDE_U32_R   R4, R14, R46, R4, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_R   R6, R14, R46, R6, CTRL_ALU(1)
+    S_SHL_I             R10, R16, 1, CTRL_ALU(1)
+    S_SHL_I             R17, R0, 2, CTRL_ALU(6)
+    S_IADD3_I           R10, R10, 12, RZ, CTRL_ALU(1)   ; shift of the high scale bits
+    S_IADD3_I           R17, R17, 8, RZ, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R12, R17, 1, R4, CTRL_ALU(1)    ; lane's word of codes
+    S_IMAD_WIDE_U32_I   R14, R17, 1, R6, CTRL_ALU(1)
+    S_SHF_R_U32_I       R3, R45, 8, CTRL_ALU(1)         ; blocks left
+    S_ISETP_U32_I       CMP_NE, P3, R0, 0, CTRL_YLD(13)
+    S_MOV_I             R0, F32_ZERO, CTRL_ALU(1)       ; acc_gate
+    S_MOV_I             R1, F32_ZERO, CTRL_ALU(6)       ; acc_up
+    IQ4P_LOAD 0, 0, 7, PRED_PT
+.pair:
+    S_ISETP_U32_I       CMP_GT, P1, R3, 1, CTRL_ALU(1)
+    S_ISETP_U32_I       CMP_GT, P2, R3, 2, CTRL_YLD(13)
+    IQ4P_LOAD 1, 1, 7, PRED_P1
+    IQ4P_BLOCK 0
+    S_BRA               .sum, PRED_NP1, CTRL_ALU(5)
+    IQ4P_LOAD 0, 2, RB120(5), PRED_P2
+    IQ4P_BLOCK 1
+    S_BRA               .sum, PRED_NP2, CTRL_ALU(5)
+    ; Buffer 1 is consumed and the pending loads have read their pointers.
+    S_MOV_I             R22, 1, CTRL_WAIT(WB120(32), 6)
+    S_IMAD_WIDE_U32_I   R4,  R22, (2*IQ4_BLOCK_BYTES), R4,  CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R6,  R22, (2*IQ4_BLOCK_BYTES), R6,  CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R12, R22, (2*IQ4_BLOCK_BYTES), R12, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R14, R22, (2*IQ4_BLOCK_BYTES), R14, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R8,  R22, 2048, R8, CTRL_ALU(1)
+    S_IADD3_I           R3, R3, -2, RZ, CTRL_ALU(6)
+    S_BRA               .pair, PRED_PT, CTRL_ALU(5)
+
+.sum:
+    %assign _d 16
+    %rep 5
+        S_SHFL_BFLY     R20, R0, _d, CTRL_WR(0, 1)
+        S_SHFL_BFLY     R21, R1, _d, CTRL_WR(1, 4)
+        S_FADD_R        R0, R0, R20, CTRL_WAIT(1, 1)
+        S_FADD_R        R1, R1, R21, CTRL_WAIT(2, 6)
+        %assign _d (_d >> 1)
+    %endrep
+    S_EXIT              PRED_P3, CTRL_ALU(5)
+    S_MOV_C0            R4, 0x178, CTRL_WAIT(15, 1)          ; y_va
+    S_MOV_C0            R5, 0x17c, CTRL_ALU(1)
+    S_FMUL_I            R20, R0, F32_NEG_LOG2E, CTRL_ALU(6)
+    S_MUFU              MUFU_EX2, R20, R20, CTRL_WR(0, 4)
+    S_IMAD_WIDE_U32_I   R4, R2, 4, R4, CTRL_ALU(6)
+    S_FADD_I            R20, R20, F32_ONE, CTRL_WAIT(1, 6)
+    S_MUFU              MUFU_RCP, R20, R20, CTRL_WR(0, 4)
+    S_FMUL_R            R0, R0, R20, CTRL_WAIT(1, 6)
+    S_FMUL_R            R0, R0, R1, CTRL_ALU(6)
+    S_STG_E             R4, 0, R0, CTRL_ALU(6)
+    FINISH
+
+%endif
 
 ; ============================================================================
 ; 9. k_mtp_eh_combine
@@ -1189,7 +1448,7 @@ KERNEL %1
     S_LDG_E_U16         R16, R4,  0, CTRL_WR_RD_WAIT(1, 0, 0, 1)
     S_LDG_E_S8          R17, R6,  0, CTRL_WR_RD_WAIT(1, 0, 0, 1)
     S_LDG_E             R18, R8,  0, CTRL_WR_RD_WAIT(2, 0, 0, 1)
-    S_LDG_E             R19, R10, 0, CTRL_WR_RD_WAIT(2, 0, 0, 1)
+    S_LDG_E             R19, R10, 0, CTRL_WR_RD_WAIT(2, 0, 0, 1+(%2 != 4))
 %if %2 == 4
     S_LDG_E             R20, R12, 0, CTRL_WR_RD_WAIT(2, 0, 0, 1)
     S_LDG_E             R21, R14, 0, CTRL_WR_RD_WAIT(2, 0, 0, 2)
@@ -1339,7 +1598,9 @@ GEMV_Q8_BN k_gemv_q8_b2, 2
 ;     c0[0x160] u64 w_va, c0[0x168] u64 x_va, c0[0x170] u64 y_va
 ;     c0[0x178] u32 M, c0[0x17c] u32 K (mult of 256), c0[0x180] u32 row_stride, c0[0x184] u32 flags
 ; ============================================================================
-%macro GEMV_Q5K_BN 2
+; Third argument: Qwen4 one-token EH projection. The four inputs share
+; the first 2048 elements; c0[0x188] points at four 2048-wide hidden rows.
+%macro GEMV_Q5K_BN 2-3 0
 KERNEL %1
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
@@ -1386,11 +1647,21 @@ KERNEL %1
     S_SHL_I             R12, R12, 4, CTRL_ALU(6)
     S_IMAD_I            R5, R5, 256, R12, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R8, R5, 1, R8, CTRL_ALU(6)      ; x0
+%if %3
+    ; Keep the lane offset. R54:R55 takes over from x0 after block 7.
+    S_MOV_C0            R54, 0x188, CTRL_ALU(1)
+    S_MOV_C0            R55, 0x18c, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R54, R5, 1, R54, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R48, R28, 8192, R54, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R50, R28, 8192, R48, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R52, R28, 8192, R50, CTRL_ALU(2)
+%else
     S_SHL_I             R5, R3, 2, CTRL_ALU(6)          ; K * 4
     S_IMAD_WIDE_U32_I   R48, R5, 1, R8,  CTRL_ALU(6)    ; x1
 %if %2 == 4
     S_IMAD_WIDE_U32_I   R50, R5, 1, R48, CTRL_ALU(6)    ; x2
     S_IMAD_WIDE_U32_I   R52, R5, 1, R50, CTRL_ALU(2)    ; x3
+%endif
 %endif
 
     S_SHF_R_U32_I       R3, R3, 8, CTRL_ALU(1)          ; n_blocks = K / 256
@@ -1485,6 +1756,11 @@ KERNEL %1
     S_FFMA_R            R38, R58, R38, R59, CTRL_ALU(1)
     S_FFMA_R            R39, R58, R39, R59, CTRL_ALU(4)
 
+%if %3
+    ; R3 already counts the remaining blocks. P2 is the switch point.
+    S_ISETP_U32_I       CMP_EQ, P2, R3, 8, CTRL_ALU(1)
+    S_ISETP_U32_I       CMP_GE, P3, R3, 8, CTRL_ALU(1)
+%endif
     ; Token 0 dot product (wait bar 3 & 4 = mask 24)
     S_FFMA_R            R44, R32, R16, R44, CTRL_WAIT(24, 4)
     S_FFMA_R            R44, R33, R17, R44, CTRL_ALU(4)
@@ -1495,6 +1771,16 @@ KERNEL %1
     S_FFMA_R            R44, R38, R22, R44, CTRL_ALU(4)
     S_FFMA_R            R44, R39, R23, R44, CTRL_ALU(4)
 
+%if %3
+    ; All four lane accumulators are identical at the midpoint. Copy
+    ; before any hidden-state FFMA, preserving the original summation.
+    S_MOV_R             R8, R54, CTRL_ALU(1), PRED_P2
+    S_MOV_R             R9, R55, CTRL_ALU(1), PRED_P2
+    S_MOV_R             R45, R44, CTRL_ALU(1), PRED_P2
+    S_MOV_R             R46, R44, CTRL_ALU(1), PRED_P2
+    S_MOV_R             R47, R44, CTRL_ALU(1), PRED_P2
+    S_BRA               %%lp, PRED_P3, CTRL_ALU(5)
+%endif
     ; Token 1
     S_LDG_E_128         R16, R48, 0,   CTRL_WR_RD_WAIT(3, 0, 0, 1)
     S_LDG_E_128         R20, R48, 128, CTRL_WR_RD_WAIT(4, 0, 0, 2)
@@ -1600,6 +1886,11 @@ KERNEL %1
 
 GEMV_Q5K_BN k_gemv_q5k_b4, 4
 GEMV_Q5K_BN k_gemv_q5k_b2, 2
+%ifdef SASS_SM120
+%ifdef PP_Q4_MTP
+GEMV_Q5K_BN k_mtp_eh_q5k, 4, 1
+%endif
+%endif
 
 ; ============================================================================
 ; 16. k_gemv_q6k_b4

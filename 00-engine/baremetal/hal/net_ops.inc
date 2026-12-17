@@ -8,12 +8,15 @@
 
 ; PCI ID table entry layout (16 bytes per supported NIC SKU, 100% PIC-safe!):
 ;   +0  : dd pci_dev_vendor  ((device_id << 16) | vendor_id; 0 = end)
-;   +4  : dd bar_index       (firmware-assigned MMIO BAR)
+;   +4  : db bar_index       (firmware-assigned MMIO BAR)
+;   +5  : db flags           (NET_PCI_F_*), +6: dw 0
 ;   +8  : dd name_rel_off    (offset from net_pci_id_table to name zstr)
 ;   +12 : dd ops_rel_off     (offset from net_pci_id_table to driver vtable)
 %define NET_PCI_ENTRY_SIZE  16
 %define NET_PCI_DEV_VENDOR  0
 %define NET_PCI_BAR         4
+%define NET_PCI_FLAGS       5
+%define NET_PCI_F_PCH       1           ; Intel PCH LAN (I219): e1000_pch_bringup
 %define NET_PCI_NAME_OFF    8
 
 %define NET_PCI_OPS_OFF     12
@@ -61,7 +64,9 @@ net_init:
     mov eax,[rdi+4]
     mov [net_pci_id],eax
     call net_match_pci_id
-    mov ecx,[rax+NET_PCI_BAR]
+    movzx ecx,byte [rax+NET_PCI_BAR]
+    movzx edx,byte [rax+NET_PCI_FLAGS]
+    mov [net_pci_flags],dl
     lea rdx,[pci_list]
     mov rsi,rdi
     sub rsi,rdx

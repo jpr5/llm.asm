@@ -105,10 +105,13 @@ extern tp_deltanet
 %endif
 %endif
 %if PREFILL_BATCHED
-extern quantize_x_q8_0_to
+extern quantize_x_q8_0_to_xs
 extern q8b_xq
 extern q8b_xs
 extern q8b_xc
+%if !AVX1
+extern q8b_xsum
+%endif
 extern q8b_n
 extern q8b_out_stride
 %endif
@@ -138,6 +141,57 @@ global g_kv_free_blocks
 %if FAST_Q8
 global gqa_attn_range
 %endif
+
+; rdi = token ID, destination in rsi or supplied as an operand.
+%macro EMBED_TOKEN 0-1
+    mov     rax, [rbx + CTX_DIM]
+    mov     rdx, rax
+%ifdef Q1_CPU
+    mov     ecx, [rbx + CTX_Q1_TYPE]
+    test    ecx, ecx
+    jnz     %%emb_q1_stride
+%endif
+    mov     ecx, [rbx + CTX_SCALE_SHIFT]
+    shr     rdx, cl
+%ifndef QWEN35
+    mov     ecx, [rbx + CTX_Q4_EMBED]
+    mov     r8, rax
+    shr     r8, cl
+    add     rdx, r8
+%else
+    add     rdx, rax
+%endif
+%ifdef Q1_CPU
+    jmp     %%emb_ptr
+%%emb_q1_stride:
+    Q1_ROW_BYTES rdx
+%%emb_ptr:
+%endif
+    imul    rdi, rdx
+    add     rdi, [rbx + CTX_EMB_PTR]
+%if %0
+    mov     rsi, %1
+%endif
+    mov     rdx, rax                    ; dim
+%ifdef Q1_CPU
+    cmp     ecx, WTYPE_Q1_0
+    jne     %%emb_split
+    call    dequant_row_q1_0
+    jmp     %%emb_done
+%%emb_split:
+%endif
+%ifndef QWEN35
+%if Q4_CPU
+    test    ecx, ecx
+    jz      %%emb_q8
+    call    dequant_row_q4_0
+    jmp     %%emb_done
+%%emb_q8:
+%endif
+%endif
+    call    dequant_row_q8_0
+%%emb_done:
+%endmacro
 
 ; Select the weight type of the next layer matmul before waking workers.
 %macro SET_WTYPE 1
@@ -864,7 +918,7 @@ model_init:
     ; allocation; on failure CTX_BB_X stays 0 and prefill runs per token.
     mov     qword [rbx + CTX_BB_X], 0
 %ifdef Q1_CPU
-    cmp     dword [rbx + CTX_Q1_TYPE], 0  ; batched matmul only consumes Q8_0
+    cmp     dword [rbx + CTX_Q1_TYPE], 0  ; no batched Q1_0 kernel
     jne     .bb_skip
 %endif
     mov     rdi, [rbx + CTX_DIM]
@@ -1448,6 +1502,10 @@ model_check:
     lea     rax, [rel me_range]
 %else
     lea     rax, [rel me_range]
+    test    qword [rdi + HDR_OFF_LAYERS], 63
+    jnz     .mc_ret
+    test    qword [rdi + HDR_LAYER_STRIDE], 63
+    jnz     .mc_ret
     xor     esi, esi
     mov     rdx, [rdi + HDR_OFF_LAYERS]
     call    .mc_in                      ; rcx = size - off_layers
@@ -1481,13 +1539,32 @@ model_check:
     mov     r15, rcx                    ; .mc_in bound = size - off_tokenizer
     lea     r12, [rdi + rdx]            ; tok_base
     lea     rax, [rel me_tok]
+    mov     ebx, [rdi + HDR_VOCAB_SIZE]
     mov     esi, TOK_B2T_BYTES
     mov     rdx, [r12 + TOKH_OFF_B2T]
     call    .mc_in
+    lea     r13, [r12 + rdx]            ; byte_to_tok[256]
+    xor     esi, esi
+.mc_b2t:
+    cmp     [r13 + rsi*4], ebx
+    jae     .mc_ret
+    inc     esi
+    cmp     esi, 256
+    jb      .mc_b2t
     mov     esi, TOK_HT_BYTES
     mov     rdx, [r12 + TOKH_OFF_HT]
     call    .mc_in
-    mov     ebx, [rdi + HDR_VOCAB_SIZE]
+    lea     r13, [r12 + rdx]            ; merge hash table
+    mov     esi, MODEL_HT_MASK + 1
+.mc_ht:
+    cmp     dword [r13 + HT_RANK], HT_EMPTY_RANK
+    je      .mc_ht_next
+    cmp     [r13 + HT_MERGED], ebx
+    jae     .mc_ret
+.mc_ht_next:
+    add     r13, 16
+    dec     esi
+    jnz     .mc_ht
     lea     rsi, [rbx*4 + 4]            ; uint32 tok_offsets[vocab + 1]
     mov     rdx, [r12 + TOKH_OFF_OFFSETS]
     call    .mc_in
@@ -1923,51 +2000,7 @@ transformer_forward:
     mov     [rsp + 116], eax
 
     ; 1. Embedding lookup: dequantize row token_id of embed_tokens into buf_x
-    mov     rax, [rbx + CTX_DIM]
-    mov     rdx, rax
-%ifdef Q1_CPU
-    mov     ecx, [rbx + CTX_Q1_TYPE]
-    test    ecx, ecx
-    jnz     .emb_q1_stride
-%endif
-    mov     ecx, [rbx + CTX_SCALE_SHIFT]
-    shr     rdx, cl
-%ifndef QWEN35
-    mov     ecx, [rbx + CTX_Q4_EMBED]
-    mov     r8, rax
-    shr     r8, cl
-    add     rdx, r8
-%else
-    add     rdx, rax
-%endif
-%ifdef Q1_CPU
-    jmp     .emb_ptr
-.emb_q1_stride:
-    Q1_ROW_BYTES rdx
-.emb_ptr:
-%endif
-    imul    rdi, rdx
-    add     rdi, [rbx + CTX_EMB_PTR]
-    mov     rsi, [rbx + CTX_BUF_X]
-    mov     rdx, rax                    ; dim
-%ifdef Q1_CPU
-    cmp     ecx, WTYPE_Q1_0
-    jne     .emb_split
-    call    dequant_row_q1_0
-    jmp     .emb_done
-.emb_split:
-%endif
-%ifndef QWEN35
-%if Q4_CPU
-    test    ecx, ecx
-    jz      .emb_q8
-    call    dequant_row_q4_0
-    jmp     .emb_done
-.emb_q8:
-%endif
-%endif
-    call    dequant_row_q8_0
-.emb_done:
+    EMBED_TOKEN [rbx + CTX_BUF_X]
 %ifdef QWEN35
     TAP_CALL -1
 %endif
@@ -2533,8 +2566,8 @@ rope_heads:
 ; logits of the last one. Uses transformer_forward_batch in chunks of
 ; g_prefill_batch tokens (bit-identical to the per-token path), or the
 ; per-token transformer_forward when batching is off (g_prefill_batch == 1),
-; unsupported (FAST_Q8=0, SSE2=1, QWEN35, Q4 or Q1 weights: the batched matmul is
-; Q8_0-only) or its buffers are missing. Every K fits: PREFILL_MAX_K =
+; unsupported (FAST_Q8=0, SSE2=1, QWEN35, Q1_0, AVX1 with Q4_0 / Q4_K)
+; or its buffers are missing. Every K fits: PREFILL_MAX_K =
 ; MODEL_MAX_K, which model_init enforces (me_maxk).
 ; ----------------------------------------------------------------------------
 transformer_prefill:
@@ -2560,10 +2593,12 @@ transformer_prefill:
     jb      .per_token
     cmp     qword [rbx + CTX_BB_X], 0
     je      .per_token
+%if AVX1
     cmp     dword [rbx + CTX_Q4_LAYERS], 0  ; Q4_0 / Q4_K projections (.asmbin v4)
     jne     .per_token
     cmp     dword [rbx + CTX_Q4_EMBED], 0   ; Q4_0 embedding / LM head
     jne     .per_token
+%endif
 
 .chunk_lp:
     test    r13, r13
@@ -2651,7 +2686,12 @@ bb_matmul:
     lea     r8, [rcx + rax]             ; its block code sums (VNNI kernel)
     lea     rax, [rel q8b_xs]
     add     rcx, rax
-    call    quantize_x_q8_0_to
+%if !AVX1
+    imul    r9, rbx, Q8B_XS_STRIDE
+    lea     rax, [rel q8b_xsum]
+    add     r9, rax                     ; its xs * code sums (Q4_K weights)
+%endif
+    call    quantize_x_q8_0_to_xs
     inc     rbx
     jmp     .q_lp
 .q_done:
@@ -2749,6 +2789,7 @@ transformer_forward_batch:
     jae     .emb_done
     mov     rax, [rsp + 128]
     mov     edi, [rax + r12 * 4]        ; token id
+%if AVX1
     mov     rax, [rbx + CTX_DIM]
     mov     ecx, [rbx + CTX_SCALE_SHIFT]
     mov     rdx, rax
@@ -2756,11 +2797,16 @@ transformer_forward_batch:
     add     rdx, rax                    ; emb_row_stride
     imul    rdi, rdx
     add     rdi, [rbx + CTX_EMB_PTR]
+%endif
     mov     rsi, r12
     imul    rsi, [rsp + 152]
     add     rsi, [rbx + CTX_BB_X]
+%if AVX1
     mov     rdx, rax
     call    dequant_row_q8_0
+%else
+    EMBED_TOKEN
+%endif
 
     mov     rdi, r12
     imul    rdi, [rsp + 184]
@@ -2807,6 +2853,9 @@ transformer_forward_batch:
 .n1_done:
 
     ; 2b. Fused Q|K|V for all tokens: BQKV[b] = Wqkv @ BXB[b]
+%if !AVX1
+    SET_WTYPE Q4C_QKV
+%endif
     mov     rdi, [rsp + 56]
     mov     rsi, [rbx + CTX_BB_XB]
     mov     rdx, [rsp + 152]
@@ -2960,6 +3009,9 @@ transformer_forward_batch:
     mov     [rbx + CTX_BUF_ATT_OUT], rax
 
     ; 2d. Output projection BXB[b] = Wo @ BATT[b]; BX[b] += BXB[b]
+%if !AVX1
+    SET_WTYPE Q4C_O
+%endif
     mov     rdi, [rsp + 80]
     mov     rsi, [rbx + CTX_BB_ATT]
     mov     rdx, [rsp + 168]
@@ -2989,6 +3041,9 @@ transformer_forward_batch:
 .n2_done:
 
     ; 2f. Fused gate|up: BGU[b] = Wgu @ BXB[b]; SwiGLU in place per token
+%if !AVX1
+    SET_WTYPE Q4C_GU
+%endif
     mov     rdi, [rsp + 88]
     mov     rsi, [rbx + CTX_BB_XB]
     mov     rdx, [rsp + 152]
@@ -3016,6 +3071,9 @@ transformer_forward_batch:
 .silu_done:
 
     ; 2g. Down projection BXB[b] = Wdown @ gate_b; BX[b] += BXB[b]
+%if !AVX1
+    SET_WTYPE Q4C_DOWN
+%endif
     mov     rdi, [rsp + 104]
     mov     rsi, [rbx + CTX_BB_GU]
     mov     rdx, [rsp + 176]
@@ -3033,7 +3091,7 @@ transformer_forward_batch:
     cmp     qword [rsp + 8], 0
     je      .done
 
-    ; 3. Last token only: BX[B-1] -> CTX_BUF_X, final RMSNorm + tied LM head
+    ; 3. Last token only: BX[B-1] -> CTX_BUF_X, final RMSNorm + LM head
     mov     rsi, [rsp + 136]
     dec     rsi
     imul    rsi, [rsp + 152]
@@ -3049,6 +3107,10 @@ transformer_forward_batch:
     vmovss  xmm0, [rbx + CTX_RMS_EPS]
     call    rmsnorm_avx2
 
+%if !AVX1
+    mov     edi, [rbx + CTX_Q4_EMBED]
+    call    matmul_set_wq4
+%endif
     mov     rdi, [rbx + CTX_LMHEAD_PTR] ; lm_head (== embed when tied)
     mov     rsi, [rbx + CTX_BUF_X]
     mov     rdx, [rbx + CTX_BUF_LOGITS]

@@ -1193,7 +1193,7 @@ k_matvec_q4_k_indexed:
     S_LDS               R23, RZ, 12, CTRL_WR(3, 4)
     S_MOV_C0            R6,  0x160, CTRL_WAIT(WB120(1), 1)
     S_MOV_C0            R7,  0x164, CTRL_ALU(1)
-    S_MOV_C0            R14, 0x184, CTRL_WAIT(WB120(4), 1) ; SM120: index LDG R14 (bar 2) may be pending
+    S_MOV_C0            R14, 0x184, CTRL_WAIT(4, 1)         ; wait on scoreboard 2: index LDG R14 may be pending on SM86 idle warps
     S_MOV_C0            R16, 0x190, CTRL_ALU(1)
     S_MOV_C0            R17, 0x194, CTRL_ALU(1)
     S_MOV_C0            R18, 0x198, CTRL_ALU(4)
@@ -1309,7 +1309,7 @@ k_matvec_q6_k_indexed:
     S_LDS               R23, RZ, 12, CTRL_WR(3, 4)
     S_MOV_C0            R6,  0x160, CTRL_ALU(1)
     S_MOV_C0            R7,  0x164, CTRL_ALU(1)
-    S_MOV_C0            R14, 0x184, CTRL_WAIT(WB120(4), 1) ; SM120: index LDG R14 (bar 2) may be pending
+    S_MOV_C0            R14, 0x184, CTRL_WAIT(4, 1)         ; wait on scoreboard 2: index LDG R14 may be pending on SM86 idle warps
     S_MOV_C0            R16, 0x190, CTRL_ALU(1)
     S_MOV_C0            R17, 0x194, CTRL_ALU(1)
     S_MOV_C0            R18, 0x198, CTRL_ALU(4)

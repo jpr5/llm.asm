@@ -1,11 +1,35 @@
 /* Linux AArch64 syscall numbers, .asmbin fields and local context. */
 
+    .ifdef DARWIN
+/* Darwin arm64 BSD trap numbers from the macOS SDK. fstat64 writes
+ * 144 bytes, within model_init's 160-byte stat buffer. */
+.equ SYS_write,             4
+.equ SYS_close,             6
+.equ SYS_fstat,             339
+.equ SYS_mmap,              197
+.equ SYS_munmap,            73
+.equ SYS_exit,              1
+.equ SYS_open,              5
+    .ifdef THREADS
+.equ MAX_THREADS,           16
+    .endif
+.equ PROT_READ,             1
+.equ PROT_RW,               3
+.equ MAP_PRIVATE,           2
+.equ MAP_PRIV_ANON,         0x1002
+.equ STAT_ST_SIZE,          96
+    .else
 .equ SYS_write,             64
 .equ SYS_close,             57
 .equ SYS_fstat,             80
 .equ SYS_mmap,              222
 .equ SYS_munmap,            215
+    .ifdef THREADS
+.equ MAX_THREADS,           16
+.equ SYS_exit,              94         /* exit_group */
+    .else
 .equ SYS_exit,              93
+    .endif
 .equ SYS_openat,            56
 
 .equ PROT_READ,             1
@@ -14,12 +38,22 @@
 .equ MAP_PRIV_ANON,         0x22
 .equ STAT_ST_SIZE,          48
 
+    .endif
+
 .equ ASMBIN_MAGIC,          0x4C4D5341
 .equ ASMBIN_VERSION,        1
 .equ ASMBIN_VERSION_V2,     2
 .equ HDR_FLAG_TIED_EMB,     1
 .equ HDR_FLAG_QK_NORM,      2
 .equ HDR_FLAG_FP16_SCALES,  4
+
+    .ifdef Q4
+.equ ASMBIN_VERSION_V4,     4
+.equ HDR_FLAG_Q4_LAYERS,    8
+.equ HDR_FLAG_Q4_EMBED,     16
+.equ HDR_Q4_MASK,           120
+.equ CTX_Q4_MASK,           344
+    .endif
 
 .equ HDR_MAGIC,             0
 .equ HDR_VERSION,           4
@@ -102,4 +136,8 @@
 .equ CTX_BUF_V_CACHE,       328
 .equ CTX_FP16_SCALES,       368
 .equ CTX_SCALE_SHIFT,       372
+    .ifdef PREFILL
+.equ PREFILL_WIDTH,         4
+.equ CTX_LANE_STRIDE,       336
+    .endif
 .equ CTX_SIZE,              384

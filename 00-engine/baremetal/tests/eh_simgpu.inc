@@ -364,6 +364,14 @@ sim_pcas:
     shl rax,8
     mov r12d,8192
 .q:
+    mov rdx,0x2000000000                ; EH_VRAM_VA
+    cmp rax,rdx
+    jb .q_sys
+    inc dword [sim_vram_qmds]
+    jmp .q_walk
+.q_sys:
+    inc dword [sim_sys_qmds]
+.q_walk:
     call sim_va
     test rax,rax
     jz .out
@@ -377,6 +385,42 @@ sim_pcas:
     mov eax,[rbx+36]
     test eax,(1 << 4) | (1 << 20)
     jnz .bad
+    ; Verify PROGRAM_ADDRESS (v05 bit 1024 = byte 128, 45 bits << 4) walks MMU v3
+    mov rax,[rbx+128]
+    mov rdx,0x1fffffffffff
+    and rax,rdx
+    shl rax,4
+    mov rdx,0x2000000000
+    cmp rax,rdx
+    jb .p_sys
+    inc dword [sim_vram_progs]
+    jmp .p_walk
+.p_sys:
+    inc dword [sim_sys_progs]
+.p_walk:
+    call sim_va
+    test rax,rax
+    jz .out
+    ; Verify CONSTANT_BUFFER_ADDR(0) when VALID(0) set (bit 1856 = byte 232 bit 0; bit 1344 = byte 168, 43 bits << 6)
+    test byte [rbx+232],1
+    jz .no_cb0
+    mov rax,[rbx+168]
+    mov rdx,0x7ffffffffff
+    and rax,rdx
+    shl rax,6
+    mov rdx,0x2000000000
+    cmp rax,rdx
+    jb .c_sys
+    inc dword [sim_vram_cbufs]
+    jmp .c_walk
+.c_sys:
+    inc dword [sim_sys_cbufs]
+.c_walk:
+    call sim_va
+    test rax,rax
+    jz .out
+.no_cb0:
+    mov eax,[rbx+36]
     test eax,1
     jz .r1
     mov rax,[rbx+60]
@@ -746,6 +790,12 @@ sim_subch: resd 1
 sim_memops: resd 2
 sim_obj: resd 8
 sim_qmds: resd 1
+sim_vram_qmds: resd 1
+sim_vram_cbufs: resd 1
+sim_vram_progs: resd 1
+sim_sys_qmds: resd 1
+sim_sys_cbufs: resd 1
+sim_sys_progs: resd 1
 sim_inval: resb 2
 sim_dead: resb 2
 alignb 16

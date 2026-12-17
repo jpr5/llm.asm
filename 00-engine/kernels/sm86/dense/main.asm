@@ -3,7 +3,7 @@
 ;            Zero libc. Zero libcuda.so. Zero nvcc. Zero ptxas.
 ;
 ; Usage:
-;   ./asm-llm-gpu -m model-fp16s.asmbin [-p "prompt"] [-n 64] [--gpu 0]
+;   ./asm-llm-gpu -m model-fp16s.asmbin [-p "prompt" | -f prompt.txt] [-n 64] [--gpu 0]
 ;                 [--max-seq 2048] [--raw] [--think] [--tokens]
 ; ============================================================================
 
@@ -18,7 +18,7 @@ default rel
 
 %include "constants.inc"
 
-extern sys_mmap_anon, sys_munmap
+extern sys_mmap_anon, sys_munmap, sys_fstat, sys_close
 extern gg_im_end, gg_newline, str_len
 extern kv_fp16
 %ifdef SASS_SM120
@@ -64,6 +64,7 @@ opt_half: db "--kv-fp16",0
 opt_full: db "--kv-fp32",0
 opt_m:          db "-m", 0
 opt_p:          db "-p", 0
+opt_f:          db "-f", 0
 opt_n:          db "-n", 0
 opt_gpu:        db "--gpu", 0
 opt_maxseq:     db "--max-seq", 0
@@ -77,14 +78,30 @@ opt_help2:      db "--help", 0
 
 def_prompt:     db "Explain in 2 short sentences what x86-64 assembly is.", 0
 
-%ifdef RDNA2
-msg_usage: db "Usage: asm-llm-rdna2 -m MODEL.gguf [-p TEXT] [-n N] [--gpu N] [--max-seq N]",10
+%ifdef GFX1201
+msg_usage: db "Usage: asm-llm-rdna4 -m MODEL.gguf [-p TEXT | -f FILE] [-n N] [--gpu N] [--max-seq N]",10
+%elifdef QWEN4
+msg_usage: db "Usage: asm-llm-qwen4 -m MODEL.gguf [-p TEXT | -f FILE] [-n N] [--gpu N] [--max-seq N]",10
+%elifdef GFX1100
+msg_usage: db "Usage: asm-llm-rdna3 -m MODEL.gguf [-p TEXT | -f FILE] [-n N] [--gpu N] [--max-seq N]",10
+%elifdef RDNA2
+msg_usage: db "Usage: asm-llm-rdna2 -m MODEL.gguf [-p TEXT | -f FILE] [-n N] [--gpu N] [--max-seq N]",10
 %else
-msg_usage: db "Usage: asm-llm-gpu -m MODEL.gguf|MODEL.asmbin [-p TEXT] [-n N] [--gpu N] [--max-seq N]",10
+msg_usage: db "Usage: asm-llm-gpu -m MODEL.gguf|MODEL.asmbin [-p TEXT | -f FILE] [-n N] [--gpu N] [--max-seq N]",10
 %endif
+%ifdef GFX1201
+           db "       [--chat] [--raw] [--think] [--tokens] [--bench-pp N] [--bench-tg N]",10,0
+%else
            db "       [--chat] [--raw] [--think] [--tokens] [--kv-fp16|--kv-fp32] [--pp-serial] [--bench-pp N] [--bench-tg N]",10
            db "       [--temp T] [--top-k K] [--top-p P] [--seed S] [--repeat-penalty R]",10,0
-%ifdef RDNA2
+%endif
+%ifdef GFX1201
+msg_banner:     db "=== llm.asm: Pure x86-64 NASM + Hand-Assembled AMD RDNA4 (gfx1201) ===", 10
+                db "    Zero ROCm | Zero libc | Zero LLVM at build time | Direct amdkfd AQL queue", 10, 0
+%elifdef GFX1100
+msg_banner:     db "=== llm.asm: Pure x86-64 NASM + Hand-Assembled AMD RDNA3 (gfx1100) ===", 10
+                db "    Zero ROCm | Zero libc | Zero LLVM at build time | Direct amdkfd AQL queue", 10, 0
+%elifdef RDNA2
 msg_banner:     db "=== llm.asm: Pure x86-64 NASM + Hand-Assembled AMD RDNA2 (gfx1032) ===", 10
                 db "    Zero ROCm | Zero libc | Zero LLVM at build time | Direct amdkfd AQL queue", 10, 0
 %else
@@ -92,13 +109,26 @@ msg_banner:     db "=== llm.asm Phase 07: Pure x86-64 NASM + Hand-Assembled Ampe
                 db "    Zero libcuda.so | Zero libc | Zero nvcc/ptxas | Direct NVRM+GPFIFO+QMDv03_00", 10, 0
 %endif
 msg_load_ok:    db "[OK] Loaded model into VRAM + baked ", 0
+%ifdef GFX1201
+msg_load_qmds:  db "-packet AQL graph (", 0
+%else
 msg_load_qmds:  db "-QMD chained GPU graph (", 0
+%endif
 msg_ms_end:     db " ms)", 10, 0
 msg_load_err:   db "[FAIL] gpu_model_init failed: err=", 0
+msg_file_err:   db "[FAIL] Cannot read prompt file: ", 0
+%ifdef GFX1201
+msg_rm_err:     db " kfdStep=", 0
+%else
 msg_rm_err:     db " rmStatus=", 0
+%endif
 msg_prompt_tok: db "[..] Prompt tokens: ", 0
 msg_sep:        db 10, "--- Output ---", 10, 0
-%ifdef RDNA2
+%ifdef GFX1201
+msg_stats1:     db 10, "--- Perf (RDNA4 gfx1201, hand-assembled, 0 ROCm) ---", 10, "Prefill: ", 0
+%elifdef GFX1100
+msg_stats1:     db 10, "--- Perf (RDNA3 gfx1100, hand-assembled, 0 ROCm) ---", 10, "Prefill: ", 0
+%elifdef RDNA2
 msg_stats1:     db 10, "--- Perf (RDNA2 gfx1032, hand-assembled, 0 ROCm) ---", 10, "Prefill: ", 0
 %else
 msg_stats1:     db 10, "--- Perf (RTX 3090, pure SM86 SASS, 0 libcuda) ---", 10, "Prefill: ", 0
@@ -239,6 +269,12 @@ _start:
     jnz     .set_p
 
     mov     rdi, r14
+    lea     rsi, [rel opt_f]
+    call    str_eq
+    test    eax, eax
+    jnz     .set_f
+
+    mov     rdi, r14
     lea     rsi, [rel opt_n]
     call    str_eq
     test    eax, eax
@@ -329,6 +365,18 @@ _start:
     inc     rbx
     jmp     .arg_lp
 
+.set_f:                                 ; -f FILE: prompt from a regular file (argv caps one string at 128 KiB)
+    inc     rbx
+    cmp     rbx, r12
+    jae     .show_usage
+    mov     rdi, [r13 + rbx*8]
+    call    load_text_file
+    test    rax, rax
+    jz      .file_err
+    mov     [rel cfg_prompt], rax
+    inc     rbx
+    jmp     .arg_lp
+
 .set_n:
     inc     rbx
     cmp     rbx, r12
@@ -344,7 +392,13 @@ _start:
     cmp     rbx, r12
     jae     .show_usage
     mov     rdi, [r13 + rbx*8]
+%ifdef GFX1201
+    extern  kfd_parse_gpu
+    call    kfd_parse_gpu
+    jc      .show_usage
+%else
     call    parse_u64
+%endif
     mov     [rel cfg_gpu_idx], rax
     inc     rbx
     jmp     .arg_lp
@@ -392,6 +446,19 @@ _start:
     mov     [rel cfg_bench_pp], rax
     inc     rbx
     jmp     .arg_lp
+
+.file_err:
+    mov     edi, 2
+    lea     rsi, [rel msg_file_err]
+    call    write_cstr
+    mov     edi, 2
+    mov     rsi, [r13 + rbx*8]
+    call    write_cstr
+    mov     edi, 2
+    lea     rsi, [rel msg_nl]
+    call    write_cstr
+    mov     edi, 1
+    call    sys_exit_group
 
 .show_usage:
     mov     edi, 2
@@ -969,5 +1036,6 @@ _start:
     xor     edi, edi
     call    sys_exit_group
 
+%include "prompt_file.inc"
 %include "chat_io.inc"
 %include "serve_abi.inc"

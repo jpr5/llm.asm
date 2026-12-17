@@ -42,6 +42,8 @@ from gen_synth_model import (FIXED_IDS, Q35_VOCABS, SPECIALS, SPECIALS35, TOK_EN
 
 SHAPES = {
     # dim, hidden, layers, heads, kv_heads, head_dim
+    # All Q4_0 groups fit, including a 128 + 64 weight down-projection row.
+    "q4test": dict(dim=64, hidden=192, layers=2, heads=4, kv_heads=2, head_dim=32),
     "tiny": dict(dim=64, hidden=96, layers=2, heads=4, kv_heads=2, head_dim=32),
     "k256": dict(dim=256, hidden=512, layers=2, heads=4, kv_heads=2, head_dim=64),   # every K a multiple of 256 (Q4_K)
     # Qwen3-0.6B attention geometry with a small embedding and MLP for CPU tests.

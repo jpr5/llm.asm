@@ -2,7 +2,7 @@
 
 The GPU kernels for `TARGET=nvidia-gk210`, the Tesla K80.
 
-**Status:** one smoke kernel and five inference kernels in a CPU-verifiable
+**Status:** one smoke kernel and eight inference kernels in a CPU-verifiable
 pack. There is no driver or host inference path for GK210 here, and this pack
 has not run on a physical K80.
 
@@ -13,6 +13,14 @@ has not run on a physical K80.
 | `k_rmsnorm` | RMS normalization of one FP32 vector |
 | `k_matvec_q8_0` | Q8_0 weights times an FP32 vector |
 | `k_argmax_p1`, `k_argmax_p2` | Per-block argmax and the final reduction |
+| `k_matvec_swiglu_q8_0` | `silu(W_gate x) * (W_up x)`, Q8_0 gate and up weights, one warp per row |
+| `k_matvec_q8_0_4w` | Q8_0 weights times an FP32 vector, four warps per row, `K % 1024 == 0` |
+| `k_fused_qk_rope_gqa` | One decode step of attention, head_dim 128: optional Q/K RMSNorm, NeoX RoPE, the KV-cache write at `pos`, and GQA attention over an FP32 cache, without bias |
+
+The inference kernels take the same parameters, in the same order, as their
+SM86 counterparts, from `c[0x0][0x140]`. `k_matvec_swiglu_q8_0` has a `u32` at
+`0x164` that it does not read, so that `w_up` stays at the SM86 kernel's offset.
+The mat-vec kernels accept `K = 0` and then read no weights or inputs.
 
 | File | What it is |
 | --- | --- |
@@ -40,19 +48,27 @@ the default target.
 
 - `make test` requires:
   - `k_smoke` to equal [`hello_sm37.sass`](../../tools/sass-toolchain/hello_sm37.sass), which the toolchain's tests hold to the bytes CUDA 11.4 `ptxas` emits;
-  - with CUDA 11.4.152 `ptxas` and NumPy, the five inference kernels to match
+  - with CUDA 11.4.152 `ptxas` and NumPy, the eight inference kernels to match
     the reference instruction and schedule bytes, and their emulator results to
-    match independent NumPy calculations;
+    match independent NumPy calculations. The cases include both clamps of
+    SwiGLU's exponent, attention at `pos` 0, below 16 and above it, groups of
+    1, 2 and 4 heads, attention without the Q/K norm, and `K = 0`;
   - the test source to assemble to the same bytes as its listing;
   - bad operands to stop NASM.
+- The emulator runs a block's threads in a fixed order and does not detect
+  races on shared memory, so a kernel's barriers are checked by the `ptxas`
+  byte comparison, not by the emulator runs.
 - `verify-sass` decodes the pack with [`tools/sass-toolchain`](../../tools/sass-toolchain) and reassembles it to the same bytes. With `NVDISASM` it also requires CUDA 11.4 `nvdisasm` to agree on every word.
 
 ## Design and source credits
 
 The existing [SM86 pack](../sm86/dense/kernels_sm86.asm) informed argument
 order, launch dimensions, the one-warp-per-row Q8_0 reduction, and the
-two-pass argmax. No SM86 SASS was copied. The Kepler code originated in
-[fork PR #13](https://github.com/dlworrell/llm.asm/pull/13): the PTX here was
+two-pass argmax, and for the later kernels the order of every FP32 operation
+in SwiGLU, the four-warp merge and the fused attention. No SM86 SASS was
+copied. The Kepler code originated in
+[fork PR #13](https://github.com/dlworrell/llm.asm/pull/13) and
+[fork PR #14](https://github.com/dlworrell/llm.asm/pull/14): the PTX here was
 compiled with CUDA 11.4.152 `ptxas`, and its instructions and schedule bytes
 were transcribed to NASM macro calls. `ptxas`, `nvdisasm`, and NumPy are
 verification tools, not runtime dependencies. See the

@@ -676,6 +676,10 @@ _start:
     mov     r9d, 1                      ; write_dlogits = 1
     call    gpt_forward
     vmovss  [rbp + TRN_LAST_LOSS], xmm0
+    vmovd   eax, xmm0
+    and     eax, 0x7FFFFFFF
+    cmp     eax, 0x7F800000
+    jae     .err_train_loss            ; do not backpropagate or save a diverged run
 
     ; Backward pass
     mov     rdi, [rbp + TRN_BUF_BATCH_X]
@@ -991,6 +995,19 @@ _start:
     mov     edi, 2
     call    write_cstr
     mov     edi, 4
+    call    sys_exit_group
+
+.err_train_loss:
+    cmp     qword [rel tui_active], 0
+    je      .print_train_error
+    call    tui_finish
+.print_train_error:
+    mov     edi, 2
+    lea     rsi, [rel msg_err_train_loss]
+    call    write_cstr
+    call    tp_shutdown
+    call    gpt_free
+    mov     edi, 10
     call    sys_exit_group
 
 .err_save:
@@ -1605,23 +1622,12 @@ check_state_config:
 
 ; int64 save_checkpoint(const char *path)
 save_checkpoint:
-    cmp     byte [rel opt_save_state], 0
-    jne     save_state_checkpoint
-    sub     rsp, 8
-    call    sys_openat_wr
-    add     rsp, 8
-    test    rax, rax
-    js      .ret
-    mov     edi, eax
-    jmp     write_checkpoint
-.ret:
-    ret
-
-; int64 save_state_checkpoint(const char *path)
-save_state_checkpoint:
+    ; Both the weights-only and resumable formats use the same atomic
+    ; publication path. A failed write must leave the old checkpoint intact.
     push    r12
     push    r13
-    sub     rsp, CKPT_PATH_MAX + 8
+    push    r14
+    sub     rsp, CKPT_PATH_MAX + STAT_SIZE + 16
     mov     r12, rdi
     call    str_len
     cmp     rax, CKPT_PATH_MAX
@@ -1655,6 +1661,24 @@ save_state_checkpoint:
     js      .err
     mov     r13d, eax
 
+    ; Ordinary --save retains existing access bits. New files still use
+    ; 0644 subject to umask; resumable checkpoints retain their 0600 policy.
+    mov     dword [rsp + CKPT_PATH_MAX + STAT_SIZE], 0
+    cmp     byte [rel opt_save_state], 0
+    jne     .temp_name
+    mov     eax, SYS_newfstatat
+    mov     edi, r13d
+    mov     rsi, r12
+    lea     rdx, [rsp + CKPT_PATH_MAX]
+    xor     r10d, r10d
+    syscall
+    test    rax, rax
+    js      .temp_name
+    mov     eax, [rsp + CKPT_PATH_MAX + STAT_ST_MODE]
+    and     eax, 0o777
+    or      eax, 0x80000000             ; existing destination (including mode 000)
+    mov     [rsp + CKPT_PATH_MAX + STAT_SIZE], eax
+.temp_name:
     ; Independent basename leaves room for targets of length NAME_MAX.
     mov     dword [rsp], '.agp'
     mov     word [rsp + 4], 't-'
@@ -1681,6 +1705,12 @@ save_state_checkpoint:
     mov     rsi, rsp
     mov     edx, O_WRONLY_CREAT_EXCL
     mov     r10d, 0o600
+    cmp     byte [rel opt_save_state], 0
+    jne     .create_temp
+    cmp     dword [rsp + CKPT_PATH_MAX + STAT_SIZE], 0
+    jne     .create_temp
+    mov     r10d, MODE_0644
+.create_temp:
     syscall
     cmp     rax, -EEXIST
     jne     .opened_temp
@@ -1690,7 +1720,18 @@ save_state_checkpoint:
 .opened_temp:
     test    rax, rax
     js      .err_dir
-    mov     edi, eax
+    mov     r14d, eax
+    mov     esi, [rsp + CKPT_PATH_MAX + STAT_SIZE]
+    test    esi, esi
+    jz      .write_temp
+    and     esi, 0o777
+    mov     edi, r14d
+    mov     eax, SYS_fchmod
+    syscall
+    test    rax, rax
+    js      .close_temp
+.write_temp:
+    mov     edi, r14d
     call    write_checkpoint
     test    rax, rax
     js      .unlink_temp
@@ -1703,6 +1744,10 @@ save_state_checkpoint:
     syscall
     test    rax, rax
     jns     .close_dir
+    jmp     .unlink_temp
+.close_temp:
+    mov     edi, r14d
+    call    sys_close
 .unlink_temp:
     mov     eax, SYS_unlinkat
     mov     edi, r13d
@@ -1720,7 +1765,8 @@ save_state_checkpoint:
 .err:
     mov     rax, -1
 .ret:
-    add     rsp, CKPT_PATH_MAX + 8
+    add     rsp, CKPT_PATH_MAX + STAT_SIZE + 16
+    pop     r14
     pop     r13
     pop     r12
     ret
@@ -1791,7 +1837,7 @@ write_checkpoint:
     %endmacro
     WRITE_VECTOR TRN_PARAMS
     cmp     byte [rel opt_save_state], 0
-    je      .close
+    je      .sync
 
     mov     dword [rsp + CST_MAGIC], CKST_MAGIC
     mov     dword [rsp + CST_VERSION], CKST_VERSION
@@ -1814,6 +1860,7 @@ write_checkpoint:
     WRITE_VECTOR TRN_OPT_M
     WRITE_VECTOR TRN_OPT_V
 
+.sync:
     mov     eax, SYS_fsync
     mov     edi, r12d
     syscall
@@ -2934,6 +2981,7 @@ msg_err_data_short: db "error: dataset too short for --seq (the train and val sp
 msg_err_ckpt:      db "error: failed to load checkpoint", 10, 0
 msg_err_resume_ckpt: db "error: --resume needs a valid checkpoint from --save-state", 10, 0
 msg_err_save:      db "error: failed to save checkpoint", 10, 0
+msg_err_train_loss: db "error: nonfinite training loss; stopping before backward/update", 10, 0
 msg_err_oom:       db "error: mmap arena allocation failed", 10, 0
 msg_err_shape:     db "error: --dim, --hidden and head_dim must be multiples of 16, and --heads must divide --dim", 10, 0
 msg_err_dump_path: db "error: --dump-debug path is longer than 493 bytes", 10, 0

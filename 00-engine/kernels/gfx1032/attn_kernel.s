@@ -1,4 +1,4 @@
-// kd: name=attn karg=52 lds=0 vgprs=80 rsrc2=RSRC2_KARG_TGIDX
+// kd: name=attn karg=52 lds=0 vgprs=96 rsrc2=RSRC2_KARG_TGIDX
 // Reference for attn_kernel.inc: one q head per 256-thread group; softmax(q K^T * scale) V over pos+1 rows
   s_load_dwordx8 s[4:11], s[0:1], 0x0
   s_load_dwordx4 s[12:15], s[0:1], 0x20
@@ -189,6 +189,121 @@
   s_sub_u32 s24, s17, 1
   v_mov_b32 v4, 0
   s_lshr_b32 s21, s20, 3
+  s_cmp_gt_u32 s21, 8
+  s_cbranch_scc0 .Lpv
+.Lpv32:
+  v_lshlrev_b32 v20, 9, v14
+  v_add_nc_u32 v20, v20, v13
+  v_add_nc_u32 v20, 0x800, v20
+  v_add_nc_u32 v21, 0x1000, v20
+  v_add_nc_u32 v22, 0x1000, v21
+  v_add_nc_u32 v23, 0x1000, v22
+  v_add_nc_u32 v24, 0x1000, v23
+  v_add_nc_u32 v25, 0x1000, v24
+  v_add_nc_u32 v26, 0x1000, v25
+  v_add_nc_u32 v27, 0x1000, v26
+  v_lshlrev_b32 v28, 2, v14
+  global_load_dword v32, v20, s[8:9] offset:-2048
+  global_load_dword v33, v20, s[8:9] offset:-1024
+  global_load_dword v34, v20, s[8:9] offset:0
+  global_load_dword v35, v20, s[8:9] offset:1024
+  global_load_dword v36, v21, s[8:9] offset:-2048
+  global_load_dword v37, v21, s[8:9] offset:-1024
+  global_load_dword v38, v21, s[8:9] offset:0
+  global_load_dword v39, v21, s[8:9] offset:1024
+  global_load_dword v40, v22, s[8:9] offset:-2048
+  global_load_dword v41, v22, s[8:9] offset:-1024
+  global_load_dword v42, v22, s[8:9] offset:0
+  global_load_dword v43, v22, s[8:9] offset:1024
+  global_load_dword v44, v23, s[8:9] offset:-2048
+  global_load_dword v45, v23, s[8:9] offset:-1024
+  global_load_dword v46, v23, s[8:9] offset:0
+  global_load_dword v47, v23, s[8:9] offset:1024
+  global_load_dword v48, v24, s[8:9] offset:-2048
+  global_load_dword v49, v24, s[8:9] offset:-1024
+  global_load_dword v50, v24, s[8:9] offset:0
+  global_load_dword v51, v24, s[8:9] offset:1024
+  global_load_dword v52, v25, s[8:9] offset:-2048
+  global_load_dword v53, v25, s[8:9] offset:-1024
+  global_load_dword v54, v25, s[8:9] offset:0
+  global_load_dword v55, v25, s[8:9] offset:1024
+  global_load_dword v56, v26, s[8:9] offset:-2048
+  global_load_dword v57, v26, s[8:9] offset:-1024
+  global_load_dword v58, v26, s[8:9] offset:0
+  global_load_dword v59, v26, s[8:9] offset:1024
+  global_load_dword v60, v27, s[8:9] offset:-2048
+  global_load_dword v61, v27, s[8:9] offset:-1024
+  global_load_dword v62, v27, s[8:9] offset:0
+  global_load_dword v63, v27, s[8:9] offset:1024
+  ds_read_b32 v64, v28 offset:576
+  ds_read_b32 v65, v28 offset:584
+  ds_read_b32 v66, v28 offset:592
+  ds_read_b32 v67, v28 offset:600
+  ds_read_b32 v68, v28 offset:608
+  ds_read_b32 v69, v28 offset:616
+  ds_read_b32 v70, v28 offset:624
+  ds_read_b32 v71, v28 offset:632
+  ds_read_b32 v72, v28 offset:640
+  ds_read_b32 v73, v28 offset:648
+  ds_read_b32 v74, v28 offset:656
+  ds_read_b32 v75, v28 offset:664
+  ds_read_b32 v76, v28 offset:672
+  ds_read_b32 v77, v28 offset:680
+  ds_read_b32 v78, v28 offset:688
+  ds_read_b32 v79, v28 offset:696
+  ds_read_b32 v80, v28 offset:704
+  ds_read_b32 v81, v28 offset:712
+  ds_read_b32 v82, v28 offset:720
+  ds_read_b32 v83, v28 offset:728
+  ds_read_b32 v84, v28 offset:736
+  ds_read_b32 v85, v28 offset:744
+  ds_read_b32 v86, v28 offset:752
+  ds_read_b32 v87, v28 offset:760
+  ds_read_b32 v88, v28 offset:768
+  ds_read_b32 v89, v28 offset:776
+  ds_read_b32 v90, v28 offset:784
+  ds_read_b32 v91, v28 offset:792
+  ds_read_b32 v92, v28 offset:800
+  ds_read_b32 v93, v28 offset:808
+  ds_read_b32 v94, v28 offset:816
+  ds_read_b32 v95, v28 offset:824
+  s_waitcnt vmcnt(0) lgkmcnt(0)
+  v_fmac_f32 v4, v32, v64
+  v_fmac_f32 v4, v33, v65
+  v_fmac_f32 v4, v34, v66
+  v_fmac_f32 v4, v35, v67
+  v_fmac_f32 v4, v36, v68
+  v_fmac_f32 v4, v37, v69
+  v_fmac_f32 v4, v38, v70
+  v_fmac_f32 v4, v39, v71
+  v_fmac_f32 v4, v40, v72
+  v_fmac_f32 v4, v41, v73
+  v_fmac_f32 v4, v42, v74
+  v_fmac_f32 v4, v43, v75
+  v_fmac_f32 v4, v44, v76
+  v_fmac_f32 v4, v45, v77
+  v_fmac_f32 v4, v46, v78
+  v_fmac_f32 v4, v47, v79
+  v_fmac_f32 v4, v48, v80
+  v_fmac_f32 v4, v49, v81
+  v_fmac_f32 v4, v50, v82
+  v_fmac_f32 v4, v51, v83
+  v_fmac_f32 v4, v52, v84
+  v_fmac_f32 v4, v53, v85
+  v_fmac_f32 v4, v54, v86
+  v_fmac_f32 v4, v55, v87
+  v_fmac_f32 v4, v56, v88
+  v_fmac_f32 v4, v57, v89
+  v_fmac_f32 v4, v58, v90
+  v_fmac_f32 v4, v59, v91
+  v_fmac_f32 v4, v60, v92
+  v_fmac_f32 v4, v61, v93
+  v_fmac_f32 v4, v62, v94
+  v_fmac_f32 v4, v63, v95
+  v_add_nc_u32 v14, 64, v14
+  s_sub_u32 s21, s21, 8
+  s_cmp_gt_u32 s21, 8
+  s_cbranch_scc1 .Lpv32
 .Lpv:
   v_add_nc_u32 v20, 0, v14
   v_lshlrev_b32 v24, 2, v20

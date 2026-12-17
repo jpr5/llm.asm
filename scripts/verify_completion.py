@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify bare-metal Tab completion via serial and PS/2, with optional VGA/GOP checks."""
 import argparse
+import os
 import re
 import subprocess
 import time
@@ -53,11 +54,14 @@ class QMP:
 PROMPT = b'asm-llm> '
 BS = b'\x08 \x08'
 UP, DOWN = b'\x1b[A', b'\x1b[B'
-COMMANDS = '/bench /clear /clock /ctx /greedy /halt /help /max /more /new /nothink /quit /reboot /reset /seed /stats /status /system /temp /think /tokens /top_k /top_p /turbo'.split()
+COMMANDS = '/bench /clear /clock /ctx /greedy /halt /help /keymap /max /more /new /nothink /pci /quit /reboot /reset /seed /stats /status /system /temp /think /tokens /top_k /top_p /turbo'.split()
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--accel", choices=["kvm", "tcg"],
+                    default="kvm",
+                    help="QEMU accelerator (default: kvm)")
     ap.add_argument('--kernel', default='build/asm-llm-os.elf')
     ap.add_argument('--model', required=True)
     ap.add_argument('--sessions', type=int, choices=range(1, 5), default=1)
@@ -79,6 +83,15 @@ def main():
                     default='/usr/share/ovmf/OVMF.fd')
     ap.add_argument('--fb-colors', action='store_true')
     a = ap.parse_args()
+    if a.accel == "kvm" and not os.access(
+        "/dev/kvm", os.R_OK | os.W_OK
+    ):
+        ap.error("--accel kvm but /dev/kvm is not accessible")
+
+    if a.accel == "kvm":
+        accel = ["-enable-kvm", "-cpu", "host"]
+    else:
+        accel = ["-accel", "tcg,thread=multi", "-cpu", "max"]
     if a.fb_colors and a.boot != 'uefi':
         ap.error('--fb-colors requires UEFI boot')
 
@@ -99,7 +112,7 @@ def main():
         commands.append('/net')
     if a.tlog:
         commands.append('/tlog')
-    cmd = ['qemu-system-x86_64', '-enable-kvm', '-cpu', 'host', '-m', '2G', '-smp', '4', '-nic', 'none', '-vga', 'std', '-display', 'none', '-monitor', 'none', '-serial', 'stdio', '-no-reboot']
+    cmd = ['qemu-system-x86_64', *accel, '-m', '2G', '-smp', '4', '-nic', 'none', '-vga', 'std', '-display', 'none', '-monitor', 'none', '-serial', 'stdio', '-no-reboot']
 
     if a.boot == 'uefi':
         cmd += [
@@ -497,7 +510,7 @@ def main():
             verify_snapshot(capture_vga, 'VGA')
         if a.fb_colors:
             verify_snapshot(capture_fb, 'FB')
-        for prefix, full in [(b'/statu', b'/status'), (b'/gre', b'/greedy'), (b'/hel', b'/help'), (b'/b', b'/bench'), (b'/ma', b'/max')]:
+        for prefix, full in [(b'/statu', b'/status'), (b'/gre', b'/greedy'), (b'/hel', b'/help'), (b'/key', b'/keymap'), (b'/b', b'/bench'), (b'/ma', b'/max'), (b'/pc', b'/pci')]:
             step(prefix + b'\t', full, f'unique {prefix!r}')
             step(b'\t', b'', f'exact {full!r}')
             erase(len(full))

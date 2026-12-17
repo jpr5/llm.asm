@@ -2,7 +2,8 @@
 ; drivers/net_e1000/e1000.inc - Pure x86-64 NASM Intel e1000/e1000e NIC Driver
 ;
 ; Implements hal/net_ops.inc for Intel 82540EM (8086:100E — QEMU/Proxmox),
-; 82574L (8086:10D3 — e1000e), 82545EM (8086:100F), and 82543GC (8086:1004).
+; 82574L (8086:10D3 — e1000e), 82545EM (8086:100F), 82543GC (8086:1004), and
+; the I219 PCH LAN family (NET_PCI_F_PCH in hal/net_pci_ids.inc).
 ; Zero Linux, zero interrupts (pure polling Ring-0), full 64-bit DMA PA rings.
 ; ============================================================================
 
@@ -29,6 +30,30 @@
 %define E1000_MTA_BASE      0x5200
 %define E1000_RAL0          0x5400
 %define E1000_RAH0          0x5404
+; PCH LAN (I219): offsets and bits as FreeBSD sys/dev/e1000 e1000_regs.h,
+; e1000_defines.h and e1000_ich8lan.h (BSD-3-Clause, see e1000_pch_bringup)
+%define E1000_CTRL_EXT      0x0018
+%define E1000_FEXTNVM3      0x003C
+%define E1000_FEXTNVM7      0x00E4
+%define E1000_TXDCTL0       0x3828
+%define E1000_TARC0         0x3840
+%define E1000_RFCTL         0x5008
+%define E1000_H2ME          0x5B50
+%define E1000_FWSM          0x5B54
+%define E1000_FWSM_FW_VALID         0x8000
+%define E1000_FWSM_ULP_CFG_DONE     0x0400
+%define E1000_H2ME_ULP              0x0800
+%define E1000_H2ME_ENFORCE_SETTINGS 0x1000
+%define E1000_CTRL_LANPHYPC_OVERRIDE 0x00010000
+%define E1000_CTRL_LANPHYPC_VALUE   0x00020000
+%define E1000_CTRL_EXT_LPCD         0x00000004
+%define E1000_CTRL_EXT_FORCE_SMBUS  0x00000800
+%define E1000_CTRL_EXT_PHYPDEN      0x00100000
+%define E1000_FEXTNVM3_PHY_CFG_MASK 0x0C000000
+%define E1000_FEXTNVM3_PHY_CFG_50MS 0x08000000
+%define E1000_FEXTNVM7_DISABLE_SMB_PERST 0x20
+%define E1000_RFCTL_NFSW_DIS        0x40
+%define E1000_RFCTL_NFSR_DIS        0x80
 
 ; Control / Status / Ring bitmasks
 %define E1000_CTRL_LRST     (1 << 3)
@@ -141,6 +166,15 @@ e1000_init:
     push r14
     mov r14,[net_mmio]
 
+    ; PCH LAN: no MAC reset; leave ULP, then the MAC the NVM autoload left.
+    test byte [net_pci_flags],NET_PCI_F_PCH
+    jz .classic
+    mov rdi,r14
+    call e1000_pch_bringup
+    test eax,eax
+    jz .no_nic
+    jmp .mac_ready
+.classic:
     ; Capture pre-reset MAC from RAL0/RAH0 if firmware already loaded it.
     mov eax,[r14+E1000_RAL0]
     mov edx,[r14+E1000_RAH0]
@@ -297,6 +331,231 @@ e1000_init:
 .no_nic:
     xor eax,eax
     jmp .done
+
+; ----------------------------------------------------------------------------
+; e1000_pch_bringup(rdi = BAR0) -> eax = 1 ready (net_mac set), 0 failed.
+;
+; Provenance. The comments and the assembly are this project's own and are
+; under the repository's MIT license. The start-up sequence (which registers,
+; in which order, with which waits) and the I219 device-id table
+; (hal/net_pci_ids.inc) follow the FreeBSD em(4) driver, sys/dev/e1000
+; (SPDX BSD-3-Clause; the notice is reproduced below), as does
+; shared/net/drivers/i219.asm. Each step names its FreeBSD counterpart as
+; file:function.
+;
+; PCH LAN (I219) without a MAC reset: after a platform reset the MAC holds
+; its NVM-loaded defaults (MAC address in RAL0/RAH0), but the PHY may have
+; been left in ULP (ultra low power) by the previous OS. In order:
+;   - interrupts masked, receive and transmit off
+;   - ULP exit [e1000_ich8lan.c:e1000_disable_ulp_lpt_lp, force = true]:
+;     ME firmware valid (FWSM.FW_VALID): H2ME.ULP cleared with
+;     ENFORCE_SETTINGS, then up to 250 x 10 ms for FWSM.ULP_CFG_DONE to
+;     clear, then ENFORCE_SETTINGS cleared. FreeBSD returns -E1000_ERR_PHY on
+;     the timeout; here the bring-up fails and the NIC is not used.
+;     No ME: the LANPHYPC toggle [e1000_toggle_lanphypc_pch_lpt: FEXTNVM3
+;     PHY config counter 50 ms, LANPHYPC override with value 0 for 1 ms,
+;     then up to 20 x 5 ms for CTRL_EXT.LPCD, then 30 ms], SMBus mode
+;     unforced in the MAC (CTRL_EXT.FORCE_SMBUS) and FEXTNVM7
+;     DISABLE_SMB_PERST cleared [e1000_disable_ulp_lpt_lp, no-ME branch].
+;   - CTRL_EXT bit 22 and PHYPDEN, TXDCTL(0) bit 22, TARC(0) bits 23, 24,
+;     26 and 27, RFCTL NFSW_DIS | NFSR_DIS
+;     [e1000_ich8lan.c:e1000_initialize_hw_bits_ich8lan]
+;   - the MAC address from RAL0/RAH0 [e1000_mac.c:e1000_read_mac_addr_generic];
+;     a zero or multicast/broadcast address fails the bring-up
+;   - link: CTRL.SLU set, LRST / VME / PHY_RST clear
+;     [e1000_ich8lan.c:e1000_setup_copper_link_ich8lan], then up to 6 s for
+;     STATUS.LU (only logged if it times out: net_link_status reports it)
+; Not done: SMBus mode unforced in the PHY (CV_SMB_CTRL over MDIC) and the
+; other PHY-side ULP clean-up of the no-ME branch, the MAC / PHY reset, and
+; K1 / PLL / EEE configuration. -DE1000_PCH_DEBUG prints the registers.
+;
+; The FreeBSD notice:
+;   Copyright (c) 2001-2020, Intel Corporation
+;   All rights reserved.
+;
+;   Redistribution and use in source and binary forms, with or without
+;   modification, are permitted provided that the following conditions are met:
+;
+;   1. Redistributions of source code must retain the above copyright notice,
+;   this list of conditions and the following disclaimer.
+;
+;   2. Redistributions in binary form must reproduce the above copyright
+;   notice, this list of conditions and the following disclaimer in the
+;   documentation and/or other materials provided with the distribution.
+;
+;   3. Neither the name of the Intel Corporation nor the names of its
+;   contributors may be used to endorse or promote products derived from
+;   this software without specific prior written permission.
+;
+;   THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+;   AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+;   IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+;   ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+;   LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+;   CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+;   SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+;   INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+;   CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+;   ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+;   POSSIBILITY OF SUCH DAMAGE.
+; ----------------------------------------------------------------------------
+%ifdef E1000_PCH_DEBUG
+%macro PCHF 2
+    say %1
+    mov eax,[rbx+%2]                    ; 32-bit MMIO read
+    call hex
+%endmacro
+%macro PCH_DUMP 0
+    PCHF k_pch_ctrl,E1000_CTRL
+    PCHF k_pch_status,E1000_STATUS
+    PCHF k_pch_ctrlext,E1000_CTRL_EXT
+    PCHF k_pch_fwsm,E1000_FWSM
+    PCHF k_pch_h2me,E1000_H2ME
+    PCHF k_pch_ral,E1000_RAL0
+    PCHF k_pch_rah,E1000_RAH0
+    call nl
+%endmacro
+%else
+%define PCH_DUMP
+%endif
+e1000_pch_bringup:
+    push rbx
+    push r12
+    mov rbx,rdi
+    mov dword [rbx+E1000_IMC],0xffffffff
+    mov dword [rbx+E1000_IMS],0
+    mov eax,[rbx+E1000_ICR]
+    mov dword [rbx+E1000_RCTL],0
+    mov dword [rbx+E1000_TCTL],0
+    PCH_DUMP
+    test dword [rbx+E1000_FWSM],E1000_FWSM_FW_VALID
+    jz .no_me
+    ; ME: request ULP off and wait (250 x 10 ms) for ULP_CFG_DONE to clear
+    ; [e1000_ich8lan.c:e1000_disable_ulp_lpt_lp, ME branch, force]
+    mov eax,[rbx+E1000_H2ME]
+    and eax,~E1000_H2ME_ULP
+    or eax,E1000_H2ME_ENFORCE_SETTINGS
+    mov [rbx+E1000_H2ME],eax
+    mov r12d,250
+.me_wait:
+    test dword [rbx+E1000_FWSM],E1000_FWSM_ULP_CFG_DONE
+    jz .me_done
+    mov edi,10
+    call e1000_delay_ms
+    dec r12d
+    jnz .me_wait
+    lea rdi,[k_pch_me_tmo]              ; the PHY never left ULP
+    jmp .fail
+.me_done:
+    mov eax,[rbx+E1000_H2ME]
+    and eax,~E1000_H2ME_ENFORCE_SETTINGS
+    mov [rbx+E1000_H2ME],eax
+    lea rdi,[k_pch_me]
+    call puts
+    jmp .ulp_done
+.no_me:
+    ; No ME: LANPHYPC toggle [e1000_ich8lan.c:e1000_toggle_lanphypc_pch_lpt]:
+    ; PHY config counter 50 ms, LANPHYPC overridden low for 1 ms
+    mov eax,[rbx+E1000_FEXTNVM3]
+    and eax,~E1000_FEXTNVM3_PHY_CFG_MASK
+    or eax,E1000_FEXTNVM3_PHY_CFG_50MS
+    mov [rbx+E1000_FEXTNVM3],eax
+    mov eax,[rbx+E1000_CTRL]
+    or eax,E1000_CTRL_LANPHYPC_OVERRIDE
+    and eax,~E1000_CTRL_LANPHYPC_VALUE
+    mov [rbx+E1000_CTRL],eax
+    mov eax,[rbx+E1000_STATUS]          ; flush
+    mov edi,1
+    call e1000_delay_ms
+    mov eax,[rbx+E1000_CTRL]
+    and eax,~E1000_CTRL_LANPHYPC_OVERRIDE
+    mov [rbx+E1000_CTRL],eax
+    mov r12d,21                         ; up to 21 x 5 ms for CTRL_EXT.LPCD
+.lpcd:
+    mov edi,5
+    call e1000_delay_ms
+    test dword [rbx+E1000_CTRL_EXT],E1000_CTRL_EXT_LPCD
+    jnz .lpcd_ok
+    dec r12d
+    jnz .lpcd
+.lpcd_ok:
+    mov edi,30
+    call e1000_delay_ms
+    ; SMBus mode unforced in the MAC, DISABLE_SMB_PERST cleared
+    ; [e1000_disable_ulp_lpt_lp, no-ME branch]
+    mov eax,[rbx+E1000_CTRL_EXT]
+    and eax,~E1000_CTRL_EXT_FORCE_SMBUS
+    mov [rbx+E1000_CTRL_EXT],eax
+    mov eax,[rbx+E1000_FEXTNVM7]
+    and eax,~E1000_FEXTNVM7_DISABLE_SMB_PERST
+    mov [rbx+E1000_FEXTNVM7],eax
+    lea rdi,[k_pch_lanphypc]
+    call puts
+.ulp_done:
+    ; [e1000_ich8lan.c:e1000_initialize_hw_bits_ich8lan]
+    mov eax,[rbx+E1000_CTRL_EXT]
+    or eax,(1 << 22) | E1000_CTRL_EXT_PHYPDEN
+    mov [rbx+E1000_CTRL_EXT],eax
+    or dword [rbx+E1000_TXDCTL0],(1 << 22)
+    or dword [rbx+E1000_TARC0],(1 << 23) | (1 << 24) | (1 << 26) | (1 << 27)
+    or dword [rbx+E1000_RFCTL],E1000_RFCTL_NFSW_DIS | E1000_RFCTL_NFSR_DIS
+    ; MAC from the NVM autoload, read back now that the PHY is out of ULP
+    ; [e1000_mac.c:e1000_read_mac_addr_generic]
+    mov eax,[rbx+E1000_RAL0]
+    mov edx,[rbx+E1000_RAH0]
+    and edx,0xffff
+    mov ecx,eax
+    or ecx,edx
+    jz .bad_mac                         ; all zero
+    test al,1
+    jnz .bad_mac                        ; multicast, including broadcast
+    mov [net_mac+0],eax
+    mov [net_mac+4],dx
+    ; link up, speed/duplex from the PHY
+    ; [e1000_ich8lan.c:e1000_setup_copper_link_ich8lan]
+    mov eax,[rbx+E1000_CTRL]
+    and eax,~(E1000_CTRL_LRST | E1000_CTRL_VME | E1000_CTRL_PHY_RST)
+    or eax,E1000_CTRL_SLU
+    mov [rbx+E1000_CTRL],eax
+    mov r12d,600
+.link:
+    test dword [rbx+E1000_STATUS],E1000_STATUS_LU
+    jnz .link_ok
+    mov edi,10
+    call e1000_delay_ms
+    dec r12d
+    jnz .link
+    lea rdi,[k_pch_nolink]
+    call puts
+.link_ok:
+    PCH_DUMP
+    mov eax,1
+.out:
+    pop r12
+    pop rbx
+    ret
+.bad_mac:
+    lea rdi,[k_pch_badmac]
+.fail:
+    call puts
+    PCH_DUMP
+    xor eax,eax
+    jmp .out
+
+k_pch_me:       db `I219: ULP off via ME\r\n`,0
+k_pch_me_tmo:   db `I219: ME did not clear ULP_CFG_DONE in 2.5 s, NIC not used\r\n`,0
+k_pch_lanphypc: db `I219: LANPHYPC toggled, SMBus released\r\n`,0
+k_pch_badmac:   db `I219: no valid MAC in RAL0/RAH0, NIC not used\r\n`,0
+k_pch_nolink:   db `I219: no link after 6 s\r\n`,0
+%ifdef E1000_PCH_DEBUG
+k_pch_ctrl:     db ` I219 CTRL=`,0
+k_pch_status:   db ` STATUS=`,0
+k_pch_ctrlext:  db ` CTRL_EXT=`,0
+k_pch_fwsm:     db ` FWSM=`,0
+k_pch_h2me:     db ` H2ME=`,0
+k_pch_ral:      db ` RAL0=`,0
+k_pch_rah:      db ` RAH0=`,0
+%endif
 
 ; ----------------------------------------------------------------------------
 ; e1000_rx_poll(rdi=dst_buf, esi=max_len) -> eax = frame_len or 0

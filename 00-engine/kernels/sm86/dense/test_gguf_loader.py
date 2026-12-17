@@ -115,7 +115,10 @@ def fixture(version, arch, noise=None):
     return header + bytes(-len(header)%64) + data, expected
 
 
-def fixture_kquant():
+def fixture_kquant(q4k_compact):
+    """q4k_compact: the loader was built with -DQ4K_COMPACT, so each Q4_K row
+    ends with a plane of the source's 16-byte super-block headers (176 bytes
+    per super-block on the device instead of 160)."""
     md = metadata("qwen3", 256, 512, 2, 2, 1)
     md["qwen3.attention.key_length"] = u32(4) + u32(128)
     tensors, expected = [], bytearray()
@@ -147,6 +150,8 @@ def fixture_kquant():
                     mn = [(h[j+4] & 63 if j < 4 else (h[j+4] >> 4) | ((h[j] >> 6) << 4)) for j in range(8)]
                     for j in range(0, 8, 2):
                         expected.extend(block[:4] + bytes([sc[j], sc[j+1], mn[j], mn[j+1]]))
+                if q4k_compact:
+                    expected.extend(b"".join(block[:16] for block in blocks))
             else:
                 expected.extend(b"".join(block[:192] for block in blocks))
                 expected.extend(b"".join(block[192:208] for block in blocks))
@@ -179,7 +184,8 @@ def fixture_kquant():
     return header + bytes(-len(header) % 64) + data, expected
 
 
-def sparse_family(path, dim, hidden, layers, heads, kv_heads, untied, kquant=False):
+def sparse_family(path, dim, hidden, layers, heads, kv_heads, untied, kquant=False,
+                  q4k_compact=False):
     md = metadata("qwen3", dim, hidden, layers, heads, kv_heads)
     md["qwen3.attention.key_length"] = u32(4) + u32(128)
     qdim, kdim = heads*128, kv_heads*128
@@ -215,7 +221,7 @@ def sparse_family(path, dim, hidden, layers, heads, kv_heads, untied, kquant=Fal
                    + u32(typ) + u64(data_bytes))
         data_bytes += size
         if typ == 12:
-            packed += (shape[0] // 256) * 160 * shape[1]
+            packed += (shape[0] // 256) * (176 if q4k_compact else 160) * shape[1]
         elif typ == 14:
             row = (shape[0] // 256) * 210
             packed += (row + (-row % 32)) * shape[1]
@@ -227,7 +233,7 @@ def sparse_family(path, dim, hidden, layers, heads, kv_heads, untied, kquant=Fal
     return packed
 
 
-def main(exe):
+def main(exe, q4k_compact=False):
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp)/"fixture.gguf"
         for version in (2,3):
@@ -239,7 +245,7 @@ def main(exe):
                     assert actual == expected, (version, arch, direct, len(actual),
                                                 next((i for i,(a,b) in enumerate(zip(actual,expected))
                                                       if a != b), None))
-        kblob, kexpected = fixture_kquant()
+        kblob, kexpected = fixture_kquant(q4k_compact)
         path.write_bytes(kblob)
         for direct in ("0", "1"):
             actual = subprocess.check_output([exe, path, direct])
@@ -260,12 +266,17 @@ def main(exe):
                    (5120, 17408, 40, 40, 8, True, False), (5120, 25600, 64, 64, 8, True, False),
                    (5120, 17408, 40, 40, 8, True, True),  (5120, 25600, 64, 64, 8, True, True)]
         for config in configs:
-            packed = sparse_family(path, *config)
+            packed = sparse_family(path, *config, q4k_compact=q4k_compact)
             assert subprocess.check_output([exe, path, "s"]) == u64(packed), config
     print("Eight sparse family layouts matched (Q8_0 + mixed Q4_K/Q6_K, 40 and 64 layers)")
     print(f"RoPE through position 32767: maximum error {worst:.3g}")
-    print("14 byte-exact native staging comparisons (Q8_0/Q4_K/Q6_K) and 3 malformed-input checks passed")
+    print("14 byte-exact native staging comparisons (Q8_0/Q4_K/Q6_K) and 3 malformed-input checks passed"
+          + (" (Q4_K rows with the 16-byte header plane)" if q4k_compact else ""))
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    # --q4k-compact: the loader under test was assembled with -DQ4K_COMPACT
+    # (the SM86 dense Makefile's default); the SM70 build stages 160-byte rows.
+    if sys.argv[2:] not in ([], ["--q4k-compact"]):
+        sys.exit(f"usage: {sys.argv[0]} TEST_GGUF_LOADER [--q4k-compact]")
+    main(sys.argv[1], sys.argv[2:] == ["--q4k-compact"])

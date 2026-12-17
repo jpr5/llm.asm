@@ -552,7 +552,29 @@ def test_diagnostics():
     code3 = "int main() {\n  int a = 1;\n  return missing_fn(a);\n}\n"
     rc, out, _ = run_c(code3)
     assert rc == 2 and "Line 3:" in out and "missing_fn" in out, f"Bad diag3: rc={rc} {out}"
-    print("PASS Exact Line N diagnostics (missing ';', undefined var, undefined func)")
+
+    # 4. Nesting depth limit in #define, constant exprs, ternary, and chained assignment
+    depth_cases = (
+        "#define X " + "(" * 100 + "1" + ")" * 100 + "\nint main() { return X; }",
+        "int g = " + "(" * 100 + "1" + ")" * 100 + ";\nint main() { return g; }",
+        "int g = " + "~" * 100 + "1;\nint main() { return g; }",
+        "int main() { return " + "1 ? 2 : " * 100 + "3; }",
+        "int main() { int a = 1; " + "a = " * 100 + "2; return a; }",
+    )
+    for code in depth_cases:
+        rc, out, _ = run_c(code)
+        assert rc == 2 and "Nesting depth exceeded" in out, f"Expected depth error: rc={rc} {out}"
+
+    # 5. Local array dimension 32-bit overflow and static empty-string capacity overflow
+    for code in (
+        "int main() { int a[0x40000001]; return sizeof(a); }",
+        "int main() { char a[0x100000001]; return sizeof(a); }",
+        "int main() { int a[65536][65536]; return sizeof(a); }",
+        'char fill[24560];\nint main() { char *p = ""; return p != 0; }',
+    ):
+        rc, out, _ = run_c(code)
+        assert rc == 2, f"Expected compile error for {code!r}: rc={rc} {out}"
+    print("PASS Exact Line N diagnostics (missing ';', undefined var, undefined func, nesting depth, array/string bounds)")
 
 
 def test_sandbox_safety():
@@ -575,7 +597,35 @@ def test_sandbox_safety():
     # 5. Infinite recursion stack overflow trap
     rc, out, _ = run_c("int f(int x) { return f(x + 1); } int main() { return f(0); }")
     assert rc == 3 and "VM_FAULT=4:" in out, f"Expected stack overflow fault: rc={rc} {out}"
-    print("PASS Sandbox safety (infinite loop, div-by-zero, OOB array, NULL deref, stack overflow)")
+
+    # 6. INT64_MIN / -1 and % -1 must not raise hardware #DE (SIGFPE) at runtime or compile time
+    rc, out, err = run_c("int main() { return ((1 << 30) * (1 << 30) * -8) / -1; }")
+    assert rc == 0 and main_ret(out) == -(1 << 63), f"VM INT64_MIN / -1 failed: rc={rc} {out} {err}"
+
+    rc, out, err = run_c("int main() { return ((1 << 30) * (1 << 30) * -8) % -1; }")
+    assert rc == 0 and main_ret(out) == 0, f"VM INT64_MIN % -1 failed: rc={rc} {out} {err}"
+
+    rc, out, err = run_c("#define X (((1 << 63) / -1) >> 62)\nint main() { return X; }")
+    assert rc == 0 and main_ret(out) == -2, f"#define INT64_MIN / -1 failed: rc={rc} {out} {err}"
+
+    rc, out, err = run_c("int g = ((1 << 63) / -1) >> 62;\nint m = (1 << 63) % -1;\nint main() { return g + m; }")
+    assert rc == 0 and main_ret(out) == -2, f"const INT64_MIN /,-1 failed: rc={rc} {out} {err}"
+
+    # 7. memset out-of-bounds and 64-bit wrap-around traps
+    for expr in (
+        "memset(-64, 0x41, 64)",
+        "memset(-1, 0x41, 1)",
+        "memset(32768, 0x41, 1)",
+    ):
+        rc, out, _ = run_c(f"int main() {{ {expr}; return 0; }}")
+        assert rc == 3 and "VM_FAULT=3:" in out, f"Expected OOB fault for {expr}: rc={rc} {out}"
+
+    # Valid memset still succeeds
+    rc, out, err = run_c(
+        "int main() { char b[8]; memset(b, 7, 8); memset(b, 0, 0); return b[0] + b[7]; }"
+    )
+    assert rc == 0 and main_ret(out) == 14, f"Valid memset failed: rc={rc} {out} {err}"
+    print("PASS Sandbox safety (infinite loop, div-by-zero, INT64_MIN/-1, OOB array, NULL deref, stack overflow, memset bounds)")
 
 
 if __name__ == "__main__":

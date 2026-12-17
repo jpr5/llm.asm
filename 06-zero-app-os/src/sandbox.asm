@@ -408,6 +408,7 @@ sandbox_run_frame160:
 
 sandbox_unwind_to_kernel:
     cli
+    cld
     mov     ax, SEL_KDATA
     mov     ds, ax
     mov     es, ax
@@ -429,6 +430,7 @@ sandbox_unwind_to_kernel:
 ;                 [rsp+32]=rflags, [rsp+40]=rsp, [rsp+48]=ss
 ; ============================================================================
 isr_exception_handler:
+    cld
     push    rax
     push    rbx
     push    rcx
@@ -529,6 +531,7 @@ isr_exception_handler:
 ; Ring 3 Exit Gate (int 0x80, IDT vector 0x80, DPL=3)
 ; ============================================================================
 isr_user_exit:
+    cld
     push    rax
     push    rdi
     mov     ax, SEL_KDATA
@@ -563,6 +566,7 @@ isr_user_exit:
 ; Increments ticks_ms, polls PS/2 keyboard + mouse into ABI, checks ESC & timeout
 ; ============================================================================
 isr_apic_timer:
+    cld
     push    rax
     push    rbx
     push    rcx

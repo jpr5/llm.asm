@@ -151,6 +151,9 @@ bm_engine_run:
     je .skip
     cmp byte [m3b_fetched],0
     je .skip
+%ifdef BM_M5
+    call m3b_perf_boost
+%endif
     call eh_init
     test eax,eax
     jz .init_fail
@@ -169,6 +172,41 @@ bm_engine_run:
     lea rdi,[m3b_k_skip]
     call puts
     ret
+
+%ifdef BM_M5
+; Non-fatal NV2080_CTRL_CMD_INTERNAL_PERF_BOOST_SET_2X (0x20800a9a) on M_H_SUBDEV,
+; matching OGKM 610 kern_perf_boost.c:110-121 and ctrl2080internal.h:1704-1712:
+;   struct NV2080_CTRL_INTERNAL_PERF_BOOST_SET_PARAMS_2X { NvBool flags; NvU32 duration; } (8 B)
+;   flags@+0 = 0x52 (BOOST_TO_MAX | CUDA_YES | CUDA_PRIORITY_HIGH), duration@+4 = 0xffffffff (INFINITE).
+; Pure GSP RPC on M_H_SUBDEV, zero BAR0 writes.
+m3b_perf_boost:
+    push rbx
+    mov ebx,[m_nv_status]
+    mov dword [m_nv_status],0
+    call m_clear
+    mov byte [m_tx+M_CTL_HDR+0],0x52        ; NvBool flags (bytes +1..+3 zeroed by m_clear)
+    mov dword [m_tx+M_CTL_HDR+4],0xffffffff ; NV2080_CTRL_PERF_BOOST_DURATION_INFINITE
+    mov edx,0x20800a9a                      ; NV2080_CTRL_CMD_INTERNAL_PERF_BOOST_SET_2X
+    mov ecx,8                               ; sizeof(NV2080_CTRL_INTERNAL_PERF_BOOST_SET_PARAMS_2X)
+    call m_ctl
+    test eax,eax
+    jz .skip
+    lea rdi,[m3b_k_boost_ok]
+    call puts
+    jmp .done
+.skip:
+    lea rdi,[m3b_k_boost_skip]
+    call puts
+    mov eax,[m_nv_status]
+    mov ecx,8
+    call print_hex
+    lea rdi,[m3b_k_nl]
+    call puts
+.done:
+    mov [m_nv_status],ebx
+    pop rbx
+    ret
+%endif
 
 ; bm_engine_end: from bmb_rm.inc after m2_release. The HAL's pool goes back
 ; only once the client is freed (as m2_release's arena); the network stops.
@@ -213,10 +251,24 @@ M3B_NS_ON
 %include "load/loader.inc"
 
 ; No load/gguf_check.inc here: the engine blob runs the same parser
-; (kernels/sm86/dense/gguf_loader.asm gg_parse) at model load, and m3_run
-; stops on its error. Keeping the parser's text (tables in .text, gf.pack
-; and gg_upload's indirect calls) out of the image keeps the audit's code
-; range plain code. The loader's calls land here.
+; at model load, and m3_run stops on its error. Keeping the parser's text
+; out of the image keeps the audit's code range plain code.
+%ifdef BM_M5
+gc_dense:                               ; -> eax = -1: not an M5 model
+    mov eax,-1
+    ret
+gc_summary_dense:
+    ret
+gc_qwen35:                              ; -> eax = 1: parse deferred to blob (loader.inc:220 tests jz)
+    mov eax,1
+    ret
+gc_summary_qwen35:
+    push rdi
+    lea rdi,[m3b_k_parse_later]
+    call puts
+    pop rdi
+    ret
+%else
 gc_dense:                               ; -> eax = 0: parse deferred to the blob
     xor eax,eax
     ret
@@ -230,6 +282,7 @@ gc_qwen35:                              ; -> eax = 0: not an M3 model
 gc_summary_qwen35:
     xor eax,eax
     ret
+%endif
 
 ; bmload.asm's glue, same contracts (every register kept unless named).
 ; watchdog(edi = seconds, esi = code)
@@ -397,6 +450,17 @@ m3b_key_stop:
 
 %macro M3B_DATA 0
 M3_DATA
+%ifdef BM_M5
+m3b_k_fetch: db 'M5: model over the LAN into RAM (address and token below)',13,10,0
+m3b_k_fetched: db 'M5: model in RAM; the engine runs after M2, HTTP on the address above',13,10,0
+m3b_k_fetch_fail: db 'M5: no model, stopping before any GPU step',13,10,0
+m3b_k_eh_fail: db 'M5: eh_init failed, why ',0
+m3b_k_skip: db 'M5: skipped (M2 did not pass or no model)',13,10,0
+m3b_k_nl: db 13,10,0
+m3b_k_parse_later: db '  GGUF parse: in the engine blob after M2 (same gg_open)',13,10,0
+m3b_k_boost_ok: db 'M5: PERF_BOOST_2X (0x20800a9a, P0 max) ok (status 00000000)',13,10,0
+m3b_k_boost_skip: db 'M5: PERF_BOOST_2X (0x20800a9a) skipped, status ',0
+%else
 m3b_k_fetch: db 'M3: model over the LAN into RAM (address and token below)',13,10,0
 m3b_k_fetched: db 'M3: model in RAM; the engine runs after M2, HTTP on the address above',13,10,0
 m3b_k_fetch_fail: db 'M3: no model, stopping before any GPU step',13,10,0
@@ -404,6 +468,7 @@ m3b_k_eh_fail: db 'M3: eh_init failed, why ',0
 m3b_k_skip: db 'M3: skipped (M2 did not pass or no model)',13,10,0
 m3b_k_nl: db 13,10,0
 m3b_k_parse_later: db '  GGUF parse: in the engine blob after M2 (same gg_parse)',13,10,0
+%endif
 M3B_NS_ON
 %include "load/load_data.inc"
 M3B_NS_OFF

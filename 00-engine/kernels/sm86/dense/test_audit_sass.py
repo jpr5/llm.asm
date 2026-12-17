@@ -1,6 +1,8 @@
-"""audit_sass.py --sm120 decoder, late-read and guard-distance checks on hand-written SASS lines."""
+"""audit_sass.py --sm120 decoder, late-read and guard-distance checks, and the early-wait check, on
+hand-written SASS lines."""
 import audit_sass
-from audit_sass import check_late_reads, check_scoreboards, decode, parse_disassembly, successors
+from audit_sass import (check_early_waits, check_late_reads, check_scoreboards, decode, parse_disassembly,
+                        successors, unmasked_early_waits)
 
 NONE = 7
 
@@ -404,6 +406,54 @@ def test_sm120_pdl_and_umov_decode():
         op, dests, sources, written = decode(text)
         assert op in ("PREEXIT", "ACQBULK", "UMOV"), op
         assert dests == [] and sources == [] and written == set()
+
+
+def early_waits(*lines):
+    instructions, raw = stream(*lines)
+    return check_early_waits(instructions, raw, 0, len(raw))
+
+
+def test_wait_right_after_barrier_set():
+    # HMMA_QUANT_BLK before #500: F2I sets write barrier 4 with stall 1 and the
+    # IMNMX in the next cycle waits on barriers 0, 1, 2 and 4.
+    end = ("EXIT", NONE, NONE, 0, 5)
+    imnmx = ("IMNMX R4, R4, -0x7f, !PT", NONE, NONE, 0b10111, 1)
+    for stall, found in ((0, [(0x0, 0x10, 4)]), (1, [(0x0, 0x10, 4)]), (2, [])):
+        sites = early_waits(("F2I.S32 R7, R7", 4, NONE, 0, stall), imnmx, end)
+        assert sites == found, (stall, sites)
+    # A read barrier: the _outf16 epilogue's last STG, then a write that waits on it.
+    for stall, found in ((1, [(0x0, 0x10, 5)]), (2, [])):
+        sites = early_waits(("STG.E [R6.64+0x80c], R55", NONE, 5, 0, stall),
+                            ("F2FP.F16.F32.PACK_AB R40, R9, R8", NONE, NONE, 1 << 5, 1), end)
+        assert sites == found, (stall, sites)
+    # A wait on a different barrier, or one slot later, is not a site.
+    assert early_waits(("F2I.S32 R7, R7", 4, NONE, 0, 1), ("IMNMX R4, R4, -0x7f, !PT", NONE, NONE, 0b111, 1),
+                       end) == []
+    assert early_waits(("F2I.S32 R7, R7", 4, NONE, 0, 1), ("NOP", NONE, NONE, 0, 1), imnmx, end) == []
+
+
+def test_early_wait_on_a_branch_or_loop_head():
+    # The waiter can be a branch, and a loop head reached by falling in from the
+    # setter; only the setter's own successors count, not the branch's target.
+    sites = early_waits(("LDS R4, [R2]", 0, NONE, 0, 1),           # 0x00
+                        ("@P0 BRA 0x30", NONE, NONE, 1, 1),         # 0x10 waits right after the LDS
+                        ("EXIT", NONE, NONE, 0, 5),                 # 0x20
+                        ("MOV R5, R4", NONE, NONE, 1, 1),           # 0x30 two cycles after it
+                        ("EXIT", NONE, NONE, 0, 5))
+    assert sites == [(0x0, 0x10, 0)], sites
+    sites = early_waits(("LDG.E R4, [R2.64]", 1, NONE, 0, 1), ("FADD R5, R4, R5", NONE, NONE, 1 << 1, 4),
+                        ("@P0 BRA 0x10", NONE, NONE, 0, 5), ("EXIT", NONE, NONE, 0, 5))
+    assert sites == [(0x0, 0x10, 1)], sites
+    # An EXIT has no successor to wait.
+    assert early_waits(("@PT EXIT", 0, NONE, 0, 1), ("MOV R5, R4", NONE, NONE, 1, 1)) == []
+
+
+def test_masked_early_waits():
+    site = [(0x10, 0x20, 1)]
+    assert unmasked_early_waits("k_rmsnorm_q8_1", site) == []
+    assert unmasked_early_waits("k_rmsnorm_q8_1", site + [(0x40, 0x50, 0)]) == site + [(0x40, 0x50, 0)]
+    assert unmasked_early_waits("k_causal_gqa_hmma_batch", site) == site
+    assert unmasked_early_waits("k_causal_gqa_hmma_batch", []) == []
 
 
 if __name__ == "__main__":

@@ -1,0 +1,161 @@
+; P0 = (key_b > key_a || (key_b == key_a && id_b < id_a)).
+; Keys use the same integer ordering as sample_logits, including +/-0.
+%macro TOP2_BETTER 4
+    S_ISETP_U32_R CMP_EQ,P1,%3,%1,CTRL_ALU(1)
+    S_ISETP_U32_R CMP_GT,P0,%3,%1,CTRL_YLD(13)
+    S_ISETP_U32_R CMP_LT,P0,%4,%2,CTRL_YLD(13),PRED_P1
+%endmacro
+
+; Merge two disjoint sorted pairs R12..15 and R16..19. Only the winning
+; pair's second and the losing pair's first can be runner-up.
+%macro TOP2_MERGE 0
+    TOP2_BETTER R12,R13,R16,R17
+    S_SEL_R R20,R12,R16,P0,CTRL_ALU(1)
+    S_SEL_R R21,R13,R17,P0,CTRL_ALU(1)
+    S_SEL_R R14,R18,R14,P0,CTRL_ALU(1)
+    S_SEL_R R15,R19,R15,P0,CTRL_ALU(1)
+    S_SEL_R R12,R16,R12,P0,CTRL_ALU(1)
+    S_SEL_R R13,R17,R13,P0,CTRL_ALU(6)
+    TOP2_BETTER R14,R15,R20,R21
+    S_SEL_R R14,R20,R14,P0,CTRL_ALU(1)
+    S_SEL_R R15,R21,R15,P0,CTRL_ALU(6)
+%endmacro
+
+%macro TOP2_REDUCE 1
+    %assign %%d %1
+    %rep 5
+        %if %%d
+            S_SHFL_BFLY R16,R12,%%d,CTRL_WR(0,1)
+            S_SHFL_BFLY R17,R13,%%d,CTRL_WR(1,1)
+            S_SHFL_BFLY R18,R14,%%d,CTRL_WR(2,1)
+            S_SHFL_BFLY R19,R15,%%d,CTRL_WR(3,4)
+            S_NOP CTRL_WAIT(15,1)
+            TOP2_MERGE
+            %assign %%d (%%d >> 1)
+        %endif
+    %endrep
+%endmacro
+
+%macro TOP2_EMPTY 0
+    S_MOV_I R12,0,CTRL_ALU(1)
+    S_MOV_I R13,-1,CTRL_ALU(1)
+    S_MOV_I R14,0,CTRL_ALU(1)
+    S_MOV_I R15,-1,CTRL_ALU(6)
+%endmacro
+
+; %1 warps per CTA. Keep lanes together across shuffles, including the tail.
+%macro TOP2_CTA 1
+    TOP2_REDUCE 16
+    S_LOP3_I R2,R0,31,LOP3_AND,CTRL_ALU(1)
+    S_SHF_R_U32_I R3,R0,5,CTRL_ALU(6)
+    S_ISETP_U32_I CMP_EQ,P0,R2,0,CTRL_YLD(13)
+    S_SHL_I R10,R3,4,CTRL_ALU(6)
+    S_STS_128 R10,0,R12,CTRL_RD(0,4),PRED_P0
+    S_BAR_SYNC CTRL_WAIT(1,6)
+    S_ISETP_U32_I CMP_NE,P0,R3,0,CTRL_YLD(13)
+    S_EXIT PRED_P0,CTRL_ALU(4)
+    S_ISETP_U32_I CMP_LT,P0,R2,%1,CTRL_YLD(13)
+    S_SHL_I R10,R2,4,CTRL_ALU(6)
+    TOP2_EMPTY
+    S_LDS_128 R12,R10,0,CTRL_WR(0,4),PRED_P0
+    S_NOP CTRL_WAIT(1,1)
+    TOP2_REDUCE (%1/2)
+    S_ISETP_U32_I CMP_NE,P0,R2,0,CTRL_YLD(13)
+    S_EXIT PRED_P0,CTRL_ALU(4)
+%endmacro
+
+; 256 CTAs of 128 threads. (logits, pairs, vocab)
+KERNEL k_top2_pairs
+    S_S2R R0,SR_TID_X,CTRL_WR(0,1)
+    S_S2R R1,SR_CTAID_X,CTRL_WR(1,1)
+    S_MOV_C0 R4,0x160,CTRL_ALU(1)
+    S_MOV_C0 R5,0x164,CTRL_ALU(1)
+    S_MOV_C0 R6,0x168,CTRL_ALU(1)
+    S_MOV_C0 R7,0x16c,CTRL_ALU(1)
+    S_MOV_C0 R8,0x170,CTRL_ALU(1)
+    S_MOV_I R18,0,CTRL_ALU(1)
+    S_MOV_I R19,-1,CTRL_ALU(1)
+    TOP2_EMPTY
+    S_IMAD_I R17,R1,128,R0,CTRL_WAIT(3,6)
+.loop:
+    S_ISETP_U32_R CMP_LT,P3,R17,R8,CTRL_YLD(13)
+    S_IMAD_WIDE_U32_I R10,R17,4,R4,CTRL_ALU(6)
+    S_MOV_I R16,-1,CTRL_ALU(6)
+    S_LDG_E R16,R10,0,CTRL_WR(0,4),PRED_P3
+    S_ISETP_U32_I CMP_GE,P0,R16,0x80000000,CTRL_WAIT_YLD(1,13)
+    S_MOV_I R9,0x80000000,CTRL_ALU(1)
+    S_MOV_I R9,-1,CTRL_ALU(6),PRED_P0
+    S_LOP3_R R16,R16,R9,LOP3_XOR,CTRL_ALU(6)
+    TOP2_MERGE
+    S_IADD3_I R17,R17,32768,RZ,CTRL_ALU(6)
+    S_LOP3_I R9,R17,0xffffffe0,LOP3_AND,CTRL_ALU(6)
+    S_ISETP_U32_R CMP_LT,P0,R9,R8,CTRL_YLD(13)
+    S_BRA .loop,PRED_P0,CTRL_ALU(5)
+    TOP2_CTA 4
+    S_IMAD_WIDE_U32_I R10,R1,16,R6,CTRL_ALU(6)
+    S_STG_E_128 R10,0,R12,CTRL_ALU(6)
+    FINISH
+
+; xorshift64* state in R24:R25 (low:high). Right shifts cross the word boundary.
+%macro TOP2_XOR_RIGHT 1
+    S_SHF_R_U32_I R20,R24,%1,CTRL_ALU(1)
+    S_SHL_I R21,R25,(32-%1),CTRL_ALU(1)
+    S_SHF_R_U32_I R22,R25,%1,CTRL_ALU(6)
+    S_LOP3_R R20,R20,R21,LOP3_XOR,CTRL_ALU(1)
+    S_LOP3_R R25,R25,R22,LOP3_XOR,CTRL_ALU(6)
+    S_LOP3_R R24,R24,R20,LOP3_XOR,CTRL_ALU(6)
+%endmacro
+
+%macro TOP2_UNKEY 1
+    S_ISETP_U32_I CMP_LT,P0,%1,0x80000000,CTRL_YLD(13)
+    S_MOV_I R9,0x80000000,CTRL_ALU(1)
+    S_MOV_I R9,-1,CTRL_ALU(6),PRED_P0
+    S_LOP3_R %1,%1,R9,LOP3_XOR,CTRL_ALU(6)
+%endmacro
+
+; One CTA of 256 threads. (pairs, output ID, inverse temperature)
+KERNEL k_top2_draw
+    S_S2R R0,SR_TID_X,CTRL_WR(0,1)
+    S_MOV_C0 R4,0x160,CTRL_ALU(1)
+    S_MOV_C0 R5,0x164,CTRL_ALU(1)
+    S_MOV_C0 R6,0x168,CTRL_ALU(1)
+    S_MOV_C0 R7,0x16c,CTRL_ALU(1)
+    S_MOV_C0 R8,0x170,CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I R10,R0,16,R4,CTRL_WAIT(1,6)
+    S_LDG_E_128 R12,R10,0,CTRL_WR(0,4)
+    S_NOP CTRL_WAIT(1,1)
+    TOP2_CTA 8
+    S_LDG_E_64 R24,R4,4096,CTRL_WR(0,4)
+    TOP2_UNKEY R12
+    TOP2_UNKEY R14
+    S_FSUB_R R14,R14,R12,CTRL_ALU(6)
+    S_FMUL_R R14,R14,R8,CTRL_ALU(6)
+    S_FMUL_I R14,R14,0x3fb8aa3b,CTRL_ALU(6) ; log2(e)
+    S_MUFU MUFU_EX2,R16,R14,CTRL_WR_WAIT(1,1,4)
+    TOP2_XOR_RIGHT 12
+    S_SHL_I R20,R24,25,CTRL_ALU(1)
+    S_SHF_R_U32_I R21,R24,7,CTRL_ALU(1)
+    S_SHL_I R22,R25,25,CTRL_ALU(6)
+    S_LOP3_R R21,R21,R22,LOP3_XOR,CTRL_ALU(1)
+    S_LOP3_R R24,R24,R20,LOP3_XOR,CTRL_ALU(6)
+    S_LOP3_R R25,R25,R21,LOP3_XOR,CTRL_ALU(6)
+    TOP2_XOR_RIGHT 27
+    S_IMAD_WIDE_U32_I R26,R24,0x4f6cdd1d,RZ,CTRL_ALU(8)
+    S_IMAD_I R27,R25,0x4f6cdd1d,R27,CTRL_ALU(6)
+    S_IMAD_I R27,R24,0x2545f491,R27,CTRL_ALU(6)
+    ; Use the leading 24 uniform bits. Near the FP64 decision boundary
+    ; (within 2^-17 of 1), return -1 without advancing the device RNG.
+    S_SHF_R_U32_I R27,R27,8,CTRL_ALU(6)
+    S_I2F_S32 R28,R27,CTRL_WR(0,4)
+    S_FADD_I R16,R16,0x3f800000,CTRL_WAIT(2,6)
+    S_FMUL_I R28,R28,0x33800000,CTRL_WAIT(1,6)
+    S_FMUL_R R28,R28,R16,CTRL_ALU(6)
+    S_ISETP_U32_I CMP_LT,P0,R28,0x3f7fff80,CTRL_ALU(1)
+    S_ISETP_U32_I CMP_GT,P1,R28,0x3f800040,CTRL_YLD(13)
+    S_MOV_I R29,-1,CTRL_ALU(1)
+    S_MOV_R R29,R13,CTRL_ALU(1),PRED_P0
+    S_MOV_R R29,R15,CTRL_ALU(6),PRED_P1
+    S_ISETP_U32_I CMP_NE,P2,R29,-1,CTRL_YLD(13)
+    S_STG_E_64 R4,4096,R24,CTRL_ALU(6),PRED_P2
+    S_STG_E R6,0,R29,CTRL_ALU(6)
+    FINISH

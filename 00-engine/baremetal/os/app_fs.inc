@@ -512,6 +512,7 @@ app_fs_run_cb:
 ;   app_fs_dispatch_draw(edi=slot_idx)
 ;   app_fs_dispatch_key(edi=slot_idx, esi=key)
 ;   app_fs_dispatch_tick(edi=slot_idx)
+;   app_fs_dispatch_mouse(edi=slot_idx, esi=buttons)
 ; ----------------------------------------------------------------------------
 app_fs_dispatch_draw:
     push rbx
@@ -528,6 +529,18 @@ app_fs_dispatch_key:
     mov ebx,edi
     mov edx,esi                         ; arg0 = key
     mov esi,TC_META_PC_KEY
+    mov ecx,1                           ; has_arg0 = 1
+    call app_fs_run_cb
+    mov edi,ebx
+    call wm_render_right_pane
+    pop rbx
+    ret
+
+app_fs_dispatch_mouse:
+    push rbx
+    mov ebx,edi
+    mov edx,esi                         ; arg0 = buttons now
+    mov esi,TC_META_PC_MOUSE
     mov ecx,1                           ; has_arg0 = 1
     call app_fs_run_cb
     mov edi,ebx

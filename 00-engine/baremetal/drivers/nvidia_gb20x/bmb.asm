@@ -775,16 +775,19 @@ find_gpu:
     cmp eax,3
     jne .next
     ; Skip non-GB202 NVIDIA display cards (e.g. Ampere/Ada enumerating earlier) so we keep scanning.
+    mov dword [fg_boot42],0xffffffff
     mov edx,4
     call cfg_read32
+    mov [fg_cmd0],eax
     test eax,2                          ; memory decode enabled
-    jz .next
+    jz .skip
     mov edi,NV_PMC_BOOT_42
     call gpu_rd32
+    mov [fg_boot42],eax
     shr eax,24
     and eax,0x3f
     cmp eax,GB20X_ARCH
-    jne .next
+    jne .skip
 %endif
     mov edx,8
     call cfg_read32
@@ -824,6 +827,16 @@ find_gpu:
     mov eax,1
     pop rbx
     ret
+%ifndef BMB_SIM
+; A 10de display device that is not taken: one line saying why.
+.skip:
+    show k_fg_skip,[cfg_id],8
+    show k_rev,[cfg_class],8
+    show k_fg_cmd,[fg_cmd0],4
+    show k_fg_b42,[fg_boot42],8
+    show k_fg_rderr,[rd_errors],2
+    say k_nl
+%endif
 .next:
     inc rbx
     jmp .handle
@@ -3706,6 +3719,10 @@ k_gpu: db 'GPU ',0
 k_rev: db ' rev ',0
 k_sub: db ' sub ',0
 k_no_gpu: db 'No GB202: no 10de display device with arch 0x1B.',10,0
+k_fg_skip: db '10de display device not taken: ',0
+k_fg_cmd: db ' cmd ',0
+k_fg_b42: db ' BOOT_42 ',0
+k_fg_rderr: db ' Mem.Read errors ',0
 k_cmd: db 'PCI command ',0
 k_cmd_after: db 'PCI command after restore ',0
 k_bm_off_status: db 'Attributes Disable BUS_MASTER status ',0
@@ -3966,6 +3983,8 @@ buf_map: resq NBUF
 cfg_id: resd 1
 cfg_class: resd 1
 cfg_subsys: resd 1
+fg_cmd0: resd 1
+fg_boot42: resd 1
 cfg_cmd: resd 1
 cfg_value: resd 1
 pcie_linkcap: resd 1

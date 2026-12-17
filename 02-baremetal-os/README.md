@@ -178,7 +178,7 @@ greater than one. In single-session builds `/new` is an alias for `/clear`.
 | `/think` | Enable Qwen3 `<think>...</think>` reasoning mode |
 | `/nothink` | Disable reasoning mode (direct answers, default) |
 | `/tokens <text>` | Count the proposed prompt with the loaded tokenizer and current raw/think settings. Includes chat-template tokens in chat mode, before context-length clipping. Preserves history and pending `/more` continuation. |
-| `/net`, `/net ip=a.b.c.d gw=a.b.c.d`, `/net ip=dhcp`, `/net start`, `/net stop` | `NET=1` builds only: a bare `/net` shows the usage and the network state (started or stopped, address, gateway, and once up the card and its link); options change this machine's address (fixed, or `ip=dhcp`) or the gateway (ignored with DHCP); nothing is saved across a reboot, the boot options of the same names are only the defaults. `/net start` brings the card and the stack up and says what is wrong if it cannot; `/net stop` stops using it. Changing an address stops the network until `/net start` applies it (the card is not reset). `start` and `stop` can share a line with options |
+| `/net`, `/net ip=a.b.c.d gw=a.b.c.d`, `/net ip=dhcp`, `/net nic=usb|pci`, `/net start`, `/net stop` | `NET=1` builds only: a bare `/net` shows the usage and the network state (started or stopped, address, gateway, and once up the card and its link); options change this machine's address (fixed, or `ip=dhcp`), the gateway (ignored with DHCP) or the card choice (`nic=usb` skips the PCI cards and uses a USB Ethernet adapter, `nic=pci` goes back to them; after `/net stop` either one switches a card that is already up); nothing is saved across a reboot, the boot options of the same names are only the defaults. `/net start` brings the card and the stack up and says what is wrong if it cannot; `/net stop` stops using it. Changing an address stops the network until `/net start` applies it (the card is not reset). `start` and `stop` can share a line with options |
 | `/status` | Print one versioned JSON readiness record with the active core count and live chat context usage |
 | `/bench` | Reset KV-cache and run built-in latency/throughput benchmark prompt (ignores `/system`) |
 | `/tlog`, `/tlog dump`, `/tlog wrap`, `/tlog nowrap`, `/tlog clear` | `TLOG=1` builds only. A bare `/tlog` shows the usage and the state; any other unrecognised `/tlog ...` line shows the usage. Token log of the current session: how many tokens it holds (of its capacity), how many were recorded and how many were not, and whether it overwrites when full; or print the kept token ids, oldest first, as one comma separated line; or switch overwriting on or off (all sessions); or `/tlog clear`, which shows what the log holds and asks for `/tlog clear yes`, which empties the current session's log (its counts and full-ring notices start again; other sessions, and a copy on the `/tlog send` host, are not touched). See `tlog=` |
@@ -192,6 +192,9 @@ greater than one. In single-session builds `/new` is an alias for `/clear`.
 | `/stats`, `/ctx` | Context usage, sampling settings, system prompt, and the last reply's prefill/decode speed (`/ctx`: context usage only) |
 | `/clock` | Print TSC MHz vs effective frequency from APERF/MPERF (`0` / `n/a` when APERF does not increment, e.g. QEMU TCG) |
 | `/turbo on`, `/turbo off` | Apply or park the performance policy (EIST/HWP or `PERF_CTL`). Turbo is on at boot. Bare `/turbo` prints the current clock. |
+| `/keymap` | Show the current local keyboard layout |
+| `/keymap fr` | Select French AZERTY |
+| `/keymap us` | Select US QWERTY (default) |
 | `/new` | Multi-session builds: allocate a fresh isolated session and switch to it. Single-session builds: same as `/clear` |
 | `/sessions` | List active sessions with their position and KV blocks, plus pool usage (multi-session builds only) |
 | `/use N` | Switch to active session `N` (multi-session builds only) |
@@ -239,6 +242,38 @@ Completion uses the existing input buffer without dynamic
 allocation or additional history entries. Backspace and Up/Down
 history navigation continue to work after completion.
 
+### Local keyboard layouts
+
+The local keyboard defaults to US QWERTY at boot.
+Use `/keymap fr` to select French AZERTY,
+`/keymap us` to restore US QWERTY, or
+`/keymap` to display the current layout.
+
+The traditional French AZERTY layout supports:
+
+- Lowercase and uppercase letters, digits and punctuation.
+- Accented characters and AltGr symbols, including the euro sign.
+- Circumflex and diaeresis dead-key composition.
+- UTF-8-aware backspace and line history navigation.
+
+Pending dead keys are cancelled by Backspace, Tab,
+Enter and Up/Down history navigation.
+Serial BS and DEL also cancel a pending dead key
+without deleting an existing character.
+
+The layout applies to the local keyboard scancode path,
+including USB keyboards using the USB-to-PS/2 driver.
+COM1 serial input remains raw UTF-8 and is not remapped.
+Keyboard layout verification has been performed under QEMU/KVM;
+physical PS/2 and USB keyboards have not yet been tested.
+
+The layout is shared by all chat sessions and resets
+to US QWERTY at boot.
+
+Display coverage depends on the console: the UEFI
+framebuffer supports additional Unicode glyphs, while
+VGA text mode is limited to its CP437 repertoire.
+
 ### Multiboot Kernel Cmdline Options
 
 Pass via QEMU `-append "..."`, `make os-run CMDLINE='...'`, or `make os-iso CMDLINE='...'`:
@@ -275,13 +310,15 @@ Pass via QEMU `-append "..."`, `make os-run CMDLINE='...'`, or `make os-iso CMDL
 
 ## Network (`NET=1`)
 
-`make os NET=1` (output `build/asm-llm-os-net.elf`, its own object directory) adds polled network drivers from `shared/net/` and the `/net` command. It is off by default; without it the kernel has none of its code or hooks, and the default kernel is unchanged (68,920 bytes). With `NET=1` the kernel file is 77,768 bytes (the stack, DHCP, one driver, and the card DMA rings and buffers in `.bss`). Nothing starts at boot, so boot is not slower: `/net start` brings the card and the stack up.
+`make os NET=1` (output `build/asm-llm-os-net.elf`, its own object directory) adds polled network drivers from `shared/net/` and the `/net` command. It is off by default; without it the kernel has none of its code or hooks, and the default kernel is unchanged (75,448 bytes). With `NET=1` the kernel file is 98,584 bytes (the stack, DHCP, the four drivers, and the card DMA rings and buffers in `.bss`). Nothing starts at boot, so boot is not slower: `/net start` brings the card and the stack up.
 
-Supported PCI cards: virtio-net (legacy and modern, QEMU). The first card found is used; other cards and chip revisions are refused with a message. The address is fixed or from DHCP. Fixed: boot with `ip=192.168.1.200 gw=192.168.1.1`, or type `/net ip=192.168.1.200 gw=192.168.1.1` and then `/net start`. DHCP: boot with `ip=dhcp` or type `/net ip=dhcp`; address, mask and gateway then come from the server. The lease is renewed when something next uses the network, not in the background, and 02 does not answer ARP or ping while it is busy with something else.
+Supported PCI cards: Realtek RTL8168 / 8111 (10ec:8168; checked on one RTL8168G on real hardware: DHCP and the token log; other revisions not run), Realtek RTL8139, Intel e1000 (QEMU's `-device e1000`) and the 82574L, and virtio-net (legacy and modern, QEMU). The first card found is used; other cards and chip revisions are refused with a message. The address is fixed or from DHCP. Fixed: boot with `ip=192.168.1.200 gw=192.168.1.1`, or type `/net ip=192.168.1.200 gw=192.168.1.1` and then `/net start`. DHCP: boot with `ip=dhcp` or type `/net ip=dhcp`; address, mask and gateway then come from the server. The lease is renewed when something next uses the network, not in the background, and 02 does not answer ARP or ping while it is busy with something else.
+
+**Intel I217 / I218 / I219** (the onboard Ethernet port of most Intel desktops and laptops since 2013) is driven by `shared/net/drivers/i219.asm` and was checked on an I219-LM (8086:15bb); its driver is described in [shared/net/README.md](../shared/net/README.md). `make os NET=1 NIC_LOG=1` writes the driver's start-up steps to COM1. While the network is started, the prompt keeps answering ARP and ping.
 
 **Trusted LAN only:** nothing is authenticated or encrypted, so anyone on the network can read a token log in transit. The receiver is never guessed (there is no default host): set `tlog_host=` or `/tlog host=`, and start `tools/tokhost.py --bind <this machine's LAN address> --allow <the 02 machine>` (without `--bind` it listens on 127.0.0.1 only). A broadcast address such as `host=255.255.255.255` sends the log to every machine on the LAN that answers, so use the receiver's own address.
 
-**Token log over the network** (`TLOG=1 NET=1`). `/tlog send` sends the current session's token log to a host over UDP, so the history survives a reboot or a power-off; `/tlog load` after the next boot reads it back into the token log. It only restores the log, not the model's context. A dump is at most 16 MiB of token ids plus the header (`tlog=16384` or less per session): `send` refuses a larger log, `load` takes up to that. Both use one 16 MiB buffer that is taken the first time either is used and kept, so repeated saves do not use up memory. The network is started by `/net start`, not by `/tlog`: `/tlog send` and `/tlog load` only use it, so a card or address problem is reported by `/net start` and never mixed into a token-log transfer. On the receiver run `tools/tokhost.py --dir DIR --bind ADDR --allow BOARD` (ADDR is the receiver's LAN address, BOARD the 02 machine's); the blob arrives as `DIR/544c0000.tok` (`544c000N` for session N): a 16-byte header (`TLG1`, session, tokens kept, tokens recorded) followed by the kept tokens as little-endian u32 ids, oldest first. Chunks are 1 KiB, each acknowledged and retried, so a lossy link only slows it down; with no answer the command says so and reports the link state. To read a stored log as text: `tools/tlog2txt.py MODEL.asmbin DIR/544c0000.tok` (use the model the log was recorded with; it takes the tokenizer from the `.asmbin`, and on a terminal shows control bytes as `\xNN`). Size: `TLOG=1 NET=1` is 86,308 bytes.
+**Token log over the network** (`TLOG=1 NET=1`). `/tlog send` sends the current session's token log to a host over UDP, so the history survives a reboot or a power-off; `/tlog load` after the next boot reads it back into the token log. It only restores the log, not the model's context. A dump is at most 16 MiB of token ids plus the header (`tlog=16384` or less per session): `send` refuses a larger log, `load` takes up to that. Both use one 16 MiB buffer that is taken the first time either is used and kept, so repeated saves do not use up memory. The network is started by `/net start`, not by `/tlog`: `/tlog send` and `/tlog load` only use it, so a card or address problem is reported by `/net start` and never mixed into a token-log transfer. On the receiver run `tools/tokhost.py --dir DIR --bind ADDR --allow BOARD` (ADDR is the receiver's LAN address, BOARD the 02 machine's); the blob arrives as `DIR/544c0000.tok` (`544c000N` for session N): a 16-byte header (`TLG1`, session, tokens kept, tokens recorded) followed by the kept tokens as little-endian u32 ids, oldest first. Chunks are 1 KiB, each acknowledged and retried, so a lossy link only slows it down; with no answer the command says so and reports the link state. To read a stored log as text: `tools/tlog2txt.py MODEL.asmbin DIR/544c0000.tok` (use the model the log was recorded with; it takes the tokenizer from the `.asmbin`, and on a terminal shows control bytes as `\xNN`). Size: `TLOG=1 NET=1` is 102,696 bytes.
 
 ## Architecture Overview
 
@@ -294,7 +331,7 @@ Phase 2 compiles the exact same `shared/math.asm`, `shared/matmul.asm`, `shared/
   - **COM1 Serial (`0x3F8`, 115200 8N1):** raw UTF-8 TX and RX.
   - **UEFI framebuffer console (`fbcon.asm`):** on UEFI boots, the 80x25 cells are kept in a shadow buffer and painted onto the GOP framebuffer passed by GRUB (Multiboot 1 video flag, 24/32 bpp). Only changed cells are repainted. The framebuffer font supports Latin-1 (U+00A0–U+00FF), the euro sign (U+20AC), OE ligatures (U+0152/U+0153), and capital Y with diaeresis (U+0178).
   - **80x25 Color VGA (`0xB8000`):** colored boot banner, hardware scrolling, batched CRTC cursor updates, and UTF-8 decoding with Latin-1-to-CP437 mapping and Cyrillic-to-ASCII transliteration while streaming raw UTF-8 to COM1.
-  - **PS/2 Keyboard (`0x60`/`0x64`):** scancode set 1 to ASCII (Shift, Backspace, Enter).
+  - **PS/2 Keyboard (`0x60`/`0x64`):** scancode set 1 to Unicode code points (US QWERTY and French AZERTY, Shift, AltGr, dead keys, Backspace, Enter and history arrows).
   - **PIT Channel 2 + RDTSC:** 20 ms hardware PIT calibration for accurate nanosecond boot/prefill/decode profiling.
   - **ACPI Poweroff:** QEMU/Bochs ACPI S5 ports (`0x604`, `0xB004`, `0x4004`) plus `isa-debug-exit` fallback.
 
@@ -438,6 +475,86 @@ The guest prefixes the JSON line with `LLM_STATUS `. Version 1 reports
 active model context. The probe strips the prefix. To run the integration
 test with synthetic weights, use `python3 scripts/test_os_status.py`.
 
+### Console regression tests
+
+From the repository root, run the keyboard and REPL tab completion
+regression suites without generating tokens:
+
+~~~bash
+make keyboard-check
+make completion-check
+make console-check
+~~~
+
+The combined target runs both suites sequentially, including
+BIOS VGA completion checks with serial and PS/2 input.
+
+The targets require Python 3, QEMU and a compatible Qwen3
+`.asmbin` model. KVM is the default accelerator.
+To run without access to `/dev/kvm`, use TCG:
+
+~~~bash
+make console-check CONSOLE_ACCEL=tcg
+~~~
+
+Override `MODEL` to select the model file and `CONSOLE_LOG_DIR`
+to select the raw serial log directory:
+
+~~~bash
+make console-check CONSOLE_ACCEL=tcg \
+    MODEL=models/qwen3-0.6b-q8_0.asmbin \
+    CONSOLE_LOG_DIR=build/console-logs
+~~~
+
+By default, logs are written to `$(BUILD)/console-logs`:
+
+- `keyboard.raw`
+- `completion-serial.raw`
+- `completion-ps2.raw`
+
+A failed test causes the corresponding Makefile target to fail.
+The combined target stops if the keyboard suite fails.
+
+The Makefile targets currently support `MODEL_ARCH=qwen3`.
+For additional test configurations, including UEFI framebuffer
+checks, use the individual scripts described below.
+
+Both scripts accept `--accel kvm` (default) or `--accel tcg`.
+
+GitHub Actions runs `console-check` with TCG in the Qwen3-0.6B
+Q8_0 smoke job, with a 10-minute step timeout.
+The console logs are included in the CI log artifacts.
+
+### Keyboard layout verification
+
+The keyboard regression test supports QEMU with KVM
+or TCG acceleration. It uses QMP to inject keyboard events
+and checks the exact UTF-8 serial echo.
+
+From the repository root:
+
+```bash
+make os FAST_Q8=1
+
+python3 scripts/verify_keyboard.py --kernel build/asm-llm-os.elf --model models/qwen3-0.6b-q8_0.asmbin --smp 4
+```
+
+The checks cover US and French layouts, Shift, AltGr,
+accented characters, dead-key composition and cancellation,
+UTF-8 backspace, input buffer boundaries, history recall,
+draft restoration, Tab completion and mixed serial/keyboard
+input, including dead-key cancellation via serial BS and DEL.
+
+The 120 keyboard checks have been verified on four
+kernel configurations:
+
+- Standard single-session kernel.
+- Single-session kernel with `KVM_IDLE=1`.
+- Combined `CHAT_SESSIONS=4 NET=1 TLOG=1` kernel.
+- Combined kernel with `KVM_IDLE=1`.
+
+All four configurations passed (480 checks in total).
+
 ### Unicode console verification
 
 The VGA console maps supported Latin-1 characters to CP437.
@@ -483,7 +600,8 @@ make os FAST_Q8=1
 python3 scripts/verify_completion.py --model "$MODEL"
 ~~~
 
-Expected result: `RESULT: 35 checks passed`.
+A successful run reports the number of passed checks
+and exits with status 0.
 
 To test BIOS VGA with serial and PS/2 input:
 
@@ -507,8 +625,8 @@ python3 scripts/verify_completion.py --model "$MODEL" \
     --boot uefi --input ps2 --fb-colors
 ~~~
 
-Each graphical run expects 44 checks: 35 functional checks
-and 9 graphical checks.
+Each graphical run includes the functional checks
+and additional display-specific checks.
 
 The suite covers unique and ambiguous prefixes, exact and unknown
 commands, conditional commands, ordinary chat input, arguments,
@@ -518,7 +636,8 @@ input buffer.
 Graphical checks verify proposal placement, prompt colour,
 restored input and continued typing.
 
-The suite uses Python's standard library and QEMU/KVM.
+The suite uses Python's standard library and QEMU
+with KVM or TCG acceleration.
 UEFI tests require OVMF (default: `/usr/share/ovmf/OVMF.fd`).
 Pillow is not required.
 

@@ -13,7 +13,7 @@ bits 64
 default rel
 
 %include "kfd_consts.inc"
-%include "rdna2.inc"
+%include "rdna_target.inc"
 
 extern g_kfd
 extern kfd_init
@@ -24,14 +24,23 @@ extern kfd_puts
 extern kfd_putu
 extern kfd_now_ns
 
-%define GRID        (28 * 1024)             ; work-items
+%ifdef GFX1201
+  %define GRID        (64 * 4 * 256)          ; R9700: 64 CUs, 4 WG/CU
+  %define LOADS       8
+%elifndef GFX1100
+  %define GRID        (28 * 1024)             ; work-items (RX 6600: 32 CU)
+  %define LOADS       4                       ; loads per iteration
+%else
+  %define GRID        (96 * 4 * 256)          ; work-items (RX 7900 XTX: 96 CU, 4 WG/CU)
+  %define LOADS       8                       ; loads per iteration (higher MLP)
+%endif
 %define STRIDE      (GRID * 16)             ; bytes per load step across the grid
 %define ITERS       128
-%define BUF_BYTES   (ITERS * 4 * STRIDE)    ; 234,881,024 B
+%define BUF_BYTES   (ITERS * LOADS * STRIDE)
 %define REPS        5
 
 section .rodata
-msg_banner: db "=== llm.asm RDNA2 bandwidth: VRAM vs GTT vs USERPTR (hand-assembled bw_kernel) ===", 10, 0
+msg_banner: db "=== llm.asm ", RDNA_NAME, " bandwidth: VRAM vs GTT vs USERPTR (hand-assembled bw_kernel) ===", 10, 0
 msg_fail:   db "[FAIL] step ", 0
 msg_vram:   db "VRAM     ", 0
 msg_gtt:    db "GTT      ", 0
@@ -48,7 +57,7 @@ global _start
 _start:
     lea     rdi, [msg_banner]
     call    kfd_puts
-    xor     edi, edi
+    KFD_TEST_GPU
     call    kfd_init
     mov     ebx, 1
     test    rax, rax

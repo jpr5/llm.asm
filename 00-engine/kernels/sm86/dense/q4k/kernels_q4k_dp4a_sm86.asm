@@ -239,6 +239,141 @@ k_rmsnorm_q8_1:
     S_END_KERNEL
     S_Q4K_PAD_256
 
+%ifdef SASS_SM120
+%ifdef RMS_PACK_1024
+; Same cbuf and outputs as k_rmsnorm_q8_1. One CTA of 256 threads,
+; four aligned floats per thread, 40 registers, eight shared warp sums.
+global k_rmsnorm_q8_1_pack
+k_rmsnorm_q8_1_pack:
+    S_S2R R0, SR_TID_X, CTRL_WR(0,1)
+    S_S2R R1, SR_LANEID, CTRL_WR(1,1)
+    S_MOV_C0 R4, 0x168, CTRL_ALU(1)
+    S_MOV_C0 R5, 0x16c, CTRL_ALU(1)
+    S_MOV_C0 R6, 0x170, CTRL_ALU(1)
+    S_MOV_C0 R7, 0x174, CTRL_ALU(2)
+    S_IMAD_WIDE_U32_I R4, R0, 16, R4, CTRL_WAIT(1,1)
+    S_IMAD_WIDE_U32_I R6, R0, 16, R6, CTRL_ALU(1)
+    S_MOV_C0 R2, 0x160, CTRL_ALU(1)
+    S_MOV_C0 R3, 0x164, CTRL_ALU(3)
+    S_LDG_E_128 R32, R4, 0, CTRL_WR(3,2)
+    S_LDG_E_128 R36, R6, 0, CTRL_WR(4,2)
+    S_MOV_C0 R9, 0x17c, CTRL_ALU(1)
+    S_MOV_C0 R13, 0x180, CTRL_ALU(1)
+    S_MOV_C0 R10, 0x188, CTRL_ALU(1)
+    S_MOV_C0 R11, 0x18c, CTRL_ALU(1)
+    S_MOV_C0 R14, 0x190, CTRL_ALU(1)
+    S_MOV_C0 R15, 0x194, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I R2, R0, 16, R2, CTRL_WAIT(2,1)
+
+    ; The generic path's other 24 warps contribute only zero. Each
+    ; eight-lane group reduces the same eight sums in XOR order 4,2,1.
+    S_ISETP_U32_I CMP_EQ, P5, R1, 0, CTRL_ALU(1)
+    S_SHF_R_U32_I R21, R0, 5, CTRL_ALU(1)
+    S_LOP3_I R30, R1, 7, LOP3_AND, CTRL_ALU(1)
+    S_FFMA_R R28, R32, R32, RZ, CTRL_WAIT(8,4)
+    S_SHL_I R21, R21, 2, CTRL_ALU(1)
+    S_FFMA_R R28, R33, R33, R28, CTRL_ALU(4)
+    S_SHL_I R31, R30, 2, CTRL_ALU(1)
+    S_FFMA_R R28, R34, R34, R28, CTRL_ALU(4)
+    S_ISETP_U32_I CMP_EQ, P4, R30, 0, CTRL_ALU(1)
+    S_FFMA_R R28, R35, R35, R28, CTRL_ALU(5)
+    %assign _d 16
+    %rep 5
+        S_SHFL_BFLY R20, R28, _d, CTRL_WR(0,2)
+        S_FADD_R R28, R28, R20, CTRL_WAIT(1,5)
+        %assign _d (_d >> 1)
+    %endrep
+    S_STS R21, 0, R28, CTRL_RD(5,2), PRED_P5
+    S_BAR_SYNC CTRL_WAIT(32,6)
+    S_LDS R28, R31, 0, CTRL_WR(0,2)
+    S_LOP3_I R18, R0, 0xfffffff8, LOP3_AND, CTRL_ALU(1)
+    S_SHL_I R21, R0, 2, CTRL_ALU(5)
+    Q8_PAIR_OFFSET R16,R20,R21
+    S_IMAD_WIDE_U32_I R16, R16, 1, R10, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I R18, R18, 1, R14, CTRL_WAIT(1,1)
+    %assign _d 4
+    %rep 3
+        S_SHFL_BFLY R20, R28, _d, CTRL_WR(0,2)
+        S_FADD_R R28, R28, R20, CTRL_WAIT(1,5)
+        %assign _d (_d >> 1)
+    %endrep
+    S_FFMA_R R28, R28, R13, R9, CTRL_ALU(5)
+    S_MUFU MUFU_RSQ, R28, R28, CTRL_WR(0,2)
+
+    ; One lane retains four consecutive inputs. Eight lanes form a Q8_1
+    ; group. Keep the scalar XOR order 16,8,4 across lanes, then 2,1 locally.
+    S_FMUL_R R32, R32, R28, CTRL_WAIT(17,1)
+    S_FMUL_R R33, R33, R28, CTRL_ALU(1)
+    S_FMUL_R R34, R34, R28, CTRL_ALU(1)
+    S_FMUL_R R35, R35, R28, CTRL_ALU(2)
+    S_FMUL_R R32, R32, R36, CTRL_ALU(1)
+    S_FMUL_R R33, R33, R37, CTRL_ALU(1)
+    S_FMUL_R R34, R34, R38, CTRL_ALU(1)
+    S_FMUL_R R35, R35, R39, CTRL_ALU(3)
+    S_FMAX_ABS_R R28, RZ, R32, CTRL_ALU(1)
+    S_FMAX_ABS_R R31, RZ, R34, CTRL_ALU(2)
+    S_STG_E_128 R2, 0, R32, CTRL_RD(2,2)
+    S_FMAX_ABS_R R28, R28, R33, CTRL_ALU(1)
+    S_FMAX_ABS_R R31, R31, R35, CTRL_ALU(5)
+    S_FMAX_R R28, R28, R31, CTRL_ALU(1)
+    S_MOV_R R36, R32, CTRL_ALU(1)
+    S_MOV_R R37, R33, CTRL_ALU(1)
+    S_MOV_R R38, R34, CTRL_ALU(1)
+    S_MOV_R R39, R35, CTRL_ALU(2)
+    %assign _d 4
+    %rep 3
+        S_SHFL_BFLY R24, R36, _d, CTRL_WR(0,2)
+        S_SHFL_BFLY R25, R37, _d, CTRL_WR(3,2)
+        S_SHFL_BFLY R26, R38, _d, CTRL_WR(4,2)
+        S_SHFL_BFLY R27, R39, _d, CTRL_WR(5,2)
+        S_FADD_R R36, R36, R24, CTRL_WAIT(1,1)
+        S_SHFL_BFLY R31, R28, _d, CTRL_WR(0,2)
+        S_FADD_R R37, R37, R25, CTRL_WAIT(8,1)
+        S_FADD_R R38, R38, R26, CTRL_WAIT(16,1)
+        S_FADD_R R39, R39, R27, CTRL_WAIT(32,1)
+        S_FMAX_R R28, R28, R31, CTRL_WAIT(1,5)
+        %assign _d (_d >> 1)
+    %endrep
+    S_FADD_R R36, R36, R38, CTRL_ALU(1)
+    S_FADD_R R37, R37, R39, CTRL_ALU(1)
+    S_MUFU MUFU_RCP, R20, R28, CTRL_WR(0,2)
+    S_FMUL_I R30, R28, F32_INV_127, CTRL_ALU(1)
+    S_FSETP_R CMP_GT, P2, R28, RZ, CTRL_ALU(1)
+    S_FADD_R R36, R36, R37, CTRL_ALU(5)
+    S_F32_TO_F16_PACK R31, R36, R30, CTRL_ALU(6)
+    S_F16_TO_F32_H0 R24, R31, CTRL_ALU(1)
+    S_F16_TO_F32_H1 R25, R31, CTRL_ALU(1)
+    S_FMUL_I R20, R20, F32_127, CTRL_WAIT(1,5)
+    S_FMUL_I R25, R25, F32_EIGHTH, CTRL_ALU(1)
+    S_FSEL_R R20, R20, RZ, P2, CTRL_ALU(5)
+    S_STG_E_64 R18, 0, R24, CTRL_RD(5,2), PRED_P4
+
+    S_FMUL_R R32, R32, R20, CTRL_WAIT(4,1)
+    S_FMUL_R R33, R33, R20, CTRL_ALU(1)
+    S_FMUL_R R34, R34, R20, CTRL_ALU(1)
+    S_FMUL_R R35, R35, R20, CTRL_ALU(2)
+    S_F2I_S32_RN R32, R32, CTRL_WR_WAIT(0,32,2)
+    S_F2I_S32_RN R33, R33, CTRL_WR(3,2)
+    S_F2I_S32_RN R34, R34, CTRL_WR(4,2)
+    S_F2I_S32_RN R35, R35, CTRL_WR(5,2)
+    S_IMIN_S32_I R32, R32, 127, CTRL_WAIT(1,1)
+    S_IMIN_S32_I R33, R33, 127, CTRL_WAIT(8,1)
+    S_IMIN_S32_I R34, R34, 127, CTRL_WAIT(16,1)
+    S_IMIN_S32_I R35, R35, 127, CTRL_WAIT(32,2)
+    S_IMAX_S32_I R32, R32, -127, CTRL_ALU(1)
+    S_IMAX_S32_I R33, R33, -127, CTRL_ALU(1)
+    S_IMAX_S32_I R34, R34, -127, CTRL_ALU(1)
+    S_IMAX_S32_I R35, R35, -127, CTRL_ALU(3)
+    S_PRMT_I R32, R32, 0x4440, R33, CTRL_ALU(2)
+    S_PRMT_I R34, R34, 0x4440, R35, CTRL_ALU(5)
+    S_PRMT_I R32, R32, 0x5410, R34, CTRL_ALU(5)
+    S_STG_E R16, 0, R32, CTRL_RD(5,2)
+    S_EXIT PRED_PT, CTRL_ALU(5)
+    S_END_KERNEL
+    S_Q4K_PAD_256
+%endif
+%endif
+
 ; ============================================================================
 ; SHARED MACRO: EMIT_Q4K_DP4A_COMPUTE hdr_base_reg, qs_reg, w_wait_mask, acc_reg
 ; Multiply each four-term integer dot by its unsigned scale before conversion.
@@ -1077,4 +1212,6 @@ k_matvec_q6_k_q8_1_4w:
     S_END_KERNEL
     S_Q4K_PAD_256
 
+%ifndef SASS_SM120                     ; SM86 encodings; built with -DQ4K_VEC (Makefile)
 %include "q4k/kernels_q4k_vec_sm86.inc"
+%endif

@@ -496,6 +496,15 @@ class Cta:
         if len(o) > 5 and o[5] not in ("!PT", "PT"):
             raise NotImplementedError(ins.text)
 
+    def op_I2IP(self, w, m, o, g, mask, ins):
+        if m != ["S8", "S32", "SAT"] or o[3] != "RZ":
+            raise NotImplementedError(ins.text)
+
+        def byte(r):
+            return np.clip(self.src(w, r).view(np.int32), -128, 127).astype(U32) & 255
+
+        self.setr(w, o[0], byte(o[2]) | (byte(o[1]) << 8), g)
+
     def op_PRMT(self, w, m, o, g, mask, ins):
         a = self.src(w, o[1]).astype(np.uint64)
         sel = self.src(w, o[2]).astype(np.uint64)
@@ -640,10 +649,15 @@ class Cta:
 
     def op_F2I(self, w, m, o, g, mask, ins):
         x = self.src(w, o[1], "f")
-        if "NTZ" in m or "TRUNC" in m:
+        # The rounding mode is TRUNC, FLOOR, CEIL or none (nearest even);
+        # .NTZ is not one: F2I.NTZ (S_F2I_S32_RN) rounds to nearest and
+        # F2I.TRUNC.NTZ differs from it only in the rounding field.
+        if "TRUNC" in m:
             v = np.trunc(x)
         elif "FLOOR" in m:
             v = np.floor(x)
+        elif "CEIL" in m:
+            v = np.ceil(x)
         else:
             v = np.rint(x)
         if "U32" in m:

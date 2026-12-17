@@ -4,7 +4,7 @@ The RTX 3090 path boots from UEFI, starts the signed GA10x GSP-RM firmware, crea
 
 ## LAN console and API
 
-Connect to the IPv4 address and port printed by `/net`. Use the boot token in the built-in chat page at `/` or pass it in an `Authorization: Bearer <token>` header to `/v1/models`, `/v1/chat/completions`, `/apps/<name>` and `/preview` (`POST /v1/chat/completions` requires `Content-Type: application/json`; pass `NASMFLAGS=-DCORS_ALLOW_ANY` at build time if cross-origin browser access is needed). The HTTP Host must be `<appliance-ip>:8080`. `GET /health` returns `{"status":"ok"}`. Writable HTML, including the `patch_web_ui` preview, is sandboxed. The credential-entry page comes from the EFI image.
+Connect to the IPv4 address and port printed by `/net`. Use the boot token in the built-in chat page at `/` or pass it in an `Authorization: Bearer <token>` header to `/v1/models`, `/v1/chat/completions`, `/screenshot`, `/apps/<name>` and `/preview` (`POST /v1/chat/completions` requires `Content-Type: application/json`; pass `NASMFLAGS=-DCORS_ALLOW_ANY` at build time if cross-origin browser access is needed). The HTTP Host must be `<appliance-ip>:8080`. `GET /health` returns `{"status":"ok"}`. `GET /screenshot` returns the screen as a BMP image (`curl -H "Authorization: Bearer <token>" http://<appliance-ip>:8080/screenshot -o screen.bmp`). Writable HTML, including the `patch_web_ui` preview, is sandboxed. The credential-entry page comes from the EFI image.
 
 Only the local keyboard or serial console can enable remote tools with `/httptools on`. The local `/tools` permission must also be on. `/httptools off` or `/reset` disables remote tools again. The listener uses plaintext HTTP. [Security and disclosure policy](../../SECURITY.md)
 

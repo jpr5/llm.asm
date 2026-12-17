@@ -16,11 +16,11 @@ TOKEN_A, TOKEN_B = ord("A"), ord("B")
 VALUE_COL, OUTPUT_COL = 17, 51
 
 
-def make_forward_model(q4_mask):
+def make_forward_model(q4_mask, q4_embed=True):
     # A = e_0, B = e_51, V sends e_0 to e_17, O sends e_17 to e_51 with
     # weight 1/4. Q/K and the MLP are zero. After "AA", attention averages
     # identical V vectors, so logits for A and B follow from two RMSNorms.
-    model = make_asmbin_v4(q4_mask=q4_mask, q4_embed=True)
+    model = make_asmbin_v4(q4_mask=q4_mask, q4_embed=q4_embed)
     emb, layer, norm = (get(model, *HDR[f"off_{name}"]) for name in ("embed", "layers", "final_norm"))
     rows, _ = v4_layer_rows(DIM, q4_mask)
 
@@ -34,9 +34,9 @@ def make_forward_model(q4_mask):
         scales = row_at + (DIM // 2 if q4 else DIM)
         struct.pack_into("<e", model, scales + 2 * (col // 32), weight / (-8 if q4 else 8))
 
-    emb_stride = DIM // 2 + DIM // 16
-    set_weight(emb + TOKEN_A * emb_stride, 0, 1, True)
-    set_weight(emb + TOKEN_B * emb_stride, OUTPUT_COL, 1, True)
+    emb_stride = (DIM >> q4_embed) + DIM // 16
+    set_weight(emb + TOKEN_A * emb_stride, 0, 1, q4_embed)
+    set_weight(emb + TOKEN_B * emb_stride, OUTPUT_COL, 1, q4_embed)
     v_at, v_stride = rows[2]
     set_weight(layer + v_at + VALUE_COL * v_stride, 0, 1, True)
     o_at, o_stride = rows[3]
@@ -57,16 +57,16 @@ def run(cmd, model, *opts):
 def check_forward(cmd, model, work, thread_counts):
     dump = work / "logits.f32"
     results = []
-    for threads in thread_counts:
+    for threads, opts in [(1, ["--no-batch"]), *((t, []) for t in thread_counts)]:
         if dump.exists():
             dump.unlink()
-        proc = run(cmd, model, "-t", str(threads), "--dump-logits", dump)
+        proc = run(cmd, model, "-t", str(threads), "--dump-logits", dump, *opts)
         assert proc.returncode == 0, (proc.returncode, proc.stderr)
         assert re.search(rf"threads={threads}[,)]".encode(), proc.stderr), proc.stderr
         assert f"GEN_TOKENS:{TOKEN_B},{TOKEN_B}\n".encode() in proc.stderr, proc.stderr
         results.append(dump.read_bytes())
 
-    assert all(results[0] == result for result in results[1:]), f"{model.name}: logits differ with thread count"
+    assert all(results[0] == result for result in results[1:]), f"{model.name}: logits differ from --no-batch"
     logits = struct.unpack(f"<{VOCAB}f", results[0])
     v = 0.25 / math.sqrt(1 / DIM + 1e-6)
     gain = 1 / math.sqrt((1 + v*v) / DIM + 1e-6)
@@ -97,9 +97,10 @@ def main():
         ap.error("--threads entries must be in 1..64")
     a.work.mkdir(parents=True, exist_ok=True)
     models = []
-    for name, mask in (("q4_0-all", 0x7F), ("q4_0-mixed", 0x37)):
+    for name, mask, q4_embed in (("q4_0-all", 0x7F, True), ("q4_0-mixed", 0x37, True),
+                                 ("q4_0-q8-head", 0x7F, False)):
         model = a.work / f"{name}.asmbin"
-        model.write_bytes(make_forward_model(mask))
+        model.write_bytes(make_forward_model(mask, q4_embed))
         models.append(model)
     q4k = a.work / "q4_k.asmbin"
     q4k.write_bytes(make_asmbin_v4(q4k=True, q4_embed=True))

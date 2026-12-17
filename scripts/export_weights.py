@@ -89,8 +89,10 @@ Descriptor slots (slot i = u64 absolute file offset; unused slots are 0):
 """
 
 import argparse
+from contextlib import closing
 import glob
 import json
+import math
 import os
 import struct
 import sys
@@ -260,13 +262,17 @@ class Checkpoint:
         path, dtype, shape, start, end = self._get(name)
         if dtype not in ("BF16", "F32", "F16"):
             raise ExportError(f"Unsupported dtype {dtype} for tensor {name}")
+        if not shape or not 0 <= r0 <= r1 <= shape[0]:
+            raise ExportError(f"tensor {name}: invalid row range [{r0}, {r1}) for shape {shape}")
         esize = 4 if dtype == "F32" else 2
-        row = int(np.prod(shape[1:], dtype=np.int64)) if len(shape) > 1 else 1
+        row = math.prod(shape[1:])
         if (end - start) != row * shape[0] * esize:
             raise ExportError(f"tensor {name}: data size does not match shape {shape} {dtype}")
         f = self._file(path)
         f.seek(start + r0 * row * esize)
         raw = f.read((r1 - r0) * row * esize)
+        if len(raw) != (r1 - r0) * row * esize:
+            raise ExportError(f"tensor {name}: short read from {path} for rows [{r0}, {r1})")
         out_shape = (r1 - r0,) + tuple(shape[1:])
         if dtype == "BF16":
             u16 = np.frombuffer(raw, dtype=np.uint16)
@@ -340,6 +346,11 @@ def read_tensor_f32(f, hdr, data_offset: int, name: str, r0: int = 0, r1: int = 
     return np.frombuffer(raw, dtype=np.float16).astype(np.float32).reshape(shape)
 
 
+def require_finite(values: np.ndarray, name: str):
+    if not np.isfinite(values).all():
+        raise ExportError(f"{name} must contain only finite values")
+
+
 def quantize_matrix_q8_0_row_split(w: np.ndarray, scale_dtype: str = "fp16") -> bytes:
     """Quantize [M, K] float32 matrix into per-row split Q8_0 bytes."""
     assert w.ndim == 2
@@ -347,26 +358,33 @@ def quantize_matrix_q8_0_row_split(w: np.ndarray, scale_dtype: str = "fp16") -> 
     assert K % 32 == 0, f"K={K} must be a multiple of 32"
     nb = K // 32
     blocks = w.reshape(M, nb, 32).astype(np.float32, copy=False)
-    amax = np.max(np.abs(blocks), axis=2)  # [M, nb]
-    scale_f32 = np.where(amax > 0.0, amax / np.float32(127.0), np.float32(0.0)).astype(np.float32)
+    require_finite(blocks, "Q8_0 weights")
+    # Keep one contiguous FP32 workspace even for strided checkpoint views.
+    work = np.empty((M, nb, 32), dtype=np.float32)
+    np.abs(blocks, out=work)
+    amax = np.max(work, axis=2)
+    scale = np.divide(amax, np.float32(127.0), out=np.zeros_like(amax), where=amax > 0)
     if scale_dtype == "fp16":
-        scale_f16 = scale_f32.astype(np.float16)
-        scale_eff = scale_f16.astype(np.float32)
-        inv_scale = np.where(scale_eff > 0.0, np.float32(1.0) / scale_eff, np.float32(0.0)).astype(np.float32)
-        q = np.clip(np.rint(blocks * inv_scale[:, :, None]), -127, 127).astype(np.int8)
-        s_bytes = scale_f16.astype("<f2").view(np.uint8).reshape(M, nb * 2)
-        scale_bytes_per_block = 2
+        with np.errstate(over="ignore"):
+            stored = scale.astype("<f2")
+        require_finite(stored, "Q8_0 FP16 scales")
+        scale = stored.astype(np.float32)
     elif scale_dtype == "fp32":
-        inv_scale = np.where(scale_f32 > 0.0, np.float32(1.0) / scale_f32, np.float32(0.0)).astype(np.float32)
-        q = np.clip(np.rint(blocks * inv_scale[:, :, None]), -127, 127).astype(np.int8)
-        s_bytes = scale_f32.astype("<f4").view(np.uint8).reshape(M, nb * 4)
-        scale_bytes_per_block = 4
+        stored = scale.astype("<f4", copy=False)
     else:
         raise ValueError(f"Unsupported scale_dtype: {scale_dtype}")
-    q_flat = q.reshape(M, K)  # [M, K] int8
-    # Pack each row contiguously: [K int8][nb*scale_bytes_per_block scale bytes]
-    row_packed = np.concatenate([q_flat.view(np.uint8), s_bytes], axis=1)
-    assert row_packed.shape == (M, K + nb * scale_bytes_per_block)
+    # A zero block (including FP16 underflow) has no reciprocal.
+    tiny = (scale > 0) & (scale <= np.float32(1.0 / np.finfo(np.float32).max))
+    inv_scale = np.divide(np.float32(1), scale, out=np.zeros_like(scale), where=(scale > 0) & ~tiny)
+    np.multiply(blocks, inv_scale[:, :, None], out=work)
+    if tiny.any():
+        work[tiny] = blocks[tiny] / scale[tiny, None]
+    np.rint(work, out=work)
+    np.clip(work, -127, 127, out=work)
+    # Narrow directly into the code prefix of each output row.
+    row_packed = np.empty((M, K + nb * stored.itemsize), dtype=np.uint8)
+    row_packed[:, :K].view(np.int8)[:] = work.reshape(M, K)
+    row_packed[:, K:] = stored.view(np.uint8).reshape(M, nb * stored.itemsize)
     return row_packed.tobytes()
 
 
@@ -380,6 +398,7 @@ def _quantize_q4_0_rows(w: np.ndarray, search: str, imp=None) -> bytes:
     M, K = w.shape
     nb = K // 32
     x = w.reshape(M, nb, 32).astype(np.float32, copy=False)
+    require_finite(x, "Q4_0 weights")
     idx = np.argmax(np.abs(x), axis=2)[:, :, None]
     m = np.take_along_axis(x, idx, axis=2)  # signed max-abs value per block [M, nb, 1]
     safe_m = np.where(m == 0.0, np.float32(1.0), m)
@@ -390,32 +409,41 @@ def _quantize_q4_0_rows(w: np.ndarray, search: str, imp=None) -> bytes:
         ts = Q4_SEARCH_T_WIDE
     else:
         wts = None
-        ts = (-8.0,) if search == "none" else Q4_SEARCH_T
-    best_d = None
-    best_score = None
-    for t in ts:
-        q = np.clip(np.rint(x * (np.float32(t) / safe_m)), -8, 7)
-        wq = q if wts is None else wts * q
-        sxq = np.sum(x * wq, axis=2)
-        sqq = np.sum(q * wq, axis=2)
-        if search == "none" and wts is None:
-            d = (m[:, :, 0] / np.float32(t)).astype(np.float32)
-            score = np.zeros_like(d)
-        else:
-            d = np.where(sqq > 0, sxq / np.where(sqq > 0, sqq, 1.0), 0.0).astype(np.float32)
-            score = np.where(sqq > 0, sxq * sxq / np.where(sqq > 0, sqq, 1.0), 0.0)
-        if best_d is None:
-            best_d, best_score = d, score
-        else:
-            better = score > best_score
-            best_d = np.where(better, d, best_d)
-            best_score = np.where(better, score, best_score)
-    d16 = np.where(m[:, :, 0] == 0.0, 0.0, best_d).astype(np.float16)
+        ts = Q4_SEARCH_T
+    if search == "none" and wts is None:
+        # Direct scaling has no candidate comparison or least-squares fit.
+        best_d = m[:, :, 0] / np.float32(-8)
+    else:
+        best_d = None
+        q = np.empty_like(x, order="C")
+        for t in ts:
+            np.multiply(x, np.float32(t) / safe_m, out=q)
+            np.rint(q, out=q)
+            np.clip(q, -8, 7, out=q)
+            wq = q if wts is None else wts * q
+            sxq = np.sum(x * wq, axis=2)
+            sqq = np.sum(q * wq, axis=2)
+            denom = np.where(sqq > 0, sqq, 1.0)
+            score = np.where(sqq > 0, sxq * sxq / denom, 0.0)
+            if best_d is None:
+                best_d = np.divide(sxq, denom, out=np.zeros_like(sxq), where=sqq > 0)
+                best_score = score
+            else:
+                better = score > best_score
+                np.divide(sxq, denom, out=best_d, where=better)
+                np.copyto(best_score, score, where=better)
+        del q, wq
+    with np.errstate(over="ignore"):
+        d16 = np.where(m[:, :, 0] == 0.0, 0.0, best_d).astype(np.float16)
+    require_finite(d16, "Q4_0 FP16 scales")
     d_eff = d16.astype(np.float32)
     inv = np.where(d_eff != 0.0, np.float32(1.0) / np.where(d_eff == 0.0, 1.0, d_eff), 0.0).astype(np.float32)
-    q = np.clip(np.rint(x * inv[:, :, None]), -8, 7).astype(np.int16)
-    c = (q + 8).astype(np.uint8).reshape(M, K // 64, 2, 32)
-    packed = (c[:, :, 0, :] | (c[:, :, 1, :] << 4)).astype(np.uint8).reshape(M, K // 2)
+    codes = np.multiply(x, inv[:, :, None], order="C")
+    np.rint(codes, out=codes)
+    np.clip(codes, -8, 7, out=codes)
+    codes += 8
+    c = codes.astype(np.uint8).reshape(M, K // 64, 2, 32)
+    packed = (c[:, :, 0, :] | (c[:, :, 1, :] << 4)).reshape(M, K // 2)
     s_bytes = d16.astype("<f2").view(np.uint8).reshape(M, nb * 2)
     return np.concatenate([packed, s_bytes], axis=1).tobytes()
 
@@ -430,7 +458,9 @@ def quantize_matrix_q4_0_row_split(w: np.ndarray, search: str = "rmse", imp=None
     if imp is not None:
         if imp.shape != (K,):
             raise ExportError(f"imatrix shape {imp.shape} != ({K},)")
-        imp = np.maximum(imp.astype(np.float32), np.float32(1e-10))
+        imp = imp.astype(np.float32)
+        require_finite(imp, "Q4_0 importance")
+        imp = np.maximum(imp, np.float32(1e-10))
     rows = max(1, Q4_CHUNK_ELEMS // K)
     out = b"".join(_quantize_q4_0_rows(w[r : r + rows], search, imp) for r in range(0, M, rows))
     assert len(out) == M * (K // 2 + K // 16)
@@ -498,6 +528,7 @@ def _quantize_q4k_rows(w: np.ndarray, imp=None) -> bytes:
     M, K = w.shape
     nsb = K // 256
     x = w.reshape(M, nsb, 8, 32).astype(np.float32, copy=False)
+    require_finite(x, "Q4_K weights")
     if imp is not None:
         sigma2 = np.mean(x * x, axis=(1, 2, 3), keepdims=True)
         wts = imp.reshape(1, nsb, 8, 32).astype(np.float32) * np.sqrt(sigma2 + x * x)
@@ -505,8 +536,11 @@ def _quantize_q4k_rows(w: np.ndarray, imp=None) -> bytes:
         av = np.sqrt(np.mean(x * x, axis=-1, keepdims=True))
         wts = av + np.abs(x)
     sc, mn = _qkx_search(x, wts)                       # [M, nsb, 8]
-    d = (np.max(sc, axis=-1) / 63.0).astype(np.float16)    # [M, nsb]
-    dm = (np.max(mn, axis=-1) / 63.0).astype(np.float16)
+    with np.errstate(over="ignore"):
+        d = (np.max(sc, axis=-1) / 63.0).astype(np.float16)    # [M, nsb]
+        dm = (np.max(mn, axis=-1) / 63.0).astype(np.float16)
+    require_finite(d, "Q4_K FP16 scales")
+    require_finite(dm, "Q4_K FP16 minimum scales")
     df, dmf = d.astype(np.float32)[..., None], dm.astype(np.float32)[..., None]
     scq = np.clip(np.rint(sc / np.where(df > 0, df, 1.0)), 0, 63).astype(np.uint32)
     mnq = np.clip(np.rint(mn / np.where(dmf > 0, dmf, 1.0)), 0, 63).astype(np.uint32)
@@ -534,7 +568,9 @@ def quantize_matrix_q4k_row_split(w: np.ndarray, imp=None) -> bytes:
     if imp is not None:
         if imp.shape != (K,):
             raise ExportError(f"imatrix shape {imp.shape} != ({K},)")
-        imp = np.maximum(imp.astype(np.float32), np.float32(1e-10))
+        imp = imp.astype(np.float32)
+        require_finite(imp, "Q4_K importance")
+        imp = np.maximum(imp, np.float32(1e-10))
     rows = max(1, Q4_CHUNK_ELEMS // K)
     out = b"".join(_quantize_q4k_rows(w[r : r + rows], imp) for r in range(0, M, rows))
     assert len(out) == M * (K // 2 + K // 16)
@@ -594,19 +630,26 @@ def build_tokenizer_blob(tok_json_path: str, vocab_size: int, tok_cfg_path: str 
     b2u = bytes_to_unicode()
     u2b = {v: k for k, v in b2u.items()}
 
+    def checked_id(tid, source):
+        if type(tid) is not int or not 0 <= tid < vocab_size:
+            raise ExportError(f"{source}: expected token id in [0, {vocab_size}), got {tid!r}")
+        return tid
+
     tok_raw = [b""] * vocab_size
     for piece, tid in vocab.items():
-        if tid < vocab_size:
-            tok_raw[tid] = bytes(u2b[ch] for ch in piece)
+        tok_raw[checked_id(tid, "vocab")] = bytes(u2b[ch] for ch in piece)
     for at in added_tokens:
-        tid = at["id"]
-        if tid < vocab_size:
-            tok_raw[tid] = at["content"].encode("utf-8")
-    if tok_cfg_path and os.path.exists(tok_cfg_path):  # extra specials only in tokenizer_config.json (never overrides)
+        tok_raw[checked_id(at["id"], "added_tokens")] = at["content"].encode("utf-8")
+    if tok_cfg_path and os.path.exists(tok_cfg_path):  # extra specials never override existing pieces
         with open(tok_cfg_path, "r", encoding="utf-8") as f:
             for k, v in json.load(f).get("added_tokens_decoder", {}).items():
-                if int(k) < vocab_size and not tok_raw[int(k)]:
-                    tok_raw[int(k)] = v["content"].encode("utf-8")
+                try:
+                    tid = int(k)
+                except ValueError as exc:
+                    raise ExportError(f"added_tokens_decoder: invalid token id {k!r}") from exc
+                checked_id(tid, "added_tokens_decoder")
+                if not tok_raw[tid]:
+                    tok_raw[tid] = v["content"].encode("utf-8")
 
     return pack_tokenizer_blob(vocab, merges, tok_raw)
 
@@ -908,7 +951,7 @@ def export_model(model_dir: str, out_path: str, max_seq_len: int = 4096, scale_d
           f"layers={n_layers} heads={n_heads}/{n_kv_heads} head_dim={head_dim} vocab={vocab_size}")
 
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-    tok_blob = build_tokenizer_blob(tok_path, vocab_size)
+    tok_blob = build_tokenizer_blob(tok_path, vocab_size, os.path.join(model_dir, "tokenizer_config.json"))
     expect = asmbin_size(c, len(tok_blob), scale_dtype, q4_mask, q4_embed)
     print(f"Expected output size: {expect:,} bytes ({expect / (1024**3):.2f} GiB)")
 

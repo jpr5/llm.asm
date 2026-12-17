@@ -2,27 +2,42 @@
     .text
     .globl write_cstr, write_u64
     .ifndef BAREMETAL
+    /* Normalize Darwin's carry + positive errno to the Linux ABI used
+     * throughout the model loader and the partial-write loop. */
+    .macro unix_call number
+    .ifdef DARWIN
+    mov     x16, #\number
+    svc     #0x80
+    cneg    x0, x0, cs
+    .else
+    mov     x8, #\number
+    svc     #0
+    .endif
+    .endm
     .globl sys_openat_ro, sys_close, sys_fstat, sys_mmap_file
     .globl sys_mmap_anon, sys_munmap, sys_write_all
 
 /* int64 sys_openat_ro(const char *path) */
 sys_openat_ro:
+    .ifdef DARWIN
+    mov     x1, xzr
+    mov     x2, xzr
+    unix_call SYS_open
+    .else
     mov     x1, x0
     mov     x0, #-100
     mov     w2, wzr
     mov     w3, wzr
-    mov     x8, #SYS_openat
-    svc     #0
+    unix_call SYS_openat
+    .endif
     ret
 
 sys_close:
-    mov     x8, #SYS_close
-    svc     #0
+    unix_call SYS_close
     ret
 
 sys_fstat:
-    mov     x8, #SYS_fstat
-    svc     #0
+    unix_call SYS_fstat
     ret
 
 /* void *sys_mmap_file(uint64 size, int fd) */
@@ -33,8 +48,7 @@ sys_mmap_file:
     mov     w2, #PROT_READ
     mov     w3, #MAP_PRIVATE
     mov     x5, xzr
-    mov     x8, #SYS_mmap
-    svc     #0
+    unix_call SYS_mmap
     ret
 
 /* void *sys_mmap_anon(uint64 size) */
@@ -45,13 +59,11 @@ sys_mmap_anon:
     mov     w3, #MAP_PRIV_ANON
     mov     x4, #-1
     mov     x5, xzr
-    mov     x8, #SYS_mmap
-    svc     #0
+    unix_call SYS_mmap
     ret
 
 sys_munmap:
-    mov     x8, #SYS_munmap
-    svc     #0
+    unix_call SYS_munmap
     ret
 
 /* int64 sys_write_all(int fd, const void *buf, uint64 len)
@@ -65,8 +77,7 @@ sys_write_all:
     cbz     x2, .Lwa_done
     mov     x0, x19
     mov     x1, x20
-    mov     x8, #SYS_write
-    svc     #0
+    unix_call SYS_write
     cmp     x0, #-4                     /* EINTR */
     b.eq    .Lwa_loop
     cmp     x0, #0
@@ -117,8 +128,13 @@ write_u64:
     stp     x30, xzr, [sp, #32]
     mov     x19, x0                     /* fd */
     mov     x0, x1                      /* val */
+    .ifdef DARWIN
+    adrp    x21, .Lwu_buf@PAGE
+    add     x21, x21, .Lwu_buf@PAGEOFF
+    .else
     adrp    x21, .Lwu_buf
     add     x21, x21, :lo12:.Lwu_buf
+    .endif
     add     x21, x21, #20               /* end (exclusive) */
     mov     x20, x21                    /* cursor */
     mov     x2, #10

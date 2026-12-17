@@ -72,6 +72,7 @@ quantize_x_q8_0:
     ret
 
 /* matmul_q8_0_range(W, quantized_x, out, K, first, end, fp16_scales)
+ * Arguments in x0-x6. Clobbers x0, x2, x5, x7-x13, v0-v7, v16-v18, NZCV.
  * Writes out[first:end]. Weight scales are FP32 (v1) or FP16 (v2).
  * FCVT between half and single is part of the ARMv8-A base FP ISA.
  */
@@ -94,6 +95,16 @@ matmul_q8_0_range:
     add     x12, x1, x3
     /* Match ROWDOT_A5 in shared/matmul.asm. Accumulate four blocks
      * in parallel and add the separate tail after the pairwise sum. */
+    .ifdef DOTPROD
+    /* Each lane accumulates eight signed products in 32 bits. */
+    .macro q8_sdot acc
+    ldp     q0, q1, [x9], #32
+    ldp     q2, q3, [x10], #32
+    movi    \acc, #0
+    sdot    \acc, v0.16b, v2.16b
+    sdot    \acc, v1.16b, v3.16b
+    .endm
+    .else
     .macro q8_dot
     ldp     q0, q1, [x9], #32
     ldp     q2, q3, [x10], #32
@@ -110,15 +121,27 @@ matmul_q8_0_range:
     add     v4.4s, v4.4s, v5.4s
     addv    s4, v4.4s
     .endm
+    .endif
     lsr     x13, x7, #2
     movi    v16.4s, #0
     fmov    s17, wzr
     cbz     x13, .Lmm_tail
 .Lmm_group:
+    .ifdef DOTPROD
+    /* Reduce four independent blocks to [dot0, dot1, dot2, dot3]
+     * before applying the same scales and FP32 FMA as the base ISA. */
+    .irp acc,v4.4s,v5.4s,v6.4s,v7.4s
+    q8_sdot \acc
+    .endr
+    addp    v4.4s, v4.4s, v5.4s
+    addp    v6.4s, v6.4s, v7.4s
+    addp    v18.4s, v4.4s, v6.4s
+    .else
     .irp lane,0,1,2,3
     q8_dot
     mov     v18.s[\lane], v4.s[0]
     .endr
+    .endif
     cbnz    x6, .Lmm_group_half
     ldr     q1, [x11], #16
     b       .Lmm_group_scale
@@ -136,7 +159,12 @@ matmul_q8_0_range:
     and     x13, x7, #3
     cbz     x13, .Lmm_store
 .Lmm_block:
+    .ifdef DOTPROD
+    q8_sdot v4.4s
+    addv    s4, v4.4s
+    .else
     q8_dot
+    .endif
     scvtf   s4, s4
     cbnz    x6, .Lmm_half
     ldr     s1, [x11], #4

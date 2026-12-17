@@ -12,7 +12,7 @@ SECTIONS {
 
     . = 0x40200000;
     .data : { *(.data*) } :data
-    .bss (NOLOAD) : ALIGN(16) {
+    .bss (NOLOAD) : ALIGN(4096) {
         bss_start = .;
         *(.bss*) *(COMMON)
         . = ALIGN(4096);

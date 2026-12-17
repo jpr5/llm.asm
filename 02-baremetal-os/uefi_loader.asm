@@ -50,6 +50,7 @@ default rel
 %define BS_FREE_PAGES           48
 %define BS_GET_MEMORY_MAP       56
 %define BS_ALLOCATE_POOL        64
+%define BS_FREE_POOL            72
 %define BS_HANDLE_PROTOCOL      152
 %define BS_EXIT_BOOT_SERVICES   232
 %define BS_STALL                248
@@ -264,6 +265,7 @@ efi_main:
     mov     rax, [rel g_bs]
     call    [rax + BS_ALLOCATE_PAGES]
     DIE_IF_ERR s_e_handoff
+    mov     dword [rel g_handoff_allocated], 1
     mov     rdi, [rel g_handoff]
     mov     ecx, HO_REGION_PAGES * 4096
     xor     eax, eax
@@ -286,7 +288,10 @@ efi_main:
     mov     rax, [rel g_bs]
     call    [rax + BS_ALLOCATE_PAGES]
     test    rax, rax
-    jns     .tramp_ok
+    js      .tramp_warn
+    mov     dword [rel g_tramp_allocated], 1
+    jmp     .tramp_ok
+.tramp_warn:
     PRINT   s_w_tramp
 .tramp_ok:
 
@@ -323,6 +328,7 @@ efi_main:
     mov     rax, [rel g_bs]
     call    [rax + BS_ALLOCATE_PAGES]
     DIE_IF_ERR s_e_model_alloc
+    mov     dword [rel g_model_allocated], 1
 
     PRINT   s_model_at
     mov     rcx, [rel g_model_base]
@@ -410,6 +416,7 @@ die:
     mov     ecx, 10000000               ; 10 s so the message can be read
     mov     rax, [rel g_bs]
     call    [rax + BS_STALL]
+    call    cleanup_allocations
     mov     rax, EFI_LOAD_ERROR
     mov     rsp, [rel g_saved_rsp]
     add     rsp, 0x58
@@ -420,6 +427,104 @@ die:
     pop     rdi
     pop     rsi
     pop     rbp
+    pop     rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; Release Boot Services resources owned by this loader before returning an
+; error to firmware. A firmware boot-option retry must not inherit stale
+; allocations or file handles from the failed attempt.
+; ----------------------------------------------------------------------------
+cleanup_allocations:
+    push    rbx
+    push    rsi
+    sub     rsp, 0x28                   ; two pushes + 0x28 keep call sites aligned
+
+    ; Close an in-progress kernel file read, if validation failed early.
+    mov     rcx, [rel g_kernel_file]
+    test    rcx, rcx
+    jz      .close_chunks_start
+    mov     qword [rel g_kernel_file], 0
+    call    [rcx + FILE_CLOSE]
+
+.close_chunks_start:
+    ; Close all model chunk handles, including partially enumerated sets.
+    lea     rsi, [rel g_chunk_handle]
+    xor     ebx, ebx
+.close_chunks:
+    cmp     ebx, MAX_CHUNKS
+    jae     .close_root
+    mov     rcx, [rsi + rbx * 8]
+    test    rcx, rcx
+    jz      .next_chunk
+    mov     qword [rsi + rbx * 8], 0
+    call    [rcx + FILE_CLOSE]
+.next_chunk:
+    inc     ebx
+    jmp     .close_chunks
+
+.close_root:
+    mov     rcx, [rel g_root]
+    test    rcx, rcx
+    jz      .free_model
+    mov     qword [rel g_root], 0
+    call    [rcx + FILE_CLOSE]
+
+.free_model:
+    cmp     dword [rel g_model_allocated], 0
+    je      .free_tramp
+    mov     rcx, [rel g_model_base]
+    mov     rdx, [rel g_model_pages]
+    mov     qword [rel g_model_base], 0
+    mov     dword [rel g_model_allocated], 0
+    mov     rax, [rel g_bs]
+    call    [rax + BS_FREE_PAGES]
+
+.free_tramp:
+    cmp     dword [rel g_tramp_allocated], 0
+    je      .free_kernel
+    mov     rcx, TRAMP_BASE
+    mov     edx, 1
+    mov     dword [rel g_tramp_allocated], 0
+    mov     rax, [rel g_bs]
+    call    [rax + BS_FREE_PAGES]
+
+.free_kernel:
+    cmp     dword [rel g_kernel_allocated], 0
+    je      .free_pool
+    mov     rcx, [rel g_kmin]
+    mov     rax, [rel g_kmax]
+    sub     rax, rcx
+    shr     rax, 12
+    mov     rdx, rax
+    mov     dword [rel g_kernel_allocated], 0
+    mov     rax, [rel g_bs]
+    call    [rax + BS_FREE_PAGES]
+
+.free_pool:
+    cmp     dword [rel g_kbuf_allocated], 0
+    je      .free_handoff
+    mov     dword [rel g_kbuf_allocated], 0
+    mov     rcx, [rel g_kbuf]
+    test    rcx, rcx
+    jz      .pool_done
+    mov     qword [rel g_kbuf], 0
+    mov     rax, [rel g_bs]
+    call    [rax + BS_FREE_POOL]
+.pool_done:
+
+.free_handoff:
+    cmp     dword [rel g_handoff_allocated], 0
+    je      .done
+    mov     rcx, [rel g_handoff]
+    mov     edx, HO_REGION_PAGES
+    mov     qword [rel g_handoff], 0
+    mov     dword [rel g_handoff_allocated], 0
+    mov     rax, [rel g_bs]
+    call    [rax + BS_FREE_PAGES]
+.done:
+    add     rsp, 0x28
+    pop     rsi
     pop     rbx
     ret
 
@@ -534,6 +639,7 @@ load_kernel:
     DIE     s_e_kernel_open
 .opened:
     mov     r12, rax
+    mov     [rel g_kernel_file], r12
     mov     rcx, r12
     call    file_size
     mov     r13, rax
@@ -548,12 +654,14 @@ load_kernel:
     mov     rax, [rel g_bs]
     call    [rax + BS_ALLOCATE_POOL]
     DIE_IF_ERR s_e_oom
+    mov     dword [rel g_kbuf_allocated], 1
 
     mov     rcx, r12
     mov     rdx, [rel g_kbuf]
     mov     r8, r13
     call    file_read
     DIE_IF_ERR s_e_kernel_read
+    mov     qword [rel g_kernel_file], 0
     mov     rcx, r12
     call    [r12 + FILE_CLOSE]
 
@@ -636,6 +744,7 @@ load_kernel:
     mov     rax, [rel g_bs]
     call    [rax + BS_ALLOCATE_PAGES]
     DIE_IF_ERR s_e_kernel_range
+    mov     dword [rel g_kernel_allocated], 1
 
     ; Zero the whole span (covers .bss), then copy file-backed bytes
     mov     rdi, r14
@@ -1040,6 +1149,8 @@ read_model:
     mov     r8, r13
     call    file_read
     DIE_IF_ERR s_e_model_read
+    lea     rax, [rel g_chunk_handle]
+    mov     qword [rax + rbx * 8], 0
     mov     rcx, r12
     call    [r12 + FILE_CLOSE]
     add     rdi, r13
@@ -1584,6 +1695,12 @@ g_sfs:              dq 0
 g_root:             dq 0
 g_rsdp:             dq 0
 g_handoff:          dq 0
+g_handoff_allocated: dd 0
+g_tramp_allocated:  dd 0
+g_kernel_allocated: dd 0
+g_model_allocated:  dd 0
+g_kbuf_allocated:   dd 0
+g_kernel_file:      dq 0
 g_last_status:      dq 0
 g_tmp_handle:       dq 0
 g_tmp_u64:          dq 0

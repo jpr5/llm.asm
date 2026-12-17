@@ -71,10 +71,17 @@ step = int(sys.argv[1])
 efi = Path(sys.argv[2])
 fw = sys.argv[sys.argv.index("--fw") + 1] if "--fw" in sys.argv else re.search(r"bmb-(\d+)-", str(efi))[1]
 probe = "--probe" in sys.argv
-# --engine DIR: an M3 image (bmb.asm -DBMB_ENGINE, gb20x_m3_bmb.inc); DIR holds
-# its manifest (make m3hw: build/bmload-m3hw).
+# --engine DIR: an M3/M5 image (bmb.asm -DBMB_ENGINE, gb20x_m3_bmb.inc); DIR holds
+# its manifest (make m3hw: build/bmload-m3hw; make m5hw: build/bmload-m5hw).
+# --blob BIN ELF ENTRY_SYM: override embedded engine blob (defaults to M3's dense blob).
+if "--blob" in sys.argv:
+    bi = sys.argv.index("--blob")
+    blob_bin, blob_elf, blob_entry = sys.argv[bi + 1], sys.argv[bi + 2], sys.argv[bi + 3]
+else:
+    blob_bin, blob_elf, blob_entry = "build/m3blob/m3_blob.bin", "build/m3blob/m3_blob.elf", "bm_dense_entry"
+m5_def = ["-DBM_M5"] if blob_entry == "bm_qwen35_entry" else []
 serve_s = [f"-DM3_SERVE_S={sys.argv[sys.argv.index('--serve-s') + 1]}"] if "--serve-s" in sys.argv else []
-engine = ["-DBMB_ENGINE", f"-I{Path(sys.argv[sys.argv.index('--engine') + 1]).resolve()}/", *serve_s] if "--engine" in sys.argv else []
+engine = ["-DBMB_ENGINE", *m5_def, f"-I{Path(sys.argv[sys.argv.index('--engine') + 1]).resolve()}/", *serve_s] if "--engine" in sys.argv else []
 root = Path(__file__).resolve().parent.parent
 fails = []
 
@@ -696,11 +703,17 @@ if engine:
     mem = lambda ss: Counter((f, t) for _, f, t, _ in ss if t in ("PciIo+16", "PciIo+24"))
     psites = efi_sites(preach, plain_addr, pfunc)
     check(mem(sites) == mem(psites), f"engine: PciIo Mem.Read/Mem.Write sites equal the plain S9 image's {sorted(mem(sites))}")
-    # The engine blob (m3/, the dense engine linked for bare metal).
-    blob = (root / "build/m3blob/m3_blob.bin").read_bytes()
-    check(img.count(blob) == 1, f"engine: the image embeds build/m3blob/m3_blob.bin once ({len(blob)} bytes)")
+    # The engine blob (m3/ dense or m5/ qwen35-moe linked for bare metal).
+    blob = (root / blob_bin).read_bytes()
+    check(img.count(blob) == 1, f"engine: the image embeds {blob_bin} once ({len(blob)} bytes)")
+    with tempfile.TemporaryDirectory() as btmp:
+        repacked_path = Path(btmp) / "repacked.bin"
+        rp = subprocess.run([sys.executable, str(root / "m3/m3_blob.py"), str(root / blob_elf), str(repacked_path)],
+                            capture_output=True, text=True)
+        repacked = repacked_path.read_bytes() if rp.returncode == 0 and repacked_path.exists() else None
+    check(repacked == blob, f"engine: {blob_elf} repacks via m3/m3_blob.py byte-identical to {blob_bin} ({len(blob)} bytes)")
     _bi = ["--x86-asm-syntax=intel"] if ("LLVM" in subprocess.run(["objdump", "--version"], capture_output=True, text=True).stdout or "Apple" in subprocess.run(["objdump", "--version"], capture_output=True, text=True).stdout) else ["-M", "intel"]
-    bdis = subprocess.run(["objdump", "-d", "-j", ".text", *_bi, str(root / "build/m3blob/m3_blob.elf")],
+    bdis = subprocess.run(["objdump", "-d", "-j", ".text", *_bi, str(root / blob_elf)],
                           capture_output=True, text=True).stdout
     btxt, bfn, prev = [], None, ""
     for line in bdis.splitlines():
@@ -717,7 +730,8 @@ if engine:
     dead_hlt = lambda f, pv, t: t == "hlt" and f == "sys_exit_group" and pv.startswith("call") and "bm_linux_syscall" in pv
     bbad = [(f, t) for f, pv, t in btxt if (re.match(r"^(syscall|sysenter|int\b|int3|into)", t) or pio.match(t)
                                             or priv.match(t)) and not dead_hlt(f, pv, t)]
-    check(any(f == "bm_dense_entry" for f, _, _ in btxt) and not bbad, f"engine: blob code ({len(btxt)} instructions) has no syscall, int, port I/O "
+    check(any(f == blob_entry for f, _, _ in btxt) and not bbad,
+          f"engine: blob code ({blob_entry}, {len(btxt)} instructions) has no syscall, int, port I/O "
           f"or privileged instruction {bbad[:4]}")
 print(f"{'PASS' if not fails else 'FAIL'}: S{step} fw {fw}{' probe' if probe else ''}, {len(fails)} failures")
 sys.exit(1 if fails else 0)

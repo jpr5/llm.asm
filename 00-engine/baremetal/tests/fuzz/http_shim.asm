@@ -8,6 +8,7 @@ global http_fuzz_init, http_fuzz_run
 global http_req_msg_count, http_req_max_tokens, http_msg_text_cur, http_msg_text_buf
 %define QWEN35_ENGINE
 %define LLM_INFO_NAME_PTR  0      ; offsets mirror hal/llm_ops.inc (LLM_INFO_SIZE=128)
+%define LLM_OPS_SET_JSON   80
 %define LLM_INFO_ARCH_PTR  8
 %define LLM_INFO_CTX_POS   16
 %define LLM_INFO_CTX_MAX   24
@@ -19,6 +20,7 @@ global http_req_msg_count, http_req_max_tokens, http_msg_text_cur, http_msg_text
 %include "net/tcp_layout.inc"
 
 section .text
+%define HTTP_HAS_FB 1
 %include "net/http_openai.inc"
 
 ; void http_fuzz_init(void) -- preset a fixed bearer token and register the fixture engine.
@@ -96,6 +98,7 @@ app_fs_find_web:
     lea rax,[fixture_app]
     mov edx,2
     ret
+llm_hal_set_sampling:
 net_poll_rx_only:
 tcp_flush_and_close:
 nl:

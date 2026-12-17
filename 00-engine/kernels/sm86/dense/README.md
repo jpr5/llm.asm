@@ -5,7 +5,10 @@ A static Linux x86-64 executable for dense Qwen3 text generation on Ampere SM86.
 ```sh
 make
 build/asm-llm-gpu -m Qwen3-8B-Q8_0.gguf --gpu 0 --chat --kv-fp16 --max-seq 16384
+build/asm-llm-gpu -m Qwen3-8B-Q8_0.gguf -f prompt.txt -n 128
 ```
+
+Use `-f FILE` instead of `-p TEXT` to load prompts from a regular file (useful for long prompts above Linux's 128 KiB single-argument limit).
 
 For seeded generation, add `--temp 0.7 --top-k 40 --top-p 0.9 --seed 42` to either a prompt or a chat command. Use `--repeat-penalty 1.1` to penalize tokens seen in the last 64 positions. The default `--temp 0` runs GPU argmax.
 
@@ -147,6 +150,15 @@ nvdisasm -b SM86 build/kernels.bin > /dev/null
 
 Use `--raw` for a preformatted prompt, `--think` to leave reasoning enabled, and `--tokens` for prompt and generated IDs. `--bench-pp N -n 0` times N synthetic input tokens. `--bench-pp 1 --bench-tg N` times N decode forwards independently of EOS. `--gpu N` selects the physical device.
 
+### SM120 decode RMSNorm and Q8_1
+
+Use `make SASS_DEFINES="-DSASS_SM120 -DRMS_PACK_1024"` for the 1024-wide
+decode path with 16-byte aligned norm weights. A block of 256 threads keeps
+four inputs per thread through normalization and quantization. Other widths
+and unaligned weights use the generic kernel. Run `make test-rms-pack` with
+NumPy and nvdisasm to compare the FP32 output, packed bytes and scales
+against that kernel without a GPU.
+
 ### Host CPUs without AVX
 
 The host code uses AVX2 and F16C by default. `make SSE2=1` builds it for the x86-64 baseline instead, for older hosts such as Westmere-EP Xeons. The GPU kernels are unchanged, and the weights it stages for the GPU are byte-identical to the default build's. So far the SSE2 build has been run only under emulation (qemu-user with a Westmere CPU model), not on a physical pre-AVX host with a GPU.
@@ -174,7 +186,8 @@ make test-sse2-parity     # the SSE2 and AVX2 loaders stage identical bytes (nee
 | `gguf_loader.asm`, `gguf_consts.inc` | Bounded GGUF reader, tensor descriptors, codecs and upload |
 | `tokenizer_gguf.asm`, `pretokenizer.inc`, `unicode_categories.inc` | Byte-level BPE vocabulary, Unicode-aware splitting, ranked merges and ChatML |
 | `gpu_model.asm` | GPU memory layout, RoPE initialization and QMD graphs |
-| `main.asm`, `chat_io.inc` | CLI, persistent chat, performance counters and input handling |
+| `main.asm`, `prompt_file.inc`, `chat_io.inc` | CLI, `-f FILE` prompt loader, persistent chat, performance counters and input handling |
+| `test_prompt_file.asm`, `test_prompt_file.py` | Unit tests for `-f FILE` (`load_text_file` and CLI error paths) |
 | `test_gguf_loader.asm`, `test_gguf_loader.py`, `verify_gguf.py` | Host layout fixtures and GPU differential checks |
 | `test_sampling.py`, `audit_sass.py`, `profile_qmd.py` | Sampler reference tests, SM86 scoreboard audit and per-stage GPU timings |
 | `test_f16_sse2.asm`, `test_f16_sse2.py`, `test_sse2_parity.py` | `SSE2=1` build: binary16 conversions against F16C, and loader parity with the AVX2 build |

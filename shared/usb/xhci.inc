@@ -19,9 +19,15 @@
 ;                            Endpoint command and SET_CONFIGURATION; 0 = ok
 ;   void xhci_submit(dev, ep /*esi, index into the eps table*/, buf /*rdx*/, len /*ecx*/)
 ;                            queue one transfer (IN or OUT by the endpoint's direction)
+;   void xhci_kick(dev, ep /*esi*/)
+;                            ring the endpoint's doorbell again (nothing new queued)
+;   int  xhci_abort(dev, ep /*esi*/)
+;                            stop the endpoint and drop what is queued on it; 0 = done, -1 = busy or failed
+;   void xhci_udelay(us /*edi, > 0*/)
+;                            busy wait, for a driver that waits on its own transfer
 ; and set `[dev + D_CB]` to a callback
 ;   void cb(dev /*rdi*/, ep /*esi*/, cc /*edx: xHCI completion code, 1 / 13 = ok*/,
-;           bytes /*ecx: bytes transferred*/)
+;           bytes /*ecx: bytes transferred*/, buf /*r8: the transfer's buffer, 0 if unknown*/)
 ; which xhci calls from xhci_poll when a transfer on that device completes. After an
 ; error xhci has already recovered the endpoint; the driver re-arms it itself.
 ; ============================================================================

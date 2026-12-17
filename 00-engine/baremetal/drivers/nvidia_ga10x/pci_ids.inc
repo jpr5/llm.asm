@@ -1,7 +1,7 @@
 ; ============================================================================
 ; drivers/nvidia_ga10x/pci_ids.inc - Supported NVIDIA Ampere (SM86) GPU Table
 ;
-; All GA102 / GA104 / GA106 GPUs share the SM86 ISA and R610 gsp_ga10x.bin
+; All GA102 / GA104 / GA106 / GA107 GPUs share the SM86 ISA and R610 gsp_ga10x.bin
 ; GSP firmware path. Add new Ampere PCI IDs by appending one GPU_SKU row.
 ; ============================================================================
 
@@ -36,6 +36,10 @@ gpu_pci_id_table:
     GPU_SKU 0x10de, 0x24b0, 1, k_sku_a4000,  k_tdp_140w
     GPU_SKU 0x10de, 0x2503, 1, k_sku_3060,   k_tdp_170w
     GPU_SKU 0x10de, 0x2504, 1, k_sku_3060,   k_tdp_170w
+    ; --- GA107 Laptop (RTX 3050 Mobile, 4 GB; OEM power varies) ---
+    GPU_SKU 0x10de, 0x25a2, 1, k_sku_3050_mobile, k_tdp_mobile
+    ; --- GA104 Laptop (16 GB / 8 GB) ---
+    GPU_SKU 0x10de, 0x249c, 1, k_sku_3080m,  k_tdp_140w
     dd 0, 0, 0, 0, 0, 0
 
 k_sku_3090:    db ` GPU 0 :: RTX 3090 GA102 `,0
@@ -52,6 +56,8 @@ k_sku_3070:    db ` GPU 0 :: RTX 3070 GA104 `,0
 k_sku_3060ti:  db ` GPU 0 :: RTX 3060 Ti GA104 `,0
 k_sku_a4000:   db ` GPU 0 :: RTX A4000 GA104 `,0
 k_sku_3060:    db ` GPU 0 :: RTX 3060 GA106 `,0
+k_sku_3050_mobile: db ` GPU 0 :: RTX 3050 Laptop GA107 `,0
+k_sku_3080m:   db ` GPU 0 :: RTX 3080 Laptop GA104M `,0
 k_sku_generic: db ` GPU 0 :: NVIDIA GA10x `,0
 
 k_arch_sm86:   db `ARCH : Ampere SM86 | GSP R610`,0
@@ -65,3 +71,4 @@ k_tdp_220w:    db `(BOOST 2X | 220W)`,0
 k_tdp_200w:    db `(BOOST 2X | 200W)`,0
 k_tdp_170w:    db `(BOOST 2X | 170W)`,0
 k_tdp_140w:    db `(BOOST 2X | 140W)`,0
+k_tdp_mobile:  db `(MOBILE | OEM TDP VARIES)`,0

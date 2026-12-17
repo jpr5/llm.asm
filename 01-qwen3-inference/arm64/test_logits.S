@@ -10,5 +10,10 @@ __wrap_argmax_f32:
     bl      sys_write_all
     cmp     x0, #0
     cset    x0, ne
+    .ifdef DARWIN
+    mov     x16, #SYS_exit
+    svc     #0x80
+    .else
     mov     x8, #SYS_exit
     svc     #0
+    .endif

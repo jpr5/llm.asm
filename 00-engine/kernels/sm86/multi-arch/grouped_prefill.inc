@@ -379,7 +379,7 @@ KERNEL k_bucket_slots
     S_ISETP_U32_R       CMP_LT, P0, R18, R126, CTRL_YLD(13) ; P0 = (t_loc < cnt) (PERSISTENT!)
     S_IADD3_R           R18, R127, R18, RZ, CTRL_ALU(6)     ; idx = off + t_loc
     S_MOV_C0            R4,  0x190, CTRL_ALU(1)             ; sorted_tok_va
-    S_MOV_C0            R5,  0x194, CTRL_ALU(4)
+    S_MOV_C0            R5,  0x194, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R4,  R18, 4, R4, CTRL_ALU(6), PRED_P0
     S_MOV_I             R19, 0, CTRL_ALU(1)
     S_LDG_E             R19, R4, 0, CTRL_WR(4, 1), PRED_P0  ; tok_id (bar 4)

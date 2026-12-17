@@ -108,7 +108,12 @@ nic_dispatch:                           ; ecx = column, eax = result if there is
 section .rodata
 align 8
 nic_drivers:
+NIC r8169, 1, 1                         ; Realtek RTL8168 / 8111 (drivers/r8169.asm)
+NIC e1000, 1, 2
+NIC rtl8139, 1, 3
 NIC vnet, 1, 4
+NIC i219, 1, 6                          ; Intel I217 / I218 / I219 (drivers/i219.asm)
+NIC usbnic, 0, 5
 nic_drivers_end:
 
 section .bss

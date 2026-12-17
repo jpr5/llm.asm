@@ -135,6 +135,7 @@ emit:
 ; Scroll framebuffer region [scroll_top .. height) up by edx pixels, fill bottom with [background]
 ; When [tui_active] != 0, clips strictly to left chat viewport [vp_x0-4 .. vp_x1+8] x [scroll_top .. vp_y1]!
 scroll_up_px:
+    call mouse_hide                     ; or the scroll copies the arrow along; mouse_tick redraws it
     push rbx
 %ifdef QWEN35_ENGINE
     cmp byte [tui_active],0
@@ -286,7 +287,13 @@ glyph:
 .done:
     ret
 
-; 2x scaled crisp 16x16 font with 16px left margin & 18px line pitch for Chat UI
+CHAT_FONT_SMALL  equ 0                 ; 8x8 cell, 10 px lines (default)
+CHAT_FONT_MEDIUM equ 1                 ; 8x16 cell, 18 px lines
+CHAT_FONT_LARGE  equ 2                 ; 16x16 cell, 18 px lines (the old chat font)
+
+; Chat font (font_scale = 2): the 8x8 font drawn at the size chosen by
+; [chat_font] (CHAT_FONT_*; /font small|medium|large). chat_font_tab holds
+; per size: x scale, y scale, cell width, line pitch. Left margin 16 px.
 .glyph_2x:
     cmp al,13
     je .cr2
@@ -298,10 +305,13 @@ glyph:
     jb .done
     cmp al,126
     ja .done
+    push rbx
+    push r12
     movzx esi,al
     sub esi,32
     lea rax,[font]
     lea rsi,[rax+rsi*8]
+    call chat_font_metrics              ; ebx = x scale, r12d = y scale
     mov eax,[cursor_y]
     mov edi,[stride]
     imul rax,rdi
@@ -314,9 +324,12 @@ glyph:
     mov edx,8
 .row2:
     lodsb
+    mov ah,al                           ; keep the row bits for each repeated scanline
+    mov r11d,r12d
+.scan2:
+    mov al,ah
     mov ecx,8
     mov r8,rdi
-    lea r11,[rdi+r9]                    ; second scanline of 2x2 pixel block
 .pix2:
     shr al,1
     mov r10d,[background]
@@ -324,56 +337,66 @@ glyph:
     mov r10d,[foreground]
 .put2:
     mov [r8],r10d
+    cmp ebx,1
+    je .px1
     mov [r8+4],r10d
-    mov [r11],r10d
-    mov [r11+4],r10d
-    add r8,8
-    add r11,8
+.px1:
+    lea r8,[r8+rbx*4]
     dec ecx
     jnz .pix2
-    lea rdi,[rdi+r9*2]
+    add rdi,r9
+    dec r11d
+    jnz .scan2
     dec edx
     jnz .row2
-    add dword [cursor_x],16
+    pop r12
+    pop rbx
+    call chat_font_cell                 ; eax = cell width, edx = line pitch
+    add [cursor_x],eax
 %ifdef QWEN35_ENGINE
     cmp byte [tui_active],0
     je .def_w2
-    mov eax,[vp_x1]
-    sub eax,16
-    cmp [cursor_x],eax
+    mov ecx,[vp_x1]
+    sub ecx,eax
+    cmp [cursor_x],ecx
     jbe .done
     mov eax,[vp_x0]
     mov [cursor_x],eax
     jmp .lf2
 .def_w2:
 %endif
-    mov eax,[width]
-    sub eax,32
-    cmp [cursor_x],eax
+    mov ecx,[width]
+    sub ecx,16
+    sub ecx,eax
+    cmp [cursor_x],ecx
     jbe .done
     mov dword [cursor_x],16
 .lf2:
-    add dword [cursor_y],18
+    call chat_font_cell                 ; edx = line pitch
+    add [cursor_y],edx
 %ifdef QWEN35_ENGINE
     cmp byte [tui_active],0
     je .def_h2
     mov eax,[vp_y1]
-    sub eax,18
+    sub eax,edx
     cmp [cursor_y],eax
     jbe .done
-    mov edx,18
+    push rdx
     call scroll_up_px
-    sub dword [cursor_y],18
+    pop rdx
+    sub [cursor_y],edx
     ret
 .def_h2:
 %endif
     mov eax,[height]
-    sub eax,24
+    sub eax,edx
+    sub eax,6
     cmp [cursor_y],eax
     jbe .done
-    mov edx,18
+    push rdx
     call scroll_up_px
-    sub dword [cursor_y],18
+    pop rdx
+    sub [cursor_y],edx
     ret
 .cr2:
 %ifdef QWEN35_ENGINE
@@ -387,23 +410,31 @@ glyph:
     mov dword [cursor_x],16
     ret
 .bs2:
+    call chat_font_cell                 ; eax = cell width, edx = line pitch
+    mov ecx,eax
     mov eax,[cursor_x]
 %ifdef QWEN35_ENGINE
     cmp byte [tui_active],0
     je .def_bs2
     mov edx,[vp_x0]
-    add edx,16
+    add edx,ecx
     cmp eax,edx
     jb .done
     jmp .do_bs2
 .def_bs2:
 %endif
-    cmp eax,32
+    lea edx,[ecx+16]
+    cmp eax,edx
     jb .done
 .do_bs2:
-    sub eax,16
+    sub eax,ecx
     mov [cursor_x],eax
-    ; Erase 16x16 cell with [background]
+    ; Erase one cell (cell width x glyph height) with [background]
+    push rbx
+    push r12
+    push rcx
+    call chat_font_metrics              ; r12d = y scale
+    pop rcx
     mov eax,[cursor_y]
     mov edi,[stride]
     imul rax,rdi
@@ -414,18 +445,52 @@ glyph:
     mov r9d,[stride]
     shl r9,2
     mov r10d,[background]
-    mov edx,16
+    lea edx,[r12d*8]                    ; glyph height = 8 * y scale
 .bs_row:
     mov r8,rdi
-    mov ecx,16
+    mov r11d,ecx
 .bs_px:
     mov [r8],r10d
     add r8,4
-    dec ecx
+    dec r11d
     jnz .bs_px
     add rdi,r9
     dec edx
     jnz .bs_row
+    pop r12
+    pop rbx
+    ret
+
+; chat_font_metrics -> ebx = x scale, r12d = y scale (for [chat_font])
+chat_font_metrics:
+    push rax
+    call chat_font_entry
+    movzx ebx,byte [rax+0]
+    movzx r12d,byte [rax+1]
+    pop rax
+    ret
+; chat_font_cell -> eax = cell width (px), edx = line pitch (px)
+chat_font_cell:
+    call chat_font_entry
+    movzx edx,byte [rax+3]
+    movzx eax,byte [rax+2]
+    ret
+; chat_font_entry -> rax = &chat_font_tab[min(chat_font, CHAT_FONT_LARGE)]
+; Legacy (non-QWEN35_ENGINE) builds have no /font selector and stay on CHAT_FONT_LARGE.
+chat_font_entry:
+    push rcx
+%ifdef QWEN35_ENGINE
+    movzx ecx,byte [chat_font]
+    cmp ecx,CHAT_FONT_LARGE
+    jbe .ok
+    mov ecx,CHAT_FONT_LARGE
+.ok:
+%else
+    mov ecx,CHAT_FONT_LARGE
+%endif
+    lea rax,[chat_font_tab]
+    lea rax,[rax+rcx*4]
+    pop rcx
     ret
 
 ; print_dec(rax = unsigned u64) -> emits decimal ASCII
@@ -591,6 +656,10 @@ read_key_dual:
 .vt_ss3:
     call com1_read_timeout
     jnc .ret_esc
+    cmp al,'H'
+    je .ret_home
+    cmp al,'F'
+    je .ret_end
     cmp al,'P'
     je .ret_f1
     cmp al,'Q'
@@ -609,11 +678,23 @@ read_key_dual:
     je .ret_rt
     cmp al,'D'
     je .ret_lt
+    cmp al,'H'
+    je .ret_home
+    cmp al,'F'
+    je .ret_end
+    cmp al,'5'                          ; \x1b[5~ Page Up
+    je .vt_tilde_pgup
+    cmp al,'6'                          ; \x1b[6~ Page Down
+    je .vt_tilde_pgdn
+    cmp al,'4'                          ; \x1b[4~ End
+    je .vt_tilde_end
     cmp al,'1'
     jne .poll
-    ; \x1b[11~ (F1), \x1b[12~ (F2), \x1b[13~ (F3)
+    ; \x1b[1~ (Home), \x1b[11~ (F1), \x1b[12~ (F2), \x1b[13~ (F3)
     call com1_read_timeout
     jnc .ret_esc
+    cmp al,'~'
+    je .ret_home
     mov bl,al
     call com1_read_timeout              ; consume trailing '~'
     cmp bl,'1'
@@ -694,6 +775,14 @@ read_key_dual:
     je .ret_lt
     cmp al,0x4d
     je .ret_rt
+    cmp al,0x49                         ; Page Up
+    je .ret_pgup
+    cmp al,0x51                         ; Page Down
+    je .ret_pgdn
+    cmp al,0x47                         ; Home
+    je .ret_home
+    cmp al,0x4f                         ; End
+    je .ret_end
     jmp .poll
 .sh_on:
     mov byte [ps2_shift],1
@@ -704,6 +793,9 @@ read_key_dual:
 .chk_usb:
     ; 3. Poll USB xHCI HID Boot Keyboard (real hardware without PS/2 / COM1)
     call xhci_kbd_poll
+    test al,al
+    jnz .done
+    call mouse_tick                     ; moves the cursor; KEY_MOUSE on a button or wheel event
     test al,al
     jnz .done
     jmp .idle
@@ -736,6 +828,24 @@ read_key_dual:
     jmp .done
 .ret_rt:
     mov al,0x84
+    jmp .done
+.vt_tilde_pgup:
+    call com1_read_timeout              ; consume '~'
+.ret_pgup:
+    mov al,0x85
+    jmp .done
+.vt_tilde_pgdn:
+    call com1_read_timeout
+.ret_pgdn:
+    mov al,0x86
+    jmp .done
+.ret_home:
+    mov al,0x87
+    jmp .done
+.vt_tilde_end:
+    call com1_read_timeout
+.ret_end:
+    mov al,0x88
     jmp .done
 .ret_f1:
     mov al,0x91
@@ -926,6 +1036,9 @@ report_gop:
     field k_owner,[gop_owner]
     jmp nl
 report_payload:
+%ifdef GPU_TARGET_POLARIS
+    ret                         ; microcode is linked in; no ESP payloads
+%endif
     lea r12,[payloads]
     mov r13d,2
 .loop:
@@ -973,8 +1086,17 @@ report_pat:
     mov rax,cr3
     call hex
     say k_xcr
+%ifdef GPU_TARGET_POLARIS
+    xor eax,eax
+    mov rdx,cr4
+    bt edx,18                   ; xgetbv #UDs without CR4.OSXSAVE
+    jnc .no_xsave
+%endif
     xor ecx,ecx
     xgetbv
+%ifdef GPU_TARGET_POLARIS
+.no_xsave:
+%endif
     call hex
     mov eax,1
     cpuid
@@ -1080,9 +1202,11 @@ guest_test:
     call hex
     call nl
     int3
+%ifndef GPU_TARGET_POLARIS
     call firmware_radix_test
     test eax,eax
     jz .bad
+%endif
     call shared_selftest
     test eax,eax
     jnz .bad
@@ -1111,6 +1235,7 @@ shell:
     call xhci_kbd_poll
     test al,al
     jnz .ready
+    call mouse_tick                     ; cursor only: the shell has no use for clicks
     push r12
     call net_now_ms
     mov r12,rax

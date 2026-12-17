@@ -27,7 +27,7 @@ extern k_embed_q8_fast,k_gemv_q8_1w,k_gemv_q8_4w,k_gemv_q8_swiglu_1w,k_gemv_q8_s
 extern k_gemv_q4k_1w,k_moe_gate_up_swiglu_q4k,k_moe_down_q5k_accum,k_moe_down_q4k_accum,k_gemv_q6k_1w,k_gemv_f32_4w
 extern k_rmsnorm_256,k_conv4_l2_fused,k_delta128_fast,k_rmsnorm_swiglu_heads
 extern k_quant_q8_1_vec,k_matvec_q6_k_q8_1,k_moe_gate_up_dp4a,k_moe_gate_up_dp4a_softmax
-extern k_flash256_half
+extern k_flash256_half,k_flash256_decode
 extern k_gemv_q8_planar
 extern k_shared_gu_q8_dp4a
 extern k_router_rank256,k_router_gemv2048
@@ -38,17 +38,20 @@ extern k_argmax_fast_p1,k_argmax_fast_p2,k_vec_add_128,k_moe_router_topk_256
 extern k_gemm_imma_16x16_sk4_q8_0
 extern k_q8_planar
 extern k_quant_q8_batch,k_gemm_imma_q8_0,k_gemm_imma_64x128_q8_0
-extern k_gemm_q8_0_hmma_sm86,k_gemm_f32_hmma_sm86,k_gemm_q5k_hmma_sm86,k_gemm_q6k_hmma_sm86,k_gemm_bf16_hmma_sm86
+extern k_gemm_q8_0_hmma_sm86,k_gemm_f32_hmma_sm86,k_gemm_q4k_hmma_sm86,k_gemm_q5k_hmma_sm86,k_gemm_q6k_hmma_sm86,k_gemm_bf16_hmma_sm86
 extern k_attn_gate_256_stripes,k_attn_merge_stripes
 extern k_moe_bucket_512,k_moe_grouped_q4k_hmma,k_moe_grouped_q5k_gu_hmma,k_moe_grouped_iq4xs_hmma,k_moe_grouped_q5k_hmma,k_moe_grouped_q4k_down_hmma,k_moe_scatter_add
 extern k_moe_bucket_p1_cnt,k_moe_bucket_p2_scan,k_moe_bucket_p3_scatter
 extern k_delta_gates_precompute,k_delta128_prefill,k_attn_gate_256_prefill
 extern k_hc_broadcast,k_hc_norm4,k_hc_down_silu,k_hc_gate_mean,k_hc_write
-extern k_ple_gate_bcast,k_ple_conv_add,k_moe_gate_up_swiglu_iq4xs,k_mtp_eh_combine,k_rmsnorm_sigmoid_heads
+extern k_ple_gate_bcast,k_ple_conv_add,k_moe_gate_up_swiglu_iq4xs,k_moe_gate_up_swiglu_iq4xs_pairs,k_mtp_eh_combine,k_rmsnorm_sigmoid_heads
 extern k_gemv_q5k_1w,k_mtp_pack_eh,k_vram_copy_128
+%ifdef SASS_SM120
+extern k_gemv_q8_dp4a_pair,k_matvec_q6_k_pair,k_gemv_q5k_pair
+%endif
 extern k_gemv_q8_b4,k_gemv_q5k_b4,k_gemv_q6k_b4,k_gemv_q8_b2,k_gemv_q5k_b2,k_gemv_q6k_b2
 %ifdef SASS_SM120
-extern k_gemm_q4k_hmma_sm86,k_delta128_prefill_c4,k_delta128_prefill_c2,k_swiglu_batch_f32
+extern k_delta128_prefill_c4,k_delta128_prefill_c2,k_swiglu_batch_f32
 extern k_gemm_q4k_hmma_sk,k_gemm_q5k_hmma_sk,k_gemm_q6k_hmma_sk,k_gemm_f32_hmma_sk
 extern k_moe_bucket_fast_p1,k_moe_bucket_fast_p2,k_moe_bucket_fast_p3
 %ifndef NO_IMMA_SK
@@ -253,7 +256,7 @@ _start:
     mov byte [use_imma],0
     jmp .options
 .nokq:
-    mov byte [kq_gemm_off],1        ; prompts: no pack prefill GEMMs (per-token GEMVs)
+    mov byte [kq_gemm_off],1        ; K-quant projections on the previous kernels
     jmp .options
 .imma:
     mov byte [use_imma],1
@@ -423,6 +426,9 @@ _start:
     jmp success
 .allocate:
     call init_sampling
+%ifdef RESIDENT_TOP2
+    call init_resident_top2
+%endif
     call graph_alloc
     cmp byte [dump_mode],1
     je dump_logits
@@ -453,6 +459,9 @@ _start:
     dec r15
     jmp .generate
 success:
+%ifdef PAGED_KV
+    call kv_release
+%endif
     xor edi,edi
     mov eax,231
     syscall
@@ -488,6 +497,9 @@ usage_error:
     lea rdi,[usage]
 fatal:
     call sys_write_str
+%ifdef PAGED_KV
+    call kv_release
+%endif
     mov edi,1
     mov eax,231
     syscall

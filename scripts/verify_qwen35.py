@@ -39,7 +39,13 @@ def main():
         cmdline = f'prompt="{prompt}" max_tokens={len(want_gen) + 2} think=0 print_tokens=1 shutdown=1'
         cmd = ["qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-m", args.ram, "-smp", str(smp),
                "-kernel", str(ELF), "-initrd", str(ROOT / args.model), "-append", cmdline, "-nographic"]
-        out = subprocess.run(cmd, capture_output=True, timeout=args.timeout, cwd=ROOT).stdout.decode("utf-8", "replace")
+        proc = subprocess.run(cmd, capture_output=True, timeout=args.timeout, cwd=ROOT)
+        if proc.returncode:
+            ok = False
+            print(f"smp={smp}: QEMU failed with exit status {proc.returncode}")
+            print(proc.stderr.decode("utf-8", "replace").strip())
+            continue
+        out = proc.stdout.decode("utf-8", "replace")
         mp = re.search(r"^PROMPT_TOKENS:([0-9,]+)", out, re.M)
         mg = re.search(r"^GEN_TOKENS:([0-9,]+)", out, re.M)
         got_p = [int(x) for x in mp.group(1).split(",")] if mp else None

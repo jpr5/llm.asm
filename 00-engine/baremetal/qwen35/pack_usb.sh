@@ -3,21 +3,55 @@ set -euo pipefail
 # Pack a real-hardware bootable UEFI GPT USB/SSD disk image:
 #   - Protective MBR + Primary/Backup GPT
 #   - Partition 1 (1..101 MiB): FAT32 EFI System Partition (/EFI/BOOT/BOOTX64.EFI + /GSP.DAT)
-#   - Partition 2 (104 MiB..end): ASMLGGUF superblock (4 KiB) + GGUF + optional PLE GGUF
+#   - Partition 2 (104 MiB..end): ASMLGGUF superblock (4 KiB) + GGUF + optional PLE GGUF,
+#     then any further models (--add), each a GGUF + optional PLE GGUF
+#
+# Superblock (little-endian), read by drivers/nvidia_ga10x/ga10x_qwen35.inc:
+#   0    "ASMLGGUF", then the first model: gguf_size, gguf_off, ple_size, ple_off (u64 each)
+#   64   "ASMLMENU", u32 count                       (absent on single-model media made before)
+#   128  count entries of 128 bytes: gguf_size, gguf_off, ple_size, ple_off, name[96] (NUL-terminated)
+# Entry 0 repeats the first model, so a loader that knows only the first 40 bytes still boots it.
 #
 # Write directly to a physical USB flash drive or SSD:
 #   sudo dd if=llm-asm-usb.img of=/dev/sdX bs=4M status=progress conv=fsync
 
+usage() {
+    echo "Usage: $0 <model.gguf> <out.img> [BOOTX64_QWEN35.EFI] [GSP.DAT] [ple.gguf]" >&2
+    echo "          [--name <menu name>] [--add <model.gguf> <ple.gguf or ''> <menu name>]..." >&2
+    exit 1
+}
+
 GGUF="${1:-}"
 OUT_IMG="${2:-}"
-EFI_BIN="${3:-build/BOOTX64_QWEN35.EFI}"
-GSP_BIN="${4:-build/GSP.DAT}"
-PLE_GGUF="${5:-}"
-
-if [[ -z "$GGUF" || -z "$OUT_IMG" ]]; then
-    echo "Usage: $0 <model.gguf> <out.img> [BOOTX64_QWEN35.EFI] [GSP.DAT] [ple.gguf]" >&2
-    exit 1
-fi
+[[ -n "$GGUF" && -n "$OUT_IMG" ]] || usage
+shift 2
+EFI_BIN="build/BOOTX64_QWEN35.EFI"
+GSP_BIN="build/GSP.DAT"
+PLE_GGUF=""
+pos=0
+while (( $# )) && [[ "$1" != --* ]]; do
+    case "$pos" in
+        0) [[ -n "$1" ]] && EFI_BIN="$1" ;;
+        1) [[ -n "$1" ]] && GSP_BIN="$1" ;;
+        2) PLE_GGUF="$1" ;;
+        *) usage ;;
+    esac
+    pos=$((pos + 1))
+    shift
+done
+MAX_MODELS=9                                   # the boot menu picks with keys 1-9
+M_GGUF=("$GGUF"); M_PLE=("$PLE_GGUF"); M_NAME=("$(basename "$GGUF" .gguf)")
+while (( $# )); do
+    case "$1" in
+        --name) [[ $# -ge 2 ]] || usage; M_NAME[0]="$2"; shift 2 ;;
+        --add)  [[ $# -ge 4 ]] || usage
+                [[ -f "$2" ]] || { echo "Missing GGUF: $2" >&2; exit 1; }
+                [[ -z "$3" || -f "$3" ]] || { echo "Missing PLE GGUF: $3" >&2; exit 1; }
+                M_GGUF+=("$2"); M_PLE+=("$3"); M_NAME+=("$4"); shift 4 ;;
+        *) usage ;;
+    esac
+done
+(( ${#M_GGUF[@]} <= MAX_MODELS )) || { echo "At most $MAX_MODELS models fit the boot menu" >&2; exit 1; }
 if [[ ! -f "$GGUF" ]]; then
     echo "Missing GGUF: $GGUF" >&2
     exit 1
@@ -47,16 +81,24 @@ mcopy -i "$ESP_IMG" "$EFI_BIN" ::/EFI/BOOT/BOOTX64.EFI
 mcopy -i "$ESP_IMG" "$GSP_BIN" ::/GSP.DAT
 
 SUPER_OFF=$((104 * 1024 * 1024))
-GGUF_SZ=$(stat -L -c%s "$GGUF")
-GGUF_OFF=$((SUPER_OFF + 4096))
-PLE_SZ=0
-PLE_OFF=0
-DATA_END=$((GGUF_OFF + GGUF_SZ))
-if [[ -n "$PLE_GGUF" ]]; then
-    PLE_SZ=$(stat -L -c%s "$PLE_GGUF")
-    PLE_OFF=$(( ((DATA_END + 4095) / 4096) * 4096 ))
-    DATA_END=$((PLE_OFF + PLE_SZ))
-fi
+# Lay the models out back to back, every file on a 4 KiB boundary.
+MANIFEST="$TMPDIR_USB/manifest"                # one line per model: gguf_size gguf_off ple_size ple_off name
+DATA_END=$((SUPER_OFF + 4096))
+M_GOFF=(); M_POFF=()
+for i in "${!M_GGUF[@]}"; do
+    g_sz=$(stat -L -c%s "${M_GGUF[i]}")
+    g_off=$(( ((DATA_END + 4095) / 4096) * 4096 ))
+    DATA_END=$((g_off + g_sz))
+    p_sz=0; p_off=0
+    if [[ -n "${M_PLE[i]}" ]]; then
+        p_sz=$(stat -L -c%s "${M_PLE[i]}")
+        p_off=$(( ((DATA_END + 4095) / 4096) * 4096 ))
+        DATA_END=$((p_off + p_sz))
+    fi
+    M_GOFF+=("$g_off"); M_POFF+=("$p_off")
+    m_label=${M_NAME[i]//[$'\r\n']/ }
+    printf '%s %s %s %s %s\n' "$g_sz" "$g_off" "$p_sz" "$p_off" "$m_label" >> "$MANIFEST"
+done
 
 # Align data end up to 1 MiB, then add 1 MiB tail for Backup GPT
 DATA_END_ALIGNED=$(( ((DATA_END + 1048575) / 1048576) * 1048576 ))
@@ -69,16 +111,16 @@ truncate -s "$TOTAL_BYTES" "$OUT_IMG"
 dd if="$ESP_IMG" of="$OUT_IMG" bs=1M seek=1 conv=notrunc status=none
 
 # 2. Write 4 KiB ASMLGGUF superblock at 104 MiB (LBA 212992)
-python3 - "$OUT_IMG" "$SUPER_OFF" "$GGUF_SZ" "$GGUF_OFF" "$PLE_SZ" "$PLE_OFF" "$TOTAL_BYTES" <<'PY'
+python3 - "$OUT_IMG" "$SUPER_OFF" "$MANIFEST" "$TOTAL_BYTES" <<'PY'
 import struct, sys, uuid, zlib
 
 out_img = sys.argv[1]
 super_off = int(sys.argv[2])
-gguf_sz = int(sys.argv[3])
-gguf_off = int(sys.argv[4])
-ple_sz = int(sys.argv[5])
-ple_off = int(sys.argv[6])
-total_bytes = int(sys.argv[7])
+models = []
+for line in open(sys.argv[3], encoding="utf-8"):
+    g_sz, g_off, p_sz, p_off, name = line.rstrip("\n").split(" ", 4)
+    models.append((int(g_sz), int(g_off), int(p_sz), int(p_off), name))
+total_bytes = int(sys.argv[4])
 
 LBA = 512
 total_lbas = total_bytes // LBA
@@ -123,7 +165,13 @@ def make_gpt_hdr(my_lba, alt_lba, part_lba):
 pri_hdr = make_gpt_hdr(1, total_lbas - 1, 2)
 bak_hdr = make_gpt_hdr(total_lbas - 1, 1, total_lbas - 33)
 
-sb = struct.pack("<8sQQQQ", b"ASMLGGUF", gguf_sz, gguf_off, ple_sz, ple_off).ljust(4096, b"\x00")
+sb = bytearray(4096)
+struct.pack_into("<8sQQQQ", sb, 0, b"ASMLGGUF", *models[0][:4])
+struct.pack_into("<8sI", sb, 64, b"ASMLMENU", len(models))
+for i, (g_sz, g_off, p_sz, p_off, name) in enumerate(models):
+    # printable ASCII only: the loader's console font has nothing else
+    label = "".join(c if " " <= c <= "~" else "?" for c in name)[:95].encode()
+    struct.pack_into("<QQQQ96s", sb, 128 + i * 128, g_sz, g_off, p_sz, p_off, label)
 
 with open(out_img, "r+b") as f:
     f.seek(0)
@@ -137,10 +185,13 @@ with open(out_img, "r+b") as f:
     f.write(bak_hdr)
 PY
 
-# 3. Stream GGUF (and optional PLE GGUF) into place
-dd if="$GGUF" of="$OUT_IMG" bs=4096 seek=$((GGUF_OFF / 4096)) conv=notrunc status=none
-if [[ -n "$PLE_GGUF" ]]; then
-    dd if="$PLE_GGUF" of="$OUT_IMG" bs=4096 seek=$((PLE_OFF / 4096)) conv=notrunc status=none
-fi
+# 3. Stream each GGUF (and optional PLE GGUF) into place
+for i in "${!M_GGUF[@]}"; do
+    dd if="${M_GGUF[i]}" of="$OUT_IMG" bs=4096 seek=$((M_GOFF[i] / 4096)) conv=notrunc status=none
+    if [[ -n "${M_PLE[i]}" ]]; then
+        dd if="${M_PLE[i]}" of="$OUT_IMG" bs=4096 seek=$((M_POFF[i] / 4096)) conv=notrunc status=none
+    fi
+done
 
-echo "Built UEFI GPT USB image $OUT_IMG ($((TOTAL_BYTES / 1024 / 1024)) MiB): ESP(1..101 MiB) + GGUF=$(($GGUF_SZ / 1024 / 1024)) MiB @ $GGUF_OFF, PLE=$(($PLE_SZ / 1024 / 1024)) MiB @ $PLE_OFF"
+echo "Built UEFI GPT USB image $OUT_IMG ($((TOTAL_BYTES / 1024 / 1024)) MiB): ESP(1..101 MiB) + ${#M_GGUF[@]} model(s):"
+awk '{n=$5; for(i=6;i<=NF;i++) n=n" "$i; printf "  %d. %s: GGUF=%d MiB @ %s, PLE=%d MiB @ %s\n", NR, n, $1/1048576, $2, $3/1048576, $4}' "$MANIFEST"

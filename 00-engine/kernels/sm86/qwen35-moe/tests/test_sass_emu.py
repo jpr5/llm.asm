@@ -129,6 +129,39 @@ class SassEmuSelfTest(unittest.TestCase):
         np.testing.assert_array_equal(got[:, 0], np.full(32, -2.0, dtype=np.float16))
         np.testing.assert_array_equal(got[:, 1], np.full(32, 1.5, dtype=np.float16))
 
+    def test_sm86_f2i_ntz_rounds_to_nearest_even(self):
+        # S_F2I_S32_RN (F2I.NTZ): .NTZ is not a rounding mode; no TRUNC, FLOOR
+        # or CEIL means round to nearest even. Lane t converts (t - 16) * 0.75.
+        tc = str(TESTS_DIR.parents[3] / "tools/sass-toolchain")
+        if tc not in sys.path:
+            sys.path.insert(0, tc)
+        from codec import assemble, instructions
+        src = "\n".join([
+            "S2R R0, SR_TID.X",
+            "IMAD.MOV.U32 R2, RZ, RZ, c[0x0][0x160]",
+            "IMAD.MOV.U32 R3, RZ, RZ, c[0x0][0x164]",
+            "IADD3 R4, R0, -0x10, RZ",
+            "I2FP.F32.S32 R4, R4",
+            "IMAD.MOV.U32 R6, RZ, RZ, 0x3f400000",
+            "FMUL R4, R4, R6",
+            "F2I.NTZ R5, R4",
+            "IMAD.WIDE.U32 R2, R0, 0x4, R2",
+            "STG.E [R2.64], R5",
+            "EXIT",
+        ])
+        raw = assemble(src, 0, "SM86")
+        k = sass_emu.Kernels()
+        for insn in instructions(raw, 0, "SM86"):
+            k.code[insn.pc] = sass_emu._parse_insn(insn.pc, insn.text("SM86").split(" | ", 1)[0])
+        mem = sass_emu.Memory()
+        va = mem.alloc(32 * 4)
+        mem.put(va, np.zeros(32, dtype=np.uint32))
+        cbuf = bytearray(0x200)
+        struct.pack_into("<Q", cbuf, 0x160, va)
+        sass_emu.Cta(k, 0, (0, 0, 0), (1, 1, 1), 32, bytes(cbuf), mem, 0x100, 16).run()
+        x = (np.arange(32, dtype=np.float32) - 16) * np.float32(0.75)
+        np.testing.assert_array_equal(mem.get(va, np.int32, 32), np.rint(x).astype(np.int32))
+
 
 class DenseKernelDifferentialTest(unittest.TestCase):
     @classmethod

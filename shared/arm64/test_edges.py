@@ -40,6 +40,23 @@ def main():
         for scale, y in zip(scales, struct.unpack_from("<8f", raw, offset)):
             expected = struct.unpack("<f", struct.pack("<f", -16260 * scale))[0]
             assert math.isnan(y) if math.isnan(expected) else y == expected, (scale, y)
+    # Exercise every byte of four grouped dots and the separate tail.
+    # amax=127 makes all activation scales 1. Integer sums stay below 2^24.
+    data = bytearray(5488)
+    x = [127 if i % 32 == 0 else (37 * i % 255) - 127 for i in range(160)]
+    struct.pack_into("<160f", data, 2048, *x)
+    scales = [1, -2, 3, -4, 5]
+    expected = []
+    for row in range(8):
+        w = [(i * (row + 1) % 256) - 128 for i in range(160)]
+        expected.append(sum(a * b * scales[i // 32] for i, (a, b) in enumerate(zip(x, w))))
+        for base, stride, fmt in [(2688, 180, "f"), (4128, 170, "e")]:
+            struct.pack_into("<160b5" + fmt, data, base + row * stride, *w, *scales)
+    raw = subprocess.check_output(command, input=data, timeout=10)
+    for offset in (2048, 2080):
+        actual = struct.unpack_from("<8f", raw, offset)
+        assert actual == tuple(expected), (offset, actual, expected)
+
     # The first four blocks cancel with x86 pairwise reduction. The
     # fifth is a separate tail. Serial accumulation gives twice the tail.
     data = bytearray(5488)

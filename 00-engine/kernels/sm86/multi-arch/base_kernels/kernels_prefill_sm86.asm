@@ -119,7 +119,7 @@ k_rmsnorm_quant_q8_batch:
     S_MOV_C0            R11, 0x17c, CTRL_ALU(1)         ; norm_w_va hi
     S_MOV_C0            R12, 0x180, CTRL_ALU(1)         ; state_va lo
     S_MOV_C0            R13, 0x184, CTRL_ALU(1)         ; state_va hi
-    S_MOV_C0            R14, 0x188, CTRL_ALU(4)         ; dim
+    S_MOV_C0            R14, 0x188, CTRL_ALU(5)         ; dim
 
     ; Load batch_B = [state_va + 16] -> R15 (bar 3)
     S_LDG_E             R15, R12, 16, CTRL_WR(3, 4)
@@ -287,7 +287,7 @@ k_quant_q8_batch:
     S_MOV_C0            R9, 0x174, CTRL_ALU(1)
     S_MOV_C0            R10, 0x178, CTRL_ALU(1)         ; state_va
     S_MOV_C0            R11, 0x17c, CTRL_ALU(1)
-    S_MOV_C0            R12, 0x180, CTRL_ALU(4)         ; K
+    S_MOV_C0            R12, 0x180, CTRL_ALU(5)         ; K
 
     S_LDG_E             R13, R10, 16, CTRL_WR(3, 4)     ; batch_B
 
@@ -378,7 +378,7 @@ k_swiglu_quant_q8_batch:
     S_MOV_C0            R9, 0x174, CTRL_ALU(1)
     S_MOV_C0            R10, 0x178, CTRL_ALU(1)         ; state_va
     S_MOV_C0            R11, 0x17c, CTRL_ALU(1)
-    S_MOV_C0            R12, 0x180, CTRL_ALU(4)         ; H = hidden_dim
+    S_MOV_C0            R12, 0x180, CTRL_ALU(5)         ; H = hidden_dim
 
     S_LDG_E             R13, R10, 16, CTRL_WR(3, 4)     ; batch_B
 
@@ -529,7 +529,7 @@ k_gemm_imma_q8_0:
 
     ; Load constants: K (R4), W_row_stride (R5), n_k_blks (R59)
     S_MOV_C0            R4, 0x18c, CTRL_ALU(1)          ; K
-    S_MOV_C0            R5, 0x190, CTRL_ALU(4)          ; W_row_stride
+    S_MOV_C0            R5, 0x190, CTRL_ALU(5)          ; W_row_stride
     S_SHF_R_U32_I       R59, R4, 5, CTRL_ALU(4)         ; n_k_blks = K >> 5
 
     ; Wait bar 0+1+2+3 (mask=15): R0=tid, R1=ctaid_x, R2=ctaid_y, R3=lane
@@ -1745,10 +1745,10 @@ k_qk_norm_rope_kv_batch:
     S_IMAD_I            R16, R10, 64, R0, CTRL_ALU(6)       ; pos * 64 + lane
     S_IMAD_WIDE_U32_I   R12, R16, 4, R12, CTRL_ALU(6)       ; &cos[pos, lane]
     S_IMAD_WIDE_U32_I   R14, R16, 4, R14, CTRL_ALU(6)       ; &sin[pos, lane]
-    S_LDG_E             R24, R12, 0,   CTRL_WR(0, 1)        ; c0
-    S_LDG_E             R25, R12, 128, CTRL_WR(0, 1)        ; c1
-    S_LDG_E             R26, R14, 0,   CTRL_WR(0, 1)        ; s0
-    S_LDG_E             R27, R14, 128, CTRL_WR(0, 4)        ; s1
+    S_LDG_E             R24, R12, 0,   CTRL_WR_RD_WAIT(0, 4, 0, 1) ; c0
+    S_LDG_E             R25, R12, 128, CTRL_WR_RD_WAIT(0, 4, 0, 1) ; c1
+    S_LDG_E             R26, R14, 0,   CTRL_WR_RD_WAIT(0, 4, 0, 1) ; s0
+    S_LDG_E             R27, R14, 128, CTRL_WR_RD_WAIT(0, 4, 0, 4) ; s1
 
     ; Wait bar 1 (h=R1): P0 = (h >= n_heads)
     S_ISETP_U32_R       CMP_GE, P0, R1, R9, CTRL_WAIT_YLD(2, 13)
@@ -1777,14 +1777,14 @@ k_qk_norm_rope_kv_batch:
     S_FADD_R R22,R22,R38,CTRL_ALU(1)
     S_FADD_R R23,R23,R39,CTRL_ALU(6)
 %endif
-    S_MOV_C0 R12,0x1b8,CTRL_ALU(6)
+    S_MOV_C0 R12,0x1b8,CTRL_WAIT(16,6) ; cos/sin LDGs may still read R12..R15
     S_ISETP_U32_I CMP_EQ,P1,R12,0,CTRL_WAIT_YLD(2,13)
     S_BRA .no_qk_norm,PRED_P1,CTRL_ALU(5)
     ; Select norm weight pointer: q_norm (P0=0) or k_norm (P0=1)
     S_MOV_C0            R12, 0x168, CTRL_ALU(1)
     S_MOV_C0            R13, 0x16c, CTRL_ALU(1)
     S_MOV_C0            R12, 0x170, CTRL_ALU(1), PRED_P0
-    S_MOV_C0            R13, 0x174, CTRL_ALU(4), PRED_P0
+    S_MOV_C0            R13, 0x174, CTRL_ALU(6), PRED_P0
     S_IMAD_WIDE_U32_I   R12, R0, 4, R12, CTRL_ALU(6)
     S_LDG_E             R28, R12, 0,   CTRL_WR(2, 1)        ; nw0
     S_LDG_E             R29, R12, 128, CTRL_WR(2, 1)        ; nw1
@@ -1850,7 +1850,7 @@ k_qk_norm_rope_kv_batch:
     ; KV head kh = h - n_heads -> store RoPEd K to k_cache_l[kh, pos], copy V -> v_cache_l[kh, pos]
     S_ISUB_R            R11, R1, R9, CTRL_ALU(6)            ; kh = h - n_heads
     S_MOV_C0            R12, 0x1ac, CTRL_ALU(1)             ; kv_head_stride (bytes)
-    S_MOV_C0            R13, 0x1a8, CTRL_ALU(4)             ; n_kv_heads
+    S_MOV_C0            R13, 0x1a8, CTRL_ALU(5)             ; n_kv_heads
     ; kv_off_bytes = kh * kv_head_stride + pos * 512 + lane * 4
     S_IMAD_R            R14, R11, R12, RZ, CTRL_ALU(6)
     S_IMAD_I            R14, R10, (512 >> CACHE_HALF), R14, CTRL_ALU(6)
@@ -2575,7 +2575,7 @@ k_causal_gqa_batch:
     S_FSEL_R            R2, R2, RZ, P0, CTRL_ALU(6)         ; inv_scale
 
     ; Scale all 8 floats -> F2I.RN (distinct wr_bars!) -> clamp >= -127 -> I2IP.S8.S32.SAT -> STS.U16!
-    S_FMUL_R            R4,  (%1 + 0),  R2, CTRL_ALU(1)
+    S_FMUL_R            R4,  (%1 + 0),  R2, CTRL_WAIT(32, 1) ; the previous block's STS may still read R4..R11
     S_FMUL_R            R5,  (%1 + 1),  R2, CTRL_ALU(1)
     S_FMUL_R            R6,  (%1 + 4),  R2, CTRL_ALU(1)
     S_FMUL_R            R7,  (%1 + 5),  R2, CTRL_ALU(1)
@@ -2587,28 +2587,28 @@ k_causal_gqa_batch:
     S_F2I_S32_RN        R4,  R4,  CTRL_WR(0, 1)
     S_F2I_S32_RN        R5,  R5,  CTRL_WR(1, 1)
     S_F2I_S32_RN        R6,  R6,  CTRL_WR(2, 1)
-    S_F2I_S32_RN        R7,  R7,  CTRL_WR(4, 1)
+    S_F2I_S32_RN        R7,  R7,  CTRL_WR(4, 2)
     S_IMAX_S32_I        R4, R4, -127, CTRL_WAIT(23, 1)
     S_IMAX_S32_I        R5, R5, -127, CTRL_ALU(1)
     S_IMAX_S32_I        R6, R6, -127, CTRL_ALU(1)
     S_IMAX_S32_I        R7, R7, -127, CTRL_ALU(6)
     S_I2IP_S8_S32_SAT   R4, R5, R4, RZ, CTRL_ALU(1)         ; bytes (2t, 2t+1)
     S_I2IP_S8_S32_SAT   R6, R7, R6, RZ, CTRL_ALU(6)         ; bytes (8+2t, 8+2t+1)
-    S_STS_U16           %2, ((%3)*32 + 0), R4, CTRL_ALU(1)
-    S_STS_U16           %2, ((%3)*32 + 8), R6, CTRL_ALU(1)
+    S_STS_U16           %2, ((%3)*32 + 0), R4, CTRL_RD(5, 1)
+    S_STS_U16           %2, ((%3)*32 + 8), R6, CTRL_RD(5, 1)
 
     S_F2I_S32_RN        R8,  R8,  CTRL_WR(0, 1)
     S_F2I_S32_RN        R9,  R9,  CTRL_WR(1, 1)
     S_F2I_S32_RN        R10, R10, CTRL_WR(2, 1)
-    S_F2I_S32_RN        R11, R11, CTRL_WR(4, 1)
+    S_F2I_S32_RN        R11, R11, CTRL_WR(4, 2)
     S_IMAX_S32_I        R8,  R8,  -127, CTRL_WAIT(23, 1)
     S_IMAX_S32_I        R9,  R9,  -127, CTRL_ALU(1)
     S_IMAX_S32_I        R10, R10, -127, CTRL_ALU(1)
     S_IMAX_S32_I        R11, R11, -127, CTRL_ALU(6)
     S_I2IP_S8_S32_SAT   R8,  R9,  R8,  RZ, CTRL_ALU(1)      ; bytes (16+2t, 16+2t+1)
     S_I2IP_S8_S32_SAT   R10, R11, R10, RZ, CTRL_ALU(6)      ; bytes (24+2t, 24+2t+1)
-    S_STS_U16           %2, ((%3)*32 + 16), R8,  CTRL_ALU(1)
-    S_STS_U16           %2, ((%3)*32 + 24), R10, CTRL_WAIT(8, 4)
+    S_STS_U16           %2, ((%3)*32 + 16), R8,  CTRL_RD(5, 1)
+    S_STS_U16           %2, ((%3)*32 + 24), R10, CTRL_RD_WAIT(5, 8, 4)
 %endmacro
 
 align 256
@@ -2953,7 +2953,7 @@ k_causal_gqa_hmma_batch:
     S_MUFU MUFU_EX2,R8,R8,CTRL_WR_WAIT(0,3,1)
     S_MUFU MUFU_EX2,R9,R9,CTRL_WR(1,1)
     S_MUFU MUFU_EX2,R12,R12,CTRL_WR(2,1)
-    S_MUFU MUFU_EX2,R13,R13,CTRL_WR(4,1)
+    S_MUFU MUFU_EX2,R13,R13,CTRL_WR(4,2)
     S_MUFU MUFU_EX2,R10,R10,CTRL_WR_WAIT(0,23,1)
     S_MUFU MUFU_EX2,R11,R11,CTRL_WR(1,1)
     S_MUFU MUFU_EX2,R14,R14,CTRL_WR(2,1)
@@ -3166,7 +3166,7 @@ k_causal_gqa_hmma_batch:
     HMMA_QUANT_BLK      94,  R25, 2, R28, PRED_P6
     HMMA_QUANT_BLK      110, R25, 3, R28, PRED_P6
 
-    S_BAR_SYNC          CTRL_ALU(6)                         ; publish smem_out (4 KB int8)!
+    S_BAR_SYNC          CTRL_WAIT(32, 6)                    ; publish smem_out (4 KB int8)!
 
     ; Coalesced 128-bit STG.E.128 blast -> PX_Q8[b, q_h*128 + vec*16] (4 full 128B cache lines/iter!)
     ;   w = R19 (0..1), q_h = R20, b_base = R21, batch_B = R18, q_dim = R32 (2048), lane = R15
@@ -3232,7 +3232,7 @@ k_copy_last_x:
     S_MOV_C0            R5, 0x16c, CTRL_ALU(1)
     S_MOV_C0            R6, 0x170, CTRL_ALU(1)              ; state_va
     S_MOV_C0            R7, 0x174, CTRL_ALU(1)
-    S_MOV_C0            R8, 0x178, CTRL_ALU(4)              ; dim
+    S_MOV_C0            R8, 0x178, CTRL_ALU(5)              ; dim
 
     S_LDG_E             R9, R6, 16, CTRL_WR(2, 4)           ; batch_B
     S_IMAD_I            R10, R1, 256, R0, CTRL_WAIT(3, 6)   ; idx

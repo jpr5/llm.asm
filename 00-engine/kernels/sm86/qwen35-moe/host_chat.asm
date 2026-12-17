@@ -147,6 +147,12 @@ run_turn:
     jae .full
 %if %1
     call project_head
+%ifdef RESIDENT_TOP2
+    cmp qword [resident_pairs],0
+    je .no_draw
+    call emit_resident_top2
+.no_draw:
+%endif
     call flush_graph
     call sample_logits
 %else
@@ -267,6 +273,10 @@ chat_loop:
     mov edi,stats_bytes
     call sys_write_str
     mov rax,[kv_bytes]
+%ifdef PAGED_KV
+    cmp qword [kv_span],0
+    cmovne rax,[kv_backed]
+%endif
     imul rax,r12
     lea r12,[rax*2]
     mov rdi,[ssm_bytes]

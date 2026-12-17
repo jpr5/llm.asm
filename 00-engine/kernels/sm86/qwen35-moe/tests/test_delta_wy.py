@@ -11,6 +11,7 @@ of the chunk record, and the per-lane m16n8k16 fragment indexing of the state
 kernel (4 warps x 32 lanes, partials reduced in warp order).
 
     uv run tests/test_delta_wy.py
+    make test-wy-tail  # also emulate the SM120 kernels
 """
 import sys
 
@@ -271,6 +272,58 @@ def vfrag_to_a(Vh, s):
     return A
 
 
+def check_masked(build, q, k, v, lg, beta, S0):
+    from check_p20_prefill import emu, load, pk
+
+    kernels = load(build)
+    ok = True
+    cases = ((64, 0), (65, 1), (70, 6), (71, 0), (95, 0), (127, 0),
+             (137, 9), (138, 0), (257, 0))
+    for t, tail in cases:
+        mem = emu.Memory()
+
+        def buf(x):
+            # End each input at an unmapped page so even one extra LDG fails.
+            size = (x.nbytes + mem.PAGE - 1) // mem.PAGE * mem.PAGE
+            va = mem.alloc(size, mem.PAGE) + size - x.nbytes
+            mem.put(va, x)
+            return va
+
+        nc = (t - tail + C - 1) // C
+        inputs = [x[:t, :1] for x in (q, k, v, lg, beta)]
+        rec = mem.alloc(nc * REC)
+        prep = pk(*[("q", buf(x)) for x in inputs], ("q", rec),
+                  ("i", 1), ("i", 1), ("i", D), ("i", nc), ("i", t))
+        kernels.launch("k_delta_chunk_prep", (1, nc), 128, prep, mem, shmem=0xab00, regs=96)
+        state = buf(S0[:1])
+        capacity = max(nc * C, t + 1)
+        out = buf(np.full((capacity, D), -12345, f32))
+        args = pk(("q", rec), ("q", state), ("q", out), ("i", D), ("i", nc), ("i", t))
+        kernels.launch("k_delta_chunk_state", (1, 8), 128, args, mem, shmem=0x8000, regs=120)
+        if tail:
+            # C2 consumes the precomputed sigmoid and g, and resumes the
+            # FP32 state without revisiting the prefix.
+            first = t - tail
+            suffix = [buf(x[first:]) for x in inputs[:3]]
+            suffix.extend((buf(np.exp2(inputs[3][first:])), buf(inputs[4][first:])))
+            args = pk(*[("q", va) for va in suffix], ("q", state), ("q", out + first * D * 4),
+                      ("i", 1), ("i", 1), ("i", D), ("i", tail))
+            kernels.launch("k_delta128_prefill_c2", (D // 8,), 128, args, mem, regs=116)
+        got = mem.get(out, f32, capacity * D).reshape(-1, 1, D)
+        final = mem.get(state, f32, D * D).reshape(1, D, D)
+        Q, K, V, L, B = inputs
+        ref, expected = ref_recurrence(Q, K, V, np.exp2(L), B, S0[:1], np.float64)
+        eo, es = err(got[:t], ref), err(final, expected)
+        untouched = (got[t:] == -12345).all()
+        print(f"WY SASS T={t} C2={tail} vs FP64: out {eo:.3e} state {es:.3e} guard={untouched}")
+        ok &= eo < 1e-3 and es < 1e-3 and untouched
+    return ok
+
+
+def err(a, b):
+    return float(np.max(np.abs(a - b)) / np.max(np.abs(b)))
+
+
 def main():
     rng = np.random.default_rng(1234)
     T, Hk, Hv = 512, 2, 4
@@ -300,8 +353,6 @@ def main():
     rec = chunk_prep(q, k, v, lg, beta, Hk)
     outw, Sw = chunk_state(rec, S0, Hv, T)
 
-    def err(a, b):
-        return float(np.max(np.abs(a - b)) / np.max(np.abs(b)))
     e_out, e_st = err(outw, out64), err(Sw, S64)
     e32_out, e32_st = err(out32, out64), err(S32, S64)
     print(f"T={T} Hv={Hv} Hk={Hk} chunks={T // C}")
@@ -309,6 +360,8 @@ def main():
     print(f"chunkwise WY (FP16 operands) vs FP64: out {e_out:.3e}  state {e_st:.3e}  (max|err| / max|ref|)")
     print(f"chunkwise WY vs FP32 recurrence: out {err(outw, out32):.3e}  state {err(Sw, S32):.3e}")
     ok = e_out < 1e-3 and e_st < 1e-3
+    if len(sys.argv) > 1:
+        ok &= check_masked(sys.argv[1], q, k, v, lg, beta, S0)
     print("PASS" if ok else "FAIL")
     return 0 if ok else 1
 

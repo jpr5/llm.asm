@@ -19,6 +19,35 @@ permissions:
   contents: read
 
 jobs:
+  macos-arm64:
+    name: Phase 1 native Apple Silicon
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check Q8_0 and DotProd with the recorded x86-64 results
+        run: |
+          test "$(uname -m)" = arm64
+          python3 -m venv "$RUNNER_TEMP/arm64"
+          source "$RUNNER_TEMP/arm64/bin/activate"
+          python3 -m pip install numpy
+          phase=01-qwen3-inference/arm64
+          make -C "$phase" -f Makefile.macos THREADS=1 all build/macos/threads/test_logits
+          python3 "$phase/test_threads.py" "$phase/build/macos/threads/asm-llm"
+          make -C "$phase" -f Makefile.macos smoke build/macos/test_logits
+          make -C "$phase" -f Makefile.macos DOTPROD=1 smoke build/macos/dotprod/test_logits
+          make -C "$phase" -f Makefile.macos TEXT=1 all build/macos/text/test_logits
+          python3 "$phase/test_text.py" "$phase/build/macos/text/asm-llm"
+          otool -L "$phase/build/macos/asm-llm"
+          for dp in 0 1; do
+            out=build/macos
+            if [ "$dp" = 1 ]; then out=$out/dotprod; fi
+            make -C "$phase" -f Makefile.macos DOTPROD=$dp Q4=1
+            python3 "$phase/test_q4.py" --smoke "$phase/$out/q4/asm-llm"
+            make -C "$phase" -f Makefile.macos DOTPROD=$dp PREFILL=1 all "$out/prefill/test_logits"
+            python3 "$phase/test_prefill.py" "$phase/$out" "$phase/$out/prefill"
+          done
+
   arm64-kernels:
     name: ARMv8-A math and Q8_0 (Cortex-A72, QEMU)
     runs-on: ubuntu-latest
@@ -57,8 +86,30 @@ jobs:
         run: |
           make inference
           python3 scripts/test_export.py --work build/export-test --engine build/asm-llm
+      - name: Check text and token input parity
+        run: |
+          phase=01-qwen3-inference/arm64
+          make -C "$phase" TEXT=1 all build/text/test_logits
+          python3 "$phase/test_text.py" qemu-aarch64 -cpu cortex-a72 "$phase/build/text/asm-llm"
+      - name: Compare Q4_0 models with the x86-64 reference
+        run: |
+          make -C 01-qwen3-inference/arm64 Q4=1 test-q4
+          make -C 01-qwen3-inference/arm64 Q4=1 DOTPROD=1 test-q4
       - name: Compare token IDs and check input bounds
         run: make -C 01-qwen3-inference/arm64 test
+      - name: Check four-token prefill against serial ARM and x86-64
+        run: |
+          phase=01-qwen3-inference/arm64
+          make -C "$phase" PREFILL=1 test
+          python3 "$phase/test_prefill.py" qemu-aarch64 -cpu cortex-a72 "$phase/build" "$phase/build/prefill"
+      - name: Check optional ARM DotProd kernels and inference (QEMU max)
+        run: |
+          make -C shared/arm64 DOTPROD=1 test
+          make -C 01-qwen3-inference/arm64 DOTPROD=1 test
+          aarch64-linux-gnu-objdump -d 01-qwen3-inference/arm64/build/dotprod/asm-llm | grep -w sdot
+
+      - name: Check Linux worker counts and bit-exact results
+        run: make -C 01-qwen3-inference/arm64 THREADS=1 test-threads
 
   arm64-baremetal:
     name: Phase 2 ARMv8-A bare-metal token parity (Cortex-A72, QEMU)
@@ -283,6 +334,17 @@ jobs:
             --model "$MODEL" --ram "$RAM" \
             --log "build/ci-logs/hist-$SIZE.log"
 
+      - name: Console regression tests (keyboard and completion, no generation)
+        if: matrix.size == '0.6b' && matrix.quant == 'q8_0'
+        timeout-minutes: 10
+        run: |
+          set -o pipefail
+          mkdir -p build/ci-logs/console
+          make console-check CONSOLE_ACCEL=tcg \
+            MODEL="$MODEL" \
+            CONSOLE_LOG_DIR=build/ci-logs/console \
+            2>&1 | tee build/ci-logs/console/console-check.log
+
       - name: Generation test (batch prompt, 8 tokens)
         run: |
           python3 scripts/test_qemu_boot.py gen --accel kvm \
@@ -303,6 +365,14 @@ jobs:
         run: |
           python3 scripts/test_qemu_boot.py net --accel kvm --kernel build/asm-llm-os-net.elf \
             --model "$MODEL" --ram "$RAM" --log "build/ci-logs/net-$SIZE.log"
+
+      - name: Network cards other than virtio (e1000, RTL8139 and a USB adapter on QEMU, DHCP and /net)
+        if: matrix.size == '0.6b' && matrix.quant == 'q8_0'
+        run: |
+          for nic in e1000 rtl8139 usb; do
+            python3 scripts/test_qemu_boot.py net --accel kvm --nic "$nic" --kernel build/asm-llm-os-net.elf \
+              --model "$MODEL" --ram "$RAM" --log "build/ci-logs/net-$nic-$SIZE.log"
+          done
 
       - name: Token log over the network (/tlog send and /tlog load against tools/tokhost.py)
         if: matrix.size == '0.6b' && matrix.quant == 'q8_0'

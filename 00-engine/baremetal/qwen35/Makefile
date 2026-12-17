@@ -5,6 +5,8 @@ BASE := ../../kernels/$(GPU_ISA)/dense
 HTTP := ../../runtime/http-server
 SHARED := ../../../shared
 BUILD := build
+# -DGPU_TARGET_* from ../Makefile: selects gpu_strings.inc names (RTX 3090 / RTX 4090).
+TARGET_DEFINES ?=
 ASM := nasm -Werror -f elf64 -I./ -I$(QWEN35)/ -I$(BUILD)/ -I$(HTTP)/ -I$(BASE)/ -I$(SHARED)/
 
 .PHONY: all clean
@@ -30,8 +32,9 @@ $(BUILD)/swiglu_q8.inc: $(BASE)/kernels_prefill_sm86.asm | $(BUILD)
 $(BUILD)/kernels.o: $(QWEN35)/kernels.asm $(wildcard $(QWEN35)/kernels_*.asm $(QWEN35)/*.inc) $(BUILD)/decode_quant.inc $(BUILD)/q8_imma.inc $(BUILD)/kq_imma.inc $(BUILD)/swiglu_q8.inc | $(BUILD)
 	$(ASM) -o $@ $<
 
-$(BUILD)/math.o: $(SHARED)/math.asm $(SHARED)/isa.inc | $(BUILD)
-	$(ASM) -o $@ $<
+# Bare-metal CPU init only requires AVX/XSAVE, not FMA3; build math.o with AVX1=1.
+$(BUILD)/math.o: $(SHARED)/math.asm $(SHARED)/isa.inc Makefile | $(BUILD)
+	$(ASM) -DAVX1=1 -o $@ $<
 
 # host_tokenizer.asm splits GGUF prompts; this payload has no Linux syscalls.
 $(BUILD)/tokenizer.o: $(SHARED)/tokenizer.asm $(SHARED)/constants.inc Makefile | $(BUILD)
@@ -40,8 +43,14 @@ $(BUILD)/tokenizer.o: $(SHARED)/tokenizer.asm $(SHARED)/constants.inc Makefile |
 $(BUILD)/pretok.o: $(SHARED)/pretok.asm $(SHARED)/unicode.inc | $(BUILD)
 	(cd $(SHARED) && nasm -Werror -f elf64 -o $(CURDIR)/$@ pretok.asm)
 
-$(BUILD)/bm_qwen35_main.o: bm_qwen35_main.asm $(wildcard $(QWEN35)/host_*.asm $(QWEN35)/gguf_*.asm) | $(BUILD)
-	$(ASM) -o $@ $<
+# Rewritten only when TARGET_DEFINES change, so switching TARGET rebuilds the bridge.
+.PHONY: $(BUILD)/target.flags.force
+$(BUILD)/target.flags: $(BUILD)/target.flags.force | $(BUILD)
+	@printf '%s\n' '$(TARGET_DEFINES)' > $@.tmp
+	@cmp -s $@ $@.tmp 2>/dev/null && rm -f $@.tmp || mv -f $@.tmp $@
+
+$(BUILD)/bm_qwen35_main.o: bm_qwen35_main.asm json_gate.inc ../gpu_strings.inc $(BUILD)/target.flags $(wildcard $(QWEN35)/host_*.asm $(QWEN35)/gguf_*.asm $(QWEN35)/*.inc) $(BASE)/nvrm_consts.inc | $(BUILD)
+	$(ASM) $(TARGET_DEFINES) -o $@ $<
 
 $(BUILD)/qwen35_bm.elf: bm_qwen35.ld $(BUILD)/bm_qwen35_main.o $(BUILD)/kernels.o $(BUILD)/math.o $(BUILD)/tokenizer.o $(BUILD)/pretok.o
 	ld -static -nostdlib -z noexecstack -T bm_qwen35.ld -o $@ $(BUILD)/bm_qwen35_main.o $(BUILD)/kernels.o $(BUILD)/math.o $(BUILD)/tokenizer.o $(BUILD)/pretok.o

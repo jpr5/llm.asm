@@ -7,27 +7,65 @@
 %include "engine_abi.inc"
 %include "engine_abi_io.inc"
 
+%ifdef SERVE_PREFIX
+%include "serve_prefix.inc"
+%endif
+
 section .bss
 alignb 8
 abi_rx_buf:         resb 8 + ABI_MAX_PROMPT + 8
+%ifdef SERVE_REPLAY
+abi_replay_bytes:   resb ABI_MAX_PROMPT
+abi_replay_len:     resq 1
+%endif
 abi_pay_len:        resq 1
 abi_prompt_toks:    resq 1
 abi_remaining:      resq 1
 abi_req_id:         resq 1
 abi_pending_tok:    resd 1
 abi_prev_tok:       resd 1
+%ifdef ABI_AHEAD
+abi_inflight:       resd 1
+%endif
 abi_active:         resd 1
 abi_need_step:      resd 1
 abi_use_sample:     resd 1
 
 section .text
 serve_abi_loop:
+%ifdef SERVE_PREFIX
+    call    prefix_init
+%endif
     mov     dword [rel abi_active], 0
     mov     dword [rel abi_need_step], 0
 .cmd_lp:
     lea     rdi, [rel abi_hdr_rx]
     mov     esi, ABI_HEADER
     call    abi_read_exact
+%ifdef ABI_AHEAD
+.drain:
+    ; The request pipe can block while the device computes. Drain even
+    ; before CANCEL, a replacement BEGIN, a malformed header or EOF.
+    cmp     byte [abi_inflight], 0
+    je      .idle
+    push    rax
+    mov     rdi, [ctrl]
+    add     rdi, 0x2000
+    mov     rsi, [sequence]
+    call    gpu_wait_u64
+    mov     byte [abi_inflight], 0
+%ifdef SASS_SM120
+    mov     rdx, [ctrl]
+    mov     eax, [rdx+0x300c]
+%else
+    mov     rdx, [state_va]
+    mov     eax, [rdx+12]
+%endif
+    mov     [abi_pending_tok], eax
+    mov     dword [abi_need_step], 0
+    pop     rax
+.idle:
+%endif
     test    rax, rax
     jz      success
     js      .exit_err
@@ -97,8 +135,10 @@ serve_abi_loop:
     mov     dword [rel abi_use_sample], 1
     call    init_sampling
 .temp_ready:
+%ifndef SERVE_PREFIX
     ; Reset DeltaNet + KV state cleanly (clobbers r12..r14, so read abi_pay_len from memory!)
     call    clear_state
+%endif
 
     ; Encode raw UTF-8 prompt bytes [abi_rx_buf+8 .. +abi_pay_len) via encode_raw
     lea     rdi, [rel text_ids]
@@ -107,6 +147,25 @@ serve_abi_loop:
     sub     rdx, 8
     test    rdx, rdx
     jz      .send_err
+%ifdef SERVE_REPLAY
+    ; text_ids belongs to BEGIN and survives NEXT/CANCEL. A rejected
+    ; prompt may overwrite those IDs, so invalidate before encoding.
+    mov     r8, rsi
+    cmp     rdx, [rel abi_replay_len]
+    jne     .snapshot
+    lea     rdi, [rel abi_replay_bytes]
+    mov     rcx, rdx
+    repe    cmpsb
+    je      .ids_ready
+.snapshot:
+    mov     qword [rel abi_replay_len], 0
+    mov     rsi, r8
+    lea     rdi, [rel abi_replay_bytes]
+    mov     rcx, rdx
+    rep     movsb
+    lea     rsi, [rel abi_replay_bytes]
+    lea     rdi, [rel text_ids]
+%endif
     call    encode_raw
     sub     rdi, text_ids
     shr     rdi, 2
@@ -116,6 +175,13 @@ serve_abi_loop:
     cmp     rdi, [rel max_seq]
     ja      .send_err
 
+%ifdef SERVE_REPLAY
+    mov     rax, [rel abi_pay_len]
+    sub     rax, 8
+    mov     [rel abi_replay_len], rax
+.ids_ready:
+    mov     rdi, [rel abi_prompt_toks]
+%endif
     ; Record prompt tokens in sample_history if sampling enabled
     cmp     dword [rel abi_use_sample], 0
     je      .do_prefill
@@ -125,9 +191,13 @@ serve_abi_loop:
     rep     movsd
 
 .do_prefill:
+%ifdef SERVE_PREFIX
+    call    prefix_prefill
+%else
     lea     rsi, [rel text_ids]
     mov     rdx, [rel abi_prompt_toks]
     call    prefill_ids
+%endif
 
     cmp     dword [rel abi_use_sample], 0
     jne     .first_sample
@@ -142,10 +212,12 @@ serve_abi_loop:
     mov     dword [rel abi_need_step], 0
     mov     dword [rel abi_active], 1
 
-    ; Reply ABI_READY (prompt_tokens, cached_tokens = 0)
+    ; Reply ABI_READY (prompt_tokens, cached_tokens)
     mov     eax, [rel abi_prompt_toks]
     mov     [rel abi_ready_pay + 0], eax
+%ifndef SERVE_PREFIX
     mov     dword [rel abi_ready_pay + 4], 0
+%endif
     mov     edi, ABI_READY
     lea     rsi, [rel abi_ready_pay]
     mov     edx, 8
@@ -192,6 +264,24 @@ serve_abi_loop:
     lea     rdx, [rel sample_history]
     mov     [rdx + rcx*4], eax
 .no_hist:
+%ifdef ABI_AHEAD
+    ; The GPU owns the next token, while the CPU renders and writes
+    ; the current one. Keep abi_pending_tok until the completion fence.
+    cmp     qword [abi_remaining], 1
+    jbe     .render
+    cmp     dword [abi_use_sample], 0
+    jne     .render
+    cmp     byte [mtp_ready], 0
+    jne     .render
+    mov     rdx, [position]
+    cmp     rdx, [max_seq]
+    jae     .render
+    mov     edi, eax
+    mov     byte [abi_inflight], 1
+    call    decode_step_and_head
+    mov     eax, [abi_pending_tok]
+.render:
+%endif
     mov     edi, eax
     call    decode_token_piece          ; returns rsi = merge_buf, rdx = len
     cmp     rdx, ABI_MAX_PIECE
@@ -202,7 +292,11 @@ serve_abi_loop:
     mov     rcx, [rel abi_req_id]
     call    abi_send_frame
     test    rax, rax
+%ifdef ABI_AHEAD
+    js      .drain                    ; preserve the write error across the fence
+%else
     js      .exit_err
+%endif
 
     mov     eax, [rel abi_pending_tok]
     mov     [rel abi_prev_tok], eax
@@ -235,6 +329,9 @@ serve_abi_loop:
     jmp     .cmd_lp
 
 .exit_err:
+%ifdef PAGED_KV
+    call kv_release
+%endif
     mov     edi, 1
     mov     eax, 231
     syscall

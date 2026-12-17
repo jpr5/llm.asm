@@ -183,8 +183,8 @@
 %define NVCTXSHARE_FLAGS        4
 
 ; NV_CHANNEL_ALLOC_PARAMS
-;   R610+: 376 bytes (hHandleVASpace@32 shifts hUserdMemory/userdOffset/engineType)
-;   R595:  368 bytes (without hHandleVASpace; auto-detected at runtime in nvrm.asm)
+;   R610+:     376 bytes (hHandleVASpace@32 shifts hUserdMemory/userdOffset/engineType)
+;   R580/R595: 368 bytes (without hHandleVASpace; tried first at runtime in nvrm.asm)
 %define NVCHAN_SIZE             376
 %define NVCHAN_HOBJ_ERR         0
 %define NVCHAN_HOBJ_BUF         4
@@ -380,5 +380,5 @@
 ; --- Runtime-detected GPU architecture fields in g_gpu (appended after GPU_FB_SIZE) ---
 %define GPU_COMPUTE_CLASS       192     ; u32: AMPERE_COMPUTE_B (0xC7C0) or ADA_COMPUTE_A (0xC9C0)
 %define GPU_SASS_VERSION        196     ; u32: QMD_SASS_SM86 (0x86) or QMD_SASS_SM89 (0x89)
-%define GPU_CHAN_R595           200     ; u32: 0 = R610 376B channel params, 1 = R595 368B
+%define GPU_CHAN_R595           200     ; u32: 0 = unprobed, 1 = R580/R595 368B, 2 = R610+ 376B
 %define GPU_COPY_CLASS          204     ; u32: AMPERE_DMA_COPY_B (0xC7B5) or BLACKWELL_DMA_COPY_B (0xCAB5)

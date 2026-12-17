@@ -59,9 +59,8 @@ usb2ps2_init:
     mov     dword [rel g_kbd_tail], 0
     mov     dword [rel g_ms_head], 0
     mov     dword [rel g_ms_tail], 0
-    mov     dword [rel g_hid_count], 0
-    call    xhci_start
-    mov     eax, [rel g_hid_count]
+    call    xhci_start                  ; g_hid_count is not reset: another driver's init may
+    mov     eax, [rel g_hid_count]      ; have run xhci_start, and hid_probe, already
     ret
 
 usb2ps2_poll:

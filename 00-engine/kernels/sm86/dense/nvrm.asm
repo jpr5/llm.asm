@@ -383,7 +383,48 @@ alloc_va:
 ; ============================================================================
 ; gpu_alloc(rdi = size, rsi = flags) -> rax = gpu_va (0 on error), rdx = hMemory
 ; ============================================================================
+%macro FREE_RM_MEMORY 1
+    mov     eax,[rbx+GPU_HROOT]
+    mov     [rsp],eax
+    mov     eax,[rbx+GPU_HDEVICE]
+    mov     [rsp+4],eax
+    mov     [rsp+8],%1
+    mov     dword [rsp+12],0
+    mov     edi,[rbx+GPU_FD_CTL]
+    mov     esi,IOCTL_NV_RM_FREE
+    mov     rdx,rsp
+    call    do_ioctl
+%endmacro
+
+%ifdef PAGED_KV
+global gpu_free_kv
+gpu_free_kv:
+    push rbx
+    sub rsp,16
+    lea rbx,[rel g_gpu]
+    FREE_RM_MEMORY edi
+    add rsp,16
+    pop rbx
+    ret
+
+global gpu_reserve_kv, gpu_commit_kv
+; Reserve a page-aligned span without allocating backing storage.
+gpu_reserve_kv:
+    mov esi,4096
+    xor edx,edx
+    jmp alloc_va
+
+; RDI = bytes, RSI = next unpopulated address in a private KV span.
+gpu_commit_kv:
+    mov rdx,rsi
+    xor esi,esi
+    jmp gpu_alloc.at_va
+%endif
 gpu_alloc:
+%ifdef PAGED_KV
+    xor edx,edx
+.at_va:
+%endif
     push    rbx
     push    rbp
     push    r12
@@ -409,6 +450,11 @@ gpu_alloc:
     not     rax
     and     r12, rax                    ; r12 = aligned size
 
+%ifdef PAGED_KV
+    mov r15,rdx
+    test r15,r15
+    jnz .reserved
+%endif
     ; Reserve GPU VA (low if cpu_access or LOW_VA flag)
     mov     edx, r13d
     and     edx, (GPU_ALLOC_CPU | GPU_ALLOC_LOW_VA)
@@ -417,6 +463,9 @@ gpu_alloc:
     call    alloc_va
     mov     r15, rax                    ; r15 = va_addr
 
+%ifdef PAGED_KV
+.reserved:
+%endif
     ; Fill NV_MEMORY_ALLOCATION_PARAMS at [rsp]
     mov     rdi, rsp
     mov     rcx, NVMEMALLOC_SIZE
@@ -502,6 +551,11 @@ gpu_alloc:
     jne     .release_unmapped
 
 .uvm_map:
+%ifdef PAGED_KV
+%define MAP_FAILED .release_unmapped
+%else
+%define MAP_FAILED .fail
+%endif
     ; 1. UVM_CREATE_EXTERNAL_RANGE
     lea     rdi, [rsp + 128]
     mov     rcx, UVM_EXTRANGE_SIZE
@@ -513,11 +567,11 @@ gpu_alloc:
     lea     rdx, [rsp + 128]
     call    do_ioctl
     test    rax, rax
-    js      .fail
+    js      MAP_FAILED
     mov     eax, [rsp + 128 + UVM_EXTRANGE_STATUS]
     mov     [rbx + GPU_LAST_ERR], eax
     test    eax, eax
-    jnz     .fail
+    jnz     MAP_FAILED
 
     ; 2. NV_ESC_RM_MAP_MEMORY_DMA (bind hMemory into virtmem at dmaOffset=va)
     lea     rdi, [rsp + 128]
@@ -538,11 +592,11 @@ gpu_alloc:
     lea     rdx, [rsp + 128]
     call    do_ioctl
     test    rax, rax
-    js      .fail
+    js      MAP_FAILED
     mov     eax, [rsp + 128 + NVOS46_STATUS]
     mov     [rbx + GPU_LAST_ERR], eax
     test    eax, eax
-    jnz     .fail
+    jnz     MAP_FAILED
 
     ; 3. UVM_MAP_EXTERNAL_ALLOCATION
     lea     rdi, [rel g_uvm_mapext]
@@ -569,30 +623,22 @@ gpu_alloc:
     lea     rdx, [rel g_uvm_mapext]
     call    do_ioctl
     test    rax, rax
-    js      .fail
+    js      MAP_FAILED
     lea     rdi, [rel g_uvm_mapext]
     mov     eax, [rdi + UVM_MAPEXT_STATUS]
     mov     [rbx + GPU_LAST_ERR], eax
     test    eax, eax
-    jnz     .fail
+    jnz     MAP_FAILED
 
     mov     rax, r15                    ; return GPU VA (== CPU ptr if GPU_ALLOC_CPU)
     mov     edx, ebp                    ; return hMemory in rdx
     jmp     .ret
 
+%undef MAP_FAILED
 .release_unmapped:
     ; A failed BAR mapping still owns its RM allocation. Return it before
     ; the caller retries with an unmapped VRAM object and staged DMA.
-    mov     eax,[rbx+GPU_HROOT]
-    mov     [rsp],eax
-    mov     eax,[rbx+GPU_HDEVICE]
-    mov     [rsp+4],eax
-    mov     [rsp+8],ebp
-    mov     dword [rsp+12],0
-    mov     edi,[rbx+GPU_FD_CTL]
-    mov     esi,IOCTL_NV_RM_FREE
-    mov     rdx,rsp
-    call    do_ioctl
+    FREE_RM_MEMORY ebp
 .fail:
     xor     eax, eax
     xor     edx, edx
@@ -1001,9 +1047,13 @@ gpu_qmd_to_v5:
 %endif
 
 ; alloc_gpfifo_channel(edi = hObjError, rsi = gpfifo_off, rdx = userd_off) -> eax = hChannel (0 on fail)
-; Tries R610+ 376-byte NV_CHANNEL_ALLOC_PARAMS first; if RM rejects with
-; NV_ERR_INVALID_ARGUMENT (0x1f) or NV_ERR_INVALID_PARAM_STRUCT (0x20),
-; retries with R595 368-byte layout and caches GPU_CHAN_R595 = 1.
+; Tries R580/R595 368-byte NV_CHANNEL_ALLOC_PARAMS first (hUserdMemory@32, userdOffset@64).
+; Trying 368B first avoids a silent mis-detection on R580 (580.x), which lacks the R595+
+; Bug 3874640 check ("Client must allocate USERD"): on R580, passing the 376B R610 layout
+; leaves hUserdMemory[0]@32 == 0, which RM silently accepts as an internal USERD and returns
+; NV_OK, causing GPU submission to hang. On R610+ (376-byte layout), 368B leaves
+; hUserdMemory[0]@36 == 0 and RM rejects it with NV_ERR_INVALID_ARGUMENT (0x1f) /
+; NV_ERR_INVALID_PARAM_STRUCT (0x20), falling back to 376B and caching GPU_CHAN_R595 = 2.
 alloc_gpfifo_channel:
     push    rbx
     push    r12
@@ -1015,40 +1065,9 @@ alloc_gpfifo_channel:
     mov     r14, rdx
     lea     rbx, [rel g_gpu]
 
-    cmp     dword [rbx + GPU_CHAN_R595], 0
-    jne     .try_r595
+    cmp     dword [rbx + GPU_CHAN_R595], 2
+    je      .try_r610
 
-    lea     rdi, [rel g_tmp_params]
-    mov     rcx, NVCHAN_SIZE
-    call    zero_mem
-    lea     rdx, [rel g_tmp_params]
-    mov     [rdx + NVCHAN_HOBJ_ERR], r12d
-    mov     eax, [rbx + GPU_GPFIFO_HMEM]
-    mov     [rdx + NVCHAN_HOBJ_BUF], eax
-    mov     [rdx + NVCHAN_HUSERD_MEM], eax
-    mov     rax, [rbx + GPU_GPFIFO_VA]
-    add     rax, r13
-    mov     [rdx + NVCHAN_GPFIFO_OFF], rax
-    mov     dword [rdx + NVCHAN_GPFIFO_ENT], GPFIFO_NUM_ENTRIES
-    mov     eax, [rbx + GPU_HCTXSHARE]
-    mov     [rdx + NVCHAN_HCTXSHARE], eax
-    mov     [rdx + NVCHAN_USERD_OFF], r14
-
-    mov     edi, [rbx + GPU_HCHGRP]
-    mov     esi, AMPERE_CHANNEL_GPFIFO_A
-    mov     ecx, NVCHAN_SIZE
-    mov     r8d, [rbx + GPU_HROOT]
-    call    rm_alloc
-    test    eax, eax
-    jnz     .done
-
-    mov     ecx, [rbx + GPU_LAST_ERR]
-    cmp     ecx, NV_ERR_INVALID_ARGUMENT
-    je      .try_r595
-    cmp     ecx, NV_ERR_INVALID_PARAM_STRUCT
-    jne     .done
-
-.try_r595:
     lea     rdi, [rel g_tmp_params]
     mov     rcx, NVCHAN_R595_SIZE
     call    zero_mem
@@ -1071,8 +1090,44 @@ alloc_gpfifo_channel:
     mov     r8d, [rbx + GPU_HROOT]
     call    rm_alloc
     test    eax, eax
-    jz      .done
+    jz      .maybe_r610
     mov     dword [rbx + GPU_CHAN_R595], 1
+    jmp     .done
+
+.maybe_r610:
+    cmp     dword [rbx + GPU_CHAN_R595], 1
+    je      .done
+    mov     ecx, [rbx + GPU_LAST_ERR]
+    cmp     ecx, NV_ERR_INVALID_ARGUMENT
+    je      .try_r610
+    cmp     ecx, NV_ERR_INVALID_PARAM_STRUCT
+    jne     .done
+
+.try_r610:
+    lea     rdi, [rel g_tmp_params]
+    mov     rcx, NVCHAN_SIZE
+    call    zero_mem
+    lea     rdx, [rel g_tmp_params]
+    mov     [rdx + NVCHAN_HOBJ_ERR], r12d
+    mov     eax, [rbx + GPU_GPFIFO_HMEM]
+    mov     [rdx + NVCHAN_HOBJ_BUF], eax
+    mov     [rdx + NVCHAN_HUSERD_MEM], eax
+    mov     rax, [rbx + GPU_GPFIFO_VA]
+    add     rax, r13
+    mov     [rdx + NVCHAN_GPFIFO_OFF], rax
+    mov     dword [rdx + NVCHAN_GPFIFO_ENT], GPFIFO_NUM_ENTRIES
+    mov     eax, [rbx + GPU_HCTXSHARE]
+    mov     [rdx + NVCHAN_HCTXSHARE], eax
+    mov     [rdx + NVCHAN_USERD_OFF], r14
+
+    mov     edi, [rbx + GPU_HCHGRP]
+    mov     esi, AMPERE_CHANNEL_GPFIFO_A
+    mov     ecx, NVCHAN_SIZE
+    mov     r8d, [rbx + GPU_HROOT]
+    call    rm_alloc
+    test    eax, eax
+    jz      .done
+    mov     dword [rbx + GPU_CHAN_R595], 2
 
 .done:
     add     rsp, 8

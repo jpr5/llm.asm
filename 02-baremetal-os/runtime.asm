@@ -397,13 +397,17 @@ highmem_test:
 sys_mmap_anon:
     mov     rax, [rel g_heap_cur]
     add     rax, 63
+    jc      .oom
     and     rax, -64                    ; aligned start ptr
 
     mov     rcx, rdi
     add     rcx, 63
+    jc      .oom
     and     rcx, -64                    ; aligned size (multiple of 64 bytes)
 
-    lea     rdx, [rax + rcx]
+    mov     rdx, rax
+    add     rdx, rcx
+    jc      .oom
     cmp     rdx, [rel g_heap_end]
     ja      .oom
 

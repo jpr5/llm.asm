@@ -5,8 +5,9 @@
 ; mul_mat_vec_q reads them (vec_dot_q4_K_q8_1 / vec_dot_q5_K_q8_1). No weight
 ; copies. Include after kernels_kq_gguf_sm86.inc.
 ;
-;   k_mv_q4kg / k_mv_q5kg   grid = (M / 4), block = 128 (one warp per row),
-;                           regs = 88, shmem = 0x400
+;   k_mv_q4kg / k_mv_q5kg   grid = ((M + 3) / 4), block = 128 (one warp per
+;                           row; warps past M exit), regs = 96 (R0..R87 used),
+;                           shmem = 0x400
 ;   c0[0x160] Y  [0x168] W  [0x170] xq  [0x178] xds  [0x180] u32 M
 ;   [0x184] u32 K / 256  [0x188] u32 W row bytes  [0x18c] u32 add_res (Y += )
 ;

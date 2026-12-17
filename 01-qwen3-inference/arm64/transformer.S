@@ -1,4 +1,4 @@
-/* Qwen3 v1/v2 Q8_0 loader and single-token forward pass for AArch64.
+/* Qwen3 v1/v2 Q8_0 and optional v4 Q4_0 loader and single-token forward pass for AArch64.
  * The caller validates token IDs and limits the context to prompt + decode.
  */
     .include "constants.inc"
@@ -18,6 +18,11 @@
     .set F_AS,      208           /* f32 att_scale                           */
     .set F_GQA,     212           /* u32 gqa_ratio                           */
     .set F_LKVB,    216           /* layer_kv_base bytes                     */
+    .ifdef PREFILL
+    .set F_IDS,     160
+    .set F_LIMIT,   168
+    .set F_BASE,    192
+    .endif
     .set TF_FRAME,  224
 
 /* ---- model_init frame (96B saves + stat buf 160B = 256) ------------------ */
@@ -34,8 +39,13 @@
     .set GA_FRAME,  160
 
     .macro adrl reg, sym
+    .ifdef DARWIN
+    adrp    \reg, \sym@PAGE
+    add     \reg, \reg, \sym@PAGEOFF
+    .else
     adrp    \reg, \sym
     add     \reg, \reg, :lo12:\sym
+    .endif
     .endm
 
 /* ALLOC_BUF: like the x86 macro — align running offset x24, stash relative
@@ -47,7 +57,37 @@
     add     x24, x24, \sz
     .endm
 
+    .ifdef PREFILL
+    .macro next_lane target
+    add     x19, x19, #CTX_SIZE
+    ldr     x8, [sp, #F_LIMIT]
+    cmp     x19, x8
+    b.lo    \target
+    adrl    x19, g_ctx
+    .endm
+    .macro project_lanes
+    ldr     x5, [sp, #F_LIMIT]
+    bl      project_tile
+    .endm
+    .else
+    .macro project_lanes
+    bl      project
+    .endm
+    .endif
+
     .text
+
+    .ifdef Q4
+    /* x9 is the scale shift. w15 holds the validated projection mask,
+     * including bit 7 for a tied Q4_0 embedding. Only codes halve in size. */
+    .macro row_stride dst, k, bit
+    lsr     \dst, \k, x9
+    add     \dst, \dst, \k
+    tbz     w15, #\bit, 1f
+    sub     \dst, \dst, \k, lsr #1
+1:
+    .endm
+    .endif
 
     .globl g_ctx
     .globl model_init
@@ -97,7 +137,7 @@ model_init:
     cmp     x21, #128
     b.lo    .mi_check
 
-    /* header magic + version (v1 fp32 scales / v2 fp16 scales) */
+    /* Header magic and model versions supported by this build. */
     ldr     w8, =ASMBIN_MAGIC
     ldr     w9, [x20, #HDR_MAGIC]
     cmp     w9, w8
@@ -105,6 +145,10 @@ model_init:
     ldr     w9, [x20, #HDR_VERSION]
     cmp     w9, #ASMBIN_VERSION
     b.eq    .mi_check
+    .ifdef Q4
+    cmp     w9, #ASMBIN_VERSION_V4
+    b.eq    .mi_check
+    .endif
     cmp     w9, #ASMBIN_VERSION_V2
     b.ne    .mi_err_badhdr
 .mi_check:
@@ -121,6 +165,11 @@ model_init:
     ldr     x0, =-5
     b       .mi_ret
 .mi_check_ok:
+    .ifdef Q4
+    mov     x0, x20
+    bl      q4_mask
+    str     w0, [x19, #CTX_Q4_MASK]
+    .endif
     ldr     w9, [x20, #HDR_VERSION]      /* model_check returned status in x0 */
     ldr     w10, [x20, #HDR_FLAGS]
     tst     w10, #HDR_FLAG_FP16_SCALES
@@ -213,11 +262,13 @@ model_init:
     lsl     x8, x8, #2
     abuf    CTX_BUF_ATT_OUT, x8
 
+    .ifndef PREFILL
     ldr     x8, [x19, #CTX_N_HEADS]
     ldr     x9, [x19, #CTX_MAX_SEQ]
     mul     x8, x8, x9
     lsl     x8, x8, #2                      /* n_heads * max_seq * 4 */
     abuf    CTX_BUF_ATT_SCR, x8
+    .endif
 
     /* gate/up contiguous -> one fused matmul */
     ldr     x8, [x19, #CTX_HIDDEN_DIM]
@@ -225,9 +276,11 @@ model_init:
     abuf    CTX_BUF_GATE, x8
     abuf    CTX_BUF_UP, x8
 
+    .ifndef PREFILL
     ldr     x8, [x19, #CTX_VOCAB_SIZE]
     lsl     x8, x8, #2
     abuf    CTX_BUF_LOGITS, x8
+    .endif
     /* quantize_x_q8_0 packs K bytes followed by K/32 FP32 scales. */
     ldr     x8, [x19, #CTX_DIM]
     ldr     x9, [x19, #CTX_HIDDEN_DIM]
@@ -242,10 +295,33 @@ model_init:
     /* One double and two floats per head pair. */
     ldr     x8, [x19, #CTX_HEAD_DIM]
     lsl     x8, x8, #2
+    .ifndef PREFILL
     abuf    CTX_BUF_INV_FREQ, x8
+    .endif
     lsr     x8, x8, #1
     abuf    CTX_BUF_COS, x8
     abuf    CTX_BUF_SIN, x8
+
+    .ifdef PREFILL
+    /* Replicate only per-token scratch. Attention scores, logits, RoPE
+     * frequencies and KV caches are shared by all lanes. */
+    add     x24, x24, #63
+    bic     x24, x24, #63
+    str     x24, [x19, #CTX_LANE_STRIDE]
+    mov     x8, #PREFILL_WIDTH
+    mul     x24, x24, x8
+    ldr     x8, [x19, #CTX_N_HEADS]
+    ldr     x9, [x19, #CTX_MAX_SEQ]
+    mul     x8, x8, x9
+    lsl     x8, x8, #2                      /* n_heads * max_seq * 4 */
+    abuf    CTX_BUF_ATT_SCR, x8
+    ldr     x8, [x19, #CTX_VOCAB_SIZE]
+    lsl     x8, x8, #2
+    abuf    CTX_BUF_LOGITS, x8
+    ldr     x8, [x19, #CTX_HEAD_DIM]
+    lsl     x8, x8, #2
+    abuf    CTX_BUF_INV_FREQ, x8
+    .endif
 
     /* KV caches: n_layers * max_seq * kv_dim * 4 each */
     ldr     x8, [x19, #CTX_N_LAYERS]
@@ -278,6 +354,11 @@ model_init:
     add     x9, x9, #8
     cmp     x9, x10
     b.ne    .mi_reloc
+
+    .ifdef PREFILL
+    mov     x0, x19
+    bl      init_lanes
+    .endif
 
     /* precompute FP64 RoPE inverse frequencies */
     ldr     s0, [x19, #CTX_ROPE_THETA]
@@ -346,12 +427,23 @@ model_check:
     ldr     x10, [x28, #HDR_FILE_SIZE]
     cmp     x10, x8
     b.hi    .mc_fail_trunc
+    /* Trailing file padding must not extend the declared model. */
+    cmp     x10, #128
+    b.lo    .mc_fail_range
+    mov     x8, x10
     /* Tied models reuse the embedding rows. Untied heads have the
      * same row stride and must name a separate aligned tensor. */
     ldr     x11, [x28, #HDR_OFF_LM_HEAD]
     ldr     w10, [x28, #HDR_FLAGS]
+    .ifdef Q4
+    mov     x0, x28
+    bl      q4_mask
+    tbnz    w0, #31, .mc_fail_format
+    str     w0, [sp, #88]
+    .else
     tst     w10, #~(HDR_FLAG_TIED_EMB | HDR_FLAG_QK_NORM | HDR_FLAG_FP16_SCALES)
     b.ne    .mc_fail_format
+    .endif
     tst     w10, #HDR_FLAG_QK_NORM
     b.eq    .mc_fail_qknorm
     tst     w10, #HDR_FLAG_TIED_EMB
@@ -443,6 +535,26 @@ model_check:
 .mc_v2:
     mov     x9, #4
 .mc_sh:
+    .ifdef Q4
+    ldr     w15, [sp, #88]
+    tst     w15, #0x80
+    b.ne    .mc_q4_dim
+    mov     w13, #0x37                  /* fused QKV and gate/up */
+    tst     w15, w13
+    b.eq    .mc_q4_o
+.mc_q4_dim:
+    tst     x19, #63
+    b.ne    .mc_fail_format
+.mc_q4_o:
+    tbz     w15, #3, .mc_q4_down
+    tst     x26, #63
+    b.ne    .mc_fail_format
+.mc_q4_down:
+    tbz     w15, #6, .mc_q4_ok
+    tst     x20, #63
+    b.ne    .mc_fail_format
+.mc_q4_ok:
+    .endif
     /* Each dimension is a multiple of 32. Every projection therefore
      * spans whole 64-byte blocks even when a row has FP16 scales.
      * Reject unaligned layer bases before computing absolute pointers. */
@@ -453,6 +565,18 @@ model_check:
     b.ne    .mc_fail_stride
     add     x11, x19, x21
     lsl     x11, x11, #3                  /* four norm vectors */
+    .ifdef Q4
+    row_stride x10, x19, 0
+    add     x13, x26, x27, lsl #1
+    madd    x11, x13, x10, x11
+    row_stride x10, x26, 3
+    madd    x11, x19, x10, x11
+    row_stride x10, x19, 4
+    add     x13, x20, x20
+    madd    x11, x13, x10, x11
+    row_stride x10, x20, 6
+    madd    x11, x19, x10, x11
+    .else
     lsr     x10, x19, x9
     add     x10, x10, x19                 /* row_stride(dim) */
     add     x13, x27, x20
@@ -462,6 +586,7 @@ model_check:
     lsr     x14, x13, x9
     add     x13, x13, x14                 /* O and down strides */
     madd    x11, x13, x19, x11
+    .endif
     cmp     x11, x12
     b.hi    .mc_fail_stride
     /* Tensor data must start beyond the 128-byte header. */
@@ -477,9 +602,13 @@ model_check:
     b.hi    .mc_fail_range
     /* embeddings fit */
     mov     x10, x25
+    .ifdef Q4
+    row_stride x11, x19, 7
+    .else
     mov     x11, x19
     lsr     x11, x11, x9
     add     x11, x11, x19
+    .endif
     mul     x10, x10, x11                       /* vocab * row_stride(dim) */
     ldr     x12, [x28, #HDR_OFF_EMBED]
     cmp     x12, #128
@@ -517,6 +646,8 @@ model_check:
     b.hi    .mc_fail_range
     /* tokenizer section header */
     ldr     x12, [x28, #HDR_OFF_TOKENIZER]
+    cmp     x12, #128
+    b.lo    .mc_fail_tokhdr
     cmp     x12, x8
     b.hi    .mc_fail_tokhdr
     sub     x13, x8, x12                        /* room for the tokenizer section */
@@ -525,6 +656,8 @@ model_check:
     add     x14, x28, x12                        /* tok_base */
     /* b2t table lies inside the section */
     ldr     x15, [x14, #TOKH_OFF_B2T]
+    cmp     x15, #TOK_HEADER_BYTES
+    b.lo    .mc_fail_tok
     cmp     x15, x13
     b.hi    .mc_fail_tok
     sub     x16, x13, x15
@@ -532,6 +665,8 @@ model_check:
     b.lt    .mc_fail_tok
     /* merge table lies inside the section */
     ldr     x15, [x14, #TOKH_OFF_HT]
+    cmp     x15, #TOK_HEADER_BYTES
+    b.lo    .mc_fail_tok
     cmp     x15, x13
     b.hi    .mc_fail_tok
     sub     x16, x13, x15
@@ -540,6 +675,8 @@ model_check:
     b.lt    .mc_fail_tok
     /* offsets table (vocab+1 entries) lies inside the section */
     ldr     x15, [x14, #TOKH_OFF_OFFSETS]
+    cmp     x15, #TOK_HEADER_BYTES
+    b.lo    .mc_fail_tok
     cmp     x15, x13
     b.hi    .mc_fail_tok
     sub     x16, x13, x15
@@ -551,6 +688,8 @@ model_check:
     add     x7, x14, x15                        /* tok_offsets abs */
     /* bytes section pointer (checked only against the section) */
     ldr     x12, [x14, #TOKH_OFF_BYTES]
+    cmp     x12, #TOK_HEADER_BYTES
+    b.lo    .mc_fail_tok
     cmp     x12, x13
     b.hi    .mc_fail_tok
     sub     x15, x13, x12                         /* room for tok_bytes */
@@ -646,8 +785,7 @@ model_check:
  * void model_free(void)
  * ====================================================================== */
 model_free:
-    adrp    x8, g_ctx
-    add     x8, x8, :lo12:g_ctx
+    adrl    x8, g_ctx
     ldr     x0, [x8, #CTX_ARENA_BASE]
     cbz     x0, .mf_model
     ldr     x1, [x8, #CTX_ARENA_SIZE]
@@ -655,8 +793,7 @@ model_free:
     bl      sys_munmap
     ldp     x29, x30, [sp], #16
 .mf_model:
-    adrp    x8, g_ctx
-    add     x8, x8, :lo12:g_ctx
+    adrl    x8, g_ctx
     ldr     x0, [x8, #CTX_MMAP_BASE]
     cbz     x0, .mf_ret
     ldr     x1, [x8, #CTX_MMAP_SIZE]
@@ -668,6 +805,8 @@ model_free:
  * void transformer_forward(uint32 token_id x0, uint64 pos x1,
  *                          int compute_logits x2)
  * ====================================================================== */
+/* In PREFILL builds x0 points to x3 validated token IDs (1..4).
+ * x19 steps through lane contexts in increasing position order. */
 transformer_forward:
     stp     x19, x20, [sp, #-TF_FRAME]!
     stp     x21, x22, [sp, #16]
@@ -678,7 +817,15 @@ transformer_forward:
     adrl    x19, g_ctx
     str     x1, [sp, #F_POS]
     str     x2, [sp, #F_LOG]
+    .ifdef PREFILL
+    str     x0, [sp, #F_IDS]
+    str     x1, [sp, #F_BASE]
+    mov     x8, #CTX_SIZE
+    madd    x8, x3, x8, x19
+    str     x8, [sp, #F_LIMIT]
+    .else
     mov     x20, x0                         /* token_id */
+    .endif
 
     /* att_scale = 1/sqrt(head_dim) (f32), gqa_ratio = n_heads/n_kv_heads */
     ldr     x8, [x19, #CTX_HEAD_DIM]
@@ -692,17 +839,37 @@ transformer_forward:
     udiv    x8, x8, x9
     str     w8, [sp, #F_GQA]
 
+    .ifdef PREFILL
+.tf_embed:
+    ldr     x8, [sp, #F_IDS]
+    ldr     w20, [x8], #4
+    str     x8, [sp, #F_IDS]
+    .endif
     /* 1. embedding row dequant -> buf_x */
     ldr     x8, [x19, #CTX_DIM]
     ldr     w9, [x19, #CTX_SCALE_SHIFT]
+    .ifdef Q4
+    ldr     w15, [x19, #CTX_Q4_MASK]
+    row_stride x10, x8, 7
+    .else
     lsr     x10, x8, x9
     add     x10, x8, x10                    /* emb row stride */
+    .endif
     ldr     x11, [x19, #CTX_EMB_PTR]
     madd    x0, x20, x10, x11
     ldr     x1, [x19, #CTX_BUF_X]
     mov     x2, x8
     ldr     w3, [x19, #CTX_FP16_SCALES]
+    .ifdef Q4
+    tbz     w15, #7, .tf_embed_q8
+    bl      dequant_row_q4_0
+    b       .tf_embed_done
+.tf_embed_q8:
+    .endif
     bl      dequant_row_q8_0
+    .ifdef Q4
+.tf_embed_done:
+    .endif
 
     /* 2. RoPE cos/sin for this position, once for all layers */
     ldr     x0, [x19, #CTX_BUF_COS]
@@ -712,6 +879,14 @@ transformer_forward:
     lsr     x3, x3, #1
     ldr     x4, [sp, #F_POS]
     bl      compute_rope_cs
+    .ifdef PREFILL
+    ldr     x8, [sp, #F_POS]
+    add     x8, x8, #1
+    str     x8, [sp, #F_POS]
+    next_lane .tf_embed
+    ldr     x8, [sp, #F_BASE]
+    str     x8, [sp, #F_POS]
+    .endif
 
     /* 3. layer loop */
     str     xzr, [sp, #F_L]
@@ -743,9 +918,15 @@ transformer_forward:
     /* row_stride(K) = K + (K >> scale_shift) */
     ldr     w9, [x19, #CTX_SCALE_SHIFT]
     ldr     x20, [x19, #CTX_DIM]
+    .ifdef Q4
+    ldr     w15, [x19, #CTX_Q4_MASK]
+    row_stride x11, x20, 0
+    mov     x20, x11
+    .else
     mov     x11, x20
     lsr     x11, x11, x9
     add     x20, x20, x11                   /* dim_stride */
+    .endif
 
     str     x8, [sp, #F_QP]                 /* q_proj */
     ldr     x10, [x19, #CTX_Q_DIM]
@@ -758,13 +939,22 @@ transformer_forward:
 
     str     x8, [sp, #F_OP]                 /* o_proj */
     ldr     x21, [x19, #CTX_Q_DIM]
+    .ifdef Q4
+    row_stride x11, x21, 3
+    mov     x21, x11
+    .else
     mov     x11, x21
     lsr     x11, x11, x9
     add     x21, x21, x11                   /* q_dim_stride */
+    .endif
     ldr     x10, [x19, #CTX_DIM]
     mul     x21, x21, x10
     add     x8, x8, x21
 
+    .ifdef Q4
+    ldr     x11, [x19, #CTX_DIM]
+    row_stride x20, x11, 4
+    .endif
     str     x8, [sp, #F_GP]                 /* gate_proj */
     ldr     x10, [x19, #CTX_HIDDEN_DIM]
     mul     x10, x10, x20
@@ -772,6 +962,9 @@ transformer_forward:
 
     str     x8, [sp, #F_DP]                 /* down_proj */
 
+    .ifdef PREFILL
+.tf_norm:
+    .endif
     /* 3a. in RMSNorm -> buf_xb */
     ldr     x0, [x19, #CTX_BUF_XB]
     ldr     x1, [x19, #CTX_BUF_X]
@@ -780,7 +973,14 @@ transformer_forward:
     ldr     s0, [x19, #CTX_RMS_EPS]
     bl      rmsnorm
 
+    .ifdef PREFILL
+    next_lane .tf_norm
+    .endif
+
     /* 3b. fused QKV projection */
+    .ifdef Q4
+    mov     w5, #0
+    .endif
     ldr     x0, [sp, #F_QP]
     ldr     x1, [x19, #CTX_BUF_XB]
     ldr     x2, [x19, #CTX_BUF_Q]
@@ -789,8 +989,11 @@ transformer_forward:
     add     x3, x3, x9
     add     x3, x3, x9                      /* M = q_dim + 2*kv_dim */
     ldr     x4, [x19, #CTX_DIM]
-    bl      project
+    project_lanes
 
+    .ifdef PREFILL
+.tf_attention:
+    .endif
     /* 3c. Per-head Q/K normalization */
     ldr     x21, [x19, #CTX_BUF_Q]
     ldr     x22, [x19, #CTX_N_HEADS]
@@ -896,16 +1099,33 @@ transformer_forward:
     ldr     x3, [x19, #CTX_N_HEADS]
     mov     x4, x3
     mov     x3, xzr
+    .ifdef PREFILL
+    mov     x5, x19
+    .endif
     bl      gqa_attn_range
+    .ifdef PREFILL
+    ldr     x8, [sp, #F_POS]
+    add     x8, x8, #1
+    str     x8, [sp, #F_POS]
+    next_lane .tf_attention
+    ldr     x8, [sp, #F_BASE]
+    str     x8, [sp, #F_POS]
+    .endif
 
     /* 3g. O-proj + residual */
+    .ifdef Q4
+    mov     w5, #3
+    .endif
     ldr     x0, [sp, #F_OP]
     ldr     x1, [x19, #CTX_BUF_ATT_OUT]
     ldr     x2, [x19, #CTX_BUF_XB]
     ldr     x3, [x19, #CTX_DIM]
     ldr     x4, [x19, #CTX_Q_DIM]
-    bl      project
+    project_lanes
 
+    .ifdef PREFILL
+.tf_post:
+    .endif
     ldr     x0, [x19, #CTX_BUF_X]
     ldr     x1, [x19, #CTX_BUF_XB]
     ldr     x2, [x19, #CTX_DIM]
@@ -918,30 +1138,51 @@ transformer_forward:
     ldr     x3, [x19, #CTX_DIM]
     ldr     s0, [x19, #CTX_RMS_EPS]
     bl      rmsnorm
+    .ifdef PREFILL
+    next_lane .tf_post
+    .endif
 
+    .ifdef Q4
+    mov     w5, #4
+    .endif
     ldr     x0, [sp, #F_GP]
     ldr     x1, [x19, #CTX_BUF_XB]
     ldr     x2, [x19, #CTX_BUF_GATE]
     ldr     x3, [x19, #CTX_HIDDEN_DIM]
     lsl     x3, x3, #1                      /* M = 2 * hidden_dim */
     ldr     x4, [x19, #CTX_DIM]
-    bl      project
+    project_lanes
 
+    .ifdef PREFILL
+.tf_silu:
+    .endif
     ldr     x0, [x19, #CTX_BUF_GATE]
     ldr     x1, [x19, #CTX_BUF_UP]
     ldr     x2, [x19, #CTX_HIDDEN_DIM]
     bl      silu_mul
+    .ifdef PREFILL
+    next_lane .tf_silu
+    .endif
     ldr     x0, [sp, #F_DP]
     ldr     x1, [x19, #CTX_BUF_GATE]
+    .ifdef Q4
+    mov     w5, #6
+    .endif
     ldr     x2, [x19, #CTX_BUF_XB]
     ldr     x3, [x19, #CTX_DIM]
     ldr     x4, [x19, #CTX_HIDDEN_DIM]
-    bl      project
+    project_lanes
 
+    .ifdef PREFILL
+.tf_residual:
+    .endif
     ldr     x0, [x19, #CTX_BUF_X]
     ldr     x1, [x19, #CTX_BUF_XB]
     ldr     x2, [x19, #CTX_DIM]
     bl      vec_add
+    .ifdef PREFILL
+    next_lane .tf_residual
+    .endif
 
     ldr     x8, [sp, #F_L]
     add     x8, x8, #1
@@ -952,6 +1193,10 @@ transformer_forward:
     ldr     x8, [sp, #F_LOG]
     cbz     x8, .tf_ret
 
+    .ifdef PREFILL
+    ldr     x19, [sp, #F_LIMIT]
+    sub     x19, x19, #CTX_SIZE
+    .endif
     /* 4. final RMSNorm + LM head */
     ldr     x0, [x19, #CTX_BUF_X]
     ldr     x1, [x19, #CTX_BUF_X]
@@ -964,6 +1209,9 @@ transformer_forward:
     ldr     x2, [x19, #CTX_BUF_LOGITS]
     ldr     x3, [x19, #CTX_VOCAB_SIZE]
     ldr     x4, [x19, #CTX_DIM]
+    .ifdef Q4
+    mov     w5, #7
+    .endif
     bl      project
 
 .tf_ret:
@@ -995,7 +1243,11 @@ gqa_attn_range:
     str     w9, [sp, #G_R]
     str     x4, [sp, #G_H1]
     mov     x19, x3                         /* h = h0 */
+    .ifdef PREFILL
+    mov     x28, x5                         /* current lane */
+    .else
     adrl    x28, g_ctx
+    .endif
 
     ldr     x20, [x28, #CTX_HEAD_DIM]
     lsl     x20, x20, #2                    /* head_bytes */
@@ -1099,8 +1351,12 @@ gqa_attn_range:
     ldp     x19, x20, [sp], #GA_FRAME
     ret
 
-/* project(W, x, out, rows, K). Reuse the shared ARMv8-A kernels. */
+/* project(W, x, out, rows, K). Q4 builds also take the mask bit
+ * index in w5 (0/3/4/6 for fused groups, 7 for the tied output head). */
 project:
+    .ifdef Q4
+    str     x5, [sp, #-16]!
+    .endif
     stp     x0, x2, [sp, #-48]!
     stp     x3, x4, [sp, #16]
     stp     x19, x30, [sp, #32]
@@ -1114,8 +1370,23 @@ project:
     ldp     x19, x30, [sp, #32]
     ldp     x5, x3, [sp, #16]
     ldp     x0, x2, [sp], #48
+    .ifdef Q4
+    ldr     x7, [sp], #16
+    adrl    x8, g_ctx
+    ldr     w8, [x8, #CTX_Q4_MASK]
+    lsr     w8, w8, w7
+    tbz     w8, #0, .Lproject_q8
+    mov     x4, x3
+    mov     x3, x5
+    b       matmul_q4_0
+.Lproject_q8:
+    .endif
     mov     x4, xzr
+    .ifdef DARWIN_THREADS
+    b       darwin_project
+    .else
     b       matmul_q8_0_range
+    .endif
 
 /* dequant_row_q8_0(row, out, K, fp16_scales) */
 dequant_row_q8_0:
@@ -1140,7 +1411,11 @@ dequant_row_q8_0:
     b.ne    .Ldeq_block
     ret
 
+    .ifdef DARWIN
+    .const
+    .else
     .section .rodata
+    .endif
     .align 4
 me_short:
     .asciz "error: model file is shorter than the 128-byte .asmbin header\n"
@@ -1149,7 +1424,11 @@ me_trunc:
 me_params:
     .asciz "error: invalid RMS epsilon or RoPE theta\n"
 me_format:
+    .ifdef Q4
+    .asciz "error: unsupported Q8_0/Q4_0 flags or shape\n"
+    .else
     .asciz "error: unsupported flags in Q8_0 model\n"
+    .endif
 me_tied:
     .asciz "error: model header sets both tied embeddings and an lm_head offset\n"
 me_head:
@@ -1185,11 +1464,15 @@ me_tok:
 me_tokoffs:
     .asciz "error: tokenizer token offsets descend or run past the token bytes\n"
 
-    .section .bss
+    .bss
     .align 2
     .balign 64
 g_ctx:
+    .ifdef PREFILL
+    .space CTX_SIZE * PREFILL_WIDTH
+    .else
     .space CTX_SIZE
+    .endif
 
     .align 3
 g_model_err:

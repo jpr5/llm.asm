@@ -16,6 +16,15 @@ default rel
 %ifndef FAST_Q8
 %define FAST_Q8 1
 %endif
+%ifndef AVX_VNNI
+%define AVX_VNNI 1
+%endif
+%ifndef AVX1
+%define AVX1 0
+%endif
+%ifndef SSE2
+%define SSE2 0
+%endif
 
 extern g_uefi_rsdp
 extern pml4_table
@@ -30,6 +39,9 @@ extern q8b_n
 %if FAST_Q8
 extern quantize_x_q8_0
 extern gqa_attn_range
+%if !AVX1 && !SSE2 && AVX_VNNI
+extern matmul_init_cpu_features
+%endif
 %endif
 %ifdef QWEN35
 extern deltanet_heads_range
@@ -73,6 +85,8 @@ section .text
 
 global smp_init
 global tp_shutdown
+global tp_run
+global tp_n_threads
 global tp_matmul_q8_0
 global tp_on_all_cores
 %if FAST_Q8
@@ -102,6 +116,9 @@ smp_init:
     push    r15
 
     mov     r12, rdi                    ; requested max_threads (0 = all)
+%if FAST_Q8 && !AVX1 && !SSE2 && AVX_VNNI
+    call    matmul_init_cpu_features
+%endif
 
     ; Initialize thread pool state
     mov     qword [rel tp_n_threads], 1
@@ -653,6 +670,11 @@ ap_entry64:
     mov     r15, rcx                    ; r1 = min(r0 + chunk, M)
 
 .run_slice:
+    ; Generic range callbacks use the same dynamically claimed [r14, r15)
+    ; chunks as matmul/attention jobs; only the final call ABI differs.
+    cmp     qword [rel tp_K], TP_JOB_FN
+    je      .run_user_fn
+
     mov     rdi, [rel tp_W]
     mov     rsi, [rel tp_x]
     mov     rdx, [rel tp_out]
@@ -672,6 +694,12 @@ ap_entry64:
 .run_core_fn:                           ; tp_on_all_cores: fn() once per core
     call    qword [rel tp_W]
     jmp     .job_done
+.run_user_fn:
+    mov     rdi, r14                    ; i0
+    mov     rsi, r15                    ; i1
+    mov     rdx, r12                    ; tid
+    call    qword [rel tp_W]
+    jmp     .grab
 %if FAST_Q8
 .run_attn:
     mov     rcx, r14                    ; h0
@@ -772,6 +800,8 @@ tp_matmul_q8_0:
     mov     rsi, [rel tp_x]
     mov     rdx, [rel tp_out]
     mov     rcx, [rel tp_K]
+    cmp     rcx, TP_JOB_FN
+    je      .bsp_fn
 %if FAST_Q8
     test    rcx, rcx
     jz      .bsp_attn
@@ -789,6 +819,12 @@ tp_matmul_q8_0:
     call    gqa_attn_range
     jmp     .run_bsp_slice
 %endif
+.bsp_fn:
+    mov     rdi, r8                      ; i0
+    mov     rsi, r9                      ; i1
+    xor     edx, edx                     ; tid 0
+    call    qword [rel tp_W]
+    jmp     .run_bsp_slice
 %ifdef QWEN35
 .bsp_dn:
     mov     rdi, r8                     ; h0
@@ -827,6 +863,36 @@ tp_matmul_q8_0:
     mov     rcx, r8                     ; K
     xor     r8d, r8d                    ; r0 = 0
     jmp     matmul_q8_0_range_any
+
+; void tp_run(void (*fn)(uint64 i0, uint64 i1, uint64 tid), uint64 n)
+; SysV AMD64 callback ABI: RDI=i0, RSI=i1, RDX=tid; caller-saved regs
+; are volatile and callbacks must not re-enter this same thread pool.
+; Dynamic callback chunks cover [0, n); tid 0 is the BSP.
+tp_run:
+    mov     rax, [rel tp_n_threads]
+    cmp     rax, 1
+    jle     .run_single
+    push    rbx
+    push    r12
+    sub     rsp, 8                      ; preserve 16-byte call alignment
+    mov     rbx, rax                    ; n_threads
+    mov     [rel tp_W], rdi              ; callback
+    mov     [rel tp_M], rsi              ; n items
+    mov     qword [rel tp_K], TP_JOB_FN
+    TP_CHUNKS
+    mov     r12d, 1
+    lock xadd dword [rel tp_gen], r12d
+    inc     r12d                        ; new generation
+    jmp     tp_matmul_q8_0.run_bsp_slice
+.run_single:
+    test    rsi, rsi
+    jz      .run_empty
+    mov     rax, rdi
+    xor     edi, edi                    ; i0 = 0
+    xor     edx, edx                    ; tid = 0
+    jmp     rax
+.run_empty:
+    ret
 
 %if FAST_Q8
 ; ----------------------------------------------------------------------------

@@ -75,6 +75,58 @@ END
     print("PASS eval160: byte MOV rejects mismatched operand widths", flush=True)
 
 
+def check_df_cleared(vm, pending):
+    # Frame 0 jumps into an immediate encoding `FD CD 80` (std; int 0x80) so Ring 3
+    # traps to Ring 0 with RFLAGS.DF=1. On Frame 1, sandbox_run_frame160 zeroes
+    # f160_res with `rep stosq`; if DF was not cleared on Ring-3->Ring-0 entry,
+    # rep stosq walks backwards into u_linemap and zeroes the fault line number.
+    lines = [
+        "test r12d,r12d",
+        "jnz crash_here",
+        "mov rbx,0x909090909080cdfd",
+        "mov rcx,0x1001000b",
+        "xor eax,eax",
+        "xor edi,edi",
+        "push rcx",
+        "ret",
+    ]
+    lines += ["xor eax,eax"] * 2020
+    lines += ["crash_here:", "mov rax,0xdeadbeef", "mov [rax],rax", "ret", "END"]
+
+    vm.stdin.write(b"eval160 2 0 0000\n")
+    read_until(vm.stdout, pending, b"EVAL_READY\n")
+    vm.stdin.write(("\n".join(lines) + "\n").encode())
+    output = read_until(vm.stdout, pending, PROMPT)
+    fields = next((line.split() for line in output.splitlines()
+                   if line.startswith(b"EVAL_FAULT ")), ())
+    if b"frame=1" not in fields or b"line=2031" not in fields:
+        raise RuntimeError(f"Ring-3 DF=1 corrupted Ring-0 state (expected line=2031): {output!r}")
+    print("PASS eval160: Ring-3 DF=1 cleared on Ring-0 entry (u_linemap intact)", flush=True)
+
+
+def check_src_buf_bounds(vm, pending):
+    # Fill ASM_SRC_MAX (32768 B) with 330 100-byte comment lines, then send 200 empty
+    # lines. Empty lines must not bypass the ASM_SRC_MAX - 2 bound in eval160 or asm.
+    filler = (b";" + b"A" * 98 + b"\n") * 330 + b"\n" * 200 + b"END\n"
+
+    vm.stdin.write(b"eval160 1 0 00\n")
+    read_until(vm.stdout, pending, b"EVAL_READY\n")
+    vm.stdin.write(filler)
+    output = read_until(vm.stdout, pending, PROMPT)
+    err_line = next((line for line in output.splitlines() if line.startswith(b"EVAL_ERR asm line=")), b"")
+    if not err_line or int(err_line.split(b"line=", 1)[1].split()[0]) > 340:
+        raise RuntimeError(f"eval160 empty lines overflowed ev_src_buf: {output!r}")
+
+    vm.stdin.write(b"asm\n")
+    read_until(vm.stdout, pending, b"'END':\n")
+    vm.stdin.write(filler)
+    output = read_until(vm.stdout, pending, PROMPT)
+    err_line = next((line for line in output.splitlines() if b"UASM ERR line " in line), b"")
+    if not err_line or int(err_line.split(b"UASM ERR line ", 1)[1].split(b":")[0]) > 340:
+        raise RuntimeError(f"asm empty lines overflowed asm_src_buf: {output[-200:]!r}")
+    print("PASS eval160/asm: empty lines respect ASM_SRC_MAX buffer bound", flush=True)
+
+
 def smoke(kernel):
     cmd = [
         "qemu-system-x86_64", "-machine", "pc", "-accel", "tcg", "-cpu", "max",
@@ -91,6 +143,8 @@ def smoke(kernel):
             print("PASS model-free boot to zero-app>", flush=True)
 
             check_byte_mov(vm, pending)
+            check_df_cleared(vm, pending)
+            check_src_buf_bounds(vm, pending)
 
             for command, expected in (
                 (b"help", b"Commands:"),

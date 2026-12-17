@@ -20,6 +20,9 @@ default rel
 %define SEND_FINAL 4
 %define SEND_NEXT 5
 %define SEND_CONTINUE 6
+%define REJECT_SLOTS 8
+%define SEND_BUSY 7
+%define DRAIN_BUSY 8
 struc Client
  .state: resd 1
  .fd: resd 1
@@ -74,6 +77,12 @@ opt_port: db '--port',0
 tmpl_chatml: db 'chatml',0
 tmpl_qwen3: db 'qwen3',0
 tmpl_llama: db 'llama3',0
+busy_response:
+    db 'HTTP/1.1 503 Service Unavailable',13,10
+    db 'Retry-After: 1',13,10,'Connection: close',13,10
+    db 'Content-Type: application/json',13,10,'Content-Length: 68',13,10,13,10
+    db '{"error":{"message":"Server busy","type":"server_error","code":503}}'
+busy_len equ $-busy_response
 one: dd 1
 ignore_signal: dq 1,0,0,0
 
@@ -96,6 +105,10 @@ is_mock: resd 1
 template_id: resd 1                    ; 0 ChatML, 1 Qwen3, 2 Llama3
 clients: resb Client_size*CLIENTS
 clients_end:
+    resb Client_size*REJECT_SLOTS
+slots_end:
+accept_paused: resd 1
+alignb 8
 active: resq 1
 ticket: resq 1
 now: resq 1
@@ -244,11 +257,9 @@ _start:
     test eax, eax
     js fatal
     mov [epfd], eax
-    mov edx, [listener]
     mov esi, 1
-    xor r8d, r8d                       ; cookie 0 = listener
     mov ecx, EPOLLIN
-    call epoll_change
+    call arm_listener
     call engine_start
     mov eax, 51                        ; report actual port when --port 0
     mov edi, [listener]
@@ -301,6 +312,8 @@ _start:
     je .engine_tx
     cmp dword [rbx+Client.state], 0
     je .schedule
+    cmp dword [rbx+Client.state], DRAIN_BUSY
+    je .drain                         ; EPOLLHUP can accompany unread data
     test dword [event], EPOLLERR|EPOLLHUP
     jnz .drop
     test dword [event], EPOLLRDHUP
@@ -316,6 +329,9 @@ _start:
     test dword [event], EPOLLOUT
     jz .schedule
     call flush_client
+    jmp .schedule
+.drain:
+    call drain_busy
     jmp .schedule
 .drop:
     call close_client
@@ -464,9 +480,13 @@ arm:
     je .state
     xor ecx, ecx
 .state:
+    cmp dword [rbx+Client.state], DRAIN_BUSY
+    je .read
     cmp dword [rbx+Client.state], READ_REQUEST
     jne .check_tx
+.read:
     or ecx, EPOLLIN
+    jmp .set
 .check_tx:
     cmp dword [rbx+Client.state], SEND_FINAL
     jb .set
@@ -475,7 +495,25 @@ arm:
     mov edx, [rbx+Client.fd]
     mov r8, rbx
     jmp epoll_change
+rearm_listener:
+    mov esi, 3
+arm_listener:
+    mov edx, [listener]
+    xor r8d, r8d                       ; cookie 0 = listener
+    jmp epoll_change
+
 accept_client:
+    mov ebx, clients
+.find:
+    cmp dword [rbx+Client.state], 0
+    je .found
+    add rbx, Client_size
+    cmp rbx, slots_end
+    jb .find
+    mov dword [accept_paused], 1
+    xor ecx, ecx
+    jmp rearm_listener
+.found:
     mov eax, 288
     mov edi, [listener]
     xor esi, esi
@@ -484,30 +522,27 @@ accept_client:
     syscall
     test eax, eax
     js .ret
-    mov edi, eax
-    mov ebx, clients
-.find:
-    cmp dword [rbx+Client.state], 0
-    je .found
-    add rbx, Client_size
+    mov [rbx+Client.fd], eax
+    mov dword [rbx+Client.half], 0
+    mov rax, [now]
+    mov [rbx+Client.touched], rax
+    mov esi, 1
     cmp rbx, clients_end
-    jb .find
-    mov eax, 3
-    syscall
-.ret:
-    ret
-.found:
-    mov [rbx+Client.fd], edi
+    jae .busy
     mov dword [rbx+Client.state], READ_REQUEST
     mov qword [rbx+Client.received], 0
     mov qword [rbx+Client.header], 0
     mov qword [rbx+Client.scan], 0
     mov dword [rbx+Client.keep], 0
-    mov dword [rbx+Client.half], 0
-    mov rax, [now]
-    mov [rbx+Client.touched], rax
-    mov esi, 1
     jmp arm
+.busy:
+    mov dword [rbx+Client.state], SEND_BUSY
+    mov qword [rbx+Client.tx], busy_response
+    mov qword [rbx+Client.left], busy_len
+    jmp arm
+.ret:
+    ret
+
 expire_clients:
     push rbx
     mov ebx, clients
@@ -516,16 +551,27 @@ expire_clients:
     je .next
     mov rax, [now]
     sub rax, [rbx+Client.touched]
-    cmp rax, 60
+    mov ecx, 60
+    cmp rbx, clients_end
+    jb .check
+    mov ecx, 1
+.check:
+    cmp rax, rcx
     jbe .next
     call close_client
 .next:
     add rbx, Client_size
-    cmp rbx, clients_end
+    cmp rbx, slots_end
     jb .loop
     pop rbx
     ret
 close_client:
+    cmp dword [accept_paused], 0
+    je .close
+    mov dword [accept_paused], 0
+    mov ecx, EPOLLIN
+    call rearm_listener
+.close:
     mov eax, 3
     mov edi, [rbx+Client.fd]
     syscall
@@ -571,6 +617,8 @@ flush_client:
     jnz .ret
     cmp dword [rbx+Client.state], SEND_FINAL
     je complete_http
+    cmp dword [rbx+Client.state], SEND_BUSY
+    je finish_busy
     cmp dword [rbx+Client.state], SEND_CONTINUE
     jne .next
     mov dword [rbx+Client.state], READ_REQUEST
@@ -580,6 +628,36 @@ flush_client:
     mov dword [rbx+Client.state], INFERRING
     call rearm
     jmp ask_token
+.ret:
+    ret
+
+; Closing with unread TCP data can reset the connection. Send FIN first
+; and discard up to one input buffer without extending the deadline.
+finish_busy:
+    mov eax, 48                       ; shutdown(fd, SHUT_WR)
+    mov edi, [rbx+Client.fd]
+    mov esi, 1
+    syscall
+    test eax, eax
+    js close_client
+    mov dword [rbx+Client.state], DRAIN_BUSY
+    mov qword [rbx+Client.left], INPUT_MAX
+    call rearm
+
+drain_busy:
+    xor eax, eax
+    mov edi, [rbx+Client.fd]
+    lea rsi, [rbx+Client.input]
+    mov rdx, [rbx+Client.left]
+    syscall
+    cmp rax, EAGAIN
+    je .ret
+    cmp rax, EINTR
+    je .ret
+    test rax, rax
+    jle close_client
+    sub [rbx+Client.left], rax
+    jz close_client
 .ret:
     ret
 

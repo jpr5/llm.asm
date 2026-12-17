@@ -230,6 +230,20 @@ def check_bounds(arm, base, tmp):
             reject(arm, model)
         with model.open("r+b") as output:
             output.write(header)
+    # The final norm must fit the declared extent even if extra bytes
+    # follow it in the mapping. Padding alone is harmless.
+    dim = struct.unpack_from("<I", header, 8)[0]
+    norm_end = struct.unpack_from("<Q", header, 96)[0] + dim * 4
+    with model.open("ab") as output:
+        output.write(bytes(64))
+    edit(model, 104, norm_end, "Q")
+    if tokens(arm, model, "1,2", 1) != REFERENCE["1,2"][:1]:
+        raise AssertionError("declared end at the final norm")
+    edit(model, 104, norm_end - 1, "Q")
+    reject(arm, model)
+    with model.open("r+b") as output:
+        output.write(header)
+        output.truncate(base.stat().st_size)
     layers = struct.unpack_from("<Q", header, 80)[0]
     for offset, fmt, value in (
         (0, "I", 0), (4, "I", 4), (60, "I", 15), (60, "I", 6), (60, "I", 5),
@@ -238,6 +252,7 @@ def check_bounds(arm, base, tmp):
         (48, "I", vocab), (52, "I", vocab),
         (72, "Q", 64), (80, "Q", 64), (96, "Q", 64),
         (72, "Q", 2**64 - 1), (80, "Q", layers + 1), (88, "Q", 64),
+        (104, "Q", 0), (104, "Q", 128), (104, "Q", model.stat().st_size + 1),
         (96, "Q", 2**64 - 1), (112, "Q", 128),
     ):
         edit(model, offset, value, fmt)
@@ -247,8 +262,14 @@ def check_bounds(arm, base, tmp):
     shutil.copyfile(base, model)
     tok = struct.unpack_from("<Q", header, 64)[0]
     with model.open("rb") as source:
-        source.seek(tok + 8)
-        offsets = struct.unpack("<Q", source.read(8))[0]
+        source.seek(tok)
+        tables = struct.unpack("<4Q", source.read(32))
+    for index, original in enumerate(tables):
+        field = tok + index * 8
+        edit(model, field, 63, "Q")  # last byte of the tokenizer header
+        reject(arm, model)
+        edit(model, field, original, "Q")
+    offsets = tables[1]
     edit(model, tok + offsets, 0xffffffff)
     reject(arm, model)
     edit(model, tok + offsets, 0)

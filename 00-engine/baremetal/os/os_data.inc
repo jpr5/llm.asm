@@ -4,6 +4,8 @@
 ; Included from data.inc under %ifdef QWEN35_ENGINE. 100% PIC-safe!
 ; ============================================================================
 
+%include "gpu_strings.inc"
+
 ; ============================================================================
 ; 1. Chat Family Descriptors (os/chat_families.inc) - 48 bytes each, PIC-safe!
 ; ============================================================================
@@ -65,6 +67,23 @@ chat_fam_table:
     dd k_cf_tr_close   - chat_fam_table
     dd k_cf_nl2        - chat_fam_table
 
+    ; Entry 4: FAM_QWEN4 (see CF_FLAG_QWEN4)
+    dd FAM_QWEN4
+    dd CF_FLAG_IM_TOKS | CF_FLAG_THINK | CF_FLAG_QWEN4
+    dd k_cf_qwen4_name - chat_fam_table
+    dd k_cf_qwen_sys   - chat_fam_table
+    dd k_cf_qwen_usr   - chat_fam_table
+    dd k_cf_qwen_ast   - chat_fam_table
+    dd k_cf_nl         - chat_fam_table
+    dd k_cf_tc_open    - chat_fam_table
+    dd k_cf_tc_close   - chat_fam_table
+    dd k_cf_tr_open    - chat_fam_table
+    dd k_cf_tr_close   - chat_fam_table
+    dd k_cf_empty      - chat_fam_table
+
+k_cf_qwen4_name:  db 'qwen4_chatml',0
+k_cf_qwen4_tool:  db 'tool',10,0
+k_cf_match_qwen4: db 'qwen4',0
 k_cf_qwen_name:   db 'qwen3_chatml',0
 k_cf_llama_name:  db 'llama3',0
 k_cf_gemma_name:  db 'gemma',0
@@ -264,7 +283,7 @@ k_tab_f3_pre:    db 'F3:',0
 k_tab_f3_none:   db 'APP',0
 k_foc_chat:      db 'FOCUS:CHAT',0
 k_foc_app:       db 'FOCUS:APP ',0
-k_rhdr_hud:      db 'GPU HUD :: nvtop (RTX 3090 GA102)',0
+k_rhdr_hud:      db 'GPU HUD :: nvtop (', GPU_CARD, ' ', GPU_CHIP, ')',0
 k_rhdr_apps:     db 'APPS :: RAM-FS [1-9 / Enter]',0
 k_rhdr_app_pre:  db 'APP :: ',0
 k_rhdr_app_c:    db ' [C] ',0
@@ -347,7 +366,7 @@ k_q4_eff_low:    db 'Reasoning effort is set to low.',10,0
 k_q4_eff_high:   db 'Reasoning effort is set to high.',10,0
 k_q4_eff_xhigh:  db 'Reasoning effort is set to xhigh.',10,0
 k_agent_sys_prompt:
-db 'You are llm.asm, a self-evolving bare-metal OS running directly on RTX 3090 (Zero Linux).',10
+db 'You are llm.asm, a self-evolving bare-metal OS running directly on ', GPU_CARD, ' (Zero Linux).',10
 db 'Left pane = Chat. Right pane (464x664 px) = HUD / Apps / Live C App.',10
 db 'To call a tool, output ONLY:',10
 db '<tool_call>',10
@@ -376,14 +395,18 @@ db 'int gpu_temp();    // degrees C',10
 db 'int vram_used();   // MiB (not bytes)',10
 db 'int vram_total();  // MiB (not bytes)',10
 db 'int last_tps();    // tokens/s of the last reply',10
-db 'Callbacks: void on_init(), void on_key(int k), void on_tick(), void on_draw().',10
+db 'int mouse_x(); int mouse_y(); // pointer on the canvas, -1 when outside',10
+db 'int mouse_b();     // buttons held: 1=left 2=right 4=middle',10
+db 'Callbacks: void on_init(), void on_key(int k), void on_tick(), void on_draw(), void on_mouse(int b) (a button went down or up; b as mouse_b()).',10
 db 'Keys: ASCII (0-9, + - * / = c, 13=Enter, 8=BS), 0x81=Up,0x82=Down,0x83=Left,0x84=Right.',10
 db 'Example C app:',10
 db '#include <os.h>',10
 db 'int n=0;',10
 db 'void on_init(){n=0;}',10
 db 'void on_key(int k){if(k==43)n++; if(k==45)n--;}',10
-db 'void on_draw(){clear(0x0d1117);text2(20,20,"CNT",0x38bdf8);num2(20,60,n,0x4ade80);}',10
+db 'void on_mouse(int b){int x=mouse_x(); int y=mouse_y(); if(b==1 && x>=20 && x<100 && y>=110 && y<140)n++;} // click inside the button',10
+db 'void on_draw(){clear(0x0d1117);text2(20,20,"CNT",0x38bdf8);num2(20,60,n,0x4ade80);rect(20,110,80,30,0x1f6feb);text(52,121,"+1",0xffffff);}',10
+db 'For clickable buttons: draw each with rect()+text() in on_draw and test mouse_x()/mouse_y() against the same rectangles in on_mouse.',10
 db 'Use tools ONLY when asked to inspect/change the OS, theme, apps, or Web UI. For greetings or casual chat (hi, hey, dude, general questions), reply directly in plain text with NO tool calls. After tools finish, always give a brief plain-text reply. Write concise, complete C using ONLY int/char/void/bool (NO float, NO double, NO struct, NO typedef; use int arrays and fixed-point math for 3D) and fix any compiler line error if reported.',0
 K_AGENT_SYS_PROMPT_LEN equ ($ - k_agent_sys_prompt - 1)
 
@@ -473,7 +496,7 @@ k_io_port:         db '","port":8080,"apps":[',0
 
 ; TUI OS interactive strings & commands
 k_os_ban0:         db 'llm.asm OS :: ',0
-k_os_ban1:         db ' Online (RTX 3090)',10,0
+k_os_ban1:         db ' Online (', GPU_CARD, ')',10,0
 k_os_ban2:         db 'Self-Evolving Ring-0 OS | 64K FP16 KV | C Compiler | TAB:Focus F1-F3:Pane',10,0
 k_os_smoke:        db 'Explain in two short sentences what a GPU is.',0
 k_os_you:          db 'You> ',0
@@ -504,14 +527,24 @@ k_os_coding_e:     db ']',10,0
 k_os_reset_msg:    db '[OS reset to factory defaults]',10,0
 k_os_len_lim:      db 10,'[token limit reached]',0
 k_os_tls_on:       db '[Agent Tools: ON]',10,0
+k_os_c_temp:       db '/temp',0
+k_os_temp_0:       db 'Temperature ',0
+k_os_temp_1:       db ' (sampling; /temp 0 = greedy)',10,0
+k_os_temp_greedy:  db ' (greedy: always the most likely token; may loop)',10,0
+k_os_temp_usage:   db 'Usage: /temp 0..2  (e.g. /temp 0.6; 0 = greedy)',10,0
+k_os_stopped:      db ' [stopped]',0
+k_os_dot:          db '.',0
+align 4
+k_os_f1000:        dd 1000.0
 k_os_tls_off:      db '[Agent Tools: OFF]',10,0
 k_os_st_0:         db '[model=',0
 k_os_st_1:         db ' | fam=',0
 k_os_st_2:         db ' | ctx=',0
 k_os_st_3:         db ' | layers=',0
 k_os_st_4:         db ' | experts=',0
-k_os_help:         db 'Keys: TAB/Ctrl+W (focus) F1(HUD) F2(Apps) F3(App) ESC(Chat) [live during gen!]',10
-                   db 'Cmds: /reset /clear /effort off|low|high|xhigh /think /tools /httptools on|off /apps /hud /focus /stats /net /shell /reboot /shutdown',10,0
+k_os_help:         db 'Keys: TAB/Ctrl+W (focus) F1(HUD) F2(Apps) F3(App) ESC(stop reply / back to Chat) PgUp/PgDn/Home/End (chat history) [live during gen!]',10
+                   db 'Mouse: click a pane to focus it, the F1/F2/F3 tabs or the hints at the bottom to switch, an app in the launcher to run it; wheel scrolls the chat',10
+                   db 'Cmds: /reset /clear /effort off|low|high|xhigh /think /temp 0..2 /font small|medium|large /tools /httptools on|off /apps /hud /focus /stats /net /shell /reboot /shutdown',10,0
 
 k_os_c_reset:      db '/reset',0
 k_os_c_clear:      db '/clear',0
@@ -526,6 +559,13 @@ k_os_http_off:     db '/httptools off',0
 k_os_c_tools:      db '/tools',0
 k_os_c_apps:       db '/apps',0
 k_os_c_hud:        db '/hud',0
+k_os_c_font:       db '/font',0
+k_wm_sb_a:         db '[history ',0
+k_wm_sb_b:         db '] PgUp PgDn Home End=live',0
+k_os_font_small:   db 'small',0
+k_os_font_medium:  db 'medium',0
+k_os_font_large:   db 'large',0
+k_os_font_usage:   db 'Usage: /font small|medium|large  (small 8x8, medium 8x16, large 16x16)',10,0
 k_os_c_focus:      db '/focus',0
 k_os_c_stats:      db '/stats',0
 k_os_c_net:        db '/net',0

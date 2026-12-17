@@ -79,16 +79,18 @@ GGUF OUT [LLM.CFG]` puts it on a GPT disk with `LLM.CFG`, the model as
 | graph encoder | `gpu/bm/nvidia/qmd3.asm`: NVIDIA's (QMD v3 launch chains, constant banks, pushbuffer submit) | `enc_*` / `ops_qmd` (docs/GPU-OPS.md, "Backends") |
 | kernel pack | `gpu/bm/packs/<isa>.asm`: one table per ISA, op x weight type x layout x B class x family (x condition, predicate) -> kernel, registers, shared memory, block, argument writer, launch shape; each weight type's device layout. `sm86`: upstream's dense sm86 kernels and Track G3's decode GEMVs for the dense family, upstream's qwen35 kernels for Qwen3.5 (`packs/sm86/qwen35_rows.inc`) | `pack_table`, `pack_layouts` (`ops.inc` `PE_*`, `PL_*`) |
 | model engine blob | the op runtime, programs, encoder and pack linked as one relocatable blob (`gpu/bm/families/blob.ld`, upstream's `m3/m3_blob.py`, `scripts/gpu/ops.sh`); and upstream's bare-metal Qwen3.5 engine (`00-engine/baremetal/qwen35`, `gpu/bm/q35blob.ld`) for the Qwen3.5 files no program serves | upstream's `hal/llm_ops.inc` table (model side) and `bm_env` (its GPU calls) |
-| GPU family adapter | `gpu/bm/<family>/family.asm` (`ga10x`, `ad10x`): upstream's `drivers/nvidia_ga10x` sources, unmodified (Ada through upstream's own `GPU_TARGET_AD10X`), with TIE's glue `gpu/bm/nvidia/gsp.inc` that gives them what upstream's loader gave (PCI record, BAR maps, firmware, frames, console); each family file holds only its name, ISA and the cloud SKUs upstream's tables lack (A10G 2237; L4 27b8, L40S 26b9), and, through the glue's optional `NV_BEFORE_PROBE` hook, any step of its own before the driver's probe (AD10x: the ERoT's grant of the EEPROM, as NVIDIA's driver asks for it on every AD10x; without it the L40S's VBIOS reads as zeros) | `gpu/bm/family.inc` (`GF_*`: preload, boot, alloc, dma_copy, submit, wait, fill_qmd, vram_free) |
+| GPU family adapter | `gpu/bm/<family>/family.asm` (`ga10x`, `ad10x`): upstream's `drivers/nvidia_ga10x` sources, unmodified (Ada through upstream's own `GPU_TARGET_AD10X`), with TIE's glue `gpu/bm/nvidia/gsp.inc` that gives them what upstream's loader gave (PCI record, BAR maps, firmware, frames, console); each family file holds only its name, ISA and its cloud SKUs, matched before upstream's table (A10G 2237; L4 27b8, L40S 26b9: no display), and, through the glue's optional `NV_BEFORE_PROBE` hook, any step of its own before the driver's probe (the AD10x ERoT's grant of the EEPROM, without which the L40S's VBIOS reads as zeros, is upstream's probe's now, #438) | `gpu/bm/family.inc` (`GF_*`: preload, boot, alloc, dma_copy, submit, wait, fill_qmd, vram_free) |
 
 Adding a family (Blackwell GB20x next) is a new `gpu/bm/<family>/`
 and a row in `bm.sh`; adding a kernel pack or model engine is a new blob
 behind the same family table. Cloud specifics stay out of `00-engine`
-(the A10G's PCI ID is in the GA10x adapter's own table). The edits inside
-it are TIE's sm86 kernel work (prompt GEMMs on the stored Q4_K/Q5_K/Q6_K
-blocks and decode GEMVs, for the dense and the qwen35 engines; the
-k_rmsnorm_256 fix below; scoreboard stall fixes) and a separate cloud patch: every PCI configuration access through one
-accessor pair (`pci_cfg.inc`, ECAM or type-1 ports: EC2 x86 has no MCFG).
+(the A10G's PCI ID is in the GA10x adapter's own table). TIE's sm86 kernel
+work (prompt GEMMs on the stored Q4_K/Q5_K/Q6_K blocks and decode GEMVs for
+the dense and the qwen35 engines, the k_rmsnorm_256 fix below, the scoreboard
+stall fixes) is upstream's now (#436, #437, #443, #444, #500), so `00-engine`
+is upstream's but for a separate cloud patch: every PCI configuration access
+through one accessor pair (`pci_cfg.inc`, ECAM or type-1 ports: EC2 x86 has
+no MCFG), and `kernels/sm86/tools/barscan.py`.
 
 The adapter passes the whole prompt in one prefill call (`engine=chunk=N`
 caps a call at N tokens). Long prompts were nondeterministic on the A10G and the L4 (Qwen3.5-4B

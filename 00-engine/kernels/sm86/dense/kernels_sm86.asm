@@ -237,7 +237,7 @@ k_rmsnorm:
     S_BRA               .rms_done, PRED_P0, CTRL_ALU(5)
     S_IMAD_WIDE_U32_I   R14, R3, 4, R6, CTRL_ALU(2)
     S_IMAD_WIDE_U32_I   R24, R3, 4, R8, CTRL_ALU(2)
-    S_IMAD_WIDE_U32_I   R26, R3, 4, R4, CTRL_WAIT(WB120(8), 6)
+    S_IMAD_WIDE_U32_I   R26, R3, 4, R4, CTRL_WAIT(8, 6)        ; last trip's STG read R26, R16..R19
     S_LDG_E_128         R16, R14, 0, CTRL_WR(1, 2)
     S_LDG_E_128         R20, R24, 0, CTRL_WR(2, 4)
     S_IADD3_I           R3, R3, 1024, RZ, CTRL_ALU(2)
@@ -249,7 +249,7 @@ k_rmsnorm:
     S_FMUL_R            R17, R17, R21, CTRL_ALU(1)
     S_FMUL_R            R18, R18, R22, CTRL_ALU(1)
     S_FMUL_R            R19, R19, R23, CTRL_ALU(6)
-    S_STG_E_128         R26, 0, R16, CTRL_RD(RB120(3), 6)
+    S_STG_E_128         R26, 0, R16, CTRL_RD(3, 6)
     S_BRA               .rms_wr_lp, PRED_PT, CTRL_ALU(5)
 
 .rms_done:
@@ -571,7 +571,7 @@ k_rmsnorm_matvec_q8_0:
     S_EXIT              PRED_P0, CTRL_ALU(4)
 
     S_MOV_C0            R6, 0x160, CTRL_ALU(1)
-    S_MOV_C0            R7, 0x164, CTRL_ALU(4)
+    S_MOV_C0            R7, 0x164, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R6, R1, 4, R6, CTRL_ALU(6)
     S_STG_E             R6, 0, R29, CTRL_ALU(6)
     S_EXIT              PRED_PT, CTRL_ALU(5)
@@ -1095,7 +1095,7 @@ k_fused_qk_rope_gqa:
     S_FFMA_R            R33, R33, R39, R32, CTRL_ALU(6)
 %else
     S_MOV_C0            R8, 0x1c4, CTRL_ALU(1)      ; eps
-    S_MOV_C0            R9, 0x1c8, CTRL_ALU(4)      ; inv_head_dim
+    S_MOV_C0            R9, 0x1c8, CTRL_ALU(6)      ; inv_head_dim
     S_FFMA_R            R33, R33, R9, R8, CTRL_ALU(6)
 %endif
     S_MUFU              MUFU_RSQ, R33, R33, CTRL_WR(0, 4)
@@ -1152,7 +1152,7 @@ k_fused_qk_rope_gqa:
     S_MOV_R             R23, R53, CTRL_ALU(4)
 %else
     S_MOV_C0            R10, 0x178, CTRL_ALU(1)     ; v_va lo
-    S_MOV_C0            R11, 0x17c, CTRL_ALU(4)     ; v_va hi
+    S_MOV_C0            R11, 0x17c, CTRL_ALU(6)     ; v_va hi
     S_IMAD_WIDE_U32_I   R10, R12, 1, R10, CTRL_ALU(6) ; R12 = kv_h*512 + lane*8
     S_LDG_E_64          R20, R10, 0,   CTRL_WR(0, 1)
     S_LDG_E_64          R22, R10, 256, CTRL_WR(1, 4)
@@ -1679,7 +1679,7 @@ k_fused_qk_rope_gqa:
 .att_out:
     S_MUFU              MUFU_RCP, R35, R31, CTRL_WR(0, 4)
     S_MOV_C0            R4, 0x160, CTRL_ALU(1)
-    S_MOV_C0            R5, 0x164, CTRL_ALU(4)
+    S_MOV_C0            R5, 0x164, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R4, R2, 1, R4, CTRL_ALU(4)
     S_FMUL_R            R24, R24, R35, CTRL_WAIT(1, 1)
     S_FMUL_R            R25, R25, R35, CTRL_ALU(1)

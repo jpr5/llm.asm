@@ -28,6 +28,7 @@ global console_putc
 global console_readline
 extern completion_commands
 extern msg_repl_prompt
+global ps2_keymap
 global ps2_try_getc
 extern usb2ps2_poll
 extern usb2ps2_kbd_byte
@@ -50,6 +51,12 @@ extern console_wake
 extern fb_draw_cell
 extern fb_redraw
 extern g_fb_on
+%ifndef NET
+%define NET 0
+%endif
+%if NET
+extern netcmd_idle
+%endif
 
 ; ============================================================================
 ; 1. COM1 Serial Driver (0x3F8, 115200 8N1)
@@ -608,8 +615,15 @@ console_write_cstr:
 ; 3. PS/2 Keyboard Driver (0x60 / 0x64 polling, Scancode Set 1 -> ASCII)
 ; ============================================================================
 
-; int32 ps2_try_getc(void) -> eax = ASCII (0..127), KEY_UP / KEY_DOWN, or -1
+; int32 ps2_try_getc(void) -> eax = Unicode code point, KEY_UP / KEY_DOWN, or -1
 ps2_try_getc:
+    mov     eax, [rel ps2_pending_cp]
+    test    eax, eax
+    jz      .read_hardware
+    mov     dword [rel ps2_pending_cp], 0
+    ret
+
+.read_hardware:
     in      al, PS2_STATUS
     cmp     al, 0xFF                    ; floating bus: no i8042 on the board
     je      .try_usb
@@ -622,27 +636,34 @@ ps2_try_getc:
     in      al, PS2_DATA
 
 .decode:                                ; al = scancode set 1 byte (i8042 or usb2ps2)
-    ; 0xE0 prefix: the next byte is an extended key. Up / Down arrows are
-    ; returned as KEY_UP / KEY_DOWN; the fake shifts some keyboards send around
-    ; them are dropped; other extended keys decode as before (keypad Enter, /).
+    ; Track E0 prefix for extended keys (including Right Alt).
     cmp     al, 0xE0
-    je      .ext_on
+    je      .extended_prefix
     cmp     al, 0xE1
     je      .none
+
     cmp     byte [rel ps2_ext], 0
-    je      .plain
+    je      .normal_key
     mov     byte [rel ps2_ext], 0
-    cmp     al, 0x48                    ; E0 48: Up
+
+    cmp     al, 0x48
     je      .key_up
-    cmp     al, 0x50                    ; E0 50: Down
+    cmp     al, 0x50
     je      .key_down
-    mov     dl, al
-    and     dl, 0x7F
-    cmp     dl, 0x2A                    ; E0 2A / E0 AA: fake LShift
-    je      .none
-    cmp     dl, 0x36                    ; E0 36 / E0 B6: fake RShift
-    je      .none
-.plain:
+
+    cmp     al, 0x38                    ; Right Alt make
+    je      .altgr_on
+    cmp     al, 0xB8                    ; Right Alt break
+    je      .altgr_off
+
+    ; Preserve extended keypad Enter and slash.
+    cmp     al, 0x1C
+    je      .extended_enter
+    cmp     al, 0x35
+    je      .extended_slash
+    jmp     .none
+
+.normal_key:
 
     ; Track Left/Right Shift make & break
     cmp     al, 0x2A                    ; LShift make
@@ -658,28 +679,144 @@ ps2_try_getc:
     test    al, 0x80
     jnz     .none
 
-    ; Translate scancode -> ASCII
+    ; Translate scancode -> Unicode using the selected layout
+    cmp     byte [rel ps2_keymap], 1
+    je      .use_fr
     cmp     byte [rel ps2_shift], 0
     jne     .use_shift
     lea     rdx, [rel ps2_tbl_norm]
     jmp     .lookup
 .use_shift:
     lea     rdx, [rel ps2_tbl_shift]
+    jmp     .lookup
+.use_fr:
+    cmp     byte [rel ps2_altgr], 0
+    jne     .use_fr_altgr
+
+    cmp     al, 0x1A
+    je      .dead_key
+
+    cmp     byte [rel ps2_shift], 0
+    jne     .use_fr_shift
+    lea     rdx, [rel ps2_tbl_fr_norm]
+    jmp     .lookup
+.use_fr_shift:
+    lea     rdx, [rel ps2_tbl_fr_shift]
 .lookup:
     movzx   eax, byte [rdx + rax]
     test    eax, eax
     jz      .none
+    jmp     .compose
+
+.use_fr_altgr:
+    lea     rdx, [rel ps2_tbl_fr_altgr]
+    movzx   eax, word [rdx + rax*2]
+    test    eax, eax
+    jz      .none
+    jmp     .compose
+
+.dead_key:
+    mov     al, '^'
+    cmp     byte [rel ps2_shift], 0
+    je      .dead_store
+    mov     al, 0xA8                   ; diaeresis
+
+.dead_store:
+    movzx   ecx, byte [rel ps2_dead_key]
+    mov     [rel ps2_dead_key], al
+    test    ecx, ecx
+    jz      .none
+
+    ; Repeating the same dead key emits the accent.
+    cmp     al, cl
+    jne     .dead_emit
+    mov     byte [rel ps2_dead_key], 0
+.dead_emit:
+    mov     eax, ecx
     ret
 
-.ext_on:
+.compose:
+    movzx   ecx, byte [rel ps2_dead_key]
+    test    ecx, ecx
+    jz      .compose_done
+
+    mov     byte [rel ps2_dead_key], 0
+
+    cmp     byte [rel ps2_keymap], 1
+    jne     .compose_done
+
+    ; Backspace cancels a pending dead key.
+    cmp     eax, 8
+    je      .none
+
+    ; Control characters cancel the pending accent.
+    cmp     eax, 0x20
+    jb      .compose_done
+
+    ; Space emits the accent itself.
+    cmp     eax, ' '
+    je      .compose_space
+
+    lea     rdx, [rel ps2_compose_tbl]
+
+.compose_next:
+    cmp     byte [rdx], 0
+    je      .compose_fallback
+
+    cmp     cl, [rdx]
+    jne     .compose_skip
+    cmp     al, [rdx + 1]
+    jne     .compose_skip
+    cmp     eax, 0x7F
+    ja      .compose_fallback
+
+    movzx   eax, word [rdx + 2]
+    ret
+
+.compose_skip:
+    add     rdx, 4
+    jmp     .compose_next
+
+; No composition: emit the accent, then the original character.
+.compose_fallback:
+    mov     [rel ps2_pending_cp], eax
+    mov     eax, ecx
+    ret
+
+.compose_space:
+    mov     eax, ecx
+
+.compose_done:
+    ret
+
+.extended_prefix:
     mov     byte [rel ps2_ext], 1
     jmp     .none
+
+.altgr_on:
+    mov     byte [rel ps2_altgr], 1
+    jmp     .none
+
+.altgr_off:
+    mov     byte [rel ps2_altgr], 0
+    jmp     .none
+
+.extended_enter:
+    mov     eax, 10
+    jmp     .compose
+
+.extended_slash:
+    mov     eax, '/'
+    jmp     .compose
+
 .key_up:
     mov     eax, KEY_UP
     ret
+
 .key_down:
     mov     eax, KEY_DOWN
     ret
+
 .shift_on:
     mov     byte [rel ps2_shift], 1
     jmp     .none
@@ -712,11 +849,16 @@ console_readline:
     xor     ebx, ebx                    ; len = 0
     mov     dword [rel hist_view], -1   ; editing a new line, not a history entry
     mov     byte [rel esc_state], 0
+    mov     byte [rel ps2_dead_key], 0
+    mov     dword [rel ps2_pending_cp], 0
 
 .poll:
+    cmp     dword [rel ps2_pending_cp], 0
+    jne     .poll_keyboard
     call    serial_try_getc
     cmp     eax, -1
     jne     .got_serial
+.poll_keyboard:
     call    ps2_try_getc
     cmp     eax, -1
     je      .idle
@@ -724,8 +866,13 @@ console_readline:
     je      .hist_up
     cmp     eax, KEY_DOWN
     je      .hist_down
+    cmp     eax, 0x80
+    jae     .got_unicode
     jmp     .got_char                   ; a lone PS/2 Esc (27) is dropped there
 .idle:
+%if NET
+    call    netcmd_idle                 ; keep answering ARP and ping at the prompt
+%endif
 %ifdef KVM_IDLE
     call    console_idle
 %else
@@ -814,13 +961,98 @@ console_readline:
     jmp     .poll
 
 .got_tab:
+    mov     byte [rel ps2_dead_key], 0   ; cancel pending accent on Tab
     call    completion_tab
     jmp     .poll
 
+.got_unicode:
+    mov     byte [rel last_was_cr], 0
+
+    cmp     eax, 0x800
+    jae     .unicode_3
+
+    ; Two-byte UTF-8 sequence.
+    lea     rcx, [rbx + 2]
+    cmp     rcx, r13
+    ja      .poll
+
+    mov     edx, eax
+    and     edx, 0x3F
+    or      edx, 0x80
+    shr     eax, 6
+    or      eax, 0xC0
+
+    mov     [r12 + rbx], al
+    mov     [r12 + rbx + 1], dl
+    add     rbx, 2
+
+    mov     edi, eax
+    call    console_putc
+    movzx   edi, byte [r12 + rbx - 1]
+    call    console_putc
+    jmp     .poll
+
+.unicode_3:
+    ; Three-byte UTF-8 sequence (BMP, excluding surrogates).
+    cmp     eax, 0xFFFF
+    ja      .poll
+    cmp     eax, 0xD800
+    jb      .unicode_3_valid
+    cmp     eax, 0xDFFF
+    jbe     .poll
+
+.unicode_3_valid:
+    lea     rcx, [rbx + 3]
+    cmp     rcx, r13
+    ja      .poll
+
+    mov     edx, eax
+    and     edx, 0x3F
+    or      edx, 0x80
+    mov     [r12 + rbx + 2], dl
+
+    shr     eax, 6
+    mov     edx, eax
+    and     edx, 0x3F
+    or      edx, 0x80
+    mov     [r12 + rbx + 1], dl
+
+    shr     eax, 6
+    or      eax, 0xE0
+    mov     [r12 + rbx], al
+    add     rbx, 3
+
+    mov     edi, eax
+    call    console_putc
+    movzx   edi, byte [r12 + rbx - 2]
+    call    console_putc
+    movzx   edi, byte [r12 + rbx - 1]
+    call    console_putc
+    jmp     .poll
+
 .got_bs:
+    ; Serial BS/DEL cancels a pending PS/2 dead key
+    ; without deleting an existing character.
+    cmp     byte [rel ps2_dead_key], 0
+    je      .bs_normal
+    mov     byte [rel ps2_dead_key], 0
+    jmp     .poll
+
+.bs_normal:
     test    rbx, rbx
     jz      .poll
+
+    ; Remove one UTF-8 code point, not just one byte.
+.bs_prev:
     dec     rbx
+    mov     al, [r12 + rbx]
+    and     al, 0xC0
+    cmp     al, 0x80
+    jne     .bs_echo
+    test    rbx, rbx
+    jnz     .bs_prev
+
+.bs_echo:
     ; Echo "\b \b" to COM1 and '\b' to VGA
     mov     al, 8
     call    serial_putc
@@ -850,6 +1082,7 @@ console_readline:
     ret
 
 .hist_up:
+    mov     byte [rel ps2_dead_key], 0   ; cancel pending accent on history navigation
     mov     byte [rel last_was_cr], 0   ; arrows bypass .not_lf_after_cr: a CR typed
                                         ; before this one no longer hides the next LF
     mov     eax, [rel hist_count]
@@ -871,6 +1104,7 @@ console_readline:
     jmp     .hist_show
 
 .hist_down:
+    mov     byte [rel ps2_dead_key], 0   ; cancel pending accent on history navigation
     mov     byte [rel last_was_cr], 0
     cmp     dword [rel hist_view], -1
     je      .poll
@@ -1624,6 +1858,85 @@ ps2_tbl_shift:
     db 'B', 'N', 'M', '<', '>', '?', 0,   '*', 0,   ' ', 0,   0,   0,   0,   0,   0
     times 64 db 0
 
+; French AZERTY (legacy FR layout, Latin-1 Unicode subset).
+; Supports AltGr and circumflex/diaeresis dead keys.
+; PS/2 Scancode Set 1, 128 entries per table.
+ps2_tbl_fr_norm:
+    db 0,   27,  '&', 0xE9,'"', "'", '(', '-', 0xE8,'_', 0xE7,0xE0,')', '=', 8,   9
+    db 'a', 'z', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', 0,   '$', 10,  0,   'q', 's'
+    db 'd', 'f', 'g', 'h', 'j', 'k', 'l', 'm', 0xF9,0,   0,   '*', 'w', 'x', 'c', 'v'
+    db 'b', 'n', ',', ';', ':', '!', 0,   '*', 0,   ' ', 0,   0,   0,   0,   0,   0
+    times (0x56 - ($ - ps2_tbl_fr_norm)) db 0
+    db '<'
+    times (128 - ($ - ps2_tbl_fr_norm)) db 0
+
+ps2_tbl_fr_shift:
+    db 0,   27,  '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', 0xB0,'+', 8,   9
+    db 'A', 'Z', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', 0,   0xA3,10,  0,   'Q', 'S'
+    db 'D', 'F', 'G', 'H', 'J', 'K', 'L', 'M', '%', 0,   0,   0xB5,'W', 'X', 'C', 'V'
+    db 'B', 'N', '?', '.', '/', 0xA7,0,   '*', 0,   ' ', 0,   0,   0,   0,   0,   0
+    times (0x56 - ($ - ps2_tbl_fr_shift)) db 0
+    db '>'
+    times (128 - ($ - ps2_tbl_fr_shift)) db 0
+
+; French AltGr layout: Unicode code points.
+align 2
+ps2_tbl_fr_altgr:
+    dw 0, 0, 0, '~', '#', '{', '[', '|'
+    dw 0x60, 0x5C, '^', '@', ']', '}', 8, 9
+    dw 0, 0, 0x20AC, 0, 0, 0, 0, 0
+    dw 0, 0, 0, 0, 10, 0, 0, 0
+    times (128 - ($ - ps2_tbl_fr_altgr)/2) dw 0
+
+; Dead-key composition: accent, ASCII base, Unicode result.
+align 2
+ps2_compose_tbl:
+    db 0x5E, 'a'
+    dw 0x00E2
+    db 0x5E, 'e'
+    dw 0x00EA
+    db 0x5E, 'i'
+    dw 0x00EE
+    db 0x5E, 'o'
+    dw 0x00F4
+    db 0x5E, 'u'
+    dw 0x00FB
+    db 0x5E, 'A'
+    dw 0x00C2
+    db 0x5E, 'E'
+    dw 0x00CA
+    db 0x5E, 'I'
+    dw 0x00CE
+    db 0x5E, 'O'
+    dw 0x00D4
+    db 0x5E, 'U'
+    dw 0x00DB
+    db 0xA8, 'a'
+    dw 0x00E4
+    db 0xA8, 'e'
+    dw 0x00EB
+    db 0xA8, 'i'
+    dw 0x00EF
+    db 0xA8, 'o'
+    dw 0x00F6
+    db 0xA8, 'u'
+    dw 0x00FC
+    db 0xA8, 'y'
+    dw 0x00FF
+    db 0xA8, 'A'
+    dw 0x00C4
+    db 0xA8, 'E'
+    dw 0x00CB
+    db 0xA8, 'I'
+    dw 0x00CF
+    db 0xA8, 'O'
+    dw 0x00D6
+    db 0xA8, 'U'
+    dw 0x00DC
+    db 0xA8, 'Y'
+    dw 0x0178
+    db 0, 0, 0, 0
+
 ; ============================================================================
 ; Driver State (.bss)
 ; ============================================================================
@@ -1636,9 +1949,13 @@ vga_row:        resd 1
 vga_col:        resd 1
 utf8_cp:        resd 1
 utf8_rem:       resd 1
+ps2_pending_cp: resd 1
 vga_attr:       resb 1
 vga_wrap_buf:   resb VGA_COLS
 ps2_shift:      resb 1
+ps2_altgr:      resb 1
+ps2_dead_key:   resb 1
+ps2_keymap:     resb 1                  ; 0=US, 1=FR
 ps2_ext:        resb 1                  ; 1 after an 0xE0 prefix byte
 esc_state:      resb 1                  ; serial: 0, 1 after ESC, 2 inside ESC [ / ESC O
 last_was_cr:    resb 1

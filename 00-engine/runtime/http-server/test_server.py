@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Loopback integration tests. Runs only CPU processes and reaps each server."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from http.client import HTTPConnection
 import json
 import os
@@ -278,6 +278,55 @@ def check_protocol(s):
     assert text(s.json(TEXT, {"prompt": "healthy"})) == "healthy"
 
 
+def check_overload(s):
+    fd_dir = Path(f"/proc/{s.pid}/fd")
+    baseline = len(list(fd_dir.iterdir()))
+    body = json.dumps({"prompt": "x" * 60000}).encode()
+    headers = (b"POST /v1/completions HTTP/1.1\r\nHost: local\r\nContent-Length: " +
+               str(len(body)).encode() + b"\r\n\r\n")
+
+    def rejected(response):
+        head, payload = response.split(b"\r\n\r\n", 1)
+        lines = head.split(b"\r\n")
+        assert lines[0] == b"HTTP/1.1 503 Service Unavailable", head
+        assert b"Retry-After: 1" in lines and b"Connection: close" in lines
+        assert f"Content-Length: {len(payload)}".encode() in lines
+        assert json.loads(payload)["error"]["code"] == 503
+
+    with ExitStack() as stack:
+        for _ in range(48):
+            conn = HTTPConnection("127.0.0.1", s.port, timeout=3)
+            stack.callback(conn.close)
+            conn.request("GET", "/health")
+            res = conn.getresponse()
+            assert res.status == 200 and json.load(res) == {"status": "ok"}
+            assert conn.sock is not None
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for response in pool.map(s.raw, [headers + body] * 24):
+                rejected(response)
+
+        for _ in range(8):
+            slow = stack.enter_context(socket.create_connection(("127.0.0.1", s.port), timeout=3))
+            slow.sendall(headers)
+            with slow.makefile("rb") as file:
+                rejected(file.read())
+
+        with socket.create_connection(("127.0.0.1", s.port), timeout=5) as pending:
+            pending.sendall(headers + body)
+            conn.request("GET", "/health")
+            assert json.load(conn.getresponse()) == {"status": "ok"}
+            with pending.makefile("rb") as file:
+                rejected(file.read())
+
+        conn.close()
+        until(lambda: len(list(fd_dir.iterdir())) == baseline + 47)
+        assert text(s.json(TEXT, {"prompt": "recovered"})) == "recovered"
+    until(lambda: len(list(fd_dir.iterdir())) == baseline)
+    print("48 occupied slots: 25 large POSTs and 8 stalled uploads got 503 + Retry-After; "
+          "completion recovered with one slot free")
+
+
 def stress(s):
     fd_dir = Path(f"/proc/{s.pid}/fd")
     baseline = len(list(fd_dir.iterdir()))
@@ -375,6 +424,8 @@ if __name__ == "__main__":
         check_protocol(app)
         check_chat(app, "chatml")
         stress(app)
+    with server("--mock") as app:
+        check_overload(app)
     for name in ("qwen3", "llama3"):
         with server("--mock", "--template", name) as app:
             check_chat(app, name)

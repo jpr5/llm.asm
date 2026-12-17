@@ -11,6 +11,7 @@ net_rx_cur:         resd 1
 net_tx_cur:         resd 1
 net_rx_cur_len:     resd 1
 net_up:             resb 1
+net_pci_flags:      resb 1              ; NET_PCI_FLAGS of the selected NIC
 net_dhcp_ok:        resb 1
 net_in_infer:       resb 1
 dhcp_state:         resb 1
@@ -46,9 +47,46 @@ http_req_stream:    resb 1
 resb 3
 http_utf8_len:      resd 1
 http_gen_len:       resd 1
-resd 1
+http_gen_trunc:     resd 1
 http_gen_req:       resq 8
 http_gen_stats:     resq 4
+http_req_temp:      resd 1              ; temperature * 1000, -1 = not given
+http_req_top_p:     resd 1              ; top_p * 1000, -1 = not given
+http_req_top_k:     resd 1              ; 0 = not given
+http_req_seed_set:  resb 1
+http_req_bad_param: resb 1              ; parse failed on a known field's value
+http_stop_hit:      resb 1
+http_req_usage:     resb 1              ; stream_options.include_usage
+http_req_seed:      resq 1
+; "stop" sequences: output is held back while it could still be the start of one
+%ifndef HTTP_STOP_MAX
+%define HTTP_STOP_MAX 4
+%endif
+%ifndef HTTP_STOP_CAP
+%define HTTP_STOP_CAP 64
+%endif
+http_stop_cnt:      resd 1
+http_stop_hold_len: resd 1
+http_stop_out_len:  resd 1
+http_req_json:      resb 1              ; response_format json_object
+resb 3
+http_stop_lens:     resd HTTP_STOP_MAX
+http_stop_strs:     resb HTTP_STOP_MAX * HTTP_STOP_CAP
+http_stop_hold:     resb HTTP_STOP_CAP
+http_stop_out:      resb 256
+; Caller-defined tools ("tools" in the request)
+http_req_tools_ptr: resq 1              ; the raw "tools" array in the request body, 0 = none
+http_tc_ptr:        resq 1              ; set by the engine with finish 4: the model's call,
+http_tc_len:        resq 1              ;   {"name": ..., "arguments": {...}}
+http_tc_args_ptr:   resq 1
+http_tc_args_len:   resq 1
+http_tc_seq:        resq 1              ; numbers the call ids
+http_tc_name_len:   resd 1
+http_req_tools:     resb 1              ; this request carries tools the caller runs
+http_req_tc_none:   resb 1              ; tool_choice "none"
+http_json_trunc:    resb 1              ; json_parse_string dropped bytes at dst_cap
+resb 1
+http_tc_name:       resb 128
 net_fmt_buf:        resb 64
 http_json_key:      resb 64
 http_json_val:      resb 64

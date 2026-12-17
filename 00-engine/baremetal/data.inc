@@ -1,3 +1,4 @@
+%include "gpu_strings.inc"
 loaded_guid: dd 0x5b1b31a1
     dw 0x9562,0x11d2
     db 0x8e,0x3f,0,0xa0,0xc9,0x69,0x72,0x3b
@@ -28,7 +29,7 @@ k_retry: db ` stale-key retries=`,0
 k_bdf: db `PCI seg:BDF=`,0
 k_id: db ` device:vendor=`,0
 k_bar: db ` BAR`,0
-k_ga102: db `GA102 10de:2204 matches=`,0
+k_ga102: db GPU_CHIP, ` `, GPU_PCI_ID, ` matches=`,0
 k_rsdp: db `ACPI RSDP=`,0
 k_xsdt: db ` XSDT=`,0
 k_mcfg: db ` MCFG=`,0
@@ -64,7 +65,20 @@ k_frame: db `Conventional frame write/read PA=`,0
 pass_msg: db `R610 / GMMUv2 / Radix3 selftest PASS\r\n`,0
 fail_test: db `selftest FAIL\r\n`,0
 console_ready: db `COM1 RX/TX and GOP console online\r\n`,0
-xhci_ready_msg: db `USB: xHCI HID keyboard ready\r\n`,0
+xhci_ready_msg: db `USB: xHCI HID input ready\r\n`,0
+; Chat font sizes (console.inc CHAT_FONT_*): x scale, y scale, cell width, line pitch
+chat_font_tab: db 1,1,8,10, 1,2,8,18, 2,2,16,18
+k_xk_hdr:   db `USB: xHCI `,0
+k_xk_spad:  db ` spad `,0
+k_xk_ports: db ` ports `,0
+k_xk_halt:  db ` halt-timeout`,0
+k_xk_rst:   db ` reset-timeout`,0
+k_xk_cnr:   db ` not-ready`,0
+k_xk_run:   db ` run-timeout`,0
+k_xk_nokbd: db ` - no keyboard\r\n`,0
+k_xk_hub:   db `hub`,0
+k_xk_nodma: db `USB: no DMA memory for xHCI\r\n`,0
+k_xk_noctl: db `USB: no xHCI controller found\r\n`,0
 prompt: db `m0> `,0
 help_msg: db `help memmap pci acpi pat payload selftest gpu net reboot shutdown\r\n`,0
 unknown: db `Unknown command\r\n`,0
@@ -80,9 +94,9 @@ c_selftest: db `selftest`,0
 c_gpu: db `gpu`,0
 c_reboot: db `reboot`,0
 c_shutdown: db `shutdown`,0
-k_no_gpu: db `GPU: no GA102 (10de:2204) found\r\n`,0
-k_pci_cmd: db `GA102 PCI_CMD=`,0
-k_gpu_bar0: db `GA102 BAR0=`,0
+k_no_gpu: db `GPU: no `, GPU_CHIP, ` (`, GPU_PCI_ID, `) found\r\n`,0
+k_pci_cmd: db GPU_CHIP, ` PCI_CMD=`,0
+k_gpu_bar0: db GPU_CHIP, ` BAR0=`,0
 k_gpu_bar1: db ` BAR1=`,0
 k_gpu_bar3: db ` BAR3=`,0
 k_pmc0: db `PMC_BOOT_0=`,0
@@ -99,6 +113,11 @@ k_sec_cpu: db `SEC2_CPUCTL=`,0
 k_sec_mb0: db ` SEC2_MB0=`,0
 k_sec_hw: db ` SEC2_HWCFG=`,0
 k_prom0: db `PROM[0]=`,0
+%ifdef GPU_TARGET_AD10X
+k_erot: db `EROT_GRANT=`,0
+k_erot_granted: db ` granted, now=`,0
+k_erot_timeout: db ` not granted, now=`,0
+%endif
 k_rom_off: db ` 55AA_OFF=`,0
 k_rom_none: db ` 55AA/PCIR not found in PROM\r\n`,0
 k_fwsec_ok: db `VBIOS FWSEC PARSED OK:`,0
@@ -163,7 +182,7 @@ k_m1_statq_to: db `M1 ERR: GSP status queue timeout `,0
 k_m1_ev_fn: db `GSP EVENT fn=`,0
 k_m1_ev_len: db ` len=`,0
 k_m1_ev_res: db ` res=`,0
-k_m1_init_done: db `*** GSP_INIT_DONE RECEIVED FROM REAL RTX 3090 (ZERO LINUX!) *** res=`,0
+k_m1_init_done: db `*** GSP_INIT_DONE RECEIVED FROM REAL `, GPU_CARD, ` (ZERO LINUX!) *** res=`,0
 k_m1_init_to: db `M1 ERR: timeout waiting for GSP_INIT_DONE `,0
 k_m1_erx: db `M1 ERR: Radix3 build failed\r\n`,0
 k_m1_egrv: db `M1 ERR: GSP reset into RISC-V failed\r\n`,0
@@ -240,7 +259,7 @@ k_bad_read: db 'Premature EOF or oversized file read',13,10,0
 k_radix: db 'R610 .fwimage: 20563 frames, 41 leaf pages, 176128 table bytes, 84226048 image bytes matched',13,10,0
 k_descriptor: db 'EFI descriptor stride=',0
 ; --- M2 status strings ---
-k_m2_start: db `M2: Starting Bare-Metal R610 RM + GMMU v2 + SM86 SASS Bring-Up...\r\n`,0
+k_m2_start: db `M2: Starting Bare-Metal R610 RM + GMMU v2 + `, GPU_SM, ` SASS Bring-Up...\r\n`,0
 k_m2_si_ok: db `M2 STATIC_INFO OK fb=`,0
 k_m2_icli:  db ` hIntCli=`,0
 k_m2_idev:  db ` hIntDev=`,0
@@ -250,13 +269,13 @@ k_m2_lim:   db ` limit=`,0
 k_m2_mbuf:  db `M2 CE mthdbuf_sz=`,0
 k_m2_boost: db `M2 PERF_BOOST_2X OK\r\n`,0
 k_m2_rmok:  db `M2 RM Hierarchy OK (Client/Dev/Sub/VASpace/ChGrp/CtxShare)\r\n`,0
-k_m2_pdok:  db `M2 Ampere GMMU v2 SET_PAGE_DIRECTORY OK PD3=`,0
-k_m2_chok:  db `M2 Channels OK (0xC56F + 0xC7C0 Compute + 0xC7B5 Copy) tokComp=`,0
+k_m2_pdok:  db `M2 `, GPU_ARCH, ` GMMU v2 SET_PAGE_DIRECTORY OK PD3=`,0
+k_m2_chok:  db `M2 Channels OK (0xC56F + `, GPU_COMPUTE, ` Compute + 0xC7B5 Copy) tokComp=`,0
 k_m2_tkcp:  db ` tokCopy=`,0
 k_m2_subok: db `M2 Subchannels 1(Compute) & 4(Copy) initialized & sem signaled!\r\n`,0
-k_m2_sass:  db `M2 Launching 256-thread SM86 SASS kernel on REAL RTX 3090 (ZERO LINUX)...\r\n`,0
+k_m2_sass:  db `M2 Launching 256-thread `, GPU_SM, ` SASS kernel on REAL `, GPU_CARD, ` (ZERO LINUX)...\r\n`,0
 k_m2_semok: db `M2 QMD RELEASE0 semaphore signaled! Running 0xC7B5 DMA VRAM->Sysmem...\r\n`,0
-k_m2_pass:  db `*** M2 PASS: 256/256 SM86 SASS THREADS + GDDR6X DMA VERIFIED (ZERO LINUX!) *** out[0]=`,0
+k_m2_pass:  db `*** M2 PASS: 256/256 `, GPU_SM, ` SASS THREADS + GDDR6X DMA VERIFIED (ZERO LINUX!) *** out[0]=`,0
 k_m2_o255:  db ` out[255]=`,0
 k_m2_fail:  db `M2 ERR step=`,0
 k_m2_fn:    db ` fn=`,0
@@ -267,7 +286,10 @@ k_m2_got:   db ` got=`,0
 k_m2_exp:   db ` exp=`,0
 ; --- Hand-assembled NVIDIA Ampere SM86 (GA10x) SASS Smoke Kernel ---
 %include "../kernels/sm86/dense/sass_sm86.inc"
-%ifdef GPU_TARGET_AD10X
+%ifdef GPU_TARGET_POLARIS
+%include "drivers/amd_polaris10/pci_ids.inc"
+%include "drivers/amd_polaris10/polaris_data.inc"
+%elifdef GPU_TARGET_AD10X
 %include "drivers/nvidia_ad10x/pci_ids.inc"
 %else
 %include "drivers/nvidia_ga10x/pci_ids.inc"
@@ -294,16 +316,35 @@ block_io_guid: dd 0x964e5b21
     db 0x8e,0x39,0,0xa0,0xc9,0x69,0x72,0x3b
 k_q35_loading: db `Loading GGUF via UEFI BlockIO: `,0
 k_q35_mib:     db ` MiB `,0
+k_q35_menu_head: db `\r\nModels on this drive:\r\n`,0
+k_q35_menu_ask:  db `Press a number to choose. Enter or no key for 10 seconds starts 1.\r\n`,0
+k_q35_menu_go:   db `Starting `,0
 k_q35_loaded:  db `GGUF v3 loaded into RAM OK!\r\n`,0
+; GGUF scalar sizes by type id 0..12 (u8 i8 u16 i16 u32 i32 f32 bool string array u64 i64 f64)
+q35_gguf_tsize: db 1,1,2,2,4,4,4,1,0,0,8,8,8
 k_q35_ple_load: db `Loading PLE N-gram shard via UEFI BlockIO: `,0
 k_q35_ple_ok:   db `PLE N-gram shard loaded into RAM OK!\r\n`,0
+k_q35_ple_segs: db `PLE N-gram shard: no single free block is big enough, loading it in `,0
+k_q35_pieces:   db ` pieces\r\n`,0
+k_q35_noram:    db `\r\n*** NOT ENOUGH SYSTEM RAM ***\r\n`,0
+k_q35_nr_gguf:  db `The model GGUF needs one contiguous block of `,0
+k_q35_nr_ple:   db `The PLE N-gram shard needs `,0
+k_q35_nr_ple2:  db `more, but only `,0
+k_q35_nr_ple3:  db ` is left (the model already holds `,0
+k_q35_nr_mib:   db ` MiB`,0
+k_q35_nr_close: db `)`,0
+k_q35_nr_free:  db `Free system RAM: `,0
+k_q35_nr_big:   db ` MiB, largest free block: `,0
+k_q35_nr_total: db `This image needs about `,0
+k_q35_nr_hint:  db ` MiB of free system RAM in total (model plus PLE shard).\r\n`
+                db `Stopped before the long model read. Add RAM or use a smaller model.\r\n`,0
 ; --- llm.asm TUI & nvtop GPU HUD Strings ---
 k_tui_brand:   db `llm.asm`,0
 k_tui_badge:   db `BARE-METAL OS`,0
 k_tui_m35b:    db `MODEL: Qwen3.5-35B-A3B Q4_K_M  |  40L  256-MoE  DeltaNet`,0
 k_tui_m36b:    db `MODEL: Qwen3.6-35B-A3B Q4_K_M  |  40L  256-MoE  DeltaNet`,0
 k_tui_m08b:    db `MODEL: Qwen3.5-0.8B Q8_0  |  24L  Dense  DeltaNet`,0
-k_tui_sub:     db `ZERO LINUX * ZERO nvidia.ko * ZERO CUDA * ZERO C * SM86 SASS`,0
+k_tui_sub:     db `ZERO LINUX * ZERO nvidia.ko * ZERO CUDA * ZERO C * `, GPU_SM, ` SASS`,0
 k_tui_chat35:  db ` CHAT :: Qwen3.5-35B-A3B `,0
 k_tui_chat36:  db ` CHAT :: Qwen3.6-35B-A3B `,0
 k_tui_chat08:  db ` CHAT :: Qwen3.5-0.8B `,0
@@ -312,7 +353,7 @@ k_chip_th_on:  db ` 64K CTX | THINK:ON  `,0
 k_st_online:   db `GPU ONLINE`,0
 k_st_prefill:  db `PREFILLING`,0
 k_st_decode:   db `INFERRING `,0
-k_hud_c1:      db ` GPU 0 :: RTX 3090 GA102 `,0
+k_hud_c1:      db ` GPU 0 :: `, GPU_CARD, ` `, GPU_CHIP, ` `,0
 k_hud_c2:      db ` GPU COMPUTE UTIL (NVTOP) `,0
 k_hud_c3:      db ` GDDR6X MEMORY (24 GB) `,0
 k_hud_c4:      db ` INFERENCE & CONTEXT `,0
@@ -320,7 +361,7 @@ k_hud_c5:      db ` RING-0 RUNTIME `,0
 k_hud_pcie:    db `PCIe : Gen`,0
 k_hud_x:       db ` x`,0
 k_hud_devid:   db `ID: 10DE:2204`,0
-k_hud_arch:    db `ARCH : Ampere SM86 | GSP R610`,0
+k_hud_arch:    db `ARCH : `, GPU_ARCH, ` `, GPU_SM, ` | GSP R610`,0
 k_hud_pstat:   db `PSTAT: P`,0
 k_hud_boost:   db `(BOOST 2X | 350W)`,0
 k_hud_temp:    db `TEMP : `,0
@@ -333,7 +374,7 @@ k_ax_50:       db ` 50`,0
 k_ax_0:        db `  0`,0
 k_ax_250:      db `250`,0
 k_ax_125:      db `125`,0
-k_hud_gr_idle: db `GR: IDLE     |  0xC7C0 SM86 SASS  `,0
+k_hud_gr_idle: db `GR: IDLE     |  `, GPU_COMPUTE, ` `, GPU_SM, ` SASS  `,0
 k_hud_gr_busy: db `GR: ACTIVE   |  QMD TENSOR GRAPH  `,0
 k_hud_vram:    db `VRAM `,0
 k_hud_used:    db `USED : `,0
@@ -356,7 +397,7 @@ k_hud_uptm:    db `UPTM : `,0
 k_hud_64k:     db `| 64K NATIVE`,0
 k_hud_kvarch:  db `KV   : 10L FP16 + 30L DeltaNet`,0
 k_hud_io:      db `I/O  : 1280x800 GOP + COM1/PS2`,0
-k_tui_foot_l:  db `llm.asm  |  Zero-Linux Bare-Metal RTX 3090 Inference OS`,0
+k_tui_foot_l:  db `llm.asm  |  Zero-Linux Bare-Metal `, GPU_CARD, ` Inference OS`,0
 k_tui_foot_r:  db `/clear /think /stats /net /help /reboot /shutdown`,0
 %include "os/os_data.inc"
 align 256, db 0
@@ -417,17 +458,17 @@ ps2_map_hi:
     db 'D','F','G','H','J','K','L',':','"','~',0,'|','Z','X','C','V'
     db 'B','N','M','<','>','?',0,'*',0,' '
 ; --- M3 Status & Chat UI Strings ---
-k_m3_start:   db `M3: Initializing Bare-Metal Qwen3-0.6B Q8_0 on RTX 3090 (ZERO LINUX)...\r\n`,0
+k_m3_start:   db `M3: Initializing Bare-Metal Qwen3-0.6B Q8_0 on `, GPU_CARD, ` (ZERO LINUX)...\r\n`,0
 k_m3_dma_w:   db `M3: Streaming 604 MiB Q8_0 weights -> GDDR6X via 0xC7B5 Copy Engine...\r\n`,0
-k_m3_rope:    db `M3: Precomputing FP64 RoPE tables & uploading SM86 SASS kernels...\r\n`,0
+k_m3_rope:    db `M3: Precomputing FP64 RoPE tables & uploading `, GPU_SM, ` SASS kernels...\r\n`,0
 k_m3_bake:    db `M3: Baking 145-QMD hardware DEPENDENT_QMD0 inference graph...\r\n`,0
-k_m3_ready:   db `*** M3 READY: Qwen3-0.6B Q8_0 LIVE ON RTX 3090 (ZERO LINUX / ZERO CUDA / ZERO C) ***\r\n`,0
+k_m3_ready:   db `*** M3 READY: Qwen3-0.6B Q8_0 LIVE ON `, GPU_CARD, ` (ZERO LINUX / ZERO CUDA / ZERO C) ***\r\n`,0
 k_m3_nomodel: db `M3: MODEL.DAT not loaded (skipping inference; staying in m0> shell)\r\n`,0
 k_m3_gpu_err: db `[GPU forward timeout/error]\r\n`,0
 k_m3_smoke_prompt: db `Explain in two short sentences what a GPU is.`,0
-k_ui_hdr:     db `ZERO LINUX  |  RTX 3090 GA102 24GB  |  PURE x86-64 NASM + SM86 SASS  |  Qwen3-0.6B Q8_0  |  /help`,0
-k_ui_banner1: db `Bare-Metal RTX 3090 LLM Online (Zero Linux, Zero nvidia.ko, Zero CUDA, Zero C)\r\n`,0
-k_ui_banner2: db `145 chained SM86 SASS kernels on GA102 | Type below (PS/2 or COM1) | /clear /think /help\r\n`,0
+k_ui_hdr:     db `ZERO LINUX  |  `, GPU_CARD, ` `, GPU_CHIP, ` 24GB  |  PURE x86-64 NASM + `, GPU_SM, ` SASS  |  Qwen3-0.6B Q8_0  |  /help`,0
+k_ui_banner1: db `Bare-Metal `, GPU_CARD, ` LLM Online (Zero Linux, Zero nvidia.ko, Zero CUDA, Zero C)\r\n`,0
+k_ui_banner2: db `145 chained `, GPU_SM, ` SASS kernels on `, GPU_CHIP, ` | Type below (PS/2 or COM1) | /clear /think /help\r\n`,0
 k_ui_you:     db `You> `,0
 k_ui_qwen:    db `Qwen3> `,0
 k_ui_stat0:   db `[`,0

@@ -50,6 +50,11 @@ extern q8b_n
 %if FAST_Q8
 extern quantize_x_q8_0
 extern gqa_attn_range
+%if !AVX1 && !SSE2 && AVX_VNNI
+%ifndef Q1_CPU
+extern matmul_init_cpu_features
+%endif
+%endif
 %endif
 
 ; TP_CHUNKS (rbx = n_threads, tp_M set): tp_chunk = ceil(M / (4 n)) (a
@@ -91,6 +96,7 @@ section .text
 
 global tp_init
 global tp_shutdown
+global tp_run
 global tp_matmul_q8_0
 %if FAST_Q8
 global tp_gqa_attn
@@ -109,6 +115,11 @@ tp_init:
     mov     r12, rdi                    ; save requested n_threads (0 = auto)
     call    sys_detect_cpus
     mov     r13, rax                    ; avail_cpus
+%if FAST_Q8 && !AVX1 && !SSE2 && AVX_VNNI
+%ifndef Q1_CPU
+    call    matmul_init_cpu_features
+%endif
+%endif
 
     test    r12, r12
     jnz     .chk_min
@@ -286,6 +297,8 @@ tp_init:
     mov     rsi, [rel tp_x]
     mov     rdx, [rel tp_out]
     mov     rcx, [rel tp_K]
+    cmp     rcx, TP_JOB_FN
+    je      .run_fn
 %if FAST_Q8
     test    rcx, rcx
     jz      .run_attn
@@ -301,6 +314,12 @@ tp_init:
     call    gqa_attn_range
     jmp     .grab
 %endif
+.run_fn:
+    mov     rdi, r14                    ; i0
+    mov     rsi, r15                    ; i1
+    mov     rdx, r12                    ; tid
+    call    qword [rel tp_W]
+    jmp     .grab
 
 .job_done:
     ; Lock-free TSO release store to worker's private 64B cache line!
@@ -407,6 +426,8 @@ tp_matmul_q8_0:
     mov     rsi, [rel tp_x]
     mov     rdx, [rel tp_out]
     mov     rcx, [rel tp_K]
+    cmp     rcx, TP_JOB_FN
+    je      .main_fn
 %if FAST_Q8
     test    rcx, rcx
     jz      .main_attn
@@ -420,6 +441,12 @@ tp_matmul_q8_0:
     call    gqa_attn_range
     jmp     .run_main_slice
 %endif
+.main_fn:
+    mov     rdi, r8                      ; i0
+    mov     rsi, r9                      ; i1
+    xor     edx, edx                     ; tid 0
+    call    qword [rel tp_W]
+    jmp     .run_main_slice
 
 .wait_workers:
     ; Wait for each worker tid = 1 .. n_threads-1 to store new_gen in its cache line
@@ -486,6 +513,46 @@ tp_matmul_q8_0:
     mov     rcx, r8                     ; K
     xor     r8d, r8d                    ; r0 = 0
     jmp     matmul_q8_0_range_any
+
+; void tp_run(void (*fn)(uint64 i0, uint64 i1, uint64 tid), uint64 n)
+; SysV AMD64 callback ABI: RDI=i0, RSI=i1, RDX=tid; caller-saved regs
+; are volatile and callbacks must not re-enter this same thread pool.
+; Dynamic callback chunks cover [0, n); tid 0 is the calling thread.
+tp_run:
+    mov     rax, [rel tp_n_threads]
+    cmp     rax, 1
+    jle     .run_single
+    push    rbx
+    push    r12
+    sub     rsp, 8                      ; preserve 16-byte call alignment
+    mov     rbx, rax                    ; n_threads
+    mov     [rel tp_W], rdi              ; callback
+    mov     [rel tp_M], rsi              ; n items
+    mov     qword [rel tp_K], TP_JOB_FN
+    TP_CHUNKS
+    mov     r12d, 1
+    lock xadd dword [rel tp_gen], r12d
+    inc     r12d                        ; new generation
+    cmp     dword [rel tp_waiters], 0
+    je      tp_matmul_q8_0.run_main_slice
+    lea     rdi, [rel tp_gen]
+    mov     esi, FUTEX_WAKE_PRIVATE
+    mov     edx, FUTEX_WAKE_ALL
+    xor     r10d, r10d
+    xor     r8d, r8d
+    xor     r9d, r9d
+    mov     eax, SYS_futex
+    syscall
+    jmp     tp_matmul_q8_0.run_main_slice
+.run_single:
+    test    rsi, rsi
+    jz      .run_empty
+    mov     rax, rdi
+    xor     edi, edi                    ; i0 = 0
+    xor     edx, edx                    ; tid = 0
+    jmp     rax
+.run_empty:
+    ret
 
 %if FAST_Q8
 ; ----------------------------------------------------------------------------

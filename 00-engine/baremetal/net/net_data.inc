@@ -60,6 +60,7 @@ k_p_root:        db `/`,0
 k_p_index:       db `/index.html`,0
 k_p_health:      db `/health`,0
 k_p_models:      db `/v1/models`,0
+k_p_shot:        db `/screenshot`,0
 k_p_chat:        db `/v1/chat/completions`,0
 k_p_apps_pre:    db `/apps/`,0
 
@@ -68,11 +69,60 @@ k_jk_stream:     db `stream`,0
 k_jk_max_tokens: db `max_tokens`,0
 k_jk_max_comp:   db `max_completion_tokens`,0
 k_jk_messages:   db `messages`,0
+k_jk_stop:       db `stop`,0
+k_jk_n:          db `n`,0
+k_jk_stream_opts: db `stream_options`,0
+k_jk_incl_usage: db `include_usage`,0
+k_jk_temperature: db `temperature`,0
+k_jk_top_p:      db `top_p`,0
+k_jk_top_k:      db `top_k`,0
+k_jk_seed:       db `seed`,0
+k_jk_resp_format: db `response_format`,0
+k_jk_type:       db `type`,0
+k_jv_text:       db `text`,0
+k_jv_json_object: db `json_object`,0
+k_jk_tools:      db `tools`,0
+k_jk_tool_choice: db `tool_choice`,0
+k_jk_tool_calls: db `tool_calls`,0
+k_jk_function:   db `function`,0
+k_jk_name:       db `name`,0
+k_jk_arguments:  db `arguments`,0
+k_jv_none:       db `none`,0
+k_jv_auto:       db `auto`,0
+k_jr_tool:       db `tool`,0
+; The caller's tools go into the system turn the way the Qwen chat template writes them
+k_tools_pre:     db `# Tools\n\nYou may call one or more functions to assist with the user query.\n\n`
+                 db `You are provided with function signatures within <tools></tools> XML tags:\n<tools>\n`,0
+k_tools_post:    db `</tools>\n\nFor each function call, return a json object with function name and arguments `
+                 db `within <tool_call></tool_call> XML tags:\n<tool_call>\n`
+                 db `{"name": <function-name>, "arguments": <args-json-object>}\n</tool_call>`,0
+k_tc_hist_a:     db `<tool_call>\n{"name": "`,0
+k_tc_hist_b:     db `", "arguments": `,0
+k_tc_hist_c:     db `}\n</tool_call>`,0
+k_tr_hist_a:     db `<tool_response>\n`     ; 16 bytes: HTTP_TR_PRE_LEN
+k_tr_hist_b:     db `\n</tool_response>`,0
+k_nl2:           db `\n\n`,0
+k_empty_obj:     db `{}`,0
+k_cf_nl_http:    db `\n`,0
+k_tc_out_a:      db `"tool_calls":[{`,0
+k_tc_out_idx:    db `"index":0,`,0
+k_tc_out_b:      db `"id":"call_`,0
+k_tc_out_c:      db `","type":"function","function":{"name":"`,0
+k_tc_out_d:      db `","arguments":"`,0
+k_tc_out_e:      db `"}}]`,0
+k_sse_tc_b:      db `","choices":[{"index":0,"delta":{`,0
+k_cmpl_tc:       db `",`,0
+k_fin_tool_calls: db `tool_calls`,0
+k_err_nofit: db `{"error":{"message":"Messages and tools do not fit the request buffer","type":"invalid_request_error","code":400}}`
+K_ERR_NOFIT_LEN equ $-k_err_nofit
+align 4
+k_net_f1000:     dd 1000.0
 k_jk_role:       db `role`,0
 k_jk_content:    db `content`,0
 k_jk_text:       db `text`,0
 k_jr_system:     db `system`,0
 k_jr_assistant:  db `assistant`,0
+k_jr_developer:  db `developer`,0
 
 ; HTTP headers & status lines
 k_http_100:      db `HTTP/1.1 100 Continue\r\n\r\n`
@@ -86,6 +136,7 @@ k_http_415:      db `HTTP/1.1 415 Unsupported Media Type\r\n`,0
 k_http_503:      db `HTTP/1.1 503 Service Unavailable\r\n`,0
 k_http_ct_hdr:   db `Content-Type: `,0
 k_ct_json:       db `application/json`,0
+k_ct_bmp:        db `image/bmp`,0
 k_ct_sandbox:    db `text/html; charset=utf-8\r\nContent-Security-Policy: sandbox; default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`,0
 k_ct_html:       db `text/html; charset=utf-8`,0
 k_http_crlf:     db `\r\n`,0
@@ -121,6 +172,8 @@ k_err_badreq:    db `{"error":{"message":"Bad HTTP request","type":"invalid_requ
 K_ERR_BADREQ_LEN equ ($ - k_err_badreq)
 k_err_badjson:   db `{"error":{"message":"Invalid JSON or empty messages array","type":"invalid_request_error"}}`
 K_ERR_BADJSON_LEN equ ($ - k_err_badjson)
+k_err_param:     db `{"error":{"message":"Unsupported or out-of-range parameter value","type":"invalid_request_error"}}`
+K_ERR_PARAM_LEN  equ ($ - k_err_param)
 k_err_notfound:  db `{"error":{"message":"Not found","type":"not_found"}}`
 K_ERR_NOTFOUND_LEN equ ($ - k_err_notfound)
 k_err_large:     db `{"error":{"message":"Request exceeds 24 KiB receive buffer","type":"invalid_request_error"}}`
@@ -141,8 +194,11 @@ k_sse_pre_b:     db `","choices":[{"index":0,"delta":{"content":"`,0
 k_sse_post:      db `"},"finish_reason":null}]}\n\n`,0
 
 k_sse_done_a:    db `data: {"id":"chatcmpl-asm","object":"chat.completion.chunk","model":"`,0
-k_sse_done_stop_b: db `","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n`,0
-k_sse_done_len_b:  db `","choices":[{"index":0,"delta":{},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n`,0
+k_sse_done_b:    db `","choices":[{"index":0,"delta":{},"finish_reason":"`,0
+k_sse_done_c:    db `"}]}\n\n`,0
+k_sse_usage_b:     db `","choices":[],"usage":{"prompt_tokens":`,0
+k_sse_usage_end:   db `}}\n\n`,0
+k_sse_done_tail:   db `data: [DONE]\n\n`,0
 
 ; Non-streaming OpenAI chat.completion JSON fragments
 k_cmpl_0a:       db `{"id":"chatcmpl-asm","object":"chat.completion","created":1735689600,"model":"`,0

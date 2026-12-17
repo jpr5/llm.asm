@@ -1,5 +1,6 @@
 """Compare QEMU virt against the Phase 1 ARM64 executable on Linux."""
 from pathlib import Path
+import os
 import platform
 import shutil
 import subprocess
@@ -43,11 +44,25 @@ def check(tmp):
     tiny = make_model(tmp, "tiny")
     # Exercise the wait after a successful CPU_ON, not a missing vCPU.
     payload = request(tiny.stat().st_size, "1,2", 1, 2)
-    output = boot(tiny, payload, 2, timeout=10, kernel=KERNEL.with_name("stalled.elf"))
-    if output.splitlines() != ["ARM64 EL1 Q8_0", "CPU1 PARKED",
-                               "error: invalid boot request or CPU unavailable", "FAILED"]:
-        raise AssertionError(("worker startup timeout", output))
-    print("PASS CPU1 startup timeout after successful CPU_ON")
+    for name in ("stalled.elf", "zero-stalled.elf"):
+        output = boot(tiny, payload, 2, timeout=10, kernel=KERNEL.with_name(name))
+        if output.splitlines() != ["ARM64 EL1 Q8_0", "CPU1 PARKED",
+                                   "error: invalid boot request or CPU unavailable", "FAILED"]:
+            raise AssertionError((name, "worker startup timeout", output))
+    output = boot(tiny, payload, 2, timeout=10, kernel=KERNEL.with_name("zero.elf"))
+    if output.splitlines() != ["ARM64 EL1 Q8_0", "CPU1 MATMUL",
+                               f"GEN_TOKENS:{REFERENCE['1,2'][0]}", "DONE"]:
+        raise AssertionError(("zero-frequency worker", output))
+    print("PASS bounded CPU1 startup with and without CNTFRQ_EL0")
+
+    fault = KERNEL.with_name("fault.elf")
+    symbols = subprocess.check_output([os.environ.get("NM", "nm"), fault], text=True)
+    pc = next(int(row.split()[0], 16) for row in symbols.splitlines()
+              if row.endswith(" __wrap_kernel_main"))
+    output = boot(tiny, request(tiny.stat().st_size, "1", 1, 1), 1, timeout=10, kernel=fault)
+    if output != f"FAULT ESR=0x00000000f200abcd ELR=0x{pc:016x}\nFAILED\n":
+        raise AssertionError(("BRK syndrome and address", output))
+    print("PASS BRK syndrome and linked fault PC in hex")
 
     wide = make_model(tmp, "hd128")
     for model, cases in ((tiny, REFERENCE), (wide, HD128_REFERENCE)):

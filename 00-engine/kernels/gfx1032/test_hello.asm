@@ -14,7 +14,7 @@ bits 64
 default rel
 
 %include "kfd_consts.inc"
-%include "rdna2.inc"
+%include "rdna_target.inc"
 
 extern g_kfd
 extern kfd_init
@@ -32,7 +32,7 @@ extern kfd_puthex
 %define CODE_BYTES  0x2000
 
 section .rodata
-msg_banner:  db "=== llm.asm: Pure NASM + Hand-Assembled RDNA2 (gfx1032) over raw amdkfd ===", 10, 0
+msg_banner:  db "=== llm.asm: Pure NASM + Hand-Assembled ", RDNA_NAME, " (", RDNA_GFX, ") over raw amdkfd ===", 10, 0
 msg_initfl:  db "[FAIL] kfd_init failed at step=", 0
 msg_errno:   db " errno=", 0
 msg_nl:      db 10, 0
@@ -62,6 +62,9 @@ _start:
     lea     rdi, [msg_banner]
     call    kfd_puts
 
+%ifdef GFX1201
+    KFD_TEST_GPU
+%else
     xor     edi, edi
     cmp     qword [rsp], 2
     jb      .idx
@@ -75,6 +78,7 @@ _start:
     inc     rsi
     jmp     .p
 .idx:
+%endif
     call    kfd_init
     test    rax, rax
     jns     .init_ok

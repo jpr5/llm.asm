@@ -40,13 +40,29 @@
 %define KEY_DOWN            0x82
 %define KEY_LEFT            0x83
 %define KEY_RIGHT           0x84
+%define KEY_PGUP            0x85
+%define KEY_PGDN            0x86
+%define KEY_HOME            0x87
+%define KEY_END             0x88
+%define KEY_WHEEL_UP        0x89        ; mouse wheel over the chat: 3 lines, not a page
+%define KEY_WHEEL_DN        0x8A
 %define KEY_F1              0x91
 %define KEY_F2              0x92
 %define KEY_F3              0x93
+%ifndef KEY_MOUSE
+%define KEY_MOUSE           0xA0
+%endif
 
-; Chat scrollback ring capacity (16384 entries * 2 bytes = 32 KiB)
-%define CHAT_LOG_CAP        16384
+; Chat history ring (char, color tag): 1M entries * 2 bytes = 2 MiB. Feeds the
+; PgUp/PgDn scrollback and the theme/font redraw.
+%define CHAT_LOG_CAP        (1<<20)
 %define CHAT_LOG_MASK       (CHAT_LOG_CAP - 1)
+
+; Chat text area (the vp_* viewport wm_chat_replay sets up)
+%define WM_CHAT_X0          24
+%define WM_CHAT_X1          760
+%define WM_CHAT_Y0          68
+%define WM_CHAT_Y1          754
 
 ; ----------------------------------------------------------------------------
 ; wm_init() - Initializes theme, split-pane state, app_fs, hw telemetry, & draws
@@ -61,6 +77,9 @@ wm_init:
     mov dword [wm_apps_sel],0
     mov dword [chat_log_head],0
     mov dword [chat_log_count],0
+    mov dword [chat_view_off],0
+    mov qword [chat_log_seq],0
+    mov qword [chat_view_anchor],0
     mov byte [wm_cur_ctag],CTAG_TEXT
     call net_now_ms
     mov [wm_last_tick_ms],rax
@@ -98,6 +117,7 @@ wm_chat_log_push:
     inc ecx
     and ecx,CHAT_LOG_MASK
     mov [chat_log_head],ecx
+    inc qword [chat_log_seq]
     mov eax,[chat_log_count]
     cmp eax,CHAT_LOG_CAP
     jae .done
@@ -115,6 +135,7 @@ wm_chat_log_push:
     je .done                            ; never backspace past newline
     mov [chat_log_head],ecx
     dec dword [chat_log_count]
+    dec qword [chat_log_seq]
 .done:
     pop rdx
     pop rcx
@@ -123,8 +144,11 @@ wm_chat_log_push:
     ret
 
 wm_chat_emit:
-    ; al = ch (emits to COM1 + GOP + logs into chat_log_buf)
+    ; al = ch (emits to COM1 + GOP + logs into chat_log_buf). While the chat is
+    ; scrolled back it is logged and sent to COM1 only; it shows on return to live.
     call wm_chat_log_push
+    cmp dword [chat_view_off],0
+    jne emit_serial_only
     jmp emit
 
 wm_chat_nl:
@@ -228,74 +252,86 @@ wm_chat_print_u64:
 
 ; Replay recent tail of chat_log_buf directly to GOP (zero serial output!)
 ; Re-colors every character using the current live `os_theme`!
+; Starts on a soft-wrapped display line boundary so long lines without '\n'
+; are never discarded.
 wm_chat_replay:
+    cmp dword [chat_view_off],0
+    jne wm_chat_render_view             ; scrolled back: repaint anchored page instead
     push rbx
+    push rbp
     push r12
     push r13
     push r14
     push r15
 
-    ; Configure clipped 2x Left Chat viewport
+    ; Configure clipped Left Chat viewport
     mov byte [font_scale],2
     mov eax,[os_theme+TH_BG_CHAT]
     mov [background],eax
     mov eax,[os_theme+TH_TEXT]
     mov [foreground],eax
-    mov dword [vp_x0],24
-    mov dword [vp_x1],760
-    mov dword [scroll_top],68
-    mov dword [vp_y1],754
-    mov dword [cursor_x],24
-    mov dword [cursor_y],68
+    mov dword [vp_x0],WM_CHAT_X0
+    mov dword [vp_x1],WM_CHAT_X1
+    mov dword [scroll_top],WM_CHAT_Y0
+    mov dword [vp_y1],WM_CHAT_Y1
+    mov dword [cursor_x],WM_CHAT_X0
+    mov dword [cursor_y],WM_CHAT_Y0
 
-    mov r12d,[chat_log_count]
-    test r12d,r12d
+    mov r15d,[chat_log_count]
+    test r15d,r15d
     jz .done
-    ; Replay at most last 1600 chars (~35 full lines) so redraw stays <2 ms!
-    mov r13d,r12d
-    cmp r13d,1600
-    jbe .cnt_ok
-    mov r13d,1600
-.cnt_ok:
-    ; start_idx = (chat_log_head - r13d) & CHAT_LOG_MASK
-    mov r14d,[chat_log_head]
-    sub r14d,r13d
-    and r14d,CHAT_LOG_MASK
-    lea r15,[chat_log_buf]
 
-    ; If truncated, advance forward to first '\n' so we start on a clean line
-    cmp r12d,1600
-    jbe .rp_lp
-.skip_partial:
-    test r13d,r13d
-    jz .done
-    mov al,[r15+r14*2]
-    inc r14d
-    and r14d,CHAT_LOG_MASK
-    dec r13d
-    cmp al,10
-    jne .skip_partial
+    call wm_chat_geom                   ; eax = columns, edx = visible rows
+    mov r12d,eax
+    mov r13d,edx
+    mov esi,r12d
+    call wm_chat_count_lines            ; eax = total display lines (>= 1)
+    mov r14d,eax
 
+    ; first = max(0, total - rows)
+    mov ebp,r14d
+    sub ebp,r13d
+    jns .first_ok
+    xor ebp,ebp
+.first_ok:
+    mov dword [chat_sb_line],0
+    mov dword [chat_sb_col],0
+    mov ebx,[chat_log_head]
+    sub ebx,r15d
+    and ebx,CHAT_LOG_MASK
 .rp_lp:
-    test r13d,r13d
+    test r15d,r15d
     jz .done
-    movzx ebx,byte [r15+r14*2]          ; ch
-    movzx edi,byte [r15+r14*2+1]        ; ctag
-    inc r14d
-    and r14d,CHAT_LOG_MASK
-    dec r13d
+    lea rax,[chat_log_buf]
+    movzx ecx,byte [rax+rbx*2]          ; ch
+    movzx edi,byte [rax+rbx*2+1]        ; ctag
+    inc ebx
+    and ebx,CHAT_LOG_MASK
+    dec r15d
+    cmp cl,10
+    je .rp_nl
+    cmp [chat_sb_line],ebp
+    jb .rp_adv
+    push rcx
     call os_theme_tag_color
     mov [foreground],eax
-    cmp bl,10
-    jne .rp_g
+    pop rax
+    call glyph
+.rp_adv:
+    inc dword [chat_sb_col]
+    cmp [chat_sb_col],r12d
+    jb .rp_lp
+    jmp .rp_line_done
+.rp_nl:
+    cmp [chat_sb_line],ebp
+    jb .rp_line_done
     mov al,13
     call glyph
     mov al,10
     call glyph
-    jmp .rp_lp
-.rp_g:
-    mov al,bl
-    call glyph
+.rp_line_done:
+    inc dword [chat_sb_line]
+    mov dword [chat_sb_col],0
     jmp .rp_lp
 
 .done:
@@ -307,7 +343,465 @@ wm_chat_replay:
     pop r14
     pop r13
     pop r12
+    pop rbp
     pop rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; Chat scrollback (PgUp / PgDn / Home / End in the chat pane)
+;
+; chat_view_off = display lines the view sits above the live bottom (0 = live).
+; The history is re-wrapped with glyph's rules for the current chat font, so a
+; display line here is exactly a line on screen: a printable character takes a
+; cell and wraps after `cols`, '\n' ends the line.
+; ----------------------------------------------------------------------------
+
+; wm_chat_geom -> eax = columns, edx = text rows, ecx = line pitch (clobbers r8)
+wm_chat_geom:
+    call chat_font_cell                 ; eax = cell width, edx = line pitch
+    mov ecx,edx
+    mov r8d,eax
+    mov eax,WM_CHAT_X1
+    sub eax,r8d
+    sub eax,WM_CHAT_X0
+    xor edx,edx
+    div r8d
+    inc eax                             ; columns
+    push rax
+    mov eax,WM_CHAT_Y1-WM_CHAT_Y0
+    sub eax,ecx
+    xor edx,edx
+    div ecx
+    inc eax
+    mov edx,eax                         ; rows
+    pop rax
+    ret
+
+; wm_chat_count_lines(esi = columns) -> eax = display lines in the history (>= 1)
+wm_chat_count_lines:
+    push rbx
+    push rcx
+    push rdx
+    push r8
+    push r9
+    mov ecx,[chat_log_count]
+    mov ebx,[chat_log_head]
+    sub ebx,ecx
+    and ebx,CHAT_LOG_MASK
+    lea r8,[chat_log_buf]
+    xor eax,eax                         ; line
+    xor edx,edx                         ; column
+.lp:
+    test ecx,ecx
+    jz .end
+    mov r9b,[r8+rbx*2]
+    inc ebx
+    and ebx,CHAT_LOG_MASK
+    dec ecx
+    cmp r9b,10
+    je .nl
+    inc edx
+    cmp edx,esi
+    jb .lp
+.nl:
+    inc eax
+    xor edx,edx
+    jmp .lp
+.end:
+    inc eax
+    pop r9
+    pop r8
+    pop rdx
+    pop rcx
+    pop rbx
+    ret
+
+; wm_chat_view_dims -> r12d = columns, r13d = history rows on a scrolled page
+;   (text rows - 1; the last row is the status line), r14d = total display lines
+wm_chat_view_dims:
+    call wm_chat_geom
+    mov r12d,eax
+    lea r13d,[edx-1]
+    test r13d,r13d
+    jnz .rows_ok
+    mov r13d,1
+.rows_ok:
+    mov esi,r12d
+    call wm_chat_count_lines
+    mov r14d,eax
+    ret
+
+; wm_chat_anchor_line(esi = columns) -> eax = display line index of [chat_view_anchor]
+; Resolves the stable character-sequence anchor into its current display line so
+; incoming tokens, ring eviction, and theme/font redraws never shift the view.
+wm_chat_anchor_line:
+    push rbx
+    push rcx
+    push rdx
+    push r8
+    push r9
+    mov r8d,[chat_log_count]
+    mov rax,[chat_log_seq]
+    sub rax,r8                          ; oldest_seq currently in ring
+    mov rcx,[chat_view_anchor]
+    cmp rcx,rax
+    jbe .at_top
+    sub rcx,rax                         ; target char offset from oldest entry
+    cmp rcx,r8
+    jbe .cnt_ok
+    mov rcx,r8
+.cnt_ok:
+    mov ebx,[chat_log_head]
+    sub ebx,r8d
+    and ebx,CHAT_LOG_MASK
+    lea r8,[chat_log_buf]
+    xor eax,eax                         ; line
+    xor edx,edx                         ; column
+.lp:
+    test rcx,rcx
+    jz .end
+    mov r9b,[r8+rbx*2]
+    inc ebx
+    and ebx,CHAT_LOG_MASK
+    dec rcx
+    cmp r9b,10
+    je .nl
+    inc edx
+    cmp edx,esi
+    jb .lp
+.nl:
+    inc eax
+    xor edx,edx
+    jmp .lp
+.at_top:
+    xor eax,eax
+.end:
+    pop r9
+    pop r8
+    pop rdx
+    pop rcx
+    pop rbx
+    ret
+
+; wm_chat_render_view: repaint the currently anchored scrolled page
+wm_chat_render_view:
+    push r12
+    push r13
+    push r14
+    call wm_chat_view_dims
+    mov esi,r12d
+    call wm_chat_anchor_line            ; eax = anchored first line
+    ; clamp to max(0, total - rows)
+    mov ecx,r14d
+    sub ecx,r13d
+    jns .max_ok
+    xor ecx,ecx
+.max_ok:
+    cmp eax,ecx
+    jbe .go
+    mov eax,ecx
+.go:
+    mov edi,eax
+    pop r14
+    pop r13
+    pop r12
+    ; fall through to wm_chat_render_at
+
+; wm_chat_render_at(edi = first display line): paint page starting at line edi,
+; update [chat_view_anchor] to its first character's sequence number, and keep
+; [chat_view_off] nonzero.
+wm_chat_render_at:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov ebp,edi
+    mov edi,WM_LEFT_X+2
+    mov esi,WM_LEFT_Y+2
+    mov edx,WM_LEFT_W-4
+    mov ecx,WM_LEFT_H-4
+    mov r8d,[os_theme+TH_BG_CHAT]
+    call fb_rect
+    mov byte [font_scale],2
+    mov eax,[os_theme+TH_BG_CHAT]
+    mov [background],eax
+    mov dword [vp_x0],WM_CHAT_X0
+    mov dword [vp_x1],WM_CHAT_X1
+    mov dword [scroll_top],WM_CHAT_Y0
+    mov dword [vp_y1],0x7fff0000         ; fixed page: never scroll while painting
+    mov dword [cursor_x],WM_CHAT_X0
+    mov dword [cursor_y],WM_CHAT_Y0
+    call wm_chat_view_dims
+    ; clamp first line ebp to [0, max(0, total - rows)]
+    mov eax,r14d
+    sub eax,r13d
+    jns .max_cl
+    xor eax,eax
+.max_cl:
+    cmp ebp,eax
+    jbe .first_ok
+    mov ebp,eax
+.first_ok:
+    ; Keep chat_view_off nonzero (>= 1) while scrolled
+    sub eax,ebp
+    test eax,eax
+    jnz .off_nz
+    mov eax,1
+.off_nz:
+    mov [chat_view_off],eax
+    mov dword [chat_sb_line],0
+    mov dword [chat_sb_col],0
+    mov dword [chat_sb_saved],0
+    mov r15d,[chat_log_count]
+    mov rax,[chat_log_seq]
+    sub rax,r15
+    mov [chat_view_anchor],rax          ; default anchor = oldest retained char
+    mov ebx,[chat_log_head]
+    sub ebx,r15d
+    and ebx,CHAT_LOG_MASK
+.lp:
+    test r15d,r15d
+    jz .status
+    mov eax,ebp
+    add eax,r13d
+    cmp [chat_sb_line],eax
+    jae .status                         ; page full
+    cmp [chat_sb_line],ebp
+    jne .no_save_anc
+    cmp dword [chat_sb_saved],0
+    jne .no_save_anc
+    mov rax,[chat_log_seq]
+    sub rax,r15
+    mov [chat_view_anchor],rax
+    mov dword [chat_sb_saved],1
+.no_save_anc:
+    lea rax,[chat_log_buf]
+    movzx ecx,byte [rax+rbx*2]          ; ch
+    movzx edi,byte [rax+rbx*2+1]        ; ctag
+    inc ebx
+    and ebx,CHAT_LOG_MASK
+    dec r15d
+    cmp cl,10
+    je .nl
+    cmp [chat_sb_line],ebp
+    jb .adv
+    push rcx
+    call os_theme_tag_color
+    mov [foreground],eax
+    pop rax
+    call glyph
+.adv:
+    inc dword [chat_sb_col]
+    cmp [chat_sb_col],r12d
+    jb .lp
+    jmp .line_done
+.nl:
+    cmp [chat_sb_line],ebp
+    jb .line_done
+    mov al,13
+    call glyph
+    mov al,10
+    call glyph
+.line_done:
+    inc dword [chat_sb_line]
+    mov dword [chat_sb_col],0
+    jmp .lp
+
+.status:
+    ; Last row: "[history <last shown>/<total>] PgUp PgDn Home End=live"
+    call chat_font_cell                 ; edx = line pitch
+    mov eax,r13d
+    imul eax,edx
+    add eax,WM_CHAT_Y0
+    mov [cursor_y],eax
+    mov dword [cursor_x],WM_CHAT_X0
+    mov edi,CTAG_AMBER
+    call os_theme_tag_color
+    mov [foreground],eax
+    lea rdi,[k_wm_sb_a]
+    call wm_glyph_str
+    mov eax,ebp
+    add eax,r13d
+    cmp eax,r14d
+    jbe .last_ok
+    mov eax,r14d
+.last_ok:
+    call wm_glyph_dec
+    mov al,'/'
+    call glyph
+    mov eax,r14d
+    call wm_glyph_dec
+    lea rdi,[k_wm_sb_b]
+    call wm_glyph_str
+    mov dword [vp_y1],WM_CHAT_Y1
+    movzx edi,byte [wm_cur_ctag]
+    call os_theme_tag_color
+    mov [foreground],eax
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; wm_glyph_str(rdi = zero-terminated string) straight to the framebuffer
+wm_glyph_str:
+    push rbx
+    mov rbx,rdi
+.lp:
+    mov al,[rbx]
+    test al,al
+    jz .out
+    inc rbx
+    call glyph
+    jmp .lp
+.out:
+    pop rbx
+    ret
+
+; wm_glyph_dec(eax = unsigned) straight to the framebuffer
+wm_glyph_dec:
+    push rbx
+    push rcx
+    push rdx
+    sub rsp,16
+    lea rbx,[rsp+15]
+    mov byte [rbx],0
+    mov ecx,10
+.d:
+    xor edx,edx
+    div ecx
+    add dl,'0'
+    dec rbx
+    mov [rbx],dl
+    test eax,eax
+    jnz .d
+    mov rdi,rbx
+    call wm_glyph_str
+    add rsp,16
+    pop rdx
+    pop rcx
+    pop rbx
+    ret
+
+; wm_chat_go_live: leave scrollback and redraw the live tail (keeps all GPRs)
+wm_chat_go_live:
+    cmp dword [chat_view_off],0
+    je .ret
+    push rax
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    mov dword [chat_view_off],0
+    mov edi,WM_LEFT_X+2
+    mov esi,WM_LEFT_Y+2
+    mov edx,WM_LEFT_W-4
+    mov ecx,WM_LEFT_H-4
+    mov r8d,[os_theme+TH_BG_CHAT]
+    call fb_rect
+    call wm_chat_replay
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rax
+.ret:
+    ret
+
+; wm_chat_scroll_key(edi = key) -> eax = 1 if it was a scroll key (handled)
+; Preserves rbx, rbp, r12-r15.
+wm_chat_scroll_key:
+    cmp edi,KEY_PGUP
+    jb .no
+    cmp edi,KEY_WHEEL_DN
+    ja .no
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov ebx,edi
+    call wm_chat_view_dims
+    ; max_first = max(0, total - rows); page = max(1, rows - 2)
+    mov ecx,r14d
+    sub ecx,r13d
+    jns .max_ok
+    xor ecx,ecx
+.max_ok:
+    lea edx,[r13d-2]
+    cmp edx,1
+    jge .page_ok
+    mov edx,1
+.page_ok:
+    cmp ebx,KEY_WHEEL_UP
+    jb .step_ok
+    mov edx,3                           ; wheel: PgUp / PgDn with a 3-line step
+    sub ebx,KEY_WHEEL_UP-KEY_PGUP
+.step_ok:
+    ; cur_first = anchored line when scrolled, or max_first when live
+    cmp dword [chat_view_off],0
+    je .cur_live
+    mov esi,r12d
+    call wm_chat_anchor_line
+    cmp eax,ecx
+    jbe .have_cur
+    mov eax,ecx
+    jmp .have_cur
+.cur_live:
+    mov eax,ecx
+.have_cur:
+    cmp ebx,KEY_PGUP
+    jne .k_dn
+    test ecx,ecx
+    jz .done                            ; fits in one page, stay live
+    sub eax,edx
+    jns .render
+    xor eax,eax
+    jmp .render
+.k_dn:
+    cmp ebx,KEY_PGDN
+    jne .k_home
+    cmp dword [chat_view_off],0
+    je .done                            ; already live
+    add eax,edx
+    cmp eax,ecx
+    jae .live
+    jmp .render
+.k_home:
+    cmp ebx,KEY_HOME
+    jne .k_end
+    test ecx,ecx
+    jz .done
+    xor eax,eax
+    jmp .render
+.k_end:
+    jmp .live
+.render:
+    mov edi,eax
+    call wm_chat_render_at
+    jmp .done
+.live:
+    call wm_chat_go_live
+.done:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    mov eax,1
+    ret
+.no:
+    xor eax,eax
     ret
 
 ; ----------------------------------------------------------------------------
@@ -317,6 +811,7 @@ wm_chat_replay:
 wm_draw_focus_borders:
     push rbx
     push r12
+    push r14
 
     ; First clear outer 2px border rings cleanly with TH_BG_CANVAS so switching
     ; from 2px -> 1px never leaves stale bright pixels!
@@ -389,6 +884,7 @@ wm_draw_focus_borders:
 
     call wm_draw_chat_mode_chip
 
+    pop r14
     pop r12
     pop rbx
     ret
@@ -1013,6 +1509,7 @@ wm_launcher_nth_slot:
 ; ----------------------------------------------------------------------------
 wm_render_right_pane:
     push rbx
+    push r14
     call wm_draw_right_header
     mov al,[wm_right_mode]
     cmp al,WM_MODE_HUD
@@ -1138,6 +1635,7 @@ wm_render_right_pane:
     call wm_draw_apps_launcher
 
 .done:
+    pop r14
     pop rbx
     ret
 
@@ -1222,6 +1720,9 @@ wm_redraw_all:
 wm_clear_chat:
     mov dword [chat_log_head],0
     mov dword [chat_log_count],0
+    mov dword [chat_view_off],0
+    mov qword [chat_log_seq],0
+    mov qword [chat_view_anchor],0
     mov edi,WM_LEFT_X+2
     mov esi,WM_LEFT_Y+2
     mov edx,WM_LEFT_W-4
@@ -1346,12 +1847,21 @@ wm_read_chat_line:
     je .hk_f2
     cmp eax,KEY_F3
     je .hk_f3
+    cmp eax,KEY_MOUSE
+    je .hk_mouse
 
     ; Route by active pane focus!
     cmp byte [wm_focus],WM_FOCUS_RIGHT
     je .right_key
 
     ; === FOCUS_CHAT: normal chat line input ===
+    push rax
+    mov edi,eax
+    call wm_chat_scroll_key             ; PgUp / PgDn / Home / End
+    test eax,eax
+    pop rax
+    jnz .rd
+    call wm_chat_go_live                ; typing shows the live chat again
     cmp eax,13
     je .enter
     cmp eax,10
@@ -1403,6 +1913,10 @@ wm_read_chat_line:
 ; === Global Hotkey Handlers ===
 .hk_tab:
     call wm_toggle_focus
+    jmp .rd
+
+.hk_mouse:
+    call wm_mouse_event
     jmp .rd
 
 .hk_f1:
@@ -1531,10 +2045,12 @@ wm_bg_pump:
     je .bg_f2
     cmp ebx,KEY_F3
     je .bg_f3
+    cmp ebx,KEY_MOUSE
+    je .bg_mouse
 
     ; Right-pane keys when focused on App / Launcher
     cmp byte [wm_focus],WM_FOCUS_RIGHT
-    jne .k_next
+    jne .k_chat
     cmp ebx,KEY_ESC
     je .bg_esc
     cmp byte [wm_right_mode],WM_MODE_APPS
@@ -1548,8 +2064,20 @@ wm_bg_pump:
     call app_fs_dispatch_key
     jmp .k_next
 
+.k_chat:
+    cmp ebx,KEY_ESC
+    jne .k_chat_scroll
+    mov byte [ag_stop_req],1            ; agent_run_steps stops the reply
+    jmp .k_next
+.k_chat_scroll:
+    mov edi,ebx
+    call wm_chat_scroll_key             ; scroll back while the model is writing
+    jmp .k_next
 .bg_tab:
     call wm_toggle_focus
+    jmp .k_next
+.bg_mouse:
+    call wm_mouse_event
     jmp .k_next
 .bg_f1:
     mov byte [wm_right_mode],WM_MODE_HUD
@@ -1655,6 +2183,235 @@ wm_bg_pump:
     pop r12
     pop rbx
 .ret:
+    ret
+
+; ----------------------------------------------------------------------------
+; wm_mouse_event() - act on the mouse event mouse_tick just reported (KEY_MOUSE):
+;   wheel        over the chat: scroll it 3 lines; over the launcher: move the selection
+;   left press   on a pane: focus it; on a launcher row: run that app;
+;                on a top-bar tab (F1:HUD F2:APPS F3:app) or a footer hint
+;                (TAB F1 F2 F3 ESC): same as the key
+;   any button   pressed on the running C app's canvas, and its release wherever
+;                the pointer is by then: on_mouse(buttons), then redraw the app
+; Called from wm_read_chat_line and wm_bg_pump, so it works while the model writes.
+; ----------------------------------------------------------------------------
+wm_mouse_event:
+    push rbx
+    push r12
+    push r13
+    mov r12d,[mouse_x]
+    mov r13d,[mouse_y]
+
+    mov eax,[mouse_ev_wheel]
+    test eax,eax
+    jz .buttons
+    cmp r12d,WM_RIGHT_X
+    jae .wheel_right
+    mov edi,KEY_WHEEL_UP
+    test eax,eax
+    jg .wheel_chat
+    mov edi,KEY_WHEEL_DN
+.wheel_chat:
+    call wm_chat_scroll_key
+    jmp .buttons
+.wheel_right:
+    cmp byte [wm_right_mode],WM_MODE_APPS
+    jne .buttons
+    test eax,eax
+    jl .wheel_dn
+    cmp dword [wm_apps_sel],0
+    jle .buttons
+    dec dword [wm_apps_sel]
+    call wm_draw_apps_launcher
+    jmp .buttons
+.wheel_dn:
+    mov edi,[wm_apps_sel]
+    inc edi
+    call wm_launcher_nth_slot
+    cmp eax,0
+    jl .buttons
+    inc dword [wm_apps_sel]
+    call wm_draw_apps_launcher
+
+.buttons:
+    test byte [mouse_ev_press],1        ; left button went down
+    jz .app
+    mov r12d,[mouse_x]
+    mov r13d,[mouse_y]
+    ; Footer hints (wm_draw_bottom_bar: y 770..799, 8 px text from x 16) act as the keys do:
+    ; "TAB:Switch Focus  F1:HUD  F2:Apps  F3:App  ESC:Chat"
+    lea eax,[r13d-770]
+    cmp eax,30
+    jae .topbar
+    cmp r12d,16
+    jb .app
+    cmp r12d,16+16*8                    ; TAB:Switch Focus
+    jb .foot_tab
+    cmp r12d,16+18*8
+    jb .app
+    cmp r12d,16+24*8                    ; F1:HUD
+    jb .tab_hud
+    cmp r12d,16+26*8
+    jb .app
+    cmp r12d,16+33*8                    ; F2:Apps
+    jb .tab_apps
+    cmp r12d,16+35*8
+    jb .app
+    cmp r12d,16+41*8                    ; F3:App
+    jb .tab_app
+    cmp r12d,16+43*8
+    jb .app
+    cmp r12d,16+51*8                    ; ESC:Chat
+    jae .app
+    mov byte [wm_focus],WM_FOCUS_CHAT
+    call wm_draw_topbar
+    call wm_draw_focus_borders
+    jmp .done
+.foot_tab:
+    call wm_toggle_focus
+    jmp .done
+.topbar:
+    ; Top-bar tabs (wm_draw_topbar: y 10..35; F1 x 674, F2 x 760, F3 x 854) act as the keys do
+    lea eax,[r13d-10]
+    cmp eax,26
+    jae .panes
+    cmp r12d,674
+    jb .app
+    cmp r12d,674+80
+    jb .tab_hud
+    cmp r12d,760
+    jb .app
+    cmp r12d,760+88
+    jb .tab_apps
+    cmp r12d,854
+    jb .app
+    cmp r12d,854+156
+    jae .app
+.tab_app:
+    cmp dword [wm_active_app],0         ; F3: only when an app has been run
+    jl .app
+    mov byte [wm_right_mode],WM_MODE_APP
+    jmp .tab_draw
+.tab_hud:
+    mov byte [wm_right_mode],WM_MODE_HUD
+    mov byte [wm_focus],WM_FOCUS_CHAT
+    jmp .tab_draw
+.tab_apps:
+    mov byte [wm_right_mode],WM_MODE_APPS
+.tab_draw:
+    call wm_draw_topbar
+    call wm_draw_focus_borders
+    call wm_render_right_pane
+    jmp .done
+.panes:
+    cmp r13d,WM_LEFT_Y
+    jb .app
+    cmp r13d,WM_LEFT_Y+WM_LEFT_H
+    jae .app
+    cmp r12d,WM_LEFT_X
+    jb .app
+    cmp r12d,WM_LEFT_X+WM_LEFT_W
+    jae .click_right
+    cmp byte [wm_focus],WM_FOCUS_CHAT
+    je .app
+    mov byte [wm_focus],WM_FOCUS_CHAT
+    call wm_draw_topbar
+    call wm_draw_focus_borders
+    jmp .app
+.click_right:
+    cmp r12d,WM_RIGHT_X
+    jb .app
+    cmp r12d,WM_RIGHT_X+WM_RIGHT_W
+    jae .app
+    cmp byte [wm_right_mode],WM_MODE_HUD
+    je .app                             ; the HUD takes no input
+    cmp byte [wm_focus],WM_FOCUS_RIGHT
+    je .focused
+    mov byte [wm_focus],WM_FOCUS_RIGHT
+    call wm_draw_topbar
+    call wm_draw_focus_borders
+.focused:
+    cmp byte [wm_right_mode],WM_MODE_APPS
+    jne .app
+    ; Launcher rows: 34 px each from APP_CANVAS_Y + 56 (wm_draw_apps_launcher)
+    mov eax,[mouse_y]                   ; (the draw calls above do not keep r13)
+    sub eax,APP_CANVAS_Y+56
+    jl .app
+    xor edx,edx
+    mov ecx,34
+    div ecx
+    mov ebx,eax
+    mov edi,eax
+    call wm_launcher_nth_slot
+    cmp eax,0
+    jl .app
+    mov [wm_apps_sel],ebx
+    mov [wm_active_app],eax
+    mov byte [wm_right_mode],WM_MODE_APP
+    call wm_draw_topbar
+    call wm_draw_focus_borders
+    call wm_render_right_pane
+    jmp .done                           ; this click chose the app; it is not sent to it
+
+.app:
+    cmp byte [wm_right_mode],WM_MODE_APP
+    jne .done
+    mov edi,[wm_active_app]
+    cmp edi,0
+    jl .done
+    lea ebx,[edi+1]                     ; 1-based slot token for wm_mouse_grab
+    cmp byte [mouse_ev_press],0
+    je .no_press
+    call wm_mouse_in_canvas             ; a press reaches the app only on its canvas ...
+    jnc .done
+    mov [wm_mouse_grab],bl
+    jmp .send
+.no_press:
+    movzx eax,byte [mouse_btn]
+    cmp al,[mouse_ev_prev]
+    je .done                            ; wheel only
+    cmp [wm_mouse_grab],bl              ; ... and only the app that got the press gets the release,
+    jne .done                           ; wherever the pointer is by then
+.send:
+    mov bl,[mouse_btn]                  ; keep mouse_b() consistent with b on press+release
+    movzx esi,bl
+    or sil,[mouse_ev_press]             ; pressed and released inside one poll: the press first
+    mov [mouse_btn],sil
+    mov edi,[wm_active_app]
+    call app_fs_dispatch_mouse
+    mov [mouse_btn],bl
+    movzx esi,bl
+    mov al,[mouse_ev_press]
+    not al
+    or al,sil
+    cmp al,0xff
+    je .done
+    mov edi,[wm_active_app]             ; ... then the release
+    call app_fs_dispatch_mouse
+.done:
+    cmp byte [mouse_btn],0
+    jne .ret
+    mov byte [wm_mouse_grab],0
+.ret:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; CF = 1 when the pointer is over the app canvas
+wm_mouse_in_canvas:
+    mov eax,[mouse_x]
+    sub eax,APP_CANVAS_X
+    cmp eax,APP_CANVAS_W
+    jae .out
+    mov eax,[mouse_y]
+    sub eax,APP_CANVAS_Y
+    cmp eax,APP_CANVAS_H
+    jae .out
+    stc
+    ret
+.out:
+    clc
     ret
 
 ; ============================================================================
@@ -1878,7 +2635,32 @@ tc_os_call:
     je .do_vtot
     cmp ebx,SYS_LAST_TPS
     je .do_tps
+    cmp ebx,SYS_MOUSE_X
+    je .do_mx
+    cmp ebx,SYS_MOUSE_Y
+    je .do_my
+    cmp ebx,SYS_MOUSE_B
+    je .do_mb
     xor eax,eax
+    jmp .ret
+
+; mouse_x() / mouse_y(): pointer in canvas pixels, -1 when it is not over the canvas
+.do_mx:
+    call wm_mouse_in_canvas
+    mov rax,-1
+    jnc .ret
+    mov eax,[mouse_x]
+    sub eax,APP_CANVAS_X
+    jmp .ret
+.do_my:
+    call wm_mouse_in_canvas
+    mov rax,-1
+    jnc .ret
+    mov eax,[mouse_y]
+    sub eax,APP_CANVAS_Y
+    jmp .ret
+.do_mb:
+    movzx eax,byte [mouse_btn]          ; 1 left, 2 right, 4 middle
     jmp .ret
 
 .do_clear:

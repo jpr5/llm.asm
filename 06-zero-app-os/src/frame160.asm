@@ -432,6 +432,8 @@ eval160_command:
     inc     rsi
     jmp     .cpy_ch
 .add_nl:
+    cmp     rbx, ASM_SRC_MAX - 2
+    jae     .rd_lp
     mov     byte [r12 + rbx], 10
     inc     rbx
     jmp     .rd_lp

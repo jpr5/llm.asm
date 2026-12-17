@@ -202,6 +202,7 @@ m2_grctx_mem:   resb M2_GRCTX_MEM_BYTES
 background:     resd 1
 scroll_top:     resd 1
 font_scale:     resb 1
+chat_font:      resb 1                  ; CHAT_FONT_* (console.inc), 0 = small
 ps2_shift:      resb 1
 m3_think_mode:  resb 1
 ps2_e0:         resb 1
@@ -287,9 +288,23 @@ q35_bio_handles: resq 1
 q35_gguf_pa:    resq 1
 q35_gguf_size:  resq 1
 q35_gguf_off:   resq 1
+Q35_MODEL_NAME_MAX equ 63
+q35_model_name: resb Q35_MODEL_NAME_MAX+1   ; general.name of the loaded GGUF, for /v1/models
 q35_ple_pa:     resq 1
 q35_ple_size:   resq 1
 q35_ple_off:    resq 1
+q35_ple_va:     resq 1                  ; address the engine reads the PLE table at
+q35_ple_tmp:    resq 1
+q35_ple_rsv_pa: resq 1
+q35_ple_nseg:   resq 1                  ; pieces (low dword); 0 = one contiguous block at q35_ple_pa
+Q35_PLE_MAX_SEGS equ 512
+q35_ple_segs:   resq 2*Q35_PLE_MAX_SEGS ; pieces: {2 MiB-aligned PA, bytes}
+q35_mm_len:     resq 1                  ; memory-map snapshot for the out-of-RAM report
+q35_mm_key:     resq 1
+q35_mm_dsize:   resq 1
+q35_mm_dver:    resq 1
+Q35_MM_BUF_SIZE equ 65536
+q35_mm_buf:     resb Q35_MM_BUF_SIZE
 q35_cur_lba:    resq 1
 q35_done_mb:    resq 1
 q35_chunk_act:  resq 1
@@ -321,6 +336,7 @@ hud_tps_hist:   resb 32
 hud_str_buf:    resb 32
 reserve_align 64
 q35_hud_metrics: resb 128
+q35_menu_key:   resq 1
 reserve_align 4096
 q35_sb_buf:     resb 4096
 %include "net/net_state.inc"
@@ -338,11 +354,30 @@ xhci_kbuf_tail:     resd 1
 xhci_kbuf:          resb 64
 xhci_prev_rep:      resb 8
 xhci_mods:          resb 1
-resb 7
+xhci_mouse:         resb 1              ; a HID boot mouse is live
+xhci_mouse_btn:     resb 1              ; buttons now (bit 0 left, 1 right, 2 middle)
+xhci_mouse_press:   resb 1              ; buttons that went down since last read
+xhci_mouse_dx:      resd 1              ; movement and wheel since last read
+xhci_mouse_dy:      resd 1
+xhci_mouse_wheel:   resd 1
+; mouse.inc
+mouse_ready:        resb 1
+mouse_drawn:        resb 1              ; the arrow is on screen at (mouse_x, mouse_y)
+mouse_idle:         resb 1
+mouse_btn:          resb 1              ; buttons as of the last event
+mouse_ev_press:     resb 1              ; last event: buttons that went down
+mouse_ev_prev:      resb 1              ; last event: buttons before it
+wm_mouse_grab:      resb 1              ; the running app got a press and is owed the release
+resb 1
+mouse_ev_wheel:     resd 1              ; last event: wheel steps (+ = away from the user)
+mouse_x:            resd 1              ; pointer, screen pixels
+mouse_y:            resd 1
+mouse_save:         resd 12*19          ; pixels under the arrow
+resb 4
 %ifdef QWEN35_ENGINE
 ; --- Self-Evolving Bare-Metal OS V1 State (HAL + Theme + WM + AppFS + Agent + TinyC) ---
 reserve_align 64
-llm_ops_table:      resq 8
+llm_ops_table:      resq 11               ; LLM_OPS_TABLE_SIZE / 8 (hal/llm_ops.inc)
 llm_info_cur:       resb 128
 os_theme:           resb 96
 wm_last_tick_ms:    resq 1
@@ -364,11 +399,15 @@ ag_tc_found:        resb 1
 ag_one_ch:          resb 1
 agent_effort:       resb 1
 ag_in_think:        resb 1
+ag_stop_req:        resb 1                ; Esc pressed during generation
 ag_coding_shown:    resb 1
 ag_step_http:       resb 1
 agent_http_tools:   resb 1
+agent_http_sampled: resb 1                ; this API request changed the sampler; restore after
+ag_tc_passthru:     resb 1                ; this API request's tool calls go back to the caller
 wm_str_buf:         resb 128
 agent_fam_ptr:      resq 1
+agent_temp_milli:   resd 1                ; sampling temperature x1000 (/temp)
 ag_out_cb:          resq 1
 ag_out_ctx:         resq 1
 ag_tc_open_ptr:     resq 1
@@ -406,7 +445,13 @@ app_tmp_meta:       resb 64
 reserve_align 64
 %include "os/tiny_c_state.inc"
 reserve_align 4096
-chat_log_buf:       resb 16384 * 2
+chat_log_buf:       resb (1<<20) * 2      ; CHAT_LOG_CAP entries (os/wm_split.inc)
+chat_view_off:      resd 1                ; scrollback: 0 = live, nonzero = scrolled
+chat_sb_line:       resd 1                ; scratch for wm_chat_render_view / replay
+chat_sb_col:        resd 1
+chat_sb_saved:      resd 1                ; scratch: anchor captured flag
+chat_log_seq:       resq 1                ; monotonic count of chars pushed to chat_log_buf
+chat_view_anchor:   resq 1                ; seq of first char on top visible scrolled line
 reserve_align 4096
 web_ui_ram_buf:     resb 65536
 reserve_align 4096

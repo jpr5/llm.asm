@@ -24,7 +24,7 @@ default rel
 %include "constants.inc"
 %include "gguf_consts.inc"
 %include "kfd_consts.inc"
-%include "rdna2.inc"
+%include "rdna_target.inc"
 
 extern g_kfd, kfd_init, kfd_alloc, kfd_enqueue, kfd_submit, kfd_wait
 extern kfd_dispatch, kfd_eputs, kfd_eputu, kfd_avail_vram
@@ -88,20 +88,20 @@ rk_start:
 %include "copy_kernel.inc"
 rk_end:
 
-msg_rdna2:   db "[rdna2] ", 0
+msg_rdna2:   db RDNA_TAG, 0
 msg_seq:     db "max_seq ", 0
 msg_wmb:     db " | weights in VRAM MiB ", 0
 msg_kvmb:    db " | KV cache MiB ", 0
 msg_layers:  db " | layers GPU ", 0
-msg_nofit:   db "[rdna2] model does not fit in free VRAM (1 GiB kept free)", 10, 0
-msg_clamp:   db "[rdna2] --gpu-layers capped to what fits in free VRAM (1 GiB kept free)", 10, 0
-msg_free:    db "[rdna2] free VRAM MiB ", 0
+msg_nofit:   db RDNA_TAG, "model does not fit in free VRAM (1 GiB kept free)", 10, 0
+msg_clamp:   db RDNA_TAG, "--gpu-layers capped to what fits in free VRAM (1 GiB kept free)", 10, 0
+msg_free:    db RDNA_TAG, "free VRAM MiB ", 0
 path_used_a: db "/sys/class/drm/renderD", 0
 path_used_b: db "/device/mem_info_vram_used", 0
 msg_cpu:     db " CPU ", 0
-msg_hyq8:    db "[rdna2] CPU layers need Q8_0 weights for now; this model must fit in VRAM", 10, 0
+msg_hyq8:    db RDNA_TAG, "CPU layers need Q8_0 weights for now; this model must fit in VRAM", 10, 0
 msg_nl:      db 10, 0
-msg_timeout: db "[rdna2] GPU step timed out", 10, 0
+msg_timeout: db RDNA_TAG, "GPU step timed out", 10, 0
 align 4
 f_scale128:  dd 0x3DB504F3              ; 1/sqrt(128)
 
@@ -163,125 +163,7 @@ gpu_dma_copy:
     mov     rax, -1
     ret
 
-; valloc(rdi bytes, esi KA flags) -> rax VA, or jumps to the caller's error path via CF
-valloc:
-    call    kfd_alloc
-    test    rax, rax
-    ret
-
-; stage_copy(rdi = dst VA, rsi = staging offset, rdx = bytes; multiple of 1024)
-stage_copy:
-    mov     rax, [m_P]
-    add     rsi, [m_stage]
-    mov     [rax + P_KARG_UPLOAD], rsi
-    mov     [rax + P_KARG_UPLOAD + 8], rdi
-    KD      rdi, copy
-    lea     rsi, [rax + P_KARG_UPLOAD]
-    shr     rdx, 2
-    mov     ecx, 256
-    xor     r8d, r8d
-    call    kfd_dispatch
-    test    rax, rax
-    js      .out
-    mov     edi, 10000
-    jmp     kfd_wait
-.out:
-    ret
-
-; upload_q8(rdi = dst SoA base, rsi = N rows in dst, rdx = first dst row, rcx = gt view)
-; Splits GGUF {f16 d, i8 q[32]} rows into the q region (dst + r*K) and the
-; scale region (dst + N*K + r*K/16), a staging-buffer chunk at a time.
-upload_q8:
-    push    rbx
-    push    rbp
-    push    r12
-    push    r13
-    push    r14
-    push    r15
-    sub     rsp, 40
-    mov     [rsp + 0], rdi                  ; dst
-    mov     [rsp + 8], rsi                  ; N
-    mov     r12, rdx                        ; dst row
-    mov     rbx, rcx                        ; gt
-    mov     r13, [rbx + gt.rows]            ; rows left
-    mov     r14, [rbx + gt.src]             ; src row pointer
-    mov     rax, STAGE_HALF
-    xor     edx, edx
-    div     qword [rbx + gt.cols]
-    and     rax, -16                        ; rows per chunk (16 | rows keeps copies 1 KiB-granular)
-    mov     [rsp + 16], rax
-.chunk:
-    test    r13, r13
-    jz      .done
-    mov     r15, [rsp + 16]
-    cmp     r15, r13
-    cmova   r15, r13                        ; rows this chunk
-    mov     [rsp + 24], r15
-    mov     rdi, [m_stage]                  ; q out
-    lea     rbp, [rdi + STAGE_HALF]         ; d out
-.row:
-    mov     rcx, [rbx + gt.cols]
-    shr     rcx, 5
-    mov     rsi, r14
-.blk:
-    movzx   eax, word [rsi]
-    mov     [rbp], ax
-    add     rbp, 2
-    vmovdqu ymm0, [rsi + 2]
-    vmovdqu [rdi], ymm0
-    add     rdi, 32
-    add     rsi, 34
-    dec     rcx
-    jnz     .blk
-    add     r14, [rbx + gt.src_stride]
-    dec     r15
-    jnz     .row
-    sfence
-    ; q chunk -> dst + row * K
-    mov     rax, [rbx + gt.cols]
-    mov     rdi, r12
-    imul    rdi, rax
-    add     rdi, [rsp + 0]
-    xor     esi, esi
-    mov     rdx, [rsp + 24]
-    imul    rdx, rax
-    call    stage_copy
-    test    rax, rax
-    js      .fail
-    ; d chunk -> dst + N*K + row * K/16
-    mov     rax, [rbx + gt.cols]
-    mov     rdi, [rsp + 8]
-    imul    rdi, rax
-    add     rdi, [rsp + 0]
-    shr     rax, 4
-    mov     rcx, r12
-    imul    rcx, rax
-    add     rdi, rcx
-    mov     esi, STAGE_HALF
-    mov     rdx, [rsp + 24]
-    imul    rdx, rax
-    call    stage_copy
-    test    rax, rax
-    js      .fail
-    mov     rax, [rsp + 24]
-    add     r12, rax
-    sub     r13, rax
-    jmp     .chunk
-.done:
-    xor     eax, eax
-.out:
-    vzeroupper
-    add     rsp, 40
-    pop     r15
-    pop     r14
-    pop     r13
-    pop     r12
-    pop     rbp
-    pop     rbx
-    ret
-.fail:
-    mov     rax, -1
-    jmp     .out
+%include "rdna2_common.inc"
 
 ; mat_ok(rdi = gt) -> ZF set when the view is a matrix the GEMV kernels read:
 ; rank 2, Q8_0 / Q4_K / Q6_K, K-quants with rows % 128 == 0 (copy granularity)
@@ -330,209 +212,6 @@ layer_bytes:
     pop     r12
     pop     rbx
     ret
-
-; upload_mat(rdi = dst base, rsi = N rows in dst, rdx = first dst row, rcx = gt)
-upload_mat:
-    cmp     dword [rcx + gt.type], GGML_Q8_0
-    je      upload_q8
-    jmp     upload_k
-
-; per-region row bytes = K >> shift (region order as in tools/gen_gemv_k.py)
-kq_shifts_q4k: db 1, 4, 6, 0                ; Q, S, D
-kq_shifts_q6k: db 1, 2, 4, 7                ; QL, QH, SC, D
-kq_shifts_q5k: db 1, 3, 4, 6                ; Q, QH, S, D
-kq_shifts_iq4: db 1, 5, 7, 0                ; Q, SC, D
-
-; upload_k(rdi = dst base, rsi = N rows in dst, rdx = first dst row, rcx = gt)
-; Repacks Q4_K / Q6_K rows into the kernel layout in the staging buffer, a
-; chunk of rows (multiple of 128) at a time, then copies every region.
-upload_k:
-    push    rbx
-    push    rbp
-    push    r12
-    push    r13
-    push    r14
-    push    r15
-    sub     rsp, 200
-    mov     [rsp + 0], rdi                  ; dst
-    mov     [rsp + 8], rsi                  ; N
-    mov     r12, rdx                        ; dst row of this chunk
-    mov     rbx, rcx                        ; gt
-    mov     r13, [rbx + gt.rows]            ; rows left
-    mov     r14, [rbx + gt.src]             ; src row
-    mov     rax, [rbx + gt.cols]
-    mov     [rsp + 16], rax                 ; K
-    lea     rax, [kq_shifts_q4k]
-    mov     ecx, 3
-    mov     edx, 144
-    cmp     dword [rbx + gt.type], GGML_Q4_K
-    je      .kind
-    lea     rax, [kq_shifts_iq4]
-    mov     edx, 136
-    cmp     dword [rbx + gt.type], GGML_IQ4_XS
-    je      .kind
-    lea     rax, [kq_shifts_q5k]
-    mov     ecx, 4
-    mov     edx, 176
-    cmp     dword [rbx + gt.type], GGML_Q5_K
-    je      .kind
-    lea     rax, [kq_shifts_q6k]
-    mov     edx, 210
-.kind:
-    mov     r8d, [rbx + gt.type]
-    mov     [rsp + 176], r8                 ; type
-    mov     [rsp + 24], rax                 ; shifts
-    mov     [rsp + 32], rcx                 ; region count
-    mov     [rsp + 168], rdx                ; source block bytes
-    ; dst region bases and the row bytes summed over regions
-    mov     r8, [rsp + 0]
-    mov     r10, [rsp + 8]
-    imul    r10, [rsp + 16]                 ; N*K
-    xor     r11d, r11d                      ; row bytes
-    xor     r9d, r9d
-.base:
-    mov     [rsp + 40 + r9 * 8], r8
-    mov     rax, [rsp + 24]
-    movzx   ecx, byte [rax + r9]
-    mov     rax, r10
-    shr     rax, cl
-    add     r8, rax
-    mov     rax, [rsp + 16]
-    shr     rax, cl
-    add     r11, rax
-    inc     r9
-    cmp     r9, [rsp + 32]
-    jb      .base
-    mov     eax, STAGE_BYTES
-    xor     edx, edx
-    div     r11
-    and     rax, -128
-    jz      .fail                           ; 128 rows must fit in the staging buffer
-    mov     [rsp + 72], rax                 ; rows per chunk
-.chunk:
-    test    r13, r13
-    jz      .done
-    mov     r15, [rsp + 72]
-    cmp     r15, r13
-    cmova   r15, r13
-    mov     [rsp + 80], r15                 ; R
-    ; staging offsets of the regions for R rows
-    xor     r8d, r8d
-    xor     r9d, r9d
-.soff:
-    mov     [rsp + 88 + r9 * 8], r8
-    mov     rax, [rsp + 24]
-    movzx   ecx, byte [rax + r9]
-    mov     rax, r15
-    imul    rax, [rsp + 16]
-    shr     rax, cl
-    add     r8, rax
-    inc     r9
-    cmp     r9, [rsp + 32]
-    jb      .soff
-    ; convert R rows
-    xor     ebp, ebp                        ; row in chunk
-.row:
-    xor     r9d, r9d
-.rptr:                                      ; p[r] = stage + off[r] + i * (K >> sh[r])
-    mov     rax, [rsp + 24]
-    movzx   ecx, byte [rax + r9]
-    mov     rax, [rsp + 16]
-    shr     rax, cl
-    imul    rax, rbp
-    add     rax, [rsp + 88 + r9 * 8]
-    add     rax, [m_stage]
-    mov     [rsp + 120 + r9 * 8], rax
-    inc     r9
-    cmp     r9, [rsp + 32]
-    jb      .rptr
-    mov     [rsp + 152], r14                ; source block
-    mov     rax, [rsp + 16]
-    shr     rax, 8
-    mov     [rsp + 160], rax                ; blocks left
-.blk:
-    mov     rsi, [rsp + 152]
-    mov     rdi, [rsp + 120]
-    mov     rdx, [rsp + 128]
-    mov     rcx, [rsp + 136]
-    cmp     dword [rsp + 176], GGML_IQ4_XS
-    jne     .b4
-    call    kq_repack_iq4xs
-    add     qword [rsp + 120], 128
-    add     qword [rsp + 128], 8
-    add     qword [rsp + 136], 2
-    jmp     .bnext
-.b4:
-    cmp     qword [rsp + 32], 3
-    jne     .b56
-    call    kq_repack_q4k
-    add     qword [rsp + 120], 128
-    add     qword [rsp + 128], 16
-    add     qword [rsp + 136], 4
-    jmp     .bnext
-.b56:
-    cmp     dword [rsp + 176], GGML_Q5_K
-    jne     .b6
-    mov     r8, [rsp + 144]
-    call    kq_repack_q5k
-    add     qword [rsp + 120], 128
-    add     qword [rsp + 128], 32
-    add     qword [rsp + 136], 16
-    add     qword [rsp + 144], 4
-    jmp     .bnext
-.b6:
-    mov     r8, [rsp + 144]
-    call    kq_repack_q6k
-    add     qword [rsp + 120], 128
-    add     qword [rsp + 128], 64
-    add     qword [rsp + 136], 16
-    add     qword [rsp + 144], 2
-.bnext:
-    mov     rax, [rsp + 168]
-    add     [rsp + 152], rax
-    dec     qword [rsp + 160]
-    jnz     .blk
-    add     r14, [rbx + gt.src_stride]
-    inc     rbp
-    cmp     rbp, r15
-    jb      .row
-    sfence
-    ; copy each region chunk to dst_base[r] + row * (K >> sh[r])
-    xor     ebp, ebp
-.copy:
-    mov     rax, [rsp + 24]
-    movzx   ecx, byte [rax + rbp]
-    mov     rax, [rsp + 16]
-    shr     rax, cl
-    mov     rdi, r12
-    imul    rdi, rax
-    add     rdi, [rsp + 40 + rbp * 8]
-    mov     rsi, [rsp + 88 + rbp * 8]
-    mov     rdx, rax
-    imul    rdx, r15
-    call    stage_copy
-    test    rax, rax
-    js      .fail
-    inc     rbp
-    cmp     rbp, [rsp + 32]
-    jb      .copy
-    add     r12, r15
-    sub     r13, r15
-    jmp     .chunk
-.done:
-    xor     eax, eax
-.out:
-    add     rsp, 200
-    pop     r15
-    pop     r14
-    pop     r13
-    pop     r12
-    pop     rbp
-    pop     rbx
-    ret
-.fail:
-    mov     rax, -1
-    jmp     .out
 
 ; up_linear(rdi = linear (LIN_SIZE), rsi = 0-terminated list of gt pointers)
 ; -> rax = 0 | negative. Consecutive tensors of one type share an allocation.
@@ -630,30 +309,6 @@ emb_row:
     mov     edi, [gg_emb + gt.type]
     mov     rcx, [gg_emb + gt.cols]
     jmp     kq_dequant_row
-
-; pk_add(rdi = kd VA, esi = grid, edx = wg, ecx = lds) -> rax = kernarg slot (zeroed)
-pk_add:
-    mov     r8, [m_npk]
-    mov     r9, r8
-    shl     r9, 5
-    lea     r10, [m_pkts]
-    add     r9, r10
-    mov     rax, r8
-    shl     rax, 6
-    add     rax, [m_karg]
-    mov     [r9 + 0], rdi
-    mov     [r9 + 8], rax
-    mov     [r9 + 16], esi
-    mov     [r9 + 20], edx
-    mov     [r9 + 24], rcx
-    inc     r8
-    mov     [m_npk], r8
-    vpxor   xmm0, xmm0, xmm0
-    vmovdqu [rax], xmm0
-    vmovdqu [rax + 16], xmm0
-    vmovdqu [rax + 32], xmm0
-    vmovdqu [rax + 48], xmm0
-    ret
 
 ; pk_linear(rdi = linear, rsi = x, rdx = y, ecx = acc): one GEMV per segment
 pk_linear:
@@ -986,6 +641,14 @@ gpu_model_init:
     mov     ecx, -32
     js      .fail_ecx
     mov     [m_P], rax
+    lea     rdi, [rk_start]                 ; run the kernels from VRAM
+    mov     esi, rk_end - rk_start
+    mov     edx, KA_EXEC
+    call    to_vram
+    mov     ecx, -30
+    test    rax, rax
+    js      .fail_ecx
+    mov     [m_code], rax
     mov     edi, MAX_PKTS * KA_SLOT
     mov     esi, KA_HOST
     call    valloc
@@ -1432,6 +1095,10 @@ gpu_model_init:
     mov     dword [rax + 36], 256
     mov     rax, [m_npk]
     mov     [g_gmod + GMOD_NUM_PKTS], eax
+    call    kargs_to_vram
+    mov     ecx, -33
+    test    rax, rax
+    js      .fail_ecx
 
     ; ---- report
     lea     rdi, [msg_rdna2]
@@ -1602,88 +1269,6 @@ gpu_prefill_batch:
     pop     r15
     pop     r14
     pop     r13
-    pop     r12
-    pop     rbx
-    ret
-
-; ============================================================ CPU layers ===
-; free_vram() -> rax = min(KFD AVAILABLE_MEMORY, VRAM size - device-wide used).
-; The device-wide figure (sysfs mem_info_vram_used) includes other clients
-; such as the desktop compositor, which KFD's own accounting does not.
-free_vram:
-    push    rbx
-    push    r12
-    sub     rsp, 136
-    call    kfd_avail_vram
-    mov     r12, rax
-    test    r12, r12
-    jns     .have_kfd
-    mov     r12, [g_kfd + KFD_VRAM_SIZE]
-.have_kfd:
-    ; path = /sys/class/drm/renderD<minor>/device/mem_info_vram_used
-    lea     rdi, [rsp]
-    lea     rsi, [path_used_a]
-.cpa:
-    lodsb
-    test    al, al
-    jz      .num
-    stosb
-    jmp     .cpa
-.num:
-    mov     eax, [g_kfd + KFD_RENDER_MINOR]
-    lea     rsi, [rsp + 120]
-    mov     byte [rsi], 0
-    mov     ecx, 10
-.dig:
-    xor     edx, edx
-    div     ecx
-    add     dl, '0'
-    dec     rsi
-    mov     [rsi], dl
-    test    eax, eax
-    jnz     .dig
-.cpn:
-    lodsb
-    test    al, al
-    jz      .tail
-    stosb
-    jmp     .cpn
-.tail:
-    lea     rsi, [path_used_b]
-.cpb:
-    lodsb
-    stosb
-    test    al, al
-    jnz     .cpb
-    lea     rdi, [rsp]
-    call    sys_openat_ro
-    test    rax, rax
-    js      .done
-    mov     rbx, rax
-    mov     edi, ebx
-    lea     rsi, [rsp + 64]
-    mov     edx, 40
-    xor     eax, eax                        ; SYS_read
-    syscall
-    push    rax
-    mov     rdi, rbx
-    call    sys_close
-    pop     rax
-    test    rax, rax
-    jle     .done
-    lea     rdi, [rsp + 64]
-    call    parse_u64
-    mov     rcx, [g_kfd + KFD_VRAM_SIZE]
-    sub     rcx, rax
-    jb      .zero
-    cmp     rcx, r12
-    cmovb   r12, rcx
-    jmp     .done
-.zero:
-    xor     r12d, r12d
-.done:
-    mov     rax, r12
-    add     rsp, 136
     pop     r12
     pop     rbx
     ret

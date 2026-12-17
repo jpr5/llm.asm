@@ -307,6 +307,11 @@ def verify_refusals(root, metadata, tensors):
     refused("expected (96, 64)", entries={**tensors, "blk.0.ffn_down.weight": (proj[0][::-1], *proj[1:])})
     refused("missing GGUF tensor", entries={k: v for k, v in tensors.items() if k != "blk.0.attn_k_norm.weight"})
     refused("unexpected GGUF tensor", entries={**tensors, "blk.0.attn_q.bias": norm})
+    for name, value in (("output_norm.weight", math.nan), ("blk.1.attn_k_norm.weight", -math.inf)):
+        dims, kind, wire, split = tensors[name]
+        refused(f"{name}: non-finite F32 weight", entries={
+            **tensors, name: (dims, kind, wire[:-4] + struct.pack("<f", value), split),
+        })
     refused("overlapping GGUF tensor payloads", overlap=True)
     refused("payload extends past end of GGUF", truncate=True)
     dims, kind, wire, split = emb

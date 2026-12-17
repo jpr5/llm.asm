@@ -550,6 +550,7 @@
 
 ; --- Batched prefill ---
 %define TP_CHUNK_BYTES      262144      ; 02-baremetal-os smp.asm: max weight bytes of one pool chunk (L2-resident)
+%define TP_JOB_FN           -2          ; 02-baremetal-os smp.asm: tp_K of a tp_run job (threads.asm keeps its own)
 ; Max tokens per transformer_forward_batch: on Linux 128, so a weight matrix
 ; is streamed from memory once per 128 prompt tokens; the bare-metal kernel
 ; keeps 32 (its memory map)

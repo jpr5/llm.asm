@@ -179,6 +179,9 @@ m1_rm:
     jz .fail
 %if BMB_STEP >= 9
     call m2_run                                 ; its result is m2_ok; the free below follows either way
+%ifdef BMB_ENGINE
+    call bm_engine_run                          ; M3 (gb20x_m3_bmb.inc) when m2_ok
+%endif
 %endif
 
     mov byte [m_step],9
@@ -201,6 +204,9 @@ m1_rm:
 .out:
 %if BMB_STEP >= 9
     call m2_release                             ; arena back once the client is gone
+%ifdef BMB_ENGINE
+    call bm_engine_end                          ; HAL pool likewise, then the network stops
+%endif
 %endif
     pop r13
     pop r12
@@ -473,12 +479,20 @@ m_rpc:
     mov eax,[rx_wire+16+16]
     test eax,eax
     jnz .rpc_err
+%if BMB_STEP >= 9
+    ; m_rpc_anylen (set by the caller for an RPC with no output, M2 step 10
+    ; SET_PAGE_DIRECTORY): rpc_result 0 is the answer. GSP-RM 610.43.02 on a
+    ; GB203 (RTX PRO 4500 Blackwell) replied with the 32-byte RPC header only.
+    cmp byte [m_rpc_anylen],0
+    jne .len_ok
+%endif
     lea eax,[r12+32]
     cmp dword [rx_wire+16+8],eax        ; RPC header + body length
     jb .bad
     lea eax,[r12+48]
     cmp dword [last_event_len],eax      ; actual wire bytes copied by queue_pop
     jb .bad
+.len_ok:
     mov eax,1
     jmp .out
 .not_sent:

@@ -37,7 +37,7 @@ k_sample_candidates:
     S_FMIN_R            R14, R14, R15, CTRL_WAIT(1, 6)
     %assign _s 16
     %rep 5
-        S_SHFL_BFLY     R15, R14, _s, CTRL_WR(0, 1)
+        S_SHFL_BFLY     R15, R14, _s, CTRL_WR(0, 2)
         S_FMIN_R        R14, R14, R15, CTRL_WAIT(1, 6)
         %assign _s (_s >> 1)
     %endrep

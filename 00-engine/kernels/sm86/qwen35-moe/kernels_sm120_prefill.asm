@@ -13,93 +13,9 @@
 %endmacro
 ; ============================================================================
 ; [GHI] SM120-Specific Kernels for qwen35-moe (included under %ifdef SASS_SM120)
-; Placed at the end of kernels.asm so SM86 .rodata is byte-identical and
+; Placed at the end of kernels.asm right after k_gemm_q4k_hmma_sm86 so
 ; existing SM120 kernel offsets do not shift.
 ; ============================================================================
-
-; P3b. k_gemm_q4k_hmma_sm86
-;      Tensor Core HMMA.16816.F32.F16 GEMM for Native GGUF Q4_K (type 12)!
-;      Eliminates the 5x per-token k_gemv_q4k_1w prefill fallback on dense Q4_K.
-;      grid = (M / 64, ceil(B / 64), 1), block = 128, regs = 122 (+2=124 -> 4 CTAs/SM), shmem = 0x4000
-; ============================================================================
-KERNEL k_gemm_q4k_hmma_sm86
-    EMIT_PF_GEMM_64x64_SETUP
-
-    S_SHL_I             R20, R14, 4, CTRL_ALU(6)
-    S_IADD3_I           R20, R20, 16, RZ, CTRL_ALU(6)       ; 16 + half * 16 (Q4_K qs)
-    S_IMAD_WIDE_U32_I   R108, R20, 1, R106, CTRL_ALU(1)     ; g_qs_ptr
-    S_SHF_R_U32_I       R111, R15, 6, CTRL_ALU(1)           ; n_chunks = K / 64
-    S_MOV_I             R110, 0, CTRL_ALU(1)                ; k_chunk = 0
-    S_MOV_I             R114, 0x64006400, CTRL_ALU(1)       ; +1024h2
-    S_MOV_I             R115, 0xe400e400, CTRL_ALU(1)       ; -1024h2
-    S_MOV_I             R116, 0x54005400, CTRL_ALU(1)       ; +64h2
-    S_MOV_I             R117, 0xd400d400, CTRL_ALU(1)       ; -64h2
-    S_MOV_I             R118, F32_MAGIC_B0, CTRL_ALU(1)
-    S_MOV_I             R119, F32_MAGIC_B1, CTRL_ALU(6)
-
-    ; --- Prologue: super-block 0 hdr + chunk 0 qs + X_lo -> Stage 0 ---
-    S_LDG_E_128         R52, R106, 0,  CTRL_WR(1, 1)
-    S_LDG_E_128         R48, R108, 0,  CTRL_WR(0, 1)
-    S_LDG_E_128         R32, R104, 0,  CTRL_WR(4, 1), PRED_P0
-    S_LDG_E_128         R36, R104, 16, CTRL_WR(4, 1), PRED_P0
-    S_LDG_E_128         R40, R104, 32, CTRL_WR(4, 1), PRED_P0
-    S_LDG_E_128         R44, R104, 48, CTRL_WR(4, 2), PRED_P0
-
-    EMIT_PF_Q4K_UNPACK_HDR 2
-    EMIT_PF_Q4K_DEQUANT_16_STORE 0, 1
-    EMIT_PF_PACK_STORE_X16 16
-
-    S_IMAD_WIDE_U32_I   R104, R112, 128, R104, CTRL_WAIT(32, 1)
-    S_BAR_SYNC          CTRL_ALU(6)
-
-.q4g_lp:
-    ; Phase A: Compute Stage 0 (16 HMMAs), prefetch X_hi -> Stage 1 (0x2000)
-    S_LDG_E_128         R32, R104, 0,  CTRL_WR(4, 1), PRED_P0
-    S_LDG_E_128         R36, R104, 16, CTRL_WR(4, 1), PRED_P0
-    S_LDG_E_128         R40, R104, 32, CTRL_WR(4, 1), PRED_P0
-    S_LDG_E_128         R44, R104, 48, CTRL_WR(4, 2), PRED_P0
-
-    EMIT_PF_HMMA_64x64_BK32_DB 0
-    EMIT_PF_Q4K_DEQUANT_16_STORE 1, 0, 0x2000
-    EMIT_PF_PACK_STORE_X16 16, 0x2000
-
-    S_IMAD_WIDE_U32_I   R104, R112, 128, R104, CTRL_WAIT(32, 1)
-    S_BAR_SYNC          CTRL_ALU(6)
-
-    ; Phase B: Compute Stage 1 (16 HMMAs), prefetch next chunk -> Stage 0
-    S_IADD3_I           R110, R110, 1, RZ, CTRL_ALU(6)
-    S_ISETP_U32_R       CMP_LT, P4, R110, R111, CTRL_YLD(13)
-    S_BRA               .q4g_no_pf, PRED_NP4, CTRL_ALU(5)
-
-    S_LOP3_I            R0, R110, 3, LOP3_AND, CTRL_ALU(6)
-    S_ISETP_U32_I       CMP_EQ, P5, R0, 0, CTRL_YLD(13)
-    S_IMAD_WIDE_U32_I   R106, R112, Q4K_BLOCK_BYTES, R106, CTRL_WAIT(WB120(2), 1), PRED_P5
-    S_IMAD_WIDE_U32_I   R108, R112, 48, R108, CTRL_ALU(1), PRED_P5
-    S_IMAD_WIDE_U32_I   R108, R112, 32, R108, CTRL_ALU(6), PRED_NP5
-
-    S_LDG_E_128         R52, R106, 0,  CTRL_WR(1, 1), PRED_P5
-    S_LDG_E_128         R48, R108, 0,  CTRL_WR(0, 1)
-    S_LDG_E_128         R32, R104, 0,  CTRL_WR(4, 1), PRED_P0
-    S_LDG_E_128         R36, R104, 16, CTRL_WR(4, 1), PRED_P0
-    S_LDG_E_128         R40, R104, 32, CTRL_WR(4, 1), PRED_P0
-    S_LDG_E_128         R44, R104, 48, CTRL_WR(4, 2), PRED_P0
-
-.q4g_no_pf:
-    EMIT_PF_HMMA_64x64_BK32_DB 0x2000
-    S_BRA               .q4g_ep, PRED_NP4, CTRL_ALU(5)
-
-    S_BRA               .q4g_same_sb, PRED_NP5, CTRL_ALU(5)
-    EMIT_PF_Q4K_UNPACK_HDR 2
-.q4g_same_sb:
-    EMIT_PF_Q4K_DEQUANT_16_STORE 0, 1
-    EMIT_PF_PACK_STORE_X16 16
-
-    S_IMAD_WIDE_U32_I   R104, R112, 128, R104, CTRL_WAIT(32, 1)
-    S_BAR_SYNC          CTRL_ALU(6)
-    S_BRA               .q4g_lp, PRED_PT, CTRL_ALU(5)
-
-.q4g_ep:
-    EMIT_PF_GEMM_64x64_EPILOGUE q4g
 
 ; ============================================================================
 ; 4-col/warp DeltaNet prefill: 2x CTAs on 170 SMs (256 on 35B, 128 on 0.8B)
@@ -386,6 +302,56 @@ KERNEL k_swiglu_batch_f32
     S_MOV_I             R25, 0, CTRL_ALU(1)                 ; b_iter = 0..7
     S_MOV_I             R50, 1, CTRL_ALU(6)
 
+%ifdef PP_SPLIT_BURST
+    ; The native K-quant launches use exactly two splits. For complete
+    ; tiles, overlap four pairs of partial reads with residual loads.
+    ; Keep the scalar loop for tails, sigmoid and other split counts.
+    S_ISETP_U32_I       CMP_NE, P1, R38, 1, CTRL_YLD(13)
+    S_BRA               .%1_sk_lp, PRED_P1, CTRL_ALU(5)
+    S_BRA               .%1_sk_lp, PRED_P4, CTRL_ALU(5)
+    S_IADD3_I           R26, R22, 64, RZ, CTRL_ALU(6)
+    S_ISETP_U32_R       CMP_GT, P1, R26, R18, CTRL_YLD(13)
+    S_BRA               .%1_sk_lp, PRED_P1, CTRL_ALU(5)
+    S_IADD3_R           R26, R22, R20, RZ, CTRL_ALU(6)
+    S_IMAD_R            R30, R26, R16, RZ, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R28, R30, 4, R12, CTRL_ALU(6)
+
+.%1_sk_four:
+    S_NOP               CTRL_WAIT(4, 1)                    ; previous stores
+%assign _i 0
+%rep 4
+    S_LDG_E_128_STRONG_GPU (R52+4*_i), R46, (2048*_i), CTRL_WR(0, 1)
+    S_LDG_E_128_STRONG_GPU (R68+4*_i), R46, (16384+2048*_i), CTRL_WR(0, 1)
+%if _i > 0
+    S_IMAD_WIDE_U32_I   (R28+2*_i), R16, (32*_i), R28, CTRL_ALU(6)
+%endif
+    S_LDG_E_128         (R84+4*_i), (R28+2*_i), 0, CTRL_WR(1, 1), PRED_P5
+%assign _i _i + 1
+%endrep
+    S_NOP               CTRL_WAIT(3, 1)
+%assign _i 0
+%rep 16
+    S_FADD_R            (R52+_i), (R52+_i), (R68+_i), CTRL_ALU(1)
+%assign _i _i + 1
+%endrep
+%assign _i 0
+%rep 16
+    S_FADD_R            (R52+_i), (R52+_i), (R84+_i), CTRL_ALU(1), PRED_P5
+%assign _i _i + 1
+%endrep
+    S_IADD3_I           R25, R25, 4, RZ, CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_LT, P1, R25, 8, CTRL_YLD(13)
+%assign _i 0
+%rep 4
+    S_STG_E_128         (R28+2*_i), 0, (R52+4*_i), CTRL_RD(2, 1)
+%assign _i _i + 1
+%endrep
+    S_IMAD_WIDE_U32_I   R46, R50, 8192, R46, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R28, R16, 128, R28, CTRL_WAIT(4, 6)
+    S_BRA               .%1_sk_four, PRED_P1, CTRL_ALU(5)
+    S_BRA               .%1_sk_done, PRED_PT, CTRL_ALU(5)
+%endif
+
 .%1_sk_lp:
     S_IADD3_R           R26, R22, R20, RZ, CTRL_ALU(6)      ; b_glob
     S_ISETP_U32_R       CMP_LT, P0, R26, R18, CTRL_YLD(13)
@@ -470,7 +436,7 @@ KERNEL k_gemm_q4k_hmma_sk
     S_LDG_E_128         R44, R104, 48, CTRL_WR(4, 2), PRED_P0
 
     EMIT_PF_Q4K_UNPACK_HDR 2
-    EMIT_PF_Q4K_DEQUANT_16_STORE 0, 1
+    EMIT_PF_Q4K_DEQUANT_16_STORE 0, 1, 0, Q4K_STREAM
     EMIT_PF_PACK_STORE_X16 16
 
     S_IMAD_WIDE_U32_I   R104, R112, 128, R104, CTRL_WAIT(32, 1)
@@ -483,24 +449,30 @@ KERNEL k_gemm_q4k_hmma_sk
     S_LDG_E_128         R44, R104, 48, CTRL_WR(4, 2), PRED_P0
 
     EMIT_PF_HMMA_64x64_BK32_DB 0
-    EMIT_PF_Q4K_DEQUANT_16_STORE 1, 0, 0x2000
+    EMIT_PF_Q4K_DEQUANT_16_STORE 1, 0, 0x2000, Q4K_STREAM
     EMIT_PF_PACK_STORE_X16 16, 0x2000
 
     S_IMAD_WIDE_U32_I   R104, R112, 128, R104, CTRL_WAIT(32, 1)
     S_BAR_SYNC          CTRL_ALU(6)
 
+%if !Q4K_STREAM
     S_IADD3_I           R110, R110, 1, RZ, CTRL_ALU(6)
     S_ISETP_U32_R       CMP_LT, P4, R110, R111, CTRL_YLD(13)
+%endif
     S_BRA               .q4sk_no_pf, PRED_NP4, CTRL_ALU(5)
 
+%if !Q4K_STREAM
     S_LOP3_I            R0, R110, 3, LOP3_AND, CTRL_ALU(6)
     S_ISETP_U32_I       CMP_EQ, P5, R0, 0, CTRL_YLD(13)
     S_IMAD_WIDE_U32_I   R106, R112, Q4K_BLOCK_BYTES, R106, CTRL_WAIT(WB120(2), 1), PRED_P5
     S_IMAD_WIDE_U32_I   R108, R112, 48, R108, CTRL_ALU(1), PRED_P5
     S_IMAD_WIDE_U32_I   R108, R112, 32, R108, CTRL_ALU(6), PRED_NP5
 
+%endif
     S_LDG_E_128         R52, R106, 0,  CTRL_WR(1, 1), PRED_P5
+%if !Q4K_STREAM
     S_LDG_E_128         R48, R108, 0,  CTRL_WR(0, 1)
+%endif
     S_LDG_E_128         R32, R104, 0,  CTRL_WR(4, 1), PRED_P0
     S_LDG_E_128         R36, R104, 16, CTRL_WR(4, 1), PRED_P0
     S_LDG_E_128         R40, R104, 32, CTRL_WR(4, 1), PRED_P0
@@ -513,7 +485,7 @@ KERNEL k_gemm_q4k_hmma_sk
     S_BRA               .q4sk_same_sb, PRED_NP5, CTRL_ALU(5)
     EMIT_PF_Q4K_UNPACK_HDR 2
 .q4sk_same_sb:
-    EMIT_PF_Q4K_DEQUANT_16_STORE 0, 1
+    EMIT_PF_Q4K_DEQUANT_16_STORE 0, 1, 0, Q4K_STREAM
     EMIT_PF_PACK_STORE_X16 16
 
     S_IMAD_WIDE_U32_I   R104, R112, 128, R104, CTRL_WAIT(32, 1)
@@ -527,7 +499,9 @@ KERNEL k_gemm_q4k_hmma_sk
 KERNEL k_gemm_q5k_hmma_sk
     EMIT_PF_GEMM_64x64_SETUP_SK Q5K_BLOCK_BYTES, 8
 
+%if !PF_Q5K_PACKED
     S_ISETP_U32_I       CMP_NE, P6, R14, 0, CTRL_ALU(1)
+%endif
     S_SHL_I             R20, R14, 4, CTRL_ALU(6)
     S_IADD3_I           R20, R20, 48, RZ, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R108, R20, 1, R106, CTRL_ALU(1)
@@ -535,12 +509,20 @@ KERNEL k_gemm_q5k_hmma_sk
     S_MOV_I             R110, 0, CTRL_ALU(1)
     S_MOV_I             R114, 0x64006400, CTRL_ALU(1)
     S_MOV_I             R115, 0xe400e400, CTRL_ALU(1)
+%if PF_Q5K_PACKED
+    S_MOV_I             R116, 0x54545454, CTRL_ALU(1)
+%else
     S_MOV_I             R116, 0x54005400, CTRL_ALU(1)
+%endif
     S_MOV_I             R117, 0xd400d400, CTRL_ALU(1)
     S_MOV_I             R118, F32_MAGIC_B0, CTRL_ALU(1)
     S_MOV_I             R119, F32_MAGIC_B1, CTRL_ALU(6)
 
+%if PF_Q5K_PACKED
+    EMIT_PF_Q5K_PREFETCH
+%else
     S_LDG_E_128         R52, R106, 0,  CTRL_WR(1, 1)
+%endif
     S_LDG_E_128         R48, R108, 0,  CTRL_WR(0, 1)
     S_LDG_E_128         R32, R104, 0,  CTRL_WR(4, 1), PRED_P0
     S_LDG_E_128         R36, R104, 16, CTRL_WR(4, 1), PRED_P0
@@ -548,9 +530,11 @@ KERNEL k_gemm_q5k_hmma_sk
     S_LDG_E_128         R44, R104, 48, CTRL_WR(4, 2), PRED_P0
 
     EMIT_PF_Q4K_UNPACK_HDR 2
+%if !PF_Q5K_PACKED
     S_LDG_E_128         R52, R106, 16, CTRL_WR(1, 1), PRED_NP6
     S_LDG_E_128         R52, R106, 32, CTRL_WR(1, 1), PRED_P6
-    EMIT_PF_Q5K_DEQUANT_16_STORE 0, 3
+%endif
+    EMIT_PF_Q5K_DEQUANT_16_STORE 0, 3, 0, PF_Q5K_PACKED
     EMIT_PF_PACK_STORE_X16 16
 
     S_IMAD_WIDE_U32_I   R104, R112, 128, R104, CTRL_WAIT(32, 1)
@@ -563,23 +547,36 @@ KERNEL k_gemm_q5k_hmma_sk
     S_LDG_E_128         R44, R104, 48, CTRL_WR(4, 2), PRED_P0
 
     EMIT_PF_HMMA_64x64_BK32_DB 0
+%if PF_Q5K_PACKED
+    EMIT_PF_Q5K_HIGH_STAGE
+%else
     EMIT_PF_Q5K_DEQUANT_16_STORE 1, 0, 0x2000
+%endif
     EMIT_PF_PACK_STORE_X16 16, 0x2000
 
     S_IMAD_WIDE_U32_I   R104, R112, 128, R104, CTRL_WAIT(32, 1)
     S_BAR_SYNC          CTRL_ALU(6)
 
+%if !PF_Q5K_PACKED
     S_IADD3_I           R110, R110, 1, RZ, CTRL_ALU(6)
     S_ISETP_U32_R       CMP_LT, P4, R110, R111, CTRL_YLD(13)
+%endif
     S_BRA               .q5sk_no_pf, PRED_NP4, CTRL_ALU(5)
 
+%if !PF_Q5K_PACKED
     S_LOP3_I            R0, R110, 3, LOP3_AND, CTRL_ALU(6)
     S_ISETP_U32_I       CMP_EQ, P5, R0, 0, CTRL_YLD(13)
+%endif
+
     S_IMAD_WIDE_U32_I   R106, R112, Q5K_BLOCK_BYTES, R106, CTRL_ALU(1), PRED_P5
     S_IMAD_WIDE_U32_I   R108, R112, 80, R108, CTRL_ALU(1), PRED_P5
     S_IMAD_WIDE_U32_I   R108, R112, 32, R108, CTRL_ALU(6), PRED_NP5
 
+%if PF_Q5K_PACKED
+    EMIT_PF_Q5K_PREFETCH PRED_P5
+%else
     S_LDG_E_128         R52, R106, 0,  CTRL_WR(1, 1), PRED_P5
+%endif
     S_LDG_E_128         R48, R108, 0,  CTRL_WR(0, 1)
     S_LDG_E_128         R32, R104, 0,  CTRL_WR(4, 1), PRED_P0
     S_LDG_E_128         R36, R104, 16, CTRL_WR(4, 1), PRED_P0
@@ -592,10 +589,12 @@ KERNEL k_gemm_q5k_hmma_sk
 
     S_BRA               .q5sk_same_sb, PRED_NP5, CTRL_ALU(5)
     EMIT_PF_Q4K_UNPACK_HDR 2
+%if !PF_Q5K_PACKED
     S_LDG_E_128         R52, R106, 16, CTRL_WR(1, 1), PRED_NP6
     S_LDG_E_128         R52, R106, 32, CTRL_WR(1, 1), PRED_P6
+%endif
 .q5sk_same_sb:
-    EMIT_PF_Q5K_DEQUANT_16_STORE 0, 3
+    EMIT_PF_Q5K_DEQUANT_16_STORE 0, 3, 0, PF_Q5K_PACKED
     EMIT_PF_PACK_STORE_X16 16
 
     S_IMAD_WIDE_U32_I   R104, R112, 128, R104, CTRL_WAIT(32, 1)
@@ -1964,11 +1963,13 @@ KERNEL k_delta_gates_log_precompute
 
 ; ============================================================================
 ; k_delta_chunk_prep: one CTA per (head h, chunk c) builds the chunk record.
-; grid = (Hv, T / 32, 1), block = 128, regs = 96 (max R95), shmem = 0xAB00
+; grid = (Hv, nC, 1), block = 128, regs = 96 (max R95), shmem = 0xAB00
 ; c0[0x160] u64 sq_va ([T, Hk*128] f32, L2-normalized), 0x168 u64 sk_va,
 ; 0x170 u64 sv_va ([T, v_stride] f32), 0x178 u64 lg_va ([T, Hv] log2 g),
 ; 0x180 u64 beta_va ([T, Hv] beta_sig), 0x188 u64 rec_va, 0x190 u32 Hk (pow2),
-; 0x194 u32 Hv, 0x198 u32 v_stride, 0x19c u32 nC (T / 32)
+; 0x194 u32 Hv, 0x198 u32 v_stride, 0x19c u32 nC (WY records, excluding any C2 suffix)
+; WY_MASK_TAIL: 0x1a0 u32 T. Missing rows have Q = K = V = beta = log2 g = 0,
+; so cum_31 ends at the last real token and the extra rows add nothing to S.
 ; SMEM: Ks [32][132] f32 at 0 (V, then W staging), Qs [32][132] at 0x4200
 ; (Q_dec staging), A [32][36] at 0x8400, M [32][36] at 0x9600 (permuted
 ; columns), per-token lg, beta, cum, 2^cum, beta*2^cum, 2^(cum_31-cum) at 0xA800.
@@ -2017,6 +2018,26 @@ KERNEL k_delta_gates_log_precompute
 %endrep
 %endmacro
 
+%ifdef WY_MASK_TAIL
+%define DWY_ROW PRED_P4
+%define DWY_GATE PRED_P5
+%define DWY_EVEN PRED_P1
+%define DWY_ODD PRED_P2
+
+; R16..R19 feed the shared stores for rows that skipped LDG.
+%macro DWY_ZERO_STRIPE 0
+    S_MOV_I             R16, 0, CTRL_ALU(1)
+    S_MOV_I             R17, 0, CTRL_ALU(1)
+    S_MOV_I             R18, 0, CTRL_ALU(1)
+    S_MOV_I             R19, 0, CTRL_ALU(6)
+%endmacro
+%else
+%define DWY_ROW PRED_PT
+%define DWY_GATE PRED_P0
+%define DWY_EVEN PRED_PT
+%define DWY_ODD PRED_PT
+%endif
+
 KERNEL k_delta_chunk_prep
     S_CCTL_IVALL
     S_S2R               R0, SR_TID_X,   CTRL_WR(0, 1)
@@ -2036,8 +2057,19 @@ KERNEL k_delta_chunk_prep
     S_IADD3_I           R18, R16, -1, RZ, CTRL_WAIT(7, 6)   ; Hk - 1 (S2R bars 0..2)
     S_LOP3_R            R18, R1, R18, LOP3_AND, CTRL_ALU(6) ; kh = h & (Hk - 1)
     S_SHL_I             R19, R2, 5, CTRL_ALU(6)             ; t0 = c * 32
+%ifdef WY_MASK_TAIL
+    S_MOV_C0            R30, 0x1a0, CTRL_ALU(6)
+    S_ISUB_R            R30, R30, R19, CTRL_ALU(6)
+    S_IMIN_S32_I        R30, R30, 32, CTRL_ALU(6)          ; rows in this chunk
+    S_ISETP_U32_R       CMP_LT, P5, R0, R30, CTRL_ALU(1)
+%endif
     S_SHL_I             R20, R16, 7, CTRL_ALU(6)            ; keywidth = Hk * 128
     S_SHF_R_U32_I       R21, R0, 2, CTRL_ALU(6)             ; r = tid / 4
+%ifdef WY_MASK_TAIL
+    S_ISETP_U32_R       CMP_LT, P4, R21, R30, CTRL_ALU(1)  ; tid / 4 owns the same row for Q, K and V
+    S_MOV_I             R30, 0, CTRL_ALU(1)
+    S_MOV_I             R31, 0, CTRL_ALU(1)
+%endif
     S_LOP3_I            R22, R0, 3, LOP3_AND, CTRL_ALU(6)   ; q = tid % 4
     S_IADD3_R           R23, R19, R21, RZ, CTRL_ALU(6)      ; t0 + r
     S_SHL_I             R24, R22, 5, CTRL_ALU(6)            ; q * 32
@@ -2054,34 +2086,43 @@ KERNEL k_delta_chunk_prep
 
 %assign _k 0
 %rep 8
-    S_LDG_E_128 (R32 + 4*_k), R24, (16*_k), CTRL_WR(0, 1)
+    S_LDG_E_128 (R32 + 4*_k), R24, (16*_k), CTRL_WR(0, 1), DWY_ROW
 %assign _k _k + 1
 %endrep
 %assign _k 0
 %rep 8
-    S_LDG_E_128 (R64 + 4*_k), R26, (16*_k), CTRL_WR(0, 1)
+    S_LDG_E_128 (R64 + 4*_k), R26, (16*_k), CTRL_WR(0, 1), DWY_ROW
 %assign _k _k + 1
 %endrep
-    S_LDG_E  R30, R12, 0, CTRL_WR(1, 1), PRED_P0 ; lg[t0 + tid]
-    S_LDG_E  R31, R14, 0, CTRL_WR(1, 2), PRED_P0 ; beta[t0 + tid]
+    S_LDG_E  R30, R12, 0, CTRL_WR(1, 1), DWY_GATE ; lg[t0 + tid]
+    S_LDG_E  R31, R14, 0, CTRL_WR(1, 2), DWY_GATE ; beta[t0 + tid]
 
     S_SHL_I             R3, R0, 2, CTRL_ALU(1)              ; tid * 4
     S_IMAD_I            R29, R21, 528, RZ, CTRL_ALU(6)      ; r * 528
     S_IMAD_I            R29, R22, 128, R29, CTRL_ALU(6)     ; Ks/Qs store: r*528 + q*128
     S_STS               R3, DWY_LGS, R30, CTRL_RD_WAIT(RB120(2), 2, 1), PRED_P0
     S_STS               R3, DWY_BES, R31, CTRL_RD(RB120(2), 1), PRED_P0
+%ifdef WY_MASK_TAIL
+    DWY_ZERO_STRIPE
+%endif
 %assign _k 0
 %rep 8
 %if _k == 0
-    S_STS_128           R29, (DWY_KS + 16*_k), (R32 + 4*_k), CTRL_RD_WAIT(RB120(2), 1, 1)
+    S_STS_128           R29, (DWY_KS + 16*_k), (R32 + 4*_k), CTRL_RD_WAIT(RB120(2), 1, 1), DWY_ROW
 %else
-    S_STS_128           R29, (DWY_KS + 16*_k), (R32 + 4*_k), CTRL_RD(RB120(2), 1)
+    S_STS_128           R29, (DWY_KS + 16*_k), (R32 + 4*_k), CTRL_RD(RB120(2), 1), DWY_ROW
+%endif
+%ifdef WY_MASK_TAIL
+    S_STS_128           R29, (DWY_KS + 16*_k), R16, CTRL_RD(RB120(2), 1), PRED_NP4
 %endif
 %assign _k _k + 1
 %endrep
 %assign _k 0
 %rep 8
-    S_STS_128           R29, (DWY_QS + 16*_k), (R64 + 4*_k), CTRL_RD(RB120(2), 1)
+    S_STS_128           R29, (DWY_QS + 16*_k), (R64 + 4*_k), CTRL_RD(RB120(2), 1), DWY_ROW
+%ifdef WY_MASK_TAIL
+    S_STS_128           R29, (DWY_QS + 16*_k), R16, CTRL_RD(RB120(2), 1), PRED_NP4
+%endif
 %assign _k _k + 1
 %endrep
     S_BAR_SYNC          CTRL_WAIT(WB120(4), 6)
@@ -2347,20 +2388,26 @@ KERNEL k_delta_chunk_prep
 %assign _k 0
 %rep 8
 %if _k == 0
-    S_LDG_E_128 (R64 + 4*_k), R14, (16*_k), CTRL_WR_WAIT(0, 4, 1)
+    S_LDG_E_128 (R64 + 4*_k), R14, (16*_k), CTRL_WR_WAIT(0, 4, 1), DWY_ROW
 %else
-    S_LDG_E_128 (R64 + 4*_k), R14, (16*_k), CTRL_WR(0, 1)
+    S_LDG_E_128 (R64 + 4*_k), R14, (16*_k), CTRL_WR(0, 1), DWY_ROW
 %endif
 %assign _k _k + 1
 %endrep
     S_IMAD_I            R5, R10, 528, RZ, CTRL_ALU(6)
     S_IMAD_I            R5, R11, 128, R5, CTRL_ALU(6)       ; r*528 + q*128
+%ifdef WY_MASK_TAIL
+    DWY_ZERO_STRIPE
+%endif
 %assign _k 0
 %rep 8
 %if _k == 0
-    S_STS_128           R5, (DWY_KS + 16*_k), (R64 + 4*_k), CTRL_RD_WAIT(RB120(2), 1, 1)
+    S_STS_128           R5, (DWY_KS + 16*_k), (R64 + 4*_k), CTRL_RD_WAIT(RB120(2), 1, 1), DWY_ROW
 %else
-    S_STS_128           R5, (DWY_KS + 16*_k), (R64 + 4*_k), CTRL_RD(RB120(2), 1)
+    S_STS_128           R5, (DWY_KS + 16*_k), (R64 + 4*_k), CTRL_RD(RB120(2), 1), DWY_ROW
+%endif
+%ifdef WY_MASK_TAIL
+    S_STS_128           R5, (DWY_KS + 16*_k), R16, CTRL_RD(RB120(2), 1), PRED_NP4
 %endif
 %assign _k _k + 1
 %endrep
@@ -2482,6 +2529,9 @@ KERNEL k_delta_chunk_prep
     S_F32_TO_F16_PACK   (R20 + _e), (R64 + 8*_k + 2*_e + 1), (R64 + 8*_k + 2*_e), CTRL_ALU(1)
 %assign _e _e + 1
 %endrep
+%ifdef WY_MASK_TAIL
+    S_NOP               CTRL_ALU(2)                     ; finish FP16 packing before the vector store
+%endif
     S_STG_E_128         R14, (2048*_k), R16, CTRL_RD(2, 1)
     S_STG_E_128         R14, (DWY_OFF_Q + 2048*_k), R20, CTRL_RD(2, 1)
     S_NOP               CTRL_WAIT(4, 1)                     ; R16..R23 read before the next pack
@@ -2493,13 +2543,16 @@ KERNEL k_delta_chunk_prep
     S_F32_TO_F16_PACK   (R16 + _e), (R24 + 2*_e + 1), (R24 + 2*_e), CTRL_ALU(1)
 %assign _e _e + 1
 %endrep
+%ifdef WY_MASK_TAIL
+    S_NOP               CTRL_ALU(4)                     ; finish FP16 packing before the vector store
+%endif
     S_STG_E_128         R10, 0, R16, CTRL_RD(2, 2)
     FINISH
 
 ; ============================================================================
 ; k_delta_chunk_state: one CTA per (head h, 16 value columns vb), S^T[16 v][128 k]
 ; held as HMMA C fragments (warp w owns k = 32w .. 32w+31, n-tile n = 8 keys),
-; carried through the T / 32 chunk records in order:
+; carried through the nC chunk records in order:
 ;   P1_w = S^T_w W^T_w, P2_w = S^T_w Q_dec^T_w        (S^T rounded to FP16)
 ;   V_new^T = U^T - sum_w P1_w,  O^T = sum_w P2_w + V_new^T M^T,  out = O / sqrt(128)
 ;   S^T_w = gtot * S^T_w + V_new^T K_end_w             (FP32 accumulate)
@@ -2508,6 +2561,7 @@ KERNEL k_delta_chunk_prep
 ; grid = (Hv, 8, 1), block = 128, regs = 120 (max R119), shmem = 0x8000
 ; c0[0x160] u64 rec_va, 0x168 u64 state_va ([Hv][128 v][128 k] f32),
 ; 0x170 u64 out_va ([T, valuewidth] f32), 0x178 u32 valuewidth, 0x17c u32 nC
+; WY_MASK_TAIL: 0x180 u32 T
 ; Registers: R16..R31 S, R32..R39 S^T / V_new^T A fragments, R40..R55 W then
 ; K_end B fragments, R56..R71 Q_dec B fragments, R72..R79 U^T, R80..R83 M,
 ; R84 gtot, R88..R103 P1, R104..R119 P2. HMMA operand reads set read barrier 4.
@@ -2556,6 +2610,10 @@ KERNEL k_delta_chunk_state
     S_IMAD_WIDE_U32_I   R72, R47, 4, R34, CTRL_ALU(6)       ; state row g, keys 32w + 2tq
     S_IMAD_I            R47, R40, 8, RZ, CTRL_ALU(6)
     S_IMAD_I            R47, R43, 2, R47, CTRL_ALU(6)       ; token 8w + 2tq
+%ifdef WY_MASK_TAIL
+    S_MOV_C0            R87, 0x180, CTRL_ALU(6)
+    S_ISUB_R            R87, R87, R47, CTRL_ALU(1)         ; T - first token of this lane
+%endif
     S_IMAD_R            R47, R47, R85, R48, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R14, R47, 4, R36, CTRL_ALU(6)       ; pO
     S_SHL_I             R2, R41, 4, CTRL_ALU(6)             ; sL = lane*16
@@ -2731,6 +2789,11 @@ KERNEL k_delta_chunk_state
     S_IMAD_WIDE_U32_I   R10, R86, DWY_REC, R10, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R12, R86, DWY_REC, R12, CTRL_ALU(1)
     S_IADD3_I           R3, R3, -1, RZ, CTRL_ALU(6)
+%ifdef WY_MASK_TAIL
+    S_ISETP_S32_I       CMP_GT, P1, R87, 0, CTRL_ALU(1)
+    S_ISETP_S32_I       CMP_GT, P2, R87, 1, CTRL_ALU(1)
+    S_IADD3_I           R87, R87, -32, RZ, CTRL_ALU(1)
+%endif
     S_ISETP_U32_I       CMP_NE, P0, R3, 0, CTRL_YLD(13)     ; P0: another chunk
 %assign _n 0
 %rep 4
@@ -2751,10 +2814,10 @@ KERNEL k_delta_chunk_state
     S_FMUL_I            R97, R97, F32_INV_SQRT128, CTRL_ALU(1)
     S_FMUL_I            R98, R98, F32_INV_SQRT128, CTRL_ALU(1)
     S_FMUL_I            R99, R99, F32_INV_SQRT128, CTRL_ALU(4)
-    S_STG_E             R14,  0,  R96, CTRL_RD(3, 1)        ; (token 8w + 2tq,     value g)
-    S_STG_E             R100, 0,  R97, CTRL_RD(3, 1)        ; (token 8w + 2tq + 1, value g)
-    S_STG_E             R14,  32, R98, CTRL_RD(3, 1)        ; value g + 8
-    S_STG_E             R100, 32, R99, CTRL_RD(3, 1)
+    S_STG_E             R14,  0,  R96, CTRL_RD(3, 1), DWY_EVEN ; (token 8w + 2tq,     value g)
+    S_STG_E             R100, 0,  R97, CTRL_RD(3, 1), DWY_ODD  ; (token 8w + 2tq + 1, value g)
+    S_STG_E             R14,  32, R98, CTRL_RD(3, 1), DWY_EVEN ; value g + 8
+    S_STG_E             R100, 32, R99, CTRL_RD(3, 1), DWY_ODD
     S_IMAD_WIDE_U32_I   R14, R85, 128, R14, CTRL_WAIT(8, 1) ; next 32 tokens (stores read pO)
     S_NOP               CTRL_YLD(12)                        ; S HMMAs done before the next pack
     S_BRA               .dwy_chunk, PRED_P0, CTRL_ALU(5)
@@ -5734,6 +5797,12 @@ KERNEL k_flash256_half_4w
     S_SHF_R_U32_I 192, R0, 5, CTRL_WAIT(15, 1) ; warp
     S_MOV_R 203, R0, CTRL_ALU(1)       ; tid
     S_LOP3_I R0, R0, 31, LOP3_AND, CTRL_ALU(1)  ; lane
+%ifdef PP_FLASH_ORDER
+    ; Reverse grid Y so low CTA IDs sweep the longest causal prefixes first.
+    S_IADD3_I R8, 200, -1, RZ, CTRL_ALU(6)
+    S_SHF_R_U32_I R8, R8, 6, CTRL_ALU(6)       ; ceil(B / 64) - 1
+    S_ISUB_R R2, R8, R2, CTRL_ALU(6)
+%endif
     S_IMAD_I 201, R2, 64, RZ, CTRL_ALU(2)      ; CTA's first query
     S_IMAD_I R2, R2, 4, 192, CTRL_ALU(4)       ; this warp's 16-query tile
     S_SHF_R_U32_I R4, R0, 2, CTRL_ALU(1)

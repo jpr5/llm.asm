@@ -1,18 +1,41 @@
-// kd: name=gemv_q8 karg=44 lds=0 vgprs=96 rsrc2=RSRC2_KARG_TGIDX
+// kd: name=gemv_q8 karg=48 lds=128 vgprs=96 rsrc2=RSRC2_KARG_TGIDX
 // Reference for gemv_q8_kernel.inc; assembled by verify_isa.sh with llvm-mc.
 // y[r] = (acc ? y[r] : 0) + sum_k W[r][k] * x[k], W in Q8_0-SoA (q bytes, then f16 scales); one wave = 4 rows
+// over K / S, S = 1 << ksplit (+0x2c) waves of a group share 4 rows and add up in LDS (grid N * 8 * S).
+// Constraints: ksplit <= 3 (S in {1,2,4,8}), pass 128 B LDS when ksplit > 0, and K / S must be a positive
+// multiple of 1024; the K = 512 half-wave path (karg+0x20 == 0) requires ksplit = 0.
+// acc (+0x28): 0 = overwrite, 1 = accumulate into y, >1 = fused SwiGLU (acc = N_out, W has 2*N_out rows: gate then up).
   s_load_dwordx8 s[4:11], s[0:1], 0x0
   s_load_dwordx2 s[12:13], s[0:1], 0x20
   s_load_dword s39, s[0:1], 0x28
+  s_load_dword s40, s[0:1], 0x2c
   v_lshrrev_b32 v1, 5, v0
-  v_readfirstlane_b32 s14, v1
+  v_readfirstlane_b32 s44, v1
   v_and_b32 v1, 31, v0
-  s_lshl_b32 s15, s2, 5
-  s_lshl_b32 s14, s14, 2
+  s_waitcnt lgkmcnt(0)
+  s_lshl_b32 s41, 1, s40
+  s_sub_u32 s41, s41, 1
+  s_and_b32 s41, s44, s41
+  s_lshr_b32 s42, s44, s40
+  s_sub_u32 s15, 5, s40
+  s_lshl_b32 s15, s2, s15
+  s_lshl_b32 s14, s42, 2
   s_add_u32 s14, s15, s14
+  s_cmp_gt_u32 s39, 1
+  s_cbranch_scc0 .Lnosg0
+  s_lshr_b32 s14, s14, 1
+.Lnosg0:
+  s_lshr_b32 s12, s12, s40
+  s_mul_i32 s43, s41, s12
   v_lshlrev_b32 v2, 5, v1
   v_lshlrev_b32 v3, 7, v1
   v_lshlrev_b32 v4, 1, v1
+  s_lshl_b32 s45, s43, 10
+  v_add_nc_u32 v2, s45, v2
+  s_lshl_b32 s45, s43, 12
+  v_add_nc_u32 v3, s45, v3
+  s_lshl_b32 s45, s43, 6
+  v_add_nc_u32 v4, s45, v4
   v_mov_b32 v88, 0
   v_mov_b32 v89, 0
   v_mov_b32 v90, 0
@@ -27,8 +50,16 @@
   s_addc_u32 s17, s5, 0
   s_add_u32 s18, s16, s13
   s_addc_u32 s19, s17, 0
+  s_cmp_gt_u32 s39, 1
+  s_cbranch_scc1 .Lqsg
   s_add_u32 s20, s18, s13
   s_addc_u32 s21, s19, 0
+  s_branch .Lq2
+.Lqsg:
+  s_mul_i32 s15, s39, s13
+  s_add_u32 s20, s16, s15
+  s_addc_u32 s21, s17, 0
+.Lq2:
   s_add_u32 s22, s20, s13
   s_addc_u32 s23, s21, 0
   s_lshr_b32 s26, s13, 4
@@ -37,13 +68,25 @@
   s_addc_u32 s31, s7, 0
   s_add_u32 s32, s30, s26
   s_addc_u32 s33, s31, 0
+  s_cmp_gt_u32 s39, 1
+  s_cbranch_scc1 .Ldsg
   s_add_u32 s34, s32, s26
   s_addc_u32 s35, s33, 0
+  s_branch .Ld2
+.Ldsg:
+  s_mul_i32 s15, s39, s26
+  s_add_u32 s34, s30, s15
+  s_addc_u32 s35, s31, 0
+.Ld2:
   s_add_u32 s36, s34, s26
   s_addc_u32 s37, s35, 0
   s_lshl_b32 s26, s14, 2
   s_add_u32 s24, s10, s26
   s_addc_u32 s25, s11, 0
+  s_cmp_eq_u32 s12, 0
+  s_cbranch_scc0 .Lloop
+  s_mov_b32 s12, 1
+  s_mov_b32 exec_lo, 0xffff
 .Lloop:
   global_load_dwordx4 v[16:19], v3, s[8:9] offset:0
   global_load_dwordx4 v[20:23], v3, s[8:9] offset:16
@@ -404,68 +447,79 @@
   s_sub_u32 s12, s12, 1
   s_cmp_lg_u32 s12, 0
   s_cbranch_scc1 .Lloop
-  ds_swizzle_b32 v86, v88 offset:swizzle(SWAP,16)
+  s_mov_b32 exec_lo, -1
+  ds_swizzle_b32 v92, v88 offset:swizzle(SWAP,16)
+  ds_swizzle_b32 v93, v89 offset:swizzle(SWAP,16)
+  ds_swizzle_b32 v94, v90 offset:swizzle(SWAP,16)
+  ds_swizzle_b32 v95, v91 offset:swizzle(SWAP,16)
   s_waitcnt lgkmcnt(0)
-  v_add_f32 v88, v88, v86
-  ds_swizzle_b32 v86, v88 offset:swizzle(SWAP,8)
+  v_add_f32 v88, v88, v92
+  v_add_f32 v89, v89, v93
+  v_add_f32 v90, v90, v94
+  v_add_f32 v91, v91, v95
+  ds_swizzle_b32 v92, v88 offset:swizzle(SWAP,8)
+  ds_swizzle_b32 v93, v89 offset:swizzle(SWAP,8)
+  ds_swizzle_b32 v94, v90 offset:swizzle(SWAP,8)
+  ds_swizzle_b32 v95, v91 offset:swizzle(SWAP,8)
   s_waitcnt lgkmcnt(0)
-  v_add_f32 v88, v88, v86
-  ds_swizzle_b32 v86, v88 offset:swizzle(SWAP,4)
+  v_add_f32 v88, v88, v92
+  v_add_f32 v89, v89, v93
+  v_add_f32 v90, v90, v94
+  v_add_f32 v91, v91, v95
+  ds_swizzle_b32 v92, v88 offset:swizzle(SWAP,4)
+  ds_swizzle_b32 v93, v89 offset:swizzle(SWAP,4)
+  ds_swizzle_b32 v94, v90 offset:swizzle(SWAP,4)
+  ds_swizzle_b32 v95, v91 offset:swizzle(SWAP,4)
   s_waitcnt lgkmcnt(0)
-  v_add_f32 v88, v88, v86
-  ds_swizzle_b32 v86, v88 offset:swizzle(SWAP,2)
+  v_add_f32 v88, v88, v92
+  v_add_f32 v89, v89, v93
+  v_add_f32 v90, v90, v94
+  v_add_f32 v91, v91, v95
+  ds_swizzle_b32 v92, v88 offset:swizzle(SWAP,2)
+  ds_swizzle_b32 v93, v89 offset:swizzle(SWAP,2)
+  ds_swizzle_b32 v94, v90 offset:swizzle(SWAP,2)
+  ds_swizzle_b32 v95, v91 offset:swizzle(SWAP,2)
   s_waitcnt lgkmcnt(0)
-  v_add_f32 v88, v88, v86
-  ds_swizzle_b32 v86, v88 offset:swizzle(SWAP,1)
+  v_add_f32 v88, v88, v92
+  v_add_f32 v89, v89, v93
+  v_add_f32 v90, v90, v94
+  v_add_f32 v91, v91, v95
+  ds_swizzle_b32 v92, v88 offset:swizzle(SWAP,1)
+  ds_swizzle_b32 v93, v89 offset:swizzle(SWAP,1)
+  ds_swizzle_b32 v94, v90 offset:swizzle(SWAP,1)
+  ds_swizzle_b32 v95, v91 offset:swizzle(SWAP,1)
   s_waitcnt lgkmcnt(0)
-  v_add_f32 v88, v88, v86
-  ds_swizzle_b32 v86, v89 offset:swizzle(SWAP,16)
+  v_add_f32 v88, v88, v92
+  v_add_f32 v89, v89, v93
+  v_add_f32 v90, v90, v94
+  v_add_f32 v91, v91, v95
+  s_cmp_eq_u32 s40, 0
+  s_cbranch_scc1 .Lone
+  s_lshl_b32 s45, s44, 4
+  v_mov_b32 v86, s45
+  ds_write_b128 v86, v[88:91]
   s_waitcnt lgkmcnt(0)
-  v_add_f32 v89, v89, v86
-  ds_swizzle_b32 v86, v89 offset:swizzle(SWAP,8)
+  s_barrier
+  s_cmp_lg_u32 s41, 0
+  s_cbranch_scc1 .Lend
+  s_lshl_b32 s46, 1, s40
+  s_sub_u32 s46, s46, 1
+.Lred:
+  v_add_nc_u32 v86, 16, v86
+  ds_read_b128 v[92:95], v86
   s_waitcnt lgkmcnt(0)
-  v_add_f32 v89, v89, v86
-  ds_swizzle_b32 v86, v89 offset:swizzle(SWAP,4)
-  s_waitcnt lgkmcnt(0)
-  v_add_f32 v89, v89, v86
-  ds_swizzle_b32 v86, v89 offset:swizzle(SWAP,2)
-  s_waitcnt lgkmcnt(0)
-  v_add_f32 v89, v89, v86
-  ds_swizzle_b32 v86, v89 offset:swizzle(SWAP,1)
-  s_waitcnt lgkmcnt(0)
-  v_add_f32 v89, v89, v86
-  ds_swizzle_b32 v86, v90 offset:swizzle(SWAP,16)
-  s_waitcnt lgkmcnt(0)
-  v_add_f32 v90, v90, v86
-  ds_swizzle_b32 v86, v90 offset:swizzle(SWAP,8)
-  s_waitcnt lgkmcnt(0)
-  v_add_f32 v90, v90, v86
-  ds_swizzle_b32 v86, v90 offset:swizzle(SWAP,4)
-  s_waitcnt lgkmcnt(0)
-  v_add_f32 v90, v90, v86
-  ds_swizzle_b32 v86, v90 offset:swizzle(SWAP,2)
-  s_waitcnt lgkmcnt(0)
-  v_add_f32 v90, v90, v86
-  ds_swizzle_b32 v86, v90 offset:swizzle(SWAP,1)
-  s_waitcnt lgkmcnt(0)
-  v_add_f32 v90, v90, v86
-  ds_swizzle_b32 v86, v91 offset:swizzle(SWAP,16)
-  s_waitcnt lgkmcnt(0)
-  v_add_f32 v91, v91, v86
-  ds_swizzle_b32 v86, v91 offset:swizzle(SWAP,8)
-  s_waitcnt lgkmcnt(0)
-  v_add_f32 v91, v91, v86
-  ds_swizzle_b32 v86, v91 offset:swizzle(SWAP,4)
-  s_waitcnt lgkmcnt(0)
-  v_add_f32 v91, v91, v86
-  ds_swizzle_b32 v86, v91 offset:swizzle(SWAP,2)
-  s_waitcnt lgkmcnt(0)
-  v_add_f32 v91, v91, v86
-  ds_swizzle_b32 v86, v91 offset:swizzle(SWAP,1)
-  s_waitcnt lgkmcnt(0)
-  v_add_f32 v91, v91, v86
+  v_add_f32 v88, v88, v92
+  v_add_f32 v89, v89, v93
+  v_add_f32 v90, v90, v94
+  v_add_f32 v91, v91, v95
+  s_sub_u32 s46, s46, 1
+  s_cmp_lg_u32 s46, 0
+  s_cbranch_scc1 .Lred
+.Lone:
   s_mov_b32 exec_lo, 1
   v_mov_b32 v2, 0
+  s_cmp_gt_u32 s39, 1
+  s_cbranch_scc1 .Lswiglu
   s_cmp_eq_u32 s39, 0
   s_cbranch_scc1 .Lstore
   global_load_dwordx4 v[92:95], v2, s[24:25]
@@ -476,4 +530,21 @@
   v_add_f32 v91, v91, v95
 .Lstore:
   global_store_dwordx4 v2, v[88:91], s[24:25]
+  s_endpgm
+.Lswiglu:
+  s_mov_b32 s26, 0xbfb8aa3b
+  v_mul_f32 v92, s26, v88
+  v_exp_f32 v92, v92
+  v_add_f32 v92, 1.0, v92
+  v_rcp_f32 v92, v92
+  v_mul_f32 v88, v88, v92
+  v_mul_f32 v88, v88, v90
+  v_mul_f32 v93, s26, v89
+  v_exp_f32 v93, v93
+  v_add_f32 v93, 1.0, v93
+  v_rcp_f32 v93, v93
+  v_mul_f32 v89, v89, v93
+  v_mul_f32 v89, v89, v91
+  global_store_dwordx2 v2, v[88:89], s[24:25]
+.Lend:
   s_endpgm

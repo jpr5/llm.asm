@@ -4,15 +4,23 @@
 ; Linked at fixed VA 0x400000 alongside unmodified qwen35-moe kernels.o,
 ; math.o, and tokenizer.o. Pure model engine driver: parses GGUF (reading
 ; general.name & general.architecture dynamically), auto-sizes 64K FP16 KV,
-; uploads weights to RTX 3090 GDDR6X, populates BOOTX64.EFI's model-agnostic
+; uploads weights to GPU GDDR6X, populates BOOTX64.EFI's model-agnostic
 ; hal/llm_ops.inc vtable, and hands control to os_main_run!
 ; ============================================================================
 
 bits 64
 default rel
 
+%include "../gpu_strings.inc"   ; GPU_CARD etc., per TARGET_DEFINES
+
 %define CHUNK 512
+; Prefill runs in steps of at most BM_PREFILL_STEP tokens (buffers stay CHUNK
+; sized). The SM86 prefill kernels give run-to-run different (wrong) results when
+; one forward call holds more than 128 rows, which corrupted the KV cache for
+; long inputs such as the ~1K-token system prompt after /clear.
+%define BM_PREFILL_STEP 128
 %define BAREMETAL_BRIDGE 1
+%include "p20_flags.inc"
 %include "nvrm_consts.inc"
 
 extern exp_f64
@@ -42,7 +50,7 @@ extern k_argmax_fast_p1,k_argmax_fast_p2,k_vec_add_128,k_moe_router_topk_256
 extern k_gemm_imma_16x16_sk4_q8_0
 extern k_q8_planar
 extern k_quant_q8_batch,k_gemm_imma_q8_0,k_gemm_imma_64x128_q8_0
-extern k_gemm_q8_0_hmma_sm86,k_gemm_f32_hmma_sm86,k_gemm_q5k_hmma_sm86,k_gemm_q6k_hmma_sm86,k_gemm_bf16_hmma_sm86
+extern k_gemm_q8_0_hmma_sm86,k_gemm_f32_hmma_sm86,k_gemm_q4k_hmma_sm86,k_gemm_q5k_hmma_sm86,k_gemm_q6k_hmma_sm86,k_gemm_bf16_hmma_sm86
 extern k_attn_gate_256_stripes,k_attn_merge_stripes
 extern k_moe_bucket_512,k_moe_grouped_q4k_hmma,k_moe_grouped_q5k_gu_hmma,k_moe_grouped_iq4xs_hmma,k_moe_grouped_q5k_hmma,k_moe_grouped_q4k_down_hmma,k_moe_scatter_add
 extern k_moe_bucket_p1_cnt,k_moe_bucket_p2_scan,k_moe_bucket_p3_scatter
@@ -108,6 +116,11 @@ extern k_gemv_q8_b4,k_gemv_q5k_b4,k_gemv_q6k_b4,k_gemv_q8_b2,k_gemv_q5k_b2,k_gem
 %define LLM_OPS_DECODE_STEP     40
 %define LLM_OPS_COMMIT_LAST     48
 %define LLM_OPS_GET_INFO        56
+%define LLM_OPS_SET_TEMP        64
+%define LLM_OPS_SET_SAMPLING    72
+%define LLM_OPS_SET_JSON        80
+%define BM_DEF_TOP_P            __?float32?__(0.95)     ; Qwen's recommended thinking-mode settings
+%define BM_DEF_TOP_K            20
 
 %define LLM_INFO_NAME_PTR       0
 %define LLM_INFO_ARCH_PTR       8
@@ -155,7 +168,21 @@ bm_qwen35_entry:
     mov qword [gen_count],192
     mov byte [no_think],1
     mov byte [raw_mode],0
-    mov dword [temperature],0
+    ; Sample instead of greedy decoding: Qwen3.5/Qwen4 thinking models loop endlessly
+    ; under greedy decoding. Qwen's recommended thinking-mode settings; /temp changes
+    ; the temperature (0 = greedy).
+    mov dword [temperature],__?float32?__(0.6)
+    mov dword [sample_p],BM_DEF_TOP_P
+    mov dword [sample_k],BM_DEF_TOP_K
+    rdtsc                               ; seed the xorshift sampler (no getrandom here)
+    shl rdx,32
+    or rax,rdx
+    mov rdx,0x9e3779b97f4a7c15
+    xor rax,rdx
+    jnz .seed_ok
+    inc rax
+.seed_ok:
+    mov [rng_state],rax
 
     lea rdi,[k_bm_open]
     call sys_write_str
@@ -308,6 +335,12 @@ bm_qwen35_entry:
     mov [rbx+LLM_OPS_COMMIT_LAST],rcx
     lea rcx,[bm_llm_get_info]
     mov [rbx+LLM_OPS_GET_INFO],rcx
+    lea rcx,[bm_llm_set_temp]
+    mov [rbx+LLM_OPS_SET_TEMP],rcx
+    lea rcx,[bm_llm_set_sampling]
+    mov [rbx+LLM_OPS_SET_SAMPLING],rcx
+    lea rcx,[bm_llm_set_json]
+    mov [rbx+LLM_OPS_SET_JSON],rcx
 .skip_ops:
 
     ; Bring up bare-metal NIC + DHCPv4 AFTER 20.5 GiB GPU weight upload so
@@ -565,7 +598,16 @@ bm_llm_greedy_head:
     push r13
     push r14
     push r15
+    test dword [temperature],0x7fffffff
+    jz .greedy
+    call project_head                   ; full logits for the sampler
+    call flush_graph
+    call sample_logits
+    call bm_json_advance
+    jmp .out
+.greedy:
     call greedy_head
+.out:
     pop r15
     pop r14
     pop r13
@@ -582,7 +624,17 @@ bm_llm_decode_step:
     push r13
     push r14
     push r15
+    mov [bm_last_tok],edi
+    lea rsi,[bm_last_tok]
+    mov edx,1
+    call bm_hist_put
+    mov edi,[bm_last_tok]
     call decode_step_and_head
+    test dword [temperature],0x7fffffff
+    jz .picked
+    call sample_logits                  ; decode_step_and_head left the logits in [logits]
+    call bm_json_advance
+.picked:
     push rax
     mov rcx,[bm_env_ptr]
     mov rcx,[rcx+ENV_HUD_METRICS]
@@ -608,6 +660,7 @@ bm_llm_commit_last:
     mov [bm_last_tok],edi
     lea rsi,[bm_last_tok]
     mov edx,1
+    call bm_hist_put
     call forward
     mov rax,[bm_env_ptr]
     mov rcx,[rax+ENV_HUD_METRICS]
@@ -657,6 +710,144 @@ bm_llm_get_info:
     mov [rdi+LLM_INFO_TOK_TR_CLOSE],eax
     ret
 
+; Record rdx token ids at rsi into sample_history[position..] (the sampler's
+; repeat-penalty window). Preserves rsi, rdx.
+bm_hist_put:
+    push rcx
+    push rsi
+    push rdi
+    mov rdi,[position]
+    lea rcx,[rdi+rdx]
+    cmp rcx,65536                       ; sample_history capacity
+    ja .out
+    lea rdi,[sample_history+rdi*4]
+    mov rcx,rdx
+    cld
+    rep movsd
+.out:
+    pop rdi
+    pop rsi
+    pop rcx
+    ret
+
+; void bm_llm_set_temp(edi = temperature as f32 bits; <=0 or non-finite = greedy)
+bm_llm_set_temp:
+    test edi,0x80000000                 ; negative or -0.0 -> greedy (+0.0)
+    jnz .zero
+    cmp edi,0x7f800000                  ; Inf/NaN -> greedy (+0.0)
+    jae .zero
+    mov [temperature],edi
+    ret
+.zero:
+    mov dword [temperature],0
+    ret
+
+; void bm_llm_set_sampling(edi = temperature f32 bits (<=0 or non-finite = greedy),
+; esi = top-p f32 bits (<=0 or non-finite = default), edx = top-k (0 = default),
+; rcx = RNG seed (0 = leave the RNG alone))
+bm_llm_set_sampling:
+    test edi,0x80000000
+    jnz .t_zero
+    cmp edi,0x7f800000
+    jb .t_set
+.t_zero:
+    xor edi,edi
+.t_set:
+    mov [temperature],edi
+    test esi,esi
+    jz .p_def
+    test esi,0x80000000
+    jnz .p_def
+    cmp esi,0x7f800000
+    jb .p
+.p_def:
+    mov esi,BM_DEF_TOP_P
+.p:
+    mov [sample_p],esi
+    test edx,edx
+    jnz .k
+    mov edx,BM_DEF_TOP_K
+.k:
+    mov [sample_k],edx
+    test rcx,rcx
+    jz .ret
+    mov [rng_state],rcx
+.ret:
+    ret
+
+%include "json_gate.inc"               ; jg_reset, jg_feed
+
+; void bm_llm_set_json(edi = 1: JSON mode on, starting a new object; 0: off)
+; In JSON mode the sampler only gets tokens that keep the reply one JSON object.
+bm_llm_set_json:
+    xor eax,eax
+    test edi,edi
+    jz .set
+    lea rdi,[bm_json_state]
+    call jg_reset
+    lea rax,[bm_json_gate]
+.set:
+    mov [sample_gate],rax
+    ret
+
+; The sampler's gate in JSON mode: eax = token id -> eax = 1 when the reply is still the
+; beginning of a JSON object with this token added. The end-of-turn token passes once
+; the object is closed, and then nothing else does. Preserves all other registers.
+bm_json_gate:
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    cmp byte [bm_json_state+JG_MODE],JG_M_DONE
+    sete bl
+    cmp eax,[tok_end]
+    je .verdict                         ; bl: may the turn end?
+    xor bl,1
+    jz .verdict                         ; the object is closed: only the end may follow
+    xor ebx,ebx
+    mov edi,eax
+    call decode_token_piece             ; rsi = bytes, rdx = len (clobbers rax,rbx,rcx,rdi,r8,r9)
+    xor ebx,ebx
+    test rdx,rdx
+    jz .verdict                         ; a token that writes nothing would never finish
+    push rsi
+    lea rsi,[bm_json_state]
+    lea rdi,[bm_json_try]
+    mov ecx,JG_SIZE
+    rep movsb
+    pop rsi
+    lea rdi,[bm_json_try]
+    call jg_feed
+    mov ebx,eax
+.verdict:
+    movzx eax,bl
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    ret
+
+; eax = the token just sampled: move the JSON checker past it. Preserves rax.
+bm_json_advance:
+    cmp qword [sample_gate],0
+    je .ret
+    cmp eax,[tok_end]
+    je .ret
+    push rax
+    mov edi,eax
+    call decode_token_piece
+    lea rdi,[bm_json_state]
+    call jg_feed
+    pop rax
+.ret:
+    ret
+
 bm_prefill_ids:
     mov [bm_chunk_in],rsi
     mov [bm_chunk_rem],rdx
@@ -664,11 +855,12 @@ bm_prefill_ids:
     mov rdx,[bm_chunk_rem]
     test rdx,rdx
     jz .done
-    mov eax,CHUNK
+    mov eax,BM_PREFILL_STEP
     cmp rdx,rax
     cmova rdx,rax
     mov [bm_chunk_sz],rdx
     mov rsi,[bm_chunk_in]
+    call bm_hist_put
     call forward
     mov rax,[bm_env_ptr]
     call [rax+ENV_NET_POLL_RX]
@@ -864,9 +1056,9 @@ k_tok_tr_close: db '</tool_response>'
 newline:        db 10,0
 k_bm_open:      db 'M3-Engine: Parsing GGUF v3 header in RAM...',10,0
 k_bm_init:      db 'M3-Engine: Building graph geometry & BPE tokenizer...',10,0
-k_bm_upload:    db 'M3-Engine: Uploading weights -> RTX 3090 GDDR6X via 0xC7B5 DMA...',10,0
+k_bm_upload:    db 'M3-Engine: Uploading weights -> ', GPU_CARD, ' GDDR6X via 0xC7B5 DMA...',10,0
 k_bm_alloc:     db 'M3-Engine: Packing IMMA Q8 views, DeltaNet/KV states & decode graph...',10,0
-k_bm_ready:     db '*** BARE-METAL LLM ENGINE READY ON REAL RTX 3090 (ZERO LINUX!) ***',10,0
+k_bm_ready:     db '*** BARE-METAL LLM ENGINE READY ON REAL ', GPU_CARD, ' (ZERO LINUX!) ***',10,0
 
 section .bss
 bm_env_ptr:     resq 1
@@ -893,8 +1085,11 @@ bm_model_name:  resb 64
 bm_model_arch:  resb 32
 bm_model_short: resb 24
 
-; The GPU's enabled SMs for the pack's stream-K GEMMs (host_graph.asm): the
-; loader writes it before the entry (0: unknown, the host assumes 80).
+; The GPU's enabled SMs for the pack's stream-K GEMMs (host_graph.asm). Nothing
+; on bare metal asks GSP-RM for the count yet, so it stays 0 and the host sizes
+; stream-K for 80 SMs (the A10G's). That only sets how the work is split: the
+; GEMMs and their fixup kernel need no CTA to wait on another, so they are
+; correct on any SM count.
 section .data
 global gpu_sm_count
 align 4
@@ -908,3 +1103,7 @@ section .bss
 %include "host_graph.asm"
 %include "host_tokenizer.asm"
 %include "host_sampling.asm"
+section .bss
+bm_json_state: resb JG_SIZE             ; where the reply is in its JSON object
+bm_json_try:   resb JG_SIZE             ; scratch copy for trying a candidate token
+section .text

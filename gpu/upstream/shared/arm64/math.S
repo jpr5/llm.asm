@@ -9,9 +9,19 @@
  * .equ operands in loads. Each :lo12: operand is an absolute byte offset
  * from the table base in x9. Both tables are size-checked below. */
 
+/* Mach-O uses local literal loads from the end of __text. The ELF
+ * build keeps the original page-relative rodata addressing. */
+.macro load_mc reg, off
+    .ifdef DARWIN
+    ldr     \reg, L\off
+    .else
+    ldr     \reg, [x9, :lo12:\off]
+    .endif
+    .endm
+
 /* Broadcast one word from the float constant table. */
 .macro BC vd, off
-    ldr     s6, [x9, :lo12:\off]
+    load_mc s6, \off
     dup     v\vd\().4s, v6.s[0]
 .endm
 
@@ -21,8 +31,10 @@
  * =================================================================== */
 fast_expf:
 .Lexp4:
+    .ifndef DARWIN
     adrp    x9, mc_f
     add     x9, x9, :lo12:mc_f
+    .endif
     BC      4, F_EXP_LO
     fcmge   v5.4s, v0.4s, v4.4s
     fmax    v0.4s, v0.4s, v4.4s
@@ -58,44 +70,46 @@ fast_expf:
     ret
 
 /* ===================================================================
- * (d0=sin, d1=cos) = fast_sincos_f64(d0) ? clobbers x0, d0-d5, x9
+ * (d0=sin, d1=cos) = fast_sincos_f64(d0) - clobbers x0, d0-d5, x9
  * =================================================================== */
 fast_sincos_f64:
+    .ifndef DARWIN
     adrp    x9, mc_d
     add     x9, x9, :lo12:mc_d
-    ldr     d1, [x9, :lo12:D_INV_PIO2]
+    .endif
+    load_mc d1, D_INV_PIO2
     fmul    d1, d0, d1
     frintn  d1, d1
     fcvtzs  x0, d1
     /* FMSUB computes the addend minus the product. Subtract both
      * halves of q * pi/2 before evaluating the polynomials. */
-    ldr     d2, [x9, :lo12:D_PIO2_HI]
+    load_mc d2, D_PIO2_HI
     fmsub   d0, d1, d2, d0
-    ldr     d2, [x9, :lo12:D_PIO2_LO]
+    load_mc d2, D_PIO2_LO
     fmsub   d0, d1, d2, d0
     fmul    d2, d0, d0                      /* r^2 */
-    ldr     d3, [x9, :lo12:D_SIN_S5]             /* Horner evaluation in r^2 */
-    ldr     d4, [x9, :lo12:D_SIN_S4]
+    load_mc d3, D_SIN_S5             /* Horner evaluation in r^2 */
+    load_mc d4, D_SIN_S4
     fmadd   d3, d3, d2, d4
-    ldr     d4, [x9, :lo12:D_SIN_S3]
+    load_mc d4, D_SIN_S3
     fmadd   d3, d3, d2, d4
-    ldr     d4, [x9, :lo12:D_SIN_S2]
+    load_mc d4, D_SIN_S2
     fmadd   d3, d3, d2, d4
-    ldr     d4, [x9, :lo12:D_SIN_S1]
+    load_mc d4, D_SIN_S1
     fmadd   d3, d3, d2, d4
-    ldr     d4, [x9, :lo12:D_ONE]
+    load_mc d4, D_ONE
     fmadd   d3, d3, d2, d4
     fmul    d3, d3, d0                      /* sin(r) = r*poly */
-    ldr     d4, [x9, :lo12:D_COS_C5]
-    ldr     d5, [x9, :lo12:D_COS_C4]
+    load_mc d4, D_COS_C5
+    load_mc d5, D_COS_C4
     fmadd   d4, d4, d2, d5
-    ldr     d5, [x9, :lo12:D_COS_C3]
+    load_mc d5, D_COS_C3
     fmadd   d4, d4, d2, d5
-    ldr     d5, [x9, :lo12:D_COS_C2]
+    load_mc d5, D_COS_C2
     fmadd   d4, d4, d2, d5
-    ldr     d5, [x9, :lo12:D_COS_C1]
+    load_mc d5, D_COS_C1
     fmadd   d4, d4, d2, d5
-    ldr     d5, [x9, :lo12:D_ONE]
+    load_mc d5, D_ONE
     fmadd   d4, d4, d2, d5                  /* cos(r) */
     ands    x0, x0, #3
     b.eq    .Lsc_q0
@@ -132,45 +146,47 @@ fast_sincosf:
  * d0 = log_f64(d0)
  * =================================================================== */
 log_f64:
+    .ifndef DARWIN
     adrp    x9, mc_d
     add     x9, x9, :lo12:mc_d
+    .endif
     fmov    x1, d0
     lsr     x2, x1, #52
     sub     x2, x2, #1023
-    ldr     x3, [x9, :lo12:D_LOWMASK]
+    load_mc x3, D_LOWMASK
     and     x1, x1, x3
-    ldr     x3, [x9, :lo12:D_EXP1023]
+    load_mc x3, D_EXP1023
     orr     x1, x1, x3
     fmov    d0, x1
-    ldr     d1, [x9, :lo12:D_SQRT2]
+    load_mc d1, D_SQRT2
     fcmp    d0, d1
     b.lo    .Llg_red
-    ldr     d1, [x9, :lo12:D_HALF]
+    load_mc d1, D_HALF
     fmul    d0, d0, d1
     add     x2, x2, #1
 .Llg_red:
-    ldr     d1, [x9, :lo12:D_ONE]
+    load_mc d1, D_ONE
     fsub    d2, d0, d1
     fadd    d3, d0, d1
     fdiv    d0, d2, d3
     fmul    d2, d0, d0
-    ldr     d3, [x9, :lo12:D_INV13]
-    ldr     d4, [x9, :lo12:D_INV11]
+    load_mc d3, D_INV13
+    load_mc d4, D_INV11
     fmadd   d3, d3, d2, d4
-    ldr     d4, [x9, :lo12:D_INV9]
+    load_mc d4, D_INV9
     fmadd   d3, d3, d2, d4
-    ldr     d4, [x9, :lo12:D_INV7]
+    load_mc d4, D_INV7
     fmadd   d3, d3, d2, d4
-    ldr     d4, [x9, :lo12:D_INV5]
+    load_mc d4, D_INV5
     fmadd   d3, d3, d2, d4
-    ldr     d4, [x9, :lo12:D_INV3]
+    load_mc d4, D_INV3
     fmadd   d3, d3, d2, d4
-    ldr     d4, [x9, :lo12:D_ONE]
+    load_mc d4, D_ONE
     fmadd   d3, d3, d2, d4
     fmul    d3, d3, d0
     fadd    d3, d3, d3
     scvtf   d4, x2
-    ldr     d5, [x9, :lo12:D_LN2]
+    load_mc d5, D_LN2
     fmadd   d3, d4, d5, d3                      /* acc + e*ln2 */
     fmov    d0, d3
     ret
@@ -179,32 +195,34 @@ log_f64:
  * d0 = exp_f64(d0)
  * =================================================================== */
 exp_f64:
+    .ifndef DARWIN
     adrp    x9, mc_d
     add     x9, x9, :lo12:mc_d
-    ldr     d1, [x9, :lo12:D_LOG2E]
+    .endif
+    load_mc d1, D_LOG2E
     fmul    d1, d0, d1
     frintn  d1, d1
     fcvtzs  x0, d1
-    ldr     d2, [x9, :lo12:D_LN2]
+    load_mc d2, D_LN2
     fmsub   d0, d1, d2, d0
-    ldr     d3, [x9, :lo12:D_E10]
-    ldr     d4, [x9, :lo12:D_E9]
+    load_mc d3, D_E10
+    load_mc d4, D_E9
     fmadd   d3, d3, d0, d4
-    ldr     d4, [x9, :lo12:D_E8]
+    load_mc d4, D_E8
     fmadd   d3, d3, d0, d4
-    ldr     d4, [x9, :lo12:D_E7]
+    load_mc d4, D_E7
     fmadd   d3, d3, d0, d4
-    ldr     d4, [x9, :lo12:D_E6]
+    load_mc d4, D_E6
     fmadd   d3, d3, d0, d4
-    ldr     d4, [x9, :lo12:D_E5]
+    load_mc d4, D_E5
     fmadd   d3, d3, d0, d4
-    ldr     d4, [x9, :lo12:D_E4]
+    load_mc d4, D_E4
     fmadd   d3, d3, d0, d4
-    ldr     d4, [x9, :lo12:D_E3]
+    load_mc d4, D_E3
     fmadd   d3, d3, d0, d4
-    ldr     d4, [x9, :lo12:D_HALF]
+    load_mc d4, D_HALF
     fmadd   d3, d3, d0, d4
-    ldr     d4, [x9, :lo12:D_ONE]
+    load_mc d4, D_ONE
     fmadd   d3, d3, d0, d4
     fmadd   d3, d3, d0, d4
     add     x0, x0, #1023
@@ -378,10 +396,16 @@ silu_mul:
     ldr     x30, [sp], #16
     ret
 
+    .ifndef DARWIN
     .section .rodata
+    .endif
     /* Derive offsets from the layout so the two cannot drift apart. */
 .macro constant name, base, type, value
+    .ifdef DARWIN
+L\name:
+    .else
     .equ    \name, . - \base
+    .endif
     .\type  \value
 .endm
 

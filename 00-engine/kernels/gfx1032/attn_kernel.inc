@@ -7,9 +7,11 @@
 ; Phase 1: thread t scores rows t, t+256, ... (rows n..n8-1 get -inf). Phase 2: p = exp(s - max).
 ; Phase 3: thread (half, d) sums p[t] V[t][d] over t = half, half+2, ...; row index clamped
 ; to n-1 so unwritten cache rows never feed NaN into 0 * V.
+; While more than 64 rows are left, .pv32 issues 32 V loads per wave before it waits (those rows are
+; all < n, so it needs no clamp); .pv sums the last 1..64 rows. Both add in row order.
 ; Generated from attn_kernel.s by the s2inc translator; verify_isa.sh checks the bytes.
 
-AMD_KD amd_attn_kd, amd_attn_code, 52, 0, RSRC1_GFX10(80), RSRC2_KARG_TGIDX
+AMD_KD amd_attn_kd, amd_attn_code, 52, 0, RSRC1_GFX10(96), RSRC2_KARG_TGIDX
 amd_attn_code:
     S_LOAD      SMEM_LOAD_DWORDX8, 4, 0, 0                      ; s_load_dwordx8 s[4:11], s[0:1], 0x0
     S_LOAD      SMEM_LOAD_DWORDX4, 12, 0, 32                    ; s_load_dwordx4 s[12:15], s[0:1], 0x20
@@ -211,6 +213,129 @@ amd_attn_code:
     S_SOP2      SOP2_SUB_U32, 24, 17, IK(1)                     ; s_sub_u32 s24, s17, 1
     V_VOP1      VOP1_MOV_B32, 4, IK(0)                          ; v_mov_b32 v4, 0
     S_SOP2      SOP2_LSHR_B32, 21, 20, IK(3)                    ; s_lshr_b32 s21, s20, 3
+    S_SOPC      SOPC_CMP_GT_U32, 21, IK(8)                      ; s_cmp_gt_u32 s21, 8
+    S_CBRANCH   SOPP_CBRANCH_SCC0, .pv                          ; s_cbranch_scc0 .Lpv
+.pv32:
+    V_VOP2      VOP2_LSHLREV_B32, 20, IK(9), 14                 ; v_lshlrev_b32 v20, 9, v14
+    V_VOP2      VOP2_ADD_NC_U32, 20, V(20), 13                  ; v_add_nc_u32 v20, v20, v13
+    V_VOP2      VOP2_ADD_NC_U32, 20, LIT, 20                    ; v_add_nc_u32 v20, 0x800, v20
+    dd          0x00000800
+    V_VOP2      VOP2_ADD_NC_U32, 21, LIT, 20                    ; v_add_nc_u32 v21, 0x1000, v20
+    dd          0x00001000
+    V_VOP2      VOP2_ADD_NC_U32, 22, LIT, 21                    ; v_add_nc_u32 v22, 0x1000, v21
+    dd          0x00001000
+    V_VOP2      VOP2_ADD_NC_U32, 23, LIT, 22                    ; v_add_nc_u32 v23, 0x1000, v22
+    dd          0x00001000
+    V_VOP2      VOP2_ADD_NC_U32, 24, LIT, 23                    ; v_add_nc_u32 v24, 0x1000, v23
+    dd          0x00001000
+    V_VOP2      VOP2_ADD_NC_U32, 25, LIT, 24                    ; v_add_nc_u32 v25, 0x1000, v24
+    dd          0x00001000
+    V_VOP2      VOP2_ADD_NC_U32, 26, LIT, 25                    ; v_add_nc_u32 v26, 0x1000, v25
+    dd          0x00001000
+    V_VOP2      VOP2_ADD_NC_U32, 27, LIT, 26                    ; v_add_nc_u32 v27, 0x1000, v26
+    dd          0x00001000
+    V_VOP2      VOP2_LSHLREV_B32, 28, IK(2), 14                 ; v_lshlrev_b32 v28, 2, v14
+    G_LOADX     GLOBAL_LOAD_DWORD, 32, 20, 8, -2048             ; global_load_dword v32, v20, s[8:9] offset:-2048
+    G_LOADX     GLOBAL_LOAD_DWORD, 33, 20, 8, -1024             ; global_load_dword v33, v20, s[8:9] offset:-1024
+    G_LOADX     GLOBAL_LOAD_DWORD, 34, 20, 8, 0                 ; global_load_dword v34, v20, s[8:9]
+    G_LOADX     GLOBAL_LOAD_DWORD, 35, 20, 8, 1024              ; global_load_dword v35, v20, s[8:9] offset:1024
+    G_LOADX     GLOBAL_LOAD_DWORD, 36, 21, 8, -2048             ; global_load_dword v36, v21, s[8:9] offset:-2048
+    G_LOADX     GLOBAL_LOAD_DWORD, 37, 21, 8, -1024             ; global_load_dword v37, v21, s[8:9] offset:-1024
+    G_LOADX     GLOBAL_LOAD_DWORD, 38, 21, 8, 0                 ; global_load_dword v38, v21, s[8:9]
+    G_LOADX     GLOBAL_LOAD_DWORD, 39, 21, 8, 1024              ; global_load_dword v39, v21, s[8:9] offset:1024
+    G_LOADX     GLOBAL_LOAD_DWORD, 40, 22, 8, -2048             ; global_load_dword v40, v22, s[8:9] offset:-2048
+    G_LOADX     GLOBAL_LOAD_DWORD, 41, 22, 8, -1024             ; global_load_dword v41, v22, s[8:9] offset:-1024
+    G_LOADX     GLOBAL_LOAD_DWORD, 42, 22, 8, 0                 ; global_load_dword v42, v22, s[8:9]
+    G_LOADX     GLOBAL_LOAD_DWORD, 43, 22, 8, 1024              ; global_load_dword v43, v22, s[8:9] offset:1024
+    G_LOADX     GLOBAL_LOAD_DWORD, 44, 23, 8, -2048             ; global_load_dword v44, v23, s[8:9] offset:-2048
+    G_LOADX     GLOBAL_LOAD_DWORD, 45, 23, 8, -1024             ; global_load_dword v45, v23, s[8:9] offset:-1024
+    G_LOADX     GLOBAL_LOAD_DWORD, 46, 23, 8, 0                 ; global_load_dword v46, v23, s[8:9]
+    G_LOADX     GLOBAL_LOAD_DWORD, 47, 23, 8, 1024              ; global_load_dword v47, v23, s[8:9] offset:1024
+    G_LOADX     GLOBAL_LOAD_DWORD, 48, 24, 8, -2048             ; global_load_dword v48, v24, s[8:9] offset:-2048
+    G_LOADX     GLOBAL_LOAD_DWORD, 49, 24, 8, -1024             ; global_load_dword v49, v24, s[8:9] offset:-1024
+    G_LOADX     GLOBAL_LOAD_DWORD, 50, 24, 8, 0                 ; global_load_dword v50, v24, s[8:9]
+    G_LOADX     GLOBAL_LOAD_DWORD, 51, 24, 8, 1024              ; global_load_dword v51, v24, s[8:9] offset:1024
+    G_LOADX     GLOBAL_LOAD_DWORD, 52, 25, 8, -2048             ; global_load_dword v52, v25, s[8:9] offset:-2048
+    G_LOADX     GLOBAL_LOAD_DWORD, 53, 25, 8, -1024             ; global_load_dword v53, v25, s[8:9] offset:-1024
+    G_LOADX     GLOBAL_LOAD_DWORD, 54, 25, 8, 0                 ; global_load_dword v54, v25, s[8:9]
+    G_LOADX     GLOBAL_LOAD_DWORD, 55, 25, 8, 1024              ; global_load_dword v55, v25, s[8:9] offset:1024
+    G_LOADX     GLOBAL_LOAD_DWORD, 56, 26, 8, -2048             ; global_load_dword v56, v26, s[8:9] offset:-2048
+    G_LOADX     GLOBAL_LOAD_DWORD, 57, 26, 8, -1024             ; global_load_dword v57, v26, s[8:9] offset:-1024
+    G_LOADX     GLOBAL_LOAD_DWORD, 58, 26, 8, 0                 ; global_load_dword v58, v26, s[8:9]
+    G_LOADX     GLOBAL_LOAD_DWORD, 59, 26, 8, 1024              ; global_load_dword v59, v26, s[8:9] offset:1024
+    G_LOADX     GLOBAL_LOAD_DWORD, 60, 27, 8, -2048             ; global_load_dword v60, v27, s[8:9] offset:-2048
+    G_LOADX     GLOBAL_LOAD_DWORD, 61, 27, 8, -1024             ; global_load_dword v61, v27, s[8:9] offset:-1024
+    G_LOADX     GLOBAL_LOAD_DWORD, 62, 27, 8, 0                 ; global_load_dword v62, v27, s[8:9]
+    G_LOADX     GLOBAL_LOAD_DWORD, 63, 27, 8, 1024              ; global_load_dword v63, v27, s[8:9] offset:1024
+    DS_READ     DS_READ_B32, 64, 28, 576                        ; ds_read_b32 v64, v28 offset:576
+    DS_READ     DS_READ_B32, 65, 28, 584                        ; ds_read_b32 v65, v28 offset:584
+    DS_READ     DS_READ_B32, 66, 28, 592                        ; ds_read_b32 v66, v28 offset:592
+    DS_READ     DS_READ_B32, 67, 28, 600                        ; ds_read_b32 v67, v28 offset:600
+    DS_READ     DS_READ_B32, 68, 28, 608                        ; ds_read_b32 v68, v28 offset:608
+    DS_READ     DS_READ_B32, 69, 28, 616                        ; ds_read_b32 v69, v28 offset:616
+    DS_READ     DS_READ_B32, 70, 28, 624                        ; ds_read_b32 v70, v28 offset:624
+    DS_READ     DS_READ_B32, 71, 28, 632                        ; ds_read_b32 v71, v28 offset:632
+    DS_READ     DS_READ_B32, 72, 28, 640                        ; ds_read_b32 v72, v28 offset:640
+    DS_READ     DS_READ_B32, 73, 28, 648                        ; ds_read_b32 v73, v28 offset:648
+    DS_READ     DS_READ_B32, 74, 28, 656                        ; ds_read_b32 v74, v28 offset:656
+    DS_READ     DS_READ_B32, 75, 28, 664                        ; ds_read_b32 v75, v28 offset:664
+    DS_READ     DS_READ_B32, 76, 28, 672                        ; ds_read_b32 v76, v28 offset:672
+    DS_READ     DS_READ_B32, 77, 28, 680                        ; ds_read_b32 v77, v28 offset:680
+    DS_READ     DS_READ_B32, 78, 28, 688                        ; ds_read_b32 v78, v28 offset:688
+    DS_READ     DS_READ_B32, 79, 28, 696                        ; ds_read_b32 v79, v28 offset:696
+    DS_READ     DS_READ_B32, 80, 28, 704                        ; ds_read_b32 v80, v28 offset:704
+    DS_READ     DS_READ_B32, 81, 28, 712                        ; ds_read_b32 v81, v28 offset:712
+    DS_READ     DS_READ_B32, 82, 28, 720                        ; ds_read_b32 v82, v28 offset:720
+    DS_READ     DS_READ_B32, 83, 28, 728                        ; ds_read_b32 v83, v28 offset:728
+    DS_READ     DS_READ_B32, 84, 28, 736                        ; ds_read_b32 v84, v28 offset:736
+    DS_READ     DS_READ_B32, 85, 28, 744                        ; ds_read_b32 v85, v28 offset:744
+    DS_READ     DS_READ_B32, 86, 28, 752                        ; ds_read_b32 v86, v28 offset:752
+    DS_READ     DS_READ_B32, 87, 28, 760                        ; ds_read_b32 v87, v28 offset:760
+    DS_READ     DS_READ_B32, 88, 28, 768                        ; ds_read_b32 v88, v28 offset:768
+    DS_READ     DS_READ_B32, 89, 28, 776                        ; ds_read_b32 v89, v28 offset:776
+    DS_READ     DS_READ_B32, 90, 28, 784                        ; ds_read_b32 v90, v28 offset:784
+    DS_READ     DS_READ_B32, 91, 28, 792                        ; ds_read_b32 v91, v28 offset:792
+    DS_READ     DS_READ_B32, 92, 28, 800                        ; ds_read_b32 v92, v28 offset:800
+    DS_READ     DS_READ_B32, 93, 28, 808                        ; ds_read_b32 v93, v28 offset:808
+    DS_READ     DS_READ_B32, 94, 28, 816                        ; ds_read_b32 v94, v28 offset:816
+    DS_READ     DS_READ_B32, 95, 28, 824                        ; ds_read_b32 v95, v28 offset:824
+    S_WAITCNT   0, WAIT_NONE_EXP, 0                             ; s_waitcnt vmcnt(0) lgkmcnt(0)
+    V_VOP2      VOP2_FMAC_F32, 4, V(32), 64                     ; v_fmac_f32 v4, v32, v64
+    V_VOP2      VOP2_FMAC_F32, 4, V(33), 65                     ; v_fmac_f32 v4, v33, v65
+    V_VOP2      VOP2_FMAC_F32, 4, V(34), 66                     ; v_fmac_f32 v4, v34, v66
+    V_VOP2      VOP2_FMAC_F32, 4, V(35), 67                     ; v_fmac_f32 v4, v35, v67
+    V_VOP2      VOP2_FMAC_F32, 4, V(36), 68                     ; v_fmac_f32 v4, v36, v68
+    V_VOP2      VOP2_FMAC_F32, 4, V(37), 69                     ; v_fmac_f32 v4, v37, v69
+    V_VOP2      VOP2_FMAC_F32, 4, V(38), 70                     ; v_fmac_f32 v4, v38, v70
+    V_VOP2      VOP2_FMAC_F32, 4, V(39), 71                     ; v_fmac_f32 v4, v39, v71
+    V_VOP2      VOP2_FMAC_F32, 4, V(40), 72                     ; v_fmac_f32 v4, v40, v72
+    V_VOP2      VOP2_FMAC_F32, 4, V(41), 73                     ; v_fmac_f32 v4, v41, v73
+    V_VOP2      VOP2_FMAC_F32, 4, V(42), 74                     ; v_fmac_f32 v4, v42, v74
+    V_VOP2      VOP2_FMAC_F32, 4, V(43), 75                     ; v_fmac_f32 v4, v43, v75
+    V_VOP2      VOP2_FMAC_F32, 4, V(44), 76                     ; v_fmac_f32 v4, v44, v76
+    V_VOP2      VOP2_FMAC_F32, 4, V(45), 77                     ; v_fmac_f32 v4, v45, v77
+    V_VOP2      VOP2_FMAC_F32, 4, V(46), 78                     ; v_fmac_f32 v4, v46, v78
+    V_VOP2      VOP2_FMAC_F32, 4, V(47), 79                     ; v_fmac_f32 v4, v47, v79
+    V_VOP2      VOP2_FMAC_F32, 4, V(48), 80                     ; v_fmac_f32 v4, v48, v80
+    V_VOP2      VOP2_FMAC_F32, 4, V(49), 81                     ; v_fmac_f32 v4, v49, v81
+    V_VOP2      VOP2_FMAC_F32, 4, V(50), 82                     ; v_fmac_f32 v4, v50, v82
+    V_VOP2      VOP2_FMAC_F32, 4, V(51), 83                     ; v_fmac_f32 v4, v51, v83
+    V_VOP2      VOP2_FMAC_F32, 4, V(52), 84                     ; v_fmac_f32 v4, v52, v84
+    V_VOP2      VOP2_FMAC_F32, 4, V(53), 85                     ; v_fmac_f32 v4, v53, v85
+    V_VOP2      VOP2_FMAC_F32, 4, V(54), 86                     ; v_fmac_f32 v4, v54, v86
+    V_VOP2      VOP2_FMAC_F32, 4, V(55), 87                     ; v_fmac_f32 v4, v55, v87
+    V_VOP2      VOP2_FMAC_F32, 4, V(56), 88                     ; v_fmac_f32 v4, v56, v88
+    V_VOP2      VOP2_FMAC_F32, 4, V(57), 89                     ; v_fmac_f32 v4, v57, v89
+    V_VOP2      VOP2_FMAC_F32, 4, V(58), 90                     ; v_fmac_f32 v4, v58, v90
+    V_VOP2      VOP2_FMAC_F32, 4, V(59), 91                     ; v_fmac_f32 v4, v59, v91
+    V_VOP2      VOP2_FMAC_F32, 4, V(60), 92                     ; v_fmac_f32 v4, v60, v92
+    V_VOP2      VOP2_FMAC_F32, 4, V(61), 93                     ; v_fmac_f32 v4, v61, v93
+    V_VOP2      VOP2_FMAC_F32, 4, V(62), 94                     ; v_fmac_f32 v4, v62, v94
+    V_VOP2      VOP2_FMAC_F32, 4, V(63), 95                     ; v_fmac_f32 v4, v63, v95
+    V_VOP2      VOP2_ADD_NC_U32, 14, IK(64), 14                 ; v_add_nc_u32 v14, 64, v14
+    S_SOP2      SOP2_SUB_U32, 21, 21, IK(8)                     ; s_sub_u32 s21, s21, 8
+    S_SOPC      SOPC_CMP_GT_U32, 21, IK(8)                      ; s_cmp_gt_u32 s21, 8
+    S_CBRANCH   SOPP_CBRANCH_SCC1, .pv32                        ; s_cbranch_scc1 .Lpv32
 .pv:
     V_VOP2      VOP2_ADD_NC_U32, 20, IK(0), 14                  ; v_add_nc_u32 v20, 0, v14
     V_VOP2      VOP2_LSHLREV_B32, 24, IK(2), 20                 ; v_lshlrev_b32 v24, 2, v20

@@ -757,6 +757,9 @@ k_sms_none:     db "gpu: SM count unknown (the model engine assumes 80)", 10, 0
 
 ; upstream's data (strings, tables, the PCI ID table) and the booter blobs
 section .data
+%ifndef NET_PCI_F_PCH
+%define NET_PCI_F_PCH 1                 ; hal/net_ops.inc's, for data.inc's NIC table
+%endif
 %include "data.inc"
 %include "build/ga102_blobs.inc"
 ; NVIDIA GPUs of cloud instances that upstream's table does not list (the

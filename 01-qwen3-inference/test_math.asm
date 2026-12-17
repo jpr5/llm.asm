@@ -7,9 +7,7 @@
 ; to stdout:
 ;   stdin : [64 floats for exp] [64 floats for sincos] [128 floats x + 128 floats w for rmsnorm]
 ;           [64 floats gate + 64 floats up for silu_mul]
-;           [160 floats x_vec + 8x160 Q8_0 v1 fp32-scale rows (8*180=1440B)
-;            + 8x160 Q8_0 v2 fp16-scale rows (8*170=1360B)]
-;           K = 160 = one 128-byte 4-block body plus one 32-byte tail block
+;           [TEST_K floats x_vec + Q8_0 v1/v2 rows; K = TEST_K, a multiple of 32]
 ;   stdout: [64 exp_out] [64 sin_out] [64 cos_out] [64 rope_inv_freq f64 (512B)]
 ;           [128 rmsnorm_out] [64 silu_out] [8 matmul_v1_out] [8 matmul_v2_out]
 ; ============================================================================
@@ -23,7 +21,20 @@ default rel
 %define FAST_Q8 1
 %endif
 
-%define IN_TOTAL_BYTES (2048 + 640 + 1440 + 1360)
+%ifndef TEST_K
+%define TEST_K 160
+%endif
+%ifndef REQUIRE_AVX_VNNI
+%define REQUIRE_AVX_VNNI 0
+%endif
+%if (TEST_K % 32) != 0
+%error "TEST_K must be a positive multiple of 32"
+%endif
+%define TEST_NB (TEST_K / 32)
+%define MM_X_BYTES (TEST_K * 4)
+%define MM_W1_ROW_BYTES (TEST_K + TEST_NB * 4)
+%define MM_W2_ROW_BYTES (TEST_K + TEST_NB * 2)
+%define IN_TOTAL_BYTES (2048 + MM_X_BYTES + 8 * MM_W1_ROW_BYTES + 8 * MM_W2_ROW_BYTES)
 
 extern sys_write_all
 extern sys_exit_group
@@ -35,6 +46,9 @@ extern silu_mul_avx2
 extern matmul_set_fp16
 %if FAST_Q8
 extern quantize_x_q8_0
+%if !AVX1 && AVX_VNNI
+extern matmul_init_cpu_features
+%endif
 %endif
 extern matmul_q8_0_range
 
@@ -125,11 +139,22 @@ _start:
     mov     rdx, 64
     call    silu_mul_avx2
 
-    ; 6. matmul_q8_0_range (8 rows x 160 cols): v1 fp32 scales + v2 fp16 scales
+    ; 6. matmul_q8_0_range (8 rows x TEST_K cols): v1 fp32 scales + v2 fp16 scales
 %if FAST_Q8
     lea     rdi, [rel in_mm_x]
-    mov     rsi, 160
+    mov     rsi, TEST_K
     call    quantize_x_q8_0
+%endif
+%if FAST_Q8 && !AVX1 && AVX_VNNI
+    ; Standalone test bypasses tp_init(); initialize runtime dispatch here.
+    call    matmul_init_cpu_features
+%if REQUIRE_AVX_VNNI
+    test    eax, eax
+    jnz     .vnni_ready
+    mov     edi, 1
+    call    sys_exit_group
+.vnni_ready:
+%endif
 %endif
     xor     edi, edi
     call    matmul_set_fp16
@@ -137,14 +162,14 @@ _start:
     lea     rdi, [rel in_mm_w]
     lea     rsi, [rel in_mm_x]
     lea     rdx, [rel out_mm]
-    mov     rcx, 160            ; K
+    mov     rcx, TEST_K          ; K
     xor     r8d, r8d            ; r0 = 0
     mov     r9,  5              ; r1 = 5
     call    matmul_q8_0_range
     lea     rdi, [rel in_mm_w]
     lea     rsi, [rel in_mm_x]
     lea     rdx, [rel out_mm]
-    mov     rcx, 160            ; K
+    mov     rcx, TEST_K          ; K
     mov     r8,  5              ; r0 = 5
     mov     r9,  8              ; r1 = 8
     call    matmul_q8_0_range
@@ -155,14 +180,14 @@ _start:
     lea     rdi, [rel in_mm_w16]
     lea     rsi, [rel in_mm_x]
     lea     rdx, [rel out_mm16]
-    mov     rcx, 160            ; K
+    mov     rcx, TEST_K          ; K
     xor     r8d, r8d            ; r0 = 0
     mov     r9,  5              ; r1 = 5
     call    matmul_q8_0_range
     lea     rdi, [rel in_mm_w16]
     lea     rsi, [rel in_mm_x]
     lea     rdx, [rel out_mm16]
-    mov     rcx, 160            ; K
+    mov     rcx, TEST_K          ; K
     mov     r8,  5              ; r0 = 5
     mov     r9,  8              ; r1 = 8
     call    matmul_q8_0_range
@@ -225,9 +250,9 @@ in_rms_x: resb 512              ; 128 f32
 in_rms_w: resb 512              ; 128 f32
 in_gate:  resb 256              ; 64 f32
 in_up:    resb 256              ; 64 f32
-in_mm_x:  resb 640              ; 160 f32
-in_mm_w:  resb 1440             ; 8 * (160 + 20) v1 fp32 scales
-in_mm_w16: resb 1360            ; 8 * (160 + 10) v2 fp16 scales
+in_mm_x:  resb MM_X_BYTES
+in_mm_w:  resb (8 * MM_W1_ROW_BYTES) ; v1 fp32 scales
+in_mm_w16: resb (8 * MM_W2_ROW_BYTES) ; v2 fp16 scales
 
 alignb 64
 out_exp:  resb 256

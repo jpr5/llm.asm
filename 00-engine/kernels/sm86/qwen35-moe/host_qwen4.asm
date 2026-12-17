@@ -46,7 +46,25 @@ q4_mtp_hcu:     db 'blk.40.nextn.hc_head_up.weight',0
 %ifndef MTP_K
 %define MTP_K 1
 %endif
+; SM120 runs the block-40 bridge in 512-token chunks on flash prefill (measured);
+; SM86 keeps 64, not measured there.
+%ifdef SASS_SM120
+%define MTP_CHUNK 512
+; The placeholder pair in mtp_after_forward assumes one prefill chunk fits one bridge batch.
+%if CHUNK > MTP_CHUNK
+%error "SM120 MTP bridge needs CHUNK <= MTP_CHUNK"
+%endif
+%else
 %define MTP_CHUNK 64
+%endif
+; Hyper-connection reads are 8192 wide with few rows, so on SM120 four warps share
+; a row. Not measured on SM86, which keeps one warp per row.
+%ifdef SASS_SM120
+%define HC_PREFER_4W 1
+%else
+%define HC_PREFER_4W 0
+%endif
+%define MTP_VERIFY_QMDS 4096        ; launch_ex rejects more pending QMDs
 
 section .bss
 alignb 8
@@ -90,6 +108,7 @@ mtp_draft_cnt0: resq 1
 mtp_draft_cnt1: resq 1
 mtp_rst_cnts:   resq 4
 mtp_graphs_ready: resb 1
+mtp_pad_last:   resb 1          ; the last block-40 pair is a placeholder
 mtp_draft_long: resb 1
 mtp_verify_long: resb 1
 alignb 8
@@ -559,19 +578,19 @@ qwen4_alloc:
     add [s_conv_snap],rax
     add [s_ssm_snap],rax
 
-    ; Single 2624 KiB BAR-mapped WC VRAM block for all 7 pre-baked MTP QMD graphs!
-    mov edi,2624*1024
+    ; Single 4672 KiB BAR-mapped WC VRAM block for all 7 pre-baked MTP QMD graphs!
+    mov edi,(MTP_VERIFY_QMDS+576)*1024
     mov esi,2|8|16
     call alloc_checked
     mov [mtp_verify_pool],rax
 %ifdef SASS_SM120
     push rax
     mov rdi,rax
-    mov esi,2624*1024
+    mov esi,(MTP_VERIFY_QMDS+576)*1024
     call qmd5_shadow_alloc
     pop rax
 %endif
-    add rax,2048*1024
+    add rax,MTP_VERIFY_QMDS*1024     ; 1 KiB per QMD
     mov [mtp_draft_pool0],rax
     add rax,64*1024
     mov [mtp_draft_pool1],rax
@@ -852,7 +871,7 @@ emit_hc_read:
     mov rdx,[s_hc_lo]
     xor ecx,ecx
     xor r8d,r8d
-    xor r9d,r9d
+    mov r9d,HC_PREFER_4W
     call emit_fast_gemv
 
     ; 3. Optional s_hc_inj = sR_norm @ inj_t.T  ([batch, 8192] -> [batch, 4])
@@ -863,7 +882,7 @@ emit_hc_read:
     mov rdx,[s_hc_inj]
     xor ecx,ecx
     xor r8d,r8d
-    xor r9d,r9d
+    mov r9d,HC_PREFER_4W
     call emit_fast_gemv
 .no_inj:
 
@@ -1111,9 +1130,30 @@ qwen4_emit_gdn_snap:
     ARG32_AT 0x44,[epsilon]
     mov dword [grid_y],1
     mov dword [grid_z],1
+%ifdef SASS_SM120
+%ifndef NO_D2_CONV4
+    ; Same kernel as single-token decode (D2 Cut 6b in emit_one_layer), so MTP
+    ; verify keeps the token --no-mtp picks: its L2 sums run in another order.
+    mov rax,[hkey]
+    shl rax,7
+    cmp rax,[keywidth]
+    jne .gdn_conv_fused
+    test dword [valuewidth],31
+    jnz .gdn_conv_fused
+    mov rsi,[hkey]
+    add rsi,rsi
+    mov rax,[valuewidth]
+    shr rax,5
+    add rsi,rax                     ; 2*hkey + valuewidth/32
+    OP_EX k_conv4_l2_dec,rsi,32,54,1024
+    jmp .gdn_conv_done
+.gdn_conv_fused:
+%endif
+%endif
     mov rsi,[convwidth]
     shr rsi,7
     OP_EX k_conv4_l2_fused,rsi,128,48,1024
+.gdn_conv_done:
 
     ; 2. k_delta128_fast for single token b = r12
     mov rax,[sq]
@@ -1183,7 +1223,11 @@ qwen4_emit_gdn_snap:
     ret
 
 ; ============================================================================
-; Restore PLE + all GDN conv/ssm + s_mtp_R_last + ple_prev from snapshot slot EDI (0..MTP_K-1).
+; Restore PLE + all GDN conv/ssm + s_mtp_R_last from snapshot slot EDI (0..MTP_K-1).
+; It also runs once when build_mtp_graphs bakes the static restore graphs, so it must
+; not touch host state: mtp_sync_before_forward restores ple_prev (ported from #292,
+; where it was SM120-only; the bake used to overwrite ple_prev with the zeroed
+; snapshot and skew the first prompt's PLE n-gram context on every target).
 ; Emits copy QMDs into current [target_pool]; caller calls flush_graph.
 ; ============================================================================
 mtp_emit_restore_snap:
@@ -1193,11 +1237,6 @@ mtp_emit_restore_snap:
     push r14
     push r15
     mov ebx,edi                     ; slot (0..MTP_K-1)
-    ; Restore host ple_prev
-    mov eax,[ple_prev_snap+rbx*8]
-    mov [ple_prev],eax
-    mov eax,[ple_prev_snap+rbx*8+4]
-    mov [ple_prev+4],eax
     ; Restore s_ple_hist (if PLE loaded)
     cmp qword [ple_table_base],0
     je .rst_no_ple
@@ -1263,6 +1302,41 @@ mtp_emit_restore_snap:
 
 ; ============================================================================
 ; Run MTP blk.40 on (R_in_va, tok_ids_host[0..n-1]) at KV position kv_pos.
+%ifdef SASS_SM120
+%ifdef PP_Q4_MTP
+extern k_mtp_eh_q5k
+; Only a single token shares one embedding across the four HC rows.
+; Keep the pack + generic dispatcher for other GGUFs and multi-token sync.
+%macro MTP_DIRECT_EH 1
+    cmp qword [batch],1
+    jne %%fallback
+    cmp qword [dim],2048
+    jne %%fallback
+    mov rdx,[mtp_eh_t]
+    cmp dword [rdx+tensor.type],13
+    jne %%fallback
+    cmp dword [rdx+tensor.k],4096
+    jne %%fallback
+    cmp dword [rdx+tensor.n],2048
+    jne %%fallback
+    WEIGHT_VA 0x00,rdx
+    ARG64_AT 0x08,[sx_norm]
+    ARG64_AT 0x10,[sR]
+    mov dword [args+0x18],2048
+    mov dword [args+0x1c],4096
+    mov eax,[rdx+tensor.row]
+    mov [args+0x20],eax
+    mov dword [args+0x24],0
+    ARG64_AT 0x28,[sR_norm]
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    OP_EX k_mtp_eh_q5k,512,128,64,1024
+    jmp %1
+%%fallback:
+%endmacro
+%endif
+%endif
+
 ; RDI=R_in_va, RSI=tok_ids_host, EDX=n (1..MTP_CHUNK), RCX=kv_pos, R8D=want_draft (0/1).
 ; Output: sR holds updated [n, 4*dim]; if want_draft!=0, returns EAX = drafted token ID.
 ; ============================================================================
@@ -1285,7 +1359,18 @@ mtp_run_block40:
     mov rdi,[token_ids_va]
     mov rsi,r13
     mov ecx,r14d
+%ifdef SASS_SM120
+    movzx eax,byte [mtp_pad_last]
+    sub ecx,eax
     rep movsd
+    test eax,eax
+    jz .tokens_staged
+    mov eax,[rsi-4]                 ; any valid token: repeat the previous one
+    stosd
+.tokens_staged:
+%else
+    rep movsd
+%endif
     mov [position],r15
     mov [batch],r14
     mov rdx,[state_va]
@@ -1315,6 +1400,9 @@ mtp_run_block40:
     call emit_hc_norm4
 
     ; 4. Pack [sx_norm | sR_norm[c]] -> s_mtp_eh [n*4, 2*dim]
+%ifmacro MTP_DIRECT_EH 1
+    MTP_DIRECT_EH .eh_ready
+%endif
     ARG64_AT 0x00,[sx_norm]
     ARG64_AT 0x08,[sR_norm]
     ARG64_AT 0x10,[s_mtp_eh]
@@ -1340,6 +1428,9 @@ mtp_run_block40:
     call emit_fast_gemv
     mov [batch],r14
 
+%ifmacro MTP_DIRECT_EH 1
+.eh_ready:
+%endif
     ; 6. Run blk.40 (QSA + MoE + HC) via emit_one_layer!
     mov r12,[nlayer]                ; 40
     mov rax,r12
@@ -1398,6 +1489,10 @@ mtp_sync_before_forward:
     jae .sync_done
     mov rdx,[qmd_pool]
     mov [target_pool],rdx
+    mov ecx,[ple_prev_snap+rax*8]   ; host ple_prev for the accepted prefix
+    mov [ple_prev],ecx
+    mov ecx,[ple_prev_snap+rax*8+4]
+    mov [ple_prev+4],ecx
     mov edi,eax
     call mtp_emit_restore_snap
     call flush_graph
@@ -1466,6 +1561,17 @@ mtp_after_forward:
     jbe .af_fin
     xor ebx,ebx                     ; idx = 0
     lea r14d,[r13d-1]               ; total_pairs = L - 1
+%ifdef SASS_SM120
+    ; Flash prefill needs the position and the batch to be multiples of 16, and a full
+    ; chunk has 511 pairs. Round up with a placeholder pair: attention is causal, so it
+    ; changes no other pair, and the next bridge or draft rewrites its KV position.
+    mov eax,r13d
+    or eax,[mtp_pos]
+    test eax,15
+    jnz .af_lp
+    mov r14d,r13d
+    mov byte [mtp_pad_last],1
+%endif
 .af_lp:
     cmp ebx,r14d
     jae .af_fin
@@ -1475,6 +1581,14 @@ mtp_after_forward:
     jbe .af_n_ok
     mov edx,MTP_CHUNK
 .af_n_ok:
+%ifdef SASS_SM120
+    test dword [mtp_pos],15
+    jnz .af_n_set
+    cmp edx,16
+    jb .af_n_set
+    and edx,~15                     ; keep the batch on flash prefill, leave the rest
+.af_n_set:
+%endif
     push rdx
     mov rdi,[hc_dim]
     shl rdi,2
@@ -1487,6 +1601,12 @@ mtp_after_forward:
     pop rdx
     add [mtp_pos],rdx
     add ebx,edx
+%ifdef SASS_SM120
+    cmp byte [mtp_pad_last],0
+    je .af_lp
+    dec qword [mtp_pos]             ; the placeholder pair does not count
+    mov byte [mtp_pad_last],0
+%endif
     jmp .af_lp
 
 .af_fin:
@@ -1516,7 +1636,7 @@ build_mtp_draft_graphs:
     push r13
     push r14
     push qword [batch]
-    cmp qword [mtp_pos],512
+    cmp qword [mtp_pos],STRIPE_POSITION
     setae byte [mtp_draft_long]
 
     ; Helper inline: bake draft0 (R_in = s_mtp_R_last) then draft1 (R_in = sR)
@@ -1545,6 +1665,9 @@ build_mtp_draft_graphs:
     mov rsi,[mtp_hnorm_t]
     mov rdx,[sR_norm]
     call emit_hc_norm4
+%ifmacro MTP_DIRECT_EH 1
+    MTP_DIRECT_EH .draft_eh_ready
+%endif
     ARG64_AT 0x00,[sx_norm]
     ARG64_AT 0x08,[sR_norm]
     ARG64_AT 0x10,[s_mtp_eh]
@@ -1564,6 +1687,9 @@ build_mtp_draft_graphs:
     xor r9d,r9d
     call emit_fast_gemv
     mov qword [batch],1
+%ifmacro MTP_DIRECT_EH 1
+.draft_eh_ready:
+%endif
     mov r12,[nlayer]
     mov rax,r12
     imul rax,320
@@ -1619,7 +1745,7 @@ build_mtp_draft_graphs:
 build_mtp_verify_graph:
     push rbx
     push qword [batch]
-    cmp qword [position],512
+    cmp qword [position],STRIPE_POSITION
     setae byte [mtp_verify_long]
     mov rax,[mtp_verify_pool]
     mov [target_pool],rax
@@ -1628,7 +1754,9 @@ build_mtp_verify_graph:
     mov byte [mtp_verify_snap],1
     mov rdi,[token_ids_va]
     call emit_forward_layers
+%ifndef SASS_SM120
     mov byte [mtp_verify_snap],0
+%endif
     mov rdi,[s_mtp_R_snap]
     mov rsi,[sR]
     mov edx,[hc_dim]
@@ -1649,6 +1777,9 @@ build_mtp_verify_graph:
     xor r8d,r8d
     xor r9d,r9d
     call emit_fast_gemv
+%ifdef SASS_SM120
+    mov byte [mtp_verify_snap],0    ; after the head GEMV: it takes the verify path too
+%endif
     xor ebx,ebx
 .bmg_am:
     mov rsi,[vocab]
@@ -1726,7 +1857,7 @@ mtp_run_static_draft:
     mov ebx,edx
     mov r12,rsi
     ; Rebake draft pools once if kv_pos crosses 512
-    cmp r12,512
+    cmp r12,STRIPE_POSITION
     setae al
     cmp al,[mtp_draft_long]
     je .msd_ready
@@ -1790,6 +1921,16 @@ mtp_decode_step_and_head:
     add rax,MTP_K+2
     cmp rax,[max_seq]
     ja .mtp_single_fb
+%ifdef SASS_SM120
+    ; One verify batch cannot mix the two attention kernels.
+    mov rax,[position]
+    cmp rax,STRIPE_POSITION
+    jae .mtp_round
+    add rax,MTP_K
+    cmp rax,STRIPE_POSITION
+    jae .mtp_single_fb
+.mtp_round:
+%endif
 
     push rbx
     push rbp
@@ -1845,7 +1986,7 @@ mtp_decode_step_and_head:
 
     ; 4. Trunk verify batch = K + 1 (= 4) via pre-baked mtp_verify_pool (ONE doorbell ring!)
     ; Rebake verify pool once if position crosses 512 (activates 8-way split-K stripes!)
-    cmp qword [position],512
+    cmp qword [position],STRIPE_POSITION
     setae al
     cmp al,[mtp_verify_long]
     je .mtp_ver_ready

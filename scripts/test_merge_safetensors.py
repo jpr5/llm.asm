@@ -68,6 +68,29 @@ class MergeSafetensorsTests(unittest.TestCase):
                         self.assertEqual([path.read_bytes() for path in inputs], originals)
                         self.assertEqual(set(Path(tmp).iterdir()), entries)
 
+    def test_rejects_duplicate_tensor_fields_without_replacing_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shard, output = Path(tmp) / "shard", Path(tmp) / "out"
+            # Both occurrences are valid on their own, even when the values agree.
+            for field, value in (("data_offsets", "[0,1]"), ("dtype", '"I8"'), ("shape", "[]")):
+                header = ('{"x":{"%s":%s,"dtype":"U8","shape":[1],"data_offsets":[0,1]}}'
+                          % (field, value))
+                write_shard(shard, header.encode(), b"a")
+                original = shard.read_bytes()
+                for previous in (None, b"previous good output"):
+                    with self.subTest(field=field, previous=previous):
+                        if previous is None:
+                            output.unlink(missing_ok=True)
+                        else:
+                            output.write_bytes(previous)
+                        result = subprocess.run([sys.executable, SCRIPT, output, shard],
+                                                capture_output=True, text=True)
+                        self.assertEqual(result.returncode, 2)
+                        self.assertIn(f"duplicate field {field!r} in tensor 'x'", result.stderr)
+                        self.assertIn(str(shard), result.stderr)
+                        self.assertEqual(output.read_bytes() if output.exists() else None, previous)
+                        self.assertEqual(shard.read_bytes(), original)
+
     def test_rejects_arrays_in_place_of_header_objects(self):
         with tempfile.TemporaryDirectory() as tmp:
             shard, output = Path(tmp) / "shard", Path(tmp) / "out"
@@ -78,6 +101,80 @@ class MergeSafetensorsTests(unittest.TestCase):
                                             capture_output=True)
                     self.assertEqual(result.returncode, 2)
                     self.assertFalse(output.exists())
+
+    def test_shape_must_describe_the_indexed_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shard, output = Path(tmp) / "shard", Path(tmp) / "out"
+            for dtype, shape in (("F32", [2]), ("BF16", [2, 2]), ("I8", [0]), ("F16", [-2]),
+                                 ("U8", [True, 4]), ("F32", {}), (None, [4])):
+                with self.subTest(dtype=dtype, shape=shape):
+                    header = {"x": {"dtype": dtype, "shape": shape, "data_offsets": [0, 4]}}
+                    write_shard(shard, json.dumps(header).encode(), b"data")
+                    output.write_bytes(b"previous")
+                    result = subprocess.run([sys.executable, SCRIPT, output, shard], capture_output=True)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn(b"tensor 'x'", result.stderr)
+                    self.assertEqual(output.read_bytes(), b"previous")
+
+            header = {"scalar": {"dtype": "F32", "shape": [], "data_offsets": [0, 4]},
+                      "empty": {"dtype": "BF16", "shape": [2, 0], "data_offsets": [4, 4]}}
+            write_shard(shard, json.dumps(header).encode(), b"data")
+            subprocess.run([sys.executable, SCRIPT, output, shard], check=True, capture_output=True)
+            self.assertTrue(output.read_bytes().endswith(b"data"))
+
+    def test_rejects_invalid_data_offsets(self):
+        for offsets in ([-1, 0], [1, 0], [1, 2], [False, 1], [0, 1.0], [0], [0, 1, 2], "01", None):
+            with self.subTest(offsets=offsets):
+                self.assert_rejected_layout({"x": offsets}, b"a")
+
+    def test_rejects_overlaps_and_unindexed_bytes(self):
+        self.assert_rejected_layout({"x": [0, 1], "y": [0, 1]}, b"a")
+        self.assert_rejected_layout({"x": [0, 1], "y": [2, 3]}, b"abc")
+        self.assert_rejected_layout({"x": [1, 2]}, b"ab")
+        self.assert_rejected_layout({"x": [0, 1]}, b"ab")
+        self.assert_rejected_layout({}, b"a")
+
+    def assert_rejected_layout(self, offsets, data):
+        header = {name: {"dtype": "U8", "shape": [1], "data_offsets": pair}
+                  for name, pair in offsets.items()}
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            shard, output = directory / "shard", directory / "out"
+            write_shard(shard, json.dumps(header).encode(), data)
+            original = shard.read_bytes()
+            for previous in (None, b"previous good output"):
+                with self.subTest(previous=previous):
+                    if previous is None:
+                        output.unlink(missing_ok=True)
+                    else:
+                        output.write_bytes(previous)
+                    entries = set(directory.iterdir())
+                    result = subprocess.run([sys.executable, SCRIPT, output, shard],
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn("data_offsets", result.stderr)
+                    self.assertIn(str(shard), result.stderr)
+                    self.assertEqual(output.read_bytes() if output.exists() else None, previous)
+                    self.assertEqual(shard.read_bytes(), original)
+                    self.assertEqual(set(directory.iterdir()), entries)
+
+    def test_preserves_header_order_with_empty_and_unsorted_tensors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shard, output = Path(tmp) / "shard", Path(tmp) / "out"
+            header = {
+                "y": {"dtype": "U8", "shape": [1], "data_offsets": [1, 2]},
+                "x": {"dtype": "U8", "shape": [1], "data_offsets": [0, 1]},
+                "empty": {"dtype": "U8", "shape": [0], "data_offsets": [1, 1]},
+            }
+            write_shard(shard, json.dumps(header).encode(), b"ab")
+            subprocess.run([sys.executable, SCRIPT, output, shard], check=True, capture_output=True)
+            merged = output.read_bytes()
+            n = struct.unpack("<Q", merged[:8])[0]
+            result = json.loads(merged[8:8 + n])
+            self.assertEqual(result["y"]["data_offsets"], [0, 1])
+            self.assertEqual(result["x"]["data_offsets"], [1, 2])
+            self.assertEqual(result["empty"]["data_offsets"], [2, 2])
+            self.assertEqual(merged[8 + n:], b"ba")
 
     def test_merges_distinct_shards(self):
         with tempfile.TemporaryDirectory() as tmp:

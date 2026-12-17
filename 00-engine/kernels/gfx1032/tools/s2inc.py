@@ -101,8 +101,11 @@ class Tr:
                  f"{src(s0)}, {src(s1)}")
             return r, (d1 if 255 in (s0, s1) else None)
         if top6 == 0x3D:                                    # SMEM
-            if (d0 >> 14) & 5 or (d1 >> 25) != 125:
+            if (d0 >> 14) & 5:
                 sys.exit(f"s2inc: unsupported SMEM form: {mnem} {ops}")
+            if (d1 >> 25) != 125:                           # SGPR offset
+                return (f"S_LOAD_SO {self.op('SMEM', mnem, (d0 >> 18) & 0xFF)}, {(d0 >> 6) & 0x7F}, "
+                        f"{(d0 & 0x3F) * 2}, {d1 >> 25}, {d1 & 0x1FFFFF:#x}"), None
             return (f"S_LOAD {self.op('SMEM', mnem, (d0 >> 18) & 0xFF)}, {(d0 >> 6) & 0x7F}, "
                     f"{(d0 & 0x3F) * 2}, {d1 & 0x1FFFFF:#x}"), None
         if top7 == 0x3F:                                    # VOP1
@@ -134,15 +137,22 @@ class Tr:
             return (f"DS_OP {self.op('DS', mnem, (d0 >> 18) & 0xFF)}, {d1 >> 24}, {d1 & 0xFF}, "
                     f"{(d1 >> 8) & 0xFF}, {(d1 >> 16) & 0xFF}, {d0 & 0xFFFF:#x}"), None
         if top6 == 0x37:                                    # FLAT / GLOBAL
-            if (d0 >> 14) & 3 != 2 or (d0 >> 16) & 3 or (d0 >> 12) & 1:
-                sys.exit(f"s2inc: only plain global_* without glc/slc/dlc: {mnem} {ops}")
+            glc = (d0 >> 16) & 1
+            if (d0 >> 14) & 3 != 2 or (d0 >> 17) & 1 or (d0 >> 12) & 1:
+                sys.exit(f"s2inc: unsupported global_* flags: {mnem} {ops}")
             op = self.op("GLOBAL", mnem, (d0 >> 18) & 0xFF)
             off = d0 & 0xFFF
             off = off - 0x1000 if off & 0x800 else off
             saddr, addr = (d1 >> 16) & 0x7F, d1 & 0xFF
-            if mnem.lower().startswith("global_store"):
-                return f"G_STOREX {op}, {addr}, {(d1 >> 8) & 0xFF}, {saddr}, {off}", None
-            return f"G_LOADX {op}, {d1 >> 24}, {addr}, {saddr}, {off}", None
+            ml = mnem.lower()
+            if ml.startswith("global_atomic"):
+                if not glc:
+                    sys.exit(f"s2inc: global_atomic requires glc: {mnem} {ops}")
+                return f"G_ATOMIC_GLC {op}, {d1 >> 24}, {addr}, {(d1 >> 8) & 0xFF}, {saddr}, {off}", None
+            suf = "_GLC" if glc else ""
+            if ml.startswith("global_store"):
+                return f"G_STOREX{suf} {op}, {addr}, {(d1 >> 8) & 0xFF}, {saddr}, {off}", None
+            return f"G_LOADX{suf} {op}, {d1 >> 24}, {addr}, {saddr}, {off}", None
         sys.exit(f"s2inc: unknown encoding {d0:#010x} for {mnem} {ops}")
 
 

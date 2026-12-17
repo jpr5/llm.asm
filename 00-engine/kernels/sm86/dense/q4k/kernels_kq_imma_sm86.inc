@@ -128,7 +128,7 @@ k_q8_sums_batch:
     S_MOV_C0            R8, 0x178, CTRL_ALU(1)              ; 32-blocks per token
     S_MOV_C0            R12, 0x180, CTRL_ALU(1)             ; state
     S_MOV_C0            R13, 0x184, CTRL_ALU(1)
-    S_MOV_I             R9, 0x01010101, CTRL_ALU(4)
+    S_MOV_I             R9, 0x01010101, CTRL_ALU(5)
     S_LDG_E             R14, R12, 16, CTRL_WR(2, 1)         ; batch_B
     S_SHF_R_U32_I       R15, R8, 1, CTRL_ALU(1)             ; pairs per token
     S_MOV_R             R10, R0, CTRL_WAIT(1, 1)            ; j = tid
@@ -260,18 +260,18 @@ k_q8_sums_batch:
     S_FMIN_R            R26, R26, R41, CTRL_ALU(1)
     S_FMIN_R            R27, R27, R41, CTRL_ALU(3)
     S_MUFU              MUFU_EX2, R24, R24, CTRL_WR(2, 1)
-    S_MUFU              MUFU_EX2, R25, R25, CTRL_WR(2, 1)
-    S_MUFU              MUFU_EX2, R26, R26, CTRL_WR(2, 1)
-    S_MUFU              MUFU_EX2, R27, R27, CTRL_WR(2, 2)      ; (2: the barrier is set before the wait)
-    S_FADD_I            R24, R24, 0x3f800000, CTRL_WAIT(4, 1)
+    S_MUFU              MUFU_EX2, R25, R25, CTRL_WR(4, 1)
+    S_MUFU              MUFU_EX2, R26, R26, CTRL_WR(5, 1)
+    S_MUFU              MUFU_EX2, R27, R27, CTRL_WR(1, 2)      ; one barrier each (XU), 2: set before the wait
+    S_FADD_I            R24, R24, 0x3f800000, CTRL_WAIT(0x36, 1)
     S_FADD_I            R25, R25, 0x3f800000, CTRL_ALU(1)
     S_FADD_I            R26, R26, 0x3f800000, CTRL_ALU(1)
     S_FADD_I            R27, R27, 0x3f800000, CTRL_ALU(3)
     S_MUFU              MUFU_RCP, R24, R24, CTRL_WR(2, 1)
-    S_MUFU              MUFU_RCP, R25, R25, CTRL_WR(2, 1)
-    S_MUFU              MUFU_RCP, R26, R26, CTRL_WR(2, 1)
-    S_MUFU              MUFU_RCP, R27, R27, CTRL_WR(2, 2)      ; (2: the barrier is set before the wait)
-    S_FMUL_R            R20, R20, R24, CTRL_WAIT(4, 1)      ; silu(g)
+    S_MUFU              MUFU_RCP, R25, R25, CTRL_WR(4, 1)
+    S_MUFU              MUFU_RCP, R26, R26, CTRL_WR(5, 1)
+    S_MUFU              MUFU_RCP, R27, R27, CTRL_WR(1, 2)      ; one barrier each (XU), 2: set before the wait
+    S_FMUL_R            R20, R20, R24, CTRL_WAIT(0x36, 1)      ; silu(g)
     S_FMUL_R            R21, R21, R25, CTRL_ALU(1)
     S_FMUL_R            R22, R22, R26, CTRL_ALU(1)
     S_FMUL_R            R23, R23, R27, CTRL_ALU(3)

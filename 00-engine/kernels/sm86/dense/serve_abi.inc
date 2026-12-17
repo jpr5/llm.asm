@@ -7,11 +7,18 @@
 %include "engine_abi.inc"
 %include "engine_abi_io.inc"
 
-%define ABI_CACHE_CAP 32768
+%ifdef QWEN4
+extern gpu_reset_state
+%define ABI_CACHE_CAP   131072
+%define ABI_PROMPT_CAP  1048576
+%else
+%define ABI_CACHE_CAP   32768
+%define ABI_PROMPT_CAP  ABI_MAX_PROMPT
+%endif
 
 section .bss
 alignb 8
-abi_rx_buf:         resb 8 + ABI_MAX_PROMPT + 8
+abi_rx_buf:         resb 8 + ABI_PROMPT_CAP + 8
 abi_prev_ids:       resd ABI_CACHE_CAP
 abi_prev_len:       resq 1
 abi_kv_pos:         resq 1
@@ -49,7 +56,7 @@ serve_abi_loop:
     je      .do_cancel
 
     ; Unknown command: drain payload if small, then send ERROR
-    cmp     r12d, 8 + ABI_MAX_PROMPT
+    cmp     r12d, 8 + ABI_PROMPT_CAP
     ja      .exit_err
     test    r12d, r12d
     jz      .send_err
@@ -79,7 +86,7 @@ serve_abi_loop:
     mov     dword [rel abi_need_step], 0
     cmp     r12d, 8
     jb      .exit_err
-    cmp     r12d, 8 + ABI_MAX_PROMPT
+    cmp     r12d, 8 + ABI_PROMPT_CAP
     ja      .exit_err
     lea     rdi, [rel abi_rx_buf]
     mov     esi, r12d
@@ -143,6 +150,30 @@ serve_abi_loop:
     inc     rcx
     jmp     .pfx_lp
 .pfx_done:
+%ifdef QWEN4
+    ; Hybrid GDN recurrent layers cannot rewind mid-sequence:
+    ; reuse prefix only when the new prompt strictly extends abi_kv_pos.
+    ; Otherwise reset GDN/PLE state and run a clean prefill from pos 0.
+    cmp     qword [rel abi_kv_pos], 0
+    je      .q4_pfx_zero
+    cmp     rcx, [rel abi_kv_pos]
+    jne     .q4_reset
+    cmp     rcx, r14
+    jb      .pfx_ok
+.q4_reset:
+    mov     qword [rel abi_kv_pos], 0
+    mov     qword [rel abi_prev_len], 0
+    push    rcx
+    push    rbp
+    call    gpu_reset_state
+    pop     rbp
+    pop     rcx
+    test    rax, rax
+    js      .send_err
+.q4_pfx_zero:
+    xor     ecx, ecx
+    jmp     .pfx_ok
+%endif
     ; Always keep at least 1 uncached token so logits are computed on the last prompt token
     cmp     rcx, r14
     jb      .pfx_ok

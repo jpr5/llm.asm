@@ -142,6 +142,49 @@ k_test_d:                                           ; step 4b's macros
     K_SHFL_BFLY_I        PT, R148, R149, 0x10, 0x1f, 0x44
     K_SHFL_BFLY_I        P3, R150, RZ, 31, 0x1fff, 0x45, PRED_P4
     K_SHFL_BFLY_I        P0, R151, R152, 0, 0, 0x46
+    K_FADD_I             R153, R154, 0x3f800000, 0x48          ; step 4c's macros
+    K_FADD_I             RZ, RZ, 0x80001000, 0x49, PRED_P5
+    K_FMUL32I            R155, R156, 0xbfb8aa3b, 0x4a
+    K_FMUL32I            R157, RZ, 0x1, 0x4b, PRED_NP6
+    K_FMNMX_I            R158, R159, 0xc2a00000, PRED_NPT, 0x4c
+    K_FMNMX_I            R160, R161, 0x42a00000, PRED_PT, 0x4d, PRED_P0
+    K_FMNMX_I            R162, R163, 0x80000000, PRED_NP3, 0x4e
+    K_MUFU_EX2           R164, R165, 0x4f
+    K_MUFU_RCP           R166, RZ, 0x50, PRED_NP1
+    K_RRO_EX2            R167, R168, 0x51
+    K_RRO_EX2            RZ, R169, 0x52, PRED_P2
+    K_LDG_E_U16_T        R170, R172, 0x53
+    K_LDG_E_U16_T        R171, R252, 0x54, PRED_NP3
+    K_SHL_I              R173, R174, 0x3, 0x55
+    K_SHL_I              RZ, R175, 0x7ffff, 0x56, PRED_P6
+    K_LDS_128            R176, RZ, 0x0, 0x57
+    K_LDS_128            R248, R180, -0x10, 0x58, PRED_NP4     ; the last quad
+    K_IADD_NA            R181, R182, R183, 0x59
+    K_IADD_NA            RZ, RZ, R184, 0x5a, PRED_P1
+    K_IADD_CC_C0         R185, R186, 0x180, 0x5b
+    K_IADD_X_C0          R187, RZ, 0x7ffc, 0x5c, PRED_NP2
+    K_IMUL_C0            R188, R189, 0x19c, 0x5d
+    K_IMUL_C0            R190, RZ, 0x0, 0x5e, PRED_P3
+    K_ICMP_EQ            R191, R192, R193, R194, 0x5f
+    K_ICMP_EQ            RZ, RZ, R195, RZ, 0x60, PRED_NP4
+    K_ICMP_EQ_C0         R196, R197, 0x150, R198, 0x61
+    K_IMAD_C0            R199, R200, 0x198, R201, 0x62, PRED_P5
+    K_ISETP_GE_U32_AND_I P0, PT, R202, 0x2, PRED_PT, 0x63
+    K_ISETP_GE_U32_AND_I P6, P5, R203, -0x80000, PRED_NP3, 0x64, PRED_P6
+    K_FSUB               R204, R205, R206, 0x65
+    K_FRSUB              R207, R208, RZ, 0x66, PRED_NP5
+    K_FADD_S             R209, R210, R211, 0x67
+    K_FMUL_C0            R212, R213, 0x1a0, 0x68, PRED_NP0
+    K_FMNMX              R214, R215, R216, PRED_NPT, 0x69
+    K_FMNMX              R217, RZ, R218, PRED_P2, 0x6a, PRED_P1
+    K_ST_E_64            R220, 0x0, R222, 0x6b
+    K_ST_E_64_S          R224, -8, R252, 0x6c, PRED_NP6    ; the last pair
+    K_LD_E_128           R228, R226, 0x10, 0x6d
+    K_LD_E_128           R232, R230, -0x10, 0x6e, PRED_P0
+    K_LDG_E_64_P         R234, R236, 0x6f
+    K_LDG_E_64_P         R238, R252, 0x70, PRED_NP1
+    K_STS_64             R239, 0x2180, R240, 0x71
+    K_STS_64             RZ, -8, R242, 0x72, PRED_P2
     K_EXIT               0x47
     K_END_KERNEL
 

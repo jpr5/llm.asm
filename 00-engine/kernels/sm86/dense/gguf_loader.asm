@@ -43,6 +43,11 @@ gg_fn: resb gt_size
 gg_out: resb gt_size
 gg_layer_tensors: resb GG_MAX_LAYERS * GG_LAYER_SLOTS * gt_size
 metadata: resq 18
+%ifdef QWEN4
+section .bss
+global gg_is_qwen4
+gg_is_qwen4: resb 1
+%endif
 section .rodata
 ; Metadata lookup uses full names for global keys and architecture suffixes
 ; for the dimensions. Suffixes are considered only for recognized prefixes.
@@ -324,6 +329,20 @@ gg_parse:
     jz malformed
     cmp dword [rax], 8
     jne malformed
+%ifdef QWEN4
+    ; qwen4exp: only the tokenizer and the global keys; the Qwen4 backend
+    ; parses its own tensors and hyperparameters
+    cmp qword [rax+4], 8
+    jne .not_q4
+    cmp dword [rax+12],'qwen'
+    jne malformed
+    cmp dword [rax+16],'4exp'
+    jne malformed
+    mov byte [gg_is_qwen4], 1
+    mov edx, 3
+    jmp .arch_ok
+.not_q4:
+%endif
     cmp qword [rax+4], 5
     jne malformed
     mov edx, 3
@@ -414,6 +433,16 @@ gg_parse:
     jae malformed
     mov [rbx+CTX_EOS_1], rax
     mov [rbx+CTX_EOS_2], rax
+%ifdef QWEN4
+    cmp byte [gg_is_qwen4], 0
+    je .dims
+    call gg_tokenizer_init
+    test eax, eax
+    jnz malformed
+    xor eax, eax
+    jmp parse_ret
+.dims:
+%endif
 %macro dimension 3
     mov ecx, %1
     call u32_value

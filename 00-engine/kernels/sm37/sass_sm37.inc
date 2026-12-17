@@ -87,6 +87,9 @@
 ; c[0x0][off]: signed 14-bit word index at bit 23, bank (0) at bit 37.
 %define K_C0(off)   ((((off) >> 2) & 0x3fff) << 23)
 %define K_IMM32(v)  (((v) & 0xffffffff) << 23)
+; An FP32 immediate whose low 12 bits are zero: bits 12-30 at bit 23, the
+; sign (bit 31) at bit 59.
+%define K_FIMM(v)   (((((v) >> 12) & 0x7ffff) << 23) | ((((v) >> 31) & 1) << 59))
 
 %define K_CONTROL_TAG 0x0800000000000000
 %define K_NOP_WORD    0x85800000001c3c02
@@ -127,6 +130,13 @@
 %macro K_CHECK_OFF24 1
 %if (%1) < -0x800000 || (%1) > 0xffffff
     %error "sm37: shared-memory offset out of the 24-bit range"
+%endif
+%endmacro
+
+; An FP32 immediate of a 20-bit field: its bits, with the low 12 zero.
+%macro K_CHECK_FIMM 1
+%if (%1) < 0 || (%1) > 0xffffffff || ((%1) & 0xfff)
+    %error "sm37: FP32 immediate must be 32-bit with its low 12 bits zero"
 %endif
 %endmacro
 
@@ -411,6 +421,15 @@
     K_EMIT ((%1) | K_GUARD(%6) | K_D(%2) | K_A(%3) | K_IMM32(%4)), %5
 %endmacro
 
+; Rd, Ra, fimm (an FP32 immediate with its low 12 bits zero)
+%macro K__DAF 6
+    K_CHECK_REG %2
+    K_CHECK_REG %3
+    K_CHECK_FIMM %4
+    K_CHECK_GUARD %6
+    K_EMIT ((%1) | K_GUARD(%6) | K_D(%2) | K_A(%3) | K_FIMM(%4)), %5
+%endmacro
+
 ; Rd, Ra, Rc, c[0x0][off]
 %macro K__DACK 7
     K_CHECK_REG %2
@@ -419,6 +438,36 @@
     K_CHECK_C0 %5
     K_CHECK_GUARD %7
     K_EMIT ((%1) | K_GUARD(%7) | K_D(%2) | K_A(%3) | K_C(%4) | K_C0(%5)), %6
+%endmacro
+
+; Rd, Ra, c[0x0][off]
+%macro K__DAK 6
+    K_CHECK_REG %2
+    K_CHECK_REG %3
+    K_CHECK_C0 %4
+    K_CHECK_GUARD %6
+    K_EMIT ((%1) | K_GUARD(%6) | K_D(%2) | K_A(%3) | K_C0(%4)), %5
+%endmacro
+
+; Rd, Ra, c[0x0][off], Rc
+%macro K__DAKC 7
+    K_CHECK_REG %2
+    K_CHECK_REG %3
+    K_CHECK_C0 %4
+    K_CHECK_REG %5
+    K_CHECK_GUARD %7
+    K_EMIT ((%1) | K_GUARD(%7) | K_D(%2) | K_A(%3) | K_C0(%4) | K_C(%5)), %6
+%endmacro
+
+; Pp, Pq, Ra, imm20, Pr
+%macro K__SETP_I 8
+    K_CHECK_PRED %2
+    K_CHECK_PRED %3
+    K_CHECK_REG %4
+    K_CHECK_I20 %5
+    K_CHECK_GUARD %6
+    K_CHECK_GUARD %8
+    K_EMIT ((%1) | K_GUARD(%8) | K_P(%2) | K_Q(%3) | K_A(%4) | K_I20(%5) | K_R(%6)), %7
 %endmacro
 
 ; Pp, Pq, Ra, Rb, Pr
@@ -500,6 +549,30 @@
 %macro K_IADD_X 4-5 PRED_PT
     K__DAB 0xe080400000000002, %1, %2, %3, %4, %5
 %endmacro
+; K_IADD_NA Rd, Ra, Rb, sched [, guard] - IADD Rd, -Ra, Rb: Rb - Ra
+%macro K_IADD_NA 4-5 PRED_PT
+    K__DAB 0xe090000000000002, %1, %2, %3, %4, %5
+%endmacro
+; K_IADD_CC_C0 / K_IADD_X_C0 Rd, Ra, off, sched [, guard] - IADD Rd.CC, Ra,
+;   c[0x0][off], and IADD.X Rd, Ra, c[0x0][off] (adds the carry)
+%macro K_IADD_CC_C0 4-5 PRED_PT
+    K__DAK 0x6084000000000002, %1, %2, %3, %4, %5
+%endmacro
+%macro K_IADD_X_C0 4-5 PRED_PT
+    K__DAK 0x6080400000000002, %1, %2, %3, %4, %5
+%endmacro
+; K_IMUL_C0 Rd, Ra, off, sched [, guard] - IMUL Rd, Ra, c[0x0][off], low 32 bits
+%macro K_IMUL_C0 4-5 PRED_PT
+    K__DAK 0x61c0180000000002, %1, %2, %3, %4, %5
+%endmacro
+; K_ICMP_EQ Rd, Ra, Rb, Rc, sched [, guard] - Rd = (Rc == 0) ? Ra : Rb;
+; K_ICMP_EQ_C0 Rd, Ra, off, Rc, ... - the same with c[0x0][off] for Rb
+%macro K_ICMP_EQ 5-6 PRED_PT
+    K__DABC 0xda28000000000002, %1, %2, %3, %4, %5, %6
+%endmacro
+%macro K_ICMP_EQ_C0 5-6 PRED_PT
+    K__DAKC 0x5a28000000000002, %1, %2, %3, %4, %5, %6
+%endmacro
 
 ; K_IADD32I Rd, Ra, imm32, sched [, guard]; _CC sets the carry
 %macro K_IADD32I 4-5 PRED_PT
@@ -546,6 +619,10 @@
 %macro K_SHR_U32_I 4-5 PRED_PT
     K__DAI 0xc140000000000001, %1, %2, %3, %4, %5
 %endmacro
+; K_SHL_I Rd, Ra, imm20, sched [, guard]
+%macro K_SHL_I 4-5 PRED_PT
+    K__DAI 0xc240000000000001, %1, %2, %3, %4, %5
+%endmacro
 
 ; K_SHF_L Rd, Ra, shift, Rc, sched [, guard] - funnel shifts of Rc:Ra
 %macro K_SHF_L 5-6 PRED_PT
@@ -585,6 +662,9 @@
 %macro K_ISETP_GE_U32_AND_C0 6-7 PRED_PT
     K__SETP_C0 0x5b60000000000002, %1, %2, %3, %4, %5, %6, %7
 %endmacro
+%macro K_ISETP_GE_U32_AND_I 6-7 PRED_PT
+    K__SETP_I 0xb360000000000001, %1, %2, %3, %4, %5, %6, %7
+%endmacro
 
 ; ============================================================================
 ; FP32 arithmetic and conversions (round to nearest even, no .FTZ)
@@ -596,6 +676,44 @@
 %endmacro
 %macro K_FMUL 4-5 PRED_PT
     K__DAB 0xe340000000000002, %1, %2, %3, %4, %5
+%endmacro
+; K_FSUB Rd, Ra, Rb (FADD Rd, Ra, -Rb), K_FRSUB Rd, Ra, Rb (FADD Rd, -Ra, Rb),
+; K_FADD_S (FADD.S: ends an SSY region)
+%macro K_FSUB 4-5 PRED_PT
+    K__DAB 0xe2c1000000000002, %1, %2, %3, %4, %5
+%endmacro
+%macro K_FRSUB 4-5 PRED_PT
+    K__DAB 0xe2c8000000000002, %1, %2, %3, %4, %5
+%endmacro
+%macro K_FADD_S 4-5 PRED_PT
+    K__DAB (0xe2c0000000000002 | K_SYNC), %1, %2, %3, %4, %5
+%endmacro
+; K_FMUL_C0 Rd, Ra, off, sched [, guard] - FMUL Rd, Ra, c[0x0][off]
+%macro K_FMUL_C0 4-5 PRED_PT
+    K__DAK 0x6340000000000002, %1, %2, %3, %4, %5
+%endmacro
+; K_FMNMX Rd, Ra, Rb, Pr, sched [, guard] - min(Ra, Rb) if Pr, else max
+%macro K_FMNMX 5-6 PRED_PT
+    K_CHECK_GUARD %4
+    K__DAB (0xe300000000000002 | K_R(%4)), %1, %2, %3, %5, %6
+%endmacro
+
+; K_FADD_I Rd, Ra, fimm, sched [, guard] - Ra + an FP32 immediate whose low
+;   12 bits are zero
+%macro K_FADD_I 4-5 PRED_PT
+    K__DAF 0xc2c0000000000001, %1, %2, %3, %4, %5
+%endmacro
+
+; K_FMUL32I Rd, Ra, imm32, sched [, guard] - Ra times any FP32 immediate
+%macro K_FMUL32I 4-5 PRED_PT
+    K__DAL 0x2000000000000002, %1, %2, %3, %4, %5
+%endmacro
+
+; K_FMNMX_I Rd, Ra, fimm, Pr, sched [, guard] - min(Ra, fimm) if Pr, else
+;   max; NaN gives the other operand. PRED_PT is min, PRED_NPT max.
+%macro K_FMNMX_I 5-6 PRED_PT
+    K_CHECK_GUARD %4
+    K__DAF (0xc300000000000001 | K_R(%4)), %1, %2, %3, %5, %6
 %endmacro
 
 ; K_FFMA Rd, Ra, Rb, Rc, sched [, guard] - Ra * Rb + Rc, rounded once
@@ -623,6 +741,20 @@
 ; K_MUFU_RSQ Rd, Ra, sched [, guard] - approximate 1 / sqrt(Ra)
 %macro K_MUFU_RSQ 3-4 PRED_PT
     K__DA 0x8400000002800002, %1, %2, %3, %4
+%endmacro
+
+; K_MUFU_EX2 Rd, Ra, sched [, guard] - approximate 2^Ra, after K_RRO_EX2;
+; K_MUFU_RCP Rd, Ra, sched [, guard] - approximate 1 / Ra
+%macro K_MUFU_EX2 3-4 PRED_PT
+    K__DA 0x8400000001000002, %1, %2, %3, %4
+%endmacro
+%macro K_MUFU_RCP 3-4 PRED_PT
+    K__DA 0x8400000002000002, %1, %2, %3, %4
+%endmacro
+
+; K_RRO_EX2 Rd, Rb, sched [, guard] - range reduction before MUFU.EX2
+%macro K_RRO_EX2 3-4 PRED_PT
+    K__DB 0xe480040000000002, %1, %2, %3, %4
 %endmacro
 
 ; K_I2F_F32_S32 Rd, Rb, sched [, guard]
@@ -658,6 +790,24 @@
     K_CHECK_VEC %3, 4
     K__MEM32 0xe680000000000000, %3, %1, %2, %4, %5
 %endmacro
+; K_ST_E_64 Ra, off, Rs, sched [, guard] - ST.E.64 [Ra+off], Rs:Rs+1;
+; K_ST_E_64_S adds .S
+%macro K_ST_E_64 4-5 PRED_PT
+    K_CHECK_VEC %1, 2
+    K_CHECK_VEC %3, 2
+    K__MEM32 0xe580000000000000, %3, %1, %2, %4, %5
+%endmacro
+%macro K_ST_E_64_S 4-5 PRED_PT
+    K_CHECK_VEC %1, 2
+    K_CHECK_VEC %3, 2
+    K__MEM32 (0xe580000000000000 | K_SYNC), %3, %1, %2, %4, %5
+%endmacro
+; K_LD_E_128 Rd, Ra, off, sched [, guard] - LD.E.128 Rd..Rd+3, [Ra+off]
+%macro K_LD_E_128 4-5 PRED_PT
+    K_CHECK_VEC %1, 4
+    K_CHECK_VEC %2, 2
+    K__MEM32 0xc680000000000000, %1, %2, %3, %4, %5
+%endmacro
 
 ; K_LDG_E_<size>_<cache> Rd, Ra, sched [, guard] - LDG.E... Rd, [Ra]
 ;   .T and .P are cache hints; .128 loads Rd..Rd+3, .64 Rd..Rd+1
@@ -676,9 +826,18 @@
     K_CHECK_VEC %2, 2
     K__DA 0x6002908d7f800001, %1, %2, %3, %4
 %endmacro
+%macro K_LDG_E_64_P 3-4 PRED_PT
+    K_CHECK_VEC %1, 2
+    K_CHECK_VEC %2, 2
+    K__DA 0x6002908e7f800001, %1, %2, %3, %4
+%endmacro
 %macro K_LDG_E_U16_P 3-4 PRED_PT
     K_CHECK_VEC %2, 2
     K__DA 0x600110867f800001, %1, %2, %3, %4
+%endmacro
+%macro K_LDG_E_U16_T 3-4 PRED_PT
+    K_CHECK_VEC %2, 2
+    K__DA 0x600110857f800001, %1, %2, %3, %4
 %endmacro
 %macro K_LDG_E_S8_T 3-4 PRED_PT
     K_CHECK_VEC %2, 2
@@ -689,6 +848,11 @@
 %macro K_LDS 4-5 PRED_PT
     K__MEM24 0x7a60000000000002, %1, %2, %3, %4, %5
 %endmacro
+; K_LDS_128 Rd, Ra, off, sched [, guard] - LDS.128 Rd..Rd+3, [Ra+off]
+%macro K_LDS_128 4-5 PRED_PT
+    K_CHECK_VEC %1, 4
+    K__MEM24 0x7a70000000000002, %1, %2, %3, %4, %5
+%endmacro
 
 ; K_STS Ra, off, Rs, sched [, guard] - STS [Ra+off], Rs; K_STS_S adds .S
 %macro K_STS 4-5 PRED_PT
@@ -696,6 +860,11 @@
 %endmacro
 %macro K_STS_S 4-5 PRED_PT
     K__MEM24 (0x7ae0000000000002 | K_SYNC), %3, %1, %2, %4, %5
+%endmacro
+; K_STS_64 Ra, off, Rs, sched [, guard] - STS.64 [Ra+off], Rs:Rs+1
+%macro K_STS_64 4-5 PRED_PT
+    K_CHECK_VEC %3, 2
+    K__MEM24 0x7ae8000000000002, %3, %1, %2, %4, %5
 %endmacro
 
 ; K_SHFL_BFLY_I Pz, Rd, Ra, lane, clamp, sched [, guard]

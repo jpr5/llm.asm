@@ -159,7 +159,7 @@ KERNEL k_moe_gate_up_dp4a_softmax
     S_FMUL_R R15, R15, R12, CTRL_WAIT(4, 6)
     S_FMUL_R R13, R13, R15, CTRL_ALU(6)
     S_ISETP_U32_I CMP_LT, P0, R0, 8, CTRL_YLD(13)
-    S_STG_E R8, 0, R13, CTRL_RD(5, 1), PRED_P0
+    S_STG_E R8, 0, R13, CTRL_RD(5, 2), PRED_P0
     S_BRA .project, PRED_PT, CTRL_WAIT(32, 5)
     KERNEL_ALIGN
 .project:

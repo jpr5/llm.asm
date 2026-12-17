@@ -201,9 +201,13 @@
 ; SASS_CTRL(stall, yield, wr_bar, rd_bar, wait_mask)
 ;   stall: 0..15, yield: 1=no-yield / 0=yield, wr_bar: 0..5 (7=none),
 ;   rd_bar: 0..5 (7=none), wait_mask: 6-bit mask (bit b waits barrier b)
+; A variable-latency instruction sets its write/read barrier a cycle after it issues,
+; so a wait on that barrier in the very next cycle (stall 1) can pass before the
+; barrier is set. On SM86 and SM120 alike, an instruction that sets a barrier must
+; stall >= 2 before the next instruction may wait on it. SM120 builds raise every
+; barrier setter to 2 here; SM86 sources write the 2 where the next instruction
+; waits, and audit_sass.py checks it.
 %ifdef SASS_SM120
-; SM120 registers a scoreboard one cycle later than SM86: an instruction that sets a
-; write/read barrier must stall >= 2 before the next instruction may wait on it.
 %define SASS_STALL(st, wr, rd) ((st) + ((((st) & 15) < 2) && ((((wr) & 7) != 7) || (((rd) & 7) != 7))) * (2 - ((st) & 15)))
 %else
 %define SASS_STALL(st, wr, rd) (st)
@@ -591,7 +595,8 @@
     dq (0x0000000000201400 | (%3))
 %endmacro
 
-; S_F2I_S32_RN Rd, Ra, ctrl [, pred]  (F2I.NTZ / round-to-nearest int32 -> variable latency, set wr_bar!)
+; S_F2I_S32_RN Rd, Ra, ctrl [, pred]  (F2I.NTZ: round to nearest even int32; .NTZ is not a
+; rounding mode, F2I.TRUNC.NTZ sets the rounding field to 3 -> variable latency, set wr_bar!)
 ; Verified: F2I.NTZ R17, R15 => lo=0x0000000f00117305, hi=0x000e220000203100
 %macro S_F2I_S32_RN 3-4 PRED_PT
     dq (0x0305 | (((%4) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 32))

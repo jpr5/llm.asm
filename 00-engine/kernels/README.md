@@ -9,6 +9,8 @@ All hand-assembled GPU machine-code backends live here, organized by target GPU 
 | `sm37/` | NVIDIA Kepler GK210 (Tesla K80) | `k_smoke` only, for now ([`sm37/README.md`](sm37/README.md)) | **In progress** (no driver path yet; nothing has run on a K80) |
 | `sm89/` | NVIDIA Ada Lovelace (`RTX 4070`–`4090`, `L40S`) | — | **Help Wanted** (encoding base already in `tools/sass-toolchain/`) |
 | `sm120/` | NVIDIA Blackwell (`RTX 5080`–`5090`) | — | **Help Wanted** |
-| `rdna3/` | AMD RDNA 3 (`RX 7900 XTX` / `gfx1100`) | — | **Help Wanted** |
+| `gfx803/` | AMD Polaris (`RX 470`–`590`, GCN4) | `decode_base.s`: vec_add, RMSNorm, F32 GEMV, argmax. `decode_qwen35.s`: Q8_0 embed/GEMV/SwiGLU, conv4, delta128, gated RMSNorm, QK-norm + RoPE + KV, gated attention (same args as SASS) | **M3a/M3b**: verified bare-metal on an RX 580 ([`PORTING_POLARIS.md`](../PORTING_POLARIS.md)) |
+| [`gfx1100/`](gfx1100/README.md) | AMD RDNA 3 (`RX 7900 XTX`) | `asm-llm-rdna3` (dense Qwen3 GGUF), `asm-llm-qwen4` (Qwen4-35B-A3B) | **Linux-static verified** on one RX 7900 XTX |
+| [`gfx1201/`](gfx1201/README.md) | AMD RDNA 4 (Radeon AI PRO R9700) | `asm-llm-rdna4` (dense Qwen3 GGUF) | **Linux-static verified** on one R9700 |
 
 See [`../PORTING_GPU.md`](../PORTING_GPU.md) for how to contribute a new ISA kernel pack.

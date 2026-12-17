@@ -297,9 +297,23 @@ log_f64:
     mov     rcx, rax
     shr     rcx, 52
     and     ecx, 0x7FF
+    test    ecx, ecx
+    jnz     .normal
+    ; Positive subnormals have no implicit leading bit. Normalize the
+    ; significand with integer shifts, including when MXCSR enables DAZ.
+    bsr     rcx, rax
+    mov     edx, 52
+    sub     edx, ecx
+    mov     ecx, edx
+    shl     rax, cl
+    neg     rcx
+    sub     rcx, 1022
+    jmp     .mantissa
+.normal:
     sub     rcx, 1023                   ; rcx = exponent e
 
     ; Replace exponent with 1023 -> m in [1.0, 2.0)
+.mantissa:
     mov     rdx, 0x000FFFFFFFFFFFFF
     and     rax, rdx
     mov     rdx, 0x3FF0000000000000
@@ -340,6 +354,12 @@ log_f64:
 ; Range reduction + degree-10 Taylor polynomial in FP64 (~1e-13 rel err).
 ; ----------------------------------------------------------------------------
 exp_f64:
+    vucomisd xmm0, xmm0
+    jp      .return                    ; preserve NaN
+    vucomisd xmm0, [rel d_exp_upper]
+    ja      .overflow
+    vucomisd xmm0, [rel d_exp_lower]
+    jb      .underflow
     vmulsd  xmm1, xmm0, [rel d_log2e]
 %if SSE2
     cvtsd2si rax, xmm1                  ; k = round-to-nearest-even
@@ -367,10 +387,38 @@ exp_f64:
     VFMADD213SD xmm3, xmm0, [rel d_one]
     VFMADD213SD xmm3, xmm0, [rel d_one]
 
+    cmp     rax, -1022
+    jl      .subnormal
+    cmp     rax, 1023
+    jg      .high
     add     rax, 1023
     shl     rax, 52
     vmovq   xmm2, rax                   ; 2^k
     vmulsd  xmm0, xmm3, xmm2
+.return:
+    ret
+.subnormal:
+    ; Construct a normal power first; the last multiplication supplies
+    ; gradual underflow instead of putting a negative exponent in bits.
+    add     rax, 1023 + 54
+    shl     rax, 52
+    vmovq   xmm2, rax
+    vmulsd  xmm0, xmm3, xmm2
+    vmulsd  xmm0, xmm0, [rel d_exp_downscale]
+    ret
+.high:
+    ; k=1024 is still finite when the reduced polynomial is below one.
+    mov     rax, 0x7FE0000000000000     ; 2^1023
+    vmovq   xmm2, rax
+    vmulsd  xmm0, xmm3, xmm2
+    vaddsd  xmm0, xmm0, xmm0
+    ret
+.overflow:
+    mov     rax, 0x7FF0000000000000
+    vmovq   xmm0, rax
+    ret
+.underflow:
+    vxorpd  xmm0, xmm0, xmm0
     ret
 
 ; ----------------------------------------------------------------------------
@@ -1317,6 +1365,7 @@ sample_top_p:
     mov     rbx, rcx                    ; &rng_state
     vmovss  [rsp], xmm1                 ; save topp
     mov     [rsp + 8], r9               ; save top_k
+    vmovss  [rsp + 20], xmm0            ; retain temp for overflow recovery
 
     ; Scale logits[i] / temp -> probs[i]
     vmovss  xmm2, [rel f_one]
@@ -1360,6 +1409,35 @@ sample_top_p:
     mov     rsi, r14
     call    softmax_avx2
 
+    ; A finite logit divided by a very small positive temperature may
+    ; overflow before softmax subtracts its maximum. Preserve the fast
+    ; ordinary path, and retry in shifted coordinates if that produced NaN.
+    vmovss  xmm0, [r13]
+    vucomiss xmm0, xmm0
+    jnp     .scaled
+    vmovss  xmm0, [r12]
+    mov     ecx, 1
+.stable_max:
+    cmp     rcx, r14
+    jae     .stable_scale
+    vmaxss  xmm0, xmm0, [r12 + rcx*4]
+    inc     rcx
+    jmp     .stable_max
+.stable_scale:
+    vmovss  xmm1, [rsp + 20]
+    xor     ecx, ecx
+.stable_loop:
+    vmovss  xmm2, [r12 + rcx*4]
+    vsubss  xmm2, xmm2, xmm0
+    vdivss  xmm2, xmm2, xmm1            ; direct divide also handles subnormal temp
+    vmovss  [r13 + rcx*4], xmm2
+    inc     rcx
+    cmp     rcx, r14
+    jb      .stable_loop
+    mov     rdi, r13
+    mov     rsi, r14
+    call    softmax_avx2
+.scaled:
     ; Optional top-k: keep tokens with p >= k-th largest (ties may keep a few extra)
     mov     r9, [rsp + 8]
     test    r9, r9
@@ -1375,12 +1453,20 @@ sample_top_p:
     inc     rcx
     jmp     .tk_max
 .tk_bs:
-    vxorps  xmm4, xmm4, xmm4            ; lo = 0
-    vmovss  [rsp + 16], xmm3            ; hi = max_p
-    mov     edx, 24
+    ; Nonnegative FP32 bit patterns are ordered like their values.
+    ; Search this finite set exactly: arithmetic midpoint bisection
+    ; loses small tails when max_p / kth_p exceeds 2^24.
+    xor     r8d, r8d                   ; lo = bits(0)
+    vmovd   r10d, xmm3
+    inc     r10d                       ; hi = bits(nextafter(max_p, +inf))
 .tk_iter:
-    vaddss  xmm5, xmm4, [rsp + 16]
-    vmulss  xmm5, xmm5, [rel f_half]
+    mov     edx, r10d
+    sub     edx, r8d
+    cmp     edx, 1
+    jbe     .tk_done
+    shr     edx, 1
+    add     edx, r8d
+    vmovd   xmm5, edx
     xor     ecx, ecx
     xor     eax, eax                    ; count
 .tk_cnt:
@@ -1395,13 +1481,13 @@ sample_top_p:
 .tk_dec:
     cmp     rax, r9
     jb      .tk_lower                   ; too few kept, mid is too high
-    vmovss  xmm4, xmm5                  ; lo = mid
-    jmp     .tk_next
+    mov     r8d, edx                    ; lo = mid
+    jmp     .tk_iter
 .tk_lower:
-    vmovss  [rsp + 16], xmm5            ; hi = mid
-.tk_next:
-    dec     edx
-    jnz     .tk_iter
+    mov     r10d, edx                   ; hi = mid
+    jmp     .tk_iter
+.tk_done:
+    vmovd   xmm4, r8d
     ; zero p < lo, then renormalize
     vxorps  xmm6, xmm6, xmm6            ; kept sum
     xor     ecx, ecx
@@ -1502,7 +1588,7 @@ sample_top_p:
     mov     rdx, rax
     vaddss  xmm6, xmm6, xmm7
     vucomiss xmm6, xmm0
-    jae     .ret_rax
+    ja      .ret_rax                   ; u is in [0, kept_sum): use half-open CDF intervals
 .cf_next:
     inc     rax
     jmp     .cdf_filt
@@ -1512,17 +1598,24 @@ sample_top_p:
 
 .full_cdf:
     vxorps  xmm6, xmm6, xmm6
+    vxorps  xmm5, xmm5, xmm5
     xor     eax, eax
+    xor     edx, edx                    ; last token with positive probability
 .cdf_lp:
     cmp     rax, r14
     jae     .ret_end
-    vaddss  xmm6, xmm6, [r13 + rax*4]
+    vmovss  xmm7, [r13 + rax*4]
+    vucomiss xmm7, xmm5
+    jbe     .cdf_next
+    mov     rdx, rax
+    vaddss  xmm6, xmm6, xmm7
     vucomiss xmm6, xmm0
-    jae     .ret_rax
+    ja      .ret_rax
+.cdf_next:
     inc     rax
     jmp     .cdf_lp
 .ret_end:
-    lea     rax, [r14 - 1]
+    mov     rax, rdx                    ; rounding must not select a zero-probability tail
 .ret_rax:
     add     rsp, 40
     pop     r14
@@ -1599,6 +1692,9 @@ d_inv11:     dq 0.09090909090909090909
 d_inv13:     dq 0.07692307692307692308
 
 ; exp_f64 Taylor coefficients: 1/3! .. 1/10!
+d_exp_upper:     dq 709.782712893384
+d_exp_lower:     dq -745.1332191019411
+d_exp_downscale: dq 5.5511151231257827e-17 ; 2^-54
 d_e3:        dq 0.16666666666666666667
 d_e4:        dq 0.04166666666666666667
 d_e5:        dq 0.00833333333333333333

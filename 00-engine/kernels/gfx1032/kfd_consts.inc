@@ -34,6 +34,7 @@
 %define AMDKFD_IOC_ALLOC_MEMORY_OF_GPU      0xC0284B16
 %define AMDKFD_IOC_FREE_MEMORY_OF_GPU       0x40084B17
 %define AMDKFD_IOC_MAP_MEMORY_TO_GPU        0xC0184B18
+%define AMDKFD_IOC_UNMAP_MEMORY_FROM_GPU    0xC0184B19
 %define AMDKFD_IOC_SET_MEMORY_POLICY        0x40204B04
 %define AMDKFD_IOC_SET_XNACK_MODE           0xC0044B21
 %define AMDKFD_IOC_RUNTIME_ENABLE           0xC0104B25
@@ -114,6 +115,11 @@
 ; kfd_enqueue r9 flags
 %define KQ_SIGNAL           1       ; attach the completion signal (set it to 1 first)
 %define KQ_SYSTEM           2       ; system-scope acquire + release (host-visible edges)
+%ifdef QWEN4
+%define KQ_CSIG             4       ; completion signal = [kfd_csig] (caller sets it to 1 first)
+%define KQ_NOBAR            8       ; no barrier bit: needs nothing from the packets before it
+%define AQL_TYPE_BARRIER_AND 3
+%endif
 %define AQLQ_WPTR           0x38    ; amd_queue_t.write_dispatch_id
 %define AQLQ_RPTR           0x80    ; amd_queue_t.read_dispatch_id
 ; amd_queue_t fields the CP microcode reads (it locates the struct from the
@@ -156,7 +162,11 @@
 %define KFD_SCRATCH_BASE    120
 %define KFD_STATE_SIZE      128
 
+%ifdef QWEN4
+%define KFD_RING_BYTES      0x40000         ; 4096 AQL packets (Q4TS doubles the 1.1K chain)
+%else
 %define KFD_RING_BYTES      0x10000         ; 1024 AQL packets (a decode step is ~260)
+%endif
 %define KFD_EOP_BYTES       0x1000
 %define KFD_VA_RESERVE      0x1000000000      ; 64 GiB shared CPU/GPU VA window
 
@@ -165,5 +175,6 @@
 %define KA_HOST             1       ; GTT, CPU-mapped at the same VA
 %define KA_EXEC             2
 %define KA_USERPTR          4       ; anonymous host pages, CPU VA == GPU VA
+%define KA_PUBLIC           8       ; VRAM, also CPU-mapped (BAR) at the same VA
 
 %endif

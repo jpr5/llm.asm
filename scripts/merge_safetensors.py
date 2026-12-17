@@ -10,7 +10,9 @@ Tensors are copied byte-for-byte in chunks (low RAM); the header is rebuilt with
 fresh data offsets. On success, the output file is replaced atomically. An
 output symlink is followed to its target.
 """
+from itertools import groupby
 import json
+import math
 import os
 from pathlib import Path
 import stat
@@ -19,6 +21,14 @@ import sys
 import tempfile
 
 CHUNK = 1 << 24
+
+# Preserve pass-through for future dtypes whose storage layout we do not know.
+ELEMENT_BYTES = {
+    "BOOL": 1, "U8": 1, "I8": 1, "F8_E4M3": 1, "F8_E5M2": 1, "F8_E8M0": 1,
+    "U16": 2, "I16": 2, "F16": 2, "BF16": 2,
+    "U32": 4, "I32": 4, "F32": 4,
+    "U64": 8, "I64": 8, "F64": 8, "C64": 8,
+}
 
 
 def main() -> int:
@@ -53,11 +63,22 @@ def main() -> int:
 
     tensors = []  # (name, meta, shard_path, shard_data_base)
     tensor_sources = {}
+    layouts = {}  # shard path -> (payload size, tensor ranges)
     for path in shards:
         with open(path, "rb") as f:
-            (n,) = struct.unpack("<Q", f.read(8))
+            size = os.fstat(f.fileno()).st_size
+            prefix = f.read(8)
+            n = int.from_bytes(prefix, "little")
+            if len(prefix) != 8 or n > size - 8:
+                print(f"truncated shard header in {path!r}", file=sys.stderr)
+                return 2
             # Keep duplicate names visible and distinguish objects from JSON arrays.
-            header = json.loads(f.read(n), object_pairs_hook=tuple)
+            try:
+                header = json.loads(f.read(n), object_pairs_hook=tuple)
+            except ValueError as exc:
+                print(f"invalid shard header in {path!r}: {exc}", file=sys.stderr)
+                return 2
+            layouts[path] = (size - (8 + n), [])
         if not isinstance(header, tuple):
             print(f"expected a header object in {path!r}", file=sys.stderr)
             return 2
@@ -70,18 +91,61 @@ def main() -> int:
                 if not isinstance(meta, tuple):
                     print(f"expected an object for tensor {name!r} in {path!r}", file=sys.stderr)
                     return 2
+                fields = {}
+                for field, value in meta:
+                    if field in fields:
+                        print(f"duplicate field {field!r} in tensor {name!r} in {path!r}",
+                              file=sys.stderr)
+                        return 2
+                    fields[field] = value
                 tensor_sources[name] = path
-                tensors.append((name, dict(meta), path, 8 + n))
+                tensors.append((name, fields, path, 8 + n))
 
     out_header, off = {}, 0
-    for name, meta, _, _ in tensors:
-        start, end = meta["data_offsets"]
+    for name, meta, path, _ in tensors:
+        offsets = meta.get("data_offsets")
+        if not (isinstance(offsets, list) and len(offsets) == 2
+                and all(type(v) is int for v in offsets) and 0 <= offsets[0] <= offsets[1]):
+            print(f"invalid data_offsets for tensor {name!r} in {path!r}", file=sys.stderr)
+            return 2
+        start, end = offsets
+        data_size, ranges = layouts[path]
+        if end > data_size:
+            print(f"truncated shard: {path!r} (tensor {name!r} data_offsets)", file=sys.stderr)
+            return 2
+        dtype, shape = meta.get("dtype"), meta.get("shape")
+        if not (isinstance(dtype, str) and dtype and isinstance(shape, list)
+                and all(type(d) is int and d >= 0 for d in shape)):
+            print(f"invalid dtype or shape for tensor {name!r} in {path!r}", file=sys.stderr)
+            return 2
+        width = ELEMENT_BYTES.get(dtype)
+        if width is not None and math.prod(shape) * width != end - start:
+            print(f"data_offsets disagree with {dtype} shape {shape} for tensor {name!r} in {path!r}",
+                  file=sys.stderr)
+            return 2
+        ranges.append((start, end, name))
         out_header[name] = {
             "dtype": meta["dtype"],
             "shape": meta["shape"],
             "data_offsets": [off, off + end - start],
         }
         off += end - start
+
+    # Validate in byte order without changing the order used to write the merge.
+    # Sorting by end as well puts empty tensors before data at the same offset.
+    for path, (data_size, ranges) in layouts.items():
+        ranges.sort()
+        cursor = 0
+        for start, end, name in ranges:
+            if start != cursor:
+                print(f"invalid data_offsets for tensor {name!r} in {path!r}: "
+                      f"expected start {cursor}, got {start}", file=sys.stderr)
+                return 2
+            cursor = end
+        if cursor != data_size:
+            print(f"data_offsets do not cover the full payload in {path!r}", file=sys.stderr)
+            return 2
+
     hb = json.dumps(out_header).encode()
     hb += b" " * ((8 - len(hb) % 8) % 8)
 
@@ -90,17 +154,19 @@ def main() -> int:
         with open(tmp_path, "wb") as out:
             out.write(struct.pack("<Q", len(hb)))
             out.write(hb)
-            for _, meta, path, base in tensors:
-                start, end = meta["data_offsets"]
+            buf = memoryview(bytearray(min(off, CHUNK)))
+            for path, group in groupby(tensors, key=lambda entry: entry[2]):
                 with open(path, "rb") as f:
-                    f.seek(base + start)
-                    left = end - start
-                    while left:
-                        buf = f.read(min(left, CHUNK))
-                        if not buf:
-                            raise EOFError(f"truncated shard: {path}")
-                        out.write(buf)
-                        left -= len(buf)
+                    for _, meta, _, base in group:
+                        start, end = meta["data_offsets"]
+                        f.seek(base + start)
+                        left = end - start
+                        while left:
+                            count = f.readinto(buf[:left])
+                            if not count:
+                                raise EOFError(f"truncated shard: {path}")
+                            out.write(buf[:count])
+                            left -= count
             if existing is not None:
                 os.chmod(tmp_path, existing.st_mode & 0o777)
             out.flush()

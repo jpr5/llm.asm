@@ -458,7 +458,9 @@ m2_run:
     say k_m2_setpd
     mov edx,SPD_BYTES
     mov ecx,RPC_FN_SET_PD
+    mov byte [m_rpc_anylen],1                   ; no output: rpc_result 0 suffices
     call m_rpc
+    mov byte [m_rpc_anylen],0
     test eax,eax
     jz .fail
 
@@ -2746,6 +2748,7 @@ m2_put: resd 2
 m2_tok_c: resd 1
 m2_tok_e: resd 1
 m2_step: resb 1
+m_rpc_anylen: resb 1
 m2_fail_step: resb 1
 m2_ok: resb 1
 m2_up: resb 1

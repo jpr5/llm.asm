@@ -32,11 +32,15 @@ mm16_out:   .skip 32
     .text
     .globl _start
 
-/* AAPCS64 preserves the low 64 bits of v8-v15. Check after each call
+/* AAPCS64 preserves x19-x29 and the low 64 bits of v8-v15. Check after each call
  * so a later kernel cannot mask an earlier clobber. */
     .macro checked_call target
+    str     x20, [sp, #-16]!            /* save the driver's loop index */
+    movz    x20, #0x5a5a, lsl #48
+    movk    x20, #20
     bl      \target
     bl      check_preserved
+    ldr     x20, [sp], #16
     .endm
 
 _start:
@@ -50,6 +54,10 @@ _start:
     .irp reg,8,9,10,11,12,13,14,15
     movk    x9, #\reg
     fmov    d\reg, x9
+    .endr
+    .irp reg,19,21,22,23,24,25,26,27,28,29
+    movk    x9, #\reg
+    mov     x\reg, x9
     .endr
     mov     x20, #0
 .Lexp:
@@ -139,7 +147,16 @@ _start:
     mov     x6, #\half
     checked_call matmul_q8_0_range
     .endm
+    /* An empty worker range must not write even one row. */
+    adr     x9, mm_out
+    mov     w10, #0xabc
+    str     w10, [x9, #12]
+    rows weights, mm_out, 3, 3, 0
     rows weights, mm_out, 0, 3, 0
+    adr     x9, mm_out
+    ldr     w10, [x9, #12]
+    cmp     w10, #0xabc
+    b.ne    .Lfail
     rows weights, mm_out, 3, 8, 0
     rows weights16, mm16_out, 0, 5, 1
     rows weights16, mm16_out, 5, 8, 1
@@ -157,6 +174,11 @@ check_preserved:
     movk    x9, #\reg
     fmov    x10, d\reg
     cmp     x10, x9
+    b.ne    .Lfail
+    .endr
+    .irp reg,19,20,21,22,23,24,25,26,27,28,29
+    movk    x9, #\reg
+    cmp     x\reg, x9
     b.ne    .Lfail
     .endr
     ret

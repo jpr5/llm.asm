@@ -77,6 +77,22 @@ m3sim_main:
     say m3s_k_qmds
     mov eax,[sim_qmds]
     call print_dec
+%ifdef BM_M5
+    say m3s_k_vqmd
+    mov eax,[sim_vram_qmds]
+    call print_dec
+    say m3s_k_vcbuf
+    mov eax,[sim_vram_cbufs]
+    call print_dec
+    say m3s_k_vprog
+    mov eax,[sim_vram_progs]
+    call print_dec
+    say m3s_k_sqmd
+    mov eax,[sim_sys_qmds]
+    add eax,[sim_sys_cbufs]
+    add eax,[sim_sys_progs]
+    call print_dec
+%endif
     say m3s_k_depth
     mov rax,[sim_maxdepth]
     call print_dec
@@ -104,9 +120,19 @@ m3_wd:                                  ; edi = code -> bmload's watchdog(s, cod
 %macro M3SIM_DATA 0
 SIMGPU_DATA
 M3_DATA
+%ifdef BM_M5
+m3s_k_banner: db 'M5SIM: qwen35-moe engine blob (VRAM-resident) on the GB20x HAL, QEMU GPU model (SIM, no shader runs)',13,10,0
+m3s_k_init: db 'M5SIM eh_init failed, why ',0
+m3s_k_sum: db 'M5SIM m3_run ',0
+m3s_k_vqmd: db ' vram_qmd ',0
+m3s_k_vcbuf: db ' vram_cbuf ',0
+m3s_k_vprog: db ' vram_prog ',0
+m3s_k_sqmd: db ' sys_nonvram ',0
+%else
 m3s_k_banner: db 'M3SIM: dense engine blob on the GB20x HAL, QEMU GPU model (SIM, no shader runs)',13,10,0
 m3s_k_init: db 'M3SIM eh_init failed, why ',0
 m3s_k_sum: db 'M3SIM m3_run ',0
+%endif
 m3s_k_errs: db ' sim errors ',0
 m3s_k_qmds: db ' QMDs ',0
 m3s_k_depth: db ' max ring depth ',0

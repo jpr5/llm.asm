@@ -31,7 +31,12 @@ start_worker:
     /* CPU_ON only accepts the request. A worker that never reaches
      * .Lready cannot send an event, so poll for one counter second.
      * No rows have been assigned yet; a late CPU1 cannot own a job. */
+    .ifdef TEST_ZERO_FREQ
+    mov     x10, xzr
+    .else
     mrs     x10, cntfrq_el0
+    .endif
+    cbz     x10, .Lno_frequency
     isb
     mrs     x11, cntvct_el0
 .Lstarting:
@@ -43,6 +48,16 @@ start_worker:
     sub     x12, x12, x11
     cmp     x12, x10
     b.lo    .Lstarting
+    b       .Ltimeout
+.Lno_frequency:
+    /* No usable timebase. Bound the poll count, not elapsed time. */
+    mov     x10, #(1 << 24)
+1:  ldar    w9, [x19]
+    cbz     w9, .Lstarted
+    yield
+    subs    x10, x10, #1
+    b.ne    1b
+.Ltimeout:
     mov     w0, #1                      /* CPU unavailable */
     b       2f
 .Lstarted:

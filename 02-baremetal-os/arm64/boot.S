@@ -37,6 +37,20 @@ _start:
     cmp     x0, x6
     b.lo    1b
     dsb     sy
+    /* CPU0 owns these whole pages until CPU_ON. Discard stale lines
+     * after the uncached stores, before the first table walk. CPU1
+     * must never invalidate a live shared mailbox or page table. */
+    mrs     x2, ctr_el0
+    ubfx    x2, x2, #16, #4             /* DminLine in log2(words) */
+    mov     x3, #4
+    lsl     x3, x3, x2
+    ldr     x0, =bss_start
+    ldr     x1, =bss_end
+1:  dc      ivac, x0
+    add     x0, x0, x3
+    cmp     x0, x1
+    b.lo    1b
+    dsb     sy
     bl      setup_el1
     b       kernel_main
 
@@ -48,6 +62,9 @@ secondary_entry:
     b       worker_main
 
 setup_el1:
+    ic      iallu
+    dsb     sy
+    isb
     adr     x0, vectors
     msr     vbar_el1, x0
     mov     x0, #(3 << 20)              /* FP/NEON on both cores, ARMv8.0-A */
@@ -77,15 +94,38 @@ vectors:
     .balign 128
     .endr
 fault:
+    mrs     x19, esr_el1
+    mrs     x20, elr_el1
     adr     x1, panic
     bl      write_cstr
-    mrs     x1, esr_el1
-    bl      write_u64
+    mov     x0, x19
+    bl      write_hex
     adr     x1, pc
     bl      write_cstr
-    mrs     x1, elr_el1
-    bl      write_u64
+    mov     x0, x20
+    bl      write_hex
+    adr     x1, newline
+    bl      write_cstr
     mov     x0, #1
+    b       poweroff
+
+/* Write all 16 nibbles, including leading zeros, to PL011. */
+write_hex:
+    stp     x29, x30, [sp, #-32]!
+    adr     x3, digits
+    add     x1, sp, #16
+    mov     x2, #16
+1:  and     x4, x0, #15
+    ldrb    w4, [x3, x4]
+    lsr     x0, x0, #4
+    sub     x2, x2, #1
+    strb    w4, [x1, x2]
+    cbnz    x2, 1b
+    mov     x2, #16
+    bl      sys_write_all
+    ldp     x29, x30, [sp], #32
+    ret
+
 poweroff:
     cmp     x0, #0
     adr     x1, ok
@@ -97,7 +137,9 @@ poweroff:
     hvc     #0
 1:  wfe
     b       1b
-panic:  .asciz "FAULT ESR="
-pc:     .asciz " ELR="
+digits: .ascii "0123456789abcdef"
+newline: .asciz "\n"
+panic:  .asciz "FAULT ESR=0x"
+pc:     .asciz " ELR=0x"
 ok:     .asciz "DONE\n"
 failed: .asciz "FAILED\n"

@@ -9,8 +9,10 @@ QEMU boot smoke test for the asm-llm bare-metal OS (Phase 2), driven over serial
   single   : check that the one-session help omits session commands.
   sessions : check independent KV histories (requires CHAT_SESSIONS >= 2 build).
   samp     : check the sampling, /system and /stats commands (no generation).
-  net      : NET=1 kernel (--kernel build/asm-llm-os-net.elf) on a virtio-net card with
-             QEMU user-mode networking: get a DHCP lease and check the /net output.
+  net      : NET=1 kernel (--kernel build/asm-llm-os-net.elf) on a virtio-net card (--nic
+             e1000 or rtl8139 for those cards, usb for a CDC-ECM adapter on xHCI, which needs
+             QEMU 7.2 or newer) with QEMU user-mode networking: get a DHCP lease and check the
+             /net output.
   tlog     : TLOG=1 NET=1 kernel (--kernel build/asm-llm-os-tlog-net.elf): the same card, and
              /tlog send, /tlog load against tools/tokhost.py running here; checks the stored blob.
 
@@ -44,6 +46,16 @@ DECODE_RE = re.compile(
 )
 
 
+# --nic: QEMU device, and what `/net` prints for that card
+NICS = {
+    "virtio": ("virtio-net-pci", b"Card: virtio-net (PCI), link up"),
+    "e1000": ("e1000", b"Card: Intel e1000 / 82574L (PCI), link up"),
+    "rtl8139": ("rtl8139", b"Card: Realtek RTL8139 (PCI), link up"),
+    # usb-net before QEMU 7.2 holds back transmitted frames of 64 bytes or more, so DHCP fails
+    "usb": ("usb-net", b"Card: USB Ethernet (CDC-ECM), link up"),
+}
+
+
 def build_cmd(a):
     if a.accel == "kvm":
         cpu, accel = "host", ["-enable-kvm"]
@@ -62,8 +74,10 @@ def build_cmd(a):
         elif a.mode in ("single", "sessions", "hist"):
             cmd += ["-append", f"max_tokens={a.max_tokens} print_tokens=1"]
         elif a.mode in ("net", "tlog"):
-            cmd += ["-append", f"max_tokens={a.max_tokens}",
-                    "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"]
+            usb = a.nic == "usb"
+            cmd += ["-append", f"max_tokens={a.max_tokens}" + (" nic=usb" if usb else ""),
+                    "-netdev", "user,id=n0", *(["-device", "qemu-xhci"] if usb else []),
+                    "-device", f"{NICS[a.nic][0]},netdev=n0"]
     if a.mode in ("single", "sessions", "hist", "net", "tlog"):
         cmd += [
             "-display", "none", "-no-reboot", "-monitor", "none", "-serial", "stdio",
@@ -223,16 +237,18 @@ NET_CHECKS = [
     ("/net ip=dhcp", b"ip DHCP (no lease yet)", "/net ip=dhcp selects DHCP"),
     ("/net start", b"Address: 10.0.2.15  gw 10.0.2.2  (DHCP, lease ", "/net start obtains the lease from QEMU's DHCP server"),
     ("/net", b"Network started: ip 10.0.2.15  gw 10.0.2.2  (DHCP", "/net reports the address and gateway"),
-    ("/net", b"Card: virtio-net (PCI), link up", "/net reports the card and link"),
+    ("/net", None, "/net reports the card and link"),
     ("/net stop", b"Network stopped.", "/net stop takes the stack down"),
 ]
 
 
-def run_net_test(cmd, timeout):
+def run_net_test(cmd, timeout, nic="virtio"):
     """Boot the NET=1 kernel, get a DHCP lease from QEMU's user-mode network and read it back."""
     t0 = time.time()
     buf, outs, rc = run_repl(cmd, timeout, [c[0] for c in NET_CHECKS])
     for (line, want, label), out in zip(NET_CHECKS, outs):
+        if want is None:
+            want = NICS[nic][1]
         if want not in out:
             raise AssertionError(f"{label}: {want!r} not in the reply to {line!r}: {out!r}")
         print(f"[test] PASS: {label}")
@@ -387,7 +403,7 @@ def run_session_test(cmd, timeout, single=False):
     t0 = time.time()
     if single:
         buf, (help_output, new_output), rc = run_repl(cmd, timeout, ["/help", "/new"])
-        expected = b"Interactive Bare-Metal Chat (/status, /tokens, /more, /clear, /new, /think, /nothink, /bench, /clock, /turbo, /halt, /reboot, /help)"
+        expected = b"Interactive Bare-Metal Chat (/status, /tokens, /more, /clear, /new, /think, /nothink, /bench, /clock, /turbo, /keymap, /halt, /reboot, /help)"
         if expected not in help_output:
             raise AssertionError(f"single-session help mismatch: {help_output!r}")
         if any(name in help_output for name in (b"/sessions", b"/use")):
@@ -469,6 +485,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("mode", choices=["banner", "gen", "single", "sessions", "samp", "hist", "net", "tlog"])
     ap.add_argument("--kernel", default="build/asm-llm-os.elf")
+    ap.add_argument("--nic", choices=sorted(NICS), default="virtio", help="net / tlog modes: the network card QEMU provides")
     ap.add_argument("--model", default="models/qwen3-0.6b-q8_0.asmbin")
     ap.add_argument("--iso", help="boot this GRUB ISO instead of -kernel/-initrd (banner mode only)")
     ap.add_argument("--accel", choices=["kvm", "tcg", "whpx"], default="kvm")
@@ -508,7 +525,10 @@ def main():
     cmd = build_cmd(a)
     print("CMD:", " ".join(cmd), flush=True)
     if a.mode in ("samp", "net", "tlog"):
-        buf, elapsed, rc = {"samp": run_samp_test, "net": run_net_test, "tlog": run_tlog_test}[a.mode](cmd, timeout)
+        if a.mode == "net":
+            buf, elapsed, rc = run_net_test(cmd, timeout, a.nic)
+        else:
+            buf, elapsed, rc = {"samp": run_samp_test, "tlog": run_tlog_test}[a.mode](cmd, timeout)
         if a.log:
             with open(a.log, "wb") as f:
                 f.write(buf)

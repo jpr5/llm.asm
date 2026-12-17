@@ -18,6 +18,141 @@
 ; Loads GSP.DAT from FAT ESP, allocates 32 MiB engine arena + 32 MiB sysmem
 ; pool, and streams arbitrary-size (>4 GiB) GGUF from BlockIO into RAM!
 ; ----------------------------------------------------------------------------
+; q35_pick_model() -> rcx = the chosen model's {gguf_size, gguf_off, ple_size, ple_off}
+; in q35_sb_buf. Media with several models (pack_usb.sh --add) carry a table:
+;   +64 "ASMLMENU", +72 u32 count, +128 entries of 128 bytes (the four qwords, name[96]).
+; With two or more it lists them and waits for a digit on the firmware keyboard or the
+; serial port; Enter, or Q35_MENU_SECS without a key, starts the first. Any other key
+; stops the countdown. Boot services are still up here. Preserves r12-r15.
+; ----------------------------------------------------------------------------
+%define Q35_MENU_SECS       10
+%define Q35_MENU_MAX        9                   ; keys 1-9
+q35_pick_model:
+    lea rcx,[q35_sb_buf+8]
+    mov rax,'ASMLMENU'
+    cmp [q35_sb_buf+64],rax
+    jne .ret
+    mov eax,[q35_sb_buf+72]
+    cmp eax,2
+    jb .ret
+    push rbx
+    push rbp
+    push r15
+    mov ebp,Q35_MENU_MAX
+    cmp eax,ebp
+    cmova eax,ebp
+    mov ebp,eax                         ; ebp = models offered
+    ; Drop keys typed earlier (the Enter that picked this drive in the firmware's
+    ; boot menu) before printing the menu so a choice pressed during output survives.
+    mov rax,[system_table]
+    mov rdi,[rax+48]
+    test rdi,rdi
+    jz .drain_ser
+    xor esi,esi
+    mov rax,[rdi]                       ; ConIn->Reset(This, FALSE)
+    call efi_call
+.drain_ser:
+    cmp byte [serial_present],0
+    je .show_menu
+    mov ecx,64
+.drain_ser_lp:
+    mov dx,0x3fd
+    in al,dx
+    cmp al,0xff
+    je .show_menu
+    test al,1
+    jz .show_menu
+    mov dx,0x3f8
+    in al,dx
+    dec ecx
+    jnz .drain_ser_lp
+.show_menu:
+    say k_q35_menu_head
+    xor ebx,ebx
+.list:
+    mov al,' '
+    call emit
+    lea eax,[rbx+'1']
+    call emit
+    mov al,'.'
+    call emit
+    mov al,' '
+    call emit
+    call .name
+    call nl
+    inc ebx
+    cmp ebx,ebp
+    jb .list
+    say k_q35_menu_ask
+    mov r15d,Q35_MENU_SECS*20           ; 50 ms polls
+.poll:
+    cmp byte [serial_present],0
+    je .conin
+    mov dx,0x3fd
+    in al,dx
+    cmp al,0xff
+    je .conin
+    test al,1
+    jz .conin
+    mov dx,0x3f8
+    in al,dx
+    movzx eax,al
+    jmp .key
+.conin:
+    mov rax,[system_table]
+    mov rdi,[rax+48]                    ; ConIn (EFI_SIMPLE_TEXT_INPUT_PROTOCOL)
+    test rdi,rdi
+    jz .tick
+    lea rsi,[q35_menu_key]              ; EFI_INPUT_KEY { u16 ScanCode, u16 UnicodeChar }
+    mov rax,[rdi+8]                     ; ReadKeyStroke
+    call efi_call
+    test rax,rax
+    jnz .tick                           ; EFI_NOT_READY
+    movzx eax,word [q35_menu_key+2]
+.key:
+    xor ebx,ebx
+    cmp eax,13
+    je .chosen
+    cmp eax,10
+    je .chosen
+    cmp eax,127
+    ja .other_key
+    sub eax,'1'
+    cmp eax,ebp
+    jae .other_key
+    mov ebx,eax
+    jmp .chosen
+.other_key:
+    mov r15d,-1                         ; some other key: wait for a choice, no countdown
+.tick:
+    mov edi,50000                       ; microseconds
+    boot_call 248                       ; Stall
+    cmp r15d,0
+    jl .poll
+    dec r15d
+    jnz .poll
+    xor ebx,ebx
+.chosen:
+    say k_q35_menu_go
+    call .name
+    call nl
+    mov ecx,ebx
+    shl ecx,7
+    lea rax,[q35_sb_buf+128]
+    add rcx,rax
+    pop r15
+    pop rbp
+    pop rbx
+.ret:
+    ret
+.name:                                  ; print the name of entry ebx
+    mov eax,ebx
+    shl eax,7
+    lea rdi,[q35_sb_buf+128+32]
+    add rdi,rax
+    mov byte [rdi+95],0
+    jmp puts
+
 load_qwen35_payloads:
     ; 1. Load GSP.DAT (manifest entry #1) into payloads[1] using existing load_file
     lea r12,[manifest]
@@ -116,23 +251,22 @@ load_qwen35_payloads:
     jmp .bio_lp
 
 .bio_found:
-    mov rax,[q35_sb_buf+8]
+    call q35_pick_model                 ; rcx -> gguf_size, gguf_off, ple_size, ple_off
+    mov rax,[rcx]
     mov [q35_gguf_size],rax
-    mov rax,[q35_sb_buf+16]
+    mov rax,[rcx+8]
     mov [q35_gguf_off],rax
-    mov rax,[q35_sb_buf+24]
+    mov rax,[rcx+16]
     mov [q35_ple_size],rax
-    mov rax,[q35_sb_buf+32]
+    mov rax,[rcx+24]
     mov [q35_ple_off],rax
     mov qword [q35_ple_pa],0
+    mov qword [q35_ple_va],0
+    mov dword [q35_ple_nseg],0
 
-    say k_q35_loading
-    mov rax,[q35_gguf_size]
-    shr rax,20
-    call print_dec
-    say k_q35_mib
-
-    ; Allocate (gguf_size + 65535) >> 12 pages of contiguous UEFI RAM
+    ; Reserve RAM for the model and the PLE shard before reading anything, so a
+    ; machine without enough RAM stops in seconds with a message, not after the
+    ; long USB read. The model takes (gguf_size + 65535) >> 12 contiguous pages.
     mov rdx,[q35_gguf_size]
     add rdx,65535
     shr rdx,12
@@ -140,7 +274,20 @@ load_qwen35_payloads:
     mov esi,2
     lea rcx,[q35_gguf_pa]
     boot_call 40
-    checked
+    test rax,rax
+    js .no_ram_gguf
+    cmp qword [q35_ple_size],0
+    je .ram_ok
+    call q35_alloc_ple
+    test rax,rax
+    js .no_ram_ple
+.ram_ok:
+
+    say k_q35_loading
+    mov rax,[q35_gguf_size]
+    shr rax,20
+    call print_dec
+    say k_q35_mib
 
     ; Stream primary GGUF shard in 16 MiB chunks via BlockIo->ReadBlocks!
     mov r15,[q35_gguf_pa]
@@ -153,29 +300,54 @@ load_qwen35_payloads:
     cmp dword [rax],0x46554747
     jne fail
     say k_q35_loaded
+    call q35_gguf_name_to_http          ; GET /v1/models names this file, GPU or not
 
     ; Optional secondary PLE N-gram GGUF shard (Qwen4-35B-A3B 11 GiB RAM table!)
     cmp qword [q35_ple_size],0
     je .bio_all_done
+    cmp dword [q35_ple_nseg],0
+    je .ple_one
+    say k_q35_ple_segs
+    mov eax,[q35_ple_nseg]
+    call print_dec
+    say k_q35_pieces
+.ple_one:
     say k_q35_ple_load
     mov rax,[q35_ple_size]
     shr rax,20
     call print_dec
     say k_q35_mib
 
-    mov rdx,[q35_ple_size]
-    add rdx,65535
-    shr rdx,12
-    xor edi,edi
-    mov esi,2
-    lea rcx,[q35_ple_pa]
-    boot_call 40
-    checked
-
+    cmp dword [q35_ple_nseg],0
+    jne .ple_pieces
     mov r15,[q35_ple_pa]
     mov rbx,[q35_ple_size]
     mov rdx,[q35_ple_off]
     call .stream_bio_region
+    jmp .ple_read
+.ple_pieces:
+    ; Each piece but the last is a whole number of 2 MiB, so every read
+    ; starts on a block boundary of the drive.
+    xor ecx,ecx
+    mov rdx,[q35_ple_off]
+.ple_piece:
+    push rcx
+    push rdx
+    shl ecx,4
+    lea rax,[q35_ple_segs]
+    mov r15,[rax+rcx]
+    mov rbx,[rax+rcx+8]
+    call .stream_bio_region
+    pop rdx
+    pop rcx
+    shl ecx,4
+    lea rax,[q35_ple_segs]
+    add rdx,[rax+rcx+8]
+    shr ecx,4
+    inc ecx
+    cmp ecx,[q35_ple_nseg]
+    jb .ple_piece
+.ple_read:
     call nl
     mov rax,[q35_ple_pa]
     cmp dword [rax],0x46554747
@@ -183,6 +355,46 @@ load_qwen35_payloads:
     say k_q35_ple_ok
 .bio_all_done:
     ret
+
+.no_ram_gguf:
+    say k_q35_noram
+    say k_q35_nr_gguf
+    mov rax,[q35_gguf_size]
+    shr rax,20
+    call print_dec
+    say k_q35_nr_mib
+    call nl
+    call q35_report_free_ram
+    jmp .no_ram_total
+.no_ram_ple:
+    say k_q35_noram
+    say k_q35_nr_ple
+    mov rax,[q35_ple_size]
+    shr rax,20
+    call print_dec
+    say k_q35_nr_mib
+    mov al,' '
+    call emit
+    say k_q35_nr_ple2
+    mov rax,[q35_ple_tmp]               ; bytes q35_alloc_ple could place
+    shr rax,20
+    call print_dec
+    say k_q35_nr_mib
+    say k_q35_nr_ple3
+    mov rax,[q35_gguf_size]
+    shr rax,20
+    call print_dec
+    say k_q35_nr_mib
+    say k_q35_nr_close
+    call nl
+.no_ram_total:
+    say k_q35_nr_total
+    mov rax,[q35_gguf_size]
+    add rax,[q35_ple_size]
+    shr rax,20
+    call print_dec
+    say k_q35_nr_hint
+    jmp halt
 
 ; Stream RBX bytes from ISO byte offset RDX -> RAM R15 using BlockIO R12/R13/R14.
 .stream_bio_region:
@@ -234,6 +446,181 @@ load_qwen35_payloads:
     jmp .rd_lp
 .rd_done:
     pop rbp
+    ret
+
+; ----------------------------------------------------------------------------
+; q35_alloc_ple() - reserve RAM for the PLE shard (before ExitBootServices).
+; Takes one contiguous block when the firmware has one. Otherwise takes up to
+; Q35_PLE_MAX_SEGS pieces, each 2 MiB aligned, that build_tables maps back to
+; back at Q35_PLE_VA; the engine only reads the table from the CPU, so it needs
+; one virtual range, not one physical one. A 32 GB machine rarely has a free
+; 10.7 GiB block left after the 19 GiB Qwen4 model takes the largest one.
+; Sets q35_ple_pa (first byte), q35_ple_va, q35_ple_nseg, q35_ple_segs.
+; Returns rax >= 0 on success; rax < 0 when RAM runs out, with the bytes it
+; could place in q35_ple_tmp.
+; ----------------------------------------------------------------------------
+; 160 MiB kept free while placing PLE: 128 MiB for later allocations (16 MiB
+; page tables, memory map, and 80+ MiB frame_alloc copies GSP into) plus 32 MiB
+; so even a full overlap with the [4 MiB, 36 MiB) engine window excluded by
+; runtime.inc:frame_alloc still leaves 128 MiB of runtime-usable pages.
+%define Q35_PLE_RESERVE_PAGES 40960
+
+q35_alloc_ple:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov qword [q35_ple_tmp],0
+    xor edi,edi
+    mov esi,2
+    mov edx,Q35_PLE_RESERVE_PAGES
+    lea rcx,[q35_ple_rsv_pa]
+    boot_call 40
+    test rax,rax
+    js .out
+
+    mov rdx,[q35_ple_size]
+    add rdx,65535
+    jc .pieces
+    shr rdx,12
+    xor edi,edi
+    mov esi,2
+    lea rcx,[q35_ple_pa]
+    boot_call 40
+    test rax,rax
+    js .pieces
+    mov rax,[q35_ple_pa]
+    mov [q35_ple_va],rax
+    mov rdi,[q35_ple_rsv_pa]
+    mov esi,Q35_PLE_RESERVE_PAGES
+    boot_call 48                        ; FreePages: hand the headroom back
+    xor eax,eax
+    jmp .out
+
+.pieces:
+    xor r14d,r14d                       ; r14 = bytes placed so far
+    mov r12,[q35_ple_size]
+    add r12,0x1fffff
+    jc .short
+    shr r12,21                          ; r12 = 2 MiB units still to place
+    mov r13,r12                         ; r13 = units to ask for now
+.try:
+    cmp dword [q35_ple_nseg],Q35_PLE_MAX_SEGS
+    jae .short
+    mov rdx,r13
+    shl rdx,9
+    add rdx,511                         ; slack to align the piece to 2 MiB
+    xor edi,edi
+    mov esi,2
+    lea rcx,[q35_ple_tmp]
+    boot_call 40
+    test rax,rax
+    jns .got
+    shr r13,1                           ; no block that big: ask for half
+    jnz .try
+    jmp .short
+.got:
+    mov ebx,[q35_ple_nseg]
+    shl ebx,4
+    lea r15,[q35_ple_segs]
+    add r15,rbx
+    mov rax,[q35_ple_tmp]
+    add rax,0x1fffff
+    and rax,-0x200000
+    mov [r15],rax                       ; piece PA, 2 MiB aligned
+    mov rax,r13
+    shl rax,21
+    mov rcx,[q35_ple_size]
+    sub rcx,r14                         ; bytes still to place
+    cmp rax,rcx
+    cmova rax,rcx
+    mov [r15+8],rax                     ; piece bytes
+    add r14,rax
+    inc dword [q35_ple_nseg]
+    sub r12,r13
+    mov r13,r12
+    jnz .try
+
+    mov rax,[q35_ple_segs]
+    mov [q35_ple_pa],rax
+    mov rax,Q35_PLE_VA
+    mov [q35_ple_va],rax
+    mov rdi,[q35_ple_rsv_pa]
+    mov esi,Q35_PLE_RESERVE_PAGES
+    boot_call 48                        ; FreePages: hand the headroom back
+    xor eax,eax
+    jmp .out
+.short:
+    mov rdi,[q35_ple_rsv_pa]
+    mov esi,Q35_PLE_RESERVE_PAGES
+    boot_call 48
+    mov [q35_ple_tmp],r14               ; bytes found, for the out-of-RAM message
+    mov rax,-1
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; q35_report_free_ram() - print free system RAM and the largest free block,
+; from a UEFI memory map snapshot (EfiConventionalMemory only). Prints
+; nothing if the map does not fit in q35_mm_buf.
+; ----------------------------------------------------------------------------
+q35_report_free_ram:
+    push rbx
+    push r12
+    push r13
+    mov qword [q35_mm_len],Q35_MM_BUF_SIZE
+    lea rdi,[q35_mm_len]
+    lea rsi,[q35_mm_buf]
+    lea rdx,[q35_mm_key]
+    lea rcx,[q35_mm_dsize]
+    lea r8,[q35_mm_dver]
+    boot_call 56                        ; GetMemoryMap
+    test rax,rax
+    js .done
+    mov rcx,[q35_mm_dsize]
+    cmp rcx,40                          ; EFI_MEMORY_DESCRIPTOR is at least 40 bytes
+    jb .done
+    cmp qword [q35_mm_len],Q35_MM_BUF_SIZE
+    ja .done
+    lea rbx,[q35_mm_buf]
+    mov rdx,rbx
+    add rdx,[q35_mm_len]
+    xor r12d,r12d                       ; total free pages
+    xor r13d,r13d                       ; largest free block, pages
+.desc:
+    lea rax,[rbx+rcx]
+    cmp rax,rdx
+    ja .sum_done
+    cmp dword [rbx],7                   ; EfiConventionalMemory
+    jne .next
+    mov rax,[rbx+24]                    ; NumberOfPages
+    add r12,rax
+    cmp rax,r13
+    cmova r13,rax
+.next:
+    add rbx,rcx
+    jmp .desc
+.sum_done:
+    say k_q35_nr_free
+    mov rax,r12
+    shr rax,8                           ; pages -> MiB
+    call print_dec
+    say k_q35_nr_big
+    mov rax,r13
+    shr rax,8
+    call print_dec
+    say k_q35_nr_mib
+    call nl
+.done:
+    pop r13
+    pop r12
+    pop rbx
     ret
 
 ; ----------------------------------------------------------------------------
@@ -375,7 +762,7 @@ ga102_run_qwen35:
     mov ecx,128/8
     rep stosq
     lea rdi,[llm_ops_table]
-    mov ecx,8
+    mov ecx,LLM_OPS_TABLE_SIZE/8
     rep stosq
     lea rdi,[llm_info_cur]
     mov ecx,128/8
@@ -440,7 +827,7 @@ ga102_run_qwen35:
     mov [rbx+208],rax                   ; ENV_LLM_OPS
     lea rax,[os_main_run]
     mov [rbx+216],rax                   ; ENV_OS_RUN
-    mov rax,[q35_ple_pa]
+    mov rax,[q35_ple_va]
     mov [rbx+224],rax                   ; ENV_PLE_BASE (0 if no PLE shard)
     mov rax,[q35_ple_size]
     mov [rbx+232],rax                   ; ENV_PLE_SIZE
@@ -460,4 +847,204 @@ ga102_run_qwen35:
     pop r13
     pop r12
     pop rbx
+    ret
+
+; ============================================================================
+; q35_gguf_name_to_http: read general.name from the GGUF in RAM and hand a
+; printable copy to http_set_model_name, so GET /v1/models (and the "model"
+; field of completions) names the loaded file even when no engine is running.
+; Every read is bounded by q35_gguf_size; a malformed or unusual header (nested
+; arrays, unknown types) just leaves the existing fallback in place.
+; '"' and '\' become '_' because the name is emitted inside a JSON string.
+; Clobbers nothing.
+; ============================================================================
+q35_gguf_name_to_http:
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    mov rsi,[q35_gguf_pa]
+    mov r11,[q35_gguf_size]
+    cmp r11,24
+    jb .out
+    add r11,rsi                         ; r11 = end of file in RAM
+    jc .out
+    cmp dword [rsi],0x46554747          ; "GGUF"
+    jne .out
+    mov r9,[rsi+16]                     ; metadata KV count
+    lea rdi,[rsi+24]
+.kv:
+    test r9,r9
+    jz .out
+    dec r9
+    lea rax,[rdi+8]                     ; key: u64 length + bytes
+    cmp rax,r11
+    ja .out
+    mov rcx,[rdi]
+    mov rdx,r11
+    sub rdx,rax
+    cmp rcx,rdx
+    ja .out
+    mov r8,rax                          ; key bytes
+    lea rdi,[rax+rcx]
+    lea rax,[rdi+4]                     ; value type: u32
+    cmp rax,r11
+    ja .out
+    mov ebx,[rdi]
+    mov rdi,rax
+    cmp rcx,12
+    jne .skip
+    cmp ebx,8                           ; GGUF_TYPE_STRING
+    jne .skip
+    mov rax,'general.'
+    cmp [r8],rax
+    jne .skip
+    cmp dword [r8+8],'name'
+    jne .skip
+    lea rax,[rdi+8]                     ; string value: u64 length + bytes
+    cmp rax,r11
+    ja .out
+    mov rcx,[rdi]
+    mov rdx,r11
+    sub rdx,rax
+    cmp rcx,rdx
+    ja .out
+    cmp rcx,Q35_MODEL_NAME_MAX
+    jbe .len_ok
+    mov ecx,Q35_MODEL_NAME_MAX
+.len_ok:
+    mov rsi,rax
+    lea rdi,[q35_model_name]
+    xor edx,edx
+.cp:
+    cmp rdx,rcx
+    jae .cp_end
+    mov al,[rsi+rdx]
+    cmp al,32
+    jb .cp_end
+    cmp al,126
+    ja .cp_end
+    cmp al,'"'
+    je .cp_sub
+    cmp al,'\'
+    jne .cp_put
+.cp_sub:
+    mov al,'_'
+.cp_put:
+    mov [rdi+rdx],al
+    inc rdx
+    jmp .cp
+.cp_end:
+    mov byte [rdi+rdx],0
+    test rdx,rdx
+    jz .out
+    call http_set_model_name            ; rdi = q35_model_name
+    jmp .out
+.skip:
+    mov eax,ebx
+    call q35_gguf_skip_value
+    jnc .kv
+.out:
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+    ret
+
+; rdi = value, eax = GGUF type, r11 = end -> rdi past the value, CF=1 if it
+; runs past r11 or is not skippable (nested array, unknown type).
+; Clobbers rax, rcx, rdx, r8, r10.
+q35_gguf_skip_value:
+    cmp eax,8
+    je .str
+    cmp eax,9
+    je .arr
+    call q35_gguf_scalar_size
+    test ecx,ecx
+    jz .bad
+    lea rax,[rdi+rcx]
+    cmp rax,r11
+    ja .bad
+    mov rdi,rax
+    clc
+    ret
+.str:
+    lea rax,[rdi+8]
+    cmp rax,r11
+    ja .bad
+    mov rcx,[rdi]
+    mov rdx,r11
+    sub rdx,rax
+    cmp rcx,rdx
+    ja .bad
+    lea rdi,[rax+rcx]
+    clc
+    ret
+.arr:
+    lea rax,[rdi+12]                    ; u32 element type + u64 count
+    cmp rax,r11
+    ja .bad
+    mov r10d,[rdi]
+    mov r8,[rdi+4]
+    mov rdi,rax
+    cmp r10d,8
+    je .arr_str
+    mov eax,r10d
+    call q35_gguf_scalar_size
+    test ecx,ecx
+    jz .bad
+    mov rax,r11
+    sub rax,rdi
+    xor edx,edx
+    div rcx                             ; rax = elements that still fit
+    cmp r8,rax
+    ja .bad
+    imul r8,rcx
+    add rdi,r8
+    clc
+    ret
+.arr_str:
+    test r8,r8
+    jz .arr_done
+    lea rax,[rdi+8]
+    cmp rax,r11
+    ja .bad
+    mov rcx,[rdi]
+    mov rdx,r11
+    sub rdx,rax
+    cmp rcx,rdx
+    ja .bad
+    lea rdi,[rax+rcx]
+    dec r8
+    jmp .arr_str
+.arr_done:
+    clc
+    ret
+.bad:
+    stc
+    ret
+
+; eax = GGUF scalar type -> ecx = byte size, 0 if not a scalar.
+q35_gguf_scalar_size:
+    xor ecx,ecx
+    cmp eax,12
+    ja .done
+    mov ecx,eax
+    push rdx
+    lea rdx,[rel q35_gguf_tsize]        ; [table+rcx] would be a disp32 absolute: wrong above 4 GiB
+    movzx ecx,byte [rdx+rcx]
+    pop rdx
+.done:
     ret

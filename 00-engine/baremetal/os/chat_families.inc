@@ -23,6 +23,11 @@
 
 %define CF_FLAG_IM_TOKS     1
 %define CF_FLAG_THINK       2
+; Qwen4's template (tokenizer.chat_template in its GGUF) is not Qwen3.5's: nothing
+; follows <think> (thinking off: <think></think>), and a tool result is its own
+; "tool" turn with no <tool_response> wrapper. Sent the Qwen3.5 form, Qwen4 ignores
+; the system prompt.
+%define CF_FLAG_QWEN4       4
 
 %define CHAT_ROLE_SYSTEM    0
 %define CHAT_ROLE_USER      1
@@ -97,7 +102,7 @@ chat_fam_contains_ci:
 ; ----------------------------------------------------------------------------
 chat_fam_by_id:
     lea rax,[chat_fam_table]
-    cmp edi,3
+    cmp edi,FAM_QWEN4
     ja .def
     imul rcx,rdi,CF_ENTRY_SIZE
     add rax,rcx
@@ -152,6 +157,18 @@ chat_fam_select:
     test eax,eax
     jnz .sel_ds
 
+    ; Check qwen4 before the generic qwen match
+    mov rdi,r12
+    lea rsi,[k_cf_match_qwen4]
+    call chat_fam_contains_ci
+    test eax,eax
+    jnz .sel_qwen4
+    mov rdi,r13
+    lea rsi,[k_cf_match_qwen4]
+    call chat_fam_contains_ci
+    test eax,eax
+    jnz .sel_qwen4
+
     ; Check qwen (covers Qwen2.5, Qwen3, Qwen3.5, Qwen3.6)
     mov rdi,r12
     lea rsi,[k_cf_match_qwen]
@@ -170,6 +187,10 @@ chat_fam_select:
     jmp .out
 .sel_qwen:
     mov edi,FAM_QWEN_CHATML
+    call chat_fam_by_id
+    jmp .out
+.sel_qwen4:
+    mov edi,FAM_QWEN4
     call chat_fam_by_id
     jmp .out
 .sel_llama:
@@ -406,6 +427,8 @@ chat_fam_emit_asst_open:
     jmp .done
 
 .do_think:
+    test dword [r12+CF_FLAGS],CF_FLAG_QWEN4
+    jnz .done                           ; Qwen4: nothing after <think>
     lea rdi,[k_cf_nl]
     call chat_enc_zstr
     mov rsi,rax
@@ -489,6 +512,15 @@ chat_fam_emit_tool_resp:
     mov rsi,rax
     mov r15,rdx
 .u_hdr:
+    test dword [r12+CF_FLAGS],CF_FLAG_QWEN4
+    jz .u_hdr_usr
+    lea rdi,[k_cf_qwen4_tool]           ; Qwen4: "tool\n" + body + "\n"
+    mov rdx,r15
+    call chat_enc_zstr
+    mov rsi,rax
+    mov r15,rdx
+    jmp .tr_body
+.u_hdr_usr:
     push rsi
     mov rdi,r12
     mov esi,CF_USR_PRE_OFF
@@ -544,6 +576,15 @@ chat_fam_emit_tool_resp:
     add rsi,rax
 
 .tr_close:
+    test dword [r12+CF_FLAGS],CF_FLAG_QWEN4
+    jz .tr_close_q35
+    lea rdi,[k_cf_nl]
+    mov rdx,r15
+    call chat_enc_zstr
+    mov rsi,rax
+    mov r15,rdx
+    jmp .tr_end
+.tr_close_q35:
     ; \n</tool_response> (use native special token ID when present in vocab!)
     mov edi,[llm_info_cur+LLM_INFO_TOK_TR_CLOSE]
     test edi,edi

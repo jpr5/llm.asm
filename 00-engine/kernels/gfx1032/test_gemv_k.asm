@@ -13,7 +13,7 @@ bits 64
 default rel
 
 %include "kfd_consts.inc"
-%include "rdna2.inc"
+%include "rdna_target.inc"
 
 extern g_kfd, kfd_init, kfd_alloc, kfd_dispatch, kfd_wait, kfd_puts, kfd_putu, kfd_now_ns
 
@@ -22,11 +22,16 @@ extern g_kfd, kfd_init, kfd_alloc, kfd_dispatch, kfd_wait, kfd_puts, kfd_putu, k
 %define Q6K_OFF     0x1000
 %define Q5K_OFF     0x2000
 %define IQ4_OFF     0x3000
+; IQ4_XS plus its descriptor and prefetch pad exceeds 4 KiB on gfx1201.
+%ifdef GFX1201
+%define COPY_OFF    0x5000
+%else
 %define COPY_OFF    0x4000
-%define CODE_BYTES  0x5000
+%endif
+%define CODE_BYTES  (COPY_OFF + 0x1000)
 
 section .rodata
-msg_banner: db "=== llm.asm RDNA2 GEMV Q4_K / Q6_K / Q5_K / IQ4_XS (hand-assembled) ===", 10, 0
+msg_banner: db "=== llm.asm ", RDNA_NAME, " GEMV Q4_K / Q6_K / Q5_K / IQ4_XS (hand-assembled) ===", 10, 0
 msg_fail:   db "[FAIL] step ", 0
 msg_bad:    db "[FAIL] mismatch row=", 0
 msg_got:    db " gpu*1e3=", 0
@@ -658,6 +663,9 @@ check_rows:
     mulss   xmm4, [tol_rel]
     addss   xmm4, [tol_abs]
     comiss  xmm5, xmm4
+%ifdef GFX1201
+    jp      .bad                       ; unordered (NaN)
+%endif
     ja      .bad
     inc     r12
     cmp     r12, r13
@@ -720,7 +728,7 @@ _start:
     call    kfd_puts
     mov     rax, 0x9E3779B97F4A7C15
     mov     [rng], rax
-    xor     edi, edi
+    KFD_TEST_GPU
     call    kfd_init
     mov     ebx, 1
     test    rax, rax

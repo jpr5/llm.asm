@@ -61,3 +61,10 @@ Expected result: ~25 tok/s, bound by CPU memory bandwidth, against ~7 tok/s if t
 5. Layer-granular placement for dense models (first layers on the CPU, `-ngl` style): prototyped, not kept; the MoE models below place per tensor instead
 6. ✅ Q4_K_M dense models: Qwen3-8B Q4_K_M fits in VRAM and decodes at 35 tok/s, token-exact against the NumPy reference
 7. MoE hybrid for the target, Qwen4-35B-A3B (and Qwen3.5-35B-A3B): experts on the CPU (AVX2) for layers that did not fit; needs a BF16 kernel, the router, Gated DeltaNet and gated attention on RDNA2, and for Qwen4 the hyper-connections and PLE gather
+
+## Measured on Qwen4-35B-A3B (2026-12-12)
+
+- Routed experts on the CPU (`cpu_moe.asm`, from the mmapped GGUF): 32 layers × 8 experts × 1.74 MB = 445 MB per token in ≈26 ms, i.e. **≈17.5 GB/s**. Five to eight threads give the same time, and software prefetch or copying into huge pages does not help, so this is the DRAM limit for this access pattern.
+- Letting the GPU read 2 of the 8 experts over PCIe in parallel (pinned repacked copies) brought **no gain**: PCIe reads use the same DRAM, so CPU + GPU together still see ≈18 GB/s. It also cost 50 s of load time and 14 GiB pinned next to the page cache (zram pressure). Dropped.
+- Remaining decode step ≈ 44 ms: CPU experts 26 ms, GPU 17.6 ms (layers 0–8: 4.6 ms, 31 × 0.36 ms between CPU layers, LM head 2 ms). The two halves cannot overlap within one token; only multi-token work (speculative decoding with the MTP layer) would hide one behind the other.
+- The 17.5 GB/s above was a 4 KiB-page effect. Collapsing the GGUF page cache under the experts into 2 MiB folios (`MADV_COLLAPSE` on the file mapping, ext4 on kernel 7.3) gives **≈25 GB/s**: 33 layers of experts in 18–19 ms instead of 23.5 ms. An anonymous huge-page copy gets the same speed, but it costs 14 GB of RAM and a 34 s load from the SATA SSD on every run. The collapsed folios stay in the page cache.

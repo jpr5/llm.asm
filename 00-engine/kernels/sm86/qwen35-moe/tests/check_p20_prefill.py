@@ -259,10 +259,14 @@ class Rig:
 
 # ---------------------------------------------------------------- alpha | beta
 def check_ab(k, ref, args):
+    return all(_check_ab(k, B) for B in (64, 65, 95, 127))
+
+
+def _check_ab(k, B):
     """One M = 2 Hv GEMM on the stacked alpha | beta view, then the WY gates kernel
     reading ab_va, == two M = Hv GEMMs and the gates kernel on sa, sb."""
     rng = np.random.default_rng(11)
-    B, K, hv = 64, 512, 32
+    K, hv = 512, 32
     rig = Rig(k, B, K, rng)
     wa, wb = planar(rng, hv, K), planar(rng, hv, K)
     row = wa.shape[1]

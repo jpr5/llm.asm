@@ -25,7 +25,16 @@ requires a successful PSCI shutdown. Seven prompts also use the recorded
 x86-64 reference IDs. The two-vCPU case requires a message from CPU1 after
 its first matrix multiply. A separate test parks CPU1 before it signals
 readiness and checks that the guest reports CPU unavailability and shuts
-down before the host timeout.
+down before the host timeout. Test kernels also exercise both outcomes
+with a zero counter frequency and check a deliberate BRK against its
+linked address and expected hexadecimal syndrome.
+
+Entry requires the MMU and data cache off, a clean image and inputs at
+the point of coherency, and zeroed RAM for the arena. CPU0 invalidates the
+BSS and table pages it initialized before enabling caching. Both CPUs
+invalidate their instruction caches. Firmware remains responsible for
+the rest of RAM and any warm-reset cache state. QEMU does not validate
+physical cache coherency.
 
 To run a local model, set `MODEL` to an absolute path or a path relative
 to the ARM64 Makefile directory.
@@ -60,9 +69,11 @@ the two CPUs. Release stores and acquire loads publish the arguments
 and completed rows in each direction.
 
 After PSCI accepts CPU_ON, CPU0 waits up to one second on the virtual
-counter for CPU1 to signal readiness. If the worker fails to start, the
-guest rejects the two-CPU request before assigning any rows. The startup
-deadline does not apply to matrix jobs already in progress.
+counter for CPU1 to signal readiness. If firmware leaves CNTFRQ_EL0
+at zero, the fallback polls at most 2^24 times with no wall-clock
+guarantee. If the worker fails to start, the guest rejects the two-CPU
+request before assigning any rows. The startup deadline does not apply
+to matrix jobs already in progress.
 
 ## Local verification
 

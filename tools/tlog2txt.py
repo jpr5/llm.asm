@@ -62,6 +62,9 @@ def load_ids(path):
         print(note, file=sys.stderr)
         return list(struct.unpack_from(f"<{count}I", raw, 16))
     text = raw.decode("ascii", "replace").strip()
+    # /tlog dump prints only a newline when the ring has no kept tokens.
+    if not text:
+        return []
     if not re.fullmatch(r"\d+(\s*,\s*\d+)*,?", text):
         sys.exit(f"{path}: neither a token log file nor a comma separated id list")
     return [int(x) for x in text.split(",") if x.strip()]

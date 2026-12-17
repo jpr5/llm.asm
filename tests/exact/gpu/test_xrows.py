@@ -202,7 +202,7 @@ def gemm_case(rng, typ, K_, M, B, add, ldy_pad=0):
     Y = mem.put(y0) if add else mem.zeros(4 * B * ldy, 0xA5)
     p = (xemu.Params().q(0x160, Y).q(0x168, W).q(0x170, Xq).q(0x178, Xs).q(0x180, Xu)
          .d(0x188, M).d(0x18c, K_).d(0x190, dev.shape[1]).d(0x194, add).d(0x198, ldy).d(0x19c, B).d(0x1a0, Bp))
-    k.launch(kname, (M // 64, (B + 31) // 32, 1), 128, p.bytes(), mem)
+    k.launch(kname, ((B + 31) // 32, M // 64, 1), 128, p.bytes(), mem)
     got = mem.get(Y, np.float32, B * ldy).reshape(B, ldy)
     if add:
         want = (y0[:, :M] + want).astype(np.float32)

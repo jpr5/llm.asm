@@ -16,7 +16,9 @@
 ; t's IMMA k 4t..4t+3 and 16+4t..+3 are bytes 8t..8t+7), so loads are
 ; 8 contiguous bytes; integer totals do not depend on the order.
 ;
-;   grid = (M / 64, ceil(B / 32)), block 128, regs 200 (Q8_0) / 216 (Q4_K)
+;   grid = (ceil(B / 32), M / 64), block 128, regs 200 (Q8_0) / 216 (Q4_K):
+;   token tiles first, so the CTAs running together share row tiles and a
+;   tile's weights come from DRAM once
 ;   c0[0x160] Y  [0x168] W  [0x170] X codes [B][K]  [0x178] xs [K/32][ldb]
 ;   [0x180] xsum [K/32][ldb]  [0x188] u32 M  [0x18c] u32 K  [0x190] u32 W stride
 ;   [0x194] u32 add  [0x198] u32 Y row stride (floats)  [0x19c] u32 B
@@ -38,8 +40,8 @@
 
 %macro XG_PROLOGUE 0
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
-    S_S2R               R40, SR_CTAID_X, CTRL_WR(1, 1)
-    S_S2R               R41, SR_CTAID_Y, CTRL_WR(2, 1)
+    S_S2R               R40, SR_CTAID_Y, CTRL_WR(1, 1)
+    S_S2R               R41, SR_CTAID_X, CTRL_WR(2, 1)
     S_MOV_I             R1, 1, CTRL_ALU(1)
     S_MOV_I             R4, XF_MAGIC, CTRL_ALU(1)
     S_MOV_I             R5, XF_MAGIC, CTRL_ALU(1)
@@ -56,7 +58,7 @@
     S_LOP3_I            R3, R0, 3, LOP3_AND, CTRL_ALU(1)       ; t
     S_LOP3_I            172, R44, 1, LOP3_AND, CTRL_ALU(1)    ; wm
     S_SHF_R_U32_I       173, R44, 1, CTRL_ALU(4)              ; wn
-    ; first row of the warp: 64 cx + 32 wm + g; first B token: 32 cy + 16 wn + g
+    ; first row of the warp: 64 cy + 32 wm + g; first B token: 32 cx + 16 wn + g
     S_IMAD_I            R47, R40, 64, R2, CTRL_ALU(1)
     S_IMAD_I            R48, R41, 32, R2, CTRL_ALU(5)
     S_IMAD_I            R47, 172, 32, R47, CTRL_ALU(2)        ; row of (mt 0, g)
@@ -76,7 +78,7 @@
     S_IMAD_WIDE_U32_R   R24, R48, R42, R50, CTRL_ALU(6)
     S_IMAD_WIDE_U32_R   R24, R49, R1, R24, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R26, R42, 8, R24, CTRL_ALU(6)
-    ; xs pointer: token 32 cy + 16 wn + 2t of block 0
+    ; xs pointer: token 32 cx + 16 wn + 2t of block 0
     S_IMAD_I            R49, R41, 32, RZ, CTRL_ALU(6)
     S_IMAD_I            R49, 173, 16, R49, CTRL_ALU(6)
     S_IMAD_I            R49, R3, 2, R49, CTRL_ALU(6)
@@ -103,8 +105,8 @@
 %endmacro
 
 %macro XG_STORE 0
-    S_S2R               R40, SR_CTAID_X, CTRL_WR(0, 1)
-    S_S2R               R41, SR_CTAID_Y, CTRL_WR(1, 1)
+    S_S2R               R40, SR_CTAID_Y, CTRL_WR(0, 1)
+    S_S2R               R41, SR_CTAID_X, CTRL_WR(1, 1)
     S_MOV_C0            R42, 0x198, CTRL_ALU(1)                ; ldy
     S_MOV_C0            R43, 0x19c, CTRL_ALU(1)                ; B
     S_MOV_C0            R50, 0x160, CTRL_ALU(1)
@@ -317,7 +319,7 @@ k_x_mm_q80:
 ; XG_META_PTRS: R16, R18, R20, R22 = rows (mt 0, g), (0, g+8), (1, g), (1, g+8)
 ; base + K/2 (their group meta), from ctaid and R172 / R2; clobbers R40..R53
 %macro XG_META_PTRS 0
-    S_S2R               R40, SR_CTAID_X, CTRL_WR(0, 1)
+    S_S2R               R40, SR_CTAID_Y, CTRL_WR(0, 1)
     S_MOV_C0            R42, 0x18c, CTRL_ALU(1)
     S_MOV_C0            R43, 0x190, CTRL_ALU(1)
     S_MOV_C0            R50, 0x168, CTRL_ALU(1)
@@ -481,7 +483,7 @@ k_x_mm_q4k:
     S_SHF_R_U32_I       R31, R42, 7, CTRL_ALU(1)
     S_MOV_C0            R44, 0x180, CTRL_ALU(1)                ; xsum
     S_MOV_C0            R45, 0x184, CTRL_ALU(1)
-    S_S2R               R41, SR_CTAID_Y, CTRL_WR(0, 1)
+    S_S2R               R41, SR_CTAID_X, CTRL_WR(0, 1)
     %assign _r 80
     %rep 64
     S_MOV_I             _r, 0, CTRL_ALU(1)

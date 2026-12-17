@@ -1331,12 +1331,12 @@ a_x_mm:
     mov [rdi+0x19c],eax
     XLDB
     mov [rdi+0x1a0],eax
+    mov eax,[rsi+OPA_M]                 ; (token tiles first: k_x_mm_*)
+    shr eax,6
+    mov r8d,eax
     mov eax,[rsi+OPA_ROWS]
     add eax,31
     shr eax,5
-    mov r8d,eax
-    mov eax,[rsi+OPA_M]
-    shr eax,6
     GRID eax,r8w,1
     ret
 

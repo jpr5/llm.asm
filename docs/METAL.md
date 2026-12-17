@@ -122,7 +122,7 @@ by weight type) and gate | up are one wait each, so a decode layer has five.
 
 `OPLAYER-INTERFACE.md` (v1 Dec 15, 11:58 pm; v2 Dec 16, 1:15 am) defines the
 shared op numbers, the family programs (`.opb`, which the macros of
-`gpu/bm/ops/opg.inc` write from `gpu/bm/families/<family>.asm`), an op
+`gpu/bm/runtime/ops/opg.inc` write from `gpu/bm/runtime/ops/families/<family>.asm`), an op
 runtime per host ISA and a backend table. This engine runs the shared `qwen3.opb`
 (Dec 16):
 

@@ -9,14 +9,15 @@ the engine.
 
 | piece | where | knows |
 |---|---|---|
-| graph programs | `gpu/bm/families/<family>.asm`, NASM source that the macros of `gpu/bm/ops/opg.inc` write as `.opb` bytes | GGUF metadata keys, tensor names and types, the forward pass as op calls; never kernels or GPUs |
-| op runtime | `gpu/bm/ops/prog.asm` (runs a program), `graph.asm` (records graphs), `tok.asm` (tokenizers), `ops.inc` (the vocabulary) | ops, formats, layouts; picks rows from the pack; never a kernel's arguments |
-| kernel pack | `gpu/bm/packs/<isa>.asm` (+ `packs/<isa>/*.inc`) | one table per ISA: op x weight type x layout x B class x family (x condition, predicate) -> kernel and its argument writer; each weight type's device layout |
-| backend | encoder `gpu/bm/nvidia/qmd3.asm`; family adapter `gpu/bm/<family>/` through `gpu/bm/family.inc` / `bm_env` | launch descriptors, chains, submit, wait, memory |
+| graph programs | `gpu/bm/runtime/ops/families/<family>.asm`, NASM source that the macros of `gpu/bm/runtime/ops/opg.inc` write as `.opb` bytes | GGUF metadata keys, tensor names and types, the forward pass as op calls; never kernels or GPUs |
+| op runtime | `gpu/bm/runtime/ops/prog.asm` (runs a program), `graph.asm` (records graphs), `tok.asm` (tokenizers), `ops.inc` (the vocabulary) | ops, formats, layouts; picks rows from the pack; never a kernel's arguments |
+| kernel pack | `gpu/bm/kernels/<isa>/ops_pack.asm` (+ `kernels/<isa>/*.inc`) | one table per ISA: op x weight type x layout x B class x family (x condition, predicate) -> kernel and its argument writer; each weight type's device layout |
+| backend | encoder `gpu/bm/runtime/ops/encoders/qmd3.asm`; family adapter `gpu/bm/<family>/` through `gpu/bm/family.inc` / `bm_env` | launch descriptors, chains, submit, wait, memory |
 | host | `gpu/bm/engine.asm` (bare metal and the container's `tie-gpu`), `gpu/bm/linux/main.asm` (`tieops`, a Linux test harness on NVIDIA's driver) | the engine interface: chat template, requests, sampling |
 
-The runtime, the programs, the NVIDIA encoder and the sm86 pack link into one
-relocatable blob (`scripts/gpu/ops.sh`: `build/gpu/ops/tops.blob`), which
+The files have upstream's layout (`00-engine/runtime/ops`, `kernels/sm86/
+ops_pack.asm`; "Layout" below). The runtime, the programs, the NVIDIA encoder
+and the sm86 pack link into one relocatable blob (`scripts/gpu/ops.sh`: `build/gpu/ops/tops.blob`), which
 `gpu/bm/engine.asm` loads below 2 GiB and calls through upstream's `bm_env`
 (GPU calls in) and `hal/llm_ops.inc` (reset, encode, piece, prefill, head,
 step, commit, info out). The same objects make `tieops` for a Linux GPU box.
@@ -24,6 +25,52 @@ step, commit, info out). The same objects make `tieops` for a Linux GPU box.
 Apple's Metal backend implements the same interface on arm64 from the same
 `.opb` programs; its contract is in `OPLAYER-INTERFACE.md` beside the work
 trees (the C-ABI form of "Backends" below).
+
+## Layout
+
+Upstream's op runtime (#509: `00-engine/runtime/ops`, `kernels/sm86/
+ops_pack.asm`) is this one ported into upstream's tree. TIE keeps the same
+files, with the same names and structure, under its own GPU paths, so that
+once #509 is in upstream, TIE's files differ from upstream's only by TIE's
+own additions on top:
+
+| upstream (#509) | TIE |
+|---|---|
+| `00-engine/runtime/ops/` `ops.inc`, `opg.inc`, `prog.asm`, `graph.asm`, `tok.asm` | `gpu/bm/runtime/ops/`, the same files |
+| `runtime/ops/encoders/qmd3.asm` | `gpu/bm/runtime/ops/encoders/qmd3.asm` |
+| `runtime/ops/families/programs.asm`, `qwen3.asm` | `gpu/bm/runtime/ops/families/`, and `qwen35.asm` |
+| `runtime/ops/tests/` `opdump.py`, `sample.asm`, `sample.dump`, `test_programs.sh` | `gpu/bm/runtime/ops/tests/`, the same files |
+| `kernels/sm86/ops_pack.asm` | `gpu/bm/kernels/sm86/ops_pack.asm`, and its includes |
+| `runtime/ops/main.asm` (`asm-llm-ops`) | none: TIE's hosts are `gpu/bm/engine.asm` and `gpu/bm/linux/main.asm` (`tieops`) |
+
+Not upstream's files themselves, from the staged tree: #509 is not in
+upstream's main, so the tree TIE merges has none of them, and TIE's code
+stays out of `00-engine` (`make test-gpu-separation`). The comments in the
+shared files name paths as upstream's tree has them (`runtime/ops/...`,
+`kernels/sm86/...`): under `gpu/bm/` here.
+
+What TIE has on top, as a few lines in the shared files or in includes of
+its own:
+
+- exact mode ("Exact mode" below): `PM_EXACT` / `PM_XTEST`, `FMT_Q8E`,
+  `LAY_Q8ROWS`, the `EXACT` expression (byte code 13; upstream's `CHUNK` is
+  14), the tensor record's prompt rows (`TR_VA2`, `TR_LAY2`, `TR_STRIDE2`)
+  and the run context's `OC_Q8E*` after upstream's fields; the rows, their
+  argument writers and kernels in `kernels/sm86/exact_rows.inc`,
+  `exact_args.inc`, `exact_code.inc` and `exact_*.inc`;
+- Qwen3.5: its program, `FMT_Q8XS`, `LAY_Q8PLANAR`, `OC_Q8X*` and
+  `OC_KQ_FX`, the qwen35 tokenizer in `tok.asm`, a head's norm of the last
+  row reading the forward's rows, the rows and argument writers in
+  `kernels/sm86/qwen35_rows.inc` and `qwen35_args.inc`; the pack's hooks
+  (`pack_regime`, `pack_state`, `pack_out_tok`, `pack_tail_batch`,
+  `pack_forms`, `pack_derive`) go there for `FAM_QWEN35`;
+- `TIE_PROF` in the encoder, the debugging knobs (`TIE_XSTOP`, `TIE_XN`,
+  `TIE_CHUNK`), `ops_dump_logits`, the symbols the engine's sampler reads;
+- the decode step's gate and up as one GEMV: #509's `qwen3` program reads
+  them with two GEMVs in a decode step (`if CHUNK`, the launches
+  `asm-llm-gpu` makes), TIE's with one over both in every graph (the runtime
+  merges the two adjacent matrices into one call of the same kernel): a
+  launch fewer per layer, nothing else changes.
 
 ## Ops
 
@@ -41,7 +88,7 @@ activations; W0 (`w`), W1, W2 weights; op parameters in AUX (`ops.inc`
 | 5 | `attention` | causal GQA of q over the cache up to each row's position; flag 16: OUT *= sigmoid(gate) |
 | 6 | `swiglu` | OUT = silu(IN) * IN2 (M, LDY) |
 | 7 | `argmax` | state.out_token = argmax of IN[0..M) |
-| 8 | `last_row` | OUT = IN[B-1] |
+| 8 | `last_row` | OUT = IN[B-1] (in a head: the forward's rows) |
 | 9 | `quant` | runtime only: an activation's f32 rows into the form a consumer reads (`OP_QUANT` rows; also the load-time relayout of a derived weight layout) |
 | 10 | `conv_l2` | DeltaNet's causal conv (kernel 4, rolling state) + SiLU on q|k|v, q and k L2-normalized per head; outputs q (OUT), k (IN2), v (A3) |
 | 11 | `delta` | the gated delta rule over the recurrent state: q, k, v, alpha (A4), beta (A5); W0 A_log, W1 dt bias |
@@ -82,14 +129,15 @@ it. A held producer is emitted before any call that writes what it reads.
 
 ## Graph programs
 
-A family's source is NASM (`gpu/bm/families/qwen3.asm`, `qwen35.asm`):
+A family's source is NASM (`gpu/bm/runtime/ops/families/qwen3.asm`, `qwen35.asm`):
 after `%include "opg.inc"`, one statement a line from `family NAME ID` to
-`endfamily`, comments after `;`. The macros of `gpu/bm/ops/opg.inc` (the
+`endfamily`, comments after `;`. The macros of `gpu/bm/runtime/ops/opg.inc` (the
 syntax in its header) read each statement and, at `endfamily`, write the
 program's bytes into the section being assembled, with nothing but NASM:
 `programs.asm` includes each family after its label
-(`scripts/gpu/ops.sh`), and `nasm -f bin -I gpu/bm/ops/ -o qwen3.opb
-gpu/bm/families/qwen3.asm` makes the file alone (tie-metal's build). A
+(`scripts/gpu/ops.sh`), and `nasm -f bin -I gpu/bm/runtime/ops/ -o qwen3.opb
+gpu/bm/runtime/ops/families/qwen3.asm` makes the file alone (tie-metal's
+build). A
 source declares:
 
 - `family NAME ID`, `arch` (GGUF `general.architecture` values; a name
@@ -102,14 +150,16 @@ source declares:
 - `tensor` / `ltensor NAME "gguf name"` (`%d`: the layer) `[optional]
   [types T...]`: the GGUF types the program and its pack serve. A file with
   another type, a missing tensor or an unknown architecture is not served
-  (`tie_ops_probe`), and the host may run another engine for it.
+  (`ops_probe`), and the host may run another engine for it.
 - `act NAME E [rows]` (f32 scratch; `rows`: per token of a chunk), `view`,
   `state NAME E [when E] [zero]` (per layer: KV caches, DeltaNet's conv and
   recurrent state; `zero`: cleared at reset), `rope NAME static|angles`.
 - `graph forward` (the B rows of a chunk, or a decode step) and `graph head`
   (last row -> logits -> token): op calls (`norm in=x out=xn weight=w[L]
   eps=eps ...`; a value runs to the next `key=`), `for L in E`, `if E ...
-  else ... end`. `B` is the graph's rows.
+  else ... end`. `B` is the graph's rows, `CHUNK` 1 in a prompt chunk's
+  graphs (its forward and the head after it) and 0 in a decode step's,
+  `EXACT` 1 in exact mode.
 
 Write `%` with a space after it: NASM reads `%name` as its own.
 
@@ -125,14 +175,15 @@ an expression, activation, state, RoPE table or tensor reference), for (2,
 count expression, body length, body), if (3, condition, then and else
 lengths, bodies).
 
-Reviewing a program: `scripts/gpu/opdump.py PROGRAM.opb` prints one
+Reviewing a program: `gpu/bm/runtime/ops/tests/opdump.py PROGRAM.opb` prints one
 (header, strings, scalars `s<i>`, tensors `t<i>`, activations `a<i>`,
 states, RoPE tables, both graphs with each expression written out; the
 bytes keep no names) and checks every count, offset, reference and length
 on the way, so the dumps of a program before and after a change diff line
 by line. A mistake in a source stops nasm with an `opg:` message and the
-statement. `make test-gpu-programs` (in the GPU workflow) assembles every
-family and `tests/gpu/opg/sample.asm` (each statement and expression form),
+statement. `make test-gpu-programs` (in the GPU workflow;
+`gpu/bm/runtime/ops/tests/test_programs.sh`) assembles every family and
+`tests/sample.asm` beside it (each statement and expression form),
 reads them back whole, compares the sample's dump with `sample.dump`, and
 gives the macros sources with errors, which they must refuse. Before the
 Python compiler they replaced (`opc.py`) was removed, the macros gave its
@@ -141,15 +192,25 @@ bytes for both families, the sample and 900 random programs, with NASM
 
 ## The runtime
 
-`tie_ops_entry(bm_env)`:
+`ops_entry(bm_env)` (`ops_probe(bm_env)` asks first, without the GPU):
 
 1. index the GGUF; pick the program whose `arch` names the file's;
    tokenizer; scalars.
 2. plan the tensors (types checked, layouts placed: the pack's in
-   declaration order, layer-major; GGUF's in place), size the context, upload,
+   declaration order, layer-major; GGUF's in place), size the context (a
+   host's, `bm_env` `QE_MAX_SEQ`, as asked, bounded by the program's cap:
+   `tieops` `TIE_MAX_SEQ=N` gives N positions, not rounded; else the cap
+   rounded down to a power of two, halved until the KV cache fits), upload,
    derive layouts.
-3. allocate activations (`rows`: MAX_CHUNK = 512 rows), states, RoPE tables,
-   the forms the family's rows read (`pack_forms`), the state block.
+3. allocate activations, states, RoPE tables, the forms the family's rows
+   read (`pack_forms`; the dense rows keep the one-row Q8_1 form in the
+   prompt rows' storage, `PF_SHARE_Q81`, as the dense engine does), the
+   state block. An activation with `rows` has two buffers: MAX_CHUNK = 512
+   rows for a prompt chunk's forward, and one row for a decode step's
+   forward and for every head (`acts_mode`: the runtime settles held calls,
+   `ops_settle`, before it switches). A head's `last_row` reads its
+   forward's rows (the chunk buffer after a prompt chunk), as does a head's
+   norm of the last row (`NRF_LAST`, Qwen3.5's head).
 4. record the decode graph (forward(1) + head) for the current pack regime
    (`pack_regime`: Qwen3.5's attention kernels change at position 1024); a
    regime change records it again.
@@ -192,12 +253,12 @@ the FFN's GEMM and SwiGLU).
 
 sm86 today:
 
-- dense family (Qwen3): upstream's dense image (decode GEMVs from Track G3,
-  fused decode attention, prompt GEMMs as int8 IMMA on the repacked Q4_K /
-  Q6_K rows with block sums and stream-K, the dense engine's
+- dense family (Qwen3): upstream's dense image (its decode GEMVs, fused
+  decode attention, prompt GEMMs as int8 IMMA on the repacked Q4_K / Q6_K
+  rows with block sums and stream-K, the dense engine's
   `pack_prefill_gemm_tab`), the FP16 HMMA GEMMs as the fallback for shapes
-  the IMMA tiles do not take.
-- Qwen3.5: upstream qwen35's kernels (`packs/sm86/qwen35_rows.inc`,
+  the IMMA tiles do not take: `ops_pack.asm`'s rows, upstream's (#509).
+- Qwen3.5: upstream qwen35's kernels (`kernels/sm86/qwen35_rows.inc`,
   `qwen35_args.inc`): its decode GEMVs (Q4_K/Q5_K grouped, Q6_K, Q8_0
   planar), the GGUF-block IMMA GEMMs with stream-K, the gate|up GEMM + SwiGLU
   quantizer, conv, delta (prefill gates + chunked rule, decode), gated norm,
@@ -208,7 +269,9 @@ rows of a pack can be added or reordered without touching a program.
 
 ## Backends
 
-What an encoder gives the runtime (NVIDIA: `qmd3.asm`):
+What an encoder gives the runtime (NVIDIA: `encoders/qmd3.asm`; it uploads
+the code images the pack lists, `pack_images`: the dense image, the pack's
+own exact kernels and upstream's qwen35 kernels):
 
 | call | does |
 |---|---|
@@ -234,7 +297,7 @@ the same programs.
 
 ## The engine
 
-`gpu/bm/engine.asm` loads the op runtime's blob and asks `tie_ops_probe`
+`gpu/bm/engine.asm` loads the op runtime's blob and asks `ops_probe`
 whether a program serves the GGUF (architecture, every tensor present, types
 in the program's lists, layouts in the pack). If none does, the same memory
 takes upstream's bare-metal Qwen3.5 engine (`00-engine/baremetal/qwen35`),
@@ -252,7 +315,7 @@ may change everything else. Fast and exact are two kernel choices behind the
 same op: a pack row's `PE_MODE` says which modes it serves, and the runtime
 records a run's graphs in one mode (`ops_mode`: `PM_FAST` 1, `PM_EXACT` 2).
 The sm86 pack's exact rows for the dense family (Qwen3:
-`gpu/bm/packs/sm86/exact_*.inc`) are `PM_EXACT` (`EROW`): `TIE_EXACT=1
+`gpu/bm/kernels/sm86/exact_rows.inc`, kernels `exact_*.inc`) are `PM_EXACT` (`EROW`): `TIE_EXACT=1
 tieops ...` records with them; `TIE_EXACT=t` also takes the rows still
 under test (`PM_XTEST`: the Q8_0 one-token GEMV, which no Q4_K_M file
 runs). An op without an exact row stops the runtime with `no kernel for an

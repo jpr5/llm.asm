@@ -16,7 +16,10 @@ QEMU boot smoke test for the asm-llm bare-metal OS (Phase 2), driven over serial
   tlog     : TLOG=1 NET=1 kernel (--kernel build/asm-llm-os-tlog-net.elf): the same card, and
              /tlog send, /tlog load against tools/tokhost.py running here; checks the stored blob.
 
-Boots either -kernel/-initrd (default) or a GRUB ISO (--iso). Uses KVM when
+Boots either -kernel/-initrd (default), a GRUB ISO (--iso) or a UEFI disk
+(--uefi-disk: q35 + OVMF, an image of scripts/mkuefi_img.py or
+buildusb-writeusb.sh; banner, or gen when the image's cmdline is the gen one:
+prompt="Hello" max_tokens=8 think=0 shutdown=1). Uses KVM when
 available (--accel kvm, -cpu host), TCG (--accel tcg, -cpu max; very slow),
 or Windows Hypervisor Platform (--accel whpx, -cpu max -accel whpx,kernel-irqchip=off).
 
@@ -28,10 +31,13 @@ Examples:
 Exit status 0 = all assertions passed, 1 = assertion failed, 2 = usage/setup.
 """
 import argparse
+import atexit
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -64,7 +70,13 @@ def build_cmd(a):
     else:
         cpu, accel = "max", ["-accel", "tcg,thread=multi"]
     cmd = ["qemu-system-x86_64", *accel, "-cpu", a.cpu or cpu, "-m", a.ram, "-smp", str(a.smp)]
-    if a.iso:
+    if a.uefi_disk:
+        # q35 + OVMF, the disk on virtio as a USB stick's ESP would be read through the firmware
+        cmd += ["-machine", "q35",
+                "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={a.ovmf_code}",
+                "-drive", f"if=pflash,format=raw,unit=1,file={a.ovmf_vars_copy}",
+                "-drive", f"if=virtio,format=raw,snapshot=on,file={a.uefi_disk}", "-nic", "none"]
+    elif a.iso:
         cmd += ["-cdrom", a.iso, "-boot", "d"]
     else:
         cmd += ["-kernel", a.kernel, "-initrd", a.model]
@@ -488,6 +500,9 @@ def main():
     ap.add_argument("--nic", choices=sorted(NICS), default="virtio", help="net / tlog modes: the network card QEMU provides")
     ap.add_argument("--model", default="models/qwen3-0.6b-q8_0.asmbin")
     ap.add_argument("--iso", help="boot this GRUB ISO instead of -kernel/-initrd (banner mode only)")
+    ap.add_argument("--uefi-disk", help="boot this UEFI disk image under OVMF instead (banner or gen mode)")
+    ap.add_argument("--ovmf-code", help="OVMF code image (default: the first of the usual paths)")
+    ap.add_argument("--ovmf-vars", help="OVMF variable store template (copied, never written)")
     ap.add_argument("--accel", choices=["kvm", "tcg", "whpx"], default="kvm")
     ap.add_argument("--cpu", help="QEMU CPU model (default: host for KVM, max otherwise)")
     ap.add_argument("--ram", default="2G")
@@ -509,11 +524,31 @@ def main():
 
     if a.iso and a.mode != "banner":
         ap.error("--iso supports banner mode only (the ISO's cmdline is fixed at build time)")
+    if a.uefi_disk and a.mode not in ("banner", "gen"):
+        ap.error("--uefi-disk supports banner and gen modes only (the disk's cmdline is fixed at build time)")
+    if a.uefi_disk and a.iso:
+        ap.error("--uefi-disk or --iso, not both")
+    a.ovmf_vars_copy = None
+    if a.uefi_disk:
+        pairs = [(a.ovmf_code, a.ovmf_vars)] if a.ovmf_code else [
+            ("/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/OVMF/OVMF_VARS_4M.fd"),
+            ("/usr/share/OVMF/OVMF_CODE.fd", "/usr/share/OVMF/OVMF_VARS.fd"),
+            ("/usr/share/ovmf/OVMF_CODE.fd", "/usr/share/ovmf/OVMF_VARS.fd"),
+        ]
+        pair = next(((c, v) for c, v in pairs if c and v and os.path.isfile(c) and os.path.isfile(v)), None)
+        if not pair:
+            print("error: no OVMF code / vars pair (install ovmf, or --ovmf-code and --ovmf-vars)", file=sys.stderr)
+            return 2
+        a.ovmf_code = pair[0]
+        fd, a.ovmf_vars_copy = tempfile.mkstemp(prefix="ovmf-vars-", suffix=".fd")
+        os.close(fd)
+        shutil.copyfile(pair[1], a.ovmf_vars_copy)
+        atexit.register(os.unlink, a.ovmf_vars_copy)
     if a.accel == "whpx" and sys.platform not in ("win32", "cygwin", "msys"):
         print(f"error: --accel whpx is only available on Windows (this host is {sys.platform!r})",
               file=sys.stderr)
         return 2
-    for path in ([a.iso] if a.iso else [a.kernel, a.model]):
+    for path in ([a.uefi_disk] if a.uefi_disk else [a.iso] if a.iso else [a.kernel, a.model]):
         if not os.path.isfile(path):
             print(f"error: missing file: {path}", file=sys.stderr)
             return 2

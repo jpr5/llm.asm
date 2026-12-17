@@ -47,6 +47,8 @@ jobs:
             make -C "$phase" -f Makefile.macos DOTPROD=$dp PREFILL=1 all "$out/prefill/test_logits"
             python3 "$phase/test_prefill.py" "$phase/$out" "$phase/$out/prefill"
           done
+      - name: USB writer's macOS drive guards (macOS bash and plutil, stand-in diskutil and disks)
+        run: bash scripts/test_buildusb.sh
 
   arm64-kernels:
     name: ARMv8-A math and Q8_0 (Cortex-A72, QEMU)
@@ -160,6 +162,8 @@ jobs:
             --ovmf-code /usr/share/OVMF/OVMF_CODE_4M.fd --ovmf-vars /usr/share/OVMF/OVMF_VARS_4M.fd
       - name: UEFI disk images written whole or not at all (mkuefi_img.py)
         run: python3 scripts/test_mkuefi_img.py
+      - name: USB writer's drive guards and write path, against stand-in disks only
+        run: bash scripts/test_buildusb.sh
       - name: Compile isolated UEFI tp_run runtime self-test image
         run: make os UEFI_TP_SELFTEST=1
       - name: Boot UEFI tp_run self-test under OVMF (TCG SMP)
@@ -244,6 +248,23 @@ jobs:
       - name: Boot and exercise Phase 6 in QEMU (no model)
         run: make -C 06-zero-app-os smoke
 
+  # The bare-metal servers' USB sticks (buildusb-writeusb.sh --target x86 / arm64),
+  # booted under OVMF / AAVMF with a synthetic model; the OS stick boots in the
+  # smoke job (the real model, KVM) and the GPU sticks are built in gpu.yml.
+  usb:
+    name: USB sticks of the bare-metal servers (x86 under OVMF, arm64 under AAVMF)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain and QEMU
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils binutils-aarch64-linux-gnu make python3-numpy \
+            qemu-system-x86 ovmf qemu-system-arm qemu-efi-aarch64 mtools dosfstools gdisk
+      - name: Build both sticks, boot them, answer the prompt in LLM.CFG
+        run: sh scripts/test_usb_images.sh
+
   # Attestation (server/internal/attest; the server with -tags attest):
   # measurement, quote and the TLS key binding against the TCG reference TPM
   # (go-tpm-tools' simulator), the verifier against evidence recorded on an
@@ -320,7 +341,7 @@ jobs:
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends \
             nasm qemu-system-x86 python3-numpy \
-            grub-common grub-pc-bin xorriso mtools
+            grub-common grub-pc-bin xorriso mtools ovmf
 
       - name: Build the OS kernel
         run: make os
@@ -443,6 +464,20 @@ jobs:
           python3 scripts/test_qemu_boot.py banner --accel kvm \
             --iso build/asm-llm-os.iso --ram "$RAM" --expect-model "$EXPECT_MODEL" \
             --log "build/ci-logs/iso-banner-$SIZE.log"
+
+      - name: Build the USB stick images (buildusb-writeusb.sh --build-only) and boot them under OVMF
+        if: matrix.size == '0.6b' && matrix.quant == 'q8_0'
+        run: |
+          ./buildusb-writeusb.sh "$MODEL" --build-only
+          ./buildusb-writeusb.sh "$MODEL" --build-only --iso
+          base=$(basename "$MODEL" .asmbin)
+          # the UEFI disk (the OS behind its own loader), and the hybrid ISO as dd puts it on a stick
+          for img in "build/usb/tie-os-$base.img" "build/usb/tie-os-$base.iso"; do
+            python3 scripts/test_qemu_boot.py banner --accel kvm --uefi-disk "$img" \
+              --ram "$RAM" --expect-model "$EXPECT_MODEL" --expect-quant "$EXPECT_QUANT" \
+              --log "build/ci-logs/usb-$(basename "$img").log"
+          done
+          rm -rf build/usb
 
       - name: Upload serial logs
         if: always()

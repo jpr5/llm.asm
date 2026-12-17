@@ -1,14 +1,15 @@
 name: GPU
 
 # Upstream's GPU engine and what GPU images need: kept apart from the CPU
-# engine, NVIDIA's firmware still at its pinned URL and sums, and the op
+# engine, NVIDIA's firmware still at its pinned URL and sums, the GPU USB
+# stick images (buildusb-writeusb.sh) still building, and the op
 # layer's graph programs made by NASM alone.
 on:
   push:
     branches: [main]
-    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'Makefile', '.github/workflows/gpu.yml']
+    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'Makefile', 'buildusb-writeusb.sh', '.github/workflows/gpu.yml']
   pull_request:
-    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'Makefile', '.github/workflows/gpu.yml']
+    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'Makefile', 'buildusb-writeusb.sh', '.github/workflows/gpu.yml']
   workflow_dispatch:
 
 concurrency:
@@ -49,6 +50,40 @@ jobs:
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm binutils binutils-aarch64-linux-gnu make python3-numpy mtools dosfstools gdisk
       - run: make test-gpu-separation
+
+  usb:
+    name: GPU USB stick images build (buildusb-writeusb.sh --target ga10x / ad10x)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy curl mtools dosfstools gdisk
+      - uses: actions/cache@v4
+        with:
+          path: build/gpu/firmware
+          key: gpu-firmware-${{ hashFiles('gpu/firmware.pins') }}
+      # The build packs the model file without reading it: a stand-in keeps a
+      # model download out of this job. What is checked is the image: GPT, the
+      # ESP's boot file, LLM.CFG, the model and its check file, NVIDIA's GSP firmware.
+      - name: Build both families' images and look inside them
+        run: |
+          set -eu
+          mkdir -p build/usb-ci
+          { printf 'GGUF\003\000\000\000'; head -c 1048576 /dev/zero; } > build/usb-ci/standin.gguf
+          for fam in ga10x ad10x; do
+            ./buildusb-writeusb.sh build/usb-ci/standin.gguf --target $fam --build-only --out build/usb-ci
+            img=build/usb-ci/tie-$fam-standin.img
+            sgdisk -p "$img" | grep -E '^ +1 .*EF00'
+            mdir -i "$img@@1M" -b -/ | sort | tee build/usb-ci/$fam.files
+            for f in ::/EFI/BOOT/BOOTX64.EFI ::/LLM.CFG ::/MODEL.GGUF ::/MODEL.CRC ::/GSP.DAT; do grep -qx "$f" build/usb-ci/$fam.files; done
+            mtype -i "$img@@1M" ::/LLM.CFG > build/usb-ci/$fam.cfg
+            cat build/usb-ci/$fam.cfg
+            grep -qx 'model=MODEL.GGUF' build/usb-ci/$fam.cfg
+            grep -q "\"family\":\"nvidia-$fam\"" "$img.json"
+          done
 
   programs:
     name: Graph programs (NASM source, read back whole)

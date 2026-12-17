@@ -1,0 +1,57 @@
+family 7  tokenizer 2  weights gguf  flags 31  short "sample"  2696 bytes
+arch llama gpt-neox qwen3
+context cap=max(meta_or(@context_length, 4096), 512) per_pos=(s0 * 4) reserve=(WTS + (s4 << 20))
+scratch -
+strings 0:"token_embd.weight" 1:"blk.%d.attn_norm.weight" 2:"blk.%d.attn_q.weight" 3:"blk.%d.attn_k.weight" 4:"output.weight" 5:"@embedding_length" 6:"@attention.head_count" 7:"@attention.layer_norm_rms_epsilon" 8:"@rope.freq_base" 9:"@context_length" 10:"sample" 11:"llama" 12:"gpt-neox" 13:"qwen3"
+u32 s0 = meta(@embedding_length)
+u32 s1 = meta_or(@attention.head_count, (s0 >> 7))
+f32 s2 = meta_or(@attention.layer_norm_rms_epsilon, 9.999999974752427e-07)
+f32 s3 = meta(@rope.freq_base)
+u32 s4 = (s0 / s1)
+u32 s5 = 4294967295
+u32 s6 = ((s0 > 4096) ? 2 : (((s1 % 3) == 0) ? 3 : 4))
+u32 s7 = (!has(t4) || (((rows(t0) << 1) >= cols(t0)) && (EXACT != 1)))
+f32 s8 = ((((1.0 /. sqrt(f32(s4))) *. f32(s6)) -. 2.0) +. 0.014999999664723873)
+u32 s9 = (s3 >. 1000.0)
+u32 s10 = ((u32((s2 *. 1000000.0)) + min(max(s0, 7), s1)) - (MAXSEQ - B))
+f32 s11 = 3.3999999521443642e+38
+tensor t0 "token_embd.weight" types q8_0 q4_k q6_k
+ltensor t1 "blk.%d.attn_norm.weight" types f32 f16 bf16
+ltensor t2 "blk.%d.attn_q.weight" optional
+ltensor t3 "blk.%d.attn_k.weight" optional types q5_k
+tensor t4 "output.weight" optional types q4_k
+act a0 s0 rows
+act a1 (s1 * s4) rows
+act a2 rows(t0)
+view a3 = a1 + s4
+state st0 ((s4 * MAXSEQ) * 2) when ((L % 2) == 0)
+state st1 (s0 * 4) when (((L + 1) % 4) != 0) zero
+state st2 s0 zero
+rope r0 static theta=s3 dims=s4
+rope r1 angles theta=10000.0 dims=(s4 / 2)
+graph forward
+  embed w=t0 out=a0 k=s0
+  for L in s6
+    norm in=a0 out=a0 weight=t1 eps=s2 k=s0 flags=1
+    if has(t2)
+      matmul w=t2 w2=t3 in=a0 out=a1 k=s0 ldy=(s1 * s4) add=(L % 2)
+      rope_kv in=a1 in2=a3 out=a1 qnorm=t1 knorm=t1 kcache=st0 vcache=st0 cos=r0 sin=r1 nh=s1 nkv=s1 hdim=s4 kvstride=(MAXSEQ * s4) scale=s8 eps=s2 flags=27 rot=s4 maxseq=MAXSEQ
+    else
+      for L in 2
+        conv_l2 in=a0 out=a1 state=st1 nqk=s1 nv=s1 dk=128 dv=128 eps=s2 m=s0
+      end
+      delta w=t1 w2=t1 in=a1 a4=a0 a5=a3 out=a1 state=st2 nqk=s1 nv=s1 dk=128 dv=128
+    end
+    gated_norm w=t1 in=a1 in2=a0 out=a0 eps=s2 hdim=128 m=s0
+    attention in=a1 out=a0 a3=a3 kcache=st0 vcache=st0 nh=s1 nkv=s1 hdim=s4 flags=26
+    swiglu in=a0 in2=a1 out=a0 m=s0 k=s0 ldy=(2 * s0) a6=a0 a7=a0
+    ffn_glu w=t2 w1=t3 in=a0 out=a1 a3=a0 m=s0 k=s0
+  end
+end
+graph head
+  if ((B > 1) && has(t2|t3))
+    last_row in=a0 out=a0 k=s0
+  end
+  matmul w=t4|t0 in=a0 out=a2 m=rows(t0) k=s0
+  argmax in=a2 m=rows(t0) k=rows(t0)
+end

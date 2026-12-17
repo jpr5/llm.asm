@@ -3405,11 +3405,16 @@ test-baremetal-q35-x86: $(BMX_BUILD)/asmllm-qwen35/BOOTX64.EFI $(Q35_TARGET) $(G
 # upstream's own shared code in gpu/upstream (gpu/README.md). No CPU target
 # depends on these.
 GPU_TARGET ?= nvidia-ga10x
-.PHONY: gpu test-gpu-separation gpu-firmware test-gpu-firmware
+.PHONY: gpu test-gpu-separation test-gpu-programs gpu-firmware test-gpu-firmware
 gpu:
 	sh scripts/gpu/build.sh $(GPU_TARGET)
 test-gpu-separation:
 	sh scripts/gpu/test_separation.sh
+# The op layer's graph programs (NASM source through gpu/bm/ops/opg.inc):
+# each assembles with nasm alone and reads back whole; sources with errors
+# are refused (needs nasm, python3)
+test-gpu-programs:
+	sh scripts/gpu/test_programs.sh
 # NVIDIA's GSP firmware for GPU images: downloaded from NVIDIA and checked
 # against pinned sums (NVIDIA_RUN= a local copy of the driver package).
 NVIDIA_RUN ?=

@@ -1,13 +1,14 @@
 name: GPU
 
 # Upstream's GPU engine and what GPU images need: kept apart from the CPU
-# engine, and NVIDIA's firmware still at its pinned URL and sums.
+# engine, NVIDIA's firmware still at its pinned URL and sums, and the op
+# layer's graph programs made by NASM alone.
 on:
   push:
     branches: [main]
-    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'Makefile', '.github/workflows/gpu.yml']
+    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'Makefile', '.github/workflows/gpu.yml']
   pull_request:
-    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'Makefile', '.github/workflows/gpu.yml']
+    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'Makefile', '.github/workflows/gpu.yml']
   workflow_dispatch:
 
 concurrency:
@@ -48,3 +49,15 @@ jobs:
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm binutils binutils-aarch64-linux-gnu make python3-numpy mtools dosfstools gdisk
       - run: make test-gpu-separation
+
+  programs:
+    name: Graph programs (NASM source, read back whole)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install nasm
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm
+      - run: make test-gpu-programs

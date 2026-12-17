@@ -34,7 +34,7 @@ default rel
 
 extern pack_table, pack_table_end, pack_hold_ops
 extern enc_maybe_split, enc_init, enc_upload_code, enc_begin, enc_slot, enc_end, enc_run, enc_flush
-extern enc_reset, ops_qmd, enc_row_cfg, enc_row_pf
+extern enc_reset, ops_qmd, enc_row_cfg, enc_row_pf, enc_row_op
 
 global ops_init, ops_upload_code, ops_act, ops_act_va, ops_begin, ops_record, ops_end
 global ops_run, ops_flush, ops_ctx, ops_mode, ops_many, ops_err, ops_reset_acts, ops_reset
@@ -914,6 +914,8 @@ emit:
     mov [rel enc_row_cfg],eax
     mov eax,[rbx+PE_PF]
     mov [rel enc_row_pf],eax
+    mov eax,[rbx+PE_OP]
+    mov [rel enc_row_op],eax
     mov rdi,r15
     mov rsi,[rbx+PE_KERNEL]
     mov edx,[rbx+PE_REGS]

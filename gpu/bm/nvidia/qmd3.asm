@@ -16,6 +16,15 @@
 ; Backend interface (docs/GPU-OPS.md): enc_init, enc_upload_code,
 ; enc_kernel_va, enc_reset, enc_begin, enc_slot, ops_qmd, ops_qmd_x,
 ; enc_end, enc_run, enc_flush.
+;
+; Profiling (a host that sets enc_prof_buf before enc_init; tieops
+; TIE_PROF=PATH): every launch also releases its second semaphore with the
+; GPU's timestamp when it ends (QMD RELEASE1, four words), each submit
+; releases one from the channel when its first launch may start, and
+; enc_run, once the graph is done, appends a record per launch to the
+; host's buffer: the time from the launch before it (or its segment's
+; start) to its end. With enc_prof_buf 0 nothing of this runs and the
+; descriptors and pushbuffers are the same bytes.
 ; ============================================================================
 bits 64
 default rel
@@ -32,6 +41,16 @@ default rel
 %define CFG_BATCH       17              ; 64 KiB shared in batched graphs
 %define ALLOC_SYS       (1 | 2 | 8)     ; GPU_ALLOC_SYSMEM | CPU | LOW_VA
 %define ALLOC_BARVRAM   (2 | 8 | 16)    ; CPU-mapped VRAM (BAR1)
+
+; profiling: stamps (16 bytes: payload, 0, timestamp) per slot at the end of
+; its launch, then one per slot at the start of a segment that begins there;
+; the host's buffer: per slot u32 kernel CPU address, u32 op, then records
+; of PROF_REC bytes: u32 kernel, u16 op, u8 graph (kind | dynamic << 1), u8
+; 1 at a segment's first launch, u32 ns, u32 graph run
+%define PROF_META       (MAX_SLOTS * 8)
+%define PROF_REC        16
+%define REL1_FOURW      (1 << 23)       ; RELEASE1 ENABLE, STRUCTURE_SIZE four words
+%define SEM_EXEC_REL_TS 0x03100001      ; channel semaphore: release, WFI, 64-bit, timestamp
 
 ; graph record (the runtime owns the storage, 64 bytes)
 %define GRA_KIND        0
@@ -53,6 +72,7 @@ extern ops_ctx
 global enc_init, enc_upload_code, enc_kernel_va, enc_reset, enc_begin, enc_slot
 global ops_qmd, ops_qmd_x, enc_end, enc_run, enc_flush, enc_cur_graph
 global enc_row_cfg, enc_row_pf, enc_split_at, enc_maybe_split, enc_submit
+global enc_row_op, enc_prof_buf, enc_prof_cap, enc_prof_n
 
 section .text
 
@@ -75,6 +95,15 @@ enc_init:
     mov [rel g_pool],rax
     mov dword [rel g_next],0
     mov qword [rel g_seq],0
+    cmp qword [rel enc_prof_buf],0
+    je .noprof
+    mov edi,MAX_SLOTS * 32              ; end stamps, then segment start stamps
+    mov esi,ALLOC_SYS
+    call fam_alloc
+    test rax,rax
+    jz .fail
+    mov [rel g_stamps],rax
+.noprof:
     xor eax,eax
     pop rbx
     ret
@@ -239,6 +268,7 @@ ops_qmd_x:
     push r15
     push rbp
     sub rsp,8
+    mov [rsp],rsi                       ; the kernel (a profile's record)
     mov rbx,rdi
     mov r12d,edx
     mov r13d,ecx
@@ -306,6 +336,31 @@ ops_qmd_x:
     or eax,(1 << 18)
 .noinv:
     mov [rbx+33*4],eax
+    mov rax,[rel g_stamps]
+    test rax,rax
+    jz .done
+    ; profiling: RELEASE1 writes the launch's end time to its slot's stamp;
+    ; the slot's kernel and op for the record
+    mov rcx,rbx
+    lea rdx,[rel g_host]
+    sub rcx,rdx
+    shr rcx,10                          ; slot
+    mov rdx,rcx
+    shl rdx,4
+    add rax,rdx
+    mov [rbx+28*4],eax
+    shr rax,32
+    and eax,0xff
+    or eax,REL1_FOURW
+    mov [rbx+29*4],eax
+    mov [rbx+30*4],ecx
+    mov dword [rbx+31*4],0
+    mov rdx,[rel enc_prof_buf]
+    mov rax,[rsp]
+    mov [rdx+rcx*8],eax
+    mov eax,[rel enc_row_op]
+    mov [rdx+rcx*8+4],eax
+.done:
     xor eax,eax
     jmp .ret
 .bad:
@@ -416,11 +471,120 @@ stream:
 ; enc_run(rdi = graph) -> eax 1 done | 0 timeout: enc_submit, then the wait
 ; for its tail (and so for every segment before it)
 enc_run:
+    cmp qword [rel g_stamps],0
+    jne .prof
     call enc_submit
     mov rdi,[rel g_ctrl]
     add rdi,0x2000
     mov rsi,[rel g_seq]
     jmp fam_wait
+.prof:
+    push rbx
+    push r12
+    sub rsp,8
+    mov rbx,rdi
+    call enc_submit
+    mov rdi,[rel g_ctrl]
+    add rdi,0x2000
+    mov rsi,[rel g_seq]
+    call fam_wait
+    mov r12d,eax
+    mov rdi,rbx
+    call prof_collect
+    mov eax,r12d
+    add rsp,8
+    pop r12
+    pop rbx
+    ret
+
+; prof_collect(rdi = graph, done): a record per launch of its last run to
+; the host's buffer (as long as it has room)
+prof_collect:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    push rbp
+    mov rbx,rdi
+    mov eax,[rbx+GRA_N]
+    test eax,eax
+    jz .r
+    mov r12d,[rbx+GRA_SLOT0]            ; the last segment's first slot
+    lea r13d,[r12+rax]                  ; end
+    mov r14d,r12d                       ; the graph's first slot
+    cmp dword [rbx+GRA_DYN],0
+    je .first
+    mov r14d,DYN_SLOT0
+.first:
+    mov r15,[rel g_stamps]
+    ; the tail's own stamp may land after the done semaphore
+    lea eax,[r13-1]
+    shl eax,4
+    mov ecx,1 << 24
+.spin:
+    cmp qword [r15+rax+8],0
+    jne .go
+    pause
+    dec ecx
+    jnz .spin
+.go:
+    mov ebp,[rbx+GRA_KIND]
+    mov eax,[rbx+GRA_DYN]
+    and eax,1
+    shl eax,1
+    or ebp,eax                          ; graph byte
+    mov r8,[rel enc_prof_buf]
+    mov r9d,r14d                        ; slot
+.l: cmp r9d,r13d
+    jae .done
+    mov rax,[rel enc_prof_n]
+    cmp rax,[rel enc_prof_cap]
+    jae .done
+    shl rax,4
+    lea r10,[r8+rax+PROF_META]          ; the record
+    mov eax,r9d
+    shl eax,4
+    mov r11,[r15+rax+8]                 ; end
+    xor edx,edx                         ; segment start?
+    cmp r9d,r14d
+    je .seg
+    cmp r9d,r12d
+    je .seg
+    mov rcx,[r15+rax-16+8]              ; the launch before it ended
+    jmp .dur
+.seg:
+    mov rcx,[r15+rax+MAX_SLOTS * 16 + 8]
+    mov edx,1
+.dur:
+    sub r11,rcx
+    jae .pos
+    xor r11d,r11d
+.pos:
+    mov ecx,0xffffffff
+    cmp r11,rcx
+    cmova r11,rcx
+    mov eax,[r8+r9*8]
+    mov [r10],eax
+    mov eax,[r8+r9*8+4]
+    mov [r10+4],ax
+    mov [r10+6],bpl
+    mov [r10+7],dl
+    mov [r10+8],r11d
+    mov eax,[rel g_prof_run]
+    mov [r10+12],eax
+    inc qword [rel enc_prof_n]
+    inc r9d
+    jmp .l
+.done:
+    inc dword [rel g_prof_run]
+.r: pop rbp
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
 
 ; enc_submit(rdi = graph): the tail's release value patched, one pushbuffer:
 ; wait for idle when a segment of the graph is in flight, invalidate (every
@@ -453,6 +617,36 @@ enc_submit:
     mov dword [rdi+4],0
     mov ecx,8
 .nowfi:
+    mov r12,[rel g_stamps]
+    test r12,r12
+    jz .noprof
+    ; profiling: the segment's end stamps cleared (enc_run waits for its
+    ; last), and the channel's release, once what came before is idle, of
+    ; the time its first launch may start
+    push rdi
+    push rcx
+    mov eax,[rbx+GRA_SLOT0]
+    shl eax,4
+    lea rdi,[r12+rax]
+    mov ecx,[rbx+GRA_N]
+    shl ecx,1
+    xor eax,eax
+    rep stosq
+    pop rcx
+    pop rdi
+    mov eax,[rbx+GRA_SLOT0]
+    shl eax,4
+    lea r12,[r12+rax+MAX_SLOTS * 16]
+    mov dword [rdi+rcx],NVM_HDR(0, NVC56F_SEM_ADDR_LO, 5)
+    mov [rdi+rcx+4],r12d
+    shr r12,32
+    mov [rdi+rcx+8],r12d
+    mov eax,[rbx+GRA_SLOT0]
+    mov [rdi+rcx+12],eax
+    mov dword [rdi+rcx+16],0
+    mov dword [rdi+rcx+20],SEM_EXEC_REL_TS
+    add ecx,24
+.noprof:
     mov dword [rdi+rcx],NVM_HDR(1, NVC7C0_INV_SHADER_CACHES_NO_WFI, 1)
     mov eax,NVC7C0_INV_GLOBAL_DATA_VAL
     cmp dword [rbx+GRA_DYN],0
@@ -564,8 +758,15 @@ align 4
 enc_split_at:   dd 24                   ; launches of a dynamic graph's first segment (0: none)
 enc_row_cfg:    dd 0
 enc_row_pf:     dd 0
+enc_row_op:     dd 0                    ; the op of the row being written (a profile's record)
 
 section .bss
+alignb 8
+enc_prof_buf:   resq 1                  ; the host's profile buffer (0: no profiling)
+enc_prof_cap:   resq 1                  ; its records
+enc_prof_n:     resq 1                  ; records written
+g_stamps:       resq 1
+g_prof_run:     resd 1
 alignb 64
 g_host:         resb MAX_SLOTS * SLOT_BYTES
 alignb 8

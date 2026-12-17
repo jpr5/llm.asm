@@ -23,7 +23,9 @@
 ; TIE_DUMP_LOGITS=PATH (ids) writes the prompt's logits there (float32);
 ; TIE_ALLOC_LOG=1 lists the GPU allocations; TIE_EXACT=1 records in exact
 ; mode (only PM_EXACT pack rows; sm86 has none yet, so the first op fails);
-; TIE_EXACT=t also takes the exact rows under test (PM_XTEST).
+; TIE_EXACT=t also takes the exact rows under test (PM_XTEST); TIE_PROF=PATH
+; times every launch on the GPU and writes the records to PATH at the end
+; (scripts/gpu/prof.py reads them).
 ; ============================================================================
 bits 64
 default rel
@@ -49,12 +51,14 @@ default rel
 %define LO_STEP         40
 %define LO_INFO         56
 %define MAX_IDS         65536
+%define PROF_BYTES      (64 << 20)      ; TIE_PROF's buffer: the encoder's per-slot
+%define PROF_META       (6144 * 8)      ; table (qmd3.asm PROF_META), then records
 
 extern gpu_init, gpu_alloc, gpu_dma_copy, gpu_submit_compute, gpu_wait_u64
 extern gpu_fill_qmd_base
 extern sys_openat_ro, sys_fstat, sys_mmap_file, sys_clock_ns, sys_exit_group
 extern write_cstr, write_u64, parse_u64, sys_write_all
-extern tie_ops_entry
+extern tie_ops_entry, sys_mmap_anon
 
 global _start
 
@@ -229,7 +233,7 @@ _start:
 .maxseq8:
     mov rax,'TIE_MAX_'
     cmp [rsi],rax
-    jne .env
+    jne .maxseq9
     cmp dword [rsi+8],'SEQ='
     jne .env
     push rcx
@@ -238,7 +242,29 @@ _start:
     pop rcx
     mov [rel env+QE_MAX_SEQ],rax
     jmp .env
+.maxseq9:
+    mov rax,'TIE_PROF'                  ; TIE_PROF=PATH: every launch's GPU time
+    cmp [rsi],rax                       ; to PATH at the end (records:
+    jne .env                            ; scripts/gpu/prof.py)
+    cmp byte [rsi+8],'='
+    jne .env
+    lea rax,[rsi+9]
+    mov [rel prof_path],rax
+    jmp .env
 .env_done:
+    cmp qword [rel prof_path],0
+    je .noprof
+    cmp byte [rel nullfam],0
+    jne .noprof
+    mov edi,PROF_BYTES
+    xor esi,esi
+    call sys_mmap_anon
+    test rax,rax
+    js .noprof
+    extern enc_prof_buf, enc_prof_cap, enc_prof_n
+    mov [rel enc_prof_buf],rax
+    mov qword [rel enc_prof_cap],(PROF_BYTES - PROF_META) / 16
+.noprof:
     call sys_clock_ns
     mov r14,rax
     lea rdi,[rel env]
@@ -315,7 +341,6 @@ wait_timed:
 
 ; the null family
 null_alloc:                             ; (bytes, flags) -> zeroed host memory
-    extern sys_mmap_anon
     jmp sys_mmap_anon
 null_dma:                               ; (dst, src, bytes)
     mov rcx,rdx
@@ -592,6 +617,7 @@ ids:
     mov edi,2
     lea rsi,[rel s_us_nl]
     call write_cstr
+    call prof_dump
     xor edi,edi
     call sys_exit_group
 
@@ -711,8 +737,41 @@ bench:
     call write_cstr
     jmp .runs
 .end:
+    call prof_dump
     xor edi,edi
     call sys_exit_group
+
+; prof_dump(): TIE_PROF's records (enc_prof_n of 16 bytes) to its path
+prof_dump:
+    cmp qword [rel enc_prof_buf],0
+    je .r
+    push rbx
+    mov eax,257                         ; openat(AT_FDCWD, path, O_WRONLY|O_CREAT|O_TRUNC, 0644)
+    mov edi,-100
+    mov rsi,[rel prof_path]
+    mov edx,0x241
+    mov r10d,0o644
+    syscall
+    test eax,eax
+    js .bad
+    mov ebx,eax
+    mov edi,ebx
+    mov rsi,[rel enc_prof_buf]
+    add rsi,PROF_META
+    mov rdx,[rel enc_prof_n]
+    shl rdx,4
+    call sys_write_all
+    mov eax,3
+    mov edi,ebx
+    syscall
+    pop rbx
+.r: ret
+.bad:
+    mov edi,2
+    lea rsi,[rel s_profbad]
+    call write_cstr
+    pop rbx
+    ret
 
 ; log_alloc(rdi = bytes, esi = flags): gpu_alloc, then "alloc BYTES FLAGS VA"
 ; on stderr (TIE_ALLOC_LOG)
@@ -806,6 +865,7 @@ s_ms_nl:     db " ms", 10, 0
 s_gen:       db "GEN_TOKENS:", 0
 s_ids:       db "IDS:", 0
 s_dumpbad:   db "tieops: logits dump failed", 10, 0
+s_profbad:   db "tieops: TIE_PROF: cannot write the profile", 10, 0
 s_alloc:     db "alloc ", 0
 s_sp:        db " ", 0
 s_comma:     db ",", 0
@@ -820,6 +880,7 @@ s_btg:       db "; decode ", 0
 
 section .bss
 dump_path:      resq 1
+prof_path:      resq 1
 alignb 16
 env:        resb QE_SIZE
 ops:        resq 8

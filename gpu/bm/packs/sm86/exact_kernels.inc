@@ -359,7 +359,7 @@ k_x_norm_q:
 ; others; the fold (xor 2) is ((F0 + F1) + (F2 + F3)) as before. The next
 ; iteration's loads go out as soon as their registers are free. Lanes of a
 ; row past M read row M - 1 and store nothing.
-;   grid = (ceil(M / 16)), block 128, regs 64; the constant bank as the
+;   grid = (ceil(M / 16)), block 128, regs 72; the constant bank as the
 ;   one-warp GEMVs' (k_x_mv_q80), ldb 32 (one token: a_x_mv writes 32)
 ; Registers: R0 tid, R1 row, R3 t (lane in the row), R4 = 1, R5 iterations
 ; left, R8 row base, R10.. pointers, R20.. loads, R48.. chains, R52.. temps.

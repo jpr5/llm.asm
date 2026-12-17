@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""test_xregs.py -- every exact row's register count (gpu/bm/packs/sm86.asm)
+covers its kernel with the two top registers free: the highest register a
+kernel names is at most count - 3. An A10G and an L4 stopped warps with "Out
+Of Range Register" (Xid 13) when k_x_mv_q4k (count 64) used R63 and
+k_x_attn_t (count 128) used R127; R(count - 3) has run (k_x_mm_q4k at 176)."""
+import os
+import re
+import sys
+
+import xtest
+import xemu
+
+SRC = '%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_cv.inc"\n'
+
+
+def main():
+    k = xtest.kernels(SRC)
+    rows = {}
+    for line in open(os.path.join(xtest.ROOT, "gpu", "bm", "packs", "sm86.asm")):
+        if re.match(r"\s*[XB]ROW\s", line):
+            f = [x.strip() for x in line.split(";")[0].split(None, 1)[1].split(",")]
+            if f[10].startswith("k_x_"):
+                rows[f[10]] = max(rows.get(f[10], 0), int(f[11]))
+    starts = sorted((o, n) for n, o in k.syms.items() if "." not in n)
+    ok = True
+    for name, count in sorted(rows.items()):
+        a = k.syms[name]
+        b = min([o for o, n in starts if o > a] + [max(k.code) + 16])
+        top = -1
+        for pc in range(a, b, 16):
+            ins = k.code.get(pc)
+            if ins is None or ins.name == "?":
+                continue
+            d, s, _, _ = xemu.Cta.regs_of(None, ins)
+            for r in xemu.Cta.expand(d + s):
+                top = max(top, r)
+        good = top <= count - 3
+        ok &= good
+        print("%s %-16s count %3d, highest R%d" % ("PASS" if good else "FAIL", name, count, top))
+    print("xregs:", "ok" if ok else "FAIL")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

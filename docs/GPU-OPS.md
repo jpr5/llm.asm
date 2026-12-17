@@ -265,8 +265,10 @@ engines). lbench 512 / 128 on the A10G, exact against fast: prompt 340 /
 
 How the exact rows map the CPU engines' choices:
 
-- One-token graphs read the file's Q4_K and Q6_K rows (GEMVs, a warp per
-  row, the four residue chains in lanes); prompt chunks read the Q4_K rows
+- One-token graphs read the file's Q4_K and Q6_K rows (GEMVs, eight lanes
+  a row: each lane's integer totals of 16 bytes of weights a step, the four
+  residue chains in lanes 0 and 2 of the row, which take the other lanes'
+  totals by shuffles in block order); prompt chunks read the Q4_K rows
   and, for a layer's Q6_K matrices and for the Q4_K `attn_q` and `attn_k` of
   a layer whose `attn_v` is Q6_K, Q8_0 rows made at load on the GPU
   (`LAY_Q8ROWS`, `pack_derive_alt`, `k_x_cv_q6k` by the integer route,
@@ -275,9 +277,60 @@ How the exact rows map the CPU engines' choices:
 - Attention: a CTA per (kv head, token), a warp per query head; scores a
   lane per position, `o` lanes over head_dim; with more than one chunk of
   512 a first pass keeps each chunk's max and sum and a second runs the
-  merge in chunk order.
+  merge in chunk order. A chunk's rows with a group of 4 or more
+  (`k_x_attn_t`) read K through a shared tile of 32 rows that warps 0 .. 3
+  fill with coalesced loads, so the group reads each row once.
+- Norm and quant: a held norm whose reader takes `FMT_Q8E` (every matrix
+  product) runs `k_x_norm_q` for up to 16 rows: sixteen warps a row, each
+  with the sum of squares' same steps, then the row's 32-blocks quantized
+  in parallel, so a decode step's norms need no quant launch. A chunk's
+  rows run `k_x_norm`, then `k_x_quant`.
+- Prompt GEMMs (`k_x_mm_*`): a CTA tile of 64 rows x 32 tokens, the grid
+  token tiles first (the CTAs on the GPU at one time share row tiles, so a
+  tile's weights come from DRAM once); each k-step's operands in one of two
+  register sets, the next step's loads issued before the step's IMMAs.
 - `TIE_DUMP_LOGITS=PATH tieops MODEL ids FILE N` writes the prompt's logits
   (float32, the CPU engine's `--dump-logits`).
+
+### Exact speed (December 17, 2026)
+
+The same models and boxes as above (A10G: g5.xlarge; L4: g6.xlarge), gpuexact
+f849abfe: exact bytes still the CPU's on both GPUs, every run (the
+standard prompt and the 832-id one three times each per model and GPU,
+the long one once more in chunks of 100; the same md5s as above). lbench 512 / 128, ms (mean of 3 in one process;
+before: 69271cac, the session-3 kernels, one run):
+
+| GPU, model | exact prompt before / after / fast | exact 128 tokens before / after / fast |
+|---|---|---|
+| A10G 4B | 340.2 / 169.6 / 65.8 | 1,727 / 1,201 / 779 |
+| A10G 8B | 640.3 / 292.0 / 116.4 | 3,025 / 1,963 / 1,281 |
+| A10G 14B | 1,273.0 / 573.8 / 206.6 | 5,130 / 3,490 / 2,262 |
+| L4 4B | 286.6 / 238.8 / 96.6 | 2,785 / 2,012 / 1,398 |
+| L4 8B | 710.0 / 412.8 / 181.2 | 4,664 / 3,525 / 2,421 |
+| L4 14B | 1,456.5 / 688.9 / 343.4 | 8,433 / 6,452 / 4,331 |
+
+Exact against fast, after: prompt 2.6x (A10G 4B), 2.5x (8B), 2.8x
+(14B); 2.5x, 2.3x, 2.0x on the L4; 128 tokens 1.5x on both. Where the
+time goes (`TIE_PROF`, A10G, Qwen3-4B): a 512-token chunk 169 ms, of it
+the Q4_K GEMMs 93 ms (fast's IMMA GEMMs: 41), attention 38 ms (fast: 5.6),
+the Q8_0 GEMMs 23 ms; a decode step 9.4 ms (fast: 6.1), of it the GEMVs
+7.2 ms (fast's: 5.4), attention 0.91 ms (fast's fused rope + attention:
+0.25), the fused norms 0.82 ms (fast: 0.20). Fast mode is unchanged: its
+launch traces on Qwen3-4B (832 ids + 16 tokens) are fork main's launch for
+launch, and its times equal main's.
+
+Fast mode's prompt on the L4 (Qwen3-8B: 2,826 tok/s, mean of 3, against
+llama.cpp b13269's 3,191; 4B 5,300 / 5,667; 14B 1,491 / 1,706): the L4
+holds its 72 W cap by lowering the clock, and TIE's prompt runs slower
+under it. A tieops process's first 512-token chunk is 170 ms (8B), the
+ones after it 184 to 193 ms; sampled every 100 ms, the SM clock in TIE's
+chunks is 1,140 to 1,215 MHz, in llama.cpp's 1,215 to 1,305 MHz, both at
+the cap. 88% of the chunk is the IMMA GEMMs (`k_gemm_kq4_imma_64x128`
+71%, `kq6` 17%; `TIE_PROF`): they take 1.55x (Q4_K) and 1.76x (Q6_K) their
+A10G time, the rest of the chunk less. On the A10G neither is held back
+(1,695 to 1,710 MHz throughout, TIE 116 ms a chunk every run, 4,410 tok/s against
+llama.cpp's 4,198). So TIE's GEMMs spend more energy per chunk than
+llama.cpp's MMQ; where in them is to be measured.
 
 ### What every exact row keeps
 
@@ -317,7 +370,7 @@ How the exact rows map the CPU engines' choices:
 | op | contract (`docs/EXACT.md`) | an sm86 exact row |
 |---|---|---|
 | `quant` | "Activations": per 32 values the max tree, `xs = fl(m * fl(1/127))`, `inv = fl(127 / m)`, codes `clamp(cvt(fl(x * inv)), -127, 127)`, `xsum` | writes `FMT_Q8E` (int8 per 32, f32 `xs`, f32 `xsum`); one warp per block row; `cvt` of NaN or out of range gives `INT32_MIN` (so -127), not `F2I`'s saturation (gap 1) |
-| `matmul` (Q8_0, Q4_K, Q6_K) | "Matrix-vector products": exact integer block totals `T_b`, then per block `s_b` rounded once and one `fma` into `F[b mod 4]` in order of `b`, the tail chain, the fixed tree; Q4_K's `G` chain of `M_j * xsum_j`; `ADD`: `fl(x + out)` after | prompts: r443's IMMA tiles with the accumulator cleared every k step, so each step yields `T_b` per (row, token); the K loop split by residue class: a CTA runs the chain of blocks `b = p (mod 4)` in order for its tile (one `F` and one `G` accumulator per output), Q8_0's tail blocks a fifth chain, a fixup applies the tree (the stream-K fixup's place). Decode: DP4A totals across a warp, four lanes run the four chains. Q6_K generating: per-16 sums times the int8 scale as integers |
+| `matmul` (Q8_0, Q4_K, Q6_K) | "Matrix-vector products": exact integer block totals `T_b`, then per block `s_b` rounded once and one `fma` into `F[b mod 4]` in order of `b`, the tail chain, the fixed tree; Q4_K's `G` chain of `M_j * xsum_j`; `ADD`: `fl(x + out)` after | prompts: r443's IMMA tiles with the accumulator cleared every k step, so each step yields `T_b` per (row, token); the K loop split by residue class: a CTA runs the chain of blocks `b = p (mod 4)` in order for its tile (one `F` and one `G` accumulator per output), Q8_0's tail blocks a fifth chain, a fixup applies the tree (the stream-K fixup's place). Decode: DP4A totals across eight lanes a row, two lanes run the four chains. Q6_K generating: per-16 sums times the int8 scale as integers |
 | `ffn_glu` | a matmul, then SwiGLU | fused is fine: the same steps |
 | `norm` | "RMSNorm": accumulator `i mod 32` is lane `i mod 32` of a warp, sequential `fma`; the written lane tree by shuffles; `sqrt.rn`, `div.rn`; `fl(fl(x * inv) * g)` | one warp per row (q/k norm: per head) |
 | `rope_kv` | "RoPE": frequencies and per-position sin/cos in binary64 with the contract's `log`, `exp`, `fast_sincos_f64`, then `(float)`; two `fma` per pair | the host computes the cos/sin rows of a chunk's positions with the CPU engine's routines (as `angles` tables are written today) and uploads them; K, V stored f32 or f16 RN |
@@ -408,6 +461,23 @@ headers):
   = 1 tail chunk); decode the same kernels, with gate and up as one GEMV
   (one launch per layer fewer, each row computed as before).
 
+### Profiling (`TIE_PROF`)
+
+`TIE_PROF=PATH tieops MODEL lbench 512 128 1` (or `ids`, `bench`) times
+every launch on the GPU: the encoder sets each launch descriptor's second
+semaphore (QMD `RELEASE1`, four words: payload and the GPU's timestamp) to
+a per-slot stamp written when the launch ends, and each submit releases a
+channel semaphore with a timestamp (after a wait for idle) when its first
+launch may start. After a graph is done, `enc_run` appends a record per
+launch (kernel, op, graph class, nanoseconds from the end of the launch
+before it in its chain, or its segment's start, to its end), and tieops
+writes the records to `PATH` at exit. `scripts/gpu/prof.py TIEOPS PATH`
+reports time per kernel and per op for prompt chunks, decode steps and the
+load-time one-row graphs. A launch's time includes its own start-up (the
+chain's dependent launch), so small kernels read a microsecond or two
+high. Without `TIE_PROF` the descriptors and pushbuffers are the same
+bytes (launch traces compared on synth-g4-mix and on Qwen3-4B).
+
 ### On an A10G (December 16, 2026)
 
 AWS g5.xlarge (A10G, 24 GB), NVIDIA's driver; the op layer's `tieops`
@@ -443,6 +513,17 @@ was there before this change. `tieq3` and the op layer's first commit
 give the same ids on every prompt.
 
 ## Next (roadmap item 8)
+
+Exact mode's speed, by what `TIE_PROF` shows on the A10G (Qwen3-4B): the
+prompt GEMMs (93 + 23 of 169 ms: a CTA tile of 64 x 32 with no shared
+memory; tiles through shared memory with `cp.async` and the float epilogue
+overlapped with the next tile's IMMAs), prompt attention (38 ms: K and V
+tiles across a CTA's tokens, not only its query heads), the decode GEMVs
+(7.2 of 9.4 ms; fast's take 5.4: a lane reads 16 bytes of a row at a
+time, and loading two steps ahead did not help; longer runs of a row per
+lane), decode attention (0.9 ms: eight
+CTAs for the whole GPU; q/k norm, RoPE and attention in one launch as
+fast's), and the fused norms (0.82 ms: one CTA a row).
 
 Exact mode's rows come first ("Exact mode" above: the dense family's, then
 Qwen3.5's), so each GPU is measured once, for speed against llama.cpp and

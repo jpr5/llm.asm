@@ -90,7 +90,7 @@ def t_attn(rng):
     ok = True
     scale = np.float32(L.ref_att_scale(HD))
     for nh, nkv, B, start, maxseq in [(4, 2, 3, 0, 64), (2, 1, 2, 60, 128), (4, 2, 2, 100, 128),
-                                      (2, 1, 3, 510, 1024), (4, 1, 1, 1100, 1152)]:
+                                      (2, 1, 3, 510, 1024), (4, 1, 1, 1100, 1152), (5, 1, 2, 700, 768)]:
         group = nh // nkv
         qkvd = (nh + 2 * nkv) * HD
         x = rng.standard_normal((B, qkvd)).astype(np.float32)
@@ -121,7 +121,7 @@ def t_attn(rng):
 
 def t_embed(rng):
     k = kern()
-    ok = True
+    ok = t_embed_q4k(rng)
     for V, Kd, B in [(7, 512, 3), (5, 2560, 1)]:
         g = xlayout.q6k_gguf(rng, V, Kd)
         # blocks with every |v| small, and a zero block, as the integer route's edges
@@ -151,6 +151,40 @@ def t_embed(rng):
             sc = rows[:, Kd:].copy().view("<f2").astype(np.float32)
             want = (q8 * sc[..., None]).astype(np.float32).reshape(V, Kd)[ids[:nb]]
             ok &= xtest.report("embed q6k V=%d K=%d B=%d mode=%d" % (V, Kd, nb, mode), got.ravel(), want.ravel())
+    return ok
+
+
+def t_embed_q4k(rng):
+    """k_x_embed_q4k: the float route's Q8_0 row of the token (as k_x_cv_q4k
+    makes it), then x = q8 * scale"""
+    k = kern()
+    ok = True
+    for V, Kd, B in [(6, 512, 3), (4, 4096, 2)]:
+        g = xlayout.q4k_gguf(rng, V, Kd)
+        dev = xlayout.q4k_dev_rows(g, Kd)
+        with np.errstate(all="ignore"):
+            rows = g2a.f32_q8_rows(g2a.float_rows(g, g2a.T_Q4_K))
+        q8 = rows[:, :Kd].view(np.int8).astype(np.float32).reshape(V, Kd // 32, 32)
+        sc = rows[:, Kd:Kd + Kd // 16].copy().view("<f2").astype(np.float32)
+        ids = rng.integers(0, V, B).astype(np.uint32)
+        mem = xemu.Memory()
+        W = mem.put(dev)
+        Y = mem.zeros(B * Kd * 4, 0xA5)
+        for mode in (1, 0):
+            if mode:
+                src = mem.put(ids)
+            else:
+                st = np.zeros(16, np.uint32)
+                st[0] = ids[0]
+                src = mem.put(st)
+            p = (xemu.Params().q(0x160, W).q(0x168, Y).q(0x170, src).d(0x178, Kd).d(0x17c, dev.shape[1])
+                 .d(0x180, mode))
+            nb = B if mode else 1
+            k.launch("k_x_embed_q4k", (Kd // 256, nb, 1), 256, p.bytes(), mem)
+            got = mem.get(Y, np.float32, nb * Kd).reshape(nb, Kd)
+            with np.errstate(all="ignore"):
+                want = (q8 * sc[..., None]).astype(np.float32).reshape(V, Kd)[ids[:nb]]
+            ok &= xtest.report("embed q4k V=%d K=%d B=%d mode=%d" % (V, Kd, nb, mode), got.ravel(), want.ravel())
     return ok
 
 

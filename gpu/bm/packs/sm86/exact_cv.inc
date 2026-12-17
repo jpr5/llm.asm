@@ -62,9 +62,10 @@ k_x_cv_q6k:
 ; 2c+1 are the low and high nibbles of bytes 32c ..), then per 64 weights
 ; {fp16 d, fp16 dmin, sc_2c, sc_2c+1, mn_2c, mn_2c+1} at 128 nb + 32 sb + 8c.
 ; ----------------------------------------------------------------------------
-align 256
-k_x_cv_q4k:
-    XCV_PROLOGUE
+; XQ4W: the float route of one 32-block (R1 super-block, R8 = sub-block j,
+; R9 lane, R28 K / 256, R6:R7 the source row): the code in R60 (int), the
+; scale's fp16 bits in R62
+%macro XQ4W 0
     S_SHF_R_U32_I       R10, R8, 1, CTRL_ALU(1)                ; c
     S_LOP3_I            R11, R8, 1, LOP3_AND, CTRL_ALU(4)      ; high nibble
     S_IMAD_I            R12, R1, 128, R9, CTRL_ALU(1)
@@ -120,7 +121,28 @@ k_x_cv_q4k:
     XRNE                R60, R43, R61
     S_IMAX_S32_I        R60, R60, -127, CTRL_ALU(6)
     S_IMIN_S32_I        R60, R60, 127, CTRL_ALU(6)
+%endmacro
+
+align 256
+k_x_cv_q4k:
+    XCV_PROLOGUE
+    XQ4W
     XCV_STORE
+    S_END_KERNEL
+
+; ----------------------------------------------------------------------------
+; k_x_embed_q4k: a token's row of a Q4_K embedding (the pack's device rows),
+; widened to its Q8_0 row by the float route as k_x_cv_q4k makes it (the CPU
+; engines' loaders: a Q4_K embedding with an untied head, Qwen3 8B and up,
+; becomes Q8_0 rows as Q5_K does), then x = fl(float(q8) float(scale))
+; (docs/EXACT.md "Embeddings"). A warp per 32-block. k_x_embed_q6k's grid
+; and arguments.
+; ----------------------------------------------------------------------------
+align 256
+k_x_embed_q4k:
+    XEMB_ROW
+    XQ4W
+    XEMB_OUT
     S_END_KERNEL
 
 ; ----------------------------------------------------------------------------

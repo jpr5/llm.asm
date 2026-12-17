@@ -703,8 +703,9 @@ k_x_attn:
 ;   the state (its token at +0)  [0x178] u32 K  [0x17c] u32 W row stride
 ;   [0x180] u32 1: ids[b], 0: the state's token
 ; ----------------------------------------------------------------------------
-align 256
-k_x_embed_q6k:
+; XEMB_ROW: R6:R7 the token's row of W (ids[b] or the state's token), R1
+; super-block, R2 b, R8 warp, R9 lane, R24 K, R28 K / 256
+%macro XEMB_ROW 0
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
     S_S2R               R2, SR_CTAID_Y, CTRL_WR(2, 1)
@@ -726,7 +727,11 @@ k_x_embed_q6k:
     S_SHF_R_U32_I       R28, R24, 8, CTRL_ALU(4)               ; nb
     S_NOP               CTRL_WAIT(8, 1)
     S_IMAD_WIDE_U32_R   R6, R3, R25, R6, CTRL_ALU(6)           ; row
-    XQ6W
+%endmacro
+
+; XEMB_OUT: x = fl(float(code R60) float(fp16 scale R62)) to out[b K + 256 sb
+; + 32 warp + lane]
+%macro XEMB_OUT 0
     S_F16_TO_F32_H0     R62, R62, CTRL_ALU(6)
     S_I2F_S32           R60, R60, CTRL_ALU(6)
     S_FMUL_R            R60, R60, R62, CTRL_ALU(6)             ; x
@@ -738,4 +743,11 @@ k_x_embed_q6k:
     S_IMAD_WIDE_U32_I   R4, R12, 4, R4, CTRL_ALU(6)
     S_STG_E             R4, 0, R60, CTRL_ALU(1)
     S_EXIT              PRED_PT, CTRL_ALU(5)
+%endmacro
+
+align 256
+k_x_embed_q6k:
+    XEMB_ROW
+    XQ6W
+    XEMB_OUT
     S_END_KERNEL

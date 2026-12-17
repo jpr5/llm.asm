@@ -3,11 +3,12 @@
 ;
 ; Four layers meet here (decision 52):
 ;
-;   model family    gpu/bm/families/<family>.ops: the family as data -- its
+;   model family    gpu/bm/families/<family>.asm: the family as data -- its
 ;                   tensors, activations, per-layer state and forward pass
-;                   as op calls -- compiled by scripts/gpu/opc.py into a
-;                   graph program (.opb) that every backend runs. It knows
-;                   tensor shapes and weight types, never kernels or GPUs.
+;                   as op calls -- that the macros of gpu/bm/ops/opg.inc
+;                   write as a graph program (.opb) every backend runs.
+;                   It knows tensor shapes and weight types, never kernels
+;                   or GPUs.
 ;   op runtime      gpu/bm/ops/prog.asm (runs a program: GGUF, tensors,
 ;                   activations, state, entry points) and graph.asm (records
 ;                   op calls into graphs: picks each op's row in the kernel

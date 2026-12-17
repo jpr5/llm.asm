@@ -1,6 +1,6 @@
 ; ============================================================================
 ; gpu/bm/linux/main.asm -- the Linux (NVRM) host of TIE's op runtime (every
-; family with a graph program: gpu/bm/families/*.ops): the same objects as
+; family with a graph program: gpu/bm/families/*.asm): the same objects as
 ; the bare-metal blob (the op runtime, the programs, the NVIDIA encoder, the
 ; sm86 pack, upstream's GGUF reader and tokenizers), with upstream's nvrm.o
 ; (NVIDIA's kernel driver through its ioctls, unmodified) as the family's

@@ -18,7 +18,7 @@
 ; run (its kernels and grids depend on B and the position).
 ;
 ; Nothing here is NVIDIA's or a family's: the encoder and the pack own the
-; GPU side, the programs (gpu/bm/families/*.ops) own the model.
+; GPU side, the programs (gpu/bm/families/*.asm) own the model.
 ; ============================================================================
 bits 64
 default rel
@@ -63,7 +63,7 @@ default rel
 %define LI_WTS_MB       80
 %define LI_KV_MB        88
 
-; program header (scripts/gpu/opc.py)
+; program header (gpu/bm/ops/opg.inc)
 %define PH_FID          12
 %define PH_TOK          16
 %define PH_LAY          20
@@ -832,7 +832,7 @@ prog_str:
     ret
 
 ; ===========================================================================
-; Expressions (opc.py byte codes) -> rax
+; Expressions (opg.inc's byte codes) -> rax
 ; ===========================================================================
 %define E_END    0
 %define E_U32    1

@@ -1,7 +1,7 @@
 
 // ============================================================================
 // gpu/metal/prog.s -- the graph program interpreter (arm64): runs a family's
-// .opb (scripts/gpu/opc.py from gpu/bm/families/<family>.ops; format in
+// .opb (gpu/bm/families/<family>.asm through gpu/bm/ops/opg.inc; format in
 // docs/GPU-OPS.md) on the Metal op runtime. The program names the model's
 // tensors, its scalars, activations, per-layer state and the forward and
 // head graphs as op calls; this file resolves them against the GGUF index
@@ -25,7 +25,7 @@
         .include "metal.inc"
         .include "ops.inc"
 
-// .opb header (opc.py emit)
+// .opb header (gpu/bm/ops/opg.inc)
 .equ PH_VER,     8
 .equ PH_STRTAB,  28
 .equ PH_STRDAT,  32
@@ -161,7 +161,7 @@ tref_rec:
         ret
 
 // ----------------------------------------------------------------------------
-// eval(w0 = expression id) -> x0: opc.py's byte code on a stack of u64
+// eval(w0 = expression id) -> x0: the program's byte code on a stack of u64
 // ----------------------------------------------------------------------------
 .macro POP2                     // x1 = a, x2 = b
         sub     x21, x21, #2

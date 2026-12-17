@@ -102,15 +102,15 @@ MXFP4_OK = re.compile(r"blk\.\d+\.ffn_(gate|up|down)_exps\.weight$")
 K_TYPES = {"Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K"}
 # the no-OS GPU image (--gpu): its families (scripts/gpu/bm.sh), and per GGUF
 # architecture the model engine the image runs and the tensor types it reads
-# (gpu/README.md): TIE's op runtime (graph programs gpu/bm/families/*.ops on
+# (gpu/README.md): TIE's op runtime (graph programs gpu/bm/families/*.asm on
 # the sm86 pack: Qwen3 dense on F32, Q4_K, Q6_K; Qwen3.5 on K-quants), and
 # upstream's bare-metal Qwen3.5 engine for the Qwen3.5 files no program serves
 GPU_FAMILIES = ("nvidia-ga10x", "nvidia-ad10x")
 Q35_TYPES = {"F32", "F16", "BF16", "Q8_0", "Q4_K", "Q5_K", "Q6_K", "IQ4_XS"}
-GPU_ENGINES = {"qwen35": ("TIE's op runtime (gpu/bm/families/qwen35.ops), or upstream's bare-metal "
+GPU_ENGINES = {"qwen35": ("TIE's op runtime (gpu/bm/families/qwen35.asm), or upstream's bare-metal "
                           "Qwen3.5 engine for a file that program does not serve (gpu/README.md)", Q35_TYPES),
                "qwen35moe": ("upstream's bare-metal Qwen3.5 engine (gpu/README.md)", Q35_TYPES),
-               "qwen3": ("TIE's op runtime, Qwen3 dense (gpu/bm/families/qwen3.ops, gpu/README.md)",
+               "qwen3": ("TIE's op runtime, Qwen3 dense (gpu/bm/families/qwen3.asm, gpu/README.md)",
                          {"F32", "Q4_K", "Q6_K"})}
 FAT32_MAX = 1 << 32
 # scripts/gpu/image.sh puts a model over 4000 MiB on the disk in two parts

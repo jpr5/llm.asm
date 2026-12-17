@@ -63,7 +63,7 @@
     S_IMAD_I            R48, 173, 16, R48, CTRL_ALU(6)        ; token of (nt 0, g)
     S_IMAD_I            R49, R3, 8, RZ, CTRL_ALU(1)            ; 8 t
     S_MOV_C0            R50, 0x168, CTRL_ALU(1)
-    S_MOV_C0            R51, 0x16c, CTRL_ALU(4)
+    S_MOV_C0            R51, 0x16c, CTRL_ALU(6)
     ; row pointers: rows R47, +8, +16, +24 at + 8t
     S_IMAD_WIDE_U32_R   R52, R47, R43, R50, CTRL_ALU(6)        ; row base (mt 0, g)
     S_IMAD_WIDE_U32_R   R8, R49, R1, R52, CTRL_ALU(6)
@@ -72,7 +72,7 @@
     S_IMAD_WIDE_U32_I   R14, R43, 24, R8, CTRL_ALU(6)          ; + 24 rows
     ; X pointers: tokens R48, R48 + 8 at + 8t
     S_MOV_C0            R50, 0x170, CTRL_ALU(1)
-    S_MOV_C0            R51, 0x174, CTRL_ALU(4)
+    S_MOV_C0            R51, 0x174, CTRL_ALU(6)
     S_IMAD_WIDE_U32_R   R24, R48, R42, R50, CTRL_ALU(6)
     S_IMAD_WIDE_U32_R   R24, R49, R1, R24, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R26, R42, 8, R24, CTRL_ALU(6)
@@ -81,7 +81,7 @@
     S_IMAD_I            R49, 173, 16, R49, CTRL_ALU(6)
     S_IMAD_I            R49, R3, 2, R49, CTRL_ALU(6)
     S_MOV_C0            R50, 0x178, CTRL_ALU(1)
-    S_MOV_C0            R51, 0x17c, CTRL_ALU(4)
+    S_MOV_C0            R51, 0x17c, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R28, R49, 4, R50, CTRL_ALU(6)
     %assign _r 64
     %rep 64
@@ -133,7 +133,7 @@
     S_IMMA_16832_S8     R40, R32, R56, R4, CTRL_ALU(2)
     S_IMMA_16832_S8     R44, R32, R58, R4, CTRL_ALU(2)
     S_IMMA_16832_S8     R48, R36, R56, R4, CTRL_ALU(2)
-    S_IMMA_16832_S8     R52, R36, R58, R4, CTRL_ALU(15)
+    S_IMMA_16832_S8     R52, R36, R58, R4, CTRL_YLD(15)
     S_NOP               CTRL_ALU(10)
 %endmacro
 
@@ -178,7 +178,7 @@
     S_IMAD_WIDE_U32_I   R56, R55, 4, R50, CTRL_ALU(6)
     S_MOV_R             R58, RZ, CTRL_ALU(1)
     S_LDG_E             R58, R56, 0, CTRL_WR(0, 2), PRED_P2
-    S_NOP               CTRL_WAIT(1, 2)
+    S_NOP               CTRL_WAIT(1, 9)
     S_FADD_R            R59, R58, (64 + _o), CTRL_ALU(6)
     S_SEL_R             R59, R59, (64 + _o), P3, CTRL_ALU(6)
     S_STG_E             R56, 0, R59, CTRL_RD(2, 2), PRED_P2

@@ -23,15 +23,16 @@
 %include "exact_ext.inc"
 
 %define XC CTRL_ALU(6)
+%define XCP CTRL_YLD(13)                ; a predicate's writer: 13 cycles before a guard reads it
 %define XF_ONE      0x3f800000
 %define XF_MAGIC    0x4b400000          ; 1.5 * 2^23: x + it rounds x to an integer
 
 %macro XMAX 4
-    S_FSETP_R           CMP_GT, %4, %2, %3, XC
+    S_FSETP_R           CMP_GT, %4, %2, %3, XCP
     S_FSEL_R            %1, %2, %3, %4, XC
 %endmacro
 %macro XMIN 4
-    S_FSETP_R           CMP_LT, %4, %2, %3, XC
+    S_FSETP_R           CMP_LT, %4, %2, %3, XCP
     S_FSEL_R            %1, %2, %3, %4, XC
 %endmacro
 
@@ -55,9 +56,9 @@
     S_LOP3_I            (%4+2), %3, 0x7fffffff, LOP3_AND, XC   ; |b|
     S_MOV_R             (%4+14), (%4+1), XC
     S_MOV_I             (%4+13), 1, XC
-    S_ISETP_U32_I       CMP_EQ, P4, (%4+0), 0, XC
-    S_ISETP_U32_I       CMP_GE, P5, (%4+2), 0x7f800000, XC
-    S_ISETP_U32_I       CMP_GE, P6, (%4+0), 0x7f800000, XC
+    S_ISETP_U32_I       CMP_EQ, P4, (%4+0), 0, XCP
+    S_ISETP_U32_I       CMP_GE, P5, (%4+2), 0x7f800000, XCP
+    S_ISETP_U32_I       CMP_GE, P6, (%4+0), 0x7f800000, XCP
     S_SEL_R             (%4+15), (%4+13), RZ, P4, XC
     S_SEL_R             (%4+15), (%4+13), (%4+15), P5, XC
     S_SEL_R             (%4+15), (%4+13), (%4+15), P6, XC
@@ -65,8 +66,8 @@
     ; subnormal a, b: times 2^24, exponent 24 lower
     S_FMUL_I            (%4+3), (%4+0), 0x4b800000, XC
     S_FMUL_I            (%4+4), (%4+2), 0x4b800000, XC
-    S_ISETP_U32_I       CMP_LT, P4, (%4+0), 0x800000, XC
-    S_ISETP_U32_I       CMP_LT, P5, (%4+2), 0x800000, XC
+    S_ISETP_U32_I       CMP_LT, P4, (%4+0), 0x800000, XCP
+    S_ISETP_U32_I       CMP_LT, P5, (%4+2), 0x800000, XCP
     S_SEL_R             (%4+0), (%4+3), (%4+0), P4, XC
     S_SEL_R             (%4+2), (%4+4), (%4+2), P5, XC
     S_MOV_I             (%4+5), 24, XC
@@ -107,30 +108,30 @@
     S_ISUB_R            (%4+10), (%4+10), (%4+12), XC
     ; 0 <= R < MB: Q = floor(MA 2^25 / MB)
     %rep 2
-    S_ISETP_S32_I       CMP_LT, P4, (%4+10), 0, XC
-    S_ISETP_S32_R       CMP_GE, P5, (%4+10), (%4+6), XC
+    S_ISETP_S32_I       CMP_LT, P4, (%4+10), 0, XCP
+    S_ISETP_S32_R       CMP_GE, P5, (%4+10), (%4+6), XCP
     S_IADD3_I           (%4+9), (%4+9), -1, RZ, XC, PRED_P4
     S_IADD3_R           (%4+10), (%4+10), (%4+6), RZ, XC, PRED_P4
     S_IADD3_I           (%4+9), (%4+9), 1, RZ, XC, PRED_P5
     S_ISUB_R            (%4+10), (%4+10), (%4+6), XC, PRED_P5
     %endrep
     ; E = ea - eb + 126 + hb (hb: Q >= 2^25); s = bits of Q dropped
-    S_ISETP_U32_I       CMP_GE, P4, (%4+9), 0x2000000, XC
+    S_ISETP_U32_I       CMP_GE, P4, (%4+9), 0x2000000, XCP
     S_ISUB_R            (%4+3), (%4+3), (%4+4), XC
     S_IADD3_I           (%4+3), (%4+3), 126, RZ, XC
     S_MOV_I             (%4+4), 1, XC
     S_IADD3_I           (%4+3), (%4+3), 1, RZ, XC, PRED_P4
     S_IADD3_I           (%4+4), (%4+4), 1, RZ, XC, PRED_P4     ; 1 + hb
-    S_ISETP_S32_I       CMP_LT, P5, (%4+3), 1, XC              ; subnormal
+    S_ISETP_S32_I       CMP_LT, P5, (%4+3), 1, XCP              ; subnormal
     S_IADD3_I           (%4+11), (%4+4), 1, RZ, XC
     S_ISUB_R            (%4+11), (%4+11), (%4+3), XC           ; 2 + hb - E
     S_SEL_R             (%4+4), (%4+11), (%4+4), P5, XC
     S_IMIN_S32_I        (%4+4), (%4+4), 31, XC                 ; s
     S_IADD3_I           (%4+3), (%4+3), -1, RZ, XC
     S_IMAX_S32_I        (%4+3), (%4+3), 0, XC                  ; exponent field base
-    S_ISETP_S32_I       CMP_GE, P6, (%4+3), 254, XC            ; overflow
+    S_ISETP_S32_I       CMP_GE, P6, (%4+3), 254, XCP            ; overflow
     ; sticky (R != 0) -> T7
-    S_ISETP_U32_I       CMP_NE, P4, (%4+10), 0, XC
+    S_ISETP_U32_I       CMP_NE, P4, (%4+10), 0, XCP
     S_SEL_R             (%4+7), (%4+13), RZ, P4, XC
     ; Q * 2^(32-s): hi = kept bits, lo = dropped bits at the top
     S_MOV_I             (%4+11), 32, XC
@@ -140,8 +141,8 @@
     ; round up: lo > half, or lo == half and (sticky or hi odd)
     S_LOP3_I            (%4+12), (%4+11), 1, LOP3_AND, XC
     S_LOP3_R            (%4+12), (%4+12), (%4+7), LOP3_OR, XC
-    S_ISETP_U32_I       CMP_EQ, P4, (%4+10), 0x80000000, XC
-    S_ISETP_U32_I       CMP_GT, P5, (%4+10), 0x80000000, XC
+    S_ISETP_U32_I       CMP_EQ, P4, (%4+10), 0x80000000, XCP
+    S_ISETP_U32_I       CMP_GT, P5, (%4+10), 0x80000000, XCP
     S_SEL_R             (%4+12), (%4+12), RZ, P4, XC
     S_SEL_R             (%4+12), (%4+13), (%4+12), P5, XC
     ; bits = base 2^23 + hi + up (a carry moves into the exponent)
@@ -150,7 +151,7 @@
     S_MOV_I             (%4+11), 0x7f800000, XC
     S_SEL_R             (%4+3), (%4+11), (%4+3), P6, XC
     S_LOP3_R            (%4+3), (%4+3), (%4+1), LOP3_OR, XC
-    S_ISETP_U32_I       CMP_NE, P4, (%4+15), 0, XC
+    S_ISETP_U32_I       CMP_NE, P4, (%4+15), 0, XCP
     S_SEL_R             %1, (%4+14), (%4+3), P4, XC
 %endmacro
 
@@ -163,7 +164,7 @@
 %macro XSQRT 3
     S_LOP3_I            (%3+0), %2, 0x7fffffff, LOP3_AND, XC
     S_FMUL_I            (%3+1), (%3+0), 0x4b800000, XC
-    S_ISETP_U32_I       CMP_LT, P4, (%3+0), 0x800000, XC
+    S_ISETP_U32_I       CMP_LT, P4, (%3+0), 0x800000, XCP
     S_MOV_I             (%3+2), 24, XC
     S_SEL_R             (%3+0), (%3+1), (%3+0), P4, XC         ; x' (normal)
     S_SEL_R             (%3+2), (%3+2), RZ, P4, XC             ; adj
@@ -173,7 +174,7 @@
     S_LOP3_I            (%3+4), (%3+0), 0x7fffff, LOP3_AND, XC
     S_LOP3_I            (%3+4), (%3+4), 0x800000, LOP3_OR, XC  ; MX
     S_LOP3_I            (%3+5), (%3+3), 1, LOP3_AND, XC        ; odd
-    S_ISETP_U32_I       CMP_NE, P5, (%3+5), 0, XC
+    S_ISETP_U32_I       CMP_NE, P5, (%3+5), 0, XCP
     S_MOV_I             (%3+6), 0x4000000, XC
     S_MOV_I             (%3+7), 0x2000000, XC
     S_SEL_R             (%3+6), (%3+7), (%3+6), P5, XC         ; 2^(26 - odd)
@@ -220,12 +221,12 @@
     %rep 2
     S_IMAD_R            (%3+14), (%3+13), (%3+13), RZ, XC
     S_ISUB_R            (%3+14), (%3+8), (%3+14), XC           ; N - S^2
-    S_ISETP_S32_I       CMP_LT, P4, (%3+14), 0, XC
+    S_ISETP_S32_I       CMP_LT, P4, (%3+14), 0, XCP
     S_IADD3_I           (%3+13), (%3+13), -1, RZ, XC, PRED_P4
     S_IMAD_R            (%3+14), (%3+13), (%3+13), RZ, XC
     S_ISUB_R            (%3+14), (%3+8), (%3+14), XC
     S_IMAD_I            (%3+15), (%3+13), 2, RZ, XC            ; 2 S
-    S_ISETP_S32_R       CMP_GT, P5, (%3+14), (%3+15), XC       ; N - S^2 >= 2 S + 1
+    S_ISETP_S32_R       CMP_GT, P5, (%3+14), (%3+15), XCP       ; N - S^2 >= 2 S + 1
     S_IADD3_I           (%3+13), (%3+13), 1, RZ, XC, PRED_P5
     %endrep
     ; bits = (h + 150) 2^23 + (S >> 1) + (S & 1)
@@ -241,7 +242,7 @@
 %define XF_EXP_HI   0x42b0c0a5          ;  88.3762626647949
 %macro XEXP 3
     S_MOV_I             (%3+0), XF_EXP_LO, XC
-    S_FSETP_R           CMP_GE, P4, %2, (%3+0), XC             ; keep (false for NaN)
+    S_FSETP_R           CMP_GE, P4, %2, (%3+0), XCP             ; keep (false for NaN)
     XMAX                (%3+1), %2, (%3+0), P5
     S_MOV_I             (%3+0), XF_EXP_HI, XC
     XMIN                (%3+1), (%3+1), (%3+0), P5

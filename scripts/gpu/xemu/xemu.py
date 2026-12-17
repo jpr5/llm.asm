@@ -43,13 +43,15 @@ LAT = int(os.environ.get("XEMU_LAT", 4))                 # fixed-latency results
 LAT_SLOW = {"S_IMAD_WIDE_U32_I": 5, "S_IMAD_WIDE_U32_R": 5, "S_I2F_S32": 5, "S_IDP4A_S8": 5}
 # sm86 runs INT32 at half rate (one of the two FP32 datapaths): a dependent of
 # an integer-pipe result waits 6 cycles (upstream's stall for such chains);
-# XEMU_INT_LAT overrides
+# MOV too (an A10G read a pointer's high half 4 cycles after its MOV from
+# c[0x0]: the old value); XEMU_INT_LAT overrides
 INT_LAT = int(os.environ.get("XEMU_INT_LAT", 6))
 INT_OPS = ("S_IMAD", "S_IADD3", "S_ISUB", "S_LOP3", "S_SHF", "S_SHL", "S_IMIN", "S_IMAX", "S_SEL_R", "S_PRMT",
-           "S_I2F", "S_IDP4A", "S_POPC", "S_FLO", "S_F16_TO_F32", "S_F32_TO_F16")
+           "S_I2F", "S_IDP4A", "S_POPC", "S_FLO", "S_F16_TO_F32", "S_F32_TO_F16", "S_MOV")
 LAT_TC = 24             # IMMA / HMMA results
 LAT_PRED_BR = 13        # predicate -> branch / exit / memory guard / barrier
-LAT_PRED = 6            # predicate -> ALU guard or select
+LAT_PRED = 13           # predicate -> ALU guard or select (an A10G guarded an
+                        # IADD3 with the old P2 6 cycles after FSETP wrote it)
 MEM_READ_WINDOW = 20    # a memory op without rd scoreboard reads its sources within this
 
 
@@ -431,6 +433,10 @@ class Cta:
 
     def audit_pre(self, w, ins, live=True):
         stall, yld, wr, rd, wait = ctrl_fields(ins.ctrl)
+        if stall > 11 and yld:
+            # ptxas never emits it: a no-yield stall above 11 (an A10G ran
+            # such code wrong); CTRL_YLD / CTRL_WAIT_YLD for long stalls
+            raise Hazard("stall %d without yield" % stall)
         for s in range(6):
             if wait >> s & 1:
                 if s in w.sb_set and w.cycle - w.sb_set[s] < 2:

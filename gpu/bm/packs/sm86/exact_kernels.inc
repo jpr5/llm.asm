@@ -26,7 +26,7 @@
 ; xs in R13, xsum in R21 (all lanes). x in R10.
 %macro XQ_MAXSTEP 1
     S_SHFL_BFLY         R12, R11, %1, CTRL_WR(0, 2)
-    S_NOP               CTRL_WAIT(1, 2)
+    S_NOP               CTRL_WAIT(1, 9)
     XMAX                R11, R11, R12, P0
 %endmacro
 %macro XQ_BLOCK 0
@@ -37,10 +37,10 @@
     XQ_MAXSTEP          2
     XQ_MAXSTEP          1
     S_SHFL_IDX          R11, R11, 0, CTRL_WR(0, 2)             ; m
-    S_NOP               CTRL_WAIT(1, 2)
+    S_NOP               CTRL_WAIT(1, 9)
     S_FMUL_I            R13, R11, 0x3c010204, CTRL_ALU(1)      ; xs
     S_MOV_I             R22, 0x42fe0000, CTRL_ALU(4)           ; 127
-    S_FSETP_R           CMP_GT, P1, R11, RZ, CTRL_ALU(1)
+    S_FSETP_R           CMP_GT, P1, R11, RZ, CTRL_ALU(2)
     XDIV                R14, R22, R11, R32
     S_FSEL_R            R14, R14, RZ, P1, XC                   ; inv
     S_FMUL_R            R15, R10, R14, XC                      ; v
@@ -49,7 +49,7 @@
     S_MOV_I             R18, 0x4f000000, CTRL_ALU(4)           ; 2^31
     XMAX                R19, R15, R16, P2
     XMIN                R19, R19, R17, P2
-    S_FSETP_R           CMP_GE, P2, R15, R18, XC
+    S_FSETP_R           CMP_GE, P2, R15, R18, CTRL_YLD(13)
     S_FSEL_R            R19, R16, R19, P2, XC
     XRNE                R20, R19, R23
     ; xsum = fl(float(sum of the 32 codes) * xs)
@@ -88,9 +88,9 @@ k_x_quant:
     S_IMAD_R            R28, R2, R24, R4, CTRL_ALU(6)          ; b K + lane
     S_IMAD_I            R28, R5, 32, R28, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R8, R28, 1, R8, CTRL_ALU(6)            ; code address
-    S_MOV_C0            R29, 0x188, CTRL_ALU(4)                ; ldb
+    S_MOV_C0            R29, 0x188, CTRL_ALU(6)                ; ldb
     S_IMAD_R            R29, R5, R29, R2, CTRL_ALU(6)          ; bi ldb + b
-    S_NOP               CTRL_WAIT(1, 2)
+    S_NOP               CTRL_WAIT(1, 9)
     XQ_BLOCK
     S_STG_E_U8          R8, 0, R20, CTRL_ALU(1)
     S_ISETP_U32_I       CMP_NE, P0, R4, 0, CTRL_YLD(13)
@@ -99,7 +99,7 @@ k_x_quant:
     S_MOV_C0            R7, 0x174, CTRL_ALU(1)
     S_MOV_C0            R8, 0x178, CTRL_ALU(1)
     S_MOV_C0            R9, 0x17c, CTRL_ALU(4)
-    S_IMAD_WIDE_U32_I   R6, R29, 4, R6, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R6, R29, 4, R6, CTRL_ALU(2)
     S_IMAD_WIDE_U32_I   R8, R29, 4, R8, CTRL_ALU(6)
     S_STG_E             R6, 0, R13, CTRL_ALU(1)
     S_STG_E             R8, 0, R21, CTRL_ALU(1)
@@ -130,7 +130,7 @@ k_x_norm:
     S_MOV_C0            R25, 0x180, CTRL_ALU(1)                ; ldx
     S_MOV_C0            R26, 0x184, CTRL_ALU(1)                ; ldy
     S_MOV_C0            R27, 0x188, CTRL_ALU(1)                ; first row
-    S_MOV_I             R20, 0, CTRL_ALU(4)                    ; acc
+    S_MOV_I             R20, 0, CTRL_ALU(5)                    ; acc
     S_IADD3_R           R27, R27, R1, RZ, CTRL_WAIT(3, 6)      ; row
     S_IMAD_R            R28, R27, R25, R0, CTRL_ALU(6)         ; row ldx + lane
     S_IMAD_WIDE_U32_I   R4, R28, 4, R4, CTRL_ALU(6)            ; &x[row][lane]
@@ -237,7 +237,7 @@ k_x_norm:
     S_LOP3_I            R3, R0, 7, LOP3_AND, CTRL_ALU(1)       ; t
     S_SHF_R_U32_I       R5, R25, 7, CTRL_ALU(1)                ; K / 128
     S_MOV_C0            R8, 0x168, CTRL_ALU(1)
-    S_MOV_C0            R9, 0x16c, CTRL_ALU(4)
+    S_MOV_C0            R9, 0x16c, CTRL_ALU(6)
     S_IMAD_WIDE_U32_R   R8, R1, R26, R8, CTRL_ALU(6)           ; row base
     ; x codes + 32 p + 4 t; xs, xsum + 4 p
     S_IMAD_I            R27, R2, 32, RZ, CTRL_ALU(6)
@@ -248,7 +248,7 @@ k_x_norm:
     S_MOV_C0            R17, 0x17c, CTRL_ALU(1)
     S_MOV_C0            R18, 0x180, CTRL_ALU(1)
     S_MOV_C0            R19, 0x184, CTRL_ALU(1)
-    S_MOV_C0            R29, 0x198, CTRL_ALU(4)                ; ldb
+    S_MOV_C0            R29, 0x198, CTRL_ALU(6)                ; ldb
     S_IMAD_I            R29, R29, 4, RZ, CTRL_ALU(6)           ; ldb * 4
     S_IMAD_R            R28, R2, R29, RZ, CTRL_ALU(6)          ; p ldb * 4
     S_IMAD_WIDE_U32_R   R14, R27, R4, R14, CTRL_ALU(6)
@@ -281,7 +281,7 @@ k_x_norm:
     S_EXIT              PRED_P0, CTRL_ALU(5)
     S_MOV_C0            R8, 0x160, CTRL_ALU(1)
     S_MOV_C0            R9, 0x164, CTRL_ALU(1)
-    S_MOV_C0            R10, 0x194, CTRL_ALU(4)
+    S_MOV_C0            R10, 0x194, CTRL_ALU(5)
     S_IMAD_WIDE_U32_I   R8, R1, 4, R8, CTRL_ALU(6)
     S_ISETP_U32_I       CMP_EQ, P1, R10, 0, CTRL_YLD(13)
     S_BRA               %%st, PRED_P1, CTRL_ALU(5)
@@ -399,8 +399,8 @@ k_x_mv_q6k:
     S_IMAD_WIDE_U32_I   R14, R4, 128, R14, CTRL_ALU(1)
     S_IMAD_WIDE_U32_R   R16, R40, R4, R16, CTRL_ALU(1)
     S_IMAD_WIDE_U32_R   R18, R40, R4, R18, CTRL_ALU(1)
-    S_IMAD_WIDE_U32_I   R22, R4, 8, R22, CTRL_ALU(4)
-    S_IMAD_WIDE_U32_I   R10, R4, 64, R10, CTRL_ALU(1), PRED_NP4
+    S_IMAD_WIDE_U32_I   R22, R4, 8, R22, CTRL_ALU(9)
+    S_IMAD_WIDE_U32_I   R10, R4, 64, R10, CTRL_ALU(5), PRED_NP4
     S_IMAD_WIDE_U32_I   R12, R4, 32, R12, CTRL_ALU(4), PRED_NP4
     S_IMAD_WIDE_U32_I   R10, R4, 128, R10, CTRL_ALU(1), PRED_P4
     S_IMAD_WIDE_U32_I   R12, R4, 160, R12, CTRL_ALU(1), PRED_P4
@@ -408,7 +408,7 @@ k_x_mv_q6k:
     S_LOP3_I            R31, R31, 1, LOP3_XOR, CTRL_ALU(1)
     ; code = nibble | ((qh >> 2p) & 3) << 4
     S_SHF_R_U32_I       R28, R20, 4, CTRL_ALU(1)
-    S_SHF_R_U32_I       R29, R21, 2, CTRL_ALU(5)
+    S_SHF_R_U32_I       R29, R21, 2, CTRL_ALU(6)
     S_SEL_R             R20, R28, R20, P2, CTRL_ALU(2)
     S_SEL_R             R21, R29, R21, P3, CTRL_ALU(6)
     S_SHF_R_U32_I       R29, R21, 4, CTRL_ALU(6)
@@ -496,7 +496,7 @@ k_x_mv_q80:
     S_SHFL_IDX          R28, R20, (8 * _g), CTRL_WR(0, 1)
     S_SHFL_IDX          R29, R21, (8 * _g), CTRL_WR(0, 2)
     S_ISETP_U32_I       CMP_GT, P4, R25, _g, CTRL_ALU(4)
-    S_NOP               CTRL_WAIT(1, 2)
+    S_NOP               CTRL_WAIT(1, 9)
     S_FFMA_R            R7, R28, R29, R7, CTRL_ALU(6), PRED_P4
     %assign _g (_g + 1)
     %endrep
@@ -543,13 +543,13 @@ k_x_swiglu:
     S_IMAD_R            R28, R2, R24, R4, CTRL_ALU(6)          ; b M + lane
     S_IMAD_I            R28, R5, 32, R28, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R8, R28, 1, R8, CTRL_ALU(6)            ; code address
-    S_MOV_C0            R29, 0x194, CTRL_ALU(4)                ; ldb
+    S_MOV_C0            R29, 0x194, CTRL_ALU(6)                ; ldb
     S_IMAD_R            R29, R5, R29, R2, CTRL_ALU(2)          ; bi ldb + b
     S_NOP               CTRL_WAIT(1, 6)
     S_LOP3_I            R13, R11, 0x80000000, LOP3_OR, CTRL_ALU(6)   ; -|g|
     XEXP                R13, R13, R32                          ; e
     S_MOV_I             R14, XF_ONE, CTRL_ALU(6)
-    S_ISETP_S32_I       CMP_LT, P1, R11, 0, CTRL_ALU(6)        ; sign bit of g
+    S_ISETP_S32_I       CMP_LT, P1, R11, 0, CTRL_YLD(13)        ; sign bit of g
     S_SEL_R             R15, R13, R14, P1, CTRL_ALU(6)         ; num
     S_FMUL_R            R15, R15, R11, CTRL_ALU(1)             ; fl(num g)
     S_FADD_R            R16, R13, R14, CTRL_ALU(6)             ; fl(e + 1)
@@ -557,7 +557,7 @@ k_x_swiglu:
     S_FMUL_R            R10, R15, R12, CTRL_ALU(6)             ; y
     ; optional f32 copy
     S_MOV_C0            R6, 0x188, CTRL_ALU(1)
-    S_MOV_C0            R7, 0x18c, CTRL_ALU(4)
+    S_MOV_C0            R7, 0x18c, CTRL_ALU(6)
     S_LOP3_R            R31, R6, R7, LOP3_OR, CTRL_ALU(6)
     S_ISETP_U32_I       CMP_NE, P1, R31, 0, CTRL_YLD(13)
     S_IMAD_WIDE_U32_I   R6, R28, 4, R6, CTRL_ALU(6)
@@ -571,7 +571,7 @@ k_x_swiglu:
     S_MOV_C0            R7, 0x174, CTRL_ALU(1)
     S_MOV_C0            R8, 0x178, CTRL_ALU(1)
     S_MOV_C0            R9, 0x17c, CTRL_ALU(4)
-    S_IMAD_WIDE_U32_I   R6, R29, 4, R6, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R6, R29, 4, R6, CTRL_ALU(2)
     S_IMAD_WIDE_U32_I   R8, R29, 4, R8, CTRL_ALU(6)
     S_STG_E             R6, 0, R13, CTRL_ALU(1)
     S_STG_E             R8, 0, R21, CTRL_ALU(1)

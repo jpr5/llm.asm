@@ -58,11 +58,17 @@ def listing():
 def bump(text, d):
     def add(m):
         return "%s%d)" % (m.group(1), min(15, int(m.group(2)) + d))
+    def yld(t):
+        # a stall above 11 only with yield (what ptxas emits)
+        m = re.search(r"CTRL_(ALU|WAIT)\((?:[^()]*?,\s*)?(\d+)\)", t)
+        if m and int(m.group(2)) > 11:
+            t = t.replace("CTRL_ALU(", "CTRL_YLD(").replace("CTRL_WAIT(", "CTRL_WAIT_YLD(")
+        return t
     for pat in (r"(CTRL_ALU\()(\d+)\)", r"(CTRL_YLD\()(\d+)\)", r"(CTRL_(?:WR|RD|WAIT|WR_WAIT|RD_WAIT|WAIT_YLD)\([^()]*?,\s*)(\d+)\)"):
         if re.search(pat, text):
-            return re.sub(pat, add, text, count=1)
+            return yld(re.sub(pat, add, text, count=1))
     if re.search(r",\s*XC\b", text):
-        return re.sub(r",\s*XC\b", ", CTRL_ALU(%d)" % min(15, 6 + d), text, count=1)
+        return yld(re.sub(r",\s*XC\b", ", CTRL_ALU(%d)" % min(15, 6 + d), text, count=1))
     return None
 
 
@@ -71,9 +77,17 @@ def main():
     want = {}
     for line in open(sys.argv[1]):
         m = re.match(r"(\S+?)\+0x([0-9a-f]+) at \S+ \((\S+)\): R\d+ read (\d+) cycle", line)
-        if not m:
-            continue
-        lab, off, d = m.group(1), int(m.group(2), 16), int(m.group(4))
+        if m:
+            d = int(m.group(4))
+        else:
+            # a predicate: "predicate Pn read X cycles after it was set" (13)
+            # or "guard Pn set X cycles before (needs N)"
+            m = re.match(r"(\S+?)\+0x([0-9a-f]+) at \S+ \((\S+)\): (?:predicate P\d read (\d+) cycles after"
+                         r"|guard P\d set (\d+) cycles before \(needs (\d+)\))", line)
+            if not m:
+                continue
+            d = 13 - int(m.group(4)) if m.group(4) else int(m.group(6)) - int(m.group(5))
+        lab, off = m.group(1), int(m.group(2), 16)
         if lab not in labels:
             print("no label", lab)
             continue

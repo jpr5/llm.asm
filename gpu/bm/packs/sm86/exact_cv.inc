@@ -38,8 +38,8 @@
     S_IMAD_I            R13, R13, 2, R24, CTRL_ALU(6)
     S_IADD3_R           R13, R13, R26, RZ, CTRL_ALU(1)
     S_MOV_C0            R4, 0x160, CTRL_ALU(1)
-    S_MOV_C0            R5, 0x164, CTRL_ALU(4)
-    S_IMAD_WIDE_U32_I   R14, R12, 1, R4, CTRL_ALU(1)
+    S_MOV_C0            R5, 0x164, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R14, R12, 1, R4, CTRL_ALU(2)
     S_IMAD_WIDE_U32_I   R16, R13, 1, R4, CTRL_ALU(1)
     S_ISETP_U32_I       CMP_EQ, P0, R9, 0, CTRL_YLD(13)
     S_STG_E_U8          R14, 0, R60, CTRL_ALU(1)
@@ -78,7 +78,7 @@ k_x_cv_q4k:
     S_LDG_E             R31, R16, 0, CTRL_WR(0, 1)             ; d | dmin
     S_LDG_E             R32, R16, 4, CTRL_WR(0, 1)             ; sc_lo sc_hi mn_lo mn_hi
     S_ISETP_U32_I       CMP_NE, P0, R11, 0, CTRL_ALU(4)
-    S_NOP               CTRL_WAIT(1, 2)
+    S_NOP               CTRL_WAIT(1, 9)
     S_SHF_R_U32_I       R33, R30, 4, CTRL_ALU(1)
     S_LOP3_I            R30, R30, 15, LOP3_AND, CTRL_ALU(1)
     S_SHF_R_U32_I       R34, R32, 8, CTRL_ALU(1)               ; sc_hi
@@ -112,7 +112,7 @@ k_x_cv_q4k:
     S_F32_TO_F16_PACK   R62, RZ, R41, CTRL_ALU(6)              ; s16
     S_F16_TO_F32_H0     R41, R62, CTRL_ALU(6)                  ; s
     S_FSETP_R           CMP_GT, P1, R41, RZ, CTRL_ALU(6)
-    S_MOV_I             R42, XF_ONE, CTRL_ALU(6)
+    S_MOV_I             R42, XF_ONE, CTRL_ALU(7)
     S_FSEL_R            R43, R41, R42, P1, CTRL_ALU(6)
     XDIV                R43, R42, R43, R44
     S_FSEL_R            R43, R43, RZ, P1, CTRL_ALU(6)          ; inv

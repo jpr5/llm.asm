@@ -27,7 +27,8 @@ scratch max(max(dim, qd), ff)
 u32 kvb    = 2 + 2 * EXACT
 
 # the largest power of two up to min(the model's, 32768) whose KV fits
-# beside the weights, the chunk buffers and 384 MiB
+# beside the weights, the chunk buffers and 384 MiB (in exact mode the
+# runtime also counts the Q8_0 prompt rows it makes at load: size_context)
 context cap=min(meta_or(@context_length,2048),32768) per_pos=nlayer*kvd*2*kvb+1024 reserve=WTS+(7*ff+dim+qd+2*kvd)*2048+402653184
 
 # types: the matrices a pack may serve (sm86 lays out Q4_K and Q6_K; a file

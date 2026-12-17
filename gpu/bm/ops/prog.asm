@@ -1605,6 +1605,13 @@ size_context:
     jnz .pick                           ; the host's cap, as asked
     mov edi,[r12+PH_RESERVE]
     call eval
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jz .rs
+    push rax                            ; exact mode: and its Q8_0 prompt rows
+    call alt_bytes
+    pop rdx
+    add rax,rdx
+.rs:
     mov rcx,[rel g_env]
     mov r8,[rcx+QE_VRAM_FREE]
     sub r8,rax
@@ -1626,6 +1633,34 @@ size_context:
 .pick:
     mov [rel g_max_seq],rbx
     pop r12
+    pop rbx
+    ret
+
+; alt_bytes() -> rax: the bytes derive_weights allocates for exact mode's
+; prompt rows (pack_derive_alt), each piece 256-aligned
+alt_bytes:
+    push rbx
+    push r13
+    sub rsp,8
+    xor r13d,r13d
+    xor ebx,ebx
+.l: cmp rbx,[rel g_nt]
+    jae .d
+    imul rdi,rbx,TR_SIZE
+    lea rax,[rel t_rec]
+    add rdi,rax
+    mov esi,[rel ops_ctx+OC_FAM]
+    call pack_derive_alt
+    test eax,eax
+    jz .n
+    add rdx,255
+    and rdx,-256
+    add r13,rdx
+.n: inc rbx
+    jmp .l
+.d: mov rax,r13
+    add rsp,8
+    pop r13
     pop rbx
     ret
 

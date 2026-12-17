@@ -251,6 +251,18 @@ runs the trace's launches and writes the prompt's logits, to compare with
 the CPU engine's `--dump-logits` on a small file (`aarch64/tests/gen_gguf.py`'s
 `synth-g4-mix.gguf`: the tensor types of a Q4_K_M file).
 
+On the GPUs (Wed Dec 16, 2026; gpuexact 3b6d9aa0 to d2bc2df7, the standard prompt's
+32 tokens and an 832-token prompt's 64, the prompt's logits): Qwen3-4B,
+Qwen3-8B and Qwen3-14B Q4_K_M give the CPU engines' exact bytes on the
+A10G (sm86) and the L4 (sm89, the same pack), every run: five of each
+prompt per model and GPU, and the long prompt once more in chunks of 100
+tokens (logits md5 `6e143fd2` / `0e7ea3d5`, `6cb8bbda` / `3bb34be3`,
+`2432fd7c` / `7cc95547`, the same from the x86 and the arm64 CPU
+engines). lbench 512 / 128 on the A10G, exact against fast: prompt 340 /
+66 ms (4B), 640 / 117 ms (8B), 1,270 / 207 ms (14B); 128 tokens 1.70 /
+0.78 s, 2.99 / 1.28 s, 5.11 / 2.26 s. On the L4: 288 / 88, 709 / 172,
+1,454 / 328 ms; 2.75 / 1.40, 4.62 / 2.42, 8.37 / 4.33 s.
+
 How the exact rows map the CPU engines' choices:
 
 - One-token graphs read the file's Q4_K and Q6_K rows (GEMVs, a warp per

@@ -150,8 +150,9 @@ XROW OP_EMBED,  WT_Q6_K, LP, ANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, p_x_k256, 0, k_
 XROW OP_EMBED,  WT_Q4_K, LP, ANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, p_x_k256, 0, k_x_embed_q4k, 72, 0x400, 256, 1, a_x_embed, 0, 0, 0
 XROW OP_NORM,   WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_norm, 0, k_x_norm, 56, 0x400, 32, 1, a_x_norm, 0, 0, 0
 ; the norm and its consumer's FMT_Q8E in one launch (a held norm whose reader
-; takes FMT_Q8E: the matrix products)
-XROW OP_NORM,   WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_x_norm, 0, k_x_norm_q, 64, 0x400, 32, 1, a_x_norm_q, 0, 0, 0
+; takes FMT_Q8E: the matrix products), for up to 16 rows (a chunk's many rows
+; run k_x_norm, then k_x_quant's warp a block)
+XROW OP_NORM,   WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_x_norm_q, 0, k_x_norm_q, 72, 0x400, 32, 1, a_x_norm_q, 0, 0, 0
 XROW OP_QUANT,  WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_Q8E, PC_ANY, 0, 0, k_x_quant, 56, 0x400, 256, 1, a_x_quant, 0, 0, 0
 XROW OP_MATMUL, WT_Q4_K, LP, ONE, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_x_mv, 0, k_x_mv_q4k, 72, 0x400, 128, 1, a_x_mv8, 0, 0, 0
 XROW OP_MATMUL, WT_Q6_K, LP, ONE, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_x_mv, 0, k_x_mv_q6k, 72, 0x400, 128, 1, a_x_mv8, 0, 0, 0
@@ -1252,6 +1253,12 @@ a_x_norm_q:
     mov eax,[rsi+OPA_ROWS]
     XLDB
     mov [rdi+0x1a8],eax
+    ; sixteen warps a row: they quantize the row's 32-blocks in parallel
+    mov eax,16
+    mov [rdi+0x1ac],eax
+    shl eax,5+16
+    or eax,0x30
+    mov [rcx+18*4],eax                  ; block = 32 W
     ret
 
 a_x_quant:
@@ -1466,6 +1473,13 @@ p_x_cv:
     ja .r
     test dword [rdi+OPA_K],255
     setz al
+.r: ret
+
+p_x_norm_q:                             ; p_x_norm, and 16 rows at most
+    xor eax,eax
+    cmp dword [rdi+OPA_ROWS],16
+    ja .r
+    jmp p_x_norm
 .r: ret
 
 p_x_norm:

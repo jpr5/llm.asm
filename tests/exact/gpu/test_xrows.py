@@ -91,14 +91,18 @@ def t_norm(rng):
         # k_x_norm_q: the same y, and y quantized (FMT_Q8E) as k_x_quant would
         if first:
             continue
+        W = 16 if B <= 16 else 1                    # a_x_norm_q's warps a row
+        if n == 128:
+            W = 3                                   # blocks not a multiple of W
         ldb = (B + 31) // 32 * 32
         Y2 = mem.zeros(4 * B * n, 0xA5)
         Q = mem.zeros(B * n, 0xA5)
         S = mem.zeros(4 * ldb * n // 32, 0xA5)
         U = mem.zeros(4 * ldb * n // 32, 0xA5)
         p = (xemu.Params().q(0x160, Y2).q(0x168, X).q(0x170, G).d(0x178, n).f(0x17c, eps)
-             .d(0x180, n).d(0x184, n).d(0x188, 0).q(0x190, Q).q(0x198, S).q(0x1a0, U).d(0x1a8, ldb))
-        k.launch("k_x_norm_q", (B, 1, 1), 32, p.bytes(), mem)
+             .d(0x180, n).d(0x184, n).d(0x188, 0).q(0x190, Q).q(0x198, S).q(0x1a0, U).d(0x1a8, ldb)
+             .d(0x1ac, W))
+        k.launch("k_x_norm_q", (B, 1, 1), 32 * W, p.bytes(), mem)
         got2 = mem.get(Y2, np.float32, B * n).reshape(B, n)
         ok &= xtest.report("rmsnorm+quant B=%d n=%d y" % (B, n), got2.ravel(), want.ravel())
         wq = np.zeros((B, n), np.int8)

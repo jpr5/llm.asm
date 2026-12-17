@@ -73,6 +73,8 @@ def main():
         ("partial-qkv-mask", model, "q4_mask", 1, None),
         ("reserved-mask-bit", model, "q4_mask", 0x80, None),
         ("non-fp16-q4", model, "flags", get(model, *HDR["flags"]) & ~4, None),
+        # HDR_FLAG_Q1 (upstream's packed Q1_0 matrices): no Q1 kernel in TIE
+        ("q1-flag", model, "flags", get(model, *HDR["flags"]) | 64, None),
     ]
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)

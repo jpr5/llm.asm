@@ -85,7 +85,8 @@
 %define HDR_FLAG_Q4_LAYERS  8           ; v3/v4: the 7 per-layer projections are Q4_0 / Q4_K
 %define HDR_FLAG_Q4_EMBED   16          ; v3/v4: tied embedding / LM head is Q4_0
 %define HDR_FLAG_Q4K        32          ; v3/v4: the Q4 layer projections use the Q4_K layout
-; 64: upstream's HDR_FLAG_Q1 (v4, packed Q1_0 matrices); no kernel here, model_check refuses the file by its sizes
+%define HDR_FLAG_Q1         64          ; upstream's v4 packed Q1_0 matrices: no kernel here; model_check
+                                        ; refuses the file by its sizes, the UEFI loader by this flag
 %define HDR_FLAG_Q4_PL      128         ; v3/v4: a group may be Q4_K in some layers only: it has the
                                         ; Q8_0 slot in every layer, Q4_K rows from the slot's start
                                         ; (or Q6_K rows, as in the file) where the layer's u32 says so

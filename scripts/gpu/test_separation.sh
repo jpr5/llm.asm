@@ -13,8 +13,9 @@ cd "$top"
 rc=0
 
 # 1. references (comment lines, such as a note that code was adapted from
-#    00-engine, are not a dependency)
-allowed='^(00-engine/|gpu/|scripts/gpu/|\.github/workflows/gpu\.yml:|docs/GPU\.md:|README\.md:|\.gitignore:|Makefile:)'
+#    00-engine, are not a dependency; the GPU docs and the GPU tests are GPU
+#    paths too)
+allowed='^(00-engine/|gpu/|scripts/gpu/|tests/gpu/|tests/exact/gpu/|\.github/workflows/gpu\.yml:|docs/GPU(-[A-Z]+)?\.md:|README\.md:|\.gitignore:|Makefile:)'
 refs=$(git grep -nE '00-engine|gpu/upstream' -- . | grep -vE "$allowed" |
 	grep -vE '^[^:]+:[0-9]+:[[:space:]]*(;|#|//|\*)' | cut -d: -f1 | sort -u || true)
 if [ -n "$refs" ]; then echo "test_separation: outside the GPU paths, these name them:"; echo "$refs"; rc=1; fi

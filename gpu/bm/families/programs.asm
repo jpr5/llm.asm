@@ -1,7 +1,8 @@
 ; ============================================================================
 ; gpu/bm/families/programs.asm -- the graph programs the op runtime carries
-; (scripts/gpu/opc.py output, scripts/gpu/ops.sh), and the table it picks
-; one from by the GGUF's general.architecture.
+; (each family's source, gpu/bm/families/<family>.asm, written by the macros
+; of gpu/bm/ops/opg.inc), and the table it picks one from by the GGUF's
+; general.architecture.
 ; ============================================================================
 bits 64
 default rel
@@ -16,6 +17,8 @@ prog_table_end:
 
 section .rodata
 align 8
-prog_qwen3:     incbin QWEN3_OPB
+prog_qwen3:
+%include "qwen3.asm"
 align 8
-prog_qwen35:    incbin QWEN35_OPB
+prog_qwen35:
+%include "qwen35.asm"

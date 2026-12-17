@@ -2683,6 +2683,35 @@ wsel:
 
 ; do_op(rdi = OP instruction) -> rax 0 | -1
 do_op:
+    cmp dword [rel g_xstop],0           ; (TIE_XSTOP=N: record N op calls, then none)
+    je .go
+    inc dword [rel g_xcount]
+    mov eax,[rel g_xcount]
+    cmp eax,[rel g_xstop]
+    jbe .go0
+    xor eax,eax
+    ret
+.go0:
+    sub rsp,8
+    call .go
+    add rsp,8
+    test rax,rax
+    jnz .gr
+    mov eax,[rel g_xcount]
+    cmp eax,[rel g_xstop]
+    jne .gr0
+    cmp dword [rel g_xn],0
+    je .gr0
+    mov edi,[rel g_opa+OPA_OUT]
+    call ops_act_va
+    mov [rel logits_va],rax
+    mov eax,[rel g_xn]
+    mov [rel vocab],rax
+.gr0:
+    xor eax,eax
+.gr:
+    ret
+.go:
     push rbx
     push r12
     push r13
@@ -3549,6 +3578,11 @@ type_blocks:    dd 0, 1, 4,  1, 1, 2,  8, 32, 34,  12, 256, 144,  13, 256, 176
 section .data
 align 4
 temperature:    dd 0                    ; engine.asm's sampling word (unused: logits stay whole)
+global g_xstop
+g_xstop:        dd 0                    ; tieops TIE_XSTOP (a debugging knob)
+g_xcount:       dd 0
+global g_xn
+g_xn:           dd 0                    ; TIE_XN=F: dump op N's output's first F floats
 global g_chunk_max
 g_chunk_max:    dq MAX_CHUNK            ; a prompt chunk's tokens at most (tieops: TIE_CHUNK)
 

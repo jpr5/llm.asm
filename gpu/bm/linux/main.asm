@@ -199,6 +199,34 @@ _start:
     mov [rel dump_path],rax
     jmp .env
 .maxseq6:
+    mov rax,'TIE_XSTO'                  ; TIE_XSTOP=N: only the first N op
+    cmp [rsi],rax                       ; calls are recorded (debugging)
+    jne .maxseq7
+    cmp word [rsi+8],'P='
+    jne .env
+    push rcx
+    lea rdi,[rsi+10]
+    call parse_u64
+    pop rcx
+    extern g_xstop
+    mov [rel g_xstop],eax
+    jmp .env
+.maxseq7:
+    mov eax,'TIE_'                      ; TIE_XN=F: with TIE_XSTOP=N and
+    cmp [rsi],eax                       ; TIE_DUMP_LOGITS, op N's output
+    jne .maxseq8                        ; (its first F floats) is dumped
+    mov eax,[rsi+4]
+    and eax,0xffffff
+    cmp eax,'XN='
+    jne .maxseq8
+    push rcx
+    lea rdi,[rsi+7]
+    call parse_u64
+    pop rcx
+    extern g_xn
+    mov [rel g_xn],eax
+    jmp .env
+.maxseq8:
     mov rax,'TIE_MAX_'
     cmp [rsi],rax
     jne .env

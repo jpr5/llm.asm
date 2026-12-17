@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""test_xregs.py -- every exact row's register count (gpu/bm/packs/sm86.asm)
+"""test_xregs.py -- every exact row's register count (gpu/bm/kernels/sm86/ops_pack.asm)
 covers its kernel with the two top registers free: the highest register a
 kernel names is at most count - 3. An A10G and an L4 stopped warps with "Out
 Of Range Register" (Xid 13) when k_x_mv_q4k (count 64) used R63 and
@@ -17,7 +17,7 @@ SRC = '%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_
 def main():
     k = xtest.kernels(SRC)
     rows = {}
-    for line in open(os.path.join(xtest.ROOT, "gpu", "bm", "packs", "sm86.asm")):
+    for line in open(os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm86", "ops_pack.asm")):
         if re.match(r"\s*[XBE]ROW\s", line):
             f = [x.strip() for x in line.split(";")[0].split(None, 1)[1].split(",")]
             if f[10].startswith("k_x_"):

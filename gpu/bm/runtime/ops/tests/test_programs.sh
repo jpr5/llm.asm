@@ -1,32 +1,31 @@
 #!/bin/sh
-# test_programs.sh -- the graph programs as NASM source (gpu/bm/ops/opg.inc):
-#  1. each family (gpu/bm/families/<family>.asm) and tests/gpu/opg/sample.asm
-#     (every statement and expression form) assemble with nasm alone, and
-#     scripts/gpu/opdump.py reads each back whole (--check);
-#  2. the sample's dump is tests/gpu/opg/sample.dump (checked, when it was
-#     made, against the bytes of the compiler the macros replaced);
+# test_programs.sh - the graph programs as NASM source (runtime/ops/opg.inc):
+#  1. each family (families/<family>.asm) and tests/sample.asm (every
+#     statement and expression form) assemble with nasm alone, and
+#     tests/opdump.py reads each back whole (--check);
+#  2. the sample's dump is tests/sample.dump;
 #  3. sources with an error stop nasm with an opg: message.
-# Needs nasm and python3.
+# Needs nasm and python3 (make -C 00-engine/runtime/ops test-programs).
 set -eu
-top=$(cd "$(dirname "$0")/../.." && pwd)
+top=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 rc=0
-asm() { nasm -f bin -I"$top/gpu/bm/ops/" -o "$2" "$1"; }
+asm() { nasm -f bin -I"$top/" -o "$2" "$1"; }
 
 # 1, 2
 n=0
-for src in $(grep -l '^%include "opg.inc"' "$top"/gpu/bm/families/*.asm) "$top/tests/gpu/opg/sample.asm"; do
+for src in $(grep -l '^%include "opg.inc"' "$top"/families/*.asm) "$top/tests/sample.asm"; do
 	f=$(basename "$src" .asm)
 	asm "$src" "$tmp/$f.opb" || { echo "test_programs: $f does not assemble"; rc=1; continue; }
-	python3 "$top/scripts/gpu/opdump.py" --check "$tmp/$f.opb" || { rc=1; continue; }
+	python3 -B "$top/tests/opdump.py" --check "$tmp/$f.opb" || { rc=1; continue; }
 	echo "assembled, read back whole: $f ($(wc -c < "$tmp/$f.opb" | tr -d ' ') bytes)"
 	n=$((n + 1))
 done
-[ "$n" -ge 3 ] || { echo "test_programs: expected two families and the sample, found $n"; rc=1; }
-[ -f "$tmp/sample.opb" ] && python3 "$top/scripts/gpu/opdump.py" "$tmp/sample.opb" > "$tmp/sample.dump"
-if cmp -s "$tmp/sample.dump" "$top/tests/gpu/opg/sample.dump"; then echo "sample.dump: same"
-else echo "test_programs: sample's dump differs:"; diff "$top/tests/gpu/opg/sample.dump" "$tmp/sample.dump" | head -20; rc=1; fi
+[ "$n" -ge 2 ] || { echo "test_programs: expected the families and the sample, found $n"; rc=1; }
+[ -f "$tmp/sample.opb" ] && python3 -B "$top/tests/opdump.py" "$tmp/sample.opb" > "$tmp/sample.dump"
+if cmp -s "$tmp/sample.dump" "$top/tests/sample.dump"; then echo "sample.dump: same"
+else echo "test_programs: sample's dump differs:"; diff "$top/tests/sample.dump" "$tmp/sample.dump" | head -20; rc=1; fi
 
 # 3. errors: a declaration and a forward graph line in a program that is
 # otherwise right

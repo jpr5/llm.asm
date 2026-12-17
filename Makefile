@@ -3473,11 +3473,11 @@ gpu:
 	sh scripts/gpu/build.sh $(GPU_TARGET)
 test-gpu-separation:
 	sh scripts/gpu/test_separation.sh
-# The op layer's graph programs (NASM source through gpu/bm/ops/opg.inc):
-# each assembles with nasm alone and reads back whole; sources with errors
-# are refused (needs nasm, python3)
+# The op layer's graph programs (NASM source through
+# gpu/bm/runtime/ops/opg.inc): each assembles with nasm alone and reads back
+# whole; sources with errors are refused (needs nasm, python3)
 test-gpu-programs:
-	sh scripts/gpu/test_programs.sh
+	sh gpu/bm/runtime/ops/tests/test_programs.sh
 # NVIDIA's GSP firmware for GPU images: downloaded from NVIDIA and checked
 # against pinned sums (NVIDIA_RUN= a local copy of the driver package).
 NVIDIA_RUN ?=

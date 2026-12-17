@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""test_xrows.py -- the exact rows' kernels (gpu/bm/packs/sm86/exact_kernels.inc)
+"""test_xrows.py -- the exact rows' kernels (gpu/bm/kernels/sm86/exact_kernels.inc)
 on the emulator against the contract's reference (tests/exact/ref/exact_ref.c),
 byte for byte.  test_xrows.py [GROUP ...]  (default: all)"""
 import struct

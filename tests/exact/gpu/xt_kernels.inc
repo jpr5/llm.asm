@@ -1,5 +1,5 @@
 ; tests/exact/gpu/xt_kernels.inc -- test kernels for the exact-math macros
-; (gpu/bm/packs/sm86/exact_math.inc): one value per thread, 32 threads per
+; (gpu/bm/kernels/sm86/exact_math.inc): one value per thread, 32 threads per
 ; CTA. c0[0x160] out, [0x168] a, [0x170] b (XDIV), [0x178] u32 n.
 ;   k_xt_div   out[i] = XDIV(a[i], b[i])
 ;   k_xt_sqrt  out[i] = XSQRT(a[i])

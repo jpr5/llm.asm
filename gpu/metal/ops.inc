@@ -28,7 +28,7 @@
 .equ OP_QUANT,      9
 
 // ---- one op call (OPA): the shared 304-byte record (OPLAYER-INTERFACE v2;
-// gpu/bm/ops/ops.inc on the oplayer branch). The program interpreter
+// gpu/bm/runtime/ops/ops.inc on the oplayer branch). The program interpreter
 // (prog.s) fills it from a .opb op instruction; ops_rec reads it.
 .equ OPA_OP,        0       // u32 OP_*
 .equ OPA_WT,        4       // u32 GGML type of W

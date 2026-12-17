@@ -4,7 +4,7 @@
   prof.py TIEOPS PROFILE [--skip N] [--top N] [--runs]
 
 TIEOPS is the binary that wrote PROFILE (its symbols name the kernels).
-PROFILE holds one 16-byte record per launch (gpu/bm/nvidia/qmd3.asm): u32
+PROFILE holds one 16-byte record per launch (gpu/bm/runtime/ops/encoders/qmd3.asm): u32
 kernel address, u16 op, u8 graph (kind | dynamic << 1), u8 first launch of
 a segment, u32 ns, u32 graph run. A launch's time runs from the end of the
 launch before it in its graph (or the start of its segment) to its end: the

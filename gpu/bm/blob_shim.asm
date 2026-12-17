@@ -1,5 +1,5 @@
 ; ============================================================================
-; gpu/bm/families/blob_shim.asm -- what upstream's GGUF reader and tokenizer
+; gpu/bm/blob_shim.asm -- what upstream's GGUF reader and tokenizer
 ; objects call (Linux: shared/syscalls.o and nvrm.o), for the model engine
 ; blob of TIE's bare-metal image: memory from the host (bm_env's host_alloc:
 ; anywhere, so the blob's own low memory stays small), no writes, and

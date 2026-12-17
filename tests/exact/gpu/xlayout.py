@@ -1,6 +1,6 @@
 """xlayout.py -- weight rows in the forms the tests need: random GGUF blocks,
 the contract reference's row formats (exact_ref.h REF_*), and the sm86 pack's
-device layouts (gpu/bm/packs/sm86.asm cv_q4k / cv_q6k; the exact rows' Q8_0)."""
+device layouts (gpu/bm/kernels/sm86/ops_pack.asm cv_q4k / cv_q6k; the exact rows' Q8_0)."""
 import numpy as np
 
 REF_Q8_0, REF_Q4_0, REF_Q4_K, REF_Q6_K = 0, 1, 2, 3

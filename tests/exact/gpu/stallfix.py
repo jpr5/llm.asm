@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """stallfix.py HAZARDS: raise the stall counts the audit asks for in the exact
-kernels' sources (gpu/bm/packs/sm86/exact_*.inc). HAZARDS holds the audit's
+kernels' sources (gpu/bm/kernels/sm86/exact_*.inc). HAZARDS holds the audit's
 lines ("KERNEL[.label]+OFF at ADDR (NAME): Rn read D cycle(s) early"): the
 instruction before each such read gets D more cycles of stall (every source
 line that emits it: a macro's line for all its uses). A tool for the kernels'
@@ -13,7 +13,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
-P = os.path.join(ROOT, "gpu", "bm", "packs", "sm86")
+P = os.path.join(ROOT, "gpu", "bm", "kernels", "sm86")
 D = os.path.join(ROOT, "00-engine", "kernels", "sm86", "dense")
 FILES = ["exact_kernels.inc", "exact_gemm.inc", "exact_attn.inc", "exact_cv.inc", "exact_math.inc"]
 

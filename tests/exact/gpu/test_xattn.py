@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """test_xattn.py -- the exact rows' q/k norm + RoPE + KV store, attention,
-embedding and SwiGLU kernels (gpu/bm/packs/sm86/exact_attn.inc,
+embedding and SwiGLU kernels (gpu/bm/kernels/sm86/exact_attn.inc,
 exact_kernels.inc) on the emulator against the contract's reference
 (tests/exact/ref/exact_ref.c, scripts/gguf_to_asmbin.py's widening), byte
 for byte.  test_xattn.py [GROUP ...]  (default: all)"""

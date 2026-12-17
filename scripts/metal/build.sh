@@ -6,8 +6,9 @@
 # The worker's tokenizer and sampler are the CPU engine's own code
 # (aarch64/), assembled for Mach-O through scripts/metal/macho.py.
 #
-# The shared Qwen3 graph program is assembled from gpu/bm/families/qwen3.asm
-# (the op layer's tree; NASM, through gpu/bm/ops/opg.inc) and built in;
+# The shared Qwen3 graph program is assembled from
+# gpu/bm/runtime/ops/families/qwen3.asm (the op layer's tree; NASM, through
+# gpu/bm/runtime/ops/opg.inc) and built in;
 # OPS_TREE names another checkout that has them.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -18,11 +19,12 @@ NR=${MV_NR:-4}
 NSG=${MV_NSG:-2}
 M2=${MV2_MAXM:-0}
 SM=${STACK_MINROWS:-4096}
-if [ ! -f "$T/gpu/bm/ops/opg.inc" ] || [ ! -f "$T/gpu/bm/families/qwen3.asm" ]; then
-    echo "build.sh: no gpu/bm/ops/opg.inc and gpu/bm/families/qwen3.asm under $T (set OPS_TREE)" >&2
+O=$T/gpu/bm/runtime/ops
+if [ ! -f "$O/opg.inc" ] || [ ! -f "$O/families/qwen3.asm" ]; then
+    echo "build.sh: no gpu/bm/runtime/ops/opg.inc and families/qwen3.asm under $T (set OPS_TREE)" >&2
     exit 1
 fi
-nasm -f bin -I "$T/gpu/bm/ops/" -o "$B/qwen3.opb" "$T/gpu/bm/families/qwen3.asm"
+nasm -f bin -I "$O/" -o "$B/qwen3.opb" "$O/families/qwen3.asm"
 xcrun -sdk macosx metal -std=metal4.0 -O3 -DMV_NR=$NR -DMV_NSG=$NSG -c gpu/metal/kernels.metal -o "$B/kernels.air"
 xcrun -sdk macosx metallib "$B/kernels.air" -o "$B/tie.metallib"
 # the CPU engine's tokenizer and sampler (aarch64/), assembled for Mach-O

@@ -31,9 +31,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 DENSE = os.path.join(ROOT, "00-engine", "kernels", "sm86", "dense")
 MACRO_FILES = [os.path.join(DENSE, "sass_sm86.inc"), os.path.join(DENSE, "q4k", "sass_q4k_ext.inc"),
-               os.path.join(ROOT, "gpu", "bm", "packs", "sm86", "exact_ext.inc")]
-INC_DIRS = [DENSE + "/", os.path.join(DENSE, "q4k") + "/", os.path.join(ROOT, "gpu", "bm", "packs", "sm86") + "/",
-            os.path.join(ROOT, "gpu", "bm", "ops") + "/"]
+               os.path.join(ROOT, "gpu", "bm", "kernels", "sm86", "exact_ext.inc")]
+INC_DIRS = [DENSE + "/", os.path.join(DENSE, "q4k") + "/", os.path.join(ROOT, "gpu", "bm", "kernels", "sm86") + "/",
+            os.path.join(ROOT, "gpu", "bm", "runtime", "ops") + "/"]
 
 PARAM_BASE = 0x160
 WARP = 32

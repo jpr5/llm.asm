@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 /* ---- deterministic inputs --------------------------------------------- */
 static uint64_t rs;
@@ -591,6 +592,94 @@ static void g_transc(void)
     }
 }
 
+/* Gated DeltaNet (Qwen3.5): the conv step, the head step, its decay and
+ * write strength, the q / k l2norm and the attention's sigmoid gate */
+static void g_deltanet(void)
+{
+    char lb[96];
+    static const size_t ns[] = {8, 64, 768, 6144};
+    seed(900);
+    for (size_t i = 0; i < 4; i++)
+        for (int xs = 0; xs < 3; xs++) {
+            size_t n = ns[i];
+            float *x = malloc(n * 4), *st = malloc(3 * n * 4), *w = malloc(4 * n * 4), *o = malloc(4 * n * 4);
+            make_x(x, n, xs == 2 ? 4 : xs);
+            vec_mixed(st, 3 * n, -3, 2);
+            vec_mixed(w, 4 * n, -2, 1);
+            if (xs == 1) for (size_t j = 0; j < n; j += 7) { st[j] = -st[n + j]; w[j] = w[n + j]; }   /* h0 w0 + h1 w1 = 0 */
+            rec_begin(EXC_CONV4);
+            arg(0, rec_add(w, 4 * n * 4)); arg(1, n);
+            memcpy(o, x, n * 4); memcpy(o + n, st, 3 * n * 4);
+            rec_out(o, 4 * n * 4, 0);
+            ref_conv4((float *)expbuf, (float *)expbuf + n, w, n);
+            snprintf(lb, sizeof lb, "conv4 n=%zu x%d", n, xs);
+            rec_end(lb);
+            free(x); free(st); free(w); free(o);
+        }
+    for (int r = 0; r < 24; r++) {
+        float *S = malloc(128 * 128 * 4), *q = malloc(512), *k = malloc(512), *v = malloc(512), *o = malloc(128 * 129 * 4);
+        vec_mixed(S, 128 * 128, r < 8 ? -8 : -3, r < 8 ? -2 : 3);
+        vec_mixed(q, 128, -4, 0); vec_mixed(k, 128, -4, 0); vec_mixed(v, 128, -3, 2);
+        if (r % 4 == 3) for (int j = 0; j < 128; j += 5) k[j] = -k[j + 1 < 128 ? j + 1 : 0];
+        ref_l2norm(q, 128, 1, (float)(1.0 / sqrt(128.0)));
+        ref_l2norm(k, 128, 0, 0.0f);
+        float dec = r == 0 ? 1.0f : r == 1 ? 0.0f : unif(), beta = r == 2 ? 1.0f : unif();
+        rec_begin(EXC_DN_HEAD);
+        arg(0, rec_add(q, 512)); arg(1, rec_add(k, 512)); arg(2, rec_add(v, 512));
+        arg(3, ref_bits32(dec)); arg(4, ref_bits32(beta));
+        memcpy(o, S, 128 * 128 * 4); memset(o + 128 * 128, 0xA5, 512);
+        rec_out(o, 128 * 129 * 4, 0);
+        ref_dn_head((float *)expbuf, q, k, v, (float *)expbuf + 128 * 128, dec, beta);
+        snprintf(lb, sizeof lb, "dn_head #%d", r);
+        rec_end(lb);
+        free(S); free(q); free(k); free(v); free(o);
+    }
+    for (int r = 0; r < 96; r++) {
+        float a = gauss() * pow2f((int)rnd_below(8) - 2), dtb = gauss(), nea = -unif() * pow2f((int)rnd_below(6) - 1),
+              b = gauss() * pow2f((int)rnd_below(6) - 1);
+        if (r == 0) { a = 19.0f; dtb = 1.0f; }                  /* sp = 20: the log form */
+        if (r == 1) { a = 20.0f; dtb = 0.5f; }                  /* past 20: sp itself */
+        if (r == 2) { a = -60.0f; b = -100.0f; }                /* exp(sp) tiny, beta ~ 0 */
+        if (r == 3) { b = 0.0f; nea = -0.0f; }
+        rec_begin(EXC_DN_GATE);
+        arg(0, ref_bits32(a)); arg(1, ref_bits32(dtb)); arg(2, ref_bits32(nea)); arg(3, ref_bits32(b));
+        rec_out(NULL, 8, 0xA5);
+        float d2[2]; ref_dn_gate(a, dtb, nea, b, d2, d2 + 1); memcpy(expbuf, d2, 8);
+        snprintf(lb, sizeof lb, "dn_gate #%d", r);
+        rec_end(lb);
+    }
+    for (int r = 0; r < 32; r++) {
+        float x[128];
+        make_x(x, 128, r % 7);
+        if (r == 7) memset(x, 0, sizeof x);
+        int sc = r & 1;
+        float al = sc ? (float)(1.0 / sqrt(128.0)) : 0.0f;
+        rec_begin(EXC_L2NORM);
+        arg(0, 128); arg(1, sc); arg(2, ref_bits32(al));
+        rec_out(x, 512, 0);
+        ref_l2norm((float *)expbuf, 128, sc, al);
+        snprintf(lb, sizeof lb, "l2norm #%d%s", r, sc ? " scaled" : "");
+        rec_end(lb);
+    }
+    static const size_t gs[] = {8, 256, 4096};
+    for (size_t i = 0; i < 3; i++)
+        for (int xs = 0; xs < 4; xs++) {
+            size_t n = gs[i];
+            float *g = malloc(n * 4), *d = malloc(n * 4);
+            make_x(g, n, xs == 2 ? 4 : xs);
+            if (xs == 3) for (size_t j = 0; j < n; j++) g[j] = gauss() * 64.0f;
+            if (n > 8) { g[1] = -0.0f; g[2] = 0.0f; }
+            vec_mixed(d, n, -3, 2);
+            rec_begin(EXC_SIGMOID_MUL);
+            arg(0, rec_add(g, n * 4)); arg(1, n);
+            rec_out(d, n * 4, 0);
+            ref_sigmoid_mul((float *)expbuf, g, n);
+            snprintf(lb, sizeof lb, "sigmoid_mul n=%zu x%d", n, xs);
+            rec_end(lb);
+            free(g); free(d);
+        }
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) { fprintf(stderr, "usage: exact_gen <outdir>\n"); return 2; }
@@ -599,7 +688,7 @@ int main(int argc, char **argv)
         {"quant", g_quant}, {"dequant", g_dequant}, {"rmsnorm", g_rmsnorm}, {"rope", g_rope},
         {"softmax", g_softmax}, {"elem", g_elem}, {"argmax_sample", g_argmax_sample},
         {"transc", g_transc}, {"edge_quant_tiny", g_edge_quant}, {"edge_q8_m128", g_edge_q8},
-        {"edge_overflow", g_edge_overflow},
+        {"edge_overflow", g_edge_overflow}, {"deltanet", g_deltanet},
     };
     for (size_t i = 0; i < sizeof G / sizeof *G; i++) { group_begin(G[i].name); G[i].fn(); group_end(); }
     static const int wts[] = {REF_Q8_0, REF_Q8_0_F32, REF_Q4_0, REF_Q4_K, REF_Q6_K};

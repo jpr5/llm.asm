@@ -413,6 +413,87 @@ h_exp:
         str     d0, [x9]
         b       L_after
 
+// Gated DeltaNet (Qwen3.5): the engine's conv4_step_avx2, deltanet_head_avx2
+// and sigmoid_mul_avx2; the head's decay / write strength and the q / k
+// l2norm as deltanet_heads_range and l2norm128 compose them (exp_f64,
+// log_f64, dot_f32_avx2, scale_f32_avx2)
+h_conv4:
+        OUTP    x0                              // x, then the history
+        ldr     x3, [x19, #A1]
+        add     x1, x0, x3, lsl #2
+        P       x2, A0
+        bl      conv4_step_avx2
+        b       L_after
+h_dnhead:
+        OUTP    x0                              // S, then o
+        P       x1, A0
+        P       x2, A1
+        P       x3, A2
+        add     x4, x0, #16, lsl #12            // o = S + 65536
+        ADDR    x5, dn_delta
+        ldr     s0, [x19, #A3]
+        ldr     s1, [x19, #A4]
+        bl      deltanet_head_avx2
+        b       L_after
+h_dngate:
+        ldr     s0, [x19, #A0]
+        fcvt    d0, s0
+        ldr     s1, [x19, #A1]
+        fcvt    d1, s1
+        fadd    d0, d0, d1                      // sp
+        fmov    d1, #20.0
+        fcmp    d0, d1
+        b.gt    1f
+        bl      exp_f64
+        fmov    d1, #1.0
+        fadd    d0, d0, d1
+        bl      log_f64
+1:      ldr     s1, [x19, #A2]
+        fcvt    d1, s1
+        fmul    d0, d0, d1                      // g
+        bl      exp_f64
+        fcvt    s0, d0
+        OUTP    x9
+        str     s0, [x9]                        // dec
+        ldr     s0, [x19, #A3]
+        fcvt    d0, s0
+        fneg    d0, d0
+        bl      exp_f64
+        fmov    d1, #1.0
+        fadd    d0, d0, d1
+        fdiv    d1, d1, d0
+        fcvt    s1, d1
+        OUTP    x9
+        str     s1, [x9, #4]                    // beta
+        b       L_after
+h_l2norm:
+        OUTP    x0
+        mov     x1, x0
+        ldr     x2, [x19, #A0]
+        bl      dot_f32_avx2
+        ADDR    x9, t_l2eps
+        ldr     s1, [x9]
+        fadd    s0, s0, s1
+        fsqrt   s0, s0
+        fmov    s1, #1.0
+        fdiv    s0, s1, s0
+        OUTP    x0
+        ldr     x1, [x19, #A0]
+        bl      scale_f32_avx2
+        ldr     x9, [x19, #A1]
+        cbz     x9, L_after
+        OUTP    x0
+        ldr     x1, [x19, #A0]
+        ldr     s0, [x19, #A2]
+        bl      scale_f32_avx2
+        b       L_after
+h_sigmoid:
+        OUTP    x0
+        P       x1, A0
+        ldr     x2, [x19, #A1]
+        bl      sigmoid_mul_avx2
+        b       L_after
+
 // EXC_SELECT: a0 Q8 kernel id, a1 Q4 kernel id, a2 1: Q6_K kernel of the Q4
 // family on its own copy, a3 1: register every matrix (maybe_register). Status 0, or -1: not on this CPU (il8mmla without
 // i8mm) or not this build.
@@ -499,15 +580,20 @@ jt:
         .quad   L_bad, h_quant, h_matvec, h_batch, h_dequant, h_rms, h_freqs, h_ropecs     // 0-7
         .quad   h_ropeapply, h_softmax, h_silu, h_vecadd, h_dot, h_saxpy, h_argmax, h_sample // 8-15
         .quad   h_expf, h_sincos, h_log, h_exp                                             // 16-19
-        .quad   L_bad, L_bad, L_bad, L_bad, L_bad, L_bad, L_bad, L_bad, L_bad, h_cert     // 20-29
+        .quad   h_conv4, h_dnhead, h_dngate, h_l2norm, h_sigmoid                         // 20-24
+        .quad   L_bad, L_bad, L_bad, L_bad, h_cert                                         // 25-29
         .quad   h_select                                                                   // 30
         .if     (. - jt) / 8 - NOPS
         .error  "jump table size != NOPS"
         .endif
 
+        .balign 4
+t_l2eps:   .float  1.0e-6                       // l2norm128's epsilon
+
         .bss
         .balign 8
 g_hwcap2:  .skip   8
+dn_delta:  .skip   512
 g_q6own:   .skip   8
 g_register: .skip  8
         .balign 64

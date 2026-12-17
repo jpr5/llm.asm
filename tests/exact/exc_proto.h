@@ -45,6 +45,13 @@ enum {
     EXC_SINCOS     = 17, /* a0 f64 bits -> sin, cos f64                                     */
     EXC_LOG64      = 18, /* a0 f64 bits -> f64                                              */
     EXC_EXP64      = 19, /* a0 f64 bits -> f64                                              */
+    /* Gated DeltaNet (Qwen3.5) */
+    EXC_CONV4      = 20, /* out = x[n] then state[3][n] (both in place), P a0 w[4][n], a1 n  */
+    EXC_DN_HEAD    = 21, /* out = S[128][128] (in place) then o[128]; P a0 q, P a1 k, P a2 v,
+                            a3 dec bits, a4 beta bits                                     */
+    EXC_DN_GATE    = 22, /* a0 a, a1 dt_bias, a2 neg_exp_a, a3 b (f32 bits) -> dec, beta f32 */
+    EXC_L2NORM     = 23, /* out = x[a0] (in place), a1 1: then times a2 (f32 bits)          */
+    EXC_SIGMOID_MUL = 24, /* out = dst (in place), P a0 gate, a1 n                          */
     EXC_CERT       = 29, /* the start-up kernel selection with exact output asked for
                             (certification, docs/EXACT.md): x86: a0 = matmul_isa_init
                             mode -> its result (-2: refused); arm64: a0 forced Q8 id

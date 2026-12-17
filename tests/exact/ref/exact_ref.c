@@ -605,3 +605,77 @@ void ref_attend_head(const float *q, const float *k, const float *v, size_t n,
         out[i] = acc;
     }
 }
+
+/* ---- Gated DeltaNet (Qwen3.5's linear-attention layers) ------------------ */
+/* conv4_step: y = fl(fl(fl(fl(h0 w0) + fl(h1 w1)) + fl(h2 w2)) + fl(x w3)),
+ * every product and sum rounded on its own; then the history <- [h1, h2, x].
+ * st: 3 rows of n (oldest first), w: 4 rows of n (tap 3 multiplies x). */
+void ref_conv4(float *x, float *st, const float *w, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        float h0 = st[i], h1 = st[n + i], h2 = st[2 * n + i], c = x[i];
+        float y = h0 * w[i];
+        y = y + h1 * w[n + i];
+        y = y + h2 * w[2 * n + i];
+        y = y + c * w[3 * n + i];
+        st[i] = h1; st[n + i] = h2; st[2 * n + i] = c;
+        x[i] = y;
+    }
+}
+
+/* One step of one head (128 keys x 128 values, S[key][value]): per value
+ * column j, alone: kv = fma(k_i, S_ij, kv) over i ascending from +0; delta =
+ * fl(fl(v_j - fl(kv dec)) beta); then for i ascending S_ij = fma(k_i, delta,
+ * fl(S_ij dec)) and o_j = fma(q_i, S_ij, o_j) from +0 (the new S_ij). */
+void ref_dn_head(float *S, const float *q, const float *k, const float *v, float *o, float dec, float beta)
+{
+    for (size_t j = 0; j < 128; j++) {
+        float kv = 0.0f;
+        for (size_t i = 0; i < 128; i++) kv = fmaf(k[i], S[128 * i + j], kv);
+        float t = kv * dec;
+        float delta = (v[j] - t) * beta;
+        float acc = 0.0f;
+        for (size_t i = 0; i < 128; i++) {
+            float s = fmaf(k[i], delta, S[128 * i + j] * dec);
+            S[128 * i + j] = s;
+            acc = fmaf(q[i], s, acc);
+        }
+        o[j] = acc;
+    }
+}
+
+/* The head's decay and write strength, in binary64 with the contract's exp
+ * and log: sp = double(a) + double(dt_bias); sp' = sp > 20 ? sp : log(exp(sp)
+ * + 1) (NaN takes the second form); g = sp' * double(neg_exp_a); dec =
+ * (float) exp(g); beta = (float) (1 / (exp(-double(b)) + 1)). */
+void ref_dn_gate(float a, float dt_bias, float neg_exp_a, float b, float *dec, float *beta)
+{
+    double sp = (double)a + (double)dt_bias;
+    if (!(sp > 20.0)) sp = ref_log(ref_exp(sp) + 1.0);
+    double g = sp * (double)neg_exp_a;
+    *dec = (float)ref_exp(g);
+    *beta = (float)(1.0 / (ref_exp(-(double)b) + 1.0));
+}
+
+/* l2norm of a head (n = 128): ss = dot(x, x) (the 32-lane tree); inv =
+ * fl(1 / fl(sqrt(fl(ss + 1e-6)))); x_i = fl(inv x_i); then with scale set
+ * (q: alpha = (float)(1 / sqrt(double(head_dim)))) x_i = fl(alpha x_i). */
+void ref_l2norm(float *x, size_t n, int scale, float alpha)
+{
+    float ss = ref_dot_f32(x, x, n);
+    float inv = 1.0f / sqrtf(ss + 1.0e-6f);
+    for (size_t i = 0; i < n; i++) x[i] = inv * x[i];
+    if (scale) for (size_t i = 0; i < n; i++) x[i] = alpha * x[i];
+}
+
+/* d *= sigmoid(g) (Qwen3.5's attention output gate): e = expf(-|g|); num =
+ * sign(g) ? e : 1; d = fl(fl(num d) / fl(e + 1)) */
+void ref_sigmoid_mul(float *d, const float *g, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        float x = g[i];
+        float e = ref_expf(ref_f32((ref_bits32(x) & 0x7FFFFFFFu) | 0x80000000u));
+        float num = (ref_bits32(x) >> 31) ? e : 1.0f;
+        d[i] = (num * d[i]) / (e + 1.0f);
+    }
+}

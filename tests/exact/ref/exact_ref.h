@@ -83,4 +83,13 @@ void  ref_attend_head(const float *q, const float *k, const float *v, size_t n,
                       size_t head_dim, float att_scale, size_t chunk, float *out);
 float ref_att_scale(size_t head_dim);         /* 1 / sqrt(head_dim) */
 
+/* ---- Gated DeltaNet (Qwen3.5), docs/EXACT.md "Gated DeltaNet" ---------- */
+void  ref_conv4(float *x, float *state, const float *w, size_t n);
+void  ref_dn_head(float *S, const float *q, const float *k, const float *v,
+                  float *o, float dec, float beta);   /* 128 x 128, in place */
+void  ref_dn_gate(float a, float dt_bias, float neg_exp_a, float b,
+                  float *dec, float *beta);
+void  ref_l2norm(float *x, size_t n, int scale, float alpha);
+void  ref_sigmoid_mul(float *dst, const float *gate, size_t n);
+
 #endif

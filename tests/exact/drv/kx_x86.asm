@@ -36,6 +36,7 @@ extern sample_top_p
 extern matmul_set_fp16, matmul_set_wq4, quantize_x_q8_0, dequant_row_q8_0, dequant_row_q4_0
 extern matmul_q8_0_range, matmul_q8_0_batch_range, q8v_quant, matmul_isa_init
 extern dot_f32_avx2, saxpy_f32_avx2
+extern conv4_step_avx2, deltanet_head_avx2, sigmoid_mul_avx2, scale_f32_avx2
 extern q8b_n, q8b_out_stride, g_q6w, g_q6nq8
 extern g_cpu_intel, g_q8v1_paired, g_q4kv1_dense, g_q8vnni1
 extern g_q4k_force, q4k_kernel_set, q4k_layout
@@ -397,6 +398,89 @@ h_cert:                                 ; matmul_isa_init(mode, exact, exact out
     mov     [rcx], rax
     jmp     L_after
 
+; Gated DeltaNet (Qwen3.5): the engine's conv4_step_avx2, deltanet_head_avx2
+; and sigmoid_mul_avx2; the head's decay / write strength and the q / k
+; l2norm as transformer.asm's deltanet head loop and l2norm128 compose them
+; (exp_f64, log_f64, dot_f32_avx2, scale_f32_avx2)
+h_conv4:                                ; x[n], then the history [3][n]
+    OUTP    rdi
+    mov     rcx, [r12 + A1]
+    lea     rsi, [rdi + rcx*4]
+    P       rdx, A0
+    call    conv4_step_avx2
+    vzeroupper
+    jmp     L_after
+h_dnhead:                               ; S[128][128], then o[128]
+    OUTP    rdi
+    P       rsi, A0
+    P       rdx, A1
+    P       rcx, A2
+    lea     r8, [rdi + 65536]
+    lea     r9, [rel dn_delta]
+    vmovss  xmm0, [r12 + A3]
+    vmovss  xmm1, [r12 + A4]
+    call    deltanet_head_avx2
+    vzeroupper
+    jmp     L_after
+h_dngate:                               ; dec, beta
+    vmovss  xmm0, [r12 + A0]
+    vcvtss2sd xmm0, xmm0, xmm0
+    vmovss  xmm1, [r12 + A1]
+    vcvtss2sd xmm1, xmm1, xmm1
+    vaddsd  xmm0, xmm0, xmm1            ; sp
+    vucomisd xmm0, [rel d_twenty]
+    ja      .sp_done                    ; softplus(sp) = sp
+    call    exp_f64
+    vaddsd  xmm0, xmm0, [rel d_one]
+    call    log_f64
+.sp_done:
+    vmovss  xmm1, [r12 + A2]
+    vcvtss2sd xmm1, xmm1, xmm1
+    vmulsd  xmm0, xmm0, xmm1            ; g
+    call    exp_f64
+    vcvtsd2ss xmm0, xmm0, xmm0
+    OUTP    rax
+    vmovss  [rax], xmm0                 ; dec
+    vmovss  xmm0, [r12 + A3]
+    vcvtss2sd xmm0, xmm0, xmm0
+    vxorpd  xmm0, xmm0, [rel d_signmask]
+    call    exp_f64                     ; exp(-b)
+    vaddsd  xmm0, xmm0, [rel d_one]
+    vmovsd  xmm1, [rel d_one]
+    vdivsd  xmm1, xmm1, xmm0
+    vcvtsd2ss xmm1, xmm1, xmm1
+    OUTP    rax
+    vmovss  [rax + 4], xmm1             ; beta
+    jmp     L_after
+h_l2norm:                               ; x[n] in place
+    OUTP    rdi
+    mov     rsi, rdi
+    mov     rdx, [r12 + A0]
+    call    dot_f32_avx2
+    vaddss  xmm0, xmm0, [rel f_l2eps]
+    vsqrtss xmm0, xmm0, xmm0
+    vmovss  xmm1, [rel f_one]
+    vdivss  xmm0, xmm1, xmm0
+    OUTP    rdi
+    mov     rsi, [r12 + A0]
+    call    scale_f32_avx2
+    cmp     qword [r12 + A1], 0
+    je      .l2_done
+    OUTP    rdi
+    mov     rsi, [r12 + A0]
+    vmovss  xmm0, [r12 + A2]
+    call    scale_f32_avx2
+.l2_done:
+    vzeroupper
+    jmp     L_after
+h_sigmoid:
+    OUTP    rdi
+    P       rsi, A0
+    mov     rdx, [r12 + A1]
+    call    sigmoid_mul_avx2
+    vzeroupper
+    jmp     L_after
+
 bad_ent:
     mov     edi, 2
     call    sys_exit_group
@@ -407,11 +491,20 @@ jt:
     dq bad_ent, h_quant, h_matvec, h_batch, h_dequant, h_rms, h_freqs, h_ropecs     ; 0-7
     dq h_ropeapply, h_softmax, h_silu, h_vecadd, h_dot, h_saxpy, h_argmax, h_sample ; 8-15
     dq h_expf, h_sincos, h_log, h_exp                                               ; 16-19
-    times 9 dq bad_ent                                                              ; 20-28
+    dq h_conv4, h_dnhead, h_dngate, h_l2norm, h_sigmoid                             ; 20-24
+    times 4 dq bad_ent                                                              ; 25-28
     dq h_cert                                                                       ; 29
     dq h_select                                                                     ; 30
 NOPS equ ($ - jt) / 8
+align 16
+d_signmask: dq 0x8000000000000000, 0
+d_twenty:   dq 20.0
+d_one:      dq 1.0
+f_l2eps:    dd 1.0e-6                   ; l2norm128's epsilon
+f_one:      dd 1.0
 
 section .bss
+alignb 64
+dn_delta: resb 512
 alignb 64
 inbuf:   resb IN_MAX

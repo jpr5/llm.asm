@@ -70,7 +70,8 @@ def t_quant(rng):
 def t_norm(rng):
     k, L = kern(), xtest.ref()
     ok = True
-    for B, n, eps, first in [(1, 32, 1e-6, 0), (2, 128, 1e-6, 0), (3, 2560, 1e-6, 1), (1, 5120, 1e-5, 0), (4, 1024, 1e-6, 2)]:
+    for B, n, eps, first in [(1, 32, 1e-6, 0), (2, 128, 1e-6, 0), (3, 2560, 1e-6, 1), (1, 5120, 1e-5, 0), (4, 1024, 1e-6, 2),
+                            (33, 256, 1e-6, 0)]:
         x = act_rows(rng, B + first, n)
         g = (rng.standard_normal(n) * 0.5 + 1).astype(np.float32)
         mem = xemu.Memory()
@@ -87,6 +88,30 @@ def t_norm(rng):
             L.ref_rmsnorm(xtest.ptr(out), xtest.ptr(row), xtest.ptr(g), n, np.float32(eps))
             want[b] = out
         ok &= xtest.report("rmsnorm B=%d n=%d" % (B, n), got.ravel(), want.ravel())
+        # k_x_norm_q: the same y, and y quantized (FMT_Q8E) as k_x_quant would
+        if first:
+            continue
+        ldb = (B + 31) // 32 * 32
+        Y2 = mem.zeros(4 * B * n, 0xA5)
+        Q = mem.zeros(B * n, 0xA5)
+        S = mem.zeros(4 * ldb * n // 32, 0xA5)
+        U = mem.zeros(4 * ldb * n // 32, 0xA5)
+        p = (xemu.Params().q(0x160, Y2).q(0x168, X).q(0x170, G).d(0x178, n).f(0x17c, eps)
+             .d(0x180, n).d(0x184, n).d(0x188, 0).q(0x190, Q).q(0x198, S).q(0x1a0, U).d(0x1a8, ldb))
+        k.launch("k_x_norm_q", (B, 1, 1), 32, p.bytes(), mem)
+        got2 = mem.get(Y2, np.float32, B * n).reshape(B, n)
+        ok &= xtest.report("rmsnorm+quant B=%d n=%d y" % (B, n), got2.ravel(), want.ravel())
+        wq = np.zeros((B, n), np.int8)
+        ws = np.zeros((B, n // 32), np.float32)
+        wu = np.zeros((B, n // 32), np.float32)
+        for b in range(B):
+            wq[b], ws[b], wu[b] = quant_ref(want[b])
+        gq = mem.get(Q, np.int8, B * n).reshape(B, n)
+        ok &= xtest.report("rmsnorm+quant B=%d n=%d codes" % (B, n), gq.astype(np.float32).ravel(), wq.astype(np.float32).ravel())
+        gs = mem.get(S, np.float32, ldb * n // 32).reshape(n // 32, ldb)[:, :B].T
+        gu = mem.get(U, np.float32, ldb * n // 32).reshape(n // 32, ldb)[:, :B].T
+        ok &= xtest.report("rmsnorm+quant B=%d n=%d xs" % (B, n), gs.ravel(), ws.ravel())
+        ok &= xtest.report("rmsnorm+quant B=%d n=%d xsum" % (B, n), gu.ravel(), wu.ravel())
     return ok
 
 
@@ -104,8 +129,8 @@ def t_gemv(rng):
     import xlayout as XL
     k, L = kern(), xtest.ref()
     ok = True
-    cases = [("q4k", 256, 5), ("q4k", 2560, 9), ("q4k", 4096, 3), ("q6k", 256, 4), ("q6k", 2560, 7),
-             ("q6k", 9728, 2), ("q80", 32, 3), ("q80", 96, 2), ("q80", 128, 5), ("q80", 2560, 6), ("q80", 4000, 3),
+    cases = [("q4k", 256, 5), ("q4k", 2560, 9), ("q4k", 4096, 3), ("q4k", 512, 37), ("q4k", 1024, 16),
+             ("q6k", 256, 4), ("q6k", 2560, 7), ("q6k", 9728, 2), ("q6k", 512, 35), ("q6k", 768, 16), ("q80", 32, 3), ("q80", 96, 2), ("q80", 128, 5), ("q80", 2560, 6), ("q80", 4000, 3),
              ("q80", 4064, 2)]
     for typ, K_, M in cases:
         x = act_rows(rng, 1, K_)[0]
@@ -136,7 +161,8 @@ def t_gemv(rng):
             Y = mem.put(y0) if add else mem.zeros(4 * M, 0xA5)
             p = (xemu.Params().q(0x160, Y).q(0x168, W).q(0x170, Xq).q(0x178, Xs).q(0x180, Xu)
                  .d(0x188, M).d(0x18c, K_).d(0x190, dev.shape[1]).d(0x194, add).d(0x198, ldb))
-            k.launch(kname, ((M + 3) // 4, 1, 1), 128, p.bytes(), mem)
+            rows = 4 if typ == "q80" else 16          # one warp a row; eight lanes a row
+            k.launch(kname, ((M + rows - 1) // rows, 1, 1), 128, p.bytes(), mem)
             got = mem.get(Y, np.float32, M)
             w = (y0 + want).astype(np.float32) if add else want
             ok &= xtest.report("gemv %s K=%d M=%d%s" % (typ, K_, M, " add" if add else ""), got, w)

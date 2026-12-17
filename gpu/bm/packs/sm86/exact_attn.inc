@@ -189,8 +189,17 @@ k_x_rope:
     S_MOV_I             R113, 0, CTRL_ALU(6)
 %endmacro
 
+; XATTN name, tiled: the kernel. Tiled (k_x_attn_t, a prompt chunk's rows):
+; the scores read K from a tile of 32 rows in shared memory at XA_TILE
+; (stride XA_TROW: LDS.128 of 32 rows conflict-free), which warps 0 .. 3 fill
+; with coalesced loads, so the group's warps read each K row once per CTA
+; (a group of 4 or more: p_x_att_t); shared 0xC200 (with 100 KB carveout:
+; two CTAs a SM). The same steps.
+%define XA_TILE     0x8000
+%define XA_TROW     528
+%macro XATTN 2
 align 256
-k_x_attn:
+%1:
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R2, SR_CTAID_X, CTRL_WR(1, 1)
     S_S2R               R3, SR_CTAID_Y, CTRL_WR(2, 1)
@@ -257,16 +266,71 @@ k_x_attn:
     S_BRA               .sc_done, PRED_P0, CTRL_ALU(5)
     S_IMAD_I            R114, R113, 32, R0, CTRL_ALU(6)        ; tt
     S_ISETP_U32_R       CMP_LT, P1, R114, R17, CTRL_ALU(1)     ; a position
+    %if %2
+    ; the tile: K rows t0 + 32 it + w + 4 k (k < 8; past m: the chunk's last
+    ; position), 16 bytes at 16 lane each, by warps 0 .. 3
+    S_IMAD_I            R124, R113, 32, R1, CTRL_ALU(1)        ; 32 it + w
+    S_IMAD_I            R125, R113, 32, RZ, CTRL_ALU(1)
+    S_IMAD_I            R126, R0, 16, RZ, CTRL_ALU(1)          ; 16 lane
+    S_ISETP_U32_I       CMP_LT, P3, R1, 4, CTRL_ALU(3)         ; a loading warp
+    S_IADD3_R           R124, R124, R16, RZ, CTRL_ALU(1)
+    S_IADD3_I           R125, R125, 32, RZ, CTRL_ALU(6)
+    S_ISETP_U32_R       CMP_GT, P5, R125, R17, CTRL_YLD(13)    ; the tile passes m
+    S_BRA               .tl_clamp, PRED_P5, CTRL_ALU(5)
+    S_IMAD_I            R116, R124, 512, R126, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R48, R116, 1, R10, CTRL_ALU(6)
+    %assign _k 0
+    %rep 8
+    S_LDG_E_128         (64 + 4 * _k), R48, (2048 * _k), CTRL_WR(0, 1), PRED_P3
+    %assign _k (_k + 1)
+    %endrep
+    S_BRA               .tl_sts, PRED_PT, CTRL_ALU(5)
+.tl_clamp:
+    S_IADD3_R           R125, R16, R17, RZ, CTRL_ALU(6)
+    S_IADD3_I           R125, R125, -1, RZ, CTRL_ALU(6)        ; the last position
+    %assign _k 0
+    %rep 8
+    S_IADD3_I           R116, R124, (4 * _k), RZ, CTRL_ALU(6)
+    S_ISETP_U32_R       CMP_GT, P4, R116, R125, CTRL_YLD(13)
+    S_SEL_R             R116, R125, R116, P4, CTRL_ALU(6)
+    S_IMAD_I            R116, R116, 512, R126, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   (48 + 2 * _k), R116, 1, R10, CTRL_ALU(6)
+    S_LDG_E_128         (64 + 4 * _k), (48 + 2 * _k), 0, CTRL_WR(0, 1), PRED_P3
+    %assign _k (_k + 1)
+    %endrep
+.tl_sts:
+    S_IMAD_I            R127, R1, XA_TROW, R126, CTRL_ALU(6)
+    S_IADD3_I           R127, R127, XA_TILE, RZ, CTRL_ALU(6)   ; tile row w, + 16 lane
+    S_NOP               CTRL_WAIT(1, 1)
+    %assign _k 0
+    %rep 8
+    S_STS_128           R127, (4 * XA_TROW * _k), (64 + 4 * _k), CTRL_RD(2, 1), PRED_P3
+    %assign _k (_k + 1)
+    %endrep
+    S_IMAD_I            R118, R0, XA_TROW, RZ, CTRL_ALU(6)
+    S_IADD3_I           R118, R118, XA_TILE, RZ, CTRL_ALU(1)   ; the lane's row
+    S_MOV_R             R117, R6, CTRL_ALU(1)                  ; &q
+    S_NOP               CTRL_WAIT(4, 2)
+    S_BAR_SYNC          CTRL_ALU(6)
+    %else
     S_IADD3_R           R116, R16, R114, RZ, CTRL_YLD(12)       ; t
     S_SEL_R             R116, R116, R16, P1, CTRL_ALU(6)       ; (t0 past m)
     S_IMAD_WIDE_U32_I   R118, R116, 512, R10, CTRL_ALU(6)      ; &k_t
     S_MOV_R             R117, R6, CTRL_ALU(6)                  ; &q
+    %endif
     %assign _s 0
     %rep 8
+    %if %2
+    S_LDS_128           R48, R118, (64 * _s), CTRL_WR(0, 1)
+    S_LDS_128           R52, R118, (64 * _s + 16), CTRL_WR(0, 1)
+    S_LDS_128           R56, R118, (64 * _s + 32), CTRL_WR(0, 1)
+    S_LDS_128           R60, R118, (64 * _s + 48), CTRL_WR(0, 1)
+    %else
     S_LDG_E_128         R48, R118, (64 * _s), CTRL_WR(0, 1)
     S_LDG_E_128         R52, R118, (64 * _s + 16), CTRL_WR(0, 1)
     S_LDG_E_128         R56, R118, (64 * _s + 32), CTRL_WR(0, 1)
     S_LDG_E_128         R60, R118, (64 * _s + 48), CTRL_WR(0, 1)
+    %endif
     S_LDS_128           R96, R117, (64 * _s), CTRL_WR(1, 1)
     S_LDS_128           R100, R117, (64 * _s + 16), CTRL_WR(1, 1)
     S_LDS_128           R104, R117, (64 * _s + 32), CTRL_WR(1, 1)
@@ -312,6 +376,9 @@ k_x_attn:
     S_IMAD_I            R119, R114, 4, R6, CTRL_ALU(6)
     S_STS               R119, XA_SC, R64, CTRL_RD(2, 2), PRED_P1
     S_IADD3_I           R113, R113, 1, RZ, CTRL_WAIT(4, 6)
+    %if %2
+    S_BAR_SYNC          CTRL_ALU(6)                            ; the tile is read
+    %endif
     S_BRA               .sc_lp, PRED_PT, CTRL_ALU(5)
 .sc_done:
     S_BAR_SYNC          CTRL_ALU(6)
@@ -599,6 +666,10 @@ k_x_attn:
     S_STG_E             R18, 384, R31, CTRL_ALU(1)
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
+%endmacro
+
+XATTN k_x_attn, 0
+XATTN k_x_attn_t, 1
 
 ; ----------------------------------------------------------------------------
 ; XQ6W: the integer route of one 32-block of a Q6_K device row (scripts/

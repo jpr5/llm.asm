@@ -159,6 +159,9 @@ XROW OP_MATMUL, WT_Q8_0, LQ8, ONE, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_x_mv, 
 XROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm, 0, k_x_mm_q4k, 216, 0x400, 128, 1, a_x_mm, 0, 0, 0
 XROW OP_MATMUL, WT_Q8_0, LQ8, MANY, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm, 0, k_x_mm_q80, 200, 0x400, 128, 1, a_x_mm, 0, 0, 0
 XROW OP_ROPE_KV, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att, 0, k_x_rope, 64, 0x400, 32, 1, a_x_rope, 0, 0, 0
+; a chunk's rows with a group of 4 or more: K through a shared tile (100 KB
+; carveout: two CTAs a SM)
+XROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att_t, 0, k_x_attn_t, 128, 0xC200, 128, 1, a_x_attn, 0, 26, 0
 XROW OP_ATTENTION, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att, 0, k_x_attn, 128, 0x8000, 128, 1, a_x_attn, 0, 0, 0
 XROW OP_SWIGLU, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_Q8E, PC_ANY, p_x_glu, 0, k_x_swiglu, 56, 0x400, 256, 1, a_x_swiglu, 0, 0, 0
 ; load-time conversions to the Q8_0 prompt rows (derive_weights)
@@ -1498,6 +1501,22 @@ p_x_glu:
     ret
 
 ; head_dim 128, every rotary dim, the GQA group up to 8, no bias or gate
+p_x_att_t:                              ; p_x_att, and a group of 4 or more
+    mov ecx,[rdi+ATA_NKV]
+    test ecx,ecx
+    jz .no
+    push rdx
+    mov eax,[rdi+ATA_NH]
+    xor edx,edx
+    div ecx
+    pop rdx
+    cmp eax,4
+    jb .no
+    jmp p_x_att
+.no:
+    xor eax,eax
+    ret
+
 p_x_att:
     xor eax,eax
     cmp dword [rdi+ATA_HDIM],128

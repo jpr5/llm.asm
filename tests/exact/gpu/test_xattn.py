@@ -90,7 +90,8 @@ def t_attn(rng):
     ok = True
     scale = np.float32(L.ref_att_scale(HD))
     for nh, nkv, B, start, maxseq in [(4, 2, 3, 0, 64), (2, 1, 2, 60, 128), (4, 2, 2, 100, 128),
-                                      (2, 1, 3, 510, 1024), (4, 1, 1, 1100, 1152), (5, 1, 2, 700, 768)]:
+                                      (2, 1, 3, 510, 1024), (4, 1, 1, 1100, 1152), (5, 1, 2, 700, 768),
+                                      (4, 1, 3, 29, 33), (8, 2, 2, 60, 63)]:
         group = nh // nkv
         qkvd = (nh + 2 * nkv) * HD
         x = rng.standard_normal((B, qkvd)).astype(np.float32)
@@ -102,8 +103,13 @@ def t_attn(rng):
         p = (xemu.Params().q(0x160, O).q(0x168, mem.put(x)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc))
              .q(0x180, state(mem, start, B)).d(0x188, qkvd).d(0x18c, nh * HD).d(0x190, stride)
              .f(0x194, float(scale)).d(0x198, group))
-        k.launch("k_x_attn", (nkv, B, 1), 32 * group, p.bytes(), mem, shmem=4096 * group)
-        got = mem.get(O, np.float32, B * nh * HD).reshape(B, nh, HD)
+        gots = []
+        for kname, sh in (("k_x_attn", 4096 * group), ("k_x_attn_t", 0xC200))[:2 if group >= 4 else 1]:
+            O = mem.zeros(B * nh * HD * 4, 0xA5)
+            p = p.q(0x160, O)
+            k.launch(kname, (nkv, B, 1), 32 * group, p.bytes(), mem, shmem=sh)
+            gots.append((kname, mem.get(O, np.float32, B * nh * HD).reshape(B, nh, HD)))
+        got = gots[0][1]
         want = np.zeros_like(got)
         for b in range(B):
             n = start + b + 1
@@ -115,7 +121,8 @@ def t_attn(rng):
                 o = np.zeros(HD, np.float32)
                 L.ref_attend_head(xtest.ptr(q), xtest.ptr(kk), xtest.ptr(vv), n, HD, scale, 512, xtest.ptr(o))
                 want[b, h] = o
-        ok &= xtest.report("attn nh=%d nkv=%d B=%d start=%d" % (nh, nkv, B, start), got.ravel(), want.ravel())
+        for kname, got in gots:
+            ok &= xtest.report("%s nh=%d nkv=%d B=%d start=%d" % (kname[2:], nh, nkv, B, start), got.ravel(), want.ravel())
     return ok
 
 

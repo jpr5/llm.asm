@@ -22,7 +22,7 @@
 ; TIE_CHUNK=N prompt chunks of N tokens at most (1..512; a test knob);
 ; TIE_DUMP_LOGITS=PATH (ids) writes the prompt's logits there (float32);
 ; TIE_ALLOC_LOG=1 lists the GPU allocations; TIE_EXACT=1 records in exact
-; mode (only PM_EXACT pack rows; sm86 has none yet, so the first op fails);
+; mode (PM_EXACT pack rows only: an op without one stops the run);
 ; TIE_EXACT=t also takes the exact rows under test (PM_XTEST); TIE_PROF=PATH
 ; times every launch on the GPU and writes the records to PATH at the end
 ; (scripts/gpu/prof.py reads them).

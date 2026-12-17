@@ -18,7 +18,7 @@ def main():
     k = xtest.kernels(SRC)
     rows = {}
     for line in open(os.path.join(xtest.ROOT, "gpu", "bm", "packs", "sm86.asm")):
-        if re.match(r"\s*[XB]ROW\s", line):
+        if re.match(r"\s*[XBE]ROW\s", line):
             f = [x.strip() for x in line.split(";")[0].split(None, 1)[1].split(",")]
             if f[10].startswith("k_x_"):
                 rows[f[10]] = max(rows.get(f[10], 0), int(f[11]))

@@ -226,11 +226,12 @@ may change everything else. Fast and exact are two kernel choices behind the
 same op: a pack row's `PE_MODE` says which modes it serves, and the runtime
 records a run's graphs in one mode (`ops_mode`: `PM_FAST` 1, `PM_EXACT` 2).
 The sm86 pack's exact rows for the dense family (Qwen3:
-`gpu/bm/packs/sm86/exact_*.inc`) are under test (`PM_XTEST`): `TIE_EXACT=t
-tieops ...` records with them, `TIE_EXACT=1` does not take them yet, so its
-first call finds no row and the runtime stops with `no kernel for an op
-(ops_err 0x00000102 ...)` (op 1, cause 2): an exact request never gets fast
-bytes. Fast mode's rows, graphs and bytes are unchanged. In exact mode the
+`gpu/bm/packs/sm86/exact_*.inc`) are `PM_EXACT` (`EROW`): `TIE_EXACT=1
+tieops ...` records with them; `TIE_EXACT=t` also takes the rows still
+under test (`PM_XTEST`: the Q8_0 one-token GEMV, which no Q4_K_M file
+runs). An op without an exact row stops the runtime with `no kernel for an
+op (ops_err 0x00000102 ...)` (op 1, cause 2): an exact request never gets
+fast bytes. Fast mode's rows, graphs and bytes are unchanged. In exact mode the
 program's KV cache is f32 (`EXACT`, 1 in exact mode, in a program's
 expressions), and the scratch forms are `FMT_Q8E` only.
 
@@ -297,7 +298,9 @@ How the exact rows map the CPU engines' choices:
 The same models and boxes as above (A10G: g5.xlarge; L4: g6.xlarge), gpuexact
 f849abfe: exact bytes still the CPU's on both GPUs, every run (the
 standard prompt and the 832-id one three times each per model and GPU,
-the long one once more in chunks of 100; the same md5s as above). lbench 512 / 128, ms (mean of 3 in one process;
+the long one once more in chunks of 100; the same md5s as above), and
+`TIE_EXACT=1` with the rows promoted to `PM_EXACT` gives them too
+(Qwen3-4B, both GPUs). lbench 512 / 128, ms (mean of 3 in one process;
 before: 69271cac, the session-3 kernels, one run):
 
 | GPU, model | exact prompt before / after / fast | exact 128 tokens before / after / fast |

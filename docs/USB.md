@@ -129,9 +129,10 @@ Under QEMU, before a real machine:
       -nic none -nographic
     # or, checked: scripts/test_qemu_boot.py banner --uefi-disk build/usb/tie-os-qwen3-0.6b-q8_0.img
 
-    # arm64, AAVMF, the API on 127.0.0.1:8080
+    # arm64, AAVMF, the API on 127.0.0.1:8080 (not -cpu max: AAVMF 2025.11,
+    # Ubuntu 26.04's, hangs after its banner on QEMU's max CPU, FEAT_LPA2)
     cp /usr/share/AAVMF/AAVMF_VARS.fd /tmp/a64-vars.fd
-    qemu-system-aarch64 -M virt -cpu max -smp 4 -m 4G \
+    qemu-system-aarch64 -M virt -cpu neoverse-n2 -smp 4 -m 4G \
       -drive if=pflash,format=raw,readonly=on,file=/usr/share/AAVMF/AAVMF_CODE.fd \
       -drive if=pflash,format=raw,file=/tmp/a64-vars.fd \
       -drive if=none,file=build/usb/tie-arm64-Qwen3-0.6B-Q8_0.img,format=raw,id=d0 -device nvme,drive=d0,serial=usb0 \

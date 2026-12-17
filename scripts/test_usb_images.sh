@@ -31,12 +31,19 @@ for a in $archs; do
 	arm64)
 		code=$(first /usr/share/AAVMF/AAVMF_CODE.fd)
 		vars=$(first /usr/share/AAVMF/AAVMF_VARS.fd)
-		set -- qemu-system-aarch64 -M virt -accel tcg,thread=multi -cpu max ;;
+		# Neoverse N2, not max: QEMU's max has FEAT_LPA2 (52-bit PA), and AAVMF
+		# from edk2 2025.11 (Ubuntu 26.04) hangs on it before printing anything
+		# past its banner (its early ID map in flash is not LPA2-capable, fixed
+		# upstream in May 2026); with lpa2=off it faults on FEAT_LPA. N2 has
+		# neither and the same features for the platform as max: dotprod i8mm
+		# bf16 sve sve2, the il8mmla + q4r1 kernels.
+		set -- qemu-system-aarch64 -M virt -accel tcg,thread=multi -cpu neoverse-n2 ;;
 	*) echo "test_usb_images: x86 or arm64, not $a"; exit 2 ;;
 	esac
 	cp "$vars" "$out/$a-vars.fd"
 	rc=0
-	timeout 600 "$@" -smp 2 -m 1G \
+	# a boot takes seconds; two that hang still end inside the CI job's 15 minutes
+	timeout 300 "$@" -smp 2 -m 1G \
 		-drive if=pflash,format=raw,readonly=on,file="$code" -drive if=pflash,format=raw,file="$out/$a-vars.fd" \
 		-drive if=none,file="$img",format=raw,snapshot=on,id=d0 -device nvme,drive=d0,serial=usb0,bootindex=0 \
 		-nic none -display none -serial file:"$out/$a.serial" -monitor none -no-reboot > "$out/$a.qemu" 2>&1 || rc=$?

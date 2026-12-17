@@ -92,12 +92,12 @@ k_x_quant:
     S_IMAD_R            R29, R5, R29, R2, CTRL_ALU(6)          ; bi ldb + b
     S_NOP               CTRL_WAIT(1, 9)
     XQ_BLOCK
-    S_STG_E_U8          R8, 0, R20, CTRL_ALU(1)
+    S_STG_E_U8          R8, 0, R20, CTRL_RD(3, 1)              ; (reads R8 when the LSU serves it)
     S_ISETP_U32_I       CMP_NE, P0, R4, 0, CTRL_YLD(13)
     S_EXIT              PRED_P0, CTRL_ALU(5)
     S_MOV_C0            R6, 0x170, CTRL_ALU(1)
     S_MOV_C0            R7, 0x174, CTRL_ALU(1)
-    S_MOV_C0            R8, 0x178, CTRL_ALU(1)
+    S_MOV_C0            R8, 0x178, CTRL_WAIT(8, 1)             ; the code's store has read R8
     S_MOV_C0            R9, 0x17c, CTRL_ALU(4)
     S_IMAD_WIDE_U32_I   R6, R29, 4, R6, CTRL_ALU(2)
     S_IMAD_WIDE_U32_I   R8, R29, 4, R8, CTRL_ALU(6)
@@ -564,12 +564,12 @@ k_x_swiglu:
     S_STG_E             R6, 0, R10, CTRL_RD(2, 2), PRED_P1
     S_NOP               CTRL_WAIT(4, 2)
     XQ_BLOCK
-    S_STG_E_U8          R8, 0, R20, CTRL_ALU(1)
+    S_STG_E_U8          R8, 0, R20, CTRL_RD(3, 1)              ; (reads R8 when the LSU serves it)
     S_ISETP_U32_I       CMP_NE, P0, R4, 0, CTRL_YLD(13)
     S_EXIT              PRED_P0, CTRL_ALU(5)
     S_MOV_C0            R6, 0x170, CTRL_ALU(1)
     S_MOV_C0            R7, 0x174, CTRL_ALU(1)
-    S_MOV_C0            R8, 0x178, CTRL_ALU(1)
+    S_MOV_C0            R8, 0x178, CTRL_WAIT(8, 1)             ; the code's store has read R8
     S_MOV_C0            R9, 0x17c, CTRL_ALU(4)
     S_IMAD_WIDE_U32_I   R6, R29, 4, R6, CTRL_ALU(2)
     S_IMAD_WIDE_U32_I   R8, R29, 4, R8, CTRL_ALU(6)

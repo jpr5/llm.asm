@@ -241,7 +241,10 @@ square root, exp), `test_xrows.py` (quantization, RMSNorm, the GEMVs and
 GEMMs), `test_xattn.py` (q/k norm + RoPE + KV store, attention with chunks
 of 512 and the merge, the Q6_K embedding, SwiGLU, the load-time Q8_0 rows),
 each instruction under a scoreboard and latency audit
-(`scripts/gpu/xemu`). A whole model's launches run on the emulator too:
+(`scripts/gpu/xemu`): among its rules, a register a memory op or shuffle
+reads (address or data) is overwritten only after a wait on that op's
+read or write scoreboard, since the LSU reads it when it serves the op,
+which under load can be any time later. A whole model's launches run on the emulator too:
 link `tieops` against the tracing NVRM with `TRACE_DATA=1`
 (`scripts/gpu/trace/link.sh`), run it, and `scripts/gpu/xemu/replay.py`
 runs the trace's launches and writes the prompt's logits, to compare with

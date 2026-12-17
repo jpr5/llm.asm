@@ -13,6 +13,9 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 sys.path.insert(0, os.path.join(ROOT, "scripts", "gpu", "xemu"))
+# upstream's kernels let a memory op's sources be overwritten 20 cycles after
+# it without a scoreboard; audited with that window (the exact rows: none)
+os.environ.setdefault("XEMU_MEM_WINDOW", "20")
 import elfimg  # noqa: E402
 import xemu  # noqa: E402
 

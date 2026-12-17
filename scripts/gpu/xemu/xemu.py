@@ -14,7 +14,7 @@ Audit (Hazard raised at the first violation): every instruction issues
 LAT cycles after its producer, a variable-latency result read or overwritten
 before a wait on its write scoreboard, a variable-latency op without a write
 scoreboard, a memory op's source register overwritten before its rd
-scoreboard (or 20 cycles), a wait on a scoreboard set less than 2 cycles
+scoreboard (XEMU_MEM_WINDOW: N cycles), a wait on a scoreboard set less than 2 cycles
 before, and a predicate read too soon all fail.
 """
 import os
@@ -52,7 +52,12 @@ LAT_TC = 24             # IMMA / HMMA results
 LAT_PRED_BR = 13        # predicate -> branch / exit / memory guard / barrier
 LAT_PRED = 13           # predicate -> ALU guard or select (an A10G guarded an
                         # IADD3 with the old P2 6 cycles after FSETP wrote it)
-MEM_READ_WINDOW = 20    # a memory op without rd scoreboard reads its sources within this
+# A memory op's source registers are read when its pipe serves it, which
+# under load can be any time later (the exact quant's lane 0 overwrote its
+# code store's address 21 cycles after the STG): an overwrite must wait on
+# the op's rd (or wr) scoreboard, as ptxas has it.
+# XEMU_MEM_WINDOW=N instead allows an overwrite N cycles after the op.
+MEM_READ_WINDOW = int(os.environ.get("XEMU_MEM_WINDOW", 1 << 40))
 
 
 class Hazard(Exception):

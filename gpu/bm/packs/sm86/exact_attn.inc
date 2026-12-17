@@ -230,9 +230,9 @@ k_x_attn:
     S_IMAD_WIDE_U32_I   R10, R119, 1, R10, CTRL_ALU(2)         ; K head
     S_IMAD_WIDE_U32_I   R12, R119, 1, R12, CTRL_ALU(2)         ; V head
     S_NOP               CTRL_WAIT(1, 9)
-    S_STS               R118, 0, R48, CTRL_ALU(1)
-    S_STS               R118, 128, R49, CTRL_ALU(1)
-    S_STS               R118, 256, R50, CTRL_ALU(1)
+    S_STS               R118, 0, R48, CTRL_RD(2, 1)
+    S_STS               R118, 128, R49, CTRL_RD(2, 1)
+    S_STS               R118, 256, R50, CTRL_RD(2, 1)
     S_STS               R118, 384, R51, CTRL_RD(2, 2)
     S_NOP               CTRL_WAIT(4, 2)
     S_BAR_SYNC          CTRL_ALU(6)

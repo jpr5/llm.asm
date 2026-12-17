@@ -9,7 +9,7 @@ the engine.
 
 | piece | where | knows |
 |---|---|---|
-| graph programs | `gpu/bm/families/<family>.ops`, compiled by `scripts/gpu/opc.py` into `.opb` | GGUF metadata keys, tensor names and types, the forward pass as op calls; never kernels or GPUs |
+| graph programs | `gpu/bm/families/<family>.asm`, NASM source that the macros of `gpu/bm/ops/opg.inc` write as `.opb` bytes | GGUF metadata keys, tensor names and types, the forward pass as op calls; never kernels or GPUs |
 | op runtime | `gpu/bm/ops/prog.asm` (runs a program), `graph.asm` (records graphs), `tok.asm` (tokenizers), `ops.inc` (the vocabulary) | ops, formats, layouts; picks rows from the pack; never a kernel's arguments |
 | kernel pack | `gpu/bm/packs/<isa>.asm` (+ `packs/<isa>/*.inc`) | one table per ISA: op x weight type x layout x B class x family (x condition, predicate) -> kernel and its argument writer; each weight type's device layout |
 | backend | encoder `gpu/bm/nvidia/qmd3.asm`; family adapter `gpu/bm/<family>/` through `gpu/bm/family.inc` / `bm_env` | launch descriptors, chains, submit, wait, memory |
@@ -82,12 +82,20 @@ it. A held producer is emitted before any call that writes what it reads.
 
 ## Graph programs
 
-A family's source (`gpu/bm/families/qwen3.ops`, `qwen35.ops`; syntax in
-`scripts/gpu/opc.py`) declares:
+A family's source is NASM (`gpu/bm/families/qwen3.asm`, `qwen35.asm`):
+after `%include "opg.inc"`, one statement a line from `family NAME ID` to
+`endfamily`, comments after `;`. The macros of `gpu/bm/ops/opg.inc` (the
+syntax in its header) read each statement and, at `endfamily`, write the
+program's bytes into the section being assembled, with nothing but NASM:
+`programs.asm` includes each family after its label
+(`scripts/gpu/ops.sh`), and `nasm -f bin -I gpu/bm/ops/ -o qwen3.opb
+gpu/bm/families/qwen3.asm` makes the file alone (tie-metal's build). A
+source declares:
 
-- `family NAME ID`, `arch` (GGUF `general.architecture` values),
-  `tokenizer dense|qwen35`, `weights pack|gguf`, `flags` (llm_info),
-  `short "Name"`, `scratch E` (largest K of a matmul input).
+- `family NAME ID`, `arch` (GGUF `general.architecture` values; a name
+  that is not one word in quotes), `tokenizer dense|qwen35`, `weights
+  pack|gguf`, `flags` (llm_info), `shortname "Name"`, `scratch E` (largest
+  K of a matmul input).
 - scalars: `u32` / `f32 NAME = E` over `meta(@key)`, `meta_or(@key, E)`,
   `rows(t)`, `cols(t)`, `has(t)`, arithmetic, `min`/`max`/`sqrt`, `c ? a : b`.
 - `context cap=E per_pos=E reserve=E`: positions, from free VRAM.
@@ -99,8 +107,11 @@ A family's source (`gpu/bm/families/qwen3.ops`, `qwen35.ops`; syntax in
   `state NAME E [when E] [zero]` (per layer: KV caches, DeltaNet's conv and
   recurrent state; `zero`: cleared at reset), `rope NAME static|angles`.
 - `graph forward` (the B rows of a chunk, or a decode step) and `graph head`
-  (last row -> logits -> token): op calls, `for L in E`, `if E ... else ...
-  end`. `B` is the graph's rows.
+  (last row -> logits -> token): op calls (`norm in=x out=xn weight=w[L]
+  eps=eps ...`; a value runs to the next `key=`), `for L in E`, `if E ...
+  else ... end`. `B` is the graph's rows.
+
+Write `%` with a space after it: NASM reads `%name` as its own.
 
 `.opb` (little-endian): the magic `TIEOPG1\0`, then 35 u32 (version, family
 id, tokenizer, layout, then count / offset pairs of the string table,
@@ -108,10 +119,25 @@ expressions, scalars, tensor declarations, tensor references, activations,
 states, RoPE tables, architectures, forward and head code with their lengths,
 context cap / per-position / reserve expressions, flags, short name, scratch
 expression, tensor type masks), sections 8-aligned. Expressions are RPN byte
-code (`E` in opc.py). Graph code is records: op (1, op id, n fields, then
-per field: OPA offset u16, kind u8, value u32 — an expression, activation,
-state, RoPE table or tensor reference), for (2, count expression, body
-length, body), if (3, condition, then and else lengths, bodies).
+code (listed in `opg.inc`; `E_*` in `prog.asm`). Graph code is records: op
+(1, op id, n fields, then per field: OPA offset u16, kind u8, value u32 —
+an expression, activation, state, RoPE table or tensor reference), for (2,
+count expression, body length, body), if (3, condition, then and else
+lengths, bodies).
+
+Reviewing a program: `scripts/gpu/opdump.py PROGRAM.opb` prints one
+(header, strings, scalars `s<i>`, tensors `t<i>`, activations `a<i>`,
+states, RoPE tables, both graphs with each expression written out; the
+bytes keep no names) and checks every count, offset, reference and length
+on the way, so the dumps of a program before and after a change diff line
+by line. A mistake in a source stops nasm with an `opg:` message and the
+statement. `make test-gpu-programs` (in the GPU workflow) assembles every
+family and `tests/gpu/opg/sample.asm` (each statement and expression form),
+reads them back whole, compares the sample's dump with `sample.dump`, and
+gives the macros sources with errors, which they must refuse. Before the
+Python compiler they replaced (`opc.py`) was removed, the macros gave its
+bytes for both families, the sample and 900 random programs, with NASM
+3.02 and 2.16.01.
 
 ## The runtime
 

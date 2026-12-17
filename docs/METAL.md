@@ -121,15 +121,15 @@ by weight type) and gate | up are one wait each, so a decode layer has five.
 ## The op layer (roadmap item 7)
 
 `OPLAYER-INTERFACE.md` (v1 Dec 15, 11:58 pm; v2 Dec 16, 1:15 am) defines the
-shared op numbers, the family programs (`.opb`, compiled by
-`scripts/gpu/opc.py` from `gpu/bm/families/<family>.ops`), an op runtime per
-host ISA and a backend table. This engine runs the shared `qwen3.opb`
+shared op numbers, the family programs (`.opb`, which the macros of
+`gpu/bm/ops/opg.inc` write from `gpu/bm/families/<family>.asm`), an op
+runtime per host ISA and a backend table. This engine runs the shared `qwen3.opb`
 (Dec 16):
 
 | piece | here |
 |---|---|
 | op set and record | `gpu/metal/ops.inc`: the shared numbers and the shared 304-byte op call record (OPA v2: W / W1 / W2, M, K, ADD, IN, IN2, OUT, LDY, AUX, A3..A7, ROWS) |
-| family | the shared `qwen3.opb`, compiled at build time from the op layer's `qwen3.ops` and built into the binary (`--opb FILE` runs another) |
+| family | the shared `qwen3.opb`, assembled at build time (`nasm -f bin`) from the op layer's `qwen3.asm` and built into the binary (`--opb FILE` runs another) |
 | interpreter (arm64) | `gpu/metal/prog.s`: the `.opb` header, expressions over the GGUF's metadata (`gguf.s` indexes every key and tensor), tensor templates per layer with their type lists, scalars, activations, views, per-layer states, `for` / `if` graph code; fills the record and hands it to the runtime. A dry run of the forward graph at load sizes the runtime's own buffers (the residual scratch, decode attention's partials) |
 | op runtime (arm64) | `gpu/metal/opsrt.s`: picks the first pack row whose op, weight type, input form and row count match; keeps each activation's form; views (columns of another activation's rows); asks for a barrier only when a launch reads or overwrites columns that a launch since the last barrier wrote |
 | pack | `gpu/metal/pack.s` (rows, argument writers) and `kernels.metal` (pipelines); every weight type's layout is the GGUF file's (no conversion, no copy) |

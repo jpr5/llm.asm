@@ -442,6 +442,13 @@ class Cta:
             # ptxas never emits it: a no-yield stall above 11 (an A10G ran
             # such code wrong); CTRL_YLD / CTRL_WAIT_YLD for long stalls
             raise Hazard("stall %d without yield" % stall)
+        # a 2- or 4-register operand (64/128-bit memory ops, IMMA/HMMA
+        # fragments, LDSM) starts at a multiple of its size: an A10G stopped
+        # the warp with "Misaligned Register" on an IMMA A at R174
+        dst, src, _, _ = self.regs_of(ins)
+        for r, k in dst + src:
+            if r is not None and not _rz(r) and k > 1 and r % k:
+                raise Hazard("R%d: a %d-register operand must start at a multiple of %d" % (r, k, k))
         for s in range(6):
             if wait >> s & 1:
                 if s in w.sb_set and w.cycle - w.sb_set[s] < 2:

@@ -1,5 +1,5 @@
-; tests/gpu/opg/sample.asm -- a program that is no model: the statement and
-; expression forms of gpu/bm/ops/opg.inc (scripts/gpu/test_programs.sh)
+; runtime/ops/tests/sample.asm - a program that is no model: the statement
+; and expression forms of runtime/ops/opg.inc (tests/test_programs.sh)
 %include "opg.inc"
 
 family sample 7
@@ -22,7 +22,7 @@ f32 theta = metaf(@rope.freq_base)
 u32 hd    = dim / nh
 u32 big   = 0xFFFFFFFF
 u32 sel   = dim > 4096 ? 2 : nh % 3 == 0 ? 3 : 4
-u32 lg    = !has(head) || (rows(emb) << 1) >= cols(emb) && EXACT != 1
+u32 lg    = !has(head) || (rows(emb) << 1) >= cols(emb) && CHUNK != 1
 f32 fs    = 1.0 / sqrt(hd) * f32(sel) - 2. + 1.5E-2
 u32 cmp   = theta > 1000.0
 u32 back  = u32(eps * 1e6) + min(max(dim, 7), nh) - (MAXSEQ - B)

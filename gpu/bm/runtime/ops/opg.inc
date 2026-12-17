@@ -37,9 +37,10 @@
 ;                               ffn_glu; the keys below)
 ;
 ; Expressions: integers, floats, scalar names, L (the layer), B (the graph's
-; rows), WTS (weight bytes), MAXSEQ, EXACT (1 in exact mode, else 0),
-; meta(@key) / meta_or(@key, E) and metaf / metaf_or for f32 values ('@' is
-; "<general.architecture>."), has(T), rows(T), cols(T), f32(E), u32(E),
+; rows), WTS (weight bytes), MAXSEQ, CHUNK (1 in a prompt chunk's graph,
+; 0 in a decode step's), EXACT (1 in exact mode, else 0), meta(@key) / meta_or(@key, E) and
+; metaf / metaf_or for f32 values ('@' is "<general.architecture>."),
+; has(T), rows(T), cols(T), f32(E), u32(E),
 ; sqrt(E), min/max(E, E), + - * / % << >> == != < <= > >= && || ! and
 ; c ? a : b. Float arithmetic is used when either side is f32. A weight is
 ; NAME, NAME[L] (a per-layer tensor) and NAME|OTHER (OTHER when NAME is
@@ -191,7 +192,7 @@ OPG_DELTAKEYS delta
 ; expression byte codes (the runtime's evaluator)
 ; END 0, U32 1 (+ dword), F32 2 (+ dword), META 3 (+ string), META_OR 4
 ; (+ string; the default below it), SCALAR 5, LAYER 6, ROWS 7, COLS 8, HAS 9
-; (+ tensor reference), BROWS 10, WTS 11, MAXSEQ 12, EXACT 13; ADD 0x10 SUB
+; (+ tensor reference), BROWS 10, WTS 11, MAXSEQ 12, EXACT 13, CHUNK 14; ADD 0x10 SUB
 ; MUL DIV MOD EQ NE LT LE GT GE LAND LOR NOT SEL MIN MAX(0x20) SHL SHR(0x22);
 ; FADD 0x30 FSUB FMUL FDIV U2F F2U FSQRT FLT FGT(0x38)
 
@@ -704,6 +705,8 @@ OPG_DELTAKEYS delta
   OPG_VPUSH 0
  %elifidn OPG_W, EXACT
   OPG_EB 13
+ %elifidn OPG_W, CHUNK
+  OPG_EB 14
   OPG_VPUSH 0
  %elifidn OPG_W, meta
   OPG_XMETA 0

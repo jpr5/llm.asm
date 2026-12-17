@@ -1,21 +1,22 @@
 ; ============================================================================
-; gpu/bm/nvidia/qmd3.asm -- the graph encoder of TIE's NVIDIA backend (QMD
-; v3: Ampere GA10x, Ada AD10x). The op runtime (gpu/bm/ops/graph.asm) asks
-; it for launch slots, the kernel pack's rows fill them (ops_qmd, then their
+; runtime/ops/encoders/qmd3.asm - the op runtime's NVIDIA encoder (QMD v3:
+; Ampere GA10x, Ada AD10x). The recorder (runtime/ops/graph.asm) asks it for
+; launch slots, the kernel pack's rows fill them (ops_qmd, then their
 ; argument writers), and a finished graph is one hardware chain: each launch
 ; starts when the one before it ends (DEPENDENT_QMD0), the last one releases
 ; a semaphore, and one pushbuffer submit runs the whole graph.
 ;
 ; Slots are written in host memory (QMD, then constant bank 0 at +256, 1 KiB
 ; each) and copied whole to a device pool of the same layout when the graph
-; ends (BAR-mapped VRAM, write-combined stores), as upstream's qwen35 engine
-; does. Persistent graphs (decode, recorded once per regime) sit at the
-; start of the pool; one dynamic graph (a prefill chunk, recorded per run)
-; sits after them and is rewritten each time.
+; ends (BAR-mapped VRAM, write-combined stores), as the qwen35 engine does.
+; Persistent graphs (decode, recorded once per regime) sit at the start of
+; the pool; one dynamic graph (a prefill chunk, recorded per run) sits after
+; them and is rewritten each time.
 ;
-; Backend interface (docs/GPU-OPS.md): enc_init, enc_upload_code,
+; The code images are the pack's (pack_images: start, end pairs), uploaded
+; once. Interface (runtime/ops/README.md): enc_init, enc_upload_code,
 ; enc_kernel_va, enc_reset, enc_begin, enc_slot, ops_qmd, ops_qmd_x,
-; enc_end, enc_run, enc_flush.
+; enc_end, enc_run, enc_submit, enc_maybe_split, enc_flush.
 ;
 ; Profiling (a host that sets enc_prof_buf before enc_init; tieops
 ; TIE_PROF=PATH): every launch also releases its second semaphore with the
@@ -64,8 +65,9 @@ default rel
                                         ; +30 u16 1: split already
 %define GRA_TAIL        32              ; u64 host address of the last QMD
 
-extern sass_kernels_start, sass_kernels_end, pack_code_start, pack_code_end
-extern q35_sass_begin, q35_sass_end
+%define MAX_IMAGES      4
+
+extern pack_images, pack_images_end
 extern fam_alloc, fam_dma, fam_submit, fam_wait, fam_qmd
 extern ops_ctx
 
@@ -112,33 +114,37 @@ enc_init:
     pop rbx
     ret
 
-; enc_upload_code() -> rax 0 | -1: the kernel images to device memory (a
-; QMD prefetch may read past a kernel's end: each copy has PF_BATCH slack)
+; enc_upload_code() -> rax 0 | -1: the pack's code images to device memory
+; (a QMD prefetch may read past a kernel's end: each copy has PF_BATCH slack)
 enc_upload_code:
     push rbx
-    lea rdi,[rel sass_kernels_start]
-    lea rsi,[rel sass_kernels_end]
+    push r12
+    sub rsp,8
+    lea rbx,[rel pack_images]
+    xor r12d,r12d
+.img:
+    lea rax,[rel pack_images_end]
+    cmp rbx,rax
+    jae .ok
+    cmp r12d,MAX_IMAGES
+    jae .fail
+    mov rdi,[rbx]
+    mov rsi,[rbx+8]
     call .up
     test rax,rax
     jz .fail
-    mov [rel ops_ctx+OC_CODE_VA],rax
-    lea rdi,[rel pack_code_start]
-    lea rsi,[rel pack_code_end]
-    call .up
-    test rax,rax
-    jz .fail
-    mov [rel ops_ctx+OC_PACK_VA],rax
-    lea rdi,[rel q35_sass_begin]
-    lea rsi,[rel q35_sass_end]
-    call .up
-    test rax,rax
-    jz .fail
-    mov [rel ops_ctx+OC_CODE2_VA],rax
+    lea rcx,[rel g_img_va]
+    mov [rcx+r12*8],rax
+    inc r12d
+    add rbx,16
+    jmp .img
+.ok:
     xor eax,eax
-    pop rbx
-    ret
+    jmp .r
 .fail:
     mov rax,-1
+.r: add rsp,8
+    pop r12
     pop rbx
     ret
 ; (rdi = start, rsi = end) -> rax = VA or 0, in staging-sized pieces
@@ -189,22 +195,24 @@ enc_upload_code:
 
 ; enc_kernel_va(rdi = kernel CPU address) -> rax = device VA (0: unknown)
 enc_kernel_va:
-%macro IMG 3                            ; start, end, ctx VA field
-    lea rax,[rel %1]
-    cmp rdi,rax
-    jb %%no
-    lea rcx,[rel %2]
-    cmp rdi,rcx
-    jae %%no
-    sub rdi,rax
-    mov rax,[rel ops_ctx+%3]
-    add rax,rdi
+    lea rdx,[rel pack_images]
+    xor ecx,ecx
+.l: lea rax,[rel pack_images_end]
+    cmp rdx,rax
+    jae .no
+    cmp rdi,[rdx]
+    jb .n
+    cmp rdi,[rdx+8]
+    jae .n
+    mov rax,rdi
+    sub rax,[rdx]
+    lea r8,[rel g_img_va]
+    add rax,[r8+rcx*8]
     ret
-%%no:
-%endmacro
-    IMG sass_kernels_start, sass_kernels_end, OC_CODE_VA
-    IMG pack_code_start, pack_code_end, OC_PACK_VA
-    IMG q35_sass_begin, q35_sass_end, OC_CODE2_VA
+.n: add rdx,16
+    inc ecx
+    jmp .l
+.no:
     xor eax,eax
     ret
 
@@ -771,6 +779,7 @@ alignb 64
 g_host:         resb MAX_SLOTS * SLOT_BYTES
 alignb 8
 g_cur:          resq 1
+g_img_va:       resq MAX_IMAGES         ; the device copies of pack_images
 g_ctrl:         resq 1
 g_pool:         resq 1
 g_stage:        resq 1

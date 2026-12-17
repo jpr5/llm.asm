@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """opdump.py PROGRAM.opb [--check] -- print a graph program (TIEOPG1, the
-bytes gpu/bm/ops/opg.inc writes from a family's source) for review and
+bytes runtime/ops/opg.inc writes from a family's source) for review and
 diffs: header, strings, scalars, tensors, references, activations, states,
 RoPE tables, and both graphs with each expression written out.
 
@@ -192,8 +192,8 @@ class Prog:
                 st.append('s%d' % v)
             elif c in (7, 8, 9):
                 st.append('%s(%s)' % ({7: 'rows', 8: 'cols', 9: 'has'}[c], self.tref(imm())))
-            elif c in (6, 10, 11, 12, 13):
-                st.append({6: 'L', 10: 'B', 11: 'WTS', 12: 'MAXSEQ', 13: 'EXACT'}[c])
+            elif c in (6, 10, 11, 12, 13, 14):
+                st.append({6: 'L', 10: 'B', 11: 'WTS', 12: 'MAXSEQ', 13: 'EXACT', 14: 'CHUNK'}[c])
             elif c in BIN:
                 x, y = pop(2)
                 st.append('(%s %s %s)' % (x, BIN[c], y))

@@ -1,14 +1,16 @@
 ; ============================================================================
-; gpu/bm/ops/prog.asm -- the op runtime's program runner (docs/GPU-OPS.md):
-; one model engine for every family written as a graph program.
+; runtime/ops/prog.asm - the op runtime's program runner (README.md): one
+; model engine for every family written as a graph program.
 ;
-;   tie_ops_entry(rdi = bm_env) reads the GGUF in memory, picks the program
-;   whose arch list names its general.architecture, computes the program's
-;   scalars from the metadata, uploads the tensors it reads (in the pack's
-;   layouts, or the file's bytes in place), sizes the context, allocates its
+;   ops_entry(rdi = bm_env) reads the GGUF in memory, picks the program whose
+;   arch list names its general.architecture, computes the program's scalars
+;   from the metadata, uploads the tensors it reads (in the pack's layouts,
+;   or the file's bytes in place), sizes the context, allocates its
 ;   activations, per-layer state and RoPE tables, records the decode graphs
-;   and fills hal/llm_ops.inc (reset, encode, piece, prefill, head, step,
-;   commit, info) for gpu/bm/engine.asm.
+;   and fills hal/llm_ops.inc's table (reset, encode, piece, prefill, head,
+;   step, commit, info).
+;   ops_probe(rdi = bm_env) answers, without the GPU, whether a program
+;   serves the GGUF; a host runs another engine when none does.
 ;
 ; Graphs: "forward" runs the B rows of a chunk (B = 1: a decode step) and
 ; "head" turns the last row into logits and a token. A decode step is
@@ -18,14 +20,14 @@
 ; run (its kernels and grids depend on B and the position).
 ;
 ; Nothing here is NVIDIA's or a family's: the encoder and the pack own the
-; GPU side, the programs (gpu/bm/families/*.asm) own the model.
+; GPU side, the programs (families/*.asm) own the model.
 ; ============================================================================
 bits 64
 default rel
 
 %include "ops.inc"
 
-; bm_env (upstream qwen35/bm_qwen35_main.asm ENV_*)
+; bm_env (baremetal/qwen35/bm_qwen35_main.asm ENV_*)
 %define QE_GGUF_BASE    0
 %define QE_GGUF_SIZE    8
 %define QE_GPU_ALLOC    16
@@ -63,7 +65,7 @@ default rel
 %define LI_WTS_MB       80
 %define LI_KV_MB        88
 
-; program header (gpu/bm/ops/opg.inc)
+; program header (opg.inc)
 %define PH_FID          12
 %define PH_TOK          16
 %define PH_LAY          20
@@ -128,24 +130,26 @@ default rel
 
 extern ops_init, ops_upload_code, ops_act, ops_act_va, ops_begin, ops_record
 extern ops_end, ops_run, ops_flush, ops_ctx, ops_err, ops_reset_acts, ops_reset
+extern ops_act_set, ops_acts_keep, ops_settle, ops_share_q81
 extern pack_layouts, pack_layouts_end, pack_name, pack_regime, pack_state
-extern pack_out_tok, pack_forms, pack_derive, pack_rope_kind, pack_tail_batch
-extern ops_many, ops_mode, pack_derive_alt
+extern pack_out_tok, pack_forms, pack_derive, pack_tail_batch
+extern ops_many
+extern ops_mode, pack_derive_alt
 extern prog_table, prog_table_end
 extern tok_init, tok_encode, tok_piece, tok_special
 extern init_rope_freqs, compute_rope_cs
 
-global tie_ops_entry
+global ops_entry, ops_probe, ops_gguf_arch
 global fam_alloc, fam_dma, fam_submit, fam_wait, fam_qmd
 extern gpu_sm_count
-global logits_va, vocab, temperature, ops_vocab, prog_gguf_meta, g_env, kv_find_typed, t_find
-global ops_dump_logits
+global logits_va, vocab, g_env
+global temperature, ops_vocab, prog_gguf_meta, kv_find_typed, t_find, ops_dump_logits
 
 section .text.entry
 ; ---------------------------------------------------------------------------
-; tie_ops_entry(rdi = bm_env) -> rax 0 (llm_ops filled) | negative
+; ops_entry(rdi = bm_env) -> rax 0 (llm_ops filled) | negative
 ; ---------------------------------------------------------------------------
-tie_ops_entry:
+ops_entry:
     push rbx
     push rbp
     push r12
@@ -281,14 +285,14 @@ tie_ops_entry:
     ret
 
 ; ---------------------------------------------------------------------------
-; tie_ops_probe(rdi = bm_env) -> rax 0: a program serves the GGUF (its
+; ops_probe(rdi = bm_env) -> rax 0: a program serves the GGUF (its
 ; architecture, every tensor it reads present, of a type it serves and the
 ; pack has a layout for); 1: none does; -1: not a GGUF this reads. Touches
-; no GPU memory and says nothing: the GPU engine asks before it commits to
-; this blob (gpu/bm/engine.asm).
+; no GPU memory and says nothing: a host asks before it commits to the op
+; runtime (main.asm: asm-llm-ops runs the file's engine when none does).
+; Reads only bm_env's GGUF base and size.
 ; ---------------------------------------------------------------------------
-global tie_ops_probe
-tie_ops_probe:
+ops_probe:
     push rbx
     mov [rel g_env],rdi
     call gguf_index
@@ -310,6 +314,12 @@ tie_ops_probe:
 .bad:
     mov rax,-1
 .r: pop rbx
+    ret
+
+; ops_gguf_arch() -> rax = the GGUF's general.architecture (NUL-terminated;
+; after ops_probe or ops_entry read it), or 0
+ops_gguf_arch:
+    mov rax,[rel g_arch]
     ret
 
 section .text
@@ -723,7 +733,7 @@ kv_find_typed:
     sub rax,4
 .r: ret
 
-; prog_gguf_meta(rdi = key) -> rax = u32 or f32 bits, CF = 0; CF = 1 absent
+; meta_value(rdi = key) -> rax = u32 or f32 bits, CF = 0; CF = 1 absent
 prog_gguf_meta:
 meta_value:
     call kv_find
@@ -848,6 +858,7 @@ prog_str:
 %define E_WTS    11
 %define E_MAXSEQ 12
 %define E_EXACT  13
+%define E_CHUNK  14
 
 ; eval(edi = expression id) -> rax; ops_err 9 on an absent key
 eval:
@@ -905,6 +916,8 @@ eval:
     je .maxseq
     cmp eax,E_EXACT
     je .exact
+    cmp eax,E_CHUNK
+    je .chunk
     cmp eax,0x1d
     je .not
     cmp eax,0x1e
@@ -1107,6 +1120,10 @@ eval:
     xor eax,eax
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
     setnz al
+    PUSHV rax
+    jmp .l
+.chunk:                                 ; 1 while a prompt chunk's graph is recorded
+    mov eax,[rel g_chunk]
     PUSHV rax
     jmp .l
 .trows:
@@ -1575,9 +1592,11 @@ layout_of:
     xor eax,eax
 .r: ret
 
-; size_context: the program's cap rounded down to a power of two, halved
-; until per_pos x positions fits the device memory left after its reserve
-; (floor 2048); a host cap (bm_env) bounds it
+; size_context: positions for the KV cache. A host's context (bm_env
+; QE_MAX_SEQ: asm-llm-ops --max-seq) bounded by the program's cap, as asked;
+; else the program's cap rounded down to a power of two, halved until
+; per_pos x positions fits the device memory left after its reserve (floor
+; 2048)
 size_context:
     push rbx
     push r12
@@ -1590,6 +1609,8 @@ size_context:
     jz .c0
     cmp rax,rdx
     cmova rax,rdx
+    mov rbx,rax                         ; the host's, as asked
+    jmp .pick
 .c0:
     cmp rax,16
     jae .c1
@@ -1599,10 +1620,6 @@ size_context:
     mov eax,1
     shl rax,cl
     mov rbx,rax                         ; cap
-    mov rcx,[rel g_env]
-    mov rdx,[rcx+QE_MAX_SEQ]
-    test rdx,rdx
-    jnz .pick                           ; the host's cap, as asked
     mov edi,[r12+PH_RESERVE]
     call eval
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
@@ -2084,7 +2101,9 @@ alloc_buffers:
     call ops_reset_acts
     mov dword [rel g_nviews],0
     mov qword [rel g_maxk],0
-    ; activations (handles = their indices)
+    ; activations (handles = their indices). One with rows has two buffers:
+    ; MAX_CHUNK rows for a prompt chunk's forward graph, one row for a
+    ; decode step's and for every head (acts_mode)
     xor ebx,ebx
 .a: cmp ebx,[r12+PH_NACT]
     jae .a_d
@@ -2101,8 +2120,18 @@ alloc_buffers:
     mov [rel g_maxk],rax
 .mk:
     shl rax,2
+    mov r14,rax                         ; a row's bytes
     cmp dword [r13+4],1
     jne .one
+    lea rdi,[r14+255]
+    and rdi,-256
+    xor esi,esi
+    call fam_alloc
+    test rax,rax
+    jz .oom
+    lea rcx,[rel g_act_one]
+    mov [rcx+rbx*8],rax
+    mov rax,r14
     imul rax,rax,MAX_CHUNK
 .one:
     add rax,255
@@ -2112,21 +2141,49 @@ alloc_buffers:
     call fam_alloc
     test rax,rax
     jz .oom
+    lea rcx,[rel g_act_va]
+    mov [rcx+rbx*8],rax
+    cmp dword [r13+4],1
+    je .reg
+    lea rcx,[rel g_act_one]             ; without rows: the one buffer
+    mov [rcx+rbx*8],rax
     jmp .reg
 .view:
     shl rax,2
-    mov r14,rax
-    mov edi,[r13+8]
-    call ops_act_va
-    add rax,r14
+    mov ecx,[r13+8]                     ; the activation it views
+    lea rdx,[rel g_act_va]
+    mov r8,[rdx+rcx*8]
+    add r8,rax
+    mov [rdx+rbx*8],r8
+    lea rdx,[rel g_act_one]
+    mov r8,[rdx+rcx*8]
+    add r8,rax
+    mov [rdx+rbx*8],r8
 .reg:
     lea rcx,[rel g_act_va]
-    mov [rcx+rbx*8],rax
-    mov rdi,rax
+    mov rdi,[rcx+rbx*8]
     call ops_act
     inc ebx
     jmp .a
 .a_d:
+    ; a second handle on each activation's chunk buffer, whatever the mode:
+    ; a head's last_row reads its forward's rows
+    xor ebx,ebx
+.rh:
+    cmp ebx,[r12+PH_NACT]
+    jae .rh_d
+    lea rcx,[rel g_act_va]
+    mov rdi,[rcx+rbx*8]
+    call ops_act
+    lea rcx,[rel g_act_rh]
+    mov [rcx+rbx*4],eax
+    inc ebx
+    jmp .rh
+.rh_d:
+    mov eax,[r12+PH_NACT]
+    add eax,eax
+    mov [rel g_nacts_base],eax
+    mov dword [rel g_mode],0            ; the handles hold the chunk buffers
     ; per-layer state: one allocation per state, a slot per layer it is on
     xor ebx,ebx
 .s: cmp ebx,[r12+PH_NST]
@@ -2228,10 +2285,12 @@ alloc_forms:
     lea rcx,[rax+0x1000]
     mov [rbx+OC_IDS],rcx
     mov edi,[rel ops_ctx+OC_FAM]
-    call pack_forms                     ; -> eax FMT_* set, plus bit 31: KQ_FX
+    call pack_forms                     ; -> eax FMT_* set (and PF_SHARE_Q81)
     mov r12d,eax
     test r12d,FMT_Q8_1
     jz .f16
+    test r12d,PF_SHARE_Q81
+    jnz .f16
     mov rdi,[rel g_maxk]
     xor esi,esi
     call fam_alloc
@@ -2285,6 +2344,13 @@ alloc_forms:
     test rax,rax
     jz .oom
     mov [rbx+OC_FX],rax
+    test r12d,PF_SHARE_Q81              ; the Q8_1 row in the Q8 rows' storage
+    jz .q8x
+    mov rax,[rbx+OC_Q8B]
+    mov [rbx+OC_Q81],rax
+    mov rax,[rbx+OC_Q8B_SC]
+    mov [rbx+OC_Q81_DS],rax
+    mov dword [rel ops_share_q81],1
 .q8x:
     test r12d,FMT_Q8XS | FMT_Q8E
     jz .fx
@@ -2315,8 +2381,8 @@ alloc_forms:
 extern pack_forms_alloc
 
 ; alloc_ropes() -> rax 0 | -1: each RoPE table of the program. static:
-; cos and sin [max_seq][dims/2], upstream's FP64 math rounded to FP32;
-; angles: the pack's per-run table (pack_rope_kind) of [MAX_CHUNK] rows
+; cos and sin [max_seq][dims/2], shared/math.asm's FP64 math rounded to FP32;
+; angles: a per-run table of [MAX_CHUNK] rows the host writes (OC_ROPE)
 alloc_ropes:
     push rbx
     push r12
@@ -2373,14 +2439,13 @@ alloc_ropes:
     pop rbx
     ret
 
-; rope_static() -> rax 0 | -1: g_tmp_cos / g_tmp_sin (the qwen3 engine's tables)
+; rope_static() -> rax 0 | -1: g_tmp_cos / g_tmp_sin (the dense engine's tables)
 rope_static:
     push rbx
     push r12
     push r13
     push r14
     push r15
-    extern g_ctx
     lea rdi,[rel inv_freq]
     mov rsi,[rel g_rope_dims]
     movd xmm0,[rel g_rope_theta]
@@ -2465,7 +2530,7 @@ rope_static:
 
 ; rope_angles_init() -> rax 0 | -1: the per-run table (BAR VRAM, the CPU
 ; writes it), its frequencies and the cache of the first ROPE_CACHE_N
-; positions (upstream qwen35's x87 arithmetic: the same bytes)
+; positions (the qwen35 engine's x87 arithmetic: the same bytes)
 rope_angles_init:
     push rbx
     mov edi,MAX_CHUNK * 1024
@@ -2886,6 +2951,28 @@ do_op:
     dec r13d
     jmp .f
 .fd:
+    cmp dword [r12+OPA_OP],OP_LAST_ROW  ; it reads the forward's rows (in a head:
+    jne .nlr                            ; the chunk buffer)
+    mov eax,[r12+OPA_IN]
+    cmp eax,MAX_ACT
+    jae .nlr
+    lea rcx,[rel g_act_rh]
+    mov eax,[rcx+rax*4]
+    mov [r12+OPA_IN],eax
+.nlr:
+    cmp dword [r12+OPA_OP],OP_NORM      ; and a head's norm of the last row after a
+    jne .nnl                            ; chunk (NRF_LAST)
+    test dword [r12+NRA_FLAGS],NRF_LAST
+    jz .nnl
+    cmp dword [rel g_chunk],0
+    je .nnl
+    mov eax,[r12+OPA_IN]
+    cmp eax,MAX_ACT
+    jae .nnl
+    lea rcx,[rel g_act_rh]
+    mov eax,[rcx+rax*4]
+    mov [r12+OPA_IN],eax
+.nnl:
     cmp dword [r12+OPA_OP],OP_MATMUL
     jne .rec
     cmp dword [rel g_stk_n],2
@@ -3102,6 +3189,47 @@ view_of:
     pop rbx
     ret
 
+; acts_mode(edi = 0 chunk | 1 one row) -> rax 0 | -1: the activations'
+; buffers for the graph code recorded next (a prompt chunk's forward: the
+; chunk buffers; a decode step's forward and every head: the one-row
+; buffers). The views made by record_stacked go with the old ones.
+acts_mode:
+    cmp edi,[rel g_mode]
+    je .same
+    push rbx
+    push r12
+    push r13
+    mov r13d,edi
+    call ops_settle                     ; nothing held across the change
+    test rax,rax
+    jnz .r
+    mov [rel g_mode],r13d
+    mov r12,[rel g_prog]
+    xor ebx,ebx
+.l: cmp ebx,[r12+PH_NACT]
+    jae .d
+    lea rcx,[rel g_act_va]
+    mov rsi,[rcx+rbx*8]
+    test r13d,r13d
+    jz .s
+    lea rcx,[rel g_act_one]
+    mov rsi,[rcx+rbx*8]
+.s: mov edi,ebx
+    call ops_act_set
+    inc ebx
+    jmp .l
+.d: mov edi,[rel g_nacts_base]
+    call ops_acts_keep
+    mov dword [rel g_nviews],0
+    xor eax,eax
+.r: pop r13
+    pop r12
+    pop rbx
+    ret
+.same:
+    xor eax,eax
+    ret
+
 ; ===========================================================================
 ; Graphs and runs
 ; ===========================================================================
@@ -3140,6 +3268,11 @@ record_decode:
     call pack_regime
     mov [rel g_regime],eax
     call ops_reset
+    mov dword [rel g_chunk],0
+    mov edi,1
+    call acts_mode
+    test rax,rax
+    jnz .r
     ; forward + head
     mov dword [rel ops_ctx+OC_B],1
     lea rdi,[rel g_dec]
@@ -3368,6 +3501,11 @@ lo_prefill:
     mov edx,r14d
     call set_state
     ; this chunk's graph
+    mov dword [rel g_chunk],1
+    xor edi,edi
+    call acts_mode
+    test rax,rax
+    jnz .fail
     mov eax,[rel g_pos]
     mov [rel ops_ctx+OC_START],eax
     mov [rel ops_ctx+OC_B],r14d
@@ -3386,6 +3524,10 @@ lo_prefill:
     jnz .fail
     test r15d,r15d
     jz .end
+    mov edi,1
+    call acts_mode
+    test rax,rax
+    jnz .fail
     call record_head
     test rax,rax
     jnz .fail
@@ -3584,19 +3726,19 @@ ops_vocab:
     ret
 
 section .rodata
-s_hello:        db "tie ops: ", 0
-s_pack:         db " on the op interface, kernel pack ", 0
-s_ready:        db "tie ops: ready", 10, 0
+s_hello:        db "ops: ", 0
+s_pack:         db " on the op runtime, kernel pack ", 0
+s_ready:        db "ops: ready", 10, 0
 s_nl:           db 10, 0
-s_bad_gguf:     db "tie ops: the GGUF could not be read", 10, 0
-s_bad_arch:     db "tie ops: no graph program for this model's architecture", 10, 0
-s_bad_tok:      db "tie ops: the tokenizer could not be read", 10, 0
-s_bad_meta:     db "tie ops: the GGUF lacks a key the program reads", 10, 0
-s_bad_tensor:   db "tie ops: a tensor is missing or of a type the pack has no layout for: ", 0
-s_oom:          db "tie ops: out of device memory", 10, 0
-s_bad_graph:    db "tie ops: no kernel for an op (ops_err 0x", 0
+s_bad_gguf:     db "ops: the GGUF could not be read", 10, 0
+s_bad_arch:     db "ops: no graph program for this model's architecture", 10, 0
+s_bad_tok:      db "ops: the tokenizer could not be read", 10, 0
+s_bad_meta:     db "ops: the GGUF lacks a key the program reads", 10, 0
+s_bad_tensor:   db "ops: a tensor is missing or of a type the pack has no layout for: ", 0
+s_oom:          db "ops: out of device memory", 10, 0
+s_bad_graph:    db "ops: no kernel for an op (ops_err 0x", 0
 s_bad_end:      db ": OP_* << 8 | cause; 2: no pack row for the call)", 10, 0
-s_timeout:      db "tie ops: GPU timeout", 10, 0
+s_timeout:      db "ops: GPU timeout", 10, 0
 s_noname:       db "model", 0
 k_arch:         db "general.architecture", 0
 k_name:         db "general.name", 0
@@ -3611,7 +3753,8 @@ type_blocks:    dd 0, 1, 4,  1, 1, 2,  8, 32, 34,  12, 256, 144,  13, 256, 176
                 dd 14, 256, 210,  30, 1, 2,  -1, 0, 0
 
 section .data
-align 4
+align 8
+g_chunk_max:    dq MAX_CHUNK            ; a prompt chunk's tokens at most
 temperature:    dd 0                    ; engine.asm's sampling word (unused: logits stay whole)
 global g_xstop
 g_xstop:        dd 0                    ; tieops TIE_XSTOP (a debugging knob)
@@ -3619,7 +3762,6 @@ g_xcount:       dd 0
 global g_xn
 g_xn:           dd 0                    ; TIE_XN=F: dump op N's output's first F floats
 global g_chunk_max
-g_chunk_max:    dq MAX_CHUNK            ; a prompt chunk's tokens at most (tieops: TIE_CHUNK)
 
 section .bss
 alignb 64
@@ -3637,7 +3779,9 @@ g_fwd:          resb 64
 g_pf:           resb 64
 g_prep:         resb 64
 g_sc:           resq MAX_SC
-g_act_va:       resq MAX_ACT
+g_act_va:       resq MAX_ACT            ; each activation's chunk buffer
+g_act_one:      resq MAX_ACT            ; its one-row buffer
+g_act_rh:       resd MAX_ACT            ; the handle on its chunk buffer
 g_st_va:        resq MAX_ST
 g_st_stride:    resq MAX_ST
 g_st_bytes:     resq MAX_ST
@@ -3680,7 +3824,6 @@ g_rope_dims:    resq 1
 g_tmp_cos:      resq 1
 g_tmp_sin:      resq 1
 g_angles_va:    resq 1
-g_meta_val:     resq 1
 logits_va:      resq 1
 vocab:          resq 1
 g_lay:          resd 1
@@ -3695,10 +3838,11 @@ g_regime:       resd 1
 g_stk_n:        resd 1
 g_ldy_auto:     resd 1
 g_nviews:       resd 1
+g_nacts_base:   resd 1                  ; the program's handles and their rh's
+g_mode:         resd 1                  ; acts_mode's
+g_chunk:        resd 1                  ; CHUNK
 g_rope_theta:   resd 1
 g_ftmp:         resd 1
-g_meta_depth:   resd 1
-g_meta_hit:     resb 1
 g_stage_zero:   resb 1
 alignb 4
 tok_im_start:   resd 1

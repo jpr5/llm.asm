@@ -1,5 +1,5 @@
 ; ============================================================================
-; gpu/bm/packs/sm86/exact_ext.inc -- SASS macros the exact rows use beyond
+; kernels/sm86/exact_ext.inc - SASS macros the exact rows use beyond
 ; sass_sm86.inc and q4k/sass_q4k_ext.inc. Encodings as upstream's verified
 ; ones (00-engine/kernels/sm86/qwen35-moe/sass_qwen35_ext.inc: nvdisasm -b SM86).
 ; ============================================================================

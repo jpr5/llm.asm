@@ -29,11 +29,6 @@ make -s -C "$dense" build/kernels_sm86.o build/gguf_loader.o build/tokenizer_ggu
 	build/nvrm.o build/syscalls.o build/pretok.o build/math.o build/tokenizer.o
 make -s -C "$q35" build/kernels.o
 d=$dense/build
-# The dense build holds the decode GEMVs too (q4k/kernels_q4k_vec_sm86.inc,
-# the same source as kernels/sm86/kernels_vec.inc). The pack keeps its own
-# copy, so the dense object's symbols for them are made local.
-objcopy --localize-symbol=k_mv_q4k_v4 --localize-symbol=k_mv_q4k_c4 \
-	--localize-symbol=k_mv_q6k_w4 "$d/kernels_sm86.o"
 # The Qwen3.5 engine's kernels share names with the dense image's: q35_*
 objcopy --prefix-symbols=q35_ "$q35/build/kernels.o" "$out/q35_kernels.o"
 nasm -Werror -f elf64 -I"$sh_/" -DBARE_METAL -o "$out/tokenizer_bm.o" "$sh_/tokenizer.asm"

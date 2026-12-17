@@ -1,26 +1,26 @@
 ; ============================================================================
-; gpu/bm/packs/sm86.asm -- the sm86 (Ampere GA10x; Ada runs it too) kernel
-; pack of TIE's GPU engine: one table, op x weight type (x condition) ->
-; kernel + launch shape (ops.inc PE_*), and the device layout of each
-; weight type (PL_*).
+; kernels/sm86/ops_pack.asm - the sm86 kernel pack of the op runtime
+; (runtime/ops; GA10x, and AD10x runs the same SASS): one table, op x weight
+; type (x condition) -> kernel + launch shape (runtime/ops/ops.inc PE_*), and
+; the device layout of each weight type (PL_*).
 ;
-; Kernels:
-;   - upstream's dense sm86 image (00-engine/kernels/sm86/dense, kernels_sm86.o):
-;     embeddings, norms, the Q8_1 / Q8 quantizers, the fused decode
-;     attention, the batched prefill kernels, the int8 IMMA K-quant GEMMs on
-;     the repacked rows (pack_prefill_gemm_tab: Track G4/G5's) with their
-;     block sums and stream-K fixup, the FP16 HMMA GEMMs, argmax; the dense
-;     family's rows are its dense engine's choices (gpu_model.asm);
-;   - this pack's own code (pack_code_start .. pack_code_end): Track G3's
-;     decode GEMVs (packs/sm86/kernels_vec.inc: k_mv_q4k_c4 / _v4, k_mv_q6k_w4;
-;     128-bit weight loads, the Q4_K header plane), which beat llama.cpp's
-;     decode on the A10G;
-;   - upstream's qwen35 kernels (kernels/sm86/qwen35-moe, symbols q35_*) for
-;     the Qwen3.5 family's rows (packs/sm86/qwen35_rows.inc, its argument
-;     writers packs/sm86/qwen35_args.inc: upstream host_graph.asm's choices).
+; Its kernels are the dense image's (kernels/sm86/dense, kernels_sm86.o, as
+; the Makefile builds it: -DQ4K_VEC -DQ4K_COMPACT): embeddings, norms, the
+; Q8_1 / Q8 quantizers, the decode GEMVs (k_mv_q4k_c4 / _v4, k_mv_q6k_w4,
+; k_matvec_q6_k_q8_1_4w), the fused decode attention, the batched prefill
+; kernels, the int8 IMMA K-quant GEMMs on the repacked rows
+; (pack_prefill_gemm_tab) with their block sums and stream-K fixup, the FP16
+; HMMA GEMMs, argmax. The rows are the dense engine's choices (gpu_model.asm,
+; asm-llm-gpu --kv-fp16): a Qwen3 file records the launches that engine
+; makes, with the same arguments.
 ;
-; Device layouts (the dense engine's, gguf_loader.asm pack_q4k_row /
-; pack_q6k_row, plus G3's header plane):
+; TIE on top: the Qwen3.5 family's rows (qwen35_rows.inc, qwen35_args.inc:
+; kernels/sm86/qwen35-moe's kernels, q35_*), exact mode's rows (exact_rows.inc,
+; exact_args.inc) and their kernels (exact_code.inc), each behind the pack_*
+; hooks below.
+;
+; Device layouts (the dense engine's, gguf_loader.asm pack_q4k_row with
+; Q4K_COMPACT, pack_q6k_row):
 ;   Q4_K row: 128 nb nibble bytes | 32 nb group bytes (per 64 weights: f16 d,
 ;             f16 dmin, sc_lo, sc_hi, m_lo, m_hi) | 16 nb GGUF headers
 ;   Q6_K row: 192 nb ql|qh | 16 nb int8 scales | 2 nb f16 d, padded to 32
@@ -29,8 +29,6 @@ bits 64
 default rel
 
 %include "ops.inc"
-%include "sass_sm86.inc"
-%include "q4k/sass_q4k_ext.inc"
 
 %define F32_ZERO                0x00000000
 %define F32_MAGIC_B0            0x4b000000
@@ -40,7 +38,7 @@ default rel
 
 extern k_embed_q4_k, k_embed_q6_k, k_embed_batch_q4_k, k_embed_batch_q6_k
 extern k_rmsnorm, k_rmsnorm_q8_1, k_quant_q8_1_vec
-extern k_matvec_q6_k_q8_1_4w
+extern k_mv_q4k_c4, k_mv_q4k_v4, k_mv_q6k_w4, k_matvec_q6_k_q8_1_4w
 extern k_fused_qk_rope_gqa_f16, k_swiglu_vec, k_argmax_p1, k_argmax_p2
 extern k_rmsnorm_batch_outf16, k_rmsnorm_quant_q8_batch, k_quant_q8_batch
 extern k_gemm_q4_k_hmma_sm86, k_gemm_q6_k_hmma_sm86
@@ -51,13 +49,14 @@ extern k_causal_gqa_batch_f16_outf16, k_causal_gqa_hmma_batch_f16_outf16
 extern k_gemm_kq4_imma_64x128, k_gemm_kq6_imma_64x128, k_q8_sums_batch
 extern k_swiglu_quant_q8_batch, pack_prefill_gemm_tab, pack_prefill_gemm_n
 extern k_swiglu_batch_outf16, k_copy_last_x
-extern ops_qmd, ops_qmd_x, enc_kernel_va, ops_ctx
+extern sass_kernels_start, sass_kernels_end
+extern ops_qmd, ops_qmd_x, enc_kernel_va, enc_slot, ops_ctx
 
 global pack_table, pack_table_end, pack_layouts, pack_layouts_end
-global pack_code_start, pack_code_end, pack_name, pack_bpad
-global pack_hold_ops, pack_regime, pack_state, pack_out_tok, pack_forms, pack_forms_alloc, pack_derive
-global pack_derive_alt
-extern ops_mode, ops_many, t_find
+global pack_images, pack_images_end, pack_name, pack_bpad
+global pack_hold_ops, pack_regime, pack_state, pack_out_tok, pack_forms, pack_derive
+global pack_tail_batch
+extern q35_sass_begin, q35_sass_end
 
 %define QMD_DW11_SYSMEMBAR 0x44010000
 
@@ -75,47 +74,22 @@ extern ops_mode, ops_many, t_find
     dq %16, %17, %9
     dd %10, %3, %4, %5, %18, %19
 %endmacro
-; XROW: an exact row under test (PM_XTEST: taken only when a harness asks,
-; TIE_EXACT=t); BROW: a fast row whose kernel keeps the contract too
-%macro XROW 19
-    dd %1, %2, %6, %7, PM_XTEST, %8
-    dq %11
-    dd %12, %13, %14, %15
-    dq %16, %17, %9
-    dd %10, %3, %4, %5, %18, %19
-%endmacro
-; EROW: an exact row (PM_EXACT: TIE_EXACT=1 takes it; the harness's t too),
-; certified on the pack's GPUs: the dense family's rows gave the CPU's
-; exact bytes on Qwen3-4B / 8B / 14B Q4_K_M on an A10G and an L4
-%macro EROW 19
-    dd %1, %2, %6, %7, PM_EXACT | PM_XTEST, %8
-    dq %11
-    dd %12, %13, %14, %15
-    dq %16, %17, %9
-    dd %10, %3, %4, %5, %18, %19
-%endmacro
-%macro BROW 19
-    dd %1, %2, %6, %7, PM_FAST | PM_EXACT | PM_XTEST, %8
-    dq %11
-    dd %12, %13, %14, %15
-    dq %16, %17, %9
-    dd %10, %3, %4, %5, %18, %19
-%endmacro
 %define ONE PB_ONE
 %define MANY PB_MANY
 %define ANY PB_ANY
-%define LQ8 LAY_Q8ROWS
 %define LP LAY_PACK
 %define LA LAY_ANY
+%include "tie_rows.inc"
 
 section .data
 align 8
 pack_table:
 %include "qwen35_rows.inc"
+; a whole activation row to another buffer (OPA_AUX = 1: tieops' logits dump)
+BROW OP_LAST_ROW, WT_NONE, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, p_x_dump, 0, k_x_copy, 16, 0x400, 256, 1, a_x_copy, 0, 0, 0
 ; ---- dense (the Qwen3 engine's kernels): decode, B = 1 ----
 ROW OP_EMBED,  WT_Q4_K, LP, ONE, FAM_QWEN3, 0, FMT_F32, PC_ANY, 0, 0, k_embed_q4_k, 32, 0x400, 256, 1, a_embed, 0, 0, 0
-; the Q6_K embeddings use R30: 40 registers, not the 32 upstream launches
-; them with (Track G3's patch 0001; Qwen3-4B's token_embd is Q6_K)
+; the Q6_K embeddings use R30: 40 registers (Qwen3-4B's token_embd is Q6_K)
 ROW OP_EMBED,  WT_Q6_K, LP, ONE, FAM_QWEN3, 0, FMT_F32, PC_ANY, 0, 0, k_embed_q6_k, 40, 0x400, 256, 1, a_embed, 0, 0, 0
 ROW OP_NORM,   WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_rmsnorm, 40, 0x400, 256, 1, a_norm, 0, 0, 0
 ROW OP_NORM,   WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32|FMT_Q8_1, PC_ANY, 0, 0, k_rmsnorm_q8_1, 40, 0x400, 1024, 1, a_norm_q81, 0, 0, 0
@@ -127,15 +101,15 @@ ROW OP_MATMUL, WT_Q6_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_ANY, 0, 0, k_m
 ; q/k norm + RoPE + KV store and the attention of one token: one kernel
 ROW OP_ROPE_KV, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_attn_pair, OP_ATTENTION, k_fused_qk_rope_gqa_f16, 48, 0x2800, 512, 1, a_attn_fused, 0, 0, 0
 ROW OP_SWIGLU, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_in_place, 0, k_swiglu_vec, 24, 0x400, 256, 1, a_swiglu, 0, 0, 0
-BROW OP_ARGMAX, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, 0, PC_ANY, 0, 0, k_argmax_p1, 32, 0x400, 256, 2, a_argmax, 0, 0, 0
+ROW OP_ARGMAX, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, 0, PC_ANY, 0, 0, k_argmax_p1, 32, 0x400, 256, 2, a_argmax, 0, 0, 0
 ; ---- dense: a prefill chunk, B > 1 ----
 ROW OP_EMBED,  WT_Q4_K, LP, MANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, 0, 0, k_embed_batch_q4_k, 32, 0x400, 256, 1, a_embed_b, s_gy_b, 0, 0
 ROW OP_EMBED,  WT_Q6_K, LP, MANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, 0, 0, k_embed_batch_q6_k, 40, 0x400, 256, 1, a_embed_b, s_gy_b, 0, 0
 ROW OP_NORM,   WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F16P, PC_ANY, 0, 0, k_rmsnorm_batch_outf16, 64, 0x400, 256, 1, a_norm_f16p, s_gx_b, 0, 0
 ROW OP_NORM,   WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_Q8, PC_ANY, 0, 0, k_rmsnorm_quant_q8_batch, 40, 0x400, 256, 1, a_norm_q8b, s_gx_bpad, 0, 0
 ROW OP_QUANT,  WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_Q8, PC_ANY, 0, 0, k_quant_q8_batch, 32, 0x400, 256, 1, a_quant_q8b, s_gx_bpad, 0, 0
-; the projections as int8 IMMA GEMMs on the repacked rows (Track G4/G5's,
-; the dense engine's pack_prefill_gemm_tab: gpu_prefill_batch .pack), on
+; the projections as int8 IMMA GEMMs on the repacked rows (the dense
+; engine's pack_prefill_gemm_tab: gpu_prefill_batch .pack), on
 ; FMT_Q8S rows (the Q8 rows' block sums first); the FP16 HMMA GEMMs below
 ; for a shape they do not take
 ROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kqd, 0, k_gemm_kq4_imma_64x128, 128, 0x7C00, 256, 1, q_kq, 0, 0, 0
@@ -149,35 +123,8 @@ ROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F16P, PC_ANY, 0, 0,
 ROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_Q8, PC_ANY, 0, 0, k_causal_gqa_batch_f16, 64, 0x4000, 256, 1, a_attn_b_q8, s_attn_q8, 0, 0
 ROW OP_SWIGLU, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F16P, PC_ANY, 0, 0, k_swiglu_batch_outf16, 32, 0x400, 256, 1, a_swiglu_b, s_gy_b, 0, 0
 ; the last row of a chunk (the head reads one row)
-; a whole activation row to another buffer (OPA_AUX = 1: tieops' logits dump)
-BROW OP_LAST_ROW, WT_NONE, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, p_x_dump, 0, k_x_copy, 16, 0x400, 256, 1, a_x_copy, 0, 0, 0
-BROW OP_LAST_ROW, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_copy_last_x, 24, 0x400, 256, 1, a_last_row, 0, 0, 0
-; ---- dense, exact mode (docs/GPU-OPS.md "Exact mode"; packs/sm86/exact_*.inc):
-; f32 activations, FMT_Q8E for the matrix products, the f32 KV cache; the
-; one-token rows read the file's Q4_K / Q6_K rows, a chunk's rows the Q4_K
-; rows or the Q8_0 prompt rows (LAY_Q8ROWS, made at load: k_x_cv_*)
-EROW OP_EMBED,  WT_Q6_K, LP, ANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, p_x_k256, 0, k_x_embed_q6k, 72, 0x400, 256, 1, a_x_embed, 0, 0, 0
-EROW OP_EMBED,  WT_Q4_K, LP, ANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, p_x_k256, 0, k_x_embed_q4k, 72, 0x400, 256, 1, a_x_embed, 0, 0, 0
-EROW OP_NORM,   WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_norm, 0, k_x_norm, 56, 0x400, 32, 1, a_x_norm, 0, 0, 0
-; the norm and its consumer's FMT_Q8E in one launch (a held norm whose reader
-; takes FMT_Q8E: the matrix products), for up to 16 rows (a chunk's many rows
-; run k_x_norm, then k_x_quant's warp a block)
-EROW OP_NORM,   WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_x_norm_q, 0, k_x_norm_q, 72, 0x400, 32, 1, a_x_norm_q, 0, 0, 0
-EROW OP_QUANT,  WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_Q8E, PC_ANY, 0, 0, k_x_quant, 56, 0x400, 256, 1, a_x_quant, 0, 0, 0
-EROW OP_MATMUL, WT_Q4_K, LP, ONE, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_x_mv, 0, k_x_mv_q4k, 72, 0x400, 128, 1, a_x_mv8, 0, 0, 0
-EROW OP_MATMUL, WT_Q6_K, LP, ONE, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_x_mv, 0, k_x_mv_q6k, 72, 0x400, 128, 1, a_x_mv8, 0, 0, 0
-XROW OP_MATMUL, WT_Q8_0, LQ8, ONE, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_x_mv, 0, k_x_mv_q80, 48, 0x400, 128, 1, a_x_mv, 0, 0, 0
-EROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm, 0, k_x_mm_q4k, 216, 0x400, 128, 1, a_x_mm, 0, 0, 0
-EROW OP_MATMUL, WT_Q8_0, LQ8, MANY, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm, 0, k_x_mm_q80, 200, 0x400, 128, 1, a_x_mm, 0, 0, 0
-EROW OP_ROPE_KV, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att, 0, k_x_rope, 64, 0x400, 32, 1, a_x_rope, 0, 0, 0
-; a chunk's rows with a group of 4 or more: K through a shared tile (100 KB
-; carveout: two CTAs a SM)
-EROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att_t, 0, k_x_attn_t, 136, 0xC200, 128, 1, a_x_attn, 0, 26, 0
-EROW OP_ATTENTION, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_att, 0, k_x_attn, 128, 0x8000, 128, 1, a_x_attn, 0, 0, 0
-EROW OP_SWIGLU, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_Q8E, PC_ANY, p_x_glu, 0, k_x_swiglu, 56, 0x400, 256, 1, a_x_swiglu, 0, 0, 0
-; load-time conversions to the Q8_0 prompt rows (derive_weights)
-EROW OP_QUANT,  WT_Q6_K, LQ8, ONE, FAM_QWEN3, 0, 0, PC_ANY, p_x_cv, 0, k_x_cv_q6k, 72, 0x400, 256, 1, a_x_cv, 0, 0, 0
-EROW OP_QUANT,  WT_Q4_K, LQ8, ONE, FAM_QWEN3, 0, 0, PC_ANY, p_x_cv, 0, k_x_cv_q4k, 72, 0x400, 256, 1, a_x_cv, 0, 0, 0
+ROW OP_LAST_ROW, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_copy_last_x, 24, 0x400, 256, 1, a_last_row, 0, 0, 0
+%include "exact_rows.inc"
 pack_table_end:
 
 ; ---------------------------------------------------------------------------
@@ -193,6 +140,13 @@ pack_layouts:
     dd WT_F32, 1, 4, 4, 16, 0
     dq cv_copy
 pack_layouts_end:
+
+; the code images the encoder uploads (start, end): the dense kernels
+pack_images:
+    dq sass_kernels_start, sass_kernels_end
+    dq pack_code_start, pack_code_end   ; exact mode's kernels (exact_code.inc)
+    dq q35_sass_begin, q35_sass_end     ; the qwen35 kernels (q35_*)
+pack_images_end:
 
 pack_name:      db "sm86", 0
 align 4
@@ -335,7 +289,7 @@ a_quant_q81:
     GRID eax,1,1
     ret
 
-; Q4_K / Q6_K x Q8_1 GEMVs (G3's and upstream's share the constant bank)
+; Q4_K / Q6_K x Q8_1 GEMVs (k_mv_* and k_matvec_* share the constant bank)
 a_mv_kq:
     mov rax,[rsi+OPA_OUT_VA]
     mov [rdi+0x160],rax
@@ -530,7 +484,7 @@ a_quant_q8b:
     mov [rdi+0x180],eax
     ret
 
-; FP16 HMMA K-quant GEMM (upstream): X in packed FP16, grid by s_gemm_*
+; FP16 HMMA K-quant GEMM: X in packed FP16, grid by s_gemm_*
 a_gemm_hmma:
     mov rax,[rsi+OPA_OUT_VA]
     mov [rdi+0x160],rax
@@ -707,7 +661,7 @@ s_gx_bpad:
     ret
 
 ; patch_kernel(rdi = QMD, rsi = kernel CPU address, edx = gx, ecx = gy,
-; r8d = dw17, r9d = dw18, r10d = dw20): upstream gpu_model.asm's
+; r8d = dw17, r9d = dw18, r10d = dw20): the dense gpu_model.asm's
 ; patch_qmd_kernel (program, prefetch address, grid, shared, block, regs);
 ; the prefetch size and SASS version bytes of dw51 are kept
 patch_kernel:
@@ -748,7 +702,7 @@ patch_kernel:
     pop rbx
     ret
 
-; HMMA K-quant GEMM tile per chunk (upstream gpu_prefill_batch .p_gemm_kq):
+; HMMA K-quant GEMM tile per chunk (dense gpu_prefill_batch .p_gemm_kq):
 ; 64x64 tiles, or 64x128 when B > 64 and the 64x64 grid would hold at least
 ; 160 x 128 rows of tiles; grid y = M / 64
 s_gemm_q4k:
@@ -1034,646 +988,299 @@ a_attn_fused:
     jmp a_attn
 
 ; ---------------------------------------------------------------------------
+; The IMMA K-quant GEMMs (the dense engine's gpu_prefill_batch pack GEMMs):
+; the table entry of pack_prefill_gemm_tab for the weight type, the
+; constant bank, stream-K, and the fixup launch the dense engine's graph
+; always has (a grid of one CTA that does nothing without stream-K)
+; ---------------------------------------------------------------------------
+%define QA(o) (0x160 + (o))
+%macro A64 2                            ; args offset, source (64-bit); r11
+    mov r11,%2
+    mov [rdi+QA(%1)],r11
+%endmacro
+%macro A32 2                            ; args offset, source (32-bit); r11
+    mov r11d,%2
+    mov [rdi+QA(%1)],r11d
+%endmacro
+%define KQ_CFG          0               ; the fixup's carveout (the graph's)
+%define KQ_PF           0               ; its prefetch (the graph's)
+%define KQ_KSH          6               ; no empty CTAs: one per 64 of K at most
+
+; kq_entry(edx = weight type) -> r11 = its pack_prefill_gemm_tab entry
+; (72 bytes: +0 class 1 Q4_K / 2 Q6_K, +4 layout 0 (repacked rows), +28 and
+; +32 the tile's M and B shifts, +56 the fixup kernel, +64 stream-K CTAs per
+; SM, +68 the weight alignment mask), or 0 (clobbers r8 - r10)
+kq_entry:
+    mov r9d,1
+    cmp edx,WT_Q4_K
+    je .c
+    mov r9d,2
+    cmp edx,WT_Q6_K
+    jne .no
+.c: lea r11,[rel pack_prefill_gemm_tab]
+    mov r10d,[rel pack_prefill_gemm_n]
+    xor r8d,r8d                         ; the repacked rows (layout 0)
+.f: test r10d,r10d
+    jz .no
+    cmp [r11],r9d
+    jne .n
+    cmp [r11+4],r8d
+    je .r
+.n: add r11,72
+    dec r10d
+    jmp .f
+.no:
+    xor r11d,r11d
+.r: ret
+
+; q_new(rsi = kernel, edx = regs, ecx = shared, r8d = block, r9d = carveout,
+; r10d = prefetch) -> rax = a further launch of the row (QMD; its constant
+; bank at +256, zeroed); 0 when out of slots
+q_new:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    push rbp
+    sub rsp,8
+    mov r12,rsi
+    mov r13d,edx
+    mov r14d,ecx
+    mov r15d,r8d
+    mov ebx,r9d
+    mov ebp,r10d
+    mov edi,1
+    call enc_slot
+    test rax,rax
+    jz .r
+    mov [rsp],rax
+    lea rdi,[rax+256]
+    xor eax,eax
+    mov ecx,768 / 8
+    rep stosq
+    mov rdi,[rsp]
+    mov rsi,r12
+    mov edx,r13d
+    mov ecx,r14d
+    mov r8d,r15d
+    mov r9d,ebx
+    mov r10d,ebp
+    call ops_qmd_x
+    mov rax,[rsp]
+.r: add rsp,8
+    pop rbp
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; q_kq: the GEMM (rdi = cbuf, rsi = OPA, rdx = context, rcx = QMD) on the
+; FMT_Q8S rows, then its fixup
+q_kq:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    push rbp
+    sub rsp,8
+    mov rbx,rsi
+    mov r12,rdx
+    mov r13,rcx
+    mov edx,[rbx+OPA_WT]
+    call kq_entry
+    mov r15,r11                         ; the table entry
+    mov ebp,[rbx+OPA_LDY]               ; ldy (0: M)
+    test ebp,ebp
+    jnz .ld
+    mov ebp,[rbx+OPA_M]
+.ld:
+    A64 0x00, [rbx+OPA_OUT_VA]
+    A64 0x08, [rbx+OPA_W]
+    A64 0x10, [r12+OC_Q8B]
+    A64 0x18, [r12+OC_Q8B_SC]
+    A64 0x20, [r12+OC_STATE]
+    mov [rdi+QA(0x28)],ebp
+    A32 0x2c, [rbx+OPA_K]
+    A32 0x30, [rbx+OPA_WSTRIDE]
+    mov eax,[rbx+OPA_ADD]
+    and eax,1
+    mov [rdi+QA(0x34)],eax
+    A64 0x38, [r12+OC_Q8B_SS]
+    mov eax,[rbx+OPA_M]
+    mov ecx,[r15+28]
+    shr eax,cl
+    mov [rdi+QA(0x44)],eax
+    mov rcx,[r12+OC_FX]
+    mov [rdi+QA(0x48)],rcx
+    mov r8d,eax                         ; tiles in M
+    mov ecx,[r15+32]
+    mov edx,1
+    shl edx,cl
+    dec edx
+    add edx,[rbx+OPA_ROWS]
+    shr edx,cl                          ; tiles in B
+    mov esi,r8d
+    imul esi,edx                        ; tiles
+    ; stream-K CTAs (0: tiles)
+    xor r14d,r14d
+    mov ecx,[r15+64]
+    mov eax,[r12+OC_SMS]
+    test eax,eax
+    jnz .sms
+    mov eax,80
+.sms:
+    imul ecx,eax
+    cmp ecx,256
+    jbe .ctas
+    mov ecx,256
+.ctas:
+    test ecx,ecx
+    jz .grid
+    lea eax,[rcx+rcx]
+    cmp esi,eax
+    jae .grid
+    lea eax,[rsi+rcx-1]
+    push rdx
+    xor edx,edx
+    div ecx
+    imul eax,ecx
+    mov r14d,eax
+    imul eax,esi,100
+    xor edx,edx
+    div r14d
+    pop rdx
+    xor r14d,r14d
+    cmp eax,90
+    jae .grid
+    mov r14d,ecx
+    mov eax,[rbx+OPA_K]
+    shr eax,KQ_KSH
+    imul eax,esi
+    cmp r14d,eax
+    cmova r14d,eax
+    test r14d,r14d
+    jnz .grid
+    inc r14d
+.grid:
+    mov [rdi+QA(0x40)],r14d
+    test r14d,r14d
+    jz .tiles
+    mov dword [r13+12*4],r14d
+    mov dword [r13+13*4],1
+    mov dword [r13+14*4],1
+    jmp .launched
+.tiles:
+    mov [r13+12*4],edx
+    mov [r13+13*4],r8d
+    mov dword [r13+14*4],1
+.launched:
+    cmp qword [r15+56],0
+    je .ret
+    ; the fixup of the stream-K partial tiles
+    mov rsi,[r15+56]
+    mov edx,56
+    mov ecx,0x400
+    mov r8d,256
+    mov r9d,KQ_CFG
+    mov r10d,KQ_PF
+    call q_new
+    test rax,rax
+    jz .ret
+    lea rdi,[rax+256]
+    A64 0x00, [rbx+OPA_OUT_VA]
+    A64 0x08, [r12+OC_FX]
+    A64 0x10, [r12+OC_STATE]
+    mov [rdi+QA(0x18)],ebp
+    mov ecx,[rbx+OPA_K]
+    shr ecx,6
+    mov [rdi+QA(0x1c)],ecx
+    mov ecx,[rbx+OPA_M]
+    shr ecx,6
+    mov [rdi+QA(0x20)],ecx
+    mov [rdi+QA(0x24)],r14d
+    mov ecx,r14d
+    test ecx,ecx
+    jnz .fxg
+    inc ecx                             ; no stream-K: one CTA that does nothing
+.fxg:
+    mov dword [rax+12*4],ecx
+    mov dword [rax+13*4],1
+    mov dword [rax+14*4],1
+.ret:
+    add rsp,8
+    pop rbp
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; ---------------------------------------------------------------------------
 ; Host-side contracts of the pack's kernels
 ; ---------------------------------------------------------------------------
 ; pack_regime(edi = position) -> eax: decode choices that change with the
-; position (the Qwen3.5 rows: striped attention from 1024 positions on)
+; position (none here)
 pack_regime:
-    xor eax,eax
     cmp dword [rel ops_ctx+OC_FAM],FAM_QWEN35
-    jne .r
-    cmp edi,1024
-    setae al
-.r: ret
+    je q35_regime
+    xor eax,eax
+    ret
 
 ; pack_state(rdi = state block, esi = token, edx = start, ecx = B, r8d =
-; family): the block in the layout the family's kernels read
+; family): the block in the layout the dense kernels read: +0 token, +4
+; position, +8 out token, +16 B, +20 start, +24 padded B
 pack_state:
+    cmp r8d,FAM_QWEN35
+    je q35_state
     mov [rdi],esi
     mov [rdi+4],edx
-    cmp r8d,FAM_QWEN35
-    jne .dense
-    mov [rdi+8],ecx                     ; qwen35: +8 B, +12 out token
-    ret
-.dense:
-    mov [rdi+16],ecx                    ; dense: +8 out token, +16 B, +20
-                                        ; start, +24 padded B
+    mov [rdi+16],ecx
     mov [rdi+20],edx
     push rdi
     mov edi,ecx
     call pack_bpad
     pop rdi
     mov [rdi+24],eax
-.r: ret
+    ret
 
 ; pack_out_tok(edi = family) -> eax: where the argmax writes the token
 pack_out_tok:
-    mov eax,8
     cmp edi,FAM_QWEN35
-    jne .r
-    mov eax,12
-.r: ret
+    je q35_out_tok
+    mov eax,8
+    ret
 
 ; pack_tail_batch(edi = family) -> eax 1: a one-token chunk after others
-; runs the chunk graph at B = 1 (the dense engine's gpu_prefill_batch does),
-; 0: the decode graph (upstream qwen35)
-global pack_tail_batch
+; runs the chunk graph at B = 1, as the dense engine's gpu_prefill_batch does
 pack_tail_batch:
-    xor eax,eax
-    cmp edi,FAM_QWEN3
-    sete al
-    ret
-
-; pack_forms(edi = family) -> eax: the scratch forms its rows read (exact
-; mode: FMT_Q8E only)
-pack_forms:
-    mov eax,FMT_Q8E
-    test dword [rel ops_mode],PM_EXACT | PM_XTEST
-    jnz .r
-    mov eax,FMT_Q8_1 | FMT_F16P | FMT_Q8
     cmp edi,FAM_QWEN35
-    jne .r
-    mov eax,FMT_Q8_1 | FMT_Q8XS
-.r: ret
+    je q35_tail_batch
+    mov eax,1
+    ret
 
-extern fam_alloc
-; pack_forms_alloc(edi = family, rsi = max K) -> rax 0 | -1: the GGUF-block
-; IMMA GEMMs' forms (upstream qwen35's sizes) and their stream-K tiles
-pack_forms_alloc:
-    push rbx
-    push r12
-    lea rbx,[rel ops_ctx]
-    mov r12,rsi
+; pack_forms(edi = family) -> eax: the scratch forms its rows read; the
+; one-row Q8_1 form in the prompt rows' storage, as the dense engine keeps it
+pack_forms:
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
-    jnz .q8e
-    mov rdi,r12
-    imul rdi,rdi,MAX_CHUNK
-    xor esi,esi
-    call fam_alloc
-    test rax,rax
-    jz .oom
-    mov [rbx+OC_Q8X],rax
-    mov rdi,r12
-    imul rdi,rdi,MAX_CHUNK / 8
-    xor esi,esi
-    call fam_alloc
-    test rax,rax
-    jz .oom
-    mov [rbx+OC_Q8X_SC],rax
-    mov rdi,r12                         ; scales and block sums: K / 64 steps x
-    imul rdi,rdi,MAX_CHUNK / 4          ; 16 bytes per token (upstream's kq_ss)
-    xor esi,esi
-    call fam_alloc
-    test rax,rax
-    jz .oom
-    mov [rbx+OC_Q8X_SS],rax
-    mov edi,KQ_FX_BYTES
-    xor esi,esi
-    call fam_alloc
-    test rax,rax
-    jz .oom
-    mov [rbx+OC_KQ_FX],rax
-    xor eax,eax
-    pop r12
-    pop rbx
-    ret
-.q8e:
-    ; FMT_Q8E: int8 [MAX_CHUNK][max K], xs and xsum [max K / 32][MAX_CHUNK]
-    mov rdi,r12
-    imul rdi,rdi,MAX_CHUNK
-    xor esi,esi
-    call fam_alloc
-    test rax,rax
-    jz .oom
-    mov [rbx+OC_Q8E],rax
-    mov rdi,r12
-    imul rdi,rdi,MAX_CHUNK / 8
-    xor esi,esi
-    call fam_alloc
-    test rax,rax
-    jz .oom
-    mov [rbx+OC_Q8E_XS],rax
-    mov rdi,r12
-    imul rdi,rdi,MAX_CHUNK / 8
-    xor esi,esi
-    call fam_alloc
-    test rax,rax
-    jz .oom
-    mov [rbx+OC_Q8E_XSUM],rax
-    xor eax,eax
-    pop r12
-    pop rbx
-    ret
-.oom:
-    mov rax,-1
-    pop r12
-    pop rbx
+    jnz x_forms
+    cmp edi,FAM_QWEN35
+    je q35_forms
+    mov eax,FMT_Q8_1 | FMT_F16P | FMT_Q8 | PF_SHARE_Q81
     ret
 
 ; pack_derive(rdi = tensor record, esi = family) -> eax = a layout the pack
-; makes on the GPU for it (0: none), rdx = its bytes. Qwen3.5: every 2-D
-; Q8_0 layer matrix with K <= 4096, K % 256 == 0 as planar rows
-; (upstream qwen35's prepare_imma_weights: k_q8_planar)
+; makes on the GPU for it (0: none), rdx = its bytes. None here.
 pack_derive:
-    xor eax,eax
     cmp esi,FAM_QWEN35
-    jne .r
-    cmp dword [rdi+TR_TYPE],WT_Q8_0
-    jne .r
-    mov rcx,[rdi+TR_NE0]
-    cmp rcx,4096
-    ja .r
-    test ecx,255
-    jnz .r
-    cmp dword [rdi+TR_NLEN],4
-    jb .r
-    mov rcx,[rdi+TR_NAME]
-    cmp dword [rcx],'blk.'
-    jne .r
-    mov eax,[rdi+TR_SRCSTR]
-    mov rdx,[rdi+TR_NE1]
-    imul rdx,rax
-    mov eax,LAY_Q8PLANAR
-.r: ret
+    je q35_derive
+    xor eax,eax
+    ret
 
 %include "qwen35_args.inc"
-
-; ---------------------------------------------------------------------------
-; Exact mode (packs/sm86/exact_*.inc): argument writers, predicates, the
-; Q8_0 prompt rows
-; ---------------------------------------------------------------------------
-; ldb of FMT_Q8E: the rows rounded up to 32 (eax = rows) -> eax
-%macro XLDB 0
-    add eax,31
-    and eax,-32
-%endmacro
-
-a_x_embed:
-    mov rax,[rsi+OPA_W]
-    mov [rdi+0x160],rax
-    mov rax,[rsi+OPA_OUT_VA]
-    mov [rdi+0x168],rax
-    mov r8d,[rsi+OPA_ROWS]
-    mov rax,[rdx+OC_STATE]              ; a decode step: the state's token
-    xor r9d,r9d
-    cmp r8d,1
-    ja .ids
-    cmp dword [rel ops_many],0
-    je .w
-.ids:
-    mov rax,[rdx+OC_IDS]                ; a chunk: its ids
-    mov r9d,1
-.w: mov [rdi+0x170],rax
-    mov [rdi+0x180],r9d
-    mov eax,[rsi+OPA_K]
-    mov [rdi+0x178],eax
-    mov eax,[rsi+OPA_WSTRIDE]
-    mov [rdi+0x17c],eax
-    mov eax,[rsi+OPA_K]
-    shr eax,8
-    GRID eax,r8w,1
-    ret
-
-a_x_norm:
-    mov rax,[rsi+OPA_OUT_VA]
-    mov [rdi+0x160],rax
-    mov rax,[rsi+OPA_IN_VA]
-    mov [rdi+0x168],rax
-    mov rax,[rsi+NRA_W]
-    mov [rdi+0x170],rax
-    mov eax,[rsi+OPA_K]
-    mov [rdi+0x178],eax
-    mov [rdi+0x180],eax
-    mov [rdi+0x184],eax
-    mov eax,[rsi+NRA_EPS]
-    mov [rdi+0x17c],eax
-    mov dword [rdi+0x188],0
-    mov eax,[rsi+OPA_ROWS]
-    GRID eax,1,1
-    ret
-
-a_x_norm_q:
-    call a_x_norm
-    mov rax,[rdx+OC_Q8E]
-    mov [rdi+0x190],rax
-    mov rax,[rdx+OC_Q8E_XS]
-    mov [rdi+0x198],rax
-    mov rax,[rdx+OC_Q8E_XSUM]
-    mov [rdi+0x1a0],rax
-    mov eax,[rsi+OPA_ROWS]
-    XLDB
-    mov [rdi+0x1a8],eax
-    ; sixteen warps a row: they quantize the row's 32-blocks in parallel
-    mov eax,16
-    mov [rdi+0x1ac],eax
-    shl eax,5+16
-    or eax,0x30
-    mov [rcx+18*4],eax                  ; block = 32 W
-    ret
-
-a_x_quant:
-    mov rax,[rsi+OPA_IN_VA]
-    mov [rdi+0x160],rax
-    mov rax,[rdx+OC_Q8E]
-    mov [rdi+0x168],rax
-    mov rax,[rdx+OC_Q8E_XS]
-    mov [rdi+0x170],rax
-    mov rax,[rdx+OC_Q8E_XSUM]
-    mov [rdi+0x178],rax
-    mov eax,[rsi+OPA_K]
-    mov [rdi+0x180],eax
-    mov [rdi+0x184],eax
-    mov eax,[rsi+OPA_ROWS]
-    XLDB
-    mov [rdi+0x188],eax
-    mov eax,[rsi+OPA_K]
-    shr eax,5
-    add eax,7
-    shr eax,3
-    mov r8d,[rsi+OPA_ROWS]
-    GRID eax,r8w,1
-    ret
-
-; the matrix products' common arguments: out, weights, FMT_Q8E, M, K,
-; stride, add
-x_mm_common:
-    mov rax,[rsi+OPA_OUT_VA]
-    mov [rdi+0x160],rax
-    mov rax,[rsi+OPA_W]
-    mov [rdi+0x168],rax
-    mov rax,[rdx+OC_Q8E]
-    mov [rdi+0x170],rax
-    mov rax,[rdx+OC_Q8E_XS]
-    mov [rdi+0x178],rax
-    mov rax,[rdx+OC_Q8E_XSUM]
-    mov [rdi+0x180],rax
-    mov eax,[rsi+OPA_M]
-    mov [rdi+0x188],eax
-    mov eax,[rsi+OPA_K]
-    mov [rdi+0x18c],eax
-    mov eax,[rsi+OPA_WSTRIDE]
-    mov [rdi+0x190],eax
-    mov eax,[rsi+OPA_ADD]
-    and eax,1
-    mov [rdi+0x194],eax
-    ret
-
-a_x_mv:
-    call x_mm_common
-    mov dword [rdi+0x198],32            ; ldb of one row
-    mov eax,[rsi+OPA_M]
-    add eax,3
-    shr eax,2
-    GRID eax,1,1
-    ret
-
-a_x_mv8:                                ; (eight lanes a row: sixteen rows a CTA)
-    call x_mm_common
-    mov dword [rdi+0x198],32            ; ldb of one row (the kernels assume it)
-    mov eax,[rsi+OPA_M]
-    add eax,15
-    shr eax,4
-    GRID eax,1,1
-    ret
-
-a_x_mm:
-    call x_mm_common
-    mov eax,[rsi+OPA_LDY]
-    test eax,eax
-    jnz .ld
-    mov eax,[rsi+OPA_M]
-.ld:
-    mov [rdi+0x198],eax
-    mov eax,[rsi+OPA_ROWS]
-    mov [rdi+0x19c],eax
-    XLDB
-    mov [rdi+0x1a0],eax
-    mov eax,[rsi+OPA_M]                 ; (token tiles first: k_x_mm_*)
-    shr eax,6
-    mov r8d,eax
-    mov eax,[rsi+OPA_ROWS]
-    add eax,31
-    shr eax,5
-    GRID eax,r8w,1
-    ret
-
-; k_x_rope takes a_rope_b's arguments; grid y = the rows
-a_x_rope:
-    call a_rope_b
-    mov eax,[rsi+OPA_ROWS]
-    mov [rcx+13*4],ax
-    ret
-
-a_x_attn:
-    mov rax,[rsi+OPA_OUT_VA]
-    mov [rdi+0x160],rax
-    mov rax,[rsi+OPA_IN_VA]
-    mov [rdi+0x168],rax
-    mov rax,[rsi+ATA_KCACHE]
-    mov [rdi+0x170],rax
-    mov rax,[rsi+ATA_VCACHE]
-    mov [rdi+0x178],rax
-    mov rax,[rdx+OC_STATE]
-    mov [rdi+0x180],rax
-    mov eax,[rsi+ATA_NH]
-    add eax,[rsi+ATA_NKV]
-    add eax,[rsi+ATA_NKV]
-    imul eax,[rsi+ATA_HDIM]
-    mov [rdi+0x188],eax
-    mov eax,[rsi+ATA_NH]
-    imul eax,[rsi+ATA_HDIM]
-    mov [rdi+0x18c],eax
-    mov eax,[rsi+ATA_KVSTRIDE]
-    mov [rdi+0x190],eax
-    mov eax,[rsi+ATA_SCALE]
-    mov [rdi+0x194],eax
-    push rdx
-    mov eax,[rsi+ATA_NH]
-    xor edx,edx
-    div dword [rsi+ATA_NKV]
-    pop rdx
-    mov [rdi+0x198],eax                 ; group: a warp per query head
-    shl eax,5+16
-    or eax,0x30
-    mov [rcx+18*4],eax                  ; block = 32 group
-    mov eax,[rsi+ATA_NKV]
-    mov r8d,[rsi+OPA_ROWS]
-    GRID eax,r8w,1
-    ret
-
-a_x_swiglu:
-    mov rax,[rsi+OPA_IN_VA]
-    mov [rdi+0x160],rax
-    mov rax,[rdx+OC_Q8E]
-    mov [rdi+0x168],rax
-    mov rax,[rdx+OC_Q8E_XS]
-    mov [rdi+0x170],rax
-    mov rax,[rdx+OC_Q8E_XSUM]
-    mov [rdi+0x178],rax
-    mov eax,[rsi+OPA_M]
-    mov [rdi+0x180],eax
-    mov eax,[rsi+OPA_LDY]
-    test eax,eax
-    jnz .ld
-    mov eax,[rsi+OPA_M]
-.ld:
-    mov [rdi+0x184],eax
-    mov qword [rdi+0x188],0             ; no f32 copy
-    mov rax,[rsi+OPA_IN2_VA]
-    sub rax,[rsi+OPA_IN_VA]
-    shr rax,2
-    mov [rdi+0x190],eax                 ; up, in floats after gate
-    mov eax,[rsi+OPA_ROWS]
-    XLDB
-    mov [rdi+0x194],eax
-    mov eax,[rsi+OPA_M]
-    shr eax,5
-    add eax,7
-    shr eax,3
-    mov r8d,[rsi+OPA_ROWS]
-    GRID eax,r8w,1
-    ret
-
-; the load-time conversion: W the copy, W1 the tensor as uploaded, LDY the
-; copy's row stride
-a_x_cv:
-    mov rax,[rsi+OPA_W]
-    mov [rdi+0x160],rax
-    mov rax,[rsi+OPA_W1]
-    mov [rdi+0x168],rax
-    mov eax,[rsi+OPA_K]
-    mov [rdi+0x170],eax
-    mov eax,[rsi+OPA_WSTRIDE]
-    mov [rdi+0x174],eax
-    mov eax,[rsi+OPA_LDY]
-    mov [rdi+0x178],eax
-    mov eax,[rsi+OPA_K]
-    shr eax,8
-    mov r8d,[rsi+OPA_M]                 ; (rows < 65536: p_x_cv)
-    GRID eax,r8w,1
-    ret
-
-a_x_copy:
-    mov rax,[rsi+OPA_OUT_VA]
-    mov [rdi+0x160],rax
-    mov rax,[rsi+OPA_IN_VA]
-    mov [rdi+0x168],rax
-    mov eax,[rsi+OPA_K]
-    mov [rdi+0x170],eax
-    add eax,255
-    shr eax,8
-    GRID eax,1,1
-    ret
-
-p_x_dump:
-    xor eax,eax
-    cmp dword [rdi+OPA_AUX],1
-    sete al
-    ret
-
-p_x_k256:
-    xor eax,eax
-    test dword [rdi+OPA_K],255
-    setz al
-    ret
-
-p_x_cv:
-    xor eax,eax
-    cmp dword [rdi+OPA_M],65535
-    ja .r
-    test dword [rdi+OPA_K],255
-    setz al
-.r: ret
-
-p_x_norm_q:                             ; p_x_norm, and 16 rows at most
-    xor eax,eax
-    cmp dword [rdi+OPA_ROWS],16
-    ja .r
-    jmp p_x_norm
-.r: ret
-
-p_x_norm:
-    xor eax,eax
-    test dword [rdi+OPA_K],31
-    jnz .r
-    test dword [rdi+NRA_FLAGS],NRF_LAST
-    setz al
-.r: ret
-
-p_x_mv:
-    xor eax,eax
-    cmp dword [rdi+OPA_M1],0
-    jne .r
-    test dword [rdi+OPA_K],255
-    setz al
-.r: ret
-
-p_x_mm:
-    xor eax,eax
-    cmp dword [rdi+OPA_M1],0
-    jne .r
-    test dword [rdi+OPA_M],63
-    jnz .r
-    test dword [rdi+OPA_K],255
-    setz al
-.r: ret
-
-p_x_glu:
-    xor eax,eax
-    test dword [rdi+OPA_M],31
-    setz al
-    ret
-
-; head_dim 128, every rotary dim, the GQA group up to 8, no bias or gate
-p_x_att_t:                              ; p_x_att, and a group of 4 or more
-    mov ecx,[rdi+ATA_NKV]
-    test ecx,ecx
-    jz .no
-    push rdx
-    mov eax,[rdi+ATA_NH]
-    xor edx,edx
-    div ecx
-    pop rdx
-    cmp eax,4
-    jb .no
-    jmp p_x_att
-.no:
-    xor eax,eax
-    ret
-
-p_x_att:
-    xor eax,eax
-    cmp dword [rdi+ATA_HDIM],128
-    jne .r
-    mov ecx,[rdi+ATA_ROT]
-    test ecx,ecx
-    jz .rot
-    cmp ecx,128
-    jne .r
-.rot:
-    test dword [rdi+ATA_FLAGS],ATF_BIAS | ATF_QGATE | ATF_GATE
-    jnz .r
-    mov ecx,[rdi+ATA_NKV]
-    test ecx,ecx
-    jz .r
-    push rdx
-    mov eax,[rdi+ATA_NH]
-    xor edx,edx
-    div ecx
-    mov ecx,edx
-    pop rdx
-    test ecx,ecx
-    jnz .no
-    cmp eax,8
-    ja .no
-    test eax,eax
-    jz .no
-    mov eax,1
-    ret
-.no:
-    xor eax,eax
-.r: ret
-
-; pack_derive_alt(rdi = tensor record, esi = family) -> eax = LAY_Q8ROWS, rdx
-; bytes, ecx row stride; or eax 0. Exact mode's prompt rows of a dense file
-; (the CPU engines' loaders, docs/GPU-OPS.md "Exact mode"): a layer's Q6_K
-; matrix by the integer route, and the Q4_K attn_q and attn_k of a layer
-; whose attn_v is Q6_K by the float route.
-pack_derive_alt:
-    push rbx
-    push r12
-    mov rbx,rdi
-    xor eax,eax
-    test dword [rel ops_mode],PM_EXACT | PM_XTEST
-    jz .r
-    cmp esi,FAM_QWEN3
-    jne .r
-    mov ecx,[rbx+TR_NLEN]
-    cmp ecx,4
-    jb .r
-    mov rcx,[rbx+TR_NAME]
-    cmp dword [rcx],'blk.'
-    jne .r
-    mov rcx,[rbx+TR_NE0]
-    test ecx,255
-    jnz .r
-    cmp dword [rbx+TR_TYPE],WT_Q6_K
-    je .yes
-    cmp dword [rbx+TR_TYPE],WT_Q4_K
-    jne .r
-    ; "....attn_q.weight" / "....attn_k.weight": is attn_v Q6_K?
-    mov r12d,[rbx+TR_NLEN]
-    cmp r12d,14
-    jb .r
-    cmp r12d,120
-    ja .r
-    mov rsi,[rbx+TR_NAME]
-    lea rdi,[rel g_dname]
-    mov ecx,r12d
-    rep movsb
-    lea rdi,[rel g_dname]
-    lea rsi,[rdi+r12-14]
-    cmp dword [rsi],'.att'
-    jne .r0
-    cmp word [rsi+4],'n_'
-    jne .r0
-    mov al,[rsi+6]
-    cmp al,'q'
-    je .qk
-    cmp al,'k'
-    jne .r0
-.qk:
-    cmp dword [rsi+7],'.wei'
-    jne .r0
-    mov byte [rsi+6],'v'
-    mov esi,r12d
-    call t_find
-    test rax,rax
-    jz .r0
-    cmp dword [rax+TR_TYPE],WT_Q6_K
-    jne .r0
-.yes:
-    mov rcx,[rbx+TR_NE0]
-    mov rax,rcx
-    shr rax,4
-    add rcx,rax
-    add rcx,15
-    and rcx,-16                         ; K int8 + K/32 fp16, 16-aligned
-    mov rdx,rcx
-    imul rdx,[rbx+TR_NE1]
-    mov eax,LAY_Q8ROWS
-    jmp .r
-.r0:
-    xor eax,eax
-.r: pop r12
-    pop rbx
-    ret
-
-section .bss
-g_dname:        resb 128
-section .text
-
-; ---------------------------------------------------------------------------
-; The pack's own kernels
-; ---------------------------------------------------------------------------
-%macro S_Q4K_PAD_256 0                  ; as q4k/kernels_q4k_sm86.asm
-    %rep 16
-        %if (($ - sass_q4k_kernels_start) & 255) != 0
-            S_NOP CTRL_YLD(0)
-        %endif
-    %endrep
-%endmacro
-
-section .rodata
-align 256
-pack_code_start:
-sass_q4k_kernels_start:                 ; S_Q4K_PAD_256 pads relative to this
-%include "kernels_vec.inc"
-; exact mode's kernels (docs/GPU-OPS.md "Exact mode")
-align 256
-%include "exact_kernels.inc"
-%include "exact_gemm.inc"
-%include "exact_attn.inc"
-%include "exact_cv.inc"
-align 256
-pack_code_end:
+%include "exact_args.inc"
+%include "exact_code.inc"

@@ -1,5 +1,5 @@
 ; ============================================================================
-; gpu/bm/packs/sm86/exact_math.inc -- the float steps of docs/EXACT.md that
+; kernels/sm86/exact_math.inc - the float steps of docs/EXACT.md that
 ; are not one SASS instruction, as macros for the exact rows.
 ;
 ;   XMAX d, a, b, P        d = a > b ? a : b   (x86 maxps: b on equality or NaN)

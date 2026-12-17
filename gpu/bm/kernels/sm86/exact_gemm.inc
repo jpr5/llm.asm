@@ -1,5 +1,5 @@
 ; ============================================================================
-; gpu/bm/packs/sm86/exact_gemm.inc -- the exact rows' prompt GEMMs: Y[B, M]
+; kernels/sm86/exact_gemm.inc - the exact rows' prompt GEMMs: Y[B, M]
 ; (+)= W[M, K] X[B, K]^T on int8 tensor cores, each (row, token) with the steps
 ; of one token (docs/EXACT.md "Matrix-vector products").
 ;

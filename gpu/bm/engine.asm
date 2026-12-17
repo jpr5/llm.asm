@@ -4,7 +4,7 @@
 ;   - a GPU family adapter, gpu/bm/family.inc (GPU_FAMILY at build time:
 ;     gpu_family_ga10x, gpu_family_null, ...), and
 ;   - a model engine blob: TIE's op runtime with its graph programs and
-;     kernel pack (gpu/bm/ops, gpu/bm/families, gpu/bm/packs/<isa>:
+;     kernel pack (gpu/bm/runtime/ops, gpu/bm/kernels/<isa>:
 ;     scripts/gpu/ops.sh; docs/GPU-OPS.md), linked by scripts/gpu/bm.sh at a
 ;     fixed base with its relocations kept and packed by upstream's
 ;     m3/m3_blob.py; this file moves it below 2 GiB, applies the fixups,
@@ -23,7 +23,7 @@
 ; baremetal/qwen35 with the qwen35 host code and kernels/<isa>/qwen35-moe)
 ; for the Qwen3.5 files no graph program serves yet (qwen35moe, and
 ; projections of types the op runtime's pack has no rows for). engine_init
-; loads the op runtime and asks it (tie_ops_probe) whether a program serves
+; loads the op runtime and asks it (ops_probe) whether a program serves
 ; the GGUF; if none does, the same memory takes upstream's engine instead.
 ;
 ; Sampling: temperature 0 is greedy, the GPU's own argmax (llm_ops returns
@@ -62,7 +62,7 @@
 %error "BLOB_SMS (the model engine's gpu_sm_count) comes from scripts/gpu/bm.sh"
 %endif
 %ifndef BLOB_PROBE
-%error "BLOB_PROBE (the op runtime's tie_ops_probe) comes from scripts/gpu/bm.sh"
+%error "BLOB_PROBE (the op runtime's ops_probe) comes from scripts/gpu/bm.sh"
 %endif
 %ifndef BLOB2_FILE
 %error "BLOB2_FILE, BLOB2_TEXT_END and BLOB2_* (upstream's Qwen3.5 engine) come from scripts/gpu/bm.sh"

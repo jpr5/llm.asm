@@ -3,7 +3,7 @@
  * and tokenizers),
  * laid out as q35blob.ld: a fixed base, code alone in its pages up to
  * __tie_text_end, relocations kept (-q) for upstream's m3/m3_blob.py. */
-ENTRY(tie_ops_entry)
+ENTRY(ops_entry)
 SECTIONS
 {
     . = 0x400000;

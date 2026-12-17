@@ -1,34 +1,32 @@
 ; ============================================================================
-; gpu/bm/ops/ops.inc -- the op interface of TIE's GPU engine (docs/GPU-OPS.md).
+; runtime/ops/ops.inc - the op interface (runtime/ops/README.md).
 ;
-; Four layers meet here (decision 52):
+; Four parts meet here:
 ;
-;   model family    gpu/bm/families/<family>.asm: the family as data -- its
-;                   tensors, activations, per-layer state and forward pass
-;                   as op calls -- that the macros of gpu/bm/ops/opg.inc
-;                   write as a graph program (.opb) every backend runs.
-;                   It knows tensor shapes and weight types, never kernels
-;                   or GPUs.
-;   op runtime      gpu/bm/ops/prog.asm (runs a program: GGUF, tensors,
-;                   activations, state, entry points) and graph.asm (records
-;                   op calls into graphs: picks each op's row in the kernel
-;                   pack, settles activation formats between producer and
-;                   consumer, fuses op pairs the pack has one kernel for).
-;   kernel pack     gpu/bm/packs/<isa>.asm: ONE table per ISA, op x weight
-;                   type x layout (x condition) -> kernel, registers, shared
-;                   memory, block, its argument writer and launch shape; plus
-;                   the device layout of each weight type. sm86 today.
-;   backend         the graph encoder (NVIDIA: gpu/bm/nvidia/qmd3.asm, QMD v3
-;                   chains) and the family adapter (gpu/bm/family.inc:
-;                   memory, copies, launch descriptors, submit and wait).
+;   graph program   runtime/ops/families/<family>.asm: a model family as data
+;                   (its tensors, activations, per-layer state and forward
+;                   pass as op calls), written as program bytes by the
+;                   macros of opg.inc. It knows tensor shapes and weight
+;                   types, never kernels or GPUs.
+;   op runtime      runtime/ops/prog.asm (runs a program: GGUF, tensors,
+;                   activations, state, the llm_ops entry points) and
+;                   graph.asm (records op calls into graphs: picks each
+;                   op's row in the kernel pack, settles activation formats
+;                   between producer and consumer, fuses the op pairs the
+;                   pack has one kernel for).
+;   kernel pack     kernels/<isa>/ops_pack.asm: one table per ISA, op x
+;                   weight type x layout (x condition) -> kernel, registers,
+;                   shared memory, block, its argument writer and launch
+;                   shape; plus the device layout of each weight type.
+;   encoder         runtime/ops/encoders/<hw>.asm (NVIDIA: qmd3.asm, QMD v3
+;                   chains): launch descriptors, chains, submit and wait,
+;                   through the host's GPU calls (bm_env).
 ;
-; A family adds a model by writing a program; a pack adds or replaces a
-; kernel by adding a table row (no model code changes); a backend adds
-; hardware without touching either. Fast and exact are two modes of the
-; same table (PE_MODE).
+; A model family is a program; a kernel is a pack row (no model code
+; changes); new hardware is an encoder and a pack.
 ; ============================================================================
-%ifndef TIE_OPS_INC
-%define TIE_OPS_INC
+%ifndef OPS_INC
+%define OPS_INC
 
 ; ---------------------------------------------------------------------------
 ; Weight types: GGML's type numbers (the GGUF file's), or WT_NONE.
@@ -43,7 +41,7 @@
 %define WT_NONE         0xffffffff
 %define WT_ANY          0xfffffffe      ; pack rows only: any weight type
 
-; weight layouts in device memory (OPA_WLAY, PE_LAYOUT, PL_LAYOUT)
+; weight layouts in device memory (OPA_WLAY, PE_LAYOUT, TR_LAY)
 %define LAY_PACK        0               ; the pack's own converted layout (PL_*)
 %define LAY_GGUF        1               ; the file's bytes, uploaded in place
 %define LAY_Q8PLANAR    2               ; Q8_0 rows as int8 planes + scales, made
@@ -67,12 +65,13 @@
 %define FMT_Q8E         64      ; exact mode's: int8 + f32 xs + f32 xsum per 32
                                 ; (docs/EXACT.md "Activations"; B rows); only
                                 ; exact rows write or read it
+%define PF_SHARE_Q81    0x80000000      ; pack_forms: FMT_Q8_1 kept in FMT_Q8's storage
 
 ; ---------------------------------------------------------------------------
 ; Ops: one id, one meaning, over the B token rows of the graph being
 ; recorded (B = 1: a decode step). Operand slots: A0 (IN), A1 (IN2), A2
 ; (OUT), A3..A7 activations; W0 (W), W1, W2 weights; AUX op parameters.
-; docs/GPU-OPS.md gives each op's semantics.
+; README.md gives each op's semantics.
 ; ---------------------------------------------------------------------------
 %define OP_EMBED        1       ; A2[B, K] = rows ids[b] of W0
 %define OP_NORM         2       ; A2 = rmsnorm(A0) * NRA_W (K, NRA_EPS)
@@ -168,9 +167,8 @@
 %define GNA_HDIM        (OPA_AUX + 12)
 
 ; ---------------------------------------------------------------------------
-; Kernel pack rows (gpu/bm/packs/<isa>.asm, pack_table .. pack_table_end).
-; The first row whose OP, WT, LAYOUT, MODE, B class, family, condition and
-; predicate match is used.
+; Kernel pack rows (pack_table .. pack_table_end). The first row whose OP,
+; WT, LAYOUT, MODE, B class, family, condition and predicate match is used.
 ; ---------------------------------------------------------------------------
 %define PE_OP           0       ; u32 OP_*
 %define PE_WT           4       ; u32 WT_*, WT_ANY or WT_NONE
@@ -198,9 +196,8 @@
 %define PE_PF           92      ; u32 program prefetch bytes (0: the graph's default)
 %define PE_SIZE         96
 
-; modes (PE_MODE, ops_mode). An exact row keeps docs/EXACT.md's steps
-; (docs/GPU-OPS.md, "Exact mode") and is certified on the pack's GPUs; a
-; row under test is PM_XTEST, taken only when a test harness sets that bit.
+; modes (PE_MODE, ops_mode): the runtime records a run's graphs in one mode
+; and takes only the rows that serve it
 %define PM_FAST         1
 %define PM_EXACT        2
 %define PM_XTEST        4
@@ -253,8 +250,7 @@
 ; ---------------------------------------------------------------------------
 ; The run-time context the pack's functions see (rdx / rcx above).
 ; ---------------------------------------------------------------------------
-%define OC_STATE        0       ; u64 state block VA: +0 tok, +4 pos, +8 out_tok,
-                                ;   +16 B, +20 start_pos, +24 B_pad
+%define OC_STATE        0       ; u64 state block VA (its layout: pack_state)
 %define OC_IDS          8       ; u64 prompt ids VA (u32 [MAX_CHUNK])
 %define OC_Q81          16      ; u64 Q8_1 scratch: int8 [max K]
 %define OC_Q81_DS       24      ; u64 {d, s} per 32
@@ -264,30 +260,27 @@
 %define OC_Q8B_SS       56      ; u64 batched per-32 sums
 %define OC_FX           64      ; u64 stream-K partial tiles
 %define OC_SCRATCH      72      ; u64 argmax scratch
-%define OC_CODE_VA      80      ; u64 upstream kernel image VA
-%define OC_PACK_VA      88      ; u64 the pack's own kernels VA
-%define OC_GQA_RECIP    96      ; u32 ceil(65536 / (n_heads / n_kv_heads))
-%define OC_GQA_GROUP    100     ; u32 n_heads / n_kv_heads
-%define OC_INV_DIM      104     ; f32 1/dim
-%define OC_INV_HDIM     108     ; f32 1/head_dim
-%define OC_DIM          112     ; u32 model dim (norms)
-%define OC_GQA_PAIR     116     ; u32 2 when the group size is even, else 1
-%define OC_MAX_CHUNK    120     ; u32
-%define OC_B            124     ; u32 B of the graph being recorded
-%define OC_START        128     ; u32 its first position (decode: the current one)
-%define OC_FAM          132     ; u32 the program's family id
-%define OC_SMS          136     ; u32 the GPU's SMs (0: unknown)
-%define OC_CHUNK        140     ; u32 rows of the chunk (the head's B: its last row)
-%define OC_ROPE         144     ; u64 host-written RoPE angle table (rows of the chunk)
-%define OC_Q8X          152     ; u64 FMT_Q8XS int8 rows
-%define OC_Q8X_SC       160     ; u64 its scales
-%define OC_Q8X_SS       168     ; u64 its per-256 sums
-%define OC_CODE2_VA     176     ; u64 a second kernel image VA (qwen35 kernels)
-%define OC_KQ_FX        184     ; u64 stream-K partial tiles (GGUF-block GEMMs)
-%define OC_Q8E          192     ; u64 FMT_Q8E int8 rows [MAX_CHUNK][max K]
-%define OC_Q8E_XS       200     ; u64 its xs [max K / 32][ldb]
-%define OC_Q8E_XSUM     208     ; u64 its xsum [max K / 32][ldb]
-%define OC_SIZE         216
+%define OC_ROPE         80      ; u64 host-written RoPE angle table (rows of the chunk)
+%define OC_GQA_RECIP    88      ; u32 ceil(65536 / (n_heads / n_kv_heads))
+%define OC_GQA_GROUP    92      ; u32 n_heads / n_kv_heads
+%define OC_INV_DIM      96      ; f32 1/dim
+%define OC_INV_HDIM     100     ; f32 1/head_dim
+%define OC_DIM          104     ; u32 model dim (norms)
+%define OC_GQA_PAIR     108     ; u32 2 when the group size is even, else 1
+%define OC_MAX_CHUNK    112     ; u32
+%define OC_B            116     ; u32 B of the graph being recorded
+%define OC_START        120     ; u32 its first position (decode: the current one)
+%define OC_FAM          124     ; u32 the program's family id
+%define OC_SMS          128     ; u32 the GPU's SMs (0: unknown)
+%define OC_CHUNK        132     ; u32 rows of the chunk (the head's B: its last row)
+%define OC_Q8X          136     ; u64 FMT_Q8XS int8 rows
+%define OC_Q8X_SC       144     ; u64 its scales
+%define OC_Q8X_SS       152     ; u64 its per-256 sums
+%define OC_KQ_FX        160     ; u64 stream-K partial tiles (GGUF-block GEMMs)
+%define OC_Q8E          168     ; u64 FMT_Q8E int8 rows [MAX_CHUNK][max K]
+%define OC_Q8E_XS       176     ; u64 its xs [max K / 32][ldb]
+%define OC_Q8E_XSUM     184     ; u64 its xsum [max K / 32][ldb]
+%define OC_SIZE         192
 
 %define MAX_CHUNK       512     ; tokens per prefill chunk
 

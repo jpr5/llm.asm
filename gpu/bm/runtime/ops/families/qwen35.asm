@@ -1,7 +1,7 @@
 ; ============================================================================
-; gpu/bm/families/qwen35.asm -- Qwen3.5 / Qwen3.6 dense (the hybrid: Gated
+; runtime/ops/families/qwen35.asm - Qwen3.5 / Qwen3.6 dense (the hybrid: Gated
 ; DeltaNet linear attention in three layers of four, gated full attention in
-; the fourth) as a graph program. The macros of gpu/bm/ops/opg.inc write it
+; the fourth) as a graph program. The macros of runtime/ops/opg.inc write it
 ; as the op runtime's program bytes (docs/GPU-OPS.md). Mixture-of-experts
 ; files and files with Q8_0 / F16 / BF16 projections need ops and rows not
 ; written yet (the "types" below): the GPU engine runs upstream's Qwen3.5

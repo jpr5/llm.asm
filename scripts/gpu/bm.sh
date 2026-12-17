@@ -89,7 +89,7 @@ bm=$src/00-engine/baremetal
 # 1. the model engine blobs, each linked at a fixed base with its relocations
 #    kept and packed by upstream's m3_blob.py:
 #    - TIE's op runtime with its graph programs and kernel pack
-#      (scripts/gpu/ops.sh: gpu/bm/ops, gpu/bm/families, gpu/bm/packs/<isa>),
+#      (scripts/gpu/ops.sh: gpu/bm/runtime/ops, gpu/bm/kernels/<isa>),
 #    - upstream's qwen35 objects for the ISA (gpu/bm/q35blob.ld), for the
 #      Qwen3.5 files no graph program serves (gpu/bm/engine.asm)
 sh "$top/scripts/gpu/ops.sh" > "$out/ops.log"
@@ -111,9 +111,9 @@ sym() { # ELF BASE_SYMBOL SYMBOL: offset of a symbol of a blob from its base
 # SM count, which it writes before the entry (the stream-K GEMM grids), and
 # the op runtime's probe
 te=$top/build/gpu/ops/tops.elf
-blobsyms="-DBLOB_TEXT_END=$(sym "$te" tie_ops_entry __tie_text_end) -DBLOB_LOGITS=$(sym "$te" tie_ops_entry logits_va)"
-blobsyms="$blobsyms -DBLOB_VOCAB=$(sym "$te" tie_ops_entry vocab) -DBLOB_TEMP=$(sym "$te" tie_ops_entry temperature)"
-blobsyms="$blobsyms -DBLOB_SMS=$(sym "$te" tie_ops_entry gpu_sm_count) -DBLOB_PROBE=$(sym "$te" tie_ops_entry tie_ops_probe)"
+blobsyms="-DBLOB_TEXT_END=$(sym "$te" ops_entry __tie_text_end) -DBLOB_LOGITS=$(sym "$te" ops_entry logits_va)"
+blobsyms="$blobsyms -DBLOB_VOCAB=$(sym "$te" ops_entry vocab) -DBLOB_TEMP=$(sym "$te" ops_entry temperature)"
+blobsyms="$blobsyms -DBLOB_SMS=$(sym "$te" ops_entry gpu_sm_count) -DBLOB_PROBE=$(sym "$te" ops_entry ops_probe)"
 qe=$out/q35.elf
 blobsyms="$blobsyms -DBLOB2_TEXT_END=$(sym "$qe" bm_qwen35_entry __tie_text_end) -DBLOB2_LOGITS=$(sym "$qe" bm_qwen35_entry logits)"
 blobsyms="$blobsyms -DBLOB2_VOCAB=$(sym "$qe" bm_qwen35_entry vocab) -DBLOB2_TEMP=$(sym "$qe" bm_qwen35_entry temperature)"

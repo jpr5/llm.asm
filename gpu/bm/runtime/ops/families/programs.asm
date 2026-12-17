@@ -1,7 +1,7 @@
 ; ============================================================================
-; gpu/bm/families/programs.asm -- the graph programs the op runtime carries
-; (each family's source, gpu/bm/families/<family>.asm, written by the macros
-; of gpu/bm/ops/opg.inc), and the table it picks one from by the GGUF's
+; runtime/ops/families/programs.asm - the graph programs the op runtime
+; carries (each family's source, families/<family>.asm, written by the
+; macros of opg.inc), and the table it picks one from by the GGUF's
 ; general.architecture.
 ; ============================================================================
 bits 64

@@ -1,5 +1,5 @@
 ; ============================================================================
-; gpu/bm/packs/sm86/exact_kernels.inc -- the sm86 pack's exact-mode kernels
+; kernels/sm86/exact_kernels.inc - the sm86 pack's exact-mode kernels
 ; (docs/GPU-OPS.md "Exact mode"; the steps are docs/EXACT.md's). Every float
 ; step is the contract's: FADD/FMUL/FFMA without .FTZ, fused only where the
 ; contract fuses, division and square root correctly rounded (exact_math.inc),

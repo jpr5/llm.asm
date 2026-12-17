@@ -1,7 +1,7 @@
 
 // ============================================================================
 // gpu/metal/prog.s -- the graph program interpreter (arm64): runs a family's
-// .opb (gpu/bm/families/<family>.asm through gpu/bm/ops/opg.inc; format in
+// .opb (gpu/bm/runtime/ops/families/<family>.asm through its opg.inc; format in
 // docs/GPU-OPS.md) on the Metal op runtime. The program names the model's
 // tensors, its scalars, activations, per-layer state and the forward and
 // head graphs as op calls; this file resolves them against the GGUF index
@@ -25,7 +25,7 @@
         .include "metal.inc"
         .include "ops.inc"
 
-// .opb header (gpu/bm/ops/opg.inc)
+// .opb header (gpu/bm/runtime/ops/opg.inc)
 .equ PH_VER,     8
 .equ PH_STRTAB,  28
 .equ PH_STRDAT,  32
@@ -215,6 +215,10 @@ eval:
         b.eq    .Lwts
         cmp     w0, #12
         b.eq    .Lmaxseq
+        cmp     w0, #13
+        b.eq    .Lexact
+        cmp     w0, #14
+        b.eq    .Lchunk
         cmp     w0, #0x1d
         b.eq    .Lnot
         cmp     w0, #0x1e
@@ -405,6 +409,12 @@ eval:
 .Lmaxseq:
         LADR    x1, g_m
         ldr     x0, [x1, #M_CTX]
+        b       .Lpush
+.Lexact:                                        // EXACT: no exact mode here
+        mov     x0, #0
+        b       .Lpush
+.Lchunk:                                        // CHUNK: 1 in a prompt's graphs
+        LDRG    x0, g_chunk
         b       .Lpush
 .Lnot:
         sub     x21, x21, #1
@@ -1334,6 +1344,8 @@ prog_step:
         ldr     x9, [x0, #OC_STATE]             // the token: state +0
         str     x9, [x0, #OC_IDS]
         str     w19, [x0, #OC_STEP]
+        adrp    x1, g_chunk@PAGE
+        str     xzr, [x1, g_chunk@PAGEOFF]
         mov     w0, #1
         bl      forward
         bl      head
@@ -1355,6 +1367,9 @@ prog_prefill:
         bl      ops_ctx
         mov     x22, x0
         str     wzr, [x22, #OC_STEP]
+        mov     x0, #1
+        adrp    x1, g_chunk@PAGE
+        str     x0, [x1, g_chunk@PAGEOFF]
 1:      mov     w23, #MAXB
         cmp     w19, w23
         csel    w23, w19, w23, lo
@@ -1370,6 +1385,8 @@ prog_prefill:
         sub     w19, w19, w23
         cbnz    w19, 1b
         bl      head
+        adrp    x1, g_chunk@PAGE
+        str     xzr, [x1, g_chunk@PAGEOFF]
         ldp     x19, x20, [sp, #16]
         ldp     x21, x22, [sp, #32]
         ldp     x23, x24, [sp, #48]
@@ -1430,6 +1447,7 @@ s_empty:    .asciz ""
         .zerofill __DATA,__bss,g_L,8,3
         .zerofill __DATA,__bss,g_rows,8,3
         .zerofill __DATA,__bss,g_head,8,3
+        .zerofill __DATA,__bss,g_chunk,8,3
         .zerofill __DATA,__bss,g_plan,8,3
         .zerofill __DATA,__bss,g_tw,8,3
         .zerofill __DATA,__bss,g_nhmax,8,3

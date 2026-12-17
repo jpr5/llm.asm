@@ -1,5 +1,5 @@
 ; ============================================================================
-; gpu/bm/packs/sm86/exact_cv.inc -- the exact rows' load-time conversions:
+; kernels/sm86/exact_cv.inc - the exact rows' load-time conversions:
 ; the Q8_0 rows (K int8, then K/32 fp16 scales; the exact GEMMs' form) a
 ; dense family's prompts read in place of a file's Q6_K rows (the integer
 ; route) and of a mixed q|k|v layer's Q4_K q and k (the float route), as

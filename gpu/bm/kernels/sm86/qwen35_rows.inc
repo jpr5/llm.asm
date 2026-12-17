@@ -1,5 +1,5 @@
 ; ============================================================================
-; gpu/bm/packs/sm86/qwen35_rows.inc -- the sm86 pack's rows for the Qwen3.5
+; kernels/sm86/qwen35_rows.inc - the sm86 pack's rows for the Qwen3.5
 ; family (FAM_QWEN35): upstream's qwen35-moe kernels (q35_*, unmodified) with
 ; the launch choices of upstream's qwen35 host graph (host_graph.asm:
 ; emit_rmsnorm, emit_fast_gemv, kq_pack_gemm, kq_mv_gguf, kq_ffn_*,
@@ -7,7 +7,7 @@
 ; tokens on the op runtime are the Qwen3.5 engine's. Weights are the GGUF's
 ; blocks in place (LAY_GGUF); Q8_0 layer matrices read the planar copies
 ; (LAY_Q8PLANAR, made by the relayout row at load).
-; Arguments: packs/sm86/qwen35_args.inc.
+; Arguments: kernels/sm86/qwen35_args.inc.
 ; ============================================================================
 %define F35 FAM_QWEN35
 %define LG LAY_GGUF
@@ -35,9 +35,9 @@ ROW OP_MATMUL, WT_Q6_K, LG, ONE, F35, FMT_Q8_1, FMT_F32, PC_ANY, p_k256, 0, q35_
 ROW OP_MATMUL, WT_Q4_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_ab_kq, OP_MATMUL, q35_k_gemm_kq4g_imma_64x128, 128, 0x7C00, 256, 1, q_ab_kq, 0, 17, 8192
 ROW OP_MATMUL, WT_Q5_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_ab_kq, OP_MATMUL, q35_k_gemm_kq5g_imma_64x128, 128, 0x7C00, 256, 1, q_ab_kq, 0, 17, 8192
 ROW OP_MATMUL, WT_Q6_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_ab_kq, OP_MATMUL, q35_k_gemm_kq6g_imma_64x128, 128, 0x7C00, 256, 1, q_ab_kq, 0, 17, 8192
-ROW OP_MATMUL, WT_Q4_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kq, 0, q35_k_gemm_kq4g_imma_64x128, 128, 0x7C00, 256, 1, q_kq, 0, 17, 8192
-ROW OP_MATMUL, WT_Q5_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kq, 0, q35_k_gemm_kq5g_imma_64x128, 128, 0x7C00, 256, 1, q_kq, 0, 17, 8192
-ROW OP_MATMUL, WT_Q6_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kq, 0, q35_k_gemm_kq6g_imma_64x128, 128, 0x7C00, 256, 1, q_kq, 0, 17, 8192
+ROW OP_MATMUL, WT_Q4_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kq, 0, q35_k_gemm_kq4g_imma_64x128, 128, 0x7C00, 256, 1, q35_kq, 0, 17, 8192
+ROW OP_MATMUL, WT_Q5_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kq, 0, q35_k_gemm_kq5g_imma_64x128, 128, 0x7C00, 256, 1, q35_kq, 0, 17, 8192
+ROW OP_MATMUL, WT_Q6_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kq, 0, q35_k_gemm_kq6g_imma_64x128, 128, 0x7C00, 256, 1, q35_kq, 0, 17, 8192
 ; projections: other chunks (2 .. 15 rows, or a shape the GEMMs refuse)
 ROW OP_MATMUL, WT_Q8_0, LQ, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_k256, 0, q35_k_gemv_q8_planar, 64, 0x400, 128, 1, q_gemv_q8, 0, 9, 4096
 ROW OP_MATMUL, WT_Q4_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, 0, 0, q35_k_gemv_q4k_1w, 48, 0x400, 128, 1, q_gemv_q4k, 0, 9, 4096

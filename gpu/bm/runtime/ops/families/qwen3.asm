@@ -1,8 +1,9 @@
 ; ============================================================================
-; gpu/bm/families/qwen3.asm -- Qwen3 dense (and its embedding and reranker
-; siblings later) as a graph program: RMSNorm, q/k norm, NeoX RoPE, GQA,
-; SwiGLU, an untied or tied LM head. The macros of gpu/bm/ops/opg.inc write
-; it as the op runtime's program bytes (docs/GPU-OPS.md).
+; runtime/ops/families/qwen3.asm - Qwen3 dense as a graph program: RMSNorm,
+; q/k norm, NeoX RoPE, GQA, SwiGLU, an untied or tied LM head. The macros of
+; runtime/ops/opg.inc write it as the op runtime's program bytes
+; (runtime/ops/README.md). Its prompt and decode launches are the dense
+; engine's (kernels/sm86/dense, asm-llm-gpu --kv-fp16) on the sm86 pack.
 ; ============================================================================
 %include "opg.inc"
 
@@ -31,12 +32,13 @@ scratch max(max(dim, qd), ff)
 u32 kvb    = 2 + 2 * EXACT
 
 ; the largest power of two up to min(the model's, 32768) whose KV fits
-; beside the weights, the chunk buffers and 384 MiB (in exact mode the
-; runtime also counts the Q8_0 prompt rows it makes at load: size_context)
+; beside the weights, the chunk buffers and 384 MiB (a host's context, as
+; asm-llm-ops --max-seq, replaces it: size_context)
 context cap=min(meta_or(@context_length,2048),32768) per_pos=nlayer*kvd*2*kvb+1024 reserve=WTS+(7*ff+dim+qd+2*kvd)*2048+402653184
 
 ; types: the matrices a pack may serve (sm86 lays out Q4_K and Q6_K; a file
-; with Q8_0 matrices is not served there: probe)
+; with Q8_0 matrices is not served there: ops_probe, and the host runs the
+; dense engine)
 ; device order: the embedding, each layer's tensors, the final norm, the head
 tensor  emb      "token_embd.weight"  types q4_k q6_k q8_0
 ltensor in_norm  "blk.%d.attn_norm.weight"  types f32
@@ -61,7 +63,6 @@ act qkv    qkvd rows
 act att    qd rows
 act gu     2 * ff rows
 view up    = gu + ff
-act xl     dim
 act logits vocab
 
 state kc   nkv * MAXSEQ * hd * kvb
@@ -77,19 +78,20 @@ graph forward
     attention in=qkv out=att qnorm=q_norm[L] knorm=k_norm[L] kcache=kc vcache=vc cos=rp sin=rp nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb scale=scale eps=eps flags=3 k=qd
     matmul w=wo[L] in=att out=x add=1 m=dim k=qd
     norm in=x out=xn weight=ffn_norm[L] eps=eps k=dim m=dim
+    ; gate|up: one product, in a prompt chunk and in a decode step (one
+    ; GEMV over both: a launch fewer per layer than the dense engine's two)
     matmul w=wgate[L] w1=wup[L] in=xn out=gu k=dim
     swiglu in=gu in2=up out=gu m=ff k=ff ldy=2*ff
     matmul w=wdown[L] in=gu out=x add=1 m=dim k=ff
   end
 end
 
+; the head runs on one row: after a prompt chunk, its last row
 graph head
-  if B > 1
-    last_row in=x out=xl k=dim
-    norm in=xl out=xn weight=out_norm eps=eps k=dim
-  else
-    norm in=x out=xn weight=out_norm eps=eps k=dim
+  if CHUNK
+    last_row in=x out=x k=dim
   end
+  norm in=x out=xn weight=out_norm eps=eps k=dim
   matmul w=head|emb in=xn out=logits m=vocab k=dim
   argmax in=logits m=vocab k=vocab
 end

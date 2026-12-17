@@ -1,5 +1,5 @@
 ; ============================================================================
-; gpu/bm/packs/sm86/exact_attn.inc -- the exact rows' q/k norm, RoPE, KV
+; kernels/sm86/exact_attn.inc - the exact rows' q/k norm, RoPE, KV
 ; store and attention (docs/EXACT.md "RMSNorm", "RoPE", "Attention"), and
 ; the embedding row. head_dim 128; the KV cache in f32 rows of 128
 ; ([kv head][position][128], ATA_KVSTRIDE bytes per kv head).

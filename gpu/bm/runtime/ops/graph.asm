@@ -1,5 +1,5 @@
 ; ============================================================================
-; gpu/bm/ops/graph.asm -- the op runtime's recorder (ops.inc): op calls in,
+; runtime/ops/graph.asm - the op runtime's recorder (ops.inc): op calls in,
 ; launches out, through the kernel pack's table and the backend's encoder.
 ;
 ; Each op call becomes the launch(es) of one pack row: the first row of the
@@ -15,7 +15,7 @@
 ; runs as one launch, else alone.
 ;
 ; Nothing here is NVIDIA's: launch slots, launch descriptors, chains and
-; submits are the backend encoder's (gpu/bm/nvidia/qmd3.asm: enc_*).
+; submits are the encoder's (encoders/qmd3.asm: enc_*).
 ; ============================================================================
 bits 64
 default rel
@@ -38,6 +38,7 @@ extern enc_reset, ops_qmd, enc_row_cfg, enc_row_pf, enc_row_op
 
 global ops_init, ops_upload_code, ops_act, ops_act_va, ops_begin, ops_record, ops_end
 global ops_run, ops_flush, ops_ctx, ops_mode, ops_many, ops_err, ops_reset_acts, ops_reset
+global ops_act_set, ops_acts_keep, ops_settle, ops_share_q81
 
 section .text
 
@@ -76,6 +77,23 @@ ops_act:
     mov dword [rel ops_err],1
     xor eax,eax
     ret
+
+; ops_act_set(edi = handle, rsi = f32 VA): the handle's buffer from now on
+ops_act_set:
+    cmp edi,[rel g_nacts]
+    jae .r
+    mov eax,edi
+    imul rax,rax,AC_SIZE
+    lea rcx,[rel g_acts]
+    mov [rcx+rax+AC_VA],rsi
+.r: ret
+
+; ops_acts_keep(edi = count): the handles from count on are gone
+ops_acts_keep:
+    cmp edi,[rel g_nacts]
+    jae .r
+    mov [rel g_nacts],edi
+.r: ret
 
 ; ops_act_va(edi = handle) -> rax = f32 VA (NO_ACT: 0)
 ops_act_va:
@@ -1070,7 +1088,11 @@ note_forms:
     test r13d,FMT_Q8_1
     jz .f1
     mov [rel g_own_q81],edi
-    mov dword [rel g_own_q8x],-1
+    mov dword [rel g_own_q8x],-1        ; (FMT_Q8XS: the same storage)
+    cmp dword [rel ops_share_q81],0     ; (the Q8 rows' storage: theirs is gone)
+    je .f1
+    mov dword [rel g_own_q8b],-1
+    mov dword [rel g_own_q8s],-1
 .f1:
     test r13d,FMT_F16P
     jz .f2
@@ -1080,6 +1102,9 @@ note_forms:
     jz .f3
     mov [rel g_own_q8b],edi
     mov dword [rel g_own_q8s],-1
+    cmp dword [rel ops_share_q81],0
+    je .f3
+    mov dword [rel g_own_q81],-1
 .f3:
     test r13d,FMT_Q8S
     jz .f4
@@ -1101,12 +1126,14 @@ note_forms:
     ret
 
 ; ---------------------------------------------------------------------------
-; ops_end() -> rax 0 | -1: the call held for fusion and the held producers
-; out, then the encoder's graph end
+; ops_settle() -> rax 0 | -1: the call held for fusion and the held producers
+; out, every activation's f32 form valid and no scratch form owned: the
+; activations' buffers may change now (ops_act_set)
 ; ---------------------------------------------------------------------------
-ops_end:
+ops_settle:
     push rbx
     push r12
+    sub rsp,8
     cmp dword [rel g_pending],0
     je .fl0
     mov dword [rel g_pending],0
@@ -1126,10 +1153,28 @@ ops_end:
     inc r12d
     jmp .fl
 .flushed:
-    call enc_end
+    mov dword [rel g_own_q81],-1
+    mov dword [rel g_own_f16p],-1
+    mov dword [rel g_own_q8b],-1
+    mov dword [rel g_own_q8s],-1
+    mov dword [rel g_own_q8x],-1
+    mov dword [rel g_own_q8e],-1
+    xor eax,eax
 .ret:
+    add rsp,8
     pop r12
     pop rbx
+    ret
+
+; ops_end() -> rax 0 | -1: ops_settle, then the encoder's graph end
+ops_end:
+    sub rsp,8
+    call ops_settle
+    test rax,rax
+    jnz .ret
+    call enc_end
+.ret:
+    add rsp,8
     ret
 
 ; ops_run(rdi = graph) -> eax 1 done | 0 timeout
@@ -1162,6 +1207,7 @@ section .data
 align 4
 ops_mode:       dd PM_FAST
 ops_many:       dd 0                    ; 1: B = 1 takes the B > 1 rows (pack_tail_batch)
+ops_share_q81:  dd 0                    ; 1: FMT_Q8_1 is kept in FMT_Q8's storage (pack_forms)
 
 section .bss
 alignb 64

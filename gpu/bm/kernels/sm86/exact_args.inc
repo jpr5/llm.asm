@@ -1,0 +1,541 @@
+; ============================================================================
+; kernels/sm86/exact_args.inc - exact mode's argument writers, predicates and
+; Q8_0 prompt rows (pack_derive_alt), the scratch forms of the exact and the
+; Qwen3.5 rows (pack_forms_alloc), and the pack hooks' exact-mode answers
+; ============================================================================
+extern ops_mode, ops_many, t_find
+global pack_forms_alloc, pack_derive_alt
+
+; pack_forms in exact mode: FMT_Q8E only
+x_forms:
+    mov eax,FMT_Q8E
+    ret
+
+extern fam_alloc
+; pack_forms_alloc(edi = family, rsi = max K) -> rax 0 | -1: the GGUF-block
+; IMMA GEMMs' forms (upstream qwen35's sizes) and their stream-K tiles
+pack_forms_alloc:
+    push rbx
+    push r12
+    lea rbx,[rel ops_ctx]
+    mov r12,rsi
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jnz .q8e
+    mov rdi,r12
+    imul rdi,rdi,MAX_CHUNK
+    xor esi,esi
+    call fam_alloc
+    test rax,rax
+    jz .oom
+    mov [rbx+OC_Q8X],rax
+    mov rdi,r12
+    imul rdi,rdi,MAX_CHUNK / 8
+    xor esi,esi
+    call fam_alloc
+    test rax,rax
+    jz .oom
+    mov [rbx+OC_Q8X_SC],rax
+    mov rdi,r12                         ; scales and block sums: K / 64 steps x
+    imul rdi,rdi,MAX_CHUNK / 4          ; 16 bytes per token (upstream's kq_ss)
+    xor esi,esi
+    call fam_alloc
+    test rax,rax
+    jz .oom
+    mov [rbx+OC_Q8X_SS],rax
+    mov edi,KQ_FX_BYTES
+    xor esi,esi
+    call fam_alloc
+    test rax,rax
+    jz .oom
+    mov [rbx+OC_KQ_FX],rax
+    xor eax,eax
+    pop r12
+    pop rbx
+    ret
+.q8e:
+    ; FMT_Q8E: int8 [MAX_CHUNK][max K], xs and xsum [max K / 32][MAX_CHUNK]
+    mov rdi,r12
+    imul rdi,rdi,MAX_CHUNK
+    xor esi,esi
+    call fam_alloc
+    test rax,rax
+    jz .oom
+    mov [rbx+OC_Q8E],rax
+    mov rdi,r12
+    imul rdi,rdi,MAX_CHUNK / 8
+    xor esi,esi
+    call fam_alloc
+    test rax,rax
+    jz .oom
+    mov [rbx+OC_Q8E_XS],rax
+    mov rdi,r12
+    imul rdi,rdi,MAX_CHUNK / 8
+    xor esi,esi
+    call fam_alloc
+    test rax,rax
+    jz .oom
+    mov [rbx+OC_Q8E_XSUM],rax
+    xor eax,eax
+    pop r12
+    pop rbx
+    ret
+.oom:
+    mov rax,-1
+    pop r12
+    pop rbx
+    ret
+
+; ---------------------------------------------------------------------------
+; Exact mode (kernels/sm86/exact_*.inc): argument writers, predicates, the
+; Q8_0 prompt rows
+; ---------------------------------------------------------------------------
+; ldb of FMT_Q8E: the rows rounded up to 32 (eax = rows) -> eax
+%macro XLDB 0
+    add eax,31
+    and eax,-32
+%endmacro
+
+a_x_embed:
+    mov rax,[rsi+OPA_W]
+    mov [rdi+0x160],rax
+    mov rax,[rsi+OPA_OUT_VA]
+    mov [rdi+0x168],rax
+    mov r8d,[rsi+OPA_ROWS]
+    mov rax,[rdx+OC_STATE]              ; a decode step: the state's token
+    xor r9d,r9d
+    cmp r8d,1
+    ja .ids
+    cmp dword [rel ops_many],0
+    je .w
+.ids:
+    mov rax,[rdx+OC_IDS]                ; a chunk: its ids
+    mov r9d,1
+.w: mov [rdi+0x170],rax
+    mov [rdi+0x180],r9d
+    mov eax,[rsi+OPA_K]
+    mov [rdi+0x178],eax
+    mov eax,[rsi+OPA_WSTRIDE]
+    mov [rdi+0x17c],eax
+    mov eax,[rsi+OPA_K]
+    shr eax,8
+    GRID eax,r8w,1
+    ret
+
+a_x_norm:
+    mov rax,[rsi+OPA_OUT_VA]
+    mov [rdi+0x160],rax
+    mov rax,[rsi+OPA_IN_VA]
+    mov [rdi+0x168],rax
+    mov rax,[rsi+NRA_W]
+    mov [rdi+0x170],rax
+    mov eax,[rsi+OPA_K]
+    mov [rdi+0x178],eax
+    mov [rdi+0x180],eax
+    mov [rdi+0x184],eax
+    mov eax,[rsi+NRA_EPS]
+    mov [rdi+0x17c],eax
+    mov dword [rdi+0x188],0
+    mov eax,[rsi+OPA_ROWS]
+    GRID eax,1,1
+    ret
+
+a_x_norm_q:
+    call a_x_norm
+    mov rax,[rdx+OC_Q8E]
+    mov [rdi+0x190],rax
+    mov rax,[rdx+OC_Q8E_XS]
+    mov [rdi+0x198],rax
+    mov rax,[rdx+OC_Q8E_XSUM]
+    mov [rdi+0x1a0],rax
+    mov eax,[rsi+OPA_ROWS]
+    XLDB
+    mov [rdi+0x1a8],eax
+    ; sixteen warps a row: they quantize the row's 32-blocks in parallel
+    mov eax,16
+    mov [rdi+0x1ac],eax
+    shl eax,5+16
+    or eax,0x30
+    mov [rcx+18*4],eax                  ; block = 32 W
+    ret
+
+a_x_quant:
+    mov rax,[rsi+OPA_IN_VA]
+    mov [rdi+0x160],rax
+    mov rax,[rdx+OC_Q8E]
+    mov [rdi+0x168],rax
+    mov rax,[rdx+OC_Q8E_XS]
+    mov [rdi+0x170],rax
+    mov rax,[rdx+OC_Q8E_XSUM]
+    mov [rdi+0x178],rax
+    mov eax,[rsi+OPA_K]
+    mov [rdi+0x180],eax
+    mov [rdi+0x184],eax
+    mov eax,[rsi+OPA_ROWS]
+    XLDB
+    mov [rdi+0x188],eax
+    mov eax,[rsi+OPA_K]
+    shr eax,5
+    add eax,7
+    shr eax,3
+    mov r8d,[rsi+OPA_ROWS]
+    GRID eax,r8w,1
+    ret
+
+; the matrix products' common arguments: out, weights, FMT_Q8E, M, K,
+; stride, add
+x_mm_common:
+    mov rax,[rsi+OPA_OUT_VA]
+    mov [rdi+0x160],rax
+    mov rax,[rsi+OPA_W]
+    mov [rdi+0x168],rax
+    mov rax,[rdx+OC_Q8E]
+    mov [rdi+0x170],rax
+    mov rax,[rdx+OC_Q8E_XS]
+    mov [rdi+0x178],rax
+    mov rax,[rdx+OC_Q8E_XSUM]
+    mov [rdi+0x180],rax
+    mov eax,[rsi+OPA_M]
+    mov [rdi+0x188],eax
+    mov eax,[rsi+OPA_K]
+    mov [rdi+0x18c],eax
+    mov eax,[rsi+OPA_WSTRIDE]
+    mov [rdi+0x190],eax
+    mov eax,[rsi+OPA_ADD]
+    and eax,1
+    mov [rdi+0x194],eax
+    ret
+
+a_x_mv:
+    call x_mm_common
+    mov dword [rdi+0x198],32            ; ldb of one row
+    mov eax,[rsi+OPA_M]
+    add eax,3
+    shr eax,2
+    GRID eax,1,1
+    ret
+
+a_x_mv8:                                ; (eight lanes a row: sixteen rows a CTA)
+    call x_mm_common
+    mov dword [rdi+0x198],32            ; ldb of one row (the kernels assume it)
+    mov eax,[rsi+OPA_M]
+    add eax,15
+    shr eax,4
+    GRID eax,1,1
+    ret
+
+a_x_mm:
+    call x_mm_common
+    mov eax,[rsi+OPA_LDY]
+    test eax,eax
+    jnz .ld
+    mov eax,[rsi+OPA_M]
+.ld:
+    mov [rdi+0x198],eax
+    mov eax,[rsi+OPA_ROWS]
+    mov [rdi+0x19c],eax
+    XLDB
+    mov [rdi+0x1a0],eax
+    mov eax,[rsi+OPA_M]                 ; (token tiles first: k_x_mm_*)
+    shr eax,6
+    mov r8d,eax
+    mov eax,[rsi+OPA_ROWS]
+    add eax,31
+    shr eax,5
+    GRID eax,r8w,1
+    ret
+
+; k_x_rope takes a_rope_b's arguments; grid y = the rows
+a_x_rope:
+    call a_rope_b
+    mov eax,[rsi+OPA_ROWS]
+    mov [rcx+13*4],ax
+    ret
+
+a_x_attn:
+    mov rax,[rsi+OPA_OUT_VA]
+    mov [rdi+0x160],rax
+    mov rax,[rsi+OPA_IN_VA]
+    mov [rdi+0x168],rax
+    mov rax,[rsi+ATA_KCACHE]
+    mov [rdi+0x170],rax
+    mov rax,[rsi+ATA_VCACHE]
+    mov [rdi+0x178],rax
+    mov rax,[rdx+OC_STATE]
+    mov [rdi+0x180],rax
+    mov eax,[rsi+ATA_NH]
+    add eax,[rsi+ATA_NKV]
+    add eax,[rsi+ATA_NKV]
+    imul eax,[rsi+ATA_HDIM]
+    mov [rdi+0x188],eax
+    mov eax,[rsi+ATA_NH]
+    imul eax,[rsi+ATA_HDIM]
+    mov [rdi+0x18c],eax
+    mov eax,[rsi+ATA_KVSTRIDE]
+    mov [rdi+0x190],eax
+    mov eax,[rsi+ATA_SCALE]
+    mov [rdi+0x194],eax
+    push rdx
+    mov eax,[rsi+ATA_NH]
+    xor edx,edx
+    div dword [rsi+ATA_NKV]
+    pop rdx
+    mov [rdi+0x198],eax                 ; group: a warp per query head
+    shl eax,5+16
+    or eax,0x30
+    mov [rcx+18*4],eax                  ; block = 32 group
+    mov eax,[rsi+ATA_NKV]
+    mov r8d,[rsi+OPA_ROWS]
+    GRID eax,r8w,1
+    ret
+
+a_x_swiglu:
+    mov rax,[rsi+OPA_IN_VA]
+    mov [rdi+0x160],rax
+    mov rax,[rdx+OC_Q8E]
+    mov [rdi+0x168],rax
+    mov rax,[rdx+OC_Q8E_XS]
+    mov [rdi+0x170],rax
+    mov rax,[rdx+OC_Q8E_XSUM]
+    mov [rdi+0x178],rax
+    mov eax,[rsi+OPA_M]
+    mov [rdi+0x180],eax
+    mov eax,[rsi+OPA_LDY]
+    test eax,eax
+    jnz .ld
+    mov eax,[rsi+OPA_M]
+.ld:
+    mov [rdi+0x184],eax
+    mov qword [rdi+0x188],0             ; no f32 copy
+    mov rax,[rsi+OPA_IN2_VA]
+    sub rax,[rsi+OPA_IN_VA]
+    shr rax,2
+    mov [rdi+0x190],eax                 ; up, in floats after gate
+    mov eax,[rsi+OPA_ROWS]
+    XLDB
+    mov [rdi+0x194],eax
+    mov eax,[rsi+OPA_M]
+    shr eax,5
+    add eax,7
+    shr eax,3
+    mov r8d,[rsi+OPA_ROWS]
+    GRID eax,r8w,1
+    ret
+
+; the load-time conversion: W the copy, W1 the tensor as uploaded, LDY the
+; copy's row stride
+a_x_cv:
+    mov rax,[rsi+OPA_W]
+    mov [rdi+0x160],rax
+    mov rax,[rsi+OPA_W1]
+    mov [rdi+0x168],rax
+    mov eax,[rsi+OPA_K]
+    mov [rdi+0x170],eax
+    mov eax,[rsi+OPA_WSTRIDE]
+    mov [rdi+0x174],eax
+    mov eax,[rsi+OPA_LDY]
+    mov [rdi+0x178],eax
+    mov eax,[rsi+OPA_K]
+    shr eax,8
+    mov r8d,[rsi+OPA_M]                 ; (rows < 65536: p_x_cv)
+    GRID eax,r8w,1
+    ret
+
+a_x_copy:
+    mov rax,[rsi+OPA_OUT_VA]
+    mov [rdi+0x160],rax
+    mov rax,[rsi+OPA_IN_VA]
+    mov [rdi+0x168],rax
+    mov eax,[rsi+OPA_K]
+    mov [rdi+0x170],eax
+    add eax,255
+    shr eax,8
+    GRID eax,1,1
+    ret
+
+p_x_dump:
+    xor eax,eax
+    cmp dword [rdi+OPA_AUX],1
+    sete al
+    ret
+
+p_x_k256:
+    xor eax,eax
+    test dword [rdi+OPA_K],255
+    setz al
+    ret
+
+p_x_cv:
+    xor eax,eax
+    cmp dword [rdi+OPA_M],65535
+    ja .r
+    test dword [rdi+OPA_K],255
+    setz al
+.r: ret
+
+p_x_norm_q:                             ; p_x_norm, and 16 rows at most
+    xor eax,eax
+    cmp dword [rdi+OPA_ROWS],16
+    ja .r
+    jmp p_x_norm
+.r: ret
+
+p_x_norm:
+    xor eax,eax
+    test dword [rdi+OPA_K],31
+    jnz .r
+    test dword [rdi+NRA_FLAGS],NRF_LAST
+    setz al
+.r: ret
+
+p_x_mv:
+    xor eax,eax
+    cmp dword [rdi+OPA_M1],0
+    jne .r
+    test dword [rdi+OPA_K],255
+    setz al
+.r: ret
+
+p_x_mm:
+    xor eax,eax
+    cmp dword [rdi+OPA_M1],0
+    jne .r
+    test dword [rdi+OPA_M],63
+    jnz .r
+    test dword [rdi+OPA_K],255
+    setz al
+.r: ret
+
+p_x_glu:
+    xor eax,eax
+    test dword [rdi+OPA_M],31
+    setz al
+    ret
+
+; head_dim 128, every rotary dim, the GQA group up to 8, no bias or gate
+p_x_att_t:                              ; p_x_att, and a group of 4 or more
+    mov ecx,[rdi+ATA_NKV]
+    test ecx,ecx
+    jz .no
+    push rdx
+    mov eax,[rdi+ATA_NH]
+    xor edx,edx
+    div ecx
+    pop rdx
+    cmp eax,4
+    jb .no
+    jmp p_x_att
+.no:
+    xor eax,eax
+    ret
+
+p_x_att:
+    xor eax,eax
+    cmp dword [rdi+ATA_HDIM],128
+    jne .r
+    mov ecx,[rdi+ATA_ROT]
+    test ecx,ecx
+    jz .rot
+    cmp ecx,128
+    jne .r
+.rot:
+    test dword [rdi+ATA_FLAGS],ATF_BIAS | ATF_QGATE | ATF_GATE
+    jnz .r
+    mov ecx,[rdi+ATA_NKV]
+    test ecx,ecx
+    jz .r
+    push rdx
+    mov eax,[rdi+ATA_NH]
+    xor edx,edx
+    div ecx
+    mov ecx,edx
+    pop rdx
+    test ecx,ecx
+    jnz .no
+    cmp eax,8
+    ja .no
+    test eax,eax
+    jz .no
+    mov eax,1
+    ret
+.no:
+    xor eax,eax
+.r: ret
+
+; pack_derive_alt(rdi = tensor record, esi = family) -> eax = LAY_Q8ROWS, rdx
+; bytes, ecx row stride; or eax 0. Exact mode's prompt rows of a dense file
+; (the CPU engines' loaders, docs/GPU-OPS.md "Exact mode"): a layer's Q6_K
+; matrix by the integer route, and the Q4_K attn_q and attn_k of a layer
+; whose attn_v is Q6_K by the float route.
+pack_derive_alt:
+    push rbx
+    push r12
+    mov rbx,rdi
+    xor eax,eax
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jz .r
+    cmp esi,FAM_QWEN3
+    jne .r
+    mov ecx,[rbx+TR_NLEN]
+    cmp ecx,4
+    jb .r
+    mov rcx,[rbx+TR_NAME]
+    cmp dword [rcx],'blk.'
+    jne .r
+    mov rcx,[rbx+TR_NE0]
+    test ecx,255
+    jnz .r
+    cmp dword [rbx+TR_TYPE],WT_Q6_K
+    je .yes
+    cmp dword [rbx+TR_TYPE],WT_Q4_K
+    jne .r
+    ; "....attn_q.weight" / "....attn_k.weight": is attn_v Q6_K?
+    mov r12d,[rbx+TR_NLEN]
+    cmp r12d,14
+    jb .r
+    cmp r12d,120
+    ja .r
+    mov rsi,[rbx+TR_NAME]
+    lea rdi,[rel g_dname]
+    mov ecx,r12d
+    rep movsb
+    lea rdi,[rel g_dname]
+    lea rsi,[rdi+r12-14]
+    cmp dword [rsi],'.att'
+    jne .r0
+    cmp word [rsi+4],'n_'
+    jne .r0
+    mov al,[rsi+6]
+    cmp al,'q'
+    je .qk
+    cmp al,'k'
+    jne .r0
+.qk:
+    cmp dword [rsi+7],'.wei'
+    jne .r0
+    mov byte [rsi+6],'v'
+    mov esi,r12d
+    call t_find
+    test rax,rax
+    jz .r0
+    cmp dword [rax+TR_TYPE],WT_Q6_K
+    jne .r0
+.yes:
+    mov rcx,[rbx+TR_NE0]
+    mov rax,rcx
+    shr rax,4
+    add rcx,rax
+    add rcx,15
+    and rcx,-16                         ; K int8 + K/32 fp16, 16-aligned
+    mov rdx,rcx
+    imul rdx,[rbx+TR_NE1]
+    mov eax,LAY_Q8ROWS
+    jmp .r
+.r0:
+    xor eax,eax
+.r: pop r12
+    pop rbx
+    ret
+
+section .bss
+g_dname:        resb 128
+section .text

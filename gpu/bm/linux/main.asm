@@ -1,6 +1,6 @@
 ; ============================================================================
 ; gpu/bm/linux/main.asm -- the Linux (NVRM) host of TIE's op runtime (every
-; family with a graph program: gpu/bm/families/*.asm): the same objects as
+; family with a graph program: gpu/bm/runtime/ops/families/*.asm): the same objects as
 ; the bare-metal blob (the op runtime, the programs, the NVIDIA encoder, the
 ; sm86 pack, upstream's GGUF reader and tokenizers), with upstream's nvrm.o
 ; (NVIDIA's kernel driver through its ioctls, unmodified) as the family's
@@ -58,7 +58,7 @@ extern gpu_init, gpu_alloc, gpu_dma_copy, gpu_submit_compute, gpu_wait_u64
 extern gpu_fill_qmd_base
 extern sys_openat_ro, sys_fstat, sys_mmap_file, sys_clock_ns, sys_exit_group
 extern write_cstr, write_u64, parse_u64, sys_write_all
-extern tie_ops_entry, sys_mmap_anon
+extern ops_entry, sys_mmap_anon
 
 global _start
 
@@ -268,7 +268,7 @@ _start:
     call sys_clock_ns
     mov r14,rax
     lea rdi,[rel env]
-    call tie_ops_entry
+    call ops_entry
     test rax,rax
     jnz load_fail
     call sys_clock_ns

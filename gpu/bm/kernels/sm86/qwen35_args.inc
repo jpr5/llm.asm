@@ -1,5 +1,5 @@
 ; ============================================================================
-; gpu/bm/packs/sm86/qwen35_args.inc -- argument writers and predicates of
+; kernels/sm86/qwen35_args.inc - argument writers and predicates of
 ; the Qwen3.5 rows (qwen35_rows.inc): the constant banks, grids and launch
 ; choices of upstream's qwen35 host graph, one op call at a time. Argument
 ; offsets are upstream's args[] offsets (constant bank 0 at 0x160 + them).
@@ -24,64 +24,11 @@ extern q35_k_attn_gate_256_half, q35_k_attn_gate_128_half
 extern q35_k_argmax_fast_p1, q35_k_argmax_fast_p2
 extern enc_slot
 
-%define QA(o) (0x160 + (o))
-%macro A64 2                            ; args offset, source (64-bit); r11
-    mov r11,%2
-    mov [rdi+QA(%1)],r11
-%endmacro
-%macro A32 2                            ; args offset, source (32-bit); r11
-    mov r11d,%2
-    mov [rdi+QA(%1)],r11d
-%endmacro
 %macro QGRID 3
     mov dword [rcx+12*4],%1
     mov dword [rcx+13*4],%2
     mov dword [rcx+14*4],%3
 %endmacro
-
-; q_new(rsi = kernel, edx = regs, ecx = shared, r8d = block, r9d = carveout,
-; r10d = prefetch) -> rax = a further launch of the row (QMD; its constant
-; bank at +256, zeroed); 0 when out of slots
-q_new:
-    push rbx
-    push r12
-    push r13
-    push r14
-    push r15
-    push rbp
-    sub rsp,8
-    mov r12,rsi
-    mov r13d,edx
-    mov r14d,ecx
-    mov r15d,r8d
-    mov ebx,r9d
-    mov ebp,r10d
-    mov edi,1
-    call enc_slot
-    test rax,rax
-    jz .r
-    mov [rsp],rax
-    lea rdi,[rax+256]
-    xor eax,eax
-    mov ecx,768 / 8
-    rep stosq
-    mov rdi,[rsp]
-    mov rsi,r12
-    mov edx,r13d
-    mov ecx,r14d
-    mov r8d,r15d
-    mov r9d,ebx
-    mov r10d,ebp
-    call ops_qmd_x
-    mov rax,[rsp]
-.r: add rsp,8
-    pop rbp
-    pop r15
-    pop r14
-    pop r13
-    pop r12
-    pop rbx
-    ret
 
 ; q_retarget(rcx = QMD, rsi = kernel, edx = regs, ecx' = shared in r11d,
 ; r8d = block, r9d = carveout, r10d = prefetch): the row's first launch with
@@ -165,10 +112,10 @@ p_ab_pair:
     mov eax,1
 .r: ret
 
-; kq_entry(edx = weight type) -> r11 = its prefill GEMM entry, or 0: the
+; q35_kq_entry(edx = weight type) -> r11 = its prefill GEMM entry, or 0: the
 ; Qwen3.5 kernels' table (GGUF blocks) for Qwen3.5, the dense image's
 ; (its repacked rows) for the dense family (clobbers r8 - r10)
-kq_entry:
+q35_kq_entry:
     mov r9d,1
     cmp edx,WT_Q4_K
     je .c
@@ -211,7 +158,7 @@ p_kq_shape:
     jnz .r
     cmp ecx,32768
     ja .r
-    call kq_entry
+    call q35_kq_entry
     test r11,r11
     jz .r
     mov rcx,[rdi+OPA_W]
@@ -647,7 +594,7 @@ kq_bufs:
     lea r8,[rel kb_dense]
 .r: ret
 
-q_kq:
+q35_kq:
     push rbx
     push r12
     push r13
@@ -659,7 +606,7 @@ q_kq:
     mov r12,rdx
     mov r13,rcx
     mov edx,[rbx+OPA_WT]
-    call kq_entry
+    call q35_kq_entry
     mov r15,r11                         ; the table entry
     call kq_bufs                        ; r8 = this family's buffers
     mov [rsp],r8
@@ -900,7 +847,7 @@ q_glu_kq:
     mov [rsi+OPA_OUT_VA],rax
     mov dword [rsi+OPA_ADD],0
     mov rdx,r12
-    call q_kq
+    call q35_kq
     ; k_swiglu_quant_q8_xs_batch
     lea rsi,[rel q35_k_swiglu_quant_q8_xs_batch]
     mov edx,48
@@ -1054,7 +1001,7 @@ q_ab_kq:
     mov rax,[rsi+OPA_A3_VA]
     mov [rsi+OPA_OUT_VA],rax
     mov [rel ab_src],rax
-    jmp q_kq
+    jmp q35_kq
 
 ; the gated delta rule, one token at a time
 q_delta:
@@ -1336,3 +1283,58 @@ glu_opa:        resb OPA_SIZE
 ab_opa:         resb OPA_SIZE
 ab_src:         resq 1                  ; q_ab_kq's rows for the next DELTA, or 0
 section .text
+
+; ---------------------------------------------------------------------------
+; The pack's host-side hooks for Qwen3.5 (ops_pack.asm pack_* jump here for
+; FAM_QWEN35): upstream qwen35's state block, regimes and derived layouts
+; ---------------------------------------------------------------------------
+; pack_regime: striped attention from 1024 positions on
+q35_regime:
+    xor eax,eax
+    cmp edi,1024
+    setae al
+    ret
+
+; pack_state: +0 token, +4 position, +8 B, +12 out token
+q35_state:
+    mov [rdi],esi
+    mov [rdi+4],edx
+    mov [rdi+8],ecx
+    ret
+
+; pack_out_tok
+q35_out_tok:
+    mov eax,12
+    ret
+
+; pack_tail_batch: a one-token chunk after others runs the decode graph
+q35_tail_batch:
+    xor eax,eax
+    ret
+
+; pack_forms: the one-row Q8_1 form and the GGUF-block GEMMs' FMT_Q8XS
+q35_forms:
+    mov eax,FMT_Q8_1 | FMT_Q8XS
+    ret
+
+; pack_derive: every 2-D Q8_0 layer matrix with K <= 4096, K % 256 == 0 as
+; planar rows (upstream qwen35's prepare_imma_weights: k_q8_planar)
+q35_derive:
+    xor eax,eax
+    cmp dword [rdi+TR_TYPE],WT_Q8_0
+    jne .r
+    mov rcx,[rdi+TR_NE0]
+    cmp rcx,4096
+    ja .r
+    test ecx,255
+    jnz .r
+    cmp dword [rdi+TR_NLEN],4
+    jb .r
+    mov rcx,[rdi+TR_NAME]
+    cmp dword [rcx],'blk.'
+    jne .r
+    mov eax,[rdi+TR_SRCSTR]
+    mov rdx,[rdi+TR_NE1]
+    imul rdx,rax
+    mov eax,LAY_Q8PLANAR
+.r: ret

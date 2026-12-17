@@ -31,7 +31,7 @@ HDR = {
     "max_seq": (36, "<I"), "flags": (60, "<I"),
     "off_tokenizer": (64, "<Q"), "off_embed": (72, "<Q"), "off_layers": (80, "<Q"),
     "layer_stride": (88, "<Q"), "off_final_norm": (96, "<Q"), "file_size": (104, "<Q"),
-    "off_lm_head": (112, "<Q"),
+    "off_lm_head": (112, "<Q"), "q4_mask": (120, "<I"),
 }
 # tokenizer section header: table -> (offset of its u64 field, table bytes)
 TOK = {

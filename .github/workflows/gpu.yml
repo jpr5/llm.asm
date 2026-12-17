@@ -2,14 +2,15 @@ name: GPU
 
 # Upstream's GPU engine and what GPU images need: kept apart from the CPU
 # engine, NVIDIA's firmware still at its pinned URL and sums, the GPU USB
-# stick images (buildusb-writeusb.sh) still building, and the op
-# layer's graph programs made by NASM alone.
+# stick images (buildusb-writeusb.sh) still building, the op layer's graph
+# programs made by NASM alone, and the sm86 exact kernels free of latency and
+# scoreboard hazards on upstream's SM86 emulator.
 on:
   push:
     branches: [main]
-    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'Makefile', 'buildusb-writeusb.sh', '.github/workflows/gpu.yml']
+    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'tests/exact/gpu/**', 'Makefile', 'buildusb-writeusb.sh', '.github/workflows/gpu.yml']
   pull_request:
-    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'Makefile', 'buildusb-writeusb.sh', '.github/workflows/gpu.yml']
+    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'tests/exact/gpu/**', 'Makefile', 'buildusb-writeusb.sh', '.github/workflows/gpu.yml']
   workflow_dispatch:
 
 concurrency:
@@ -86,13 +87,17 @@ jobs:
           done
 
   programs:
-    name: Graph programs (NASM source, read back whole)
+    name: Graph programs (NASM source, read back whole), sm86 exact kernels' hazard audit
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - name: Install nasm
+      - name: Install nasm and numpy
         run: |
           sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm
+          sudo apt-get install -y --no-install-recommends nasm python3-numpy
       - run: make test-gpu-programs
+      # The exact kernels on upstream's SM86 emulator: the static pass over the
+      # whole image, then the emulator tests' cases with every hazard collected
+      # (about two minutes)
+      - run: make test-exact-gpu-audit

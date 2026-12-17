@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""audit_exact.py -- the exact rows' kernels (gpu/bm/kernels/sm86/exact_*.inc)
+under upstream's SM86 emulator audit (00-engine/tools/sass-toolchain/
+sm86_emu.py, #507), the rules upstream's #508 fixed the dense kernels by:
+
+  static: every fixed-latency result (a MOV from c[0x0]: 6 cycles; IMAD.WIDE,
+    I2F, IDP4A: 5; other ALU: 4; INT_LAT if given) and every predicate (13
+    cycles to a guard or select) against its first reader on every path from
+    its producer (fall-through and branch targets), over the whole image
+  dynamic: test_xmath, test_xrows and test_xattn's cases, plus k_x_copy, run on
+    sm86_emu with every hazard collected (memory-op sources: a scoreboard wait,
+    no window), each case still checked byte for byte against the reference
+
+  audit_exact.py [--int-lat N] [--static-only]
+Exit status 1 on any hazard site or a failed case."""
+import argparse
+import os
+import sys
+
+import numpy as np
+
+import xtest
+import xemu
+
+sys.path.insert(0, os.path.join(xtest.ROOT, "00-engine", "tools", "sass-toolchain"))
+import sm86_emu as emu  # noqa: E402
+from sm86_macros import ctrl_fields  # noqa: E402
+
+SRC = ('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n'
+       '%include "exact_attn.inc"\n%include "exact_cv.inc"\n')
+MACROS = emu.MACRO_FILES + [os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm86", "exact_ext.inc"),
+                            os.path.join(emu.DENSE, "..", "qwen35-moe", "sass_qwen35_ext.inc")]
+MADE = []
+
+
+def kernels(src, defines=()):
+    code, syms = xemu.assemble(src, defines, extra_inc=[xtest.HERE + "/"])
+    k = emu.Kernels(code, syms, MACROS, collect=True)
+    MADE.append(k)
+    return k
+
+
+def static(k):
+    """[(pc, line)] of every fixed-latency register or predicate read sooner
+    than its producer's latency on some path."""
+    out = []
+    for pc in sorted(k.code):
+        ins = k.code[pc]
+        if ins.name in ("?", "S_END_KERNEL") or ins.name.startswith(emu.VAR_PREFIX) or "MMA" in ins.name:
+            continue
+        d, _, pd, _ = emu.Cta.regs_of(None, ins)
+        regs = set(emu.Cta.expand(d))
+        lat = emu.latency(ins.name)
+        jobs = [(r, lat, False) for r in regs]
+        if pd is not None and pd != 7:
+            jobs.append((pd, emu.LAT_PRED, True))
+        for r, need, is_p in jobs:
+            for (rpc, dist, how) in walk(k, pc, r, need, is_p):
+                out.append((rpc, "%s at %#x (%s %s): %s%d read %d cycles after %s at %#x %s(needs %d)" % (
+                    k.sym_of(rpc), rpc, k.code[rpc].name, k.code[rpc].args[1:-1], "P" if is_p else "R", r,
+                    dist, ins.name, pc, how, need)))
+    return out
+
+
+def static_ctrl(k):
+    """[(pc, line)]: a stall above 11 without the yield form, a 2- or
+    4-register operand off its alignment, a wait on a scoreboard the
+    instruction just before set with stall 1 (straight-line only)."""
+    out = []
+    for pc in sorted(k.code):
+        ins = k.code[pc]
+        if ins.name in ("?", "S_END_KERNEL"):
+            continue
+        stall, yld, wr, rd, wait = ctrl_fields(ins.ctrl)
+        msg = []
+        if stall > 11 and yld:
+            msg.append("stall %d without yield" % stall)
+        d, s, _, _ = emu.Cta.regs_of(None, ins)
+        for r, n in d + s:
+            if r is not None and not emu._rz(r) and n > 1 and r % n:
+                msg.append("R%d: a %d-register operand off its alignment" % (r, n))
+        prev = k.code.get(pc - 16)
+        if prev is not None and prev.name != "?" and wait:
+            pst, _, pwr, prd, _ = ctrl_fields(prev.ctrl)
+            for sb in (pwr, prd):
+                if sb != 7 and wait >> sb & 1 and max(pst, 1) < 2:
+                    msg.append("waits on scoreboard %d set 1 cycle before (%s at %#x)" % (sb, prev.name, pc - 16))
+        for m in msg:
+            out.append((pc, "%s at %#x (%s): %s" % (k.sym_of(pc), pc, ins.name, m)))
+    return out
+
+
+def walk(k, start, r, need, is_p):
+    """Readers of r (a register, or a predicate) within `need` cycles of the
+    instruction at start, on every path."""
+    found = []
+    seen = set()
+    todo = [(start + 16, ctrl_fields(k.code[start].ctrl)[0] or 1, "")]
+    if k.code[start].name == "S_BRA" or k.code[start].name == "S_EXIT":
+        return found
+    while todo:
+        pc, dist, how = todo.pop()
+        if dist >= need or (pc, dist) in seen:
+            continue
+        seen.add((pc, dist))
+        ins = k.code.get(pc)
+        if ins is None or ins.name in ("?", "S_END_KERNEL"):
+            continue
+        dsts, srcs, pd, ps = emu.Cta.regs_of(None, ins)
+        if is_p:
+            reads = (ins.pred & 7) == r or (ps is not None and (ps & 7) == r)
+        else:
+            reads = r in emu.Cta.expand(srcs)
+        if reads:
+            found.append((pc, dist, how))
+        stall = max(ctrl_fields(ins.ctrl)[0], 1)
+        if not is_p and r in emu.Cta.expand(dsts) and ins.pred == 7:
+            continue                    # overwritten in every lane
+        if ins.name == "S_EXIT" and ins.pred == 7:
+            continue
+        if ins.name == "S_BRA":
+            todo.append((ins.target, dist + stall, how + "via %#x " % pc))
+            if ins.pred == 7:
+                continue
+        todo.append((pc + 16, dist + stall, how))
+    return found
+
+
+def top(k, pc):
+    """The kernel (a top-level symbol) an image offset is in."""
+    memo = k.__dict__.setdefault("_top", {})
+    if pc not in memo:
+        best = None
+        for o, n in k.rsyms:
+            if o > pc:
+                break
+            if not n.startswith(".") and "." not in n:
+                best = n
+        memo[pc] = best
+    return memo[pc]
+
+
+def k_x_copy():
+    k = kernels(SRC)
+    ok = True
+    for n in (1, 255, 256, 700):
+        mem = xemu.Memory()
+        src = np.random.default_rng(n).standard_normal(n).astype(np.float32)
+        S, D = mem.put(src), mem.zeros(n * 4 + 64, 0xAB)
+        p = xemu.Params().q(0x160, D).q(0x168, S).d(0x170, n)
+        k.launch("k_x_copy", ((n + 255) // 256, 1, 1), 256, p.bytes(), mem)
+        got = mem.get(D, np.uint32, n + 16)
+        good = (got[:n] == src.view(np.uint32)).all() and (got[n:] == 0xABABABAB).all()
+        print("%s x_copy n=%d" % ("PASS" if good else "FAIL", n))
+        ok &= bool(good)
+    return ok
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--int-lat", type=int, help="latency of every integer-pipe result (sm86_emu.INT_LAT)")
+    ap.add_argument("--static-only", action="store_true")
+    a = ap.parse_args()
+    emu.MEM_READ_WINDOW = None
+    emu.INT_LAT = a.int_lat
+    ok = True
+
+    k = kernels(SRC)
+    # NASM's align pads the image with 0x90 bytes between kernels: not code
+    unknown = sorted(pc for pc in k.unknown if k.code[pc].word != int("90" * 16, 16))
+    if unknown:
+        print("FAIL %d instructions sm86_emu does not decode: %s" % (len(unknown), [hex(x) for x in unknown[:8]]))
+        ok = False
+    movs = [pc for pc, i in k.code.items() if i.name == "S_MOV_C0"]
+    st = static(k)
+    sc = static_ctrl(k)
+    for _, line in sorted(set(st + sc)):
+        print("STATIC", line)
+    print("static: %d instructions, %d MOVs from c[0x0], %d early reads, %d control/alignment faults"
+          % (len(k.code), len(movs), len(st), len(sc)))
+    ok &= not st and not sc
+    if a.static_only:
+        return 0 if ok else 1
+
+    # coverage: (kernel, offset in it) of every instruction run, whichever image
+    ran = set()
+    step = emu.Cta.exec
+
+    def exec_(self, w, ins, g, mask):
+        kn = top(self.k, ins.pc)
+        ran.add((kn, ins.pc - self.k.syms[kn]))
+        return step(self, w, ins, g, mask)
+    emu.Cta.exec = exec_
+    xtest.kernels = kernels
+    import test_xmath
+    import test_xrows
+    import test_xattn
+    for mod in (test_xmath, test_xrows, test_xattn):
+        sys.argv = [mod.__file__]
+        rc = mod.main()
+        ok &= rc == 0
+    ok &= k_x_copy()
+
+    hz, adv = {}, {}
+    for kk in MADE:
+        for (pc, _), line in kk.hazards.items():
+            hz[line] = pc
+        for (pc, _), line in kk.advisories.items():
+            adv[line] = pc
+    for line in sorted(adv):
+        print("advisory", line)
+    for line in sorted(hz):
+        print("HAZARD", line)
+    print("dynamic: %d hazard sites, %d advisories (memory-op sources: scoreboard wait; integer latency: %s)"
+          % (len(hz), len(adv), a.int_lat or "per op, MOV from c[0x0] 6"))
+    ok &= not hz
+    # the instructions of each kernel of the full image that no case ran
+    # (padding and S_END_KERNEL's tail aside)
+    for kn in sorted(n for n in k.syms if n.startswith("k_x_") and "." not in n):
+        pcs = [pc for pc in k.code if top(k, pc) == kn and k.code[pc].name not in ("?", "S_END_KERNEL")]
+        miss = [pc for pc in pcs if (kn, pc - k.syms[kn]) not in ran]
+        movs_miss = [pc for pc in miss if k.code[pc].name == "S_MOV_C0"]
+        print("coverage %-14s %4d of %4d instructions run; not run: %d (MOVs from c[0x0]: %d)"
+              % (kn, len(pcs) - len(miss), len(pcs), len(miss), len(movs_miss)))
+    print("audit_exact:", "ok" if ok else "FAIL")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

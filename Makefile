@@ -3478,6 +3478,19 @@ test-gpu-separation:
 # whole; sources with errors are refused (needs nasm, python3)
 test-gpu-programs:
 	sh gpu/bm/runtime/ops/tests/test_programs.sh
+# The sm86 exact kernels (gpu/bm/kernels/sm86/exact_*.inc) under upstream's
+# SM86 emulator audit, without a GPU: a static pass over the whole image
+# (every fixed-latency result and predicate against its first reader on every
+# path, a MOV from c[0x0] 6 cycles; stalls over 11 yield; operand alignment;
+# no wait on a scoreboard set the cycle before), then the emulator tests'
+# cases (test_xmath, test_xrows, test_xattn) with every hazard collected, each
+# still checked byte for byte. Fails on any hazard or failed case (needs nasm,
+# python3 with numpy, cc). EXACT_GPU_AUDIT_OPTS=--static-only: the static
+# pass alone (about a second).
+EXACT_GPU_AUDIT_OPTS ?=
+.PHONY: test-exact-gpu-audit
+test-exact-gpu-audit:
+	$(PYTHON) tests/exact/gpu/audit_exact.py $(EXACT_GPU_AUDIT_OPTS)
 # NVIDIA's GSP firmware for GPU images: downloaded from NVIDIA and checked
 # against pinned sums (NVIDIA_RUN= a local copy of the driver package).
 NVIDIA_RUN ?=

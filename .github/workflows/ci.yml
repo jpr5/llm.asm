@@ -141,11 +141,67 @@ jobs:
       - name: Install toolchain
         run: |
           sudo sh scripts/ci/apt-update.sh
-          sudo apt-get install -y --no-install-recommends nasm binutils file qemu-system-x86
+          sudo apt-get install -y --no-install-recommends nasm binutils file qemu-system-x86 ovmf mtools
       - name: make all
         run: make all
+      - name: Assemble UEFI loader (BOOTX64.EFI)
+        run: |
+          mkdir -p build/uefi
+          nasm -f bin -w+all -I02-baremetal-os/ -Ishared/ 02-baremetal-os/uefi_loader.asm -o build/uefi/BOOTX64.EFI
+          file build/uefi/BOOTX64.EFI
+          test -s build/uefi/BOOTX64.EFI
+      - name: Exercise UEFI cleanup across an OVMF firmware retry
+        run: python3 scripts/test_uefi_retry.py --timeout 45
       - name: make check-all
         run: make check-all
+      - name: UEFI loader under OVMF (Q8_0, Q4_0, Q4_K reach the prompt; bad Q4 headers and Q1 files refused)
+        run: |
+          python3 scripts/test_uefi_q4.py --loader build/uefi/BOOTX64.EFI --kernel build/os/asm-llm-os.elf64 \
+            --ovmf-code /usr/share/OVMF/OVMF_CODE_4M.fd --ovmf-vars /usr/share/OVMF/OVMF_VARS_4M.fd
+      - name: UEFI disk images written whole or not at all (mkuefi_img.py)
+        run: python3 scripts/test_mkuefi_img.py
+      - name: Compile isolated UEFI tp_run runtime self-test image
+        run: make os UEFI_TP_SELFTEST=1
+      - name: Boot UEFI tp_run self-test under OVMF (TCG SMP)
+        run: |
+          set -euo pipefail
+          model="$RUNNER_TEMP/tp-run-dummy.asmbin"
+          image="$RUNNER_TEMP/tp-run-uefi.img"
+          log="$RUNNER_TEMP/tp-run-uefi.log"
+          python3 - "$model" <<'PY'
+          import struct, sys
+          data = bytearray(128)
+          data[:4] = b"ASML"
+          struct.pack_into("<9I", data, 4, 1, 64, 128, 1, 4, 2, 16, 256, 128)
+          struct.pack_into("<f", data, 40, 1.0e-6)
+          struct.pack_into("<f", data, 44, 10000.0)
+          struct.pack_into("<Q", data, 104, len(data))
+          with open(sys.argv[1], "wb") as f:
+              f.write(data)
+          PY
+          mkdir -p build/uefi
+          nasm -f bin -w+all -I02-baremetal-os/ -Ishared/ \
+            02-baremetal-os/uefi_loader.asm -o build/uefi/BOOTX64.EFI
+          python3 scripts/mkuefi_img.py --loader build/uefi/BOOTX64.EFI \
+            --kernel build/os-tp-run-selftest/asm-llm-os.elf64 \
+            --model "$model" --out "$image"
+          ovmf_code="/usr/share/OVMF/OVMF_CODE_4M.fd"
+          ovmf_vars="/usr/share/OVMF/OVMF_VARS_4M.fd"
+          test -s "$ovmf_code" && test -s "$ovmf_vars"
+          cp "$ovmf_vars" "$RUNNER_TEMP/OVMF_VARS.fd"
+          set +e
+          timeout 90s qemu-system-x86_64 \
+            -machine q35 -accel tcg,thread=multi -cpu max -m 2G -smp 4 \
+            -drive if=pflash,format=raw,unit=0,file="$ovmf_code",readonly=on \
+            -drive if=pflash,format=raw,unit=1,file="$RUNNER_TEMP/OVMF_VARS.fd" \
+            -drive file="$image",format=raw,if=virtio \
+            -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
+            -display none -serial stdio -monitor none -no-reboot >"$log" 2>&1
+          rc=$?
+          set -e
+          cat "$log"
+          test "$rc" -eq 33
+          grep -Fq "TP_RUN UEFI self-test: PASS" "$log"
       - name: AVX1=1 and FAST_Q8=0 builds assemble; AVX1 has no AVX2, FMA or F16C (make isa-check)
         run: |
           make -j"$(nproc)" BUILD=build/avx1 AVX1=1 inference os isa-check build/avx1/test_math build/avx1/test_q4

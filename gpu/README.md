@@ -66,7 +66,10 @@ engine, which the image carries too. Nothing GPU is built without `--gpu`, and a
 without the GPU paths refuses it. `bm.sh image FAMILY
 GGUF OUT [LLM.CFG]` puts it on a GPT disk with `LLM.CFG`, the model as
 `MODEL.GGUF` and, for NVIDIA families, the firmware and licence
-(`firmware.sh install`). The layers, each behind one interface:
+(`firmware.sh install`). On a USB stick: `buildusb-writeusb.sh MODEL.gguf
+--target ga10x|ad10x` builds the `image.sh` disk and writes it to a USB drive
+with the writer's guards ([docs/USB.md](../docs/USB.md)); CI builds both
+families' sticks (`gpu.yml`, `usb`). The layers, each behind one interface:
 
 | layer | what | interface |
 |---|---|---|

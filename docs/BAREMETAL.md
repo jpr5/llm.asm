@@ -39,7 +39,8 @@ image on an NVMe disk and a virtio-net card (user networking, host port
 `BM_PORT` forwarded to the guest's 8080); the serial console is on stdio.
 The API is then on `127.0.0.1:BM_PORT`, path `/v1/chat/completions`.
 Platform objects are assembled once; `BM_ENGINE` picks the engine at link
-time.
+time. The same disk on a USB stick, written with the writer's guards:
+`./buildusb-writeusb.sh MODEL --target arm64` ([USB.md](USB.md)).
 
 The disk image is GPT with one FAT32 EFI system partition:
 

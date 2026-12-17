@@ -77,7 +77,8 @@ Needs `nasm`, x86-64 binutils (`ld`, `objcopy`; on an aarch64 host
     make test-ena-x86                        # ENA driver against a device model (no QEMU)
 
 The disk image is the ARM one (`aarch64/baremetal/mkimage.sh`, with
-`BOOT_NAME=BOOTX64.EFI`): `\EFI\BOOT\BOOTX64.EFI`, `\LLM.CFG`, the model file.
+`BOOT_NAME=BOOTX64.EFI`): `\EFI\BOOT\BOOTX64.EFI`, `\LLM.CFG`, the model file
+(on a USB stick: `./buildusb-writeusb.sh MODEL --target x86`, [USB.md](USB.md)).
 `LLM.CFG` is read by the same parser with the same keys
 ([BAREMETAL.md](BAREMETAL.md#llmcfg)); the ones that act so far are
 `mode`, `model`, `threads`, `ctx`, `name`, `prompt`, `max_tokens`, `engine`,

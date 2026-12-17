@@ -183,6 +183,34 @@ These use `.asmbin` v3 synthetic models, two of them with Q4_0 slots (flags2 EXT
 
 On every push and pull request, `.github/workflows/worker.yml` runs `test-worker-x86`, `test-q35-worker-x86` and `test-export` on an x86-64 runner and `test-worker-a64` and `test-q35-worker-a64` on an arm64 runner. `.github/workflows/models.yml` runs the model-family suites on generated files: `test-phi3`, `test-granite`, `test-gemma`, `test-gptoss`, `test-spm`, `test-pretok` and `test-cpu-line` on both runners (the ARM64 builds natively on arm64), `test-moe-a64` on arm64, `test-granite-cross` and `test-gptoss-cross` on x86-64, and `test-gemma-cross` nightly and by hand.
 
+## USB sticks
+
+What `buildusb-writeusb.sh` makes ([USB.md](USB.md)) and the UEFI loader of
+the bare-metal OS:
+
+| Test | Covers |
+|---|---|
+| `bash scripts/test_buildusb.sh` | the writer's refusals and write path against stand-in disks only (fake `lsblk`, `findmnt`, sysfs, `diskutil`; regular files as disks): on Linux an internal disk, a USB disk over 64 GB, a partition, a disk whose sysfs path is not on USB, a disk behind `/home`, one smaller than the image, a drive name that is a path, several USB disks and no name, a wrong confirmation (nothing written), a written stick (partitions unmounted, the image read back) and the only USB disk taken without a name; on macOS the internal disk, a partition, over 64 GB, Thunderbolt, a virtual disk, the external disk behind `/`'s APFS container, several disks, a wrong confirmation, the raw node written; no other stand-in disk touched |
+| `python3 scripts/test_uefi_q4.py --loader B --kernel K --ovmf-code C --ovmf-vars V` | the UEFI loader under OVMF: v2 Q8_0, v4 Q4_0 and Q4_K models reach the kernel's prompt; a partial QKV mask, a reserved mask bit, Q4 without fp16 scales and the Q1 flag (`HDR_FLAG_Q1`, upstream's Q1_0 files: no Q1 kernel here) refused before the model is read |
+| `python3 scripts/test_uefi_retry.py` | the loader frees the kernel's fixed range before it fails, so the firmware's next try fails the same way (needs an OVMF that tries a failed boot option again: edk2 2025.11, `ubuntu-latest`'s; 2024.02's goes to the shell after one try) |
+| `python3 scripts/test_mkuefi_img.py` | the UEFI disk is published whole or not at all (atomic replace, modes kept) |
+| `make os UEFI_TP_SELFTEST=1` and its OVMF boot (CI) | the thread pool's run callback on the kernel the loader starts |
+| `scripts/test_qemu_boot.py banner --uefi-disk IMG` | a stick image (the UEFI disk, or the hybrid ISO as `dd` writes it) booted under OVMF to the banner and the `asm-llm>` prompt; `gen` with an image built with the gen cmdline |
+| `sh scripts/test_usb_images.sh [x86] [arm64]` | the `x86` and `arm64` sticks, built with a synthetic model (`make synth-models`) and an `LLM.CFG` with a prompt, booted from NVMe under OVMF / AAVMF (TCG): the prompt answered (`[done status=0`), the machine powered off |
+
+CI runs the first five on every push and pull request (`build` job;
+`test_buildusb.sh` also in the macOS job), `test_usb_images.sh` (`usb` job),
+builds the `os` stick and its ISO for Qwen3-0.6B Q8_0 and boots both under
+OVMF with KVM (`smoke` job), and builds the two GPU sticks with a stand-in
+model and checks what is on them (`gpu.yml`, `usb` job).
+
+Seen under QEMU (TCG, 4 vCPUs, Qwen3-0.6B Q8_0), the images exactly as
+`--build-only` made them: the `os` UEFI disk and the ISO (as a disk under
+OVMF, and as a CD under SeaBIOS) to the banner and prompt, and the `os` disk
+with a baked prompt to a 4-token reply; the `x86` image under OVMF and the
+`arm64` image under AAVMF, each on virtio-net: DHCP, `/readyz` "ready" and a
+chat completion of 8 tokens. Not yet: a real machine booted from a real stick.
+
 ## Under emulation on x86-64
 
 The explicit A64 targets use `aarch64-linux-gnu-` binutils (`A64_PREFIX`) and run the binaries under `qemu-aarch64 -cpu max` (`A64_RUN`). Each test target records the x86 references it needs before comparing.

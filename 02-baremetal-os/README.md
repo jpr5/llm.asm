@@ -62,9 +62,13 @@ There is no dynamic section in this file.
 
 ## Running & Deploying
 
-The native loader built by `scripts/mkuefi.sh` can also boot Qwen3
-`.asmbin` v4 Q4_0 or Q4_K models with a kernel built for that quantization.
-Qwen3.5 v3 and Phase 1 packed Q1_0 models are not supported by this loader.
+Besides GRUB (Options A to C), the kernel has its own UEFI loader,
+`uefi_loader.asm` (`BOOTX64.EFI`), which reads the kernel and the model from a
+FAT32 EFI system partition and hands over a 64-bit memory map: no 4 GiB limit
+and no GRUB (Option D). It boots Qwen3 `.asmbin` v1 / v2 and v4 Q4_0 or Q4_K
+models with a kernel built for that quantization. Qwen3.5 v3 and Phase 1
+packed Q1_0 models are not supported by this loader (it refuses a header with
+the Q1 flag before reading the model).
 
 ### Option A: Instant QEMU KVM Boot (~85 ms)
 
@@ -153,6 +157,26 @@ qm terminal 250
 ```
 
 *(Note: `--cpu host` is required so the VM exposes AVX2 + FMA, and `--balloon 0` ensures 2 GiB of contiguous guest RAM for the 649 MiB model plus the KV-cache pool, which grows on demand.)*
+
+### Option D: USB stick (UEFI disk or the hybrid ISO)
+
+`buildusb-writeusb.sh` at the repository root builds the stick and writes it,
+with its guards: a whole USB disk of at most 64 GB, never an internal or
+system disk, and only after you type its name ([docs/USB.md](../docs/USB.md)).
+
+```bash
+./buildusb-writeusb.sh models/qwen3-0.6b-q8_0.asmbin --build-only           # build/usb/tie-os-qwen3-0.6b-q8_0.img: UEFI loader
+./buildusb-writeusb.sh models/qwen3-0.6b-q8_0.asmbin --build-only --iso     # build/usb/tie-os-qwen3-0.6b-q8_0.iso: GRUB, BIOS + UEFI
+./buildusb-writeusb.sh models/qwen3-0.6b-q8_0.asmbin sdb [--cmdline 'ctx=4096'] [--net]   # build and write /dev/sdb
+```
+
+The UEFI disk alone, without the script (needs `make os`, `nasm`; the image is
+at least 2 GiB):
+
+```bash
+bash scripts/mkuefi.sh models/qwen3-0.6b-q8_0.asmbin build/uefi/disk.img 'ctx=2048'
+RUN=1 RAM=2G SMP=4 bash scripts/mkuefi.sh models/qwen3-0.6b-q8_0.asmbin build/uefi/disk.img   # and boot it (OVMF)
+```
 
 ---
 

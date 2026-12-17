@@ -181,6 +181,7 @@ make inference                     # x86-64 host: x86 engine; aarch64 host: A64 
 ./build/asm-llm -m models/qwen3-0.6b-q8_0.asmbin -p "Hello" -n 64
 make server                        # -> build/server/server
 make test-a64-native GOLDEN=/path/to/golden-a64.tar.gz    # aarch64: every A64 suite
+./buildusb-writeusb.sh models/qwen3-0.6b-q8_0.asmbin sdb  # a bootable USB stick (docs/USB.md)
 ```
 
 The ARM engine needs ARMv8.2-A with dotprod and LSE atomics (Graviton2 or newer, Apple silicon under Linux); the x86 engine needs AVX2, FMA and F16C (upstream's `AVX1=1` build runs Q8_0 files on Sandy Bridge and Ivy Bridge: [docs/USAGE.md](docs/USAGE.md#x86-64-engine)). Modes, kernel selection, thread counts, CPU quotas, NUMA and worker mode: [docs/USAGE.md](docs/USAGE.md). Every test target, natively and under `qemu-aarch64`: [docs/TESTING.md](docs/TESTING.md).

@@ -880,6 +880,93 @@ What to take from llama.cpp, for fast mode (exact mode keeps its rows):
 3. llama.cpp's per-kernel times on the V710 (rocprofv3 on the bar's
    build) to place what is left, Q6_K's route among it.
 
+### llama.cpp's kernels on the V710, and what changed (sessions 19 and 20)
+
+Session 19 (one NV24 host, `rdna-run/s19`) ran TIE's trees through
+TIE's driver, then gave the VF to amdgpu + KFD (the instrument, VCN
+and JPEG masked) and ran llama.cpp 3f4c934 built there with ROCm 10.0
+for gfx1101, as the bar was: `llama-bench` and `rocprofv3 --kernel-trace`
+of pp512 (FA on). On that host llama.cpp's prompts were 3,341, 3,611
+and 1,859 tok/s (the bar's host: 3,252, 3,326, 1,763), decode 102.0,
+65.3, 62.3 (ROCm). The ROCm compiler's MMQ loops are the Homebrew
+compile's above: Q4_K the same 264 VALU and 16 WMMA a 32-block, 241
+VGPRs; Q8_0 134 VALU, 37 dual issues and 16 WMMA, 230 VGPRs. A 512-token
+prompt, kernel by kernel (llama.cpp: the trace's three prompts averaged;
+TIE: `TIE_PROF`'s chunk with the element rows below, its GEMMs from fork
+main's profile on the same host, the same kernels):
+
+| Qwen3-4B Q4_K_M | llama.cpp (ms) | TIE (ms) |
+|---|---|---|
+| Q4_K matrices | 103.3 (`mul_mat_q<Q4_K>`, 213 launches: q, k, v, gate, up apart) | 119.1 (`k_mm_q4kf`, 126: q\|k, gate\|up fused) |
+| Q6_K matrices | 18.4: dequantize to f16 2.5, activations to f16 2.2, hipBLAS's f16 GEMM 13.7 | 25.8 (`k_mm_q6kf`) |
+| attention | 7.7 (`flash_attn_ext_f16`) | 8.4 (`k_attn_f`) |
+| SwiGLU | 3.7 | 4.7 (with the down projection's quant) |
+| the norms (with RoPE in llama.cpp's) and quant | 2.9 + 1.2 + 2.8 (`quantize_mmq_q8_1`, 213 launches) | 2.0 + 1.3 |
+| RoPE and the KV store | in the norm; `set_rows` 0.5 | 1.6 |
+| residual adds | 1.8 (`k_bin_bcast`) | in the GEMMs |
+| the head (last row) | 1.0 | 1.0 |
+| kernels in all | 143 | about 165 |
+
+| | llama.cpp (ms) | TIE (ms) |
+|---|---|---|
+| Qwen3-4B Q8_0: Q8_0 matrices | 109.8 | 136.9 |
+| Qwen3-8B Q4_K_M: Q4_K matrices | 202.7 | 224.3 |
+| Qwen3-8B Q4_K_M: Q6_K matrices | 34.1: dequantize 5.8, convert 3.3, hipBLAS 25.0 | 51.1 |
+
+So the gap is the GEMMs and only the GEMMs: llama.cpp's MMQ, with more
+VALU issues than TIE's and the same WMMAs, does Q4_K in 10-13% less time
+and Q8_0 in 20% less, and its Q6_K route (dequantize, then hipBLAS's f16
+GEMM) beats TIE's int8 tile by 1.4-1.5x at 512 tokens, as
+`should_use_mmq`'s choice for RDNA3_0 says it would. Everything else in
+TIE's chunk is now shorter than llama.cpp's.
+
+What changed, and what was ruled out:
+
+- Fast mode's element steps in llama.cpp's forms (`k_elt_f.inc`:
+  `k_normf`, `k_swigluf`, `k_quantf`; FROW, both prompt and decode):
+  a Qwen3-4B Q4_K_M chunk's SwiGLU 11.4 to 4.7 ms, the norms 4.5 to 2.0,
+  quant 3.2 to 1.3 (Qwen3-8B: 14.1 to 7.6, 7.3 to 3.1, 3.2 to 1.1); a
+  decode step's norms 512 to 282 us (4B), 634 to 320 (8B). Kept.
+- The fast GEMMs' WMMAs a pair of tiles at a time (both first halves,
+  both second halves, then the element steps; the same bytes): Qwen3-4B's
+  Q4_K GEMMs 119.1 to 122.2 ms, Qwen3-8B's 224.3 to 225.5. The read-after-
+  WMMA stalls are not what separates TIE's GEMMs from llama.cpp's (four
+  workgroups a WGP hide them); not kept.
+- VMID 0's VRAM cached non-coherently in GL2 (`TIE_AMDVF_MTYPE=nc`, as KFD
+  maps VRAM for llama.cpp's queues; session 20): prompts 170.0 / 169.7 ms
+  (Qwen3-4B Q4_K_M, uc / nc), 162.5 / 162.8 (Q8_0), 308.5 / 309.0
+  (Qwen3-8B), decode the same: the aperture's caching is not it either.
+
+`lbench 512 128` (fast mode) on session 19's host, fork main 1c8da6cf
+against the element rows (two runs of fork main, one of the element
+rows; session 20's host for the element rows again):
+
+| model | prompt: main / element rows (s20) | decode: main / element rows (s20) | llama.cpp on that host, pp512 / tg128 (ROCm) | the bar |
+|---|---|---|---|---|
+| Qwen3-4B Q4_K_M | 2,941, 2,898 / 2,968 (3,012) tok/s | 102.1 / 104.5 (102.4) | 3,341 / 102.0 | 3,252 / 103.0 |
+| Qwen3-4B Q8_0 | 3,051, 3,047 / 3,240\* (3,150) | 73.2 / 74.7\* (73.7) | 3,611 / 65.3 | 3,326 / 71.4 |
+| Qwen3-8B Q4_K_M | 1,675, 1,655 / 1,691 (1,660) | 58.8 / 59.8 (58.9) | 1,859 / 62.3 | 1,763 / 63.2 |
+
+(\* the element rows with the pair order, the same bytes.) The runs move
+by 1-2% between runs and hosts; the profiles above are
+the per-kernel measure. Exact mode is untouched (the new rows are fast
+rows) and `TIE_EXACT=1` still gives the CPU engine's bytes on all three
+models with 5, 16 and 600 ids (session 19; these 16 ids give `06da22c5`,
+`40724f93`, `04aeb62e`, the 600 `027db1c2`, `78a0415e`, `df7b653c`).
+Fast mode's logits against the CPU engine's are as fork main's (600
+ids: max |d| 0.125 / 0.082 / 0.184 against 0.133 / 0.113 / 0.175; 16
+ids 0.40 / 0.48 / 0.53 against 0.51 / 0.37 / 0.45, the largest logit
+about 28); the top token the CPU's in every case.
+
+What is left, in order of size: the Q4_K and Q8_0 GEMMs (16 and 27 ms a
+Qwen3-4B chunk, 22 on Qwen3-8B) and Q6_K's route (7 and 17 ms). For
+Q6_K, llama.cpp's route needs an f16 GEMM at hipBLAS's rate (13.7 ms
+for Qwen3-4B's 18 down and v products, about 18 TMAC/s) and a dequantize
+launch; TIE has no f16 GEMM to put there yet. For the MMQ rate, the
+differences left in the table above are structural: A through LDS, one
+256-deep stage with four barriers, three workgroups a WGP, 4-byte loads;
+each is a rewrite of `k_mm_f.inc` to measure, not a switch.
+
 ## The engine
 
 `gpu/bm/engine.asm` loads the op runtime's blob and asks `ops_probe`

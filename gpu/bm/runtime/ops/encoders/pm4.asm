@@ -17,7 +17,7 @@
 ; (below), its kernel arguments at +256 (768 bytes; the pack's argument
 ; writers fill them). At enc_end the arguments are copied to a device pool
 ; of the same layout (CPU-visible VRAM) and the IB is written beside them
-; (an IB pool, 256 bytes a slot). Persistent graphs (decode) sit at the
+; (an IB pool, 384 bytes a slot). Persistent graphs (decode) sit at the
 ; start of the pools; one dynamic graph (a prefill chunk) after them.
 ;
 ; What it needs from the GPU driver: gpu/bm/amd/gpu_if.inc (fam_alloc,
@@ -25,8 +25,15 @@
 ; value reaching a target), the same table the NVIDIA encoder uses.
 ; Interface (runtime/ops/README.md): enc_init, enc_upload_code,
 ; enc_kernel_va, enc_reset, enc_begin, enc_slot, ops_qmd, ops_qmd_x,
-; enc_end, enc_run, enc_submit, enc_maybe_split, enc_flush. TIE_PROF is
-; not implemented here (enc_prof_buf stays 0).
+; enc_end, enc_run, enc_submit, enc_maybe_split, enc_flush.
+;
+; Profiling (a host that sets enc_prof_buf before enc_init; tieops
+; TIE_PROF=PATH): every launch is followed by a CS partial flush and an
+; end-of-pipe RELEASE_MEM of the GPU's timestamp (the 100 MHz reference
+; clock) to its slot's stamp, and each IB's prologue stamps the moment its
+; first launch may start; after enc_run's wait a record per launch goes to
+; the host's buffer, as qmd3.asm's (scripts/gpu/prof.py reads them). With
+; enc_prof_buf 0 none of this is emitted: the IBs are the same bytes.
 ; ============================================================================
 bits 64
 default rel
@@ -36,7 +43,7 @@ default rel
 %define SLOT_BYTES      1024
 %define MAX_SLOTS       6144
 %define DYN_SLOT0       3072
-%define IB_SLOT         256             ; IB bytes a slot (a launch needs 140)
+%define IB_SLOT         384             ; IB bytes a slot (a launch needs 140, 180 profiled)
 %define ALLOC_SYS       (1 | 2 | 8)     ; coherent system memory, CPU-visible
 %define ALLOC_BARVRAM   (2 | 8 | 16)    ; CPU-visible VRAM (write-combined)
 
@@ -88,6 +95,15 @@ default rel
 %define REL_DW1         ((1 << 22) | (1 << 21) | (1 << 13) | (1 << 12) | (3 << 25) | 0x14 | (5 << 8))
 %define REL_DW2         (2 << 29)
 %define INITIATOR       ((1 << 0) | (1 << 2) | (1 << 15))   ; CS_EN, FORCE_START_AT_000, CS_W32_EN
+; profiling: RELEASE_MEM of BOTTOM_OF_PIPE_TS (0x28, index 5), no cache
+; action, DATA_SEL 3 (the 64-bit GPU timestamp)
+%define TS_DW1          (0x28 | (5 << 8))
+%define TS_DW2          (3 << 29)
+; the host's buffer: per slot u32 kernel CPU address, u32 op, then the
+; records (PROF_REC bytes: u32 kernel, u16 op, u8 graph (kind | dynamic <<
+; 1), u8 1 at a segment's first launch, u32 ns, u32 graph run)
+%define PROF_META       (MAX_SLOTS * 8)
+%define PROF_REC        16
 
 ; graph record (the runtime owns it: 64 bytes)
 %define GRA_KIND        0
@@ -139,6 +155,15 @@ enc_init:
     mov [rel g_ibpool],rax
     mov dword [rel g_next],0
     mov qword [rel g_seq],0
+    cmp qword [rel enc_prof_buf],0
+    je .noprof
+    mov edi,MAX_SLOTS * 16              ; end stamps, then segment start stamps
+    mov esi,ALLOC_SYS
+    call fam_alloc
+    test rax,rax
+    jz .fail
+    mov [rel g_stamps],rax
+.noprof:
     xor eax,eax
     pop rbx
     ret
@@ -330,6 +355,18 @@ ops_qmd_x:
     mov eax,[r12+KD_RSRC3]
     mov [rbx+LR_RSRC3],eax
     mov dword [rbx+LR_FLAGS],0
+    cmp qword [rel g_stamps],0
+    je .ok
+    ; profiling: the slot's kernel and op for its record
+    mov rcx,rbx
+    lea rdx,[rel g_host]
+    sub rcx,rdx
+    shr rcx,10                          ; slot
+    mov rdx,[rel enc_prof_buf]
+    mov [rdx+rcx*8],r12d
+    mov eax,[rel enc_row_op]
+    mov [rdx+rcx*8+4],eax
+.ok:
     xor eax,eax
     jmp .r
 .bad:
@@ -399,6 +436,14 @@ enc_end:
     PUT PKT3(OP_SET_SH_REG, 1)
     PUT SH(R_RESLIMITS)
     PUT 0
+    cmp qword [rel g_stamps],0
+    je .noseg
+    ; profiling: the moment the first launch may start
+    mov eax,r12d
+    lea rax,[rax*8+MAX_SLOTS*8]
+    add rax,[rel g_stamps]
+    call put_ts
+.noseg:
     ; the launches
     mov r13d,[rbx+GRA_N]
     mov eax,r12d
@@ -464,6 +509,16 @@ enc_end:
     mov eax,[r14+LR_GZ]
     PUT eax
     PUT INITIATOR
+    cmp qword [rel g_stamps],0
+    je .nots
+    ; profiling: the launch's end
+    PUT PKT3(OP_EVENT_WRITE, 0)
+    PUT CS_PARTIAL_FLUSH
+    lea eax,[r12+rcx]
+    shl rax,3
+    add rax,[rel g_stamps]
+    call put_ts
+.nots:
     inc ecx
     add r14,SLOT_BYTES
     cmp ecx,r13d
@@ -541,11 +596,38 @@ stream:
     sfence
     ret
 
+; put_ts(rax = device address, r11 = IB): a RELEASE_MEM of the GPU's
+; timestamp to the address once what came before is done
+put_ts:
+    PUT PKT3(OP_RELEASE_MEM, 6)
+    PUT TS_DW1
+    PUT TS_DW2
+    PUT eax
+    shr rax,32
+    PUT eax
+    PUT 0
+    PUT 0
+    PUT 0
+    ret
+
 ; enc_submit(rdi = graph): its fence value patched, its IB to the queue.
 ; Does not wait.
 enc_submit:
     cmp dword [rdi+GRA_N],0
     je .r
+    mov rsi,[rel g_stamps]
+    test rsi,rsi
+    jz .np
+    ; profiling: the segment's stamps cleared (prof_collect waits for its last)
+    push rdi
+    mov eax,[rdi+GRA_SLOT0]
+    mov ecx,[rdi+GRA_N]
+    lea rdi,[rsi+rax*8]
+    xor eax,eax
+    rep stosq
+    sfence
+    pop rdi
+.np:
     inc qword [rel g_seq]
     mov rax,[rdi+GRA_TAIL]
     mov rcx,[rel g_seq]
@@ -559,10 +641,119 @@ enc_submit:
 ; enc_run(rdi = graph) -> eax 1 done | 0 timeout: submit, then wait for its
 ; fence (and so for every segment before it)
 enc_run:
+    cmp qword [rel g_stamps],0
+    jne .prof
     call enc_submit
     mov rdi,[rel g_ctrl]
     mov rsi,[rel g_seq]
     jmp fam_wait
+.prof:
+    push rbx
+    push r12
+    sub rsp,8
+    mov rbx,rdi
+    call enc_submit
+    mov rdi,[rel g_ctrl]
+    mov rsi,[rel g_seq]
+    call fam_wait
+    mov r12d,eax
+    mov rdi,rbx
+    call prof_collect
+    mov eax,r12d
+    add rsp,8
+    pop r12
+    pop rbx
+    ret
+
+; prof_collect(rdi = graph): a record per launch of its last run to the
+; host's buffer (as long as it has room); a launch's time runs from the
+; end of the launch before it in its segment (or the segment's start) to
+; its end, in ns (the stamps count the 100 MHz reference clock)
+prof_collect:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    push rbp
+    mov rbx,rdi
+    mov eax,[rbx+GRA_N]
+    test eax,eax
+    jz .r
+    mov r12d,[rbx+GRA_SLOT0]            ; the last segment's first slot
+    lea r13d,[r12+rax]                  ; end
+    mov r14d,r12d                       ; the graph's first slot
+    cmp dword [rbx+GRA_DYN],0
+    je .first
+    cmp dword [rbx+GRA_CONT],0
+    je .first
+    mov r14d,DYN_SLOT0
+.first:
+    mov r15,[rel g_stamps]
+    lea eax,[r13-1]
+    mov ecx,1 << 24
+.spin:
+    cmp qword [r15+rax*8],0
+    jne .go
+    pause
+    dec ecx
+    jnz .spin
+.go:
+    mov ebp,[rbx+GRA_KIND]
+    mov eax,[rbx+GRA_DYN]
+    and eax,1
+    shl eax,1
+    or ebp,eax                          ; graph byte
+    mov r8,[rel enc_prof_buf]
+    mov r9d,r14d                        ; slot
+.l: cmp r9d,r13d
+    jae .done
+    mov rax,[rel enc_prof_n]
+    cmp rax,[rel enc_prof_cap]
+    jae .done
+    shl rax,4
+    lea r10,[r8+rax+PROF_META]          ; the record
+    mov r11,[r15+r9*8]                  ; end
+    xor edx,edx
+    cmp r9d,r14d
+    je .seg
+    cmp r9d,r12d
+    je .seg
+    mov rcx,[r15+r9*8-8]                ; the launch before it ended
+    jmp .dur
+.seg:
+    mov rcx,[r15+r9*8+MAX_SLOTS*8]
+    mov edx,1
+.dur:
+    sub r11,rcx
+    jae .pos
+    xor r11d,r11d
+.pos:
+    imul r11,r11,10                     ; ns
+    mov ecx,0xffffffff
+    cmp r11,rcx
+    cmova r11,rcx
+    mov eax,[r8+r9*8]
+    mov [r10],eax
+    mov eax,[r8+r9*8+4]
+    mov [r10+4],ax
+    mov [r10+6],bpl
+    mov [r10+7],dl
+    mov [r10+8],r11d
+    mov eax,[rel g_prof_run]
+    mov [r10+12],eax
+    inc qword [rel enc_prof_n]
+    inc r9d
+    jmp .l
+.done:
+    inc dword [rel g_prof_run]
+.r: pop rbp
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
 
 ; enc_maybe_split(): a dynamic graph holding enc_split_at launches (and not
 ; split yet) goes to the GPU as a segment of its own; recording goes on into
@@ -639,9 +830,11 @@ enc_row_op:     dd 0
 
 section .bss
 alignb 8
-enc_prof_buf:   resq 1                  ; (no profiling in this encoder)
-enc_prof_cap:   resq 1
-enc_prof_n:     resq 1
+enc_prof_buf:   resq 1                  ; the host's profile buffer (0: no profiling)
+enc_prof_cap:   resq 1                  ; its records
+enc_prof_n:     resq 1                  ; records written
+g_stamps:       resq 1                  ; the stamps (device; 0: no profiling)
+g_prof_run:     resd 1
 alignb 64
 g_host:         resb MAX_SLOTS * SLOT_BYTES
 alignb 64

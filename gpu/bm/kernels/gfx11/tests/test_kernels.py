@@ -18,6 +18,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kcase  # noqa: E402
 import ref  # noqa: E402
+import fp  # noqa: E402
 
 sys.path.insert(0, os.path.join(ref.TOP, "scripts"))
 import gguf_to_asmbin as g2a  # noqa: E402
@@ -246,7 +247,7 @@ def mv_q6k():
 
 
 # ---------------------------------------------------------------- GEMMs
-def mm_case(name, kd, rows, dev, M, K, X, add, refwt, stride, lds=16384):
+def mm_case(name, kd, rows, dev, M, K, X, add, refwt, stride, lds=16384, tile=32):
     """a prompt GEMM case: X [B, K] activations, the output [B, ldy]"""
     B = X.shape[0]
     ldb = (B + 31) & ~31
@@ -264,7 +265,7 @@ def mm_case(name, kd, rows, dev, M, K, X, add, refwt, stride, lds=16384):
         want[b, :M] = (old[b, :M] + y).astype(np.float32) if add else y
     W = np.zeros((M, stride), dtype=np.uint8)
     W[:, :dev.shape[1]] = dev
-    c = kcase.Case(name, kd, ((B + 31) // 32, M // 32, 1), 128, lds)
+    c = kcase.Case(name, kd, ((B + tile - 1) // tile, M // tile, 1), 128, lds)
     c.buf("out", old if add else None, nbytes=old.nbytes, expect=want).buf("W", W).buf("q8", Q)
     c.buf("xs", XS).buf("xsum", XSUM)
     for n in ("out", "W", "q8", "xs", "xsum"):
@@ -286,6 +287,7 @@ def mm_q80():
 
 
 
+
 @test
 def mm_q4k():
     cases = []
@@ -296,6 +298,133 @@ def mm_q4k():
         dev = q4k_dev(b)
         cases.append(mm_case("mm_q4k_%dx%dx%d%s" % (B, M, K, "_add" if add else ""), "k_mm_q4k_kd", q4k_ref(b), dev,
                              M, K, X, add, ref.REF_Q4_K, (dev.shape[1] + 255) & ~255, 32768))
+    return cases
+
+
+def mmf_case(name, kd, dev, M, K, X, add, stride, rowfn, lds=28672):
+    """a fast GEMM case (k_mm_f.inc: 64 x 128 tiles): the expected bytes
+    from fast_dot's steps, not the contract's. rowfn(j) -> (codes [M, 32]
+    int, S_row [M] f32, md [M] f32 or None) of 32-block j"""
+    B = X.shape[0]
+    ldb = (B + 31) & ~31
+    ldy = M + 8
+    Q = np.zeros((B, K), dtype=np.int8)
+    XS = np.zeros((K // 32, ldb), dtype=np.float32)
+    XSUM = np.zeros((K // 32, ldb), dtype=np.float32)
+    for b in range(B):
+        Q[b], XS[:, b], XSUM[:, b] = ref.quant_q8(X[b])
+    old = np.zeros((B, ldy), dtype=np.float32)
+    old[:, :M] = (np.arange(B * M).reshape(B, M) % 7 - 3).astype(np.float32)
+    acc = np.zeros((B, M), dtype=np.float32)
+    for j in range(K // 32):
+        codes, sd, md = rowfn(j)
+        q = Q[:, 32 * j:32 * j + 32].astype(np.int64)
+        if isinstance(md, tuple):           # Q6_K: (sc_2j, sc_2j+1), md None
+            c = codes.astype(np.int64)
+            T = (q[:, :16] @ c[:, :16].T) * md[0][None, :] + (q[:, 16:] @ c[:, 16:].T) * md[1][None, :]
+            md = None
+        else:
+            T = q @ codes.astype(np.int64).T
+        S = (XS[j, :B][:, None] * sd[None, :]).astype(np.float32)
+        acc = fp.fma32(T.astype(np.float32), S, acc)
+        if md is not None:
+            acc = fp.fma32(np.broadcast_to(md[None, :], (B, M)), -XSUM[j, :B][:, None], acc)
+    want = old.copy() if add else np.zeros_like(old)
+    want[:, :M] = (old[:, :M] + acc).astype(np.float32) if add else acc
+    W = np.zeros((M, stride), dtype=np.uint8)
+    W[:, :dev.shape[1]] = dev
+    c = kcase.Case(name, kd, ((B + 127) // 128, M // 64, 1), 128, lds)
+    c.buf("out", old if add else None, nbytes=old.nbytes, expect=want).buf("W", W).buf("q8", Q)
+    c.buf("xs", XS).buf("xsum", XSUM)
+    for n in ("out", "W", "q8", "xs", "xsum"):
+        c.arg("buf", n)
+    c.arg("u32", M).arg("u32", K).arg("u32", stride).arg("u32", add).arg("u32", ldb).arg("u32", ldy).arg("u32", B)
+    return c
+
+
+def mmf_acts(r, B, K):
+    """act_values with a large value in place of the 3e38 (fast mode's
+    single chain would meet inf - inf there, whose NaN bits the ISA does
+    not fix)"""
+    X = np.stack([act_values(r, K) for _ in range(B)])
+    X[:, 100] = (r.standard_normal(B) * 1e3).astype(np.float32)
+    return X
+
+
+MMF_CASES = [(128, 64, 256, 0), (40, 128, 768, 1), (7, 64, 2560, 0), (200, 64, 512, 1)]
+
+
+@test
+def mm_q80f():
+    cases = []
+    for seed, (B, M, K, add) in enumerate(MMF_CASES):
+        r = rng(1400 + seed)
+        rows = q8_rows(r, M, K)
+        X = mmf_acts(r, B, K)
+        codes = rows[:, :K].view(np.int8)
+        ws = rows[:, K:].copy().view(np.float16).astype(np.float32)
+
+        def rowfn(j, codes=codes, ws=ws):
+            return codes[:, 32 * j:32 * j + 32], ws[:, j], None
+        cases.append(mmf_case("mm_q80f_%dx%dx%d%s" % (B, M, K, "_add" if add else ""), "k_mm_q80f_kd", rows,
+                              M, K, X, add, (rows.shape[1] + 255) & ~255, rowfn))
+    return cases
+
+
+@test
+def mm_q4kf():
+    cases = []
+    for seed, (B, M, K, add) in enumerate(MMF_CASES):
+        r = rng(1500 + seed)
+        b = q4k_blocks(r, M, K)
+        X = mmf_acts(r, B, K)
+        dev = q4k_dev(b)
+        nsb = K // 256
+        d = b[:, :, 0:2].copy().view(np.float16).reshape(M, nsb).astype(np.float32)
+        dmin = b[:, :, 2:4].copy().view(np.float16).reshape(M, nsb).astype(np.float32)
+        s12 = b[:, :, 4:16].astype(np.uint32)
+        sc = np.empty((M, nsb, 8), dtype=np.uint32)
+        mn = np.empty_like(sc)
+        sc[..., :4] = s12[..., 0:4] & 63
+        mn[..., :4] = s12[..., 4:8] & 63
+        sc[..., 4:] = (s12[..., 8:12] & 15) | ((s12[..., 0:4] >> 6) << 4)
+        mn[..., 4:] = (s12[..., 8:12] >> 4) | ((s12[..., 4:8] >> 6) << 4)
+        sd = (sc.astype(np.float32) * d[:, :, None]).astype(np.float32).reshape(M, nsb * 8)
+        md = (mn.astype(np.float32) * dmin[:, :, None]).astype(np.float32).reshape(M, nsb * 8)
+        qs = b[:, :, 16:].reshape(M, nsb, 4, 32)
+        codes = np.stack([qs & 15, qs >> 4], axis=3).reshape(M, K)
+
+        def rowfn(j, codes=codes, sd=sd, md=md):
+            return codes[:, 32 * j:32 * j + 32], sd[:, j], md[:, j]
+        cases.append(mmf_case("mm_q4kf_%dx%dx%d%s" % (B, M, K, "_add" if add else ""), "k_mm_q4kf_kd", dev,
+                              M, K, X, add, (dev.shape[1] + 255) & ~255, rowfn))
+    return cases
+
+
+@test
+def mm_q6kf():
+    cases = []
+    for seed, (B, M, K, add) in enumerate(MMF_CASES):
+        r = rng(1600 + seed)
+        b = q6k_blocks(r, M, K)
+        X = mmf_acts(r, B, K)
+        dev = q6k_dev(b)
+        nsb = K // 256
+        ql = b[:, :, 0:128].astype(np.int64).reshape(M, nsb, 2, 64)
+        qh = b[:, :, 128:192].astype(np.int64).reshape(M, nsb, 2, 32)
+        sc = b[:, :, 192:208].copy().view(np.int8).astype(np.int64).reshape(M, nsb * 16)
+        d = b[:, :, 208:210].copy().view(np.float16).reshape(M, nsb).astype(np.float32)
+        q = np.empty((M, nsb, 2, 4, 32), dtype=np.int64)
+        q[..., 0, :] = (ql[..., :32] & 15) | (((qh >> 0) & 3) << 4)
+        q[..., 1, :] = (ql[..., 32:] & 15) | (((qh >> 2) & 3) << 4)
+        q[..., 2, :] = (ql[..., :32] >> 4) | (((qh >> 4) & 3) << 4)
+        q[..., 3, :] = (ql[..., 32:] >> 4) | (((qh >> 6) & 3) << 4)
+        codes = (q - 32).reshape(M, K)
+
+        def rowfn(j, codes=codes, sc=sc, d=d):
+            return codes[:, 32 * j:32 * j + 32], d[:, j // 8], (sc[:, 2 * j], sc[:, 2 * j + 1])
+        cases.append(mmf_case("mm_q6kf_%dx%dx%d%s" % (B, M, K, "_add" if add else ""), "k_mm_q6kf_kd", dev,
+                              M, K, X, add, (dev.shape[1] + 255) & ~255, rowfn, 30720))
     return cases
 
 

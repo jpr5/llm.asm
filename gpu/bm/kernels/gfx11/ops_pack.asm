@@ -85,8 +85,13 @@ GROW OP_EMBED,  WT_Q6_K, LP, ANY, Q3, 0, FMT_F32, PC_ANY, p_k256, 0, k_embed_kd,
 GROW OP_NORM,   WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32, PC_ANY, p_norm, 0, k_norm_kd, 0, 0, 256, 1, a_norm, 0, 0, 0
 GROW OP_NORM,   WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_norm, 0, k_norm_kd, 0, 0, 256, 1, a_norm_q, 0, 0, 0
 GROW OP_QUANT,  WT_NONE, LA, ANY, Q3, FMT_F32, FMT_Q8E, PC_ANY, p_k32, 0, k_quant_kd, 0, 0, 256, 1, a_quant, 0, 0, 0
-; the matrix products: a chunk's rows by WMMA (32 x 32 tiles), then one
-; token's or a few tokens' rows (grid y: the token)
+; the matrix products: fast mode's chunks of 64 tokens or more by WMMA on
+; 64 x 128 tiles (llama.cpp's MMQ split, not exact mode's steps), a
+; chunk's rows by WMMA (32 x 32 tiles), then one token's or a few
+; tokens' rows (grid y: the token)
+FROW OP_MATMUL, WT_Q4_K, LP, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mmf, 0, k_mm_q4kf_kd, 0, 28672, 128, 1, a_mmf, 0, 0, 0
+FROW OP_MATMUL, WT_Q8_0, LP, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mmf, 0, k_mm_q80f_kd, 0, 28672, 128, 1, a_mmf, 0, 0, 0
+FROW OP_MATMUL, WT_Q6_K, LP, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mmf, 0, k_mm_q6kf_kd, 0, 30720, 128, 1, a_mmf, 0, 0, 0
 GROW OP_MATMUL, WT_Q4_K, LP, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mm256, 0, k_mm_q4k_kd, 0, 32768, 128, 1, a_mm, 0, 0, 0
 GROW OP_MATMUL, WT_Q8_0, LP, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mm128, 0, k_mm_q80_kd, 0, 16384, 128, 1, a_mm, 0, 0, 0
 GROW OP_MATMUL, WT_Q8_0, LQ8, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mm128, 0, k_mm_q80_kd, 0, 16384, 128, 1, a_mm, 0, 0, 0
@@ -324,6 +329,19 @@ a_mm:
     shr eax,5
     mov r8d,[rsi+OPA_M]
     shr r8d,5
+    GRID eax,r8d,1
+    ret
+
+; fast mode's 64 x 128 GEMMs (k_mm_*f): a_mm's arguments, a workgroup per
+; 64 rows x 128 tokens, the token tiles first (x)
+a_mmf:
+    call a_mv
+    mov eax,[rsi+OPA_ROWS]
+    mov [rdi+64],eax
+    add eax,127
+    shr eax,7
+    mov r8d,[rsi+OPA_M]
+    shr r8d,6
     GRID eax,r8d,1
     ret
 
@@ -647,6 +665,20 @@ p_mm256:
     P_MM 256
 p_mm128:
     P_MM 128
+; fast mode's 64 x 128 GEMMs: 64-row tiles, K in super-blocks, a chunk
+; of at least MMF_MIN_ROWS tokens (fewer leave most of a 128-token tile idle)
+%define MMF_MIN_ROWS 64
+p_mmf:
+    xor eax,eax
+    cmp dword [rdi+OPA_M1],0
+    jne .r
+    test dword [rdi+OPA_M],63
+    jnz .r
+    cmp dword [rdi+OPA_ROWS],MMF_MIN_ROWS
+    jb .r
+    test dword [rdi+OPA_K],255
+    setz al
+.r: ret
 p_glu:
     xor eax,eax
     test dword [rdi+OPA_M],31

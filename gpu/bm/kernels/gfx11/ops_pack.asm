@@ -95,7 +95,16 @@ GROW OP_QUANT,  WT_NONE, LA, ANY, Q3, FMT_F32, FMT_Q8E, PC_ANY, p_k32, 0, k_quan
 ; the matrix products: fast mode's chunks of 64 tokens or more by WMMA on
 ; 64 x 128 tiles (llama.cpp's MMQ split, not exact mode's steps), a
 ; chunk's rows by WMMA (32 x 32 tiles), then one token's or a few
-; tokens' rows (grid y: the token)
+; tokens' rows (grid y: the token). k_mm_q4kl / k_mm_q80l: the same tile
+; and arithmetic in llama.cpp's MMQ structure (k_mm_l.inc: the weight rows
+; through LDS, one 256-deep stage, 4-byte loads, three workgroups a WGP)
+%ifndef MML_ROWS
+%define MML_ROWS 1
+%endif
+%if MML_ROWS
+FROW OP_MATMUL, WT_Q4_K, LP, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mmf, 0, k_mm_q4kl_kd, 0, 41984, 128, 1, a_mmf, 0, 0, 0
+FROW OP_MATMUL, WT_Q8_0, LP, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mmf, 0, k_mm_q80l_kd, 0, 37888, 128, 1, a_mmf, 0, 0, 0
+%endif
 FROW OP_MATMUL, WT_Q4_K, LP, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mmf, 0, k_mm_q4kf_kd, 0, 28672, 128, 1, a_mmf, 0, 0, 0
 FROW OP_MATMUL, WT_Q8_0, LP, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mmf, 0, k_mm_q80f_kd, 0, 28672, 128, 1, a_mmf, 0, 0, 0
 FROW OP_MATMUL, WT_Q6_K, LP, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mmf, 0, k_mm_q6kf_kd, 0, 30720, 128, 1, a_mmf, 0, 0, 0

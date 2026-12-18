@@ -489,7 +489,7 @@ MMF_CASES = [(128, 64, 256, 0), (40, 128, 768, 1), (7, 64, 2560, 0), (200, 64, 5
 
 
 @test
-def mm_q80f():
+def mm_q80f(kd="k_mm_q80f_kd", tag="q80f", lds=32768):
     cases = []
     for seed, (B, M, K, add) in enumerate(MMF_CASES):
         r = rng(1400 + seed)
@@ -500,13 +500,26 @@ def mm_q80f():
 
         def rowfn(j, codes=codes, ws=ws):
             return codes[:, 32 * j:32 * j + 32], ws[:, j], None
-        cases.append(mmf_case("mm_q80f_%dx%dx%d%s" % (B, M, K, "_add" if add else ""), "k_mm_q80f_kd", rows,
-                              M, K, X, add, (rows.shape[1] + 255) & ~255, rowfn))
+        cases.append(mmf_case("mm_%s_%dx%dx%d%s" % (tag, B, M, K, "_add" if add else ""), kd, rows,
+                              M, K, X, add, (rows.shape[1] + 255) & ~255, rowfn, lds))
     return cases
 
 
 @test
-def mm_q4kf():
+def mm_q80l():
+    """k_mm_q80l (k_mm_l.inc, llama.cpp's MMQ structure): k_mm_q80f's
+    arithmetic in its order, so its bytes"""
+    return mm_q80f("k_mm_q80l_kd", "q80l", 37888)
+
+
+@test
+def mm_q4kl():
+    """k_mm_q4kl: k_mm_q4kf's bytes (as mm_q80l)"""
+    return mm_q4kf("k_mm_q4kl_kd", "q4kl", 41984)
+
+
+@test
+def mm_q4kf(kd="k_mm_q4kf_kd", tag="q4kf", lds=32768):
     cases = []
     for seed, (B, M, K, add) in enumerate(MMF_CASES):
         r = rng(1500 + seed)
@@ -530,8 +543,8 @@ def mm_q4kf():
 
         def rowfn(j, codes=codes, sd=sd, md=md):
             return codes[:, 32 * j:32 * j + 32], sd[:, j], md[:, j]
-        cases.append(mmf_case("mm_q4kf_%dx%dx%d%s" % (B, M, K, "_add" if add else ""), "k_mm_q4kf_kd", dev,
-                              M, K, X, add, (dev.shape[1] + 255) & ~255, rowfn))
+        cases.append(mmf_case("mm_%s_%dx%dx%d%s" % (tag, B, M, K, "_add" if add else ""), kd, dev,
+                              M, K, X, add, (dev.shape[1] + 255) & ~255, rowfn, lds))
     return cases
 
 

@@ -2508,7 +2508,7 @@ baremetal-image-a64: $(BM_EFI)
 
 # Serial console on stdio, HTTP on 127.0.0.1:$(BM_PORT). Ctrl-A X leaves QEMU.
 baremetal-run-a64: baremetal-image-a64
-	$(BM_QEMU) -M virt -cpu max -smp $(BM_SMP) -m $(BM_RAM) -bios $(BM_FW) \
+	$(BM_QEMU) -M virt -cpu neoverse-n2 -smp $(BM_SMP) -m $(BM_RAM) -bios $(BM_FW) \
 		-drive if=none,file=$(BM_BUILD)/$(BM_TAG)/disk.img,format=raw,id=d0 \
 		-device nvme,drive=d0,serial=bm0,bootindex=0 \
 		-netdev user,id=n0,hostfwd=tcp:127.0.0.1:$(BM_PORT)-:8080 -device virtio-net-pci,netdev=n0 \

@@ -96,7 +96,7 @@ class Machine:
     """One QEMU boot of a disk image built from (efi, cfg text, model)."""
 
     def __init__(self, args, cfg, smp, model=None, machine="virt", net_port=None, timeout=180,
-                 pci_serial=False, qmp=False, netdev=None, reboot=False, cpu="max", tcp_peer_conns=32,
+                 pci_serial=False, qmp=False, netdev=None, reboot=False, cpu=None, tcp_peer_conns=32,
                  crc=None):
         self.dir = tempfile.mkdtemp(prefix="bm-")
         # QEMU's user network shows every client as 10.0.2.2, and the rigs open
@@ -109,6 +109,8 @@ class Machine:
             f.write(cfg)
         self.img = os.path.join(self.dir, "disk.img")
         x86 = getattr(args, "arch", "a64") == "x86"
+        if cpu is None:     # aarch64: a fixed model (-cpu max with AAVMF hangs under TCG on Ubuntu 26.04)
+            cpu = "max" if x86 else "neoverse-n2"
         if VVFAT:
             vol = os.path.join(self.dir, "vol")
             os.makedirs(os.path.join(vol, "EFI", "BOOT"))

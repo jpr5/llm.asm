@@ -86,14 +86,14 @@ def judge(arch, case, log):
 
 
 # (name, selftest= case or None, LLM.CFG lines, user data or None (no metadata
-#  lookup: console mode), served, x86 only, QEMU -cpu)
+#  lookup: console mode), served, x86 only, QEMU -cpu (None: the arch's, bm_test.Machine))
 PROT_CASES = [
-    ("protected", None, "", b"TIE_TOKEN=t0k3n-1\n", True, False, "max"),
-    ("refuse_no_page_tables", "no_page_tables", "", None, False, False, "max"),
-    ("allow_no_page_tables_cfg", "no_page_tables", "allow_unprotected_memory=1\n", None, True, False, "max"),
-    ("allow_no_page_tables_userdata", "no_page_tables", "", b"TIE_TOKEN=t0k3n-1\nTIE_ALLOW_UNPROTECTED_MEMORY=1 \r\n", True, False, "max"),
-    ("refuse_no_page_tables_userdata", "no_page_tables", "", b"TIE_TOKEN=t0k3n-1\n", False, False, "max"),
-    ("refuse_userdata_wins", "no_page_tables", "allow_unprotected_memory=1\n", b"TIE_ALLOW_UNPROTECTED_MEMORY=yes\n", False, False, "max"),
+    ("protected", None, "", b"TIE_TOKEN=t0k3n-1\n", True, False, None),
+    ("refuse_no_page_tables", "no_page_tables", "", None, False, False, None),
+    ("allow_no_page_tables_cfg", "no_page_tables", "allow_unprotected_memory=1\n", None, True, False, None),
+    ("allow_no_page_tables_userdata", "no_page_tables", "", b"TIE_TOKEN=t0k3n-1\nTIE_ALLOW_UNPROTECTED_MEMORY=1 \r\n", True, False, None),
+    ("refuse_no_page_tables_userdata", "no_page_tables", "", b"TIE_TOKEN=t0k3n-1\n", False, False, None),
+    ("refuse_userdata_wins", "no_page_tables", "allow_unprotected_memory=1\n", b"TIE_ALLOW_UNPROTECTED_MEMORY=yes\n", False, False, None),
     ("refuse_no_nx", "no_nx", "", None, False, True, "max"),
     ("allow_no_nx_userdata", "no_nx", "", b"TIE_ALLOW_UNPROTECTED_MEMORY=1\n", True, True, "max"),
     ("refuse_cpu_without_nx", None, "", None, False, True, "max,-nx"),
@@ -115,7 +115,7 @@ def readyz(port):
 def run_prot(args, mport, case):
     """-> (ok, what was seen)"""
     name, st, extra, userdata, served, _, cpu = case
-    missing = {"no_page_tables": b"no page tables", "no_nx": b"no NX"}.get(st, b"no NX" if "-nx" in cpu else None)
+    missing = {"no_page_tables": b"no page tables", "no_nx": b"no NX"}.get(st, b"no NX" if "-nx" in (cpu or "") else None)
     cfg = "onexit=poweroff\nmodel=LLM.CFG\n" + extra + ("selftest=%s\n" % st if st else "")
     port = None
     if userdata is None:

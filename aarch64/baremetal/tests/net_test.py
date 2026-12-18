@@ -47,6 +47,9 @@ import tcp_test
 from tcp_test import ACK, RST, SYN, Conn, Net, T
 
 NO_RNDR_CPU = {"a64": "neoverse-n1", "x86": "SandyBridge"}
+# a CPU with the random-number instructions: aarch64's -cpu max with AAVMF hangs under TCG on Ubuntu
+# 26.04, so a fixed model that has FEAT_RNG (QEMU's neoverse-v1)
+RNDR_CPU = {"a64": "neoverse-v1", "x86": "max"}
 
 
 def siphash24(key, msg):
@@ -76,7 +79,7 @@ def siphash24(key, msg):
     return v[0] ^ v[1] ^ v[2] ^ v[3]
 
 
-def boot(args, efi=None, cpu="max", cfg=tcp_test.CFG, tcp_peer_conns=32):
+def boot(args, efi=None, cpu=None, cfg=tcp_test.CFG, tcp_peer_conns=32):
     net = Net()
     a = argparse.Namespace(**vars(args))
     if efi:
@@ -129,7 +132,7 @@ def judge_isns(t, label, seqs):
 
 
 def case_isn(args, t):
-    for cpu, label in (("max", "RNDR" if args.arch == "a64" else "RDSEED / RDRAND"),
+    for cpu, label in ((RNDR_CPU[args.arch], "RNDR" if args.arch == "a64" else "RDSEED / RDRAND"),
                        (NO_RNDR_CPU[args.arch], "no RNDR" if args.arch == "a64" else "no RDSEED or RDRAND")):
         if cpu is None:
             continue

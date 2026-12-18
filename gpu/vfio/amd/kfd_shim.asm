@@ -165,6 +165,16 @@ kfd_init:
     LOG "kfd_shim: the framebuffer is not at the CPU address BAR0 was mapped to"
     LOGNL
 .fail:
+    ; a VF left in full access, or half brought up, is the host's to reset: give full access
+    ; back and reset the VF before reporting the failure
+    cmp byte [g_shim_full],0
+    je .f
+    call shim_release
+    call vfio_reset
+    mov qword [g_dev],0
+    LOG "kfd_shim: bring-up failed; full access released, VF reset"
+    LOGNL
+.f:
     mov dword [g_kfd+KFD_LAST_ERR],-5
     mov rax,-1
     pop rbx

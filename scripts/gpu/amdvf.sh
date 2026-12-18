@@ -8,6 +8,8 @@
 #
 #   build       nasm + ld (GNU ld, or ld.lld where there is no GNU ld)
 #   engine      upstream's gfx1100 engines from 00-engine, with upstream's shared/
+#   engine-vf   upstream's dense gfx1100 engine linked with this driver's kfd shim
+#   ops         the gfx11 op layer (tieops, the kernel runner) on this driver
 #   verify-isa  TIE's own kernels (gpu/amd/kernels/*.s) byte for byte against
 #               llvm-mc -mcpu=gfx1100 (a checker only, as upstream's verify-isa)
 #   test        on a V710 VM, as root: the VF to vfio-pci (noiommu), then
@@ -77,6 +79,14 @@ engine_vf() {
 	echo "amdvf: $e/asm-llm-rdna3-vf"
 }
 
+# the gfx11 op layer on this driver (docs/GPU-OPS.md, "The gfx11 backend"): the kernel
+# runner build/gpu/g11run/g11run and build/gpu/ops_gfx11/tieops, linked with gpu_amdvf.o
+ops() {
+	[ -f "$out/gpu_amdvf.o" ] || build
+	DRIVER_OBJ="$out/gpu_amdvf.o" sh "$top/scripts/gpu/g11run.sh"
+	DRIVER_OBJ="$out/gpu_amdvf.o" sh "$top/scripts/gpu/ops_gfx11.sh"
+}
+
 verify_isa() {
 	mc=$(command -v llvm-mc || ls /usr/lib/llvm-*/bin/llvm-mc 2>/dev/null | tail -1 || true)
 	[ -n "$mc" ] || { echo "amdvf.sh: verify-isa needs llvm-mc (a checker only)" >&2; exit 1; }
@@ -138,7 +148,8 @@ case ${1:-} in
 build) build ;;
 engine) engine ;;
 engine-vf) engine_vf ;;
+ops) ops ;;
 verify-isa) verify_isa ;;
 test) run_test ;;
-*) echo "usage: amdvf.sh build | engine | engine-vf | verify-isa | test" >&2; exit 2 ;;
+*) echo "usage: amdvf.sh build | engine | engine-vf | ops | verify-isa | test" >&2; exit 2 ;;
 esac

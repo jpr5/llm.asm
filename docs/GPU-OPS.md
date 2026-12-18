@@ -682,6 +682,60 @@ steps (correctly rounded division and the contract's exp) and one element
 a lane, where fast-mode forms with four elements a lane and hardware
 reciprocals would take a third of it.
 
+### Decode against llama.cpp's and upstream's GEMVs (the gap)
+
+The bar's decode numbers are llama.cpp's Vulkan backend (`rdna-run/s1/
+06-bench`, tg128 with FA on: 103.0, 71.4 and 63.2 tok/s); its ROCm backend
+gives 101.6, 65.1 and 61.6 (the bar's prompt numbers are ROCm's). A Qwen3-8B
+Q4_K_M decode step reads 4.67 GB of weights: 3.36 GB of Q4_K rows, 1.32 GB
+of Q6_K (half the layers' `attn_v` and `ffn_down`, and the head). Session
+14's profile of TIE's step: 20.0 ms, the GEMVs 18.3 of it (Q4_K 13.0 ms,
+258 GB/s; Q6_K 5.3 ms, 250 GB/s), the other 256 launches 1.7 ms; 20.5 ms
+a token unprofiled. llama.cpp's 15.8 ms a token is 296 GB/s over the whole
+step. Read from `mmvq.cu` / `vecdotq.cuh` (ROCm), `ggml-vulkan.cpp` and
+`mul_mat_vecq.comp` / `mul_mat_vec_q6_k.comp` (Vulkan) at 3f4c934, and
+upstream's `gemv_q4k_kernel.s` / `gemv_q6k_kernel.s` (`00-engine/kernels/
+gfx1100`), against TIE's `k_mv_q4k` / `k_mv_q6k`:
+
+| | TIE (de39ceed) | upstream gfx1100 | llama.cpp ROCm, RDNA3_0 | llama.cpp Vulkan, RDNA3 |
+|---|---|---|---|---|
+| workgroup | 256 threads, 32 rows | 256 threads, 32 rows | Q4_K: one wave, one row (`calc_nwarps` 1, `calc_rows_per_block` 1); Q6_K: two waves on one row, K split between them | Q4_K (K >= 2048): `mul_mat_vecq`, one row a workgroup of one subgroup; Q6_K: the dequantizing shader, 2 rows a workgroup |
+| a row's lanes | 8; a wave holds 4 rows | 32; a wave holds 4 rows, interleaved instruction by instruction | 32 (16 a super-block, 2 super-blocks a step) | the whole subgroup (16 weights a lane, a step 16 x the subgroup) |
+| one load instruction reads | 128 B of each of 4 rows | 512 contiguous bytes of one row (a lane: one 32-block's 16 code bytes) | 4 B a lane, two pieces 16 B apart (`q4[0]`, `q4[4]`) | 4 B a lane |
+| activations | FMT_Q8E: int8, `xs` and `xsum` a 32-block; each of a wave's four row groups loads its own copy (a lane: 8 b128 and 16 b32 loads per 4 super-blocks) | f32, 8 b128 loads a lane a step, held in VGPRs and used for all 4 rows | q8_1: int8 and `{d, d sum}` a 32-block | q8_1 (Q4_K), f32 (Q6_K) |
+| in flight a wave | 4 rows x 4 super-blocks (2,304 B of Q4_K) | 4 rows x 1,024 K (the same bytes) | 1 row x 2 super-blocks | 1 row x 4 steps (the loop unrolled 4) |
+| reduction | each super-block's pair and quad lanes by DPP in the loop | once a row at the end (`ds_swizzle` butterfly) | once at the end (`warp_reduce_sum`, LDS across waves) | once at the end (subgroup add) |
+| VGPRs | 136 / 168 | 96 / 112 | compiler's | compiler's |
+| measured on the V710 | 258 / 250 GB/s over a Qwen3-8B step | 336.6 / 342.7 GB/s, 32768 x 4096, through TIE's driver (session 9) | 61.6 tok/s on Qwen3-8B (amdgpu + KFD) | 63.2 tok/s |
+
+What the three share and TIE's GEMVs do not: a row's K is spread over a
+whole wave, so a load instruction reads one contiguous run of a row, and
+a lane holds its activations once for every row it computes, reducing a
+row once at the end. TIE's eight lanes a row make every load four 128-byte
+pieces of four rows and fetch the activations four times over (32 loads
+a lane per step against upstream's 20). Exact mode needs those eight
+lanes (a 32-block's residue chain lives in fixed lanes); fast mode does
+not.
+
+The rest of the step is not where llama.cpp wins: TIE's 419 launches a
+step are fewer than llama.cpp's ROCm graph's (which quantizes each
+product's input in a launch of its own; TIE's norm and SwiGLU write
+FMT_Q8E in theirs, and the KV store is in the RoPE launch, as llama.cpp
+fuses `rope + set_rows`). llama.cpp fuses gate, up and the GLU into one
+GEMV (`fusion.cu`), where TIE runs gate|up then SwiGLU: 36 launches of
+about 4 us. Both replay a recorded step (HIP graphs are on in the bar's
+build; TIE's step is one indirect buffer). The smallest launches in TIE's
+step (quant 3.4 us, the attention merge 3.5, SwiGLU 4.3) bound the launch
+cost at about 3.5 us: at most 0.9 ms of the 256 non-GEMV launches' 1.7.
+
+So the work is the GEMVs, in fast mode (FROW rows; exact mode keeps its
+rows): upstream's layout (a lane takes 16 contiguous code bytes of a
+row, 32 lanes cover 1,024 K; the activations loaded once a lane, int8 as
+FMT_Q8E already is, used for the wave's R rows; one reduction a row at
+the end), with R rows a wave and U steps in flight: upstream's 4 x 1,
+llama.cpp ROCm's and Vulkan's one row (1 x 4), and 2 x 2 between, chosen
+by measuring them on the V710.
+
 ## The engine
 
 `gpu/bm/engine.asm` loads the op runtime's blob and asks `ops_probe`

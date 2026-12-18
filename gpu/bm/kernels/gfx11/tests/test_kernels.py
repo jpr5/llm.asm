@@ -246,6 +246,140 @@ def mv_q6k():
     return cases
 
 
+# ---------------------------------------------------------------- fast GEMVs
+MVF_R = kcase.define("MVF_R", 8)
+
+
+def lanes_sum(acc):
+    """k_mv_f.inc's butterfly over a row's 32 lanes (acc [..., 32] f32):
+    lanes ^ 1, 2, 4, 8 (DPP row_xmask), then ^ 16 (v_permlanex16)"""
+    idx = np.arange(32)
+    for m in (1, 2, 4, 8, 16):
+        acc = (acc + acc[..., idx ^ m]).astype(np.float32)
+    return acc[..., 0]
+
+
+def mvf_case(name, kd, dev, M, K, X, add, stride, lanefn):
+    """a fast GEMV case (k_mv_f.inc): the expected bytes from its steps.
+    lanefn(sb, l, Q, XS, XSUM, acc) runs lane l's steps of super-block sb
+    for every (token, row) of acc [B, M] in place"""
+    B = X.shape[0]
+    ldb = (B + 31) & ~31
+    ldy = M if B == 1 else M + 5
+    Q = np.zeros((B, K), dtype=np.int8)
+    XS = np.zeros((K // 32, ldb), dtype=np.float32)
+    XSUM = np.zeros((K // 32, ldb), dtype=np.float32)
+    for b in range(B):
+        Q[b], XS[:, b], XSUM[:, b] = ref.quant_q8(X[b])
+    old = np.zeros((B, ldy), dtype=np.float32)
+    old[:, :M] = np.linspace(-3, 3, M * B).reshape(B, M)
+    nsb = K // 256
+    acc = np.zeros((32, B, M), dtype=np.float32)
+    for s in range((nsb + 3) // 4):
+        for l in range(32):
+            sb = 4 * s + l // 8
+            if sb < nsb:
+                acc[l] = lanefn(sb, l, Q, XS[:, :B], XSUM[:, :B], acc[l])
+    y = lanes_sum(np.moveaxis(acc, 0, -1))
+    want = old.copy() if add else np.zeros_like(old)
+    want[:, :M] = (old[:, :M] + y).astype(np.float32) if add else y
+    W = np.zeros((M, stride), dtype=np.uint8)
+    W[:, :dev.shape[1]] = dev
+    rpw = 8 * MVF_R
+    c = kcase.Case(name, kd, ((M + rpw - 1) // rpw, B, 1), 256)
+    c.buf("out", old if add else None, nbytes=old.nbytes, expect=want).buf("W", W).buf("q8", Q)
+    c.buf("xs", XS).buf("xsum", XSUM)
+    for n in ("out", "W", "q8", "xs", "xsum"):
+        c.arg("buf", n)
+    c.arg("u32", M).arg("u32", K).arg("u32", stride).arg("u32", add).arg("u32", ldb).arg("u32", ldy)
+    return c
+
+
+MVF_CASES = [(8, 256, 0, 1), (40, 2560, 1, 1), (33, 4096 + 768, 0, 1), (40, 512, 1, 3),
+             (16, 1792, 0, 1), (16, 2048, 1, 2), (8, 768, 0, 1), (64, 1024, 0, 1)]
+
+
+@test
+def mv_q4kf():
+    cases = []
+    for seed, (M, K, add, B) in enumerate(MVF_CASES):
+        r = rng(1700 + seed)
+        b = q4k_blocks(r, M, K)
+        X = mmf_acts(r, B, K)
+        dev = q4k_dev(b)
+        nsb = K // 256
+        d = b[:, :, 0:2].copy().view(np.float16).reshape(M, nsb).astype(np.float32)
+        dmin = b[:, :, 2:4].copy().view(np.float16).reshape(M, nsb).astype(np.float32)
+        s12 = b[:, :, 4:16].astype(np.uint32)
+        sc = np.empty((M, nsb, 8), dtype=np.uint32)
+        mn = np.empty_like(sc)
+        sc[..., :4] = s12[..., 0:4] & 63
+        mn[..., :4] = s12[..., 4:8] & 63
+        sc[..., 4:] = (s12[..., 8:12] & 15) | ((s12[..., 0:4] >> 6) << 4)
+        mn[..., 4:] = (s12[..., 8:12] >> 4) | ((s12[..., 4:8] >> 6) << 4)
+        sd = (sc.astype(np.float32) * d[:, :, None]).astype(np.float32)
+        md = (mn.astype(np.float32) * dmin[:, :, None]).astype(np.float32)
+        qs = b[:, :, 16:].astype(np.int64)
+
+        def lanefn(sb, l, Q, XS, XSUM, acc, qs=qs, sd=sd, md=md):
+            i = l % 8
+            g, h = i // 2, i % 2
+            cb = qs[:, sb, 16 * i:16 * i + 16]                 # [M, 16]
+            o = 256 * sb + 64 * g + 16 * h
+            alo = Q[:, o:o + 16].astype(np.int64)              # [B, 16]
+            ahi = Q[:, o + 32:o + 48].astype(np.int64)
+            tlo = (alo @ (cb & 15).T).astype(np.float32)       # [B, M]
+            thi = (ahi @ (cb >> 4).T).astype(np.float32)
+            j0 = 8 * sb + 2 * g
+            slo = (sd[None, :, sb, 2 * g] * XS[j0][:, None]).astype(np.float32)
+            shi = (sd[None, :, sb, 2 * g + 1] * XS[j0 + 1][:, None]).astype(np.float32)
+            acc = fp.fma32(tlo, slo, acc)
+            acc = fp.fma32(thi, shi, acc)
+            return fp.fma32(np.broadcast_to(md[None, :, sb, 2 * g + h], acc.shape),
+                            -XSUM[j0 + h][:, None], acc)
+        cases.append(mvf_case("mv_q4kf_%dx%dx%d%s" % (B, M, K, "_add" if add else ""), "k_mv_q4kf_kd", dev,
+                              M, K, X, add, (dev.shape[1] + 255) & ~255, lanefn))
+    return cases
+
+
+@test
+def mv_q6kf():
+    cases = []
+    for seed, (M, K, add, B) in enumerate(MVF_CASES):
+        r = rng(1800 + seed)
+        b = q6k_blocks(r, M, K)
+        X = mmf_acts(r, B, K)
+        dev = q6k_dev(b)
+        nsb = K // 256
+        ql = b[:, :, 0:128].astype(np.int64)
+        qh = b[:, :, 128:192].astype(np.int64)
+        sc = b[:, :, 192:208].copy().view(np.int8).astype(np.int64)
+        d = b[:, :, 208:210].copy().view(np.float16).reshape(M, nsb).astype(np.float32)
+
+        def lanefn(sb, l, Q, XS, XSUM, acc, ql=ql, qh=qh, sc=sc, d=d):
+            i = l % 8
+            hh, j = i // 4, i % 4
+            lb = ql[:, sb, 64 * hh + 16 * j:64 * hh + 16 * j + 16]
+            hb = qh[:, sb, 32 * hh + 16 * (j & 1):32 * hh + 16 * (j & 1) + 16] >> (2 * (j >> 1))
+            clo = (lb & 15) | ((hb & 3) << 4)
+            chi = (lb >> 4) | (((hb >> 4) & 3) << 4)
+            o = 256 * sb + 128 * hh + 16 * j
+            alo = Q[:, o:o + 16].astype(np.int64)
+            ahi = Q[:, o + 64:o + 80].astype(np.int64)
+            tlo = alo @ (clo - 32).T                           # [B, M]
+            thi = ahi @ (chi - 32).T
+            plo = (tlo * sc[None, :, sb, 8 * hh + j]).astype(np.float32)
+            phi = (thi * sc[None, :, sb, 8 * hh + 4 + j]).astype(np.float32)
+            j0 = 8 * sb + 4 * hh + (j >> 1)
+            dlo = (d[None, :, sb] * XS[j0][:, None]).astype(np.float32)
+            dhi = (d[None, :, sb] * XS[j0 + 2][:, None]).astype(np.float32)
+            acc = fp.fma32(plo, dlo, acc)
+            return fp.fma32(phi, dhi, acc)
+        cases.append(mvf_case("mv_q6kf_%dx%dx%d%s" % (B, M, K, "_add" if add else ""), "k_mv_q6kf_kd", dev,
+                              M, K, X, add, (dev.shape[1] + 255) & ~255, lanefn))
+    return cases
+
+
 # ---------------------------------------------------------------- GEMMs
 def mm_case(name, kd, rows, dev, M, K, X, add, refwt, stride, lds=16384, tile=32):
     """a prompt GEMM case: X [B, K] activations, the output [B, ldy]"""

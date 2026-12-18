@@ -29,12 +29,25 @@ IMAGE_SRC = os.path.join(GFX11, "kernels.inc")
 
 _image = None
 
+# G11_DEFINES="MVF_R=4 MVF_U=1": the image assembled with these NASM defines
+# (a kernel's build-time variants; the pack's default otherwise)
+DEFINES = os.environ.get("G11_DEFINES", "").split()
+
+
+def define(name, default):
+    """a G11_DEFINES value as an int, else the default"""
+    for d in DEFINES:
+        k, _, v = d.partition("=")
+        if k == name:
+            return int(v)
+    return default
+
 
 def image():
     """the code image (kernels.inc at offset 0), its records and symbols"""
     global _image
     if _image is None:
-        _image = emu.load(IMAGE_SRC)
+        _image = emu.load(IMAGE_SRC, defines=DEFINES)
     return _image
 
 

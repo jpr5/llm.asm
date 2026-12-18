@@ -98,6 +98,10 @@ GROW OP_MATMUL, WT_Q8_0, LQ8, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mm128, 0, k_
 ; fast mode's Q6_K prompt rows: the file's, by WMMA with the decode GEMV's
 ; steps (exact mode reads Q8_0 rows made at load there: pack_derive_alt)
 FROW OP_MATMUL, WT_Q6_K, LP, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mm256, 0, k_mm_q6k_kd, 0, 16384, 128, 1, a_mm, 0, 0, 0
+; fast mode's GEMVs: a row's K over a whole wave, MVF_R rows a wave
+; (k_mv_f.inc; llama.cpp's and upstream's layout, not exact mode's steps)
+FROW OP_MATMUL, WT_Q4_K, LP, ANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mvf, 0, k_mv_q4kf_kd, 0, 0, 256, 1, a_mvf, 0, 0, 0
+FROW OP_MATMUL, WT_Q6_K, LP, ANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mvf, 0, k_mv_q6kf_kd, 0, 0, 256, 1, a_mvf, 0, 0, 0
 GROW OP_MATMUL, WT_Q4_K, LP, ANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mv256, 0, k_mv_q4k_kd, 0, 0, 256, 1, a_mv, 0, 0, 0
 GROW OP_MATMUL, WT_Q6_K, LP, ANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mv256, 0, k_mv_q6k_kd, 0, 0, 256, 1, a_mv, 0, 0, 0
 GROW OP_MATMUL, WT_Q8_0, LP, ANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mv128, 0, k_mv_q80_kd, 0, 0, 256, 1, a_mv, 0, 0, 0
@@ -320,6 +324,16 @@ a_mv:
     shr eax,5
     mov r8d,[rsi+OPA_ROWS]
     GRID eax,r8d,1
+    ret
+
+; fast mode's GEMVs (k_mv_f.inc): a_mv's arguments, a workgroup per 8 MVF_R
+; rows
+a_mvf:
+    call a_mv
+    mov eax,[rsi+OPA_M]
+    add eax,8 * MVF_R - 1
+    shr eax,3 + MVF_RSH
+    mov dword [rcx+LR_GX],eax
     ret
 
 ; the prompt GEMMs (k_mm_*): a_mv's arguments, B at +64; a workgroup per
@@ -654,6 +668,19 @@ p_mv256:
     cmp dword [rdi+OPA_M1],0
     jne .r
     test dword [rdi+OPA_K],255
+    setz al
+.r: ret
+; fast mode's GEMVs (k_mv_f.inc): whole steps of 1,024 (no lanes idle in
+; the last one) and 4,096 rows or more (64 rows a workgroup; on the V710
+; Qwen3-4B's 2560 x 4096 o took 27.6 us against k_mv_q4k's 22.6, and its
+; K = 2560 products lost too; every Qwen3-8B product with M >= 4096 won)
+p_mvf:
+    xor eax,eax
+    cmp dword [rdi+OPA_M1],0
+    jne .r
+    cmp dword [rdi+OPA_M],4096
+    jb .r
+    test dword [rdi+OPA_K],1023
     setz al
 .r: ret
 p_mv128:

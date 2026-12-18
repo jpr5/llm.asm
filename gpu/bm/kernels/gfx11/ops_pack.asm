@@ -76,7 +76,11 @@ GROW OP_EMBED,  WT_Q6_K, LP, ANY, Q3, 0, FMT_F32, PC_ANY, p_k256, 0, k_embed_kd,
 GROW OP_NORM,   WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32, PC_ANY, p_norm, 0, k_norm_kd, 0, 0, 256, 1, a_norm, 0, 0, 0
 GROW OP_NORM,   WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_norm, 0, k_norm_kd, 0, 0, 256, 1, a_norm_q, 0, 0, 0
 GROW OP_QUANT,  WT_NONE, LA, ANY, Q3, FMT_F32, FMT_Q8E, PC_ANY, p_k32, 0, k_quant_kd, 0, 0, 256, 1, a_quant, 0, 0, 0
-; the matrix products: one token's or a chunk's rows (grid y: the token)
+; the matrix products: a chunk's rows by WMMA (32 x 32 tiles), then one
+; token's or a few tokens' rows (grid y: the token)
+GROW OP_MATMUL, WT_Q4_K, LP, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mm256, 0, k_mm_q4k_kd, 0, 32768, 128, 1, a_mm, 0, 0, 0
+GROW OP_MATMUL, WT_Q8_0, LP, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mm128, 0, k_mm_q80_kd, 0, 16384, 128, 1, a_mm, 0, 0, 0
+GROW OP_MATMUL, WT_Q8_0, LQ8, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mm128, 0, k_mm_q80_kd, 0, 16384, 128, 1, a_mm, 0, 0, 0
 GROW OP_MATMUL, WT_Q4_K, LP, ANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mv256, 0, k_mv_q4k_kd, 0, 0, 256, 1, a_mv, 0, 0, 0
 GROW OP_MATMUL, WT_Q6_K, LP, ANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mv256, 0, k_mv_q6k_kd, 0, 0, 256, 1, a_mv, 0, 0, 0
 GROW OP_MATMUL, WT_Q8_0, LP, ANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mv128, 0, k_mv_q80_kd, 0, 0, 256, 1, a_mv, 0, 0, 0
@@ -298,6 +302,19 @@ a_mv:
     GRID eax,r8d,1
     ret
 
+; the prompt GEMMs (k_mm_*): a_mv's arguments, B at +64; a workgroup per
+; 32 rows x 32 tokens
+a_mm:
+    call a_mv
+    mov eax,[rsi+OPA_ROWS]
+    mov [rdi+64],eax
+    add eax,31
+    shr eax,5
+    mov r8d,[rsi+OPA_M]
+    shr r8d,5
+    GRID r8d,eax,1
+    ret
+
 ; rope_kv (k_rope): q|k|v rows of (nh + 2 nkv) 128 floats
 a_rope:
     mov rax,[rsi+OPA_IN_VA]
@@ -378,13 +395,9 @@ attn_args:
     mov [rdi+60],eax
     call kv_flags
     mov [rdi+64],eax
-    mov eax,[rsi+ATA_NKV]
-    add eax,eax
-    add eax,[rsi+ATA_NH]
-    shl eax,7
-    mov [rdi+68],eax                    ; q row stride (q|k|v)
     mov eax,[rsi+ATA_NH]
     shl eax,7
+    mov [rdi+68],eax                    ; q row stride: rope_kv's q rows
     mov [rdi+72],eax
     call cache_positions
     add eax,511
@@ -604,6 +617,24 @@ p_mv128:
     test dword [rdi+OPA_K],127
     setz al
 .r: ret
+; a GEMM: one matrix, 32-row tiles, and enough tokens to share the weights
+%macro P_MM 1
+    xor eax,eax
+    cmp dword [rdi+OPA_M1],0
+    jne .r
+    test dword [rdi+OPA_M],31
+    jnz .r
+    cmp dword [rdi+OPA_ROWS],MM_MIN_ROWS
+    jb .r
+    test dword [rdi+OPA_K],%1 - 1
+    setz al
+.r: ret
+%endmacro
+%define MM_MIN_ROWS 8
+p_mm256:
+    P_MM 256
+p_mm128:
+    P_MM 128
 p_glu:
     xor eax,eax
     test dword [rdi+OPA_M],31

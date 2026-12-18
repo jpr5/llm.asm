@@ -664,6 +664,24 @@ the top five in order but for the 8B's 600 ids (as with fork main). Exact
 mode's logits are the CPU engine's bytes on all three models with 16 and
 600 ids.
 
+Tried and not kept (session 15, one host): the same GEMMs on 64 x 64
+tiles for matrices of 4,096 rows or fewer, so the o and down projections
+fill the GPU's last round of workgroups: slower (the 512-token prompt 182
+to 190 ms; down 1,436 to 1,729 us, o 594 to 657 us), the halved token
+reuse costing more than the idle tail. The launches one by one
+(`TIE_PROF`, Qwen3-4B, a chunk's second layer): q|k 538 us, v (Q6_K) 181,
+o 395, gate|up 1,597, down (Q6_K) 997, that is 13 to 16 TMAC/s on the
+large ones; the first layer runs at about two thirds of that (the clocks
+coming up), a millisecond or two of the chunk.
+
+What is left against llama.cpp's pp512 (Qwen3-4B Q4_K_M: 183 ms against
+157): the GEMMs at 13 to 16 TMAC/s where WMMA and the dual-issued steps
+allow about 27 (the K step's barrier and LDS waits are the next thing to
+measure); SwiGLU, the norms and quant at 20 ms, which keep exact mode's
+steps (correctly rounded division and the contract's exp) and one element
+a lane, where fast-mode forms with four elements a lane and hardware
+reciprocals would take a third of it.
+
 ## The engine
 
 `gpu/bm/engine.asm` loads the op runtime's blob and asks `ops_probe`

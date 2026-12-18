@@ -4,6 +4,10 @@
 ; tests. No libc, no amdgpu. Built by scripts/gpu/amdvf.sh:
 ;   nasm -f elf64 -I gpu/amd/ -I gpu/vfio/amd/ amdvf.asm; ld -static
 ;
+;   tie-amdvf load GROUP BDF MODEL [reset]
+;       MODEL into the VF's VRAM through BAR0 from the CPU, read back and
+;       checked against MODEL.crc (TIE's model check), load.inc.
+;
 ;   tie-amdvf probe GROUP BDF [reset]
 ;       mailbox handshake (REQ_GPU_INIT_DATA, IP discovery and the critical
 ;       region, REQ_GPU_INIT_ACCESS), GC registers through the RLC, release;
@@ -26,6 +30,7 @@ default rel
 %include "dispatch.inc"
 %include "uq.inc"
 %include "tests.inc"
+%include "load.inc"
 
 section .text
 global _start
@@ -52,10 +57,20 @@ _start:
     call streq
     test eax,eax
     jnz cmd_run
+    mov rcx,[g_argv]
+    mov rdi,[rcx+8]
+    lea rsi,[s_load]
+    call streq
+    test eax,eax
+    jz usage
+    cmp qword [g_argc],5
+    jae cmd_load
 usage:
     LOG "usage: tie-amdvf probe GROUP BDF [reset]"
     LOGNL
-    LOG "       tie-amdvf run GROUP BDF [hold] [fini] [reset]"
+    LOG "       tie-amdvf run GROUP BDF [hold] [bw] [uq] [fini] [reset]"
+    LOGNL
+    LOG "       tie-amdvf load GROUP BDF MODEL [reset]"
     LOGNL
     mov edi,2
     jmp exit
@@ -371,6 +386,33 @@ cmd_run:
     call release_init
     jmp fail
 
+; load: the handshake (the VF's VRAM size), then the model into VRAM through BAR0 and its
+; check read back from there (load.inc). No GPU work: the CPU writes VRAM itself.
+cmd_load:
+    call open_vf
+    test eax,eax
+    jnz fail
+    call handshake
+    test eax,eax
+    jnz fail
+    mov rcx,[g_argv]
+    mov rdi,[rcx+32]
+    mov esi,VO_END
+    call model_load
+    mov [g_fails],eax
+    lea rdi,[s_reset]
+    call argflag
+    test eax,eax
+    jz .d
+    call vfio_reset
+    LOG "load: VFIO_DEVICE_RESET (FLR) rc "
+    LOGX rax
+    LOGNL
+.d:
+    mov edi,[g_fails]
+    and edi,0xff
+    jmp exit
+
 ; release_init: REL_GPU_INIT_ACCESS, with the time the VF held full access
 release_init:
     sub rsp,8
@@ -401,6 +443,7 @@ fail:
 section .rodata
 s_probe:        db "probe", 0
 s_run:          db "run", 0
+s_load:         db "load", 0
 s_hold:         db "hold", 0
 s_fini:         db "fini", 0
 s_late:         db "late", 0

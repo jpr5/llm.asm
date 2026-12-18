@@ -1,0 +1,8 @@
+; ============================================================================
+; kernels/gfx11/kernels.inc - the gfx11 pack's code image: every kernel, in
+; this order (ops_pack.asm includes it at a 256-aligned gfx11_code_start;
+; the tests assemble it at offset 0, so a kernel's offset is the same in
+; both, and tests/kcase.py's hardware cases name kernels by it).
+; ============================================================================
+%include "kmath.inc"
+%include "k_quant.inc"

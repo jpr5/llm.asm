@@ -17,3 +17,23 @@ file LICENSE 22653 c692fb14ad4f499c6aee1b9e144e6905148c420e6225b17cb2937366c1e50
 #                                    booter code is extracted from it at build
 #                                    time; scripts/gpu/bm.sh)
 source https://codeload.github.com/NVIDIA/open-gpu-kernel-modules/tar.gz/refs/tags/610.43.02 27414744 62fbbe29527e30be32cb38b30dfad2e94db1ca87f77a58090e563c7669857e60
+#
+# AMD's CP and MES firmware for the Azure V710 SR-IOV VF (gfx1101, GC 11.0.3;
+# gpu/vfio/amd, docs/GPU-AMD.md), taken unmodified from linux-firmware at the
+# commit below (kernel.org). WHENCE marks them "Redistributable. See
+# LICENSE.amdgpu"; the licence is fetched and checked beside them. Under
+# SR-IOV the host has already loaded PSP, SMU, RLC, IMU and SDMA firmware; the
+# VF loads only these through the PSP. They are AMD's, never committed here.
+# The same bytes amdgpu-dkms 7.2.3 loaded on the VF in session 1. CAP
+# (psp_13_0_10_cap.bin) is not in linux-firmware; amdgpu loads it only when
+# present, and the VF works without it.
+#
+# amd-commit COMMIT                 (linux-firmware)
+# amd-file   PATH BYTES SHA256      (in linux-firmware at that commit)
+amd-commit af1629cc577b2c04e16fffe5b930ae9a6a0b0a83
+amd-file amdgpu/gc_11_0_3_pfp.bin 107968 981818a6f611afd24f4f48dacd4ba6ba589f9f97bf36ac64300130ec97052b39
+amd-file amdgpu/gc_11_0_3_me.bin 198624 bd6082c77e46e3a486971fe89387e58176a4bfeb305947178decbbd66d4ceacc
+amd-file amdgpu/gc_11_0_3_mec.bin 272720 cbe3923386648d279890b7da481c4fd5f0a40c1851894fe636a1f371cde126ab
+amd-file amdgpu/gc_11_0_3_mes_2.bin 202176 ea46b434b2662dbd4ba84cc4e5c63cec1571b7516b929080e87a113a04e207d7
+amd-file amdgpu/gc_11_0_3_mes1.bin 172064 246284786bfb5d30bbe4a5270c15d1186afffa68be1d7edf3780c7962872e6be
+amd-file LICENSES/LICENSE.amdgpu 2938 572872598565dc3513470de971a32bf9db301f47afeef3636345eadae33b2eee

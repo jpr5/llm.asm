@@ -1,0 +1,89 @@
+#!/bin/sh
+# amdvf.sh build | verify-isa | test -- TIE's own driver for the Azure Radeon
+# PRO V710 SR-IOV VF (gfx1101), as one static Linux program over VFIO:
+# build/gpu/amdvf/tie-amdvf (docs/GPU-AMD.md). No amdgpu, no libc, no LLVM in
+# the build: nasm and ld. Its kernels use upstream's RDNA3 macros
+# (00-engine/kernels/gfx1100/rdna3.inc) and upstream's test kernels
+# (gfx1032's hello and copy) are assembled from 00-engine's sources.
+#
+#   build       nasm + ld (GNU ld, or ld.lld where there is no GNU ld)
+#   verify-isa  TIE's own kernels (gpu/amd/kernels/*.s) byte for byte against
+#               llvm-mc -mcpu=gfx1100 (a checker only, as upstream's verify-isa)
+#   test        on a V710 VM, as root: the VF to vfio-pci (noiommu), then
+#               tie-amdvf probe ... reset and tie-amdvf run ... hold fini reset,
+#               with the firmware from scripts/gpu/firmware.sh fetch-amd
+#               (TIE_FIRMWARE overrides); amdgpu, if present, then takes the VF
+#               again as the recovery check (TIE_AMDVF_REBIND=0 skips it).
+set -eu
+top=$(cd "$(dirname "$0")/../.." && pwd)
+out=$top/build/gpu/amdvf
+inc="-I$top/gpu/amd/ -I$top/gpu/amd/kernels/ -I$top/gpu/vfio/amd/ -I$top/00-engine/kernels/gfx1100/ -I$top/00-engine/kernels/gfx1032/"
+bdf=${TIE_GPU:-0002:00:00.0}
+
+build() {
+	mkdir -p "$out"
+	nasm -Werror -f elf64 $inc "$top/gpu/vfio/amd/amdvf.asm" -o "$out/amdvf.o"
+	if ld -v 2>/dev/null | grep -q GNU; then LD=ld; else LD=ld.lld; fi
+	$LD -static -s -z noexecstack -o "$out/tie-amdvf" "$out/amdvf.o"
+	echo "amdvf: $out/tie-amdvf ($(wc -c < "$out/tie-amdvf" | tr -d ' ') bytes)"
+}
+
+verify_isa() {
+	mc=$(command -v llvm-mc || ls /usr/lib/llvm-*/bin/llvm-mc 2>/dev/null | tail -1 || true)
+	[ -n "$mc" ] || { echo "amdvf.sh: verify-isa needs llvm-mc (a checker only)" >&2; exit 1; }
+	mkdir -p "$out/isa"
+	rc=0
+	for s in "$top"/gpu/amd/kernels/*.s; do
+		k=$(basename "$s" .s)
+		printf 'bits 64\n%%include "rdna3.inc"\n%%include "%s.inc"\n' "$k" > "$out/isa/$k.asm"
+		nasm -f bin $inc "$out/isa/$k.asm" -o "$out/isa/$k.bin"
+		grep -v '^//' "$s" | "$mc" -arch=amdgcn -mcpu=gfx1100 -show-encoding > "$out/isa/$k.mc"
+		python3 - "$out/isa/$k.mc" "$out/isa/$k.bin" "$k" <<'EOF' || rc=1
+import re, sys
+want = bytes(int(b, 16) for line in open(sys.argv[1])
+             for m in [re.search(r'encoding: \[([^\]]*)\]', line)] if m
+             for b in m.group(1).split(','))
+blob = open(sys.argv[2], 'rb').read()
+got = blob[256:256 + len(want)]        # the descriptor, then the code at +256
+ok = got == want
+print('%s: %d bytes %s' % (sys.argv[3], len(want), 'match llvm-mc' if ok else 'DIFFER from llvm-mc'))
+sys.exit(0 if ok else 1)
+EOF
+	done
+	return $rc
+}
+
+run_test() {
+	[ "$(id -u)" = 0 ] || { echo "amdvf.sh: test runs as root (VFIO noiommu)" >&2; exit 1; }
+	[ -x "$out/tie-amdvf" ] || build
+	fw=${TIE_FIRMWARE:-$(sh "$top/scripts/gpu/firmware.sh" dir-amd)}
+	[ -d "$fw" ] || sh "$top/scripts/gpu/firmware.sh" fetch-amd
+	d=/sys/bus/pci/devices/$bdf
+	[ -e "$d" ] || { echo "amdvf.sh: no PCI device $bdf (TIE_GPU=)" >&2; exit 1; }
+	if [ -e "$d/driver" ] && [ "$(basename "$(readlink -f "$d/driver")")" = amdgpu ]; then modprobe -r amdgpu; fi
+	if [ ! -e "$d/driver" ] || [ "$(basename "$(readlink -f "$d/driver")")" != vfio-pci ]; then
+		[ -e "$d/driver" ] && echo "$bdf" > "$d/driver/unbind"
+		modprobe vfio enable_unsafe_noiommu_mode=1
+		modprobe vfio-pci
+		echo vfio-pci > "$d/driver_override"
+		echo "$bdf" > /sys/bus/pci/drivers_probe
+	fi
+	group=/dev/vfio/$(basename "$(readlink -f "$d/iommu_group")")
+	[ -e "$group" ] || group=/dev/vfio/noiommu-$(basename "$(readlink -f "$d/iommu_group")")
+	mkdir -p "$out/test" && cd "$out/test"
+	"$out/tie-amdvf" probe "$group" "$bdf" reset
+	TIE_FIRMWARE=$fw "$out/tie-amdvf" run "$group" "$bdf" hold fini reset
+	if [ "${TIE_AMDVF_REBIND:-1}" = 1 ] && modinfo amdgpu > /dev/null 2>&1; then
+		echo "$bdf" > "$d/driver/unbind"
+		echo > "$d/driver_override"
+		modprobe amdgpu && [ -e "$d/driver" ] &&
+			echo "amdvf: amdgpu took the VF again after TIE's driver and the FLR ($(basename "$(readlink -f "$d/driver")"))"
+	fi
+}
+
+case ${1:-} in
+build) build ;;
+verify-isa) verify_isa ;;
+test) run_test ;;
+*) echo "usage: amdvf.sh build | verify-isa | test" >&2; exit 2 ;;
+esac

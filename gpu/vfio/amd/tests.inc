@@ -1,0 +1,291 @@
+; ============================================================================
+; gpu/vfio/amd/tests.inc -- kernels through TIE's own V710 driver, checked on
+; the CPU: upstream's hand-assembled gfx1100 test kernels (hello M1/M2 and the
+; copy kernel of test_hello, assembled from 00-engine's sources with
+; rdna3.inc, as upstream's gfx1100 build does) and TIE's own vadd.
+; ============================================================================
+%include "rdna3.inc"
+section .rodata
+align 256
+%include "hello_kernel.inc"
+align 256
+%include "copy_kernel.inc"
+align 256
+%include "vadd_kernel.inc"
+section .text
+
+%define T_KD_HELLO  (VO_CODE + 0x0000)
+%define T_KD_COPY   (VO_CODE + 0x1000)
+%define T_KD_VADD   (VO_CODE + 0x2000)
+%define T_KARG      (VO_DATA + 0x0000)
+%define T_OUT       (VO_DATA + 0x100000)
+%define T_COPY      (VO_DATA + 0x200000)
+%define T_A         (VO_DATA + 0x300000)
+%define T_B         (VO_DATA + 0x340000)
+%define T_C         (VO_DATA + 0x380000)
+%define T_ADD       0x1234
+%define T_N2        65536
+
+; karg_q(edi = byte offset in T_KARG, rsi = VRAM offset whose MC address goes there)
+karg_q:
+    push rdi
+    mov rdi,rsi
+    call vmc
+    pop rdi
+    mov rcx,[av_vram]
+    mov [rcx+T_KARG+rdi],rax
+    ret
+
+; check_hello(edi = items) -> eax = mismatches; out[i] == i*3 + T_ADD
+check_hello:
+    mov rcx,[av_vram]
+    add rcx,T_OUT
+    xor eax,eax
+    xor edx,edx
+.c:
+    imul r8d,edx,3
+    add r8d,T_ADD
+    cmp [rcx+rdx*4],r8d
+    je .n
+    inc eax
+.n:
+    inc edx
+    cmp edx,edi
+    jb .c
+    ret
+
+; report(rdi = name, eax = mismatches, esi = items): "[PASS]/[FAIL] name: k/n exact, t us"
+report:
+    push rbx
+    mov ebx,eax
+    test eax,eax
+    jnz .f
+    LOG "[PASS] "
+    jmp .n
+.f:
+    LOG "[FAIL] "
+.n:
+    call puts
+    LOG ": "
+    mov eax,esi
+    sub eax,ebx
+    LOGD rax
+    LOG "/"
+    LOGD rsi
+    LOG " work-items exact, "
+    LOGD qword [av_wait_us]
+    LOG " us from doorbell to fence (queue rptr "
+    push rax
+    mov edi,VO_WB
+    call vva
+    mov eax,[rax+WB_KCQ_RPTR]
+    LOGX rax
+    LOG ", wptr "
+    LOGX qword [ring_kcq+R_WPTR]
+    LOG ")"
+    pop rax
+    LOGNL
+    mov eax,ebx
+    pop rbx
+    ret
+
+; run_tests -> eax = failures
+run_tests:
+    push rbx
+    push r12
+    sub rsp,8
+    xor r12d,r12d
+    mov edi,T_KD_HELLO
+    lea rsi,[amd_hello_kd]
+    mov edx,AMD_HELLO_SIZE
+    call kernel_upload
+    mov edi,T_KD_COPY
+    lea rsi,[amd_copy_kd]
+    mov edx,AMD_COPY_SIZE
+    call kernel_upload
+    mov edi,T_KD_VADD
+    lea rsi,[tie_vadd_kd]
+    mov edx,TIE_VADD_SIZE
+    call kernel_upload
+    ; M1: 256 work-items, one workgroup (upstream's test_hello M1, output in VRAM here)
+    mov edi,T_OUT
+    mov esi,T_N2 * 4
+    call vram_zero
+    mov edi,0
+    mov esi,T_OUT
+    call karg_q
+    mov rcx,[av_vram]
+    mov dword [rcx+T_KARG+8],T_ADD
+    call hdp_flush
+    mov edi,T_KD_HELLO
+    mov esi,T_KARG
+    mov edx,1
+    mov ecx,256
+    mov r8d,1
+    call kd_dispatch
+    test eax,eax
+    jnz .timeout
+    mov edi,256
+    call check_hello
+    lea rdi,[s_m1]
+    mov esi,256
+    call report
+    add r12d,eax
+    LOG "       out[0] = "
+    mov rcx,[av_vram]
+    mov eax,[rcx+T_OUT]
+    LOGX rax
+    LOG ", out[255] = "
+    mov eax,[rcx+T_OUT+255*4]
+    LOGX rax
+    LOGNL
+    ; M2: 65536 work-items in 256 workgroups
+    mov edi,T_OUT
+    mov esi,T_N2 * 4
+    call vram_zero
+    call hdp_flush
+    mov edi,T_KD_HELLO
+    mov esi,T_KARG
+    mov edx,T_N2 / 256
+    mov ecx,256
+    mov r8d,1
+    call kd_dispatch
+    test eax,eax
+    jnz .timeout
+    mov edi,T_N2
+    call check_hello
+    lea rdi,[s_m2]
+    mov esi,T_N2
+    call report
+    add r12d,eax
+    ; copy: the M2 output to another VRAM buffer, by the GPU
+    mov edi,T_COPY
+    mov esi,T_N2 * 4
+    call vram_zero
+    mov edi,0
+    mov esi,T_OUT
+    call karg_q
+    mov edi,8
+    mov esi,T_COPY
+    call karg_q
+    call hdp_flush
+    mov edi,T_KD_COPY
+    mov esi,T_KARG
+    mov edx,T_N2 / 256
+    mov ecx,256
+    mov r8d,1
+    call kd_dispatch
+    test eax,eax
+    jnz .timeout
+    mov rsi,[av_vram]
+    lea rdi,[rsi+T_COPY]
+    lea rsi,[rsi+T_OUT]
+    mov ecx,T_N2
+    xor eax,eax
+.cc:
+    mov edx,[rsi+rcx*4-4]
+    cmp edx,[rdi+rcx*4-4]
+    je .cn
+    inc eax
+.cn:
+    dec ecx
+    jnz .cc
+    lea rdi,[s_copy]
+    mov esi,T_N2
+    call report
+    add r12d,eax
+    ; vadd (TIE's kernel): c = a + b
+    mov rcx,[av_vram]
+    xor edx,edx
+.va:
+    mov [rcx+T_A+rdx*4],edx
+    imul eax,edx,3
+    add eax,7
+    mov [rcx+T_B+rdx*4],eax
+    mov dword [rcx+T_C+rdx*4],0
+    inc edx
+    cmp edx,T_N2
+    jb .va
+    mov edi,0
+    mov esi,T_A
+    call karg_q
+    mov edi,8
+    mov esi,T_B
+    call karg_q
+    mov edi,16
+    mov esi,T_C
+    call karg_q
+    call hdp_flush
+    mov edi,T_KD_VADD
+    mov esi,T_KARG
+    mov edx,T_N2 / 256
+    mov ecx,256
+    mov r8d,1
+    call kd_dispatch
+    test eax,eax
+    jnz .timeout
+    mov rcx,[av_vram]
+    xor edx,edx
+    xor eax,eax
+.vc:
+    lea r8d,[rdx*4+7]                               ; a + b = i + 3i + 7
+    cmp [rcx+T_C+rdx*4],r8d
+    je .vn
+    inc eax
+.vn:
+    inc edx
+    cmp edx,T_N2
+    jb .vc
+    lea rdi,[s_vadd]
+    mov esi,T_N2
+    call report
+    add r12d,eax
+    LOG "       c[0] = "
+    mov rcx,[av_vram]
+    mov eax,[rcx+T_C]
+    LOGX rax
+    LOG ", c[1] = "
+    mov eax,[rcx+T_C+4]
+    LOGX rax
+    LOG ", c[65535] = "
+    mov eax,[rcx+T_C+65535*4]
+    LOGX rax
+    LOG ", a[1] = "
+    mov eax,[rcx+T_A+4]
+    LOGX rax
+    LOG ", b[1] = "
+    mov eax,[rcx+T_B+4]
+    LOGX rax
+    LOGNL
+    ; the compute queue's MQD as the CP left it, and the WB page, for comparison with amdgpu's
+    lea rdi,[s_mqd_file]
+    mov rsi,[av_vram]
+    add rsi,VO_KCQ_MQD
+    mov edx,MQD_SIZE
+    call file_write
+    lea rdi,[s_wb_file]
+    mov rsi,[av_vram]
+    add rsi,VO_WB
+    mov edx,4096
+    call file_write
+    mov eax,r12d
+    jmp .out
+.timeout:
+    LOG "[FAIL] the kernel did not finish"
+    LOGNL
+    mov eax,1
+    add eax,r12d
+.out:
+    add rsp,8
+    pop r12
+    pop rbx
+    ret
+
+section .rodata
+s_m1:   db "M1 hello (upstream, 1 x 256)", 0
+s_m2:   db "M2 hello (upstream, 256 x 256, VRAM)", 0
+s_copy: db "copy (upstream, GPU copy of M2's output)", 0
+s_vadd: db "vadd (TIE, c = a + b, 256 x 256)", 0
+s_mqd_file: db "mqd-kcq.bin", 0
+s_wb_file:  db "wb.bin", 0
+section .text

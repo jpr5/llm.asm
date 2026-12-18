@@ -8,6 +8,9 @@
 #   image syntax, such as disk.img@@1M): /GSP.DAT (the name the GPU loader
 #   reads), /NVIDIA/LICENSE.txt and /NVIDIA/README.txt. Reads them back.
 # firmware.sh test -- install onto a scratch FAT image and check it.
+# firmware.sh fetch-amd -- AMD's CP and MES firmware for the V710 VF from
+#   linux-firmware at the pinned commit, with LICENSE.amdgpu, checked, into
+#   build/gpu/firmware/amd-COMMIT12/ (firmware.sh dir-amd prints the path).
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
 pins=$top/gpu/firmware.pins
@@ -71,8 +74,34 @@ EOF
 	echo "firmware: on $esp: /GSP.DAT, /NVIDIA/LICENSE.txt, /NVIDIA/README.txt"
 }
 
+# AMD (the Azure V710 VF): linux-firmware files at a pinned commit, each checked,
+# into build/gpu/firmware/amd-COMMIT12/ (flat: the names tie-amdvf reads), with
+# LICENSE.amdgpu beside them.
+amd_commit=$(awk '$1 == "amd-commit" { print $2 }' "$pins")
+amd_out=$top/build/gpu/firmware/amd-$(printf %.12s "$amd_commit")
+amd_files() { awk '$1 == "amd-file" { print $2, $3, $4 }' "$pins"; }
+amd_have() {
+	amd_files | while read -r f n h; do matches "$amd_out/${f##*/}" "$n" "$h" || exit 1; done
+}
+fetch_amd() {
+	if amd_have; then echo "firmware: $amd_out matches gpu/firmware.pins"; return; fi
+	mkdir -p "$amd_out"
+	amd_files | while read -r f n h; do
+		url="https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/$f?id=$amd_commit"
+		matches "$amd_out/${f##*/}" "$n" "$h" && continue
+		echo "firmware: downloading $f (linux-firmware ${amd_commit})"
+		curl -fsSL --retry 3 -o "$tmp/${f##*/}" "$url"
+		matches "$tmp/${f##*/}" "$n" "$h" || { echo "firmware.sh: $f is not the pinned file ($n bytes, sha256 $h)" >&2; exit 1; }
+		mv "$tmp/${f##*/}" "$amd_out/"
+	done
+	amd_have || { echo "firmware.sh: $amd_out does not match gpu/firmware.pins" >&2; exit 1; }
+	echo "firmware: $amd_out (AMD, linux-firmware $amd_commit, checked)"
+}
+
 case ${1:-} in
 fetch) shift; fetch "$@" ;;
+fetch-amd) fetch_amd ;;
+dir-amd) echo "$amd_out" ;;
 install) [ $# -eq 2 ] || { echo "usage: firmware.sh install ESP" >&2; exit 2; }; install_esp "$2" ;;
 test)
 	truncate -s 100M "$tmp/esp.img"
@@ -80,5 +109,5 @@ test)
 	install_esp "$tmp/esp.img"
 	n=$(mdir -b -i "$tmp/esp.img" ::/ ::/NVIDIA | grep -c .)
 	[ "$n" -eq 4 ] || { echo "firmware.sh: expected GSP.DAT, NVIDIA/ and two files in it, found $n entries" >&2; exit 1; } ;;
-*) echo "usage: firmware.sh fetch [RUN] | install ESP | test" >&2; exit 2 ;;
+*) echo "usage: firmware.sh fetch [RUN] | install ESP | test | fetch-amd | dir-amd" >&2; exit 2 ;;
 esac

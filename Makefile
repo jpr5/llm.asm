@@ -3498,6 +3498,19 @@ gpu-firmware:
 	sh scripts/gpu/firmware.sh fetch $(NVIDIA_RUN)
 test-gpu-firmware: gpu-firmware
 	sh scripts/gpu/firmware.sh test
+# TIE's own driver for the Azure V710 SR-IOV VF (gfx1101) over VFIO, no amdgpu
+# (docs/GPU-AMD.md): build/gpu/amdvf/tie-amdvf; its RDNA3 kernels against
+# llvm-mc (a checker only); AMD's CP/MES firmware from linux-firmware, pinned;
+# and the probe and the kernel tests on a V710 VM (as root).
+.PHONY: amdvf amdvf-verify-isa gpu-firmware-amd test-amdvf
+amdvf:
+	sh scripts/gpu/amdvf.sh build
+amdvf-verify-isa:
+	sh scripts/gpu/amdvf.sh verify-isa
+gpu-firmware-amd:
+	sh scripts/gpu/firmware.sh fetch-amd
+test-amdvf:
+	sh scripts/gpu/amdvf.sh test
 
 # The exact-mode contract: reference, golden suite, harness (docs/EXACT.md)
 -include tests/exact/exact.mk

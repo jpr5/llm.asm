@@ -229,6 +229,32 @@ mappings; the process queue in its own VMID (`TIE_AMDVF_QUEUE=uq`, TIE's
 page tables, VRAM non-coherent cached) would test that, but its ring test
 fails on NV24 (at b59ba5b1 too). Open.
 
+### The op layer's kernels and Qwen3 on TIE's driver
+
+`gpu/vfio/amd/gpu_amdvf.asm` gives the gfx11 op layer (docs/GPU-OPS.md,
+"The gfx11 backend") its `gpu_*` calls on this driver (`make amdvf-ops`).
+On NV24 its 45 kernel cases pass through the PM4 encoder, and `tieops`
+gives the CPU engine's exact logits byte for byte on synth-g4-mix, Qwen3-4B
+Q4_K_M, Qwen3-4B Q8_0 and Qwen3-8B Q4_K_M (GPU-OPS.md has the table and the
+speeds against llama.cpp on the V710). The op runtime stages weights in a
+SYSMEM buffer, which is VRAM here; copying out of it by the CPU read VRAM
+back through the BAR (136 s to load Qwen3-4B Q4_K_M), so `gpu_dma_copy`
+has the GPU copy from VRAM sources (0.42 s).
+
+### When the host refuses the firmware
+
+Two later NV24 VMs (sessions 6 and 7, `rdna-run/s6`, `s7`) refused
+linux-firmware's CP images: PSP LOAD_IP_FW answered 0xFFFF3041 for the MES
+image (session 6) and for RS64 PFP, the first image (session 7), with
+TIE's driver at this commit, at b59ba5b1 (which ran on sessions 2-5), with
+the write-combined BAR or without, and for in-tree amdgpu with the same
+files ("failed to load ucode RS64_PFP"); linux-firmware's main branch has
+the same images. The host decides which images a VF may load; on those
+hosts none of the pinned CP images, so no driver on the VF comes up. After
+a refused bring-up that kept full access the VF stopped answering the
+mailbox altogether (amdgpu: "Doesn't get msg:1 from pf"): `kfd_init` now
+gives full access back and resets the VF when a step fails.
+
 ### Not done yet
 
 Compute wave save/restore (a trap handler and context save area, as

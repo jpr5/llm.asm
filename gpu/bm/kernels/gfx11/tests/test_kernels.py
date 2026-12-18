@@ -296,6 +296,19 @@ def mm_q4k():
                              M, K, X, add, ref.REF_Q4_K, (dev.shape[1] + 255) & ~255, 32768))
     return cases
 
+
+@test
+def mm_q6k():
+    cases = []
+    for seed, (B, M, K, add) in enumerate([(32, 32, 256, 0), (40, 64, 768, 1), (7, 32, 2560, 0)]):
+        r = rng(1300 + seed)
+        b = q6k_blocks(r, M, K)
+        X = np.stack([act_values(r, K) for _ in range(B)])
+        dev = q6k_dev(b)
+        cases.append(mm_case("mm_q6k_%dx%dx%d%s" % (B, M, K, "_add" if add else ""), "k_mm_q6k_kd", b.reshape(M, -1),
+                             dev, M, K, X, add, ref.REF_Q6_K, (dev.shape[1] + 255) & ~255))
+    return cases
+
 # ---------------------------------------------------------------- swiglu
 @test
 def swiglu():

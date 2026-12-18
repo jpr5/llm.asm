@@ -47,14 +47,23 @@ global gfx11_code_start, gfx11_code_end
 ; ---------------------------------------------------------------------------
 ; The table: GROW op, wt, layout, B class, family, in_fmt, out_fmt, cond,
 ; predicate, fused op, kernel, regs, LDS, block, slots, args, shape, cfg, pf
-; (sm86's ROW). Every row: PM_FAST | PM_EXACT.
+; (sm86's ROW). GROW rows serve both modes (PM_FAST | PM_EXACT), FROW rows
+; fast mode only.
 ; ---------------------------------------------------------------------------
 %macro GROW 19
-    dd %1, %2, %6, %7, PM_FAST | PM_EXACT, %8
-    dq %11
-    dd %12, %13, %14, %15
-    dq %16, %17, %9
-    dd %10, %3, %4, %5, %18, %19
+    MROW PM_FAST | PM_EXACT, %{1:19}
+%endmacro
+; FROW: a fast mode row (its kernel keeps the contract's steps, but exact
+; mode reads other weight rows there, as the CPU engines do)
+%macro FROW 19
+    MROW PM_FAST, %{1:19}
+%endmacro
+%macro MROW 20
+    dd %2, %3, %7, %8, %1, %9
+    dq %12
+    dd %13, %14, %15, %16
+    dq %17, %18, %10
+    dd %11, %4, %5, %6, %19, %20
 %endmacro
 %define ONE PB_ONE
 %define MANY PB_MANY
@@ -81,6 +90,9 @@ GROW OP_QUANT,  WT_NONE, LA, ANY, Q3, FMT_F32, FMT_Q8E, PC_ANY, p_k32, 0, k_quan
 GROW OP_MATMUL, WT_Q4_K, LP, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mm256, 0, k_mm_q4k_kd, 0, 32768, 128, 1, a_mm, 0, 0, 0
 GROW OP_MATMUL, WT_Q8_0, LP, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mm128, 0, k_mm_q80_kd, 0, 16384, 128, 1, a_mm, 0, 0, 0
 GROW OP_MATMUL, WT_Q8_0, LQ8, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mm128, 0, k_mm_q80_kd, 0, 16384, 128, 1, a_mm, 0, 0, 0
+; fast mode's Q6_K prompt rows: the file's, by WMMA with the decode GEMV's
+; steps (exact mode reads Q8_0 rows made at load there: pack_derive_alt)
+FROW OP_MATMUL, WT_Q6_K, LP, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mm256, 0, k_mm_q6k_kd, 0, 16384, 128, 1, a_mm, 0, 0, 0
 GROW OP_MATMUL, WT_Q4_K, LP, ANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mv256, 0, k_mv_q4k_kd, 0, 0, 256, 1, a_mv, 0, 0, 0
 GROW OP_MATMUL, WT_Q6_K, LP, ANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mv256, 0, k_mv_q6k_kd, 0, 0, 256, 1, a_mv, 0, 0, 0
 GROW OP_MATMUL, WT_Q8_0, LP, ANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mv128, 0, k_mv_q80_kd, 0, 0, 256, 1, a_mv, 0, 0, 0

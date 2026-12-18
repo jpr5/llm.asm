@@ -409,6 +409,20 @@ the whole Radeon PRO V710, gfx1101) through TIE's own VF driver
 | Qwen3-4B Q8_0 | md5 `40724f93...`, the CPU engine's |
 | Qwen3-8B Q4_K_M | md5 `04aeb62e...`, the CPU engine's |
 
+After the promotion, `TIE_EXACT=1` (exact rows only) on another NV24, with
+the 16 ids and with 600 ids (prefill crosses the attention's 512-token
+chunk):
+
+| model | 16 ids | 600 ids |
+|---|---|---|
+| synth-g4-mix | `3cf6d8c7...`, the CPU's | not comparable: the file's context is 512 and the CPU engine stops its prompt there |
+| Qwen3-4B Q4_K_M | `06da22c5...`, the CPU's | `027db1c2...`, the CPU's |
+| Qwen3-4B Q8_0 | `40724f93...`, the CPU's | `78a0415e...`, the CPU's |
+| Qwen3-8B Q4_K_M | `04aeb62e...`, the CPU's | `df7b653c...`, the CPU's |
+
+The 600-token exact prompts take 0.62 s, 0.68 s and 1.13 s on the GPU
+against 2.62 s, 1.46 s and 2.41 s on the 24-thread CPU engine.
+
 Speed (`tieops MODEL lbench 512 128`, fast mode) against llama.cpp on the
 same V710 (session 1's bar):
 

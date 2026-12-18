@@ -219,12 +219,60 @@ gfx_config_rs64:
     pop rbx
     ret
 
+; gfx_vm0_pt (the shim's default; TIE_AMDVF_VRAM=uc for the aperture): the kernels' VRAM
+; through VMID 0's page table, cacheable.
+; Session 26 measured that what reaches the shaders through the system aperture is uncached
+; for them (the same kernels under KFD on uncached buffers ran at TIE's clocks and times, the
+; memory controllers three to four times busier), and that the aperture's MTYPE in
+; GCMC_VM_MX_L1_TLB_CNTL does not change it on this VF. KFD's VRAM goes through page tables
+; with MTYPE NC (gmc_v11_0_get_vm_pte), so here VMID 0 gets the process queue's tables
+; (uq_page_tables: VA VRAM_ALIAS + x -> VRAM x, 2 MB pages, MTYPE 0 = NC, as KFD's) over the
+; whole 48-bit range. The system aperture (all of the framebuffer's MC range) stays where the
+; host put it: the VF cannot move it (the RLC refuses GCMC_VM_SYSTEM_APERTURE_HIGH_ADDR,
+; session 27), so the cached VRAM is a second view at VRAM_ALIAS, where the shim maps BAR0 for
+; the CPU too (CPU VA == GPU VA stays): every kfd_alloc buffer, the code, the kernel arguments
+; and the IBs live there and are cached in GL2, while the driver's rings, MQDs, fences and
+; firmware keep their MC addresses (vmc) and stay uncached as before. The IB prologue's full
+; acquire (GL2 written back and invalidated) covers what the CPU wrote, and the fence's
+; RELEASE_MEM writes GL2 back before the CPU reads results.
+gfx_vm0_pt:
+    mov rax,VRAM_ALIAS
+    mov [av_pt_va],rax
+    call uq_page_tables
+    mov edi,GC_GCVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_LO32
+    mov esi,VO_PT | 1
+    call gc_w
+    mov edi,GC_GCVM_CONTEXT0_PAGE_TABLE_BASE_ADDR_HI32
+    xor esi,esi
+    call gc_w
+    mov edi,GC_GCVM_CONTEXT0_PAGE_TABLE_START_ADDR_LO32
+    xor esi,esi
+    call gc_w
+    mov edi,GC_GCVM_CONTEXT0_PAGE_TABLE_START_ADDR_HI32
+    xor esi,esi
+    call gc_w
+    mov edi,GC_GCVM_CONTEXT0_PAGE_TABLE_END_ADDR_LO32
+    mov esi,0xffffffff
+    call gc_w
+    mov edi,GC_GCVM_CONTEXT0_PAGE_TABLE_END_ADDR_HI32
+    mov esi,0xf
+    call gc_w
+    LOG "gfx: VMID 0 page table at VRAM "
+    LOGX VO_PT
+    LOG ": VA "
+    LOGX qword [av_pt_va]
+    LOG " + x -> VRAM x, NC"
+    LOGNL
+    jmp gfx_vm0_tlb
+
 ; gfx_vm0 (gfxhub_v3_0_gart_enable, the parts a VF programs): VMID 0's page table is one
 ; empty page of ours (VRAM offset | valid), over a 2 MB range nothing uses; every address
 ; the driver gives the GPU is in the framebuffer, inside the system aperture the host set,
 ; so VMID 0 never walks it. L1 TLB as amdgpu (0x1859), context 0 enabled, flat, no retry.
 gfx_vm0:
     push rbx
+    cmp byte [av_vram_pt],0
+    jne gfx_vm0_pt
     mov edi,VO_GART
     mov esi,4096
     call vram_zero
@@ -247,6 +295,7 @@ gfx_vm0:
     mov edi,GC_GCVM_CONTEXT0_PAGE_TABLE_END_ADDR_HI32
     mov esi,7
     call gc_w
+gfx_vm0_tlb:
     ; ENABLE_L1_TLB, SYSTEM_ACCESS_MODE 3, ADVANCED_DRIVER_MODEL, and the MTYPE of every access
     ; through the system aperture (all of VMID 0's VRAM): UC as amdgpu sets it (0x1859), or with
     ; TIE_AMDVF_MTYPE=nc non-coherent cached (0x0059), as KFD's page tables map VRAM for its
@@ -268,6 +317,11 @@ gfx_vm0:
     call gc_r
     and eax,~(0x6 | 0x80)           ; PAGE_TABLE_DEPTH 0, RETRY_PERMISSION_OR_INVALID_PAGE_FAULT 0
     or eax,1                        ; ENABLE_CONTEXT
+    cmp byte [av_vram_pt],0
+    je .flat
+    and eax,~0x78                   ; the cached view: four levels, 9-bit blocks, as the
+    or eax,3 << 1                   ; process VMIDs (gfx_vm0_pt)
+.flat:
     mov esi,eax
     mov edi,GC_GCVM_CONTEXT0_CNTL
     call gc_w

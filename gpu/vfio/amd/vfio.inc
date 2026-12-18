@@ -164,7 +164,7 @@ map_region:
 %ifdef AMDVF_BAR0_FIXED
     test ecx,ecx                ; BAR0 at the CPU address equal to the VF's VRAM MC address
     jnz .any
-    mov rdi,AMDVF_BAR0_FIXED
+    mov rdi,[av_bar0_va]
     or r10d,0x100000            ; MAP_FIXED_NOREPLACE
 .any:
 %endif
@@ -222,7 +222,7 @@ map_bar0_wc:
     xor edi,edi
     mov r10d,MAP_SHARED
 %ifdef AMDVF_BAR0_FIXED
-    mov rdi,AMDVF_BAR0_FIXED
+    mov rdi,[av_bar0_va]
     or r10d,0x100000                ; MAP_FIXED_NOREPLACE
 %endif
     mov rsi,[g_rsize]
@@ -308,3 +308,10 @@ g_rinfo:        resb 32
 g_rsize:        resq 8
 g_roff:         resq 8
 section .text
+
+%ifdef AMDVF_BAR0_FIXED
+section .data
+align 8
+av_bar0_va:     dq AMDVF_BAR0_FIXED     ; BAR0's CPU VA (the cached view: VRAM_ALIAS, amdvf_env)
+section .text
+%endif

@@ -107,10 +107,10 @@ FROW OP_MATMUL, WT_Q8_0, LP, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mmf, 0, k_mm_
 %endif
 ; Q6_K: llama.cpp's route at these sizes, f16 weights and activations and
 ; an f16 GEMM, the weights dequantized into LDS in the GEMM (k_mm_h.inc);
-; off (MMH_ROWS 0): on the V710 it measured within the runs' spread of
-; k_mm_q6kf end to end (session 22)
+; on: with the kernels' VRAM cached (session 27) it is 19-20% faster than
+; k_mm_q6kf, Qwen3-4B's and Qwen3-8B's prompts 3% (MMH_ROWS 0 for k_mm_q6kf)
 %ifndef MMH_ROWS
-%define MMH_ROWS 0
+%define MMH_ROWS 1
 %endif
 %if MMH_ROWS
 FROW OP_MATMUL, WT_Q6_K, LP, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mmh, 0, k_mm_q6kh_kd, 0, 40960, 256, 1, a_mmh, 0, 0, 0
@@ -126,8 +126,12 @@ GROW OP_MATMUL, WT_Q8_0, LQ8, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mm128, 0, k_
 FROW OP_MATMUL, WT_Q6_K, LP, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mm256, 0, k_mm_q6k_kd, 0, 16384, 128, 1, a_mm, 0, 0, 0
 ; fast mode's GEMVs: a row's K over a whole wave, MVF_R rows a wave
 ; (k_mv_f.inc; llama.cpp's and upstream's layout, not exact mode's steps)
-FROW OP_MATMUL, WT_Q4_K, LP, ANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mvf, 0, k_mv_q4kf_kd, 0, 0, 256, 1, a_mvf, 0, 0, 0
-FROW OP_MATMUL, WT_Q6_K, LP, ANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mvf, 0, k_mv_q6kf_kd, 0, 0, 256, 1, a_mvf, 0, 0, 0
+; (MVF_W waves a workgroup, k_mv_f.inc)
+%ifndef MVF_W
+%define MVF_W 2
+%endif
+FROW OP_MATMUL, WT_Q4_K, LP, ANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mvf, 0, k_mv_q4kf_kd, 0, 0, 32 * MVF_W, 1, a_mvf, 0, 0, 0
+FROW OP_MATMUL, WT_Q6_K, LP, ANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mvf, 0, k_mv_q6kf_kd, 0, 0, 32 * MVF_W, 1, a_mvf, 0, 0, 0
 GROW OP_MATMUL, WT_Q4_K, LP, ANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mv256, 0, k_mv_q4k_kd, 0, 0, 256, 1, a_mv, 0, 0, 0
 GROW OP_MATMUL, WT_Q6_K, LP, ANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mv256, 0, k_mv_q6k_kd, 0, 0, 256, 1, a_mv, 0, 0, 0
 GROW OP_MATMUL, WT_Q8_0, LP, ANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mv128, 0, k_mv_q80_kd, 0, 0, 256, 1, a_mv, 0, 0, 0
@@ -365,13 +369,13 @@ a_mmh:
     GRID eax,r8d,1
     ret
 
-; fast mode's GEMVs (k_mv_f.inc): a_mv's arguments, a workgroup per 8 MVF_R
-; rows
+; fast mode's GEMVs (k_mv_f.inc): a_mv's arguments, a workgroup per MVF_W
+; MVF_R rows
 a_mvf:
     call a_mv
     mov eax,[rsi+OPA_M]
-    add eax,8 * MVF_R - 1
-    shr eax,3 + MVF_RSH
+    add eax,MVF_W * MVF_R - 1
+    shr eax,MVF_WSH + MVF_RSH
     mov dword [rcx+LR_GX],eax
     ret
 

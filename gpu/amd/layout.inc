@@ -3,8 +3,9 @@
 ; and writes: all of it in the VF's own VRAM, from 256 MB up (amdgpu's own
 ; allocations sit low and at the top; the top 64 KB is the host's critical
 ; region). The GPU sees VRAM offset X at MC address av_fb_mc + X (VMID 0's
-; system aperture covers the whole framebuffer, the host set it up); the CPU
-; sees it at av_vram + X through BAR0. No host memory is given to the GPU.
+; system aperture covers the whole framebuffer, the host set it up; uncached
+; for the shaders) and, in the shim, also at VRAM_ALIAS + X (cached, below);
+; the CPU sees it at av_vram + X through BAR0. No host memory is given to the GPU.
 ; ============================================================================
 %define VO_BASE         0x10000000
 ; PSP (GPCOM ring of 4 KB, one 1 KB command buffer, a fence)
@@ -60,6 +61,9 @@
 %define VO_CODE         (VO_BASE + 0x400000)
 %define VO_DATA         (VO_BASE + 0x800000)
 %define VO_END          (VO_BASE + 0x8000000)
+; The shim's cached view (gfx_vm0_pt): VRAM offset X also at GPU VA (and CPU VA) VRAM_ALIAS + X, through VMID 0's
+; page table, outside the system aperture (which the VF cannot move: the RLC refuses the write)
+%define VRAM_ALIAS      0x400000000000
 
 ; ring sizes
 %define KIQ_RING_BYTES  4096

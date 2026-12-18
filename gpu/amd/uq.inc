@@ -85,8 +85,9 @@ uq_vmids:
     pop rbx
     ret
 
-; uq_page_tables: PDB2 -> PDB1 -> PDB0 (2 MB pages as PTEs, PDE_PTE), mapping VA av_fb_mc + x
-; onto VRAM x for x < PT_GB GB
+; uq_page_tables: PDB2 -> PDB1 -> PDB0 (2 MB pages as PTEs, PDE_PTE), mapping VA av_pt_va + x
+; onto VRAM x for x < PT_GB GB (av_pt_va: av_fb_mc for the process queue, VRAM_ALIAS for VMID 0's
+; cached VRAM; 512 GB aligned)
 uq_page_tables:
     push rbx
     push r12
@@ -95,14 +96,14 @@ uq_page_tables:
     call vram_zero
     mov rbx,[av_vram]
     ; PDB2: the entry covering av_fb_mc (VA bits 47..39)
-    mov rax,[av_fb_mc]
+    mov rax,[av_pt_va]
     shr rax,39
     and eax,511
     mov rcx,VO_PT + 4096                    ; PDB1's VRAM address
     or rcx,PTE_VALID
     mov [rbx+VO_PT+rax*8],rcx
     ; PDB1: PT_GB entries from the GB av_fb_mc is in (VA bits 38..30)
-    mov rax,[av_fb_mc]
+    mov rax,[av_pt_va]
     shr rax,30
     and eax,511
     xor ecx,ecx
@@ -138,6 +139,8 @@ uq_add:
     push rbx
     push r12
     sub rsp,8
+    mov rax,[av_fb_mc]
+    mov [av_pt_va],rax
     call uq_page_tables
     mov edi,VO_PROC_CTX
     mov esi,0x2000
@@ -409,6 +412,8 @@ uq_use:
     ret
 
 section .bss
+alignb 8
+av_pt_va:   resq 1
 av_uq_on:   resb 1
 av_uq_kick: resb 1                      ; MES SUSPEND + RESUME after ADD_QUEUE
 alignb 4

@@ -263,6 +263,9 @@ kd_fence:
 ; amdvf_env: the driver's experiment switches from the environment (getenv; g_envp set):
 ;   TIE_AMDVF_SYNC=full   per-launch cache flushes as amdgpu's kernel queue (default lean)
 ;   TIE_AMDVF_MTYPE=nc    VMID 0's VRAM cached non-coherently in GL2 (default uc, as amdgpu)
+;   TIE_AMDVF_VRAM=uc     the kernels' VRAM through the system aperture, uncached for them (the
+;                         shim's default is the cached view, gfx_vm0_pt: BAR0 and every kfd_alloc
+;                         buffer at VRAM_ALIAS + offset, through VMID 0's page table, MTYPE NC)
 amdvf_env:
     sub rsp,8
     lea rdi,[s_env_sync]
@@ -294,6 +297,20 @@ amdvf_env:
     jne .r
     mov byte [av_mtype_nc],1
 .r:
+%ifdef AMDVF_BAR0_FIXED
+    ; the shim's VRAM: the cached view at VRAM_ALIAS unless TIE_AMDVF_VRAM=uc
+    lea rdi,[s_env_vram]
+    call getenv
+    test rax,rax
+    jz .pt
+    cmp byte [rax],'u'
+    je .r2
+.pt:
+    mov byte [av_vram_pt],1
+    mov rax,VRAM_ALIAS
+    mov [av_bar0_va],rax
+%endif
+.r2:
     LOG "amdvf: launches "
     movzx eax,byte [av_sync]
     LOGD rax
@@ -319,6 +336,13 @@ amdvf_env:
 .nc:
     LOG "NC"
 .q:
+    cmp byte [av_vram_pt],0
+    jne .q1
+    LOG ", kernels' VRAM through the system aperture (uncached)"
+    jmp .q2
+.q1:
+    LOG ", kernels' VRAM through VMID 0's page table (NC)"
+.q2:
     LOGNL
     add rsp,8
     ret
@@ -366,9 +390,11 @@ av_q_mqd:       dd VO_KCQ_MQD
 av_no_retire:   db 0
 av_sync:        db 0
 av_mtype_nc:    db 0
+av_vram_pt:     db 0
 section .rodata
 s_env_sync:     db "TIE_AMDVF_SYNC=", 0
 s_env_mtype:    db "TIE_AMDVF_MTYPE=", 0
+s_env_vram:     db "TIE_AMDVF_VRAM=", 0
 section .bss
 alignb 8
 av_tmp_pgm:     resq 1

@@ -5,9 +5,12 @@
 ; (00-engine/kernels/gfx1032/test_*.asm with gfx1100's kernels) run unchanged
 ; through it. scripts/gpu/amdvf.sh builds each test with this object.
 ;
-; The kfd contract is CPU VA == GPU VA. Here BAR0 is mapped at the CPU VA
-; that equals the VF's framebuffer MC address (0x80_0000_0000), and kfd_alloc
-; hands out VRAM there: every buffer is VRAM, written by the CPU through BAR0.
+; The kfd contract is CPU VA == GPU VA. Here BAR0 is mapped at VRAM_ALIAS
+; (0x4000_0000_0000), the GPU's cached view of VRAM through VMID 0's page
+; table (gfx_vm0_pt), and kfd_alloc hands out VRAM there: every buffer is
+; VRAM, written by the CPU through BAR0. With TIE_AMDVF_VRAM=uc BAR0 sits at
+; the VF's framebuffer MC address (0x80_0000_0000), the system aperture's
+; uncached view, as before.
 ; KA_USERPTR (anonymous host pages) is refused: no host memory is given to the
 ; GPU. kfd_dispatch puts the AQL-style launch on the compute queue as PM4
 ; (dispatch.inc) behind a CS_PARTIAL_FLUSH, so launches stay ordered as AQL
@@ -111,6 +114,10 @@ kfd_init:
     and eax,0xffffff
     shl rax,24
     mov [av_fb_mc],rax
+    cmp byte [av_vram_pt],0
+    je .mc
+    mov rax,VRAM_ALIAS                  ; BAR0 at the cached view (TIE_AMDVF_VRAM=uc: at the MC address)
+.mc:
     cmp rax,[av_vram]
     jne .where
     call psp_ring_init

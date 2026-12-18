@@ -248,6 +248,7 @@ def mv_q6k():
 
 # ---------------------------------------------------------------- fast GEMVs
 MVF_R = kcase.define("MVF_R", 8)
+MVF_W = kcase.define("MVF_W", 2)
 
 
 def lanes_sum(acc):
@@ -285,8 +286,8 @@ def mvf_case(name, kd, dev, M, K, X, add, stride, lanefn):
     want[:, :M] = (old[:, :M] + y).astype(np.float32) if add else y
     W = np.zeros((M, stride), dtype=np.uint8)
     W[:, :dev.shape[1]] = dev
-    rpw = 8 * MVF_R
-    c = kcase.Case(name, kd, ((M + rpw - 1) // rpw, B, 1), 256)
+    rpw = MVF_W * MVF_R
+    c = kcase.Case(name, kd, ((M + rpw - 1) // rpw, B, 1), 32 * MVF_W)
     c.buf("out", old if add else None, nbytes=old.nbytes, expect=want).buf("W", W).buf("q8", Q)
     c.buf("xs", XS).buf("xsum", XSUM)
     for n in ("out", "W", "q8", "xs", "xsum"):

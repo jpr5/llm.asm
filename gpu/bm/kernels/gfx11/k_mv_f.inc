@@ -26,8 +26,10 @@
 ; 2, 4, 8, 16); ADD: fl(y + out). Not exact mode's steps: fast rows only
 ; (exact mode keeps k_mv_q4k / k_mv_q6k: eight lanes a row, the
 ; contract's chains).
-;   grid (ceil(M / (8 MVF_R)), tokens), block 256 (8 waves; wave w rows
-;   (8 x + w) MVF_R ..)
+;   grid (ceil(M / (MVF_W MVF_R)), tokens), block 32 MVF_W (MVF_W waves,
+;   default 2: with the kernels' VRAM cached, two waves a workgroup took
+;   Qwen3-8B's decode from 15.06 to 14.63 ms a token (8 rows a wave, a
+;   step in flight, the same bytes; session 28); wave w rows (MVF_W x + w) MVF_R ..)
 ;   kernarg as k_mv_q80; K a multiple of 256 (a step's last super-blocks
 ;   masked off), rows past M read row M - 1 and are not written
 ; ============================================================================
@@ -36,6 +38,18 @@
 %endif
 %ifndef MVF_U
 %define MVF_U           1
+%endif
+%ifndef MVF_W
+%define MVF_W           2
+%endif
+%if MVF_W == 2
+%define MVF_WSH         1
+%elif MVF_W == 4
+%define MVF_WSH         2
+%elif MVF_W == 8
+%define MVF_WSH         3
+%else
+%error "MVF_W: 2, 4 or 8"
 %endif
 %if MVF_R == 1
 %define MVF_RSH         0
@@ -81,7 +95,7 @@
 %endrep
     s_waitcnt           WAIT_LGKM0
     TOKEN_ROW
-    s_lshl_b32          s(21), s(2), k(3)
+    s_lshl_b32          s(21), s(2), k(MVF_WSH)
     s_add_u32           s(21), s(21), s(20)
     s_lshl_b32          s(21), s(21), k(MVF_RSH) ; the wave's first row
     s_cmp_ge_u32        s(21), s(14)

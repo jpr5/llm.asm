@@ -10,10 +10,12 @@
 #                                      every host path, rows and graphs
 #   build/gpu/ops_gfx11/tops.blob      the bare-metal model engine blob
 # A driver of the AMD GPU links tieops with its own gpu_* calls (gpu/bm/amd/
-# gpu_if.inc) in place of nvrm.o: DRIVER_OBJ=file.o builds
+# gpu_if.inc) in place of nvrm.o: DRIVER_OBJ=file.o (or file.o as the first
+# argument) builds
 # build/gpu/ops_gfx11/tieops from it. Needs nasm, GNU ld / objcopy, python3,
 # make.
 set -eu
+DRIVER_OBJ=${1:-${DRIVER_OBJ:-}}
 top=$(cd "$(dirname "$0")/../.." && pwd)
 out=$top/build/gpu/ops_gfx11
 src=$top/build/gpu/ops_gfx11-src

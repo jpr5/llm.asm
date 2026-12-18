@@ -3523,7 +3523,7 @@ test-gfx11-programs:
 .PHONY: test-gfx11-prompts
 test-gfx11-prompts: $(TARGET) $(GGUF_DIR)/gguf.json
 	sh scripts/gpu/g11run.sh > /dev/null
-	DRIVER_OBJ=$(CURDIR)/build/gpu/g11run/emuamd.o sh scripts/gpu/ops_gfx11.sh > /dev/null
+	sh scripts/gpu/ops_gfx11.sh $(CURDIR)/build/gpu/g11run/emuamd.o > /dev/null
 	sh scripts/gpu/exact_prompts.sh --cosim build/gpu/ops_gfx11/tieops $(TARGET) $(GGUF_DIR)/synth-g4-mix.gguf 1
 # Exact mode's prompt logits on the op runtime's sm86 rows against the CPU
 # engine's, without a GPU: tieops linked against the tracing NVRM, each

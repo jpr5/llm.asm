@@ -8,10 +8,12 @@ whole list for each target (gfx1100: RX 7900; gfx1101: the Radeon PRO
 V710), and each instruction's bytes must equal NASM's at the record's
 offset. llvm-mc is the checker only: the build never runs it.
 
-One field is exempt, as in upstream's verify_isa.sh: src2 (bits 18-26 of
+Unused fields are exempt, as in upstream's verify_isa.sh: src2 (bits 18-26 of
 the second dword) of a VOP3 instruction with fewer than three sources,
 which the hardware ignores and LLVM releases fill differently (LLVM 23:
-inline 0, what isa.inc writes; LLVM 18: 0).
+inline 0, what isa.inc writes; LLVM 18: 0). So is src1 (bits 9-17) of a
+VOP1 instruction in the VOP3 encoding (opcodes 0x180-0x1ff), for the same
+reason (LLVM 18, Ubuntu 24.04's: 0 in both).
 
 usage: isa_check.py [--mcpu gfx1100,gfx1101] [--llvm-mc PATH] FILE...
        (no FILE: the self-test and every kernels/gfx11/k_*.inc)
@@ -53,16 +55,19 @@ def llvm_encode(mc, mcpu, lines):
     return out, p.stderr
 
 
-def vop3_src2_exempt(name, got, ref):
+def vop3_unused_exempt(name, got, ref):
     if len(got) != len(ref) or len(got) < 8:
         return False
     w0 = int.from_bytes(got[0:4], "little")
     if (w0 >> 26) != 0x35:                      # VOP3 / VOP3B / VOP3 DPP
         return False
+    mask = 0x1ff << 18                          # src2
+    if 0x180 <= ((w0 >> 16) & 0x3ff) <= 0x1ff:   # a VOP1 opcode: src1 unused too
+        mask |= 0x1ff << 9
     a = bytearray(got)
     b = bytearray(ref)
     for x in (a, b):
-        w = int.from_bytes(x[4:8], "little") & ~(0x1ff << 18)
+        w = int.from_bytes(x[4:8], "little") & ~mask
         x[4:8] = w.to_bytes(4, "little")
     return a == b
 
@@ -86,7 +91,7 @@ def check(path, mc, mcpus, verbose):
             got = code[r.pc:r.pc + len(ref)]
             if got == ref:
                 continue
-            if vop3_src2_exempt(r.name, got, ref):
+            if vop3_unused_exempt(r.name, got, ref):
                 exempt += 1
                 continue
             print("[FAIL] %s %s @%04x: %s\n   nasm %s\n   llvm %s" % (os.path.basename(path), mcpu, r.pc, ln, got.hex(), ref.hex()))
@@ -95,7 +100,7 @@ def check(path, mc, mcpus, verbose):
         if not fails:
             print("[PASS] %s: %d instructions, %d bytes == llvm-mc -mcpu=%s%s" % (
                 os.path.relpath(path), len(recs), nbytes, mcpu,
-                " (%d VOP3 src2 fields exempt)" % exempt if exempt else ""))
+                " (%d VOP3 unused source fields exempt)" % exempt if exempt else ""))
         if verbose:
             for r, ln in zip(recs, lines):
                 print("  %04x  %s" % (r.pc, ln))

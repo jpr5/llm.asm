@@ -4,14 +4,17 @@ name: GPU
 # engine, NVIDIA's firmware still at its pinned URL and sums, the GPU USB
 # stick images (buildusb-writeusb.sh) still building, the op layer's graph
 # programs made by NASM alone, the sm86 exact kernels free of latency and
-# scoreboard hazards on upstream's SM86 emulator, and exact mode's prompt
-# logits on that emulator the CPU engine's.
+# scoreboard hazards on upstream's SM86 emulator, exact mode's prompt
+# logits on that emulator the CPU engine's, and the gfx11 backend's machine
+# code llvm-mc's, its kernels the exact reference's on the wave32 emulator,
+# tieops and the kernel runner built with its pack, and a one-token exact
+# prompt through them the CPU engine's.
 on:
   push:
     branches: [main]
-    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'tests/exact/gpu/**', 'Makefile', 'buildusb-writeusb.sh', '.github/workflows/gpu.yml']
+    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'tests/exact/gpu/**', 'tests/exact/ref/**', 'Makefile', 'buildusb-writeusb.sh', '.github/workflows/gpu.yml']
   pull_request:
-    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'tests/exact/gpu/**', 'Makefile', 'buildusb-writeusb.sh', '.github/workflows/gpu.yml']
+    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'tests/exact/gpu/**', 'tests/exact/ref/**', 'Makefile', 'buildusb-writeusb.sh', '.github/workflows/gpu.yml']
   workflow_dispatch:
 
 concurrency:
@@ -114,3 +117,31 @@ jobs:
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
       - run: make test-exact-gpu-prompts
+
+  gfx11:
+    name: gfx11 backend (forms against llvm-mc, kernels on the wave32 emulator, tieops and the runner, a one-token exact prompt)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      # llvm for llvm-mc, the ISA check's reference only (Ubuntu 24.04's LLVM
+      # 18; isa_check.py exempts the unused source fields releases fill
+      # differently); cc for the exact reference's library
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy llvm
+      - run: make test-gfx11-isa
+        timeout-minutes: 5
+      # each kernel's cases in both wave orders and with v_rcp / v_sqrt
+      # perturbed (about two minutes)
+      - run: make test-gfx11-kernels
+        timeout-minutes: 10
+      # tieops and the blob with the gfx11 pack; the cases through the runner
+      # and the PM4 encoder, replayed (about two minutes)
+      - run: make test-gfx11-programs
+        timeout-minutes: 10
+      # synth-g4-mix's one-token prompt on tieops over cosim.py against the
+      # CPU engine's logits (gen_gguf.py's files first)
+      - run: make test-gfx11-prompts
+        timeout-minutes: 10

@@ -1026,12 +1026,98 @@ WMMA has only been checked within a tolerance before (`k_attn_f`), so
 its f16 operand model, or the gfx11 16-bit conversions as `k_mm_h` uses
 them (`v_cvt_f16_f32`, `v_pack_b32_f16`; `k_attn_f` packs with
 `v_cvt_pk_rtz_f16_f32`), is what a runner that dumps the GPU's output
-buffer has to settle first (`rdna-run/s21`: the kernel and the cases).
+buffer has to settle first (`rdna-run/s21`: the kernel and the cases;
+settled in session 22, below: the GEMM was right, its input stride
+wrong).
 
 Exact mode is untouched (the new rows are fast rows); on this host
 `TIE_EXACT=1` gives the CPU engine's bytes on all three models with 16
 and 600 ids (`5e2e2380` / `027db1c2`, `c44f2032` / `78a0415e`,
 `d921a584` / `df7b653c`).
+
+### Clocks, the f16 WMMA, and the bar on one host (session 22)
+
+Measurement kernels (no op uses them): `k_clk` (`k_clk.inc`: one wave
+reads the 100 MHz reference clock, `s_sendmsg_rtn_b64`, and the shader
+cycle counter, `s_getreg_b32 HW_REG_SHADER_CYCLES`, around a spin) and
+`k_wt_f16` / `k_wt_cvt` (`k_wt.inc`: one f16 WMMA with its operands
+straight from memory, and the f16 conversions). `g11run DIR GPU dump`
+writes every buffer a case flags (`kcase.py` `dump=True`) as the GPU
+left it, pass or fail, so cases can be decoded offline
+(`rdna-run/scripts-vf/probes22.py`, `decode22.py`).
+
+The clocks. The shader clock measured by `k_clk` between 160
+back-to-back launches of a GEMM on a Qwen3-4B gate|up shape (Q6_K: the
+down shape; random weights and activations), MHz once the load has
+settled (one NV24 host, `rdna-run/s22`):
+
+| launches | MHz |
+|---|---|
+| idle | 1,260 |
+| `k_mm_q4kf` / `k_mm_q4kl` | 1,850-1,910 / 1,850-1,880 |
+| `k_mm_q80f` / `k_mm_q80l` | 1,200-1,320 / 1,680-1,720 |
+| `k_mm_q6kf` / `k_mm_q6kh` (f16) | 1,760-1,800 / 1,600-1,620 |
+| `k_mm_q4kh` (f16, not in the pack) | 1,250-1,330 |
+
+Each run starts at 2.0-2.3 GHz and settles within 20-50 launches. On
+the same host under amdgpu + KFD, amdgpu's own report (`amdgpu_pm_info`,
+sampled every 20 ms while `llama-bench -p 512 -r 30` ran Qwen3-8B)
+puts llama.cpp's prompt at 2,160-2,240 MHz (median 2,223; the DPM
+state the same) and 124-131 W (the VF's PPT sensor; up to 158 W). The
+methods differ (a probe after each launch against the SMU's reading),
+but the ratio is the gap: `k_mm_q4kl`'s 117.9 ms at 1,850 MHz would be
+98 ms at 2,220 against llama.cpp's 102.3, `k_mm_q80l`'s 132.8 ms 103
+against 108.2. amdgpu itself sets nothing for this on a VF:
+`amdgpu_dpm_switch_power_profile` returns at once for SR-IOV (so KFD's
+COMPUTE workload profile is never sent), the VF has no
+`pp_power_profile_mode`, and its trace (session 1) sends the SMU no
+workload or clock message; there is no driver setting to copy. What
+sets the clock under load is the power and current limits against what
+the kernels draw, and the same kernel's clock moves with its neighbours
+(session 21's Q6_K). Whether TIE's kernels draw more than llama.cpp's
+for the same work, or TIE's driver leaves something on the VF that
+amdgpu does not, is the next measurement: TIE's GEMMs under amdgpu +
+KFD with the same sampling.
+
+The f16 WMMA. One `v_wmma_f32_16x16x16_f16` with one-hot operands (32
+cases) gives the emulator's operand and result layout exactly (A: lane m
+row m, VGPR j halves k = 2 j, 2 j + 1; B: lane n column n; D: VGPR i,
+lane l = (2 i + l / 16, l % 16); lanes 16-31 must repeat 0-15: with
+other values there the result changes), and `v_cvt_f16_f32` +
+`v_pack_b32_f16` round to nearest even as the emulator's. But the
+V710's WMMA does not sum exactly: sixteen products of small integers
+come out a few f32 ulps of the largest product off (-13 as
+-13.0000038, 6 as 5.9999952), and a value carried through further WMMAs
+as C moves too (3 as 2.9999998). The emulator's sum is exact, so f16
+WMMA kernels are held within a tolerance on the emulator and dumped and
+compared offline on a GPU (`kcase.py`: a buffer with `tol` and `dump`).
+Session 21's wrong f16 GEMM outputs were not this: its GEMM was right
+(within 2e-5 of the model on the GPU) but read the f32 activations at a
+row stride of K, and the down projection's input (SwiGLU writes `gu` in
+place, rows 2 ff apart) is not K apart. `k_mm_q6kh` (`k_mm_h.inc`) now
+reads FMT_Q8E rows like every other prompt GEMM (x = fl(q xs), then
+f16): fast logits as fork main's (600 ids: max |d| 0.127 / 0.156,
+top token the CPU's), exact mode's bytes unchanged on all three models
+with 16 and 600 ids. On this host it is not faster: Qwen3-4B's Q6_K
+GEMMs 21.3 ms against `k_mm_q6kf`'s 23.0, Qwen3-8B's 46.2 against 46.0,
+`lbench` within the runs' spread; its row is off (`MMH_ROWS`).
+
+The bar on the same host (llama.cpp 3f4c934 built there with ROCm 10.0,
+`llama-bench -fa 1`; TIE fork main 7ea53ed9, `lbench 512 128`):
+
+| model | TIE prompt | llama.cpp pp512 | TIE decode | llama.cpp tg128 |
+|---|---|---|---|---|
+| Qwen3-4B Q4_K_M | 3,210-3,222 tok/s | 3,365 | 106.1 tok/s | 102.6 |
+| Qwen3-4B Q8_0 | 3,373 | 3,639 | 73.9 | 65.4 |
+| Qwen3-8B Q4_K_M | 1,804-1,818 | 1,878 | 60.2-60.5 | 62.7 |
+
+| a 512-token prompt (ms) | TIE | llama.cpp (rocprofv3) |
+|---|---|---|
+| Qwen3-4B Q4_K | 117.9 (`k_mm_q4kl`) | 102.3 |
+| Qwen3-4B Q6_K | 23.0 (`k_mm_q6kf`) | 18.5 (dequantize 2.6, convert 2.2, hipBLAS 13.7) |
+| Qwen3-4B Q8_0 | 132.8 (`k_mm_q80l`) | 108.2 |
+| Qwen3-8B Q4_K | 214.6 | 198.0 |
+| Qwen3-8B Q6_K | 46.0 | 33.6 (5.8, 3.1, 24.7) |
 
 ## The engine
 

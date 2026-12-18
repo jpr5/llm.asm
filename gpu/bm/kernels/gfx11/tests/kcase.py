@@ -13,7 +13,8 @@ Case file (little-endian), every section 8-aligned:
   (workgroups), u32 block, u32 LDS bytes, u32 kernarg bytes, u32
   relocations, then the kernarg template and the relocations (u32 kernarg
   offset, u32 buffer: the buffer's GPU address is added there as a u64);
-  per buffer: u32 flags (1: input bytes follow, 2: expected bytes follow),
+  per buffer: u32 flags (1: input bytes follow, 2: expected bytes follow,
+  4: the runner's dump mode writes it out),
   u32 fill byte, u64 bytes, [input], [expected].
 """
 import os
@@ -52,8 +53,9 @@ def image():
 
 
 class Buf:
-    def __init__(self, name, data=None, nbytes=None, expect=None, fill=0, tol=None, tdt="f32"):
+    def __init__(self, name, data=None, nbytes=None, expect=None, fill=0, tol=None, tdt="f32", dump=False):
         self.name = name
+        self.dump = dump    # the hardware runner writes the buffer out (g11run DIR GPU dump)
         self.data = None if data is None else np.ascontiguousarray(data).view(np.uint8).ravel().copy()
         self.nbytes = int(nbytes if nbytes is not None else len(self.data))
         self.expect = None if expect is None else np.ascontiguousarray(expect).view(np.uint8).ravel().copy()
@@ -81,10 +83,10 @@ class Case:
         self.launches.append(Launch(kd, grid, block, lds))
         return self
 
-    def buf(self, name, data=None, nbytes=None, expect=None, fill=0, tol=None, tdt="f32"):
-        self.bufs.append(Buf(name, data, nbytes, expect, fill, tol, tdt))
-        if tol is not None:
-            self.hw = False
+    def buf(self, name, data=None, nbytes=None, expect=None, fill=0, tol=None, tdt="f32", dump=False):
+        self.bufs.append(Buf(name, data, nbytes, expect, fill, tol, tdt, dump))
+        if tol is not None and not dump:
+            self.hw = False     # (a buffer with tol and dump: the GPU's bytes are dumped, compared offline)
         return self
 
     def arg(self, kind, v):
@@ -172,11 +174,12 @@ class Case:
             out += pad8(karg)
             out += pad8(b"".join(struct.pack("<II", o, i) for o, i in relocs))
         for b in self.bufs:
-            flags = (1 if b.data is not None else 0) | (2 if b.expect is not None else 0)
+            exp = b.expect is not None and b.tol is None
+            flags = (1 if b.data is not None else 0) | (2 if exp else 0) | (4 if b.dump else 0)
             out += struct.pack("<IIQ", flags, b.fill & 0xff, b.nbytes)
             if b.data is not None:
                 out += pad8(b.data.tobytes())
-            if b.expect is not None:
+            if exp:
                 out += pad8(b.expect.tobytes())
         return out
 

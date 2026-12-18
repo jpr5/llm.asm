@@ -177,6 +177,38 @@
 %endif
 %endmacro
 
+; s_getreg_b32 sdst, hwreg (id | offset << 6 | (size - 1) << 11), and
+; s_sendmsg_rtn_b64 sdst pair, message (lgkmcnt tracks the result): the
+; clock probe's (k_clk.inc)
+%define HWREG_SHADER_CYCLES20   (29 | (19 << 11))
+%define MSG_RTN_GET_REALTIME    0x83
+%macro s_getreg_b32 2
+%%p:
+    _SOPK 0x11, %1, %2
+%ifdef ISA_LIST
+    [section .lst]
+    dd %%p
+    db "s_getreg_b32", 0
+    _K 2, %1, 1, 0
+    _K 4, ((%2) & 0xffff), 0, 0
+    db 0
+    __SECT__
+%endif
+%endmacro
+%macro s_sendmsg_rtn_b64 2
+%%p:
+    dd 0xBE800000 | (_S7(%1) << 16) | (0x4D << 8) | ((%2) & 0xff)
+%ifdef ISA_LIST
+    [section .lst]
+    dd %%p
+    db "s_sendmsg_rtn_b64", 0
+    _K 2, %1, 2, 0
+    _K 4, ((%2) & 0xff), 0, 0
+    db 0
+    __SECT__
+%endif
+%endmacro
+
 ; VOPD: two VALU operations issued together (wave32 dual issue), both
 ; reading their sources before either writes. v_dual opX, dstX, src0X,
 ; vsrc1X, opY, dstY, src0Y, vsrc1Y with op one of the names below (fmac:

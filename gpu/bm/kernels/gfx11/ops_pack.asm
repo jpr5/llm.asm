@@ -105,6 +105,16 @@ GROW OP_QUANT,  WT_NONE, LA, ANY, Q3, FMT_F32, FMT_Q8E, PC_ANY, p_k32, 0, k_quan
 FROW OP_MATMUL, WT_Q4_K, LP, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mmf, 0, k_mm_q4kl_kd, 0, 41984, 128, 1, a_mmf, 0, 0, 0
 FROW OP_MATMUL, WT_Q8_0, LP, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mmf, 0, k_mm_q80l_kd, 0, 37888, 128, 1, a_mmf, 0, 0, 0
 %endif
+; Q6_K: llama.cpp's route at these sizes, f16 weights and activations and
+; an f16 GEMM, the weights dequantized into LDS in the GEMM (k_mm_h.inc);
+; off (MMH_ROWS 0): on the V710 it measured within the runs' spread of
+; k_mm_q6kf end to end (session 22)
+%ifndef MMH_ROWS
+%define MMH_ROWS 0
+%endif
+%if MMH_ROWS
+FROW OP_MATMUL, WT_Q6_K, LP, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mmh, 0, k_mm_q6kh_kd, 0, 40960, 256, 1, a_mmh, 0, 0, 0
+%endif
 FROW OP_MATMUL, WT_Q4_K, LP, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mmf, 0, k_mm_q4kf_kd, 0, 28672, 128, 1, a_mmf, 0, 0, 0
 FROW OP_MATMUL, WT_Q8_0, LP, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mmf, 0, k_mm_q80f_kd, 0, 28672, 128, 1, a_mmf, 0, 0, 0
 FROW OP_MATMUL, WT_Q6_K, LP, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mmf, 0, k_mm_q6kf_kd, 0, 30720, 128, 1, a_mmf, 0, 0, 0
@@ -339,6 +349,19 @@ a_mv:
     add eax,31
     shr eax,5
     mov r8d,[rsi+OPA_ROWS]
+    GRID eax,r8d,1
+    ret
+
+; fast mode's f16 GEMM (k_mm_h.inc): a_mv's arguments, B at +64, grid
+; (ceil(B / 128), M / 128)
+a_mmh:
+    call a_mv
+    mov eax,[rsi+OPA_ROWS]
+    mov [rdi+64],eax
+    add eax,127
+    shr eax,7
+    mov r8d,[rsi+OPA_M]
+    shr r8d,7
     GRID eax,r8d,1
     ret
 
@@ -760,6 +783,18 @@ p_mmf:
     cmp dword [rdi+OPA_M1],0
     jne .r
     test dword [rdi+OPA_M],63
+    jnz .r
+    cmp dword [rdi+OPA_ROWS],MMF_MIN_ROWS
+    jb .r
+    test dword [rdi+OPA_K],255
+    setz al
+.r: ret
+; fast mode's f16 GEMM: 128-row tiles, otherwise as p_mmf
+p_mmh:
+    xor eax,eax
+    cmp dword [rdi+OPA_M1],0
+    jne .r
+    test dword [rdi+OPA_M],127
     jnz .r
     cmp dword [rdi+OPA_ROWS],MMF_MIN_ROWS
     jb .r

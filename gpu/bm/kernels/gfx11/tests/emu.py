@@ -343,6 +343,21 @@ class Emu:
     i_s_sleep = i_s_nop
     i_s_waitcnt_depctr = i_s_nop
 
+    # the clock probe's counters (k_clk.inc): no timing here, so a 100 MHz
+    # reference that advances one tick an instruction and a shader cycle
+    # count 25 a tick (a 2.5 GHz shader clock), 20 bits
+    def i_s_getreg_b32(self, wv, r):
+        if r.items[1].value != (29 | (19 << 11)):
+            raise EmuError("@%04x: s_getreg_b32 of an unmodelled register" % r.pc)
+        n = sum(self.counts.values())
+        self.sd(wv, r.items[0], [(25 * n) & 0xfffff])
+
+    def i_s_sendmsg_rtn_b64(self, wv, r):
+        if r.items[1].value != 0x83:
+            raise EmuError("@%04x: s_sendmsg_rtn_b64 of an unmodelled message" % r.pc)
+        n = sum(self.counts.values())
+        self.sd(wv, r.items[0], [n & MASK32, n >> 32])
+
     def i_s_waitcnt(self, wv, r):
         v = r.items[0].value
         self.flush(wv, vm=(v >> 10) & 0x3f, lgkm=(v >> 4) & 0x3f)

@@ -1,7 +1,7 @@
 ; ============================================================================
 ; kernels/gfx11/tests/hw/g11run.asm - the gfx11 kernels' cases on a GPU.
 ;
-;   g11run DIR [GPU]
+;   g11run DIR [GPU [dump]]
 ;
 ; DIR holds what tests/test_kernels.py --write DIR writes: image.bin (the
 ; kernels as tests/kcase.py assembled them), cases.txt and the .case files
@@ -13,7 +13,9 @@
 ; the grid), submits it and waits for its fence; then every buffer with
 ; expected bytes is compared. Buffers are coherent system memory, so the
 ; host reads the results directly. Prints [PASS] / [FAIL] per case; the
-; exit status is the number of failures (127: could not run).
+; exit status is the number of failures (127: could not run). With "dump"
+; every buffer with expected bytes or the dump flag (kcase.py) is written
+; to DIR/<case file>.b<buffer> as the GPU left it, pass or fail.
 ;
 ; Links with a driver's gpu_* calls (gpu/bm/amd/gpu_if.inc):
 ;   ld -static -nostdlib -o g11run g11run.o pm4.o ops_pack.o DRIVER.o
@@ -50,7 +52,12 @@ _start:
     jb .gpu
     mov rsi,[rbp+24]
     call atoi
-    mov edi,eax
+    push rax
+    cmp qword [rbp],4
+    jb .nodump
+    mov byte [rel dump],1
+.nodump:
+    pop rdi
 .gpu:
     call gpu_init
     test rax,rax
@@ -304,6 +311,10 @@ run_case:
     call enc_run
     test eax,eax
     jz .timeout
+    cmp byte [rel dump],0
+    je .nodump
+    call dump_bufs
+.nodump:
     ; the expected bytes
     xor r14d,r14d
 .cl:
@@ -375,6 +386,85 @@ run_case:
     pop r15
     pop r14
     pop r13
+    pop r12
+    pop rbx
+    ret
+
+; dump_bufs: each buffer with expected bytes or the dump flag to
+; DIR/<case file>.b<n>
+dump_bufs:
+    push rbx
+    push r12
+    push r13
+    xor ebx,ebx
+.l: cmp ebx,[rel nbuf]
+    jae .r
+    lea r12,[rel bufs]
+    imul eax,ebx,32
+    add r12,rax
+    test dword [r12+24],6
+    jz .n
+    lea rdi,[rel path]
+    mov rsi,[rel dir]
+.c1: lodsb
+    test al,al
+    jz .c2
+    stosb
+    jmp .c1
+.c2: mov al,'/'
+    stosb
+    mov rsi,[rel cname]
+.c3: lodsb
+    test al,al
+    jz .c4
+    stosb
+    jmp .c3
+.c4: mov ax,'.b'
+    stosw
+    mov eax,ebx
+    cmp eax,10
+    jb .d1
+    xor edx,edx
+    mov ecx,10
+    div ecx
+    add al,'0'
+    stosb
+    mov eax,edx
+.d1: add al,'0'
+    stosb
+    xor eax,eax
+    stosb
+    mov eax,257                         ; openat(AT_FDCWD, path, O_WRONLY | O_CREAT | O_TRUNC, 0644)
+    mov edi,-100
+    lea rsi,[rel path]
+    mov edx,0x241
+    mov r10d,0o644
+    syscall
+    test eax,eax
+    js .n
+    mov r13d,eax
+    mov rsi,[r12]
+    mov rdx,[r12+8]
+.w: test rdx,rdx
+    jz .cl
+    push rsi
+    push rdx
+    mov eax,1
+    mov edi,r13d
+    syscall
+    pop rdx
+    pop rsi
+    test rax,rax
+    jle .cl
+    add rsi,rax
+    sub rdx,rax
+    jmp .w
+.cl: mov eax,3
+    mov edi,r13d
+    syscall
+.n: inc ebx
+    jmp .l
+.r: pop r13
     pop r12
     pop rbx
     ret
@@ -552,7 +642,7 @@ exit:
     syscall
 
 section .data
-s_usage:    db "usage: g11run DIR [GPU]  (DIR: tests/test_kernels.py --write DIR)", 10, 0
+s_usage:    db "usage: g11run DIR [GPU [dump]]  (DIR: tests/test_kernels.py --write DIR)", 10, 0
 s_nogpu:    db "g11run: the GPU did not start", 10, 0
 s_noimage:  db "g11run: no image.bin in DIR", 10, 0
 s_badimage: db "g11run: image.bin is not the code image this runner was linked with (rebuild both from one tree)", 10, 0
@@ -587,6 +677,7 @@ dpos:       resq 1
 nlaunch:    resd 1
 nbuf:       resd 1
 passes:     resd 1
+dump:       resb 1
 fails:      resd 1
 path:       resb 4096
 numbuf:     resb 32

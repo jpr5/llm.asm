@@ -24,3 +24,6 @@
 %include "k_mv_f.inc"
 %include "k_elt_f.inc"
 %include "k_mm_l.inc"
+%include "k_clk.inc"
+%include "k_wt.inc"
+%include "k_mm_h.inc"

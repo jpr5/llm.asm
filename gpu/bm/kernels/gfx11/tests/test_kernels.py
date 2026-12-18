@@ -575,6 +575,72 @@ def mm_q6kf():
     return cases
 
 
+def q6k_f16(b):
+    """llama.cpp's dequantize_block_q6_K to f16: w = d sc (q - 32) in f32
+    (rounded once), then f16 (round to nearest even); [M, K]"""
+    M, nsb, _ = b.shape
+    ql = b[:, :, 0:128].astype(np.int64).reshape(M, nsb, 2, 64)
+    qh = b[:, :, 128:192].astype(np.int64).reshape(M, nsb, 2, 32)
+    sc = b[:, :, 192:208].copy().view(np.int8).astype(np.float64).reshape(M, nsb, 16)
+    d = b[:, :, 208:210].copy().view(np.float16).reshape(M, nsb).astype(np.float64)
+    q = np.empty((M, nsb, 2, 4, 32), dtype=np.int64)
+    q[..., 0, :] = (ql[..., :32] & 15) | (((qh >> 0) & 3) << 4)
+    q[..., 1, :] = (ql[..., 32:] & 15) | (((qh >> 2) & 3) << 4)
+    q[..., 2, :] = (ql[..., :32] >> 4) | (((qh >> 4) & 3) << 4)
+    q[..., 3, :] = (ql[..., 32:] >> 4) | (((qh >> 6) & 3) << 4)
+    q = (q - 32).reshape(M, nsb, 16, 16).astype(np.float64)
+    w = (d[:, :, None, None] * sc[:, :, :, None] * q).astype(np.float32)
+    return w.astype(np.float16).reshape(M, nsb * 256)
+
+
+@test
+def mm_q6kh():
+    """k_mm_q6kh (k_mm_h.inc): the f16 weights and activations (x = fl(q
+    xs), then f16), f32 accumulation in 16-deep chunks in order of k (the
+    emulator's WMMA sums each chunk exactly). The V710's f16 WMMA does not,
+    so the cases hold the output within a tolerance; on a GPU they are
+    dumped and compared offline (g11run DIR GPU dump)"""
+    cases = []
+    for seed, (B, M, K, add) in enumerate([(128, 128, 256, 0), (200, 256, 512, 1), (40, 128, 2560, 0),
+                                           (7, 128, 256, 0)]):
+        r = rng(1800 + seed)
+        b = q6k_blocks(r, M, K)
+        d = b[:, :, 208:210].copy().view(np.float16)         # no -65504 d: a file's weights stay finite in f16
+        d[np.abs(d.astype(np.float32)) > 2.0 ** -5] = np.float16(2.0 ** -7)
+        b[:, :, 208:210] = d.view(np.uint8)
+        X = mmf_acts(r, B, K)
+        dev = q6k_dev(b)
+        ldb = (B + 31) & ~31
+        ldy = M + 8
+        Q = np.zeros((B, K), dtype=np.int8)
+        XS = np.zeros((K // 32, ldb), dtype=np.float32)
+        XSUM = np.zeros((K // 32, ldb), dtype=np.float32)
+        for t in range(B):
+            Q[t], XS[:, t], XSUM[:, t] = ref.quant_q8(X[t])
+        X16 = (Q.astype(np.float64) * np.repeat(XS[:, :B].T.astype(np.float64), 32, axis=1)).astype(np.float32)
+        X16 = X16.astype(np.float16).astype(np.float64)
+        W16 = q6k_f16(b).astype(np.float64)
+        old = np.zeros((B, ldy), dtype=np.float32)
+        old[:, :M] = (np.arange(B * M).reshape(B, M) % 7 - 3).astype(np.float32)
+        acc = np.zeros((B, M), dtype=np.float32)
+        for kc in range(K // 16):
+            acc = (acc.astype(np.float64) + X16[:, 16 * kc:16 * kc + 16] @ W16[:, 16 * kc:16 * kc + 16].T).astype(np.float32)
+        want = old.copy() if add else np.zeros_like(old)
+        want[:, :M] = (old[:, :M] + acc).astype(np.float32) if add else acc
+        stride = (dev.shape[1] + 255) & ~255
+        W = np.zeros((M, stride), dtype=np.uint8)
+        W[:, :dev.shape[1]] = dev
+        c = kcase.Case("mm_q6kh_%dx%dx%d%s" % (B, M, K, "_add" if add else ""), "k_mm_q6kh_kd",
+                       ((B + 127) // 128, M // 128, 1), 256, 40960)
+        c.buf("out", old if add else None, nbytes=old.nbytes, expect=want, tol=1e-5, dump=True)
+        c.buf("W", W).buf("q8", Q).buf("xs", XS).buf("xsum", XSUM)
+        for n in ("out", "W", "q8", "xs", "xsum"):
+            c.arg("buf", n)
+        c.arg("u32", M).arg("u32", K).arg("u32", stride).arg("u32", add).arg("u32", ldb).arg("u32", ldy).arg("u32", B)
+        cases.append(c)
+    return cases
+
+
 @test
 def mm_q6k():
     cases = []

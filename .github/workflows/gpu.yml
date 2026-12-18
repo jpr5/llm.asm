@@ -3,8 +3,9 @@ name: GPU
 # Upstream's GPU engine and what GPU images need: kept apart from the CPU
 # engine, NVIDIA's firmware still at its pinned URL and sums, the GPU USB
 # stick images (buildusb-writeusb.sh) still building, the op layer's graph
-# programs made by NASM alone, and the sm86 exact kernels free of latency and
-# scoreboard hazards on upstream's SM86 emulator.
+# programs made by NASM alone, the sm86 exact kernels free of latency and
+# scoreboard hazards on upstream's SM86 emulator, and exact mode's prompt
+# logits on that emulator the CPU engine's.
 on:
   push:
     branches: [main]
@@ -101,3 +102,15 @@ jobs:
       # whole image, then the emulator tests' cases with every hazard collected
       # (about two minutes)
       - run: make test-exact-gpu-audit
+
+  prompts:
+    name: Exact prompt logits on the SASS emulator against the CPU engine's (one token, a few, a one-token tail, a chunk)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
+      - run: make test-exact-gpu-prompts

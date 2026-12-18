@@ -11,7 +11,10 @@ against the CPU engine on a small file.
                       prompt's head) and write the logits it would read
   --logits FILE       where (float32)
   --max-ctas N        run only the first N CTAs of a larger grid (the LM
-                      head over a large vocabulary: its first rows)
+                      head over a large vocabulary: its first rows); each
+                      launch cut so is named on a line of its own
+  --head-ctas N       the same for the launch before the stop's argmax (the
+                      LM head) alone
   --audit             the scoreboard / latency audit on the pack's kernels
                       (upstream's run without it)
   --skip K1,K2        do not run launches of these kernels (name prefixes)
@@ -61,6 +64,7 @@ def main():
     stop_n = opt("--stop-at-argmax", 1)
     out = opt("--logits", None, str)
     max_ctas = opt("--max-ctas", 0)
+    head_ctas = opt("--head-ctas", 0)
     audit = "--audit" in sys.argv
     verbose = "-v" in sys.argv
     skip = opt("--skip", "", str).split(",") if "--skip" in sys.argv else []
@@ -88,25 +92,60 @@ def main():
             return allocs[i]
         return None
 
-    def kernels_at(pa):
+    def image_of(al):
+        best = None
+        for st, en in IMAGES.items():
+            if st in symd:
+                size = symd[en] - symd[st]
+                if al[1] >= size and al[1] - size < 0x100000 and (best is None or size > best[1]):
+                    best = (st, size)
+        return best
+
+    def name_at(pa):
         al = alloc_of(pa)
         if al is None:
             raise SystemExit("program address %#x in no allocation" % pa)
-        if al[0] not in kern_cache:
-            best = None
-            for st, en in IMAGES.items():
-                if st in symd:
-                    size = symd[en] - symd[st]
-                    if al[1] >= size and al[1] - size < 0x100000 and (best is None or size > best[1]):
-                        best = (st, size)
-            code = mem.read(al[0], best[1])
-            kern_cache[al[0]] = (xemu.Kernels(code, {}), best[0])
-        k, img = kern_cache[al[0]]
-        off = pa - al[0]
-        a = symd[img] + off
+        a = symd[image_of(al)[0]] + pa - al[0]
         j = bisect.bisect_right(sa, a) - 1
-        name = syms[j][1] if syms[j][0] == a else "%s+%x" % (syms[j][1], a - syms[j][0])
-        return k, off, name
+        return al, syms[j][1] if syms[j][0] == a else "%s+%x" % (syms[j][1], a - syms[j][0])
+
+    def kernels_at(pa):
+        al, name = name_at(pa)
+        if al[0] not in kern_cache:
+            img, size = image_of(al)
+            kern_cache[al[0]] = (xemu.Kernels(mem.read(al[0], size), {}), img)
+        return kern_cache[al[0]][0], pa - al[0], name
+
+    # --head-ctas: the launch before the stop's argmax (the LM head), found
+    # by a first walk over the trace (allocations and launches only)
+    head = -1
+    if head_ctas:
+        q = n = li = 0
+        while q < len(b):
+            t = chr(b[q])
+            if t in "ADSWH":
+                x, y, z = struct.unpack_from("<QQQ", b, q + 8)
+                q += 32
+                if t == "A":
+                    allocs.append((x, y))
+                    allocs.sort()
+                elif t in "DH":
+                    q += (y + 7) & ~7
+                elif t == "S":
+                    q += 4 * x
+            elif t == "L":
+                d = struct.unpack_from("<64I", b, q + 16)
+                q += 16 + 1024
+                if name_at(d[48] | ((d[49] & 0x1ffff) << 32))[1].startswith("k_argmax_p1"):
+                    n += 1
+                    if n == stop_n:
+                        head = li - 1
+                        break
+                li += 1
+            else:
+                raise SystemExit("bad record %r at %d" % (t, q))
+        del allocs[:]
+    li = -1
 
     while p < len(b):
         t = chr(b[p])
@@ -126,6 +165,7 @@ def main():
             q = struct.unpack_from("<64I", b, p + 16)
             cb = b[p + 16 + 256:p + 16 + 1024]
             p += 16 + 1024
+            li += 1
             pa = q[48] | ((q[49] & 0x1ffff) << 32)
             k, off, name = kernels_at(pa)
             if name.startswith("k_argmax_p1"):
@@ -145,8 +185,11 @@ def main():
             block = (q[18] >> 16) & 0xffff
             smem = q[17] & 0x3ffff
             order = [(x, y, z) for z in range(grid[2]) for y in range(grid[1]) for x in range(grid[0])]
-            if max_ctas and len(order) > max_ctas:
-                order = order[:max_ctas]
+            cut = head_ctas if li == head else max_ctas
+            if cut and len(order) > cut:
+                print("replay: launch %d %s: the first %d of %d CTAs" % (nl + 1, name, cut, len(order)),
+                      flush=True)
+                order = order[:cut]
             k.syms = {"e": off}
             st = time.time()
             k.launch("e", grid, block, bytes(cb[0x160:0x300]), mem, shmem=max(smem, 0x400),

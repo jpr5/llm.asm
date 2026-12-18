@@ -222,10 +222,12 @@ encoder's dynamic graph: forward(B), plus head for the last chunk. The
 state block is written first, so the encoder may submit the chunk's first
 launches as a segment of their own while the host records the rest
 (`enc_maybe_split`, 24 launches; the rest waits for it): the host's
-recording, about 0.6 us a launch, hides behind the GPU. A
-one-token call is a decode step; a one-token tail after other chunks is a
-decode step or a B = 1 chunk graph as the pack says (`pack_tail_batch`: the
-dense engine runs its chunk graph). `step(token)` runs the regime's decode
+recording, about 0.6 us a launch, hides behind the GPU. In fast mode a
+one-token call is a decode step; a one-token tail after other chunks, and in
+exact mode any one-token prompt (a call of one token too: the CPU engines
+read every prompt token with their prompt rows), is a decode step or a B = 1
+chunk graph as the pack says (`pack_tail_batch`: the dense engine runs its
+chunk graph). `step(token)` runs the regime's decode
 graph. The host writes only the state block (token, position, B and what
 the family's kernels read: `pack_state`) and, for RoPE `angles` tables, the
 rows of the chunk's positions (an x87 copy of upstream qwen35's, 1024
@@ -484,6 +486,29 @@ link `tieops` against the tracing NVRM with `TRACE_DATA=1`
 runs the trace's launches and writes the prompt's logits, to compare with
 the CPU engine's `--dump-logits` on a small file (`aarch64/tests/gen_gguf.py`'s
 `synth-g4-mix.gguf`: the tensor types of a Q4_K_M file).
+`scripts/gpu/exact_prompts.sh` makes that comparison for a list of prompts,
+on the emulator (`--emu`, the LM head's first rows) or on a GPU box (every
+logit), and `make test-exact-gpu-prompts` (in the GPU workflow) runs it on
+the emulator for the prompts the runtime treats apart: one token, three
+(B < 8: the GEMVs), a one-token tail after a chunk of four, and nine.
+
+One-token prompts (Thu Dec 17, 2026; an A10G and an L4, fork main
+b59ba5b1 against the fix, `exact_prompts.sh` against the x86 CPU engine,
+every logit): before, a one-token prompt's exact logits were not the
+CPU's on files with Q6_K projections (Unsloth's Qwen3-4B Q4_K_M `7caa66e3`
+against `ad8dfba0`, `synth-g4-mix` `b2d983ef` against `63414fa5`, on both
+GPUs); after, they are, as are prompts of 2, 3, 7 and 9 tokens and
+one-token tails (513 tokens in chunks of 512 on Qwen3-4B, 257 in chunks of
+256, 9 in chunks of 8 and 2 in chunks of 1 on `synth-g4-mix`), which were
+already. Qwen's Qwen3-4B and 8B keep the md5s above (`6e143fd2` /
+`0e7ea3d5`, `6cb8bbda` / `3bb34be3`, the 832 ids also in chunks of 100).
+A one-token exact prompt now takes the chunk graph's time (Unsloth's
+Qwen3-4B: 8.7 ms before, 29.9 ms after on the A10G; 15.0 / 31.9 ms on the
+L4). Fast mode is unchanged: the same tokens and lbench times, and fast
+launch traces equal main's. `synth-g4-mix` has 512 positions: a longer
+prompt (513 ids) gives other logits than the CPU engine's before and after
+the fix alike, since the runtime stops reading a prompt at the context's
+end (`lo_prefill`).
 
 On the GPUs (Wed Dec 16, 2026; gpuexact 3b6d9aa0 to d2bc2df7, the standard prompt's
 32 tokens and an 832-token prompt's 64, the prompt's logits): Qwen3-4B,
@@ -499,7 +524,7 @@ engines). lbench 512 / 128 on the A10G, exact against fast: prompt 340 /
 
 How the exact rows map the CPU engines' choices:
 
-- One-token graphs read the file's Q4_K and Q6_K rows (GEMVs, eight lanes
+- Decode graphs (generating) read the file's Q4_K and Q6_K rows (GEMVs, eight lanes
   a row: each lane's integer totals of 16 bytes of weights a step, the four
   residue chains in lanes 0 and 2 of the row, which take the other lanes'
   totals by shuffles in block order); prompt chunks read the Q4_K rows
@@ -507,7 +532,10 @@ How the exact rows map the CPU engines' choices:
   a layer whose `attn_v` is Q6_K, Q8_0 rows made at load on the GPU
   (`LAY_Q8ROWS`, `pack_derive_alt`, `k_x_cv_q6k` by the integer route,
   `k_x_cv_q4k` by the float route); a prompt is read through chunk graphs
-  only, one-token tails too. The LM head reads the file's rows.
+  only, one-token prompts and one-token tails too (before December 17,
+  2026 a one-token call ran the decode graph, which reads the file's Q6_K
+  rows: on files with Q6_K projections its logits were not the CPU's). The
+  LM head reads the file's rows.
 - Attention: a CTA per (kv head, token), a warp per query head; scores a
   lane per position, `o` lanes over head_dim; with more than one chunk of
   512 a first pass keeps each chunk's max and sum and a second runs the

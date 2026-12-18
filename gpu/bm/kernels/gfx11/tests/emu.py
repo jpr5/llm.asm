@@ -341,6 +341,7 @@ class Emu:
         pass
 
     i_s_sleep = i_s_nop
+    i_s_waitcnt_depctr = i_s_nop
 
     def i_s_waitcnt(self, wv, r):
         v = r.items[0].value

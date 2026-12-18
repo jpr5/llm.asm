@@ -39,12 +39,13 @@ def image():
 
 
 class Buf:
-    def __init__(self, name, data=None, nbytes=None, expect=None, fill=0):
+    def __init__(self, name, data=None, nbytes=None, expect=None, fill=0, tol=None):
         self.name = name
         self.data = None if data is None else np.ascontiguousarray(data).view(np.uint8).ravel().copy()
         self.nbytes = int(nbytes if nbytes is not None else len(self.data))
         self.expect = None if expect is None else np.ascontiguousarray(expect).view(np.uint8).ravel().copy()
         self.fill = fill
+        self.tol = tol      # f32 elements within tol of the largest |expected| (fast kernels), not bytes
 
 
 class Launch:
@@ -58,6 +59,7 @@ class Case:
         self.name = name
         self.bufs = []
         self.launches = []
+        self.hw = True      # False: no bytes to expect from a GPU (a buffer with tol), the emulator only
         if kd:
             self.launch(kd, grid, block, lds)
 
@@ -65,8 +67,10 @@ class Case:
         self.launches.append(Launch(kd, grid, block, lds))
         return self
 
-    def buf(self, name, data=None, nbytes=None, expect=None, fill=0):
-        self.bufs.append(Buf(name, data, nbytes, expect, fill))
+    def buf(self, name, data=None, nbytes=None, expect=None, fill=0, tol=None):
+        self.bufs.append(Buf(name, data, nbytes, expect, fill, tol))
+        if tol is not None:
+            self.hw = False
         return self
 
     def arg(self, kind, v):
@@ -118,6 +122,15 @@ class Case:
             if b.expect is None:
                 continue
             got = out[b.name]
+            if b.tol is not None:
+                g, w = got.view(np.float32).astype(np.float64), b.expect.view(np.float32).astype(np.float64)
+                lim = b.tol * max(np.abs(w).max(), 1e-30)
+                d = np.abs(g - w)
+                if not (np.isfinite(g).all() and (d <= lim).all()):
+                    i = int(np.nanargmax(np.where(np.isfinite(d), d, np.inf)))
+                    bad.append("%s: element %d: got %r, want %r (|d| up to %.3g, limit %.3g)" % (
+                        b.name, i, g[i], w[i], np.nanmax(d), lim))
+                continue
             if not np.array_equal(got, b.expect):
                 i = int(np.nonzero(got != b.expect)[0][0])
                 bad.append("%s: byte %d of %d differs (got %02x, want %02x; %d bytes differ)" % (
@@ -154,6 +167,8 @@ def write_cases(cases, outdir):
         f.write(code)
     names = []
     for i, c in enumerate(cases):
+        if not c.hw:
+            continue
         fn = "%03d_%s.case" % (i, c.name)
         with open(os.path.join(outdir, fn), "wb") as f:
             f.write(c.serialize())

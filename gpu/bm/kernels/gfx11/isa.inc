@@ -159,6 +159,24 @@
 %define WAIT_LGKM0              WAIT(63, 7, 0)
 %define WAIT_ALL                WAIT(0, 0, 0)
 
+; s_waitcnt_depctr: wait on the shader's dependency counters (0x0f9f:
+; va_vdst 0, every VALU write retired), what gfx11 asks before a VALU
+; reads the result of a transcendental (v_exp_f32, v_rcp_f32, ...) issued
+; just before it (LLVM's VALUTransUseHazard)
+%define DEPCTR_VA_VDST0         0x0f9f
+%macro s_waitcnt_depctr 1
+%%p:
+    _SOPP 0x08, %1
+%ifdef ISA_LIST
+    [section .lst]
+    dd %%p
+    db "s_waitcnt_depctr", 0
+    _K 4, %1, 0, 0
+    db 0
+    __SECT__
+%endif
+%endmacro
+
 ; VOPD: two VALU operations issued together (wave32 dual issue), both
 ; reading their sources before either writes. v_dual opX, dstX, src0X,
 ; vsrc1X, opY, dstY, src0Y, vsrc1Y with op one of the names below (fmac:

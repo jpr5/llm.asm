@@ -106,6 +106,9 @@ GROW OP_ROPE_KV, WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32, PC_ANY, p_att, 0, k_rop
 ; a decode step: chunks across workgroups, then the merge; a chunk's rows: a
 ; workgroup per (head, row)
 GROW OP_ATTENTION, WT_NONE, LA, ONE, Q3, FMT_F32, FMT_F32, PC_ANY, p_att1, 0, k_attn_kd, 0, 6144, 128, 2, a_attn_split, 0, 0, 0
+; fast mode's chunks of 16 rows or more on WMMA (four query heads a kv
+; head, the fp16 cache; not exact mode's steps)
+FROW OP_ATTENTION, WT_NONE, LA, MANY, Q3, FMT_F32, FMT_F32, PC_ANY, p_attf, 0, k_attn_f_kd, 0, 20992, 128, 1, a_attnf, 0, 0, 0
 GROW OP_ATTENTION, WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32, PC_ANY, p_att, 0, k_attn_kd, 0, 6144, 128, 1, a_attn, 0, 0, 0
 GROW OP_SWIGLU, WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32, PC_ANY, p_glu, 0, k_swiglu_kd, 0, 0, 256, 1, a_swiglu, 0, 0, 0
 GROW OP_SWIGLU, WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_glu, 0, k_swiglu_kd, 0, 0, 256, 1, a_swiglu_q, 0, 0, 0
@@ -458,6 +461,19 @@ a_attn:
     GRID eax,r8d,1
     ret
 
+; fast mode's prompt attention (k_attn_f): k_attn's arguments, B at +80; a
+; workgroup per (kv head, 16 rows)
+a_attnf:
+    call attn_args
+    mov eax,[rsi+OPA_ROWS]
+    mov [rdi+80],eax
+    mov r8d,eax
+    add r8d,15
+    shr r8d,4
+    mov eax,[rsi+ATA_NKV]
+    GRID eax,r8d,1
+    ret
+
 ; a decode step: chunks across workgroups (flag 0x100), then the merge
 a_attn_split:
     push rbx
@@ -728,6 +744,28 @@ p_att:
 .no:
     xor eax,eax
     ret
+; fast mode's WMMA form: k_attn's conditions, the fp16 cache, four query
+; heads a kv head, 16 rows or more
+p_attf:
+    xor eax,eax
+    cmp dword [rdi+OPA_ROWS],16
+    jb .r
+    mov ecx,[rdi+ATA_NKV]
+    test ecx,ecx
+    jz .r
+    shl ecx,2
+    cmp ecx,[rdi+ATA_NH]
+    jne .r
+    push rsi
+    mov rsi,rdi
+    call kv_flags
+    pop rsi
+    test eax,eax
+    jz .no
+    jmp p_att
+.no:
+    xor eax,eax
+.r: ret
 ; the decode step's split form: a step of the decode graph (not a chunk's)
 p_att1:
     xor eax,eax

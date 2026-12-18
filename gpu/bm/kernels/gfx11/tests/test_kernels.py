@@ -649,6 +649,48 @@ def attn_case(name, r, rows, nh, nkv, start, f16, split=False, Z=4):
     return c
 
 
+def attnf_case(name, r, rows, nkv, start):
+    """fast mode's prompt attention (k_attn_f: four query heads a kv
+    head, the fp16 cache): against float64 attention on the same f16 K, V,
+    within a tolerance (f16 q and p, v_exp_f32)"""
+    nh = 4 * nkv
+    maxseq = 1024
+    npos = start + rows
+    kc = np.zeros((nkv, maxseq, HD), dtype=np.float16)
+    vc = np.zeros((nkv, maxseq, HD), dtype=np.float16)
+    kc[:, :npos] = (r.standard_normal((nkv, npos, HD)) * 0.7).astype(np.float16)
+    vc[:, :npos] = (r.standard_normal((nkv, npos, HD)) * 1.5).astype(np.float16)
+    kc[:, npos:] = np.float16(30000)             # past the cache: never weighed
+    qstride = (nh + 2 * nkv) * HD
+    q = (r.standard_normal((rows, qstride)) * 0.7).astype(np.float32)
+    q[:, :HD] *= 6                               # a peaked head
+    out = np.zeros((rows, nh * HD), dtype=np.float32)
+    scale = ref.att_scale(HD)
+    for b in range(rows):
+        n = start + b + 1
+        for h in range(nh):
+            kk = kc[h // 4, :n].astype(np.float64)
+            s = kk @ q[b, h * HD:(h + 1) * HD].astype(np.float64) * float(scale)
+            p = np.exp(s - s.max())
+            out[b, h * HD:(h + 1) * HD] = (p @ vc[h // 4, :n].astype(np.float64)) / p.sum()
+    c = kcase.Case(name, "k_attn_f_kd", (nkv, (rows + 15) // 16, 1), 128, 20992)
+    c.buf("q", q).buf("out", nbytes=out.nbytes, expect=out, tol=4e-3).buf("kc", kc).buf("vc", vc)
+    c.buf("state", state_block(start)).buf("part", nbytes=16)
+    for n in ("q", "out", "kc", "vc", "state", "part"):
+        c.arg("buf", n)
+    c.arg("u32", nh).arg("u32", nkv).arg("u32", maxseq * HD * 2).arg("f32", scale).arg("u32", 2)
+    c.arg("u32", qstride).arg("u32", nh * HD).arg("u32", 1).arg("u32", rows)
+    return c
+
+
+@test
+def attnf():
+    r = rng(1700)
+    return [attnf_case("attnf_16x0", r, 16, 1, 0),
+            attnf_case("attnf_37x5", r, 37, 2, 5),
+            attnf_case("attnf_64x300", r, 64, 1, 300)]
+
+
 @test
 def attn():
     r = rng(1000)

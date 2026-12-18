@@ -20,3 +20,4 @@
 %include "k_mm_q4k.inc"
 %include "k_mm_q6k.inc"
 %include "k_mm_f.inc"
+%include "k_attn_f.inc"

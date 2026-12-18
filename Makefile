@@ -3513,18 +3513,20 @@ test-gfx11-programs:
 	rm -rf $(BUILD)/gfx11-cases && $(PYTHON) gpu/bm/kernels/gfx11/tests/test_kernels.py --quick --write $(BUILD)/gfx11-cases
 	cd $(BUILD)/gfx11-cases && { $(CURDIR)/build/gpu/g11run/g11run-fake . > g11run.log || true; } && \
 		$(PYTHON) $(CURDIR)/gpu/bm/kernels/gfx11/tests/hw/replay.py g11trace.bin .
-# Exact mode's one-token prompt on the gfx11 rows against the CPU engine's,
+# Exact mode's prompt logits on the gfx11 rows against the CPU engine's,
 # without a GPU: tieops linked with emuamd.o, its submits run on the wave32
 # emulator (tests/hw/cosim.py), on synth-g4-mix.gguf, the LM head's first
-# 2,048 logits compared. A one-token call takes the B = 1 chunk graph
-# (pack_tail_batch), which reads a layer's Q6_K matrices as the CPU engines'
-# prompt rows; a decode step would not (x86-64 Linux; needs nasm, GNU ld,
-# python3 with numpy)
+# 2,048 logits compared, for the prompts the runtime treats apart (as
+# test-exact-gpu-prompts): a one-token call (the B = 1 chunk graph,
+# pack_tail_batch, which reads a layer's Q6_K matrices as the CPU engines'
+# prompt rows; a decode step would not), three tokens (the GEMVs on the
+# prompt rows), a one-token tail after a chunk of four, and a chunk of nine
+# (the GEMMs) (x86-64 Linux; needs nasm, GNU ld, python3 with numpy)
 .PHONY: test-gfx11-prompts
 test-gfx11-prompts: $(TARGET) $(GGUF_DIR)/gguf.json
 	sh scripts/gpu/g11run.sh > /dev/null
 	sh scripts/gpu/ops_gfx11.sh $(CURDIR)/build/gpu/g11run/emuamd.o > /dev/null
-	sh scripts/gpu/exact_prompts.sh --cosim build/gpu/ops_gfx11/tieops $(TARGET) $(GGUF_DIR)/synth-g4-mix.gguf 1
+	sh scripts/gpu/exact_prompts.sh --cosim build/gpu/ops_gfx11/tieops $(TARGET) $(GGUF_DIR)/synth-g4-mix.gguf 1 3 5:4 9
 # Exact mode's prompt logits on the op runtime's sm86 rows against the CPU
 # engine's, without a GPU: tieops linked against the tracing NVRM, each
 # prompt's launches replayed on the SASS emulator, on synth-g4-mix.gguf (a

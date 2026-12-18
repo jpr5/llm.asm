@@ -354,7 +354,7 @@ How the kernels keep the contract (docs/EXACT.md), wave32:
     make test-gfx11-isa        # every form and kernel against llvm-mc, gfx1100 and gfx1101
     make test-gfx11-kernels    # each kernel on the emulator against tests/exact/ref
     make test-gfx11-programs   # tieops + blob build, cases through the runner and PM4, replayed
-    make test-gfx11-prompts    # a one-token exact prompt through tieops on cosim.py against the CPU engine
+    make test-gfx11-prompts    # exact prompts (1, 3, 5 in chunks of 4, 9 tokens) through tieops on cosim.py against the CPU engine
 
 `tests/emu.py` is a wave32 emulator of the forms the kernels use, with
 audits (a VMEM / LGKM result read before its `s_waitcnt`, LDS read before
@@ -400,8 +400,11 @@ the file has them. On `synth-g4-mix`, one-token prompt 1313, `TIE_EXACT=1`,
 the head's first 2,048 logits on the emulated GPU: the arm64 CPU engine's
 `d4f8ab84` byte for byte; with the decode step (the gfx11 branch before
 the change), `2271d244`, all 2,048 different. `make test-gfx11-prompts`
-runs this case (`scripts/gpu/exact_prompts.sh --cosim`; GPU workflow, job
-`gfx11`).
+runs this case and the other prompts the runtime treats apart, as
+`test-exact-gpu-prompts` does for sm86 (`scripts/gpu/exact_prompts.sh
+--cosim`; GPU workflow, job `gfx11`): three tokens (`ec111ae0`), five in
+chunks of four (a one-token tail, `f3fdbef0`) and nine (`0034c918`), the
+CPU engine's bytes.
 
 ### On the GPU
 

@@ -298,6 +298,9 @@ cmd_run:
     lea rdi,[s_noretire]
     call argflag
     mov [av_no_retire],al
+    lea rdi,[s_bw]
+    call argflag
+    mov [av_bw],al
     call psp_ring_init
     test eax,eax
     jnz .rel_fail
@@ -384,6 +387,7 @@ release_init:
     xor edx,edx
     xor ecx,ecx
     call mbox_request
+    call rel_settle
     add rsp,8
     ret
 
@@ -400,6 +404,7 @@ s_hold:         db "hold", 0
 s_fini:         db "fini", 0
 s_late:         db "late", 0
 s_noretire:     db "noretire", 0
+s_bw:           db "bw", 0
 s_uq:           db "uq", 0
 s_reset:        db "reset", 0
 s_crit_file:    db "crit-region.bin", 0

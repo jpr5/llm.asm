@@ -658,17 +658,26 @@ wait_wb:
     imul r14,r14,1000
     call now_us
     mov rbx,rax
+    mov [av_wb_serviced],rax
 .w:
     mov edi,VO_WB
     call vva
     mov eax,[rax+r12]
     cmp eax,r13d
     je .ok
-    mov edi,20
-    call udelay
+    pause
+    call now_us
+    ; the host's mailbox and the VF2PF heartbeat once a millisecond, not on
+    ; every poll: their register reads would add tens of microseconds to a fence
+    mov rcx,rax
+    sub rcx,[av_wb_serviced]
+    cmp rcx,1000
+    jb .t
+    mov [av_wb_serviced],rax
     call vf2pf_heartbeat
     call mbox_service
     call now_us
+.t:
     sub rax,rbx
     cmp rax,r14
     jb .w
@@ -1229,6 +1238,7 @@ bases_oss:  dd 0x10a0, 0x240a000, 0, 0, 0
 section .bss
 alignb 8
 av_wait_us:     resq 1
+av_wb_serviced: resq 1                              ; wait_wb: last mailbox/heartbeat service
 av_mes_ver:     resd 2
 av_mes_seq:     resd 1
 av_tmp_kind:    resd 1

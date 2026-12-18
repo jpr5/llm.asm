@@ -12,6 +12,8 @@ align 256
 %include "copy_kernel.inc"
 align 256
 %include "vadd_kernel.inc"
+align 256
+%include "bw_kernel.inc"
 section .text
 
 %define T_KD_HELLO  (VO_CODE + 0x0000)
@@ -110,6 +112,11 @@ run_tests:
     lea rsi,[tie_vadd_kd]
     mov edx,TIE_VADD_SIZE
     call kernel_upload
+    ; bw first, as upstream's test_bw: its 1.5 GB pass is the queue's first work
+    cmp byte [av_bw],0
+    je .nobw
+    call bw_test
+.nobw:
     ; M1: 256 work-items, one workgroup (upstream's test_hello M1, output in VRAM here)
     mov edi,T_OUT
     mov esi,T_N2 * 4
@@ -297,6 +304,98 @@ run_tests:
     pop rbx
     ret
 
+; bw_test (run ... bw): upstream's gfx1100 bw_kernel (test_bw's) streaming a
+; VRAM buffer of 98304 work-items x 8 loads x 16 B per iteration, at 128 (1.5 GB),
+; 32, 8 and 1 iterations, best of 3 from doorbell to fence each.
+%define T_KD_BW     (VO_CODE + 0x3000)
+%define T_BW_KARG   0x100
+%define T_BW_DST    (VO_DATA + 0x500000)
+%define T_BW_SRC    (VO_BASE + 0x10000000)
+%define BW_GRID     (96 * 4 * 256)
+%define BW_STRIDE   (BW_GRID * 16)
+bw_test:
+    push rbx
+    push r12
+    push r13
+    mov edi,T_KD_BW
+    lea rsi,[amd_bw_kd]
+    mov edx,AMD_BW_SIZE
+    call kernel_upload
+    mov edi,T_BW_KARG
+    mov esi,T_BW_SRC
+    call karg_q
+    mov edi,T_BW_KARG + 8
+    mov esi,T_BW_DST
+    call karg_q
+    mov rcx,[av_vram]
+    mov dword [rcx+T_KARG+T_BW_KARG+20],BW_STRIDE
+    xor r12d,r12d                                   ; index into bw_iters
+.it:
+    lea rax,[bw_iters]
+    mov ebx,[rax+r12*4]
+    test ebx,ebx
+    jz .done
+    mov rcx,[av_vram]
+    mov [rcx+T_KARG+T_BW_KARG+16],ebx
+    call hdp_flush
+    mov r13,-1                                      ; best us
+    mov dword [av_tmp_rep],3
+.rep:
+    mov edi,T_KD_BW
+    mov esi,T_KARG + T_BW_KARG
+    mov edx,BW_GRID / 256
+    mov ecx,256
+    mov r8d,1
+    call kd_dispatch
+    test eax,eax
+    jnz .to
+    mov rax,[av_wait_us]
+    cmp rax,r13
+    cmovb r13,rax
+    dec dword [av_tmp_rep]
+    jnz .rep
+    LOG "bw: "
+    mov eax,ebx
+    LOGD rax
+    LOG " iterations, "
+    mov eax,ebx
+    imul rax,rax,BW_STRIDE * 8
+    shr rax,20
+    LOGD rax
+    LOG " MB: "
+    LOGD r13
+    LOG " us, "
+    mov eax,ebx
+    imul rax,rax,BW_STRIDE * 8                      ; bytes
+    xor edx,edx
+    mov rcx,r13
+    test rcx,rcx
+    jz .z
+    div rcx                                         ; bytes per us = MB/s
+.z:
+    xor edx,edx
+    mov ecx,1000
+    div rcx
+    LOGD rax
+    LOG "."
+    mov eax,edx
+    xor edx,edx
+    mov ecx,100
+    div ecx
+    LOGD rax
+    LOG " GB/s (doorbell to fence, best of 3)"
+    LOGNL
+    inc r12d
+    jmp .it
+.to:
+    LOG "[FAIL] bw: the kernel did not finish"
+    LOGNL
+.done:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 %define T_C2        (VO_DATA + 0x400000)
 %define GART_VA     0x7FFF00000000
 ; gart_test -> eax = mismatches (vadd's c through VMID 0's page table)
@@ -357,6 +456,11 @@ gart_test:
     pop rbx
     ret
 
+section .data
+align 4
+bw_iters:   dd 128, 32, 8, 1, 0
+av_tmp_rep: dd 0
+av_bw:      db 0
 section .rodata
 s_gart: db "GART (vadd's c through VMID 0's page table, VA 0x7FFF00000000 -> VRAM)", 0
 s_m1:   db "M1 hello (upstream, 1 x 256)", 0

@@ -196,6 +196,7 @@ shim_release:
     xor edx,edx
     xor ecx,ecx
     call mbox_request
+    call rel_settle
     add rsp,8
 .r:
     ret

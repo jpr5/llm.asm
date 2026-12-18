@@ -183,6 +183,18 @@ vf2pf_heartbeat:
 .no:
     ret
 
+; rel_settle: after REL_GPU_INIT_ACCESS, 300 ms before the queue gets work.
+; Measured on the V710 (NV4 and NV24): a kernel that is still running when the
+; host first takes the GPU back after the release is never preempted (no
+; compute wave save/restore here), and the host resets the VF a few seconds
+; later (FLR_NOTIFICATION, FLR_NOTIFICATION_CMPL): upstream's test_bw, whose
+; first launch streams 1.5 GB, failed so every time. Short kernels first, or
+; this wait, and the same launch runs at full bandwidth. amdgpu never sees it:
+; its own init goes on for far longer than this after the release.
+rel_settle:
+    mov edi,300000
+    jmp sleep_us
+
 section .rodata
 s_drv_version:  db "TIE amdvf", 0
 s_drv_version_len equ $ - s_drv_version

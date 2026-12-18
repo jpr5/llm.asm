@@ -264,7 +264,7 @@ def mm_case(name, kd, rows, dev, M, K, X, add, refwt, stride, lds=16384):
         want[b, :M] = (old[b, :M] + y).astype(np.float32) if add else y
     W = np.zeros((M, stride), dtype=np.uint8)
     W[:, :dev.shape[1]] = dev
-    c = kcase.Case(name, kd, (M // 32, (B + 31) // 32, 1), 128, lds)
+    c = kcase.Case(name, kd, ((B + 31) // 32, M // 32, 1), 128, lds)
     c.buf("out", old if add else None, nbytes=old.nbytes, expect=want).buf("W", W).buf("q8", Q)
     c.buf("xs", XS).buf("xsum", XSUM)
     for n in ("out", "W", "q8", "xs", "xsum"):

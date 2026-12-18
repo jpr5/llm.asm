@@ -15,7 +15,7 @@
 ; D's element (VGPR i, lane l) is token 2 i + l / 16 and row l % 16 of a
 ; 16 x 16 tile: a row's scale is per lane, a token's xs per VGPR, which a
 ; DPP row_share(2 i) gives from the xs of tokens l % 16 + l / 16.
-;   grid (M / 32, ceil(B / 32)), block 128, LDS 16384
+;   grid (ceil(B / 32), M / 32), block 128, LDS 16384
 ;   kernarg +0 out  +8 W  +16 q8  +24 xs  +32 xsum  +40 u32 M  +44 u32 K
 ;   +48 u32 W row stride  +52 u32 add  +56 u32 ldb  +60 u32 ldy (floats)
 ;   +64 u32 B
@@ -47,8 +47,8 @@ KD k_mm_q80_kd, k_mm_q80, 72, 16384, 152, RSRC2_XY
     v_mov_b32           v(MM_F + i), k(0)
 %assign i i + 1
 %endrep
-    s_lshl_b32          s(22), s(2), k(5)       ; row0
-    s_lshl_b32          s(23), s(3), k(5)       ; token0
+    s_lshl_b32          s(22), s(3), k(5)       ; row0
+    s_lshl_b32          s(23), s(2), k(5)       ; token0
     s_waitcnt           WAIT_LGKM0
     ; per lane: the rows' offsets (rt 0, 1), the tokens' code offsets (tt 0, 1),
     ; the shifted tokens' xs offsets (tt 0, 1); tokens past B read row B - 1

@@ -341,7 +341,8 @@ How the kernels keep the contract (docs/EXACT.md), wave32:
   (`p_mm*`); fewer tokens take the GEMVs. `k_mm_q6k` runs the Q6_K
   GEMV's integer steps per block (each 16-weight half by a WMMA from a
   cleared accumulator, codes as `4 (code - 32)`, `T_b = (sc0 D0 + sc1
-  D1) >> 2`).
+  D1) >> 2`), its loads a block ahead (two operand sets). The grid's x
+  is the token tile.
 - Norm, quant, softmax, SwiGLU, the attention merge: the contract's trees
   by DPP row_xmask / row_share and `v_permlanex16_b32`; division and square
   root correctly rounded; exp the contract's polynomial.
@@ -453,28 +454,65 @@ staging copied by the GPU): 0.38 s, 0.61 s and 0.64 s. Decode is at the bar
 for the 4B files; the 8B file's GEMVs reach ~225 GB/s where upstream's
 gfx1100 engine reaches ~275 on the same driver, and the prompts are 3-5x
 short of llama.cpp (no Q6_K prompt GEMM in fast mode, the WMMA GEMMs and
-prefill attention untuned).
+prefill attention untuned). "Speed work" below has what changed since.
 
-### Prompt speed (December 17, 2026, session 9)
+### Speed work (December 17, 2026, sessions 9 and 10)
 
-The Q6_K prompt GEMM (`k_mm_q6k`), against fork main 342dccac on the same
-NV24 host, lbench 512 / 128, fast mode:
+`TIE_PROF` (the PM4 encoder's launch profile) showed where the time went:
+a 512-token chunk of Qwen3-4B Q4_K_M was 813 ms, most of it the Q6_K
+products read by the GEMV once per token; a Qwen3-8B decode step's GEMVs
+read at about 256 GB/s. What changed, and fast mode against fork main
+342dccac on the same NV24 host (session 10; `rdna-run/s10`), lbench 512 /
+128:
 
-| model | prompt before / after | decode before / after |
-|---|---|---|
-| Qwen3-4B Q4_K_M | 813 / 487 ms (630 / 1,052 tok/s) | 1.290 / 1.269 s |
-| Qwen3-8B Q4_K_M | 1,594 / 968 ms (321 / 529 tok/s) | 2.680 / 2.713 s |
-| Qwen3-4B Q8_0 (no Q6_K) | 483 / 484 ms | 1.777 / 1.777 s |
+| model | prompt, 512 tokens: before / after | decode, 128 tokens: before / after | llama.cpp pp512 / tg128 |
+|---|---|---|---|
+| Qwen3-4B Q4_K_M | 602 / 1,023 tok/s (850 / 501 ms) | 97.8 / 98.2 tok/s | 3252 / 103.0 |
+| Qwen3-4B Q8_0 | 1,024 / 1,026 tok/s | 71.2 / 72.2 tok/s | 3326 / 71.4 |
+| Qwen3-8B Q4_K_M | 306 / 529 tok/s (1,673 / 968 ms) | 48.9 / 50.6 tok/s | 1763 / 63.2 |
 
-Fast mode's prompt logits are the same bytes before and after (the
-GEMM keeps the GEMV's steps): Qwen3-4B and 8B Q4_K_M, 16 and 600 ids
-(`64edc8c2`, `e68336cf`, `a7296d54`, `fd45af81`). Exact mode is
-unchanged: `TIE_EXACT=1` against the CPU engine on the same host, 16 and
-600 ids, Qwen3-4B Q4_K_M, Q8_0 and Qwen3-8B Q4_K_M: the CPU's bytes (the
-600-id md5s above). Where a 512-token chunk's time goes (`TIE_PROF`,
-Qwen3-4B Q4_K_M, 488 ms): the Q4_K GEMMs 283 ms, the Q6_K GEMMs 122 ms,
-attention 60 ms, SwiGLU 12 ms; Qwen3-8B (972 ms): 590, 284, 64 ms;
-Qwen3-4B Q8_0 (484 ms): the Q8_0 GEMMs 394 ms, attention 65 ms.
+- The Q6_K prompt GEMM `k_mm_q6k` (fast mode's `FROW`, the GEMV's steps)
+  in place of 512 GEMV passes: session 9 measured it alone, 813 to 487 ms
+  (Qwen3-4B) and 1,594 to 968 ms (Qwen3-8B); its operand loads now run
+  a block ahead (two operand sets), Qwen3-4B's Q6_K GEMMs 127 to 114 ms.
+- The prompt GEMMs' grid has the token tiles first (x), so the workgroups
+  on the GPU at one time share a row tile; on the V710 the order made
+  no difference (row tiles first / token tiles first, the GEMMs below
+  that were not kept: Q4_K 336 / 339 ms, Q8_0 445 / 441 ms).
+- The decode GEMVs ask for a row's four super-blocks at once (Q4_K: its
+  512 code bytes; Q6_K: ql, then qh): Qwen3-8B's 12.5 and 4.9 ms a step,
+  269 and 268 GB/s (session 9: 13.1 and 5.3 ms).
+- The norm's loads 32 blocks at a time (a decode step's norm is one
+  workgroup): Qwen3-8B 1.15 to 0.75 ms a step.
+- Prefill attention: a fp16 K row's 16 loads at once, f32 two 32-dim
+  chunks in flight, and 32 V rows a step for `o`: 63 to 60-63 ms a chunk
+  (within the runs' spread).
+
+Tried and not kept (session 10, the same host): the Q4_K and Q8_0 GEMMs
+with two operand sets a block ahead were slower (Q4_K 299 to 339 ms,
+VGPRs 192 to 232 even with the combine in 16 KiB of LDS; Q8_0 412 to
+441 ms); the GEMVs with a rotating four-deep pipeline were slower (6.68
+to 6.88 ms, Qwen3-4B Q4_K); eight super-blocks a loop gave nothing.
+
+Every result keeps exact mode: the changed kernels run the same steps
+in the same order (the kernel cases pass byte for byte on the emulator
+and through TIE's driver on the V710), and `TIE_EXACT=1` gives the CPU
+engine's bytes on Qwen3-4B Q4_K_M, Q8_0 and Qwen3-8B Q4_K_M with 16 and
+600 ids (`5e2e2380` / `027db1c2`, `c44f2032` / `78a0415e`, `d921a584` /
+`df7b653c`; the 600-id md5s are the table's above). Fast mode's prompt
+logits are fork main's bytes (Qwen3-4B and 8B Q4_K_M, 16 and 600 ids:
+`64edc8c2`, `e68336cf`, `a7296d54`, `fd45af81`).
+
+Where the time goes now (`TIE_PROF`): a Qwen3-4B Q4_K_M chunk (506 ms)
+is the Q4_K GEMMs 303 ms, the Q6_K GEMMs 114 ms, attention 63 ms,
+SwiGLU 14 ms; Qwen3-4B Q8_0 (505 ms) the Q8_0 GEMMs 412 ms; Qwen3-8B
+(978 ms) 621, 254 and 66 ms. The GEMMs reach about 4.5 TMAC/s (int8),
+a fraction of WMMA's rate; neither the grid order nor running the loads
+ahead moved them, and what bounds them is still to be found. A Qwen3-8B
+decode step (19.1 ms profiled, 19.7 ms a token unprofiled) is the
+GEMVs' 17.4 ms; upstream's gfx1100 Q4_K GEMV reads 336.6 GB/s on TIE's
+driver (32768 x 4096, session 9), so its row layout (a wave's 32 lanes
+over 512 contiguous bytes of one row) is the next thing to try there.
 
 ## The engine
 

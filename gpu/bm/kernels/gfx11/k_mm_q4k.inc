@@ -10,7 +10,7 @@
 ; k_mm_q80's tiles, waves and operands: wave p runs the sub-blocks j = p
 ; (mod 4) in order (code group j % 8 / 2, nibble p & 1); a row's d, dmin,
 ; sc_j, m_j are per lane, a token's xs and xsum per VGPR (DPP row_share).
-;   grid (M / 32, ceil(B / 32)), block 128, LDS 32768
+;   grid (ceil(B / 32), M / 32), block 128, LDS 32768
 ;   kernarg as k_mm_q80
 ; ============================================================================
 %define MQ_F            32              ; F: 4 tiles x 8
@@ -44,8 +44,8 @@ KD k_mm_q4k_kd, k_mm_q4k, 72, 32768, 192, RSRC2_XY
     v_mov_b32           v(MQ_F + i), k(0)
 %assign i i + 1
 %endrep
-    s_lshl_b32          s(22), s(2), k(5)
-    s_lshl_b32          s(23), s(3), k(5)
+    s_lshl_b32          s(22), s(3), k(5)
+    s_lshl_b32          s(23), s(2), k(5)
     s_and_b32           s(31), s(21), k(1)
     s_lshl_b32          s(31), s(31), k(2)      ; the nibble's shift: 4 (p & 1)
     s_waitcnt           WAIT_LGKM0

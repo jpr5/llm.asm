@@ -315,7 +315,7 @@ a_mv:
     ret
 
 ; the prompt GEMMs (k_mm_*): a_mv's arguments, B at +64; a workgroup per
-; 32 rows x 32 tokens
+; 32 rows x 32 tokens, the token tiles first (x)
 a_mm:
     call a_mv
     mov eax,[rsi+OPA_ROWS]
@@ -324,7 +324,7 @@ a_mm:
     shr eax,5
     mov r8d,[rsi+OPA_M]
     shr r8d,5
-    GRID r8d,eax,1
+    GRID eax,r8d,1
     ret
 
 ; rope_kv (k_rope): q|k|v rows of (nh + 2 nkv) 128 floats

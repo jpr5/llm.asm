@@ -311,9 +311,9 @@ kernels are written in NASM: nothing from LLVM or C is in the build.
 | driver interface | `gpu/bm/amd/gpu_if.inc` | the five calls a driver gives (`gpu_init`, `gpu_alloc`, `gpu_dma_copy`, `gpu_submit_compute`: one INDIRECT_BUFFER on the compute queue, `gpu_wait_u64`) and what the kernels assume of the queue |
 | build | `scripts/gpu/ops_gfx11.sh` | `build/gpu/ops_gfx11/tieops-null` (no GPU: `null...` commands), `tieops` with `DRIVER_OBJ=`, `tops.blob` |
 
-The rows are `PM_FAST | PM_XTEST`: exact mode takes them under
-`TIE_EXACT=t` until a GPU has given the CPU's bytes with them, as sm86's
-were before their promotion. Fast mode differs from exact only in the KV
+The rows are `PM_FAST | PM_EXACT`: on the V710 through TIE's own driver
+they gave the CPU engine's exact logits byte for byte ("On the GPU"
+below), so `TIE_EXACT=1` takes them, as sm86's after their promotion. Fast mode differs from exact only in the KV
 cache (fp16) and in the prompt rows: exact mode's prompts read the Q8_0
 rows `pack_derive_alt` made (Q6_K matrices; Q4_K q/k beside a Q6_K v),
 fast mode the file's.
@@ -394,6 +394,36 @@ maps as the emulator models them; `v_div_scale` / `v_div_fmas` at the
 edges; the hazards the ISA leaves to software (`s_nop` after VALU writes of
 SGPRs read by VMEM, WMMA dependencies); the PM4 packets' fields (LDS_SIZE,
 the ACQUIRE_MEM GCR bits); and speed.
+
+On December 17, 2026, on an Azure NVads V710 v5 (Standard_NV24ads_V710_v5,
+the whole Radeon PRO V710, gfx1101) through TIE's own VF driver
+(`gpu/vfio/amd/gpu_amdvf.asm`, docs/GPU-AMD.md; `make amdvf-ops` links
+`g11run` and `tieops` with it), before the rows were promoted
+(`TIE_EXACT=t`, the same rows):
+
+| check | result |
+|---|---|
+| `g11run` on `test_kernels.py --write`'s 45 cases (quant, norm, the Q8_0 / Q4_K / Q6_K GEMVs and ADD forms, the WMMA prompt GEMMs, SwiGLU, argmax, copy, embedding, RoPE, attention split and not) | 45 passed, 0 failed |
+| `synth-g4-mix.gguf`, the 16-token prompt above, all 151,936 logits | md5 `3cf6d8c7...`, the CPU engine's |
+| Qwen3-4B Q4_K_M, the same 16 ids | md5 `06da22c5...`, the CPU engine's |
+| Qwen3-4B Q8_0 | md5 `40724f93...`, the CPU engine's |
+| Qwen3-8B Q4_K_M | md5 `04aeb62e...`, the CPU engine's |
+
+Speed (`tieops MODEL lbench 512 128`, fast mode) against llama.cpp on the
+same V710 (session 1's bar):
+
+| model | prompt, 512 tokens | decode, 128 tokens | llama.cpp pp512 / tg128 |
+|---|---|---|---|
+| Qwen3-4B Q4_K_M | 627 tok/s | 97.3 tok/s | 3252 / 103.0 |
+| Qwen3-4B Q8_0 | 1065 tok/s | 72.2 tok/s | 3326 / 71.4 |
+| Qwen3-8B Q4_K_M | 318 tok/s | 48.1 tok/s | 1763 / 63.2 |
+
+Load (weights through the driver's BAR0 into VRAM, the op runtime's
+staging copied by the GPU): 0.38 s, 0.61 s and 0.64 s. Decode is at the bar
+for the 4B files; the 8B file's GEMVs reach ~225 GB/s where upstream's
+gfx1100 engine reaches ~275 on the same driver, and the prompts are 3-5x
+short of llama.cpp (no Q6_K prompt GEMM in fast mode, the WMMA GEMMs and
+prefill attention untuned).
 
 ## The engine
 

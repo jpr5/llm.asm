@@ -6,9 +6,9 @@
 ; and the pack's hooks. Its encoder is runtime/ops/encoders/pm4.asm.
 ;
 ; The kernels (kernels.inc: k_*.inc, written with isa.inc's RDNA3 macros)
-; keep docs/EXACT.md's steps, so one row serves both modes: PM_FAST, and
-; PM_XTEST (exact, under test: TIE_EXACT=t) until a GPU session certifies
-; them (then PM_EXACT). Activations reach the matrix products as FMT_Q8E in
+; keep docs/EXACT.md's steps, so one row serves both modes: PM_FAST and
+; PM_EXACT (on the V710 through TIE's driver they gave the CPU engine's
+; exact logits byte for byte: docs/GPU-OPS.md, "The gfx11 backend"). Activations reach the matrix products as FMT_Q8E in
 ; both modes (the norm or SwiGLU before a product writes it in the same
 ; launch); the KV cache is fp16 in fast mode, f32 in exact mode (the
 ; program's EXACT).
@@ -47,10 +47,10 @@ global gfx11_code_start, gfx11_code_end
 ; ---------------------------------------------------------------------------
 ; The table: GROW op, wt, layout, B class, family, in_fmt, out_fmt, cond,
 ; predicate, fused op, kernel, regs, LDS, block, slots, args, shape, cfg, pf
-; (sm86's ROW). Every row: PM_FAST | PM_XTEST.
+; (sm86's ROW). Every row: PM_FAST | PM_EXACT.
 ; ---------------------------------------------------------------------------
 %macro GROW 19
-    dd %1, %2, %6, %7, PM_FAST | PM_XTEST, %8
+    dd %1, %2, %6, %7, PM_FAST | PM_EXACT, %8
     dq %11
     dd %12, %13, %14, %15
     dq %16, %17, %9

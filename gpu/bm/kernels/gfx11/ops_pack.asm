@@ -118,7 +118,7 @@ FROW OP_MATMUL, WT_Q6_K, LP, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mmh, 0, k_mm_
 FROW OP_MATMUL, WT_Q4_K, LP, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mmf, 0, k_mm_q4kf_kd, 0, 28672, 128, 1, a_mmf, 0, 0, 0
 FROW OP_MATMUL, WT_Q8_0, LP, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mmf, 0, k_mm_q80f_kd, 0, 28672, 128, 1, a_mmf, 0, 0, 0
 FROW OP_MATMUL, WT_Q6_K, LP, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mmf, 0, k_mm_q6kf_kd, 0, 30720, 128, 1, a_mmf, 0, 0, 0
-GROW OP_MATMUL, WT_Q4_K, LP, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mm256, 0, k_mm_q4k_kd, 0, 32768, 128, 1, a_mm, 0, 0, 0
+GROW OP_MATMUL, WT_Q4_K, LP, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mm256, 0, k_mm_q4k_kd, 0, 16384, 128, 1, a_mm, 0, 0, 0
 GROW OP_MATMUL, WT_Q8_0, LP, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mm128, 0, k_mm_q80_kd, 0, 16384, 128, 1, a_mm, 0, 0, 0
 GROW OP_MATMUL, WT_Q8_0, LQ8, MANY, Q3, FMT_Q8E, FMT_F32, PC_ANY, p_mm128, 0, k_mm_q80_kd, 0, 16384, 128, 1, a_mm, 0, 0, 0
 ; fast mode's Q6_K prompt rows: the file's, by WMMA with the decode GEMV's
@@ -143,6 +143,10 @@ GROW OP_ATTENTION, WT_NONE, LA, ONE, Q3, FMT_F32, FMT_F32, PC_ANY, p_att1, 0, k_
 ; fast mode's chunks of 16 rows or more on WMMA (four query heads a kv
 ; head, the fp16 cache; not exact mode's steps)
 FROW OP_ATTENTION, WT_NONE, LA, MANY, Q3, FMT_F32, FMT_F32, PC_ANY, p_attf, 0, k_attn_f_kd, 0, 20992, 128, 1, a_attnf, 0, 0, 0
+; the f32 cache (exact mode) with four query heads a kv head: a workgroup
+; per (kv head, row), each K row and V element loaded once for the four
+; (k_attn_g: k_attn's steps and bytes)
+GROW OP_ATTENTION, WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32, PC_ANY, p_attg, 0, k_attn_g_kd, 0, 16640, 128, 1, a_attng, 0, 0, 0
 GROW OP_ATTENTION, WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32, PC_ANY, p_att, 0, k_attn_kd, 0, 6144, 128, 1, a_attn, 0, 0, 0
 GROW OP_SWIGLU, WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32, PC_ANY, p_glu, 0, k_swiglu_kd, 0, 0, 256, 1, a_swiglu, 0, 0, 0
 GROW OP_SWIGLU, WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_glu, 0, k_swiglu_kd, 0, 0, 256, 1, a_swiglu_q, 0, 0, 0
@@ -518,6 +522,14 @@ a_attn:
     GRID eax,r8d,1
     ret
 
+; k_attn_g: k_attn's arguments, a workgroup per (kv head, row)
+a_attng:
+    call attn_args
+    mov eax,[rsi+ATA_NKV]
+    mov r8d,[rsi+OPA_ROWS]
+    GRID eax,r8d,1
+    ret
+
 ; fast mode's prompt attention (k_attn_f): k_attn's arguments, B at +80; a
 ; workgroup per (kv head, 16 rows)
 a_attnf:
@@ -872,6 +884,25 @@ p_attf:
     pop rsi
     test eax,eax
     jz .no
+    jmp p_att
+.no:
+    xor eax,eax
+.r: ret
+; k_attn_g: four query heads a kv head and the f32 cache
+p_attg:
+    xor eax,eax
+    mov ecx,[rdi+ATA_NKV]
+    test ecx,ecx
+    jz .r
+    shl ecx,2
+    cmp ecx,[rdi+ATA_NH]
+    jne .r
+    push rsi
+    mov rsi,rdi
+    call kv_flags
+    pop rsi
+    test eax,eax
+    jnz .no
     jmp p_att
 .no:
     xor eax,eax

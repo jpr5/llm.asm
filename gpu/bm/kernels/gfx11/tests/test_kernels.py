@@ -432,7 +432,7 @@ def mm_q4k():
         X = np.stack([act_values(r, K) for _ in range(B)])
         dev = q4k_dev(b)
         cases.append(mm_case("mm_q4k_%dx%dx%d%s" % (B, M, K, "_add" if add else ""), "k_mm_q4k_kd", q4k_ref(b), dev,
-                             M, K, X, add, ref.REF_Q4_K, (dev.shape[1] + 255) & ~255, 32768))
+                             M, K, X, add, ref.REF_Q4_K, (dev.shape[1] + 255) & ~255))
     return cases
 
 
@@ -941,7 +941,7 @@ def rope():
 
 
 # ---------------------------------------------------------------- attention
-def attn_case(name, r, rows, nh, nkv, start, f16, split=False, Z=4):
+def attn_case(name, r, rows, nh, nkv, start, f16, split=False, Z=4, g=False):
     maxseq = 2048
     esz = 2 if f16 else 4
     npos = start + rows
@@ -963,7 +963,11 @@ def attn_case(name, r, rows, nh, nkv, start, f16, split=False, Z=4):
     scale = ref.att_scale(HD)
     flags = (2 if f16 else 0) | (0x100 if split else 0)
     grid = (nh, 1, Z) if split else (nh, rows, 1)
-    c = kcase.Case(name, "k_attn_kd", grid, 128, 6144)
+    if g:       # k_attn_g: a workgroup per (kv head, row), four query heads
+        assert nh == 4 * nkv and not f16 and not split
+        c = kcase.Case(name, "k_attn_g_kd", (nkv, rows, 1), 128, 16640)
+    else:
+        c = kcase.Case(name, "k_attn_kd", grid, 128, 6144)
     c.buf("q", q).buf("out", nbytes=out.nbytes, expect=out).buf("kc", kc).buf("vc", vc)
     c.buf("state", state_block(start)).buf("part", nbytes=nh * Z * (HD + 2) * 4)
     for n in ("q", "out", "kc", "vc", "state", "part"):
@@ -1023,9 +1027,21 @@ def attn():
     r = rng(1000)
     return [attn_case("attn_1x300_f32", r, 1, 2, 1, 299, False),
             attn_case("attn_3x510_f32", r, 3, 2, 1, 509, False),
+            attn_case("attn_2x900_f32", r, 2, 2, 1, 899, False),
             attn_case("attn_1x1100_f16", r, 1, 4, 2, 1099, True),
             attn_case("attn_split_1x1300_f16", r, 1, 2, 1, 1299, True, split=True),
             attn_case("attn_split_1x40_f32", r, 1, 2, 1, 39, False, split=True)]
+
+
+@test
+def attng():
+    """k_attn_g: k_attn's bytes, four query heads a workgroup"""
+    r = rng(1010)
+    return [attn_case("attng_1x0_f32", r, 1, 4, 1, 0, False, g=True),
+            attn_case("attng_3x300_f32", r, 3, 8, 2, 297, False, g=True),
+            attn_case("attng_3x510_f32", r, 3, 4, 1, 510, False, g=True),
+            attn_case("attng_2x900_f32", r, 2, 4, 1, 899, False, g=True),
+            attn_case("attng_40x5_f32", r, 40, 4, 1, 5, False, g=True)]
 
 
 def main():

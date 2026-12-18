@@ -27,3 +27,4 @@
 %include "k_clk.inc"
 %include "k_wt.inc"
 %include "k_mm_h.inc"
+%include "k_attn_g.inc"

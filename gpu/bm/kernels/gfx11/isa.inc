@@ -230,6 +230,9 @@
 %if ((%3) >> 32) & 1 || ((%7) >> 32) & 1
     %error "v_dual: no literal operands"
 %endif
+%if VD_%1 > 13
+    %error "v_dual: this op is the Y half's only"
+%endif
 %if ((_V8(%2) ^ _V8(%6)) & 1) == 0
     %error "v_dual: the dsts must be one even, one odd"
 %endif

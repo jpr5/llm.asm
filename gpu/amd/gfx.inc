@@ -762,7 +762,7 @@ ring_test:
     call ring_commit
     mov edi,WB_SCRATCH
     mov esi,r12d
-    mov edx,1000
+    mov edx,[av_ring_wait_ms]
     call wait_wb
     add rsp,8
     pop r12
@@ -1249,6 +1249,7 @@ ring_kcq:   dq VO_KCQ_RING, KCQ_RING_BYTES, 0
 bases_gc:   dd 0x1260, 0xa000, 0x1c000, 0x2402c00, 0
 bases_mm:   dd 0x1a000, 0x2408800, 0, 0, 0
 bases_oss:  dd 0x10a0, 0x240a000, 0, 0, 0
+av_ring_wait_ms: dd 1000                            ; ring_test's wait
 
 section .bss
 alignb 8

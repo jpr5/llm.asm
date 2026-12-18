@@ -133,6 +133,15 @@ kfd_init:
     jz .kq
     cmp byte [rax],'u'
     jne .kq
+    ; uqk: MES SUSPEND + RESUME after ADD_QUEUE; uqw: a 10 s ring test
+    cmp byte [rax+2],'k'
+    jne .nk
+    mov byte [av_uq_kick],1
+.nk:
+    cmp byte [rax+2],'w'
+    jne .nw
+    mov dword [av_uq_wait_ms],10000
+.nw:
     call uq_use
     test eax,eax
     jnz .fail

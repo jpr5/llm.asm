@@ -68,7 +68,7 @@ _start:
 usage:
     LOG "usage: tie-amdvf probe GROUP BDF [reset]"
     LOGNL
-    LOG "       tie-amdvf run GROUP BDF [hold] [bw] [clk] [uq] [fini] [reset]"
+    LOG "       tie-amdvf run GROUP BDF [hold] [bw] [clk] [uq|uqpre] [uqkick] [uqwait] [fini] [reset]"
     LOGNL
     LOG "       tie-amdvf load GROUP BDF MODEL [reset]"
     LOGNL
@@ -334,6 +334,22 @@ cmd_run:
     LOG "virt: VF2PF written at VRAM "
     LOGX VO_VF2PF
     LOGNL
+    lea rdi,[s_uqkick]
+    call argflag
+    mov [av_uq_kick],al
+    lea rdi,[s_uqwait]
+    call argflag
+    test eax,eax
+    jz .nw
+    mov dword [av_uq_wait_ms],10000
+.nw:
+    ; uqpre: the process queue added in full access, before the release
+    lea rdi,[s_uqpre]
+    call argflag
+    test eax,eax
+    jz .post
+    call uq_use
+.post:
     lea rdi,[s_hold]
     call argflag
     mov [g_hold],al
@@ -344,11 +360,28 @@ cmd_run:
     je .uq
     call kcq_add
 .uq:
+    lea rdi,[s_uqpre]
+    call argflag
+    test eax,eax
+    jnz .uqpost
     lea rdi,[s_uq]
     call argflag
     test eax,eax
     jz .tests
     call uq_use
+    jmp .tests
+.uqpost:
+    ; after the release: the process queue's ring test again
+    lea rdi,[ring_uq]
+    mov esi,0x0DDBA12
+    call ring_test
+    LOG "uq: ring test after the release: "
+    LOGD rax
+    LOG " ("
+    LOGD qword [av_wait_us]
+    LOG " us)"
+    LOGNL
+    call uq_diag
 .tests:
     call run_tests
     mov [g_fails],eax
@@ -454,6 +487,9 @@ s_noretire:     db "noretire", 0
 s_bw:           db "bw", 0
 s_clk:          db "clk", 0
 s_uq:           db "uq", 0
+s_uqpre:        db "uqpre", 0
+s_uqkick:       db "uqkick", 0
+s_uqwait:       db "uqwait", 0
 s_reset:        db "reset", 0
 s_crit_file:    db "crit-region.bin", 0
 align 4

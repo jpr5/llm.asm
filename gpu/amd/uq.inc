@@ -24,6 +24,16 @@
 %error "UQ_QUEUE_SIZE for this UQ_RING_BYTES"
 %endif
 %define PT_GB           32              ; GB of VRAM the process page tables map (NV24: 25.7)
+; MESAPI__SUSPEND / MESAPI__RESUME (mes_v11_api_def.h, pack 4): byte offsets
+%define MES_SCH_API_SUSPEND     6
+%define MES_SCH_API_RESUME      7
+%define SUSP_flags              4
+%define SUSP_fence_addr         16
+%define SUSP_fence_value        24
+%define SUSP_api_status         28
+%define RES_flags               4
+%define RES_api_status          16
+%define WB_UQ_SUSP              0x90
 
 section .text
 
@@ -230,9 +240,19 @@ uq_add:
     LOGNL
     test eax,eax
     jnz .out
+    cmp byte [av_uq_kick],0
+    je .test
+    call uq_kick
+.test:
+    mov eax,[av_uq_wait_ms]
+    test eax,eax
+    jz .w
+    mov [av_ring_wait_ms],eax
+.w:
     lea rdi,[ring_uq]
     mov esi,0x0DDBA11
     call ring_test
+    mov dword [av_ring_wait_ms],1000
     test eax,eax
     jnz .bad
     LOG "uq: ring test passed in "
@@ -258,10 +278,96 @@ uq_add:
     LOGX rcx
     LOG ")"
     LOGNL
+    call uq_diag
     mov eax,-1
 .out:
     add rsp,8
     pop r12
+    pop rbx
+    ret
+
+; uq_diag: what the process queue's MQD holds after MES had it (the fields the CP and MES
+; write back), and MES's own answer to QUERY_SCHEDULER_STATUS
+uq_diag:
+    push rbx
+    mov edi,VO_UQ_MQD
+    call vva
+    mov rbx,rax
+    LOG "uq: MQD vmid "
+    mov eax,[rbx+MQD_cp_hqd_vmid]
+    LOGX rax
+    LOG " pq_rptr "
+    mov eax,[rbx+MQD_cp_hqd_pq_rptr]
+    LOGX rax
+    LOG " pq_wptr "
+    mov eax,[rbx+MQD_cp_hqd_pq_wptr_lo]
+    LOGX rax
+    LOG " dequeue_request "
+    mov eax,[rbx+MQD_cp_hqd_dequeue_request]
+    LOGX rax
+    LOG " hq_status0 "
+    mov eax,[rbx+MQD_cp_hqd_hq_status0]
+    LOGX rax
+    LOG " persistent_state "
+    mov eax,[rbx+MQD_cp_hqd_persistent_state]
+    LOGX rax
+    LOG " pq_control "
+    mov eax,[rbx+MQD_cp_hqd_pq_control]
+    LOGX rax
+    LOGNL
+    mov edi,VO_WB
+    call vva
+    LOG "uq: wptr poll slot "
+    mov rcx,[rax+WB_UQ_WPTR]
+    LOGX rcx
+    LOGNL
+    mov edi,MES_SCH_API_QUERY_SCHEDULER_STATUS
+    call mes_frame_clear
+    mov rsi,rax
+    mov edi,QS_api_status
+    call mes_submit
+    LOG "uq: QUERY_SCHEDULER_STATUS -> "
+    LOGD rax
+    LOGNL
+    pop rbx
+    ret
+
+; uq_kick (TIE_AMDVF_UQKICK / run ... uqkick): MES SUSPEND then RESUME of every gang, as a
+; world switch would have MES do, so the scheduler maps the process queue it holds
+uq_kick:
+    push rbx
+    mov edi,VO_WB
+    call vva
+    mov qword [rax+WB_UQ_SUSP],0
+    mov edi,MES_SCH_API_SUSPEND
+    call mes_frame_clear
+    mov rbx,rax
+    mov dword [rbx+SUSP_flags],1                    ; suspend_all_gangs
+    mov edi,VO_WB
+    call vmc
+    add rax,WB_UQ_SUSP
+    mov [rbx+SUSP_fence_addr],rax
+    mov dword [rbx+SUSP_fence_value],1
+    mov rsi,rbx
+    mov edi,SUSP_api_status
+    call mes_submit
+    LOG "mes: SUSPEND (all gangs) -> "
+    LOGD rax
+    mov edi,VO_WB
+    call vva
+    LOG ", suspend fence "
+    mov rcx,[rax+WB_UQ_SUSP]
+    LOGX rcx
+    LOGNL
+    mov edi,MES_SCH_API_RESUME
+    call mes_frame_clear
+    mov dword [rax+RES_flags],1                     ; resume_all_gangs
+    mov rsi,rax
+    mov edi,RES_api_status
+    call mes_submit
+    LOG "mes: RESUME (all gangs) -> "
+    LOGD rax
+    LOGNL
     pop rbx
     ret
 
@@ -304,6 +410,9 @@ uq_use:
 
 section .bss
 av_uq_on:   resb 1
+av_uq_kick: resb 1                      ; MES SUSPEND + RESUME after ADD_QUEUE
+alignb 4
+av_uq_wait_ms: resd 1                   ; the process queue's ring test wait (0: 1 s)
 section .data
 align 8
 ring_uq:    dq VO_UQ_RING, UQ_RING_BYTES, 0

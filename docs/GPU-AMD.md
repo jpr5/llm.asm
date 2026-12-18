@@ -229,6 +229,38 @@ mappings; the process queue in its own VMID (`TIE_AMDVF_QUEUE=uq`, TIE's
 page tables, VRAM non-coherent cached) would test that, but its ring test
 fails on NV24 (at b59ba5b1 too). Open.
 
+### The process queue on NV24 (session 9)
+
+`tie-amdvf run ... uq` adds the process queue after the release;
+`uqpre` adds it in full access and tests it again after the release,
+`uqkick` sends MES SUSPEND and RESUME of every gang after ADD_QUEUE,
+`uqwait` gives the ring test 10 s (in the shim: `TIE_AMDVF_QUEUE=uqk`,
+`uqw`). A failed ring test prints what the MQD holds afterwards. On
+an NV24 host that accepted the firmware (`rdna-run/s9`):
+
+| run | MES | the MQD afterwards | ring test |
+|---|---|---|---|
+| `uq` | ADD_QUEUE 0 | `cp_hqd_vmid` 0x808 (MES gave VMID 8), pq_rptr 0, pq_wptr 0, hq_status0 0x4000 | rptr 0 after 1 s; the wptr poll slot holds 5 |
+| `uq uqwait` | ADD_QUEUE 0 | the same | rptr 0 after 10 s |
+| `uq uqkick` | ADD_QUEUE, SUSPEND, RESUME 0 (the suspend fence stays 0) | saved by the CP: hq_status0 0x400040c0, pq_control bit 15 set; pq_rptr and pq_wptr 0 | rptr 0 |
+| `uq`, doorbell 0x800 (past the MEC range) | ADD_QUEUE 0 | as `uq` | rptr 0 |
+| `uqpre uqwait` | ADD_QUEUE 0 | | 10 s in full access: the host reset the VF (VRAM 0xffffffff) |
+
+So MES takes the queue and maps it (it fills the VMID; after SUSPEND
+the CP writes the HQD's state back to the MQD), but the CP never reads
+a packet from it: the rptr stays 0 with 5 dwords written, the wptr in
+its poll slot and the doorbell rung, in or past the MEC doorbell range.
+On NV4 (session 2) the same queue ran, 15-35 ms from doorbell to fence,
+which is the host's world-switch interval there; on NV24, where the
+host does not switch the only VF, nothing ever moves it. The wptr
+reaches the HQD only when the host restores the VF's queues: a doorbell
+of a MES process queue does not wake it on this VF. KFD's queues on the
+same VF run under amdgpu (session 1), so what is missing is in how
+MES is told about the doorbell (amdgpu's process doorbell pages, the
+CWSR trap handler KFD always gives with `trap_en`), not in the page
+tables (`vram_base_offset` is 0 for a VF in amdgpu too). The VMID 0
+caching question stays open, and CWSR waits on this.
+
 ### The op layer's kernels and Qwen3 on TIE's driver
 
 `gpu/vfio/amd/gpu_amdvf.asm` gives the gfx11 op layer (docs/GPU-OPS.md,

@@ -736,6 +736,73 @@ the end), with R rows a wave and U steps in flight: upstream's 4 x 1,
 llama.cpp ROCm's and Vulkan's one row (1 x 4), and 2 x 2 between, chosen
 by measuring them on the V710.
 
+### Fast mode's decode GEMVs on that layout (sessions 16 to 18)
+
+`k_mv_q4kf`, `k_mv_q6kf` (`k_mv_f.inc`; FROW, `p_mvf`): a lane takes 16
+contiguous code bytes of each of the wave's rows (Q4_K: half of 32-blocks
+2 g and 2 g + 1; Q6_K: 16 ql bytes, their qh bits, two 16-weight groups),
+32 lanes four super-blocks a step; its activations (FMT_Q8E) are loaded
+once and used for every row; per lane `acc = fma(float(T), fl(sc d xs),
+acc)` (Q4_K: `fma(m dmin, -xsum, acc)` for its own 32-block; Q6_K: `T` of
+`code - 32` from the lane's activation sums, times the int8 scale), and a
+row's 32 lanes are summed once, by xor butterfly. The kernel cases check
+these steps byte for byte against a NumPy model, on the emulator (every
+rows x steps build: `G11_DEFINES`) and through TIE's driver (82 of 82).
+
+Rows a wave (R) x steps in flight (U), Qwen3-8B Q4_K_M, lbench 512 / 128,
+decode ms a token on one host (session 17; fork main 19.7 to 20.4 there):
+
+| R x U | 1 x 2 | 1 x 4 | 2 x 1 | 2 x 2 | 4 x 1 (upstream) | 4 x 2 | 8 x 1 | 8 x 2 |
+|---|---|---|---|---|---|---|---|---|
+| ms | 24.6 | 30.1 | 20.0 | 21.3 | 17.9, 18.1 | 19.2 | 17.0, 17.1 | 17.9 |
+
+The more rows share a lane's activations the better; more steps in
+flight only cost VGPRs (llama.cpp's one row a wave leans on the compiler's
+scheduling, which these kernels do not have). 8 x 1 is the build. Its
+launches against fork main's (`TIE_PROF`, median us; session 17):
+
+| Qwen3-8B | fork main | k_mv_*f | | Qwen3-4B | fork main | k_mv_*f |
+|---|---|---|---|---|---|---|
+| q\|k\|v 6144 x 4096 | 50.4 | 41.7 | | q\|k\|v 6144 x 2560 | 33.4 | 33.2 |
+| o 4096 x 4096 | 42.0 | 39.4 | | o 2560 x 4096 | 22.6 | 27.6 |
+| gate\|up 24576 x 4096 | 217.1 | 185.7 (305 GB/s) | | gate\|up 19456 x 2560 | 96.0 | 103.8 |
+| down Q6_K 4096 x 12288 | 164.6 | 139.1 (297 GB/s) | | down Q6_K 2560 x 9728 | 74.2 | 71.1 |
+| down Q4_K 4096 x 12288 | 128.8 | 101.7 | | v Q6_K 1024 x 2560 | 13.9 | 14.6 |
+
+Qwen3-4B's products lose: K = 2560 is two and a half steps (the last
+with half the lanes idle) and 2,560 rows are 40 workgroups. So `p_mvf`
+takes the new GEMVs only for K in whole steps of 1,024 and 4,096 rows or
+more; the rest keep exact mode's GEMVs (in Qwen3-8B: the 1024-row v, 3
+us a layer it would have won). Session 18, the rows as committed, against
+fork main on one host (`rdna-run/s18`):
+
+| model | prompt, 512 tokens: main / amdp4 | decode, 128 tokens: main / amdp4 | llama.cpp pp512 / tg128 |
+|---|---|---|---|
+| Qwen3-4B Q4_K_M | 2,913 / 2,887 tok/s | 101.9 / 101.8 tok/s | 3,252 / 103.0 |
+| Qwen3-4B Q8_0 | 3,026 / 3,037 tok/s | 72.3 / 72.2 tok/s | 3,326 / 71.4 |
+| Qwen3-8B Q4_K_M | 1,641 / 1,647 tok/s | 51.9 / 59.0 tok/s | 1,763 / 63.2 |
+
+(4B and Q8_0 run the same kernels in both trees: their differences are
+the runs' spread.) Upstream's gfx1100 engine on the same driver (session
+17's host) decodes Qwen3-8B at 58.5 tok/s. A Qwen3-8B step is now 17.4 ms
+profiled: the GEMVs 16.0 ms (4.67 GB, 292 GB/s), the other 256 launches
+1.4 ms. Exact mode's rows are untouched and `TIE_EXACT=1` still gives
+the CPU engine's bytes (5e2e2380 / 027db1c2, c44f2032 / 78a0415e,
+d921a584 / df7b653c with 16 and 600 ids; and with 5 ids, session 17).
+Fast mode's logits against the CPU engine's: Qwen3-8B 0.162 (16 ids),
+0.175 (600), 0.281 (5 ids, every product a GEMV; session 17), the top
+token and the top ten the CPU's; session 17's 32 greedy tokens of
+Qwen3-8B are exact mode's for the first 24.
+
+What is left of decode against llama.cpp's 63.2 (Vulkan; ROCm 61.6):
+4.2 tok/s, 1.1 ms a token. The GEMVs' largest launches read at 297-305
+GB/s where `test_bw` streams 380 and upstream's GEMV reads 328 GB/s (a
+32768 x 4096 Q4_K matrix, session 17) through TIE's driver; under amdgpu
++ KFD the same upstream kernels read 4-5% more (sessions 3 and 4: the
+open VMID 0 caching question). Launch costs are at most about 0.7 ms of
+the step (2.8 us the smallest launch). Qwen3-4B is at 99% of the bar
+with exact mode's GEMVs.
+
 ## The engine
 
 `gpu/bm/engine.asm` loads the op runtime's blob and asks `ops_probe`

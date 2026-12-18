@@ -9,6 +9,10 @@
 ; and writes the target itself. tests/hw/replay.py runs a trace.
 ; Records: u64 kind ('A' / 'S'), u64 a, u64 b, u64 c; S: a = IB address,
 ; b = dwords, c = arena bytes, then the IB and the arena.
+; With -DCOSIM (emuamd.o): the records go to the FIFO ./g11.req instead, and
+; each submit waits for the arena as the IB left it on ./g11.rsp:
+; tests/hw/cosim.py runs the launches on the emulator as they come, so a
+; whole program (tieops) runs on the emulated GPU.
 ; ============================================================================
 bits 64
 default rel
@@ -33,12 +37,26 @@ gpu_init:
     mov eax,257
     mov edi,-100
     lea rsi,[rel fname]
+%ifdef COSIM
+    mov edx,1                               ; O_WRONLY
+%else
     mov edx,0x241
+%endif
     mov r10d,0o644
     syscall
     test eax,eax
     js .fail
     mov [rel tfd],eax
+%ifdef COSIM
+    mov eax,257
+    mov edi,-100
+    lea rsi,[rel rname]
+    xor edx,edx                             ; O_RDONLY
+    syscall
+    test eax,eax
+    js .fail
+    mov [rel rfd],eax
+%endif
     mov dword [rel gpu_sm_count],54
     xor eax,eax
     ret
@@ -106,7 +124,32 @@ gpu_submit_compute:
     jle .d
     add rbx,rax
     jmp .a
-.d: pop r12
+.d:
+%ifdef COSIM
+    ; the arena back, as the launches left it
+    mov rbx,ARENA
+.r: mov rdx,[rel cur]
+    sub rdx,rbx
+    jz .e
+    cmp rdx,1 << 30
+    jbe .rd
+    mov edx,1 << 30
+.rd:
+    xor eax,eax
+    mov edi,[rel rfd]
+    mov rsi,rbx
+    syscall
+    test rax,rax
+    jle .dead
+    add rbx,rax
+    jmp .r
+.dead:
+    mov eax,231                             ; exit_group(70): the emulator is gone
+    mov edi,70
+    syscall
+.e:
+%endif
+    pop r12
     pop rbx
     ret
 
@@ -125,10 +168,16 @@ twrite:
     ret
 
 section .data
+%ifdef COSIM
+fname: db 'g11.req',0
+rname: db 'g11.rsp',0
+%else
 fname: db 'g11trace.bin',0
+%endif
 section .bss
 alignb 8
 rec: resq 4
 cur: resq 1
 tfd: resd 1
+rfd: resd 1
 gpu_sm_count: resd 1

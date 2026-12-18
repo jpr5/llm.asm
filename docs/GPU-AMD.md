@@ -20,8 +20,11 @@ from) and the recovery check after TIE's driver lets the VF go.
 | process VMIDs | `gpu/amd/uq.inc` | VMIDs 8-15, a 4-level page table, a MES process queue (`run ... uq`) |
 | dispatch | `gpu/amd/dispatch.inc` | a 64-byte kernel descriptor (upstream's AMD_KD) to PM4: HDP flush, CS_PARTIAL_FLUSH, ACQUIRE_MEM, SET_SH_REG, DISPATCH_DIRECT, RELEASE_MEM fence |
 | kernels | `gpu/amd/kernels/vadd_kernel.inc` (+ `.s`) | TIE's own gfx11 kernel, upstream's `rdna3.inc` macros; `make amdvf-verify-isa` checks it byte for byte against llvm-mc |
-| program | `gpu/vfio/amd/amdvf.asm`, `vfio.inc`, `sys.inc`, `tests.inc` | `tie-amdvf probe` and `tie-amdvf run` |
-| kfd shim | `gpu/vfio/amd/kfd_shim.asm`, `upstream_test.asm` | upstream's `kfd.asm` interface on this driver: upstream's gfx1100 test programs link against it unchanged |
+| kernels | `gpu/amd/kernels/clk_kernel.inc` (+ `.s`) | the shader clock against the 100 MHz reference clock (`run ... clk`) |
+| program | `gpu/vfio/amd/amdvf.asm`, `vfio.inc`, `sys.inc`, `tests.inc` | `tie-amdvf probe`, `tie-amdvf run` |
+| model load | `gpu/vfio/amd/load.inc` | `tie-amdvf load`: a model file into VRAM through BAR0, and TIE's model check on what landed there |
+| kfd shim | `gpu/vfio/amd/kfd_shim.asm`, `upstream_test.asm` | upstream's `kfd.asm` interface on this driver: upstream's gfx1100 test programs and its dense engine link against it unchanged |
+| op layer interface | `gpu/vfio/amd/gpu_amdvf.asm` | the gfx11 op layer's `gpu_*` calls (`gpu/bm/amd/gpu_if.inc`) on this driver, for `tieops` and the kernel runner |
 
 ## Build, firmware, test
 
@@ -30,6 +33,7 @@ from) and the recovery check after TIE's driver lets the VF go.
     make gpu-firmware-amd    # linux-firmware files, sha256-pinned, with LICENSE.amdgpu
     sudo make test-amdvf     # on a V710 VM: probe, run (hold and released), test_hello, amdgpu rebind
     make amdvf-engine        # upstream's gfx1100 engines (/dev/kfd) from 00-engine
+    make amdvf-engine-vf     # upstream's dense engine on TIE's driver: build/gpu/amdvf/engine-vf/asm-llm-rdna3-vf
 
 On NV24 the recovery check needs `TIE_AMDVF_AMDGPU_ARGS=ip_block_mask=0xfffffe7f`
 (VCN and JPEG off): the host refuses linux-firmware's `vcn_4_0_0.bin`
@@ -51,8 +55,12 @@ directory (default `/firmware`).
 
 ## What the driver does
 
-1. VFIO: BAR0 (VRAM, 4448 MB on NV4), BAR2 (doorbells), BAR5 (registers),
-   memory decode on, bus mastering off (the GPU only reaches its own VRAM).
+1. VFIO: BAR0 (VRAM, 4448 MB on NV4, all 32 GB on NV24), BAR2
+   (doorbells), BAR5 (registers), memory decode on, bus mastering off (the
+   GPU only reaches its own VRAM). BAR0 is mapped write-combined from the
+   kernel's `resource0_wc` when there is one (before VFIO maps it: the
+   kernel refuses a second mapping of a claimed range), else uncached as
+   vfio-pci maps it (`TIE_AMDVF_WC=0` forces that).
 2. Mailbox `REQ_GPU_INIT_DATA` (critical region v1), IP discovery from the
    top 64 KB of VRAM, checked against `regs.inc`.
 3. `REQ_GPU_INIT_ACCESS`: full access. GC registers go through the RLC
@@ -67,6 +75,14 @@ directory (default `/firmware`).
 7. PF2VF read, VF2PF written (`TIE amdvf`, firmware versions).
 8. `REL_GPU_INIT_ACCESS` (as amdgpu does), unless `hold`.
 9. Kernels: PM4 on the compute queue, fence in the writeback page.
+   Launches go in batches, with what AQL's barrier bit and agent-scope
+   acquire and release give a KFD queue: a batch starts with the HDP flush
+   and GL2 written back and invalidated (the CPU wrote arguments, inputs
+   and the ring through BAR0, behind GL2), each launch waits for the one
+   before (CS_PARTIAL_FLUSH) and invalidates the scalar, vector L0 and GL1
+   caches, and a fenced launch ends the batch with GL2 written back and
+   invalidated. `TIE_AMDVF_SYNC=full` puts amdgpu's full flushes around
+   every launch instead (for comparison).
 10. `fini`: `REQ_GPU_FINI_ACCESS`, REMOVE_QUEUE, dequeue, MEC/MES halted,
     `REL_GPU_FINI_ACCESS`; `reset`: VFIO FLR.
 
@@ -99,10 +115,10 @@ the NV4 VF:
   and `test_gemv_k`) can still be cut or reset there; whole-GPU VMs are
   the ones to run long kernels on until the driver has wave save/restore.
 
-The CPU writes upstream's "host" buffers through BAR0, which vfio-pci maps
-uncached: the GPU sees them, but the tests' CPU reference loops (reading W
-back through the BAR) are slow. `KA_USERPTR` (host pages for the GPU) is
-refused: no host memory is given to the GPU.
+The CPU writes upstream's "host" buffers through BAR0: the GPU sees them,
+but the tests' CPU reference loops (reading W back through the BAR, one
+load at a time) are slow even write-combined. `KA_USERPTR` (host pages for
+the GPU) is refused: no host memory is given to the GPU.
 
 ## Upstream's gfx1100 tests through TIE's driver
 
@@ -111,7 +127,11 @@ refused: no host memory is given to the GPU.
 VA == GPU VA as kfd's contract has it), `kfd_dispatch` (AQL-style launch to
 PM4), `kfd_wait`, `g_kfd`. `upstream_test.asm` includes a test source with
 its `syscall` routed through the shim, so that the test's own exit lets the
-VF go (fini, FLR). Environment: `TIE_AMDVF_GROUP` (default
+VF go (fini, FLR). Upstream's dense engine (`make amdvf-engine-vf`) links
+with the shim assembled with `-DSHIM_FORK`: once the VF is up the process
+forks, the child runs the engine, and the parent lets the VF go when the
+child ends, however it ends. The engine's decode step queues its 347
+launches with `kfd_enqueue` and rings the doorbell once (`kfd_submit`). Environment: `TIE_AMDVF_GROUP` (default
 `/dev/vfio/noiommu-0`), `TIE_GPU` (default `0002:00:00.0`), `TIE_FIRMWARE`,
 `TIE_AMDVF_HOLD=1` (stay in full access: short runs only).
 
@@ -140,3 +160,78 @@ open. Fence polling is ruled out (the same numbers with a 1 ms service
 interval, and a 9 us hello launch to fence); the candidates are the full
 L2 write-back and invalidate around every launch (ACQUIRE_MEM, RELEASE_MEM
 with CACHE_FLUSH_AND_INV_TS) and clocks (nothing here sets a power profile).
+
+## Model weights into VRAM, and upstream's engine on TIE's driver (Dec 17, sessions 4 and 5, NV24)
+
+Evidence: `rdna-run/s4`, `rdna-run/s5` beside the work trees.
+
+### The model check on VRAM
+
+`tie-amdvf load GROUP BDF MODEL` copies the file into VRAM from the CPU
+through BAR0 (no GPU work, no host memory for the GPU), reads all of it
+back through BAR0 and checks it against `MODEL.crc` (TIE's check file: one
+CRC32C per 64 KiB, written by `tie-crc`):
+
+| Qwen3-8B Q4_K_M, 5,027,784,512 bytes, 76,718 blocks | |
+|---|---|
+| written through BAR0 (write-combined, 32-byte non-temporal stores) | 463 ms, 10.8 GB/s (the file from the page cache: 274 ms more) |
+| read back through BAR0 (streaming loads) and CRC32C per block | 7,752 ms, 648 MB/s |
+| blocks that differ from the check file | 0: model check passed on VRAM |
+
+Reading VRAM back through the BAR is the slow direction: whatever reads
+weights back (an op runtime's staging buffer, which is VRAM here) should
+let the GPU copy them instead (`gpu_dma_copy` does).
+
+### Upstream's dense engine, Qwen3-8B Q4_K_M
+
+`asm-llm-rdna3-vf` (upstream's engine, unchanged, linked with the shim)
+against the same engine on amdgpu + KFD (session 1, and session 4 on the
+same VM after amdgpu took the VF back):
+
+| | TIE's driver | amdgpu + KFD (s4) | amdgpu + KFD (s1) |
+|---|---|---|---|
+| "The capital of France is", 32 tokens: text | " Paris. The capital of Italy is Rome. ..." | the same | the same |
+| prompt (5 tokens, one by one) | 62.6 tok/s | | 68.5 tok/s |
+| decode | 58.6 tok/s | | 63.6 tok/s |
+| 1013-token prompt, 128 tokens: text | byte for byte the KFD runs' | | |
+| prompt | 61.0 tok/s | 68.0 tok/s | 68.0 tok/s |
+| decode | 53.1 tok/s | 59.6 tok/s | 59.4 tok/s |
+| load + bake | 3.67 s | 2.55 s | 2.54 s |
+
+The engine's weights reach VRAM the way the upstream engine stages them
+(repacked by the CPU into a staging buffer, here VRAM written through
+BAR0, then the GPU's copy kernel). TIE's `00-engine` snapshot refuses
+Qwen3-4B (`gpu_model_init` err 25: its dim, 2560, is not a multiple of
+1024), so the 4B files ran only on the op layer (docs/GPU-OPS.md).
+
+### The GEMV gap
+
+| | session 3 | session 4 (lean launches, BAR0 WC) | amdgpu + KFD (s1) |
+|---|---|---|---|
+| `test_bw` / `run ... bw`, 1536 MB | 379.2 / 380.9 GB/s | 381.2 GB/s | 380.7 GB/s |
+| GEMV Q8_0 151936 x 1024 | 336.2 GB/s | 345.0 GB/s | 362.1 GB/s |
+| GEMV Q4_K / Q6_K 32768 x 4096 | 292 / 311 GB/s | 334.2 / 341.3 GB/s | 347 / 357 GB/s |
+
+What was ruled out, with the engine's decode (short prompt) as the
+measure: the launches themselves (lean 58.6, `full` 58.5, without the
+per-launch ACQUIRE_MEM 58.5, without any wait between launches 58.5 tok/s:
+the text stays the same, so the time is in the kernels); VMID 0's MTYPE
+(`TIE_AMDVF_MTYPE=nc`: GCMC_VM_MX_L1_TLB_CNTL reads back 0x59, decode 58.6
+tok/s); the clocks: `clk_kernel` measures 1265 MHz idle and 2530 MHz right
+after the bandwidth passes (`run ... clk bw`), and amdgpu's `pp_dpm_sclk`
+shows 2500 MHz under the KFD engine. amdgpu's trace sends the SMU only
+GetSmuVersion, GetDriverIfVersion, SetDriverDramAddr,
+GetRunningSmuFeatures and GetDpmFreqByIndex on this VF: no workload
+profile or clock message, so there is nothing to copy there. The gap is
+larger with the long prompt (attention over 1000+ positions), which points
+at caching of VMID 0's VRAM (the system aperture) against KFD's page-table
+mappings; the process queue in its own VMID (`TIE_AMDVF_QUEUE=uq`, TIE's
+page tables, VRAM non-coherent cached) would test that, but its ring test
+fails on NV24 (at b59ba5b1 too). Open.
+
+### Not done yet
+
+Compute wave save/restore (a trap handler and context save area, as
+amdgpu's `cwsr_trap_handler_gfx10.asm` and the MQD's save-area fields for
+gfx11): without it, long kernels on a shared VF (NV4) can still be cut or
+reset by the host; run long kernels on NV24.

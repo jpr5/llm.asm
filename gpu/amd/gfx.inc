@@ -21,6 +21,7 @@
 %define PKT3_EVENT_WRITE        0x46
 %define PKT3_WAIT_REG_MEM       0x3C
 %define PKT3_RELEASE_MEM        0x49
+%define PKT3_INDIRECT_BUFFER    0x3F
 %define PKT3_ACQUIRE_MEM        0x58
 %define PKT3_SET_SH_REG         0x76
 %define PKT3_MAP_QUEUES         0xA2

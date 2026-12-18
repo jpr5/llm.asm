@@ -42,6 +42,10 @@ build() {
 		$LD -static -s -z noexecstack -o "$out/upstream/$t" "$out/upstream/$t.o" "$out/upstream/kfd_shim.o"
 	done
 	echo "amdvf: $out/upstream/{$(echo $upstream_tests | tr ' ' ,)}"
+	# the op layer's gpu_* calls (gpu/bm/amd/gpu_if.inc) on this driver: DRIVER_OBJ for
+	# tieops and the gfx11 kernel runner
+	nasm -Werror -f elf64 $inc "$top/gpu/vfio/amd/gpu_amdvf.asm" -o "$out/gpu_amdvf.o"
+	echo "amdvf: $out/gpu_amdvf.o"
 }
 
 # upstream's gfx1100 engines (asm-llm-rdna3, asm-llm-qwen4; /dev/kfd), built

@@ -1,9 +1,9 @@
 #!/bin/sh
-# exact_prompts.sh [--emu] TIEOPS CPU MODEL CASE... -- exact mode's prompt
-# logits from the op runtime against the CPU engine's (docs/EXACT.md is the
-# contract: the same bytes), for each shape of prompt the runtime treats
-# apart: a one-token call, a few tokens (B < 8), a one-token tail after
-# other chunks, whole chunks.
+# exact_prompts.sh [--emu | --cosim] TIEOPS CPU MODEL CASE... -- exact
+# mode's prompt logits from the op runtime against the CPU engine's
+# (docs/EXACT.md is the contract: the same bytes), for each shape of prompt
+# the runtime treats apart: a one-token call, a few tokens (B < 8), a
+# one-token tail after other chunks, whole chunks.
 #   CASE   LEN[:CHUNK]: LEN made-up ids ((i * 7919 + 1013) mod 150000 + 300,
 #          i = 0 .. LEN-1), or FILE[:CHUNK]: the ids in FILE (decimal,
 #          comma-separated, as the CPU engine's PROMPT_TOKENS line);
@@ -17,12 +17,22 @@
 #          prompt's argmax, the LM head's first EMU_CTAS CTAs (default 64;
 #          no other launch may be cut), the first EMU_LOGITS logits compared
 #          (default 512)
+#   --cosim TIEOPS is the gfx11 tieops linked with emuamd.o
+#          (DRIVER_OBJ=build/gpu/g11run/emuamd.o scripts/gpu/ops_gfx11.sh):
+#          no GPU; its submits run on the wave32 emulator as they come
+#          (gpu/bm/kernels/gfx11/tests/hw/cosim.py), the LM head's first
+#          EMU_GROUPS workgroups (default 64), the first EMU_LOGITS logits
+#          compared (default 2048); TIE_MAX_SEQ default 64
 # A line per case (md5 of the logits compared, SAME or DIFF); exit 1 if any
 # case differs or fails. Needs python3 with numpy.
 set -u
 emu=0
-[ "${1:-}" = --emu ] && { emu=1; shift; }
-[ $# -ge 4 ] || { echo "usage: exact_prompts.sh [--emu] TIEOPS CPU MODEL CASE..." >&2; exit 2; }
+cosim=0
+case ${1:-} in
+--emu) emu=1; shift ;;
+--cosim) cosim=1; shift ;;
+esac
+[ $# -ge 4 ] || { echo "usage: exact_prompts.sh [--emu | --cosim] TIEOPS CPU MODEL CASE..." >&2; exit 2; }
 top=$(cd "$(dirname "$0")/../.." && pwd)
 abs() { case $1 in /*) echo "$1" ;; *) echo "$PWD/$1" ;; esac; }
 tie=$(abs "$1"); cpu=$(abs "$2"); model=$(abs "$3"); shift 3
@@ -52,6 +62,12 @@ for c in "$@"; do
 			--logits "$d/gpu.f32" > "$d/replay.log" 2>&1 ||
 			{ echo "exact_prompts: $c: replay failed"; tail -3 "$d/replay.log"; rc=1; continue; }
 		cmpn=${EMU_LOGITS:-512}
+	elif [ $cosim = 1 ]; then
+		( cd "$d" && TIE_MAX_SEQ=${TIE_MAX_SEQ:-64} TIE_CHUNK=$ch TIE_EXACT=${TIE_EXACT:-1} TIE_DUMP_LOGITS="$d/gpu.f32" \
+			python3 "$top/gpu/bm/kernels/gfx11/tests/hw/cosim.py" --max-groups "${EMU_GROUPS:-64}" -- \
+			"$tie" "$model" ids "$d/ids" 1 > tie.out 2> tie.err ) ||
+			{ echo "exact_prompts: $c: tieops on cosim.py failed"; tail -3 "$d/tie.err"; rc=1; continue; }
+		cmpn=${EMU_LOGITS:-2048}
 	else
 		TIE_CHUNK=$ch TIE_EXACT=${TIE_EXACT:-1} TIE_DUMP_LOGITS="$d/gpu.f32" \
 			"$tie" "$model" ids "$d/ids" 1 > "$d/tie.out" 2> "$d/tie.err" ||
@@ -59,18 +75,19 @@ for c in "$@"; do
 		cmpn=0
 	fi
 	python3 - "$d" "$cmpn" "$c: $len ids, chunks of $ch" <<'EOF' || rc=1
-import hashlib, re, sys
+import hashlib, os, re, sys
 import numpy as np
 d, n, what = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 c = np.fromfile(d + "/cpu.f32", np.uint32)
 g = np.fromfile(d + "/gpu.f32", np.uint32)
 if n:
-    log = open(d + "/replay.log").read()
-    cut = [int(x) for x in re.findall(r"^replay: launch (\d+) ", log, re.M)]
-    ran = re.search(r"^replay: (\d+) launches in", log, re.M)
-    if not ran or cut != [int(ran.group(1))]:
-        print("exact_prompts: %s: the replay cut %s, not the head alone (the last launch)" % (what, cut or "nothing"))
-        sys.exit(1)
+    if os.path.exists(d + "/replay.log"):
+        log = open(d + "/replay.log").read()
+        cut = [int(x) for x in re.findall(r"^replay: launch (\d+) ", log, re.M)]
+        ran = re.search(r"^replay: (\d+) launches in", log, re.M)
+        if not ran or cut != [int(ran.group(1))]:
+            print("exact_prompts: %s: the replay cut %s, not the head alone (the last launch)" % (what, cut or "nothing"))
+            sys.exit(1)
     if len(c) < n or len(g) < n or not g[:n].any():
         print("exact_prompts: %s: fewer than %d logits (cpu %d, gpu %d) or none written" % (what, n, len(c), len(g)))
         sys.exit(1)

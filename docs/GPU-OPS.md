@@ -344,6 +344,7 @@ How the kernels keep the contract (docs/EXACT.md), wave32:
     make test-gfx11-isa        # every form and kernel against llvm-mc, gfx1100 and gfx1101
     make test-gfx11-kernels    # each kernel on the emulator against tests/exact/ref
     make test-gfx11-programs   # tieops + blob build, cases through the runner and PM4, replayed
+    make test-gfx11-prompts    # a one-token exact prompt through tieops on cosim.py against the CPU engine
 
 `tests/emu.py` is a wave32 emulator of the forms the kernels use, with
 audits (a VMEM / LGKM result read before its `s_waitcnt`, LDS read before
@@ -379,12 +380,18 @@ arguments point at, and `tests/hw/fwd_ref.py MODEL IDS --dump DIR` the
 reference's steps, to find the first launch that leaves the contract (how
 the attention's query stride was found).
 
-A one-token prompt is a decode step in the runtime (`prog.asm`: "a
-one-token call: a decode step"), which reads a layer's Q6_K matrices as
-the file has them, while the CPU engines read a one-token prompt with their
-prompt rows: for such a prompt exact mode's logits differ from the CPU's on
-files with Q6_K projections (measured on `synth-g4-mix`; the runtime's
-choice, shared with sm86, not the pack's).
+A one-token prompt: in exact mode the runtime runs it as a B = 1 chunk
+graph where the pack says (`pack_tail_batch`; the gfx11 pack always does),
+so its matrix products read the Q8_0 prompt rows (`wsel`, `ops_many`; at
+B = 1 the GEMVs, `k_mv_q80`), as the CPU engines read a one-token prompt.
+Before that change (December 17, 2026; the runtime's, shared with sm86) a
+one-token call was a decode step, which reads a layer's Q6_K matrices as
+the file has them. On `synth-g4-mix`, one-token prompt 1313, `TIE_EXACT=1`,
+the head's first 2,048 logits on the emulated GPU: the arm64 CPU engine's
+`d4f8ab84` byte for byte; with the decode step (the gfx11 branch before
+the change), `2271d244`, all 2,048 different. `make test-gfx11-prompts`
+runs this case (`scripts/gpu/exact_prompts.sh --cosim`; GPU workflow, job
+`gfx11`).
 
 ### On the GPU
 

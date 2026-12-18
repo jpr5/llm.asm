@@ -6,3 +6,7 @@
 ; ============================================================================
 %include "kmath.inc"
 %include "k_quant.inc"
+%include "k_norm.inc"
+%include "k_mv_q80.inc"
+%include "k_mv_q4k.inc"
+%include "k_mv_q6k.inc"

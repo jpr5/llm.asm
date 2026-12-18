@@ -66,6 +66,172 @@ def quant():
     return cases
 
 
+# ---------------------------------------------------------------- norm
+@test
+def norm():
+    cases = []
+    for seed, (rows, K, q8e) in enumerate([(1, 128, 0), (3, 2560, 1), (2, 4096 + 32 * 3, 1), (1, 96, 1)]):
+        r = rng(100 + seed)
+        ldb = (rows + 31) & ~31
+        x = np.stack([act_values(r, K, 10.0 ** r.integers(-2, 3)) for _ in range(rows)])
+        if K >= 128:
+            x[:, 100] = 1e3
+        g = (r.standard_normal(K) * 0.5 + 1).astype(np.float32)
+        eps = np.float32(1e-6)
+        out = np.stack([ref.rmsnorm(x[i], g, eps) for i in range(rows)])
+        c = kcase.Case("norm_%dx%d%s" % (rows, K, "_q8e" if q8e else ""), "k_norm_kd", (rows, 1, 1), 256)
+        c.buf("out", nbytes=out.nbytes, expect=out).buf("in", x).buf("g", g)
+        if q8e:
+            q8 = np.zeros((rows, K), dtype=np.int8)
+            xs = np.zeros((K // 32, ldb), dtype=np.float32)
+            xsum = np.zeros((K // 32, ldb), dtype=np.float32)
+            for i in range(rows):
+                q8[i], xs[:, i], xsum[:, i] = ref.quant_q8(out[i])
+            c.buf("q8", nbytes=q8.nbytes, expect=q8).buf("xs", nbytes=xs.nbytes, expect=xs)
+            c.buf("xsum", nbytes=xsum.nbytes, expect=xsum)
+        else:
+            c.buf("q8", nbytes=16).buf("xs", nbytes=16).buf("xsum", nbytes=16)
+        for n in ("out", "in", "g", "q8", "xs", "xsum"):
+            c.arg("buf", n)
+        c.arg("u32", K).arg("f32", eps).arg("u32", K).arg("u32", K).arg("u32", ldb).arg("u32", q8e)
+        c.arg("u32", 0).arg("u32", K)
+        cases.append(c)
+    return cases
+
+
+# ---------------------------------------------------------------- GEMVs
+def f16_scales(r, n, lo=-12, hi=-4):
+    s = (2.0 ** r.uniform(lo, hi, n) * r.choice([-1, 1], n)).astype(np.float16)
+    if n >= 8:
+        s[1] = np.float16(0)
+        s[3] = np.float16(6e-8)                 # fp16 subnormal
+        s[5] = np.float16(-65504)
+    return s
+
+
+def q8_rows(r, M, K):
+    """the pack's Q8_0 rows (= the contract's): K int8, then K/32 fp16"""
+    codes = r.integers(-128, 128, (M, K)).astype(np.int8)
+    codes[0, :32] = -128
+    sc = np.stack([f16_scales(r, K // 32) for _ in range(M)])
+    return np.concatenate([codes.view(np.uint8), sc.view(np.uint8)], axis=1)
+
+
+def mv_case(name, kd, rows, dev, M, K, x, add, refwt, stride=None):
+    """a GEMV case: dev [M, row bytes] device rows, rows [M] the reference's"""
+    stride = stride or dev.shape[1]
+    q, xs, xsum = ref.quant_q8(x)
+    ldb = 32
+    XS = np.zeros((K // 32, ldb), dtype=np.float32)
+    XSUM = np.zeros((K // 32, ldb), dtype=np.float32)
+    XS[:, 0], XSUM[:, 0] = xs, xsum
+    y = np.array([ref.row_dot(refwt, rows[i], q, xs, xsum, K) for i in range(M)], dtype=np.float32)
+    old = np.linspace(-3, 3, M).astype(np.float32)
+    if add:
+        y = (old + y).astype(np.float32)
+    W = np.zeros((M, stride), dtype=np.uint8)
+    W[:, :dev.shape[1]] = dev
+    c = kcase.Case(name, kd, ((M + 31) // 32, 1, 1), 256)
+    c.buf("out", old if add else None, nbytes=4 * M, expect=y).buf("W", W).buf("q8", q).buf("xs", XS).buf("xsum", XSUM)
+    for n in ("out", "W", "q8", "xs", "xsum"):
+        c.arg("buf", n)
+    c.arg("u32", M).arg("u32", K).arg("u32", stride).arg("u32", add).arg("u32", ldb)
+    return c
+
+
+@test
+def mv_q80():
+    cases = []
+    for seed, (M, K, add) in enumerate([(40, 128, 0), (33, 2560, 1), (64, 4096 + 384, 0)]):
+        r = rng(200 + seed)
+        rows = q8_rows(r, M, K)
+        x = act_values(r, K)
+        cases.append(mv_case("mv_q80_%dx%d%s" % (M, K, "_add" if add else ""), "k_mv_q80_kd", rows, rows,
+                             M, K, x, add, ref.REF_Q8_0, stride=(rows.shape[1] + 255) & ~255))
+    return cases
+
+
+def q4k_blocks(r, M, K):
+    """GGUF Q4_K super-blocks [M, K/256, 144]"""
+    nsb = K // 256
+    b = r.integers(0, 256, (M, nsb, 144)).astype(np.uint8)
+    d = f16_scales(r, M * nsb, -14, -6).reshape(M, nsb)
+    dm = f16_scales(r, M * nsb, -14, -6).reshape(M, nsb)
+    b[:, :, 0:2] = d.view(np.uint8).reshape(M, nsb, 2)
+    b[:, :, 2:4] = dm.view(np.uint8).reshape(M, nsb, 2)
+    return b
+
+
+def q4k_dev(b):
+    """the pack's Q4_K rows: codes, then the 16-byte GGUF headers"""
+    M, nsb, _ = b.shape
+    return np.concatenate([b[:, :, 16:].reshape(M, nsb * 128), b[:, :, :16].reshape(M, nsb * 16)], axis=1)
+
+
+def q4k_ref(b):
+    """the reference's Q4_K rows (scripts/gguf_to_asmbin.py q4k_rows)"""
+    M, nsb, _ = b.shape
+    s12 = b[:, :, 4:16].astype(np.uint32)
+    sc = np.empty((M, nsb, 8), dtype=np.uint32)
+    mn = np.empty_like(sc)
+    sc[..., :4] = s12[..., 0:4] & 63
+    mn[..., :4] = s12[..., 4:8] & 63
+    sc[..., 4:] = (s12[..., 8:12] & 15) | ((s12[..., 0:4] >> 6) << 4)
+    mn[..., 4:] = (s12[..., 8:12] >> 4) | ((s12[..., 4:8] >> 6) << 4)
+    h = np.zeros((M, nsb, 16), dtype=np.uint8)
+    h[:, :, 0:4] = b[:, :, 0:4]
+    h[:, :, 4:12] = ((sc & 15) | ((mn & 15) << 4)).astype(np.uint8)
+    sh = np.arange(8, dtype=np.uint32) * 2
+    hb = (((sc >> 4) << sh) | ((mn >> 4) << (sh + 16))).sum(axis=-1).astype("<u4")
+    h[:, :, 12:16] = hb[..., None].view(np.uint8).reshape(M, nsb, 4)
+    return np.concatenate([b[:, :, 16:].reshape(M, nsb * 128), h.reshape(M, nsb * 16)], axis=1)
+
+
+@test
+def mv_q4k():
+    cases = []
+    for seed, (M, K, add) in enumerate([(8, 256, 0), (40, 2560, 1), (33, 4096 + 768, 0)]):
+        r = rng(300 + seed)
+        b = q4k_blocks(r, M, K)
+        x = act_values(r, K)
+        dev = q4k_dev(b)
+        cases.append(mv_case("mv_q4k_%dx%d%s" % (M, K, "_add" if add else ""), "k_mv_q4k_kd", q4k_ref(b), dev,
+                             M, K, x, add, ref.REF_Q4_K, stride=(dev.shape[1] + 255) & ~255))
+    return cases
+
+
+def q6k_blocks(r, M, K):
+    """GGUF Q6_K super-blocks [M, K/256, 210]: ql 128, qh 64, int8 sc 16, fp16 d"""
+    nsb = K // 256
+    b = r.integers(0, 256, (M, nsb, 210)).astype(np.uint8)
+    sc = b[:, :, 192:208].view(np.int8)
+    sc[0, 0, 0] = -128
+    sc[0, 0, 1] = 127
+    d = f16_scales(r, M * nsb, -14, -6).reshape(M, nsb)
+    b[:, :, 208:210] = d.view(np.uint8).reshape(M, nsb, 2)
+    return b
+
+
+def q6k_dev(b):
+    """the pack's Q6_K rows: the ql, qh, scale and d planes"""
+    M, nsb, _ = b.shape
+    return np.concatenate([b[:, :, 0:128].reshape(M, -1), b[:, :, 128:192].reshape(M, -1),
+                           b[:, :, 192:208].reshape(M, -1), b[:, :, 208:210].reshape(M, -1)], axis=1)
+
+
+@test
+def mv_q6k():
+    cases = []
+    for seed, (M, K, add) in enumerate([(8, 256, 0), (40, 2560, 1), (33, 4096 + 768, 0)]):
+        r = rng(400 + seed)
+        b = q6k_blocks(r, M, K)
+        x = act_values(r, K)
+        dev = q6k_dev(b)
+        cases.append(mv_case("mv_q6k_%dx%d%s" % (M, K, "_add" if add else ""), "k_mv_q6k_kd", b.reshape(M, -1), dev,
+                             M, K, x, add, ref.REF_Q6_K, stride=(dev.shape[1] + 255) & ~255))
+    return cases
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("-k", default="")

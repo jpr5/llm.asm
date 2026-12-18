@@ -9,8 +9,6 @@
 ;   ([K / 32][ldb] f32)  +32 u32 K  +36 u32 ldb  +40 u32 in row stride
 ;   (floats)  +44 u32 first row (rows of grid y start there)
 ; ============================================================================
-%include "kmath.inc"
-
 KD k_quant_kd, k_quant, 48, 0, 24, RSRC2_XY
     s_load_b512         s(4), s(0), 0           ; s4 in, s6 q8, s8 xs, s10 xsum, s12 K, s13 ldb, s14 stride, s15 row0
     v_lshrrev_b32       v(1), k(5), v(0)
@@ -33,35 +31,16 @@ KD k_quant_kd, k_quant, 48, 0, 24, RSRC2_XY
     SADD64              s(24), s(4), s(22)
     v_lshlrev_b32       v(2), k(2), v(1)
     global_load_b32     v(3), v(2), s(24)
-    s_waitcnt           WAIT_VM0
-    v_and_b32           v(4), lit(0x7fffffff), v(3)       ; |x|
-    XQMAX               v(5), v(4), v(6), s(26), s(28), s(29)
-    v_readlane_b32      s(32), v(5), k(0)       ; m
-    v_mov_b32           v(5), s(32)
-    v_mul_f32           v(6), lit(0x3C010204), v(5)       ; xs = fl(m fl(1/127))
-    v_mov_b32           v(7), lit(0x42fe0000)             ; 127
-    XDIV                v(8), v(7), v(5), v(9), v(10), v(11), v(12)
-    v_cmp_lt_f32_e64    VCC, k(0), v(5)         ; m > 0 (false for NaN)
-    v_cndmask_b32       v(8), k(0), v(8)        ; inv
-    v_mul_f32           v(9), v(3), v(8)        ; fl(x inv)
-    XCODE               v(10), v(9), s(30), s(31)
-    ; codes: q8[row K + 32 b + lane]
+    ; the block's addresses: codes q8 + row K + 32 b, xs / xsum + 4 (b ldb + row)
     s_mul_i32           s(22), s(3), s(12)
     s_add_u32           s(22), s(22), s(23)
-    SADD64              s(24), s(6), s(22)
-    global_store_b8     v(1), v(10), s(24)
-    ; xsum = fl(float(sum) xs), xs: [b ldb + row]
-    XISUM               v(11), v(10), v(12), s(28), s(29)
-    v_cvt_f32_i32       v(11), v(11)
-    v_mul_f32           v(11), v(11), v(6)
+    SADD64              s(34), s(6), s(22)
     s_mul_i32           s(22), s(20), s(13)
     s_add_u32           s(22), s(22), s(3)
     s_lshl_b32          s(22), s(22), k(2)
-    v_mov_b32           v(12), k(0)
-    v_cmpx_eq_u32       k(0), v(1)              ; lane 0
-    SADD64              s(24), s(8), s(22)
-    global_store_b32    v(12), v(6), s(24)
-    SADD64              s(24), s(10), s(22)
-    global_store_b32    v(12), v(11), s(24)
+    SADD64              s(36), s(8), s(22)
+    SADD64              s(38), s(10), s(22)
+    s_waitcnt           WAIT_VM0
+    XQBLOCK             v(3), v(1), s(34), s(36), s(38), v(4), v(5), v(6), v(7), v(8), v(9), v(10), v(11), v(12), v(13), s(26), s(28), s(29), s(30), s(31), s(32)
 .done:
     KEND

@@ -145,6 +145,34 @@
     v_cndmask_b32       %1, %3, %1
 %endmacro
 
+; XQBLOCK x, lane, sQ, sXS, sXSUM, v0..v9 (ten temporaries), sT, sLo, sHi,
+; sM127, s127, sM: a 32-block of x (lane l: value l) to FMT_Q8E: codes
+; stored at the pair sQ + lane, xs and xsum at sXS and sXSUM (lane 0).
+; docs/EXACT.md "Activations". Leaves EXEC as it found it (all lanes).
+%macro XQBLOCK 21
+    v_and_b32           %6, lit(0x7fffffff), %1             ; |x|
+    XQMAX               %7, %6, %8, %16, %17, %18
+    v_readlane_b32      %21, %7, k(0)                       ; m
+    v_mov_b32           %7, %21
+    v_mul_f32           %8, lit(0x3C010204), %7             ; xs = fl(m fl(1/127))
+    v_mov_b32           %9, lit(0x42fe0000)                 ; 127
+    XDIV                %10, %9, %7, %11, %12, %13, %14
+    v_cmp_lt_f32_e64    VCC, k(0), %7                       ; m > 0 (false for NaN)
+    v_cndmask_b32       %10, k(0), %10                      ; inv
+    v_mul_f32           %11, %1, %10                        ; fl(x inv)
+    XCODE               %12, %11, %19, %20
+    global_store_b8     %2, %12, %3
+    XISUM               %13, %12, %14, %17, %18
+    v_cvt_f32_i32       %13, %13
+    v_mul_f32           %13, %13, %8                        ; xsum
+    v_mov_b32           %14, k(0)
+    s_mov_b32           %16, EXEC
+    v_cmpx_eq_u32       k(0), %2                            ; lane 0
+    global_store_b32    %14, %8, %4
+    global_store_b32    %14, %13, %5
+    s_mov_b32           EXEC, %16
+%endmacro
+
 ; SADD64 dst, base, off: a 64-bit SGPR pair = a pair + a u32 (SCC: carry)
 %macro SADD64 3
     s_add_u32           %1, %2, %3

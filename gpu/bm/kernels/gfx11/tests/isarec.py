@@ -53,7 +53,7 @@ def assemble(src, defines=(), incdirs=()):
         wrap = os.path.join(tmp, "w.asm")
         out = os.path.join(tmp, "w.bin")
         with open(wrap, "w") as f:
-            f.write("bits 64\nsection .text\n__text_start:\n%%include \"isa.inc\"\n"
+            f.write("bits 64\nsection .text\n__text_start:\n%%include \"isa.inc\"\n%%include \"kmath.inc\"\n"
                     "%%include \"%s\"\n__text_end:\n"
                     "section .lst follows=.text align=16\n"
                     "    dq __text_end - __text_start, 0x5453494C31314647\n" % os.path.abspath(src))

@@ -11,7 +11,7 @@
 ; Codes become 4 (code - 32) as int8 ((code ^ 32) << 2), so a 16-weight
 ; dot product is 4 times the contract's; T_b = (sc0 D0 + sc1 D1) >> 2.
 ; Lane r < 4 runs chain r: its block, then lane r + 4's.
-;   grid (ceil(M / 32)), block 256
+;   grid (ceil(M / 32), tokens), block 256
 ;   kernarg as k_mv_q80; K a multiple of 256
 ; ============================================================================
 %macro MV6_LOAD 1
@@ -62,8 +62,24 @@
     v_fmac_f32          v(20), v(B + 10), v(B + 11)
 %endmacro
 
-KD k_mv_q6k_kd, k_mv_q6k, 64, 0, 104, RSRC2_X
-    s_load_b512         s(4), s(0), 0           ; s4 out, s6 W, s8 q8, s10 xs, s12 xsum, s14 M, s15 K, s16 stride, s17 add, s18 ldb
+%ifndef TOKEN_ROW_DEF
+%define TOKEN_ROW_DEF
+; TOKEN_ROW: grid y is the token b: its activations (q8 + b K, xs and
+; xsum + 4 b) and its output row (out + 4 b ldy)
+%macro TOKEN_ROW 0
+    s_mul_i32           s(31), s(3), s(15)
+    SADD64              s(8), s(8), s(31)
+    s_lshl_b32          s(31), s(3), k(2)
+    SADD64              s(10), s(10), s(31)
+    SADD64              s(12), s(12), s(31)
+    s_mul_i32           s(31), s(3), s(19)
+    s_lshl_b32          s(31), s(31), k(2)
+    SADD64              s(4), s(4), s(31)
+%endmacro
+%endif
+
+KD k_mv_q6k_kd, k_mv_q6k, 64, 0, 104, RSRC2_XY
+    s_load_b512         s(4), s(0), 0           ; s4 out, s6 W, s8 q8, s10 xs, s12 xsum, s14 M, s15 K, s16 stride, s17 add, s18 ldb, s19 ldy
     v_lshrrev_b32       v(1), k(3), v(0)
     v_and_b32           v(6), k(7), v(0)        ; i
     v_lshl_add_u32      v(1), s(2), k(5), v(1)  ; row
@@ -74,6 +90,7 @@ KD k_mv_q6k_kd, k_mv_q6k, 64, 0, 104, RSRC2_X
     v_lshlrev_b32       v(14), k(1), v(8)       ; qh shift: 2 (i % 4)
     v_mov_b32           v(20), k(0)
     s_waitcnt           WAIT_LGKM0
+    TOKEN_ROW
     v_cmpx_gt_u32       s(14), v(1)
     s_cbranch_execz     .done
     s_lshr_b32          s(19), s(15), k(1)      ; K / 2: qh

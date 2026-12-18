@@ -121,35 +121,43 @@ def q8_rows(r, M, K):
 
 
 def mv_case(name, kd, rows, dev, M, K, x, add, refwt, stride=None):
-    """a GEMV case: dev [M, row bytes] device rows, rows [M] the reference's"""
+    """a GEMV case: dev [M, row bytes] device rows, rows [M] the reference's;
+    x [K] (one token) or [B, K] (grid y: the tokens, output rows ldy apart)"""
     stride = stride or dev.shape[1]
-    q, xs, xsum = ref.quant_q8(x)
-    ldb = 32
+    X = np.atleast_2d(x)
+    B = X.shape[0]
+    ldb = (B + 31) & ~31
+    ldy = M if B == 1 else M + 5
+    Q = np.zeros((B, K), dtype=np.int8)
     XS = np.zeros((K // 32, ldb), dtype=np.float32)
     XSUM = np.zeros((K // 32, ldb), dtype=np.float32)
-    XS[:, 0], XSUM[:, 0] = xs, xsum
-    y = np.array([ref.row_dot(refwt, rows[i], q, xs, xsum, K) for i in range(M)], dtype=np.float32)
-    old = np.linspace(-3, 3, M).astype(np.float32)
-    if add:
-        y = (old + y).astype(np.float32)
+    old = np.zeros((B, ldy), dtype=np.float32)
+    old[:, :M] = np.linspace(-3, 3, M * B).reshape(B, M)
+    want = old.copy() if add else np.zeros_like(old)
+    for b in range(B):
+        q, xs, xsum = ref.quant_q8(X[b])
+        Q[b], XS[:, b], XSUM[:, b] = q, xs, xsum
+        y = np.array([ref.row_dot(refwt, rows[i], q, xs, xsum, K) for i in range(M)], dtype=np.float32)
+        want[b, :M] = (old[b, :M] + y).astype(np.float32) if add else y
     W = np.zeros((M, stride), dtype=np.uint8)
     W[:, :dev.shape[1]] = dev
-    c = kcase.Case(name, kd, ((M + 31) // 32, 1, 1), 256)
-    c.buf("out", old if add else None, nbytes=4 * M, expect=y).buf("W", W).buf("q8", q).buf("xs", XS).buf("xsum", XSUM)
+    c = kcase.Case(name, kd, ((M + 31) // 32, B, 1), 256)
+    c.buf("out", old if add else None, nbytes=old.nbytes, expect=want).buf("W", W).buf("q8", Q)
+    c.buf("xs", XS).buf("xsum", XSUM)
     for n in ("out", "W", "q8", "xs", "xsum"):
         c.arg("buf", n)
-    c.arg("u32", M).arg("u32", K).arg("u32", stride).arg("u32", add).arg("u32", ldb)
+    c.arg("u32", M).arg("u32", K).arg("u32", stride).arg("u32", add).arg("u32", ldb).arg("u32", ldy)
     return c
 
 
 @test
 def mv_q80():
     cases = []
-    for seed, (M, K, add) in enumerate([(40, 128, 0), (33, 2560, 1), (64, 4096 + 384, 0)]):
+    for seed, (M, K, add, B) in enumerate([(40, 128, 0, 1), (33, 2560, 1, 1), (64, 4096 + 384, 0, 1), (40, 512, 1, 3)]):
         r = rng(200 + seed)
         rows = q8_rows(r, M, K)
-        x = act_values(r, K)
-        cases.append(mv_case("mv_q80_%dx%d%s" % (M, K, "_add" if add else ""), "k_mv_q80_kd", rows, rows,
+        x = np.stack([act_values(r, K) for _ in range(B)])
+        cases.append(mv_case("mv_q80_%dx%dx%d%s" % (B, M, K, "_add" if add else ""), "k_mv_q80_kd", rows, rows,
                              M, K, x, add, ref.REF_Q8_0, stride=(rows.shape[1] + 255) & ~255))
     return cases
 
@@ -193,12 +201,12 @@ def q4k_ref(b):
 @test
 def mv_q4k():
     cases = []
-    for seed, (M, K, add) in enumerate([(8, 256, 0), (40, 2560, 1), (33, 4096 + 768, 0)]):
+    for seed, (M, K, add, B) in enumerate([(8, 256, 0, 1), (40, 2560, 1, 1), (33, 4096 + 768, 0, 1), (40, 512, 1, 3)]):
         r = rng(300 + seed)
         b = q4k_blocks(r, M, K)
-        x = act_values(r, K)
+        x = np.stack([act_values(r, K) for _ in range(B)])
         dev = q4k_dev(b)
-        cases.append(mv_case("mv_q4k_%dx%d%s" % (M, K, "_add" if add else ""), "k_mv_q4k_kd", q4k_ref(b), dev,
+        cases.append(mv_case("mv_q4k_%dx%dx%d%s" % (B, M, K, "_add" if add else ""), "k_mv_q4k_kd", q4k_ref(b), dev,
                              M, K, x, add, ref.REF_Q4_K, stride=(dev.shape[1] + 255) & ~255))
     return cases
 
@@ -225,12 +233,12 @@ def q6k_dev(b):
 @test
 def mv_q6k():
     cases = []
-    for seed, (M, K, add) in enumerate([(8, 256, 0), (40, 2560, 1), (33, 4096 + 768, 0)]):
+    for seed, (M, K, add, B) in enumerate([(8, 256, 0, 1), (40, 2560, 1, 1), (33, 4096 + 768, 0, 1), (40, 512, 1, 3)]):
         r = rng(400 + seed)
         b = q6k_blocks(r, M, K)
-        x = act_values(r, K)
+        x = np.stack([act_values(r, K) for _ in range(B)])
         dev = q6k_dev(b)
-        cases.append(mv_case("mv_q6k_%dx%d%s" % (M, K, "_add" if add else ""), "k_mv_q6k_kd", b.reshape(M, -1), dev,
+        cases.append(mv_case("mv_q6k_%dx%dx%d%s" % (B, M, K, "_add" if add else ""), "k_mv_q6k_kd", b.reshape(M, -1), dev,
                              M, K, x, add, ref.REF_Q6_K, stride=(dev.shape[1] + 255) & ~255))
     return cases
 
@@ -336,8 +344,18 @@ def embed():
         c = kcase.Case("embed_t%d" % wt, "k_embed_kd", (K // 256, len(ids), 1), 256)
         c.buf("W", W).buf("out", nbytes=want.nbytes, expect=want).buf("ids", ids)
         c.arg("buf", "W").arg("buf", "out").arg("buf", "ids").arg("u32", K).arg("u32", stride).arg("u32", wt)
-        c.arg("u32", 1).arg("u32", K)
+        c.arg("u32", 1).arg("u32", K).arg("u32", 0)
         cases.append(c)
+        if wt != 8:
+            # the load-time conversion: every row to its Q8_0 row (LAY_Q8ROWS)
+            qs = (K + K // 16 + 15) & ~15
+            want = np.zeros((V, qs), dtype=np.uint8)
+            want[:, :q8r.shape[1]] = q8r
+            c = kcase.Case("cv_t%d" % wt, "k_embed_kd", (K // 256, V, 1), 256)
+            c.buf("W", W).buf("out", nbytes=want.nbytes, expect=want).buf("ids", nbytes=16)
+            c.arg("buf", "W").arg("buf", "out").arg("buf", "ids").arg("u32", K).arg("u32", stride).arg("u32", wt)
+            c.arg("u32", 2).arg("u32", qs).arg("u32", 1)
+            cases.append(c)
     return cases
 
 

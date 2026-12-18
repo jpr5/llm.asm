@@ -12,13 +12,15 @@
 ;         127)), zeros when m = 0), then x = fl(float(q8) scale)
 ; A wave per 32-block, eight a workgroup.
 ;   grid (ceil(K / 256), rows), block 256
-;   kernarg +0 W  +8 out (f32 rows)  +16 ids (u32 [rows]) or the state
-;   block (its token at +0)  +24 u32 K  +28 u32 W row stride  +32 u32 type
-;   (8 Q8_0, 12 Q4_K, 14 Q6_K)  +36 u32 1: ids[row], 0: the state's token
-;   +40 u32 out row stride (floats)
+;   kernarg +0 W  +8 out  +16 ids (u32 [rows]) or the state block (its
+;   token at +0)  +24 u32 K  +28 u32 W row stride  +32 u32 type (8 Q8_0,
+;   12 Q4_K, 14 Q6_K)  +36 u32 the row: 1 ids[y], 0 the state's token, 2 y
+;   +40 u32 out row stride (floats; form 1: bytes)  +44 u32 out form: 0 f32
+;   rows, 1 the Q8_0 rows themselves (K int8, then K/32 fp16 scales: the
+;   load-time conversion to exact mode's prompt rows, LAY_Q8ROWS)
 ; ============================================================================
 KD k_embed_kd, k_embed, 48, 0, 32, RSRC2_XY
-    s_load_b512         s(4), s(0), 0           ; s4 W, s6 out, s8 ids, s10 K, s11 stride, s12 type, s13 mode, s14 out stride
+    s_load_b512         s(4), s(0), 0           ; s4 W, s6 out, s8 ids, s10 K, s11 stride, s12 type, s13 mode, s14 out stride, s15 form
     v_lshrrev_b32       v(1), k(5), v(0)
     v_readfirstlane_b32 s(20), v(1)
     v_and_b32           v(1), k(31), v(0)       ; lane
@@ -30,12 +32,16 @@ KD k_embed_kd, k_embed, 48, 0, 32, RSRC2_XY
     s_lshr_b32          s(21), s(10), k(5)
     s_cmp_ge_u32        s(20), s(21)
     s_cbranch_scc1      .done
+    s_mov_b32           s(23), s(3)             ; mode 2: the row is y
+    s_cmp_eq_u32        s(13), k(2)
+    s_cbranch_scc1      .row
     s_lshl_b32          s(22), s(3), k(2)
     s_cmp_eq_u32        s(13), k(0)
     s_cselect_b32       s(22), k(0), s(22)
     SADD64              s(24), s(8), s(22)
     s_load_b32          s(23), s(24), 0         ; the token
     s_waitcnt           WAIT_LGKM0
+.row:
     s_mul_i32           s(26), s(23), s(11)
     s_mul_hi_u32        s(27), s(23), s(11)
     s_add_u32           s(24), s(4), s(26)
@@ -122,6 +128,7 @@ KD k_embed_kd, k_embed, 48, 0, 32, RSRC2_XY
     XDIV                v(10), v(8), v(9), v(11), v(12), v(13), v(14)
     v_cvt_f16_f32       v(10), v(10)
     v_and_b32           v(10), lit(0xffff), v(10)
+    v_mov_b32           v(29), v(10)            ; its fp16 bits
     v_cvt_f32_f16       v(10), v(10)            ; scale
     v_mov_b32           v(15), F_ONE
     XDIV                v(16), v(15), v(10), v(11), v(12), v(13), v(14)
@@ -131,6 +138,7 @@ KD k_embed_kd, k_embed, 48, 0, 32, RSRC2_XY
     v_rndne_f32         v(17), v(17)
     v_cvt_i32_f32       v(17), v(17)
     v_med3_i32          v(17), v(17), s(44), s(45)
+    v_mov_b32           v(28), v(17)            ; the code
     v_cvt_f32_i32       v(17), v(17)
     v_mul_f32           v(20), v(17), v(10)
     s_branch            .store
@@ -221,13 +229,30 @@ KD k_embed_kd, k_embed, 48, 0, 32, RSRC2_XY
     XDIV                v(18), v(16), v(17), v(19), v(20), v(21), v(22)
     v_cvt_f16_f32       v(18), v(18)
     v_and_b32           v(18), lit(0xffff), v(18)
-    v_cvt_f32_f16       v(18), v(18)
     v_cmp_eq_u32        k(0), v(12)
     v_cndmask_b32_e64   v(18), v(18), k(0), VCC
     v_cndmask_b32_e64   v(15), v(15), k(0), VCC
+    v_mov_b32           v(29), v(18)
+    v_mov_b32           v(28), v(15)
+    v_cvt_f32_f16       v(18), v(18)
     v_cvt_f32_i32       v(15), v(15)
     v_mul_f32           v(20), v(15), v(18)
 .store:
+    s_cmp_eq_u32        s(15), k(1)
+    s_cbranch_scc0      .f32
+    ; the Q8_0 row: codes at out + y stride + 32 b, scales at + K + 2 b
+    s_mul_i32           s(26), s(3), s(14)
+    SADD64              s(28), s(6), s(26)
+    s_lshl_b32          s(26), s(20), k(5)
+    v_add_nc_u32        v(2), s(26), v(1)
+    global_store_b8     v(2), v(28), s(28)
+    s_lshl_b32          s(26), s(20), k(1)
+    s_add_u32           s(26), s(26), s(10)
+    v_mov_b32           v(2), s(26)
+    v_cmpx_eq_u32       k(0), v(1)
+    global_store_b16    v(2), v(29), s(28)
+    s_branch            .done
+.f32:
     s_mul_i32           s(26), s(3), s(14)
     s_lshl_b32          s(27), s(20), k(5)
     s_add_u32           s(26), s(26), s(27)

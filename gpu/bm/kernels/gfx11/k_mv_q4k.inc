@@ -14,9 +14,9 @@
 ; the low nibbles of sub-block 2 g, the high of 2 g + 1). Lanes 0, 1 run
 ; chains 0 and 1 (sub-blocks 0 then 4, 1 then 5), lanes 2, 3 chains 2
 ; and 3; the second sub-block of a chain comes from lane i + 4.
-;   grid (ceil(M / 32)), block 256
+;   grid (ceil(M / 32), tokens), block 256
 ;   kernarg as k_mv_q80 (+0 out  +8 W  +16 q8  +24 xs  +32 xsum  +40 M
-;   +44 K  +48 W row stride  +52 add  +56 ldb); K a multiple of 256
+;   +44 K  +48 W row stride  +52 add  +56 ldb  +60 ldy); K a multiple of 256
 ; ============================================================================
 
 ; MV4_LOAD u: one super-block's loads into v(40 + 24 u) ..
@@ -114,8 +114,24 @@
     v_fmac_f32          v(23), v(B + 2), v(B + 3)
 %endmacro
 
-KD k_mv_q4k_kd, k_mv_q4k, 64, 0, 96, RSRC2_X
-    s_load_b512         s(4), s(0), 0           ; s4 out, s6 W, s8 q8, s10 xs, s12 xsum, s14 M, s15 K, s16 stride, s17 add, s18 ldb
+%ifndef TOKEN_ROW_DEF
+%define TOKEN_ROW_DEF
+; TOKEN_ROW: grid y is the token b: its activations (q8 + b K, xs and
+; xsum + 4 b) and its output row (out + 4 b ldy)
+%macro TOKEN_ROW 0
+    s_mul_i32           s(31), s(3), s(15)
+    SADD64              s(8), s(8), s(31)
+    s_lshl_b32          s(31), s(3), k(2)
+    SADD64              s(10), s(10), s(31)
+    SADD64              s(12), s(12), s(31)
+    s_mul_i32           s(31), s(3), s(19)
+    s_lshl_b32          s(31), s(31), k(2)
+    SADD64              s(4), s(4), s(31)
+%endmacro
+%endif
+
+KD k_mv_q4k_kd, k_mv_q4k, 64, 0, 96, RSRC2_XY
+    s_load_b512         s(4), s(0), 0           ; s4 out, s6 W, s8 q8, s10 xs, s12 xsum, s14 M, s15 K, s16 stride, s17 add, s18 ldb, s19 ldy
     v_lshrrev_b32       v(1), k(3), v(0)
     v_and_b32           v(6), k(7), v(0)        ; i
     v_lshl_add_u32      v(1), s(2), k(5), v(1)  ; row
@@ -130,6 +146,7 @@ KD k_mv_q4k_kd, k_mv_q4k, 64, 0, 96, RSRC2_X
     v_mov_b32           v(23), k(0)
     s_mov_b32           s(30), lit(0xf0f0f0f0)  ; lanes 4..7 of a row
     s_waitcnt           WAIT_LGKM0
+    TOKEN_ROW
     v_cmpx_gt_u32       s(14), v(1)
     s_cbranch_execz     .done
     v_mul_lo_u32        v(2), v(1), s(16)

@@ -7,10 +7,10 @@
 ; Eight lanes a row, four rows a wave, 32 a workgroup; a step is 128
 ; weights of a row (lane i: bytes 16 i .. 16 i + 15, block i / 2), so
 ; lanes 0, 2, 4, 6 of a row hold the chains F0 .. F3. K a multiple of 128.
-;   grid (ceil(M / 32)), block 256
+;   grid (ceil(M / 32), tokens), block 256
 ;   kernarg +0 out (f32)  +8 W  +16 q8  +24 xs  +32 xsum (FMT_Q8E, one
 ;   token)  +40 u32 M  +44 u32 K  +48 u32 W row stride  +52 u32 add
-;   +56 u32 ldb
+;   +56 u32 ldb  +60 u32 ldy (out row stride, floats; grid y: the token)
 ; ============================================================================
 
 ; MV80_LOAD u (registers at 40 + 12 u): one step's codes, activations,
@@ -35,13 +35,30 @@
     v_fmac_f32          v(20), v(51 + 12 * %1), v(48 + 12 * %1)
 %endmacro
 
-KD k_mv_q80_kd, k_mv_q80, 64, 0, 96, RSRC2_X
-    s_load_b512         s(4), s(0), 0           ; s4 out, s6 W, s8 q8, s10 xs, s12 xsum, s14 M, s15 K, s16 stride, s17 add, s18 ldb
+%ifndef TOKEN_ROW_DEF
+%define TOKEN_ROW_DEF
+; TOKEN_ROW: grid y is the token b: its activations (q8 + b K, xs and
+; xsum + 4 b) and its output row (out + 4 b ldy)
+%macro TOKEN_ROW 0
+    s_mul_i32           s(31), s(3), s(15)
+    SADD64              s(8), s(8), s(31)
+    s_lshl_b32          s(31), s(3), k(2)
+    SADD64              s(10), s(10), s(31)
+    SADD64              s(12), s(12), s(31)
+    s_mul_i32           s(31), s(3), s(19)
+    s_lshl_b32          s(31), s(31), k(2)
+    SADD64              s(4), s(4), s(31)
+%endmacro
+%endif
+
+KD k_mv_q80_kd, k_mv_q80, 64, 0, 96, RSRC2_XY
+    s_load_b512         s(4), s(0), 0           ; s4 out, s6 W, s8 q8, s10 xs, s12 xsum, s14 M, s15 K, s16 stride, s17 add, s18 ldb, s19 ldy
     v_lshrrev_b32       v(1), k(3), v(0)        ; row of the workgroup (0..31)
     v_and_b32           v(6), k(7), v(0)        ; i
     v_lshl_add_u32      v(1), s(2), k(5), v(1)  ; row
     v_mov_b32           v(20), k(0)             ; F
     s_waitcnt           WAIT_LGKM0
+    TOKEN_ROW
     v_cmpx_gt_u32       s(14), v(1)             ; row < M
     s_cbranch_execz     .done
     ; offsets: codes row stride + 16 i, scales row stride + K + 2 (i / 2),

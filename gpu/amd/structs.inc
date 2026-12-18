@@ -77,6 +77,7 @@
 %define AQ_mqd_addr                                76
 %define AQ_wptr_addr                               84
 %define AQ_queue_type                             108
+%define AQ_gds_size                               116
 %define AQ_vm_context_cntl                        140
 %define AQ_flags                                  144
 %define AQ_api_status                             148

@@ -78,10 +78,13 @@ report:
     push rax
     mov edi,VO_WB
     call vva
-    mov eax,[rax+WB_KCQ_RPTR]
+    mov rcx,[av_q]
+    mov ecx,[rcx+R_WB]
+    mov eax,[rax+rcx]
     LOGX rax
     LOG ", wptr "
-    LOGX qword [ring_kcq+R_WPTR]
+    mov rcx,[av_q]
+    LOGX qword [rcx+R_WPTR]
     LOG ")"
     pop rax
     LOGNL
@@ -257,10 +260,23 @@ run_tests:
     mov eax,[rcx+T_B+4]
     LOGX rax
     LOGNL
+    ; GART: VMID 0's page table maps GPU VA 0x7FFF00000000 (64 x 4 KB) onto T_C2 in VRAM; vadd
+    ; writes c through that VA. Only inside full access: the TLB invalidate is a GC register.
+    cmp byte [g_hold],0
+    je .nogart
+    cmp byte [av_uq_on],0                           ; VMID 0's GART, not the process VMID's tables
+    jne .nogart
+    call gart_test
+    add r12d,eax
+.nogart:
     ; the compute queue's MQD as the CP left it, and the WB page, for comparison with amdgpu's
     lea rdi,[s_mqd_file]
     mov rsi,[av_vram]
     add rsi,VO_KCQ_MQD
+    cmp byte [av_uq_on],0
+    je .mqd
+    add rsi,VO_UQ_MQD - VO_KCQ_MQD
+.mqd:
     mov edx,MQD_SIZE
     call file_write
     lea rdi,[s_wb_file]
@@ -281,7 +297,68 @@ run_tests:
     pop rbx
     ret
 
+%define T_C2        (VO_DATA + 0x400000)
+%define GART_VA     0x7FFF00000000
+; gart_test -> eax = mismatches (vadd's c through VMID 0's page table)
+gart_test:
+    push rbx
+    mov rbx,[av_vram]
+    ; PTEs: VRAM physical address | VALID | EXECUTABLE | READABLE | WRITEABLE (amdgpu_vm.h), 4 KB pages
+    xor ecx,ecx
+.pt:
+    mov eax,ecx
+    shl eax,12
+    add eax,T_C2
+    or rax,0x71
+    mov [rbx+VO_GART+rcx*8],rax
+    inc ecx
+    cmp ecx,64
+    jb .pt
+    mov edi,T_C2
+    mov esi,T_N2 * 4
+    call vram_zero
+    call hdp_flush
+    mov edi,GC_GCVM_INVALIDATE_ENG17_REQ
+    mov esi,0x00f80001
+    call gc_w
+    mov edi,GC_GCVM_INVALIDATE_ENG17_ACK
+    call gc_r
+    mov rcx,GART_VA
+    mov [rbx+T_KARG+16],rcx                         ; c through the GART
+    call hdp_flush
+    mov edi,T_KD_VADD
+    mov esi,T_KARG
+    mov edx,T_N2 / 256
+    mov ecx,256
+    mov r8d,1
+    call kd_dispatch
+    test eax,eax
+    jnz .to
+    xor edx,edx
+    xor eax,eax
+.c:
+    lea r8d,[rdx*4+7]
+    cmp [rbx+T_C2+rdx*4],r8d
+    je .n
+    inc eax
+.n:
+    inc edx
+    cmp edx,T_N2
+    jb .c
+    lea rdi,[s_gart]
+    mov esi,T_N2
+    call report
+    jmp .out
+.to:
+    LOG "[FAIL] vadd through the GART did not finish"
+    LOGNL
+    mov eax,1
+.out:
+    pop rbx
+    ret
+
 section .rodata
+s_gart: db "GART (vadd's c through VMID 0's page table, VA 0x7FFF00000000 -> VRAM)", 0
 s_m1:   db "M1 hello (upstream, 1 x 256)", 0
 s_m2:   db "M2 hello (upstream, 256 x 256, VRAM)", 0
 s_copy: db "copy (upstream, GPU copy of M2's output)", 0

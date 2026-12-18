@@ -21,8 +21,10 @@ default rel
 %include "core.inc"
 %include "layout.inc"
 %include "psp.inc"
+%include "virt.inc"
 %include "gfx.inc"
 %include "dispatch.inc"
+%include "uq.inc"
 %include "tests.inc"
 
 section .text
@@ -290,6 +292,12 @@ cmd_run:
     LOG "run: framebuffer at MC "
     LOGX rax
     LOGNL
+    lea rdi,[s_late]
+    call argflag
+    mov [av_kcq_late],al
+    lea rdi,[s_noretire]
+    call argflag
+    mov [av_no_retire],al
     call psp_ring_init
     test eax,eax
     jnz .rel_fail
@@ -299,12 +307,26 @@ cmd_run:
     call gfx_bringup
     test eax,eax
     jnz .rel_fail
+    call pf2vf_read
+    call vf2pf_write
+    LOG "virt: VF2PF written at VRAM "
+    LOGX VO_VF2PF
+    LOGNL
     lea rdi,[s_hold]
     call argflag
     mov [g_hold],al
     test al,al
-    jnz .tests
+    jnz .uq
     call release_init
+    cmp byte [av_kcq_late],0
+    je .uq
+    call kcq_add
+.uq:
+    lea rdi,[s_uq]
+    call argflag
+    test eax,eax
+    jz .tests
+    call uq_use
 .tests:
     call run_tests
     mov [g_fails],eax
@@ -327,6 +349,10 @@ cmd_run:
     LOGX rax
     LOGNL
 .done:
+    LOG "run: VF2PF heartbeats written: "
+    mov eax,[av_vf2pf_count]
+    LOGD rax
+    LOGNL
     LOG "run: done, "
     mov eax,[g_fails]
     LOGD rax
@@ -372,6 +398,9 @@ s_probe:        db "probe", 0
 s_run:          db "run", 0
 s_hold:         db "hold", 0
 s_fini:         db "fini", 0
+s_late:         db "late", 0
+s_noretire:     db "noretire", 0
+s_uq:           db "uq", 0
 s_reset:        db "reset", 0
 s_crit_file:    db "crit-region.bin", 0
 align 4

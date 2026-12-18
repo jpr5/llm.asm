@@ -155,9 +155,16 @@ vfio_open:
 map_region:
     mov ecx,edi
     xor edi,edi
+    mov r10d,MAP_SHARED
+%ifdef AMDVF_BAR0_FIXED
+    test ecx,ecx                ; BAR0 at the CPU address equal to the VF's VRAM MC address
+    jnz .any
+    mov rdi,AMDVF_BAR0_FIXED
+    or r10d,0x100000            ; MAP_FIXED_NOREPLACE
+.any:
+%endif
     mov rsi,[g_rsize+rcx*8]
     mov edx,PROT_RW
-    mov r10d,MAP_SHARED
     mov r8,[g_dev]
     mov r9,[g_roff+rcx*8]
     mov eax,SYS_MMAP

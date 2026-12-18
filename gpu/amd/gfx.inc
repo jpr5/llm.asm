@@ -19,6 +19,7 @@
 %define PKT3_DISPATCH_DIRECT    0x15
 %define PKT3_WRITE_DATA         0x37
 %define PKT3_EVENT_WRITE        0x46
+%define PKT3_WAIT_REG_MEM       0x3C
 %define PKT3_RELEASE_MEM        0x49
 %define PKT3_ACQUIRE_MEM        0x58
 %define PKT3_SET_SH_REG         0x76
@@ -27,6 +28,7 @@
 %define WRITE_DATA_DST_MEM      (5 << 8)
 %define WR_CONFIRM              (1 << 20)
 %define CACHE_FLUSH_AND_INV_TS_EVENT 0x14
+%define CS_PARTIAL_FLUSH        0x07
 ; MES API (mes_v11_api_def.h)
 %define MES_API_TYPE_SCHEDULER  1
 %define MES_SCH_API_SET_HW_RSRC 0
@@ -664,6 +666,8 @@ wait_wb:
     je .ok
     mov edi,20
     call udelay
+    call vf2pf_heartbeat
+    call mbox_service
     call now_us
     sub rax,rbx
     cmp rax,r14
@@ -1035,6 +1039,7 @@ gfx_bringup:
     jnz .out
     call gfx_config_rs64
     call gfx_vm0
+    call uq_vmids
     call gfx_constants
     call gfx_doorbells
     call gfx_cp_enable
@@ -1075,6 +1080,8 @@ gfx_bringup:
     call mes_hw_init
     test eax,eax
     jnz .out
+    cmp byte [av_kcq_late],0
+    jne .out
     call kcq_add
 .out:
     add rsp,8
@@ -1171,6 +1178,10 @@ gfx_fini:
     call mbox_request
     test eax,eax
     jnz .out
+    cmp byte [av_uq_on],0
+    je .kcq
+    call uq_remove
+.kcq:
     call kcq_remove
     mov edi,3                                       ; the MES scheduler queue
     xor esi,esi
@@ -1221,6 +1232,7 @@ av_wait_us:     resq 1
 av_mes_ver:     resd 2
 av_mes_seq:     resd 1
 av_tmp_kind:    resd 1
+av_kcq_late:    resb 1                              ; map the compute queue after full access ends
 alignb 16
 g_frame:        resd 64
 section .text

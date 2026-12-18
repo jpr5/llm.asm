@@ -32,10 +32,43 @@ kd_dispatch:
     mov r14d,edx
     mov r15d,ecx
     mov [av_tmp_gy],r8d
-    lea rbx,[ring_kcq]
+    mov rbx,[av_q]                                  ; the queue: the compute queue, or the process queue
     mov rdi,r12
     call vva
     mov rbp,rax                                     ; the descriptor (CPU)
+    ; HDP flush from the queue (gfx_v11_0_ring_emit_hdp_flush): the CPU's
+    ; register flush reaches HDP only while this VF holds the GPU, so after
+    ; REL_GPU_INIT_ACCESS the CP itself writes GPU_HDP_FLUSH_REQ and waits for
+    ; its bit in GPU_HDP_FLUSH_DONE (CP2 << pipe for MEC 1), as amdgpu does
+    ; before every submission.
+    mov rdi,rbx
+    mov esi,PKT3(PKT3_WAIT_REG_MEM, 5)
+    call ring_put
+    mov rdi,rbx
+    mov esi,0x43                                    ; register space, write then wait, equal, ME
+    call ring_put
+    mov rdi,rbx
+    mov esi,NBIF_VF_GPU_HDP_FLUSH_REQ
+    call ring_put
+    mov rdi,rbx
+    mov esi,NBIF_VF_GPU_HDP_FLUSH_DONE
+    call ring_put
+    mov rdi,rbx
+    mov esi,[av_hdp_ref]
+    call ring_put
+    mov rdi,rbx
+    mov esi,[av_hdp_ref]
+    call ring_put
+    mov rdi,rbx
+    mov esi,0x20                                    ; poll interval
+    call ring_put
+    ; the launches before this one have finished (as AQL's barrier bit orders them)
+    mov rdi,rbx
+    mov esi,PKT3(PKT3_EVENT_WRITE, 0)
+    call ring_put
+    mov rdi,rbx
+    mov esi,CS_PARTIAL_FLUSH | (4 << 8)
+    call ring_put
     ; caches clean and invalid before the kernel reads what the CPU wrote (gfx_v11_0_emit_mem_sync)
     mov rdi,rbx
     mov esi,PKT3(PKT3_ACQUIRE_MEM, 6)
@@ -93,6 +126,7 @@ kd_dispatch:
     mov esi,[rbp+KD_RSRC1]
     call ring_put
     mov eax,[rbp+KD_GROUP_SEGMENT]
+    add eax,[av_dyn_lds]                            ; + dynamic LDS (kfd_dispatch's r8d)
     add eax,511
     shr eax,9
     shl eax,15
@@ -198,7 +232,8 @@ kd_dispatch:
     call ring_put
     mov edi,VO_WB
     call vmc
-    add rax,WB_KCQ_FENCE
+    mov ecx,[av_q_fence]
+    add rax,rcx
     mov [av_tmp_pgm],rax
     mov rdi,rbx
     mov esi,[av_tmp_pgm]
@@ -217,22 +252,33 @@ kd_dispatch:
     call ring_put
     mov rdi,rbx
     call ring_commit
-    mov edi,WB_KCQ_FENCE
+    xor eax,eax
+    cmp byte [av_no_wait],0                         ; kfd_dispatch: kfd_wait waits
+    jne .out
+    mov edi,[av_q_fence]
     mov esi,[av_kcq_seq]
     mov edx,5000
     call wait_wb
     test eax,eax
-    jz .out
+    jnz .late
+    call q_retire
+    xor eax,eax
+    jmp .out
+.late:
     LOG "dispatch: fence timeout (fence "
     mov edi,VO_WB
     call vva
-    mov ecx,[rax+WB_KCQ_FENCE]
+    mov edx,[av_q_fence]
+    mov ecx,[rax+rdx]
     LOGX rcx
     LOG ", rptr "
-    mov ecx,[rax+WB_KCQ_RPTR]
+    mov rdx,[av_q]
+    mov edx,[rdx+R_WB]
+    mov ecx,[rax+rdx]
     LOGX rcx
     LOG ", wptr "
-    LOGX qword [ring_kcq+R_WPTR]
+    mov rdx,[av_q]
+    LOGX qword [rdx+R_WPTR]
     LOG ")"
     LOGNL
     mov eax,-1
@@ -246,6 +292,32 @@ kd_dispatch:
     pop rbx
     ret
 
+; q_retire: the queue has run everything up to its write pointer (its fence
+; came back), so its MQD's read and write pointers move up to it. On the
+; shared VF the queue comes back after a world switch from the MQD as
+; ADD_QUEUE gave it, read pointer and all, and would run the whole ring again
+; from there; with the MQD kept at the last retired packet, only the work in
+; flight at the switch can run twice. (Experiment: av_no_retire turns it off.)
+q_retire:
+    cmp byte [av_no_retire],0
+    jne .r
+    mov edi,[av_q_mqd]
+    call vva
+    mov rdx,[av_q]
+    mov rcx,[rdx+R_WPTR]
+    mov [rax+MQD_cp_hqd_pq_wptr_lo],ecx
+    mov r8,rcx
+    shr r8,32
+    mov [rax+MQD_cp_hqd_pq_wptr_lo+4],r8d
+    mov r8,[rdx+R_BYTES]
+    shr r8,2
+    dec r8
+    and rcx,r8
+    mov [rax+MQD_cp_hqd_pq_rptr],ecx
+    call hdp_flush
+.r:
+    ret
+
 ; kernel_upload(rdi = VRAM offset (256-byte aligned), rsi = descriptor in RAM, edx = bytes)
 kernel_upload:
     push rdi
@@ -254,9 +326,18 @@ kernel_upload:
     pop rdi
     ret
 
+section .data
+align 8
+av_q:           dq ring_kcq
+av_q_fence:     dd WB_KCQ_FENCE
+av_hdp_ref:     dd 4                            ; CP2: MEC 1 pipe 0
+av_q_mqd:       dd VO_KCQ_MQD
+av_no_retire:   db 0
 section .bss
 alignb 8
 av_tmp_pgm:     resq 1
 av_tmp_gy:      resd 1
 av_kcq_seq:     resd 1
+av_dyn_lds:     resd 1
+av_no_wait:     resb 1
 section .text

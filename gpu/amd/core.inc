@@ -281,6 +281,31 @@ mbox_request:
     pop rbx
     ret
 
+; mbox_service: a message the host sent on its own (amdgpu's mailbox interrupt handler,
+; xgpu_nv_mailbox_rcv_irq: QUERY_ALIVE, FLR notifications, ...) is logged and acknowledged.
+; Polled from the driver's wait loops; there are no interrupts.
+mbox_service:
+    push rbx
+    mov rbx,[av_mmio]
+    mov eax,[rbx+NBIF_VF_MAILBOX_MSGBUF_RCV_DW0*4]
+    test eax,eax
+    jz .out
+    cmp eax,[av_mb_seen]
+    je .out
+    mov [av_mb_seen],eax
+    inc dword [av_mb_msgs]
+    LOG "mailbox: the host sent "
+    LOGD rax
+    LOG " ("
+    mov eax,[rbx+NBIF_VF_MAILBOX_MSGBUF_RCV_DW1*4]
+    LOGX rax
+    LOG "), acknowledged"
+    LOGNL
+    mov byte [rbx+MBOX_RCV_BYTE],2
+.out:
+    pop rbx
+    ret
+
 ; ---- GC registers through the RLC -------------------------------------------
 ; rlcg(edi = GC dword index, esi = value, edx = RLCG_GC_WRITE | RLCG_GC_READ) -> eax = SCRATCH_REG0
 ; afterwards (the value read, for a read). GRBM_GFX_CNTL and GRBM_GFX_INDEX are not
@@ -494,6 +519,8 @@ av_vram_bytes:  resq 1
 av_disc:        resq 1
 av_mb_t0:       resq 1
 av_mb_rcv:      resd 4
+av_mb_seen:     resd 1
+av_mb_msgs:     resd 1
 av_rlcg_errs:   resd 1
 av_rlcg_last_err: resd 1
 av_grbm_cntl:   resd 1

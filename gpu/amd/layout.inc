@@ -43,6 +43,19 @@
 %define KCQ_RING_BYTES  0x10000
 %define VO_KCQ_MQD      (VO_KCQ + 0x10000)
 %define VO_KCQ_EOP      (VO_KCQ + 0x11000)
+; a process queue scheduled by MES (its own VMID): page tables, MES process and gang contexts,
+; the queue's ring, MQD and EOP
+%define VO_PT           (VO_BASE + 0x380000)    ; PDB2, PDB1, PDB0 x 5: 7 pages
+%define VO_PROC_CTX     (VO_BASE + 0x390000)
+%define VO_GANG_CTX     (VO_BASE + 0x391000)
+%define VO_UQ_RING      (VO_BASE + 0x3A0000)
+%define UQ_RING_BYTES   0x10000
+%define VO_UQ_MQD       (VO_BASE + 0x3B0000)
+%define VO_UQ_EOP       (VO_BASE + 0x3B1000)
+%define WB_UQ_RPTR      0x70
+%define WB_UQ_WPTR      0x78
+%define WB_UQ_FENCE     0x80
+%define DB_UQ_DW        0x20                    ; doorbell dword offset, inside the MEC range
 ; kernels and their data
 %define VO_CODE         (VO_BASE + 0x400000)
 %define VO_DATA         (VO_BASE + 0x800000)

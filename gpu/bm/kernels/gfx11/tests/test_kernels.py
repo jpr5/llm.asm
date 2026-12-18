@@ -617,6 +617,119 @@ def swiglu():
     return out
 
 
+# ---------------------------------------------------------------- fast element steps
+XS127 = np.frombuffer((0x3C010204).to_bytes(4, "little"), np.float32)[0]    # fl(1/127)
+
+
+def fq8(y):
+    """k_elt_f's FQ8 with an exact reciprocal (v_rcp_f32 is within an ulp,
+    so a code may be one off where x inv is near a half)"""
+    b = y.astype(np.float32).reshape(-1, 32)
+    m = np.abs(b).max(axis=1).astype(np.float32)
+    with np.errstate(all="ignore"):
+        inv = np.where(m > 0, np.float32(127) * (np.float32(1) / m), np.float32(0)).astype(np.float32)
+    c = np.clip(np.rint((b * inv[:, None]).astype(np.float32)), -127, 127).astype(np.int8)
+    xs = (m * XS127).astype(np.float32)
+    xsum = (c.astype(np.int32).sum(axis=1).astype(np.float32) * xs).astype(np.float32)
+    return c.ravel(), xs, xsum
+
+
+def elt_values(r, n, scale):
+    """activations for the fast forms: a zero block and a negative zero,
+    no denormals or values near the float range (llama.cpp's forms do
+    not keep the contract's edges)"""
+    x = (r.standard_normal(n) * scale).astype(np.float32)
+    if n >= 128:
+        x[32:64] = 0
+        x[96] = np.float32(-0.0)
+    return x
+
+
+def q8e_bufs(c, rows, K, ldb, outs):
+    """the FMT_Q8E buffers of a fast case: codes within one, xs and xsum
+    within tolerances"""
+    q8 = np.zeros((rows, K), dtype=np.int8)
+    xs = np.zeros((K // 32, ldb), dtype=np.float32)
+    xsum = np.zeros((K // 32, ldb), dtype=np.float32)
+    for i in range(rows):
+        q8[i], xs[:, i], xsum[:, i] = fq8(outs[i])
+    c.buf("q8", nbytes=q8.nbytes, expect=q8, tol=1, tdt="i8")
+    c.buf("xs", nbytes=xs.nbytes, expect=xs, tol=1e-5)
+    c.buf("xsum", nbytes=xsum.nbytes, expect=xsum, tol=2e-2)
+
+
+@test
+def quantf():
+    cases = []
+    for seed, (rows, K) in enumerate([(1, 256), (3, 320), (2, 4096 + 96)]):
+        r = rng(1800 + seed)
+        ldb = (rows + 31) & ~31
+        x = np.stack([elt_values(r, K, 10.0 ** r.integers(-3, 4)) for _ in range(rows)])
+        c = kcase.Case("quantf_%dx%d" % (rows, K), "k_quantf_kd", ((K + 1023) // 1024, rows, 1), 256)
+        c.buf("in", x)
+        q8e_bufs(c, rows, K, ldb, x)
+        c.arg("buf", "in").arg("buf", "q8").arg("buf", "xs").arg("buf", "xsum")
+        c.arg("u32", K).arg("u32", ldb).arg("u32", K).arg("u32", 0)
+        cases.append(c)
+    return cases
+
+
+@test
+def normf():
+    cases = []
+    for seed, (rows, K, q8e) in enumerate([(1, 128, 0), (3, 2560, 1), (2, 4096 + 32 * 3, 1), (1, 96, 1),
+                                           (1, 8192, 1)]):
+        r = rng(1900 + seed)
+        ldb = (rows + 31) & ~31
+        x = np.stack([elt_values(r, K, 10.0 ** r.integers(-2, 3)) for _ in range(rows)])
+        g = (r.standard_normal(K) * 0.5 + 1).astype(np.float32)
+        eps = np.float32(1e-6)
+        x64 = x.astype(np.float64)
+        out = (x64 / np.sqrt((x64 * x64).mean(axis=1, keepdims=True) + float(eps)) * g).astype(np.float32)
+        c = kcase.Case("normf_%dx%d%s" % (rows, K, "_q8e" if q8e else ""), "k_normf_kd", (rows, 1, 1), 256, 32)
+        c.buf("out", nbytes=out.nbytes, expect=out, tol=1e-5).buf("in", x).buf("g", g)
+        if q8e:
+            q8e_bufs(c, rows, K, ldb, out)
+        else:
+            c.buf("q8", nbytes=16).buf("xs", nbytes=16).buf("xsum", nbytes=16)
+        for n in ("out", "in", "g", "q8", "xs", "xsum"):
+            c.arg("buf", n)
+        c.arg("u32", K).arg("f32", eps).arg("u32", K).arg("u32", K).arg("u32", ldb).arg("u32", q8e)
+        c.arg("u32", 0).arg("u32", K)
+        cases.append(c)
+    return cases
+
+
+@test
+def swigluf():
+    cases = []
+    for seed, (rows, M, flags) in enumerate([(1, 256, 1), (3, 9728, 3), (2, 96, 2)]):
+        r = rng(2000 + seed)
+        ldb = (rows + 31) & ~31
+        g = np.stack([elt_values(r, M, 4.0) for _ in range(rows)])
+        g[:, 7] = 100.0
+        g[:, 8] = -100.0
+        u = np.stack([elt_values(r, M, 2.0) for _ in range(rows)])
+        gu = np.concatenate([g, u], axis=1).astype(np.float32)
+        g64 = g.astype(np.float64)
+        out = (g64 / (1 + np.exp(-g64)) * u).astype(np.float32)
+        want = gu.copy()
+        if flags & 1:
+            want[:, :M] = out
+        c = kcase.Case("swigluf_%dx%d_f%d" % (rows, M, flags), "k_swigluf_kd", ((M + 1023) // 1024, rows, 1), 256)
+        c.buf("gu", gu, expect=want, tol=1e-5)
+        if flags & 2:
+            q8e_bufs(c, rows, M, ldb, out)
+        else:
+            c.buf("q8", nbytes=rows * M).buf("xs", nbytes=M // 32 * ldb * 4).buf("xsum", nbytes=M // 32 * ldb * 4)
+        ln = c.launches[0]
+        ln.args = [("buf", "gu"), ("bufoff", ("gu", 4 * M)), ("buf", "gu"), ("buf", "q8"), ("buf", "xs"),
+                   ("buf", "xsum"), ("u32", M), ("u32", 2 * M), ("u32", 2 * M), ("u32", ldb), ("u32", flags),
+                   ("u32", 0), ("u32", M)]
+        cases.append(c)
+    return cases
+
+
 # ---------------------------------------------------------------- argmax
 @test
 def argmax():

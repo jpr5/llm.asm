@@ -81,6 +81,13 @@ GROW OP_LAST_ROW, WT_NONE, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, p_dump, 0, k_co
 GROW OP_EMBED,  WT_Q8_0, LP, ANY, Q3, 0, FMT_F32, PC_ANY, p_k32, 0, k_embed_kd, 0, 0, 256, 1, a_embed, 0, 0, 0
 GROW OP_EMBED,  WT_Q4_K, LP, ANY, Q3, 0, FMT_F32, PC_ANY, p_k256, 0, k_embed_kd, 0, 0, 256, 1, a_embed, 0, 0, 0
 GROW OP_EMBED,  WT_Q6_K, LP, ANY, Q3, 0, FMT_F32, PC_ANY, p_k256, 0, k_embed_kd, 0, 0, 256, 1, a_embed, 0, 0, 0
+; fast mode's element steps (k_elt_f.inc: llama.cpp's forms, four values a
+; lane, the hardware's rcp, rsq and exp; not exact mode's steps)
+FROW OP_NORM,   WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32, PC_ANY, p_normf, 0, k_normf_kd, 0, 32, 256, 1, a_norm, 0, 0, 0
+FROW OP_NORM,   WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_normf, 0, k_normf_kd, 0, 32, 256, 1, a_norm_q, 0, 0, 0
+FROW OP_QUANT,  WT_NONE, LA, ANY, Q3, FMT_F32, FMT_Q8E, PC_ANY, p_k32, 0, k_quantf_kd, 0, 0, 256, 1, a_quantf, 0, 0, 0
+FROW OP_SWIGLU, WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32, PC_ANY, p_glu, 0, k_swigluf_kd, 0, 0, 256, 1, a_swigluf, 0, 0, 0
+FROW OP_SWIGLU, WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_glu, 0, k_swigluf_kd, 0, 0, 256, 1, a_swigluf_q, 0, 0, 0
 ; the norm, and with its reader's FMT_Q8E in the same launch
 GROW OP_NORM,   WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32, PC_ANY, p_norm, 0, k_norm_kd, 0, 0, 256, 1, a_norm, 0, 0, 0
 GROW OP_NORM,   WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_norm, 0, k_norm_kd, 0, 0, 256, 1, a_norm_q, 0, 0, 0
@@ -568,6 +575,27 @@ swiglu_common:
     GRID eax,r8d,1
     ret
 
+; fast mode's element steps (k_elt_f.inc): the exact kernels' arguments,
+; 1,024 values a workgroup
+a_swigluf:
+    call a_swiglu
+    jmp elt_grid_m
+a_swigluf_q:
+    call a_swiglu_q
+elt_grid_m:
+    mov eax,[rsi+OPA_M]
+    add eax,1023
+    shr eax,10
+    mov dword [rcx+LR_GX],eax
+    ret
+a_quantf:
+    call a_quant
+    mov eax,[rsi+OPA_K]
+    add eax,1023
+    shr eax,10
+    mov dword [rcx+LR_GX],eax
+    ret
+
 ; two launches: the waves' maxima, then the index to the state's out_tok
 a_argmax:
     push rbx
@@ -662,6 +690,13 @@ p_norm:
     jnz .r
     test dword [rdi+NRA_FLAGS],NRF_LAST
     setz al
+.r: ret
+; k_normf: p_norm's rows, a row in one workgroup's registers (K <= 8,192)
+p_normf:
+    xor eax,eax
+    cmp dword [rdi+OPA_K],1024 * 8
+    ja .r
+    jmp p_norm
 .r: ret
 p_mv256:
     xor eax,eax

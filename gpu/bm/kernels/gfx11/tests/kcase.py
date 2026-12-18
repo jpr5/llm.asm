@@ -52,13 +52,14 @@ def image():
 
 
 class Buf:
-    def __init__(self, name, data=None, nbytes=None, expect=None, fill=0, tol=None):
+    def __init__(self, name, data=None, nbytes=None, expect=None, fill=0, tol=None, tdt="f32"):
         self.name = name
         self.data = None if data is None else np.ascontiguousarray(data).view(np.uint8).ravel().copy()
         self.nbytes = int(nbytes if nbytes is not None else len(self.data))
         self.expect = None if expect is None else np.ascontiguousarray(expect).view(np.uint8).ravel().copy()
         self.fill = fill
         self.tol = tol      # f32 elements within tol of the largest |expected| (fast kernels), not bytes
+        self.tdt = tdt      # "i8": int8 elements within tol (codes) instead
 
 
 class Launch:
@@ -80,8 +81,8 @@ class Case:
         self.launches.append(Launch(kd, grid, block, lds))
         return self
 
-    def buf(self, name, data=None, nbytes=None, expect=None, fill=0, tol=None):
-        self.bufs.append(Buf(name, data, nbytes, expect, fill, tol))
+    def buf(self, name, data=None, nbytes=None, expect=None, fill=0, tol=None, tdt="f32"):
+        self.bufs.append(Buf(name, data, nbytes, expect, fill, tol, tdt))
         if tol is not None:
             self.hw = False
         return self
@@ -135,6 +136,13 @@ class Case:
             if b.expect is None:
                 continue
             got = out[b.name]
+            if b.tol is not None and b.tdt == "i8":
+                d = np.abs(got.view(np.int8).astype(np.int32) - b.expect.view(np.int8).astype(np.int32))
+                if not (d <= b.tol).all():
+                    i = int(np.argmax(d))
+                    bad.append("%s: code %d: got %d, want %d (%d codes off by more than %d)" % (
+                        b.name, i, got.view(np.int8)[i], b.expect.view(np.int8)[i], int((d > b.tol).sum()), b.tol))
+                continue
             if b.tol is not None:
                 g, w = got.view(np.float32).astype(np.float64), b.expect.view(np.float32).astype(np.float64)
                 lim = b.tol * max(np.abs(w).max(), 1e-30)

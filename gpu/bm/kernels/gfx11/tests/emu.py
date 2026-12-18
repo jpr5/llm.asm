@@ -1478,6 +1478,43 @@ class Emu:
     def i_ds_add_f32(self, wv, r):
         self.ds_store(wv, r, 1, op="addf")
 
+    def ds_offs(self, r):
+        o0 = [x.value for x in r.items if x.kind == 10]
+        o1 = [x.value for x in r.items if x.kind == 11]
+        return 4 * (o0[0] if o0 else 0), 4 * (o1[0] if o1 else 0)
+
+    def i_ds_store_2addr_b32(self, wv, r):
+        addr, d0, d1 = r.items[0], r.items[1], r.items[2]
+        o0, o1 = self.ds_offs(r)
+        m = self.lanes(wv)
+        for off, d in ((o0, d0), (o1, d1)):
+            a = self.lds_addr(wv, addr, off)
+            self.lds_check(a, 4, m)
+            self.lds_mark(wv, a, 4, m, True)
+            val = self.src(wv, d, 1)
+            for ln in np.nonzero(m)[0]:
+                o = int(a[ln])
+                self.lds[o:o + 4] = np.frombuffer(int(val[ln]).to_bytes(4, "little"), dtype=np.uint8)
+
+    def i_ds_load_2addr_b32(self, wv, r):
+        dst, addr = r.items[0], r.items[1]
+        o0, o1 = self.ds_offs(r)
+        m = self.lanes(wv)
+        g0 = dst.value - 256
+        writes = []
+        for i, off in enumerate((o0, o1)):
+            a = self.lds_addr(wv, addr, off)
+            self.lds_check(a, 4, m)
+            self.lds_mark(wv, a, 4, m, False)
+            val = wv.v[g0 + i].copy()
+            for ln in np.nonzero(m)[0]:
+                o = int(a[ln])
+                val[ln] = int(self.lds[o:o + 4].view(np.uint32)[0])
+            self.pend(wv, g0 + i)
+            writes.append(("v", g0 + i, val))
+        wv.lgkm_q.append((wv.seq, "lds", writes))
+        wv.seq += 1
+
     def i_ds_bpermute_b32(self, wv, r):
         a = self.src(wv, r.items[1], 1).astype(np.int64)
         x = self.src(wv, r.items[2], 1)

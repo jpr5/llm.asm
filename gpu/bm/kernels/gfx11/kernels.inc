@@ -14,3 +14,5 @@
 %include "k_argmax.inc"
 %include "k_copy.inc"
 %include "k_embed.inc"
+%include "k_rope.inc"
+%include "k_attn.inc"

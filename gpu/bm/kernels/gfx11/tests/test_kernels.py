@@ -341,6 +341,109 @@ def embed():
     return cases
 
 
+# ---------------------------------------------------------------- rope_kv
+HD = 128
+
+
+def state_block(start):
+    st = np.zeros(16, dtype=np.uint32)
+    st[1] = start
+    return st
+
+
+@test
+def rope():
+    cases = []
+    for seed, (rows, nh, nkv, start, flags) in enumerate([(1, 4, 2, 7, 1), (3, 4, 2, 510, 3), (2, 2, 1, 0, 0)]):
+        r = rng(900 + seed)
+        maxseq = 1024
+        qkvd = (nh + 2 * nkv) * HD
+        qkv = (r.standard_normal((rows, qkvd)) * 2).astype(np.float32)
+        qn = (r.standard_normal(HD) * 0.3 + 1).astype(np.float32)
+        kn = (r.standard_normal(HD) * 0.3 + 1).astype(np.float32)
+        eps = np.float32(1e-6)
+        inv = ref.rope_freqs(HD, 1000000.0)
+        cos = np.zeros((maxseq, HD // 2), dtype=np.float32)
+        sin = np.zeros((maxseq, HD // 2), dtype=np.float32)
+        for p in range(maxseq):
+            cos[p], sin[p] = ref.rope_cs(inv, p)
+        f16 = bool(flags & 2)
+        esz = 2 if f16 else 4
+        kc = np.zeros((nkv, maxseq, HD), dtype=np.float16 if f16 else np.float32)
+        vc = np.zeros_like(kc)
+        qout = np.zeros((rows, nh * HD), dtype=np.float32)
+        for b in range(rows):
+            pos = start + b
+            for h in range(nh + 2 * nkv):
+                x = qkv[b, h * HD:(h + 1) * HD]
+                if h < nh + nkv:
+                    if flags & 1:
+                        x = ref.rmsnorm(x, qn if h < nh else kn, eps)
+                    x = ref.rope_apply(x, cos[pos], sin[pos], 1, HD)
+                if h < nh:
+                    qout[b, h * HD:(h + 1) * HD] = x
+                elif h < nh + nkv:
+                    kc[h - nh, pos] = x
+                else:
+                    vc[h - nh - nkv, pos] = x
+        c = kcase.Case("rope_%dx%d_%d_f%d" % (rows, nh, start, flags), "k_rope_kd", (nh + 2 * nkv, rows, 1), 32)
+        c.buf("qkv", qkv).buf("out", nbytes=qout.nbytes, expect=qout).buf("qn", qn).buf("kn", kn)
+        c.buf("kc", nbytes=kc.nbytes, expect=kc).buf("vc", nbytes=vc.nbytes, expect=vc)
+        c.buf("cos", cos).buf("sin", sin).buf("state", state_block(start))
+        for n in ("qkv", "out", "qn", "kn", "kc", "vc", "cos", "sin", "state"):
+            c.arg("buf", n)
+        c.arg("u32", nh).arg("u32", nkv).arg("u32", maxseq * HD * esz).arg("f32", eps).arg("u32", flags)
+        c.arg("u32", qkvd).arg("u32", nh * HD)
+        cases.append(c)
+    return cases
+
+
+# ---------------------------------------------------------------- attention
+def attn_case(name, r, rows, nh, nkv, start, f16, split=False, Z=4):
+    maxseq = 2048
+    esz = 2 if f16 else 4
+    npos = start + rows
+    dt = np.float16 if f16 else np.float32
+    kc = np.zeros((nkv, maxseq, HD), dtype=dt)
+    vc = np.zeros((nkv, maxseq, HD), dtype=dt)
+    kc[:, :npos] = (r.standard_normal((nkv, npos, HD)) * 0.7).astype(dt)
+    vc[:, :npos] = (r.standard_normal((nkv, npos, HD)) * 1.5).astype(dt)
+    qstride = (nh + 2 * nkv) * HD
+    q = (r.standard_normal((rows, qstride)) * 0.7).astype(np.float32)
+    out = np.zeros((rows, nh * HD), dtype=np.float32)
+    grp = nh // nkv
+    for b in range(rows):
+        n = start + b + 1
+        for h in range(nh):
+            kvh = h // grp
+            out[b, h * HD:(h + 1) * HD] = ref.attend_head(q[b, h * HD:(h + 1) * HD], kc[kvh, :n].astype(np.float32),
+                                                         vc[kvh, :n].astype(np.float32), HD)
+    scale = ref.att_scale(HD)
+    flags = (2 if f16 else 0) | (0x100 if split else 0)
+    grid = (nh, 1, Z) if split else (nh, rows, 1)
+    c = kcase.Case(name, "k_attn_kd", grid, 128, 6144)
+    c.buf("q", q).buf("out", nbytes=out.nbytes, expect=out).buf("kc", kc).buf("vc", vc)
+    c.buf("state", state_block(start)).buf("part", nbytes=nh * Z * (HD + 2) * 4)
+    for n in ("q", "out", "kc", "vc", "state", "part"):
+        c.arg("buf", n)
+    c.arg("u32", nh).arg("u32", nkv).arg("u32", maxseq * HD * esz).arg("f32", scale).arg("u32", flags)
+    c.arg("u32", qstride).arg("u32", nh * HD).arg("u32", Z)
+    if split:
+        c.launch("k_attn_merge_kd", (nh, 1, 1), 128)
+        c.arg("buf", "part").arg("buf", "out").arg("buf", "state").arg("u32", nh).arg("u32", Z)
+    return c
+
+
+@test
+def attn():
+    r = rng(1000)
+    return [attn_case("attn_1x300_f32", r, 1, 2, 1, 299, False),
+            attn_case("attn_3x510_f32", r, 3, 2, 1, 509, False),
+            attn_case("attn_1x1100_f16", r, 1, 4, 2, 1099, True),
+            attn_case("attn_split_1x1300_f16", r, 1, 2, 1, 1299, True, split=True),
+            attn_case("attn_split_1x40_f32", r, 1, 2, 1, 39, False, split=True)]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("-k", default="")

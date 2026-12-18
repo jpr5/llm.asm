@@ -803,6 +803,83 @@ open VMID 0 caching question). Launch costs are at most about 0.7 ms of
 the step (2.8 us the smallest launch). Qwen3-4B is at 99% of the bar
 with exact mode's GEMVs.
 
+### The prompt against llama.cpp's, instruction by instruction
+
+Session 18 left the 512-token prompts at 2,887, 3,037 and 1,647 tok/s
+(Qwen3-4B Q4_K_M, Q8_0, Qwen3-8B Q4_K_M) against llama.cpp's 3,252,
+3,326 and 1,763: Qwen3-4B Q4_K_M's 177 ms against 157. Its chunk
+(`TIE_PROF`, session 14, 181 ms profiled): the Q4_K GEMMs 124 ms, Q6_K
+27, SwiGLU 11.5, attention 8.1, the norms 4.8, quant 3.3, RoPE and the
+KV store 1.6.
+
+To compare the GEMMs' inner loops instruction by instruction, llama.cpp
+3f4c934's MMQ instances (`template-instances/mmq-instance-{q4_k,q8_0,
+q6_k}.cu`) were compiled for gfx1101 (`clang++ -x hip
+--offload-arch=gfx1101 --cuda-device-only -O3`: Homebrew LLVM 23.1.7
+with ROCm's HIP headers; the bar's binary came from ROCm 10.0's AMD
+clang 23.0.0git, the same LLVM generation, but these are this compile's
+instructions, not the bar's code objects) and the kernel the bar runs
+at 512 tokens, `mul_mat_q<type, J = 128, fallback = false>` (128
+threads, I = 64, J = 128, occupancy 1, no stream-k on RDNA3), read from
+the listing. Per 32-deep block and wave (16 rows x 128 tokens x 32,
+65,536 multiply-adds):
+
+| | TIE `k_mm_q4kf` (1c8da6cf) | llama.cpp `mul_mat_q<Q4_K>` | TIE `k_mm_q80f` | llama.cpp `mul_mat_q<Q8_0>` |
+|---|---|---|---|---|
+| WMMA (`v_wmma_i32_16x16x16_iu8`) | 16 | 16 | 16 | 16 |
+| element steps | 128 dual issues (VOPD, 256 operations) + 12 code unpacks | 264 single: 128 `v_fma_mix_f32` (the half2 scales' products), 64 `v_cvt_f32_i32`, 64 FMAs, 8 more | 96 dual issues | about 205: a convert, a multiply and an FMA an element |
+| LDS reads | 28 of 16 B (B 16, token scales 8, row scales 4) | 18 of 16 B (B 16, A 2) and 8 of 8 B (scales) | 26 | 26 of 16 B and of 8 B |
+| where a WMMA's result is first read | the very next instruction, twice a tile: the second half's C, then the element steps | Q4_K: the 8 tiles' first halves, then their second halves (each C 8 WMMAs after it was written), then the scale products, then the steps that read the totals | as `k_mm_q4kf` | as TIE's (the compiler's schedule): per tile |
+| A (the weights) | global to VGPRs, a wave's 16 rows' codes, unpacked in registers, a step ahead | global to LDS once a 256-deep step, unpacked there (int8, and a 32-block's `d sc`, `-dmin m` as half2) | the same | the same, Q8_0's `d` as f32 |
+| B (the tokens) | global to LDS 64 deep a step, two stages, the next step's loads in flight; 16-byte loads | global to LDS 128 deep at a time, one stage; 4-byte loads (90 a 256 step a lane) | the same | the same |
+| barriers | one a 64-deep step | four a 256-deep step | the same | the same |
+| VGPRs, LDS, workgroups a WGP | 232, 32 KiB, 4 | 244, 37.5 KiB, 3 | 232, 32 KiB, 4 | 195, 37.5 KiB, 3 |
+| bound by VALU issue alone (a WMMA 32 clocks, a VALU or dual issue 1, the whole loop) | about 26 TMAC/s | about 22 TMAC/s | about 28 | about 25 |
+
+So by instruction count TIE's loop is the leaner one: the same WMMAs,
+half the element-step issues (VOPD), 16-byte global loads, a stage of
+loads in flight. Where it differs is when a WMMA's result is read: gfx11
+stalls a VALU that reads a WMMA's D, and a WMMA whose C is the D of the
+one before, until that WMMA is done (LLVM's GFX11 WMMA hazard notes,
+#76143); TIE's per-tile order does both right after the WMMA, 16 times
+a 32-block, where llama.cpp's Q4_K order reads no total until eight
+WMMAs later. (Its Q8_0 instance's schedule reads them per tile as TIE
+does, and its Q8_0 prompt is still 9% faster than TIE's, so the stalls
+are not the whole story: the per-launch times of llama.cpp's own
+kernels on the V710 have to settle it.)
+
+The other launches keep exact mode's steps in fast mode, where llama.cpp
+uses its fast forms:
+
+| a chunk's | TIE (1c8da6cf) | llama.cpp 3f4c934 |
+|---|---|---|
+| SwiGLU and the down projection's quant (11.5 ms) | `k_swiglu`: one value a lane, the contract's exp (19 instructions) and correctly rounded division (11), then the quantizer's max tree, a correctly rounded division and a byte store per value | `swiglu` (unary.cu: a value a thread), then `quantize_mmq_q8_1`: four values a thread (float4 loads), the 32-block's max across 8 lanes by shuffles, `127 / amax`, `roundf`, four codes in one 4-byte store |
+| the norm and its quant (4.8 ms) | `k_norm`: eight waves a row, each computing the row's whole sum of squares, a correctly rounded square root and two divisions, then a value a lane, each 32-block quantized as above | `rms_norm_f32`'s vector path: a block a row, four values a thread held in registers, one block reduction, `rsqrtf`; then `quantize_mmq_q8_1` |
+| quant of attention's output (3.3 ms) | `k_quant`: a wave a 32-block, a value a lane | `quantize_mmq_q8_1` |
+
+Q6_K: at 512 tokens llama.cpp does not run MMQ for Q6_K on RDNA3_0
+(`ggml_cuda_should_use_mmq`: Q6_K only for 128 tokens or fewer there);
+it dequantizes the matrix to f16 (writing two bytes a weight, then
+reading them again) and runs hipBLAS's f16 GEMM (f16 and iu8 WMMA have
+the same rate on RDNA3). TIE's `k_mm_q6kf` builds the int8 codes from
+ql and qh in registers and reads 0.82 bytes a weight; 27 ms a Qwen3-4B
+chunk (half the layers' v and down, 9.5 TMAC/s, the 1,024-row v
+products filling the GPU poorly). Which route is faster is a measurement:
+llama.cpp's dequantize and GEMM launches on the same V710.
+
+What to take from llama.cpp, for fast mode (exact mode keeps its rows):
+
+1. The element steps in its forms (four values a lane, the hardware's
+   reciprocal, reciprocal square root and exp, a 32-block across eight
+   lanes): `k_normf`, `k_swigluf`, `k_quantf`.
+2. The WMMAs of a 32-block issued before their totals are read: a pair
+   of tiles at a time (both first halves, both second halves, then the
+   two tiles' element steps, the next pair's operands loading meanwhile;
+   248 VGPRs, all eight tiles do not fit beside the staging), the same
+   operations on every accumulator in the same order.
+3. llama.cpp's per-kernel times on the V710 (rocprofv3 on the bar's
+   build) to place what is left, Q6_K's route among it.
+
 ## The engine
 
 `gpu/bm/engine.asm` loads the op runtime's blob and asks `ops_probe`

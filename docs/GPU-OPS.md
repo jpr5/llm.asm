@@ -1277,6 +1277,76 @@ A 512-token prompt's GEMMs (`TIE_PROF`, session 28) against llama.cpp's
 15.5 (`k_mm_q6kh`) against 18.5; Qwen3-8B Q4_K 179.1 against 198.0, Q6_K
 30.6 against 33.6.
 
+### Exact mode's prompt, faster with the same bytes (sessions 29-32)
+
+Exact mode with the cache on (session 29, fork main 6be149ef; lbench
+512 / 128 against fast mode and the CPU engine, `threads=24 vnni-avx2`):
+a Qwen3-4B Q4_K_M chunk 244 ms (fast 125), the CPU engine's 1,142 ms;
+of it `k_mm_q4k` 154 ms, `k_attn` 45 (fast's WMMA attention: 4.4),
+`k_mm_q80` 30 (`TIE_PROF`). Exact decode is within 3-5% of fast's (the
+same GEMVs' bandwidth), so the work went to the prompt:
+
+- `k_attn_g` (new, `k_attn_g.inc`): exact mode's prompt attention with a
+  workgroup per (kv head, row) for the kv head's four query heads (nh =
+  4 nkv, the f32 cache): each K row and V element is loaded once for the
+  four instead of four times, the softmax steps run per head in the
+  same order, and wave w sums head w's S. k_attn's steps, so its bytes
+  (the kernel cases `attng_*` against the same reference, one to two
+  chunks, 1 to 40 rows); a GROW row ahead of k_attn's, which keeps the
+  decode step's split form and the other shapes. The old form re-read
+  4.3 GB of K and V a layer from L2 for a 512-token chunk.
+- `k_mm_q4k`: the weights are the WMMAs' A operand and the tokens' B, so
+  a token's xs / xsum are per lane and a row's fl(float(sc) d), M per
+  VGPR from a table in LDS (lane r writes row r's once a sub-block, one
+  header load a lane instead of two); the element steps run as dual
+  issues two rows at a time, int-to-float is an add (the WMMAs start
+  from 0x4B400000, as `k_mm_f`); the next sub-block's loads are in flight
+  across this one's steps; and F, then G, meet in 16 KiB of LDS (was 32:
+  four workgroups a WGP, now eight).
+- `k_mm_q80`: the same rewrite was 2-10% slower (and a form with the old
+  layout and dual-issue F steps 1-7%), so it stays as it was. Neither the
+  GEMMs' rewrite nor a p table in LDS for k_attn (2-9% slower) is kept.
+
+Variants on one host (session 32; fork main 3171a804 as tie0), the best
+of two `TIE_PROF` chunks, ms:
+
+| kernel | 4B Q4_K_M | 4B Q8_0 | 8B Q4_K_M |
+|---|---|---|---|
+| `k_mm_q4k`: main / 16 KiB combine only / the rewrite | 151.3 / 145.8 / 126.6 | - | 307.6 / 298.7 / 264.0 |
+| `k_mm_q80`: main / rewrite / dual-issue F | 29.4 / 31.5 / 31.1 | 145.3 / 161.5 / 155.8 | 65.5 / 67.1 / 71.4 |
+| attention: `k_attn` / `k_attn_g` | 44.2 / 17.3 | 47.6 / 18.7 | 46.2 / 18.3 |
+
+The tree as committed (tie4: `k_attn_g`, the Q4_K rewrite, `k_mm_q80` as
+main) against main on the same host, lbench 512 / 128, two rounds, ms:
+
+| model | exact prompt before / after | tok/s | fast prompt | CPU engine (session 29) | exact 128 tokens |
+|---|---|---|---|---|---|
+| Qwen3-4B Q4_K_M | 240.1-241.3 / 192.9-193.7 (-20%) | 2,128 / 2,650 | 124.1 | 1,142 | 1,159 / 1,159 |
+| Qwen3-4B Q8_0 | 210.0-211.1 / 184.7-185.1 (-12%) | 2,430 / 2,770 | 117.7 | 1,213 | 1,724 / 1,725 |
+| Qwen3-8B Q4_K_M | 440.6-443.0 / 386.3-389.2 (-12%) | 1,159 / 1,320 | 224.1 | 2,016 | 1,946-1,951 / 1,950 |
+
+Exact's prompt is now 1.6x fast's (4B, Q8_0) and 1.7x (8B), from 1.9x,
+1.8x and 2.0x, and 5.2-6.6x the CPU engine's (its prompt rate on this
+VM's 24 vCPUs). Where a 4B Q4_K_M chunk's 195 ms go now: `k_mm_q4k` 128,
+`k_mm_q80` 30, `k_attn_g` 18, the rest 19. Fast mode's prompt and both
+modes' decode are main's (fast 124 / 118 / 224 ms, both trees). The
+Q8_0 GEMM's time moves with what runs next to it (8B: 65.5 ms under
+main, 73.3 in the new tree, the same kernel). Every tree's
+`TIE_EXACT=1` logits are the CPU engine's (5e2e2380 / 027db1c2,
+c44f2032 / 78a0415e, d921a584 / df7b653c, 16 / 600 ids; sessions 30 to
+32, the 16-id ones checked against the CPU engine on the VM), and fast
+mode's md5s are main's (6b8cdbc6 / 6df11547, f2cef892 / 6eddf9a2,
+13a7b51c / 4264c578).
+
+The VF's mailbox: in one bring-up of four to six the host leaves
+REQ_GPU_INIT_ACCESS (msg 1) unanswered (`mbox_poll` -1 after 15 s) once
+to three times; the next try is answered at once (READY_TO_ACCESS,
+0xfffffe0d00000001 or 0xffffe00100000001 by host) and the run goes on
+with the same messages after (sessions 24-32: 6 of 21 bring-ups, 2 of
+8, 10 of 43, 9 of 33, 7 of 25, 8 of 45, 11 of 57; 1 to 3 unanswered
+tries each). Each costs 15 s at start-up and nothing after; amdgpu after
+TIE's driver failed only once (session 24, MES KIQ ring test -110).
+
 ## The engine
 
 `gpu/bm/engine.asm` loads the op runtime's blob and asks `ops_probe`

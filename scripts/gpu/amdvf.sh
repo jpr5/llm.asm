@@ -55,6 +55,24 @@ engine() {
 		"$out/engine/asm-llm-rdna3" "$out/engine/asm-llm-qwen4"
 }
 
+# upstream's dense gfx1100 engine (asm-llm-rdna3) on TIE's driver instead of /dev/kfd: the
+# engine's objects as upstream's Makefile builds them, linked with kfd_shim.asm assembled with
+# -DSHIM_FORK (the VF is let go when the engine exits, however it exits):
+# build/gpu/amdvf/engine-vf/asm-llm-rdna3-vf
+engine_vf() {
+	if ld -v 2>/dev/null | grep -q GNU; then LD=ld; else LD=ld.lld; fi
+	e=$out/engine-vf
+	objs="gpu_model.o kquant_host.o main.o gguf_loader.o tokenizer_gguf.o sampling.o syscalls.o tokenizer.o pretok.o math.o"
+	targets=""
+	for o in $objs; do targets="$targets $e/$o"; done
+	# shellcheck disable=SC2086
+	make -C "$top/00-engine/kernels/gfx1100" BUILD="$e" LD=$LD SHARED="$top/gpu/upstream/shared" $targets
+	nasm -Werror -f elf64 $inc -DSHIM_FORK "$top/gpu/vfio/amd/kfd_shim.asm" -o "$e/kfd_shim_fork.o"
+	# shellcheck disable=SC2086
+	$LD -static -nostdlib --gc-sections -s -z noexecstack -o "$e/asm-llm-rdna3-vf" "$e/kfd_shim_fork.o" $targets
+	echo "amdvf: $e/asm-llm-rdna3-vf"
+}
+
 verify_isa() {
 	mc=$(command -v llvm-mc || ls /usr/lib/llvm-*/bin/llvm-mc 2>/dev/null | tail -1 || true)
 	[ -n "$mc" ] || { echo "amdvf.sh: verify-isa needs llvm-mc (a checker only)" >&2; exit 1; }
@@ -115,7 +133,8 @@ run_test() {
 case ${1:-} in
 build) build ;;
 engine) engine ;;
+engine-vf) engine_vf ;;
 verify-isa) verify_isa ;;
 test) run_test ;;
-*) echo "usage: amdvf.sh build | engine | verify-isa | test" >&2; exit 2 ;;
+*) echo "usage: amdvf.sh build | engine | engine-vf | verify-isa | test" >&2; exit 2 ;;
 esac

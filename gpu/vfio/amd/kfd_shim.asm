@@ -45,9 +45,13 @@ default rel
 %define KFD_VRAM_SIZE       96
 %define KFD_STATE_SIZE      128
 %define KA_USERPTR          4
+%define KQ_SIGNAL           1
+; the rings take a decode step's launches (~45 dwords each); a batch that comes within
+; 4096 dwords of a ring's size is fenced and waited for on the way (shim_room)
 %define SHIM_HEAP           (VO_DATA + 0x01000000)  ; kfd_alloc's VRAM, 4 KB aligned
 
 global g_kfd, kfd_init, kfd_alloc, kfd_dispatch, kfd_wait, kfd_now_ns
+global kfd_enqueue, kfd_submit, kfd_free_bo, kfd_last_handle, kfd_csig, kfd_enqueue_barrier
 global kfd_puts, kfd_putu, kfd_puthex, kfd_eputs, kfd_eputu, kfd_eputhex
 global kfd_avail_vram, amdvf_syscall
 
@@ -57,6 +61,7 @@ section .text
 kfd_init:
     push rbx
     call shim_env                   ; the environment, from /proc/self/environ
+    call amdvf_env
     lea rdi,[s_env_group]
     call getenv
     test rax,rax
@@ -119,6 +124,21 @@ kfd_init:
     jnz .fail
     call pf2vf_read
     call vf2pf_write
+    ; TIE_AMDVF_QUEUE=uq: launches on a MES process queue in its own VMID, through TIE's
+    ; page tables (VRAM non-coherent cached, as KFD maps it), instead of the kernel queue
+    ; in VMID 0 (uq.inc)
+    lea rdi,[s_env_queue]
+    call getenv
+    test rax,rax
+    jz .kq
+    cmp byte [rax],'u'
+    jne .kq
+    call uq_use
+    test eax,eax
+    jnz .fail
+    lea rax,[ring_uq]
+    mov [g_ring],rax
+.kq:
     lea rdi,[s_env_hold]
     call getenv
     test rax,rax
@@ -128,6 +148,9 @@ kfd_init:
 .rel:
     call shim_release
 .hold:
+%ifdef SHIM_FORK
+    call shim_fork
+%endif
     mov dword [g_kfd+KFD_GPU_ID],0x7461
     mov dword [g_kfd+KFD_GFXV],110001
     mov dword [g_kfd+KFD_QUEUE_ID],0
@@ -230,40 +253,127 @@ kfd_avail_vram:
     ret
 
 ; kfd_dispatch(rdi = kd VA, rsi = kernarg VA, edx = grid_x (work-items), ecx = workgroup_x,
-;              r8d = dynamic LDS bytes) -> rax 0
+;              r8d = dynamic LDS bytes) -> rax 0: one fenced launch, submitted (kfd_wait waits)
 kfd_dispatch:
+    mov r9d,KQ_SIGNAL
+    call kfd_enqueue
+    jmp kfd_submit
+
+; kfd_enqueue(rdi = kd VA, rsi = kernarg VA, edx = grid_x, ecx = workgroup_x, r8d = LDS bytes,
+;             r9d = KQ_* flags) -> rax 0. The launch goes into the ring after the ones before
+; it (each waits for the one before, as AQL's barrier bit has it); KQ_SIGNAL fences it (the
+; batch ends there, kfd_wait waits for it). Nothing runs before kfd_submit.
+kfd_enqueue:
     push rbx
-    sub rdi,[av_vram]               ; VRAM offsets
-    sub rsi,[av_vram]
-    mov [av_dyn_lds],r8d
-    mov eax,edx
+    push r12
+    push r13
+    push r14
+    push r15
+    push rbp
+    sub rsp,8
+    mov r12,rdi
+    mov r13,rsi
+    mov r14d,edx
+    mov r15d,ecx
+    mov ebp,r8d
+    mov ebx,r9d
+    call shim_room
+    test rax,rax
+    js .out
+    sub r12,[av_vram]               ; VRAM offsets
+    sub r13,[av_vram]
+    mov [av_dyn_lds],ebp
+    mov eax,r14d
     xor edx,edx
-    mov ebx,ecx
-    add eax,ecx
+    add eax,r15d
     dec eax
-    div ebx                         ; workgroups = ceil(grid / wg)
+    div r15d                        ; workgroups = ceil(grid / wg)
+    mov rdi,r12
+    mov rsi,r13
     mov edx,eax
-    mov ecx,ebx
+    mov ecx,r15d
     mov r8d,1
-    mov byte [av_no_wait],1
-    call kd_dispatch
-    mov byte [av_no_wait],0
+    mov byte [av_no_commit],1
     xor eax,eax
+    test ebx,KQ_SIGNAL
+    setz al
+    mov [av_no_fence],al
+    call kd_dispatch
+    mov byte [av_no_commit],0
+    mov byte [av_no_fence],0
+    xor eax,eax
+.out:
+    add rsp,8
+    pop rbp
+    pop r15
+    pop r14
+    pop r13
+    pop r12
     pop rbx
     ret
 
-; kfd_wait(rdi = timeout ms) -> rax 0 | -1
+; shim_room -> rax 0 | -1: room in the ring for another launch; a batch this long is
+; fenced, submitted and waited for first
+shim_room:
+    sub rsp,8
+    mov rcx,[g_ring]
+    mov rax,[rcx+R_WPTR]
+    sub rax,[g_wptr_done]
+    mov rdx,[rcx+R_BYTES]
+    shr rdx,2
+    sub rdx,4096
+    xor ecx,ecx
+    cmp rax,rdx
+    jb .r
+    call kd_fence
+    call kfd_submit
+    mov edi,10000
+    call kfd_wait
+    mov rcx,rax
+.r:
+    mov rax,rcx
+    add rsp,8
+    ret
+
+; kfd_submit -> rax 0: the queued launches to the CP (write pointer, doorbell)
+kfd_submit:
+    sub rsp,8
+    mov rax,[g_ring]
+    mov rax,[rax+R_WPTR]
+    cmp rax,[g_wptr_sub]
+    je .r
+    mov [g_wptr_sub],rax
+    mov rdi,[g_ring]
+    call ring_commit
+.r:
+    xor eax,eax
+    add rsp,8
+    ret
+
+; kfd_wait(rdi = timeout ms) -> rax 0 | -1: the last fence came back
 kfd_wait:
+    sub rsp,8
     mov edx,edi
     mov edi,[av_q_fence]
     mov esi,[av_kcq_seq]
     call wait_wb
     test eax,eax
     jnz .w
+    mov rax,[g_wptr_sub]
+    mov [g_wptr_done],rax
     call q_retire
     xor eax,eax
 .w:
     movsxd rax,eax
+    add rsp,8
+    ret
+
+; kfd_free_bo, kfd_enqueue_barrier: upstream's Qwen4 engine only; VRAM here is one heap
+kfd_free_bo:
+    xor eax,eax
+    ret
+kfd_enqueue_barrier:
+    mov rax,-38
     ret
 
 ; kfd_now_ns -> rax
@@ -309,20 +419,65 @@ amdvf_syscall:
     ret
 .exit:
     push rdi
-    cmp qword [g_dev],0
-    je .x
-    call shim_release
-    call gfx_fini
-    call vfio_reset
-    LOG "kfd_shim: released, unloaded, VF reset; VF2PF heartbeats "
-    mov eax,[av_vf2pf_count]
-    LOGD rax
-    LOGNL
-.x:
+    call shim_cleanup
     pop rdi
     mov eax,231
     syscall
     hlt
+
+; shim_cleanup: release full access (if still held), unload, reset the VF (once)
+shim_cleanup:
+    cmp qword [g_dev],0
+    je .x
+    sub rsp,8
+    call shim_release
+    call gfx_fini
+    call vfio_reset
+    mov qword [g_dev],0
+    LOG "kfd_shim: released, unloaded, VF reset; VF2PF heartbeats "
+    mov eax,[av_vf2pf_count]
+    LOGD rax
+    LOGNL
+    add rsp,8
+.x:
+    ret
+
+%ifdef SHIM_FORK
+; shim_fork: for programs whose exits the shim cannot see (upstream's engines exit through
+; their own syscalls): the process forks once the VF is up. The child returns and runs the
+; program on the VF (same file descriptors, same shared BAR mappings); the parent waits for it
+; to end, however it ends, then lets the VF go (shim_cleanup) and exits with its status.
+shim_fork:
+    mov eax,57                      ; fork
+    syscall
+    test rax,rax
+    jz .child
+    js .child                       ; no fork: run without the clean exit
+    mov [g_child],rax
+.w:
+    mov rdi,[g_child]
+    lea rsi,[g_wstatus]
+    xor edx,edx
+    xor r10d,r10d
+    mov eax,61                      ; wait4
+    syscall
+    cmp rax,-4                      ; EINTR
+    je .w
+    call shim_cleanup
+    mov eax,[g_wstatus]
+    mov edi,eax
+    shr edi,8
+    and edi,0xff                    ; exit status
+    and eax,0x7f
+    jz .e
+    lea edi,[rax+128]               ; killed by a signal
+.e:
+    mov eax,231
+    syscall
+    hlt
+.child:
+    ret
+%endif
 
 ; discovery_check_quiet: discovery_check without the per-IP lines
 discovery_check_quiet:
@@ -332,10 +487,14 @@ section .rodata
 s_env_group:    db "TIE_AMDVF_GROUP=", 0
 s_env_gpu:      db "TIE_GPU=", 0
 s_env_hold:     db "TIE_AMDVF_HOLD=", 0
+s_env_queue:    db "TIE_AMDVF_QUEUE=", 0
 s_def_group:    db "/dev/vfio/noiommu-0", 0
 s_def_bdf:      db "0002:00:00.0", 0
 s_environ:      db "/proc/self/environ", 0
 
+section .data
+align 8
+g_ring:         dq ring_kcq         ; the queue kfd_enqueue fills (uq: ring_uq)
 section .bss
 alignb 64
 g_kfd:          resb 4096
@@ -345,3 +504,10 @@ g_heap:         resq 1
 g_envv:         resq 256
 g_envbuf:       resb 16384
 g_shim_full:    resb 1
+alignb 8
+g_wptr_sub:     resq 1              ; the ring's write pointer at the last submit
+g_wptr_done:    resq 1              ; ... at the last fence waited for
+kfd_last_handle: resq 1
+kfd_csig:       resq 1
+g_child:        resq 1
+g_wstatus:      resq 1

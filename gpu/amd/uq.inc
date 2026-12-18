@@ -16,7 +16,14 @@
 %define PDE_PTE         (1 << 54)
 %define VM_CNTX_CNTL    0x007ffe07      ; GCVM_CONTEXT1..15_CNTL as amdgpu writes it: on, 4 levels,
                                         ; 9-bit blocks, every protection fault reported
-%define PT_GB           5               ; GB of VRAM the process page tables map
+%if UQ_RING_BYTES == 0x40000
+%define UQ_QUEUE_SIZE   15              ; log2(ring dwords) - 1
+%elif UQ_RING_BYTES == 0x10000
+%define UQ_QUEUE_SIZE   13
+%else
+%error "UQ_QUEUE_SIZE for this UQ_RING_BYTES"
+%endif
+%define PT_GB           32              ; GB of VRAM the process page tables map (NV24: 25.7)
 
 section .text
 
@@ -149,7 +156,7 @@ uq_add:
     mov dword [rbx+MQD_compute_static_thread_mgmt_se3],-1
     mov dword [rbx+MQD_cp_hqd_persistent_state],1 | (0x55 << 8)     ; PRELOAD_REQ, PRELOAD_SIZE
     ; RPTR_BLOCK_SIZE 5, UNORD_DISPATCH, QUEUE_SIZE log2(ring dwords) - 1
-    mov dword [rbx+MQD_cp_hqd_pq_control],(5 << 8) | (1 << 28) | 13
+    mov dword [rbx+MQD_cp_hqd_pq_control],(5 << 8) | (1 << 28) | UQ_QUEUE_SIZE
     mov dword [rbx+MQD_cp_mqd_control],1 << 8                       ; PRIV_STATE
     mov edi,VO_UQ_MQD
     call vmc

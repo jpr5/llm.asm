@@ -266,6 +266,7 @@ cmd_probe:
 ; release, kernels (inside the full-access window with "hold"), then with "fini" the unload,
 ; with "reset" an FLR.
 cmd_run:
+    call amdvf_env
     call open_vf
     test eax,eax
     jnz fail

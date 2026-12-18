@@ -39,17 +39,17 @@
 %define WB_SCRATCH      0x60
 ; the compute queue (MEC1 pipe 0 queue 0, VMID 0, PM4)
 %define VO_KCQ          (VO_BASE + 0x300000)
-%define VO_KCQ_RING     (VO_KCQ + 0x0000)
-%define KCQ_RING_BYTES  0x10000
+%define VO_KCQ_RING     (VO_BASE + 0x3C0000)    ; 256 KB: a decode step's launches with room to spare
+%define KCQ_RING_BYTES  0x40000
 %define VO_KCQ_MQD      (VO_KCQ + 0x10000)
 %define VO_KCQ_EOP      (VO_KCQ + 0x11000)
 ; a process queue scheduled by MES (its own VMID): page tables, MES process and gang contexts,
 ; the queue's ring, MQD and EOP
-%define VO_PT           (VO_BASE + 0x380000)    ; PDB2, PDB1, PDB0 x 5: 7 pages
+%define VO_PT           (VO_BASE + 0x1400000)   ; PDB2, PDB1, PDB0 x PT_GB: up to 34 pages (in VO_DATA, past the tests' buffers)
 %define VO_PROC_CTX     (VO_BASE + 0x390000)
 %define VO_GANG_CTX     (VO_BASE + 0x391000)
-%define VO_UQ_RING      (VO_BASE + 0x3A0000)
-%define UQ_RING_BYTES   0x10000
+%define VO_UQ_RING      (VO_BASE + 0x1440000)   ; 256 KB, as the compute queue's
+%define UQ_RING_BYTES   0x40000
 %define VO_UQ_MQD       (VO_BASE + 0x3B0000)
 %define VO_UQ_EOP       (VO_BASE + 0x3B1000)
 %define WB_UQ_RPTR      0x70

@@ -246,9 +246,23 @@ gfx_vm0:
     mov edi,GC_GCVM_CONTEXT0_PAGE_TABLE_END_ADDR_HI32
     mov esi,7
     call gc_w
+    ; ENABLE_L1_TLB, SYSTEM_ACCESS_MODE 3, ADVANCED_DRIVER_MODEL, and the MTYPE of every access
+    ; through the system aperture (all of VMID 0's VRAM): UC as amdgpu sets it (0x1859), or with
+    ; TIE_AMDVF_MTYPE=nc non-coherent cached (0x0059), as KFD's page tables map VRAM for its
+    ; queues: GL2 then keeps what kernels reuse. The driver's own launches keep GL2 honest
+    ; around the CPU (dispatch.inc: GL2 written back and invalidated where the CPU hands over).
+    mov esi,0x1859
+    cmp byte [av_mtype_nc],0
+    je .uc
+    mov esi,0x0059
+.uc:
     mov edi,GC_GCMC_VM_MX_L1_TLB_CNTL
-    mov esi,0x1859                  ; ENABLE_L1_TLB, SYSTEM_ACCESS_MODE 3, ADVANCED_DRIVER_MODEL, MTYPE UC
     call gc_w
+    mov edi,GC_GCMC_VM_MX_L1_TLB_CNTL
+    call gc_r
+    LOG "gfx: VMID 0 MX_L1_TLB_CNTL "
+    LOGX rax
+    LOGNL
     mov edi,GC_GCVM_CONTEXT0_CNTL
     call gc_r
     and eax,~(0x6 | 0x80)           ; PAGE_TABLE_DEPTH 0, RETRY_PERMISSION_OR_INVALID_PAGE_FAULT 0

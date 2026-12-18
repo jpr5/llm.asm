@@ -599,6 +599,31 @@ class Emu:
     def i_v_nop(self, wv, r):
         pass
 
+    def i_v_dual(self, wv, r):
+        """VOPD: both halves read their sources, then both write"""
+        halves, cur = [], None
+        for it in r.items:
+            if it.kind == 5:
+                cur = ["v_" + it.text, []]
+                halves.append(cur)
+            else:
+                cur[1].append(it)
+        writes = []
+        save = self.vout
+
+        def cap(wv_, r_, val, i=0):
+            writes.append((self.dst(r_) + i, np.asarray(val, dtype=np.uint32).copy()))
+        self.vout = cap
+        try:
+            for name, items in halves:
+                h = getattr(self, "i_" + name)
+                h(wv, isarec.Insn(r.pc, name, items))
+        finally:
+            self.vout = save
+        m = self.lanes(wv)
+        for n, val in writes:
+            self.vwrite(wv, n, val, m)
+
     def i_v_mov_b32(self, wv, r):
         self.vout(wv, r, self.src(wv, r.items[1], 1))
 

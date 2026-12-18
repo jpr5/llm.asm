@@ -172,7 +172,23 @@ def dpp(ctrl, flags):
     return s
 
 
+def render_dual(r):
+    """v_dual's record: text opX, its operands, text opY, its operands"""
+    halves, cur = [], None
+    for it in r.items:
+        if it.kind == 5:
+            cur = ["v_dual_" + it.text, []]
+            halves.append(cur)
+        elif it.kind == 1:
+            cur[1].append(reg("v", it.value - 256, 1))
+        else:
+            cur[1].append(source(it.value, 1))
+    return " :: ".join("%s %s" % (n, ", ".join(o)) for n, o in halves)
+
+
 def render(r):
+    if r.name == "v_dual":
+        return render_dual(r)
     ops, mods = [], []
     for it in r.items:
         k = it.kind

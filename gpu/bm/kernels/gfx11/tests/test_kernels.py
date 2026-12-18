@@ -301,7 +301,7 @@ def mm_q4k():
     return cases
 
 
-def mmf_case(name, kd, dev, M, K, X, add, stride, rowfn, lds=28672):
+def mmf_case(name, kd, dev, M, K, X, add, stride, rowfn, lds=32768):
     """a fast GEMM case (k_mm_f.inc: 64 x 128 tiles): the expected bytes
     from fast_dot's steps, not the contract's. rowfn(j) -> (codes [M, 32]
     int, S_row [M] f32, md [M] f32 or None) of 32-block j"""
@@ -424,7 +424,7 @@ def mm_q6kf():
         def rowfn(j, codes=codes, sc=sc, d=d):
             return codes[:, 32 * j:32 * j + 32], d[:, j // 8], (sc[:, 2 * j], sc[:, 2 * j + 1])
         cases.append(mmf_case("mm_q6kf_%dx%dx%d%s" % (B, M, K, "_add" if add else ""), "k_mm_q6kf_kd", dev,
-                              M, K, X, add, (dev.shape[1] + 255) & ~255, rowfn, 30720))
+                              M, K, X, add, (dev.shape[1] + 255) & ~255, rowfn, 34816))
     return cases
 
 

@@ -159,6 +159,62 @@
 %define WAIT_LGKM0              WAIT(63, 7, 0)
 %define WAIT_ALL                WAIT(0, 0, 0)
 
+; VOPD: two VALU operations issued together (wave32 dual issue), both
+; reading their sources before either writes. v_dual opX, dstX, src0X,
+; vsrc1X, opY, dstY, src0Y, vsrc1Y with op one of the names below (fmac:
+; dst += src0 vsrc1). The ISA's rules, checked here: the two dsts of
+; opposite parity; src0X and src0Y (when VGPRs) in different banks (the
+; VGPR number mod 4), vsrc1X and vsrc1Y too. No literal operands.
+%define VD_fmac_f32     0
+%define VD_mul_f32      3
+%define VD_add_f32      4
+%define VD_sub_f32      5
+%define VD_subrev_f32   6
+%define VD_mov_b32      8
+%define VD_max_f32      10
+%define VD_min_f32      11
+%define VD_add_nc_u32   16
+%define VD_lshlrev_b32  17
+%define VD_and_b32      18
+%macro v_dual 8
+%if ((%3) >> 32) & 1 || ((%7) >> 32) & 1
+    %error "v_dual: no literal operands"
+%endif
+%if ((_V8(%2) ^ _V8(%6)) & 1) == 0
+    %error "v_dual: the dsts must be one even, one odd"
+%endif
+%if (_SRC(%3) >= 256) && (_SRC(%7) >= 256) && (((%3) & 3) == ((%7) & 3))
+    %error "v_dual: src0X and src0Y in the same VGPR bank"
+%endif
+%if VD_%1 != VD_mov_b32 && VD_%5 != VD_mov_b32 && (((%4) & 3) == ((%8) & 3))
+    %error "v_dual: vsrc1X and vsrc1Y in the same VGPR bank"
+%endif
+%%p:
+    dd 0xC8000000 | (VD_%1 << 22) | (VD_%5 << 17) | (_V8(%4) << 9) | _SRC(%3)
+    dd (_V8(%2) << 24) | ((_V8(%6) >> 1) << 17) | (_V8(%8) << 9) | _SRC(%7)
+%ifdef ISA_LIST
+    [section .lst]
+    dd %%p
+    db "v_dual", 0
+%defstr %%nx %1
+%defstr %%ny %5
+    _KT %%nx
+    _K 1, %2, 1, 0
+    _K 3, %3, 1, 0
+%if VD_%1 != VD_mov_b32
+    _K 1, %4, 1, 0
+%endif
+    _KT %%ny
+    _K 1, %6, 1, 0
+    _K 3, %7, 1, 0
+%if VD_%5 != VD_mov_b32
+    _K 1, %8, 1, 0
+%endif
+    db 0
+    __SECT__
+%endif
+%endmacro
+
 ; DPP16 controls
 %define DPP_QUAD(a, b, c, d)    ((a) | ((b) << 2) | ((c) << 4) | ((d) << 6))
 %define DPP_ROW_SHL(n)          (0x100 + (n))

@@ -14,6 +14,8 @@ align 256
 %include "vadd_kernel.inc"
 align 256
 %include "bw_kernel.inc"
+align 256
+%include "clk_kernel.inc"
 section .text
 
 %define T_KD_HELLO  (VO_CODE + 0x0000)
@@ -94,6 +96,70 @@ report:
     pop rbx
     ret
 
+; clk_test: the shader clock (clk_kernel.inc), ten launches back to back: MHz = shader cycles
+; (20-bit counter) per 100 MHz reference tick x 100
+%define T_KD_CLK    (VO_CODE + 0x4000)
+%define T_CLK_KARG  0x200
+%define T_CLK_OUT   (VO_DATA + 0x600000)
+%define CLK_SPINS   10000                       ; ~170 us: under the 20-bit counter's wrap at 2.6 GHz
+clk_test:
+    push rbx
+    push r12
+    push r13
+    mov edi,T_KD_CLK
+    lea rsi,[tie_clk_kd]
+    mov edx,TIE_CLK_SIZE
+    call kernel_upload
+    mov edi,T_CLK_KARG
+    mov esi,T_CLK_OUT
+    call karg_q
+    mov rcx,[av_vram]
+    mov dword [rcx+T_KARG+T_CLK_KARG+8],CLK_SPINS
+    call hdp_flush
+    LOG "clk: shader MHz"
+    mov r12d,10
+.l:
+    mov edi,T_KD_CLK
+    mov esi,T_KARG + T_CLK_KARG
+    mov edx,1
+    mov ecx,32
+    mov r8d,1
+    call kd_dispatch
+    test eax,eax
+    jnz .out
+    mov rcx,[av_vram]
+    add rcx,T_CLK_OUT
+    mov rax,[rcx+8]
+    sub rax,[rcx]                                   ; 10 ns ticks
+    mov ebx,[rcx+20]
+    sub ebx,[rcx+16]
+    and ebx,0xfffff                                 ; shader cycles
+    cmp r12d,10
+    jne .m
+    LOG " (ticks "
+    LOGD rax
+    LOG ", cycles "
+    LOGD rbx
+    LOG ")"
+.m:
+    imul rbx,rbx,100
+    test rax,rax
+    jz .z
+    xchg rax,rbx
+    xor edx,edx
+    div rbx
+.z:
+    LOG " "
+    LOGD rax
+    dec r12d
+    jnz .l
+.out:
+    LOGNL
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 ; run_tests -> eax = failures
 run_tests:
     push rbx
@@ -113,9 +179,16 @@ run_tests:
     mov edx,TIE_VADD_SIZE
     call kernel_upload
     ; bw first, as upstream's test_bw: its 1.5 GB pass is the queue's first work
+    cmp byte [av_clk],0
+    je .noclk0
+    call clk_test                                   ; idle
+.noclk0:
     cmp byte [av_bw],0
     je .nobw
     call bw_test
+    cmp byte [av_clk],0
+    je .nobw
+    call clk_test                                   ; right after 1.5 GB passes
 .nobw:
     ; M1: 256 work-items, one workgroup (upstream's test_hello M1, output in VRAM here)
     mov edi,T_OUT
@@ -459,6 +532,7 @@ gart_test:
 section .data
 align 4
 bw_iters:   dd 128, 32, 8, 1, 0
+av_clk:     db 0
 av_tmp_rep: dd 0
 av_bw:      db 0
 section .rodata

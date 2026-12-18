@@ -68,7 +68,7 @@ _start:
 usage:
     LOG "usage: tie-amdvf probe GROUP BDF [reset]"
     LOGNL
-    LOG "       tie-amdvf run GROUP BDF [hold] [bw] [uq] [fini] [reset]"
+    LOG "       tie-amdvf run GROUP BDF [hold] [bw] [clk] [uq] [fini] [reset]"
     LOGNL
     LOG "       tie-amdvf load GROUP BDF MODEL [reset]"
     LOGNL
@@ -317,6 +317,9 @@ cmd_run:
     lea rdi,[s_bw]
     call argflag
     mov [av_bw],al
+    lea rdi,[s_clk]
+    call argflag
+    mov [av_clk],al
     call psp_ring_init
     test eax,eax
     jnz .rel_fail
@@ -449,6 +452,7 @@ s_fini:         db "fini", 0
 s_late:         db "late", 0
 s_noretire:     db "noretire", 0
 s_bw:           db "bw", 0
+s_clk:          db "clk", 0
 s_uq:           db "uq", 0
 s_reset:        db "reset", 0
 s_crit_file:    db "crit-region.bin", 0

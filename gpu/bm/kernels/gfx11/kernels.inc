@@ -10,3 +10,7 @@
 %include "k_mv_q80.inc"
 %include "k_mv_q4k.inc"
 %include "k_mv_q6k.inc"
+%include "k_swiglu.inc"
+%include "k_argmax.inc"
+%include "k_copy.inc"
+%include "k_embed.inc"

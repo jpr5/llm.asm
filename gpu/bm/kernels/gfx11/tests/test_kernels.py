@@ -19,6 +19,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kcase  # noqa: E402
 import ref  # noqa: E402
 
+sys.path.insert(0, os.path.join(ref.TOP, "scripts"))
+import gguf_to_asmbin as g2a  # noqa: E402
+
 TESTS = []
 
 
@@ -229,6 +232,112 @@ def mv_q6k():
         dev = q6k_dev(b)
         cases.append(mv_case("mv_q6k_%dx%d%s" % (M, K, "_add" if add else ""), "k_mv_q6k_kd", b.reshape(M, -1), dev,
                              M, K, x, add, ref.REF_Q6_K, stride=(dev.shape[1] + 255) & ~255))
+    return cases
+
+
+# ---------------------------------------------------------------- swiglu
+@test
+def swiglu():
+    cases = []
+    for seed, (rows, M, flags) in enumerate([(1, 256, 1), (3, 9728, 3), (2, 96, 2)]):
+        r = rng(500 + seed)
+        ldb = (rows + 31) & ~31
+        g = np.stack([act_values(r, M, 4.0) for _ in range(rows)])
+        g[:, 7] = 100.0
+        g[:, 8] = -100.0
+        g[:, 9] = 1e-40
+        u = np.stack([act_values(r, M, 2.0) for _ in range(rows)])
+        gu = np.concatenate([g, u], axis=1).astype(np.float32)
+        out = np.stack([ref.silu_mul(g[i], u[i]) for i in range(rows)])
+        want = gu.copy()
+        if flags & 1:
+            want[:, :M] = out
+        c = kcase.Case("swiglu_%dx%d_f%d" % (rows, M, flags), "k_swiglu_kd", ((M // 32 + 7) // 8, rows, 1), 256)
+        c.buf("gu", gu, expect=want)
+        q8 = np.zeros((rows, M), dtype=np.int8)
+        xs = np.zeros((M // 32, ldb), dtype=np.float32)
+        xsum = np.zeros((M // 32, ldb), dtype=np.float32)
+        for i in range(rows):
+            q8[i], xs[:, i], xsum[:, i] = ref.quant_q8(out[i])
+        if flags & 2:
+            c.buf("q8", nbytes=q8.nbytes, expect=q8).buf("xs", nbytes=xs.nbytes, expect=xs)
+            c.buf("xsum", nbytes=xsum.nbytes, expect=xsum)
+        else:
+            c.buf("q8", nbytes=q8.nbytes).buf("xs", nbytes=xs.nbytes).buf("xsum", nbytes=xsum.nbytes)
+        c.arg("buf", "gu").arg("u64", 0)
+        cases.append((c, M))
+    out = []
+    for c, M in cases:
+        # up: gu + 4 M (a pointer into the same buffer: patched as gu + 4 M)
+        ln = c.launches[0]
+        ln.args = [("buf", "gu"), ("bufoff", ("gu", 4 * M)), ("buf", "gu"), ("buf", "q8"), ("buf", "xs"),
+                   ("buf", "xsum"), ("u32", M), ("u32", 2 * M), ("u32", 2 * M),
+                   ("u32", (len(c.bufs[0].data) // (8 * M) + 31) & ~31), ("u32", int(c.name.split("_f")[1])),
+                   ("u32", 0), ("u32", M)]
+        out.append(c)
+    return out
+
+
+# ---------------------------------------------------------------- argmax
+@test
+def argmax():
+    cases = []
+    for seed, n in enumerate([151936, 1000, 33]):
+        r = rng(600 + seed)
+        x = (r.standard_normal(n) * 3).astype(np.float32)
+        if n > 1000:
+            x[[777, 12345, 99999]] = x.max() + 1        # ties: the first wins
+            x[5] = np.float32(np.nan)
+        want = ref.argmax(np.nan_to_num(x, nan=-np.inf))
+        slice_ = ((n + 511) // 512 + 31) & ~31
+        c = kcase.Case("argmax_%d" % n)
+        c.buf("x", x).buf("scratch", nbytes=4096).buf("tok", nbytes=4, expect=np.array([want], dtype=np.uint32))
+        c.launch("k_argmax1_kd", (64, 1, 1), 256).arg("buf", "x").arg("buf", "scratch").arg("u32", n).arg("u32", slice_)
+        c.launch("k_argmax2_kd", (1, 1, 1), 32).arg("buf", "scratch").arg("buf", "tok").arg("u32", 512)
+        cases.append(c)
+    return cases
+
+
+# ---------------------------------------------------------------- copy
+@test
+def copy():
+    r = rng(700)
+    x = r.standard_normal(2560).astype(np.float32)
+    c = kcase.Case("copy_2560", "k_copy_kd", (10, 1, 1), 256)
+    c.buf("dst", nbytes=x.nbytes, expect=x).buf("src", x)
+    c.arg("buf", "dst").arg("buf", "src").arg("u32", 2560)
+    return [c]
+
+
+# ---------------------------------------------------------------- embed
+@test
+def embed():
+    cases = []
+    V, K = 40, 2560
+    for seed, wt in enumerate([8, 12, 14]):
+        r = rng(800 + seed)
+        if wt == 8:
+            rows = q8_rows(r, V, K)
+            dev = rows
+            q8r = rows
+        elif wt == 12:
+            b = q4k_blocks(r, V, K)
+            dev = q4k_dev(b)
+            q8r = g2a.f32_q8_rows(g2a.float_rows(b.reshape(V, -1), g2a.T_Q4_K))
+        else:
+            b = q6k_blocks(r, V, K)
+            dev = q6k_dev(b)
+            q8r = g2a.ints_q8_rows(*g2a.q6k_ints(b))
+        stride = (dev.shape[1] + 255) & ~255
+        W = np.zeros((V, stride), dtype=np.uint8)
+        W[:, :dev.shape[1]] = dev
+        ids = np.array([3, 0, 39, 17, 3], dtype=np.uint32)
+        want = np.stack([ref.dequant_row(ref.REF_Q8_0, q8r[i], K) for i in ids])
+        c = kcase.Case("embed_t%d" % wt, "k_embed_kd", (K // 256, len(ids), 1), 256)
+        c.buf("W", W).buf("out", nbytes=want.nbytes, expect=want).buf("ids", ids)
+        c.arg("buf", "W").arg("buf", "out").arg("buf", "ids").arg("u32", K).arg("u32", stride).arg("u32", wt)
+        c.arg("u32", 1).arg("u32", K)
+        cases.append(c)
     return cases
 
 

@@ -23,6 +23,11 @@
 ;       GPU only. Every address 256-byte aligned (kernel code, IBs).
 ;       The kernels take these addresses as 64-bit flat pointers in their
 ;       arguments: whatever the queue's VMID translates must be them.
+;       A driver that gives the GPU no system memory (TIE's V710 VF driver:
+;       bus mastering off, VMID 0 over the framebuffer) answers SYSMEM with
+;       BAR-mapped VRAM at its MC address (the same-address rule holds:
+;       the CPU maps BAR0 there); the IBs and the fence then live in VRAM
+;       the CPU writes and polls uncached.
 ;
 ;   gpu_dma_copy(rdi = device address, rsi = CPU address, rdx = bytes) -> eax 1
 ;       A copy into any allocation (weights, code), done when it returns.
@@ -39,10 +44,16 @@
 ;       ACQUIRE_MEM (cache invalidates), RELEASE_MEM (end of pipe, L2
 ;       written back, a 64-bit value to memory). IBs follow one another in
 ;       the order submitted. No scratch, no HSA signals, no interrupts.
+;       CPU writes through the BAR pass HDP: the driver flushes it on the
+;       ring before the INDIRECT_BUFFER (WAIT_REG_MEM on
+;       GPU_HDP_FLUSH_REQ / _DONE, as gpu/amd/dispatch.inc's kd_dispatch
+;       does before each kernel), so the GPU sees the IB, the arguments
+;       and every host write made before the call.
 ;
 ;   gpu_wait_u64(rdi = CPU address, rsi = target) -> eax 1 | 0
 ;       Until the u64 there is >= target (a RELEASE_MEM of an IB wrote it),
-;       by polling; 0 after a timeout (seconds).
+;       by polling; 0 after a timeout (seconds). After it the CPU reads
+;       what the IB wrote (the state block, the logits) through the BAR.
 ;
 ;   gpu_fill_qmd_base: NVIDIA's; an AMD driver defines it as a ret.
 ;
@@ -50,8 +61,16 @@
 ; descriptor, FLOAT_MODE 0xF0: f32 denormals kept), user SGPRs 0-1 the
 ; kernarg pointer, then workgroup ids x, y, z as rsrc2 enables them,
 ; work-item ids in v0 (gfx11 packs x, y, z there; blocks are 1-D), LDS up
-; to 6 KiB a workgroup, no scratch. The fence is the IB's own RELEASE_MEM:
-; the driver need not add one.
+; to 32 KiB a workgroup (the prompt GEMMs; RSRC2's LDS_SIZE from the
+; launch), no scratch. The fence is the IB's own RELEASE_MEM: the driver need
+; not add one.
+;
+; Replays: a shared VF's world switch can run the work in flight again (the
+; driver's notes, docs/GPU-AMD.md on the amdvf branch). A launch that reads
+; what it writes is wrong when replayed: the ADD forms of the matrix
+; products (k_mv_*, k_mm_*: out = out + W x, the residual) add twice, and so
+; would any launch whose output buffer is its input. Exact runs and
+; benchmarks belong on a whole-GPU VF (NV24: nothing to switch with).
 ; ============================================================================
 %ifndef GPU_IF_INC
 %define GPU_IF_INC

@@ -74,6 +74,7 @@ wreg:
 ; a write of 0, then a read to post it).
 hdp_flush:
     push rax
+    sfence                          ; write-combined BAR0 stores first (vfio.inc, map_bar0_wc)
     mov rax,[av_mmio]
     mov dword [rax+NBIF_VF_HDP_MEM_COHERENCY_FLUSH_CNTL*4],0
     mov eax,[rax+NBIF_RCC_CONFIG_MEMSIZE*4]

@@ -101,11 +101,16 @@ vfio_open:
     mov esi,eax
     mov edi,4
     call cfg_w16
-    ; map them
+    ; map them: BAR0 write-combined when the kernel lets us (map_bar0_wc), else as vfio-pci maps it
+    mov rdi,r13
+    call map_bar0_wc
+    test rax,rax
+    jnz .bar0
     mov edi,0
     call map_region
     test rax,rax
     jz .e_map
+.bar0:
     mov [av_vram],rax
     mov edi,2
     call map_region
@@ -175,6 +180,82 @@ map_region:
 .ok:
     ret
 
+; map_bar0_wc(rdi = BDF string) -> rax = VA of BAR0 mapped write-combined, or 0.
+; vfio-pci maps BARs uncached: every CPU store to VRAM is its own PCIe write
+; and every load a round trip. The kernel's sysfs resource0_wc (prefetchable
+; BARs, PAT on) maps the same BAR write-combined: stores combine into full
+; lines, and MOVNTDQA streams lines back. It must be mapped before anything
+; maps BAR0 through VFIO (vfio-pci then claims the region, and the kernel
+; refuses a second mapping of a claimed range). The CPU still orders its
+; WC stores before a doorbell or register write with SFENCE (ring_commit,
+; hdp_flush). TIE_AMDVF_WC=0 keeps vfio-pci's uncached mapping.
+map_bar0_wc:
+    push rbx
+    push r12
+    mov r12,rdi
+    mov byte [av_bar0_wc],0
+    cmp qword [g_envp],0
+    je .try
+    lea rdi,[s_env_wc]
+    call getenv
+    test rax,rax
+    jz .try
+    cmp byte [rax],'0'
+    je .no
+.try:
+    lea rdi,[g_wcpath]
+    lea rsi,[s_sysfs_dev]
+    mov rdx,r12
+    call strcpy2
+    lea rdi,[g_wcpath2]
+    lea rsi,[g_wcpath]
+    lea rdx,[s_res0_wc]
+    call strcpy2
+    lea rdi,[g_wcpath2]
+    mov esi,O_RDWR | 0x101000       ; O_SYNC
+    xor edx,edx
+    mov eax,SYS_OPEN
+    syscall
+    test rax,rax
+    js .no
+    mov rbx,rax
+    xor edi,edi
+    mov r10d,MAP_SHARED
+%ifdef AMDVF_BAR0_FIXED
+    mov rdi,AMDVF_BAR0_FIXED
+    or r10d,0x100000                ; MAP_FIXED_NOREPLACE
+%endif
+    mov rsi,[g_rsize]
+    mov edx,PROT_RW
+    mov r8,rbx
+    xor r9d,r9d
+    mov eax,SYS_MMAP
+    syscall
+    push rax
+    mov rdi,rbx
+    mov eax,SYS_CLOSE
+    syscall
+    pop rax
+    cmp rax,-4095
+    jae .no
+    mov byte [av_bar0_wc],1
+    LOG "vfio: BAR0 mapped write-combined ("
+    push rdi
+    lea rdi,[g_wcpath2]
+    call puts
+    pop rdi
+    LOG ")"
+    LOGNL
+    jmp .out
+.no:
+    LOG "vfio: BAR0 mapped uncached (vfio-pci)"
+    LOGNL
+    xor eax,eax
+.out:
+    pop r12
+    pop rbx
+    ret
+
 ; cfg_r16(edi = offset) -> eax ; cfg_w16(edi = offset, esi = value): PCI configuration space
 cfg_r16:
     sub rsp,8
@@ -212,7 +293,13 @@ vfio_reset:
 
 section .rodata
 s_container: db "/dev/vfio/vfio", 0
+s_sysfs_dev: db "/sys/bus/pci/devices/", 0
+s_res0_wc:   db "/resource0_wc", 0
+s_env_wc:    db "TIE_AMDVF_WC=", 0
 section .bss
+g_wcpath:       resb 128
+g_wcpath2:      resb 160
+av_bar0_wc:     resb 1
 alignb 8
 g_container:    resq 1
 g_group:        resq 1

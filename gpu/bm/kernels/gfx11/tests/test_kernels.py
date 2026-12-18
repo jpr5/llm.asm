@@ -201,7 +201,8 @@ def q4k_ref(b):
 @test
 def mv_q4k():
     cases = []
-    for seed, (M, K, add, B) in enumerate([(8, 256, 0, 1), (40, 2560, 1, 1), (33, 4096 + 768, 0, 1), (40, 512, 1, 3)]):
+    for seed, (M, K, add, B) in enumerate([(8, 256, 0, 1), (40, 2560, 1, 1), (33, 4096 + 768, 0, 1), (40, 512, 1, 3),
+                                            (16, 1792, 0, 1), (16, 2048, 1, 2), (8, 768, 0, 1)]):
         r = rng(300 + seed)
         b = q4k_blocks(r, M, K)
         x = np.stack([act_values(r, K) for _ in range(B)])
@@ -233,7 +234,8 @@ def q6k_dev(b):
 @test
 def mv_q6k():
     cases = []
-    for seed, (M, K, add, B) in enumerate([(8, 256, 0, 1), (40, 2560, 1, 1), (33, 4096 + 768, 0, 1), (40, 512, 1, 3)]):
+    for seed, (M, K, add, B) in enumerate([(8, 256, 0, 1), (40, 2560, 1, 1), (33, 4096 + 768, 0, 1), (40, 512, 1, 3),
+                                            (16, 1792, 0, 1), (16, 2048, 1, 2), (8, 768, 0, 1)]):
         r = rng(400 + seed)
         b = q6k_blocks(r, M, K)
         x = np.stack([act_values(r, K) for _ in range(B)])

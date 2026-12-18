@@ -13,23 +13,66 @@
 ; super-block: lane i holds code bytes 16 i .. 16 i + 15 (group g = i / 2:
 ; the low nibbles of sub-block 2 g, the high of 2 g + 1). Lanes 0, 1 run
 ; chains 0 and 1 (sub-blocks 0 then 4, 1 then 5), lanes 2, 3 chains 2
-; and 3; the second sub-block of a chain comes from lane i + 4.
+; and 3; the second sub-block of a chain comes from lane i + 4. Four
+; super-blocks a loop: a row's 512 code bytes are asked for together
+; (MV4_LOAD4), which the V710's memory serves faster than 128 or 256.
 ;   grid (ceil(M / 32), tokens), block 256
 ;   kernarg as k_mv_q80 (+0 out  +8 W  +16 q8  +24 xs  +32 xsum  +40 M
 ;   +44 K  +48 W row stride  +52 add  +56 ldb  +60 ldy); K a multiple of 256
 ; ============================================================================
 
-; MV4_LOAD u: one super-block's loads into v(40 + 24 u) ..
-%macro MV4_LOAD 1
+; MV4_NEXT u: the next super-block's loads into slot u (v(40 + 24 u) ..),
+; and the offsets on to the one after it (the loop's tail)
+%macro MV4_NEXT 1
 %assign B 40 + 24 * %1
-    global_load_b128    v(B), v(2), s(6), 128 * %1             ; codes
-    global_load_b128    v(B + 4), v(4), s(8), 256 * %1         ; activations, low sub-block
-    global_load_b128    v(B + 8), v(4), s(8), 256 * %1 + 32    ; high
-    global_load_b128    v(B + 12), v(3), s(6), 16 * %1         ; header
+    global_load_b128    v(B), v(2), s(6)                       ; codes
+    global_load_b128    v(B + 4), v(4), s(8)                   ; activations, low sub-block
+    global_load_b128    v(B + 8), v(4), s(8), 32               ; high
+    global_load_b128    v(B + 12), v(3), s(6)                  ; header
     global_load_b32     v(B + 16), v(5), s(10)                 ; xs low
     global_load_b32     v(B + 17), v(11), s(10)                ; xs high
     global_load_b32     v(B + 18), v(5), s(12)                 ; xsum low
     global_load_b32     v(B + 19), v(11), s(12)                ; xsum high
+    v_add_nc_u32        v(2), lit(128), v(2)
+    v_add_nc_u32        v(3), k(16), v(3)
+    v_add_nc_u32        v(4), lit(256), v(4)
+    v_add_nc_u32        v(5), s(20), v(5)
+    v_add_nc_u32        v(11), s(20), v(11)
+%endmacro
+
+; MV4_LOAD4: four super-blocks into slots 0..3, a row's codes first (its
+; 512 bytes in one burst), then the headers, activations, xs and xsum;
+; the offsets on past them
+%macro MV4_LOAD4 0
+%assign u 0
+%rep 4
+    global_load_b128    v(40 + 24 * u), v(2), s(6), 128 * u    ; codes
+%assign u u + 1
+%endrep
+%assign u 0
+%rep 4
+    global_load_b128    v(52 + 24 * u), v(3), s(6), 16 * u     ; header
+%assign u u + 1
+%endrep
+%assign u 0
+%rep 4
+    global_load_b128    v(44 + 24 * u), v(4), s(8), 256 * u    ; activations
+    global_load_b128    v(48 + 24 * u), v(4), s(8), 256 * u + 32
+%assign u u + 1
+%endrep
+%assign u 0
+%rep 4
+    global_load_b32     v(56 + 24 * u), v(5), s(10)            ; xs low
+    global_load_b32     v(57 + 24 * u), v(11), s(10)           ; xs high
+    global_load_b32     v(58 + 24 * u), v(5), s(12)            ; xsum low
+    global_load_b32     v(59 + 24 * u), v(11), s(12)           ; xsum high
+    v_add_nc_u32        v(5), s(20), v(5)
+    v_add_nc_u32        v(11), s(20), v(11)
+%assign u u + 1
+%endrep
+    v_add_nc_u32        v(2), lit(512), v(2)
+    v_add_nc_u32        v(3), k(64), v(3)
+    v_add_nc_u32        v(4), lit(1024), v(4)
 %endmacro
 
 ; MV4_SCM sc, m, shift, t0, t1, t2: the 6-bit scale and min of a
@@ -130,7 +173,7 @@
 %endmacro
 %endif
 
-KD k_mv_q4k_kd, k_mv_q4k, 64, 0, 96, RSRC2_XY
+KD k_mv_q4k_kd, k_mv_q4k, 64, 0, 136, RSRC2_XY
     s_load_b512         s(4), s(0), 0           ; s4 out, s6 W, s8 q8, s10 xs, s12 xsum, s14 M, s15 K, s16 stride, s17 add, s18 ldb, s19 ldy
     v_lshrrev_b32       v(1), k(3), v(0)
     v_and_b32           v(6), k(7), v(0)        ; i
@@ -161,33 +204,24 @@ KD k_mv_q4k_kd, k_mv_q4k, 64, 0, 96, RSRC2_XY
     s_lshl_b32          s(21), s(18), k(2)      ; 4 ldb
     v_add_nc_u32        v(11), s(21), v(5)      ; xs of the high sub-block
     s_lshl_b32          s(20), s(18), k(5)      ; xs step: 8 sub-blocks
-    s_lshr_b32          s(22), s(15), k(8)      ; super-blocks
-.l2:
-    s_cmp_lt_u32        s(22), k(2)
+    s_lshr_b32          s(22), s(15), k(8)      ; super-blocks left
+    ; four super-blocks a step, their loads issued together (a row's bytes
+    ; in one burst), then a step at a time for the rest
+.l4:
+    s_cmp_lt_u32        s(22), k(4)
     s_cbranch_scc1      .l1
-    MV4_LOAD            0
-    v_add_nc_u32        v(5), s(20), v(5)
-    v_add_nc_u32        v(11), s(20), v(11)
-    MV4_LOAD            1
-    v_add_nc_u32        v(5), s(20), v(5)
-    v_add_nc_u32        v(11), s(20), v(11)
-    v_add_nc_u32        v(2), lit(256), v(2)
-    v_add_nc_u32        v(3), k(32), v(3)
-    v_add_nc_u32        v(4), lit(512), v(4)
+    MV4_LOAD4
     s_waitcnt           WAIT_VM0
     MV4_STEP            0
     MV4_STEP            1
-    s_sub_u32           s(22), s(22), k(2)
-    s_branch            .l2
+    MV4_STEP            2
+    MV4_STEP            3
+    s_sub_u32           s(22), s(22), k(4)
+    s_branch            .l4
 .l1:
     s_cmp_eq_u32        s(22), k(0)
     s_cbranch_scc1      .sum
-    MV4_LOAD            0
-    v_add_nc_u32        v(5), s(20), v(5)
-    v_add_nc_u32        v(11), s(20), v(11)
-    v_add_nc_u32        v(2), lit(128), v(2)
-    v_add_nc_u32        v(3), k(16), v(3)
-    v_add_nc_u32        v(4), lit(256), v(4)
+    MV4_NEXT            0
     s_waitcnt           WAIT_VM0
     MV4_STEP            0
     s_sub_u32           s(22), s(22), k(1)

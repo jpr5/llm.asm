@@ -10,21 +10,62 @@
 ; bytes 64 h + 32 (i & 1), nibble i / 2 & 1; qh bytes 32 h, bits 2 (i % 4)).
 ; Codes become 4 (code - 32) as int8 ((code ^ 32) << 2), so a 16-weight
 ; dot product is 4 times the contract's; T_b = (sc0 D0 + sc1 D1) >> 2.
-; Lane r < 4 runs chain r: its block, then lane r + 4's.
+; Lane r < 4 runs chain r: its block, then lane r + 4's. Four
+; super-blocks a loop, a row's ql and qh asked for together (MV6_LOAD4).
 ;   grid (ceil(M / 32), tokens), block 256
 ;   kernarg as k_mv_q80; K a multiple of 256
 ; ============================================================================
-%macro MV6_LOAD 1
+; MV6_NEXT u: the next super-block's loads into slot u (v(40 + 32 u) ..),
+; and the offsets on to the one after it (the loop's tail)
+%macro MV6_NEXT 1
 %assign B 40 + 32 * %1
-    global_load_b128    v(B), v(2), s(6), 128 * %1             ; ql
-    global_load_b128    v(B + 4), v(2), s(6), 128 * %1 + 16
-    global_load_b128    v(B + 8), v(3), s(6), 64 * %1          ; qh
-    global_load_b128    v(B + 12), v(3), s(6), 64 * %1 + 16
-    global_load_b128    v(B + 16), v(4), s(8), 256 * %1        ; activations
-    global_load_b128    v(B + 20), v(4), s(8), 256 * %1 + 16
-    global_load_u16     v(B + 24), v(5), s(6), 16 * %1         ; sc0, sc1
-    global_load_u16     v(B + 25), v(11), s(6), 2 * %1         ; d
+    global_load_b128    v(B), v(2), s(6)                       ; ql
+    global_load_b128    v(B + 4), v(2), s(6), 16
+    global_load_b128    v(B + 8), v(3), s(6)                   ; qh
+    global_load_b128    v(B + 12), v(3), s(6), 16
+    global_load_b128    v(B + 16), v(4), s(8)                  ; activations
+    global_load_b128    v(B + 20), v(4), s(8), 16
+    global_load_u16     v(B + 24), v(5), s(6)                  ; sc0, sc1
+    global_load_u16     v(B + 25), v(11), s(6)                 ; d
     global_load_b32     v(B + 26), v(12), s(10)                ; xs
+    v_add_nc_u32        v(2), lit(128), v(2)
+    v_add_nc_u32        v(3), k(64), v(3)
+    v_add_nc_u32        v(5), k(16), v(5)
+    v_add_nc_u32        v(11), k(2), v(11)
+    v_add_nc_u32        v(4), lit(256), v(4)
+    v_add_nc_u32        v(12), s(22), v(12)
+%endmacro
+
+; MV6_LOAD4: four super-blocks into slots 0..3, a row's ql then qh first
+; (512 and 256 bytes in bursts), then the rest; the offsets on past them
+%macro MV6_LOAD4 0
+%assign u 0
+%rep 4
+    global_load_b128    v(40 + 32 * u), v(2), s(6), 128 * u    ; ql
+    global_load_b128    v(44 + 32 * u), v(2), s(6), 128 * u + 16
+%assign u u + 1
+%endrep
+%assign u 0
+%rep 4
+    global_load_b128    v(48 + 32 * u), v(3), s(6), 64 * u     ; qh
+    global_load_b128    v(52 + 32 * u), v(3), s(6), 64 * u + 16
+%assign u u + 1
+%endrep
+%assign u 0
+%rep 4
+    global_load_b128    v(56 + 32 * u), v(4), s(8), 256 * u    ; activations
+    global_load_b128    v(60 + 32 * u), v(4), s(8), 256 * u + 16
+    global_load_u16     v(64 + 32 * u), v(5), s(6), 16 * u     ; sc0, sc1
+    global_load_u16     v(65 + 32 * u), v(11), s(6), 2 * u     ; d
+    global_load_b32     v(66 + 32 * u), v(12), s(10)           ; xs
+    v_add_nc_u32        v(12), s(22), v(12)
+%assign u u + 1
+%endrep
+    v_add_nc_u32        v(2), lit(512), v(2)
+    v_add_nc_u32        v(3), lit(256), v(3)
+    v_add_nc_u32        v(5), k(64), v(5)
+    v_add_nc_u32        v(11), k(8), v(11)
+    v_add_nc_u32        v(4), lit(1024), v(4)
 %endmacro
 
 %macro MV6_STEP 1
@@ -54,7 +95,7 @@
     v_mad_i32_i24       v(B + 29), v(B + 9), v(B + 30), v(B + 29)
     v_ashrrev_i32       v(B + 29), k(2), v(B + 29)             ; T_b
     v_cvt_f32_i32       v(B + 29), v(B + 29)
-    v_cvt_f32_f16       v(B + 25), v(B + 25)                   ; d
+    v_cvt_f32_f16_e64   v(B + 25), v(B + 25)                   ; d
     v_mul_f32           v(B + 26), v(B + 25), v(B + 26)        ; fl(d xs_b)
     v_fmac_f32          v(20), v(B + 29), v(B + 26)
     v_mov_b32_dpp       v(B + 10), v(B + 29), DPP_ROW_XMASK(4)
@@ -78,7 +119,7 @@
 %endmacro
 %endif
 
-KD k_mv_q6k_kd, k_mv_q6k, 64, 0, 104, RSRC2_XY
+KD k_mv_q6k_kd, k_mv_q6k, 64, 0, 168, RSRC2_XY
     s_load_b512         s(4), s(0), 0           ; s4 out, s6 W, s8 q8, s10 xs, s12 xsum, s14 M, s15 K, s16 stride, s17 add, s18 ldb, s19 ldy
     v_lshrrev_b32       v(1), k(3), v(0)
     v_and_b32           v(6), k(7), v(0)        ; i
@@ -112,34 +153,24 @@ KD k_mv_q6k_kd, k_mv_q6k, 64, 0, 104, RSRC2_XY
     v_mul_lo_u32        v(12), v(6), s(18)
     v_lshlrev_b32       v(12), k(2), v(12)      ; xs: 4 ldb i
     s_lshl_b32          s(22), s(18), k(5)      ; xs step: 8 blocks
-    s_lshr_b32          s(23), s(15), k(8)      ; super-blocks
-.l2:
-    s_cmp_lt_u32        s(23), k(2)
+    s_lshr_b32          s(23), s(15), k(8)      ; super-blocks left
+    ; four super-blocks a step, their loads issued together (a row's bytes
+    ; in one burst), then a step at a time for the rest
+.l4:
+    s_cmp_lt_u32        s(23), k(4)
     s_cbranch_scc1      .l1
-    MV6_LOAD            0
-    v_add_nc_u32        v(12), s(22), v(12)
-    MV6_LOAD            1
-    v_add_nc_u32        v(12), s(22), v(12)
-    v_add_nc_u32        v(2), lit(256), v(2)
-    v_add_nc_u32        v(3), lit(128), v(3)
-    v_add_nc_u32        v(5), k(32), v(5)
-    v_add_nc_u32        v(11), k(4), v(11)
-    v_add_nc_u32        v(4), lit(512), v(4)
+    MV6_LOAD4
     s_waitcnt           WAIT_VM0
     MV6_STEP            0
     MV6_STEP            1
-    s_sub_u32           s(23), s(23), k(2)
-    s_branch            .l2
+    MV6_STEP            2
+    MV6_STEP            3
+    s_sub_u32           s(23), s(23), k(4)
+    s_branch            .l4
 .l1:
     s_cmp_eq_u32        s(23), k(0)
     s_cbranch_scc1      .sum
-    MV6_LOAD            0
-    v_add_nc_u32        v(12), s(22), v(12)
-    v_add_nc_u32        v(2), lit(128), v(2)
-    v_add_nc_u32        v(3), k(64), v(3)
-    v_add_nc_u32        v(5), k(16), v(5)
-    v_add_nc_u32        v(11), k(2), v(11)
-    v_add_nc_u32        v(4), lit(256), v(4)
+    MV6_NEXT            0
     s_waitcnt           WAIT_VM0
     MV6_STEP            0
     s_sub_u32           s(23), s(23), k(1)

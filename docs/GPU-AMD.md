@@ -29,6 +29,13 @@ from) and the recovery check after TIE's driver lets the VF go.
     make amdvf-verify-isa    # TIE's kernels against llvm-mc (a checker only)
     make gpu-firmware-amd    # linux-firmware files, sha256-pinned, with LICENSE.amdgpu
     sudo make test-amdvf     # on a V710 VM: probe, run (hold and released), test_hello, amdgpu rebind
+    make amdvf-engine        # upstream's gfx1100 engines (/dev/kfd) from 00-engine
+
+On NV24 the recovery check needs `TIE_AMDVF_AMDGPU_ARGS=ip_block_mask=0xfffffe7f`
+(VCN and JPEG off): the host refuses linux-firmware's `vcn_4_0_0.bin`
+(LOAD_IP_FW status 0xFFFF3041) whether or not TIE's driver ran first, so
+in-tree amdgpu fails its init there on VCN alone; with VCN off it brings up
+GFX, SDMA, MES and SMU on the VF TIE's driver let go.
 
 The firmware is never committed. `gpu/firmware.pins` pins linux-firmware at
 commit `af1629cc577b2c04e16fffe5b930ae9a6a0b0a83` and five files by size and
@@ -81,11 +88,16 @@ the NV4 VF:
   (accumulating into its output) can be wrong if a switch lands inside it.
 - The host resets the VF (FLR_NOTIFICATION, then FLR_NOTIFICATION_CMPL in
   the mailbox) when the VF holds full access for more than a few seconds,
-  and when a dispatch runs so long that the world switch cannot preempt it
-  (the driver sets up no compute wave save/restore: no trap handler, no
-  context save area). Upstream's `test_bw` (1.6 GB per pass) hits the
-  second on NV4. A whole-GPU VM (NV24: one VF, nothing to switch with) is
-  where long kernels and bandwidth are measured.
+  and when a kernel is still running at a moment the host takes the GPU
+  back: the driver sets up no compute wave save/restore (no trap handler,
+  no context save area), so a running wave cannot be preempted. On NV24
+  (the whole GPU, one VF) this happens once, shortly after the release: a
+  1.5 GB pass as the queue's first work hung and was reset every time, and
+  ran at full bandwidth once the driver waited 300 ms after the release
+  (`rel_settle`). On NV4 the host switches between six VFs all the time,
+  so long kernels (upstream's `test_bw`, the timing loops of `test_gemv`
+  and `test_gemv_k`) can still be cut or reset there; whole-GPU VMs are
+  the ones to run long kernels on until the driver has wave save/restore.
 
 The CPU writes upstream's "host" buffers through BAR0, which vfio-pci maps
 uncached: the GPU sees them, but the tests' CPU reference loops (reading W
@@ -102,3 +114,29 @@ its `syscall` routed through the shim, so that the test's own exit lets the
 VF go (fini, FLR). Environment: `TIE_AMDVF_GROUP` (default
 `/dev/vfio/noiommu-0`), `TIE_GPU` (default `0002:00:00.0`), `TIE_FIRMWARE`,
 `TIE_AMDVF_HOLD=1` (stay in full access: short runs only).
+
+## Results (Thu Dec 17, 2026)
+
+Session 2 (NV4, 1/6 of a V710) brought the driver up; session 3 (NV24, the
+whole V710) ran upstream's tests through it. Evidence: `rdna-run/s2`,
+`rdna-run/s3` beside the work trees.
+
+| test (through TIE's driver) | NV4 | NV24 | session 1 (amdgpu + KFD, NV24) |
+|---|---|---|---|
+| `tie-amdvf run ... hold` (hello M1/M2, copy, vadd, GART) | pass | pass | |
+| `tie-amdvf run` (the same after REL_GPU_INIT_ACCESS) | pass (with `q_retire`) | pass | |
+| `test_hello` | pass | pass | pass |
+| `test_gemv` (Q8_0, A/C/D/E/B) | A-E pass, B cut by a world switch | all pass | all pass |
+| `test_gemv_k` (Q4_K, Q6_K, Q5_K, IQ4_XS) | Q4_K, Q6_K pass, then reset by the host | all pass | all pass |
+| `test_bw` VRAM read, 1536 MB | reset by the host | 379.2 GB/s | 380.7 GB/s |
+| `tie-amdvf run ... bw` (the same kernel), 1536 MB | | 380.9 GB/s | |
+| GEMV Q8_0 151936 x 1024 (lm_head) | | 336.2 GB/s | 362.1 GB/s |
+| GEMV Q4_K / Q6_K / Q5_K / IQ4_XS 32768 x 4096 | 328 / 344 / - / - GB/s | 292 / 311 / 304 / 297 GB/s | 347 / 357 / 348 / 346 GB/s |
+
+`test_bw`'s GTT row reads VRAM here (the shim has no host memory for the
+GPU), and its USERPTR row fails by design. The streaming kernel matches
+session 1; the GEMVs run 7-16% slower than under amdgpu + KFD, and why is
+open. Fence polling is ruled out (the same numbers with a 1 ms service
+interval, and a 9 us hello launch to fence); the candidates are the full
+L2 write-back and invalidate around every launch (ACQUIRE_MEM, RELEASE_MEM
+with CACHE_FLUSH_AND_INV_TS) and clocks (nothing here sets a power profile).

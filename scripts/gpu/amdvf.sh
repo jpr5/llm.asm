@@ -16,7 +16,10 @@
 #               upstream's test_hello over kfd_shim, with the firmware from
 #               scripts/gpu/firmware.sh fetch-amd (TIE_FIRMWARE overrides);
 #               amdgpu, if present, then takes the VF again as the recovery
-#               check (TIE_AMDVF_REBIND=0 skips it).
+#               check (TIE_AMDVF_REBIND=0 skips it; TIE_AMDVF_AMDGPU_ARGS are
+#               its module options: on NV24 ip_block_mask=0xfffffe7f, since
+#               the host refuses linux-firmware's VCN image there with or
+#               without TIE's driver before it).
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
 out=$top/build/gpu/amdvf
@@ -102,7 +105,9 @@ run_test() {
 	if [ "${TIE_AMDVF_REBIND:-1}" = 1 ] && modinfo amdgpu > /dev/null 2>&1; then
 		echo "$bdf" > "$d/driver/unbind"
 		echo > "$d/driver_override"
-		modprobe amdgpu && [ -e "$d/driver" ] &&
+		modprobe -r amdgpu 2> /dev/null || true
+		# shellcheck disable=SC2086
+		modprobe amdgpu ${TIE_AMDVF_AMDGPU_ARGS:-} && [ -e "$d/driver" ] &&
 			echo "amdvf: amdgpu took the VF again after TIE's driver and the FLR ($(basename "$(readlink -f "$d/driver")"))"
 	fi
 }

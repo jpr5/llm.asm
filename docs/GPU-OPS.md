@@ -508,11 +508,66 @@ is the Q4_K GEMMs 303 ms, the Q6_K GEMMs 114 ms, attention 63 ms,
 SwiGLU 14 ms; Qwen3-4B Q8_0 (505 ms) the Q8_0 GEMMs 412 ms; Qwen3-8B
 (978 ms) 621, 254 and 66 ms. The GEMMs reach about 4.5 TMAC/s (int8),
 a fraction of WMMA's rate; neither the grid order nor running the loads
-ahead moved them, and what bounds them is still to be found. A Qwen3-8B
+ahead moved them; session 11 found their loads bound them (below). A Qwen3-8B
 decode step (19.1 ms profiled, 19.7 ms a token unprofiled) is the
 GEMVs' 17.4 ms; upstream's gfx1100 Q4_K GEMV reads 336.6 GB/s on TIE's
 driver (32768 x 4096, session 9), so its row layout (a wave's 32 lanes
 over 512 contiguous bytes of one row) is the next thing to try there.
+
+### Against llama.cpp's prompt kernels (the gap)
+
+llama.cpp 3f4c934 (the build of the bar: `rdna-run/s1/06-bench`) on
+gfx1101, read from `ggml/src/ggml-cuda` (`mmq.cu`
+`ggml_cuda_should_use_mmq`, `mmq.cuh`, `mmq-config-rdna3.cuh`,
+`mmq-load-tiles.cuh`, `mmq-vec-dot.cuh`, `quantize.cu`, `fattn.cu`),
+against TIE's gfx11 kernels of the table above. Bytes a MAC are the bytes
+a workgroup reads from memory (L2 and below) for its multiply-adds;
+TIE's times are `TIE_PROF`'s for a 512-token chunk (session 10),
+llama.cpp's the whole pp512 (FA on; per-kernel times are to be measured).
+
+| | TIE gfx11 (amdp3 b29d1312) | llama.cpp 3f4c934, RDNA3 |
+|---|---|---|
+| Q4_K GEMM | `k_mm_q4k`: 32 rows x 32 tokens a workgroup, 128 threads; wave p takes the sub-blocks j = p (mod 4) of the whole tile (the exact chains), its operands from memory straight to VGPRs; LDS (32 KiB) only for the four chains' final sum; 192 VGPRs, at most 4 workgroups a WGP (LDS); 0.057 B/MAC (a wave's 32-deep step: codes 512 B, activations 1,024 B, xs and xsum 256 B, headers 64 B for 32 x 32 x 32 MACs) | `mul_mat_q<Q4_K, J=128>`: I = 64 rows x J = 128 tokens, 128 threads, `__launch_bounds__(128, 1)`, stream-k off (every RDNA3 case), grid (B / 128, M / 64) with the token tiles innermost; a K step of 256: the workgroup unpacks its 64 rows' nibbles to int8 and `d sc`, `-dmin m` (half2 a 32-block) into LDS, then the 128 tokens' q8_1 (int8, `{d, d sum(q)}` a 32-block) in two halves; wave w owns rows 16w..16w+15 against all 128 tokens: eight 16 x 16 tiles, 64 f32 accumulators a lane, `sum += dA dB C + mA sB`; LDS 38.4 KiB (at most 3 workgroups a WGP); 0.022 B/MAC (rows 64 x 144 B, tokens 128 x 288 B a 256 step) |
+| Q8_0 GEMM | `k_mm_q80`: the same tile and split, 152 VGPRs, LDS 16 KiB; 0.068 B/MAC | the same kernel with Q8_0 rows in LDS (int8 + f32 d a block): 0.026 B/MAC |
+| Q6_K GEMM | `k_mm_q6k` (fast mode): the same tile, the GEMV's integer steps, 208 VGPRs, LDS 16 KiB; 0.061 B/MAC | no MMQ for B > 128 on RDNA3_0 (`should_use_mmq`: Q6_K only for ne11 <= 128): dequantize to f16, then hipBLAS's f16 GEMM |
+| activations | `k_quant` / the norm's FMT_Q8E: int8 rows (token-major), `xs` and `xsum` per 32-block (block-major) | `quantize_mmq_q8_1`: block_q8_1_mmq, 128 values a token with their four scales, K-block-major, so a step's 128 tokens are one contiguous run |
+| attention | `k_attn`: f32 / f16 VALU, 208 VGPRs | `fattn-mma-f16` (WMMA f16) for GQA with head 128 (`fattn.cu`: AMD WMMA, `gqa_opt_applies`) |
+| measured, Qwen3-4B Q4_K_M chunk | 506 ms: Q4_K GEMMs 303, Q6_K 114, attention 63, SwiGLU 14 | 157 ms the whole pp512 (FA off: 176 ms) |
+| Qwen3-4B Q8_0 | 505 ms: Q8_0 GEMMs 412 | 154 ms |
+| Qwen3-8B Q4_K_M | 978 ms: 621, 254, attention 66 | 290 ms |
+
+What it comes to. A Qwen3-4B chunk is 1.86 T multiply-adds in its
+matrices (36 layers of 100.9 M weights, 512 tokens); TIE's GEMMs do them
+in 417 ms, 4.5 TMAC/s, while llama.cpp's whole pp512 is 157 ms, so its
+GEMMs run at 11.8 TMAC/s or more. WMMA's int8 rate on the V710 is 34.6
+TMAC/s (108 SIMDs, a 16x16x16 product in 32 clocks, 2.5 GHz): TIE's GEMMs
+are at 13% of it, llama.cpp's at 34% or more. Session 11 found what
+bounds TIE's (Qwen3-4B Q8_0, `k_mm_q80`, one host): the kernel 354 ms,
+without its loads 127 ms, its loads alone 299 ms, without the epilogue
+310 ms, CU mode 348 ms. So it is the loads: a 32 x 32 tile per wave
+reads 2.6x llama.cpp's bytes per multiply-add, every workgroup reading
+its own copy of the activations, where llama.cpp's four waves share one
+copy of 128 tokens in LDS and each wave reuses its 16 rows across all 128
+tokens. The rest is smaller: llama.cpp's Q6_K takes hipBLAS's f16 GEMM
+(the f16 and int8 WMMA rates are the same on RDNA3), its attention WMMA
+(FA on saves 19 ms of 176). sm86's fast mode already has this design
+(`k_gemm_kq4_imma_64x128`, `k_gemm_kq6_imma_64x128`: 64 x 128 tiles,
+the activations through shared memory); gfx11's fast mode does not.
+
+In order of expected gain, for fast mode (exact mode keeps its rows and
+the CPU's bytes):
+
+1. The Q4_K and Q8_0 prompt GEMMs at 64 rows x 128 tokens, llama.cpp's
+   split (a wave's 16 rows against the workgroup's 128 tokens, the
+   tokens through LDS once for all four waves), its arithmetic per
+   32-block (`acc += float(T) (d sc xs) - (dmin m) (xs sum q)`): 2.6x
+   fewer bytes a multiply-add, Qwen3-4B's 303 + 114 ms of GEMMs toward
+   the 100 ms llama.cpp's rate gives.
+2. The Q6_K GEMM on the same tile (int8 codes - 32, the two 16-blocks'
+   scales combined in int32 as sm86's `kq6`), measured against
+   dequantize + f16.
+3. Prefill attention on WMMA (f16 Q K^T and P V): 63 ms against
+   llama.cpp's under 20.
 
 ## The engine
 

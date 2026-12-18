@@ -1,0 +1,163 @@
+"""Kernel test cases for the gfx11 pack: launches of kernels with their
+buffers, arguments and expected bytes, run two ways:
+
+- on the emulator (emu.py), here, for every case (tests/test_kernels.py);
+- on a GPU, by the hardware runner (gpu/amd/tests/gfx11run.asm) through
+  the AMD dispatch interface (gpu/amd/dispatch.inc): write_cases() writes
+  each case as a file of its own (format below) beside the code image it
+  was made for (image.bin: kernels.inc at offset 0).
+
+Case file (little-endian), every section 8-aligned:
+  "G11CASE2", u32 launches, u32 buffers, u32 name bytes, u32 0, the name;
+  per launch: u32 kernel descriptor offset in the image, u32 grid x, y, z
+  (workgroups), u32 block, u32 LDS bytes, u32 kernarg bytes, u32
+  relocations, then the kernarg template and the relocations (u32 kernarg
+  offset, u32 buffer: the buffer's GPU address is added there as a u64);
+  per buffer: u32 flags (1: input bytes follow, 2: expected bytes follow),
+  u32 fill byte, u64 bytes, [input], [expected].
+"""
+import os
+import struct
+
+import numpy as np
+
+import emu
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+GFX11 = os.path.dirname(HERE)
+IMAGE_SRC = os.path.join(GFX11, "kernels.inc")
+
+_image = None
+
+
+def image():
+    """the code image (kernels.inc at offset 0), its records and symbols"""
+    global _image
+    if _image is None:
+        _image = emu.load(IMAGE_SRC)
+    return _image
+
+
+class Buf:
+    def __init__(self, name, data=None, nbytes=None, expect=None, fill=0):
+        self.name = name
+        self.data = None if data is None else np.ascontiguousarray(data).view(np.uint8).ravel().copy()
+        self.nbytes = int(nbytes if nbytes is not None else len(self.data))
+        self.expect = None if expect is None else np.ascontiguousarray(expect).view(np.uint8).ravel().copy()
+        self.fill = fill
+
+
+class Launch:
+    def __init__(self, kd, grid, block, lds):
+        self.kd, self.grid, self.block, self.lds = kd, tuple(grid), block, lds
+        self.args = []
+
+
+class Case:
+    def __init__(self, name, kd=None, grid=None, block=None, lds=0):
+        self.name = name
+        self.bufs = []
+        self.launches = []
+        if kd:
+            self.launch(kd, grid, block, lds)
+
+    def launch(self, kd, grid, block, lds=0):
+        self.launches.append(Launch(kd, grid, block, lds))
+        return self
+
+    def buf(self, name, data=None, nbytes=None, expect=None, fill=0):
+        self.bufs.append(Buf(name, data, nbytes, expect, fill))
+        return self
+
+    def arg(self, kind, v):
+        """an argument of the last launch: buf, u32, f32, u64"""
+        self.launches[-1].args.append((kind, v))
+        return self
+
+    def kernarg(self, ln, addrs):
+        out = bytearray()
+        relocs = []
+        names = [b.name for b in self.bufs]
+        for kind, v in ln.args:
+            if kind == "buf":
+                out += b"\0" * ((-len(out)) % 8)
+                relocs.append((len(out), names.index(v)))
+                out += struct.pack("<Q", addrs.get(v, 0))
+            elif kind == "bufoff":                 # (buffer, byte offset)
+                out += b"\0" * ((-len(out)) % 8)
+                relocs.append((len(out), names.index(v[0])))
+                out += struct.pack("<Q", addrs.get(v[0], 0) + v[1])
+            elif kind == "u32":
+                out += struct.pack("<I", v & 0xffffffff)
+            elif kind == "f32":
+                out += struct.pack("<f", v)
+            elif kind == "u64":
+                out += b"\0" * ((-len(out)) % 8)
+                out += struct.pack("<Q", v)
+        return bytes(out), relocs
+
+    # ----------------------------------------------------------- emulator
+    def run_emu(self, perturb=False, order=1):
+        code, recs, syms = image()
+        e = emu.Emu(code, recs, syms, perturb=perturb, order=order)
+        addrs = {}
+        for b in self.bufs:
+            a = e.mem.alloc(b.nbytes, 256, fill=b.fill)
+            if b.data is not None:
+                e.mem.write(a, b.data)
+            addrs[b.name] = a
+        for ln in self.launches:
+            karg, _ = self.kernarg(ln, addrs)
+            e.launch(ln.kd, karg, ln.grid, ln.block, ln.lds)
+        return {b.name: e.mem.read(addrs[b.name], b.nbytes) for b in self.bufs}, e
+
+    def check_emu(self, **kw):
+        out, e = self.run_emu(**kw)
+        bad = []
+        for b in self.bufs:
+            if b.expect is None:
+                continue
+            got = out[b.name]
+            if not np.array_equal(got, b.expect):
+                i = int(np.nonzero(got != b.expect)[0][0])
+                bad.append("%s: byte %d of %d differs (got %02x, want %02x; %d bytes differ)" % (
+                    b.name, i, b.nbytes, got[i], b.expect[i], int((got != b.expect).sum())))
+        return bad, out
+
+    # ----------------------------------------------------------- hardware
+    def serialize(self):
+        code, recs, syms = image()
+
+        def pad8(b):
+            return b + b"\0" * ((-len(b)) % 8)
+        name = self.name.encode()
+        out = pad8(struct.pack("<8sIIII", b"G11CASE2", len(self.launches), len(self.bufs), len(name), 0) + name)
+        for ln in self.launches:
+            karg, relocs = self.kernarg(ln, {})
+            out += struct.pack("<IIIIIIII", syms[ln.kd], *ln.grid, ln.block, ln.lds, len(karg), len(relocs))
+            out += pad8(karg)
+            out += pad8(b"".join(struct.pack("<II", o, i) for o, i in relocs))
+        for b in self.bufs:
+            flags = (1 if b.data is not None else 0) | (2 if b.expect is not None else 0)
+            out += struct.pack("<IIQ", flags, b.fill & 0xff, b.nbytes)
+            if b.data is not None:
+                out += pad8(b.data.tobytes())
+            if b.expect is not None:
+                out += pad8(b.expect.tobytes())
+        return out
+
+
+def write_cases(cases, outdir):
+    os.makedirs(outdir, exist_ok=True)
+    code, recs, syms = image()
+    with open(os.path.join(outdir, "image.bin"), "wb") as f:
+        f.write(code)
+    names = []
+    for i, c in enumerate(cases):
+        fn = "%03d_%s.case" % (i, c.name)
+        with open(os.path.join(outdir, fn), "wb") as f:
+            f.write(c.serialize())
+        names.append(fn)
+    with open(os.path.join(outdir, "cases.txt"), "w") as f:
+        f.write("\n".join(names) + "\n")
+    return names

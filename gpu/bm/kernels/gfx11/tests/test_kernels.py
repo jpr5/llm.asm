@@ -1,0 +1,551 @@
+#!/usr/bin/env python3
+"""The gfx11 kernels against the exact contract's reference, on the
+emulator (no GPU): each case's outputs must equal tests/exact/ref's bytes.
+Every case runs with the waves of a workgroup in both orders and with the
+hardware's approximations (v_rcp_f32, v_sqrt_f32) one ulp off.
+
+  test_kernels.py [-k NAME] [--write DIR]
+    --write DIR: also write every case for the hardware runner
+    (tests/hw/gfx11run: its README lists the command)
+"""
+import argparse
+import os
+import sys
+import time
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import kcase  # noqa: E402
+import ref  # noqa: E402
+
+sys.path.insert(0, os.path.join(ref.TOP, "scripts"))
+import gguf_to_asmbin as g2a  # noqa: E402
+
+TESTS = []
+
+
+def test(fn):
+    TESTS.append(fn)
+    return fn
+
+
+def rng(seed):
+    return np.random.default_rng(seed)
+
+
+def act_values(r, n, scale=1.0):
+    """activations with the edges the contract cares about: zeros, a zero
+    block, denormals, large values, ties of the code rounding"""
+    x = (r.standard_normal(n) * scale).astype(np.float32)
+    if n >= 128:
+        x[32:64] = 0                                         # a zero block
+        x[64:96] = (r.standard_normal(32) * 1e-39).astype(np.float32)   # denormals
+        x[96] = np.float32(-0.0)
+        x[100] = np.float32(3e38)
+    return x
+
+
+# ---------------------------------------------------------------- quant
+@test
+def quant():
+    cases = []
+    for seed, (rows, K) in enumerate([(1, 256), (3, 320), (2, 4096 + 96)]):
+        r = rng(seed)
+        ldb = (rows + 31) & ~31
+        x = np.stack([act_values(r, K, 10.0 ** r.integers(-3, 4)) for _ in range(rows)])
+        q8 = np.zeros((rows, K), dtype=np.int8)
+        xs = np.zeros((K // 32, ldb), dtype=np.float32)
+        xsum = np.zeros((K // 32, ldb), dtype=np.float32)
+        for i in range(rows):
+            q, s, t = ref.quant_q8(x[i])
+            q8[i], xs[:, i], xsum[:, i] = q, s, t
+        c = kcase.Case("quant_%dx%d" % (rows, K), "k_quant_kd", ((K // 32 + 7) // 8, rows, 1), 256)
+        c.buf("in", x).buf("q8", nbytes=q8.nbytes, expect=q8)
+        c.buf("xs", nbytes=xs.nbytes, expect=xs).buf("xsum", nbytes=xsum.nbytes, expect=xsum)
+        c.arg("buf", "in").arg("buf", "q8").arg("buf", "xs").arg("buf", "xsum")
+        c.arg("u32", K).arg("u32", ldb).arg("u32", K).arg("u32", 0)
+        cases.append(c)
+    return cases
+
+
+# ---------------------------------------------------------------- norm
+@test
+def norm():
+    cases = []
+    for seed, (rows, K, q8e) in enumerate([(1, 128, 0), (3, 2560, 1), (2, 4096 + 32 * 3, 1), (1, 96, 1)]):
+        r = rng(100 + seed)
+        ldb = (rows + 31) & ~31
+        x = np.stack([act_values(r, K, 10.0 ** r.integers(-2, 3)) for _ in range(rows)])
+        if K >= 128:
+            x[:, 100] = 1e3
+        g = (r.standard_normal(K) * 0.5 + 1).astype(np.float32)
+        eps = np.float32(1e-6)
+        out = np.stack([ref.rmsnorm(x[i], g, eps) for i in range(rows)])
+        c = kcase.Case("norm_%dx%d%s" % (rows, K, "_q8e" if q8e else ""), "k_norm_kd", (rows, 1, 1), 256)
+        c.buf("out", nbytes=out.nbytes, expect=out).buf("in", x).buf("g", g)
+        if q8e:
+            q8 = np.zeros((rows, K), dtype=np.int8)
+            xs = np.zeros((K // 32, ldb), dtype=np.float32)
+            xsum = np.zeros((K // 32, ldb), dtype=np.float32)
+            for i in range(rows):
+                q8[i], xs[:, i], xsum[:, i] = ref.quant_q8(out[i])
+            c.buf("q8", nbytes=q8.nbytes, expect=q8).buf("xs", nbytes=xs.nbytes, expect=xs)
+            c.buf("xsum", nbytes=xsum.nbytes, expect=xsum)
+        else:
+            c.buf("q8", nbytes=16).buf("xs", nbytes=16).buf("xsum", nbytes=16)
+        for n in ("out", "in", "g", "q8", "xs", "xsum"):
+            c.arg("buf", n)
+        c.arg("u32", K).arg("f32", eps).arg("u32", K).arg("u32", K).arg("u32", ldb).arg("u32", q8e)
+        c.arg("u32", 0).arg("u32", K)
+        cases.append(c)
+    return cases
+
+
+# ---------------------------------------------------------------- GEMVs
+def f16_scales(r, n, lo=-12, hi=-4):
+    s = (2.0 ** r.uniform(lo, hi, n) * r.choice([-1, 1], n)).astype(np.float16)
+    if n >= 8:
+        s[1] = np.float16(0)
+        s[3] = np.float16(6e-8)                 # fp16 subnormal
+        s[5] = np.float16(-65504)
+    return s
+
+
+def q8_rows(r, M, K):
+    """the pack's Q8_0 rows (= the contract's): K int8, then K/32 fp16"""
+    codes = r.integers(-128, 128, (M, K)).astype(np.int8)
+    codes[0, :32] = -128
+    sc = np.stack([f16_scales(r, K // 32) for _ in range(M)])
+    return np.concatenate([codes.view(np.uint8), sc.view(np.uint8)], axis=1)
+
+
+def mv_case(name, kd, rows, dev, M, K, x, add, refwt, stride=None):
+    """a GEMV case: dev [M, row bytes] device rows, rows [M] the reference's;
+    x [K] (one token) or [B, K] (grid y: the tokens, output rows ldy apart)"""
+    stride = stride or dev.shape[1]
+    X = np.atleast_2d(x)
+    B = X.shape[0]
+    ldb = (B + 31) & ~31
+    ldy = M if B == 1 else M + 5
+    Q = np.zeros((B, K), dtype=np.int8)
+    XS = np.zeros((K // 32, ldb), dtype=np.float32)
+    XSUM = np.zeros((K // 32, ldb), dtype=np.float32)
+    old = np.zeros((B, ldy), dtype=np.float32)
+    old[:, :M] = np.linspace(-3, 3, M * B).reshape(B, M)
+    want = old.copy() if add else np.zeros_like(old)
+    for b in range(B):
+        q, xs, xsum = ref.quant_q8(X[b])
+        Q[b], XS[:, b], XSUM[:, b] = q, xs, xsum
+        y = np.array([ref.row_dot(refwt, rows[i], q, xs, xsum, K) for i in range(M)], dtype=np.float32)
+        want[b, :M] = (old[b, :M] + y).astype(np.float32) if add else y
+    W = np.zeros((M, stride), dtype=np.uint8)
+    W[:, :dev.shape[1]] = dev
+    c = kcase.Case(name, kd, ((M + 31) // 32, B, 1), 256)
+    c.buf("out", old if add else None, nbytes=old.nbytes, expect=want).buf("W", W).buf("q8", Q)
+    c.buf("xs", XS).buf("xsum", XSUM)
+    for n in ("out", "W", "q8", "xs", "xsum"):
+        c.arg("buf", n)
+    c.arg("u32", M).arg("u32", K).arg("u32", stride).arg("u32", add).arg("u32", ldb).arg("u32", ldy)
+    return c
+
+
+@test
+def mv_q80():
+    cases = []
+    for seed, (M, K, add, B) in enumerate([(40, 128, 0, 1), (33, 2560, 1, 1), (64, 4096 + 384, 0, 1), (40, 512, 1, 3)]):
+        r = rng(200 + seed)
+        rows = q8_rows(r, M, K)
+        x = np.stack([act_values(r, K) for _ in range(B)])
+        cases.append(mv_case("mv_q80_%dx%dx%d%s" % (B, M, K, "_add" if add else ""), "k_mv_q80_kd", rows, rows,
+                             M, K, x, add, ref.REF_Q8_0, stride=(rows.shape[1] + 255) & ~255))
+    return cases
+
+
+def q4k_blocks(r, M, K):
+    """GGUF Q4_K super-blocks [M, K/256, 144]"""
+    nsb = K // 256
+    b = r.integers(0, 256, (M, nsb, 144)).astype(np.uint8)
+    d = f16_scales(r, M * nsb, -14, -6).reshape(M, nsb)
+    dm = f16_scales(r, M * nsb, -14, -6).reshape(M, nsb)
+    b[:, :, 0:2] = d.view(np.uint8).reshape(M, nsb, 2)
+    b[:, :, 2:4] = dm.view(np.uint8).reshape(M, nsb, 2)
+    return b
+
+
+def q4k_dev(b):
+    """the pack's Q4_K rows: codes, then the 16-byte GGUF headers"""
+    M, nsb, _ = b.shape
+    return np.concatenate([b[:, :, 16:].reshape(M, nsb * 128), b[:, :, :16].reshape(M, nsb * 16)], axis=1)
+
+
+def q4k_ref(b):
+    """the reference's Q4_K rows (scripts/gguf_to_asmbin.py q4k_rows)"""
+    M, nsb, _ = b.shape
+    s12 = b[:, :, 4:16].astype(np.uint32)
+    sc = np.empty((M, nsb, 8), dtype=np.uint32)
+    mn = np.empty_like(sc)
+    sc[..., :4] = s12[..., 0:4] & 63
+    mn[..., :4] = s12[..., 4:8] & 63
+    sc[..., 4:] = (s12[..., 8:12] & 15) | ((s12[..., 0:4] >> 6) << 4)
+    mn[..., 4:] = (s12[..., 8:12] >> 4) | ((s12[..., 4:8] >> 6) << 4)
+    h = np.zeros((M, nsb, 16), dtype=np.uint8)
+    h[:, :, 0:4] = b[:, :, 0:4]
+    h[:, :, 4:12] = ((sc & 15) | ((mn & 15) << 4)).astype(np.uint8)
+    sh = np.arange(8, dtype=np.uint32) * 2
+    hb = (((sc >> 4) << sh) | ((mn >> 4) << (sh + 16))).sum(axis=-1).astype("<u4")
+    h[:, :, 12:16] = hb[..., None].view(np.uint8).reshape(M, nsb, 4)
+    return np.concatenate([b[:, :, 16:].reshape(M, nsb * 128), h.reshape(M, nsb * 16)], axis=1)
+
+
+@test
+def mv_q4k():
+    cases = []
+    for seed, (M, K, add, B) in enumerate([(8, 256, 0, 1), (40, 2560, 1, 1), (33, 4096 + 768, 0, 1), (40, 512, 1, 3)]):
+        r = rng(300 + seed)
+        b = q4k_blocks(r, M, K)
+        x = np.stack([act_values(r, K) for _ in range(B)])
+        dev = q4k_dev(b)
+        cases.append(mv_case("mv_q4k_%dx%dx%d%s" % (B, M, K, "_add" if add else ""), "k_mv_q4k_kd", q4k_ref(b), dev,
+                             M, K, x, add, ref.REF_Q4_K, stride=(dev.shape[1] + 255) & ~255))
+    return cases
+
+
+def q6k_blocks(r, M, K):
+    """GGUF Q6_K super-blocks [M, K/256, 210]: ql 128, qh 64, int8 sc 16, fp16 d"""
+    nsb = K // 256
+    b = r.integers(0, 256, (M, nsb, 210)).astype(np.uint8)
+    sc = b[:, :, 192:208].view(np.int8)
+    sc[0, 0, 0] = -128
+    sc[0, 0, 1] = 127
+    d = f16_scales(r, M * nsb, -14, -6).reshape(M, nsb)
+    b[:, :, 208:210] = d.view(np.uint8).reshape(M, nsb, 2)
+    return b
+
+
+def q6k_dev(b):
+    """the pack's Q6_K rows: the ql, qh, scale and d planes"""
+    M, nsb, _ = b.shape
+    return np.concatenate([b[:, :, 0:128].reshape(M, -1), b[:, :, 128:192].reshape(M, -1),
+                           b[:, :, 192:208].reshape(M, -1), b[:, :, 208:210].reshape(M, -1)], axis=1)
+
+
+@test
+def mv_q6k():
+    cases = []
+    for seed, (M, K, add, B) in enumerate([(8, 256, 0, 1), (40, 2560, 1, 1), (33, 4096 + 768, 0, 1), (40, 512, 1, 3)]):
+        r = rng(400 + seed)
+        b = q6k_blocks(r, M, K)
+        x = np.stack([act_values(r, K) for _ in range(B)])
+        dev = q6k_dev(b)
+        cases.append(mv_case("mv_q6k_%dx%dx%d%s" % (B, M, K, "_add" if add else ""), "k_mv_q6k_kd", b.reshape(M, -1), dev,
+                             M, K, x, add, ref.REF_Q6_K, stride=(dev.shape[1] + 255) & ~255))
+    return cases
+
+
+# ---------------------------------------------------------------- GEMMs
+def mm_case(name, kd, rows, dev, M, K, X, add, refwt, stride, lds=16384):
+    """a prompt GEMM case: X [B, K] activations, the output [B, ldy]"""
+    B = X.shape[0]
+    ldb = (B + 31) & ~31
+    ldy = M + 8
+    Q = np.zeros((B, K), dtype=np.int8)
+    XS = np.zeros((K // 32, ldb), dtype=np.float32)
+    XSUM = np.zeros((K // 32, ldb), dtype=np.float32)
+    old = np.zeros((B, ldy), dtype=np.float32)
+    old[:, :M] = (np.arange(B * M).reshape(B, M) % 7 - 3).astype(np.float32)
+    want = old.copy() if add else np.zeros_like(old)
+    for b in range(B):
+        q, xs, xsum = ref.quant_q8(X[b])
+        Q[b], XS[:, b], XSUM[:, b] = q, xs, xsum
+        y = np.array([ref.row_dot(refwt, rows[i], q, xs, xsum, K) for i in range(M)], dtype=np.float32)
+        want[b, :M] = (old[b, :M] + y).astype(np.float32) if add else y
+    W = np.zeros((M, stride), dtype=np.uint8)
+    W[:, :dev.shape[1]] = dev
+    c = kcase.Case(name, kd, (M // 32, (B + 31) // 32, 1), 128, lds)
+    c.buf("out", old if add else None, nbytes=old.nbytes, expect=want).buf("W", W).buf("q8", Q)
+    c.buf("xs", XS).buf("xsum", XSUM)
+    for n in ("out", "W", "q8", "xs", "xsum"):
+        c.arg("buf", n)
+    c.arg("u32", M).arg("u32", K).arg("u32", stride).arg("u32", add).arg("u32", ldb).arg("u32", ldy).arg("u32", B)
+    return c
+
+
+@test
+def mm_q80():
+    cases = []
+    for seed, (B, M, K, add) in enumerate([(32, 32, 128, 0), (40, 64, 384, 1), (7, 32, 2560, 0)]):
+        r = rng(1100 + seed)
+        rows = q8_rows(r, M, K)
+        X = np.stack([act_values(r, K) for _ in range(B)])
+        cases.append(mm_case("mm_q80_%dx%dx%d%s" % (B, M, K, "_add" if add else ""), "k_mm_q80_kd", rows, rows,
+                             M, K, X, add, ref.REF_Q8_0, (rows.shape[1] + 255) & ~255))
+    return cases
+
+
+
+@test
+def mm_q4k():
+    cases = []
+    for seed, (B, M, K, add) in enumerate([(32, 32, 256, 0), (40, 64, 768, 1), (7, 32, 2560, 0)]):
+        r = rng(1200 + seed)
+        b = q4k_blocks(r, M, K)
+        X = np.stack([act_values(r, K) for _ in range(B)])
+        dev = q4k_dev(b)
+        cases.append(mm_case("mm_q4k_%dx%dx%d%s" % (B, M, K, "_add" if add else ""), "k_mm_q4k_kd", q4k_ref(b), dev,
+                             M, K, X, add, ref.REF_Q4_K, (dev.shape[1] + 255) & ~255, 32768))
+    return cases
+
+# ---------------------------------------------------------------- swiglu
+@test
+def swiglu():
+    cases = []
+    for seed, (rows, M, flags) in enumerate([(1, 256, 1), (3, 9728, 3), (2, 96, 2)]):
+        r = rng(500 + seed)
+        ldb = (rows + 31) & ~31
+        g = np.stack([act_values(r, M, 4.0) for _ in range(rows)])
+        g[:, 7] = 100.0
+        g[:, 8] = -100.0
+        g[:, 9] = 1e-40
+        u = np.stack([act_values(r, M, 2.0) for _ in range(rows)])
+        gu = np.concatenate([g, u], axis=1).astype(np.float32)
+        out = np.stack([ref.silu_mul(g[i], u[i]) for i in range(rows)])
+        want = gu.copy()
+        if flags & 1:
+            want[:, :M] = out
+        c = kcase.Case("swiglu_%dx%d_f%d" % (rows, M, flags), "k_swiglu_kd", ((M // 32 + 7) // 8, rows, 1), 256)
+        c.buf("gu", gu, expect=want)
+        q8 = np.zeros((rows, M), dtype=np.int8)
+        xs = np.zeros((M // 32, ldb), dtype=np.float32)
+        xsum = np.zeros((M // 32, ldb), dtype=np.float32)
+        for i in range(rows):
+            q8[i], xs[:, i], xsum[:, i] = ref.quant_q8(out[i])
+        if flags & 2:
+            c.buf("q8", nbytes=q8.nbytes, expect=q8).buf("xs", nbytes=xs.nbytes, expect=xs)
+            c.buf("xsum", nbytes=xsum.nbytes, expect=xsum)
+        else:
+            c.buf("q8", nbytes=q8.nbytes).buf("xs", nbytes=xs.nbytes).buf("xsum", nbytes=xsum.nbytes)
+        c.arg("buf", "gu").arg("u64", 0)
+        cases.append((c, M))
+    out = []
+    for c, M in cases:
+        # up: gu + 4 M (a pointer into the same buffer: patched as gu + 4 M)
+        ln = c.launches[0]
+        ln.args = [("buf", "gu"), ("bufoff", ("gu", 4 * M)), ("buf", "gu"), ("buf", "q8"), ("buf", "xs"),
+                   ("buf", "xsum"), ("u32", M), ("u32", 2 * M), ("u32", 2 * M),
+                   ("u32", (len(c.bufs[0].data) // (8 * M) + 31) & ~31), ("u32", int(c.name.split("_f")[1])),
+                   ("u32", 0), ("u32", M)]
+        out.append(c)
+    return out
+
+
+# ---------------------------------------------------------------- argmax
+@test
+def argmax():
+    cases = []
+    for seed, n in enumerate([151936, 1000, 33]):
+        r = rng(600 + seed)
+        x = (r.standard_normal(n) * 3).astype(np.float32)
+        if n > 1000:
+            x[[777, 12345, 99999]] = x.max() + 1        # ties: the first wins
+            x[5] = np.float32(np.nan)
+        want = ref.argmax(np.nan_to_num(x, nan=-np.inf))
+        slice_ = ((n + 511) // 512 + 31) & ~31
+        c = kcase.Case("argmax_%d" % n)
+        c.buf("x", x).buf("scratch", nbytes=4096).buf("tok", nbytes=4, expect=np.array([want], dtype=np.uint32))
+        c.launch("k_argmax1_kd", (64, 1, 1), 256).arg("buf", "x").arg("buf", "scratch").arg("u32", n).arg("u32", slice_)
+        c.launch("k_argmax2_kd", (1, 1, 1), 32).arg("buf", "scratch").arg("buf", "tok").arg("u32", 512)
+        cases.append(c)
+    return cases
+
+
+# ---------------------------------------------------------------- copy
+@test
+def copy():
+    r = rng(700)
+    x = r.standard_normal(2560).astype(np.float32)
+    c = kcase.Case("copy_2560", "k_copy_kd", (10, 1, 1), 256)
+    c.buf("dst", nbytes=x.nbytes, expect=x).buf("src", x)
+    c.arg("buf", "dst").arg("buf", "src").arg("u32", 2560)
+    return [c]
+
+
+# ---------------------------------------------------------------- embed
+@test
+def embed():
+    cases = []
+    V, K = 40, 2560
+    for seed, wt in enumerate([8, 12, 14]):
+        r = rng(800 + seed)
+        if wt == 8:
+            rows = q8_rows(r, V, K)
+            dev = rows
+            q8r = rows
+        elif wt == 12:
+            b = q4k_blocks(r, V, K)
+            dev = q4k_dev(b)
+            q8r = g2a.f32_q8_rows(g2a.float_rows(b.reshape(V, -1), g2a.T_Q4_K))
+        else:
+            b = q6k_blocks(r, V, K)
+            dev = q6k_dev(b)
+            q8r = g2a.ints_q8_rows(*g2a.q6k_ints(b))
+        stride = (dev.shape[1] + 255) & ~255
+        W = np.zeros((V, stride), dtype=np.uint8)
+        W[:, :dev.shape[1]] = dev
+        ids = np.array([3, 0, 39, 17, 3], dtype=np.uint32)
+        want = np.stack([ref.dequant_row(ref.REF_Q8_0, q8r[i], K) for i in ids])
+        c = kcase.Case("embed_t%d" % wt, "k_embed_kd", (K // 256, len(ids), 1), 256)
+        c.buf("W", W).buf("out", nbytes=want.nbytes, expect=want).buf("ids", ids)
+        c.arg("buf", "W").arg("buf", "out").arg("buf", "ids").arg("u32", K).arg("u32", stride).arg("u32", wt)
+        c.arg("u32", 1).arg("u32", K).arg("u32", 0)
+        cases.append(c)
+        if wt != 8:
+            # the load-time conversion: every row to its Q8_0 row (LAY_Q8ROWS)
+            qs = (K + K // 16 + 15) & ~15
+            want = np.zeros((V, qs), dtype=np.uint8)
+            want[:, :q8r.shape[1]] = q8r
+            c = kcase.Case("cv_t%d" % wt, "k_embed_kd", (K // 256, V, 1), 256)
+            c.buf("W", W).buf("out", nbytes=want.nbytes, expect=want).buf("ids", nbytes=16)
+            c.arg("buf", "W").arg("buf", "out").arg("buf", "ids").arg("u32", K).arg("u32", stride).arg("u32", wt)
+            c.arg("u32", 2).arg("u32", qs).arg("u32", 1)
+            cases.append(c)
+    return cases
+
+
+# ---------------------------------------------------------------- rope_kv
+HD = 128
+
+
+def state_block(start):
+    st = np.zeros(16, dtype=np.uint32)
+    st[1] = start
+    return st
+
+
+@test
+def rope():
+    cases = []
+    for seed, (rows, nh, nkv, start, flags) in enumerate([(1, 4, 2, 7, 1), (3, 4, 2, 510, 3), (2, 2, 1, 0, 0)]):
+        r = rng(900 + seed)
+        maxseq = 1024
+        qkvd = (nh + 2 * nkv) * HD
+        qkv = (r.standard_normal((rows, qkvd)) * 2).astype(np.float32)
+        qn = (r.standard_normal(HD) * 0.3 + 1).astype(np.float32)
+        kn = (r.standard_normal(HD) * 0.3 + 1).astype(np.float32)
+        eps = np.float32(1e-6)
+        inv = ref.rope_freqs(HD, 1000000.0)
+        cos = np.zeros((maxseq, HD // 2), dtype=np.float32)
+        sin = np.zeros((maxseq, HD // 2), dtype=np.float32)
+        for p in range(maxseq):
+            cos[p], sin[p] = ref.rope_cs(inv, p)
+        f16 = bool(flags & 2)
+        esz = 2 if f16 else 4
+        kc = np.zeros((nkv, maxseq, HD), dtype=np.float16 if f16 else np.float32)
+        vc = np.zeros_like(kc)
+        qout = np.zeros((rows, nh * HD), dtype=np.float32)
+        for b in range(rows):
+            pos = start + b
+            for h in range(nh + 2 * nkv):
+                x = qkv[b, h * HD:(h + 1) * HD]
+                if h < nh + nkv:
+                    if flags & 1:
+                        x = ref.rmsnorm(x, qn if h < nh else kn, eps)
+                    x = ref.rope_apply(x, cos[pos], sin[pos], 1, HD)
+                if h < nh:
+                    qout[b, h * HD:(h + 1) * HD] = x
+                elif h < nh + nkv:
+                    kc[h - nh, pos] = x
+                else:
+                    vc[h - nh - nkv, pos] = x
+        c = kcase.Case("rope_%dx%d_%d_f%d" % (rows, nh, start, flags), "k_rope_kd", (nh + 2 * nkv, rows, 1), 32)
+        c.buf("qkv", qkv).buf("out", nbytes=qout.nbytes, expect=qout).buf("qn", qn).buf("kn", kn)
+        c.buf("kc", nbytes=kc.nbytes, expect=kc).buf("vc", nbytes=vc.nbytes, expect=vc)
+        c.buf("cos", cos).buf("sin", sin).buf("state", state_block(start))
+        for n in ("qkv", "out", "qn", "kn", "kc", "vc", "cos", "sin", "state"):
+            c.arg("buf", n)
+        c.arg("u32", nh).arg("u32", nkv).arg("u32", maxseq * HD * esz).arg("f32", eps).arg("u32", flags)
+        c.arg("u32", qkvd).arg("u32", nh * HD)
+        cases.append(c)
+    return cases
+
+
+# ---------------------------------------------------------------- attention
+def attn_case(name, r, rows, nh, nkv, start, f16, split=False, Z=4):
+    maxseq = 2048
+    esz = 2 if f16 else 4
+    npos = start + rows
+    dt = np.float16 if f16 else np.float32
+    kc = np.zeros((nkv, maxseq, HD), dtype=dt)
+    vc = np.zeros((nkv, maxseq, HD), dtype=dt)
+    kc[:, :npos] = (r.standard_normal((nkv, npos, HD)) * 0.7).astype(dt)
+    vc[:, :npos] = (r.standard_normal((nkv, npos, HD)) * 1.5).astype(dt)
+    qstride = (nh + 2 * nkv) * HD
+    q = (r.standard_normal((rows, qstride)) * 0.7).astype(np.float32)
+    out = np.zeros((rows, nh * HD), dtype=np.float32)
+    grp = nh // nkv
+    for b in range(rows):
+        n = start + b + 1
+        for h in range(nh):
+            kvh = h // grp
+            out[b, h * HD:(h + 1) * HD] = ref.attend_head(q[b, h * HD:(h + 1) * HD], kc[kvh, :n].astype(np.float32),
+                                                         vc[kvh, :n].astype(np.float32), HD)
+    scale = ref.att_scale(HD)
+    flags = (2 if f16 else 0) | (0x100 if split else 0)
+    grid = (nh, 1, Z) if split else (nh, rows, 1)
+    c = kcase.Case(name, "k_attn_kd", grid, 128, 6144)
+    c.buf("q", q).buf("out", nbytes=out.nbytes, expect=out).buf("kc", kc).buf("vc", vc)
+    c.buf("state", state_block(start)).buf("part", nbytes=nh * Z * (HD + 2) * 4)
+    for n in ("q", "out", "kc", "vc", "state", "part"):
+        c.arg("buf", n)
+    c.arg("u32", nh).arg("u32", nkv).arg("u32", maxseq * HD * esz).arg("f32", scale).arg("u32", flags)
+    c.arg("u32", qstride).arg("u32", nh * HD).arg("u32", Z)
+    if split:
+        c.launch("k_attn_merge_kd", (nh, 1, 1), 128)
+        c.arg("buf", "part").arg("buf", "out").arg("buf", "state").arg("u32", nh).arg("u32", Z)
+    return c
+
+
+@test
+def attn():
+    r = rng(1000)
+    return [attn_case("attn_1x300_f32", r, 1, 2, 1, 299, False),
+            attn_case("attn_3x510_f32", r, 3, 2, 1, 509, False),
+            attn_case("attn_1x1100_f16", r, 1, 4, 2, 1099, True),
+            attn_case("attn_split_1x1300_f16", r, 1, 2, 1, 1299, True, split=True),
+            attn_case("attn_split_1x40_f32", r, 1, 2, 1, 39, False, split=True)]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("-k", default="")
+    ap.add_argument("--write")
+    ap.add_argument("--quick", action="store_true", help="one emulator run per case")
+    a = ap.parse_args()
+    allc = []
+    fails = 0
+    for t in TESTS:
+        if a.k and a.k not in t.__name__:
+            continue
+        for c in t():
+            allc.append(c)
+            runs = [dict()] if a.quick else [dict(), dict(order=-1, perturb=True)]
+            for kw in runs:
+                t0 = time.time()
+                try:
+                    bad, _ = c.check_emu(**kw)
+                except Exception as ex:          # noqa: BLE001
+                    bad = ["%s: %s" % (type(ex).__name__, ex)]
+                tag = " (reversed, perturbed)" if kw else ""
+                if bad:
+                    fails += 1
+                    print("[FAIL] %s%s: %s" % (c.name, tag, "; ".join(bad)))
+                else:
+                    print("[PASS] %s%s (%.1fs)" % (c.name, tag, time.time() - t0))
+    if a.write:
+        names = kcase.write_cases(allc, a.write)
+        print("wrote %d cases and image.bin to %s" % (len(names), a.write))
+    sys.exit(1 if fails else 0)
+
+
+if __name__ == "__main__":
+    main()

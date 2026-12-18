@@ -3491,6 +3491,28 @@ EXACT_GPU_AUDIT_OPTS ?=
 .PHONY: test-exact-gpu-audit
 test-exact-gpu-audit:
 	$(PYTHON) tests/exact/gpu/audit_exact.py $(EXACT_GPU_AUDIT_OPTS)
+# The op layer's AMD RDNA3 backend (gpu/bm/kernels/gfx11, docs/GPU-OPS.md
+# "The gfx11 backend") without a GPU. test-gfx11-isa: every instruction form
+# and kernel against llvm-mc for gfx1100 and gfx1101, byte for byte (llvm-mc
+# is the checker only, never in the build; LLVM_MC= its path).
+# test-gfx11-kernels: each kernel on the wave32 emulator against the exact
+# reference (tests/exact/ref), byte for byte, in both wave orders and with
+# perturbed v_rcp / v_sqrt (needs nasm, python3 with numpy, cc).
+# test-gfx11-programs: tieops and the blob built with the gfx11 pack, the
+# kernel cases through the runner and the PM4 encoder on fakeamd.o (whose
+# GPU runs nothing: the runner's own verdicts fail), replayed on the
+# emulator against the expected bytes (needs GNU ld for x86-64 as well).
+.PHONY: test-gfx11-isa test-gfx11-kernels test-gfx11-programs
+test-gfx11-isa:
+	$(PYTHON) gpu/bm/kernels/gfx11/tests/isa_check.py
+test-gfx11-kernels:
+	$(PYTHON) gpu/bm/kernels/gfx11/tests/test_kernels.py
+test-gfx11-programs:
+	sh scripts/gpu/ops_gfx11.sh
+	sh scripts/gpu/g11run.sh
+	rm -rf $(BUILD)/gfx11-cases && $(PYTHON) gpu/bm/kernels/gfx11/tests/test_kernels.py --quick --write $(BUILD)/gfx11-cases
+	cd $(BUILD)/gfx11-cases && { $(CURDIR)/build/gpu/g11run/g11run-fake . > g11run.log || true; } && \
+		$(PYTHON) $(CURDIR)/gpu/bm/kernels/gfx11/tests/hw/replay.py g11trace.bin .
 # NVIDIA's GSP firmware for GPU images: downloaded from NVIDIA and checked
 # against pinned sums (NVIDIA_RUN= a local copy of the driver package).
 NVIDIA_RUN ?=

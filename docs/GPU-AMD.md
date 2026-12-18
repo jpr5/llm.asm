@@ -227,7 +227,12 @@ larger with the long prompt (attention over 1000+ positions), which points
 at caching of VMID 0's VRAM (the system aperture) against KFD's page-table
 mappings; the process queue in its own VMID (`TIE_AMDVF_QUEUE=uq`, TIE's
 page tables, VRAM non-coherent cached) would test that, but its ring test
-fails on NV24 (at b59ba5b1 too). Open.
+fails on NV24 (at b59ba5b1 too). Answered in sessions 26-28 (docs/GPU-OPS.md,
+"TIE's VRAM cached for its kernels"): the aperture is uncached for the shaders
+and the VF cannot move it or change its MTYPE, so the shim now gives the
+kernels a cached view of VRAM through VMID 0's page table (MTYPE NC, as KFD's
+PTEs) at VA 0x4000_0000_0000, BAR0 mapped there for the CPU; `TIE_AMDVF_VRAM=uc`
+keeps the aperture.
 
 ### The process queue on NV24 (session 9)
 

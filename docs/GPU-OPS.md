@@ -1184,10 +1184,7 @@ measurable, so on the VF that register is not what reaches GL2 for
 these accesses, or not alone. The fix is in TIE's driver: VRAM mapped
 cacheable for the kernels, either by the MTYPE that does reach GL2 for
 system-aperture accesses, or by VMID 0's page table (PTE MTYPE NC, as
-KFD maps VRAM) in place of the aperture. Next: a GL2 hit probe (a
-kernel rereading a buffer smaller than GL2: L2 bandwidth when cached,
-DRAM's when not) on TIE's driver to tell the candidates apart in one
-session, then the mapping.
+KFD maps VRAM) in place of the aperture. (Done: the next section.)
 
 Decode: llama.cpp's tg128 on this host is 99.96 / 64.6 / 61.0 tok/s
 (Qwen3-4B Q4_K_M, Q8_0, Qwen3-8B), TIE 98.2 / 74.7 / 55.9-57.7. The
@@ -1199,6 +1196,86 @@ passes `test-gfx11-prompts` and the other no-GPU tests (session 24) and
 is within the spread end to end on TIE's driver; under KFD
 `k_mm_q6kh` is 19-20% faster than `k_mm_q6kf`, so it is the Q6_K row to
 turn on once VRAM is cached.
+
+### TIE's VRAM cached for its kernels (sessions 27-28)
+
+How amdgpu and KFD map VRAM: amdgpu's own kernel mappings in VMID 0 go
+through the system aperture (physical, `GCMC_VM_MX_L1_TLB_CNTL` MTYPE UC,
+`gfxhub_v3_0_init_tlb_regs`), and the GART's PTEs are UC too; KFD's
+buffers go through the process VMID's page tables, whose VRAM PTEs carry
+MTYPE NC (`gmc_v11_0_get_vm_pte`: AMDGPU_VM_MTYPE_DEFAULT is NC), and GL2
+caches NC. SH_MEM_CONFIG has no MTYPE on gfx11 (address mode, alignment,
+instruction prefetch, ICACHE_USE_GL1), and nothing in the MQD or the
+COMPUTE_* registers sets the data's cache policy. On the VF the host owns
+GCVM_L2_CNTL* and the identity aperture (`if (amdgpu_sriov_vf) return`);
+the system aperture registers are VF copies amdgpu writes once, but for
+TIE after bring-up the RLC refuses `GCMC_VM_SYSTEM_APERTURE_HIGH_ADDR`
+(error 0x810028ee, session 27), so the aperture, which covers the whole
+framebuffer, cannot shrink; and its MTYPE register reads back what TIE
+writes (session 20) without changing what reaches GL2.
+
+So TIE's VRAM gets a second, cached view, as KFD's: VMID 0's page table
+(`gfx_vm0_pt`, `gpu/amd/gfx.inc`; the process queue's 4-level tables with
+2 MB pages, `uq_page_tables`, now at a chosen VA) maps VA 0x4000_0000_0000
++ x onto VRAM x with MTYPE NC, and the shim maps BAR0 for the CPU at the
+same VA, so CPU VA == GPU VA still holds. Every `kfd_alloc` buffer, the
+code, the kernel arguments and the IBs live in that view; the driver's
+own rings, MQDs, fences, EOPs and firmware keep their MC addresses
+(`vmc`, below VO_CODE) and stay in the aperture, uncached, as before.
+Coherence is the encoder's existing protocol: each IB starts with a full
+acquire (GL2 written back and invalidated: what the CPU or a DMA wrote is
+seen), launches inside an IB share GL2, and the IB's fence is a
+RELEASE_MEM that writes GL2 back first (gfx_v11_0_ring_emit_fence's
+GL2_WB) with the fence value itself past GL2 (CACHE_POLICY 3), so results,
+logits and the CPU's polling see memory. This is the shim's default;
+`TIE_AMDVF_VRAM=uc` keeps the aperture for comparison.
+
+The GL2 hit probe (one 2.4 MB Q4_K matrix reread by `k_mv_q4kf`, 960
+launches) reads 450 GB/s through the aperture and 626-628 through the
+cached view. The probe cases on TIE's driver, one host (session 28,
+`TIE_AMDVF_VRAM=uc` against the default; session 27's host within 3%),
+us a launch at the settled MHz:
+
+| launch | aperture (uc) | cached | under KFD (session 26) |
+|---|---|---|---|
+| 4B gate `k_mm_q4kl` | 1,126 at 1,651 | 788 at 2,263 | 825 at 2,123 |
+| 4B gate `k_mm_q80l` | 1,096 at 1,501 | 737 at 2,156 | 772 at 2,019 |
+| 4B gate `k_mm_q80f` | 1,186 at 1,267 | 730 at 2,037 | 736 at 1,981 |
+| 4B down `k_mm_q6kf` / `k_mm_q6kh` | 1,398 / 1,401 | 984 / 782 | 999 / 813 |
+| 8B gate `k_mm_q4kl` | 2,221 at 1,641 | 1,560 at 2,258 | 1,658 at 2,071 |
+| 8B down `k_mm_q6kf` / `k_mm_q6kh` | 2,900 / 2,963 | 2,017 / 1,623 | 2,108 / 1,688 |
+| 8B gate\|up GEMV | 171.9 (329 GB/s) | 156.9 (361) | 161.9 (350) |
+| 8B down GEMV Q4_K / Q6_K | 89.9 / 126.8 | 84.7 / 119.1 | 91.0 / 124.1 |
+
+The clock comes back (1.3-1.7 GHz to 2.0-2.3) and TIE's kernels are now a
+little faster on its own driver than under KFD. With the cache on,
+`k_mm_q6kh` beats `k_mm_q6kf` by about 20%, so its row is on (`MMH_ROWS 1`;
+`test-gfx11-prompts` passes with it, sessions 24 and 28), and two waves a
+workgroup for `k_mv_q4kf` / `k_mv_q6kf` (`MVF_W 2`, the same bytes) take
+Qwen3-8B's decode from 1,927 to 1,873 ms for 128 tokens in both rounds,
+so that is the build too (it was within the spread uncached, session 24).
+
+Exact mode: the kernel cases pass 79 of 79 cached and uncached, and
+`TIE_EXACT=1` gives the CPU engine's bytes on all three models with 16 and
+600 ids, cached (5e2e2380 / 027db1c2, c44f2032 / 78a0415e, d921a584 /
+df7b653c; sessions 27 and 28). Fast mode's logits against the CPU
+engine's (600 ids): max |d| 0.127 / 0.082 / 0.156, the top token and the
+top ten the CPU's.
+
+The bar on one host (session 28: fork main 6e64d937 before, this tree
+after but for `MVF_W 2`, whose decode is its own row; llama.cpp 3f4c934
+`llama-bench -fa 1` on the same host under amdgpu + KFD), tok/s:
+
+| model | prompt before / after | llama.cpp pp512 | decode before / after | llama.cpp tg128 |
+|---|---|---|---|---|
+| Qwen3-4B Q4_K_M | 3,008-3,068 / 4,100-4,113 | 3,261 | 100.0-102.0 / 113.5-113.6 | 102.0 |
+| Qwen3-4B Q8_0 | 3,241-3,247 / 4,355-4,397 | 3,458 | 73.9 / 75.7 | 64.9 |
+| Qwen3-8B Q4_K_M | 1,745-1,755 / 2,266-2,269 | 1,797 | 58.6-59.1 / 66.4 (68.3-68.4 with `MVF_W 2`) | 62.1 |
+
+A 512-token prompt's GEMMs (`TIE_PROF`, session 28) against llama.cpp's
+(rocprofv3, session 22's host): Qwen3-4B Q4_K 97.0 ms against 102.3, Q6_K
+15.5 (`k_mm_q6kh`) against 18.5; Qwen3-8B Q4_K 179.1 against 198.0, Q6_K
+30.6 against 33.6.
 
 ## The engine
 

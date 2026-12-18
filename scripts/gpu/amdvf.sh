@@ -10,15 +10,18 @@
 #   verify-isa  TIE's own kernels (gpu/amd/kernels/*.s) byte for byte against
 #               llvm-mc -mcpu=gfx1100 (a checker only, as upstream's verify-isa)
 #   test        on a V710 VM, as root: the VF to vfio-pci (noiommu), then
-#               tie-amdvf probe ... reset and tie-amdvf run ... hold fini reset,
-#               with the firmware from scripts/gpu/firmware.sh fetch-amd
-#               (TIE_FIRMWARE overrides); amdgpu, if present, then takes the VF
-#               again as the recovery check (TIE_AMDVF_REBIND=0 skips it).
+#               tie-amdvf probe ... reset, tie-amdvf run ... (inside full
+#               access: hold; after REL_GPU_INIT_ACCESS: without), and
+#               upstream's test_hello over kfd_shim, with the firmware from
+#               scripts/gpu/firmware.sh fetch-amd (TIE_FIRMWARE overrides);
+#               amdgpu, if present, then takes the VF again as the recovery
+#               check (TIE_AMDVF_REBIND=0 skips it).
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
 out=$top/build/gpu/amdvf
 inc="-I$top/gpu/amd/ -I$top/gpu/amd/kernels/ -I$top/gpu/vfio/amd/ -I$top/00-engine/kernels/gfx1100/ -I$top/00-engine/kernels/gfx1032/"
 bdf=${TIE_GPU:-0002:00:00.0}
+upstream_tests="test_hello test_gemv test_gemv_k test_bw"
 
 build() {
 	mkdir -p "$out"
@@ -26,6 +29,15 @@ build() {
 	if ld -v 2>/dev/null | grep -q GNU; then LD=ld; else LD=ld.lld; fi
 	$LD -static -s -z noexecstack -o "$out/tie-amdvf" "$out/amdvf.o"
 	echo "amdvf: $out/tie-amdvf ($(wc -c < "$out/tie-amdvf" | tr -d ' ') bytes)"
+	# upstream's gfx1100 tests, unchanged, over kfd_shim.asm (kfd.asm's API on
+	# TIE's driver): build/gpu/amdvf/upstream/test_*
+	mkdir -p "$out/upstream"
+	nasm -Werror -f elf64 $inc "$top/gpu/vfio/amd/kfd_shim.asm" -o "$out/upstream/kfd_shim.o"
+	for t in $upstream_tests; do
+		nasm -f elf64 $inc -DGFX1100 -DTEST_SOURCE="\"$t.asm\"" "$top/gpu/vfio/amd/upstream_test.asm" -o "$out/upstream/$t.o"
+		$LD -static -s -z noexecstack -o "$out/upstream/$t" "$out/upstream/$t.o" "$out/upstream/kfd_shim.o"
+	done
+	echo "amdvf: $out/upstream/{$(echo $upstream_tests | tr ' ' ,)}"
 }
 
 verify_isa() {
@@ -73,6 +85,8 @@ run_test() {
 	mkdir -p "$out/test" && cd "$out/test"
 	"$out/tie-amdvf" probe "$group" "$bdf" reset
 	TIE_FIRMWARE=$fw "$out/tie-amdvf" run "$group" "$bdf" hold fini reset
+	TIE_FIRMWARE=$fw "$out/tie-amdvf" run "$group" "$bdf" fini reset
+	TIE_FIRMWARE=$fw TIE_AMDVF_GROUP=$group TIE_GPU=$bdf "$out/upstream/test_hello"
 	if [ "${TIE_AMDVF_REBIND:-1}" = 1 ] && modinfo amdgpu > /dev/null 2>&1; then
 		echo "$bdf" > "$d/driver/unbind"
 		echo > "$d/driver_override"

@@ -1119,6 +1119,87 @@ The bar on the same host (llama.cpp 3f4c934 built there with ROCm 10.0,
 | Qwen3-8B Q4_K | 214.6 | 198.0 |
 | Qwen3-8B Q6_K | 46.0 | 33.6 (5.8, 3.1, 24.7) |
 
+### TIE's kernels under amdgpu + KFD: the clock is the memory type (sessions 24-26)
+
+Two instruments (no op and no build uses them; amdgpu stays out of
+TIE's path): `tests/hw/kfdrun.py` runs g11run's cases (`kcase.py`'s
+files and `image.bin`) under amdgpu + KFD through ROCm's HIP runtime.
+`image.bin` becomes an amdgcn code object as LLVM lays one out (the
+image as `.text` with a symbol at each launched kernel's code, each
+launched descriptor copied into `.rodata` as its `.kd`, metadata naming
+the kernarg size); each launch gets the case's grid, block and LDS. It
+compares the expected bytes as g11run does, dumps what a case flags
+(`--dump`), and with `--secs S` loops a case for S seconds and prints the
+window. `tests/hw/gpumetrics.py` samples amdgpu's `gpu_metrics` (v1.3:
+gfx clock, socket power, VDDGFX, UMC activity, temperatures, throttler
+bits) every 20 ms and summarises windows. Under KFD all 79 kernel cases
+and session 23's 15 probe cases pass byte for byte (`rdna-run/s26`).
+
+The probe cases (`rdna-run/scripts-vf/probes23.py`): 640 back-to-back
+GEMMs (512 tokens, random weights) or 960 GEMVs (each over three to
+twelve copies of the matrix, more bytes than the infinity cache) with
+`k_clk` every 32 or 48 launches; the realtime stamps give the us a launch.
+One NV24 host (session 26), the same cases on TIE's driver and on KFD,
+and llama.cpp's MUL_MAT on the same shapes (`test-backend-ops perf`
+with a test file; Q6_K past 128 tokens is its dequantize + hipBLAS
+route):
+
+| a launch (us) at MHz | TIE's driver | KFD, TIE's kernel | KFD, its buffers uncached | llama.cpp (KFD) |
+|---|---|---|---|---|
+| 4B gate 9728 x 2560, `k_mm_q4kl` | 1,132 at 1,649 | 825 at 2,123 | 1,124 at 1,662 | 894 at 2,113 |
+| 4B gate, `k_mm_q80l` (Q8_0) | 1,120 at 1,484 | 772 at 2,019 | | 835 at 1,970 |
+| 4B gate, `k_mm_q80f` | 1,214 at 1,262 | 736 at 1,981 | 1,135 at 1,353 | |
+| 4B down 2560 x 9728, `k_mm_q6kf` / `k_mm_q6kh` | 1,394 / 1,420 at 1,664 / 1,513 | 999 / 813 at 2,201 / 2,049 | | 1,322 at 1,544 |
+| 8B gate 12288 x 4096, `k_mm_q4kl` | 2,215 at 1,649 | 1,658 at 2,071 | | 1,818 at 2,103 |
+| 8B down 4096 x 12288, `k_mm_q6kf` / `k_mm_q6kh` | 2,899 / 2,941 at 1,637 / 1,631 | 2,108 / 1,688 at 2,111 / 2,026 | `k_mm_q6kh` 2,681 at 1,306 | 2,540 at 1,356 |
+| 8B gate\|up GEMV 24576 x 4096 | 173.3 (327 GB/s) | 161.9 (350 GB/s) | 220.5 (257 GB/s) | |
+| 8B o GEMV 4096 x 4096 | 32.4 (291 GB/s) | 35.2 (268 GB/s) | 37.7 (250 GB/s) | |
+| 8B down GEMV, Q4_K / Q6_K | 89.9 / 126.8 | 91.0 / 124.1 | | |
+
+(TIE's driver: the shader clock by `k_clk`; KFD: `gpu_metrics`' median
+over the second half of a 4-5 s loop, `k_clk` within 30 MHz of it.)
+Under KFD every GEMM, TIE's and llama.cpp's, runs at the VF's power
+limit: 127-131 W with the PPT0 throttler bit set in every sample, so the
+clock is what the limit leaves. TIE's kernels at that clock are faster
+than llama.cpp's on every shape (Q4_K 8-9%, Q8_0 8%, Q6_K through
+`k_mm_q6kh` 39-50%). The same kernels on TIE's driver run 25-40%
+slower, nearly all of it clock: cycles a launch agree within 7%
+(`k_mm_q4kl` 1.87 M cycles on TIE's driver against 1.75 M under KFD).
+
+What costs the power is the memory type. The same kernels under KFD on
+buffers allocated uncached (`KFDRUN_MALLOC_FLAGS=3`, MTYPE UC) reproduce
+TIE's driver: `k_mm_q4kl` 1,124 us at 1,662 MHz (TIE's driver 1,132 at
+1,649), `k_mm_q80f` 1,135 at 1,353 (1,214 at 1,262), at the same 130 W,
+with the memory controllers 26-27% busy against 7-8% cached (UMC
+activity): every reuse a GEMM gets from GL2 goes to DRAM instead, and
+DRAM traffic costs power the shader clock then does not get. That is
+also why `k_mm_q80f` (more global loads, its reuse in GL2) settled
+lowest on TIE's driver and why the GEMVs read 6% less (gate|up 327 GB/s
+against 350). Fine-grained buffers (`=1`) behave as the default. So
+TIE's VMID 0 VRAM, reached through the system aperture whose MTYPE the
+driver sets to UC as amdgpu does for its own kernel mappings
+(`GCMC_VM_MX_L1_TLB_CNTL` 0x1859), is uncached for the shaders; session
+20's `TIE_AMDVF_MTYPE=nc` (0x0059) read back but changed nothing
+measurable, so on the VF that register is not what reaches GL2 for
+these accesses, or not alone. The fix is in TIE's driver: VRAM mapped
+cacheable for the kernels, either by the MTYPE that does reach GL2 for
+system-aperture accesses, or by VMID 0's page table (PTE MTYPE NC, as
+KFD maps VRAM) in place of the aperture. Next: a GL2 hit probe (a
+kernel rereading a buffer smaller than GL2: L2 bandwidth when cached,
+DRAM's when not) on TIE's driver to tell the candidates apart in one
+session, then the mapping.
+
+Decode: llama.cpp's tg128 on this host is 99.96 / 64.6 / 61.0 tok/s
+(Qwen3-4B Q4_K_M, Q8_0, Qwen3-8B), TIE 98.2 / 74.7 / 55.9-57.7. The
+GEMV half of the gap is the same uncached memory (above); four or two
+waves a workgroup for `k_mv_q4kf` / `k_mv_q6kf` (session 24, the same
+bytes) moved Qwen3-8B's decode by -2% to +2% across two hosts, within
+the runs' spread, and are not kept. The k_mm_h row (`MMH_ROWS 1`)
+passes `test-gfx11-prompts` and the other no-GPU tests (session 24) and
+is within the spread end to end on TIE's driver; under KFD
+`k_mm_q6kh` is 19-20% faster than `k_mm_q6kf`, so it is the Q6_K row to
+turn on once VRAM is cached.
+
 ## The engine
 
 `gpu/bm/engine.asm` loads the op runtime's blob and asks `ops_probe`

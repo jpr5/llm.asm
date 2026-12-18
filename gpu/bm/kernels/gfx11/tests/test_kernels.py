@@ -243,6 +243,59 @@ def mv_q6k():
     return cases
 
 
+# ---------------------------------------------------------------- GEMMs
+def mm_case(name, kd, rows, dev, M, K, X, add, refwt, stride, lds=16384):
+    """a prompt GEMM case: X [B, K] activations, the output [B, ldy]"""
+    B = X.shape[0]
+    ldb = (B + 31) & ~31
+    ldy = M + 8
+    Q = np.zeros((B, K), dtype=np.int8)
+    XS = np.zeros((K // 32, ldb), dtype=np.float32)
+    XSUM = np.zeros((K // 32, ldb), dtype=np.float32)
+    old = np.zeros((B, ldy), dtype=np.float32)
+    old[:, :M] = (np.arange(B * M).reshape(B, M) % 7 - 3).astype(np.float32)
+    want = old.copy() if add else np.zeros_like(old)
+    for b in range(B):
+        q, xs, xsum = ref.quant_q8(X[b])
+        Q[b], XS[:, b], XSUM[:, b] = q, xs, xsum
+        y = np.array([ref.row_dot(refwt, rows[i], q, xs, xsum, K) for i in range(M)], dtype=np.float32)
+        want[b, :M] = (old[b, :M] + y).astype(np.float32) if add else y
+    W = np.zeros((M, stride), dtype=np.uint8)
+    W[:, :dev.shape[1]] = dev
+    c = kcase.Case(name, kd, (M // 32, (B + 31) // 32, 1), 128, lds)
+    c.buf("out", old if add else None, nbytes=old.nbytes, expect=want).buf("W", W).buf("q8", Q)
+    c.buf("xs", XS).buf("xsum", XSUM)
+    for n in ("out", "W", "q8", "xs", "xsum"):
+        c.arg("buf", n)
+    c.arg("u32", M).arg("u32", K).arg("u32", stride).arg("u32", add).arg("u32", ldb).arg("u32", ldy).arg("u32", B)
+    return c
+
+
+@test
+def mm_q80():
+    cases = []
+    for seed, (B, M, K, add) in enumerate([(32, 32, 128, 0), (40, 64, 384, 1), (7, 32, 2560, 0)]):
+        r = rng(1100 + seed)
+        rows = q8_rows(r, M, K)
+        X = np.stack([act_values(r, K) for _ in range(B)])
+        cases.append(mm_case("mm_q80_%dx%dx%d%s" % (B, M, K, "_add" if add else ""), "k_mm_q80_kd", rows, rows,
+                             M, K, X, add, ref.REF_Q8_0, (rows.shape[1] + 255) & ~255))
+    return cases
+
+
+
+@test
+def mm_q4k():
+    cases = []
+    for seed, (B, M, K, add) in enumerate([(32, 32, 256, 0), (40, 64, 768, 1), (7, 32, 2560, 0)]):
+        r = rng(1200 + seed)
+        b = q4k_blocks(r, M, K)
+        X = np.stack([act_values(r, K) for _ in range(B)])
+        dev = q4k_dev(b)
+        cases.append(mm_case("mm_q4k_%dx%dx%d%s" % (B, M, K, "_add" if add else ""), "k_mm_q4k_kd", q4k_ref(b), dev,
+                             M, K, X, add, ref.REF_Q4_K, (dev.shape[1] + 255) & ~255, 32768))
+    return cases
+
 # ---------------------------------------------------------------- swiglu
 @test
 def swiglu():

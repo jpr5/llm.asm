@@ -1329,6 +1329,10 @@ class Emu:
         self.vout(wv, r, (acc & MASK32).astype(np.uint32))
 
     def i_v_wmma_i32_16x16x16_iu8(self, wv, r):
+        """D = A B + C: A [16 m][16 k] (lane m, its 4 VGPRs' bytes k), B
+        [16 k][16 n] (lane n, its bytes k), lanes 16-31 the same; C, D: VGPR
+        i, lane l = (m = 2 i + l / 16, n = l % 16). neg_lo bit 0 / 1: A / B
+        signed"""
         if not self.lanes(wv).all():
             raise EmuError("@%04x: WMMA needs all 32 lanes" % r.pc)
         A = np.stack(self.vread(wv, r.items[1], 4))          # [4 vgprs][32 lanes]
@@ -1337,27 +1341,13 @@ class Emu:
         neg = r.items[4].value
         if not (np.array_equal(A[:, :16], A[:, 16:]) and np.array_equal(B[:, :16], B[:, 16:])):
             raise EmuError("@%04x: WMMA A/B not replicated across the half-waves" % r.pc)
-
-        def mat(X, signed_):
-            m = np.zeros((16, 16), dtype=np.int64)
-            for ln in range(16):
-                for j in range(4):
-                    for b in range(4):
-                        v = (int(X[j, ln]) >> (8 * b)) & 0xff
-                        if signed_ and v >= 128:
-                            v -= 256
-                        m[ln, 4 * j + b] = v
-            return m
-        Am = mat(A, neg & 1)            # [m][k]
-        Bm = mat(B, neg & 2)            # [n][k]
-        D = Am @ Bm.T                   # [m][n]
-        out = np.zeros((8, 32), dtype=np.int64)
+        Am = np.ascontiguousarray(A[:, :16].T).view(np.int8 if neg & 1 else np.uint8).astype(np.int64)   # [m][k]
+        Bm = np.ascontiguousarray(B[:, :16].T).view(np.int8 if neg & 2 else np.uint8).astype(np.int64)   # [n][k]
+        D = Am @ Bm.T                                        # [m][n]
+        lanes = np.arange(32)
         for i in range(8):
-            for ln in range(32):
-                m_, n_ = 2 * i + (ln >> 4), ln & 15
-                out[i, ln] = C[i, ln] + D[m_, n_]
-        for i in range(8):
-            self.vout(wv, r, (out[i] & MASK32).astype(np.uint32), i)
+            out = C[i] + D[2 * i + (lanes >> 4), lanes & 15]
+            self.vout(wv, r, (out & MASK32).astype(np.uint32), i)
 
     def i_v_wmma_f32_16x16x16_f16(self, wv, r):
         A = np.stack(self.vread(wv, r.items[1], 8))

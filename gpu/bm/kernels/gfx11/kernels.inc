@@ -16,3 +16,5 @@
 %include "k_embed.inc"
 %include "k_rope.inc"
 %include "k_attn.inc"
+%include "k_mm_q80.inc"
+%include "k_mm_q4k.inc"

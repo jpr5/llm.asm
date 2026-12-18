@@ -3478,8 +3478,16 @@ lo_prefill:
     sete r15b                           ; the last chunk: with the head
     cmp r14,1
     jne .batch
+    ; exact mode: a one-token call is a prompt as much as a one-token tail
+    ; (the CPU engines read every prompt token with their prompt rows: a
+    ; layer's Q6_K matrices as the Q8_0 rows widened at load), so both take
+    ; the B = 1 chunk graph where the pack runs one; fast mode: a one-token
+    ; call is a decode step
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jnz .tail
     cmp qword [rel g_pf_n],1            ; a one-token call: a decode step
     je .dec
+.tail:
     mov edi,[rel ops_ctx+OC_FAM]
     call pack_tail_batch                ; a one-token tail: the pack says
     test eax,eax

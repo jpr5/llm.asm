@@ -3491,6 +3491,15 @@ EXACT_GPU_AUDIT_OPTS ?=
 .PHONY: test-exact-gpu-audit
 test-exact-gpu-audit:
 	$(PYTHON) tests/exact/gpu/audit_exact.py $(EXACT_GPU_AUDIT_OPTS)
+# Exact mode's prompt logits on the op runtime's sm86 rows against the CPU
+# engine's, without a GPU: tieops linked against the tracing NVRM, each
+# prompt's launches replayed on the SASS emulator, on synth-g4-mix.gguf (a
+# Q4_K_M file's types) for a one-token prompt, three tokens, a one-token
+# tail after a chunk and a chunk of nine (x86-64 Linux; needs nasm, GNU ld,
+# python3 with numpy)
+.PHONY: test-exact-gpu-prompts
+test-exact-gpu-prompts: $(TARGET) $(GGUF_DIR)/gguf.json
+	sh scripts/gpu/test_exact_prompts.sh
 # NVIDIA's GSP firmware for GPU images: downloaded from NVIDIA and checked
 # against pinned sums (NVIDIA_RUN= a local copy of the driver package).
 NVIDIA_RUN ?=

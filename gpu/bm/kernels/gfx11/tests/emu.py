@@ -141,6 +141,19 @@ class Emu:
                 for x in range(gx):
                     self.run_group(entry, karg, user, tg, (x, y, z), bx, max(lds, lds_fixed))
 
+    def launch_raw(self, entry_off, karg, grid, block, lds, rsrc2):
+        """a launch as a PM4 dispatch gives it: code offset in the image,
+        the kernarg address (already in memory), grid, block, LDS, rsrc2"""
+        user = (rsrc2 >> 1) & 0x1f
+        tg = [(rsrc2 >> 7) & 1, (rsrc2 >> 8) & 1, (rsrc2 >> 9) & 1]
+        if entry_off not in self.by_pc:
+            raise EmuError("no instruction at code offset %#x" % entry_off)
+        gx, gy, gz = grid
+        for z in range(gz):
+            for y in range(gy):
+                for x in range(gx):
+                    self.run_group(entry_off, karg, user, tg, (x, y, z), block, lds)
+
     def run_group(self, entry, karg, user, tg, gid, block, lds):
         self.lds = np.zeros(max(lds, 4) + 64, dtype=np.uint8)
         self.lds_limit = lds

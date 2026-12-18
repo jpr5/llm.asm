@@ -31,6 +31,7 @@ global pack_table, pack_table_end, pack_layouts, pack_layouts_end
 global pack_images, pack_images_end, pack_name, pack_bpad
 global pack_hold_ops, pack_regime, pack_state, pack_out_tok, pack_forms, pack_derive
 global pack_tail_batch, pack_forms_alloc, pack_derive_alt
+global gfx11_code_start, gfx11_code_end
 
 ; the launch record (encoders/pm4.asm LR_*): the grid in workgroups
 %define LR_GX           16

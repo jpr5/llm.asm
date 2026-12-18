@@ -1,12 +1,13 @@
 #!/bin/sh
-# amdvf.sh build | verify-isa | test -- TIE's own driver for the Azure Radeon
-# PRO V710 SR-IOV VF (gfx1101), as one static Linux program over VFIO:
+# amdvf.sh build | engine | verify-isa | test -- TIE's own driver for the
+# Azure Radeon PRO V710 SR-IOV VF (gfx1101), one static Linux program over VFIO:
 # build/gpu/amdvf/tie-amdvf (docs/GPU-AMD.md). No amdgpu, no libc, no LLVM in
 # the build: nasm and ld. Its kernels use upstream's RDNA3 macros
 # (00-engine/kernels/gfx1100/rdna3.inc) and upstream's test kernels
 # (gfx1032's hello and copy) are assembled from 00-engine's sources.
 #
 #   build       nasm + ld (GNU ld, or ld.lld where there is no GNU ld)
+#   engine      upstream's gfx1100 engines from 00-engine, with upstream's shared/
 #   verify-isa  TIE's own kernels (gpu/amd/kernels/*.s) byte for byte against
 #               llvm-mc -mcpu=gfx1100 (a checker only, as upstream's verify-isa)
 #   test        on a V710 VM, as root: the VF to vfio-pci (noiommu), then
@@ -38,6 +39,17 @@ build() {
 		$LD -static -s -z noexecstack -o "$out/upstream/$t" "$out/upstream/$t.o" "$out/upstream/kfd_shim.o"
 	done
 	echo "amdvf: $out/upstream/{$(echo $upstream_tests | tr ' ' ,)}"
+}
+
+# upstream's gfx1100 engines (asm-llm-rdna3, asm-llm-qwen4; /dev/kfd), built
+# from 00-engine unchanged. Their Makefile finds the host sources at
+# ../../../shared, which in upstream's tree is upstream's shared/ but in TIE's
+# is TIE's own (diverged: g_chat_pos, g_spm, g_tpl_seq live in TIE's other
+# objects), so SHARED points it at upstream's copy, gpu/upstream/shared.
+engine() {
+	if ld -v 2>/dev/null | grep -q GNU; then LD=ld; else LD=ld.lld; fi
+	make -C "$top/00-engine/kernels/gfx1100" BUILD="$out/engine" LD=$LD SHARED="$top/gpu/upstream/shared" \
+		"$out/engine/asm-llm-rdna3" "$out/engine/asm-llm-qwen4"
 }
 
 verify_isa() {
@@ -97,7 +109,8 @@ run_test() {
 
 case ${1:-} in
 build) build ;;
+engine) engine ;;
 verify-isa) verify_isa ;;
 test) run_test ;;
-*) echo "usage: amdvf.sh build | verify-isa | test" >&2; exit 2 ;;
+*) echo "usage: amdvf.sh build | engine | verify-isa | test" >&2; exit 2 ;;
 esac

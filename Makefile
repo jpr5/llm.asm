@@ -3502,9 +3502,11 @@ test-gpu-firmware: gpu-firmware
 # (docs/GPU-AMD.md): build/gpu/amdvf/tie-amdvf; its RDNA3 kernels against
 # llvm-mc (a checker only); AMD's CP/MES firmware from linux-firmware, pinned;
 # and the probe and the kernel tests on a V710 VM (as root).
-.PHONY: amdvf amdvf-verify-isa gpu-firmware-amd test-amdvf
+.PHONY: amdvf amdvf-engine amdvf-verify-isa gpu-firmware-amd test-amdvf
 amdvf:
 	sh scripts/gpu/amdvf.sh build
+amdvf-engine:
+	sh scripts/gpu/amdvf.sh engine
 amdvf-verify-isa:
 	sh scripts/gpu/amdvf.sh verify-isa
 gpu-firmware-amd:

@@ -327,14 +327,21 @@ dependent QMD in DW15 / DW4, RELEASE0 in DW23-25 with a 32-bit payload, the
 C3C0 / C36F methods), and the host is `tieops` on upstream's Volta `nvrm.o`
 (NVIDIA's 580 driver): Volta has no GSP-RM, so no bare-metal image. The
 null command form runs every host path on a synthetic file. Exact mode's
-rows are there under test only (`kernels/sm70/exact_rows.inc`, XROW:
-`TIE_EXACT=t`): the sm86 exact kernels assembled with the Volta macros,
-IMMA's k-step as a shared-memory IDP4A one (`kernels/sm70/exact_ext.inc`
-XG_MMAS), and a full-range I2F where XDIV / XSQRT need one (Volta's
-`S_I2F_S32` is exact to 2^22 only). On the SASS emulator (`XEMU_ARCH=sm70`)
-one- and three-token prompts give the CPU's exact logits; on a V100 the rows
-do not yet (no output on one token, Xid 13 on a chunk), so `TIE_EXACT=1`
-does not take them.
+rows (`kernels/sm70/exact_rows.inc`, EROW: `TIE_EXACT=1`) are the sm86
+exact kernels assembled with the Volta macros, IMMA's k-step as a
+shared-memory IDP4A one (`kernels/sm70/exact_ext.inc` XG_MMAS), and a
+full-range I2F where XDIV / XSQRT need one (Volta's `S_I2F_S32` is exact to
+2^22 only). What a V100 needs beyond the emulator's model, all in
+`exact_ext.inc`: two registers past a kernel's highest in the QMD's count
+(XG_MMAS's temps end at R243 of 248; R247 was Xid 13, Out Of Range
+Register), HADD2.F32 (`S_F16_TO_F32_H0` / `H1`) with a stall of 10 (the
+sm86 kernels' 6 read the old value), the F2F of `S_F32_TO_F16_PACK` two or
+more cycles before the wait on its scoreboard (`scripts/gpu/xemu/sbscan.py`
+lists such waits), and k_x_mv_q4k's fold SHFL six cycles after the FADD it
+reads (`XG8_FOLD_STALL`). On a V100 (Dec 19) the prompt logits are the x86
+CPU engine's `--exact` bytes for synth-g4-mix (1, 3, 5:4 and 9 tokens) and
+Qwen's Qwen3-4B Q4_K_M (1 and 3 tokens, and the standard prompt's ten), and
+Qwen3-4B's 32 greedy tokens are the CPU's.
 
 The state block (and the ids) sits in BAR VRAM on sm70 (`prog.asm`
 STATE_VRAM, set by `ops_sm70.sh`), as upstream's Volta engine mirrors its

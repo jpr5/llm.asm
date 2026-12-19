@@ -1884,15 +1884,23 @@ model_check:
     ja      .mc_ret
     ; token ids stored in the tables: every byte's token and every merged
     ; token below vocab_size (they index the embedding and the offsets), and
-    ; one empty merge slot at least, or a probe for an absent pair never ends
+    ; one empty merge slot at least, or a probe for an absent pair never ends.
+    ; -1, a byte without a token, only in gguf_load's image of a llama, qwen2
+    ; or granite file (gg_tokenizer; dropped, tok_bpe_piece): no exporter
+    ; writes it, so in an .asmbin it is a damaged table, as on aarch64
     lea     rax, [rel me_tokids]
     mov     rdx, [r12 + TOKH_OFF_B2T]
     lea     r13, [r12 + rdx]
     xor     esi, esi
 .mc_b2t:
     mov     edx, [r13 + rsi*4]
-    cmp     edx, -1                     ; a byte without a token (GGUF: dropped, tok_bpe_piece)
-    je      .mc_b2t_next
+%if ARCH_GG
+    cmp     edx, -1
+    jne     .mc_b2t_id
+    cmp     dword [rel mi_anon], 0
+    jne     .mc_b2t_next
+.mc_b2t_id:
+%endif
     cmp     edx, ebx
     jae     .mc_ret
 .mc_b2t_next:
@@ -2407,18 +2415,17 @@ model_check:
     ja      .mc_ret
     ; token ids stored in the tables: every byte's token and every merged
     ; token below vocab_size (they index the embedding and the offsets), and
-    ; one empty merge slot at least, or a probe for an absent pair never ends
+    ; one empty merge slot at least, or a probe for an absent pair never ends.
+    ; No -1 here: this build's gguf_load builds no image of a llama-family
+    ; file (gg_e_fambuild), the only kind with a byte without a token
     lea     rax, [rel me_tokids]
     mov     rdx, [r12 + TOKH_OFF_B2T]
     lea     r13, [r12 + rdx]
     xor     esi, esi
 .mc_b2t:
     mov     edx, [r13 + rsi*4]
-    cmp     edx, -1                     ; a byte without a token (GGUF: dropped, tok_bpe_piece)
-    je      .mc_b2t_next
     cmp     edx, ebx
     jae     .mc_ret
-.mc_b2t_next:
     inc     esi
     cmp     esi, 256
     jb      .mc_b2t

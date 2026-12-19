@@ -20,7 +20,8 @@ HDR = ['version', 'family', 'tokenizer', 'layout',
        'forward', 'forward_len', 'head', 'head_len',
        'cap', 'per_pos', 'reserve', 'flags', 'short', 'scratch', 'tmask']
 OPS = {1: 'embed', 2: 'norm', 3: 'matmul', 4: 'rope_kv', 5: 'attention', 6: 'swiglu',
-       7: 'argmax', 8: 'last_row', 10: 'conv_l2', 11: 'delta', 12: 'gated_norm', 13: 'ffn_glu'}
+       7: 'argmax', 8: 'last_row', 10: 'conv_l2', 11: 'delta', 12: 'gated_norm', 13: 'ffn_glu',
+       14: 'moe_route', 15: 'moe_glu', 16: 'gate_add'}
 # field kinds: 1 u32, 2 f32, 3 W0, 4 W1, 5 W2, 6 tensor, 7 activation, 8 state, 9 RoPE
 COMMON = {8: ('w', 3), 272: ('w1', 4), 288: ('w2', 5), 20: ('m', 1), 24: ('k', 1),
           28: ('add', 1), 44: ('ldy', 1), 32: ('in', 7), 36: ('in2', 7), 40: ('out', 7),
@@ -32,7 +33,8 @@ ATT = {48: ('qnorm', 6), 56: ('knorm', 6), 64: ('kcache', 8), 72: ('vcache', 8),
 DELTA = {48: ('state', 8), 56: ('nqk', 1), 60: ('nv', 1), 64: ('dk', 1), 68: ('dv', 1)}
 PER_OP = {'norm': {48: ('weight', 6), 56: ('eps', 2), 60: ('flags', 1)},
           'rope_kv': ATT, 'attention': ATT, 'conv_l2': {**DELTA, 72: ('eps', 2)},
-          'delta': DELTA, 'gated_norm': {56: ('eps', 2), 60: ('hdim', 1)}}
+          'delta': DELTA, 'gated_norm': {56: ('eps', 2), 60: ('hdim', 1)},
+          'moe_route': {48: ('used', 1), 52: ('flags', 1)}, 'moe_glu': {48: ('used', 1)}}
 GTYPES = {0: 'f32', 1: 'f16', 8: 'q8_0', 12: 'q4_k', 13: 'q5_k', 14: 'q6_k', 30: 'bf16'}
 BIN = {0x10: '+', 0x11: '-', 0x12: '*', 0x13: '/', 0x14: '%', 0x15: '==', 0x16: '!=',
        0x17: '<', 0x18: '<=', 0x19: '>', 0x1a: '>=', 0x1b: '&&', 0x1c: '||', 0x21: '<<',

@@ -3480,6 +3480,15 @@ test-gpu-separation:
 # whole; sources with errors are refused (needs nasm, python3)
 test-gpu-programs:
 	sh gpu/bm/runtime/ops/tests/test_programs.sh
+# The sm70 (Volta) pack without a GPU: its build, then its own kernels for
+# the timing a V100 needs and the SASS emulator does not model (a wait on a
+# scoreboard set the cycle before; a SHFL or memory op reading a fixed-latency
+# result within 6 cycles). Needs nasm, ld (LD=ld.lld elsewhere), python3
+# with numpy (PYTHON for check_sm70.sh)
+.PHONY: test-gpu-sm70
+test-gpu-sm70:
+	sh scripts/gpu/ops_sm70.sh
+	sh scripts/gpu/check_sm70.sh
 # The sm86 exact kernels (gpu/bm/kernels/sm86/exact_*.inc) under upstream's
 # SM86 emulator audit, without a GPU: a static pass over the whole image
 # (every fixed-latency result and predicate against its first reader on every

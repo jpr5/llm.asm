@@ -338,10 +338,14 @@ Register), HADD2.F32 (`S_F16_TO_F32_H0` / `H1`) with a stall of 10 (the
 sm86 kernels' 6 read the old value), the F2F of `S_F32_TO_F16_PACK` two or
 more cycles before the wait on its scoreboard (`scripts/gpu/xemu/sbscan.py`
 lists such waits), and k_x_mv_q4k's fold SHFL six cycles after the FADD it
-reads (`XG8_FOLD_STALL`). On a V100 (Dec 19) the prompt logits are the x86
-CPU engine's `--exact` bytes for synth-g4-mix (1, 3, 5:4 and 9 tokens) and
-Qwen's Qwen3-4B Q4_K_M (1 and 3 tokens, and the standard prompt's ten), and
-Qwen3-4B's 32 greedy tokens are the CPU's.
+reads (`XG8_FOLD_STALL`; `scripts/gpu/xemu/mioscan.py` lists any SHFL or
+memory op reading a fixed-latency result sooner). `make test-gpu-sm70`
+builds the pack and runs both scans on its own kernels
+(`scripts/gpu/check_sm70.sh`), so these are caught before a V100. On a
+V100 (Dec 19) the prompt logits are the x86 CPU engine's `--exact` bytes
+for synth-g4-mix (1, 3, 5:4 and 9 tokens) and Qwen's Qwen3-4B Q4_K_M (1
+and 3 tokens, and the standard prompt's ten), and Qwen3-4B's 32 greedy
+tokens are the CPU's.
 
 The state block (and the ids) sits in BAR VRAM on sm70 (`prog.asm`
 STATE_VRAM, set by `ops_sm70.sh`), as upstream's Volta engine mirrors its

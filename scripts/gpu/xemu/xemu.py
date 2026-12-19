@@ -267,7 +267,9 @@ class Warp:
         self.regs = regs
 
 
-VAR_PREFIX = ("S_S2R", "S_LDG", "S_LDS", "S_LDSM", "S_SHFL", "S_MUFU", "S_F2I", "S_ATOMG", "S_POPC")
+VAR_PREFIX = ("S_S2R", "S_LDG", "S_LDS", "S_LDSM", "S_SHFL", "S_MUFU", "S_F2I", "S_ATOMG", "S_POPC",
+              # binary64 (exact_ext.inc): treated as variable latency, a scoreboard each
+              "S_DMUL", "S_DADD", "S_DFMA", "S_FRND_F64", "S_F2F_F32_F64", "S_F2F_F64_F32")
 MEM_PREFIX = ("S_LDG", "S_STG", "S_LDS", "S_STS", "S_LDSM", "S_ATOMG", "S_SHFL")
 BR_GUARD = ("S_BRA", "S_EXIT", "S_BAR_SYNC")
 
@@ -445,6 +447,16 @@ class Cta:
             return [(a[1], width(n))], [(a[2], 1)], None, None
         if n.startswith("S_STS"):
             return [], [(a[1], 1), (a[3], width(n))], None, None
+        if n in ("S_DMUL", "S_DADD"):
+            return [(a[1], 2)], [(a[2], 2), (a[3], 2)], None, None
+        if n == "S_DFMA":
+            return [(a[1], 2)], [(a[2], 2), (a[3], 2), (a[4], 2)], None, None
+        if n == "S_FRND_F64":
+            return [(a[1], 2)], [(a[2], 2)], None, None
+        if n == "S_F2F_F32_F64":
+            return [(a[1], 1)], [(a[2], 2)], None, None
+        if n == "S_F2F_F64_F32":
+            return [(a[1], 2)], [(a[2], 1)], None, None
         if n == "S_ATOMG_E_INC_STRONG_GPU":
             return [(a[1], 1)], [(a[2], 2), (a[3], 1)], None, None
         return [], [], None, None
@@ -654,6 +666,44 @@ class Cta:
         if (sh > 31).any():
             raise RuntimeError("SHF.L.U32 by %d" % int(sh.max()))
         self.setr(w, a[1], self.R(w, a[2]) << sh, g)
+
+    # ---- binary64 (exact_ext.inc)
+    def D(self, w, r):
+        return self.R64(w, r).view(np.float64)
+
+    def setd(self, w, r, v, g):
+        self._wide(w, r, np.asarray(v, np.float64).view(np.uint64), g)
+
+    def xS_DMUL(self, w, a, g):
+        with np.errstate(all="ignore"):
+            self.setd(w, a[1], self.D(w, a[2]) * self.D(w, a[3]), g)
+
+    def xS_DADD(self, w, a, g):
+        with np.errstate(all="ignore"):
+            self.setd(w, a[1], self.D(w, a[2]) + self.D(w, a[3]), g)
+
+    def xS_DFMA(self, w, a, g):
+        from fractions import Fraction
+        x, y, z = self.D(w, a[2]), self.D(w, a[3]), self.D(w, a[4])
+        out = np.zeros(WARP, np.float64)
+        with np.errstate(all="ignore"):
+            for i in range(WARP):
+                if np.isfinite(x[i]) and np.isfinite(y[i]) and np.isfinite(z[i]):
+                    v = Fraction(float(x[i])) * Fraction(float(y[i])) + Fraction(float(z[i]))
+                    out[i] = float(v) if v != 0 else (x[i] * y[i] + z[i])
+                else:
+                    out[i] = x[i] * y[i] + z[i]
+        self.setd(w, a[1], out, g)
+
+    def xS_FRND_F64(self, w, a, g):
+        self.setd(w, a[1], np.rint(self.D(w, a[2])), g)
+
+    def xS_F2F_F32_F64(self, w, a, g):
+        with np.errstate(all="ignore"):
+            self.setr(w, a[1], self.D(w, a[2]).astype(np.float32).view(U32), g)
+
+    def xS_F2F_F64_F32(self, w, a, g):
+        self.setd(w, a[1], self.F(w, a[2]).astype(np.float64), g)
 
     def xS_SHF_R_U32_R(self, w, a, g):  # SHF.R.U32.HI Rd, RZ, Rshift, Ra: Ra >> Rshift
         sh = self.R(w, a[3])

@@ -15,4 +15,40 @@
 %endmacro
 %endif
 
+; binary64 (exact mode's router and gate: docs/EXACT.md's exp_f64, the
+; casts); register pairs, round to nearest even. Upstream's sass-toolchain
+; forms (isa.py, SM70), checked for SM86 against ptxas (f64.ptx)
+%ifnmacro S_DMUL
+; S_DMUL Rd2, Ra2, Rb2, ctrl [, pred]  (DMUL Rd, Ra, Rb)
+%macro S_DMUL 4-5 PRED_PT
+    dq (0x0228 | (((%5) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (((%3) & 255) << 32))
+    dq (0x0000000000000000 | (%4))
+%endmacro
+; S_DADD Rd2, Ra2, Rc2, ctrl [, pred]  (DADD Rd, Ra, Rc)
+%macro S_DADD 4-5 PRED_PT
+    dq (0x0229 | (((%5) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24))
+    dq (0x0000000000000000 | ((%3) & 255) | (%4))
+%endmacro
+; S_DFMA Rd2, Ra2, Rb2, Rc2, ctrl [, pred]  (DFMA Rd, Ra, Rb, Rc: fl(a b + c))
+%macro S_DFMA 5-6 PRED_PT
+    dq (0x022b | (((%6) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (((%3) & 255) << 32))
+    dq (0x0000000000000000 | ((%4) & 255) | (%5))
+%endmacro
+; S_FRND_F64 Rd2, Rb2, ctrl [, pred]  (FRND.F64 Rd, Rb: to an integer, nearest even)
+%macro S_FRND_F64 3-4 PRED_PT
+    dq (0x0313 | (((%4) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 32))
+    dq (0x0000000000301800 | (%3))
+%endmacro
+; S_F2F_F32_F64 Rd, Rb2, ctrl [, pred]  (F2F.F32.F64 Rd, Rb, nearest even)
+%macro S_F2F_F32_F64 3-4 PRED_PT
+    dq (0x0310 | (((%4) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 32))
+    dq (0x0000000000301000 | (%3))
+%endmacro
+; S_F2F_F64_F32 Rd2, Rb, ctrl [, pred]  (F2F.F64.F32 Rd, Rb, exact)
+%macro S_F2F_F64_F32 3-4 PRED_PT
+    dq (0x0310 | (((%4) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 32))
+    dq (0x0000000000201800 | (%3))
+%endmacro
+%endif
+
 %endif

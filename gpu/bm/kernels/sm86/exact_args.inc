@@ -95,6 +95,12 @@ pack_forms_alloc:
     test rax,rax
     jz .oom
     mov [rbx+OC_Q8E_XSUM],rax
+    cmp dword [rel ops_ctx+OC_FAM],FAM_QWEN35
+    jne .xdone
+    call x_moe_alloc                    ; a file with experts: their h rows
+    test rax,rax
+    jnz .oom
+.xdone:
     xor eax,eax
     pop r12
     pop rbx

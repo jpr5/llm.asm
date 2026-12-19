@@ -1296,5 +1296,6 @@ pack_derive:
 %include "qwen35_args.inc"
 %include "moe_args.inc"
 %include "exact_args.inc"
+%include "exact_moe_args.inc"
 %include "dense_args.inc"
 %include "exact_code.inc"

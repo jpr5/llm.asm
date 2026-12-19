@@ -15,6 +15,7 @@ pack_code_start:
 %include "exact_cv5.inc"
 %include "exact_rope.inc"
 %include "exact_scale.inc"
+%include "exact_moe.inc"
 %include "moe_kernels.inc"
 align 256
 pack_code_end:

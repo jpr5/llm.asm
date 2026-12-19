@@ -373,7 +373,7 @@ The kernels:
 | EMBED | `kx_embed`: Q8_0, or Q6_K widened by the integer route |
 | NORM | `kx_norm_q`: a threadgroup a row; every simdgroup takes the sum of squares in the contract's lane order (so no barrier), then quantizes blocks to `FMT_Q8E` |
 | MATMUL, one token | `kx_g_q4k`, `kx_g_q6k` (the file's rows): 16 rows a threadgroup; per chunk of 32 blocks, lane l takes block l for four rows (the activation codes once), the integer totals and scale terms go to threadgroup memory, then thread 4 row + r folds chain r of its row in block order. `kx_mv_*` (a simdgroup a row, chains folded by shuffles) for a one-token prompt's Q8_0 rows |
-| MATMUL, a prompt | `kx_t_q4k`, `kx_t_q6k` (Q8_0 rows by the integer route), `kx_t_q80` (Q8_0, or Q4_K by the float route): 64 rows x 32 tokens; per 32-block, the block as int8 into threadgroup memory and an int8 x int8 -> int32 `matmul2d` on the tensor units (exact: integer accumulation), then each element's chains `F[j mod 4]` (and Q4_K's `G`) in one thread, in block order |
+| MATMUL, a prompt | `kx_t_q4k`, `kx_t_q6k` (Q8_0 rows by the integer route), `kx_t_q80` (Q8_0, or Q4_K by the float route): 64 rows x 64 tokens, 8 simdgroups; four 32-blocks of the 64 rows (as int8) and their scale terms staged into threadgroup memory by all 256 threads under one barrier, then per block an int8 x int8 -> int32 `matmul2d` on the tensor units (exact: integer accumulation) and each element's chain step `F[j mod 4]` in one thread, in block order, with no barrier between blocks; each thread's (row, token) indices worked out once; Q4_K's `G` chains in a second pass, staged the same way |
 | ROPE_KV | `kx_rope`: q/k norm, RoPE from the tables, K and V to the f32 cache |
 | ATTENTION | `kx_attn`: a threadgroup per (query head, token); scores a thread per position (the 32-lane tree), softmax in the contract's order, `o` by fma over positions; with more than one chunk of 512, each chunk's M and S first, then each chunk's `o` made again and merged in order; output to `FMT_Q8E` |
 | SWIGLU | `kx_swiglu`: the contract's SwiGLU, then `FMT_Q8E` over the gate's row |
@@ -424,8 +424,15 @@ one-token prompts run too.
 
 Speed against fast mode (the same loaded machine, Dec 18, Qwen3-4B
 Q4_K_M, one run each, interleaved): tg128 exact 58.3 to 61.6 tok/s against
-fast 68.8 to 72.5 (0.84 to 0.87); pp512 exact 253 against fast 3,092 (0.08). Decode is near the 10-15% budget; prompts are far
-outside it ("What is left"). Reruns give the same bytes (two exact runs,
+fast 68.8 to 72.5 (0.84 to 0.87); pp512 exact 253 against fast 3,092 (0.08).
+After the prompt products' rework (Dec 18 evening, load 10 to 35, so
+these are ratios more than speeds): pp512 exact 1,264 against fast about
+3,200 (0.39) at load 10, and 522 / 521 against 1,720 / 1,759 (0.30) at load
+35, tg128 55.6 / 55.0 against 67.6 / 67.3. TIE_PROF of the 512-token chunk,
+per call: `kx_t_q4k` 11 to 13 ms before, 2.1 to 3.7 ms after (fast
+`k_mm_q4k` 1.5 ms in the same run), `kx_t_q6k` 9.6 before, 1.8 to 3.1 after
+(fast 0.7), `kx_t_q80` 5.5 before, 0.7 to 1.2 after. Decode is near the
+10-15% budget; prompts are still outside it ("What is left"). Reruns give the same bytes (two exact runs,
 64 tokens: same ids and logits).
 
 Not covered: the golden suite (`tests/exact`, a Metal driver for
@@ -478,15 +485,17 @@ Gatekeeper; that is a release step, not done here.
 5. **Limits today:** head dim 128; one MTLBuffer for the whole model file
    (`maxBufferLength`: larger files need the weights split over several
    buffers); context up to 65,536.
-6. **Exact mode's prompt speed.** The prompt's products on the tensor units
-   (`kx_t_*`) are exact but far slower than fast mode's (TIE_PROF, a
-   512-token chunk of Qwen3-4B on a loaded machine: `kx_t_q4k` 11 to 13 ms
-   a call against 7.7 ms with the per-element steps left out): the int8
-   `matmul2d` of one 32-block at a time with its staging and barriers is
-   the larger part, the epilogue the rest. Not found yet: staging four
-   blocks a barrier and 128-row tiles gave no gain. Exact attention for
-   prompts (`kx_attn`, a threadgroup per head and token, `o` serial over
-   positions) is the next largest.
+6. **Exact mode's prompt speed.** 0.30 to 0.39 of fast mode on Qwen3-4B
+   pp512. What was wrong: the per-element step after each block's product
+   asked the cooperative tensor for the element's (row, token) every time
+   (now once a thread), and each 32-token tile converted the weights again
+   (64-token tiles halve that; 128 tokens with 16 simdgroups was slower).
+   What remains, TIE_PROF on the loaded machine: the products are 2.5x
+   (Q4_K) and 4.5x (Q6_K rows made by the integer route) fast mode's, from
+   the per-block fp32 steps the contract fixes and from making the Q8_0 rows;
+   exact attention for prompts (`kx_attn`, a threadgroup per head and token,
+   `o` serial over positions) is 12x fast mode's flash attention and now
+   about a fifth of the chunk.
 7. **Qwen3-4B decode** was level with llama.cpp, not ahead (Dec 16); the
    Dec 18 GEMV change above is not yet measured quietly. A diagnostic
    build without barriers (wrong results) ran far faster on Dec 16 morning

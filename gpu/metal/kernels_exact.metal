@@ -961,7 +961,10 @@ kernel void kx_g_q6k(device const uchar *W [[buffer(0)]], device uchar *A [[buff
 // F), Q4_K's G[j mod 4] = fma(M_row, xsum_tok, G), Q8_0's tail chain. Every
 // element's chains live in one thread, in block order, as one token's.
 #define XT_NR 64
-#define XT_NT 32
+#define XT_NT 64
+#define XT_TH 256       // threads: XT_SG simdgroups
+#define XT_SG 8
+#define XT_CAP 16       // elements a thread: XT_NR x XT_NT / XT_TH
 
 template <int WT>
 static inline void xt_row(device const uchar *W, constant XmvArgs &a, int row, int j,
@@ -1022,25 +1025,74 @@ static inline void xt_step(device const uchar *W, device uchar *A, constant XmvA
     threadgroup_barrier(mem_flags::mem_threadgroup);
 }
 
-// Q4_K's G chain step (pass 2): G = fma(M_row, xsum_tok, G)
+// A chunk of up to XT_CB blocks c .. c + nb - 1 (c a multiple of 4): all 128
+// threads stage the 64 rows' blocks (int8) and scale terms and the tokens'
+// xs, one barrier; then per block a product and its epilogue with no
+// barrier between (threadgroup memory is only read); one barrier at the end.
+#define XT_CB 4
 template <typename CT, typename FT>
-static inline void xt_gstep(device const uchar *W, device uchar *A, constant XmvArgs &a, thread CT &cT,
-                            thread FT &Gc, int j, int ra, int tb, int N, int nbk,
-                            threadgroup float *srm, threadgroup float *sxm, ushort tid) {
-    if (tid < XT_NR) {
-        device const uchar *sb = xrows(W, a, min(ra + int(tid), int(a.M) - 1)) + (j >> 3) * 144;
-        int sc, mn;
-        q4k_scmin(sb, j & 7, sc, mn);
-        srm[tid] = float(mn) * float(*(device const half *)(sb + 2));
-    } else if (tid < XT_NR + XT_NT) {
-        const int t = min(tb + int(tid) - XT_NR, N - 1);
-        sxm[tid - XT_NR] = ((device const float *)(A + a.x + (ulong)t * a.ldx + a.K))[nbk + j];
+static inline void xt_epi(thread CT &cT, thread FT &Fc, threadgroup const float *rs, threadgroup const float *xs,
+                          thread const ushort2 *ix) {
+    for (short i = 0; i < XT_CAP; ++i)
+        Fc[i] = fma(float(cT[i]), rs[ix[i].x] * xs[ix[i].y], Fc[i]);
+}
+template <int WT, typename MM, typename CT, typename FT>
+static inline void xt_chunk(device const uchar *W, device uchar *A, constant XmvArgs &a, thread MM &mm,
+                            device int8_t *xb, int nt, thread CT &cT, thread FT &F0, thread FT &F1,
+                            thread FT &F2, thread FT &F3, int c, int nb, int ra, int tb, int N,
+                            threadgroup char *sw, threadgroup float *srs, threadgroup float *sxs, ushort tid,
+                            thread const ushort2 *ix) {
+    for (int p = tid; p < XT_NR * nb; p += XT_TH) {
+        const int r = p % XT_NR, b = p / XT_NR;
+        float rs, rm;
+        xt_row<WT>(W, a, min(ra + r, int(a.M) - 1), c + b, sw + (32 * XT_CB) * r + 32 * b, rs, rm);
+        srs[XT_NR * b + r] = rs;
+    }
+    for (int p = tid; p < XT_NT * nb; p += XT_TH) {
+        const int t = p % XT_NT, b = p / XT_NT;
+        const int tt = min(tb + t, N - 1);
+        sxs[XT_NT * b + t] = ((device const float *)(A + a.x + (ulong)tt * a.ldx + a.K))[c + b];
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (short i = 0; i < cT.get_capacity(); ++i) {
-        if (!cT.is_valid_element(i)) continue;
-        const auto ix = cT.get_multidimensional_index(i);
-        Gc[i] = fma(srm[ix[0]], sxm[ix[1]], Gc[i]);
+    for (int b = 0; b < nb; b += 4) {
+        for (int u = 0; u < 4; u++) {
+            auto tW = tensor((threadgroup int8_t *)sw + 32 * (b + u), dextents<int32_t, 2>(32, XT_NR),
+                             array<int, 2>({1, 32 * XT_CB}));
+            auto tXk = tensor(xb + 32 * (c + b + u), dextents<int32_t, 2>(32, nt), array<int, 2>({1, int(a.ldx)}));
+            mm.run(tXk, tW, cT);
+            threadgroup const float *rs = srs + XT_NR * (b + u), *xs = sxs + XT_NT * (b + u);
+            if (u == 0)      xt_epi(cT, F0, rs, xs, ix);
+            else if (u == 1) xt_epi(cT, F1, rs, xs, ix);
+            else if (u == 2) xt_epi(cT, F2, rs, xs, ix);
+            else             xt_epi(cT, F3, rs, xs, ix);
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+}
+// Q4_K's G chains over a chunk: G[j mod 4] = fma(M_row, xsum_tok, G), staged as above
+template <typename CT, typename FT>
+static inline void xt_gchunk(device const uchar *W, device uchar *A, constant XmvArgs &a, thread CT &cT,
+                             thread FT &G0, thread FT &G1, thread FT &G2, thread FT &G3, int c, int nb,
+                             int ra, int tb, int N, int nbk, threadgroup float *srm, threadgroup float *sxm, ushort tid,
+                             thread const ushort2 *ix) {
+    for (int p = tid; p < XT_NR * nb; p += XT_TH) {
+        const int r = p % XT_NR, b = p / XT_NR;
+        device const uchar *sb = xrows(W, a, min(ra + r, int(a.M) - 1)) + ((c + b) >> 3) * 144;
+        int sc, mn;
+        q4k_scmin(sb, (c + b) & 7, sc, mn);
+        srm[XT_NR * b + r] = float(mn) * float(*(device const half *)(sb + 2));
+    }
+    for (int p = tid; p < XT_NT * nb; p += XT_TH) {
+        const int t = p % XT_NT, b = p / XT_NT;
+        const int tt = min(tb + t, N - 1);
+        sxm[XT_NT * b + t] = ((device const float *)(A + a.x + (ulong)tt * a.ldx + a.K))[nbk + c + b];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (int b = 0; b < nb; b++) {
+        thread FT &Gc = ((b & 3) == 0) ? G0 : ((b & 3) == 1) ? G1 : ((b & 3) == 2) ? G2 : G3;
+        threadgroup const float *rm = srm + XT_NR * b, *xm = sxm + XT_NT * b;
+        for (short i = 0; i < XT_CAP; ++i)
+            Gc[i] = fma(rm[ix[i].x], xm[ix[i].y], Gc[i]);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 }
@@ -1049,8 +1101,8 @@ template <int WT>
 kernel void kx_t(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
                  constant XmvArgs &a [[buffer(2)]],
                  uint2 tg [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]]) {
-    threadgroup char sw[XT_NR * 32];
-    threadgroup float srs[XT_NR], sxs[XT_NT];
+    threadgroup char sw[XT_NR * 32 * XT_CB];
+    threadgroup float srs[XT_NR * XT_CB], sxs[XT_NT * XT_CB];
     const int tb = int(tg.x) * XT_NT, ra = int(tg.y) * XT_NR;
     const int N = int(a.B), nbk = int(a.K) >> 5, nch = 4 * (int(a.K) >> 7);
     const int nt = min(XT_NT, N - tb);
@@ -1060,7 +1112,7 @@ kernel void kx_t(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1
     mpp::tensor_ops::matmul2d<
         mpp::tensor_ops::matmul2d_descriptor(XT_NT, XT_NR, 32, false, true, false,
             mpp::tensor_ops::matmul2d_descriptor::mode::multiply),
-        execution_simdgroups<4>> mm;
+        execution_simdgroups<XT_SG>> mm;
     auto cT = mm.get_destination_cooperative_tensor<decltype(tX), decltype(tW), int32_t>();
     auto F0 = mm.get_destination_cooperative_tensor<decltype(tX), decltype(tW), float>();
     auto F1 = mm.get_destination_cooperative_tensor<decltype(tX), decltype(tW), float>();
@@ -1069,24 +1121,24 @@ kernel void kx_t(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1
     auto f = mm.get_destination_cooperative_tensor<decltype(tX), decltype(tW), float>();
     const short cap = cT.get_capacity();
     for (short i = 0; i < cap; ++i) { F0[i] = 0.0f; F1[i] = 0.0f; F2[i] = 0.0f; F3[i] = 0.0f; f[i] = 0.0f; }
-    for (int j = 0; j < nch; j += 4) {                  // chains j mod 4, in block order
-        xt_step<WT>(W, A, a, mm, xb, nt, cT, F0, j,     ra, tb, N, nbk, sw, srs, sxs, tid);
-        xt_step<WT>(W, A, a, mm, xb, nt, cT, F1, j + 1, ra, tb, N, nbk, sw, srs, sxs, tid);
-        xt_step<WT>(W, A, a, mm, xb, nt, cT, F2, j + 2, ra, tb, N, nbk, sw, srs, sxs, tid);
-        xt_step<WT>(W, A, a, mm, xb, nt, cT, F3, j + 3, ra, tb, N, nbk, sw, srs, sxs, tid);
+    ushort2 ix[XT_CAP];                                 // the elements' (row, token), once
+    for (short i = 0; i < XT_CAP; ++i) {
+        ix[i] = ushort2(0, 0);
+        if (i < cap && cT.is_valid_element(i)) {
+            const auto m = cT.get_multidimensional_index(i);
+            ix[i] = ushort2(m[0], m[1]);
+        }
     }
+    for (int c = 0; c < nch; c += XT_CB)                // chains j mod 4, in block order
+        xt_chunk<WT>(W, A, a, mm, xb, nt, cT, F0, F1, F2, F3, c, min(XT_CB, nch - c), ra, tb, N, sw, srs, sxs, tid, ix);
     for (int j = nch; j < nbk; j++)                     // Q8_0's tail chain, in order
         xt_step<WT>(W, A, a, mm, xb, nt, cT, f, j, ra, tb, N, nbk, sw, srs, sxs, tid);
     for (short i = 0; i < cap; ++i) f[i] = ((F0[i] + F1[i]) + (F2[i] + F3[i])) + f[i];
     if (WT == WT_Q4_K) {                                // G (the mins): after F, which it does not touch
         for (short i = 0; i < cap; ++i) { F0[i] = 0.0f; F1[i] = 0.0f; F2[i] = 0.0f; F3[i] = 0.0f; }
-        threadgroup float *srm = (threadgroup float *)sw, *sxm = srm + XT_NR;
-        for (int j = 0; j < nbk; j += 4) {
-            xt_gstep(W, A, a, cT, F0, j,     ra, tb, N, nbk, srm, sxm, tid);
-            xt_gstep(W, A, a, cT, F1, j + 1, ra, tb, N, nbk, srm, sxm, tid);
-            xt_gstep(W, A, a, cT, F2, j + 2, ra, tb, N, nbk, srm, sxm, tid);
-            xt_gstep(W, A, a, cT, F3, j + 3, ra, tb, N, nbk, srm, sxm, tid);
-        }
+        threadgroup float *srm = (threadgroup float *)sw, *sxm = srm + XT_NR * XT_CB;
+        for (int c = 0; c < nbk; c += XT_CB)
+            xt_gchunk(W, A, a, cT, F0, F1, F2, F3, c, min(XT_CB, nbk - c), ra, tb, N, nbk, srm, sxm, tid, ix);
     }
     for (short i = 0; i < cap; ++i) {
         if (!cT.is_valid_element(i)) continue;

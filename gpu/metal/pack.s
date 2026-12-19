@@ -751,12 +751,12 @@ args_xmv:
         b       3f
 11:     mov     w2, w3
         add     w1, w0, #(XT_NT - 1)            // groups x: tokens, y: rows
-        lsr     w1, w1, #5
+        lsr     w1, w1, #XT_NTL
         str     w1, [x22, #LD_GX]
         ldr     w1, [x23, #XM_M]
         add     w1, w1, #(XT_NR - 1)
         lsr     w1, w1, #6
-        mov     w0, #128
+        mov     w0, #XT_TH
         b       4f
 2:      ldr     w0, [x23, #XM_M]                // one token: a simdgroup a row, XV_NSG a group
         add     w0, w0, #3

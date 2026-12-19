@@ -270,7 +270,9 @@
 .equ XM_TB, 8           // tokens a threadgroup of kx_mm_*
 .equ XM_ROWS, 16        // rows a threadgroup (2 simdgroups of 8)
 .equ XT_NR, 64          // kx_t_*: rows x tokens a threadgroup
-.equ XT_NT, 32
+.equ XT_NT, 64          // (XT_NTL its log2), XT_TH threads
+.equ XT_NTL, 6
+.equ XT_TH, 256
 // XnArgs
 .equ XN_X, 0
 .equ XN_Y, 8

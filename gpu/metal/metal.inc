@@ -61,7 +61,10 @@
 .equ K_XMM_Q4K,  42
 .equ K_XG_Q4K,   45      // one token, the generating rows of Q4_K / Q6_K: 16 rows a group
 .equ K_XG_Q6K,   46
-.equ NKERNELS,   47
+.equ K_XT_Q4K,   47      // a prompt's rows on the tensor units: q4k, q6k (as Q8_0), q80
+.equ K_XT_Q6K,   48
+.equ K_XT_Q80,   49
+.equ NKERNELS,   50
 
 // ---- model record g_m (gguf.s fills the general fields; main.s M_CTX) ------
 .equ M_DIM,      0       // <arch>.embedding_length (shown; the program reads its own)
@@ -266,6 +269,8 @@
 .equ XM_SIZE, 88
 .equ XM_TB, 8           // tokens a threadgroup of kx_mm_*
 .equ XM_ROWS, 16        // rows a threadgroup (2 simdgroups of 8)
+.equ XT_NR, 64          // kx_t_*: rows x tokens a threadgroup
+.equ XT_NT, 32
 // XnArgs
 .equ XN_X, 0
 .equ XN_Y, 8

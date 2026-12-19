@@ -735,10 +735,29 @@ args_xmv:
         mov     w1, #1
         cmp     w0, #1
         b.eq    2f
+        mov     w3, #K_XT_Q80                   // the tensor units: XT_NR rows x XT_NT tokens
+        cmp     w2, #K_XMV_Q80
+        b.eq    11f
+        mov     w3, #K_XT_Q4K
+        cmp     w2, #K_XMV_Q4K
+        b.eq    11f
+        mov     w3, #K_XT_Q6K
+        ldr     w4, [x23, #XM_FLAGS]
+        tst     w4, #2
+        b.ne    11f
         add     w2, w2, #3                      // kx_mm_*: XM_TB tokens a threadgroup
         add     w1, w0, #(XM_TB - 1)
         lsr     w1, w1, #3
         b       3f
+11:     mov     w2, w3
+        add     w1, w0, #(XT_NT - 1)            // groups x: tokens, y: rows
+        lsr     w1, w1, #5
+        str     w1, [x22, #LD_GX]
+        ldr     w1, [x23, #XM_M]
+        add     w1, w1, #(XT_NR - 1)
+        lsr     w1, w1, #6
+        mov     w0, #128
+        b       4f
 2:      ldr     w0, [x23, #XM_M]                // one token: a simdgroup a row, XV_NSG a group
         add     w0, w0, #3
         lsr     w0, w0, #2

@@ -12,7 +12,8 @@
 ; memory than the 64 x 128 tile (llama.cpp's MMQ tile for Q4_K / Q6_K on
 ; Ampere and Ada: mmq-config-ampere.cuh).
 ;
-;   k_kq4_imma_128 / k_kq6_imma_128   block 256, regs 176 / 200, shmem 0xD000 /
+;   k_kq4_imma_128 / k_kq6_imma_128   block 256, R0..R175 / R0..R199 (QMD
+;     registers 184 / 208: the 2 the SM keeps, rounded up to 8), shmem 0xD000 /
 ;     0xD400 (the batched graphs' 64 KiB carveout). Upstream's constant bank
 ;     (k_gemm_kq4_imma_64x128) with tiles of 128 rows ([0x1a4] M/128, FX
 ;     partials 128 tok x 128 rows), plus [0x1b0] u32 rows a tile's index

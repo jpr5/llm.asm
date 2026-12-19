@@ -697,6 +697,16 @@ kernel_names:
         .asciz  "k_moe_gu"
         .asciz  "k_moe_down"
         .asciz  "k_gate_add"
+        .asciz  "k_moe_map"
+        .asciz  "k_moe_mgu_q4k"
+        .asciz  "k_moe_mgu_q5k"
+        .asciz  "k_moe_mgu_q6k"
+        .asciz  "k_moe_mgu_q80"
+        .asciz  "k_moe_mdown_q4k"
+        .asciz  "k_moe_mdown_q5k"
+        .asciz  "k_moe_mdown_q6k"
+        .asciz  "k_moe_mdown_q80"
+        .asciz  "k_moe_comb"
 
         .section __TEXT,__cstring
 s_nodev:   .asciz "no Metal device"

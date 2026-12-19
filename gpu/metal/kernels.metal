@@ -1231,3 +1231,204 @@ kernel void k_gate_add(device const uchar *W [[buffer(0)]], device uchar *A [[bu
     device const float *r = (device const float *)(A + a.r) + (ulong)b * a.ldr;
     for (uint i = tid; i < a.K; i += 256) y[i] += g * x[i] + (a.r ? r[i] : 0.0f);
 }
+
+// ============================================================================
+// Mixture of experts over a prompt's rows, grouped by expert (llama.cpp
+// Metal's kernel_mul_mm_id_map0 / kernel_mul_mm_id design): a map of the
+// (row, slot) entries sorted by expert, cut into tiles of up to 32 entries
+// of one expert; per tile and 64 weight rows one GEMM on the tensor units,
+// the expert's rows decoded once per tile instead of once per entry. The
+// map (u32, A): [0] tiles, then (expert, first entry, entries) per tile
+// (tmax of them), then the sorted entries (row * used + slot), then each
+// entry's place in that order. gate | up -> h (half, sorted entries, M
+// wide); down -> ed (f32, sorted entries, K wide); then each row's sum
+// over its slots in slot order.
+// ============================================================================
+struct MoeXArgs {
+    ulong wg, wu, wd, rt, h, ed, mp, y;
+    ulong sgu, sd;              // bytes between experts (gate / up; down)
+    uint  B, M, used, ldrt;
+    uint  E, tmax, ldy, add;
+    uint  ldgu, ldd, tgu, td;   // row bytes; the types
+    MoeIn in;                   // the input rows (K = the model's width)
+};
+#define MX_NT 32                // entries a tile (the GEMMs' token side)
+
+kernel void k_moe_map(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                      constant MoeXArgs &a [[buffer(2)]],
+                      uint tid [[thread_index_in_threadgroup]], uint ntg [[threads_per_threadgroup]]) {
+    threadgroup ushort ids[4096];
+    threadgroup uint cnt[512];
+    const uint n = a.B * a.used;
+    device const uint *rt = (device const uint *)(A + a.rt);
+    for (uint i = tid; i < n; i += ntg) ids[i] = ushort(rt[(ulong)(i / a.used) * a.ldrt + i % a.used]);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid < a.E) {
+        uint c = 0;
+        for (uint i = 0; i < n; i++) c += (ids[i] == tid) ? 1u : 0u;
+        cnt[tid] = c;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    device uint *mp = (device uint *)(A + a.mp);
+    if (tid == 0) {
+        uint base = 0, tile = 0;
+        for (uint e = 0; e < a.E; e++) {
+            const uint k = cnt[e];
+            cnt[e] = base;
+            for (uint s = 0; s < k; s += MX_NT) {
+                mp[1 + 3 * tile] = e;
+                mp[2 + 3 * tile] = base + s;
+                mp[3 + 3 * tile] = min(k - s, (uint)MX_NT);
+                tile++;
+            }
+            base += k;
+        }
+        mp[0] = tile;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid < a.E) {
+        device uint *lst = mp + 1 + 3 * a.tmax;
+        device uint *inv = lst + n;
+        uint p = cnt[tid];
+        for (uint i = 0; i < n; i++) if (ids[i] == tid) { lst[p] = i; inv[i] = p; p++; }
+    }
+}
+
+template <int WT>
+static inline void deq16t(device const uchar *row, int k, thread half *v) {
+    if (WT == WT_Q4_K)      deq16_q4k(row + (k >> 8) * 144, k & 255, v);
+    else if (WT == WT_Q6_K) deq16_q6k(row + (k >> 8) * 210, k & 255, v);
+    else if (WT == WT_Q5_K) deq16_q5k(row + (k >> 8) * 176, k & 255, v);
+    else                    deq16_q80(row + (k >> 5) * 34, k & 31, v);
+}
+static inline void st16(threadgroup half *d, thread const half *v) {
+    threadgroup half4 *d4 = (threadgroup half4 *)d;
+    d4[0] = half4(v[0], v[1], v[2], v[3]);     d4[1] = half4(v[4], v[5], v[6], v[7]);
+    d4[2] = half4(v[8], v[9], v[10], v[11]);   d4[3] = half4(v[12], v[13], v[14], v[15]);
+}
+
+// gate | up of one tile: 64 rows of the expert x its (up to 32) entries
+template <int WT>
+kernel void k_moe_mgu(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                      constant MoeXArgs &a [[buffer(2)]],
+                      uint2 tg [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]]) {
+    threadgroup half sm[64 * 64 * 2 + MX_NT * 64];
+    device const uint *mp = (device const uint *)(A + a.mp);
+    if (tg.x >= mp[0]) return;
+    const uint e = mp[1 + 3 * tg.x], first = mp[2 + 3 * tg.x], n = mp[3 + 3 * tg.x];
+    device const uint *lst = mp + 1 + 3 * a.tmax;
+    const int r0 = tg.y * 64, M = a.M, K = a.in.K;
+    threadgroup half *sg = sm, *su = sm + 64 * 64, *sx = sm + 2 * 64 * 64;
+    const uint xi = tid >> 2, xr = tid & 3;     // this thread's entry and run of 16
+    const bool xv = xi < n;
+    const uint xb = xv ? lst[first + xi] / a.used : 0;
+    device const uchar *wg = W + a.wg + (ulong)e * a.sgu;
+    device const uchar *wu = W + a.wu + (ulong)e * a.sgu;
+    auto tG = tensor(sg, dextents<int32_t, 2>(64, 64));
+    auto tU = tensor(su, dextents<int32_t, 2>(64, 64));
+    auto tX = tensor(sx, dextents<int32_t, 2>(64, MX_NT));
+    mpp::tensor_ops::matmul2d<
+        mpp::tensor_ops::matmul2d_descriptor(MX_NT, 64, 64, false, true, true,
+            mpp::tensor_ops::matmul2d_descriptor::mode::multiply_accumulate),
+        execution_simdgroups<4>> mm;
+    auto cG = mm.get_destination_cooperative_tensor<decltype(tX), decltype(tG), float>();
+    auto cU = mm.get_destination_cooperative_tensor<decltype(tX), decltype(tU), float>();
+    for (int k0 = 0; k0 < K; k0 += 64) {
+        for (int it = tid; it < 256; it += 128) {
+            const int row = it >> 2, k = k0 + (it & 3) * 16;
+            half v[16];
+            if (r0 + row < M) deq16t<WT>(wg + (ulong)(r0 + row) * a.ldgu, k, v);
+            else for (int i = 0; i < 16; i++) v[i] = 0;
+            st16(sg + row * 64 + (it & 3) * 16, v);
+            if (r0 + row < M) deq16t<WT>(wu + (ulong)(r0 + row) * a.ldgu, k, v);
+            st16(su + row * 64 + (it & 3) * 16, v);
+        }
+        {
+            half v[16];
+            for (int i = 0; i < 16; i++) v[i] = xv ? half(moe_x(W, A, a.in, xb, k0 + xr * 16 + i, 1.0f)) : half(0);
+            st16(sx + xi * 64 + xr * 16, v);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        mm.run(tX, tG, cG);
+        mm.run(tX, tU, cU);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    threadgroup float *pg = (threadgroup float *)sm, *pu = pg + MX_NT * 64;
+    auto tPG = tensor(pg, dextents<int32_t, 2>(64, MX_NT));
+    auto tPU = tensor(pu, dextents<int32_t, 2>(64, MX_NT));
+    cG.store(tPG);
+    cU.store(tPU);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    device half *h = (device half *)(A + a.h);
+    for (uint i = tid; i < MX_NT * 64; i += 128) {
+        const uint t = i >> 6, r = i & 63;
+        if (t < n && r0 + int(r) < M) {
+            const float g = pg[i], u = pu[i];
+            h[(ulong)(first + t) * M + r0 + r] = half(g / (1.0f + exp(-g)) * u);
+        }
+    }
+}
+
+// down of one tile: 64 output rows x its entries, h's sorted rows read in place
+template <int WT>
+kernel void k_moe_mdown(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                        constant MoeXArgs &a [[buffer(2)]],
+                        uint2 tg [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]]) {
+    threadgroup half sw[64 * 64];
+    device const uint *mp = (device const uint *)(A + a.mp);
+    if (tg.x >= mp[0]) return;
+    const uint e = mp[1 + 3 * tg.x], first = mp[2 + 3 * tg.x];
+    const int n = mp[3 + 3 * tg.x];
+    const int r0 = tg.y * 64, M = a.M, K = a.in.K;
+    device half *hs = (device half *)(A + a.h) + (ulong)first * M;
+    device const uchar *wd = W + a.wd + (ulong)e * a.sd;
+    auto tW = tensor(sw, dextents<int32_t, 2>(64, 64));
+    auto tH0 = tensor(hs, dextents<int32_t, 2>(64, n), array<int, 2>({1, M}));
+    mpp::tensor_ops::matmul2d<
+        mpp::tensor_ops::matmul2d_descriptor(MX_NT, 64, 64, false, true, true,
+            mpp::tensor_ops::matmul2d_descriptor::mode::multiply_accumulate),
+        execution_simdgroups<4>> mm;
+    auto cT = mm.get_destination_cooperative_tensor<decltype(tH0), decltype(tW), float>();
+    for (int k0 = 0; k0 < M; k0 += 64) {
+        for (int it = tid; it < 256; it += 128) {
+            const int row = it >> 2, k = k0 + (it & 3) * 16;
+            half v[16];
+            if (r0 + row < K) deq16t<WT>(wd + (ulong)(r0 + row) * a.ldd, k, v);
+            else for (int i = 0; i < 16; i++) v[i] = 0;
+            st16(sw + row * 64 + (it & 3) * 16, v);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        auto tHk = tensor(hs + k0, dextents<int32_t, 2>(64, n), array<int, 2>({1, M}));
+        mm.run(tHk, tW, cT);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    device float *yd = (device float *)(A + a.ed) + (ulong)first * K + r0;
+    auto tD = tensor(yd, dextents<int32_t, 2>(min(64, K - r0), n), array<int, 2>({1, K}));
+    cT.store(tD);
+}
+
+// y[b] (+)= sum_j w_j ed[place(b, j)], slots in order (k_moe_down's order)
+kernel void k_moe_comb(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                       constant MoeXArgs &a [[buffer(2)]],
+                       uint b [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {
+    device const uint *mp = (device const uint *)(A + a.mp);
+    device const uint *inv = mp + 1 + 3 * a.tmax + a.B * a.used + b * a.used;
+    device const float *wt = (device const float *)(A + a.rt) + (ulong)b * a.ldrt + a.used;
+    device const float *ed = (device const float *)(A + a.ed);
+    device float *y = (device float *)(A + a.y) + (ulong)b * a.ldy;
+    const uint K = a.in.K;
+    for (uint i = tid; i < K; i += 256) {
+        float acc = 0.0f;
+        for (uint j = 0; j < a.used; j++) acc += wt[j] * ed[(ulong)inv[j] * K + i];
+        y[i] = a.add ? y[i] + acc : acc;
+    }
+}
+
+template [[host_name("k_moe_mgu_q4k")]] kernel void k_moe_mgu<WT_Q4_K>(device const uchar *, device uchar *, constant MoeXArgs &, uint2, ushort);
+template [[host_name("k_moe_mgu_q5k")]] kernel void k_moe_mgu<WT_Q5_K>(device const uchar *, device uchar *, constant MoeXArgs &, uint2, ushort);
+template [[host_name("k_moe_mgu_q6k")]] kernel void k_moe_mgu<WT_Q6_K>(device const uchar *, device uchar *, constant MoeXArgs &, uint2, ushort);
+template [[host_name("k_moe_mgu_q80")]] kernel void k_moe_mgu<WT_Q8_0>(device const uchar *, device uchar *, constant MoeXArgs &, uint2, ushort);
+template [[host_name("k_moe_mdown_q4k")]] kernel void k_moe_mdown<WT_Q4_K>(device const uchar *, device uchar *, constant MoeXArgs &, uint2, ushort);
+template [[host_name("k_moe_mdown_q5k")]] kernel void k_moe_mdown<WT_Q5_K>(device const uchar *, device uchar *, constant MoeXArgs &, uint2, ushort);
+template [[host_name("k_moe_mdown_q6k")]] kernel void k_moe_mdown<WT_Q6_K>(device const uchar *, device uchar *, constant MoeXArgs &, uint2, ushort);
+template [[host_name("k_moe_mdown_q80")]] kernel void k_moe_mdown<WT_Q8_0>(device const uchar *, device uchar *, constant MoeXArgs &, uint2, ushort);

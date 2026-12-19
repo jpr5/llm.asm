@@ -186,6 +186,8 @@ OPG_DELTAKEYS delta
 %define OPG_KK_moe_route_flags  1
 %define OPG_KO_moe_glu_used     48
 %define OPG_KK_moe_glu_used     1
+%define OPG_KO_moe_glu_nexp     56
+%define OPG_KK_moe_glu_nexp     1
 
 ; GGUF tensor types (types T...)
 %define OPG_GT_f32      0

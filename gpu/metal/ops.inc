@@ -35,6 +35,7 @@
 .equ OP_GATE_ADD,   16      // A2 += sigmoid(W0 . A1) * A0 + A3
 .equ MOA_USED,      48      // u32
 .equ MOA_FLAGS,     52      // u32 1: renormalized
+.equ MOA_NEXP,      56      // u32 MOE_GLU: experts (0: not given; the grouped form needs it, A4 and A5)
 
 // ---- one op call (OPA): the shared 304-byte record (OPLAYER-INTERFACE v2;
 // gpu/bm/runtime/ops/ops.inc on the oplayer branch). The program interpreter

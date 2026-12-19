@@ -491,9 +491,27 @@ row: the f32 router's logits, top k, softmax), `k_moe_gu` (a simdgroup per
 (expert row, row, slot): gate and up, silu times up) and `k_moe_down` (a
 simdgroup per (output row, row), the k experts in order), `k_gate_add`;
 rows of any block type through the 16-weight decoders, inputs as f32, half
-or deferred-norm rows. This is the plain form: a prompt reads each expert's
-rows once per (token, slot); the grouped form (tokens sorted by expert, one
-GEMM per expert) is not written yet.
+or deferred-norm rows. That is the form for decode and prompts of fewer
+than 32 rows (`MX_MINB`); it reads each expert's rows once per (token, slot).
+
+A prompt of 32 rows or more runs `moe_glu` grouped by expert, as llama.cpp
+Metal's `kernel_mul_mm_id_map0` / `kernel_mul_mm_id` (3f4c934,
+`ggml-metal/kernels/mul_mm.metal`): `k_moe_map` (one threadgroup, a thread
+per expert) counts each expert's (row, slot) entries, sorts them by expert
+and cuts them into tiles of at most 32 entries of one expert; then
+`k_moe_mgu_*` per (tile, 64 rows of the expert): gate and up on the tensor
+units (`matmul2d`, 32 entries x 64 rows x 64 of K a step, the entries' input
+rows gathered into threadgroup memory as half, the expert's blocks decoded
+once per tile), silu(gate) * up to half rows in the entries' sorted order;
+`k_moe_mdown_*` per (tile, 64 output rows): down, reading those rows in
+place; `k_moe_comb`: each row's sum over its slots in slot order (the plain
+form's order). The program gives the expert count (`nexp`), a scratch for
+the down products (`a4`, `used x dim` a row: 32 MiB at 512 rows, the size of
+llama.cpp's own `mul_mat_id` output) and the map (`a5`); a program without
+them keeps the plain form. Checked (Dec 18, 11:20 pm, load 73 to 88, so not
+a speed measurement): Qwen3.5-35B-A3B Q4_K_M, a 57-token prompt, 16 greedy
+tokens equal llama.cpp Metal's; a 513-token prompt 4,200 / 4,407 ms before,
+1,122 / 1,167 ms after (same 4 tokens).
 
 Checked (unsloth Qwen3.5-35B-A3B Q4_K_M, 22 GB, sha256 against Hugging Face,
 on the internal disk): the 16 greedy tokens of the 10-token prompt equal

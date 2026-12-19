@@ -80,7 +80,11 @@
 .equ K_MOE_GU,   69
 .equ K_MOE_DOWN, 70
 .equ K_GATE_ADD, 71
-.equ NKERNELS,   72
+.equ K_MOE_MAP,  72      // a prompt's experts grouped (kernels.metal)
+.equ K_MOE_MGU,  73      // + 0 q4k, 1 q5k, 2 q6k, 3 q80
+.equ K_MOE_MDN,  77      // + the same
+.equ K_MOE_COMB, 81
+.equ NKERNELS,   82
 
 // ---- model record g_m (gguf.s fills the general fields; main.s M_CTX) ------
 .equ M_DIM,      0       // <arch>.embedding_length (shown; the program reads its own)
@@ -458,6 +462,34 @@
 .equ MG_ADD, 104
 .equ MG_IN, 112
 .equ MG_SIZE, 160
+.equ MX_WG, 0            // MoeXArgs (the grouped experts)
+.equ MX_WU, 8
+.equ MX_WD, 16
+.equ MX_RT, 24
+.equ MX_H, 32
+.equ MX_ED, 40
+.equ MX_MP, 48
+.equ MX_Y, 56
+.equ MX_SGU, 64
+.equ MX_SD, 72
+.equ MX_B, 80
+.equ MX_M, 84
+.equ MX_USED, 88
+.equ MX_LDRT, 92
+.equ MX_E, 96
+.equ MX_TMAX, 100
+.equ MX_LDY, 104
+.equ MX_ADD, 108
+.equ MX_LDGU, 112
+.equ MX_LDD, 116
+.equ MX_TGU, 120
+.equ MX_TD, 124
+.equ MX_IN, 128
+.equ MX_SIZE, 184
+.equ MX_NT, 32           // entries a tile (kernels.metal MX_NT)
+.ifndef MX_MINB
+.equ MX_MINB, 32         // prompt rows from which MOE_GLU groups by expert
+.endif
 .equ GA_X, 0
 .equ GA_Y, 8
 .equ GA_W, 16

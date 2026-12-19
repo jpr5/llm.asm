@@ -93,6 +93,8 @@ act gu     2 * ff rows            ; gate | up
 act sw     ff rows                ; silu(gate) * up
 act rt     2 * nused rows         ; routes: expert ids | weights
 act eh     nused * eff rows       ; the experts' silu(gate) * up
+act ed     nused * dim rows       ; a prompt's experts' outputs, grouped by expert
+act mp     2 * nused + 4 rows     ; a prompt's expert map (entries by expert, tiles)
 act logits vocab
 
 state cs   convd * 12 when (L + 1) % interval != 0 zero
@@ -125,7 +127,7 @@ graph forward
     end
     norm in=x out=xn weight=post_norm[L] eps=eps k=dim
     moe_route in=xn out=rt w=wrouter[L] m=nexp k=dim used=nused flags=1
-    moe_glu in=xn in2=rt out=o a3=eh w=wge[L] w1=wue[L] w2=wde[L] m=eff k=dim used=nused
+    moe_glu in=xn in2=rt out=o a3=eh a4=ed a5=mp w=wge[L] w1=wue[L] w2=wde[L] m=eff k=dim used=nused nexp=nexp
     ffn_glu w=wgs[L] w1=wus[L] in=xn out=sw a3=gu m=sff k=dim
     matmul w=wds[L] in=sw out=og
     gate_add in=og in2=xn a3=o out=x w=wsg[L] k=dim   ; every read of xn before x moves

@@ -162,4 +162,4 @@ s_big:    .asciz "the model file is larger than one Metal buffer may be"
         .zerofill __DATA,__bss,g_abuf,8,3
         .zerofill __DATA,__bss,g_acpu,8,3
         .zerofill __DATA,__bss,g_wbuf,8,3
-        .zerofill __DATA,__bss,g_ld,(2 * LD_SIZE),4
+        .zerofill __DATA,__bss,g_ld,(8 * LD_SIZE),4

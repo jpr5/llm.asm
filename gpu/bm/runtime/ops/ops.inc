@@ -175,6 +175,9 @@
 ; OP_MOE_ROUTE, OP_MOE_GLU
 %define MOA_USED        (OPA_AUX + 0)   ; u32 experts a row
 %define MOA_FLAGS       (OPA_AUX + 4)   ; u32 1: the top weights renormalized
+%define MOA_NEXP        (OPA_AUX + 8)   ; u32 OP_MOE_GLU: experts; with A4 (a scratch
+                                        ;  [B, MOA_USED * K]) and A5 (the expert map) a
+                                        ;  backend may group a prompt's rows by expert
 
 ; ---------------------------------------------------------------------------
 ; Kernel pack rows (pack_table .. pack_table_end). The first row whose OP,

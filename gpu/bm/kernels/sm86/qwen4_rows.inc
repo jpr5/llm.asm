@@ -33,7 +33,7 @@ ROW OP_MATMUL, WT_Q4_K, LG, MANY, F4, FMT_Q8XS, FMT_F32, PC_ANY, p_kq_tail4, 0, 
 ROW OP_MATMUL, WT_Q6_K, LG, MANY, F4, FMT_Q8XS, FMT_F32, PC_ANY, p_kq_tail4, 0, q35_k_gemm_kq6g_imma_64x128, 128, 0x7C00, 256, 1, q4_kq_tail4, 0, 17, 8192
 ; the QSA indexer: its BF16 matrices; up to top + kpool - 1 positions every
 ; cell is attended (the attention rows' dense regime), past them no row
-ROW OP_MATMUL, WT_BF16, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_bf16, 0, k_q4_mv_bf16, 40, 0x400, 128, 1, q4_bf16, 0, 9, 4096
+ROW OP_MATMUL, WT_BF16, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_bf16, 0, k_q4_mv_bf16, 48, 0x400, 128, 1, q4_bf16, 0, 9, 4096
 ROW OP_QSA_INDEX, WT_F32, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_qsa, 0, k_q4_fill, 16, 0x400, 256, 1, q4_qsa, 0, 9, 4096
 ; Qwen3.5's ops on Qwen4's rows
 ROW OP_CONV_L2, WT_F32, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_conv_ldx, 0, q35_k_conv4_l2_fused, 48, 0x400, 128, 1, q4_conv, 0, 9, 4096

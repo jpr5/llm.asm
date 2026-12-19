@@ -36,7 +36,7 @@
 ; k_q4_mv_bf16: y[b][r] (+)= W[r] . x[b], W BF16 rows (the QSA indexer's
 ;   q_proj / k_proj): a warp a row, lanes over K in steps of 128, two steps a
 ;   trip; the warp's sum by butterflies
-;   grid = (ceil(M / 4), B), block 128, regs 40
+;   grid = (ceil(M / 4), B), block 128, regs 48 (R0 - R39 named; 40 faulted on the A10G, Xid 13 Out Of Range Register)
 ;   c0[0x160] u64 W  [0x168] x [B, K]  [0x170] y  [0x178] u32 M  [0x17c] u32 K
 ;   (a multiple of 256)  [0x180] u32 W's row bytes  [0x184] u32 1: add
 ;   [0x188] u32 y's row stride (floats)

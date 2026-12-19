@@ -3483,8 +3483,9 @@ test-gpu-programs:
 # The sm70 (Volta) pack without a GPU: its build, then its own kernels for
 # the timing a V100 needs and the SASS emulator does not model (a wait on a
 # scoreboard set the cycle before; a SHFL or memory op reading a fixed-latency
-# result within 6 cycles). Needs nasm, ld (LD=ld.lld elsewhere), python3
-# with numpy (PYTHON for check_sm70.sh)
+# result within 6 cycles), and its Q4_K prompt GEMM against upstream's on the
+# SASS emulator, byte for byte. Needs nasm, ld (LD=ld.lld elsewhere),
+# python3 with numpy (PYTHON for check_sm70.sh)
 .PHONY: test-gpu-sm70
 test-gpu-sm70:
 	sh scripts/gpu/ops_sm70.sh

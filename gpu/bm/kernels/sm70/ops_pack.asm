@@ -21,7 +21,9 @@
 ; (QMD v02_02: program address DW48/49, the legacy register count DW30, SASS
 ; version DW31), the GEMM tile (64 x 64, grid (B+63)/64 x M/64), and the
 ; batched attention by the GQA pair (HMMA when the pair is 2, as the Volta
-; engine does with an FP16 KV cache).
+; engine does with an FP16 KV cache). One kernel is the pack's own: a 64 x
+; 128 tile for Q4_K chunks where its waves cost less (s_gemm_q4k,
+; kernels/sm70/gemm_q4k.inc).
 ;
 ; Device layouts (the Volta engine's, gguf_loader.asm pack_q4k_row,
 ; pack_q6k_row):
@@ -132,7 +134,7 @@ pack_layouts_end:
 ; the code images the encoder uploads (start, end): the Volta dense kernels
 pack_images:
     dq sass_kernels_start, sass_kernels_end
-    dq pack_code_start, pack_code_end   ; exact mode's kernels (exact_code.inc)
+    dq pack_code_start, pack_code_end   ; exact mode's kernels, the Q4_K prompt GEMM (exact_code.inc)
 pack_images_end:
 
 pack_name:      db "sm70", 0
@@ -629,9 +631,53 @@ patch_kernel:
     pop rbx
     ret
 
-; HMMA K-quant GEMM per chunk (gpu_prefill_batch .p_gemm_kq): one 64 x 64
-; tile form, grid (B+63)/64 x M/64
+; HMMA K-quant GEMM per chunk (gpu_prefill_batch .p_gemm_kq): upstream's
+; 64 x 64 tile, grid (B+63)/64 x M/64. A Q4_K chunk of more than 64 tokens
+; takes the pack's 64 x 128 tile (kernels/sm70/gemm_q4k.inc: the same bytes)
+; when its waves cost less: four CTAs an SM of the 64 x 64 tile, three of
+; the 64 x 128 one, whose CTA takes G70_RN / G70_RD the 64 x 64 one's time
+; (more work a CTA, less of it for the shared memory and the issue).
+%ifndef G70_RN
+%define G70_RN 6
+%define G70_RD 5
+%endif
 s_gemm_q4k:
+%if G70_RN
+    cmp edx,64
+    jbe .old
+    mov r11d,edx                        ; B
+    mov r9d,[rsi+OPA_M]
+    shr r9d,6                           ; row tiles
+    lea eax,[r11+63]                    ; 64 x 64: ceil(tiles / 320) waves
+    shr eax,6
+    imul eax,r9d
+    add eax,4*80-1
+    xor edx,edx
+    mov ecx,4*80
+    div ecx
+    imul r8d,eax,G70_RD
+    lea eax,[r11+127]                   ; 64 x 128: ceil(tiles / 240)
+    shr eax,7
+    imul eax,r9d
+    add eax,3*80-1
+    xor edx,edx
+    mov ecx,3*80
+    div ecx
+    imul eax,eax,G70_RN
+    cmp eax,r8d
+    jae .old_b
+    lea rsi,[rel k_g70_gemm_q4k]
+    lea edx,[r11+127]
+    shr edx,7                           ; gx
+    mov ecx,r9d                         ; gy
+    mov r8d,0x32646000                  ; 0x6000 bytes, the 96 KB configuration
+    mov r9d,0x00800022
+    mov r10d,0x0032a801                 ; 168 registers
+    jmp patch_kernel
+.old_b:
+    mov edx,r11d
+.old:
+%endif
     lea rax,[rel k_gemm_q4_k_hmma_sm86]
     jmp s_gemm_hmma
 s_gemm_q6k:

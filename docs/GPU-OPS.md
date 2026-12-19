@@ -320,8 +320,17 @@ image's kernels (`00-engine/kernels/sm70/dense`) as that engine chooses
 them: the dp4a decode GEMVs `k_matvec_q4_k_q8_1` / `k_matvec_q6_k_q8_1` (the
 four-warp form up to 2048 rows), the fused decode attention, the FP16
 HMMA.884 prompt GEMMs on packed FP16 activations (Volta has no int8 IMMA),
-the HMMA FlashAttention-2 prompt attention when the GQA pair is 2. Its Q4_K
-rows are the Volta engine's (nibbles, then the groups: 160 bytes a block).
+the HMMA FlashAttention-2 prompt attention when the GQA pair is 2. A Q4_K
+chunk of more than 64 tokens takes the pack's own 64 x 128 tile
+(`kernels/sm70/gemm_q4k.inc`, k_g70_gemm_q4k: four warps of 32 rows x 64
+tokens, two 12 KB stages, three CTAs an SM) when its waves cost less than
+the 64 x 64 kernel's (`s_gemm_q4k`: a CTA of it taken as 6/5 of one of
+those): the same HMMA.884 steps in the same order on the same FP16
+operands, so the 64 x 64 kernel's bytes (`kernels/sm70/tests/
+test_gemm.py` on the emulator). At 512 tokens Qwen3-4B / 8B's q|k|v and
+gate|up take it, their o-proj and down projection the 64 x 64 kernel (on a
+V100 the 64 x 128 tile there too cost Qwen3-8B 3%). Its Q4_K rows are the
+Volta engine's (nibbles, then the groups: 160 bytes a block).
 The encoder is `qmd3.asm` assembled with `-DQMD_V02` (QMD v02_02: the
 dependent QMD in DW15 / DW4, RELEASE0 in DW23-25 with a 32-bit payload, the
 C3C0 / C36F methods), and the host is `tieops` on upstream's Volta `nvrm.o`
@@ -352,7 +361,8 @@ STATE_VRAM, set by `ops_sm70.sh`), as upstream's Volta engine mirrors its
 state into VRAM: a prompt chunk's kernels read it from every CTA. A decode
 step is the Volta engine's launches (the attention writes the o-proj's Q8_1,
 gate|up and SwiGLU in one GEMV). On a V100 (Dec 19), Qwen's Qwen3-4B /
-Qwen3-8B Q4_K_M, pp512 / tg128 tok/s: TIE 5,593 / 227 and 3,013 / 129;
+Qwen3-8B Q4_K_M, pp512 / tg128 tok/s: TIE 5,729 / 227 and 3,105 / 128
+(with the 64 x 64 GEMM alone, the same box: 5,594 / 227 and 2,997 / 128);
 upstream's Volta engine 4,692 / 193 and 2,633 / 117; llama.cpp b13269 CUDA
 5,075 / 185 and 3,060 / 123.
 

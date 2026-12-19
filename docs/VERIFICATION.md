@@ -286,6 +286,20 @@ Unsloth's `Qwen3-Next-80B-A3B-Instruct-Q4_K_M.gguf` (unsloth/Qwen3-Next-80B-A3B-
 | The server (`build/server/server`, x86 Qwen3.5 build) on Unsloth's file: one `/v1/chat/completions` request, "What is the capital of France?", 32 tokens at most | Sapphire Rapids r7i.4xlarge | it chose `--fast-prompt` by itself (AMX-INT8), was ready after 1 min 42 s and answered "The capital of France is Paris." (15 prompt tokens, 7 written, stop) |
 | Every other model: base (main) against this branch on every generated file (`gen_synth_model.py` both architectures, `gen_gguf.py`, `gen_moe_gguf.py`'s qwen35moe files), two prompts, 1 and 3 threads, stdout, stderr, status and `--dump-all-logits` | the same runs: x86 default and Qwen3.5 builds; ARM64 exact, run-time and dual builds | byte-identical but for the refusal line of a file with more than 256 experts, whose limit is now 512 |
 
+## Qwen3-30B-A3B: real files
+
+Qwen's `Qwen3-30B-A3B-Q4_K_M.gguf` (Qwen/Qwen3-30B-A3B-GGUF at e4d4baf, 18,556,685,824 B, sha256 `0d003f6662faee786ed5da3e31b29c978de5ae5d275c8794c606a7f3c01aa8f5`, fetched on each instance and checked against the Hub's), llama.cpp v1.2.0 (CPU, `GGML_NATIVE`) built on the same instance, Fri Dec 18, 2026. Results: [MODELS.md](MODELS.md#qwen3-30b-a3b-mixture-of-experts-gguf-arm-and-x86-engines).
+
+| Check | Where | Result |
+|---|---|---|
+| "What is the capital of France? Answer in one sentence.", exact mode, 48 tokens | Graviton3 r7g.4xlarge (ARM64 dual build), Sapphire Rapids r7i.4xlarge (x86 Qwen3.5 build) | "The capital of France is Paris." on both |
+| Exact mode: a 48-token chat prompt and 16 written, sha256 of logits and text | both, at 1, 7 and 16 threads | one hash, `67a9bf2f19f34092` (first 64 bits), on all six runs |
+| Fast mode, the same prompt | Graviton3 `--fast` at 5 and 16 threads; Sapphire Rapids `--fast-prompt` at 5 and 16 | one hash per machine (`6b1394bd24e7f2a6`, `3c0c379dd00ff066`) |
+| wikitext-2, 4 chunks of 512, `quality.py` | both | same top token 96.4% / 95.7%, mean KL 0.0095 / 0.0103 (fast) and 0.0077 / 0.0079 (exact, 2 chunks); llama.cpp's own `--kl-divergence` agrees |
+| Generated qwen3moe files (`make test-moe-a64`: Q8_0 and a Q4_K_M mix, 128 experts top-8; four refusals) against `scripts/gguf_ref.py`, routes, threads, chunks | Apple M5 Max (Linux arm64 container): exact and fast builds | pass: every one-token prompt within 1e-7 of the spread, the reference's experts in every layer |
+| ARM64 against x86 on the generated qwen3moe files: logits and text of a 14-token prompt and a chat prompt | the same container: ARM64 exact build, x86 Qwen3.5 build under `qemu-x86_64 -cpu max` (AVX2) | the same bytes on both files and both prompts |
+| Every other mixture-of-experts file of `make test-moe-a64`, base (4938ff70) against this branch | the same container | the same logits bytes; the 14-token reference checks that fail (synth-m2-q4km and synth-n1, both builds: 0.083 and 0.057 of the spread, over the test's 2e-2) fail the same way on the base, engine and reference alike |
+
 ## gpt-oss: real files
 
 `gpt-oss-20b-MXFP4.gguf` (ggml-org/gpt-oss-20b-GGUF at 41e8a94, 12,109,566,624 B, sha256 `27cd6c432c7672cb812a92f611cf3ba7bbc35928262bb1e1253ff4ee6ae35901`); llama.cpp b12855 built on the same machine; the system message's date fixed with `TIE_DATE=2026-12-08`. Results and how they were taken: [MODELS.md](MODELS.md#gpt-oss-gguf).

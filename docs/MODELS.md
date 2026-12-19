@@ -163,7 +163,36 @@ Speed (16 threads, a 492-token prompt, then 64 tokens written after it; median o
 
 On x86 the fast modes now read this model's prompts faster than llama.cpp too. Fast mode's Q4_K expert rows in a prompt chunk now run as pool jobs, as exact mode's do: each expert's rows once over all its tokens, the inputs in 8-bit blocks of 256 as llama.cpp's q8_K ([BENCHMARKS.md](BENCHMARKS.md#qwen3-next-80b-a3b-december-2026)); before, they went expert by expert, and `--fast-prompt` read 111.0 tok/s on Sapphire Rapids (0.84x llama.cpp) and 111.9 on AMD Zen 4 (0.72x). The 64 GiB m7a.4xlarge ran TIE (peak 48.9 GiB) but not llama.cpp's benchmark, whose mapped file and repacked weights together need more.
 
-Qwen3.8-Flash-Next (`qwen4_exp`, also on Hugging Face) is not this architecture: it adds hyper-connections, n-gram embeddings, a sparse-attention indexer and per-layer embeddings, and a vision tower. Not supported.
+Qwen3.8-Flash-Next (`qwen4_exp`, also on Hugging Face) is not Qwen3-Next's architecture: it adds hyper-connections, n-gram embeddings, a sparse-attention indexer and per-layer embeddings, and a vision tower. Not supported.
+
+## Qwen3-30B-A3B (mixture of experts, GGUF; ARM and x86 engines)
+
+| Model | Shape | File | Status |
+|---|---|---|---|
+| [Qwen3-30B-A3B](https://huggingface.co/Qwen/Qwen3-30B-A3B) | dim 2048, 48 layers of Qwen3 attention (32 heads / 4 KV heads of 128, q / k norms, RoPE on the whole head, base 1e6) with a mixture-of-experts FFN in every layer: 128 experts of width 768, 8 per token, no shared expert; untied LM head; the Qwen3 vocabulary (151,936) | Qwen's `Qwen3-30B-A3B-Q4_K_M.gguf` (Qwen/Qwen3-30B-A3B-GGUF at e4d4baf, 18,556,685,824 B, sha256 `0d003f6662faee786ed5da3e31b29c978de5ae5d275c8794c606a7f3c01aa8f5`) | real weights run on Graviton3 (r7g.4xlarge, ARM engine) and Sapphire Rapids (r7i.4xlarge, x86 Qwen3.5 build): "The capital of France is Paris."; exact mode the same bytes on both machines at 1, 7 and 16 threads. Test suites: synthetic files (`make test-moe-a64`) |
+
+`general.architecture qwen3moe` (llama.cpp's name for it; upstream's GPU engine serves it too) is Qwen3's attention with Qwen3.6's router: softmax over the experts, the top 8, their weights renormalised. The loaders read it as a Qwen3.6 file with no DeltaNet layer, no output gate, RoPE on the whole head and no shared expert, so the forward pass, the experts' kernels and the prompt chunks by expert are Qwen3.6's ([aarch64/DESIGN.md](../aarch64/DESIGN.md), "Qwen3-30B-A3B"). In exact mode the router's logits are F32 dots, top-k takes the larger logit and then the lower expert id, and the experts' outputs are added in ascending expert id from zero, then added to the residual: the same bytes on every chip and thread count. The x86 engine is the Qwen3.5 build (`make inference MODEL_ARCH=qwen35`). The chat template is Qwen3's: thinking off unless `--think`, as for the dense Qwen3 files.
+
+Against llama.cpp's latest release (v1.2.0, CPU build with `GGML_NATIVE`, built on the same instance), wikitext-2, 4 chunks of 512 (1,020 scored tokens, `scripts/quality/quality.py`; exact mode on 2 chunks):
+
+| Machine | fast: same top token, mean KL(llama.cpp ‖ TIE) | exact (2 chunks) | perplexity llama.cpp / fast / exact (2 chunks: llama.cpp's) |
+|---|---|---|---|
+| Graviton3 r7g.4xlarge (`--fast`) | 96.4%, 0.0095 | 97.1%, 0.0077 | 8.052 / 8.125 / 8.809 (8.828) |
+| Sapphire Rapids r7i.4xlarge (`--fast-prompt`) | 95.7%, 0.0103 | 96.3%, 0.0079 | 7.974 / 8.101 / 8.809 (8.776) |
+
+llama.cpp's own `--kl-divergence` on the fast build's logits of the first 2 chunks agrees with the script (0.0073 / 0.0075). Exact mode's perplexity is the same number on both machines (the same bytes).
+
+Speed (16 threads; a 496-token prompt read, then 64 tokens written after a one-sentence prompt; median of 3 interleaved rounds, tok/s, TIE / llama.cpp `llama-bench -p 496 -n 64`):
+
+| Machine | Mode | Prompt | Writing |
+|---|---|---:|---:|
+| Graviton3 r7g.4xlarge | `--fast` | 124.5 / 82.8 (1.50x) | 64.9 / 58.5 (1.11x) |
+| Graviton3 r7g.4xlarge | `--exact` | 101.1 / 82.8 (1.22x) | 64.9 / 58.5 (1.11x) |
+| Sapphire Rapids r7i.4xlarge | `--fast-prompt` | 176.2 / 118.1 (1.49x) | 38.3 / 33.1 (1.16x) |
+| Sapphire Rapids r7i.4xlarge | `--fast-native` | 175.3 / 118.1 (1.48x) | 38.3 / 33.1 (1.16x) |
+| Sapphire Rapids r7i.4xlarge | `--exact` | 170.7 / 118.1 (1.45x) | 38.0 / 33.1 (1.15x) |
+
+Not yet: the experts' Q6_K down rows, where a Q4_K_M file has them, become Q8_0 rows at load, as for Qwen3.6 (more bytes read per token than the file's 6.56 bits; Q4_K rows stay Q4_K); `--batch` / `--slots` (refused for a mixture of experts); Qwen3-235B-A22B and the 2507 Instruct / Thinking files (the same architecture; not run).
 
 ## Granite 4.0-H (Mamba-2 hybrid, GGUF)
 

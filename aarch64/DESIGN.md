@@ -3072,6 +3072,46 @@ interval key and an F16 gate; the older `ssm_in` layout with Q4_K experts,
 Q6_K down rows and a BF16 gate; 320 experts, 10 per token, Q4_K `ssm_ba`)
 and four refusals; `scripts/gguf_ref.py` reads them.
 
+### Qwen3-30B-A3B (GGUF `qwen3moe`)
+
+Qwen3-30B-A3B is Qwen3 attention (48 layers, dim 2048, 32 heads / 4 KV heads
+of 128, q / k norms, RoPE on the whole head) with a mixture of experts in
+every layer: 128 experts of width 768, 8 per token, softmax router with the
+selected weights renormalised (`norm_topk_prob`), and no shared expert. Its
+router is Qwen3.6's, so the forward pass is the one above with every layer
+full attention, no output gate and no shared expert; again only the loaders
+know the file (`aarch64/gguf.s`, `shared/gguf.asm`, the x86 Qwen3.5 build):
+
+- `general.architecture qwen3moe` sets `GG_Q3M` (and `GG_MOE`, `GG_ARCH` 2).
+  Its keys are read as the qwen35moe ones (`gg_alias_q3m`: `qwen3moe.` ->
+  `qwen35moe.`; a missing key is reported under the file's prefix,
+  `gg_unalias_q3m`). Required: the dimension keys and `expert_count`,
+  `expert_used_count`, `expert_feed_forward_length`; no ssm keys, no
+  `full_attention_interval`, no `rope.dimension_count`, no shared width.
+- The v3 header gets interval 1 (every layer full attention), the rotary
+  dims = key_length, no `HDR_FLAG2_ATTN_OUT_GATE` (so `CTX_GATE_DIM` is 0:
+  `attn_q` has q_dim rows, W_proj = q | k | v), hidden_dim = the experts'
+  width, and a DeltaNet shape the header checks accept (1 key head, 1 value
+  head of 128, conv 4) that no layer uses (`CTX_N_LIN` 0).
+- `HDR_FLAG2_THINK_Q3`: Qwen3's template, so `--think` appends nothing
+  (`CTX_TPL_THINK_NL` 0) and without it the empty think block, as for the
+  dense Qwen3 files; the template must be one of the Qwen3 ones
+  (`gg_templates`). Qwen3's pre-tokenizer (`g_tok_marks` cleared).
+- A layer: `attn_norm`, q / k norms, q | k | v (one matrix per run of one
+  weight type, as for Qwen3.5), `attn_output`, `ffn_norm` as the post norm,
+  the router and the two expert matrices of `.Lgp35_moe`; slots 4 / 5 and
+  the shared gate stay empty.
+- `CTX_MOE_NOSH` (x86: `q35_moe_nosh`): `moe_ffn` and `tfb_moe` (x86:
+  `moe_ffn`, `moe_chunk`, `moe_pj`) skip the shared expert, its gate and
+  its fma, so `out[r] = fma(w_e, y_e[r], ... fma(w_e0, y_e0[r], 0))`, the
+  experts in ascending id, nothing after. x86's model check skips slots 4
+  and 5 of such a file.
+
+Tests: `gen_moe_gguf.py` writes `synth-q1.gguf` (Q8_0, 128 experts, 8 per
+token) and `synth-q2-q4km.gguf` (Qwen's Q4_K_M mix: Q4_K attention and
+gate / up, Q6_K `attn_v`, Q6_K down in layers 0 and 3) and four refusals;
+`scripts/gguf_ref.py` reads them (Qwen3 attention, no shared expert).
+
 ## Mamba-2 layers (GGUF `granitehybrid`: Granite 4.0-H)
 
 Granite 4.0-H is a hybrid of Mamba-2 and attention layers: micro (3B) has 40

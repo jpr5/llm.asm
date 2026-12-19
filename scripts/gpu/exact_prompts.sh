@@ -23,6 +23,8 @@
 #          (gpu/bm/kernels/gfx11/tests/hw/cosim.py), the LM head's first
 #          EMU_GROUPS workgroups (default 64), the first EMU_LOGITS logits
 #          compared (default 2048); TIE_MAX_SEQ default 64
+#   --cosim-gfx10  --cosim with the gfx10 tieops (scripts/gpu/ops_gfx10.sh)
+#          and the gfx10 image (gpu/bm/kernels/gfx10/tests/hw/cosim.py)
 # A line per case (md5 of the logits compared, SAME or DIFF); exit 1 if any
 # case differs or fails. Needs python3 with numpy.
 set -u
@@ -31,9 +33,11 @@ cosim=0
 case ${1:-} in
 --emu) emu=1; shift ;;
 --cosim) cosim=1; shift ;;
+--cosim-gfx10) cosim=1; cosim_pack=gfx10; shift ;;
 esac
 [ $# -ge 4 ] || { echo "usage: exact_prompts.sh [--emu | --cosim] TIEOPS CPU MODEL CASE..." >&2; exit 2; }
 top=$(cd "$(dirname "$0")/../.." && pwd)
+cosim_py=$top/gpu/bm/kernels/${cosim_pack:-gfx11}/tests/hw/cosim.py
 abs() { case $1 in /*) echo "$1" ;; *) echo "$PWD/$1" ;; esac; }
 tie=$(abs "$1"); cpu=$(abs "$2"); model=$(abs "$3"); shift 3
 tmp=$(mktemp -d)
@@ -64,7 +68,7 @@ for c in "$@"; do
 		cmpn=${EMU_LOGITS:-512}
 	elif [ $cosim = 1 ]; then
 		( cd "$d" && TIE_MAX_SEQ=${TIE_MAX_SEQ:-64} TIE_CHUNK=$ch TIE_EXACT=${TIE_EXACT:-1} TIE_DUMP_LOGITS="$d/gpu.f32" \
-			python3 "$top/gpu/bm/kernels/gfx11/tests/hw/cosim.py" --max-groups "${EMU_GROUPS:-64}" -- \
+			python3 "$cosim_py" --max-groups "${EMU_GROUPS:-64}" -- \
 			"$tie" "$model" ids "$d/ids" 1 > tie.out 2> tie.err ) ||
 			{ echo "exact_prompts: $c: tieops on cosim.py failed"; tail -3 "$d/tie.err"; rc=1; continue; }
 		cmpn=${EMU_LOGITS:-2048}

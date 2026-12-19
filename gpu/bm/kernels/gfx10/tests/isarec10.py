@@ -60,6 +60,29 @@ def assemble(src, defines=()):
     return code, isarec.parse(lst)
 
 
+def install():
+    """point gfx11's emulator and case tools at the gfx10 image: kcase's
+    image source, emu.load (isarec10.assemble), and emu.Emu with the two
+    records gfx10 adds (s_waitcnt_vscnt: stores retire at once there;
+    s_memrealtime: as s_sendmsg_rtn_b64's counter)"""
+    import emu
+    import kcase
+
+    class Emu10(emu.Emu):
+        def i_s_waitcnt_vscnt(self, wv, r):
+            pass
+
+        def i_s_memrealtime(self, wv, r):
+            n = sum(self.counts.values())
+            self.sd(wv, r.items[0], [n & 0xffffffff, n >> 32])
+
+    if not getattr(emu.Emu, "gfx10", False):
+        Emu10.gfx10 = True
+        emu.Emu = Emu10
+        emu.load = lambda path, **kw: (lambda c: (c[0], c[1][0], c[1][1]))(assemble(path, **kw))
+    kcase.IMAGE_SRC = os.path.join(GFX10, "kernels.inc")
+
+
 def w10(w):
     """s_waitcnt: gfx11's fields (the record) -> gfx10's immediate"""
     vm, lg, ex = (w >> 10) & 0x3f, (w >> 4) & 0x3f, w & 7

@@ -2,10 +2,9 @@
 """The gfx10 pack's kernels against the exact contract's reference, on the
 emulator (no GPU): the gfx11 pack's cases (kernels/gfx11/tests/test_kernels.py)
 for every kernel the gfx10 image has, run on the gfx10 image (kernels.inc as
-gfx10 assembles it: its records, isarec10.assemble) by the gfx11 emulator, and
-the gfx10 pack's own cases (its prompt GEMMs). Each case runs with the waves in
-both orders and with v_rcp_f32 / v_sqrt_f32 an ulp off, and its outputs must
-be the reference's bytes.
+gfx10 assembles it: its records, isarec10.assemble) by the gfx11 emulator.
+Each case runs with the waves in both orders and with v_rcp_f32 / v_sqrt_f32
+an ulp off, and its outputs must be the reference's bytes.
 
   test_kernels.py [-k NAME] [--quick] [--write DIR]
 """
@@ -19,41 +18,20 @@ sys.path.insert(0, HERE)
 import isarec10  # noqa: E402
 
 G11T = os.path.join(isarec10.GFX11, "tests")
-sys.path.insert(1, G11T)
-import emu  # noqa: E402
+isarec10.install()                      # gfx11's emulator and cases on the gfx10 image
 import kcase  # noqa: E402
-
-
-class Emu10(emu.Emu):
-    """gfx11's emulator with the two gfx10 records it lacks"""
-
-    def i_s_waitcnt_vscnt(self, wv, r):
-        pass                                    # stores retire at once here
-
-    def i_s_memrealtime(self, wv, r):
-        n = sum(self.counts.values())
-        self.sd(wv, r.items[0], [n & 0xffffffff, n >> 32])
-
-
-emu.Emu = Emu10
-emu.load = lambda path, **kw: (lambda c: (c[0], c[1][0], c[1][1]))(isarec10.assemble(path, **kw))
-kcase.IMAGE_SRC = os.path.join(isarec10.GFX10, "kernels.inc")
 
 import importlib.util  # noqa: E402
 _spec = importlib.util.spec_from_file_location("g11_test_kernels", os.path.join(G11T, "test_kernels.py"))
 g11 = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(g11)
 
-# gfx11's cases whose kernels the gfx10 image has (its WMMA GEMMs and WMMA
-# attention are gfx11's alone)
+# gfx11's cases whose kernels the gfx10 image has: gfx11's own sources, or
+# gfx10's of the same name and arguments (k_norm, k_attn, k_attn_g re-based;
+# k_mm_q80, k_mm_q4k by dot4); gfx11's WMMA kernels have no gfx10 form
 SHARED = ["quant", "norm", "mv_q80", "mv_q4k", "mv_q6k", "mv_q4kf", "mv_q6kf", "swiglu", "quantf", "normf",
-          "swigluf", "argmax", "copy", "embed", "rope", "attn", "attng"]
+          "swigluf", "argmax", "copy", "embed", "rope", "attn", "attng", "mm_q80", "mm_q4k"]
 TESTS = [t for t in g11.TESTS if t.__name__ in SHARED]
-try:
-    import cases10  # noqa: E402  (the gfx10 pack's own kernels' cases)
-    TESTS += cases10.TESTS
-except ImportError:
-    pass
 
 
 def main():

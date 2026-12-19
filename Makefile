@@ -3526,6 +3526,15 @@ test-gfx10-isa:
 	$(PYTHON) gpu/bm/kernels/gfx10/tests/isa_check.py
 test-gfx10-kernels:
 	$(PYTHON) gpu/bm/kernels/gfx10/tests/test_kernels.py
+# test-gfx10-prompts: test-gfx11-prompts on the gfx10 pack: tieops with the
+# gfx10 rows on emuamd.o, its submits on the emulator with the gfx10 image
+# (gfx10's tests/hw/cosim.py), exact mode's prompt logits against the CPU
+# engine's (x86-64 Linux; needs nasm, an ELF linker, python3 with numpy)
+.PHONY: test-gfx10-prompts
+test-gfx10-prompts: $(TARGET) $(GGUF_DIR)/gguf.json
+	sh scripts/gpu/g11run.sh > /dev/null
+	sh scripts/gpu/ops_gfx10.sh $(CURDIR)/build/gpu/g11run/emuamd.o > /dev/null
+	sh scripts/gpu/exact_prompts.sh --cosim-gfx10 build/gpu/ops_gfx10/tieops $(TARGET) $(GGUF_DIR)/synth-g4-mix.gguf 1 3 5:4 9
 # Exact mode's prompt logits on the gfx11 rows against the CPU engine's,
 # without a GPU: tieops linked with emuamd.o, its submits run on the wave32
 # emulator (tests/hw/cosim.py), on synth-g4-mix.gguf, the LM head's first

@@ -397,6 +397,12 @@ k_x_norm_q:
 ;   one-warp GEMVs' (k_x_mv_q80), ldb 32 (one token: a_x_mv writes 32)
 ; Registers: R0 tid, R1 row, R3 t (lane in the row), R4 = 1, R5 iterations
 ; left, R8 row base, R10.. pointers, R20.. loads, R48.. chains, R52.. temps.
+; XG8_FOLD_STALL: k_x_mv_q4k's fold reads fl(F0 + F1) by SHFL 1 + this many
+; cycles after its FADD (a pack whose SHFL reads its source later defines its
+; own first: kernels/sm70)
+%ifndef XG8_FOLD_STALL
+%define XG8_FOLD_STALL 3
+%endif
 %macro XG8_PROLOGUE 0
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
@@ -565,7 +571,7 @@ k_x_mv_q4k:
     S_IADD3_I           R5, R5, -1, RZ, CTRL_ALU(1)
     S_BRA               .q4_lp, PRED_P2, CTRL_ALU(5)
     S_FADD_R            R54, R48, R49, CTRL_ALU(1)             ; fl(F0 + F1) (lane 0)
-    S_FADD_R            R55, R50, R51, CTRL_ALU(3)
+    S_FADD_R            R55, R50, R51, CTRL_ALU(XG8_FOLD_STALL)
     S_SHFL_BFLY         R56, R54, 2, CTRL_WR(3, 3)             ; fl(F2 + F3) (lane 2)
     S_SHFL_BFLY         R57, R55, 2, CTRL_WR(3, 2)
     S_NOP               CTRL_WAIT(8, 1)

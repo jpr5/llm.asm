@@ -8,12 +8,57 @@
 
 ; S_F32_TO_F16_PACK Rd, RZ, Rb, ctrl: fp16(Rb) (RN) in the low half, 0 in the
 ; high one, as F2FP.PACK_AB Rd, RZ, Rb gives it. F2F is variable-latency on
-; Volta (scoreboard 5, which no exact kernel uses otherwise). The exact
-; kernels pack with RZ as the high half only.
+; Volta (scoreboard 5), and a scoreboard is set a cycle after its instruction
+; issues: the F2F stalls 4 before the LOP3 that waits on it (stall 1 let the
+; LOP3 read the f32 on a V100: k_x_embed_q6k's scale, Dec 19; sbscan.py). The
+; exact kernels pack with RZ as the high half only.
 %macro S_F32_TO_F16_PACK 4
-    S_F2F_F16_F32       %1, %3, CTRL_WR(5, 1)
+    S_F2F_F16_F32       %1, %3, CTRL_WR(5, 4)
     S_LOP3_I            %1, %1, 0xffff, LOP3_AND, CTRL_WAIT(32, 6)
 %endmacro
+
+; S_F16_TO_F32_H0 / H1: sass_sm70.inc's HADD2.F32 with a stall of at least
+; XH2F_STALL, as upstream's Volta kernels give it (9 or more before a reader).
+; The sm86 kernels' CTRL_ALU(6) is Ampere's: on a V100 a read 6 cycles after
+; it took the register's old value (k_x_embed_q6k's d, Dec 19: NaN logits).
+; The %else branch is the same words with the caller's stall: what xemu's
+; macro reader (scripts/gpu/xemu/sassdec.py, which takes %if as false)
+; decodes them by.
+%define XH2F_STALL 10
+%macro XH2F_CTRL 1
+    %assign _xh2f (%1)
+    %if ((_xh2f >> 41) & 15) < XH2F_STALL
+    %assign _xh2f ((_xh2f & ~(15 << 41)) | (XH2F_STALL << 41))
+    %endif
+%endmacro
+%unmacro S_F16_TO_F32_H0 3-4
+%unmacro S_F16_TO_F32_H1 3-4
+%if 1
+%macro S_F16_TO_F32_H0 3-4 PRED_PT
+    XH2F_CTRL           %3
+    dq (0xa00000ff00000230 | (((%4) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24))
+    dq (0x0000000000004800 | _xh2f)
+%endmacro
+%macro S_F16_TO_F32_H1 3-4 PRED_PT
+    XH2F_CTRL           %3
+    dq (0xa00000ff00000230 | (((%4) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24))
+    dq (0x0000000000004c00 | _xh2f)
+%endmacro
+%else
+%macro S_F16_TO_F32_H0 3-4 PRED_PT
+    dq (0xa00000ff00000230 | (((%4) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24))
+    dq (0x0000000000004800 | (%3))
+%endmacro
+%macro S_F16_TO_F32_H1 3-4 PRED_PT
+    dq (0xa00000ff00000230 | (((%4) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24))
+    dq (0x0000000000004c00 | (%3))
+%endmacro
+%endif
+
+; k_x_mv_q4k's fold: a V100's SHFL read fl(F0 + F1) 4 cycles after its FADD
+; as the value before it (Dec 19; one SHFL or memory op of the pack reads a
+; fixed-latency result that soon, this one): 6
+%define XG8_FOLD_STALL 5
 
 ; XI2F d, s, T: float(s) (RN) for any int32 s. sass_sm70.inc's S_I2F_S32 is
 ; the magic-float add, exact for |s| <= 2^22 only (every other I2F of the
@@ -45,46 +90,49 @@
 ; bytes are in the same order, so each total is the block's exact integer
 ; T, as IMMA's: D = 1.5 * 2^23 + T as an int32, bits a float takes exactly.
 ; A warp's region: 1536 bytes at 1536 warp (A 1024: rows 0..31; B 512:
-; tokens 0..15) -- 6 KB a CTA. Temps R212..R247 (regs 248 on the rows),
-; scoreboard 5.
+; tokens 0..15) -- 6 KB a CTA. Temps R174, R175, R210, R211 (free in both
+; k_x_mm_*) and R212..R243, scoreboard 5. Volta needs two registers past a
+; kernel's highest in the QMD's count (upstream's Volta kernels leave them:
+; R45 on 48): R243 on the rows' 248 (R247 there was Xid 13, Out Of Range
+; Register, on a V100).
 %macro XG_MMAS 2
-    S_IMAD_I            212, 173, 2, 172, CTRL_ALU(6)        ; warp = wm + 2 wn
-    S_IMAD_I            212, 212, 1536, RZ, CTRL_ALU(6)      ; W
-    S_IMAD_I            214, R2, 32, 212, CTRL_ALU(6)        ; W + 32 g
-    S_IMAD_I            215, R3, 64, 212, CTRL_ALU(1)        ; W + 64 t
-    S_IMAD_I            213, R3, 8, 214, CTRL_ALU(6)         ; W + 32 g + 8 t
-    S_IADD3_I           215, 215, 1024, RZ, CTRL_ALU(1)      ; tokens 2t of n tile 0
+    S_IMAD_I            210, 173, 2, 172, CTRL_ALU(6)        ; warp = wm + 2 wn
+    S_IMAD_I            210, 210, 1536, RZ, CTRL_ALU(6)      ; W
+    S_IMAD_I            211, R2, 32, 210, CTRL_ALU(6)        ; W + 32 g
+    S_IMAD_I            175, R3, 64, 210, CTRL_ALU(1)        ; W + 64 t
+    S_IMAD_I            174, R3, 8, 211, CTRL_ALU(6)         ; W + 32 g + 8 t
+    S_IADD3_I           175, 175, 1024, RZ, CTRL_ALU(1)      ; tokens 2t of n tile 0
     %assign _mt 0
     %rep 2
-    S_STS               213, (512 * _mt), (%1 + 4 * _mt + 0), CTRL_RD(5, 1)
-    S_STS               213, (512 * _mt + 4), (%1 + 4 * _mt + 2), CTRL_RD(5, 1)
-    S_STS               213, (512 * _mt + 256), (%1 + 4 * _mt + 1), CTRL_RD(5, 1)
-    S_STS               213, (512 * _mt + 260), (%1 + 4 * _mt + 3), CTRL_RD(5, 1)
+    S_STS               174, (512 * _mt), (%1 + 4 * _mt + 0), CTRL_RD(5, 1)
+    S_STS               174, (512 * _mt + 4), (%1 + 4 * _mt + 2), CTRL_RD(5, 1)
+    S_STS               174, (512 * _mt + 256), (%1 + 4 * _mt + 1), CTRL_RD(5, 1)
+    S_STS               174, (512 * _mt + 260), (%1 + 4 * _mt + 3), CTRL_RD(5, 1)
     %assign _mt (_mt + 1)
     %endrep
-    S_STS_64            213, 1024, %2, CTRL_RD(5, 1)
-    S_STS_64            213, 1280, (%2 + 2), CTRL_RD(5, 2)
+    S_STS_64            174, 1024, %2, CTRL_RD(5, 1)
+    S_STS_64            174, 1280, (%2 + 2), CTRL_RD(5, 2)
     S_BAR_SYNC          CTRL_WAIT(32, 6)
     %assign _mt 0
     %rep 2
-    S_LDS_128           216, 214, (512 * _mt), CTRL_WR(5, 1)
-    S_LDS_128           220, 214, (512 * _mt + 16), CTRL_WR(5, 1)
-    S_LDS_128           224, 214, (512 * _mt + 256), CTRL_WR(5, 1)
-    S_LDS_128           228, 214, (512 * _mt + 272), CTRL_WR(5, 1)
+    S_LDS_128           212, 211, (512 * _mt), CTRL_WR(5, 1)
+    S_LDS_128           216, 211, (512 * _mt + 16), CTRL_WR(5, 1)
+    S_LDS_128           220, 211, (512 * _mt + 256), CTRL_WR(5, 1)
+    S_LDS_128           224, 211, (512 * _mt + 272), CTRL_WR(5, 1)
     %assign _nt 0
     %rep 2
-    S_LDS_128           232, 215, (256 * _nt), CTRL_WR(5, 1)
-    S_LDS_128           236, 215, (256 * _nt + 16), CTRL_WR(5, 1)
-    S_LDS_128           240, 215, (256 * _nt + 32), CTRL_WR(5, 1)
-    S_LDS_128           244, 215, (256 * _nt + 48), CTRL_WR(5, 2)
+    S_LDS_128           228, 175, (256 * _nt), CTRL_WR(5, 1)
+    S_LDS_128           232, 175, (256 * _nt + 16), CTRL_WR(5, 1)
+    S_LDS_128           236, 175, (256 * _nt + 32), CTRL_WR(5, 1)
+    S_LDS_128           240, 175, (256 * _nt + 48), CTRL_WR(5, 2)
     S_NOP               CTRL_WAIT(32, 2)
     %assign _w 0
     %rep 8
     %assign _i 0
     %rep 4
     %assign _d (40 + 8 * _mt + 4 * _nt + _i)
-    %assign _a (216 + 8 * (_i >> 1) + _w)
-    %assign _b (232 + 8 * (_i & 1) + _w)
+    %assign _a (212 + 8 * (_i >> 1) + _w)
+    %assign _b (228 + 8 * (_i & 1) + _w)
     %if _w == 0
     S_IDP4A_S8          _d, _a, _b, R4, CTRL_ALU(2)
     %else

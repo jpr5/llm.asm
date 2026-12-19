@@ -565,9 +565,20 @@ net_tcp_rx:
     jmp .chk_rx_data
 
 .chk_ack_data:
+    ; RFC 793 (SEGMENT ARRIVES, ESTABLISHED and later): an ACK for data not
+    ; yet sent (ack > snd_nxt) is answered with an ACK and the segment is
+    ; dropped. Taking it would free unacked bytes the peer never received.
+    ; Sequence numbers wrap: test the sign of the 32-bit delta, not the
+    ; flags of the subtraction (jg/jle would compare signed operands).
+    mov eax,[rsp+12]
+    sub eax,[rbx+TCB_SND_NXT]
+    test eax,eax
+    jg .send_dup_ack
+
     ; --- 2. Advance snd_una & slide TX retransmit window ---
     mov eax,[rsp+12]                    ; incoming ack
     sub eax,[rbx+TCB_SND_UNA]           ; acked_bytes (signed 32-bit delta)
+    test eax,eax
     jle .chk_fin_ack
 
     mov ecx,[rbx+TCB_TX_UNACKED]
@@ -624,6 +635,7 @@ net_tcp_rx:
     mov eax,[rsp+8]                     ; incoming seq
     sub eax,[rbx+TCB_RCV_NXT]           ; delta = seq - rcv_nxt
     jz .in_order
+    test eax,eax
     jg .send_dup_ack                    ; future out-of-order segment -> dup ACK
     ; Overlapping retransmit (seq < rcv_nxt): skip already-received prefix
     neg eax                             ; overlap bytes

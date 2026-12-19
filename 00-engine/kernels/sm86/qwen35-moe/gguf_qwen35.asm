@@ -338,11 +338,15 @@ gg_parse_ple_mem:
     jne .pskip
     cmp rcx,1
     jne .pskip
+    push rax                        ; gg_equal clobbers rcx and al: keep
+    push rcx                        ; the type and count for .pskip
     push rsi
     mov rsi,rbx
     lea rdi,[key_alignment]
     call gg_equal
     pop rsi
+    pop rcx
+    pop rax
     jne .pskip
     mov r15d,[rsi]
 .pskip:
@@ -404,6 +408,7 @@ gg_parse_ple_mem:
     mov r13,rax
     pop rax                         ; ne1
     pop rdx                         ; ne0
+    push rax                        ; gg_equal clobbers al: keep ne1
     push rsi
     push rcx
     mov rsi,rbx
@@ -411,6 +416,7 @@ gg_parse_ple_mem:
     call gg_equal
     pop rcx
     pop rsi
+    pop rax
     jne .ptnext
     cmp ecx,20                      ; IQ4_NL
     jne fail_gguf

@@ -44,7 +44,7 @@ SASS_OBJECTS ?= $(KERNELS)/dense/build/kernels_sm86.o $(KERNELS)/qwen35-moe/buil
 SASS_DEPS    ?= $(BIN)/asm-llm-gpu $(BIN)/qwen35
 endif
 
-.PHONY: all engine linux extra iso kernel-pack verify-static verify-sass verify-sse2 test-cpu clean help FORCE
+.PHONY: all engine linux extra iso kernel-pack verify-static verify-sass verify-sse2 test-cpu test-trace clean help FORCE
 
 all: engine
 
@@ -125,13 +125,18 @@ test-cpu: engine
 	$(MAKE) -C $(RUNTIME)/cli BUILD=$(CLI_BUILD) $(if $(TARGET_CLI_BUILD),SSE2=$(SSE2)) test
 	$(MAKE) -C $(RUNTIME)/scheduler test
 
+# Record the SM86 engines' launch streams on synthetic GGUFs, twice, and
+# compare them (tools/trace; no GPU).
+test-trace:
+	$(MAKE) -C tools/trace test
+
 clean:
 	rm -rf $(BIN)
 ifdef KERNEL_PACK
 	rm -rf $(RUNTIME)/cli/$(CLI_BUILD)
 	$(MAKE) -C $(KERNELS) clean
 else
-	for d in $(KERNELS)/dense $(KERNELS)/dense/q4k $(KERNELS)/qwen35-moe $(KERNELS)/multi-arch $(KERNELS)/quant-lab $(RUNTIME)/http-server $(RUNTIME)/cli $(RUNTIME)/scheduler baremetal baremetal/boot-legacy/boot-iso baremetal/boot-legacy/boot-studio; do \
+	for d in $(KERNELS)/dense $(KERNELS)/dense/q4k $(KERNELS)/qwen35-moe $(KERNELS)/multi-arch $(KERNELS)/quant-lab $(RUNTIME)/http-server $(RUNTIME)/cli $(RUNTIME)/scheduler baremetal baremetal/boot-legacy/boot-iso baremetal/boot-legacy/boot-studio tools/trace; do \
 		$(MAKE) -C $$d clean 2>/dev/null || rm -rf $$d/build; \
 	done
 endif
@@ -147,4 +152,5 @@ help:
 	@echo "  make verify-sse2                       - Check the Linux binaries use nothing beyond SSE2 (SSE2=1 builds)"
 	@echo "  make kernel-pack                       - Build a separately built kernel pack (TARGET=nvidia-gk210)"
 	@echo "  make test-cpu                          - Run CPU test suites (http-server, cli, scheduler)"
+	@echo "  make test-trace                        - Record and compare the SM86 engines' launch traces (no GPU)"
 	@echo "  make clean                             - Remove bin/ and all build/ artifacts"

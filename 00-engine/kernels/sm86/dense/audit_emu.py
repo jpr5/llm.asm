@@ -123,19 +123,9 @@ CASES += [("%s M=%d K=%d B=%d stream-K CTAs=%d" % (wt, M, K, B, n),
 
 # Hazard sites the audit finds in these kernels today (default settings),
 # per kernel: a kernel with more fails the audit, one with fewer is reported
-# so its entry can come down.
-KNOWN = {
-    # kernels_prefill_sm86.asm: S_MUFU at hmma_softmax waits on SB4, which the
-    # S_MUFU before it sets with stall 1 (#500)
-    "k_causal_gqa_hmma_batch_f16": 1,
-    # MOV from c[0x0] read 5 cycles later (needs 6): R13 by the batch_B LDG
-    "k_q8_sums_batch": 1,                   # q4k/kernels_kq_imma_sm86.inc
-    "k_rmsnorm_quant_q8_batch": 1,          # kernels_prefill_sm86.asm
-    "k_swiglu_quant_q8_batch": 1,           # kernels_prefill_sm86.asm (R11)
-    # kernels_prefill_sm86.asm: the norm weight pointer (R12 at 5 cycles, R13
-    # at 4 after its @P0 MOV from c[0x0]); kv_head_stride (R12 at 5) in .qkr_kv
-    "k_qk_norm_rope_kv_batch_f16": 2,
-}
+# so its entry can come down. None since #505 and #508 fixed the six it
+# first found: any hazard fails.
+KNOWN = {}
 
 
 def kernel_of(line):

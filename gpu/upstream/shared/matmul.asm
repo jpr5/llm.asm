@@ -436,17 +436,20 @@ quantize_x_q8_0_to_xs:
 ;   %1 = byte offset of the block, %2 = vpermilps imm selecting its scale
 ;   from xmm12, %3 = xmm accumulator, %4..%7 = xmm scratch.
 ;   Both halves are summed in int32 (exact) before the single fp32 scale.
+;   |w| (u8; 128 for a weight byte -128) times x * sign(w): x is never -128
+;   (quantize_x_q8_0), so every product is w * x; pairs <= 2 * 128 * 127, no
+;   saturation. (w * sign(x) with |x| would turn w = -128, x < 0 into -128 * |x|.)
 %macro INT8_BLK_AVX1 7
     vmovdqa    %4, [r11 + rbx + %1]          ; x int8 [0..15]
     vmovdqa    %5, [r11 + rbx + %1 + 16]     ; x int8 [16..31]
     vmovdqu    %6, [rax + rbx + %1]          ; w int8 [0..15]
     vmovdqu    %7, [rax + rbx + %1 + 16]     ; w int8 [16..31]
-    vpsignb    %6, %6, %4                    ; w * sign(x)
-    vpsignb    %7, %7, %5
-    vpabsb     %4, %4                        ; |x|
-    vpabsb     %5, %5
-    vpmaddubsw %6, %4, %6
-    vpmaddubsw %7, %5, %7
+    vpsignb    %4, %4, %6                    ; x * sign(w)
+    vpsignb    %5, %5, %7
+    vpabsb     %6, %6                        ; |w|
+    vpabsb     %7, %7
+    vpmaddubsw %6, %6, %4
+    vpmaddubsw %7, %7, %5
     vpmaddwd   %6, %6, xmm15
     vpmaddwd   %7, %7, xmm15
     vpaddd     %6, %6, %7

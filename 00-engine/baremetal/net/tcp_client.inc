@@ -81,6 +81,7 @@ tcpc_connect:
     mov qword [tcpc_delivered],0
     mov dword [tcpc_nranges],0
     mov dword [tcpc_unacked],0
+    mov dword [tcpc_snd_len],0
     mov byte [tcpc_ack_due],0
     mov byte [tcpc_state],TCPC_SYN_SENT
     xor ebx,ebx                         ; tries
@@ -129,6 +130,7 @@ tcpc_send:
     push r14
     mov r13,rdi
     mov r14d,esi
+    mov [tcpc_snd_len],esi              ; in flight: snd_nxt .. snd_nxt + len
     xor ebx,ebx
 .again:
     mov edi,TCP_ACK | TCP_PSH
@@ -158,6 +160,7 @@ tcpc_send:
     jmp .ret
 .acked:
     add [tcpc_snd_nxt],r14d
+    mov dword [tcpc_snd_len],0
     mov eax,1
 .ret:
     pop r14
@@ -316,6 +319,16 @@ tcpc_rx:
     jz .data
     mov eax,[r12+8]
     bswap eax
+    ; RFC 793 (SEGMENT ARRIVES, ESTABLISHED and later): an ACK for data not
+    ; yet sent (past snd_nxt + the length in flight) is answered with an ACK
+    ; and the segment is dropped. Taking it would let tcpc_send report its
+    ; next segment acknowledged before the peer has it. Sequence numbers
+    ; wrap: test the sign of the 32-bit delta.
+    mov ecx,eax
+    sub ecx,[tcpc_snd_nxt]
+    sub ecx,[tcpc_snd_len]
+    test ecx,ecx
+    jg .bad_ack
     mov ecx,eax
     sub ecx,[tcpc_snd_una]
     test ecx,ecx
@@ -393,6 +406,9 @@ tcpc_rx:
 .out_of_order:
     inc qword [tcpc_ooo]
     call tcpc_send_ack                  ; duplicate ACK, now
+    jmp .done
+.bad_ack:
+    call tcpc_send_ack
     jmp .done
 .abort:
     mov edi,TCP_RST | TCP_ACK

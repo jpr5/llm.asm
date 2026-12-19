@@ -167,6 +167,14 @@ verify-sse2:
 	$(MAKE) BUILD=$(VERIFY_SSE2_BUILD) SSE2=1 $(VERIFY_SSE2_BUILD)/asm-llm-gpu
 	python3 ../../../../scripts/check_isa.py --profile sse2 $(VERIFY_SSE2_BUILD)/asm-llm-gpu
 
+# The engine linked against the tracing NVRM (../../../tools/trace), which
+# records its launch stream without a GPU. Symbols are kept for cmp.py.
+$(BUILD)/trace_nvrm.o: ../../../tools/trace/trace_nvrm.asm | $(BUILD)
+	$(NASM) -Werror -f elf64 -o $@ $<
+
+$(BUILD)/asm-llm-gpu-trace: $(BUILD)/trace_nvrm.o $(OBJS)
+	$(LD) -static -nostdlib -z noexecstack -z muldefs -o $@ $^
+
 test-hello: $(BUILD)/nvrm.o | $(BUILD)
 	$(NASM) $(NASMFLAGS) -o $(BUILD)/test_hello.o test_hello.asm
 	$(LD) $(LDFLAGS) -o $(BUILD)/test_hello $(BUILD)/nvrm.o $(BUILD)/test_hello.o

@@ -796,10 +796,21 @@ ffn_glu:
         ret
 
 // plan_op(): sizes the runtime needs: the widest MATMUL that adds (the
-// residual scratch t), the most query heads (decode attention partials); leaf
+// residual scratch t), the most query heads (decode attention partials), the
+// widest product input; leaf
 plan_op:
         LADR    x9, g_opa
         ldr     w0, [x9, #OPA_OP]
+        cmp     w0, #OP_MATMUL                  // the widest product input (exact mode's g_xq)
+        ccmp    w0, #OP_MOE_GLU, #4, ne
+        b.ne    0f
+        ldr     w1, [x9, #OPA_K]
+        LDRG    x2, g_kmax
+        cmp     x1, x2
+        csel    x1, x1, x2, hi
+        adrp    x2, g_kmax@PAGE
+        str     x1, [x2, g_kmax@PAGEOFF]
+0:      ldr     w0, [x9, #OPA_OP]
         cmp     w0, #OP_MATMUL
         b.ne    1f
         ldr     w1, [x9, #OPA_ADD]
@@ -1068,9 +1079,20 @@ prog_setup:
         stp     x23, x24, [sp, #48]
         stp     x25, x26, [sp, #64]
         stp     x27, x28, [sp, #80]
-        LADR    x2, g_m                         // a Qwen3.5 file (qwen35*): g_x35
+        LADR    x2, g_m                         // a Qwen3.5 file (qwen35*) or Qwen4's
+        ldr     x3, [x2, #(M_ARCH + 8)]         // (qwen4exp, read as qwen35moe): g_x35
+        cmp     x3, #8
+        b.ne    76f
+        ldr     x3, [x2, #M_ARCH]
+        ldr     x4, [x3]
+        movz    x6, #0x7771                     // "qwen4exp"
+        movk    x6, #0x6e65, lsl #16
+        movk    x6, #0x6534, lsl #32
+        movk    x6, #0x7078, lsl #48
+        cmp     x4, x6
+        b.eq    75f
         ldr     x3, [x2, #(M_ARCH + 8)]
-        cmp     x3, #6
+76:     cmp     x3, #6
         b.lo    77f
         ldr     x3, [x2, #M_ARCH]
         ldr     w4, [x3]
@@ -1082,7 +1104,7 @@ prog_setup:
         mov     w6, #0x3533                     // "35"
         cmp     w5, w6
         b.ne    77f
-        mov     x3, #1
+75:     mov     x3, #1
         adrp    x4, g_x35@PAGE
         str     x3, [x4, g_x35@PAGEOFF]
 77:     LADR    x1, prog_qwen3                  // built in: by general.architecture
@@ -1408,6 +1430,17 @@ prog_setup:
         mov     x21, x0
         bl      ops_ctx
         str     x21, [x0, #OC_SCRATCH]
+        LDRG    x0, ops_mode                    // exact mode: the products' FMT_Q8E rows of
+        tbz     x0, #1, 61f                     // f32 inputs (pack.s xquant)
+        LDRG    x0, g_kmax
+        lsl     x0, x0, #2
+        mov     x1, #MAXB
+        mul     x0, x0, x1
+        mov     w1, #1
+        bl      ops_alloc
+        adrp    x1, g_xq@PAGE
+        str     x0, [x1, g_xq@PAGEOFF]
+61:
         // host-visible: state block, prompt ids, generated ids
         mov     x0, #64
         mov     w1, #3
@@ -1699,6 +1732,9 @@ s_empty:    .asciz ""
         .zerofill __DATA,__bss,g_nhmax,8,3
         .zerofill __DATA,__bss,g_nstk,8,3
         .zerofill __DATA,__bss,g_x35,8,3        // a Qwen3.5 file: exact mode's rows (xcv_flag)
+        .zerofill __DATA,__bss,g_kmax,8,3       // the widest product input (plan_op)
+        .globl  g_xq
+        .zerofill __DATA,__bss,g_xq,8,3         // exact mode: FMT_Q8E rows of f32 inputs
         .zerofill __DATA,__bss,g_logh,8,3
         .zerofill __DATA,__bss,g_stk,24,3
         .zerofill __DATA,__bss,g_ids,8,3

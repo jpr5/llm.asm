@@ -729,6 +729,16 @@ kernel_names:
         .asciz  "xm_down"
         .asciz  "xm_comb"
         .asciz  "xg_add"
+        .asciz  "kx_quant"
+        .asciz  "xh_pre"
+        .asciz  "xh_act"
+        .asciz  "xh_mix"
+        .asciz  "xh_add"
+        .asciz  "xp_rows"
+        .asciz  "xp_gate"
+        .asciz  "xp_conv"
+        .asciz  "xq_prep"
+        .asciz  "xq_score"
 
         .section __TEXT,__cstring
 s_nodev:   .asciz "no Metal device"

@@ -631,6 +631,37 @@ Metal's (3f4c934, `--ple`). At load 69 (not a measurement): decode 26.3
 tok/s, llama.cpp 12.1 in the same minutes; the first prompt of a run waits
 for the 33.5 GB of both files to come off the drive (172 s on that run).
 
+### Exact mode (Dec 19)
+
+aarch64/qwen4.inc's arithmetic, op for op:
+
+| piece | exact |
+|---|---|
+| a MATMUL of f32 rows (the mixers' `hn`, `lh`, `x`, the PLE rows) | `kx_quant` (the rows as FMT_Q8E, quant32, into the scratch `g_xq`: the widest product input times the chunk's rows, made in exact mode only) then the Q8E product; a barrier before the next row (the runtime does not see the scratch). The weights as the loader keeps them (`g_x35`: qwen4exp is read as qwen35moe): Q4_K as they are, Q6_K by the integer route, BF16 (the indexer's projections) by the float route (flags 16) |
+| `ssm_beta_alpha` | `x35_ab` on `x` as it is (the program's `a3` hint on that MATMUL), the loader's f32 rows of Q4_K (`fl(fl(fl(d sc) q) - fl(dmin m))`) |
+| HC_PRE, HC_ACT, HC_MIX, HC_ADD | `xh_pre` (each stream's RMSNorm), `xh_act` (`silu(fl(lo / hc))`), `xh_mix` (`((xn_0 sig(g_0) + xn_1 sig(g_1)) + ...) * fl(1 / hc)`, sigmoid_mul's steps), `xh_add` (`res_s + fl(w_s o)`, `w_s = sig + sig` of `fl(inj_s / hc)` in binary64) |
+| PLE_ROWS, PLE_MIX | `xp_rows` (`d * kvalues[q]`), `xp_gate` (the normed key and query's dot times `fl(1 / sqrt(dim))`, `sig(sgn(s) sqrt(max(abs(s), 1e-6)))` in binary64, the gated value's RMSNorm), `xp_conv` (conv4_step's order on rows `n` apart, `res + (g + silu(c))`) |
+| QSA_INDEX | `xq_prep` (f32 key stores, the pooled key `((r_0 + r_1) + ...) * fl(1 / 4)`, RMSNorm, RoPE from the host's tables), `xq_score` (the 32-lane tree per head, relu, the heads summed in order), `k_qsa_sel` (integers only: kept) |
+| the DeltaNet gate, attention, MoE | `x35_gnorm` with sigmoid_mul's steps; `x35_attn` over the selection, FMT_Q8E out; `xm_route` / `xg_add` on `x` as it is; MOE_GLU's input quantized first; GATE_ADD without A3: `fma(gs, A0, OUT)` (moe.inc's chain) |
+
+The fast writers serve these rows; `xremap` puts the exact kernels in
+their launches. The program's KV cache and indexer key stores are f32 in
+exact mode (`kvb`).
+
+Checked once, against the CPU engine on a Graviton3 (r7g.4xlarge spot,
+aarch64 exact build of fork main 93f2bb2a, both files fetched there from
+Hugging Face at the pinned revisions, sha256 checked; its MODELS.md hash
+`2bf9759b17e05c65` reproduced first). The full files, `tie-metal --exact`
+on the CPU's ids: the 36-token prompt gives the same bytes for its logits
+(md5 `2e0b7ed1...`), the same 16 tokens and the same bytes for step 16's
+logits (`30bcdcae...`); the 3,186-token prompt (the indexer's selection from
+token 2,048 on) the same bytes for its logits (`71e0832d...`), the same 8
+tokens (`1103 11 524 5605 851 13 271 550`) and the same bytes for step 8's
+logits (`99b4ff30...`). Not checked: thinking on, the server's exact mode on
+Qwen4, prompts past one chunk of the runtime's rows; exact mode's speed was
+not measured (the 3,186-token prompt took 26 to 30 s on this machine at a
+load above 100, the decode about 11 tok/s).
+
 ## Packaging
 
 `make metal-macos [MODEL=FILE.gguf [PLE=FILE.gguf] [LINK=1]]`

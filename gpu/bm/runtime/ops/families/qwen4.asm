@@ -56,9 +56,11 @@ u32 itop    = meta(@attention.indexer.top_k)
 u32 kpool   = 4                   ; attention.compress_ratios (an array): 4 in every QSA layer
 scratch max(hdim, max(vd, qd))
 
-; FP16 KV in the full-attention layers, beside the weights (and the PLE
-; table) and the engine's activations and states
-context cap=65536 per_pos=nfull*4*kvd reserve=WTS+1073741824
+; KV in the full-attention layers (FP16, or f32 in exact mode: docs/EXACT.md
+; "Attention"), beside the weights (and the PLE table) and the engine's
+; activations and states
+u32 kvb     = 2 + 2 * EXACT
+context cap=65536 per_pos=nfull*2*kvb*kvd reserve=WTS+1073741824
 
 tensor  emb       "token_embd.weight"  types q8_0 q4_k q5_k q6_k
 tensor  head      "output.weight" optional  types q8_0 q4_k q5_k q6_k
@@ -140,12 +142,12 @@ act logits vocab
 
 state cs   convd * 12 when L < nlayer && (L + 1) % interval != 0 zero
 state ss   vd * 512 when L < nlayer && (L + 1) % interval != 0 zero
-state kc   kvd * MAXSEQ * 2 when L < nlayer && (L + 1) % interval == 0
-state vc   kvd * MAXSEQ * 2 when L < nlayer && (L + 1) % interval == 0
+state kc   kvd * MAXSEQ * kvb when L < nlayer && (L + 1) % interval == 0
+state vc   kvd * MAXSEQ * kvb when L < nlayer && (L + 1) % interval == 0
 state ptk  16 when has(pkey[L]) zero
 state pch  (pkern - 1) * pn * hdim * 4 when has(pkey[L]) zero
-state ikr  MAXSEQ * ikd * 2 when L < nlayer && has(iqp[L])
-state ikq  MAXSEQ / kpool * ikd * 2 when L < nlayer && has(iqp[L])
+state ikr  MAXSEQ * ikd * kvb when L < nlayer && has(iqp[L])
+state ikq  MAXSEQ / kpool * ikd * kvb when L < nlayer && has(iqp[L])
 rope  ra   angles theta=theta dims=rot
 
 graph forward
@@ -165,7 +167,7 @@ graph forward
     hc_mix in=hn in2=hg out=x k=dim hc=hc
     if (L + 1) % interval != 0
       matmul w=wqkvz[L] in=x out=qkvz
-      matmul w=wba[L] in=x out=ba
+      matmul w=wba[L] in=x out=ba a3=gu    ; a3: a hint that a pack may keep these rows f32 (exact mode)
       conv_l2 in=qkvz out=q in2=k a3=v w=conv[L] state=cs nqk=hk nv=hv dk=128 dv=128 eps=eps m=convd
       delta in=q in2=k a3=v a4=al a5=ba out=o w=ssm_a[L] w2=dt_bias[L] state=ss nqk=hk nv=hv dk=128 dv=128 m=vd
       gated_norm in=o in2=z out=og w=ssm_norm[L] eps=eps hdim=128 m=vd flags=1

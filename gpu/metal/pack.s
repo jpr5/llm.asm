@@ -46,6 +46,18 @@ pack_rows:
         ROW OP_MOE_ROUTE, WT_ANY, (FMT_F32 | FMT_MH | FMT_MNORM), FMT_F32, PC_ANY, K_MOE_ROUTE, 0, args_moeroute
         ROW OP_MOE_GLU,   WT_ANY, (FMT_F32 | FMT_MH | FMT_MNORM), FMT_F32, PC_ANY, K_MOE_GU, 0, args_moeglu
         ROW OP_GATE_ADD,  WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_GATE_ADD, 0, args_gateadd
+        // Qwen4 (the qwen4 program), exact mode: the fast rows' writers with the
+        // exact kernels (xremap); a MATMUL, MOE_ROUTE, MOE_GLU of f32 rows
+        EROW OP_HC_PRE,    WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_HC_PRE, 0, args_xhcpre
+        EROW OP_HC_ACT,    WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_HC_ACT, 0, args_xhcact
+        EROW OP_HC_MIX,    WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_HC_MIX, 0, args_xhcmix
+        EROW OP_HC_ADD,    WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_HC_ADD, 0, args_xhcadd
+        EROW OP_PLE_ROWS,  WT_ANY, 0,       FMT_F32, PC_ANY, K_PLE_ROWS, 0, args_xplerows
+        EROW OP_PLE_MIX,   WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_PLE_GATE, 0, args_xplemix
+        EROW OP_QSA_INDEX, WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_QSA_PREP, 0, args_xqsa
+        EROW OP_MOE_ROUTE, WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_XMROUTE, 0, args_xmroute
+        EROW OP_MOE_GLU,   WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_XMGU, 0, args_xmgluf
+        EROW OP_MATMUL,    WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_XQUANT, 0, args_xmvf
         // Qwen4 (the qwen4 program): hyper-connections and the PLE table, fast mode
         ROW OP_HC_PRE,    WT_ANY, FMT_F32, FMT_F32, PC_ANY,  K_HC_PRE, 0, args_hcpre
         ROW OP_HC_ACT,    WT_ANY, FMT_F32, FMT_F32, PC_ANY,  K_HC_ACT, 0, args_hcact
@@ -188,6 +200,35 @@ rowbytes:
         ldr     w0, [x19, #\slot]
         bl      ops_actrec
         mov     \xd, x0
+.endm
+
+// XNSRC: an input's f32 rows and the RMSNorm behind them, as x / g / eps / ldx
+// of the argument block: a FMT_Q8E input's norm (args_xnorm keeps its source,
+// weight and eps in the record), or f32 rows as they are (g = 0)
+.macro XNSRC slot, ox, og, oe, ol
+        AREC    x24, \slot
+        ldr     w0, [x24, #AR_FMT]
+        cmp     w0, #FMT_F32
+        b.ne    .Lxn\@
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #\ox]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #\ol]
+        str     xzr, [x23, #\og]
+        str     wzr, [x23, #\oe]
+        b       .Lxe\@
+.Lxn\@:
+        ldr     x0, [x24, #AR_W]
+        str     x0, [x23, #\og]
+        ldr     w0, [x24, #AR_EPS]
+        str     w0, [x23, #\oe]
+        ldr     w0, [x24, #AR_SRC]
+        bl      ops_actrec
+        ldr     x1, [x0, #AR_OFF]
+        str     x1, [x23, #\ox]
+        ldr     w1, [x0, #AR_LD]
+        str     w1, [x23, #\ol]
+.Lxe\@:
 .endm
 
 // stacked(): MvArgs / MmArgs fields w1, w2, b1, b2 at x23 + \o (MV_W1 /
@@ -811,15 +852,18 @@ args_xmv:
         ldr     w1, [x19, #OPA_XCV]
         ldr     w0, [x19, #OPA_WT]
         cmp     w0, #WT_Q5_K
-        b.ne    5f
+        b.ne    51f
         orr     w1, w1, #8
+51:     cmp     w0, #WT_BF16                    // BF16: its Q8_0 rows (float route, flags 16)
+        b.ne    5f
+        orr     w1, w1, #16
 5:      ldr     w0, [x19, #OPA_ADD]
         cmp     w0, #0
         cset    w0, ne
         orr     w0, w0, w1
         str     w0, [x23, #XM_FLAGS]
         ldr     w2, [x22, #LD_KERNEL]
-        tst     w1, #12
+        tst     w1, #28
         b.eq    1f
         mov     w2, #K_XMV_Q80
 1:      ldr     w0, [x20, #OC_ROWS]
@@ -890,18 +934,16 @@ args_xmv:
 // the layer's input again (IN's record: its source, weight and eps)
 args_x35ab:
         AW_ENTER
-        AREC    x24, OPA_IN
-        ldr     x0, [x24, #AR_W]
-        str     x0, [x23, #X35B_G]
-        ldr     w0, [x24, #AR_EPS]
-        str     w0, [x23, #X35B_EPS]
-        ldr     w0, [x24, #AR_SRC]
-        bl      ops_actrec
-        ldr     x1, [x0, #AR_OFF]
-        str     x1, [x23, #X35B_X]
-        ldr     w1, [x0, #AR_LD]
-        str     w1, [x23, #X35B_LDX]
-        ldr     x0, [x19, #OPA_W]
+        XNSRC   OPA_IN, X35B_X, X35B_G, X35B_EPS, X35B_LDX
+        ldr     w0, [x19, #OPA_WT]              // the loader's f32 rows of Q8_0 or Q4_K
+        str     w0, [x23, #X35B_WT]
+        cmp     w0, #WT_Q8_0
+        b.eq    1f
+        cmp     w0, #WT_Q4_K
+        b.eq    1f
+        LADR    x0, s_xab
+        bl      die
+1:      ldr     x0, [x19, #OPA_W]
         str     x0, [x23, #X35B_W]
         ldr     w0, [x19, #OPA_WSTRIDE]
         str     w0, [x23, #X35B_LDW]
@@ -1761,21 +1803,6 @@ args_gateadd:
         AW_LEAVE 1
 
 // ---- mixture of experts, exact mode ------------------------------------------------
-// XNSRC: the f32 rows and RMSNorm behind a FMT_Q8E input (args_xnorm keeps
-// them in its record), as x / g / eps / ldx of the argument block
-.macro XNSRC slot, ox, og, oe, ol
-        AREC    x24, \slot
-        ldr     x0, [x24, #AR_W]
-        str     x0, [x23, #\og]
-        ldr     w0, [x24, #AR_EPS]
-        str     w0, [x23, #\oe]
-        ldr     w0, [x24, #AR_SRC]
-        bl      ops_actrec
-        ldr     x1, [x0, #AR_OFF]
-        str     x1, [x23, #\ox]
-        ldr     w1, [x0, #AR_LD]
-        str     w1, [x23, #\ol]
-.endm
 
 // MOE_ROUTE: a threadgroup per row
 args_xmroute:
@@ -1979,6 +2006,189 @@ args_xgadd:
         mov     w0, #256
         str     w0, [x22, #LD_TPT]
         AW_LEAVE 1
+
+// ---- exact mode: products of f32 rows; Qwen4's ops ------------------------------
+// xquant(x0 = OPA, x1 ctx, x3 descriptor): a launch of kx_quant over IN's rows
+// into the scratch g_xq (FMT_Q8E rows at IN's row stride), and a barrier
+// before the launch after it (the scratch is the runtime's blind spot). Leaf
+// but for ops_actrec; clobbers x0-x15.
+xquant:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        str     x21, [sp, #32]
+        mov     x19, x0
+        mov     x20, x1
+        mov     x21, x3
+        str     wzr, [x20, #OC_NOBAR]
+        ldr     w0, [x19, #OPA_IN]
+        bl      ops_actrec
+        add     x9, x21, #LD_ARGS
+        ldr     x1, [x0, #AR_OFF]
+        str     x1, [x9, #XQ_X]
+        ldr     w1, [x0, #AR_LD]
+        str     w1, [x9, #XQ_LDX]
+        lsl     w1, w1, #2
+        str     w1, [x9, #XQ_LDY]
+        LDRG    x1, g_xq
+        str     x1, [x9, #XQ_Y]
+        ldr     w1, [x19, #OPA_K]
+        str     w1, [x9, #XQ_K]
+        ldr     w1, [x20, #OC_ROWS]
+        str     w1, [x9, #XQ_B]
+        str     w1, [x21, #LD_GX]
+        mov     w1, #1
+        str     w1, [x21, #LD_GY]
+        mov     w1, #K_XQUANT
+        str     w1, [x21, #LD_KERNEL]
+        str     wzr, [x21, #LD_TGM]
+        mov     w1, #256
+        str     w1, [x21, #LD_TPT]
+        mov     w1, #XQ_SIZE
+        str     w1, [x21, #LD_BYTES]
+        ldr     x21, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #48
+        ret
+
+// MATMUL of f32 rows in exact mode: with A3 (a hint the program gives Qwen4's
+// beta | alpha) the loader's f32 rows (x35_ab); else the rows quantized into
+// the scratch, then args_xmv's product reading it
+args_xmvf:
+        ldr     w9, [x0, #OPA_A3]
+        add     w9, w9, #1
+        cmp     w9, #1
+        b.hi    args_x35ab
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        mov     x19, x0
+        mov     x20, x1
+        mov     x21, x3
+        bl      xquant
+        ldr     w9, [x19, #OPA_WT]              // the product's row: its kernel by type
+        LADR    x2, xrow_q80
+        cmp     w9, #WT_Q4_K
+        b.ne    1f
+        LADR    x2, xrow_q4k
+1:      cmp     w9, #WT_Q6_K
+        b.ne    2f
+        LADR    x2, xrow_q6k
+2:      mov     x0, x19
+        mov     x1, x20
+        add     x3, x21, #LD_SIZE
+        bl      args_xmv
+        add     x22, x0, #1
+        LDRG    x1, g_xq                        // it reads the scratch
+        mov     x9, #1
+3:      mov     x10, #LD_SIZE
+        madd    x10, x9, x10, x21
+        str     x1, [x10, #(LD_ARGS + XM_X)]
+        add     x9, x9, #1
+        cmp     x9, x22
+        b.lo    3b
+        mov     x0, x22
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #48
+        ret
+
+// MOE_GLU of f32 rows: quantized into the scratch, then args_xmglu reading it
+args_xmgluf:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        mov     x19, x0
+        mov     x20, x1
+        mov     x22, x2
+        mov     x21, x3
+        bl      xquant
+        mov     x0, x19
+        mov     x1, x20
+        mov     x2, x22
+        add     x3, x21, #LD_SIZE
+        bl      args_xmglu
+        add     x22, x0, #1
+        LDRG    x1, g_xq
+        mov     x9, #1
+3:      mov     x10, #LD_SIZE
+        madd    x10, x9, x10, x21
+        str     x1, [x10, #(LD_ARGS + XME_X)]
+        add     x9, x9, #1
+        cmp     x9, x22
+        b.lo    3b
+        mov     x0, x22
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #48
+        ret
+
+// XWRAP: the fast writer \w, then its launches' kernels mapped to exact mode's
+// (xremap); n launches in x0
+.macro XWRAP name, w
+\name:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x3, x1, [sp, #16]
+        bl      \w
+        ldr     x1, [sp, #16]
+        bl      xremap
+        ldp     x29, x30, [sp], #32
+        ret
+.endm
+        XWRAP   args_xhcpre, args_hcpre
+        XWRAP   args_xhcact, args_hcact
+        XWRAP   args_xhcmix, args_hcmix
+        XWRAP   args_xhcadd, args_hcadd
+        XWRAP   args_xplerows, args_plerows
+        XWRAP   args_xplemix, args_plemix
+
+// QSA_INDEX in exact mode: f32 key stores (the program's), the host's RoPE tables
+args_xqsa:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x3, x1, [sp, #16]
+        bl      args_qsa
+        ldr     x1, [sp, #16]
+        bl      xremap
+        ldr     x1, [sp, #16]
+        LDRG    x2, prog_xcs
+        LADR    x3, g_m
+        ldr     x3, [x3, #M_CTX]
+        mov     x9, #0
+1:      mov     x10, #LD_SIZE
+        madd    x10, x9, x10, x1
+        str     x2, [x10, #(LD_ARGS + QA_CS)]
+        str     w3, [x10, #(LD_ARGS + QA_TCTX)]
+        mov     w11, #QA_XSIZE
+        str     w11, [x10, #LD_BYTES]
+        add     x9, x9, #1
+        cmp     x9, x0
+        b.lo    1b
+        ldp     x29, x30, [sp], #32
+        ret
+
+// xremap(x0 = launches, x1 = their descriptors) -> x0: each kernel of the
+// table replaced by its exact form. Leaf; clobbers x9-x14.
+xremap:
+        mov     x9, #0
+1:      cmp     x9, x0
+        b.hs    9f
+        mov     x10, #LD_SIZE
+        madd    x10, x9, x10, x1
+        ldr     w11, [x10, #LD_KERNEL]
+        LADR    x12, xremap_tab
+2:      ldp     w13, w14, [x12], #8
+        cmn     w13, #1
+        b.eq    3f
+        cmp     w13, w11
+        b.ne    2b
+        str     w14, [x10, #LD_KERNEL]
+3:      add     x9, x9, #1
+        b       1b
+9:      ret
 
 // ---- Qwen4: hyper-connections, the PLE table ---------------------------------------
 // hc_io(x0 = HcArgs, slot of the input, slot of the output): x / ldx, y / ldy;
@@ -2396,6 +2606,21 @@ args_qsa:
         .zerofill __DATA,__bss,g_plevoc,8,3
         .zerofill __DATA,__bss,g_abin,8,3       // args_xmv: Qwen3.5's alpha's IN + 1 (its beta follows)
 
+        .section __DATA,__const
+        .p2align 3
+// args_xmvf's product rows (only PE_KERNEL is read)
+xrow_q4k: .long OP_MATMUL, WT_Q4_K, FMT_Q8E, FMT_F32, PM_EXACT, PC_ANY, K_XMV_Q4K, 0
+        .quad   args_xmv, 0
+xrow_q6k: .long OP_MATMUL, WT_Q6_K, FMT_Q8E, FMT_F32, PM_EXACT, PC_ANY, K_XMV_Q6K, 0
+        .quad   args_xmv, 0
+xrow_q80: .long OP_MATMUL, WT_Q8_0, FMT_Q8E, FMT_F32, PM_EXACT, PC_ANY, K_XMV_Q80, 0
+        .quad   args_xmv, 0
+// xremap: fast kernel -> exact kernel (Qwen4's ops); -1 ends
+xremap_tab:
+        .long   K_HC_PRE, K_XH_PRE, K_HC_ACT, K_XH_ACT, K_HC_MIX, K_XH_MIX, K_HC_ADD, K_XH_ADD
+        .long   K_PLE_ROWS, K_XP_ROWS, K_PLE_GATE, K_XP_GATE, K_PLE_CONV, K_XP_CONV
+        .long   K_QSA_PREP, K_XQ_PREP, K_QSA_SCORE, K_XQ_SCORE, -1, -1
+
         .section __TEXT,__cstring
 k_plemul: .asciz "ple.layer_multipliers"
 k_pleoff: .asciz "ple.head_offsets"
@@ -2408,6 +2633,7 @@ s_moe:    .asciz "mixture of experts: more than 512 experts or a row wider than 
 s_moex:   .asciz "mixture of experts, grouped: more than 4096 entries or 512 experts, or a deferred-norm input"
 s_moet:   .asciz "mixture of experts, grouped: expert weights not Q4_K, Q5_K, Q6_K or Q8_0"
 s_x35hd:  .asciz "Qwen3.5: needs head dim 256 (rotary dims a multiple of 64) for attention, 128 for the DeltaNet heads"
+s_xab:    .asciz "exact mode: Qwen3.5's alpha / beta must be Q8_0 or Q4_K"
 s_xemb:   .asciz "exact mode: the embedding must be Q8_0, Q6_K, Q5_K or Q4_K"
 s_xatt:   .asciz "exact mode: attention shape not supported (head dim 128, q/k norms)"
 s_xglu:   .asciz "exact mode: feed-forward width above 16384"

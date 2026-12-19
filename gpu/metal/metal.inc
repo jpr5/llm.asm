@@ -108,7 +108,17 @@
 .equ K_XMDOWN,   101
 .equ K_XMCOMB,   102
 .equ K_XGADD,    103
-.equ NKERNELS,   104
+.equ K_XQUANT,   104    // exact: f32 rows -> FMT_Q8E (a MATMUL's input)
+.equ K_XH_PRE,   105    // Qwen4 exact: hc_pre, hc_act, hc_mix, hc_add, ple rows / gate / conv, qsa prep / score
+.equ K_XH_ACT,   106
+.equ K_XH_MIX,   107
+.equ K_XH_ADD,   108
+.equ K_XP_ROWS,  109
+.equ K_XP_GATE,  110
+.equ K_XP_CONV,  111
+.equ K_XQ_PREP,  112
+.equ K_XQ_SCORE, 113
+.equ NKERNELS,   114
 
 // ---- model record g_m (gguf.s fills the general fields; main.s M_CTX) ------
 .equ M_DIM,      0       // <arch>.embedding_length (shown; the program reads its own)
@@ -466,7 +476,15 @@
 .equ X35B_LDW, 48
 .equ X35B_LDY, 52
 .equ X35B_EPS, 56
+.equ X35B_WT, 60
 .equ X35B_SIZE, 64
+.equ XQ_X, 0            // kx_quant
+.equ XQ_Y, 8
+.equ XQ_K, 16
+.equ XQ_B, 20
+.equ XQ_LDX, 24
+.equ XQ_LDY, 28
+.equ XQ_SIZE, 32
 .equ XMR_X, 0           // xm_route
 .equ XMR_G, 8
 .equ XMR_WR, 16
@@ -662,6 +680,9 @@
 .equ QA_THETA, 116
 .equ QA_NBLK, 120
 .equ QA_SIZE, 128
+.equ QA_CS, 128         // exact mode (xq_*): the RoPE tables, their positions
+.equ QA_TCTX, 136
+.equ QA_XSIZE, 144
 .equ GA_X, 0
 .equ GA_Y, 8
 .equ GA_W, 16

@@ -937,3 +937,103 @@ p_mg6_grp256:
     cmp dword [rdi+MOA_NEXP],256
     sete al
 .r: ret
+
+; p_glu_kq_apart: a chunk of 16 or more, gate and up both Q4_K, as many rows
+; (ff % 256 == 0: the quantizing SwiGLU), not adjacent in the file (Fable's
+; shared expert): each takes the IMMA GEMM on its own
+p_glu_kq_apart:
+    call p_glu_apart
+    test eax,eax
+    jz .r
+    xor eax,eax
+    test dword [rdi+OPA_M],255
+    jnz .r
+    mov edx,[rdi+OPA_WT]
+    mov ecx,[rdi+OPA_M]
+    jmp p_kq_shape
+.r: ret
+
+; q_glu_kq2: q_glu_kq with gate and up apart: two IMMA GEMMs into the
+; scratch's halves (M = ff each, LDY = 2 ff: gate | up per row, as the one
+; GEMM over adjacent matrices writes them), then the quantizing SwiGLU
+q_glu_kq2:
+    push rbx
+    push r12
+    push r13
+    mov rbx,rsi
+    mov r12,rdx
+    mov r13,rcx
+    ; gate: the row's first launch
+    push rdi
+    lea rdi,[rel q4_glu_opa]
+    mov ecx,OPA_SIZE
+    rep movsb
+    pop rdi
+    lea rsi,[rel q4_glu_opa]
+    mov eax,[rbx+OPA_M]
+    mov [rsi+OPA_M],eax
+    add eax,eax
+    mov [rsi+OPA_LDY],eax
+    mov rax,[rbx+OPA_A3_VA]
+    mov [rsi+OPA_OUT_VA],rax
+    mov dword [rsi+OPA_ADD],0
+    mov dword [rsi+OPA_M1],0
+    mov rdx,r12
+    mov rcx,r13
+    call q35_kq
+    ; up: a further launch of the same kernel, W1 into the scratch + ff
+    lea rsi,[rel q35_k_gemm_kq4g_imma_64x128]
+    mov edx,128
+    mov ecx,0x7C00
+    mov r8d,256
+    mov r9d,17
+    mov r10d,8192
+    call q_new
+    test rax,rax
+    jz .r
+    lea rsi,[rel q4_glu_opa]
+    mov rcx,[rbx+OPA_W1]
+    mov [rsi+OPA_W],rcx
+    mov ecx,[rbx+OPA_M]
+    shl rcx,2
+    add rcx,[rbx+OPA_A3_VA]
+    mov [rsi+OPA_OUT_VA],rcx
+    lea rdi,[rax+256]
+    mov rcx,rax
+    mov rdx,r12
+    call q35_kq
+    ; k_swiglu_quant_q8_xs_batch, as q_glu_kq
+    lea rsi,[rel q35_k_swiglu_quant_q8_xs_batch]
+    mov edx,48
+    mov ecx,0x400
+    mov r8d,256
+    mov r9d,9
+    mov r10d,4096
+    call q_new
+    test rax,rax
+    jz .r
+    lea rdi,[rax+256]
+    A64 0x00, [r12+IMMA_Q]
+    A64 0x08, [r12+IMMA_SC]
+    A64 0x10, [rbx+OPA_A3_VA]
+    mov rcx,[r12+OC_STATE]
+    sub rcx,8
+    mov [rdi+QA(0x18)],rcx
+    mov ecx,[rbx+OPA_M]
+    mov [rdi+QA(0x20)],ecx
+    mov rcx,[r12+KQ_SS]
+    mov [rdi+QA(0x28)],rcx
+    mov ecx,[rbx+OPA_ROWS]
+    add ecx,127
+    and ecx,-128
+    mov [rax+12*4],ecx
+    mov dword [rax+13*4],1
+    mov dword [rax+14*4],1
+.r: pop r13
+    pop r12
+    pop rbx
+    ret
+
+section .bss
+q4_glu_opa:     resb OPA_SIZE
+section .text

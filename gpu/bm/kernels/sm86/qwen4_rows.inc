@@ -44,6 +44,8 @@ ROW OP_GATED_NORM, WT_F32, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_gnsig, 0, k
 ROW OP_MOE_GLU, WT_Q4_K, LG, MANY, F4, FMT_F32, FMT_F32, PC_ANY, p_mg6_grp256, 0, k_q4_bucket_slots, 40, 0x400, 128, 1, q_mg6_grp, 0, 9, 4096
 ; the shared expert's gate | up when the file keeps them apart (Fable's
 ; Q4_K: Qwen3.5's fused GEMV wants them adjacent): two GEMVs and the f32
-; SwiGLU, as Qwen3.5's other chunks (q_glu_small), for one token too
+; SwiGLU, as Qwen3.5's other chunks (q_glu_small), for one token too; a
+; chunk of 16 or more: two IMMA GEMMs and the quantizing SwiGLU (q_glu_kq2)
+ROW OP_FFN_GLU, WT_Q4_K, LG, MANY, F4, FMT_Q8XS, FMT_Q8XS, PC_ANY, p_glu_kq_apart, 0, q35_k_gemm_kq4g_imma_64x128, 128, 0x7C00, 256, 1, q_glu_kq2, 0, 17, 8192
 ROW OP_FFN_GLU, WT_Q4_K, LG, ONE, F4, FMT_F32, FMT_F32, PC_ANY, p_glu_apart, 0, q35_k_gemv_q4k_1w, 48, 0x400, 128, 1, q_glu_small, 0, 9, 4096
 ROW OP_DELTA, WT_F32, LG, MANY, F4, FMT_F32, FMT_F32, PC_ANY, p_delta_q4, 0, k_q4_delta_gates, 32, 0x400, 128, 2, q4_delta, 0, 9, 4096

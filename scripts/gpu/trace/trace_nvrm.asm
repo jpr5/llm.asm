@@ -304,6 +304,20 @@ walk:
     mov edx,768
     call twrite
     ; release
+%ifdef QMD_V02
+    ; QMD v02_02 (Volta): RELEASE0 enable DW4 bit 10, address DW23 / DW24,
+    ; one 32-bit word of payload DW25; the chain's link DW4 bit 13
+    mov eax,[rbx+4*4]
+    test eax,1 << 10
+    jz .norel
+    mov ecx,[rbx+23*4]
+    mov eax,[rbx+24*4]
+    and eax,0xff
+    shl rax,32
+    or rax,rcx
+    mov ecx,[rbx+25*4]
+    mov [rax],ecx
+%else
     mov eax,[rbx+25*4]
     test eax,1 << 23
     jz .norel
@@ -313,12 +327,18 @@ walk:
     or rax,rcx
     mov rcx,[rbx+26*4]
     mov [rax],rcx
+%endif
 .norel:
     inc r12d
     cmp r12d,100000
     jae .r
+%ifdef QMD_V02
+    mov eax,[rbx+4*4]
+    test eax,1 << 13
+%else
     mov eax,[rbx+16*4]
     test eax,1
+%endif
     jz .r
     mov eax,[rbx+15*4]
     shl rax,8

@@ -34,6 +34,23 @@ MACRO_FILES = [os.path.join(DENSE, "sass_sm86.inc"), os.path.join(DENSE, "q4k", 
                os.path.join(ROOT, "gpu", "bm", "kernels", "sm86", "exact_ext.inc")]
 INC_DIRS = [DENSE + "/", os.path.join(DENSE, "q4k") + "/", os.path.join(ROOT, "gpu", "bm", "kernels", "sm86") + "/",
             os.path.join(ROOT, "gpu", "bm", "runtime", "ops") + "/"]
+# XEMU_ARCH=sm70: Volta (GV100) code, decoded through the Volta macros
+# (kernels/sm70/dense sass_sm70.inc, the kernel files' own one-instruction
+# macros, the sm70 pack's exact ones): the same functional model and audit,
+# with the Volta-only forms below (HMMA.884, F2F.F16.F32, SEL with an
+# immediate); the load / store forms are the generic ones by size.
+ARCH = os.environ.get("XEMU_ARCH", "sm86")
+if ARCH == "sm70":
+    V70 = os.path.join(ROOT, "00-engine", "kernels", "sm70", "dense")
+    MACRO_FILES = [os.path.join(V70, f) for f in (
+        "sass_sm70.inc", "kernels_sm70.asm", "kernels_prefill_sm70.asm", "q4k/kernels_q4k_sm70.asm",
+        "q4k/kernels_q4k_dp4a_sm70.asm", "q4k/kernels_gqa_hmma_sm70.asm", "q4k/kernels_q4k_prefill_sm70.asm")] + [
+        os.path.join(DENSE, "matvec_128.inc")]
+    X70 = os.path.join(ROOT, "gpu", "bm", "kernels", "sm70", "exact_ext.inc")
+    if os.path.exists(X70):
+        MACRO_FILES.append(X70)
+    INC_DIRS = [V70 + "/", DENSE + "/", os.path.join(ROOT, "gpu", "bm", "kernels", "sm70") + "/",
+                os.path.join(ROOT, "gpu", "bm", "runtime", "ops") + "/"]
 
 PARAM_BASE = 0x160
 WARP = 32
@@ -979,6 +996,63 @@ class Cta:
             gq, t = lane >> 2, lane & 3
             for i, (r, cc) in enumerate([(gq, 2 * t), (gq, 2 * t + 1), (gq + 8, 2 * t), (gq + 8, 2 * t + 1)]):
                 w.r[d + i, lane] = u32(np.array([D[r, cc]], np.float32))[0]
+
+    # Volta HMMA.884.F32.F32.STEPs (mma.m8n8k4, f32 accumulators): each
+    # quad pair (lanes 4q..4q+3 and 16+4q..16+4q+3; logical thread t, lane
+    # 4q + t % 4 + 16 (t / 4)) computes its own 8 x 8 x 4 product from its
+    # own lanes' fragments. A row-major: thread t holds A[t][0..3] (Ra.lo,
+    # Ra.hi, Ra+1.lo, Ra+1.hi). B: RC (B column-major) thread t holds
+    # B[0..3][t]; RR (B row-major) B[t % 4][4 (t / 4) + 0..3]. Thread t's
+    # eight accumulators v (bits v0..v2) are C[m][n], m = t0 + 2 v1 + 4 t2,
+    # n = v0 + 2 t1 + 4 v2 (t0..t2 the bits of t): CUTLASS's SM70_8x4_Row /
+    # SM70_8x4_Col / SM70_8x8_32b. STEP s computes accumulators 2s and 2s+1
+    # into Rd, Rd+1 from Rc, Rc+1 (the instruction's registers are already
+    # that pair's): the products are exact, the sum rounded once to f32.
+    def _hmma884(self, w, a, g, brow):
+        if not g[w.live].all():
+            raise RuntimeError("HMMA needs the full warp")
+        s, d, ra, rb, rc = a[1], a[2], a[3], a[4], a[5]
+        for q in range(4):
+            lanes = [4 * q + t % 4 + 16 * (t // 4) for t in range(8)]
+            A = np.zeros((8, 4))
+            B = np.zeros((4, 8))
+            for t, lane in enumerate(lanes):
+                v = [*self._f16pair(w.r[ra, lane]), *self._f16pair(w.r[ra + 1, lane])]
+                A[t, :] = v
+                bv = [*self._f16pair(w.r[rb, lane]), *self._f16pair(w.r[rb + 1, lane])]
+                if brow:
+                    B[t % 4, 4 * (t // 4):4 * (t // 4) + 4] = bv
+                else:
+                    B[:, t] = bv
+            P = A @ B
+            out = []
+            for t, lane in enumerate(lanes):
+                t0, t1, t2 = t & 1, (t >> 1) & 1, t >> 2
+                res = []
+                for j in range(2):
+                    v = 2 * s + j
+                    m = t0 + 2 * ((v >> 1) & 1) + 4 * t2
+                    n = (v & 1) + 2 * t1 + 4 * (v >> 2)
+                    c = 0.0 if _rz(rc) else float(f32(np.array([w.r[rc + j, lane]], U32))[0])
+                    res.append(np.float32(P[m, n] + c))
+                out.append((lane, res))
+            for lane, res in out:
+                for j in range(2):
+                    w.r[d + j, lane] = u32(np.array([res[j]], np.float32))[0]
+
+    def xS_HMMA_884_F32_RC(self, w, a, g):
+        self._hmma884(w, a, g, False)
+
+    def xS_HMMA_884_F32_RR(self, w, a, g):
+        self._hmma884(w, a, g, True)
+
+    def xS_F2F_F16_F32(self, w, a, g):
+        h = self.F(w, a[2]).astype(np.float16).view(np.uint16).astype(U32)
+        self.setr(w, a[1], h, g)
+
+    def xS_SEL_I(self, w, a, g):
+        imm = np.full(WARP, a[3] & MASK32, U32)
+        self.setr(w, a[1], np.where(self._p(w, a[4]), self.R(w, a[2]), imm), g)
 
     def xS_HMMA_1684_TF32(self, w, a, g):
         if not g[w.live].all():

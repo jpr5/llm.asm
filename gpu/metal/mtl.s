@@ -134,7 +134,15 @@ mtl_init:
         cmp     x21, #NKERNELS
         b.lo    5b
 
-        ldp     x19, x20, [sp, #16]
+        LADR    x0, s_prof                      // TIE_PROF: every launch its own
+        bl      _getenv                         // command buffer, timed (mtl_prof_report)
+        cbz     x0, 9f
+        ldrb    w1, [x0]
+        cmp     w1, #'0'
+        cset    x1, ne
+        adrp    x2, g_prof@PAGE
+        str     x1, [x2, g_prof@PAGEOFF]
+9:      ldp     x19, x20, [sp, #16]
         ldp     x21, x22, [sp, #32]
         ldp     x23, x24, [sp, #48]
         ldp     x29, x30, [sp], #80
@@ -216,6 +224,10 @@ mtl_begin:
         str     x21, [sp, #32]
         mov     x19, x0
         mov     x20, x1
+        adrp    x1, g_wbuf@PAGE
+        str     x19, [x1, g_wbuf@PAGEOFF]
+        adrp    x1, g_abuf@PAGE
+        str     x20, [x1, g_abuf@PAGEOFF]
         bl      _objc_autoreleasePoolPush
         adrp    x1, g_pool@PAGE
         str     x0, [x1, g_pool@PAGEOFF]
@@ -347,12 +359,14 @@ mtl_gputime:
 // ----------------------------------------------------------------------------
         .globl mtl_dispatch
 mtl_dispatch:
-        stp     x29, x30, [sp, #-112]!
+        stp     x29, x30, [sp, #-128]!
         mov     x29, sp
         LDRG    x9, g_ndisp
         add     x9, x9, #1
         adrp    x10, g_ndisp@PAGE
         str     x9, [x10, g_ndisp@PAGEOFF]
+        str     x25, [sp, #112]
+        mov     w25, w0
         stp     x19, x20, [sp, #16]
         stp     x21, x22, [sp, #32]
         stp     x23, x24, [sp, #48]
@@ -398,17 +412,178 @@ mtl_dispatch:
         add     x2, sp, #64
         add     x3, sp, #88
         bl      _objc_msgSend
-        ldp     x19, x20, [sp, #16]
+        LDRG    x9, g_prof
+        cbz     x9, 3f
+        mov     w0, w25
+        mov     w1, w19
+        bl      prof_split
+3:      ldp     x19, x20, [sp, #16]
         ldp     x21, x22, [sp, #32]
         ldp     x23, x24, [sp, #48]
-        ldp     x29, x30, [sp], #112
+        ldr     x25, [sp, #112]
+        ldp     x29, x30, [sp], #128
+        ret
+
+// ----------------------------------------------------------------------------
+// TIE_PROF: prof_split(w0 = kernel, w1 = groups x) ends the launch's command
+// buffer, runs it alone, adds its GPU time to the (kernel, groups x) entry,
+// and opens the next command buffer and encoder (buffers bound again). Each
+// launch so runs by itself, ramp and drain included; the token's own time
+// is the bench's. mtl_prof_report prints the table and clears it.
+// ----------------------------------------------------------------------------
+.equ PROF_MAX, 128
+prof_split:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        str     x21, [sp, #32]
+        mov     w19, w0
+        mov     w20, w1
+        LDRG    x0, g_enc
+        SEL     x1, S_endEncoding
+        bl      _objc_msgSend
+        LDRG    x21, g_cb
+        mov     x0, x21
+        SEL     x1, S_commit
+        bl      _objc_msgSend
+        mov     x0, x21
+        SEL     x1, S_wait
+        bl      _objc_msgSend
+        mov     x0, x21
+        bl      mtl_gputime
+        movz    x0, #0xca00                     // 1e9
+        movk    x0, #0x3b9a, lsl #16
+        ucvtf   d1, x0
+        fmul    d0, d0, d1
+        fcvtzu  x21, d0
+        LADR    x0, g_ptab
+        LDRG    x1, g_pn
+        mov     x2, #0
+1:      cmp     x2, x1
+        b.hs    2f
+        add     x3, x0, x2, lsl #5
+        ldp     w4, w5, [x3]
+        cmp     w4, w19
+        ccmp    w5, w20, #0, eq
+        b.eq    3f
+        add     x2, x2, #1
+        b       1b
+2:      cmp     x1, #PROF_MAX
+        b.hs    4f
+        add     x3, x0, x1, lsl #5
+        stp     w19, w20, [x3]
+        stp     xzr, xzr, [x3, #8]
+        add     x1, x1, #1
+        adrp    x4, g_pn@PAGE
+        str     x1, [x4, g_pn@PAGEOFF]
+3:      ldp     x4, x5, [x3, #8]
+        add     x4, x4, #1
+        add     x5, x5, x21
+        stp     x4, x5, [x3, #8]
+4:      LDRG    x0, g_queue
+        SEL     x1, S_commandBuffer
+        bl      _objc_msgSend
+        adrp    x1, g_cb@PAGE
+        str     x0, [x1, g_cb@PAGEOFF]
+        mov     x2, #1
+        SEL     x1, S_computeEncoder
+        bl      _objc_msgSend
+        mov     x21, x0
+        adrp    x1, g_enc@PAGE
+        str     x0, [x1, g_enc@PAGEOFF]
+        adrp    x1, g_lastpso@PAGE
+        str     xzr, [x1, g_lastpso@PAGEOFF]
+        mov     x0, x21
+        SEL     x1, S_setBuffer
+        LDRG    x2, g_wbuf
+        mov     x3, #0
+        mov     x4, #0
+        bl      _objc_msgSend
+        mov     x0, x21
+        SEL     x1, S_setBuffer
+        LDRG    x2, g_abuf
+        mov     x3, #0
+        mov     x4, #1
+        bl      _objc_msgSend
+        ldp     x19, x20, [sp, #16]
+        ldr     x21, [sp, #32]
+        ldp     x29, x30, [sp], #48
+        ret
+
+// mtl_prof_report(): "kernel gx G n N us T per P" lines to stderr (TIE_PROF)
+        .globl mtl_prof_report
+mtl_prof_report:
+        LDRG    x0, g_prof
+        cbnz    x0, 1f
+        ret
+1:      stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        mov     x19, #0
+2:      LDRG    x0, g_pn
+        cmp     x19, x0
+        b.hs    9f
+        LADR    x20, g_ptab
+        add     x20, x20, x19, lsl #5
+        ldr     w21, [x20]                      // kernel: its name
+        LADR    x22, kernel_names
+3:      cbz     w21, 5f
+4:      ldrb    w0, [x22], #1
+        cbnz    w0, 4b
+        sub     w21, w21, #1
+        b       3b
+5:      LADR    x0, s_pk
+        bl      ob_str
+        mov     x0, x22
+        bl      ob_str
+        LADR    x0, s_pgx
+        bl      ob_str
+        ldr     w0, [x20, #4]
+        bl      ob_u64
+        LADR    x0, s_pn
+        bl      ob_str
+        ldr     x0, [x20, #8]
+        bl      ob_u64
+        LADR    x0, s_pus
+        bl      ob_str
+        ldr     x0, [x20, #16]
+        ucvtf   d0, x0
+        mov     x0, #1000
+        ucvtf   d1, x0
+        fdiv    d0, d0, d1
+        bl      ob_f2
+        LADR    x0, s_pper
+        bl      ob_str
+        ldr     x0, [x20, #16]
+        ucvtf   d0, x0
+        ldr     x0, [x20, #8]
+        mov     x1, #1000
+        mul     x0, x0, x1
+        ucvtf   d1, x0
+        fdiv    d0, d0, d1
+        bl      ob_f2
+        mov     w0, #10
+        bl      ob_ch
+        mov     w0, #2
+        bl      ob_flush
+        add     x19, x19, #1
+        b       2b
+9:      adrp    x0, g_pn@PAGE
+        str     xzr, [x0, g_pn@PAGEOFF]
+        ldp     x19, x20, [sp, #16]
+        ldp     x21, x22, [sp, #32]
+        ldp     x29, x30, [sp], #48
         ret
 
 // mtl_barrier(): every later dispatch of this encoder sees the earlier ones'
 // buffer writes.
         .globl mtl_barrier
 mtl_barrier:
-        LDRG    x0, g_nbar
+        LDRG    x0, g_prof
+        cbz     x0, 1f
+        ret
+1:      LDRG    x0, g_nbar
         add     x0, x0, #1
         adrp    x1, g_nbar@PAGE
         str     x0, [x1, g_nbar@PAGEOFF]
@@ -483,6 +658,7 @@ kernel_names:
         .asciz  "k_mv_q80_r2"
         .asciz  "k_mv_q80_s_r2"
         .asciz  "k_mv_q80_n_r2"
+        .asciz  "k_argmax1"
 
         .section __TEXT,__cstring
 s_nodev:   .asciz "no Metal device"
@@ -493,6 +669,12 @@ s_nowrap:  .asciz "could not wrap the model file in a Metal buffer"
 s_noarena: .asciz "could not allocate the arena"
 s_cbfail:  .asciz "command buffer failed: "
 s_empty:   .asciz ""
+s_prof:    .asciz "TIE_PROF"
+s_pk:      .asciz "prof "
+s_pgx:     .asciz " gx "
+s_pn:      .asciz " n "
+s_pus:     .asciz " us "
+s_pper:    .asciz " per "
 
         .section __TEXT,__const
         .p2align 4
@@ -508,6 +690,11 @@ metallib_end:
         .zerofill __DATA,__bss,g_enc,8,3
         .zerofill __DATA,__bss,g_pool,8,3
         .zerofill __DATA,__bss,g_lastpso,8,3
+        .zerofill __DATA,__bss,g_wbuf,8,3
+        .zerofill __DATA,__bss,g_abuf,8,3
+        .zerofill __DATA,__bss,g_prof,8,3
+        .zerofill __DATA,__bss,g_pn,8,3
+        .zerofill __DATA,__bss,g_ptab,(PROF_MAX*32),3
         .globl g_gpu_ns, g_nbar, g_ndisp
         .zerofill __DATA,__bss,g_gpu_ns,8,3
         .zerofill __DATA,__bss,g_nbar,8,3

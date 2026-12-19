@@ -632,7 +632,8 @@ run_bench:
         fadd    d9, d9, d0
 20:     add     x24, x24, #1
         b       10b
-30:     cbz     x19, 31f
+30:     bl      mtl_prof_report
+        cbz     x19, 31f
         LADR    x0, s_pp
         bl      ob_str
         mov     x0, x19

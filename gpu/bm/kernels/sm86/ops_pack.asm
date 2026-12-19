@@ -110,6 +110,12 @@ ROW OP_MATMUL, WT_Q4_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_ANY, 0, 0, k_m
 ; four warps a row, reads the first two planes of the same rows
 extern k_matvec_q4_k_q8_1_4w
 ROW OP_MATMUL, WT_Q4_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_ANY, 0, 0, k_matvec_q4_k_q8_1_4w, 48, 0x400, 128, 1, a_mv_kq, 0, 0, 0
+; nor the qwen35 engine's GEMVs on the Q8_1 vector (q35_k_mv_q4kg, q35_k_mv_q5kg):
+; one token takes the f32 ones the chunk rows use
+extern q35_k_gemv_q4k_1w, q35_k_gemv_q5k_1w
+ROW OP_MATMUL, WT_Q4_K, LAY_GGUF, ONE, FAM_QWEN35, FMT_F32, FMT_F32, PC_ANY, p_ldy_m, 0, q35_k_gemv_q4k_1w, 48, 0x400, 128, 1, q_gemv_q4k, 0, 9, 4096
+ROW OP_MATMUL, WT_Q5_K, LP, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_k256, 0, q35_k_gemv_q5k_1w, 64, 0x400, 128, 1, q_gemv_q5k, 0, 9, 4096
+ROW OP_FFN_GLU, WT_Q4_K, LAY_GGUF, ONE, FAM_QWEN35, FMT_F32, FMT_F32, PC_ANY, 0, 0, q35_k_gemv_q4k_1w, 48, 0x400, 128, 1, q_glu_small, 0, 9, 4096
 %endif
 ROW OP_MATMUL, WT_Q6_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_KSB_EVEN, 0, 0, k_mv_q6k_w4, 72, 0x400, 128, 1, a_mv_kq, 0, 0, 0
 ROW OP_MATMUL, WT_Q6_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_ANY, 0, 0, k_matvec_q6_k_q8_1_4w, 48, 0x400, 128, 1, a_mv_kq, 0, 0, 0

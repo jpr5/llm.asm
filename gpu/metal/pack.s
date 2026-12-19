@@ -861,21 +861,21 @@ args_xattn:
         str     w0, [x23, #XA_SP]
         ldp     w0, w1, [x19, #ATA_NH]
         stp     w0, w1, [x23, #XA_NH]
-        udiv    w2, w0, w1                      // query heads a kv head; a threadgroup
-        mov     w3, #4                          // takes up to four of them, 128 threads each
-        cmp     w2, w3
-        csel    w2, w2, w3, ls
+        udiv    w2, w0, w1                      // G: query heads a kv head; a threadgroup
+        mov     w3, #K_XATTN                    // takes GQ of them, 128 threads each: 4, 2
+        mov     w5, #4                          // or 1, the largest dividing G (Qwen3-14B:
+        tst     w2, #3                          // G = 5)
+        b.eq    1f
+        mov     w3, #K_XATTN2
+        mov     w5, #2
+        tst     w2, #1
+        b.eq    1f
+        mov     w3, #K_XATTN1
+        mov     w5, #1
+1:      str     w3, [x22, #LD_KERNEL]
+        mov     w2, w5
         udiv    w0, w0, w2
         str     w0, [x22, #LD_GX]
-        cmp     w2, #2                          // the kernel for that many
-        mov     w3, #K_XATTN2
-        mov     w4, #K_XATTN1
-        csel    w3, w4, w3, lo
-        b.hs    1f
-        str     w3, [x22, #LD_KERNEL]
-        b       2f
-1:      b.ne    2f
-        str     w3, [x22, #LD_KERNEL]
 2:      lsl     w2, w2, #7
         str     w2, [x22, #LD_TPT]
         mov     x0, x19

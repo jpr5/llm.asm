@@ -512,6 +512,23 @@ Gatekeeper; that is a release step, not done here.
    against fast's 200 (attention 60 against 12 is the largest gap);
    pp512 at load 42: exact 1,300 / 1,030 / 1,055 against fast 2,182 /
    2,601 / 2,646, too loaded to give the ratio.
+   Then (TIE_PROF sums over the chunk): reading V eight positions ahead
+   took attention from 60 to 37 ms (scores about 21, `o` about 14). Query
+   tiles (8 rows of one kv head a threadgroup, V and K read once for them,
+   rows with their own lengths and chunk counts) were written and gave the
+   same bytes, but took 41 ms: `o` fell to about 11.5, the scores (8 rows'
+   q in registers) rose to about 25, so they were not kept. The scores are
+   bound by their own arithmetic (four fma and about four tree steps per
+   pair and lane), not by reads. The sums now: exact 235 ms against fast
+   153 (0.65): Q4_K products 127 + 13 (float-route rows) against 99 + 15,
+   Q6_K rows 40 against 19, attention 37 against 8.6, norms 8.8 against
+   2.7. In the products, making the rows (Q6_K by the integer route: 27 of
+   its 40 ms; Q4_K's nibbles and scales: 25 of 127) is redone for every
+   64-token tile; 32-row x 128-token tiles, to make each row once per 128
+   tokens, ran far slower (`kx_t_q4k` 349 ms) and were not kept.
+   The kv-head grouping now takes the largest of 4, 2, 1 dividing G (G = 5
+   in Qwen3-14B fell on a wrong grouping before); `kx_attn1` was run by
+   forcing it on Qwen3-0.6B Q8_0 (same md5).
 7. **Qwen3-4B decode** was level with llama.cpp, not ahead (Dec 16); the
    Dec 18 GEMV change above is not yet measured quietly. A diagnostic
    build without barriers (wrong results) ran far faster on Dec 16 morning

@@ -425,6 +425,13 @@ encode:
     mov ecx,MAX_IDS
     call [rel ops+LO_ENCODE]
     mov rbx,rax
+    test rbx,rbx                        ; no ids from a non-empty file: the
+    jnz .out                            ; tokenizer reads this model's vocabulary
+    test r13,r13                        ; alone (tok.asm tok_vocab_init: Mistral's
+    jz .out                             ; SentencePiece, Granite, Phi): say so
+    lea rsi,[rel s_noenc]               ; rather than print an empty IDS:
+    jmp die
+.out:
     mov edi,1
     lea rsi,[rel s_ids]
     call write_cstr
@@ -942,6 +949,7 @@ s_load:      db "tieops: loaded in ", 0
 s_ms_nl:     db " ms", 10, 0
 s_gen:       db "GEN_TOKENS:", 0
 s_ids:       db "IDS:", 0
+s_noenc:     db "tieops: encode: no ids: this model's tokenizer is read as its vocabulary alone (SentencePiece, or an architecture the dense tokenizer does not parse); give the prompt as ids", 10, 0
 s_dumpbad:   db "tieops: logits dump failed", 10, 0
 s_profbad:   db "tieops: TIE_PROF: cannot write the profile", 10, 0
 s_plebad:    db "tieops: TIE_PLE: cannot map the file", 10, 0

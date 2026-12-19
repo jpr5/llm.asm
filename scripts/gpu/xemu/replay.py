@@ -186,6 +186,11 @@ def main():
                 if verbose:
                     print("      skip %s" % name, flush=True)
                 continue
+            # the QMD version the GPU takes (xemu reads only the words it needs:
+            # a v03_00 byte in a Volta trace runs here and nowhere else)
+            if xemu.ARCH == "sm70" and (q[18] & 0xff) != 0x22:
+                raise SystemExit("replay: launch %d %s: QMD version %#x, not v02_02's 0x22"
+                                 % (nl + 1, name, q[18] & 0xff))
             grid = (q[12], q[13] & 0xffff, q[14] & 0xffff)
             block = (q[18] >> 16) & 0xffff
             smem = q[17] & 0x3ffff

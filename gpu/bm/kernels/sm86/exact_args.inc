@@ -4,6 +4,12 @@
 ; Qwen3.5 rows (pack_forms_alloc), and the pack hooks' exact-mode answers
 ; ============================================================================
 extern ops_mode, ops_many, t_find
+; the QMD version byte the writers that set a launch's block (DW18) keep:
+; v03_00's here, a pack on another QMD defines its own first (kernels/sm70:
+; v02_02's 0x22)
+%ifndef X_QMD_VERSION
+%define X_QMD_VERSION 0x30
+%endif
 global pack_forms_alloc, pack_derive_alt
 
 ; pack_forms in exact mode: FMT_Q8E only
@@ -162,7 +168,7 @@ a_x_norm_q:
     mov eax,16
     mov [rdi+0x1ac],eax
     shl eax,5+16
-    or eax,0x30
+    or eax,X_QMD_VERSION
     mov [rcx+18*4],eax                  ; block = 32 W
     ret
 
@@ -289,7 +295,7 @@ a_x_attn:
     pop rdx
     mov [rdi+0x198],eax                 ; group: a warp per query head
     shl eax,5+16
-    or eax,0x30
+    or eax,X_QMD_VERSION
     mov [rcx+18*4],eax                  ; block = 32 group
     mov eax,[rsi+ATA_NKV]
     mov r8d,[rsi+OPA_ROWS]

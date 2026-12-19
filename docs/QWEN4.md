@@ -1,0 +1,90 @@
+# Qwen4 (GGUF `qwen4exp`)
+
+Qwen4-35B-A3B and fine-tunes merged into it, such as [Qwen4-35B-A3B-Fable-5-Coding-Distilled](https://huggingface.co/banyohavlusu23/Qwen4-35B-A3B-Fable-5-Coding-Distilled-GGUF) (Apache-2.0). Text only. On the CPU the family is one module: `aarch64/qwen4.inc` (ARM64 engine); the x86-64 engine does not run it yet. The GPU op layer has its program (`gpu/bm/runtime/ops/families/qwen4.asm`, ops 20-25), which Metal runs in fast mode with dense attention ([METAL.md](METAL.md#qwen4-the-qwen4-program)); no NVIDIA kernels for those ops yet.
+
+## Files
+
+A Qwen4 model is two files:
+
+| File | What | Example |
+|---|---|---|
+| the model | every tensor but the n-gram table; `general.architecture qwen4exp` | `Qwen4-35B-A3B-Fable-5-Coding-Distilled-GGUF-Q4_K_M.gguf`, revision `d08636e8`, 21,997,876,448 B, sha256 `a4190e24de5923275d6521e2587f9408b363cafb4348f3d8f4f2ab4f203cf00d` |
+| the PLE table | `per_layer_token_embd.weight`, [128, 160,003,584], the base model's (a LoRA fine-tune does not change it) | Unsloth's `Qwen4-35B-A3B-GGUF` `UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf`, revision `3260a77d`, IQ4_NL, 11,520,258,240 B, sha256 `419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4` (the same table as every Unsloth quant up to UD-Q4_K_XL; `engram/` there has it as Q8_0, Q5_1 and BF16 too) |
+
+```
+asm-llm -m Qwen4-...-Q4_K_M.gguf --ple Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf -p "..."
+```
+
+`--ple` is llama.cpp's flag for the same thing. The engine maps the table read-only and reads 16 rows of 128 values per token (IQ4_NL, Q8_0, F32, F16 or BF16 rows; the header and every head's rows are checked against the file). Without `--ple` the engine stops with one line saying so.
+
+## The model
+
+`general.architecture qwen4exp`: dim 2048, 40 layers (and one MTP block, `blk.40`, `nextn_predict_layers` 1, which the engine does not run), vocabulary 248,320 (Qwen3.5's tokenizer, `tokenizer.ggml.pre qwen4` = Qwen3.5's expression).
+
+- **Hyper-connections.** The residual is 4 streams of 2048 (`hyper_connection.count` 4). Before each token mixer and each MoE, and before the LM head, a mixer: `xn_s = rmsnorm(res_s, norm_s)`; `[lo | inj] = W_down_inject xn / 4` (8192 -> 256 + 4; the head's has no inject rows); `gate = W_up silu(lo)` (256 -> 8192); `x = mean_s(xn_s sigmoid(gate_s))`; after the block `res_s += 2 sigmoid(inj_s) out`. There are no other norms (no `attn_norm`, `post_attention_norm`, `output_norm`).
+- **Gated DeltaNet** in 30 layers (3 of every 4), Qwen3.6's with two differences: `attn_qkv_gate` ([qkv | z] in one tensor), `ssm_beta_alpha` (32 beta rows, then 32 alpha rows), and the output gate `sigmoid(z)` in place of `silu(z)`.
+- **Gated attention** in every 4th layer, Qwen3.6's (16 heads / 2 KV heads of 256, q and its gate interleaved per head in `attn_q`, q / k norms, RoPE on 64 dims, base 1e7), with a **sparse-attention indexer**: `k_proj` (BF16, 2048 -> 128) per cell; per block of 4 cells (`compress_ratios` 4) a pooled key `rope(rmsnorm(mean of the 4), k_norm)` at the block's first position; once more than `top_k / 4` = 512 blocks are complete (2051 tokens), the query `rope(rmsnorm(q_proj x))` (4 heads of 128) scores each block `sum_h relu(q_h . k)`, and attention reads the 512 best blocks (larger score, then the earlier block) and the incomplete tail, in position order. Below 2051 tokens it reads every cell, as dense attention.
+- **PLE (n-gram embeddings)** at layer 1, before its mixer: per token the window `t, t-1, t-2` (an EOS, `ple.eos_token_id` 248044, or the sequence start ends it: EOS from there on); for n-gram sizes 2 and 3, `m = (t m_0) ^ (t_1 m_1) [^ (t_2 m_2)]` (64-bit products, `ple.layer_multipliers`), 8 heads per size: row `m mod vocab_h + offset_h` of the table (`ple.head_vocab_sizes`, `ple.head_offsets`); the 16 rows are `e` (2048). `key = W_key e` (8192), `value = W_value e` (2048); per stream `s = rmsnorm(key_s) . rmsnorm(res_s) / sqrt(2048)`, `gate_s = sigmoid(sgn(s) sqrt(max(|s|, 1e-6)))`, `g_s = gate_s value`; `c = silu(conv(rmsnorm(g, norm_conv)))`, a depthwise causal convolution over 8192 channels, kernel 4, dilation 3 (positions `p - 9, p - 6, p - 3, p`); `res += g + c`.
+- **Experts**: Qwen3.6's (256 of width 512, 8 per token, softmax router, renormalised; a shared expert of 512 with its sigmoid gate).
+- **Chat**: the file's template with thinking off: `<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\n...<|im_end|>\n<|im_start|>assistant\n<think></think>` (`arch_tpls` 18), end of turn `<|im_end|>`. Thinking on is not offered yet. The engine knows two template texts by their FNV-1a hash: Unsloth's base file's and the fine-tune's (the same turns; the fine-tune keeps the prefilled `<think>` outside its training mask).
+
+The math follows llama.cpp `src/models/qwen4exp.cpp` (commit 3f4c934) and upstream's NumPy reference (`00-engine/kernels/gfx1032/tools/qwen4_ref.py`).
+
+## How the ARM engine runs it
+
+`aarch64/qwen4.inc` holds the family: its own one-token forward pass (`qwen4_forward`), the prompt-chunk steps around the mixers (`q4_tb`, `q4_phase`), the PLE table (`q4_ple_open`, `q4_ple_row`), the indexer (`q4_idx_key`, `q4_idx_sel`, `q4_gather_att`). It reuses Qwen3.6's DeltaNet layer, attention kernels and MoE (`deltanet_layer`, `ga_attend`, `moe_ffn`, `tfb_moe`) and the batched prompt-chunk path (`transformer_forward_batch`, whose norm phases it replaces). What it adds elsewhere, all behind `g_q4_on`:
+
+- `gguf.s`: `qwen4exp` read as `qwen35moe` with its own keys (`g_q4k`, checked by `gg_q4_check`), its tensors into `q4_lt` (`gg_plan_q4`, `gg_plan_q4g`), `attn_qkv_gate` and `ssm_beta_alpha`, no norms, the MTP block left out, the template;
+- `transformer.s`: `transformer_forward` -> `qwen4_forward`; `tfb_prefill` -> `qwen4_prefill`; `Q4_TB` at the four norm phases of `transformer_forward_batch`; phase `PH_Q4`; the DeltaNet output gate `sigmoid(z)` (one token and chunks); one sequence (`tfb_setup` refuses batched decode);
+- `main.s`: `--ple FILE`; `arch.s`: template 18.
+
+Weights: Q8_0 and Q4_K as the file has them; Q6_K (attn_qkv_gate, `hc_ffn_down_inject`, `ffn_down_exps`, the shared expert's down, `attn_v`, `output`) become Q8_0 rows in exact mode as for Qwen3.6; BF16 (the indexer) and the Q4_K embedding (a lookup table: the head is untied) become Q8_0 rows; `ssm_beta_alpha` float32 rows; `ple_conv1d` F16 as float32.
+
+Prompts: chunks through `transformer_forward_batch` up to position 2050 (where every cell is attended), one token at a time after that (the selection).
+
+### Exact mode
+
+The new steps, in the contract's terms (every one the same on ARM and x86 by construction: the existing primitives, or one rounding per step in a fixed order):
+
+- the mixer: `rmsnorm_avx2` per stream; the two matrices through the engine's matmuls (8-bit inputs); `* (1/hc)` (`scale_f32_avx2`, 1/hc a float division); `w_s = 2 * (float)(1 / (1 + exp_f64(-v)))`; `silu_mul_avx2` (times 1.0); `sigmoid_mul_avx2`; the mean as `((x_0 + x_1) + x_2) + x_3` (`vec_add_avx2`) then `* (1/hc)`;
+- the combine: per element `res + (w * out)`, the product rounded, then the sum;
+- PLE: a table row is `(float)d * kvalue` per value (IQ4_NL; `d * q` for Q8_0); `dot_f32_avx2`; `* (1/sqrtf(2048))`; `sqrtf`; the gate as the mixer's sigmoid; `conv4_step_avx2` on the history of `pos mod 3`; `silu_mul_avx2`; `(g + c)`, then `res + that`;
+- the indexer: the pooled key as `((r_0 + r_1) + r_2) + r_3`, `* 0.25`, `rmsnorm_avx2`, `rope_apply_avx2`; scores `dot_f32_avx2` per head, `relu`, summed over the heads in order from 0.0; the top blocks by (score descending, block ascending); attention over the gathered cells is `ga_attend`'s.
+
+Exact mode gives the same bytes at every thread count, prompts in chunks or one token at a time (checked below).
+
+## Checked
+
+Generated files (`aarch64/tests/gen_qwen4_gguf.py`: dim 256, 4 layers + an MTP block, 4 streams, PLE at layer 1 with 8 heads, indexer top_k 16 so a 36-token prompt uses the selection; `synth-q1` all Q8_0, `synth-q2-q4km` the Q4_K_M file's types, the table IQ4_NL or Q8_0), in an arm64 Linux container on an Apple M5 Max:
+
+- against upstream's NumPy reference (float64, the file's values): last-position logits after a 6-token prompt KL 5.1e-6, the same top token, largest difference 0.84% of the logits' spread; after a 36-token prompt (selection on) KL 8.0e-6, same top token; the Q4_K_M-shaped file, 8 tokens, KL 5.0e-6, same top token. What is left is the 8-bit rounding of every matmul input.
+- exact mode: one md5 of the logits and the same 8 generated tokens for the exact build and the run-time build's `--exact`, at 1, 3 and 7 threads, prompt in chunks or one token at a time, on both files.
+
+The real files on a Graviton3 (r7g.4xlarge, 16 threads), against llama.cpp 3f4c934 (CPU, `GGML_NATIVE`) on the same box: see [MODELS.md](MODELS.md#qwen4-35b-a3b-qwen4exp-gguf-arm-engine).
+
+## What the other engines need
+
+For the x86 engine, and for the op layer's exact rows and its other backends (Metal's fast mode has the ops: METAL.md), the same steps; nothing in them needs new kernel kinds beyond these:
+
+| Op | Shapes (Qwen4-35B-A3B) | Where |
+|---|---|---|
+| rmsnorm per stream, 4 streams | 4 x 2048 | every mixer (81 per token) |
+| matvec, Q4_K / Q6_K (Q8_0 rows in exact mode) | down_inject 260 x 8192, up 8192 x 256 (head: 256 x 8192, 8192 x 256) | every mixer |
+| scalar sigmoid (f64 exp), silu, sigmoid-mul, mean of 4 | 256, 8192, 2048 | mixer |
+| combine `res_s += w_s * out` | 4 x 2048 | after every block |
+| table row gather + IQ4_NL dequant | 16 rows of 128 from an 11.5 GB table | PLE, once per token |
+| matvec Q4_K | ple_key 8192 x 2048, ple_value 2048 x 2048 | PLE |
+| dot 2048, sqrt, sigmoid; depthwise conv k4 dilation 3 | 4 streams; 8192 channels, 9-row history | PLE |
+| matvec (BF16 as Q8_0) | indexer k_proj 128 x 2048 per attention layer and token; q_proj 512 x 2048 once past 2051 tokens | indexer |
+| pooled key: mean of 4, rmsnorm 128, RoPE 64 of 128 | per block of 4 cells, 10 layers | indexer |
+| block scores, top-512 selection, attention over a cell list | (pos + 1) / 4 blocks x 4 heads x 128 | indexer, past 2051 tokens |
+| Gated DeltaNet with `sigmoid(z)` | Qwen3.6's | 30 layers |
+| gated attention, MoE | Qwen3.6's | |
+
+State per sequence beyond Qwen3.6's: the PLE conv history (3 phases x 3 rows x 8192 f32 = 288 KiB), the indexer's raw keys (a ring of 4 x 128 f32 per attention layer) and pooled keys (128 f32 per block of 4 cells per attention layer: 1.25 MiB per 1,024 tokens of context), the last 2 tokens.
+
+Memory: the peak is not measured yet. The table stays a read-only mapping of its file (the page cache holds what was read); a GPU keeps it in host memory and gathers 16 rows per token (llama.cpp: `-ot per_layer_token_embd=CPU`).
+
+On the Mac (M5 Max, 128 GB) the model file (22.0 GB) and the table (11.5 GB) are parked on the external drive at `/Volumes/Data/tie/models/qwen4/` (sha256 as above); the table can stay host-side (unified memory: a no-copy buffer of the mapped file), the 16-row gather and IQ4_NL dequant are a few KB per token.
+
+Not yet: the x86-64 engine; NVIDIA kernels for the op layer's Qwen4 ops; exact mode and the indexer's selection on the GPU; thinking on (`--think`) and the template's tool calls; the MTP block (speculative decoding); `--slots` / `--batch` (one sequence); prompts past 2,050 tokens in chunks (they run one token at a time from there); `.asmbin`.

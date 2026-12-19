@@ -163,7 +163,7 @@ Speed (16 threads, a 492-token prompt, then 64 tokens written after it; median o
 
 On x86 the fast modes now read this model's prompts faster than llama.cpp too. Fast mode's Q4_K expert rows in a prompt chunk now run as pool jobs, as exact mode's do: each expert's rows once over all its tokens, the inputs in 8-bit blocks of 256 as llama.cpp's q8_K ([BENCHMARKS.md](BENCHMARKS.md#qwen3-next-80b-a3b-december-2026)); before, they went expert by expert, and `--fast-prompt` read 111.0 tok/s on Sapphire Rapids (0.84x llama.cpp) and 111.9 on AMD Zen 4 (0.72x). The 64 GiB m7a.4xlarge ran TIE (peak 48.9 GiB) but not llama.cpp's benchmark, whose mapped file and repacked weights together need more.
 
-Qwen3.8-Flash-Next (`qwen4_exp`, also on Hugging Face) is not Qwen3-Next's architecture: it adds hyper-connections, n-gram embeddings, a sparse-attention indexer and per-layer embeddings, and a vision tower. Not supported.
+Qwen3.8-Flash-Next (`qwen4_exp`, also on Hugging Face) is not Qwen3-Next's architecture: it adds hyper-connections, n-gram embeddings, a sparse-attention indexer and per-layer embeddings, and a vision tower. Its files are not run; the text model of the Qwen4 family (`qwen4exp`, below) has the same additions.
 
 ## Qwen3-30B-A3B (mixture of experts, GGUF; ARM and x86 engines)
 
@@ -193,6 +193,32 @@ Speed (16 threads; a 496-token prompt read, then 64 tokens written after a one-s
 | Sapphire Rapids r7i.4xlarge | `--exact` | 170.7 / 118.1 (1.45x) | 38.0 / 33.1 (1.15x) |
 
 Not yet: the experts' Q6_K down rows, where a Q4_K_M file has them, become Q8_0 rows at load, as for Qwen3.6 (more bytes read per token than the file's 6.56 bits; Q4_K rows stay Q4_K); `--batch` / `--slots` (refused for a mixture of experts); Qwen3-235B-A22B and the 2507 Instruct / Thinking files (the same architecture; not run).
+
+## Qwen4-35B-A3B (qwen4exp, GGUF; ARM engine)
+
+| Model | Shape | File | Status |
+|---|---|---|---|
+| [Qwen4-35B-A3B-Fable-5-Coding-Distilled](https://huggingface.co/banyohavlusu23/Qwen4-35B-A3B-Fable-5-Coding-Distilled-GGUF) (a fine-tune of Qwen4-35B-A3B, Apache-2.0) | Qwen3.6-35B-A3B's layers (dim 2048, 40 layers, 30 Gated DeltaNet + 10 gated attention, 256 experts / 8 per token and a shared expert) with 4 hyper-connection streams, a sparse-attention indexer in the attention layers, n-gram embeddings (PLE) at layer 1, an MTP block (not run); vocabulary 248,320 | `Qwen4-35B-A3B-Fable-5-Coding-Distilled-GGUF-Q4_K_M.gguf` (rev `d08636e8`, 21,997,876,448 B) and the base model's PLE table from Unsloth's `Qwen4-35B-A3B-GGUF` (`UD-IQ4_XS` shard 2, rev `3260a77d`, 11,520,258,240 B), given with `--ple` | real weights run on Graviton3 (r7g.4xlarge) and Graviton4 (r8g.4xlarge), ARM engine: a 64-token greedy chat answer the same text as llama.cpp's; exact mode the same bytes at 1, 7 and 16 threads (Graviton3) and 16 (Graviton4), prompt in chunks or one token at a time. Test suites: synthetic files (`aarch64/tests/gen_qwen4_gguf.py`, against upstream's NumPy reference) |
+
+What the architecture adds, how the engine runs it, the exact-mode steps and what the other engines need: [QWEN4.md](QWEN4.md). The family is one module, `aarch64/qwen4.inc`.
+
+Verified against llama.cpp `3f4c934` (CPU, `GGML_NATIVE`, `--ple` with the same table) on the same file and instance:
+
+- Token ids: the chat prompt (the file's template, thinking off) gives the same ids as `llama-tokenize` on Graviton3 and Graviton4.
+- Greedy answer, 64 tokens, one chat prompt (a Python function), exact mode: the same text as llama.cpp's.
+- wikitext-2, 4 chunks of 512 (1,020 scored tokens, `scripts/quality/quality.py`), Graviton3: the same top token as llama.cpp at 93.8% of positions, mean KL 0.0360 (fast); 94.1%, KL 0.0363 (exact, 2 chunks, 510 tokens); fast and exact give the same tokens. Perplexity 5.323 against llama.cpp's 5.395 (fast, 4 chunks), 4.728 against 4.749 (exact, 2 chunks). The agreement is lower than Qwen3.6's (97.8%); why is not looked into yet.
+- Exact mode: a 36-token prompt and 16 written tokens give one sha256 of the logits and text (`2bf9759b17e05c65`, first 64 bits) on Graviton3 (1, 7 and 16 threads, and the prompt one token at a time) and Graviton4 (16 threads). Prompts past 2,050 tokens (the indexer's selection) are checked on the synthetic files only.
+
+Speed (16 threads, a 488-token prompt, then 64 tokens written after it; median of 2 rounds, tok/s, TIE / llama.cpp `llama-completion -t 16` on the same prompt; llama-bench and llama-batched-bench do not take `--ple`):
+
+| Machine | Mode | Prompt | Writing |
+|---|---|---:|---:|
+| Graviton3 r7g.4xlarge | `--fast` | 137.3 / 108.2 (1.27x) | 46.5 / 36.5 (1.27x) |
+| Graviton3 r7g.4xlarge | `--exact` | 127.7 / 108.2 (1.18x) | 46.5 / 36.5 (1.27x) |
+| Graviton4 r8g.4xlarge | `--fast` | 164.9 / 118.5 (1.39x) | 57.2 / 43.6 (1.31x) |
+| Graviton4 r8g.4xlarge | `--exact` | 149.6 / 118.5 (1.26x) | 57.2 / 43.6 (1.31x) |
+
+On Graviton3 llama.cpp's second round printed no timings, so its number is one round. Metal runs it in fast mode ([METAL.md](METAL.md#qwen4-the-qwen4-program)). Not yet: the x86-64 engine; NVIDIA; thinking on and tool calls; the MTP block; `--slots` / `--batch`; prompt chunks past 2,050 tokens; `.asmbin`; peak memory not measured.
 
 ## Granite 4.0-H (Mamba-2 hybrid, GGUF)
 

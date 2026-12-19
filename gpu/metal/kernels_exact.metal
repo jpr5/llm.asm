@@ -630,7 +630,14 @@ static inline void ychunk_o(threadgroup float *s, threadgroup const float *ms, d
     for (uint k = 0; k < GQ; k++) o[k] = 0.0f;
     if (tid < HD) {
         device const float *vv = vc + (ulong)t0 * HD + tid;
-        for (uint t = 0; t < n; t++) {
+        uint t = 0;
+        for (; t + 8 <= n; t += 8) {                    // eight V values in flight, then their steps in order
+            float v[8];
+            for (uint u = 0; u < 8; u++) v[u] = vv[(ulong)(t + u) * HD];
+            for (uint u = 0; u < 8; u++)
+                for (uint k = 0; k < GQ; k++) o[k] = fma(s[k * ATT_CHUNK + t + u], v[u], o[k]);
+        }
+        for (; t < n; t++) {
             const float v = vv[(ulong)t * HD];
             for (uint k = 0; k < GQ; k++) o[k] = fma(s[k * ATT_CHUNK + t], v, o[k]);
         }

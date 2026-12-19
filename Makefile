@@ -3515,6 +3515,17 @@ test-gfx11-programs:
 	rm -rf $(BUILD)/gfx11-cases && $(PYTHON) gpu/bm/kernels/gfx11/tests/test_kernels.py --quick --write $(BUILD)/gfx11-cases
 	cd $(BUILD)/gfx11-cases && { $(CURDIR)/build/gpu/g11run/g11run-fake . > g11run.log || true; } && \
 		$(PYTHON) $(CURDIR)/gpu/bm/kernels/gfx11/tests/hw/replay.py g11trace.bin .
+# The op layer's AMD RDNA2 kernel pack (gpu/bm/kernels/gfx10: gfx1030, the
+# Radeon PRO V620) without a GPU. test-gfx10-isa: every instruction form and
+# kernel of the gfx10 image against llvm-mc -mcpu=gfx1030, byte for byte.
+# test-gfx10-kernels: the gfx11 cases of every kernel the gfx10 image has, and
+# the gfx10 pack's own, on the gfx10 image (gfx11's emulator) against the
+# exact reference, byte for byte, both wave orders, perturbed v_rcp / v_sqrt.
+.PHONY: test-gfx10-isa test-gfx10-kernels
+test-gfx10-isa:
+	$(PYTHON) gpu/bm/kernels/gfx10/tests/isa_check.py
+test-gfx10-kernels:
+	$(PYTHON) gpu/bm/kernels/gfx10/tests/test_kernels.py
 # Exact mode's prompt logits on the gfx11 rows against the CPU engine's,
 # without a GPU: tieops linked with emuamd.o, its submits run on the wave32
 # emulator (tests/hw/cosim.py), on synth-g4-mix.gguf, the LM head's first

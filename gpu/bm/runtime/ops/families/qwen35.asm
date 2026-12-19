@@ -34,11 +34,13 @@ u32 convd   = 2 * kd + vd
 u32 qd      = nh * hd
 u32 kvd     = nkv * hd
 u32 nfull   = nlayer / interval
+; the KV cache: FP16, or f32 in exact mode (docs/EXACT.md "Attention")
+u32 kvb     = 2 + 2 * EXACT
 scratch max(max(dim, ff), max(vd, qd))
 
-; 2048 .. 65536 positions of FP16 KV, as many as fit beside the weights and
+; 2048 .. 65536 positions of KV, as many as fit beside the weights and
 ; the engine's 610 MiB of activations, DeltaNet state and planar copies
-context cap=65536 per_pos=nfull*4*kvd reserve=WTS+639631360
+context cap=65536 per_pos=nfull*2*kvb*kvd reserve=WTS+639631360
 
 ; the types the sm86 rows serve (others: the file is not served here); Q8_0
 ; only where the pack derives its planar rows (ssm_alpha / ssm_beta), the FFN's
@@ -86,8 +88,8 @@ act logits vocab
 
 state cs   convd * 12 when (L + 1) % interval != 0 zero
 state ss   vd * 512 when (L + 1) % interval != 0 zero
-state kc   kvd * MAXSEQ * 2 when (L + 1) % interval == 0
-state vc   kvd * MAXSEQ * 2 when (L + 1) % interval == 0
+state kc   kvd * MAXSEQ * kvb when (L + 1) % interval == 0
+state vc   kvd * MAXSEQ * kvb when (L + 1) % interval == 0
 rope  ra   angles theta=theta dims=rot
 
 graph forward

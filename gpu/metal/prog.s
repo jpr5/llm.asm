@@ -914,7 +914,19 @@ record_stacked:
         mov     w0, #0
         cmp     x10, #WT_Q4_K
         b.ne    71f
-        cmp     x26, #3
+        LDRG    x11, g_x35                      // Qwen3.5: a Q4_K gate or up whose partner is
+        cbz     x11, 72f                        // of another type (the loader's rule)
+        cmp     x26, #2
+        b.ne    71f
+        ldr     x11, [x20]
+        ldr     x11, [x11, #TR_TYPE]
+        ldr     x13, [x20, #8]
+        ldr     x13, [x13, #TR_TYPE]
+        cmp     x11, x13
+        mov     w1, #4
+        csel    w0, w1, wzr, ne
+        b       71f
+72:     cmp     x26, #3
         b.lo    71f
         cmp     x23, #2
         b.hs    71f
@@ -951,15 +963,18 @@ record_stacked:
 
 // xcv_flag() -> w0 -1 when a matrix product reads exact mode's prompt rows:
 // exact mode, a prompt's graph, not the head (whose rows are the file's in
-// every graph, as on the CPU); else 0. Leaf.
+// every graph, as on the CPU); a Qwen3.5 file (g_x35): every graph, the head
+// too; else 0. Leaf.
 xcv_flag:
         LDRG    x0, ops_mode
         tbz     x0, #1, 1f
+        LDRG    x0, g_x35                       // Qwen3.5: every graph (its loader widens
+        cbnz    x0, 2f                          // for prompts and generating alike)
         LDRG    x0, g_chunk
         cbz     x0, 1f
         LDRG    x0, g_head
         cbnz    x0, 1f
-        mov     w0, #-1
+2:      mov     w0, #-1
         ret
 1:      mov     w0, #0
         ret
@@ -1050,7 +1065,24 @@ prog_setup:
         stp     x23, x24, [sp, #48]
         stp     x25, x26, [sp, #64]
         stp     x27, x28, [sp, #80]
-        LADR    x1, prog_qwen3                  // built in: by general.architecture
+        LADR    x2, g_m                         // a Qwen3.5 file (qwen35*): g_x35
+        ldr     x3, [x2, #(M_ARCH + 8)]
+        cmp     x3, #6
+        b.lo    77f
+        ldr     x3, [x2, #M_ARCH]
+        ldr     w4, [x3]
+        ldrh    w5, [x3, #4]
+        movz    w6, #0x7771                     // "qwen"
+        movk    w6, #0x6e65, lsl #16
+        cmp     w4, w6
+        b.ne    77f
+        mov     w6, #0x3533                     // "35"
+        cmp     w5, w6
+        b.ne    77f
+        mov     x3, #1
+        adrp    x4, g_x35@PAGE
+        str     x3, [x4, g_x35@PAGEOFF]
+77:     LADR    x1, prog_qwen3                  // built in: by general.architecture
         cbnz    x0, 0f
         LADR    x2, g_m
         ldr     x3, [x2, #(M_ARCH + 8)]
@@ -1663,6 +1695,7 @@ s_empty:    .asciz ""
         .zerofill __DATA,__bss,g_tw,8,3
         .zerofill __DATA,__bss,g_nhmax,8,3
         .zerofill __DATA,__bss,g_nstk,8,3
+        .zerofill __DATA,__bss,g_x35,8,3        // a Qwen3.5 file: exact mode's rows (xcv_flag)
         .zerofill __DATA,__bss,g_logh,8,3
         .zerofill __DATA,__bss,g_stk,24,3
         .zerofill __DATA,__bss,g_ids,8,3

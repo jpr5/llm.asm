@@ -100,7 +100,9 @@
 .equ K_QSA_PREP, 93      // Qwen4's QSA indexer
 .equ K_QSA_SCORE, 94
 .equ K_QSA_SEL,  95
-.equ NKERNELS,   96
+.equ K_X35DNGATE, 96     // Qwen3.5 exact: dec / beta in binary64; alpha / beta dots
+.equ K_X35AB,    97
+.equ NKERNELS,   98
 
 // ---- model record g_m (gguf.s fills the general fields; main.s M_CTX) ------
 .equ M_DIM,      0       // <arch>.embedding_length (shown; the program reads its own)
@@ -392,6 +394,7 @@
 .equ X35D_LDB, 100
 .equ X35D_LDO, 104
 .equ X35D_SP, 108
+.equ X35D_FLAGS, 112
 .equ X35D_SIZE, 120
 .equ X35G_X, 0
 .equ X35G_Z, 8
@@ -426,7 +429,8 @@
 .equ X35R_LDQ, 104
 .equ X35R_EPS, 108
 .equ X35R_THETA, 112
-.equ X35R_SIZE, 128
+.equ X35R_CS, 128
+.equ X35R_SIZE, 136
 .equ X35A_Q, 0
 .equ X35A_G, 8
 .equ X35A_KC, 16
@@ -443,7 +447,20 @@
 .equ X35A_SEL, 72
 .equ X35A_LDSEL, 80
 .equ X35A_KP, 84
-.equ X35A_SIZE, 88
+.equ X35A_FLAGS, 88
+.equ X35A_SIZE, 96
+.equ X35B_X, 0          // x35_ab (exact mode's alpha / beta)
+.equ X35B_W, 8
+.equ X35B_G, 16
+.equ X35B_Y, 24
+.equ X35B_K, 32
+.equ X35B_M, 36
+.equ X35B_B, 40
+.equ X35B_LDX, 44
+.equ X35B_LDW, 48
+.equ X35B_LDY, 52
+.equ X35B_EPS, 56
+.equ X35B_SIZE, 64
 // mixture of experts (kernels.metal MoeIn, MoeRArgs, MoeGArgs, GateArgs)
 .equ MI_X, 0
 .equ MI_NW, 8

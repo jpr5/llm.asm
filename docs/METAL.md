@@ -437,7 +437,8 @@ per call: `kx_t_q4k` 11 to 13 ms before, 2.1 to 3.7 ms after (fast
 
 Not covered: the golden suite (`tests/exact`, a Metal driver for
 `run_exact.py` is not written), `--kv f16` and `--kv q8` (the cache is
-f32), other weight types (refused), Qwen3.5.
+f32), other weight types (refused), Qwen3.5 MoE and Qwen4 (Qwen3.5 dense:
+its section below).
 
 ## Qwen3.5 (the qwen35 program)
 
@@ -467,9 +468,37 @@ the 10-token prompt's logits against the CPU engine (which reads Qwen3.5 as
 Q8_0 rows): rms 0.044 (Q4_K_M), 0.039 (Q8_0), the same top 5; the 16 greedy
 tokens equal the CPU engine's and llama.cpp Metal's text. The Q8_0 file needs
 a program that lists Q8_0 for its tensors (the shared one does not); it was
-run with such a copy, not committed. Exact mode does not run Qwen3.5 yet (no
-row for its Q5_K matrices: the run stops with "no pack row"). Not measured
-against llama.cpp (the machine's load stayed above 4).
+run with such a copy, not committed. Not measured against llama.cpp (the
+machine's load stayed above 4).
+
+### Exact mode (Dec 19)
+
+The CPU engines' bytes for Qwen3.5 dense files. What exact mode adds:
+
+| piece | exact |
+|---|---|
+| weight rows | as the CPU loader keeps them for a Qwen3.5 file (`g_x35`, prog.s), in every graph, the head too: Q4_K rows as they are (a gate or up whose partner is of another type: its Q8_0 rows), Q6_K by the integer route, Q5_K (any file) by the float route in `kx_*_q80` (flags 8), Q8_0 as they are; an embedding of Q4_K or Q5_K by the float route |
+| `ssm_alpha`, `ssm_beta` | `x35_ab`: f32 dots of the f32 rows the loader makes (`fl(float(q) * d)`) with the layer's RMSNorm made again from its input (the norm's record keeps its source, weight and eps); the MATMUL with A3 and the Q8_0 MATMUL after it on the same input |
+| decay and write strength | `x35_dngate` before `x35_delta`: binary64 in integer arithmetic (`gpu/metal/sf64.h`: fma correctly rounded, add and mul through it, a long division; `exp_f64` and `log_f64` of aarch64/math.s step for step), in place over the alpha and beta rows |
+| RoPE | the host's tables (rope 0: `rot` dims), `fma(-x2, s, fl(x1 c))` |
+| gated norm, attention | their output as FMT_Q8E rows (`EROW`, flags) |
+
+The program's KV cache is f32 in exact mode (`kvb`, as qwen3.asm's).
+`sf64.h` was checked on the host against the CPU's double (3 million
+random fma / add / mul / div / rint / conversions, every bit pattern class,
+and 400,000 exp_f64 / log_f64 against a C copy of the arm64 routines): no
+difference.
+
+Checked once (Qwen3.5-2B, unsloth Q4_K_M; its tensors Q4_K, Q5_K, Q6_K,
+Q8_0 alpha / beta): the CPU engine (aarch64 exact build of this tree,
+Linux arm64) and `tie-metal --exact` on the same 10 ids give the same bytes
+for the prompt's logits (md5 `4987eec3...`), the same 8 greedy tokens, and
+the same bytes for the logits of the eighth step (decode on Metal, a
+17-token prompt on the CPU: md5 `6cef1944...`). Not checked: Q8_0 files
+(the shared program does not list Q8_0 for them), a prompt longer than
+one chunk or 512 positions (the attention's chunk merge), Q4_K
+embeddings, the server's exact mode on Qwen3.5. Exact mode's speed was not
+measured.
 
 ## Qwen3.5 MoE (the qwen35moe program)
 

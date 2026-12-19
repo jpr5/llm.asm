@@ -22,9 +22,11 @@
 #include <metal_tensor>
 #include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
 using namespace metal;
+#include "sf64.h"
 
 #define WT_Q8_0 8
 #define WT_Q4_K 12
+#define WT_Q5_K 13
 #define WT_Q6_K 14
 #define HD 128
 #define ATT_CHUNK 512
@@ -33,7 +35,7 @@ struct XmvArgs {                // y[b][M] (+)= W x[b], b < B; x FMT_Q8E rows
     ulong w, x, y;              // W file offset; x, y arena offsets
     uint  M, K, ldw, flags;     // flags: 1 y = fl(y + out); 2 Q6_K rows read as their
     ulong w1, w2;               //   Q8_0 rows (integer route); 4 Q4_K rows read as their
-    uint  b1, b2, B, ldx;       //   Q8_0 rows (float route); ldx: x row bytes
+    uint  b1, b2, B, ldx;       //   Q8_0 rows (float route; 8: Q5_K's); ldx: x row bytes
     uint  ldy, pad0, pad1, pad2;//   ldy: y row floats
 };
 struct XnArgs {                 // RMSNorm rows -> FMT_Q8E rows
@@ -146,9 +148,11 @@ static inline void quant32(float v, ushort lane, device char *q, device float *x
 
 // ---- embedding -------------------------------------------------------------
 // One token's row: Q8_0 x = fl(float(w) * d); Q6_K widened to its Q8_0 row by
-// the integer route first (docs/EXACT.md "Load-time conversions"). A
+// the integer route first, Q4_K and Q5_K by the float route (docs/EXACT.md
+// "Load-time conversions"). A
 // threadgroup of 256: thread t takes the 32-blocks t, t + 256, ...
 static inline void q6k_block_q8(device const uchar *sb, int bq, thread int *q8, thread float &ws);
+static inline void kq_block_q8(device const uchar *wr, int j, uint flags, thread int *q8, thread float &ws);
 
 kernel void kx_embed(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
                      constant XeArgs &a [[buffer(2)]],
@@ -164,7 +168,8 @@ kernel void kx_embed(device const uchar *W [[buffer(0)]], device uchar *A [[buff
         } else {
             int q8[32];
             float ws;
-            q6k_block_q8(row + (b >> 3) * 210, b & 7, q8, ws);
+            if (a.type == WT_Q6_K) q6k_block_q8(row + (b >> 3) * 210, b & 7, q8, ws);
+            else kq_block_q8(row, int(b), a.type == WT_Q5_K ? 8u : 4u, q8, ws);
             for (int i = 0; i < 32; i++) y[32 * b + i] = float(q8[i]) * ws;
         }
     }
@@ -238,6 +243,32 @@ static inline void q4k_block_q8(device const uchar *sb, int j, thread int *q8, t
     ws = h2f(as_type<ushort>(half(amax / 127.0f)));
     const float inv = ws > 0.0f ? 1.0f / ws : 0.0f;
     for (int i = 0; i < 32; i++) q8[i] = int(clamp(rint(w[i] * inv), -127.0f, 127.0f));
+}
+
+// Q5_K { half d, dmin; u8 scales[12]; u8 qh[32]; u8 qs[128] }: sub-block j's
+// float route as Q4_K's, the code's fifth bit bit j of qh[l]
+static inline void q5k_block_q8(device const uchar *sb, int j, thread int *q8, thread float &ws) {
+    int sc, mn;
+    q4k_scmin(sb, j, sc, mn);
+    const float d = h2f(*(device const ushort *)sb), dmin = h2f(*(device const ushort *)(sb + 2));
+    const float ds = d * float(sc), dm = dmin * float(mn);
+    device const uchar *qs = sb + 48 + 32 * (j >> 1), *qh = sb + 16;
+    const int sh = 4 * (j & 1);
+    float w[32], amax = 0.0f;
+    for (int i = 0; i < 32; i++) {
+        const float c = float(((qs[i] >> sh) & 0xF) | (((qh[i] >> j) & 1) << 4));
+        w[i] = ds * c - dm;
+        amax = max(amax, fabs(w[i]));
+    }
+    ws = h2f(as_type<ushort>(half(amax / 127.0f)));
+    const float inv = ws > 0.0f ? 1.0f / ws : 0.0f;
+    for (int i = 0; i < 32; i++) q8[i] = int(clamp(rint(w[i] * inv), -127.0f, 127.0f));
+}
+// 32-block j of a row read as its Q8_0 row by the float route: Q4_K (flags
+// 4) or Q5_K (flags 8)
+static inline void kq_block_q8(device const uchar *wr, int j, uint flags, thread int *q8, thread float &ws) {
+    if (flags & 8) q5k_block_q8(wr + (j >> 3) * 176, j & 7, q8, ws);
+    else           q4k_block_q8(wr + (j >> 3) * 144, j & 7, q8, ws);
 }
 
 // ---- matrix products ---------------------------------------------------------
@@ -385,7 +416,7 @@ kernel void kx_mv_q6k(device const uchar *W [[buffer(0)]], device uchar *A [[buf
 
 // Q8_0 (docs/EXACT.md "Q8_0"): blocks b of 32 with their own scale; chains
 // b mod 4 for b < 4 floor(K / 128), then the tail chain t in order; also a
-// Q4_K matrix read as its Q8_0 rows by the float route (flags 4)
+// Q4_K or Q5_K matrix read as its Q8_0 rows by the float route (flags 4, 8)
 template <int XTB>
 kernel void kx_mv_q80(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
                       constant XmvArgs &a [[buffer(2)]],
@@ -396,14 +427,14 @@ kernel void kx_mv_q80(device const uchar *W [[buffer(0)]], device uchar *A [[buf
     const int t0 = int(tg.y) * XTB;
     device const uchar *wr = xrows(W, a, min(row, int(a.M) - 1));
     const int nbk = a.K >> 5, nch = 4 * (a.K >> 7);
-    const bool q4 = (a.flags & 4) != 0;
+    const bool q4 = (a.flags & 12) != 0;
     float F[XTB], Tt[XTB];
     for (int t = 0; t < XTB; t++) { F[t] = 0.0f; Tt[t] = 0.0f; }
     for (int j = r; j < nch; j += 4) {
         float c[32], ws;
         if (q4) {
             int q8[32];
-            q4k_block_q8(wr + (j >> 3) * 144, j & 7, q8, ws);
+            kq_block_q8(wr, j, a.flags, q8, ws);
             for (int i = 0; i < 32; i++) c[i] = float(q8[i]);
         } else {
             device const uchar *blk = wr + j * 34;
@@ -423,7 +454,7 @@ kernel void kx_mv_q80(device const uchar *W [[buffer(0)]], device uchar *A [[buf
         float c[32], ws;
         if (q4) {
             int q8[32];
-            q4k_block_q8(wr + (j >> 3) * 144, j & 7, q8, ws);
+            kq_block_q8(wr, j, a.flags, q8, ws);
             for (int i = 0; i < 32; i++) c[i] = float(q8[i]);
         } else {
             device const uchar *blk = wr + j * 34;
@@ -895,7 +926,7 @@ static inline void xvstore(device uchar *A, constant XmvArgs &a, int row, float 
     if (row >= int(a.M)) return;
     device const uchar *wr = xrows(W, a, row);
     const int nbk = a.K >> 5, nch = 4 * (a.K >> 7);
-    const bool q4 = (a.flags & 4) != 0;
+    const bool q4 = (a.flags & 12) != 0;
     device const float *xs = (device const float *)(A + a.x + a.K);
     float F = 0.0f, G = 0.0f;
     for (int s = 0; 32 * s < nch; s++) {
@@ -906,7 +937,7 @@ static inline void xvstore(device uchar *A, constant XmvArgs &a, int row, float 
             xcodes_v(A, a, j, q);
             if (q4) {
                 int q8[32];
-                q4k_block_q8(wr + (j >> 3) * 144, j & 7, q8, ws);
+                kq_block_q8(wr, j, a.flags, q8, ws);
                 for (int i = 0; i < 32; i++) c[i] = float(q8[i]);
             } else {
                 device const uchar *blk = wr + j * 34;
@@ -925,7 +956,7 @@ static inline void xvstore(device uchar *A, constant XmvArgs &a, int row, float 
             xcodes_v(A, a, j, q);
             if (q4) {
                 int q8[32];
-                q4k_block_q8(wr + (j >> 3) * 144, j & 7, q8, ws);
+                kq_block_q8(wr, j, a.flags, q8, ws);
                 for (int i = 0; i < 32; i++) c[i] = float(q8[i]);
             } else {
                 device const uchar *blk = wr + j * 34;
@@ -1106,8 +1137,8 @@ static inline void xt_row(device const uchar *W, constant XmvArgs &a, int row, i
         if (WT == WT_Q6_K) {
             q6k_row_t(wr + (j >> 3) * 210, j & 7, (threadgroup uint *)dst, rs);
             return;
-        } else if (a.flags & 4) {
-            q4k_block_q8(wr + (j >> 3) * 144, j & 7, q8, ws);
+        } else if (a.flags & 12) {
+            kq_block_q8(wr, j, a.flags, q8, ws);
         } else {
             device const uchar *blk = wr + j * 34;
             ws = float(*(device const half *)blk);
@@ -1291,8 +1322,10 @@ XMV_INST("kx_mm_q80",   kx_mv_q80, 8)
 // ============================================================================
 // Qwen3.5 (the qwen35 program: Gated DeltaNet layers, gated full attention).
 // In the contract's arithmetic (docs/EXACT.md "Gated DeltaNet") where it is
-// written; f32 rows in and out. The delta rule's decay and write strength
-// are binary64 in the contract: here binary32 (fast mode only, so far).
+// written; f32 rows in and out. Fast mode takes the delta rule's decay and
+// write strength in binary32; exact mode in binary64 (sf64.h, x35_dngate),
+// its RoPE from the host's tables, and writes FMT_Q8E rows where a matrix
+// product reads them (gated norm, attention).
 // ============================================================================
 static inline float csilu(float g) {                    // SwiGLU's silu (up = 1)
     const float e = cexp(-fabs(g));
@@ -1352,7 +1385,7 @@ struct X35dArgs {               // DELTA: q, k [B][kd], v [B][vd], alpha, beta [
     ulong q, k, v, al, be, o, st, alog, dtb;
     uint  B, H, nqk, ldq;
     uint  ldk, ldv, lda, ldb;
-    uint  ldo, sp, pad0, pad1;
+    uint  ldo, sp, flags, pad1; // flags 1: al, be hold dec, beta (x35_dngate)
 };
 // the gated delta rule: a threadgroup per value head, thread j its value
 // column S[.][j] (in registers), the rows in order
@@ -1368,7 +1401,10 @@ kernel void x35_delta(device const uchar *W [[buffer(0)]], device uchar *A [[buf
     for (uint b = 0; b < a.B; b++) {
         qs[j] = LDF(a.q)[(ulong)b * a.ldq + kh * 128 + j];
         ks[j] = LDF(a.k)[(ulong)b * a.ldk + kh * 128 + j];
-        if (j == 0) {
+        if (j == 0 && (a.flags & 1)) {
+            gb[0] = LDF(a.al)[(ulong)b * a.lda + h];
+            gb[1] = LDF(a.be)[(ulong)b * a.ldb + h];
+        } else if (j == 0) {
             float sp = LDF(a.al)[(ulong)b * a.lda + h] + dtb;
             if (!(sp > 20.0f)) sp = precise::log(precise::exp(sp) + 1.0f);
             gb[0] = precise::exp(sp * alog);
@@ -1387,8 +1423,55 @@ kernel void x35_delta(device const uchar *W [[buffer(0)]], device uchar *A [[buf
     for (uint i = 0; i < 128; i++) st[i * 128] = S[i];
 }
 
+// exact mode's decay and write strength, binary64 with the contract's exp and
+// log, in place: al[b][h] <- dec, be[b][h] <- beta; a thread per (h, b)
+kernel void x35_dngate(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                       constant X35dArgs &a [[buffer(2)]], uint2 p [[thread_position_in_grid]]) {
+    const uint h = p.x, b = p.y;
+    if (h >= a.H || b >= a.B) return;
+    device uint *al = (device uint *)(A + a.al) + (ulong)b * a.lda + h;
+    device uint *be = (device uint *)(A + a.be) + (ulong)b * a.ldb + h;
+    const uint dtb = ((device const uint *)(W + a.dtb))[h], nea = ((device const uint *)(W + a.alog))[h];
+    ulong sp = sf_add(sf_from_f32(*al), sf_from_f32(dtb));
+    if (!sf_gt(sp, 0x4034000000000000UL))              // 20
+        sp = sf_log(sf_add(sf_exp(sp), SF_ONE));
+    *al = sf_to_f32(sf_exp(sf_mul(sp, sf_from_f32(nea))));
+    const ulong e = sf_exp(sf_from_f32(*be) ^ SF_SIGN);
+    *be = sf_to_f32(sf_div(SF_ONE, sf_add(e, SF_ONE)));
+}
+
+struct X35bArgs {               // exact mode's ssm_alpha / ssm_beta: y[b][m] = dot(W[m], n)
+    ulong x, w, g, y;           //   n = rmsnorm(x[b]) * g as the layer's norm makes it
+    uint  K, M, B, ldx;         //   (kx_norm_q), W Q8_0 rows as f32 fl(float(q) * d)
+    uint  ldw, ldy; float eps; uint pad;
+};
+// a threadgroup per row b: the norm's inverse, then a simdgroup per output
+// (dot: the 32-lane tree)
+kernel void x35_ab(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                   constant X35bArgs &a [[buffer(2)]], uint b [[threadgroup_position_in_grid]],
+                   ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]],
+                   ushort nsg [[simdgroups_per_threadgroup]]) {
+    device const float *x = LDF(a.x) + (ulong)b * a.ldx;
+    device const float *g = (device const float *)(W + a.g);
+    float acc = 0.0f;
+    for (uint i = lane; i < a.K; i += 32) acc = fma(x[i], x[i], acc);
+    const float ss = tree32(acc, lane);
+    const float inv = 1.0f / sqrt(ss / float(a.K) + a.eps);
+    for (uint m = sg; m < a.M; m += nsg) {
+        device const uchar *wr = W + a.w + (ulong)m * a.ldw;
+        float d = 0.0f;
+        for (uint i = lane; i < a.K; i += 32) {
+            device const uchar *blk = wr + (i >> 5) * 34;
+            const float wv = float(((device const char *)blk)[2 + (i & 31)]) * h2f(*(device const ushort *)blk);
+            d = fma(wv, (x[i] * inv) * g[i], d);
+        }
+        const float r = tree32(d, lane);
+        if (lane == 0) ((device float *)(A + a.y))[(ulong)b * a.ldy + m] = r;
+    }
+}
+
 struct X35gArgs {               // GATED_NORM: y = silu(z) * (rmsnorm(x per head) * w)
-    ulong x, z, y, w;           //   (flags 1: sigmoid(z), Qwen4's gate)
+    ulong x, z, y, w;           //   (flags 1: sigmoid(z), Qwen4's gate; 2: y FMT_Q8E rows)
     uint  B, H, ldx, ldz;
     uint  ldy; float eps; uint flags, pad1;
 };
@@ -1407,7 +1490,14 @@ kernel void x35_gnorm(device const uchar *W [[buffer(0)]], device uchar *A [[buf
     for (uint m = 0; m < 4; m++) {
         const uint i = lane + 32 * m;
         const float gz = (a.flags & 1) ? 1.0f / (cexp(-z[i]) + 1.0f) : csilu(z[i]);
-        y[i] = gz * ((v[m] * inv) * w[i]);
+        const float o = gz * ((v[m] * inv) * w[i]);
+        if (a.flags & 2) {
+            device uchar *yr = A + a.y + (ulong)b * a.ldy * 4;
+            const uint K = a.H * 128, blk = h * 4 + m;
+            quant32(o, lane, (device char *)yr + 32 * blk, (device float *)(yr + K) + blk, (device float *)(yr + K + K / 8) + blk);
+        } else {
+            y[i] = o;
+        }
     }
 }
 
@@ -1417,6 +1507,7 @@ struct X35rArgs {               // ROPE_KV (q and its gate interleaved per head)
     uint  B, hd, rot, ldqg;
     uint  ldk, ldv, ldq; float eps;
     float theta; uint pad0, pad1, pad2;
+    ulong cs;                   // exact mode: cos | sin tables [ctx][rot / 2] each (A); 0: computed
 };
 // a threadgroup per row, a simdgroup per head (lane l: dims l + 32 m): the
 // head's RMSNorm, then RoPE on the first rot dims (pairs i, i + rot / 2)
@@ -1443,11 +1534,18 @@ kernel void x35_rope(device const uchar *W [[buffer(0)]], device uchar *A [[buff
             const uint hm = half_ / 32;
             for (uint m = 0; m < hm; m++) {
                 const uint i = lane + 32 * m;
-                const float f = float(pos) * precise::pow(a.theta, -float(2 * i) / float(a.rot));
-                const float c = precise::cos(f), s = precise::sin(f);
                 const float x0 = v[m], x1 = v[m + hm];
-                v[m] = x0 * c - x1 * s;
-                v[m + hm] = x0 * s + x1 * c;
+                if (a.cs) {                     // the contract: x1' = fma(-x2, s, fl(x1 c)), x2' = fma(x1, s, fl(x2 c))
+                    const float c = LDF(a.cs)[(ulong)pos * half_ + i];
+                    const float s = LDF(a.cs)[((ulong)a.ctx + pos) * half_ + i];
+                    v[m] = fma(-x1, s, x0 * c);
+                    v[m + hm] = fma(x0, s, x1 * c);
+                } else {
+                    const float f = float(pos) * precise::pow(a.theta, -float(2 * i) / float(a.rot));
+                    const float c = precise::cos(f), s = precise::sin(f);
+                    v[m] = x0 * c - x1 * s;
+                    v[m + hm] = x0 * s + x1 * c;
+                }
             }
         }
         if (u < a.nh) {
@@ -1467,6 +1565,7 @@ struct X35aArgs {               // ATTENTION, gated: o = attn(q) * sigmoid(gate)
     uint  B, ldq, ldg, ldo;
     ulong sel;                  // Qwen4's QSA: per row [count | blocks] (0: dense; count ~0: dense)
     uint  ldsel, kp;            //   u32 row stride; the block size
+    uint  flags, pad;           // 1: o FMT_Q8E rows (exact mode)
 };
 // the attended cells: all, or a row's selected blocks (ascending) then the
 // incomplete tail from its last complete block on
@@ -1591,7 +1690,14 @@ kernel void x35_attn(device const uchar *W [[buffer(0)]], device uchar *A [[buff
     const float g = LDF(a.g)[(ulong)b * a.ldg + hq * 2 * D + D + tid];
     const float e = cexp(-fabs(g));
     const float num = (as_type<uint>(g) >> 31) ? e : 1.0f;
-    ((device float *)(A + a.o))[(ulong)b * a.ldo + hq * D + tid] = (num * out) / (e + 1.0f);
+    const float o = (num * out) / (e + 1.0f);
+    if (a.flags & 1) {
+        device uchar *yr = A + a.o + (ulong)b * a.ldo * 4;
+        const uint qd = a.nh * D, blk = (hq * D + tid) >> 5;
+        quant32(o, ushort(tid & 31), (device char *)yr + 32 * blk, (device float *)(yr + qd) + blk, (device float *)(yr + qd + qd / 8) + blk);
+    } else {
+        ((device float *)(A + a.o))[(ulong)b * a.ldo + hq * D + tid] = o;
+    }
 }
 template [[host_name("x35_rope_h")]] kernel void x35_rope<256, half>(device const uchar *, device uchar *, constant X35rArgs &, uint, ushort, ushort);
 template [[host_name("x35_rope_f")]] kernel void x35_rope<256, float>(device const uchar *, device uchar *, constant X35rArgs &, uint, ushort, ushort);

@@ -721,6 +721,8 @@ kernel_names:
         .asciz  "k_qsa_prep"
         .asciz  "k_qsa_score"
         .asciz  "k_qsa_sel"
+        .asciz  "x35_dngate"
+        .asciz  "x35_ab"
 
         .section __TEXT,__cstring
 s_nodev:   .asciz "no Metal device"

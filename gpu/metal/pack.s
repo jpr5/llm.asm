@@ -27,13 +27,17 @@
         .p2align 3
         .globl pack_rows, pack_rows_end
 pack_rows:
-        // Qwen3.5 (the qwen35 program), both modes' rows for now: the DeltaNet
-        // steps and the gated attention in kernels_exact.metal, f32 rows
+        // Qwen3.5 (the qwen35 program): the DeltaNet steps and the gated
+        // attention in kernels_exact.metal, f32 rows; exact mode: the
+        // contract's decay and RoPE (the writers), FMT_Q8E rows into the
+        // matrix products
         BROW OP_ROPE_KV,    WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_X35ROPE, PF_Q35, args_x35rope
-        BROW OP_ATTENTION,  WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_X35ATTN, PF_Q35, args_x35attn
+        ROW  OP_ATTENTION,  WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_X35ATTN, PF_Q35, args_x35attn
+        EROW OP_ATTENTION,  WT_ANY, FMT_F32, FMT_Q8E, PC_ANY, K_X35ATTN, PF_Q35, args_x35attn
         BROW OP_CONV_L2,    WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_X35CONV, 0, args_x35conv
         BROW OP_DELTA,      WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_X35DELTA, 0, args_x35delta
-        BROW OP_GATED_NORM, WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_X35GN, 0, args_x35gn
+        ROW  OP_GATED_NORM, WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_X35GN, 0, args_x35gn
+        EROW OP_GATED_NORM, WT_ANY, FMT_F32, FMT_Q8E, PC_ANY, K_X35GN, 0, args_x35gn
         // mixture of experts (kernels.metal), fast mode
         ROW OP_MOE_ROUTE, WT_ANY, (FMT_F32 | FMT_MH | FMT_MNORM), FMT_F32, PC_ANY, K_MOE_ROUTE, 0, args_moeroute
         ROW OP_MOE_GLU,   WT_ANY, (FMT_F32 | FMT_MH | FMT_MNORM), FMT_F32, PC_ANY, K_MOE_GU, 0, args_moeglu
@@ -93,6 +97,7 @@ pack_rows:
         EROW OP_MATMUL,    WT_Q4_K, FMT_Q8E, FMT_F32, PC_ANY, K_XMV_Q4K, 0, args_xmv
         EROW OP_MATMUL,    WT_Q6_K, FMT_Q8E, FMT_F32, PC_ANY, K_XMV_Q6K, 0, args_xmv
         EROW OP_MATMUL,    WT_Q8_0, FMT_Q8E, FMT_F32, PC_ANY, K_XMV_Q80, 0, args_xmv
+        EROW OP_MATMUL,    WT_Q5_K, FMT_Q8E, FMT_F32, PC_ANY, K_XMV_Q80, 0, args_xmv      // its Q8_0 rows (float route)
         EROW OP_ROPE_KV,   WT_ANY,  FMT_F32, FMT_F32, PC_ANY, K_XROPE,   0, args_xrope
         EROW OP_ATTENTION, WT_ANY,  FMT_F32, FMT_Q8E, PC_ANY, K_XATTN,   0, args_xattn
         EROW OP_SWIGLU,    WT_ANY,  FMT_F32, FMT_Q8E, PC_ANY, K_XSWIGLU, 0, args_xswiglu
@@ -693,6 +698,10 @@ args_xembed:
         b.eq    1f
         cmp     w0, #WT_Q6_K
         b.eq    1f
+        cmp     w0, #WT_Q4_K                    // Q4_K, Q5_K: their Q8_0 rows (float route)
+        b.eq    1f
+        cmp     w0, #WT_Q5_K
+        b.eq    1f
         LADR    x0, s_xemb
         bl      die
 1:      str     w0, [x23, #XE_TYPE]
@@ -733,6 +742,12 @@ args_xnorm:
         add     x0, x0, x2, lsl #2
 1:      str     x0, [x23, #XN_X]
         AREC    x24, OPA_OUT
+        ldr     w0, [x19, #OPA_IN]              // OUT's record keeps the norm (x35_ab reads it)
+        str     w0, [x24, #AR_SRC]
+        ldr     x0, [x19, #NRA_W]
+        str     x0, [x24, #AR_W]
+        ldr     w0, [x19, #NRA_EPS]
+        str     w0, [x24, #AR_EPS]
         ldr     x0, [x24, #AR_OFF]
         str     x0, [x23, #XN_Y]
         ldr     w0, [x24, #AR_LD]
@@ -754,9 +769,29 @@ args_xnorm:
         AW_LEAVE 1
 
 // MATMUL from FMT_Q8E rows: kx_mv_* (one token) or kx_mm_* (tiles of XM_TB);
-// OPA_XCV 4 (a Q4_K q / k read as its Q8_0 rows) takes the Q8_0 kernel
+// OPA_XCV 4 (a Q4_K q / k read as its Q8_0 rows) and a Q5_K matrix (always
+// its Q8_0 rows, flags 8) take the Q8_0 kernel. Qwen3.5's alpha (the MATMUL
+// with A3) and the beta after it, Q8_0: f32 dots (x35_ab), as the CPU
+// engines keep those matrices
 args_xmv:
-        AW_ENTER
+        ldr     w9, [x0, #OPA_WT]
+        cmp     w9, #WT_Q8_0
+        b.ne    2f
+        ldr     w10, [x0, #OPA_IN]
+        add     w10, w10, #1
+        adrp    x12, g_abin@PAGE
+        ldr     x11, [x12, g_abin@PAGEOFF]
+        str     xzr, [x12, g_abin@PAGEOFF]
+        ldr     w9, [x0, #OPA_A3]
+        add     w9, w9, #1
+        cmp     w9, #1
+        b.hi    1f
+        cmp     x10, x11
+        b.eq    args_x35ab
+        b       2f
+1:      str     x10, [x12, g_abin@PAGEOFF]
+        b       args_x35ab
+2:      AW_ENTER
         ldr     x0, [x19, #OPA_W]
         str     x0, [x23, #XM_W]
         ldr     w0, [x19, #OPA_M]
@@ -770,13 +805,17 @@ args_xmv:
         str     w0, [x23, #XM_LDW]
         STACKED XM_W1
         ldr     w1, [x19, #OPA_XCV]
-        ldr     w0, [x19, #OPA_ADD]
+        ldr     w0, [x19, #OPA_WT]
+        cmp     w0, #WT_Q5_K
+        b.ne    5f
+        orr     w1, w1, #8
+5:      ldr     w0, [x19, #OPA_ADD]
         cmp     w0, #0
         cset    w0, ne
         orr     w0, w0, w1
         str     w0, [x23, #XM_FLAGS]
         ldr     w2, [x22, #LD_KERNEL]
-        tst     w1, #4
+        tst     w1, #12
         b.eq    1f
         mov     w2, #K_XMV_Q80
 1:      ldr     w0, [x20, #OC_ROWS]
@@ -841,6 +880,45 @@ args_xmv:
         str     w0, [x23, #XM_LDY]
         mov     w0, #XM_SIZE
         str     w0, [x22, #LD_BYTES]
+        AW_LEAVE 1
+
+// Qwen3.5's alpha / beta in exact mode: a threadgroup per row, the norm of
+// the layer's input again (IN's record: its source, weight and eps)
+args_x35ab:
+        AW_ENTER
+        AREC    x24, OPA_IN
+        ldr     x0, [x24, #AR_W]
+        str     x0, [x23, #X35B_G]
+        ldr     w0, [x24, #AR_EPS]
+        str     w0, [x23, #X35B_EPS]
+        ldr     w0, [x24, #AR_SRC]
+        bl      ops_actrec
+        ldr     x1, [x0, #AR_OFF]
+        str     x1, [x23, #X35B_X]
+        ldr     w1, [x0, #AR_LD]
+        str     w1, [x23, #X35B_LDX]
+        ldr     x0, [x19, #OPA_W]
+        str     x0, [x23, #X35B_W]
+        ldr     w0, [x19, #OPA_WSTRIDE]
+        str     w0, [x23, #X35B_LDW]
+        ldr     w0, [x19, #OPA_K]
+        str     w0, [x23, #X35B_K]
+        ldr     w0, [x19, #OPA_M]
+        str     w0, [x23, #X35B_M]
+        ldr     w0, [x20, #OC_ROWS]
+        str     w0, [x23, #X35B_B]
+        str     w0, [x22, #LD_GX]
+        AREC    x24, OPA_OUT
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #X35B_Y]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #X35B_LDY]
+        mov     w0, #K_X35AB
+        str     w0, [x22, #LD_KERNEL]
+        mov     w0, #X35B_SIZE
+        str     w0, [x22, #LD_BYTES]
+        mov     w0, #256
+        str     w0, [x22, #LD_TPT]
         AW_LEAVE 1
 
 // xkv(x0 = OPA) -> w0 cache positions of the f32 cache; dies on a shape the
@@ -1089,7 +1167,29 @@ args_x35delta:
         str     w0, [x22, #LD_BYTES]
         mov     w0, #128
         str     w0, [x22, #LD_TPT]
-        AW_LEAVE 1
+        LDRG    x0, ops_mode
+        ubfx    w0, w0, #1, #1                  // PM_EXACT: dec, beta first (x35_dngate)
+        str     w0, [x23, #X35D_FLAGS]
+        cbz     w0, 9f
+        add     x9, x22, #LD_SIZE               // the delta rule second
+        mov     x10, #0
+1:      ldr     x11, [x22, x10]
+        str     x11, [x9, x10]
+        add     x10, x10, #8
+        cmp     x10, #LD_SIZE
+        b.lo    1b
+        mov     w0, #K_X35DNGATE
+        str     w0, [x22, #LD_KERNEL]
+        ldr     w0, [x23, #X35D_H]
+        add     w0, w0, #31
+        lsr     w0, w0, #5
+        str     w0, [x22, #LD_GX]
+        ldr     w0, [x23, #X35D_B]
+        str     w0, [x22, #LD_GY]
+        mov     w0, #32
+        str     w0, [x22, #LD_TPT]
+        AW_LEAVE 2
+9:      AW_LEAVE 1
 
 // GATED_NORM: a simdgroup per (head, row)
 args_x35gn:
@@ -1124,6 +1224,9 @@ args_x35gn:
         ldr     w0, [x19, #GNA_EPS]
         str     w0, [x23, #X35G_EPS]
         ldr     w0, [x19, #GNA_FLAGS]
+        LDRG    x1, ops_mode                    // exact mode: FMT_Q8E rows (flags 2)
+        ubfx    w1, w1, #1, #1
+        orr     w0, w0, w1, lsl #1
         str     w0, [x23, #X35G_FLAGS]
         mov     w0, #X35G_SIZE
         str     w0, [x22, #LD_BYTES]
@@ -1195,6 +1298,11 @@ args_x35rope:
         mov     w0, #K_X35ROPE
         bl      x35_kv
         str     w0, [x23, #X35R_CTX]
+        mov     x0, #0                          // exact mode: the host's tables
+        LDRG    x1, ops_mode
+        tbz     x1, #1, 1f
+        LDRG    x0, prog_xcs
+1:      str     x0, [x23, #X35R_CS]
         mov     w0, #X35R_SIZE
         str     w0, [x22, #LD_BYTES]
         mov     w0, #256
@@ -1249,6 +1357,9 @@ args_x35attn:
 1:      mov     w0, #K_X35ATTN
         bl      x35_kv
         str     w0, [x23, #X35A_CTX]
+        LDRG    x0, ops_mode                    // exact mode: FMT_Q8E rows (flags 1)
+        ubfx    w0, w0, #1, #1
+        str     w0, [x23, #X35A_FLAGS]
         mov     w0, #X35A_SIZE
         str     w0, [x22, #LD_BYTES]
         mov     w0, #256
@@ -2059,6 +2170,7 @@ args_qsa:
         .zerofill __DATA,__bss,g_plemul,8,3
         .zerofill __DATA,__bss,g_pleoffs,8,3
         .zerofill __DATA,__bss,g_plevoc,8,3
+        .zerofill __DATA,__bss,g_abin,8,3       // args_xmv: Qwen3.5's alpha's IN + 1 (its beta follows)
 
         .section __TEXT,__cstring
 k_plemul: .asciz "ple.layer_multipliers"
@@ -2072,7 +2184,7 @@ s_moe:    .asciz "mixture of experts: more than 512 experts or a row wider than 
 s_moex:   .asciz "mixture of experts, grouped: more than 4096 entries or 512 experts, or a deferred-norm input"
 s_moet:   .asciz "mixture of experts, grouped: expert weights not Q4_K, Q5_K, Q6_K or Q8_0"
 s_x35hd:  .asciz "Qwen3.5: needs head dim 256 (rotary dims a multiple of 64) for attention, 128 for the DeltaNet heads"
-s_xemb:   .asciz "exact mode: the embedding must be Q8_0 or Q6_K"
+s_xemb:   .asciz "exact mode: the embedding must be Q8_0, Q6_K, Q5_K or Q4_K"
 s_xatt:   .asciz "exact mode: attention shape not supported (head dim 128, q/k norms)"
 s_xglu:   .asciz "exact mode: feed-forward width above 16384"
 s_hd:     .asciz "attention shape not supported (head dim 128, at most 64 query heads)"

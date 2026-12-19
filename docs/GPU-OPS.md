@@ -266,6 +266,20 @@ sm86 today:
   quantizer, conv, delta (prefill gates + chunked rule, decode), gated norm,
   RoPE, flash / prefill / striped / vector attention, argmax.
 
+sm70 (Volta GV100, Tesla V100; `gpu/bm/kernels/sm70/ops_pack.asm`, built by
+`scripts/gpu/ops_sm70.sh` into `build/gpu/ops_sm70/tieops`): the Volta dense
+image's kernels (`00-engine/kernels/sm70/dense`) as that engine chooses
+them: the dp4a decode GEMVs `k_matvec_q4_k_q8_1` / `k_matvec_q6_k_q8_1` (the
+four-warp form up to 2048 rows), the fused decode attention, the FP16
+HMMA.884 prompt GEMMs on packed FP16 activations (Volta has no int8 IMMA),
+the HMMA FlashAttention-2 prompt attention when the GQA pair is 2. Its Q4_K
+rows are the Volta engine's (nibbles, then the groups: 160 bytes a block).
+The encoder is `qmd3.asm` assembled with `-DQMD_V02` (QMD v02_02: the
+dependent QMD in DW15 / DW4, RELEASE0 in DW23-25 with a 32-bit payload, the
+C3C0 / C36F methods), and the host is `tieops` on upstream's Volta `nvrm.o`
+(NVIDIA's 580 driver): Volta has no GSP-RM, so no bare-metal image. Fast
+mode only; the null command form runs every host path on a synthetic file.
+
 A new ISA (sm89, sm120) is a new pack file with its own table and layouts;
 rows of a pack can be added or reordered without touching a program.
 

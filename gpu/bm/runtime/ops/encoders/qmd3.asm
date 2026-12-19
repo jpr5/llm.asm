@@ -33,6 +33,31 @@ default rel
 %include "ops.inc"
 %include "nvrm_consts.inc"
 
+; QMD_V02 (scripts/gpu/ops_sm70.sh): the same encoder for Volta GV100 (QMD
+; v02_02, kernels/sm70/dense's nvrm_consts.inc): compute class C3C0 and
+; GPFIFO C36F have the methods below at the same offsets, but the signalling
+; PCAS is SEND_SIGNALING_PCAS_B with INVALIDATE | SCHEDULE; the dependent
+; QMD's pointer is DW15 and its link two bits of DW4; RELEASE0 is DW23-25
+; with its enable in DW4 and one 32-bit word of payload (the tail's
+; sequence: the control page's upper half stays 0); the version byte of DW18
+; is 0x22. No profiling (its RELEASE1 layout is v3's).
+%ifdef QMD_V02
+%define NVC7C0_WAIT_FOR_IDLE            NVC3C0_WAIT_FOR_IDLE
+%define NVC7C0_INV_SHADER_CACHES_NO_WFI NVC3C0_INV_SHADER_CACHES_NO_WFI
+%define NVC7C0_INV_ALL_CACHES_VAL       NVC3C0_INV_ALL_CACHES_VAL
+%define NVC7C0_INV_GLOBAL_DATA_VAL      NVC3C0_INV_GLOBAL_DATA_VAL
+%define NVC7C0_INVALIDATE_SKED_CACHES   NVC3C0_INVALIDATE_SKED_CACHES
+%define NVC7C0_SEND_PCAS_A              NVC3C0_SEND_PCAS_A
+%define NVC7C0_SEND_SIGNALING_PCAS2_B   NVC3C0_SEND_SIGNALING_PCAS_B
+%define NVC7C0_PCAS_PREFETCH_SCHEDULE   NVC3C0_PCAS_INVALIDATE_SCHEDULE
+%define NVC56F_SEM_ADDR_LO              NVC36F_SEM_ADDR_LO
+%define NVC56F_SEM_EXEC_REL64           NVC36F_SEM_EXEC_REL64
+%define QMD_DEP0_MASK                   QMD_DW4_DEP_LINK
+%define QMD_VERSION_BYTE                QMD_VERSION_V02_02
+%else
+%define QMD_VERSION_BYTE                0x30
+%endif
+
 %define SLOT_BYTES      1024            ; 256 B QMD + 768 B constant bank 0
 %define MAX_SLOTS       6144
 %define DYN_SLOT0       3072            ; dynamic graphs start here
@@ -99,6 +124,9 @@ enc_init:
     mov qword [rel g_seq],0
     cmp qword [rel enc_prof_buf],0
     je .noprof
+%ifdef QMD_V02
+    jmp .noprof                         ; (no profiling on v02_02)
+%endif
     mov edi,MAX_SLOTS * 32              ; end stamps, then segment start stamps
     mov esi,ALLOC_SYS
     call fam_alloc
@@ -313,7 +341,7 @@ ops_qmd_x:
     call fam_qmd
     mov eax,r14d
     shl eax,16
-    or eax,0x30
+    or eax,QMD_VERSION_BYTE
     mov [rbx+18*4],eax
     cmp r15d,CFG_DEFAULT
     je .cfg_done
@@ -431,11 +459,21 @@ enc_end:
     mov dword [rdi+11*4],QMD_DW11_SYSMEMBAR
     mov rax,[rel g_ctrl]
     add rax,0x2000
+%ifdef QMD_V02
+    or dword [rdi+4*4],QMD_DW4_REL0_EN
+    mov [rdi+QMD_REL0_ADDR_LO_OFF],eax
+    shr rax,32
+    and eax,0xff
+    or eax,QMD_REL0_STRUCT_1W
+    mov [rdi+QMD_REL0_ADDR_HI_OFF],eax
+    mov dword [rdi+QMD_REL0_PAYLOAD_OFF],0
+%else
     mov [rdi+24*4],eax
     shr rax,32
     or eax,QMD_REL0_FLAGS_64B
     mov [rdi+25*4],eax
     mov qword [rdi+26*4],0
+%endif
     mov [rbx+GRA_TAIL],rdi
     ; to the device pool
     mov r10,r12
@@ -609,7 +647,11 @@ enc_submit:
     mov r10,[rbx+GRA_TAIL]
     call dev_of
     mov rcx,[rel g_seq]
+%ifdef QMD_V02
+    mov [rax+QMD_REL0_PAYLOAD_OFF],ecx
+%else
     mov [rax+26*4],rcx
+%endif
     sfence
     mov edi,[rel g_pbn]                 ; a pushbuffer of its own (the GPU may
     inc dword [rel g_pbn]               ; not have read the one before)

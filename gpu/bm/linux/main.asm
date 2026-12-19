@@ -128,7 +128,10 @@ _start:
     mov [rel env+QE_GPU_QMD],rax
     lea rax,[rel emit]
     mov [rel env+QE_EMIT],rax
-    mov rax,21 << 30                    ; A10G: 24 GB, about 22 free
+%ifndef VRAM_FREE_GIB
+%define VRAM_FREE_GIB 21                ; A10G: 24 GB, about 22 free
+%endif                                  ; (ops_sm70.sh: 14, a V100's 16 GB)
+    mov rax,VRAM_FREE_GIB << 30
     mov [rel env+QE_VRAM_FREE],rax
     mov qword [rel env+QE_NET_POLL],0
     lea rax,[rel ops]

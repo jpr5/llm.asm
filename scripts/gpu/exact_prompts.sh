@@ -23,8 +23,9 @@
 #          (gpu/bm/kernels/gfx11/tests/hw/cosim.py), the LM head's first
 #          EMU_GROUPS workgroups (default 64), the first EMU_LOGITS logits
 #          compared (default 2048); TIE_MAX_SEQ default 64
-#   --cosim-gfx10  --cosim with the gfx10 tieops (scripts/gpu/ops_gfx10.sh)
-#          and the gfx10 image (gpu/bm/kernels/gfx10/tests/hw/cosim.py)
+#   --cosim-gfx10, --cosim-gfx12  --cosim with the gfx10 (gfx12) tieops
+#          (scripts/gpu/ops_gfx10.sh, ops_gfx12.sh) and that pack's image
+#          (gpu/bm/kernels/gfx10/tests/hw/cosim.py, gfx12's)
 # A line per case (md5 of the logits compared, SAME or DIFF); exit 1 if any
 # case differs or fails. Needs python3 with numpy.
 set -u
@@ -34,6 +35,7 @@ case ${1:-} in
 --emu) emu=1; shift ;;
 --cosim) cosim=1; shift ;;
 --cosim-gfx10) cosim=1; cosim_pack=gfx10; shift ;;
+--cosim-gfx12) cosim=1; cosim_pack=gfx12; shift ;;
 esac
 [ $# -ge 4 ] || { echo "usage: exact_prompts.sh [--emu | --cosim] TIEOPS CPU MODEL CASE..." >&2; exit 2; }
 top=$(cd "$(dirname "$0")/../.." && pwd)

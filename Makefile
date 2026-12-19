@@ -3535,6 +3535,18 @@ test-gfx10-prompts: $(TARGET) $(GGUF_DIR)/gguf.json
 	sh scripts/gpu/g11run.sh > /dev/null
 	sh scripts/gpu/ops_gfx10.sh $(CURDIR)/build/gpu/g11run/emuamd.o > /dev/null
 	sh scripts/gpu/exact_prompts.sh --cosim-gfx10 build/gpu/ops_gfx10/tieops $(TARGET) $(GGUF_DIR)/synth-g4-mix.gguf 1 3 5:4 9
+# The RDNA4 kernel pack (gpu/bm/kernels/gfx12: gfx1201, the Radeon AI PRO
+# R9700; no GPU of it has run it): the same three checks, against llvm-mc
+# -mcpu=gfx1201 and on the gfx12 image.
+.PHONY: test-gfx12-isa test-gfx12-kernels test-gfx12-prompts
+test-gfx12-isa:
+	$(PYTHON) gpu/bm/kernels/gfx12/tests/isa_check.py
+test-gfx12-kernels:
+	$(PYTHON) gpu/bm/kernels/gfx12/tests/test_kernels.py
+test-gfx12-prompts: $(TARGET) $(GGUF_DIR)/gguf.json
+	sh scripts/gpu/g11run.sh > /dev/null
+	sh scripts/gpu/ops_gfx12.sh $(CURDIR)/build/gpu/g11run/emuamd.o > /dev/null
+	sh scripts/gpu/exact_prompts.sh --cosim-gfx12 build/gpu/ops_gfx12/tieops $(TARGET) $(GGUF_DIR)/synth-g4-mix.gguf 1 3 5:4 9
 # Exact mode's prompt logits on the gfx11 rows against the CPU engine's,
 # without a GPU: tieops linked with emuamd.o, its submits run on the wave32
 # emulator (tests/hw/cosim.py), on synth-g4-mix.gguf, the LM head's first

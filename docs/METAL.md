@@ -328,8 +328,8 @@ Qwen3-0.6B, 1.7B, 4B Q4_K_M and 0.6B Q8_0 (64 tokens).
 Not measured on a quiet machine: the Mac stayed loaded all evening (load
 average 15 to 60 on 18 cores: a VM, a backup, a browser; the GPU ran at
 less than half its usual decode speed). Interleaved rounds there (Dec 18,
-9:35 to 9:40 pm, Qwen3-4B tg128) gave the build before the change 60.0 to
-64.0 tok/s, the change 61.5 to 63.5, and llama.cpp Metal 87.6 to 102.1: on
+9:30 to 9:40 pm, Qwen3-4B tg128) gave the build before the change 60.0 to
+64.0 tok/s, the change 61.7 to 63.5, and llama.cpp Metal 87.6 to 102.1: on
 the loaded machine llama.cpp loses less (0.6 of its quiet figure) than TIE
 (0.4), with TIE's GPU time equal to its wall time (the GPU busy, not
 waiting on the CPU). A residency set for the model and arena buffers
@@ -424,8 +424,7 @@ one-token prompts run too.
 
 Speed against fast mode (the same loaded machine, Dec 18, Qwen3-4B
 Q4_K_M, one run each, interleaved): tg128 exact 58.3 to 61.6 tok/s against
-fast 68.8 to 72.5 (0.84 to 0.87); pp512 exact 236 to 253 against fast 2,811
-to 3,292 (about 0.08). Decode is near the 10-15% budget; prompts are far
+fast 68.8 to 72.5 (0.84 to 0.87); pp512 exact 253 against fast 3,092 (0.08). Decode is near the 10-15% budget; prompts are far
 outside it ("What is left"). Reruns give the same bytes (two exact runs,
 64 tokens: same ids and logits).
 

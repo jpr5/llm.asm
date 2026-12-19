@@ -20,22 +20,14 @@ Apple GPU form is a native program: `tie-metal`, one arm64 Mach-O file.
   (`gpu/vfio/worker.asm`). TLS (Go's `crypto/tls`), the bearer token, limits,
   the queue and streaming are the container images' own: the form changes
   where the program runs, not the front end (decision 68).
-- **Packaging (planned):** `tie build --form macos` makes a directory (and a
-  `.tar.gz`): `bin/server` (`GOOS=darwin GOARCH=arm64`, the same flags as the
-  images' `/server`), `bin/tie-metal`, `model/model.gguf` with its `.crc`,
-  `licenses/` with `BUILD.JSON`, and a launchd property list that runs the
-  server as a user agent (or a daemon) with `ENGINE_PATH=bin/tie-metal`,
-  `SLOTS=1`, `WORKERS=1`. Both binaries are ad-hoc signed by the linker; a
-  Developer ID signature and notarization are a release-pipeline step for
-  binaries downloaded through a browser (Gatekeeper), not needed for a
-  `curl`/`tar` install. No installer, no kernel extension, no daemon of ours
-  beyond the server.
-- **What runs today:** `tie-metal -m MODEL.gguf --ids 1,2,3 -n N` (greedy
-  from prompt token ids; ids to stdout, timings to stderr) and `--bench PP TG
-  R` (llama-bench's pp and tg tests). Not yet: `--worker` (it needs the
-  tokenizer and chat template; the plan is to assemble the arm64 CPU
-  engine's `tokenizer.s`, `pretok.s` and worker framing for Mach-O, so the
-  GPU program tokenizes exactly as the CPU engine does).
+- **Packaging:** `make metal-macos [MODEL=FILE.gguf]` (`scripts/metal/package.sh`),
+  "Packaging" below.
+- **What runs:** `tie-metal -m MODEL.gguf [--exact | --fast] --ids 1,2,3 -n N
+  [--dump-logits FILE]` (greedy from prompt token ids; ids to stdout, timings
+  to stderr; the file gets the last step's logits, with `-n 1` the prompt's,
+  which is what the CPU engine's `--dump-logits` writes), `--bench PP TG R` (llama-bench's pp and tg tests) and
+  `--worker` (below). The mode flags are the CPU engines': exact mode is the
+  default, `--fast` takes fast mode's kernels ("Exact mode" below).
 
 ## Reaching Metal from assembly
 
@@ -316,18 +308,167 @@ head with RoPE angles computed once; norm and SwiGLU fused into the GEMVs
 attention and GEMMs on the tensor units; no barrier between independent
 launches.
 
+### Dec 18: decode GEMVs by block count, argmax in two launches
+
+Read against llama.cpp's `kernel_mul_mv_q4_K_f32` / `_q6_K_f32`
+(`ggml-metal/kernels/mul_mv.metal`, 3f4c934; N_R0 2, N_SG 2 for both):
+their Q6_K GEMV gives each block 16 lanes and keeps two blocks in flight,
+so a row of K = 2560 (Qwen3-4B's width: 10 blocks of 256) splits 5 / 5
+over the slots, where TIE's four slots of 8 lanes split it 3, 3, 2, 2: the
+simdgroup waits on its longest lane, 20% more steps than the mean. That
+width is what sets Qwen3-4B apart from 0.6B (K = 1024) and 1.7B (2048),
+which divide evenly. `k_mv_q4k` and `k_mv_q6k` now take llama.cpp's
+16-lane, two-block arrangement when the block count is not a multiple of
+4 (Q4_K too: lane t % 16 takes sub-block pair t / 4 and 8 of its bytes),
+and keep their own otherwise; the argmax is two launches (a threadgroup per
+2,048 logits, then one over the pairs) where one threadgroup over 151,936
+logits took about 25 us a token (TIE_PROF). Same ids as before on
+Qwen3-0.6B, 1.7B, 4B Q4_K_M and 0.6B Q8_0 (64 tokens).
+
+Not measured on a quiet machine: the Mac stayed loaded all evening (load
+average 15 to 60 on 18 cores: a VM, a backup, a browser; the GPU ran at
+less than half its usual decode speed). Interleaved rounds there (Dec 18,
+9:35 to 9:40 pm, Qwen3-4B tg128) gave the build before the change 60.0 to
+64.0 tok/s, the change 61.5 to 63.5, and llama.cpp Metal 87.6 to 102.1: on
+the loaded machine llama.cpp loses less (0.6 of its quiet figure) than TIE
+(0.4), with TIE's GPU time equal to its wall time (the GPU busy, not
+waiting on the CPU). A residency set for the model and arena buffers
+(llama.cpp's `ggml_metal_buffer_rset_init`) changed nothing there and is not
+kept. The 12-cell table above is the last quiet measurement; Qwen3-4B decode
+is still to be re-measured against llama.cpp on a quiet machine.
+
+## Exact mode (roadmap item 10)
+
+`tie-metal` gives the CPU engines' exact bytes ([EXACT.md](EXACT.md), the
+contract) for Qwen3 dense: the same prompt logits, bit for bit, and the
+same generated ids. It is the default, as on the CPU engines; `--fast` takes
+fast mode's kernels. Under the Go server the mode is the server's choice, as
+for the CPU engines: `--fast` on arm64, exact with `TIE_EXACT=1`.
+
+How it plugs in: the exact kernels are `gpu/metal/kernels_exact.metal`,
+built with `-fno-fast-math -ffp-contract=off` into the same metallib; the
+pack's exact rows (`EROW`, `PM_EXACT`) sit in `pack.s` beside the fast ones,
+and the runtime (`opsrt.s`) takes only rows of the run's mode (`ops_mode`):
+an op without an exact row stops the run ("no pack row"), so exact never
+gets fast bytes. The program's `EXACT` is 1, so the KV cache is f32.
+Activations into every matrix product are `FMT_Q8E` (per row, in the f32
+row's bytes: K int8 codes, K/32 `xs`, K/32 `xsum`), written by the norm,
+attention and SwiGLU kernels themselves. RoPE's cos / sin tables are made at
+load by the CPU engine's own `init_rope_freqs` and `compute_rope_cs`
+(`aarch64/math.s`, linked through `scripts/metal/macho.py`).
+
+Weight rows, as the CPU loader chooses them ([EXACT.md](EXACT.md),
+`aarch64/gguf.s`): generating reads the file's Q4_K and Q6_K rows; a
+prompt reads a layer's Q6_K matrices as their Q8_0 rows (integer route) and
+the Q4_K `attn_q` / `attn_k` of a layer whose `attn_v` is Q6_K as theirs
+(float route); the head reads the file's rows always. The Q8_0 rows are
+made in the kernels from the file's blocks, a block at a time
+(`q6k_block_q8`, `q4k_block_q8`): no converted copy is stored
+(`prog.s` marks a call's rows in `OPA_XCV`).
+
+The kernels:
+
+| op | exact kernel |
+|---|---|
+| EMBED | `kx_embed`: Q8_0, or Q6_K widened by the integer route |
+| NORM | `kx_norm_q`: a threadgroup a row; every simdgroup takes the sum of squares in the contract's lane order (so no barrier), then quantizes blocks to `FMT_Q8E` |
+| MATMUL, one token | `kx_g_q4k`, `kx_g_q6k` (the file's rows): 16 rows a threadgroup; per chunk of 32 blocks, lane l takes block l for four rows (the activation codes once), the integer totals and scale terms go to threadgroup memory, then thread 4 row + r folds chain r of its row in block order. `kx_mv_*` (a simdgroup a row, chains folded by shuffles) for a one-token prompt's Q8_0 rows |
+| MATMUL, a prompt | `kx_t_q4k`, `kx_t_q6k` (Q8_0 rows by the integer route), `kx_t_q80` (Q8_0, or Q4_K by the float route): 64 rows x 32 tokens; per 32-block, the block as int8 into threadgroup memory and an int8 x int8 -> int32 `matmul2d` on the tensor units (exact: integer accumulation), then each element's chains `F[j mod 4]` (and Q4_K's `G`) in one thread, in block order |
+| ROPE_KV | `kx_rope`: q/k norm, RoPE from the tables, K and V to the f32 cache |
+| ATTENTION | `kx_attn`: a threadgroup per (query head, token); scores a thread per position (the 32-lane tree), softmax in the contract's order, `o` by fma over positions; with more than one chunk of 512, each chunk's M and S first, then each chunk's `o` made again and merged in order; output to `FMT_Q8E` |
+| SWIGLU | `kx_swiglu`: the contract's SwiGLU, then `FMT_Q8E` over the gate's row |
+| ARGMAX, LAST_ROW | fast mode's kernels (integer compares, a copy) |
+
+Integer totals are taken in float (every partial sum an integer below
+2^24: exact in any order) or in int32 (`matmul2d`). Two things the Apple GPU
+does that the contract does not allow, measured on the M5 Max (Dec 18):
+
+- **binary32 subnormals are flushed**, operands and results, with fast math
+  off too (the Metal Shading Language allows it; a probe of `*`, `+`,
+  `fma`, `/`, `sqrt` gave every IEEE result except where an operand or the
+  result is subnormal). In Qwen3's forward pass a subnormal arises only from
+  the contract's exp below -87.3 (a score that far below its row's maximum,
+  a SwiGLU gate beyond -87.3, a chunk merge weight). The CPU keeps it, the
+  GPU has 0; the value is below 2^-126 times the term it is added to, so a
+  byte can differ only where that addition is a rounding tie. Not seen in
+  any check below.
+- **division by `float(half)` is not correctly rounded**: the compiler
+  takes a reciprocal that is an ulp off for about half of all fp16 values
+  (`1.0f / float(h)`, fast math off), though `1.0f / x` of the same values
+  read as floats is exact. Every fp16 value a division reads is widened by
+  its bits (`h2f`); before that fix the Q4_K float route gave other codes
+  in a few blocks (3 of 1024 codes in a row of Qwen3-0.6B's `attn_q`).
+
+Checked against the CPU engine (aarch64 build of this tree, `--exact`,
+linux/arm64 container on the same Mac; `--raw -p "Explain why the sky is
+blue, briefly." -n 32`, VERIFICATION.md's run): the prompt's logits md5 and
+the 32 generated ids.
+
+| model | prompt | CPU logits md5 | tie-metal | ids |
+|---|---|---|---|---|
+| Qwen3-0.6B Q8_0 (Qwen) | 10 tokens | `41844d28b3b06e30770259d4d9ec584f` | same | same 32 |
+| Qwen3-0.6B Q6_K (Unsloth) | 10 | `df388aeb0cc95465c7f59a22198a8146` | same | same |
+| Qwen3-0.6B Q4_K_M (Unsloth) | 10 | `9b080e0d4b36c4eeb86b818c73525473` | same | same |
+| Qwen3-0.6B Q4_K_M | 1 ("Hello") | `8bf739cd2335e1abf6dfa262d33b9572` | same | same |
+| Qwen3-1.7B Q4_K_M (Unsloth) | 10 | `8ecfa373317036585a84016f56ea537d` | same | same |
+| Qwen3-4B Q4_K_M (Qwen) | 10 | `6e143fd2df623ada77b2ea8cf5146f09` | same | same |
+| Qwen3-4B Q4_K_M | 1,310 (three chunks; attention merges three 512-position chunks) | `986beea0fbe2d675df540002ee451a4d` | same | same |
+| Qwen3-4B Q8_0 (Qwen) | 10 | `990e49521127e85c1307c5e280f828e4` | same | same |
+
+The 32-bit hashes of Qwen3-0.6B Q8_0, Qwen3-1.7B Q4_K_M and Qwen3-4B
+Q4_K_M are VERIFICATION.md's published ones. The CPU engine writes only the
+prompt's logits, so generated tokens' logits are compared through their
+ids, not byte for byte; the kernels generating uses are the prompts'
+except the Q4_K / Q6_K GEMVs, which every prompt's head (Q6_K) and
+one-token prompts run too.
+
+Speed against fast mode (the same loaded machine, Dec 18, Qwen3-4B
+Q4_K_M, one run each, interleaved): tg128 exact 58.3 to 61.6 tok/s against
+fast 68.8 to 72.5 (0.84 to 0.87); pp512 exact 236 to 253 against fast 2,811
+to 3,292 (about 0.08). Decode is near the 10-15% budget; prompts are far
+outside it ("What is left"). Reruns give the same bytes (two exact runs,
+64 tokens: same ids and logits).
+
+Not covered: the golden suite (`tests/exact`, a Metal driver for
+`run_exact.py` is not written), `--kv f16` and `--kv q8` (the cache is
+f32), other weight types (refused), Qwen3.5.
+
+## Packaging
+
+`make metal-macos [MODEL=FILE.gguf]` (`scripts/metal/package.sh`) makes
+`build/metal/tie-macos/` and its `.tar.gz`:
+
+| path | |
+|---|---|
+| `bin/tie-metal` | the engine (`scripts/metal/build.sh`) |
+| `bin/server` | TIE's Go server, `GOOS=darwin GOARCH=arm64`, the images' flags (`-trimpath -ldflags="-s -w"`, no cgo) |
+| `bin/tie-serve` | runs the server on the engine: `tie-serve [MODEL.gguf] [server flags]`, `127.0.0.1:8080` unless `LISTEN` says otherwise, `SLOTS=1`, `WORKERS=1` |
+| `model/` | the model and its check file `.crc` (`tie-crc`), when `MODEL` is given |
+| `licenses/` | `LICENSE`, the repository's `licenses/`, `BUILD.JSON` (commit and each file's sha256, served at `/v1/build`) |
+
+The binaries carry only their linkers' ad-hoc signatures (`codesign -dv`:
+`adhoc,linker-signed`); nothing is installed, no launchd job is written,
+nothing outside the directory is touched. Checked Dec 18 with Qwen3-0.6B
+Q4_K_M: `/v1/chat/completions` from `tie-serve`, fast mode by default
+(the server's arm64 choice) and exact with `TIE_EXACT=1`. A browser
+download would need a Developer ID signature and notarization for
+Gatekeeper; that is a release step, not done here.
+
 ## What is left
 
 1. **The worker's refusals:** logprobs and logit_bias (the logits are in
    shared memory; the CPU engine's `w_emit_logprobs` and bias code can run
    on them), structured output (the CPU engine's `jgram.s` through the same
    Mach-O path), POINT, continuing a conversation without RESET, more than
-   one slot. Then `tie build --form macos` (directory and launchd plist).
+   one slot.
 2. **Sampling** is the CPU engine's `sample_top_p`, one step at a time;
    sampled decode does not queue steps on the GPU yet.
 3. **More families on the same ops:** Qwen2.5, Llama, Mistral (no q/k norm,
-   biases, other RoPE flags: new pack rows, no new runtime); Qwen3.5 needs
-   the CONV_L2, DELTA and GATED_NORM kernels.
+   biases, other RoPE flags: new pack rows, no new runtime). Qwen3.5
+   (`qwen35.opb`) needs the CONV_L2, DELTA, GATED_NORM and FFN_GLU kernels,
+   partial RoPE and the gated attention output, and `prog.s` to fill the
+   record's A4 .. A7 and per-layer states as that program uses them: not
+   started.
 4. **Stacking policy:** stacked gate | up cost Qwen3-0.6B decode 2%
    (599 vs 612 tok/s, under the lock, 1:51-1:59 am) and gained Qwen3-4B
    2%; single A/B runs the same night put the loss on gate | up (q | k
@@ -338,8 +479,17 @@ launches.
 5. **Limits today:** head dim 128; one MTLBuffer for the whole model file
    (`maxBufferLength`: larger files need the weights split over several
    buffers); context up to 65,536.
-6. **Exact mode on Metal** is roadmap item 10.
-7. **Qwen3-4B decode** is level with llama.cpp, not ahead. A diagnostic
+6. **Exact mode's prompt speed.** The prompt's products on the tensor units
+   (`kx_t_*`) are exact but far slower than fast mode's (TIE_PROF, a
+   512-token chunk of Qwen3-4B on a loaded machine: `kx_t_q4k` 11 to 13 ms
+   a call against 7.7 ms with the per-element steps left out): the int8
+   `matmul2d` of one 32-block at a time with its staging and barriers is
+   the larger part, the epilogue the rest. Not found yet: staging four
+   blocks a barrier and 128-row tiles gave no gain. Exact attention for
+   prompts (`kx_attn`, a threadgroup per head and token, `o` serial over
+   positions) is the next largest.
+7. **Qwen3-4B decode** was level with llama.cpp, not ahead (Dec 16); the
+   Dec 18 GEMV change above is not yet measured quietly. A diagnostic
    build without barriers (wrong results) ran far faster on Dec 16 morning
    (not a quiet machine, so no figure here): the drain and ramp at the five
    barriers of each layer, not the GEMVs' bandwidth, is where the time

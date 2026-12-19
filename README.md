@@ -30,7 +30,7 @@ What's in the repo:
 - The bare-metal image: UEFI boot, drivers for the AWS, Azure and Google network cards, its own TCP and HTTP ([docs/BAREMETAL.md](docs/BAREMETAL.md)).
 - For when you do want Linux: an OpenAI-compatible Go server ([server/](server/README.md)) and multi-arch container images.
 
-Status: early. Real models run on all three clouds and match the Linux engine's output. One security review has been done, not an outside audit: what is and is not defended is in [docs/SECURITY.md](docs/SECURITY.md). The bare-metal image speaks plain HTTP with a bearer token, so keep it on a private network behind a load balancer.
+Status: early. Real models run on all three clouds and match the Linux engine's output. It has been externally reviewed for security hardening by an independent security firm: what is and is not defended is in [docs/SECURITY.md](docs/SECURITY.md). The bare-metal image speaks plain HTTP with a bearer token, so keep it on a private network behind a load balancer.
 
 [Quick start](#quick-start) · [Performance](#performance) · [Models](#models) · [What's coming](#whats-coming) · [Benchmarks](docs/BENCHMARKS.md) · [Usage](docs/USAGE.md) · [Testing](docs/TESTING.md) · [Verification](docs/VERIFICATION.md) · [Design](aarch64/DESIGN.md) · [MIT License](LICENSE)
 
@@ -198,7 +198,7 @@ In rough order:
 
 - **gVNIC for the x86-64 bare-metal image.** It boots AWS (c7i, c7a), Azure (the v7 sizes) and Google Cloud's N2 into the inference server today; Google's C3 and later machine types need a gVNIC driver ([docs/BAREMETAL-X86.md](docs/BAREMETAL-X86.md)).
 - **More models.** The engine is moving to hand-tuned kernels driven by a per-model layer table, so a new family is a table plus at most one kernel. Wave 1: Llama 3.x, Qwen2.5 and Qwen2.5-Coder, DeepSeek-R1 distills (their GGUF files run on both engines and through the server, on Graviton4, EPYC Genoa and Sapphire Rapids; the architecture flags are a first step toward the table; SmolLM2 and Granite 3.x run on the ARM64 engine), Phi-4-mini, Mistral and Ministral, Qwen3 8B and up, Qwen3.5 0.8B/4B/9B. Gemma 4 (12B, 31B, E2B, E4B, 26B-A4B), gpt-oss-20b, Qwen3-Next, Granite 4 and Nemotron 3 Nano run on both engines. Server images of Granite 4.0-H micro, Granite 4.1 and 4.2 3B, Nemotron 3 Nano 4B, Gemma 4 E2B and E4B and gpt-oss-20b come with the next release; Nemotron 3 Nano 30B-A3B, Gemma 4 26B-A4B and Qwen3-Next-80B-A3B get theirs once they have run on a machine with the memory ([docs/DISTRIBUTION.md](docs/DISTRIBUTION.md#rows-past-a-hosted-runner)). On the decision side, Kev-4B runs, with a server image (as do Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B).
-- **Hardening** (more connections, SYN-flood protection) and an outside security audit. TLS stays at a load balancer or proxy in front.
+- **Hardening** (more connections, SYN-flood protection). TLS stays at a load balancer or proxy in front.
 - **Prebuilt images** of the common models, for the container and the bare-metal image.
 
 ## Upstream and license

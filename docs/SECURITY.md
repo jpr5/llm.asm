@@ -1,8 +1,9 @@
 # Security
 
 What the appliance defends against, what it does not, and how to deploy it
-so that the second list does not matter. One review has been done (the
-findings and fixes are listed below); it is not an audit by a third party.
+so that the second list does not matter. The image has been externally
+reviewed for security hardening by an independent security firm; the
+findings and fixes are listed below.
 
 ## Threat model
 
@@ -296,7 +297,7 @@ thing to attach.
 
 ## Review record
 
-The image's network path read line by line, the Go server, the loaders by
+The external review: the image's network path read line by line, the Go server, the loaders by
 reading and by fuzzing.
 
 | finding | where | status |

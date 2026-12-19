@@ -277,8 +277,16 @@ rows are the Volta engine's (nibbles, then the groups: 160 bytes a block).
 The encoder is `qmd3.asm` assembled with `-DQMD_V02` (QMD v02_02: the
 dependent QMD in DW15 / DW4, RELEASE0 in DW23-25 with a 32-bit payload, the
 C3C0 / C36F methods), and the host is `tieops` on upstream's Volta `nvrm.o`
-(NVIDIA's 580 driver): Volta has no GSP-RM, so no bare-metal image. Fast
-mode only; the null command form runs every host path on a synthetic file.
+(NVIDIA's 580 driver): Volta has no GSP-RM, so no bare-metal image. The
+null command form runs every host path on a synthetic file. Exact mode's
+rows are there under test only (`kernels/sm70/exact_rows.inc`, XROW:
+`TIE_EXACT=t`): the sm86 exact kernels assembled with the Volta macros,
+IMMA's k-step as a shared-memory IDP4A one (`kernels/sm70/exact_ext.inc`
+XG_MMAS), and a full-range I2F where XDIV / XSQRT need one (Volta's
+`S_I2F_S32` is exact to 2^22 only). On the SASS emulator (`XEMU_ARCH=sm70`)
+a one-token prompt gives the CPU's exact logits; on a V100 the rows do not
+yet (NaN logits on one token, Xid 13 on a chunk), so `TIE_EXACT=1` does not
+take them.
 
 A new ISA (sm89, sm120) is a new pack file with its own table and layouts;
 rows of a pack can be added or reordered without touching a program.

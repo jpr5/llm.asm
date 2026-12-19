@@ -186,7 +186,9 @@
     %endrep
 %endmacro
 
-; XG_MMAS A, B: the four IMMAs of a k-step
+; XG_MMAS A, B: the four IMMAs of a k-step (a pack without IMMA defines its
+; own first: kernels/sm70/exact_ext.inc)
+%ifnmacro XG_MMAS 2
 %macro XG_MMAS 2
     S_IMMA_16832_S8     R40, %1, %2, R4, CTRL_ALU(2)
     S_IMMA_16832_S8     R44, %1, (%2 + 2), R4, CTRL_ALU(2)
@@ -194,6 +196,7 @@
     S_IMMA_16832_S8     R52, (%1 + 4), (%2 + 2), R4, CTRL_YLD(15)
     S_NOP               CTRL_ALU(10)
 %endmacro
+%endif
 
 ; XG_LDX B, X, step, sb, guard: B fragments (pointers at the iteration's
 ; start, + 32 step) and xs (R28: the step's block)

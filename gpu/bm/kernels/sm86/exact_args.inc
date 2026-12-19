@@ -21,6 +21,13 @@ pack_forms_alloc:
     mov r12,rsi
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
     jnz .q8e
+%ifdef X_NO_Q8X
+    ; a pack without the GGUF-block IMMA GEMMs (kernels/sm70): no fast forms
+    xor eax,eax
+    pop r12
+    pop rbx
+    ret
+%else
     mov rdi,r12
     imul rdi,rdi,MAX_CHUNK
     xor esi,esi
@@ -52,6 +59,7 @@ pack_forms_alloc:
     pop r12
     pop rbx
     ret
+%endif
 .q8e:
     ; FMT_Q8E: int8 [MAX_CHUNK][max K], xs and xsum [max K / 32][MAX_CHUNK]
     mov rdi,r12

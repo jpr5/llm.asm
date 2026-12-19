@@ -39,7 +39,7 @@ v=$v70/build
 # first on the path, for the encoder's QMD v02_02 and C3C0 / C36F methods;
 # the qwen35 tree for its host tokenizer (tok.asm), CPU code only
 ops=$top/gpu/bm/runtime/ops
-inc="-I$ops/ -I$top/gpu/bm/kernels/sm70/ -I$v70/ -I$dense/ -I$q35/ -I$sh_/"
+inc="-I$ops/ -I$top/gpu/bm/kernels/sm70/ -I$v70/ -I$top/gpu/bm/kernels/sm86/ -I$dense/ -I$q35/ -I$sh_/"
 nasm -Werror -f elf64 $inc -o "$out/graph.o" "$ops/graph.asm"
 nasm -Werror -f elf64 $inc -o "$out/prog.o" "$ops/prog.asm"
 nasm -f elf64 $inc -o "$out/tok.o" "$ops/tok.asm"

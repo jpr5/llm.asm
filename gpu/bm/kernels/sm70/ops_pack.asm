@@ -44,12 +44,12 @@ extern k_qk_norm_rope_kv_batch_f16
 extern k_causal_gqa_batch_f16_outf16, k_causal_gqa_hmma_batch_f16_outf16
 extern k_swiglu_batch_outf16, k_copy_last_x
 extern sass_kernels_start, sass_kernels_end
-extern ops_qmd, ops_qmd_x, enc_kernel_va, enc_slot, ops_ctx, ops_mode
+extern ops_qmd, ops_qmd_x, enc_kernel_va, enc_slot, ops_ctx
 
 global pack_table, pack_table_end, pack_layouts, pack_layouts_end
 global pack_images, pack_images_end, pack_name, pack_bpad
 global pack_hold_ops, pack_regime, pack_state, pack_out_tok, pack_forms, pack_derive
-global pack_tail_batch, pack_forms_alloc, pack_derive_alt
+global pack_tail_batch
 
 %define QMD_DW11_SYSMEMBAR 0x44014000   ; kernels/sm70/dense nvrm_consts.inc
 %define QMD_SASS_SM70      0x70
@@ -69,11 +69,15 @@ global pack_tail_batch, pack_forms_alloc, pack_derive_alt
 %define ONE PB_ONE
 %define MANY PB_MANY
 %define LP LAY_PACK
+%define ANY PB_ANY
 %define LA LAY_ANY
+%include "tie_rows.inc"
 
 section .data
 align 8
 pack_table:
+; a whole activation row to another buffer (OPA_AUX = 1: tieops' logits dump)
+BROW OP_LAST_ROW, WT_NONE, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, p_x_dump, 0, k_x_copy, 16, 0x400, 256, 1, a_x_copy, 0, 0, 0
 ; ---- decode, B = 1 (bake_decode_matvec and its neighbours) ----
 ROW OP_EMBED,  WT_Q4_K, LP, ONE, FAM_QWEN3, 0, FMT_F32, PC_ANY, 0, 0, k_embed_q4_k, 32, 0x400, 256, 1, a_embed, 0, 0, 0
 ROW OP_EMBED,  WT_Q6_K, LP, ONE, FAM_QWEN3, 0, FMT_F32, PC_ANY, 0, 0, k_embed_q6_k, 40, 0x400, 256, 1, a_embed, 0, 0, 0
@@ -100,6 +104,7 @@ ROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F16P, PC_ANY, 0, 0,
 ROW OP_SWIGLU, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F16P, PC_ANY, 0, 0, k_swiglu_batch_outf16, 32, 0x400, 256, 1, a_swiglu_b, s_gy_b, 0, 0
 ; the last row of a chunk (the head reads one row)
 ROW OP_LAST_ROW, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_copy_last_x, 24, 0x400, 256, 1, a_last_row, 0, 0, 0
+%include "exact_rows.inc"
 pack_table_end:
 
 ; ---------------------------------------------------------------------------
@@ -119,6 +124,7 @@ pack_layouts_end:
 ; the code images the encoder uploads (start, end): the Volta dense kernels
 pack_images:
     dq sass_kernels_start, sass_kernels_end
+    dq pack_code_start, pack_code_end   ; exact mode's kernels (exact_code.inc)
 pack_images_end:
 
 pack_name:      db "sm70", 0
@@ -880,13 +886,9 @@ pack_tail_batch:
 ; pack_forms(edi = family) -> eax: the scratch forms its rows read; the
 ; one-row Q8_1 form in the prompt rows' storage, as the dense engine keeps it
 pack_forms:
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jnz x_forms
     mov eax,FMT_Q8_1 | FMT_F16P | FMT_Q8 | PF_SHARE_Q81
-    ret
-
-; pack_forms_alloc(edi = family, rsi = largest K) -> rax 0: no forms of the
-; pack's own (no FMT_Q8XS / FMT_Q8E rows yet)
-pack_forms_alloc:
-    xor eax,eax
     ret
 
 ; pack_derive(rdi = tensor record, esi = family) -> eax = a layout the pack
@@ -895,7 +897,8 @@ pack_derive:
     xor eax,eax
     ret
 
-; pack_derive_alt: exact mode's second form of a tensor (none yet)
-pack_derive_alt:
-    xor eax,eax
-    ret
+; exact mode (kernels/sm86/exact_args.inc: pack_forms_alloc, pack_derive_alt;
+; no fast forms of the pack's own, X_NO_Q8X) and its kernels (exact_code.inc)
+%define X_NO_Q8X
+%include "exact_args.inc"
+%include "exact_code.inc"

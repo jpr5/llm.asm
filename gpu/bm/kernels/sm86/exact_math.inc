@@ -36,6 +36,13 @@
     S_FSEL_R            %1, %2, %3, %4, XC
 %endmacro
 
+; XI2F d, s, T: d = float(s) (RN) for any int32 s; T a scratch register the
+; pack may use (one without a full-range I2F: kernels/sm70/exact_ext.inc)
+; (a single-line macro: the multi-line ones' local labels keep their numbers)
+%ifndef XI2F
+%define XI2F(d, s, t) S_I2F_S32 d, s, XC
+%endif
+
 ; XRNE d, s, T: d = rint(s) as int32 (|s| < 2^22), via 1.5 * 2^23
 %macro XRNE 3
     S_FADD_I            %3, %2, XF_MAGIC, XC
@@ -82,7 +89,7 @@
     S_LOP3_I            (%4+6), (%4+2), 0x7fffff, LOP3_AND, XC
     S_LOP3_I            (%4+6), (%4+6), 0x800000, LOP3_OR, XC  ; MB
     ; r ~ 1 / MB: bit seed, three Newton steps
-    S_I2F_S32           (%4+7), (%4+6), XC                     ; fb
+    XI2F((%4+7), (%4+6), (%4+8))                 ; fb
     S_MOV_I             (%4+8), 0x7ef311c7, XC
     S_ISUB_R            (%4+8), (%4+8), (%4+7), XC
     S_MOV_I             (%4+12), XF_ONE, XC
@@ -91,7 +98,7 @@
     S_FFMA_R            (%4+8), (%4+8), (%4+11), (%4+8), XC    ; r + r e
     %endrep
     ; Q0 = 16 rint(MA r 2^21), R0 = MA 2^25 - Q0 MB (mod 2^32: |R0| < 2^30)
-    S_I2F_S32           (%4+9), (%4+5), XC
+    XI2F((%4+9), (%4+5), (%4+10))
     S_FMUL_R            (%4+9), (%4+9), (%4+8), XC
     S_FMUL_I            (%4+9), (%4+9), 0x4a000000, XC
     XRNE                (%4+9), (%4+9), (%4+11)
@@ -100,7 +107,7 @@
     S_IMAD_R            (%4+11), (%4+9), (%4+6), RZ, XC
     S_ISUB_R            (%4+10), (%4+10), (%4+11), XC
     ; Q1 = Q0 + rint(R0 r), R1 = R0 - (Q1 - Q0) MB
-    S_I2F_S32           (%4+11), (%4+10), XC
+    XI2F((%4+11), (%4+10), (%4+12))
     S_FMUL_R            (%4+11), (%4+11), (%4+8), XC
     XRNE                (%4+11), (%4+11), (%4+12)
     S_IADD3_R           (%4+9), (%4+9), (%4+11), RZ, XC
@@ -208,7 +215,7 @@
     ; S1 = S0 + rint((N - S0^2) y 2^h' / 2)
     S_IMAD_R            (%3+14), (%3+13), (%3+13), RZ, XC
     S_ISUB_R            (%3+14), (%3+8), (%3+14), XC           ; res
-    S_I2F_S32           (%3+14), (%3+14), XC
+    XI2F((%3+14), (%3+14), (%3+15))
     S_MOV_I             (%3+15), 127, XC
     S_IADD3_R           (%3+15), (%3+15), (%3+7), RZ, XC
     S_IMAD_I            (%3+15), (%3+15), 0x800000, RZ, XC     ; 2^h'

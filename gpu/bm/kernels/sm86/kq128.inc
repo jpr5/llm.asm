@@ -863,10 +863,14 @@
 ; k_swiglu_quant_q8_xs_batch, its 32-block shared with lane ^ 1; R52..R55 the
 ; gate rows' SMEM (up: +256), R12 &q8, R14 &sc, R16 &XS, R1 / R2 -80 / 80,
 ; P5 q even (the block's scale and sums). Temps R4..R11, R24..R47, R136..R151.
+; Stalls of 2 / 6: every FMAX / FMIN and integer result is read 6 or more
+; cycles after its producer (test_kq128.py's static pass). With the clamp's
+; and the amax tree's FMNMX results read 4-5 cycles after them (the
+; emulator's 4) an L4 wrote wrong rows (Mistral-7B's logits 10.5 off).
 ; U(i): the up value (then q) of column i
 %define KH_U(i) (40 + (i) - ((i) / 8) * 44)
 %macro KH_GLU_PASS 0
-    S_ISETP_U32_R       CMP_GE, P0, R19, R56, CTRL_ALU(1)   ; a padding token: zeros
+    S_ISETP_U32_R       CMP_GE, P0, R19, R56, CTRL_ALU(2)   ; a padding token: zeros
     S_LDS_128           R24, R52, 0, CTRL_WR(0, 1)
     S_LDS_128           R28, R53, 0, CTRL_WR(0, 1)
     S_LDS_128           R32, R54, 0, CTRL_WR(0, 1)
@@ -878,8 +882,8 @@
     S_NOP               CTRL_WAIT(1, 1)
     %assign _i 0
     %rep 16
-    S_MOV_I             (24 + _i), 0, CTRL_ALU(1), PRED_P0
-    S_MOV_I             KH_U(_i), 0, CTRL_ALU(1), PRED_P0
+    S_MOV_I             (24 + _i), 0, CTRL_ALU(2), PRED_P0
+    S_MOV_I             KH_U(_i), 0, CTRL_ALU(2), PRED_P0
     %assign _i _i + 1
     %endrep
     S_NOP               CTRL_ALU(6)
@@ -888,40 +892,40 @@
     %rep 4
     %assign _i 0
     %rep 4
-    S_FMUL_I            (136 + _i), (24 + 4*_c + _i), 0xbfb8aa3b, CTRL_ALU(1)
+    S_FMUL_I            (136 + _i), (24 + 4*_c + _i), 0xbfb8aa3b, CTRL_ALU(2)
     %assign _i _i + 1
     %endrep
     %assign _i 0
     %rep 4
-    S_FMAX_R            (136 + _i), (136 + _i), R1, CTRL_ALU(1)
+    S_FMAX_R            (136 + _i), (136 + _i), R1, CTRL_ALU(2)
     %assign _i _i + 1
     %endrep
     %assign _i 0
     %rep 4
-    S_FMIN_R            (136 + _i), (136 + _i), R2, CTRL_ALU(1)
+    S_FMIN_R            (136 + _i), (136 + _i), R2, CTRL_ALU(2)
     %assign _i _i + 1
     %endrep
-    S_MUFU              MUFU_EX2, R136, R136, CTRL_WR(2, 1)
-    S_MUFU              MUFU_EX2, R137, R137, CTRL_WR(4, 1)
-    S_MUFU              MUFU_EX2, R138, R138, CTRL_WR(5, 1)
+    S_MUFU              MUFU_EX2, R136, R136, CTRL_WR(2, 2)
+    S_MUFU              MUFU_EX2, R137, R137, CTRL_WR(4, 2)
+    S_MUFU              MUFU_EX2, R138, R138, CTRL_WR(5, 2)
     S_MUFU              MUFU_EX2, R139, R139, CTRL_WR(1, 2)
     S_FADD_I            R136, R136, 0x3f800000, CTRL_WAIT(0x36, 1)
-    S_FADD_I            R137, R137, 0x3f800000, CTRL_ALU(1)
-    S_FADD_I            R138, R138, 0x3f800000, CTRL_ALU(1)
-    S_FADD_I            R139, R139, 0x3f800000, CTRL_ALU(3)
-    S_MUFU              MUFU_RCP, R136, R136, CTRL_WR(2, 1)
-    S_MUFU              MUFU_RCP, R137, R137, CTRL_WR(4, 1)
-    S_MUFU              MUFU_RCP, R138, R138, CTRL_WR(5, 1)
+    S_FADD_I            R137, R137, 0x3f800000, CTRL_ALU(2)
+    S_FADD_I            R138, R138, 0x3f800000, CTRL_ALU(2)
+    S_FADD_I            R139, R139, 0x3f800000, CTRL_ALU(6)
+    S_MUFU              MUFU_RCP, R136, R136, CTRL_WR(2, 2)
+    S_MUFU              MUFU_RCP, R137, R137, CTRL_WR(4, 2)
+    S_MUFU              MUFU_RCP, R138, R138, CTRL_WR(5, 2)
     S_MUFU              MUFU_RCP, R139, R139, CTRL_WR(1, 2)
     S_FMUL_R            (24 + 4*_c), (24 + 4*_c), R136, CTRL_WAIT(0x36, 1)
     %assign _i 1
     %rep 3
-    S_FMUL_R            (24 + 4*_c + _i), (24 + 4*_c + _i), (136 + _i), CTRL_ALU(1)
+    S_FMUL_R            (24 + 4*_c + _i), (24 + 4*_c + _i), (136 + _i), CTRL_ALU(2)
     %assign _i _i + 1
     %endrep
     %assign _i 0
     %rep 4
-    S_FMUL_R            (24 + 4*_c + _i), (24 + 4*_c + _i), KH_U(4*_c + _i), CTRL_ALU(1)
+    S_FMUL_R            (24 + 4*_c + _i), (24 + 4*_c + _i), KH_U(4*_c + _i), CTRL_ALU(2)
     %assign _i _i + 1
     %endrep
     %assign _c _c + 1
@@ -929,72 +933,72 @@
     ; amax of the 32-block (this lane's 16 and lane ^ 1's)
     %assign _i 0
     %rep 16
-    S_FMAX_ABS_R        (136 + _i), RZ, (24 + _i), CTRL_ALU(1)
+    S_FMAX_ABS_R        (136 + _i), RZ, (24 + _i), CTRL_ALU(2)
     %assign _i _i + 1
     %endrep
     %assign _i 0
     %rep 8
-    S_FMAX_R            (136 + 2*_i), (136 + 2*_i), (137 + 2*_i), CTRL_ALU(1)
+    S_FMAX_R            (136 + 2*_i), (136 + 2*_i), (137 + 2*_i), CTRL_ALU(2)
     %assign _i _i + 1
     %endrep
-    S_FMAX_R            R136, R136, R138, CTRL_ALU(1)
-    S_FMAX_R            R140, R140, R142, CTRL_ALU(1)
-    S_FMAX_R            R144, R144, R146, CTRL_ALU(1)
-    S_FMAX_R            R148, R148, R150, CTRL_ALU(3)
-    S_FMAX_R            R136, R136, R140, CTRL_ALU(1)
-    S_FMAX_R            R144, R144, R148, CTRL_ALU(4)
-    S_FMAX_R            R136, R136, R144, CTRL_ALU(4)
+    S_FMAX_R            R136, R136, R138, CTRL_ALU(2)
+    S_FMAX_R            R140, R140, R142, CTRL_ALU(2)
+    S_FMAX_R            R144, R144, R146, CTRL_ALU(2)
+    S_FMAX_R            R148, R148, R150, CTRL_ALU(6)
+    S_FMAX_R            R136, R136, R140, CTRL_ALU(2)
+    S_FMAX_R            R144, R144, R148, CTRL_ALU(6)
+    S_FMAX_R            R136, R136, R144, CTRL_ALU(6)
     S_SHFL_BFLY         R137, R136, 1, CTRL_WR(1, 4)
-    S_FMAX_R            R136, R136, R137, CTRL_WAIT(2, 4)   ; amax
-    S_MUFU              MUFU_RCP, R137, R136, CTRL_WR(2, 1)
-    S_FMUL_I            R138, R136, 0x3c010204, CTRL_ALU(1) ; sx = amax / 127
+    S_FMAX_R            R136, R136, R137, CTRL_WAIT(2, 6)   ; amax
+    S_MUFU              MUFU_RCP, R137, R136, CTRL_WR(2, 2)
+    S_FMUL_I            R138, R136, 0x3c010204, CTRL_ALU(2) ; sx = amax / 127
     S_FSETP_R           CMP_GT, P6, R136, RZ, CTRL_YLD(13)
     S_FSEL_R            R137, R137, RZ, P6, CTRL_WAIT(4, 4)
-    S_FMUL_I            R137, R137, 0x42fe0000, CTRL_ALU(4) ; 127 / amax
+    S_FMUL_I            R137, R137, 0x42fe0000, CTRL_ALU(6) ; 127 / amax
     %assign _i 0
     %rep 16
-    S_FMUL_R            (24 + _i), (24 + _i), R137, CTRL_ALU(1)
+    S_FMUL_R            (24 + _i), (24 + _i), R137, CTRL_ALU(2)
     %assign _i _i + 1
     %endrep
     %assign _i 0
     %rep 16
-    S_FADD_I            (24 + _i), (24 + _i), 0x4b400000, CTRL_ALU(1)   ; to the nearest, ties to even
+    S_FADD_I            (24 + _i), (24 + _i), 0x4b400000, CTRL_ALU(2)   ; to the nearest, ties to even
     %assign _i _i + 1
     %endrep
     ; q bytes (the low byte of each) and their sum
     %assign _i 0
     %rep 16
-    S_IADD3_I           KH_U(_i), (24 + _i), -0x4b400000, RZ, CTRL_ALU(1)
+    S_IADD3_I           KH_U(_i), (24 + _i), -0x4b400000, RZ, CTRL_ALU(2)
     %assign _i _i + 1
     %endrep
     %assign _k 0
     %rep 4
-    S_PRMT_I            (140 + _k), (24 + 4*_k), 0x0040, (25 + 4*_k), CTRL_ALU(1)
+    S_PRMT_I            (140 + _k), (24 + 4*_k), 0x0040, (25 + 4*_k), CTRL_ALU(2)
     %assign _k _k + 1
     %endrep
     %assign _k 0
     %rep 4
-    S_PRMT_I            (144 + _k), (26 + 4*_k), 0x0040, (27 + 4*_k), CTRL_ALU(1)
+    S_PRMT_I            (144 + _k), (26 + 4*_k), 0x0040, (27 + 4*_k), CTRL_ALU(2)
     %assign _k _k + 1
     %endrep
-    S_IADD3_R           R40, R40, R41, R42, CTRL_ALU(1)     ; q0 + q1 + q2
-    S_IADD3_R           R43, R43, R44, R45, CTRL_ALU(1)
+    S_IADD3_R           R40, R40, R41, R42, CTRL_ALU(2)     ; q0 + q1 + q2
+    S_IADD3_R           R43, R43, R44, R45, CTRL_ALU(2)
     %assign _k 0
     %rep 4
-    S_PRMT_I            (148 + _k), (140 + _k), 0x5410, (144 + _k), CTRL_ALU(1)
+    S_PRMT_I            (148 + _k), (140 + _k), 0x5410, (144 + _k), CTRL_ALU(2)
     %assign _k _k + 1
     %endrep
-    S_IADD3_R           R46, R46, R47, R4, CTRL_ALU(1)
-    S_IADD3_R           R5, R5, R6, R7, CTRL_ALU(1)
-    S_IADD3_R           R8, R8, R9, R10, CTRL_ALU(4)
+    S_IADD3_R           R46, R46, R47, R4, CTRL_ALU(2)
+    S_IADD3_R           R5, R5, R6, R7, CTRL_ALU(2)
+    S_IADD3_R           R8, R8, R9, R10, CTRL_ALU(6)
     S_STG_E_128         R12, 0, R148, CTRL_RD(3, 1)         ; 16 q8 bytes
-    S_IADD3_R           R40, R40, R43, R46, CTRL_ALU(1)
+    S_IADD3_R           R40, R40, R43, R46, CTRL_ALU(2)
     S_IADD3_R           R5, R5, R8, R11, CTRL_ALU(6)
     S_IADD3_R           R40, R40, R5, RZ, CTRL_ALU(6)
     S_SHFL_BFLY         R41, R40, 1, CTRL_WR(1, 4)
     S_IADD3_R           R40, R40, R41, RZ, CTRL_WAIT(2, 6)
     S_I2F_S32           R41, R40, CTRL_ALU(6)
-    S_FMUL_R            R42, R41, R138, CTRL_ALU(4)         ; ss = sx sum q
+    S_FMUL_R            R42, R41, R138, CTRL_ALU(6)         ; ss = sx sum q
     S_STG_E             R14, 0, R138, CTRL_RD(3, 1), PRED_P5   ; sc
     S_STG_E             R16, 0, R138, CTRL_RD(3, 1), PRED_P5   ; XS sx
     S_STG_E             R16, 8, R42, CTRL_RD(3, 1), PRED_P5    ; XS ss

@@ -143,6 +143,10 @@ def static():
     import sm86_emu as emu
     import audit_exact
     emu.INT_LAT = 6
+    # FMNMX too: an L4 read the old value of an FMAX / FMIN result 4-5 cycles
+    # after it (the SwiGLU epilogue's clamp and 32-block amax; upstream keeps
+    # every FMNMX result 6 cycles from its reader)
+    emu.INT_OPS = tuple(emu.INT_OPS) + ("S_FMAX", "S_FMIN")
     code, syms = xemu.assemble('%include "kq128.inc"\n')
     k = emu.Kernels(code, syms, emu.MACRO_FILES + [KQ, K128], collect=True)
     bad = sorted(set(audit_exact.static(k) + audit_exact.static_ctrl(k)))

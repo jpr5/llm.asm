@@ -50,6 +50,7 @@ default rel
 %define Q35B_JDN    0x100               ; Q35B job parks (q35b_jpark): the DeltaNet heads
 %define Q35B_JATT   0x101               ; ... the attention
 %define Q35B_JMOE   0x102               ; ... a mixture of experts' FFN (moe.inc moe_chunk)
+%define Q4MM_KIND   0x200               ; q35b_park kind of a Qwen4 matrix (qwen4.inc q4_mm): + its weight type
 %define Q35B_QMAIN  8                   ; (q35b_qmain)
 %define MOE_BDIM    4096                ; widest model a mixture's prompt chunk takes (moe.inc)
 ; Q35B: Qwen3.5 prompt chunks with batched matmuls (q35b_chunk, Linux build)
@@ -63,6 +64,17 @@ default rel
 %endif
 %endif
 %endif
+%endif
+; Q4X_ON: Qwen4 (GGUF qwen4exp, qwen4.inc), the Qwen3.5 build on Linux
+%define Q4X_ON 0
+%ifdef QWEN35
+%ifndef BARE_METAL
+%undef Q4X_ON
+%define Q4X_ON 1
+%endif
+%endif
+%if Q4X_ON
+extern g_q4k                            ; gguf.asm: a Qwen4 file's keys (qwen4.inc)
 %endif
 
 %ifndef BARE_METAL
@@ -2783,6 +2795,10 @@ kv_discard:
 ; vector in buf_x
 ; ----------------------------------------------------------------------------
 transformer_forward:
+%if Q4X_ON
+    cmp     qword [rel g_q4_on], 0      ; Qwen4 (qwen4.inc)
+    jne     qwen4_forward
+%endif
 %if GM_ON
     cmp     qword [rel g_gm_on], 0      ; Gemma 4 (gemma.inc), gpt-oss (2: gptoss.inc)
     je      .not_own
@@ -3731,6 +3747,10 @@ transformer_prefill:
     cmp     dword [rbx + CTX_Q4_EMBED], 0   ; read the prompt token by token
     jne     .per_token
 %endif
+%if Q4X_ON
+    cmp     qword [rel g_q4_on], 0      ; Qwen4 (qwen4.inc): .q4
+    jne     .q4
+%endif
 %if GM_ON
     cmp     qword [rel g_gm_on], 0      ; Gemma 4: chunks of up to GM_CB tokens
     je      .not_gm                     ; (gemma_chunk), a lone one through
@@ -3853,6 +3873,62 @@ transformer_prefill:
     add     r14, rsi
     sub     r13, rsi
     jmp     .q35b_lp
+%endif
+%if Q4X_ON
+    jmp     .per_token
+    ; Qwen4: the positions whose attention reads every cell (pos < top_k + CR - 1)
+    ; in chunks of up to Q35_PF_CHUNK (q35b_chunk), all but the last token; the
+    ; rest one token at a time (the indexer's selection), as the ARM engine
+.q4:
+%if Q35B
+    cmp     dword [rel g_q35b_off], 0
+    jne     .q4_tok
+    cmp     qword [rbx + CTX_DIM], MOE_BDIM
+    ja      .q4_tok
+.q4_lp:
+    lea     rsi, [r13 - 1]              ; all but the last token
+    cmp     rsi, 2
+    jb      .q4_tok
+    mov     rax, [rel g_q4k + Q4K_TOPK*8]
+    add     rax, [rel g_q4k + Q4K_CR*8]
+    dec     rax                         ; the first position with a selection
+    sub     rax, r14
+    jbe     .q4_tok
+    cmp     rax, rsi
+    cmovb   rsi, rax
+    mov     eax, Q35_PF_CHUNK
+    cmp     rsi, rax
+    cmova   rsi, rax
+    cmp     rsi, 2
+    jb      .q4_tok
+    mov     rdi, r12
+    mov     rdx, r14
+    push    rsi
+    sub     rsp, 8
+    call    q35b_chunk
+    add     rsp, 8
+    pop     rsi
+    test    eax, eax
+    jz      .q4_tok
+    lea     r12, [r12 + rsi*4]
+    add     r14, rsi
+    sub     r13, rsi
+    jmp     .q4_lp
+%endif
+.q4_tok:
+    test    r13, r13
+    jz      .done
+    mov     dword [rel g_q35_kftok], 0
+    mov     edi, [r12]
+    mov     rsi, r14
+    xor     edx, edx
+    cmp     r13, 1
+    sete    dl                          ; compute_logits for the last token
+    call    transformer_forward
+    add     r12, 4
+    inc     r14
+    dec     r13
+    jmp     .q4_tok
 %endif
 .per_token:
     test    r13, r13
@@ -5433,6 +5509,15 @@ q35b_size:
     mov     eax, [rel q35_moe_f]        ; (a mixture's expert rows)
     cmp     rax, r12
     cmova   r12, rax
+%if Q4X_ON
+    cmp     qword [rel g_q4_on], 0      ; (Qwen4: a mixer's up rows, hc dim; the
+    je      .m_nq4                      ; rest are fewer)
+    mov     rax, [rel g_q4k + Q4K_HC*8]
+    imul    rax, [rbx + CTX_DIM]
+    cmp     rax, r12
+    cmova   r12, rax
+.m_nq4:
+%endif
     ; offsets: X, XB, Q, ATT_OUT, GATE, COS, SIN
     mov     rdx, [rbx + CTX_DIM]
     shl     rdx, 2
@@ -5685,6 +5770,19 @@ q35b_mm_run:
     mov     r15, [rel q35b_M]
     mov     r13, [rel q35b_K]
     mov     rbp, [rel q35b_kind]
+%if Q4X_ON
+    cmp     ebp, Q4MM_KIND              ; a Qwen4 matrix (qwen4.inc q4_mm): its weight
+    jb      .nq4                        ; type, no pieces
+    lea     edi, [rbp - Q4MM_KIND]
+    call    matmul_set_wq4
+    mov     rdi, r14
+    mov     rsi, r15
+    mov     rdx, r13
+    xor     ecx, ecx
+    call    q35b_bmm
+    jmp     .done
+.nq4:
+%endif
     cmp     ebp, 2
     jne     .one
     mov     eax, [rbx + LT_PROJM]
@@ -6166,6 +6264,10 @@ deltanet_layer:
     mov     r9d, 2
     call    q35_mm
 %if Q35B
+%if Q4X_ON
+    cmp     qword [rel g_q4_on], 0      ; (Qwen4: below, for its output gate)
+    jne     .dn_tok
+%endif
     cmp     dword [rel q35_tiled], 0    ; a GGUF file's tiled value heads: per value
     jne     .dn_tok                     ; head below, a chunk's tokens too, each in
     cmp     dword [rel q35b_on], 0      ; turn (dn_dec_kh and dn_chunk_range group
@@ -6295,6 +6397,17 @@ deltanet_layer:
     mov     r14, [rbx + CTX_CONV_DIM]
     shl     r14, 2
     add     r14, [rbx + CTX_BUF_Q]      ; z region
+%if Q4X_ON
+    cmp     qword [rel g_q4_on], 0      ; Qwen4: o = on * sigmoid(z) (qwen4.inc)
+    je      .z_silu
+    mov     rdi, [rbx + CTX_BUF_ATT_OUT]
+    mov     rsi, r14
+    mov     rdx, [rbx + CTX_VAL_DIM]
+    call    sigmoid_mul_avx2
+    mov     r14, [rbx + CTX_BUF_ATT_OUT]
+    jmp     .z_done
+.z_silu:
+%endif
     mov     rdi, r14
     mov     rsi, [rbx + CTX_BUF_ATT_OUT]
     mov     rdx, [rbx + CTX_VAL_DIM]
@@ -10222,6 +10335,9 @@ ga_merge:
 %ifndef BARE_METAL
 %include "moe.inc"
 %endif
+%endif
+%if Q4X_ON
+%include "qwen4.inc"
 %endif
 %if ARCH_GG
 %include "gemma.inc"

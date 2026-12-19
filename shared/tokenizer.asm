@@ -45,6 +45,11 @@ extern g_tpl_force
 extern g_chat_pos
 extern g_spm
 %endif
+%ifdef QWEN35
+%ifndef BARE_METAL
+extern g_q4_on                          ; transformer.asm (qwen4.inc): a Qwen4 model
+%endif
+%endif
 
 ; ----------------------------------------------------------------------------
 ; uint64 tok_encode_bpe(const uint8 *text, uint64 len, uint32 *out_toks, uint64 max_toks)
@@ -382,6 +387,33 @@ tok_build_chat_prompt_sys:
 %ifdef QWEN35
     ; Template ids come from g_ctx (header-driven; Qwen3 legacy ids when the header fields are 0)
     lea     r15, [rel g_ctx]            ; raw_mode no longer needed
+    mov     qword [rsp + 24], 0         ; tokens before the user turn
+%ifndef BARE_METAL
+    ; Qwen4 (shared/qwen4.inc): its system turn with the reasoning effort off,
+    ; <|im_start|> "system\nReasoning effort is set to off." <|im_end|> "\n"
+    cmp     qword [rel g_q4_on], 0
+    je      .q4_sys_done
+    mov     [rsp + 16], rax             ; the user prompt's byte length
+    mov     edx, [r15 + CTX_TOK_IM_START]
+    mov     [r13], edx
+    lea     rdi, [rel tok_q4_sys]
+    mov     esi, tok_q4_sys_e - tok_q4_sys
+    lea     rdx, [r13 + 4]
+    lea     rcx, [r14 - 24]             ; room for the rest of the template
+    call    tok_encode_bpe
+    test    rax, rax
+    js      .done                       ; TOK_TOO_LONG
+    mov     edx, [r15 + CTX_TOK_IM_END]
+    mov     [r13 + rax*4 + 4], edx
+    mov     edx, [r15 + CTX_TOK_NL]
+    mov     [r13 + rax*4 + 8], edx
+    add     rax, 3
+    mov     [rsp + 24], rax
+    lea     r13, [r13 + rax*4]          ; the user turn after it
+    sub     r14, rax
+    mov     rax, [rsp + 16]
+.q4_sys_done:
+%endif
 %else
     ; Optional system turn: <|im_start|> system \n {system} <|im_end|> \n
     mov     r9, [rsp]
@@ -457,6 +489,19 @@ tok_build_chat_prompt_sys:
     add     rcx, 5
 
 %ifdef QWEN35
+%ifndef BARE_METAL
+    ; Qwen4: the reply opened by an empty <think></think> (2 tokens), thinking or not
+    ; (its template with enable_thinking false; thinking on is not offered yet)
+    cmp     qword [rel g_q4_on], 0
+    je      .q4_think_done
+    mov     edx, [r15 + CTX_TOK_THINK_START]
+    mov     [r13 + rcx*4 + 0], edx
+    mov     edx, [r15 + CTX_TOK_THINK_END]
+    mov     [r13 + rcx*4 + 4], edx
+    add     rcx, 2
+    jmp     .ret_cnt
+.q4_think_done:
+%endif
     ; think_mode == 0: empty think block <think>\n\n</think>\n\n (4 tokens), both families.
     ; think_mode == 1: Qwen3.5 appends "<think>\n" (2 tokens); Qwen3 appends nothing.
     ; A template that opens no think block (CTX_TPL_THINK_NL 2): nothing either way.
@@ -498,6 +543,9 @@ tok_build_chat_prompt_sys:
 
 .ret_cnt:
     mov     rax, rcx
+%ifdef QWEN35
+    add     rax, [rsp + 24]             ; (Qwen4: its system turn's tokens before)
+%endif
 .done:
     add     rsp, 32
     pop     r15
@@ -1489,6 +1537,11 @@ g_tok_pretok:   dq 1
 section .rodata
 tok_u8len:                              ; UTF-8 length by the lead byte's top 4 bits
     db      1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 3, 4
+%endif
+%ifdef QWEN35
+section .rodata
+tok_q4_sys:     db "system", 10, "Reasoning effort is set to off." ; Qwen4's system turn
+tok_q4_sys_e:
 %endif
 
 section .bss

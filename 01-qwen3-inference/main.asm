@@ -214,6 +214,9 @@ extern matmul_kernel_name
 extern g_gg_q4any
 extern g_q4kf_off
 extern g_q6_able
+%ifdef QWEN35
+extern g_q4_ple_path                    ; Qwen4's --ple FILE (shared/qwen4.inc)
+%endif
 %if WS_ON
 extern transformer_forward_batch
 extern transformer_q4kf_ok
@@ -843,13 +846,28 @@ _start:
     lea     rsi, [rel flg_cg_root]
     call    str_eq
     test    eax, eax
-    jz      .chk_proc_cg
+    jz      .chk_ple
     inc     rbx
     cmp     rbx, r12
     jae     .err_missing_value
     mov     rdi, [r13 + rbx*8]
     call    tp_set_cgroup_root
     jmp     .arg_next
+
+.chk_ple:
+%ifdef QWEN35
+    mov     rdi, r14                    ; Qwen4: its PLE table (shared/qwen4.inc)
+    lea     rsi, [rel flg_ple]
+    call    str_eq
+    test    eax, eax
+    jz      .chk_proc_cg
+    inc     rbx
+    cmp     rbx, r12
+    jae     .err_missing_value
+    mov     rax, [r13 + rbx*8]
+    mov     [rel g_q4_ple_path], rax
+    jmp     .arg_next
+%endif
 
 .chk_proc_cg:
     mov     rdi, r14
@@ -6000,6 +6018,7 @@ flg_h:          db "-h", 0
 flg_help:       db "--help", 0
 flg_cpus:       db "--cpus", 0
 flg_cg_root:    db "--cgroup-root", 0
+flg_ple:        db "--ple", 0
 flg_proc_cg:    db "--proc-cgroup", 0
 flg_sysfs:      db "--sysfs-cpu", 0
 flg_ptest:      db "--placement-test", 0

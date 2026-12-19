@@ -468,6 +468,24 @@ arch_tpls:
         .quad   tc_start, tq_pre, tc_suf, tq_close, tq_none, tq_imend, tq_imend
         // 17 template 16 after the BOS token <s> (Nemotron 3: add_bos_token)
         .quad   tn_start, tq_pre, tc_suf, tq_close, tq_none, tq_imend, tq_imend
+        // 18 Qwen4: its system turn with the reasoning effort off, the reply opened by
+        // an empty <think></think> (the file's template with enable_thinking false)
+        .quad   tq4_start, tq_pre, tq4_suf, tq_close, tq_none, tq_imend, tq_eot
+
+tq4_start:
+        TS      "<|im_start|>"
+        TT      "system\nReasoning effort is set to off."
+        TS      "<|im_end|>"
+        TT      "\n"
+        .byte   0
+tq4_suf:
+        TS      "<|im_end|>"
+        TT      "\n"
+        TS      "<|im_start|>"
+        TT      "assistant\n"
+        TS      "<think>"
+        TS      "</think>"
+        .byte   0
 
 tl31_start:
         TS      "<|begin_of_text|>"

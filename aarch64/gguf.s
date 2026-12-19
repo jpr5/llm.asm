@@ -7138,10 +7138,15 @@ gg_tokenizer:
         // the ids of a Qwen3.5 file are where gg_parse found the texts) ----
         ldr     x9, [x20, #GG_ARCH]             // llama, qwen2, granite: the template's tokens by
         cmp     x9, #GA_LLAMA                   // their texts, wherever they are
-        b.lo    22f
+        b.lo    21f
         bl      gg_whole
         bl      gg_tpl_compile
         b       25f
+21:
+        ldr     x9, [x20, #GG_Q4X]              // qwen4exp: its template's too (arch_tpls 18),
+        cbz     x9, 22f                         // with the Qwen3.5 ids as below
+        bl      gg_whole
+        bl      gg_tpl_compile
 22:
         ldr     x9, [x19, #CTX_VERSION]
         cmp     x9, #ASMBIN_VERSION_V3

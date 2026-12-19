@@ -51,7 +51,7 @@ def cpu_run(cpu, model, prompt, n, ctx):
 
 
 def metal_run(metal, model, ids, n, ctx):
-    r = subprocess.run([metal, "-m", model, "-c", str(ctx), "--ids", ",".join(map(str, ids)), "-n", str(n)],
+    r = subprocess.run([metal, "-m", model, "-c", str(ctx), "--fast", "--ids", ",".join(map(str, ids)), "-n", str(n)],
                        capture_output=True, text=True, timeout=600)
     if r.returncode:
         sys.exit("tie-metal failed:\n" + r.stderr[-2000:])

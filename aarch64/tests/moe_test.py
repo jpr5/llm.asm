@@ -21,12 +21,10 @@ On the files gen_moe_gguf.py wrote (DIR/moe.json):
   modes    a chat prompt of two chunks read in chunks (the default) gives the
            last logits and the text of one token at a time (--dump-all-logits)
   bad      each refusal prints its line, exit status 2
-moe.json's "loose" names files and the tolerances that replace these: "long"
-(the 14-token prompt's, of the spread) and "sets" for files where an int8
+moe.json's "loose" names files and the tolerances that replace these for the
+14-token prompt: "long" (of the spread) and "sets", for files where an int8
 rounding that falls the other way flips a near tie of the router and the
-Q4_K experts carry it on; "fast" / "fast_sets" for the fast build where the
-file's dense projections are Q4_K (fast mode quantizes their inputs per 256
-by design), and no one-token prompt is then required within 1e-5.
+Q4_K experts carry it on.
 Prints one line per check and "moe_test: ok" or "moe_test: FAIL".
 """
 import argparse
@@ -103,10 +101,9 @@ def main():
             routes[tuple(p)] = np.stack(ref.route_log, 1)          # [tokens, layers, k]
         for b in a.bin:
             tight = 0
-            fast = lo.get("fast") is not None and tag(b).startswith("fast/")
             for p in prompts:
-                tol = lo["fast"] if fast else lo.get("long", 2e-2) if len(p) > 1 else 2e-2
-                need = lo.get("fast_sets", 0.9) if fast else lo.get("sets", 0.9) if len(p) > 1 else 0.9
+                tol = lo.get("long", 2e-2) if len(p) > 1 else 2e-2
+                need = lo.get("sets", 0.9) if len(p) > 1 else 0.9
                 with tempfile.NamedTemporaryFile(suffix=".u32") as ex:
                     got, _ = logits(b, model, p, 4, rp, ex.name, ["--kv", "f32"])
                     eng = np.fromfile(ex.name, dtype="<u4")
@@ -115,7 +112,7 @@ def main():
                 rel, same, n, kl = gguf_ref.compare(want[tuple(p)], got)
                 if eng.size != r_.size:
                     check(False, "routes %s %s: --dump-experts wrote %d ids, %d expected" % (name, tag(b), eng.size, r_.size))
-                elif rel <= 1e-5 and not fast:          # the same hidden states: the same experts, in rank order
+                elif rel <= 1e-5:                       # the same hidden states: the same experts, in rank order
                     check((eng.reshape(r_.shape) == r_).all(),
                           "routes %s %s %d token(s): the reference's experts in every layer" % (name, tag(b), len(p)))
                 else:                                   # after a rounding that fell the other way: near ties may
@@ -129,9 +126,8 @@ def main():
                 tight += len(p) == 1 and rel <= 1e-5
                 check(rel <= tol and top, "ref %s %s %d token(s): %.2g of the spread, KL %.2g"
                       % (name, tag(b), len(p), rel, kl))
-            if not fast:
-                check(2 * tight >= len(ONE), "ref %s %s: %d of %d one-token prompts within 1e-5"
-                      % (name, tag(b), tight, len(ONE)))
+            check(2 * tight >= len(ONE), "ref %s %s: %d of %d one-token prompts within 1e-5"
+                  % (name, tag(b), tight, len(ONE)))
             seen = set()
             for t in (1, 3, 8, 17):
                 l, out = logits(b, model, LONG, t, rp)

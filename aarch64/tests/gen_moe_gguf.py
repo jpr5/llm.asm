@@ -181,8 +181,7 @@ def main():
     # loose: files on which the longer prompt (and, for the fast build, every prompt) is not
     # held to the reference's 2e-2 / 90%: past an int8 rounding that falls the other way, the
     # router's near ties flip and the Q4_K experts carry it on (long: tolerance of the 14-token
-    # prompt, sets: fraction of (token, layer) expert sets); fast: fast mode's Q4_K rows of the
-    # dense projections quantize their inputs per 256 by design (tolerance, sets)
+    # prompt, sets: fraction of (token, layer) expert sets)
     files = {"good": [], "bad": {}, "loose": {}}
 
     def put(name, **kw):
@@ -216,7 +215,7 @@ def main():
     qtpl = open(os.path.join(HERE, "qwen3_chat_template.jinja"), "rb").read()
     qm = dict(q3m=True, template=qtpl, vocab=nvocab, E=128, used=8)
     files["good"].append(put("synth-q1.gguf", **qm))
-    files["loose"]["synth-q2-q4km.gguf"] = {"long": 0.2, "sets": 0.8, "fast": 0.05, "fast_sets": 0.7}
+    files["loose"]["synth-q2-q4km.gguf"] = {"long": 0.2, "sets": 0.8}
     files["good"].append(put("synth-q2-q4km.gguf", head=T_Q6_K,
                              mtypes=dict({e: T_Q4_K for e in exps + ("attn_q.weight", "attn_k.weight",
                                                                     "attn_output.weight")},

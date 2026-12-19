@@ -69,12 +69,18 @@ extern ma_sass_kernels_start, ma_sass_kernels_end, ma_k_gemv_f32_4w, ma_sass_moe
 ; every family; a family's own rows (its numerics: the kernels its reference
 ; engine runs) come before them.
 ; ---------------------------------------------------------------------------
+%ifdef SASS_SM120
+%include "sm120_absent.inc"
+extern pack_absent
+%endif
 %macro ROW 19
+%ifndef SM86ONLY_%[%11]
     dd %1, %2, %6, %7, PM_FAST, %8
     dq %11
     dd %12, %13, %14, %15
     dq %16, %17, %9
     dd %10, %3, %4, %5, %18, %19
+%endif
 %endmacro
 %define ONE PB_ONE
 %define MANY PB_MANY
@@ -1056,6 +1062,16 @@ kq_entry:
 ; r10d = prefetch) -> rax = a further launch of the row (QMD; its constant
 ; bank at +256, zeroed); 0 when out of slots
 q_new:
+%ifdef SASS_SM120
+    push rax
+    lea rax,[rel pack_absent]           ; an SM86-only kernel: the call fails
+    cmp rsi,rax
+    pop rax
+    jne .have
+    xor eax,eax
+    ret
+.have:
+%endif
     push rbx
     push r12
     push r13

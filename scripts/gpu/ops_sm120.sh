@@ -1,0 +1,65 @@
+#!/bin/sh
+# ops.sh -- the op runtime's model engine (gpu/bm/runtime/ops: the runtime;
+# its encoders/qmd3.asm: NVIDIA's graph encoder; its families/: the graph
+# programs, NASM source through its opg.inc; gpu/bm/kernels/sm86/ops_pack.asm:
+# the kernel pack) built two ways from the same objects:
+#   build/gpu/ops/tops.blob  the bare-metal model engine blob (scripts/gpu/bm.sh
+#                            links it into the image)
+#   build/gpu/ops/tieops     a static Linux program on upstream's nvrm.o, for a
+#                            Linux GPU box (tests and benchmarks)
+# Upstream's objects (kernels/sm86/dense: kernels_sm86, gguf_loader,
+# tokenizer_gguf, nvrm; kernels/sm86/qwen35-moe: kernels, its symbols
+# prefixed q35_; kernels/sm86/multi-arch: kernels_sm86, kernels_moe, prefixed
+# ma_; shared/: tokenizer, pretok, math, syscalls) are built in a staging
+# tree beside gpu/upstream/shared, as bm.sh does, unmodified.
+# Needs nasm, GNU ld / objcopy, python3, make.
+set -eu
+top=$(cd "$(dirname "$0")/../.." && pwd)
+out=$top/build/gpu/ops_sm120
+src=$top/build/gpu/ops_sm120-src
+rm -rf "$src" "$out"
+mkdir -p "$src" "$out"
+cp -R "$top/00-engine" "$src/00-engine"
+cp -R "$top/gpu/upstream/shared" "$src/shared"
+dense=$src/00-engine/kernels/sm86/dense
+q35=$src/00-engine/kernels/sm86/qwen35-moe
+sh_=$src/shared
+
+# 1. upstream's objects
+make -s -C "$dense" SASS_DEFINES=-DSASS_SM120 build/kernels_sm86.o build/gguf_loader.o build/tokenizer_gguf.o \
+	build/nvrm.o build/syscalls.o build/pretok.o build/math.o build/tokenizer.o
+make -s -C "$q35" SASS_DEFINES=-DSASS_SM120 build/kernels.o
+ma=$src/00-engine/kernels/sm86/multi-arch
+make -s -C "$ma" SASS_DEFINES=-DSASS_SM120 build/kernels_sm86.o build/kernels_moe.o
+d=$dense/build
+# The Qwen3.5 engine's kernels share names with the dense image's: q35_*;
+# the multi-architecture engine's (Qwen3-30B-A3B's attention and experts): ma_*
+objcopy --prefix-symbols=q35_ "$q35/build/kernels.o" "$out/q35_kernels.o"
+objcopy --prefix-symbols=ma_ "$ma/build/kernels_sm86.o" "$out/ma_kernels.o"
+objcopy --prefix-symbols=ma_ "$ma/build/kernels_moe.o" "$out/ma_moe.o"
+nasm -Werror -f elf64 -I"$sh_/" -DBARE_METAL -o "$out/tokenizer_bm.o" "$sh_/tokenizer.asm"
+
+# 2. TIE's objects (programs.o: the graph programs)
+ops=$top/gpu/bm/runtime/ops
+inc="-I$ops/ -I$top/gpu/bm/kernels/sm86/ -I$dense/ -I$q35/ -I$sh_/"
+nasm -Werror -f elf64 $inc -o "$out/graph.o" "$ops/graph.asm"
+nasm -Werror -f elf64 $inc -o "$out/prog.o" "$ops/prog.asm"
+nasm -f elf64 $inc -o "$out/tok.o" "$ops/tok.asm"
+nasm -Werror -f elf64 $inc -o "$out/qmd3.o" "$ops/encoders/qmd3.asm"
+nasm -Werror -f elf64 -DSASS_SM120 $inc -o "$out/ops_pack.o" "$top/gpu/bm/kernels/sm86/ops_pack.asm"
+nasm -Werror -f elf64 -o "$out/sm120_absent.o" "$top/gpu/bm/kernels/sm86/sm120_absent.asm"
+nasm -Werror -f elf64 -I"$ops/" -I"$ops/families/" -o "$out/programs.o" "$ops/families/programs.asm"
+nasm -Werror -f elf64 $inc -o "$out/blob_shim.o" "$top/gpu/bm/blob_shim.asm"
+nasm -Werror -f elf64 $inc -o "$out/linux_main.o" "$top/gpu/bm/linux/main.asm"
+model="$out/prog.o $out/graph.o $out/qmd3.o $out/ops_pack.o $out/sm120_absent.o $out/tok.o $out/programs.o \
+	$d/kernels_sm86.o $out/q35_kernels.o $out/ma_kernels.o $out/ma_moe.o $d/gguf_loader.o $d/tokenizer_gguf.o $d/pretok.o $d/math.o"
+
+# 3. the Linux program
+ld -static -nostdlib -z noexecstack -o "$out/tieops" "$out/linux_main.o" $model \
+	"$d/tokenizer.o" "$d/nvrm.o" "$d/syscalls.o"
+
+# 4. the blob: fixed base, relocations kept, packed by upstream's m3_blob.py
+ld -static -nostdlib -q -z noexecstack --no-warn-rwx-segments -T "$top/gpu/bm/blob.ld" \
+	-o "$out/tops.elf" $model "$out/tokenizer_bm.o" "$out/blob_shim.o"
+python3 "$src/00-engine/baremetal/m3/m3_blob.py" "$out/tops.elf" "$out/tops.blob"
+ls -l "$out/tieops" "$out/tops.blob"

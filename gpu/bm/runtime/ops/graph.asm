@@ -701,10 +701,18 @@ conv_row:
 bclass_fam_ok:
     mov ecx,PB_MANY
     cmp dword [rel ops_many],0          ; a one-row chunk recorded as a batch
-    jne .b
+    jne .many
     cmp dword [rel ops_ctx+OC_B],1
     ja .b
     mov ecx,PB_ONE
+    jmp .b
+.many:
+    ; exact mode: a one-row chunk takes the one-row rows too, where the
+    ; table lists them first (the GEMVs on the chunk's weights, its prompt
+    ; rows: the same steps per (row, token) as the GEMMs, at a GEMV's cost)
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jz .b
+    mov ecx,PB_ONE | PB_MANY
 .b: test [rbx+PE_BCLASS],ecx
     jz .no
     mov ecx,[rbx+PE_FAM]

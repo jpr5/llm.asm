@@ -1411,13 +1411,36 @@ one-token tails (513 tokens in chunks of 512 on Qwen3-4B, 257 in chunks of
 256, 9 in chunks of 8 and 2 in chunks of 1 on `synth-g4-mix`), which were
 already. Qwen's Qwen3-4B and 8B keep the md5s above (`6e143fd2` /
 `0e7ea3d5`, `6cb8bbda` / `3bb34be3`, the 832 ids also in chunks of 100).
-A one-token exact prompt now takes the chunk graph's time (Unsloth's
+Fast mode is unchanged: the same tokens and lbench times, and fast launch
+traces equal main's. `synth-g4-mix` has 512 positions: a longer prompt
+(513 ids) gives other logits than the CPU engine's before and after the
+fix alike, since the runtime stops reading a prompt at the context's end
+(`lo_prefill`).
+
+A one-token exact prompt then took the chunk graph's time (Unsloth's
 Qwen3-4B: 8.7 ms before, 29.9 ms after on the A10G; 15.0 / 31.9 ms on the
-L4). Fast mode is unchanged: the same tokens and lbench times, and fast
-launch traces equal main's. `synth-g4-mix` has 512 positions: a longer
-prompt (513 ids) gives other logits than the CPU engine's before and after
-the fix alike, since the runtime stops reading a prompt at the context's
-end (`lo_prefill`).
+L4): at B = 1 its matrix products ran the GEMMs (`k_x_mm_q4k`,
+`k_x_mm_q80`: a CTA a 64-row tile for 32 tokens, one of them real; 95% of
+the chunk, `TIE_PROF`). Since December 18 an exact one-row chunk takes the
+one-row rows where the table lists them first (`bclass_fam_ok`): the
+GEMVs on the chunk's own weights, the Q8_0 prompt rows included
+(`k_x_mv_q80`, an exact row now), the same steps per (row, token) as the
+GEMMs. On the A10G (fork main 5d6c33b3 against the change, three runs):
+
+| one-token exact prompt | before | after |
+|---|---|---|
+| Unsloth Qwen3-4B Q4_K_M | 29.7-29.8 ms | 9.60-9.75 ms |
+| Qwen Qwen3-4B Q4_K_M | 29.8-29.9 ms | 9.61 ms |
+| Qwen Qwen3-8B Q4_K_M | 52.6-53.1 ms | 16.2-16.3 ms |
+
+The 4B chunk's matrix products 28.4 ms to 8.1 (`k_x_mv_q4k` 5.0 ms, the
+Q8_0 prompt rows' `k_x_mv_q80` 2.4, the head 0.74). Every prompt's exact
+logits are the CPU engine's before and after (`exact_prompts.sh`, every
+logit: `synth-g4-mix` 1, 3, 5 in chunks of 4, 9, 2 in chunks of 1;
+Unsloth's 4B 1, 2, 7, 513; Qwen's 4B and 8B one token; their standard and
+832-id prompts the published md5s), fast mode's launch traces and tokens
+are main's, and exact launch traces differ only in a one-row chunk's
+matrix products.
 
 On the GPUs (Wed Dec 16, 2026; gpuexact 3b6d9aa0 to d2bc2df7, the standard prompt's
 32 tokens and an 832-token prompt's 64, the prompt's logits): Qwen3-4B,

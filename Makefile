@@ -3565,3 +3565,12 @@ test-amdvf:
 
 # The exact-mode contract: reference, golden suite, harness (docs/EXACT.md)
 -include tests/exact/exact.mk
+
+# The Apple GPU engine as a native macOS program (docs/METAL.md "Packaging"):
+# build/metal/tie-macos and its .tar.gz (tie-metal, the server for
+# darwin/arm64, tie-serve, licenses; MODEL=FILE.gguf adds the model)
+.PHONY: metal metal-macos
+metal:
+	sh scripts/metal/build.sh
+metal-macos:
+	sh scripts/metal/package.sh $(MODEL)

@@ -229,6 +229,10 @@ jobs:
           python3 scripts/test_math.py build/avx1/test_math
           python3 scripts/test_math.py build/fq0/test_math
           python3 scripts/test_q4.py --bin build/avx1/test_q4 --avx1
+      - name: Load checks of damaged .asmbin files, default and AVX1 builds (scripts/test_model_check.py)
+        run: |
+          python3 scripts/test_model_check.py build/asm-llm
+          python3 scripts/test_model_check.py build/avx1/asm-llm
       - name: scripts/tie check and the template rewrite (make test-tie)
         run: |
           sudo apt-get install -y --no-install-recommends python3-jinja2

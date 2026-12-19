@@ -57,7 +57,13 @@ gguf_load:
         and     x1, x1, #~0x3FFF
         str     x1, [x22, #M_FSIZE]
         str     x24, [x22, #M_FBYTES]
-        mov     x0, #0
+        LDRG    x0, g_plepath                   // a second file (--ple): both in one range
+        cbz     x0, 31f
+        mov     w1, w23
+        mov     x2, x24
+        bl      ple_reserve
+        b       4f
+31:     mov     x0, #0
         mov     w2, #1                          // PROT_READ
         mov     w3, #1                          // MAP_SHARED
         mov     w4, w23
@@ -212,7 +218,10 @@ gguf_load:
         cbz     x0, 46f
         ldr     x0, [x0, #24]
 46:     str     x0, [x22, #M_VOCAB]
-
+        LDRG    x0, g_plepath
+        cbz     x0, 47f
+        bl      gguf_ple
+47:
         ldp     x19, x20, [sp, #16]
         ldp     x21, x22, [sp, #32]
         ldp     x23, x24, [sp, #48]
@@ -350,6 +359,176 @@ gguf_tensor:
         ldp     x29, x30, [sp], #48
         ret
 
+// ple_reserve(x0 = second file's path, w1 = the model file's descriptor,
+// x2 = its bytes) -> x0 the base of one read-only range holding the model
+// file (M_FSIZE bytes) and then the second file, each mapped where it lies
+// (no copies), so that one MTLBuffer covers both; M_FSIZE becomes the whole
+// range, g_pleoff the second file's offset in it
+ple_reserve:
+        stp     x29, x30, [sp, #-80]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        stp     x25, x26, [sp, #64]
+        mov     w19, w1
+        mov     x20, x2
+        mov     w1, #0                          // O_RDONLY
+        bl      _open
+        cmp     w0, #0
+        b.ge    1f
+        LADR    x0, s_pleopen
+        bl      die
+1:      mov     w21, w0
+        mov     x1, #0
+        mov     w2, #2                          // SEEK_END
+        bl      _lseek
+        mov     x22, x0                         // the second file's bytes
+        cmp     x22, #64
+        b.lt    9f
+        LADR    x9, g_m
+        ldr     x23, [x9, #M_FSIZE]             // the model file, in whole pages
+        mov     x1, #0x3FFF
+        add     x1, x22, x1
+        and     x1, x1, #~0x3FFF
+        add     x24, x23, x1                    // the range
+        mov     x0, #0
+        mov     x1, x24
+        mov     w2, #1                          // PROT_READ
+        mov     w3, #0x1002                     // MAP_ANON | MAP_PRIVATE: the reservation
+        mov     w4, #-1
+        mov     x5, #0
+        bl      _mmap
+        cmn     x0, #1
+        b.eq    9f
+        mov     x25, x0
+        mov     x1, x23
+        mov     w2, #1
+        mov     w3, #0x11                       // MAP_SHARED | MAP_FIXED
+        mov     w4, w19
+        mov     x5, #0
+        bl      _mmap
+        cmp     x0, x25
+        b.ne    9f
+        add     x0, x25, x23
+        mov     x26, x0
+        mov     x1, x22
+        mov     w2, #1
+        mov     w3, #0x11
+        mov     w4, w21
+        mov     x5, #0
+        bl      _mmap
+        cmp     x0, x26
+        b.ne    9f
+        mov     w0, w21
+        bl      _close
+        LADR    x9, g_m
+        str     x24, [x9, #M_FSIZE]
+        adrp    x9, g_pleoff@PAGE
+        str     x23, [x9, g_pleoff@PAGEOFF]
+        adrp    x9, g_plebytes@PAGE
+        str     x22, [x9, g_plebytes@PAGEOFF]
+        mov     x0, x25
+        ldp     x19, x20, [sp, #16]
+        ldp     x21, x22, [sp, #32]
+        ldp     x23, x24, [sp, #48]
+        ldp     x25, x26, [sp, #64]
+        ldp     x29, x30, [sp], #80
+        ret
+9:      LADR    x0, s_plemap
+        bl      die
+
+// gguf_ple(): the second file's tensors into the index after the model's,
+// their offsets in the range (its own keys are not kept)
+gguf_ple:
+        stp     x29, x30, [sp, #-64]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        LADR    x22, g_m
+        ldr     x20, [x22, #M_FILE]
+        LDRG    x23, g_pleoff
+        add     x20, x20, x23                   // its first byte
+        LDRG    x24, g_plebytes
+        add     x24, x20, x24                   // its end
+        ldr     w0, [x20]
+        movz    w1, #0x4747                     // "GGUF"
+        movk    w1, #0x4655, lsl #16
+        cmp     w0, w1
+        b.ne    9f
+        ldr     x21, [x20, #16]                 // keys: skipped
+        add     x19, x20, #24
+1:      cbz     x21, 2f
+        ldr     x0, [x19]
+        add     x19, x19, #8
+        add     x19, x19, x0
+        ldr     w0, [x19]
+        add     x1, x19, #4
+        bl      skip_val
+        mov     x19, x1
+        cmp     x19, x24
+        b.hi    9f
+        sub     x21, x21, #1
+        b       1b
+2:      ldr     x21, [x20, #8]                  // tensors, after the model's
+        ldr     x0, [x22, #M_NT]
+        add     x1, x0, x21
+        cmp     x1, #MAXT
+        b.hi    9f
+        mov     x2, #48
+        LADR    x9, g_t
+        madd    x9, x0, x2, x9                  // the first new record
+        str     x1, [x22, #M_NT]
+        mov     x10, x9
+        mov     x11, x21
+3:      cbz     x11, 5f
+        ldr     x0, [x19]
+        add     x1, x19, #8
+        add     x19, x1, x0
+        stp     x1, x0, [x10]
+        ldr     w0, [x19]
+        add     x1, x19, #4
+        ldr     x2, [x1]
+        mov     x3, #1
+        cmp     w0, #2
+        b.lo    4f
+        ldr     x3, [x1, #8]
+4:      stp     x2, x3, [x10, #16]
+        add     x19, x1, x0, lsl #3
+        ldr     w0, [x19]
+        ldr     x1, [x19, #4]
+        add     x19, x19, #12
+        stp     x0, x1, [x10, #32]
+        add     x10, x10, #48
+        cmp     x19, x24
+        b.hi    9f
+        sub     x11, x11, #1
+        b       3b
+5:      sub     x0, x19, x20                    // its data: 32-aligned, as written
+        add     x0, x0, #31
+        and     x0, x0, #~31
+        add     x0, x0, x23
+6:      cbz     x21, 7f
+        ldr     x1, [x9, #40]
+        add     x1, x1, x0
+        str     x1, [x9, #40]
+        add     x9, x9, #48
+        sub     x21, x21, #1
+        b       6b
+7:      ldp     x19, x20, [sp, #16]
+        ldp     x21, x22, [sp, #32]
+        ldp     x23, x24, [sp, #48]
+        ldp     x29, x30, [sp], #64
+        ret
+9:      LADR    x0, s_pletr
+        bl      die
+
+        .globl g_plepath, g_pleoff
+        .zerofill __DATA,__bss,g_plepath,8,3
+        .zerofill __DATA,__bss,g_pleoff,8,3
+        .zerofill __DATA,__bss,g_plebytes,8,3
+
 // read_int(w0 = GGUF type, x1 = value) -> x0 (zero / sign extended)
 read_int:
         cmp     w0, #0
@@ -446,6 +625,9 @@ s_mmap:   .asciz "cannot map the model file"
 s_magic:  .asciz "not a GGUF file"
 s_arch:   .asciz "GGUF without general.architecture"
 s_trunc:  .asciz "GGUF metadata unreadable"
+s_pleopen: .asciz "cannot open the --ple file"
+s_plemap: .asciz "cannot map the --ple file beside the model file"
+s_pletr:  .asciz "the --ple file is not a GGUF file we can read"
 
         .globl g_m
         .zerofill __DATA,__bss,g_m,M_SIZE,4

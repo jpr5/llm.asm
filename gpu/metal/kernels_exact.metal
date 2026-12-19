@@ -1388,9 +1388,9 @@ kernel void x35_delta(device const uchar *W [[buffer(0)]], device uchar *A [[buf
 }
 
 struct X35gArgs {               // GATED_NORM: y = silu(z) * (rmsnorm(x per head) * w)
-    ulong x, z, y, w;
+    ulong x, z, y, w;           //   (flags 1: sigmoid(z), Qwen4's gate)
     uint  B, H, ldx, ldz;
-    uint  ldy; float eps; uint pad0, pad1;
+    uint  ldy; float eps; uint flags, pad1;
 };
 kernel void x35_gnorm(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
                       constant X35gArgs &a [[buffer(2)]], uint2 tg [[threadgroup_position_in_grid]],
@@ -1406,7 +1406,8 @@ kernel void x35_gnorm(device const uchar *W [[buffer(0)]], device uchar *A [[buf
     const float inv = 1.0f / sqrt(ss / 128.0f + a.eps);
     for (uint m = 0; m < 4; m++) {
         const uint i = lane + 32 * m;
-        y[i] = csilu(z[i]) * ((v[m] * inv) * w[i]);
+        const float gz = (a.flags & 1) ? 1.0f / (cexp(-z[i]) + 1.0f) : csilu(z[i]);
+        y[i] = gz * ((v[m] * inv) * w[i]);
     }
 }
 

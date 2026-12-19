@@ -518,6 +518,49 @@ on the internal disk): the 16 greedy tokens of the 10-token prompt equal
 llama.cpp Metal's (the CPU engine's run on this file gave no tokens within 15 minutes at load 60, so it was not compared). Speed (load about 50, one run): the 10-token prompt 5.5 s,
 decode 26.6 tok/s.
 
+## Qwen4 (the qwen4 program)
+
+`gpu/bm/runtime/ops/families/qwen4.asm` runs `qwen4exp` files (Qwen4-35B-A3B
+and its fine-tunes), after llama.cpp's `src/models/qwen4exp.cpp`: the
+residual is four hyper-connection streams of `dim`; before each token mixer
+and each mixture of experts a mix makes the block's input from them, and
+after it the block's output goes back into every stream with its own
+weight. The token mixers are Qwen3.5's (Gated DeltaNet in three layers of
+four, with a sigmoid output gate; gated full attention in the fourth) and
+the experts Qwen3.5 MoE's (`moe_route`, `moe_glu`, the shared expert's
+`gate_add`). Six ops are new in the op layer (ops.inc, opg.inc, opdump.py;
+Metal only so far, numbered from 20):
+
+| op | | Metal |
+|---|---|---|
+| `hc_pre` 20 | rmsnorm of each stream (its own weights) | `k_hc_pre`, a threadgroup per (row, stream) |
+| `hc_act` 21 | silu(x / streams) of the low-rank projection | `k_hc_act` |
+| `hc_mix` 22 | the streams' mean of norm(stream) * sigmoid(gate) | `k_hc_mix` (half rows out for a prompt's GEMMs) |
+| `hc_add` 23 | stream s += 2 sigmoid(inject_s / streams) * out (`flags=1`: every stream = out, after the embedding) | `k_hc_add` |
+| `ple_rows` 24 | the PLE table's rows of each token's 2- and 3-gram hashes (the GGUF's `ple.layer_multipliers`, `head_offsets`, `head_vocab_sizes`, read where they lie in the file; an EOS or the start cuts the window; the last two tokens kept in a state) | `k_ple_rows` (IQ4_NL rows decoded), `k_ple_tok` |
+| `ple_mix` 25 | the PLE gate per stream (normed key . normed stream, a signed square root, sigmoid), the gated value, its rmsnorm, the depthwise conv dilated by the n-gram size over a history of 9 rows, stream += gated value + silu(conv) | `k_ple_gate`, `k_ple_conv` |
+
+The matrices around them (the mixes' down / inject and up, PLE key and value)
+are the existing `matmul` rows; `gated_norm` takes `flags=1` for the sigmoid
+gate (`GNA_FLAGS`).
+
+The PLE table (`per_layer_token_embd.weight`, 11.5 GB IQ4_NL) is not in
+the model's GGUF but in a second one: `tie-metal --ple FILE` (or `TIE_PLE`),
+as llama.cpp's `--ple`. `gguf.s` maps both files into one read-only range
+(the model file, then the table; `MAP_FIXED` into a reservation, no copies),
+indexes the table's tensors after the model's, and the one weights buffer
+covers both. The nextn (MTP) layer is not run. Attention is dense: Qwen4's
+QSA indexer picks the same cells as dense attention while the context is at
+most `attention.indexer.top_k` (2,048) tokens, so past that this program is
+not yet Qwen4's selection.
+
+Checked (Dec 18, 11:40 pm; banyohavlusu23's Qwen4-35B-A3B-Fable-5-Coding-
+Distilled Q4_K_M and unsloth's PLE shard, sha256 against Hugging Face, both on
+an external drive): the 16 greedy tokens of a 40-token prompt equal llama.cpp
+Metal's (3f4c934, `--ple`). At load 69 (not a measurement): decode 26.3
+tok/s, llama.cpp 12.1 in the same minutes; the first prompt of a run waits
+for the 33.5 GB of both files to come off the drive (172 s on that run).
+
 ## Packaging
 
 `make metal-macos [MODEL=FILE.gguf]` (`scripts/metal/package.sh`) makes

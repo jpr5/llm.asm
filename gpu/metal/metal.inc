@@ -28,6 +28,8 @@
 .equ WT_Q4_K,   12
 .equ WT_Q5_K,   13
 .equ WT_Q6_K,   14
+.equ WT_IQ4_NL, 20
+.equ WT_BF16,   30
 
 // ---- kernels (order of kernel_names in mtl.s) ------------------------------
 .equ K_EMBED,    0
@@ -84,7 +86,15 @@
 .equ K_MOE_MGU,  73      // + 0 q4k, 1 q5k, 2 q6k, 3 q80
 .equ K_MOE_MDN,  77      // + the same
 .equ K_MOE_COMB, 81
-.equ NKERNELS,   82
+.equ K_HC_PRE,   82      // Qwen4 (kernels.metal)
+.equ K_HC_ACT,   83
+.equ K_HC_MIX,   84
+.equ K_HC_ADD,   85
+.equ K_PLE_ROWS, 86
+.equ K_PLE_TOK,  87
+.equ K_PLE_GATE, 88
+.equ K_PLE_CONV, 89
+.equ NKERNELS,   90
 
 // ---- model record g_m (gguf.s fills the general fields; main.s M_CTX) ------
 .equ M_DIM,      0       // <arch>.embedding_length (shown; the program reads its own)
@@ -387,6 +397,7 @@
 .equ X35G_LDZ, 44
 .equ X35G_LDY, 48
 .equ X35G_EPS, 52
+.equ X35G_FLAGS, 56
 .equ X35G_SIZE, 64
 .equ X35R_QG, 0
 .equ X35R_K, 8
@@ -490,6 +501,60 @@
 .ifndef MX_MINB
 .equ MX_MINB, 32         // prompt rows from which MOE_GLU groups by expert
 .endif
+.equ HC_X, 0             // HcArgs (Qwen4's hyper-connections)
+.equ HC_Y, 8
+.equ HC_W, 16
+.equ HC_Z, 24
+.equ HC_B, 32
+.equ HC_K, 36
+.equ HC_HC, 40
+.equ HC_LDX, 44
+.equ HC_LDY, 48
+.equ HC_LDZ, 52
+.equ HC_M, 56
+.equ HC_FLAGS, 60
+.equ HC_EPS, 64
+.equ HC_ROW0, 68
+.equ HC_SIZE, 80
+.equ PL_W, 0             // PleArgs
+.equ PL_IDS, 8
+.equ PL_Y, 16
+.equ PL_ST, 24
+.equ PL_MUL, 32
+.equ PL_OFF, 40
+.equ PL_VOC, 48
+.equ PL_B, 56
+.equ PL_SP, 60
+.equ PL_N, 64
+.equ PL_PER, 68
+.equ PL_EOS, 72
+.equ PL_PD, 76
+.equ PL_LDY, 80
+.equ PL_LDW, 84
+.equ PL_SIZE, 88
+.equ PM_PK, 0            // PmArgs
+.equ PM_PV, 8
+.equ PM_RES, 16
+.equ PM_NRM, 24
+.equ PM_GATE, 32
+.equ PM_NK, 40
+.equ PM_NQ, 48
+.equ PM_NC, 56
+.equ PM_CW, 64
+.equ PM_HIST, 72
+.equ PM_B, 80
+.equ PM_K, 84
+.equ PM_HC, 88
+.equ PM_SP, 92
+.equ PM_LDK, 96
+.equ PM_LDV, 100
+.equ PM_LDR, 104
+.equ PM_LDN, 108
+.equ PM_LDG, 112
+.equ PM_N, 116
+.equ PM_KERN, 120
+.equ PM_EPS, 128
+.equ PM_SIZE, 144
 .equ GA_X, 0
 .equ GA_Y, 8
 .equ GA_W, 16

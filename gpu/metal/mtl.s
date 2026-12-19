@@ -707,6 +707,14 @@ kernel_names:
         .asciz  "k_moe_mdown_q6k"
         .asciz  "k_moe_mdown_q80"
         .asciz  "k_moe_comb"
+        .asciz  "k_hc_pre"
+        .asciz  "k_hc_act"
+        .asciz  "k_hc_mix"
+        .asciz  "k_hc_add"
+        .asciz  "k_ple_rows"
+        .asciz  "k_ple_tok"
+        .asciz  "k_ple_gate"
+        .asciz  "k_ple_conv"
 
         .section __TEXT,__cstring
 s_nodev:   .asciz "no Metal device"

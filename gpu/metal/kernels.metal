@@ -1432,3 +1432,207 @@ template [[host_name("k_moe_mdown_q4k")]] kernel void k_moe_mdown<WT_Q4_K>(devic
 template [[host_name("k_moe_mdown_q5k")]] kernel void k_moe_mdown<WT_Q5_K>(device const uchar *, device uchar *, constant MoeXArgs &, uint2, ushort);
 template [[host_name("k_moe_mdown_q6k")]] kernel void k_moe_mdown<WT_Q6_K>(device const uchar *, device uchar *, constant MoeXArgs &, uint2, ushort);
 template [[host_name("k_moe_mdown_q80")]] kernel void k_moe_mdown<WT_Q8_0>(device const uchar *, device uchar *, constant MoeXArgs &, uint2, ushort);
+
+// ============================================================================
+// Qwen4 (qwen4exp), fast mode: hyper-connections (hc residual streams of K)
+// and the PLE n-gram table, after llama.cpp's src/models/qwen4exp.cpp
+// (build_hc_mix, build_hc_combine, build_ple) and its PLE input.
+// ============================================================================
+struct HcArgs {
+    ulong x, y, w, z;           // x, z inputs and y the output (A); w weights (W)
+    uint  B, K, hc, ldx;        // K: one stream's width
+    uint  ldy, ldz, M, flags;   // M: hc_act's width, hc_add's inject column
+    float eps; uint row0, pad0, pad1;
+};
+// rmsnorm of each stream: a threadgroup per (row, stream)
+kernel void k_hc_pre(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                     constant HcArgs &a [[buffer(2)]], uint2 tg [[threadgroup_position_in_grid]],
+                     uint tid [[thread_index_in_threadgroup]],
+                     ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    threadgroup float part[8];
+    const uint b = tg.x, s = tg.y;
+    device const float *x = LOADF(a.x) + (ulong)(a.row0 + b) * a.ldx + s * a.K;
+    float acc = 0.0f;
+    for (uint i = tid; i < a.K; i += 256) acc += x[i] * x[i];
+    acc = simd_sum(acc);
+    if (lane == 0) part[sg] = acc;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float ss = 0.0f;
+    for (int i = 0; i < 8; i++) ss += part[i];
+    const float r = rsqrt(ss / float(a.K) + a.eps);
+    device const float *w = (device const float *)(W + a.w) + s * a.K;
+    device float *y = (device float *)(A + a.y) + (ulong)b * a.ldy + s * a.K;
+    for (uint i = tid; i < a.K; i += 256) y[i] = x[i] * r * w[i];
+}
+// silu(x / hc) over the first M columns: a threadgroup per row
+kernel void k_hc_act(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                     constant HcArgs &a [[buffer(2)]], uint b [[threadgroup_position_in_grid]],
+                     uint tid [[thread_index_in_threadgroup]]) {
+    device const float *x = LOADF(a.x) + (ulong)b * a.ldx;
+    device float *y = (device float *)(A + a.y) + (ulong)b * a.ldy;
+    const float rh = 1.0f / float(a.hc);
+    for (uint i = tid; i < a.M; i += 256) { const float v = x[i] * rh; y[i] = v / (1.0f + exp(-v)); }
+}
+// the streams' mean of x * sigmoid(z): a thread per (column, row); flags 2: half out
+kernel void k_hc_mix(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                     constant HcArgs &a [[buffer(2)]], uint2 tg [[threadgroup_position_in_grid]],
+                     uint tid [[thread_index_in_threadgroup]]) {
+    const uint i = tg.x * 256 + tid, b = tg.y;
+    if (i >= a.K) return;
+    device const float *x = LOADF(a.x) + (ulong)b * a.ldx + i;
+    device const float *z = LOADF(a.z) + (ulong)b * a.ldz + i;
+    float acc = 0.0f;
+    for (uint s = 0; s < a.hc; s++) acc += x[s * a.K] / (1.0f + exp(-z[s * a.K]));
+    acc = acc / float(a.hc);
+    if (a.flags & 2) ((device half *)(A + a.y))[(ulong)b * a.ldy + i] = half(acc);
+    else ((device float *)(A + a.y))[(ulong)b * a.ldy + i] = acc;
+}
+// y[s] += 2 sigmoid(z[M + s] / hc) x, every stream s (flags 1: y[s] = x)
+kernel void k_hc_add(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                     constant HcArgs &a [[buffer(2)]], uint2 tg [[threadgroup_position_in_grid]],
+                     uint tid [[thread_index_in_threadgroup]]) {
+    const uint i = tg.x * 256 + tid, b = tg.y;
+    if (i >= a.K) return;
+    const float v = LOADF(a.x)[(ulong)b * a.ldx + i];
+    device float *y = (device float *)(A + a.y) + (ulong)b * a.ldy + i;
+    if (a.flags & 1) {
+        for (uint s = 0; s < a.hc; s++) y[s * a.K] = v;
+        return;
+    }
+    device const float *z = LOADF(a.z) + (ulong)b * a.ldz + a.M;
+    const float rh = 1.0f / float(a.hc);
+    for (uint s = 0; s < a.hc; s++) y[s * a.K] += 2.0f / (1.0f + exp(-z[s] * rh)) * v;
+}
+
+// ---- PLE ---------------------------------------------------------------------
+struct PleArgs {
+    ulong w, ids, y, st;        // the table (W, IQ4_NL rows); token ids, out rows, the last two tokens (A)
+    ulong mul, off, voc;        // W offsets of the GGUF's ple.* u64 arrays
+    uint  B, sp, n, per;        // n-gram size, hash heads per n-gram
+    uint  eos, pd, ldy, ldw;    // pd: a head's width; ldw: table row bytes
+};
+static inline ulong rd64(device const uchar *p) {
+    ulong v = 0;
+    for (int i = 7; i >= 0; i--) v = (v << 8) | ulong(p[i]);
+    return v;
+}
+constant float kv_iq4nl[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
+// a threadgroup per row, a thread per column of a head: the n-gram hashes
+// (an EOS or the start cuts the window: those slots read as EOS), then the
+// heads' rows of the table
+kernel void k_ple_rows(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                       constant PleArgs &a [[buffer(2)]], uint b [[threadgroup_position_in_grid]],
+                       uint tid [[thread_index_in_threadgroup]]) {
+    threadgroup ulong rows[32];
+    const uint nh = (a.n - 1) * a.per;
+    if (tid < nh) {
+        device const uint *ids = (device const uint *)(A + a.ids);
+        device const uint *st = (device const uint *)(A + a.st);
+        long c[4];
+        c[0] = long(ids[b]);
+        bool cut = false;
+        for (uint s = 1; s < a.n; s++) {
+            long t = -1;
+            if (!cut) {
+                if (b >= s) t = long(ids[b - s]);
+                else if (a.sp >= s - b) t = long(st[s - b - 1]);
+            }
+            cut = cut || t < 0 || t == long(a.eos);
+            c[s] = cut ? long(a.eos) : t;
+        }
+        const uint g = tid / a.per;
+        ulong mixed = ulong(c[0]) * rd64(W + a.mul);
+        for (uint j = 1; j < g + 2; j++) mixed ^= ulong(c[j]) * rd64(W + a.mul + 8 * j);
+        rows[tid] = mixed % rd64(W + a.voc + 8 * tid) + rd64(W + a.off + 8 * tid);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    device float *y = (device float *)(A + a.y) + (ulong)b * a.ldy;
+    for (uint h = 0; h < nh; h++) {
+        device const uchar *blk = W + a.w + rows[h] * a.ldw + (tid >> 5) * 18;
+        const uint i = tid & 31;
+        const uchar q = (i < 16) ? (blk[2 + i] & 15) : (blk[2 + i - 16] >> 4);
+        y[h * a.pd + tid] = float(*(device const half *)blk) * kv_iq4nl[q];
+    }
+}
+// the last two tokens, for the next run (after k_ple_rows)
+kernel void k_ple_tok(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                      constant PleArgs &a [[buffer(2)]], uint tid [[thread_index_in_threadgroup]]) {
+    if (tid != 0) return;
+    device const uint *ids = (device const uint *)(A + a.ids);
+    device uint *st = (device uint *)(A + a.st);
+    const uint p1 = st[0];
+    st[1] = (a.B >= 2) ? ids[a.B - 2] : p1;
+    st[0] = ids[a.B - 1];
+}
+
+struct PmArgs {
+    ulong pk, pv, res, nrm, gate;   // A: keys [B][hc K], value [B][K], streams [B][hc K], scratch [B][hc K], gates [B][hc]
+    ulong nk, nq, nc, cw, hist;     // W: the norms (f32 [hc K]), the conv (f16 [hc K][kern]); A: the conv history
+    uint  B, K, hc, sp;
+    uint  ldk, ldv, ldr, ldn;
+    uint  ldg, n, kern, pad0;
+    float eps; uint pad1, pad2, pad3;
+};
+// per (row, stream): the gate from the normed key and query, then the
+// normed gated value into the scratch; a threadgroup each
+kernel void k_ple_gate(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                       constant PmArgs &a [[buffer(2)]], uint2 tg [[threadgroup_position_in_grid]],
+                       uint tid [[thread_index_in_threadgroup]],
+                       ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    threadgroup float4 part[8];
+    const uint b = tg.x, s = tg.y, K = a.K;
+    device const float *pk = LOADF(a.pk) + (ulong)b * a.ldk + s * K;
+    device const float *r = LOADF(a.res) + (ulong)b * a.ldr + s * K;
+    device const float *pv = LOADF(a.pv) + (ulong)b * a.ldv;
+    device const float *nk = (device const float *)(W + a.nk) + s * K;
+    device const float *nq = (device const float *)(W + a.nq) + s * K;
+    float4 acc = 0.0f;              // keys^2, query^2, key . query (weighted), value^2
+    for (uint i = tid; i < K; i += 256) {
+        const float k = pk[i], q = r[i], v = pv[i];
+        acc += float4(k * k, q * q, (k * nk[i]) * (q * nq[i]), v * v);
+    }
+    acc = float4(simd_sum(acc.x), simd_sum(acc.y), simd_sum(acc.z), simd_sum(acc.w));
+    if (lane == 0) part[sg] = acc;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float4 t = 0.0f;
+    for (int i = 0; i < 8; i++) t += part[i];
+    const float rk = rsqrt(t.x / float(K) + a.eps), rq = rsqrt(t.y / float(K) + a.eps);
+    const float sc = t.z * rk * rq / sqrt(float(K));
+    const float g = 1.0f / (1.0f + exp(-(sign(sc) * sqrt(max(fabs(sc), 1e-6f)))));
+    const float rn = rsqrt(g * g * t.w / float(K) + a.eps);
+    device const float *nc = (device const float *)(W + a.nc) + s * K;
+    device float *y = (device float *)(A + a.nrm) + (ulong)b * a.ldn + s * K;
+    for (uint i = tid; i < K; i += 256) y[i] = pv[i] * g * rn * nc[i];
+    if (tid == 0) ((device float *)(A + a.gate))[(ulong)b * a.ldg + s] = g;
+}
+// the depthwise causal conv dilated by n over the scratch rows (the history
+// before them), then streams += gated value + silu(conv); the history keeps
+// the last (kern - 1) n rows. A thread per channel, the rows in order.
+kernel void k_ple_conv(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                       constant PmArgs &a [[buffer(2)]], uint c [[thread_position_in_grid]]) {
+    const uint C = a.hc * a.K;
+    if (c >= C) return;
+    const int H = int((a.kern - 1) * a.n);
+    device float *hist = (device float *)(A + a.hist);
+    float h[16];
+    for (int r = 0; r < H; r++) h[r] = (a.sp != 0) ? hist[(ulong)r * C + c] : 0.0f;
+    float w[8];
+    device const half *cw = (device const half *)(W + a.cw) + (ulong)c * a.kern;
+    for (uint k = 0; k < a.kern; k++) w[k] = float(cw[k]);
+    device const float *nrm = LOADF(a.nrm);
+    const uint s = c / a.K, j = c % a.K;
+    for (uint b = 0; b < a.B; b++) {
+        float o = 0.0f;
+        for (uint k = 0; k < a.kern; k++) {
+            const int t = int(b) - int((a.kern - 1 - k) * a.n);
+            o += w[k] * ((t >= 0) ? nrm[(ulong)t * a.ldn + c] : h[H + t]);
+        }
+        const float gv = LOADF(a.pv)[(ulong)b * a.ldv + j] * LOADF(a.gate)[(ulong)b * a.ldg + s];
+        device float *y = (device float *)(A + a.res) + (ulong)b * a.ldr + c;
+        *y += gv + o / (1.0f + exp(-o));
+    }
+    for (int r = 0; r < H; r++) {
+        const int t = int(a.B) - H + r;
+        hist[(ulong)r * C + c] = (t >= 0) ? nrm[(ulong)t * a.ldn + c] : h[r + int(a.B)];
+    }
+}

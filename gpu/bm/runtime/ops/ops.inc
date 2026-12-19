@@ -94,6 +94,20 @@
                                 ;  A1 the routes, A3 a scratch [B, MOA_USED * M]
 %define OP_GATE_ADD     16      ; A2 += sigmoid(W0 . A1) * A0 + A3 (W0 f32 [K]; A3
                                 ;  optional: the routed experts' sum)
+; Qwen4 (qwen4exp): hyper-connections (HCA_HC streams of K) and the PLE n-gram
+; table (Metal only so far; numbers from 20, past the dense families' own)
+%define OP_HC_PRE       20      ; A2[b][s] = rmsnorm(A0[b][s]) * W0[s] per stream s
+                                ;  (HCA_FLAGS 1: row B-1 of A0 only, a head)
+%define OP_HC_ACT       21      ; A2[b][i] = silu(A0[b][i] / HCA_HC), i < M
+%define OP_HC_MIX       22      ; A2[b][i] = sum_s A0[b][s][i] sigmoid(A1[b][s][i]) / HCA_HC
+%define OP_HC_ADD       23      ; A2[b][s] += 2 sigmoid(A1[b][HCA_COL + s] / HCA_HC) A0[b]
+                                ;  (HCA_FLAGS 1: A2[b][s] = A0[b], every stream)
+%define OP_PLE_ROWS     24      ; A2[b] = W0's rows of token b's n-gram hashes
+                                ;  (PLA_*; the hash keys from the GGUF's ple.*)
+%define OP_PLE_MIX      25      ; A2 (= A3, the residual streams) += A1 gate_s +
+                                ;  silu(dilated conv of rmsnorm(A1 gate_s)), gate_s
+                                ;  from A0 (keys) and A3 per stream (PMA_*); W0 W1
+                                ;  W2 the key, query and conv norms; A4 A5 scratch
 
 ; ---------------------------------------------------------------------------
 ; One op call (the program fills it; ops_record reads it).
@@ -178,6 +192,24 @@
 %define MOA_NEXP        (OPA_AUX + 8)   ; u32 OP_MOE_GLU: experts; with A4 (a scratch
                                         ;  [B, MOA_USED * K]) and A5 (the expert map) a
                                         ;  backend may group a prompt's rows by expert
+%define GNA_FLAGS       (OPA_AUX + 16)  ; u32 OP_GATED_NORM 1: sigmoid(A1), not silu (Qwen4)
+; OP_HC_PRE .. OP_HC_ADD
+%define HCA_HC          (OPA_AUX + 0)   ; u32 streams
+%define HCA_EPS         (OPA_AUX + 4)   ; f32
+%define HCA_FLAGS       (OPA_AUX + 8)   ; u32
+%define HCA_COL         (OPA_AUX + 12)  ; u32 OP_HC_ADD: A1's first inject column
+; OP_PLE_ROWS
+%define PLA_STATE       (OPA_AUX + 0)   ; u64 the last two tokens before the run
+%define PLA_N           (OPA_AUX + 8)   ; u32 n-gram size
+%define PLA_PER         (OPA_AUX + 12)  ; u32 hash heads per n-gram
+%define PLA_EOS         (OPA_AUX + 16)  ; u32 the token that cuts an n-gram
+; OP_PLE_MIX
+%define PMA_CONV        (OPA_AUX + 0)   ; u64 the conv weights [hc K][kern] VA
+%define PMA_STATE       (OPA_AUX + 8)   ; u64 the conv history VA
+%define PMA_HC          (OPA_AUX + 16)  ; u32 streams
+%define PMA_EPS         (OPA_AUX + 20)  ; f32
+%define PMA_N           (OPA_AUX + 24)  ; u32 dilation (the n-gram size)
+%define PMA_KERN        (OPA_AUX + 28)  ; u32 conv taps
 
 ; ---------------------------------------------------------------------------
 ; Kernel pack rows (pack_table .. pack_table_end). The first row whose OP,

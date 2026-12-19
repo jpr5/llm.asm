@@ -51,9 +51,9 @@
 .equ PH_TMASK,   144
 
 .equ MAX_SC,     64
-.equ MAX_TE,     32
-.equ MAX_AC,     24
-.equ MAX_ST,     8
+.equ MAX_TE,     64
+.equ MAX_AC,     48
+.equ MAX_ST,     16
 .equ MAX_RO,     4
 .equ PMAXL,      128     // layers
 
@@ -154,8 +154,10 @@ tref_rec:
         cbnz    x0, 1f
         ldr     w0, [x19, #4]
         cmn     w0, #1
-        b.eq    1f
-        bl      tensor_rec
+        b.ne    2f
+        mov     x0, #0                          // absent, no fallback
+        b       1f
+2:      bl      tensor_rec
 1:      ldp     x19, x20, [sp, #16]
         ldp     x29, x30, [sp], #32
         ret
@@ -1023,6 +1025,10 @@ type_ok:
         b.eq    7f
         cmp     w1, #WT_Q5_K
         b.eq    7f
+        cmp     w1, #WT_F16                     // Qwen4: the PLE conv's weights
+        b.eq    7f
+        cmp     w1, #WT_IQ4_NL                  // Qwen4: the PLE table's rows
+        b.eq    7f
 8:      mov     x0, #0                          // no kernels
         ret
 6:      mov     x0, #2                          // not in the program's list
@@ -1046,7 +1052,19 @@ prog_setup:
         cbnz    x0, 0f
         LADR    x2, g_m
         ldr     x3, [x2, #(M_ARCH + 8)]
-        cmp     x3, #9                          // "qwen35moe"
+        cmp     x3, #8                          // "qwen4exp"
+        b.ne    6f
+        ldr     x3, [x2, #M_ARCH]
+        ldr     x4, [x3]
+        movz    x6, #0x7771                     // "qwen4exp"
+        movk    x6, #0x6e65, lsl #16
+        movk    x6, #0x6534, lsl #32
+        movk    x6, #0x7078, lsl #48
+        cmp     x4, x6
+        b.ne    1f
+        LADR    x1, prog_qwen4
+        b       1f
+6:      cmp     x3, #9                          // "qwen35moe"
         b.ne    5f
         ldr     x3, [x2, #M_ARCH]
         ldr     x4, [x3]
@@ -1616,6 +1634,9 @@ prog_qwen35:                                    // the shared Qwen3.5 program
         .p2align 3
 prog_qwen35moe:                                 // the shared Qwen3.5 MoE program
         .incbin "qwen35moe.opb"
+        .p2align 3
+prog_qwen4:                                     // the shared Qwen4 program (qwen4exp)
+        .incbin "qwen4.opb"
 
         .section __TEXT,__cstring
 s_nokey:    .asciz "the GGUF lacks a key the program reads: "

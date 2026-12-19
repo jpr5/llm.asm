@@ -141,6 +141,14 @@ _main:
         str     x0, [sp, #144]
         b       1b
 56:     mov     x0, x27
+        LADR    x1, o_ple                       // --ple FILE: a GGUF of more tensors (Qwen4's PLE table)
+        bl      streq
+        cbz     x0, 57f
+        bl      next_arg
+        adrp    x1, g_plepath@PAGE
+        str     x0, [x1, g_plepath@PAGEOFF]
+        b       1b
+57:     mov     x0, x27
         LADR    x1, o_bench
         bl      streq
         cbz     x0, 6f
@@ -162,7 +170,16 @@ _main:
 20:     cbnz    x22, 21f
         LADR    x0, s_usage
         bl      die
-21:     mov     x0, x22
+21:     LDRG    x0, g_plepath                   // else TIE_PLE (tie-serve's)
+        cbnz    x0, 26f
+        LADR    x0, s_envple
+        bl      _getenv
+        cbz     x0, 26f
+        ldrb    w1, [x0]
+        cbz     w1, 26f
+        adrp    x1, g_plepath@PAGE
+        str     x0, [x1, g_plepath@PAGEOFF]
+26:     mov     x0, x22
         bl      gguf_load
         LADR    x0, g_m
         ldr     x1, [x0, #M_MCTX]
@@ -739,8 +756,10 @@ o_exact:  .asciz "--exact"
 o_dump:   .asciz "--dump-logits"
 s_nodump: .asciz "cannot write the --dump-logits file"
 o_tok:    .asciz "--tokenize"
+o_ple:    .asciz "--ple"
+s_envple: .asciz "TIE_PLE"
 o_auto:   .asciz "auto"
-s_usage:  .asciz "usage: tie-metal -m MODEL.gguf [-c CTX] [--exact | --fast] [--opb PROGRAM.opb] (--worker | --ids 1,2,3 [-n N] [--dump-logits FILE] | --bench PP TG R)"
+s_usage:  .asciz "usage: tie-metal -m MODEL.gguf [-c CTX] [--exact | --fast] [--opb PROGRAM.opb] [--ple PLE.gguf] (--worker | --ids 1,2,3 [-n N] [--dump-logits FILE] | --bench PP TG R)"
 s_noids:  .asciz "no prompt ids (--ids 1,2,3)"
 s_ctx:    .asciz "prompt plus tokens to generate exceed the context (-c)"
 s_m1:     .asciz "tie-metal: qwen3 layers "

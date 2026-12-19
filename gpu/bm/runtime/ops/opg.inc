@@ -24,7 +24,7 @@
 ;   tensor NAME "gguf name" [optional] [types T...]
 ;   ltensor NAME "blk.%d.name" [optional] [types T...]   (per layer)
 ;                           (types: the GGUF types the program and its pack
-;                           rows serve, f32 f16 bf16 q8_0 q4_k q5_k q6_k;
+;                           rows serve, f32 f16 bf16 q8_0 q4_k q5_k q6_k iq4_nl;
 ;                           none: any; another type: the file is not served)
 ;   act NAME E [rows]       (f32, E elements; rows: x MAX_CHUNK)
 ;   view NAME = ACT + E     (E elements into ACT's first row)
@@ -34,7 +34,8 @@
 ;      for L in E ... end       if E ... [else ...] end
 ;      OPNAME key=value ...     (embed norm matmul rope_kv attention swiglu
 ;                               argmax last_row conv_l2 delta gated_norm
-;                               ffn_glu moe_route moe_glu gate_add;
+;                               ffn_glu moe_route moe_glu gate_add hc_pre
+;                               hc_act hc_mix hc_add ple_rows ple_mix;
 ;                               the keys below)
 ;
 ; Expressions: integers, floats, scalar names, L (the layer), B (the graph's
@@ -188,6 +189,42 @@ OPG_DELTAKEYS delta
 %define OPG_KK_moe_glu_used     1
 %define OPG_KO_moe_glu_nexp     56
 %define OPG_KK_moe_glu_nexp     1
+%define OPG_KO_gated_norm_flags 64
+%define OPG_KK_gated_norm_flags 1
+%macro OPG_HCKEYS 1
+ %define OPG_KO_%1_hc           48
+ %define OPG_KK_%1_hc           1
+ %define OPG_KO_%1_eps          52
+ %define OPG_KK_%1_eps          2
+ %define OPG_KO_%1_flags        56
+ %define OPG_KK_%1_flags        1
+%endmacro
+OPG_HCKEYS hc_pre
+OPG_HCKEYS hc_act
+OPG_HCKEYS hc_mix
+OPG_HCKEYS hc_add
+%define OPG_KO_hc_add_col       60
+%define OPG_KK_hc_add_col       1
+%define OPG_KO_ple_rows_state   48
+%define OPG_KK_ple_rows_state   8
+%define OPG_KO_ple_rows_n       56
+%define OPG_KK_ple_rows_n       1
+%define OPG_KO_ple_rows_per     60
+%define OPG_KK_ple_rows_per     1
+%define OPG_KO_ple_rows_eos     64
+%define OPG_KK_ple_rows_eos     1
+%define OPG_KO_ple_mix_conv     48
+%define OPG_KK_ple_mix_conv     6
+%define OPG_KO_ple_mix_state    56
+%define OPG_KK_ple_mix_state    8
+%define OPG_KO_ple_mix_hc       64
+%define OPG_KK_ple_mix_hc       1
+%define OPG_KO_ple_mix_eps      68
+%define OPG_KK_ple_mix_eps      2
+%define OPG_KO_ple_mix_n        72
+%define OPG_KK_ple_mix_n        1
+%define OPG_KO_ple_mix_kern     76
+%define OPG_KK_ple_mix_kern     1
 
 ; GGUF tensor types (types T...)
 %define OPG_GT_f32      0
@@ -197,6 +234,7 @@ OPG_DELTAKEYS delta
 %define OPG_GT_q5_k     13
 %define OPG_GT_q6_k     14
 %define OPG_GT_bf16     30
+%define OPG_GT_iq4_nl   20
 
 ; expression byte codes (the runtime's evaluator)
 ; END 0, U32 1 (+ dword), F32 2 (+ dword), META 3 (+ string), META_OR 4
@@ -1676,6 +1714,12 @@ OPG_DELTAKEYS delta
  %unmacro moe_route 1+
  %unmacro moe_glu 1+
  %unmacro gate_add 1+
+ %unmacro hc_pre 1+
+ %unmacro hc_act 1+
+ %unmacro hc_mix 1+
+ %unmacro hc_add 1+
+ %unmacro ple_rows 1+
+ %unmacro ple_mix 1+
 %endmacro
 
 %endif ; OPG_INC_ENGINE
@@ -1847,5 +1891,29 @@ OPG_DELTAKEYS delta
 %macro gate_add 1+
  OPG_STMT %1
  OPG_OP gate_add, 16
+%endmacro
+%macro hc_pre 1+
+ OPG_STMT %1
+ OPG_OP hc_pre, 20
+%endmacro
+%macro hc_act 1+
+ OPG_STMT %1
+ OPG_OP hc_act, 21
+%endmacro
+%macro hc_mix 1+
+ OPG_STMT %1
+ OPG_OP hc_mix, 22
+%endmacro
+%macro hc_add 1+
+ OPG_STMT %1
+ OPG_OP hc_add, 23
+%endmacro
+%macro ple_rows 1+
+ OPG_STMT %1
+ OPG_OP ple_rows, 24
+%endmacro
+%macro ple_mix 1+
+ OPG_STMT %1
+ OPG_OP ple_mix, 25
 %endmacro
 %endif ; OPG_INC_STMTS

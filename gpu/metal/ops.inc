@@ -36,6 +36,26 @@
 .equ MOA_USED,      48      // u32
 .equ MOA_FLAGS,     52      // u32 1: renormalized
 .equ MOA_NEXP,      56      // u32 MOE_GLU: experts (0: not given; the grouped form needs it, A4 and A5)
+.equ OP_HC_PRE,     20      // Qwen4: rmsnorm of each hyper-connection stream
+.equ OP_HC_ACT,     21      // silu(A0 / hc), M columns
+.equ OP_HC_MIX,     22      // the streams' mean of A0 sigmoid(A1)
+.equ OP_HC_ADD,     23      // A2[s] += 2 sigmoid(A1[col + s] / hc) A0 (flags 1: A2[s] = A0)
+.equ OP_PLE_ROWS,   24      // the PLE table's n-gram rows
+.equ OP_PLE_MIX,    25      // the PLE gate, dilated conv and residual add
+.equ HCA_HC,        48      // u32
+.equ HCA_EPS,       52      // f32
+.equ HCA_FLAGS,     56      // u32 HC_PRE 1: row B-1 only; HC_ADD 1: set
+.equ HCA_COL,       60      // u32 HC_ADD: the first inject column of A1
+.equ PLA_STATE,     48      // u64
+.equ PLA_N,         56
+.equ PLA_PER,       60
+.equ PLA_EOS,       64
+.equ PMA_CONV,      48      // u64 (file offset)
+.equ PMA_STATE,     56      // u64
+.equ PMA_HC,        64
+.equ PMA_EPS,       68      // f32
+.equ PMA_N,         72
+.equ PMA_KERN,      76
 
 // ---- one op call (OPA): the shared 304-byte record (OPLAYER-INTERFACE v2;
 // gpu/bm/runtime/ops/ops.inc on the oplayer branch). The program interpreter
@@ -104,6 +124,7 @@
 .equ DTA_NV,        60
 .equ GNA_EPS,       56      // f32
 .equ GNA_HDIM,      60      // u32
+.equ GNA_FLAGS,     64      // u32 1: sigmoid gate (Qwen4)
 // AUX of NORM
 .equ NRA_W,         48      // u64 weights (file offset)
 .equ NRA_EPS,       56      // f32
@@ -134,7 +155,7 @@
 .equ AR_BASE,       56      // u32 the handle whose memory this is (itself, or a view's base)
 .equ AR_COL,        60      // u32 first column in the base's rows
 .equ AR_SIZE,       64
-.equ MAXACT,        32
+.equ MAXACT,        96
 
 // ---- run context the pack's functions see -----------------------------------
 .equ OC_B,          0       // u32 rows of this run (prompt chunk; 1 in decode)

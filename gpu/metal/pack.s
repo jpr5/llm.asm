@@ -38,6 +38,14 @@ pack_rows:
         ROW OP_MOE_ROUTE, WT_ANY, (FMT_F32 | FMT_MH | FMT_MNORM), FMT_F32, PC_ANY, K_MOE_ROUTE, 0, args_moeroute
         ROW OP_MOE_GLU,   WT_ANY, (FMT_F32 | FMT_MH | FMT_MNORM), FMT_F32, PC_ANY, K_MOE_GU, 0, args_moeglu
         ROW OP_GATE_ADD,  WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_GATE_ADD, 0, args_gateadd
+        // Qwen4 (the qwen4 program): hyper-connections and the PLE table, fast mode
+        ROW OP_HC_PRE,    WT_ANY, FMT_F32, FMT_F32, PC_ANY,  K_HC_PRE, 0, args_hcpre
+        ROW OP_HC_ACT,    WT_ANY, FMT_F32, FMT_F32, PC_ANY,  K_HC_ACT, 0, args_hcact
+        ROW OP_HC_MIX,    WT_ANY, FMT_F32, FMT_F32, PC_ONE,  K_HC_MIX, 0, args_hcmix
+        ROW OP_HC_MIX,    WT_ANY, FMT_F32, FMT_MH,  PC_MANY, K_HC_MIX, 0, args_hcmix
+        ROW OP_HC_ADD,    WT_ANY, FMT_F32, FMT_F32, PC_ANY,  K_HC_ADD, 0, args_hcadd
+        ROW OP_PLE_ROWS,  WT_ANY, 0,       FMT_F32, PC_ANY,  K_PLE_ROWS, 0, args_plerows
+        ROW OP_PLE_MIX,   WT_ANY, FMT_F32, FMT_F32, PC_ANY,  K_PLE_GATE, 0, args_plemix
         ROW OP_EMBED,     WT_ANY, 0, FMT_F32, PC_ONE,  K_EMBED, PF_SSQ, args_embed
         ROW OP_EMBED,     WT_ANY, 0, FMT_F32, PC_MANY, K_EMBED, 0, args_embed
         ROW OP_NORM,      WT_ANY, FMT_F32, FMT_MNORM, PC_ONE, -1, PF_NEEDSSQ, 0
@@ -117,8 +125,18 @@ rowbytes:
         mul     x0, x0, x2
         ret
 3:      cmp     w0, #WT_F16
-        b.ne    4f
+        b.ne    31f
         lsl     x0, x1, #1
+        ret
+31:     cmp     w0, #WT_BF16
+        b.ne    32f
+        lsl     x0, x1, #1
+        ret
+32:     cmp     w0, #WT_IQ4_NL
+        b.ne    4f
+        lsr     x0, x1, #5
+        mov     x2, #18
+        mul     x0, x0, x2
         ret
 4:      lsl     x0, x1, #2
         ret
@@ -1101,6 +1119,8 @@ args_x35gn:
         str     w0, [x22, #LD_GX]
         ldr     w0, [x19, #GNA_EPS]
         str     w0, [x23, #X35G_EPS]
+        ldr     w0, [x19, #GNA_FLAGS]
+        str     w0, [x23, #X35G_FLAGS]
         mov     w0, #X35G_SIZE
         str     w0, [x22, #LD_BYTES]
         mov     w0, #32
@@ -1609,7 +1629,324 @@ args_gateadd:
         str     w0, [x22, #LD_TPT]
         AW_LEAVE 1
 
+// ---- Qwen4: hyper-connections, the PLE table ---------------------------------------
+// hc_io(x0 = HcArgs, slot of the input, slot of the output): x / ldx, y / ldy;
+// within an argument writer (x19 OPA)
+.macro HC_IO xin, xout
+        AREC    x24, \xin
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #HC_X]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #HC_LDX]
+        AREC    x24, \xout
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #HC_Y]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #HC_LDY]
+        ldr     w0, [x19, #HCA_HC]
+        str     w0, [x23, #HC_HC]
+        ldr     w0, [x19, #OPA_K]
+        str     w0, [x23, #HC_K]
+        ldr     w0, [x20, #OC_ROWS]
+        str     w0, [x23, #HC_B]
+        str     wzr, [x23, #HC_FLAGS]
+        str     wzr, [x23, #HC_ROW0]
+        str     xzr, [x23, #HC_Z]
+        mov     w0, #HC_SIZE
+        str     w0, [x22, #LD_BYTES]
+        mov     w0, #256
+        str     w0, [x22, #LD_TPT]
+.endm
+
+// HC_PRE: a threadgroup per (row, stream); flags 1: the chunk's last row
+args_hcpre:
+        AW_ENTER
+        HC_IO   OPA_IN, OPA_OUT
+        ldr     x0, [x19, #OPA_W]
+        str     x0, [x23, #HC_W]
+        ldr     w0, [x19, #HCA_EPS]
+        str     w0, [x23, #HC_EPS]
+        ldr     w1, [x19, #HCA_FLAGS]
+        tst     w1, #1
+        b.eq    1f
+        ldr     w0, [x20, #OC_B]
+        sub     w0, w0, #1
+        str     w0, [x23, #HC_ROW0]
+1:      ldr     w0, [x20, #OC_ROWS]
+        str     w0, [x22, #LD_GX]
+        ldr     w0, [x19, #HCA_HC]
+        str     w0, [x22, #LD_GY]
+        AW_LEAVE 1
+
+// HC_ACT: a threadgroup per row
+args_hcact:
+        AW_ENTER
+        HC_IO   OPA_IN, OPA_OUT
+        ldr     w0, [x19, #OPA_M]
+        str     w0, [x23, #HC_M]
+        ldr     w0, [x20, #OC_ROWS]
+        str     w0, [x22, #LD_GX]
+        AW_LEAVE 1
+
+// HC_MIX: a thread per (column, row); half rows out for a prompt (FMT_MH)
+args_hcmix:
+        AW_ENTER
+        HC_IO   OPA_IN, OPA_OUT
+        AREC    x24, OPA_IN2
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #HC_Z]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #HC_LDZ]
+        ldr     w1, [x21, #PE_OUT]
+        cmp     w1, #FMT_MH
+        b.ne    1f
+        mov     w0, #2
+        str     w0, [x23, #HC_FLAGS]
+        ldr     w0, [x23, #HC_LDY]
+        lsl     w0, w0, #1
+        str     w0, [x23, #HC_LDY]
+1:      ldr     w0, [x19, #OPA_K]
+        add     w0, w0, #255
+        lsr     w0, w0, #8
+        str     w0, [x22, #LD_GX]
+        ldr     w0, [x20, #OC_ROWS]
+        str     w0, [x22, #LD_GY]
+        AW_LEAVE 1
+
+// HC_ADD: a thread per (column, row), every stream
+args_hcadd:
+        AW_ENTER
+        HC_IO   OPA_IN, OPA_OUT
+        ldr     w0, [x19, #HCA_FLAGS]
+        str     w0, [x23, #HC_FLAGS]
+        ldr     w0, [x19, #HCA_COL]
+        str     w0, [x23, #HC_M]
+        ldr     w0, [x19, #OPA_IN2]
+        cbz     w0, 1f
+        AREC    x24, OPA_IN2
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #HC_Z]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #HC_LDZ]
+1:      ldr     w0, [x19, #OPA_K]
+        add     w0, w0, #255
+        lsr     w0, w0, #8
+        str     w0, [x22, #LD_GX]
+        ldr     w0, [x20, #OC_ROWS]
+        str     w0, [x22, #LD_GY]
+        AW_LEAVE 1
+
+// ple_arr(x0 = key after "<arch>.") -> x0 the file offset of the u64 array's
+// first element; dies when the key is absent or not an array of 64-bit values
+ple_arr:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        bl      gguf_archkey
+        bl      gguf_kv
+        cbz     x0, 9f
+        cmp     w1, #9                          // an array
+        b.ne    9f
+        ldr     w1, [x0]                        // of u64 / i64
+        cmp     w1, #10
+        b.lo    9f
+        cmp     w1, #11
+        b.hi    9f
+        add     x0, x0, #12
+        LADR    x1, g_m
+        ldr     x1, [x1, #M_FILE]
+        sub     x0, x0, x1
+        ldp     x29, x30, [sp], #16
+        ret
+9:      LADR    x0, s_plekey
+        bl      die
+
+// PLE_ROWS: k_ple_rows (a threadgroup per row, a thread per column of a
+// head), then k_ple_tok (the last two tokens, for the next run)
+args_plerows:
+        AW_ENTER
+        ldr     x0, [x19, #OPA_W]
+        str     x0, [x23, #PL_W]
+        ldr     w0, [x19, #OPA_WSTRIDE]
+        str     w0, [x23, #PL_LDW]
+        ldr     x0, [x20, #OC_IDS]
+        str     x0, [x23, #PL_IDS]
+        AREC    x24, OPA_OUT
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #PL_Y]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #PL_LDY]
+        ldr     x0, [x19, #PLA_STATE]
+        str     x0, [x23, #PL_ST]
+        ldr     w0, [x20, #OC_ROWS]
+        str     w0, [x23, #PL_B]
+        str     w0, [x22, #LD_GX]
+        ldr     w0, [x20, #OC_SP]
+        str     w0, [x23, #PL_SP]
+        ldp     w0, w1, [x19, #PLA_N]
+        cmp     w0, #4                          // n-grams of at most 4, 32 hash heads
+        b.hi    8f
+        cmp     w0, #2
+        b.lo    8f
+        stp     w0, w1, [x23, #PL_N]
+        sub     w2, w0, #1
+        mul     w2, w2, w1
+        cmp     w2, #32
+        b.hi    8f
+        ldr     w0, [x19, #PLA_EOS]
+        str     w0, [x23, #PL_EOS]
+        ldr     w0, [x19, #OPA_K]               // a head's width: 128 (a thread each)
+        cmp     w0, #128
+        b.ne    8f
+        str     w0, [x23, #PL_PD]
+        str     w0, [x22, #LD_TPT]
+        ldr     w0, [x19, #OPA_WT]
+        cmp     w0, #WT_IQ4_NL
+        b.ne    8f
+        LDRG    x0, g_plemul                    // the hash keys: looked up once
+        cbnz    x0, 1f
+        LADR    x0, k_plemul
+        bl      ple_arr
+        adrp    x1, g_plemul@PAGE
+        str     x0, [x1, g_plemul@PAGEOFF]
+        LADR    x0, k_pleoff
+        bl      ple_arr
+        adrp    x1, g_pleoffs@PAGE
+        str     x0, [x1, g_pleoffs@PAGEOFF]
+        LADR    x0, k_plevoc
+        bl      ple_arr
+        adrp    x1, g_plevoc@PAGE
+        str     x0, [x1, g_plevoc@PAGEOFF]
+1:      LDRG    x0, g_plemul
+        str     x0, [x23, #PL_MUL]
+        LDRG    x0, g_pleoffs
+        str     x0, [x23, #PL_OFF]
+        LDRG    x0, g_plevoc
+        str     x0, [x23, #PL_VOC]
+        mov     w0, #PL_SIZE
+        str     w0, [x22, #LD_BYTES]
+        add     x9, x22, #LD_SIZE
+        add     x10, x9, #LD_ARGS
+        mov     x11, #0
+2:      ldr     x12, [x23, x11]
+        str     x12, [x10, x11]
+        add     x11, x11, #8
+        cmp     x11, #PL_SIZE
+        b.lo    2b
+        mov     w0, #K_PLE_TOK
+        str     w0, [x9, #LD_KERNEL]
+        str     wzr, [x9, #LD_TGM]
+        mov     w0, #1
+        str     w0, [x9, #LD_GX]
+        str     w0, [x9, #LD_GY]
+        mov     w0, #32
+        str     w0, [x9, #LD_TPT]
+        mov     w0, #PL_SIZE
+        str     w0, [x9, #LD_BYTES]
+        AW_LEAVE 2
+8:      LADR    x0, s_plerows
+        bl      die
+
+// PLE_MIX: k_ple_gate (a threadgroup per (row, stream)), then k_ple_conv (a
+// thread per channel, the rows in order)
+args_plemix:
+        AW_ENTER
+        AREC    x24, OPA_IN
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #PM_PK]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #PM_LDK]
+        AREC    x24, OPA_IN2
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #PM_PV]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #PM_LDV]
+        AREC    x24, OPA_A3
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #PM_RES]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #PM_LDR]
+        AREC    x24, (OPA_A3 + 4)
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #PM_NRM]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #PM_LDN]
+        AREC    x24, (OPA_A3 + 8)
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #PM_GATE]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #PM_LDG]
+        ldr     x0, [x19, #OPA_W]
+        str     x0, [x23, #PM_NK]
+        ldr     x0, [x19, #OPA_W1]
+        str     x0, [x23, #PM_NQ]
+        ldr     x0, [x19, #OPA_W2]
+        str     x0, [x23, #PM_NC]
+        ldr     x0, [x19, #PMA_CONV]
+        str     x0, [x23, #PM_CW]
+        ldr     x0, [x19, #PMA_STATE]
+        str     x0, [x23, #PM_HIST]
+        ldr     w0, [x20, #OC_ROWS]
+        str     w0, [x23, #PM_B]
+        str     w0, [x22, #LD_GX]
+        ldr     w0, [x19, #OPA_K]
+        str     w0, [x23, #PM_K]
+        ldr     w1, [x19, #PMA_HC]
+        str     w1, [x23, #PM_HC]
+        str     w1, [x22, #LD_GY]
+        mul     w9, w0, w1                      // channels
+        ldr     w0, [x20, #OC_SP]
+        str     w0, [x23, #PM_SP]
+        ldp     w0, w1, [x19, #PMA_N]           // n, taps: (taps - 1) n <= 16, taps <= 8
+        str     w0, [x23, #PM_N]
+        str     w1, [x23, #PM_KERN]
+        cmp     w1, #8
+        b.hi    8f
+        cbz     w1, 8f
+        sub     w2, w1, #1
+        mul     w2, w2, w0
+        cmp     w2, #16
+        b.hi    8f
+        ldr     w0, [x19, #PMA_EPS]
+        str     w0, [x23, #PM_EPS]
+        mov     w0, #PM_SIZE
+        str     w0, [x22, #LD_BYTES]
+        mov     w0, #256
+        str     w0, [x22, #LD_TPT]
+        add     x10, x22, #LD_SIZE
+        add     x11, x10, #LD_ARGS
+        mov     x12, #0
+2:      ldr     x13, [x23, x12]
+        str     x13, [x11, x12]
+        add     x12, x12, #8
+        cmp     x12, #PM_SIZE
+        b.lo    2b
+        mov     w0, #K_PLE_CONV
+        str     w0, [x10, #LD_KERNEL]
+        str     wzr, [x10, #LD_TGM]
+        add     w0, w9, #255
+        lsr     w0, w0, #8
+        str     w0, [x10, #LD_GX]
+        mov     w0, #1
+        str     w0, [x10, #LD_GY]
+        mov     w0, #256
+        str     w0, [x10, #LD_TPT]
+        mov     w0, #PM_SIZE
+        str     w0, [x10, #LD_BYTES]
+        AW_LEAVE 2
+8:      LADR    x0, s_plemix
+        bl      die
+
+        .zerofill __DATA,__bss,g_plemul,8,3
+        .zerofill __DATA,__bss,g_pleoffs,8,3
+        .zerofill __DATA,__bss,g_plevoc,8,3
+
         .section __TEXT,__cstring
+k_plemul: .asciz "ple.layer_multipliers"
+k_pleoff: .asciz "ple.head_offsets"
+k_plevoc: .asciz "ple.head_vocab_sizes"
+s_plekey: .asciz "PLE: the GGUF lacks ple.layer_multipliers, ple.head_offsets or ple.head_vocab_sizes (u64 arrays)"
+s_plerows: .asciz "PLE: needs IQ4_NL rows of 128, n-grams of 2 to 4 and at most 32 hash heads"
+s_plemix: .asciz "PLE: conv of at most 8 taps and a history of at most 16 rows"
 s_moe:    .asciz "mixture of experts: more than 512 experts or a row wider than 4096"
 s_moex:   .asciz "mixture of experts, grouped: more than 4096 entries or 512 experts, or a deferred-norm input"
 s_moet:   .asciz "mixture of experts, grouped: expert weights not Q4_K, Q5_K, Q6_K or Q8_0"

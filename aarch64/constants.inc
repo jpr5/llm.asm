@@ -530,3 +530,63 @@
 .equ GMP_PA,                11
 .equ GMP_MR,                12          // (26B-A4B: a row's route; its experts' sum)
 .equ GMP_MC,                13
+
+// Qwen4 (GGUF qwen4exp, qwen4.inc): the per-layer table of what the qwen35moe layer table has no
+// room for (gguf.s fills it, q4_lt [MODEL_MAX_LAYERS][Q4L_STRIDE]), and the file's own keys (g_q4k,
+// u64 each). Pointers are absolute; weight types as the layer table's (0 Q8_0, 2 Q4_K, 3 Q6_K).
+.equ Q4L_STRIDE,            160
+.equ Q4L_HCAN,              0           // hc_attn_norm f32 [hc * dim] (stream s: [s * dim ..])
+.equ Q4L_HCAD,              8           //   down_inject rows [lr + hc][hc * dim]
+.equ Q4L_HCAU,              16          //   up rows [hc * dim][lr]
+.equ Q4L_HCFN,              24          // hc_ffn_norm, down_inject, up
+.equ Q4L_HCFD,              32
+.equ Q4L_HCFU,              40
+.equ Q4L_IQ,                48          // attention layers: indexer q_proj rows [ih * ikl][dim]
+.equ Q4L_IK,                56          //   k_proj rows [ikl][dim]
+.equ Q4L_IQN,               64          //   q_norm f32 [ikl]
+.equ Q4L_IKN,               72          //   k_norm f32 [ikl]
+.equ Q4L_PKEY,              80          // the PLE layer: ple_key rows [hc * dim][dim]
+.equ Q4L_PVAL,              88          //   ple_value rows [dim][dim]
+.equ Q4L_PNK,               96          //   ple_norm_key, ple_norm_query, ple_norm_conv f32 [hc * dim]
+.equ Q4L_PNQ,               104
+.equ Q4L_PNC,               112
+.equ Q4L_PCONV,             120         //   ple_conv1d as in the file: f16 [hc * dim][taps]
+.equ Q4L_WT,                128         // bytes: weight types of HCAD, HCAU, HCFD, HCFU, IQ, IK, PKEY, PVAL
+.equ Q4L_WT_HCAD,           128
+.equ Q4L_WT_HCAU,           129
+.equ Q4L_WT_HCFD,           130
+.equ Q4L_WT_HCFU,           131
+.equ Q4L_WT_IQ,             132
+.equ Q4L_WT_IK,             133
+.equ Q4L_WT_PKEY,           134
+.equ Q4L_WT_PVAL,           135
+.equ Q4L_QSA,               136         // byte: 1 an attention layer with the indexer
+.equ Q4L_PLE,               137         // byte: 1 the PLE layer
+// g_q4k (u64 each)
+.equ Q4K_HC,                0           // hyper_connection.count
+.equ Q4K_LR,                1           // hyper_connection.low_rank
+.equ Q4K_IH,                2           // attention.indexer.head_count
+.equ Q4K_IKL,               3           // attention.indexer.key_length
+.equ Q4K_TOPK,              4           // attention.indexer.top_k
+.equ Q4K_NG,                5           // ple.ngram_size
+.equ Q4K_PER,               6           // ple.heads_per_ngram
+.equ Q4K_PCK,               7           // ple.conv_kernel
+.equ Q4K_PEOS,              8           // ple.eos_token_id
+.equ Q4K_PHD,               9           // embedding_length_per_layer_input
+.equ Q4K_NEXTN,             10          // nextn_predict_layers
+.equ Q4K_PLEL,              11          // ple.layers[0]
+.equ Q4K_HAVE,              12          // bit i: key KEY_Q4X + i read
+.equ Q4K_NPL,               13          // entries of ple.layers
+.equ Q4K_CR,                14          // compress ratio of the indexer's layers (one for all)
+.equ Q4K_NMULT,             15          // entries of ple.layer_multipliers
+.equ Q4K_MULT,              16          // 8: ple.layer_multipliers
+.equ Q4K_OFF,               24          // 32: ple.head_offsets
+.equ Q4K_VOC,               56          // 32: ple.head_vocab_sizes
+.equ Q4K_NOFF,              88          // entries of head_offsets, head_vocab_sizes
+.equ Q4K_NVOC,              89
+.equ Q4K_NREC,              90          // entries of attention.recurrent_layers (g_q4rec bytes)
+.equ Q4K_NCR,               91          // entries of attention.compress_ratios (g_q4cr bytes)
+.equ Q4K_SIZE,              92
+.equ Q4_MAX_HC,             8
+.equ Q4_MAX_PH,             32          // PLE heads ((ngram - 1) * per)
+.equ Q4_MAX_NG,             8

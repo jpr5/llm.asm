@@ -165,7 +165,8 @@
         .equ    GG_Q3M,         968             // 1: general.architecture qwen3moe (GG_MOE 1, GG_ARCH 2):
                                                 // Qwen3 attention in every layer, experts without a
                                                 // shared one; its keys read as the qwen35moe ones
-        .equ    GG_SIZE,        976
+        .equ    GG_Q4X,         976             // 1: general.architecture qwen4exp (GG_MOE 1, GG_ARCH 2)
+        .equ    GG_SIZE,        984
         // tensor record (gg_tens): layer * TN_PER_LAYER + kind; then the embedding, the final norm
         .equ    TN_OFF,         0               // offset in the data section
         .equ    TN_TYPE,        8
@@ -174,7 +175,7 @@
         .equ    TN_SEEN,        32              // 1 + number of dimensions
         .equ    TN_D2,          40
         .equ    TN_SIZE,        48
-        .equ    TN_PER_LAYER,   54
+        .equ    TN_PER_LAYER,   72
         .equ    TN_EMB,         MODEL_MAX_LAYERS * TN_PER_LAYER
         .equ    TN_ONORM,       TN_EMB + 1
         .equ    TN_OUT,         TN_EMB + 2      // output.weight (qwen3, llama, qwen2, granite: an untied LM head)
@@ -183,7 +184,31 @@
         .equ    TN_PLE,         TN_EMB + 5      // gemma4 E2B / E4B: per_layer_token_embd.weight,
         .equ    TN_PLEP,        TN_EMB + 6      // per_layer_model_proj.weight, per_layer_proj_norm.weight
         .equ    TN_PLEN,        TN_EMB + 7
-        .equ    TN_COUNT,       TN_EMB + 8
+        .equ    TN_OHCN,        TN_EMB + 8      // qwen4exp: output_hc_norm, output_hc_down,
+        .equ    TN_OHCD,        TN_EMB + 9      // output_hc_up (the hyper-connection mixer
+        .equ    TN_OHCU,        TN_EMB + 10     // before the LM head)
+        .equ    TN_COUNT,       TN_EMB + 11
+        // qwen4exp's tensor kinds (gg_suffixes 54..71)
+        .equ    K_HCAN,         54              // hc_attn_norm, hc_attn_down_inject, hc_attn_up
+        .equ    K_HCAD,         55
+        .equ    K_HCAU,         56
+        .equ    K_HCFN,         57              // hc_ffn_norm, hc_ffn_down_inject, hc_ffn_up
+        .equ    K_HCFD,         58
+        .equ    K_HCFU,         59
+        .equ    K_QKVG,         60              // attn_qkv_gate [dim, conv + value width]
+        .equ    K_BA,           61              // ssm_beta_alpha [dim, 2 Hv]: beta rows, then alpha rows
+        .equ    K_IKN,          62              // indexer.k_norm, k_proj, q_norm, q_proj
+        .equ    K_IKP,          63
+        .equ    K_IQN,          64
+        .equ    K_IQP,          65
+        .equ    K_PCONV,        66              // ple_conv1d (F16 [4, hc dim]), ple_key, ple_norm_conv,
+        .equ    K_PKEY,         67              // ple_norm_key, ple_norm_query, ple_value
+        .equ    K_PNC,          68
+        .equ    K_PNK,          69
+        .equ    K_PNQ,          70
+        .equ    K_PVAL,         71
+        .equ    KEY_Q4X,        174             // 174..190: qwen4exp's own keys (read as qwen35moe.*: g_q4k)
+        .equ    GG_TYPE_F16,    1
         .equ    KEY_REQUIRED,   0x7FFF          // keys 0..14
         .equ    KEY_Q35_FIRST,  16              // keys 16..22: qwen35 only
         .equ    KEY_ALIAS,      22              // key 22 + i is key i (1..9) under the qwen35 prefix
@@ -724,6 +749,189 @@ gg_alias_nm:
 9:
         ret
 
+// gg_alias_q4(x0 name, x1 length) -> x0, x1: a qwen4exp.* name as the same key under
+// qwen35moe (a copy in gg_name, names up to 63 bytes), else the name as it is. Leaf;
+// clobbers x9-x14.
+gg_alias_q4:
+        cmp     x1, #9
+        b.ls    9f
+        add     x13, x1, #1                     // "qwen35moe." + rest: one byte longer
+        cmp     x13, #63
+        b.hi    9f
+        ADDR    x12, gg_s_qwen4exp
+        mov     x9, #0
+1:
+        ldrb    w10, [x0, x9]
+        ldrb    w11, [x12, x9]
+        cmp     w10, w11
+        b.ne    9f
+        add     x9, x9, #1
+        cmp     x9, #8
+        b.lo    1b
+        ldrb    w10, [x0, #8]
+        cmp     w10, #'.'
+        b.ne    9f
+        ADDR    x12, gg_s_qwen35moe
+        ADDR    x11, gg_name
+        mov     x9, #0
+2:
+        ldrb    w10, [x12, x9]
+        strb    w10, [x11, x9]
+        add     x9, x9, #1
+        cmp     x9, #9
+        b.lo    2b
+        mov     x14, #8                         // from the dot on
+3:
+        ldrb    w10, [x0, x14]
+        strb    w10, [x11, x9]
+        add     x9, x9, #1
+        add     x14, x14, #1
+        cmp     x14, x1
+        b.lo    3b
+        strb    wzr, [x11, x9]
+        mov     x0, x11
+        mov     x1, x13
+9:
+        ret
+
+// gg_q4_check (gg_parse, x20 = g_gg, after the keys): qwen4exp's own keys present and the
+// shape qwen4.inc runs: 2..8 streams, a low rank of 32..4096 in blocks of 32, 1..16 indexer
+// heads of 32..256 in blocks of 32, one compress ratio above 1 for the indexer's layers that
+// divides top_k, n-grams of 2..8 with (ngram - 1) * heads_per_ngram <= 32 heads, a PLE conv
+// kernel of 4, one PLE layer, a recurrent one; the layer types as full_attention_interval
+// gives them. The MTP blocks (nextn_predict_layers) are not run: GG_BLOCKS is the trunk.
+gg_q4_check:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        ADDR    x10, g_q4k
+        ldr     x9, [x10, #(Q4K_HAVE * 8)]
+        movz    x11, #0xFBFF                    // every key but nextn_predict_layers (bit 10)
+        movk    x11, #0x1, lsl #16
+        bics    xzr, x11, x9
+        b.ne    8f
+        ldr     x9, [x10, #(Q4K_HC * 8)]
+        sub     x11, x9, #2
+        cmp     x11, #(Q4_MAX_HC - 2)
+        b.hi    9f
+        ldr     x9, [x10, #(Q4K_LR * 8)]
+        tst     x9, #31
+        b.ne    9f
+        sub     x11, x9, #32
+        cmp     x11, #(4096 - 32)
+        b.hi    9f
+        ldr     x9, [x10, #(Q4K_IH * 8)]
+        sub     x11, x9, #1
+        cmp     x11, #15
+        b.hi    9f
+        ldr     x9, [x10, #(Q4K_IKL * 8)]
+        tst     x9, #31
+        b.ne    9f
+        sub     x11, x9, #32
+        cmp     x11, #(256 - 32)
+        b.hi    9f
+        ldr     x9, [x10, #(Q4K_NG * 8)]
+        sub     x11, x9, #2
+        cmp     x11, #(Q4_MAX_NG - 2)
+        b.hi    9f
+        ldr     x12, [x10, #(Q4K_PER * 8)]
+        sub     x11, x9, #1
+        mul     x11, x11, x12                   // PLE heads
+        cbz     x11, 9f
+        cmp     x11, #Q4_MAX_PH
+        b.hi    9f
+        ldr     x12, [x10, #(Q4K_NOFF * 8)]
+        cmp     x12, x11
+        b.lo    9f
+        ldr     x12, [x10, #(Q4K_NVOC * 8)]
+        cmp     x12, x11
+        b.lo    9f
+        ldr     x12, [x10, #(Q4K_NMULT * 8)]
+        cmp     x12, x9
+        b.lo    9f
+        mov     x13, #0                         // each head: 0 < vocab, offset + vocab < 2^31
+1:
+        add     x14, x10, x13, lsl #3
+        ldr     x15, [x14, #(Q4K_VOC * 8)]
+        ldr     x16, [x14, #(Q4K_OFF * 8)]
+        cbz     x15, 9f
+        adds    x16, x16, x15
+        b.cs    9f
+        lsr     x17, x16, #31
+        cbnz    x17, 9f
+        add     x13, x13, #1
+        cmp     x13, x11
+        b.lo    1b
+        ldr     x9, [x10, #(Q4K_PCK * 8)]
+        cmp     x9, #4
+        b.ne    9f
+        ldr     x9, [x10, #(Q4K_NPL * 8)]
+        cmp     x9, #1
+        b.ne    9f
+        // the trunk: block_count less the MTP blocks; the layer types and compress ratios
+        ldr     x12, [x10, #(Q4K_NEXTN * 8)]
+        ldr     x13, [x20, #GG_BLOCKS]
+        subs    x13, x13, x12
+        b.ls    9f
+        str     x13, [x20, #GG_BLOCKS]
+        ldr     x9, [x10, #(Q4K_PLEL * 8)]
+        cmp     x9, x13
+        b.hs    9f
+        ldr     x14, [x20, #GG_INTERVAL]
+        cbnz    x14, 2f
+        mov     x14, #4
+2:
+        ldr     x9, [x10, #(Q4K_NREC * 8)]
+        cmp     x9, x13
+        b.lo    9f
+        ldr     x9, [x10, #(Q4K_NCR * 8)]
+        cmp     x9, x13
+        b.lo    9f
+        ADDR    x15, g_q4rec
+        ADDR    x16, g_q4cr
+        mov     x17, #0                         // the indexer's compress ratio
+        mov     x9, #0                          // layer
+3:
+        add     x11, x9, #1
+        udiv    x12, x11, x14
+        msub    x12, x12, x14, x11              // (l + 1) % interval
+        cmp     x12, #0
+        cset    w12, ne                         // recurrent
+        ldrb    w11, [x15, x9]
+        cmp     w11, w12
+        b.ne    9f
+        ldrb    w11, [x16, x9]
+        cbz     w12, 4f
+        cbnz    w11, 9f                         // a recurrent layer has no indexer
+        b       5f
+4:
+        cbz     w11, 9f                         // every attention layer has one,
+        cbz     x17, 41f                        // all with one ratio
+        cmp     x11, x17
+        b.ne    9f
+41:
+        mov     x17, x11
+5:
+        add     x9, x9, #1
+        cmp     x9, x13
+        b.lo    3b
+        cmp     x17, #1
+        b.ls    9f
+        str     x17, [x10, #(Q4K_CR * 8)]
+        ldr     x9, [x10, #(Q4K_TOPK * 8)]
+        cbz     x9, 9f
+        udiv    x11, x9, x17
+        msub    x11, x11, x17, x9
+        cbnz    x11, 9f
+        ldr     x9, [x10, #(Q4K_PLEL * 8)]      // the PLE layer: a recurrent one
+        ldrb    w11, [x15, x9]
+        cbz     w11, 9f
+        ldp     x29, x30, [sp], #16
+        ret
+8:
+        FAIL    gg_e_q4keys
+9:
+        FAIL    gg_e_q4shape
+
 // gg_strlen(x0 NUL-terminated) -> x0. Leaf; clobbers x9, x10.
 gg_strlen:
         mov     x9, x0
@@ -845,6 +1053,14 @@ gg_parse:
         mov     x24, x0
         mov     x25, x1
 47:
+        ldr     x9, [x20, #GG_Q4X]              // qwen4exp: its keys are read as qwen35moe ones
+        cbz     x9, 47f
+        mov     x0, x24
+        mov     x1, x25
+        bl      gg_alias_q4
+        mov     x24, x0
+        mov     x25, x1
+47:
         ldr     x9, [x20, #GG_NEMO]             // nemotron_h(_moe): its keys are read as the
         cbz     x9, 48f                         // granitehybrid ones (gg_alias_nm)
         mov     x0, x24
@@ -874,6 +1090,8 @@ gg_parse:
         b       .Lkv
 7:
         str     x27, [x20, #GG_KIDX]
+        cmp     x27, #KEY_Q4X
+        b.hs    .Lkv_q4
         cmp     x27, #KEY_GHX
         b.hs    .Lkv_ghx
         cmp     x27, #KEY_YARN
@@ -1084,6 +1302,16 @@ gg_parse:
 91:
         mov     x24, x0
         mov     x25, x1
+        ADDR    x2, gg_s_qwen4exp               // qwen4exp (Qwen4): the qwen35moe layers inside
+        mov     x3, #8                          // hyper-connections, its keys under its own
+        bl      gg_eq                           // prefix (gg_alias_q4), its own tensors (qwen4.inc)
+        cbz     x0, 96f
+        mov     x9, #1
+        str     x9, [x20, #GG_Q4X]
+        b       95f
+96:
+        mov     x0, x24
+        mov     x1, x25
         ADDR    x2, gg_s_qwen3next              // qwen3next: the qwen35moe layers, its keys under
         mov     x3, #9                          // its own prefix (gg_alias9)
         bl      gg_eq
@@ -1735,10 +1963,134 @@ gg_parse:
         mov     x0, #1
         bl      gg_adv
         b       .Lkv
+        // ---- qwen4exp's own keys (KEY_Q4X + i: g_q4k): UINT32 (or INT32) numbers, then the
+        // arrays ple.layers, ple.layer_multipliers, ple.head_offsets, ple.head_vocab_sizes,
+        // attention.compress_ratios (numbers) and attention.recurrent_layers (BOOL) ----
+.Lkv_q4:
+        sub     x27, x27, #KEY_Q4X
+        ADDR    x21, g_q4k
+        ldr     x9, [x21, #(Q4K_HAVE * 8)]
+        mov     x10, #1
+        lsl     x10, x10, x27
+        orr     x9, x9, x10
+        str     x9, [x21, #(Q4K_HAVE * 8)]
+        bl      gg_u32                          // value type
+        mov     x28, x0
+        cmp     x27, #(185 - KEY_Q4X)
+        b.hs    1f
+        and     x9, x28, #~1                    // UINT32 or INT32
+        cmp     x9, #4
+        b.ne    .Lkv_type
+        bl      gg_u32
+        mov     x9, #Q4K_HC                     // 174..184 -> Q4K_HC .. Q4K_NEXTN
+        add     x9, x9, x27
+        str     x0, [x21, x9, lsl #3]
+        b       .Lkv
+1:
+        cmp     x28, #9
+        b.ne    .Lkv_type
+        bl      gg_u32                          // element type
+        mov     x28, x0
+        bl      gg_u64                          // count
+        mov     x24, x0
+        mov     x25, #0
+        cmp     x27, #(189 - KEY_Q4X)
+        b.hs    5f
+        mov     x9, #4                          // the most entries of each, and where they go
+        mov     x10, #Q4K_NPL
+        mov     x11, #Q4K_PLEL
+        cmp     x27, #(186 - KEY_Q4X)
+        b.lo    2f
+        mov     x9, #Q4_MAX_NG
+        mov     x10, #Q4K_NMULT
+        mov     x11, #Q4K_MULT
+        b.eq    2f
+        mov     x9, #Q4_MAX_PH
+        mov     x10, #Q4K_NOFF
+        mov     x11, #Q4K_OFF
+        cmp     x27, #(187 - KEY_Q4X)
+        b.eq    2f
+        mov     x10, #Q4K_NVOC
+        mov     x11, #Q4K_VOC
+2:
+        cmp     x24, x9
+        b.hi    .Lkv_type
+        str     x24, [x21, x10, lsl #3]
+        cmp     x27, #(185 - KEY_Q4X)           // ple.layers: 32-bit numbers, the rest 64-bit
+        b.ne    3f
+        and     x9, x28, #~1
+        cmp     x9, #4
+        b.ne    .Lkv_type
+        add     x21, x21, x11, lsl #3
+4:
+        cmp     x25, x24
+        b.hs    .Lkv
+        bl      gg_u32
+        cbnz    x25, 41f                        // (the first: Q4K_PLEL; more are refused later)
+        str     x0, [x21]
+41:
+        add     x25, x25, #1
+        b       4b
+3:
+        and     x9, x28, #~1                    // UINT64 or INT64
+        cmp     x9, #10
+        b.ne    .Lkv_type
+        add     x21, x21, x11, lsl #3
+31:
+        cmp     x25, x24
+        b.hs    .Lkv
+        bl      gg_u64
+        str     x0, [x21, x25, lsl #3]
+        add     x25, x25, #1
+        b       31b
+5:
+        cmp     x24, #MODEL_MAX_LAYERS          // per layer: compress ratios (numbers), recurrent
+        b.hi    .Lkv_type                       // layers (BOOL), a byte each
+        mov     x9, #Q4K_NCR
+        ADDR    x26, g_q4cr
+        cmp     x27, #(190 - KEY_Q4X)
+        b.ne    6f
+        mov     x9, #Q4K_NREC
+        ADDR    x26, g_q4rec
+        str     x24, [x21, x9, lsl #3]
+        cmp     x28, #7
+        b.ne    .Lkv_type
+7:
+        cmp     x25, x24
+        b.hs    .Lkv
+        mov     x0, #1
+        bl      gg_need
+        ldrb    w0, [x0]
+        cmp     w0, #0
+        cset    w0, ne
+        strb    w0, [x26, x25]
+        mov     x0, #1
+        bl      gg_adv
+        add     x25, x25, #1
+        b       7b
+6:
+        str     x24, [x21, x9, lsl #3]
+        and     x9, x28, #~1
+        cmp     x9, #4
+        b.ne    .Lkv_type
+8:
+        cmp     x25, x24
+        b.hs    .Lkv
+        bl      gg_u32
+        cmp     x0, #255
+        mov     x9, #255
+        csel    x0, x0, x9, ls
+        strb    w0, [x26, x25]
+        add     x25, x25, #1
+        b       8b
 .Lkv_type:
         ldr     x0, [x20, #GG_KIDX]
         b       gg_fail_key
 .Lkv_done:
+        ldr     x9, [x20, #GG_Q4X]              // qwen4exp: its own keys, the shape qwen4.inc runs
+        cbz     x9, 1f
+        bl      gg_q4_check
+1:
         ldr     x9, [x20, #GG_NEXT]             // qwen3next without full_attention_interval
         cbz     x9, 1f                          // (Unsloth's Instruct files): 4, as llama.cpp takes it
         ldr     x9, [x20, #GG_HAVE]
@@ -1931,6 +2283,19 @@ gg_parse:
         cbnz    x9, 143f
         FAIL    gg_e_template2
 140:
+        ldr     x9, [x20, #GG_Q4X]              // qwen4exp: a Qwen4 template (arch_tpls 18)
+        cbz     x9, 145f
+        ADDR    x9, gg_templates_q4
+        ldr     x0, [x20, #GG_TPLH]
+146:
+        ldr     x10, [x9], #8
+        cbz     x10, 142f
+        cmp     x10, x0
+        b.ne    146b
+        mov     x9, #18
+        str     x9, [x20, #GG_TPLK]
+        b       143f
+145:
         ldr     x9, [x20, #GG_NEXT]             // qwen3next: ChatML without a system message that
         cbz     x9, 144f                        // opens no think block (HDR_FLAG2_NO_THINK)
         ldr     x9, [x20, #GG_TPLK]
@@ -2712,6 +3077,19 @@ gg_classify:
         bl      gg_eq
         mov     x9, #TN_PLEN
         cbnz    x0, 8f
+        ADDR    x21, gg_q4names                 // qwen4exp's global tensors
+10:
+        ldr     x2, [x21]
+        cbz     x2, 11f
+        mov     x0, x19
+        mov     x1, x20
+        ldr     x3, [x21, #8]
+        bl      gg_eq
+        ldr     x9, [x21, #16]
+        cbnz    x0, 8f
+        add     x21, x21, #24
+        b       10b
+11:
         cmp     x20, #6                         // "blk.N.x"
         b.lo    7f
         ldr     w9, [x19]
@@ -3000,6 +3378,16 @@ gg_tname:
         mov     x9, #TN_PLEN
         cmp     x19, x9
         b.eq    9f
+        ADDR    x9, gg_q4names                  // qwen4exp's global tensors
+5:
+        ldr     x1, [x9]
+        cbz     x1, 6f
+        ldp     x2, x10, [x9, #8]
+        cmp     x19, x10
+        b.eq    9f
+        add     x9, x9, #24
+        b       5b
+6:
         mov     x9, #TN_PER_LAYER
         udiv    x10, x19, x9                    // layer
         msub    x11, x10, x9, x19               // kind
@@ -3552,6 +3940,14 @@ gg_plan:
         mov     x3, #1
         bl      gg_add_mat
         str     x21, [x19, #CTX_EMB_ROWS]
+        ldr     x9, [x20, #GG_Q4X]              // qwen4exp: no final norm, the mixer before
+        cbz     x9, 903f                        // the LM head stands for it
+        bl      gg_plan_q4g
+        ADDR    x9, g_q4_on                     // qwen4.inc's forward pass
+        mov     x10, #1
+        str     x10, [x9]
+        b       904f
+903:
         mov     x0, #TN_ONORM                   // final norm
         mov     x1, #GG_TYPE_F32
         mov     x2, x25
@@ -3562,6 +3958,7 @@ gg_plan:
         add     x2, x19, #CTX_FINAL_NORM_PTR
         bl      ld_add_item
         cbnz    x0, .Lgp_range
+904:
         ldr     x9, [x20, #GG_YARN]             // qwen3 YaRN: factor > 1 (finite) and an
         cbz     x9, 1f                          // original context, or refused
         ldr     x9, [x20, #GG_YS]
@@ -4731,6 +5128,8 @@ gg_plan:
         str     x9, [x24, #LT_TYPE]
         mov     w9, #LT_WT_FUSED
         strb    w9, [x24, #LT_WT_V]
+        ldr     x9, [x20, #GG_Q4X]              // qwen4exp: no norms (the hyper-connection
+        cbnz    x9, 901f                        // mixers stand for them: .Lgp_q4)
         PLAN_VEC 0, x25, 0                      // attn_norm
         ldr     x9, [x20, #GG_Q3M]
         cbnz    x9, 1f
@@ -4739,6 +5138,7 @@ gg_plan:
 1:
         PLAN_VEC 3, x25, 1                      // (qwen3moe: ffn_norm)
 2:
+901:
         ldr     x9, [x24, #LT_TYPE]
         cbnz    x9, .Lgp35_lin
         ldr     x21, [x19, #CTX_HEAD_DIM]
@@ -4803,6 +5203,8 @@ gg_plan:
         ldr     x21, [x19, #CTX_LIN_DIM]
         PLAN_VEC 18, x21, 9                     // ssm_norm
         ldr     x21, [x19, #CTX_LIN_HEADS]
+        ldr     x9, [x20, #GG_Q4X]
+        cbnz    x9, .Lgp35_q4ba
         ldr     x9, [x20, #GG_NEXT]
         cbnz    x9, .Lgp35_ba
         PLAN_FMAT 19, 10                        // ssm_beta
@@ -4835,6 +5237,10 @@ gg_plan:
         bl      gg_add_mat
         strb    w0, [x24, #LT_WT_OUT]
 .Lgp35_ffn:
+        ldr     x9, [x20, #GG_Q4X]              // qwen4exp: the layer's own tensors (q4_lt)
+        cbz     x9, 902f
+        bl      gg_plan_q4
+902:
         ldr     x9, [x20, #GG_MOE]
         cbnz    x9, .Lgp35_moe
         PLAN_FFN
@@ -4962,6 +5368,48 @@ gg_plan:
         strb    w0, [x24, #LT_MOE_WT_DOWN]
         ldr     x26, [x19, #CTX_HIDDEN_DIM]     // (x26: hidden, as the loop has it)
         b       .Lgp35_next
+
+        // ---- qwen4exp: beta (slot 10) and alpha (slot 11) from ssm_beta_alpha [dim, 2 Hv]:
+        // its first Hv rows, then the next Hv, float32 (the file's values: GI_FROWS); W_proj
+        // = attn_qkv_gate [dim, conv + value width] as it is (the rows of [qkv | z]). x21 = Hv
+.Lgp35_q4ba:
+        add     x0, x23, #K_BA
+        mov     x1, #-1
+        mov     x2, x25
+        lsl     x3, x21, #1
+        bl      gg_tensor                       // x0 = offset, x1 = MF_*, x2 = bytes of a row
+        mul     x4, x2, x21                     // bytes of Hv rows
+        orr     x5, x1, x25, lsl #8
+        sub     sp, sp, #32
+        stp     x0, x4, [sp]
+        str     x5, [sp, #16]
+        mul     x1, x25, x21
+        lsl     x1, x1, #2
+        add     x2, x24, #LT_SLOT + 10 * 8
+        mov     x3, #GI_FROWS
+        bl      ld_add_citem
+        cbnz    x0, .Lgp_range
+        ldp     x0, x4, [sp]
+        ldr     x5, [sp, #16]
+        add     x0, x0, x4                      // the alpha rows
+        mul     x1, x25, x21
+        lsl     x1, x1, #2
+        add     x2, x24, #LT_SLOT + 11 * 8
+        mov     x3, #GI_FROWS
+        bl      ld_add_citem
+        cbnz    x0, .Lgp_range
+        add     sp, sp, #32
+        ldr     x9, [x19, #CTX_CONV_DIM]        // (x28: kv_dim again after)
+        ldr     x21, [x19, #CTX_VAL_DIM]
+        add     x28, x9, x21
+        PLAN_RUN 0, K_QKVG, x28, x25
+        ldr     x28, [x19, #CTX_KV_DIM]
+        str     x21, [x24, #LT_OUT_K]
+        mov     x0, #1
+        mov     x1, x25
+        mov     x2, x24
+        bl      gg_add_proj
+        b       .Lgp35_ssmout
 
         // ---- qwen3next: beta (slot 10) and alpha (slot 11) from ssm_ba [dim, 2 Hv], per key
         // head the beta rows of its value heads, then their alpha rows; float32, the file's
@@ -5155,6 +5603,132 @@ gg_add_proj:
         ret
 8:
         FAIL    gg_e_meta
+
+// gg_plan_q4 (gg_plan, x19 = g_ctx, x20 = g_gg, x22 = layer, x23 = its first record): a
+// qwen4exp layer's own tensors into q4_lt: the two hyper-connection mixers (norm F32,
+// down_inject [hc dim -> lr + hc] and up [lr -> hc dim] matrices), an attention layer's
+// indexer (norms F32, q_proj / k_proj matrices: BF16 becomes Q8_0 rows), the PLE layer's
+// key / value matrices, three norms and its conv weights (F16, as in the file).
+// Matrices keep Q8_0 and Q4_K; other types become Q8_0 rows (gg_add_mat, PLAN_SEG).
+// x24 = the q4_lt entry, x25 = dim, x26 = hc * dim, x27 = low rank, x28 = hc.
+.macro  Q4MAT kind, mreg, kreg, off, wt
+        PLAN_SEG 0, \kind, \mreg, \kreg
+        mov     x0, \mreg
+        mov     x1, \kreg
+        add     x2, x24, #\off
+        mov     x3, #1
+        bl      gg_add_mat
+        strb    w0, [x24, #\wt]
+.endm
+gg_plan_q4:
+        stp     x29, x30, [sp, #-80]!
+        mov     x29, sp
+        stp     x21, x22, [sp, #16]
+        stp     x23, x24, [sp, #32]
+        stp     x25, x26, [sp, #48]
+        stp     x27, x28, [sp, #64]
+        sub     sp, sp, #PL_SIZE
+        stp     xzr, xzr, [sp, #PL_GRP]
+        ADDR    x24, q4_lt
+        mov     x9, #Q4L_STRIDE
+        madd    x24, x22, x9, x24
+        ldr     x25, [x19, #CTX_DIM]
+        ADDR    x9, g_q4k
+        ldr     x28, [x9, #(Q4K_HC * 8)]
+        ldr     x27, [x9, #(Q4K_LR * 8)]
+        mul     x26, x28, x25
+        add     x21, x27, x28                   // rows of down_inject
+        PLAN_VECF K_HCAN, x26, Q4L_HCAN
+        Q4MAT   K_HCAD, x21, x26, Q4L_HCAD, Q4L_WT_HCAD
+        Q4MAT   K_HCAU, x26, x27, Q4L_HCAU, Q4L_WT_HCAU
+        PLAN_VECF K_HCFN, x26, Q4L_HCFN
+        Q4MAT   K_HCFD, x21, x26, Q4L_HCFD, Q4L_WT_HCFD
+        Q4MAT   K_HCFU, x26, x27, Q4L_HCFU, Q4L_WT_HCFU
+        ADDR    x9, g_q4rec
+        ldrb    w9, [x9, x22]
+        cbnz    w9, 1f
+        ADDR    x9, g_q4k                       // attention: the indexer
+        ldr     x21, [x9, #(Q4K_IKL * 8)]
+        ldr     x10, [x9, #(Q4K_IH * 8)]
+        mul     x28, x10, x21                   // (x28: q_proj rows from here on)
+        PLAN_VECF K_IKN, x21, Q4L_IKN
+        PLAN_VECF K_IQN, x21, Q4L_IQN
+        Q4MAT   K_IKP, x21, x25, Q4L_IK, Q4L_WT_IK
+        Q4MAT   K_IQP, x28, x25, Q4L_IQ, Q4L_WT_IQ
+        mov     w9, #1
+        strb    w9, [x24, #Q4L_QSA]
+        b       9f
+1:
+        ADDR    x9, g_q4k                       // the PLE layer
+        ldr     x10, [x9, #(Q4K_PLEL * 8)]
+        cmp     x10, x22
+        b.ne    9f
+        ldr     x10, [x9, #(Q4K_NG * 8)]        // its heads times their width: dim
+        sub     x10, x10, #1
+        ldr     x11, [x9, #(Q4K_PER * 8)]
+        mul     x10, x10, x11
+        ldr     x11, [x9, #(Q4K_PHD * 8)]
+        tst     x11, #31                        // (rows of the table in blocks of 32)
+        b.ne    8f
+        mul     x10, x10, x11
+        cmp     x10, x25
+        b.ne    8f
+        Q4MAT   K_PKEY, x26, x25, Q4L_PKEY, Q4L_WT_PKEY
+        Q4MAT   K_PVAL, x25, x25, Q4L_PVAL, Q4L_WT_PVAL
+        PLAN_VECF K_PNK, x26, Q4L_PNK
+        PLAN_VECF K_PNQ, x26, Q4L_PNQ
+        PLAN_VECF K_PNC, x26, Q4L_PNC
+        add     x0, x23, #K_PCONV               // ple_conv1d: F16 [taps][hc dim], as it is
+        mov     x1, #GG_TYPE_F16
+        mov     x2, #4
+        mov     x3, x26
+        lsl     x4, x26, #3
+        bl      gg_tensor
+        lsl     x1, x26, #3
+        add     x2, x24, #Q4L_PCONV
+        bl      ld_add_item
+        cbnz    x0, .Lgp_range
+        mov     w9, #1
+        strb    w9, [x24, #Q4L_PLE]
+9:
+        add     sp, sp, #PL_SIZE
+        ldp     x27, x28, [sp, #64]
+        ldp     x25, x26, [sp, #48]
+        ldp     x23, x24, [sp, #32]
+        ldp     x21, x22, [sp, #16]
+        ldp     x29, x30, [sp], #80
+        ret
+8:
+        FAIL    gg_e_q4shape
+
+// gg_plan_q4g (gg_plan, as gg_plan_q4): the hyper-connection mixer before the LM head
+// (output_hc_norm F32, output_hc_down [hc dim -> lr], output_hc_up [lr -> hc dim]) into g_q4g.
+gg_plan_q4g:
+        stp     x29, x30, [sp, #-80]!
+        mov     x29, sp
+        stp     x21, x22, [sp, #16]
+        stp     x23, x24, [sp, #32]
+        stp     x25, x26, [sp, #48]
+        stp     x27, x28, [sp, #64]
+        sub     sp, sp, #PL_SIZE
+        stp     xzr, xzr, [sp, #PL_GRP]
+        ADDR    x24, g_q4g
+        mov     x23, #TN_EMB
+        ldr     x25, [x19, #CTX_DIM]
+        ADDR    x9, g_q4k
+        ldr     x28, [x9, #(Q4K_HC * 8)]
+        ldr     x27, [x9, #(Q4K_LR * 8)]
+        mul     x26, x28, x25
+        PLAN_VECF (TN_OHCN - TN_EMB), x26, 0
+        Q4MAT   (TN_OHCD - TN_EMB), x27, x26, 8, 24
+        Q4MAT   (TN_OHCU - TN_EMB), x26, x27, 16, 25
+        add     sp, sp, #PL_SIZE
+        ldp     x27, x28, [sp, #64]
+        ldp     x25, x26, [sp, #48]
+        ldp     x23, x24, [sp, #32]
+        ldp     x21, x22, [sp, #16]
+        ldp     x29, x30, [sp], #80
+        ret
 
 // gg_add_mat(x0 M, x1 K, x2 address of the engine's pointer, x3 runs) -> x0 =
 // the engine's weight type of the matrix. The runs {file offset, rows, format,
@@ -7547,6 +8121,45 @@ gg_k170:        .asciz  "granitehybrid.expert_feed_forward_length"
 gg_k171:        .asciz  "granitehybrid.expert_shared_feed_forward_length"
 gg_k172:        .asciz  "granitehybrid.expert_weights_norm"
 gg_k173:        .asciz  "granitehybrid.expert_weights_scale"
+gg_k174:        .asciz  "qwen35moe.hyper_connection.count"      // qwen4exp's own keys (gg_alias_q4)
+gg_k175:        .asciz  "qwen35moe.hyper_connection.low_rank"
+gg_k176:        .asciz  "qwen35moe.attention.indexer.head_count"
+gg_k177:        .asciz  "qwen35moe.attention.indexer.key_length"
+gg_k178:        .asciz  "qwen35moe.attention.indexer.top_k"
+gg_k179:        .asciz  "qwen35moe.ple.ngram_size"
+gg_k180:        .asciz  "qwen35moe.ple.heads_per_ngram"
+gg_k181:        .asciz  "qwen35moe.ple.conv_kernel"
+gg_k182:        .asciz  "qwen35moe.ple.eos_token_id"
+gg_k183:        .asciz  "qwen35moe.embedding_length_per_layer_input"
+gg_k184:        .asciz  "qwen35moe.nextn_predict_layers"
+gg_k185:        .asciz  "qwen35moe.ple.layers"                  // arrays from here on
+gg_k186:        .asciz  "qwen35moe.ple.layer_multipliers"
+gg_k187:        .asciz  "qwen35moe.ple.head_offsets"
+gg_k188:        .asciz  "qwen35moe.ple.head_vocab_sizes"
+gg_k189:        .asciz  "qwen35moe.attention.compress_ratios"
+gg_k190:        .asciz  "qwen35moe.attention.recurrent_layers"
+gg_s_qwen4exp:  .ascii  "qwen4exp"
+gg_x54:         .asciz  "hc_attn_norm.weight"           // qwen4exp: hyper-connections
+gg_x55:         .asciz  "hc_attn_down_inject.weight"
+gg_x56:         .asciz  "hc_attn_up.weight"
+gg_x57:         .asciz  "hc_ffn_norm.weight"
+gg_x58:         .asciz  "hc_ffn_down_inject.weight"
+gg_x59:         .asciz  "hc_ffn_up.weight"
+gg_x60:         .asciz  "attn_qkv_gate.weight"          // [qkv | z] of a DeltaNet layer
+gg_x61:         .asciz  "ssm_beta_alpha.weight"         // [beta | alpha]
+gg_x62:         .asciz  "indexer.k_norm.weight"         // the sparse-attention indexer
+gg_x63:         .asciz  "indexer.k_proj.weight"
+gg_x64:         .asciz  "indexer.q_norm.weight"
+gg_x65:         .asciz  "indexer.q_proj.weight"
+gg_x66:         .asciz  "ple_conv1d.weight"             // the n-gram per-layer embeddings
+gg_x67:         .asciz  "ple_key.weight"
+gg_x68:         .asciz  "ple_norm_conv.weight"
+gg_x69:         .asciz  "ple_norm_key.weight"
+gg_x70:         .asciz  "ple_norm_query.weight"
+gg_x71:         .asciz  "ple_value.weight"
+gg_n_ohcn:      .asciz  "output_hc_norm.weight"
+gg_n_ohcd:      .asciz  "output_hc_down.weight"
+gg_n_ohcu:      .asciz  "output_hc_up.weight"
 gg_s_qwen35moe: .ascii  "qwen35moe"
 gg_k104:        .asciz  "gemma4.block_count"            // keys 1..9 of a gemma4 file
 gg_k105:        .asciz  "gemma4.context_length"
@@ -7752,6 +8365,8 @@ gg_m_shape:     .asciz  " does not have the shape the model's dimensions give"
 gg_m_type:      .asciz  " has type "
 gg_m_type2:     .asciz  ", which is not supported\n"
 gg_e_meta:      .asciz  "error: GGUF metadata is malformed, or the file ends inside it\n"
+gg_e_q4keys:    .asciz  "error: Qwen4 GGUF file without its hyper-connection, indexer or PLE keys\n"
+gg_e_q4shape:   .asciz  "error: unsupported Qwen4 shape (needs 2 to 8 hyper-connection streams, a low rank in blocks of 32 up to 4096, 1 to 16 indexer heads of 32 to 256 in blocks of 32, one compress ratio above 1 that divides top_k, n-grams of 2 to 8 with at most 32 PLE heads, PLE conv kernel 4, one PLE layer that is a DeltaNet layer)\n"
 gg_e_read:      .asciz  "error: cannot read the model file\n"
 gg_e_mem:       .asciz  "error: not enough memory for the model\n"
 gg_e_untied:    .asciz  "error: model stores an untied lm_head (output.weight), which is not supported\n"
@@ -7835,13 +8450,26 @@ gg_keys:        .quad   gg_k0, gg_k1, gg_k2, gg_k3, gg_k4, gg_k5, gg_k6, gg_k7, 
                 .quad   gg_k140, gg_k141, gg_k142, gg_k143, gg_k144, gg_k145, gg_k146, gg_k147, gg_k148, gg_k149
                 .quad   gg_k150, gg_k151, gg_k152, gg_k153, gg_k154, gg_k155, gg_k156, gg_k157, gg_k158, gg_k159
                 .quad   gg_k160, gg_k161, gg_k162, gg_k163, gg_k164, gg_k165, gg_k166, gg_k167, gg_k168, gg_k169
-                .quad   gg_k170, gg_k171, gg_k172, gg_k173, 0
+                .quad   gg_k170, gg_k171, gg_k172, gg_k173, gg_k174, gg_k175, gg_k176, gg_k177, gg_k178
+                .quad   gg_k179, gg_k180, gg_k181, gg_k182, gg_k183, gg_k184, gg_k185, gg_k186, gg_k187
+                .quad   gg_k188, gg_k189, gg_k190, 0
 gg_suffixes:    .quad   gg_x0, gg_x1, gg_x2, gg_x3, gg_x4, gg_x5, gg_x6, gg_x7, gg_x8, gg_x9, gg_x10
                 .quad   gg_x11, gg_x12, gg_x13, gg_x14, gg_x15, gg_x16, gg_x17, gg_x18, gg_x19, gg_x20
                 .quad   gg_x21, gg_x22, gg_x23, gg_x24, gg_x25, gg_x26, gg_x27, gg_x28, gg_x29, gg_x30
                 .quad   gg_x31, gg_x32, gg_x33, gg_x34, gg_x35, gg_x36, gg_x37, gg_x38, gg_x39, gg_x40
                 .quad   gg_x41, gg_x42, gg_x43, gg_x44, gg_x45, gg_x46, gg_x47, gg_x48, gg_x49, gg_x50
-                .quad   gg_x51, gg_x52, gg_x53, 0
+                .quad   gg_x51, gg_x52, gg_x53, gg_x54, gg_x55, gg_x56, gg_x57, gg_x58, gg_x59, gg_x60
+                .quad   gg_x61, gg_x62, gg_x63, gg_x64, gg_x65, gg_x66, gg_x67, gg_x68, gg_x69, gg_x70
+                .quad   gg_x71, 0
+// qwen4exp: the names of its global tensors (gg_classify, gg_tname): {name, length, record}
+gg_q4names:     .quad   gg_n_ohcn, 21, TN_OHCN, gg_n_ohcd, 21, TN_OHCD, gg_n_ohcu, 19, TN_OHCU, 0
+// FNV-1a (64 bit) of the Qwen4 chat templates the built-in one (arch_tpls 18) stands for
+gg_templates_q4:
+        .quad   0xae90f9368635a80a              // Qwen4-35B-A3B (Unsloth's GGUF files, 11373 bytes)
+        .quad   0xd24d67eb409a8198              // as Qwen4 fine-tunes carry it (11670 bytes): the
+                                                // same turns, the prefilled <think> outside the
+                                                // generation mask
+        .quad   0
 // FNV-1a (64 bit) of the chat templates the built-in template stands for
 gg_templates:
         .quad   0x25c53352722a3ce6              // Qwen3 (Qwen/Qwen3-0.6B-GGUF, 4100 bytes)
@@ -7920,3 +8548,15 @@ gg_gm_ffa:                                      // gemma4: feed_forward_length p
 gg_tens:
         .skip   TN_COUNT * TN_SIZE
 gg_tens_end:
+        .global g_q4k, g_q4rec, g_q4cr, q4_lt, g_q4g
+        .balign 16
+g_q4k:                                          // qwen4exp: its own keys (Q4K_*, constants.inc)
+        .skip   Q4K_SIZE * 8
+q4_lt:                                          // qwen4exp: per layer what qwen4.inc reads (Q4L_*)
+        .skip   MODEL_MAX_LAYERS * Q4L_STRIDE
+g_q4g:                                          // qwen4exp: output_hc_norm, _down, _up; the
+        .skip   32                              // weight types of down, up (bytes 24, 25)
+g_q4rec:                                        // qwen4exp: attention.recurrent_layers
+        .skip   MODEL_MAX_LAYERS + 1
+g_q4cr:                                         // qwen4exp: attention.compress_ratios
+        .skip   MODEL_MAX_LAYERS + 1

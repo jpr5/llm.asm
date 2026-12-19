@@ -319,6 +319,8 @@ model_init:
 1:
         ADDR    x9, g_gm_on                     // no Gemma 4 model until gguf.s says so
         str     xzr, [x9]
+        ADDR    x9, g_q4_on                     // nor a Qwen4 one (qwen4.inc)
+        str     xzr, [x9]
         // Open .asmbin read-only
         bl      sys_openat_ro
         tbnz    x0, #63, .Lmi_err
@@ -1542,6 +1544,9 @@ transformer_forward:
         adrp    x9, g_gm_on                     // Gemma 4 (gemma.inc), gpt-oss (2:
         ldr     x9, [x9, :lo12:g_gm_on]         // gptoss.inc)
         cbnz    x9, .Ltf_own
+        adrp    x9, g_q4_on                     // Qwen4 (qwen4.inc)
+        ldr     x9, [x9, :lo12:g_q4_on]
+        cbnz    x9, qwen4_forward
         stp     x29, x30, [sp, #-TF_FRAME]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
@@ -2054,6 +2059,13 @@ tfb_init:
 // them; Qwen3.5 layers too: DeltaNet layers and the attention output gate)
         .type tfb_setup, %function
 tfb_setup:
+        adrp    x9, g_q4_on                     // Qwen4: one sequence (prompt chunks only)
+        ldr     x9, [x9, :lo12:g_q4_on]
+        cbz     x9, 909f
+        cbz     x2, 909f
+        mov     x0, #-1
+        ret
+909:
         adrp    x9, g_gm_on                     // Gemma 4: one sequence; prompt chunks
         ldr     x9, [x9, :lo12:g_gm_on]         // of its own (gemma_chunk, gemma.inc)
         cbz     x9, 1f                          // where the kernel reads them
@@ -2236,6 +2248,18 @@ tfb_setup:
         .equ    PH_GM, 9                        // Gemma 4: gm_phase (gemma.inc)
         .equ    PH_SSM_POST, 10                 // Mamba-2: ssm_post_one; quantize z
         .equ    PH_RELU2, 11                    // Nemotron-H FFN: relu(up)^2; quantize it
+        .equ    PH_Q4, 12                       // Qwen4: q4_phase (qwen4.inc)
+
+// Qwen4 (qwen4.inc): q4_tb(point) in place of the phase run that follows, then \skip
+.macro  Q4_TB point, skip
+        adrp    x9, g_q4_on
+        ldr     x9, [x9, :lo12:g_q4_on]
+        cbz     x9, 9000f
+        mov     x0, #\point
+        bl      q4_tb
+        b       \skip
+9000:
+.endm
 
 .macro  SLOTP reg, field
         ldr     \reg, [x19, #(\field - TFB_LO)]
@@ -2314,6 +2338,8 @@ tfb_phase_one:
         b.eq    .Lph_ssm_post
         cmp     x23, #PH_RELU2
         b.eq    .Lph_relu2
+        cmp     x23, #PH_Q4
+        b.eq    .Lph_q4
 .Lph_in:
         SLOTP   x0, CTX_BUF_XB
         SLOTP   x1, CTX_BUF_X
@@ -2390,6 +2416,17 @@ tfb_phase_one:
         SLOTP   x24, CTX_BUF_Q                  // z = silu(z) * o (o: rmsnorm(o) * w,
         ldr     x9, [x20, #CTX_CONV_DIM]        // the head job's)
         add     x24, x24, x9, lsl #2
+        adrp    x9, g_q4_on                     // Qwen4: o * sigmoid(z) (qwen4.inc)
+        ldr     x9, [x9, :lo12:g_q4_on]
+        cbz     x9, 1f
+        SLOTP   x0, CTX_BUF_ATT_OUT
+        mov     x1, x24
+        ldr     x2, [x20, #CTX_VAL_DIM]
+        bl      sigmoid_mul_avx2
+        SLOTP   x0, CTX_BUF_ATT_OUT
+        ldr     x1, [x20, #CTX_VAL_DIM]
+        b       .Lph_quant
+1:
         mov     x0, x24
         SLOTP   x1, CTX_BUF_ATT_OUT
         ldr     x2, [x20, #CTX_VAL_DIM]
@@ -2405,6 +2442,10 @@ tfb_phase_one:
 .Lph_gm:
         mov     x0, x22
         bl      gm_phase
+        b       .Lph_done
+.Lph_q4:
+        mov     x0, x22
+        bl      q4_phase
         b       .Lph_done
 .Lph_ssm_post:
         SLOTP   x0, CTX_BUF_Q                   // z = gated norm of silu(z) * y
@@ -2915,6 +2956,9 @@ tfb_prefill:
         adrp    x9, g_gm_on                     // Gemma 4: GM_CB tokens at a time
         ldr     x9, [x9, :lo12:g_gm_on]
         cbnz    x9, .Ltp_gm
+        adrp    x9, g_q4_on                     // Qwen4 (qwen4.inc)
+        ldr     x9, [x9, :lo12:g_q4_on]
+        cbnz    x9, qwen4_prefill
         mov     x3, #0
 tfb_verify:
         sub     sp, sp, #TP_FRAME
@@ -3192,6 +3236,10 @@ transformer_forward_batch:
         ldr     x28, [x19, #CTX_N_LAYERS]
         ADDR    x9, tfb_lt
         str     x27, [x9]
+        ldr     x9, [sp, #TB_TOK]               // (Qwen4: the chunk's tokens)
+        ADDR    x10, q4_tbtok
+        str     x9, [x10]
+        Q4_TB   0, .Ltb_layer
         mov     x0, #PH_IN
         PROF_B
         TRC_B   (TRC_K_PH+PH_IN)
@@ -3473,12 +3521,14 @@ transformer_forward_batch:
 .Ltb_post:
         ldrb    w9, [x27, #LT_NOFFN]            // Nemotron-H: a mixer with no FFN block (its
         cbnz    w9, .Ltb_ffn_done               // output goes in with PH_RES_IN / PH_RES_FIN)
+        Q4_TB   1, 9101f
         mov     x0, #PH_POST
         PROF_B
         TRC_B   (TRC_K_PH+PH_POST)
         bl      tfb_run
         PROF_E 1
         TRC_E   (TRC_K_PH+PH_POST)
+9101:
         ldr     w9, [x19, #CTX_MOE_E]           // a mixture of experts: by expert (moe.inc)
         cbz     w9, .Ltb_dense_ffn
         mov     x0, x27
@@ -3539,6 +3589,7 @@ transformer_forward_batch:
         b.eq    2f
         ADDR    x9, tfb_lt
         str     x27, [x9]
+        Q4_TB   2, .Ltb_layer
         mov     x0, #PH_RES_IN
         PROF_B
         TRC_B   (TRC_K_PH+PH_RES_IN)
@@ -3550,12 +3601,14 @@ transformer_forward_batch:
         ADDR    x9, tfb_nolm                    // prompt chunks: KV only, no logits
         ldr     x9, [x9]
         cbnz    x9, 3f
+        Q4_TB   3, 9102f
         mov     x0, #PH_RES_FIN
         PROF_B
         TRC_B   (TRC_K_PH+PH_RES_FIN)
         bl      tfb_run_lm
         PROF_E 1
         TRC_E   (TRC_K_PH+PH_RES_FIN)
+9102:
         ldr     x0, [x19, #CTX_LM_PTR]          // untied LM head, else the tied one
         cbnz    x0, 4f
         ldr     x0, [x19, #CTX_EMB_PTR]
@@ -3884,10 +3937,21 @@ deltanet_layer:
         ldr     x26, [x19, #CTX_BUF_Q]
         ldr     x9, [x19, #CTX_CONV_DIM]
         add     x26, x26, x9, lsl #2            // z
+        adrp    x9, g_q4_on                     // Qwen4: o = (rmsnorm(o) * w) * sigmoid(z)
+        ldr     x9, [x9, :lo12:g_q4_on]         // (qwen4.inc)
+        cbz     x9, 1f
+        ldr     x0, [x19, #CTX_BUF_ATT_OUT]
+        mov     x1, x26
+        ldr     x2, [x19, #CTX_VAL_DIM]
+        bl      sigmoid_mul_avx2
+        ldr     x26, [x19, #CTX_BUF_ATT_OUT]
+        b       2f
+1:
         mov     x0, x26
         ldr     x1, [x19, #CTX_BUF_ATT_OUT]
         ldr     x2, [x19, #CTX_VAL_DIM]
         bl      silu_mul_avx2
+2:
 
         ldrb    w0, [x20, #LT_WT_OUT]
         bl      matmul_set_wq4
@@ -7157,3 +7221,4 @@ g_q6split: .skip 8                              // ... its first Q6_K row (at g_
 
         .include "gemma.inc"
         .include "gptoss.inc"
+        .include "qwen4.inc"

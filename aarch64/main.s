@@ -560,9 +560,14 @@ _start:
         STQ     x0, opt_cpus
         b       .Larg_next
 .Lchk_cg_root:
-        FLAG    flg_cg_root, .Lchk_proc_cg
+        FLAG    flg_cg_root, .Lchk_ple
         NEXTARG
         STQ     x0, opt_cg_root
+        b       .Larg_next
+.Lchk_ple:
+        FLAG    flg_ple, .Lchk_proc_cg          // Qwen4: its PLE table (qwen4.inc)
+        NEXTARG
+        STQ     x0, g_q4_ple_path
         b       .Larg_next
 .Lchk_proc_cg:
         FLAG    flg_proc_cg, .Lchk_pretok
@@ -6087,6 +6092,7 @@ flg_numa1:      .asciz "--numa-interleave=1"
 flg_numa_online: .asciz "--numa-online"
 flg_cpus:       .asciz "--cpus"
 flg_cg_root:    .asciz "--cgroup-root"
+flg_ple:        .asciz "--ple"
 flg_proc_cg:    .asciz "--proc-cgroup"
 flg_pretok:     .asciz "--pretok"
 flg_nopretok:   .asciz "--no-pretok"

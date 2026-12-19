@@ -65,14 +65,41 @@ tok_load:
         str     xzr, [x9]
         GADR    x9, g_bpe_bos
         str     xzr, [x9]
+        add     x13, x19, #LD_HDR               // a Qwen3.5 / Qwen4 file: a v3 header, its
+        ldr     w14, [x13, #HDR_VERSION]        // template ids where gg_parse found the texts
+        str     x14, [x20, #CTX_VERSION]        // (as loader.s model_load)
         GADR    x9, tok_qwen3                   // the Qwen3 template ids (a v2 header's)
+        add     x15, x13, #HDR_TOK_IM_START
+        cmp     w14, #ASMBIN_VERSION_V3
+        cset    x12, eq
+        GADR    x11, g_tok_marks                // Qwen3.5's pre-tokenizer takes combining marks
+        str     x12, [x11]                      // as letters (pretok.s)
         add     x10, x20, #CTX_TOK_IM_START
         mov     x11, #8
 2:      ldr     w12, [x9], #4
+        cmp     w14, #ASMBIN_VERSION_V3
+        b.ne    3f
+        ldr     w16, [x15]
+        cmp     w16, #0
+        csel    w12, w12, w16, eq
+3:      add     x15, x15, #4
         str     x12, [x10], #8
         subs    x11, x11, #1
         b.ne    2b
-        bl      gg_tokenizer
+        cmp     w14, #ASMBIN_VERSION_V3
+        b.ne    4f
+        ldr     w9, [x13, #HDR_ARGMAX_LIMIT]
+        cbz     w9, 5f
+        str     x9, [x20, #CTX_SAMPLE_N]
+5:      ldr     w9, [x13, #HDR_TOK_IM_START]
+        cmp     w9, #0
+        cset    x9, ne
+        ldr     w10, [x13, #HDR_FLAGS2]         // 2: the template opens no think block
+        tst     w10, #HDR_FLAG2_NO_THINK
+        mov     x10, #2
+        csel    x9, x10, x9, ne
+        str     x9, [x20, #CTX_TPL_THINK_NL]
+4:      bl      gg_tokenizer
 9:      ldp     x19, x20, [sp, #16]
         ldp     x29, x30, [sp], #32
         ret
@@ -218,7 +245,7 @@ me_range:   .asciz "error: a value out of range\n"
         .globl g_ctx, g_ld, g_chat_pos, ld_desc, ld_layer_tab, ld_mats, ld_msg
         .globl g_gm_on, g_gm_hdg, g_gm_win, g_gm_ropeff, g_gm_softcap, g_gm_thetag
         .globl g_gm_emb, g_gm_embq4, g_gm_ready, g_gm_s, g_gm_plemb, g_gm_plprj
-        .globl g_gm_plnrm, g_gm_plwt, g_go_win, g_go_yarn, g_go_ready
+        .globl g_gm_plnrm, g_gm_plwt, g_go_win, g_go_yarn, g_go_ready, g_q4_on
         .zerofill __DATA,__bss,g_ctx,CTX_SIZE,6
         .zerofill __DATA,__bss,g_ld,LD_END,6
         .zerofill __DATA,__bss,g_tokfile,8,3
@@ -244,3 +271,4 @@ me_range:   .asciz "error: a value out of range\n"
         .zerofill __DATA,__bss,g_go_win,8,3
         .zerofill __DATA,__bss,g_go_yarn,40,3
         .zerofill __DATA,__bss,g_go_ready,4,2
+        .zerofill __DATA,__bss,g_q4_on,8,3

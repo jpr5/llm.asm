@@ -332,9 +332,18 @@ rows are there under test only (`kernels/sm70/exact_rows.inc`, XROW:
 IMMA's k-step as a shared-memory IDP4A one (`kernels/sm70/exact_ext.inc`
 XG_MMAS), and a full-range I2F where XDIV / XSQRT need one (Volta's
 `S_I2F_S32` is exact to 2^22 only). On the SASS emulator (`XEMU_ARCH=sm70`)
-a one-token prompt gives the CPU's exact logits; on a V100 the rows do not
-yet (NaN logits on one token, Xid 13 on a chunk), so `TIE_EXACT=1` does not
-take them.
+one- and three-token prompts give the CPU's exact logits; on a V100 the rows
+do not yet (no output on one token, Xid 13 on a chunk), so `TIE_EXACT=1`
+does not take them.
+
+The state block (and the ids) sits in BAR VRAM on sm70 (`prog.asm`
+STATE_VRAM, set by `ops_sm70.sh`), as upstream's Volta engine mirrors its
+state into VRAM: a prompt chunk's kernels read it from every CTA. A decode
+step is the Volta engine's launches (the attention writes the o-proj's Q8_1,
+gate|up and SwiGLU in one GEMV). On a V100 (Dec 19), Qwen's Qwen3-4B /
+Qwen3-8B Q4_K_M, pp512 / tg128 tok/s: TIE 5,593 / 227 and 3,013 / 129;
+upstream's Volta engine 4,692 / 193 and 2,633 / 117; llama.cpp b13269 CUDA
+5,075 / 185 and 3,060 / 123.
 
 A new ISA (sm89, sm120) is a new pack file with its own table and layouts;
 rows of a pack can be added or reordered without touching a program.

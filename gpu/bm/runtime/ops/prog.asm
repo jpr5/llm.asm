@@ -2467,9 +2467,17 @@ alloc_forms:
 .mk:
     mov r12,[rel g_maxk]
     lea rbx,[rel ops_ctx]
-    ; the state block and ids: coherent system memory
+    ; the state block and ids: coherent system memory; STATE_VRAM
+    ; (ops_sm70.sh): VRAM the CPU writes through the BAR, as upstream's Volta
+    ; engine mirrors its state there (GMOD_VA_VRAM_STATE): a prompt chunk's
+    ; kernels read it from every CTA, over PCIe from system memory (a V100's
+    ; 512-token prefill: 286 ms there, 92 ms in VRAM)
     mov edi,16384
+%ifdef STATE_VRAM
+    mov esi,ALLOC_BARVRAM & ~8
+%else
     mov esi,ALLOC_SYS
+%endif
     call fam_alloc
     test rax,rax
     jz .oom

@@ -41,7 +41,7 @@ v=$v70/build
 ops=$top/gpu/bm/runtime/ops
 inc="-I$ops/ -I$top/gpu/bm/kernels/sm70/ -I$v70/ -I$top/gpu/bm/kernels/sm86/ -I$dense/ -I$q35/ -I$sh_/"
 nasm -Werror -f elf64 $inc -o "$out/graph.o" "$ops/graph.asm"
-nasm -Werror -f elf64 $inc -o "$out/prog.o" "$ops/prog.asm"
+nasm -Werror -f elf64 $inc -DSTATE_VRAM -o "$out/prog.o" "$ops/prog.asm"
 nasm -f elf64 $inc -o "$out/tok.o" "$ops/tok.asm"
 nasm -Werror -f elf64 $inc -DQMD_V02 -o "$out/qmd3.o" "$ops/encoders/qmd3.asm"
 nasm -Werror -f elf64 $inc -o "$out/ops_pack.o" "$top/gpu/bm/kernels/sm70/ops_pack.asm"

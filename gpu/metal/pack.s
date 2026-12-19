@@ -38,6 +38,10 @@ pack_rows:
         BROW OP_DELTA,      WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_X35DELTA, 0, args_x35delta
         ROW  OP_GATED_NORM, WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_X35GN, 0, args_x35gn
         EROW OP_GATED_NORM, WT_ANY, FMT_F32, FMT_Q8E, PC_ANY, K_X35GN, 0, args_x35gn
+        // mixture of experts, exact mode (kernels_exact.metal xm_*, xg_add)
+        EROW OP_MOE_ROUTE, WT_ANY, FMT_Q8E, FMT_F32, PC_ANY, K_XMROUTE, 0, args_xmroute
+        EROW OP_MOE_GLU,   WT_ANY, FMT_Q8E, FMT_F32, PC_ANY, K_XMGU, 0, args_xmglu
+        EROW OP_GATE_ADD,  WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_XGADD, 0, args_xgadd
         // mixture of experts (kernels.metal), fast mode
         ROW OP_MOE_ROUTE, WT_ANY, (FMT_F32 | FMT_MH | FMT_MNORM), FMT_F32, PC_ANY, K_MOE_ROUTE, 0, args_moeroute
         ROW OP_MOE_GLU,   WT_ANY, (FMT_F32 | FMT_MH | FMT_MNORM), FMT_F32, PC_ANY, K_MOE_GU, 0, args_moeglu
@@ -771,8 +775,8 @@ args_xnorm:
 // MATMUL from FMT_Q8E rows: kx_mv_* (one token) or kx_mm_* (tiles of XM_TB);
 // OPA_XCV 4 (a Q4_K q / k read as its Q8_0 rows) and a Q5_K matrix (always
 // its Q8_0 rows, flags 8) take the Q8_0 kernel. Qwen3.5's alpha (the MATMUL
-// with A3) and the beta after it, Q8_0: f32 dots (x35_ab), as the CPU
-// engines keep those matrices
+// with A3; FFN_GLU's has none, prog.s) and the beta after it, Q8_0: f32
+// dots (x35_ab), as the CPU engines keep those matrices
 args_xmv:
         ldr     w9, [x0, #OPA_WT]
         cmp     w9, #WT_Q8_0
@@ -1751,6 +1755,226 @@ args_gateadd:
         ldr     w2, [x19, #OPA_K]
         bl      moe_in
         mov     w0, #GA_SIZE
+        str     w0, [x22, #LD_BYTES]
+        mov     w0, #256
+        str     w0, [x22, #LD_TPT]
+        AW_LEAVE 1
+
+// ---- mixture of experts, exact mode ------------------------------------------------
+// XNSRC: the f32 rows and RMSNorm behind a FMT_Q8E input (args_xnorm keeps
+// them in its record), as x / g / eps / ldx of the argument block
+.macro XNSRC slot, ox, og, oe, ol
+        AREC    x24, \slot
+        ldr     x0, [x24, #AR_W]
+        str     x0, [x23, #\og]
+        ldr     w0, [x24, #AR_EPS]
+        str     w0, [x23, #\oe]
+        ldr     w0, [x24, #AR_SRC]
+        bl      ops_actrec
+        ldr     x1, [x0, #AR_OFF]
+        str     x1, [x23, #\ox]
+        ldr     w1, [x0, #AR_LD]
+        str     w1, [x23, #\ol]
+.endm
+
+// MOE_ROUTE: a threadgroup per row
+args_xmroute:
+        AW_ENTER
+        XNSRC   OPA_IN, XMR_X, XMR_G, XMR_EPS, XMR_LDX
+        ldr     x0, [x19, #OPA_W]
+        str     x0, [x23, #XMR_WR]
+        ldr     w0, [x19, #OPA_K]
+        str     w0, [x23, #XMR_K]
+        ldr     w0, [x19, #OPA_M]
+        cmp     w0, #512
+        b.hi    8f
+        str     w0, [x23, #XMR_E]
+        ldr     w0, [x19, #MOA_USED]
+        cmp     w0, #16
+        b.hi    8f
+        str     w0, [x23, #XMR_USED]
+        AREC    x24, OPA_OUT
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #XMR_RT]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #XMR_LDRT]
+        ldr     w0, [x20, #OC_ROWS]
+        str     w0, [x23, #XMR_B]
+        str     w0, [x22, #LD_GX]
+        mov     w0, #XMR_SIZE
+        str     w0, [x22, #LD_BYTES]
+        mov     w0, #256
+        str     w0, [x22, #LD_TPT]
+        AW_LEAVE 1
+8:      LADR    x0, s_moe
+        bl      die
+
+// MOE_GLU: gate | up (a simdgroup per (row, b, j)) into A4, h_j quantized
+// into A3, down into A4, the sum in ascending expert id: four launches
+args_xmglu:
+        AW_ENTER
+        ldr     x0, [x19, #OPA_W]
+        str     x0, [x23, #XME_WG]
+        ldr     x0, [x19, #OPA_W1]
+        str     x0, [x23, #XME_WU]
+        ldr     x0, [x19, #OPA_W2]
+        str     x0, [x23, #XME_WD]
+        AREC    x24, OPA_IN
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #XME_X]
+        ldr     w0, [x24, #AR_LD]
+        lsl     w0, w0, #2
+        str     w0, [x23, #XME_LDX]
+        AREC    x24, OPA_IN2
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #XME_RT]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #XME_LDRT]
+        ldr     w0, [x19, #(OPA_A3 + 4)]        // A3 and A4: the scratch rows
+        add     w0, w0, #1
+        cmp     w0, #1
+        b.ls    8f
+        AREC    x24, (OPA_A3 + 4)
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #XME_ED]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #XME_LDED]
+        AREC    x24, OPA_A3
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #XME_EH]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #XME_LDEH]
+        AREC    x24, OPA_OUT
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #XME_Y]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #XME_LDY]
+        ldr     w0, [x19, #OPA_M]
+        str     w0, [x23, #XME_M]
+        ldr     w1, [x19, #OPA_K]
+        str     w1, [x23, #XME_K]
+        cmp     w1, w0, lsl #1                  // A4 holds a route's gate | up in K floats
+        b.lo    8f
+        ldr     w0, [x20, #OC_ROWS]
+        str     w0, [x23, #XME_B]
+        ldr     w0, [x19, #MOA_USED]
+        cmp     w0, #16
+        b.hi    8f
+        str     w0, [x23, #XME_USED]
+        ldr     w0, [x19, #OPA_ADD]
+        str     w0, [x23, #XME_ADD]
+        ldr     w0, [x19, #OPA_WT]
+        str     w0, [x23, #XME_TG]
+        ldr     w1, [x19, #OPA_K]
+        bl      rowbytes
+        str     w0, [x23, #XME_LDG]
+        ldr     w0, [x19, #OPA_WT1]
+        str     w0, [x23, #XME_TU]
+        ldr     w1, [x19, #OPA_K]
+        bl      rowbytes
+        str     w0, [x23, #XME_LDU]
+        ldr     w0, [x19, #OPA_WT2]
+        str     w0, [x23, #XME_TD]
+        ldr     w1, [x19, #OPA_M]
+        bl      rowbytes
+        str     w0, [x23, #XME_LDD]
+        mov     x9, #1                          // the same arguments in descriptors 1 .. 3
+2:      mov     x10, #LD_SIZE
+        mul     x10, x10, x9
+        add     x10, x10, x22
+        add     x10, x10, #LD_ARGS
+        mov     x11, #0
+3:      ldr     x12, [x23, x11]
+        str     x12, [x10, x11]
+        add     x11, x11, #8
+        cmp     x11, #XME_SIZE
+        b.lo    3b
+        add     x9, x9, #1
+        cmp     x9, #4
+        b.lo    2b
+        ldr     w1, [x23, #XME_B]
+        ldr     w2, [x23, #XME_USED]
+        mul     w2, w1, w2                      // (b, j) pairs
+        mov     x9, x22                         // 0: gate | up
+        ldr     w0, [x23, #XME_M]
+        add     w0, w0, #3
+        lsr     w0, w0, #2
+        str     w0, [x9, #LD_GX]
+        str     w2, [x9, #LD_GY]
+        mov     w0, #128
+        str     w0, [x9, #LD_TPT]
+        mov     w0, #XME_SIZE
+        str     w0, [x9, #LD_BYTES]
+        add     x9, x9, #LD_SIZE                // 1: h
+        mov     w0, #K_XMH
+        str     w0, [x9, #LD_KERNEL]
+        str     wzr, [x9, #LD_TGM]
+        str     w2, [x9, #LD_GX]
+        mov     w0, #1
+        str     w0, [x9, #LD_GY]
+        mov     w0, #256
+        str     w0, [x9, #LD_TPT]
+        mov     w0, #XME_SIZE
+        str     w0, [x9, #LD_BYTES]
+        add     x9, x9, #LD_SIZE                // 2: down
+        mov     w0, #K_XMDOWN
+        str     w0, [x9, #LD_KERNEL]
+        str     wzr, [x9, #LD_TGM]
+        ldr     w0, [x23, #XME_K]
+        add     w0, w0, #3
+        lsr     w0, w0, #2
+        str     w0, [x9, #LD_GX]
+        str     w2, [x9, #LD_GY]
+        mov     w0, #128
+        str     w0, [x9, #LD_TPT]
+        mov     w0, #XME_SIZE
+        str     w0, [x9, #LD_BYTES]
+        add     x9, x9, #LD_SIZE                // 3: the sum
+        mov     w0, #K_XMCOMB
+        str     w0, [x9, #LD_KERNEL]
+        str     wzr, [x9, #LD_TGM]
+        str     w1, [x9, #LD_GX]
+        mov     w0, #1
+        str     w0, [x9, #LD_GY]
+        mov     w0, #256
+        str     w0, [x9, #LD_TPT]
+        mov     w0, #XME_SIZE
+        str     w0, [x9, #LD_BYTES]
+        AW_LEAVE 4
+8:      LADR    x0, s_moe
+        bl      die
+
+// GATE_ADD: a threadgroup per row
+args_xgadd:
+        AW_ENTER
+        XNSRC   OPA_IN2, XGA_X, XGA_G, XGA_EPS, XGA_LDX
+        ldr     x0, [x19, #OPA_W]
+        str     x0, [x23, #XGA_W]
+        AREC    x24, OPA_IN
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #XGA_S]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #XGA_LDS]
+        str     xzr, [x23, #XGA_R]
+        ldr     w0, [x19, #OPA_A3]
+        cmn     w0, #1
+        b.eq    1f
+        AREC    x24, OPA_A3
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #XGA_R]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #XGA_LDR]
+1:      AREC    x24, OPA_OUT
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #XGA_Y]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #XGA_LDY]
+        ldr     w0, [x19, #OPA_K]
+        str     w0, [x23, #XGA_K]
+        ldr     w0, [x20, #OC_ROWS]
+        str     w0, [x23, #XGA_B]
+        str     w0, [x22, #LD_GX]
+        mov     w0, #XGA_SIZE
         str     w0, [x22, #LD_BYTES]
         mov     w0, #256
         str     w0, [x22, #LD_TPT]

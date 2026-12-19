@@ -1703,3 +1703,261 @@ template [[host_name("x35_rope_h")]] kernel void x35_rope<256, half>(device cons
 template [[host_name("x35_rope_f")]] kernel void x35_rope<256, float>(device const uchar *, device uchar *, constant X35rArgs &, uint, ushort, ushort);
 template [[host_name("x35_attn_h")]] kernel void x35_attn<256, half>(device const uchar *, device uchar *, constant X35aArgs &, uint2, uint);
 template [[host_name("x35_attn_f")]] kernel void x35_attn<256, float>(device const uchar *, device uchar *, constant X35aArgs &, uint2, uint);
+
+// ============================================================================
+// Mixture of experts in exact mode (docs/GPU-OPS.md ops 14-16; the CPU
+// engines' aarch64/moe.inc): the router's and the shared gate's f32 dots on
+// the layer's RMSNorm made again from its input (as x35_ab), the routes'
+// weights through binary64 exp; every expert row the contract's product with
+// a FMT_Q8E row (the token's, then h_j quantized on its own), the routed sum
+// one fma chain over the routes in ascending expert id from +0, the shared
+// expert joined by one fma, then the residual add.
+// ============================================================================
+static inline float xnorm_inv(device const float *x, uint K, float eps, ushort lane) {
+    float acc = 0.0f;
+    for (uint i = lane; i < K; i += 32) acc = fma(x[i], x[i], acc);
+    const float ss = tree32(acc, lane);
+    return 1.0f / sqrt(ss / float(K) + eps);
+}
+static inline void q8e_codes(device const uchar *xq, int j, thread float *q) {
+    device const uint4 *p = (device const uint4 *)(xq + 32 * j);
+    const uint4 a0 = p[0], a1 = p[1];
+    const uint u[8] = {a0.x, a0.y, a0.z, a0.w, a1.x, a1.y, a1.z, a1.w};
+    for (int k = 0; k < 8; k++) {
+        const float4 v = float4(as_type<char4>(u[k]));
+        q[4 * k] = v.x; q[4 * k + 1] = v.y; q[4 * k + 2] = v.z; q[4 * k + 3] = v.w;
+    }
+}
+// block j of a row as Q8_0 codes and scale: Q8_0; Q6_K by the integer route;
+// Q5_K, Q4_K by the float route
+static inline void wblk(device const uchar *wr, uint wt, int j, thread float *c, thread float &ws) {
+    if (wt == WT_Q8_0) {
+        device const uchar *blk = wr + j * 34;
+        ws = h2f(*(device const ushort *)blk);
+        i8codes_v(blk + 2, c);
+        return;
+    }
+    int q8[32];
+    if (wt == WT_Q6_K) q6k_block_q8(wr + (j >> 3) * 210, j & 7, q8, ws);
+    else kq_block_q8(wr, j, wt == WT_Q5_K ? 8u : 4u, q8, ws);
+    for (int i = 0; i < 32; i++) c[i] = float(q8[i]);
+}
+// one row's product with the Q8E row xq (K), a simdgroup, in kx_v_q4k's /
+// kx_v_q80's steps; q4: the row's own Q4_K blocks, else its Q8_0 blocks
+// (wblk). The result in lane 0.
+static inline float xrow(device const uchar *wr, uint wt, bool q4, int K, device const uchar *xq, ushort lane) {
+    const int nbk = K >> 5;
+    device const float *xs = (device const float *)(xq + K), *xsum = xs + nbk;
+    float F = 0.0f, G = 0.0f;
+    if (q4) {
+        for (int s = 0; 32 * s < nbk; s++) {
+            const int j = 32 * s + lane;
+            float T = 0.0f, S = 0.0f, Mj = 0.0f, X = 0.0f;
+            if (j < nbk) {
+                device const uchar *sb = wr + (j >> 3) * 144;
+                int sc, mn;
+                q4k_scmin(sb, j & 7, sc, mn);
+                const float d = h2f(*(device const ushort *)sb), dmin = h2f(*(device const ushort *)(sb + 2));
+                float c[32], q[32];
+                q4k_codes_v(sb, j & 7, c);
+                q8e_codes(xq, j, q);
+                T = dot32(c, q);
+                S = (float(sc) * d) * xs[j];
+                Mj = float(mn) * dmin;
+                X = xsum[j];
+            }
+            xfold(F, G, T, S, Mj, X, s, nbk, lane);
+        }
+        return xvout(F, G, lane, true);
+    }
+    const int nch = 4 * (K >> 7);
+    for (int s = 0; 32 * s < nch; s++) {
+        const int j = 32 * s + lane;
+        float T = 0.0f, S = 0.0f;
+        if (j < nch) {
+            float c[32], q[32], ws;
+            wblk(wr, wt, j, c, ws);
+            q8e_codes(xq, j, q);
+            T = dot32(c, q);
+            S = ws * xs[j];
+        }
+        xfold(F, G, T, S, 0.0f, 0.0f, s, nch, lane);
+    }
+    float t = 0.0f;
+    if (lane == 0) {
+        for (int j = nch; j < nbk; j++) {
+            float c[32], q[32], ws;
+            wblk(wr, wt, j, c, ws);
+            q8e_codes(xq, j, q);
+            t = fma(dot32(c, q), ws * xs[j], t);
+        }
+    }
+    return xvout(F, t, lane, false);
+}
+
+struct XmrArgs {                // MOE_ROUTE: rt[b] = top `used` ids, then their weights
+    ulong x, g, wr, rt;         // x: the norm's input rows, g its weight; wr the router F32 [E][K]
+    uint  K, E, B, used;
+    uint  ldx, ldrt; float eps; uint pad;
+};
+// a threadgroup per row: the logits (a simdgroup per expert), then thread 0
+// takes moe_pick's steps: the ranked list (an equal logit never displaces a
+// lower id; NaN as -inf, -0 as +0), e_j = (float) exp_f64(l_j - l_0), S in
+// rank order, w_j = e_j / S
+kernel void xm_route(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                     constant XmrArgs &a [[buffer(2)]], uint b [[threadgroup_position_in_grid]],
+                     ushort tid [[thread_index_in_threadgroup]], ushort sg [[simdgroup_index_in_threadgroup]],
+                     ushort lane [[thread_index_in_simdgroup]], ushort nsg [[simdgroups_per_threadgroup]]) {
+    threadgroup float lg[512];
+    device const float *x = LDF(a.x) + (ulong)b * a.ldx;
+    device const float *g = (device const float *)(W + a.g);
+    const float inv = xnorm_inv(x, a.K, a.eps, lane);
+    for (uint e = sg; e < a.E; e += nsg) {
+        device const float *wr = (device const float *)(W + a.wr) + (ulong)e * a.K;
+        float d = 0.0f;
+        for (uint i = lane; i < a.K; i += 32) d = fma(wr[i], (x[i] * inv) * g[i], d);
+        const float r = tree32(d, lane);
+        if (lane == 0) lg[e] = r;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid != 0) return;
+    uint sel[16];
+    float lv[16];
+    uint n = 0;
+    for (uint e = 0; e < a.E; e++) {
+        float v = lg[e];
+        if (isnan(v)) v = -INFINITY;
+        v = v + 0.0f;
+        uint p;
+        if (n >= a.used) {
+            if (!(v > lv[a.used - 1])) continue;
+            p = a.used - 1;
+        } else {
+            p = n++;
+        }
+        while (p > 0 && !(lv[p - 1] >= v)) { lv[p] = lv[p - 1]; sel[p] = sel[p - 1]; p--; }
+        lv[p] = v;
+        sel[p] = e;
+    }
+    float ew[16], S = 0.0f;
+    for (uint j = 0; j < a.used; j++) {
+        ew[j] = as_type<float>(sf_to_f32(sf_exp(sf_from_f32(as_type<uint>(lv[j] - lv[0])))));
+        S = S + ew[j];
+    }
+    device uint *rt = (device uint *)(A + a.rt) + (ulong)b * a.ldrt;
+    for (uint j = 0; j < a.used; j++) {
+        rt[j] = sel[j];
+        ((device float *)rt)[a.used + j] = ew[j] / S;
+    }
+}
+
+struct XmeArgs {                // MOE_GLU: the routed experts' GLU (expert-major stacks)
+    ulong wg, wu, wd;           // gate, up [E][M][K]; down [E][K][M]
+    ulong x, rt, ed, eh, y;     // x: FMT_Q8E rows; ed f32 scratch, eh Q8E scratch (A4, A3)
+    uint  M, K, B, used;
+    uint  ldx, ldrt, lded, ldeh;// ldx bytes, the others in floats
+    uint  ldy, tg, tu, td;      // weight types
+    uint  ldg, ldu, ldd, add;   // row bytes
+};
+// gate and up rows: a simdgroup per (row, b, j) -> ed[b][j 2M + m], [.. + M + m]
+// (Q4_K rows as they are when both are Q4_K, else each its Q8_0 rows)
+kernel void xm_gu(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                  constant XmeArgs &a [[buffer(2)]], uint2 tg [[threadgroup_position_in_grid]],
+                  ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    const uint m = tg.x * 4 + sg, b = tg.y / a.used, j = tg.y % a.used;
+    if (m >= a.M) return;
+    const ulong e = ((device const uint *)(A + a.rt))[(ulong)b * a.ldrt + j];
+    device const uchar *xq = A + a.x + (ulong)b * a.ldx;
+    const bool q4 = a.tg == WT_Q4_K && a.tu == WT_Q4_K;
+    const float gv = xrow(W + a.wg + (e * a.M + m) * a.ldg, a.tg, q4, int(a.K), xq, lane);
+    const float uv = xrow(W + a.wu + (e * a.M + m) * a.ldu, a.tu, q4, int(a.K), xq, lane);
+    if (lane == 0) {
+        device float *ed = (device float *)(A + a.ed) + (ulong)b * a.lded + j * 2 * a.M;
+        ed[m] = gv;
+        ed[a.M + m] = uv;
+    }
+}
+// h_j = silu(gate) * up, quantized: eh[b] route j's Q8E row of M (1.25 M bytes)
+kernel void xm_h(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                 constant XmeArgs &a [[buffer(2)]], uint bj [[threadgroup_position_in_grid]],
+                 ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]],
+                 ushort nsg [[simdgroups_per_threadgroup]]) {
+    const uint b = bj / a.used, j = bj % a.used;
+    device const float *g = LDF(a.ed) + (ulong)b * a.lded + j * 2 * a.M, *u = g + a.M;
+    device uchar *h = A + a.eh + (ulong)b * a.ldeh * 4 + j * (a.M + a.M / 4);
+    for (uint k = sg; k < a.M / 32; k += nsg) {
+        const float gv = g[32 * k + lane];
+        const float e = cexp(-fabs(gv));
+        const float num = (as_type<uint>(gv) >> 31) ? e : 1.0f;
+        const float hv = ((num * gv) / (e + 1.0f)) * u[32 * k + lane];
+        quant32(hv, lane, (device char *)h + 32 * k, (device float *)(h + a.M) + k, (device float *)(h + a.M + a.M / 8) + k);
+    }
+}
+// down rows: a simdgroup per (output row, b, j) -> ed[b][j K + r]
+kernel void xm_down(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                    constant XmeArgs &a [[buffer(2)]], uint2 tg [[threadgroup_position_in_grid]],
+                    ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    const uint r = tg.x * 4 + sg, b = tg.y / a.used, j = tg.y % a.used;
+    if (r >= a.K) return;
+    const ulong e = ((device const uint *)(A + a.rt))[(ulong)b * a.ldrt + j];
+    device const uchar *hq = A + a.eh + (ulong)b * a.ldeh * 4 + j * (a.M + a.M / 4);
+    const float yv = xrow(W + a.wd + (e * a.K + r) * a.ldd, a.td, a.td == WT_Q4_K, int(a.M), hq, lane);
+    if (lane == 0) ((device float *)(A + a.ed))[(ulong)b * a.lded + j * a.K + r] = yv;
+}
+// y[b][r] = fma(w_j, y_j[r], ...) over the routes in ascending expert id from +0
+// (+ y with add); a threadgroup per row
+kernel void xm_comb(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                    constant XmeArgs &a [[buffer(2)]], uint b [[threadgroup_position_in_grid]],
+                    uint tid [[thread_index_in_threadgroup]], uint nt [[threads_per_threadgroup]]) {
+    device const uint *rt = (device const uint *)(A + a.rt) + (ulong)b * a.ldrt;
+    uint ord[16];
+    for (uint k = 0; k < a.used; k++) {
+        uint p = k;
+        while (p > 0 && rt[ord[p - 1]] > rt[k]) { ord[p] = ord[p - 1]; p--; }
+        ord[p] = k;
+    }
+    device const float *ed = LDF(a.ed) + (ulong)b * a.lded;
+    device float *y = (device float *)(A + a.y) + (ulong)b * a.ldy;
+    for (uint r = tid; r < a.K; r += nt) {
+        float acc = 0.0f;
+        for (uint k = 0; k < a.used; k++) {
+            const uint j = ord[k];
+            acc = fma(ed[j * a.K + r], ((device const float *)rt)[a.used + j], acc);
+        }
+        y[r] = a.add ? y[r] + acc : acc;
+    }
+}
+
+struct XgaArgs {                // GATE_ADD: y += fma(gs, s, r), gs = sigmoid(w . n) in binary64
+    ulong x, g, w, s, r, y;     // x, g: the norm of A1 (its input, weight); w F32 [K]; s A0; r A3 (0: none)
+    uint  K, B, ldx, lds;
+    uint  ldr, ldy; float eps; uint pad;
+};
+kernel void xg_add(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                   constant XgaArgs &a [[buffer(2)]], uint b [[threadgroup_position_in_grid]],
+                   uint tid [[thread_index_in_threadgroup]], uint nt [[threads_per_threadgroup]],
+                   ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    threadgroup float gsh[1];
+    if (sg == 0) {
+        device const float *x = LDF(a.x) + (ulong)b * a.ldx;
+        device const float *g = (device const float *)(W + a.g);
+        device const float *w = (device const float *)(W + a.w);
+        const float inv = xnorm_inv(x, a.K, a.eps, lane);
+        float d = 0.0f;
+        for (uint i = lane; i < a.K; i += 32) d = fma(w[i], (x[i] * inv) * g[i], d);
+        const float dt = tree32(d, lane);
+        if (lane == 0) {
+            const ulong e = sf_exp(sf_from_f32(as_type<uint>(dt)) ^ SF_SIGN);
+            gsh[0] = as_type<float>(sf_to_f32(sf_div(SF_ONE, sf_add(e, SF_ONE))));
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const float gs = gsh[0];
+    device const float *s = LDF(a.s) + (ulong)b * a.lds;
+    device const float *r = a.r ? LDF(a.r) + (ulong)b * a.ldr : nullptr;
+    device float *y = (device float *)(A + a.y) + (ulong)b * a.ldy;
+    for (uint i = tid; i < a.K; i += nt) {
+        const float t = fma(gs, s[i], r ? r[i] : 0.0f);
+        y[i] = y[i] + t;
+    }
+}

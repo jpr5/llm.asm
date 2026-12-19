@@ -723,6 +723,12 @@ kernel_names:
         .asciz  "k_qsa_sel"
         .asciz  "x35_dngate"
         .asciz  "x35_ab"
+        .asciz  "xm_route"
+        .asciz  "xm_gu"
+        .asciz  "xm_h"
+        .asciz  "xm_down"
+        .asciz  "xm_comb"
+        .asciz  "xg_add"
 
         .section __TEXT,__cstring
 s_nodev:   .asciz "no Metal device"

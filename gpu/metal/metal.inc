@@ -102,7 +102,13 @@
 .equ K_QSA_SEL,  95
 .equ K_X35DNGATE, 96     // Qwen3.5 exact: dec / beta in binary64; alpha / beta dots
 .equ K_X35AB,    97
-.equ NKERNELS,   98
+.equ K_XMROUTE,  98     // mixture of experts, exact mode: route, gate | up, h, down, sum
+.equ K_XMGU,     99
+.equ K_XMH,      100
+.equ K_XMDOWN,   101
+.equ K_XMCOMB,   102
+.equ K_XGADD,    103
+.equ NKERNELS,   104
 
 // ---- model record g_m (gguf.s fills the general fields; main.s M_CTX) ------
 .equ M_DIM,      0       // <arch>.embedding_length (shown; the program reads its own)
@@ -461,6 +467,57 @@
 .equ X35B_LDY, 52
 .equ X35B_EPS, 56
 .equ X35B_SIZE, 64
+.equ XMR_X, 0           // xm_route
+.equ XMR_G, 8
+.equ XMR_WR, 16
+.equ XMR_RT, 24
+.equ XMR_K, 32
+.equ XMR_E, 36
+.equ XMR_B, 40
+.equ XMR_USED, 44
+.equ XMR_LDX, 48
+.equ XMR_LDRT, 52
+.equ XMR_EPS, 56
+.equ XMR_SIZE, 64
+.equ XME_WG, 0          // xm_gu, xm_h, xm_down, xm_comb
+.equ XME_WU, 8
+.equ XME_WD, 16
+.equ XME_X, 24
+.equ XME_RT, 32
+.equ XME_ED, 40
+.equ XME_EH, 48
+.equ XME_Y, 56
+.equ XME_M, 64
+.equ XME_K, 68
+.equ XME_B, 72
+.equ XME_USED, 76
+.equ XME_LDX, 80
+.equ XME_LDRT, 84
+.equ XME_LDED, 88
+.equ XME_LDEH, 92
+.equ XME_LDY, 96
+.equ XME_TG, 100
+.equ XME_TU, 104
+.equ XME_TD, 108
+.equ XME_LDG, 112
+.equ XME_LDU, 116
+.equ XME_LDD, 120
+.equ XME_ADD, 124
+.equ XME_SIZE, 128
+.equ XGA_X, 0           // xg_add
+.equ XGA_G, 8
+.equ XGA_W, 16
+.equ XGA_S, 24
+.equ XGA_R, 32
+.equ XGA_Y, 40
+.equ XGA_K, 48
+.equ XGA_B, 52
+.equ XGA_LDX, 56
+.equ XGA_LDS, 60
+.equ XGA_LDR, 64
+.equ XGA_LDY, 68
+.equ XGA_EPS, 72
+.equ XGA_SIZE, 80
 // mixture of experts (kernels.metal MoeIn, MoeRArgs, MoeGArgs, GateArgs)
 .equ MI_X, 0
 .equ MI_NW, 8

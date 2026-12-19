@@ -437,8 +437,8 @@ per call: `kx_t_q4k` 11 to 13 ms before, 2.1 to 3.7 ms after (fast
 
 Not covered: the golden suite (`tests/exact`, a Metal driver for
 `run_exact.py` is not written), `--kv f16` and `--kv q8` (the cache is
-f32), other weight types (refused), Qwen3.5 MoE and Qwen4 (Qwen3.5 dense:
-its section below).
+f32), other weight types (refused), Qwen4 (Qwen3.5 and Qwen3.5 MoE: their
+sections below).
 
 ## Qwen3.5 (the qwen35 program)
 
@@ -494,9 +494,10 @@ Q8_0 alpha / beta): the CPU engine (aarch64 exact build of this tree,
 Linux arm64) and `tie-metal --exact` on the same 10 ids give the same bytes
 for the prompt's logits (md5 `4987eec3...`), the same 8 greedy tokens, and
 the same bytes for the logits of the eighth step (decode on Metal, a
-17-token prompt on the CPU: md5 `6cef1944...`). Not checked: Q8_0 files
-(the shared program does not list Q8_0 for them), a prompt longer than
-one chunk or 512 positions (the attention's chunk merge), Q4_K
+17-token prompt on the CPU: md5 `6cef1944...`). Qwen3.5-2B Q8_0 (a copy
+of the program that lists Q8_0, not committed): the prompt's logits md5
+`52e862cc...`, the CPU's, and its 8 tokens. Not checked: a prompt longer
+than one chunk or 512 positions (the attention's chunk merge), Q4_K
 embeddings, the server's exact mode on Qwen3.5. Exact mode's speed was not
 measured.
 
@@ -546,6 +547,26 @@ Checked (unsloth Qwen3.5-35B-A3B Q4_K_M, 22 GB, sha256 against Hugging Face,
 on the internal disk): the 16 greedy tokens of the 10-token prompt equal
 llama.cpp Metal's (the CPU engine's run on this file gave no tokens within 15 minutes at load 60, so it was not compared). Speed (load about 50, one run): the 10-token prompt 5.5 s,
 decode 26.6 tok/s.
+
+### Exact mode (Dec 19)
+
+| op | exact (kernels_exact.metal) |
+|---|---|
+| MOE_ROUTE | `xm_route`: a threadgroup per row; the router's f32 dots (the 32-lane tree) on the layer's RMSNorm made again from its input (as `x35_ab`), then moe.inc's steps in one thread: the ranked list (an equal logit never displaces a lower id; NaN as -inf, -0 as +0), `e_j = (float) exp_f64(l_j - l_0)` (sf64.h), S in rank order, `w_j = e_j / S` |
+| MOE_GLU | four launches: `xm_gu` (a simdgroup per (row, token, route): gate and up rows against the token's FMT_Q8E row, Q4_K rows as they are when both are Q4_K, else each its Q8_0 rows) into A4; `xm_h` (silu(gate) * up, quantized per route) into A3; `xm_down` (the route's down row, Q4_K as it is, else its Q8_0 rows) into A4; `xm_comb` (`fma(y_j, w_j, acc)` over the routes in ascending expert id from +0, then `+ OUT` with add) |
+| GATE_ADD | `xg_add`: the shared gate's f32 dot on the norm made again, `gs = (float)(1 / (exp_f64(-d) + 1))`, then `OUT + fma(gs, A0, A3)` |
+
+The FFN_GLU MATMUL is recorded without A3 (prog.s), so only Qwen3.5's
+alpha has one. Checked (no CPU run of the whole 35B file fits the
+container's memory): the file cut to its first 4 layers (three DeltaNet,
+one gated attention, a mixture of experts in each; `block_count` 4, the
+chat template the 2B file's, which the CPU engine knows): the CPU engine
+and `tie-metal --exact` give the same bytes for the 10-token prompt's
+logits (md5 `0fc1d28a...`), the same 8 greedy tokens and the same bytes for
+the eighth step's logits (`5e8e2e01...`). The whole file: exact and fast
+mode give the same 12 greedy tokens. Not checked: the grouped prompt form
+(exact runs the per-route kernels at any prompt length; their speed was not
+measured), qwen3moe (not built in on Metal).
 
 ## Qwen4 (the qwen4 program)
 

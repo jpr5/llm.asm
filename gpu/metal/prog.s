@@ -772,7 +772,10 @@ ffn_glu:
         mov     w0, #OP_MATMUL
         str     w0, [x19, #OPA_OP]
         str     wzr, [x19, #OPA_ADD]
+        mov     w0, #NO_ACT                     // the MATMUL has no A3 (pack.s: Qwen3.5's alpha has one)
+        str     w0, [x19, #OPA_A3]
         bl      record_stacked
+        str     w22, [x19, #OPA_A3]
         mov     w0, #OP_SWIGLU
         str     w0, [x19, #OPA_OP]
         str     w22, [x19, #OPA_IN]

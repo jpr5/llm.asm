@@ -4,7 +4,9 @@
 // (aarch64/DESIGN.md, "Worker mode") on stdin / stdout, so TIE's Go server
 // (server/) drives the Metal engine as it drives asm-llm.
 //
-//   READY      36 bytes: one slot, the vocabulary, the context
+//   READY      36 bytes: one slot, the vocabulary, the context; 76 with a
+//              Qwen3.5 file's template ids, 64 with a known template's kind
+//              and ids (Qwen4: kind 18), as the CPU engine's worker
 //   GENERATE   TOKENS, TEXT and CHAT segments; RESET; greedy on the GPU
 //              (argmax feeds the next step, steps queued three deep) or
 //              sampled (the CPU engine's sample_top_p on the logits where
@@ -44,6 +46,13 @@
 .equ CTX_VOCAB_SIZE, 152
 .equ CTX_EOS_1,     184
 .equ CTX_EOS_2,     192
+.equ CTX_SAMPLE_N,  496             // (aarch64/constants.inc)
+.equ CTX_TOK_IM_START, 512
+.equ CTX_TPL_THINK_NL, 576
+.equ CTX_VERSION,   584
+.equ ASMBIN_V3,     3
+.equ TPL_ITEMS,     12
+.equ TPL_SEQS,      5
 
         .text
         .p2align 2
@@ -584,9 +593,57 @@ worker_main:
         mov     w0, #1
         str     w0, [x9, #28]
         str     w0, [x9, #32]
-        mov     w0, #FR_READY
-        mov     x1, x9
         mov     x2, #36
+        // as the CPU engine's worker (aarch64/main.s): a v3 file (Qwen3.5) 40
+        // more bytes, its template ids, the sampling limit and the think flag;
+        // a file whose template the tokenizer knew (g_tok_tpl: Qwen4 and the
+        // arch templates) 28 more, the kind and its special-token ids in the
+        // order they first appear in g_tpl_seq, 0-padded to 6
+        ldr     x0, [x10, #CTX_VERSION]
+        cmp     x0, #ASMBIN_V3
+        b.ne    6f
+        add     x11, x10, #CTX_TOK_IM_START
+        add     x12, x9, #36
+        mov     x13, #8
+5:      ldr     x0, [x11], #8
+        str     w0, [x12], #4
+        subs    x13, x13, #1
+        b.ne    5b
+        ldr     x0, [x10, #CTX_SAMPLE_N]
+        str     w0, [x9, #68]
+        ldr     x0, [x10, #CTX_TPL_THINK_NL]
+        str     w0, [x9, #72]
+        mov     x2, #76
+6:      LDRG    x0, g_tok_tpl
+        cbz     x0, 9f
+        str     w0, [x9, #36]
+        add     x12, x9, #40
+        stp     wzr, wzr, [x12]
+        stp     wzr, wzr, [x12, #8]
+        stp     wzr, wzr, [x12, #16]
+        LADR    x11, g_tpl_seq
+        mov     x13, #0                         // ids written
+        mov     x14, #(TPL_SEQS * TPL_ITEMS)
+7:      ldp     x15, x0, [x11], #16
+        cmp     x15, #1
+        b.ne    8f
+        mov     x15, #0
+71:     cmp     x15, x13
+        b.hs    72f
+        ldr     w16, [x12, x15, lsl #2]
+        cmp     x16, x0
+        b.eq    8f
+        add     x15, x15, #1
+        b       71b
+72:     cmp     x13, #6
+        b.hs    8f
+        str     w0, [x12, x13, lsl #2]
+        add     x13, x13, #1
+8:      subs    x14, x14, #1
+        b.ne    7b
+        mov     x2, #64
+9:      mov     w0, #FR_READY
+        mov     x1, x9
         bl      w_send
         // requests
 2:      LADR    x0, g_hdr

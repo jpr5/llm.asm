@@ -3602,9 +3602,10 @@ test-amdvf:
 
 # The Apple GPU engine as a native macOS program (docs/METAL.md "Packaging"):
 # build/metal/tie-macos and its .tar.gz (tie-metal, the server for
-# darwin/arm64, tie-serve, licenses; MODEL=FILE.gguf adds the model)
+# darwin/arm64, tie-serve, licenses; MODEL=FILE.gguf adds the model,
+# PLE=FILE.gguf Qwen4's PLE table, LINK=1 their paths instead of copies)
 .PHONY: metal metal-macos
 metal:
 	sh scripts/metal/build.sh
 metal-macos:
-	sh scripts/metal/package.sh $(MODEL)
+	PLE="$(PLE)" LINK="$(LINK)" sh scripts/metal/package.sh $(MODEL)

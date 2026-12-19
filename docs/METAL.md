@@ -583,15 +583,16 @@ for the 33.5 GB of both files to come off the drive (172 s on that run).
 
 ## Packaging
 
-`make metal-macos [MODEL=FILE.gguf]` (`scripts/metal/package.sh`) makes
-`build/metal/tie-macos/` and its `.tar.gz`:
+`make metal-macos [MODEL=FILE.gguf [PLE=FILE.gguf] [LINK=1]]`
+(`scripts/metal/package.sh`) makes `build/metal/tie-macos/` and its
+`.tar.gz`:
 
 | path | |
 |---|---|
 | `bin/tie-metal` | the engine (`scripts/metal/build.sh`) |
 | `bin/server` | TIE's Go server, `GOOS=darwin GOARCH=arm64`, the images' flags (`-trimpath -ldflags="-s -w"`, no cgo) |
 | `bin/tie-serve` | runs the server on the engine: `tie-serve [MODEL.gguf] [server flags]`, `127.0.0.1:8080` unless `LISTEN` says otherwise, `SLOTS=1`, `WORKERS=1` |
-| `model/` | the model and its check file `.crc` (`tie-crc`), when `MODEL` is given |
+| `model/` | the model and its check file `.crc` (`tie-crc`), when `MODEL` is given; `PLE`'s table in `model/ple/`; with `LINK=1` neither is copied: `model/model.path` and `model/ple.path` hold their absolute paths |
 | `licenses/` | `LICENSE`, the repository's `licenses/`, `BUILD.JSON` (commit and each file's sha256, served at `/v1/build`) |
 
 The binaries carry only their linkers' ad-hoc signatures (`codesign -dv`:
@@ -601,6 +602,45 @@ Q4_K_M: `/v1/chat/completions` from `tie-serve`, fast mode by default
 (the server's arm64 choice) and exact with `TIE_EXACT=1`. A browser
 download would need a Developer ID signature and notarization for
 Gatekeeper; that is a release step, not done here.
+
+`tie-serve` passes the PLE table to the engine as `TIE_PLE` (its own
+`TIE_PLE`, else `model/ple/`, else `model/ple.path`), says so and stops when
+a linked file is not there (a drive not attached), and runs the server with
+the model's own context (`CTX_LEN=auto`, up to 65,536 tokens) unless
+`CTX_LEN` says otherwise. The worker's READY carries the file's template as
+the CPU engine's worker does (76 bytes for a Qwen3.5 file, 64 with the kind
+of a template the tokenizer knows); Qwen4's is kind 18 in the server
+(`server/archtmpl.go`): its system turn "Reasoning effort is set to E."
+(`off`, `high` with thinking on, or the request's `reasoning_effort`:
+`xhigh`, `high`, `low`, `off`), every message as the file's template writes
+it, an assistant's reasoning between `<think>` and `</think>`, and with the
+effort off the reply opened by `<think></think>`. The tokenizer is the CPU
+engine's Qwen4 code (`aarch64/gguf.s`, `arch.s` template 18).
+
+### Running Qwen4 (Qwen4-35B-A3B-Fable-5-Coding-Distilled)
+
+The model (`Qwen4-35B-A3B-Fable-5-Coding-Distilled-GGUF-Q4_K_M.gguf`, 22.0
+GB, banyohavlusu23 on Hugging Face) and the PLE table it needs (unsloth's
+`Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf`, 11.5 GB, the same bytes as
+alesha-pro's `Qwen4-35B-A3B-ngram-IQ4_NL.gguf`; `scripts/fetch_qwen4.sh`
+upstream pins it) are two files. With both in one directory D:
+
+    make metal-macos MODEL=D/Qwen4-...-Q4_K_M.gguf PLE=D/Qwen4-...-PLE.gguf LINK=1
+    build/metal/tie-macos/bin/tie-serve         # 127.0.0.1:8080, fast mode
+
+then any OpenAI client on `http://127.0.0.1:8080/v1/chat/completions`
+(model id: the file name without `.gguf`). Drop `LINK=1` to copy both files
+into the package (33.5 GB). The first request of a run waits while the GPU
+maps both files in (about 3 minutes from a USB drive on Dec 19; seconds from
+the page cache after that). Straight from the engine:
+`tie-metal -m MODEL.gguf --ple PLE.gguf --fast --ids 1,2,3 -n 16`.
+
+Checked (Dec 19, 12:14 to 12:18 am, both files on the USB drive, linked):
+`/v1/chat/completions` from `tie-serve`, a coding question (41 prompt
+tokens, 120 generated, coherent code; 178 s, the first run's mapping) and a
+system message plus a question (37 and 14 tokens, ended at `<|im_end|>`, 1.6
+s). Not checked: streaming, sampling with a seed, thinking on, tools,
+`/v1/decide`.
 
 ## What is left
 

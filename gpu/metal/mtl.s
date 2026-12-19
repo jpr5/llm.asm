@@ -659,7 +659,17 @@ kernel_names:
         .asciz  "k_mv_q80_s_r2"
         .asciz  "k_mv_q80_n_r2"
         .asciz  "k_argmax1"
-        .asciz  "k_argmax1"
+        .asciz  "kx_embed"
+        .asciz  "kx_norm_q"
+        .asciz  "kx_rope"
+        .asciz  "kx_attn"
+        .asciz  "kx_swiglu"
+        .asciz  "kx_mv_q4k"
+        .asciz  "kx_mv_q6k"
+        .asciz  "kx_mv_q80"
+        .asciz  "kx_mm_q4k"
+        .asciz  "kx_mm_q6k"
+        .asciz  "kx_mm_q80"
 
         .section __TEXT,__cstring
 s_nodev:   .asciz "no Metal device"

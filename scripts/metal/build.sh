@@ -26,7 +26,9 @@ if [ ! -f "$O/opg.inc" ] || [ ! -f "$O/families/qwen3.asm" ]; then
 fi
 nasm -f bin -I "$O/" -o "$B/qwen3.opb" "$O/families/qwen3.asm"
 xcrun -sdk macosx metal -std=metal4.0 -O3 -DMV_NR=$NR -DMV_NSG=$NSG -c gpu/metal/kernels.metal -o "$B/kernels.air"
-xcrun -sdk macosx metallib "$B/kernels.air" -o "$B/tie.metallib"
+# exact mode's kernels: IEEE arithmetic, no contraction (docs/EXACT.md)
+xcrun -sdk macosx metal -std=metal4.0 -O3 -fno-fast-math -ffp-contract=off -c gpu/metal/kernels_exact.metal -o "$B/kernels_exact.air"
+xcrun -sdk macosx metallib "$B/kernels.air" "$B/kernels_exact.air" -o "$B/tie.metallib"
 # the CPU engine's tokenizer and sampler (aarch64/), assembled for Mach-O
 python3 scripts/metal/macho.py "$B/cpu" aarch64/constants.inc aarch64/unicode.inc \
     aarch64/gguf.s aarch64/tokenizer.s aarch64/pretok.s aarch64/arch.s aarch64/math.s

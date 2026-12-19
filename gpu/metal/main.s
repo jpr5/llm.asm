@@ -1,6 +1,9 @@
 // ============================================================================
 // gpu/metal/main.s -- tie-metal: TIE's Apple GPU engine (Qwen3 dense, GGUF).
 //
+// Mode, as the CPU engines: --exact (the default) gives the bytes of
+// docs/EXACT.md (kernels_exact.metal); --fast takes fast mode's kernels.
+//
 //   tie-metal -m MODEL.gguf [-c CTX] --ids 1,2,3 [-n N]   greedy from token ids
 //   tie-metal -m MODEL.gguf [-c CTX] --bench PP TG R       timing, llama-bench style
 //
@@ -22,7 +25,7 @@
         .p2align 2
         .globl _main
 _main:
-        stp     x29, x30, [sp, #-144]!
+        stp     x29, x30, [sp, #-160]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
         stp     x21, x22, [sp, #32]
@@ -43,6 +46,10 @@ _main:
         str     xzr, [sp, #112]                 // --opb FILE
         str     xzr, [sp, #128]                 // --worker
         str     xzr, [sp, #136]                 // --tokenize TEXT
+        str     xzr, [sp, #144]                 // --dump-logits FILE
+        mov     x0, #PM_EXACT                   // exact mode unless --fast (the CPU engines' default)
+        adrp    x1, ops_mode@PAGE
+        str     x0, [x1, ops_mode@PAGEOFF]
 1:      cmp     w21, w19
         b.hs    20f
         ldr     x27, [x20, x21, lsl #3]
@@ -111,10 +118,29 @@ _main:
         str     x0, [sp, #136]
         b       1b
 53:     mov     x0, x27
-        LADR    x1, o_fast                      // --fast: the GPU's arithmetic is its fast mode
+        LADR    x1, o_fast                      // --fast: fast mode's kernels
         bl      streq
-        cbnz    x0, 1b
-        mov     x0, x27
+        cbz     x0, 54f
+        mov     x0, #PM_FAST
+        adrp    x1, ops_mode@PAGE
+        str     x0, [x1, ops_mode@PAGEOFF]
+        b       1b
+54:     mov     x0, x27
+        LADR    x1, o_exact                     // --exact: the contract's bytes (docs/EXACT.md)
+        bl      streq
+        cbz     x0, 55f
+        mov     x0, #PM_EXACT
+        adrp    x1, ops_mode@PAGE
+        str     x0, [x1, ops_mode@PAGEOFF]
+        b       1b
+55:     mov     x0, x27
+        LADR    x1, o_dump                      // --dump-logits FILE: the last step's logits
+        bl      streq
+        cbz     x0, 56f
+        bl      next_arg
+        str     x0, [sp, #144]
+        b       1b
+56:     mov     x0, x27
         LADR    x1, o_bench
         bl      streq
         cbz     x0, 6f
@@ -174,12 +200,43 @@ _main:
 31:     mov     x0, x25
         mov     x1, x24
         bl      run_gen
+        ldr     x0, [sp, #144]
+        cbz     x0, 40f
+        bl      dump_logits
 40:     mov     w0, #1
         bl      ob_flush
         mov     w0, #2
         bl      ob_flush
         mov     w0, #0
         bl      _exit
+
+// dump_logits(x0 = path): the logits of the last graph run, f32 x vocab
+// (the CPU engine's --dump-logits)
+dump_logits:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        mov     w1, #0x601                      // O_WRONLY | O_CREAT | O_TRUNC
+        mov     w2, #0644
+        str     x2, [sp, #-16]!                 // (variadic mode: on the stack)
+        bl      _open
+        add     sp, sp, #16
+        tbnz    w0, #31, 9f
+        mov     w19, w0
+        bl      prog_logits
+        mov     x1, x0
+        LADR    x2, g_m
+        ldr     x2, [x2, #M_VOCAB]
+        lsl     x2, x2, #2
+        mov     w0, w19
+        bl      _write
+        mov     w0, w19
+        bl      _close
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+9:      LADR    x0, s_nodump
+        bl      die
 
 // next_arg(): x0 = argv[x21++] (x19 argc, x20 argv of _main); dies if none
 next_arg:
@@ -678,9 +735,12 @@ o_opb:    .asciz "--opb"
 o_worker: .asciz "--worker"
 o_t:      .asciz "-t"
 o_fast:   .asciz "--fast"
+o_exact:  .asciz "--exact"
+o_dump:   .asciz "--dump-logits"
+s_nodump: .asciz "cannot write the --dump-logits file"
 o_tok:    .asciz "--tokenize"
 o_auto:   .asciz "auto"
-s_usage:  .asciz "usage: tie-metal -m MODEL.gguf [-c CTX] [--opb PROGRAM.opb] (--worker | --ids 1,2,3 [-n N] | --bench PP TG R)"
+s_usage:  .asciz "usage: tie-metal -m MODEL.gguf [-c CTX] [--exact | --fast] [--opb PROGRAM.opb] (--worker | --ids 1,2,3 [-n N] [--dump-logits FILE] | --bench PP TG R)"
 s_noids:  .asciz "no prompt ids (--ids 1,2,3)"
 s_ctx:    .asciz "prompt plus tokens to generate exceed the context (-c)"
 s_m1:     .asciz "tie-metal: qwen3 layers "

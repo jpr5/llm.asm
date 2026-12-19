@@ -410,8 +410,9 @@ eval:
         LADR    x1, g_m
         ldr     x0, [x1, #M_CTX]
         b       .Lpush
-.Lexact:                                        // EXACT: no exact mode here
-        mov     x0, #0
+.Lexact:                                        // EXACT: 1 in exact mode (ops_mode)
+        LDRG    x0, ops_mode
+        ubfx    x0, x0, #1, #1                  // PM_EXACT
         b       .Lpush
 .Lchunk:                                        // CHUNK: 1 in a prompt's graphs
         LDRG    x0, g_chunk
@@ -729,7 +730,16 @@ do_op:
         b.lo    2f
         bl      record_stacked
         b       9f
-2:      mov     x0, x20
+2:      ldr     w0, [x20, #OPA_OP]
+        cmp     w0, #OP_MATMUL
+        b.ne    3f
+        bl      xcv_flag                        // exact prompts: a layer's Q6_K rows as Q8_0
+        ldr     w1, [x20, #OPA_WT]
+        cmp     w1, #WT_Q6_K
+        csel    w0, w0, wzr, eq
+        and     w0, w0, #2
+        str     w0, [x20, #OPA_XCV]
+3:      mov     x0, x20
         bl      ops_rec
 9:      ldp     x19, x20, [sp, #16]
         ldp     x21, x22, [sp, #32]
@@ -849,7 +859,31 @@ record_stacked:
         str     x1, [x0, #OPA_W2]
         ldr     x1, [x10, #TR_TYPE]
         str     w1, [x0, #OPA_WT2]
-6:      ldr     x0, [x9, #TR_TYPE]
+6:      bl      xcv_flag                        // exact prompts (docs/EXACT.md, the loader's
+        mov     w12, w0                         // choice): Q6_K rows as Q8_0 by the integer route;
+        cbz     w0, 7f
+        ldr     x9, [x20, x23, lsl #3]          // Q4_K q / k beside a Q6_K v by the float route
+        ldr     x10, [x9, #TR_TYPE]
+        mov     w0, #2
+        cmp     x10, #WT_Q6_K
+        b.eq    71f
+        mov     w0, #0
+        cmp     x10, #WT_Q4_K
+        b.ne    71f
+        cmp     x26, #3
+        b.lo    71f
+        cmp     x23, #2
+        b.hs    71f
+        ldr     x11, [x20, #16]                 // the stack's third matrix: v
+        ldr     x11, [x11, #TR_TYPE]
+        cmp     x11, #WT_Q6_K
+        mov     w1, #4
+        csel    w0, w1, wzr, eq
+71:     and     w0, w0, w12
+        LADR    x9, g_opa2
+        str     w0, [x9, #OPA_XCV]
+7:      ldr     x9, [x20, x23, lsl #3]
+        ldr     x0, [x9, #TR_TYPE]
         ldr     x1, [x9, #TR_NE0]
         bl      rowbytes
         LADR    x9, g_opa2
@@ -869,6 +903,21 @@ record_stacked:
         ldp     x23, x24, [sp, #48]
         ldp     x25, x26, [sp, #64]
         ldp     x29, x30, [sp], #80
+        ret
+
+// xcv_flag() -> w0 -1 when a matrix product reads exact mode's prompt rows:
+// exact mode, a prompt's graph, not the head (whose rows are the file's in
+// every graph, as on the CPU); else 0. Leaf.
+xcv_flag:
+        LDRG    x0, ops_mode
+        tbz     x0, #1, 1f
+        LDRG    x0, g_chunk
+        cbz     x0, 1f
+        LDRG    x0, g_head
+        cbnz    x0, 1f
+        mov     w0, #-1
+        ret
+1:      mov     w0, #0
         ret
 
 // fmt_name(x0 = name with %d, w1 = layer) -> x0 the name (a buffer), x1 its
@@ -1176,7 +1225,20 @@ prog_setup:
         orr     x0, x23, x0, lsl #32
         LADR    x1, g_rope
         str     x0, [x1, x21, lsl #3]
-        add     x21, x21, #1
+        cbnz    x21, 52f                        // exact mode: rope 0's cos | sin tables
+        LDRG    x1, ops_mode
+        tbz     x1, #1, 52f
+        adrp    x1, g_xrope@PAGE
+        str     x0, [x1, g_xrope@PAGEOFF]
+        lsr     x1, x0, #32                     // dims: [ctx][dims/2] cos, then sin
+        ldr     x0, [x20, #M_CTX]
+        mul     x0, x0, x1
+        lsl     x0, x0, #2
+        mov     w1, #1
+        bl      ops_alloc
+        adrp    x1, prog_xcs@PAGE
+        str     x0, [x1, prog_xcs@PAGEOFF]
+52:     add     x21, x21, #1
         b       51b
 
         // ---- a dry run of the forward graph: the runtime's own buffers --------
@@ -1246,6 +1308,10 @@ prog_setup:
         ldr     x0, [x20, #M_FILE]
         ldr     x1, [x20, #M_FSIZE]
         bl      bk_realize
+        LDRG    x0, ops_mode
+        tbz     x0, #1, 70f
+        bl      xrope_tables
+70:
         ldp     x19, x20, [sp, #16]
         ldp     x21, x22, [sp, #32]
         ldp     x23, x24, [sp, #48]
@@ -1261,6 +1327,47 @@ prog_setup:
         bl      die2
 92:     LADR    x0, s_limits
         bl      die
+
+// xrope_tables(): exact mode's RoPE tables, by the CPU engine's own routines
+// (aarch64/math.s init_rope_freqs, compute_rope_cs: docs/EXACT.md "RoPE"):
+// cos[pos][dims/2] for pos < ctx, then sin[pos][dims/2]
+xrope_tables:
+        stp     x29, x30, [sp, #-64]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        LDRG    x0, prog_xcs
+        bl      ops_map
+        mov     x19, x0                         // cos
+        LDRG    x9, g_xrope
+        lsr     x20, x9, #32                    // dims
+        LADR    x0, g_xinv
+        mov     x1, x20
+        fmov    s0, w9                          // theta
+        bl      init_rope_freqs
+        lsr     x20, x20, #1                    // half
+        LADR    x0, g_m
+        ldr     x21, [x0, #M_CTX]
+        mul     x22, x21, x20
+        add     x22, x19, x22, lsl #2           // sin
+        mov     x23, #0
+1:      cmp     x23, x21
+        b.hs    2f
+        mul     x24, x23, x20
+        add     x0, x19, x24, lsl #2
+        add     x1, x22, x24, lsl #2
+        LADR    x2, g_xinv
+        mov     x3, x20
+        mov     x4, x23
+        bl      compute_rope_cs
+        add     x23, x23, #1
+        b       1b
+2:      ldp     x19, x20, [sp, #16]
+        ldp     x21, x22, [sp, #32]
+        ldp     x23, x24, [sp, #48]
+        ldp     x29, x30, [sp], #64
+        ret
 
 // map_file(x0 = path) -> x0 its bytes (read-only mapping)
 map_file:
@@ -1464,6 +1571,10 @@ s_empty:    .asciz ""
         .zerofill __DATA,__bss,g_ststr,(MAX_ST * 8),3
         .zerofill __DATA,__bss,g_stslot,(MAX_ST * PMAXL * 4),3
         .zerofill __DATA,__bss,g_rope,(MAX_RO * 8),3
+        .globl prog_xcs
+        .zerofill __DATA,__bss,prog_xcs,8,3     // exact mode's RoPE tables (arena)
+        .zerofill __DATA,__bss,g_xrope,8,3
+        .zerofill __DATA,__bss,g_xinv,(256 * 8),3
         .zerofill __DATA,__bss,g_opa,OPA_SIZE,4
         .zerofill __DATA,__bss,g_opa2,OPA_SIZE,4
         .zerofill __DATA,__bss,g_namebuf,256,4

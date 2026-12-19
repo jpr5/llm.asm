@@ -12,6 +12,16 @@
         .long   \op, \wt, \fin, \fout, PM_FAST, \cond, \kernel, \flags
         .quad   \args, 0
 .endm
+// exact mode's rows (kernels_exact.metal; docs/EXACT.md), and rows whose
+// kernels keep the contract in both modes (integer compares, a copy)
+.macro EROW op, wt, fin, fout, cond, kernel, flags, args
+        .long   \op, \wt, \fin, \fout, PM_EXACT, \cond, \kernel, \flags
+        .quad   \args, 0
+.endm
+.macro BROW op, wt, fin, fout, cond, kernel, flags, args
+        .long   \op, \wt, \fin, \fout, (PM_FAST | PM_EXACT), \cond, \kernel, \flags
+        .quad   \args, 0
+.endm
 
         .section __DATA,__const
         .p2align 3
@@ -43,8 +53,20 @@ pack_rows:
         ROW OP_ATTENTION, WT_ANY, FMT_MH, FMT_F32, PC_MANY, K_FA, 0, args_fa
         ROW OP_SWIGLU,    WT_ANY, FMT_F32, FMT_MSWI, PC_ONE, -1, 0, 0
         ROW OP_SWIGLU,    WT_ANY, FMT_F32, FMT_MH, PC_MANY, K_SWIGLU, 0, args_swi
-        ROW OP_ARGMAX,    WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_ARGMAX, 0, args_argmax
-        ROW OP_LAST_ROW,  WT_ANY, (FMT_F32 | FMT_MADD), FMT_F32, PC_ANY, K_LASTROW, PF_SSQ, args_last
+        BROW OP_ARGMAX,   WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_ARGMAX, 0, args_argmax
+        BROW OP_LAST_ROW, WT_ANY, (FMT_F32 | FMT_MADD), FMT_F32, PC_ANY, K_LASTROW, PF_SSQ, args_last
+        // exact mode: f32 activations, FMT_Q8E into every matrix product, the
+        // f32 KV cache (the program's EXACT); prompt rows of a layer's Q6_K
+        // matrices and of Q4_K q / k beside a Q6_K v are those matrices' Q8_0
+        // rows, made in the kernels from the file's blocks (OPA_XCV)
+        EROW OP_EMBED,     WT_ANY,  0,       FMT_F32, PC_ANY, K_XEMBED,  0, args_xembed
+        EROW OP_NORM,      WT_ANY,  FMT_F32, FMT_Q8E, PC_ANY, K_XNORM,   0, args_xnorm
+        EROW OP_MATMUL,    WT_Q4_K, FMT_Q8E, FMT_F32, PC_ANY, K_XMV_Q4K, 0, args_xmv
+        EROW OP_MATMUL,    WT_Q6_K, FMT_Q8E, FMT_F32, PC_ANY, K_XMV_Q6K, 0, args_xmv
+        EROW OP_MATMUL,    WT_Q8_0, FMT_Q8E, FMT_F32, PC_ANY, K_XMV_Q80, 0, args_xmv
+        EROW OP_ROPE_KV,   WT_ANY,  FMT_F32, FMT_F32, PC_ANY, K_XROPE,   0, args_xrope
+        EROW OP_ATTENTION, WT_ANY,  FMT_F32, FMT_Q8E, PC_ANY, K_XATTN,   0, args_xattn
+        EROW OP_SWIGLU,    WT_ANY,  FMT_F32, FMT_Q8E, PC_ANY, K_XSWIGLU, 0, args_xswiglu
 pack_rows_end:
 
         .text
@@ -613,5 +635,242 @@ args_last:
         str     w0, [x22, #LD_TPT]
         AW_LEAVE 1
 
+// ---- exact mode's argument writers -------------------------------------------
+// EMBED: Q8_0 rows, or Q6_K rows widened by the integer route
+args_xembed:
+        AW_ENTER
+        ldr     w0, [x19, #OPA_WT]
+        cmp     w0, #WT_Q8_0
+        b.eq    1f
+        cmp     w0, #WT_Q6_K
+        b.eq    1f
+        LADR    x0, s_xemb
+        bl      die
+1:      str     w0, [x23, #XE_TYPE]
+        ldr     x0, [x19, #OPA_W]
+        str     x0, [x23, #XE_W]
+        ldr     x0, [x20, #OC_IDS]
+        str     x0, [x23, #XE_IDS]
+        AREC    x24, OPA_OUT
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #XE_Y]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #XE_LDY]
+        ldr     w0, [x19, #OPA_K]
+        str     w0, [x23, #XE_DIM]
+        ldr     w0, [x19, #OPA_WSTRIDE]
+        str     w0, [x23, #XE_LDW]
+        ldr     w0, [x20, #OC_ROWS]
+        str     w0, [x22, #LD_GX]
+        mov     w0, #XE_SIZE
+        str     w0, [x22, #LD_BYTES]
+        mov     w0, #256
+        str     w0, [x22, #LD_TPT]
+        AW_LEAVE 1
+
+// NORM -> FMT_Q8E rows (the last of B with NRF_LAST)
+args_xnorm:
+        AW_ENTER
+        AREC    x24, OPA_IN
+        ldr     x0, [x24, #AR_OFF]
+        ldr     w1, [x24, #AR_LD]
+        str     w1, [x23, #XN_LDX]
+        ldr     w2, [x19, #NRA_FLAGS]
+        tst     w2, #NRF_LAST
+        b.eq    1f
+        ldr     w2, [x20, #OC_B]
+        sub     w2, w2, #1
+        umull   x2, w2, w1
+        add     x0, x0, x2, lsl #2
+1:      str     x0, [x23, #XN_X]
+        AREC    x24, OPA_OUT
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #XN_Y]
+        ldr     w0, [x24, #AR_LD]
+        lsl     w0, w0, #2
+        str     w0, [x23, #XN_LDY]
+        ldr     x0, [x19, #NRA_W]
+        str     x0, [x23, #XN_W]
+        ldr     w0, [x19, #OPA_K]
+        str     w0, [x23, #XN_N]
+        ldr     w0, [x19, #NRA_EPS]
+        str     w0, [x23, #XN_EPS]
+        ldr     w0, [x20, #OC_ROWS]
+        str     w0, [x23, #XN_ROWS]
+        str     w0, [x22, #LD_GX]
+        mov     w0, #XN_SIZE
+        str     w0, [x22, #LD_BYTES]
+        mov     w0, #256
+        str     w0, [x22, #LD_TPT]
+        AW_LEAVE 1
+
+// MATMUL from FMT_Q8E rows: kx_mv_* (one token) or kx_mm_* (tiles of XM_TB);
+// OPA_XCV 4 (a Q4_K q / k read as its Q8_0 rows) takes the Q8_0 kernel
+args_xmv:
+        AW_ENTER
+        ldr     x0, [x19, #OPA_W]
+        str     x0, [x23, #XM_W]
+        ldr     w0, [x19, #OPA_M]
+        str     w0, [x23, #XM_M]
+        add     w1, w0, #(XM_ROWS - 1)
+        lsr     w1, w1, #4
+        str     w1, [x22, #LD_GX]
+        ldr     w0, [x19, #OPA_K]
+        str     w0, [x23, #XM_K]
+        ldr     w0, [x19, #OPA_WSTRIDE]
+        str     w0, [x23, #XM_LDW]
+        STACKED XM_W1
+        ldr     w1, [x19, #OPA_XCV]
+        ldr     w0, [x19, #OPA_ADD]
+        cmp     w0, #0
+        cset    w0, ne
+        orr     w0, w0, w1
+        str     w0, [x23, #XM_FLAGS]
+        ldr     w2, [x22, #LD_KERNEL]
+        tst     w1, #4
+        b.eq    1f
+        mov     w2, #K_XMV_Q80
+1:      ldr     w0, [x20, #OC_ROWS]
+        str     w0, [x23, #XM_B]
+        mov     w1, #1
+        cmp     w0, #1
+        b.eq    2f
+        add     w2, w2, #3                      // kx_mm_*: XM_TB tokens a threadgroup
+        add     w1, w0, #(XM_TB - 1)
+        lsr     w1, w1, #3
+2:      str     w2, [x22, #LD_KERNEL]
+        str     w1, [x22, #LD_GY]
+        AREC    x24, OPA_IN
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #XM_X]
+        ldr     w0, [x24, #AR_LD]
+        lsl     w0, w0, #2
+        str     w0, [x23, #XM_LDX]
+        AREC    x24, OPA_OUT
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #XM_Y]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #XM_LDY]
+        mov     w0, #XM_SIZE
+        str     w0, [x22, #LD_BYTES]
+        mov     w0, #64
+        str     w0, [x22, #LD_TPT]
+        AW_LEAVE 1
+
+// xkv(x0 = OPA) -> w0 cache positions of the f32 cache; dies on a shape the
+// kernels do not take (head dim 128, q/k norms)
+xkv:
+        ldr     w1, [x0, #ATA_HDIM]
+        cmp     w1, #128
+        b.ne    1f
+        ldr     w1, [x0, #ATA_FLAGS]
+        tst     w1, #ATF_QKNORM
+        b.eq    1f
+        ldr     w2, [x0, #ATA_KVSTRIDE]
+        lsr     w0, w2, #9                      // / (128 * 4)
+        ret
+1:      LADR    x0, s_xatt
+        b       die
+
+// ROPE_KV: q/k norm and RoPE in place (the host's tables), K and V to the f32 cache
+args_xrope:
+        AW_ENTER
+        AREC    x24, OPA_IN
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #XR_QKV]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #XR_LD]
+        ldp     x0, x1, [x19, #ATA_QNORM]
+        stp     x0, x1, [x23, #XR_QN]
+        ldp     x0, x1, [x19, #ATA_KCACHE]
+        stp     x0, x1, [x23, #XR_KC]
+        LDRG    x0, prog_xcs
+        str     x0, [x23, #XR_CS]
+        ldr     w0, [x20, #OC_SP]
+        str     w0, [x23, #XR_SP]
+        ldp     w0, w1, [x19, #ATA_NH]
+        stp     w0, w1, [x23, #XR_NH]
+        mov     x0, x19
+        bl      xkv
+        str     w0, [x23, #XR_CTX]
+        ldr     w0, [x20, #OC_ROWS]
+        str     w0, [x23, #XR_B]
+        str     w0, [x22, #LD_GX]
+        ldr     w0, [x19, #ATA_EPS]
+        str     w0, [x23, #XR_EPS]
+        mov     w0, #XR_SIZE
+        str     w0, [x22, #LD_BYTES]
+        mov     w0, #128
+        str     w0, [x22, #LD_TPT]
+        AW_LEAVE 1
+
+// ATTENTION: a threadgroup per (query head, token), the output as FMT_Q8E
+args_xattn:
+        AW_ENTER
+        AREC    x24, OPA_IN
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #XA_Q]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #XA_LDQ]
+        ldp     x0, x1, [x19, #ATA_KCACHE]
+        stp     x0, x1, [x23, #XA_KC]
+        AREC    x24, OPA_OUT
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #XA_O]
+        ldr     w0, [x24, #AR_LD]
+        lsl     w0, w0, #2
+        str     w0, [x23, #XA_LDO]
+        ldr     w0, [x20, #OC_SP]
+        str     w0, [x23, #XA_SP]
+        ldp     w0, w1, [x19, #ATA_NH]
+        stp     w0, w1, [x23, #XA_NH]
+        str     w0, [x22, #LD_GX]
+        mov     x0, x19
+        bl      xkv
+        str     w0, [x23, #XA_CTX]
+        ldr     w0, [x20, #OC_ROWS]
+        str     w0, [x22, #LD_GY]
+        mov     w0, #XA_SIZE
+        str     w0, [x22, #LD_BYTES]
+        mov     w0, #128
+        str     w0, [x22, #LD_TPT]
+        AW_LEAVE 1
+
+// SWIGLU -> FMT_Q8E rows over the gate's (in place)
+args_xswiglu:
+        AW_ENTER
+        AREC    x24, OPA_IN
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #XS_G]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #XS_LDG]
+        AREC    x24, OPA_IN2
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #XS_U]
+        AREC    x24, OPA_OUT
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #XS_H]
+        ldr     w0, [x24, #AR_LD]
+        lsl     w0, w0, #2
+        str     w0, [x23, #XS_LDH]
+        ldr     w0, [x19, #OPA_M]
+        mov     w1, #16384
+        cmp     w0, w1
+        b.ls    1f
+        LADR    x0, s_xglu
+        bl      die
+1:      str     w0, [x23, #XS_N]
+        ldr     w0, [x20, #OC_ROWS]
+        str     w0, [x23, #XS_ROWS]
+        str     w0, [x22, #LD_GX]
+        mov     w0, #XS_SIZE
+        str     w0, [x22, #LD_BYTES]
+        mov     w0, #1024
+        str     w0, [x22, #LD_TPT]
+        AW_LEAVE 1
+
         .section __TEXT,__cstring
+s_xemb:   .asciz "exact mode: the embedding must be Q8_0 or Q6_K"
+s_xatt:   .asciz "exact mode: attention shape not supported (head dim 128, q/k norms)"
+s_xglu:   .asciz "exact mode: feed-forward width above 16384"
 s_hd:     .asciz "attention shape not supported (head dim 128, at most 64 query heads)"

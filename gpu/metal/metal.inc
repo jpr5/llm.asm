@@ -49,7 +49,17 @@
 .equ K_LASTROW,  23
 .equ K_MV2,      24      // the GEMVs with 2 rows per simdgroup, K_MV_Q4K's order
 .equ K_ARGMAX1,  33
-.equ NKERNELS,   34
+// exact mode (kernels_exact.metal)
+.equ K_XEMBED,   34
+.equ K_XNORM,    35
+.equ K_XROPE,    36
+.equ K_XATTN,    37
+.equ K_XSWIGLU,  38
+.equ K_XMV_Q4K,  39      // one token: q4k, q6k, q80; a tile of 8 tokens: + 3
+.equ K_XMV_Q6K,  40
+.equ K_XMV_Q80,  41
+.equ K_XMM_Q4K,  42
+.equ NKERNELS,   45
 
 // ---- model record g_m (gguf.s fills the general fields; main.s M_CTX) ------
 .equ M_DIM,      0       // <arch>.embedding_length (shown; the program reads its own)
@@ -235,3 +245,77 @@
 .equ SW_LDG, 32
 .equ SW_LDH, 36
 .equ SW_SIZE, 40
+// ---- exact mode's argument blocks (kernels_exact.metal) ---------------------
+// XmvArgs
+.equ XM_W, 0
+.equ XM_X, 8
+.equ XM_Y, 16
+.equ XM_M, 24
+.equ XM_K, 28
+.equ XM_LDW, 32
+.equ XM_FLAGS, 36
+.equ XM_W1, 40
+.equ XM_W2, 48
+.equ XM_B1, 56
+.equ XM_B2, 60
+.equ XM_B, 64
+.equ XM_LDX, 68
+.equ XM_LDY, 72
+.equ XM_SIZE, 88
+.equ XM_TB, 8           // tokens a threadgroup of kx_mm_*
+.equ XM_ROWS, 16        // rows a threadgroup (2 simdgroups of 8)
+// XnArgs
+.equ XN_X, 0
+.equ XN_Y, 8
+.equ XN_W, 16
+.equ XN_N, 24
+.equ XN_ROWS, 28
+.equ XN_EPS, 32
+.equ XN_LDX, 36
+.equ XN_LDY, 40
+.equ XN_SIZE, 56
+// XeArgs
+.equ XE_W, 0
+.equ XE_IDS, 8
+.equ XE_Y, 16
+.equ XE_DIM, 24
+.equ XE_LDW, 28
+.equ XE_TYPE, 32
+.equ XE_LDY, 36
+.equ XE_SIZE, 40
+// XrArgs
+.equ XR_QKV, 0
+.equ XR_QN, 8
+.equ XR_KN, 16
+.equ XR_KC, 24
+.equ XR_VC, 32
+.equ XR_CS, 40
+.equ XR_SP, 48
+.equ XR_NH, 52
+.equ XR_NKV, 56
+.equ XR_CTX, 60
+.equ XR_B, 64
+.equ XR_LD, 68
+.equ XR_EPS, 72
+.equ XR_SIZE, 80
+// XaArgs
+.equ XA_Q, 0
+.equ XA_KC, 8
+.equ XA_VC, 16
+.equ XA_O, 24
+.equ XA_SP, 32
+.equ XA_NH, 36
+.equ XA_NKV, 40
+.equ XA_CTX, 44
+.equ XA_LDQ, 48
+.equ XA_LDO, 52
+.equ XA_SIZE, 64
+// XsArgs
+.equ XS_G, 0
+.equ XS_U, 8
+.equ XS_H, 16
+.equ XS_N, 24
+.equ XS_ROWS, 28
+.equ XS_LDG, 32
+.equ XS_LDH, 36
+.equ XS_SIZE, 40

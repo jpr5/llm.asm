@@ -15,8 +15,8 @@ C=${COOL:-10}
 TM=${TIE_METAL:-$(dirname $0)/../../../build/metal/tie-metal}
 tie() {   # tie PP TG -> tok/s
   sleep $C
-  if [ $1 -gt 0 ]; then $TM -m $M --bench $1 0 1 2>/dev/null | awk '/^pp.* mean/{print $(NF-1)}'
-  else $TM -m $M --bench 0 $2 1 2>/dev/null | awk '/^tg.* mean/{print $(NF-1)}'; fi
+  if [ $1 -gt 0 ]; then $TM -m $M --fast --bench $1 0 1 2>/dev/null | awk '/^pp.* mean/{print $(NF-1)}'
+  else $TM -m $M --fast --bench 0 $2 1 2>/dev/null | awk '/^tg.* mean/{print $(NF-1)}'; fi
 }
 lla() {   # lla PP TG -> tok/s
   sleep $C

@@ -47,6 +47,9 @@
 .equ OPA_OUT_VA,    192
 .equ OPA_FMT,       200     // runtime: the form this call leaves in OUT
 .equ OPA_WLAY,      204     // u32 weight layout (Metal: 1, the GGUF's own)
+.equ OPA_XCV,       160     // u32 (Metal, MATMUL) exact mode's prompt rows: 2 a layer's Q6_K
+                            //   matrix as its Q8_0 rows by the integer route, 4 a Q4_K q / k
+                            //   beside a Q6_K v as Q8_0 rows by the float route (prog.s)
 .equ OPA_A3,        208     // u32 x 5: A3 .. A7
 .equ OPA_M0,        228     // u32 (Metal, in the record's pad) a stacked call: W's rows
 .equ OPA_A3_VA,     232
@@ -90,6 +93,8 @@
 .equ FMT_MSWI,      256     // not written: silu(src) * src2, computed by the reader
 .equ FMT_MADD,      512     // f32 rows still owed `+ t` (a prompt GEMM's residual)
 .equ FMT_MROPE,     1024    // not written: q/k norm + RoPE, done by the attention
+.equ FMT_Q8E,       2048    // exact mode's matrix input (docs/EXACT.md "Activations"), per row in
+                            //   its f32 row's bytes: K int8 codes, K/32 f32 xs, K/32 f32 xsum
 
 // ---- activation table (opsrt.s): one record per handle ---------------------
 .equ AR_OFF,        0       // u64 arena offset (of row 0, column AR_COL of the base)

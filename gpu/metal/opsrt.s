@@ -482,8 +482,9 @@ ops_rec:
         b       44f
 43:     tst     w0, w25
         b.eq    5f
-44:     ldr     w0, [x26, #PE_MODE]
-        tst     w0, #PM_FAST
+44:     ldr     w0, [x26, #PE_MODE]           // the run's mode (ops_mode)
+        LDRG    x1, ops_mode
+        tst     w0, w1
         b.eq    5f
         ldr     w0, [x26, #PE_FLAGS]
         tst     w0, #PF_NEEDSSQ
@@ -690,6 +691,11 @@ s_norow:  .asciz "no pack row for op "
 s_norow2: .asciz " reading form "
 s_norow3: .asciz " weight type "
 s_empty:  .asciz ""
+
+        .section __DATA,__data
+        .p2align 3
+        .globl ops_mode
+ops_mode: .quad PM_FAST                         // PM_FAST or PM_EXACT (main.s)
 
         .zerofill __DATA,__bss,g_bk,8,3
         .zerofill __DATA,__bss,g_nact,8,3

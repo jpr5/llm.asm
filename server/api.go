@@ -566,6 +566,22 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		_, _ = rand.Read(b[:])
 		seed = binary.LittleEndian.Uint64(b[:])
 	}
+	if info.Arch != nil && info.Arch.Kind == tplQwen4 { // its effort: off, high with thinking on
+		a := *info.Arch
+		a.Effort = "off"
+		if think {
+			a.Effort = "high"
+		}
+		if req.ReasoningEffort != nil {
+			switch e := *req.ReasoningEffort; e {
+			case "xhigh", "high", "low", "off":
+				a.Effort = e
+			default:
+				return nil, badRequest("reasoning_effort", "invalid_value", "reasoning_effort must be xhigh, high, low or off")
+			}
+		}
+		info.Arch = &a
+	}
 	if req.ReasoningEffort != nil && info.Arch != nil && info.Arch.Kind == tplGptOss {
 		switch e := *req.ReasoningEffort; e {
 		case "low", "medium", "high":

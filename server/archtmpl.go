@@ -31,6 +31,9 @@ package main
 //  16 ChatML      <|im_start|> <|im_end|> <think> </think> (an empty system turn, a
 //                 reply opened by <think></think>: Granite 4.2, thinking off)
 //  17 ChatML      16 after the BOS <s> (Nemotron 3: add_bos_token)
+//  18 Qwen4       <|im_start|> <|im_end|> <think> </think> (a system turn with the
+//                 reasoning effort, off unless asked; with it off a reply opens with
+//                 <think></think>)
 //
 // Special tokens go as token ids, every other piece of the template (role
 // names, newlines, the Llama 3.1 system header text) as its own TEXT segment,
@@ -96,6 +99,7 @@ const (
 	tplGranite41 = 15 // Granite 4.1: the same turns, no default system message
 	tplChatMLTh  = 16 // ChatML, an empty system turn, <think></think> opening a reply (Granite 4.2)
 	tplChatMLBos = 17 // 16 after the BOS <s> (Nemotron 3)
+	tplQwen4     = 18 // Qwen4: "Reasoning effort is set to E." first, <think> after the assistant header
 )
 
 const (
@@ -109,7 +113,7 @@ const (
 // archIDs: how many special-token ids READY carries for each kind.
 var archIDs = map[uint32]int{tplLlama31: 4, tplLlama30: 4, tplR1: 4, tplR1Think: 5, tplQwen25: 2, tplChatML: 2,
 	tplMistral: 4, tplSmolLM: 2, tplGranite: 3, tplPhi4: 4, tplGemma4: 5, tplGemma4N: 3, tplGptOss: 4,
-	tplGranite4: 3, tplGranite41: 3, tplChatMLTh: 4, tplChatMLBos: 5}
+	tplGranite4: 3, tplGranite41: 3, tplChatMLTh: 4, tplChatMLBos: 5, tplQwen4: 4}
 
 // archZero: the one id of a kind that may be 0, a token's id and not the
 // padding (Granite's <|end_of_text|>).
@@ -121,7 +125,8 @@ type ArchTemplate struct {
 	Kind uint32
 	IDs  [6]uint32
 	// Effort: gpt-oss's reasoning effort in its system message (low, medium,
-	// high; "" is medium, the template's default)
+	// high; "" is medium, the template's default); Qwen4's (xhigh, high, low,
+	// off; "" is off)
 	Effort string
 }
 
@@ -391,6 +396,43 @@ func (t *ArchTemplate) render(b *segBuilder, msgs []Message, openLast bool) {
 			b.tok(ime)
 			b.text("\n")
 		}
+	case tplQwen4:
+		// the file's template (preserve_thinking true, no tools): the system
+		// turn with the effort, then every message as it is, an assistant's
+		// reasoning (up to its last </think>) between <think> and </think>
+		ims, ime, th, eth := id[0], id[1], id[2], id[3]
+		b.tok(ims)
+		b.text("system\nReasoning effort is set to " + t.qwen4Effort() + ".")
+		b.tok(ime)
+		b.text("\n")
+		for i, m := range msgs {
+			role := m.Role
+			if role == "developer" {
+				role = "system"
+			}
+			b.tok(ims)
+			switch role {
+			case "assistant":
+				c, r := m.Content, ""
+				if j := strings.LastIndex(c, "</think>"); j >= 0 {
+					r, c = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(c[:j]), "<think>")), c[j+len("</think>"):]
+				}
+				b.text("assistant\n")
+				b.tok(th)
+				b.text(r)
+				b.tok(eth)
+				b.text(strings.TrimSpace(c))
+			case "tool":
+				b.text("tool\n" + m.Content + "\n")
+			default:
+				b.text(role + "\n" + m.Content)
+			}
+			if openLast && i == len(msgs)-1 {
+				break
+			}
+			b.tok(ime)
+			b.text("\n")
+		}
 	case tplPhi4:
 		role := map[string]uint32{"user": id[0], "assistant": id[2], "system": id[3]}
 		for i, m := range msgs {
@@ -505,7 +547,7 @@ func (t *ArchTemplate) closeUser(b *segBuilder) {
 	case tplGranite4, tplGranite41:
 		b.tok(t.IDs[2])
 		b.text("\n")
-	case tplChatMLTh:
+	case tplChatMLTh, tplQwen4:
 		b.tok(t.IDs[1])
 		b.text("\n")
 	case tplChatMLBos:
@@ -547,6 +589,13 @@ func (t *ArchTemplate) generationPrompt(b *segBuilder) {
 		b.tok(t.IDs[1])
 		b.text("assistant\n")
 		b.tok(t.IDs[3], t.IDs[4])
+	case tplQwen4:
+		b.tok(t.IDs[0])
+		b.text("assistant\n")
+		b.tok(t.IDs[2])
+		if t.qwen4Effort() == "off" {
+			b.tok(t.IDs[3])
+		}
 	case tplPhi4:
 		b.tok(t.IDs[2])
 	case tplGemma4, tplGemma4N:
@@ -582,6 +631,14 @@ func (t *ArchTemplate) OpenPrompt(msgs []Message) (prefix, reply []Segment) {
 	t.closeUser(&r)
 	t.generationPrompt(&r)
 	return b.done(), r.done()
+}
+
+// qwen4Effort: the reasoning effort Qwen4's system turn names
+func (t *ArchTemplate) qwen4Effort() string {
+	if t.Effort == "" {
+		return "off"
+	}
+	return t.Effort
 }
 
 // gemmaStripThought: an assistant message without its thought channels, as

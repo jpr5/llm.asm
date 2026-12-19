@@ -100,6 +100,54 @@ row names the second op, its predicate sees both): the dense decode's
 `rope_kv` + `attention`, Qwen3.5's decode alpha+beta GEMV and prompt
 alpha|beta GEMM. The runtime holds a fusable call until the next one arrives.
 
+### Mixture of experts (ops 14-16)
+
+Three ops serve every mixture-of-experts family on every backend: Qwen3.5 /
+Qwen3.6 (`qwen35moe.asm`, a shared expert), Qwen3 (`qwen3moe.asm`:
+Qwen3-30B-A3B, no shared expert) and Qwen4 (`qwen4.asm`, `qwen4exp`). A
+program names the experts' stacked GGUF tensors (`ffn_gate_exps`,
+`ffn_up_exps`, `ffn_down_exps`, expert-major) and the router; how a pack
+groups the tokens by expert is the pack's (activations it keeps as its own
+forms, as the matmuls' Q8 forms), never the program's.
+
+| id | op | semantics | exact mode (the CPU engines' bytes, `aarch64/moe.inc`) |
+|---|---|---|---|
+| 14 | `moe_route` | per row b: `l_e = A0[b] . W0[e]` for the M experts (W0 F32 [K, M]); the top `used` by (larger logit, then lower id; -0 as +0, NaN as -inf), in that rank order; their weights `exp(l_j - l_0)` renormalized (`flags` 1: softmax over all then the chosen renormalized, the same values). OUT[b] = the `used` ids (u32), then their weights (f32) | each `l_e` one f32 dot in the order of `dot_f32_avx2`; `e_j = (float)exp_f64((double)(l_j - l_0))`, S their f32 sum in rank order, `w_j = e_j / S` (correctly rounded) |
+| 15 | `moe_glu` | per row b and route j: `h_j = silu(gate_e . A0[b]) * (up_e . A0[b])` (W0, W1: the experts' gate and up rows, M of K each), `y_j = down_e . h_j` (W2: K rows of M); OUT[b] = `sum_j w_j y_j`, or with `add=1` OUT[b] += that sum (the sum rounded first). A3 a scratch [B, used * M]; `nexp` with A4 / A5: Qwen4's expert map | the inputs quantized as the matmuls' (`FMT_Q8E` blocks of 32); every row one integer dot per block then the block's fma; `h_j` quantized on its own; the sum `fma(w_e, y_e, ... fma(w_e0, y_e0, 0))` over the routes in ascending expert id (not rank), then `+ OUT` when adding |
+| 16 | `gate_add` | OUT += sigmoid(W0 . A1) * A0 + A3 (W0 F32 [K]: the shared expert's gate; A0 its output; A3 the routed sum, optional) | `gs = (float)(1 / (1 + exp_f64(-(W0 . A1))))`; `t = fma(gs, A0, A3)` (A3 the ascending-id chain above, computed into it without add), then OUT + t |
+
+No op adds into the residual in another order: the experts' sum is one
+f32 chain from zero, rounded, then added (qwen3moe: `moe_glu ... out=x
+add=1`), or joined with the shared expert by `gate_add`'s single fma first
+(qwen35moe). A pack is free to group tokens by expert (upstream's three-pass
+router: counts per expert, a scan, a scatter into compact (expert, token,
+rank) descriptors; then one grouped GEMM per matrix over each expert's tokens,
+gate and up with SwiGLU in shared memory, down with the route's weight), as
+long as each output row's chain keeps that order in exact mode; in fast mode
+the order of the chain is the pack's (upstream adds in rank order).
+
+On NVIDIA (sm86) the three ops have no rows yet (`graph.asm` has their
+out-slot entries; no pack row matches them), and `programs.asm` lists neither `qwen35moe` nor
+`qwen3moe`, so the GPU engine runs upstream's Qwen3.5 engine for qwen35moe
+files and serves no qwen3moe file. The rows planned, each from upstream's
+own launches (`00-engine/kernels/sm86/qwen35-moe/host_graph.asm`, the MoE
+section; `multi-arch/moe_graph.inc` for Qwen3-30B-A3B's Q4_K / Q6_K down):
+
+| op | B | fast mode: upstream's kernels (`q35_*`, already in the pack's image) |
+|---|---|---|
+| `moe_route` | 1 | `k_router_gemv2048` (dim 2048) or `k_gemv_f32_4w`, then `k_router_rank256` / `k_moe_router_topk_256` into the routes |
+| `moe_route` | > 1 | `k_gemv_f32_4w`, `k_moe_router_topk_256`; the bucketing `k_moe_bucket_p1_cnt`, `_p2_scan`, `_p3_scatter` into descriptors (a pack form of the routes) |
+| `moe_glu` | 1 | `k_moe_gate_up_swiglu_q4k` / `k_moe_expert_gate_up_swiglu` (by type), `k_moe_down_q4k_accum` / `_q5k_accum` / `k_moe_expert_down_accum` |
+| `moe_glu` | > 1 | `k_moe_grouped_q4k_hmma` (gate | up, SwiGLU), `k_moe_grouped_q5k_hmma` / `_q4k_down_hmma` (down, the route's weight), `k_moe_scatter_add` in rank order |
+| `gate_add` | any | the shared gate's dot is the router's extra row (`experts + 1`); the add folded into the scatter |
+
+Exact rows need kernels of their own (integer IMMA / DP4A dots, the f32
+steps above in order); none is written. Metal serves the three ops in fast
+mode (docs/METAL.md) and builds `qwen35moe.opb` and `qwen4.opb`;
+`qwen3moe.asm` assembles and reads back whole (`test_programs.sh`) but is
+not yet in Metal's build (`scripts/metal/build.sh`, `prog.s`'s choice by
+architecture) and has not run on any backend.
+
 ## Weights and activations
 
 Weight types are GGML's numbers (`WT_F32` 0, `F16` 1, `Q8_0` 8, `Q4_K` 12,

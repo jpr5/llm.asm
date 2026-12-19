@@ -13,6 +13,9 @@ align 8
 prog_table:
     dq prog_qwen3
     dq prog_qwen35
+    dq prog_qwen2
+    dq prog_llama
+    dq prog_granite
 prog_table_end:
 
 section .rodata
@@ -22,3 +25,12 @@ prog_qwen3:
 align 8
 prog_qwen35:
 %include "qwen35.asm"
+align 8
+prog_qwen2:
+%include "qwen2.asm"
+align 8
+prog_llama:
+%include "llama.asm"
+align 8
+prog_granite:
+%include "granite.asm"

@@ -100,6 +100,10 @@ default rel
 %define PH_SHORT        136
 %define PH_SCRATCH      140
 %define PH_TMASK        144             ; u32 per tensor decl: GGUF types served (0: any)
+%define PH_EXT          148             ; u32 the extensions' offset (0: none): a count,
+                                        ; then the RoPE extras' and row orders' offsets
+%define EXT_RX          4               ; u32 per RoPE table: rot, freqs, factor (-1: none)
+%define EXT_TX          8               ; u32 x 4 per tensor decl: perm kind, hd, rot, rows
 
 ; field kinds
 %define K_U32           1
@@ -493,6 +497,7 @@ gguf_index:
     mov dword [r14+TR_STRIDE],0         ; placed by plan_tensors (a probe may have run)
     mov dword [r14+TR_LAY],0
     mov qword [r14+TR_VA2],0
+    mov dword [r14+TR_PERM],0           ; the file's row order (plan_perm)
     ; file row stride
     mov edi,[r14+TR_TYPE]
     mov rsi,[r14+TR_NE0]
@@ -928,6 +933,8 @@ eval:
     je .f2u
     cmp eax,0x36
     je .fsqrt
+    cmp eax,0x39
+    je .fdiv64
     ; binary
     mov r14d,eax
     POP2
@@ -1194,6 +1201,17 @@ eval:
     movd eax,xmm0
     PUSHV rax
     jmp .l
+.fdiv64:                                ; fdiv64(a, b, c) = (float)(a / (b c)) in
+    sub r13d,3                          ; binary64, rounded once (the CPU engines'
+    cvtss2sd xmm0,[rsp+r13*8]           ; gg_granite)
+    cvtss2sd xmm1,[rsp+r13*8+8]
+    cvtss2sd xmm2,[rsp+r13*8+16]
+    mulsd xmm1,xmm2
+    divsd xmm0,xmm1
+    cvtsd2ss xmm0,xmm0
+    movd eax,xmm0
+    PUSHV rax
+    jmp .l
 .divz:
     xor eax,eax
     jmp .bpush
@@ -1403,6 +1421,7 @@ plan_tensors:
 .g1:
     mov rdi,rax
     mov esi,ebx
+    mov [rel g_pdecl],esi
     call type_ok
     test eax,eax
     jz .bad
@@ -1449,6 +1468,7 @@ plan_tensors:
 .gp:
     mov rdi,rax
     mov esi,r15d
+    mov [rel g_pdecl],esi
     call type_ok
     test eax,eax
     jz .bad
@@ -1541,7 +1561,7 @@ place:
     mov [rbx+TR_STRIDE],eax
     mov rax,[rbx+TR_OFF]
     mov [rbx+TR_VA],rax                 ; an offset until the upload
-    jmp .ok
+    jmp .placed
 .pk:
     mov edi,[rbx+TR_TYPE]
     call layout_of
@@ -1569,6 +1589,10 @@ place:
     mov [rbx+TR_VA],rcx                 ; an offset until the upload
     add rcx,rax
     mov [rel g_wts_bytes],rcx
+.placed:
+    call plan_perm
+    test eax,eax
+    jnz .bad
 .ok:
     xor eax,eax
     pop rbx
@@ -1577,6 +1601,128 @@ place:
     mov rax,-1
     pop rbx
     ret
+
+; plan_perm(rbx = tensor record, g_pdecl = its decl) -> eax 0 | -1: the
+; device order of its rows (TR_PERM, TR_PHD, TR_PROT, TR_PROWS) when the
+; program asks for one (perm, the extensions' row orders) and its hd
+; evaluates to more than 0. pairs: per group of hd rows, row j < hd/2 is the
+; file's row 2j and row hd/2 + j the file's 2j + 1 (llama.cpp's llama q / k
+; rows, for the kernels' RoPE on halves). partial: in the first rows rows,
+; per group of hd (r = rot/2, h = hd/2), rows j < r and h + j (j < r) the
+; file's j and r + j (the NeoX halves of the rotary dims), the other rows of
+; the group the file's rot .. hd - 1 in order (pairs the kernels' RoPE turns
+; by angle 0: the RoPE table's cos 1, sin 0 past rot / 2)
+plan_perm:
+    push r12
+    push r13
+    mov dword [rbx+TR_PERM],0
+    mov r12,[rel g_prog]
+    mov eax,[r12+PH_EXT]
+    test eax,eax
+    jz .none
+    cmp dword [r12+rax],2
+    jb .none
+    mov eax,[r12+rax+EXT_TX]
+    test eax,eax
+    jz .none
+    mov ecx,[rel g_pdecl]
+    shl ecx,4
+    add eax,ecx
+    lea r13,[r12+rax]
+    cmp dword [r13],0
+    je .none
+    mov edi,[r13+4]
+    call eval
+    test eax,eax
+    jz .none
+    mov [rbx+TR_PHD],eax
+    test eax,1
+    jnz .bad
+    mov ecx,eax
+    mov rax,[rbx+TR_NE1]
+    mov [rbx+TR_PROWS],eax
+    mov [rbx+TR_PROT],ecx
+    cmp dword [r13],2
+    jne .chk
+    mov edi,[r13+8]
+    call eval
+    mov [rbx+TR_PROT],eax
+    test eax,1
+    jnz .bad
+    cmp eax,[rbx+TR_PHD]
+    ja .bad
+    mov edi,[r13+12]
+    call eval
+    cmp rax,[rbx+TR_NE1]
+    ja .bad
+    mov [rbx+TR_PROWS],eax
+.chk:
+    mov eax,[rbx+TR_PROWS]
+    xor edx,edx
+    div dword [rbx+TR_PHD]
+    test edx,edx
+    jnz .bad
+    mov eax,[r13]
+    mov [rbx+TR_PERM],eax
+.none:
+    xor eax,eax
+    pop r13
+    pop r12
+    ret
+.bad:
+    mov eax,-1
+    pop r13
+    pop r12
+    ret
+
+; perm_src(rbx = tensor record, rax = device row) -> rax = the file's row
+; at it (TR_PERM). Clobbers rcx, rdx, r8 - r10.
+perm_src:
+    mov r8d,[rbx+TR_PERM]
+    test r8d,r8d
+    jz .r
+    cmp eax,[rbx+TR_PROWS]
+    jae .r
+    xor edx,edx
+    mov ecx,[rbx+TR_PHD]
+    div rcx                             ; rax group, rdx j
+    imul rax,rcx                        ; the group's first row
+    shr ecx,1                           ; h
+    cmp r8d,1
+    jne .partial
+    cmp edx,ecx
+    jae .odd
+    lea rax,[rax+rdx*2]
+    ret
+.odd:
+    sub edx,ecx
+    lea rax,[rax+rdx*2+1]
+    ret
+.partial:
+    mov r9d,[rbx+TR_PROT]
+    mov r10d,r9d
+    shr r10d,1                          ; r
+    cmp edx,ecx
+    jae .hi
+    cmp edx,r10d
+    jb .same                            ; j < r: j
+    sub edx,r10d
+    add edx,r9d                         ; r <= j < h: rot + (j - r)
+    jmp .same
+.hi:
+    sub edx,ecx                         ; i = j - h
+    cmp edx,r10d
+    jae .rest
+    add edx,r10d                        ; i < r: r + i
+    jmp .same
+.rest:
+    sub edx,r10d
+    add edx,r9d
+    add edx,ecx
+    sub edx,r10d                        ; rot + (h - r) + (i - r)
+.same:
+    add rax,rdx
+.r: ret
 
 ; layout_of(edi = type) -> rax = pack layout row or 0
 layout_of:
@@ -1842,6 +1988,7 @@ up_one:
     add r12,[rel g_data]                ; source row
     mov r13,[rbx+TR_VA]                 ; device row
     mov r14,[rbx+TR_NE1]
+    mov qword [rel g_urow],0
 .chunk:
     test r14,r14
     jz .done
@@ -1859,8 +2006,20 @@ up_one:
     push rcx
     push rdi
     mov rsi,r12
+    cmp dword [rbx+TR_PERM],0           ; the program's row order (plan_perm)
+    je .cv
+    mov rax,[rel g_urow]
+    call perm_src
+    mov ecx,[rbx+TR_SRCSTR]
+    imul rax,rcx
+    add rax,[rbx+TR_OFF]
+    add rax,[rel g_data]
+    mov rsi,rax
+    mov rdi,[rsp]
+.cv:
     mov rdx,[rbx+TR_NE0]
     call [r15+PL_CONVERT]
+    inc qword [rel g_urow]
     pop rdi
     pop rcx
     mov eax,[rbx+TR_STRIDE]
@@ -2405,6 +2564,7 @@ alloc_ropes:
     mov [rel g_rope_dims],rax
     cmp dword [r13],1
     jne .angles
+    mov [rel g_ro_idx],ebx
     call rope_static
     test rax,rax
     jnz .bad
@@ -2439,17 +2599,42 @@ alloc_ropes:
     pop rbx
     ret
 
-; rope_static() -> rax 0 | -1: g_tmp_cos / g_tmp_sin (the dense engine's tables)
+; rope_static() -> rax 0 | -1: g_tmp_cos / g_tmp_sin (the dense engine's
+; tables), [max_seq][dims/2]. The table's extras (g_ro_idx; the CPU engines'
+; arch_rope_freqs and arch_rope_cs): rot, the frequencies over the first rot
+; dims (theta ^ (-2i / rot)) and cos 1, sin 0 in the columns past rot / 2;
+; freqs, each inverse frequency divided (binary64) by the tensor's f32
+; value; factor, cos and sin times it (binary32) unless it is 0 or 1
 rope_static:
     push rbx
     push r12
     push r13
     push r14
     push r15
+    call rope_extras
+    test rax,rax
+    jnz .oom
     lea rdi,[rel inv_freq]
-    mov rsi,[rel g_rope_dims]
+    mov rsi,[rel g_rope_rot]
     movd xmm0,[rel g_rope_theta]
     call init_rope_freqs
+    mov rsi,[rel g_rope_div]            ; the frequencies' divisors
+    test rsi,rsi
+    jz .nodiv
+    lea rdi,[rel inv_freq]
+    mov rcx,[rel g_rope_rot]
+    shr rcx,1
+    jz .nodiv
+.div:
+    cvtss2sd xmm0,[rsi]
+    movsd xmm1,[rdi]
+    divsd xmm1,xmm0
+    movsd [rdi],xmm1
+    add rsi,4
+    add rdi,8
+    dec rcx
+    jnz .div
+.nodiv:
     mov r12,[rel g_rope_dims]
     shl r12,1                           ; bytes per position (dims/2 x 4)
     mov r13,r12
@@ -2486,11 +2671,44 @@ rope_static:
     mov rdi,[rel g_stage]
     add rdi,rax
     lea rsi,[rdi+STAGE_BYTES/2]
+    push rdi
+    push rsi
     lea rdx,[rel inv_freq]
     lea r8,[r15+rcx]
-    mov rcx,[rel g_rope_dims]
+    mov rcx,[rel g_rope_rot]
     shr rcx,1
     call compute_rope_cs
+    pop rsi
+    pop rdi
+    mov rcx,[rel g_rope_rot]
+    shr rcx,1                           ; the rotary columns
+    mov eax,[rel g_rope_af]
+    test eax,eax
+    jz .ident
+    movd xmm0,eax
+    xor edx,edx
+.af:
+    cmp rdx,rcx
+    jae .ident
+    movss xmm1,[rdi+rdx*4]
+    mulss xmm1,xmm0
+    movss [rdi+rdx*4],xmm1
+    movss xmm1,[rsi+rdx*4]
+    mulss xmm1,xmm0
+    movss [rsi+rdx*4],xmm1
+    inc rdx
+    jmp .af
+.ident:
+    mov rdx,[rel g_rope_dims]
+    shr rdx,1
+.id:
+    cmp rcx,rdx
+    jae .idd
+    mov dword [rdi+rcx*4],0x3f800000    ; cos 1, sin 0: the columns past rot / 2
+    mov dword [rsi+rcx*4],0
+    inc rcx
+    jmp .id
+.idd:
     pop rcx
     inc rcx
     jmp .pos
@@ -2525,6 +2743,71 @@ rope_static:
     pop r14
     pop r13
     pop r12
+    pop rbx
+    ret
+
+; rope_extras() -> rax 0 | -1: RoPE table g_ro_idx's extras (the
+; extensions' RX record: rot, freqs, factor) into g_rope_rot (default: dims),
+; g_rope_div (the host's copy of the divisors in the GGUF, or 0) and
+; g_rope_af (f32 bits; 0: none)
+rope_extras:
+    push rbx
+    mov rax,[rel g_rope_dims]
+    mov [rel g_rope_rot],rax
+    mov qword [rel g_rope_div],0
+    mov dword [rel g_rope_af],0
+    mov rbx,[rel g_prog]
+    mov eax,[rbx+PH_EXT]
+    test eax,eax
+    jz .ok
+    cmp dword [rbx+rax],2
+    jb .ok
+    mov eax,[rbx+rax+EXT_RX]
+    test eax,eax
+    jz .ok
+    imul ecx,[rel g_ro_idx],12
+    add eax,ecx
+    add rbx,rax                         ; rot, freqs, factor
+    mov edi,[rbx]
+    cmp edi,-1
+    je .f
+    call eval
+    test eax,eax
+    jz .bad
+    test eax,1
+    jnz .bad
+    cmp rax,[rel g_rope_dims]
+    ja .bad
+    mov [rel g_rope_rot],rax
+.f: mov edi,[rbx+4]
+    cmp edi,-1
+    je .a
+    mov dword [rel g_L],0
+    call tref_rec
+    test rax,rax
+    jz .a                               ; an optional tensor the file lacks
+    cmp dword [rax+TR_TYPE],WT_F32
+    jne .bad
+    mov rcx,[rel g_rope_rot]
+    shr rcx,1
+    cmp [rax+TR_NE0],rcx
+    jb .bad
+    mov rcx,[rax+TR_OFF]
+    add rcx,[rel g_data]
+    mov [rel g_rope_div],rcx
+.a: mov edi,[rbx+8]
+    cmp edi,-1
+    je .ok
+    call eval
+    cmp eax,0x3f800000                  ; 1: nothing to scale (arch_rope_cs)
+    je .ok
+    mov [rel g_rope_af],eax
+.ok:
+    xor eax,eax
+    pop rbx
+    ret
+.bad:
+    mov rax,-1
     pop rbx
     ret
 
@@ -3827,14 +4110,20 @@ g_stage:        resq 1
 g_max_seq:      resq 1
 g_maxk:         resq 1
 g_cur_va:       resq 1
+g_urow:         resq 1                  ; up_one: the device row being converted
 g_dtmp:         resq 1
 g_rope_dims:    resq 1
+g_rope_rot:     resq 1                  ; rope_extras: the rotary dims
+g_rope_div:     resq 1                  ; its frequency divisors (host), or 0
+g_rope_af:      resd 1                  ; its factor (f32 bits), or 0
+g_ro_idx:       resd 1                  ; the table rope_static makes
 g_tmp_cos:      resq 1
 g_tmp_sin:      resq 1
 g_angles_va:    resq 1
 logits_va:      resq 1
 vocab:          resq 1
 g_lay:          resd 1
+g_pdecl:        resd 1                  ; plan_tensors: the decl being placed
 g_L:            resd 1
 g_rows:         resd 1
 g_head_b:       resd 1

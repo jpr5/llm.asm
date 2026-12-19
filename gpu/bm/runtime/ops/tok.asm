@@ -22,6 +22,7 @@ default rel
 %include "gguf_consts.inc"
 
 %define TEXT_CAP_DENSE  65536
+%define KIND_VOCAB      3               ; tok_vocab_init: the vocabulary alone
 
 extern gg_parse, gg_encode_prompt, gg_arch, gg_im_end, g_env
 extern prog_gguf_meta, tok_encode_bpe, sys_write_all, vocab
@@ -44,12 +45,13 @@ tok_init:
     mov rsi,[rax+8]                     ; +8: its bytes
     call gg_parse
     test eax,eax
-    jnz .bad
+    jnz tok_vocab_init
     xor eax,eax
     ret
 .bad:
     mov rax,-1
     ret
+
 .q35:
     push rbx
     push rbp
@@ -74,6 +76,69 @@ tok_unwind_ret:
     pop rbx
     ret
 
+; tok_vocab_init() -> rax 0 | -1: a dense program's file that the dense
+; tokenizer does not read (a SentencePiece vocabulary, an architecture
+; gg_parse does not know: Mistral, Granite, Phi): the vocabulary alone
+; (kind 3). Prompts come as ids (tok_encode gives none); tok_piece gives a
+; token's bytes as the file stores them; the end of a turn is the file's
+; end-of-sequence id.
+tok_vocab_init:
+    push rbx
+    lea rdi,[rel k_tokens]
+    call kv_find_typed                  ; -> the value's type field
+    test rax,rax
+    jz .bad
+    cmp dword [rax],9                   ; an array
+    jne .bad
+    cmp dword [rax+4],8                 ; of strings
+    jne .bad
+    mov rcx,[rax+8]
+    test rcx,rcx
+    jz .bad
+    mov [rel v_count],rcx
+    add rax,16
+    mov [rel v_first],rax
+    lea rbx,[rel g_ctx]
+    mov [rbx+CTX_VOCAB_SIZE],rcx
+    mov qword [rbx+CTX_EOS_1],-1
+    mov qword [rbx+CTX_EOS_2],-1
+    lea rdi,[rel k_eos]
+    call kv_find_typed
+    test rax,rax
+    jz .ok
+    cmp dword [rax],4                   ; u32
+    jne .ok
+    mov eax,[rax+4]
+    mov [rbx+CTX_EOS_1],rax
+    mov [rbx+CTX_EOS_2],rax
+.ok:
+    mov dword [rel kind],KIND_VOCAB
+    xor eax,eax
+    pop rbx
+    ret
+.bad:
+    mov rax,-1
+    pop rbx
+    ret
+
+; tok_vocab_piece(edi = id) -> rax = bytes, rdx = length (the file's string)
+tok_vocab_piece:
+    xor edx,edx
+    lea rax,[rel empty]
+    mov ecx,edi
+    cmp rcx,[rel v_count]
+    jae .r
+    mov rax,[rel v_first]
+.l: test rcx,rcx
+    jz .at
+    mov rdx,[rax]
+    lea rax,[rax+rdx+8]
+    dec rcx
+    jmp .l
+.at:
+    mov rdx,[rax]
+    add rax,8
+.r: ret
 ; gg_meta(rdi = key) -> rax = the value's type field, or 0 (gguf_qwen35.asm's)
 gg_meta:
     push rdi
@@ -101,6 +166,8 @@ tok_encode:
     jz .r
     test rcx,rcx
     jz .r
+    cmp dword [rel kind],KIND_VOCAB     ; the vocabulary alone: no text
+    je .r
     cmp dword [rel kind],2
     je .q35
     mov ecx,TEXT_CAP_DENSE - 1
@@ -161,6 +228,8 @@ ops_encode_prompt:
 ; template's end token, or the GGUF's end-of-sequence ids)
 ops_is_eos:
     mov eax,1
+    cmp dword [rel kind],KIND_VOCAB
+    je .model
     cmp qword [rel gg_arch],0
     je .model
     cmp edi,[rel gg_im_end]
@@ -198,6 +267,8 @@ ops_bench_ids:
 
 ; tok_piece(edi = id) -> rax = bytes, rdx = length
 tok_piece:
+    cmp dword [rel kind],KIND_VOCAB
+    je tok_vocab_piece
     cmp dword [rel kind],2
     je .q35
     lea rcx,[rel g_ctx]
@@ -239,6 +310,8 @@ tok_special:
     push r14
     push r15
     sub rsp,24
+    cmp dword [rel kind],KIND_VOCAB
+    je .no
     cmp dword [rel kind],2
     je .q35
     lea rsi,[rsp]
@@ -281,11 +354,16 @@ vocab_check:
 
 section .rodata
 empty:          db 0
+k_tokens:       db "tokenizer.ggml.tokens", 0
+k_eos:          db "tokenizer.ggml.eos_token_id", 0
 
 section .bss
 alignb 8
 saved_rsp:      resq 1
 kind:           resd 1
+alignb 8
+v_count:        resq 1                  ; kind 3: the vocabulary's tokens
+v_first:        resq 1                  ; the first token's string in the GGUF
 alignb 16
 text_buf:       resb TEXT_CAP_DENSE
 

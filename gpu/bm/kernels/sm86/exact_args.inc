@@ -438,7 +438,7 @@ p_x_att:
     cmp ecx,128
     jne .r
 .rot:
-    test dword [rdi+ATA_FLAGS],ATF_BIAS | ATF_QGATE | ATF_GATE
+    test dword [rdi+ATA_FLAGS],ATF_BIAS | ATF_QGATE | ATF_GATE | ATF_PAIRS
     jnz .r
     mov ecx,[rdi+ATA_NKV]
     test ecx,ecx

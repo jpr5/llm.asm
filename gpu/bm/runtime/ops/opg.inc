@@ -35,7 +35,7 @@
 ;      OPNAME key=value ...     (embed norm matmul rope_kv attention swiglu
 ;                               argmax last_row conv_l2 delta gated_norm
 ;                               ffn_glu moe_route moe_glu gate_add hc_pre
-;                               hc_act hc_mix hc_add ple_rows ple_mix;
+;                               hc_act hc_mix hc_add ple_rows ple_mix scale;
 ;                               the keys below)
 ;
 ; Expressions: integers, floats, scalar names, L (the layer), B (the graph's
@@ -43,7 +43,8 @@
 ; 0 in a decode step's), EXACT (1 in exact mode, else 0), meta(@key) / meta_or(@key, E) and
 ; metaf / metaf_or for f32 values ('@' is "<general.architecture>."),
 ; has(T), rows(T), cols(T), f32(E), u32(E),
-; sqrt(E), min/max(E, E), + - * / % << >> == != < <= > >= && || ! and
+; sqrt(E), min/max(E, E), fdiv64(A, B, C) (f32: A / (B C) in binary64,
+; rounded once), + - * / % << >> == != < <= > >= && || ! and
 ; c ? a : b. Float arithmetic is used when either side is f32. A weight is
 ; NAME, NAME[L] (a per-layer tensor) and NAME|OTHER (OTHER when NAME is
 ; absent). An op's value runs to the next key=. Write % with a space after
@@ -152,6 +153,12 @@
  %define OPG_KK_%1_rot          1
  %define OPG_KO_%1_maxseq       152
  %define OPG_KK_%1_maxseq       1
+ %define OPG_KO_%1_bq           128
+ %define OPG_KK_%1_bq           6
+ %define OPG_KO_%1_bk           136
+ %define OPG_KK_%1_bk           6
+ %define OPG_KO_%1_bv           144
+ %define OPG_KK_%1_bv           6
 %endmacro
 OPG_ATTKEYS rope_kv
 OPG_ATTKEYS attention
@@ -177,6 +184,8 @@ OPG_DELTAKEYS conv_l2
 OPG_DELTAKEYS delta
 %define OPG_KO_conv_l2_eps      72
 %define OPG_KK_conv_l2_eps      2
+%define OPG_KO_scale_c          48
+%define OPG_KK_scale_c          2
 %define OPG_KO_gated_norm_eps   56
 %define OPG_KK_gated_norm_eps   2
 %define OPG_KO_gated_norm_hdim  60
@@ -241,7 +250,8 @@ OPG_HCKEYS hc_add
 ; (+ string; the default below it), SCALAR 5, LAYER 6, ROWS 7, COLS 8, HAS 9
 ; (+ tensor reference), BROWS 10, WTS 11, MAXSEQ 12, EXACT 13, CHUNK 14; ADD 0x10 SUB
 ; MUL DIV MOD EQ NE LT LE GT GE LAND LOR NOT SEL MIN MAX(0x20) SHL SHR(0x22);
-; FADD 0x30 FSUB FMUL FDIV U2F F2U FSQRT FLT FGT(0x38)
+; FADD 0x30 FSUB FMUL FDIV U2F F2U FSQRT FLT FGT(0x38) FDIV64(0x39: c b a ->
+; (float)(a / (b c)) in binary64, rounded once)
 
 %define OPG_ISD(c) ((c) >= '0' && (c) <= '9')
 %define OPG_ISW(c) (((c) >= 'a' && (c) <= 'z') || ((c) >= 'A' && (c) <= 'Z') || OPG_ISD(c) || (c) == '_')
@@ -779,6 +789,8 @@ OPG_HCKEYS hc_add
   OPG_XFUN 6
  %elifidn OPG_W, max
   OPG_XFUN 7
+ %elifidn OPG_W, fdiv64
+  OPG_XFUN 8
  %elifdef OPG_N%[OPG_P]_sc_%[OPG_W]
   OPG_EB 5
   OPG_EI OPG_N%[OPG_P]_sc_%[OPG_W]
@@ -810,7 +822,7 @@ OPG_HCKEYS hc_add
  OPG_VPUSH 0
 %endmacro
 
-%macro OPG_XFUN 1                       ; a function's frame: 1 meta_or 2 metaf_or (aux: the key's token) 3 f32 4 u32 5 sqrt 6 min 7 max (aux: arguments)
+%macro OPG_XFUN 1                       ; a function's frame: 1 meta_or 2 metaf_or (aux: the key's token) 3 f32 4 u32 5 sqrt 6 min 7 max 8 fdiv64 (aux: arguments)
  OPG_NEEDP OPG_X + 1, '(', 'expected ('
  %if %1 <= 2
   OPG_XKEY OPG_X + 2
@@ -853,6 +865,20 @@ OPG_HCKEYS hc_add
    OPG_EB 0x34
   %endif
   OPG_EB 0x36
+  OPG_VPUSH 1
+ %elif OPG_FID_ == 8
+  %if OPG_FAX != 3
+   OPG_ERR 'fdiv64 takes three arguments'
+  %endif
+  OPG_VPOP
+  %assign OPG_SB OPG_VT
+  OPG_VPOP
+  %assign OPG_SA OPG_VT
+  OPG_VPOP
+  %if !OPG_VT || !OPG_SA || !OPG_SB
+   OPG_ERR 'fdiv64 on f32 values'
+  %endif
+  OPG_EB 0x39
   OPG_VPUSH 1
  %else
   %if OPG_FAX != 2
@@ -929,6 +955,9 @@ OPG_HCKEYS hc_add
    %if OPG_OSN
     %if OPG_OK_%[OPG_OSN] == 4 && OPG_OV_%[OPG_OSN] >= 6 && OPG_OA_%[OPG_OSN] == 1
      %assign OPG_OA_%[OPG_OSN] 2
+     %assign OPG_R 1
+    %elif OPG_OK_%[OPG_OSN] == 4 && OPG_OV_%[OPG_OSN] == 8 && OPG_OA_%[OPG_OSN] == 2
+     %assign OPG_OA_%[OPG_OSN] 3
      %assign OPG_R 1
     %endif
    %endif
@@ -1091,6 +1120,8 @@ OPG_HCKEYS hc_add
  %assign OPG_ACC 0
  %assign OPG_STC 0
  %assign OPG_ROC 0
+ %assign OPG_RXN 0
+ %assign OPG_TXN 0
  %assign OPG_ARC 0
  %assign OPG_TOKZ 0
  %assign OPG_LAY 0
@@ -1192,6 +1223,10 @@ OPG_HCKEYS hc_add
   %endif
   %rep OPG_TN
    %if OPG_K <= OPG_TN
+    OPG_ISKW OPG_K, perm
+    %if OPG_R
+     %exitrep
+    %endif
     OPG_WORD OPG_K
     %ifdef OPG_GT_%[OPG_W]
      %assign OPG_TEM_%[OPG_TEC] OPG_TEM_%[OPG_TEC] | (1 << OPG_GT_%[OPG_W])
@@ -1202,8 +1237,51 @@ OPG_HCKEYS hc_add
    %endif
   %endrep
  %endif
+ ; perm pairs hd=E | perm partial hd=E rot=E rows=E: the rows' order on the
+ ; device (OPG_TXK_i 1 / 2, its expressions; prog.asm plan_perm)
+ %assign OPG_TXK_%[OPG_TEC] 0
+ %assign OPG_TXA_%[OPG_TEC] 0xffffffff
+ %assign OPG_TXB_%[OPG_TEC] 0xffffffff
+ %assign OPG_TXC_%[OPG_TEC] 0xffffffff
+ OPG_ISKW OPG_K, perm
+ %if OPG_R
+  OPG_ISKW OPG_K + 1, pairs
+  %if OPG_R
+   %assign OPG_TXK_%[OPG_TEC] 1
+  %else
+   OPG_ISKW OPG_K + 1, partial
+   %if OPG_R
+    %assign OPG_TXK_%[OPG_TEC] 2
+   %else
+    OPG_ERR 'perm pairs|partial key=E...'
+   %endif
+  %endif
+  OPG_KVP OPG_K + 2
+  OPG_KVEXPR hd, 0
+  %assign OPG_TXA_%[OPG_TEC] OPG_EID
+  %if OPG_TXK_%[OPG_TEC] == 2
+   OPG_KVEXPR rot, 0
+   %assign OPG_TXB_%[OPG_TEC] OPG_EID
+   OPG_KVEXPR rows, 0
+   %assign OPG_TXC_%[OPG_TEC] OPG_EID
+  %endif
+  %assign OPG_TXN OPG_TXN + 1
+  %assign OPG_K OPG_TN + 1
+ %endif
  OPG_LAST OPG_K
  %assign OPG_TEC OPG_TEC + 1
+%endmacro
+
+%macro OPG_KVHAS 1                      ; OPG_KVI = the index of key %1 among OPG_KVK_i (0: absent)
+ %assign OPG_KVI 0
+ %assign OPG_K 1
+ %rep OPG_KVN
+  %deftok OPG_RW OPG_KVK_%[OPG_K]
+  %ifidn OPG_RW, %1
+   %assign OPG_KVI OPG_K
+  %endif
+  %assign OPG_K OPG_K + 1
+ %endrep
 %endmacro
 
 %macro OPG_ACT 0
@@ -1309,6 +1387,39 @@ OPG_HCKEYS hc_add
  %assign OPG_ROT_%[OPG_ROC] OPG_EID
  OPG_KVEXPR dims, 0
  %assign OPG_ROD_%[OPG_ROC] OPG_EID
+ ; optional: rot=E (rotary dims: cos 1, sin 0 past rot / 2), freqs=T (the
+ ; inverse frequencies divided by T's f32 values), factor=E (cos and sin
+ ; times E): OPG_ROX / OPG_ROF / OPG_ROA, -1 when not given
+ %assign OPG_ROX_%[OPG_ROC] 0xffffffff
+ %assign OPG_ROF_%[OPG_ROC] 0xffffffff
+ %assign OPG_ROA_%[OPG_ROC] 0xffffffff
+ OPG_KVHAS rot
+ %if OPG_KVI
+  OPG_KVEXPR rot, 0
+  %assign OPG_ROX_%[OPG_ROC] OPG_EID
+  %assign OPG_RXN OPG_RXN + 1
+ %endif
+ OPG_KVHAS freqs
+ %if OPG_KVI
+  %assign OPG_XSAVE2 OPG_END_
+  %assign OPG_END_ OPG_KVB_%[OPG_KVI]
+  OPG_TREFP OPG_KVA_%[OPG_KVI]
+  %assign OPG_END_ OPG_XSAVE2
+  %if OPG_TRNX < OPG_KVB_%[OPG_KVI]
+   OPG_ERR 'trailing tokens in a value'
+  %endif
+  %assign OPG_ROF_%[OPG_ROC] OPG_TRID
+  %assign OPG_RXN OPG_RXN + 1
+ %endif
+ OPG_KVHAS factor
+ %if OPG_KVI
+  OPG_KVEXPR factor, 0
+  %if OPG_EF != 1
+   OPG_ERR 'factor is f32'
+  %endif
+  %assign OPG_ROA_%[OPG_ROC] OPG_EID
+  %assign OPG_RXN OPG_RXN + 1
+ %endif
  %assign OPG_ROC OPG_ROC + 1
 %endmacro
 
@@ -1586,6 +1697,21 @@ OPG_HCKEYS hc_add
  OPG_SEC RO, 12 * OPG_ROC
  OPG_SEC AR, 4 * OPG_ARC
  OPG_SEC TM, 4 * OPG_TEC
+ ; the extensions (only when a program has one; the header's dword at 148
+ ; is 0 otherwise): a count of offsets, then the RoPE tables' extras (rot,
+ ; freqs, factor) and the tensors' row orders (kind, hd, rot, rows)
+ %assign OPG_OEXT 0
+ %assign OPG_ORX 0
+ %assign OPG_OTX 0
+ %if OPG_RXN || OPG_TXN
+  OPG_SEC EXT, 12
+  %if OPG_RXN
+   OPG_SEC RX, 12 * OPG_ROC
+  %endif
+  %if OPG_TXN
+   OPG_SEC TX, 16 * OPG_TEC
+  %endif
+ %endif
  OPG_SEC GF, OPG_GL1
  OPG_SEC GH, OPG_GL2
  OPG_SEC END, 0
@@ -1597,7 +1723,8 @@ OPG_HCKEYS hc_add
  dd OPG_ACC, OPG_OAC, OPG_STC, OPG_OST, OPG_ROC, OPG_ORO, OPG_ARC, OPG_OAR
  dd OPG_OGF, OPG_GL1, OPG_OGH, OPG_GL2
  dd OPG_CTX0, OPG_CTX1, OPG_CTX2, OPG_FLAGS, OPG_SHORT, OPG_SCRATCH, OPG_OTM
- %assign OPG_EMT 148
+ dd OPG_OEXT
+ %assign OPG_EMT 152
 
  OPG_PADTO OPG_OSTAB
  %assign OPG_K 0
@@ -1643,6 +1770,24 @@ OPG_HCKEYS hc_add
  OPG_ROWS OPG_ARC, OPG_ARS
  OPG_PADTO OPG_OTM
  OPG_ROWS OPG_TEC, OPG_TEM
+ %if OPG_OEXT
+  OPG_PADTO OPG_OEXT
+  dd 2, OPG_ORX, OPG_OTX
+  %assign OPG_EMT OPG_EMT + 12
+  %if OPG_ORX
+   OPG_PADTO OPG_ORX
+   OPG_ROWS OPG_ROC, OPG_ROX, OPG_ROF, OPG_ROA
+  %endif
+  %if OPG_OTX
+   OPG_PADTO OPG_OTX
+   %assign OPG_K 0
+   %rep OPG_TEC
+    dd OPG_TXK_%[OPG_K], OPG_TXA_%[OPG_K], OPG_TXB_%[OPG_K], OPG_TXC_%[OPG_K]
+    %assign OPG_K OPG_K + 1
+   %endrep
+   %assign OPG_EMT OPG_EMT + 16 * OPG_TEC
+  %endif
+ %endif
  OPG_PADTO OPG_OGF
  OPG_CODE 1
  OPG_PADTO OPG_OGH
@@ -1720,6 +1865,7 @@ OPG_HCKEYS hc_add
  %unmacro hc_add 1+
  %unmacro ple_rows 1+
  %unmacro ple_mix 1+
+ %unmacro scale 1+
 %endmacro
 
 %endif ; OPG_INC_ENGINE
@@ -1915,5 +2061,9 @@ OPG_HCKEYS hc_add
 %macro ple_mix 1+
  OPG_STMT %1
  OPG_OP ple_mix, 25
+%endmacro
+%macro scale 1+
+ OPG_STMT %1
+ OPG_OP scale, 17
 %endmacro
 %endif ; OPG_INC_STMTS

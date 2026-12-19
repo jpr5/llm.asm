@@ -22,7 +22,7 @@ HDR = ['version', 'family', 'tokenizer', 'layout',
 OPS = {1: 'embed', 2: 'norm', 3: 'matmul', 4: 'rope_kv', 5: 'attention', 6: 'swiglu',
        7: 'argmax', 8: 'last_row', 10: 'conv_l2', 11: 'delta', 12: 'gated_norm', 13: 'ffn_glu',
        14: 'moe_route', 15: 'moe_glu', 16: 'gate_add', 20: 'hc_pre', 21: 'hc_act', 22: 'hc_mix',
-       23: 'hc_add', 24: 'ple_rows', 25: 'ple_mix'}
+       23: 'hc_add', 24: 'ple_rows', 25: 'ple_mix', 17: 'scale'}
 # field kinds: 1 u32, 2 f32, 3 W0, 4 W1, 5 W2, 6 tensor, 7 activation, 8 state, 9 RoPE
 COMMON = {8: ('w', 3), 272: ('w1', 4), 288: ('w2', 5), 20: ('m', 1), 24: ('k', 1),
           28: ('add', 1), 44: ('ldy', 1), 32: ('in', 7), 36: ('in2', 7), 40: ('out', 7),
@@ -30,7 +30,7 @@ COMMON = {8: ('w', 3), 272: ('w1', 4), 288: ('w2', 5), 20: ('m', 1), 24: ('k', 1
 ATT = {48: ('qnorm', 6), 56: ('knorm', 6), 64: ('kcache', 8), 72: ('vcache', 8),
        80: ('cos', 9), 88: ('sin', 9), 96: ('nh', 1), 100: ('nkv', 1), 104: ('hdim', 1),
        108: ('kvstride', 1), 112: ('scale', 2), 116: ('eps', 2), 120: ('flags', 1),
-       124: ('rot', 1), 152: ('maxseq', 1)}
+       124: ('rot', 1), 152: ('maxseq', 1), 128: ('bq', 6), 136: ('bk', 6), 144: ('bv', 6)}
 HC = {48: ('hc', 1), 52: ('eps', 2), 56: ('flags', 1)}
 DELTA = {48: ('state', 8), 56: ('nqk', 1), 60: ('nv', 1), 64: ('dk', 1), 68: ('dv', 1)}
 PER_OP = {'norm': {48: ('weight', 6), 56: ('eps', 2), 60: ('flags', 1)},
@@ -40,7 +40,7 @@ PER_OP = {'norm': {48: ('weight', 6), 56: ('eps', 2), 60: ('flags', 1)},
           'hc_pre': HC, 'hc_act': HC, 'hc_mix': HC, 'hc_add': {**HC, 60: ('col', 1)},
           'ple_rows': {48: ('state', 8), 56: ('n', 1), 60: ('per', 1), 64: ('eos', 1)},
           'ple_mix': {48: ('conv', 6), 56: ('state', 8), 64: ('hc', 1), 68: ('eps', 2), 72: ('n', 1),
-                      76: ('kern', 1)}}
+                      76: ('kern', 1)}, 'scale': {48: ('c', 2)}}
 GTYPES = {0: 'f32', 1: 'f16', 8: 'q8_0', 12: 'q4_k', 13: 'q5_k', 14: 'q6_k', 20: 'iq4_nl', 30: 'bf16'}
 BIN = {0x10: '+', 0x11: '-', 0x12: '*', 0x13: '/', 0x14: '%', 0x15: '==', 0x16: '!=',
        0x17: '<', 0x18: '<=', 0x19: '>', 0x1a: '>=', 0x1b: '&&', 0x1c: '||', 0x21: '<<',
@@ -65,7 +65,8 @@ class Prog:
         self.h = dict(zip(HDR, struct.unpack_from('<35I', b, 8)))
         h = self.h
         need(h['version'] == 1, 'version %d' % h['version'])
-        need(not any(b[148:160]), 'header padding not zero')
+        self.ext = struct.unpack_from('<I', b, 148)[0]
+        need(not any(b[152:160]), 'header padding not zero')
         self.secs = []
         self.strtab = self.table('str_tab', h['nstr'], '<I')
         self.exprtab = self.table('expr_tab', h['nexpr'], '<I')
@@ -77,6 +78,25 @@ class Prog:
         self.ropes = self.table('ropes', h['nrope'], '<III')
         self.arch = self.table('arch', h['narch'], '<I')
         self.tmask = self.table('tmask', h['ntensor'], '<I')
+        # the extensions: a count of offsets, then the RoPE tables' extras (rot,
+        # freqs, factor) and the tensors' row orders (kind, hd, rot, rows)
+        self.rx = [(NONE, NONE, NONE)] * h['nrope']
+        self.tx = [(0, NONE, NONE, NONE)] * h['ntensor']
+        self.extsecs = []
+        if self.ext:
+            h['ext'] = self.ext
+            (n,) = self.table('ext', 1, '<I')[0:1][0]
+            need(n == 2, 'extension count %d' % n)
+            h['rx'], h['tx'] = struct.unpack_from('<II', b, self.ext + 4)
+            self.secs[-1] = ('ext', self.ext, self.ext + 12)
+            need(h['rx'] or h['tx'], 'an empty extension table')
+            self.extsecs.append('ext')
+            if h['rx']:
+                self.rx = self.table('rx', h['nrope'], '<III')
+                self.extsecs.append('rx')
+            if h['tx']:
+                self.tx = self.table('tx', h['ntensor'], '<IIII')
+                self.extsecs.append('tx')
         sd = h['str_dat']
         self.strings = []
         end = sd
@@ -121,6 +141,19 @@ class Prog:
             need(k in (1, 2), 'rope kind %d' % k)
             self.eref(t)
             self.eref(d)
+        for r, f, a in self.rx:
+            for e in (r, a):
+                if e != NONE:
+                    self.eref(e)
+            if f != NONE:
+                self.tref(f)
+        for (k, a, r, n) in self.tx:
+            need(k in (0, 1, 2), 'row order %d' % k)
+            need((k == 0) == (a == NONE) and (k == 2) == (r != NONE) and (k == 2) == (n != NONE),
+                 'row order %d expressions' % k)
+            for e in (a, r, n):
+                if e != NONE:
+                    self.eref(e)
         for (a,) in self.arch:
             self.sref(a)
         for e in ('cap', 'per_pos', 'reserve'):
@@ -139,7 +172,7 @@ class Prog:
 
     def check_layout(self):
         order = ['str_tab', 'str_dat', 'expr_tab', 'expr_dat', 'scalars', 'tensors', 'trefs',
-                 'acts', 'states', 'ropes', 'arch', 'tmask', 'forward', 'head']
+                 'acts', 'states', 'ropes', 'arch', 'tmask'] + self.extsecs + ['forward', 'head']
         by = dict((n, (a, z)) for n, a, z in self.secs)
         pos = 160
         for n in order:
@@ -214,6 +247,9 @@ class Prog:
             elif c in (0x1f, 0x20):
                 x, y = pop(2)
                 st.append('%s(%s, %s)' % ('min' if c == 0x1f else 'max', x, y))
+            elif c == 0x39:
+                x, y, z = pop(3)
+                st.append('fdiv64(%s, %s, %s)' % (x, y, z))
             elif c in (0x34, 0x35, 0x36):
                 (x,) = pop(1)
                 st.append('%s(%s)' % ({0x34: 'f32', 0x35: 'u32', 0x36: 'sqrt'}[c], x))
@@ -296,10 +332,15 @@ class Prog:
         o.append('strings ' + ' '.join('%d:"%s"' % x for x in enumerate(self.strings)))
         for i, (e, f) in enumerate(self.scalars):
             o.append('%s s%d = %s' % ('f32' if f else 'u32', i, self.eref(e)))
-        for i, ((n, l, opt), (m,)) in enumerate(zip(self.tensors, self.tmask)):
+        for i, ((n, l, opt), (m,), (pk, pa, pr, pn)) in enumerate(zip(self.tensors, self.tmask, self.tx)):
             ty = [GTYPES.get(t, str(t)) for t in range(32) if m >> t & 1]
-            o.append('%s t%d %s%s%s' % ('ltensor' if l else 'tensor', i, self.sref(n),
-                                         ' optional' if opt else '', (' types ' + ' '.join(ty)) if ty else ''))
+            perm = ''
+            if pk == 1:
+                perm = ' perm pairs hd=%s' % self.eref(pa)
+            elif pk == 2:
+                perm = ' perm partial hd=%s rot=%s rows=%s' % (self.eref(pa), self.eref(pr), self.eref(pn))
+            o.append('%s t%d %s%s%s%s' % ('ltensor' if l else 'tensor', i, self.sref(n),
+                                           ' optional' if opt else '', (' types ' + ' '.join(ty)) if ty else '', perm))
         for i, (e, r, base) in enumerate(self.acts):
             if r == 2:
                 o.append('view a%d = a%d + %s' % (i, base, self.eref(e)))
@@ -308,8 +349,11 @@ class Prog:
         for i, (e, w, z) in enumerate(self.states):
             o.append('state st%d %s%s%s' % (i, self.eref(e), '' if w == NONE else ' when ' + self.eref(w),
                                              ' zero' if z else ''))
-        for i, (k, t, d) in enumerate(self.ropes):
-            o.append('rope r%d %s theta=%s dims=%s' % (i, {1: 'static', 2: 'angles'}[k], self.eref(t), self.eref(d)))
+        for i, ((k, t, d), (rr, rf, ra)) in enumerate(zip(self.ropes, self.rx)):
+            x = ''.join(s for s in ((' rot=' + self.eref(rr)) if rr != NONE else '',
+                                    (' freqs=' + self.tref(rf)) if rf != NONE else '',
+                                    (' factor=' + self.eref(ra)) if ra != NONE else ''))
+            o.append('rope r%d %s theta=%s dims=%s%s' % (i, {1: 'static', 2: 'angles'}[k], self.eref(t), self.eref(d), x))
         for g in ('forward', 'head'):
             o.append('graph ' + g)
             o += self.code[g]

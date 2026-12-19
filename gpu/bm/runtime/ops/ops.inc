@@ -86,8 +86,6 @@
 %define OP_DELTA        11      ; gated delta rule (DTA_*)
 %define OP_GATED_NORM   12      ; A2 = rmsnorm_head(A0) * W0 * silu(A1)
 %define OP_FFN_GLU      13      ; A2 = silu(A0 W0^T) * (A0 W1^T); A3: scratch [B, 2M]
-%define OP_COUNT        14      ; (the ops below: Metal only so far; the graph
-                                ; recorder here refuses them)
 %define OP_MOE_ROUTE    14      ; A2[b] = top MOA_USED of softmax(A0 W0^T) over M experts:
                                 ;  ids (u32) then weights; MOA_FLAGS 1: renormalized
 %define OP_MOE_GLU      15      ; A2 (+)= sum_j w_j W2[e_j] (silu(W0[e_j] A0) * (W1[e_j] A0)),
@@ -108,6 +106,9 @@
                                 ;  silu(dilated conv of rmsnorm(A1 gate_s)), gate_s
                                 ;  from A0 (keys) and A3 per stream (PMA_*); W0 W1
                                 ;  W2 the key, query and conv norms; A4 A5 scratch
+%define OP_SCALE        17      ; A2[B, K] = A0[B, K] * SCA_C (each value fl(x c))
+%define OP_COUNT        18      ; (graph.asm out_slots; MOE_ROUTE .. GATE_ADD and the
+                                ; Qwen4 ops: Metal only so far, no rows here)
 
 ; ---------------------------------------------------------------------------
 ; One op call (the program fills it; ops_record reads it).
@@ -169,6 +170,10 @@
 %define ATF_BIAS        4
 %define ATF_QGATE       8               ; q and its gate interleaved per head
 %define ATF_GATE        16              ; ATTENTION: out *= sigmoid(gate)
+%define ATF_PAIRS       32              ; RoPE on adjacent pairs (2i, 2i+1): the
+                                        ; rows as llama.cpp's llama files have them
+                                        ; (a program that permutes them at upload,
+                                        ; perm pairs, asks for halves instead)
 
 ; OP_CONV_L2: A0 qkv in, A2 q out, A1 k out, A3 v out, W0 conv weights
 %define CVA_STATE       (OPA_AUX + 0)   ; this layer's conv state VA
@@ -183,6 +188,8 @@
 %define DTA_NV          (OPA_AUX + 12)
 %define DTA_DK          (OPA_AUX + 16)
 %define DTA_DV          (OPA_AUX + 20)
+; OP_SCALE: A0 in, A2 out, K values a row
+%define SCA_C           (OPA_AUX + 0)   ; f32 the factor
 ; OP_GATED_NORM: A0 in, A1 z, A2 out, W0 weights [head dim]
 %define GNA_EPS         (OPA_AUX + 8)
 %define GNA_HDIM        (OPA_AUX + 12)
@@ -288,7 +295,12 @@
                                         ;   pack_derive_alt): VA, layout, stride
 %define TR_LAY2         72              ; u32
 %define TR_STRIDE2      76              ; u32
-%define TR_SIZE         80
+%define TR_PERM         80              ; u32 the device rows' order (the program's
+                                        ;   perm: 0 the file's, 1 pairs, 2 partial)
+%define TR_PHD          84              ; u32 its group of rows (the head dim)
+%define TR_PROT         88              ; u32 partial: the rotary dims
+%define TR_PROWS        92              ; u32 partial: the rows it applies to
+%define TR_SIZE         96
 
 %define KQ_FX_BYTES     (256 * 128 * 64 * 4)    ; stream-K partial tiles (<= 256 CTAs)
 

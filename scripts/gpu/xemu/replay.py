@@ -116,11 +116,13 @@ def main():
             kern_cache[al[0]] = (xemu.Kernels(mem.read(al[0], size), {}), img)
         return kern_cache[al[0]][0], pa - al[0], name
 
-    # --head-ctas: the launch before the stop's argmax (the LM head), found
-    # by a first walk over the trace (allocations and launches only)
+    # --head-ctas: the launch before the stop's argmax (the LM head; a
+    # logit scale between them, granite's, is passed over), found by a
+    # first walk over the trace (allocations and launches only)
     head = -1
     if head_ctas:
         q = n = li = 0
+        last = -1
         while q < len(b):
             t = chr(b[q])
             if t in "ADSWH":
@@ -136,11 +138,14 @@ def main():
             elif t == "L":
                 d = struct.unpack_from("<64I", b, q + 16)
                 q += 16 + 1024
-                if name_at(d[48] | ((d[49] & 0x1ffff) << 32))[1].startswith("k_argmax_p1"):
+                nm = name_at(d[48] | ((d[49] & 0x1ffff) << 32))[1]
+                if nm.startswith("k_argmax_p1"):
                     n += 1
                     if n == stop_n:
-                        head = li - 1
+                        head = last
                         break
+                elif not nm.startswith("k_x_scale"):
+                    last = li
                 li += 1
             else:
                 raise SystemExit("bad record %r at %d" % (t, q))

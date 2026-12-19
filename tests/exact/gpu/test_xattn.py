@@ -23,7 +23,8 @@ HD = 128
 def kern():
     global K
     if K is None:
-        K = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_attn.inc"\n%include "exact_cv.inc"\n')
+        K = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_attn.inc"\n%include "exact_cv.inc"\n'
+                          '%include "exact_rope.inc"\n%include "exact_scale.inc"\n')
     return K
 
 
@@ -82,6 +83,93 @@ def t_rope(rng):
         ok &= xtest.report("rope q " + tag, np.concatenate(gq), np.concatenate(wq))
         ok &= xtest.report("rope k " + tag, np.concatenate(gkk), np.concatenate(wk))
         ok &= xtest.report("rope v " + tag, np.concatenate(gvv), np.concatenate(wv))
+    return ok
+
+
+def rope_pairs(y, cb, sb):
+    """the CPU engines' rope_pairs (shared/arch.asm): (y[2i], y[2i+1]) by angle
+    i, a' = fl(fl(a c) - fl(b s)), b' = fl(fl(a s) + fl(b c)), in binary32"""
+    a, b = y[0::2].copy(), y[1::2].copy()
+    c, s = cb[:HD // 2], sb[:HD // 2]
+    y[0::2] = (a * c) - (b * s)
+    y[1::2] = (a * s) + (b * c)
+
+
+def t_rope_v(rng):
+    """k_x_rope_b (q, k, v biases, NeoX halves) and k_x_rope_p (adjacent
+    pairs), no q / k norm: the CPU engines' arch_qk_group"""
+    k, L = kern(), xtest.ref()
+    ok = True
+    for kname, nh, nkv, B, start, maxseq in [("k_x_rope_b", 4, 2, 3, 0, 64), ("k_x_rope_b", 8, 2, 2, 37, 64),
+                                             ("k_x_rope_b", 2, 1, 1, 5, 16), ("k_x_rope_p", 4, 2, 3, 0, 64),
+                                             ("k_x_rope_p", 8, 2, 2, 37, 64), ("k_x_rope_p", 3, 1, 1, 15, 16)]:
+        qkvd = (nh + 2 * nkv) * HD
+        x = (rng.standard_normal((B, qkvd)) * np.exp2(rng.integers(-6, 6, (B, 1)))).astype(np.float32)
+        x[0, 5] = np.float32(-0.0)
+        bq = rng.standard_normal(nh * HD).astype(np.float32)
+        bk = rng.standard_normal(nkv * HD).astype(np.float32)
+        bv = rng.standard_normal(nkv * HD).astype(np.float32)
+        bq[7] = np.float32(-0.0)
+        cos = rng.uniform(-1, 1, (maxseq, HD // 2)).astype(np.float32)
+        sin = rng.uniform(-1, 1, (maxseq, HD // 2)).astype(np.float32)
+        mem = xemu.Memory()
+        X = mem.put(x)
+        stride = maxseq * HD * 4
+        KC = mem.zeros(nkv * stride, 0xA5)
+        VC = mem.zeros(nkv * stride, 0xA5)
+        p = (xemu.Params().q(0x160, X).q(0x178, KC).q(0x180, VC)
+             .q(0x188, mem.put(cos)).q(0x190, mem.put(sin)).q(0x198, state(mem, start, B)).d(0x1a0, qkvd)
+             .d(0x1a4, nh).d(0x1a8, nkv).d(0x1ac, stride)
+             .q(0x1c0, mem.put(bq)).q(0x1c8, mem.put(bk)).q(0x1d0, mem.put(bv)))
+        k.launch(kname, (nh + nkv, B, 1), 32, p.bytes(), mem)
+        gx = mem.get(X, np.float32, B * qkvd).reshape(B, qkvd)
+        gk = mem.get(KC, np.float32, nkv * maxseq * HD).reshape(nkv, maxseq, HD)
+        gv = mem.get(VC, np.float32, nkv * maxseq * HD).reshape(nkv, maxseq, HD)
+        bias = kname == "k_x_rope_b"
+        wq, gq, wk, gkk, wv, gvv = [], [], [], [], [], []
+        for b in range(B):
+            pos = start + b
+            cb, sb = np.ascontiguousarray(cos[pos]), np.ascontiguousarray(sin[pos])
+            for h in range(nh + nkv):
+                y = np.ascontiguousarray(x[b, h * HD:(h + 1) * HD]).copy()
+                if bias:
+                    y = y + (bq[h * HD:(h + 1) * HD] if h < nh else bk[(h - nh) * HD:(h - nh + 1) * HD])
+                    L.ref_rope_apply(xtest.ptr(y), xtest.ptr(cb), xtest.ptr(sb), 1, HD)
+                else:
+                    rope_pairs(y, cb, sb)
+                if h < nh:
+                    wq.append(y)
+                    gq.append(gx[b, h * HD:(h + 1) * HD])
+                else:
+                    kv = h - nh
+                    wk.append(y)
+                    gkk.append(gk[kv, pos])
+                    v = x[b, (nh + nkv + kv) * HD:(nh + nkv + kv + 1) * HD]
+                    wv.append(v + bv[kv * HD:(kv + 1) * HD] if bias else v)
+                    gvv.append(gv[kv, pos])
+        tag = "%s nh=%d nkv=%d B=%d start=%d" % (kname, nh, nkv, B, start)
+        ok &= xtest.report("rope q " + tag, np.concatenate(gq), np.concatenate(wq))
+        ok &= xtest.report("rope k " + tag, np.concatenate(gkk), np.concatenate(wk))
+        ok &= xtest.report("rope v " + tag, np.concatenate(gvv), np.concatenate(wv))
+    return ok
+
+
+def t_scale(rng):
+    """k_x_scale: fl(x c) per value (the CPU engines' arch_emb / arch_logits)"""
+    k = kern()
+    ok = True
+    for K, B, ldi, ldo, c in [(4096, 3, 4096, 4096, 12.0 / 0.22), (49159, 1, 49159, 49159, 1.0 / 16.0),
+                              (300, 2, 320, 384, 0.1)]:
+        x = (rng.standard_normal((B, ldi)) * np.exp2(rng.integers(-20, 20, (B, ldi)))).astype(np.float32)
+        x[0, :4] = [0.0, -0.0, 1e-40, -3e-41]
+        cf = np.float32(c)
+        mem = xemu.Memory()
+        X = mem.put(x)
+        Y = mem.zeros(B * ldo * 4, 0xA5)
+        p = xemu.Params().q(0x160, X).q(0x168, Y).d(0x170, K).d(0x174, ldi).d(0x178, ldo).f(0x17c, float(cf))
+        k.launch("k_x_scale", ((K + 255) // 256, B, 1), 256, p.bytes(), mem)
+        got = mem.get(Y, np.float32, B * ldo).reshape(B, ldo)[:, :K]
+        ok &= xtest.report("scale K=%d B=%d" % (K, B), got.ravel(), (x[:, :K] * cf).ravel())
     return ok
 
 
@@ -263,7 +351,7 @@ def t_cv(rng):
     return ok
 
 
-GROUPS = {"cv": t_cv, "rope": t_rope, "attn": t_attn, "embed": t_embed, "swiglu": t_swiglu}
+GROUPS = {"cv": t_cv, "rope": t_rope, "rope_v": t_rope_v, "scale": t_scale, "attn": t_attn, "embed": t_embed, "swiglu": t_swiglu}
 
 
 def main():

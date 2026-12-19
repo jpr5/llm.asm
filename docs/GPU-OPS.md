@@ -1735,6 +1735,78 @@ same on the two short prompts; on the two long ones (921 and 1,489 tokens)
 was there before this change. `tieq3` and the op layer's first commit
 give the same ids on every prompt.
 
+## The dense families after Qwen3 (roadmap item 9)
+
+Programs on the dense rows (family id 1, `PE_FAM` 1: every dense row and
+hook applies), each its own file in `gpu/bm/runtime/ops/families/`, as the
+CPU engines' `gg_*` / `arch_*` handling of each architecture
+(`shared/gguf.asm`, `shared/arch.asm`) describes it:
+
+| program | files | what differs from qwen3.asm |
+|---|---|---|
+| `qwen2.asm` | Qwen2 / Qwen2.5 | no q/k norm; q, k, v biases (`bq bk bv`, `ATF_BIAS`) added before RoPE |
+| `llama.asm` | Llama 3.x, Mistral v0.3 | no q/k norm; RoPE on adjacent pairs; `rope_freqs.weight` divides the inverse frequencies (Llama 3.1+) |
+| `granite.asm` | Granite (dense) | llama's, on the residual stream y = x / residual_scale: the embedding times embedding_scale / residual_scale, eps / residual_scale^2 (`fdiv64`, rounded once), the file's attention.scale, the logits times 1 / logit_scale (`scale` op) |
+
+The dense kernels read 128 floats at the q / k norm addresses even when the
+flags say there is no q / k norm (upstream's dense engine reserves a head of
+them), so these programs pass a vector of the layer there.
+
+Format additions (old programs keep their bytes; `opdump.py` reads them):
+
+- the header's dword at 148: the offset of an extension table (0: none),
+  `dd 2, rx, tx`: per RoPE table its `rot` (cos 1 and sin 0 past rot / 2),
+  `freqs` (a tensor whose values divide the inverse frequencies, in double,
+  as `arch_rope_freqs`) and `factor` (cos and sin times it); per tensor a
+  row order at upload (`perm pairs hd=E`: a head's adjacent pairs as
+  halves; `perm partial hd=E rot=E rows=E`: the first rot dims' halves where
+  the halves of the head turn, the rest where cos is 1).
+- the expression function `fdiv64(a, b, c)`: a / (b c) in double, rounded
+  once; the op `scale` (op 17): each value times `c`; the attention keys
+  `bq bk bv` (bias VAs) and `rot`.
+
+Fast mode turns llama's pairs into the dense kernels' halves by reordering
+the q and k rows of each head at upload, as upstream's dense engine does for
+llama; q k is the same dot product. Exact mode keeps the file's rows: its
+RoPE kernels (`exact_rope.inc`) are the CPU's steps on them (`k_x_rope_b`:
+the biases, then halves; `k_x_rope_p`: pairs, `fl(fl(a c) - fl(b s))`,
+`fl(fl(a s) + fl(b c))`), and `k_x_scale` is one multiply.
+
+Rows (`kernels/sm86/dense_rows.inc`, writers in `dense_args.inc`): in fast
+mode upstream's dense engine's Qwen2 bias kernels
+(`k_fused_qk_rope_gqa_bias_f16`, `k_qk_norm_rope_kv_batch_bias_f16`) beside
+the plain dense rows; in exact mode the rows above.
+
+Tokenizers: a file `gg_parse` does not take (Mistral's SentencePiece,
+Granite's vocabulary) is served with its vocabulary alone
+(`tok_vocab_init`): ids in, pieces out; the host tokenizes.
+
+On an A10G (g5.xlarge) and an L4 (g6.xlarge), Fri Dec 18, 2026 (session
+gpu1; NVIDIA 610.43.02; llama.cpp's latest release, v1.2.0, built there with
+CUDA 12.8). Exact: `TIE_EXACT=1` against the x86 CPU engine's `--exact`
+(c7i), the prompt's logits md5 (the standard chat prompt; a 3,000-byte raw
+one, in chunks of 512 and of 100) and the ids written (up to the end of
+turn, where the CPU engine stops), the same on both GPUs;
+`exact_prompts.sh` (1, 7 and 513 ids, 513 in chunks of 100 too) the same for
+the five files it ran on (all but granite-4.1). Speed: `tieops lbench 512
+128 1` (fast mode) against `llama-bench -p 512 -n 128 -r 1`, the better of
+flash attention off and on, prompt / decode tok/s:
+
+| file (Q4_K_M) | exact md5 std / long | A10G TIE | A10G llama.cpp | L4 TIE | L4 llama.cpp |
+|---|---|---|---|---|---|
+| Llama-3.2-3B-Instruct | `ed05397f` / `61e718f2` | 9,613 / 205.5 | 8,345 / 193.2 | 8,673 / 113.8 | 7,380 / 111.5 |
+| Qwen2.5-3B-Instruct | `e0b66906` / `24180c01` | 9,265 / 199.2 | 8,733 / 192.6 | 7,659 / 114.7 | 7,436 / 115.8 |
+| Mistral-7B-Instruct-v0.3 | `71710951` / `e5bbd90d` | 4,484 / 109.1 | 4,240 / 102.2 | 3,086 / 57.7 | 3,206 / 55.5 |
+| Llama-3.1-8B-Instruct | `34eba4b6` / `adb1964b` | 4,471 / 102.5 | 4,217 / 95.7 | 3,024 / 53.9 | 3,228 / 51.7 |
+| Qwen2.5-7B-Instruct | `da025a75` / `a778ae6a` | 4,813 / 103.4 | 4,607 / 100.1 | 3,222 / 54.3 | 3,507 / 54.6 |
+| granite-4.1-8b | `f0c4a119` / `318ad6ca` | 3,919 / 90.5 | 3,682 / 83.4 | 2,638 / 48.2 | 2,849 / 45.8 |
+
+On the L4 the 7B / 8B prompts are 0.92 to 0.96 of llama.cpp's (with flash
+attention; without it TIE's are 1.01 to 1.03 of its), as Qwen3's are
+("Exact speed" above: the dense IMMA GEMMs under the L4's power cap); the
+3B decodes are within a run's noise of it (0.99). Those kernels are the
+dense family's, shared with Qwen3, so the gap is theirs (roadmap item 8).
+
 ## Next (roadmap item 8)
 
 Exact mode's speed, by what `TIE_PROF` shows on the A10G (Qwen3-4B): the

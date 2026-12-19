@@ -85,8 +85,11 @@ if n:
         log = open(d + "/replay.log").read()
         cut = [int(x) for x in re.findall(r"^replay: launch (\d+) ", log, re.M)]
         ran = re.search(r"^replay: (\d+) launches in", log, re.M)
-        if not ran or cut != [int(ran.group(1))]:
-            print("exact_prompts: %s: the replay cut %s, not the head alone (the last launch)" % (what, cut or "nothing"))
+        # the head alone may be cut (replay.py's --head-ctas: the launch
+        # before the argmax, a logit scale passed over; nothing at all: a
+        # small vocabulary)
+        if not ran or len(cut) > 1:
+            print("exact_prompts: %s: the replay cut %s, not the head alone" % (what, cut))
             sys.exit(1)
     if len(c) < n or len(g) < n or not g[:n].any():
         print("exact_prompts: %s: fewer than %d logits (cpu %d, gpu %d) or none written" % (what, n, len(c), len(g)))

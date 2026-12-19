@@ -1210,6 +1210,8 @@ out_slots:
     db 1 << 2           ; DELTA
     db 1 << 2           ; GATED_NORM
     db (1 << 2) | (1 << 3)  ; FFN_GLU: out, scratch
+    db 0, 0, 0          ; MOE_ROUTE, MOE_GLU, GATE_ADD (Metal only: no rows here)
+    db 1 << 2           ; SCALE
 
 section .data
 align 4

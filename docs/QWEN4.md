@@ -28,7 +28,7 @@ asm-llm -m Qwen4-...-Q4_K_M.gguf --ple Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gg
 - **Experts**: Qwen3.6's (256 of width 512, 8 per token, softmax router, renormalised; a shared expert of 512 with its sigmoid gate).
 - **Chat**: the file's template with thinking off: `<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\n...<|im_end|>\n<|im_start|>assistant\n<think></think>` (`arch_tpls` 18), end of turn `<|im_end|>`. Thinking on is not offered yet. The engine knows two template texts by their FNV-1a hash: Unsloth's base file's and the fine-tune's (the same turns; the fine-tune keeps the prefilled `<think>` outside its training mask).
 
-The math follows llama.cpp `src/models/qwen4exp.cpp` (commit 3f4c934) and upstream's NumPy reference (`00-engine/kernels/gfx1032/tools/qwen4_ref.py`).
+The math follows llama.cpp `src/models/qwen4exp.cpp` (commit 3f4c934) and upstream's NumPy reference (`qwen4_ref.py`, in upstream's GPU tree).
 
 ## How the ARM engine runs it
 

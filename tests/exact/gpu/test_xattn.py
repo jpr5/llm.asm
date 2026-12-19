@@ -23,7 +23,7 @@ HD = 128
 def kern():
     global K
     if K is None:
-        K = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_attn.inc"\n%include "exact_cv.inc"\n'
+        K = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_attn.inc"\n%include "exact_cv.inc"\n%include "exact_cv5.inc"\n'
                           '%include "exact_rope.inc"\n%include "exact_scale.inc"\n')
     return K
 
@@ -96,13 +96,16 @@ def rope_pairs(y, cb, sb):
 
 
 def t_rope_v(rng):
-    """k_x_rope_b (q, k, v biases, NeoX halves) and k_x_rope_p (adjacent
-    pairs), no q / k norm: the CPU engines' arch_qk_group"""
+    """k_x_rope_b (q, k, v biases, NeoX halves), k_x_rope_p (adjacent
+    pairs) and k_x_rope_r (halves on the first 96 dims), no q / k norm: the
+    CPU engines' arch_qk_group"""
     k, L = kern(), xtest.ref()
     ok = True
     for kname, nh, nkv, B, start, maxseq in [("k_x_rope_b", 4, 2, 3, 0, 64), ("k_x_rope_b", 8, 2, 2, 37, 64),
                                              ("k_x_rope_b", 2, 1, 1, 5, 16), ("k_x_rope_p", 4, 2, 3, 0, 64),
-                                             ("k_x_rope_p", 8, 2, 2, 37, 64), ("k_x_rope_p", 3, 1, 1, 15, 16)]:
+                                             ("k_x_rope_p", 8, 2, 2, 37, 64), ("k_x_rope_p", 3, 1, 1, 15, 16),
+                                             ("k_x_rope_r", 4, 2, 3, 0, 64), ("k_x_rope_r", 6, 2, 2, 37, 64),
+                                             ("k_x_rope_r", 3, 1, 1, 15, 16)]:
         qkvd = (nh + 2 * nkv) * HD
         x = (rng.standard_normal((B, qkvd)) * np.exp2(rng.integers(-6, 6, (B, 1)))).astype(np.float32)
         x[0, 5] = np.float32(-0.0)
@@ -135,6 +138,10 @@ def t_rope_v(rng):
                 if bias:
                     y = y + (bq[h * HD:(h + 1) * HD] if h < nh else bk[(h - nh) * HD:(h - nh + 1) * HD])
                     L.ref_rope_apply(xtest.ptr(y), xtest.ptr(cb), xtest.ptr(sb), 1, HD)
+                elif kname == "k_x_rope_r":
+                    r = np.ascontiguousarray(y[:96])     # the first 96 dims, halves of 48
+                    L.ref_rope_apply(xtest.ptr(r), xtest.ptr(cb), xtest.ptr(sb), 1, 96)
+                    y[:96] = r
                 else:
                     rope_pairs(y, cb, sb)
                 if h < nh:
@@ -324,12 +331,17 @@ def t_swiglu(rng):
 def t_cv(rng):
     k = kern()
     ok = True
-    for typ, M, Kd in [("q6k", 5, 512), ("q6k", 3, 2560), ("q4k", 6, 512), ("q4k", 2, 2560)]:
+    for typ, M, Kd in [("q6k", 5, 512), ("q6k", 3, 2560), ("q4k", 6, 512), ("q4k", 2, 2560), ("q5k", 6, 512), ("q5k", 2, 3072)]:
         if typ == "q6k":
             g = xlayout.q6k_gguf(rng, M, Kd)
             g.reshape(M, Kd // 256, 210)[0, 0, 192:208] = 0
             dev = xlayout.q6k_dev_rows(g, Kd)
             want = g2a.q6k_rows(g.reshape(M, Kd // 256, 210))
+        elif typ == "q5k":
+            g = xlayout.q5k_gguf(rng, M, Kd)
+            dev = g                                 # the pack's Q5_K rows: the GGUF blocks
+            with np.errstate(all="ignore"):
+                want = g2a.f32_q8_rows(g2a.float_rows(g, g2a.T_Q5_K))
         else:
             g = xlayout.q4k_gguf(rng, M, Kd)
             dev = xlayout.q4k_dev_rows(g, Kd)

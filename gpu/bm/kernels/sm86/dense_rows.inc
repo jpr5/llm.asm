@@ -22,3 +22,17 @@ EROW OP_ROPE_KV, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_rope
 ; ---- each value times a factor (OP_SCALE: Granite's embedding and logit
 ; scales), one multiply: the same kernel in both modes, any family
 BROW OP_SCALE, WT_NONE, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_x_scale, 24, 0x400, 256, 1, a_x_scale, 0, 0, 0
+; Q5_K matrices (Phi-4-mini's q|k|v; dense_args.inc): fast mode, upstream
+; qwen35's GGUF-block kernels and forms (qwen35_rows.inc's launches): a
+; token's FMT_Q8XS row and GEMV; a chunk of 16 or more, the f32 norm, its
+; FMT_Q8XS rows and the IMMA GEMM; other chunks, the f32 GEMV
+ROW OP_QUANT, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_Q8XS, PC_ANY, 0, 0, q35_k_quant_q8_1_vec, 32, 0x400, 256, 1, q_quant1, 0, 9, 4096
+ROW OP_MATMUL, WT_Q5_K, LP, ONE, FAM_QWEN3, FMT_Q8XS, FMT_F32, PC_ANY, p_mvg, 0, q35_k_mv_q5kg, 96, 0x400, 128, 1, q_mvg, 0, 9, 4096
+ROW OP_NORM, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, 0, 0, q35_k_rmsnorm_256, 48, 0x400, 256, 1, q_normb, 0, 9, 4096
+ROW OP_QUANT, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_Q8XS, PC_ANY, 0, 0, q35_k_quant_q8_xs_batch, 48, 0x400, 256, 1, q_quantxs, 0, 9, 4096
+ROW OP_MATMUL, WT_Q5_K, LP, MANY, FAM_QWEN3, FMT_Q8XS, FMT_F32, PC_ANY, p_kq5d, 0, q35_k_gemm_kq5g_imma_64x128, 128, 0x7C00, 256, 1, d_kq5, 0, 17, 8192
+ROW OP_MATMUL, WT_Q5_K, LP, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_k256, 0, q35_k_gemv_q5k_1w, 64, 0x400, 128, 1, q_gemv_q5k, 0, 9, 4096
+; exact mode: the Q8_0 rows of a Q5_K matrix (float route), made at load
+EROW OP_QUANT, WT_Q5_K, LQ8, ONE, FAM_QWEN3, 0, 0, PC_ANY, p_x_cv, 0, k_x_cv_q5k, 72, 0x400, 256, 1, a_x_cv, 0, 0, 0
+; exact mode's RoPE on the first 96 dims of a head (Phi-4-mini)
+EROW OP_ROPE_KV, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_rope_r, 0, k_x_rope_r, 64, 0x400, 32, 1, a_x_rope_v, 0, 0, 0

@@ -464,8 +464,8 @@ p_x_att:
 ; pack_derive_alt(rdi = tensor record, esi = family) -> eax = LAY_Q8ROWS, rdx
 ; bytes, ecx row stride; or eax 0. Exact mode's prompt rows of a dense file
 ; (the CPU engines' loaders, docs/GPU-OPS.md "Exact mode"): a layer's Q6_K
-; matrix by the integer route, and the Q4_K attn_q and attn_k of a layer
-; whose attn_v is Q6_K by the float route.
+; matrix by the integer route, its Q5_K matrices by the float route, and the
+; Q4_K attn_q and attn_k of a layer whose attn_v is Q6_K by the float route.
 pack_derive_alt:
     push rbx
     push r12
@@ -485,6 +485,8 @@ pack_derive_alt:
     test ecx,255
     jnz .r
     cmp dword [rbx+TR_TYPE],WT_Q6_K
+    je .yes
+    cmp dword [rbx+TR_TYPE],WT_Q5_K     ; (read as these rows alone: prog.asm wsel)
     je .yes
     cmp dword [rbx+TR_TYPE],WT_Q4_K
     jne .r

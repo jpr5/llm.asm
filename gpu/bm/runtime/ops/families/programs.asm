@@ -16,6 +16,7 @@ prog_table:
     dq prog_qwen2
     dq prog_llama
     dq prog_granite
+    dq prog_phi3
 prog_table_end:
 
 section .rodata
@@ -34,3 +35,6 @@ prog_llama:
 align 8
 prog_granite:
 %include "granite.asm"
+align 8
+prog_phi3:
+%include "phi3.asm"

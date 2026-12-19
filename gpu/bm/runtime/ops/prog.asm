@@ -147,7 +147,7 @@ global ops_entry, ops_probe, ops_gguf_arch
 global fam_alloc, fam_dma, fam_submit, fam_wait, fam_qmd
 extern gpu_sm_count
 global logits_va, vocab, g_env
-global temperature, ops_vocab, prog_gguf_meta, kv_find_typed, t_find, ops_dump_logits
+global temperature, ops_vocab, prog_gguf_meta, kv_find_typed, t_find, t_has_type, ops_dump_logits
 
 section .text.entry
 ; ---------------------------------------------------------------------------
@@ -632,6 +632,25 @@ name_hash:
     inc ecx
     jmp .l
 .d: and eax,(1 << HASH_BITS) - 1
+    ret
+
+; t_has_type(edi = WT_*) -> eax 1 if a tensor of the file has that type
+; (the pack's forms: pack_forms), else 0
+t_has_type:
+    lea rcx,[rel t_rec]
+    mov rdx,[rel g_nt]
+.l: test rdx,rdx
+    jz .no
+    cmp [rcx+TR_TYPE],edi
+    je .yes
+    add rcx,TR_SIZE
+    dec rdx
+    jmp .l
+.yes:
+    mov eax,1
+    ret
+.no:
+    xor eax,eax
     ret
 
 ; t_find(rdi = bytes, esi = length) -> rax = tensor record or 0
@@ -3041,7 +3060,8 @@ run_code:
 ; stride, r8d layout: the form of the weight this call reads. Exact mode's
 ; prompt chunks (rows > 1, or a one-token chunk recorded as a batch; not
 ; the head) read a tensor's prompt rows when it has them (TR_VA2: Q8_0),
-; everything else its own (docs/EXACT.md: the CPU engines' loaders' choice)
+; everything else its own (docs/EXACT.md: the CPU engines' loaders' choice);
+; a Q5_K tensor's Q8_0 rows are all exact mode reads of it
 wsel:
     mov rax,[rdi+TR_VA]
     mov edx,[rdi+TR_TYPE]
@@ -3051,6 +3071,8 @@ wsel:
     je .r
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
     jz .r
+    cmp edx,WT_Q5_K                     ; read as Q8_0 rows alone (decode too)
+    je .alt
     cmp dword [rel g_head_mode],0
     jne .r
     cmp esi,1

@@ -140,6 +140,8 @@ pack_layouts:
     dq cv_q6k
     dd WT_F32, 1, 4, 4, 16, 0
     dq cv_copy
+    dd WT_Q5_K, 256, 176, 176, 16, 0    ; the GGUF blocks (dense_args.inc)
+    dq cv_q5k
 pack_layouts_end:
 
 ; the code images the encoder uploads (start, end): the dense kernels
@@ -1276,8 +1278,7 @@ pack_forms:
     jnz x_forms
     cmp edi,FAM_QWEN35
     je q35_forms
-    mov eax,FMT_Q8_1 | FMT_F16P | FMT_Q8 | PF_SHARE_Q81
-    ret
+    jmp dense_forms                     ; (dense_args.inc)
 
 ; pack_derive(rdi = tensor record, esi = family) -> eax = a layout the pack
 ; makes on the GPU for it (0: none), rdx = its bytes. None here.

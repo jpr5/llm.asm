@@ -27,7 +27,7 @@ import sm86_emu as emu  # noqa: E402
 from sm86_macros import ctrl_fields  # noqa: E402
 
 SRC = ('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n'
-       '%include "exact_attn.inc"\n%include "exact_cv.inc"\n%include "exact_rope.inc"\n'
+       '%include "exact_attn.inc"\n%include "exact_cv.inc"\n%include "exact_cv5.inc"\n%include "exact_rope.inc"\n'
        '%include "exact_scale.inc"\n')
 MACROS = emu.MACRO_FILES + [os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm86", "exact_ext.inc"),
                             os.path.join(emu.DENSE, "..", "qwen35-moe", "sass_qwen35_ext.inc")]

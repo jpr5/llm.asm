@@ -1747,6 +1747,7 @@ CPU engines' `gg_*` / `arch_*` handling of each architecture
 | `qwen2.asm` | Qwen2 / Qwen2.5 | no q/k norm; q, k, v biases (`bq bk bv`, `ATF_BIAS`) added before RoPE |
 | `llama.asm` | Llama 3.x, Mistral v0.3 | no q/k norm; RoPE on adjacent pairs; `rope_freqs.weight` divides the inverse frequencies (Llama 3.1+) |
 | `granite.asm` | Granite (dense) | llama's, on the residual stream y = x / residual_scale: the embedding times embedding_scale / residual_scale, eps / residual_scale^2 (`fdiv64`, rounded once), the file's attention.scale, the logits times 1 / logit_scale (`scale` op) |
+| `phi3.asm` | Phi-4-mini | fused attn_qkv and ffn_up (gate &#124; up); RoPE on the first rope.dimension_count (96) dims; the short LongRoPE factors divide the frequencies; cos / sin times rope.scaling.attn_factor; the context capped at original_context_length; attn_qkv is Q5_K |
 
 The dense kernels read 128 floats at the q / k norm addresses even when the
 flags say there is no q / k norm (upstream's dense engine reserves a head of
@@ -1765,20 +1766,32 @@ Format additions (old programs keep their bytes; `opdump.py` reads them):
   once; the op `scale` (op 17): each value times `c`; the attention keys
   `bq bk bv` (bias VAs) and `rot`.
 
-Fast mode turns llama's pairs into the dense kernels' halves by reordering
-the q and k rows of each head at upload, as upstream's dense engine does for
-llama; q k is the same dot product. Exact mode keeps the file's rows: its
+Fast mode turns llama's pairs (and phi3's halves of the first 96 dims) into
+the dense kernels' halves of the head by reordering the q and k rows of each
+head at upload, as upstream's dense engine does for llama; q k is the same
+dot product. Exact mode keeps the file's rows: its
 RoPE kernels (`exact_rope.inc`) are the CPU's steps on them (`k_x_rope_b`:
 the biases, then halves; `k_x_rope_p`: pairs, `fl(fl(a c) - fl(b s))`,
-`fl(fl(a s) + fl(b c))`), and `k_x_scale` is one multiply.
+`fl(fl(a s) + fl(b c))`; `k_x_rope_r`: halves of the first 96 dims, the
+rest as they are), and `k_x_scale` is one multiply.
 
 Rows (`kernels/sm86/dense_rows.inc`, writers in `dense_args.inc`): in fast
 mode upstream's dense engine's Qwen2 bias kernels
 (`k_fused_qk_rope_gqa_bias_f16`, `k_qk_norm_rope_kv_batch_bias_f16`) beside
 the plain dense rows; in exact mode the rows above.
 
+Q5_K (Phi-4-mini's attn_qkv): the pack's rows are the GGUF blocks
+(`pack_layouts`, no copy beyond the file's bytes). Fast mode reads them with
+upstream qwen35's GGUF-block Q5_K kernels and their FMT_Q8XS forms
+(`q35_k_mv_q5kg`, the `kq5g` IMMA GEMM, `q35_k_gemv_q5k_1w`; their f32 norm
+for a chunk), FMT_Q8XS allocated only for a file with Q5_K matrices
+(`dense_forms`). Exact mode reads a Q5_K matrix only as the Q8_0 rows made
+at load by the float route (`pack_derive_alt`, `k_x_cv_q5k`; `wsel`: decode
+too), as the CPU engines' loaders do; its Q5_K rows stay on the device
+beside them (0.35 GB for Phi-4-mini).
+
 Tokenizers: a file `gg_parse` does not take (Mistral's SentencePiece,
-Granite's vocabulary) is served with its vocabulary alone
+Granite's and Phi's vocabularies) is served with its vocabulary alone
 (`tok_vocab_init`): ids in, pieces out; the host tokenizes.
 
 On an A10G (g5.xlarge) and an L4 (g6.xlarge), Fri Dec 18, 2026 (session
@@ -1806,6 +1819,12 @@ attention; without it TIE's are 1.01 to 1.03 of its), as Qwen3's are
 ("Exact speed" above: the dense IMMA GEMMs under the L4's power cap); the
 3B decodes are within a run's noise of it (0.99). Those kernels are the
 dense family's, shared with Qwen3, so the gap is theirs (roadmap item 8).
+
+Phi-4-mini-instruct Q4_K_M (session gpu2; llama.cpp's numbers from session
+gpu3, the same release): exact, the standard chat prompt's logits `89ad9012`
+and the ids written, the CPU's (the CPU engine run on each box), on both
+GPUs; fast mode writes the same first ten ids. Prompt / decode tok/s: A10G
+8,538 / 168.6 against llama.cpp's 7,579 / 163.2; L4 6,675 / 92.8 against 6,131 / 92.5.
 
 ## Next (roadmap item 8)
 

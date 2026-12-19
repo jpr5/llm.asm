@@ -26,6 +26,15 @@ def q4k_gguf(rng, M, K, extreme=True):
     return b.reshape(M, nb * 144)
 
 
+def q5k_gguf(rng, M, K, extreme=True):
+    """[M, K/256 * 176] GGUF Q5_K rows."""
+    nb = K // 256
+    b = rng.integers(0, 256, (M, nb, 176)).astype(np.uint8)
+    b[:, :, 0:2] = f16_bits(rng, M * nb, extreme).reshape(M, nb, 1).view(np.uint8).reshape(M, nb, 2)
+    b[:, :, 2:4] = f16_bits(rng, M * nb, extreme).reshape(M, nb, 1).view(np.uint8).reshape(M, nb, 2)
+    return b.reshape(M, nb * 176)
+
+
 def k4_scales(s12):
     s12 = s12.astype(np.uint32)
     sc = np.empty(s12.shape[:-1] + (8,), np.uint32)

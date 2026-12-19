@@ -14,6 +14,12 @@ CPU engine:
   synth-gr-g4.gguf    granite: 4 heads on 1 KV head (dim 512), its four scales, tied Q6_K
                       embedding, a vocabulary of 4099 (refact, Granite 3.1's
                       template)
+  synth-phi3-g4.gguf  phi3 (Phi-4-mini's types): 4 heads on 2 KV heads (dim 512), RoPE
+                      on the first 96 dims, LongRoPE factors and attn_factor
+                      (context 8192, 256 the original one), attn_qkv Q5_K,
+                      attn_output and ffn_up (gate | up) Q4_K, ffn_down Q6_K in
+                      layers 0 and 2 (Q4_K in 1), tied Q6_K embedding;
+                      aarch64/tests/phi3_test.py's vocabulary and template
 
 Each: head dim 128, FFN 512, 3 layers, attn_q, attn_k, attn_output, ffn_gate, ffn_up Q4_K; attn_v
 and ffn_down Q6_K in layers 0 and 2, Q4_K in layer 1; the Qwen vocabulary
@@ -108,6 +114,52 @@ def build(rng, arch, heads, kv_heads, untied=False, bias=False, ropef=False):
     return head + b"\0" * (-len(head) % 32) + bytes(data)
 
 
+def build_phi3(rng):
+    import math
+    import phi3_test as p3
+    dim, hidden, layers, heads, kv_heads, hd, rot, ctx, orig = 512, 512, 3, 4, 2, 128, 96, 8192, 256
+    tokens, types, merges = p3.vocabulary(rng)
+    a = "phi3."
+    keys = [("general.architecture", g.STR, b"phi3"), ("general.name", g.STR, b"synthetic phi3"),
+            (a + "context_length", g.U32, ctx), (a + "embedding_length", g.U32, dim),
+            (a + "feed_forward_length", g.U32, hidden), (a + "block_count", g.U32, layers),
+            (a + "attention.head_count", g.U32, heads), (a + "attention.head_count_kv", g.U32, kv_heads),
+            (a + "attention.layer_norm_rms_epsilon", g.F32, 1e-5), (a + "rope.freq_base", g.F32, 10000.0),
+            (a + "attention.sliding_window", g.U32, 262144), (a + "rope.dimension_count", g.U32, rot),
+            (a + "rope.scaling.original_context_length", g.U32, orig),
+            (a + "rope.scaling.attn_factor", g.F32, math.sqrt(1 + math.log(ctx / orig) / math.log(orig))),
+            ("tokenizer.ggml.model", g.STR, b"gpt2"), ("tokenizer.ggml.pre", g.STR, b"gpt-4o"),
+            ("tokenizer.ggml.tokens", g.ARR, (g.STR, tokens)), ("tokenizer.ggml.token_type", g.ARR, (g.I32, types)),
+            ("tokenizer.ggml.merges", g.ARR, (g.STR, merges)), ("tokenizer.ggml.bos_token_id", g.U32, p3.SPECIAL_AT),
+            ("tokenizer.ggml.eos_token_id", g.U32, p3.SPECIAL_AT), ("tokenizer.ggml.add_bos_token", g.BOOL, False),
+            ("tokenizer.chat_template", g.STR, p3.TEMPLATE), ("general.file_type", g.U32, 15)]
+    q, kvd, half = heads * hd, kv_heads * hd, rot // 2
+    tens = [("output_norm.weight", g.T_F32, [dim], None), ("token_embd.weight", g.T_Q6_K, [dim, len(tokens)], None),
+            ("rope_factors_long.weight", g.T_F32, [half], rng.uniform(4.0, 40.0, half)),
+            ("rope_factors_short.weight", g.T_F32, [half], rng.uniform(1.0, 3.0, half))]
+    for l in range(layers):
+        b = "blk.%d." % l
+        six = g.T_Q6_K if l != 1 else g.T_Q4_K
+        tens += [(b + "attn_norm.weight", g.T_F32, [dim], None), (b + "attn_output.weight", g.T_Q4_K, [q, dim], None),
+                 (b + "attn_qkv.weight", g.T_Q5_K, [dim, q + 2 * kvd], None),
+                 (b + "ffn_down.weight", six, [hidden, dim], None), (b + "ffn_norm.weight", g.T_F32, [dim], None),
+                 (b + "ffn_up.weight", g.T_Q4_K, [dim, 2 * hidden], None)]
+    g.MAKE[g.T_Q6_K] = g.q6k_tensor
+    data, infos = bytearray(), b""
+    for name, t, dims, vals in tens:
+        data += b"\0" * (-len(data) % 32)
+        off = len(data)
+        if len(dims) == 1:
+            v = rng.uniform(0.5, 1.5, dims[0]) if vals is None else vals
+            data += np.asarray(v, np.float32).tobytes()
+        else:
+            data += g.MAKE[t](rng, dims[1], dims[0])
+        infos += g.s(name.encode()) + struct.pack("<I", len(dims)) + b"".join(struct.pack("<Q", d) for d in dims)
+        infos += struct.pack("<IQ", t, off)
+    head = b"GGUF" + struct.pack("<IQQ", 3, len(tens), len(keys)) + b"".join(g.kv(*k) for k in keys) + infos
+    return head + b"\0" * (-len(head) % 32) + bytes(data)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
@@ -121,6 +173,10 @@ def main():
         blob = build(np.random.default_rng(a.seed + len(name)), **kw)
         open(os.path.join(a.out, name), "wb").write(blob)
         print("%s: %d bytes" % (name, len(blob)))
+    name = "synth-phi3-g4.gguf"
+    blob = build_phi3(np.random.default_rng(a.seed + len(name)))
+    open(os.path.join(a.out, name), "wb").write(blob)
+    print("%s: %d bytes" % (name, len(blob)))
 
 
 if __name__ == "__main__":

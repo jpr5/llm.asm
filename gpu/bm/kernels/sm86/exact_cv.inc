@@ -100,6 +100,12 @@ k_x_cv_q6k:
     S_FMUL_R            R35, R38, R35, CTRL_ALU(5)             ; fl(dmin mn)
     S_FMUL_R            R30, R32, R30, CTRL_ALU(6)             ; fl(fl(d sc) q)
     S_FSUB_R            R40, R30, R35, CTRL_ALU(6)             ; w
+    XQ8_TAIL
+%endmacro
+
+; XQ8_TAIL: the float route's Q8_0 code of the weight w in R40 (its 32-block
+; a warp): the code in R60 (int), the scale's fp16 bits in R62
+%macro XQ8_TAIL 0
     ; amax over the 32
     S_LOP3_I            R41, R40, 0x7fffffff, LOP3_AND, CTRL_ALU(6)
     %assign _d 16

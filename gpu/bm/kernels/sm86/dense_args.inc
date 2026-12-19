@@ -3,6 +3,7 @@
 ; families' attention variants (dense_rows.inc)
 ; ============================================================================
 extern k_fused_qk_rope_gqa_bias_f16, k_qk_norm_rope_kv_batch_bias_f16
+extern t_has_type
 
 %define ATF_NOT_PLAIN   (ATF_BIAS | ATF_PAIRS | ATF_QGATE | ATF_GATE)
 
@@ -88,6 +89,18 @@ p_x_rope_v:
     sete al
 .r: ret
 
+; exact: k_x_rope_r, halves on the first 96 of a head of 128, no q / k norm,
+; no biases, no pairs (Phi-4-mini)
+p_x_rope_r:
+    xor eax,eax
+    cmp dword [rdi+ATA_HDIM],128
+    jne .r
+    cmp dword [rdi+ATA_ROT],96
+    jne .r
+    test dword [rdi+ATA_FLAGS],ATF_NOT_PLAIN | ATF_QKNORM
+    setz al
+.r: ret
+
 ; k_x_scale: rows of K values (the input's row K, the output's LDY or K)
 a_x_scale:
     mov rax,[rsi+OPA_IN_VA]
@@ -108,3 +121,53 @@ a_x_scale:
     mov r8d,[rsi+OPA_ROWS]
     GRID eax,r8w,1
     ret
+
+; ---------------------------------------------------------------------------
+; Q5_K matrices (Phi-4-mini's q|k|v): the pack's rows are the GGUF blocks
+; (pack_layouts), read in fast mode by upstream qwen35's GGUF-block Q5_K
+; kernels with their FMT_Q8XS forms, and in exact mode as Q8_0 rows made at
+; load (k_x_cv_q5k; pack_derive_alt)
+; ---------------------------------------------------------------------------
+; cv_q5k(rdi = dst row, rsi = src row, rdx = cols): the blocks as they are
+cv_q5k:
+    mov rcx,rdx
+    shr rcx,8
+    imul rcx,rcx,176
+    rep movsb
+    ret
+
+; the dense forms (ops_pack.asm pack_forms), and FMT_Q8XS for a file with
+; Q5_K matrices
+dense_forms:
+    mov edi,WT_Q5_K
+    call t_has_type
+    mov ecx,eax
+    mov eax,FMT_Q8_1 | FMT_F16P | FMT_Q8 | PF_SHARE_Q81
+    test ecx,ecx
+    jz .r
+    or eax,FMT_Q8XS
+.r: ret
+
+; the Q5_K prompt GEMM's predicate and launch: qwen35's (p_kq, q35_kq) as
+; they are for the Qwen3.5 family, whose GGUF-block table entry and FMT_Q8XS
+; buffers (kq_bufs) they then pick
+p_kq5d:
+    mov eax,[rel ops_ctx+OC_FAM]
+    mov [rel d_fam],eax
+    mov dword [rel ops_ctx+OC_FAM],FAM_QWEN35
+    call p_kq
+    mov ecx,[rel d_fam]
+    mov [rel ops_ctx+OC_FAM],ecx
+    ret
+d_kq5:
+    mov eax,[rel ops_ctx+OC_FAM]
+    mov [rel d_fam],eax
+    mov dword [rel ops_ctx+OC_FAM],FAM_QWEN35
+    call q35_kq
+    mov ecx,[rel d_fam]
+    mov [rel ops_ctx+OC_FAM],ecx
+    ret
+
+section .bss
+d_fam:          resd 1
+section .text

@@ -12,6 +12,7 @@ pack_code_start:
 %include "exact_gemm.inc"
 %include "exact_attn.inc"
 %include "exact_cv.inc"
+%include "exact_cv5.inc"
 %include "exact_rope.inc"
 %include "exact_scale.inc"
 align 256

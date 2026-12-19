@@ -59,7 +59,9 @@
 .equ K_XMV_Q6K,  40
 .equ K_XMV_Q80,  41
 .equ K_XMM_Q4K,  42
-.equ NKERNELS,   45
+.equ K_XG_Q4K,   45      // one token, the generating rows of Q4_K / Q6_K: 16 rows a group
+.equ K_XG_Q6K,   46
+.equ NKERNELS,   47
 
 // ---- model record g_m (gguf.s fills the general fields; main.s M_CTX) ------
 .equ M_DIM,      0       // <arch>.embedding_length (shown; the program reads its own)

@@ -700,7 +700,7 @@ args_xnorm:
         str     w0, [x22, #LD_GX]
         mov     w0, #XN_SIZE
         str     w0, [x22, #LD_BYTES]
-        mov     w0, #256
+        mov     w0, #1024
         str     w0, [x22, #LD_TPT]
         AW_LEAVE 1
 
@@ -738,7 +738,27 @@ args_xmv:
         add     w2, w2, #3                      // kx_mm_*: XM_TB tokens a threadgroup
         add     w1, w0, #(XM_TB - 1)
         lsr     w1, w1, #3
-2:      str     w2, [x22, #LD_KERNEL]
+        b       3f
+2:      ldr     w0, [x23, #XM_M]                // one token: a simdgroup a row, XV_NSG a group
+        add     w0, w0, #3
+        lsr     w0, w0, #2
+        str     w0, [x22, #LD_GX]
+        ldr     w3, [x23, #XM_FLAGS]            // the file's Q4_K / Q6_K rows: 16 rows a group
+        tst     w3, #6
+        b.ne    21f
+        cmp     w2, #K_XMV_Q80
+        b.eq    21f
+        sub     w2, w2, #K_XMV_Q4K
+        add     w2, w2, #K_XG_Q4K
+        ldr     w0, [x23, #XM_M]
+        add     w0, w0, #15
+        lsr     w0, w0, #4
+        str     w0, [x22, #LD_GX]
+21:     mov     w0, #128
+        b       4f
+3:      mov     w0, #64
+4:      str     w0, [x22, #LD_TPT]
+        str     w2, [x22, #LD_KERNEL]
         str     w1, [x22, #LD_GY]
         AREC    x24, OPA_IN
         ldr     x0, [x24, #AR_OFF]
@@ -753,8 +773,6 @@ args_xmv:
         str     w0, [x23, #XM_LDY]
         mov     w0, #XM_SIZE
         str     w0, [x22, #LD_BYTES]
-        mov     w0, #64
-        str     w0, [x22, #LD_TPT]
         AW_LEAVE 1
 
 // xkv(x0 = OPA) -> w0 cache positions of the f32 cache; dies on a shape the

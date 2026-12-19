@@ -266,9 +266,10 @@ static inline float xsumval(device const uchar *A, constant XmvArgs &a, int t, i
     return ((device const float *)(A + a.x + (ulong)t * a.ldx + a.K + a.K / 8))[j];
 }
 static inline float dot32(thread const float *w, thread const float *q) {
-    float s = 0.0f;                     // integers below 2^24: exact in any order
-    for (int i = 0; i < 32; i++) s += w[i] * q[i];
-    return s;
+    float p[8];                         // integers below 2^24: exact in any order,
+    for (int k = 0; k < 8; k++)         // so a tree (no 32-long chain)
+        p[k] = dot(float4(w[4*k], w[4*k+1], w[4*k+2], w[4*k+3]), float4(q[4*k], q[4*k+1], q[4*k+2], q[4*k+3]));
+    return ((p[0] + p[1]) + (p[2] + p[3])) + ((p[4] + p[5]) + (p[6] + p[7]));
 }
 
 // out = fl(fl(fl(F0 + F1) + fl(F2 + F3)) op fl(fl(G0 + G1) + fl(G2 + G3))) from
@@ -438,10 +439,10 @@ kernel void kx_mv_q80(device const uchar *W [[buffer(0)]], device uchar *A [[buf
 }
 
 // ---- RMSNorm and quantization (docs/EXACT.md "RMSNorm", "Activations") ----
-// A threadgroup per row, 8 simdgroups. Every simdgroup takes the row's sum
+// A threadgroup per row, 32 simdgroups. Every simdgroup takes the row's sum
 // of squares in the contract's order (lane l: elements l, l + 32, ...), so
 // all of them hold the same inverse with no barrier; then simdgroup g
-// quantizes the 32-blocks g, g + 8, ...
+// quantizes the 32-blocks g, g + 32, ...
 kernel void kx_norm_q(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
                       constant XnArgs &a [[buffer(2)]],
                       uint tg [[threadgroup_position_in_grid]],
@@ -453,7 +454,7 @@ kernel void kx_norm_q(device const uchar *W [[buffer(0)]], device uchar *A [[buf
     for (uint i = lane; i < a.n; i += 32) acc = fma(x[i], x[i], acc);
     const float ss = tree32(acc, lane);
     const float inv = 1.0f / sqrt(ss / float(a.n) + a.eps);
-    for (uint b = sg; b < a.n / 32; b += 8) {
+    for (uint b = sg; b < a.n / 32; b += 32) {
         const uint i = 32 * b + lane;
         const float v = (x[i] * inv) * g[i];
         quant32(v, lane, (device char *)y + 32 * b, (device float *)(y + a.n) + b, (device float *)(y + a.n + a.n / 8) + b);
@@ -656,11 +657,300 @@ kernel void kx_swiglu(device const uchar *W [[buffer(0)]], device uchar *A [[buf
     }
 }
 
+// ---- one token's matrix products: a simdgroup a row ------------------------
+// Lane l takes the row's 32-blocks l, l + 32, ...: each block's integer total
+// T_j (exact, in float) and its scale terms; residue chain r (F[r], and Q4_K's
+// G[r] in lane 4 + r) is then folded in lane r over the blocks j = r (mod 4)
+// in order, taking each block's terms from its lane by shuffles: no sum is
+// split, every chain keeps the contract's order. Needs K a multiple of 128
+// (the Q8_0 tail chain, K = 32 or 64 mod 128, runs in lane 0 after).
+#define XV_NSG 4
+
+static inline void q4k_codes_v(device const uchar *sb, int j, thread float *c) {
+    device const uint4 *q = (device const uint4 *)(sb + 16 + 32 * (j >> 1));
+    const uint4 a = q[0], b = q[1];
+    const uint sh = (j & 1) ? 4u : 0u;
+    const uint u[8] = {a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w};
+    for (int k = 0; k < 8; k++) {
+        const float4 v = float4(as_type<uchar4>((u[k] >> sh) & 0x0F0F0F0Fu));
+        c[4 * k] = v.x; c[4 * k + 1] = v.y; c[4 * k + 2] = v.z; c[4 * k + 3] = v.w;
+    }
+}
+static inline void xcodes_v(device const uchar *A, constant XmvArgs &a, int j, thread float *q) {
+    device const uint4 *p = (device const uint4 *)(A + a.x + 32 * j);
+    const uint4 a0 = p[0], a1 = p[1];
+    const uint u[8] = {a0.x, a0.y, a0.z, a0.w, a1.x, a1.y, a1.z, a1.w};
+    for (int k = 0; k < 8; k++) {
+        const float4 v = float4(as_type<char4>(u[k]));
+        q[4 * k] = v.x; q[4 * k + 1] = v.y; q[4 * k + 2] = v.z; q[4 * k + 3] = v.w;
+    }
+}
+// 32 int8 codes at a 2-byte boundary (a Q8_0 block's)
+static inline void i8codes_v(device const uchar *p, thread float *c) {
+    device const ushort *s = (device const ushort *)p;
+    for (int k = 0; k < 16; k++) {
+        const char2 v = as_type<char2>(s[k]);
+        c[2 * k] = float(v.x); c[2 * k + 1] = float(v.y);
+    }
+}
+// Q6_K block bq's codes - 32 by 16-bit loads (super-blocks are 2-byte aligned)
+static inline void q6k_codes_v(device const uchar *sb, int bq, thread float *c, thread int &sclo, thread int &schi) {
+    const int h = bq >> 2, quad = bq & 3;
+    device const ushort *ql = (device const ushort *)(sb + 64 * h + 32 * (quad & 1));
+    device const ushort *qh = (device const ushort *)(sb + 128 + 32 * h);
+    const int sh = 2 * quad, nsh = (quad < 2) ? 0 : 4;
+    for (int k = 0; k < 16; k++) {
+        const uchar2 l = as_type<uchar2>(ql[k]), hb = as_type<uchar2>(qh[k]);
+        c[2 * k]     = float(int(((l.x >> nsh) & 0xF) | (((hb.x >> sh) & 3) << 4)) - 32);
+        c[2 * k + 1] = float(int(((l.y >> nsh) & 0xF) | (((hb.y >> sh) & 3) << 4)) - 32);
+    }
+    sclo = ((device const char *)sb)[192 + 8 * h + 2 * quad];
+    schi = ((device const char *)sb)[192 + 8 * h + 2 * quad + 1];
+}
+
+// fold slot s's 8 steps of each chain: lane r < 4 F = fma(T, S, F), lane 4 + r
+// G = fma(M, X, G), from the lanes of blocks 32 s + r + 4 u, u < 8
+static inline void xfold(thread float &F, thread float &G, float T, float S, float Mj, float X,
+                         int s, int nbk, ushort lane) {
+    const ushort r = lane & 3;
+    for (int u = 0; u < 8; u++) {
+        if (32 * s + 4 * u >= nbk) break;
+        const ushort src = ushort(r + 4 * u);
+        const float t1 = simd_shuffle(T, src), s1 = simd_shuffle(S, src);
+        const float m1 = simd_shuffle(Mj, src), x1 = simd_shuffle(X, src);
+        if (lane < 4)      F = fma(t1, s1, F);
+        else if (lane < 8) G = fma(m1, x1, G);
+    }
+}
+static inline float xvout(float F, float G, ushort lane, bool sub) {
+    const float F0 = simd_shuffle(F, 0), F1 = simd_shuffle(F, 1), F2 = simd_shuffle(F, 2), F3 = simd_shuffle(F, 3);
+    const float f = (F0 + F1) + (F2 + F3);
+    if (!sub) return f + G;
+    const float G0 = simd_shuffle(G, 4), G1 = simd_shuffle(G, 5), G2 = simd_shuffle(G, 6), G3 = simd_shuffle(G, 7);
+    return f - ((G0 + G1) + (G2 + G3));
+}
+static inline void xvstore(device uchar *A, constant XmvArgs &a, int row, float out, ushort lane) {
+    if (lane == 0) {
+        device float *y = (device float *)(A + a.y) + row;
+        *y = (a.flags & 1) ? *y + out : out;
+    }
+}
+
+[[host_name("kx_mv_q4k")]] kernel void kx_v_q4k(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                     constant XmvArgs &a [[buffer(2)]],
+                     uint tg [[threadgroup_position_in_grid]],
+                     ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    const int row = int(tg) * XV_NSG + sg;
+    if (row >= int(a.M)) return;
+    device const uchar *wr = xrows(W, a, row);
+    const int nbk = a.K >> 5;
+    device const float *xs = (device const float *)(A + a.x + a.K), *xsum = xs + nbk;
+    float F = 0.0f, G = 0.0f;
+    for (int s = 0; 32 * s < nbk; s++) {
+        const int j = 32 * s + lane;
+        float T = 0.0f, S = 0.0f, Mj = 0.0f, X = 0.0f;
+        if (j < nbk) {
+            device const uchar *sb = wr + (j >> 3) * 144;
+            int sc, mn;
+            q4k_scmin(sb, j & 7, sc, mn);
+            const float d = h2f(*(device const ushort *)sb), dmin = h2f(*(device const ushort *)(sb + 2));
+            float c[32], q[32];
+            q4k_codes_v(sb, j & 7, c);
+            xcodes_v(A, a, j, q);
+            T = dot32(c, q);
+            S = (float(sc) * d) * xs[j];
+            Mj = float(mn) * dmin;
+            X = xsum[j];
+        }
+        xfold(F, G, T, S, Mj, X, s, nbk, lane);
+    }
+    xvstore(A, a, row, xvout(F, G, lane, true), lane);
+}
+
+[[host_name("kx_mv_q6k")]] kernel void kx_v_q6k(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                     constant XmvArgs &a [[buffer(2)]],
+                     uint tg [[threadgroup_position_in_grid]],
+                     ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    const int row = int(tg) * XV_NSG + sg;
+    if (row >= int(a.M)) return;
+    device const uchar *wr = xrows(W, a, row);
+    const int nbk = a.K >> 5;
+    const bool cv = (a.flags & 2) != 0;
+    device const float *xs = (device const float *)(A + a.x + a.K);
+    float F = 0.0f, G = 0.0f;
+    for (int s = 0; 32 * s < nbk; s++) {
+        const int j = 32 * s + lane;
+        float T = 0.0f, S = 0.0f;
+        if (j < nbk) {
+            device const uchar *sb = wr + (j >> 3) * 210;
+            float c[32], q[32];
+            xcodes_v(A, a, j, q);
+            if (cv) {
+                int q8[32];
+                float ws;
+                q6k_block_q8(sb, j & 7, q8, ws);
+                for (int i = 0; i < 32; i++) c[i] = float(q8[i]);
+                T = dot32(c, q);
+                S = ws * xs[j];
+            } else {
+                int slo, shi;
+                q6k_codes_v(sb, j & 7, c, slo, shi);
+                float plo = 0.0f, phi = 0.0f;           // integers: exact
+                for (int i = 0; i < 16; i++) { plo += c[i] * q[i]; phi += c[16 + i] * q[16 + i]; }
+                T = float(slo) * plo + float(shi) * phi;
+                S = h2f(*(device const ushort *)(sb + 208)) * xs[j];
+            }
+        }
+        xfold(F, G, T, S, 0.0f, 0.0f, s, nbk, lane);
+    }
+    xvstore(A, a, row, xvout(F, 0.0f, lane, false), lane);
+}
+
+[[host_name("kx_mv_q80")]] kernel void kx_v_q80(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                     constant XmvArgs &a [[buffer(2)]],
+                     uint tg [[threadgroup_position_in_grid]],
+                     ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    const int row = int(tg) * XV_NSG + sg;
+    if (row >= int(a.M)) return;
+    device const uchar *wr = xrows(W, a, row);
+    const int nbk = a.K >> 5, nch = 4 * (a.K >> 7);
+    const bool q4 = (a.flags & 4) != 0;
+    device const float *xs = (device const float *)(A + a.x + a.K);
+    float F = 0.0f, G = 0.0f;
+    for (int s = 0; 32 * s < nch; s++) {
+        const int j = 32 * s + lane;
+        float T = 0.0f, S = 0.0f;
+        if (j < nch) {
+            float c[32], q[32], ws;
+            xcodes_v(A, a, j, q);
+            if (q4) {
+                int q8[32];
+                q4k_block_q8(wr + (j >> 3) * 144, j & 7, q8, ws);
+                for (int i = 0; i < 32; i++) c[i] = float(q8[i]);
+            } else {
+                device const uchar *blk = wr + j * 34;
+                ws = h2f(*(device const ushort *)blk);
+                i8codes_v(blk + 2, c);
+            }
+            T = dot32(c, q);
+            S = ws * xs[j];
+        }
+        xfold(F, G, T, S, 0.0f, 0.0f, s, nch, lane);
+    }
+    float t = 0.0f;                                     // the tail chain, in order
+    if (lane == 0) {
+        for (int j = nch; j < nbk; j++) {
+            float c[32], q[32], ws;
+            xcodes_v(A, a, j, q);
+            if (q4) {
+                int q8[32];
+                q4k_block_q8(wr + (j >> 3) * 144, j & 7, q8, ws);
+                for (int i = 0; i < 32; i++) c[i] = float(q8[i]);
+            } else {
+                device const uchar *blk = wr + j * 34;
+                ws = h2f(*(device const ushort *)blk);
+                i8codes_v(blk + 2, c);
+            }
+            t = fma(dot32(c, q), ws * xs[j], t);
+        }
+    }
+    xvstore(A, a, row, xvout(F, t, lane, false), lane);
+}
+
+// ---- one token's Q4_K / Q6_K products, the generating rows: 16 rows a group --
+// A threadgroup of 4 simdgroups takes 16 rows, the row's 32-blocks a chunk of
+// 32 at a time. Phase A: simdgroup g takes rows 4g .. 4g + 3, lane l block l
+// of the chunk: the block's activation codes once, then each row's integer
+// total and scale terms into threadgroup memory. Phase B: thread 4 row + r
+// folds chain r of its row over the chunk's blocks r, r + 4, ... in order
+// (F, and Q4_K's G), the terms read back. The chains are the contract's;
+// the work of a block is shared by four rows, as fast mode's GEMVs do.
+#define XG_ROWS 16
+
+template <bool Q4>
+static inline void xg_mv(device const uchar *W, device uchar *A, constant XmvArgs &a,
+                         threadgroup float4 *tm, uint tg, ushort tid, ushort sg, ushort lane) {
+    const int row0 = int(tg) * XG_ROWS;
+    const int nbk = a.K >> 5;
+    device const float *xs = (device const float *)(A + a.x + a.K), *xsum = xs + nbk;
+    device const uchar *wr[4];
+    for (int k = 0; k < 4; k++) wr[k] = xrows(W, a, min(row0 + 4 * sg + k, int(a.M) - 1));
+    float F = 0.0f, G = 0.0f;                           // tid < 64: row tid / 4, chain tid % 4
+    const int frow = tid >> 2, fr = tid & 3;
+    for (int c0 = 0; c0 < nbk; c0 += 32) {
+        const int j = c0 + lane;
+        if (j < nbk) {
+            float q[32];
+            xcodes_v(A, a, j, q);
+            const float xj = xs[j], sj = Q4 ? xsum[j] : 0.0f;
+            for (int k = 0; k < 4; k++) {
+                float c[32];
+                float4 t;
+                if (Q4) {
+                    device const uchar *sb = wr[k] + (j >> 3) * 144;
+                    int sc, mn;
+                    q4k_scmin(sb, j & 7, sc, mn);
+                    const float d = float(*(device const half *)sb), dmin = float(*(device const half *)(sb + 2));
+                    q4k_codes_v(sb, j & 7, c);
+                    t = float4(dot32(c, q), (float(sc) * d) * xj, float(mn) * dmin, sj);
+                } else {
+                    device const uchar *sb = wr[k] + (j >> 3) * 210;
+                    int slo, shi;
+                    q6k_codes_v(sb, j & 7, c, slo, shi);
+                    float plo = 0.0f, phi = 0.0f;       // integers: exact
+                    for (int i = 0; i < 16; i++) { plo += c[i] * q[i]; phi += c[16 + i] * q[16 + i]; }
+                    t = float4(float(slo) * plo + float(shi) * phi, float(*(device const half *)(sb + 208)) * xj, 0.0f, 0.0f);
+                }
+                tm[(4 * sg + k) * 32 + lane] = t;
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (tid < 64) {
+            for (int u = 0; u < 8 && c0 + fr + 4 * u < nbk; u++) {
+                const float4 t = tm[frow * 32 + fr + 4 * u];
+                F = fma(t.x, t.y, F);
+                if (Q4) G = fma(t.z, t.w, G);
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (tid < 64) {
+        const ushort b = lane & ~3;
+        const float F0 = simd_shuffle(F, b), F1 = simd_shuffle(F, ushort(b + 1));
+        const float F2 = simd_shuffle(F, ushort(b + 2)), F3 = simd_shuffle(F, ushort(b + 3));
+        float out = (F0 + F1) + (F2 + F3);
+        if (Q4) {
+            const float G0 = simd_shuffle(G, b), G1 = simd_shuffle(G, ushort(b + 1));
+            const float G2 = simd_shuffle(G, ushort(b + 2)), G3 = simd_shuffle(G, ushort(b + 3));
+            out = out - ((G0 + G1) + (G2 + G3));
+        } else {
+            out = out + 0.0f;
+        }
+        const int row = row0 + frow;
+        if (fr == 0 && row < int(a.M)) {
+            device float *y = (device float *)(A + a.y) + row;
+            *y = (a.flags & 1) ? *y + out : out;
+        }
+    }
+}
+
+kernel void kx_g_q4k(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                     constant XmvArgs &a [[buffer(2)]],
+                     uint tg [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
+                     ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    threadgroup float4 tm[XG_ROWS * 32];
+    xg_mv<true>(W, A, a, tm, tg, tid, sg, lane);
+}
+kernel void kx_g_q6k(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                     constant XmvArgs &a [[buffer(2)]],
+                     uint tg [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
+                     ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    threadgroup float4 tm[XG_ROWS * 32];
+    xg_mv<false>(W, A, a, tm, tg, tid, sg, lane);
+}
+
 #define XMV_INST(name, fn, TB) \
     template [[host_name(name)]] kernel void fn<TB>(device const uchar *, device uchar *, constant XmvArgs &, uint2, ushort, ushort);
-XMV_INST("kx_mv_q4k",   kx_mv_q4k, 1)
-XMV_INST("kx_mv_q6k",   kx_mv_q6k, 1)
-XMV_INST("kx_mv_q80",   kx_mv_q80, 1)
 XMV_INST("kx_mm_q4k",   kx_mv_q4k, 8)
 XMV_INST("kx_mm_q6k",   kx_mv_q6k, 8)
 XMV_INST("kx_mm_q80",   kx_mv_q80, 8)

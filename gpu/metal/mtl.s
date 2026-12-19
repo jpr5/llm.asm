@@ -670,6 +670,8 @@ kernel_names:
         .asciz  "kx_mm_q4k"
         .asciz  "kx_mm_q6k"
         .asciz  "kx_mm_q80"
+        .asciz  "kx_g_q4k"
+        .asciz  "kx_g_q6k"
 
         .section __TEXT,__cstring
 s_nodev:   .asciz "no Metal device"

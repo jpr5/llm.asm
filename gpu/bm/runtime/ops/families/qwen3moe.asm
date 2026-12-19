@@ -7,14 +7,18 @@
 ; program bytes (docs/GPU-OPS.md). The FFN is the MoE ops of qwen35moe.asm:
 ; moe_route, then moe_glu adding the experts' sum to x (add=1: the sum in
 ; ascending expert id first, then x + it, as the CPU engines add it).
-; The numerics family is Qwen3.5's (2: its GGUF-block rows); the sm86 pack has
-; no rows for the MoE ops yet, so programs.asm does not list it for NVIDIA.
+; The numerics family is Qwen3.5's (2: its GGUF-block rows); the attention
+; is the dense program's (qwen3.asm: q | k | v in one row, static RoPE
+; tables), which the sm86 pack runs on the multi-arch engine's kernels.
+; The tokenizer is upstream qwen35's (GGUF gpt2 BPE): the dense one reads
+; only the dense architectures' files and would leave a qwen3moe file
+; without text (the vocabulary alone).
 ; ============================================================================
 %include "opg.inc"
 
 family qwen3moe 2
 arch qwen3moe
-tokenizer dense
+tokenizer qwen35
 weights gguf
 flags 3
 shortname "Qwen3 MoE"
@@ -31,10 +35,15 @@ u32 nused   = meta(@expert_used_count)
 u32 eff     = meta(@expert_feed_forward_length)
 u32 qd      = nh * hd
 u32 kvd     = nkv * hd
+u32 qkvd    = qd + 2 * kvd
+f32 scale   = 1.0 / sqrt(hd)
 scratch max(max(dim, qd), eff)
 
+; the KV cache: FP16, or f32 in exact mode (docs/EXACT.md "Attention")
+u32 kvb     = 2 + 2 * EXACT
+
 ; FP16 KV, as many positions as fit beside the weights and 512 MiB
-context cap=min(meta_or(@context_length,4096),65536) per_pos=nlayer*kvd*4 reserve=WTS+536870912
+context cap=min(meta_or(@context_length,4096),65536) per_pos=nlayer*kvd*2*kvb reserve=WTS+536870912
 
 tensor  emb       "token_embd.weight"  types q4_k q5_k q6_k q8_0
 tensor  out_norm  "output_norm.weight"  types f32
@@ -56,33 +65,29 @@ u32 vocab   = rows(emb)
 
 act x      dim rows
 act xn     dim rows
-act qkv    qd rows                ; q (before its norm and RoPE)
-act q      qd rows
-act k      kvd rows
-act v      kvd rows
+act qkv    qkvd rows              ; q | k | v (q and k normed and turned in place)
 act og     qd rows                ; attention output; the head's norm
 act rt     2 * nused rows         ; routes: expert ids | weights
 act eh     nused * eff rows       ; the experts' silu(gate) * up
+act ed     nused * dim rows       ; a chunk's experts' outputs, by slot
 act gu     2 * eff rows           ; scratch (argmax)
 act logits vocab
 
-state kc   kvd * MAXSEQ * 2
-state vc   kvd * MAXSEQ * 2
-rope  ra   angles theta=theta dims=hd
+state kc   nkv * MAXSEQ * hd * kvb
+state vc   nkv * MAXSEQ * hd * kvb
+rope  ra   static theta=theta dims=hd
 
 graph forward
   embed w=emb out=x k=dim
   for L in nlayer
     norm in=x out=xn weight=attn_norm[L] eps=eps k=dim
-    matmul w=wq[L] in=xn out=qkv
-    matmul w=wk[L] in=xn out=k
-    matmul w=wv[L] in=xn out=v
-    rope_kv in=qkv in2=k a3=v out=q qnorm=q_norm[L] knorm=k_norm[L] kcache=kc vcache=vc cos=ra sin=ra nh=nh nkv=nkv hdim=hd rot=hd eps=eps flags=3
-    attention in=q in2=q a3=v out=og kcache=kc vcache=vc nh=nh nkv=nkv hdim=hd flags=2
+    matmul w=wq[L] w1=wk[L] w2=wv[L] in=xn out=qkv k=dim ldy=qkvd
+    rope_kv in=qkv out=qkv qnorm=q_norm[L] knorm=k_norm[L] kcache=kc vcache=vc cos=ra sin=ra nh=nh nkv=nkv hdim=hd rot=hd kvstride=MAXSEQ*hd*kvb scale=scale eps=eps flags=3
+    attention in=qkv out=og qnorm=q_norm[L] knorm=k_norm[L] kcache=kc vcache=vc cos=ra sin=ra nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb scale=scale eps=eps flags=3 k=qd
     matmul w=wo[L] in=og out=x add=1
     norm in=x out=xn weight=ffn_norm[L] eps=eps k=dim
     moe_route in=xn out=rt w=wrouter[L] m=nexp k=dim used=nused flags=1
-    moe_glu in=xn in2=rt out=x a3=eh w=wge[L] w1=wue[L] w2=wde[L] m=eff k=dim used=nused add=1
+    moe_glu in=xn in2=rt out=x a3=eh a4=ed w=wge[L] w1=wue[L] w2=wde[L] m=eff k=dim used=nused nexp=nexp add=1
   end
 end
 

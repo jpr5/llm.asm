@@ -34,7 +34,13 @@ sys.path.insert(0, HERE)
 import xemu  # noqa: E402
 
 IMAGES = {"sass_kernels_start": "sass_kernels_end", "pack_code_start": "pack_code_end",
-          "q35_sass_begin": "q35_sass_end"}
+          "q35_sass_begin": "q35_sass_end", "ma_sass_kernels_start": "ma_sass_kernels_end",
+          "ma_k_gemv_f32_4w": "ma_sass_moe_end"}
+
+
+def is_argmax(name):
+    """the first launch of an argmax (the dense image's, upstream qwen35's)"""
+    return name.startswith("k_argmax_p1") or name.startswith("q35_k_argmax_fast_p1")
 
 
 class DevMemory(xemu.Memory):
@@ -99,6 +105,13 @@ def main():
                 size = symd[en] - symd[st]
                 if al[1] >= size and al[1] - size < 0x100000 and (best is None or size > best[1]):
                     best = (st, size)
+        # an allocation is its image's size rounded up: the image that fills it
+        # best when two would fit
+        for st, en in IMAGES.items():
+            if st in symd and best is not None:
+                size = symd[en] - symd[st]
+                if al[1] >= size and al[1] - size < al[1] - best[1]:
+                    best = (st, size)
         return best
 
     def name_at(pa):
@@ -139,7 +152,7 @@ def main():
                 d = struct.unpack_from("<64I", b, q + 16)
                 q += 16 + 1024
                 nm = name_at(d[48] | ((d[49] & 0x1ffff) << 32))[1]
-                if nm.startswith("k_argmax_p1"):
+                if is_argmax(nm):
                     n += 1
                     if n == stop_n:
                         head = last
@@ -173,7 +186,7 @@ def main():
             li += 1
             pa = q[48] | ((q[49] & 0x1ffff) << 32)
             k, off, name = kernels_at(pa)
-            if name.startswith("k_argmax_p1"):
+            if is_argmax(name):
                 nargmax += 1
                 if nargmax == stop_n:
                     lva, m = struct.unpack_from("<Q", cb, 0x160)[0], struct.unpack_from("<I", cb, 0x170)[0]

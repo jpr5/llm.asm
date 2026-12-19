@@ -30,8 +30,12 @@ from sassdec import MacroTable, ctrl_fields
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 DENSE = os.path.join(ROOT, "00-engine", "kernels", "sm86", "dense")
+Q35 = os.path.join(ROOT, "00-engine", "kernels", "sm86", "qwen35-moe")
+# with upstream qwen35-moe's forms (its and the multi-arch engine's kernels:
+# sass_qwen35_ext.inc; the GGUF-block IMMA GEMMs' HMMA.1684.TF32 and IMMA.16816)
 MACRO_FILES = [os.path.join(DENSE, "sass_sm86.inc"), os.path.join(DENSE, "q4k", "sass_q4k_ext.inc"),
-               os.path.join(ROOT, "gpu", "bm", "kernels", "sm86", "exact_ext.inc")]
+               os.path.join(ROOT, "gpu", "bm", "kernels", "sm86", "exact_ext.inc"),
+               os.path.join(Q35, "sass_qwen35_ext.inc"), os.path.join(DENSE, "q4k", "kernels_kq_imma_sm86.inc")]
 INC_DIRS = [DENSE + "/", os.path.join(DENSE, "q4k") + "/", os.path.join(ROOT, "gpu", "bm", "kernels", "sm86") + "/",
             os.path.join(ROOT, "gpu", "bm", "runtime", "ops") + "/"]
 # XEMU_ARCH=sm70: Volta (GV100) code, decoded through the Volta macros
@@ -403,7 +407,8 @@ class Cta:
         if n in ("S_IADD3_I", "S_IMAD_I", "S_FFMA_I", "S_LOP3_3I", "S_PRMT_I", "S_SHF_R_U32_2R"):
             return [(a[1], 1)], [(a[2], 1), (a[4], 1)], None, None
         if n in ("S_ISUB_R", "S_LOP3_R", "S_FADD_R", "S_FSUB_R", "S_FMUL_R", "S_FMAX_R", "S_FMIN_R",
-                 "S_FMAX_ABS_R", "S_F32_TO_F16_PACK", "S_HADD2_R", "S_HMUL2_R"):
+                 "S_FMAX_ABS_R", "S_F32_TO_F16_PACK", "S_HADD2_R", "S_HMUL2_R", "S_IMIN_U32_R",
+                 "S_SHF_R_U32_R"):
             return [(a[1], 1)], [(a[2], 1), (a[3], 1)], None, None
         if n in ("S_SHF_R_U32_I", "S_LOP3_I", "S_FADD_I", "S_FMUL_I", "S_IMIN_S32_I", "S_IMAX_S32_I",
                  "S_I2F_S32", "S_F2I_S32_RN", "S_F16_TO_F32_H0", "S_F16_TO_F32_H1"):
@@ -649,6 +654,15 @@ class Cta:
         if (sh > 31).any():
             raise RuntimeError("SHF.L.U32 by %d" % int(sh.max()))
         self.setr(w, a[1], self.R(w, a[2]) << sh, g)
+
+    def xS_SHF_R_U32_R(self, w, a, g):  # SHF.R.U32.HI Rd, RZ, Rshift, Ra: Ra >> Rshift
+        sh = self.R(w, a[3])
+        if (sh[g] > 31).any():
+            raise RuntimeError("SHF.R.U32.HI by %d" % int(sh[g].max()))
+        self.setr(w, a[1], self.R(w, a[2]) >> (sh & U32(31)), g)
+
+    def xS_IMIN_U32_R(self, w, a, g):
+        self.setr(w, a[1], np.minimum(self.R(w, a[2]), self.R(w, a[3])), g)
 
     def xS_SHF_R_U32_2R(self, w, a, g):
         x = self.R(w, a[2]).astype(np.uint64) | (self.R(w, a[4]).astype(np.uint64) << np.uint64(32))

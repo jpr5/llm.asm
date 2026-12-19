@@ -9,8 +9,9 @@
 #                            Linux GPU box (tests and benchmarks)
 # Upstream's objects (kernels/sm86/dense: kernels_sm86, gguf_loader,
 # tokenizer_gguf, nvrm; kernels/sm86/qwen35-moe: kernels, its symbols
-# prefixed q35_; shared/: tokenizer, pretok, math, syscalls) are built in a
-# staging tree beside gpu/upstream/shared, as bm.sh does, unmodified.
+# prefixed q35_; kernels/sm86/multi-arch: kernels_sm86, kernels_moe, prefixed
+# ma_; shared/: tokenizer, pretok, math, syscalls) are built in a staging
+# tree beside gpu/upstream/shared, as bm.sh does, unmodified.
 # Needs nasm, GNU ld / objcopy, python3, make.
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
@@ -28,9 +29,14 @@ sh_=$src/shared
 make -s -C "$dense" build/kernels_sm86.o build/gguf_loader.o build/tokenizer_gguf.o \
 	build/nvrm.o build/syscalls.o build/pretok.o build/math.o build/tokenizer.o
 make -s -C "$q35" build/kernels.o
+ma=$src/00-engine/kernels/sm86/multi-arch
+make -s -C "$ma" build/kernels_sm86.o build/kernels_moe.o
 d=$dense/build
-# The Qwen3.5 engine's kernels share names with the dense image's: q35_*
+# The Qwen3.5 engine's kernels share names with the dense image's: q35_*;
+# the multi-architecture engine's (Qwen3-30B-A3B's attention and experts): ma_*
 objcopy --prefix-symbols=q35_ "$q35/build/kernels.o" "$out/q35_kernels.o"
+objcopy --prefix-symbols=ma_ "$ma/build/kernels_sm86.o" "$out/ma_kernels.o"
+objcopy --prefix-symbols=ma_ "$ma/build/kernels_moe.o" "$out/ma_moe.o"
 nasm -Werror -f elf64 -I"$sh_/" -DBARE_METAL -o "$out/tokenizer_bm.o" "$sh_/tokenizer.asm"
 
 # 2. TIE's objects (programs.o: the graph programs)
@@ -45,7 +51,7 @@ nasm -Werror -f elf64 -I"$ops/" -I"$ops/families/" -o "$out/programs.o" "$ops/fa
 nasm -Werror -f elf64 $inc -o "$out/blob_shim.o" "$top/gpu/bm/blob_shim.asm"
 nasm -Werror -f elf64 $inc -o "$out/linux_main.o" "$top/gpu/bm/linux/main.asm"
 model="$out/prog.o $out/graph.o $out/qmd3.o $out/ops_pack.o $out/tok.o $out/programs.o \
-	$d/kernels_sm86.o $out/q35_kernels.o $d/gguf_loader.o $d/tokenizer_gguf.o $d/pretok.o $d/math.o"
+	$d/kernels_sm86.o $out/q35_kernels.o $out/ma_kernels.o $out/ma_moe.o $d/gguf_loader.o $d/tokenizer_gguf.o $d/pretok.o $d/math.o"
 
 # 3. the Linux program
 ld -static -nostdlib -z noexecstack -o "$out/tieops" "$out/linux_main.o" $model \

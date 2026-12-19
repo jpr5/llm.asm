@@ -14,6 +14,8 @@ prog_table:
     dq prog_qwen3e
     dq prog_qwen3
     dq prog_qwen35
+    dq prog_qwen35moe
+    dq prog_qwen3moe
     dq prog_qwen2
     dq prog_llama
     dq prog_granite
@@ -30,6 +32,12 @@ prog_qwen3:
 align 8
 prog_qwen35:
 %include "qwen35.asm"
+align 8
+prog_qwen35moe:
+%include "qwen35moe.asm"
+align 8
+prog_qwen3moe:
+%include "qwen3moe.asm"
 align 8
 prog_qwen2:
 %include "qwen2.asm"

@@ -57,6 +57,7 @@ global pack_images, pack_images_end, pack_name, pack_bpad
 global pack_hold_ops, pack_regime, pack_state, pack_out_tok, pack_forms, pack_derive
 global pack_tail_batch
 extern q35_sass_begin, q35_sass_end
+extern ma_sass_kernels_start, ma_sass_kernels_end, ma_k_gemv_f32_4w, ma_sass_moe_end
 
 %define QMD_DW11_SYSMEMBAR 0x44010000
 
@@ -151,6 +152,8 @@ pack_images:
     dq sass_kernels_start, sass_kernels_end
     dq pack_code_start, pack_code_end   ; exact mode's kernels (exact_code.inc)
     dq q35_sass_begin, q35_sass_end     ; the qwen35 kernels (q35_*)
+    dq ma_sass_kernels_start, ma_sass_kernels_end   ; the multi-arch kernels (ma_*)
+    dq ma_k_gemv_f32_4w, ma_sass_moe_end            ; and its experts' (its kernels_moe)
 pack_images_end:
 
 pack_name:      db "sm86", 0
@@ -1291,6 +1294,7 @@ pack_derive:
     ret
 
 %include "qwen35_args.inc"
+%include "moe_args.inc"
 %include "exact_args.inc"
 %include "dense_args.inc"
 %include "exact_code.inc"

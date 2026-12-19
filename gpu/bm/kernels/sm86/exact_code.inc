@@ -1,6 +1,6 @@
 ; ============================================================================
 ; kernels/sm86/exact_code.inc - the pack's own code image (pack_images):
-; exact mode's kernels (docs/GPU-OPS.md "Exact mode")
+; exact mode's kernels and the MoE ops' own (moe_kernels.inc) (docs/GPU-OPS.md "Exact mode")
 ; ============================================================================
 %include "sass_sm86.inc"
 %include "q4k/sass_q4k_ext.inc"
@@ -15,5 +15,6 @@ pack_code_start:
 %include "exact_cv5.inc"
 %include "exact_rope.inc"
 %include "exact_scale.inc"
+%include "moe_kernels.inc"
 align 256
 pack_code_end:

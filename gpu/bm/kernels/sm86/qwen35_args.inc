@@ -30,6 +30,9 @@ extern enc_slot
     mov dword [rcx+14*4],%3
 %endmacro
 
+; the dense kernels' state block inside the family's (q35_state)
+%define Q35_DENSE_STATE 64
+
 ; q_retarget(rcx = QMD, rsi = kernel, edx = regs, ecx' = shared in r11d,
 ; r8d = block, r9d = carveout, r10d = prefetch): the row's first launch with
 ; another kernel
@@ -296,20 +299,36 @@ p_delta_pf:                             ; k_delta128_prefill: B >= 16, vd % 32, 
     mov eax,1
 .r: ret
 
+; the gated attention's rows (Qwen3.5: q and its gate interleaved, the output
+; times sigmoid(gate)); Qwen3's take other rows (moe_args.inc)
+p_qgate:
+    xor eax,eax
+    test dword [rdi+ATA_FLAGS],ATF_QGATE
+    setnz al
+    ret
+p_gated:
+    xor eax,eax
+    test dword [rdi+ATA_FLAGS],ATF_GATE
+    setnz al
+    ret
 p_hd256:
     xor eax,eax
     cmp dword [rdi+ATA_HDIM],256
-    sete al
-    ret
+    jne .r
+    jmp p_gated
+.r: ret
 p_hd128:
     xor eax,eax
     cmp dword [rdi+ATA_HDIM],128
-    sete al
-    ret
+    jne .r
+    jmp p_gated
+.r: ret
 
 ; k_flash256_half: B >= 16, head 256, FP16 KV, position and B multiples of 16
 p_flash:
     xor eax,eax
+    test dword [rdi+ATA_FLAGS],ATF_GATE
+    jz .r
     cmp dword [rdi+ATA_HDIM],256
     jne .r
     cmp dword [rdi+OPA_ROWS],16
@@ -322,6 +341,8 @@ p_flash:
 .r: ret
 p_attn_pf:
     xor eax,eax
+    test dword [rdi+ATA_FLAGS],ATF_GATE
+    jz .r
     cmp dword [rdi+ATA_HDIM],256
     jne .r
     cmp dword [rdi+OPA_ROWS],16
@@ -330,6 +351,8 @@ p_attn_pf:
 ; the striped decode attention: at most 4 rows, from position 512 on
 p_stripes:
     xor eax,eax
+    test dword [rdi+ATA_FLAGS],ATF_GATE
+    jz .r
     cmp dword [rdi+ATA_HDIM],256
     jne .r
     cmp dword [rdi+OPA_ROWS],4
@@ -345,7 +368,8 @@ p_stripes:
 %define IMMA_SC OC_Q8X_SC
 %define KQ_SS   OC_Q8X_SS
 
-; k_q8_planar (prepare_imma_weights): W = the copy, W1 = the file's rows
+; k_q8_planar (prepare_imma_weights): W = the copy, W1 = the file's rows; in
+; place (W = W1): into the scratch (W2), then k_copy16 over the file's rows
 q_planar:
     A64 0x00, [rsi+OPA_W]
     A64 0x08, [rsi+OPA_W1]
@@ -355,7 +379,35 @@ q_planar:
     shr eax,8
     mov edx,[rsi+OPA_M]
     QGRID eax, edx, 1
-    ret
+    mov rax,[rsi+OPA_W]
+    cmp rax,[rsi+OPA_W1]
+    jne .r
+    push rbx
+    mov rbx,rsi
+    A64 0x00, [rbx+OPA_W2]
+    lea rsi,[rel k_copy16]
+    mov edx,24
+    mov ecx,0x400
+    mov r8d,256
+    mov r9d,9
+    mov r10d,4096
+    call q_new
+    test rax,rax
+    jz .p
+    lea rdi,[rax+256]
+    A64 0x00, [rbx+OPA_W2]
+    A64 0x08, [rbx+OPA_W]
+    mov ecx,[rbx+OPA_M]
+    imul ecx,[rbx+OPA_WSTRIDE]
+    shr ecx,4
+    mov [rdi+QA(0x10)],ecx
+    add ecx,255
+    shr ecx,8
+    mov [rax+12*4],ecx
+    mov dword [rax+13*4],1
+    mov dword [rax+14*4],1
+.p: pop rbx
+.r: ret
 
 ; emit_decode_quant
 q_quant1:
@@ -1295,12 +1347,17 @@ q35_regime:
     setae al
     ret
 
-; pack_state: +0 token, +4 position, +8 B, +12 out token
+; pack_state: +0 token, +4 position, +8 B, +12 out token; and at +64 the
+; dense kernels' block (ops_pack.asm pack_state: token, position, B at +16,
+; start at +20, the padded B at +24), which the multi-arch kernels the
+; family's Qwen3 attention runs read (Q35_DENSE_STATE)
 q35_state:
     mov [rdi],esi
     mov [rdi+4],edx
     mov [rdi+8],ecx
-    ret
+    add rdi,Q35_DENSE_STATE
+    xor r8d,r8d
+    jmp pack_state
 
 ; pack_out_tok
 q35_out_tok:
@@ -1318,7 +1375,8 @@ q35_forms:
     ret
 
 ; pack_derive: every 2-D Q8_0 layer matrix with K <= 4096, K % 256 == 0 as
-; planar rows (upstream qwen35's prepare_imma_weights: k_q8_planar)
+; planar rows (upstream qwen35's prepare_imma_weights: k_q8_planar), in place
+; of the file's (the same bytes a row: ecx 1), where upstream keeps both
 q35_derive:
     xor eax,eax
     cmp dword [rdi+TR_TYPE],WT_Q8_0
@@ -1336,5 +1394,6 @@ q35_derive:
     mov eax,[rdi+TR_SRCSTR]
     mov rdx,[rdi+TR_NE1]
     imul rdx,rax
+    mov ecx,1
     mov eax,LAY_Q8PLANAR
 .r: ret

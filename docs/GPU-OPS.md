@@ -126,27 +126,61 @@ gate and up with SwiGLU in shared memory, down with the route's weight), as
 long as each output row's chain keeps that order in exact mode; in fast mode
 the order of the chain is the pack's (upstream adds in rank order).
 
-On NVIDIA (sm86) the three ops have no rows yet (`graph.asm` has their
-out-slot entries; no pack row matches them), and `programs.asm` lists neither `qwen35moe` nor
-`qwen3moe`, so the GPU engine runs upstream's Qwen3.5 engine for qwen35moe
-files and serves no qwen3moe file. The rows planned, each from upstream's
-own launches (`00-engine/kernels/sm86/qwen35-moe/host_graph.asm`, the MoE
-section; `multi-arch/moe_graph.inc` for Qwen3-30B-A3B's Q4_K / Q6_K down):
+On NVIDIA (sm86) the three ops run in fast mode on upstream's own kernels
+(`00-engine/kernels/sm86/qwen35-moe/host_graph.asm`, the MoE section, as
+`q35_*`; the multi-arch engine's `kernels_sm86.o` / `kernels_moe.o` as `ma_*`,
+`multi-arch/moe_graph.inc` for Qwen3-30B-A3B's Q6_K down and its attention),
+with three small kernels of the pack's own (`kernels/sm86/moe_kernels.inc`).
+The rows are in `qwen35_rows.inc`, their writers in `moe_args.inc`:
 
-| op | B | fast mode: upstream's kernels (`q35_*`, already in the pack's image) |
+| op | B | fast mode |
 |---|---|---|
-| `moe_route` | 1 | `k_router_gemv2048` (dim 2048) or `k_gemv_f32_4w`, then `k_router_rank256` / `k_moe_router_topk_256` into the routes |
-| `moe_route` | > 1 | `k_gemv_f32_4w`, `k_moe_router_topk_256`; the bucketing `k_moe_bucket_p1_cnt`, `_p2_scan`, `_p3_scatter` into descriptors (a pack form of the routes) |
-| `moe_glu` | 1 | `k_moe_gate_up_swiglu_q4k` / `k_moe_expert_gate_up_swiglu` (by type), `k_moe_down_q4k_accum` / `_q5k_accum` / `k_moe_expert_down_accum` |
-| `moe_glu` | > 1 | `k_moe_grouped_q4k_hmma` (gate | up, SwiGLU), `k_moe_grouped_q5k_hmma` / `_q4k_down_hmma` (down, the route's weight), `k_moe_scatter_add` in rank order |
-| `gate_add` | any | the shared gate's dot is the router's extra row (`experts + 1`); the add folded into the scatter |
+| `moe_route` | 1, K 2048 | `k_router_gemv2048`, `k_moe_router_topk_256` straight into the routes |
+| `moe_route` | 16 or more | `k_gemm_f32_hmma_sm86` (the logits), `k_moe_router_topk_256` |
+| `moe_route` | other | `k_gemv_f32_4w`, `k_moe_router_topk_256` |
+| `moe_glu` | 1 | `k_moe_gate_up_dp4a` on the Q8_1 row, `k_moe_down_q5k_accum` / `_q4k_accum` (Q6_K down: `ma_k_moe_down_q6k`, `ma_k_moe_scatter_add`) |
+| `moe_glu` | 16 or more | the bucketing `k_moe_bucket_p1_cnt`, `_p2_scan`, `_p3_scatter`; `k_moe_grouped_q4k_hmma` (gate \| up, SwiGLU); `k_moe_grouped_q5k_hmma` / `_q4k_down_hmma` with the route's weight; `k_moe_scatter_add` (writes, or adds when `add=1`). Q6_K down (Qwen3-30B-A3B's layers): `ma_k_bucket_slots`, `ma_k_grouped_q4k` (gate, then up with silu(gate) in place), `ma_k_grouped_q6k` (down, weighted, into A4 by slot), `ma_k_moe_scatter_add` |
+| `moe_glu` | other | `k_moe_gate_up_swiglu_q4k`, the down accumulators per row (Q6_K: `ma_k_moe_down_q6k`, `ma_k_moe_scatter_add`) |
+| `gate_add` | any | `k_gate_add` (the pack's: one block per row, the gate's dot, `sigmoid`, `OUT += gs * A0 + A3`) |
+
+The routes' layout is the ops' (per row the `used` ids, then their
+weights). Upstream's kernels read and write them split (ids [B, used],
+weights [B, used]); for one row the two forms are the same bytes. For a
+chunk the pack keeps the split form as a pack form of the routes in its own
+scratch (`moe_alloc`: one allocation for the router's logits, the split
+routes, the bucketing's counts, offsets and descriptors), owned by the
+routes' activation: `moe_route` writes it and converts to the ops' rows
+(`k_moe_rt_rows`); a `moe_glu` whose routes the pack does not own converts
+the other way first (`k_moe_rt_split`). No op's semantics changed.
+
+The shared expert (`ffn_glu` on Q8_0: `k_shared_gu_q8_dp4a` for one row;
+the IMMA GEMMs for a chunk, gate and up adjacent as one GEMM, then
+`k_swiglu_quant_q8_xs`) and the Q8_0 matmuls (`k_gemv_q8_dp4a` on the Q8_1
+row, two of one input as one multi-projection launch; the IMMA GEMMs
+64x128 / 64x64 / 16x16sk4 on the `FMT_Q8XS` rows, by upstream's tile
+rule) are rows of the same file. qwen3moe's attention is the dense
+program's form (q | k | v in one row, static RoPE tables) on the
+multi-arch kernels: `k_fused_qk_rope_gqa_f16` (decode: norm, RoPE, the
+cache and attention in one launch), `k_qk_norm_rope_kv_batch_f16`, then
+`k_causal_gqa_batch_f16_outf32` / `_hmma_batch_f16_outf32` (more than 32
+rows). `programs.asm` lists `qwen35moe` and `qwen3moe` for NVIDIA.
+
+Upstream's `prepare_imma_weights` planar Q8_0 copies (`LAY_Q8PLANAR`) are
+made in place: the pack's `pack_derive` says so (`ecx` 1), the runtime
+relayouts each matrix into a scratch (the largest activation buffer if it
+is big enough, else one allocation the size of the largest matrix) and
+copies it back over the GGUF bytes (`k_copy16`), so a file of Q8_0 layers
+needs no second copy (Qwen3.5-35B-A3B: 21278 MiB allocated in all,
+against 22706 with copies).
 
 Exact rows need kernels of their own (integer IMMA / DP4A dots, the f32
 steps above in order); none is written. Metal serves the three ops in fast
 mode (docs/METAL.md) and builds `qwen35moe.opb` and `qwen4.opb`;
-`qwen3moe.asm` assembles and reads back whole (`test_programs.sh`) but is
-not yet in Metal's build (`scripts/metal/build.sh`, `prog.s`'s choice by
-architecture) and has not run on any backend.
+`qwen3moe.asm` is not yet in Metal's build (`scripts/metal/build.sh`,
+`prog.s`'s choice by architecture). Its program now reads q, k and v as one
+stacked matmul into a `qkv` row (as `qwen3.asm`), keeps the KV cache in
+`2 + 2 * EXACT` bytes, and gives `moe_glu` A4 (the experts' outputs, by
+slot) and `nexp`; without A5 Metal's `moe_glu` keeps its per-row form.
 
 ## Weights and activations
 

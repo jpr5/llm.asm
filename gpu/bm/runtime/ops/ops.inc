@@ -110,8 +110,8 @@
                                 ;  from A0 (keys) and A3 per stream (PMA_*); W0 W1
                                 ;  W2 the key, query and conv norms; A4 A5 scratch
 %define OP_SCALE        17      ; A2[B, K] = A0[B, K] * SCA_C (each value fl(x c))
-%define OP_COUNT        18      ; (graph.asm out_slots; MOE_ROUTE .. GATE_ADD and the
-                                ; Qwen4 ops: Metal only so far, no rows here)
+%define OP_COUNT        18      ; (graph.asm out_slots; the Qwen4 ops: Metal
+                                ; only so far, no rows here)
 %define OP_QSA_INDEX    26      ; Qwen4's QSA indexer: A0 (queries, nh x hd) normed by W0
                                 ;  and rotated, A1 (raw keys) kept, the blocks of kpool
                                 ;  keys pooled (mean, W1 norm, rotated), each row's top

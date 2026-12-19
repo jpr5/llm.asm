@@ -1225,7 +1225,9 @@ out_slots:
     db 1 << 2           ; DELTA
     db 1 << 2           ; GATED_NORM
     db (1 << 2) | (1 << 3)  ; FFN_GLU: out, scratch
-    db 0, 0, 0          ; MOE_ROUTE, MOE_GLU, GATE_ADD (Metal only: no rows here)
+    db 1 << 2           ; MOE_ROUTE
+    db (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5)    ; MOE_GLU: out, scratch A3 .. A5
+    db 1 << 2           ; GATE_ADD
     db 1 << 2           ; SCALE
 
 section .data

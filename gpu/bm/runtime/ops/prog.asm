@@ -1801,6 +1801,10 @@ size_context:
     mov rbx,rax                         ; cap
     mov edi,[r12+PH_RESERVE]
     call eval
+    push rax                            ; and the copies the pack derives
+    call der_bytes
+    pop rdx
+    add rax,rdx
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
     jz .rs
     push rax                            ; exact mode: and its Q8_0 prompt rows
@@ -1829,6 +1833,34 @@ size_context:
 .pick:
     mov [rel g_max_seq],rbx
     pop r12
+    pop rbx
+    ret
+
+; der_bytes() -> rax: the bytes derive_weights allocates for the layouts
+; the pack derives (pack_derive: Qwen3.5's planar Q8_0 copies)
+der_bytes:
+    push rbx
+    push r13
+    sub rsp,8
+    xor r13d,r13d
+    xor ebx,ebx
+.l: cmp rbx,[rel g_nt]
+    jae .d
+    imul rdi,rbx,TR_SIZE
+    lea rax,[rel t_rec]
+    add rdi,rax
+    mov esi,[rel ops_ctx+OC_FAM]
+    call pack_derive
+    test eax,eax
+    jz .n
+    test ecx,1                          ; in place: none
+    jnz .n
+    add r13,rdx
+.n: inc rbx
+    jmp .l
+.d: mov rax,r13
+    add rsp,8
+    pop r13
     pop rbx
     ret
 
@@ -2108,7 +2140,10 @@ stream:
 
 ; derive_weights() -> rax 0 | -1: copies of tensors in a layout the pack
 ; makes on the GPU (pack_derive: layout, bytes, and an OP_QUANT-free relayout
-; row run once), in file order, in one allocation
+; row run once), in file order, in one allocation; a layout the pack makes in
+; place (pack_derive's ecx bit 0) replaces the file's rows where they are,
+; through a scratch of the largest such tensor (the largest activation
+; buffer, no graph having run yet, when it is large enough)
 derive_weights:
     push rbx
     push r12
@@ -2116,6 +2151,7 @@ derive_weights:
     push r14
     push r15
     xor r13d,r13d                       ; bytes
+    mov qword [rel g_inpl],0            ; the largest in-place tensor
     xor ebx,ebx
 .sz:
     cmp rbx,[rel g_nt]
@@ -2125,10 +2161,19 @@ derive_weights:
     add r12,rax
     mov rdi,r12
     mov esi,[rel ops_ctx+OC_FAM]
-    call pack_derive                    ; -> eax layout (0: none), rdx bytes
+    call pack_derive                    ; -> eax layout (0: none), rdx bytes, ecx
     test eax,eax
     jz .sz_a
     mov [r12+TR_LAY],eax
+    test ecx,1
+    jz .sz_c
+    lea rcx,[rel t_dofs]                ; in place: no copy
+    mov qword [rcx+rbx*8],-1
+    cmp rdx,[rel g_inpl]
+    jbe .sz_a
+    mov [rel g_inpl],rdx
+    jmp .sz_a
+.sz_c:
     mov [rel g_dtmp],rdx
     ; offset + 1 in the derived table
     lea rcx,[rel t_dofs]
@@ -2156,14 +2201,33 @@ derive_weights:
     inc rbx
     jmp .sz
 .sz_d:
-    test r13,r13
+    mov rax,r13
+    or rax,[rel g_inpl]
     jz .ok
+    xor r14d,r14d
+    test r13,r13
+    jz .sz_s
     mov rdi,r13
     xor esi,esi
     call fam_alloc
     test rax,rax
     jz .bad
     mov r14,rax
+.sz_s:
+    mov rax,[rel g_big_va]              ; the in-place layouts' scratch
+    mov rdx,[rel g_inpl]
+    test rdx,rdx
+    jz .sz_g
+    cmp rdx,[rel g_big_bytes]
+    jbe .sz_v
+    mov rdi,rdx
+    xor esi,esi
+    call fam_alloc
+    test rax,rax
+    jz .bad
+.sz_v:
+    mov [rel g_inpl_va],rax
+.sz_g:
     ; one dynamic graph of relayout launches
     mov dword [rel ops_ctx+OC_B],1
     mov dword [rel g_rows],1
@@ -2216,6 +2280,10 @@ derive_weights:
     lea rcx,[rel t_rec]
     add r12,rcx
     lea r15,[r14+rax-1]                 ; the copy
+    cmp rax,-1
+    jne .pk_c
+    mov r15,[r12+TR_VA]                 ; in place: W = W1, the scratch in W2
+.pk_c:
     ; the relayout call: OP_QUANT on a weight (W0 the copy, W1 the file's)
     lea rdi,[rel g_opa]
     call opa_clear
@@ -2234,6 +2302,8 @@ derive_weights:
     mov rax,[r12+TR_NE0]
     mov [rel g_opa+OPA_K],eax
     mov dword [rel g_opa+OPA_ROWS],1
+    mov rax,[rel g_inpl_va]
+    mov [rel g_opa+OPA_W2],rax
     lea rdi,[rel g_opa]
     call ops_record
     test rax,rax
@@ -2293,6 +2363,7 @@ alloc_buffers:
     call ops_reset_acts
     mov dword [rel g_nviews],0
     mov qword [rel g_maxk],0
+    mov qword [rel g_big_bytes],0
     ; activations (handles = their indices). One with rows has two buffers:
     ; MAX_CHUNK rows for a prompt chunk's forward graph, one row for a
     ; decode step's and for every head (acts_mode)
@@ -2329,12 +2400,18 @@ alloc_buffers:
     add rax,255
     and rax,-256
     mov rdi,rax
+    mov r15,rax
     xor esi,esi
     call fam_alloc
     test rax,rax
     jz .oom
     lea rcx,[rel g_act_va]
     mov [rcx+rbx*8],rax
+    cmp r15,[rel g_big_bytes]           ; the largest buffer (derive_weights' scratch)
+    jbe .big
+    mov [rel g_big_bytes],r15
+    mov [rel g_big_va],rax
+.big:
     cmp dword [r13+4],1
     je .reg
     lea rcx,[rel g_act_one]             ; without rows: the one buffer
@@ -4152,6 +4229,10 @@ g_wts_bytes:    resq 1
 g_wts_va:       resq 1
 g_stage:        resq 1
 g_max_seq:      resq 1
+g_big_va:       resq 1                  ; the largest activation buffer
+g_big_bytes:    resq 1
+g_inpl:         resq 1                  ; derive_weights: the largest in-place tensor
+g_inpl_va:      resq 1                  ; and its scratch
 g_maxk:         resq 1
 g_cur_va:       resq 1
 g_urow:         resq 1                  ; up_one: the device row being converted

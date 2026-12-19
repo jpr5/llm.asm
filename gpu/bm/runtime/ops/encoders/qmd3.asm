@@ -90,7 +90,7 @@ default rel
                                         ; +30 u16 1: split already
 %define GRA_TAIL        32              ; u64 host address of the last QMD
 
-%define MAX_IMAGES      4
+%define MAX_IMAGES      8
 
 extern pack_images, pack_images_end
 extern fam_alloc, fam_dma, fam_submit, fam_wait, fam_qmd

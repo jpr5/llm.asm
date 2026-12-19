@@ -61,6 +61,12 @@ pack_forms_alloc:
     test rax,rax
     jz .oom
     mov [rbx+OC_KQ_FX],rax
+    cmp dword [rel ops_ctx+OC_FAM],FAM_QWEN35
+    jne .fast
+    call moe_alloc                      ; a file with experts: their scratch
+    test rax,rax
+    jnz .oom
+.fast:
     xor eax,eax
     pop r12
     pop rbx

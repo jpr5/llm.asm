@@ -111,6 +111,8 @@ ROW OP_EMBED,  WT_Q6_K, LP, MANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, 0, 0, k_embed_b
 ROW OP_NORM,   WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F16P, PC_ANY, 0, 0, k_rmsnorm_batch_outf16, 64, 0x400, 256, 1, a_norm_f16p, s_gx_b, 0, 0
 ROW OP_NORM,   WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_Q8, PC_ANY, 0, 0, k_rmsnorm_quant_q8_batch, 40, 0x400, 256, 1, a_norm_q8b, s_gx_bpad, 0, 0
 ROW OP_QUANT,  WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_Q8, PC_ANY, 0, 0, k_quant_q8_batch, 32, 0x400, 256, 1, a_quant_q8b, s_gx_bpad, 0, 0
+;  on Ada, the 128 x 128 tiles first (kq128_rows.inc)
+%include "kq128_rows.inc"
 ; the projections as int8 IMMA GEMMs on the repacked rows (the dense
 ; engine's pack_prefill_gemm_tab: gpu_prefill_batch .pack), on
 ; FMT_Q8S rows (the Q8 rows' block sums first); the FP16 HMMA GEMMs below
@@ -156,6 +158,7 @@ pack_images:
     dq q35_sass_begin, q35_sass_end     ; the qwen35 kernels (q35_*)
     dq ma_sass_kernels_start, ma_sass_kernels_end   ; the multi-arch kernels (ma_*)
     dq ma_k_gemv_f32_4w, ma_sass_moe_end            ; and its experts' (its kernels_moe)
+    dq kq128_start, kq128_end           ; the 128 x 128 prompt GEMMs (kq128_code.inc)
 pack_images_end:
 
 pack_name:      db "sm86", 0
@@ -1290,6 +1293,7 @@ pack_forms:
 ; pack_derive(rdi = tensor record, esi = family) -> eax = a layout the pack
 ; makes on the GPU for it (0: none), rdx = its bytes. None here.
 pack_derive:
+    call kh_scan                        ; the ffn_down matrices (kq128_args.inc)
     cmp esi,FAM_QWEN35
     je q35_derive
     xor eax,eax
@@ -1301,4 +1305,6 @@ pack_derive:
 %include "exact_args.inc"
 %include "exact_moe_args.inc"
 %include "dense_args.inc"
+%include "kq128_args.inc"
 %include "exact_code.inc"
+%include "kq128_code.inc"

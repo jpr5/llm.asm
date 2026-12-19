@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""test_kq128.py -- the sm89 rows' 128 x 128 prompt GEMMs (gpu/bm/kernels/sm86/
+kq128.inc) on the emulator, under the scoreboard / latency audit (the dense
+kernels' rules: audit_dense.py), against upstream's 64 x 128 kernels
+(00-engine/kernels/sm86/dense/q4k/kernels_kq_imma_sm86.inc, run without the
+audit: they are the reference here) on the same rows:
+
+  static           every fixed-latency result and predicate against its first
+                   reader on every path of the image (audit_exact.py's pass, integer
+                   results 6 cycles), stalls, alignment, scoreboard waits
+  whole tiles      k_kq4_imma_128 / k_kq6_imma_128 = the 64 x 128 kernel, bit for bit
+  stream-K         + k_kq_fixup_128: the same values to rounding, whatever order
+                   the CTAs run in
+  SwiGLU           k_kq4_glu_128 / k_kq6_glu_128 = the 64 x 128 GEMM over gate|up,
+                   then k_swiglu_quant_q8_xs_batch: the down GEMM's int8 rows,
+                   scales and XS, bit for bit (MUFU exact here, as both read it)
+
+  test_kq128.py      (needs nasm, python3 with numpy)
+Exit status 1 on any hazard or difference."""
+import os
+import sys
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
+sys.path.insert(0, os.path.join(ROOT, "scripts", "gpu", "xemu"))
+os.environ.setdefault("XEMU_MEM_WINDOW", "20")      # upstream's kernels' window (audit_dense.py)
+import xemu  # noqa: E402
+
+D = os.path.join(ROOT, "00-engine", "kernels", "sm86", "dense")
+KQ = os.path.join(D, "q4k", "kernels_kq_imma_sm86.inc")
+K128 = os.path.join(ROOT, "gpu", "bm", "kernels", "sm86", "kq128.inc")
+MACROS = xemu.MACRO_FILES + [KQ, K128]
+
+
+def mufu_exact(self, w, a, g):
+    """MUFU without the emulator's 0..2 ulp noise: both sides read the same values."""
+    x = self.F(w, a[3]).astype(np.float64)
+    x = np.where((np.abs(x) < 2.0 ** -126) & (x != 0), np.copysign(0.0, x), x)
+    with np.errstate(all="ignore"):
+        y = {4: lambda v: 1.0 / v, 2: np.exp2}[a[1]](x)
+    self.setr(w, a[2], y.astype(np.float32).view(np.uint32), g)
+
+
+xemu.Cta.xS_MUFU = mufu_exact
+
+
+def kernels(src):
+    code, syms = xemu.assemble(src, [("F32_ZERO", "0")])
+    return xemu.Kernels(code, syms, MACROS)
+
+
+def f16(a):
+    return np.asarray(a, np.float16).view(np.uint16)
+
+
+def rows_q4k(M, K, rng):
+    nb = K // 256
+    out = np.zeros((M, nb * 176), np.uint8)
+    out[:, :K // 2] = rng.integers(0, 256, (M, K // 2))
+    g = np.zeros((M, K // 64, 8), np.uint8)
+    g[:, :, 0:2] = f16(rng.random((M, K // 64)) * 0.01 + 0.001).view(np.uint8).reshape(M, K // 64, 2)
+    g[:, :, 2:4] = f16(rng.random((M, K // 64)) * 0.01).view(np.uint8).reshape(M, K // 64, 2)
+    g[:, :, 4:8] = rng.integers(0, 64, (M, K // 64, 4))
+    out[:, K // 2:K // 2 + K // 8] = g.reshape(M, -1)
+    return out, nb * 176
+
+
+def rows_q6k(M, K, rng):
+    nb = K // 256
+    stride = (210 * nb + 31) // 32 * 32
+    out = np.zeros((M, stride), np.uint8)
+    out[:, :192 * nb] = rng.integers(0, 256, (M, 192 * nb))
+    out[:, 192 * nb:208 * nb] = rng.integers(-128, 128, (M, 16 * nb)).astype(np.int8).view(np.uint8)
+    out[:, 208 * nb:210 * nb] = f16(rng.random((M, nb)) * 0.01 + 0.001).view(np.uint8).reshape(M, 2 * nb)
+    return out, stride
+
+
+def setup(mem, wt, M, K, B, rng):
+    T = (B + 127) // 128 * 128
+    W, stride = (rows_q4k if wt == "q4k" else rows_q6k)(M, K, rng)
+    Wv = mem.put(W)
+    Xq = mem.put(rng.integers(-127, 128, T * K).astype(np.int8))
+    xs = np.zeros((K // 64, T, 4), np.float32)
+    xs[:, :, 0:2] = rng.random((K // 64, T, 2)) * 0.01
+    xs[:, :, 2:4] = rng.standard_normal((K // 64, T, 2)) * 0.1
+    XS = mem.put(xs)
+    st = np.zeros(16, np.uint32)
+    st[4] = B
+    return Wv, stride, Xq, XS, mem.put(st), T
+
+
+def order(grid, how):
+    cs = [(x, y, 0) for y in range(grid[1]) for x in range(grid[0])]
+    return list(reversed(cs)) if how == "rev" else cs
+
+
+def gemm64(k, mem, wt, M, K, B, W, stride, Xq, XS, st):
+    Y = mem.zeros(B * M * 4)
+    FX = mem.zeros(128 * 64 * 4)
+    p = (xemu.Params().q(0x160, Y).q(0x168, W).q(0x170, Xq).q(0x178, 0).q(0x180, st).d(0x188, M).d(0x18c, K)
+         .d(0x190, stride).d(0x194, 0).q(0x198, XS).d(0x1a0, 0).d(0x1a4, M // 64).q(0x1a8, FX))
+    k.launch("k_gemm_kq4_imma_64x128" if wt == "q4k" else "k_gemm_kq6_imma_64x128", ((B + 127) // 128, M // 64, 1),
+             256, p.bytes(), mem, shmem=0x7C00, audit=False)
+    return Y
+
+
+def gemm128(k, mem, wt, M, K, B, W, stride, Xq, XS, st, n, how):
+    Y = mem.zeros(B * M * 4)
+    FX = mem.zeros(max(n, 1) * 128 * 128 * 4)
+    p = (xemu.Params().q(0x160, Y).q(0x168, W).q(0x170, Xq).q(0x178, 0).q(0x180, st).d(0x188, M).d(0x18c, K)
+         .d(0x190, stride).d(0x194, 0).q(0x198, XS).d(0x1a0, n).d(0x1a4, M // 128).q(0x1a8, FX)
+         .d(0x1b0, 128).d(0x1b4, 0))
+    grid = (n, 1, 1) if n else ((B + 127) // 128, M // 128, 1)
+    k.launch("k_kq4_imma_128" if wt == "q4k" else "k_kq6_imma_128", grid, 256, p.bytes(), mem,
+             shmem=0xD000 if wt == "q4k" else 0xD400, ctas=order(grid, how))
+    if n:
+        q = (xemu.Params().q(0x160, Y).q(0x168, FX).q(0x170, st).d(0x178, M).d(0x17c, K // 64)
+             .d(0x180, M // 128).d(0x184, n))
+        k.launch("k_kq_fixup_128", (n, 1, 1), 512, q.bytes(), mem, shmem=0x400, ctas=order((n, 1), how))
+    return mem.get(Y, np.float32, B * M)
+
+
+def report(name, got, want, exact=True):
+    conv = lambda v: np.frombuffer(bytes(v), np.uint8) if isinstance(v, (bytes, bytearray)) else np.asarray(v)
+    g, w = conv(got), conv(want)
+    if exact:
+        bad = np.nonzero(g.view(np.uint8) != w.view(np.uint8))[0]
+        ok = len(bad) == 0
+        print("%s %-44s %s" % ("PASS" if ok else "FAIL", name, "bit for bit" if ok else "%d bytes differ" % len(bad)))
+    else:
+        err = np.max(np.abs(g - w)) / np.max(np.abs(w))
+        ok = bool(err < 1e-5)
+        print("%s %-44s max difference %.2e of the largest value" % ("PASS" if ok else "FAIL", name, err))
+    return ok
+
+
+def static():
+    """audit_exact.py's static pass over the kq128 image -> 0 or the faults found"""
+    sys.path.insert(0, HERE)
+    sys.path.insert(0, os.path.join(ROOT, "00-engine", "tools", "sass-toolchain"))
+    import sm86_emu as emu
+    import audit_exact
+    emu.INT_LAT = 6
+    code, syms = xemu.assemble('%include "kq128.inc"\n')
+    k = emu.Kernels(code, syms, emu.MACRO_FILES + [KQ, K128], collect=True)
+    bad = sorted(set(audit_exact.static(k) + audit_exact.static_ctrl(k)))
+    for _, line in bad:
+        print("STATIC", line)
+    print("%s static: %d instructions, %d faults" % ("PASS" if not bad else "FAIL", len(k.code), len(bad)))
+    return not bad
+
+
+def main():
+    ok = static()
+    ref = kernels('%macro S_PAD_256 0\nalign 256\n%endmacro\n%include "kernels_kq_imma_sm86.inc"\n')
+    new = kernels('%include "kq128.inc"\n')
+    try:
+        for wt in os.environ.get("KQ128_TYPES", "q4k q6k").split():
+            # whole tiles, against the 64 x 128 kernel
+            for M, K, B in [(256, 512, 100), (128, 768, 200)]:
+                mem = xemu.Memory()
+                a = setup(mem, wt, M, K, B, np.random.default_rng(3))
+                want = mem.get(gemm64(ref, mem, wt, M, K, B, *a[:5]), np.float32, B * M)
+                got = gemm128(new, mem, wt, M, K, B, *a[:5], 0, "fwd")
+                ok &= report("%s M=%d K=%d B=%d whole tiles" % (wt, M, K, B), got, want)
+            # stream-K and the fixup
+            M, K, B, n = 256, 512, 300, 5
+            mem = xemu.Memory()
+            a = setup(mem, wt, M, K, B, np.random.default_rng(4))
+            whole = gemm128(new, mem, wt, M, K, B, *a[:5], 0, "fwd")
+            f = gemm128(new, mem, wt, M, K, B, *a[:5], n, "fwd")
+            r = gemm128(new, mem, wt, M, K, B, *a[:5], n, "rev")
+            ok &= report("%s M=%d K=%d B=%d stream-K %d CTAs" % (wt, M, K, B, n), f, whole, exact=False)
+            ok &= report("%s stream-K: CTA order" % wt, r, f)
+            # gate|up with SwiGLU
+            ff, K, B = 128, 512, 100
+            mem = xemu.Memory()
+            Wv, stride, Xq, XS, st, T = setup(mem, wt, 2 * ff, K, B, np.random.default_rng(5))
+            Y = gemm64(ref, mem, wt, 2 * ff, K, B, Wv, stride, Xq, XS, st)
+            q8, sc, xs = mem.zeros(T * ff), mem.zeros(T * ff // 8), mem.zeros(ff // 64 * T * 16)
+            p = xemu.Params().q(0x160, q8).q(0x168, sc).q(0x170, Y).q(0x178, st).d(0x180, ff).q(0x188, xs)
+            ref.launch("k_swiglu_quant_q8_xs_batch", (T, 1, 1), 256, p.bytes(), mem, audit=False)
+            q8b, scb, xsb = mem.zeros(T * ff), mem.zeros(T * ff // 8), mem.zeros(ff // 64 * T * 16)
+            p = (xemu.Params().q(0x160, q8b).q(0x168, Wv).q(0x170, Xq).q(0x178, scb).q(0x180, st).d(0x188, ff)
+                 .d(0x18c, K).d(0x190, stride).q(0x198, XS).d(0x1a0, 0).d(0x1a4, ff // 64).d(0x1b0, 64)
+                 .d(0x1b4, ff - 64).q(0x1b8, xsb))
+            new.launch("k_kq4_glu_128" if wt == "q4k" else "k_kq6_glu_128", (T // 128, ff // 64, 1), 256, p.bytes(),
+                       mem, shmem=0xD000 if wt == "q4k" else 0xD400)
+            ok &= report("%s gate|up SwiGLU: int8 rows" % wt, mem.read(q8b, T * ff), mem.read(q8, T * ff))
+            ok &= report("%s gate|up SwiGLU: scales" % wt, mem.read(scb, T * ff // 8), mem.read(sc, T * ff // 8))
+            ok &= report("%s gate|up SwiGLU: XS" % wt, mem.read(xsb, ff // 4 * T), mem.read(xs, ff // 4 * T))
+    except xemu.Hazard as e:
+        print("HAZARD", e)
+        ok = False
+    for kk, v in sorted(xemu.HAZARDS.items()):
+        print("HAZARD", v)
+        ok = False
+    print("test_kq128:", "ok" if ok else "FAIL")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

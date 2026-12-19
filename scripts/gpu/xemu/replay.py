@@ -35,7 +35,7 @@ import xemu  # noqa: E402
 
 IMAGES = {"sass_kernels_start": "sass_kernels_end", "pack_code_start": "pack_code_end",
           "q35_sass_begin": "q35_sass_end", "ma_sass_kernels_start": "ma_sass_kernels_end",
-          "ma_k_gemv_f32_4w": "ma_sass_moe_end"}
+          "ma_k_gemv_f32_4w": "ma_sass_moe_end", "kq128_start": "kq128_end"}
 
 
 def is_argmax(name):

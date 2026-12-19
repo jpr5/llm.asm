@@ -110,9 +110,9 @@
     v_lshrrev_b32       v(M4_M), k(4), v(M4_T + 2)
     v_lshl_or_b32       v(M4_M), v(M4_T + 1), k(4), v(M4_M)
 %endif
-    v_cvt_f32_f16       v(M4_T), v(M4_H)                        ; d
+    v_cvt_f32_f16_e64   v(M4_T), v(M4_H)                        ; d (e64: an f16 source past v127 is not e32-encodable on gfx11+)
     v_lshrrev_b32       v(M4_T + 1), k(16), v(M4_H)
-    v_cvt_f32_f16       v(M4_T + 1), v(M4_T + 1)                ; dmin
+    v_cvt_f32_f16_e64   v(M4_T + 1), v(M4_T + 1)                ; dmin
     v_cvt_f32_u32       v(M4_R), v(M4_R)
     v_mul_f32           v(M4_R), v(M4_R), v(M4_T)               ; fl(float(sc) d)
     v_cvt_f32_u32       v(M4_M), v(M4_M)

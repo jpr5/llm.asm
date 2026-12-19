@@ -240,6 +240,74 @@ stacked matmul into a `qkv` row (as `qwen3.asm`), keeps the KV cache in
 `2 + 2 * EXACT` bytes, and gives `moe_glu` A4 (the experts' outputs, by
 slot) and `nexp`; without A5 Metal's `moe_glu` keeps its per-row form.
 
+### Qwen4 on sm86 (ops 20-26, fast mode)
+
+`families/qwen4.asm` is family 2 (Qwen3.5's numerics), so the sm86 pack's
+Qwen3.5 rows serve its matrices, DeltaNet, gated attention and (with the
+MoE rows) its experts; `kernels/sm86/qwen4_rows.inc` / `qwen4_args.inc` add
+the rest, ahead of `qwen35_rows.inc`, as upstream's Qwen4 engine
+(`00-engine/kernels/sm86/qwen35-moe/host_qwen4.asm`) launches its kernels
+(`kernels_qwen4.asm`, `q35_k_hc_*`, `q35_k_ple_*`) where the op layer's
+layout allows, and the pack's own (`kernels/sm86/qwen4_kernels.inc`, in the
+pack's code image) where an op reads part of a wider row:
+
+| op | sm86 (fast) |
+|---|---|
+| `hc_pre` 20 | `k_hc_norm4` (a CTA per (stream, row); `flags=1`: the chunk's last row, read from the forward's rows as a head's `NRF_LAST` norm is) |
+| `hc_act` 21 | `k_q4_hc_act` (the low-rank half of the 260-wide down \| inject rows: `ldx=`) |
+| `hc_mix` 22 | `k_hc_gate_mean` |
+| `hc_add` 23 | `k_q4_hc_add` (the inject at column 256 of those rows), `flags=1` `k_hc_broadcast` |
+| `ple_rows` 24 | the host: each token's 2- and 3-gram hashes, the table's 16 IQ4_NL rows decoded to f32 into a host-visible buffer when the state block is written (`q4_ple_stage`, from `pack_state`; upstream's `qwen4_ple_stage`), then `k_vram_copy_128` to the GPU |
+| `ple_mix` 25 | five launches: `k_hc_norm4` (keys, in place), `k_hc_norm4` (the streams into A4), `k_ple_gate_bcast` (the gated value into the keys' rows), `k_hc_norm4` (its norm into A4), `k_ple_conv_add` (conv over the 9-row history, SiLU, both into the streams) |
+| `qsa_index` 26 | while every cell is attended (positions below `top + kpool - 1` = 2,051): `k_q4_fill` writes each row's count ~0 and the attention rows read all cells; past that the pack has no row: a chunk there stops with `no kernel for an op`, and the decode graph's regime changes at 2,051 (`pack_regime`), where recording it fails and the turn ends. The indexer's keys are not kept yet |
+| `matmul` BF16 | `k_q4_mv_bf16` (the indexer's q_proj / k_proj: a warp a row, any B) |
+| `matmul` M = 64 n + 4 | a chunk of 16 or more: the GGUF-block IMMA GEMM on the first M - 4 rows, the B-row GEMV on the last 4 (upstream's lo and inject slices of `hc_*_down_inject`) |
+| `conv_l2` on q\|k\|v\|z rows | `k_conv4_l2_fused` with the row stride `ldx=` (its `convwidth`, which it uses for nothing else) |
+| `gated_norm` `flags=1` | `k_q4_gnorm_sig` (upstream's `k_rmsnorm_sigmoid_heads` with z's row stride `ldz=`) |
+| `delta`, a chunk, A6 given | `k_q4_delta_gates` (upstream's gate pass on Qwen4's [beta \| alpha] rows) into the scratch A6, then `k_delta128_prefill` |
+
+The runtime's part: `TIE_PLE=FILE` (tieops; llama.cpp's `--ple`) maps a
+second GGUF, whose tensors `gguf_index` lists after the model's with layout
+`LAY_HOST` (not uploaded; the VA is the host address of the mapping);
+`ops.inc`'s out slots for ops 20-26; the keys `ldx=` (`conv_l2`, `hc_act`,
+`hc_add`) and `ldz=` (`gated_norm`) and `delta`'s A6. Metal reads each
+activation's row stride itself and ignores them. The bare-metal engine has
+no second file: a Qwen4 file is not served there (`ops_probe`: the table is
+missing).
+
+Memory (Fable Q4_K_M, a trace of the real header): the weights 20.49 GiB
+(the GGUF's data region uploaded whole, the unused MTP block with it),
+82 GPU allocations of 21,314 MiB in all at the 2,048 positions a 24 GB
+card gets (`size_context`'s floor); the 11.5 GB table stays in host memory
+(the mapping; the page cache holds the rows read), 16 rows of 72 bytes a
+token.
+
+Checked without a GPU (Sat Dec 19, 2026): the kernels on the SASS emulator
+against NumPy (the pack's hc_act, hc_add, gnorm_sig, delta_gates, mv_bf16,
+fill under its audit, and upstream's hc_norm4 in place too, gate_mean,
+broadcast, ple_gate_bcast, ple_conv_add with its history, conv4_l2 at a
+row stride: relative error at most 3e-7). On an r7i.2xlarge: existing programs'
+launch streams the same as fork main's (cmp.py: qwen3 fast and exact,
+qwen35, llama, phi3 synthetic files, 9 and 600 ids: 0 differences); the
+real Fable header (the rest zeros) records and runs every launch of the
+chat prompt and of 600 ids (a 512-row chunk). Then the Qwen4 program with
+its experts replaced by one matmul (before the MoE rows were on main), on a
+small qwen4exp file at the rows' shapes (head 256, DeltaNet heads of 128,
+PLE rows of 128), the prompt's logits on the emulator (replay.py, the LM
+head's first 256) against upstream's NumPy reference (`qwen4_ref.py`,
+float64, its experts replaced the same way): 1 id (the decode graph), 5,
+20 in chunks of 15, 33 in chunks of 8 (its last a decode step after the
+chunks): max difference 0.68%, 0.31%, 0.26% and 0.47% of the logits' spread, the same argmax and top 5 each time. The
+IMMA GEMMs (chunks of 16 rows or more) and the flash attention are not in
+that check: xemu does not decode an instruction of upstream's
+`k_gemm_kq4g_imma_64x128`.
+
+Not yet: a run on an A10G / L4. The MoE rows take Q4_K or Q5_K expert downs,
+or Q6_K ones with 128 experts (Qwen3-30B-A3B); Fable's Q4_K_M has Q6_K downs
+with 256 experts in 21 of its 41 blocks (0-4, 7, 10, ..., 31, 34-40), so
+its first block's `moe_glu` has no row. Then the indexer's keys and
+selection past 2,050 positions, exact mode.
+
 ## Weights and activations
 
 Weight types are GGML's numbers (`WT_F32` 0, `F16` 1, `Q8_0` 8, `Q4_K` 12,

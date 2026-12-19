@@ -1,0 +1,41 @@
+; ============================================================================
+; kernels/sm86/qwen4_rows.inc - the sm86 pack's rows for Qwen4 (qwen4exp,
+; families/qwen4.asm: family 2, so the Qwen3.5 rows serve its matrices,
+; DeltaNet, gated attention and experts): the hyper-connection and PLE ops
+; (20 .. 25), the indexer's BF16 matrices and its dense regime (26), and the
+; three Qwen3.5 ops Qwen4 calls on part of a wider row (conv_l2's q|k|v of
+; q|k|v|z, gated_norm's sigmoid of z there, a chunk's delta on [beta |
+; alpha] rows), ahead of qwen35_rows.inc's. In fast mode: upstream's Qwen4
+; kernels (q35_k_hc_*, q35_k_ple_*: kernels_qwen4.asm, as its host_qwen4.asm
+; launches them) and the pack's (qwen4_kernels.inc). The PLE table stays in
+; host memory (LAY_HOST): the rows of a run's tokens are gathered on the host
+; when the state block is written (q4_ple_stage) and copied to the GPU.
+; Arguments: kernels/sm86/qwen4_args.inc.
+; ============================================================================
+%define F4 FAM_QWEN35
+%define LH LAY_HOST
+%define LG LAY_GGUF
+%define ANYB PB_ANY
+
+; hyper-connections
+ROW OP_HC_PRE, WT_F32, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_hc4, 0, q35_k_hc_norm4, 48, 0x400, 256, 1, q4_hcpre, 0, 9, 4096
+ROW OP_HC_ACT, WT_NONE, LA, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_q4_hc_act, 24, 0x400, 256, 1, q4_hcact, 0, 9, 4096
+ROW OP_HC_MIX, WT_NONE, LA, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_hc4, 0, q35_k_hc_gate_mean, 32, 0x400, 256, 1, q4_hcmix, 0, 9, 4096
+ROW OP_HC_ADD, WT_NONE, LA, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_hcbc, 0, q35_k_hc_broadcast, 32, 0x400, 256, 1, q4_hcbc, 0, 9, 4096
+ROW OP_HC_ADD, WT_NONE, LA, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_hcadd, 0, k_q4_hc_add, 32, 0x400, 256, 1, q4_hcadd, 0, 9, 4096
+; PLE: the host's rows copied in, then the gate, the norms and the conv
+ROW OP_PLE_ROWS, WT_IQ4_NL, LH, ANYB, F4, 0, FMT_F32, PC_ANY, p_plerows, 0, q35_k_vram_copy_128, 32, 0x400, 256, 1, q4_plerows, 0, 9, 4096
+ROW OP_PLE_MIX, WT_F32, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_plemix, 0, q35_k_hc_norm4, 48, 0x400, 256, 5, q4_plemix, 0, 9, 4096
+; a chunk's hyper-connection down | inject matrices (M = 64 n + 4): the GGUF-block
+; IMMA GEMM on the first M - 4 rows, the B-row GEMV on the last 4 (upstream's two
+; slices of the tensor, lo and inject)
+ROW OP_MATMUL, WT_Q4_K, LG, MANY, F4, FMT_Q8XS, FMT_F32, PC_ANY, p_kq_tail4, 0, q35_k_gemm_kq4g_imma_64x128, 128, 0x7C00, 256, 1, q4_kq_tail4, 0, 17, 8192
+ROW OP_MATMUL, WT_Q6_K, LG, MANY, F4, FMT_Q8XS, FMT_F32, PC_ANY, p_kq_tail4, 0, q35_k_gemm_kq6g_imma_64x128, 128, 0x7C00, 256, 1, q4_kq_tail4, 0, 17, 8192
+; the QSA indexer: its BF16 matrices; up to top + kpool - 1 positions every
+; cell is attended (the attention rows' dense regime), past them no row
+ROW OP_MATMUL, WT_BF16, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_bf16, 0, k_q4_mv_bf16, 40, 0x400, 128, 1, q4_bf16, 0, 9, 4096
+ROW OP_QSA_INDEX, WT_F32, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_qsa, 0, k_q4_fill, 16, 0x400, 256, 1, q4_qsa, 0, 9, 4096
+; Qwen3.5's ops on Qwen4's rows
+ROW OP_CONV_L2, WT_F32, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_conv_ldx, 0, q35_k_conv4_l2_fused, 48, 0x400, 128, 1, q4_conv, 0, 9, 4096
+ROW OP_GATED_NORM, WT_F32, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_gnsig, 0, k_q4_gnorm_sig, 32, 0x400, 128, 1, q4_gnsig, 0, 9, 4096
+ROW OP_DELTA, WT_F32, LG, MANY, F4, FMT_F32, FMT_F32, PC_ANY, p_delta_q4, 0, k_q4_delta_gates, 32, 0x400, 128, 2, q4_delta, 0, 9, 4096

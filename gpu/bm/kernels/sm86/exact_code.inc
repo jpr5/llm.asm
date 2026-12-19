@@ -1,6 +1,7 @@
 ; ============================================================================
 ; kernels/sm86/exact_code.inc - the pack's own code image (pack_images):
-; exact mode's kernels and the MoE ops' own (moe_kernels.inc) (docs/GPU-OPS.md "Exact mode")
+; exact mode's kernels and the MoE ops' own (moe_kernels.inc) (docs/GPU-OPS.md "Exact mode"),
+; Qwen4's fast ones (qwen4_kernels.inc)
 ; ============================================================================
 %include "sass_sm86.inc"
 %include "q4k/sass_q4k_ext.inc"
@@ -17,5 +18,6 @@ pack_code_start:
 %include "exact_scale.inc"
 %include "exact_moe.inc"
 %include "moe_kernels.inc"
+%include "qwen4_kernels.inc"
 align 256
 pack_code_end:

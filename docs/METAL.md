@@ -579,7 +579,7 @@ weight. The token mixers are Qwen3.5's (Gated DeltaNet in three layers of
 four, with a sigmoid output gate; gated full attention in the fourth) and
 the experts Qwen3.5 MoE's (`moe_route`, `moe_glu`, the shared expert's
 `gate_add`). Six ops are new in the op layer (ops.inc, opg.inc, opdump.py;
-Metal only so far, numbered from 20):
+numbered from 20; sm86's fast rows: docs/GPU-OPS.md "Qwen4 on sm86"):
 
 | op | | Metal |
 |---|---|---|

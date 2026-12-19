@@ -15,7 +15,8 @@
 ; makes, with the same arguments.
 ;
 ; TIE on top: the Qwen3.5 family's rows (qwen35_rows.inc, qwen35_args.inc:
-; kernels/sm86/qwen35-moe's kernels, q35_*), exact mode's rows (exact_rows.inc,
+; kernels/sm86/qwen35-moe's kernels, q35_*), Qwen4's (qwen4_rows.inc,
+; qwen4_args.inc, qwen4_kernels.inc), exact mode's rows (exact_rows.inc,
 ; exact_args.inc) and their kernels (exact_code.inc), each behind the pack_*
 ; hooks below.
 ;
@@ -85,6 +86,7 @@ extern ma_sass_kernels_start, ma_sass_kernels_end, ma_k_gemv_f32_4w, ma_sass_moe
 section .data
 align 8
 pack_table:
+%include "qwen4_rows.inc"
 %include "qwen35_rows.inc"
 ; a whole activation row to another buffer (OPA_AUX = 1: tieops' logits dump)
 BROW OP_LAST_ROW, WT_NONE, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, p_x_dump, 0, k_x_copy, 16, 0x400, 256, 1, a_x_copy, 0, 0, 0
@@ -1240,7 +1242,7 @@ q_kq:
 ; position (none here)
 pack_regime:
     cmp dword [rel ops_ctx+OC_FAM],FAM_QWEN35
-    je q35_regime
+    je q4_regime
     xor eax,eax
     ret
 
@@ -1249,7 +1251,7 @@ pack_regime:
 ; position, +8 out token, +16 B, +20 start, +24 padded B
 pack_state:
     cmp r8d,FAM_QWEN35
-    je q35_state
+    je q4_state
     mov [rdi],esi
     mov [rdi+4],edx
     mov [rdi+16],ecx
@@ -1295,6 +1297,7 @@ pack_derive:
 
 %include "qwen35_args.inc"
 %include "moe_args.inc"
+%include "qwen4_args.inc"
 %include "exact_args.inc"
 %include "exact_moe_args.inc"
 %include "dense_args.inc"

@@ -36,9 +36,9 @@ u32 kvb    = 2 + 2 * EXACT
 ; asm-llm-ops --max-seq, replaces it: size_context)
 context cap=min(meta_or(@context_length,2048),32768) per_pos=nlayer*kvd*2*kvb+1024 reserve=WTS+(7*ff+dim+qd+2*kvd)*2048+402653184
 
-; types: the matrices a pack may serve (sm86 lays out Q4_K and Q6_K; a file
-; with Q8_0 matrices is not served there: ops_probe, and the host runs the
-; dense engine)
+; types: the matrices a pack may serve (sm86 lays out Q4_K, Q6_K and Q8_0;
+; a file with another type is not served there: ops_probe, and the host
+; runs the dense engine)
 ; device order: the embedding, each layer's tensors, the final norm, the head
 tensor  emb      "token_embd.weight"  types q4_k q6_k q8_0
 ltensor in_norm  "blk.%d.attn_norm.weight"  types f32

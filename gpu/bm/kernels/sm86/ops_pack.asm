@@ -142,6 +142,8 @@ pack_layouts:
     dq cv_copy
     dd WT_Q5_K, 256, 176, 176, 16, 0    ; the GGUF blocks (dense_args.inc)
     dq cv_q5k
+    dd WT_Q8_0, 32, 34, 34, 16, 0       ; K int8, then K/32 fp16 (dense_args.inc)
+    dq cv_q8
 pack_layouts_end:
 
 ; the code images the encoder uploads (start, end): the dense kernels

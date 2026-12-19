@@ -104,6 +104,7 @@ default rel
                                         ; then the RoPE extras' and row orders' offsets
 %define EXT_RX          4               ; u32 per RoPE table: rot, freqs, factor (-1: none)
 %define EXT_TX          8               ; u32 x 4 per tensor decl: perm kind, hd, rot, rows
+%define EXT_REQ         12              ; u32 (a count of 3) the requirement's expression
 
 ; field kinds
 %define K_U32           1
@@ -846,6 +847,19 @@ pick_program:
     add rbx,8
     jmp .p
 .yes:
+    mov eax,[r12+PH_EXT]                ; requires E: E over the file's metadata
+    test eax,eax
+    jz .take
+    cmp dword [r12+rax],3
+    jb .take
+    mov edi,[r12+rax+EXT_REQ]
+    mov r13,[rel g_prog]                ; (r13: the next program starts it again)
+    mov [rel g_prog],r12
+    call eval
+    mov [rel g_prog],r13
+    test eax,eax
+    jz .np
+.take:
     mov rax,r12
     jmp .r
 .no:

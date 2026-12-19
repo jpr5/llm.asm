@@ -36,3 +36,16 @@ ROW OP_MATMUL, WT_Q5_K, LP, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_k256, 0
 EROW OP_QUANT, WT_Q5_K, LQ8, ONE, FAM_QWEN3, 0, 0, PC_ANY, p_x_cv, 0, k_x_cv_q5k, 72, 0x400, 256, 1, a_x_cv, 0, 0, 0
 ; exact mode's RoPE on the first 96 dims of a head (Phi-4-mini)
 EROW OP_ROPE_KV, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_rope_r, 0, k_x_rope_r, 64, 0x400, 32, 1, a_x_rope_v, 0, 0, 0
+; ---- Q8_0 matrices (Qwen3 Q8_0 files; dense_args.inc): fast, upstream's dense
+; engine's Q8_0 kernels and launch choices on its rows (LAY_PACK: K int8,
+; then K/32 fp16); exact, the exact rows' Q8_0 kernels on the same rows
+ROW OP_EMBED, WT_Q8_0, LP, ONE, FAM_QWEN3, 0, FMT_F32, PC_ANY, 0, 0, k_embed_dequant, 24, 0x400, 256, 1, a_embed, 0, 0, 0
+ROW OP_EMBED, WT_Q8_0, LP, MANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, 0, 0, k_embed_batch, 24, 0x400, 256, 1, a_embed_b, s_gy_b, 0, 0
+ROW OP_MATMUL, WT_Q8_0, LP, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_mv80_4w, 0, k_matvec_q8_0_4w, 40, 0x400, 128, 1, a_mv80_4w, 0, 0, 0
+ROW OP_MATMUL, WT_Q8_0, LP, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_mv80, 0, k_matvec_q8_0, 40, 0x400, 128, 1, a_mv80, 0, 0, 0
+ROW OP_MATMUL, WT_Q8_0, LP, MANY, FAM_QWEN3, FMT_Q8, FMT_F32, PC_ANY, p_g80_16, 0, k_gemm_imma_16x16_sk4_q8_0, 64, 0x2400, 128, 1, a_g80_16, 0, 0, 0
+ROW OP_MATMUL, WT_Q8_0, LP, MANY, FAM_QWEN3, FMT_Q8, FMT_F32, PC_ANY, p_g80_128, 0, k_gemm_imma_64x128_q8_0, 128, 0x7800, 256, 1, a_g80_128, 0, 0, 0
+ROW OP_MATMUL, WT_Q8_0, LP, MANY, FAM_QWEN3, FMT_Q8, FMT_F32, PC_ANY, p_g80_64, 0, k_gemm_imma_q8_0, 80, 0x4800, 256, 1, a_g80_64, 0, 0, 0
+EROW OP_EMBED, WT_Q8_0, LP, ANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, p_x_k256, 0, k_x_embed_q80, 72, 0x400, 256, 1, a_x_embed, 0, 0, 0
+EROW OP_MATMUL, WT_Q8_0, LP, ONE, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_x_mv, 0, k_x_mv_q80, 48, 0x400, 128, 1, a_x_mv, 0, 0, 0
+EROW OP_MATMUL, WT_Q8_0, LP, MANY, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm, 0, k_x_mm_q80, 200, 0x400, 128, 1, a_x_mm, 0, 0, 0

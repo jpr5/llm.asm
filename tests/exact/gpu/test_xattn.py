@@ -290,6 +290,38 @@ def t_embed_q4k(rng):
     return ok
 
 
+def t_embed_q80(rng):
+    """k_x_embed_q80: the pack's Q8_0 row of the token (K int8, K/32 fp16),
+    x = q8 * scale"""
+    k = kern()
+    ok = True
+    for V, Kd, B in [(6, 512, 3), (4, 1024, 2)]:
+        q8 = rng.integers(-128, 128, (V, Kd)).astype(np.int8)
+        sc = xlayout.f16_bits(rng, V * Kd // 32).reshape(V, Kd // 32)
+        dev = np.concatenate([q8.view(np.uint8), sc.view(np.uint8).reshape(V, Kd // 16)], axis=1)
+        ids = rng.integers(0, V, B).astype(np.uint32)
+        mem = xemu.Memory()
+        W = mem.put(dev)
+        Y = mem.zeros(B * Kd * 4, 0xA5)
+        for mode in (1, 0):
+            if mode:
+                src = mem.put(ids)
+            else:
+                st = np.zeros(16, np.uint32)
+                st[0] = ids[0]
+                src = mem.put(st)
+            p = (xemu.Params().q(0x160, W).q(0x168, Y).q(0x170, src).d(0x178, Kd).d(0x17c, dev.shape[1])
+                 .d(0x180, mode))
+            nb = B if mode else 1
+            k.launch("k_x_embed_q80", (Kd // 256, nb, 1), 256, p.bytes(), mem)
+            got = mem.get(Y, np.float32, nb * Kd).reshape(nb, Kd)
+            with np.errstate(all="ignore"):
+                want = (q8.astype(np.float32).reshape(V, Kd // 32, 32)
+                        * sc.view("<f2").astype(np.float32)[..., None]).astype(np.float32).reshape(V, Kd)[ids[:nb]]
+            ok &= xtest.report("embed q80 V=%d K=%d B=%d mode=%d" % (V, Kd, nb, mode), got.ravel(), want.ravel())
+    return ok
+
+
 def t_swiglu(rng):
     k, L = kern(), xtest.ref()
     ok = True
@@ -363,7 +395,7 @@ def t_cv(rng):
     return ok
 
 
-GROUPS = {"cv": t_cv, "rope": t_rope, "rope_v": t_rope_v, "scale": t_scale, "attn": t_attn, "embed": t_embed, "swiglu": t_swiglu}
+GROUPS = {"cv": t_cv, "rope": t_rope, "rope_v": t_rope_v, "scale": t_scale, "attn": t_attn, "embed": t_embed, "embed_q80": t_embed_q80, "swiglu": t_swiglu}
 
 
 def main():

@@ -20,6 +20,9 @@
 ;   weights pack|gguf       flags N (llm_info)      shortname "Name"
 ;   scratch E               (the largest K of a matmul input)
 ;   context cap=E per_pos=E reserve=E
+;   requires E              (the program serves a file of its arch only when
+;                           E, over the file's metadata, is not 0: picked
+;                           before a program of the same arch listed after it)
 ;   u32 NAME = E            f32 NAME = E            (scalars, in order)
 ;   tensor NAME "gguf name" [optional] [types T...]
 ;   ltensor NAME "blk.%d.name" [optional] [types T...]   (per layer)
@@ -1122,6 +1125,7 @@ OPG_HCKEYS hc_add
  %assign OPG_ROC 0
  %assign OPG_RXN 0
  %assign OPG_TXN 0
+ %assign OPG_REQ -1
  %assign OPG_ARC 0
  %assign OPG_TOKZ 0
  %assign OPG_LAY 0
@@ -1699,12 +1703,13 @@ OPG_HCKEYS hc_add
  OPG_SEC TM, 4 * OPG_TEC
  ; the extensions (only when a program has one; the header's dword at 148
  ; is 0 otherwise): a count of offsets, then the RoPE tables' extras (rot,
- ; freqs, factor) and the tensors' row orders (kind, hd, rot, rows)
+ ; freqs, factor) and the tensors' row orders (kind, hd, rot, rows); a count
+ ; of 3: then the requirement's expression
  %assign OPG_OEXT 0
  %assign OPG_ORX 0
  %assign OPG_OTX 0
- %if OPG_RXN || OPG_TXN
-  OPG_SEC EXT, 12
+ %if OPG_RXN || OPG_TXN || OPG_REQ >= 0
+  OPG_SEC EXT, 12 + 4 * (OPG_REQ >= 0)
   %if OPG_RXN
    OPG_SEC RX, 12 * OPG_ROC
   %endif
@@ -1772,8 +1777,13 @@ OPG_HCKEYS hc_add
  OPG_ROWS OPG_TEC, OPG_TEM
  %if OPG_OEXT
   OPG_PADTO OPG_OEXT
-  dd 2, OPG_ORX, OPG_OTX
-  %assign OPG_EMT OPG_EMT + 12
+  %if OPG_REQ >= 0
+   dd 3, OPG_ORX, OPG_OTX, OPG_REQ
+   %assign OPG_EMT OPG_EMT + 16
+  %else
+   dd 2, OPG_ORX, OPG_OTX
+   %assign OPG_EMT OPG_EMT + 12
+  %endif
   %if OPG_ORX
    OPG_PADTO OPG_ORX
    OPG_ROWS OPG_ROC, OPG_ROX, OPG_ROF, OPG_ROA
@@ -1831,6 +1841,7 @@ OPG_HCKEYS hc_add
  %unmacro shortname 1+
  %unmacro scratch 1+
  %unmacro context 1+
+ %unmacro requires 1+
  %unmacro u32 1+
  %unmacro f32 1+
  %unmacro tensor 1+
@@ -1925,6 +1936,12 @@ OPG_HCKEYS hc_add
 %macro context 1+
  OPG_STMT %1
  OPG_CONTEXT
+%endmacro
+%macro requires 1+
+ OPG_STMT %1
+ OPG_OUTSIDE
+ OPG_EXPR 1, OPG_TN + 1, 0
+ %assign OPG_REQ OPG_EID
 %endmacro
 %macro u32 1+
  OPG_STMT %1

@@ -21,6 +21,9 @@
 ; the first segment of a prompt chunk's graph (launches; 0: no split);
 ; TIE_CHUNK=N prompt chunks of N tokens at most (1..512; a test knob);
 ; TIE_DUMP_LOGITS=PATH (ids) writes the prompt's logits there (float32);
+; TIE_EMBED=PATH (ids, an embedding program: qwen3e) the head's output there,
+; L2-normalised as the CPU engines' --embed (the ids end with the token the
+; CPU's --embed appends, <|endoftext|>);
 ; TIE_ALLOC_LOG=1 lists the GPU allocations; TIE_EXACT=1 records in exact
 ; mode (PM_EXACT pack rows only: an op without one stops the run);
 ; TIE_EXACT=t also takes the exact rows under test (PM_XTEST); TIE_PROF=PATH
@@ -243,6 +246,16 @@ _start:
     mov [rel env+QE_MAX_SEQ],rax
     jmp .env
 .maxseq9:
+    mov rax,'TIE_EMBE'                  ; TIE_EMBED=PATH: as TIE_DUMP_LOGITS,
+    cmp [rsi],rax                       ; the head's output L2-normalised
+    jne .maxseq10                       ; first (an embedding program's)
+    cmp word [rsi+8],'D='
+    jne .env
+    lea rax,[rsi+10]
+    mov [rel dump_path],rax
+    mov byte [rel embed_on],1
+    jmp .env
+.maxseq10:
     mov rax,'TIE_PROF'                  ; TIE_PROF=PATH: every launch's GPU time
     cmp [rsi],rax                       ; to PATH at the end (records:
     jne .env                            ; scripts/gpu/prof.py)
@@ -422,6 +435,37 @@ dump_logits:
     call ops_dump_logits
     test rax,rax
     jnz .bad
+    cmp byte [rel embed_on],0
+    je .w
+    ; TIE_EMBED: x / |x| as the CPU engines' --embed does it (main.asm
+    ; .embed_run): the squares summed in order, the root, its reciprocal,
+    ; each value times it (none when |x| is 0)
+    mov rcx,[rel vocab]
+    xorps xmm0,xmm0
+    xor eax,eax
+.ss:
+    movss xmm1,[rbx+rax*4]
+    mulss xmm1,xmm1
+    addss xmm0,xmm1
+    inc rax
+    cmp rax,rcx
+    jb .ss
+    sqrtss xmm0,xmm0
+    xorps xmm2,xmm2
+    ucomiss xmm0,xmm2
+    je .w
+    mov eax,0x3f800000
+    movd xmm2,eax
+    divss xmm2,xmm0
+    xor eax,eax
+.sc:
+    movss xmm1,[rbx+rax*4]
+    mulss xmm1,xmm2
+    movss [rbx+rax*4],xmm1
+    inc rax
+    cmp rax,rcx
+    jb .sc
+.w:
     mov eax,257                         ; openat(AT_FDCWD, path, O_WRONLY|O_CREAT|O_TRUNC, 0644)
     mov edi,-100
     mov rsi,[rel dump_path]
@@ -880,6 +924,7 @@ s_btg:       db "; decode ", 0
 
 section .bss
 dump_path:      resq 1
+embed_on:       resb 8
 prof_path:      resq 1
 alignb 16
 env:        resb QE_SIZE

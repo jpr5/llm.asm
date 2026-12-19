@@ -79,17 +79,19 @@ class Prog:
         self.arch = self.table('arch', h['narch'], '<I')
         self.tmask = self.table('tmask', h['ntensor'], '<I')
         # the extensions: a count of offsets, then the RoPE tables' extras (rot,
-        # freqs, factor) and the tensors' row orders (kind, hd, rot, rows)
+        # freqs, factor) and the tensors' row orders (kind, hd, rot, rows); a
+        # count of 3: then the requirement's expression
         self.rx = [(NONE, NONE, NONE)] * h['nrope']
         self.tx = [(0, NONE, NONE, NONE)] * h['ntensor']
         self.extsecs = []
         if self.ext:
             h['ext'] = self.ext
             (n,) = self.table('ext', 1, '<I')[0:1][0]
-            need(n == 2, 'extension count %d' % n)
+            need(n in (2, 3), 'extension count %d' % n)
             h['rx'], h['tx'] = struct.unpack_from('<II', b, self.ext + 4)
-            self.secs[-1] = ('ext', self.ext, self.ext + 12)
-            need(h['rx'] or h['tx'], 'an empty extension table')
+            h['req'] = struct.unpack_from('<I', b, self.ext + 12)[0] if n == 3 else NONE
+            self.secs[-1] = ('ext', self.ext, self.ext + 4 + 4 * n)
+            need(h['rx'] or h['tx'] or h['req'] != NONE, 'an empty extension table')
             self.extsecs.append('ext')
             if h['rx']:
                 self.rx = self.table('rx', h['nrope'], '<III')
@@ -329,6 +331,8 @@ class Prog:
         o.append('arch ' + ' '.join(self.strings[a] for (a,) in self.arch))
         o.append('context cap=%s per_pos=%s reserve=%s' % tuple(self.eref(h[k]) for k in ('cap', 'per_pos', 'reserve')))
         o.append('scratch ' + ('-' if h['scratch'] == NONE else self.eref(h['scratch'])))
+        if h.get('req', NONE) != NONE:
+            o.append('requires ' + self.eref(h['req']))
         o.append('strings ' + ' '.join('%d:"%s"' % x for x in enumerate(self.strings)))
         for i, (e, f) in enumerate(self.scalars):
             o.append('%s s%d = %s' % ('f32' if f else 'u32', i, self.eref(e)))

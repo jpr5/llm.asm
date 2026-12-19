@@ -11,6 +11,7 @@ global prog_table, prog_table_end
 section .data
 align 8
 prog_table:
+    dq prog_qwen3e
     dq prog_qwen3
     dq prog_qwen35
     dq prog_qwen2
@@ -20,6 +21,9 @@ prog_table:
 prog_table_end:
 
 section .rodata
+align 8
+prog_qwen3e:
+%include "qwen3e.asm"
 align 8
 prog_qwen3:
 %include "qwen3.asm"

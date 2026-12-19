@@ -1748,6 +1748,10 @@ CPU engines' `gg_*` / `arch_*` handling of each architecture
 | `llama.asm` | Llama 3.x, Mistral v0.3 | no q/k norm; RoPE on adjacent pairs; `rope_freqs.weight` divides the inverse frequencies (Llama 3.1+) |
 | `granite.asm` | Granite (dense) | llama's, on the residual stream y = x / residual_scale: the embedding times embedding_scale / residual_scale, eps / residual_scale^2 (`fdiv64`, rounded once), the file's attention.scale, the logits times 1 / logit_scale (`scale` op) |
 | `phi3.asm` | Phi-4-mini | fused attn_qkv and ffn_up (gate &#124; up); RoPE on the first rope.dimension_count (96) dims; the short LongRoPE factors divide the frequencies; cos / sin times rope.scaling.attn_factor; the context capped at original_context_length; attn_qkv is Q5_K |
+| `qwen3e.asm` | Qwen3-Embedding | qwen3's forward; the head is the last row's final norm, the embedding before its L2 norm (`requires`: a qwen3 file with pooling_type 3) |
+
+Qwen3-Reranker (ggml-org's Q8_0 GGUF: a qwen3 file, pooling_type 4) runs
+`qwen3.asm`; its score is the host's, from the prompt's yes / no logits.
 
 The dense kernels read 128 floats at the q / k norm addresses even when the
 flags say there is no q / k norm (upstream's dense engine reserves a head of
@@ -1756,12 +1760,14 @@ them), so these programs pass a vector of the layer there.
 Format additions (old programs keep their bytes; `opdump.py` reads them):
 
 - the header's dword at 148: the offset of an extension table (0: none),
-  `dd 2, rx, tx`: per RoPE table its `rot` (cos 1 and sin 0 past rot / 2),
+  `dd n, rx, tx[, req]`: per RoPE table its `rot` (cos 1 and sin 0 past rot / 2),
   `freqs` (a tensor whose values divide the inverse frequencies, in double,
   as `arch_rope_freqs`) and `factor` (cos and sin times it); per tensor a
   row order at upload (`perm pairs hd=E`: a head's adjacent pairs as
   halves; `perm partial hd=E rot=E rows=E`: the first rot dims' halves where
-  the halves of the head turn, the rest where cos is 1).
+  the halves of the head turn, the rest where cos is 1); with n = 3 the
+  `requires E` expression: the program serves its arch only where E is not
+  0, and is picked before a program of the same arch listed after it.
 - the expression function `fdiv64(a, b, c)`: a / (b c) in double, rounded
   once; the op `scale` (op 17): each value times `c`; the attention keys
   `bq bk bv` (bias VAs) and `rot`.
@@ -1789,6 +1795,21 @@ for a chunk), FMT_Q8XS allocated only for a file with Q5_K matrices
 at load by the float route (`pack_derive_alt`, `k_x_cv_q5k`; `wsel`: decode
 too), as the CPU engines' loaders do; its Q5_K rows stay on the device
 beside them (0.35 GB for Phi-4-mini).
+
+Q8_0 (Qwen3 Q8_0 files: Qwen3-Embedding, Qwen3-Reranker, Qwen3-0.6B Q8_0):
+the pack's rows are the dense engine's (`pack_q8_row`: K int8, then K / 32
+fp16), read in fast mode by its Q8_0 kernels with its launch choices
+(`k_embed_dequant` / `k_embed_batch`; `k_matvec_q8_0`, `_4w` when it adds
+and K % 1024 is 0; the 16 x 16 split-K, 64 x 128 and 64 x 64 IMMA GEMMs on
+FMT_Q8 by `.p_gemm_q8`'s rule), and in exact mode by the exact Q8_0 kernels
+in place (`k_x_mv_q80`, `k_x_mm_q80`, `k_x_embed_q80`). sm86 now serves a
+Qwen3 Q8_0 file itself (before, `ops_probe` refused it and the host ran
+the dense engine).
+
+`tieops` `TIE_EMBED=PATH` (ids mode, an embedding program): the head's
+output written there L2-normalised as the CPU engines' `--embed` does it
+(the squares summed in order, the root, its reciprocal, each value times
+it); the ids end with `<|endoftext|>`, the token `--embed` appends.
 
 Tokenizers: a file `gg_parse` does not take (Mistral's SentencePiece,
 Granite's and Phi's vocabularies) is served with its vocabulary alone
@@ -1825,6 +1846,20 @@ gpu3, the same release): exact, the standard chat prompt's logits `89ad9012`
 and the ids written, the CPU's (the CPU engine run on each box), on both
 GPUs; fast mode writes the same first ten ids. Prompt / decode tok/s: A10G
 8,538 / 168.6 against llama.cpp's 7,579 / 163.2; L4 6,675 / 92.8 against 6,131 / 92.5.
+Qwen3 Q8_0 files (session gpu2; llama.cpp's numbers from session gpu4, the
+same release built with GGML_NATIVE=OFF): exact on both GPUs, the CPU
+engine's bytes (run on each box): Qwen3-Reranker-0.6B (ggml-org), the
+standard prompt in raw form, logits `4bd71501` and the 16 ids written;
+Qwen3-Embedding-0.6B, "Paris is the capital of France." (8 ids with
+`<|endoftext|>`), `TIE_EMBED` `d790460d`, the CPU's `--exact --embed`. Fast
+mode: the reranker writes the exact ids; the embedding's cosine to the
+exact one 0.99955. Prompt / decode tok/s, fast (the embedding: prompt only,
+llama-bench `-embd 1`):
+
+| file | A10G TIE | A10G llama.cpp | L4 TIE | L4 llama.cpp |
+|---|---|---|---|---|
+| Qwen3-Reranker-0.6B Q8_0 | 34,457 / 518 | 23,654 / 427 | 37,531 / 320 | 28,243 / 302 |
+| Qwen3-Embedding-0.6B Q8_0 | 35,283 | 22,745 | 39,903 | 28,375 |
 
 ## Next (roadmap item 8)
 
@@ -1843,13 +1878,11 @@ Exact mode's rows come first ("Exact mode" above: the dense family's, then
 Qwen3.5's), so each GPU is measured once, for speed against llama.cpp and
 for the CPU's bytes in the same session. Then:
 
-- Qwen2.5, Llama 3.x, Mistral, Granite dense, Phi: programs on the dense
-  ops. Rows to add to sm86: attention with q/k/v bias (`ATF_BIAS`), no q/k
-  norm, partial rotary (`rot`), sliding window, tied or untied heads, Q8_0 /
-  F16 projections; Granite's scalar multipliers (an op parameter or a
-  `scale` op); Phi's fused qkv and gate|up (stacked matmul views).
-- embeddings and the reranker: a pooled head graph (mean / last-token /
-  CLS) and an `l2norm` op; the reranker's score head.
+- Qwen2.5, Llama 3.x, Mistral, Granite dense, Phi, Qwen3-Embedding and the
+  reranker: done ("The dense families after Qwen3" above). Left there: the
+  L4's prompt GEMMs for 7B / 8B files (below llama.cpp's with flash
+  attention), sliding-window attention, F16 / BF16 projections, Q5_K rows
+  in exact mode without the Q5_K copy beside them.
 - Qwen3.5 mixture-of-experts: routing, top-k and grouped expert GEMMs as
   ops (upstream qwen35-moe's kernels), so upstream's engine can leave the
   image.

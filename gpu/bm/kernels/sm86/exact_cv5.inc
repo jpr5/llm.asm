@@ -70,3 +70,26 @@ k_x_cv_q5k:
     XQ5W
     XCV_STORE
     S_END_KERNEL
+
+; ----------------------------------------------------------------------------
+; k_x_embed_q80: a token's row of a Q8_0 embedding (the pack's Q8_0 rows: K
+; int8, then K/32 fp16 scales), x = fl(float(w) float(scale)) (docs/EXACT.md
+; "Embeddings"). k_x_embed_q6k's grid and arguments.
+; ----------------------------------------------------------------------------
+%macro XQ8R 0
+    S_IMAD_I            R12, R1, 256, R0, CTRL_ALU(1)          ; sb 256 + 32 warp + lane
+    S_IMAD_I            R13, R1, 8, R8, CTRL_ALU(6)            ; 8 sb + warp
+    S_IMAD_I            R13, R13, 2, R24, CTRL_ALU(6)          ; K + 2 (8 sb + warp)
+    S_IMAD_WIDE_U32_I   R14, R12, 1, R6, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R16, R13, 1, R6, CTRL_ALU(5)
+    S_LDG_E_S8          R60, R14, 0, CTRL_WR(0, 1)             ; code
+    S_LDG_E_U16         R62, R16, 0, CTRL_WR(0, 2)             ; fp16 scale
+    S_NOP               CTRL_WAIT(1, 2)
+%endmacro
+
+align 256
+k_x_embed_q80:
+    XEMB_ROW
+    XQ8R
+    XEMB_OUT
+    S_END_KERNEL

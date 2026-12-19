@@ -439,6 +439,38 @@ Not covered: the golden suite (`tests/exact`, a Metal driver for
 `run_exact.py` is not written), `--kv f16` and `--kv q8` (the cache is
 f32), other weight types (refused), Qwen3.5.
 
+## Qwen3.5 (the qwen35 program)
+
+The shared `qwen35.opb` (gpu/bm/runtime/ops/families/qwen35.asm) is built in
+next to `qwen3.opb`; `prog_setup` picks it when `general.architecture` is
+`qwen35`. What Metal adds for it, fast mode (Dec 18):
+
+| piece | Metal |
+|---|---|
+| Q5_K matrices (`attn_qkv`, `ssm_out` in Q4_K_M files) | `k_mv_q5k` (Q4_K's 8-lane GEMV with the fifth bits, plain / silu / norm inputs, 4- and 2-row forms), `k_mm_q5k` / `k_mmf_q5k` (the tensor-unit GEMM's Q5_K decoder) |
+| CONV_L2 | `x35_conv` (a thread per channel, the rows in order, the history `[3][C]` in the layer's state, zero when a pass starts at 0) then `x35_l2` (q, k L2 norms, q times fl(1/sqrt(128))): one row, two launches |
+| DELTA | `x35_delta`: a threadgroup per value head, thread j holds column j of S in registers, the rows in order; value head h reads key head h mod Hk |
+| GATED_NORM | `x35_gnorm`: a simdgroup per (head, row) |
+| FFN_GLU | not a kernel: `prog.s` records it as the stacked gate \| up MATMUL into A3 and a SWIGLU of A3's halves (a view) |
+| ROPE_KV with ATF_QGATE | `x35_rope_h` / `_f`: per row, the head's RMSNorm over 256, split-half RoPE on the first `rot` dims (angles in the kernel), K and V to the half cache (f32 in exact mode) |
+| ATTENTION with ATF_GATE | `x35_attn_h` / `_f`: a threadgroup per (head, row), the exact attention's order (head dim 256), then the sigmoid gate |
+
+These kernels are written in the contract's arithmetic where docs/EXACT.md
+gives it (kernels_exact.metal), but the decay and write strength are binary32
+(the contract's are binary64) and the angles are the kernel's, so they are
+fast mode's for now. Rows `PF_Q35` (opsrt.s) match ROPE_KV / ATTENTION only
+when the call has ATF_QGATE, so Qwen3's rows are untouched; a NORM row reads a
+prompt's MADD rows for the head (the qwen35 head has no `last_row`).
+
+Checked (Qwen3.5-2B, unsloth Q4_K_M and Q8_0, sha256 against Hugging Face):
+the 10-token prompt's logits against the CPU engine (which reads Qwen3.5 as
+Q8_0 rows): rms 0.044 (Q4_K_M), 0.039 (Q8_0), the same top 5; the 16 greedy
+tokens equal the CPU engine's and llama.cpp Metal's text. The Q8_0 file needs
+a program that lists Q8_0 for its tensors (the shared one does not); it was
+run with such a copy, not committed. Exact mode does not run Qwen3.5 yet (no
+row for its Q5_K matrices: the run stops with "no pack row"). Not measured
+against llama.cpp (the machine's load stayed above 4).
+
 ## Packaging
 
 `make metal-macos [MODEL=FILE.gguf]` (`scripts/metal/package.sh`) makes

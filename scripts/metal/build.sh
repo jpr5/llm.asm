@@ -25,6 +25,7 @@ if [ ! -f "$O/opg.inc" ] || [ ! -f "$O/families/qwen3.asm" ]; then
     exit 1
 fi
 nasm -f bin -I "$O/" -o "$B/qwen3.opb" "$O/families/qwen3.asm"
+nasm -f bin -I "$O/" -o "$B/qwen35.opb" "$O/families/qwen35.asm"
 xcrun -sdk macosx metal -std=metal4.0 -O3 -DMV_NR=$NR -DMV_NSG=$NSG -c gpu/metal/kernels.metal -o "$B/kernels.air"
 # exact mode's kernels: IEEE arithmetic, no contraction (docs/EXACT.md)
 xcrun -sdk macosx metal -std=metal4.0 -O3 -fno-fast-math -ffp-contract=off -c gpu/metal/kernels_exact.metal -o "$B/kernels_exact.air"

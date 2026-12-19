@@ -27,10 +27,18 @@
         .p2align 3
         .globl pack_rows, pack_rows_end
 pack_rows:
+        // Qwen3.5 (the qwen35 program), both modes' rows for now: the DeltaNet
+        // steps and the gated attention in kernels_exact.metal, f32 rows
+        BROW OP_ROPE_KV,    WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_X35ROPE, PF_Q35, args_x35rope
+        BROW OP_ATTENTION,  WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_X35ATTN, PF_Q35, args_x35attn
+        BROW OP_CONV_L2,    WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_X35CONV, 0, args_x35conv
+        BROW OP_DELTA,      WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_X35DELTA, 0, args_x35delta
+        BROW OP_GATED_NORM, WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_X35GN, 0, args_x35gn
         ROW OP_EMBED,     WT_ANY, 0, FMT_F32, PC_ONE,  K_EMBED, PF_SSQ, args_embed
         ROW OP_EMBED,     WT_ANY, 0, FMT_F32, PC_MANY, K_EMBED, 0, args_embed
         ROW OP_NORM,      WT_ANY, FMT_F32, FMT_MNORM, PC_ONE, -1, PF_NEEDSSQ, 0
         ROW OP_NORM,      WT_ANY, FMT_F32, FMT_F32, PC_ONE, K_NORM, 0, args_norm
+        ROW OP_NORM,      WT_ANY, FMT_MADD, FMT_F32, PC_ONE, K_NORM, 0, args_norm      // a head norm over a prompt's last row (no last_row first)
         ROW OP_NORM,      WT_ANY, (FMT_F32 | FMT_MADD), FMT_MH, PC_MANY, K_NORM, PF_FOLD, args_norm
         ROW OP_MATMUL,    WT_Q4_K, FMT_F32,   FMT_F32, PC_ONE, K_MV_Q4K,     PF_RESID, args_mv
         ROW OP_MATMUL,    WT_Q4_K, FMT_MSWI,  FMT_F32, PC_ONE, (K_MV_Q4K+1), PF_RESID, args_mv
@@ -38,6 +46,9 @@ pack_rows:
         ROW OP_MATMUL,    WT_Q6_K, FMT_F32,   FMT_F32, PC_ONE, K_MV_Q6K,     PF_RESID, args_mv
         ROW OP_MATMUL,    WT_Q6_K, FMT_MSWI,  FMT_F32, PC_ONE, (K_MV_Q6K+1), PF_RESID, args_mv
         ROW OP_MATMUL,    WT_Q6_K, FMT_MNORM, FMT_F32, PC_ONE, (K_MV_Q6K+2), 0, args_mv
+        ROW OP_MATMUL,    WT_Q5_K, FMT_F32,   FMT_F32, PC_ONE, K_MV_Q5K,     PF_RESID, args_mv
+        ROW OP_MATMUL,    WT_Q5_K, FMT_MSWI,  FMT_F32, PC_ONE, (K_MV_Q5K+1), PF_RESID, args_mv
+        ROW OP_MATMUL,    WT_Q5_K, FMT_MNORM, FMT_F32, PC_ONE, (K_MV_Q5K+2), 0, args_mv
         ROW OP_MATMUL,    WT_Q8_0, FMT_F32,   FMT_F32, PC_ONE, K_MV_Q80,     PF_RESID, args_mv
         ROW OP_MATMUL,    WT_Q8_0, FMT_MSWI,  FMT_F32, PC_ONE, (K_MV_Q80+1), PF_RESID, args_mv
         ROW OP_MATMUL,    WT_Q8_0, FMT_MNORM, FMT_F32, PC_ONE, (K_MV_Q80+2), 0, args_mv
@@ -45,6 +56,8 @@ pack_rows:
         ROW OP_MATMUL,    WT_Q4_K, FMT_F32, FMT_F32, PC_MANY, K_MMF_Q4K, PF_ADDT, args_mm
         ROW OP_MATMUL,    WT_Q6_K, FMT_MH,  FMT_F32, PC_MANY, K_MM_Q6K,  PF_ADDT, args_mm
         ROW OP_MATMUL,    WT_Q6_K, FMT_F32, FMT_F32, PC_MANY, K_MMF_Q6K, PF_ADDT, args_mm
+        ROW OP_MATMUL,    WT_Q5_K, FMT_MH,  FMT_F32, PC_MANY, K_MM_Q5K,  PF_ADDT, args_mm
+        ROW OP_MATMUL,    WT_Q5_K, FMT_F32, FMT_F32, PC_MANY, K_MMF_Q5K, PF_ADDT, args_mm
         ROW OP_MATMUL,    WT_Q8_0, FMT_MH,  FMT_F32, PC_MANY, K_MM_Q80,  PF_ADDT, args_mm
         ROW OP_MATMUL,    WT_Q8_0, FMT_F32, FMT_F32, PC_MANY, K_MMF_Q80, PF_ADDT, args_mm
         ROW OP_ROPE_KV,   WT_ANY, FMT_F32, FMT_MROPE, PC_ONE, -1, 0, 0
@@ -81,7 +94,13 @@ rowbytes:
         mov     x2, #144
         mul     x0, x0, x2
         ret
-1:      cmp     w0, #WT_Q6_K
+1:      cmp     w0, #WT_Q5_K
+        b.ne    11f
+        lsr     x0, x1, #8
+        mov     x2, #176
+        mul     x0, x0, x2
+        ret
+11:     cmp     w0, #WT_Q6_K
         b.ne    2f
         lsr     x0, x1, #8
         mov     x2, #210
@@ -255,9 +274,13 @@ args_mv:
         b.hi    1f
         mov     w3, #2
         ldr     w4, [x22, #LD_KERNEL]
+        cmp     w4, #K_MV_Q5K                   // Q5_K's two-row kernels follow its own
+        b.hs    21f
         sub     w4, w4, #K_MV_Q4K
         add     w4, w4, #K_MV2
-        str     w4, [x22, #LD_KERNEL]
+        b       22f
+21:     add     w4, w4, #3
+22:     str     w4, [x22, #LD_KERNEL]
 1:      str     w3, [x20, #OC_MVNR]
         mov     w2, #MV_NSG                     // NR rows x MV_NSG simdgroups per threadgroup
         mul     w2, w2, w3
@@ -920,7 +943,282 @@ args_xswiglu:
         str     w0, [x22, #LD_TPT]
         AW_LEAVE 1
 
+// ---- Qwen3.5 -------------------------------------------------------------------
+// CONV_L2: the conv + SiLU (a thread per channel), then the q / k L2 norms
+args_x35conv:
+        AW_ENTER
+        AREC    x24, OPA_IN
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #X35C_X]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #X35C_LDX]
+        AREC    x24, OPA_OUT
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #X35C_Q]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #X35C_LDQ]
+        AREC    x24, OPA_IN2
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #X35C_K]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #X35C_LDK]
+        AREC    x24, OPA_A3
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #X35C_V]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #X35C_LDV]
+        ldr     x0, [x19, #OPA_W]
+        str     x0, [x23, #X35C_W]
+        ldr     x0, [x19, #CVA_STATE]
+        str     x0, [x23, #X35C_ST]
+        ldr     w0, [x20, #OC_ROWS]
+        str     w0, [x23, #X35C_B]
+        ldr     w1, [x19, #OPA_M]
+        str     w1, [x23, #X35C_C]
+        add     w1, w1, #255
+        lsr     w1, w1, #8
+        str     w1, [x22, #LD_GX]
+        ldr     w0, [x19, #CVA_NQK]
+        str     w0, [x23, #X35C_NQK]
+        ldr     w1, [x19, #CVA_DK]
+        mul     w1, w0, w1
+        str     w1, [x23, #X35C_KD]
+        ldr     w1, [x19, #CVA_EPS]
+        str     w1, [x23, #X35C_EPS]
+        ldr     w1, [x20, #OC_SP]
+        str     w1, [x23, #X35C_SP]
+        mov     w1, #X35C_SIZE
+        str     w1, [x22, #LD_BYTES]
+        mov     w1, #256
+        str     w1, [x22, #LD_TPT]
+        add     x9, x22, #LD_SIZE               // the L2 norms: a simdgroup per (head, row)
+        add     x10, x9, #LD_ARGS
+        mov     x11, #0
+1:      ldr     x12, [x23, x11]
+        str     x12, [x10, x11]
+        add     x11, x11, #8
+        cmp     x11, #X35C_SIZE
+        b.lo    1b
+        mov     w1, #K_X35L2
+        str     w1, [x9, #LD_KERNEL]
+        str     wzr, [x9, #LD_TGM]
+        lsl     w1, w0, #1
+        str     w1, [x9, #LD_GX]
+        ldr     w1, [x20, #OC_ROWS]
+        str     w1, [x9, #LD_GY]
+        mov     w1, #X35C_SIZE
+        str     w1, [x9, #LD_BYTES]
+        mov     w1, #32
+        str     w1, [x9, #LD_TPT]
+        AW_LEAVE 2
+
+// DELTA: a threadgroup per value head, a thread per value column
+args_x35delta:
+        AW_ENTER
+        AREC    x24, OPA_IN
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #X35D_Q]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #X35D_LDQ]
+        AREC    x24, OPA_IN2
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #X35D_K]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #X35D_LDK]
+        AREC    x24, OPA_A3
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #X35D_V]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #X35D_LDV]
+        AREC    x24, (OPA_A3 + 4)
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #X35D_AL]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #X35D_LDA]
+        AREC    x24, (OPA_A3 + 8)
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #X35D_BE]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #X35D_LDB]
+        AREC    x24, OPA_OUT
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #X35D_O]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #X35D_LDO]
+        ldr     x0, [x19, #DTA_STATE]
+        str     x0, [x23, #X35D_ST]
+        ldr     x0, [x19, #OPA_W]
+        str     x0, [x23, #X35D_ALOG]
+        ldr     x0, [x19, #OPA_W2]              // (the program's w2)
+        str     x0, [x23, #X35D_DTB]
+        ldr     w0, [x20, #OC_ROWS]
+        str     w0, [x23, #X35D_B]
+        ldp     w0, w1, [x19, #DTA_NQK]
+        str     w0, [x23, #X35D_NQK]
+        str     w1, [x23, #X35D_H]
+        str     w1, [x22, #LD_GX]
+        ldr     w0, [x20, #OC_SP]
+        str     w0, [x23, #X35D_SP]
+        mov     w0, #X35D_SIZE
+        str     w0, [x22, #LD_BYTES]
+        mov     w0, #128
+        str     w0, [x22, #LD_TPT]
+        AW_LEAVE 1
+
+// GATED_NORM: a simdgroup per (head, row)
+args_x35gn:
+        AW_ENTER
+        AREC    x24, OPA_IN
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #X35G_X]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #X35G_LDX]
+        AREC    x24, OPA_IN2
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #X35G_Z]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #X35G_LDZ]
+        AREC    x24, OPA_OUT
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #X35G_Y]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #X35G_LDY]
+        ldr     x0, [x19, #OPA_W]
+        str     x0, [x23, #X35G_W]
+        ldr     w0, [x20, #OC_ROWS]
+        str     w0, [x23, #X35G_B]
+        str     w0, [x22, #LD_GY]
+        ldr     w0, [x19, #OPA_M]
+        ldr     w1, [x19, #GNA_HDIM]
+        cmp     w1, #128
+        b.ne    9f
+        udiv    w0, w0, w1
+        str     w0, [x23, #X35G_H]
+        str     w0, [x22, #LD_GX]
+        ldr     w0, [x19, #GNA_EPS]
+        str     w0, [x23, #X35G_EPS]
+        mov     w0, #X35G_SIZE
+        str     w0, [x22, #LD_BYTES]
+        mov     w0, #32
+        str     w0, [x22, #LD_TPT]
+        AW_LEAVE 1
+9:      LADR    x0, s_x35hd
+        bl      die
+
+// x35_kv(x22 launch, w0 = kernel) -> w0 the cache's positions (the program's
+// MAXSEQ); the kernel + 1 (the f32 cache) in exact mode
+x35_kv:
+        LDRG    x1, ops_mode
+        ubfx    w1, w1, #1, #1                  // PM_EXACT
+        add     w0, w0, w1
+        str     w0, [x22, #LD_KERNEL]
+        LADR    x1, g_m
+        ldr     x0, [x1, #M_CTX]
+        ret
+
+// ROPE_KV, q and its gate interleaved: a threadgroup per row
+args_x35rope:
+        AW_ENTER
+        ldr     w0, [x19, #ATA_HDIM]
+        cmp     w0, #256
+        b.ne    9f
+        str     w0, [x23, #X35R_HD]
+        ldr     w1, [x19, #ATA_ROT]
+        cmp     w1, #0
+        csel    w1, w0, w1, eq
+        tst     w1, #63
+        b.ne    9f
+        str     w1, [x23, #X35R_ROT]
+        AREC    x24, OPA_IN
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #X35R_QG]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #X35R_LDQG]
+        AREC    x24, OPA_IN2
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #X35R_K]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #X35R_LDK]
+        AREC    x24, OPA_A3
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #X35R_V]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #X35R_LDV]
+        AREC    x24, OPA_OUT
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #X35R_Q]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #X35R_LDQ]
+        ldp     x0, x1, [x19, #ATA_QNORM]
+        stp     x0, x1, [x23, #X35R_QN]
+        ldp     x0, x1, [x19, #ATA_KCACHE]
+        stp     x0, x1, [x23, #X35R_KC]
+        ldp     w0, w1, [x19, #ATA_NH]
+        stp     w0, w1, [x23, #X35R_NH]
+        ldr     w0, [x19, #ATA_EPS]
+        str     w0, [x23, #X35R_EPS]
+        ldr     w0, [x19, #ATA_COS]
+        str     w0, [x23, #X35R_THETA]
+        ldr     w0, [x20, #OC_SP]
+        str     w0, [x23, #X35R_SP]
+        ldr     w0, [x20, #OC_ROWS]
+        str     w0, [x23, #X35R_B]
+        str     w0, [x22, #LD_GX]
+        mov     w0, #K_X35ROPE
+        bl      x35_kv
+        str     w0, [x23, #X35R_CTX]
+        mov     w0, #X35R_SIZE
+        str     w0, [x22, #LD_BYTES]
+        mov     w0, #256
+        str     w0, [x22, #LD_TPT]
+        AW_LEAVE 1
+9:      LADR    x0, s_x35hd
+        bl      die
+
+// ATTENTION, gated: a threadgroup per (head, row), a thread per dim
+args_x35attn:
+        AW_ENTER
+        ldr     w0, [x19, #ATA_HDIM]
+        cmp     w0, #256
+        b.ne    9f
+        AREC    x24, OPA_IN
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #X35A_Q]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #X35A_LDQ]
+        AREC    x24, OPA_IN2
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #X35A_G]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #X35A_LDG]
+        AREC    x24, OPA_OUT
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #X35A_O]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #X35A_LDO]
+        ldp     x0, x1, [x19, #ATA_KCACHE]
+        stp     x0, x1, [x23, #X35A_KC]
+        ldp     w0, w1, [x19, #ATA_NH]
+        stp     w0, w1, [x23, #X35A_NH]
+        str     w0, [x22, #LD_GX]
+        ldr     w0, [x20, #OC_SP]
+        str     w0, [x23, #X35A_SP]
+        ldr     w0, [x20, #OC_ROWS]
+        str     w0, [x23, #X35A_B]
+        str     w0, [x22, #LD_GY]
+        mov     w0, #K_X35ATTN
+        bl      x35_kv
+        str     w0, [x23, #X35A_CTX]
+        mov     w0, #X35A_SIZE
+        str     w0, [x22, #LD_BYTES]
+        mov     w0, #256
+        str     w0, [x22, #LD_TPT]
+        AW_LEAVE 1
+9:      LADR    x0, s_x35hd
+        bl      die
+
         .section __TEXT,__cstring
+s_x35hd:  .asciz "Qwen3.5: needs head dim 256 (rotary dims a multiple of 64) for attention, 128 for the DeltaNet heads"
 s_xemb:   .asciz "exact mode: the embedding must be Q8_0 or Q6_K"
 s_xatt:   .asciz "exact mode: attention shape not supported (head dim 128, q/k norms)"
 s_xglu:   .asciz "exact mode: feed-forward width above 16384"

@@ -712,7 +712,14 @@ do_op:
         LADR    x0, s_nostate
         bl      die
 .Lflddone:
-        ldr     w0, [x20, #OPA_OP]              // ARGMAX's input: the logits (prog_logits)
+        ldr     w0, [x20, #OPA_OP]              // FFN_GLU: gate | up into A3, then SWIGLU
+        cmp     w0, #OP_FFN_GLU
+        b.ne    0f
+        LDRG    x0, g_plan
+        cbnz    x0, 9f
+        bl      ffn_glu
+        b       9f
+0:      ldr     w0, [x20, #OPA_OP]              // ARGMAX's input: the logits (prog_logits)
         cmp     w0, #OP_ARGMAX
         b.ne    1f
         ldr     w0, [x20, #OPA_IN]
@@ -746,6 +753,41 @@ do_op:
         ldp     x23, x24, [sp, #48]
         ldp     x25, x26, [sp, #64]
         ldp     x29, x30, [sp], #80
+        ret
+
+// ffn_glu(): FFN_GLU (g_opa, W0 gate and W1 up stacked) as a MATMUL of both
+// into A3's row (gate | up), then SWIGLU of its halves into OUT
+ffn_glu:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        LADR    x19, g_opa
+        ldr     w20, [x19, #OPA_OUT]
+        ldr     w21, [x19, #OPA_M]
+        ldr     w22, [x19, #OPA_A3]
+        str     w22, [x19, #OPA_OUT]
+        mov     w0, #OP_MATMUL
+        str     w0, [x19, #OPA_OP]
+        str     wzr, [x19, #OPA_ADD]
+        bl      record_stacked
+        mov     w0, #OP_SWIGLU
+        str     w0, [x19, #OPA_OP]
+        str     w22, [x19, #OPA_IN]
+        mov     w0, w22
+        mov     w1, w21
+        bl      ops_view
+        str     w0, [x19, #OPA_IN2]
+        str     w20, [x19, #OPA_OUT]
+        str     w21, [x19, #OPA_M]
+        str     w21, [x19, #OPA_K]
+        str     wzr, [x19, #OPA_ADD]
+        str     wzr, [x19, #OPA_LDY]
+        mov     x0, x19
+        bl      ops_rec
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #48
         ret
 
 // plan_op(): sizes the runtime needs: the widest MATMUL that adds (the
@@ -979,6 +1021,8 @@ type_ok:
         b.eq    7f
         cmp     w1, #WT_Q6_K
         b.eq    7f
+        cmp     w1, #WT_Q5_K
+        b.eq    7f
 8:      mov     x0, #0                          // no kernels
         ret
 6:      mov     x0, #2                          // not in the program's list
@@ -998,9 +1042,25 @@ prog_setup:
         stp     x23, x24, [sp, #48]
         stp     x25, x26, [sp, #64]
         stp     x27, x28, [sp, #80]
-        LADR    x1, prog_qwen3
-        cbz     x0, 1f
-        bl      map_file
+        LADR    x1, prog_qwen3                  // built in: by general.architecture
+        cbnz    x0, 0f
+        LADR    x2, g_m
+        ldr     x3, [x2, #(M_ARCH + 8)]
+        cmp     x3, #6
+        b.ne    1f
+        ldr     x3, [x2, #M_ARCH]
+        ldr     w4, [x3]
+        ldrh    w5, [x3, #4]
+        movz    w6, #0x7771                     // "qwen"
+        movk    w6, #0x6e65, lsl #16
+        cmp     w4, w6
+        b.ne    1f
+        mov     w6, #0x3533                     // "35"
+        cmp     w5, w6
+        b.ne    1f
+        LADR    x1, prog_qwen35
+        b       1f
+0:      bl      map_file
         mov     x1, x0
 1:      adrp    x2, g_prog@PAGE
         str     x1, [x2, g_prog@PAGEOFF]
@@ -1535,6 +1595,9 @@ prog_arena:
         .p2align 3
 prog_qwen3:                                     // the shared Qwen3 program
         .incbin "qwen3.opb"
+        .p2align 3
+prog_qwen35:                                    // the shared Qwen3.5 program
+        .incbin "qwen35.opb"
 
         .section __TEXT,__cstring
 s_nokey:    .asciz "the GGUF lacks a key the program reads: "

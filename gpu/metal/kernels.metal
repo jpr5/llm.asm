@@ -23,6 +23,7 @@ using namespace metal;
 #define WT_F16  1
 #define WT_Q8_0 8
 #define WT_Q4_K 12
+#define WT_Q5_K 13
 #define WT_Q6_K 14
 
 #define HD 128                  // head_dim (Qwen3 dense: 128)
@@ -127,6 +128,22 @@ static inline void deq16_q4k(device const uchar *blk, int kk, thread half *o) {
     }
 }
 
+// Q5_K: { half d, dmin; u8 scales[12]; u8 qh[32]; u8 qs[128] } = 176 bytes:
+// sub-block j's weight i: the nibble (j odd: high) of qs[32 (j / 2) + i] and
+// bit j of qh[i] as bit 4
+static inline void deq16_q5k(device const uchar *blk, int kk, thread half *o) {
+    float d   = float(*(device const half *)blk);
+    float dm  = float(*(device const half *)(blk + 2));
+    int sb    = kk >> 5;
+    float sc, mn;
+    q4k_scale_min(blk + 4, sb, sc, mn);
+    float a = d * sc, b = dm * mn;
+    device const uchar *q = blk + 48 + 32 * (sb >> 1) + (kk & 16);
+    device const uchar *h = blk + 16 + (kk & 16);
+    const int sh = (sb & 1) ? 4 : 0;
+    for (int i = 0; i < 16; i++) o[i] = half(a * float(((q[i] >> sh) & 0xF) | (((h[i] >> sb) & 1) << 4)) - b);
+}
+
 // Q6_K: { u8 ql[128]; u8 qh[64]; i8 scales[16]; half d } = 210 bytes.
 static inline void deq16_q6k(device const uchar *blk, int kk, thread half *o) {
     float d  = float(*(device const half *)(blk + 208));
@@ -168,6 +185,14 @@ static inline float deq1(device const uchar *row, uint type, uint k) {
         q4k_scale_min(blk + 4, sb, sc, mn);
         uchar b = blk[16 + 32 * (sb >> 1) + (kk & 31)];
         int q = (sb & 1) ? (b >> 4) : (b & 0xF);
+        return float(*(device const half *)blk) * sc * float(q) - float(*(device const half *)(blk + 2)) * mn;
+    } else if (type == WT_Q5_K) {
+        device const uchar *blk = row + (k >> 8) * 176;
+        int kk = k & 255, sb = kk >> 5;
+        float sc, mn;
+        q4k_scale_min(blk + 4, sb, sc, mn);
+        uchar b = blk[48 + 32 * (sb >> 1) + (kk & 31)];
+        int q = ((sb & 1) ? (b >> 4) : (b & 0xF)) | (((blk[16 + (kk & 31)] >> sb) & 1) << 4);
         return float(*(device const half *)blk) * sc * float(q) - float(*(device const half *)(blk + 2)) * mn;
     } else if (type == WT_Q8_0) {
         device const uchar *blk = row + (k >> 5) * 34;
@@ -501,6 +526,56 @@ kernel void k_mv_q6k(device const uchar *W [[buffer(0)]], device uchar *A [[buff
 }
 
 // ----------------------------------------------------------------------------
+// GEMV, Q5_K: Q4_K's 8-lane layout (any block count), with the fifth bits:
+// lane (iq, ir) reads qh[8 ir .. 8 ir + 7] once for its four sub-blocks.
+template <int NR, int FL>
+kernel void k_mv_q5k(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                     constant MvArgs &a [[buffer(2)]],
+                     uint tg [[threadgroup_position_in_grid]],
+                     ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    MV_PROLOGUE
+    float acc[NR];
+    for (int r = 0; r < NR; r++) acc[r] = 0.0f;
+    const int nb = a.K >> 8;
+    const int ix = lane >> 3, iq = (lane >> 2) & 1, ir = lane & 3;
+    const uint m4 = 0x0F0F0F0Fu, m1 = 0x01010101u;
+    const uint s0 = 2 * iq, s1 = 2 * iq + 1, s2 = 2 * iq + 4, s3 = 2 * iq + 5;
+    for (int b = ix; b < nb; b += 4) {
+        const uint xi = 256 * b + 64 * iq + 8 * ir;
+        const float4 a0 = mv_in<FL>(x, x2, nw, rs, xi),       a1 = mv_in<FL>(x, x2, nw, rs, xi + 4);
+        const float4 b0 = mv_in<FL>(x, x2, nw, rs, xi + 32),  b1 = mv_in<FL>(x, x2, nw, rs, xi + 36);
+        const float4 c0 = mv_in<FL>(x, x2, nw, rs, xi + 128), c1 = mv_in<FL>(x, x2, nw, rs, xi + 132);
+        const float4 d0 = mv_in<FL>(x, x2, nw, rs, xi + 160), d1 = mv_in<FL>(x, x2, nw, rs, xi + 164);
+        const float4 one = float4(1.0f);
+        const float sa = dot(a0 + a1, one), sb = dot(b0 + b1, one);
+        const float sc_ = dot(c0 + c1, one), sd = dot(d0 + d1, one);
+        for (int r = 0; r < NR; r++) {
+            if (r >= nr) break;
+            device const uchar *blk = w0 + (ulong)r * a.ldw + b * 176;
+            const half2 dm = *(device const half2 *)blk;
+            device const ushort *sc = (device const ushort *)(blk + 4) + iq;
+            const ushort t0 = sc[0], t2 = sc[2], t4 = sc[4];
+            const uchar2 scl = as_type<uchar2>(ushort(t0 & 0x3f3f));
+            const uchar2 mnl = as_type<uchar2>(ushort(t2 & 0x3f3f));
+            const uchar2 sch = as_type<uchar2>(ushort((t4 & 0x0f0f) | ((t0 & 0xc0c0) >> 2)));
+            const uchar2 mnh = as_type<uchar2>(ushort(((t4 >> 4) & 0x0f0f) | ((t2 & 0xc0c0) >> 2)));
+            const uint2 qh = *(device const uint2 *)(blk + 16 + 8 * ir);
+            const uint2 qa = *(device const uint2 *)(blk + 48 + 32 * iq + 8 * ir);
+            const uint2 qb = *(device const uint2 *)(blk + 48 + 64 + 32 * iq + 8 * ir);
+#define Q5V(lo, hb, s) float4(as_type<uchar4>((lo) | ((((hb) >> (s)) & m1) << 4)))
+            const float da = dot(Q5V(qa.x & m4, qh.x, s0), a0) + dot(Q5V(qa.y & m4, qh.y, s0), a1);
+            const float db = dot(Q5V((qa.x >> 4) & m4, qh.x, s1), b0) + dot(Q5V((qa.y >> 4) & m4, qh.y, s1), b1);
+            const float dc = dot(Q5V(qb.x & m4, qh.x, s2), c0) + dot(Q5V(qb.y & m4, qh.y, s2), c1);
+            const float dd = dot(Q5V((qb.x >> 4) & m4, qh.x, s3), d0) + dot(Q5V((qb.y >> 4) & m4, qh.y, s3), d1);
+#undef Q5V
+            acc[r] += float(dm.x) * (float(scl.x) * da + float(scl.y) * db + float(sch.x) * dc + float(sch.y) * dd)
+                    - float(dm.y) * (float(mnl.x) * sa + float(mnl.y) * sb + float(mnh.x) * sc_ + float(mnh.y) * sd);
+        }
+    }
+    MV_EPILOGUE
+}
+
+// ----------------------------------------------------------------------------
 // GEMV, Q8_0: 4 lanes per 32-weight block, 8 blocks in flight.
 // ----------------------------------------------------------------------------
 template <int NR, int FL>
@@ -552,6 +627,12 @@ MV_INST("k_mv_q6k_n_r2", k_mv_q6k, 2, IN_NORM)
 MV_INST("k_mv_q80_r2",   k_mv_q80, 2, IN_X)
 MV_INST("k_mv_q80_s_r2", k_mv_q80, 2, IN_SWI)
 MV_INST("k_mv_q80_n_r2", k_mv_q80, 2, IN_NORM)
+MV_INST("k_mv_q5k",      k_mv_q5k, MV_NR, IN_X)
+MV_INST("k_mv_q5k_s",    k_mv_q5k, MV_NR, IN_SWI)
+MV_INST("k_mv_q5k_n",    k_mv_q5k, MV_NR, IN_NORM)
+MV_INST("k_mv_q5k_r2",   k_mv_q5k, 2, IN_X)
+MV_INST("k_mv_q5k_s_r2", k_mv_q5k, 2, IN_SWI)
+MV_INST("k_mv_q5k_n_r2", k_mv_q5k, 2, IN_NORM)
 
 // ----------------------------------------------------------------------------
 // GEMM on the tensor units: Y[B,M] = X[B,K] W[M,K]^T. A threadgroup of 4
@@ -593,6 +674,7 @@ kernel void k_mm(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1
                 device const uchar *wr = W + wo + (ulong)(rl + row) * a.ldw;
                 if (WT == WT_Q4_K)      deq16_q4k(wr + (k >> 8) * 144, k & 255, v);
                 else if (WT == WT_Q6_K) deq16_q6k(wr + (k >> 8) * 210, k & 255, v);
+                else if (WT == WT_Q5_K) deq16_q5k(wr + (k >> 8) * 176, k & 255, v);
                 else                    deq16_q80(wr + (k >> 5) * 34, k & 31, v);
             } else {
                 for (int i = 0; i < 16; i++) v[i] = 0;
@@ -617,6 +699,8 @@ template [[host_name("k_mm_q6k")]] kernel void k_mm<WT_Q6_K, half>(device const 
 template [[host_name("k_mm_q80")]] kernel void k_mm<WT_Q8_0, half>(device const uchar *, device uchar *, constant MmArgs &, threadgroup half *, uint2, ushort);
 template [[host_name("k_mmf_q4k")]] kernel void k_mm<WT_Q4_K, float>(device const uchar *, device uchar *, constant MmArgs &, threadgroup half *, uint2, ushort);
 template [[host_name("k_mmf_q6k")]] kernel void k_mm<WT_Q6_K, float>(device const uchar *, device uchar *, constant MmArgs &, threadgroup half *, uint2, ushort);
+template [[host_name("k_mm_q5k")]] kernel void k_mm<WT_Q5_K, half>(device const uchar *, device uchar *, constant MmArgs &, threadgroup half *, uint2, ushort);
+template [[host_name("k_mmf_q5k")]] kernel void k_mm<WT_Q5_K, float>(device const uchar *, device uchar *, constant MmArgs &, threadgroup half *, uint2, ushort);
 template [[host_name("k_mmf_q80")]] kernel void k_mm<WT_Q8_0, float>(device const uchar *, device uchar *, constant MmArgs &, threadgroup half *, uint2, ushort);
 
 // ----------------------------------------------------------------------------

@@ -26,6 +26,7 @@
 .equ WT_F16,    1
 .equ WT_Q8_0,   8
 .equ WT_Q4_K,   12
+.equ WT_Q5_K,   13
 .equ WT_Q6_K,   14
 
 // ---- kernels (order of kernel_names in mtl.s) ------------------------------
@@ -66,7 +67,16 @@
 .equ K_XT_Q80,   49
 .equ K_XATTN2,   50      // kx_attn for two / one query heads a kv head
 .equ K_XATTN1,   51
-.equ NKERNELS,   52
+.equ K_MV_Q5K,   52      // + 0, 1, 2 as K_MV_Q4K; + 3, 4, 5 the two-row ones
+.equ K_MM_Q5K,   58
+.equ K_MMF_Q5K,  59
+.equ K_X35CONV,  60      // Qwen3.5 (kernels_exact.metal)
+.equ K_X35L2,    61
+.equ K_X35DELTA, 62
+.equ K_X35GN,    63
+.equ K_X35ROPE,  64      // + 0 the half cache, + 1 f32
+.equ K_X35ATTN,  66      // + 0 half, + 1 f32
+.equ NKERNELS,   68
 
 // ---- model record g_m (gguf.s fills the general fields; main.s M_CTX) ------
 .equ M_DIM,      0       // <arch>.embedding_length (shown; the program reads its own)
@@ -321,6 +331,91 @@
 .equ XA_LDQ, 48
 .equ XA_LDO, 52
 .equ XA_SIZE, 64
+// Qwen3.5's argument blocks (kernels_exact.metal X35*Args)
+.equ X35C_X, 0
+.equ X35C_Q, 8
+.equ X35C_K, 16
+.equ X35C_V, 24
+.equ X35C_W, 32
+.equ X35C_ST, 40
+.equ X35C_B, 48
+.equ X35C_C, 52
+.equ X35C_KD, 56
+.equ X35C_NQK, 60
+.equ X35C_LDX, 64
+.equ X35C_LDQ, 68
+.equ X35C_LDK, 72
+.equ X35C_LDV, 76
+.equ X35C_EPS, 80
+.equ X35C_SP, 84
+.equ X35C_SIZE, 96
+.equ X35D_Q, 0
+.equ X35D_K, 8
+.equ X35D_V, 16
+.equ X35D_AL, 24
+.equ X35D_BE, 32
+.equ X35D_O, 40
+.equ X35D_ST, 48
+.equ X35D_ALOG, 56
+.equ X35D_DTB, 64
+.equ X35D_B, 72
+.equ X35D_H, 76
+.equ X35D_NQK, 80
+.equ X35D_LDQ, 84
+.equ X35D_LDK, 88
+.equ X35D_LDV, 92
+.equ X35D_LDA, 96
+.equ X35D_LDB, 100
+.equ X35D_LDO, 104
+.equ X35D_SP, 108
+.equ X35D_SIZE, 120
+.equ X35G_X, 0
+.equ X35G_Z, 8
+.equ X35G_Y, 16
+.equ X35G_W, 24
+.equ X35G_B, 32
+.equ X35G_H, 36
+.equ X35G_LDX, 40
+.equ X35G_LDZ, 44
+.equ X35G_LDY, 48
+.equ X35G_EPS, 52
+.equ X35G_SIZE, 64
+.equ X35R_QG, 0
+.equ X35R_K, 8
+.equ X35R_V, 16
+.equ X35R_Q, 24
+.equ X35R_QN, 32
+.equ X35R_KN, 40
+.equ X35R_KC, 48
+.equ X35R_VC, 56
+.equ X35R_SP, 64
+.equ X35R_NH, 68
+.equ X35R_NKV, 72
+.equ X35R_CTX, 76
+.equ X35R_B, 80
+.equ X35R_HD, 84
+.equ X35R_ROT, 88
+.equ X35R_LDQG, 92
+.equ X35R_LDK, 96
+.equ X35R_LDV, 100
+.equ X35R_LDQ, 104
+.equ X35R_EPS, 108
+.equ X35R_THETA, 112
+.equ X35R_SIZE, 128
+.equ X35A_Q, 0
+.equ X35A_G, 8
+.equ X35A_KC, 16
+.equ X35A_VC, 24
+.equ X35A_O, 32
+.equ X35A_SP, 40
+.equ X35A_NH, 44
+.equ X35A_NKV, 48
+.equ X35A_CTX, 52
+.equ X35A_B, 56
+.equ X35A_LDQ, 60
+.equ X35A_LDG, 64
+.equ X35A_LDO, 68
+.equ X35A_SIZE, 72
 // XsArgs
 .equ XS_G, 0
 .equ XS_U, 8

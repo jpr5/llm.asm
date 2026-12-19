@@ -1287,3 +1287,289 @@ template [[host_name("kx_t_q80")]] kernel void kx_t<WT_Q8_0>(device const uchar 
 XMV_INST("kx_mm_q4k",   kx_mv_q4k, 8)
 XMV_INST("kx_mm_q6k",   kx_mv_q6k, 8)
 XMV_INST("kx_mm_q80",   kx_mv_q80, 8)
+
+// ============================================================================
+// Qwen3.5 (the qwen35 program: Gated DeltaNet layers, gated full attention).
+// In the contract's arithmetic (docs/EXACT.md "Gated DeltaNet") where it is
+// written; f32 rows in and out. The delta rule's decay and write strength
+// are binary64 in the contract: here binary32 (fast mode only, so far).
+// ============================================================================
+static inline float csilu(float g) {                    // SwiGLU's silu (up = 1)
+    const float e = cexp(-fabs(g));
+    const float num = (as_type<uint>(g) >> 31) ? e : 1.0f;
+    return (num * g) / (e + 1.0f);
+}
+
+struct X35cArgs {               // CONV_L2: qkv rows -> q, k, v rows; the conv history [3][C]
+    ulong x, q, k, v, w, st;
+    uint  B, C, kd, nqk;
+    uint  ldx, ldq, ldk, ldv;
+    float eps; uint sp, pad0, pad1;
+};
+// the causal conv (kernel 4) and SiLU, a thread per channel over the rows in
+// order; the history from the state (zero when the pass starts at 0)
+kernel void x35_conv(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                     constant X35cArgs &a [[buffer(2)]], uint c [[thread_position_in_grid]]) {
+    if (c >= a.C) return;
+    device float *st = (device float *)(A + a.st);
+    float h0 = 0.0f, h1 = 0.0f, h2 = 0.0f;
+    if (a.sp != 0) { h0 = st[c]; h1 = st[a.C + c]; h2 = st[2 * a.C + c]; }
+    device const float *w = (device const float *)(W + a.w) + 4 * c;
+    const float w0 = w[0], w1 = w[1], w2 = w[2], w3 = w[3];
+    for (uint b = 0; b < a.B; b++) {
+        const float x = LDF(a.x)[(ulong)b * a.ldx + c];
+        float y = ((h0 * w0 + h1 * w1) + h2 * w2) + x * w3;
+        h0 = h1; h1 = h2; h2 = x;
+        y = csilu(y);
+        if (c < a.kd)          ((device float *)(A + a.q))[(ulong)b * a.ldq + c] = y;
+        else if (c < 2 * a.kd) ((device float *)(A + a.k))[(ulong)b * a.ldk + c - a.kd] = y;
+        else                   ((device float *)(A + a.v))[(ulong)b * a.ldv + c - 2 * a.kd] = y;
+    }
+    st[c] = h0; st[a.C + c] = h1; st[2 * a.C + c] = h2;
+}
+// q and k L2-normalized per head (128), q then scaled by fl(1 / sqrt(128));
+// a simdgroup per (head of q or k, row)
+kernel void x35_l2(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                   constant X35cArgs &a [[buffer(2)]], uint2 tg [[threadgroup_position_in_grid]],
+                   ushort lane [[thread_index_in_simdgroup]]) {
+    const uint u = tg.x, b = tg.y;
+    const bool isq = u < a.nqk;
+    device float *x = isq ? (device float *)(A + a.q) + (ulong)b * a.ldq + u * 128
+                          : (device float *)(A + a.k) + (ulong)b * a.ldk + (u - a.nqk) * 128;
+    float v[4], acc = 0.0f;
+    for (uint m = 0; m < 4; m++) { v[m] = x[lane + 32 * m]; acc = fma(v[m], v[m], acc); }
+    const float ss = tree32(acc, lane);
+    const float inv = 1.0f / sqrt(ss + a.eps);
+    const float qs = as_type<float>(0x3db504f3u);
+    for (uint m = 0; m < 4; m++) {
+        float y = inv * v[m];
+        if (isq) y = qs * y;
+        x[lane + 32 * m] = y;
+    }
+}
+
+struct X35dArgs {               // DELTA: q, k [B][kd], v [B][vd], alpha, beta [B][H] -> o [B][vd]
+    ulong q, k, v, al, be, o, st, alog, dtb;
+    uint  B, H, nqk, ldq;
+    uint  ldk, ldv, lda, ldb;
+    uint  ldo, sp, pad0, pad1;
+};
+// the gated delta rule: a threadgroup per value head, thread j its value
+// column S[.][j] (in registers), the rows in order
+kernel void x35_delta(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                      constant X35dArgs &a [[buffer(2)]], uint h [[threadgroup_position_in_grid]],
+                      uint j [[thread_index_in_threadgroup]]) {
+    threadgroup float qs[128], ks[128], gb[2];
+    device float *st = (device float *)(A + a.st) + (ulong)h * 128 * 128 + j;
+    float S[128];
+    for (uint i = 0; i < 128; i++) S[i] = (a.sp != 0) ? st[i * 128] : 0.0f;
+    const uint kh = h % a.nqk;
+    const float alog = ((device const float *)(W + a.alog))[h], dtb = ((device const float *)(W + a.dtb))[h];
+    for (uint b = 0; b < a.B; b++) {
+        qs[j] = LDF(a.q)[(ulong)b * a.ldq + kh * 128 + j];
+        ks[j] = LDF(a.k)[(ulong)b * a.ldk + kh * 128 + j];
+        if (j == 0) {
+            float sp = LDF(a.al)[(ulong)b * a.lda + h] + dtb;
+            if (!(sp > 20.0f)) sp = precise::log(precise::exp(sp) + 1.0f);
+            gb[0] = precise::exp(sp * alog);
+            gb[1] = 1.0f / (precise::exp(-LDF(a.be)[(ulong)b * a.ldb + h]) + 1.0f);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        const float dec = gb[0], beta = gb[1];
+        float kv = 0.0f;
+        for (uint i = 0; i < 128; i++) kv = fma(ks[i], S[i], kv);
+        const float delta = (LDF(a.v)[(ulong)b * a.ldv + h * 128 + j] - kv * dec) * beta;
+        float o = 0.0f;
+        for (uint i = 0; i < 128; i++) { S[i] = fma(ks[i], delta, S[i] * dec); o = fma(qs[i], S[i], o); }
+        ((device float *)(A + a.o))[(ulong)b * a.ldo + h * 128 + j] = o;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    for (uint i = 0; i < 128; i++) st[i * 128] = S[i];
+}
+
+struct X35gArgs {               // GATED_NORM: y = silu(z) * (rmsnorm(x per head) * w)
+    ulong x, z, y, w;
+    uint  B, H, ldx, ldz;
+    uint  ldy; float eps; uint pad0, pad1;
+};
+kernel void x35_gnorm(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                      constant X35gArgs &a [[buffer(2)]], uint2 tg [[threadgroup_position_in_grid]],
+                      ushort lane [[thread_index_in_simdgroup]]) {
+    const uint h = tg.x, b = tg.y;
+    device const float *x = LDF(a.x) + (ulong)b * a.ldx + h * 128;
+    device const float *z = LDF(a.z) + (ulong)b * a.ldz + h * 128;
+    device const float *w = (device const float *)(W + a.w);
+    device float *y = (device float *)(A + a.y) + (ulong)b * a.ldy + h * 128;
+    float v[4], acc = 0.0f;
+    for (uint m = 0; m < 4; m++) { v[m] = x[lane + 32 * m]; acc = fma(v[m], v[m], acc); }
+    const float ss = tree32(acc, lane);
+    const float inv = 1.0f / sqrt(ss / 128.0f + a.eps);
+    for (uint m = 0; m < 4; m++) {
+        const uint i = lane + 32 * m;
+        y[i] = csilu(z[i]) * ((v[m] * inv) * w[i]);
+    }
+}
+
+struct X35rArgs {               // ROPE_KV (q and its gate interleaved per head): q, K, V
+    ulong qg, k, v, q, qn, kn, kc, vc;
+    uint  sp, nh, nkv, ctx;
+    uint  B, hd, rot, ldqg;
+    uint  ldk, ldv, ldq; float eps;
+    float theta; uint pad0, pad1, pad2;
+};
+// a threadgroup per row, a simdgroup per head (lane l: dims l + 32 m): the
+// head's RMSNorm, then RoPE on the first rot dims (pairs i, i + rot / 2)
+template <int D, typename CT>
+kernel void x35_rope(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                     constant X35rArgs &a [[buffer(2)]], uint b [[threadgroup_position_in_grid]],
+                     ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    constexpr uint NM = D / 32;
+    const uint pos = a.sp + b, half_ = a.rot / 2;
+    for (uint u = sg; u < a.nh + 2 * a.nkv; u += 8) {
+        device const float *src;
+        device const float *nw = nullptr;
+        if (u < a.nh)              { src = LDF(a.qg) + (ulong)b * a.ldqg + u * 2 * D; nw = (device const float *)(W + a.qn); }
+        else if (u < a.nh + a.nkv) { src = LDF(a.k) + (ulong)b * a.ldk + (u - a.nh) * D; nw = (device const float *)(W + a.kn); }
+        else                       src = LDF(a.v) + (ulong)b * a.ldv + (u - a.nh - a.nkv) * D;
+        float v[NM];
+        for (uint m = 0; m < NM; m++) v[m] = src[lane + 32 * m];
+        if (u < a.nh + a.nkv) {
+            float acc = 0.0f;
+            for (uint m = 0; m < NM; m++) acc = fma(v[m], v[m], acc);
+            const float ss = tree32(acc, lane);
+            const float inv = 1.0f / sqrt(ss / float(D) + a.eps);
+            for (uint m = 0; m < NM; m++) v[m] = (v[m] * inv) * nw[lane + 32 * m];
+            const uint hm = half_ / 32;
+            for (uint m = 0; m < hm; m++) {
+                const uint i = lane + 32 * m;
+                const float f = float(pos) * precise::pow(a.theta, -float(2 * i) / float(a.rot));
+                const float c = precise::cos(f), s = precise::sin(f);
+                const float x0 = v[m], x1 = v[m + hm];
+                v[m] = x0 * c - x1 * s;
+                v[m + hm] = x0 * s + x1 * c;
+            }
+        }
+        if (u < a.nh) {
+            device float *dst = (device float *)(A + a.q) + (ulong)b * a.ldq + u * D;
+            for (uint m = 0; m < NM; m++) dst[lane + 32 * m] = v[m];
+        } else {
+            const uint h = (u < a.nh + a.nkv) ? u - a.nh : u - a.nh - a.nkv;
+            device CT *dst = (device CT *)(A + ((u < a.nh + a.nkv) ? a.kc : a.vc)) + ((ulong)h * a.ctx + pos) * D;
+            for (uint m = 0; m < NM; m++) dst[lane + 32 * m] = CT(v[m]);
+        }
+    }
+}
+
+struct X35aArgs {               // ATTENTION, gated: o = attn(q) * sigmoid(gate)
+    ulong q, g, kc, vc, o;
+    uint  sp, nh, nkv, ctx;
+    uint  B, ldq, ldg, ldo;
+};
+// a threadgroup per (head, row), D threads: as kx_attn's contract (scores
+// by the 32-lane tree, softmax_ml, chunks of 512 merged), then the gate
+template <int D, typename CT>
+static inline void ychunk35(threadgroup float *s, threadgroup float *ms, threadgroup const float *q,
+                            device const CT *kc, uint t0, uint t1, float scale, uint tid) {
+    const uint n = t1 - t0;
+    for (uint t = tid; t < n; t += D) {
+        device const CT *k = kc + (ulong)(t0 + t) * D;
+        float acc[32];
+        for (int l = 0; l < 32; l++) acc[l] = 0.0f;
+        for (int i = 0; i < D; i++) acc[i & 31] = fma(q[i], float(k[i]), acc[i & 31]);
+        float v[8], w[4];
+        for (int l = 0; l < 8; l++) v[l] = (acc[l] + acc[l + 8]) + (acc[l + 16] + acc[l + 24]);
+        for (int l = 0; l < 4; l++) w[l] = v[l] + v[l + 4];
+        s[t] = ((w[0] + w[1]) + (w[2] + w[3])) * scale;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid < 32) {
+        const ushort l = ushort(tid);
+        float M;
+        if (n < 64) {
+            M = s[0];
+            for (uint i = 1; i < n; i++) M = cmax(M, s[i]);
+        } else {
+            const uint ng = n / 32;
+            float acc = s[l];
+            for (uint gi = 1; gi < ng; gi++) acc = cmax(acc, s[32 * gi + l]);
+            const float a8 = simd_shuffle(acc, ushort((l + 8) & 31)), a16 = simd_shuffle(acc, ushort((l + 16) & 31));
+            const float a24 = simd_shuffle(acc, ushort((l + 24) & 31));
+            const float v = cmax(cmax(acc, a8), cmax(a16, a24));
+            const float u = cmax(v, simd_shuffle(v, ushort((l + 4) & 31)));
+            const float u0 = simd_shuffle(u, 0), u1 = simd_shuffle(u, 1), u2 = simd_shuffle(u, 2), u3 = simd_shuffle(u, 3);
+            M = cmax(cmax(u0, u2), cmax(u1, u3));
+            for (uint i = 32 * ng; i < n; i++) M = cmax(M, s[i]);
+        }
+        if (l == 0) ms[0] = M;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const float M = ms[0];
+    for (uint t = tid; t < n; t += D) s[t] = cexp(s[t] - M);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid < 8) {
+        float acc = 0.0f;
+        for (uint i = tid; i < 8 * (n / 8); i += 8) acc = acc + s[i];
+        const float s0 = simd_shuffle(acc, 0), s1 = simd_shuffle(acc, 1), s2 = simd_shuffle(acc, 2), s3 = simd_shuffle(acc, 3);
+        const float s4 = simd_shuffle(acc, 4), s5 = simd_shuffle(acc, 5), s6 = simd_shuffle(acc, 6), s7 = simd_shuffle(acc, 7);
+        float S = ((s0 + s4) + (s1 + s5)) + ((s2 + s6) + (s3 + s7));
+        for (uint i = 8 * (n / 8); i < n; i++) S = S + s[i];
+        if (tid == 0) ms[1] = S;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+}
+template <int D, typename CT>
+kernel void x35_attn(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                     constant X35aArgs &a [[buffer(2)]], uint2 tg [[threadgroup_position_in_grid]],
+                     uint tid [[thread_index_in_threadgroup]]) {
+    threadgroup float q[D];
+    threadgroup float s[ATT_CHUNK];
+    threadgroup float ms[2];
+    threadgroup float mc[128], sc[128];
+    const uint hq = tg.x, b = tg.y, pos = a.sp + b;
+    const uint h = hq / (a.nh / a.nkv);
+    device const CT *kc = (device const CT *)(A + a.kc) + (ulong)h * a.ctx * D;
+    device const CT *vc = (device const CT *)(A + a.vc) + (ulong)h * a.ctx * D;
+    q[tid] = LDF(a.q)[(ulong)b * a.ldq + hq * D + tid];
+    const float scale = 1.0f / sqrt(float(D));
+    const uint nch = pos / ATT_CHUNK + 1;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float out = 0.0f;
+    if (nch == 1) {
+        ychunk35<D, CT>(s, ms, q, kc, 0, pos + 1, scale, tid);
+        const float r = 1.0f / ms[1];
+        float o = 0.0f;
+        for (uint t = 0; t <= pos; t++) o = fma(s[t] * r, float(vc[(ulong)t * D + tid]), o);
+        out = o;
+    } else {
+        for (uint c = 0; c < nch; c++) {
+            ychunk35<D, CT>(s, ms, q, kc, c * ATT_CHUNK, min((c + 1) * ATT_CHUNK, pos + 1), scale, tid);
+            if (tid == 0) { mc[c] = ms[0]; sc[c] = ms[1]; }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+        if (tid == 0) {
+            float M = mc[0];
+            for (uint c = 1; c < nch; c++) M = cmax(M, mc[c]);
+            float L = 0.0f;
+            for (uint c = 0; c < nch; c++) { const float w = cexp(mc[c] - M) * sc[c]; mc[c] = w; L = L + w; }
+            for (uint c = 0; c < nch; c++) mc[c] = mc[c] / L;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint c = 0; c < nch; c++) {
+            const uint t0 = c * ATT_CHUNK, t1 = min((c + 1) * ATT_CHUNK, pos + 1);
+            ychunk35<D, CT>(s, ms, q, kc, t0, t1, scale, tid);
+            const float r = 1.0f / ms[1];
+            float o = 0.0f;
+            for (uint t = t0; t < t1; t++) o = fma(s[t - t0] * r, float(vc[(ulong)t * D + tid]), o);
+            out = fma(mc[c], o, out);
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+    }
+    const float g = LDF(a.g)[(ulong)b * a.ldg + hq * 2 * D + D + tid];
+    const float e = cexp(-fabs(g));
+    const float num = (as_type<uint>(g) >> 31) ? e : 1.0f;
+    ((device float *)(A + a.o))[(ulong)b * a.ldo + hq * D + tid] = (num * out) / (e + 1.0f);
+}
+template [[host_name("x35_rope_h")]] kernel void x35_rope<256, half>(device const uchar *, device uchar *, constant X35rArgs &, uint, ushort, ushort);
+template [[host_name("x35_rope_f")]] kernel void x35_rope<256, float>(device const uchar *, device uchar *, constant X35rArgs &, uint, ushort, ushort);
+template [[host_name("x35_attn_h")]] kernel void x35_attn<256, half>(device const uchar *, device uchar *, constant X35aArgs &, uint2, uint);
+template [[host_name("x35_attn_f")]] kernel void x35_attn<256, float>(device const uchar *, device uchar *, constant X35aArgs &, uint2, uint);

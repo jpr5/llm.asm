@@ -487,7 +487,12 @@ ops_rec:
         tst     w0, w1
         b.eq    5f
         ldr     w0, [x26, #PE_FLAGS]
-        tst     w0, #PF_NEEDSSQ
+        tst     w0, #PF_Q35                     // Qwen3.5's gated attention rows
+        b.eq    45f
+        ldr     w1, [x19, #ATA_FLAGS]
+        tst     w1, #ATF_QGATE
+        b.eq    5f
+45:     tst     w0, #PF_NEEDSSQ
         b.eq    6f
         cbz     w28, 5f
         b       6f

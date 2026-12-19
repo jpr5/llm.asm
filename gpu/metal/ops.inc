@@ -26,6 +26,10 @@
 .equ OP_ARGMAX,     7
 .equ OP_LAST_ROW,   8
 .equ OP_QUANT,      9
+.equ OP_CONV_L2,    10      // Qwen3.5: causal conv4 + SiLU, q / k L2-normalized (CVA_*)
+.equ OP_DELTA,      11      // the gated delta rule (DTA_*)
+.equ OP_GATED_NORM, 12      // A2 = rmsnorm per head(A0) * W0 * silu(A1)
+.equ OP_FFN_GLU,    13      // A2 = silu(A0 W0^T) * (A0 W1^T); A3 a scratch of 2M a row
 
 // ---- one op call (OPA): the shared 304-byte record (OPLAYER-INTERFACE v2;
 // gpu/bm/runtime/ops/ops.inc on the oplayer branch). The program interpreter
@@ -80,6 +84,20 @@
 .equ ATA_MAXSEQ,    152     // u32
 .equ ATF_QKNORM,    1
 .equ ATF_F16KV,     2
+.equ ATF_QGATE,     8       // q and its gate interleaved per head (Qwen3.5)
+.equ ATF_GATE,      16      // ATTENTION: out *= sigmoid(gate)
+// AUX of CONV_L2, DELTA, GATED_NORM (gpu/bm/runtime/ops/ops.inc)
+.equ CVA_STATE,     48      // u64 this layer's conv state (arena)
+.equ CVA_NQK,       56      // u32 q / k heads
+.equ CVA_NV,        60      // u32 v heads
+.equ CVA_DK,        64      // u32 q / k head dim
+.equ CVA_DV,        68      // u32 v head dim
+.equ CVA_EPS,       72      // f32 L2 eps
+.equ DTA_STATE,     48      // u64 this layer's recurrent state (arena)
+.equ DTA_NQK,       56
+.equ DTA_NV,        60
+.equ GNA_EPS,       56      // f32
+.equ GNA_HDIM,      60      // u32
 // AUX of NORM
 .equ NRA_W,         48      // u64 weights (file offset)
 .equ NRA_EPS,       56      // f32
@@ -152,6 +170,7 @@
 .equ PF_ADDT,       4       // MATMUL ADD over rows: writes t, A2 becomes MADD
 .equ PF_FOLD,       8       // reads A0 in form MADD and leaves it f32 (adds t in place)
 .equ PF_NEEDSSQ,    16      // only when A0 has partial sums of squares
+.equ PF_Q35,        32      // ROPE_KV / ATTENTION: only with ATF_QGATE (Qwen3.5's gated attention)
 
 // ---- launch descriptors: a row's argument writer fills one or two ----------
 // (the backend runs them in order, with a barrier between)

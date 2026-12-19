@@ -298,3 +298,41 @@ Compute wave save/restore (a trap handler and context save area, as
 amdgpu's `cwsr_trap_handler_gfx10.asm` and the MQD's save-area fields for
 gfx11): without it, long kernels on a shared VF (NV4) can still be cut or
 reset by the host; run long kernels on NV24.
+
+## The Radeon PRO V620 (Azure NGads V620), December 18, 2026
+
+Azure's NGads V620 sizes give the guest an SR-IOV VF of a Radeon PRO V620
+(Navi 21, gfx1030: GC 10.3.0, PSP 11.0.7, SDMA 5.2, VCN 3.0): PCI
+`1002:73ae` ("Radeon Pro V620 MxGPU", subsystem `1002:0e34`) at
+`0002:00:00.0`, BAR0 32 GB (VRAM, of which 7,568 MB belong to an NG8 VF),
+BAR2 2 MB (doorbells), BAR5 1 MB (registers), reset by FLR; vfio-pci
+(noiommu) takes it and resets it. The mailbox is the NV one (mxgpu_nv:
+REQ_GPU_INIT_DATA, REQ_GPU_INIT_ACCESS answered at once), the PF2VF block sits
+at VRAM 0x10000 (feature flags 0x69: no GIM_LOAD_UCODES; register access
+flags 7: IH through PSP, MMHUB and GC through the RLC).
+
+No Linux driver brings GFX up on these hosts. amdgpu (in-tree, Linux 7.0, and
+AMD's amdgpu-dkms 7.2.3; only an instrument) gets through the mailbox, IP
+discovery and the PSP ring, and then the host's PSP refuses every image the
+guest loads with LOAD_IP_FW:
+
+| sessions (`rdna-run/v620-s1` .. `s3`) | size | refused |
+|---|---|---|
+| linux-firmware af1629cc (AMD's 31.70.1 `sienna_cichlid_*` are the same bytes) | NG8 (two sessions), NG32 | SDMA0, status 0xFFFF0007 |
+| the same with SDMA and VCN masked off (`ip_block_mask=0xfffffe7f`) | NG8, NG32 | CP_CE, 0xFFFF0007 |
+| CP images at linux-firmware 2023-09, 2022-07, 2021-08 | NG8 | CP_CE, 0xFFFF0007 |
+| AMD's `sienna_cichlid_cap.bin` (31.70.1) | NG8 | CAP, 0x80000101 |
+| every load skipped (amdgpu-dkms patched to skip LOAD_IP_FW on MP0 11.0.7) | NG8 | none; then "rlc autoload: gc ucode autoload timeout": the host has not loaded the CP for the VF |
+
+Microsoft documents only Windows drivers (AMD Software: Cloud Edition) for
+NGads V620; its Linux guide covers the V710 alone. Without CP firmware the
+host takes, no driver on the VF can run a kernel, TIE's included, so TIE's
+driver has no V620 family adapter and there is no llama.cpp bar on Azure.
+What a V620 adapter needs once a host takes the firmware (or on a V620 or
+RX 6800-class board outside Azure): the NV mailbox and PF2VF as the V710
+driver has them, PSP v11's SR-IOV ring (C2PMSG_101..103, as v13's) with
+LOAD_IP_FW for CE, PFP, ME, MEC (and its jump table), RLCG for the GC
+registers, gfx10's KIQ mapping the compute queue (MQD v10; no MES on
+gfx10.3), VMID 0's page table for a cached view of VRAM as the V710's shim
+makes, and the PM4 encoder as it is. The kernels are ready for it: the gfx10
+pack (docs/GPU-OPS.md, "The gfx10 and gfx12 packs").

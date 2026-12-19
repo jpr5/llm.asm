@@ -1447,6 +1447,48 @@ gave the same bytes on the emulator; none is kept: more waves and a
 larger tile both cost time, so the Q8_0 GEMM is not held back by its
 occupancy or its combine.
 
+## The gfx10 and gfx12 packs (AMD RDNA2, RDNA4)
+
+Two more kernel packs for the same runtime, programs, host and PM4 encoder:
+`gpu/bm/kernels/gfx10` (RDNA2, gfx1030: the Radeon PRO V620, RX 6800/6900,
+W6800) and `gpu/bm/kernels/gfx12` (RDNA4, gfx1201: the Radeon AI PRO R9700).
+Neither has run on a GPU: the V620s Azure rents refuse every firmware image a
+Linux guest loads (docs/GPU-AMD.md, "The Radeon PRO V620"), and no RDNA4 is
+rentable. What they are checked against: llvm-mc, the emulator, and the CPU
+engine's exact logits through tieops on the emulated GPU.
+
+| piece | gfx10 | gfx12 |
+|---|---|---|
+| instruction forms | `isa.inc`, `isa_ops.inc` (`tools/gen_isa.py`): the gfx11 pack's macro names, operands and operand numbers, gfx10's machine code; gfx10's software hazards (LLVM's GCNHazardRecognizer for GFX10: VMEM-to-scalar write, SMEM-to-vector write, v_cmpx and EXEC, v_cmpx and permlane, LDS and VMEM across a branch) resolved as the instructions are written | the same, gfx12's machine code: SMEM and 96-bit VGLOBAL formats, s_waitcnt written as s_wait_loadcnt / dscnt / kmcnt, s_barrier as signal + wait, `*_num_f32` min / max, the workgroup ids moved from TTMP9 / TTMP7 to s2..s4 by the descriptor's prologue |
+| kernels | gfx11's sources for every kernel RDNA2 can run (GEMVs both modes, norms, quant, SwiGLU, RoPE, attention, embedding, argmax, copy, fast mode's element rows); `k_norm`, `k_attn`, `k_attn_g` re-based for gfx10's 12-bit global offsets (`tools/far.py`); `k_mm_q80`, `k_mm_q4k` by `v_dot4_i32_i8` (RDNA2 has no WMMA) | gfx11's sources as they are, and gfx10's dot4 GEMMs (gfx12's WMMAs take other operand layouts than gfx11's) |
+| pack | `ops_pack.asm` (`tools/pack.py`): gfx11's argument writers, predicates, layouts and hooks with the gfx10 table | the same table (`tools/pack.py`) |
+| build | `scripts/gpu/ops_gfx10.sh` | `scripts/gpu/ops_gfx12.sh` |
+
+The dot4 GEMMs keep docs/EXACT.md's steps, so they are rows of both modes, as
+gfx11's exact GEMMs: a 32 x 32 tile (rows x tokens) a workgroup of four
+waves, wave p the 32-blocks b = p (mod 4) in order (chain F[p], and G[p] for
+Q4_K); lane l is row l and VGPR i token i; a lane reads its row's block
+itself, the 32 tokens' blocks go through the wave's 1,280 bytes of LDS and
+come back a token ahead at one address (broadcast); the chains meet in LDS
+as in gfx11's. Every prompt GEMM and the fast rows' WMMA forms that gfx11 has
+and these packs lack (fast mode's 64 x 128 GEMMs, the f16 Q6_K GEMM, fast
+prompt attention on WMMA) fall to the next matching row: the dot4 GEMMs, the
+GEMVs (fast mode's Q6_K prompts), `k_attn_g`.
+
+Checks (`make test-gfx10-isa test-gfx10-kernels test-gfx10-prompts`, and the
+`gfx12` three; the prompts on x86-64 Linux), December 18, 2026:
+
+| check | gfx10 | gfx12 |
+|---|---|---|
+| every form (self-test) and every kernel of the image against llvm-mc | the self-test and 16 kernel sources, LLVM 23 (Homebrew) and LLVM 18 (Ubuntu 24.04) | the self-test and 16 kernel sources, LLVM 23 and LLVM 18 |
+| gfx11's kernel cases on the image, both wave orders, perturbed rcp / sqrt | 84 cases, 168 runs, all the reference's bytes | 84 cases, 168 runs, the same |
+| exact prompts through tieops on the emulated GPU against the x86 CPU engine (`synth-g4-mix`, the LM head's first 2,048 logits) | 1, 3, 5 in chunks of 4, 9 tokens: `d4f8ab84`, `ec111ae0`, `f3fdbef0`, `0034c918`, the CPU's bytes (the 9-token prompt through the dot4 GEMMs) | the same four prompts, the same four md5s: the CPU's bytes |
+
+What only a GPU can settle is gfx11's list ("On the GPU" above) for these
+ISAs, the gfx10 hazard rules as written here, and speed: the GEMMs are a
+first port of the design, not tuned against llama.cpp's RDNA2 MMQ (dp4a)
+kernels on hardware.
+
 ## The engine
 
 `gpu/bm/engine.asm` loads the op runtime's blob and asks `ops_probe`

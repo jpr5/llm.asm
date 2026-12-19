@@ -109,6 +109,12 @@
 %define OP_SCALE        17      ; A2[B, K] = A0[B, K] * SCA_C (each value fl(x c))
 %define OP_COUNT        18      ; (graph.asm out_slots; MOE_ROUTE .. GATE_ADD and the
                                 ; Qwen4 ops: Metal only so far, no rows here)
+%define OP_QSA_INDEX    26      ; Qwen4's QSA indexer: A0 (queries, nh x hd) normed by W0
+                                ;  and rotated, A1 (raw keys) kept, the blocks of kpool
+                                ;  keys pooled (mean, W1 norm, rotated), each row's top
+                                ;  top/kpool blocks by sum_h relu(q_h . key) into A2 as
+                                ;  [count | blocks ascending] (count ~0: all cells); A3 a
+                                ;  scratch of MAXSEQ / kpool scores a row (QSA_*)
 
 ; ---------------------------------------------------------------------------
 ; One op call (the program fills it; ops_record reads it).
@@ -160,6 +166,7 @@
 %define ATA_ROT         (OPA_AUX + 76)  ; u32 rotary dims (0: head_dim)
 %define ATA_BIAS        (OPA_AUX + 80)  ; q, k, v bias VAs (ATF_BIAS)
 %define ATA_MAXSEQ      (OPA_AUX + 104) ; u32 cache positions
+%define ATA_KPOOL       (OPA_AUX + 108) ; u32 ATTENTION with A4 (Qwen4's QSA selection): its block size
 %define NRA_W           (OPA_AUX + 0)   ; OP_NORM: weights VA
 %define NRA_EPS         (OPA_AUX + 8)   ; OP_NORM: f32 eps
 %define NRA_FLAGS       (OPA_AUX + 12)  ; OP_NORM: NRF_*
@@ -217,6 +224,16 @@
 %define PMA_EPS         (OPA_AUX + 20)  ; f32
 %define PMA_N           (OPA_AUX + 24)  ; u32 dilation (the n-gram size)
 %define PMA_KERN        (OPA_AUX + 28)  ; u32 conv taps
+; OP_QSA_INDEX
+%define QSA_RAW         (OPA_AUX + 0)   ; u64 the raw keys [MAXSEQ][hd] (f16) VA
+%define QSA_POOL        (OPA_AUX + 8)   ; u64 the pooled keys [MAXSEQ / kpool][hd] (f16) VA
+%define QSA_NH          (OPA_AUX + 16)  ; u32 indexer heads
+%define QSA_HD          (OPA_AUX + 20)  ; u32 their width
+%define QSA_TOP         (OPA_AUX + 24)  ; u32 cells kept (top_k)
+%define QSA_KPOOL       (OPA_AUX + 28)  ; u32 cells a block
+%define QSA_EPS         (OPA_AUX + 32)  ; f32
+%define QSA_ROT         (OPA_AUX + 36)  ; u32 rotary dims
+%define QSA_THETA       (OPA_AUX + 40)  ; f32 RoPE base
 
 ; ---------------------------------------------------------------------------
 ; Kernel pack rows (pack_table .. pack_table_end). The first row whose OP,

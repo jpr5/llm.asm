@@ -25,6 +25,7 @@ using namespace metal;
 #define WT_Q4_K 12
 #define WT_Q5_K 13
 #define WT_Q6_K 14
+#define WT_BF16 30
 
 #define HD 128                  // head_dim (Qwen3 dense: 128)
 
@@ -167,6 +168,12 @@ static inline void deq16_q80(device const uchar *blk, int kk, thread half *o) {
     float d = float(*(device const half *)blk);
     device const char *q = (device const char *)(blk + 2) + (kk & 16);
     for (int i = 0; i < 16; i++) o[i] = half(d * float(q[i]));
+}
+
+// BF16: 16 values from element kk of the row (Qwen4's indexer projections)
+static inline void deq16_bf16(device const uchar *row, int kk, thread half *o) {
+    device const ushort *p = (device const ushort *)row + kk;
+    for (int i = 0; i < 16; i++) o[i] = half(as_type<float>(uint(p[i]) << 16));
 }
 
 static inline float deq1(device const uchar *row, uint type, uint k) {
@@ -675,6 +682,7 @@ kernel void k_mm(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1
                 if (WT == WT_Q4_K)      deq16_q4k(wr + (k >> 8) * 144, k & 255, v);
                 else if (WT == WT_Q6_K) deq16_q6k(wr + (k >> 8) * 210, k & 255, v);
                 else if (WT == WT_Q5_K) deq16_q5k(wr + (k >> 8) * 176, k & 255, v);
+                else if (WT == WT_BF16) deq16_bf16(wr, k, v);
                 else                    deq16_q80(wr + (k >> 5) * 34, k & 31, v);
             } else {
                 for (int i = 0; i < 16; i++) v[i] = 0;
@@ -702,6 +710,30 @@ template [[host_name("k_mmf_q6k")]] kernel void k_mm<WT_Q6_K, float>(device cons
 template [[host_name("k_mm_q5k")]] kernel void k_mm<WT_Q5_K, half>(device const uchar *, device uchar *, constant MmArgs &, threadgroup half *, uint2, ushort);
 template [[host_name("k_mmf_q5k")]] kernel void k_mm<WT_Q5_K, float>(device const uchar *, device uchar *, constant MmArgs &, threadgroup half *, uint2, ushort);
 template [[host_name("k_mmf_q80")]] kernel void k_mm<WT_Q8_0, float>(device const uchar *, device uchar *, constant MmArgs &, threadgroup half *, uint2, ushort);
+template [[host_name("k_mm_bf16")]] kernel void k_mm<WT_BF16, half>(device const uchar *, device uchar *, constant MmArgs &, threadgroup half *, uint2, ushort);
+template [[host_name("k_mmf_bf16")]] kernel void k_mm<WT_BF16, float>(device const uchar *, device uchar *, constant MmArgs &, threadgroup half *, uint2, ushort);
+
+// BF16 GEMV (one token, f32 input): MV_NR rows a simdgroup, as the others' grid
+kernel void k_mv_bf16(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                      constant MvArgs &a [[buffer(2)]], uint tg [[threadgroup_position_in_grid]],
+                      ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    const int row0 = (int(tg) * MV_NSG + sg) * MV_NR;
+    if (row0 >= int(a.M)) return;
+    device const float *x = LOADF(a.x);
+    device float *y = (device float *)(A + a.y);
+    for (int r = 0; r < MV_NR && row0 + r < int(a.M); r++) {
+        device const ushort *w = (device const ushort *)(W + a.w + (ulong)(row0 + r) * a.ldw);
+        float acc = 0.0f;
+        for (uint k = lane * 4; k < a.K; k += 128) {
+            const ushort4 u = *(device const ushort4 *)(w + k);
+            const float4 wv = float4(as_type<float>(uint(u.x) << 16), as_type<float>(uint(u.y) << 16),
+                                     as_type<float>(uint(u.z) << 16), as_type<float>(uint(u.w) << 16));
+            acc += dot(wv, *(device const float4 *)(x + k));
+        }
+        acc = simd_sum(acc);
+        if (lane == 0) y[row0 + r] = (a.flags & 2) ? y[row0 + r] + acc : acc;
+    }
+}
 
 // ----------------------------------------------------------------------------
 // Decode attention. Threadgroup = (query head hq, chunk c of the positions),
@@ -1635,4 +1667,143 @@ kernel void k_ple_conv(device const uchar *W [[buffer(0)]], device uchar *A [[bu
         const int t = int(a.B) - H + r;
         hist[(ulong)r * C + c] = (t >= 0) ? nrm[(ulong)t * a.ldn + c] : h[r + int(a.B)];
     }
+}
+
+// ---- QSA (Qwen4's sparse attention indexer) ---------------------------------------
+// After llama.cpp's build_qsa_sel / build_qsa_mask: the raw indexer keys are
+// kept per cell; a block of kp cells is pooled (mean, rmsnorm, RoPE at its
+// first cell) once complete; a row scores the blocks complete at it by
+// sum_h relu(q_h . key) (the reference's 1 / sqrt(hd) scale does not change
+// the order) and keeps the top top / kp of them and its incomplete tail.
+struct QsaArgs {
+    ulong q, k, raw, pool, sc, sel, qn, kn;     // A: queries (normed in place), raw keys, the
+                                                // two key stores, scores, selections; W: norms
+    uint  B, sp, nh, hd;
+    uint  top, kp, rot, ldq;
+    uint  ldk, ldsc, ldsel, j0;                 // j0: the first block this run completes
+    float eps, theta; uint nblk, pad;
+};
+// rmsnorm of a hd-wide vector (a thread per element, hd = 128: 4 simdgroups),
+// then RoPE on the first rot elements (pairs i, i + rot / 2)
+static inline float qsa_nr(float v, float w, uint p, constant QsaArgs &a, uint t, ushort sg,
+                           threadgroup float *part, threadgroup float *sh) {
+    float ss = simd_sum(v * v);
+    if ((t & 31) == 0) part[sg] = ss;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    ss = part[0] + part[1] + part[2] + part[3];
+    v = v * rsqrt(ss / float(a.hd) + a.eps) * w;
+    sh[t] = v;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const uint hr = a.rot / 2;
+    if (t < a.rot) {
+        const uint i = t % hr;
+        const float f = float(p) * precise::pow(a.theta, -float(2 * i) / float(a.rot));
+        const float c = precise::cos(f), s = precise::sin(f);
+        const float x0 = sh[i], x1 = sh[i + hr];
+        v = (t < hr) ? x0 * c - x1 * s : x0 * s + x1 * c;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    return v;
+}
+// threadgroups 0 .. B-1: row b's queries normed and rotated in place, its raw
+// key kept; then one per block this run completes: pooled, normed, rotated
+kernel void k_qsa_prep(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                       constant QsaArgs &a [[buffer(2)]], uint g [[threadgroup_position_in_grid]],
+                       uint t [[thread_index_in_threadgroup]], ushort sg [[simdgroup_index_in_threadgroup]]) {
+    threadgroup float part[4], sh[128];
+    device half *raw = (device half *)(A + a.raw);
+    device const float *kr = LOADF(a.k);
+    if (g < a.B) {
+        const uint p = a.sp + g;
+        raw[(ulong)p * a.hd + t] = half(kr[(ulong)g * a.ldk + t]);
+        device float *q = (device float *)(A + a.q) + (ulong)g * a.ldq;
+        const float w = ((device const float *)(W + a.qn))[t];
+        for (uint h = 0; h < a.nh; h++) q[h * a.hd + t] = qsa_nr(q[h * a.hd + t], w, p, a, t, sg, part, sh);
+        return;
+    }
+    const uint j = a.j0 + (g - a.B);
+    float v = 0.0f;
+    for (uint r = 0; r < a.kp; r++) {
+        const uint c = j * a.kp + r;
+        v += (c >= a.sp) ? kr[(ulong)(c - a.sp) * a.ldk + t] : float(raw[(ulong)c * a.hd + t]);
+    }
+    v = v / float(a.kp);
+    v = qsa_nr(v, ((device const float *)(W + a.kn))[t], j * a.kp, a, t, sg, part, sh);
+    ((device half *)(A + a.pool))[(ulong)j * a.hd + t] = half(v);
+}
+// a simdgroup per (block, row): the row's score of the block (rows whose
+// blocks all fit the budget skip)
+kernel void k_qsa_score(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                        constant QsaArgs &a [[buffer(2)]], uint2 tg [[threadgroup_position_in_grid]],
+                        ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    const uint b = tg.y, nv = (a.sp + b + 1) / a.kp;
+    if (nv <= a.top / a.kp) return;
+    const uint j = tg.x * 8 + sg;
+    if (j >= nv) return;
+    device const float *q = LOADF(a.q) + (ulong)b * a.ldq;
+    device const half *pk = (device const half *)(A + a.pool) + (ulong)j * a.hd;
+    float s = 0.0f;
+    for (uint h = 0; h < a.nh; h++) {
+        float d = 0.0f;
+        for (uint i = lane * 4; i < a.hd; i += 128)
+            d += dot(float4(*(device const half4 *)(pk + i)), *(device const float4 *)(q + h * a.hd + i));
+        s += max(simd_sum(d), 0.0f);
+    }
+    if (lane == 0) ((device float *)(A + a.sc))[(ulong)b * a.ldsc + j] = s;
+}
+// a threadgroup (1024) per row: the top top / kp blocks by score (ties to the
+// lower block, as a stable sort), written ascending after their count; ~0
+// when every complete block fits. The k-th score by a radix select over the
+// scores' bits (non-negative floats order as their bits), then the kept
+// blocks compacted in order.
+kernel void k_qsa_sel(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                      constant QsaArgs &a [[buffer(2)]], uint b [[threadgroup_position_in_grid]],
+                      uint tid [[thread_index_in_threadgroup]],
+                      ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    threadgroup atomic_uint hist[256];
+    threadgroup uint pre[3];
+    threadgroup uint tot[2][32];
+    const uint nv = (a.sp + b + 1) / a.kp, k = a.top / a.kp;
+    device uint *sel = (device uint *)(A + a.sel) + (ulong)b * a.ldsel;
+    if (nv <= k) { if (tid == 0) sel[0] = 0xffffffffu; return; }
+    device const uint *s = (device const uint *)(A + a.sc) + (ulong)b * a.ldsc;
+    uint prefix = 0, mask = 0, kk = k;
+    for (int sh = 24; sh >= 0; sh -= 8) {
+        for (uint i = tid; i < 256; i += 1024) atomic_store_explicit(&hist[i], 0, memory_order_relaxed);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint j = tid; j < nv; j += 1024) {
+            const uint u = s[j];
+            if ((u & mask) == prefix) atomic_fetch_add_explicit(&hist[(u >> sh) & 255], 1, memory_order_relaxed);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (tid == 0) {
+            uint cum = 0, bin = 255;
+            for (int i = 255; i >= 0; i--) {
+                const uint h = atomic_load_explicit(&hist[i], memory_order_relaxed);
+                if (cum + h >= kk) { bin = uint(i); break; }
+                cum += h;
+            }
+            pre[0] = prefix | (bin << sh);
+            pre[1] = kk - cum;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        prefix = pre[0]; kk = pre[1]; mask |= 255u << sh;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    // prefix: the k-th score; kk: how many equal to it are kept (the first)
+    const uint per = (nv + 1023) / 1024, j0 = tid * per, j1 = min(j0 + per, nv);
+    uint gt = 0, eq = 0;
+    for (uint j = j0; j < j1; j++) { const uint u = s[j]; gt += (u > prefix); eq += (u == prefix); }
+    const uint gx = simd_prefix_exclusive_sum(gt), ex = simd_prefix_exclusive_sum(eq);
+    if (lane == 31) { tot[0][sg] = gx + gt; tot[1][sg] = ex + eq; }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint bg = 0, be = 0;
+    for (uint i = 0; i < sg; i++) { bg += tot[0][i]; be += tot[1][i]; }
+    uint ng = bg + gx, ne = be + ex;
+    for (uint j = j0; j < j1; j++) {
+        const uint u = s[j];
+        if (u > prefix) { sel[1 + ng + min(ne, kk)] = j; ng++; }
+        else if (u == prefix) { if (ne < kk) sel[1 + ng + ne] = j; ne++; }
+    }
+    if (tid == 0) sel[0] = k;
 }

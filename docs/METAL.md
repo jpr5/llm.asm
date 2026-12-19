@@ -549,10 +549,30 @@ the model's GGUF but in a second one: `tie-metal --ple FILE` (or `TIE_PLE`),
 as llama.cpp's `--ple`. `gguf.s` maps both files into one read-only range
 (the model file, then the table; `MAP_FIXED` into a reservation, no copies),
 indexes the table's tensors after the model's, and the one weights buffer
-covers both. The nextn (MTP) layer is not run. Attention is dense: Qwen4's
-QSA indexer picks the same cells as dense attention while the context is at
-most `attention.indexer.top_k` (2,048) tokens, so past that this program is
-not yet Qwen4's selection.
+covers both. The nextn (MTP) layer is not run.
+
+The full-attention layers attend as Qwen4's QSA does (llama.cpp's
+`build_qsa_sel` / `build_qsa_mask`): op `qsa_index` (26) normalizes and
+rotates the indexer's queries (4 heads of 128, from the BF16 `q_proj`: the
+BF16 rows `k_mv_bf16`, `k_mm_bf16` / `k_mmf_bf16` are new in the pack), keeps
+each cell's raw key (f16, a state), pools each block of 4 cells once it is
+complete (mean, `k_norm`, RoPE at its first cell; f16, a state), scores the
+blocks complete at a row by sum over heads of relu(q . key) and keeps the
+row's top 512 (2,048 / 4; ties to the lower block): `k_qsa_prep`,
+`k_qsa_score` (a simdgroup per (block, row)), `k_qsa_sel` (a threadgroup
+per row: a radix select over the scores' bits, then the kept blocks in
+order). `attention ... a4=` takes that list: the row's selected blocks and its
+incomplete tail, or every cell while the context is at most 2,048 tokens
+(the x35 attention kernels, `PSel`).
+
+Checked (Dec 19, 12:00 to 12:15 am, load 62 to 76): a 3,186-token prompt
+(docs/METAL.md's first 11,000 bytes, so the selection runs from token
+2,048 on), 16 greedy tokens: llama.cpp Metal's decode gave `1103 11 524
+5605 851 13 271 ...`, tie-metal's `1103 11 524 264 9626 13 271 ...` (13 of 16
+equal, apart at the fourth). At that point llama.cpp's own prompt pass (the
+prompt and the three tokens as one prompt, `n_probs`) picks 264 too, with
+log-probabilities -1.69 (264), -1.91, -2.23 (5605): the two engines' prompt
+passes agree, and llama.cpp's decode parts from its own prompt pass there.
 
 Checked (Dec 18, 11:40 pm; banyohavlusu23's Qwen4-35B-A3B-Fable-5-Coding-
 Distilled Q4_K_M and unsloth's PLE shard, sha256 against Hugging Face, both on

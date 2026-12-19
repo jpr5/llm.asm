@@ -94,7 +94,13 @@
 .equ K_PLE_TOK,  87
 .equ K_PLE_GATE, 88
 .equ K_PLE_CONV, 89
-.equ NKERNELS,   90
+.equ K_MV_BF16,  90      // Qwen4's indexer projections (BF16)
+.equ K_MM_BF16,  91
+.equ K_MMF_BF16, 92
+.equ K_QSA_PREP, 93      // Qwen4's QSA indexer
+.equ K_QSA_SCORE, 94
+.equ K_QSA_SEL,  95
+.equ NKERNELS,   96
 
 // ---- model record g_m (gguf.s fills the general fields; main.s M_CTX) ------
 .equ M_DIM,      0       // <arch>.embedding_length (shown; the program reads its own)
@@ -434,7 +440,10 @@
 .equ X35A_LDQ, 60
 .equ X35A_LDG, 64
 .equ X35A_LDO, 68
-.equ X35A_SIZE, 72
+.equ X35A_SEL, 72
+.equ X35A_LDSEL, 80
+.equ X35A_KP, 84
+.equ X35A_SIZE, 88
 // mixture of experts (kernels.metal MoeIn, MoeRArgs, MoeGArgs, GateArgs)
 .equ MI_X, 0
 .equ MI_NW, 8
@@ -555,6 +564,30 @@
 .equ PM_KERN, 120
 .equ PM_EPS, 128
 .equ PM_SIZE, 144
+.equ QA_Q, 0             // QsaArgs
+.equ QA_K, 8
+.equ QA_RAW, 16
+.equ QA_POOL, 24
+.equ QA_SC, 32
+.equ QA_SEL, 40
+.equ QA_QN, 48
+.equ QA_KN, 56
+.equ QA_B, 64
+.equ QA_SP, 68
+.equ QA_NH, 72
+.equ QA_HD, 76
+.equ QA_TOP, 80
+.equ QA_KP, 84
+.equ QA_ROT, 88
+.equ QA_LDQ, 92
+.equ QA_LDK, 96
+.equ QA_LDSC, 100
+.equ QA_LDSEL, 104
+.equ QA_J0, 108
+.equ QA_EPS, 112
+.equ QA_THETA, 116
+.equ QA_NBLK, 120
+.equ QA_SIZE, 128
 .equ GA_X, 0
 .equ GA_Y, 8
 .equ GA_W, 16

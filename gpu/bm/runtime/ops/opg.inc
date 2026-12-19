@@ -38,7 +38,8 @@
 ;      OPNAME key=value ...     (embed norm matmul rope_kv attention swiglu
 ;                               argmax last_row conv_l2 delta gated_norm
 ;                               ffn_glu moe_route moe_glu gate_add hc_pre
-;                               hc_act hc_mix hc_add ple_rows ple_mix scale;
+;                               hc_act hc_mix hc_add ple_rows ple_mix scale
+;                               qsa_index;
 ;                               the keys below)
 ;
 ; Expressions: integers, floats, scalar names, L (the layer), B (the graph's
@@ -162,6 +163,8 @@
  %define OPG_KK_%1_bk           6
  %define OPG_KO_%1_bv           144
  %define OPG_KK_%1_bv           6
+ %define OPG_KO_%1_kpool        156
+ %define OPG_KK_%1_kpool        1
 %endmacro
 OPG_ATTKEYS rope_kv
 OPG_ATTKEYS attention
@@ -237,6 +240,24 @@ OPG_HCKEYS hc_add
 %define OPG_KK_ple_mix_n        1
 %define OPG_KO_ple_mix_kern     76
 %define OPG_KK_ple_mix_kern     1
+%define OPG_KO_qsa_index_raw    48
+%define OPG_KK_qsa_index_raw    8
+%define OPG_KO_qsa_index_pool   56
+%define OPG_KK_qsa_index_pool   8
+%define OPG_KO_qsa_index_nh     64
+%define OPG_KK_qsa_index_nh     1
+%define OPG_KO_qsa_index_hd     68
+%define OPG_KK_qsa_index_hd     1
+%define OPG_KO_qsa_index_top    72
+%define OPG_KK_qsa_index_top    1
+%define OPG_KO_qsa_index_kpool  76
+%define OPG_KK_qsa_index_kpool  1
+%define OPG_KO_qsa_index_eps    80
+%define OPG_KK_qsa_index_eps    2
+%define OPG_KO_qsa_index_rot    84
+%define OPG_KK_qsa_index_rot    1
+%define OPG_KO_qsa_index_theta  88
+%define OPG_KK_qsa_index_theta  2
 
 ; GGUF tensor types (types T...)
 %define OPG_GT_f32      0
@@ -1877,6 +1898,7 @@ OPG_HCKEYS hc_add
  %unmacro ple_rows 1+
  %unmacro ple_mix 1+
  %unmacro scale 1+
+ %unmacro qsa_index 1+
 %endmacro
 
 %endif ; OPG_INC_ENGINE
@@ -2082,5 +2104,9 @@ OPG_HCKEYS hc_add
 %macro scale 1+
  OPG_STMT %1
  OPG_OP scale, 17
+%endmacro
+%macro qsa_index 1+
+ OPG_STMT %1
+ OPG_OP qsa_index, 26
 %endmacro
 %endif ; OPG_INC_STMTS

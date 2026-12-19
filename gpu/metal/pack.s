@@ -46,6 +46,10 @@ pack_rows:
         ROW OP_HC_ADD,    WT_ANY, FMT_F32, FMT_F32, PC_ANY,  K_HC_ADD, 0, args_hcadd
         ROW OP_PLE_ROWS,  WT_ANY, 0,       FMT_F32, PC_ANY,  K_PLE_ROWS, 0, args_plerows
         ROW OP_PLE_MIX,   WT_ANY, FMT_F32, FMT_F32, PC_ANY,  K_PLE_GATE, 0, args_plemix
+        ROW OP_QSA_INDEX, WT_ANY, FMT_F32, FMT_F32, PC_ANY,  K_QSA_PREP, 0, args_qsa
+        ROW OP_MATMUL,    WT_BF16, FMT_F32, FMT_F32, PC_ONE,  K_MV_BF16, 0, args_mv
+        ROW OP_MATMUL,    WT_BF16, FMT_MH,  FMT_F32, PC_MANY, K_MM_BF16, PF_ADDT, args_mm
+        ROW OP_MATMUL,    WT_BF16, FMT_F32, FMT_F32, PC_MANY, K_MMF_BF16, PF_ADDT, args_mm
         ROW OP_EMBED,     WT_ANY, 0, FMT_F32, PC_ONE,  K_EMBED, PF_SSQ, args_embed
         ROW OP_EMBED,     WT_ANY, 0, FMT_F32, PC_MANY, K_EMBED, 0, args_embed
         ROW OP_NORM,      WT_ANY, FMT_F32, FMT_MNORM, PC_ONE, -1, PF_NEEDSSQ, 0
@@ -1230,7 +1234,19 @@ args_x35attn:
         ldr     w0, [x20, #OC_ROWS]
         str     w0, [x23, #X35A_B]
         str     w0, [x22, #LD_GY]
-        mov     w0, #K_X35ATTN
+        str     xzr, [x23, #X35A_SEL]           // Qwen4's QSA selection (A4), if any
+        ldr     w0, [x19, #(OPA_A3 + 4)]
+        add     w1, w0, #1
+        cmp     w1, #1
+        b.ls    1f
+        AREC    x24, (OPA_A3 + 4)
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #X35A_SEL]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #X35A_LDSEL]
+        ldr     w0, [x19, #ATA_KPOOL]
+        str     w0, [x23, #X35A_KP]
+1:      mov     w0, #K_X35ATTN
         bl      x35_kv
         str     w0, [x23, #X35A_CTX]
         mov     w0, #X35A_SIZE
@@ -1936,6 +1952,110 @@ args_plemix:
 8:      LADR    x0, s_plemix
         bl      die
 
+// QSA_INDEX: k_qsa_prep (a threadgroup per row, then per block the run
+// completes), k_qsa_score (a simdgroup per (block, row)), k_qsa_sel (a
+// threadgroup per row)
+args_qsa:
+        AW_ENTER
+        AREC    x24, OPA_IN
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #QA_Q]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #QA_LDQ]
+        AREC    x24, OPA_IN2
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #QA_K]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #QA_LDK]
+        AREC    x24, OPA_A3
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #QA_SC]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #QA_LDSC]
+        AREC    x24, OPA_OUT
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #QA_SEL]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #QA_LDSEL]
+        ldp     x0, x1, [x19, #QSA_RAW]
+        stp     x0, x1, [x23, #QA_RAW]
+        ldr     x0, [x19, #OPA_W]
+        str     x0, [x23, #QA_QN]
+        ldr     x0, [x19, #OPA_W1]
+        str     x0, [x23, #QA_KN]
+        ldp     w0, w1, [x19, #QSA_NH]          // heads, width 128 (a thread each)
+        stp     w0, w1, [x23, #QA_NH]
+        cmp     w1, #128
+        b.ne    8f
+        ldp     w0, w1, [x19, #QSA_TOP]         // top, kp: kp from 1, top a multiple
+        stp     w0, w1, [x23, #QA_TOP]
+        cbz     w1, 8f
+        udiv    w2, w0, w1
+        msub    w2, w2, w1, w0
+        cbnz    w2, 8f
+        ldr     w0, [x19, #QSA_EPS]
+        str     w0, [x23, #QA_EPS]
+        ldr     w0, [x19, #QSA_ROT]
+        str     w0, [x23, #QA_ROT]
+        cmp     w0, #128
+        b.hi    8f
+        ldr     w0, [x19, #QSA_THETA]
+        str     w0, [x23, #QA_THETA]
+        ldr     w9, [x20, #OC_ROWS]
+        str     w9, [x23, #QA_B]
+        ldr     w10, [x20, #OC_SP]
+        str     w10, [x23, #QA_SP]
+        ldr     w1, [x23, #QA_KP]
+        udiv    w11, w10, w1                    // the blocks the run completes: [sp / kp, (sp + B) / kp)
+        add     w12, w10, w9
+        udiv    w12, w12, w1
+        str     w11, [x23, #QA_J0]
+        sub     w13, w12, w11
+        str     w13, [x23, #QA_NBLK]
+        mov     w0, #QA_SIZE
+        str     w0, [x22, #LD_BYTES]
+        add     w0, w9, w13
+        str     w0, [x22, #LD_GX]
+        mov     w0, #128
+        str     w0, [x22, #LD_TPT]
+        add     x10, x22, #LD_SIZE              // the same arguments twice more
+        add     x11, x10, #LD_ARGS
+        add     x14, x10, #LD_SIZE
+        add     x15, x14, #LD_ARGS
+        mov     x0, #0
+1:      ldr     x1, [x23, x0]
+        str     x1, [x11, x0]
+        str     x1, [x15, x0]
+        add     x0, x0, #8
+        cmp     x0, #QA_SIZE
+        b.lo    1b
+        mov     w0, #K_QSA_SCORE                // a simdgroup per (block, row)
+        str     w0, [x10, #LD_KERNEL]
+        str     wzr, [x10, #LD_TGM]
+        add     w0, w12, #7
+        lsr     w0, w0, #3
+        cmp     w0, #0
+        csinc   w0, w0, wzr, ne
+        str     w0, [x10, #LD_GX]
+        str     w9, [x10, #LD_GY]
+        mov     w0, #256
+        str     w0, [x10, #LD_TPT]
+        mov     w0, #QA_SIZE
+        str     w0, [x10, #LD_BYTES]
+        mov     w0, #K_QSA_SEL                  // a threadgroup per row
+        str     w0, [x14, #LD_KERNEL]
+        str     wzr, [x14, #LD_TGM]
+        str     w9, [x14, #LD_GX]
+        mov     w0, #1
+        str     w0, [x14, #LD_GY]
+        mov     w0, #1024
+        str     w0, [x14, #LD_TPT]
+        mov     w0, #QA_SIZE
+        str     w0, [x14, #LD_BYTES]
+        AW_LEAVE 3
+8:      LADR    x0, s_qsa
+        bl      die
+
         .zerofill __DATA,__bss,g_plemul,8,3
         .zerofill __DATA,__bss,g_pleoffs,8,3
         .zerofill __DATA,__bss,g_plevoc,8,3
@@ -1946,6 +2066,7 @@ k_pleoff: .asciz "ple.head_offsets"
 k_plevoc: .asciz "ple.head_vocab_sizes"
 s_plekey: .asciz "PLE: the GGUF lacks ple.layer_multipliers, ple.head_offsets or ple.head_vocab_sizes (u64 arrays)"
 s_plerows: .asciz "PLE: needs IQ4_NL rows of 128, n-grams of 2 to 4 and at most 32 hash heads"
+s_qsa:    .asciz "QSA: needs indexer heads of 128, rotary dims up to 128 and a budget a multiple of the block"
 s_plemix: .asciz "PLE: conv of at most 8 taps and a history of at most 16 rows"
 s_moe:    .asciz "mixture of experts: more than 512 experts or a row wider than 4096"
 s_moex:   .asciz "mixture of experts, grouped: more than 4096 entries or 512 experts, or a deferred-norm input"

@@ -1465,15 +1465,28 @@ struct X35aArgs {               // ATTENTION, gated: o = attn(q) * sigmoid(gate)
     ulong q, g, kc, vc, o;
     uint  sp, nh, nkv, ctx;
     uint  B, ldq, ldg, ldo;
+    ulong sel;                  // Qwen4's QSA: per row [count | blocks] (0: dense; count ~0: dense)
+    uint  ldsel, kp;            //   u32 row stride; the block size
+};
+// the attended cells: all, or a row's selected blocks (ascending) then the
+// incomplete tail from its last complete block on
+struct PSel {
+    device const uint *sl;
+    uint cnt, nv, kp;
+    inline uint at(uint i) const {
+        if (!sl) return i;
+        const uint c = cnt * kp;
+        return (i < c) ? kp * sl[1 + i / kp] + i % kp : nv * kp + (i - c);
+    }
 };
 // a threadgroup per (head, row), D threads: as kx_attn's contract (scores
 // by the 32-lane tree, softmax_ml, chunks of 512 merged), then the gate
 template <int D, typename CT>
 static inline void ychunk35(threadgroup float *s, threadgroup float *ms, threadgroup const float *q,
-                            device const CT *kc, uint t0, uint t1, float scale, uint tid) {
+                            device const CT *kc, uint t0, uint t1, float scale, uint tid, PSel ps) {
     const uint n = t1 - t0;
     for (uint t = tid; t < n; t += D) {
-        device const CT *k = kc + (ulong)(t0 + t) * D;
+        device const CT *k = kc + (ulong)ps.at(t0 + t) * D;
         float acc[32];
         for (int l = 0; l < 32; l++) acc[l] = 0.0f;
         for (int i = 0; i < D; i++) acc[i & 31] = fma(q[i], float(k[i]), acc[i & 31]);
@@ -1532,18 +1545,28 @@ kernel void x35_attn(device const uchar *W [[buffer(0)]], device uchar *A [[buff
     device const CT *vc = (device const CT *)(A + a.vc) + (ulong)h * a.ctx * D;
     q[tid] = LDF(a.q)[(ulong)b * a.ldq + hq * D + tid];
     const float scale = 1.0f / sqrt(float(D));
-    const uint nch = pos / ATT_CHUNK + 1;
+    PSel ps;
+    ps.sl = nullptr; ps.cnt = 0; ps.kp = 1; ps.nv = 0;
+    uint n = pos + 1;
+    if (a.sel) {
+        device const uint *sl = (device const uint *)(A + a.sel) + (ulong)b * a.ldsel;
+        if (sl[0] != 0xffffffffu) {
+            ps.sl = sl; ps.cnt = sl[0]; ps.kp = a.kp; ps.nv = (pos + 1) / a.kp;
+            n = ps.cnt * a.kp + (pos + 1 - ps.nv * a.kp);
+        }
+    }
+    const uint nch = (n - 1) / ATT_CHUNK + 1;
     threadgroup_barrier(mem_flags::mem_threadgroup);
     float out = 0.0f;
     if (nch == 1) {
-        ychunk35<D, CT>(s, ms, q, kc, 0, pos + 1, scale, tid);
+        ychunk35<D, CT>(s, ms, q, kc, 0, n, scale, tid, ps);
         const float r = 1.0f / ms[1];
         float o = 0.0f;
-        for (uint t = 0; t <= pos; t++) o = fma(s[t] * r, float(vc[(ulong)t * D + tid]), o);
+        for (uint t = 0; t < n; t++) o = fma(s[t] * r, float(vc[(ulong)ps.at(t) * D + tid]), o);
         out = o;
     } else {
         for (uint c = 0; c < nch; c++) {
-            ychunk35<D, CT>(s, ms, q, kc, c * ATT_CHUNK, min((c + 1) * ATT_CHUNK, pos + 1), scale, tid);
+            ychunk35<D, CT>(s, ms, q, kc, c * ATT_CHUNK, min((c + 1) * ATT_CHUNK, n), scale, tid, ps);
             if (tid == 0) { mc[c] = ms[0]; sc[c] = ms[1]; }
             threadgroup_barrier(mem_flags::mem_threadgroup);
         }
@@ -1556,11 +1579,11 @@ kernel void x35_attn(device const uchar *W [[buffer(0)]], device uchar *A [[buff
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint c = 0; c < nch; c++) {
-            const uint t0 = c * ATT_CHUNK, t1 = min((c + 1) * ATT_CHUNK, pos + 1);
-            ychunk35<D, CT>(s, ms, q, kc, t0, t1, scale, tid);
+            const uint t0 = c * ATT_CHUNK, t1 = min((c + 1) * ATT_CHUNK, n);
+            ychunk35<D, CT>(s, ms, q, kc, t0, t1, scale, tid, ps);
             const float r = 1.0f / ms[1];
             float o = 0.0f;
-            for (uint t = t0; t < t1; t++) o = fma(s[t - t0] * r, float(vc[(ulong)t * D + tid]), o);
+            for (uint t = t0; t < t1; t++) o = fma(s[t - t0] * r, float(vc[(ulong)ps.at(t) * D + tid]), o);
             out = fma(mc[c], o, out);
             threadgroup_barrier(mem_flags::mem_threadgroup);
         }

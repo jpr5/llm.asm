@@ -56,6 +56,16 @@
 .equ PMA_EPS,       68      // f32
 .equ PMA_N,         72
 .equ PMA_KERN,      76
+.equ OP_QSA_INDEX,  26      // Qwen4's QSA indexer: keys kept and pooled, each row's top blocks
+.equ QSA_RAW,       48      // u64
+.equ QSA_POOL,      56      // u64
+.equ QSA_NH,        64
+.equ QSA_HD,        68
+.equ QSA_TOP,       72
+.equ QSA_KPOOL,     76
+.equ QSA_EPS,       80      // f32
+.equ QSA_ROT,       84
+.equ QSA_THETA,     88      // f32
 
 // ---- one op call (OPA): the shared 304-byte record (OPLAYER-INTERFACE v2;
 // gpu/bm/runtime/ops/ops.inc on the oplayer branch). The program interpreter
@@ -108,6 +118,7 @@
 .equ ATA_FLAGS,     120     // u32 ATF_*
 .equ ATA_ROT,       124     // u32 rotary dims (0: head dim)
 .equ ATA_MAXSEQ,    152     // u32
+.equ ATA_KPOOL,     156     // u32 ATTENTION with A4 (Qwen4's QSA selection): its block size
 .equ ATF_QKNORM,    1
 .equ ATF_F16KV,     2
 .equ ATF_QGATE,     8       // q and its gate interleaved per head (Qwen3.5)

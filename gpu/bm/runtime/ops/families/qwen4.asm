@@ -5,8 +5,9 @@
 ; attention in the fourth, the PLE n-gram table at the first PLE layer, the
 ; experts as Qwen3.5 MoE's. After llama.cpp's src/models/qwen4exp.cpp. The
 ; PLE table comes in a second GGUF (tie-metal --ple FILE). The nextn (MTP)
-; layer is not run. Attention is dense: the QSA indexer's selection is the
-; same as dense attention while the context is at most indexer.top_k tokens.
+; layer is not run. The full-attention layers attend to the QSA indexer's
+; top blocks and the incomplete tail (all cells while the context is at most
+; indexer.top_k tokens).
 ; The macros of runtime/ops/opg.inc write it as the op runtime's program
 ; bytes (docs/GPU-OPS.md). Metal only so far (docs/METAL.md).
 ; ============================================================================
@@ -49,6 +50,10 @@ u32 kvd     = nkv * hd
 u32 hdim    = hc * dim
 u32 nfull   = nlayer / interval
 u32 ple_w   = (pn - 1) * pper * pd
+u32 nih     = meta(@attention.indexer.head_count)
+u32 ikd     = meta(@attention.indexer.key_length)
+u32 itop    = meta(@attention.indexer.top_k)
+u32 kpool   = 4                   ; attention.compress_ratios (an array): 4 in every QSA layer
 scratch max(hdim, max(vd, qd))
 
 ; FP16 KV in the full-attention layers, beside the weights (and the PLE
@@ -94,6 +99,10 @@ ltensor pnk       "blk.%d.ple_norm_key.weight" optional  types f32
 ltensor pnq       "blk.%d.ple_norm_query.weight" optional  types f32
 ltensor pnc       "blk.%d.ple_norm_conv.weight" optional  types f32
 ltensor pconv     "blk.%d.ple_conv1d.weight" optional  types f16
+ltensor iqp       "blk.%d.indexer.q_proj.weight" optional  types bf16 q8_0 q4_k q5_k q6_k
+ltensor ikp       "blk.%d.indexer.k_proj.weight" optional  types bf16 q8_0 q4_k q5_k q6_k
+ltensor iqn       "blk.%d.indexer.q_norm.weight" optional  types f32
+ltensor ikn       "blk.%d.indexer.k_norm.weight" optional  types f32
 
 u32 vocab   = rows(emb)
 
@@ -123,6 +132,10 @@ act sg     dim rows               ; the shared expert's output
 act pe     ple_w rows             ; the PLE rows of a token
 act pk     hdim rows              ; PLE keys
 act pv     dim rows               ; PLE value
+act iq     nih * ikd rows         ; QSA: the indexer's queries
+act ik     ikd rows               ; its raw keys
+act isc    MAXSEQ / kpool rows    ; a row's block scores
+act isl    itop / kpool + 4 rows  ; a row's kept blocks
 act logits vocab
 
 state cs   convd * 12 when L < nlayer && (L + 1) % interval != 0 zero
@@ -131,6 +144,8 @@ state kc   kvd * MAXSEQ * 2 when L < nlayer && (L + 1) % interval == 0
 state vc   kvd * MAXSEQ * 2 when L < nlayer && (L + 1) % interval == 0
 state ptk  16 when has(pkey[L]) zero
 state pch  (pkern - 1) * pn * hdim * 4 when has(pkey[L]) zero
+state ikr  MAXSEQ * ikd * 2 when L < nlayer && has(iqp[L])
+state ikq  MAXSEQ / kpool * ikd * 2 when L < nlayer && has(iqp[L])
 rope  ra   angles theta=theta dims=rot
 
 graph forward
@@ -159,8 +174,11 @@ graph forward
       matmul w=wq[L] in=x out=qkvz
       matmul w=wk[L] in=x out=k
       matmul w=wv[L] in=x out=v
+      matmul w=iqp[L] in=x out=iq
+      matmul w=ikp[L] in=x out=ik
+      qsa_index in=iq in2=ik out=isl a3=isc w=iqn[L] w1=ikn[L] raw=ikr pool=ikq nh=nih hd=ikd top=itop kpool=kpool eps=eps rot=rot theta=theta m=itop / kpool + 4
       rope_kv in=qkvz in2=k a3=v out=q qnorm=q_norm[L] knorm=k_norm[L] kcache=kc vcache=vc cos=ra sin=ra nh=nh nkv=nkv hdim=hd rot=rot eps=eps flags=27
-      attention in=q in2=qkvz a3=v out=og kcache=kc vcache=vc nh=nh nkv=nkv hdim=hd flags=26
+      attention in=q in2=qkvz a3=v a4=isl out=og kcache=kc vcache=vc nh=nh nkv=nkv hdim=hd flags=26 kpool=kpool
       matmul w=wo[L] in=og out=mo
     end
     hc_add in=mo in2=li out=res k=dim hc=hc col=lr

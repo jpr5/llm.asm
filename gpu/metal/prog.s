@@ -1029,6 +1029,8 @@ type_ok:
         b.eq    7f
         cmp     w1, #WT_IQ4_NL                  // Qwen4: the PLE table's rows
         b.eq    7f
+        cmp     w1, #WT_BF16                    // Qwen4: the indexer's projections
+        b.eq    7f
 8:      mov     x0, #0                          // no kernels
         ret
 6:      mov     x0, #2                          // not in the program's list

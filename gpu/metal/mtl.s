@@ -715,6 +715,12 @@ kernel_names:
         .asciz  "k_ple_tok"
         .asciz  "k_ple_gate"
         .asciz  "k_ple_conv"
+        .asciz  "k_mv_bf16"
+        .asciz  "k_mm_bf16"
+        .asciz  "k_mmf_bf16"
+        .asciz  "k_qsa_prep"
+        .asciz  "k_qsa_score"
+        .asciz  "k_qsa_sel"
 
         .section __TEXT,__cstring
 s_nodev:   .asciz "no Metal device"

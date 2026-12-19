@@ -534,26 +534,49 @@ args_swi:
         str     w0, [x22, #LD_TPT]
         AW_LEAVE 1
 
+// two launches: k_argmax1, a threadgroup per AM_SPAN logits -> (value,
+// index) pairs in the scratch; k_argmax, one threadgroup, over the pairs
 args_argmax:
         AW_ENTER
+        mov     w0, #K_ARGMAX1
+        str     w0, [x22, #LD_KERNEL]
         AREC    x24, OPA_IN
         ldr     x0, [x24, #AR_OFF]
-        str     x0, [x23, #AM_X]
-        ldr     x0, [x20, #OC_STATE]
-        str     x0, [x23, #AM_TOK]
-        ldr     x0, [x20, #OC_OUTS]
-        str     x0, [x23, #AM_OUTS]
+        str     x0, [x23, #A1_X]
+        ldr     x0, [x20, #OC_SCRATCH]
+        str     x0, [x23, #A1_PART]
         ldr     w0, [x19, #OPA_M]
-        str     w0, [x23, #AM_N]
-        ldr     w0, [x20, #OC_STEP]
-        str     w0, [x23, #AM_STEP]
-        mov     w0, #1
+        str     w0, [x23, #A1_N]
+        add     w0, w0, #(AM_SPAN - 1)
+        lsr     w0, w0, #11
         str     w0, [x22, #LD_GX]
-        mov     w0, #AM_SIZE
+        mov     w0, #A1_SIZE
         str     w0, [x22, #LD_BYTES]
-        mov     w0, #1024
+        mov     w0, #256
         str     w0, [x22, #LD_TPT]
-        AW_LEAVE 1
+        add     x9, x22, #LD_SIZE
+        add     x10, x9, #LD_ARGS
+        mov     w0, #K_ARGMAX
+        str     w0, [x9, #LD_KERNEL]
+        str     wzr, [x9, #LD_TGM]
+        mov     w0, #1
+        str     w0, [x9, #LD_GX]
+        str     w0, [x9, #LD_GY]
+        ldr     x0, [x20, #OC_SCRATCH]
+        str     x0, [x10, #AM_X]
+        ldr     x0, [x20, #OC_STATE]
+        str     x0, [x10, #AM_TOK]
+        ldr     x0, [x20, #OC_OUTS]
+        str     x0, [x10, #AM_OUTS]
+        ldr     w0, [x22, #LD_GX]               // the pairs
+        str     w0, [x10, #AM_N]
+        ldr     w0, [x20, #OC_STEP]
+        str     w0, [x10, #AM_STEP]
+        mov     w0, #AM_SIZE
+        str     w0, [x9, #LD_BYTES]
+        mov     w0, #256
+        str     w0, [x9, #LD_TPT]
+        AW_LEAVE 2
 
 // the last of the chunk's B rows of IN (+ t when it still owes it) -> OUT
 args_last:

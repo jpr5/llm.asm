@@ -659,6 +659,7 @@ kernel_names:
         .asciz  "k_mv_q80_s_r2"
         .asciz  "k_mv_q80_n_r2"
         .asciz  "k_argmax1"
+        .asciz  "k_argmax1"
 
         .section __TEXT,__cstring
 s_nodev:   .asciz "no Metal device"

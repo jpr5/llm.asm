@@ -306,21 +306,25 @@ static inline device const uchar *mv_rows(device const uchar *W, constant MvArgs
     } \
     if ((a.flags & 8) && lane == 0) ((device float *)(A + a.ssq))[tg * MV_NSG + sg] = sq;
 
-// Q4_K: { half d, dmin; u8 scales[12]; u8 qs[128] }. Lane: block slot
-// ix = lane/8 (4 blocks in flight), iq = (lane/4)%2, ir = lane%4; it takes 8
-// weights of each of sub-blocks 2iq, 2iq+1, 2iq+4, 2iq+5 (elements 64iq +
-// 8ir + {0, 32, 128, 160} + 0..7), so every lane decodes the same kind of
-// scales: three 16-bit loads, masks, no branches.
+// Q4_K: { half d, dmin; u8 scales[12]; u8 qs[128] }. Two lane layouts, by
+// the row's block count nb (a uniform branch):
+//  - nb a multiple of 4 (K = 4096, 1024, ...): 8 lanes a block, 4 blocks in
+//    flight; lane (iq = (lane/4)%2, ir = lane%4) takes 8 weights of each of
+//    sub-blocks 2iq, 2iq+1, 2iq+4, 2iq+5 (elements 64iq + 8ir + {0, 32, 128,
+//    160} + 0..7), so every lane decodes both kinds of scales from three
+//    16-bit loads.
+//  - otherwise (K = 2560: 10 blocks, which 4 slots split 3, 3, 2, 2): 16
+//    lanes a block, 2 blocks in flight, as llama.cpp lays out Q6_K; lane t =
+//    lane % 16 takes pair p = t / 4 (sub-blocks 2p, 2p + 1: the low and high
+//    nibbles of qs[32p ..]) and its 8 bytes ir = t % 4: elements 64p + 8ir +
+//    0..7 and + 32; lanes of p < 2 decode the plain 6-bit scales, p >= 2 the
+//    split ones (a select).
 template <int NR, int FL>
-kernel void k_mv_q4k(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
-                     constant MvArgs &a [[buffer(2)]],
-                     uint tg [[threadgroup_position_in_grid]],
-                     ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
-    MV_PROLOGUE
+static inline void mv_q4k_8(thread float *acc, device const uchar *w0, constant MvArgs &a, int nr,
+                            device const float *x, device const float *x2, device const float *nw, float rs,
+                            ushort lane) {
     const int nb = a.K >> 8;
     const int ix = lane >> 3, iq = (lane >> 2) & 1, ir = lane & 3;
-    float acc[NR];
-    for (int r = 0; r < NR; r++) acc[r] = 0.0f;
     for (int b = ix; b < nb; b += 4) {
         const uint xi = 256 * b + 64 * iq + 8 * ir;
         const float4 a0 = mv_in<FL>(x, x2, nw, rs, xi),       a1 = mv_in<FL>(x, x2, nw, rs, xi + 4);
@@ -351,12 +355,63 @@ kernel void k_mv_q4k(device const uchar *W [[buffer(0)]], device uchar *A [[buff
                     - float(dm.y) * (float(mnl.x) * sa + float(mnl.y) * sb + float(mnh.x) * sc_ + float(mnh.y) * sd);
         }
     }
+}
+
+template <int NR, int FL>
+static inline void mv_q4k_16(thread float *acc, device const uchar *w0, constant MvArgs &a, int nr,
+                             device const float *x, device const float *x2, device const float *nw, float rs,
+                             ushort lane) {
+    const int nb = a.K >> 8;
+    const int ix = lane >> 4, t = lane & 15, p = t >> 2, ir = t & 3, iq = p & 1;
+    const bool hi = p >= 2;
+    for (int b = ix; b < nb; b += 2) {
+        const uint xi = 256 * b + 64 * p + 8 * ir;
+        const float4 a0 = mv_in<FL>(x, x2, nw, rs, xi),      a1 = mv_in<FL>(x, x2, nw, rs, xi + 4);
+        const float4 b0 = mv_in<FL>(x, x2, nw, rs, xi + 32), b1 = mv_in<FL>(x, x2, nw, rs, xi + 36);
+        const float4 one = float4(1.0f);
+        const float sa = dot(a0 + a1, one), sb = dot(b0 + b1, one);
+        for (int r = 0; r < NR; r++) {
+            if (r >= nr) break;
+            device const uchar *blk = w0 + (ulong)r * a.ldw + b * 144;
+            const half2 dm = *(device const half2 *)blk;
+            device const ushort *sc = (device const ushort *)(blk + 4) + iq;
+            const ushort s0 = sc[0], s2 = sc[2], s4 = sc[4];
+            const uchar2 scv = as_type<uchar2>(hi ? ushort((s4 & 0x0f0f) | ((s0 & 0xc0c0) >> 2)) : ushort(s0 & 0x3f3f));
+            const uchar2 mnv = as_type<uchar2>(hi ? ushort(((s4 >> 4) & 0x0f0f) | ((s2 & 0xc0c0) >> 2)) : ushort(s2 & 0x3f3f));
+            const uint2 q = *(device const uint2 *)(blk + 16 + 32 * p + 8 * ir);
+            const uint m4 = 0x0F0F0F0Fu;
+            const float da = dot(float4(as_type<uchar4>(q.x & m4)), a0) + dot(float4(as_type<uchar4>(q.y & m4)), a1);
+            const float db = dot(float4(as_type<uchar4>((q.x >> 4) & m4)), b0) + dot(float4(as_type<uchar4>((q.y >> 4) & m4)), b1);
+            acc[r] += float(dm.x) * (float(scv.x) * da + float(scv.y) * db)
+                    - float(dm.y) * (float(mnv.x) * sa + float(mnv.y) * sb);
+        }
+    }
+}
+
+template <int NR, int FL>
+kernel void k_mv_q4k(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                     constant MvArgs &a [[buffer(2)]],
+                     uint tg [[threadgroup_position_in_grid]],
+                     ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    MV_PROLOGUE
+    float acc[NR];
+    for (int r = 0; r < NR; r++) acc[r] = 0.0f;
+    if (((a.K >> 8) & 3) == 0) mv_q4k_8<NR, FL>(acc, w0, a, nr, x, x2, nw, rs, lane);
+    else                       mv_q4k_16<NR, FL>(acc, w0, a, nr, x, x2, nw, rs, lane);
     MV_EPILOGUE
 }
 
 // ----------------------------------------------------------------------------
-// GEMV, Q6_K. 8 lanes per block: lane t takes half n = t/4 and l in
-// [8(t%4), 8(t%4)+8): 8 bytes of ql low, 8 of ql high, 8 of qh -> 32 weights.
+// GEMV, Q6_K { u8 ql[128]; u8 qh[64]; i8 scales[16]; half d }, two lane
+// layouts by nb as Q4_K's:
+//  - nb a multiple of 4: 8 lanes a block, 4 blocks in flight; lane t takes
+//    half n = t/4 and l in [8(t%4), 8(t%4)+8): 8 bytes of ql low, 8 of ql
+//    high, 8 of qh -> 32 weights.
+//  - otherwise: llama.cpp's (kernel_mul_mv_q6_K_f32): two blocks in flight,
+//    the even lanes on one and the odd on the other; lane pair tid = lane/2
+//    takes half ip = tid / 8 and 4 bytes l0 = 4 (tid % 8) of ql (low and
+//    high nibbles, + 32) and of qh: 16 weights a block, at elements 128ip +
+//    l0 + {0, 32, 64, 96} + 0..3.
 // ----------------------------------------------------------------------------
 static inline uint ld4u(device const uchar *p) {     // 4 bytes at a 2-byte boundary
     device const ushort *s = (device const ushort *)p;
@@ -364,15 +419,11 @@ static inline uint ld4u(device const uchar *p) {     // 4 bytes at a 2-byte boun
 }
 
 template <int NR, int FL>
-kernel void k_mv_q6k(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
-                     constant MvArgs &a [[buffer(2)]],
-                     uint tg [[threadgroup_position_in_grid]],
-                     ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
-    MV_PROLOGUE
+static inline void mv_q6k_8(thread float *acc, device const uchar *w0, constant MvArgs &a, int nr,
+                            device const float *x, device const float *x2, device const float *nw, float rs,
+                            ushort lane) {
     const int nb = a.K >> 8;
     const int bi = lane >> 3, t = lane & 7, n = t >> 2, l0 = 8 * (t & 3);
-    float acc[NR];
-    for (int r = 0; r < NR; r++) acc[r] = 0.0f;
     for (int b = bi; b < nb; b += 4) {
         const uint xi = 256 * b + 128 * n + l0;
         const float4 x1a = mv_in<FL>(x, x2, nw, rs, xi),      x1b = mv_in<FL>(x, x2, nw, rs, xi + 4);
@@ -403,6 +454,49 @@ kernel void k_mv_q6k(device const uchar *W [[buffer(0)]], device uchar *A [[buff
                          + float(scp[4]) * (d3 - 32.0f * s3) + float(scp[6]) * (d4 - 32.0f * s4));
         }
     }
+}
+
+template <int NR, int FL>
+static inline void mv_q6k_16(thread float *acc, device const uchar *w0, constant MvArgs &a, int nr,
+                             device const float *x, device const float *x2, device const float *nw, float rs,
+                             ushort lane) {
+    const int nb = a.K >> 8;
+    const int ix = lane & 1, tid = lane >> 1, ip = tid >> 3, l0 = 4 * (tid & 7);
+    const int is = 8 * ip + (l0 >> 4);
+    for (int b = ix; b < nb; b += 2) {
+        const uint xi = 256 * b + 128 * ip + l0;
+        const float4 x1 = mv_in<FL>(x, x2, nw, rs, xi),      x2v = mv_in<FL>(x, x2, nw, rs, xi + 32);
+        const float4 x3 = mv_in<FL>(x, x2, nw, rs, xi + 64), x4 = mv_in<FL>(x, x2, nw, rs, xi + 96);
+        const float4 one = float4(1.0f);
+        const float s1 = dot(x1, one), s2 = dot(x2v, one), s3 = dot(x3, one), s4 = dot(x4, one);
+        for (int r = 0; r < NR; r++) {
+            if (r >= nr) break;
+            device const uchar *blk = w0 + (ulong)r * a.ldw + b * 210;
+            const float d = float(*(device const half *)(blk + 208));
+            device const char *scp = (device const char *)(blk + 192 + is);
+            const uint m = 0x0F0F0F0Fu, m3 = 0x03030303u;
+            const uint q1 = ld4u(blk + 64 * ip + l0), q2 = ld4u(blk + 64 * ip + l0 + 32);
+            const uint qh = ld4u(blk + 128 + 32 * ip + l0);
+            const float d1 = dot(float4(as_type<uchar4>((q1 & m) | ((qh & m3) << 4))), x1);
+            const float d2 = dot(float4(as_type<uchar4>((q2 & m) | (((qh >> 2) & m3) << 4))), x2v);
+            const float d3 = dot(float4(as_type<uchar4>(((q1 >> 4) & m) | (((qh >> 4) & m3) << 4))), x3);
+            const float d4 = dot(float4(as_type<uchar4>(((q2 >> 4) & m) | (((qh >> 6) & m3) << 4))), x4);
+            acc[r] += d * (float(scp[0]) * (d1 - 32.0f * s1) + float(scp[2]) * (d2 - 32.0f * s2)
+                         + float(scp[4]) * (d3 - 32.0f * s3) + float(scp[6]) * (d4 - 32.0f * s4));
+        }
+    }
+}
+
+template <int NR, int FL>
+kernel void k_mv_q6k(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                     constant MvArgs &a [[buffer(2)]],
+                     uint tg [[threadgroup_position_in_grid]],
+                     ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    MV_PROLOGUE
+    float acc[NR];
+    for (int r = 0; r < NR; r++) acc[r] = 0.0f;
+    if (((a.K >> 8) & 3) == 0) mv_q6k_8<NR, FL>(acc, w0, a, nr, x, x2, nw, rs, lane);
+    else                       mv_q6k_16<NR, FL>(acc, w0, a, nr, x, x2, nw, rs, lane);
     MV_EPILOGUE
 }
 
@@ -808,41 +902,69 @@ kernel void k_swiglu(device const uchar *W [[buffer(0)]], device uchar *A [[buff
 }
 
 // ----------------------------------------------------------------------------
-// Argmax (ties to the lower id); one threadgroup of 1024. Writes the id to
-// `tok` (the next step's input) and to outs[step].
+// Argmax (the first index of the largest value), in two launches: k_argmax1
+// gives each threadgroup of 256 AM_SPAN consecutive values and leaves its
+// (value, index); k_argmax, one threadgroup, takes the best of those and
+// writes the id to `tok` (the next step's input) and to outs[step]. One
+// threadgroup over the whole vocabulary was 25 us a token on Qwen3-4B.
 // ----------------------------------------------------------------------------
+#define AM_SPAN 2048
+struct Am1Args { ulong x, part; uint n, pad; };
+
+static inline void am_merge(thread float &best, thread uint &idx, float ov, uint oi) {
+    if (ov > best || (ov == best && oi < idx)) { best = ov; idx = oi; }
+}
+static inline void am_simd(thread float &best, thread uint &idx) {
+    for (ushort o = 16; o > 0; o >>= 1) {
+        float ov = simd_shuffle_down(best, o);
+        uint oi = simd_shuffle_down(idx, o);
+        am_merge(best, idx, ov, oi);
+    }
+}
+
+kernel void k_argmax1(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                      constant Am1Args &a [[buffer(2)]],
+                      uint tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],
+                      uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup float bv[8];
+    threadgroup uint bi[8];
+    device const float *x = LOADF(a.x);
+    const uint i0 = tg * AM_SPAN, i1 = min(i0 + AM_SPAN, a.n);
+    float best = -INFINITY;
+    uint idx = 0xFFFFFFFFu;
+    for (uint i = i0 + tid; i < i1; i += 256) {
+        const float v = x[i];
+        if (v > best) { best = v; idx = i; }
+    }
+    am_simd(best, idx);
+    if (lane == 0) { bv[sg] = best; bi[sg] = idx; }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid == 0) {
+        for (uint s = 1; s < 8; s++) am_merge(best, idx, bv[s], bi[s]);
+        device float *p = (device float *)(A + a.part) + 2 * tg;
+        p[0] = best;
+        ((device uint *)p)[1] = idx;
+    }
+}
+
 kernel void k_argmax(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
                      constant ArgmaxArgs &a [[buffer(2)]],
                      uint tid [[thread_index_in_threadgroup]],
                      uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
-    threadgroup float bv[32];
-    threadgroup uint bi[32];
-    device const float *x = LOADF(a.x);
+    threadgroup float bv[8];
+    threadgroup uint bi[8];
+    device const float *p = LOADF(a.x);         // (value, index) pairs
     float best = -INFINITY;
     uint idx = 0xFFFFFFFFu;
-    for (uint i = tid; i < a.n; i += 1024) {
-        float v = x[i];
-        if (v > best) { best = v; idx = i; }
-    }
-    for (ushort o = 16; o > 0; o >>= 1) {
-        float ov = simd_shuffle_down(best, o);
-        uint oi = simd_shuffle_down(idx, o);
-        if (ov > best || (ov == best && oi < idx)) { best = ov; idx = oi; }
-    }
+    for (uint i = tid; i < a.n; i += 256) am_merge(best, idx, p[2 * i], ((device const uint *)p)[2 * i + 1]);
+    am_simd(best, idx);
     if (lane == 0) { bv[sg] = best; bi[sg] = idx; }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (sg == 0) {
-        best = bv[lane]; idx = bi[lane];
-        for (ushort o = 16; o > 0; o >>= 1) {
-            float ov = simd_shuffle_down(best, o);
-            uint oi = simd_shuffle_down(idx, o);
-            if (ov > best || (ov == best && oi < idx)) { best = ov; idx = oi; }
-        }
-        if (lane == 0) {
-            ((device uint *)(A + a.tok))[0] = idx;      // state: the next step's token
-            ((device uint *)(A + a.tok))[3] = idx;      //        out_tok
-            ((device uint *)(A + a.outs))[a.step] = idx;
-        }
+    if (tid == 0) {
+        for (uint s = 1; s < 8; s++) am_merge(best, idx, bv[s], bi[s]);
+        ((device uint *)(A + a.tok))[0] = idx;      // state: the next step's token
+        ((device uint *)(A + a.tok))[3] = idx;      //        out_tok
+        ((device uint *)(A + a.outs))[a.step] = idx;
     }
 }
 

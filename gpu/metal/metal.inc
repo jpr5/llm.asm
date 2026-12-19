@@ -48,7 +48,8 @@
 .equ K_MMF_Q80,  22
 .equ K_LASTROW,  23
 .equ K_MV2,      24      // the GEMVs with 2 rows per simdgroup, K_MV_Q4K's order
-.equ NKERNELS,   33
+.equ K_ARGMAX1,  33
+.equ NKERNELS,   34
 
 // ---- model record g_m (gguf.s fills the general fields; main.s M_CTX) ------
 .equ M_DIM,      0       // <arch>.embedding_length (shown; the program reads its own)
@@ -210,6 +211,12 @@
 .equ AM_N, 24
 .equ AM_STEP, 28
 .equ AM_SIZE, 32
+// Am1Args (k_argmax1: AM_SPAN logits a threadgroup)
+.equ A1_X, 0
+.equ A1_PART, 8
+.equ A1_N, 16
+.equ A1_SIZE, 24
+.equ AM_SPAN, 2048
 // LastArgs
 .equ LA_X, 0
 .equ LA_T, 8

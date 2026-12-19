@@ -914,3 +914,26 @@ q4_dg_b:        resq 1
 alignb 16
 q4_tail_opa:    resb OPA_SIZE
 section .text
+
+; p_glu_apart: gate and up both Q4_K, as many rows, not adjacent in the
+; file (glu_adjacent's no)
+p_glu_apart:
+    xor eax,eax
+    cmp dword [rdi+OPA_WT1],WT_Q4_K
+    jne .r
+    mov ecx,[rdi+OPA_M]
+    cmp ecx,[rdi+OPA_M1]
+    jne .r
+    call glu_adjacent
+    xor eax,1
+.r: ret
+
+; p_mg6_grp256: Qwen3.5's grouped Q6_K-down row's shapes, 256 experts
+p_mg6_grp256:
+    call p_mg6_grp
+    test eax,eax
+    jz .r
+    xor eax,eax
+    cmp dword [rdi+MOA_NEXP],256
+    sete al
+.r: ret

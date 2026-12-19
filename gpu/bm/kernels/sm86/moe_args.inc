@@ -1165,7 +1165,8 @@ q_rows_q6k:
     jmp q_gemv_rows
 
 ; ---------------------------------------------------------------------------
-; Q6_K down projections of the experts (Qwen3-30B-A3B's Q4_K_M files): the
+; Q6_K down projections of the experts (Qwen3-30B-A3B's Q4_K_M files, and
+; 21 of Fable's 41 blocks: 256 experts, no add, OUT zeroed first): the
 ; multi-arch engine's (moe_graph.inc bake_moe, its 128 experts and 8 a
 ; token): one token or up to 32, the Q4_K gate | up as above, then its
 ; indexed Q6_K down with the route's weight into A4 (slots b K + r) and its
@@ -1181,10 +1182,13 @@ p_mg6:
     jne .r
     cmp dword [rdi+MOA_USED],8
     jne .r
-    cmp dword [rdi+MOA_NEXP],128
+    mov ecx,[rdi+MOA_NEXP]              ; Qwen3-30B's 128, Fable's 256
+    cmp ecx,128
+    je .e
+    cmp ecx,256
     jne .r
-    cmp dword [rdi+OPA_ADD],1
-    jne .r
+.e: cmp dword [rdi+OPA_ADD],1           ; OUT += or OUT =
+    ja .r
     test dword [rdi+OPA_K],255
     jnz .r
     test dword [rdi+OPA_M],255
@@ -1248,6 +1252,22 @@ mg6_down:
     mov r8d,[rbx+OPA_ROWS]
     QG rax, ecx, edx, r8d
 mg6_scatter:
+    test dword [rbx+OPA_ADD],1
+    jnz .add
+    QNEW k_q4_fill, 16, 0x400, 256, 9, 4096   ; OUT = 0 (the scatter adds)
+    test rax,rax
+    jz .r
+    lea rdi,[rax+256]
+    A64 0x00, [rbx+OPA_OUT_VA]
+    mov ecx,[rbx+OPA_K]
+    imul ecx,[rbx+OPA_ROWS]
+    mov [rdi+QA(0x08)],ecx
+    mov dword [rdi+QA(0x0c)],1
+    mov dword [rdi+QA(0x10)],0
+    add ecx,255
+    shr ecx,8
+    QG rax, ecx, 1, 1
+.add:
     QNEW ma_k_moe_scatter_add, 32, 0x400, 128, 9, 4096
     test rax,rax
     jz .r
@@ -1365,7 +1385,8 @@ mg6_proj:
     mov eax,[rbx+OPA_ROWS]
     add eax,63
     shr eax,6
-    QG r12, r9d, 128, eax
+    mov ecx,[rbx+MOA_NEXP]              ; grid y: the experts
+    QG r12, r9d, ecx, eax
     pop r12
     ret
 
@@ -1380,6 +1401,10 @@ q_mg6_grp:
     mov r13,rcx
     sub rsp,40
     lea rax,[rel ma_k_bucket_slots]
+    cmp dword [rbx+MOA_NEXP],128
+    je .bk
+    lea rax,[rel k_q4_bucket_slots]
+.bk:
     mov [rsp],rax
     mov dword [rsp+8],40
     mov dword [rsp+12],0x400
@@ -1390,7 +1415,7 @@ q_mg6_grp:
     add rsp,40
     test rax,rax
     jz .r
-    ; the slot tables by expert: grid 32 (four experts a CTA)
+    ; the slot tables by expert: four experts a CTA
     lea rdi,[r13+256]
     A64 0x00, [rel moe_sids]
     A64 0x08, [rel moe_cnt]
@@ -1398,7 +1423,13 @@ q_mg6_grp:
     add rax,Q35_DENSE_STATE
     mov [rdi+QA(0x10)],rax
     A64 0x18, [rel moe_mslots]
-    QG r13, 32, 1, 1
+    mov ecx,[rbx+MOA_NEXP]
+    cmp ecx,128
+    je .b128                            ; ma_k_bucket_slots: 128, no argument
+    mov [rdi+QA(0x20)],ecx
+.b128:
+    shr ecx,2
+    QG r13, ecx, 1, 1
     ; gate (mode 0) into A3, the slots' rows
     QNEW ma_k_grouped_q4k, 136, 16384, 128, 9, 4096
     test rax,rax

@@ -359,3 +359,85 @@ k_q4_fill:
     S_STG_E             R4, 0, R13, CTRL_ALU(6)
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
+
+; VOTE.ANY and POPC, as upstream's qwen35-moe/sass_qwen35_ext.inc encodes them
+; (the pack does not include that file)
+%ifnmacro S_VOTE_ANY 4-5
+%macro S_VOTE_ANY 4-5 PRED_PT
+    dq (0x0806 | (((%5) & 15) << 12) | (((%1) & 255) << 16))
+    dq (0x0000000000000100 | (((%2) & 7) << 17) | (((%3) & 7) << 23) | (%4))
+%endmacro
+%endif
+%ifnmacro S_POPC 3-4
+%macro S_POPC 3-4 PRED_PT
+    dq (0x0309 | (((%4) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 32))
+    dq (%3)
+%endmacro
+%endif
+
+; k_q4_bucket_slots: multi-arch's k_bucket_slots (grouped_prefill.inc) with
+;   the expert count from the arguments, not 128: Fable's 256 experts.
+;   Slot tables by expert for the 64 x 64 grouped GEMMs.
+;   grid = experts / 4, block 128, regs 40
+;   c0[0x160] u64 sids  [0x168] u64 counts  [0x170] u64 state (its u32 at
+;   +16: the chunk's tokens)  [0x178] u64 slot tables [expert][512]
+;   [0x180] u32 experts
+align 256
+k_q4_bucket_slots:
+    S_S2R               R0, SR_TID_X,   CTRL_WR(0, 1)
+    S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
+    S_MOV_C0            R4, 0x160, CTRL_ALU(1)              ; s_ids_va
+    S_MOV_C0            R5, 0x164, CTRL_ALU(1)
+    S_MOV_C0            R6, 0x168, CTRL_ALU(1)              ; s_exp_cnt_va
+    S_MOV_C0            R7, 0x16c, CTRL_ALU(1)
+    S_MOV_C0 R20,0x170,CTRL_ALU(1)
+    S_MOV_C0 R21,0x174,CTRL_ALU(6)
+    S_LDG_E R8,R20,16,CTRL_WR(4,1)
+    S_MOV_C0 R22,0x178,CTRL_ALU(1)
+    S_MOV_C0 R23,0x17c,CTRL_ALU(1)
+    S_MOV_C0 R9,0x180,CTRL_ALU(4)                         ; experts
+    S_SHL_I R8,R8,3,CTRL_WAIT(16,6)
+    S_MOV_I             R18, 1,    CTRL_ALU(4)
+
+    S_LOP3_I            R2, R0, 31, LOP3_AND, CTRL_WAIT(3, 1) ; lane (0..31)
+    S_SHF_R_U32_I       R3, R0, 5,  CTRL_ALU(6)               ; warp (0..3)
+    S_IMAD_I            R10, R1, 4, R3, CTRL_ALU(6)           ; e = cta*4 + warp
+    S_ISETP_U32_R       CMP_GE, P0, R10, R9, CTRL_YLD(13)     ; warp-uniform!
+    S_EXIT              PRED_P0, CTRL_ALU(4)
+
+    S_IMAD_WIDE_U32_I   R4, R2, 4, R4, CTRL_ALU(1)            ; s_ids_ptr = s_ids_va + lane*4
+    S_IMAD_WIDE_U32_I   R6, R10, 4, R6, CTRL_ALU(1)           ; &s_exp_cnt[e]
+    S_SHL_I R24,R10,9,CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I R22,R24,4,R22,CTRL_ALU(6)
+    S_SHF_L_U32_R R24,R18,R2,RZ,CTRL_ALU(6)
+    S_IADD3_I R24,R24,-1,RZ,CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_EQ, P5, R2, 0, CTRL_ALU(1)        ; P5 = (lane == 0)
+    S_MOV_I             R11, 0, CTRL_ALU(1)                   ; cnt = 0
+    S_MOV_I             R12, 0, CTRL_ALU(6)                   ; base = 0
+
+.b1_lp:
+    S_IADD3_R           R13, R12, R2, RZ, CTRL_ALU(6)         ; s = base + lane
+    S_ISETP_U32_R       CMP_LT, P0, R13, R8, CTRL_YLD(13)     ; P0 = (s < total_slots)
+    S_LDG_E             R14, R4, 0, CTRL_WR_RD_WAIT(0, 1, 0, 4), PRED_P0
+    S_IADD3_I           R12, R12, 32, RZ, CTRL_ALU(1)         ; base += 32
+    S_IMAD_WIDE_U32_I   R4, R18, 128, R4, CTRL_WAIT(2, 1)     ; s_ids_ptr += 128B (wait rd bar 1)
+    S_MOV_I             R14, 0xffffffff, CTRL_ALU(6), PRED_NP0
+    S_NOP               CTRL_WAIT(1, 1)                       ; wait bar 0 (id)
+    S_ISETP_U32_R       CMP_EQ, P1, R14, R10, CTRL_YLD(13)    ; P1 = (id == e)
+    S_VOTE_ANY          R15, P2, P1, CTRL_YLD(13)             ; R15=ballot(P1), P2=any(P1)
+    S_BRA               .b1_next, PRED_NP2, CTRL_ALU(5)       ; WARP-UNIFORM skip (~88%!)
+    S_POPC              R16, R15, CTRL_WR(2, 4)               ; pop = popc(mask) (bar 2)
+    S_LOP3_R R25,R15,R24,LOP3_AND,CTRL_ALU(6)
+    S_POPC R26,R25,CTRL_WR(3,4)
+    S_IADD3_R R26,R11,R26,RZ,CTRL_WAIT(8,6)
+    S_IMAD_WIDE_U32_I R28,R26,4,R22,CTRL_ALU(6)
+    S_STG_E R28,0,R13,CTRL_RD(5,4),PRED_P1
+    S_NOP CTRL_WAIT(32,1)
+    S_IADD3_R           R11, R11, R16, RZ, CTRL_WAIT(4, 4)    ; cnt += pop
+.b1_next:
+    S_ISETP_U32_R       CMP_LT, P4, R12, R8, CTRL_YLD(13)     ; warp-uniform!
+    S_BRA               .b1_lp, PRED_P4, CTRL_ALU(5)
+
+    S_STG_E             R6, 0, R11, CTRL_ALU(6), PRED_P5
+    S_EXIT              PRED_PT, CTRL_ALU(5)
+    S_END_KERNEL

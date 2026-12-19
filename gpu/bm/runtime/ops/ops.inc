@@ -86,7 +86,14 @@
 %define OP_DELTA        11      ; gated delta rule (DTA_*)
 %define OP_GATED_NORM   12      ; A2 = rmsnorm_head(A0) * W0 * silu(A1)
 %define OP_FFN_GLU      13      ; A2 = silu(A0 W0^T) * (A0 W1^T); A3: scratch [B, 2M]
-%define OP_COUNT        14
+%define OP_COUNT        14      ; (the ops below: Metal only so far; the graph
+                                ; recorder here refuses them)
+%define OP_MOE_ROUTE    14      ; A2[b] = top MOA_USED of softmax(A0 W0^T) over M experts:
+                                ;  ids (u32) then weights; MOA_FLAGS 1: renormalized
+%define OP_MOE_GLU      15      ; A2 (+)= sum_j w_j W2[e_j] (silu(W0[e_j] A0) * (W1[e_j] A0)),
+                                ;  A1 the routes, A3 a scratch [B, MOA_USED * M]
+%define OP_GATE_ADD     16      ; A2 += sigmoid(W0 . A1) * A0 + A3 (W0 f32 [K]; A3
+                                ;  optional: the routed experts' sum)
 
 ; ---------------------------------------------------------------------------
 ; One op call (the program fills it; ops_record reads it).
@@ -165,6 +172,9 @@
 ; OP_GATED_NORM: A0 in, A1 z, A2 out, W0 weights [head dim]
 %define GNA_EPS         (OPA_AUX + 8)
 %define GNA_HDIM        (OPA_AUX + 12)
+; OP_MOE_ROUTE, OP_MOE_GLU
+%define MOA_USED        (OPA_AUX + 0)   ; u32 experts a row
+%define MOA_FLAGS       (OPA_AUX + 4)   ; u32 1: the top weights renormalized
 
 ; ---------------------------------------------------------------------------
 ; Kernel pack rows (pack_table .. pack_table_end). The first row whose OP,

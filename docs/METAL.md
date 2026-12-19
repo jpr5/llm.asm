@@ -471,6 +471,35 @@ run with such a copy, not committed. Exact mode does not run Qwen3.5 yet (no
 row for its Q5_K matrices: the run stops with "no pack row"). Not measured
 against llama.cpp (the machine's load stayed above 4).
 
+## Qwen3.5 MoE (the qwen35moe program)
+
+`gpu/bm/runtime/ops/families/qwen35moe.asm` is qwen35.asm with the
+feed-forward of the mixture of experts; three ops are new in the op layer
+(ops.inc, opg.inc: `moe_route` 14, `moe_glu` 15, `gate_add` 16; Metal
+only so far, the NVIDIA recorder refuses ids from 14 and the program is not
+in its list). A layer's FFN:
+
+    moe_route in=xn out=rt w=router m=experts used=k flags=1   ; top k of the softmax, renormalized
+    moe_glu   in=xn in2=rt out=o a3=eh w=gate_exps w1=up_exps w2=down_exps m=expert_ff used=k
+    ffn_glu   (the shared expert's gate | up) ; matmul (its down) -> og
+    gate_add  in=og in2=xn a3=o out=x w=shared_gate             ; x += sigmoid(w . xn) og + o
+
+(`gate_add` takes the routed sum as A3 so that every read of `xn`, which in a
+decode step is the deferred rmsnorm of `x`, comes before `x` changes.)
+Metal's kernels (kernels.metal, fast mode): `k_moe_route` (a threadgroup per
+row: the f32 router's logits, top k, softmax), `k_moe_gu` (a simdgroup per
+(expert row, row, slot): gate and up, silu times up) and `k_moe_down` (a
+simdgroup per (output row, row), the k experts in order), `k_gate_add`;
+rows of any block type through the 16-weight decoders, inputs as f32, half
+or deferred-norm rows. This is the plain form: a prompt reads each expert's
+rows once per (token, slot); the grouped form (tokens sorted by expert, one
+GEMM per expert) is not written yet.
+
+Checked (unsloth Qwen3.5-35B-A3B Q4_K_M, 22 GB, sha256 against Hugging Face,
+on the internal disk): the 16 greedy tokens of the 10-token prompt equal
+llama.cpp Metal's (the CPU engine's run on this file gave no tokens within 15 minutes at load 60, so it was not compared). Speed (load about 50, one run): the 10-token prompt 5.5 s,
+decode 26.6 tok/s.
+
 ## Packaging
 
 `make metal-macos [MODEL=FILE.gguf]` (`scripts/metal/package.sh`) makes

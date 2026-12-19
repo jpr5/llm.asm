@@ -34,6 +34,10 @@ pack_rows:
         BROW OP_CONV_L2,    WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_X35CONV, 0, args_x35conv
         BROW OP_DELTA,      WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_X35DELTA, 0, args_x35delta
         BROW OP_GATED_NORM, WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_X35GN, 0, args_x35gn
+        // mixture of experts (kernels.metal), fast mode
+        ROW OP_MOE_ROUTE, WT_ANY, (FMT_F32 | FMT_MH | FMT_MNORM), FMT_F32, PC_ANY, K_MOE_ROUTE, 0, args_moeroute
+        ROW OP_MOE_GLU,   WT_ANY, (FMT_F32 | FMT_MH | FMT_MNORM), FMT_F32, PC_ANY, K_MOE_GU, 0, args_moeglu
+        ROW OP_GATE_ADD,  WT_ANY, FMT_F32, FMT_F32, PC_ANY, K_GATE_ADD, 0, args_gateadd
         ROW OP_EMBED,     WT_ANY, 0, FMT_F32, PC_ONE,  K_EMBED, PF_SSQ, args_embed
         ROW OP_EMBED,     WT_ANY, 0, FMT_F32, PC_MANY, K_EMBED, 0, args_embed
         ROW OP_NORM,      WT_ANY, FMT_F32, FMT_MNORM, PC_ONE, -1, PF_NEEDSSQ, 0
@@ -1217,7 +1221,213 @@ args_x35attn:
 9:      LADR    x0, s_x35hd
         bl      die
 
+// ---- mixture of experts ----------------------------------------------------------
+// moe_in(w0 = activation handle, x1 = a MoeIn block, w2 = K): f32 rows, half
+// rows (ld in halfs) or the deferred rmsnorm of a decode step
+moe_in:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        mov     x19, x1
+        mov     w20, w2
+        bl      ops_actrec
+        str     w20, [x19, #MI_K]
+        ldr     w1, [x0, #AR_FMT]
+        cmp     w1, #FMT_MNORM
+        b.ne    1f
+        ldr     x2, [x0, #AR_W]
+        str     x2, [x19, #MI_NW]
+        ldr     w2, [x0, #AR_EPS]
+        str     w2, [x19, #MI_EPS]
+        mov     w2, #2
+        str     w2, [x19, #MI_MODE]
+        ldr     w0, [x0, #AR_SRC]
+        bl      ops_actrec
+        ldr     x1, [x0, #AR_OFF]
+        str     x1, [x19, #MI_X]
+        ldr     x1, [x0, #AR_SSQ]
+        str     x1, [x19, #MI_SSQ]
+        ldr     w1, [x0, #AR_NSS]
+        str     w1, [x19, #MI_NSS]
+        ldr     w1, [x0, #AR_LD]
+        str     w1, [x19, #MI_LD]
+        b       9f
+1:      ldr     x2, [x0, #AR_OFF]
+        str     x2, [x19, #MI_X]
+        ldr     w2, [x0, #AR_LD]
+        mov     w3, #0
+        cmp     w1, #FMT_MH
+        b.ne    2f
+        lsl     w2, w2, #1
+        mov     w3, #1
+2:      str     w2, [x19, #MI_LD]
+        str     w3, [x19, #MI_MODE]
+9:      ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+
+// MOE_ROUTE: a threadgroup per row
+args_moeroute:
+        AW_ENTER
+        ldr     x0, [x19, #OPA_W]
+        str     x0, [x23, #MR_WR]
+        AREC    x24, OPA_OUT
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #MR_RT]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #MR_LDRT]
+        ldr     w0, [x20, #OC_ROWS]
+        str     w0, [x23, #MR_B]
+        str     w0, [x22, #LD_GX]
+        ldr     w0, [x19, #OPA_M]
+        cmp     w0, #512
+        b.hi    8f
+        str     w0, [x23, #MR_E]
+        ldp     w0, w1, [x19, #MOA_USED]
+        stp     w0, w1, [x23, #MR_USED]
+        ldr     w0, [x19, #OPA_IN]
+        add     x1, x23, #MR_IN
+        ldr     w2, [x19, #OPA_K]
+        cmp     w2, #4096
+        b.hi    8f
+        bl      moe_in
+        mov     w0, #MR_SIZE
+        str     w0, [x22, #LD_BYTES]
+        mov     w0, #256
+        str     w0, [x22, #LD_TPT]
+        AW_LEAVE 1
+8:      LADR    x0, s_moe
+        bl      die
+
+// MOE_GLU: the experts' gate | up (a simdgroup per (row, b, j)), then down
+// (a simdgroup per (output row, b), the k experts in order)
+args_moeglu:
+        AW_ENTER
+        ldr     x0, [x19, #OPA_W]
+        str     x0, [x23, #MG_WG]
+        ldr     x0, [x19, #OPA_W1]
+        str     x0, [x23, #MG_WU]
+        ldr     x0, [x19, #OPA_W2]
+        str     x0, [x23, #MG_WD]
+        AREC    x24, OPA_IN2
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #MG_RT]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #MG_LDRT]
+        AREC    x24, OPA_A3
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #MG_H]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #MG_LDH]
+        AREC    x24, OPA_OUT
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #MG_Y]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #MG_LDY]
+        ldr     w0, [x20, #OC_ROWS]
+        str     w0, [x23, #MG_B]
+        ldr     w0, [x19, #OPA_M]
+        str     w0, [x23, #MG_M]
+        ldr     w0, [x19, #MOA_USED]
+        str     w0, [x23, #MG_USED]
+        ldr     w0, [x19, #OPA_ADD]
+        str     w0, [x23, #MG_ADD]
+        ldr     w0, [x19, #OPA_WT]
+        str     w0, [x23, #MG_TGU]
+        ldr     w0, [x19, #OPA_WT2]
+        str     w0, [x23, #MG_TD]
+        ldr     w0, [x19, #OPA_WSTRIDE]         // gate / up rows: K long
+        str     w0, [x23, #MG_LDGU]
+        ldr     w1, [x19, #OPA_M]
+        mul     x0, x0, x1
+        str     x0, [x23, #MG_SGU]
+        ldr     w0, [x19, #OPA_WT2]             // down rows: M long, K of them
+        ldr     w1, [x19, #OPA_M]
+        bl      rowbytes
+        str     w0, [x23, #MG_LDD]
+        ldr     w1, [x19, #OPA_K]
+        mul     x0, x0, x1
+        str     x0, [x23, #MG_SD]
+        ldr     w0, [x19, #OPA_IN]
+        add     x1, x23, #MG_IN
+        ldr     w2, [x19, #OPA_K]
+        bl      moe_in
+        ldr     w0, [x19, #OPA_M]
+        add     w0, w0, #7
+        lsr     w0, w0, #3
+        str     w0, [x22, #LD_GX]
+        ldr     w0, [x20, #OC_ROWS]
+        ldr     w1, [x19, #MOA_USED]
+        mul     w0, w0, w1
+        str     w0, [x22, #LD_GY]
+        mov     w0, #MG_SIZE
+        str     w0, [x22, #LD_BYTES]
+        mov     w0, #256
+        str     w0, [x22, #LD_TPT]
+        add     x9, x22, #LD_SIZE
+        add     x10, x9, #LD_ARGS
+        mov     x11, #0
+1:      ldr     x12, [x23, x11]
+        str     x12, [x10, x11]
+        add     x11, x11, #8
+        cmp     x11, #MG_SIZE
+        b.lo    1b
+        mov     w0, #K_MOE_DOWN
+        str     w0, [x9, #LD_KERNEL]
+        str     wzr, [x9, #LD_TGM]
+        ldr     w0, [x19, #OPA_K]
+        add     w0, w0, #7
+        lsr     w0, w0, #3
+        str     w0, [x9, #LD_GX]
+        ldr     w0, [x20, #OC_ROWS]
+        str     w0, [x9, #LD_GY]
+        mov     w0, #MG_SIZE
+        str     w0, [x9, #LD_BYTES]
+        mov     w0, #256
+        str     w0, [x9, #LD_TPT]
+        AW_LEAVE 2
+
+// GATE_ADD: a threadgroup per row
+args_gateadd:
+        AW_ENTER
+        AREC    x24, OPA_IN
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #GA_X]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #GA_LDX]
+        AREC    x24, OPA_OUT
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #GA_Y]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #GA_LDY]
+        str     xzr, [x23, #GA_R]
+        ldr     w0, [x19, #OPA_A3]
+        cmn     w0, #1
+        b.eq    1f
+        AREC    x24, OPA_A3
+        ldr     x0, [x24, #AR_OFF]
+        str     x0, [x23, #GA_R]
+        ldr     w0, [x24, #AR_LD]
+        str     w0, [x23, #GA_LDR]
+1:      ldr     x0, [x19, #OPA_W]
+        str     x0, [x23, #GA_W]
+        ldr     w0, [x20, #OC_ROWS]
+        str     w0, [x23, #GA_B]
+        str     w0, [x22, #LD_GX]
+        ldr     w0, [x19, #OPA_K]
+        str     w0, [x23, #GA_K]
+        ldr     w0, [x19, #OPA_IN2]
+        add     x1, x23, #GA_IN
+        ldr     w2, [x19, #OPA_K]
+        bl      moe_in
+        mov     w0, #GA_SIZE
+        str     w0, [x22, #LD_BYTES]
+        mov     w0, #256
+        str     w0, [x22, #LD_TPT]
+        AW_LEAVE 1
+
         .section __TEXT,__cstring
+s_moe:    .asciz "mixture of experts: more than 512 experts or a row wider than 4096"
 s_x35hd:  .asciz "Qwen3.5: needs head dim 256 (rotary dims a multiple of 64) for attention, 128 for the DeltaNet heads"
 s_xemb:   .asciz "exact mode: the embedding must be Q8_0 or Q6_K"
 s_xatt:   .asciz "exact mode: attention shape not supported (head dim 128, q/k norms)"

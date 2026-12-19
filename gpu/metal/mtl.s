@@ -693,6 +693,10 @@ kernel_names:
         .asciz  "x35_rope_f"
         .asciz  "x35_attn_h"
         .asciz  "x35_attn_f"
+        .asciz  "k_moe_route"
+        .asciz  "k_moe_gu"
+        .asciz  "k_moe_down"
+        .asciz  "k_gate_add"
 
         .section __TEXT,__cstring
 s_nodev:   .asciz "no Metal device"

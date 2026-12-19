@@ -30,6 +30,11 @@
 .equ OP_DELTA,      11      // the gated delta rule (DTA_*)
 .equ OP_GATED_NORM, 12      // A2 = rmsnorm per head(A0) * W0 * silu(A1)
 .equ OP_FFN_GLU,    13      // A2 = silu(A0 W0^T) * (A0 W1^T); A3 a scratch of 2M a row
+.equ OP_MOE_ROUTE,  14      // routes: top MOA_USED experts' ids | weights
+.equ OP_MOE_GLU,    15      // the routed experts' GLU, weighted
+.equ OP_GATE_ADD,   16      // A2 += sigmoid(W0 . A1) * A0 + A3
+.equ MOA_USED,      48      // u32
+.equ MOA_FLAGS,     52      // u32 1: renormalized
 
 // ---- one op call (OPA): the shared 304-byte record (OPLAYER-INTERFACE v2;
 // gpu/bm/runtime/ops/ops.inc on the oplayer branch). The program interpreter

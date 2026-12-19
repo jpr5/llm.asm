@@ -34,7 +34,8 @@
 ;      for L in E ... end       if E ... [else ...] end
 ;      OPNAME key=value ...     (embed norm matmul rope_kv attention swiglu
 ;                               argmax last_row conv_l2 delta gated_norm
-;                               ffn_glu; the keys below)
+;                               ffn_glu moe_route moe_glu gate_add;
+;                               the keys below)
 ;
 ; Expressions: integers, floats, scalar names, L (the layer), B (the graph's
 ; rows), WTS (weight bytes), MAXSEQ, CHUNK (1 in a prompt chunk's graph,
@@ -179,6 +180,12 @@ OPG_DELTAKEYS delta
 %define OPG_KK_gated_norm_eps   2
 %define OPG_KO_gated_norm_hdim  60
 %define OPG_KK_gated_norm_hdim  1
+%define OPG_KO_moe_route_used   48
+%define OPG_KK_moe_route_used   1
+%define OPG_KO_moe_route_flags  52
+%define OPG_KK_moe_route_flags  1
+%define OPG_KO_moe_glu_used     48
+%define OPG_KK_moe_glu_used     1
 
 ; GGUF tensor types (types T...)
 %define OPG_GT_f32      0
@@ -1664,6 +1671,9 @@ OPG_DELTAKEYS delta
  %unmacro delta 1+
  %unmacro gated_norm 1+
  %unmacro ffn_glu 1+
+ %unmacro moe_route 1+
+ %unmacro moe_glu 1+
+ %unmacro gate_add 1+
 %endmacro
 
 %endif ; OPG_INC_ENGINE
@@ -1823,5 +1833,17 @@ OPG_DELTAKEYS delta
 %macro ffn_glu 1+
  OPG_STMT %1
  OPG_OP ffn_glu, 13
+%endmacro
+%macro moe_route 1+
+ OPG_STMT %1
+ OPG_OP moe_route, 14
+%endmacro
+%macro moe_glu 1+
+ OPG_STMT %1
+ OPG_OP moe_glu, 15
+%endmacro
+%macro gate_add 1+
+ OPG_STMT %1
+ OPG_OP gate_add, 16
 %endmacro
 %endif ; OPG_INC_STMTS

@@ -1073,3 +1073,161 @@ kernel void k_lastrow(device const uchar *W [[buffer(0)]], device uchar *A [[buf
     sq = simd_sum(sq);
     if (lane == 0) ((device float *)(A + a.ssq))[sg] = sq;
 }
+
+// ============================================================================
+// Mixture of experts (Qwen3.5 MoE): routing, the experts' gate | up and down,
+// the shared expert's sigmoid gate. Inputs may be f32 rows, half rows (a
+// prompt's normed rows) or the deferred rmsnorm of a decode step (MNORM).
+// Rows of any block type through deq16 (simple, not yet the grouped GEMMs).
+// ============================================================================
+struct MoeIn {                  // an input row reader
+    ulong x, nw, ssq;           // x: f32 or half rows (A); nw: norm weights (W); ssq: partial sums (A)
+    uint  mode, ld, nss, K;     // mode 0 f32, 1 half (ld in halfs), 2 rmsnorm(x) * nw (row 0)
+    float eps; uint pad0, pad1, pad2;
+};
+static inline float moe_rs(device const uchar *A, constant MoeIn &in, ushort lane) {
+    return (in.mode == 2) ? mv_rs((device const float *)(A + in.ssq), in.nss, in.K, in.eps, lane) : 1.0f;
+}
+static inline float moe_x(device const uchar *W, device const uchar *A, constant MoeIn &in, uint b, uint i, float rs) {
+    if (in.mode == 1) return float(((device const half *)(A + in.x))[(ulong)b * in.ld + i]);
+    const float v = ((device const float *)(A + in.x))[(ulong)b * in.ld + i];
+    return (in.mode == 2) ? v * rs * ((device const float *)(W + in.nw))[i] : v;
+}
+static inline void deq16w(device const uchar *row, uint type, uint k, thread half *v) {
+    if (type == WT_Q4_K)      deq16_q4k(row + (k >> 8) * 144, k & 255, v);
+    else if (type == WT_Q5_K) deq16_q5k(row + (k >> 8) * 176, k & 255, v);
+    else if (type == WT_Q6_K) deq16_q6k(row + (k >> 8) * 210, k & 255, v);
+    else                      deq16_q80(row + (k >> 5) * 34, k & 31, v);
+}
+
+struct MoeRArgs {               // routing: rt[b] = k expert ids (u32 bits) | k weights
+    ulong wr, rt;
+    uint  B, E, used, flags;    // flags 1: the top k's weights renormalized (softmax over them)
+    uint  ldrt, pad0, pad1, pad2;
+    MoeIn in;
+};
+kernel void k_moe_route(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                        constant MoeRArgs &a [[buffer(2)]],
+                        uint b [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],
+                        ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    threadgroup float lg[512];
+    threadgroup float xs[4096];
+    const float rs = moe_rs(A, a.in, lane);
+    for (uint i = tid; i < a.in.K; i += 256) xs[i] = moe_x(W, A, a.in, b, i, rs);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint e = sg; e < a.E; e += 8) {
+        device const float *w = (device const float *)(W + a.wr) + (ulong)e * a.in.K;
+        float acc = 0.0f;
+        for (uint i = lane; i < a.in.K; i += 32) acc += w[i] * xs[i];
+        acc = simd_sum(acc);
+        if (lane == 0) lg[e] = acc;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid == 0) {
+        device uint *ids = (device uint *)(A + a.rt) + (ulong)b * a.ldrt;
+        device float *wt = (device float *)(A + a.rt) + (ulong)b * a.ldrt + a.used;
+        float mx = -INFINITY;
+        for (uint e = 0; e < a.E; e++) mx = max(mx, lg[e]);
+        float all = 0.0f;
+        if (!(a.flags & 1)) for (uint e = 0; e < a.E; e++) all += exp(lg[e] - mx);
+        float sum = 0.0f, top = 0.0f;
+        for (uint j = 0; j < a.used; j++) {
+            uint bi = 0; float bv = -INFINITY;
+            for (uint e = 0; e < a.E; e++) if (lg[e] > bv) { bv = lg[e]; bi = e; }
+            if (j == 0) top = bv;
+            ids[j] = bi;
+            wt[j] = bv;
+            lg[bi] = -INFINITY;
+        }
+        for (uint j = 0; j < a.used; j++) { const float p = exp(wt[j] - ((a.flags & 1) ? top : mx)); wt[j] = p; sum += p; }
+        const float den = (a.flags & 1) ? sum : all;
+        for (uint j = 0; j < a.used; j++) wt[j] = wt[j] / den;
+    }
+}
+
+struct MoeGArgs {               // the experts: h[b][j] = silu(Wg[e] x) * (Wu[e] x), then y[b] (+)= sum_j w_j Wd[e_j] h[b][j]
+    ulong wg, wu, wd, rt, h, y;
+    ulong sgu, sd;              // bytes between experts (gate / up; down)
+    uint  B, M, used, ldrt;     // M: an expert's width; K (a.in.K): the model's
+    uint  ldh, ldy, tgu, td;    // ldh floats; the types
+    uint  ldgu, ldd, add, pad0; // row bytes (gate / up, down)
+    MoeIn in;
+};
+// gate | up: a simdgroup per (row r of the expert, b, j); 8 a threadgroup
+kernel void k_moe_gu(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                     constant MoeGArgs &a [[buffer(2)]],
+                     uint2 tg [[threadgroup_position_in_grid]],
+                     ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    const uint r = tg.x * 8 + sg, b = tg.y / a.used, j = tg.y % a.used;
+    if (r >= a.M) return;
+    const uint e = ((device const uint *)(A + a.rt))[(ulong)b * a.ldrt + j];
+    device const uchar *rg = W + a.wg + (ulong)e * a.sgu + (ulong)r * a.ldgu;
+    device const uchar *ru = W + a.wu + (ulong)e * a.sgu + (ulong)r * a.ldgu;
+    const float rs = moe_rs(A, a.in, lane);
+    float g = 0.0f, u = 0.0f;
+    for (uint c = lane; c < a.in.K / 16; c += 32) {
+        half vg[16], vu[16];
+        deq16w(rg, a.tgu, c * 16, vg);
+        deq16w(ru, a.tgu, c * 16, vu);
+        for (uint i = 0; i < 16; i++) {
+            const float x = moe_x(W, A, a.in, b, c * 16 + i, rs);
+            g += float(vg[i]) * x;
+            u += float(vu[i]) * x;
+        }
+    }
+    g = simd_sum(g); u = simd_sum(u);
+    if (lane == 0) ((device float *)(A + a.h))[(ulong)b * a.ldh + j * a.M + r] = g / (1.0f + exp(-g)) * u;
+}
+// down: a simdgroup per (output row n, b), the k experts in order
+kernel void k_moe_down(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                       constant MoeGArgs &a [[buffer(2)]],
+                       uint2 tg [[threadgroup_position_in_grid]],
+                       ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    const uint n = tg.x * 8 + sg, b = tg.y;
+    if (n >= a.in.K) return;
+    device const uint *ids = (device const uint *)(A + a.rt) + (ulong)b * a.ldrt;
+    device const float *wt = (device const float *)(A + a.rt) + (ulong)b * a.ldrt + a.used;
+    device const float *h = (device const float *)(A + a.h) + (ulong)b * a.ldh;
+    float acc = 0.0f;
+    for (uint j = 0; j < a.used; j++) {
+        device const uchar *rd = W + a.wd + (ulong)ids[j] * a.sd + (ulong)n * a.ldd;
+        float s = 0.0f;
+        for (uint c = lane; c < a.M / 16; c += 32) {
+            half v[16];
+            deq16w(rd, a.td, c * 16, v);
+            for (uint i = 0; i < 16; i++) s += float(v[i]) * h[j * a.M + c * 16 + i];
+        }
+        acc += wt[j] * simd_sum(s);
+    }
+    if (lane == 0) {
+        device float *y = (device float *)(A + a.y) + (ulong)b * a.ldy + n;
+        *y = a.add ? *y + acc : acc;
+    }
+}
+
+struct GateArgs {               // y[b] += sigmoid(w . in[b]) * x[b] + r[b] (r: 0 for none)
+    ulong x, y, w, r;
+    uint  B, K, ldx, ldy;
+    uint  ldr, pad0;
+    MoeIn in;
+};
+kernel void k_gate_add(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
+                       constant GateArgs &a [[buffer(2)]],
+                       uint b [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],
+                       ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
+    threadgroup float part[8];
+    const float rs = moe_rs(A, a.in, lane);
+    device const float *w = (device const float *)(W + a.w);
+    float acc = 0.0f;
+    for (uint i = tid; i < a.K; i += 256) acc += w[i] * moe_x(W, A, a.in, b, i, rs);
+    acc = simd_sum(acc);
+    if (lane == 0) part[sg] = acc;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float s = 0.0f;
+    for (uint i = 0; i < 8; i++) s += part[i];
+    const float g = 1.0f / (1.0f + exp(-s));
+    device const float *x = (device const float *)(A + a.x) + (ulong)b * a.ldx;
+    device float *y = (device float *)(A + a.y) + (ulong)b * a.ldy;
+    device const float *r = (device const float *)(A + a.r) + (ulong)b * a.ldr;
+    for (uint i = tid; i < a.K; i += 256) y[i] += g * x[i] + (a.r ? r[i] : 0.0f);
+}

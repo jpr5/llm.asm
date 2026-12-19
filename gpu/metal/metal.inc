@@ -76,7 +76,11 @@
 .equ K_X35GN,    63
 .equ K_X35ROPE,  64      // + 0 the half cache, + 1 f32
 .equ K_X35ATTN,  66      // + 0 half, + 1 f32
-.equ NKERNELS,   68
+.equ K_MOE_ROUTE, 68     // mixture of experts (kernels.metal)
+.equ K_MOE_GU,   69
+.equ K_MOE_DOWN, 70
+.equ K_GATE_ADD, 71
+.equ NKERNELS,   72
 
 // ---- model record g_m (gguf.s fills the general fields; main.s M_CTX) ------
 .equ M_DIM,      0       // <arch>.embedding_length (shown; the program reads its own)
@@ -416,6 +420,55 @@
 .equ X35A_LDG, 64
 .equ X35A_LDO, 68
 .equ X35A_SIZE, 72
+// mixture of experts (kernels.metal MoeIn, MoeRArgs, MoeGArgs, GateArgs)
+.equ MI_X, 0
+.equ MI_NW, 8
+.equ MI_SSQ, 16
+.equ MI_MODE, 24
+.equ MI_LD, 28
+.equ MI_NSS, 32
+.equ MI_K, 36
+.equ MI_EPS, 40
+.equ MR_WR, 0
+.equ MR_RT, 8
+.equ MR_B, 16
+.equ MR_E, 20
+.equ MR_USED, 24
+.equ MR_LDRT, 32
+.equ MR_IN, 48
+.equ MR_SIZE, 96
+.equ MG_WG, 0
+.equ MG_WU, 8
+.equ MG_WD, 16
+.equ MG_RT, 24
+.equ MG_H, 32
+.equ MG_Y, 40
+.equ MG_SGU, 48
+.equ MG_SD, 56
+.equ MG_B, 64
+.equ MG_M, 68
+.equ MG_USED, 72
+.equ MG_LDRT, 76
+.equ MG_LDH, 80
+.equ MG_LDY, 84
+.equ MG_TGU, 88
+.equ MG_TD, 92
+.equ MG_LDGU, 96
+.equ MG_LDD, 100
+.equ MG_ADD, 104
+.equ MG_IN, 112
+.equ MG_SIZE, 160
+.equ GA_X, 0
+.equ GA_Y, 8
+.equ GA_W, 16
+.equ GA_R, 24
+.equ GA_B, 32
+.equ GA_K, 36
+.equ GA_LDX, 40
+.equ GA_LDY, 44
+.equ GA_LDR, 48
+.equ GA_IN, 56
+.equ GA_SIZE, 104
 // XsArgs
 .equ XS_G, 0
 .equ XS_U, 8

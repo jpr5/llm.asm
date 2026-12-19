@@ -1046,7 +1046,22 @@ prog_setup:
         cbnz    x0, 0f
         LADR    x2, g_m
         ldr     x3, [x2, #(M_ARCH + 8)]
-        cmp     x3, #6
+        cmp     x3, #9                          // "qwen35moe"
+        b.ne    5f
+        ldr     x3, [x2, #M_ARCH]
+        ldr     x4, [x3]
+        ldrb    w5, [x3, #8]
+        movz    x6, #0x7771                     // "qwen35mo"
+        movk    x6, #0x6e65, lsl #16
+        movk    x6, #0x3533, lsl #32
+        movk    x6, #0x6f6d, lsl #48
+        cmp     x4, x6
+        b.ne    1f
+        cmp     w5, #0x65                       // "e"
+        b.ne    1f
+        LADR    x1, prog_qwen35moe
+        b       1f
+5:      cmp     x3, #6
         b.ne    1f
         ldr     x3, [x2, #M_ARCH]
         ldr     w4, [x3]
@@ -1598,6 +1613,9 @@ prog_qwen3:                                     // the shared Qwen3 program
         .p2align 3
 prog_qwen35:                                    // the shared Qwen3.5 program
         .incbin "qwen35.opb"
+        .p2align 3
+prog_qwen35moe:                                 // the shared Qwen3.5 MoE program
+        .incbin "qwen35moe.opb"
 
         .section __TEXT,__cstring
 s_nokey:    .asciz "the GGUF lacks a key the program reads: "

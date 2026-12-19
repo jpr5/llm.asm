@@ -1,6 +1,6 @@
 # Qwen4 (GGUF `qwen4exp`)
 
-Qwen4-35B-A3B and fine-tunes merged into it, such as [Qwen4-35B-A3B-Fable-5-Coding-Distilled](https://huggingface.co/banyohavlusu23/Qwen4-35B-A3B-Fable-5-Coding-Distilled-GGUF) (Apache-2.0). Text only. On the CPU the family is one module: `aarch64/qwen4.inc` (ARM64 engine); the x86-64 engine does not run it yet. The GPU op layer has its program (`gpu/bm/runtime/ops/families/qwen4.asm`, ops 20-25), which Metal runs in fast mode with dense attention ([METAL.md](METAL.md#qwen4-the-qwen4-program)); no NVIDIA kernels for those ops yet.
+Qwen4-35B-A3B and fine-tunes merged into it, such as [Qwen4-35B-A3B-Fable-5-Coding-Distilled](https://huggingface.co/banyohavlusu23/Qwen4-35B-A3B-Fable-5-Coding-Distilled-GGUF) (Apache-2.0). Text only. On the CPU the family is one module in each engine: `aarch64/qwen4.inc` (ARM64) and `shared/qwen4.inc` (x86-64, the Qwen3.5 build: `make inference MODEL_ARCH=qwen35`), operation for operation, so exact mode gives the same bytes on both. The GPU op layer has its program (`gpu/bm/runtime/ops/families/qwen4.asm`, ops 20-25), which Metal runs in fast mode with dense attention ([METAL.md](METAL.md#qwen4-the-qwen4-program)); no NVIDIA kernels for those ops yet.
 
 ## Files
 
@@ -53,6 +53,16 @@ The new steps, in the contract's terms (every one the same on ARM and x86 by con
 
 Exact mode gives the same bytes at every thread count, prompts in chunks or one token at a time (checked below).
 
+## How the x86 engine runs it
+
+`shared/qwen4.inc` is the ARM module's code on the x86 engine's primitives (the same names, the same arithmetic): `qwen4_forward`, the PLE table (`q4_ple_open`, `q4_ple_row`), the indexer (`q4_idx_key`, `q4_idx_sel`, `q4_gather_att`), the mixers (`q4_mix_one`). It reuses the Qwen3.5 build's DeltaNet layer, `q35_mm` (the layer's projections by their weight types), `ga_attend` and `moe_ffn`. The indexer's gathered cells stand for the paged KV cache meanwhile: their K and V rows copied to a buffer laid out as the cache is, its own block table, head stride and V offset in `g_ctx` for the one `ga_attend`. What it adds elsewhere, all behind `g_q4_on`:
+
+- `gguf.asm`: `qwen4exp` read as `qwen35moe` with its own keys (`g_q4k`, `gg_q4_check`), the image's Qwen3.5 layer table with zeros in the norms' places, `attn_qkv_gate` as one `W_proj` run, `ssm_beta_alpha` as the beta and alpha float32 rows; the family's own tensors after the LM head (`gg_walk_q4`, addresses into `q4_lt`, `g_q4g`); the MTP block left out; the template by its hash;
+- `transformer.asm`: `transformer_forward` -> `qwen4_forward`; `transformer_prefill`: chunks of up to 128 tokens through `q35b_chunk` below position 2050, then one token at a time; the DeltaNet output gate `sigmoid(z)`; `q35b_mm_run` and `q35b_size` for the family's matrices;
+- `tokenizer.asm`: the system turn (reasoning effort off) and `<think></think>` after `assistant\n`; `main.asm`: `--ple FILE`.
+
+Prompt chunks are the Qwen3.5 build's: each token of a chunk runs `qwen4_forward` as a coroutine on its own buffers, and every matrix of the family parks (`q4_mm`, kind `Q4MM_KIND` + its weight type) until the chunk's tokens are all there, then runs once over them (the batched kernels, each row the one-token kernel's in exact mode); what a token keeps across those matrices (its streams, normed streams, gates, `w`, PLE rows) is in its slot's rows. Weights as on ARM: Q4_K kept, Q8_0 rows for the rest. Peak resident memory of a run with the real files, the table mapped: 21.9 GiB (22,964,968 KB, Sapphire Rapids, 16 threads).
+
 ## Checked
 
 Generated files (`aarch64/tests/gen_qwen4_gguf.py`: dim 256, 4 layers + an MTP block, 4 streams, PLE at layer 1 with 8 heads, indexer top_k 16 so a 36-token prompt uses the selection; `synth-q1` all Q8_0, `synth-q2-q4km` the Q4_K_M file's types, the table IQ4_NL or Q8_0), in an arm64 Linux container on an Apple M5 Max:
@@ -60,11 +70,13 @@ Generated files (`aarch64/tests/gen_qwen4_gguf.py`: dim 256, 4 layers + an MTP b
 - against upstream's NumPy reference (float64, the file's values): last-position logits after a 6-token prompt KL 5.1e-6, the same top token, largest difference 0.84% of the logits' spread; after a 36-token prompt (selection on) KL 8.0e-6, same top token; the Q4_K_M-shaped file, 8 tokens, KL 5.0e-6, same top token. What is left is the 8-bit rounding of every matmul input.
 - exact mode: one md5 of the logits and the same 8 generated tokens for the exact build and the run-time build's `--exact`, at 1, 3 and 7 threads, prompt in chunks or one token at a time, on both files.
 
-The real files on a Graviton3 (r7g.4xlarge, 16 threads), against llama.cpp 3f4c934 (CPU, `GGML_NATIVE`) on the same box: see [MODELS.md](MODELS.md#qwen4-35b-a3b-qwen4exp-gguf-arm-engine).
+The x86 engine on the same files, in an amd64 Linux container on the M5 Max (Rosetta 2, AVX2 kernels), against the ARM exact build: the same logits md5 and generated ids on every file and prompt (6 tokens on `synth-q1`; 40 tokens, through the selection, on `synth-q1` and `synth-q2-q4km` with the IQ4_NL table and `synth-q2-q4km` with the Q8_0 one), at 1, 3 and 7 threads, the prompt in chunks or one token at a time. Its chat prompt ids differ from ARM's there only where the generated vocabulary's merges do not make the role words single tokens (the x86 Qwen3.5 build writes `user` / `assistant` as their ids, ARM encodes the text); on the real vocabulary both give `llama-tokenize`'s ids.
+
+The real files on a Graviton3 (r7g.4xlarge, 16 threads) and, x86 engine, Sapphire Rapids (r7i.4xlarge), against llama.cpp 3f4c934 (CPU, `GGML_NATIVE`) on the same box: see [MODELS.md](MODELS.md#qwen4-35b-a3b-qwen4exp-gguf-arm-and-x86-engines). The exact-mode sha256 of a 36-token prompt and 16 written tokens is the same on both engines (`2bf9759b17e05c65`).
 
 ## What the other engines need
 
-For the x86 engine, and for the op layer's exact rows and its other backends (Metal's fast mode has the ops: METAL.md), the same steps; nothing in them needs new kernel kinds beyond these:
+For the op layer's exact rows and its other backends (Metal's fast mode has the ops: METAL.md; both CPU engines have them all), the same steps; nothing in them needs new kernel kinds beyond these:
 
 | Op | Shapes (Qwen4-35B-A3B) | Where |
 |---|---|---|
@@ -83,8 +95,8 @@ For the x86 engine, and for the op layer's exact rows and its other backends (Me
 
 State per sequence beyond Qwen3.6's: the PLE conv history (3 phases x 3 rows x 8192 f32 = 288 KiB), the indexer's raw keys (a ring of 4 x 128 f32 per attention layer) and pooled keys (128 f32 per block of 4 cells per attention layer: 1.25 MiB per 1,024 tokens of context), the last 2 tokens.
 
-Memory: the peak is not measured yet. The table stays a read-only mapping of its file (the page cache holds what was read); a GPU keeps it in host memory and gathers 16 rows per token (llama.cpp: `-ot per_layer_token_embd=CPU`).
+Memory: peak resident 21.9 GiB on the x86 engine with the real files (not measured on ARM). The table stays a read-only mapping of its file (the page cache holds what was read); a GPU keeps it in host memory and gathers 16 rows per token (llama.cpp: `-ot per_layer_token_embd=CPU`).
 
 On the Mac (M5 Max, 128 GB) the model file (22.0 GB) and the table (11.5 GB) are parked on the external drive at `/Volumes/Data/tie/models/qwen4/` (sha256 as above); the table can stay host-side (unified memory: a no-copy buffer of the mapped file), the 16-row gather and IQ4_NL dequant are a few KB per token.
 
-Not yet: the x86-64 engine; NVIDIA kernels for the op layer's Qwen4 ops; exact mode and the indexer's selection on the GPU; thinking on (`--think`) and the template's tool calls; the MTP block (speculative decoding); `--slots` / `--batch` (one sequence); prompts past 2,050 tokens in chunks (they run one token at a time from there); `.asmbin`.
+Not yet: NVIDIA kernels for the op layer's Qwen4 ops; exact mode and the indexer's selection on the GPU; thinking on (`--think`) and the template's tool calls; the MTP block (speculative decoding); `--slots` / `--batch` (one sequence); prompts past 2,050 tokens in chunks (they run one token at a time from there); `.asmbin`.

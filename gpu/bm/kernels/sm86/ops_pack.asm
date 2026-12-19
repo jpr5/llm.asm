@@ -105,6 +105,12 @@ ROW OP_NORM,   WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32|FMT_Q8_1, PC_ANY, 0
 ROW OP_QUANT,  WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_Q8_1, PC_ANY, 0, 0, k_quant_q8_1_vec, 32, 0x400, 256, 1, a_quant_q81, 0, 0, 0
 ROW OP_MATMUL, WT_Q4_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_K_GE_4096, 0, 0, k_mv_q4k_c4, 88, 0x400, 128, 1, a_mv_kq, 0, 0, 0
 ROW OP_MATMUL, WT_Q4_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_ANY, 0, 0, k_mv_q4k_v4, 80, 0x400, 128, 1, a_mv_kq, 0, 0, 0
+%ifdef SASS_SM120
+; SM120: upstream's Blackwell build has neither vector GEMV above; its own,
+; four warps a row, reads the first two planes of the same rows
+extern k_matvec_q4_k_q8_1_4w
+ROW OP_MATMUL, WT_Q4_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_ANY, 0, 0, k_matvec_q4_k_q8_1_4w, 48, 0x400, 128, 1, a_mv_kq, 0, 0, 0
+%endif
 ROW OP_MATMUL, WT_Q6_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_KSB_EVEN, 0, 0, k_mv_q6k_w4, 72, 0x400, 128, 1, a_mv_kq, 0, 0, 0
 ROW OP_MATMUL, WT_Q6_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_ANY, 0, 0, k_matvec_q6_k_q8_1_4w, 48, 0x400, 128, 1, a_mv_kq, 0, 0, 0
 ; q/k norm + RoPE + KV store and the attention of one token: one kernel

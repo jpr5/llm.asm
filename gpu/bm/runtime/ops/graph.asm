@@ -1222,13 +1222,21 @@ out_slots:
     db 1 << 2           ; LAST_ROW
     db 0                ; QUANT
     db (1 << 2) | (1 << 1) | (1 << 3)   ; CONV_L2: q, k, v
-    db 1 << 2           ; DELTA
+    db (1 << 2) | (1 << 6)  ; DELTA (A6: a pack's scratch, Qwen4's)
     db 1 << 2           ; GATED_NORM
     db (1 << 2) | (1 << 3)  ; FFN_GLU: out, scratch
     db 1 << 2           ; MOE_ROUTE
     db (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5)    ; MOE_GLU: out, scratch A3 .. A5
     db 1 << 2           ; GATE_ADD
     db 1 << 2           ; SCALE
+    db 0, 0             ; -
+    db 1 << 2           ; HC_PRE
+    db 1 << 2           ; HC_ACT
+    db 1 << 2           ; HC_MIX
+    db 1 << 2           ; HC_ADD
+    db 1 << 2           ; PLE_ROWS
+    db (1 << 2) | (1 << 4) | (1 << 5)   ; PLE_MIX: the streams; A4, A5 its scratch
+    db (1 << 2) | (1 << 3)  ; QSA_INDEX: the kept blocks; A3 the scores
 
 section .data
 align 4

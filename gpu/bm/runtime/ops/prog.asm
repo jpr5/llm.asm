@@ -148,6 +148,7 @@ global ops_entry, ops_probe, ops_gguf_arch
 global fam_alloc, fam_dma, fam_submit, fam_wait, fam_qmd
 extern gpu_sm_count
 global logits_va, vocab, g_env
+global ops_ple_base, ops_ple_size, ops_run_ids
 global temperature, ops_vocab, prog_gguf_meta, kv_find_typed, t_find, t_has_type, ops_dump_logits
 
 section .text.entry
@@ -549,6 +550,170 @@ gguf_index:
     mov byte [rdi],0
     lea rax,[rel g_arch_buf]
     mov [rel g_arch],rax
+    call gguf_index_ple
+    test rax,rax
+    jnz .bad
+    xor eax,eax
+    jmp .ret
+.bad:
+    mov rax,-1
+.ret:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; gguf_index_ple() -> rax 0 | -1: the tensors of a second GGUF (ops_ple_base,
+; ops_ple_size: tieops TIE_PLE, Qwen4's PLE table) after the model's, unless
+; the model has one of the name. Not uploaded: LAY_HOST, the VA the host
+; address of the tensor in the mapping (a pack row reads it on the host).
+gguf_index_ple:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12,[rel ops_ple_base]
+    test r12,r12
+    jz .ok
+    mov r15,[rel ops_ple_size]
+    add r15,r12                         ; end
+    cmp dword [r12],'GGUF'
+    jne .bad
+    cmp dword [r12+4],3
+    jne .bad
+    mov rax,[r12+8]
+    mov rcx,[rel g_nt]
+    add rcx,rax
+    cmp rcx,MAX_T
+    ja .bad
+    mov [rel g_ple_nt],rax
+    mov rbx,[r12+16]                    ; keys: skipped (general.alignment kept)
+    mov qword [rel g_ple_align],32
+    lea r13,[r12+24]
+.kv:
+    test rbx,rbx
+    jz .kv_done
+    mov rcx,[r13]
+    cmp rcx,17
+    jne .ks
+    mov rdx,'general.'
+    cmp [r13+8],rdx
+    jne .ks
+    mov rdx,'alignmen'
+    cmp [r13+16],rdx
+    jne .ks
+    mov eax,[r13+8+17+4]
+    mov [rel g_ple_align],rax
+.ks:
+    lea r13,[r13+rcx+8]
+    cmp r13,r15
+    jae .bad
+    mov edi,[r13]
+    add r13,4
+    call skip_value
+    cmp r13,r15
+    ja .bad
+    dec rbx
+    jmp .kv
+.kv_done:
+    xor ebx,ebx
+.t: cmp rbx,[rel g_ple_nt]
+    jae .t_done
+    mov rax,[rel g_nt]
+    add rax,rbx
+    imul r14,rax,TR_SIZE
+    lea rax,[rel t_rec]
+    add r14,rax
+    mov rcx,[r13]
+    lea rax,[r13+8]
+    mov [r14+TR_NAME],rax
+    mov [r14+TR_NLEN],ecx
+    lea r13,[r13+rcx+8]
+    mov ecx,[r13]                       ; dims
+    add r13,4
+    cmp ecx,4
+    ja .bad
+    mov rax,[r13]
+    mov [r14+TR_NE0],rax
+    mov edx,1
+    mov eax,1
+    cmp ecx,1
+    je .d1
+.dn:
+    imul rax,[r13+rdx*8]
+    inc edx
+    cmp edx,ecx
+    jb .dn
+.d1:
+    mov [r14+TR_NE1],rax
+    lea r13,[r13+rcx*8]
+    mov eax,[r13]
+    mov [r14+TR_TYPE],eax
+    mov rax,[r13+4]
+    mov [r14+TR_OFF],rax
+    add r13,12
+    cmp r13,r15
+    ja .bad
+    xor eax,eax
+    mov [r14+TR_VA2],rax
+    mov [r14+TR_PERM],eax
+    mov [r14+TR_NEXT],eax
+    mov dword [r14+TR_LAY],LAY_HOST
+    mov edi,[r14+TR_TYPE]
+    mov rsi,[r14+TR_NE0]
+    call row_bytes
+    mov [r14+TR_SRCSTR],eax
+    mov [r14+TR_STRIDE],eax             ; placed (place leaves it; 0: a type no row reads)
+    ; hashed in unless the model has the name
+    mov rdi,[r14+TR_NAME]
+    mov esi,[r14+TR_NLEN]
+    call t_find
+    test rax,rax
+    jnz .t_next
+    mov rdi,[r14+TR_NAME]
+    mov esi,[r14+TR_NLEN]
+    call name_hash
+    lea rcx,[rel t_hash]
+    mov edx,[rcx+rax*4]
+    mov [r14+TR_NEXT],edx
+    mov rdx,[rel g_nt]
+    lea edx,[rdx+rbx+1]
+    mov [rcx+rax*4],edx
+.t_next:
+    inc rbx
+    jmp .t
+.t_done:
+    ; the data region: each new tensor's host address
+    mov rax,r13
+    sub rax,r12
+    mov rcx,[rel g_ple_align]
+    dec rcx
+    add rax,rcx
+    not rcx
+    and rax,rcx
+    add rax,r12
+    mov r13,rax
+    xor ebx,ebx
+.va:
+    cmp rbx,[rel g_ple_nt]
+    jae .va_done
+    mov rax,[rel g_nt]
+    add rax,rbx
+    imul r14,rax,TR_SIZE
+    lea rax,[rel t_rec]
+    add r14,rax
+    mov rax,[r14+TR_OFF]
+    add rax,r13
+    mov [r14+TR_VA],rax
+    inc rbx
+    jmp .va
+.va_done:
+    mov rax,[rel g_ple_nt]
+    add [rel g_nt],rax
+.ok:
     xor eax,eax
     jmp .ret
 .bad:
@@ -1938,6 +2103,8 @@ upload_weights:
     lea rdx,[rel t_rec]
     add rcx,rdx
     cmp dword [rcx+TR_STRIDE],0
+    je .va_n
+    cmp dword [rcx+TR_LAY],LAY_HOST     ; a second GGUF's: in host memory
     je .va_n
     mov rax,[rel g_wts_va]
     add [rcx+TR_VA],rax
@@ -3377,6 +3544,19 @@ do_op:
     mov eax,[rcx+rax*4]
     mov [r12+OPA_IN],eax
 .nnl:
+    cmp dword [r12+OPA_OP],OP_HC_PRE    ; Qwen4's head: the streams' last row
+    jne .nhl                            ; after a chunk (HCA_FLAGS 1)
+    test dword [r12+HCA_FLAGS],1
+    jz .nhl
+    cmp dword [rel g_chunk],0
+    je .nhl
+    mov eax,[r12+OPA_IN]
+    cmp eax,MAX_ACT
+    jae .nhl
+    lea rcx,[rel g_act_rh]
+    mov eax,[rcx+rax*4]
+    mov [r12+OPA_IN],eax
+.nhl:
     cmp dword [r12+OPA_OP],OP_MATMUL
     jne .rec
     cmp dword [rel g_stk_n],2
@@ -3743,7 +3923,24 @@ run_decode:
     je .ok
     mov edi,[rel g_pos]
     call record_decode
+    test rax,rax
+    jz .ok
+    ; no rows for the new regime (Qwen4 on sm86: past the indexer's dense
+    ; context): the turn ends, nothing runs
+    lea rdi,[rel s_bad_graph]
+    call say
+    mov eax,[rel ops_err]
+    call say_hex
+    lea rdi,[rel s_bad_end]
+    call say
+    mov edi,[rel ops_ctx+OC_FAM]
+    call pack_out_tok
+    mov rcx,[rel ops_ctx+OC_STATE]
+    mov edx,[rel tok_im_end]
+    mov [rcx+rax],edx
+    jmp .out
 .ok:
+    mov qword [rel ops_run_ids],0       ; the step's token is set_state's
     mov edi,ebx
     mov esi,[rel g_pos]
     mov edx,1
@@ -3759,6 +3956,7 @@ run_decode:
     call gpu_timeout
 .done:
     inc dword [rel g_pos]
+.out:
     call out_token
     pop r12
     pop rbx
@@ -3908,6 +4106,8 @@ lo_prefill:
     rep movsd
     ; the state block and RoPE rows first: the encoder may start the
     ; graph's first segment while it records the rest (enc_maybe_split)
+    mov rax,[rel ops_ctx+OC_IDS]
+    mov [rel ops_run_ids],rax           ; the run's tokens (pack_state may read them)
     xor edi,edi
     mov esi,[rel g_pos]
     mov edx,r14d
@@ -4162,7 +4362,7 @@ gguf_widths:    db 1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8
 align 4
 ; type, elements per block, bytes per block
 type_blocks:    dd 0, 1, 4,  1, 1, 2,  8, 32, 34,  12, 256, 144,  13, 256, 176
-                dd 14, 256, 210,  30, 1, 2,  -1, 0, 0
+                dd 14, 256, 210,  30, 1, 2,  20, 32, 18,  -1, 0, 0
 
 section .data
 align 8
@@ -4213,6 +4413,11 @@ g_arch_buf:     resb 64
 g_name:         resb 64
 alignb 8
 g_env:          resq 1
+ops_ple_base:   resq 1                  ; a second GGUF (tieops TIE_PLE), or 0
+ops_ple_size:   resq 1
+ops_run_ids:    resq 1                  ; a chunk's ids (host), 0: a step's token
+g_ple_nt:       resq 1
+g_ple_align:    resq 1
 g_prog:         resq 1
 g_arch:         resq 1
 g_miss:         resq 1

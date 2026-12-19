@@ -28,7 +28,8 @@
 ; mode (PM_EXACT pack rows only: an op without one stops the run);
 ; TIE_EXACT=t also takes the exact rows under test (PM_XTEST); TIE_PROF=PATH
 ; times every launch on the GPU and writes the records to PATH at the end
-; (scripts/gpu/prof.py reads them).
+; (scripts/gpu/prof.py reads them). TIE_PLE=PATH: a second GGUF mapped beside
+; the model (Qwen4's PLE table, llama.cpp's --ple), read in host memory.
 ; ============================================================================
 bits 64
 default rel
@@ -259,6 +260,36 @@ _start:
     mov byte [rel embed_on],1
     jmp .env
 .maxseq10:
+    mov rax,'TIE_PLE='                  ; TIE_PLE=PATH: the second GGUF (the
+    cmp [rsi],rax                       ; PLE table), mapped
+    jne .maxseq11
+    push rcx
+    lea rdi,[rsi+8]
+    call sys_openat_ro
+    test rax,rax
+    js .ple_bad
+    mov r12,rax
+    mov rdi,r12
+    lea rsi,[rel statbuf]
+    call sys_fstat
+    mov r13,[rel statbuf+48]
+    mov rdi,r13
+    mov rsi,r12
+    call sys_mmap_file
+    test rax,rax
+    js .ple_bad
+    extern ops_ple_base, ops_ple_size
+    mov [rel ops_ple_base],rax
+    mov [rel ops_ple_size],r13
+    pop rcx
+    jmp .env
+.ple_bad:
+    mov edi,2
+    lea rsi,[rel s_plebad]
+    call write_cstr
+    mov edi,1
+    call sys_exit_group
+.maxseq11:
     mov rax,'TIE_PROF'                  ; TIE_PROF=PATH: every launch's GPU time
     cmp [rsi],rax                       ; to PATH at the end (records:
     jne .env                            ; scripts/gpu/prof.py)
@@ -913,6 +944,7 @@ s_gen:       db "GEN_TOKENS:", 0
 s_ids:       db "IDS:", 0
 s_dumpbad:   db "tieops: logits dump failed", 10, 0
 s_profbad:   db "tieops: TIE_PROF: cannot write the profile", 10, 0
+s_plebad:    db "tieops: TIE_PLE: cannot map the file", 10, 0
 s_alloc:     db "alloc ", 0
 s_sp:        db " ", 0
 s_comma:     db ",", 0

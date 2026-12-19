@@ -38,6 +38,7 @@
 %define WT_Q5_K         13
 %define WT_Q6_K         14
 %define WT_BF16         30
+%define WT_IQ4_NL       20
 %define WT_NONE         0xffffffff
 %define WT_ANY          0xfffffffe      ; pack rows only: any weight type
 
@@ -49,6 +50,9 @@
 %define LAY_Q8ROWS      3               ; Q8_0 rows (K int8, then K/32 fp16 scales),
                                         ; exact mode's prompt rows of a matrix the
                                         ; file has in Q6_K or Q4_K (pack_derive_alt)
+%define LAY_HOST        4               ; not uploaded: a tensor of a second GGUF
+                                        ; (Qwen4's PLE table, ops_ple_base) read in
+                                        ; host memory; its VA is the host address
 %define LAY_ANY         0xffffffff
 
 ; ---------------------------------------------------------------------------
@@ -96,7 +100,7 @@
 %define OP_GATE_ADD     16      ; A2 += sigmoid(W0 . A1) * A0 + A3 (W0 f32 [K]; A3
                                 ;  optional: the routed experts' sum)
 ; Qwen4 (qwen4exp): hyper-connections (HCA_HC streams of K) and the PLE n-gram
-; table (Metal only so far; numbers from 20, past the dense families' own)
+; table (Metal; sm86 in fast mode; numbers from 20, past the dense families' own)
 %define OP_HC_PRE       20      ; A2[b][s] = rmsnorm(A0[b][s]) * W0[s] per stream s
                                 ;  (HCA_FLAGS 1: row B-1 of A0 only, a head)
 %define OP_HC_ACT       21      ; A2[b][i] = silu(A0[b][i] / HCA_HC), i < M
@@ -110,8 +114,7 @@
                                 ;  from A0 (keys) and A3 per stream (PMA_*); W0 W1
                                 ;  W2 the key, query and conv norms; A4 A5 scratch
 %define OP_SCALE        17      ; A2[B, K] = A0[B, K] * SCA_C (each value fl(x c))
-%define OP_COUNT        18      ; (graph.asm out_slots; the Qwen4 ops: Metal
-                                ; only so far, no rows here)
+%define OP_COUNT        27      ; (graph.asm out_slots: ops 0 .. 26)
 %define OP_QSA_INDEX    26      ; Qwen4's QSA indexer: A0 (queries, nh x hd) normed by W0
                                 ;  and rotated, A1 (raw keys) kept, the blocks of kpool
                                 ;  keys pooled (mean, W1 norm, rotated), each row's top
@@ -192,7 +195,10 @@
 %define CVA_DK          (OPA_AUX + 16)  ; u32 q/k head dim
 %define CVA_DV          (OPA_AUX + 20)  ; u32 v head dim
 %define CVA_EPS         (OPA_AUX + 24)  ; f32 L2 eps
-; OP_DELTA: A0 q, A1 k, A3 v, A4 alpha, A5 beta in; A2 out; W0 A_log, W1 dt_bias
+%define CVA_LDX         (OPA_AUX + 28)  ; u32 A0's row stride in floats (0: M)
+; OP_DELTA: A0 q, A1 k, A3 v, A4 alpha, A5 beta in; A2 out; W0 A_log, W1 dt_bias;
+; A6 (optional): a scratch of 2 DTA_NV a row, where a pack may keep a chunk's
+; gates (Qwen4: beta and alpha interleaved in one row, A5 = beta | alpha)
 %define DTA_STATE       (OPA_AUX + 0)   ; this layer's recurrent state VA
 %define DTA_NQK         (OPA_AUX + 8)
 %define DTA_NV          (OPA_AUX + 12)
@@ -210,11 +216,15 @@
                                         ;  [B, MOA_USED * K]) and A5 (the expert map) a
                                         ;  backend may group a prompt's rows by expert
 %define GNA_FLAGS       (OPA_AUX + 16)  ; u32 OP_GATED_NORM 1: sigmoid(A1), not silu (Qwen4)
+%define GNA_LDZ         (OPA_AUX + 20)  ; u32 A1's row stride in floats (0: M)
 ; OP_HC_PRE .. OP_HC_ADD
 %define HCA_HC          (OPA_AUX + 0)   ; u32 streams
 %define HCA_EPS         (OPA_AUX + 4)   ; f32
 %define HCA_FLAGS       (OPA_AUX + 8)   ; u32
 %define HCA_COL         (OPA_AUX + 12)  ; u32 OP_HC_ADD: A1's first inject column
+%define HCA_LDX         (OPA_AUX + 16)  ; u32 OP_HC_ACT: A0's, OP_HC_ADD: A1's row
+                                        ;  stride in floats (0: OP_HC_ACT's M,
+                                        ;  OP_HC_ADD's HCA_COL + HCA_HC)
 ; OP_PLE_ROWS
 %define PLA_STATE       (OPA_AUX + 0)   ; u64 the last two tokens before the run
 %define PLA_N           (OPA_AUX + 8)   ; u32 n-gram size

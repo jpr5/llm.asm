@@ -220,6 +220,14 @@ OPG_HCKEYS hc_mix
 OPG_HCKEYS hc_add
 %define OPG_KO_hc_add_col       60
 %define OPG_KK_hc_add_col       1
+%define OPG_KO_hc_act_ldx       64
+%define OPG_KK_hc_act_ldx       1
+%define OPG_KO_hc_add_ldx       64
+%define OPG_KK_hc_add_ldx       1
+%define OPG_KO_conv_l2_ldx      76
+%define OPG_KK_conv_l2_ldx      1
+%define OPG_KO_gated_norm_ldz   68
+%define OPG_KK_gated_norm_ldz   1
 %define OPG_KO_ple_rows_state   48
 %define OPG_KK_ple_rows_state   8
 %define OPG_KO_ple_rows_n       56

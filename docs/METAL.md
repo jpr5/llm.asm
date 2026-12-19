@@ -486,7 +486,7 @@ Gatekeeper; that is a release step, not done here.
    (`maxBufferLength`: larger files need the weights split over several
    buffers); context up to 65,536.
 6. **Exact mode's prompt speed.** 0.30 to 0.39 of fast mode on Qwen3-4B
-   pp512. What was wrong: the per-element step after each block's product
+   pp512 before the Dec 18 evening changes below. What was wrong: the per-element step after each block's product
    asked the cooperative tensor for the element's (row, token) every time
    (now once a thread), and each 32-token tile converted the weights again
    (64-token tiles halve that; 128 tokens with 16 simdgroups was slower).
@@ -501,6 +501,17 @@ Gatekeeper; that is a release step, not done here.
    part: TIE_PROF with them left out drops it to 0.7 ms, and with V read
    from threadgroup memory instead of the device (wrong values) by a third.
    pp512 at load 35: exact 668 / 713 tok/s against fast 2,319 / 2,691.
+   Then the products again (TIE_PROF, per call): Q4_K's G pass picked its
+   chain by a run-time choice among the four accumulators, which put them
+   in memory (`kx_t_q4k` 2.84 ms, 0.93 with the pass left out); with the
+   four steps written out it is 1.22 ms, below fast `k_mm_q4k`'s 1.47. The
+   Q6_K rows' integer route divided in floating point per value; the same
+   floor by integers (a reciprocal estimate corrected by one) and the bytes
+   packed four to a word take `kx_t_q6k` from 2.15 to 1.16 ms. Summed over
+   a 512-token chunk of Qwen3-4B the exact kernels are now about 266 ms
+   against fast's 200 (attention 60 against 12 is the largest gap);
+   pp512 at load 42: exact 1,300 / 1,030 / 1,055 against fast 2,182 /
+   2,601 / 2,646, too loaded to give the ratio.
 7. **Qwen3-4B decode** was level with llama.cpp, not ahead (Dec 16); the
    Dec 18 GEMV change above is not yet measured quietly. A diagnostic
    build without barriers (wrong results) ran far faster on Dec 16 morning

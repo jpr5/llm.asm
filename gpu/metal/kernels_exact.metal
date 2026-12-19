@@ -1038,6 +1038,45 @@ kernel void kx_g_q6k(device const uchar *W [[buffer(0)]], device uchar *A [[buff
 #define XT_SG 8
 #define XT_CAP 16       // elements a thread: XT_NR x XT_NT / XT_TH
 
+// the integer route of q6k_block_q8 for the tensor kernels, its bytes packed
+// into dst: the same codes, m and scale; floor((2 |v| 127 + m) / (2 m)) by
+// integers (an estimate from the reciprocal, then corrected by one either
+// way), the exact floor the float division gives
+static inline void q6k_row_t(device const uchar *sb, int bq, threadgroup uint *dst, thread float &ws) {
+    const int h = bq >> 2, quad = bq & 3;
+    device const uchar *ql = sb + 64 * h + 32 * (quad & 1);
+    device const uchar *qh = sb + 128 + 32 * h;
+    const int sh = 2 * quad, sl = (quad < 2) ? 0 : 4;
+    const int slo = ((device const char *)sb)[192 + 8 * h + 2 * quad];
+    const int shi = ((device const char *)sb)[192 + 8 * h + 2 * quad + 1];
+    int v[32], m = 0;
+    for (int j = 0; j < 32; j++) {
+        const int c = (((ql[j] >> sl) & 0xF) | (((qh[j] >> sh) & 3) << 4)) - 32;
+        v[j] = c * (j < 16 ? slo : shi);
+        m = max(m, abs(v[j]));
+    }
+    if (m == 0) {
+        for (int w = 0; w < 8; w++) dst[w] = 0u;
+        ws = 0.0f;
+        return;
+    }
+    const int den = 2 * m;
+    const float rden = 1.0f / float(den);
+    for (int w = 0; w < 8; w++) {
+        uint word = 0u;
+        for (int e = 0; e < 4; e++) {
+            const int x = v[4 * w + e], num = 2 * abs(x) * 127 + m;
+            int qa = int(float(num) * rden);
+            qa -= (qa * den > num) ? 1 : 0;
+            qa += ((qa + 1) * den <= num) ? 1 : 0;
+            word |= (uint(x < 0 ? -qa : qa) & 0xFFu) << (8 * e);
+        }
+        dst[w] = word;
+    }
+    const float d = h2f(*(device const ushort *)(sb + 208));
+    ws = h2f(as_type<ushort>(half((d * float(m)) / 127.0f)));
+}
+
 template <int WT>
 static inline void xt_row(device const uchar *W, constant XmvArgs &a, int row, int j,
                           threadgroup char *dst, thread float &rs, thread float &rm) {
@@ -1058,7 +1097,8 @@ static inline void xt_row(device const uchar *W, constant XmvArgs &a, int row, i
         float ws;
         rm = 0.0f;
         if (WT == WT_Q6_K) {
-            q6k_block_q8(wr + (j >> 3) * 210, j & 7, q8, ws);
+            q6k_row_t(wr + (j >> 3) * 210, j & 7, (threadgroup uint *)dst, rs);
+            return;
         } else if (a.flags & 4) {
             q4k_block_q8(wr + (j >> 3) * 144, j & 7, q8, ws);
         } else {
@@ -1068,7 +1108,10 @@ static inline void xt_row(device const uchar *W, constant XmvArgs &a, int row, i
             for (int i = 0; i < 32; i++) q8[i] = c[i];
         }
         rs = ws;
-        for (int i = 0; i < 32; i++) dst[i] = char(q8[i]);
+        threadgroup uint *d4 = (threadgroup uint *)dst;
+        for (int w = 0; w < 8; w++)
+            d4[w] = (uint(q8[4 * w]) & 0xFFu) | ((uint(q8[4 * w + 1]) & 0xFFu) << 8) |
+                    ((uint(q8[4 * w + 2]) & 0xFFu) << 16) | ((uint(q8[4 * w + 3]) & 0xFFu) << 24);
     }
 }
 
@@ -1141,6 +1184,10 @@ static inline void xt_chunk(device const uchar *W, device uchar *A, constant Xmv
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 }
+template <typename FT>
+static inline void xt_gepi(thread FT &Gc, threadgroup const float *rm, threadgroup const float *xm, thread const ushort2 *ix) {
+    for (short i = 0; i < XT_CAP; ++i) Gc[i] = fma(rm[ix[i].x], xm[ix[i].y], Gc[i]);
+}
 // Q4_K's G chains over a chunk: G[j mod 4] = fma(M_row, xsum_tok, G), staged as above
 template <typename CT, typename FT>
 static inline void xt_gchunk(device const uchar *W, device uchar *A, constant XmvArgs &a, thread CT &cT,
@@ -1160,11 +1207,11 @@ static inline void xt_gchunk(device const uchar *W, device uchar *A, constant Xm
         sxm[XT_NT * b + t] = ((device const float *)(A + a.x + (ulong)tt * a.ldx + a.K))[nbk + c + b];
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (int b = 0; b < nb; b++) {
-        thread FT &Gc = ((b & 3) == 0) ? G0 : ((b & 3) == 1) ? G1 : ((b & 3) == 2) ? G2 : G3;
-        threadgroup const float *rm = srm + XT_NR * b, *xm = sxm + XT_NT * b;
-        for (short i = 0; i < XT_CAP; ++i)
-            Gc[i] = fma(rm[ix[i].x], xm[ix[i].y], Gc[i]);
+    for (int b = 0; b < nb; b += 4) {                   // nb: a multiple of 4 (Q4_K: K a multiple of 256)
+        xt_gepi(G0, srm + XT_NR * b, sxm + XT_NT * b, ix);
+        xt_gepi(G1, srm + XT_NR * (b + 1), sxm + XT_NT * (b + 1), ix);
+        xt_gepi(G2, srm + XT_NR * (b + 2), sxm + XT_NT * (b + 2), ix);
+        xt_gepi(G3, srm + XT_NR * (b + 3), sxm + XT_NT * (b + 3), ix);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 }
@@ -1173,7 +1220,8 @@ template <int WT>
 kernel void kx_t(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
                  constant XmvArgs &a [[buffer(2)]],
                  uint2 tg [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]]) {
-    threadgroup char sw[XT_NR * 32 * XT_CB];
+    threadgroup uint4 sw4[XT_NR * 2 * XT_CB];
+    threadgroup char *sw = (threadgroup char *)sw4;
     threadgroup float srs[XT_NR * XT_CB], sxs[XT_NT * XT_CB];
     const int tb = int(tg.x) * XT_NT, ra = int(tg.y) * XT_NR;
     const int N = int(a.B), nbk = int(a.K) >> 5, nch = 4 * (int(a.K) >> 7);

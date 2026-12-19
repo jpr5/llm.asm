@@ -1350,6 +1350,33 @@ with the same messages after (sessions 24-32: 6 of 21 bring-ups, 2 of
 tries each). Each costs 15 s at start-up and nothing after; amdgpu after
 TIE's driver failed only once (session 24, MES KIQ ring test -110).
 
+A one-token exact prompt on the V710 (session 33, fork main 33436a74)
+costs what a decode step does, unlike sm86's before 33436a74: the gfx11
+GEMMs want 8 rows or more (`MM_MIN_ROWS`), so a one-row chunk already
+runs the GEMVs, `k_mv_q80` on the Q8_0 prompt rows. Three runs a model,
+and `TIE_PROF`'s chunk against its decode step:
+
+| model | one-token exact prompt | its chunk (`TIE_PROF`) | a decode step |
+|---|---|---|---|
+| Qwen3-4B Q4_K_M | 9.3-10.1 ms | 10.6 ms | 9.5 ms |
+| Qwen3-4B Q8_0 | 13.9 ms | 14.4 ms | 13.9 ms |
+| Qwen3-8B Q4_K_M | 15.8 ms | 16.4 ms | 15.6 ms |
+
+The exact prompts on the GPU against the x86 CPU engine, every logit
+(`exact_prompts.sh`): `synth-g4-mix` 1, 3, 5 in chunks of 4, 9 tokens and
+Unsloth's Qwen3-4B 1, 3, 5:4, 9, 513, the CPU's bytes (`ad8dfba0` for the
+one-token prompt, the A10G's too).
+
+`k_mm_q80` again (sessions 33-34, the best of two `TIE_PROF` chunks,
+summed over the three models): the combine in two 8 KiB halves (sixteen
+workgroups a WGP) 254 ms against main's 248; that with 128 VGPRs (twelve
+waves a SIMD) 263; a 64 x 64 tile (session 34), a wave a 32 x 32
+quarter over the whole K loop with its four chains in registers and no
+LDS, 272 against 250. All
+gave the same bytes on the emulator; none is kept: more waves and a
+larger tile both cost time, so the Q8_0 GEMM is not held back by its
+occupancy or its combine.
+
 ## The engine
 
 `gpu/bm/engine.asm` loads the op runtime's blob and asks `ops_probe`

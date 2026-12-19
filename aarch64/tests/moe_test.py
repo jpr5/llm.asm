@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""moe_test.py -- the engine on mixture-of-experts GGUF files (qwen35moe).
+"""moe_test.py -- the engine on mixture-of-experts GGUF files (qwen35moe, qwen3next, qwen3moe).
 
   moe_test.py --bin build/a64/exact/asm-llm [--bin build/a64/fast/asm-llm ...]
               --dir build/moe [--run "qemu-aarch64 -cpu max"] [--quick]
 
 On the files gen_moe_gguf.py wrote (DIR/moe.json):
-  ref      every binary's logits against the numpy forward pass of
+  ref      every binary's logits (--kv f32: the reference keeps 32-bit K and V,
+           where fast mode's default cache is 16-bit) against the numpy forward pass of
            scripts/gguf_ref.py (qwen35moe: router, top-k with ties to the lower
            expert id, the experts, the shared expert and its gate): every
            prompt within 2e-2 of the logit spread with the same most likely
@@ -20,6 +21,12 @@ On the files gen_moe_gguf.py wrote (DIR/moe.json):
   modes    a chat prompt of two chunks read in chunks (the default) gives the
            last logits and the text of one token at a time (--dump-all-logits)
   bad      each refusal prints its line, exit status 2
+moe.json's "loose" names files and the tolerances that replace these: "long"
+(the 14-token prompt's, of the spread) and "sets" for files where an int8
+rounding that falls the other way flips a near tie of the router and the
+Q4_K experts carry it on; "fast" / "fast_sets" for the fast build where the
+file's dense projections are Q4_K (fast mode quantizes their inputs per 256
+by design), and no one-token prompt is then required within 1e-5.
 Prints one line per check and "moe_test: ok" or "moe_test: FAIL".
 """
 import argparse
@@ -49,12 +56,13 @@ def run(cmd, run_prefix):
     return subprocess.run(run_prefix + cmd, capture_output=True)
 
 
-def logits(binp, model, toks, threads, run_prefix, experts=None):
+def logits(binp, model, toks, threads, run_prefix, experts=None, extra=()):
     with tempfile.NamedTemporaryFile(suffix=".f32", delete=False) as f:
         path = f.name
     try:
         r = run([binp, "-m", model, "--raw", "--tokens", ",".join(map(str, toks)), "-n", "4", "-t", str(threads),
-                 "--dump-all-logits", path] + (["--dump-experts", experts] if experts else []), run_prefix)
+                 "--dump-all-logits", path] + (["--dump-experts", experts] if experts else []) + list(extra),
+                run_prefix)
         if r.returncode:
             raise SystemExit("%s failed: %s" % (binp, r.stderr.decode(errors="replace")))
         return np.fromfile(path, dtype=np.float32).reshape(len(toks), -1), r.stdout
@@ -83,6 +91,7 @@ def main():
         ok = ok and cond
 
     for name in files["good"]:
+        lo = files.get("loose", {}).get(name, {})
         model = os.path.join(a.dir, name)
         ref = gguf_ref.reference(model)
         ref.act_quant = eval_quant.act_q8
@@ -94,31 +103,35 @@ def main():
             routes[tuple(p)] = np.stack(ref.route_log, 1)          # [tokens, layers, k]
         for b in a.bin:
             tight = 0
+            fast = lo.get("fast") is not None and tag(b).startswith("fast/")
             for p in prompts:
+                tol = lo["fast"] if fast else lo.get("long", 2e-2) if len(p) > 1 else 2e-2
+                need = lo.get("fast_sets", 0.9) if fast else lo.get("sets", 0.9) if len(p) > 1 else 0.9
                 with tempfile.NamedTemporaryFile(suffix=".u32") as ex:
-                    got, _ = logits(b, model, p, 4, rp, ex.name)
+                    got, _ = logits(b, model, p, 4, rp, ex.name, ["--kv", "f32"])
                     eng = np.fromfile(ex.name, dtype="<u4")
                 r_ = routes[tuple(p)]
                 eng = eng[:r_.size]                     # (the prompt's tokens; generated ones follow)
                 rel, same, n, kl = gguf_ref.compare(want[tuple(p)], got)
                 if eng.size != r_.size:
                     check(False, "routes %s %s: --dump-experts wrote %d ids, %d expected" % (name, tag(b), eng.size, r_.size))
-                elif rel <= 1e-5:                       # the same hidden states: the same experts, in rank order
+                elif rel <= 1e-5 and not fast:          # the same hidden states: the same experts, in rank order
                     check((eng.reshape(r_.shape) == r_).all(),
                           "routes %s %s %d token(s): the reference's experts in every layer" % (name, tag(b), len(p)))
                 else:                                   # after a rounding that fell the other way: near ties may
                     e3 = eng.reshape(r_.shape)          # flip; nearly all (token, layer) sets still agree
                     sets = np.mean([set(x) == set(y) for x, y in zip(e3.reshape(-1, r_.shape[2]), r_.reshape(-1, r_.shape[2]))])
-                    check(sets >= 0.9, "routes %s %s %d token(s): %.0f%% of (token, layer) expert sets as the reference's"
+                    check(sets >= need, "routes %s %s %d token(s): %.0f%% of (token, layer) expert sets as the reference's"
                           % (name, tag(b), len(p), 100 * sets))
                 srt = np.sort(want[tuple(p)], axis=1)
                 clear = (srt[:, -1] - srt[:, -2]) > 2 * np.abs(want[tuple(p)] - got).max(axis=1)
                 top = bool((want[tuple(p)].argmax(1) == got.argmax(1))[clear].all())
                 tight += len(p) == 1 and rel <= 1e-5
-                check(rel <= 2e-2 and top, "ref %s %s %d token(s): %.2g of the spread, KL %.2g"
+                check(rel <= tol and top, "ref %s %s %d token(s): %.2g of the spread, KL %.2g"
                       % (name, tag(b), len(p), rel, kl))
-            check(2 * tight >= len(ONE), "ref %s %s: %d of %d one-token prompts within 1e-5"
-                  % (name, tag(b), tight, len(ONE)))
+            if not fast:
+                check(2 * tight >= len(ONE), "ref %s %s: %d of %d one-token prompts within 1e-5"
+                      % (name, tag(b), tight, len(ONE)))
             seen = set()
             for t in (1, 3, 8, 17):
                 l, out = logits(b, model, LONG, t, rp)

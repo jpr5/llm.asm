@@ -144,11 +144,14 @@ class Q35Ref(ref_asmbin.Model):
         # Hugging Face order (value head j reads key head j / (LH / LK)), beta and alpha in one tensor
         # (ssm_ba), and in older conversions q | k | v | z interleaved per key head in one (ssm_in)
         self.next = arch == "qwen3next"
-        self.moe = arch in ("qwen35moe", "qwen3next")
+        # qwen3moe (Qwen3-30B-A3B): Qwen3 attention in every layer (no output gate, RoPE on the whole
+        # head), the experts without a shared expert; no DeltaNet keys
+        self.q3m = arch == "qwen3moe"
+        self.moe = arch in ("qwen35moe", "qwen3next", "qwen3moe")
         pfx = arch + "."
-        K = lambda k: kv[pfx + k]
+        K = lambda k: kv[pfx + k] if not self.q3m or not k.startswith("ssm.") else 0
         self.dim, self.L = K("embedding_length"), K("block_count")
-        self.hid = K("expert_shared_feed_forward_length") if self.moe else K("feed_forward_length")
+        self.hid = (0 if self.q3m else K("expert_shared_feed_forward_length")) if self.moe else K("feed_forward_length")
         self.H, self.KV, self.hd = K("attention.head_count"), K("attention.head_count_kv"), K("attention.key_length")
         self.eps, self.theta = np.float32(K("attention.layer_norm_rms_epsilon")), K("rope.freq_base")
         # DeltaNet: LK key heads (ssm.group_count), LH value heads (ssm.time_step_rank). A GGUF file has the
@@ -156,7 +159,9 @@ class Q35Ref(ref_asmbin.Model):
         self.interval, self.LK, self.LD, self.CK = (kv.get(pfx + "full_attention_interval", 4), K("ssm.group_count"),
                                                     K("ssm.state_size"), K("ssm.conv_kernel"))
         self.LH = K("ssm.time_step_rank")
-        self.rot = K("rope.dimension_count")
+        self.rot = self.hd if self.q3m else K("rope.dimension_count")
+        if self.q3m:
+            self.interval = 1
         self.qd, self.kvd, self.vd = self.H * self.hd, self.KV * self.hd, self.LH * self.LD
         self.kd = self.LK * self.LD
         self.C = 2 * self.kd + self.vd
@@ -205,12 +210,19 @@ class Q35Ref(ref_asmbin.Model):
         for l in range(self.L):
             b = "blk.%d." % l
             n = self.rms(x, self.vec(b + "attn_norm.weight", dim))
-            if (l + 1) % self.interval == 0:
+            if (l + 1) % self.interval == 0 and self.q3m:
+                # q | k | v one matrix: Q8_0 all three where v's type differs from q's (Q4_K)
+                w8 = (ttype(b + "attn_q.weight") == Q4K) != (ttype(b + "attn_v.weight") == Q4K)
+                P = self.mm(np.concatenate([self.mat(b + "attn_q.weight", qd, dim, w8),
+                                            self.mat(b + "attn_k.weight", kvd, dim, w8),
+                                            self.mat(b + "attn_v.weight", kvd, dim, w8)]), n)
+            elif (l + 1) % self.interval == 0:
                 q_rows = [(h * 2 * hd, h * 2 * hd + hd) for h in range(H)]
                 g_rows = [(h * 2 * hd + hd, (h + 1) * 2 * hd) for h in range(H)]
                 P = self.mm(np.concatenate([
                     self.mat(b + "attn_q.weight", 2 * qd, dim, ranges=q_rows), self.mat(b + "attn_k.weight", kvd, dim),
                     self.mat(b + "attn_v.weight", kvd, dim), self.mat(b + "attn_q.weight", 2 * qd, dim, ranges=g_rows)]), n)
+            if (l + 1) % self.interval == 0:
                 qn, kn = self.vec(b + "attn_q_norm.weight", hd), self.vec(b + "attn_k_norm.weight", hd)
                 half, g = self.rot // 2, H // KV
                 o = np.empty((N, H, hd), f32)
@@ -232,7 +244,7 @@ class Q35Ref(ref_asmbin.Model):
                         pr = np.exp(sc - sc.max())
                         pr /= pr.sum()
                         o[pos, h] = pr @ Vc[h // g]
-                o = (o.reshape(N, qd) * self.sigmoid(P[:, qd + 2 * kvd:])).astype(f32)
+                o = o.reshape(N, qd) if self.q3m else (o.reshape(N, qd) * self.sigmoid(P[:, qd + 2 * kvd:])).astype(f32)
                 x = x + self.mm(self.mat(b + "attn_output.weight", dim, qd), o)
             else:
                 r = LH // self.LK
@@ -285,7 +297,7 @@ class Q35Ref(ref_asmbin.Model):
                         o[h] = (Sh.T @ q[h]).astype(f32)
                     on[pos] = (self.rms(o, nw) * self.silu(z)).reshape(-1)
                 x = x + self.mm(self.mat(b + "ssm_out.weight", dim, vd), on)
-            n = self.rms(x, self.vec(b + "post_attention_norm.weight", dim))
+            n = self.rms(x, self.vec(b + ("ffn_norm.weight" if self.q3m else "post_attention_norm.weight"), dim))
             if self.moe:
                 x = x + self.moe_ffn(b, n)
                 continue
@@ -347,6 +359,14 @@ class Q35Ref(ref_asmbin.Model):
                                          self.exp_rows(b + "ffn_up_exps.weight", e, F, dim)]), n[pos])
             y[pos, slot] = self.mm(self.exp_rows(b + "ffn_down_exps.weight", e, dim, F),
                                    self.silu(gu[:, :F]) * gu[:, F:])
+        acc = np.zeros((N, dim), f32)
+        order = np.argsort(ids, axis=1, kind="stable")
+        for j in range(self.topk):
+            s = order[:, j]
+            we = w[np.arange(N), s][:, None].astype(f64)
+            acc = (we * y[np.arange(N), s].astype(f64) + acc.astype(f64)).astype(f32)
+        if self.q3m:                            # qwen3moe: no shared expert
+            return acc
         gu = self.mm(np.concatenate([self.mat(b + "ffn_gate_shexp.weight", Fs, dim),
                                      self.mat(b + "ffn_up_shexp.weight", Fs, dim)]), n)
         ys = self.mm(self.mat(b + "ffn_down_shexp.weight", dim, Fs), self.silu(gu[:, :Fs]) * gu[:, Fs:])
@@ -357,18 +377,13 @@ class Q35Ref(ref_asmbin.Model):
             gv = ga.float_rows(np.asarray(self.g.raw(gn, dim * 2)).reshape(1, -1), self.g.tensors[gn][1])[0]
         gd = (n.astype(f64) @ gv.astype(f64)).astype(f32)
         g = (1.0 / (1.0 + np.exp(-gd.astype(f64)))).astype(f32)
-        acc = np.zeros((N, dim), f32)
-        order = np.argsort(ids, axis=1, kind="stable")
-        for j in range(self.topk):
-            s = order[:, j]
-            we = w[np.arange(N), s][:, None].astype(f64)
-            acc = (we * y[np.arange(N), s].astype(f64) + acc.astype(f64)).astype(f32)
         return (g[:, None].astype(f64) * ys.astype(f64) + acc.astype(f64)).astype(f32)
 
 
 def reference(path, file_values=False):
     arch = ga.GGUF(path).kv["general.architecture"]
-    return (Q35Ref if arch in (b"qwen35", "qwen35", b"qwen35moe", "qwen35moe", b"qwen3next", "qwen3next")
+    return (Q35Ref if arch in (b"qwen35", "qwen35", b"qwen35moe", "qwen35moe", b"qwen3next", "qwen3next",
+                               b"qwen3moe", "qwen3moe")
             else GgufRef)(path, file_values)
 
 

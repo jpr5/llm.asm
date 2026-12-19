@@ -143,6 +143,7 @@ extern q35_moe_e                        ; transformer.asm (moe.inc): the experts
 extern q35_moe_k                        ; their weight types per layer, the tiled value-head
 extern q35_moe_f                        ; order
 extern q35_moe_wt
+extern q35_moe_nosh
 extern q35_tiled
 extern pt_nomarks                       ; pretok.asm: a qwen3next file takes Qwen3's expression
 %endif
@@ -830,6 +831,14 @@ gg_parse:
     call    gg_alias9
     mov     r13, rax
 .no_alias:
+    cmp     qword [rel gg_q3m], 0       ; qwen3moe: its keys are read as the qwen35moe ones
+    je      .no_q3m_alias
+    mov     rdi, r13
+    mov     rsi, r14
+    call    gg_alias_q3m
+    mov     r13, rax
+    mov     r14, rdx
+.no_q3m_alias:
 %endif
 %if GH_ON
     cmp     qword [rel gg_nemo], 0      ; nemotron_h(_moe): its keys are read as the
@@ -1373,6 +1382,16 @@ gg_parse:
     mov     qword [rel gg_next], 1
     jmp     .arch_moe
 .arch_nnext:
+    mov     rdi, r13                    ; qwen3moe: Qwen3 attention layers with a mixture of
+    mov     rsi, r14                    ; experts and no shared expert, read as a qwen35moe
+    lea     rdx, [rel gg_s_qwen3moe]    ; file with no DeltaNet layers; its keys under its own
+    mov     ecx, 8                      ; prefix (gg_alias_q3m)
+    call    gg_eq
+    test    eax, eax
+    jz      .arch_nq3m
+    mov     qword [rel gg_q3m], 1
+    jmp     .arch_moe
+.arch_nq3m:
     mov     rdi, r13                    ; qwen35moe: Qwen3.5 layers with a mixture of experts
     mov     rsi, r14
     lea     rdx, [rel gg_s_qwen35moe]
@@ -1757,6 +1776,17 @@ gg_parse:
     bts     qword [rel gg_have], KEY_Q35_FIRST + 5
     mov     qword [rel gg_q35 + 5*8], 4
 .interval_ok:
+    cmp     qword [rel gg_q3m], 0       ; qwen3moe: no DeltaNet and no ssm keys; every
+    je      .q3m_ok                     ; layer full attention, RoPE on the whole head;
+    mov     qword [rel gg_q35], LIN_CONV_V ; a DeltaNet shape the header checks accept,
+    mov     qword [rel gg_q35 + 1*8], LIN_DIM_V ; which no layer uses
+    mov     qword [rel gg_q35 + 2*8], 1
+    mov     qword [rel gg_q35 + 3*8], 1
+    mov     qword [rel gg_q35 + 4*8], LIN_DIM_V
+    mov     qword [rel gg_q35 + 5*8], 1
+    mov     rax, [rel gg_val + 7*8]     ; key_length
+    mov     [rel gg_q35 + 6*8], rax
+.q3m_ok:
 %endif
 %ifndef QWEN35
     cmp     qword [rel gg_yarn], 0      ; qwen3 YaRN: factor > 1 (finite) and an
@@ -1781,14 +1811,23 @@ gg_parse:
     mov     ecx, KEY_REQUIRED
     cmp     ebx, 2
     jne     .req_fam
-    or      ecx, 0x7F << 16             ; and keys 16..22
+%ifdef QWEN35
+    cmp     qword [rel gg_q3m], 0       ; and keys 16..22 (qwen3moe: none of them)
+    jne     .req_q35
+%endif
+    or      ecx, 0x7F << 16
+.req_q35:
 %ifdef QWEN35
     cmp     qword [rel gg_moe], 0       ; qwen35moe: no feed_forward_length; the four
-    je      .req_fam                    ; expert keys instead
+    je      .req_fam                    ; expert keys instead (qwen3moe: no shared width)
     and     ecx, ~(1 << 4)
     mov     rdx, [rel gg_moehave]
     not     rdx
-    and     edx, 0xF
+    mov     r8d, 0xF
+    mov     r9d, 0x7
+    cmp     qword [rel gg_q3m], 0
+    cmovne  r8d, r9d
+    and     edx, r8d
     jz      .req_fam
     bsf     eax, edx
     add     eax, KEY_MOE_X
@@ -1958,6 +1997,12 @@ gg_parse:
     lea     rdx, [rel gg_templates35]
     cmp     ebx, 2
     cmove   rcx, rdx
+%ifdef QWEN35
+    cmp     qword [rel gg_q3m], 0       ; (qwen3moe: Qwen3's)
+    je      .tpl_list
+    lea     rcx, [rel gg_templates]
+.tpl_list:
+%endif
     mov     rax, [rel gg_tplh]
 .tpl:
     mov     rdx, [rcx]
@@ -2081,6 +2126,8 @@ gg_parse:
     cmp     rdx, MOE_MAX_F
     ja      .moe_bad
     mov     rax, [rel gg_moev + 24]     ; the shared expert's width: the header's hidden_dim
+    cmp     qword [rel gg_q3m], 0       ; (qwen3moe: no shared expert; the experts' width)
+    cmovne  rax, rdx
     mov     [rel gg_val + 4*8], rax
     jmp     .moe_ok
 .moe_bad:
@@ -2219,6 +2266,67 @@ gg_alias9:
     mov     byte [r10 + r8], 0
     mov     rax, r10
 .ret:
+    ret
+
+; gg_alias_q3m(rdi = name, rsi = length) -> rax, rdx: a qwen3moe.* name as the same
+; key under qwen35moe. (a copy in gg_name, names up to 63 bytes), else the name as it
+; is. gg_unalias_q3m: a qwen35moe.* name under qwen3moe. (the name of a missing key).
+; Leaf; clobbers rcx, r8-r11.
+gg_alias_q3m:
+    lea     r10, [rel gg_s_qwen3moe]
+    lea     r11, [rel gg_s_qwen35moe]
+    mov     ecx, 8                      ; the prefix's length, then the other's
+    mov     r9d, 9
+    jmp     gg_alias_pf
+gg_unalias_q3m:
+    lea     r10, [rel gg_s_qwen35moe]
+    lea     r11, [rel gg_s_qwen3moe]
+    mov     ecx, 9
+    mov     r9d, 8
+gg_alias_pf:
+    push    rbx
+    mov     rax, rdi
+    mov     rdx, rsi
+    lea     r8, [rcx + 1]
+    cmp     rsi, r8
+    jb      .ret
+    cmp     byte [rdi + rcx], '.'
+    jne     .ret
+    xor     r8d, r8d
+.cmp:
+    mov     bl, [rdi + r8]
+    cmp     bl, [r10 + r8]
+    jne     .ret
+    inc     r8d
+    cmp     r8d, ecx
+    jb      .cmp
+    mov     r8, rsi
+    sub     r8, rcx
+    add     r8, r9
+    cmp     r8, 63
+    ja      .ret
+    lea     r10, [rel gg_name]
+    xor     r8d, r8d
+.pf:
+    mov     bl, [r11 + r8]
+    mov     [r10 + r8], bl
+    inc     r8d
+    cmp     r8d, r9d
+    jb      .pf
+    lea     r11, [rdi + rcx]            ; the rest, from the dot
+.rest:
+    mov     bl, [r11]
+    mov     [r10 + r8], bl
+    inc     r11
+    inc     r8
+    inc     rcx
+    cmp     rcx, rsi
+    jb      .rest
+    mov     byte [r10 + r8], 0
+    mov     rax, r10
+    mov     rdx, r8
+.ret:
+    pop     rbx
     ret
 %endif
 
@@ -2487,6 +2595,14 @@ gg_fail_key:
     call    gg_alias9
     mov     [rsp], rax
 .named:
+    cmp     qword [rel gg_q3m], 0       ; qwen3moe: the name under its own prefix
+    je      .named3
+    mov     rdi, [rsp]
+    mov     rsi, [rsp + 8]
+    call    gg_unalias_q3m
+    mov     [rsp], rax
+    mov     [rsp + 8], rdx
+.named3:
 %endif
     call    gg_mb_start
     lea     rsi, [rel gg_m_key1]
@@ -3031,8 +3147,9 @@ gg_header:
     xor     edx, edx
     cmp     rax, rcx
     setb    dl
-    cmp     qword [rel gg_next], 0      ; (qwen3next files keep the Hugging Face order,
-    je      .hdr_tiled                  ; and their pre-tokenizer is Qwen3's)
+    mov     r8, [rel gg_next]           ; (qwen3next files keep the Hugging Face order,
+    or      r8, [rel gg_q3m]            ; and their pre-tokenizer is Qwen3's; qwen3moe's too)
+    jz      .hdr_tiled
     xor     edx, edx
     mov     qword [rel pt_nomarks], 1
 .hdr_tiled:
@@ -3045,6 +3162,8 @@ gg_header:
     mov     [rel q35_moe_k], edx
     mov     rdx, [rel gg_moev + 16]
     mov     [rel q35_moe_f], edx
+    mov     rdx, [rel gg_q3m]           ; qwen3moe: no shared expert
+    mov     [rel q35_moe_nosh], edx
 .hdr_nmoe:
 %else
     mov     rax, [rel gg_q35 + 3*8]     ; time_step_rank: key heads
@@ -3074,6 +3193,10 @@ gg_header:
     je      .flags2
     or      dword [rbx + GH_FLAGS2], HDR_FLAG2_NO_THINK
 .flags2:
+    cmp     qword [rel gg_q3m], 0       ; qwen3moe: no output gate; Qwen3's template
+    je      .flags2_q3m                 ; (--think appends nothing)
+    mov     dword [rbx + GH_FLAGS2], HDR_FLAG2_NORMS_1PW_BAKED | HDR_FLAG2_THINK_Q3
+.flags2_q3m:
 %endif
     mov     rcx, [rel gg_q35 + 5*8]     ; full_attention_interval
     test    rcx, rcx
@@ -5287,14 +5410,22 @@ gg_walk35:
     call    gg_e_baf
 .post:
     PAD64
-    WPOS_TO [r13 + 8 + 1*8]             ; slot 1 post_norm
+    WPOS_TO [r13 + 8 + 1*8]             ; slot 1 post_norm (qwen3moe: ffn_norm)
+    cmp     qword [rel gg_q3m], 0
+    je      .post35
+    REC     K_FFN_NORM
+    jmp     .post_rec
+.post35:
     REC     K_POST_NORM
+.post_rec:
     mov     esi, r14d
     call    gg_e_vec
     PAD64
     WPOS_TO [r13 + 8 + 2*8]             ; slot 2 W_proj
     cmp     dword [r13], 0
     jne     .lin_proj
+    cmp     qword [rel gg_q3m], 0       ; qwen3moe: q | k | v, no gate
+    jne     .q3m_proj
     ; q | k | v | gate: attn_q has, per head, head_dim rows of q, then head_dim of the gate
     cmp     byte [rel gg_dry], 0
     je      .q_write
@@ -5332,6 +5463,22 @@ gg_walk35:
     jne     .q_done
     REC     K_Q
     call    gg_unmap
+    jmp     .q_done
+.q3m_proj:                              ; (each run in its tensor's weight type)
+    REC     K_Q
+    mov     esi, [rsp]
+    mov     edx, r14d
+    call    gg_e_run
+    REC     K_K
+    mov     esi, [rbx + GH_KV_HEADS]
+    imul    esi, [rbx + GH_HEAD_DIM]
+    mov     edx, r14d
+    call    gg_e_run
+    REC     K_V
+    mov     esi, [rbx + GH_KV_HEADS]
+    imul    esi, [rbx + GH_HEAD_DIM]
+    mov     edx, r14d
+    call    gg_e_run
 .q_done:
     PAD64
     WPOS_TO [r13 + 8 + 3*8]             ; slot 3 o_proj
@@ -5416,13 +5563,18 @@ gg_walk35:
     ; where both gate and up are (down: where it is), every other type becomes
     ; Q8_0 rows, as aarch64/gguf.s lays them out (q35_moe_wt: the two types) ----
 .ffn_moe:
+    cmp     qword [rel gg_q3m], 0       ; (qwen3moe: no shared expert, no dense FFN)
+    jne     .ffn_router
     FFN35   K_GATE_SH, K_UP_SH, K_DOWN_SH
+.ffn_router:
     PAD64
     WPOS_TO [r13 + 8 + 12*8]
     REC     K_ROUTER                    ; F32 [dim, E]
     mov     esi, r14d
     mov     edx, [rel q35_moe_e]
     call    gg_e_f32m
+    cmp     qword [rel gg_q3m], 0
+    jne     .shg_done
     PAD64
     WPOS_TO [r13 + 8 + 13*8]
     REC     K_SHG                       ; F32 [dim] (qwen3next: any type, as float32)
@@ -9496,6 +9648,7 @@ KS gx32, "ssm_ba.weight"                ; qwen3next: beta and alpha rows per key
 KS gx33, "ssm_in.weight"                ; qwen3next (older files): q, k, v, z per key head
 gg_s_qwen35moe: db "qwen35moe"
 gg_s_qwen3next: db "qwen3next"
+gg_s_qwen3moe:  db "qwen3moe"
 gg_s_think:     db 7, "<think>"
 %define GG_NKEYS 104
 %define GG_NSFX  34
@@ -9892,6 +10045,8 @@ gg_run_rows:    resd 1                  ; W_proj: rows so far
 alignb 8
 gg_moe:         resq 1                  ; 1: general.architecture qwen35moe (gg_arch 2)
 gg_next:        resq 1                  ; 1: general.architecture qwen3next (gg_moe 1, gg_arch 2)
+gg_q3m:         resq 1                  ; 1: general.architecture qwen3moe (gg_moe 1, gg_arch 2):
+                                        ; Qwen3 attention in every layer, no shared expert
 gg_moev:        resq 4                  ; its expert_count, expert_used_count,
                                         ; expert_feed_forward_length, expert_shared_feed_forward_length
 gg_moehave:     resq 1                  ; bit i: value i of gg_moev was read

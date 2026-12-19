@@ -409,6 +409,8 @@ model_load:
         cmp     w9, #0
         cset    x9, ne
         ldr     w10, [x23, #HDR_FLAGS2]         // 2: the template opens no think block
+        tst     w10, #HDR_FLAG2_THINK_Q3        // (0: Qwen3's, --think appends nothing)
+        csel    x9, xzr, x9, ne
         tst     w10, #HDR_FLAG2_NO_THINK
         mov     x10, #2
         csel    x9, x10, x9, ne

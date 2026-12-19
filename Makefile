@@ -2568,15 +2568,17 @@ test-gguf-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(A64_DUAL_TARGET) $(GGUF_
 	$(PYTHON) $(A64_DIR)/tests/gguf_test.py --dir $(GGUF_DIR) --run "$(A64_RUN)" \
 		--bin exact=$(A64_EXACT_TARGET) --bin fast=$(A64_FAST_TARGET) --dual $(A64_DUAL_TARGET)
 
-# --- Mixture of experts (aarch64/moe.inc; GGUF qwen35moe, Qwen3.6-35B-A3B) ---
-# gen_moe_gguf.py writes small qwen35moe files (router ties, Q8_0 and Q4_K_M-shaped
-# experts, grouped DeltaNet heads, refusals); moe_test.py runs the exact and fast
-# builds against scripts/gguf_ref.py, across thread counts and prompt modes.
+# --- Mixture of experts (aarch64/moe.inc; GGUF qwen35moe, Qwen3.6-35B-A3B; qwen3next;
+# qwen3moe, Qwen3-30B-A3B) ---
+# gen_moe_gguf.py writes small qwen35moe, qwen3next and qwen3moe files (router ties, Q8_0
+# and Q4_K_M-shaped experts, grouped DeltaNet heads, refusals); moe_test.py runs the exact
+# and fast builds against scripts/gguf_ref.py, across thread counts and prompt modes.
 #   make test-moe-a64
 MOE_DIR ?= $(BUILD)/moe
 .PHONY: test-moe-a64
 $(MOE_DIR)/moe.json: $(A64_DIR)/tests/gen_moe_gguf.py $(A64_DIR)/tests/gen_gguf.py \
-                     $(A64_DIR)/tests/qwen36_chat_template.jinja
+                     $(A64_DIR)/tests/qwen36_chat_template.jinja $(A64_DIR)/tests/qwen3next_chat_template.jinja \
+                     $(A64_DIR)/tests/qwen3_chat_template.jinja
 	$(PYTHON) $(A64_DIR)/tests/gen_moe_gguf.py --out $(MOE_DIR)
 
 test-moe-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(MOE_DIR)/moe.json

@@ -33,7 +33,8 @@
 ; 13 the shared expert's gate vector f32 [dim], 14 the experts' gate rows
 ; (E x F, expert-major) then their up rows, 15 their down rows (E x dim rows
 ; of F); slots 4, 5 the shared expert (q35_lt types); q35_moe_wt: the types
-; of slots 14 and 15.
+; of slots 14 and 15. qwen3moe (q35_moe_nosh): no shared expert, so no
+; slots 4, 5 and 13, and out[r] = the experts' fma chain alone.
 ; ============================================================================
 
 %define MOE_RB          4               ; rows per item of the gate | up job
@@ -122,6 +123,7 @@ extern sys_write_all
 global q35_moe_e
 global q35_moe_k
 global q35_moe_f
+global q35_moe_nosh
 global q35_moe_wt
 global q35_tiled
 global q35_moe_dump_fd
@@ -200,12 +202,15 @@ moe_ffn:
     call    moe_route
 
     ; 6a. the shared expert's gate: sigmoid(shg . x) in f64, as f32
+    cmp     dword [rel q35_moe_nosh], 0
+    jne     .no_gs
     mov     rdi, [rbp + MJ_SHG]
     mov     rsi, [rbx + CTX_BUF_XB]
     mov     rdx, [rbp + MJ_DIM]
     call    dot_f32_avx2
     call    moe_sig
     vmovss  [rel moe_gs], xmm0
+.no_gs:
 
     ; 4. x quantized once; one pool job: the selected experts' gate and up rows
     ; (into moe_gu[slot]: gate F, then up F) and the shared expert's (buf_gate,
@@ -282,6 +287,8 @@ moe_ffn:
     inc     r13
     cmp     r13, [rbp + MJ_K]
     jb      .swiglu
+    cmp     dword [rel q35_moe_nosh], 0
+    jne     .no_sh
     mov     rdi, [rbx + CTX_BUF_GATE]
     mov     rsi, [rbx + CTX_BUF_UP]
     mov     rdx, [rbp + MJ_FS]
@@ -293,6 +300,7 @@ moe_ffn:
     mov     rcx, [rax + XP_HS + 8]
     mov     r8, [rax + XP_HS + 16]
     call    quantize_x_q8_0_to
+.no_sh:
 
 %if MOE_KF
     ; q4kf: Q4_K down rows, one pool job per expert (its h as token 0) into
@@ -417,6 +425,10 @@ moe_setup:
     mov     eax, [rel q35_moe_f]
     mov     [rbp + MJ_F], rax
     mov     rax, [rbx + CTX_HIDDEN_DIM]
+    cmp     dword [rel q35_moe_nosh], 0 ; (qwen3moe: no shared expert, none of its rows)
+    je      .fs
+    xor     eax, eax
+.fs:
     mov     [rbp + MJ_FS], rax
 
     ; the activation records: x on the experts' and the shared expert's gate |
@@ -807,6 +819,8 @@ moe_dn_range:
     inc     r15
     jmp     .ex
 .sh:
+    cmp     dword [rel q35_moe_nosh], 0
+    jne     .fma_chain
     mov     rdi, [rbp + MJ_SHDN]
     lea     rsi, [rel moe_xp + XP_HS]
     mov     rdx, [rbp + MJ_K]
@@ -818,7 +832,9 @@ moe_dn_range:
     mov     r8, r13
     mov     r9, r14
     call    q35_rows_xp
-    ; out[r] = fma(gs, s[r], fma(w, y[r], ...)), 8 rows a step
+.fma_chain:
+    ; out[r] = fma(gs, s[r], fma(w, y[r], ...)), 8 rows a step (qwen3moe: the
+    ; experts' chain alone)
     mov     r8, [rbp + MJ_DIM]
     shl     r8, 2                       ; bytes of a y row
     lea     r9, [rel moe_y]
@@ -847,7 +863,10 @@ moe_dn_range:
     inc     r15
     cmp     r15, rsi
     jb      .fma
+    cmp     dword [rel q35_moe_nosh], 0
+    jne     .fma_put
     vfmadd231ps ymm0, ymm2, [rdx + rcx]
+.fma_put:
     vmovups [rdi + rcx], ymm0
     add     rcx, 32
     jmp     .row8
@@ -903,9 +922,13 @@ moe_chunk:
     call    moe_setup
     mov     r15, [rel q35b_n]           ; T
 
-    ; a. router logits (items t * E + e) and shared-gate dots (T * E + t)
+    ; a. router logits (items t * E + e) and shared-gate dots (T * E + t;
+    ; qwen3moe: none)
     mov     rsi, [rbp + MJ_E]
+    cmp     dword [rel q35_moe_nosh], 0
+    jne     .rt_items
     inc     rsi
+.rt_items:
     imul    rsi, r15
     lea     rdi, [rel moe_brt_range]
     call    tp_run
@@ -934,17 +957,22 @@ moe_chunk:
     inc     rax
     cmp     rax, rcx
     jb      .route_cp
+    cmp     dword [rel q35_moe_nosh], 0
+    jne     .route_next
     lea     rax, [rel moe_bshd]
     vmovss  xmm0, [rax + r12*4]
     call    moe_sig
     lea     rax, [rel moe_bgs]
     vmovss  [rax + r12*4], xmm0
+.route_next:
     inc     r12
     cmp     r12, r15
     jb      .route
 
     ; b. the shared expert: gate | up of every token's xb into its gate
-    ; buffer, SwiGLU (q35b_swiglu), down into moe_bsh[t]
+    ; buffer, SwiGLU (q35b_swiglu), down into moe_bsh[t] (qwen3moe: none)
+    cmp     dword [rel q35_moe_nosh], 0
+    jne     .sh_done
     xor     r12d, r12d
 .sh_in:
     mov     rdi, r12
@@ -992,6 +1020,7 @@ moe_chunk:
     mov     rdx, [rbp + MJ_FS]
     xor     ecx, ecx
     call    q35b_bmm
+.sh_done:
 
     ; c. the pairs grouped by expert: moe_cnt[e], moe_off[e]; moe_pt[i] the
     ; token, moe_pw[i] its index in moe_bw; ascending token in each group
@@ -1203,7 +1232,10 @@ moe_chunk:
     xor     esi, esi
 .out_row:
     vmovups ymm0, [rcx + rsi]
+    cmp     dword [rel q35_moe_nosh], 0
+    jne     .out_put
     vfmadd231ps ymm0, ymm2, [rdx + rsi]
+.out_put:
     vmovups [rax + rsi], ymm0
     add     rsi, 32
     cmp     rsi, r8
@@ -1831,7 +1863,10 @@ moe_pdn_range:
     xor     esi, esi
 .o8:
     vmovups ymm0, [rcx + rsi]
+    cmp     dword [rel q35_moe_nosh], 0
+    jne     .o8_put
     vfmadd231ps ymm0, ymm2, [rdx + rsi]
+.o8_put:
     vmovups [rax + rsi], ymm0
     add     rsi, 32
     cmp     rsi, r8
@@ -1864,6 +1899,7 @@ alignb 8
 q35_moe_e:      resd 1                  ; experts per layer (0: a dense FFN)
 q35_moe_k:      resd 1                  ; experts per token
 q35_moe_f:      resd 1                  ; width of an expert
+q35_moe_nosh:   resd 1                  ; 1: no shared expert (qwen3moe)
 q35_tiled:      resd 1                  ; 1: value head h reads key head h % Hk (GGUF)
 alignb 8
 q35_moe_dump_fd: resq 1                 ; --dump-experts file, 0: none

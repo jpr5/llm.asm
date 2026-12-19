@@ -23,6 +23,12 @@ Files (DIR/moe.json lists them):
   synth-m2-q4km.gguf  as the UD-Q4_K_M file: experts' gate / up Q4_K, down Q5_K
                       (Q6_K in the last layer), ssm_alpha / ssm_beta F32, output Q6_K
   synth-m3-even.gguf  synth-m1 with as many key heads as value heads and top_k 1
+qwen3next files (synth-n*), and qwen3moe files (Qwen3-30B-A3B: Qwen3 attention in
+every layer, q / k norms, RoPE on the whole head, no output gate; the experts without
+a shared expert; keys under qwen3moe., the Qwen3 vocabulary and chat template):
+  synth-q1.gguf       every matrix Q8_0
+  synth-q2-q4km.gguf  as Qwen's Q4_K_M file: attention and experts' gate / up Q4_K,
+                      down Q6_K in layers 0 and 3, Q4_K in the others, output Q6_K
 and refusals, each with the line the engine prints (moe.json "bad").
 """
 import argparse
@@ -55,18 +61,24 @@ def router_rows(rng, E, dim, layer):
 
 def build(rng, template, dim=256, layers=4, heads=4, kv_heads=2, head_dim=64, rot=32, hk=2, hv=4,
           E=16, used=4, F=256, Fs=256, interval=4, mtypes=None, ab=T_Q8_0, head=T_Q8_0, drop_key=None,
-          extra_key=None, drop_tensor=None, reshape=None, vocab=None, nxt=False, legacy=False, shg=T_F32):
+          extra_key=None, drop_tensor=None, reshape=None, vocab=None, nxt=False, legacy=False, shg=T_F32,
+          q3m=False):
     """mtypes: tensor-name suffix (or whole name) -> type, as gen_gguf.build35.
     nxt: a qwen3next file (Qwen3-Next): keys under qwen3next., the Qwen3 vocabulary, ssm_ba (per key
     head: the beta rows of its value heads, then their alpha rows) in place of ssm_beta / ssm_alpha;
     legacy: ssm_in (per key head q, k, v, z) in place of attn_qkv / attn_gate; shg: the type of
-    ffn_gate_inp_shexp."""
-    P = "qwen3next." if nxt else "qwen35moe."
-    tokens, types, merges = vocab or G.vocabulary(rng, q35=not nxt)
-    nvocab = G.VOCAB if nxt else G.VOCAB35
+    ffn_gate_inp_shexp.
+    q3m: a qwen3moe file (Qwen3-30B-A3B): Qwen3 attention in every layer (attn_q of q_dim rows, no
+    gate; RoPE on the whole head), no shared expert, no ssm keys, the Qwen3 vocabulary."""
+    P = "qwen3next." if nxt else "qwen3moe." if q3m else "qwen35moe."
+    qv = nxt or q3m                                 # the Qwen3 vocabulary
+    if q3m:
+        interval, rot = 1, head_dim
+    tokens, types, merges = vocab or G.vocabulary(rng, q35=not qv)
+    nvocab = G.VOCAB if qv else G.VOCAB35
     val, kd = hv * 128, hk * 128
     conv = 2 * kd + val
-    sp = {"eos": 151645, "pad": 151643, "bos": 151643} if nxt else {"eos": 248046, "pad": 248055, "bos": 248044}
+    sp = {"eos": 151645, "pad": 151643, "bos": 151643} if qv else {"eos": 248046, "pad": 248055, "bos": 248044}
     keys = [("general.architecture", STR, P[:-1].encode()), ("general.type", STR, b"model"),
             ("general.name", STR, b"synthetic moe"), (P + "block_count", U32, layers),
             (P + "context_length", U32, 512), (P + "embedding_length", U32, dim),
@@ -78,12 +90,16 @@ def build(rng, template, dim=256, layers=4, heads=4, kv_heads=2, head_dim=64, ro
             (P + "ssm.conv_kernel", U32, 4), (P + "ssm.state_size", U32, 128), (P + "ssm.group_count", U32, hk),
             (P + "ssm.time_step_rank", U32, hv), (P + "ssm.inner_size", U32, val),
             (P + "full_attention_interval", U32, interval), (P + "rope.dimension_count", U32, rot),
-            ("tokenizer.ggml.model", STR, b"gpt2"), ("tokenizer.ggml.pre", STR, b"qwen2" if nxt else b"qwen35"),
+            ("tokenizer.ggml.model", STR, b"gpt2"), ("tokenizer.ggml.pre", STR, b"qwen2" if qv else b"qwen35"),
             ("tokenizer.ggml.tokens", ARR, (STR, tokens)), ("tokenizer.ggml.token_type", ARR, (I32, types)),
             ("tokenizer.ggml.merges", ARR, (STR, merges)), ("tokenizer.ggml.eos_token_id", U32, sp["eos"]),
             ("tokenizer.ggml.padding_token_id", U32, sp["pad"]), ("tokenizer.ggml.bos_token_id", U32, sp["bos"]),
             ("tokenizer.ggml.add_bos_token", BOOL, False), ("tokenizer.chat_template", STR, template),
             ("general.quantization_version", U32, 2), ("general.file_type", U32, 7)]
+    if q3m:                                         # no shared expert, no ssm keys; a dense width
+        keys = [k for k in keys if not k[0].startswith((P + "ssm.", P + "full_attention", P + "rope.dimension",
+                                                        P + "expert_shared"))]
+        keys.append((P + "feed_forward_length", U32, 3 * F))
     keys = [k for k in keys if k[0] != drop_key]
     if extra_key:
         keys.append(extra_key)
@@ -96,18 +112,19 @@ def build(rng, template, dim=256, layers=4, heads=4, kv_heads=2, head_dim=64, ro
         if full:
             tens += [(b + "attn_k.weight", T_Q8_0, [dim, kvd]), (b + "attn_k_norm.weight", T_F32, [head_dim]),
                      (b + "attn_norm.weight", T_F32, [dim]), (b + "attn_output.weight", T_Q8_0, [q, dim]),
-                     (b + "attn_q.weight", T_Q8_0, [dim, 2 * q]),
+                     (b + "attn_q.weight", T_Q8_0, [dim, q if q3m else 2 * q]),
                      (b + "attn_q_norm.weight", T_F32, [head_dim]), (b + "attn_v.weight", T_Q8_0, [dim, kvd])]
         elif legacy:
             tens += [(b + "attn_norm.weight", T_F32, [dim]), (b + "ssm_in.weight", T_Q8_0, [dim, conv + val])]
         else:
             tens += [(b + "attn_gate.weight", T_Q8_0, [dim, val]), (b + "attn_norm.weight", T_F32, [dim]),
                      (b + "attn_qkv.weight", T_Q8_0, [dim, conv])]
-        tens += [(b + "ffn_down_exps.weight", T_Q8_0, [F, dim, E]), (b + "ffn_down_shexp.weight", T_Q8_0, [Fs, dim]),
-                 (b + "ffn_gate_exps.weight", T_Q8_0, [dim, F, E]), (b + "ffn_gate_inp.weight", T_F32, [dim, E]),
-                 (b + "ffn_gate_inp_shexp.weight", shg, [dim]), (b + "ffn_gate_shexp.weight", T_Q8_0, [dim, Fs]),
-                 (b + "ffn_up_exps.weight", T_Q8_0, [dim, F, E]), (b + "ffn_up_shexp.weight", T_Q8_0, [dim, Fs]),
-                 (b + "post_attention_norm.weight", T_F32, [dim])]
+        tens += [(b + "ffn_down_exps.weight", T_Q8_0, [F, dim, E]), (b + "ffn_gate_exps.weight", T_Q8_0, [dim, F, E]),
+                 (b + "ffn_gate_inp.weight", T_F32, [dim, E]), (b + "ffn_up_exps.weight", T_Q8_0, [dim, F, E]),
+                 (b + ("ffn_norm.weight" if q3m else "post_attention_norm.weight"), T_F32, [dim])]
+        if not q3m:
+            tens += [(b + "ffn_down_shexp.weight", T_Q8_0, [Fs, dim]), (b + "ffn_gate_inp_shexp.weight", shg, [dim]),
+                     (b + "ffn_gate_shexp.weight", T_Q8_0, [dim, Fs]), (b + "ffn_up_shexp.weight", T_Q8_0, [dim, Fs])]
         if not full:
             if nxt:
                 tens += [(b + "ssm_ba.weight", ab, [dim, 2 * hv])]
@@ -161,7 +178,12 @@ def main():
     os.makedirs(a.out, exist_ok=True)
     tpl = open(os.path.join(HERE, "qwen36_chat_template.jinja"), "rb").read()
     vocab = G.vocabulary(np.random.default_rng(a.seed), q35=True)
-    files = {"good": [], "bad": {}}
+    # loose: files on which the longer prompt (and, for the fast build, every prompt) is not
+    # held to the reference's 2e-2 / 90%: past an int8 rounding that falls the other way, the
+    # router's near ties flip and the Q4_K experts carry it on (long: tolerance of the 14-token
+    # prompt, sets: fraction of (token, layer) expert sets); fast: fast mode's Q4_K rows of the
+    # dense projections quantize their inputs per 256 by design (tolerance, sets)
+    files = {"good": [], "bad": {}, "loose": {}}
 
     def put(name, **kw):
         kw.setdefault("vocab", vocab)
@@ -171,6 +193,7 @@ def main():
 
     files["good"].append(put("synth-m1.gguf"))
     exps = ("ffn_gate_exps.weight", "ffn_up_exps.weight")
+    files["loose"]["synth-m2-q4km.gguf"] = {"long": 0.2, "sets": 0.8}
     files["good"].append(put("synth-m2-q4km.gguf", ab=T_F32, head=T_Q6_K,
                              mtypes=dict({e: T_Q4_K for e in exps}, **{"ffn_down_exps.weight": T_Q5_K,
                                                                       "blk.3.ffn_down_exps.weight": T_Q6_K})))
@@ -182,13 +205,27 @@ def main():
     nvocab = G.vocabulary(np.random.default_rng(a.seed), q35=False)
     nx = dict(nxt=True, template=ntpl, vocab=nvocab)
     # n1 without full_attention_interval, as Unsloth's Instruct files (the loaders take 4, as llama.cpp)
+    files["loose"]["synth-n1.gguf"] = {"long": 0.2, "sets": 0.8}
     files["good"].append(put("synth-n1.gguf", shg=G.T_F16, drop_key="qwen3next.full_attention_interval", **nx))
     files["good"].append(put("synth-n2-legacy.gguf", legacy=True, ab=T_F32, shg=G.T_BF16, head=T_Q6_K,
                              mtypes=dict({e: T_Q4_K for e in exps}, **{"ffn_down_exps.weight": T_Q6_K,
                                                                       "ssm_in.weight": T_Q4_K}), **nx))
     files["good"].append(put("synth-n3-wide.gguf", E=320, used=10, ab=T_Q4_K, shg=G.T_F16, **nx))
+    # qwen3moe (Qwen3-30B-A3B): the Qwen3 vocabulary and chat template, Qwen3 attention, experts only;
+    # 128 experts as the real file, 8 per token
+    qtpl = open(os.path.join(HERE, "qwen3_chat_template.jinja"), "rb").read()
+    qm = dict(q3m=True, template=qtpl, vocab=nvocab, E=128, used=8)
+    files["good"].append(put("synth-q1.gguf", **qm))
+    files["loose"]["synth-q2-q4km.gguf"] = {"long": 0.2, "sets": 0.8, "fast": 0.05, "fast_sets": 0.7}
+    files["good"].append(put("synth-q2-q4km.gguf", head=T_Q6_K,
+                             mtypes=dict({e: T_Q4_K for e in exps + ("attn_q.weight", "attn_k.weight",
+                                                                    "attn_output.weight")},
+                                         **{"ffn_down_exps.weight": T_Q4_K, "attn_v.weight": T_Q6_K,
+                                            "blk.0.ffn_down_exps.weight": T_Q6_K,
+                                            "blk.3.ffn_down_exps.weight": T_Q6_K}), **qm))
     K, T = "error: GGUF metadata key ", "error: GGUF tensor "
     NP = "qwen3next."
+    QP = "qwen3moe."
     bad = {
         "bad-m-nokey": (dict(drop_key=P + "expert_used_count"), K + P + "expert_used_count is missing or has an unexpected type"),
         "bad-m-used": (dict(used=17, E=32), "error: unsupported mixture of experts (needs 1 to 512 experts, 1 to 16 of them "
@@ -205,6 +242,13 @@ def main():
                         T + "blk.1.ffn_down_exps.weight does not have the shape the model's dimensions give"),
         "bad-m-router": (dict(mtypes={"ffn_gate_inp.weight": T_Q8_0}),
                          T + "blk.0.ffn_gate_inp.weight has type Q8_0, which is not supported"),
+        "bad-q-nokey": (dict(drop_key=QP + "expert_feed_forward_length", **qm),
+                        K + QP + "expert_feed_forward_length is missing or has an unexpected type"),
+        "bad-q-nodim": (dict(drop_key=QP + "attention.head_count", **qm),
+                        K + QP + "attention.head_count is missing or has an unexpected type"),
+        "bad-q-width": (dict(F=320, **qm), "error: unsupported mixture of experts (needs 1 to 512 experts, 1 to 16 "
+                        "of them per token, expert widths a multiple of 256 up to 2048)"),
+        "bad-q-missing": (dict(drop_tensor="blk.1.ffn_gate_inp.weight", **qm), T + "blk.1.ffn_gate_inp.weight is missing"),
     }
     for name, (kw, line) in bad.items():
         put(name + ".gguf", **kw)

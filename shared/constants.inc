@@ -131,6 +131,7 @@
 %define HDR_FLAG2_NORMS_1PW_BAKED 2     ; exporter already stored (1+w) for zero-centered norms
 %define HDR_FLAG2_EXT_QUANT 4           ; DESC_QTYPES gives the weight type of slots 2..5 (else it is 0)
 %define HDR_FLAG2_NO_THINK 8            ; the chat template opens no think block (GGUF qwen3next)
+%define HDR_FLAG2_THINK_Q3 16           ; Qwen3's template: --think appends nothing (GGUF qwen3moe)
 ; 172 reserved. Chat-template token ids / sampling limit (all 0 for Qwen3 files -> asm falls back to TOK_* below):
 %define HDR_TOK_ENDOFTEXT   176
 %define HDR_TOK_IM_START    180

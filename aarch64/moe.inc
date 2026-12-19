@@ -148,6 +148,9 @@ moe_ffn:
         b.lo    9b
 
         // 6b. the shared expert (the layer's dense FFN) into moe_y[k]
+        // (qwen3moe: none)
+        ldr     w9, [x19, #CTX_MOE_NOSH]
+        cbnz    w9, 95f
         SET_WT  LT_WT_GU
         ldr     x0, [x27, #LT_SLOT + 4*8]
         ldr     x1, [x19, #CTX_BUF_XB]
@@ -179,8 +182,11 @@ moe_ffn:
         mov     x3, x23
         ldr     x4, [x19, #CTX_HIDDEN_DIM]
         bl      tp_matmul_q8_0
+95:
 
         // 7. out = the fma chain, experts in ascending id, then the shared expert
+        // (qwen3moe: the experts only)
+        ldr     w12, [x19, #CTX_MOE_NOSH]
         ldr     x0, [x19, #CTX_BUF_XB]
         ADDR    x1, moe_y
         ADDR    x2, moe_ord
@@ -202,8 +208,10 @@ moe_ffn:
         add     x7, x7, #1
         cmp     x7, x21
         b.lo    11b
+        cbnz    w12, 12f
         ldr     q3, [x5, x6]
         fmla    v0.4s, v3.4s, v2.s[0]
+12:
         str     q0, [x0, x6]
         add     x6, x6, #16
         cmp     x6, x4
@@ -435,6 +443,8 @@ moe_pick:
         // 6a. the shared expert's gate: sigmoid(shg . x) in f64, as f32
         // (Nemotron-H: none, 1)
         fmov    s0, #1.0
+        ldr     w9, [x19, #CTX_MOE_NOSH]        // (qwen3moe: no shared expert)
+        cbnz    w9, 17f
         ldr     w9, [x19, #CTX_AFLAGS]
         tbnz    w9, #4, 17f
         ldr     x0, [x27, #LT_MOE_SHG]
@@ -564,7 +574,9 @@ tfb_moe:
         b.lo    1b
 
         // b. the shared expert: gate | up on PH_POST's quantized xb, silu,
-        // down into moe_bsh[t]
+        // down into moe_bsh[t] (qwen3moe: none)
+        ldr     w9, [x19, #CTX_MOE_NOSH]
+        cbnz    w9, 29f
         SET_WT  LT_WT_GU
         ldr     x0, [x27, #LT_SLOT + 4*8]
         ldr     x1, [x19, #CTX_HIDDEN_DIM]
@@ -591,6 +603,7 @@ tfb_moe:
         ldr     x2, [x19, #CTX_HIDDEN_DIM]
         mov     x3, x24
         bl      moe_bmm
+29:
 
         // c. the pairs grouped by expert: moe_cnt[e], moe_off[e]; moe_pt[p] the
         // token, moe_pw[p] its index in moe_bw, ascending token in each group
@@ -808,7 +821,7 @@ tfb_moe:
         cmp     x25, x20
         b.lo    .Ltm_exp
 
-        // d. xb_t = fma(gs_t, s_t, acc_t)
+        // d. xb_t = fma(gs_t, s_t, acc_t) (qwen3moe: acc_t)
         mov     x25, #0
 9:
         mov     x0, x25
@@ -820,11 +833,14 @@ tfb_moe:
         madd    x10, x25, x14, x10
         ADDR    x11, moe_bsh
         madd    x11, x25, x14, x11
+        ldr     w15, [x19, #CTX_MOE_NOSH]
         mov     x12, #0
 91:
         ldr     q0, [x10, x12]
+        cbnz    w15, 92f
         ldr     q3, [x11, x12]
         fmla    v0.4s, v3.4s, v2.s[0]
+92:
         str     q0, [x0, x12]
         add     x12, x12, #16
         cmp     x12, x14
@@ -1383,7 +1399,7 @@ moe_bdn_range:
         add     x22, x22, #1
         b       3b
 6:
-        // xb_t = fma(gs_t, s_t, acc_t)
+        // xb_t = fma(gs_t, s_t, acc_t) (qwen3moe: acc_t)
         mov     x22, #0
 7:
         mov     x0, x22
@@ -1400,11 +1416,15 @@ moe_bdn_range:
         add     x11, x11, x10
         ldr     x13, [x19, #MJ_DRB]
         add     x13, x0, x13, lsl #2
+        ADDR    x14, g_ctx
+        ldr     w14, [x14, #CTX_MOE_NOSH]
 71:
         ldp     q2, q3, [x9], #32
+        cbnz    w14, 72f
         ldp     q4, q5, [x11], #32
         fmla    v2.4s, v4.4s, v1.s[0]
         fmla    v3.4s, v5.4s, v1.s[0]
+72:
         stp     q2, q3, [x0], #32
         cmp     x0, x13
         b.lo    71b

@@ -106,6 +106,7 @@
 .equ HDR_FLAG2_NORMS_1PW_BAKED, 2       // norm vectors already hold 1 + w
 .equ HDR_FLAG2_EXT_QUANT,   4           // DESC_QTYPES gives the weight type of slots 2..5 (else it is 0)
 .equ HDR_FLAG2_NO_THINK,    8           // the chat template opens no think block (GGUF qwen3next)
+.equ HDR_FLAG2_THINK_Q3,    16          // Qwen3's template: --think appends nothing (GGUF qwen3moe)
 // template token ids and sampling limit (0 = the Qwen3 id below / vocab_size)
 .equ HDR_TOK_ENDOFTEXT,     176
 .equ HDR_TOK_IM_START,      180
@@ -409,7 +410,9 @@
 .equ CTX_MOE_NORM,          776         // u32 1: the chosen experts' weights divided by their sum
                                         // (Nemotron-H routing, AF_RELU2 with CTX_MOE_E)
 .equ CTX_MOE_SCALE,         780         // f32 bits: then times this (Nemotron-H routing)
-.equ CTX_SIZE,              784
+.equ CTX_MOE_NOSH,          784         // u32 1: no shared expert (qwen3moe): no dense FFN beside the
+                                        // experts, slots 4 / 5 empty
+.equ CTX_SIZE,              800
 .equ MOE_MAX_E,             512         // limits of moe.s (gguf.s refuses more)
 .equ MOE_MAX_K,             16
 .equ MOE_MAX_F,             2048

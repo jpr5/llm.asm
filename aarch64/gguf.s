@@ -162,7 +162,10 @@
         .equ    GG_GHX,         928             // granitehybrid: expert_used_count, expert_feed_forward_length,
                                                 // expert_shared_feed_forward_length, expert_weights_norm,
                                                 // expert_weights_scale (f32 bits)
-        .equ    GG_SIZE,        968
+        .equ    GG_Q3M,         968             // 1: general.architecture qwen3moe (GG_MOE 1, GG_ARCH 2):
+                                                // Qwen3 attention in every layer, experts without a
+                                                // shared one; its keys read as the qwen35moe ones
+        .equ    GG_SIZE,        976
         // tensor record (gg_tens): layer * TN_PER_LAYER + kind; then the embedding, the final norm
         .equ    TN_OFF,         0               // offset in the data section
         .equ    TN_TYPE,        8
@@ -598,6 +601,62 @@ gg_alias9:
 9:
         ret
 
+// gg_alias_q3m(x0 name, x1 length) -> x0, x1: a qwen3moe.* name as the same key under
+// qwen35moe. (a copy in gg_name, names up to 63 bytes), else the name as it is. gg_unalias_q3m:
+// a qwen35moe.* name under qwen3moe. (the name of a missing key). Leaf; clobbers x9-x15.
+gg_alias_q3m:
+        ADDR    x12, gg_s_qwen3moe
+        ADDR    x13, gg_s_qwen35moe
+        mov     x14, #8                         // the prefix's length, then the other's
+        mov     x15, #9
+        b       1f
+gg_unalias_q3m:
+        ADDR    x12, gg_s_qwen35moe
+        ADDR    x13, gg_s_qwen3moe
+        mov     x14, #9
+        mov     x15, #8
+1:
+        add     x9, x14, #1
+        cmp     x1, x9
+        b.lo    9f
+        ldrb    w10, [x0, x14]
+        cmp     w10, #'.'
+        b.ne    9f
+        mov     x9, #0
+2:
+        ldrb    w10, [x0, x9]
+        ldrb    w11, [x12, x9]
+        cmp     w10, w11
+        b.ne    9f
+        add     x9, x9, #1
+        cmp     x9, x14
+        b.lo    2b
+        sub     x9, x1, x14
+        add     x9, x9, x15
+        cmp     x9, #63
+        b.hi    9f
+        ADDR    x11, gg_name
+        mov     x9, #0
+3:
+        ldrb    w10, [x13, x9]
+        strb    w10, [x11, x9]
+        add     x9, x9, #1
+        cmp     x9, x15
+        b.lo    3b
+        add     x12, x0, x14                    // the rest, from the dot
+        sub     x14, x1, x14
+4:
+        ldrb    w10, [x12], #1
+        strb    w10, [x11, x9]
+        add     x9, x9, #1
+        subs    x14, x14, #1
+        b.ne    4b
+        strb    wzr, [x11, x9]
+        mov     x0, x11
+        mov     x1, x9
+9:
+        ret
+
 // gg_alias_nm(x0 name, x1 length) -> x0, x1: a nemotron_h.* or nemotron_h_moe.* name
 // as the same key under granitehybrid. (a copy in gg_name, names up to 63 bytes), else
 // the name as it is. Leaf; clobbers x9-x15.
@@ -778,6 +837,14 @@ gg_parse:
         bl      gg_alias9
         mov     x24, x0
 49:
+        ldr     x9, [x20, #GG_Q3M]              // qwen3moe: its keys are read as the qwen35moe ones
+        cbz     x9, 47f
+        mov     x0, x24
+        mov     x1, x25
+        bl      gg_alias_q3m
+        mov     x24, x0
+        mov     x25, x1
+47:
         ldr     x9, [x20, #GG_NEMO]             // nemotron_h(_moe): its keys are read as the
         cbz     x9, 48f                         // granitehybrid ones (gg_alias_nm)
         mov     x0, x24
@@ -1025,6 +1092,16 @@ gg_parse:
         str     x9, [x20, #GG_NEXT]
         b       95f
 94:
+        mov     x0, x24                         // qwen3moe: Qwen3 attention layers with a mixture
+        mov     x1, x25                         // of experts and no shared expert, read as a
+        ADDR    x2, gg_s_qwen3moe               // qwen35moe file with no DeltaNet layers; its keys
+        mov     x3, #8                          // under its own prefix (gg_alias_q3m)
+        bl      gg_eq
+        cbz     x0, 941f
+        mov     x9, #1
+        str     x9, [x20, #GG_Q3M]
+        b       95f
+941:
         mov     x0, x24
         mov     x1, x25
         ADDR    x2, gg_s_qwen35moe              // qwen35moe: Qwen3.5 layers with a mixture of experts
@@ -1671,18 +1748,41 @@ gg_parse:
         mov     x9, #4
         str     x9, [x20, #GG_INTERVAL]
 1:
+        ldr     x9, [x20, #GG_Q3M]              // qwen3moe: no DeltaNet and no ssm keys; every
+        cbz     x9, 1f                          // layer full attention, RoPE on the whole head;
+        mov     x9, #1                          // a DeltaNet shape the header checks accept,
+        str     x9, [x20, #GG_INTERVAL]         // which no layer uses
+        ldr     x9, [x20, #GG_KEY_LEN]
+        str     x9, [x20, #GG_ROT]
+        mov     x9, #1
+        str     x9, [x20, #GG_GROUPS]
+        str     x9, [x20, #GG_RANK]
+        mov     x9, #LIN_CONV_K
+        str     x9, [x20, #GG_CONV_K]
+        mov     x9, #128
+        str     x9, [x20, #GG_STATE]
+        str     x9, [x20, #GG_INNER]
+1:
         ldr     x9, [x20, #GG_HAVE]
         ldr     x11, [x20, #GG_ARCH]
         mov     x12, #KEY_REQUIRED
         cmp     x11, #2
         b.ne    13f
-        movk    x12, #0x7F, lsl #16             // and keys 16..22
+        ldr     x10, [x20, #GG_Q3M]             // and keys 16..22 (qwen3moe: none of them)
+        cbnz    x10, 131f
+        movk    x12, #0x7F, lsl #16
+131:
         ldr     x10, [x20, #GG_MOE]             // qwen35moe: no feed_forward_length; the four
-        cbz     x10, 13f                        // expert keys instead
+        cbz     x10, 13f                        // expert keys instead (qwen3moe: no shared width)
         bic     x12, x12, #(1 << 4)
         ldr     x10, [x20, #GG_MOEHAVE]
         mvn     x10, x10
-        ands    x10, x10, #0xF
+        ldr     x13, [x20, #GG_Q3M]
+        cmp     x13, #0
+        mov     x13, #0xF
+        mov     x14, #0x7
+        csel    x13, x14, x13, ne
+        ands    x10, x10, x13
         b.eq    13f
         rbit    x10, x10
         clz     x0, x10
@@ -1839,9 +1939,13 @@ gg_parse:
         b       142f
 144:
         ADDR    x9, gg_templates                // the built-in template stands for the file's
-        ADDR    x10, gg_templates35
+        ADDR    x10, gg_templates35             // (qwen3moe: Qwen3's)
         cmp     x11, #2
         csel    x9, x10, x9, eq
+        ldr     x10, [x20, #GG_Q3M]
+        cbz     x10, 1411f
+        ADDR    x9, gg_templates
+1411:
         ldr     x0, [x20, #GG_TPLH]
 141:
         ldr     x10, [x9], #8
@@ -1930,6 +2034,9 @@ gg_parse:
         b.ne    2f
         cmp     x11, #MOE_MAX_F
         b.hi    2f
+        ldr     x13, [x20, #GG_Q3M]             // (qwen3moe: no shared expert; hidden_dim is
+        cmp     x13, #0                         // the experts' width)
+        csel    x12, x11, x12, ne
         str     x12, [x20, #GG_FF]
         b       1f
 2:
@@ -2217,6 +2324,10 @@ gg_parse:
         ldr     x10, [x20, #GG_NEXT]            // qwen3next: its template opens no think block
         cbz     x10, 1f
         orr     w9, w9, #HDR_FLAG2_NO_THINK
+1:
+        ldr     x10, [x20, #GG_Q3M]             // qwen3moe: no output gate; Qwen3's template
+        cbz     x10, 1f                         // (--think appends nothing)
+        mov     w9, #(HDR_FLAG2_NORMS_1PW_BAKED | HDR_FLAG2_THINK_Q3)
 1:
         str     w9, [x23, #HDR_FLAGS2]
         // layer l is full attention when l + 1 is a multiple of the interval, else Gated DeltaNet
@@ -2515,6 +2626,11 @@ gg_fail_key:
         ADDR    x3, gg_s_qwen3next
         bl      gg_alias9
 1:
+        ADDR    x9, g_gg                        // qwen3moe: the name under its own prefix
+        ldr     x9, [x9, #GG_Q3M]
+        cbz     x9, 2f
+        bl      gg_unalias_q3m
+2:
         mov     x2, x1
         mov     x1, x0
         ADDR    x0, gg_m_key1
@@ -3235,6 +3351,8 @@ gg_plan:
         cmp     x10, #0
         csel    w9, w9, wzr, eq
         str     w9, [x19, #CTX_LIN_TILED]
+        ldr     x9, [x20, #GG_Q3M]              // (qwen3moe too)
+        orr     x10, x10, x9
         cbz     x10, 2f                         // qwen3next: Qwen3's pre-tokenizer (combining marks
         ADDR    x9, g_tok_marks                 // are not letters), as tokenizer.ggml.pre qwen2
         str     xzr, [x9]
@@ -3247,6 +3365,8 @@ gg_plan:
         str     w10, [x19, #CTX_MOE_K]
         ldr     x9, [x20, #GG_MOEV + 16]
         str     w9, [x19, #CTX_MOE_F]
+        ldr     x9, [x20, #GG_Q3M]              // qwen3moe: no shared expert
+        str     w9, [x19, #CTX_MOE_NOSH]
         b       .Lgp35
 1:
         ldr     x9, [x20, #GG_ARCH]
@@ -4612,7 +4732,13 @@ gg_plan:
         mov     w9, #LT_WT_FUSED
         strb    w9, [x24, #LT_WT_V]
         PLAN_VEC 0, x25, 0                      // attn_norm
+        ldr     x9, [x20, #GG_Q3M]
+        cbnz    x9, 1f
         PLAN_VEC 11, x25, 1                     // post_attention_norm
+        b       2f
+1:
+        PLAN_VEC 3, x25, 1                      // (qwen3moe: ffn_norm)
+2:
         ldr     x9, [x24, #LT_TYPE]
         cbnz    x9, .Lgp35_lin
         ldr     x21, [x19, #CTX_HEAD_DIM]
@@ -4734,7 +4860,10 @@ gg_plan:
         // never repacked: Q4_K stays Q4_K where both gate and up are, every other type
         // becomes Q8_0 rows ----
 .Lgp35_moe:
+        ldr     x9, [x20, #GG_Q3M]              // (qwen3moe: no shared expert, no dense FFN)
+        cbnz    x9, 1f
         PLAN_FFN 28, 29, 30
+1:
         ldr     w21, [x19, #CTX_MOE_E]
         add     x0, x23, #24                    // ffn_gate_inp: F32 [dim, E]
         mov     x1, #GG_TYPE_F32
@@ -4748,6 +4877,8 @@ gg_plan:
         add     x2, x24, #LT_MOE_ROUTER
         bl      ld_add_item
         cbnz    x0, .Lgp_range
+        ldr     x9, [x20, #GG_Q3M]
+        cbnz    x9, 3f
         ldr     x9, [x20, #GG_NEXT]
         cbnz    x9, 2f
         add     x0, x23, #31                    // ffn_gate_inp_shexp: F32 [dim]
@@ -7561,6 +7692,7 @@ gg_x42:         .asciz  "post_norm.weight"
 gg_x43:         .asciz  "ssm_ba.weight"                 // qwen3next: beta and alpha rows per key head
 gg_x44:         .asciz  "ssm_in.weight"                 // qwen3next (older files): q, k, v, z per key head
 gg_s_qwen3next: .ascii  "qwen3next"
+gg_s_qwen3moe:  .ascii  "qwen3moe"
 gg_s_think:     .byte   7
                 .ascii  "<think>"
 gg_x45:         .asciz  "attn_output.bias"              // gpt-oss

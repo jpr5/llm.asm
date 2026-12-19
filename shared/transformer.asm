@@ -575,7 +575,8 @@ model_init:
 
 %ifdef QWEN35
     mov     dword [rel q35_moe_e], 0    ; an .asmbin: a dense FFN, Hugging Face's
-    mov     dword [rel q35_tiled], 0    ; head order (gguf_load sets them for a GGUF file)
+    mov     dword [rel q35_moe_nosh], 0 ; head order (gguf_load sets them for a GGUF file)
+    mov     dword [rel q35_tiled], 0
 %endif
     ; A GGUF file: the .asmbin image of the same model, built in memory
     ; (gguf.asm), takes the mapped file's place from here on
@@ -886,6 +887,10 @@ model_init:
     xor     eax, eax
     cmp     dword [r15 + HDR_TOK_IM_START], 0
     setnz   al
+    test    dword [r15 + HDR_FLAGS2], HDR_FLAG2_THINK_Q3 ; 0: Qwen3's (--think appends nothing)
+    jz      .think_q3
+    xor     eax, eax
+.think_q3:
     test    dword [r15 + HDR_FLAGS2], HDR_FLAG2_NO_THINK ; 2: the template opens no think block
     jz      .think_set
     mov     eax, 2
@@ -2315,6 +2320,16 @@ model_check:
     mov     rsi, [rbx + r13*8]
     test    rsi, rsi
     jz      .mc_slot_next
+%ifdef QWEN35
+%ifndef BARE_METAL
+    cmp     dword [rel q35_moe_nosh], 0 ; qwen3moe: no shared expert, no slots 4, 5
+    je      .mc_q3m
+    lea     eax, [r13 - 4]
+    cmp     eax, 1
+    jbe     .mc_slot_next
+.mc_q3m:
+%endif
+%endif
     mov     rdx, [r15 + DESC_OFFS + r13*8]
     lea     rax, [rel me_slot]
     test    rdx, rdx

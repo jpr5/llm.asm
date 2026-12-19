@@ -37,6 +37,7 @@ default rel
 extern k_embed_q4_k, k_embed_q6_k, k_embed_batch_q4_k, k_embed_batch_q6_k
 extern k_rmsnorm, k_rmsnorm_q8_1, k_quant_q8_1_vec
 extern k_matvec_q4_k_q8_1, k_matvec_q4_k_q8_1_4w, k_matvec_q6_k_q8_1, k_matvec_q6_k_q8_1_4w
+extern k_matvec_swiglu_q4_k_q8_1
 extern k_fused_qk_rope_gqa_f16, k_swiglu_vec, k_argmax_p1, k_argmax_p2
 extern k_rmsnorm_batch_outf16
 extern k_gemm_q4_k_hmma_sm86, k_gemm_q6_k_hmma_sm86
@@ -85,11 +86,18 @@ ROW OP_NORM,   WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_rm
 ROW OP_NORM,   WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32|FMT_Q8_1, PC_ANY, 0, 0, k_rmsnorm_q8_1, 40, 0x400, 1024, 1, a_norm_q81, 0, 0, 0
 ROW OP_QUANT,  WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_Q8_1, PC_ANY, 0, 0, k_quant_q8_1_vec, 32, 0x400, 256, 1, a_quant_q81, 0, 0, 0
 ; four warps a row (split K) for at most 2048 rows, else a warp a row, four rows a CTA
+; gate|up and SwiGLU in one launch (bake_decode .dec_ffn: k_matvec_swiglu_q4_k_q8_1,
+; a warp a row): the matmul fused with the SwiGLU that reads it
+ROW OP_MATMUL, WT_Q4_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_ANY, p_glu_pair, OP_SWIGLU, k_matvec_swiglu_q4_k_q8_1, 64, 0x400, 256, 1, a_mv_swiglu, 0, 0, 0
 ROW OP_MATMUL, WT_Q4_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_ANY, p_m_le_2048, 0, k_matvec_q4_k_q8_1_4w, 48, 0x400, 128, 1, a_mv_kq4w, 0, 0, 0
 ROW OP_MATMUL, WT_Q4_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_ANY, 0, 0, k_matvec_q4_k_q8_1, 48, 0x400, 128, 1, a_mv_kq1w, 0, 0, 0
 ROW OP_MATMUL, WT_Q6_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_ANY, p_m_le_2048, 0, k_matvec_q6_k_q8_1_4w, 48, 0x400, 128, 1, a_mv_kq4w, 0, 0, 0
 ROW OP_MATMUL, WT_Q6_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_ANY, 0, 0, k_matvec_q6_k_q8_1, 48, 0x400, 128, 1, a_mv_kq1w, 0, 0, 0
 ; q/k norm + RoPE + KV store and the attention of one token: one kernel
+; ... its output quantized in the kernel to the Q8_1 form the o-proj reads
+; (bake_decode .dec_gqa: 0x1f0 / 0x1f8 set when o is a K-quant; every o-proj
+; row here reads FMT_Q8_1)
+ROW OP_ROPE_KV, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32|FMT_PAIR2(FMT_Q8_1), PC_ANY, p_attn_pair, OP_ATTENTION, k_fused_qk_rope_gqa_f16, 48, 0x2800, 512, 1, a_attn_fused_q81, 0, 0, 0
 ROW OP_ROPE_KV, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_attn_pair, OP_ATTENTION, k_fused_qk_rope_gqa_f16, 48, 0x2800, 512, 1, a_attn_fused, 0, 0, 0
 ROW OP_SWIGLU, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_in_place, 0, k_swiglu_vec, 24, 0x400, 256, 1, a_swiglu, 0, 0, 0
 ROW OP_ARGMAX, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, 0, PC_ANY, 0, 0, k_argmax_p1, 32, 0x400, 256, 2, a_argmax, 0, 0, 0
@@ -848,6 +856,81 @@ a_attn_fused:
     mov rax,[r8+OPA_OUT_VA]
     mov [rsi+OPA_OUT_VA],rax
     jmp a_attn
+
+; ... and its output as Q8_1 (x 0x1f0, d|sum 0x1f8): the f32 output unwritten
+a_attn_fused_q81:
+    call a_attn_fused
+    mov rax,[rdx+OC_Q81]
+    mov [rdi+0x1f0],rax
+    mov rax,[rdx+OC_Q81_DS]
+    mov [rdi+0x1f8],rax
+    ret
+
+; the gate|up matmul (no ADD; W0 gate and W1 up, Q4_K both, or one run of
+; both: the runtime's merge of adjacent rows, M = 2 ff) and the SwiGLU that
+; reads its output in place
+p_glu_pair:
+    xor eax,eax
+    test rdx,rdx
+    jz .r
+    cmp dword [rdx+OPA_OP],OP_SWIGLU
+    jne .r
+    mov ecx,[rdi+OPA_OUT]
+    cmp ecx,[rdx+OPA_IN]
+    jne .r
+    cmp ecx,[rdx+OPA_OUT]
+    jne .r
+    cmp dword [rdi+OPA_ADD],0
+    jne .r
+    cmp qword [rdi+OPA_W1],0
+    jne .w1
+    mov ecx,[rdx+OPA_M]                 ; merged: gate rows then up rows
+    add ecx,ecx
+    cmp ecx,[rdi+OPA_M]
+    jne .r
+    jmp .k
+.w1:
+    cmp dword [rdi+OPA_WT1],WT_Q4_K
+    jne .r
+.k:
+    test dword [rdi+OPA_K],255
+    jnz .r
+    test dword [rdx+OPA_M],7
+    jnz .r
+    mov eax,1
+.r: ret
+
+; k_matvec_swiglu_q4_k_q8_1: out (the SwiGLU's) = silu(gate x) * (up x),
+; grid ceil(ff / 8), block 256 (bake_decode .dec_ffn's arguments)
+a_mv_swiglu:
+    mov rax,[r8+OPA_OUT_VA]
+    mov [rdi+0x160],rax
+    mov rax,[rsi+OPA_W]
+    mov [rdi+0x168],rax
+    mov rax,[rdx+OC_Q81]
+    mov [rdi+0x170],rax
+    mov eax,[r8+OPA_M]
+    mov [rdi+0x178],eax
+    mov eax,[rsi+OPA_K]
+    mov [rdi+0x17c],eax
+    mov eax,[rsi+OPA_WSTRIDE]
+    mov [rdi+0x180],eax
+    mov dword [rdi+0x184],0
+    mov rax,[rsi+OPA_W1]
+    test rax,rax
+    jnz .up
+    mov eax,[r8+OPA_M]                  ; merged: up = gate + ff rows
+    imul eax,[rsi+OPA_WSTRIDE]
+    add rax,[rsi+OPA_W]
+.up:
+    mov [rdi+0x188],rax
+    mov rax,[rdx+OC_Q81_DS]
+    mov [rdi+0x190],rax
+    mov eax,[r8+OPA_M]
+    add eax,7
+    shr eax,3
+    GRID eax,1,1
+    ret
 
 ; ---------------------------------------------------------------------------
 ; Host-side contracts of the pack's kernels

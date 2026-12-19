@@ -10,17 +10,19 @@
 #            --kv-fp16 --bench-pp N --bench-tg N | -p TEXT --raw --tokens
 #   ops70    TIE's op runtime on Volta (build/gpu/ops_sm70: scripts/gpu/
 #            ops_sm70.sh first), its QMD v02_02 chains; as ops
+#   dense70  upstream's Volta dense engine (its objects in ops_sm70.sh's
+#            staging tree: make -C .../kernels/sm70/dense first); as dense
 # A trace of a model needs its GGUF only for the shapes and the tokenizer:
 # a file of the same header with any tensor bytes traces the same.
 # TRACE_DATA=1: the trace also holds the bytes copied to the GPU and the
 # CPU-visible allocations at each submit (scripts/gpu/xemu/replay.py).
 set -eu
 top=$(cd "$(dirname "$0")/../../.." && pwd)
-[ $# -eq 2 ] || { echo "usage: link.sh ops|ops70|qwen35|dense OUT" >&2; exit 2; }
+[ $# -eq 2 ] || { echo "usage: link.sh ops|ops70|qwen35|dense|dense70 OUT" >&2; exit 2; }
 LD=${LD:-ld}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-v02=; [ "$1" = ops70 ] && v02=-DQMD_V02
+v02=; case $1 in ops70) v02=-DQMD_V02 ;; dense70) v02="-DQMD_V02 -DNO_SM_COUNT" ;; esac
 nasm -f elf64 ${TRACE_DATA:+-DTRACE_DATA} $v02 "$top/scripts/gpu/trace/trace_nvrm.asm" -o "$tmp/trace_nvrm.o"
 L="$LD -static -nostdlib -z noexecstack -z muldefs -o $2 $tmp/trace_nvrm.o"
 case $1 in
@@ -42,6 +44,10 @@ dense)
 	d=$top/build/gpu/src/00-engine/kernels/sm86/dense/build
 	$L $d/main.o $d/gpu_model.o $d/kernels_sm86.o $d/gguf_loader.o $d/tokenizer_gguf.o \
 		$d/tokenizer.o $d/pretok.o $d/math.o $d/sampling.o $d/nvrm.o $d/syscalls.o ;;
-*) echo "link.sh: no engine $1 (ops, ops70, qwen35, dense)" >&2; exit 2 ;;
+dense70)
+	v=$top/build/gpu/ops_sm70-src/00-engine/kernels/sm70/dense/build
+	$L $v/main.o $v/gpu_model.o $v/kernels_sm70.o $v/gguf_loader.o $v/tokenizer_gguf.o \
+		$v/tokenizer.o $v/pretok.o $v/math.o $v/sampling.o $v/nvrm.o $v/syscalls.o ;;
+*) echo "link.sh: no engine $1 (ops, ops70, qwen35, dense, dense70)" >&2; exit 2 ;;
 esac
 echo "trace: $2 ($1)"

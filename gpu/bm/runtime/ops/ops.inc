@@ -66,6 +66,9 @@
                                 ; (docs/EXACT.md "Activations"; B rows); only
                                 ; exact rows write or read it
 %define PF_SHARE_Q81    0x80000000      ; pack_forms: FMT_Q8_1 kept in FMT_Q8's storage
+; PE_OUT_FMT of a fused row (PE_FUSE): bits 0-7 the form it writes to the
+; first call's OUT, bits 8-15 the form it writes to the second's (0: FMT_F32)
+%define FMT_PAIR2(f)    ((f) << 8)
 
 ; ---------------------------------------------------------------------------
 ; Ops: one id, one meaning, over the B token rows of the graph being

@@ -46,8 +46,10 @@ gpu_init:
     test eax,eax
     js .fail
     mov [rel tfd],eax
+%ifndef NO_SM_COUNT                    ; (upstream's Volta engine has none: link.sh dense70)
     extern gpu_sm_count
     mov dword [rel gpu_sm_count],80
+%endif
     xor eax,eax
     pop rbx
     ret

@@ -906,6 +906,7 @@ emit:
     mov rdi,r12
     call resolve_vas
     mov eax,[rbx+PE_OUT_FMT]
+    and eax,0xff
     mov [r12+OPA_FMT],eax
     test r14,r14
     jz .slots
@@ -916,6 +917,8 @@ emit:
     lea r14,[rel e_opa2]
     mov rdi,r14
     call resolve_vas
+    call pair2_fmt
+    mov [r14+OPA_FMT],eax
 .slots:
     mov edi,[rbx+PE_SLOTS]
     test edi,edi
@@ -971,12 +974,14 @@ emit:
     ; forms: what the row wrote to OUT (and a fused pair's second OUT)
     mov rdi,r12
     mov esi,[rbx+PE_OUT_FMT]
+    and esi,0xff
     mov edx,[rbx+PE_OP]
     call note_forms
     test r14,r14
     jz .done
+    call pair2_fmt
+    mov esi,eax
     mov rdi,r14
-    mov esi,FMT_F32
     mov edx,[r14+OPA_OP]
     call note_forms
 .done:
@@ -1000,6 +1005,16 @@ emit:
     pop rbp
     pop rbx
     ret
+
+; pair2_fmt(rbx = row) -> eax: the form a fused row writes to its pair's
+; second OUT (FMT_PAIR2 in PE_OUT_FMT; FMT_F32 when the row names none)
+pair2_fmt:
+    mov eax,[rbx+PE_OUT_FMT]
+    shr eax,8
+    and eax,0xff
+    jnz .r
+    mov eax,FMT_F32
+.r: ret
 
 ; resolve_vas(rdi = OPA): the VAs of its activation slots
 resolve_vas:

@@ -514,7 +514,7 @@ kernel void kx_rope(device const uchar *W [[buffer(0)]], device uchar *A [[buffe
 }
 
 // ---- attention (docs/EXACT.md "Attention") --------------------------------
-// A threadgroup per (query head, token), 128 threads. Positions 0 .. pos in
+// Positions 0 .. pos in
 // chunks of 512 from 0. Scores: a thread per position, the 32-lane tree of
 // RMSNorm over its own 32 accumulators. Softmax: the max, exp, sum and
 // reciprocal of softmax_ml in the contract's order. o: thread i (a dim) runs
@@ -522,6 +522,7 @@ kernel void kx_rope(device const uchar *W [[buffer(0)]], device uchar *A [[buffe
 // pass keeps each chunk's M and S, then each chunk's o is made again and
 // merged in chunk order (no chunk outputs kept). The output is quantized to
 // the Q8E row (a head is four 32-blocks).
+// (the order of a score; the kernel takes it by shuffles)
 static inline float xscore(threadgroup const float *q, device const float *k, float scale) {
     float acc[32];
     for (int l = 0; l < 32; l++) acc[l] = 0.0f;
@@ -532,102 +533,173 @@ static inline float xscore(threadgroup const float *q, device const float *k, fl
     return ((w[0] + w[1]) + (w[2] + w[3])) * scale;
 }
 
-// the chunk [t0, t1)'s scores in s[], then M and S (softmax_ml) into ms[0..1],
-// e_i into s[]; every thread returns after a barrier
-static inline void xchunk(threadgroup float *s, threadgroup float *ms, threadgroup const float *q,
-                          device const float *kc, uint t0, uint t1, float scale, uint tid) {
+// The tiled form (flash attention's layout, the contract's order kept): a
+// threadgroup per (token, GQ query heads of one kv head), 128 threads a head.
+// Scores: a simdgroup takes 32 (head, position) pairs at once, GQ heads x
+// 32 / GQ positions; lane l runs accumulator l of every pair (i = l, l + 32,
+// l + 64, l + 96, its K reads coalesced across the lanes, each K row read
+// once for the group's heads), then the 32-lane tree is taken by a
+// reduce-scatter: five xor levels (8, 16, 4, 1, 2), the tree's own pairs,
+// each lane keeping half of its pairs, so lane l ends with one pair's sum
+// (addition commutes, so who holds which operand does not matter). o:
+// thread (head, dim) runs fma over the positions ascending with the
+// weight fl(e_t r) made once per (head, position).
+template <int GQ>
+static inline void ychunk(threadgroup float *s, threadgroup float *ms, thread const float *qr,
+                          device const float *kc, uint t0, uint t1, float scale,
+                          uint tid, ushort sg, ushort lane) {
+    constexpr uint NTH = GQ * HD, NSG = NTH / 32, PP = 32 / GQ;
     const uint n = t1 - t0;
-    for (uint t = tid; t < n; t += 128) s[t] = xscore(q, kc + (ulong)(t0 + t) * HD, scale);
+    for (uint p = sg * PP; p < n; p += NSG * PP) {
+        float a[32];
+        for (uint pp = 0; pp < PP; pp++) {
+            device const float *kk = kc + (ulong)(t0 + min(p + pp, n - 1)) * HD + lane;
+            const float k0 = kk[0], k1 = kk[32], k2 = kk[64], k3 = kk[96];
+            for (uint k = 0; k < GQ; k++) {
+                float acc = 0.0f;
+                acc = fma(qr[4 * k + 0], k0, acc);
+                acc = fma(qr[4 * k + 1], k1, acc);
+                acc = fma(qr[4 * k + 2], k2, acc);
+                acc = fma(qr[4 * k + 3], k3, acc);
+                a[k * PP + pp] = acc;
+            }
+        }
+#define XA_RS(nn, bit) { const bool hi = (lane & (bit)) != 0; \
+        for (int i = 0; i < (nn); i++) { const float snd = hi ? a[i] : a[i + (nn)], kp = hi ? a[i + (nn)] : a[i]; \
+            a[i] = kp + simd_shuffle_xor(snd, ushort(bit)); } }
+        XA_RS(16, 8) XA_RS(8, 16) XA_RS(4, 4) XA_RS(2, 1) XA_RS(1, 2)
+#undef XA_RS
+        const uint c = ((lane & 8) ? 16 : 0) + ((lane & 16) ? 8 : 0) + (lane & 4) + ((lane & 1) ? 2 : 0) + ((lane & 2) ? 1 : 0);
+        const uint k = c / PP, pp = c % PP;
+        if (p + pp < n) s[k * ATT_CHUNK + p + pp] = a[0] * scale;
+    }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (tid < 32) {                                     // M
-        const ushort l = ushort(tid);
+    if (sg < GQ) {                                      // M: simdgroup k for head k
+        threadgroup const float *sk = s + sg * ATT_CHUNK;
+        const ushort l = lane;
         float M;
         if (n < 64) {
-            M = s[0];
-            for (uint i = 1; i < n; i++) M = cmax(M, s[i]);
+            M = sk[0];
+            for (uint i = 1; i < n; i++) M = cmax(M, sk[i]);
         } else {
             const uint ng = n / 32;
-            float acc = s[l];
-            for (uint gi = 1; gi < ng; gi++) acc = cmax(acc, s[32 * gi + l]);
+            float acc = sk[l];
+            for (uint gi = 1; gi < ng; gi++) acc = cmax(acc, sk[32 * gi + l]);
             const float a8 = simd_shuffle(acc, ushort((l + 8) & 31)), a16 = simd_shuffle(acc, ushort((l + 16) & 31));
             const float a24 = simd_shuffle(acc, ushort((l + 24) & 31));
             const float v = cmax(cmax(acc, a8), cmax(a16, a24));
             const float u = cmax(v, simd_shuffle(v, ushort((l + 4) & 31)));
             const float u0 = simd_shuffle(u, 0), u1 = simd_shuffle(u, 1), u2 = simd_shuffle(u, 2), u3 = simd_shuffle(u, 3);
             M = cmax(cmax(u0, u2), cmax(u1, u3));
-            for (uint i = 32 * ng; i < n; i++) M = cmax(M, s[i]);
+            for (uint i = 32 * ng; i < n; i++) M = cmax(M, sk[i]);
         }
-        if (l == 0) ms[0] = M;
+        if (l == 0) ms[2 * sg] = M;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    const float M = ms[0];
-    for (uint t = tid; t < n; t += 128) s[t] = cexp(s[t] - M);
+    for (uint i = tid; i < GQ * n; i += NTH) {
+        const uint k = i / n, t = i % n;
+        s[k * ATT_CHUNK + t] = cexp(s[k * ATT_CHUNK + t] - ms[2 * k]);
+    }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (tid < 8) {                                      // S: 8 lanes over whole groups of 8
+    if (sg < GQ) {                                      // S: 8 lanes of simdgroup k over whole groups of 8
+        threadgroup const float *sk = s + sg * ATT_CHUNK;
         float acc = 0.0f;
-        for (uint i = tid; i < 8 * (n / 8); i += 8) acc = acc + s[i];
-        const ushort l = ushort(tid);
+        for (uint i = lane; i < 8 * (n / 8); i += 8) acc = acc + sk[i];
         const float s0 = simd_shuffle(acc, 0), s1 = simd_shuffle(acc, 1), s2 = simd_shuffle(acc, 2), s3 = simd_shuffle(acc, 3);
         const float s4 = simd_shuffle(acc, 4), s5 = simd_shuffle(acc, 5), s6 = simd_shuffle(acc, 6), s7 = simd_shuffle(acc, 7);
         float S = ((s0 + s4) + (s1 + s5)) + ((s2 + s6) + (s3 + s7));
-        for (uint i = 8 * (n / 8); i < n; i++) S = S + s[i];
-        if (l == 0) ms[1] = S;
+        for (uint i = 8 * (n / 8); i < n; i++) S = S + sk[i];
+        if (lane == 0) ms[2 * sg + 1] = S;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 }
 
+// o of the chunk [t0, t1): the weights fl(e_t r) into s, then thread d
+// (< HD) runs the GQ heads' chains of dim d, fma over the positions
+// ascending, each V value read once for the GQ heads
+template <int GQ>
+static inline void ychunk_o(threadgroup float *s, threadgroup const float *ms, device const float *vc,
+                            uint t0, uint t1, uint tid, thread float *o) {
+    constexpr uint NTH = GQ * HD;
+    const uint n = t1 - t0;
+    for (uint i = tid; i < GQ * n; i += NTH) {
+        const uint kk = i / n, t = i % n;
+        s[kk * ATT_CHUNK + t] = s[kk * ATT_CHUNK + t] * (1.0f / ms[2 * kk + 1]);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint k = 0; k < GQ; k++) o[k] = 0.0f;
+    if (tid < HD) {
+        device const float *vv = vc + (ulong)t0 * HD + tid;
+        for (uint t = 0; t < n; t++) {
+            const float v = vv[(ulong)t * HD];
+            for (uint k = 0; k < GQ; k++) o[k] = fma(s[k * ATT_CHUNK + t], v, o[k]);
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+}
+
+template <int GQ>
 kernel void kx_attn(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
                     constant XaArgs &a [[buffer(2)]],
                     uint2 tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],
                     ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
-    threadgroup float q[HD];
-    threadgroup float s[ATT_CHUNK];
-    threadgroup float ms[2];
-    threadgroup float mc[128], sc[128];                 // chunks' M and S (64K positions)
-    const uint hq = tg.x, b = tg.y, pos = a.sp + b;
-    const uint G = a.nh / a.nkv, h = hq / G;
+    threadgroup float q[GQ * HD];
+    threadgroup float s[GQ * ATT_CHUNK];
+    threadgroup float ms[2 * GQ];
+    threadgroup float mc[GQ * 128], sc[GQ * 128];       // chunks' M and S (64K positions)
+    const uint k = tid / HD, d = tid % HD;
+    const uint hq = tg.x * GQ + k, b = tg.y, pos = a.sp + b;
+    const uint G = a.nh / a.nkv, h = (tg.x * GQ) / G;
     device const float *kc = LDF(a.kc) + (ulong)h * a.ctx * HD;
     device const float *vc = LDF(a.vc) + (ulong)h * a.ctx * HD;
-    q[tid] = LDF(a.q)[(ulong)b * a.ldq + hq * HD + tid];
+    q[tid] = LDF(a.q)[(ulong)b * a.ldq + hq * HD + d];
     const float scale = 1.0f / sqrt(float(HD));
     const uint nch = pos / ATT_CHUNK + 1;
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    float out = 0.0f;
+    float qr[4 * GQ];                                   // lane's q values: head j, i = lane + 32 m
+    for (uint j = 0; j < GQ; j++)
+        for (uint m = 0; m < 4; m++) qr[4 * j + m] = q[j * HD + lane + 32 * m];
+    float out[GQ];                                      // thread d < HD: dim d of the GQ heads
     if (nch == 1) {
-        xchunk(s, ms, q, kc, 0, pos + 1, scale, tid);
-        const float r = 1.0f / ms[1];
-        float o = 0.0f;
-        for (uint t = 0; t <= pos; t++) o = fma(s[t] * r, vc[(ulong)t * HD + tid], o);
-        out = o;
+        ychunk<GQ>(s, ms, qr, kc, 0, pos + 1, scale, tid, sg, lane);
+        ychunk_o<GQ>(s, ms, vc, 0, pos + 1, tid, out);
     } else {
+        for (uint j = 0; j < GQ; j++) out[j] = 0.0f;
         for (uint c = 0; c < nch; c++) {
-            xchunk(s, ms, q, kc, c * ATT_CHUNK, min((c + 1) * ATT_CHUNK, pos + 1), scale, tid);
-            if (tid == 0) { mc[c] = ms[0]; sc[c] = ms[1]; }
+            ychunk<GQ>(s, ms, qr, kc, c * ATT_CHUNK, min((c + 1) * ATT_CHUNK, pos + 1), scale, tid, sg, lane);
+            if (d == 0) { mc[k * 128 + c] = ms[2 * k]; sc[k * 128 + c] = ms[2 * k + 1]; }
             threadgroup_barrier(mem_flags::mem_threadgroup);
         }
-        if (tid == 0) {                                 // M, the weights, L, a_c (in sc)
-            float M = mc[0];
-            for (uint c = 1; c < nch; c++) M = cmax(M, mc[c]);
+        if (d == 0) {                                   // M, the weights, L, a_c (in mc)
+            threadgroup float *mk = mc + k * 128, *sk2 = sc + k * 128;
+            float M = mk[0];
+            for (uint c = 1; c < nch; c++) M = cmax(M, mk[c]);
             float L = 0.0f;
-            for (uint c = 0; c < nch; c++) { const float w = cexp(mc[c] - M) * sc[c]; mc[c] = w; L = L + w; }
-            for (uint c = 0; c < nch; c++) mc[c] = mc[c] / L;
+            for (uint c = 0; c < nch; c++) { const float w = cexp(mk[c] - M) * sk2[c]; mk[c] = w; L = L + w; }
+            for (uint c = 0; c < nch; c++) mk[c] = mk[c] / L;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint c = 0; c < nch; c++) {
             const uint t0 = c * ATT_CHUNK, t1 = min((c + 1) * ATT_CHUNK, pos + 1);
-            xchunk(s, ms, q, kc, t0, t1, scale, tid);
-            const float r = 1.0f / ms[1];
-            float o = 0.0f;
-            for (uint t = t0; t < t1; t++) o = fma(s[t - t0] * r, vc[(ulong)t * HD + tid], o);
-            out = fma(mc[c], o, out);
-            threadgroup_barrier(mem_flags::mem_threadgroup);
+            ychunk<GQ>(s, ms, qr, kc, t0, t1, scale, tid, sg, lane);
+            float o[GQ];
+            ychunk_o<GQ>(s, ms, vc, t0, t1, tid, o);
+            for (uint j = 0; j < GQ; j++) out[j] = fma(mc[j * 128 + c], o[j], out[j]);
         }
     }
-    // quantize the head's 128 outputs: simdgroup k takes block k
+    if (tid < HD)                                       // to thread (head, dim), through q
+        for (uint j = 0; j < GQ; j++) q[j * HD + tid] = out[j];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    // quantize the head's 128 outputs: the head's simdgroup j takes block j
     device uchar *y = A + a.o + (ulong)b * a.ldo;
-    const uint qd = a.nh * HD, blk = hq * 4 + sg;
-    quant32(out, lane, (device char *)y + 32 * blk, (device float *)(y + qd) + blk, (device float *)(y + qd + qd / 8) + blk);
+    const uint qd = a.nh * HD, blk = hq * 4 + (d >> 5);
+    quant32(q[tid], lane, (device char *)y + 32 * blk, (device float *)(y + qd) + blk, (device float *)(y + qd + qd / 8) + blk);
 }
+#define XA_INST(name, g) template [[host_name(name)]] kernel void kx_attn<g>(device const uchar *, device uchar *, \
+    constant XaArgs &, uint2, uint, ushort, ushort);
+XA_INST("kx_attn", 4)
+XA_INST("kx_attn2", 2)
+XA_INST("kx_attn1", 1)
 
 // ---- SwiGLU (docs/EXACT.md "SwiGLU") -> FMT_Q8E --------------------------------
 // A threadgroup of 1024 per row: every value of the row is read before any

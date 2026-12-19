@@ -861,7 +861,23 @@ args_xattn:
         str     w0, [x23, #XA_SP]
         ldp     w0, w1, [x19, #ATA_NH]
         stp     w0, w1, [x23, #XA_NH]
+        udiv    w2, w0, w1                      // query heads a kv head; a threadgroup
+        mov     w3, #4                          // takes up to four of them, 128 threads each
+        cmp     w2, w3
+        csel    w2, w2, w3, ls
+        udiv    w0, w0, w2
         str     w0, [x22, #LD_GX]
+        cmp     w2, #2                          // the kernel for that many
+        mov     w3, #K_XATTN2
+        mov     w4, #K_XATTN1
+        csel    w3, w4, w3, lo
+        b.hs    1f
+        str     w3, [x22, #LD_KERNEL]
+        b       2f
+1:      b.ne    2f
+        str     w3, [x22, #LD_KERNEL]
+2:      lsl     w2, w2, #7
+        str     w2, [x22, #LD_TPT]
         mov     x0, x19
         bl      xkv
         str     w0, [x23, #XA_CTX]
@@ -869,8 +885,6 @@ args_xattn:
         str     w0, [x22, #LD_GY]
         mov     w0, #XA_SIZE
         str     w0, [x22, #LD_BYTES]
-        mov     w0, #128
-        str     w0, [x22, #LD_TPT]
         AW_LEAVE 1
 
 // SWIGLU -> FMT_Q8E rows over the gate's (in place)

@@ -375,7 +375,7 @@ The kernels:
 | MATMUL, one token | `kx_g_q4k`, `kx_g_q6k` (the file's rows): 16 rows a threadgroup; per chunk of 32 blocks, lane l takes block l for four rows (the activation codes once), the integer totals and scale terms go to threadgroup memory, then thread 4 row + r folds chain r of its row in block order. `kx_mv_*` (a simdgroup a row, chains folded by shuffles) for a one-token prompt's Q8_0 rows |
 | MATMUL, a prompt | `kx_t_q4k`, `kx_t_q6k` (Q8_0 rows by the integer route), `kx_t_q80` (Q8_0, or Q4_K by the float route): 64 rows x 64 tokens, 8 simdgroups; four 32-blocks of the 64 rows (as int8) and their scale terms staged into threadgroup memory by all 256 threads under one barrier, then per block an int8 x int8 -> int32 `matmul2d` on the tensor units (exact: integer accumulation) and each element's chain step `F[j mod 4]` in one thread, in block order, with no barrier between blocks; each thread's (row, token) indices worked out once; Q4_K's `G` chains in a second pass, staged the same way |
 | ROPE_KV | `kx_rope`: q/k norm, RoPE from the tables, K and V to the f32 cache |
-| ATTENTION | `kx_attn`: a threadgroup per (query head, token); scores a thread per position (the 32-lane tree), softmax in the contract's order, `o` by fma over positions; with more than one chunk of 512, each chunk's M and S first, then each chunk's `o` made again and merged in order; output to `FMT_Q8E` |
+| ATTENTION | `kx_attn` (`kx_attn2`, `kx_attn1` for two / one query heads a kv head): a threadgroup per (token, up to four query heads of one kv head), 128 threads a head; scores 32 (head, position) pairs a simdgroup, lane l running accumulator l of each with coalesced K reads, the 32-lane tree by a reduce-scatter over the tree's own xor pairs (8, 16, 4, 1, 2); softmax in the contract's order, `o` by fma over positions ascending, a thread per dim running all the group's heads (each V value read once for them); with more than one chunk of 512, each chunk's M and S first, then each chunk's `o` made again and merged in order; output to `FMT_Q8E` |
 | SWIGLU | `kx_swiglu`: the contract's SwiGLU, then `FMT_Q8E` over the gate's row |
 | ARGMAX, LAST_ROW | fast mode's kernels (integer compares, a copy) |
 
@@ -493,9 +493,14 @@ Gatekeeper; that is a release step, not done here.
    What remains, TIE_PROF on the loaded machine: the products are 2.5x
    (Q4_K) and 4.5x (Q6_K rows made by the integer route) fast mode's, from
    the per-block fp32 steps the contract fixes and from making the Q8_0 rows;
-   exact attention for prompts (`kx_attn`, a threadgroup per head and token,
-   `o` serial over positions) is 12x fast mode's flash attention and now
-   about a fifth of the chunk.
+   exact attention for prompts was 12x fast mode's flash attention
+   (`kx_attn` 3.7 to 3.9 ms a call); with the group's heads in one
+   threadgroup, the scores' tree by reduce-scatter and V read once for the
+   heads it is 1.9 ms (fast `k_fa` 0.33). Its `o` chains (one per head,
+   token and dim, serial over positions by the contract) are now its larger
+   part: TIE_PROF with them left out drops it to 0.7 ms, and with V read
+   from threadgroup memory instead of the device (wrong values) by a third.
+   pp512 at load 35: exact 668 / 713 tok/s against fast 2,319 / 2,691.
 7. **Qwen3-4B decode** was level with llama.cpp, not ahead (Dec 16); the
    Dec 18 GEMV change above is not yet measured quietly. A diagnostic
    build without barriers (wrong results) ran far faster on Dec 16 morning

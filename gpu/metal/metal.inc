@@ -64,7 +64,9 @@
 .equ K_XT_Q4K,   47      // a prompt's rows on the tensor units: q4k, q6k (as Q8_0), q80
 .equ K_XT_Q6K,   48
 .equ K_XT_Q80,   49
-.equ NKERNELS,   50
+.equ K_XATTN2,   50      // kx_attn for two / one query heads a kv head
+.equ K_XATTN1,   51
+.equ NKERNELS,   52
 
 // ---- model record g_m (gguf.s fills the general fields; main.s M_CTX) ------
 .equ M_DIM,      0       // <arch>.embedding_length (shown; the program reads its own)

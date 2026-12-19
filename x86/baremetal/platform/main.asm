@@ -14,7 +14,7 @@
 
 extern tcp_cap_note
 extern net_start, http_serve, md_token, g_power_console, power_poll, power_expired
-extern kputs, kputu, kwrite, kputc, con_readline, plat_exit, plat_ncpus, plat_mem_total
+extern kputs, kputu, kputx, kwrite, kputc, con_readline, plat_exit, plat_ncpus, plat_mem_total
 extern boot_mark, boot_mem_mark, boot_print, k_strlen, k_atou
 extern engine_init, engine_info, engine_generate
 %ifdef BM_SELFTEST
@@ -117,7 +117,10 @@ plat_main:
     KPUTS   " MiB free, payload "
     mov     rdi, [rel g_payload_len]
     call    kputu
-    KPUTS   " bytes, loaded "
+    KPUTS   " bytes at "                ; (efi_alloc_high: above 4 GiB where it fits)
+    mov     rdi, [rel g_payload]
+    call    kputx
+    KPUTS   ", loaded "
     mov     rdi, [rel g_load + LOAD_MEM]
     call    kputu
     KPUTS   ` bytes\n`

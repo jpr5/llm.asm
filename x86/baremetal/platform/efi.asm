@@ -252,6 +252,12 @@ efi_entry:
 .load_whole:
     test    r15, r15                    ; no file: nothing to read
     jz      .payload_done
+    lea     rdi, [r14 + 0xFFF]          ; above 4 GiB where there is room
+    shr     rdi, 12                     ; (efi_alloc_high), else anywhere
+    call    efi_alloc_high
+    mov     [rel g_tmp], rax
+    test    rax, rax
+    jnz     .whole_mem
     xor     ecx, ecx                    ; AllocateAnyPages
     mov     edx, 2                      ; EfiLoaderData
     lea     r8, [r14 + 0xFFF]
@@ -260,6 +266,7 @@ efi_entry:
     call    [r12 + BS_ALLOC_PAGES]
     test    rax, rax
     js      .no_mem
+.whole_mem:
     xor     edi, edi
     mov     rsi, r14
     mov     rdx, [rel g_tmp]
@@ -644,12 +651,102 @@ efi_slurp:
     pop     rbx
     ret
 
-; efi_load_alloc(rdi = bytes, rsi = flags, unused) -> rax = memory or 0. Not zeroed.
+; efi_alloc_high(rdi = pages) -> rax = that many pages of EfiLoaderData above
+; 4 GiB (2 MiB aligned, at the top of the highest free range they fit in), or
+; 0: no such range, or the firmware said no. For the model: AllocateAnyPages
+; fills memory below 4 GiB first, top down, and a model there leaves too
+; little of it for what must sit below 4 GiB after ExitBootServices
+; (plat_alloc_low: page tables, the GPU engine's blob below 2 GiB, which a
+; Qwen3.5-4B file of 2.74 GB left without room on a g5.xlarge's 3 GiB).
+; The memory map is read into g_mmap_buf, which ExitBootServices reads again.
+efi_alloc_high:
+    push    r12
+    push    r13
+    push    r14
+    sub     rsp, 48
+    mov     r12, rdi                    ; pages
+    mov     qword [rel g_mmap_size], MMAP_BUF_SIZE
+    lea     rcx, [rel g_mmap_size]
+    lea     rdx, [rel g_mmap_buf]
+    lea     r8, [rsp + 40]              ; map key (unused)
+    lea     r9, [rel g_mmap_desc_size]
+    lea     rax, [rel g_tmp2]           ; descriptor version
+    mov     [rsp + 32], rax
+    mov     rax, [rel g_efi_systab]
+    mov     rax, [rax + ST_BOOT]
+    call    [rax + BS_GET_MMAP]
+    test    rax, rax
+    js      .none
+    mov     rcx, [rel g_mmap_desc_size]
+    test    rcx, rcx
+    jz      .none
+    lea     rsi, [rel g_mmap_buf]
+    mov     r8, [rel g_mmap_size]
+    add     r8, rsi                     ; end of the map
+    mov     r13, r12
+    shl     r13, 12                     ; bytes
+    xor     r14d, r14d                  ; the best address so far
+    mov     r9, 0x100000000
+.d: lea     rax, [rsi + rcx]
+    cmp     rax, r8
+    ja      .pick
+    cmp     dword [rsi], 7              ; EfiConventionalMemory
+    jne     .n
+    mov     rdx, [rsi + 8]              ; PhysicalStart
+    mov     rax, [rsi + 24]             ; NumberOfPages
+    shl     rax, 12
+    add     rax, rdx                    ; end
+    sub     rax, r13
+    jb      .n
+    and     rax, -0x200000
+    cmp     rax, rdx
+    jb      .n
+    cmp     rax, r9
+    jb      .n
+    cmp     rax, r14
+    jbe     .n
+    mov     r14, rax
+.n: add     rsi, rcx
+    jmp     .d
+.pick:
+    test    r14, r14
+    jz      .none
+    mov     [rsp + 40], r14
+    mov     ecx, 2                      ; AllocateAddress
+    mov     edx, 2                      ; EfiLoaderData
+    mov     r8, r12
+    lea     r9, [rsp + 40]
+    mov     rax, [rel g_efi_systab]
+    mov     rax, [rax + ST_BOOT]
+    call    [rax + BS_ALLOC_PAGES]
+    test    rax, rax
+    js      .none
+    mov     rax, [rsp + 40]
+    jmp     .r
+.none:
+    xor     eax, eax
+.r: add     rsp, 48
+    pop     r14
+    pop     r13
+    pop     r12
+    ret
+
+; efi_load_alloc(rdi = bytes, rsi = flags, unused) -> rax = memory or 0. Not
+; zeroed. Above 4 GiB where there is room (efi_alloc_high), else anywhere.
 efi_load_alloc:
     push    rbx
     sub     rsp, 48
     lea     rbx, [rdi + 0xFFF]
     shr     rbx, 12                     ; pages
+    mov     rdi, rbx
+    call    efi_alloc_high
+    test    rax, rax
+    jz      .any
+    mov     rcx, rbx
+    shl     rcx, 12
+    add     [rel g_load + LOAD_MEM], rcx
+    jmp     .r
+.any:
     xor     ecx, ecx                    ; AllocateAnyPages
     mov     edx, 2                      ; EfiLoaderData
     mov     r8, rbx

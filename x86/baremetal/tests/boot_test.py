@@ -314,8 +314,16 @@ def main():
             p = os.path.join(d, "payload.bin")
             with open(p, "wb") as f:
                 f.write(os.urandom(3 * 1048576 + 123))
+            # 1 GiB: nothing above 4 GiB, the firmware's AllocateAnyPages
             boot_case(args, "payload whole in memory", prompt, smp=2, payload=p,
-                      has=["payload 3145851 bytes"], want=answer)
+                      has=["payload 3145851 bytes at 00000000"], want=answer)
+            # 5 GiB (q35: 3 above 4 GiB): efi_alloc_high puts it at the top of RAM
+            # above 4 GiB, 2 MiB aligned, so the memory below 4 GiB stays free
+            text = boot_case(args, "payload above 4 GiB", prompt, smp=2, mem="5G", payload=p,
+                             has=["payload 3145851 bytes at 00000001"], want=answer)
+            m = re.search(r"payload 3145851 bytes at ([0-9a-fA-F]{16})", text)
+            check("payload above 4 GiB: 2 MiB aligned",
+                  m is not None and int(m.group(1), 16) % (2 << 20) == 0, m.group(0) if m else text[-1500:])
         finally:
             shutil.rmtree(d, ignore_errors=True)
     if want("highmem"):

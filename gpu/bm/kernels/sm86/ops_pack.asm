@@ -73,6 +73,13 @@ extern ma_sass_kernels_start, ma_sass_kernels_end, ma_k_gemv_f32_4w, ma_sass_moe
 %include "sm120_absent.inc"
 extern pack_absent
 %endif
+; a launch slot's size (the encoder's SLOT_BYTES): a row of several
+; launches writes the n-th at its first slot + n * QSLOT
+%ifdef SASS_SM120
+%define QSLOT 2048
+%else
+%define QSLOT 1024
+%endif
 %macro ROW 19
 %ifndef SM86ONLY_%[%11]
     dd %1, %2, %6, %7, PM_FAST, %8
@@ -419,7 +426,7 @@ a_argmax:
     mov eax,[rsi+OPA_M]
     mov [rdi+0x170],eax
     GRID 64,1,1
-    lea r13,[r12+1024]                  ; the second slot
+    lea r13,[r12+QSLOT]                 ; the second slot
     mov rdi,r13
     lea rsi,[rel k_argmax_p2]
     mov edx,24

@@ -845,7 +845,7 @@ q_glu1:
     mov dword [r13+13*4],1
     mov dword [r13+14*4],1
     ; k_swiglu_q8_1_vec in the second slot
-    lea rdi,[r13+1024]
+    lea rdi,[r13+QSLOT]
     lea rsi,[rel q35_k_swiglu_q8_1_vec]
     mov edx,32
     mov ecx,0x400
@@ -853,7 +853,7 @@ q_glu1:
     mov r9d,9
     mov r10d,4096
     call ops_qmd_x
-    lea rdi,[r13+1024+256]
+    lea rdi,[r13+QSLOT+256]
     A64 0x00, [r12+IMMA_Q]
     A64 0x08, [r12+IMMA_SC]
     mov rax,[rbx+OPA_A3_VA]
@@ -864,9 +864,9 @@ q_glu1:
     mov [rdi+QA(0x20)],rax              ; gate
     A64 0x28, [rbx+OPA_OUT_VA]
     shr ecx,8
-    mov [r13+1024+12*4],ecx
-    mov dword [r13+1024+13*4],1
-    mov dword [r13+1024+14*4],1
+    mov [r13+QSLOT+12*4],ecx
+    mov dword [r13+QSLOT+13*4],1
+    mov dword [r13+QSLOT+14*4],1
     pop r13
     pop r12
     pop rbx
@@ -1105,7 +1105,7 @@ q_delta_pf:
     mov [r13+12*4],eax
     mov dword [r13+13*4],1
     mov dword [r13+14*4],1
-    lea rdi,[r13+1024]
+    lea rdi,[r13+QSLOT]
     lea rsi,[rel q35_k_delta128_prefill]
     mov edx,128
     mov ecx,0x400
@@ -1113,7 +1113,7 @@ q_delta_pf:
     mov r9d,9
     mov r10d,4096
     call ops_qmd_x
-    lea rdi,[r13+1024+256]
+    lea rdi,[r13+QSLOT+256]
     A64 0x00, [rbx+OPA_IN_VA]
     A64 0x08, [rbx+OPA_IN2_VA]
     A64 0x10, [rbx+OPA_A3_VA]
@@ -1129,9 +1129,9 @@ q_delta_pf:
     A32 0x44, [rbx+OPA_ROWS]
     mov eax,[rbx+DTA_NV]
     shl eax,2                           ; value width / 32
-    mov [r13+1024+12*4],eax
-    mov dword [r13+1024+13*4],1
-    mov dword [r13+1024+14*4],1
+    mov [r13+QSLOT+12*4],eax
+    mov dword [r13+QSLOT+13*4],1
+    mov dword [r13+QSLOT+14*4],1
     pop r13
     pop r12
     pop rbx
@@ -1258,7 +1258,7 @@ q_stripes:
     mov [r13+12*4],eax
     mov [r13+13*4],edx
     mov dword [r13+14*4],8
-    lea rdi,[r13+1024]
+    lea rdi,[r13+QSLOT]
     lea rsi,[rel q35_k_attn_merge_stripes]
     mov edx,40
     mov ecx,0x400
@@ -1266,7 +1266,7 @@ q_stripes:
     mov r9d,9
     mov r10d,4096
     call ops_qmd_x
-    lea rdi,[r13+1024+256]
+    lea rdi,[r13+QSLOT+256]
     lea rsi,[r13+256+0x160]
     mov ecx,0x48 / 8
 .cp:
@@ -1278,9 +1278,9 @@ q_stripes:
     jnz .cp
     mov eax,[rbx+ATA_NH]
     mov edx,[rbx+OPA_ROWS]
-    mov [r13+1024+12*4],eax
-    mov [r13+1024+13*4],edx
-    mov dword [r13+1024+14*4],1
+    mov [r13+QSLOT+12*4],eax
+    mov [r13+QSLOT+13*4],edx
+    mov dword [r13+QSLOT+14*4],1
     pop r13
     pop r12
     pop rbx
@@ -1298,7 +1298,7 @@ q_argmax:
     A64 0x08, [rbx+OPA_A3_VA]
     A32 0x10, [rbx+OPA_M]
     QGRID 128, 1, 1
-    lea rdi,[r13+1024]
+    lea rdi,[r13+QSLOT]
     lea rsi,[rel q35_k_argmax_fast_p2]
     mov edx,32
     mov ecx,0x400
@@ -1306,15 +1306,15 @@ q_argmax:
     mov r9d,9
     mov r10d,4096
     call ops_qmd_x
-    lea rdi,[r13+1024+256]
+    lea rdi,[r13+QSLOT+256]
     A64 0x00, [rbx+OPA_A3_VA]
     mov rax,[r12+OC_STATE]
     add rax,12
     mov [rdi+QA(0x08)],rax
     mov dword [rdi+QA(0x10)],128
-    mov dword [r13+1024+12*4],1
-    mov dword [r13+1024+13*4],1
-    mov dword [r13+1024+14*4],1
+    mov dword [r13+QSLOT+12*4],1
+    mov dword [r13+QSLOT+13*4],1
+    mov dword [r13+QSLOT+14*4],1
     pop r13
     pop r12
     pop rbx

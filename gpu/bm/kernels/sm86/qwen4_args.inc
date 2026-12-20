@@ -391,15 +391,15 @@ q4_plemix:
     mov rdx,rax
     call q4_norm4_args
     ; 2. the streams: hc_norm4(A3, W1) -> A4
-    lea rdi,[r13+1024]
+    lea rdi,[r13+QSLOT]
     call q4_qmd_norm4
-    lea rdi,[r13+1024+256]
+    lea rdi,[r13+QSLOT+256]
     mov rax,[rbx+OPA_A3_VA]
     mov rcx,[rbx+OPA_W1]
     mov rdx,[rbx+OPA_A3_VA+8]
     call q4_norm4_args
     ; 3. the gate: k_ple_gate_bcast(IN, A4, IN2) -> IN
-    lea rdi,[r13+2048]
+    lea rdi,[r13+2*QSLOT]
     lea rsi,[rel q35_k_ple_gate_bcast]
     mov edx,48
     mov ecx,0x400
@@ -407,7 +407,7 @@ q4_plemix:
     mov r9d,9
     mov r10d,4096
     call ops_qmd_x
-    lea rdi,[r13+2048+256]
+    lea rdi,[r13+2*QSLOT+256]
     A64 0x00, [rbx+OPA_IN_VA]
     A64 0x08, [rbx+OPA_A3_VA+8]
     A64 0x10, [rbx+OPA_IN2_VA]
@@ -420,19 +420,19 @@ q4_plemix:
     movd xmm0,eax
     divss xmm0,xmm1
     movd [rdi+QA(0x24)],xmm0
-    mov dword [r13+2048+12*4],4
-    mov [r13+2048+13*4],r14d
-    mov dword [r13+2048+14*4],1
+    mov dword [r13+2*QSLOT+12*4],4
+    mov [r13+2*QSLOT+13*4],r14d
+    mov dword [r13+2*QSLOT+14*4],1
     ; 4. the gated value's norm: hc_norm4(IN, W2) -> A4
-    lea rdi,[r13+3072]
+    lea rdi,[r13+3*QSLOT]
     call q4_qmd_norm4
-    lea rdi,[r13+3072+256]
+    lea rdi,[r13+3*QSLOT+256]
     mov rax,[rbx+OPA_IN_VA]
     mov rcx,[rbx+OPA_W2]
     mov rdx,[rbx+OPA_A3_VA+8]
     call q4_norm4_args
     ; 5. k_ple_conv_add(OUT, IN, A4, history, taps)
-    lea rdi,[r13+4096]
+    lea rdi,[r13+4*QSLOT]
     lea rsi,[rel q35_k_ple_conv_add]
     mov edx,48
     mov ecx,0x400
@@ -440,7 +440,7 @@ q4_plemix:
     mov r9d,9
     mov r10d,4096
     call ops_qmd_x
-    lea rdi,[r13+4096+256]
+    lea rdi,[r13+4*QSLOT+256]
     A64 0x00, [rbx+OPA_OUT_VA]
     A64 0x08, [rbx+OPA_IN_VA]
     A64 0x10, [rbx+OPA_A3_VA+8]
@@ -451,9 +451,9 @@ q4_plemix:
     mov eax,[rbx+OPA_M]
     add eax,255
     shr eax,8
-    mov [r13+4096+12*4],eax
-    mov dword [r13+4096+13*4],1
-    mov dword [r13+4096+14*4],1
+    mov [r13+4*QSLOT+12*4],eax
+    mov dword [r13+4*QSLOT+13*4],1
+    mov dword [r13+4*QSLOT+14*4],1
     pop r14
     pop r13
     pop r12
@@ -646,7 +646,7 @@ q4_delta:
     mov [r13+12*4],eax
     mov dword [r13+13*4],1
     mov dword [r13+14*4],1
-    lea rdi,[r13+1024]
+    lea rdi,[r13+QSLOT]
     lea rsi,[rel q35_k_delta128_prefill]
     mov edx,128
     mov ecx,0x400
@@ -654,7 +654,7 @@ q4_delta:
     mov r9d,9
     mov r10d,4096
     call ops_qmd_x
-    lea rdi,[r13+1024+256]
+    lea rdi,[r13+QSLOT+256]
     A64 0x00, [rbx+OPA_IN_VA]
     A64 0x08, [rbx+OPA_IN2_VA]
     A64 0x10, [rbx+OPA_A3_VA]
@@ -670,9 +670,9 @@ q4_delta:
     A32 0x44, [rbx+OPA_ROWS]
     mov eax,[rbx+DTA_NV]
     shl eax,2                           ; value width / 32
-    mov [r13+1024+12*4],eax
-    mov dword [r13+1024+13*4],1
-    mov dword [r13+1024+14*4],1
+    mov [r13+QSLOT+12*4],eax
+    mov dword [r13+QSLOT+13*4],1
+    mov dword [r13+QSLOT+14*4],1
     pop r13
     pop r12
     pop rbx

@@ -29,3 +29,16 @@
 %define SM86ONLY_k_kq6_glu_128
 %define SM86ONLY_k_kq4_imma_128
 %define SM86ONLY_k_kq6_imma_128
+; the multi-arch engine (ma_*): SM86 code, not ported to SM120 upstream
+; (00-engine/PORTING_SM120.md); q_new refuses its further launches too
+; ma_k_bucket_slots: its row also serves Qwen3.5 (k_q4_bucket_slots); its
+; writer's ma_ launches are refused by q_new
+%define SM86ONLY_ma_k_fused_qk_rope_gqa_f16
+%define SM86ONLY_ma_k_qk_norm_rope_kv_batch_f16
+%define SM86ONLY_ma_k_causal_gqa_batch_f16_outf32
+%define SM86ONLY_ma_k_causal_gqa_hmma_batch_f16_outf32
+%define SM86ONLY_ma_k_gemv_f32_4w
+%define SM86ONLY_ma_k_grouped_q4k
+%define SM86ONLY_ma_k_grouped_q6k
+%define SM86ONLY_ma_k_moe_down_q6k
+%define SM86ONLY_ma_k_moe_scatter_add

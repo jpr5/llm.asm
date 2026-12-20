@@ -71,7 +71,7 @@ extern ma_sass_kernels_start, ma_sass_kernels_end, ma_k_gemv_f32_4w, ma_sass_moe
 ; ---------------------------------------------------------------------------
 %ifdef SASS_SM120
 %include "sm120_absent.inc"
-extern pack_absent
+extern pack_absent, ops_err
 %endif
 ; a launch slot's size (the encoder's SLOT_BYTES): a row of several
 ; launches writes the n-th at its first slot + n * QSLOT
@@ -127,7 +127,13 @@ ROW OP_FFN_GLU, WT_Q4_K, LAY_GGUF, ONE, FAM_QWEN35, FMT_F32, FMT_F32, PC_ANY, 0,
 ROW OP_MATMUL, WT_Q6_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_KSB_EVEN, 0, 0, k_mv_q6k_w4, 72, 0x400, 128, 1, a_mv_kq, 0, 0, 0
 ROW OP_MATMUL, WT_Q6_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_ANY, 0, 0, k_matvec_q6_k_q8_1_4w, 48, 0x400, 128, 1, a_mv_kq, 0, 0, 0
 ; q/k norm + RoPE + KV store and the attention of one token: one kernel
+%ifdef SASS_SM120
+; SM120's FP16-cache attention runs a four-timestep loop in R40..R91 (the
+; dense engine gives it 96 registers there)
+ROW OP_ROPE_KV, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_attn_pair, OP_ATTENTION, k_fused_qk_rope_gqa_f16, 96, 0x2800, 512, 1, a_attn_fused, 0, 0, 0
+%else
 ROW OP_ROPE_KV, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_attn_pair, OP_ATTENTION, k_fused_qk_rope_gqa_f16, 48, 0x2800, 512, 1, a_attn_fused, 0, 0, 0
+%endif
 ROW OP_SWIGLU, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_in_place, 0, k_swiglu_vec, 24, 0x400, 256, 1, a_swiglu, 0, 0, 0
 ROW OP_ARGMAX, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, 0, PC_ANY, 0, 0, k_argmax_p1, 32, 0x400, 256, 2, a_argmax, 0, 0, 0
 ; ---- dense: a prefill chunk, B > 1 ----
@@ -1085,8 +1091,27 @@ q_new:
     push rax
     lea rax,[rel pack_absent]           ; an SM86-only kernel: the call fails
     cmp rsi,rax
+    je .absent
+    ; the multi-arch engine's kernels (ma_*) are SM86 code in every build:
+    ; upstream has not ported it to SM120 (00-engine/PORTING_SM120.md)
+    lea rax,[rel ma_sass_kernels_start]
+    cmp rsi,rax
+    jb .ok120
+    lea rax,[rel ma_sass_kernels_end]
+    cmp rsi,rax
+    jb .absent
+    lea rax,[rel ma_k_gemv_f32_4w]
+    cmp rsi,rax
+    jb .ok120
+    lea rax,[rel ma_sass_moe_end]
+    cmp rsi,rax
+    jb .absent
+.ok120:
     pop rax
-    jne .have
+    jmp .have
+.absent:
+    pop rax
+    mov dword [rel ops_err],12          ; no SM120 kernel: the graph fails
     xor eax,eax
     ret
 .have:
@@ -1300,6 +1325,13 @@ pack_state:
     call pack_bpad
     pop rdi
     mov [rdi+24],eax
+%ifdef SASS_SM120
+    ; SM120's FP16-cache attention splits the past timesteps when state[+12]
+    ; (splits - 1) and state[+28] (timesteps per split) say so: one split,
+    ; that takes them all
+    mov dword [rdi+12],0
+    mov dword [rdi+28],0x7fff0000
+%endif
     ret
 
 ; pack_out_tok(edi = family) -> eax: where the argmax writes the token

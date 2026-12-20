@@ -324,6 +324,14 @@ def main():
             m = re.search(r"payload 3145851 bytes at ([0-9a-fA-F]{16})", text)
             check("payload above 4 GiB: 2 MiB aligned",
                   m is not None and int(m.group(1), 16) % (2 << 20) == 0, m.group(0) if m else text[-1500:])
+            # a payload too big for the range above 4 GiB to keep room for the
+            # engine beside it (under 2.5 times its size there) stays below 4 GiB:
+            # 1.25 GiB of 3 above 4 GiB (an 8 GiB n2-standard-2's 2.5 GB model)
+            q = os.path.join(d, "big.bin")
+            with open(q, "wb") as f:
+                f.truncate(1280 * 1048576 + 77)
+            boot_case(args, "payload kept below 4 GiB", prompt, smp=2, mem="5G", payload=q,
+                      has=["payload 1342177357 bytes at 00000000"], want=answer)
         finally:
             shutil.rmtree(d, ignore_errors=True)
     if want("highmem"):

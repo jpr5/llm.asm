@@ -652,7 +652,8 @@ efi_slurp:
     ret
 
 ; efi_alloc_high(rdi = pages) -> rax = that many pages of EfiLoaderData above
-; 4 GiB (2 MiB aligned, at the top of the highest free range they fit in), or
+; 4 GiB (2 MiB aligned, at the top of the highest free range of at least 2.5
+; times their size: the engine's own memory goes beside them), or
 ; 0: no such range, or the firmware said no. For the model: AllocateAnyPages
 ; fills memory below 4 GiB first, top down, and a model there leaves too
 ; little of it for what must sit below 4 GiB after ExitBootServices
@@ -687,6 +688,11 @@ efi_alloc_high:
     shl     r13, 12                     ; bytes
     xor     r14d, r14d                  ; the best address so far
     mov     r9, 0x100000000
+    lea     r10, [r13 + r13]            ; a range it may go in: at least 2.5
+    mov     r11, r13                    ; times its size, so the rest of it
+    shr     r11, 1                      ; still holds what the engine asks
+    add     r10, r11                    ; for (an 8 GiB n2-standard-2 keeps
+                                        ; the model below 4 GiB, as before)
 .d: lea     rax, [rsi + rcx]
     cmp     rax, r8
     ja      .pick
@@ -695,6 +701,8 @@ efi_alloc_high:
     mov     rdx, [rsi + 8]              ; PhysicalStart
     mov     rax, [rsi + 24]             ; NumberOfPages
     shl     rax, 12
+    cmp     rax, r10
+    jb      .n
     add     rax, rdx                    ; end
     sub     rax, r13
     jb      .n

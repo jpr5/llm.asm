@@ -191,8 +191,11 @@ firmware treats the image as relocatable.
   (2 MiB from 2 MiB up), address 0 never handed out; `plat_free` gives back
   only the latest block. `plat_alloc_low` takes from below 4 GiB.
 - The model file (whole, or the parts an engine's load step asks for) goes
-  above 4 GiB when the machine has a free range there that holds it
-  (`efi_alloc_high`: the top of the highest such range, 2 MiB aligned);
+  above 4 GiB when the machine has a free range there of at least 2.5 times
+  its size, so that the rest of the range still holds what the engine asks
+  for (`efi_alloc_high`: the top of the highest such range, 2 MiB aligned;
+  on an 8 GiB n2-standard-2 a 2.5 GB model above 4 GiB left the engine "not
+  enough memory for the model");
   otherwise wherever the firmware's AllocateAnyPages puts it. Firmware fills
   memory below 4 GiB first, top down, so a 2.74 GB model there left a
   g5.xlarge (3 GiB below 4 GiB) without the GPU engine's 123.5 MiB below

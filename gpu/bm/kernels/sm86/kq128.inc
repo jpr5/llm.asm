@@ -953,7 +953,11 @@
     S_MUFU              MUFU_RCP, R137, R136, CTRL_WR(2, 2)
     S_FMUL_I            R138, R136, 0x3c010204, CTRL_ALU(2) ; sx = amax / 127
     S_FSETP_R           CMP_GT, P6, R136, RZ, CTRL_YLD(13)
+%ifdef SASS_SM120
+    S_FSEL_R            R137, R137, RZ, P6, CTRL_WAIT(4, 5) ; SM120: an ALU result read by FMUL waits 5
+%else
     S_FSEL_R            R137, R137, RZ, P6, CTRL_WAIT(4, 4)
+%endif
     S_FMUL_I            R137, R137, 0x42fe0000, CTRL_ALU(6) ; 127 / amax
     %assign _i 0
     %rep 16

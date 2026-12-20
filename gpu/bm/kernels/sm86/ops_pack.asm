@@ -1339,5 +1339,8 @@ pack_derive:
 %include "exact_q35_args.inc"
 %include "dense_args.inc"
 %include "kq128_args.inc"
+%ifdef SASS_SM120
+%include "sm120_args.inc"
+%endif
 %include "exact_code.inc"
 %include "kq128_code.inc"

@@ -18,6 +18,13 @@
 ROW OP_QUANT, WT_Q8_0, LQ, ONE, F35, 0, 0, PC_ANY, 0, 0, q35_k_q8_planar, 32, 0x400, 256, 1, q_planar, 0, 9, 4096
 ; activation forms
 ROW OP_QUANT, WT_NONE, LA, ONE, F35, FMT_F32, FMT_Q8_1, PC_ANY, 0, 0, q35_k_quant_q8_1_vec, 32, 0x400, 256, 1, q_quant1, 0, 9, 4096
+%ifdef SASS_SM120
+; SM120 has no per-256 sums kernel (nor the K-quant IMMA GEMMs that read
+; them): the Q8_0 GEMMs read k_quant_q8_batch's rows and scales, as
+; upstream's Blackwell qwen35 does
+extern q35_k_quant_q8_batch
+ROW OP_QUANT, WT_NONE, LA, MANY, F35, FMT_F32, FMT_Q8XS, PC_ANY, 0, 0, q35_k_quant_q8_batch, 32, 0x400, 256, 1, q_quantxs, 0, 9, 4096
+%endif
 ROW OP_QUANT, WT_NONE, LA, MANY, F35, FMT_F32, FMT_Q8XS, PC_ANY, 0, 0, q35_k_quant_q8_xs_batch, 48, 0x400, 256, 1, q_quantxs, 0, 9, 4096
 ; embeddings (upstream's legacy launch: 32 threads, 64 registers)
 ROW OP_EMBED, WT_Q8_0, LG, ANYB, F35, 0, FMT_F32, PC_ANY, p_k256d, 0, q35_k_embed_q8_fast, 32, 0x400, 256, 1, q_embed8, 0, 9, 4096
@@ -47,6 +54,11 @@ ROW OP_MATMUL, WT_Q6_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kq, 0, q35_k
 ROW OP_MATMUL, WT_Q8_0, LQ, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_q8g, 0, q35_k_gemm_imma_64x128_q8_0, 128, 0x7800, 256, 1, q_q8g, 0, 17, 8192
 ; projections: other chunks (2 .. 15 rows, or a shape the GEMMs refuse)
 ROW OP_MATMUL, WT_Q8_0, LQ, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_k256_m, 0, q35_k_gemv_q8_planar, 64, 0x400, 128, 1, q_gemv_q8, 0, 9, 4096
+%ifdef SASS_SM120
+; SM120: a chunk's Q4_K GEMM on the GGUF blocks, as upstream's Blackwell
+; qwen35 does (sm120_args.inc), with the output's row stride (LDY)
+ROW OP_MATMUL, WT_Q4_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_hmma120, 0, q35_k_gemm_q4k_hmma_sm86, 122, 0x4000, 128, 1, q_hmma120, 0, 17, 4096
+%endif
 ROW OP_MATMUL, WT_Q4_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_ldy_m, 0, q35_k_gemv_q4k_1w, 48, 0x400, 128, 1, q_gemv_q4k, 0, 9, 4096
 ROW OP_MATMUL, WT_Q5_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_k256_m, 0, q35_k_gemv_q5k_1w, 64, 0x400, 128, 1, q_gemv_q5k, 0, 9, 4096
 ROW OP_MATMUL, WT_Q6_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_ldy_m, 0, q35_k_gemv_q6k_1w, 48, 0x400, 128, 1, q_gemv_q6k, 0, 9, 4096

@@ -21,3 +21,11 @@
 %define SM86ONLY_k_mv_q4k_c4
 %define SM86ONLY_k_gemm_kq6_imma_64x128
 %define SM86ONLY_k_gemm_kq4_imma_64x128
+; the pack's own 128 x 128 tiles (kq128_rows.inc): written to SM86's read
+; timing; upstream's audit_sass.py --sm120 finds source registers they
+; overwrite before a decoupled read of them is done. Left out on SM120
+; until they wait for those reads.
+%define SM86ONLY_k_kq4_glu_128
+%define SM86ONLY_k_kq6_glu_128
+%define SM86ONLY_k_kq4_imma_128
+%define SM86ONLY_k_kq6_imma_128

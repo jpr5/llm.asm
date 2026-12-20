@@ -58,7 +58,18 @@ default rel
 %define QMD_VERSION_BYTE                0x30
 %endif
 
-%define SLOT_BYTES      1024            ; 256 B QMD + 768 B constant bank 0
+%ifdef SASS_SM120
+; SM120 (Blackwell, class CEC0) takes only QMD v05_00 (384 B): the slots are
+; authored as v03 (QMD, constant bank 0 at +256) as on Ampere and Ada, and
+; enc_end writes each one's v05 shadow at +1024 (qmd_to_v5, upstream's
+; qmd_v5_table.inc); the chain links the shadows
+%include "qmd_v5_table.inc"
+%define SLOT_SHIFT      11
+%define QMD5_OFF        1024
+%else
+%define SLOT_SHIFT      10
+%endif
+%define SLOT_BYTES      (1 << SLOT_SHIFT) ; 256 B QMD + 768 B constant bank 0 (+ v05)
 %define MAX_SLOTS       6144
 %define DYN_SLOT0       3072            ; dynamic graphs start here
 %define PF_DECODE       8192            ; default program prefetch per launch
@@ -126,6 +137,9 @@ enc_init:
     je .noprof
 %ifdef QMD_V02
     jmp .noprof                         ; (no profiling on v02_02)
+%endif
+%ifdef SASS_SM120
+    jmp .noprof                         ; (not on v05 yet)
 %endif
     mov edi,MAX_SLOTS * 32              ; end stamps, then segment start stamps
     mov esi,ALLOC_SYS
@@ -380,7 +394,7 @@ ops_qmd_x:
     mov rcx,rbx
     lea rdx,[rel g_host]
     sub rcx,rdx
-    shr rcx,10                          ; slot
+    shr rcx,SLOT_SHIFT                  ; slot
     mov rdx,rcx
     shl rdx,4
     add rax,rdx
@@ -475,13 +489,24 @@ enc_end:
     mov qword [rdi+26*4],0
 %endif
     mov [rbx+GRA_TAIL],rdi
+%ifdef SASS_SM120
+    ; each slot's v05 shadow; DEP0 moves to the next slot's shadow
+    mov rdi,r12
+    mov r13d,[rbx+GRA_N]
+.v5:
+    call qmd_to_v5
+    add rdi,SLOT_BYTES
+    dec r13d
+    jnz .v5
+    add qword [rbx+GRA_ROOT],QMD5_OFF
+%endif
     ; to the device pool
     mov r10,r12
     call dev_of
     mov rdi,rax
     mov rsi,r12
     mov edx,[rbx+GRA_N]
-    shl rdx,10
+    shl rdx,SLOT_SHIFT
     call stream
     mov dword [rbx+GRA_INVALL],1
 .ok:
@@ -649,6 +674,8 @@ enc_submit:
     mov rcx,[rel g_seq]
 %ifdef QMD_V02
     mov [rax+QMD_REL0_PAYLOAD_OFF],ecx
+%elifdef SASS_SM120
+    mov [rax+QMD5_OFF+68],rcx           ; v05 RELEASE_SEMAPHORE0_PAYLOAD (bit 544)
 %else
     mov [rax+26*4],rcx
 %endif
@@ -724,6 +751,67 @@ enc_submit:
     pop r12
     pop rbx
     ret
+
+%ifdef SASS_SM120
+; qmd_to_v5(rdi = a host slot): its v03 QMD's fields to the v05 layout at
+; +QMD5_OFF (upstream's gpu_qmd_to_v5 on cached memory): MAJOR 5, GRID_CTA,
+; two more registers (SM120 keeps two per thread), and DEPENDENT_QMD0 to the
+; next slot's shadow. Keeps rdi
+qmd_to_v5:
+    lea r8,[rdi+QMD5_OFF]
+    push rdi
+    mov rdi,r8
+    xor eax,eax
+    mov ecx,QMD5_SIZE / 8
+    rep stosq
+    pop rdi
+    push rbx
+    lea r9,[rel qmd5_rows]
+    mov r10d,QMD5_ROWS
+.row:
+    movzx eax,word [r9]                 ; src bit
+    movzx edx,word [r9+2]               ; dst bit
+    mov ecx,eax
+    shr ecx,3
+    mov r11,[rdi+rcx]
+    mov ecx,eax
+    and ecx,7
+    shr r11,cl
+    movzx ecx,byte [r9+4]               ; width
+    mov eax,1
+    shl rax,cl
+    dec rax
+    and r11,rax
+    movzx ecx,byte [r9+5]               ; shift
+    shr r11,cl
+    mov ecx,edx
+    and ecx,7
+    shl r11,cl
+    shr edx,3
+    or [r8+rdx],r11
+    add r9,6
+    dec r10d
+    jnz .row
+    or qword [r8+(QMD5_MAJOR_BIT >> 3)],(5 << (QMD5_MAJOR_BIT & 7))
+    or qword [r8+(QMD5_TYPE_BIT >> 3)],(2 << (QMD5_TYPE_BIT & 7))
+    movzx eax,word [r8+(QMD5_REGS_BIT >> 3)]
+    mov ecx,eax
+    and eax,0x1ff
+    add eax,2
+    cmp eax,255
+    jbe .regs
+    mov eax,255
+.regs:
+    and ecx,~0x1ff
+    or ecx,eax
+    mov [r8+(QMD5_REGS_BIT >> 3)],cx
+    test byte [rdi+QMD_DEP0_CTRL_OFF],1
+    jz .done
+    add dword [r8+(QMD5_DEP0_PTR_BIT >> 3)],QMD5_OFF >> 8
+.done:
+    pop rbx
+    ret
+%endif
 
 ; enc_maybe_split(): when the dynamic graph being recorded holds
 ; enc_split_at launches and was not split yet, its launches so far go to the

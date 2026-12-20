@@ -23,7 +23,7 @@ LD=${LD:-ld}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 v02=; case $1 in ops70) v02=-DQMD_V02 ;; dense70) v02="-DQMD_V02 -DNO_SM_COUNT" ;; esac
-nasm -f elf64 ${TRACE_DATA:+-DTRACE_DATA} $v02 "$top/scripts/gpu/trace/trace_nvrm.asm" -o "$tmp/trace_nvrm.o"
+nasm -f elf64 -DSASS_SM120 ${TRACE_DATA:+-DTRACE_DATA} $v02 "$top/scripts/gpu/trace/trace_nvrm.asm" -o "$tmp/trace_nvrm.o"
 L="$LD -static -nostdlib -z noexecstack -z muldefs -o $2 $tmp/trace_nvrm.o"
 case $1 in
 ops)

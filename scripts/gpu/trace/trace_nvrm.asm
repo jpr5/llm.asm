@@ -287,6 +287,9 @@ walk:
     push rbx
     push r12
     mov rbx,rdi
+%ifdef SASS_SM120
+    sub rbx,1024                        ; SM120: the root is a v05 shadow at
+%endif                                  ; +1024 of its slot; the v03 is at +0
     xor r12d,r12d
 .l:
     mov byte [rel rec],'L'
@@ -327,7 +330,11 @@ walk:
     and eax,0xff
     shl rax,32
     or rax,rcx
+%ifdef SASS_SM120
+    mov rcx,[rbx+1024+68]               ; the payload enc_submit wrote (v05)
+%else
     mov rcx,[rbx+26*4]
+%endif
     mov [rax],rcx
 %endif
 .norel:

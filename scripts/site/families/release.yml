@@ -1,7 +1,7 @@
 # Settings the model pages share. Nothing here changes with a release: the
 # pages point at the latest release and look the newest AMI up by name.
 registry: ghcr.io/jpr5/tie
-mirror: public.ecr.aws/l8v8o8l0/tie
+mirror: public.ecr.aws/jpr5/tie
 release_url: https://github.com/jpr5/llm.asm/releases
 ami_owner: "035136508051"
 # limited: an account held to AWS's default of 5 public AMIs per region, so

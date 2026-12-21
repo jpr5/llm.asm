@@ -7,7 +7,7 @@ The blocks that go between a release's headline and its "Since X:" list
 (`python3 scripts/site/public-amis.py`, [DISTRIBUTION.md](DISTRIBUTION.md#public-amis-the-limit-and-the-switch)).
 
 ```markdown
-**Containers** (linux/amd64 + linux/arm64, cosign-signed, provenance + SBOM). Mirrored at `public.ecr.aws/l8v8o8l0/tie`.
+**Containers** (linux/amd64 + linux/arm64, cosign-signed, provenance + SBOM). Mirrored at `public.ecr.aws/jpr5/tie`.
 
 - `ghcr.io/jpr5/tie:server-qwen3-0.6b-q8_0`
 - `ghcr.io/jpr5/tie:server-qwen3-1.7b-q8_0`

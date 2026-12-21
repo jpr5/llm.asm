@@ -464,7 +464,7 @@ hand with `promote.sh` (which verifies first), from a checkout with logins
 on both registries:
 
     PROJECT=tie OWNER=jpr5 SOURCE_URL=https://github.com/jpr5/llm.asm VERSION=0.5.0 \
-    MIRRORS=public.ecr.aws/l8v8o8l0/tie DIGEST=sha256:<the digest of the job> \
+    MIRRORS=public.ecr.aws/jpr5/tie DIGEST=sha256:<the digest of the job> \
     CERT_IDENTITY_REGEXP='^https://github\.com/jpr5/llm\.asm/\.github/workflows/release\.yml@refs/tags/v0\.5\.0$' \
     VERIFY_WAIT=300 sh scripts/dist/promote.sh qwen3-1.7b-q8_0 eval
 
@@ -1468,9 +1468,9 @@ Settled:
    so signatures name that repository's release workflow (`verify.sh` with
    `SOURCE_URL=https://github.com/jpr5/llm.asm`).
 2. **Registries**: `ghcr.io/jpr5/tie` canonical, one repository with a tag
-   per model and kind; ECR Public mirror `public.ecr.aws/l8v8o8l0/tie`
-   (the default alias; the alias `jpr5` is requested and waits for AWS's
-   approval). No Docker Hub for now.
+   per model and kind; ECR Public mirror `public.ecr.aws/jpr5/tie`
+   (the registry's default alias, `public.ecr.aws/l8v8o8l0/tie`, serves the
+   same images). No Docker Hub for now.
 3. **Signing identity**: keyless, through the release workflow.
 4. **Licences**: see questions 1 to 4 and 7 above.
 5. **Cloud images**: AWS us-west-2 (until 0.6.0 also us-east-1 and eu-west-1), from the

@@ -4,13 +4,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TIE for developers, the Trusted Inference Engine</title>
-<meta name="description" content="An open-source, OpenAI-compatible LLM server written in assembly. Runs as a container or as a bootable image with no operating system on AWS, Azure and Google Cloud. CPU only, inside your own network.">
+<title>TIE for developers: LLM inference in pure assembly, faster than llama.cpp</title>
+<meta name="description" content="An OpenAI-compatible LLM server written in assembly: faster than llama.cpp on the same CPUs, one self-contained binary, and a bootable image with no operating system. Run it locally or on AWS, Azure and Google Cloud.">
 <meta name="theme-color" content="#f9fafd" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#13131c" media="(prefers-color-scheme: dark)">
 <meta name="color-scheme" content="light dark">
 <meta property="og:title" content="TIE for developers, the Trusted Inference Engine">
-<meta property="og:description" content="Run AI on your own CPUs, with a stack small enough to audit. OpenAI-compatible, pure assembly, CPU only, no OS required.">
+<meta property="og:description" content="Faster than llama.cpp, completely self-contained, no OS underneath. Run it locally or in the cloud.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="TIE">
 <meta property="og:url" content="https://trustedinference.ai/developers/">
@@ -20,7 +20,7 @@
 <meta property="og:image:alt" content="TIE, Trusted Inference Engine: run AI on your own CPUs, with a stack small enough to audit.">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="TIE for developers, the Trusted Inference Engine">
-<meta name="twitter:description" content="Run AI on your own CPUs, with a stack small enough to audit. OpenAI-compatible, pure assembly, CPU only, no OS required.">
+<meta name="twitter:description" content="Faster than llama.cpp, completely self-contained, no OS underneath. Run it locally or in the cloud.">
 <meta name="twitter:image" content="https://trustedinference.ai/brand/og-image.png?v=3">
 <link rel="canonical" href="https://trustedinference.ai/developers/">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -33,7 +33,7 @@
 <link rel="stylesheet" href="/assets/site.css?v=4">
 <link rel="stylesheet" href="/assets/theme.css?v=2">
 <link rel="stylesheet" href="/assets/field.css?v=2">
-<link rel="stylesheet" href="/developers/dev.css?v=3">
+<link rel="stylesheet" href="/developers/dev.css?v=4">
 <script src="/assets/site.js?v=2" defer></script>
 <script src="/assets/field.js?v=3" defer></script>
 </head>
@@ -53,12 +53,11 @@
       <details class="nav-menu">
         <summary>Menu</summary>
         <ul>
-          <li><a href="#uses">Uses</a></li>
-          <li><a href="#cost">Cost</a></li>
-          <li><a href="#start">Start</a></li>
-          <li><a href="#numbers">Benchmarks</a></li>
-          <li><a href="#decide">Decisions</a></li>
-          <li><a href="#trust">Trust</a></li>
+          <li><a href="#fast">Speed</a></li>
+          <li><a href="#self">Self-contained</a></li>
+          <li><a href="#secure">Security</a></li>
+          <li><a href="#start">Run it</a></li>
+          <li><a href="#decide">APIs</a></li>
           <li><a href="#roadmap">Roadmap</a></li>
           <li class="nav-out nav-split"><a href="/">For Business</a></li>
           <li class="nav-out"><a href="/models/">Models</a></li>
@@ -76,11 +75,11 @@
 <section class="hero hero-floor" aria-labelledby="h-hero">
   <div class="wrap hero-grid">
     <div class="hero-copy">
-      <h1 id="h-hero">AI on the servers you already pay&nbsp;for</h1>
-      <p class="lede">Classify, route, extract and search with open models on the CPUs in your own cloud or data center. No GPU to buy, no per&#8209;token bill, and your data never leaves your network. It speaks the OpenAI API, so your code barely changes.</p>
+      <h1 id="h-hero">LLM inference in pure assembly</h1>
+      <p class="lede">Faster than llama.cpp on the same CPUs or GPUs. One self-contained binary, with no Python, no CUDA and no libraries to install. Boot it with no operating system underneath, or run the container on your laptop. It speaks the OpenAI API.</p>
       <p class="actions">
         <a class="btn btn-primary" href="https://github.com/jpr5/llm.asm">Get it on GitHub</a>
-        <a class="btn btn-quiet" href="#start">Get started</a>
+        <a class="btn btn-quiet" href="#start">Run it now</a>
       </p>
     </div>
 
@@ -88,9 +87,10 @@
 
     <figure class="hero-term" aria-labelledby="term-cap">
       <div class="term">
-        <p class="term-bar">ops@app-01: ~</p>
-<pre tabindex="0"><code><span class="t-p">$</span> curl -s http://10.0.4.17:8080/v1/decide \
-  -H "Authorization: Bearer $TOKEN" \
+        <p class="term-bar">you@laptop: ~</p>
+<pre tabindex="0"><code><span class="t-p">$</span> docker run --rm -p 8080:8080 \
+    ghcr.io/jpr5/tie:server-qwen3-0.6b
+<span class="t-p">$</span> curl -s localhost:8080/v1/decide \
   -d '{"input": "My card was charged twice
        for the same order and nobody answers
        my emails. I want my money back.",
@@ -101,176 +101,154 @@
  "decisions": [{"id": "refund", "choice": <b>"yes"</b>,
    "probabilities": {"no": 0.0317,
                      "yes": <b>0.9683</b>}}],
- ...}</span>
-<span class="t-c"># no request left the subnet</span></code></pre>
+ ...}</span></code></pre>
       </div>
-      <figcaption id="term-cap">TIE scores every allowed answer in one pass and returns a probability for each. <a href="#decide">Decisions, not just chat</a></figcaption>
+      <figcaption id="term-cap">Chat, decisions, embeddings and reranking, from one OpenAI-compatible server. <a href="#decide">The APIs</a></figcaption>
     </figure>
   </div>
 </section>
 
-<section id="uses" class="band" aria-labelledby="h-uses">
+<section id="why" class="band" aria-labelledby="h-why">
   <div class="wrap">
-    <h2 id="h-uses">Where it fits</h2>
-    <p class="intro">The work most companies would hand to AI if it didn't mean shipping their data out or paying by the word. New to this? <a href="/how-llms-work/">Start with how LLMs work</a>.</p>
-    <ul class="cases">
-      <li class="case">
-        <div class="case-head">
-          <h3>Approve an AI decision once, and replay it forever</h3>
-          <p>For teams that must test what the model says before it goes live, and explain it later.</p>
-        </div>
-        <dl class="case-ba">
-          <div><dt>Today</dt><dd>Moving to cheaper servers shifts the answers slightly, so weeks of testing start over. A decision disputed six months later can't be reproduced.</dd></div>
-          <div class="case-tie"><dt>With TIE</dt><dd>Exact mode gives identical answers on Intel, AMD and ARM, so approval carries over. Keep the model file and the input, and any past answer replays for an auditor.</dd></div>
-        </dl>
-        <p class="case-proof">Identical bytes across chips and thread counts, checked in every release. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/USAGE.md#exact-and-fast-mode">Exact mode</a></p>
-      </li>
-      <li class="case">
-        <div class="case-head">
-          <h3>Pull the fields out of documents that can't leave the building</h3>
-          <p>For back offices that key in forms by hand because no outside service passes the privacy review.</p>
-        </div>
-        <dl class="case-ba">
-          <div><dt>Today</dt><dd>People retype invoices and claims, or the documents go to an outside API with everything in them: names, account details, medical history.</dd></div>
-          <div class="case-tie"><dt>With TIE</dt><dd>The model reads each document on your own servers and returns the fields you asked for. Nothing crosses the network edge, and it works with no internet at all.</dd></div>
-        </dl>
-        <p class="case-proof">Runs air-gapped; the whole stack is small enough to put through a security review.</p>
-      </li>
-      <li class="case">
-        <div class="case-head">
-          <h3>Search your own documents by meaning, in place</h3>
-          <p>For teams whose answers are buried in thousands of internal pages: policies, contracts, docs.</p>
-        </div>
-        <dl class="case-ba">
-          <div><dt>Today</dt><dd>Keyword search misses anything worded differently. "AI search" usually means shipping every document to an outside service.</dd></div>
-          <div class="case-tie"><dt>With TIE</dt><dd>Embeddings and reranking run on your own servers, so nothing leaves the network. In exact mode the vectors are identical on any chip: new servers never mean rebuilding the index.</dd></div>
-        </dl>
-        <p class="case-proof">Vectors match Hugging Face's to a cosine of 0.9985 or better; 2.3 to 2.7 times as fast as llama.cpp on Graviton.</p>
-      </li>
-      <li class="case">
-        <div class="case-head">
-          <h3>Route every ticket without a per-token bill</h3>
-          <p>For help desks where someone reads each request just to decide which queue it belongs in.</p>
-        </div>
-        <dl class="case-ba">
-          <div><dt>Today</dt><dd>People triage by hand, or every ticket becomes a paid API call, a line item that grows with volume and that finance notices.</dd></div>
-          <div class="case-tie"><dt>With TIE</dt><dd>Send the ticket and the queues. TIE scores every allowed answer in one pass and returns a probability for each, on CPU you already pay for. No answer outside the list.</dd></div>
-        </dl>
-        <p class="case-proof">Qwen3-4B on a c8g.2xlarge routed 98.8% of 500 synthetic tickets right, at about $0.30 per 1,000. <a href="#decide">How it works</a></p>
-      </li>
-      <li class="case">
-        <div class="case-head">
-          <h3>Sort alerts and phishing without sending your logs anywhere</h3>
-          <p>For security analysts buried in alerts, where the evidence is full of passwords, hostnames and customer data.</p>
-        </div>
-        <dl class="case-ba">
-          <div><dt>Today</dt><dd>Analysts read thousands of alerts and reported emails a day. Outside AI services would help, but the logs can't legally or safely leave.</dd></div>
-          <div class="case-tie"><dt>With TIE</dt><dd>Every alert and message is scored inside your network, urgent first, with an appliance that has no shell, no login and nothing to patch but the image.</dd></div>
-        </dl>
-        <p class="case-proof">Bare-metal image: no operating system, under 50,000 lines of assembly from firmware to model.</p>
-      </li>
+    <h2 id="h-why" class="sr">Why TIE</h2>
+    <ul class="pillars">
+      <li><a href="#fast"><strong>Faster than llama.cpp</strong> <span>On the same machines and model files, CPU or GPU: up to 3.4&times; reading the prompt on Graviton, and faster on an NVIDIA A10G for every file we measured.</span></a></li>
+      <li><a href="#self"><strong>Completely self-contained</strong> <span>One static binary that talks to the kernel directly, and standard GGUF model files that load as they are. Nothing else to install.</span></a></li>
+      <li><a href="#secure"><strong>No OS, so far less to secure</strong> <span>The bare-metal image is under 50,000 lines of assembly from firmware to model. No shell, no SSH, nothing to log into.</span></a></li>
+      <li><a href="#start"><strong>Local or in the cloud</strong> <span>The container on your laptop, a Linux host or Kubernetes, or a public image on AWS, Azure and Google Cloud.</span></a></li>
     </ul>
   </div>
 </section>
 
-<section id="cost" aria-labelledby="h-cost">
+<section id="fast" aria-labelledby="h-fast">
   <div class="wrap">
-    <h2 id="h-cost">What it costs to run a model today</h2>
-    <div class="prose cost-prose">
-      <p>Say you have a steady, well-defined job for a language model: classifying tickets, routing requests, pulling fields out of documents. The data is yours to protect, and whatever runs it has to get past a security review. There are two usual ways to run it, and both come with costs that have nothing to do with the model.</p>
-      <p>Broadcom's EMEA CTO makes the same point: once AI is in production, where the data goes and what the bill does become infrastructure problems. <cite><a href="https://www.techradar.com/pro/production-ai-changes-the-infrastructure-equation">TechRadar, Dec 2026</a></cite></p>
-    </div>
-    <table class="matrix">
-      <thead>
-        <tr><td></td><th scope="col">Call someone's API</th><th scope="col">Host it yourself</th><th scope="col" class="tie">Run TIE</th></tr>
-      </thead>
-      <tbody>
-        <tr>
-          <th scope="row">Your prompts</th>
-          <td data-label="Call someone's API">Leave your network, every one of them, along with every output.</td>
-          <td class="ok" data-label="Host it yourself">Stay inside your network.</td>
-          <td class="ok tie" data-label="Run TIE">Stay inside your network. It works air-gapped.</td>
-        </tr>
-        <tr>
-          <th scope="row">The bill</th>
-          <td data-label="Call someone's API">A new per-token line item that grows with each call, and everyone sees it.</td>
-          <td data-label="Host it yourself">New servers sized for the model, while the CPUs you already pay for average 8% utilization.</td>
-          <td class="ok tie" data-label="Run TIE">A share of the CPU you already pay for. No GPU, no per-token bill.</td>
-        </tr>
-        <tr>
-          <th scope="row">What you take on</th>
-          <td data-label="Call someone's API">Their outages, rate limits, price changes, deprecations and retention terms.</td>
-          <td data-label="Host it yourself">A kernel, a C library, a Python runtime, a tensor framework, GPU drivers and packages. Over 40 million lines to accept, patch and track.</td>
-          <td class="ok tie" data-label="Run TIE">Under 50,000 lines of assembly code, small enough for one person to audit.</td>
-        </tr>
-      </tbody>
-    </table>
-    <p class="turn">TIE is built for that job: small enough to secure, and cheap to run.</p>
-  </div>
-</section>
-
-<section id="cpu" class="band" aria-labelledby="h-cpu">
-  <div class="wrap split split-cpu">
-    <div class="prose">
-      <h2 id="h-cpu">It runs on CPU you already pay for</h2>
-      <p>Cast AI looked at Kubernetes clusters on AWS, GCP and Azure in 2025 and found average CPU utilization of 8%. CPU overprovisioning was 69%, up from 40% a year earlier. At a time when exploding token budgets are getting tons of scrutiny, use models on the CPU that's already been budgeted and paid for.</p>
-      <p>Other measurements agree. Datadog found that most workloads use less than a quarter of the CPU they request, across Kubernetes and the serverless platforms on AWS, Azure and Google Cloud. <cite><a href="https://www.datadoghq.com/state-of-containers-and-serverless/">Datadog, 2025</a></cite> In Flexera's 2026 survey, companies estimated that 29% of their cloud spend is wasted, the first rise in five years. <cite><a href="https://www.flexera.com/about-us/press-center/flexera-finds-cloud-value-is-rising-while-ai-waste-grows">Flexera, 2026</a></cite></p>
-      <p>TIE doesn't need a GPU. Run the container on nodes you've already provisioned, or boot the image on an ordinary instance. Inference becomes a share of a compute bill you already paid for.</p>
-    </div>
-    <figure class="util" aria-labelledby="util-cap">
-      <div class="util-grid" role="img" aria-label="A hundred CPU cells, eight of them in use">
-        <i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i>
-        <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
-        <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
-        <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
-        <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
-        <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
-        <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
-        <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
-        <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
-        <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+    <h2 id="h-fast">Faster than llama.cpp, on CPUs or GPUs</h2>
+    <p class="intro">We measure against llama.cpp on the same machines and the same model files. On AWS Graviton2 to Graviton4, TIE writes text level with llama.cpp or faster for every model we measured, and on Graviton3 and later it reads prompts much faster. On NVIDIA GPUs it reads prompts and writes text faster than llama.cpp with CUDA on every file we measured on an A10G.</p>
+    <figure class="ranges dev-ranges" aria-labelledby="ranges-cap">
+      <div class="ranges-axis" aria-hidden="true">
+        <span style="--x:1">1×</span><span style="--x:2">2×</span><span style="--x:3">3×</span>
       </div>
-      <ul class="util-nums">
-        <li><strong>8%</strong> <span>average CPU utilization. The rest is already paid for.</span></li>
-        <li><strong>69%</strong> <span>CPU overprovisioning, up from 40% a year earlier.</span></li>
+      <ul class="ranges-rows">
+        <li style="--lo:1.0;--hi:1.6"><p class="r-label">Generating text <span>Graviton2 to Graviton4 (16 vCPU), nine model files from 0.6B to 7B, 8-bit and 4-bit, 8 and 16 threads; release 0.5.6 against llama.cpp b12855</span></p><div class="r-track" role="img" aria-label="1.0 to 1.6 times llama.cpp"><i></i></div><p class="r-val">1.0–1.6×</p></li>
+        <li style="--lo:1.02;--hi:1.82"><p class="r-label">Generating with a long context <span>2,048 tokens already in context, the same machines and files</span></p><div class="r-track" role="img" aria-label="2 to 82 percent faster"><i></i></div><p class="r-val">2–82% faster</p></li>
+        <li style="--lo:1.22;--hi:1.31"><p class="r-label">Sixteen requests at once <span>Answered together in one batch, Graviton3 and Graviton4, Qwen3-0.6B</span></p><div class="r-track" role="img" aria-label="22 to 31 percent faster"><i></i></div><p class="r-val">22–31% faster</p></li>
+        <li style="--lo:1.2;--hi:3.4"><p class="r-label">Reading the prompt <span>512 and 2,048 tokens, Graviton3 and Graviton4, the same files</span></p><div class="r-track" role="img" aria-label="1.2 to 3.4 times llama.cpp"><i></i></div><p class="r-val">1.2–3.4×</p></li>
+        <li style="--lo:1.04;--hi:1.55"><p class="r-label">Reading the prompt on an NVIDIA GPU <span>A10G (g5.xlarge), nine files from 0.6B to 8B: Llama 3.x, Qwen2.5, Mistral, Granite, Phi-4-mini and Qwen3's embedding and reranker; llama.cpp v1.2.0 with CUDA 12.8, the better of flash attention on and off</span></p><div class="r-track" role="img" aria-label="1.04 to 1.55 times llama.cpp"><i></i></div><p class="r-val">1.04–1.55×</p></li>
+        <li style="--lo:1.03;--hi:1.21"><p class="r-label">Generating text on an NVIDIA GPU <span>The same A10G and files</span></p><div class="r-track" role="img" aria-label="3 to 21 percent faster"><i></i></div><p class="r-val">3–21% faster</p></li>
+        <li style="--lo:1.2;--hi:1.9"><p class="r-label">Reading the prompt on AMD <span>c7a.4xlarge (AMD EPYC Genoa, 16 vCPU), eight of the nine files</span></p><div class="r-track" role="img" aria-label="1.2 to 1.9 times llama.cpp"><i></i></div><p class="r-val">1.2–1.9×</p></li>
       </ul>
-      <figcaption id="util-cap">Kubernetes clusters on AWS, GCP and Azure, 2025. <cite><a href="https://cast.ai/blog/2026-state-of-kubernetes-resource-optimization-cpu-at-8-memory-at-20-and-getting-worse/">Cast AI, 2026 State of Kubernetes Optimization Report</a></cite></figcaption>
+      <figcaption id="ranges-cap">TIE's speed as a multiple of llama.cpp's on the same machine. Each bar spans the range across what we measured; the line at 1× is llama.cpp. On Graviton2, TIE reads prompts level with llama.cpp on 8-bit files and 1.2 to 1.4 times as fast on the 4-bit Qwen3, Qwen3.5 and Mistral files. On an NVIDIA L4, TIE is faster on the 3B files, and reads 7B and 8B prompts at 0.92 to 0.96 of llama.cpp's speed with flash attention, which we're closing now.</figcaption>
     </figure>
-  </div>
-  <div class="wrap">
-    <p class="figure-line"><span class="figure-num">98.8%</span> <span class="figure-text">of 500 synthetic support tickets routed correctly, at about $0.30 per 1,000.</span></p>
-    <p class="figure-note">In our own test, out of the box with no fine-tuning: Qwen3-4B on one c8g.2xlarge.</p>
+    <ul class="ruled side-facts dev-facts">
+      <li><strong>15.5–22.5 s</strong> <span>from a fresh instance to the first answer on the bare-metal image, against 50 s for the same engine on Linux. c7g.xlarge (AWS Graviton3, 4 vCPU).</span></li>
+      <li><strong>398 tok/s</strong> <span>top speed, against 338 for llama.cpp: Qwen3-0.6B with 4-bit weights on Graviton5 (c9g.16xlarge, 64 vCPU, 16 threads).</span></li>
+      <li><strong>±0.5%</strong> <span>Same answers: how well each model predicts text (perplexity), against llama.cpp on the same file, nine Qwen3 and Qwen3.5 files.</span></li>
+    </ul>
+    <p class="more"><a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md">Every benchmark, with machines and commands</a></p>
   </div>
 </section>
 
-<section id="now" class="why" aria-labelledby="h-now">
+<section id="llamacpp" class="band" aria-labelledby="h-llamacpp">
   <div class="wrap">
-    <h2 id="h-now">Why now</h2>
-    <div class="why-grid now-grid">
-      <div class="why-item">
-        <h3>Most AI agent calls don't need a big model.</h3>
-        <p>Small models are capable enough and far cheaper for the narrow, repetitive work agents do. <cite><a href="https://arxiv.org/abs/2506.02153">NVIDIA Research, 2025</a></cite></p>
+    <h2 id="h-llamacpp">TIE vs. llama.cpp</h2>
+    <p class="intro">llama.cpp runs almost every open model on almost any hardware, and for most people running models themselves it's the right answer. TIE does a narrower job.</p>
+    <div class="choose">
+      <div class="choose-tie">
+        <h3>Pick TIE if</h3>
+        <ul class="marks">
+          <li>The work is fixed and high-volume, like classifying, routing, extracting and triage.</li>
+          <li>You want it on CPUs you already pay for, or on NVIDIA GPUs.</li>
+          <li>The whole stack has to pass a security review.</li>
+          <li>You want an appliance with nothing to log into and nothing to patch but the image.</li>
+        </ul>
       </div>
-      <div class="why-item">
-        <h3>Open models: about 90% as good, at 10&ndash;25% of the token cost.</h3>
-        <p>Most business tasks don't need the most expensive model. <cite><a href="https://www.theregister.com/a/5304640">IBM CEO Arvind Krishna, Oct 2026</a></cite></p>
+      <div>
+        <h3>Pick llama.cpp if</h3>
+        <ul class="marks">
+          <li>Your GPUs are AMD or Apple. TIE runs on NVIDIA today.</li>
+          <li>You need a big model, or a model family we don't run yet.</li>
+          <li>You want the largest community and tooling.</li>
+        </ul>
       </div>
-      <div class="why-item">
-        <h3>Small task models used 3&times; as often as general LLMs by 2027.</h3>
-        <p>A forecast, driven by accuracy and cost. <cite><a href="https://www.gartner.com/en/newsroom/press-releases/2025-04-09-gartner-predicts-by-2027-organizations-will-use-small-task-specific-ai-models-three-times-more-than-general-purpose-large-language-models">Gartner, 2025</a></cite></p>
+    </div>
+    <p class="choose-after">On CPUs or NVIDIA GPUs, TIE is the faster of the two for nearly everything we measured, including every file on an A10G, and on AMD it reads prompts faster. On Intel it writes at about llama.cpp's speed or faster, and reads prompts at 1.0 to 1.6 times its speed.</p>
+  </div>
+</section>
+
+<section id="self" aria-labelledby="h-self">
+  <div class="wrap split split-self">
+    <div class="prose">
+      <h2 id="h-self">Completely self-contained</h2>
+      <p>The engine is hand-written assembly for ARM64 and x86-64, linked into one static binary. It doesn't load a C library, a Python runtime, a tensor framework or a GPU toolkit: it makes its own system calls and does its own math. There is no dependency tree to resolve, pin or patch.</p>
+      <p>Models are the standard GGUF files from Hugging Face, loaded as they are. Pick a file, checksum it and keep it: in exact mode the same file and the same input give the same bytes on Intel, AMD and ARM, at any thread count, every time.</p>
+    </div>
+    <dl class="ways ways-self">
+      <div>
+        <dt>The engine</dt>
+        <dd>One static binary, x86-64 or ARM64. No dynamic libraries, no interpreter, no runtime to install.</dd>
       </div>
-      <div class="why-item">
-        <h3>Uber spent its whole 2026 AI coding budget in four months.</h3>
-        <p>Per-token bills grow faster than anyone budgets for. <cite><a href="https://fortune.com/2026/05/26/uber-coo-ai-spending-tokens-claude-code/">Fortune, May 2026</a></cite></p>
+      <div>
+        <dt>The container</dt>
+        <dd>The engine behind a small Go server for the OpenAI API, TLS and bearer tokens. Runs anywhere Docker or Kubernetes does.</dd>
       </div>
+      <div>
+        <dt>The bare-metal image</dt>
+        <dd>The engine with its own boot code, network drivers, TCP/IP and HTTP, started straight from the VM's firmware. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BAREMETAL.md">How it works</a></dd>
+      </div>
+      <div>
+        <dt>Exact mode</dt>
+        <dd>Byte-identical output across chips and thread counts, checked in every release. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/USAGE.md#exact-and-fast-mode">Exact and fast mode</a></dd>
+      </div>
+    </dl>
+  </div>
+</section>
+
+<section id="secure" class="band" aria-labelledby="h-secure">
+  <div class="wrap split split-trust">
+    <div>
+      <h2 id="h-secure">No operating system, far less to secure</h2>
+      <figure class="stacks" aria-label="What runs on the box: a typical self-hosted server's six layers above the firmware, against TIE's two">
+        <div class="stack">
+          <p class="stack-title">Typical self-hosted server</p>
+          <div class="layers">
+            <span>Python packages</span>
+            <span>Tensor framework</span>
+            <span>Python runtime</span>
+            <span>GPU drivers</span>
+            <span>C library, userland</span>
+            <span class="tall">Linux kernel <em>40M+ lines</em></span>
+          </div>
+          <p class="stack-foot">Firmware</p>
+        </div>
+        <div class="stack stack-tie">
+          <p class="stack-title">TIE bare-metal images</p>
+          <div class="layers">
+            <span>Inference engine <em>~31–33k lines</em></span>
+            <span>Boot, NIC drivers, TCP/IP, HTTP <em>~12–14k</em></span>
+          </div>
+          <p class="stack-foot">Firmware</p>
+        </div>
+      </figure>
+      <p class="trust-note">Bruce Schneier argues that integrity, knowing a system does what it claims, will be the main security problem for AI. <cite><a href="https://www.schneier.com/blog/archives/2025/06/the-age-of-integrity.html">The Age of Integrity, 2025</a></cite></p>
+    </div>
+    <div>
+      <p class="claims-lead">What that buys you:</p>
+      <dl class="claims">
+        <dt>A tiny surface to secure</dt>
+        <dd>Under 50,000 lines of assembly code, where a typical self-hosted stack runs to tens of millions: the inference engine (31,000 to 33,000) and the boot code, network drivers, TCP/IP and HTTP (12,000 to 14,000), not counting comments or blank lines. The ARM image is the larger of the two. That is everything between the cloud's firmware and the model. No shell, no SSH, no package manager, no second process: nobody can log in, and you patch it by replacing the image. Apple took the same line for its own cloud AI, publishing the software it runs so outsiders can check it. <cite><a href="https://security.apple.com/blog/private-cloud-compute/">Apple Private Cloud Compute</a></cite></dd>
+        <dt>Same input, same answer</dt>
+        <dd>The model is a file you pick, checksum and keep. Exact mode gives byte-identical output on ARM64 and x86-64, so answers change only when you change the file. Our images use the faster mode on ARM64, on Intel with AMX and on AMD from Zen 4: answers still repeat run to run and match across chips, but can differ from exact mode in the last digits. Set <code>TIE_EXACT=1</code> for exact mode on any image. Most servers can't promise this: even at temperature 0, their answers shift with how requests are batched together. <cite><a href="https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/">Thinking Machines, 2025</a></cite></dd>
+        <dt>Data never leaves your network</dt>
+        <dd>No outside API is involved. Prompts and outputs stay on your own machines, and the server works air-gapped. Gartner expects a fifth of current cloud workloads to move to local providers in 2026, driven by sovereignty concerns. <cite><a href="https://www.gartner.com/en/newsroom/press-releases/2026-02-09-gartner-says-worldwide-sovereign-cloud-iaas-spending-will-total-us-dollars-80-billion-in-2026">Gartner, Feb 2026</a></cite></dd>
+      </dl>
     </div>
   </div>
 </section>
 
 <section id="start" aria-labelledby="h-start">
   <div class="wrap">
-    <h2 id="h-start">Live in minutes</h2>
-    <p class="intro">TIE speaks the OpenAI API, so code and SDKs you already have only need a new base URL. Run the container on servers you already have, install the Helm chart on Kubernetes, or launch a ready-made image on AWS, Azure or Google Cloud. Pick a model and paste the line: a server answers on port 8080.</p>
+    <h2 id="h-start">Run it locally or in the cloud</h2>
+    <p class="intro">On your own machine, run the container: Docker on Linux, a Mac or a Windows PC. On a cluster, install the Helm chart. In the cloud, boot a public image with no operating system on AWS, Azure or Google Cloud. Code and SDKs you already have only need a new base URL. Pick a model and paste the line: a server answers on port 8080.</p>
     <div class="console">
       <div class="console-controls">
         <label for="model">Model</label>
@@ -309,17 +287,6 @@
       <p class="console-note">Then point any OpenAI client at <code>http://localhost:8080/v1</code>. MIT licensed.</p>
     </div>
 
-    <dl class="ways ways-two">
-      <div>
-        <dt>Container</dt>
-        <dd>A small Go server in front of the assembly engine. x86-64 or ARM64, anywhere Docker or Kubernetes runs. TLS and bearer tokens are built in.</dd>
-      </div>
-      <div>
-        <dt>Bare-metal image</dt>
-        <dd>Boots straight from the VM's firmware, all assembly with nothing else on the machine. ARM64 and x86-64, on AWS, Azure and Google Cloud, with public AMIs in every release. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/BAREMETAL.md">How it works</a></dd>
-      </div>
-    </dl>
-
     <div class="cloud" id="cloud">
       <h3>Boot the image on a cloud, with no operating system</h3>
       <p class="cloud-intro">Public images for ARM64 and x86-64 on AWS, Azure and Google Cloud, kept for the ten newest releases. The commands find the newest release by name, so they keep working as releases ship. The image reads its token from <code>TIE_TOKEN</code> in the user data and refuses every <code>/v1/</code> request without one.</p>
@@ -349,9 +316,9 @@ az group create -n tie -l westus2
 az network nsg create -g tie -n tie-nsg
 az network nsg rule create -g tie --nsg-name tie-nsg -n http --priority 1000 --protocol Tcp \
   --destination-port-ranges 8080 --source-address-prefixes "$(curl -fsS https://checkip.amazonaws.com)/32"
-az vm create -g tie -n tie --size Standard_D2ps_v5 \
+az vm create -g tie -n tie --size Standard_D2ps_v7 \
   --image /CommunityGalleries/trustedinference-da42815b-8a2e-4113-818c-c1afab43d4bd/Images/tie-qwen3-4b-q4_k_m-arm64/Versions/latest \
-  --specialized --security-type Standard --accelerated-networking false \
+  --specialized --security-type Standard --accelerated-networking false --disk-controller-type NVMe \
   --nsg tie-nsg --public-ip-sku Standard --generate-ssh-keys --user-data ud.txt --accept-term</code></pre>
           <button class="copy" type="button" data-copy="azure-cmd">Copy</button>
         </div>
@@ -405,63 +372,10 @@ gcloud compute instances create tie --zone us-central1-a --machine-type c4a-stan
   </div>
 </section>
 
-<section id="numbers" class="band" aria-labelledby="h-numbers">
-  <div class="wrap">
-    <h2 id="h-numbers">Faster than llama.cpp on the same hardware</h2>
-    <p class="intro">We measure against llama.cpp on the same machines and the same model files. On AWS Graviton2 to Graviton4, TIE writes text level with llama.cpp or faster for every model we measured, and on Graviton3 and later it reads prompts much faster.</p>
-    <figure class="ranges dev-ranges" aria-labelledby="ranges-cap">
-      <div class="ranges-axis" aria-hidden="true">
-        <span style="--x:1">1×</span><span style="--x:2">2×</span><span style="--x:3">3×</span>
-      </div>
-      <ul class="ranges-rows">
-        <li style="--lo:1.0;--hi:1.6"><p class="r-label">Generating text <span>Graviton2 to Graviton4 (16 vCPU), nine model files from 0.6B to 7B, 8-bit and 4-bit, 8 and 16 threads; release 0.5.6 against llama.cpp b12855</span></p><div class="r-track" role="img" aria-label="1.0 to 1.6 times llama.cpp"><i></i></div><p class="r-val">1.0–1.6×</p></li>
-        <li style="--lo:1.02;--hi:1.82"><p class="r-label">Generating with a long context <span>2,048 tokens already in context, the same machines and files</span></p><div class="r-track" role="img" aria-label="2 to 82 percent faster"><i></i></div><p class="r-val">2–82% faster</p></li>
-        <li style="--lo:1.22;--hi:1.31"><p class="r-label">Sixteen requests at once <span>Answered together in one batch, Graviton3 and Graviton4, Qwen3-0.6B</span></p><div class="r-track" role="img" aria-label="22 to 31 percent faster"><i></i></div><p class="r-val">22–31% faster</p></li>
-        <li style="--lo:1.2;--hi:3.4"><p class="r-label">Reading the prompt <span>512 and 2,048 tokens, Graviton3 and Graviton4, the same files</span></p><div class="r-track" role="img" aria-label="1.2 to 3.4 times llama.cpp"><i></i></div><p class="r-val">1.2–3.4×</p></li>
-        <li style="--lo:1.2;--hi:1.9"><p class="r-label">Reading the prompt on AMD <span>c7a.4xlarge (AMD EPYC Genoa, 16 vCPU), eight of the nine files</span></p><div class="r-track" role="img" aria-label="1.2 to 1.9 times llama.cpp"><i></i></div><p class="r-val">1.2–1.9×</p></li>
-      </ul>
-      <figcaption id="ranges-cap">TIE's speed as a multiple of llama.cpp's on the same machine. Each bar spans the range across what we measured; the line at 1× is llama.cpp. On Graviton2, TIE reads prompts level with llama.cpp on 8-bit files and 1.2 to 1.4 times as fast on the 4-bit Qwen3, Qwen3.5 and Mistral files.</figcaption>
-    </figure>
-    <ul class="ruled side-facts dev-facts">
-      <li><strong>15.5–22.5 s</strong> <span>from a fresh instance to the first answer on the bare-metal image, against 50 s for the same engine on Linux. c7g.xlarge (AWS Graviton3, 4 vCPU).</span></li>
-      <li><strong>398 tok/s</strong> <span>top speed, against 338 for llama.cpp: Qwen3-0.6B with 4-bit weights on Graviton5 (c9g.16xlarge, 64 vCPU, 16 threads).</span></li>
-      <li><strong>±0.5%</strong> <span>Same answers: how well each model predicts text (perplexity), against llama.cpp on the same file, nine Qwen3 and Qwen3.5 files.</span></li>
-    </ul>
-    <p class="more"><a href="https://github.com/jpr5/llm.asm/blob/main/docs/BENCHMARKS.md">Every benchmark, with machines and commands</a></p>
-  </div>
-</section>
-
-<section id="llamacpp" aria-labelledby="h-llamacpp">
-  <div class="wrap">
-    <h2 id="h-llamacpp">TIE vs. llama.cpp</h2>
-    <p class="intro">llama.cpp runs almost every open model on almost any hardware, and for most people running models themselves it's the right answer. TIE does a narrower job.</p>
-    <div class="choose">
-      <div class="choose-tie">
-        <h3>Pick TIE if</h3>
-        <ul class="marks">
-          <li>The work is fixed and high-volume, like classifying, routing, extracting and triage.</li>
-          <li>You want it on CPUs you already pay for.</li>
-          <li>The whole stack has to pass a security review.</li>
-          <li>You want an appliance with nothing to log into and nothing to patch but the image.</li>
-        </ul>
-      </div>
-      <div>
-        <h3>Pick llama.cpp if</h3>
-        <ul class="marks">
-          <li>You have GPUs. A Mac's counts.</li>
-          <li>You need a big model, or a model family we don't run yet.</li>
-          <li>You want the largest community and tooling.</li>
-        </ul>
-      </div>
-    </div>
-    <p class="choose-after">On Graviton, TIE is also the faster of the two for nearly everything we measured, and on AMD it reads prompts faster. On Intel it writes at about llama.cpp's speed or faster, and reads prompts at 1.0 to 1.6 times its speed.</p>
-  </div>
-</section>
-
 <section id="decide" class="band" aria-labelledby="h-decide">
   <div class="wrap split split-decide">
     <div class="prose">
-      <h2 id="h-decide">Decisions, not just chat</h2>
+      <h2 id="h-decide">The APIs: chat, and decisions too</h2>
       <p>TIE serves chat like any OpenAI-compatible endpoint. But most of these jobs are a choice: route this ticket, flag this message, pick a category. TIE answers those directly. You send the input and the questions; it scores every allowed answer in one pass and returns a probability for each, as in the call at the top of this page. No coaxing JSON out of a model, no parsing, no answer outside the set.</p>
     </div>
     <dl class="endpoints">
@@ -477,49 +391,7 @@ gcloud compute instances create tie --zone us-central1-a --machine-type c4a-stan
   </div>
 </section>
 
-<section id="trust" aria-labelledby="h-trust">
-  <div class="wrap split split-trust">
-    <div>
-      <h2 id="h-trust">Why you can trust it</h2>
-      <figure class="stacks" aria-label="What runs on the box: a typical self-hosted server's six layers above the firmware, against TIE's two">
-        <div class="stack">
-          <p class="stack-title">Typical self-hosted server</p>
-          <div class="layers">
-            <span>Python packages</span>
-            <span>Tensor framework</span>
-            <span>Python runtime</span>
-            <span>GPU drivers</span>
-            <span>C library, userland</span>
-            <span class="tall">Linux kernel <em>40M+ lines</em></span>
-          </div>
-          <p class="stack-foot">Firmware</p>
-        </div>
-        <div class="stack stack-tie">
-          <p class="stack-title">TIE bare-metal images</p>
-          <div class="layers">
-            <span>Inference engine <em>~31–33k lines</em></span>
-            <span>Boot, NIC drivers, TCP/IP, HTTP <em>~12–14k</em></span>
-          </div>
-          <p class="stack-foot">Firmware</p>
-        </div>
-      </figure>
-      <p class="trust-note">Bruce Schneier argues that integrity, knowing a system does what it claims, will be the main security problem for AI. <cite><a href="https://www.schneier.com/blog/archives/2025/06/the-age-of-integrity.html">The Age of Integrity, 2025</a></cite></p>
-    </div>
-    <div>
-      <p class="claims-lead">Three things you can check for yourself:</p>
-      <dl class="claims">
-        <dt>A tiny surface to secure</dt>
-        <dd>Under 50,000 lines of assembly code, where a typical self-hosted stack runs to tens of millions: the inference engine (31,000 to 33,000) and the boot code, network drivers, TCP/IP and HTTP (12,000 to 14,000), not counting comments or blank lines. The ARM image is the larger of the two. That is everything between the cloud's firmware and the model. No shell, no SSH, no package manager, no second process: nobody can log in, and you patch it by replacing the image. Apple took the same line for its own cloud AI, publishing the software it runs so outsiders can check it. <cite><a href="https://security.apple.com/blog/private-cloud-compute/">Apple Private Cloud Compute</a></cite></dd>
-        <dt>Same input, same answer</dt>
-        <dd>The model is a file you pick, checksum and keep. Exact mode gives byte-identical output on ARM64 and x86-64, so answers change only when you change the file. Our images use the faster mode on ARM64, on Intel with AMX and on AMD from Zen 4: answers still repeat run to run and match across chips, but can differ from exact mode in the last digits. Set <code>TIE_EXACT=1</code> for exact mode on any image. Most servers can't promise this: even at temperature 0, their answers shift with how requests are batched together. <cite><a href="https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/">Thinking Machines, 2025</a></cite></dd>
-        <dt>Data never leaves your network</dt>
-        <dd>No outside API is involved. Prompts and outputs stay on your own machines, and the server works air-gapped. Gartner expects a fifth of current cloud workloads to move to local providers in 2026, driven by sovereignty concerns. <cite><a href="https://www.gartner.com/en/newsroom/press-releases/2026-02-09-gartner-says-worldwide-sovereign-cloud-iaas-spending-will-total-us-dollars-80-billion-in-2026">Gartner, Feb 2026</a></cite></dd>
-      </dl>
-    </div>
-  </div>
-</section>
-
-<section id="roadmap" class="band" aria-labelledby="h-roadmap">
+<section id="roadmap" aria-labelledby="h-roadmap">
   <div class="wrap">
     <h2 id="h-roadmap">Roadmap</h2>
     <p class="intro">What runs today, and what comes next, in the order we're building it. Need something that isn't here? <a href="https://github.com/jpr5/llm.asm/issues/new">Ask for it on GitHub</a>.</p>
@@ -529,7 +401,7 @@ gcloud compute instances create tie --zone us-central1-a --machine-type c4a-stan
         <ul class="ruled road-today">
           <li><strong>Runs on the CPUs you have</strong> <span>x86-64 and Arm64. A container for Docker, Helm or any Linux host, and on a Mac or Windows PC through Docker. Images with no operating system on AWS, Azure and Google Cloud.</span></li>
           <li><strong>Exact mode</strong> <span>The same bytes on every chip and at every thread count.</span></li>
-          <li><strong>Faster than llama.cpp</strong> <span>Overall, on the same CPU. <a href="#numbers">The benchmarks</a></span></li>
+          <li><strong>Faster than llama.cpp</strong> <span>Overall, on the same CPU. <a href="#fast">The benchmarks</a></span></li>
         </ul>
       </div>
       <div>

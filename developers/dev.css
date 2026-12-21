@@ -183,3 +183,23 @@
 @media (min-width: 1000px) {
   .hero-floor > .hero-grid { padding-top: clamp(4rem, 1rem + 6vw, 6.5rem); }
 }
+
+/* the four reasons, under the hero: each a link to its section */
+.pillars { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; border-top: 1px solid var(--line-strong); }
+.pillars li { border-bottom: 1px solid var(--line); }
+.pillars a { display: block; height: 100%; padding: 1.3rem 0 1.4rem; color: inherit; text-decoration: none; }
+.pillars strong { display: block; font-size: clamp(1.12rem, 1.02rem + 0.4vw, 1.3rem); line-height: 1.25; letter-spacing: -0.015em; }
+.pillars strong::after { content: " \2192"; color: var(--ember); }
+.pillars span { display: block; margin-top: 0.5rem; color: var(--graphite); font-size: 0.97rem; max-width: 40ch; }
+.pillars a:hover strong, .pillars a:focus-visible strong { color: var(--figure-deep); }
+@media (min-width: 640px) {
+  .pillars { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 2.2rem; }
+}
+@media (min-width: 1100px) {
+  .pillars { grid-template-columns: repeat(4, minmax(0, 1fr)); border-bottom: 1px solid var(--line); }
+  .pillars li { border-bottom: 0; }
+  .pillars a { padding: 1.5rem 0 0.4rem; }
+}
+
+/* self-contained: the prose, then what ships */
+@media (min-width: 900px) { .split-self { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .ways-self { margin-top: 0.6rem; } }

@@ -33,7 +33,8 @@ RAW_SIZES = File.readlines(File.join(DIST, 'raw-sizes.tsv'))
 # Memory of the instance types the recipes name (GiB): a family's own choice of
 # a faster type is kept when it holds what the row needs.
 INSTANCE_GIB = { 'c7g.large' => 4, 'c7g.xlarge' => 8, 'm7g.large' => 8, 'c7i.large' => 4, 'c7i.xlarge' => 8,
-                 'm7i.large' => 8, 'Standard_D2pls_v5' => 4, 'Standard_D2ps_v5' => 8, 'Standard_D2as_v7' => 8,
+                 'm7i.large' => 8, 'Standard_D2pls_v5' => 4, 'Standard_D2ps_v5' => 8, 'Standard_D2pls_v7' => 4, 'Standard_D2ps_v7' => 8,
+                 'Standard_D2as_v7' => 8,
                  'Standard_D2s_v7' => 8, 'c4a-standard-2' => 8, 'c4a-standard-4' => 16, 'n2-standard-2' => 8 }
 
 out = ARGV[0] or abort 'usage: models.rb OUTDIR'
@@ -465,7 +466,7 @@ class Page
       'text' => "Our image, no operating system, in Azure's community gallery `#{gallery}`: one image per model and architecture, `tie-<model>-arm64` or `-amd64`, one version per release (`Versions/latest`, or a release number such as `0.7.0`). The ten newest releases stay. Nothing to build or upload: `az vm create` boots it by name. The token goes in the VM's `userData` as `TIE_TOKEN=...`; launched without one, the image refuses every `/v1/` request.",
       'arch' => [
         { 'id' => 'arm64', 'tab' => 'arm64', 'status' => b.fetch('azure_public_status', r['azure_public_status']) || 'untested',
-          'label' => "Arm64, on a #{az['arm64']} (Ampere Altra):", 'code' => code.call('arm64', az['arm64'], nvme.(az['arm64'])) },
+          'label' => "Arm64, on a #{az['arm64']} (#{az['arm64'].end_with?('_v7') ? 'Cobalt 200' : 'Ampere Altra'}):", 'code' => code.call('arm64', az['arm64'], nvme.(az['arm64'])) },
         { 'id' => 'amd64', 'tab' => 'x86-64', 'status' => b.fetch('azure_public_x86_status', r['azure_public_x86_status']) || 'untested',
           'label' => "x86-64, on a #{az['amd64']} (AMD, NVMe disk):", 'code' => code.call('amd64', az['amd64'], nvme.(az['amd64'])) }
       ],
@@ -619,12 +620,12 @@ class Page
       'text' => (pub ? "For another region, an older release, or an image made in your own subscription from the signed raw file: " : "There is no Azure Marketplace image. ") + "The repo's Azure scripts turn the released raw image into a VHD, upload it, and boot a generation-2 VM from it: Arm64, or x86-64 with `ARCH=x64`. The token goes in the VM's `userData` as `TIE_TOKEN=...`.",
       'arch' => [
         { 'id' => 'arm64', 'tab' => 'arm64', 'status' => b['azure_status'] || 'untested',
-          'label' => (az_env.empty? ? 'Arm64, on a Standard_D2pls_v5 (Ampere) or v6 (Cobalt 100):' : "Arm64, on a #{az_arm} (Ampere):"), 'code' => azure_code.call('arm64', az_env) },
+          'label' => (az_env.empty? ? 'Arm64, on a Standard_D2pls_v7 (Cobalt 200), or v6 or v5 where your subscription has them:' : "Arm64, on a #{az_arm} (Cobalt 200):"), 'code' => azure_code.call('arm64', az_env) },
         { 'id' => 'amd64', 'tab' => 'x86-64', 'status' => b['azure_x86_status'] || 'untested',
           'label' => 'x86-64, on a Standard_D2s_v7 (Intel) or D2as_v7 (AMD):', 'code' => azure_code.call('amd64', "export ARCH=x64\n") }
       ],
       'gotchas' => [
-        "Arm64: we booted the released Qwen3-0.6B file this way on Standard_D2pls_v5 (Ampere Altra, 2 vCPU), the size the scripts pick when the v6 sizes are not offered: it served `/healthz` and refused requests without the token. The chat check through `5-http-test.sh` has not run with these exact commands yet.",
+        "Arm64: we booted the released Qwen3-0.6B file this way on Standard_D2pls_v5 (Ampere Altra, 2 vCPU), before the v5 sizes stopped getting quota; the scripts now try v7 first, the size the released image boots on from the gallery. It served `/healthz` and refused requests without the token. The chat check through `5-http-test.sh` has not run with these exact commands yet.",
         "x86-64: #{b['azure_x86_note'] || 'not run on Azure yet.'}",
         "Secure Boot must be off (security type Standard): the image is not signed. Accelerated networking is not used.",
         "`LOCATION` (default westus2), `RG` and `VM_SIZE` can be set the same way as `SUBSCRIPTION`, or in `config.local.sh` next to the scripts. Everything goes into one resource group. A size counts against the region's vCPU quota and its family's (4 each on a new subscription)."

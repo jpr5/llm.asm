@@ -322,7 +322,7 @@ check "raw-sizes: every row is in models.tsv" sh -c "for r in \$(awk -F '\t' '!/
 _rs() { sh -c '. "$0"; row "$1"; RAW_ARCH=$2; raw_size "$3" && echo "$SIZE"' "$D/config.sh" "$@"; }
 check "raw_size: arm64 AWS of the 0.6B row" [ "$(_rs qwen3-0.6b-q8_0 arm64 aws)" = c7g.large ]
 check "raw_size: amd64 Azure of the 4B row" [ "$(_rs qwen3-4b-q4_k_m amd64 azure)" = Standard_D2as_v7 ]
-check "raw_size: arm64 Azure of the 4B row: 8 GiB" [ "$(_rs qwen3-4b-q4_k_m arm64 azure)" = Standard_D2ps_v5 ]
+check "raw_size: arm64 Azure of the 4B row: 8 GiB" [ "$(_rs qwen3-4b-q4_k_m arm64 azure)" = Standard_D2ps_v7 ]
 check "raw_size: amd64 Google of the Qwen3.5 row" [ "$(_rs qwen3.5-4b-q4_k_m amd64 gcp)" = n2-standard-2 ]
 check "raw_size: a row without a line" [ -z "$(_rs qwen3-4b-q8_0 arm64 aws)" ]
 

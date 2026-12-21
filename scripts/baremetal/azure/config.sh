@@ -30,7 +30,7 @@ fi
 : "${ARCH:=arm64}"                              # arm64 or x64: which image, which VM sizes
 : "${VM_SIZE:=}"                                # empty: the first of $VM_SIZES offered to the subscription
 case $ARCH in
-arm64) : "${VM_SIZES:=Standard_D2pls_v6 Standard_D2pls_v5}" ;;   # Cobalt 100, then Ampere: 2 vCPU, 4 GiB each
+arm64) : "${VM_SIZES:=Standard_D2pls_v7 Standard_D2pls_v6 Standard_D2pls_v5}" ;;   # Cobalt 200, Cobalt 100, then Ampere: 2 vCPU, 4 GiB each
 x64)   : "${VM_SIZES:=Standard_D2s_v7 Standard_D2as_v7 Standard_D2s_v5 Standard_D2as_v5}" ;;  # Intel, then AMD: 2 vCPU, 8 GiB each
 *)     echo "ARCH is arm64 or x64" >&2; exit 1 ;;
 esac

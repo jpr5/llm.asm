@@ -719,9 +719,11 @@ subscription, with the steps and flags of `publish-azure.sh` and
   (SCSI); each VM was created about 107 s after the request and answered
   within a second of that. The Arm64 v6 sizes
   (Cobalt 100) are refused to this subscription in westus2
-  (`NotAvailableForSubscription`), so the Arm64 image has not run on an
-  NVMe size from the gallery; the rig booted it on Cobalt with the disk
-  patched for NVMe.
+  (`NotAvailableForSubscription`), and the Ampere v5 families now have a
+  vCPU limit of 0 that the self-service quota request will not raise
+  (`QuotaNotAvailableForResource`). The Cobalt 200 v7 sizes are offered:
+  the Arm64 version boots from the community gallery on Standard_D2ps_v7
+  and D2pls_v7 with the NVMe controller, and the release boots it there.
 - **Security type.** A definition without a `SecurityType` feature, and
   `az vm create --security-type Standard`, gives a VM without Secure Boot,
   as the unsigned image needs. Nothing else was needed.
@@ -804,10 +806,10 @@ there stops the plan job.
 
 | Row | arm64 MiB | x86-64 MiB | AWS | Azure | Google Cloud |
 |---|---|---|---|---|---|
-| `qwen3-0.6b-q8_0` | 1780 | 2498 | c7g.large, c7i.large | Standard_D2pls_v5, Standard_D2as_v7 | c4a-standard-2, n2-standard-2 |
-| `qwen3-1.7b-q8_0` | 2924 | 3646 | c7g.large, m7i.large | Standard_D2pls_v5, Standard_D2as_v7 | c4a-standard-2, n2-standard-2 |
-| `qwen3-4b-q4_k_m` | 3884 | 6083 | m7g.large, m7i.large | Standard_D2ps_v5, Standard_D2as_v7 | c4a-standard-2, n2-standard-2 |
-| `qwen3.5-4b-q4_k_m` | 3406 | 5983 | m7g.large, m7i.large | Standard_D2ps_v5, Standard_D2as_v7 | c4a-standard-2, n2-standard-2 |
+| `qwen3-0.6b-q8_0` | 1780 | 2498 | c7g.large, c7i.large | Standard_D2pls_v7, Standard_D2as_v7 | c4a-standard-2, n2-standard-2 |
+| `qwen3-1.7b-q8_0` | 2924 | 3646 | c7g.large, m7i.large | Standard_D2pls_v7, Standard_D2as_v7 | c4a-standard-2, n2-standard-2 |
+| `qwen3-4b-q4_k_m` | 3884 | 6083 | m7g.large, m7i.large | Standard_D2ps_v7, Standard_D2as_v7 | c4a-standard-2, n2-standard-2 |
+| `qwen3.5-4b-q4_k_m` | 3406 | 5983 | m7g.large, m7i.large | Standard_D2ps_v7, Standard_D2as_v7 | c4a-standard-2, n2-standard-2 |
 
 The x86-64 image holds more: the firmware reads the whole file and the
 engine keeps it, beside the weights it lays out for its kernels, and every
@@ -833,9 +835,9 @@ does not hold the release back. For each row and architecture of the
    as the AMI boot by its public name, as a user would,
    wait for its answer (`smoke.sh`) and a 401 without the token, and delete
    the VM, on the row's size ([Instance sizes](#instance-sizes)): Azure
-   Standard_D2pls_v5 or D2ps_v5 (Arm64, SCSI) and Standard_D2as_v7 (x86-64,
-   NVMe), in `tie-boot`; Google c4a-standard-2 and n2-standard-2 in
-   us-central1-a, reached through IAP (the instance has no external
+   Standard_D2pls_v7 or D2ps_v7 (Arm64, Cobalt 200) and Standard_D2as_v7
+   (x86-64), both NVMe, in `tie-boot`; Google c4a-standard-2 and
+   n2-standard-2 in us-central1-a, reached through IAP (the instance has no external
    address; the standing firewall rule for the tag `tie-boot` admits
    IAP's range on 8080).
 3. `publish` needs both, as it needs the AMI boot: a failure leaves the
@@ -850,7 +852,7 @@ What a user runs (the model pages have the full commands):
 
 ```bash
 # Azure: the community gallery's public name is GALLERY
-az vm create -g tie -n tie --size Standard_D2pls_v5 \
+az vm create -g tie -n tie --size Standard_D2pls_v7 --disk-controller-type NVMe \
   --image /CommunityGalleries/GALLERY/Images/tie-qwen3-0.6b-q8_0-arm64/Versions/latest \
   --specialized --security-type Standard --accelerated-networking false \
   --generate-ssh-keys --user-data ud.txt      # ud.txt: TIE_TOKEN=...

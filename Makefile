@@ -3596,6 +3596,12 @@ test-exact-gpu-prompts: $(TARGET) $(GGUF_DIR)/gguf.json
 .PHONY: test-gpu-tails
 test-gpu-tails: $(GGUF_DIR)/gguf.json
 	sh scripts/gpu/test_tails.sh
+# A prompt chunk's matrix products end inside their activation's buffer, on
+# files whose attention rows are wider than their DeltaNet rows (Qwen3.5-27B's
+# shape): the launch streams, no GPU (needs what test-gpu-tails does)
+.PHONY: test-gpu-bounds
+test-gpu-bounds:
+	sh scripts/gpu/test_act_bounds.sh
 # NVIDIA's GSP firmware for GPU images: downloaded from NVIDIA and checked
 # against pinned sums (NVIDIA_RUN= a local copy of the driver package).
 NVIDIA_RUN ?=

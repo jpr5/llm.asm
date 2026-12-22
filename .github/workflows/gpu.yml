@@ -120,6 +120,8 @@ jobs:
       # Prompts that end in a chunk of one token (512 k + 1), fast and exact,
       # as on an A10G and as on an L4 or L40S: the launch streams
       - run: make test-gpu-tails
+      # A prompt chunk's rows inside their buffers, at Qwen3.5-27B's shape
+      - run: make test-gpu-bounds
 
   sm70:
     name: sm70 (Volta) pack (tieops built with it, its kernels' timing, its prompt GEMM against upstream's on the emulator)

@@ -40,7 +40,7 @@ The batched path quantizes each token the same way. Activations are never rounde
 
 Per output row and token. `T_b` is the exact integer total of the 32 products of block `b` (`K/32` blocks). The scale step `s_b` is rounded once, then one fused multiply-add per block. Rows are independent; a batch (`matmul_q8_0_batch_range`, `q8b_*`, prompt chunks, batched decode) computes each (row, token) with exactly the steps of one token.
 
-### Q8_0 (`--exact` 8-bit rows; also F16, BF16, F32, Q5_K, Q6_K, Q3_K, Q2_K weights after load)
+### Q8_0 (`--exact` 8-bit rows; also F16, BF16, F32, Q5_K, Q6_K, Q3_K, Q2_K, IQ4_NL, IQ4_XS weights after load)
 
 Row: `K` int8 codes `w`, then `K/32` scales `ws` (fp16; `.asmbin` v1: fp32).
 
@@ -82,7 +82,7 @@ This is Q8_0's order with `ws_b = d` of the super-block. Prompts read the Q8_0 r
 
 ### Load-time conversions
 
-Exact mode reads several GGUF types as Q8_0 rows made at load; the conversion is part of the contract. Integer route (Q6_K, Q3_K): per 32 weights with `m` the largest integer `|v|`, `q8 = sign(v) * floor((2 |v| 127 + m) / (2m))` and the block scale `fp16(fl(fl(d * m) / 127))`. Float route (F32, F16, BF16, Q5_K, Q2_K, converted Q4_K): each weight dequantized as llama.cpp does (one rounding per product and per subtraction), then `scale = fp16(fl(max |w| / 127))`, `q8 = rint(fl(w * fl(1 / scale)))` clamped to `-127..127`, zeros for a scale that rounds to zero. `scripts/gguf_to_asmbin.py` is the reference ([MODELS.md](MODELS.md)).
+Exact mode reads several GGUF types as Q8_0 rows made at load; the conversion is part of the contract. Integer route (Q6_K, Q3_K): per 32 weights with `m` the largest integer `|v|`, `q8 = sign(v) * floor((2 |v| 127 + m) / (2m))` and the block scale `fp16(fl(fl(d * m) / 127))`. Float route (F32, F16, BF16, Q5_K, Q2_K, IQ4_NL, IQ4_XS, converted Q4_K): each weight dequantized as llama.cpp does (one rounding per product and per subtraction), then `scale = fp16(fl(max |w| / 127))`, `q8 = rint(fl(w * fl(1 / scale)))` clamped to `-127..127`, zeros for a scale that rounds to zero. `scripts/gguf_to_asmbin.py` is the reference ([MODELS.md](MODELS.md)).
 
 ### Other formats exact mode runs, not in the golden suite yet
 

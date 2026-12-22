@@ -3,7 +3,7 @@
 
   gen_qwen4_gguf.py --out DIR [--seed N]
 
-The layout of the qwen4exp files (Unsloth's Qwen4-35B-A3B, and fine-tunes merged into it) at a
+The layout of the qwen4exp files (Unsloth's Qwen4-35B-A3B) at a
 fraction of the width: hc parallel residual streams with a hyper-connection mixer before every
 token mixer and MoE (hc_attn_* / hc_ffn_*: norm, down_inject, up) and one before the LM head
 (output_hc_*, no output_norm); Gated DeltaNet layers with a merged [qkv | z] projection
@@ -18,6 +18,9 @@ Files (DIR/qwen4.json lists them):
   synth-q1.gguf         every matrix Q8_0 (ssm_beta_alpha Q8_0, indexer BF16)
   synth-q2-q4km.gguf    as the Q4_K_M file: Q4_K, with Q6_K for attn_qkv_gate, hc_ffn_down_inject,
                         ffn_down_exps / _shexp, attn_v and output
+  synth-q3-udq4km.gguf  as Unsloth's UD-Q4_K_M first shard: Q8_0, with IQ4_XS, Q4_K, Q5_K and Q6_K
+                        experts by layer, BF16 ple_key / ple_value, a Q5_K embedding, split.* keys
+  synth-q4-udq4kxl.gguf the same with an IQ4_NL embedding and no IQ4_XS (UD-Q4_K_XL)
   synth-ple-iq4nl.gguf  the PLE table, IQ4_NL (as Unsloth's shard 2)
   synth-ple-q8.gguf     the same table as Q8_0
 The indexer keeps top_k cells (16 here, so a 40-token prompt exercises the selection).
@@ -35,7 +38,7 @@ sys.path.insert(0, HERE)
 import gen_gguf as G  # noqa: E402
 
 T_F32, T_F16, T_Q8_0, T_Q4_K, T_Q6_K, T_BF16 = G.T_F32, G.T_F16, G.T_Q8_0, G.T_Q4_K, G.T_Q6_K, G.T_BF16
-T_IQ4_NL = 20
+T_Q5_K, T_IQ4_NL, T_IQ4_XS = G.T_Q5_K, 20, 23
 U32, U64, F32, STR, ARR, I32, BOOL = G.U32, 10, G.F32, G.STR, G.ARR, G.I32, G.BOOL
 MAKE = dict(G.MAKE)
 MAKE[T_Q6_K] = G.q6k_tensor
@@ -51,6 +54,17 @@ def iq4nl_tensor(rng, M, K):
     d = (rng.uniform(0.5, 1.5, (M, n, 1)) / (127 * np.sqrt(K))).astype(np.float16)
     q = rng.integers(0, 256, (M, n, 16), dtype=np.uint8)
     return np.concatenate([d.view(np.uint8).reshape(M, n, 2), q], axis=2).tobytes()
+
+
+def iq4xs_tensor(rng, M, K):
+    """Random IQ4_XS super-blocks of 256: an f16 d, eight 6-bit scales (offset 32), 128 bytes of indexes as IQ4_NL's."""
+    n = K // 256
+    d = (rng.uniform(0.5, 1.5, (M, n, 1)) / (32 * 127 * np.sqrt(K))).astype(np.float16)
+    b = rng.integers(0, 256, (M, n, 134), dtype=np.uint8)
+    return np.concatenate([d.view(np.uint8).reshape(M, n, 2), b], axis=2).tobytes()
+
+
+MAKE[T_IQ4_NL], MAKE[T_IQ4_XS] = iq4nl_tensor, iq4xs_tensor
 
 
 def kv64(key, v):
@@ -75,7 +89,7 @@ def gguf(keys_blob, nkeys, tens, rng, fill):
 
 
 def build(rng, template, vocab, dim=256, layers=4, heads=4, kv_heads=2, head_dim=64, rot=32, hk=2, hv=4,
-          E=16, used=4, F=256, Fs=256, interval=4, hc=4, lr=256, ih=2, top_k=16, per=4, mtypes=None):
+          E=16, used=4, F=256, Fs=256, interval=4, hc=4, lr=256, ih=2, top_k=16, per=4, mtypes=None, split=False):
     tokens, types, merges = vocab
     val, kd = hv * 128, hk * 128
     conv = 2 * kd + val
@@ -121,6 +135,10 @@ def build(rng, template, vocab, dim=256, layers=4, heads=4, kv_heads=2, head_dim
     blob += arr(P + "ple.head_offsets", U64, offs)
     blob += arr(P + "ple.head_vocab_sizes", U64, PRIMES[:n_ple])
     nkeys = len(keys) + 7
+    if split:                                       # the first file of two
+        blob += G.s(b"split.no") + struct.pack("<IH", 2, 0) + G.s(b"split.count") + struct.pack("<IH", 2, 2)
+        blob += G.s(b"split.tensors.count") + struct.pack("<Ii", 5, 0)
+        nkeys += 3
     q, kvd = heads * head_dim, kv_heads * head_dim
 
     def hcmix(b, nm, inject=True):
@@ -220,6 +238,17 @@ def main():
     blob, _, _ = build(np.random.default_rng(a.seed + 1), tpl, vocab, mtypes=q4)
     open(os.path.join(a.out, "synth-q2-q4km.gguf"), "wb").write(blob)
     files["good"].append("synth-q2-q4km.gguf")
+    ud = {"ple_key.weight": T_BF16, "ple_value.weight": T_BF16, "token_embd.weight": T_Q5_K,
+          "blk.0.ffn_gate_exps.weight": T_IQ4_XS, "blk.0.ffn_up_exps.weight": T_IQ4_XS, "blk.0.ffn_down_exps.weight": T_Q5_K,
+          "blk.1.ffn_gate_exps.weight": T_Q4_K, "blk.1.ffn_up_exps.weight": T_Q4_K, "blk.1.ffn_down_exps.weight": T_Q5_K,
+          "blk.2.ffn_gate_exps.weight": T_Q5_K, "blk.2.ffn_up_exps.weight": T_Q5_K, "blk.2.ffn_down_exps.weight": T_Q6_K,
+          "blk.3.ffn_gate_exps.weight": T_IQ4_XS, "blk.3.ffn_up_exps.weight": T_IQ4_XS, "blk.3.ffn_down_exps.weight": T_Q5_K}
+    xl = {k: T_Q5_K if t == T_IQ4_XS else t for k, t in ud.items()}
+    xl["token_embd.weight"] = T_IQ4_NL
+    for i, (nm, ty) in enumerate((("synth-q3-udq4km.gguf", ud), ("synth-q4-udq4kxl.gguf", xl))):
+        blob, _, _ = build(np.random.default_rng(a.seed + 2 + i), tpl, vocab, mtypes=ty, split=True)
+        open(os.path.join(a.out, nm), "wb").write(blob)
+        files["good"].append(nm)
     for nm, t in (("synth-ple-iq4nl.gguf", T_IQ4_NL), ("synth-ple-q8.gguf", T_Q8_0)):
         open(os.path.join(a.out, nm), "wb").write(build_ple(np.random.default_rng(a.seed + 7), rows, ple_hd, t))
         files["ple"].append(nm)

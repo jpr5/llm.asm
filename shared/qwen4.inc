@@ -1,6 +1,5 @@
 ; ============================================================================
-; qwen4.inc -- Qwen4 (GGUF qwen4exp: Qwen4-35B-A3B and fine-tunes merged into
-; it), text only, in the x86-64 engine's Qwen3.5 build (Linux); included by
+; qwen4.inc -- Qwen4 (GGUF qwen4exp: Qwen4-35B-A3B), text only, in the x86-64 engine's Qwen3.5 build (Linux); included by
 ; transformer.asm. aarch64/qwen4.inc operation for operation, so exact mode is
 ; the same bytes. llama.cpp's graph (src/models/qwen4exp.cpp):
 ;

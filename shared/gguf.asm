@@ -33,7 +33,7 @@
 ; keys, checks and lines of aarch64/gguf.s.
 ;
 ; Matrix types: Q8_0 and Q4_K are moved (no arithmetic); Q6_K, Q3_K, Q5_K,
-; Q2_K, F32, F16 and BF16 become Q8_0 by the rules of aarch64/gguf.s. A
+; Q2_K, IQ4_NL, IQ4_XS, F32, F16 and BF16 become Q8_0 by the rules of aarch64/gguf.s. A
 ; projection group (q|k|v, o, gate|up, down) that is Q4_K in some layers
 ; only (a Q4_K_M file's attn_v and ffn_down) gets the Q8_0 slot in every
 ; layer: Q4_K rows from its start in the layers where all the group's
@@ -174,6 +174,8 @@ global g_q4cr
 %define GT_Q4_K         12
 %define GT_Q5_K         13
 %define GT_Q6_K         14
+%define GT_IQ4_NL       20
+%define GT_IQ4_XS       23
 %define GT_BF16         30
 %define ET_Q8           0               ; engine row types
 %define ET_Q4K          2
@@ -7619,7 +7621,7 @@ gg_k4_scale:
     ret
 
 ; gg_fdec(rsi = file row, rdi = float32 out, edx = K, ecx = type): F32, F16,
-; BF16, Q4_K, Q5_K, Q2_K -> weights, by the operations of gguf_to_asmbin.py
+; BF16, Q4_K, Q5_K, Q2_K, Q5_1, IQ4_NL, IQ4_XS -> weights, by the operations of gguf_to_asmbin.py
 ; float_rows in their order: (d * sc) * q - (dmin * m), no FMA.
 gg_fdec:
     push    rbx
@@ -7640,6 +7642,10 @@ gg_fdec:
     je      .q2k
     cmp     ecx, GT_Q5_1
     je      .q51
+    cmp     ecx, GT_IQ4_NL
+    je      .iq4nl
+    cmp     ecx, GT_IQ4_XS
+    je      .iq4xs
     mov     r12, rsi
     mov     r13, rdi
     shr     ebx, 8                      ; super-blocks
@@ -7823,6 +7829,73 @@ gg_fdec:
     dec     ebx
     jnz     .q51_b
     jmp     .ret
+.iq4nl:                                 ; IQ4_NL: d at 0, 16 code bytes: d * k[q], as
+    mov     r12, rsi                    ; aarch64/gguf.s gg_d_iq4nl
+    mov     r13, rdi
+    shr     ebx, 5
+.iqn_b:
+    movzx   edi, word [r12]
+    call    gg_h2f
+    movaps  xmm4, xmm0
+    lea     rsi, [r12 + 2]
+    call    .iq16
+    add     r12, 18
+    dec     ebx
+    jnz     .iqn_b
+    jmp     .ret
+.iq4xs:                                 ; IQ4_XS: d at 0, the scales' high bits at 2, low
+    mov     r12, rsi                    ; nibbles at 4, codes at 8: (d * (sc - 32)) * k[q]
+    mov     r13, rdi
+    shr     ebx, 8
+.iqx_b:
+    movzx   edi, word [r12]
+    call    gg_h2f
+    movss   [rsp], xmm0
+    movzx   r14d, word [r12 + 2]
+    mov     r15d, [r12 + 4]
+    lea     rsi, [r12 + 8]
+    mov     ebp, 8
+.iqx_s:
+    mov     eax, r15d
+    and     eax, 15
+    mov     edx, r14d
+    and     edx, 3
+    shl     edx, 4
+    lea     eax, [rax + rdx - 32]
+    shr     r15d, 4
+    shr     r14d, 2
+    cvtsi2ss xmm4, eax
+    mulss   xmm4, [rsp]
+    call    .iq16
+    dec     ebp
+    jnz     .iqx_s
+    add     r12, 136
+    dec     ebx
+    jnz     .iqx_b
+    jmp     .ret
+.iq16:                                  ; 32 weights xmm4 * k[q] of the 16 bytes at rsi -> r13:
+                                        ; the low nibbles' 16, then the high ones'
+    lea     rdx, [rel gg_iq4_kv]
+    mov     ecx, 16
+.iq16_l:
+    movzx   eax, byte [rsi]
+    inc     rsi
+    mov     r8d, eax
+    and     eax, 15
+    shr     r8d, 4
+    movsx   eax, byte [rdx + rax]
+    cvtsi2ss xmm0, eax
+    mulss   xmm0, xmm4
+    movss   [r13], xmm0
+    movsx   eax, byte [rdx + r8]
+    cvtsi2ss xmm0, eax
+    mulss   xmm0, xmm4
+    movss   [r13 + 64], xmm0
+    add     r13, 4
+    dec     ecx
+    jnz     .iq16_l
+    add     r13, 64
+    ret
 .bf16:
     xor     ecx, ecx
 .bf_lp:
@@ -10045,7 +10118,12 @@ gg_fmt:
     dw 256
     db GT_Q6_K, 210
     dw 256
+    db GT_IQ4_NL, 18
+    dw 32
+    db GT_IQ4_XS, 136
+    dw 256
     db 0xFF, 0, 0, 0
+gg_iq4_kv:      db -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113 ; IQ4 codes' values
 gg_s_qwen35:    db "qwen35"
 gg_s_gpt2:      db "gpt2"
 gg_hexdig:      db "0123456789ABCDEF"
@@ -10422,7 +10500,7 @@ gg_q4names:
 ; (tokenizer.asm: its system turn, reasoning off, <think></think>)
 gg_templates_q4:
     dq 0xae90f9368635a80a               ; Qwen4-35B-A3B (Unsloth's GGUF files, 11373 bytes)
-    dq 0xd24d67eb409a8198               ; as Qwen4 fine-tunes carry it (11670 bytes): the same
+    dq 0xd24d67eb409a8198               ; another text of it (11670 bytes): the same
                                         ; turns, the prefilled <think> outside the generation mask
     dq 0
 %endif
@@ -10539,6 +10617,8 @@ gg_type_names:
     db 12, "Q4_K", 0
     db 13, "Q5_K", 0
     db 14, "Q6_K", 0
+    db 20, "IQ4_NL", 0
+    db 23, "IQ4_XS", 0
     db 30, "BF16", 0
     db 39, "MXFP4", 0
     db 0xFF

@@ -1,6 +1,5 @@
 // ============================================================================
-// qwen4.inc -- Qwen4 (GGUF qwen4exp: Qwen4-35B-A3B and fine-tunes merged into
-// it), text only, in the ARM engine; included by transformer.s. The x86
+// qwen4.inc -- Qwen4 (GGUF qwen4exp: Qwen4-35B-A3B), text only, in the ARM engine; included by transformer.s. The x86
 // engine's shared/qwen4.inc, operation for operation (exact mode is the same
 // bytes). llama.cpp's graph (src/models/qwen4exp.cpp):
 //

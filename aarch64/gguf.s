@@ -6030,6 +6030,8 @@ gg_item_ba:
         CONV_ENTRY gg_c_f16, MF_GG_F16
         CONV_ENTRY gg_c_bf16, MF_GG_BF16
         CONV_ENTRY gg_c_q5_1, MF_GG_Q5_1
+        CONV_ENTRY gg_c_iq4nl, MF_GG_IQ4_NL
+        CONV_ENTRY gg_c_iq4xs, MF_GG_IQ4_XS
 
         .type gg_conv_rows, %function
 gg_conv_rows:
@@ -6603,6 +6605,63 @@ gg_d_q5_1:
         add     x3, x3, #1
         cmp     x3, #32
         b.lo    1b
+        ret
+
+// gg_d_iq4nl: an IQ4_NL block (fp16 d, 16 code bytes) -> 32 float32 weights
+// d * k[q], k the 16 values of gg_iq4_kv: weights 0 .. 15 are the bytes' low
+// nibbles, 16 .. 31 their high ones. Leaf.
+gg_d_iq4nl:
+        ldr     h0, [x0]
+        fcvt    s0, h0
+        add     x2, x0, #2
+        b       gg_d_iq16
+
+// gg_d_iq4xs: an IQ4_XS super-block {fp16 d, u16 the high two bits of eight
+// scales, 4 bytes of their low four (sub-block 0 in the low nibble), 128 code
+// bytes} -> 256 floats. Sub-block s of 32 weights (code bytes 16 s ..):
+//     w = (d * (sc[s] - 32)) * k[q]
+gg_d_iq4xs:
+        mov     x15, x30
+        ldr     h1, [x0]
+        fcvt    s1, h1                          // d
+        ldrh    w8, [x0, #2]
+        ldr     w9, [x0, #4]
+        add     x2, x0, #8
+        mov     x7, #8
+1:
+        and     w10, w9, #15
+        and     w11, w8, #3
+        orr     w10, w10, w11, lsl #4
+        sub     w10, w10, #32
+        lsr     w9, w9, #4
+        lsr     w8, w8, #2
+        scvtf   s0, w10
+        fmul    s0, s1, s0                      // d * (sc - 32)
+        bl      gg_d_iq16
+        subs    x7, x7, #1
+        b.ne    1b
+        ret     x15
+
+// gg_d_iq16(s0 scale, x2 16 code bytes, x1 out): 32 weights s0 * k[q], the low
+// nibbles' 16, then the high ones'; x1 and x2 move past them. Clobbers x3 - x6, s2, s3.
+gg_d_iq16:
+        ADDR    x3, gg_iq4_kv
+        mov     x4, #16
+1:
+        ldrb    w5, [x2], #1
+        and     w6, w5, #15
+        ldrsb   w6, [x3, x6]
+        scvtf   s2, w6
+        fmul    s2, s0, s2
+        lsr     w5, w5, #4
+        ldrsb   w5, [x3, x5]
+        scvtf   s3, w5
+        fmul    s3, s0, s3
+        str     s3, [x1, #64]
+        str     s2, [x1], #4
+        subs    x4, x4, #1
+        b.ne    1b
+        add     x1, x1, #64
         ret
 
 // gg_mx_rows(x0 src, x1 dst, x2 rows, x3 K): GGUF MXFP4 rows (K/32 blocks of
@@ -8325,7 +8384,10 @@ gg_x53:         .asciz  "exp_probs_b.bias"              // nemotron_h_moe: the r
 // GGUF matrix types the loader turns into engine rows: {type, MF_*}; 0xFF ends the list
 gg_mtypes:
         .byte   0, MF_GG_F32, 1, MF_GG_F16, 30, MF_GG_BF16, 8, MF_GG_Q8_0, 10, MF_GG_Q2_K, 11, MF_GG_Q3_K
-        .byte   12, MF_GG_Q4_K, 13, MF_GG_Q5_K, 14, MF_GG_Q6_K, 6, MF_GG_Q5_0, 7, MF_GG_Q5_1, 0xFF
+        .byte   12, MF_GG_Q4_K, 13, MF_GG_Q5_K, 14, MF_GG_Q6_K, 6, MF_GG_Q5_0, 7, MF_GG_Q5_1
+        .byte   20, MF_GG_IQ4_NL, 23, MF_GG_IQ4_XS, 0xFF
+gg_iq4_kv:                                      // the values of IQ4_NL and IQ4_XS codes
+        .byte   -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113
 // GGUF tensor type numbers and names (for the refusal line); 0xFF ends the list
         .balign 16
 gg_q5_tab:                                      // gg_q5_rows: tbl selectors, then bit masks
@@ -8357,6 +8419,10 @@ gg_type_names:
         .asciz  "Q5_K"
         .byte   14
         .asciz  "Q6_K"
+        .byte   20
+        .asciz  "IQ4_NL"
+        .byte   23
+        .asciz  "IQ4_XS"
         .byte   30
         .asciz  "BF16"
         .byte   39
@@ -8417,7 +8483,8 @@ gg_e_phi3freqs: .asciz  "error: GGUF phi3 file with rope_freqs.weight, which lla
         .global gg_conv
 gg_conv:                                        // by MF_*: (x0 src, x1 dst, x2 rows, x3 K) -> engine rows
         .quad   0, gg_q8_rows, gg_q4k_rows, gg_c_q6k, gg_c_q3k, gg_c_q5k, gg_c_q2k, gg_c_q4k
-        .quad   gg_c_f32, gg_c_f16, gg_c_bf16, gg_q6_keep, gg_mx_rows, gg_q5_rows, gg_c_q5_1
+        .quad   gg_c_f32, gg_c_f16, gg_c_bf16, gg_q6_keep, gg_mx_rows, gg_q5_rows, gg_c_q5_1, gg_c_iq4nl
+        .quad   gg_c_iq4xs
 .macro  FMT fdec, vdec, bytes, n, d
         .quad   \fdec, \vdec
         .word   \bytes, \n, \d, 0
@@ -8438,6 +8505,8 @@ gg_fmt_tab:                                     // by MF_*, FT_*
         FMT     0, 0, 17, 32, 0                 // MXFP4 kept (gpt-oss's experts)
         FMT     gg_d_q5_0, 0, 22, 32, 0         // Q5_0 (to Q8_0 rows: gg_q5_rows)
         FMT     gg_d_q5_1, 0, 24, 32, 0         // Q5_1
+        FMT     gg_d_iq4nl, 0, 18, 32, 0        // IQ4_NL
+        FMT     gg_d_iq4xs, 0, 136, 256, 0      // IQ4_XS
 gg_keys:        .quad   gg_k0, gg_k1, gg_k2, gg_k3, gg_k4, gg_k5, gg_k6, gg_k7, gg_k8, gg_k9
                 .quad   gg_k10, gg_k11, gg_k12, gg_k13, gg_k14, gg_k15, gg_k16, gg_k17, gg_k18, gg_k19
                 .quad   gg_k20, gg_k21, gg_k22, gg_k23, gg_k24, gg_k25, gg_k26, gg_k27, gg_k28, gg_k29
@@ -8471,7 +8540,7 @@ gg_q4names:     .quad   gg_n_ohcn, 21, TN_OHCN, gg_n_ohcd, 21, TN_OHCD, gg_n_ohc
 // FNV-1a (64 bit) of the Qwen4 chat templates the built-in one (arch_tpls 18) stands for
 gg_templates_q4:
         .quad   0xae90f9368635a80a              // Qwen4-35B-A3B (Unsloth's GGUF files, 11373 bytes)
-        .quad   0xd24d67eb409a8198              // as Qwen4 fine-tunes carry it (11670 bytes): the
+        .quad   0xd24d67eb409a8198              // another text of it (11670 bytes): the
                                                 // same turns, the prefilled <think> outside the
                                                 // generation mask
         .quad   0

@@ -278,6 +278,12 @@ def _rz(r):
     return r == 255
 
 
+# XEMU_POISON=1: a CTA's registers, predicates and shared memory start as noise
+# (a GPU's start as the slot's last CTA left them), not as zeros
+POISON = os.environ.get("XEMU_POISON") == "1"
+POISON_RNG = np.random.default_rng(99)
+
+
 class Cta:
     def __init__(self, k, entry, ctaid, block, cbuf, mem, shmem, regs, audit):
         self.k, self.ctaid, self.cbuf, self.mem = k, ctaid, cbuf, mem
@@ -289,7 +295,12 @@ class Cta:
         for w in range(nw):
             wp = Warp(w, min(WARP, block - w * WARP), regs)
             wp.pc[:] = entry
+            if POISON:                  # what an earlier CTA left in the slot
+                wp.r[:255] = POISON_RNG.integers(0, 1 << 32, (255, WARP), dtype=np.uint32)
+                wp.p[:7] = POISON_RNG.integers(0, 2, (7, WARP)).astype(bool)
             self.warps.append(wp)
+        if POISON:
+            self.smem[:] = POISON_RNG.bytes(len(self.smem))
         self.steps = 0
         self.rng = np.random.default_rng(12345 + 7 * ctaid[0] + 131 * ctaid[1] + 8191 * ctaid[2])
 

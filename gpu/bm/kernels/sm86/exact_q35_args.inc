@@ -1,0 +1,482 @@
+; ============================================================================
+; kernels/sm86/exact_q35_args.inc - the argument writers and predicates of
+; exact mode's rows for the dense Qwen3.5 files (exact_q35.inc, the rows in
+; exact_q35_rows.inc) and the weight rows made at load for them
+; (x35_derive, from pack_derive_alt)
+; ============================================================================
+
+; x35_derive(rbx = tensor record) -> eax layout (0: none), rdx bytes, ecx
+; stride: a matrix of a file without experts. Q4_K: the dense pack's rows
+; (LAY_Q4ROWS: the certified GEMMs' and GEMVs'); Q6_K and Q5_K: Q8_0 rows
+; (the CPU loaders' integer and float routes), which every graph reads.
+x35_derive:
+    xor eax,eax
+    mov ecx,[rbx+TR_NE0]
+    test ecx,ecx
+    jz .r
+    test ecx,255
+    jnz .r
+    mov eax,[rbx+TR_TYPE]
+    cmp eax,WT_Q4_K
+    je .q4
+    cmp eax,WT_Q6_K
+    je .q8
+    cmp eax,WT_Q5_K
+    je .q8
+    xor eax,eax
+.r: ret
+.q8:
+    mov eax,ecx
+    shr eax,4
+    add ecx,eax
+    add ecx,15
+    and ecx,-16
+    mov eax,LAY_Q8ROWS
+    jmp .n
+.q4:
+    shr ecx,8
+    imul ecx,ecx,176
+    mov eax,LAY_Q4ROWS
+.n: push rax
+    push rcx
+    lea rdi,[rel moe_name]              ; experts: the rows on the file's blocks
+    mov esi,moe_name_n
+    call t_find
+    pop rcx
+    pop rdx
+    test rax,rax
+    jnz .no
+    mov eax,edx
+    mov edx,ecx
+    imul rdx,[rbx+TR_NE1]
+    ret
+.no:
+    xor eax,eax
+    ret
+
+; the load-time rows: grid (rows, K / 256)
+a_x35_cv:
+    call a_x_cv
+    mov eax,[rsi+OPA_K]
+    shr eax,8
+    mov r8d,[rsi+OPA_M]
+    QG rcx, r8d, eax, 1
+    ret
+
+; ---- alpha and beta (a row a value head: X35_ABM rows at most) are f32 dots
+; in the contract, whatever the file's type; every other matrix is an integer
+; product. Q8_0 alone has a row for the first (p_x35_dot), and the integer
+; rows refuse a matrix that small (p_x35_mv, p_xwv): no wrong bytes
+%define X35_ABM         64
+p_x35_mv:
+    xor eax,eax
+    cmp dword [rdi+OPA_M],X35_ABM
+    ja p_x_mv
+    ret
+
+p_x35_mm:
+    xor eax,eax
+    cmp dword [rdi+OPA_M],X35_ABM
+    ja p_x_mm
+    ret
+
+p_x35_dot:
+    xor eax,eax
+    cmp dword [rdi+OPA_M],X35_ABM
+    ja .r
+    cmp dword [rdi+OPA_M1],0
+    jne .r
+    cmp dword [rdi+OPA_ADD],0
+    jne .r
+    test dword [rdi+OPA_K],255
+    setz al
+.r: ret
+
+a_x35_dot:
+    mov rax,[rsi+OPA_OUT_VA]
+    mov [rdi+0x160],rax
+    mov rax,[rsi+OPA_W]
+    mov [rdi+0x168],rax
+    mov rax,[rsi+OPA_IN_VA]
+    mov [rdi+0x170],rax
+    mov eax,[rsi+OPA_K]
+    mov [rdi+0x178],eax
+    mov [rdi+0x180],eax
+    mov eax,[rsi+OPA_WSTRIDE]
+    mov [rdi+0x17c],eax
+    mov eax,[rsi+OPA_LDY]
+    test eax,eax
+    jnz .ld
+    mov eax,[rsi+OPA_M]
+.ld:
+    mov [rdi+0x184],eax
+    mov eax,[rsi+OPA_M]
+    mov r8d,[rsi+OPA_ROWS]
+    GRID eax,r8w,1
+    ret
+
+; ---- the convolution, silu and the q / k norms; then the state after the
+; chunk, from the same input rows
+p_x35_conv:
+    xor eax,eax
+    test dword [rdi+OPA_M],127
+    jnz .r
+    mov ecx,[rdi+CVA_NQK]
+    add ecx,ecx
+    add ecx,[rdi+CVA_NV]
+    shl ecx,7
+    cmp ecx,[rdi+OPA_M]
+    sete al
+.r: ret
+
+a_x35_conv:
+    push rbx
+    mov rbx,rsi
+    call .bank
+    mov eax,[rbx+OPA_M]
+    shr eax,7
+    mov r8d,[rbx+OPA_ROWS]
+    GRID eax,r8w,1
+    QNEW k_x_cstate35, 40, 0x400, 256, 0, 0
+    test rax,rax
+    jz .r
+    mov rcx,rax
+    lea rdi,[rax+256]
+    call .bank
+    mov eax,[rbx+OPA_M]
+    add eax,255
+    shr eax,8
+    QG rcx, eax, 1, 1
+.r: pop rbx
+    ret
+.bank:
+    mov rax,[rbx+OPA_IN_VA]
+    mov [rdi+0x160],rax
+    mov rax,[rbx+OPA_W]
+    mov [rdi+0x168],rax
+    mov rax,[rbx+CVA_STATE]
+    mov [rdi+0x170],rax
+    mov rax,[rbx+OPA_OUT_VA]
+    mov [rdi+0x178],rax
+    mov rax,[rbx+OPA_IN2_VA]
+    mov [rdi+0x180],rax
+    mov rax,[rbx+OPA_A3_VA]
+    mov [rdi+0x188],rax
+    mov eax,[rbx+OPA_M]
+    mov [rdi+0x190],eax
+    mov eax,[rbx+CVA_NQK]
+    mov [rdi+0x194],eax
+    mov eax,[rbx+CVA_NV]
+    shl eax,7
+    mov [rdi+0x198],eax
+    mov eax,[rbx+CVA_EPS]
+    mov [rdi+0x19c],eax
+    mov eax,[rbx+OPA_ROWS]
+    mov [rdi+0x1a0],eax
+    ret
+
+; ---- the delta rule: decay and beta in place of the alpha and beta rows,
+; then a CTA a value head over the chunk's tokens in order
+p_x35_delta:
+    xor eax,eax
+    mov ecx,[rdi+DTA_NV]
+    test ecx,ecx
+    jz .r
+    lea r8d,[rcx-1]
+    test ecx,r8d                        ; (k_x_gate35: a power of two)
+    jnz .r
+    cmp dword [rdi+DTA_NQK],0
+    setne al
+.r: ret
+
+a_x35_delta:
+    push rbx
+    mov rbx,rsi
+    mov rax,[rbx+OPA_A3_VA+8]
+    mov [rdi+0x160],rax
+    mov rax,[rbx+OPA_A3_VA+16]
+    mov [rdi+0x168],rax
+    mov rax,[rbx+OPA_W]
+    mov [rdi+0x170],rax
+    mov rax,[rbx+OPA_W2]
+    mov [rdi+0x178],rax
+    mov eax,[rbx+DTA_NV]
+    mov [rdi+0x184],eax
+    imul eax,[rbx+OPA_ROWS]
+    mov [rdi+0x180],eax
+    add eax,31
+    shr eax,5
+    GRID eax,1,1
+    QNEW k_x_delta35, 240, 1024, 128, 0, 0
+    test rax,rax
+    jz .r
+    mov rcx,rax
+    lea rdi,[rax+256]
+    mov rax,[rbx+OPA_IN_VA]
+    mov [rdi+0x160],rax
+    mov rax,[rbx+OPA_IN2_VA]
+    mov [rdi+0x168],rax
+    mov rax,[rbx+OPA_A3_VA]
+    mov [rdi+0x170],rax
+    mov rax,[rbx+OPA_A3_VA+8]
+    mov [rdi+0x178],rax
+    mov rax,[rbx+OPA_A3_VA+16]
+    mov [rdi+0x180],rax
+    mov rax,[rbx+DTA_STATE]
+    mov [rdi+0x188],rax
+    mov rax,[rbx+OPA_OUT_VA]
+    mov [rdi+0x190],rax
+    mov eax,[rbx+DTA_NQK]
+    mov [rdi+0x198],eax
+    mov eax,[rbx+OPA_ROWS]
+    mov [rdi+0x1a0],eax
+    mov eax,[rbx+DTA_NV]
+    mov [rdi+0x19c],eax
+    QG rcx, eax, 1, 1
+.r: pop rbx
+    ret
+
+; ---- the norm a head, times silu(z)
+p_x35_gnorm:
+    xor eax,eax
+    cmp dword [rdi+GNA_HDIM],128
+    jne .r
+    test dword [rdi+OPA_M],127
+    setz al
+.r: ret
+
+a_x35_gnorm:
+    mov rax,[rsi+OPA_IN_VA]
+    mov [rdi+0x160],rax
+    mov rax,[rsi+OPA_W]
+    mov [rdi+0x168],rax
+    mov rax,[rsi+OPA_IN2_VA]
+    mov [rdi+0x170],rax
+    mov rax,[rsi+OPA_OUT_VA]
+    mov [rdi+0x178],rax
+    mov eax,[rsi+GNA_EPS]
+    mov [rdi+0x184],eax
+    mov eax,[rsi+OPA_M]
+    mov [rdi+0x180],eax
+    shr eax,7
+    mov r8d,[rsi+OPA_ROWS]
+    GRID eax,r8w,1
+    ret
+
+; ---- gated attention: heads of 256, 64 rotary dims, q | gate a head
+p_x35_rope:
+    xor eax,eax
+    cmp dword [rdi+ATA_ROT],64
+    jne .r
+    test dword [rdi+ATA_FLAGS],ATF_QGATE
+    jz .r
+    cmp dword [rdi+ATA_KVSTRIDE],0
+    je .r
+    cmp dword [rdi+ATA_HDIM],256
+    sete al
+.r: ret
+
+a_x35_rope:
+    mov rax,[rsi+OPA_IN_VA]
+    mov [rdi+0x160],rax
+    mov rax,[rsi+ATA_QNORM]
+    mov [rdi+0x168],rax
+    mov rax,[rsi+ATA_KNORM]
+    mov [rdi+0x170],rax
+    mov rax,[rsi+ATA_KCACHE]
+    mov [rdi+0x178],rax
+    mov rax,[rsi+ATA_VCACHE]
+    mov [rdi+0x180],rax
+    mov rax,[rsi+ATA_COS]
+    mov [rdi+0x188],rax
+    mov rax,[rsi+OPA_IN2_VA]
+    mov [rdi+0x190],rax
+    mov rax,[rsi+OPA_A3_VA]
+    mov [rdi+0x1a0],rax
+    mov eax,[rsi+ATA_KVSTRIDE]
+    mov [rdi+0x1b0],eax
+    mov eax,[rsi+ATA_EPS]
+    mov [rdi+0x1b4],eax
+    mov rax,[rsi+OPA_OUT_VA]
+    mov [rdi+0x1b8],rax
+    mov eax,[rsi+ATA_NH]
+    mov [rdi+0x1a8],eax
+    mov r8d,[rsi+ATA_NKV]
+    mov [rdi+0x1ac],r8d
+    add eax,r8d
+    mov r8d,[rsi+OPA_ROWS]
+    GRID eax,r8w,1
+    mov ecx,0x198                       ; the state block (exact_moe_args.inc)
+    jmp q3_state
+
+p_x35_att_t:                            ; the tile: a group of 4
+    mov eax,[rdi+ATA_NKV]
+    shl eax,2
+    cmp eax,[rdi+ATA_NH]
+    je p_x35_att
+    xor eax,eax
+    ret
+
+p_x35_att:                              ; heads of 256, a group of 4 at most
+    xor eax,eax
+    cmp dword [rdi+ATA_HDIM],256
+    jne .r
+    test dword [rdi+ATA_FLAGS],ATF_GATE
+    jz .r
+    cmp dword [rdi+ATA_KVSTRIDE],0
+    je .r
+    mov ecx,[rdi+ATA_NKV]
+    test ecx,ecx
+    jz .r
+    push rdx
+    mov eax,[rdi+ATA_NH]
+    xor edx,edx
+    div ecx
+    mov ecx,edx
+    pop rdx
+    test ecx,ecx
+    jnz .no
+    dec eax
+    cmp eax,3
+    ja .no
+    mov eax,1
+    ret
+.no:
+    xor eax,eax
+.r: ret
+
+a_x35_attn:
+    call a_x_attn35                     ; out, q, K, V, state, group, block, grid
+    mov eax,[rsi+ATA_NH]
+    shl eax,8
+    mov [rdi+0x188],eax                 ; q rows: the rotated queries alone
+    add eax,eax
+    mov [rdi+0x1a8],eax                 ; q | gate rows
+    mov rax,[rsi+OPA_IN2_VA]
+    mov [rdi+0x1a0],rax
+    mov dword [rdi+0x194],0x3d800000    ; 1 / sqrt(256)
+    ret
+
+; ---- gate, up, silu(gate) up as FMT_Q8E: gate | up into the scratch A3
+p_x35_glu1:
+    xor eax,eax
+    cmp dword [rdi+OPA_WT1],WT_Q4_K
+    jne .r
+    mov ecx,[rdi+OPA_M]
+    cmp ecx,[rdi+OPA_M1]
+    jne .r
+    test ecx,31
+    jnz .r
+    test dword [rdi+OPA_K],255
+    setz al
+.r: ret
+p_x35_glub:
+    xor eax,eax
+    test dword [rdi+OPA_M],63
+    jz p_x35_glu1
+    ret
+
+; .bank(rdi = cbuf, rbx = OPA, r12 = ctx, rax = W, r8d = the output's column)
+x35_glu_bank:
+    mov [rdi+0x168],rax
+    mov r8d,r8d
+    shl r8,2
+    add r8,[rbx+OPA_A3_VA]
+    mov [rdi+0x160],r8
+    mov rax,[r12+OC_Q8E]
+    mov [rdi+0x170],rax
+    mov rax,[r12+OC_Q8E_XS]
+    mov [rdi+0x178],rax
+    mov rax,[r12+OC_Q8E_XSUM]
+    mov [rdi+0x180],rax
+    mov eax,[rbx+OPA_M]
+    mov [rdi+0x188],eax
+    mov eax,[rbx+OPA_K]
+    mov [rdi+0x18c],eax
+    mov eax,[rbx+OPA_WSTRIDE]
+    mov [rdi+0x190],eax
+    mov dword [rdi+0x194],0
+    ret
+
+%macro X35_GLU 4                        ; writer, kernel, registers, 1: a chunk
+%1:
+    push rbx
+    push r12
+    push r13
+    mov rbx,rsi
+    mov r12,rdx
+    mov rax,[rbx+OPA_W]
+    xor r8d,r8d
+    call .one
+    QNEW %2, %3, 0x400, 128, 0, 0
+    test rax,rax
+    jz .r
+    mov rcx,rax
+    lea rdi,[rax+256]
+    mov rax,[rbx+OPA_W1]
+    mov r8d,[rbx+OPA_M]
+    call .one
+    jmp x35_glu_mul
+.r: pop r13
+    pop r12
+    pop rbx
+    ret
+.one:
+    call x35_glu_bank
+%if %4
+    mov eax,[rbx+OPA_M]
+    mov r8d,eax
+    shr r8d,6
+    add eax,eax
+    mov [rdi+0x198],eax                 ; gate | up a row
+    mov eax,[rbx+OPA_ROWS]
+    mov [rdi+0x19c],eax
+    XLDB
+    mov [rdi+0x1a0],eax
+    shr eax,5
+    QG rcx, eax, r8d, 1
+%else
+    mov dword [rdi+0x198],32
+    mov eax,[rbx+OPA_M]
+    add eax,15
+    shr eax,4
+    QG rcx, eax, 1, 1
+%endif
+    ret
+%endmacro
+X35_GLU a_x35_glu1, k_x_mv_q4k, 72, 0
+X35_GLU a_x35_glub, k_x_mm_q4k, 216, 1
+
+; the last launch of either: k_x_swiglu (the writers' frame)
+x35_glu_mul:
+    QNEW k_x_swiglu, 56, 0x400, 256, 0, 0
+    test rax,rax
+    jz .r
+    mov rcx,rax
+    lea rdi,[rax+256]
+    mov rax,[rbx+OPA_A3_VA]
+    mov [rdi+0x160],rax
+    mov rax,[r12+OC_Q8E]
+    mov [rdi+0x168],rax
+    mov rax,[r12+OC_Q8E_XS]
+    mov [rdi+0x170],rax
+    mov rax,[r12+OC_Q8E_XSUM]
+    mov [rdi+0x178],rax
+    mov qword [rdi+0x188],0
+    mov eax,[rbx+OPA_ROWS]
+    mov r8d,eax
+    XLDB
+    mov [rdi+0x194],eax
+    mov eax,[rbx+OPA_M]
+    mov [rdi+0x180],eax
+    mov [rdi+0x190],eax
+    lea edx,[rax+rax]
+    mov [rdi+0x184],edx
+    shr eax,5
+    add eax,7
+    shr eax,3
+    QG rcx, eax, r8d, 1
+.r: pop r13
+    pop r12
+    pop rbx
+    ret

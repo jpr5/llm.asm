@@ -2409,7 +2409,7 @@ derive_weights:
     imul r12,rbx,TR_SIZE
     lea rcx,[rel t_rec]
     add r12,rcx
-    cmp dword [r12+TR_LAY2],0
+    cmp qword [r12+TR_VA2],0
     je .pk_p
     ; exact mode's prompt rows: the relayout call reads the tensor as uploaded
     mov rax,[r12+TR_VA2]
@@ -3108,6 +3108,17 @@ rope_angles_init:
     jz .oom
     mov [rel g_angles_va],rax
     mov [rel ops_ctx+OC_ROPE],rax
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jz .fast
+    ; exact mode: the CPU engines' binary64 frequencies, no cache
+    lea rdi,[rel rope_freq]
+    mov rsi,[rel g_rope_dims]
+    movd xmm0,[rel g_rope_theta]
+    call init_rope_freqs
+    xor eax,eax
+    pop rbx
+    ret
+.fast:
     ; frequencies: theta ^ (-2i / dims)
     xor ecx,ecx
 .f: cvtsi2ss xmm0,ecx
@@ -3176,6 +3187,8 @@ rope_angles:
     push r13
     mov r12d,edi
     mov r13d,esi
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jnz .exact
     lea eax,[r12+r13]
     cmp eax,ROPE_CACHE_N
     ja .live
@@ -3225,6 +3238,29 @@ rope_angles:
     pop r12
     pop rbx
 .r: ret
+.exact:                                 ; cos and sin as the CPU engines' tables
+    xor ebx,ebx
+.xp:
+    mov rcx,[rel g_rope_dims]
+    mov eax,ebx
+    imul rax,rcx
+    shr rcx,1
+    lea rdi,[rel rope_host]
+    lea rdi,[rdi+rax*4]
+    lea rsi,[rdi+rcx*4]
+    lea rdx,[rel rope_freq]
+    lea r8d,[r12+rbx]
+    call compute_rope_cs
+    inc ebx
+    cmp ebx,r13d
+    jb .xp
+    mov eax,r13d
+    imul rax,[rel g_rope_dims]
+    lea rdx,[rax*4]
+    lea rsi,[rel rope_host]
+    mov rdi,[rel g_angles_va]
+    call stream
+    jmp .d
 
 ; ===========================================================================
 ; The interpreter: a graph's code into op calls
@@ -3339,6 +3375,8 @@ wsel:
     jz .r
     cmp edx,WT_Q5_K                     ; read as Q8_0 rows alone (decode too)
     je .alt
+    cmp dword [rel ops_ctx+OC_FAM],FAM_QWEN35   ; the GGUF's blocks: the made
+    je .alt                             ; rows are all exact mode reads
     cmp dword [rel g_head_mode],0
     jne .r
     cmp esi,1
@@ -3350,6 +3388,9 @@ wsel:
     mov edx,WT_Q8_0
     mov ecx,[rdi+TR_STRIDE2]
     mov r8d,[rdi+TR_LAY2]
+    cmp r8d,LAY_Q4ROWS                  ; the tensor's type, other rows
+    jne .r
+    mov edx,WT_Q4_K
 .r: ret
 
 ; do_op(rdi = OP instruction) -> rax 0 | -1

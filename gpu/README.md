@@ -145,7 +145,7 @@ launch stream without a GPU and compares two (docs/GPU-OPS.md,
 "Verification").
 
 Not yet: more than one request at a time on the GPU, embeddings / rerank,
-structured output, exact mode for Qwen3.5 and the mixtures of experts, the other
+structured output, exact mode for the mixtures of experts and the other
 dense families (docs/GPU-OPS.md, "Next").
 
 A row of `scripts/dist/models.tsv` lists the GPU families it is released

@@ -21,7 +21,12 @@ CPU engine:
                       layers 0 and 2 (Q4_K in 1), tied Q6_K embedding;
                       aarch64/tests/phi3_test.py's vocabulary and template
 
-Each: head dim 128, FFN 512, 3 layers, attn_q, attn_k, attn_output, ffn_gate, ffn_up Q4_K; attn_v
+  synth-q35-g4.gguf   qwen35 (Unsloth's Qwen3.5-4B types): dim and FFN 256, 3 layers, Gated DeltaNet (1 key
+                      and 2 value heads) in 0 and 2, gated attention (4 heads of 256 on 1 KV
+                      head) in 1; attn_qkv and ssm_out Q5_K, ssm_alpha and ssm_beta Q8_0,
+                      ffn_down Q6_K (Q4_K in 2), attn_v and the tied embedding Q6_K
+
+The others: head dim 128, FFN 512, 3 layers, attn_q, attn_k, attn_output, ffn_gate, ffn_up Q4_K; attn_v
 and ffn_down Q6_K in layers 0 and 2, Q4_K in layer 1; the Qwen vocabulary
 of aarch64/tests/gen_gguf.py (pre smollm and SmolLM2's template for llama,
 qwen2 and the Qwen3 template for qwen2; granite: gen_gguf's Granite vocabulary).
@@ -160,23 +165,83 @@ def build_phi3(rng):
     return head + b"\0" * (-len(head) % 32) + bytes(data)
 
 
+def build_q35(rng):
+    """build35's file (aarch64/tests/gen_gguf.py) with half as many key heads as value heads."""
+    dim, hidden, layers, heads, kv_heads, hd, hk, hv = 256, 256, 3, 4, 1, 256, 1, 2
+    tokens, types, merges = g.vocabulary(rng, q35=True)
+    a = "qwen35."
+    keys = [("general.architecture", g.STR, b"qwen35"), ("general.name", g.STR, b"synthetic"),
+            (a + "block_count", g.U32, layers), (a + "context_length", g.U32, 2048), (a + "embedding_length", g.U32, dim),
+            (a + "feed_forward_length", g.U32, hidden), (a + "attention.head_count", g.U32, heads),
+            (a + "attention.head_count_kv", g.U32, kv_heads), (a + "rope.freq_base", g.F32, 10000000.0),
+            (a + "attention.layer_norm_rms_epsilon", g.F32, 1e-6), (a + "attention.key_length", g.U32, hd),
+            (a + "attention.value_length", g.U32, hd), (a + "ssm.conv_kernel", g.U32, 4), (a + "ssm.state_size", g.U32, 128),
+            (a + "ssm.group_count", g.U32, hk), (a + "ssm.time_step_rank", g.U32, hv), (a + "ssm.inner_size", g.U32, hv * 128),
+            (a + "full_attention_interval", g.U32, 2), (a + "rope.dimension_count", g.U32, 64),
+            ("tokenizer.ggml.model", g.STR, b"gpt2"), ("tokenizer.ggml.pre", g.STR, b"qwen35"),
+            ("tokenizer.ggml.tokens", g.ARR, (g.STR, tokens)), ("tokenizer.ggml.token_type", g.ARR, (g.I32, types)),
+            ("tokenizer.ggml.merges", g.ARR, (g.STR, merges)), ("tokenizer.ggml.eos_token_id", g.U32, 248046),
+            ("tokenizer.ggml.padding_token_id", g.U32, 248055),
+            ("tokenizer.chat_template", g.STR, open(os.path.join(g.HERE, "qwen35_chat_template.jinja"), "rb").read()),
+            ("general.quantization_version", g.U32, 2), ("general.file_type", g.U32, 15)]
+    q, kvd, val, conv = heads * hd, kv_heads * hd, hv * 128, (2 * hk + hv) * 128
+    F, Q4, Q5, Q6, Q8 = g.T_F32, g.T_Q4_K, g.T_Q5_K, g.T_Q6_K, g.T_Q8_0
+    tens = [("output_norm.weight", F, [dim]), ("token_embd.weight", Q6, [dim, len(tokens)])]
+    for l in range(layers):
+        b = "blk.%d." % l
+        six = Q6 if l != 2 else Q4
+        tens += [(b + "attn_norm.weight", F, [dim]), (b + "post_attention_norm.weight", F, [dim]),
+                 (b + "ffn_down.weight", six, [hidden, dim]), (b + "ffn_gate.weight", Q4, [dim, hidden]),
+                 (b + "ffn_up.weight", Q4, [dim, hidden])]
+        if l == 1:
+            tens += [(b + "attn_q.weight", Q4, [dim, 2 * q]), (b + "attn_k.weight", Q4, [dim, kvd]),
+                     (b + "attn_v.weight", Q6, [dim, kvd]), (b + "attn_output.weight", Q4, [q, dim]),
+                     (b + "attn_q_norm.weight", F, [hd]), (b + "attn_k_norm.weight", F, [hd])]
+        else:
+            tens += [(b + "attn_qkv.weight", Q5, [dim, conv]), (b + "attn_gate.weight", Q4, [dim, val]),
+                     (b + "ssm_alpha.weight", Q8, [dim, hv]), (b + "ssm_beta.weight", Q8, [dim, hv]),
+                     (b + "ssm_conv1d.weight", F, [4, conv]), (b + "ssm_a", F, [hv]), (b + "ssm_dt.bias", F, [hv]),
+                     (b + "ssm_norm.weight", F, [128]), (b + "ssm_out.weight", Q5, [val, dim])]
+    g.MAKE[Q6] = g.q6k_tensor
+    data, infos = bytearray(), b""
+    for name, t, dims in tens:
+        data += b"\0" * (-len(data) % 32)
+        off = len(data)
+        n = int(np.prod(dims))
+        lo, hi = ((-0.8, -0.01) if name.endswith("ssm_a") else (-4, 4) if name.endswith("ssm_dt.bias") else
+                  (-0.6, 0.6) if name.endswith("ssm_conv1d.weight") else (0.5, 1.5))
+        if t == F:
+            data += rng.uniform(lo, hi, n).astype(np.float32).tobytes()
+        else:
+            data += g.MAKE[t](rng, dims[1], dims[0])
+        infos += g.s(name.encode()) + struct.pack("<I", len(dims)) + b"".join(struct.pack("<Q", d) for d in dims)
+        infos += struct.pack("<IQ", t, off)
+    head = b"GGUF" + struct.pack("<IQQ", 3, len(tens), len(keys)) + b"".join(g.kv(*k) for k in keys) + infos
+    return head + b"\0" * (-len(head) % 32) + bytes(data)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
     ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--only", help="this file alone")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     for name, kw in (("synth-ll-g4.gguf", dict(arch="llama", heads=2, kv_heads=1, ropef=True)),
                      ("synth-ll-g4u.gguf", dict(arch="llama", heads=4, kv_heads=1, untied=True)),
                      ("synth-q2-g4.gguf", dict(arch="qwen2", heads=4, kv_heads=2, bias=True)),
                      ("synth-gr-g4.gguf", dict(arch="granite", heads=4, kv_heads=1))):
+        if a.only not in (None, name):
+            continue
         blob = build(np.random.default_rng(a.seed + len(name)), **kw)
         open(os.path.join(a.out, name), "wb").write(blob)
         print("%s: %d bytes" % (name, len(blob)))
-    name = "synth-phi3-g4.gguf"
-    blob = build_phi3(np.random.default_rng(a.seed + len(name)))
-    open(os.path.join(a.out, name), "wb").write(blob)
-    print("%s: %d bytes" % (name, len(blob)))
+    for name, make in (("synth-phi3-g4.gguf", build_phi3), ("synth-q35-g4.gguf", build_q35)):
+        if a.only not in (None, name):
+            continue
+        blob = make(np.random.default_rng(a.seed + len(name)))
+        open(os.path.join(a.out, name), "wb").write(blob)
+        print("%s: %d bytes" % (name, len(blob)))
 
 
 if __name__ == "__main__":

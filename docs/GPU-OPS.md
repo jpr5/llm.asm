@@ -241,7 +241,9 @@ timeout`.
 
 qwen35moe is not served in exact mode: `gate_add` has no exact row (it would
 be `moe_sig`'s binary64 steps and one fma), nor do the Q8_0 matrices of its
-files and Qwen3.5's DeltaNet layers. Metal serves the three ops in fast mode (docs/METAL.md) and builds `qwen35moe.opb` and `qwen4.opb`;
+files (the DeltaNet steps' rows: "Exact mode for Qwen3.5 dense" below). Metal
+serves the three ops in fast mode (docs/METAL.md) and builds `qwen35moe.opb`
+and `qwen4.opb`;
 `qwen3moe.asm` is not yet in Metal's build (`scripts/metal/build.sh`,
 `prog.s`'s choice by architecture). Its program now reads q, k and v as one
 stacked matmul into a `qkv` row (as `qwen3.asm`), keeps the KV cache in
@@ -1829,7 +1831,8 @@ Exact mode reads long prompts slowly. Whole requests, one run each:
 | | fast | 3.13 s | 3.10 s (104 written) | 1.90 s |
 
 Not run: `engine=--exact` in `LLM.CFG`, exact mode in the container (`tie-gpu`
-on VFIO), other models from an image, a refused model on a GPU.
+on VFIO), other models from an image (Qwen3.5-4B's exact mode has run under
+Linux alone: "Exact mode for Qwen3.5 dense" below), a refused model on a GPU.
 
 How the exact rows map the CPU engines' choices:
 
@@ -1862,6 +1865,69 @@ How the exact rows map the CPU engines' choices:
   register sets, the next step's loads issued before the step's IMMAs.
 - `TIE_DUMP_LOGITS=PATH tieops MODEL ids FILE N` writes the prompt's logits
   (float32, the CPU engine's `--dump-logits`).
+
+### Exact mode for Qwen3.5 dense (December 22, 2026)
+
+`qwen35.asm`'s exact rows on sm86 (`exact_q35_rows.inc`; kernels
+`exact_q35.inc`, writers and predicates `exact_q35_args.inc`) serve a file
+with Q4_K, Q5_K and Q6_K matrices and Q8_0 `ssm_alpha` / `ssm_beta`
+(Unsloth's Qwen3.5-4B Q4_K_M). The matrices are read from rows made on the
+GPU at load (`x35_derive`), beside the file's blocks: Q4_K as the dense
+pack's rows (`LAY_Q4ROWS`), Q6_K and Q5_K as Q8_0 rows (`LAY_Q8ROWS`; the
+CPU loaders' integer and float routes). Prompts, decode and the LM head all
+read them (`wsel`), so the dense family's exact GEMMs and GEMVs serve every
+matrix. This costs about the weights' size again in device memory, which
+the context's size counts (`alt_bytes`). The steps the dense family does not
+have:
+
+| op | exact row |
+|---|---|
+| `matmul` (`ssm_alpha`, `ssm_beta`) | `k_x_dot_q8g`: f32 dots over the Q8_0 blocks as floats, 32 lanes and the tree; at most 64 rows. A file with another type there is refused in exact mode |
+| `conv_l2` | `k_x_conv35`: a warp a head and token, the 4-tap fma chain, silu, the q / k norms; then `k_x_cstate35`, the state after the chunk |
+| `delta` | `k_x_gate35`: decay and beta in binary64 as the CPU's; then `k_x_delta35`: a CTA a value head, its 128 x 128 state in registers, the chunk's tokens one after another |
+| `gated_norm` | `k_x_gnorm35` |
+| `rope_kv`, `attention` | `k_x_rope35`, `k_x_attn35` and (a group of 4, a prompt) `k_x_attn35_t`: heads of 256, 64 rotary dims, the output gate; the attention steps are `k_x_attn`'s |
+| `ffn_glu` | gate and up by the Q4_K GEMM or GEMV, `k_x_swiglu` |
+
+The per-run RoPE rows (`rope_angles`) are the CPU engines' binary64
+frequencies, sines and cosines in exact mode, x87's as before in fast mode.
+`k_x_gate35`'s reciprocal (an f32 seed, three Newton steps) equals the
+correctly rounded one on 700 million divisors but for the mantissa of all
+ones, one binary64 ulp low; that cannot change beta, and no case of it in the
+decay's logarithm has been seen.
+
+`tests/exact/gpu/test_x35.py` checks each kernel on the SASS emulator
+against `exact_ref.c`, also with registers, predicates and shared memory
+starting as noise (`XEMU_POISON=1`); `make test-exact-gpu-audit` runs them
+under the hazard audit (the binary64 kernel under `XEMU_COLLECT=1` instead:
+upstream's emulator does not have its instructions). `gen_fam_gguf.py`'s
+`synth-q35-g4.gguf` is a whole small model of these types: `make
+test-exact-gpu-prompts-q35` compares its logits on the emulator with the CPU
+engine's for prompts of 1, 5 (a one-token tail) and 9 ids and for the decode
+step after 3.
+
+On hardware (December 22, 2026, sessions tie-q35exact-gpu1 to gpu4; Unsloth's
+Qwen3.5-4B Q4_K_M, sha256 `00fe7986`; NVIDIA's driver 610.43.02) every run
+gave the bytes of the x86 CPU engine's `--exact`:
+
+| | A10G (g5.xlarge) | L4 (g6.xlarge) | L40S (g6e.xlarge) |
+|---|---|---|---|
+| prompt logits, `synth-q35-g4.gguf`, 1 to 1,500 ids, chunks of 4, 32, 300 and 512 | 12 of 12 | 12 of 12 | 12 of 12 |
+| prompt logits, the 4B, 1 to 1,200 ids, chunks of 16, 32, 128 and 512 | 15 of 15 | 10 of 10 | 10 of 10 |
+| prompt logits, the 4B, 4,000 ids | not run | the same | the same |
+| 128 greedy tokens after prompts of 7, 33, 43, 700 and 3,068 ids | 5 of 5 | 5 of 5 | 5 of 5 |
+
+(The CPU engine ends the 7-id one at its end token, the 122nd; the GPU's are
+the same up to there.) Speed, `lbench 512 128`, ms, exact / fast:
+
+| GPU | 512-token prompt | 128 tokens written |
+|---|---|---|
+| A10G | 176 / 78 | 1,654 / 896 |
+| L4 | 227 / 113 | 2,702 / 1,601 |
+| L40S | 83.5 / 36.6 | 1,220 / 618 |
+
+Other Qwen3.5 sizes and other files' types have not been run in exact mode on
+a GPU.
 
 ### Exact speed (December 17, 2026)
 
@@ -1952,7 +2018,7 @@ llama.cpp's MMQ; where in them is to be measured.
 | `argmax` | the first index of the largest value | any tree that keeps the smaller index on ties gives it (NaN-free inputs); whether fast's row does is to be checked |
 | `embed` | `fl(float(w) * ws)` per value; a Q6_K embedding widened to Q8_0 first | elementwise |
 | `last_row` | a copy | fast's row serves both modes |
-| `conv_l2`, `delta`, `gated_norm` | the CPU engines' Qwen3.5 kernels (x86 and arm64 agree on golden vectors, `docs/VERIFICATION.md` "Qwen3.5"); not written into `docs/EXACT.md` yet | the delta rule token by token in prompts too (the CPU reads a chunk with the arithmetic of one token at a time; fast's chunked prefill form is another rounding), parallel over heads and value columns |
+| `conv_l2`, `delta`, `gated_norm` | "Gated DeltaNet (Qwen3.5)" | the delta rule token by token in prompts too (the CPU reads a chunk with the arithmetic of one token at a time; fast's chunked prefill form is another rounding), a CTA a value head: "Exact mode for Qwen3.5 dense" above |
 | sampling | "LM head, argmax, sampling": `sample_top_p` on the host | the host's sampler, on the exact logits |
 
 ### How it plugs in
@@ -1988,10 +2054,7 @@ llama.cpp's MMQ; where in them is to be measured.
    `embed`; the integer-route Q6_K -> Q8_0 layout at load. The integer work
    of a GEMM is fast's; the float work is one `FMUL` and two `FFMA` per
    output per 32-block, and one more chain per residue class to reduce.
-2. Qwen3.5: write its conv, delta, gate and gated-norm steps into
-   `docs/EXACT.md` from the CPU kernels (with golden groups), then the rows:
-   a token-by-token delta prefill, the widened Q8_0 rows for every Q6_K
-   matrix.
+2. Qwen3.5: done for dense files ("Exact mode for Qwen3.5 dense" above).
 3. The GPU golden driver and an end-to-end check against the CPU's exact
    mode (`--dump-all-logits`, ids), on A10G and L4 in the same session as
    the speed runs.

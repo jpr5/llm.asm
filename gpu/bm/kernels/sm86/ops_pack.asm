@@ -130,6 +130,7 @@ ROW OP_SWIGLU, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F16P, PC_ANY, 0, 0, k_
 ; the last row of a chunk (the head reads one row)
 ROW OP_LAST_ROW, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_copy_last_x, 24, 0x400, 256, 1, a_last_row, 0, 0, 0
 %include "exact_rows.inc"
+%include "exact_q35_rows.inc"
 %include "dense_rows.inc"
 pack_table_end:
 
@@ -1295,7 +1296,10 @@ pack_forms:
 pack_derive:
     call kh_scan                        ; the ffn_down matrices (kq128_args.inc)
     cmp esi,FAM_QWEN35
-    je q35_derive
+    jne .none
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jz q35_derive                       ; (its copies are the fast rows')
+.none:
     xor eax,eax
     ret
 
@@ -1304,6 +1308,7 @@ pack_derive:
 %include "qwen4_args.inc"
 %include "exact_args.inc"
 %include "exact_moe_args.inc"
+%include "exact_q35_args.inc"
 %include "dense_args.inc"
 %include "kq128_args.inc"
 %include "exact_code.inc"

@@ -113,8 +113,8 @@ graph forward
       matmul w=wq[L] in=xn out=qkv
       matmul w=wk[L] in=xn out=k
       matmul w=wv[L] in=xn out=v
-      rope_kv in=qkv in2=k a3=v out=q qnorm=q_norm[L] knorm=k_norm[L] kcache=kc vcache=vc cos=ra sin=ra nh=nh nkv=nkv hdim=hd rot=rot eps=eps flags=27
-      attention in=q in2=qkv a3=asc out=og kcache=kc vcache=vc nh=nh nkv=nkv hdim=hd flags=26
+      rope_kv in=qkv in2=k a3=v out=q qnorm=q_norm[L] knorm=k_norm[L] kcache=kc vcache=vc cos=ra sin=ra nh=nh nkv=nkv hdim=hd rot=rot kvstride=MAXSEQ*hd*kvb eps=eps flags=27
+      attention in=q in2=qkv a3=asc out=og kcache=kc vcache=vc nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb flags=26
       matmul w=wo[L] in=og out=x add=1
     end
     norm in=x out=xn weight=post_norm[L] eps=eps k=dim

@@ -501,6 +501,8 @@ pack_derive_alt:
     xor eax,eax
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
     jz .r
+    cmp esi,FAM_QWEN35
+    je .q35
     cmp esi,FAM_QWEN3
     jne .r
     mov ecx,[rbx+TR_NLEN]
@@ -565,6 +567,13 @@ pack_derive_alt:
 .r: pop r12
     pop rbx
     ret
+.q35:
+%ifdef X_NO_Q35                         ; a pack without exact_q35_rows.inc
+    jmp .r
+%else
+    call x35_derive
+    jmp .r
+%endif
 
 section .bss
 g_dname:        resb 128

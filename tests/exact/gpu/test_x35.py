@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""test_x35.py -- the dense Qwen3.5 family's exact rows (gpu/bm/kernels/sm86/
+exact_q35.inc) on the emulator against the contract's reference
+(tests/exact/ref/exact_ref.c: ref_conv4, ref_l2norm, ref_dn_gate, ref_dn_head,
+ref_sigmoid_mul, ref_attend_head ..), byte for byte.
+test_x35.py [GROUP ...]  (default: all)"""
+import ctypes
+import sys
+
+import numpy as np
+
+import xlayout
+import xtest
+import xemu
+
+K = None
+MODS = "exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_q35"
+F, P = np.float32, xtest.ptr
+
+
+def kern():
+    global K
+    if K is None:
+        K = xtest.kernels("".join('%%include "%s.inc"\n' % m for m in MODS.split()))
+    return K
+
+
+def ref():
+    L = xtest.ref()
+    f, p, sz, i = ctypes.c_float, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int
+    L.ref_conv4.argtypes = [p, p, p, sz]
+    L.ref_dn_head.argtypes = [p, p, p, p, p, f, f]
+    L.ref_dn_gate.argtypes = [f, f, f, f, p, p]
+    L.ref_l2norm.argtypes = [p, sz, i, f]
+    L.ref_sigmoid_mul.argtypes = [p, p, sz]
+    return L
+
+
+def c(a):
+    return np.ascontiguousarray(a).copy()
+
+
+def state(mem, start, B):
+    st = np.zeros(16, np.uint32)
+    st[1], st[4], st[5] = start, B, start
+    return mem.put(st)
+
+
+def noise(rng, shape, lo=-6, hi=6):
+    return (rng.standard_normal(shape) * np.exp2(rng.integers(lo, hi, shape))).astype(F)
+
+
+def t_cv(rng):
+    """the load-time rows of GGUF blocks against the dense pack's own
+    conversions (test_xattn.py checks those against the converter)"""
+    k, ok = kern(), True
+    M, KK = 3, 512
+    for kind in ("q6", "q5", "q4"):
+        mem = xemu.Memory()
+        g = {"q6": lambda: xlayout.q6k_gguf(rng, M, KK), "q5": lambda: xlayout.q5k_gguf(rng, M, KK),
+             "q4": lambda: xlayout.q4k_gguf(rng, M, KK)}[kind]()
+        ds = KK // 256 * 176 if kind == "q4" else KK + KK // 16
+        W, D = mem.put(g), mem.zeros(M * ds, 0xA5)
+        p = xemu.Params().q(0x160, D).q(0x168, W).d(0x170, KK).d(0x174, g.shape[1]).d(0x178, ds)
+        k.launch("k_x_cv_%skg" % kind, (M, KK // 256, 1), 32 if kind == "q4" else 256, p.bytes(), mem)
+        got = mem.get(D, np.uint8, M * ds)
+        if kind == "q4":
+            want = xlayout.q4k_dev_rows(g, KK).reshape(-1)
+        else:
+            dev = xlayout.q6k_dev_rows(g, KK) if kind == "q6" else g
+            mem2 = xemu.Memory()
+            E = mem2.zeros(M * ds, 0xA5)
+            p = xemu.Params().q(0x160, E).q(0x168, mem2.put(dev)).d(0x170, KK).d(0x174, dev.shape[1]).d(0x178, ds)
+            k.launch("k_x_cv_%sk" % kind, (KK // 256, M, 1), 256, p.bytes(), mem2)
+            want = mem2.get(E, np.uint8, M * ds)
+        ok &= xtest.report("cv %s" % kind, got.view(F), want.view(F))
+    return ok
+
+
+def t_dot(rng):
+    k, L, ok = kern(), ref(), True
+    for M, KK, B in ((3, 256, 2), (2, 2560, 1)):
+        nb = KK // 32
+        g = rng.integers(0, 256, (M, nb, 34)).astype(np.uint8)
+        g[:, :, 0:2] = xlayout.f16_bits(rng, M * nb).reshape(M, nb, 1).view(np.uint8).reshape(M, nb, 2)
+        x = noise(rng, (B, KK))
+        mem = xemu.Memory()
+        Y = mem.zeros(4 * B * M)
+        p = (xemu.Params().q(0x160, Y).q(0x168, mem.put(g)).q(0x170, mem.put(x)).d(0x178, KK).d(0x17c, nb * 34)
+             .d(0x180, KK).d(0x184, M))
+        k.launch("k_x_dot_q8g", (M, B, 1), 32, p.bytes(), mem)
+        w = (g[:, :, 2:].view(np.int8).astype(F) * c(g[:, :, 0:2]).view(np.float16).astype(F)).reshape(M, KK)
+        want = [L.ref_dot_f32(P(c(x[b])), P(c(w[m])), KK) for b in range(B) for m in range(M)]
+        ok &= xtest.report("dot M=%d K=%d B=%d" % (M, KK, B), mem.get(Y, F, B * M), want)
+    return ok
+
+
+def t_conv(rng):
+    k, L, ok = kern(), ref(), True
+    eps, qs = F(1e-6), F(1 / np.sqrt(np.float64(128)))
+    for hk, hv, B in ((2, 4, 1), (1, 2, 2), (2, 2, 5)):
+        C, kd, vd = (2 * hk + hv) * 128, hk * 128, hv * 128
+        x, st, w = noise(rng, (B, C), -3, 4), noise(rng, (3, C), -3, 4), noise(rng, (C, 4), -3, 3)
+        x[0, 0:128] = 0
+        st[:, 0:128] = 0
+        mem = xemu.Memory()
+        X, S = mem.put(x), mem.put(st)
+        q, kk, v = mem.zeros(4 * B * kd), mem.zeros(4 * B * kd), mem.zeros(4 * B * vd)
+        p = (xemu.Params().q(0x160, X).q(0x168, mem.put(w)).q(0x170, S).q(0x178, q).q(0x180, kk).q(0x188, v)
+             .d(0x190, C).d(0x194, hk).d(0x198, vd).f(0x19c, float(eps)).d(0x1a0, B))
+        k.launch("k_x_conv35", (C // 128, B, 1), 32, p.bytes(), mem)
+        k.launch("k_x_cstate35", ((C + 255) // 256, 1, 1), 256, p.bytes(), mem)
+        s, wt, out = c(st), c(w.T), []
+        for b in range(B):
+            y = c(x[b])
+            L.ref_conv4(P(y), P(s), P(wt), C)
+            L.ref_silu_mul(P(y), P(np.ones(C, F)), C)
+            for u in range(2 * hk):
+                h = c(y[u * 128:u * 128 + 128])
+                L.ref_l2norm(P(h), 128, int(u < hk), float(qs))
+                y[u * 128:u * 128 + 128] = h
+            out.append(y)
+        out = np.array(out)
+        tag = "hk=%d hv=%d B=%d" % (hk, hv, B)
+        ok &= xtest.report("conv q " + tag, mem.get(q, F, B * kd), out[:, :kd].reshape(-1))
+        ok &= xtest.report("conv k " + tag, mem.get(kk, F, B * kd), out[:, kd:2 * kd].reshape(-1))
+        ok &= xtest.report("conv v " + tag, mem.get(v, F, B * vd), out[:, 2 * kd:].reshape(-1))
+        ok &= xtest.report("conv state " + tag, mem.get(S, F, 3 * C), s.reshape(-1))
+    return ok
+
+
+def t_gate(rng):
+    k, L, H, B = kern(), ref(), 32, 24
+    a = (rng.standard_normal((B, H)) * 8).astype(F)
+    b = (rng.standard_normal((B, H)) * 8).astype(F)
+    a[0, :8] = [0, -0.0, 20, 20.000002, 30, -40, -100, 19.999998]
+    b[0, :10] = [0, -0.0, 40, -40, 88, -88, 120, -120, -160, 1e-30]
+    nea, dt = -np.exp(rng.uniform(0, 3, H)).astype(F), (rng.standard_normal(H) * 3).astype(F)
+    dt[:8] = 0
+    mem = xemu.Memory()
+    A, E = mem.put(a), mem.put(b)
+    p = (xemu.Params().q(0x160, A).q(0x168, E).q(0x170, mem.put(nea)).q(0x178, mem.put(dt)).d(0x180, B * H).d(0x184, H))
+    k.launch("k_x_gate35", (B * H // 32, 1, 1), 32, p.bytes(), mem)
+    wd, wb = np.zeros((B, H), F), np.zeros((B, H), F)
+    for i in range(B):
+        for h in range(H):
+            d, e = np.zeros(1, F), np.zeros(1, F)
+            L.ref_dn_gate(a[i, h], dt[h], nea[h], b[i, h], P(d), P(e))
+            wd[i, h], wb[i, h] = d[0], e[0]
+    ok = xtest.report("gate dec", mem.get(A, F, B * H), wd.reshape(-1))
+    return xtest.report("gate beta", mem.get(E, F, B * H), wb.reshape(-1)) and ok
+
+
+def t_delta(rng):
+    k, L, ok = kern(), ref(), True
+    for hk, H, B in ((1, 2, 3), (2, 4, 1)):
+        q, kk = noise(rng, (B, hk * 128), -6, -2), noise(rng, (B, hk * 128), -6, -2)
+        v, S = noise(rng, (B, H * 128), -3, 3), noise(rng, (H, 128, 128), -4, 3)
+        dec, beta = rng.random((B, H)).astype(F), rng.random((B, H)).astype(F)
+        mem = xemu.Memory()
+        ST, O = mem.put(S), mem.zeros(4 * B * H * 128)
+        p = (xemu.Params().q(0x160, mem.put(q)).q(0x168, mem.put(kk)).q(0x170, mem.put(v)).q(0x178, mem.put(dec))
+             .q(0x180, mem.put(beta)).q(0x188, ST).q(0x190, O).d(0x198, hk).d(0x19c, H).d(0x1a0, B))
+        k.launch("k_x_delta35", (H, 1, 1), 128, p.bytes(), mem, shmem=1024)
+        w = c(S)
+        out = np.zeros((B, H, 128), F)
+        for h in range(H):
+            s = c(w[h])
+            for b in range(B):
+                o = np.zeros(128, F)
+                u = h % hk * 128
+                L.ref_dn_head(P(s), P(c(q[b, u:u + 128])), P(c(kk[b, u:u + 128])), P(c(v[b, h * 128:h * 128 + 128])),
+                              P(o), dec[b, h], beta[b, h])
+                out[b, h] = o
+            w[h] = s
+        tag = "hk=%d H=%d B=%d" % (hk, H, B)
+        ok &= xtest.report("delta o " + tag, mem.get(O, F, B * H * 128), out.reshape(-1))
+        ok &= xtest.report("delta S " + tag, mem.get(ST, F, H * 16384), w.reshape(-1))
+    return ok
+
+
+def t_gnorm(rng):
+    k, L, H, B, eps = kern(), ref(), 3, 2, 1e-6
+    M = H * 128
+    x, z, w = noise(rng, (B, M)), noise(rng, (B, M), -3, 5), (rng.random(128) + 0.5).astype(F)
+    x[0, :128] = 0
+    z[1, :4] = [0, -0.0, 100, -100]
+    mem = xemu.Memory()
+    Y = mem.zeros(4 * B * M)
+    p = xemu.Params().q(0x160, mem.put(x)).q(0x168, mem.put(w)).q(0x170, mem.put(z)).q(0x178, Y).d(0x180, M).f(0x184, eps)
+    k.launch("k_x_gnorm35", (H, B, 1), 32, p.bytes(), mem)
+    want = []
+    for b in range(B):
+        o = np.zeros(M, F)
+        for h in range(H):
+            y = np.zeros(128, F)
+            L.ref_rmsnorm(P(y), P(c(x[b, h * 128:h * 128 + 128])), P(w), 128, F(eps))
+            o[h * 128:h * 128 + 128] = y
+        g = c(z[b])
+        L.ref_silu_mul(P(g), P(o), M)
+        want.append(g)
+    return xtest.report("gated norm", mem.get(Y, F, B * M), np.concatenate(want))
+
+
+def t_rope(rng):
+    k, L, HD, eps, ok = kern(), ref(), 256, 1e-6, True
+    for nh, nkv, B, start, ms in ((4, 2, 3, 0, 8), (4, 1, 2, 5, 8)):
+        qg, kk, v = noise(rng, (B, nh, 2, HD)), noise(rng, (B, nkv, HD)), noise(rng, (B, nkv, HD))
+        qn, kn = (rng.random(HD) + 0.5).astype(F), (rng.random(HD) + 0.5).astype(F)
+        cs = rng.uniform(-1, 1, (B, 2, 32)).astype(F)
+        mem = xemu.Memory()
+        stride = ms * HD * 4
+        Q, KC, VC = mem.zeros(4 * B * nh * HD), mem.zeros(nkv * stride), mem.zeros(nkv * stride)
+        p = (xemu.Params().q(0x160, mem.put(qg)).q(0x168, mem.put(qn)).q(0x170, mem.put(kn)).q(0x178, KC).q(0x180, VC)
+             .q(0x188, mem.put(cs)).q(0x190, mem.put(kk)).q(0x198, state(mem, start, B)).q(0x1a0, mem.put(v))
+             .d(0x1a8, nh).d(0x1ac, nkv).d(0x1b0, stride).f(0x1b4, eps).q(0x1b8, Q))
+        k.launch("k_x_rope35", (nh + nkv, B, 1), 32, p.bytes(), mem)
+        wq, wk, wv = np.zeros((B, nh, HD), F), np.zeros((nkv, ms, HD), F), np.zeros((nkv, ms, HD), F)
+        for b in range(B):
+            for h in range(nh + nkv):
+                x = c(qg[b, h, 0] if h < nh else kk[b, h - nh])
+                y = np.zeros(HD, F)
+                L.ref_rmsnorm(P(y), P(x), P(qn if h < nh else kn), HD, F(eps))
+                r = c(y[:64])
+                L.ref_rope_apply(P(r), P(c(cs[b, 0])), P(c(cs[b, 1])), 1, 64)
+                y[:64] = r
+                if h < nh:
+                    wq[b, h] = y
+                else:
+                    wk[h - nh, start + b], wv[h - nh, start + b] = y, v[b, h - nh]
+        tag = "nh=%d nkv=%d start=%d" % (nh, nkv, start)
+        ok &= xtest.report("rope q " + tag, mem.get(Q, F, B * nh * HD), wq.reshape(-1))
+        ok &= xtest.report("rope k " + tag, mem.get(KC, F, nkv * ms * HD), wk.reshape(-1))
+        ok &= xtest.report("rope v " + tag, mem.get(VC, F, nkv * ms * HD), wv.reshape(-1))
+    return ok
+
+
+def t_attn(rng):
+    k, L, HD, ok = kern(), ref(), 256, True
+    cases = [("k_x_attn35", 4, 1, 0, 1), ("k_x_attn35", 4, 1, 69, 1), ("k_x_attn35_t", 4, 1, 1, 2),
+             ("k_x_attn35_t", 4, 1, 510, 4), ("k_x_attn35", 2, 1, 1100, 1)]
+    for name, nh, nkv, start, B in cases:
+        g, ms = nh // nkv, start + B + 3
+        q, qg = noise(rng, (B, nh, HD), -2, 2), noise(rng, (B, nh, 2, HD), -3, 5)
+        kc, vc = noise(rng, (nkv, ms, HD), -2, 2), noise(rng, (nkv, ms, HD), -4, 4)
+        mem = xemu.Memory()
+        O = mem.zeros(4 * B * nh * HD)
+        p = (xemu.Params().q(0x160, O).q(0x168, mem.put(q)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc))
+             .q(0x180, state(mem, start, B)).d(0x188, nh * HD).d(0x18c, nh * HD).d(0x190, ms * HD * 4)
+             .f(0x194, 0.0625).d(0x198, g).q(0x1a0, mem.put(qg)).d(0x1a8, 2 * nh * HD))
+        k.launch(name, (nkv, B, 1), 32 * g, p.bytes(), mem, shmem=0xC600 if name.endswith("_t") else 0x4400)
+        want = []
+        for b in range(B):
+            for h in range(nh):
+                n = start + b + 1
+                o = np.zeros(HD, F)
+                L.ref_attend_head(P(c(q[b, h])), P(c(kc[h // g, :n])), P(c(vc[h // g, :n])), n, HD, F(0.0625), 512, P(o))
+                L.ref_sigmoid_mul(P(o), P(c(qg[b, h, 1])), HD)
+                want.append(o)
+        ok &= xtest.report("%s start=%d B=%d" % (name, start, B), mem.get(O, F, B * nh * HD), np.concatenate(want))
+    return ok
+
+
+GROUPS = {"cv": t_cv, "dot": t_dot, "conv": t_conv, "gate": t_gate, "delta": t_delta, "gnorm": t_gnorm,
+          "rope": t_rope, "attn": t_attn}
+
+
+def main(names=()):
+    ok = True
+    for n in names or GROUPS:
+        ok &= bool(GROUPS[n](np.random.default_rng(35)))
+    print("x35:", "ok" if ok else "FAIL")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

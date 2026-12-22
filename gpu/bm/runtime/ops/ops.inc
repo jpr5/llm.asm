@@ -53,6 +53,9 @@
 %define LAY_HOST        4               ; not uploaded: a tensor of a second GGUF
                                         ; (Qwen4's PLE table, ops_ple_base) read in
                                         ; host memory; its VA is the host address
+%define LAY_Q4ROWS      5               ; the pack's Q4_K rows made on the GPU from the
+                                        ; file's blocks: exact mode of a family whose
+                                        ; weights are the GGUF's (pack_derive_alt)
 %define LAY_ANY         0xffffffff
 
 ; ---------------------------------------------------------------------------

@@ -45,6 +45,8 @@ p_xwv:
     xor eax,eax
     cmp dword [rdi+OPA_M1],0
     jne .r
+    cmp dword [rdi+OPA_M],64            ; (ssm_alpha, ssm_beta: exact_q35_args.inc)
+    jbe .r
     test dword [rdi+OPA_K],255
     setz al
 .r: ret

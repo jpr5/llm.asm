@@ -103,7 +103,7 @@ jobs:
       - run: make test-gpu-programs
       # The exact kernels on upstream's SM86 emulator: the static pass over the
       # whole image, then the emulator tests' cases with every hazard collected
-      # (about two minutes)
+      # (about five minutes)
       - run: make test-exact-gpu-audit
 
   prompts:

@@ -17,6 +17,9 @@ pack_code_start:
 %include "exact_rope.inc"
 %include "exact_scale.inc"
 %include "exact_moe.inc"
+%ifndef X_NO_Q35                        ; (a pack without exact_q35_rows.inc)
+%include "exact_q35.inc"
+%endif
 %include "moe_kernels.inc"
 %include "qwen4_kernels.inc"
 align 256

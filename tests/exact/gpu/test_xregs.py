@@ -16,14 +16,14 @@ import xtest
 import xemu
 
 SRC = '%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_cv.inc"\n' \
-      '%include "exact_cv5.inc"\n%include "exact_moe.inc"\n'
+      '%include "exact_cv5.inc"\n%include "exact_moe.inc"\n%include "exact_q35.inc"\n'
 
 
 def main():
     k = xtest.kernels(SRC)
     rows = {}
     d = os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm86")
-    for line in open(os.path.join(d, "exact_rows.inc")).readlines():
+    for line in open(os.path.join(d, "exact_rows.inc")).readlines() + open(os.path.join(d, "exact_q35_rows.inc")).readlines():
         if re.match(r"\s*[XBE]ROW\s", line):
             f = [x.strip() for x in line.split(";")[0].split(None, 1)[1].split(",")]
             if f[10].startswith("k_x_"):

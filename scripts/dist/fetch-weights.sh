@@ -97,6 +97,7 @@ fetch:*)
 	gguf_pin || die "row $ROW (fetch) needs its pin file $DIST/pins/$ROW.tsv"
 	say "EXTRA_REVISION=$PIN_COMMIT"
 	say "# $ROW: the image downloads $PIN_URL (sha256 $PIN_SHA) when it starts; nothing to fetch now"
+	[ -z "$PLE_URL" ] || say "# $ROW: and its PLE table $PLE_URL (sha256 $PLE_SHA)"
 	if [ -z "$DRY_RUN" ] && [ -n "${GITHUB_ENV:-}" ]; then say "EXTRA_REVISION=$PIN_COMMIT" >> "$GITHUB_ENV"; fi
 	exit 0 ;;
 kev:*)

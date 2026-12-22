@@ -171,7 +171,9 @@ ENTRYPOINT ["/server"]
 # ---- (f) server-fetch: engine + HTTP front end, no model inside. The server
 # downloads the pinned file (MODEL_URL, MODEL_SHA256, MODEL_SIZE) into
 # /models on first start and checks it (server/fetch.go): for a model too
-# large to carry in an image. Mount a volume on /models to keep it:
+# large to carry in an image. PLE_*: the second file of a Qwen4 model, its
+# PLE table, fetched the same way. CTX_LEN: the image's default context
+# (config.sh, row_ctx). Mount a volume on /models to keep it:
 #   docker run --rm -p 8080:8080 -v tie-models:/models IMAGE
 FROM tools AS fetchdir
 RUN mkdir -p /models /fetch-licenses \
@@ -184,6 +186,11 @@ ARG MODEL_FILE=model.gguf
 ARG MODEL_URL=""
 ARG MODEL_SHA256=""
 ARG MODEL_SIZE=""
+ARG PLE_FILE=""
+ARG PLE_URL=""
+ARG PLE_SHA256=""
+ARG PLE_SIZE=""
+ARG CTX_LEN=2048
 LABEL org.opencontainers.image.source="https://github.com/jpr5/llm.asm" \
       org.opencontainers.image.licenses="MIT"
 COPY --from=engine /out/asm-llm /asm-llm
@@ -193,7 +200,9 @@ COPY --from=fetchdir /fetch-licenses/ /licenses/
 COPY --from=licenses / /licenses/
 COPY --from=fetchdir --chown=65532:65532 /models /models
 ENV LISTEN=:8080 ENGINE_PATH=/asm-llm MODEL_PATH=/models/${MODEL_FILE} MODEL_NAME=${MODEL_NAME} \
-    MODEL_URL=${MODEL_URL} MODEL_SHA256=${MODEL_SHA256} MODEL_SIZE=${MODEL_SIZE}
+    MODEL_URL=${MODEL_URL} MODEL_SHA256=${MODEL_SHA256} MODEL_SIZE=${MODEL_SIZE} \
+    PLE_PATH=${PLE_FILE:+/models/${PLE_FILE}} PLE_URL=${PLE_URL} PLE_SHA256=${PLE_SHA256} PLE_SIZE=${PLE_SIZE} \
+    CTX_LEN=${CTX_LEN}
 USER 65532:65532
 VOLUME /models
 EXPOSE 8080

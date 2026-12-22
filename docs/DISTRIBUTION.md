@@ -165,6 +165,13 @@ only then serves ([server/README.md](../server/README.md#model-file-downloaded-a
 
     docker run --rm -p 8080:8080 -v tie-models:/models ghcr.io/jpr5/tie:server-qwen3.6-35b-a3b-ud-q4_k_m
 
+A Qwen4 model is two files. The second line of its pin file, with `ple` as
+the sixth field, pins the PLE table: any repository, the file with its folder
+there, and a size. The image then has `PLE_URL`, `PLE_SHA256`, `PLE_SIZE` and
+`PLE_PATH` too, labels `LABEL_NS.model.ple.sha256`, `.bytes` and `.url`, and
+the table's own paragraph in `NOTICE.TXT`. `FETCH_SMOKE_MAX` is compared with
+the sum of both files.
+
 The signed image pins the file by its sha256, so the signature covers the
 weights as it does for a baked image. The volume serves every later
 release that pins the same file. Without network access to Hugging Face,
@@ -190,7 +197,7 @@ nothing is pushed again, and users upgrading pull only the engine layers.
 ### Rows past a hosted runner
 
 A row whose model needs more than a hosted runner's 16 GB of memory gets
-no image until it has run somewhere that holds it. Three rows are pinned
+no image until it has run somewhere that holds it. Four rows are pinned
 and `hold` until then, each a fetch row (download on first start, as
 `qwen3.6-35b-a3b-ud-q4_k_m`):
 
@@ -199,6 +206,7 @@ and `hold` until then, each a fetch row (download on first start, as
 | `nemotron-3-nano-30b-a3b-q4_k_m` | Unsloth's Q4_K_M, 24.6 GB | 25.6 GB on x86-64 (Q5_0 experts kept), about 33 GB on ARM64 | the fetch image on a 64 GiB machine per architecture (r7g.2xlarge, r7i.2xlarge): `smoke.sh`, then `TIE_EXACT=1` and the same bytes on both |
 | `gemma-4-26b-a4b-it-q8_0` | ggml-org's Q8_0, 26.9 GB | not measured; the model page sizes it at 32 GB | the same, 64 GiB per architecture |
 | `qwen3-next-80b-a3b-instruct-q4_k_m` | Unsloth's Q4_K_M, 48.5 GB | 48.9 GiB peak on x86-64, 48.7 GiB on ARM64 | the same on 128 GiB machines (r7g.4xlarge, r7i.4xlarge) with a 100 GB disk; the Qwen3.5 build of the x86 engine (`arch` `qwen35`) |
+| `qwen4-35b-a3b-ud-q4_k_m` | Unsloth's UD-Q4_K_M, 23.7 GB, and the PLE table in its second file, 11.5 GB | 31.6 GiB peak on ARM64, 32.2 GiB on x86-64 at the image's 8,192-token context (`row_ctx` in `config.sh`) after a 3,220-token prompt (the IQ4_XS, Q5_K and Q6_K experts become 8-bit rows; the table stays mapped) | run on Dec 22, 2026 on r8g.2xlarge and r7i.2xlarge, from images built there: first start (both files downloaded and checked, ready after 152 s and 180 s), `smoke.sh`, `tie verify`, a restart on the cached files, `TIE_EXACT=1` with the same answers on both. Left: the decision to ship |
 
 The release does not smoke them (over `FETCH_SMOKE_MAX`), as for
 Qwen3.6-35B-A3B. A GitHub larger runner (64 GB) would let the release
@@ -1177,6 +1185,7 @@ line, none of which is fixed yet.
 | Qwen3-0.6B, 1.7B, 4B | Apache-2.0 | "Copyright 2024 Alibaba Cloud"; no NOTICE file | `LICENSE` of each Hugging Face repository |
 | Qwen3.5-2B, Qwen3.5-0.8B-Base, Qwen3.5-4B-Base | Apache-2.0 | "Copyright 2026 Alibaba Cloud"; no NOTICE file | `LICENSE` of each Hugging Face repository |
 | Unsloth GGUF conversions | card: `license: apache-2.0`, linking to Qwen's LICENSE | none stated | the cards of `unsloth/Qwen3-1.7B-GGUF` and `unsloth/Qwen3.5-2B-GGUF` |
+| Qwen4-35B-A3B; `unsloth/Qwen4-35B-A3B-GGUF` (the model and its PLE table) | Apache-2.0 | "Copyright 2026 Alibaba Cloud"; no NOTICE file for either | `LICENSE` of each Hugging Face repository (the same file) |
 | Kev adapter and head | Apache-2.0 | "Copyright 2026 Jared Palmer"; no NOTICE file | `LICENSE` of `jaredpalmer/kev` on GitHub |
 | Kev's training data | each dataset its own (`licenses/notices/kev-data.txt`) | CC BY 4.0 credits for Banking77, CodeReviewer, FlakeFlagger, Aegis 2.0 | Kev's model card; the sources' own pages |
 

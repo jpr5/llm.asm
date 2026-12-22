@@ -99,6 +99,7 @@ STAGE="$WORK/weights-$KIND"
 if [ "$R_KIND" = fetch ]; then
 	SHA=$PIN_SHA BYTES=$PIN_SIZE EXT=${PIN_FILE##*.}
 	say "# no weights in the image: it downloads $PIN_URL ($BYTES bytes, sha256 $SHA) on first start"
+	[ -z "$PLE_URL" ] || say "# and its PLE table $PLE_URL ($PLE_SIZE bytes, sha256 $PLE_SHA)"
 else
 	SHA=$(sha256_of "$WEIGHTS")
 	BYTES=$(wc -c < "$WEIGHTS" | tr -d ' ')
@@ -132,9 +133,11 @@ if [ -n "${BUILD_MANIFEST:-}" ]; then
 fi
 # the attestation sign.sh attaches, written beside the digest
 model_json() {
-	printf '{"row":"%s","kind":"%s","model":"%s","quant":"%s","format":"%s","bytes":%s,"sha256":"%s","upstream":"%s","upstream_revision":"%s","extra_upstream":"%s","extra_upstream_revision":"%s","version":"%s","revision":"%s","licenses":"%s"%s}\n' \
+	_ple=""
+	[ -z "${PLE_URL:-}" ] || _ple=$(printf ',"ple":{"bytes":%s,"sha256":"%s","upstream":"%s","upstream_revision":"%s"}' "$PLE_SIZE" "$PLE_SHA" "$PLE_REPO" "$PLE_COMMIT")
+	printf '{"row":"%s","kind":"%s","model":"%s","quant":"%s","format":"%s","bytes":%s,"sha256":"%s","upstream":"%s","upstream_revision":"%s","extra_upstream":"%s","extra_upstream_revision":"%s","version":"%s","revision":"%s","licenses":"%s"%s%s}\n' \
 		"$ROW" "$KIND" "$R_MODEL" "$R_QUANT" "$EXT" "$BYTES" "$SHA" "$R_UPSTREAM" "$MODEL_REVISION" "$R_EXTRA" "$EXTRA_REVISION" "$VERSION" "$REVISION" "$LICENSES" \
-		"${MANIFEST_SHA:+,\"build_manifest_sha256\":\"$MANIFEST_SHA\"}" > "$WORK/$KIND.model.json"
+		"$_ple" "${MANIFEST_SHA:+,\"build_manifest_sha256\":\"$MANIFEST_SHA\"}" > "$WORK/$KIND.model.json"
 }
 WLIC=Apache-2.0
 case $R_MODEL in nemotron-3-nano-*) WLIC=LicenseRef-NVIDIA-Nemotron-Open-Model-License ;; esac
@@ -231,6 +234,16 @@ if [ "$R_KIND" = fetch ]; then
 	flag --build-arg; flag "MODEL_SHA256=$PIN_SHA"
 	flag --build-arg; flag "MODEL_SIZE=$PIN_SIZE"
 	flag --build-arg; flag "MODEL_FILE=$PIN_FILE"
+	flag --build-arg; flag "CTX_LEN=$(row_ctx)"
+	if [ -n "$PLE_URL" ]; then
+		label "$LABEL_NS.model.ple.sha256" "$PLE_SHA"
+		label "$LABEL_NS.model.ple.bytes" "$PLE_SIZE"
+		label "$LABEL_NS.model.ple.url" "$PLE_URL"
+		flag --build-arg; flag "PLE_URL=$PLE_URL"
+		flag --build-arg; flag "PLE_SHA256=$PLE_SHA"
+		flag --build-arg; flag "PLE_SIZE=$PLE_SIZE"
+		flag --build-arg; flag "PLE_FILE=$PLE_FILE"
+	fi
 fi
 flag --provenance=mode=max
 flag --sbom=true

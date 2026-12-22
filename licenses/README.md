@@ -79,6 +79,11 @@ What the fragments state, and where it was read:
 - Qwen3-Next (`Qwen/Qwen3-Next-80B-A3B-Instruct`, a `hold` row): the
   repository's `LICENSE` is the Apache License 2.0 with "Copyright 2024
   Alibaba Cloud"; no `NOTICE` file.
+- Qwen4 (`Qwen/Qwen4-35B-A3B`, a `hold` row): the repository's `LICENSE` is
+  the Apache License 2.0 with "Copyright 2026 Alibaba Cloud"; no `NOTICE`
+  file. `unsloth/Qwen4-35B-A3B-GGUF`, where both files come from, carries the
+  same file byte for byte (its DFlash drafter files under `MTP/` have their
+  own licence and are not used).
 - llm.asm upstream: MIT, the `LICENSE` at the root of this repository.
 
 The licence files were read through a summarising fetch, not compared byte

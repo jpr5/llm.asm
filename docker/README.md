@@ -114,6 +114,7 @@ x86-64).
 The `server-fetch` target is a server image without a model: build
 arguments `MODEL_URL`, `MODEL_SHA256`, `MODEL_SIZE` and `MODEL_FILE` give
 the file the server downloads into `/models` on first start and checks
+(`PLE_URL`, `PLE_SHA256`, `PLE_SIZE` and `PLE_FILE`: a Qwen4 model's PLE table)
 ([server/README.md](../server/README.md#model-file-downloaded-at-start)).
 `make image-server SERVER_TARGET=server-fetch` builds it. Run it with a
 volume, so the file is downloaded once:

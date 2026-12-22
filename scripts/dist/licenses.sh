@@ -51,6 +51,8 @@ fill() {  # fill FRAGMENT: the notice fragment with its @FIELDS@ replaced
 	    -e "s|@GGUF_UPSTREAM@|$EXTRA_UPSTREAM|g" -e "s|@GGUF_REVISION@|$(rev "$EXTRA_REVISION")|g" \
 	    -e "s|@KEV_UPSTREAM@|$EXTRA_UPSTREAM|g" -e "s|@KEV_REVISION@|$(rev "$EXTRA_REVISION")|g" \
 	    -e "s|@FETCH_URL@|${PIN_URL:-}|g" -e "s|@FETCH_SHA256@|${PIN_SHA:-}|g" \
+	    -e "s|@PLE_UPSTREAM@|${PLE_REPO:-}|g" -e "s|@PLE_REVISION@|$(rev "${PLE_COMMIT:-}")|g" \
+	    -e "s|@PLE_URL@|${PLE_URL:-}|g" -e "s|@PLE_SHA256@|${PLE_SHA:-}|g" \
 	    -e "s|@KEV_NAME@|$R_MODEL|g" -e "s|@MODEL_NAME@|$R_MODEL|g" -e "s|@QUANT@|$(printf '%s' "$R_QUANT" | tr a-z A-Z)|g" -e "s|@QUANT_DESC@|$QUANT_DESC|g" \
 	    "$L/notices/$1.txt"
 }
@@ -95,7 +97,8 @@ notice() {
 	export) say ""; fill changes-export ;;
 	gguf)   [ -n "$EXTRA_UPSTREAM" ] || die "row $ROW: the GGUF repository is not known (EXTRA_UPSTREAM=)"
 	        say ""; fill "$GGUF_NOTE" ;;
-	fetch)  say ""; fill "$GGUF_NOTE"; say ""; fill fetch ;;
+	fetch)  say ""; fill "$GGUF_NOTE"; say ""; fill fetch
+	        if [ -n "$PLE_URL" ]; then say ""; fill fetch-ple; fi ;;
 	kev)    [ -n "$EXTRA_UPSTREAM" ] && [ "$EXTRA_UPSTREAM" != unknown ] || die "row $ROW: the Kev repository is not known (EXTRA_UPSTREAM=)"
 	        say ""; fill kev; say ""; fill changes-kev; say ""; fill kev-data ;;
 	*) die "row $ROW: unknown kind $R_KIND" ;;

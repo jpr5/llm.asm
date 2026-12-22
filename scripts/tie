@@ -633,11 +633,22 @@ def read_pin(row):
     p = os.path.join(DIST, "pins", row + ".tsv")
     if not os.path.exists(p):
         return None
+    pin = ple = None
     for line in open(p):
         if line.strip() and not line.startswith("#"):
             f = line.rstrip("\n").split("\t")
-            return {"repository": f[0], "commit": f[1], "file": f[2], "sha256": f[3], "bytes": int(f[4]) if len(f) > 4 and f[4] else None}
-    return None
+            d = {"repository": f[0], "commit": f[1], "file": f[2], "sha256": f[3], "bytes": int(f[4]) if len(f) > 4 and f[4] else None}
+            if f[5:] == ["ple"]:        # the PLE table of a Qwen4 model (scripts/dist/config.sh, gguf_pin)
+                ple = d
+            elif pin is None:
+                pin = d
+    if pin and ple:
+        pin["ple"] = ple
+    return pin
+
+
+def pin_url(d):
+    return "%s/%s/resolve/%s/%s" % (os.environ.get("HF_ENDPOINT", "https://huggingface.co"), d["repository"], d["commit"], d["file"])
 
 
 def git(*a):
@@ -862,10 +873,12 @@ def build_row(a):
             ref = reference(arch, eng, weights, chat_row(row), work)
     m = manifest(row, weights, report, ref, {})
     if pin:
-        m["model"].update(url="%s/%s/resolve/%s/%s" % (os.environ.get("HF_ENDPOINT", "https://huggingface.co"),
-                                                       pin["repository"], pin["commit"], pin["file"]),
-                          extra_upstream_revision=pin["commit"], file=pin["file"], sha256=pin["sha256"],
+        m["model"].update(url=pin_url(pin),
+                          extra_upstream_revision=pin["commit"], file=os.path.basename(pin["file"]), sha256=pin["sha256"],
                           bytes=pin["bytes"], format="gguf")
+        if "ple" in pin:
+            t = pin["ple"]
+            m["model"]["ple"] = {"url": pin_url(t), "file": os.path.basename(t["file"]), "sha256": t["sha256"], "bytes": t["bytes"]}
     if form == "gpu":
         if a.dry_run:
             say("# dry run: would build the GPU %s of %s for %s"

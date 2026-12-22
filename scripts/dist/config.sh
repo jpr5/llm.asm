@@ -120,13 +120,23 @@ EOF
 # gguf_pin: the one file of a gguf or fetch row, from scripts/dist/pins/ROW.tsv:
 # a line REPOSITORY COMMIT FILE SHA256 [SIZE], REPOSITORY the row's
 # extra_upstream. Sets PIN_REPO PIN_COMMIT PIN_FILE PIN_SHA PIN_SIZE (empty if
-# not given) and PIN_URL; returns 1 when the row has no pin file.
+# not given) and PIN_URL; returns 1 when the row has no pin file. A fetch
+# row's FILE may have its folder in the repository (PIN_FILE is without it),
+# and that of a Qwen4 model has a second line, its PLE table: the same fields (any
+# repository, FILE with its folder there, SIZE required) and `ple` as the
+# sixth. Sets PLE_REPO PLE_COMMIT PLE_FILE (without the folder) PLE_SHA
+# PLE_SIZE PLE_URL, empty for a row without one.
 gguf_pin() {
 	_pins="$DIST/pins/$ROW.tsv"
 	[ -f "$_pins" ] || return 1
-	_n=0; _tab=$(printf '\t'); _l=""
+	_n=0; _np=0; _tab=$(printf '\t'); _l=""; _p=""
+	PLE_REPO="" PLE_COMMIT="" PLE_FILE="" PLE_SHA="" PLE_SIZE="" PLE_URL=""
 	while IFS=$_tab read -r PIN_REPO PIN_COMMIT PIN_FILE PIN_SHA PIN_SIZE _more; do
 		case $PIN_REPO in ""|"#"*) continue ;; esac
+		if [ "$_more" = ple ]; then
+			_np=$((_np + 1)); _p="$PIN_REPO$_tab$PIN_COMMIT$_tab$PIN_FILE$_tab$PIN_SHA$_tab$PIN_SIZE"
+			continue
+		fi
 		[ -z "$_more" ] || die "$_pins: more than five fields in the line of $PIN_FILE"
 		_n=$((_n + 1)); _l="$PIN_REPO$_tab$PIN_COMMIT$_tab$PIN_FILE$_tab$PIN_SHA$_tab$PIN_SIZE"
 	done < "$_pins"
@@ -137,13 +147,41 @@ EOF
 	[ "$PIN_REPO" = "$R_EXTRA" ] || die "$_pins: $PIN_REPO is not the row's extra_upstream ($R_EXTRA)"
 	case $PIN_COMMIT in *[!0-9a-f]*|"") die "$_pins: commit is not 40 hex digits" ;; esac
 	[ ${#PIN_COMMIT} -eq 40 ] || die "$_pins: commit is not 40 hex digits"
-	case $PIN_FILE in ""|*/*|.*) die "$_pins: '$PIN_FILE' is not a plain file name" ;; esac
+	case $R_KIND:$PIN_FILE in
+	fetch:|fetch:/*|fetch:*/|fetch:.*|fetch:*/.*|fetch:*//*|fetch:*[!A-Za-z0-9._/-]*) die "$_pins: '$PIN_FILE' is not a file of a repository" ;;
+	fetch:*) ;;
+	*:|*/*|*:.*) die "$_pins: '$PIN_FILE' is not a plain file name" ;;
+	esac
 	case $PIN_SHA in *[!0-9a-f]*|"") die "$_pins: $PIN_FILE: sha256 is not 64 hex digits" ;; esac
 	[ ${#PIN_SHA} -eq 64 ] || die "$_pins: $PIN_FILE: sha256 is not 64 hex digits"
 	case $PIN_SIZE in *[!0-9]*) die "$_pins: $PIN_FILE: size is not a number of bytes" ;; esac
 	PIN_URL="${HF_ENDPOINT:-https://huggingface.co}/$PIN_REPO/resolve/$PIN_COMMIT/$PIN_FILE"
+	PIN_FILE=${PIN_FILE##*/}
+	[ "$_np" -gt 0 ] || return 0
+	{ [ "$_np" -eq 1 ] && [ "$R_KIND" = fetch ]; } || die "$_pins: one ple line, and only in a fetch row"
+	IFS=$_tab read -r PLE_REPO PLE_COMMIT PLE_FILE PLE_SHA PLE_SIZE <<EOF
+$_p
+EOF
+	case $PLE_REPO in
+	/*|*/|*..*|*/*/*|*[!A-Za-z0-9._/-]*) die "$_pins: ple: '$PLE_REPO' is not a repository" ;;
+	*/*) ;;
+	*) die "$_pins: ple: '$PLE_REPO' is not a repository" ;;
+	esac
+	case $PLE_COMMIT in *[!0-9a-f]*|"") die "$_pins: ple: commit is not 40 hex digits" ;; esac
+	[ ${#PLE_COMMIT} -eq 40 ] || die "$_pins: ple: commit is not 40 hex digits"
+	case $PLE_FILE in ""|/*|*/|.*|*/.*|*//*|*[!A-Za-z0-9._/-]*) die "$_pins: ple: '$PLE_FILE' is not a file of a repository" ;; esac
+	case $PLE_SHA in *[!0-9a-f]*|"") die "$_pins: ple: sha256 is not 64 hex digits" ;; esac
+	[ ${#PLE_SHA} -eq 64 ] || die "$_pins: ple: sha256 is not 64 hex digits"
+	case $PLE_SIZE in *[!0-9]*|"") die "$_pins: ple: size is not a number of bytes" ;; esac
+	PLE_URL="${HF_ENDPOINT:-https://huggingface.co}/$PLE_REPO/resolve/$PLE_COMMIT/$PLE_FILE"
+	PLE_FILE=${PLE_FILE##*/}
+	[ "$PLE_FILE" != "$PIN_FILE" ] || die "$_pins: the model and its PLE table have one file name"
 	return 0
 }
+# row_ctx: the default context (CTX_LEN) of a fetch row's image. The server's
+# own default is 2,048 tokens, small because every slot holds a cache of it. Qwen4 runs
+# one sequence and needs a 64 GB machine anyway: 8,192 take it to 32.2 GiB.
+row_ctx() { case $R_MODEL in qwen4-35b-a3b) echo 8192 ;; *) echo 2048 ;; esac; }
 has_form() { case ",$R_FORMS," in *",$1,"*) return 0 ;; esac; return 1; }
 
 sha256_of() { sha256sum "$1" | cut -d ' ' -f 1; }

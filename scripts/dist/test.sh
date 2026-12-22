@@ -904,6 +904,49 @@ check "build-push fetch: no eval image" rc_not0
 reset; runs sh "$D/licenses.sh" --dry-run "$FR" server /x
 check "licenses fetch: says the file is downloaded" out_has "Model file: not in this image"
 check "licenses fetch: names the CA list's licence" out_has "MPL-2.0.TXT"
+check "licenses fetch: no PLE table where the row has none" sh -c "! grep -q 'PLE table' '$T/out'"
+
+# a fetch row with a second file, a Qwen4 model's PLE table
+QR=qwen4-35b-a3b-ud-q4_k_m; QP="$D/pins/$QR.tsv"
+reset; runs sh "$D/build-push.sh" --dry-run "$QR" server
+check "build-push ple: planned" rc_is 0
+check "build-push ple: the model's URL" out_has "MODEL_URL=https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"
+check "build-push ple: the model's file name, without its folder" out_has "MODEL_FILE=Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"
+check "build-push ple: the table's URL, with its folder" out_has "PLE_URL=https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf"
+check "build-push ple: its file name, sha256 and size" sh -c "grep -q 'PLE_FILE=Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf' '$T/out' && grep -q 'PLE_SHA256=419b9385' '$T/out' && grep -q 'PLE_SIZE=11520258240' '$T/out'"
+check "build-push ple: the label of the table's sha256" out_has "model.ple.sha256=419b9385"
+check "build-push ple: the x86 engine's Qwen3.5 build" out_has "MODEL_ARCH=qwen35"
+check "build-push ple: an 8,192-token context" out_has "CTX_LEN=8192"
+reset; runs sh "$D/build-push.sh" --dry-run "$FR" server
+check "build-push ple: nothing of it in another fetch row" sh -c "! grep -q 'PLE_' '$T/out'"
+check "build-push fetch: the server's default context" out_has "CTX_LEN=2048"
+reset; runs sh "$D/licenses.sh" "$QR" server "$T/lic-q4"
+check "licenses ple: written" rc_is 0
+check "licenses ple: the model" grep -q '^Model weights: Qwen/Qwen4-35B-A3B (Alibaba Cloud, Qwen team)' "$T/lic-q4/NOTICE.TXT"
+check "licenses ple: the table, its commit and sha256" sh -c "grep -q '^PLE table: not in this image' '$T/lic-q4/NOTICE.TXT' && grep -q 'revision 3260a77d6f04ad2a5b227b1915b6a1d148140fad' '$T/lic-q4/NOTICE.TXT' && grep -q 'sha256 419b9385' '$T/lic-q4/NOTICE.TXT'"
+grep 'ple$' "$QP" > "$T/pleline"
+reset; cat "$T/pleline" >> "$QP"
+runs sh "$D/build-push.sh" --dry-run "$QR" server
+check "pins ple: two tables: refused" rc_not0
+git -C "$R" checkout -q -- scripts/dist/pins
+reset; sed 's/11520258240/-/' "$QP" > "$T/pin.q4" && cp "$T/pin.q4" "$QP"
+runs sh "$D/build-push.sh" --dry-run "$QR" server
+check "pins ple: no size: refused" rc_not0
+git -C "$R" checkout -q -- scripts/dist/pins
+reset; sed 's,UD-Q4_K_M/Qwen4,../Qwen4,' "$QP" > "$T/pin.q4" && cp "$T/pin.q4" "$QP"
+runs sh "$D/build-push.sh" --dry-run "$QR" server
+check "pins ple: a path out of the repository: refused" rc_not0
+git -C "$R" checkout -q -- scripts/dist/pins
+reset; sed 's,UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001,../Qwen4-35B-A3B-UD-Q4_K_M-00001,' "$QP" > "$T/pin.q4" && cp "$T/pin.q4" "$QP"
+runs sh "$D/build-push.sh" --dry-run "$QR" server
+check "pins fetch: a path out of the repository: refused" rc_not0
+git -C "$R" checkout -q -- scripts/dist/pins
+reset; { pin "$GREPO" "$GC" "$GFILE"; cat "$T/pleline"; } > "$GP"
+runs sh "$D/fetch-weights.sh" "$GR"
+check "pins ple: a table in a row that is not a fetch row: refused" rc_not0
+check "pins ple: no download" calls_lack "curl"
+git -C "$R" checkout -q -- scripts/dist/pins
+
 reset; runs sh "$D/licenses.sh" "phi-4-mini-instruct-q8_0" server "$T/lic-phi"
 check "licenses: a model's own licence file" grep -q "Microsoft Corporation" "$T/lic-phi/WEIGHTS-LICENSE.TXT"
 check "licenses: a model's own notice" grep -q "^Model weights: microsoft/Phi-4-mini-instruct (Microsoft)" "$T/lic-phi/NOTICE.TXT"

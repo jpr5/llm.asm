@@ -1,0 +1,8 @@
+PLE table: not in this image. The model's second file, its n-gram embeddings,
+  which the server downloads on first start with the model:
+  @PLE_URL@
+  (sha256 @PLE_SHA256@). It is the base model's
+  table as a file of @PLE_UPSTREAM@
+  @PLE_REVISION@, unmodified.
+  License: Apache License 2.0 (APACHE-2.0.TXT): that repository carries the
+  base model's LICENSE file, "Copyright 2026 Alibaba Cloud".

@@ -32,3 +32,4 @@ gemma-4-e4b-it-q8_0	gemma-4-e4b-it	q8_0	gguf	qwen3	google/gemma-4-E4B-it	unpinne
 nemotron-3-nano-30b-a3b-q4_k_m	nemotron-3-nano-30b-a3b	q4_k_m	fetch	qwen3	nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16	unpinned	unsloth/Nemotron-3-Nano-30B-A3B-GGUF	linux/amd64,linux/arm64	server	hold
 gemma-4-26b-a4b-it-q8_0	gemma-4-26b-a4b-it	q8_0	fetch	qwen3	google/gemma-4-26B-A4B-it	unpinned	ggml-org/gemma-4-26B-A4B-it-GGUF	linux/amd64,linux/arm64	server	hold
 qwen3-next-80b-a3b-instruct-q4_k_m	qwen3-next-80b-a3b-instruct	q4_k_m	fetch	qwen35	Qwen/Qwen3-Next-80B-A3B-Instruct	unpinned	unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF	linux/amd64,linux/arm64	server	hold
+qwen4-35b-a3b-ud-q4_k_m	qwen4-35b-a3b	ud-q4_k_m	fetch	qwen35	Qwen/Qwen4-35B-A3B	unpinned	unsloth/Qwen4-35B-A3B-GGUF	linux/amd64,linux/arm64	server	hold

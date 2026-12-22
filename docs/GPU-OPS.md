@@ -228,12 +228,20 @@ Each kernel matches the contract's reference on the SASS emulator
 `gguf_to_asmbin.py`'s widenings; the router's steps as `shared/moe.inc`
 writes them) byte for byte (the binary64 encodings are ptxas's for
 sm_86: `DFMA`, `DMUL`, `DADD`, `FRND.F64`, `F2F` both ways, each with a
-write scoreboard as ptxas sets one). On both GPUs (session tie-moegpu-gpu1)
-`TIE_EXACT=t` on Qwen3-30B-A3B stopped at its first prompt chunk with
-`ops: GPU timeout`; the cause is not found yet. qwen35moe has no exact rows (Qwen3.5's
-DeltaNet layers have none yet; `gate_add` would be `moe_sig`'s binary64
-steps and one fma). Metal serves the three ops in fast
-mode (docs/METAL.md) and builds `qwen35moe.opb` and `qwen4.opb`;
+write scoreboard as ptxas sets one).
+
+On an A10G (December 22, 2026, session tie-moeexact-gpu1) these rows on
+Qwen's Qwen3-30B-A3B Q4_K_M give the x86 CPU engine's `--exact` prompt logits
+for prompts of 36, 48, 88 and 672 ids. They stay under test: a 512-token
+prompt takes 16.24 s and decode writes 11.3 tok/s, against 4,335 and 169
+tok/s in fast mode. `test_xregs.py` checks the register count of every exact
+row and of every launch an exact row's writer adds (`QNEW`): the two top
+registers must stay free, and a launch without that ends in `ops: GPU
+timeout`.
+
+qwen35moe is not served in exact mode: `gate_add` has no exact row (it would
+be `moe_sig`'s binary64 steps and one fma), nor do the Q8_0 matrices of its
+files and Qwen3.5's DeltaNet layers. Metal serves the three ops in fast mode (docs/METAL.md) and builds `qwen35moe.opb` and `qwen4.opb`;
 `qwen3moe.asm` is not yet in Metal's build (`scripts/metal/build.sh`,
 `prog.s`'s choice by architecture). Its program now reads q, k and v as one
 stacked matmul into a `qkv` row (as `qwen3.asm`), keeps the KV cache in

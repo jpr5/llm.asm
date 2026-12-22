@@ -103,6 +103,28 @@ a_x_norm_lq:
     mov dword [rdi+0x1a8],32            ; one row: ldb 32
     jmp x_norm_last
 
+; ---- the dense rows' RoPE, attention and argmax in this family: its state
+; block (qwen35_args.inc q35_state) keeps the dense one, whose position they
+; read, at + Q35_DENSE_STATE, and its next token at +12 (theirs: +8)
+a_x_rope35:
+    call a_x_rope
+    mov ecx,0x198
+    jmp q3_state
+
+a_x_attn35:
+    call a_x_attn
+    mov ecx,0x180
+    jmp q3_state
+
+a_x_argmax35:                           ; (k_argmax_p2, the second slot, writes state + 8)
+    push rcx
+    sub rsp,8
+    call a_argmax
+    add rsp,8
+    pop rcx
+    add qword [rcx+1024+256+0x168],4
+    ret
+
 ; ---- moe_route: k_x_route (E <= 256, used <= 32, K a multiple of 32)
 p_xmr:
     xor eax,eax
@@ -302,7 +324,7 @@ x_mg:
     mov r8d,[rbx+OPA_ROWS]
     QG r15, ecx, edx, r8d
     ; 5. OUT (+)= the routes' sum in ascending expert id
-    QNEW k_x_moe_sum, 40, 0x400, 256, 0, 0
+    QNEW k_x_moe_sum, 48, 0x400, 256, 0, 0   ; (R38:R39 used: two more stay free)
     test rax,rax
     jz .r
     mov r15,rax

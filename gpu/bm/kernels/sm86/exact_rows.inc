@@ -49,10 +49,10 @@ XROW OP_NORM,   WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_norm, 0, k_
 XROW OP_QUANT,  WT_NONE, LA, ANY, F35, FMT_F32, FMT_Q8E, PC_ANY, 0, 0, k_x_quant, 56, 0x400, 256, 1, a_x_quant, 0, 0, 0
 XROW OP_MATMUL, WT_Q4_K, LG, ANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_xwv, 0, k_x_wv_q4kg, 112, 0x400, 128, 1, a_xwv, 0, 0, 0
 XROW OP_MATMUL, WT_Q6_K, LG, ANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_xwv, 0, k_x_wv_q6w, 112, 0x400, 128, 1, a_xwv, 0, 0, 0
-XROW OP_ROPE_KV, WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_att, 0, k_x_rope, 64, 0x400, 32, 1, a_x_rope, 0, 0, 0
-XROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_att_t, 0, k_x_attn_t, 136, 0xC200, 128, 1, a_x_attn, 0, 26, 0
-XROW OP_ATTENTION, WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_att, 0, k_x_attn, 128, 0x8000, 128, 1, a_x_attn, 0, 0, 0
+XROW OP_ROPE_KV, WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_att, 0, k_x_rope, 64, 0x400, 32, 1, a_x_rope35, 0, 0, 0
+XROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_att_t, 0, k_x_attn_t, 136, 0xC200, 128, 1, a_x_attn35, 0, 26, 0
+XROW OP_ATTENTION, WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_att, 0, k_x_attn, 128, 0x8000, 128, 1, a_x_attn35, 0, 0, 0
 XROW OP_MOE_ROUTE, WT_F32, LG, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_xmr, 0, k_x_route, 112, 0x400, 128, 1, a_xmr, 0, 0, 0
 XROW OP_MOE_GLU, WT_Q4_K, LG, ANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_xmg, 0, k_x_wv_q4kg, 112, 0x400, 128, 1, x_mg, 0, 0, 0
-XROW OP_ARGMAX, WT_NONE, LA, ONE, F35, FMT_F32, 0, PC_ANY, 0, 0, k_argmax_p1, 32, 0x400, 256, 2, a_argmax, 0, 0, 0
+XROW OP_ARGMAX, WT_NONE, LA, ONE, F35, FMT_F32, 0, PC_ANY, 0, 0, k_argmax_p1, 32, 0x400, 256, 2, a_x_argmax35, 0, 0, 0
 XROW OP_LAST_ROW, WT_NONE, LA, ONE, F35, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_copy_last_x, 24, 0x400, 256, 1, a_last_row, 0, 0, 0

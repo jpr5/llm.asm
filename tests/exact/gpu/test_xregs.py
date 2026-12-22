@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """test_xregs.py -- every exact row's register count (gpu/bm/kernels/sm86/exact_rows.inc)
-covers its kernel with the two top registers free: the highest register a
+and every launch an exact row adds (exact*_args.inc's QNEW) covers its kernel
+with the two top registers free: the highest register a
 kernel names is at most count - 3. An A10G and an L4 stopped warps with "Out
 Of Range Register" (Xid 13) when k_x_mv_q4k (count 64) used R63 and
-k_x_attn_t (count 128) used R127; R(count - 3) has run (k_x_mm_q4k at 176)."""
+k_x_attn_t (count 128) used R127; R(count - 3) has run (k_x_mm_q4k at 176). k_x_moe_sum, launched with 40,
+read its operand's address from R38:R39: exact mode's experts never finished on
+either GPU."""
+import glob
 import os
 import re
 import sys
@@ -11,17 +15,24 @@ import sys
 import xtest
 import xemu
 
-SRC = '%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_cv.inc"\n'
+SRC = '%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_cv.inc"\n' \
+      '%include "exact_cv5.inc"\n%include "exact_moe.inc"\n'
 
 
 def main():
     k = xtest.kernels(SRC)
     rows = {}
-    for line in open(os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm86", "exact_rows.inc")):
+    d = os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm86")
+    for line in open(os.path.join(d, "exact_rows.inc")).readlines():
         if re.match(r"\s*[XBE]ROW\s", line):
             f = [x.strip() for x in line.split(";")[0].split(None, 1)[1].split(",")]
             if f[10].startswith("k_x_"):
-                rows[f[10]] = max(rows.get(f[10], 0), int(f[11]))
+                rows[f[10]] = min(rows.get(f[10], 1 << 16), int(f[11]))
+    for path in sorted(glob.glob(os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm86", "exact*_args.inc"))):
+        for line in open(path):
+            m = re.match(r"\s*QNEW\s+(k_x_\w+)\s*,\s*(\d+)", line)
+            if m:
+                rows[m[1]] = min(rows.get(m[1], 1 << 16), int(m[2]))
     starts = sorted((o, n) for n, o in k.syms.items() if "." not in n)
     ok = True
     for name, count in sorted(rows.items()):

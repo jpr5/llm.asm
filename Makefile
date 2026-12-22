@@ -3507,11 +3507,13 @@ test-gpu-sm70:
 # cases (test_xmath, test_xrows, test_xattn) with every hazard collected, each
 # still checked byte for byte. Fails on any hazard or failed case (needs nasm,
 # python3 with numpy, cc). EXACT_GPU_AUDIT_OPTS=--static-only: the static
-# pass alone (about a second).
+# pass alone (about a second). Then every exact row's register count against
+# its kernel.
 EXACT_GPU_AUDIT_OPTS ?=
 .PHONY: test-exact-gpu-audit
 test-exact-gpu-audit:
 	$(PYTHON) tests/exact/gpu/audit_exact.py $(EXACT_GPU_AUDIT_OPTS)
+	$(PYTHON) tests/exact/gpu/test_xregs.py
 # The 128 x 128 prompt GEMMs of the sm86 pack's Ada rows (gpu/bm/kernels/
 # sm86/kq128.inc) on the same emulator: the static pass over their image,
 # then each against upstream's 64 x 128 kernels on the same rows, every

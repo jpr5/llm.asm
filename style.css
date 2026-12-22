@@ -45,6 +45,7 @@ p { line-height: 1.7; }
 .brand b { font-weight: 650; margin-right: 6px; }
 .brand span { font-weight: 450; }
 .brand .brand-name { color: #c7becd; }
+.brand .tm { font-size: .55em; font-weight: 500; vertical-align: super; line-height: 0; margin-left: .08em; }
 /* the full name until it would meet the first menu item (nav.js); just TIE
    past that, and on phones before the script runs */
 .site-header.brand-short .brand-name { display: none; }

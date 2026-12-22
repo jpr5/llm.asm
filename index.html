@@ -28,7 +28,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400..700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <script src="/assets/theme.js?v=2"></script>
-<link rel="stylesheet" href="/assets/site.css?v=4">
+<link rel="stylesheet" href="/assets/site.css?v=5">
 <link rel="stylesheet" href="/assets/theme.css?v=2">
 <link rel="stylesheet" href="/assets/field.css?v=2">
 <script src="/assets/site.js?v=2" defer></script>
@@ -42,7 +42,7 @@
     <a class="brand" href="/" aria-label="TIE, Trusted Inference Engine, home">
       <img class="logo-light" src="/brand/tie-color-light.svg" width="26" height="32" alt="">
       <img class="logo-dark" src="/brand/tie-color-dark.svg" width="26" height="32" alt="">
-      <span class="brand-name">TIE</span>
+      <span class="brand-name">TIE<span class="tm">&trade;</span></span>
       <span class="brand-long">Trusted Inference Engine</span>
     </a>
     <div class="top-end">
@@ -174,7 +174,7 @@
       </div>
       <div class="why-item">
         <h3>Runs on the servers you already have</h3>
-        <p>No GPU required: TIE runs on servers you already own and have already approved, even on-premises or air-gapped. On AWS Graviton it reads prompts 1.2 to 3.4 times as fast as llama.cpp, so the same work takes fewer servers. GPU support is coming for teams that want it. <a href="#speed">The numbers</a></p>
+        <p>No GPU required: TIE runs on servers you already own and have already approved, even on-premises or air-gapped. On AWS Graviton it reads prompts 1.2 to 3.4 times as fast as llama.cpp, so the same work takes fewer servers. It runs on GPUs too: NVIDIA on AWS and Google Cloud, and Apple Silicon Macs. <a href="#speed">The numbers</a></p>
       </div>
     </div>
   </div>
@@ -214,7 +214,7 @@
       <dt>How much there is</dt>
       <dd>Under 50,000 lines for the whole image: the AI engine plus everything it needs to boot and reach the network. Your team can count them in the source.</dd>
       <dt>The external audit</dt>
-      <dd>TIE has been externally audited for security hardening. Talk to us for the details.</dd>
+      <dd>TIE has been externally audited for security hardening, and it will keep being audited as it changes. Talk to us for the details.</dd>
       <dt>Proof at run time</dt>
       <dd>On cloud machines that keep memory encrypted even from the provider, your team can check which model and code TIE is running while it runs. Checked on AWS, Azure and Google Cloud.</dd>
       <dt>Replay</dt>
@@ -230,7 +230,7 @@
     <div class="prose">
       <h2 id="h-proof">Same question, same answer. Across every chip, every time.</h2>
       <p>The vast majority of model servers can't promise that. Their answers shift with the hardware and with how requests are batched together, even with randomness turned off. Move to cheaper servers and the testing starts over; a decision disputed months later can't be reproduced.</p>
-      <p>TIE's exact mode gives byte-identical output on ARM, Intel and AMD alike. Keep the model file and the input, and any past answer replays exactly: for an auditor, for a dispute, or after a move to new hardware, with nothing to re-validate.</p>
+      <p>TIE's exact mode gives byte-identical output on ARM, Intel and AMD alike. Keep the model file, the input, the settings and the TIE version, and any past answer replays exactly: for an auditor, for a dispute, or after a move to new hardware, with nothing to re-validate.</p>
       <p>Exact mode is one switch, on any image. Without it, TIE uses a faster mode on newer chips, whose answers can differ from exact mode's.</p>
     </div>
     <div>
@@ -241,8 +241,8 @@
           <tbody>
             <tr><th scope="row">Qwen3-0.6B</th><td>8-bit</td><td><code>41844d28</code></td></tr>
             <tr><th scope="row">Qwen3-1.7B</th><td>8-bit</td><td><code>40b9b2b0</code></td></tr>
-            <tr><th scope="row">Qwen3-1.7B</th><td>4-bit</td><td><code>3d6ee86f</code></td></tr>
-            <tr><th scope="row">Mistral-7B-Instruct</th><td>4-bit</td><td><code>cb1dcec6</code></td></tr>
+            <tr><th scope="row">Qwen3-1.7B</th><td>4-bit</td><td><code>8ecfa373</code></td></tr>
+            <tr><th scope="row">Mistral-7B-Instruct</th><td>4-bit</td><td><code>7e918ab5</code></td></tr>
             <tr><th scope="row">Qwen3-8B</th><td>8-bit</td><td><code>5b90e1be</code></td></tr>
           </tbody>
         </table>
@@ -283,7 +283,7 @@
         <p class="path-lede">In insurance, healthcare and finance, prompts and records often have to stay inside. TIE brings the model to the data.</p>
         <dl class="path-points">
           <dt>No GPU required</dt>
-          <dd>It runs on the servers you already have and have already approved, on-premises or air-gapped, with no internet connection needed. GPU support is on the way for teams that want it. <a href="#roadmap">Roadmap</a></dd>
+          <dd>It runs on the servers you already have and have already approved, on-premises or air-gapped, with no internet connection needed. If you want a GPU, it also runs on NVIDIA cards on AWS and Google Cloud, and on Apple Silicon Macs. <a href="#roadmap">Roadmap</a></dd>
           <dt>A stack your security team can approve</dt>
           <dd>Under 50,000 lines, no operating system, nothing to log into, externally audited. <a href="#trust">What's in it</a></dd>
           <dt>Replay for audit</dt>
@@ -349,7 +349,7 @@
       <h3 id="h-else">Pick something else if</h3>
       <ul>
         <li>The work is open-ended: chat, coding, long reasoning. Frontier models are the right choice there.</li>
-        <li>You have GPUs to use today, a Mac's included. llama.cpp or a GPU server will be faster until TIE's GPU support ships. <a href="#roadmap">Roadmap</a></li>
+        <li>You have your own NVIDIA or AMD cards. So far TIE's NVIDIA images run only on AWS and Google Cloud. <a href="#roadmap">Roadmap</a></li>
         <li>You need a big model, or a family TIE doesn't run yet.</li>
         <li>Your data can leave, your volume is low and you have no server to run it on. A hosted API is simpler then.</li>
         <li>You want the largest community and tooling. That's llama.cpp.</li>
@@ -368,6 +368,7 @@
         <ul class="ruled road-today">
           <li><strong>Any CPU you have</strong> <span>x86-64 and Arm64. A container for Docker, Helm or any Linux host, and on a Mac or Windows PC through Docker. Images with no operating system on AWS, Azure and Google Cloud.</span></li>
           <li><strong>NVIDIA GPUs on AWS and Google Cloud</strong> <span>Images with no operating system for Qwen3-4B and Qwen3.5-4B: the A10G, L4 and L40S on AWS (g5, g6 and g6e, in us-west-2) and the L4 on Google Cloud (G2).</span></li>
+          <li><strong>Apple Silicon GPUs</strong> <span>A native macOS program you build from source, with exact mode included. Tested on an M5 Max so far. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/METAL.md#packaging">How to build it</a></span></li>
           <li><strong>Exact mode</strong> <span>The same answer on every CPU, every time.</span></li>
           <li><strong>Faster than llama.cpp</strong> <span>Overall, on the same CPU. <a href="#speed">The numbers</a></span></li>
         </ul>
@@ -375,9 +376,9 @@
       <div>
         <h3>Coming next</h3>
         <ol class="road-queue">
-          <li class="soon"><strong>Exact mode on GPU</strong> <span>The same answer as on CPU, byte for byte.</span></li>
+          <li class="soon"><strong>Exact mode on NVIDIA GPUs</strong> <span>The same answer as on CPU, byte for byte.</span></li>
           <li><strong>NVIDIA GPUs in containers</strong> <span>On your own Linux hosts and on Kubernetes.</span></li>
-          <li><strong>Apple Silicon GPUs</strong> <span>A native macOS app, with exact mode from the start.</span></li>
+          <li><strong>A ready-made Mac download</strong> <span>TIE for Apple Silicon GPUs, with nothing to build.</span></li>
           <li><strong>More models on GPU</strong></li>
           <li><strong>NVIDIA GPUs on Azure</strong></li>
         </ol>
@@ -510,7 +511,7 @@ gcloud compute instances create tie --zone us-central1-a --machine-type c4a-stan
 
 <footer class="foot">
   <div class="wrap foot-row">
-    <p class="foot-brand"><img class="logo-light" src="/brand/tie-color-light.svg" width="20" height="24" alt=""><img class="logo-dark" src="/brand/tie-color-dark.svg" width="20" height="24" alt=""> <span>TIE, the Trusted Inference Engine. MIT licensed, built by <a href="https://www.linkedin.com/in/jordanritter">Jordan Ritter</a>.</span></p>
+    <p class="foot-brand"><img class="logo-light" src="/brand/tie-color-light.svg" width="20" height="24" alt=""><img class="logo-dark" src="/brand/tie-color-dark.svg" width="20" height="24" alt=""> <span>TIE, the Trusted Inference Engine. MIT licensed, built by <a href="https://www.linkedin.com/in/jordanritter">Jordan Ritter</a>. <span class="foot-tm">TIE and Trusted Inference Engine are trademarks of Trusted Inference LLC.</span></span></p>
     <ul class="foot-links">
       <li><a href="https://github.com/jpr5/llm.asm">GitHub</a></li>
       <li><a href="/models/">Models</a></li>

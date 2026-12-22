@@ -118,7 +118,7 @@ act li     lr + hc rows           ; the low rank and the inject (PLE: its gates)
 act lh     lr rows
 act hg     hdim rows              ; the streams' gates
 act x      dim rows               ; the mixed input
-act qkvz   convd + vd rows        ; q|k|v|z (DeltaNet), q|gate per head (attention)
+act qkvz   max(convd + vd, 2 * qd) rows ; q|k|v|z (DeltaNet), q|gate per head (attention)
 view z     = qkvz + convd
 act ba     2 * hv rows            ; beta | alpha
 view al    = ba + hv

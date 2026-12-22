@@ -158,10 +158,12 @@ def gen(segs, flags=RESET | SEED, max_tokens=16, temp=0.0, top_p=0.95, seed=42, 
 SHORT = "Explain in two short sentences what a GPU is."
 
 # ---- arguments (the hugepage is taken, then they are read: no GPU boot)
-for args, what in ((("--exact",), "--exact"), (("--mem-share", "2"), "--mem-share"), (("--bogus",), "unknown option")):
+for args, what in ((("--mem-share", "2"), "--mem-share"), (("--bogus",), "unknown option")):
     w = W(args, expect_ready=False)
     rc = w.close()
     check("args: %s -> exit 2, says why" % what, rc == 2 and b"tie-gpu:" in w.err, w.err.decode(errors="replace").strip().splitlines()[-1][:90])
+p = subprocess.run([PROG, "-m", MODEL, "--fast", "--worker"], capture_output=True, stdin=subprocess.DEVNULL, env=dict(os.environ, TIE_EXACT="1"))
+check("args: --fast with TIE_EXACT=1 -> exit 2, names ENGINE_ARGS=--exact", p.returncode == 2 and b"ENGINE_ARGS=--exact" in p.stderr)
 p = subprocess.run([PROG, "-m", MODEL], capture_output=True)
 check("args: no --worker -> exit 2, usage", p.returncode == 2 and b"usage" in p.stdout + p.stderr)
 if any(n.startswith("noiommu-") for n in os.listdir("/dev/vfio")):

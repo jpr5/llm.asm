@@ -105,6 +105,23 @@ AD10x adapter asked the ERoT for the EEPROM. The default was 64-token calls
 until the prompt's projections became the kernel pack's GEMMs; since then
 it is the whole prompt.
 
+Exact mode ([docs/EXACT.md](../docs/EXACT.md)): the image starts in fast
+mode. `TIE_EXACT=1` in the instance's user data, or `engine=--exact` in
+`LLM.CFG`, starts it in exact mode: the CPU engines' bytes, with a 32-bit KV
+cache (so a shorter context where memory is what limits it). The user data
+wins over `LLM.CFG`; another value there asks for fast mode. A model with an
+op the pack has no exact row for does not start in exact mode, and the
+console says why: an exact request never gets fast bytes. The op runtime
+decides that from the pack's rows, so a family's exact rows are all it needs
+to be served; "Not yet" below lists the families without them. To take the
+user data's word the GPU image brings the network up before the engine
+(`ENGINE_LATE`, built by `bm.sh` into its own `main.o` and `metadata.o`; the
+CPU images' objects are unchanged). The console names the mode, on an L4 or
+L40S `gpu engine: family nvidia-ad10x, kernels sm89, exact mode (the CPU
+engines' bytes)`. Exact mode reads long prompts slowly (a 4,507-token request:
+20.0 s on an A10G, 3.1 s in fast mode). What was measured: docs/GPU-OPS.md,
+"Exact mode over HTTP".
+
 Requests run one at a time; the platform's API queues the rest (`queue=`).
 Embeddings and rerank are refused (404, "the served engine does not compute
 embeddings or rerank scores"), structured output too (400).
@@ -128,7 +145,7 @@ launch stream without a GPU and compares two (docs/GPU-OPS.md,
 "Verification").
 
 Not yet: more than one request at a time on the GPU, embeddings / rerank,
-structured output, exact mode for the mixtures of experts, the other
+structured output, exact mode for Qwen3.5 and the mixtures of experts, the other
 dense families (docs/GPU-OPS.md, "Next").
 
 A row of `scripts/dist/models.tsv` lists the GPU families it is released
@@ -153,8 +170,9 @@ engine worker, exactly as `asm-llm --worker` does: the worker protocol
 ([aarch64/DESIGN.md](../aarch64/DESIGN.md), "Worker mode") on stdin and
 stdout, started as `tie-gpu -m MODEL.gguf -c CTX -t N --fast --worker`.
 The server needs nothing new: the image sets `ENGINE_PATH=/tie-gpu`,
-`ENGINE_ARGS=--fast` (the GPU's arithmetic is its fast mode; `--exact` is
-refused), `CTX_LEN=auto` (the model's context), `SLOTS=1`, `WORKERS=1`.
+`ENGINE_ARGS=--fast` (`docker run -e ENGINE_ARGS=--exact` for exact mode, as
+above, not yet run on a GPU in this form; `TIE_EXACT=1` beside `--fast` is
+refused at start), `CTX_LEN=auto` (the model's context), `SLOTS=1`, `WORKERS=1`.
 Neither NVIDIA's kernel driver nor its libraries are on the host or in the
 image.
 

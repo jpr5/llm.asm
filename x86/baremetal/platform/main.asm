@@ -17,6 +17,12 @@ extern net_start, http_serve, md_token, g_power_console, power_poll, power_expir
 extern kputs, kputu, kputx, kwrite, kputc, con_readline, plat_exit, plat_ncpus, plat_mem_total
 extern boot_mark, boot_mem_mark, boot_print, k_strlen, k_atou
 extern engine_init, engine_info, engine_generate
+%ifdef ENGINE_LATE
+; The GPU image (scripts/gpu/bm.sh): a server starts the network and reads the
+; cloud's user data before engine_init, so that TIE_EXACT there chooses the
+; mode the engine starts in (g_exact_ask, gpu/bm/engine.asm).
+extern g_md_exact, g_exact_ask
+%endif
 %ifdef BM_SELFTEST
 extern selftest_run
 %endif
@@ -159,6 +165,20 @@ plat_main:
     mov     edi, 2
     call    plat_exit
 .init:
+%ifdef ENGINE_LATE
+    mov     qword [rel g_net_up], 0
+    mov     rax, [r12 + CFG_MODE]
+    cmp     byte [rax], 's'
+    jne     .late
+    call    net_start
+    test    rax, rax
+    jnz     .late                       ; said and handled after engine_init
+    mov     qword [rel g_net_up], 1
+    call    md_token                    ; TIE_TOKEN and TIE_EXACT from the user data
+    mov     eax, [rel g_md_exact]
+    mov     [rel g_exact_ask], eax
+.late:
+%endif
     mov     edi, MEM_ENGINE0
     call    boot_mem_mark
     mov     rdi, r13
@@ -196,10 +216,15 @@ plat_main:
     mov     rax, [r12 + CFG_MODE]
     cmp     byte [rax], 's'
     jne     .console
+%ifdef ENGINE_LATE
+    cmp     qword [rel g_net_up], 0
+    je      .no_net
+%else
     call    net_start
     test    rax, rax
     jnz     .no_net
     call    md_token                    ; TIE_TOKEN from the cloud's user data
+%endif
     call    prot_gate
     call    tcp_cap_note                ; the TCP per-peer cap (tcp.asm)
     mov     qword [rel g_power_console], 1 ; Ctrl-D asks for a stop
@@ -384,6 +409,9 @@ section .bss
 alignb 8
 g_unprot:       resq 1                  ; what memory protection is missing (text), 0: none
 g_allow_unprot: resq 1                  ; TIE_ALLOW_UNPROTECTED_MEMORY in the user data: 1 = "1", 2 = other
+%ifdef ENGINE_LATE
+g_net_up:       resq 1
+%endif
 alignb 16
 g_env:          resb ENV_SIZE
 g_engine_info:  resb EI_SIZE

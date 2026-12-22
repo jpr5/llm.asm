@@ -109,11 +109,12 @@ sym() { # ELF BASE_SYMBOL SYMBOL: offset of a symbol of a blob from its base
 # address of the logits of the last token, the vocabulary size and the
 # temperature word (its sampler: gpu/bm/engine.asm, "Sampling"), the GPU's
 # SM count, which it writes before the entry (the stream-K GEMM grids), and
-# the op runtime's probe
+# the op runtime's probe and mode word (exact mode)
 te=$top/build/gpu/ops/tops.elf
 blobsyms="-DBLOB_TEXT_END=$(sym "$te" ops_entry __tie_text_end) -DBLOB_LOGITS=$(sym "$te" ops_entry logits_va)"
 blobsyms="$blobsyms -DBLOB_VOCAB=$(sym "$te" ops_entry vocab) -DBLOB_TEMP=$(sym "$te" ops_entry temperature)"
 blobsyms="$blobsyms -DBLOB_SMS=$(sym "$te" ops_entry gpu_sm_count) -DBLOB_PROBE=$(sym "$te" ops_entry ops_probe)"
+blobsyms="$blobsyms -DBLOB_MODE=$(sym "$te" ops_entry ops_mode)"
 qe=$out/q35.elf
 blobsyms="$blobsyms -DBLOB2_TEXT_END=$(sym "$qe" bm_qwen35_entry __tie_text_end) -DBLOB2_LOGITS=$(sym "$qe" bm_qwen35_entry logits)"
 blobsyms="$blobsyms -DBLOB2_VOCAB=$(sym "$qe" bm_qwen35_entry vocab) -DBLOB2_TEMP=$(sym "$qe" bm_qwen35_entry temperature)"
@@ -151,11 +152,20 @@ nasm -f elf64 -I"$top/x86/baremetal/platform/" -I"$top/gpu/bm/" -DGPU_FAMILY=$ta
 	"$top/gpu/bm/engine.asm" -o "$out/engine.o"
 nasm -f elf64 -I"$top/shared/" "$top/shared/math.asm" -o "$out/math.o"
 
-# 4. TIE's platform objects, as make baremetal-x86 builds them, and the image
+# 4. TIE's platform objects, as make baremetal-x86 builds them, and the image.
+#    main and metadata are built again with ENGINE_LATE: a server asks the
+#    cloud for the user data first, so TIE_EXACT there reaches engine_init.
 make -s -C "$top" baremetal-x86 > /dev/null
 plat=$(sed -n 's/^BMX_PLAT_SRC := //p' "$top/Makefile")
 objs=
-for o in $plat; do objs="$objs $top/build/x86/bm/platform/$o.o"; done
+for o in $plat; do
+	case $o in
+	main | metadata)
+		nasm -f elf64 -DENGINE_LATE -I"$top/x86/baremetal/platform/" "$top/x86/baremetal/platform/$o.asm" -o "$out/$o.o"
+		objs="$objs $out/$o.o" ;;
+	*) objs="$objs $top/build/x86/bm/platform/$o.o" ;;
+	esac
+done
 ld -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
 	-T "$top/x86/baremetal/platform/link.ld" $objs "$out/engine.o" "$out/math.o" "$out/family.o" -o "$out/image.elf"
 objcopy -O binary "$out/image.elf" "$out/BOOTX64.EFI"

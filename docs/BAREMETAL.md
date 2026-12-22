@@ -291,6 +291,10 @@ decides, and without either the protection is on:
 | `TIE_TCP_PEER_CONNS=N` | `tcp_peer_conns=N` | 16 | the TCP per-peer cap: at most N connections (handshakes included) from one client address, N from 1 to 32; another value is ignored with a console note |
 | `TIE_ALLOW_UNPROTECTED_TCP=1` | `allow_unprotected_tcp=1` | cap on | no TCP per-peer cap; any other value in the user data keeps it on |
 
+The NVIDIA GPU image takes one more, `TIE_EXACT=1`: exact mode
+([gpu/README.md](../gpu/README.md)). The CPU images take their mode from
+`engine=` in `LLM.CFG` alone.
+
 What is in force is on the console before `http: listening`:
 
     tcp: per-peer cap 16 connections per client address

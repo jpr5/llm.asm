@@ -29,6 +29,8 @@
 ; The token is never printed. A line TIE_ALLOW_UNPROTECTED_MEMORY=1 lets the image
 ; serve without memory protection (md_allow, main.asm); TIE_TCP_PEER_CONNS=N
 ; and TIE_ALLOW_UNPROTECTED_TCP=1 set the TCP per-peer cap (md_tcp, tcp.asm).
+; In the GPU image (ENGINE_LATE, main.asm) TIE_EXACT=1 asks for exact mode, any
+; other value for fast mode (md_exact).
 ;
 ; The HTTP client is one TCP connection at a time with its own small state
 ; machine (tcp.asm only accepts connections): active open, the request in one
@@ -215,6 +217,11 @@ md_token:
     mov     rdi, r15
     mov     rsi, rbp
     call    md_tcp
+%ifdef ENGINE_LATE
+    mov     rdi, r15
+    mov     rsi, rbp
+    call    md_exact
+%endif
     mov     rdi, r15
     mov     rsi, rbp
     call    md_userdata
@@ -1402,6 +1409,28 @@ md_tcp:
     pop     rbx
     ret
 
+%ifdef ENGINE_LATE
+; md_exact(rdi = user data, rsi = length): TIE_EXACT= sets g_md_exact: 1 if
+; its value is "1", else 2; no such line leaves 0
+md_exact:
+    sub     rsp, 8
+    lea     rdx, [rel s_exact]
+    mov     ecx, 10
+    call    md_line
+    test    rax, rax
+    jz      .r
+    mov     ecx, 2
+    cmp     rdx, 1
+    jne     .set
+    cmp     byte [rax], '1'
+    jne     .set
+    mov     ecx, 1
+.set:
+    mov     [rel g_md_exact], ecx
+.r: add     rsp, 8
+    ret
+%endif
+
 ; md_userdata(rdi = user data, rsi = length) -> rax = 0 if no line starts with
 ; TIE_TOKEN=, 1 if the last such line holds a usable token (now in
 ; g_md_token), 2 if it does not (g_md_token is empty)
@@ -1519,6 +1548,9 @@ s_w_arp:        db "no ARP answer from the next hop", 0
 s_key:          db "TIE_TOKEN="
 s_allow:        db "TIE_ALLOW_UNPROTECTED_MEMORY="
 s_tcp_cap:      db "TIE_TCP_PEER_CONNS="
+%ifdef ENGINE_LATE
+s_exact:        db "TIE_EXACT="
+%endif
 s_tcp_off:      db "TIE_ALLOW_UNPROTECTED_TCP="
 s_http1:        db "HTTP/1."
 s_h_len:        db "content-length:", 0
@@ -1544,6 +1576,10 @@ why_text:       dq s_w_none, s_w_status, s_w_big, s_w_b64, s_w_arp
 section .bss
 alignb 8
 global g_md_tcp_cap, g_md_tcp_off
+%ifdef ENGINE_LATE
+global g_md_exact
+g_md_exact:     resq 1                  ; TIE_EXACT (md_exact)
+%endif
 g_md_tcp_cap:   resq 1                  ; TIE_TCP_PEER_CONNS (md_tcp)
 g_md_tcp_off:   resq 1                  ; TIE_ALLOW_UNPROTECTED_TCP (md_tcp)
 g_md_cloud:     resq 1

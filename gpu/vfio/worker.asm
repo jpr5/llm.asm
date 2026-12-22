@@ -115,6 +115,7 @@
 %define TM_NONE         2
 
 extern engine_load, engine_init, engine_info, engine_start, engine_step, engine_cancel
+extern g_exact_ask                     ; 1: exact mode, 2: fast (gpu/bm/engine.asm)
 extern kputs, kputu, kputc, plat_exit, lv_mmap, lv_env_get
 
 section .text
@@ -240,6 +241,7 @@ lv_main:
     mov byte [rel g_slots_mode],1
     jmp .arg
 .a_fast:
+    mov dword [rel g_exact_ask],2
     mov [rel g_mode_arg],r15
     jmp .arg
 .a_gpuopt:
@@ -247,9 +249,9 @@ lv_main:
     mov [rel g_options],rax
     jmp .arg
 .a_exact:
-    lea rdi,[rel s_e_exact]
-    mov rsi,r15
-    jmp die_arg
+    mov dword [rel g_exact_ask],1
+    mov [rel g_mode_arg],r15
+    jmp .arg
 .a_memshare:
     lea rdi,[rel s_e_memshare]
     mov rsi,r15
@@ -259,6 +261,20 @@ lv_main:
     mov rsi,rbx
     jmp die_arg
 .args_done:
+    ; TIE_EXACT=1 with the image's own ENGINE_ARGS=--fast: the front end takes
+    ; ENGINE_ARGS, so this would be fast mode under an exact request
+    cmp dword [rel g_exact_ask],1
+    je .mode_ok
+    lea rdi,[rel s_env_exact]
+    call lv_env_get
+    test rax,rax
+    jz .mode_ok
+    cmp word [rax],'1'
+    jne .mode_ok
+    lea rdi,[rel s_e_exact]
+    xor esi,esi
+    jmp die_arg
+.mode_ok:
     cmp byte [rel g_worker],0
     jne .have_worker
     lea rdi,[rel s_usage]
@@ -1642,7 +1658,7 @@ f_exact:        db "--exact", 0
 f_exactq6:      db "--exact-q6", 0
 f_memshare:     db "--mem-share", 0
 s_auto:         db "auto", 0
-s_usage:        db "usage: tie-gpu -m MODEL.gguf [-c CTX|auto] [-t N] [--fast] [--slots N]", 10
+s_usage:        db "usage: tie-gpu -m MODEL.gguf [-c CTX|auto] [-t N] [--fast|--exact] [--slots N]", 10
                 db "               [--gpu-options WORDS] --worker", 10
                 db "TIE's GPU engine as a worker of TIE's Go server (server/, ENGINE_PATH=/tie-gpu):", 10
                 db "the worker protocol on stdin/stdout (aarch64/DESIGN.md, Worker mode); the GPU", 10
@@ -1650,7 +1666,8 @@ s_usage:        db "usage: tie-gpu -m MODEL.gguf [-c CTX|auto] [-t N] [--fast] [
 s_e_unknown:    db "unknown option", 0
 s_e_noval:      db "this option needs a value", 0
 s_e_num:        db "not a number in range", 0
-s_e_exact:      db "the GPU engine has no exact mode (the GPU's arithmetic is its fast mode; the GPU container starts it with ENGINE_ARGS=--fast)", 0
+s_env_exact:    db "TIE_EXACT=", 0
+s_e_exact:      db "TIE_EXACT=1 but the engine was started in fast mode: the GPU container takes the mode from ENGINE_ARGS (docker run -e ENGINE_ARGS=--exact)", 0
 s_e_memshare:   db "one worker drives one GPU: more than one worker (WORKERS above 1) is not supported", 0
 s_e_nomodel:    db "no model: -m FILE.gguf", 0
 s_e_open:       db "cannot read the model file", 0

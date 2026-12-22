@@ -45,6 +45,12 @@
 ; Not yet: SCORE / POINT (embeddings, rerank: the API answers that the route
 ; is not served, as for an engine without a vocabulary), structured output
 ; (refused with a clear error).
+;
+; Exact mode (docs/EXACT.md: the CPU engines' bytes; docs/GPU-OPS.md, "Exact
+; mode"): --exact in engine=, or TIE_EXACT=1 in the user data
+; (g_exact_ask: main.asm built with ENGINE_LATE). The op runtime then
+; records with the pack's exact rows only. A model whose program has an op
+; without one does not start: an exact request never gets fast bytes.
 ; ============================================================================
 %include "bm.inc"
 %include "family.inc"
@@ -63,6 +69,9 @@
 %endif
 %ifndef BLOB_PROBE
 %error "BLOB_PROBE (the op runtime's ops_probe) comes from scripts/gpu/bm.sh"
+%endif
+%ifndef BLOB_MODE
+%error "BLOB_MODE (the op runtime's ops_mode) comes from scripts/gpu/bm.sh"
 %endif
 %ifndef BLOB2_FILE
 %error "BLOB2_FILE, BLOB2_TEXT_END and BLOB2_* (upstream's Qwen3.5 engine) come from scripts/gpu/bm.sh"
@@ -123,6 +132,7 @@
 
 %define ES_STACK        (16 << 20)      ; the engine's own stack
 %define MAX_GEN         8192
+%define PM_EXACT        2               ; ops_mode (gpu/bm/runtime/ops/ops.inc)
 %define DEF_CHUNK       0               ; whole prompts (the model engine takes 512 a call)
 
 ; EFI_FILE_PROTOCOL (the second part of a split model, before ExitBootServices)
@@ -139,6 +149,7 @@ extern sample_top_p
 section .text
 global engine_load, engine_init, engine_info, engine_generate
 global engine_slots, engine_start, engine_cancel, engine_step
+global g_exact_ask
 
 ; engine_load(rdi = env) -> LOAD_WHOLE, or negative: the family reads its
 ; firmware while the firmware's services exist
@@ -284,6 +295,13 @@ engine_init:
     mov qword [rel g_chunk],DEF_CHUNK
     mov rdi,[rbx+ENV_OPTIONS]
     call parse_options
+    ; the user data's word (1: exact, 2: fast) wins over engine='s
+    mov eax,[rel g_exact_ask]
+    test eax,eax
+    jz .mode
+    cmp eax,1
+    sete [rel g_exact]
+.mode:
     lea rdi,[rel s_hello]
     call kputs
     lea rax,[rel GPU_FAMILY]
@@ -294,7 +312,10 @@ engine_init:
     lea rax,[rel GPU_FAMILY]
     mov rdi,[rax+GF_ISA]
     call kputs
-    lea rdi,[rel s_nl]
+    lea rdi,[rel s_mode_fast]
+    lea rax,[rel s_mode_exact]
+    cmp byte [rel g_exact],0
+    cmovne rdi,rax
     call kputs
     cmp qword [rel g_gguf],0
     je .no_model
@@ -339,6 +360,10 @@ engine_init:
     call load_blob
     test rax,rax
     jnz .bad_blob
+    cmp byte [rel g_exact],0
+    je .probe
+    mov dword [r13+BLOB_MODE],PM_EXACT
+.probe:
     call fill_env
     mov rax,r13
     add rax,BLOB_PROBE
@@ -346,6 +371,8 @@ engine_init:
     call call_es                        ; does a graph program serve the GGUF?
     test rax,rax
     jz .loaded
+    cmp byte [rel g_exact],0            ; upstream's engine has no exact mode
+    jne .no_exact
     ; none: upstream's Qwen3.5 engine in the same memory, from zero
     lea rdi,[rel s_fallback]
     call kputs
@@ -451,6 +478,12 @@ engine_init:
     jmp .say
 .no_ops:
     lea rdi,[rel s_no_ops]
+    lea rax,[rel s_no_exact_ops]
+    cmp byte [rel g_exact],0
+    cmovne rdi,rax
+    jmp .say
+.no_exact:
+    lea rdi,[rel s_no_exact]
     jmp .say
 .no_mem:
     lea rdi,[rel s_no_mem]
@@ -616,13 +649,36 @@ call_es:
     pop rbp
     ret
 
-; parse_options(rdi = engine= string or 0): "chunk=N" sets g_chunk
+; parse_options(rdi = engine= string or 0): "chunk=N" sets g_chunk, --exact
+; (--exact-q6, its earlier name) and --fast* the mode, the last one counting,
+; as the CPU engines take them
 parse_options:
     test rdi,rdi
     jz .r
 .w: mov al,[rdi]
     test al,al
     jz .r
+    cmp dword [rdi],'--ex'
+    jne .nex
+    cmp dword [rdi+4],'act'             ; "--exact" at the end of the string
+    je .ex
+    mov eax,[rdi+4]
+    and eax,0xffffff
+    cmp eax,'act'
+    jne .skip
+.ex:
+    mov byte [rel g_exact],1
+    add rdi,7
+    jmp .w
+.nex:
+    cmp dword [rdi],'--fa'
+    jne .nfa
+    cmp word [rdi+4],'st'
+    jne .skip
+    mov byte [rel g_exact],0
+    add rdi,6
+    jmp .w
+.nfa:
     cmp dword [rdi],'chun'
     jne .skip
     cmp word [rdi+4],'k='
@@ -1078,6 +1134,10 @@ s_ctx:          db ", context ", 0
 s_no_model:     db "gpu engine: no model file (model= in LLM.CFG)", 10, 0
 s_bad_blob:     db "gpu engine: the model engine blob is missing or damaged", 10, 0
 s_no_low:       db "gpu engine: no memory below 2 GiB for the model engine", 10, 0
+s_mode_fast:    db ", fast mode", 10, 0
+s_mode_exact:   db ", exact mode (the CPU engines' bytes)", 10, 0
+s_no_exact:     db "gpu engine: exact mode was asked for (--exact in engine=, or TIE_EXACT=1) and the GPU has none for this model: not starting", 10, 0
+s_no_exact_ops: db "gpu engine: the model engine did not start in exact mode (see above; 'no kernel for an op': the GPU has no exact mode for this model): not starting", 10, 0
 s_no_ops:       db "gpu engine: the model engine stopped before it was ready (see above)", 10, 0
 s_no_mem:       db "gpu engine: out of memory", 10, 0
 s_fw_bad:       db "the GPU's firmware could not be read (GSP.DAT)", 0
@@ -1126,6 +1186,9 @@ g_sym_sms:      resq 1
 g_tok:          resd 1
 g_sample:       resb 1
 g_split:        resb 1
+g_exact:        resb 1                  ; exact mode
+alignb 4
+g_exact_ask:    resd 1                  ; the host's word on the mode: 1 exact, 2 fast, 0 none
 g_part2:        resb 256
 g_cancel:       resb 1
 g_on_es:        resb 1

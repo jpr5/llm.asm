@@ -1708,6 +1708,11 @@ fast bytes. Fast mode's rows, graphs and bytes are unchanged. In exact mode the
 program's KV cache is f32 (`EXACT`, 1 in exact mode, in a program's
 expressions), and the scratch forms are `FMT_Q8E` only.
 
+The bare-metal image takes the mode from the user data (`TIE_EXACT=1`) or
+`LLM.CFG` (`engine=--exact`), the VFIO worker from `--exact`:
+`gpu/bm/engine.asm` writes `PM_EXACT` to the blob's `ops_mode` before it
+probes the file (gpu/README.md).
+
 The rows' kernels are checked byte for byte against the contract's reference
 (`tests/exact/ref/exact_ref.c`, `scripts/gguf_to_asmbin.py`'s widening) on a
 SASS emulator, without a GPU: `tests/exact/gpu/test_xmath.py` (division,
@@ -1920,9 +1925,9 @@ llama.cpp's MMQ; where in them is to be measured.
   settling cannot mix them: an exact `OP_QUANT` row is the only producer of
   `FMT_Q8E`.
 - The host asks for a mode before the runtime starts (`tieops`:
-  `TIE_EXACT=1`; the engine: a `bm_env` word, to come with the first exact
-  rows). In exact mode a GGUF is served only if every call finds an exact
-  row; otherwise the host runs the CPU engine or refuses.
+  `TIE_EXACT=1`; `gpu/bm/engine.asm`: the blob's `ops_mode`). In exact mode
+  a GGUF is served only if every call finds an exact row; otherwise the
+  engine does not start.
 - Certification is per row and per GPU, as on the CPU (`XC_CERT`): a row
   gets `PM_EXACT` once `tests/exact`'s golden groups for its op pass on the
   GPUs its pack targets (sm86's: A10G; L4, sm89, runs the same SASS), through

@@ -2016,6 +2016,15 @@ test-worker-x86: $(TARGET) $(WORKER_DEP)
 	$(PYTHON) $(A64_DIR)/tests/worker_test.py --bin $(TARGET) --models $(WORKER_MODELS) \
 		--run "$(X86_RUN)" $(WORKER_ARGS)
 
+# The READY frame of a Qwen4 file (generated, python3 + numpy): the template kind and ids the
+# HTTP server writes its chat turns from.  The x86 engine for Qwen4 is the Qwen3.5 build.
+.PHONY: test-qwen4-ready-a64 test-qwen4-ready-x86
+test-qwen4-ready-a64: $(WORKER_BIN)
+	$(PYTHON) $(A64_DIR)/tests/qwen4_ready_test.py --bin $(WORKER_BIN) --run "$(A64_RUN)"
+test-qwen4-ready-x86: $(Q35_TARGET)
+	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
+	$(PYTHON) $(A64_DIR)/tests/qwen4_ready_test.py --bin $(Q35_TARGET) --run "$(X86_RUN)"
+
 # SCORE and LOGPROBS frames: the exact A64 build and the x86 build give the same
 # payload bytes (x86_64 host). SCORE_Q35=1 adds the Qwen3.5 fixtures and build.
 .PHONY: test-score-cross

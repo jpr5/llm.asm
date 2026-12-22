@@ -31,6 +31,8 @@ jobs:
         run: make test-worker-x86
       - name: make test-q35-worker-x86
         run: make test-q35-worker-x86
+      - name: make test-qwen4-ready-x86
+        run: make test-qwen4-ready-x86
       - name: make test-export
         run: make test-export
 
@@ -46,6 +48,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends binutils make python3-numpy
       - name: make test-worker-a64
         run: make test-worker-a64
+      - name: make test-qwen4-ready-a64
+        run: make test-qwen4-ready-a64
       # The Qwen3.5 fixtures without the x86 recordings: the worker test reads
       # only the models.
       - name: make test-q35-worker-a64

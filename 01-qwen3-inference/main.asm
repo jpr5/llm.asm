@@ -160,6 +160,9 @@ extern jg_vocab, jg_new, jg_compile, jg_mask, jg_check, jg_accept, jg_maskbuf
 extern sys_openat_wr
 %ifdef QWEN35
 extern q35_moe_dump_fd
+%ifndef BARE_METAL
+extern g_q4_on                          ; shared/qwen4.inc: a Qwen4 model
+%endif
 %endif
 %if ARCH_GG
 extern g_go_dump_fd
@@ -1453,6 +1456,25 @@ worker_main:
     mov     [rbx + 40], eax
     mov     edi, WT_READY
 %ifdef QWEN35
+%ifndef BARE_METAL
+    ; Qwen4: 28 more bytes (64 in all), its template's kind and special-token
+    ; ids, 0-padded to 6 (as aarch64/main.s, g_tok_tpl 18): <|im_start|>,
+    ; <|im_end|>, <think>, </think>
+    cmp     qword [rel g_q4_on], 0
+    je      .ready_v3
+    mov     dword [rbx + 44], 18
+    xor     ecx, ecx
+.ready_q4:
+    mov     rax, [rbp + CTX_TOK_IM_START + rcx*8]
+    mov     [rbx + 48 + rcx*4], eax
+    inc     ecx
+    cmp     ecx, 4
+    jb      .ready_q4
+    mov     qword [rbx + 64], 0
+    mov     esi, 64
+    jmp     .ready_tail
+.ready_v3:
+%endif
     ; .asmbin v3: 40 more bytes for a front end's chat template: ids of
     ; <|im_start|>, <|im_end|>, <think>, </think>, "user", "assistant", "\n",
     ; "\n\n", then the sampling limit and 1 if THINK appends "<think>\n"
@@ -1468,6 +1490,7 @@ worker_main:
     mov     rax, [rbp + CTX_TPL_THINK_NL]
     mov     [rbx + 80], eax
     mov     esi, 76
+.ready_tail:
 %else
     mov     esi, 36
 %if ARCH_GG

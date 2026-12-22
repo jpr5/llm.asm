@@ -92,7 +92,7 @@ act v      max(vd, kvd) rows
 ; the attention's scratch (a3): decode's striped form writes 32 records of hd +
 ; 8 floats a head and row, for up to 4 rows (not v: a decode step's is one row)
 act asc    nh * 4 * 32 * (hd + 8)
-act o      vd rows
+act o      max(vd, dim) rows    ; the delta rule's output; the experts' sum
 act og     max(vd, qd) rows       ; gated norm, attention output; the head's norm
 act gu     2 * ff rows            ; gate | up
 act sw     ff rows                ; silu(gate) * up

@@ -8,6 +8,9 @@
 #          i = 0 .. LEN-1), or FILE[:CHUNK]: the ids in FILE (decimal,
 #          comma-separated, as the CPU engine's PROMPT_TOKENS line);
 #          CHUNK: TIE_CHUNK, prompt chunks of at most CHUNK (default 512)
+#          LEN[:CHUNK]+1 (--emu alone): the logits after one decode step, of
+#          id 0 (what the host reads back from the tracing NVRM, which runs
+#          nothing); the CPU engine reads the prompt with that id at its end
 #   CPU    the CPU engine (asm-llm): --tokens IDS -n 1 --exact --dump-logits
 #   TIEOPS tieops (scripts/gpu/ops.sh) on a GPU box: TIE_EXACT (default 1)
 #          and TIE_DUMP_LOGITS, every logit compared
@@ -48,8 +51,11 @@ rc=0
 n=0
 for c in "$@"; do
 	n=$((n + 1))
-	spec=${c%:*}; ch=512
-	[ "$spec" != "$c" ] && ch=${c##*:}
+	b=${c%+1}; spec=${b%:*}; ch=512
+	[ "$spec" != "$b" ] && ch=${b##*:}
+	step=0
+	[ "$b" != "$c" ] && step=1
+	[ $step = 0 ] || [ $emu = 1 ] || { echo "exact_prompts: $c: +1 is for --emu"; rc=1; continue; }
 	d=$tmp/$n; mkdir -p "$d"
 	if [ -f "$spec" ]; then
 		tr -d ' \n' < "$spec" > "$d/ids"
@@ -58,15 +64,14 @@ for c in "$@"; do
 			{ echo "exact_prompts: $c: not a length or a file"; rc=1; continue; }
 	fi
 	len=$(tr ',' '\n' < "$d/ids" | grep -c .)
-	"$cpu" -m "$model" --tokens "$(cat "$d/ids")" -n 1 --exact --dump-logits "$d/cpu.f32" -t 4 > "$d/cpu.out" 2> "$d/cpu.err" ||
-		{ echo "exact_prompts: $c: the CPU engine failed"; tail -3 "$d/cpu.err"; rc=1; continue; }
 	if [ $emu = 1 ]; then
 		( cd "$d" && TIE_MAX_SEQ=${TIE_MAX_SEQ:-1024} TIE_CHUNK=$ch TIE_EXACT=${TIE_EXACT:-1} \
-			"$tie" "$model" ids "$d/ids" 1 > tie.out 2> tie.err ) ||
+			"$tie" "$model" ids "$d/ids" $((step + 1)) > tie.out 2> tie.err ) ||
 			{ echo "exact_prompts: $c: tieops failed"; tail -3 "$d/tie.err"; rc=1; continue; }
 		python3 "$top/scripts/gpu/xemu/replay.py" "$tie" "$d/trace.bin" --head-ctas "${EMU_CTAS:-64}" \
-			--logits "$d/gpu.f32" > "$d/replay.log" 2>&1 ||
+			--ids "$d/ids" --made "$tmp/made" --stop-at-argmax $((step + 1)) --logits "$d/gpu.f32" > "$d/replay.log" 2>&1 ||
 			{ echo "exact_prompts: $c: replay failed"; tail -3 "$d/replay.log"; rc=1; continue; }
+		[ $step = 0 ] || echo "$(cat "$d/ids"),0" > "$d/ids"
 		cmpn=${EMU_LOGITS:-512}
 	elif [ $cosim = 1 ]; then
 		( cd "$d" && TIE_MAX_SEQ=${TIE_MAX_SEQ:-64} TIE_CHUNK=$ch TIE_EXACT=${TIE_EXACT:-1} TIE_DUMP_LOGITS="$d/gpu.f32" \
@@ -80,10 +85,14 @@ for c in "$@"; do
 			{ echo "exact_prompts: $c: tieops failed"; tail -3 "$d/tie.err"; rc=1; continue; }
 		cmpn=0
 	fi
-	python3 - "$d" "$cmpn" "$c: $len ids, chunks of $ch" <<'EOF' || rc=1
+	# (the CPU engine's context is 2048 positions unless -c says more)
+	ctx=2048; [ "$len" -gt 2000 ] && ctx=$((len + 64))
+	"$cpu" -m "$model" -c $ctx --tokens "$(cat "$d/ids")" -n 1 --exact --dump-logits "$d/cpu.f32" -t 4 > "$d/cpu.out" 2> "$d/cpu.err" ||
+		{ echo "exact_prompts: $c: the CPU engine failed"; tail -3 "$d/cpu.err"; rc=1; continue; }
+	python3 - "$d" "$cmpn" "$c: $len ids, chunks of $ch" $step <<'EOF' || rc=1
 import hashlib, os, re, sys
 import numpy as np
-d, n, what = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+d, n, what, step = sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4])
 c = np.fromfile(d + "/cpu.f32", np.uint32)
 g = np.fromfile(d + "/gpu.f32", np.uint32)
 if n:
@@ -92,9 +101,9 @@ if n:
         cut = [int(x) for x in re.findall(r"^replay: launch (\d+) ", log, re.M)]
         ran = re.search(r"^replay: (\d+) launches in", log, re.M)
         # the head alone may be cut (replay.py's --head-ctas: the launch
-        # before the argmax, a logit scale passed over; nothing at all: a
+        # before each argmax, a logit scale passed over; nothing at all: a
         # small vocabulary)
-        if not ran or len(cut) > 1:
+        if not ran or len(cut) > 1 + step:
             print("exact_prompts: %s: the replay cut %s, not the head alone" % (what, cut))
             sys.exit(1)
     if len(c) < n or len(g) < n or not g[:n].any():

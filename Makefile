@@ -3600,6 +3600,12 @@ test-gfx11-prompts: $(TARGET) $(GGUF_DIR)/gguf.json
 .PHONY: test-exact-gpu-prompts
 test-exact-gpu-prompts: $(TARGET) $(GGUF_DIR)/gguf.json
 	sh scripts/gpu/test_exact_prompts.sh
+# The same for Qwen3.5, on synth-q35-g4.gguf (the types of Unsloth's
+# Qwen3.5-4B Q4_K_M), and the logits of a decode step (about ten minutes:
+# most of it the weight rows made at load)
+.PHONY: test-exact-gpu-prompts-q35
+test-exact-gpu-prompts-q35: $(Q35_TARGET)
+	sh scripts/gpu/test_exact_prompts.sh q35
 # Prompts whose last chunk is one token (512 k + 1 tokens, or any chunk
 # size), Qwen3 and Qwen3.5, fast and exact, as on a GA10x and as on an Ada
 # GPU: tieops on the tracing NVRM; no kernel reads the fused gate|up's int8

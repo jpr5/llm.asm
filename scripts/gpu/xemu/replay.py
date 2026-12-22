@@ -13,8 +13,16 @@ against the CPU engine on a small file.
   --max-ctas N        run only the first N CTAs of a larger grid (the LM
                       head over a large vocabulary: its first rows); each
                       launch cut so is named on a line of its own
-  --head-ctas N       the same for the launch before the stop's argmax (the
-                      LM head) alone
+  --head-ctas N       the same for the launch before each argmax (the LM
+                      head) alone
+  --ids FILE          the prompt's ids: a vocabulary's rows made at load
+                      (k_x_cv_*kg on more than 65535 rows: the embedding, a
+                      CTA a row and super-block) for these ids and the rows
+                      the head's CTAs read alone (16 a CTA of Q4_K, 4 of
+                      Q8_0); named on a line of its own
+  --made FILE         rows made at load (k_x_cv_*kg) kept from one replay to
+                      the next, by kernel and source bytes: each different row
+                      is run once
   --audit             the scoreboard / latency audit on the pack's kernels
                       (upstream's run without it)
   --skip K1,K2        do not run launches of these kernels (name prefixes)
@@ -22,6 +30,7 @@ against the CPU engine on a small file.
 """
 import bisect
 import os
+import pickle
 import struct
 import subprocess
 import sys
@@ -71,6 +80,10 @@ def main():
     out = opt("--logits", None, str)
     max_ctas = opt("--max-ctas", 0)
     head_ctas = opt("--head-ctas", 0)
+    ids = opt("--ids", None, str)
+    ids = set(int(x) for x in open(ids).read().split(",")) if ids and head_ctas else None
+    madef = opt("--made", None, str)
+    made = pickle.load(open(madef, "rb")) if madef and os.path.exists(madef) else {}
     audit = "--audit" in sys.argv
     verbose = "-v" in sys.argv
     skip = opt("--skip", "", str).split(",") if "--skip" in sys.argv else []
@@ -129,10 +142,10 @@ def main():
             kern_cache[al[0]] = (xemu.Kernels(mem.read(al[0], size), {}), img)
         return kern_cache[al[0]][0], pa - al[0], name
 
-    # --head-ctas: the launch before the stop's argmax (the LM head; a
+    # --head-ctas: the launch before each argmax to the stop's (the LM head; a
     # logit scale between them, granite's, is passed over), found by a
     # first walk over the trace (allocations and launches only)
-    head = -1
+    heads = set()
     if head_ctas:
         q = n = li = 0
         last = -1
@@ -154,8 +167,8 @@ def main():
                 nm = name_at(d[48] | ((d[49] & 0x1ffff) << 32))[1]
                 if is_argmax(nm):
                     n += 1
+                    heads.add(last)
                     if n == stop_n:
-                        head = last
                         break
                 elif not nm.startswith("k_x_scale"):
                     last = li
@@ -194,6 +207,8 @@ def main():
                     print("replay: %d launches in %.0f s; logits at %#x, %d values" % (nl, time.time() - t0, lva, m))
                     if out:
                         lg.tofile(out)
+                    if madef:
+                        pickle.dump(made, open(madef, "wb"))
                     return 0
             if any(name.startswith(x) for x in skip):
                 if verbose:
@@ -205,10 +220,26 @@ def main():
                 raise SystemExit("replay: launch %d %s: QMD version %#x, not v02_02's 0x22"
                                  % (nl + 1, name, q[18] & 0xff))
             grid = (q[12], q[13] & 0xffff, q[14] & 0xffff)
+            rows = range(grid[0])
+            cv = name.startswith("k_x_cv_") and name.endswith("kg")
+            if ids is not None and cv and grid[0] > 65535:
+                rows = sorted(ids | set(range((16 if name == "k_x_cv_q4kg" else 4) * head_ctas)))
+                print("replay: (launch %d %s: the ids' and the head's %d of %d rows)" % (nl + 1, name, len(rows), grid[0]),
+                      flush=True)
+            keys = {}
+            if cv and madef:                # rows an earlier replay made: their bytes
+                d, w, _, ws, ds = struct.unpack_from("<QQIII", cb, 0x160)
+                for x in rows:
+                    key = (name, ds, bytes(mem.get(w + x * ws, np.uint8, ws)))
+                    if key in made:
+                        mem.write(d + x * ds, made[key])
+                    else:
+                        keys[x] = key
+                rows = list(keys)
             block = (q[18] >> 16) & 0xffff
             smem = q[17] & 0x3ffff
-            order = [(x, y, z) for z in range(grid[2]) for y in range(grid[1]) for x in range(grid[0])]
-            cut = head_ctas if li == head else max_ctas
+            order = [(x, y, z) for z in range(grid[2]) for y in range(grid[1]) for x in rows]
+            cut = head_ctas if li in heads else max_ctas
             if cut and len(order) > cut:
                 print("replay: launch %d %s: the first %d of %d CTAs" % (nl + 1, name, cut, len(order)),
                       flush=True)
@@ -217,6 +248,8 @@ def main():
             st = time.time()
             k.launch("e", grid, block, bytes(cb[0x160:0x300]), mem, shmem=max(smem, 0x400),
                      ctas=order, audit=audit and name.startswith("k_x_"))
+            for x, key in keys.items():
+                made[key] = bytes(mem.get(d + x * ds, np.uint8, ds))
             nl += 1
             if verbose:
                 print("%5d %-24s g%s b%d %.1fs" % (nl, name, grid, block, time.time() - st), flush=True)

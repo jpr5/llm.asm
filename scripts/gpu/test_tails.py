@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""test_tails.py OUT QWEN3.gguf QWEN35.gguf -- prompts that end in
+"""test_tails.py OUT QWEN3.gguf QWEN35.gguf QWEN35X.gguf -- prompts that end in
 a chunk of one token (512 k + 1 tokens, or any chunk size: TIE_CHUNK), on the
 op runtime without a GPU: OUT/tieops-trace is tieops linked against the
 tracing NVRM with TRACE_DATA=1 (scripts/gpu/test_tails.sh). Each prompt runs
 as on a GA10x GPU (A10G) and as on an Ada one (L4, L40S: the pack's kh_isa
-word set in a copy of the program), in fast mode and, where the pack has the
-rows, in exact mode.
+word set in a copy of the program), in fast mode and in exact mode (Qwen3.5:
+QWEN35X.gguf, a file of the types and head sizes the pack's exact rows take).
 
 Ada's fused gate|up + SwiGLU kernels (kq128_rows.inc) leave int8 rows in the
 gate|up activation, which only the 128 x 128 down kernels read: any other
@@ -25,7 +25,7 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-OUT, Q3, Q35 = [os.path.abspath(a) for a in sys.argv[1:4]]
+OUT, Q3, Q35, Q35X = [os.path.abspath(a) for a in sys.argv[1:5]]
 IMAGES = {"sass_kernels_start": "sass_kernels_end", "pack_code_start": "pack_code_end",
           "q35_sass_begin": "q35_sass_end", "ma_sass_kernels_start": "ma_sass_kernels_end",
           "ma_k_gemv_f32_4w": "ma_sass_moe_end", "kq128_start": "kq128_end"}
@@ -127,6 +127,14 @@ def overrun(stream):
     return n, wrong
 
 
+def next_token(stream, at):
+    """exact mode's argmax writes the next id at the state block + at, where the host reads it, and
+    the decode step's embedding takes that block"""
+    out = [c[1] + 8 for k, c, _, _ in stream if k == "k_argmax_p2"]
+    state = [c[2] for k, c, _, _ in stream if k.startswith("k_x_embed")][1:]
+    return len(out) == 2 and state == [out[0] - at]
+
+
 def head256(out):
     """a Q4_K_M-like Qwen3.5 file with heads of 256, as the published models have (the synthetic
     files' are of 32 and 128, which take other attention kernels)"""
@@ -151,28 +159,21 @@ def main():
     syms = symbols(a10)
     prompts = [(1, 512), (513, 512), (1025, 512), (1537, 512)] + [(k * c + 1, c) for c in (1, 2, 7, 8, 9, 64, 100, 256, 511) for k in (1, 2)]
     near = [(512, 512), (514, 512), (1024, 512), (1026, 512)]
-    q35_exact = True
     for fam, model in (("qwen3", OUT + "/q3.gguf"), ("qwen35", Q35)):
         for gpu, prog in (("ga10x", a10), ("ada", l4)):
             for mode in (0, 1):
                 pairs, wrong = 0, []
                 for n, c in prompts + near:
-                    try:
-                        trace(prog, model, n, c, mode)
-                    except AssertionError as e:
-                        if fam == "qwen35" and mode and "no kernel for an op" in str(e):
-                            q35_exact = False
-                            break
-                        raise
+                    trace(prog, Q35X if fam == "qwen35" and mode else model, n, c, mode)
                     p, w = misread(launches(syms))
                     pairs += p
                     wrong += ["%d tokens in chunks of %d: %s" % (n, c, x) for x in w]
-                if fam == "qwen35" and mode and not q35_exact:
-                    print("%s %s exact: the pack has no exact rows for it" % (fam, gpu))
-                    continue
                 check("%s %s %s: %d prompts, %d fused products" % (fam, gpu, "exact" if mode else "fast", len(prompts + near), pairs), not wrong, "; ".join(wrong[:3]))
                 if fam == "qwen3" and gpu == "ada" and not mode:
                     check("  (the fused product is in these streams)", pairs > 0)
+    for fam, model, at in (("qwen3", OUT + "/q3.gguf", 8), ("qwen35", Q35X, 12)):
+        trace(a10, model, 3, 512, 1, 2)
+        check("%s exact: the next id is where the host reads it" % fam, next_token(launches(syms), at))
     # Qwen3.5's decode attention from position 1024 on: a one-token tail there, steps across it, and
     # chunks of 2 to 4 tokens past 512
     head256(OUT + "/q35-256.gguf")

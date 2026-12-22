@@ -11,6 +11,8 @@ gg=${GGUF_DIR:-$top/build/gguf}
 mkdir -p "$out"
 [ -f "$gg/synth-g4-mix.gguf" ] && [ -f "$gg/synth-q3-q4km.gguf" ] ||
 	python3 "$top/aarch64/tests/gen_gguf.py" --out "$gg" > "$out/gguf.log"
+python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$out" --only synth-q35-g4.gguf > "$out/fam.log"
 sh "$top/scripts/gpu/ops.sh" > "$out/ops.log" 2>&1 || { tail -20 "$out/ops.log"; exit 1; }
 TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-trace" > /dev/null
-exec python3 "$top/scripts/gpu/test_tails.py" "$out" "$gg/synth-g4-mix.gguf" "$gg/synth-q3-q4km.gguf"
+exec python3 "$top/scripts/gpu/test_tails.py" "$out" "$gg/synth-g4-mix.gguf" "$gg/synth-q3-q4km.gguf" \
+	"$out/synth-q35-g4.gguf"

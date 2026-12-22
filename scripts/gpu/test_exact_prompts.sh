@@ -1,5 +1,5 @@
 #!/bin/sh
-# test_exact_prompts.sh -- exact mode's prompt logits from the op runtime's
+# test_exact_prompts.sh [q35] -- exact mode's prompt logits from the op runtime's
 # sm86 rows equal the CPU engine's, without a GPU: tieops (scripts/gpu/ops.sh)
 # linked against the tracing NVRM with TRACE_DATA=1, each prompt's launches
 # replayed on the SASS emulator (scripts/gpu/exact_prompts.sh --emu), on
@@ -11,19 +11,35 @@
 #   3    a few tokens (B < 8: the GEMVs on the prompt rows)
 #   5:4  a one-token tail after a chunk of 4
 #   9    a chunk with the GEMMs (B >= 8)
-# CPU_ENGINE: the CPU engine (default build/asm-llm, make inference);
+# q35: tests/exact/gpu/gen_fam_gguf.py's synth-q35-g4.gguf instead (the types
+# of Unsloth's Qwen3.5-4B Q4_K_M: Q5_K qkv and ssm_out, Q8_0 alpha and beta),
+# with a decode step after the three tokens. Its LM head's CTAs are 4 rows,
+# not 8: the first 256 logits.
+# CPU_ENGINE: the CPU engine (default build/asm-llm, make inference; q35:
+# build/asm-llm-qwen35, make inference MODEL_ARCH=qwen35);
 # GGUF_DIR: where gen_gguf.py's files are (default build/gguf, written if
 # missing). x86-64 Linux (the traced tieops is an x86-64 program); needs
 # nasm, GNU ld, make, python3 with numpy.
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
 out=$top/build/gpu/xprompts
-cpu=${CPU_ENGINE:-$top/build/asm-llm}
 gg=${GGUF_DIR:-$top/build/gguf}
+case ${1:-} in
+q35)
+	out=$out-q35; cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}
+	model=$out/synth-q35-g4.gguf; cases="1 3+1 5:4 9"; export EMU_LOGITS=256 ;;
+*)
+	cpu=${CPU_ENGINE:-$top/build/asm-llm}
+	model=$gg/synth-g4-mix.gguf; cases="1 3 5:4 9" ;;
+esac
 mkdir -p "$out"
 [ -x "$cpu" ] || { echo "test_exact_prompts: no CPU engine at $cpu (make inference)"; exit 1; }
-[ -f "$gg/synth-g4-mix.gguf" ] || python3 "$top/aarch64/tests/gen_gguf.py" --out "$gg" > "$out/gguf.log"
+if [ "${1:-}" = q35 ]; then
+	python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$out" --only synth-q35-g4.gguf > "$out/gguf.log"
+elif [ ! -f "$model" ]; then
+	python3 "$top/aarch64/tests/gen_gguf.py" --out "$gg" > "$out/gguf.log"
+fi
 sh "$top/scripts/gpu/ops.sh" > "$out/ops.log" 2>&1 || { tail -20 "$out/ops.log"; exit 1; }
 TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-trace" > /dev/null
-sh "$top/scripts/gpu/exact_prompts.sh" --emu "$out/tieops-trace" "$cpu" "$gg/synth-g4-mix.gguf" 1 3 5:4 9 &&
+sh "$top/scripts/gpu/exact_prompts.sh" --emu "$out/tieops-trace" "$cpu" "$model" $cases &&
 	echo "test_exact_prompts: exact prompt logits as the CPU's"

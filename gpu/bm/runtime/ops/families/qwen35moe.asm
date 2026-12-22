@@ -82,7 +82,7 @@ u32 vocab   = rows(emb)
 
 act x      dim rows
 act xn     dim rows
-act qkv    convd rows             ; q|k|v (DeltaNet), q|gate per head (attention)
+act qkv    max(convd, 2 * qd) rows ; q|k|v (DeltaNet), q|gate per head (attention)
 act z      vd rows
 act a      hv rows
 act b      hv rows

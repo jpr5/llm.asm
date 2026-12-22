@@ -117,6 +117,7 @@
     </tbody>
   </table></div>
   <p>Bare-metal images (no operating system) of Qwen3-0.6B, Qwen3-1.7B, Qwen3-4B (4-bit), Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B, for arm64 (<code>…-arm64.img.gz</code>) and x86-64 (<code>…-amd64.img.gz</code>), are on <a href="https://github.com/jpr5/llm.asm/releases/latest">the latest GitHub release</a>, each with a <code>.sha256</code> checksum and a Sigstore signature. Public AMIs of the ten newest releases, arm64 and x86-64, are in us-west-2; the AWS command below finds the newest, and one more command makes the AMI of any release in your own account, in any region.</p>
+  <p>For NVIDIA GPUs, bare-metal images of Qwen3-4B (4-bit) are public too: on <a href="#aws-gpu">AWS</a> for the A10G, L4 and L40S, and on <a href="#gcp-gpu">Google Cloud</a> for the L4.</p>
   <h3 id="source">Build it yourself</h3>
   <p>Build the engine and the server once, then follow the recipe for the model you want. ARM64 Linux needs the GNU assembler and linker (<code>build-essential</code> on Ubuntu), and Go 1.22 or newer for the server (<code>golang-go</code>). On x86-64, run <code>make inference</code> instead (needs <code>nasm</code>) and pass <code>-engine build/asm-llm</code>.</p>
   <div class="cmd multi"><pre class="snippet"><code>git clone https://github.com/jpr5/llm.asm.git &amp;&amp; cd llm.asm
@@ -292,6 +293,50 @@ AMI=$(docker run --rm -v ~/.aws:/root/.aws:ro -e AWS_PROFILE \
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>aws ec2 deregister-image --region us-west-2 --image-id $AMI
 aws ec2 delete-snapshot --region us-west-2 --snapshot-id snap-XXXXXXXX   # printed by the import</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
+  <section class="recipe">
+    <h3 id="aws-gpu" class="notoc">AWS, NVIDIA GPU <span class="badge ok">verified</span></h3>
+    <p>Qwen3-4B (4-bit) on an NVIDIA GPU, as a public AMI with no operating system, in us-west-2. There are two: one for the A10G (g5), one for the L4 and L40S (g6 and g6e). The command finds the newest release by name, among AMIs owned by our release account only. The token goes in the user data as <code>TIE_TOKEN</code>; launched without one, the image refuses every <code>/v1/</code> request.</p>
+    <div class="arch" data-arch-switch><div class="arch-tabs" role="tablist" aria-label="CPU architecture" hidden><button type="button" role="tab" id="aws-gpu-g5-tab" aria-controls="aws-gpu-g5" aria-selected="true" tabindex="0" data-arch="g5">g5 (A10G)</button><button type="button" role="tab" id="aws-gpu-g6-tab" aria-controls="aws-gpu-g6" aria-selected="false" tabindex="-1" data-arch="g6">g6 (L4)</button></div><div class="arch-panel" id="aws-gpu-g5" data-arch="g5"><p class="cmd-label">On a g5.xlarge (A10G, 24 GB):</p><div class="cmd multi"><pre class="snippet"><code>AMI=$(aws ec2 describe-images --region us-west-2 --owners 035136508051 \
+  --filters &#39;Name=name,Values=tie-qwen3-4b-q4_k_m-v*-amd64-nvidia-ga10x&#39; \
+  --query &#39;sort_by(Images,&amp;CreationDate)[-1].ImageId&#39; --output text)
+TOKEN=$(openssl rand -hex 24); echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.txt
+ID=$(aws ec2 run-instances --region us-west-2 --image-id $AMI \
+  --instance-type g5.xlarge --user-data file://ud.txt \
+  --metadata-options HttpTokens=required,HttpEndpoint=enabled \
+  --security-group-ids sg-XXXXXXXX --subnet-id subnet-XXXXXXXX \
+  --query &#39;Instances[0].InstanceId&#39; --output text)
+aws ec2 wait instance-running --region us-west-2 --instance-ids $ID
+HOST=$(aws ec2 describe-instances --region us-west-2 --instance-ids $ID \
+  --query &#39;Reservations[0].Instances[0].PublicIpAddress&#39; --output text)
+until curl -fs -m 5 http://$HOST:8080/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
+curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
+  -H &#39;Content-Type: application/json&#39; -d &#39;{&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;Say hello.&quot;}]}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div></div><div class="arch-panel" id="aws-gpu-g6" data-arch="g6"><p class="cmd-label">On a g6.xlarge (L4, 24 GB), or g6e.xlarge (L40S, 48 GB):</p><div class="cmd multi"><pre class="snippet"><code>AMI=$(aws ec2 describe-images --region us-west-2 --owners 035136508051 \
+  --filters &#39;Name=name,Values=tie-qwen3-4b-q4_k_m-v*-amd64-nvidia-ad10x&#39; \
+  --query &#39;sort_by(Images,&amp;CreationDate)[-1].ImageId&#39; --output text)
+TOKEN=$(openssl rand -hex 24); echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.txt
+ID=$(aws ec2 run-instances --region us-west-2 --image-id $AMI \
+  --instance-type g6.xlarge --user-data file://ud.txt \
+  --metadata-options HttpTokens=required,HttpEndpoint=enabled \
+  --security-group-ids sg-XXXXXXXX --subnet-id subnet-XXXXXXXX \
+  --query &#39;Instances[0].InstanceId&#39; --output text)
+aws ec2 wait instance-running --region us-west-2 --instance-ids $ID
+HOST=$(aws ec2 describe-instances --region us-west-2 --instance-ids $ID \
+  --query &#39;Reservations[0].Instances[0].PublicIpAddress&#39; --output text)
+until curl -fs -m 5 http://$HOST:8080/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
+curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
+  -H &#39;Content-Type: application/json&#39; -d &#39;{&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;Say hello.&quot;}]}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div></div></div>
+    <ul class="gotchas">
+      <li>New AWS accounts start with little or no GPU quota: ask for &quot;Running On-Demand G and VT instances&quot; (4 vCPUs for one of these) in Service Quotas.</li>
+      <li>GPU instances are often sold out in one zone and free in the next. <code>InsufficientInstanceCapacity</code> means try another subnet.</li>
+      <li>Each release&#39;s GPU AMIs answer a chat request on a real instance before they go public. The security group must allow TCP 8080 from your clients only.</li>
+      <li>For another region, copy the AMI into your own account there: <code>aws ec2 copy-image --source-region us-west-2 --source-image-id $AMI --region REGION --name NAME</code>.</li>
+      <li>One request at a time; the rest wait in a queue. Chat only: <code>response_format</code>, <code>/v1/decide</code>, <code>/v1/embeddings</code> and <code>/v1/rerank</code> are for the CPU images.</li>
+      <li>It runs in fast mode: the same request gives the same answer each time, but a long answer can differ from the CPU images&#39; exact mode.</li>
+      <li>The image carries NVIDIA&#39;s signed GPU firmware, unmodified, under NVIDIA&#39;s licence (on the image as <code>/NVIDIA/LICENSE.txt</code>). There is no NVIDIA driver and no CUDA.</li>
+      <li>The image has no TLS: keep it private, or behind a load balancer that terminates TLS. There is no SSH and no shell.</li>
+    </ul>
+    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>aws ec2 terminate-instances --region us-west-2 --instance-ids $ID</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
     </div>
     <div class="platform-panel" id="stand-azure" data-platform="azure">
   <section class="recipe">
@@ -351,14 +396,14 @@ until curl -fs $HOST:8080/readyz &gt;/dev/null; do sleep 5; done   # Docker, the
   <section class="recipe">
     <h3 id="azure-public" class="notoc">Azure, public bare-metal image <span class="badge ok">verified</span></h3>
     <p>Our image, no operating system, in Azure&#39;s community gallery <code>trustedinference-da42815b-8a2e-4113-818c-c1afab43d4bd</code>: one image per model and architecture, <code>tie-&lt;model&gt;-arm64</code> or <code>-amd64</code>, one version per release (<code>Versions/latest</code>, or a release number such as <code>0.7.0</code>). The ten newest releases stay. Nothing to build or upload: <code>az vm create</code> boots it by name. The token goes in the VM&#39;s <code>userData</code> as <code>TIE_TOKEN=...</code>; launched without one, the image refuses every <code>/v1/</code> request.</p>
-    <div class="arch" data-arch-switch><div class="arch-tabs" role="tablist" aria-label="CPU architecture" hidden><button type="button" role="tab" id="azure-public-arm64-tab" aria-controls="azure-public-arm64" aria-selected="true" tabindex="0" data-arch="arm64">arm64</button><button type="button" role="tab" id="azure-public-amd64-tab" aria-controls="azure-public-amd64" aria-selected="false" tabindex="-1" data-arch="amd64">x86-64</button></div><div class="arch-panel" id="azure-public-arm64" data-arch="arm64"><p class="cmd-label">Arm64, on a Standard_D2pls_v5 (Ampere Altra):</p><div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24); echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.txt
+    <div class="arch" data-arch-switch><div class="arch-tabs" role="tablist" aria-label="CPU architecture" hidden><button type="button" role="tab" id="azure-public-arm64-tab" aria-controls="azure-public-arm64" aria-selected="true" tabindex="0" data-arch="arm64">arm64</button><button type="button" role="tab" id="azure-public-amd64-tab" aria-controls="azure-public-amd64" aria-selected="false" tabindex="-1" data-arch="amd64">x86-64</button></div><div class="arch-panel" id="azure-public-arm64" data-arch="arm64"><p class="cmd-label">Arm64, on a Standard_D2pls_v7 (Cobalt 200):</p><div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24); echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.txt
 az group create -n tie -l westus2
 az network nsg create -g tie -n tie-nsg
 az network nsg rule create -g tie --nsg-name tie-nsg -n http --priority 1000 --protocol Tcp \
   --destination-port-ranges 8080 --source-address-prefixes &quot;$(curl -fsS https://checkip.amazonaws.com)/32&quot;
-az vm create -g tie -n tie --size Standard_D2pls_v5 \
+az vm create -g tie -n tie --size Standard_D2pls_v7 \
   --image /CommunityGalleries/trustedinference-da42815b-8a2e-4113-818c-c1afab43d4bd/Images/tie-qwen3-0.6b-q8_0-arm64/Versions/latest \
-  --specialized --security-type Standard --accelerated-networking false \
+  --specialized --security-type Standard --accelerated-networking false --disk-controller-type NVMe \
   --nsg tie-nsg --public-ip-sku Standard --generate-ssh-keys --user-data ud.txt --accept-term
 HOST=$(az vm show -d -g tie -n tie --query publicIps -o tsv)
 until curl -fs -m 5 http://$HOST:8080/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
@@ -383,14 +428,14 @@ curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TO
       <li><code>--accept-term</code> accepts the gallery&#39;s legal terms (the repository&#39;s licence); without it <code>az vm create</code> asks first. A community image is published by us, not Microsoft, and Microsoft gives no support for it. To check what you run, compare the version&#39;s <code>sha256</code> tag (<code>az sig image-version show-community</code>) with the release&#39;s <code>.img.sha256</code>.</li>
       <li>The network security group lets only your current address reach 8080. The image has no TLS: keep it private, or behind a load balancer that terminates TLS.</li>
       <li>A size counts against the region&#39;s vCPU quota and its family&#39;s (4 each on a new subscription). The image version is replicated in westus2; other regions: build the image yourself (next).</li>
-      <li>The commands are for Qwen3-0.6B. The other bare-metal images of this family: Qwen3-1.7B (<code>qwen3-1.7b-q8_0</code>: Standard_D2pls_v5 for arm64, Standard_D2as_v7 for x86-64); Qwen3-4B (4-bit) (<code>qwen3-4b-q4_k_m</code>: Standard_D2ps_v5 for arm64, Standard_D2as_v7 for x86-64); Qwen3-Embedding-0.6B (<code>qwen3-embedding-0.6b-q8_0</code>: Standard_D2pls_v5 for arm64, Standard_D2as_v7 for x86-64); Qwen3-Reranker-0.6B (<code>qwen3-reranker-0.6b-q8_0</code>: Standard_D2pls_v5 for arm64, Standard_D2as_v7 for x86-64). Put the row in place of <code>qwen3-0.6b-q8_0</code> (for Google Cloud&#39;s image family, with dots and underscores as hyphens) and use its size. Qwen3-Embedding-0.6B answers <code>/v1/embeddings</code> and Qwen3-Reranker-0.6B answers <code>/v1/rerank</code> instead of <code>/v1/chat/completions</code>: ask that route (<code>scripts/dist/smoke.sh ROW URL</code> sends the request it must answer).</li>
+      <li>The commands are for Qwen3-0.6B. The other bare-metal images of this family: Qwen3-1.7B (<code>qwen3-1.7b-q8_0</code>: Standard_D2pls_v7 for arm64, Standard_D2as_v7 for x86-64); Qwen3-4B (4-bit) (<code>qwen3-4b-q4_k_m</code>: Standard_D2ps_v7 for arm64, Standard_D2as_v7 for x86-64); Qwen3-Embedding-0.6B (<code>qwen3-embedding-0.6b-q8_0</code>: Standard_D2pls_v7 for arm64, Standard_D2as_v7 for x86-64); Qwen3-Reranker-0.6B (<code>qwen3-reranker-0.6b-q8_0</code>: Standard_D2pls_v7 for arm64, Standard_D2as_v7 for x86-64). Put the row in place of <code>qwen3-0.6b-q8_0</code> (for Google Cloud&#39;s image family, with dots and underscores as hyphens) and use its size. Qwen3-Embedding-0.6B answers <code>/v1/embeddings</code> and Qwen3-Reranker-0.6B answers <code>/v1/rerank</code> instead of <code>/v1/chat/completions</code>: ask that route (<code>scripts/dist/smoke.sh ROW URL</code> sends the request it must answer).</li>
     </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>az group delete -n tie --yes</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
   <section class="recipe">
     <h3 id="azure-bm" class="notoc">Azure, bare-metal image built yourself </h3>
     <p>For another region, an older release, or an image made in your own subscription from the signed raw file: The repo&#39;s Azure scripts turn the released raw image into a VHD, upload it, and boot a generation-2 VM from it: Arm64, or x86-64 with <code>ARCH=x64</code>. The token goes in the VM&#39;s <code>userData</code> as <code>TIE_TOKEN=...</code>.</p>
-    <div class="arch" data-arch-switch><div class="arch-tabs" role="tablist" aria-label="CPU architecture" hidden><button type="button" role="tab" id="azure-bm-arm64-tab" aria-controls="azure-bm-arm64" aria-selected="true" tabindex="0" data-arch="arm64">arm64</button><button type="button" role="tab" id="azure-bm-amd64-tab" aria-controls="azure-bm-amd64" aria-selected="false" tabindex="-1" data-arch="amd64">x86-64</button></div><div class="arch-panel" id="azure-bm-arm64" data-arch="arm64"><p class="cmd-label">Arm64, on a Standard_D2pls_v5 (Ampere) or v6 (Cobalt 100): <span class="badge warn">needs verification</span></p><div class="cmd multi"><pre class="snippet"><code>V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)   # newest release
+    <div class="arch" data-arch-switch><div class="arch-tabs" role="tablist" aria-label="CPU architecture" hidden><button type="button" role="tab" id="azure-bm-arm64-tab" aria-controls="azure-bm-arm64" aria-selected="true" tabindex="0" data-arch="arm64">arm64</button><button type="button" role="tab" id="azure-bm-amd64-tab" aria-controls="azure-bm-amd64" aria-selected="false" tabindex="-1" data-arch="amd64">x86-64</button></div><div class="arch-panel" id="azure-bm-arm64" data-arch="arm64"><p class="cmd-label">Arm64, on a Standard_D2pls_v7 (Cobalt 200), or v6 or v5 where your subscription has them: <span class="badge warn">needs verification</span></p><div class="cmd multi"><pre class="snippet"><code>V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)   # newest release
 F=tie-qwen3-0.6b-q8_0-$V-arm64.img.gz
 curl -LO https://github.com/jpr5/llm.asm/releases/download/$V/$F -LO https://github.com/jpr5/llm.asm/releases/download/$V/$F.sha256
 shasum -a 256 -c $F.sha256 &amp;&amp; gunzip $F
@@ -413,7 +458,7 @@ export TOKEN=$(openssl rand -hex 24); echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.
 until curl -fs -m 5 http://$(cat .state/ip):8080/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
 ./5-http-test.sh     # /healthz, /v1/models, a chat</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div></div></div>
     <ul class="gotchas">
-      <li>Arm64: we booted the released Qwen3-0.6B file this way on Standard_D2pls_v5 (Ampere Altra, 2 vCPU), the size the scripts pick when the v6 sizes are not offered: it served <code>/healthz</code> and refused requests without the token. The chat check through <code>5-http-test.sh</code> has not run with these exact commands yet.</li>
+      <li>Arm64: we booted the released Qwen3-0.6B file this way on Standard_D2pls_v5 (Ampere Altra, 2 vCPU), before the v5 sizes stopped getting quota; the scripts now try v7 first, the size the released image boots on from the gallery. It served <code>/healthz</code> and refused requests without the token. The chat check through <code>5-http-test.sh</code> has not run with these exact commands yet.</li>
       <li>x86-64: we ran these commands on the 0.6.1 release&#39;s Qwen3-0.6B file on a Standard_D2s_v7 (Intel, 2 vCPU) in westus2: <code>/healthz</code> answered 50 s after <code>az vm create</code> started (most of it the first read of the model from the new disk; 5 s on a restart), then <code>5-http-test.sh</code> passed (401 without the token, a chat answer, a streamed one), and <code>az vm stop</code> reached the image 1.5 s after the command (<code>7-stop-test.sh</code>). D2as_v7 (AMD) has run these scripts with an image built from main.</li>
       <li>Secure Boot must be off (security type Standard): the image is not signed. Accelerated networking is not used.</li>
       <li><code>LOCATION</code> (default westus2), <code>RG</code> and <code>VM_SIZE</code> can be set the same way as <code>SUBSCRIPTION</code>, or in <code>config.local.sh</code> next to the scripts. Everything goes into one resource group. A size counts against the region&#39;s vCPU quota and its family&#39;s (4 each on a new subscription).</li>
@@ -523,6 +568,34 @@ USERDATA=$PWD/ud.txt ./3-launch.sh n2-standard-2
       <li>Metadata is readable by anyone with read access to the instance.</li>
     </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>./6-cleanup.sh     # instances, firewall rule, image, bucket</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
+  <section class="recipe">
+    <h3 id="gcp-gpu" class="notoc">Google Cloud, NVIDIA L4 <span class="badge warn">needs verification</span></h3>
+    <p>Qwen3-4B (4-bit) on an L4, on a G2 machine, as a public image with no operating system in the project <code>tie-release-images</code>. The family <code>tie-qwen3-4b-q4-k-m-amd64-nvidia-ad10x</code> gives the newest release.</p>
+    <div class="cmd multi"><pre class="snippet"><code>TOKEN=$(openssl rand -hex 24); echo &quot;TIE_TOKEN=$TOKEN&quot; &gt; ud.txt
+gcloud compute firewall-rules create tie-8080 --allow tcp:8080 --target-tags tie \
+  --source-ranges &quot;$(curl -fsS https://checkip.amazonaws.com)/32&quot;
+gcloud compute instances create tie --zone us-central1-a --machine-type g2-standard-4 \
+  --image-family tie-qwen3-4b-q4-k-m-amd64-nvidia-ad10x --image-project tie-release-images \
+  --boot-disk-type pd-balanced --network-interface nic-type=GVNIC \
+  --maintenance-policy TERMINATE --no-shielded-secure-boot \
+  --no-service-account --no-scopes --tags tie --metadata-from-file user-data=ud.txt
+HOST=$(gcloud compute instances describe tie --zone us-central1-a \
+  --format=&#39;value(networkInterfaces[0].accessConfigs[0].natIP)&#39;)
+until curl -fs -m 5 http://$HOST:8080/healthz &gt;/dev/null; do sleep 5; done   # the model loads first
+curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TOKEN&quot; \
+  -H &#39;Content-Type: application/json&#39; -d &#39;{&quot;messages&quot;:[{&quot;role&quot;:&quot;user&quot;,&quot;content&quot;:&quot;Say hello.&quot;}]}&#39;</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <ul class="gotchas">
+      <li>Your project needs GPU quota: <code>GPUS_ALL_REGIONS</code> and <code>NVIDIA_L4_GPUS</code>, 1 each.</li>
+      <li>L4 machines are often sold out in a zone. On <code>ZONE_RESOURCE_POOL_EXHAUSTED</code>, or &quot;does not have enough resources available&quot;, try another zone.</li>
+      <li>We booted this image on a g2-standard-4 with no external address, through an IAP tunnel; it was ready in about 30 seconds. The command here uses an external address instead.</li>
+      <li>One request at a time; the rest wait in a queue. Chat only: <code>response_format</code>, <code>/v1/decide</code>, <code>/v1/embeddings</code> and <code>/v1/rerank</code> are for the CPU images.</li>
+      <li>It runs in fast mode: the same request gives the same answer each time, but a long answer can differ from the CPU images&#39; exact mode.</li>
+      <li>The image carries NVIDIA&#39;s signed GPU firmware, unmodified, under NVIDIA&#39;s licence (on the image as <code>/NVIDIA/LICENSE.txt</code>). There is no NVIDIA driver and no CUDA.</li>
+      <li>The image has no TLS: keep it private, or behind a load balancer that terminates TLS. There is no SSH and no shell.</li>
+    </ul>
+    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>gcloud compute instances delete tie --zone us-central1-a --quiet
+gcloud compute firewall-rules delete tie-8080 --quiet</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
     </div>
   </div>
@@ -673,6 +746,7 @@ curl -s http://$HOST:8080/v1/rerank -H &quot;Authorization: Bearer $TOKEN&quot; 
   <div class="table-scroll wide"><table class="bench measure">
     <thead><tr><th>Measured</th><th>Result</th><th>Where</th></tr></thead>
     <tbody>
+      <tr><td class="k">On an NVIDIA L4, one request at a time</td><td class="n">reads the prompt at 6,240 tok/s, writes at 84 tok/s</td><td class="q">Qwen3-4B, 4-bit, the public Google Cloud image of release 0.8.2 on a g2-standard-4, a prompt of about 512 tokens</td></tr>
       <tr><td class="k">Writing speed vs llama.cpp, 8-bit, best thread count</td><td class="n">0.6B 11 to 22% faster, 1.7B 6 to 11% faster</td><td class="q">Graviton2 to Graviton4, .16xlarge (64 vCPU)</td></tr>
       <tr><td class="k">Writing speed, c7g.xlarge (AWS Graviton3, 4 vCPU)</td><td class="n">about 129 tok/s (llama.cpp 115)</td><td class="q">Qwen3-0.6B</td></tr>
       <tr><td class="k">Reading a prompt, c8g.4xlarge (AWS Graviton4, 16 vCPU), 16 threads</td><td class="n">about 1,740 tok/s at 512 tokens, 1,020 at 2,048 (0.3 s and 2.0 s)</td><td class="q">Qwen3-0.6B</td></tr>
@@ -754,6 +828,7 @@ asmllm_spec_accepted_total 39</code></pre>
 
   <h2 id="limits">Limits</h2>
   <ul class="plain">
+    <li>On a GPU: Qwen3-4B (4-bit) only, on NVIDIA&#39;s A10G, L4 and L40S, one request at a time.</li>
     <li>The default context is 2,048 tokens. Raise it with <code>CTX_LEN</code>: up to 4,096 in the released images, up to 40,960 from a GGUF file. A prompt can fill the context. A GGUF file that asks for YaRN (Unsloth&#39;s 128K files) goes to 131,072 tokens, and the engine lowers the context to what the memory holds of its KV cache (<code>CTX_LEN=auto</code>: as much as fits).</li>
     <li>The bare-metal image has no TLS and handles 8 connections at a time: keep it on a private network or behind a load balancer.</li>
     <li>The x86-64 bare-metal image runs on AWS (Intel c7i, AMD c7a), Azure&#39;s v7 sizes (Intel and AMD) and Google Cloud&#39;s N2; the 0.6.1 release&#39;s file has run on all three. Google&#39;s C3 and later machine types need a gVNIC driver, which it doesn&#39;t have yet.</li>

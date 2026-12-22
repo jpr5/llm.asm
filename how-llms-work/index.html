@@ -27,11 +27,11 @@
 <header class="site-header wrap">
   <a class="brand" href="/" aria-label="TIE, Trusted Inference Engine, home"><img class="mark" src="/brand/tie-color-dark.svg" alt="" width="30" height="36"><span><b>TIE</b> <span class="brand-name">Trusted Inference Engine</span></span></a>
   <nav aria-label="Main">
-    <a href="/developers/#cpu">The problem</a>
-    <a href="/developers/#uses">Use cases</a>
-    <a href="/developers/#trust">Why trust it</a>
+    <a href="/#why">The problem</a>
+    <a href="/#uses">Use cases</a>
+    <a href="/#trust">Why trust it</a>
     <a href="/developers/#decide">Beyond chat</a>
-    <a href="/developers/#numbers">Benchmarks</a>
+    <a href="/developers/#fast">Benchmarks</a>
     <a href="/models/">Models</a>
     <a href="/how-llms-work/" class="on" aria-current="page">How LLMs work</a>
     <a href="/developers/#start">Run it</a>
@@ -238,8 +238,8 @@
   <p><b>Some models only use a small part of themselves for each word.</b> A <b>mixture-of-experts</b> model is split into many smaller "experts", and for each token it picks just a few of them. Qwen3.6-35B-A3B, for example, has about 35 billion weights but uses only about 3 billion for each token. It needs room to hold all of them, but only has to read a small slice from memory per token. Lots of ordinary memory and a modest amount of reading per token is a good fit for a CPU server. TIE runs <a href="/models/qwen36/">Qwen3.6-35B-A3B</a> today.</p>
   <p><b>Same input, same answer, on any chip.</b> In exact mode, the same model file and prompt give the same output bytes on ARM, Intel and AMD, at any thread count. A result you checked once stays checked when the job moves to different hardware.</p>
   <div class="next-links">
-    <a class="text-link" href="/developers/#uses">See where it fits <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></a>
-    <a class="text-link" href="/developers/#numbers">See the benchmarks <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></a>
+    <a class="text-link" href="/#uses">See where it fits <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></a>
+    <a class="text-link" href="/developers/#fast">See the benchmarks <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></a>
   </div>
 
   <div class="recap"><b>Recap.</b> Text → tokens → vectors → dozens of layers of attention and feed-forward → a score for every token → pick one → repeat. Everything else is making that fast.</div>

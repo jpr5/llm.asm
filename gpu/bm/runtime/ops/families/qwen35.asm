@@ -80,6 +80,9 @@ act b      hv rows
 act q      max(kd, qd) rows
 act k      max(kd, kvd) rows
 act v      max(vd, kvd) rows
+; the attention's scratch (a3): decode's striped form writes 32 records of hd +
+; 8 floats a head and row, for up to 4 rows (not v: a decode step's is one row)
+act asc    nh * 4 * 32 * (hd + 8)
 act o      vd rows
 act og     max(vd, qd) rows       ; gated norm, attention output; the head's norm
 act gu     2 * ff rows            ; gate | up
@@ -111,7 +114,7 @@ graph forward
       matmul w=wk[L] in=xn out=k
       matmul w=wv[L] in=xn out=v
       rope_kv in=qkv in2=k a3=v out=q qnorm=q_norm[L] knorm=k_norm[L] kcache=kc vcache=vc cos=ra sin=ra nh=nh nkv=nkv hdim=hd rot=rot eps=eps flags=27
-      attention in=q in2=qkv a3=v out=og kcache=kc vcache=vc nh=nh nkv=nkv hdim=hd flags=26
+      attention in=q in2=qkv a3=asc out=og kcache=kc vcache=vc nh=nh nkv=nkv hdim=hd flags=26
       matmul w=wo[L] in=og out=x add=1
     end
     norm in=x out=xn weight=post_norm[L] eps=eps k=dim

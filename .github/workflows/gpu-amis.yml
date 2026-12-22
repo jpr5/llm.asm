@@ -146,9 +146,12 @@ jobs:
           aws ec2 authorize-security-group-ingress --group-id "$SG" --protocol tcp --port 8080 --cidr "$MYIP/32" > /dev/null
           printf 'TIE_TOKEN=%s\n' "$TOKEN" > userdata.txt
           # every subnet of the default VPC in turn: GPU capacity differs by zone
+          # (listed first: an error here fails the job, it is not "no capacity")
           ID=""
-          for SUBNET in $(aws ec2 describe-subnets --filters "Name=vpc-id,Values=$VPC" Name=default-for-az,Values=true \
-                          --query 'Subnets[].SubnetId' --output text); do
+          SUBNETS=$(aws ec2 describe-subnets --filters "Name=vpc-id,Values=$VPC" Name=default-for-az,Values=true \
+                    --query 'Subnets[].SubnetId' --output text)
+          [ -n "$SUBNETS" ] || { echo "::error::no default subnets in $VPC"; exit 1; }
+          for SUBNET in $SUBNETS; do
             if OUT=$(aws ec2 run-instances --image-id "$AMI" --instance-type "$INSTANCE_TYPE" --subnet-id "$SUBNET" \
                      --security-group-ids "$SG" --instance-initiated-shutdown-behavior terminate --associate-public-ip-address \
                      --user-data file://userdata.txt \

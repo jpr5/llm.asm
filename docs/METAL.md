@@ -570,8 +570,8 @@ measured), qwen3moe (not built in on Metal).
 
 ## Qwen4 (the qwen4 program)
 
-`gpu/bm/runtime/ops/families/qwen4.asm` runs `qwen4exp` files (Qwen4-35B-A3B
-and its fine-tunes), after llama.cpp's `src/models/qwen4exp.cpp`: the
+`gpu/bm/runtime/ops/families/qwen4.asm` runs `qwen4exp` files (Qwen4-35B-A3B),
+after llama.cpp's `src/models/qwen4exp.cpp`: the
 residual is four hyper-connection streams of `dim`; before each token mixer
 and each mixture of experts a mix makes the block's input from them, and
 after it the block's output goes back into every stream with its own
@@ -624,9 +624,9 @@ prompt and the three tokens as one prompt, `n_probs`) picks 264 too, with
 log-probabilities -1.69 (264), -1.91, -2.23 (5605): the two engines' prompt
 passes agree, and llama.cpp's decode parts from its own prompt pass there.
 
-Checked (Dec 18, 11:40 pm; banyohavlusu23's Qwen4-35B-A3B-Fable-5-Coding-
-Distilled Q4_K_M and unsloth's PLE shard, sha256 against Hugging Face, both on
-an external drive): the 16 greedy tokens of a 40-token prompt equal llama.cpp
+Checked (Dec 18, 11:40 pm; a full-size Q4_K_M file, not one of
+Qwen's or Unsloth's, and unsloth's PLE shard, sha256 against Hugging Face, both on an external
+drive): the 16 greedy tokens of a 40-token prompt equal llama.cpp
 Metal's (3f4c934, `--ple`). At load 69 (not a measurement): decode 26.3
 tok/s, llama.cpp 12.1 in the same minutes; the first prompt of a run waits
 for the 33.5 GB of both files to come off the drive (172 s on that run).
@@ -650,8 +650,7 @@ exact mode (`kvb`).
 
 Checked once, against the CPU engine on a Graviton3 (r7g.4xlarge spot,
 aarch64 exact build of fork main 93f2bb2a, both files fetched there from
-Hugging Face at the pinned revisions, sha256 checked; its MODELS.md hash
-`2bf9759b17e05c65` reproduced first). The full files, `tie-metal --exact`
+Hugging Face at the pinned revisions, sha256 checked). The full files, `tie-metal --exact`
 on the CPU's ids: the 36-token prompt gives the same bytes for its logits
 (md5 `2e0b7ed1...`), the same 16 tokens and the same bytes for step 16's
 logits (`30bcdcae...`); the 3,186-token prompt (the indexer's selection from
@@ -698,10 +697,11 @@ it, an assistant's reasoning between `<think>` and `</think>`, and with the
 effort off the reply opened by `<think></think>`. The tokenizer is the CPU
 engine's Qwen4 code (`aarch64/gguf.s`, `arch.s` template 18).
 
-### Running Qwen4 (Qwen4-35B-A3B-Fable-5-Coding-Distilled)
+### Running Qwen4
 
-The model (`Qwen4-35B-A3B-Fable-5-Coding-Distilled-GGUF-Q4_K_M.gguf`, 22.0
-GB, banyohavlusu23 on Hugging Face) and the PLE table it needs (unsloth's
+The model (a Qwen4-35B-A3B Q4_K_M file: Q4_K, Q5_K, Q6_K, Q8_0 and BF16
+matrices, but no IQ4_XS ones, so not Unsloth's UD-Q4_K_M; the one checked
+below is not one of Qwen's or Unsloth's, 22.0 GB) and the PLE table it needs (unsloth's
 `Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf`, 11.5 GB, the same bytes as
 alesha-pro's `Qwen4-35B-A3B-ngram-IQ4_NL.gguf`; `scripts/fetch_qwen4.sh`
 upstream pins it) are two files. With both in one directory D:

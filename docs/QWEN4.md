@@ -1,6 +1,6 @@
 # Qwen4 (GGUF `qwen4exp`)
 
-Qwen4-35B-A3B and fine-tunes merged into it, such as [Qwen4-35B-A3B-Fable-5-Coding-Distilled](https://huggingface.co/banyohavlusu23/Qwen4-35B-A3B-Fable-5-Coding-Distilled-GGUF) (Apache-2.0). Text only. On the CPU the family is one module in each engine: `aarch64/qwen4.inc` (ARM64) and `shared/qwen4.inc` (x86-64, the Qwen3.5 build: `make inference MODEL_ARCH=qwen35`), operation for operation, so exact mode gives the same bytes on both. The GPU op layer has its program (`gpu/bm/runtime/ops/families/qwen4.asm`, ops 20-26), which Metal runs in fast and exact mode, the indexer's selection included ([METAL.md](METAL.md#qwen4-the-qwen4-program); exact: the CPU engine's bytes on the real files); NVIDIA sm86 has rows for them in fast mode with dense attention (up to 2,050 positions; [GPU-OPS.md](GPU-OPS.md#qwen4-on-sm86-ops-20-26-fast-mode)), its experts waiting on the MoE ops' rows.
+[Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) (Apache-2.0). Text only. On the CPU the family is one module in each engine: `aarch64/qwen4.inc` (ARM64) and `shared/qwen4.inc` (x86-64, the Qwen3.5 build: `make inference MODEL_ARCH=qwen35`), operation for operation, so exact mode gives the same bytes on both. The GPU op layer has its program (`gpu/bm/runtime/ops/families/qwen4.asm`, ops 20-26), which Metal runs in fast and exact mode, the indexer's selection included ([METAL.md](METAL.md#qwen4-the-qwen4-program); exact: the CPU engine's bytes on a full-size file); NVIDIA sm86 has rows for them in fast mode with dense attention (up to 2,050 positions; [GPU-OPS.md](GPU-OPS.md#qwen4-on-sm86-ops-20-26-fast-mode)), its experts waiting on the MoE ops' rows.
 
 ## Files
 
@@ -8,14 +8,18 @@ A Qwen4 model is two files:
 
 | File | What | Example |
 |---|---|---|
-| the model | every tensor but the n-gram table; `general.architecture qwen4exp` | `Qwen4-35B-A3B-Fable-5-Coding-Distilled-GGUF-Q4_K_M.gguf`, revision `d08636e8`, 21,997,876,448 B, sha256 `a4190e24de5923275d6521e2587f9408b363cafb4348f3d8f4f2ab4f203cf00d` |
-| the PLE table | `per_layer_token_embd.weight`, [128, 160,003,584], the base model's (a LoRA fine-tune does not change it) | Unsloth's `Qwen4-35B-A3B-GGUF` `UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf`, revision `3260a77d`, IQ4_NL, 11,520,258,240 B, sha256 `419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4` (the same table as every Unsloth quant up to UD-Q4_K_XL; `engram/` there has it as Q8_0, Q5_1 and BF16 too) |
+| the model | every tensor but the n-gram table; `general.architecture qwen4exp` | Unsloth's `Qwen4-35B-A3B-GGUF` `UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf`, revision `3260a77d`, 23,664,328,800 B, sha256 `d37d19099ff3c2eebc58c0bea9e0919fb4a1a4697d61e6081660762489b5f433` |
+| the PLE table | `per_layer_token_embd.weight`, [128, 160,003,584] | the second file of the same split, `UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf`, IQ4_NL, 11,520,258,240 B, sha256 `419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4` (the same table as every Unsloth quant up to UD-Q4_K_XL; `engram/` there has it as Q8_0, Q5_1 and BF16 too) |
 
 ```
-asm-llm -m Qwen4-...-Q4_K_M.gguf --ple Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf -p "..."
+asm-llm -m Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf --ple Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf -p "..."
 ```
+
+Unsloth's UD-Q4_K_M mixes types by layer: the experts' gate and up are IQ4_XS in layers 0-7, Q4_K in 8-31 and Q5_K from 32 on, their down Q5_K or Q6_K; almost everything else is Q8_0, the embedding Q5_K. The CPU engines read all of them ([tensor types](MODELS.md#tensor-types)); Q4_K layers stay Q4_K, the rest becomes Q8_0 rows, so the weights take 28.7 GiB of memory. These two files run on both engines ([Checked](#checked)). Metal and NVIDIA have no rows for IQ4_XS matrices: they need a file without them.
 
 `--ple` is llama.cpp's flag for the same thing. The engine maps the table read-only and reads 16 rows of 128 values per token (IQ4_NL, Q8_0, F32, F16 or BF16 rows; the header and every head's rows are checked against the file). Without `--ple` the engine stops with one line saying so.
+
+Through the server the table is `-ple` / `PLE_PATH` ([server/README.md](../server/README.md)). It is checked at start, downloaded and measured as the model is. The container row `qwen4-35b-a3b-ud-q4_k_m` pins both files ([DISTRIBUTION.md](DISTRIBUTION.md#rows-past-a-hosted-runner)).
 
 ## The model
 
@@ -26,7 +30,7 @@ asm-llm -m Qwen4-...-Q4_K_M.gguf --ple Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gg
 - **Gated attention** in every 4th layer, Qwen3.6's (16 heads / 2 KV heads of 256, q and its gate interleaved per head in `attn_q`, q / k norms, RoPE on 64 dims, base 1e7), with a **sparse-attention indexer**: `k_proj` (BF16, 2048 -> 128) per cell; per block of 4 cells (`compress_ratios` 4) a pooled key `rope(rmsnorm(mean of the 4), k_norm)` at the block's first position; once more than `top_k / 4` = 512 blocks are complete (2051 tokens), the query `rope(rmsnorm(q_proj x))` (4 heads of 128) scores each block `sum_h relu(q_h . k)`, and attention reads the 512 best blocks (larger score, then the earlier block) and the incomplete tail, in position order. Below 2051 tokens it reads every cell, as dense attention.
 - **PLE (n-gram embeddings)** at layer 1, before its mixer: per token the window `t, t-1, t-2` (an EOS, `ple.eos_token_id` 248044, or the sequence start ends it: EOS from there on); for n-gram sizes 2 and 3, `m = (t m_0) ^ (t_1 m_1) [^ (t_2 m_2)]` (64-bit products, `ple.layer_multipliers`), 8 heads per size: row `m mod vocab_h + offset_h` of the table (`ple.head_vocab_sizes`, `ple.head_offsets`); the 16 rows are `e` (2048). `key = W_key e` (8192), `value = W_value e` (2048); per stream `s = rmsnorm(key_s) . rmsnorm(res_s) / sqrt(2048)`, `gate_s = sigmoid(sgn(s) sqrt(max(|s|, 1e-6)))`, `g_s = gate_s value`; `c = silu(conv(rmsnorm(g, norm_conv)))`, a depthwise causal convolution over 8192 channels, kernel 4, dilation 3 (positions `p - 9, p - 6, p - 3, p`); `res += g + c`.
 - **Experts**: Qwen3.6's (256 of width 512, 8 per token, softmax router, renormalised; a shared expert of 512 with its sigmoid gate).
-- **Chat**: the file's template with thinking off: `<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\n...<|im_end|>\n<|im_start|>assistant\n<think></think>` (`arch_tpls` 18), end of turn `<|im_end|>`. Thinking on is not offered yet. The engine knows two template texts by their FNV-1a hash: Unsloth's base file's and the fine-tune's (the same turns; the fine-tune keeps the prefilled `<think>` outside its training mask).
+- **Chat**: the file's template with thinking off: `<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\n...<|im_end|>\n<|im_start|>assistant\n<think></think>` (`arch_tpls` 18), end of turn `<|im_end|>`. Thinking on is not offered yet. The engine knows the template by its text's FNV-1a hash: that of Unsloth's files, and a second text that writes the same turns.
 
 The math follows llama.cpp `src/models/qwen4exp.cpp` (commit 3f4c934) and upstream's NumPy reference (`qwen4_ref.py`, in upstream's GPU tree).
 
@@ -61,18 +65,22 @@ Exact mode gives the same bytes at every thread count, prompts in chunks or one 
 - `transformer.asm`: `transformer_forward` -> `qwen4_forward`; `transformer_prefill`: chunks of up to 128 tokens through `q35b_chunk` below position 2050, then one token at a time; the DeltaNet output gate `sigmoid(z)`; `q35b_mm_run` and `q35b_size` for the family's matrices;
 - `tokenizer.asm`: the system turn (reasoning effort off) and `<think></think>` after `assistant\n`; `main.asm`: `--ple FILE`.
 
-Prompt chunks are the Qwen3.5 build's: each token of a chunk runs `qwen4_forward` as a coroutine on its own buffers, and every matrix of the family parks (`q4_mm`, kind `Q4MM_KIND` + its weight type) until the chunk's tokens are all there, then runs once over them (the batched kernels, each row the one-token kernel's in exact mode); what a token keeps across those matrices (its streams, normed streams, gates, `w`, PLE rows) is in its slot's rows. Weights as on ARM: Q4_K kept, Q8_0 rows for the rest. Peak resident memory of a run with the real files, the table mapped: 21.9 GiB (22,964,968 KB, Sapphire Rapids, 16 threads).
+Prompt chunks are the Qwen3.5 build's: each token of a chunk runs `qwen4_forward` as a coroutine on its own buffers, and every matrix of the family parks (`q4_mm`, kind `Q4MM_KIND` + its weight type) until the chunk's tokens are all there, then runs once over them (the batched kernels, each row the one-token kernel's in exact mode); what a token keeps across those matrices (its streams, normed streams, gates, `w`, PLE rows) is in its slot's rows. Weights as on ARM: Q4_K kept, Q8_0 rows for the rest.
 
 ## Checked
 
-Generated files (`aarch64/tests/gen_qwen4_gguf.py`: dim 256, 4 layers + an MTP block, 4 streams, PLE at layer 1 with 8 heads, indexer top_k 16 so a 36-token prompt uses the selection; `synth-q1` all Q8_0, `synth-q2-q4km` the Q4_K_M file's types, the table IQ4_NL or Q8_0), in an arm64 Linux container on an Apple M5 Max:
+Generated files (`aarch64/tests/gen_qwen4_gguf.py`: dim 256, 4 layers + an MTP block, 4 streams, PLE at layer 1 with 8 heads, indexer top_k 16 so a 36-token prompt uses the selection; `synth-q1` all Q8_0, `synth-q2-q4km` a Q4_K_M file's types, `synth-q3-udq4km` and `synth-q4-udq4kxl` those of Unsloth's UD-Q4_K_M and UD-Q4_K_XL, the table IQ4_NL or Q8_0), in an arm64 Linux container on an Apple M5 Max:
 
-- against upstream's NumPy reference (float64, the file's values): last-position logits after a 6-token prompt KL 5.1e-6, the same top token, largest difference 0.84% of the logits' spread; after a 36-token prompt (selection on) KL 8.0e-6, same top token; the Q4_K_M-shaped file, 8 tokens, KL 5.0e-6, same top token. What is left is the 8-bit rounding of every matmul input.
-- exact mode: one md5 of the logits and the same 8 generated tokens for the exact build and the run-time build's `--exact`, at 1, 3 and 7 threads, prompt in chunks or one token at a time, on both files.
+- against upstream's NumPy reference (float64, the file's values): last-position logits after a 6-token prompt KL 5.1e-6, the same top token, largest difference 0.84% of the logits' spread; after a 36-token prompt (selection on) KL 8.0e-6, same top token; the Q4_K_M-shaped file, 8 tokens, KL 5.0e-6, same top token; the UD-Q4_K_M- and UD-Q4_K_XL-shaped files, 6 and 36 tokens, KL 5.7e-6 to 1.1e-5, same top token, largest difference 0.91%. What is left is the 8-bit rounding of every matmul input.
+- exact mode: one md5 of the logits and the same 8 generated tokens for the exact build and the run-time build's `--exact`, at 1, 3 and 7 threads, prompt in chunks or one token at a time, on `synth-q1` and `synth-q2-q4km`; on all four files with either table, prompts of 6 and 40 tokens at 1, 3 and 7 threads give one md5 per file, table and prompt on both ARM builds and the x86 engine.
 
 The x86 engine on the same files, in an amd64 Linux container on the M5 Max (Rosetta 2, AVX2 kernels), against the ARM exact build: the same logits md5 and generated ids on every file and prompt (6 tokens on `synth-q1`; 40 tokens, through the selection, on `synth-q1` and `synth-q2-q4km` with the IQ4_NL table and `synth-q2-q4km` with the Q8_0 one), at 1, 3 and 7 threads, the prompt in chunks or one token at a time. Its chat prompt ids differ from ARM's there only where the generated vocabulary's merges do not make the role words single tokens (the x86 Qwen3.5 build writes `user` / `assistant` as their ids, ARM encodes the text); on the real vocabulary both give `llama-tokenize`'s ids.
 
-The real files on a Graviton3 (r7g.4xlarge, 16 threads) and, x86 engine, Sapphire Rapids (r7i.4xlarge), against llama.cpp 3f4c934 (CPU, `GGML_NATIVE`) on the same box: see [MODELS.md](MODELS.md#qwen4-35b-a3b-qwen4exp-gguf-arm-and-x86-engines). The exact-mode sha256 of a 36-token prompt and 16 written tokens is the same on both engines (`2bf9759b17e05c65`).
+The official files (UD-Q4_K_M and its table) on Graviton4 (r8g.2xlarge) and Sapphire Rapids (r7i.2xlarge), 8 vCPUs and 64 GB each, Dec 22, 2026:
+
+- exact mode: a 36-token and a 3,186-token prompt (the second through the indexer's selection), 32 tokens written after each, give one md5 of the logits and the same tokens on both engines at 3 and 8 threads (`2a0b539afa32d8691a760c87237b633d`, `a62a3e90f0aa67186153311f25b8ccc4`). Eleven 64-token greedy answers are the same on both.
+- against upstream's float reference (`qwen4_ref.py` on the real weights, 230 positions of 4 chats, exact mode): mean KL 0.049 for TIE, 0.058 for llama.cpp 3f4c934 and 0.083 for llama.cpp with `--no-repack`, over the same 400 candidates; the reference's top token at 208, 212 and 208 positions. TIE is the closer of TIE and llama.cpp at 113 of 230. The model magnifies 8-bit rounding: the median KL is 0.006 to 0.007 for all three, and a few positions carry the mean.
+- so greedy answers part from llama.cpp's early: 2 of 11 are equal on either machine. llama.cpp's own answers on the two machines are equal on 3 of 11. Speed and the wikitext-2 numbers: [MODELS.md](MODELS.md#qwen4-35b-a3b-qwen4exp-gguf-arm-and-x86-engines).
 
 ## What the other engines need
 
@@ -95,8 +103,8 @@ For the op layer's exact rows and its other backends (Metal's fast mode has the 
 
 State per sequence beyond Qwen3.6's: the PLE conv history (3 phases x 3 rows x 8192 f32 = 288 KiB), the indexer's raw keys (a ring of 4 x 128 f32 per attention layer) and pooled keys (128 f32 per block of 4 cells per attention layer: 1.25 MiB per 1,024 tokens of context), the last 2 tokens.
 
-Memory: peak resident 21.9 GiB on the x86 engine with the real files (not measured on ARM). The table stays a read-only mapping of its file (the page cache holds what was read); a GPU keeps it in host memory and gathers 16 rows per token (llama.cpp: `-ot per_layer_token_embd=CPU`).
+Memory: with UD-Q4_K_M and an 8,192-token context (the container image's default) the engine's peak resident size is 31.6 GiB on ARM and 32.2 GiB on x86 after a 3,220-token prompt (2.7 and 3.1 GiB of that are pages of mapped files); with 2,048 tokens, 29.4 and 29.5 GiB after short chats. The table stays a read-only mapping of its file (the page cache holds what was read); a GPU keeps it in host memory and gathers 16 rows per token (llama.cpp: `-ot per_layer_token_embd=CPU`).
 
-On the Mac (M5 Max, 128 GB) the model file (22.0 GB) and the table (11.5 GB) are parked on the external drive at `/Volumes/Data/tie/models/qwen4/` (sha256 as above); the table can stay host-side (unified memory: a no-copy buffer of the mapped file), the 16-row gather and IQ4_NL dequant are a few KB per token.
+On a Mac the table can stay host-side (unified memory: a no-copy buffer of the mapped file), the 16-row gather and IQ4_NL dequant are a few KB per token.
 
 Not yet: on NVIDIA, exact mode, the indexer's selection (past 2,050 positions) and a run with the experts (sm86's fast rows for ops 20-26: [GPU-OPS.md](GPU-OPS.md#qwen4-on-sm86-ops-20-26-fast-mode); Metal runs both modes, the selection included: [METAL.md](METAL.md#qwen4-the-qwen4-program)); thinking on (`--think`) and the template's tool calls; the MTP block (speculative decoding); `--slots` / `--batch` (one sequence); prompts past 2,050 tokens in chunks (they run one token at a time from there); `.asmbin`.

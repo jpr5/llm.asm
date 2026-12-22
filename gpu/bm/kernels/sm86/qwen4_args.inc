@@ -939,7 +939,7 @@ p_mg6_grp256:
 .r: ret
 
 ; p_glu_kq_apart: a chunk of 16 or more, gate and up both Q4_K, as many rows
-; (ff % 256 == 0: the quantizing SwiGLU), not adjacent in the file (Fable's
+; (ff % 256 == 0: the quantizing SwiGLU), not adjacent in the file (Qwen4's
 ; shared expert): each takes the IMMA GEMM on its own
 p_glu_kq_apart:
     call p_glu_apart

@@ -1166,7 +1166,7 @@ q_rows_q6k:
 
 ; ---------------------------------------------------------------------------
 ; Q6_K down projections of the experts (Qwen3-30B-A3B's Q4_K_M files, and
-; 21 of Fable's 41 blocks: 256 experts, no add, OUT zeroed first): the
+; 21 of a Qwen4 one's 41 blocks: 256 experts, no add, OUT zeroed first): the
 ; multi-arch engine's (moe_graph.inc bake_moe, its 128 experts and 8 a
 ; token): one token or up to 32, the Q4_K gate | up as above, then its
 ; indexed Q6_K down with the route's weight into A4 (slots b K + r) and its
@@ -1182,7 +1182,7 @@ p_mg6:
     jne .r
     cmp dword [rdi+MOA_USED],8
     jne .r
-    mov ecx,[rdi+MOA_NEXP]              ; Qwen3-30B's 128, Fable's 256
+    mov ecx,[rdi+MOA_NEXP]              ; Qwen3-30B's 128, Qwen4's 256
     cmp ecx,128
     je .e
     cmp ecx,256

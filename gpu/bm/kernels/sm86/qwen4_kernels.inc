@@ -376,7 +376,7 @@ k_q4_fill:
 %endif
 
 ; k_q4_bucket_slots: multi-arch's k_bucket_slots (grouped_prefill.inc) with
-;   the expert count from the arguments, not 128: Fable's 256 experts.
+;   the expert count from the arguments, not 128: Qwen4's 256 experts.
 ;   Slot tables by expert for the 64 x 64 grouped GEMMs.
 ;   grid = experts / 4, block 128, regs 40
 ;   c0[0x160] u64 sids  [0x168] u64 counts  [0x170] u64 state (its u32 at

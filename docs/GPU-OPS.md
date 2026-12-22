@@ -275,7 +275,7 @@ activation's row stride itself and ignores them. The bare-metal engine has
 no second file: a Qwen4 file is not served there (`ops_probe`: the table is
 missing).
 
-Memory (Fable Q4_K_M, a trace of the real header): the weights 20.49 GiB
+Memory (a full-size Q4_K_M file, not one of Qwen's or Unsloth's; a trace of its header): the weights 20.49 GiB
 (the GGUF's data region uploaded whole, the unused MTP block with it),
 82 GPU allocations of 21,314 MiB in all at the 2,048 positions a 24 GB
 card gets (`size_context`'s floor); the 11.5 GB table stays in host memory
@@ -288,8 +288,8 @@ fill under its audit, and upstream's hc_norm4 in place too, gate_mean,
 broadcast, ple_gate_bcast, ple_conv_add with its history, conv4_l2 at a
 row stride: relative error at most 3e-7). On an r7i.2xlarge: existing programs'
 launch streams the same as fork main's (cmp.py: qwen3 fast and exact,
-qwen35, llama, phi3 synthetic files, 9 and 600 ids: 0 differences); the
-real Fable header (the rest zeros) records and runs every launch of the
+qwen35, llama, phi3 synthetic files, 9 and 600 ids: 0 differences); that
+file's header (the rest zeros) records and runs every launch of the
 chat prompt and of 600 ids (a 512-row chunk). Then the Qwen4 program with
 its experts replaced by one matmul (before the MoE rows were on main), on a
 small qwen4exp file at the rows' shapes (head 256, DeltaNet heads of 128,
@@ -303,7 +303,7 @@ that check: xemu does not decode an instruction of upstream's
 `k_gemm_kq4g_imma_64x128`.
 
 Not yet: a run on an A10G / L4. The MoE rows take Q4_K or Q5_K expert downs,
-or Q6_K ones with 128 experts (Qwen3-30B-A3B); Fable's Q4_K_M has Q6_K downs
+or Q6_K ones with 128 experts (Qwen3-30B-A3B); that Q4_K_M has Q6_K downs
 with 256 experts in 21 of its 41 blocks (0-4, 7, 10, ..., 31, 34-40), so
 its first block's `moe_glu` has no row. Then the indexer's keys and
 selection past 2,050 positions, exact mode.

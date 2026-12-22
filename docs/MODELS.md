@@ -198,29 +198,22 @@ Not yet: the experts' Q6_K down rows, where a Q4_K_M file has them, become Q8_0 
 
 | Model | Shape | File | Status |
 |---|---|---|---|
-| [Qwen4-35B-A3B-Fable-5-Coding-Distilled](https://huggingface.co/banyohavlusu23/Qwen4-35B-A3B-Fable-5-Coding-Distilled-GGUF) (a fine-tune of Qwen4-35B-A3B, Apache-2.0) | Qwen3.6-35B-A3B's layers (dim 2048, 40 layers, 30 Gated DeltaNet + 10 gated attention, 256 experts / 8 per token and a shared expert) with 4 hyper-connection streams, a sparse-attention indexer in the attention layers, n-gram embeddings (PLE) at layer 1, an MTP block (not run); vocabulary 248,320 | `Qwen4-35B-A3B-Fable-5-Coding-Distilled-GGUF-Q4_K_M.gguf` (rev `d08636e8`, 21,997,876,448 B) and the base model's PLE table from Unsloth's `Qwen4-35B-A3B-GGUF` (`UD-IQ4_XS` shard 2, rev `3260a77d`, 11,520,258,240 B), given with `--ple` | real weights run on Graviton3 (r7g.4xlarge) and Graviton4 (r8g.4xlarge), ARM engine: a 64-token greedy chat answer the same text as llama.cpp's; exact mode the same bytes at 1, 7 and 16 threads (Graviton3) and 16 (Graviton4), prompt in chunks or one token at a time; on Sapphire Rapids (r7i.4xlarge), x86 engine (the Qwen3.5 build): the same exact-mode bytes as both Gravitons at 1, 7 and 16 threads and one token at a time, the same chat answer. Test suites: synthetic files (`aarch64/tests/gen_qwen4_gguf.py`, against upstream's NumPy reference; the x86 engine against the ARM exact build) |
+| [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) (Apache-2.0) | Qwen3.6-35B-A3B's layers (dim 2048, 40 layers, 30 Gated DeltaNet + 10 gated attention, 256 experts / 8 per token and a shared expert) with 4 hyper-connection streams, a sparse-attention indexer in the attention layers, n-gram embeddings (PLE) at layer 1, an MTP block (not run); vocabulary 248,320 | Unsloth's `Qwen4-35B-A3B-GGUF` UD-Q4_K_M (rev `3260a77d`): shard 1 the model (23,664,328,800 B), shard 2 the PLE table (11,520,258,240 B), given with `--ple` | UD-Q4_K_M with its table: Graviton4 (r8g.2xlarge) and Sapphire Rapids (r7i.2xlarge), 8 threads: the same exact-mode bytes on both, as close to upstream's float reference as llama.cpp ([QWEN4.md](QWEN4.md#checked)). Test suites: synthetic files (`aarch64/tests/gen_qwen4_gguf.py`, against upstream's NumPy reference; the x86 engine against the ARM exact build) |
 
 What the architecture adds, how the engines run it, the exact-mode steps and what the other engines need: [QWEN4.md](QWEN4.md). The family is one module in each engine, `aarch64/qwen4.inc` and `shared/qwen4.inc`.
 
-Verified against llama.cpp `3f4c934` (CPU, `GGML_NATIVE`, `--ple` with the same table) on the same file and instance:
-
-- Token ids: the chat prompt (the file's template, thinking off) gives the same ids as `llama-tokenize` on Graviton3, Graviton4 and Sapphire Rapids (x86).
-- Greedy answer, 64 tokens, one chat prompt (a Python function), exact mode: the same text as llama.cpp's, on both engines.
-- wikitext-2, 4 chunks of 512 (1,020 scored tokens, `scripts/quality/quality.py`), Graviton3: the same top token as llama.cpp at 93.8% of positions, mean KL 0.0360 (fast); 94.1%, KL 0.0363 (exact, 2 chunks, 510 tokens); fast and exact give the same tokens. Perplexity 5.323 against llama.cpp's 5.395 (fast, 4 chunks), 4.728 against 4.749 (exact, 2 chunks). The agreement is lower than Qwen3.6's (97.8%); why is not looked into yet.
-- Exact mode: a 36-token prompt and 16 written tokens give one sha256 of the logits and text (`2bf9759b17e05c65`, first 64 bits) on Graviton3 (1, 7 and 16 threads, and the prompt one token at a time), Graviton4 (16 threads) and, x86 engine, Sapphire Rapids r7i.4xlarge (1, 7 and 16 threads, and one token at a time; peak resident 21.9 GiB). Fast mode is its own bytes per engine (x86: `221981197242a3b3` at 5 and 16 threads). Prompts past 2,050 tokens (the indexer's selection) are checked on the synthetic files only.
-
-Speed (16 threads, a 488-token prompt, then 64 tokens written after it; median of 2 rounds, tok/s, TIE / llama.cpp `llama-completion -t 16` on the same prompt; llama-bench and llama-batched-bench do not take `--ple`):
+The official file, Unsloth's UD-Q4_K_M with its table, on 8-vCPU, 64 GB machines (Dec 22, 2026; 8 threads, a 489-token prompt, then 64 tokens written; median of 3 rounds in turn with llama.cpp `3f4c934`, CPU, `GGML_NATIVE`, `llama-server` on the same prompt ids; tok/s, TIE / llama.cpp):
 
 | Machine | Mode | Prompt | Writing |
 |---|---|---:|---:|
-| Graviton3 r7g.4xlarge | `--fast` | 137.3 / 108.2 (1.27x) | 46.5 / 36.5 (1.27x) |
-| Graviton3 r7g.4xlarge | `--exact` | 127.7 / 108.2 (1.18x) | 46.5 / 36.5 (1.27x) |
-| Graviton4 r8g.4xlarge | `--fast` | 164.9 / 118.5 (1.39x) | 57.2 / 43.6 (1.31x) |
-| Graviton4 r8g.4xlarge | `--exact` | 149.6 / 118.5 (1.26x) | 57.2 / 43.6 (1.31x) |
-| Sapphire Rapids r7i.4xlarge (x86) | `--fast` | 144.9 / 109.4 (1.32x) | 29.7 / 22.2 (1.34x) |
-| Sapphire Rapids r7i.4xlarge (x86) | `--exact` | 135.6 / 109.4 (1.24x) | 29.6 / 22.2 (1.33x) |
+| Graviton4 r8g.2xlarge | default (`--fast`) | 103.4 / 56.8 (1.82x) | 31.6 / 24.1 (1.31x) |
+| Graviton4 r8g.2xlarge | `--exact` | 95.2 / 56.8 (1.68x) | 29.1 / 24.1 (1.21x) |
+| Sapphire Rapids r7i.2xlarge (x86) | default (`--fast-prompt`) | 94.7 / 70.2 (1.35x) | 13.7 / 12.3 (1.11x) |
+| Sapphire Rapids r7i.2xlarge (x86) | `--exact` | 95.0 / 70.2 (1.35x) | 13.0 / 12.3 (1.06x) |
 
-On Graviton3 llama.cpp's second round printed no timings, so its number is one round. The x86 rows are the mean of 2 rounds (spot instance, Dec 19, 1:33-1:36 AM; TIE 132.6 and 138.5 exact, 144.9 and 144.8 fast; llama.cpp 109.7 and 109.0 prompt, 22.4 and 22.0 writing). Metal runs it in fast mode ([METAL.md](METAL.md#qwen4-the-qwen4-program)). Not yet: NVIDIA; thinking on and tool calls; the MTP block; `--slots` / `--batch`; prompt chunks past 2,050 tokens; `.asmbin`; peak memory on ARM (x86: 21.9 GiB).
+wikitext-2, 4 chunks of 512 (1,020 scored tokens): perplexity 5.391 on both machines against llama.cpp's 5.383 (Graviton4) and 5.365 (Sapphire Rapids); the same top token as llama.cpp at 94.2% of positions, mean KL 0.024. Past 2,050 tokens a prompt is read one token at a time: 3,186 tokens in exact mode took 63 s on Graviton4 and 119 s on Sapphire Rapids (8 threads). Exact mode, the float reference and the greedy answers: [QWEN4.md](QWEN4.md#checked).
+
+Metal runs it in fast mode ([METAL.md](METAL.md#qwen4-the-qwen4-program)). Not yet: NVIDIA; thinking on and tool calls; the MTP block; `--slots` / `--batch`; prompt chunks past 2,050 tokens; `.asmbin`.
 
 ## Granite 4.0-H (Mamba-2 hybrid, GGUF)
 
@@ -310,7 +303,7 @@ The ARM64 engine (Linux binary and bare-metal image) loads a GGUF file as it is 
 | Container | GGUF version 3: header, key / value table, tensor table. Another version is refused as any file that is no model (`error: failed to load .asmbin model`) |
 | Architecture | `general.architecture` = `qwen3` or `qwen35` (and `llama`, `qwen2`, `granite`: [below](#llama-3x-and-qwen25-gguf); `phi3`: [Phi-4-mini](#phi-4-mini-gguf)); dimensions from `<architecture>.block_count`, `embedding_length`, `feed_forward_length`, `attention.head_count`, `head_count_kv`, `key_length`, `layer_norm_rms_epsilon`, `rope.freq_base`, `context_length`; a Qwen3.5 file also needs the keys listed [below](#qwen35-files). A key under the other architecture's prefix is refused |
 | LM head | the embedding, or `output.weight` where the file has one (Qwen3-8B and larger; Q4_K refused, other types become Q8_0). A Qwen3.5 file with `output.weight` is refused |
-| Tensors | matrices of type Q8_0, Q4_K, Q6_K, Q5_K, Q3_K, Q2_K, F32, F16 or BF16; F32 norm vectors. The types may change from tensor to tensor and from layer to layer, as in a Q4_K_M file. Q8_0 and Q4_K run as they are, every other type becomes Q8_0 at load ([tensor types](#tensor-types)). Any other type (Q4_0, Q5_0, the IQ formats, ...), and a K type on rows that are not a multiple of 256 weights, is refused with one line naming the tensor and the type (`error: GGUF tensor blk.1.ffn_up.weight has type Q4_K, which is not supported`) |
+| Tensors | matrices of type Q8_0, Q4_K, Q6_K, Q5_K, Q3_K, Q2_K, IQ4_NL, IQ4_XS, F32, F16 or BF16; F32 norm vectors. The types may change from tensor to tensor and from layer to layer, as in a Q4_K_M file. Q8_0 and Q4_K run as they are, every other type becomes Q8_0 at load ([tensor types](#tensor-types)). Any other type (Q4_0, the 1- to 3-bit IQ formats, ...), and a K type on rows that are not a multiple of 256 weights, is refused with one line naming the tensor and the type (`error: GGUF tensor blk.1.ffn_up.weight has type Q4_K, which is not supported`) |
 | Tokenizer | built at load from `tokenizer.ggml.tokens`, `token_type` and `merges` (`tokenizer.ggml.model` must be `gpt2`): the same tables an export has. Qwen3: the nine tokens of the chat template must be at the ids the engine has built in. Qwen3.5: their ids are taken from the vocabulary (the first token with each text) |
 | Chat template | not interpreted. The engine's built-in Qwen template is used, and a file whose `tokenizer.chat_template` is not a known Qwen template (by its hash) is refused. Known: for `qwen3`, Qwen3 as Qwen publishes it, the two variants in Unsloth's Qwen3 files (4761 bytes in the Qwen3-1.7B file, 4905 bytes in the Qwen3-0.6B files) and the one in ggml-org's Qwen3-0.6B-GGUF files (4168 bytes) and the one in Qwen's Qwen3-Embedding-0.6B-GGUF files (4116 bytes: tool responses found with `startswith` / `endswith` in the reversed loop, nothing the built-in template renders); for `qwen35`, the template in Unsloth's Qwen3.5-2B file. A template known for one architecture is refused in a file of the other |
 | Context | up to `context_length` (at most 2^20), chosen with `-c` (default 2048) |
@@ -364,20 +357,20 @@ What the loader does with each matrix type:
 | Q4_K | the engine's Q4_K rows, in Qwen3 and Qwen3.5 files | no: the same 4-bit codes, 6-bit scales and minimums, `d` and `dmin`, in another byte order |
 | Q4_K where the engine has no Q4_K form: the embedding of a Qwen3.5 file, or of a file with an untied `output.weight` (Qwen3 8B and up, llama family); `ffn_gate` or `ffn_up` of a Qwen3.5 layer whose partner has another type | Q8_0 rows | yes: as Q5_K. A Qwen3 file whose Q4_K embedding is also its LM head, or with one of the two Q4_K and the other not, is refused |
 | Q6_K, Q3_K | Q8_0 rows | yes: requantized in integers |
-| Q5_K, Q2_K | Q8_0 rows | yes: decoded to float32, then quantized |
+| Q5_K, Q2_K, IQ4_NL, IQ4_XS | Q8_0 rows | yes: decoded to float32, then quantized |
 | F32, F16, BF16 | Q8_0 rows | yes: quantized, by the exporter's rule. An F32 matrix gets the bytes `scripts/export_weights.py` writes for the same weights |
 
-The engine has kernels for Q8_0 and Q4_K only, so a file of another type costs Q8_0's memory and speed whatever its size on disk: 272 bytes per 256 weights, where Q5_K has 176, Q6_K 210, Q3_K 110, Q2_K 84, F16 512.
+The engine has kernels for Q8_0 and Q4_K only, so a file of another type costs Q8_0's memory and speed whatever its size on disk: 272 bytes per 256 weights, where Q5_K has 176, Q6_K 210, Q3_K 110, Q2_K 84, IQ4_NL 144, IQ4_XS 136, F16 512.
 
 Integer route (Q6_K, Q3_K): a weight is `d * v` with an integer `v` and an fp16 `d` per 256 weights. Q6_K: `v = scale * (q - 32)`, `scale` an int8 per 16 weights, `q` 6 bits. Q3_K: `v = (scale - 32) * q`, `scale` 6 bits per 16 weights, `q` in -4..3. Per 32 weights, with `m` the largest `|v|`: `q8 = sign(v) * floor((2 * |v| * 127 + m) / (2 * m))` and the block's scale is `d * m / 127` computed in float32 and rounded to fp16; a block of zeros stays zeros. Most weights move by a fraction of a step.
 
-Float route (Q5_K, Q2_K, and Q4_K where it is converted): a weight is `(d * sc) * q - (dmin * m)`, each product and the subtraction one float32 operation, as llama.cpp dequantizes. Then, as for F32, F16 and BF16 weights, per 32 weights: scale = fp16(max |w| / 127), `q8 = round(w * (1 / scale))` to nearest even with the rounded scale, kept in -127..127; a scale that rounds to zero gives zeros. The error is at most half a step of the block.
+Float route (Q5_K, Q2_K, IQ4_NL, IQ4_XS, and Q4_K where it is converted): a weight is `(d * sc) * q - (dmin * m)`, each product and the subtraction one float32 operation, as llama.cpp dequantizes; IQ4_NL is `d * k[q]` and IQ4_XS `(d * (sc - 32)) * k[q]`, `k` ggml's 16 values. Then, as for F32, F16 and BF16 weights, per 32 weights: scale = fp16(max |w| / 127), `q8 = round(w * (1 / scale))` to nearest even with the rounded scale, kept in -127..127; a scale that rounds to zero gives zeros. The error is at most half a step of the block.
 
 `ssm_alpha` and `ssm_beta` of a Qwen3.5 file, which the engine keeps in float32, are taken from any of these types as the file's values (not through Q8_0).
 
 `scripts/gguf_to_asmbin.py` is the reference of all of it, and `make test-gguf-quant` compares its decoded weights with the `gguf` Python package's dequantizers: bit for bit for every type.
 
-Q8_0, Q4_K, Q5_K, Q6_K and BF16 were run on real files ([Real files](#real-files)). Q3_K, Q2_K, F16 and F32 matrices were run on generated files only (random codes and scales, dim 256): a real Q3_K_M, Q2_K or F16 file has not been loaded.
+Q8_0, Q4_K, Q5_K, Q6_K and BF16 were run on real files ([Real files](#real-files)). Q3_K, Q2_K, IQ4_NL, IQ4_XS, F16 and F32 matrices were run on generated files only (random codes and scales, dim 256): a real Q3_K_M, Q2_K, IQ4 or F16 file has not been loaded.
 
 ### Q4_K in Qwen3.5 files
 

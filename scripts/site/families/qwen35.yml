@@ -76,7 +76,8 @@ baremetal:
 gpu:
   row: qwen3.5-4b-q4_k_m
   label: Qwen3.5-4B (4-bit)
-  g6_status: tested   # as printed, v0.8.2, Dec 22
+  g5_status: tested   # both as printed, v0.8.2, Dec 22
+  g6_status: tested
 container:
   image: server-qwen3.5-2b-q8_0
   image_size: about 2 GB

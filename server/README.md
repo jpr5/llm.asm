@@ -788,6 +788,7 @@ Every flag has an environment variable; the flag wins.
 | `-workers` | `WORKERS` | 1 | engine processes, 1..64, each pinned to its own share of the CPUs, see [Workers](#workers) |
 | `-slots` | `SLOTS` | 4 | requests each engine runs side by side (`--slots`), 1..16; one where the engine has no slots, see [Slots](#slots) |
 | `-ctx` | `CTX_LEN` | 2048 | engine `-c` (capped by the model's max sequence length, and by what memory holds of the KV cache: [USAGE.md](../docs/USAGE.md#context-length)); `auto`: the model's own maximum, as far as memory holds it. `GET /v1/models` reports the context the engine took (`context_length`, `max_model_len`) |
+| `-ple` | `PLE_PATH` | empty | the PLE table of a Qwen4 model, its second GGUF file ([docs/QWEN4.md](../docs/QWEN4.md)), passed to the engine as `--ple`. A Qwen4 model does not start without it, and any other model does not start with it; such a model runs one request at a time (`SLOTS` is set to 1) and takes no draft model |
 | `-draft-model` | `DRAFT_MODEL_PATH` | empty | draft model for [speculative decoding](#speculative-decoding) of greedy requests; off when empty |
 | `-draft-k` | `DRAFT_K` | 6 | tokens the draft proposes per pass at most, 1..15 |
 | `-draft-p-min` | `DRAFT_P_MIN` | 0.6 | the draft stops at a token it gives a probability below this, 0..1 (0: always `DRAFT_K`) |
@@ -817,6 +818,7 @@ Every flag has an environment variable; the flag wins.
 | | `MODEL_URL` | empty | download the model file to `MODEL_PATH` on first start, see [Model file downloaded at start](#model-file-downloaded-at-start) |
 | | `MODEL_SHA256` | empty | the sha256 the downloaded (or present) file must have; needed with `MODEL_URL` |
 | | `MODEL_SIZE` | empty | its size in bytes, checked too |
+| | `PLE_URL`, `PLE_SHA256`, `PLE_SIZE` | empty | the same three for the file at `PLE_PATH`, fetched after the model |
 
 ### Model file downloaded at start
 
@@ -842,6 +844,12 @@ makes `MODEL_PATH` hold exactly that file (`fetch.go`):
 - Meanwhile the listen address answers `/healthz` with 200 and every other
   path with 503 and the progress; `/readyz` turns 200 once the engine has
   loaded the model. SIGTERM stops the download and keeps the part.
+
+- A Qwen4 model's PLE table is fetched the same way, after the model, with
+  `PLE_URL`, `PLE_SHA256` and `PLE_SIZE` into `PLE_PATH`.
+- When `MODEL_SIZE` is more than the machine's or container's memory, the
+  log says so before the download starts. The PLE table is not counted: it
+  stays a mapping of its file.
 
 Mount a volume on the model's directory (`-v tie-models:/models`), or the
 file is downloaded again for every new container. The same volume serves
@@ -869,8 +877,9 @@ compares).
   model is not verified`.
 - `TIE_VERIFY=0` (`-verify=0`): no check.
 - `/metrics` carries the result as `asmllm_model_check{state="verified"}`
-  (or `unverified`, `off`). A draft model (`DRAFT_MODEL_PATH`) is checked the
-  same way.
+  (or `unverified`, `off`). A Qwen4 model's PLE table (`PLE_PATH`) is part of
+  the model: it is checked with it, and `verified` means both files. A draft
+  model (`DRAFT_MODEL_PATH`) is checked the same way.
 
 The blocks are checked by up to 8 goroutines at once. On an Apple M5 Max
 (Linux container, 4 CPUs) Qwen3-1.7B Q8_0 (1.84 GB) in the page cache takes

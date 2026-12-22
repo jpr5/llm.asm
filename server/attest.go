@@ -52,6 +52,9 @@ func attestFiles(cfg Config, tlsCert *x509.Certificate) []attest.File {
 		{Name: "manifest", Path: cfg.BuildManifest, Optional: true},
 		{Name: "model", Path: cfg.ModelPath},
 	}
+	if cfg.PLEPath != "" {
+		files = append(files, attest.File{Name: "ple", Path: cfg.PLEPath})
+	}
 	if cfg.DraftModel != "" {
 		files = append(files, attest.File{Name: "draft", Path: cfg.DraftModel})
 	}

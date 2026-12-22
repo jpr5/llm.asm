@@ -18,6 +18,10 @@ package main
 // is one), so every later start checks the file in a fraction of the time a
 // sha256 takes (modelcheck.go).
 //
+// A Qwen4 model has a second file, its PLE table (PLE_PATH, ple.go): PLE_URL,
+// PLE_SHA256 and PLE_SIZE pin it, and it is fetched and checked the same way,
+// after the model.
+//
 // Meanwhile the listen address answers /healthz with 200 and everything else
 // with 503 and the progress, so readiness stays false until the engine has
 // loaded the model.
@@ -47,15 +51,33 @@ import (
 )
 
 type fetchSpec struct {
+	Var    string // the settings' prefix: MODEL (also when empty) or PLE
 	URL    string
 	SHA256 string
 	Size   int64 // 0: not known in advance
 	Path   string
 }
 
+// setting: the name of one of the file's settings, e.g. MODEL_URL
+func (s fetchSpec) setting(name string) string {
+	if s.Var == "" {
+		return "MODEL_" + name
+	}
+	return s.Var + "_" + name
+}
+
+// what: the file in words
+func (s fetchSpec) what() string {
+	if s.Var == "PLE" {
+		return "PLE table"
+	}
+	return "model file"
+}
+
 // fetchProgress: bytes on disk and expected, for the 503 answers and the log
 type fetchProgress struct {
 	have, want atomic.Int64
+	what       atomic.Value // string: the file being fetched
 }
 
 func (p *fetchProgress) String() string {
@@ -69,16 +91,16 @@ func (p *fetchProgress) String() string {
 func (s fetchSpec) check() error {
 	u, err := url.Parse(s.URL)
 	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return fmt.Errorf("MODEL_URL %q: an https:// URL is needed", s.URL)
+		return fmt.Errorf("%s %q: an https:// URL is needed", s.setting("URL"), s.URL)
 	}
 	if len(s.SHA256) != 64 || strings.Trim(s.SHA256, "0123456789abcdef") != "" {
-		return errors.New("MODEL_URL needs MODEL_SHA256: the file's sha256, 64 lower-case hex digits")
+		return fmt.Errorf("%s needs %s: the file's sha256, 64 lower-case hex digits", s.setting("URL"), s.setting("SHA256"))
 	}
 	if s.Size < 0 {
-		return errors.New("MODEL_SIZE must be >= 0")
+		return fmt.Errorf("%s must be >= 0", s.setting("SIZE"))
 	}
 	if s.Path == "" {
-		return errors.New("MODEL_URL needs MODEL_PATH")
+		return fmt.Errorf("%s needs %s", s.setting("URL"), s.setting("PATH"))
 	}
 	return nil
 }
@@ -109,20 +131,22 @@ func ensureModel(ctx context.Context, s fetchSpec, client *http.Client, log *slo
 	if err := s.check(); err != nil {
 		return err
 	}
+	p.what.Store(s.what())
+	p.have.Store(0)
 	p.want.Store(s.Size)
 	if st, err := os.Stat(s.Path); err == nil {
 		if m, err := os.ReadFile(s.Path + ".sha256"); err == nil && string(m) == markerLine(s.SHA256, st) {
-			log.Info("model file present", "path", s.Path, "sha256", s.SHA256)
+			log.Info(s.what()+" present", "path", s.Path, "sha256", s.SHA256)
 			return writeCheckFile(s.Path, nil, false, log)
 		}
-		log.Info("model file present: checking its sha256", "path", s.Path, "bytes", st.Size())
+		log.Info(s.what()+" present: checking its sha256", "path", s.Path, "bytes", st.Size())
 		h := sha256.New()
 		cw := modelcrc.NewWriter(0)
 		if _, err := hashFile(s.Path, io.MultiWriter(h, cw), nil); err != nil {
 			return err
 		}
 		if got := hex.EncodeToString(h.Sum(nil)); got != s.SHA256 {
-			return fmt.Errorf("%s is not the pinned model file (sha256 %s, expected %s): move it away or mount an empty volume", s.Path, got, s.SHA256)
+			return fmt.Errorf("%s is not the pinned %s (sha256 %s, expected %s): move it away or mount an empty volume", s.Path, s.what(), got, s.SHA256)
 		}
 		if err := writeCheckFile(s.Path, cw.Sidecar(), true, log); err != nil {
 			return err
@@ -133,12 +157,12 @@ func ensureModel(ctx context.Context, s fetchSpec, client *http.Client, log *slo
 	}
 	dir := filepath.Dir(s.Path)
 	if f, err := os.CreateTemp(dir, ".write-test-*"); err != nil {
-		return fmt.Errorf("cannot write the model file into %s (%v): mount a volume there, e.g. -v tie-models:%s", dir, err, dir)
+		return fmt.Errorf("cannot write the %s into %s (%v): mount a volume there, e.g. -v tie-models:%s", s.what(), dir, err, dir)
 	} else {
 		f.Close()
 		os.Remove(f.Name())
 	}
-	log.Info("downloading the model file", "url", s.URL, "path", s.Path, "bytes", s.Size, "sha256", s.SHA256)
+	log.Info("downloading the "+s.what(), "url", s.URL, "path", s.Path, "bytes", s.Size, "sha256", s.SHA256)
 	var err error
 	for try, wait := 1, 5*time.Second; ; try, wait = try+1, min(2*wait, 2*time.Minute) {
 		if err = download(ctx, s, client, log, p); err == nil || ctx.Err() != nil || errors.Is(err, errFatal) || try == 8 {
@@ -198,7 +222,7 @@ func download(ctx context.Context, s fetchSpec, client *http.Client, log *slog.L
 	}
 	if s.Size > 0 && have > s.Size {
 		os.Remove(part)
-		return fmt.Errorf("%s is larger than MODEL_SIZE: deleted", part)
+		return fmt.Errorf("%s is larger than %s: deleted", part, s.setting("SIZE"))
 	}
 	if s.Size == 0 || have < s.Size {
 		ctx, cancel := context.WithCancel(ctx)
@@ -286,7 +310,7 @@ func download(ctx context.Context, s fetchSpec, client *http.Client, log *slog.L
 				p.have.Add(int64(n))
 				have += int64(n)
 				if s.Size > 0 && have > s.Size {
-					werr = fmt.Errorf("the download is larger than MODEL_SIZE (%d bytes)", s.Size)
+					werr = fmt.Errorf("the download is larger than %s (%d bytes)", s.setting("SIZE"), s.Size)
 					f.Close()
 					os.Remove(part)
 					return fmt.Errorf("%w: %v", errFatal, werr)
@@ -325,7 +349,7 @@ verify:
 		d.Sync()
 		d.Close()
 	}
-	log.Info("model file downloaded and checked", "path", s.Path, "bytes", have, "sha256", s.SHA256)
+	log.Info(s.what()+" downloaded and checked", "path", s.Path, "bytes", have, "sha256", s.SHA256)
 	return nil
 }
 
@@ -336,33 +360,49 @@ func fetchHandler(p *fetchProgress) http.Handler {
 			w.Write([]byte("ok\n"))
 			return
 		}
+		what, _ := p.what.Load().(string)
+		if what == "" {
+			what = "model file"
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Retry-After", "30")
 		w.WriteHeader(http.StatusServiceUnavailable)
 		fmt.Fprintf(w, `{"error":{"message":%s,"type":"unavailable"}}`+"\n",
-			strconv.Quote("downloading the model file: "+p.String()))
+			strconv.Quote("downloading the "+what+": "+p.String()))
 	})
 }
 
-func fetchSpecFromEnv(c Config) (fetchSpec, bool, error) {
-	s := fetchSpec{URL: os.Getenv("MODEL_URL"), SHA256: os.Getenv("MODEL_SHA256"), Path: c.ModelPath}
-	if s.URL == "" {
-		return s, false, nil
-	}
-	if v := os.Getenv("MODEL_SIZE"); v != "" {
-		n, err := strconv.ParseInt(v, 10, 64)
-		if err != nil {
-			return s, true, fmt.Errorf("MODEL_SIZE=%q: %v", v, err)
+// fetchSpecsFromEnv: the files to fetch, in order, each one checked: the
+// model (MODEL_URL) and the PLE table (PLE_URL), either or none.
+func fetchSpecsFromEnv(c Config) ([]fetchSpec, error) {
+	var specs []fetchSpec
+	for _, s := range []fetchSpec{{Var: "MODEL", Path: c.ModelPath}, {Var: "PLE", Path: c.PLEPath}} {
+		if s.URL = os.Getenv(s.setting("URL")); s.URL == "" {
+			continue
 		}
-		s.Size = n
+		s.SHA256 = os.Getenv(s.setting("SHA256"))
+		if v := os.Getenv(s.setting("SIZE")); v != "" {
+			n, err := strconv.ParseInt(v, 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("%s=%q: %v", s.setting("SIZE"), v, err)
+			}
+			s.Size = n
+		}
+		if err := s.check(); err != nil {
+			return nil, err
+		}
+		specs = append(specs, s)
 	}
-	return s, true, s.check()
+	if len(specs) == 2 && filepath.Clean(specs[0].Path) == filepath.Clean(specs[1].Path) {
+		return nil, fmt.Errorf("MODEL_PATH and PLE_PATH are the same file, %s", specs[0].Path)
+	}
+	return specs, nil
 }
 
-// fetchModel: ensureModel while the listen address answers fetchHandler;
+// fetchModel: ensureModel for each file while the listen address answers fetchHandler;
 // SIGTERM or SIGINT stops the download (the part stays for the next start).
-// False: the file is not there, the reason logged.
-func fetchModel(cfg Config, s fetchSpec, tlsConf *tls.Config, log *slog.Logger) bool {
+// False: a file is not there, the reason logged.
+func fetchModel(cfg Config, specs []fetchSpec, tlsConf *tls.Config, log *slog.Logger) bool {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	sigs := make(chan os.Signal, 1)
@@ -384,17 +424,24 @@ func fetchModel(cfg Config, s fetchSpec, tlsConf *tls.Config, log *slog.Logger) 
 	} else {
 		go serve(hs, ln)
 	}
-	err := ensureModel(ctx, s, &http.Client{Transport: &http.Transport{
+	client := &http.Client{Transport: &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
 		TLSHandshakeTimeout:   30 * time.Second,
 		ResponseHeaderTimeout: time.Minute,
 		IdleConnTimeout:       time.Minute,
-	}}, log, &p)
+	}}
+	var err error
+	for _, s := range specs {
+		if err = ensureModel(ctx, s, client, log, &p); err != nil {
+			err = fmt.Errorf("%s: %w", s.what(), err)
+			break
+		}
+	}
 	sctx, scancel := context.WithTimeout(context.Background(), 2*time.Second)
 	hs.Shutdown(sctx)
 	scancel()
 	if err != nil {
-		log.Error("model file", "err", err)
+		log.Error("model files", "err", err)
 		return false
 	}
 	return true

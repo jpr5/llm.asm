@@ -32,6 +32,7 @@ func TestAttestationHTTPSim(t *testing.T) {
 	f := startTLS(t, newFake("Hel", "lo"), func(c *Config) {
 		c.EnginePath = write("asm-llm", "engine")
 		c.ModelPath = write("model.asmbin", "weights")
+		c.PLEPath = write("ple.gguf", "table")
 		c.BuildManifest = filepath.Join(dir, "none.json")
 		c.Attest, c.AttestPCR, c.PromptMode = true, 15, "exact"
 	}, nil)
@@ -42,6 +43,9 @@ func TestAttestationHTTPSim(t *testing.T) {
 	files := attestFiles(f.cfg, leaf)
 	if last := files[len(files)-1]; last.Name != "tls" || last.Path != f.cfg.TLSCert {
 		t.Fatalf("files: %+v", files)
+	}
+	if files[4].Name != "ple" || files[4].Path != f.cfg.PLEPath {
+		t.Fatalf("the PLE table is not measured after the model: %+v", files)
 	}
 	sim, err := simulator.OpenSimulator()
 	if err != nil {

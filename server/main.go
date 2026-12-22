@@ -37,6 +37,7 @@ type Config struct {
 	ModelCheck         string // its result: verified, unverified or off
 	ModelPath          string
 	ModelName          string
+	PLEPath            string // a Qwen4 model's PLE table (ple.go); empty: none
 	DraftModel         string // speculative decoding: the draft model's file (off when empty)
 	DraftK             int    // drafts per verify pass
 	DraftPMin          float64
@@ -130,6 +131,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	str(&c.EngineArgs, "engine-args", "ENGINE_ARGS", "", "extra engine flags, e.g. --fast-prompt (x86 with AMX)")
 	fs.BoolVar(&c.Exact, "exact", envTrue("TIE_EXACT"), "keep the engine's exact mode on Intel CPUs with AMX, AMD CPUs with AVX-512 VNNI and x86 CPUs without AVX-512 VNNI, where the server otherwise adds --fast-prompt (Intel with AMX) or --fast-native (env TIE_EXACT=1)")
 	str(&c.ModelPath, "model", "MODEL_PATH", "/model/model.asmbin", ".asmbin model")
+	str(&c.PLEPath, "ple", "PLE_PATH", "", "PLE table (n-gram embeddings, a second GGUF file) of a Qwen4 model, the engine's --ple; needed by one, refused with any other model")
 	fs.BoolVar(&c.Verify, "verify", !envFalse("TIE_VERIFY"), "model check at start: compare the model file with its check file (MODEL_PATH.crc, one CRC32C per block) when there is one and refuse a damaged file; -verify=0 (env TIE_VERIFY=0) skips it")
 	fs.BoolVar(&c.DraftAdapt, "draft-adapt", envTrue("DRAFT_ADAPT"), "with a draft model: per pass, propose the number of tokens (0 to DRAFT_K) that has cost the least time per written token so far, 0 being the model alone (env DRAFT_ADAPT=1)")
 	str(&c.DraftModel, "draft-model", "DRAFT_MODEL_PATH", "", "draft model for speculative decoding of greedy requests (a small model of the same tokenizer, e.g. Qwen3-0.6B for Qwen3-8B); the text is the target's own. Off when empty")
@@ -296,6 +298,9 @@ func engineArgvModel(c Config, model string, threads int) []string {
 	argv = append(argv, c.EnginePath, "-m", model, "-c", ctx)
 	argv = append(argv, "-t", strconv.Itoa(threads))
 	argv = append(argv, strings.Fields(c.EngineArgs)...)
+	if c.PLEPath != "" && model == c.ModelPath {
+		argv = append(argv, "--ple", c.PLEPath)
+	}
 	if c.Slots > 1 {
 		argv = append(argv, "--slots", strconv.Itoa(c.Slots))
 	}
@@ -359,6 +364,8 @@ func planWorkers(n int, cpus []int, usable, threads int) []workerPlan {
 
 // capWorkersByMemory lowers n so that n copies of the model (size bytes)
 // fit in 85% of the available memory (avail bytes, 0 = unknown); at least 1.
+// A Qwen4 model's PLE table is not in size: the engines map it read-only and
+// share its pages.
 func capWorkersByMemory(n int, size, avail int64) int {
 	if size <= 0 || avail <= 0 {
 		return n
@@ -380,6 +387,27 @@ func memAvailable() int64 {
 		}
 	}
 	return 0
+}
+
+// workerMemory: the memory the engines can have, MemAvailable or the
+// container's limit where that is lower; 0 if unknown.
+func workerMemory(cgroupFiles []string) int64 {
+	avail, limit := memAvailable(), cgroupMemLimit(cgroupFiles)
+	if limit > 0 && (avail == 0 || limit < avail) {
+		return limit
+	}
+	return avail
+}
+
+// warnMemory: before a long download, a warning when the model cannot fit in
+// memory (avail bytes, 0 = unknown). The PLE table is not counted: it is
+// mapped from its file, and the kernel can drop its pages.
+func warnMemory(s fetchSpec, avail int64, log *slog.Logger) bool {
+	if s.Var == "PLE" || s.Size <= 0 || avail <= 0 || s.Size <= avail {
+		return false
+	}
+	log.Warn("this machine or container has less memory than the model needs", "model_bytes", s.Size, "memory_bytes", avail)
+	return true
 }
 
 // probe implements -healthcheck for container HEALTHCHECK without a shell.
@@ -457,11 +485,18 @@ func main() {
 		os.Exit(1)
 	}
 
-	// the model file first: the prompt mode reads its header
-	if fs, ok, err := fetchSpecFromEnv(cfg); err != nil {
-		log.Error("model file", "err", err)
+	// the model's files first: the prompt mode reads the model's header
+	if specs, err := fetchSpecsFromEnv(cfg); err != nil {
+		log.Error("model files", "err", err)
 		os.Exit(2)
-	} else if ok && !fetchModel(cfg, fs, tlsConf, log) {
+	} else if len(specs) > 0 {
+		warnMemory(specs[0], workerMemory(cgroupMemFiles), log)
+		if !fetchModel(cfg, specs, tlsConf, log) {
+			os.Exit(1)
+		}
+	}
+	if err := checkPLE(&cfg, log); err != nil {
+		log.Error("PLE table", "err", err)
 		os.Exit(1)
 	}
 
@@ -508,7 +543,7 @@ func main() {
 		if st, err := os.Stat(cfg.ModelPath); err == nil {
 			size = st.Size()
 		}
-		if capped := capWorkersByMemory(nWorkers, size, memAvailable()); capped < nWorkers {
+		if capped := capWorkersByMemory(nWorkers, size, workerMemory(cgroupMemFiles)); capped < nWorkers {
 			log.Warn("fewer workers than asked: each holds a copy of the model", "asked", nWorkers, "workers", capped,
 				"model_bytes", size)
 			nWorkers = capped

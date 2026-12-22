@@ -166,7 +166,7 @@ only the VLEK, with every report; the verifier supplies the ASVK and ARK.
 
 At start, before the engine reads the model, the server hashes
 `ENGINE_PATH`, its own binary, `BUILD_MANIFEST` (absent is recorded as
-absent) and `MODEL_PATH` (and `DRAFT_MODEL_PATH`, `KEV_HEAD` when set),
+absent) and `MODEL_PATH` (and `PLE_PATH`, `DRAFT_MODEL_PATH`, `KEV_HEAD` when set),
 takes the SHA-256 of its TLS certificate's public key when `TLS_CERT` is
 set ([The TLS key](#the-tls-key)), and logs every digest. On Azure it
 extends `ATTEST_PCR` (default 15) with each, reads the PCR back and checks
@@ -235,7 +235,7 @@ base64, digests hex:
 | field | |
 |---|---|
 | `nonce`, `arch`, `mode` | the nonce as given; `runtime.GOARCH`; the engine's prompt mode |
-| `pcr`, `pcr_base`, `events` | the measurement PCR (Azure; absent on `sev-snp`), its value before the server's first extend (on Ubuntu, systemd has already measured the machine id into PCR 15; a restarted container finds its previous run's value; zeros on `sev-snp`), and `{name, path, sha256, absent}` per measurement: `engine`, `server`, `manifest`, `model`, then `draft`, `kev`, `tls` where they apply |
+| `pcr`, `pcr_base`, `events` | the measurement PCR (Azure; absent on `sev-snp`), its value before the server's first extend (on Ubuntu, systemd has already measured the machine id into PCR 15; a restarted container finds its previous run's value; zeros on `sev-snp`), and `{name, path, sha256, absent}` per measurement: `engine`, `server`, `manifest`, `model`, then `ple`, `draft`, `kev`, `tls` where they apply |
 | `pcrs` | the quoted SHA-256 PCR values (0-7 and the measurement PCR; Azure only) |
 | `quote` | `attest` (TPMS_ATTEST) and `signature` (TPMT_SIGNATURE), TPM wire format (Azure only) |
 | `ak` | the attestation key's TPMT_PUBLIC, its handle (`0x81000003`), Azure's certificate for it (NV `0x01C101D0`) (Azure only) |

@@ -45,6 +45,8 @@ func TestCheckEventNames(t *testing.T) {
 		{"engine", "server", "manifest", "model", "kev"},
 		{"engine", "server", "manifest", "model", "draft", "kev"},
 		{"engine", "server", "manifest", "model", "tls"},
+		{"engine", "server", "manifest", "model", "ple"},
+		{"engine", "server", "manifest", "model", "ple", "draft", "kev", "tls"},
 		{"engine", "server", "manifest", "model", "draft", "kev", "tls"},
 	} {
 		if err := CheckEventNames(ev(ok...)); err != nil {
@@ -58,6 +60,7 @@ func TestCheckEventNames(t *testing.T) {
 		{"engine", "server", "manifest", "model", "model"},
 		{"engine", "server", "manifest", "model", "draft", "draft"},
 		{"engine", "server", "manifest", "model", "tls", "kev"},
+		{"engine", "server", "manifest", "model", "draft", "ple"},
 	} {
 		if err := CheckEventNames(ev(bad...)); err == nil {
 			t.Errorf("%v accepted", bad)

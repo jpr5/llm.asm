@@ -117,6 +117,9 @@ jobs:
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
       - run: make test-exact-gpu-prompts
+      # Prompts that end in a chunk of one token (512 k + 1), fast and exact,
+      # as on an A10G and as on an L4 or L40S: the launch streams
+      - run: make test-gpu-tails
 
   gfx11:
     name: gfx11 backend (forms against llvm-mc, kernels on the wave32 emulator, tieops and the runner, a one-token exact prompt)

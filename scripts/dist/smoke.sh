@@ -8,13 +8,19 @@
 #   Kev row           GET /v1/models
 #   gpt-oss           POST /v1/chat/completions with reasoning_effort low and
 #                     256 tokens (it reasons first): a non-empty answer
-#   any other row     POST /v1/chat/completions: a non-empty answer
+#   any other row     POST /v1/chat/completions: a non-empty answer; with
+#                     TAIL=N, then a prompt of exactly N tokens. A GPU engine
+#                     takes a prompt in chunks of 512, so 513 ends in a chunk
+#                     of one token (gpu-amis.yml): v0.8.2's logits there were
+#                     all 0 on an L4, which reads as an answer that starts
+#                     with token 0, "!"
 # URL is where the server listens, e.g. http://127.0.0.1:8080. While the
 # image starts, tries again every 10 s, until it has waited WAIT seconds
 # (default 600) between tries.
 #   TOKEN   the bearer token, if the server wants one
+#   TAIL    a chat row's second prompt's length in tokens (none if unset)
 . "$(dirname "$0")/config.sh"
-[ $# -eq 2 ] || die "usage: smoke.sh ROW URL   (TOKEN, WAIT)"
+[ $# -eq 2 ] || die "usage: smoke.sh ROW URL   (TOKEN, WAIT, TAIL)"
 row "$1"
 URL=${2%/}
 : "${WAIT:=600}"
@@ -42,6 +48,9 @@ ask() {
 		-d '{"query":"capital of France","documents":["Berlin is in Germany.","Paris is the capital of France.","Bananas are rich in potassium."]}' ;;
 	chat) curl "$@" -H 'Content-Type: application/json' "$URL/v1/chat/completions" \
 		-d '{"messages":[{"role":"user","content":"Say hello."}],"max_tokens":16}' ;;
+	tail) curl "$@" -H 'Content-Type: application/json' "$URL/v1/chat/completions" \
+		-d "$(python3 -c 'import json, sys
+print(json.dumps({"messages": [{"role": "user", "content": "Say hello." + " word" * int(sys.argv[1])}], "max_tokens": 16, "temperature": 0}))' "$WORDS")" ;;
 	reasoning) curl "$@" -H 'Content-Type: application/json' "$URL/v1/chat/completions" \
 		-d '{"messages":[{"role":"user","content":"Say hello."}],"reasoning_effort":"low","max_tokens":256}' ;;
 	esac
@@ -77,8 +86,27 @@ elif what == "rerank":
 else:
     c = r["choices"][0]["message"]["content"]
     assert c.strip(), "empty answer"
+    if what == "tail":
+        assert not c.startswith("!"), "the answer to %d tokens starts with token 0: %r" % (r["usage"]["prompt_tokens"], c)
     print("chat: %r" % c)
 PY
+}
+
+# tail: the prompt of TAIL tokens. " word" is one token to these models'
+# tokenizers; the count the server gives back sets how many
+tail_prompt() {
+	WHAT=tail WORDS=$((TAIL - 50))
+	for _ in 1 2 3 4; do
+		ask || die "$ROW: no answer to a prompt of about $TAIL tokens"
+		n=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["usage"]["prompt_tokens"])' "$OUT")
+		if [ "$n" -eq "$TAIL" ]; then
+			check || die "$ROW: a prompt of $TAIL tokens: the answer is wrong: $(head -c 400 "$OUT")"
+			say "$ROW answered a prompt of $TAIL tokens"
+			return
+		fi
+		WORDS=$((WORDS + TAIL - n))
+	done
+	die "$ROW: no prompt of $TAIL tokens found (the last had $n)"
 }
 
 say "smoke $ROW at $URL: $WHAT"
@@ -87,6 +115,7 @@ while :; do
 	if ask 2>/dev/null; then
 		check || die "$ROW: $WHAT: the answer is wrong: $(head -c 400 "$OUT")"
 		say "$ROW answered after $(( $(date +%s) - t0 )) s"
+		[ "$WHAT" != chat ] || [ -z "${TAIL:-}" ] || tail_prompt
 		exit 0
 	fi
 	[ "$waited" -lt "$WAIT" ] || die "$ROW: no answer from $URL in $WAIT s"

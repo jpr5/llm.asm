@@ -3587,6 +3587,14 @@ test-gfx11-prompts: $(TARGET) $(GGUF_DIR)/gguf.json
 .PHONY: test-exact-gpu-prompts
 test-exact-gpu-prompts: $(TARGET) $(GGUF_DIR)/gguf.json
 	sh scripts/gpu/test_exact_prompts.sh
+# Prompts whose last chunk is one token (512 k + 1 tokens, or any chunk
+# size), Qwen3 and Qwen3.5, fast and exact, as on a GA10x and as on an Ada
+# GPU: tieops on the tracing NVRM; no kernel reads the fused gate|up's int8
+# rows but their own down GEMM (x86-64 Linux; needs nasm, GNU ld, python3
+# with numpy)
+.PHONY: test-gpu-tails
+test-gpu-tails: $(GGUF_DIR)/gguf.json
+	sh scripts/gpu/test_tails.sh
 # NVIDIA's GSP firmware for GPU images: downloaded from NVIDIA and checked
 # against pinned sums (NVIDIA_RUN= a local copy of the driver package).
 NVIDIA_RUN ?=

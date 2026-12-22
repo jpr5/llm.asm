@@ -10,10 +10,13 @@
 ; sees the pair as writing f32 (the activation's only reader is the down
 ; GEMM: p_kh_dn takes it, by its handle, and reads those rows). The pair
 ; is fused only where every ffn_down matrix of the model is one the rows
-; here take (kh_scan, from pack_derive at load).
+; here take (kh_scan, from pack_derive at load), and never in a chunk of one
+; token (ops_many: the tail of a prompt of 512 k + 1): there the last layer's
+; down product is held until the head reads it, after the chunk's rows are
+; over, and goes to a decode GEMV, which reads the activation as f32.
 ; ============================================================================
 
-extern fam_qmd
+extern fam_qmd, ops_many
 
 section .data
 align 4
@@ -85,7 +88,8 @@ p_kh_dn:
 
 ; p_kh_glu(rdi = the gate|up MATMUL, rdx = the SWIGLU after it): one product
 ; of 2 ff rows (gate, then up), its SwiGLU in place on the rows of 2 ff, ff a
-; multiple of 256 (the down GEMM's K) and every ffn_down taken here
+; multiple of 256 (the down GEMM's K), every ffn_down taken here and more than
+; one token in the chunk
 p_kh_glu:
     xor eax,eax
     test rdx,rdx
@@ -93,6 +97,8 @@ p_kh_glu:
     cmp dword [rdx+OPA_OP],OP_SWIGLU
     jne .r
     cmp dword [rel kh_glu_off],0
+    jne .r
+    cmp dword [rel ops_many],0
     jne .r
     mov ecx,[rdi+OPA_OUT]
     cmp ecx,[rdx+OPA_IN]

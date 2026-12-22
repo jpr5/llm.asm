@@ -30,7 +30,7 @@ What's in the repo:
 - The bare-metal image: UEFI boot, drivers for the AWS, Azure and Google network cards, its own TCP and HTTP ([docs/BAREMETAL.md](docs/BAREMETAL.md)).
 - For when you do want Linux: an OpenAI-compatible Go server ([server/](server/README.md)) and multi-arch container images.
 
-Status: early. Real models run on all three clouds and match the Linux engine's output. It has been externally reviewed for security hardening by an independent security firm: what is and is not defended is in [docs/SECURITY.md](docs/SECURITY.md). The bare-metal image speaks plain HTTP with a bearer token, so keep it on a private network behind a load balancer.
+Status: early. Real models run on all three clouds and match the Linux engine's output. It has been externally audited for security hardening by an independent security firm, and the plan is to keep having it audited as it changes: what is and is not defended is in [docs/SECURITY.md](docs/SECURITY.md). The bare-metal image speaks plain HTTP with a bearer token, so keep it on a private network behind a load balancer.
 
 [Quick start](#quick-start) · [Performance](#performance) · [Models](#models) · [What's coming](#whats-coming) · [Benchmarks](docs/BENCHMARKS.md) · [Usage](docs/USAGE.md) · [Testing](docs/TESTING.md) · [Verification](docs/VERIFICATION.md) · [Design](aarch64/DESIGN.md) · [MIT License](LICENSE)
 

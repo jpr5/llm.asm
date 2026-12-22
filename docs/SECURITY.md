@@ -2,8 +2,9 @@
 
 What the appliance defends against, what it does not, and how to deploy it
 so that the second list does not matter. The image has been externally
-reviewed for security hardening by an independent security firm; the
-findings and fixes are listed below.
+audited for security hardening by an independent security firm; the
+findings and fixes are listed below. The plan is to keep having it
+audited as it changes.
 
 ## Threat model
 
@@ -295,9 +296,9 @@ which server (image or container), the commit, and how to reproduce it; a
 request, a packet capture or a model file that shows it is the most useful
 thing to attach.
 
-## Review record
+## Audit record
 
-The external review: the image's network path read line by line, the Go server, the loaders by
+The external audit: the image's network path read line by line, the Go server, the loaders by
 reading and by fuzzing.
 
 | finding | where | status |

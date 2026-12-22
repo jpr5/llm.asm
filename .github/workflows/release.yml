@@ -506,6 +506,14 @@ jobs:
           WAIT: ${{ matrix.fetch && '2400' || '600' }}
         run: |
           REF="$REGISTRY/$OWNER/$IMAGE_NAME:server-$ROW-v$VERSION"
+          # pulled first, with retries: the registry's rate limit is not a failed smoke
+          # (a dry run loaded its image above)
+          for N in 1 2 3 4 5 6; do
+            docker image inspect "$REF" > /dev/null 2>&1 && break
+            docker pull -q --platform "linux/${{ matrix.arch }}" "$REF" && break
+            [ "$N" -lt 6 ] || { echo "::error::could not pull $REF"; exit 1; }
+            sleep $((N * 20))
+          done
           docker run -d --name smoke-server --platform "linux/${{ matrix.arch }}" -v smoke-models:/models -p 127.0.0.1:8080:8080 "$REF"
           if sh scripts/dist/smoke.sh "$ROW" http://127.0.0.1:8080; then
             echo "### smoke $ROW ${{ matrix.arch }}: answered" >> "$GITHUB_STEP_SUMMARY"

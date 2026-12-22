@@ -101,6 +101,9 @@
 <% b = f['baremetal'] -%>
   <p>Bare-metal images (no operating system) of <%= h and_list(b['rows'].map { |row| b['labels'][row] }) %>, for arm64 (<code>…-arm64.img.gz</code>) and x86-64 (<code>…-amd64.img.gz</code>), are on <a href="<%= h r['release_url'] %>/latest">the latest GitHub release</a>, each with a <code>.sha256</code> checksum and a Sigstore signature. <% if public_amis_limited? %>Public AMIs of recent releases, arm64 and x86-64, are in us-west-2; copy one into your own account for another region, or make the AMI of any release in any region with one command (below).<% else %>Public AMIs of the ten newest releases, arm64 and x86-64, are in us-west-2; the AWS command below finds the newest, and one more command makes the AMI of any release in your own account, in any region.<% end %></p>
 <% end -%>
+<% if (g = f['gpu']) -%>
+  <p>For NVIDIA GPUs, bare-metal images of <%= h g['label'] %> are public too: on <a href="#aws-gpu">AWS</a> for the A10G, L4 and L40S, and on <a href="#gcp-gpu">Google Cloud</a> for the L4.</p>
+<% end -%>
 <% if f['no_baremetal'] -%>
   <p class="note"><%= md f['no_baremetal'] %></p>
 <% end -%>

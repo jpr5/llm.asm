@@ -662,6 +662,74 @@ class Page
     out
   end
 
+  # The bare-metal GPU images (models.tsv's gpu-FAMILY forms): the public AMIs,
+  # one per GPU family, and the public Compute Engine image for the L4.
+  def gpu_recipes(g)
+    row = g['row']
+    label = g['label']
+    proj = r['gcp_image_project'] or abort 'release.yml: the GPU recipes need gcp_image_project'
+    ask = "until curl -fs -m 5 http://$HOST:8080/healthz >/dev/null; do sleep 5; done   # the model loads first\n" + bm_probe(row, '$HOST')
+    aws = lambda do |family, type|
+      "AMI=$(aws ec2 describe-images --region us-west-2 --owners #{r['ami_owner']} \\\n" \
+      "  --filters 'Name=name,Values=tie-#{row}-v*-amd64-#{family}' \\\n" \
+      "  --query 'sort_by(Images,&CreationDate)[-1].ImageId' --output text)\n" \
+      "TOKEN=$(openssl rand -hex 24); echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
+      "ID=$(aws ec2 run-instances --region us-west-2 --image-id $AMI \\\n" \
+      "  --instance-type #{type} --user-data file://ud.txt \\\n" \
+      "  --metadata-options HttpTokens=required,HttpEndpoint=enabled \\\n" \
+      "  --security-group-ids sg-XXXXXXXX --subnet-id subnet-XXXXXXXX \\\n" \
+      "  --query 'Instances[0].InstanceId' --output text)\n" \
+      "aws ec2 wait instance-running --region us-west-2 --instance-ids $ID\n" \
+      "HOST=$(aws ec2 describe-instances --region us-west-2 --instance-ids $ID \\\n" \
+      "  --query 'Reservations[0].Instances[0].PublicIpAddress' --output text)\n" + ask
+    end
+    fam = "tie-#{row}-amd64-nvidia-ad10x".tr('._', '--')
+    same = [
+      "One request at a time; the rest wait in a queue. Chat only: `response_format`, `/v1/decide`, `/v1/embeddings` and `/v1/rerank` are for the CPU images.",
+      "It runs in fast mode: the same request gives the same answer each time, but a long answer can differ from the CPU images' exact mode.",
+      "The image carries NVIDIA's signed GPU firmware, unmodified, under NVIDIA's licence (on the image as `/NVIDIA/LICENSE.txt`). There is no NVIDIA driver and no CUDA.",
+      "The image has no TLS: keep it private, or behind a load balancer that terminates TLS. There is no SSH and no shell."
+    ]
+    [
+      {
+        'id' => 'aws-gpu', 'title' => 'AWS, NVIDIA GPU',
+        'text' => "#{label} on an NVIDIA GPU, as a public AMI with no operating system, in us-west-2. There are two: one for the A10G (g5), one for the L4 and L40S (g6 and g6e). The command finds the newest release by name, among AMIs owned by our release account only. The token goes in the user data as `TIE_TOKEN`; launched without one, the image refuses every `/v1/` request.",
+        'arch' => [
+          { 'id' => 'g5', 'tab' => 'g5 (A10G)', 'status' => g['g5_status'] || 'untested', 'label' => 'On a g5.xlarge (A10G, 24 GB):', 'code' => aws.call('nvidia-ga10x', 'g5.xlarge') },
+          { 'id' => 'g6', 'tab' => 'g6 (L4)', 'status' => g['g6_status'] || 'untested', 'label' => 'On a g6.xlarge (L4, 24 GB), or g6e.xlarge (L40S, 48 GB):', 'code' => aws.call('nvidia-ad10x', 'g6.xlarge') }
+        ],
+        'gotchas' => [
+          "New AWS accounts start with little or no GPU quota: ask for \"Running On-Demand G and VT instances\" (4 vCPUs for one of these) in Service Quotas.",
+          "GPU instances are often sold out in one zone and free in the next. `InsufficientInstanceCapacity` means try another subnet.",
+          "Each release's GPU AMIs answer a chat request on a real instance before they go public. The security group must allow TCP 8080 from your clients only.",
+          "For another region, copy the AMI into your own account there: `aws ec2 copy-image --source-region us-west-2 --source-image-id $AMI --region REGION --name NAME`."
+        ] + same,
+        'teardown' => 'aws ec2 terminate-instances --region us-west-2 --instance-ids $ID'
+      },
+      {
+        'id' => 'gcp-gpu', 'title' => 'Google Cloud, NVIDIA L4', 'status' => g['gcp_status'] || 'untested',
+        'text' => "#{label} on an L4, on a G2 machine, as a public image with no operating system in the project `#{proj}`. The family `#{fam}` gives the newest release.",
+        'code' => "TOKEN=$(openssl rand -hex 24); echo \"TIE_TOKEN=$TOKEN\" > ud.txt\n" \
+          "gcloud compute firewall-rules create tie-8080 --allow tcp:8080 --target-tags tie \\\n" \
+          "  --source-ranges \"$(curl -fsS https://checkip.amazonaws.com)/32\"\n" \
+          "gcloud compute instances create tie --zone us-central1-a --machine-type g2-standard-4 \\\n" \
+          "  --image-family #{fam} --image-project #{proj} \\\n" \
+          "  --boot-disk-type pd-balanced --network-interface nic-type=GVNIC \\\n" \
+          "  --maintenance-policy TERMINATE --no-shielded-secure-boot \\\n" \
+          "  --no-service-account --no-scopes --tags tie --metadata-from-file user-data=ud.txt\n" \
+          "HOST=$(gcloud compute instances describe tie --zone us-central1-a \\\n" \
+          "  --format='value(networkInterfaces[0].accessConfigs[0].natIP)')\n" + ask,
+        'gotchas' => [
+          "Your project needs GPU quota: `GPUS_ALL_REGIONS` and `NVIDIA_L4_GPUS`, 1 each.",
+          "L4 machines are often sold out in a zone. On `ZONE_RESOURCE_POOL_EXHAUSTED`, or \"does not have enough resources available\", try another zone.",
+          "We booted this image on a g2-standard-4 with no external address, through an IAP tunnel; it was ready in about 30 seconds. The command here uses an external address instead."
+        ] + same,
+        'teardown' => "gcloud compute instances delete tie --zone us-central1-a --quiet\n" \
+                      'gcloud compute firewall-rules delete tie-8080 --quiet'
+      }
+    ]
+  end
+
   # "How it works and what's non-obvious": shared notes from how.yml by key, then the family's own.
   def how
     (f['how'] || []).map { |k| HOW[k] or abort "#{f['slug']}: no note #{k} in how.yml" } + (f['how_extra'] || [])
@@ -725,7 +793,8 @@ class Page
   PLATFORMS = [%w[docker Docker], %w[k8s Kubernetes], %w[aws AWS], %w[azure Azure], ['gcp', 'Google Cloud'], ['server', 'Your own server']].freeze
   PLATFORM_OF = { 'docker' => 'docker', 'docker-file' => 'docker', 'kubernetes' => 'k8s', 'aws-ec2' => 'aws', 'aws-ami' => 'aws',
                   'aws-import' => 'aws', 'aci' => 'azure', 'azure-vm' => 'azure', 'azure-bm' => 'azure',
-                  'azure-public' => 'azure', 'gcp-vm' => 'gcp', 'gcp-bm' => 'gcp', 'gcp-public' => 'gcp' }.freeze
+                  'azure-public' => 'azure', 'gcp-vm' => 'gcp', 'gcp-bm' => 'gcp', 'gcp-public' => 'gcp',
+                  'aws-gpu' => 'aws', 'gcp-gpu' => 'gcp' }.freeze
   def platform_tabs
     groups = recipes.group_by { |rc| rc['platform'] || PLATFORM_OF[rc['id']] || 'server' }
     bad = groups.keys - PLATFORMS.map(&:first)
@@ -781,6 +850,7 @@ class Page
     list.concat(container_recipes(f['container'])) if f['container']
     list.concat(f['recipes']) if f['recipes']
     list.concat(baremetal_recipes(f['baremetal'])) if f['baremetal']
+    list.concat(gpu_recipes(f['gpu'])) if f['gpu']
     list
   end
 end

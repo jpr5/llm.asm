@@ -146,6 +146,11 @@ source:
         hf download Qwen/Qwen3-Reranker-0.6B --revision e61197ed45024b0ed8a2d74b80b4d909f1255473 --local-dir models/qwen3-reranker-0.6b
         python3 scripts/export_weights.py --model-dir models/qwen3-reranker-0.6b --out models/qwen3-reranker-0.6b-q8_0.asmbin
         build/server/server -engine build/a64/asm-llm -model models/qwen3-reranker-0.6b-q8_0.asmbin -model-name qwen3-reranker-0.6b
+gpu:
+  row: qwen3-4b-q4_k_m
+  label: Qwen3-4B (4-bit)
+  g5_status: tested   # as printed, v0.8.2, Dec 22
+  g6_status: tested
 container:
   image: server-qwen3-0.6b-q8_0
   image_size: the model plus a few MB
@@ -368,6 +373,9 @@ speed:
     vcpu: 64
     tok_s: 12.1
 numbers:
+  - what: On an NVIDIA L4, one request at a time
+    value: "reads the prompt at 6,240 tok/s, writes at 84 tok/s"
+    where: "Qwen3-4B, 4-bit, the public Google Cloud image of release 0.8.2 on a g2-standard-4, a prompt of about 512 tokens"
   - what: Writing speed vs llama.cpp, 8-bit, best thread count
     value: 0.6B 11 to 22% faster, 1.7B 6 to 11% faster
     where: Graviton2 to Graviton4, .16xlarge (64 vCPU)
@@ -497,6 +505,7 @@ licence:
   - Qwen3-0.6B and Qwen3-1.7B are Apache-2.0 (Qwen team, Alibaba Cloud). The images carry the licence text and notices under `/licenses`.
   - TIE itself is MIT.
 limits:
+  - "On a GPU: Qwen3-4B (4-bit) only, on NVIDIA's A10G, L4 and L40S, one request at a time."
   - "The default context is 2,048 tokens. Raise it with `CTX_LEN`: up to 4,096 in the released images, up to 40,960 from a GGUF file. A prompt can fill the context. A GGUF file that asks for YaRN (Unsloth's 128K files) goes to 131,072 tokens, and the engine lowers the context to what the memory holds of its KV cache (`CTX_LEN=auto`: as much as fits)."
   - "The bare-metal image has no TLS and handles 8 connections at a time: keep it on a private network or behind a load balancer."
   - "The x86-64 bare-metal image runs on AWS (Intel c7i, AMD c7a), Azure's v7 sizes (Intel and AMD) and Google Cloud's N2; the 0.6.1 release's file has run on all three. Google's C3 and later machine types need a gVNIC driver, which it doesn't have yet."

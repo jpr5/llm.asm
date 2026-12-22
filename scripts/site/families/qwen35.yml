@@ -73,6 +73,10 @@ baremetal:
   gcp_public_x86_status: untested
   import_status: untested
   import_x86_status: untested
+gpu:
+  row: qwen3.5-4b-q4_k_m
+  label: Qwen3.5-4B (4-bit)
+  g6_status: tested   # as printed, v0.8.2, Dec 22
 container:
   image: server-qwen3.5-2b-q8_0
   image_size: about 2 GB
@@ -128,6 +132,9 @@ speed:
     vcpu: 16
     tok_s: 124.2
 numbers:
+  - what: On an NVIDIA L4, one request at a time
+    value: "reads the prompt at 3,920 tok/s, writes at 75 tok/s"
+    where: "Qwen3.5-4B, 4-bit, the public Google Cloud image of release 0.8.2 on a g2-standard-4, a prompt of about 512 tokens"
   - what: Writing speed vs llama.cpp, 8-bit, best thread count
     value: 9% faster (Graviton2), 20% (Graviton3), 21% (Graviton4)
     where: .16xlarge (64 vCPU)
@@ -151,7 +158,7 @@ licence:
   - Qwen3.5-2B is Apache-2.0 (Qwen team, Alibaba Cloud).
   - TIE itself is MIT.
 limits:
-  - No released bare-metal image yet.
+  - "The bare-metal images are of Qwen3.5-4B only. On a GPU: the same model, on NVIDIA's A10G, L4 and L40S, one request at a time."
   - TIE's own `.asmbin` holds 4-bit Qwen3.5 as Q4_0 only (`export_weights.py --quant q4_0`); Q4_K Qwen3.5 runs from a GGUF file.
   - Qwen3.5-4B and 9B GGUF files are refused for now: their attention layout isn't supported yet.
   - The context goes up to what a GGUF file says (`CTX_LEN`, default 2,048). Past 4,096 tokens hasn't been tested on Qwen3.5.

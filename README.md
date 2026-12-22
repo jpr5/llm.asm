@@ -1,9 +1,9 @@
 # TIE: Trusted Inference Engine
 
-**An LLM server with almost nothing under it.** It serves an OpenAI-compatible API on AWS, Azure or Google Cloud, CPU only, inside your own network, in two forms:
+**An LLM server with almost nothing under it.** It serves an OpenAI-compatible API on AWS, Azure or Google Cloud, inside your own network. No GPU required: it runs on the CPUs you already have, and on NVIDIA GPUs if you have those. Two forms:
 
 - **A container:** the assembly engine behind a small Go server, one multi-arch image for ARM64 and x86-64. Runs anywhere containers run, with TLS and a bearer token built in.
-- **A bare-metal image:** the same engine with no operating system at all. One UEFI image holding the engine, network drivers, TCP/IP and an HTTP server, all in assembly. ARM64 on AWS, Azure and Google Cloud; x86-64 on AWS, Azure and Google Cloud (N2 and the other virtio-net machine types).
+- **A bare-metal image:** the same engine with no operating system at all. One UEFI image holding the engine, network drivers, TCP/IP and an HTTP server, all in assembly. ARM64 on AWS, Azure and Google Cloud; x86-64 on AWS, Azure and Google Cloud (N2 and the other virtio-net machine types). [On NVIDIA GPUs](#on-an-nvidia-gpu) too: the A10G, L4 and L40S.
 
 Site: [trustedinference.ai](https://trustedinference.ai).
 
@@ -13,7 +13,7 @@ Either way the engine is one static binary of about 95 KB (ARM64) or 45 KB (x86-
 
 **For enterprises**
 
-- **Almost nothing to audit.** The bare-metal image is about 38,000 lines of assembly, comments included, and that's everything between the cloud's firmware and the model. No kernel, no libc, no Python, no ML framework, no GPU stack, no shell, nothing to patch but the image.
+- **Almost nothing to audit.** The CPU bare-metal image is under 50,000 lines of assembly, not counting comments or blank lines, and that's everything between the cloud's firmware and the model. No kernel, no libc, no Python, no ML framework, no GPU stack, no shell, nothing to patch but the image.
 - **Paid for out of compute you already have.** It runs on CPUs: nodes you've already provisioned, or an ordinary instance. No per-token bill.
 - **Stays in your network.** No outside API, so no third-party outage, rate limit, price change or data-retention terms. Works air-gapped.
 
@@ -22,7 +22,7 @@ Either way the engine is one static binary of about 95 KB (ARM64) or 45 KB (x86-
 - **You can read all of it.** One codebase, one language, from firmware handoff to the last token on the wire.
 - **Quick on cheap ARM.** Faster than llama.cpp at generating text on Graviton2 to 4 for every model measured ([Performance](#performance)).
 - **Boots fast.** On a c7g.xlarge, launch to first completion took [15.5 to 22.5 s](docs/BAREMETAL.md#cold-start-against-linux) (medians of two sets of three launches), against 50.0 s for the same engine on Linux, at the same speed once running (98.4 tokens/s against 97.0).
-- **llama.cpp's quality, and the same bytes everywhere in exact mode.** Perplexity within 0.5% of llama.cpp on the same GGUF file across nine Qwen3 and Qwen3.5 files. Exact mode gives the same bytes on ARM64 and x86-64 at any thread count, at full speed: every kernel sums each block in integer and does one float step per block ([docs/VERIFICATION.md](docs/VERIFICATION.md#what-exact-means)). The released images give exact output.
+- **llama.cpp's quality, and the same bytes everywhere in exact mode.** Perplexity within 0.5% of llama.cpp on the same GGUF file across nine Qwen3 and Qwen3.5 files. Exact mode gives the same bytes on ARM64 and x86-64 at any thread count, at full speed: every kernel sums each block in integer and does one float step per block ([docs/VERIFICATION.md](docs/VERIFICATION.md#what-exact-means)). The released images use the faster mode on ARM64, on Intel with AMX and on AMD from Zen 4, whose answers can differ from exact mode's in the last digits; `TIE_EXACT=1` sets exact mode on any CPU image.
 
 What's in the repo:
 
@@ -47,6 +47,18 @@ curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' \
 ```
 
 Larger models: put `qwen3-1.7b` (1.8 GB of weights) or `qwen3-4b` (4.3 GB) in the tag in place of `qwen3-0.6b`.
+
+### On an NVIDIA GPU
+
+Qwen3-4B and Qwen3.5-4B (4-bit) run on NVIDIA GPUs from a bare-metal image: no operating system, no NVIDIA driver, no CUDA. The images are public:
+
+| Cloud | GPU | Image name |
+|---|---|---|
+| AWS, us-west-2 (owner 035136508051) | A10G (g5) | `tie-<model>-v<version>-amd64-nvidia-ga10x` |
+| AWS, us-west-2 | L4 (g6), L40S (g6e) | `tie-<model>-v<version>-amd64-nvidia-ad10x` |
+| Google Cloud, project `tie-release-images` | L4 (G2) | family `tie-qwen3-4b-q4-k-m-amd64-nvidia-ad10x` or `tie-qwen3-5-4b-q4-k-m-amd64-nvidia-ad10x` |
+
+`<model>` is `qwen3-4b-q4_k_m` or `qwen3.5-4b-q4_k_m`. The commands to launch them: [Qwen3](https://trustedinference.ai/models/qwen3/#aws-gpu), [Qwen3.5](https://trustedinference.ai/models/qwen35/#aws-gpu). They answer chat requests one at a time, in fast mode. How the engine works: [gpu/README.md](gpu/README.md).
 
 On Kubernetes, the Helm chart in `deploy/helm/tie` runs any server image on arm64 or x86-64 nodes with a generated token: `helm install tie deploy/helm/tie --set model=qwen3-0.6b-q8_0` ([docs/kubernetes.md](docs/kubernetes.md)).
 
@@ -203,12 +215,12 @@ In rough order:
 
 ## Upstream and license
 
-The x86-64 engine, the `.asmbin` format, the exporter, the bare-metal OS, the trainer and phases 04 to 06 are the work of [alesha-pro/llm.asm](https://github.com/alesha-pro/llm.asm) (MIT). Their sources are in this repository unchanged apart from the x86 engine and exporter changes described in [docs/USAGE.md](docs/USAGE.md#x86-64-engine) and [docs/MODELS.md](docs/MODELS.md#exporter) (the model checks are in `shared/transformer.asm`, which the bare-metal OS shares), and this repository follows upstream's `main`. Upstream keeps its `main` to x86-64 and asks for ports and wrappers to live in their own repositories ([CONTRIBUTING.md](CONTRIBUTING.md)), which is why the ARM64 engine, the server and the images live here.
+The x86-64 engine, the `.asmbin` format, the exporter, the bare-metal OS, the trainer and phases 04 to 06 are the work of [alesha-pro/llm.asm](https://github.com/alesha-pro/llm.asm) (MIT). Their sources are in this repository unchanged apart from the x86 engine and exporter changes described in [docs/USAGE.md](docs/USAGE.md#x86-64-engine) and [docs/MODELS.md](docs/MODELS.md#exporter) (the model checks are in `shared/transformer.asm`, which the bare-metal OS shares), and this repository follows upstream's `main` up to its last MIT commit (`c875cf6`). Upstream keeps its `main` to x86-64 and asks for ports and wrappers to live in their own repositories ([CONTRIBUTING.md](CONTRIBUTING.md)), which is why the ARM64 engine, the server and the images live here.
 
 The Qwen3.5 format (`.asmbin` v3), its exporter support and the x86 Qwen3.5 kernel are the work of tcsenpai (upstream pull requests [#5](https://github.com/alesha-pro/llm.asm/pull/5) and [#6](https://github.com/alesha-pro/llm.asm/pull/6)).
 
 Upstream's phases 02 to 06 (bare-metal OS, trainer, hypervisor, eBPF, zero-app OS) are documented in the [upstream README](https://github.com/alesha-pro/llm.asm#readme) and the per-phase READMEs in their directories.
 
-Upstream's GPU engine (`00-engine/`, a bare-metal engine for NVIDIA cards) is in this repository as upstream has it, kept apart from the CPU engine: nothing TIE ships uses it yet, and the CPU engine, the bare-metal image and the containers build to the same bytes with or without it ([gpu/README.md](gpu/README.md)).
+Upstream's GPU engine (`00-engine/`, a bare-metal engine for NVIDIA cards) is in this repository as upstream has it, kept apart from the CPU engine. TIE's GPU images build on its drivers and kernels; the CPU engine, the CPU bare-metal image and the containers build to the same bytes with or without it ([gpu/README.md](gpu/README.md)).
 
 **License:** [MIT](LICENSE). Copyright for the upstream code stays with its authors.

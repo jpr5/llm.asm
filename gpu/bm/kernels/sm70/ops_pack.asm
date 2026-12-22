@@ -1027,8 +1027,10 @@ pack_derive:
     ret
 
 ; exact mode (kernels/sm86/exact_args.inc: pack_forms_alloc, pack_derive_alt;
-; no fast forms of the pack's own, X_NO_Q8X) and its kernels (exact_code.inc)
+; no fast forms of the pack's own, X_NO_Q8X; the dense family alone, not
+; Qwen3.5's, X_NO_Q35) and its kernels (exact_code.inc)
 %define X_NO_Q8X
+%define X_NO_Q35
 %define X_QMD_VERSION 0x22                ; QMD v02_02 (encoders/qmd3.asm QMD_V02)
 %include "exact_args.inc"
 %include "exact_code.inc"

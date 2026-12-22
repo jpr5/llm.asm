@@ -1788,6 +1788,41 @@ engines). lbench 512 / 128 on the A10G, exact against fast: prompt 340 /
 0.78 s, 2.99 / 1.28 s, 5.11 / 2.26 s. On the L4: 288 / 88, 709 / 172,
 1,454 / 328 ms; 2.75 / 1.40, 4.62 / 2.42, 8.37 / 4.33 s.
 
+### Exact mode over HTTP
+
+Tue Dec 22, 2026: the no-OS images of Unsloth's Qwen3-4B Q4_K_M
+(`nvidia-ga10x`, `nvidia-ad10x`) on AWS, booted with `TIE_EXACT=1` in the
+user data, against `server/` with the x86 CPU engine and `TIE_EXACT=1` (a
+Xeon 8488C) sent the same `/v1/chat/completions` requests. Compared: the
+whole text, the prompt and generated token counts, the finish reason.
+
+| GPU | requests | the CPU server's answer |
+|---|---|---|
+| A10G (g5.xlarge) | 13 | 13 |
+| L4 (g6.xlarge) | 10 | 10 |
+| L40S (g6e.xlarge) | 13 | 13 |
+
+The 10: prompts of 23 to 4,507 tokens, up to 160 tokens written, thinking
+off; seven greedy and three sampled with a seed (temperature 0.7 or 0.8), two
+of them with a history. The other three: greedy prompts of 513, 1,025 and
+1,537 tokens, each ending in a chunk of one token; on the L4 only the first
+16 tokens' text was kept for these, and it is the CPU's. The CPU server gave
+the same 13 answers at 3 and at 8 threads. One boot per GPU.
+
+Exact mode reads long prompts slowly. Whole requests, one run each:
+
+| request (prompt tokens) | | A10G | L4 | L40S |
+|---|---|---|---|---|
+| 28, 128 written | exact | 1.45 s | 2.19 s | 1.00 s |
+| | fast | 0.91 s | 1.56 s | 0.77 s |
+| 2,040, 128 written | exact | 7.15 s | 7.35 s | 4.21 s |
+| | fast | 1.58 s | 2.37 s | 1.08 s |
+| 4,507, 160 written | exact | 20.02 s | 19.16 s | 10.74 s |
+| | fast | 3.13 s | 3.10 s (104 written) | 1.90 s |
+
+Not run: `engine=--exact` in `LLM.CFG`, exact mode in the container (`tie-gpu`
+on VFIO), other models from an image, a refused model on a GPU.
+
 How the exact rows map the CPU engines' choices:
 
 - Decode graphs (generating) read the file's Q4_K and Q6_K rows (GEMVs, eight lanes

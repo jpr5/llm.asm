@@ -3648,5 +3648,11 @@ test-amdvf:
 .PHONY: metal metal-macos
 metal:
 	sh scripts/metal/build.sh
+# tie-metal's exact logits on small Qwen3.5 files whose attention rows are
+# wider than their DeltaNet rows (Qwen3.5-27B's shape), against the CPU
+# engine's md5s (macOS, python3 with numpy; no workflow has a Metal GPU)
+.PHONY: test-metal-wide
+test-metal-wide: metal
+	$(PYTHON) gpu/metal/tests/wide_test.py
 metal-macos:
 	PLE="$(PLE)" LINK="$(LINK)" sh scripts/metal/package.sh $(MODEL)

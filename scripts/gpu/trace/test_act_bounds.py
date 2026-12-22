@@ -36,7 +36,7 @@ def files(d):
                   mtypes=dict(q4, **{"token_embd.weight": G.T_Q6_K}))
     open(d + "/qwen35.gguf", "wb").write(b)
     tpl = open(os.path.join(T, "qwen36_chat_template.jinja"), "rb").read()
-    b = M.build(np.random.default_rng(2), tpl, dim=256, layers=2, heads=4, kv_heads=1, head_dim=256, rot=64, hk=1, hv=2,
+    b = M.build(np.random.default_rng(2), tpl, dim=512, layers=2, heads=4, kv_heads=1, head_dim=256, rot=64, hk=1, hv=2,
                 E=8, used=2, F=256, Fs=256, interval=2, ab=G.T_Q8_0, head=G.T_Q6_K, vocab=v, mtypes=q4)
     open(d + "/qwen35moe.gguf", "wb").write(b)
     return ["qwen35", "qwen35moe"]

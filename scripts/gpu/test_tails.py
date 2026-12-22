@@ -12,6 +12,12 @@ gate|up activation, which only the 128 x 128 down kernels read: any other
 launch with that activation in its constants is an error. (v0.8.2: the last
 layer's down product of a one-token chunk went to a decode GEMV, and the
 prompt's logits were all 0 on an L4.)
+
+Qwen3.5's striped decode attention (heads of 256, from position 1024 on; a
+chunk of up to 4 tokens from 512 on) needs 33,792 bytes of scratch a head and
+row: a launch whose scratch is smaller is an error. (v0.8.2: a decode step
+gave it one row of v, 16 KB of the 528 KB Qwen3.5-4B needs, and an L4 took a
+page fault.)
 """
 import os
 import struct
@@ -25,6 +31,7 @@ IMAGES = {"sass_kernels_start": "sass_kernels_end", "pack_code_start": "pack_cod
           "ma_k_gemv_f32_4w": "ma_sass_moe_end", "kq128_start": "kq128_end"}
 GLU = ("k_kq4_glu_128", "k_kq6_glu_128")
 DOWN = ("k_kq4_imma_128", "k_kq6_imma_128")
+STRIPES = 33792
 bad = 0
 
 
@@ -59,15 +66,16 @@ def ids(n):
     return ",".join(str((i * 7919 + 1013) % 150000 + 300) for i in range(n))
 
 
-def trace(prog, model, n, chunk, exact):
+def trace(prog, model, n, chunk, exact, gen=1):
     open(OUT + "/ids", "w").write(ids(n))
     env = dict(os.environ, TIE_MAX_SEQ="2048", TIE_CHUNK=str(chunk), TIE_EXACT="1" if exact else "0")
-    p = subprocess.run([prog, model, "ids", OUT + "/ids", "1"], cwd=OUT, env=env, capture_output=True, text=True, errors="replace")
+    p = subprocess.run([prog, model, "ids", OUT + "/ids", str(gen)], cwd=OUT, env=env, capture_output=True, text=True, errors="replace")
     assert p.returncode == 0, p.stderr[-400:]
 
 
 def launches(syms):
-    """[(kernel, its constants' 64-bit words)] of OUT/trace.bin, in launch order"""
+    """[(kernel, its constants' 64-bit words, its grid (x, y, z), the buffers there are)] of
+    OUT/trace.bin, in launch order"""
     b = open(OUT + "/trace.bin", "rb").read()
     addr = dict((n, a) for a, n in syms)
     names = dict((a, n) for a, n in syms if not n.endswith(("_start", "_end", "_begin")))
@@ -80,7 +88,7 @@ def launches(syms):
             base, size = next(a for a in reversed(allocs) if a[0] <= pa < a[0] + a[1])
             # the image the allocation holds: the one that fills it best
             st = min((s for s, e in IMAGES.items() if addr[e] - addr[s] <= size), key=lambda s: size - addr[IMAGES[s]] + addr[s])
-            out.append((names.get(addr[st] + pa - base, "?"), struct.unpack_from("<32Q", b, p + 272 + 0x160)))
+            out.append((names.get(addr[st] + pa - base, "?"), struct.unpack_from("<32Q", b, p + 272 + 0x160), q[12:15], allocs))
             p += 16 + 1024
             continue
         assert t in "ADSWH", "trace.bin: record %r at %d" % (t, p)
@@ -94,7 +102,7 @@ def launches(syms):
 def misread(stream):
     """launches that read a fused gate|up product's rows and are not its down GEMM"""
     rows, wrong, pairs = None, [], 0
-    for i, (k, c) in enumerate(stream):
+    for i, (k, c, _, _) in enumerate(stream):
         if k in GLU:
             rows, pairs = c[0], pairs + 1
         elif rows is not None and rows in c:
@@ -104,6 +112,30 @@ def misread(stream):
     if rows is not None:
         wrong.append("the last product's rows are never read")
     return pairs, wrong
+
+
+def overrun(stream):
+    """striped attention launches whose scratch (constants + 0x40: 33,792 bytes a head and row) ends past
+    its allocation or runs over a buffer some launch is given"""
+    used, wrong, n = set(v for _, c, _, _ in stream for v in c), [], 0
+    for i, (k, c, (heads, rows, _), allocs) in enumerate(stream):
+        if k == "q35_k_attn_gate_256_stripes":
+            n += 1
+            a, e = c[8], c[8] + STRIPES * heads * rows
+            if not any(base <= a and e <= base + size for base, size in allocs) or any(a < v < e for v in used):
+                wrong.append("launch %d of %d writes %d bytes of scratch into a smaller buffer" % (i, len(stream), e - a))
+    return n, wrong
+
+
+def head256(out):
+    """a Q4_K_M-like Qwen3.5 file with heads of 256, as the published models have (the synthetic
+    files' are of 32 and 128, which take other attention kernels)"""
+    sys.path.insert(0, HERE + "/../../aarch64/tests")
+    import gen_gguf as g
+    t = ("attn_q", "attn_k", "attn_v", "attn_output", "ffn_gate", "ffn_up", "ffn_down", "attn_qkv", "attn_gate", "ssm_out")
+    blob = g.build35(g.np.random.default_rng(1), open(g.HERE + "/qwen35_chat_template.jinja", "rb").read(),
+                        shape=(256, 512, 2, 2, 1, 256), rot=64, ab=g.T_Q4_K, mtypes=dict({n + ".weight": g.T_Q4_K for n in t}, **{"token_embd.weight": g.T_Q6_K}))
+    open(out, "wb").write(blob)
 
 
 def check(name, ok, info=""):
@@ -141,6 +173,17 @@ def main():
                 check("%s %s %s: %d prompts, %d fused products" % (fam, gpu, "exact" if mode else "fast", len(prompts + near), pairs), not wrong, "; ".join(wrong[:3]))
                 if fam == "qwen3" and gpu == "ada" and not mode:
                     check("  (the fused product is in these streams)", pairs > 0)
+    # Qwen3.5's decode attention from position 1024 on: a one-token tail there, steps across it, and
+    # chunks of 2 to 4 tokens past 512
+    head256(OUT + "/q35-256.gguf")
+    for gpu, prog in (("ga10x", a10), ("ada", l4)):
+        n, wrong = 0, []
+        for m, c, gen in ((1025, 512, 1), (1024, 512, 3), (1020, 512, 8), (1537, 512, 2), (514, 512, 1), (516, 512, 1), (1028, 512, 1)):
+            trace(prog, OUT + "/q35-256.gguf", m, c, 0, gen)
+            k, w = overrun(launches(syms))
+            n += k
+            wrong += ["%d tokens and %d more: %s" % (m, gen, x) for x in w]
+        check("qwen35 %s fast, heads of 256: %d striped attentions' scratch" % (gpu, n), n > 0 and not wrong, "; ".join(wrong[:3]))
     return 1 if bad else 0
 
 

@@ -175,7 +175,7 @@ jobs:
         if: env.ID != ''
         env:
           WAIT: "1500"   # the model is read cold from EBS at boot
-          TAIL: "513"    # and a prompt that ends in a chunk of one token
+          TAIL: "513 1025"   # and prompts that end in a chunk of one token, one past position 1,024
         run: |
           if sh scripts/dist/smoke.sh "$ROW" "http://$IP:8080"; then
             echo "$ROW $FAMILY $INSTANCE_TYPE answered" > "outcome/$ROW-$FAMILY-$INSTANCE_TYPE"

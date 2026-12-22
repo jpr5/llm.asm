@@ -9,16 +9,19 @@
 #   gpt-oss           POST /v1/chat/completions with reasoning_effort low and
 #                     256 tokens (it reasons first): a non-empty answer
 #   any other row     POST /v1/chat/completions: a non-empty answer; with
-#                     TAIL=N, then a prompt of exactly N tokens. A GPU engine
+#                     TAIL="N ...", then a prompt of exactly N tokens for
+#                     each. A GPU engine
 #                     takes a prompt in chunks of 512, so 513 ends in a chunk
 #                     of one token (gpu-amis.yml): v0.8.2's logits there were
 #                     all 0 on an L4, which reads as an answer that starts
-#                     with token 0, "!"
+#                     with token 0, "!"; and 1025 passes position 1,024,
+#                     where Qwen3.5's decode attention changes kernels: v0.8.2
+#                     hung there
 # URL is where the server listens, e.g. http://127.0.0.1:8080. While the
 # image starts, tries again every 10 s, until it has waited WAIT seconds
 # (default 600) between tries.
 #   TOKEN   the bearer token, if the server wants one
-#   TAIL    a chat row's second prompt's length in tokens (none if unset)
+#   TAIL    the lengths in tokens of a chat row's further prompts (none if unset)
 . "$(dirname "$0")/config.sh"
 [ $# -eq 2 ] || die "usage: smoke.sh ROW URL   (TOKEN, WAIT, TAIL)"
 row "$1"
@@ -115,7 +118,7 @@ while :; do
 	if ask 2>/dev/null; then
 		check || die "$ROW: $WHAT: the answer is wrong: $(head -c 400 "$OUT")"
 		say "$ROW answered after $(( $(date +%s) - t0 )) s"
-		[ "$WHAT" != chat ] || [ -z "${TAIL:-}" ] || tail_prompt
+		[ "$WHAT" != chat ] || [ -z "${TAIL:-}" ] || for TAIL in $TAIL; do tail_prompt; done
 		exit 0
 	fi
 	[ "$waited" -lt "$WAIT" ] || die "$ROW: no answer from $URL in $WAIT s"

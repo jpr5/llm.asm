@@ -3590,8 +3590,9 @@ test-exact-gpu-prompts: $(TARGET) $(GGUF_DIR)/gguf.json
 # Prompts whose last chunk is one token (512 k + 1 tokens, or any chunk
 # size), Qwen3 and Qwen3.5, fast and exact, as on a GA10x and as on an Ada
 # GPU: tieops on the tracing NVRM; no kernel reads the fused gate|up's int8
-# rows but their own down GEMM (x86-64 Linux; needs nasm, GNU ld, python3
-# with numpy)
+# rows but their own down GEMM, and Qwen3.5's attention past position 1,024
+# has the scratch it writes (x86-64 Linux; needs nasm, GNU ld, python3 with
+# numpy)
 .PHONY: test-gpu-tails
 test-gpu-tails: $(GGUF_DIR)/gguf.json
 	sh scripts/gpu/test_tails.sh

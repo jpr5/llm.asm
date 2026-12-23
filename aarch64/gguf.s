@@ -5868,7 +5868,18 @@ gg_item:
         cbnz    x9, 5f
         mov     x1, x20
         ldr     x9, [x21, #FT_FDEC]
+        cbz     x9, 41f
         blr     x9
+        b       7f
+41:
+        ldp     q0, q1, [x0]                    // F32: as it is, 32 weights
+        ldp     q2, q3, [x0, #32]
+        ldp     q4, q5, [x0, #64]
+        ldp     q6, q7, [x0, #96]
+        stp     q0, q1, [x1]
+        stp     q2, q3, [x1, #32]
+        stp     q4, q5, [x1, #64]
+        stp     q6, q7, [x1, #96]
         b       7f
 5:
         mov     x1, sp

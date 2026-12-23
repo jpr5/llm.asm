@@ -23,7 +23,7 @@ HD = 128
 def kern():
     global K
     if K is None:
-        K = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_attn.inc"\n%include "exact_cv.inc"\n%include "exact_cv5.inc"\n'
+        K = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_attn.inc"\n%include "exact_attnb.inc"\n%include "exact_cv.inc"\n%include "exact_cv5.inc"\n'
                           '%include "exact_rope.inc"\n%include "exact_scale.inc"\n')
     return K
 
@@ -221,6 +221,42 @@ def t_attn(rng):
     return ok
 
 
+def t_attnb(rng):
+    """the 8-token kernel (exact_attnb.inc): chunk edges inside a CTA, a CTA of fewer tokens, the
+    records past the shared ones (built with one chunk there)"""
+    L, ok = xtest.ref(), True
+    scale = np.float32(L.ref_att_scale(HD))
+    inc = '%include "exact_kernels.inc"\n%include "exact_attnb.inc"\n'
+    for shc, nkv, B, start, maxseq in [(64, 1, 8, 0, 64), (64, 2, 3, 28, 64), (64, 1, 10, 57, 80), (64, 1, 8, 508, 516),
+                                       (64, 1, 8, 1020, 1100), (1, 1, 2, 1700, 1800)]:
+        k = xtest.kernels(("%%define XB_SHC %d\n" % shc) + inc)
+        nh = 4 * nkv
+        qkvd = (nh + 2 * nkv) * HD
+        x = rng.standard_normal((B, qkvd)).astype(np.float32)
+        kc = (rng.standard_normal((nkv, maxseq, HD)) * 2).astype(np.float32)
+        vc = rng.standard_normal((nkv, maxseq, HD)).astype(np.float32)
+        if start == 57:
+            kc[0, 40, 3], vc[0, 9, 5] = np.nan, -0.0         # a NaN score: e = +0
+        mem = xemu.Memory()
+        O = mem.zeros(B * nh * HD * 4, 0xA5)
+        p = (xemu.Params().q(0x160, O).q(0x168, mem.put(x)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc))
+             .q(0x180, state(mem, start, B)).d(0x188, qkvd).d(0x18c, nh * HD).d(0x190, maxseq * HD * 4)
+             .f(0x194, float(scale)).d(0x198, 4).d(0x19c, B))
+        k.launch("k_x_attn_b", (nkv, (B + 7) // 8, 1), 256, p.bytes(), mem, shmem=0x18000)
+        want = np.zeros((B, nh, HD), np.float32)
+        for b in range(B):
+            n = start + b + 1
+            for h in range(nh):
+                q = np.ascontiguousarray(x[b, h * HD:(h + 1) * HD])
+                o = np.zeros(HD, np.float32)
+                L.ref_attend_head(xtest.ptr(q), xtest.ptr(np.ascontiguousarray(kc[h // 4, :n])),
+                                  xtest.ptr(np.ascontiguousarray(vc[h // 4, :n])), n, HD, scale, 512, xtest.ptr(o))
+                want[b, h] = o
+        ok &= xtest.report("attn_b nkv=%d B=%d start=%d records %d" % (nkv, B, start, shc),
+                           mem.get(O, np.float32, B * nh * HD), want.ravel())
+    return ok
+
+
 def t_embed(rng):
     k = kern()
     ok = t_embed_q4k(rng)
@@ -395,7 +431,7 @@ def t_cv(rng):
     return ok
 
 
-GROUPS = {"cv": t_cv, "rope": t_rope, "rope_v": t_rope_v, "scale": t_scale, "attn": t_attn, "embed": t_embed, "embed_q80": t_embed_q80, "swiglu": t_swiglu}
+GROUPS = {"cv": t_cv, "rope": t_rope, "rope_v": t_rope_v, "scale": t_scale, "attn": t_attn, "attnb": t_attnb, "embed": t_embed, "embed_q80": t_embed_q80, "swiglu": t_swiglu}
 
 
 def main():

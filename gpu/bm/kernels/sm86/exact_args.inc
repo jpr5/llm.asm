@@ -316,6 +316,18 @@ a_x_attn:
     GRID eax,r8w,1
     ret
 
+a_x_attn_b:                             ; 8 tokens a CTA, a warp a token
+    call a_x_attn
+    mov eax,[rsi+OPA_ROWS]
+    mov [rdi+0x19c],eax
+    add eax,7
+    shr eax,3
+    mov r8d,eax
+    mov dword [rcx+18*4],(256 << 16) | X_QMD_VERSION
+    mov eax,[rsi+ATA_NKV]
+    GRID eax,r8w,1
+    ret
+
 a_x_swiglu:
     mov rax,[rsi+OPA_IN_VA]
     mov [rdi+0x160],rax
@@ -452,6 +464,17 @@ p_x_att_t:                              ; p_x_att, and a group of 4 or more
     cmp eax,4
     jb .no
     jmp p_x_att
+.no:
+    xor eax,eax
+    ret
+
+p_x_att_b:                              ; p_x_att, a group of 4, at most 65,536
+    mov eax,[rdi+ATA_NKV]               ; positions (the kernel's chunk records)
+    shl eax,2
+    cmp eax,[rdi+ATA_NH]
+    jne .no
+    cmp dword [rdi+ATA_KVSTRIDE],65536 * 512
+    jbe p_x_att
 .no:
     xor eax,eax
     ret

@@ -29,8 +29,6 @@ KNOWN = [
     (r"^phi3", r"^key phi3\.", r"attn_qkv.weight (is missing|does not have the shape)", r"attn_norm.weight (is missing|does not have the shape)"),
     # kernels: the x86-64 Mamba-2 kernels take channels 32 at a time, its line says so
     (r"^(granitehybrid|nemotron_h)", r"", r"unsupported Mamba-2 shape .*, 32-channel multiples", r"unsupported Mamba-2 shape"),
-    # q4head: output.weight in Q4_K in a qwen35moe file
-    (r"^qwen(35moe|3next|3moe|4exp)", r"output.weight of type 12", r"", r"not supported for the LM head"),
     # mixed: attn_q and attn_k of different types in a granitehybrid file
     (r"^(granitehybrid|nemotron_h)", r"attn_[qk].weight of type", r"have different types", r"loads"),
     # q4rows: ffn_down alone in Q4_K, dim no multiple of 256

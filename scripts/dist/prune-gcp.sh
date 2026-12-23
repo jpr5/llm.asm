@@ -1,14 +1,19 @@
 #!/bin/sh
 # prune-gcp.sh [--dry-run] -- keep the images of the newest KEEP releases in
-# each image family <project>-<row>-<arch>, and the release being published;
-# delete the others. The release workflow's `prune-gcp` job runs it with KEEP
+# each image family <project>-<row>-<arch>, the release being published and the
+# releases that exact-support.tsv names (the last ones of each exact version
+# with support); delete the others. The release workflow's `prune-gcp` job runs it with KEEP
 # from DIST_IMAGE_KEEP (10 when unset). A removed release's raw image stays
 # on its GitHub release.
 #
 #   GCP_PROJECT      the project that holds the images (required)
 #   KEEP=10          release versions kept per family
 #   VERSION          the release being published: never touched (default: the tag v* on HEAD)
+#   EXACT_SUPPORT    as for exact-support.sh
 #   PUBLISH=yes      needed to change anything (publish_gate)
+#
+# Nothing is deleted when exact-support.tsv is missing or wrong, or names a
+# release with support that has no image in the project.
 #
 # Only images labelled project=<project> whose name ends in -vX-Y-Z-ARCH (as
 # publish-gcp.sh names them) are considered; versions are ordered by number.
@@ -26,11 +31,11 @@ need_tool gcloud "the Google Cloud CLI"
 export CLOUDSDK_CORE_DISABLE_PROMPTS=1
 SUMMARY=${GITHUB_STEP_SUMMARY:-/dev/null}
 TAB=$(printf '\t')
-CUR=$(safe "v$VERSION")
 
 PLAN=$(mktemp "${TMPDIR:-/tmp}/prune-gcp.XXXXXX")
 trap 'rm -f "$PLAN"' EXIT
 say "project $GCP_PROJECT: keeping the newest $KEEP versions of each $PROJECT image family, and v$VERSION"
+support_load
 LIST=$(gcloud compute images list --project "$GCP_PROJECT" --no-standard-images \
        --filter="labels.project=$(safe "$PROJECT")" --format='value(name,family,status)') || die "images list failed"
 # NAME FAMILY STATUS -> FAMILY MAJ MIN PAT NAME STATUS
@@ -41,14 +46,16 @@ PARSED=$(printf '%s\n' "$LIST" | awk -F '\t' -v OFS='\t' 'NF {
 	} else print "skip", $1 }')
 printf '%s\n' "$PARSED" | awk -F '\t' '$1 == "skip" { print "left alone, name not ...-vX-Y-Z-ARCH: " $2 }'
 RANKED=$(printf '%s\n' "$PARSED" | awk -F '\t' 'NF && $1 != "skip"' | sort -t "$TAB" -k1,1 -k2,2nr -k3,3nr -k4,4nr |
-	awk -F '\t' -v OFS='\t' '{ if ($1 != lf) k = 0; k++; lf = $1; print k, $1, "v" $2 "-" $3 "-" $4, $5, $6 }')
+	awk -F '\t' -v OFS='\t' '{ if ($1 != lf) k = 0; k++; lf = $1; print k, $1, $2 "." $3 "." $4, $5, $6 }')
+support_all_seen "$(printf '%s\n' "$RANKED" | cut -f 3)"
 while IFS=$TAB read -r RANK FAM V NAME STATUS; do
 	[ -n "$NAME" ] || continue
-	if [ "$V" = "$CUR" ]; then say "keep $NAME (the release being published)"; continue; fi
+	if [ "$V" = "$VERSION" ]; then say "keep $NAME (the release being published)"; continue; fi
 	if [ "$RANK" -le "$KEEP" ]; then say "keep $NAME (version $RANK of $FAM)"; continue; fi
+	if support_of "$V"; then say "keep $NAME ($WHY)"; continue; fi
 	if [ "$STATUS" != READY ]; then say "left alone, status $STATUS: $NAME"; continue; fi
 	say "remove $NAME (version $RANK of $FAM)"
-	printf '%s\n' "$NAME" >> "$PLAN"
+	printf '%s\t%s\n' "$NAME" "$V" >> "$PLAN"
 done <<EOF
 $RANKED
 EOF
@@ -58,7 +65,8 @@ echo "### pruned Compute Engine images (keep $KEEP, and v$VERSION)" >> "$SUMMARY
 if [ "$N" -eq 0 ]; then echo "- nothing to remove" >> "$SUMMARY"; exit 0; fi
 publish_gate
 FAIL=0
-while read -r NAME; do
+while IFS=$TAB read -r NAME V; do
+	support_guard "$V" "$NAME"
 	if run gcloud compute images delete "$NAME" --project "$GCP_PROJECT" --quiet; then
 		echo "- deleted $NAME" >> "$SUMMARY"
 	else

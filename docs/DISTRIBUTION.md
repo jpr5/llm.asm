@@ -654,6 +654,8 @@ What the clouds' documents say:
   also had copies. An AMI's snapshot is 1 to 2 GB, a few cents a month, so
   ten releases cost little; the limit only stops the bill growing without
   end. An older release's AMIs are removed, but its raw images stay on its
+  the last ones of each exact version with support
+  ([below](#exact-versions-with-support)),
   GitHub release, and the import image makes one into an AMI in the user's
   own account ([Your own AMI](#your-own-ami)). To launch a public AMI in
   another region, a user copies it into their own account there:
@@ -872,8 +874,48 @@ does not hold the release back. For each row and architecture of the
    failed boot leaves it there, unannounced, for the re-run.
 4. `prune-azure` and `prune-gcp` keep the newest `DIST_IMAGE_KEEP` (10;
    `DIST_AMI_KEEP` when unset) release versions of each image definition
-   and family, and the release's own; a failure there does not hold back
-   the release.
+   and family, the release's own, and the last ones of each exact version
+   with support ([below](#exact-versions-with-support)); a failure there does
+   not hold back the release.
+
+Compute Engine allows so many images per project (quota `IMAGES`). A release
+makes its images before the oldest ones go, so with R raw images (rows times
+architectures) and S releases kept for support the project needs room for
+R x (`DIST_IMAGE_KEEP` + S + 1). The release workflow's first job
+(`quota-gcp.sh`) counts, and stops the release before anything is built when
+its images do not fit.
+
+### Exact versions with support
+
+From exact version 1 on ([EXACT.md](EXACT.md#version)), each exact version gets
+security fixes for a time after the next one is out, on a branch of its own.
+`scripts/dist/exact-support.tsv` lists them, one line each, with tabs between
+the fields:
+
+| Field | |
+|---|---|
+| `version` | the exact version, a whole number |
+| `branch` | the branch its fixes are made on |
+| `last_release` | its newest release, `X.Y.Z`; several with commas are all kept (a row that the newest one no longer has, or while the next one is being made) |
+| `support_ends` | the last day of support, `YYYY-MM-DD` |
+
+`prune-amis.sh`, `prune-azure.sh` and `prune-gcp.sh` keep the images of every
+release the file names, however old, and ask the file again right before each
+deletion. The day `support_ends` deletes nothing by itself: the prune jobs then
+warn, and the images go once somebody puts `-` in place of `last_release`. They
+delete nothing at all when the file is missing, has a line that is wrong, or
+names a release with support that has no image in that cloud. The release
+workflow gives them the tag's file and that of `main`, and what either names
+stays, so a release from an old branch cannot undo a newer line.
+
+What to do, on `main`:
+
+1. When `server/exact.version` goes from N to N + 1: add N's line, with the
+   last release of N. The tests and the release workflow stop without it.
+2. Before a fix release of an exact version in the file: add the new release
+   to its `last_release`. The release workflow stops a tag that is not there.
+   Take the one before it out when the new one is published.
+3. When support has ended: `-` for `last_release`. The line stays.
 
 What a user runs (the model pages have the full commands):
 
@@ -1462,9 +1504,11 @@ All in `scripts/dist/`; each has its usage in its header.
 | `fetch-raw.sh ROW` | the raw image of a row from the GitHub release (a draft too) into `build/dist/ROW/raw/`, unpacked, with its `.sha256` and bundle, where `publish-*.sh` look for it |
 | `boot-azure.sh ROW IMAGE`, `boot-gcp.sh ROW IMAGE` | boot a gallery image version or Compute Engine image as a user would, wait for `smoke.sh` and a 401 without the token, delete what they made |
 | `raw-sizes.tsv` | the instance type each raw row boots on, per cloud and architecture, by its memory in use ([Instance sizes](#instance-sizes)) |
-| `prune-azure.sh`, `prune-gcp.sh` | keep the newest `KEEP` (10; the release workflow passes `DIST_IMAGE_KEEP`) release versions of each image definition or family, and `VERSION`; delete the others; nothing without `PUBLISH=yes` |
+| `exact-support.tsv`, `exact-support.sh list`, `check [vVERSION]` | the exact versions with support and their last releases ([Exact versions with support](#exact-versions-with-support)) |
+| `quota-gcp.sh ROW...` | whether the release's Compute Engine images fit the project's quota; changes nothing |
+| `prune-azure.sh`, `prune-gcp.sh` | keep the newest `KEEP` (10; the release workflow passes `DIST_IMAGE_KEEP`) release versions of each image definition or family, `VERSION`, and the releases `exact-support.tsv` names; delete the others; nothing without `PUBLISH=yes` |
 | `public-amis.sh ROW[:ARCH]...` | makes a release's AMIs public in the order given, as many as the quota allows |
-| `prune-amis.sh REGION...` | keeps the AMIs of the newest `KEEP` (10; the release workflow passes `DIST_AMI_KEEP`) release versions of each row and architecture, of `VERSION`, and the newest public one of each row and architecture per region; deregisters the older ones and deletes their snapshots; nothing without `PUBLISH=yes` |
+| `prune-amis.sh REGION...` | keeps the AMIs of the newest `KEEP` (10; the release workflow passes `DIST_AMI_KEEP`) release versions of each row and architecture, of `VERSION` and of the releases `exact-support.tsv` names, and the newest public one of each row and architecture per region; deregisters the older ones and deletes their snapshots; nothing without `PUBLISH=yes` |
 | `smoke.sh ROW URL` | one request a running image of the row must answer: embeddings, rerank, the model list of a Kev row, or a chat completion |
 | `image-diff.py A B`, `image-diff.py --raw A.img B.img` | two builds of an image compared file by file (sha256), with their labels and config; `--expect-same` files must be identical (the dry run's comparison) |
 | `check-release.sh [vVERSION]`, `repository.json` | the description and topics GitHub should show, against the live ones, and the version's entry in `CHANGELOG.md` ([Before the tag](#before-the-tag)) |
@@ -1513,8 +1557,10 @@ reference answers from amd64 and arm64 are the same bytes.
 
 ## Before the tag
 
-The release workflow's first job checks the first two and stops the release,
-before anything is built, if one is missing.  Nothing checks the others.
+The release workflow checks the first two, and
+`exact-support.tsv` ([Exact versions with support](#exact-versions-with-support)),
+and stops the release, before anything is built, if one is missing.  Nothing
+checks the others.
 
 1. **Changelog.**  `CHANGELOG.md` has the version's entry,
    `## vVERSION (Month D, YYYY)`, with text under it.

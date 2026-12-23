@@ -7,6 +7,9 @@
 #      them, not change them.
 #   2. With vVERSION: CHANGELOG.md has an entry for it, a line
 #      "## vVERSION (Month D, YYYY)" with text under it.
+#   3. exact-support.tsv fits the exact version of this tree, and names vVERSION
+#      if that is a release of an exact version with support
+#      (exact-support.sh check; EXACT_SUPPORT as there).
 # GH_REPO=OWNER/NAME names the repository. Needs gh, logged in or with
 # GH_TOKEN, and python3. It changes nothing. Exit status 1: something to fix.
 . "$(dirname "$0")/config.sh"
@@ -55,5 +58,7 @@ if tag:
 
 for b in bad:
     print("check-release.sh: " + b, file=sys.stderr)
-sys.exit(1 if bad else 0)' "$DIST/repository.json" "$REPO/CHANGELOG.md" "$GH_REPO" "$TAG" || exit 1
+sys.exit(1 if bad else 0)' "$DIST/repository.json" "$REPO/CHANGELOG.md" "$GH_REPO" "$TAG" || BAD=1
+sh "$DIST/exact-support.sh" check ${TAG:+"$TAG"} || BAD=1
+[ -z "$BAD" ] || exit 1
 say "$GH_REPO: description and topics as in repository.json${TAG:+; CHANGELOG.md has $TAG}"

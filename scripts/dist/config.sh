@@ -389,3 +389,38 @@ publish_gate() {
 		exit 2
 	fi
 }
+
+# --- the releases whose cloud images stay (prune-*.sh) ---
+# support_load: SUPPORT, the releases exact-support.tsv names (exact-support.sh
+# list). Whatever is wrong with the file stops the caller.
+support_load() {
+	SUPPORT=$(sh "$DIST/exact-support.sh" list) || die "exact-support.tsv cannot be used: nothing is deleted"
+	[ -n "$SUPPORT" ] || { say "no exact version has support yet (exact-support.tsv)"; return 0; }
+	printf '%s\n' "$SUPPORT" | while IFS=$(printf '\t') read -r _r _x _e _st; do
+		if [ "$_st" = ended ]; then
+			say "::warning::support of exact version $_x ended on $_e; the images of v$_r stay until its line in exact-support.tsv has - for the release"
+		else
+			say "keeping v$_r: exact version $_x, support until $_e"
+		fi
+	done
+}
+# support_of X.Y.Z: WHY, if the file names this release; else returns 1
+support_of() {
+	WHY=$(printf '%s\n' "$SUPPORT" | awk -F '\t' -v r="$1" '$1 == r { print "exact version " $2 ", support " ($4 == "ended" ? "ended " : "until ") $3; exit }')
+	[ -n "$WHY" ]
+}
+# support_all_seen LIST: every release with support that the file names must be
+# among LIST, the releases that have images in this cloud (one in a line). A
+# name that is not is a mistake in the file, or images that are gone: then
+# the images that should be kept may be the ones about to go.
+support_all_seen() {
+	for _r in $(printf '%s\n' "$SUPPORT" | awk -F '\t' '$4 == "supported" { print $1 }'); do
+		[ "$_r" = "$VERSION" ] || printf '%s\n' "$1" | grep -qxF "$_r" ||
+			die "exact-support.tsv names v$_r, which has no image here: nothing is deleted"
+	done
+}
+# support_guard X.Y.Z WHAT: right before a deletion, from the file as it is now
+support_guard() {
+	support_load > /dev/null
+	! support_of "$1" || die "refused: $2 is of v$1, which exact-support.tsv names ($WHY)"
+}

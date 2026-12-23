@@ -20,11 +20,16 @@
 #                  by default, 2 in most cases here),
 #                  the release being published, the newest public AMI,
 #                  what is never touched
+#   exact-support.sh  the file of exact versions with support, and that no
+#                  prune-*.sh deletes a release it names, with made-up releases
 #   smoke.sh       what is asked of each kind of row, and the retries
 #   images.sh      the site's image list from a stand-in tag list
 #   site-images.sh the list committed to a local stand-in of gh-pages
 #   check-release.sh  the description and topics on GitHub against
-#                  repository.json, and the changelog entry of a tag
+#                  repository.json, the changelog entry of a tag, and
+#                  exact-support.tsv
+#   mirror.sh, quota-gcp.sh, scripts/ci/retry.sh, and publish-*.sh and
+#                  raw-image.sh run again after a failure
 # The scripts run from a copy in a repository of its own under $TMPDIR, so
 # build/ of this tree is not touched. publish-aws.sh and raw-image.sh need
 # mtools, dosfstools and gdisk for a small raw image; without them those
@@ -39,7 +44,7 @@ unset GITHUB_RUN_ID GITHUB_REPOSITORY GITHUB_SERVER_URL ACTIONS_ID_TOKEN_REQUEST
 	DIGEST FORCE_TAG OCI_OUT DRY_RUN PUBLISH IMG SNAPSHOT_ID AMI_ID UNBLOCK_PUBLIC_AMIS \
 	PUBLISH_REGIONS AWS_REGION VISIBILITY STEPS WEIGHTS BAKE_TOKEN TOKEN_FILE EXTRA_CFG \
 	GH_REPO GH_TOKEN GITHUB_ENV MODEL_REVISION EXTRA_REVISION HF_TOKEN HF_ENDPOINT \
-	RAW_ARCH TOKEN WAIT GITHUB_STEP_SUMMARY KEEP AMI_REGIONS 2>/dev/null || true
+	RAW_ARCH TOKEN WAIT GITHUB_STEP_SUMMARY KEEP AMI_REGIONS EXACT_SUPPORT TODAY RETRIES 2>/dev/null || true
 
 R="$T/repo"
 mkdir -p "$R/scripts" "$R/aarch64/baremetal"
@@ -48,6 +53,7 @@ rm -f "$R/scripts/dist/config.local.sh"
 cp -R "$SRC/licenses" "$R/licenses"
 cp "$SRC/aarch64/baremetal/mkimage.sh" "$R/aarch64/baremetal/"
 cp "$SRC/scripts/tiecrc.py" "$R/scripts/"
+mkdir -p "$R/server"; cp "$SRC/server/exact.version" "$R/server/"
 cp -R "$SRC/scripts/ci" "$R/scripts/ci"
 # scripts/gpu/firmware.sh with a stand-in pin set (two small files in place
 # of NVIDIA's firmware and licence, already "fetched" into build/), so the
@@ -170,7 +176,8 @@ case "$1 $2" in
 	*"--owner-ids self"*) s=$(printf '%s\n' "$*" | sed -n 's/.*--snapshot-ids \([^ ]*\).*/\1/p'); grep -qx "$s" "$STUB/foreign" 2>/dev/null || echo "$s" ;;
 	*) cat "$STUB/encrypted" 2>/dev/null || echo False ;; esac ;;
 "sts get-caller-identity") echo 111122223333 ;;
-"ec2 deregister-image") [ ! -f "$STUB/fail" ] || ! printf '%s\n' "$*" | grep -qFf "$STUB/fail" || exit 254 ;;
+"ec2 deregister-image") [ ! -f "$STUB/hook" ] || sh "$STUB/hook"
+	[ ! -f "$STUB/fail" ] || ! printf '%s\n' "$*" | grep -qFf "$STUB/fail" || exit 254 ;;
 "ec2 register-image") echo ami-home ;;
 "ec2 copy-image") echo "ami-$region" ;;
 "ec2 describe-images") case "$*" in
@@ -200,6 +207,7 @@ case "$1 $2" in
 "sig image-definition") case "$3" in list) cat "$STUB/az.defs" 2>/dev/null ;; show) exit 3 ;; esac ;;
 "sig image-version") case "$3" in
 	list) d=$(printf '%s\n' "$*" | sed -n 's/.*--gallery-image-definition \([^ ]*\).*/\1/p'); cat "$STUB/az.versions.$d" 2>/dev/null ;;
+	delete) [ ! -f "$STUB/hook" ] || sh "$STUB/hook" ;;
 	show) case "$*" in *"--query id"*) echo /subscriptions/s/galleries/g/images/d/versions/v ;; *) exit 3 ;; esac ;;
 	esac ;;
 "group show") exit 3 ;;
@@ -211,6 +219,7 @@ cat > "$T/bin/gcloud" <<'EOF'
 echo "gcloud $*" >> "$STUB/calls"
 case "$*" in
 "compute images describe "*) grep -qx "$4" "$STUB/gcloud.exists" 2>/dev/null || exit 1 ;;
+"compute images delete "*) [ ! -f "$STUB/hook" ] || sh "$STUB/hook" ;;
 "compute images list "*) cat "$STUB/gcloud.images" 2>/dev/null ;;
 esac
 exit 0
@@ -1356,6 +1365,97 @@ check "prune-gcp: another name is left alone" out_has "left alone, name not ...-
 runs env KEEP=2 VERSION=0.3.0 GCP_PROJECT=p sh "$D/prune-gcp.sh"
 check "prune-gcp: the release being published is kept" out_has "keep tie-qwen3-0-6b-q8-0-v0-3-0-arm64 (the release being published)"
 
+# --- exact-support.sh and the prune scripts: releases with support ---------------------
+# made-up releases: exact version 1 from 1.0.0 to 1.4.2 (then its branch, 1.4.3),
+# exact version 2 from 2.0.0 on
+SUP="$T/support.tsv"
+sup() { printf '# made up\n' > "$SUP"; for _l in "$@"; do printf '%s\n' "$_l" | tr ' ' '\t' >> "$SUP"; done; }
+es() { runs env EXACT_SUPPORT="$SUP" TODAY=2027-06-01 sh "$D/exact-support.sh" "$@"; }
+runs sh "$SRC/scripts/dist/exact-support.sh" check
+check "exact-support: the file in the tree is right for server/exact.version" rc_is 0
+sup "1 exact-1 1.4.3 2027-08-31" "2 exact-2 2.6.0,2.5.1 2027-06-01"
+es list
+check "exact-support list: each release named, with its state" [ "$(tr '\t\n' ' ;' < "$T/out")" = "1.4.3 1 2027-08-31 supported;2.6.0 2 2027-06-01 supported;2.5.1 2 2027-06-01 supported;" ]
+sup "1 exact-1 1.4.3 2027-05-31"; es list
+check "exact-support list: past the last day: ended, still named" [ "$(tr '\t\n' ' ;' < "$T/out")" = "1.4.3 1 2027-05-31 ended;" ]
+sup "1 exact-1 - 2027-05-31"; es list
+check "exact-support list: ended, its release taken out" sh -c "[ $_rc -eq 0 ] && [ ! -s '$T/out' ]"
+bad_line() { _what=$1; shift; sup "$@"; es list; check "exact-support: $_what refused" rc_is 1; }
+bad_line "support without a release" "1 exact-1 - 2027-06-01"
+bad_line "exact version 0.2" "0.2 exact-0 0.9.0 2027-08-31"
+bad_line "exact version 01" "01 exact-1 1.4.3 2027-08-31"
+bad_line "a release with a v" "1 exact-1 v1.4.3 2027-08-31"
+bad_line "a release of two numbers" "1 exact-1 1.4 2027-08-31"
+bad_line "an empty name in the list" "1 exact-1 1.4.3, 2027-08-31"
+bad_line "a date that is none" "1 exact-1 1.4.3 2027-02-30"
+bad_line "a missing field" "1 exact-1 1.4.3"
+bad_line "one version twice" "1 exact-1 1.4.3 2027-08-31" "1 exact-1b 1.4.4 2027-08-31"
+bad_line "a branch with a space" "1 a b 1.4.3 2027-08-31"
+printf '1 exact-1 1.4.3 2027-08-31\n' > "$SUP"; es list
+check "exact-support: spaces for tabs refused" rc_is 1
+runs env EXACT_SUPPORT="$T/none.tsv" sh "$D/exact-support.sh" list
+check "exact-support: a missing file refused" rc_is 1
+now() { echo "$1" > "$R/server/exact.version"; }
+sup; now 1; es check v1.0.0
+check "exact-support check: exact version 1, nothing before it" rc_is 0
+now 2; es check
+check "exact-support check: exact version 2 without a line for 1: refused" sh -c "[ $_rc -eq 1 ] && grep -q 'no line for exact version 1' '$T/out'"
+sup "1 exact-1 1.4.2 2027-08-31"; es check v2.0.0
+check "exact-support check: exact version 2 with a line for 1" rc_is 0
+now 1; es check v1.4.3
+check "exact-support check: a release of a version with support that its line does not name: refused" sh -c "[ $_rc -eq 1 ] && grep -q 'add 1.4.3 there first' '$T/out'"
+sup "1 exact-1 1.4.3,1.4.2 2027-08-31"; es check v1.4.3
+check "exact-support check: and once it is named" rc_is 0
+now 0.2; sup; es check v0.9.0
+check "exact-support check: before exact version 1 nothing is asked" rc_is 0
+cp "$SRC/server/exact.version" "$R/server/"
+
+# the prune scripts, KEEP=2. In every cloud: 2.1.0 2.0.1 2.0.0 1.4.3 1.4.2 1.4.1.
+REL="2.1.0 2.0.1 2.0.0 1.4.3 1.4.2 1.4.1"
+aws_rel() { reset; for v in $REL; do ami us-west-2 qwen3-0.6b-q8_0 "$v" arm64 "ami-$v" available 111122223333 "snap-$v"; ami us-west-2 qwen3-0.6b-q8_0 "$v" amd64 "ami-x$v" available 111122223333 "snap-x$v"; done; ami us-east-1 qwen3-0.6b-q8_0 0.6.0 arm64 ami-e0.6.0; }
+az_rel() { reset; echo tie-qwen3-0.6b-q8_0-arm64 > "$STUB/az.defs"; for v in $REL; do printf '%s\tSucceeded\n' "$v"; done > "$STUB/az.versions.tie-qwen3-0.6b-q8_0-arm64"; }
+gcp_rel() { reset; for v in $REL; do printf 'tie-qwen3-0-6b-q8-0-v%s-arm64\ttie-qwen3-0-6b-q8-0-arm64\tREADY\n' "$(echo "$v" | tr . -)"; done > "$STUB/gcloud.images"; }
+aws_prune() { runs env EXACT_SUPPORT="$SUP" TODAY=2027-06-01 KEEP=2 VERSION=2.1.0 PUBLISH=yes "$@" sh "$D/prune-amis.sh" us-west-2 us-east-1; }
+az_prune() { runs env EXACT_SUPPORT="$SUP" TODAY=2027-06-01 KEEP=2 VERSION=2.1.0 PUBLISH=yes SUBSCRIPTION=s "$@" sh "$D/prune-azure.sh"; }
+gcp_prune() { runs env EXACT_SUPPORT="$SUP" TODAY=2027-06-01 KEEP=2 VERSION=2.1.0 PUBLISH=yes GCP_PROJECT=p "$@" sh "$D/prune-gcp.sh"; }
+# the releases a run deleted, in the order of REL
+aws_gone() { sed -n 's/.*deregister-image .*--image-id ami-\([0-9.]*\)$/\1/p' "$STUB/calls" | sort -rV | tr '\n' ' '; }
+az_gone() { sed -n 's/.*image-version delete .*--gallery-image-version \([0-9.]*\) .*/\1/p' "$STUB/calls" | sort -rV | tr '\n' ' '; }
+gcp_gone() { sed -n 's/.*images delete .*-v\([0-9-]*\)-arm64 .*/\1/p' "$STUB/calls" | tr - . | sort -rV | tr '\n' ' '; }
+for C in aws az gcp; do
+	sup; "${C}_rel"; "${C}_prune"
+	check "prune $C: no exact version with support: the newest two stay" [ "$("${C}_gone")" = "2.0.0 1.4.3 1.4.2 1.4.1 " ]
+	sup "1 exact-1 1.4.3 2027-08-31"; "${C}_rel"; "${C}_prune"
+	check "prune $C: the last release of exact version 1 stays too" [ "$("${C}_gone")" = "2.0.0 1.4.2 1.4.1 " ]
+	check "prune $C: and says why" out_has "(exact version 1, support until 2027-08-31)"
+	check "prune $C: done" rc_is 0
+	"${C}_rel"; "${C}_prune" PUBLISH=
+	check "prune $C: without PUBLISH=yes nothing is deleted" sh -c "[ $_rc -eq 2 ] && [ -z '$("${C}_gone")' ]"
+	"${C}_rel"; "${C}_prune" DRY_RUN=1
+	check "prune $C --dry-run: nothing is deleted" sh -c "[ $_rc -eq 0 ] && [ -z '$("${C}_gone")' ]"
+	check "prune $C --dry-run: no command for a release that is named" sh -c "grep '^+ ' '$T/out' | grep -q '1[.-]4[.-]2' && ! grep '^+ ' '$T/out' | grep -q '1[.-]4[.-]3'"
+	sup "1 exact-1 1.4.3 2027-05-31"; "${C}_rel"; "${C}_prune"
+	check "prune $C: support over, still named: stays" [ "$("${C}_gone")" = "2.0.0 1.4.2 1.4.1 " ]
+	check "prune $C: with a warning" out_has "::warning::support of exact version 1 ended on 2027-05-31"
+	sup "1 exact-1 - 2027-05-31"; "${C}_rel"; "${C}_prune"
+	check "prune $C: support over, its release taken out: goes" [ "$("${C}_gone")" = "2.0.0 1.4.3 1.4.2 1.4.1 " ]
+	sup "1 exact-1 1.4.9 2027-08-31"; "${C}_rel"; "${C}_prune"
+	check "prune $C: a release that has no image: nothing is deleted" sh -c "[ $_rc -eq 1 ] && [ -z '$("${C}_gone")' ] && grep -q 'names v1.4.9, which has no image here' '$T/out'"
+	sup "1 exact-1 1.4.3 soon"; "${C}_rel"; "${C}_prune"
+	check "prune $C: a line that is wrong: nothing is deleted" sh -c "[ $_rc -eq 1 ] && [ -z '$("${C}_gone")' ]"
+	"${C}_rel"; "${C}_prune" EXACT_SUPPORT="$T/none.tsv"
+	check "prune $C: no file: nothing is deleted" sh -c "[ $_rc -eq 1 ] && [ -z '$("${C}_gone")' ]"
+	# an old branch's own copy names less than main's: both count
+	sup "1 exact-1 1.4.3 2027-08-31"; cp "$SUP" "$T/main.tsv"; sup "1 exact-1 1.4.2 2027-08-31"
+	"${C}_rel"; "${C}_prune" EXACT_SUPPORT="$SUP $T/main.tsv"
+	check "prune $C: two files: what either names stays" [ "$("${C}_gone")" = "2.0.0 1.4.1 " ]
+	# the file changes after the plan was made: each deletion asks it again
+	sup; printf '1\texact-1\t1.4.3,1.4.2,1.4.1,2.0.0\t2027-08-31\n' > "$T/later.tsv"
+	"${C}_rel"; echo "cp '$T/later.tsv' '$SUP'" > "$STUB/hook"; "${C}_prune"
+	check "prune $C: a release named since the plan is refused" sh -c "[ $_rc -ne 0 ] && grep -q 'refused: .* which exact-support.tsv names' '$T/out'"
+	check "prune $C: and nothing after it is deleted" [ "$(grep -cE 'deregister-image|image-version delete|images delete' "$STUB/calls")" = 1 ]
+done
+
 # --- check-release.sh -------------------------------------------------------
 # live PYTHON: what GitHub answers, repository.json after a change to d
 live() {
@@ -1403,3 +1503,7 @@ cp "$T/repository.json" "$D/repository.json"
 
 echo "test.sh: $PASS passed, $FAILED failed"
 [ "$FAILED" -eq 0 ]
+live 'pass'; now 1; sup "1 exact-1 1.0.0 2027-08-31"
+runs env GH_REPO=o/r EXACT_SUPPORT="$SUP" TODAY=2027-06-01 sh "$D/check-release.sh" v0.5.10
+check "check-release: a release of an exact version with support that its line does not name stops" sh -c "[ $_rc -eq 1 ] && grep -q 'add 0.5.10 there first' '$T/out'"
+cp "$SRC/server/exact.version" "$R/server/"

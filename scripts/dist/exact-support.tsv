@@ -1,0 +1,9 @@
+# The exact versions whose security fixes go on (docs/DISTRIBUTION.md, "Exact
+# versions with support"), tab separated. The cloud images of every release
+# named here are kept: prune-*.sh refuse to delete them, whatever the date.
+#   version       the whole number of server/exact.version, from 1 on
+#   branch        the branch its fixes are made on
+#   last_release  its newest release, X.Y.Z; several with commas are all kept
+#   support_ends  the last day of support, YYYY-MM-DD
+# After that day, "-" in place of last_release lets the images go.
+#version	branch	last_release	support_ends

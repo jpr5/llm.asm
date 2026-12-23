@@ -47,6 +47,7 @@ A change that can change exact mode's output bytes, in the arithmetic or in whic
 4. The [reference answers](#reference-answers), recorded again.
 
 Records of what the golden suite did not cover before change no arithmetic and take no number: they are new lines at the end of `golden.sha256`, and `tests/exact/versions` gets a further line of the version it has. The check then wants every earlier line of that version to be the hash of a beginning of the list, so a record that changes as others are added is refused.
+5. From 2 on: the line of the version before in `scripts/dist/exact-support.tsv` ([DISTRIBUTION.md](DISTRIBUTION.md#exact-versions-with-support)).
 
 ### Corrections to 0.1
 

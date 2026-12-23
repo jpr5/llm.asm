@@ -9,7 +9,8 @@ name: Release images
 # release of the tag, makes AMIs of them and as many public as the account's
 # quota allows, makes public Azure gallery image versions and Compute Engine
 # images of them, boots one per architecture on each cloud, removes the
-# images of all but the newest ten releases, builds the import image (your own AMI), publishes
+# images of all but the newest ten releases and those of the exact versions
+# with support, builds the import image (your own AMI), publishes
 # the release once all of that passed, and updates the image list of the
 # site (gh-pages). It runs only
 # when started by hand or by a tag v*, and does nothing unless the repository
@@ -159,7 +160,7 @@ jobs:
       - name: No built binaries or large files in the tree
         run: sh scripts/check_tree.sh
       # On a tag it stops the release; on a branch it is a warning
-      - name: Description and topics on GitHub, and the changelog entry
+      - name: Description and topics on GitHub, the changelog entry, exact versions with support
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -192,11 +193,20 @@ jobs:
           runner = {"amd64": "ubuntu-latest", "arm64": "ubuntu-24.04-arm"}
           # the instance type of each raw row: scripts/dist/raw-sizes.tsv (by what it holds in memory)
           sizes = {l.split("\t")[0]: l.rstrip("\n").split("\t") for l in open("scripts/dist/raw-sizes.tsv")
+      # main's list too: the tag's copy may be of an older branch
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.repository.default_branch }}
+          path: default-branch
+          sparse-checkout: scripts/dist/exact-support.tsv
+          sparse-checkout-cone-mode: false
                    if l.strip() and not l.startswith("#")}
           images, smoke, raw = [], [], []
           # the largest file a fetch row's smoke job downloads and runs (gpt-oss-20b: 12.1 GB)
           FETCH_SMOKE_MAX = 13 * 10**9
           def pin_bytes(name):
+          EXACT_SUPPORT: scripts/dist/exact-support.tsv default-branch/scripts/dist/exact-support.tsv
               lines = [l.split("\t") for l in open("scripts/dist/pins/%s.tsv" % name)
                        if l.strip() and not l.startswith("#")]
               # every file the row downloads: the model, and a Qwen4 model's PLE table
@@ -1311,8 +1321,9 @@ jobs:
           fi
 
   # Once the new AMIs are public and booted: keeps the AMIs of the newest
-  # DIST_AMI_KEEP (10) release versions of each row and architecture (and
-  # this release's), and
+  # DIST_AMI_KEEP (10) release versions of each row and architecture, this
+  # release's, those of the exact versions with support
+  # (scripts/dist/exact-support.tsv, the tag's and main's), and
   # the newest public AMI of each per region; deregisters the others and
   # deletes their snapshots
   # (scripts/dist/prune-amis.sh). us-east-1 and eu-west-1 are pruned too:
@@ -1383,11 +1394,21 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+      # main's list too: the tag's copy may be of an older branch
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.repository.default_branch }}
+          path: default-branch
+          sparse-checkout: scripts/dist/exact-support.tsv
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: cosign (pinned by its sha256)
         run: sh scripts/ci/cosign.sh
       - name: Tools (mtools reads LLM.CFG)
         run: sudo sh scripts/ci/apt-update.sh && sudo apt-get install -y --no-install-recommends mtools
+        env:
+          EXACT_SUPPORT: scripts/dist/exact-support.tsv default-branch/scripts/dist/exact-support.tsv
       - name: The raw image from the draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1552,7 +1573,8 @@ jobs:
           sh scripts/dist/boot-gcp.sh "$ROW" "projects/$GCP_PROJECT/global/images/$NAME"
 
   # Once the new images answered: keep the newest DIST_IMAGE_KEEP (10) release
-  # versions of each image definition and family, and this release's; delete
+  # versions of each image definition and family, this release's and those of
+  # the exact versions with support (scripts/dist/exact-support.tsv); delete
   # the rest (prune-azure.sh, prune-gcp.sh). A failure here does not hold
   # back the release.
   prune-azure:
@@ -1624,12 +1646,22 @@ jobs:
   # count), and the GPU containers are pushed and signed (gpu-container; the
   # README and the site pull them by the newest release's number). A draft whose notes are still a placeholder gets GitHub's
   # generated notes.
+      # main's list too: the tag's copy may be of an older branch
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.repository.default_branch }}
+          path: default-branch
+          sparse-checkout: scripts/dist/exact-support.tsv
+          sparse-checkout-cone-mode: false
   publish:
     name: publish the release
     needs: [plan, image, smoke, importer, draft, raw, mac, gpu-container, public, boot, azure, boot-azure, gcp, boot-gcp]
     if: >-
       !cancelled() && github.ref_type == 'tag' &&
       needs.plan.result == 'success' && needs.draft.result == 'success' &&
+        env:
+          EXACT_SUPPORT: scripts/dist/exact-support.tsv default-branch/scripts/dist/exact-support.tsv
       (needs.image.result == 'success' || needs.image.result == 'skipped') &&
       (needs.smoke.result == 'success' || needs.smoke.result == 'skipped') &&
       (needs.importer.result == 'success' || needs.importer.result == 'skipped') &&
@@ -1654,12 +1686,22 @@ jobs:
         run: |
           if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != true ]; then
             echo "$TAG is published already"; exit 0
+      # main's list too: the tag's copy may be of an older branch
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.repository.default_branch }}
+          path: default-branch
+          sparse-checkout: scripts/dist/exact-support.tsv
+          sparse-checkout-cone-mode: false
           fi
           case "$(gh release view "$TAG" --json body --jq .body)" in
             "Draft made by "*)
               gh api "repos/$GH_REPO/releases/generate-notes" -f tag_name="$TAG" --jq .body > notes.md
               gh release edit "$TAG" --notes-file notes.md ;;
           esac
+        env:
+          EXACT_SUPPORT: scripts/dist/exact-support.tsv default-branch/scripts/dist/exact-support.tsv
           gh release edit "$TAG" --draft=false --latest
           echo "### $TAG published" >> "$GITHUB_STEP_SUMMARY"
 

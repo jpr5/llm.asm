@@ -3,7 +3,9 @@
 # release versions of each model row and architecture, in each region given,
 # and the newest public AMI of each there, so a region never loses its last
 # public AMI of a row to a newer one that the quota left private;
-# deregister the others and delete their snapshots. The release workflow's
+# deregister the others and delete their snapshots. The releases that
+# exact-support.tsv names (the last ones of each exact version with support)
+# are kept too, whatever their rank. The release workflow's
 # `prune` job runs it with KEEP from the repository variable DIST_AMI_KEEP
 # (10 when unset); it can be run by hand too. A removed release's raw image
 # stays on its GitHub release, and the import image makes it into an AMI in
@@ -12,7 +14,11 @@
 #   KEEP=10          release versions kept per row and architecture
 #   VERSION          the release being published: its AMIs are never touched,
 #                    whatever their rank (default: the tag v* on HEAD)
+#   EXACT_SUPPORT    as for exact-support.sh
 #   PUBLISH=yes      needed to change anything (publish_gate)
+#
+# Nothing is deleted when exact-support.tsv is missing or wrong, or names a
+# release with support that has no AMI in any region given.
 #
 # Only AMIs owned by the account the credentials are for (sts
 # get-caller-identity, describe-images --owners self) whose name is
@@ -39,12 +45,14 @@ TAB=$(printf '\t')
 ACCOUNT=$(aws sts get-caller-identity --query Account --output text) || die "sts get-caller-identity failed"
 case $ACCOUNT in ''|*[!0-9]*) die "could not read the account id ($ACCOUNT)" ;; esac
 say "account $ACCOUNT; keeping the newest $KEEP versions of each $PROJECT row and architecture, and v$VERSION"
+support_load
 
 PLAN=$(mktemp "${TMPDIR:-/tmp}/prune-amis.XXXXXX")
-trap 'rm -f "$PLAN"' EXIT
+trap 'rm -f "$PLAN" "$PLAN.seen"' EXIT
+: > "$PLAN.seen"
 
-# plan: one line per action, REGION<TAB>deregister<TAB>AMI<TAB>NAME or
-# REGION<TAB>delete-snapshot<TAB>SNAP<TAB>NAME
+# plan: one line per action, REGION<TAB>deregister<TAB>AMI<TAB>NAME<TAB>X.Y.Z or
+# REGION<TAB>delete-snapshot<TAB>SNAP<TAB>NAME<TAB>X.Y.Z
 for R in "$@"; do
 	LIST=$(aws ec2 describe-images --region "$R" --owners self --include-deprecated \
 	       --filters "Name=name,Values=$PROJECT-*-v*" \
@@ -82,14 +90,16 @@ for R in "$@"; do
 			print k, np, v, $0
 		}')
 	[ -n "$RANKED" ] || continue
+	printf '%s\n' "$RANKED" | cut -f 3 >> "$PLAN.seen"
 	while IFS=$TAB read -r RANK NP V ROW ARCH _maj _min _pat NAME AMI STATE OWNER _pub SNAPS; do
 		if [ "$V" = "$VERSION" ]; then say "$R: keep $NAME $AMI (the release being published)"; continue; fi
 		if [ "$RANK" -le "$KEEP" ]; then say "$R: keep $NAME $AMI (version $RANK of $ROW $ARCH)"; continue; fi
+		if support_of "$V"; then say "$R: keep $NAME $AMI ($WHY)"; continue; fi
 		if [ "$NP" = 1 ]; then say "$R: keep $NAME $AMI (the newest public AMI of $ROW $ARCH here)"; continue; fi
 		if [ "$OWNER" != "$ACCOUNT" ]; then say "$R: left alone, owner $OWNER is not $ACCOUNT: $NAME $AMI"; continue; fi
 		if [ "$STATE" != available ]; then say "$R: left alone, state $STATE: $NAME $AMI"; continue; fi
 		say "$R: remove $NAME $AMI (version $RANK of $ROW $ARCH)"
-		printf '%s\t%s\t%s\t%s\n' "$R" deregister "$AMI" "$NAME" >> "$PLAN"
+		printf '%s\t%s\t%s\t%s\t%s\n' "$R" deregister "$AMI" "$NAME" "$V" >> "$PLAN"
 		for S in $(printf '%s' "$SNAPS" | tr ',' ' '); do
 			MINE=$(aws ec2 describe-snapshots --region "$R" --owner-ids self --snapshot-ids "$S" \
 			       --query 'Snapshots[0].SnapshotId' --output text 2>/dev/null) || MINE=""
@@ -99,13 +109,14 @@ for R in "$@"; do
 			         --query "Images[?ImageId!='$AMI'].ImageId" --output text) || die "$R: describe-images for $S failed"
 			if [ -n "$OTHERS" ] && [ "$OTHERS" != None ]; then say "$R:   snapshot $S kept: used by $OTHERS"; continue; fi
 			say "$R:   and its snapshot $S"
-			printf '%s\t%s\t%s\t%s\n' "$R" delete-snapshot "$S" "$NAME" >> "$PLAN"
+			printf '%s\t%s\t%s\t%s\t%s\n' "$R" delete-snapshot "$S" "$NAME" "$V" >> "$PLAN"
 		done
 	done <<EOF
 $RANKED
 EOF
 done
 
+support_all_seen "$(cat "$PLAN.seen")"
 N=$(grep -c "${TAB}deregister${TAB}" "$PLAN" || true)
 M=$(grep -c "${TAB}delete-snapshot${TAB}" "$PLAN" || true)
 say "plan: deregister $N AMIs, delete $M snapshots"
@@ -114,7 +125,8 @@ if [ "$N" -eq 0 ]; then echo "- nothing to remove" >> "$SUMMARY"; exit 0; fi
 publish_gate
 
 FAIL=0
-while IFS=$TAB read -r R WHAT ID NAME; do
+while IFS=$TAB read -r R WHAT ID NAME V; do
+	support_guard "$V" "$NAME $ID"
 	case $WHAT in
 	deregister)
 		say "$R: deregister $ID ($NAME)"

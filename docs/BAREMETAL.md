@@ -428,24 +428,51 @@ its line, then `model check failed`, exit status 2:
 their contents. Only the number after the last part is looked for: a stray
 `MODEL.BIN.7` beside three parts goes unseen, and unread.
 
-Memory, estimated from the images measured so far
-([DISTRIBUTION.md](DISTRIBUTION.md#instance-sizes)): on ARM64 about 1.1
-times the file and 1.5 GiB; on x86-64, which keeps the file beside the
-weights it lays out, up to 2.4 times the file and 1.5 GiB. `raw-image.sh`
-and `scripts/tie check --raw` print the figure.
+Memory: `raw-image.sh` and `scripts/tie check --raw` print an estimate from
+the file's size, 1.5 times the file and 2 GiB on ARM64, 3 times and 4 GiB on
+x86-64, which keeps the file beside the weights it lays out. It comes from the
+model below; a Q8_0 file takes less.
 
-What ran, under QEMU on synthetic models:
+**On EC2** (Dec 22, 2026, us-west-2, private AMIs built from `03c66a6f`):
+Qwen's own Qwen3-8B Q4_K_M GGUF, 5,027,783,488 bytes, in two parts, with
+`engine=--exact`, on EC2's UEFI firmware (on Graviton it calls itself "built at
+09:00:00 on Nov  1 2018").
+
+| | m7g.large (Graviton3, 2 vCPU, 8 GiB) | r7i.xlarge (Xeon, 4 vCPU, 32 GiB) |
+|---|---|---|
+| `/v1/internal/boot` | `model_parts` 2, `model_check` `verified` | the same |
+| memory in use after the first answer | 7,801 MiB, 142 MiB free | 13,728 MiB |
+| model check | 0.80 s | 0.53 s |
+| first boot of a new instance: listening after the image's entry | 287 s | 243 s |
+| the read of the model in it, from a volume minutes old | 277 s, 22 MB/s | 229 s, 22 MB/s |
+| after a reboot (the volume read once) | 53.1 s, at 138 MB/s | 50.5 s, at 136 MB/s |
+| two chat requests, temperature 0 (48 tokens) and 0.8 with a seed (11 tokens) | text and token fingerprints of the Linux binary on Graviton3 | the same |
+
+- The receipts of both machines name the whole file's SHA-256 and differ from
+  the Linux server's only in `created` and, where the request gave none, the
+  seed. `tie replay` of the ARM64 machine's two answers on the x86-64 one:
+  `MATCH`.
+- **m7i.xlarge (16 GiB) is too small** for this model on x86-64: the parts
+  load and pass the check, then `error: not enough memory for the model`,
+  exit status 2, with 11,215 MiB free beside the file.
+- m7g.large has next to nothing to spare: take 16 GiB (r7g.large).
+- A spare copy of the ARM64 disk with one byte changed in the middle of
+  `MODEL.BIN.2`, on m7g.large: `error: MODEL.BIN.2 is damaged or not in its
+  place: the block at offset 4611047424 of the model does not match
+  MODEL.CRC`, `model check failed`, and the machine stopped by itself.
+
+Under QEMU, on synthetic models:
 
 - `test-baremetal-parts-a64` and `-x86`: parts of 1 to 15 MB, 2, 3 and 20 of
-  them, every line of the table.
+  them, every line of the table above.
 - A sparse file of 4,304,104,768 bytes in two parts of the real size, its
   embedding across the 2^32-byte mark and its layers above it
   (`test-baremetal-bigfile-a64` with a 3 GiB guest; on x86-64 the same disk
   by hand on a Mac's QEMU, with an 8 GiB guest): the bytes of the small model
   it was made from, and a byte changed in the second part refused.
 
-Not run: a real model of 4 GiB or more on the image, and any such image on a
-cloud.
+Not run: such an image on Azure or Google Cloud, a real model in three parts
+or more, fast mode on a model of this size, and other model families.
 
 ### Memory protection
 
@@ -847,7 +874,7 @@ What the image finds on a Graviton instance (c7g.xlarge and c7g.16xlarge):
 | IOMMU | none, or SMMUv3 disabled | IORT present, no SMMU in front of the ENA function |
 | TX queue | | low-latency queue, 32 entries (the first of: LLQ 32, LLQ 256, host memory 32, host memory 256) |
 | firmware network stack | present after `ConnectController` on every handle | absent (`SNP no, TCP4 no`); the image does not use it |
-| model file | 20 MB and 644 MB synthetic | Qwen3-0.6B Q8_0, 643 MB; none of 4 GiB or more |
+| model file | 20 MB and 644 MB synthetic | Qwen3-0.6B Q8_0, 643 MB, to Qwen3-8B Q4_K_M, 5.03 GB in two parts (m7g.large) |
 
 The ENA driver is written from the Linux headers and iPXE's polled driver
 (sources named in `platform/ena.s`). Two paths in it have not met hardware
@@ -1724,7 +1751,7 @@ Cobalt.
 - TCP has no congestion control, no out-of-order reassembly and no window
   scaling; packet loss and reordering are untested beyond what the EC2 runs
   met. DHCP renewal has not been observed (it comes at half the lease).
-- No real model of 4 GiB or more has been booted
+- One real model of 4 GiB or more has been booted, on EC2 only
   ([Models of 4 GiB and more](#models-of-4-gib-and-more)).
 - The load step on hardware: c7g.xlarge only, with an `.asmbin`, the stock
   Q8_0 GGUF and a Q4_K_M GGUF. Not run there: other instance types,

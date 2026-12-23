@@ -12,6 +12,10 @@ Since December 15, 2026, exact mode reads a GGUF file's Q6_K matrices as the fil
 
 Which Q6_K matrices keep the file's rows is the loader's choice, the one `--fast-native` makes, and the same on every build: the projections and the LM head of the dense families; in Gemma 4 files only some (the 12B Q4_K_M file: none, so its exact bytes did not change, [VERIFICATION.md](VERIFICATION.md#gemma-4-real-files)). Outside it: Qwen3.5 files (the `qwen35` and `qwen35moe` architectures) keep the widened Q8_0 rows on every build, the x86 Qwen3.5 build included, so they too have one set of bytes per file. The x86 `AVX1=1` and `SSE2=1` builds have no fused multiply-add and `FAST_Q8=0` keeps activations in 32-bit floats: none of them gives exact mode's bytes for any file (Qwen3-0.6B Q8_0: `54aa60f3` for `AVX1=1` and `d6fe4c60` for `FAST_Q8=0` against `41844d28`), and none reads Q4_K files. The arm64 one-mode fast build (`A64_EXACT=0`) has no exact mode.
 
+## Version
+
+`server/exact.version` holds the version of this contract, one number for every build: a replay receipt names it as `tie-exact/N` ([RECEIPTS.md](RECEIPTS.md)). A change that can change exact mode's output bytes, in the arithmetic or in which rows a file's matrices are read from, takes the next number. `tests/exact/versions` records the golden suite's hash for each version, and `make exact-golden` and the server's tests fail when `tests/exact/golden.sha256` is not the one recorded for the current version. What the golden suite does not cover yet ("Gaps") is not caught by that check: raise the number by hand.
+
 ## Notation
 
 - `fl(e)`: `e` computed in IEEE-754 binary32 and rounded to nearest, ties to even. Every `+ - * /` and `sqrt` below on floats is one such rounding. `float(n)` converts an integer (exact below 2^24, rounded to nearest even above). `(float) d` converts a binary64 to binary32, rounded to nearest even.

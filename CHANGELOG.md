@@ -5,10 +5,11 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 ## Unreleased
 
 **Fixed**
-- In fast mode, a token that a grammar rules out or that you banned can't come out of a sampled answer any more.  With `top_p` at 1 it could, very rarely.  Exact mode, the default, keeps the old draw until its arithmetic gets its next version, so that the receipts you have still replay.
-- In fast mode, a temperature just above 0 gives the answer of temperature 0.  Below about 1e-37 it gave wrong tokens.
-- In fast mode on a CPU, a Qwen3.5 answer can't turn into nonsense any more when one of the model's internal values gets extremely small.  We found this in the code, and haven't seen it happen with a real model.
-- On ARM, `/v1/decide` gave wrong probabilities for Q8_0 files of Granite 4.0-H and Nemotron 3, from v0.7.0 on: for every question after the first, and for the options after one of several tokens.  A server with `SLOTS=1` was right.  If you saved decisions from them, ask again.
+- A token that a grammar rules out or that you banned can't come out of a sampled answer any more.  With `top_p` at 1 it could, very rarely.
+- A temperature just above 0 gives the answer of temperature 0.  Below about 1e-37 it gave wrong tokens.
+- A Qwen3.5 answer can't turn into nonsense any more when one of the model's internal values gets extremely small: on CPUs, and in exact mode on NVIDIA and Apple GPUs.  We found this in the code, and haven't seen it happen with a real model.
+- These three were wrong in exact mode too.  Only answers that were wrong change, so its arithmetic is still `tie-exact/0.1`, and your other receipts give the same tokens as before.  A receipt for one of the wrong answers replays only on the release that made it, and `tie replay` tells you when that can be the reason ([the list](docs/EXACT.md#corrections-to-01)).
+- On ARM, `/v1/decide` gave wrong probabilities for Q8_0 files of Granite 4.0-H and Nemotron 3, from v0.7.0 on: for every question after the first, and for the options after one of several tokens.  A server with `SLOTS=1` was right.  If you saved decisions from them, ask again.  `/v1/decide` gives no receipts, so none of yours is affected.
 - A damaged `.asmbin` file whose layers don't start where they should is refused.  It used to load and give wrong answers.
 
 ## v0.8.5 (December 23, 2026)

@@ -94,7 +94,7 @@
     </tbody>
   </table></div>
   <p>Bare-metal images (no operating system) of Qwen3.5-4B (4-bit), for arm64 (<code>…-arm64.img.gz</code>) and x86-64 (<code>…-amd64.img.gz</code>), are on <a href="https://github.com/jpr5/llm.asm/releases/latest">the latest GitHub release</a>, each with a <code>.sha256</code> checksum and a Sigstore signature. Public AMIs of the ten newest releases, arm64 and x86-64, are in us-west-2; the AWS command below finds the newest, and one more command makes the AMI of any release in your own account, in any region.</p>
-  <p>For NVIDIA GPUs, bare-metal images of Qwen3.5-4B (4-bit) are public too: on <a href="#aws-gpu">AWS</a> for the A10G, L4 and L40S, and on <a href="#gcp-gpu">Google Cloud</a> for the L4.  On your own Linux host, <code>tie build</code> makes a container that runs with <code>docker run --gpus all</code>: <a href="/developers/#gpu">how</a>.</p>
+  <p>For NVIDIA GPUs, bare-metal images of Qwen3.5-4B (4-bit) are public too: on <a href="#aws-gpu">AWS</a> for the A10G, L4 and L40S, and on <a href="#gcp-gpu">Google Cloud</a> for the L4.  On your own Linux host, run <a href="#docker-gpu">the container</a>.</p>
   <h3 id="source">Build it yourself</h3>
   <p>Build the engine and the server once on an ARM64 Linux machine (it needs the GNU assembler and linker, and Go 1.22 or newer for the server), then follow the recipe for the model you want.</p>
   <div class="cmd multi"><pre class="snippet"><code>git clone https://github.com/jpr5/llm.asm.git &amp;&amp; cd llm.asm
@@ -143,6 +143,21 @@ until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the mod
 TOKEN=$(openssl rand -hex 24)
 docker run -d --name tie -p 8080:8080 -e API_KEY=$TOKEN -v $PWD/models:/models:ro -e MODEL_PATH=/models/qwen3.5-2b-q4_0.asmbin -e MODEL_NAME=qwen3.5-2b ghcr.io/jpr5/tie:server-qwen3.5-2b-q8_0
 until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+  </section>
+  <section class="recipe">
+    <h3 id="docker-gpu" class="notoc">Docker, NVIDIA GPU <span class="badge warn">needs verification</span></h3>
+    <p>Qwen3.5-4B (4-bit) in a container, on a Linux host with an A10G, L4 or L40S, NVIDIA&#39;s driver and its container toolkit. <code>API_KEY</code> turns on the bearer token.</p>
+    <div class="cmd multi"><pre class="snippet"><code>V=$(basename &quot;$(curl -sLo /dev/null -w &#39;%{url_effective}&#39; https://github.com/jpr5/llm.asm/releases/latest)&quot;)   # newest release
+TOKEN=$(openssl rand -hex 24)
+docker run -d --name tie --gpus all -p 8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:gpu-qwen3.5-4b-q4_k_m-$V
+until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the model loads first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
+    <ul class="gotchas">
+      <li>It starts in fast mode. Add <code>-e TIE_EXACT=1</code> for exact mode: the answers are then the CPU images&#39;, byte for byte.</li>
+      <li>One request at a time; the rest wait in a queue. <code>response_format</code> is for the CPU images.</li>
+      <li>It runs as an ordinary user and has no CUDA in it. The host&#39;s driver runs the card.</li>
+      <li>Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code>.</li>
+    </ul>
     <p class="cmd-label">Tear it down:</p><div class="cmd multi"><pre class="snippet"><code>docker rm -f tie</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
   </section>
     </div>

@@ -368,7 +368,7 @@
         <ul class="ruled road-today">
           <li><strong>Any CPU you have</strong> <span>x86-64 and Arm64. A container for Docker, Helm or any Linux host, and on a Mac or Windows PC through Docker. Images with no operating system on AWS, Azure and Google Cloud.</span></li>
           <li><strong>NVIDIA GPUs on AWS and Google Cloud</strong> <span>Images with no operating system for Qwen3-4B and Qwen3.5-4B: the A10G, L4 and L40S on AWS (g5, g6 and g6e, in us-west-2) and the L4 on Google Cloud (G2).</span></li>
-          <li><strong>NVIDIA GPUs in a container</strong> <span>On your own Linux host with NVIDIA's driver, or on Kubernetes: build it with <code>tie build</code>, run it with <code>docker run --gpus all</code>.  For Qwen3, Qwen3.5, Qwen2.5, Llama 3.x, Mistral, Phi-4-mini and Granite 4.1, and Qwen3's embedding and reranking models.  Made for the A10G, L4 and L40S, tested on an A10G so far.  <a href="/developers/#gpu">How to run it</a></span></li>
+          <li><strong>NVIDIA GPUs in a container</strong> <span>On your own Linux host with NVIDIA's driver, or on Kubernetes: pull one for Qwen3-4B or Qwen3.5-4B and start it with <code>docker run --gpus all</code>.  <code>tie build</code> makes the others: more sizes of Qwen3 and Qwen3.5, Qwen2.5, Llama 3.x, Mistral, Phi-4-mini, Granite 4.1, and Qwen3's embedding and reranking models.  Made for the A10G, L4 and L40S, tested on an A10G so far.  <a href="/developers/#gpu">How to run it</a></span></li>
           <li><strong>Apple Silicon GPUs</strong> <span>A native macOS program you build from source, with exact mode included. Tested on an M5 Max so far. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/METAL.md#packaging">How to build it</a></span></li>
           <li><strong>Exact mode</strong> <span>The same answer on every CPU, every time, and on NVIDIA GPUs with every family above.</span></li>
           <li><strong>Faster than llama.cpp</strong> <span>Overall, on the same CPU. <a href="#speed">The numbers</a></span></li>
@@ -377,8 +377,7 @@
       <div>
         <h3>Coming next</h3>
         <ol class="road-queue">
-          <li class="soon"><strong>Ready-made NVIDIA containers</strong> <span>Pull one and run it.  Today you build your own.</span></li>
-          <li><strong>Attestation on GPUs</strong></li>
+          <li class="soon"><strong>Attestation on GPUs</strong></li>
           <li><strong>A ready-made Mac download</strong> <span>TIE for Apple Silicon GPUs, with nothing to build.</span></li>
           <li><strong>NVIDIA GPUs on Azure</strong></li>
         </ol>

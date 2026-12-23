@@ -41,7 +41,7 @@ default rel
 
 extern gpu_init, gpu_alloc, gpu_dma_copy, gpu_submit_compute, gpu_fill_qmd_base
 extern gpu_sm_count, g_gpu
-extern kputs, kputu, plat_clock_ns
+extern kputs, kputu, plat_clock_ns, plat_exit
 global gpu_family_linux
 
 section .text
@@ -136,8 +136,10 @@ nv_dma_copy:
     add rsp,8
     ret
 
-; (semaphore, target) -> eax 1, or 0 after WAIT_NS; the clock is read only
-; once a wait is long (as tieops, linux/main.asm wait_timed)
+; (semaphore, target) -> eax 1. After WAIT_NS the process ends, exit 5: a
+; channel that faulted answers nothing any more, and the Go server fails the
+; request and starts the engine again. The clock is read only once a wait is
+; long (as tieops, linux/main.asm wait_timed)
 nv_wait:
     push rbx
     push r12
@@ -162,12 +164,12 @@ nv_wait:
     jb .l
     lea rdi,[k_timeout]
     call kputs
-    xor eax,eax
-    jmp .r
+    mov edi,5
+    call plat_exit                      ; (does not return)
 .ok:
     lfence
     mov eax,1
-.r: pop r13
+    pop r13
     pop r12
     pop rbx
     ret
@@ -237,5 +239,5 @@ k_no_uvm:   db "gpu: cannot open /dev/nvidia-uvm (the host's nvidia-uvm module: 
 k_no_dev:   db "gpu: no GPU this container may open (/dev/nvidia0, ...)", 10, 0
 k_stage:    db "gpu: NVIDIA's driver refused the set-up at step ", 0
 k_status:   db " (nvrm.asm gpu_init), driver status ", 0
-k_timeout:  db "gpu: no answer from the GPU in 30 s", 10, 0
+k_timeout:  db "gpu: no answer from the GPU in 30 s: the engine stops", 10, 0
 k_nl:       db 10, 0

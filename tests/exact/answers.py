@@ -259,7 +259,7 @@ def listing(a):
 
 
 # -------------------------------------------------------------- a server --
-def call(url, token, path, body=None, timeout=1800):
+def call(url, token, path, body=None, timeout=7200):
     h = {"Content-Type": "application/json"}
     if token:
         h["Authorization"] = "Bearer " + token
@@ -428,6 +428,7 @@ class Local:
         if log:
             run = ["%s %s --tee %s" % (sys.executable, os.path.abspath(__file__), log)] + run
         env = {k: v for k, v in os.environ.items() if k not in ("API_KEY", "API_KEY_FILE", "ENGINE_ARGS")}
+        env.setdefault("REQUEST_TIMEOUT", "2h")             # (a model larger than the memory reads its rows from the swap)
         self.err = tempfile.TemporaryFile()
         self.p = subprocess.Popen([a.server, "-listen", addr, "-engine", engine, "-model", path, "-exact", "-ctx", str(a.ctx),
                                    "-engine-args", ("--exact " + a.engine_args).strip()] + (["-engine-run", " ".join(run)] if run else [])

@@ -19,6 +19,11 @@ on:
       max_gb:
         description: "leave out files larger than this many GB"
         default: "13"
+      kinds:
+        description: "the machines"
+        type: choice
+        options: ["x86-64 arm64", "x86-64", "arm64"]
+        default: "x86-64 arm64"
 
 permissions:
   contents: read
@@ -30,12 +35,14 @@ jobs:
     timeout-minutes: 5
     outputs:
       parts: ${{ steps.p.outputs.parts }}
+      kinds: ${{ steps.p.outputs.kinds }}
     steps:
       - uses: actions/checkout@v7
       - id: p
         env:
           ONLY: ${{ inputs.only }}
           MAX: ${{ inputs.max_gb }}
+          KINDS: ${{ inputs.kinds }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import glob, json, os
@@ -54,6 +61,7 @@ jobs:
                       break
               else:
                   parts.append({"gb": gb, "names": name})
+          print("kinds=" + json.dumps(os.environ["KINDS"].split()))
           print("parts=" + json.dumps([dict(q, n=i, gb=round(q["gb"], 1)) for i, q in enumerate(parts)]))
           PY
 
@@ -64,7 +72,7 @@ jobs:
       fail-fast: false
       max-parallel: 10
       matrix:
-        kind: [x86-64, arm64]
+        kind: ${{ fromJSON(needs.plan.outputs.kinds) }}
         part: ${{ fromJSON(needs.plan.outputs.parts) }}
     runs-on: ${{ matrix.kind == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 300

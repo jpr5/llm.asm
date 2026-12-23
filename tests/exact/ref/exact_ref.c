@@ -400,6 +400,8 @@ double ref_log(double x)
 
 double ref_exp(double x)
 {
+    if (x > 709.782712893384) return ref_f64(0x7FF0000000000000ull);
+    if (x < -745.1332191019411) return 0.0;
     double kd = ref_rint(x * 1.44269504088896340736);
     int64_t k = ref_cvt_i64(kd);
     double r = fma(-kd, 0.69314718055994530942, x);
@@ -415,6 +417,8 @@ double ref_exp(double x)
     p = fma(p, r, 0.5);
     p = fma(p, r, 1.0);
     p = fma(p, r, 1.0);
+    if (k < -1022) return p * ref_f64((uint64_t)(k + 54 + 1023) << 52) * ref_f64(0x3C90000000000000ull);
+    if (k > 1023) return p * ref_f64(0x7FE0000000000000ull) * 2.0;
     return p * ref_f64((uint64_t)(k + 1023) << 52);
 }
 
@@ -564,16 +568,21 @@ uint64_t ref_argmax(const float *x, size_t n)
 }
 
 /* sampling: p_i = logit_i * fl(1 / temp), softmax; xorshift64* draws
- * u = float(top 24 bits) * 2^-24; 1 - topp <= 1e-5: the first i whose running
- * sum (in order) is >= u; else keep p >= fl(fl(max p * 1) * (1 - topp)), target
- * = u * (their sum in order), the first kept i whose running sum is >=
- * target, else the last kept. */
+ * u = float(top 24 bits) * 2^-24; 1 - topp <= 1e-5: of the p > 0, the first
+ * whose running sum (in order) is >= u, else the last; otherwise keep p >=
+ * fl(fl(max p * 1) * (1 - topp)), target = u * (their sum in order), the first
+ * kept i whose running sum is >= target, else the last kept. A p of 0 is never
+ * picked. When fl(largest logit * fl(1 / temp)) is not finite, the largest
+ * logit's p (its first index) is 1 and the others 0. */
 uint64_t ref_sample(const float *logits, float *probs, size_t n, float temp,
                     float topp, uint64_t *rng)
 {
     float it = 1.0f / temp;
     for (size_t i = 0; i < n; i++) probs[i] = logits[i] * it;
     ref_softmax_ml(probs, n, 0);
+    uint64_t t = ref_argmax(logits, n);
+    if (!isfinite(logits[t] * it))
+        for (size_t i = 0; i < n; i++) probs[i] = i == t ? 1.0f : 0.0f;
     uint64_t s = *rng;
     s ^= s >> 12; s ^= s << 25; s ^= s >> 27;
     *rng = s;
@@ -582,8 +591,14 @@ uint64_t ref_sample(const float *logits, float *probs, size_t n, float temp,
     float om = 1.0f - topp;
     if (!(om > 1.0e-5f)) {
         float c = 0;
-        for (size_t i = 0; i < n; i++) { c = c + probs[i]; if (c >= u) return i; }
-        return n - 1;
+        uint64_t last = 0;
+        for (size_t i = 0; i < n; i++) {
+            if (!(probs[i] > 0)) continue;
+            last = i;
+            c = c + probs[i];
+            if (c >= u) return i;
+        }
+        return last;
     }
     float mp = probs[0];
     for (size_t i = 1; i < n; i++) mp = ref_max(mp, probs[i]);

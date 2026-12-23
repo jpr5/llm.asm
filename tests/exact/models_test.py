@@ -259,6 +259,9 @@ CASES.update({
     "ask-nemotron": case(nemotron, ask=True), "ask-llama": case(llama, ask=True), "ask-granite4h": case(granite4, ask=True), "ask-gemma4": case(gemma, ask=True),
     "ask-qwen35": case(lambda: qwen35(shape=(256, 512, 4, 4, 2, 256), rot=64, mtypes=dict(K4, **{t: Q5K for t in ("attn_v.weight", "attn_gate.weight", "ffn_down.weight", EMB)})), ask=True, q35=1), "ask-qwen3-moe": case(lambda: qwen_moe("qwen3", q3m=True, E=128, used=8), ask=True, q35=1),
     "ask-qwen4": case(lambda: qwen4(shape=dict(dim=512, head_dim=256, rot=64, per=2)), ask=True, q35=1),
+    # decays below 2^-1022 and below what binary64 can hold: 0 (docs/EXACT.md, "Corrections to 0.1")
+    "qwen35-forget-all": case(lambda: decays(qwen35(shape=(256, 512, 4, 4, 2, 256), rot=64, lin_heads=8, mtypes=K4), 8,
+                                             (-706.0, -709.5, -720.0, -744.0, -746.0, -1100.0, -2900.0, -1e6)), n=24, q35=1),
 })
 KV = ("f32", "f16", "q8")
 

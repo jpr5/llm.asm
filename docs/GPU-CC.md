@@ -71,11 +71,12 @@ then copies a counter the CPU left in shared memory to where the CPU watches.
 - **Key rotation** on Blackwell is **the client's job**. The driver neither watches
   the counts nor gives notice there: its timer and its trigger exist for Hopper
   only (read in 595.91.07). So for each channel:
-  1. With GET_KMB the client hands the driver a small buffer: four 64-bit counts,
-     messages and bytes, for each direction. The driver sets it to zero whenever it
-     gives keys, and reads it when the channel closes. Without it the driver logs a
-     failed assertion there.
-  2. The client adds every message to it. New keys are due after 24.3 billion blocks of
+  1. The client counts blocks and messages for itself. For a copy channel the driver looks at
+     no count. GET_KMB takes a buffer for them all the same, and on Blackwell the
+     driver never gives it back: it stays mapped in the kernel after the channel is gone,
+     two failed assertions a session in the log. So we hand one over for the security engine's
+     channel only, where the driver reads it at the close.
+  2. New keys are due after 24.3 billion blocks of
      16 bytes plus messages, about 389 GB, at the default setting (attacker's
      advantage 2^-60). `Keys.Due` says so from the lower mark the driver gives on,
      23.3 billion.
@@ -84,8 +85,8 @@ then copies a counter the CPU left in shared memory to where the CPU watches.
      keys open nothing any more.
 
   Forced on the card: 50 key changes for both channels and 100 new IVs in one run, with right
-  answers after each and an old key that opens nothing. The buffer must be ordinary memory:
-  the driver refuses one allocated as a notifier. On Hopper (H100) the driver does
+  answers after each and an old key that opens nothing. The security engine's count buffer must be
+  ordinary memory: the driver refuses one allocated as a notifier. On Hopper (H100) the driver does
   watch: it gives notice in the channel's third notifier, and the client has to stop
   and report itself idle (2080111A). That path is not built.
 - **The security engine's key** is one for all user processes on the card, and NVIDIA's own
@@ -242,8 +243,8 @@ Google's EK/AK root ─► intermediate ─► certificate of the VM's attestati
                                           │ signs (ECDSA P-256)
                                           ▼
 TPM quote  (SHA-256(nonce); PCRs 0-15)
-   ├─ PCR 4, 7, 14: boot loader, Secure Boot, added keys
-   ├─ PCR 8, 9: GRUB's commands, the kernel, its command line with the disk's root hash
+   ├─ PCR 0: the firmware, and Google's word that memory encryption is on
+   ├─ PCR 4, 7: our one signed file (kernel, command line with the disk's root hash, initrd), Secure Boot's keys
    └─ PCR 15 = base ⊕ engine ⊕ server ⊕ manifest ⊕ model ⊕ tls ⊕ receipt
                                           │ replayed, hashed with the nonce
                                           ▼
@@ -257,8 +258,20 @@ GPU report  (NVIDIA's root; confidential mode on, developer mode off)
 - **Verifier.** Google's root built in, the chain, the quote, the replay, the GPU's report over the
   same nonce. It refuses unless asked for by name (`--attest-platform google-vtpm`), and then
   opens with a warning that says whose word it is. A GPU report that is missing or bad fails.
-- **Pins.** `--pcr` for 4, 7, 8, 9 and 14. Without a pin for 8 and 9 the driver is not covered,
-  and the output has to say so.
+- **Pins.** `--pcr` for 4 and 7 with [our image](#the-image-for-it); 8, 9 and 14 too on one that GRUB
+  starts. Without them the driver is not covered, and the output has to say so.
+- **Google's root.** `EK/AK CA Root`, valid to 2122, SHA-256
+  `594759594b9b61524f6c8ef668f7177f7b9066bc0674f2f49fe9e052be78beb2`. Google's documentation names
+  the places in the TPM but, as far as we found, no fingerprint. Google publishes the certificate itself in its
+  open source [go-tpm-tools](https://github.com/google/go-tpm-tools/tree/main/server/ca-certs) and at
+  the address its intermediates name. Both copies are the same (December 23, 2026).
+  The intermediates change: the one that signed our VM's certificate is from May 2026 and not in that repository.
+  So the server fetches it from the address in the certificate and sends it along.
+- **SEV.** The certificate says nothing about it. By Google's source it names the zone, the project's
+  number and name, the VM's number and name, a security version and whether it is production. Which
+  technology is on stands in the boot log, in an event of PCR 0 (`GCE NonHostInfo`: 0 none, 1 SEV, 2
+  SEV-ES, 3 TDX, 4 SEV-SNP). So the evidence carries the boot log, the verifier replays it to the
+  quoted PCR 0, and fails if the log is missing or says "none".
 - **Privacy.** The certificate names the Google Cloud project and the VM in clear text. Google's
   signature covers it, so it cannot be cut out. Whoever gets the evidence can read it.
 
@@ -274,8 +287,37 @@ What our G4 showed, with Ubuntu's stock image and driver package:
 | `nvidia.ko` | signed by Canonical | the same, and under the disk's root hash |
 | initrd | the kernel is started without one first | a measured one, to open the sealed disk |
 
-Not checked: how Google publishes its root's fingerprint, and what the certificate says about
-SEV. Google writes the technology into the boot log, which the verifier would have to read.
+### The image for it
+
+Secure Boot on and unsigned modules refused is a matter of the image and of how the VM is made. The build
+needs:
+
+1. **Keys of our own.** A platform key, a key exchange key and a signing key, given to Google with the image
+   (`gcloud compute images create --platform-key-file --key-exchange-key-file --signature-database-file`).
+   Then the firmware starts what we signed and nothing else, not every system that
+   Microsoft's key covers. The signing key stays off the build machine.
+2. **One signed file** (UKI): Ubuntu's kernel, our initrd and the command line, made with `ukify`, signed, at
+   `EFI/BOOT/BOOTX64.EFI`. No shim, no GRUB, so no keys an owner could add.
+3. **The command line**: the root hash of the system disk, `module.sig_enforce=1`, `lockdown=integrity`.
+   Fixed in the file. The stub ignores any other while Secure Boot is on.
+4. **The system disk**, read-only under dm-verity, with what changes in memory only.
+5. **NVIDIA's modules from Ubuntu's package.** Canonical signed them (seen on our G4) and Ubuntu's kernel
+   trusts that key, so nothing of ours has to be signed again. The kernel and the module package have to be the same
+   version, pinned in the build.
+6. **Module loading closed** (`kernel.modules_disabled=1`) once `nvidia`, `nvidia-uvm`, the kernel's
+   ECDH and ECDSA modules, the network and the disk drivers are in, before the server opens its port.
+7. **No way in for root**: no SSH, no login on the serial console, no cloud-init, and **not Google's guest agent**,
+   which runs scripts from the VM's metadata as root. The token and the model's address come in as data that
+   the server reads.
+8. **The driver's start**: `nvidia-persistenced` with UVM persistence, the module options for the key
+   exchange, and the ready state, set only after the card's report has passed.
+9. **For Google**: the image marked as able to do UEFI, SEV and gVNIC, and the VM made with
+   `--shielded-secure-boot`.
+10. **The expected values**: the build prints PCR 4 and PCR 7 into `BUILD.JSON`. A new kernel or driver is a new
+    image with new values.
+
+Not tried: any of it. The first test is whether Ubuntu's kernel, started this way, loads NVIDIA's
+modules on a G4 at all.
 
 ## What a session costs
 
@@ -349,12 +391,47 @@ NVIDIA's own setup. All 6 were among the 26 starts that followed a long run (20,
 tokens or more, with key changes); none among the 41 after a short one or the 10 first
 after a boot. It happened with the GPU and with the CPU ringing. 25 seconds of patience
 did not help, nor did giving the channels back in NVIDIA's order. The driver logs no
-error of its own before it. We do not know the cause. Until then: one session per boot, which is how a server
-works anyway, and a restart of the server means a reset of the VM.
+error of its own before it.
+
+*What the driver's source says* (595.112.07, the version the card ran). A key change leaves
+nothing behind that could do this. A copy channel's keys and IVs belong to the channel and go with it;
+what stays is one seed, moved on by one step on both sides, and if the two sides
+disagreed the next message would be refused, not hang. The security engine's key and its
+channel count are touched only when a channel opens. The driver expects no idling, no stop and no last
+count from the client before a channel is freed. The numbers agree: short sessions with 10
+and with 50 key changes were followed by good starts. So the length of the run matters,
+not the keys.
+
+Two explanations are left:
+
+1. **The card is dropping its clocks** (the likelier one). A long run raises them, a short one does
+   not: after 20,000 tokens a key change took 5.5 ms, in short sessions 10.8. Each long run also
+   had one stall of about 2.1 ms, early, and never a second: the switch up. The switch down comes
+   some seconds after the work ends, when the next session is sending its first messages.
+   Others report this card (its workstation edition, without confidential mode) hanging
+   [when idle](https://forums.developer.nvidia.com/t/deterministic-xid-120-gsp-kernel-panic-on-rtx-pro-6000-blackwell-under-sustained-cublas-workload-595-84/376750?page=2),
+   and that keeping it out of the low power states stops it. We know that report from a search
+   result only. If this is it, **a server that rests between requests is at risk too**.
+2. **The count buffers that the driver never gave back**, above: two pages a session, freed but
+   still mapped. Our first runs on the card had none and never hung, but they were short.
+   It does not explain why only long runs matter. The probe no longer does it.
+
+*The experiment that tells them apart*, about 15 minutes:
+
+| step | if the clocks | if the buffers | if neither |
+|---|---|---|---|
+| A. up to 20 long runs, one after the other, with the new probe | hangs, about 1 start in 4 | 20 good starts | hangs |
+| B. the same with the clocks locked (`nvidia-smi -lgc`, `-lmc`) | 20 good starts | 20 good starts | hangs |
+| C. one session, 8 rests of 20 seconds, work after each (`-again 8 -idle 20s`) | may hang: then a server has to keep the clocks up | good | |
+
+At 1 in 4, twenty good starts by luck have a chance below 1 in 100. If the clocks cannot be locked in
+confidential mode, B waits a minute between the runs instead.
+
+Until then: one session per boot, and a restart of the server means a reset of the VM.
 
 ## Before this is more than a proof
 
-1. The hang at the start of a session after a long one.
+1. The hang at the start of a session: the experiment above.
 2. The platform for Google's G4, the sealed disk and the evidence for it, above.
 3. The block shared by the worker and the server, and `tieops` on protected memory:
    its launch slots and code are written through the window today.

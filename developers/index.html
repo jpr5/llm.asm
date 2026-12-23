@@ -45,7 +45,7 @@
     <a class="brand" href="/" aria-label="TIE, Trusted Inference Engine, home">
       <img class="logo-light" src="/brand/tie-color-light.svg" width="26" height="32" alt="">
       <img class="logo-dark" src="/brand/tie-color-dark.svg" width="26" height="32" alt="">
-      <span class="brand-name">TIE<span class="tm">&trade;</span></span>
+      <span class="brand-name">TIE</span>
       <span class="brand-long">Trusted Inference Engine</span>
     </a>
     <div class="top-end">
@@ -62,7 +62,7 @@
           <li class="nav-out nav-split"><a href="/">For Business</a></li>
           <li class="nav-out"><a href="/models/">Models</a></li>
           <li class="nav-out"><a href="/how-llms-work/">How LLMs work</a></li>
-          <li class="nav-out"><a href="https://github.com/jpr5/llm.asm">GitHub</a></li>
+          <li class="nav-out"><a href="/about/">About</a></li>
         </ul>
       </details>
     </nav>
@@ -180,7 +180,8 @@
     <div class="prose">
       <h2 id="h-self">Completely self-contained</h2>
       <p>The engine is hand-written assembly for ARM64 and x86-64, linked into one static binary. It doesn't load a C library, a Python runtime, a tensor framework or a GPU toolkit: it makes its own system calls and does its own math. There is no dependency tree to resolve, pin or patch.</p>
-      <p>Models are the standard GGUF files from Hugging Face, loaded as they are. Pick a file, checksum it and keep it: in exact mode the same file, input, settings and TIE version give the same bytes on Intel, AMD and ARM, at any thread count, every time.</p>
+      <p>Models are the standard GGUF files from Hugging Face, loaded as they are. Pick a file, checksum it and keep it: in exact mode the same file, input, settings and TIE version give the same bytes on Intel, AMD, ARM and NVIDIA, at any thread count, every time.</p>
+      <p>TIE is built on llm.asm. <a href="/about/">What it added, and what it gives back</a></p>
     </div>
     <dl class="ways ways-self">
       <div>
@@ -237,7 +238,9 @@
         <dt>A tiny surface to secure</dt>
         <dd>Under 50,000 lines of assembly code, where a typical self-hosted stack runs to tens of millions: the inference engine (31,000 to 33,000) and the boot code, network drivers, TCP/IP and HTTP (12,000 to 14,000), not counting comments or blank lines. The ARM image is the larger of the two. That is everything between the cloud's firmware and the model. No shell, no SSH, no package manager, no second process: nobody can log in, and you patch it by replacing the image. Apple took the same line for its own cloud AI, publishing the software it runs so outsiders can check it. <cite><a href="https://security.apple.com/blog/private-cloud-compute/">Apple Private Cloud Compute</a></cite></dd>
         <dt>Same input, same answer</dt>
-        <dd>The model is a file you pick, checksum and keep. Exact mode gives byte-identical output on ARM64 and x86-64, so answers change only when you change the file, the settings or the TIE version. Our images use the faster mode on ARM64, on Intel with AMX and on AMD from Zen 4: answers still repeat run to run and match across chips, but can differ from exact mode in the last digits. Set <code>TIE_EXACT=1</code> for exact mode on any image. Most servers can't promise this: even at temperature 0, their answers shift with how requests are batched together. <cite><a href="https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/">Thinking Machines, 2025</a></cite></dd>
+        <dd>The model is a file you pick, checksum and keep. Exact mode gives byte-identical output on ARM64 and x86-64, so answers change only when you change the file, the settings or the TIE version. On NVIDIA GPUs, Qwen3-4B and Qwen3.5-4B give those same bytes. Our images use the faster mode on GPUs, on ARM64, on Intel with AMX and on AMD from Zen 4: answers still repeat run to run and match across chips, but can differ from exact mode in the last digits. Set <code>TIE_EXACT=1</code> for exact mode on any image. Most servers can't promise this: even at temperature 0, their answers shift with how requests are batched together. <cite><a href="https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/">Thinking Machines, 2025</a></cite></dd>
+        <dt>Proof of what's running</dt>
+        <dd>Build an image with <code>tie build --attest</code>, run it on an AMD SEV-SNP confidential VM, and <code>tie verify --attest</code> checks the engine, the server, the model file and the TLS key against AMD's signature chain. The container has run and verified on Azure, AWS and Google Cloud; the bare-metal image attests on Azure. It is off by default, and our published images leave the code out. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/ATTESTATION.md">How it works</a></dd>
         <dt>Data never leaves your network</dt>
         <dd>No outside API is involved. Prompts and outputs stay on your own machines, and the server works air-gapped. Gartner expects a fifth of current cloud workloads to move to local providers in 2026, driven by sovereignty concerns. <cite><a href="https://www.gartner.com/en/newsroom/press-releases/2026-02-09-gartner-says-worldwide-sovereign-cloud-iaas-spending-will-total-us-dollars-80-billion-in-2026">Gartner, Feb 2026</a></cite></dd>
       </dl>
@@ -402,16 +405,16 @@ gcloud compute instances create tie --zone us-central1-a --machine-type c4a-stan
           <li><strong>Runs on the CPUs you have</strong> <span>x86-64 and Arm64. A container for Docker, Helm or any Linux host, and on a Mac or Windows PC through Docker. Images with no operating system on AWS, Azure and Google Cloud.</span></li>
           <li><strong>NVIDIA GPUs on AWS and Google Cloud</strong> <span>Images with no operating system for Qwen3-4B and Qwen3.5-4B: the A10G, L4 and L40S on AWS (g5, g6 and g6e, in us-west-2) and the L4 on Google Cloud (G2).</span></li>
           <li><strong>Apple Silicon GPUs</strong> <span>A native macOS program you build from source, with exact mode included. Tested on an M5 Max so far. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/METAL.md#packaging">How to build it</a></span></li>
-          <li><strong>Exact mode</strong> <span>The same bytes on every CPU and at every thread count.</span></li>
+          <li><strong>Exact mode</strong> <span>The same bytes on every CPU and at every thread count, and on NVIDIA GPUs with Qwen3-4B and Qwen3.5-4B.</span></li>
           <li><strong>Faster than llama.cpp</strong> <span>Overall, on the same CPU. <a href="#fast">The benchmarks</a></span></li>
         </ul>
       </div>
       <div>
         <h3>Coming next</h3>
         <ol class="road-queue">
-          <li class="soon"><strong>Exact mode on NVIDIA GPUs</strong> <span>The same answer as on CPU, byte for byte.</span></li>
-          <li><strong>NVIDIA GPUs in containers</strong> <span>On your own Linux hosts and on Kubernetes.</span></li>
+          <li class="soon"><strong>NVIDIA GPUs in containers</strong> <span>On your own Linux hosts and on Kubernetes.</span></li>
           <li><strong>A ready-made Mac download</strong> <span>TIE for Apple Silicon GPUs, with nothing to build.</span></li>
+          <li><strong>Faster long prompts in exact mode on GPUs</strong></li>
           <li><strong>More models on GPU</strong></li>
           <li><strong>NVIDIA GPUs on Azure</strong></li>
         </ol>
@@ -428,6 +431,7 @@ gcloud compute instances create tie --zone us-central1-a --machine-type c4a-stan
     <p class="foot-brand"><img class="logo-light" src="/brand/tie-color-light.svg" width="20" height="24" alt=""><img class="logo-dark" src="/brand/tie-color-dark.svg" width="20" height="24" alt=""> <span>TIE, the Trusted Inference Engine. MIT licensed, built by <a href="https://www.linkedin.com/in/jordanritter">Jordan Ritter</a>. <span class="foot-tm">TIE and Trusted Inference Engine are trademarks of Trusted Inference LLC.</span></span></p>
     <ul class="foot-links">
       <li><a href="/">For Business</a></li>
+      <li><a href="/about/">About</a></li>
       <li><a href="https://github.com/jpr5/llm.asm">GitHub</a></li>
       <li><a href="/models/">Models</a></li>
       <li><a href="/how-llms-work/">How LLMs work</a></li>

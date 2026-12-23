@@ -144,6 +144,9 @@ On December 23, 2026, on a Google Cloud G4 (g4-standard-48: 48 CPUs, RTX PRO 600
 mode, with Unsloth's Qwen3-4B Q4_K_M, as an ordinary user, alone on the card. "Exact" is the build with
 `SM120_EXACT=1`; the ordinary Blackwell build refuses exact mode ([GPU-OPS.md](GPU-OPS.md#the-sm120-build-blackwell)).
 
+All of this ran with tie-exact/0.1. The kernels have changed since for 0.2 ([EXACT.md](EXACT.md#version)), and 0.2 has not run on a Blackwell card. Nothing
+should differ: the recorded answers of this very file are the same bytes in both versions, on CPUs and on four other NVIDIA cards.
+
 **Exact mode, against the CPU engine's exact mode on the same machine** (two machines, one after the other):
 
 | prompt | runs | 80 greedy tokens | scores after the prompt |

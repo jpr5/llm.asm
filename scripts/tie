@@ -824,7 +824,8 @@ def build_gpu(rowname, fams, weights, m, out, env, model_name, engine):
         os.makedirs(lic)
         run_dist("licenses.sh", [rowname, "raw", lic], dict(env, BUILD_MANIFEST=path))
         img = os.path.join(out, "gpu", "%s-%s-v%s-amd64-%s.img" % (env.get("PROJECT", "tie"), rowname, env["VERSION"], fam))
-        e = dict(env, WEIGHTS=weights, MODEL_NAME=model_name, LICENSES_DIR=lic, BUILD_MANIFEST=path, GPU_EFI=efi)
+        e = dict(env, WEIGHTS=weights, MODEL_NAME=model_name, LICENSES_DIR=lic, BUILD_MANIFEST=path, GPU_EFI=efi,
+                 REVISION=m["engine"]["revision"])
         say("+ sh scripts/gpu/image.sh %s %s" % (fam, img))
         if subprocess.run(["sh", os.path.join(REPO, "scripts", "gpu", "image.sh"), fam, img], env=e).returncode:
             raise Refused("scripts/gpu/image.sh %s failed" % fam)

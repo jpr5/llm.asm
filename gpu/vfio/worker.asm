@@ -25,7 +25,8 @@
 ;     CPU engine's worker makes them. So do a SCORE's and a POINT's.
 ;   - SCORE (/v1/rerank, /v1/decide) for every model that writes tokens; POINT
 ;     (/v1/embeddings) for an embedding model, which answers nothing else.
-;   - One TOKEN frame per generated token, with its id and its bytes.
+;   - One TOKEN frame per generated token, with its id and its bytes; with
+;     PROMPT the prompt's ids first (replay receipts, docs/RECEIPTS.md).
 ;   - One request at a time (one slot); READY says so (with --slots: 1).
 ;   - Every request starts from an empty cache: without --slots a GENERATE
 ;     must carry RESET (the front end always sets it).

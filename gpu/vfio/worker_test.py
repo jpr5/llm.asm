@@ -175,7 +175,7 @@ p = subprocess.run([PROG, "-m", MODEL, "--fast", "--worker"], capture_output=Tru
 check("args: --fast with TIE_EXACT=1 -> exit 78, says why", p.returncode == 78 and b"TIE_EXACT=1 asks for exact mode" in p.stderr)
 p = subprocess.run([PROG, "-m", MODEL], capture_output=True)
 check("args: no --worker -> exit 2, usage", p.returncode == 2 and b"usage" in p.stdout + p.stderr)
-if any(n.startswith("noiommu-") for n in os.listdir("/dev/vfio")):
+if os.path.isdir("/dev/vfio") and any(n.startswith("noiommu-") for n in os.listdir("/dev/vfio")):
     env = {k: v for k, v in os.environ.items() if k != "TIE_GPU_FULL_HOST_ACCESS"}
     p = subprocess.run([PROG, "-m", MODEL, "--worker"], capture_output=True, env=env, stdin=subprocess.DEVNULL)
     check("no IOMMU, no TIE_GPU_FULL_HOST_ACCESS=1 -> refused, exit 2", p.returncode == 2 and b"TIE_GPU_FULL_HOST_ACCESS=1" in p.stderr
@@ -363,10 +363,11 @@ if not QUICK:
 w = W(("-c", "64", "--fast"))
 R3 = ready_info(w.ready)
 check("-c 64: READY context 64, 36 or 76 bytes (no --slots)", R3["ctx"] == 64 and len(w.ready) in (36, 76))
+check("-c 64: READY max_gen as the CPU engines'", R3["max_gen"] == 8192, R3["max_gen"])
 s3 = chat_segments(R3, [("user", SHORT)])
 w.send(gen(s3, max_tokens=60))
 _, d, e = w.until_done()
-check("-c 64: prompt + max_tokens over it -> ERROR 8", e is not None and e[0] == 8, e and e[1])
+check("-c 64: max_tokens over it: DONE stop 3 when it is full", d is not None and d[0] == 3 and d[2] + d[3] == 65, d or e)
 w.send(gen(s3, max_tokens=8))
 _, d, e = w.until_done()
 check("-c 64: one that fits is served", d is not None, e and e[1])

@@ -328,12 +328,7 @@ lv_main:
 .cap:
     mov [rel g_cap],rax
     mov [rel g_ctx],rax                 ; the engine's own checks: that context
-    mov rcx,[rel g_info+EI_MAX_TOKENS]
-    mov edx,MAX_GEN
-    cmp rcx,rdx
-    cmova rcx,rdx
-    cmp rcx,rax
-    cmova rcx,rax
+    mov rcx,[rel g_info+EI_MAX_TOKENS]  ; (above the context too: the answer ends there)
     mov [rel g_maxgen],rcx
     call send_ready
     KPUTS "tie-gpu: READY: vocabulary "

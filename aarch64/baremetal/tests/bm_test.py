@@ -1258,7 +1258,8 @@ def cmd_receipt(args):
     try:
         m.wait_for(b"http: listening")
         go = start_go(args, model, smp, gport, ("-build-manifest", os.path.join(tmp, "BUILD.JSON")))
-        for name, body in RECEIPT_REQUESTS:
+        full = ("max_tokens past the context", {"messages": [U("hello")], "max_tokens": 8192, "seed": 2, "receipt": True})
+        for name, body in RECEIPT_REQUESTS + ([full] if "/gpu/" in str(args.efi) else []):
             stream = isinstance(body, dict) and body.get("stream", False)
             a, b = (post(p, "/v1/chat/completions", body) for p in (bport, gport))
             ra, rb = receipt(a), receipt(b)

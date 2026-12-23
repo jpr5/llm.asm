@@ -478,7 +478,8 @@ no-OS image:
   starts from an empty cache.
 - `-c N` below the model's context caps it.  A prompt longer than the context
   is ERROR 8 (the server's 400 `context_length_exceeded`); an answer ends when
-  the context is full, as the CPU engine's does.
+  the context is full, as the CPU engine's does.  `max_tokens` may be above the
+  context, up to the CPU engines' 8,192.
 - Refused, never ignored, each with ERROR 5 and its reason, which the
   server answers as 400 "engine rejected the request: ... is not supported
   by the GPU engine": `logprobs` / `top_logprobs`, `logit_bias`,

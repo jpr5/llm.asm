@@ -36,7 +36,6 @@
 .about-lede { max-width: 54ch; margin-bottom: 0; }
 .about-prose h2 { margin-bottom: 1.3rem; }
 .about-prose p { font-size: 1.1rem; line-height: 1.65; }
-#back .more { margin-top: 1.2rem; }
 .about-grid { margin-top: 2.2rem; }
 .about-grid > div { border-bottom: 1px solid var(--line); }
 .about-grid dd { border-bottom: 0; padding-right: 0; }
@@ -45,6 +44,7 @@
   .about-grid > div { border-bottom: 0; border-top: 1px solid var(--line-strong); }
 }
 @media (min-width: 1000px) { .about-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (min-width: 1000px) { .about-four { grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: 2.2rem; } }
 </style>
 <script src="/assets/site.js?v=2" defer></script>
 <script src="/assets/field.js?v=3" defer></script>
@@ -180,37 +180,56 @@
 </section>
 
 <section id="credit" aria-labelledby="h-credit">
-  <div class="wrap split">
+  <div class="wrap">
     <div class="prose">
-      <h2 id="h-credit">What's still llm.asm's</h2>
+      <h2 id="h-credit">What's still llm.asm</h2>
       <p>A lot, and TIE wouldn't exist without it. The original authors keep the copyright on their code, and it's credited in the source.</p>
     </div>
-    <dl class="checks">
-      <dt>The x86-64 engine</dt>
-      <dd>TIE's engine for Intel and AMD began as llm.asm's, and its design is what I followed when I wrote the ARM one.</dd>
-      <dt>The NVIDIA driver</dt>
-      <dd>TIE's GPU images start the card with llm.asm's driver, which talks to the hardware without CUDA, and run many of its GPU kernels. I added the cloud images, exact mode and some of the speed.</dd>
-      <dt>The first no-OS image</dt>
-      <dd>Booting straight into a model was llm.asm's idea. TIE took it to the cloud, with its own drivers and network code.</dd>
-      <dt>Work from its contributors</dt>
-      <dd>Many people build llm.asm. The first Qwen3.5 support, for one, came from <a href="https://github.com/tcsenpai">tcsenpai</a>.</dd>
+    <dl class="claims about-grid about-four">
+      <div>
+        <dt>The x86-64 engine</dt>
+        <dd>TIE's engine for Intel and AMD began as llm.asm's, and its design is what I followed when I wrote the ARM one.</dd>
+      </div>
+      <div>
+        <dt>The NVIDIA driver</dt>
+        <dd>TIE's GPU images start the card with llm.asm's driver, which talks to the hardware without CUDA, and run many of its GPU kernels. I added the cloud images, exact mode and some of the speed.</dd>
+      </div>
+      <div>
+        <dt>The first no-OS image</dt>
+        <dd>Booting straight into a model was llm.asm's idea. TIE took it to the cloud, with its own drivers and network code.</dd>
+      </div>
+      <div>
+        <dt>Work from its contributors</dt>
+        <dd>Many people build llm.asm. The first Qwen3.5 support, for one, came from <a href="https://github.com/tcsenpai">tcsenpai</a>.</dd>
+      </div>
     </dl>
   </div>
 </section>
 
 <section id="back" class="band" aria-labelledby="h-back">
-  <div class="wrap split">
+  <div class="wrap">
     <div class="prose">
       <h2 id="h-back">What TIE gives back</h2>
-      <p>When I fix something that helps the engine itself, I offer it to llm.asm. As of December 22, 2026, 31 of my changes have been merged there.</p>
-      <p class="more"><a href="https://github.com/alesha-pro/llm.asm/pulls?q=is%3Apr+author%3Ajpr5">Every one, on GitHub</a></p>
+      <p>When I fix something that helps the engine itself, I offer it to llm.asm. As of December 22, 2026, 31 of my changes have been merged there. <a href="https://github.com/alesha-pro/llm.asm/pulls?q=is%3Apr+author%3Ajpr5">Every one, on GitHub</a></p>
     </div>
-    <ul class="ruled road-today">
-      <li><strong>Speed</strong> <span>Faster kernels for 4-bit and 6-bit models on NVIDIA GPUs, and for newer Intel and AMD chips.</span></li>
-      <li><strong>Hardware</strong> <span>Support for NVIDIA's L4 and L40S, the cards the big clouds rent out.</span></li>
-      <li><strong>Correctness</strong> <span>Timing bugs in the GPU code that could change an answer, prompts that were cut short, and damaged model files that used to load anyway.</span></li>
-      <li><strong>Structure and tests</strong> <span>A common way to describe a model to the GPU engine, and an emulator that tests GPU code with no GPU.</span></li>
-    </ul>
+    <dl class="claims about-grid about-four">
+      <div>
+        <dt>Speed</dt>
+        <dd>Faster kernels for 4-bit and 6-bit models on NVIDIA GPUs, and for newer Intel and AMD chips.</dd>
+      </div>
+      <div>
+        <dt>Hardware</dt>
+        <dd>Support for NVIDIA's L4 and L40S, the cards the big clouds rent out.</dd>
+      </div>
+      <div>
+        <dt>Correctness</dt>
+        <dd>Timing bugs in the GPU code that could change an answer, prompts that were cut short, and damaged model files that used to load anyway.</dd>
+      </div>
+      <div>
+        <dt>Structure and tests</dt>
+        <dd>A common way to describe a model to the GPU engine, and an emulator that tests GPU code with no GPU.</dd>
+      </div>
+    </dl>
   </div>
 </section>
 

@@ -47,6 +47,10 @@
 # which anyone can read with describe-images and compare with the release's
 # .sha256. The AMI ids are written to IMG.aws.txt for the release.
 #
+# Run again after a failure it goes on where it stopped: an AMI of this name
+# whose description has this raw image's sha256 is taken up, in each region;
+# any other is refused, before the upload.
+#
 # Public AMIs: an AMI with an encrypted snapshot cannot be public, and with
 # EBS encryption by default on in a region, import and copy make encrypted
 # snapshots; the script checks that setting in every region first and stops.
@@ -160,6 +164,20 @@ wait_ami() {
 	done
 }
 
+# have_ami REGION: HAVE, the account's AMI of this name there if it was made of
+# this raw image, empty if there is none; one of another image stops the script
+have_ami() {
+	HAVE=""
+	[ -z "$DRY_RUN" ] || return 0
+	_line=$(aws ec2 describe-images --region "$1" --owners self --include-deprecated --filters "Name=name,Values=$AMI_NAME" \
+	        --query 'Images[0].[ImageId,Description]' --output text) || die "$1: describe-images failed"
+	case $_line in
+	ami-*"raw image sha256 $ISHA"*) HAVE=$(printf '%s\n' "$_line" | awk '{print $1; exit}'); say "# $1: $AMI_NAME exists, of this raw image: $HAVE taken up" ;;
+	ami-*) die "$1: $AMI_NAME exists and is of another raw image than $ISHA: $_line. Deregister it first to publish it again" ;;
+	esac
+}
+if [ -z "$AMI_ID" ]; then have_ami "$AWS_REGION"; AMI_ID=$HAVE; fi
+
 # 0. read-only checks in every region, then the account setting if allowed
 if [ "$VISIBILITY" = public ]; then
 	BLOCKED=""
@@ -270,10 +288,13 @@ for R in $PUBLISH_REGIONS; do
 	if [ "$R" = "$AWS_REGION" ]; then
 		RAMI=$AMI
 	else
-		cap RAMI aws ec2 copy-image --region "$R" --source-region "$AWS_REGION" --source-image-id "$AMI" \
-			--name "$AMI_NAME" --description "$DESC" \
-			--query ImageId --output text
-		[ -n "$DRY_RUN" ] || printf '%s\t%s\t%s\n' "$R" "$RAMI" "(snapshot of the copy)" >> "$STATE/aws.tsv"
+		have_ami "$R"; RAMI=$HAVE
+		if [ -z "$RAMI" ]; then
+			cap RAMI aws ec2 copy-image --region "$R" --source-region "$AWS_REGION" --source-image-id "$AMI" \
+				--name "$AMI_NAME" --description "$DESC" \
+				--query ImageId --output text
+			[ -n "$DRY_RUN" ] || printf '%s\t%s\t%s\n' "$R" "$RAMI" "(snapshot of the copy)" >> "$STATE/aws.tsv"
+		fi
 		wait_ami "$R" "$RAMI"
 	fi
 	if [ -n "$DEPRECATE_AT" ]; then

@@ -27,6 +27,10 @@
 # policy that restricts IAM members to its own domain
 # (iam.allowedPolicyMemberDomains) makes that step fail. The image path is
 # written to IMG.gcp.txt for the release.
+#
+# Run again after a failure it goes on where it stopped: an image of this name
+# whose description has this raw image's sha256 is taken up; any other is
+# refused. The upload is deleted when a step fails.
 . "$(dirname "$0")/config.sh"
 [ $# -eq 1 ] || die "usage: publish-gcp.sh [--dry-run] ROW"
 row "$1"
@@ -49,9 +53,12 @@ STATE="$WORK/publish"
 TAR="$STATE/$NAME.tar.gz"
 OBJ="gs://$BUCKET/dist/$NAME.tar.gz"
 if [ -f "$IMG.sha256" ]; then ISHA=$(cut -d ' ' -f 1 < "$IMG.sha256"); else ISHA="<sha256 of $RAWNAME>"; fi
-if gcloud compute images describe "$NAME" --project "$GCP_PROJECT" --format='value(name)' >/dev/null 2>&1; then
-	die "image $NAME exists in $GCP_PROJECT already (delete it first to publish it again)"
-fi
+HAVE=$(gcloud compute images describe "$NAME" --project "$GCP_PROJECT" --format='value(status,description)' 2>/dev/null) || HAVE=""
+case $HAVE in
+'') ;;
+READY*"raw image sha256 $ISHA") say "# image $NAME exists in $GCP_PROJECT, of this raw image: taken up" ;;
+*) die "image $NAME exists in $GCP_PROJECT already and is not READY or not of this raw image (sha256 $ISHA): $HAVE. Delete it first to publish it again" ;;
+esac
 
 say "publish-gcp: image $NAME, family $FAMILY, project $GCP_PROJECT ($VISIBILITY)"
 say ""
@@ -70,6 +77,7 @@ publish_gate
 
 g() { run gcloud "$@" --project "$GCP_PROJECT"; }
 
+if [ -z "$HAVE" ]; then
 # 1. pack (rig: gcp/pack.py)
 [ -n "$DRY_RUN" ] || mkdir -p "$STATE"
 run python3 "$REPO/scripts/baremetal/gcp/pack.py" "$IMG" "$TAR"
@@ -81,6 +89,7 @@ if [ -n "$DRY_RUN" ]; then
 elif ! gcloud storage buckets describe "gs://$BUCKET" --project "$GCP_PROJECT" --format='value(name)' >/dev/null 2>&1; then
 	g storage buckets create "gs://$BUCKET" --location "$GCP_LOCATION" --uniform-bucket-level-access --public-access-prevention
 fi
+[ -n "$DRY_RUN" ] || trap 'gcloud storage rm "$OBJ" --project "$GCP_PROJECT" >/dev/null 2>&1 || true' EXIT
 g storage cp "$TAR" "$OBJ"
 
 # 3. image (rig: make_image of gcp/config.sh, plus the family)
@@ -89,11 +98,13 @@ g compute images create "$NAME" --source-uri "$OBJ" --architecture "$GCP_ARCH" \
 	--description "$PROJECT $VERSION, $R_MODEL $R_QUANT, no operating system, raw image sha256 $ISHA" \
 	--labels "project=$(safe "$PROJECT"),row=$(safe "$ROW"),version=$(safe "v$VERSION"),arch=$RAW_ARCH"
 g storage rm "$OBJ"
+trap - EXIT
 [ -n "$DRY_RUN" ] || rm -f "$TAR"
+fi
 
 # 4. public
 if [ "$VISIBILITY" = public ]; then
-	g compute images add-iam-policy-binding "$NAME" --member=allAuthenticatedUsers --role=roles/compute.imageUser
+	retry gcloud compute images add-iam-policy-binding "$NAME" --member=allAuthenticatedUsers --role=roles/compute.imageUser --project "$GCP_PROJECT"
 fi
 say "image projects/$GCP_PROJECT/global/images/$NAME, family projects/$GCP_PROJECT/global/images/family/$FAMILY ($VISIBILITY)"
 [ -n "$DRY_RUN" ] || printf '%s\t%s\t%s\t%s\n' "$GCP_LOCATION" "projects/$GCP_PROJECT/global/images/$NAME" \

@@ -77,7 +77,7 @@ UD=$(mktemp "${TMPDIR:-/tmp}/userdata.XXXXXX")
 printf 'TIE_TOKEN=%s\n' "$TOKEN" > "$UD"
 
 if [ -n "$EXTERNAL_IP" ]; then
-	: "${MYIP:=$(curl -fsS https://checkip.amazonaws.com)}"
+	: "${MYIP:=$(curl -fsS --retry 5 --retry-all-errors https://checkip.amazonaws.com)}"
 	FROM="$MYIP/32" NIC="network=$NETWORK,nic-type=$NIC_TYPE"
 else
 	FROM=35.235.240.0/20 NIC="network=$NETWORK,nic-type=$NIC_TYPE,no-address"

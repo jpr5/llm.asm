@@ -26,14 +26,14 @@ esac
 
 digest_of() {  # digest_of REF: the manifest digest behind REF, empty if there is none
 	case $COPY_TOOL in
-	crane) crane digest "$1" 2>/dev/null || true ;;
+	crane) sh "$REPO/scripts/ci/tag-digest.sh" "$1" ;;   # fails when the registry does not say
 	skopeo) skopeo inspect --raw "docker://$1" 2>/dev/null | sha256sum | sed -n 's/^\([0-9a-f]\{64\}\).*/sha256:\1/p' ;;
 	imagetools) docker buildx imagetools inspect "$1" --format '{{.Manifest.Digest}}' 2>/dev/null || true ;;
 	esac
 }
 copy() {  # copy SRC DST
 	case $COPY_TOOL in
-	crane) run crane copy "$1" "$2" ;;
+	crane) retry crane copy "$1" "$2" ;;
 	skopeo) run skopeo copy --all --preserve-digests "docker://$1" "docker://$2" ;;
 	imagetools) run docker buildx imagetools create -t "$2" "$1" ;;
 	esac
@@ -43,7 +43,7 @@ SRC="$IMAGE_REPO@$DIGEST"
 for M in $MIRRORS; do
 	DST="$M:$T_VERSION"
 	if [ -z "$DRY_RUN" ]; then
-		HAVE=$(digest_of "$DST")
+		HAVE=$(digest_of "$DST") || die "cannot tell whether $DST exists"
 		# skopeo of nothing hashes the empty string
 		[ "$HAVE" = sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 ] && HAVE=""
 		if [ "$HAVE" = "$DIGEST" ]; then say "$DST is already $DIGEST"; continue; fi
@@ -53,7 +53,7 @@ for M in $MIRRORS; do
 	if [ -n "$DRY_RUN" ]; then
 		say "+ check that $DST has digest $DIGEST"
 	else
-		GOT=$(digest_of "$DST")
+		GOT=$(digest_of "$DST") || GOT=""
 		[ "$GOT" = "$DIGEST" ] || die "$DST has digest '$GOT' after the copy, expected $DIGEST"
 		say "$DST = $DIGEST"
 	fi

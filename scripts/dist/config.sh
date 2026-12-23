@@ -390,6 +390,22 @@ publish_gate() {
 	fi
 }
 
+# gh_release TAG ARGS...: GH_REL, what `gh release view` says of the release TAG
+# of GH_REPO; returns 1 when GitHub says there is none. Any other failure is
+# tried again and then stops the caller: taken for "none", it would make a
+# second draft for the tag.
+gh_release() {
+	_t=$1; shift
+	for _p in 5 10 20 0; do
+		_e=$(mktemp "${TMPDIR:-/tmp}/gh.XXXXXX")
+		if GH_REL=$(gh release view "$_t" --repo "$GH_REPO" "$@" 2> "$_e"); then rm -f "$_e"; return 0; fi
+		_m=$(cat "$_e"); rm -f "$_e"
+		case $_m in *"release not found"*) return 1 ;; esac
+		[ "$_p" = 0 ] || sleep "$_p"
+	done
+	die "cannot tell whether $GH_REPO has a release $_t: $_m"
+}
+
 # --- the releases whose cloud images stay (prune-*.sh) ---
 # support_load: SUPPORT, the releases exact-support.tsv names (exact-support.sh
 # list). Whatever is wrong with the file stops the caller.

@@ -118,6 +118,7 @@ cat > "$T/bin/docker" <<'EOF'
 #!/bin/sh
 echo "docker $*" >> "$STUB/calls"
 [ "$1 $2 $3" = "buildx imagetools inspect" ] || exit 0
+[ ! -f "$STUB/docker.down" ] || { echo "ERROR: failed to do request: connection reset by peer" >&2; exit 1; }
 [ -f "$STUB/docker.digest" ] || { echo "ERROR: $4: not found" >&2; exit 1; }
 case "$*" in
 *".Manifest.Digest"*) cat "$STUB/docker.digest" ;;
@@ -183,6 +184,7 @@ case "$1 $2" in
 "ec2 describe-images") case "$*" in
 	*"[Name,ImageId,State"*) cat "$STUB/amis.$region" 2>/dev/null ;;
 	*"block-device-mapping.snapshot-id"*) s=$(printf '%s\n' "$*" | sed -n 's/.*snapshot-id,Values=\([^ ]*\).*/\1/p'); cat "$STUB/used.$s" 2>/dev/null ;;
+	*"[ImageId,Description]"*) cat "$STUB/have.$region" 2>/dev/null || echo None ;;
 	*"[ImageId,Public"*) n=$(printf '%s\n' "$*" | sed -n 's/.*Name=name,Values=\([^ ]*\).*/\1/p'); cat "$STUB/img.$region.$n" 2>/dev/null || echo None ;;
 	*OwnerId*) echo 111122223333 ;; *"length(Images)"*) cat "$STUB/public.$region" 2>/dev/null || echo 0 ;; *) echo available ;; esac ;;
 "service-quotas get-service-quota") q=$(cat "$STUB/quota.$region" 2>/dev/null || echo 5.0); [ "$q" != FAIL ] || exit 254; echo "$q" ;;
@@ -190,25 +192,41 @@ case "$1 $2" in
 esac
 exit 0
 EOF
+# crane: digest answers from $STUB/crane.REF (/ and : as _): a digest, or an
+# error text that starts with "!"; no such file: MANIFEST_UNKNOWN
+cat > "$T/bin/crane" <<'EOF'
+#!/bin/sh
+echo "crane $*" >> "$STUB/calls"
+f="$STUB/crane.$(printf '%s' "$2" | tr '/:' '__')"
+case $1 in
+digest) l=$(cat "$f" 2>/dev/null || echo '!MANIFEST_UNKNOWN: manifest unknown')
+	case $l in '!'*) echo "Error: ${l#?}" >&2; exit 1 ;; esac; echo "$l" ;;
+copy) echo "${2#*@}" > "$STUB/crane.$(printf '%s' "$3" | tr '/:' '__')" ;;
+esac
+EOF
 # az, gcloud: every call recorded; a storage key, a gallery's public name.
 # az: $STUB/az.gallery holds the gallery's sharing (Community, or empty for a
 # private one); no such file: there is no gallery. $STUB/az.defs and
 # $STUB/az.versions.DEF list image definitions and versions (NAME<TAB>STATE).
 # gcloud: $STUB/gcloud.images lists images (NAME<TAB>FAMILY<TAB>STATUS); an
-# image named in $STUB/gcloud.exists exists already.
+# image named in $STUB/gcloud.exists (NAME<TAB>STATUS<TAB>DESCRIPTION) exists
+# already; $STUB/gcloud.quotas is the project's (METRIC<TAB>LIMIT<TAB>USAGE).
+# $STUB/az.definition: the definition of the row exists; $STUB/az.version: its
+# version (STATE, then the sha256). A call that has the text in $STUB/fail fails.
 cat > "$T/bin/az" <<'EOF'
 #!/bin/sh
 echo "az $*" >> "$STUB/calls"
+[ ! -s "$STUB/fail" ] || ! printf '%s\n' "$*" | grep -qFf "$STUB/fail" || exit 1
 case "$1 $2" in
 "storage account") case "$3" in keys) echo key ;; esac ;;
 "sig show")
 	[ -f "$STUB/az.gallery" ] || exit 3
 	case "$*" in *sharingProfile.permissions*) cat "$STUB/az.gallery" ;; *publicNames*) echo pub-name ;; *) echo gallery ;; esac ;;
-"sig image-definition") case "$3" in list) cat "$STUB/az.defs" 2>/dev/null ;; show) exit 3 ;; esac ;;
+"sig image-definition") case "$3" in list) cat "$STUB/az.defs" 2>/dev/null ;; show) cat "$STUB/az.definition" 2>/dev/null || exit 3 ;; esac ;;
 "sig image-version") case "$3" in
 	list) d=$(printf '%s\n' "$*" | sed -n 's/.*--gallery-image-definition \([^ ]*\).*/\1/p'); cat "$STUB/az.versions.$d" 2>/dev/null ;;
 	delete) [ ! -f "$STUB/hook" ] || sh "$STUB/hook" ;;
-	show) case "$*" in *"--query id"*) echo /subscriptions/s/galleries/g/images/d/versions/v ;; *) exit 3 ;; esac ;;
+	show) case "$*" in *"--query id"*) echo /subscriptions/s/galleries/g/images/d/versions/v ;; *) cat "$STUB/az.version" 2>/dev/null || exit 3 ;; esac ;;
 	esac ;;
 "group show") exit 3 ;;
 esac
@@ -217,8 +235,10 @@ EOF
 cat > "$T/bin/gcloud" <<'EOF'
 #!/bin/sh
 echo "gcloud $*" >> "$STUB/calls"
+[ ! -s "$STUB/fail" ] || ! printf '%s\n' "$*" | grep -qFf "$STUB/fail" || exit 1
 case "$*" in
-"compute images describe "*) grep -qx "$4" "$STUB/gcloud.exists" 2>/dev/null || exit 1 ;;
+"compute images describe "*) l=$(grep "^$4	" "$STUB/gcloud.exists" 2>/dev/null) || exit 1; printf '%s\n' "${l#*	}" ;;
+"compute project-info describe "*) cat "$STUB/gcloud.quotas" 2>/dev/null || exit 1 ;;
 "compute images delete "*) [ ! -f "$STUB/hook" ] || sh "$STUB/hook" ;;
 "compute images list "*) cat "$STUB/gcloud.images" 2>/dev/null ;;
 esac
@@ -231,7 +251,8 @@ cat > "$T/bin/gh" <<'EOF'
 echo "gh $*" >> "$STUB/calls"
 case "$1 $2" in
 "api repos/"*) [ -f "$STUB/gh.repo" ] || { echo "HTTP 503" >&2; exit 1; }; cat "$STUB/gh.repo" ;;
-"release view") [ -f "$STUB/gh.release" ] || { echo "release not found" >&2; exit 1; }; cat "$STUB/gh.release" ;;
+"release view") if [ -s "$STUB/gh.down" ]; then n=$(cat "$STUB/gh.down"); [ "$n" -le 0 ] || { echo $((n - 1)) > "$STUB/gh.down"; echo "read: connection reset by peer" >&2; exit 1; }; fi
+	[ -f "$STUB/gh.release" ] || { echo "release not found" >&2; exit 1; }; cat "$STUB/gh.release" ;;
 esac
 exit 0
 EOF
@@ -373,6 +394,24 @@ check "fetch-raw: says so" out_has "no signature"
 echo '{}' > "$T/rel/$_img.sigstore.json"
 runs env PATH="$T/ghbin:$PATH" sh "$D/fetch-raw.sh" "$_row"
 check "fetch-raw: signed" rc_is 0
+printf '#!/bin/sh\n[ -f "%s/dropped" ] || { touch "%s/dropped"; echo "connection reset by peer" >&2; exit 1; }\nwhile [ "$1" != --dir ]; do shift; done\ncp "%s"/* "$2"\n' "$T" "$T" "$T/rel" > "$T/ghbin/gh"
+reset; runs env PATH="$T/ghbin:$PATH" sh "$D/fetch-raw.sh" "$_row"
+check "fetch-raw: a dropped download is tried again" rc_is 0
+
+# --- scripts/ci/retry.sh, tag-digest.sh and mirror.sh --------------------------
+reset; runs env RETRIES=3 sh "$R/scripts/ci/retry.sh" sh -c 'exit 7'
+check "retry: gives up with the last exit status" rc_is 7
+check "retry: after 10 and 20 s" [ "$(sleeps)" = "10 20" ]
+MT=public.ecr.aws_alias_tie_server-qwen3-0.6b-q8_0-v0.5.0
+mi() { : > "$STUB/calls"; runs env DIGEST=sha256:aa sh "$D/mirror.sh" qwen3-0.6b-q8_0 server; }
+reset; mi
+check "mirror: a tag that is not there: copied" sh -c "[ $_rc -eq 0 ] && grep -q 'crane copy ghcr.io/jpr5/tie@sha256:aa public.ecr.aws/alias/tie:server-qwen3-0.6b-q8_0-v0.5.0' '$STUB/calls'"
+mi
+check "mirror: there already: not copied" sh -c "[ $_rc -eq 0 ] && ! grep -q 'crane copy' '$STUB/calls'"
+echo sha256:bb > "$STUB/crane.$MT"; mi
+check "mirror: there with another digest: refused" sh -c "[ $_rc -ne 0 ] && ! grep -q 'crane copy' '$STUB/calls'"
+echo '!read: connection reset by peer' > "$STUB/crane.$MT"; mi
+check "mirror: the registry does not say: refused, not taken for free" sh -c "[ $_rc -ne 0 ] && ! grep -q 'crane copy' '$STUB/calls'"
 rm -rf "$R/build/dist/$_row"
 
 # --- raw-sizes.tsv: a size for every raw row that ships ----------------------
@@ -463,6 +502,9 @@ check "build-push: tag of another commit: refused even if signed and of this run
 check "build-push: says which label differs" out_has "org.opencontainers.image.revision"
 
 reset; image_json "$REV" "$RUNURL"
+touch "$STUB/docker.down"; : > "$STUB/calls"; bp
+check "build-push: the registry does not say whether the tag exists: stops, no build" sh -c "[ $_rc -ne 0 ] && ! grep -q 'make -C' '$STUB/calls' && grep -q 'cannot tell whether' '$T/out'"
+rm "$STUB/docker.down"
 bp FORCE_TAG=1
 check "build-push: FORCE_TAG=1 builds over an existing tag" calls_have "make -C"
 
@@ -712,6 +754,12 @@ CFG
 	check "raw-image upload: metadata=off without a token: refused" rc_not0
 	check "raw-image upload: metadata=off: no gh call" calls_lack "gh release"
 
+	reset; ri STEPS="build pack"
+	echo 2 > "$STUB/gh.down"; printf 'true\n' > "$STUB/gh.release"; up
+	check "raw-image upload: GitHub drops two calls: asked again, no second draft" sh -c "[ $_rc -eq 0 ] && grep -q 'release upload' '$STUB/calls' && ! grep -q 'release create' '$STUB/calls'"
+	echo 9 > "$STUB/gh.down"; up
+	check "raw-image upload: GitHub does not answer: stops, no second draft" sh -c "[ $_rc -ne 0 ] && ! grep -q 'release create\|release upload' '$STUB/calls'"
+
 	# --- raw-image.sh and publish-aws.sh: the x86-64 image ---------------------
 	RX="$RAWD/tie-$ROW-v0.5.0-amd64.img"
 	reset; ri RAW_ARCH=amd64 STEPS="build pack"
@@ -742,6 +790,15 @@ CFG
 	check "publish-aws amd64: x86_64 UEFI ENA" calls_re "register-image .*--architecture x86_64 --boot-mode uefi --ena-support"
 	check "publish-aws amd64: AMI named amd64" calls_have "--name tie-$ROW-v0.5.0-amd64"
 	check "publish-aws amd64: uploads the amd64 image" calls_have "s3 cp $RX "
+	ap() { : > "$STUB/calls"; runs env RAW_ARCH=amd64 BUCKET=b PUBLISH=yes VISIBILITY=public DEFER_PUBLIC=yes PUBLISH_REGIONS="us-west-2 eu-west-1" sh "$D/publish-aws.sh" "$ROW"; }
+	printf 'ami-there\ttie 0.5.0, raw image sha256 %s\n' "$(cut -d ' ' -f 1 < "$RX.sha256")" > "$STUB/have.us-west-2"; ap
+	check "publish-aws: run again, the AMI of this raw image is there: taken up" rc_is 0
+	check "publish-aws: taken up: no upload, no second AMI" sh -c "! grep -q 's3 cp\|import-snapshot\|register-image' '$STUB/calls'"
+	check "publish-aws: taken up: the copy that is missing is made" calls_have "copy-image --region eu-west-1 --source-region us-west-2 --source-image-id ami-there"
+	cp "$STUB/have.us-west-2" "$STUB/have.eu-west-1"; ap
+	check "publish-aws: both there: nothing made" sh -c "[ $_rc -eq 0 ] && ! grep -q 'copy-image' '$STUB/calls'"
+	printf 'ami-there\ttie 0.5.0, raw image sha256 %064d\n' 1 > "$STUB/have.us-west-2"; ap
+	check "publish-aws: an AMI of that name of another raw image: refused before the upload" sh -c "[ $_rc -ne 0 ] && ! grep -q 's3 cp' '$STUB/calls'"
 	reset; ri RAW_ARCH=amd64 STEPS="build pack"
 	: > "$STUB/calls"; runs env RAW_ARCH=amd64 SUBSCRIPTION=s PUBLISH=yes VISIBILITY=private CREATE_GALLERY=yes sh "$D/publish-azure.sh" "$ROW"
 	check "publish-azure amd64: published" rc_is 0
@@ -765,6 +822,21 @@ CFG
 	check "publish-azure: the gallery is not made again" calls_lack "sig create"
 	check "publish-azure: no second share" calls_lack "enable-community"
 	check "publish-azure: the community id for the release" grep -q "^westus2	/CommunityGalleries/pub-name/Images/tie-$ROW-amd64/Versions/0.5.0	sha256=" "$RX.azure.txt"
+	zp() { : > "$STUB/calls"; rm -f "$RX.azure.txt"; runs env "$@" RAW_ARCH=amd64 SUBSCRIPTION=s PUBLISH=yes sh "$D/publish-azure.sh" "$ROW"; }
+	echo def > "$STUB/az.definition"; printf 'Succeeded\n%064d\n' 1 > "$STUB/az.version"; zp
+	check "publish-azure: that version of another raw image exists: refused" sh -c "[ $_rc -ne 0 ] && ! grep -q 'image-version create' '$STUB/calls'"
+	printf 'Failed\n%s\n' "$(cut -d ' ' -f 1 < "$RX.sha256")" > "$STUB/az.version"; zp
+	check "publish-azure: that version is there and Failed: refused" rc_not0
+	printf 'Succeeded\n%s\n' "$(cut -d ' ' -f 1 < "$RX.sha256")" > "$STUB/az.version"; zp
+	check "publish-azure: run again, the version of this raw image is there: taken up" rc_is 0
+	check "publish-azure: taken up: no upload, no second version" sh -c "! grep -q 'blob upload\|image-version create\|storage account create' '$STUB/calls'"
+	check "publish-azure: taken up: the community id for the release" grep -q "Versions/0.5.0	sha256=" "$RX.azure.txt"
+	rm "$STUB/az.version"; echo "image-version create" > "$STUB/fail"; zp GITHUB_ACTIONS=true
+	check "publish-azure: the version cannot be made: fails" rc_not0
+	check "publish-azure: and in the release workflow the storage account is deleted" calls_have "storage account delete"
+	rm -rf "$R/build/dist/$ROW/publish"; zp GITHUB_ACTIONS=
+	check "publish-azure: elsewhere it is kept for the next run" sh -c "[ $_rc -ne 0 ] && ! grep -q 'storage account delete' '$STUB/calls' && [ -s '$R/build/dist/$ROW/publish/azure-storage' ]"
+	rm "$STUB/fail" "$STUB/az.definition"
 	: > "$STUB/calls"; runs env VERSION=0.5.0-rc1 RAW_ARCH=amd64 SUBSCRIPTION=s PUBLISH=yes sh "$D/publish-azure.sh" "$ROW"
 	check "publish-azure: a version with a suffix: refused" rc_not0
 	reset; ri RAW_ARCH=amd64 STEPS="build pack"
@@ -777,10 +849,34 @@ CFG
 	check "publish-gcp amd64: the paths for the release" grep -q "family/tie-qwen3-0-6b-q8-0-amd64" "$RX.gcp.txt"
 	: > "$STUB/calls"; runs env RAW_ARCH=amd64 GCP_PROJECT=p PUBLISH=yes sh "$D/publish-gcp.sh" "$ROW"
 	check "publish-gcp amd64: public: allAuthenticatedUsers" calls_have "add-iam-policy-binding tie-qwen3-0-6b-q8-0-v0-5-0-amd64 --member=allAuthenticatedUsers --role=roles/compute.imageUser"
-	echo tie-qwen3-0-6b-q8-0-v0-5-0-amd64 > "$STUB/gcloud.exists"
-	: > "$STUB/calls"; runs env RAW_ARCH=amd64 GCP_PROJECT=p PUBLISH=yes sh "$D/publish-gcp.sh" "$ROW"
-	check "publish-gcp: an image of that name exists: refused" rc_not0
+	gp() { : > "$STUB/calls"; rm -f "$RX.gcp.txt"; runs env RAW_ARCH=amd64 GCP_PROJECT=p PUBLISH=yes sh "$D/publish-gcp.sh" "$ROW"; }
+	RXSHA=$(cut -d ' ' -f 1 < "$RX.sha256")
+	printf 'tie-qwen3-0-6b-q8-0-v0-5-0-amd64\tREADY\ttie 0.5.0, raw image sha256 %064d\n' 1 > "$STUB/gcloud.exists"; gp
+	check "publish-gcp: an image of that name, of another raw image: refused" rc_not0
 	check "publish-gcp: exists: nothing created" calls_lack "images create"
+	printf 'tie-qwen3-0-6b-q8-0-v0-5-0-amd64\tFAILED\ttie 0.5.0, raw image sha256 %s\n' "$RXSHA" > "$STUB/gcloud.exists"; gp
+	check "publish-gcp: an image of that name that is not READY: refused" rc_not0
+	printf 'tie-qwen3-0-6b-q8-0-v0-5-0-amd64\tREADY\ttie 0.5.0, raw image sha256 %s\n' "$RXSHA" > "$STUB/gcloud.exists"; gp
+	check "publish-gcp: run again, the image of this raw image is there: taken up" rc_is 0
+	check "publish-gcp: taken up: no upload, no second image" sh -c "! grep -q 'storage cp\|images create' '$STUB/calls'"
+	check "publish-gcp: taken up: made public" calls_have "add-iam-policy-binding tie-qwen3-0-6b-q8-0-v0-5-0-amd64 --member=allAuthenticatedUsers"
+	check "publish-gcp: taken up: the paths for the release" grep -q "family/tie-qwen3-0-6b-q8-0-amd64" "$RX.gcp.txt"
+	rm "$STUB/gcloud.exists"; echo "images create" > "$STUB/fail"; gp
+	check "publish-gcp: the image cannot be made: fails" rc_not0
+	check "publish-gcp: and the upload is deleted" calls_have "storage rm gs://tie-images-p/dist/tie-qwen3-0-6b-q8-0-v0-5-0-amd64.tar.gz"
+	rm "$STUB/fail"
+	# quota-gcp.sh: the images a release adds must fit before anything is built
+	NR=$(awk -F '\t' -v r="$ROW" '$1 == r { print gsub(/linux\//, "", $9) }' "$D/models.tsv")
+	qg() { runs env GCP_PROJECT=p sh "$D/quota-gcp.sh" "$ROW"; }
+	printf 'SNAPSHOTS\t1000.0\t1.0\nIMAGES\t100.0\t%s.0\n' $((100 - NR)) > "$STUB/gcloud.quotas"; qg
+	check "quota-gcp: just enough room" rc_is 0
+	printf 'IMAGES\t100.0\t%s.0\n' $((101 - NR)) > "$STUB/gcloud.quotas"; qg
+	check "quota-gcp: one short: stops" rc_is 1
+	check "quota-gcp: and says what the setting takes" out_has "takes room for $((11 * NR)) images"
+	printf 'tie-qwen3-0-6b-q8-0-v0-5-0-amd64\t\tREADY\n' > "$T/i"; cut -f 1 "$T/i" > "$STUB/gcloud.images"; qg
+	check "quota-gcp: an image of this release that is there already needs none" rc_is 0
+	rm "$STUB/gcloud.quotas" "$STUB/gcloud.images"; qg
+	check "quota-gcp: a quota that cannot be read is a warning" sh -c "[ $_rc -eq 0 ] && grep -q '::warning::cannot read' '$T/out'"
 
 	# --- GPU images: raw-image.sh, publish-aws.sh with GPU_FAMILY ---------------
 	GR=qwen3-4b-q4_k_m
@@ -1490,6 +1586,10 @@ check "check-release: other topics stop" rc_is 1
 check "check-release: with the topics to add and to remove" out_has "gh repo edit o/r --add-topic [a-z0-9-]*,[a-z0-9-]* --remove-topic old-one$"
 check "check-release: both problems in one run" out_has "no entry for v0.5.1"
 check "check-release: changes nothing on GitHub" calls_lack "repo edit"
+live 'pass'; now 1; sup "1 exact-1 1.0.0 2027-08-31"
+runs env GH_REPO=o/r EXACT_SUPPORT="$SUP" TODAY=2027-06-01 sh "$D/check-release.sh" v0.5.10
+check "check-release: a release of an exact version with support that its line does not name stops" sh -c "[ $_rc -eq 1 ] && grep -q 'add 0.5.10 there first' '$T/out'"
+cp "$SRC/server/exact.version" "$R/server/"
 rm "$STUB/gh.repo"
 cr
 check "check-release: no answer from GitHub stops" rc_is 1
@@ -1503,7 +1603,3 @@ cp "$T/repository.json" "$D/repository.json"
 
 echo "test.sh: $PASS passed, $FAILED failed"
 [ "$FAILED" -eq 0 ]
-live 'pass'; now 1; sup "1 exact-1 1.0.0 2027-08-31"
-runs env GH_REPO=o/r EXACT_SUPPORT="$SUP" TODAY=2027-06-01 sh "$D/check-release.sh" v0.5.10
-check "check-release: a release of an exact version with support that its line does not name stops" sh -c "[ $_rc -eq 1 ] && grep -q 'add 0.5.10 there first' '$T/out'"
-cp "$SRC/server/exact.version" "$R/server/"

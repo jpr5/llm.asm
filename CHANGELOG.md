@@ -2,6 +2,11 @@
 
 What changed for people running TIE, newest first.  Downloads and image ids for each version: [releases](https://github.com/jpr5/llm.asm/releases).
 
+## Next
+
+**Changed**
+- Images, downloads and the Helm chart are signed with cosign 3, in its new format.  Check them with cosign 3.1.3 or newer, or with 2.6.5 or newer of the 2.x line.  An older one may not find or read them.  Signatures of earlier releases stay as they are, and the same commands check them ([docs](docs/DISTRIBUTION.md#what-a-user-runs-to-verify)).
+
 ## v0.8.6 (December 23, 2026)
 
 **A bug-fix release.  Upgrade and ask again if you use `/v1/decide` on an ARM CPU with a Q8_0 file of Granite 4.0-H or Nemotron 3.**

@@ -34,6 +34,11 @@
 # one). VERSION must be three numbers (Azure's rule for image versions).
 # The version carries the raw image's sha256 as the tag sha256; the ids are
 # written to IMG.azure.txt for the release.
+#
+# Run again after a failure it goes on where it stopped: a version that is
+# there, complete and with this raw image's sha256, is taken up; any other is
+# refused. In GitHub Actions the storage account is deleted when a step fails
+# (elsewhere it is kept, and used by the next run).
 . "$(dirname "$0")/config.sh"
 [ $# -eq 1 ] || die "usage: publish-azure.sh [--dry-run] ROW"
 row "$1"
@@ -87,11 +92,16 @@ fi
 if [ "$VISIBILITY" = public ] && [ -n "$HAVE_GALLERY" ] && [ "$SHARED" != Community ] && [ -z "$CREATE_GALLERY" ]; then
 	die "gallery $GALLERY is not a community gallery (sharing: ${SHARED:-private}); VISIBILITY=private, or share it once with CREATE_GALLERY=yes"
 fi
-HAVE_DEF=""
+HAVE_DEF="" HAVE_VER=""
 [ -z "$HAVE_GALLERY" ] || HAVE_DEF=$(azq sig image-definition show -g "$RG" --gallery-name "$GALLERY" --gallery-image-definition "$DEF" --query name -o tsv)
 if [ -n "$HAVE_DEF" ]; then
-	HAVE_VER=$(azq sig image-version show -g "$RG" --gallery-name "$GALLERY" --gallery-image-definition "$DEF" --gallery-image-version "$VERSION" --query name -o tsv)
-	[ -z "$HAVE_VER" ] || die "image version $DEF $VERSION exists in $GALLERY already (delete it first to publish it again)"
+	HAVE_VER=$(azq sig image-version show -g "$RG" --gallery-name "$GALLERY" --gallery-image-definition "$DEF" --gallery-image-version "$VERSION" \
+	           --query '[provisioningState, tags.sha256]' -o tsv | tr '\t\n' '  ')
+	case $HAVE_VER in
+	'') ;;
+	"Succeeded $ISHA ") say "# image version $DEF $VERSION exists in $GALLERY, of this raw image: taken up" ;;
+	*) die "image version $DEF $VERSION exists in $GALLERY already and is not complete or not of this raw image (sha256 $ISHA): $HAVE_VER. Delete it first to publish it again" ;;
+	esac
 fi
 
 say "publish-azure: gallery $GALLERY, image $DEF, version $VERSION ($VISIBILITY), subscription $SUBSCRIPTION"
@@ -120,6 +130,7 @@ say "To remove: az sig image-version delete (prune-azure.sh), az sig image-defin
 say ""
 publish_gate
 
+if [ -z "$HAVE_VER" ]; then
 # 1. fixed VHD (rig: azure/vhd.py)
 [ -n "$DRY_RUN" ] || mkdir -p "$STATE"
 run python3 "$REPO/scripts/baremetal/azure/vhd.py" "$IMG" "$VHD"
@@ -128,6 +139,9 @@ run python3 "$REPO/scripts/baremetal/azure/vhd.py" "$IMG" "$VHD"
 [ -n "$(azq group show --name "$RG" --query name -o tsv)" ] ||
 	az_ group create --name "$RG" --location "$LOCATION" --tags "purpose=$(safe "$PROJECT")-images" -o none
 [ -n "$DRY_RUN" ] || printf '%s\n' "$SA" > "$STATE/azure-storage"
+if [ -z "$DRY_RUN" ] && [ -n "${GITHUB_ACTIONS:-}" ]; then
+	trap 'az storage account delete -g "$RG" -n "$SA" --yes --subscription "$SUBSCRIPTION" --only-show-errors >/dev/null 2>&1 || true' EXIT
+fi
 az_ storage account create -g "$RG" -n "$SA" -l "$LOCATION" --sku Standard_LRS --kind StorageV2 \
 	--min-tls-version TLS1_2 --allow-blob-public-access false -o none
 cap SAKEY az storage account keys list -g "$RG" -n "$SA" --query '[0].value' -o tsv --subscription "$SUBSCRIPTION" --only-show-errors
@@ -160,7 +174,9 @@ az_ sig image-version create -g "$RG" --gallery-name "$GALLERY" --gallery-image-
 
 # 4. the upload is no longer needed: the version holds its own copy
 az_ storage account delete -g "$RG" -n "$SA" --yes -o none
+trap - EXIT
 [ -n "$DRY_RUN" ] || : > "$STATE/azure-storage"
+fi
 
 # 5. public
 cap VID az sig image-version show -g "$RG" --gallery-name "$GALLERY" --gallery-image-definition "$DEF" \

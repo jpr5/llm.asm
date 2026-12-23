@@ -35,6 +35,8 @@ The contract has a version, one for every build. A [replay receipt](RECEIPTS.md)
 - **Now, before the final release: `0.N`.** `N` is a whole number that counts the changes, not a decimal: 0.9 is followed by 0.10. Any release can bring the next one, and an answer replays only on a release with the same `0.N`.
 - **From the final release on: `1`, then `2`, `3`,** without a dot. From 1 on, a version is kept.
 
+From 1 on, each version also gets security fixes for a time after the next one is out, and its last release's cloud images stay for that time ([DISTRIBUTION.md](DISTRIBUTION.md#exact-versions-with-support)).
+
 | Version | First release | What changed |
 |---|---|---|
 | 0.1 | 0.8.0 | the first numbered version: the arithmetic in this file. Releases 0.8.0 to 0.8.3 have it too, but for ARM64 on Mamba-2 hybrids (above); they were made before the number and give no receipts |
@@ -45,9 +47,9 @@ A change that can change exact mode's output bytes, in the arithmetic or in whic
 2. The changed goldens written (`golden_sum.py --write`, `models_test.py`), and a new last line in `tests/exact/versions`: the number and the sha256 of `tests/exact/golden.sha256`.
 3. A row in the table above.
 4. The [reference answers](#reference-answers), recorded again.
+5. From 2 on: the line of the version before in `scripts/dist/exact-support.tsv` ([DISTRIBUTION.md](DISTRIBUTION.md#exact-versions-with-support)).
 
 Records of what the golden suite did not cover before change no arithmetic and take no number: they are new lines at the end of `golden.sha256`, and `tests/exact/versions` gets a further line of the version it has. The check then wants every earlier line of that version to be the hash of a beginning of the list, so a record that changes as others are added is refused.
-5. From 2 on: the line of the version before in `scripts/dist/exact-support.tsv` ([DISTRIBUTION.md](DISTRIBUTION.md#exact-versions-with-support)).
 
 ### Corrections to 0.1
 

@@ -241,10 +241,10 @@ step_upload() {
 		say "+ gh release view $TAG --repo $GH_REPO   # if there is no such release:"
 		say "+ $(q gh release create "$TAG" --repo "$GH_REPO" --draft --verify-tag --title "$PROJECT $TAG" --notes "Draft made by scripts/dist/raw-image.sh.")"
 		say "# a draft: files of the same name are replaced (--clobber); a published release: refused if it has one"
-	elif ! _rel=$(gh release view "$TAG" --repo "$GH_REPO" --json isDraft,assets --jq '(.isDraft|tostring), .assets[].name' 2>/dev/null); then
+	elif ! gh_release "$TAG" --json isDraft,assets --jq '(.isDraft|tostring), .assets[].name'; then
 		gh release create "$TAG" --repo "$GH_REPO" --draft --verify-tag --title "$PROJECT $TAG" \
 			--notes "Draft made by scripts/dist/raw-image.sh."
-	elif [ "$(printf '%s\n' "$_rel" | head -n 1)" = true ]; then
+	elif _rel=$GH_REL; [ "$(printf '%s\n' "$_rel" | head -n 1)" = true ]; then
 		CLOBBER=--clobber
 	else
 		for _f in $FILES; do
@@ -254,7 +254,7 @@ step_upload() {
 		done
 	fi
 	# shellcheck disable=SC2086
-	run gh release upload "$TAG" --repo "$GH_REPO" $CLOBBER $FILES
+	retry gh release upload "$TAG" --repo "$GH_REPO" $CLOBBER $FILES
 }
 
 for S in $STEPS; do "step_$S"; done

@@ -148,6 +148,20 @@ if [ -n "${GITHUB_RUN_ID:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
 	RUN_URL="${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 fi
 
+# tag_there REF: HAVE, the digest behind the tag; returns 1 when the registry
+# says that there is none. Anything else is tried again and then stops the
+# script: a tag that could not be read is not free
+tag_there() {
+	_e=$(mktemp "${TMPDIR:-/tmp}/build-push.XXXXXX")
+	for _p in 5 10 20 0; do
+		if HAVE=$(docker buildx imagetools inspect "$1" --format '{{.Manifest.Digest}}' 2> "$_e") && [ -n "$HAVE" ]; then rm -f "$_e"; return 0; fi
+		if grep -q ': not found' "$_e"; then rm -f "$_e"; return 1; fi
+		[ "$_p" = 0 ] || sleep "$_p"
+	done
+	cat "$_e" >&2; rm -f "$_e"
+	die "cannot tell whether $1 exists"
+}
+
 # take_up DIGEST: is the existing version tag this release's own image? (see the header)
 take_up() {
 	_cfg=$(docker buildx imagetools inspect "$IMAGE" --format '{{json .Image}}' 2>/dev/null) || { say "# cannot read the image configuration of $IMAGE"; return 1; }
@@ -188,7 +202,7 @@ print("run" if run and runs == {run} else "labels")' "$LABEL_NS" "$REVISION" "$V
 if [ -z "$OCI_OUT" ] && [ -z "${FORCE_TAG:-}" ]; then
 	if [ -n "$DRY_RUN" ]; then
 		say "+ docker buildx imagetools inspect $IMAGE   # no such tag: build and push. This release's own image (header): no build, take up its digest. Any other: refuse"
-	elif HAVE=$(docker buildx imagetools inspect "$IMAGE" --format '{{.Manifest.Digest}}' 2>/dev/null) && [ -n "$HAVE" ]; then
+	elif tag_there "$IMAGE"; then
 		case $HAVE in sha256:*) ;; *) die "$IMAGE exists, and its digest could not be read ('$HAVE')" ;; esac
 		take_up "$HAVE" || die "$IMAGE exists ($HAVE): a version tag is not moved (new VERSION, or FORCE_TAG=1)"
 		printf '%s\n' "$HAVE" > "$WORK/$KIND.digest"

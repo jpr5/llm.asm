@@ -17,7 +17,8 @@
 TAG=${1:-}
 need_var GH_REPO "the repository, OWNER/NAME"
 need_tool gh; need_tool python3
-LIVE=$(gh api "repos/$GH_REPO") || die "cannot read the description and topics of $GH_REPO"
+BAD=""
+LIVE=$(sh "$REPO/scripts/ci/retry.sh" gh api "repos/$GH_REPO") || die "cannot read the description and topics of $GH_REPO"
 printf '%s' "$LIVE" | python3 -c '
 import json, os, re, shlex, sys
 want_file, changelog, repo, tag = sys.argv[1:5]

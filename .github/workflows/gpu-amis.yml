@@ -10,8 +10,9 @@ name: GPU AMIs
 # on at least one of its instance types, makes them public as the account's
 # public AMI quota allows (scripts/dist/public-amis.sh) and attaches the AMI
 # lists to the release. An instance type without capacity counts as not
-# booted, not as a failure; a family none of whose types booted stays
-# private. GitHub's runners have no GPU, so this is the only GPU check of a
+# booted, not as a failure; the first type of a family is asked again for 15
+# minutes. While a family none of whose types booted is left, nothing is made
+# public: run that boot job again from the Actions page, and `public` follows. GitHub's runners have no GPU, so this is the only GPU check of a
 # release; docs/DISTRIBUTION.md, "GPU images".
 #
 # Needs, in the release account: the role DIST_AMI_ROLE_ARN allowed to start
@@ -86,7 +87,10 @@ jobs:
                   sys.exit("::error::row %s lists no GPU family" % name)
               for f in fams:
                   public.append("%s:amd64:%s" % (name, f))
-                  boot += [{"row": name, "family": f, "instance": t} for g, t in pairs if g == f]
+                  # a family's first type is waited for when there is no capacity
+                  # (15 minutes); the others are asked once
+                  types = [t for g, t in pairs if g == f]
+                  boot += [{"row": name, "family": f, "instance": t, "wait": 0 if i else 900} for i, t in enumerate(types)]
           json.dump(boot, open("boot.json", "w"))
           open("public.txt", "w").write(" ".join(public))
           PY
@@ -102,7 +106,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.boot != '[]' && needs.plan.outputs.boot != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
       contents: read
       id-token: write      # the role for the AMIs
@@ -133,11 +137,13 @@ jobs:
           echo "AMI=$AMI" >> "$GITHUB_ENV"
           mkdir -p outcome; echo "$ROW $FAMILY $INSTANCE_TYPE none" > "outcome/$ROW-$FAMILY-$INSTANCE_TYPE"
       - name: Launch
+        env:
+          CAPACITY_WAIT: ${{ matrix.wait }}   # seconds
         run: |
           TOKEN=$(openssl rand -hex 16)
           echo "::add-mask::$TOKEN"
           echo "TOKEN=$TOKEN" >> "$GITHUB_ENV"
-          MYIP=$(curl -fsS https://checkip.amazonaws.com)
+          MYIP=$(curl -fsS --retry 5 --retry-all-errors https://checkip.amazonaws.com)
           VPC=$(aws ec2 describe-vpcs --filters Name=isDefault,Values=true --query 'Vpcs[0].VpcId' --output text)
           SG=$(aws ec2 create-security-group --group-name "tie-boot-gpu-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$ROW-$FAMILY-$INSTANCE_TYPE" \
                --description "GPU AMI boot test: HTTP from the runner" --vpc-id "$VPC" \
@@ -151,14 +157,20 @@ jobs:
           SUBNETS=$(aws ec2 describe-subnets --filters "Name=vpc-id,Values=$VPC" Name=default-for-az,Values=true \
                     --query 'Subnets[].SubnetId' --output text)
           [ -n "$SUBNETS" ] || { echo "::error::no default subnets in $VPC"; exit 1; }
-          for SUBNET in $SUBNETS; do
-            if OUT=$(aws ec2 run-instances --image-id "$AMI" --instance-type "$INSTANCE_TYPE" --subnet-id "$SUBNET" \
-                     --security-group-ids "$SG" --instance-initiated-shutdown-behavior terminate --associate-public-ip-address \
-                     --user-data file://userdata.txt \
-                     --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=tie-boot-v$VERSION}]" \
-                     --query 'Instances[0].InstanceId' --output text 2>&1); then ID=$OUT; break; fi
-            echo "$SUBNET: $OUT"
-            case $OUT in *InsufficientInstanceCapacity*|*Unsupported*) ;; *) rm -f userdata.txt; exit 1 ;; esac
+          T0=$(date +%s)
+          while :; do
+            for SUBNET in $SUBNETS; do
+              if OUT=$(aws ec2 run-instances --image-id "$AMI" --instance-type "$INSTANCE_TYPE" --subnet-id "$SUBNET" \
+                       --security-group-ids "$SG" --instance-initiated-shutdown-behavior terminate --associate-public-ip-address \
+                       --user-data file://userdata.txt \
+                       --tag-specifications "ResourceType=instance,Tags=[{Key=Name,Value=tie-boot-v$VERSION}]" \
+                       --query 'Instances[0].InstanceId' --output text 2>&1); then ID=$OUT; break; fi
+              echo "$SUBNET: $OUT"
+              case $OUT in *InsufficientInstanceCapacity*|*Unsupported*) ;; *) rm -f userdata.txt; exit 1 ;; esac
+            done
+            [ -z "$ID" ] && [ $(($(date +%s) - T0)) -lt "$CAPACITY_WAIT" ] || break
+            echo "no $INSTANCE_TYPE capacity in any zone, again in 60 s"
+            sleep 60
           done
           rm -f userdata.txt
           if [ -z "$ID" ]; then
@@ -239,7 +251,7 @@ jobs:
           cat outcome/* | tee -a "$GITHUB_STEP_SUMMARY"
           for X in $PUBLIC; do
             R=${X%%:*} F=${X##*:}
-            grep -q "^$R $F .* answered\$" outcome/* || { echo "::error::$R $F answered on none of its instance types: nothing made public"; exit 1; }
+            grep -q "^$R $F .* answered\$" outcome/* || { echo "::error::$R $F answered on none of its instance types: nothing made public. Without capacity: run its boot job again (the button beside the job, not \"failed jobs\"), and this one follows"; exit 1; }
           done
       - name: No boots asked for
         if: needs.boot.result == 'skipped'
@@ -261,6 +273,6 @@ jobs:
         run: |
           for f in build/dist/*/gpu/*.aws.txt; do
             [ -e "$f" ] || continue
-            gh release upload "v$VERSION" --clobber "$f"
+            sh scripts/ci/retry.sh gh release upload "v$VERSION" --clobber "$f"
             { echo; echo '```'; cat "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           done

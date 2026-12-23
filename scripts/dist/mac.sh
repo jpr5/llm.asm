@@ -54,7 +54,7 @@ step_upload() {
 		[ "$_draft" != true ] || CLOBBER=--clobber
 	fi
 	# shellcheck disable=SC2086
-	run gh release upload "v$VERSION" --repo "$GH_REPO" $CLOBBER "$TGZ" "$TGZ.sha256" "$TGZ.sigstore.json"
+	retry gh release upload "v$VERSION" --repo "$GH_REPO" $CLOBBER "$TGZ" "$TGZ.sha256" "$TGZ.sigstore.json"
 }
 
 for S in $STEPS; do "step_$S"; done

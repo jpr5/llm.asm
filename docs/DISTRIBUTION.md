@@ -400,6 +400,7 @@ without the bundle the check fails (`CHECKSUM_ONLY=1` for an image you built).
 Use cosign 3.1.3 or newer, or 2.6.5 or newer of the 2.x line:
 [older ones](https://github.com/sigstore/cosign/security/advisories/GHSA-fx35-mq7g-6g98)
 can be made to accept a file somebody else signed.
+Older ones may also not find or read the signatures of releases after 0.8.6.
 Without a checkout:
 
     cosign verify-blob --bundle FILE.sigstore.json FILE \
@@ -448,6 +449,13 @@ registry without the referrers API (ghcr.io) in an index under the tag
 registry.
 
 ### Running a failed release job again
+
+The cloud jobs (`raw`, `azure`, `gcp`) go on where they stopped:
+`publish-aws.sh`, `publish-azure.sh` and `publish-gcp.sh` take up an image of
+that name that was made of the same raw image (by its sha256), and refuse any
+other. `gpu-amis.yml` waits 15 minutes for the first instance type of a GPU
+family when there is no capacity; after that, run that boot job again with
+the button beside it.
 
 A job that fails after its push (mirror, sign, verify, promote) can be run
 again from the Actions page ("Re-run failed jobs") without deleting
@@ -647,6 +655,8 @@ What the clouds' documents say:
   `boot` job passed, the `prune` job (`prune-amis.sh`) keeps the AMIs of
   the ten newest release versions of each row and architecture (the
   repository variable `DIST_AMI_KEEP`, 10 when unset), the release's own,
+  the last ones of each exact version with support
+  ([below](#exact-versions-with-support)),
   and the newest public AMI of each row and architecture in each region
   (so a region keeps a public AMI when the quota left the newer ones
   private), and deregisters the others and deletes their snapshots, in
@@ -654,8 +664,6 @@ What the clouds' documents say:
   also had copies. An AMI's snapshot is 1 to 2 GB, a few cents a month, so
   ten releases cost little; the limit only stops the bill growing without
   end. An older release's AMIs are removed, but its raw images stay on its
-  the last ones of each exact version with support
-  ([below](#exact-versions-with-support)),
   GitHub release, and the import image makes one into an AMI in the user's
   own account ([Your own AMI](#your-own-ami)). To launch a public AMI in
   another region, a user copies it into their own account there:
@@ -1223,7 +1231,8 @@ gpu-amis.yml --ref vVERSION`), boots each GPU AMI on its instance types
 waits for the row's `smoke.sh` answer. With `make_public` it then makes the
 GPU AMIs public with `public-amis.sh ROW:amd64:FAMILY` (as the quota allows)
 and attaches their AMI lists, once every row and family answered on at
-least one instance type; a type without capacity counts as not booted.
+least one instance type; a type without capacity counts as not booted (the
+first of a family is asked again for 15 minutes).
 It needs, in the release account, the GPU instance types in the role's
 `BootRunInstance` statement and an on-demand G and VT instance quota
 (`L-DB2E81BA`) of at least 4 vCPUs in us-west-2.
@@ -1604,7 +1613,7 @@ Run on the development host (x86-64):
 | `test.sh` (`make test-dist`) | `verify.sh`: a signature or attestation that comes late is waited for (5, 10, 20 s ...), never longer than `VERIFY_WAIT`; another signer, another predicate type and an attestation that does not verify fail without waiting. `build-push.sh`: a tag of an earlier attempt of the run, or signed by this ref, is taken up without a build; one of another commit, another run unsigned, or signed by someone else is refused. `publish-aws.sh`: unblocking only the blocked region and only with `UNBLOCK_PUBLIC_AMIS=yes`, waiting for `unblocked` before the upload; encryption by default and an encrypted snapshot stop it; `metadata=off` without a token and `token=` are refused; `AMI_ID` copies and publishes without an import; the home AMI is available before it is copied; the public AMI quota (one more than the quota in any region stops it before anything is created; a raised quota; an unreadable quota counts as 5; no check for private AMIs) and a deprecation time on every AMI (`DEPRECATE_AFTER_DAYS=0` turns it off). `raw-image.sh`: build and pack (the `.gz` unpacks to the image, no token, metadata lookup on, licences on the volume), keyless signing of both files, what the upload attaches, a new draft, `--clobber` on a draft, refusal on a published release that has the file, refusal of a token, of `metadata=off`, of a `.gz` that is not the image; `cfg_gate` with a token after a carriage return and with no readable `LLM.CFG`. `fetch-weights.sh`: a Kev row from its pin file, and the refusals (wrong sha256, a third repository, short commit, a path, two commits, a base commit other than `models.tsv`'s, an export that differs). `build-push.sh`: a Kev row's labels, attestation and notice name both commits. `images.sh` on a stand-in tag list: header, no `sha256-*` tags, references, versions in version order, `docker run` for server images only, unpublished rows left out, unknown tags kept, mirrors, footer, the same output for the tags in another order. `site-images.sh` against a local bare `gh-pages` that refuses non-fast-forward pushes: one commit with only `images`, none when unchanged, a refused push tried again on top of a commit made meanwhile, a checkout with changes refused. The x86 image: `raw-image.sh` with `RAW_ARCH=amd64` (`make baremetal-x86`, `BOOTX64.EFI`, `engine=--exact`, the manifest's `arch`; a qwen35 row with `BMX_ENGINE=asmllm-qwen35`, on arm64 the one image), `raw-sizes.tsv` (a line for every raw row that ships, every line a row of `models.tsv`, `raw_size` per cloud and architecture), `publish-aws.sh` registers `x86_64`, `publish-azure.sh` makes an `x64` definition, `publish-gcp.sh` an `X86_64` image without gVNIC. `public-amis.sh`: arm64 rows take the free places before amd64 ones, a row without `:ARCH` is arm64, a list file only for a public row. `check-release.sh`: the same topics in another order pass; another description, other topics, no answer from GitHub, a description over 350 characters, and a tag whose changelog entry is missing, undated or empty stop, with the command that fixes GitHub. `smoke.sh`: chat, embeddings, rerank and Kev requests, gpt-oss's low reasoning effort and longer answer, wrong answers fail, the retries and `WAIT`. `licenses.sh` for the Nemotron, Granite 4, Gemma 4 E2B / E4B and gpt-oss rows: their own notices, NVIDIA's licence as `WEIGHTS-LICENSE.TXT` and its notice line; `build-push.sh`: the licence label of a Nemotron row |
 | `prune-amis.sh` | in `test.sh`: `KEEP` 10 by default; with `KEEP=2`, the newest two versions per row and architecture kept (0.5.10 above 0.5.9), the release's own kept though older, the newest public AMI of a row and architecture kept below the newest two (unless one of those is public), architectures and regions counted apart; an AMI not `available`, of another owner, or named with a version suffix left alone; a snapshot another AMI uses or the account does not own kept; a failed deregistration keeps its snapshots and fails the run; `KEEP=1`; nothing without `PUBLISH=yes`. `--dry-run` against the release account on 2026-12-07 (describe calls only) |
 | `prune-azure.sh`, `prune-gcp.sh` | in `test.sh`: the newest two of each image definition or family kept with `KEEP=2` (0.5.10 above 0.5.9), the release's own kept, a version not `Succeeded` or an image not `READY` left alone, a version with a suffix and another name left alone, `KEEP` 10 by default, nothing without `PUBLISH=yes` |
-| `publish-azure.sh`, `publish-gcp.sh` in `test.sh` | names (`tie-ROW-ARCH`; `tie-qwen3-0-6b-q8-0-v0-5-0-amd64` in `tie-qwen3-0-6b-q8-0-amd64`), the SCSI and NVMe feature, the sha256 as a tag or in the description, the upload deleted, the ids written for the release; no gallery without `CREATE_GALLERY=yes`, a public version only into a community gallery, the gallery not made or shared twice, a version with a suffix refused; `allAuthenticatedUsers` only when public, an image that exists refused |
+| `publish-azure.sh`, `publish-gcp.sh` in `test.sh` | names (`tie-ROW-ARCH`; `tie-qwen3-0-6b-q8-0-v0-5-0-amd64` in `tie-qwen3-0-6b-q8-0-amd64`), the SCSI and NVMe feature, the sha256 as a tag or in the description, the upload deleted, the ids written for the release; no gallery without `CREATE_GALLERY=yes`, a public version only into a community gallery, the gallery not made or shared twice, a version with a suffix refused; `allAuthenticatedUsers` only when public, an image that exists taken up if it was made of the same raw image and refused if not, the upload deleted when a step fails |
 | Azure, for real | on the 0.6.2 raw images of `qwen3-0.6b-q8_0`: `vhd.py` and the page-blob upload, a private gallery, both image definitions and versions with the flags of `publish-azure.sh`, the upload's storage account deleted, then `boot-azure.sh` from each version (x86-64 on D2as_v5 and D2as_v7, Arm64 on D2pls_v5: answer, 401 without the token, everything it made deleted), `prune-azure.sh` without `PUBLISH=yes` against that gallery (its plan only). `publish-azure.sh` itself was not run in one piece against Azure, and nothing in a community gallery |
 | Azure and Google Cloud, public, for real (2026-12-09) | the v0.7.0 raw images of `qwen3-0.6b-q8_0`, arm64 and amd64, signature checked: `publish-azure.sh` made the community gallery `trustedinference-da42815b-8a2e-4113-818c-c1afab43d4bd` (with `CREATE_GALLERY=yes`) and both versions; `publish-gcp.sh` both images in `tie-release-images`, `allAuthenticatedUsers` bound. `boot-azure.sh` by the community name (Arm64 on Standard_D2pls_v5, x86-64 on Standard_D2as_v7) and `boot-gcp.sh` by the family through IAP (c4a-standard-2, n2-standard-2): an answer, 401 without the token, everything removed. The release workflow's `azure` and `gcp` jobs have not run on GitHub yet |
 | `release.yml` | `actionlint` 1.7.12 with shellcheck: clean |

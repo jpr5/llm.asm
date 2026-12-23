@@ -47,7 +47,7 @@ esac
 need_tool az "the Azure CLI"
 need_tool openssl
 need_tool ssh-keygen
-: "${MYIP:=$(curl -fsS https://checkip.amazonaws.com)}"
+: "${MYIP:=$(curl -fsS --retry 5 --retry-all-errors https://checkip.amazonaws.com)}"
 N="$(safe "$PROJECT")-boot-$(date +%s)-$$"
 SUMMARY=${GITHUB_STEP_SUMMARY:-/dev/null}
 az_() { az "$@" --subscription "$SUBSCRIPTION" --only-show-errors; }

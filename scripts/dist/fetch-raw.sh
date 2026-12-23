@@ -16,7 +16,7 @@ F="$PROJECT-$ROW-v$VERSION-$RAW_ARCH.img"
 D="$WORK/raw"
 [ -n "$DRY_RUN" ] || mkdir -p "$D"
 [ -n "$DRY_RUN" ] || rm -f "$D/$F.sigstore.json"   # not one of an earlier run
-run gh release download "v$VERSION" --dir "$D" --clobber -p "$F.gz" -p "$F.gz.part-*" -p "$F.sha256" -p "$F.sigstore.json"
+retry gh release download "v$VERSION" --dir "$D" --clobber -p "$F.gz" -p "$F.gz.part-*" -p "$F.sha256" -p "$F.sigstore.json"
 [ -z "$DRY_RUN" ] || exit 0
 cd "$D" || exit 1
 if [ ! -f "$F.gz" ]; then

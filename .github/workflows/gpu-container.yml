@@ -2,16 +2,37 @@ name: GPU containers
 
 # The GPU container on NVIDIA's kernel driver (gpu/README.md, "The GPU
 # container") for rows of scripts/dist/models.tsv, one image per row for the
-# A10G, L4 and L40S. Started by hand only: no push, tag or release starts it,
-# and nothing in release.yml calls it. By default it builds and checks what
-# can be checked without a GPU, and pushes nothing.
+# A10G, L4 and L40S. release.yml calls it for the rows of DIST_GPU_ROWS: on a
+# version tag with `push`, and the release is published only once it passed;
+# on a branch (a dry run) without. It can be started by hand too. Without
+# `push` it builds and checks what can be checked without a GPU, and pushes
+# nothing.
 #
-# With `push`, on a version tag only, it pushes REGISTRY/OWNER/IMAGE:
-# gpu-ROW-vVERSION (never moved once there), signs the digest (keyless, this
-# workflow's identity on that tag) and verifies the signature. GitHub's
-# runners have no GPU: run the image on one before pushing
+# With `push`, on a version tag only, it pushes ghcr.io/OWNER/IMAGE:
+# gpu-ROW-vVERSION, signs the digest and verifies the signature. The
+# signature is keyless, and its certificate names this file at the tag
+# (gpu-container.yml@refs/tags/vVERSION), also when release.yml calls it. A
+# version tag is never moved: one that is there is taken up, without a build,
+# when this workflow signed it at this tag and commit, or when an earlier attempt of the
+# same run pushed it and did not get to sign it (then it is signed now). Any
+# other stops the job.
+#
+# GitHub's runners have no GPU: run the container on one before the tag
 # (docs/DISTRIBUTION.md, "GPU containers").
 on:
+  workflow_call:
+    inputs:
+      rows:
+        description: "Rows of scripts/dist/models.tsv, space separated"
+        type: string
+        required: true
+      push:
+        description: "Push and sign gpu-ROW-vVERSION (on a version tag only)"
+        type: boolean
+        default: false
+    secrets:
+      HF_TOKEN:
+        required: false
   workflow_dispatch:
     inputs:
       rows:
@@ -92,31 +113,71 @@ jobs:
     env:
       ROW: ${{ matrix.row }}
       VERSION: ${{ needs.plan.outputs.version }}
+      # in the image's label build.run (scripts/gpu/container.sh); a re-run keeps it
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+        if: inputs.push && github.ref_type == 'tag'
+
+      - name: Log in to ghcr.io
+        if: inputs.push && github.ref_type == 'tag'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: The version tag, if it is there already
+        id: have
+        if: inputs.push && github.ref_type == 'tag'
+        run: |
+          REPO="ghcr.io/$OWNER/$IMAGE_NAME" REF="ghcr.io/$OWNER/$IMAGE_NAME:gpu-$ROW-v$VERSION"
+          if ! D=$(docker buildx imagetools inspect "$REF" --format '{{.Manifest.Digest}}' 2>err.txt); then
+            # only a plain "not found" means that the tag is free
+            grep -q "$REF: not found" err.txt || { cat err.txt; echo "::error::cannot tell whether $REF exists"; exit 1; }
+            echo "$REF is not there yet"; exit 0
+          fi
+          if cosign verify "$REPO@$D" --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+               --certificate-identity "$SOURCE_URL/.github/workflows/gpu-container.yml@$GITHUB_REF" \
+               --certificate-github-workflow-sha "$GITHUB_SHA" > /dev/null; then
+            echo "$REF is there, signed by this workflow at this tag: $D"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            RUN=$(docker buildx imagetools inspect "$REPO@$D" --format '{{json .Image}}' | python3 -c '
+          import json, sys
+          print(((json.load(sys.stdin).get("config") or {}).get("Labels") or {}).get("io.github.jpr5.tie.build.run", ""))')
+            [ "$RUN" = "$RUN_URL" ] || { echo "::error::$REF exists ($D): a version tag is not moved"; exit 1; }
+            echo "$REF was pushed by an earlier attempt of this run, not signed: $D"
+          fi
+          echo "digest=$D" >> "$GITHUB_OUTPUT"
+
       - name: Free disk space for the weights
+        if: steps.have.outputs.digest == ''
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
 
       - name: Tools
+        if: steps.have.outputs.digest == ''
         run: |
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm python3-numpy
 
       - name: Model file (pinned sources)
+        if: steps.have.outputs.digest == ''
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}   # optional; anonymous download works
         run: sh scripts/dist/fetch-weights.sh "$ROW"
 
       # tie build names it localhost/IMAGE_NAME:gpu-nvidia-linux-ROW-vVERSION
       - name: Build (scripts/tie build)
+        if: steps.have.outputs.digest == ''
         run: |
           python3 scripts/tie build --row "$ROW" --form container --gpu nvidia-linux
           echo "BUILT=localhost/$IMAGE_NAME:gpu-nvidia-linux-$ROW-v$VERSION" >> "$GITHUB_ENV"
 
       - name: Without a GPU it says so
+        if: steps.have.outputs.digest == ''
         run: |
           docker run -d --name tie-gpu-check --read-only --cap-drop ALL "$BUILT" > /dev/null
           for _ in $(seq 60); do docker logs tie-gpu-check 2>&1 | grep -q 'cannot open /dev/nvidiactl' && break; sleep 2; done
@@ -124,21 +185,21 @@ jobs:
           docker logs tie-gpu-check 2>&1 | grep -q 'cannot open /dev/nvidiactl'
           docker rm -f tie-gpu-check > /dev/null
 
-      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
-        if: inputs.push && github.ref_type == 'tag'
-
       - name: Push, sign and verify
         if: inputs.push && github.ref_type == 'tag'
         env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HAVE: ${{ steps.have.outputs.digest }}
+          SIGNED: ${{ steps.have.outputs.signed }}
         run: |
           REF="ghcr.io/$OWNER/$IMAGE_NAME:gpu-$ROW-v$VERSION"
-          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          if docker manifest inspect "$REF" > /dev/null 2>&1; then echo "::error::$REF exists: a version tag is not moved"; exit 1; fi
-          docker tag "$BUILT" "$REF"
-          docker push "$REF"
-          DIGEST=$(docker image inspect --format '{{join .RepoDigests "\n"}}' "$REF" | grep "^ghcr.io/$OWNER/$IMAGE_NAME@" | head -1)
-          cosign sign --yes "$DIGEST"
+          if [ -n "$HAVE" ]; then
+            DIGEST="ghcr.io/$OWNER/$IMAGE_NAME@$HAVE"
+          else
+            docker tag "$BUILT" "$REF"
+            docker push "$REF"
+            DIGEST=$(docker image inspect --format '{{join .RepoDigests "\n"}}' "$REF" | grep "^ghcr.io/$OWNER/$IMAGE_NAME@" | head -1)
+          fi
+          [ "$SIGNED" = true ] || cosign sign --yes "$DIGEST"
           cosign verify "$DIGEST" --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             --certificate-identity "$SOURCE_URL/.github/workflows/gpu-container.yml@$GITHUB_REF" > /dev/null
           echo "### $REF"$'\n'"$DIGEST" >> "$GITHUB_STEP_SUMMARY"

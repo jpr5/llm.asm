@@ -1115,7 +1115,7 @@ build` writes them for a model of your own. Today: `qwen3-4b-q4_k_m` and
 [gpu/README.md](../gpu/README.md).
 
 The repository variable `DIST_GPU_ROWS` (rows, space separated; unset: no
-GPU images) turns them on, apart from `DIST_ROWS`, so the CPU jobs stay as
+GPU images and no [GPU containers](#gpu-containers)) turns them on, apart from `DIST_ROWS`, so the CPU jobs stay as
 they are. On a tag the release workflow's `gpu` job, one per row and
 family:
 
@@ -1143,8 +1143,9 @@ in the families `tie-qwen3-4b-q4-k-m-amd64-nvidia-ad10x` and
 `tie-qwen3-5-4b-q4-k-m-amd64-nvidia-ad10x`.
 
 No job of `release.yml` boots a GPU (the hosted runners have none) or makes a
-GPU AMI public, and `publish` does not wait for the GPU jobs: a GPU failure
-never holds back the CPU release. The attached image files are public once
+GPU AMI public, and `publish` does not wait for the `gpu` jobs: a failure there
+never holds back the release.  (It does wait for the
+[GPU containers](#gpu-containers).) The attached image files are public once
 the release is published, as every release asset is.
 
 `gpu-amis.yml`, run by hand on the release's tag (`gh workflow run
@@ -1166,19 +1167,42 @@ It needs, in the release account, the GPU instance types in the role's
 
 `gpu-container.yml` builds the GPU container on NVIDIA's kernel driver
 ([gpu/README.md](../gpu/README.md), "The GPU container") for the rows it is
-given (default `qwen3-4b-q4_k_m` and `qwen3.5-4b-q4_k_m`). It is started by hand
-only (`gh workflow run gpu-container.yml --ref vVERSION`); no tag, push or
-release starts it. By default it builds each image, checks that it starts and
-says it has no GPU, and pushes nothing. With `-f push=true`, on a version tag
-only, it pushes `ghcr.io/OWNER/IMAGE:gpu-ROW-vVERSION`, refuses a tag that
-exists, signs the digest (keyless) and verifies the signature. The runners have
-no GPU: run each image on one (13 exact requests, docs/GPU-OPS.md) before
-pushing. The ready-made images of v0.8.4, `gpu-qwen3-4b-q4_k_m-v0.8.4` and
-`gpu-qwen3.5-4b-q4_k_m-v0.8.4`, came from it.  The README, the site and the
-chart's example take the newest release's tag, so run it with `push=true` for
-every release.  To check a signature, use the command
-[above](#what-a-user-runs-to-verify) with `gpu-container\.yml` in place of
-`release\.yml`.
+given: it builds each image and checks that it starts and says it has no GPU.
+On a version tag, with `push`, it also pushes
+`ghcr.io/OWNER/IMAGE:gpu-ROW-vVERSION`, signs the digest (keyless) and verifies
+the signature.
+
+The release workflow's `gpu-container` job calls it for the rows of
+`DIST_GPU_ROWS`: with `push` on a tag, without on a branch, so a dry run builds
+the containers and pushes nothing.  The release is published only once they
+are pushed and signed, because the README, the site and the chart's example
+pull them by the newest release's number.  By hand:
+`gh workflow run gpu-container.yml --ref vVERSION -f push=true`, or without
+`push` to build only.  To try the release's path from a branch, with little
+else (one small eval image, and the no-OS GPU images):
+
+    gh workflow run release.yml --ref BRANCH -f version=0.0.0 -f dry_run=true \
+      -f rows=qwen3-0.6b-q8_0 -f kinds=eval
+
+A version tag is never moved.  One that is there already is taken up, without
+a build, when `gpu-container.yml` signed it at the same tag and commit, or when an earlier
+attempt of the same run pushed it and did not get to sign it; the job then
+signs it.  Any other stops the job, and so the release.
+
+The runners have no GPU: run the containers of the release's commit on one (13
+exact requests, docs/GPU-OPS.md) before the tag.
+
+**Checking a signature.**  The certificate names `gpu-container.yml` at the
+tag, whether the release called it or it was started by hand: for a called
+workflow GitHub's token, and so the certificate, names the called file.  One
+command does for every release, v0.8.4 (started by hand) included:
+
+    cosign verify ghcr.io/OWNER/IMAGE:gpu-qwen3-4b-q4_k_m-v0.8.4 \
+      --certificate-identity-regexp '^https://github\.com/OWNER/PROJECT/\.github/workflows/gpu-container\.yml@refs/tags/v' \
+      --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+`verify.sh` is for the release workflow's own images: these have no model
+attestation.
 
 ## Licences of what is shipped
 

@@ -82,6 +82,9 @@ else
 	who="# root: the VFIO group of a host without an IOMMU is root's only, and the worker reads the hugepage's physical address"
 	fwenv=" TIE_FIRMWARE=/firmware"
 fi
+# the workflow run that builds it (gpu-container.yml): a tag it pushed is its own
+runlabel=
+[ -z "${RUN_URL:-}" ] || runlabel="LABEL io.github.jpr5.tie.build.run=\"$RUN_URL\""
 cat > "$ctx/Dockerfile" <<EOF
 # syntax=docker/dockerfile:1
 # the front end: the Dockerfile's frontend stage (ATTEST=0), the same source
@@ -116,6 +119,7 @@ ENV LISTEN=:$HTTP_PORT ENGINE_PATH=/tie-gpu ENGINE_DEFAULT_MODE=fast MODEL_PATH=
 EXPOSE $HTTP_PORT
 LABEL io.github.jpr5.tie.form="$form" io.github.jpr5.tie.gpu-family="$fam" \\
       io.github.jpr5.tie.program-sha256="$(sha "$prog")" io.github.jpr5.tie.model-sha256="$(sha "$WEIGHTS")"
+$runlabel
 HEALTHCHECK --interval=15s --timeout=5s --start-period=120s --retries=3 CMD ["/server", "-healthcheck"]
 ENTRYPOINT ["/server"]
 EOF

@@ -38,6 +38,7 @@
         .equ    SEG_TOKENS,     1
         .equ    SEG_TEXT,       2
         .equ    WE_PROMPT_LEN,  8
+        .equ    WE_NOT_FINITE,  15
         .equ    RX_SIZE,        W_MAX_PAYLOAD + 4096
         .equ    MAX_ARGS,       32
         .equ    DEF_SLOTS,      4               // slots= absent (server/'s SLOTS default)
@@ -952,6 +953,9 @@ guest_stdout:
         ldr     w10, [x25, #0]
         mov     w9, #GEN_BAD_SCHEMA
         cmp     w10, #WE_SCHEMA
+        b.eq    .Lended
+        mov     w9, #GEN_NOT_FINITE
+        cmp     w10, #WE_NOT_FINITE
         b.eq    .Lended
         mov     w9, #GEN_BAD_REQUEST
         cmp     w10, #WE_PROMPT_LEN

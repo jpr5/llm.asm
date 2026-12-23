@@ -2094,10 +2094,14 @@ gen_error:
     lea     r8, [rel s_m_rejected]
 .r: ret
 .b: lea     rsi, [rel s_t_server]
-    lea     rdx, [rel s_engine_error]
     lea     rcx, [rel s_empty]
-    lea     r8, [rel s_m_engine]
     mov     edi, 500
+    lea     rdx, [rel s_not_finite]
+    lea     r8, [rel s_m_not_finite]
+    cmp     rax, GEN_NOT_FINITE
+    je      .r
+    lea     rdx, [rel s_engine_error]
+    lea     r8, [rel s_m_engine]
     ret
 
 ; rand64() -> rax: xorshift64*, seeded from the TSC. Clobbers rcx, rdx.
@@ -2896,6 +2900,8 @@ s_post_m:       db "POST", 0
 s_chat_path:    db "/v1/chat/completions", 0
 s_engine_error: db "engine_error", 0
 s_m_engine:     db "engine failure", 0
+s_not_finite:   db "output_not_finite", 0
+s_m_not_finite: db "the model's output is not finite", 0
 s_f_stop:       db `"stop"`, 0
 s_f_length:     db `"length"`, 0
 s_o_completion: db "chat.completion", 0

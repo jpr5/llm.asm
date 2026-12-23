@@ -43,6 +43,7 @@
 %define SEG_TOKENS      1
 %define SEG_TEXT        2
 %define WE_PROMPT_LEN   8
+%define WE_NOT_FINITE   15
 %define RX_SIZE         W_MAX_PAYLOAD + 4096
 %define MAX_ARGS        32
 %define GGUF_MAGIC      0x46554747      ; "GGUF"
@@ -985,6 +986,9 @@ guest_stdout:
     mov     rcx, [rsp]
     mov     eax, GEN_BAD_SCHEMA
     cmp     dword [r14], WE_SCHEMA
+    je      .ended
+    mov     eax, GEN_NOT_FINITE
+    cmp     dword [r14], WE_NOT_FINITE
     je      .ended
     mov     eax, GEN_BAD_REQUEST
     cmp     dword [r14], WE_PROMPT_LEN

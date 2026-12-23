@@ -223,6 +223,7 @@ default rel
 %define GEN_BAD_REQUEST 1
 %define GEN_TOO_LONG    2
 %define GEN_BAD_SCHEMA  4               ; the schema of GR_GKIND 2 is refused (GR_ERRMSG says why)
+%define GEN_NOT_FINITE  5               ; an infinity or a NaN in the model's output (docs/EXACT.md)
 %define START_AGAIN     3               ; engine_start: not now, call again after engine_step
 %define MAX_SLOTS       16
 

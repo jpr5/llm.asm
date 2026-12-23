@@ -1924,10 +1924,14 @@ gen_error:
         ADRL    x24, s_m_rejected
 3:      ret
 2:      ADRL    x21, s_t_server
-        ADRL    x22, s_engine_error
         ADRL    x23, s_empty
-        ADRL    x24, s_m_engine
+        cmp     x0, #GEN_NOT_FINITE
         mov     w0, #500
+        ADRL    x22, s_not_finite
+        ADRL    x24, s_m_not_finite
+        b.eq    3b
+        ADRL    x22, s_engine_error
+        ADRL    x24, s_m_engine
         ret
 
 // rand64() -> x0: xorshift64*, seeded from the counter. Clobbers x9, x10.
@@ -2637,6 +2641,8 @@ s_m_rejected:   .asciz "the engine rejected the request"
 s_t_server:     .asciz "server_error"
 s_engine_error: .asciz "engine_error"
 s_m_engine:     .asciz "engine failure"
+s_not_finite:   .asciz "output_not_finite"
+s_m_not_finite: .asciz "the model's output is not finite"
 s_f_stop:       .asciz "\"stop\""
 s_f_length:     .asciz "\"length\""
 s_o_completion: .asciz "chat.completion"

@@ -504,7 +504,7 @@ w_sample:
         LDRG    x9, ops_mode                    // exact mode keeps tie-exact/0.1's draw
         cmp     x9, #PM_EXACT
         cset    w9, eq
-        LADR    x10, draw_01
+        LADR    x10, exact_01
         str     w9, [x10]
         bl      sample_top_p
         ldp     x29, x30, [sp], #16

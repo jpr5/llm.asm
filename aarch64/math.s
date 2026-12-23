@@ -73,7 +73,7 @@
         .global vec_add_avx2
         .global argmax_f32
         .global sample_top_p
-        .global draw_01
+        .global exact_01
 
 // ----------------------------------------------------------------------------
 // (v0,v1) = fast_expf_avx2(v0,v1)            [8 x f32, lo = lanes 0..3]
@@ -308,13 +308,24 @@ log_f64:
 
 // ----------------------------------------------------------------------------
 // d0 = exp_f64(d0 = x)
-// Range reduction + degree-10 Taylor polynomial in FP64.
+// Range reduction + degree-10 Taylor polynomial in FP64, over its whole range
+// as shared/math.asm has it: +inf above 709.78, 0 below -745.13, subnormal
+// results rounded once. Exact mode (exact_01) keeps tie-exact/0.1's bytes.
 // Clobbers ONLY x9, x10, v0-v3.
 // ----------------------------------------------------------------------------
         .type exp_f64, %function
 exp_f64:
         adrp    x9, .Ld
         add     x9, x9, :lo12:.Ld
+        adrp    x10, exact_01
+        ldr     w10, [x10, :lo12:exact_01]
+        cbnz    w10, 2f
+        ldp     d1, d2, [x9, #272]
+        fcmp    d0, d1
+        b.gt    6f                              // (NaN: neither; it stays one)
+        fcmp    d0, d2
+        b.mi    7f
+2:
         ldr     d1, [x9, #32]                   // log2e
         fmul    d1, d0, d1
         frintn  d1, d1                          // k_d
@@ -348,6 +359,14 @@ exp_f64:
         fmadd   d3, d3, d0, d2
         fmadd   d3, d3, d0, d2
 
+        adrp    x9, exact_01
+        ldr     w9, [x9, :lo12:exact_01]
+        cbnz    w9, 3f
+        cmn     x10, #1022
+        b.lt    4f
+        cmp     x10, #1023
+        b.gt    5f
+3:
         add     x10, x10, #1023
         lsl     x10, x10, #52
         fmov    d2, x10                         // 2^k
@@ -362,6 +381,28 @@ exp_f64:
         movz    x9, #0xFFF8, lsl #48
         fmov    d0, x9
 1:
+        ret
+4:                                              // subnormal: 2^(k + 54) first, one rounding, in the last step
+        add     x10, x10, #(1023 + 54)
+        lsl     x10, x10, #52
+        fmov    d2, x10
+        fmul    d0, d3, d2
+        movz    x9, #0x3C90, lsl #48            // 2^-54
+        fmov    d2, x9
+        fmul    d0, d0, d2
+        ret
+5:                                              // k = 1024, finite where the polynomial is below 1
+        movz    x9, #0x7FE0, lsl #48            // 2^1023
+        fmov    d2, x9
+        fmul    d0, d3, d2
+        fadd    d0, d0, d0
+        ret
+6:
+        movz    x9, #0x7FF0, lsl #48
+        fmov    d0, x9
+        ret
+7:
+        fmov    d0, xzr
         ret
         .size exp_f64, . - exp_f64
 
@@ -1224,7 +1265,7 @@ argmax_f32:
 // xorshift64* either from the full CDF (1 - topp <= 1e-5) or from the
 // min-p-filtered CDF (keep p >= max_p * 1.0 * (1 - topp)). Returns token ID.
 // A token whose probability is 0 is never picked, except in exact mode
-// (draw_01 = 1), which keeps tie-exact/0.1's draw (as shared/math.asm).
+// (exact_01 = 1), which keeps tie-exact/0.1's draw (as shared/math.asm).
 // ----------------------------------------------------------------------------
         .type sample_top_p, %function
 sample_top_p:
@@ -1272,8 +1313,8 @@ sample_top_p:
         // the softmax's sum is 0 and every p NaN, or 1 / temp is infinite. The
         // greedy token then has all the probability (not in exact mode:
         // tie-exact/0.1).
-        adrp    x9, draw_01
-        ldr     w9, [x9, :lo12:draw_01]
+        adrp    x9, exact_01
+        ldr     w9, [x9, :lo12:exact_01]
         cbnz    w9, 33f
         ldr     s0, [x20]
         fcmp    s0, s0
@@ -1314,8 +1355,8 @@ sample_top_p:
         ldr     s1, [x11, #36]                  // 2^-24
         fmul    s0, s0, s1                      // u
 
-        adrp    x12, draw_01
-        ldr     w12, [x12, :lo12:draw_01]
+        adrp    x12, exact_01
+        ldr     w12, [x12, :lo12:exact_01]
         fmov    s5, #1.0
         fsub    s5, s5, s8                      // 1 - topp
         ldr     s1, [x11, #40]                  // 1e-5
@@ -1412,7 +1453,7 @@ sample_top_p:
 
         .bss
         .balign 4
-draw_01:        .skip 4                         // 1: exact mode (sample_top_p)
+exact_01:       .skip 4                         // 1: exact mode (sample_top_p, exp_f64)
         .text
 
 // ============================================================================
@@ -1478,3 +1519,5 @@ draw_01:        .skip 4                         // 1: exact mode (sample_top_p)
         .quad   0x3EFA01A01A01A01A      // +248 d_e8
         .quad   0x3EC71DE3A556C736      // +256 d_e9
         .quad   0x3E927E4FB7789F71      // +264 d_e10
+        .quad   0x40862E42FEFA39EF      // +272 d_exp_upper = 709.782712893384
+        .quad   0xC0874910D52D3051      // +280 d_exp_lower = -745.1332191019411

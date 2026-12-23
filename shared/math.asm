@@ -99,7 +99,7 @@ global ssm_scan_head
 %endif
 global argmax_f32
 global sample_top_p
-global draw_01
+global exact_01
 
 ; ----------------------------------------------------------------------------
 ; ymm0 = fast_expf_avx2(ymm0)
@@ -359,8 +359,19 @@ log_f64:
 ; ----------------------------------------------------------------------------
 ; xmm0 = exp_f64(xmm0 = x)
 ; Range reduction + degree-10 Taylor polynomial in FP64 (~1e-13 rel err).
+; Over its whole range, as upstream has it (#400): +inf above 709.78, 0 below
+; -745.13, subnormal results rounded once; before, 2^k's exponent field
+; wrapped there. Exact mode (exact_01) keeps tie-exact/0.1's bytes.
 ; ----------------------------------------------------------------------------
 exp_f64:
+    cmp     dword [rel exact_01], 0
+    jne     .in_range
+    vucomisd xmm0, [rel d_exp_upper]
+    ja      .overflow                   ; (NaN: neither; it stays one)
+    vmovsd  xmm1, [rel d_exp_lower]
+    vucomisd xmm1, xmm0
+    ja      .underflow
+.in_range:
     vmulsd  xmm1, xmm0, [rel d_log2e]
 %if SSE2
     cvtsd2si rax, xmm1                  ; k = round-to-nearest-even
@@ -388,10 +399,37 @@ exp_f64:
     VFMADD213SD xmm3, xmm0, [rel d_one]
     VFMADD213SD xmm3, xmm0, [rel d_one]
 
+    cmp     dword [rel exact_01], 0
+    jne     .scale
+    cmp     rax, -1022
+    jl      .subnormal
+    cmp     rax, 1023
+    jg      .high
+.scale:
     add     rax, 1023
     shl     rax, 52
     vmovq   xmm2, rax                   ; 2^k
     vmulsd  xmm0, xmm3, xmm2
+    ret
+.subnormal:                             ; 2^(k + 54) first: one rounding, in the last step
+    add     rax, 1023 + 54
+    shl     rax, 52
+    vmovq   xmm2, rax
+    vmulsd  xmm0, xmm3, xmm2
+    vmulsd  xmm0, xmm0, [rel d_exp_downscale]
+    ret
+.high:                                  ; k = 1024, finite where the polynomial is below 1
+    mov     rax, 0x7FE0000000000000     ; 2^1023
+    vmovq   xmm2, rax
+    vmulsd  xmm0, xmm3, xmm2
+    vaddsd  xmm0, xmm0, xmm0
+    ret
+.overflow:
+    mov     rax, 0x7FF0000000000000
+    vmovq   xmm0, rax
+    ret
+.underflow:
+    vxorpd  xmm0, xmm0, xmm0
     ret
 
 ; ----------------------------------------------------------------------------
@@ -1462,7 +1500,7 @@ argmax_f32:
 ; Scales logits by 1/temp into probs, runs softmax_avx2, optionally keeps the
 ; top-k tokens, then applies optional top-p and samples with xorshift64*.
 ; Returns sampled token ID. A token whose probability is 0 is never picked, as
-; upstream has it (#338), except in exact mode (draw_01 = 1): tie-exact/0.1's
+; upstream has it (#338), except in exact mode (exact_01 = 1): tie-exact/0.1's
 ; draw takes the first running sum >= u, else the last id, and its answers
 ; have to come out again.
 ; ----------------------------------------------------------------------------
@@ -1526,7 +1564,7 @@ sample_top_p:
     ; A temperature so small that the largest logit / temp is not finite: the
     ; softmax's sum is 0 and every p NaN, or 1 / temp is infinite. The greedy
     ; token then has all the probability (not in exact mode: tie-exact/0.1).
-    cmp     dword [rel draw_01], 0
+    cmp     dword [rel exact_01], 0
     jne     .scaled
     vmovss  xmm0, [r13]
     vucomiss xmm0, xmm0
@@ -1691,7 +1729,7 @@ sample_top_p:
     vucomiss xmm6, xmm0
     ja      .ret_rax                    ; u is in [0, kept sum): half-open intervals
     jb      .cf_next
-    cmp     dword [rel draw_01], 0
+    cmp     dword [rel exact_01], 0
     jne     .ret_rax
 .cf_next:
     inc     rax
@@ -1703,7 +1741,7 @@ sample_top_p:
 .full_cdf:
     vxorps  xmm6, xmm6, xmm6
     xor     eax, eax
-    cmp     dword [rel draw_01], 0
+    cmp     dword [rel exact_01], 0
     jne     .cdf_01
     vxorps  xmm5, xmm5, xmm5
     xor     edx, edx                    ; last token with a positive probability
@@ -1741,7 +1779,7 @@ sample_top_p:
 
 section .bss
 alignb 4
-draw_01:     resd 1                      ; 1: exact mode (sample_top_p)
+exact_01:    resd 1                       ; 1: exact mode (sample_top_p, exp_f64)
 
 section .rodata
 align 32
@@ -1810,7 +1848,10 @@ d_inv9:      dq 0.11111111111111111111
 d_inv11:     dq 0.09090909090909090909
 d_inv13:     dq 0.07692307692307692308
 
-; exp_f64 Taylor coefficients: 1/3! .. 1/10!
+; exp_f64's range; its Taylor coefficients: 1/3! .. 1/10!
+d_exp_upper:     dq 709.782712893384
+d_exp_lower:     dq -745.1332191019411
+d_exp_downscale: dq 5.5511151231257827e-17 ; 2^-54
 d_e3:        dq 0.16666666666666666667
 d_e4:        dq 0.04166666666666666667
 d_e5:        dq 0.00833333333333333333

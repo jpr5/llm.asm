@@ -47,7 +47,7 @@ class SamplingCDFTests(unittest.TestCase):
             subprocess.run(["ld", "-shared", "-Bsymbolic", "-z", "noexecstack", str(root / "binding.o"),
                             str(obj), "-o", str(lib)], check=True)
             lib = ctypes.CDLL(str(lib))
-            cls.exact[name] = ctypes.c_uint32.in_dll(lib, "draw_01")
+            cls.exact[name] = ctypes.c_uint32.in_dll(lib, "exact_01")
             fn = lib.sample
             fn.argtypes = [ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float), ctypes.c_uint64,
                            ctypes.c_float, ctypes.c_float, ctypes.POINTER(ctypes.c_uint64), ctypes.c_uint64]

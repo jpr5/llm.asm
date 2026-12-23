@@ -161,7 +161,7 @@
 extern GPU_FAMILY
 extern plat_alloc, plat_alloc_low, plat_stack_alloc, plat_clock_ns, pt_set
 extern kputs, kputc, kputu, kputx
-extern sample_top_p, draw_01, softmax_avx2, argmax_f32, log_f64
+extern sample_top_p, exact_01, softmax_avx2, argmax_f32, log_f64
 extern fe_base, fe_q35
 
 section .text
@@ -1190,7 +1190,7 @@ sample_tok:
     mov rdx,[rdx+FE_DATA]
     mov edx,[rdx+FI_LIMIT]
     movzx eax,byte [rel g_exact]        ; exact mode keeps tie-exact/0.1's draw
-    mov [rel draw_01],eax
+    mov [rel exact_01],eax
     movss xmm0,[rel g_temp]
     movss xmm1,[rel g_topp]
     lea rcx,[rel g_rng]

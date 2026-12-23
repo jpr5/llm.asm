@@ -254,7 +254,7 @@ CASES.update({
     "qwen35-long": case(lambda: qwen35(shape=(256, 512, 4, 4, 2, 256), rot=64, mtypes=K4, drop_key="qwen35.context_length",
                                        extra_key=("qwen35.context_length", G.U32, 2048)), n=640, at=LONG, q35=1),
     "qwen4-long": case(lambda: qwen4(shape=dict(dim=512, head_dim=256, rot=64, per=2, top_k=520)), n=640, at=(520, 523, 524, 525, 640), q35=1),
-    # the requests without generated text (no Q6_K: which of its two row formats they read is not written down, docs/EXACT.md)
+    # the requests without generated text: every token of theirs is a prompt's, so with Q6_K tensors it reads the Q8_0 rows (*-q6)
     "ask-qwen3": case(lambda: qwen3(shape=P4, mtypes=of(Q4K, _l0__attn_v=Q8, _l1__ffn_down=Q8, **{EMB: Q8})), ask=True),
     "ask-nemotron": case(nemotron, ask=True), "ask-llama": case(llama, ask=True), "ask-granite4h": case(granite4, ask=True), "ask-gemma4": case(gemma, ask=True),
     "ask-qwen35": case(lambda: qwen35(shape=(256, 512, 4, 4, 2, 256), rot=64, mtypes=dict(K4, **{t: Q5K for t in ("attn_v.weight", "attn_gate.weight", "ffn_down.weight", EMB)})), ask=True, q35=1), "ask-qwen3-moe": case(lambda: qwen_moe("qwen3", q3m=True, E=128, used=8), ask=True, q35=1),
@@ -262,6 +262,10 @@ CASES.update({
     # decays below 2^-1022 and below what binary64 can hold: 0 (docs/EXACT.md, "Corrections to 0.1")
     "qwen35-forget-all": case(lambda: decays(qwen35(shape=(256, 512, 4, 4, 2, 256), rot=64, lin_heads=8, mtypes=K4), 8,
                                              (-706.0, -709.5, -720.0, -744.0, -746.0, -1100.0, -2900.0, -1e6)), n=24, q35=1),
+    "ask-qwen3-q6": case(lambda: qwen3(shape=P4, mtypes=of(Q4K, emb=Q6K, _l0__attn_v=Q6K, _l0__ffn_down=Q6K, _l1__attn_output=Q6K, _l1__ffn_gate=Q6K, _l1__ffn_up=Q6K)), ask=True),
+    "ask-granite4h-q6": case(lambda: S.granite(types=dict(q=Q4K, k=Q4K, v=Q6K, o=Q6K, gate=Q6K, up=Q6K, down=Q6K, emb=Q6K, out_proj=Q6K, **{"in": Q4K})), ask=True),
+    "ask-nemotron-q6": case(lambda: S.nemotron(types=dict(q=Q6K, k=Q6K, v=Q6K, o=Q6K, out_proj=Q4K, up=Q6K, down=Q6K, out=Q6K, **{"in": Q6K})), ask=True),
+    "ask-gemma4-q6": case(lambda: gemma(dim=256, hidden=512, heads=8, softcap=30.0, types=dict(G4, v=Q6K, o=Q6K, gate=Q6K, up=Q6K, down=Q6K, emb=Q6K)), ask=True),
 })
 KV = ("f32", "f16", "q8")
 

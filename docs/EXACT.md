@@ -20,6 +20,8 @@ Which Q6_K matrices keep the file's rows is the loader's choice, the one `--fast
 | Gemma 4 | v beside Q4_K q and k in sliding-window layers with their own KV rows, ffn_down, a tied embedding as the LM head | the rest |
 | Qwen3.5, the Qwen mixtures of experts, Qwen4, gpt-oss | none | all |
 
+Every token of a prompt reads the prompt's rows, the last one too, whether the prompt is read in chunks or a token at a time (`--no-batch`). So does every token of a request that generates nothing (`/v1/decide`, `/v1/embeddings`, `/v1/rerank`, `/v1/systemone`; the engine's SCORE and POINT): the shared beginning, each question and each option. Only a token that was generated and is fed back reads the other rows.
+
 Qwen3.5's small ssm_alpha and ssm_beta run as floats of the file's values, in prompts too. `make test-exact-steps` holds both engines to this table ("Golden suite").
 
 **Releases 0.8.0 to 0.8.3 break this definition on ARM64 for Mamba-2 hybrids:** they read the widened rows of the attention matrices, so for a Granite 4.0-H or Nemotron 3 file with Q6_K attention tensors (Granite 4.0-H Q4_K_M: attn_v of some layers) the generated tokens' logits are not x86-64's. x86-64 has it right in those releases.
@@ -30,7 +32,7 @@ Outside exact mode's definition: the x86 `AVX1=1` and `SSE2=1` builds have no fu
 
 ## Version
 
-The contract has a version, one for every build. A [replay receipt](RECEIPTS.md) names it as `tie-exact/VERSION`, now `tie-exact/0.1`.
+The contract has a version, one for every build. A [replay receipt](RECEIPTS.md) names it as `tie-exact/VERSION`, now `tie-exact/0.2`.
 
 - **Now, before the final release: `0.N`.** `N` is a whole number that counts the changes, not a decimal: 0.9 is followed by 0.10. Any release can bring the next one, and an answer replays only on a release with the same `0.N`.
 - **From the final release on: `1`, then `2`, `3`,** without a dot. From 1 on, a version is kept.
@@ -40,6 +42,7 @@ From 1 on, each version also gets security fixes for a time after the next one i
 | Version | First release | What changed |
 |---|---|---|
 | 0.1 | 0.8.0 | the first numbered version: the arithmetic in this file. Releases 0.8.0 to 0.8.3 have it too, but for ARM64 on Mamba-2 hybrids (above); they were made before the number and give no receipts |
+| 0.2 | the one after 0.8.5 | one rule for values that are too small to matter (["Too small"](#too-small)); an answer ends with an error where the model's output is not finite; every token of a request that generates nothing reads the prompt's rows (in 0.1 some read the other ones, which mattered for files with Q6_K tensors); sampling never picks a token of probability 0, and a temperature near 0 is greedy; `exp` in binary64 over its whole range |
 
 A change that can change exact mode's output bytes, in the arithmetic or in which rows a file's matrices are read from, takes the next number, unless it only [corrects an error](#corrections-to-01):
 
@@ -71,12 +74,22 @@ Version 1 needs every family below covered by reference answers; `answers.py che
 - `fl(e)`: `e` computed in IEEE-754 binary32 and rounded to nearest, ties to even. Every `+ - * /` and `sqrt` below on floats is one such rounding. `float(n)` converts an integer (exact below 2^24, rounded to nearest even above). `(float) d` converts a binary64 to binary32, rounded to nearest even.
 - `fma(a, b, c)`: `a * b + c` with one rounding. Only the steps written as `fma` are fused; every other product is rounded before it is added.
 - fp16 values (scales, `--kv f16`) widen to binary32 exactly, subnormals included.
-- No flush-to-zero, no denormals-are-zero: subnormal inputs and results are kept (x86 MXCSR and arm64 FPCR at their defaults).
+- No flush-to-zero, no denormals-are-zero: subnormal inputs and results are kept (x86 MXCSR and arm64 FPCR at their defaults). ["Too small"](#too-small) keeps them out of every hot path all the same.
+- `cut(v)`: +0 where `v < 2^-64`, else `v` (a NaN stays). What it is for: ["Too small"](#too-small).
 - Division and square root are correctly rounded (no reciprocal or reciprocal-square-root estimates).
 - `max(a, b)` is `a > b ? a : b` (x86 `maxps`: the second operand on equality or NaN); `min(a, b)` is `a < b ? a : b`.
 - `cvt(v)`: binary32 to int32 rounded to nearest even; a NaN or out-of-range value gives `INT32_MIN` (x86 `cvtps2dq`; arm64 mirrors it). `rint(v)`: round to an integral value, nearest even.
 - A NaN produced by an invalid operation is `0xFFC00000` (x86's default NaN; the arm64 kernels map their default NaN to it where it can arise). The contract's domain is finite inputs and finite results except where an operation below says otherwise; the suite's `edge_*` groups show what happens outside it.
 - Lane trees are given as explicit parenthesizations. "Lane `l`" means element positions congruent to `l`; a 4-lane machine implements an 8-lane tree with two registers.
+
+## Too small
+
+One number, `2^-64`: what is strictly below it counts as zero in two places, on every engine.
+
+- **A block of 32 activations** whose largest magnitude is below it is quantized to zero codes and a zero scale ("Activations", next).
+- **What an exponential, a sigmoid or a softplus gives**, once it is rounded to binary32 and before anything uses it: `cut` of it. That is every `exp` of "exp (`fast_expf`)" below, so attention, SwiGLU, GELU and sampling's softmax, and every `(float)` of an `exp`, of `1 / (exp(..) + 1)` or of `log(exp(..) + 1)` in this file: DeltaNet's decay and write strength, Mamba-2's `d` and `dA`, the weights of chosen experts, the gate of a shared expert, Nemotron's expert probabilities, Qwen4's `sig`. The numbers a server computes in binary64 ("What the server computes") are never rounded to binary32 first, so the rule does not touch them.
+
+Why: a value that small can no longer change an answer, but multiplied on it soon becomes subnormal (below `2^-126`), which some GPUs take for zero and CPUs compute slowly. With a weight scale in fp16 (at least `2^-24`) or MXFP4's, a block at or above `2^-64` never gives a product a subnormal term or partial sum. Before 0.2 a block too small to scale came out as 32 codes of -127, an accident of x86's conversion of infinities.
 
 ## Activations: quantization to 8 bits
 
@@ -84,7 +97,7 @@ Every matrix-vector product first quantizes its input vector `x` (length `K`, a 
 
 1. `m` = the largest `|x_i|` of the block, by this tree over the 32 absolute values `a_0 .. a_31` (it matters only for NaN and for the sign of a zero): `t_l = max(max(a_l, a_{8+l}), max(a_{16+l}, a_{24+l}))` for `l = 0..7`; `u_l = max(t_l, t_{l+4})` for `l = 0..3`; `m = max(max(u_0, u_2), max(u_1, u_3))`.
 2. `xs = fl(m * c)` with `c = fl(1/127)` = `0x3C010204` (a multiplication, not `m / 127`).
-3. `inv = fl(127 / m)` if `m > 0`, else 0 (also for `m` NaN).
+3. If `m < 2^-64`: every `q_i`, `xs` and `xsum` are 0 (["Too small"](#too-small)). Else `inv = fl(127 / m)`; 0 for `m` NaN, whose `xs` stays NaN.
 4. `q_i = clamp(cvt(fl(x_i * inv)), -127, 127)`, stored as int8. Codes are never -128.
 5. `xsum = fl(float(sum of the block's q_i) * xs)` (the Q4_K kernels' min term).
 
@@ -150,7 +163,7 @@ Row: `K/2` bytes of codes, then `K/32` scale bytes `e`. Byte `j` of a block of 3
 
 The contract's own exp, used by softmax, SwiGLU and the attention merge (never a libm or GPU approximation):
 
-    keep = (x >= lo)                                       lo = -87.3365447504 (binary32), false for NaN
+    keep = (x >= lo)                                       lo = -44.3614158630371 (0xC2317217), false for NaN
     x = min(max(x, lo), hi)                                hi = 88.3762626647949
     k = rint(fl(x * log2e))                                log2e = 1.4426950408889634
     r = fma(-k, ln2_hi, x);  r = fma(-k, ln2_lo, r)        ln2_hi = 0.693359375, ln2_lo = -0.000212194440
@@ -158,7 +171,7 @@ The contract's own exp, used by softmax, SwiGLU and the attention merge (never a
     y = fl(p * 2^k)                                        2^k: exponent field k + 127
     exp(x) = keep ? y : +0
 
-`c2 = 0.5`, `c3 = 0.1666666716337204`, `c4 = 0.0416666679084301`, `c5 = 0.008333333767950535`, `c6 = 0.0013888889225199819`, all binary32 (the decimal literals rounded to nearest).
+`c2 = 0.5`, `c3 = 0.1666666716337204`, `c4 = 0.0416666679084301`, `c5 = 0.008333333767950535`, `c6 = 0.0013888889225199819`, all binary32 (the decimal literals rounded to nearest). `lo` is the first binary32 value whose result is at least `2^-64`, so `exp` never gives a smaller one but +0.
 
 ### RMSNorm (`rmsnorm_avx2`; `n` a multiple of 32)
 
@@ -280,7 +293,7 @@ and at the end `logits = W_head N(x)`. Phi-4-mini's `attn_qkv` and `ffn_up` hold
 *Experts* (26B-A4B), beside the dense FFN `D = W_down (...)` above:
 
 1. `r = rmsnorm(x)` with weights 1, `r_i = fl(fl(r_i * fl(1 / fl(sqrt(d)))) * rs_i)` (the router's scale row), `l_e = dot(router_e, r)`.
-2. The `k` largest `l_e`, the lower id first among equals (-0 as +0, NaN as -inf). `u_j = (float) exp(double(l_j - l_0))` for rank `j`, `w_j = fl(u_j / U)` with `U` their sum in rank order.
+2. The `k` largest `l_e`, the lower id first among equals (-0 as +0, NaN as -inf). `u_j = cut((float) exp(double(l_j - l_0)))` for rank `j`, `w_j = fl(u_j / U)` with `U` their sum in rank order.
 3. `y_e = W_down,e (gelu(W_gate,e h) * (W_up,e h))`, `h` = `x` through the experts' own norm; `E` = the sum over the chosen in RANK order of `fl(fl(y_e * ds_e) * w_e)`, the first taken as it is, each product rounded.
 4. The FFN's output before its last norm is `fl(N(D) + N(E))`.
 
@@ -302,7 +315,7 @@ Qwen3.5's linear-attention layers (`deltanet_layer`, `deltanet_heads_range`; x86
 
    then `y = silu(y) * 1` (SwiGLU's steps above with `up = 1`).
 3. Per key head: `q` and `k` are its 128-float slices of `y`. `l2norm(x)`: `ss = dot(x, x)`, `inv = fl(1 / fl(sqrt(fl(ss + 1e-6))))`, `x_i = fl(inv * x_i)` (`1e-6` in binary32). `q = l2norm(q)`, then `q_i = fl(qs * q_i)` with `qs = (float)(1 / sqrt(double(128)))` (binary64, then rounded); `k = l2norm(k)`. Value head `h` reads key head `h / (H / Hk)` (a GGUF file: `h mod Hk`).
-4. Per value head, in binary64 with the contract's `exp` and `log` (RoPE's): `sp = double(a_h) + double(dt_bias_h)`; if not `sp > 20` (NaN included): `sp = log(exp(sp) + 1)`; `g = sp * double(neg_exp_a_h)` (the file's `-exp(A_log)`); `dec = (float) exp(g)`; `beta = (float) (1 / (exp(-double(b_h)) + 1))`.
+4. Per value head, in binary64 with the contract's `exp` and `log` (RoPE's): `sp = double(a_h) + double(dt_bias_h)`; if not `sp > 20` (NaN included): `sp = log(exp(sp) + 1)`; `g = sp * double(neg_exp_a_h)` (the file's `-exp(A_log)`); `dec = cut((float) exp(g))`; `beta = cut((float) (1 / (exp(-double(b_h)) + 1)))`.
 5. State `S` (per layer and value head, `S[i][j]`: key `i`, value `j`; cleared when a pass starts at position 0), per value column `j` alone (`deltanet_head_avx2`):
 
         kv = fma(k_i, S_ij, kv)                  i = 0 .. 127, from +0 (the old S)
@@ -332,13 +345,13 @@ A prompt chunk runs each head over its tokens in order with exactly these steps 
 
 *Experts.* `h = N(x)`:
 
-1. `l_e = dot(router_e, h)`; the `k` largest, the lower id first among equals (-0 as +0, NaN as -inf); `u_j = (float) exp(double(l_j - l_0))` for rank `j`, `w_j = fl(u_j / U)`, `U` their sum in rank order.
+1. `l_e = dot(router_e, h)`; the `k` largest, the lower id first among equals (-0 as +0, NaN as -inf); `u_j = cut((float) exp(double(l_j - l_0)))` for rank `j`, `w_j = fl(u_j / U)`, `U` their sum in rank order.
 2. `y_e = W_down,e SwiGLU(W_gate,e h, W_up,e h)`; `o = fma(w_e, y_e, o)` from +0 in ascending id, not in rank order.
-3. With a shared expert `s` (the same FFN on its own matrices) and its gate vector `a`: `o = fma(c, s, o)`, `c = (float)(1 / (exp(-double(dot(a, h))) + 1))`.
+3. With a shared expert `s` (the same FFN on its own matrices) and its gate vector `a`: `o = fma(c, s, o)`, `c = cut((float)(1 / (exp(-double(dot(a, h))) + 1)))`.
 
 ## Qwen4
 
-`model.py`: `Qwen4`; x86 `shared/qwen4.inc`, arm64 `aarch64/qwen4.inc`. The residual stream is `n` rows of `d` values (`hyper_connection.count`), each a copy of the embedding row at first. `f = fl(1 / float(n))`, `sig(v) = (float)(1 / (exp(-double(v)) + 1))`.
+`model.py`: `Qwen4`; x86 `shared/qwen4.inc`, arm64 `aarch64/qwen4.inc`. The residual stream is `n` rows of `d` values (`hyper_connection.count`), each a copy of the embedding row at first. `f = fl(1 / float(n))`, `sig(v) = cut((float)(1 / (exp(-double(v)) + 1)))`.
 
     [the n-gram layer first: res = res + ...]
     x, w = mix(res);  o = attention or Gated DeltaNet of x;  res_s = fl(res_s + fl(w_s * o))
@@ -366,7 +379,7 @@ A mixer layer (`gh_mamba`, x86 `shared/granite.inc`; `mamba2_layer`, arm64 `aarc
 
 1. `[z | u | dt] = W_in h` (`inner`, `C` and `H` values).
 2. `u` through the conv of [Gated DeltaNet](#gated-deltanet-qwen35) (step 2) with the layer's taps, `u = fl(u + bias)`, then `silu(u) * 1`; `[X | B | Cc] = u` (`inner`, `G N`, `G N`).
-3. Per head `h`, group `g = floor(h / (H / G))`, in binary64 with RoPE's `exp` and `log`: `v = double(dt_h) + double(dt_bias_h)`; `sp = v` if `v > 20`, 0 if `v < -110`, else `log(exp(v) + 1)`; `d = (float) sp`; `a = double(d) * double(A_h)`; `dA = 0` if `a < -110`, else `(float) exp(a)`.
+3. Per head `h`, group `g = floor(h / (H / G))`, in binary64 with RoPE's `exp` and `log`: `v = double(dt_h) + double(dt_bias_h)`; `sp = v` if `v > 20`, 0 if `v < -110`, else `log(exp(v) + 1)`; `d = cut((float) sp)`; `a = double(d) * double(A_h)`; `dA = 0` if `a < -110`, else `cut((float) exp(a))`.
 4. Per channel `p` alone:
 
         xd = fl(X_p * d)
@@ -379,7 +392,7 @@ Granite 4.0-H: a layer is a mixer or attention (Granite's scales, no RoPE), then
 
 **Nemotron's experts** (`nemoe.inc`, `aarch64/moe.inc`). With `s` the shared expert's `W_down relu2(W_up h)`:
 
-1. `l_e = dot(router_e, h)` in binary32 (RMSNorm's tree); `p_e = (float)(1 / (exp(-double(l_e)) + 1))`; the choice is by `fl(p_e + b_e)`.
+1. `l_e = dot(router_e, h)` in binary32 (RMSNorm's tree); `p_e = cut((float)(1 / (exp(-double(l_e)) + 1)))`; the choice is by `fl(p_e + b_e)`.
 2. The `k` largest, the lower id first among equals; -0 counts as +0 and NaN as -inf.
 3. Their weights `p_e`; with `expert_weights_norm`, `S` = their sum in rank order, at least 2^-14, and `w = fl(p_e / S)`; then `w = fl(w * expert_weights_scale)`.
 4. `y_e = W_down,e relu2(W_up,e h)`; `o = fma(w_e, y_e, o)` from +0 in ascending id, not in rank order; then `o = fma(1, s, o)`.
@@ -413,7 +426,7 @@ The engine sends logits' log-probabilities (above) and hidden vectors (the resid
 - `ref/exact_ref.c`: the reference, one C function per operation above. Portable C99, built with `-ffp-contract=off`, explicit `fmaf` / `fma` where the contract fuses, no libm approximations. It gives the same bytes with gcc on x86-64 and on arm64, at `-O0` and `-O2` (checked); outside the domain (NaN from invalid operations) it would carry the host's default NaN, so the generator writes the contract's `0xFFC00000` there.
 - `ref/exact_gen.c`: writes the golden records from fixed seeds into `build/exact/golden/` (24 groups, 1,850 records, about 26 MB): `quant`, `dequant`, `rmsnorm`, `rope` (frequencies, sin/cos, apply), `softmax`, `elem` (SwiGLU, residual add, dot, saxpy), `argmax_sample`, `transc` (exp, sin/cos, log, exp64), `mv_q8_0`, `mv_q8_0f32`, `mv_q4_0`, `mv_q4_k`, `mv_q6_k` (one token: K from 32 to 4,096 with every tail length, 1 to 33 rows, row ranges that start and end inside interleave groups), `mm_*` (batches of 1 to 33 tokens, row ranges), `mm_q8_0_q4model` (Q8_0 chunks in a model with Q4 matrices), `deltanet` (Qwen3.5: the conv step, the head step on a whole 128 x 128 state, the decay and write strength, the q / k l2norm, the attention's sigmoid gate), three edge groups, `subnormal` (sums whose rounding a subnormal addend decides: the DeltaNet head with subnormal and small decays, `saxpy` at ties of its addition; an engine that flushes subnormals fails them), and `corrections` (what [was wrong in 0.1](#corrections-to-01): draws with `u` 0 and its largest value beside tokens of probability 0, draws equal to a running sum, which keep their token, temperatures that make a logit overflow, probabilities just above and just below 2^-64, `exp` and the DeltaNet decay past the ends of the range). Inputs include large and tiny magnitudes, subnormal blocks, ties of the code rounding, cancelling pairs, extreme codes (127, -127, -128, 0 / 15 nibbles, Q6_K scales -128 and 127) and extreme fp16 scales (65504, subnormal, zero, negative).
 - `golden.sha256`: the goldens' bytes; `make exact-golden` regenerates them and checks.
-- `ref/model.py`, `models_test.py` (`make test-exact-models`): whole models. For each case a small random GGUF file, run by the reference (`exact_ref.c`'s operations in the order this file gives, on the matrices `gguf_to_asmbin.py` makes) and by the engines; the logits after every prompt token and the log-probabilities of generated tokens, with the prompt read in chunks and one token at a time, must be the reference's bytes. It covers what is made of the operations: the steps' order, one to three attention chunks with each KV cache, the rotary scalings, every type a loader converts, which rows are read when, recurrent states and expert routing. Each case has two lines in `golden.sha256` (`model/CASE.gguf`, `model/CASE.out`), so a change to any of it changes a golden. Attention over more than 512 cells is covered with heads of 128 and 256, Qwen4's choice of 520 cells included (`*-long`). The `ask-*` cases are the requests without generated text, through the engine's worker: hidden vectors at several places of several groups that share a prefix (POINT), the log-probabilities of options of one and several tokens after it (SCORE), then greedy tokens with drafts of which every third is wrong (SPEC). `--save` writes the files, which `scripts/gpu/exact_prompts.sh` runs on a GPU family's pack, on hardware or on its emulator, against the CPU engine.
+- `ref/model.py`, `models_test.py` (`make test-exact-models`): whole models. For each case a small random GGUF file, run by the reference (`exact_ref.c`'s operations in the order this file gives, on the matrices `gguf_to_asmbin.py` makes) and by the engines; the logits after every prompt token and the log-probabilities of generated tokens, with the prompt read in chunks and one token at a time, must be the reference's bytes. It covers what is made of the operations: the steps' order, one to three attention chunks with each KV cache, the rotary scalings, every type a loader converts, which rows are read when, recurrent states and expert routing. Each case has two lines in `golden.sha256` (`model/CASE.gguf`, `model/CASE.out`), so a change to any of it changes a golden. Attention over more than 512 cells is covered with heads of 128 and 256, Qwen4's choice of 520 cells included (`*-long`). The `ask-*` cases are the requests without generated text, through the engine's worker: hidden vectors at several places of several groups that share a prefix (POINT), the log-probabilities of options of one and several tokens after it (SCORE), then greedy tokens with drafts of which every third is wrong (SPEC); each with the prompt in chunks, with `--no-batch` and with `--slots`, and the `*-q6` ones on files with Q6_K tensors. `--save` writes the files, which `scripts/gpu/exact_prompts.sh` runs on a GPU family's pack, on hardware or on its emulator, against the CPU engine.
 - `server_ref.py`, `server.txt`: the server's own arithmetic ("What the server computes"), 687 lines of arguments and results in hexadecimal; Python integers and fractions, no libm. `server/exact_test.go` runs the server's functions on every line (`go test` on x86-64 and arm64). `make exact-golden` makes the file again, and its bytes are in `golden.sha256` (`server.exp`).
 - `exc_proto.h`: the record format every family's driver speaks (stdin: records; stdout: each record's output region).
 - `drv/kx_x86.asm`, `drv/kx_a64.s`: the two CPU families' drivers. They call the engines' own entry points (quantize, then `matmul_q8_0_range` / `matmul_q8_0_batch_range` with the engine's dispatch), so the suite tests what the transformer runs (the `deltanet` group: `conv4_step_avx2`, `deltanet_head_avx2`, `sigmoid_mul_avx2`, and the decay / write strength and l2norm composed from `exp_f64`, `log_f64`, `dot_f32_avx2` and `scale_f32_avx2` as the transformers compose them). `EXC_SELECT` puts the driver on one kernel path: x86 `matmul_isa_init` modes and the start-up flags other CPUs get (AVX2; AVX-512 VNNI as on Intel; the same with threads sharing cores; as on AMD with q8z_rows and either Q4_K kernel; automatic, which takes AMX where the CPU has it); arm64 every Q8 kernel (`r1legacy`, `r1none`, `r2pf512`, `il16sdot`, `il8mmla`, `il4sdot`) with each Q4 kernel (`q4r1`, `q4il`) and its Q6_K kernel (`q6v_range`, or `q6i_range` on the 4-row copy), each on the copy the loader makes, plus the `A64_EXACT=1` build, the ARMv8.0 build (`A64_PORTABLE=1`, assembled for ARMv8.0; its one-token groups, since it reads prompts one token at a time) and the kernel-test way of repacking per call.
@@ -440,7 +453,7 @@ The requests: a short prompt, a conversation (an old answer in the prompt), code
 make exact-answers URL=http://localhost:8080
 ```
 
-asks a running server in exact mode the requests of the model it runs, compares, and prints pass or fail for the family (exit status 1: an answer differs). The server names its arithmetic version and its model file. Answers of another version are not compared (exit status 2). The no-OS images and the GPU engines give no log-probabilities, so there the token ids and the text are compared.  An engine without receipts (the Apple GPU's, and an embedding model on an NVIDIA GPU) does not name its model file: you name it, `ANSWERS_OPTS="--model qwen3-4b-q4_k_m"`, and for a chat the text, the counts and the finish reason are compared.  A server that gives neither a receipt nor its version needs `--arithmetic tie-exact/0.1` too, which is then your word. To run every model found in a directory, one server after the other:
+asks a running server in exact mode the requests of the model it runs, compares, and prints pass or fail for the family (exit status 1: an answer differs). The server names its arithmetic version and its model file. Answers of another version are not compared (exit status 2). The no-OS images and the GPU engines give no log-probabilities, so there the token ids and the text are compared.  An engine without receipts (the Apple GPU's, and an embedding model on an NVIDIA GPU) does not name its model file: you name it, `ANSWERS_OPTS="--model qwen3-4b-q4_k_m"`, and for a chat the text, the counts and the finish reason are compared.  A server that gives neither a receipt nor its version needs `--arithmetic tie-exact/0.2` too, which is then your word. To run every model found in a directory, one server after the other:
 
 ```bash
 tests/exact/answers.py run --server build/server/server --engine build/asm-llm --engine35 build/asm-llm-qwen35 --models DIR
@@ -502,9 +515,7 @@ Each kernel in a family's dispatch tables carries an exact-certified flag (`XC_C
 
 ## Gaps and ambiguities found
 
-1. **Activation blocks with a tiny maximum.** When `0 < m < 127 / FLT_MAX` (about `3.7e-37`), `127 / m` is infinite: every value becomes `±inf` or NaN, `cvt` gives `INT32_MIN`, and every code is clamped to -127, positive values included. Both CPU engines do this identically (group `edge_quant_tiny` passes), but it is an artefact of x86's conversion rule: a GPU `cvt.rni.s32.f32` saturates `+inf` to `INT32_MAX` and would differ. Real activations never get there; a later definition could fix it (for example, codes 0 when `inv` is infinite), which would change no recorded hash.
-2. **NaN encoding.** Results of invalid operations (overflow followed by `inf - inf` or `inf * 0`) are outside the domain; today both engines produce `0xFFC00000` in the groups tested (`edge_overflow` passes), which the contract adopts, but not every kernel was written with that in mind.
-3. **Weight byte -128 in Q8_0** is exact on every kernel tested (`edge_q8_m128` passes), although DESIGN.md still says the fast arm64 variants need `[-127, 127]`.
-4. **Top-k sampling** exists only in the x86 routine and is off; it is not part of the contract.
-5. **Which rows a request without generated text reads.** The table at the top says which rows a prompt and which generating reads. `/v1/decide`, `/v1/embeddings`, `/v1/rerank` and `/v1/systemone` generate nothing, and this file does not say what their tokens are. It matters only for files with Q6_K tensors. No golden covers it: the `ask-*` cases have none.
-6. **Bare-metal engines** run the same kernels but select them in their own start-up code; the certification check covers the Linux engines.
+1. **NaN encoding.** Results of invalid operations (overflow followed by `inf - inf` or `inf * 0`) are outside the domain; today both engines produce `0xFFC00000` in the groups tested (`edge_overflow` passes), which the contract adopts, but not every kernel was written with that in mind.
+2. **Weight byte -128 in Q8_0** is exact on every kernel tested (`edge_q8_m128` passes), although DESIGN.md still says the fast arm64 variants need `[-127, 127]`.
+3. **Top-k sampling** exists only in the x86 routine and is off; it is not part of the contract.
+4. **Bare-metal engines** run the same kernels but select them in their own start-up code; the certification check covers the Linux engines.

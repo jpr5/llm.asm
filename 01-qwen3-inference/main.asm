@@ -4165,6 +4165,8 @@ run_score:
     call    rs_snap_map
     test    eax, eax
     jnz     .ret
+    mov     edi, 1                      ; every token is a prompt's
+    call    q8_prompt
     call    sys_clock_ns
     mov     [rel tm_prefill_start], rax
     mov     [rel tm_prefill_end], rax
@@ -4392,6 +4394,8 @@ run_score:
 .finish_ok:
     mov     dword [rel w_stop], WS_SCORED
 .finish:
+    xor     edi, edi
+    call    q8_prompt
     call    sys_clock_ns
     mov     [rel tm_decode_end], rax
     mov     qword [rel w_pos], 0
@@ -4447,6 +4451,8 @@ run_point:
     call    rs_snap_map
     test    eax, eax
     jnz     .ret
+    mov     edi, 1                      ; every token is a prompt's
+    call    q8_prompt
     call    sys_clock_ns
     mov     [rel tm_prefill_start], rax
     mov     [rel tm_prefill_end], rax
@@ -4598,6 +4604,8 @@ run_point:
 .finish_ok:
     mov     dword [rel w_stop], WS_POINTED
 .finish:
+    xor     edi, edi
+    call    q8_prompt
     call    sys_clock_ns
     mov     [rel tm_decode_end], rax
     mov     qword [rel w_pos], 0
@@ -5427,8 +5435,7 @@ wd_feed:
 ; the run's last pass is for, in run_score's and run_point's order and
 ; arithmetic, and the markers after it up to the next run (or DONE).
 ; rbx = slot entry, rbp = marker index, r12 = slot, r13 = its markers,
-; r14 = its prompt buffer, r15 = its log-probabilities; [rsp] q8_prompt's
-; state, [rsp + 8] token offset, [rsp + 16] end of the marker's tokens,
+; r14 = its prompt buffer, r15 = its log-probabilities; [rsp + 8] token offset, [rsp + 16] end of the marker's tokens,
 ; [rsp + 24] kind / candidate index
 wd_step:
     push    rbx
@@ -5449,9 +5456,6 @@ wd_step:
     add     r15, rax
     mov     r14, [rbx + SL_PROMPT]
     mov     [rel w_tag], r12d
-    xor     edi, edi                    ; as run_score: single passes exact,
-    call    q8_prompt                   ; chunks as transformer_prefill reads them
-    mov     [rsp], eax
     mov     edi, r12d
     call    wd_feed
     test    eax, eax
@@ -5637,8 +5641,6 @@ wd_step:
     mov     edi, r12d
     call    ws_finish
 .ret:
-    mov     edi, [rsp]
-    call    q8_prompt
     add     rsp, 40
     pop     r15
     pop     r14
@@ -5702,7 +5704,7 @@ ws_step:
     sub     rsp, 8                      ; 6 pushes + 8 + ret = 64
     lea     rbp, [rel g_ctx]
     mov     edi, 1
-    call    q8_prompt                   ; --fast-prompt: slots reading prompts
+    call    q8_prompt                   ; slots reading prompts, a SCORE's or POINT's too
     xor     r12d, r12d
 .pf:
     cmp     r12d, [rel w_nslots]

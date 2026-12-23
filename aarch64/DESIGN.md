@@ -2035,9 +2035,8 @@ token at a time (the exact build stays byte-identical to x86). `--batch`
 and `--slots` run with every kernel and in the exact build (`q8b_supported`:
 the kernels other than `il8mmla` read the vectors one at a time, as for
 prompt chunks), `--fast-prompt` included (slots reading prompts run the fast
-kernels, generating slots the exact ones, a SCORE or POINT in a slot its
-chunks fast and its single passes exact, as without slots); prompt chunks
-ask `q8b_pf_supported`.
+kernels, generating slots the exact ones; every token of a SCORE or POINT is
+a prompt's, in a slot or not); prompt chunks ask `q8b_pf_supported`.
 
 ### Prompt chunks with Q4 matrices
 

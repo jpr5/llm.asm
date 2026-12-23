@@ -4654,12 +4654,8 @@ ws_step:
         bl      ws_place
         mov     x0, x19
         bl      ws_swap_in
-        mov     x0, #0                          // --fast-prompt: its chunks fast
-        bl      mm_prompt_q6                       // (tfb_prefill_fp), its single
-        mov     x0, x19                         // passes exact, as run_score and
-        bl      wd_step                         // run_point without slots
-        mov     x0, #1
-        bl      mm_prompt_q6
+        mov     x0, x19                         // (every token is a prompt's)
+        bl      wd_step
 .Lws_pf_swap:
         mov     x0, #0
         bl      tfb_swap
@@ -5155,6 +5151,8 @@ run_score:
         ldr     w26, [x19, #4]                  // prefix length
         bl      rs_snap_map
         cbnz    x0, .Lrs_ret
+        mov     x0, #1                          // every token is a prompt's
+        bl      mm_prompt_q6
         bl      sys_clock_ns
         STQ     x0, tm_prefill_start
         STQ     x0, tm_prefill_end
@@ -5359,6 +5357,8 @@ run_score:
         mov     w10, #WS_SCORED
         STQ     w10, w_stop
 .Lrs_finish:
+        mov     x0, #0
+        bl      mm_prompt_q6
         bl      sys_clock_ns
         STQ     x0, tm_decode_end
         STQ     xzr, w_pos
@@ -5488,6 +5488,8 @@ run_point:
         ldr     w26, [x19, #4]                  // prefix length
         bl      rs_snap_map
         cbnz    x0, .Lrp_ret
+        mov     x0, #1                          // every token is a prompt's
+        bl      mm_prompt_q6
         bl      sys_clock_ns
         STQ     x0, tm_prefill_start
         STQ     x0, tm_prefill_end
@@ -5624,6 +5626,8 @@ run_point:
         mov     w10, #WS_POINTED
         STQ     w10, w_stop
 .Lrp_finish:
+        mov     x0, #0
+        bl      mm_prompt_q6
         bl      sys_clock_ns
         STQ     x0, tm_decode_end
         STQ     xzr, w_pos
@@ -5644,7 +5648,7 @@ run_point:
 // (tfb_prefill: no logits, the bytes of one pass per token), 0 when there is
 // no chunk to read (prompt chunks off, fewer than 3 tokens, --dump-all-logits),
 // -1 when a CANCEL (or the end of stdin) arrived instead. Counts the passes.
-// tfb_prefill with the --fast-prompt fast kernels on, the previous state back
+// tfb_prefill with the kernels that read prompts on, the previous state back
 // after (x86 transformer_prefill: q8_prompt(1) ... q8_prompt(prev)).
         .type tfb_prefill_fp, %function
 tfb_prefill_fp:

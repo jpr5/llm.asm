@@ -1219,10 +1219,17 @@ in the families `tie-qwen3-4b-q4-k-m-amd64-nvidia-ad10x` and
 `tie-qwen3-5-4b-q4-k-m-amd64-nvidia-ad10x`.
 
 No job of `release.yml` boots a GPU (the hosted runners have none) or makes a
-GPU AMI public, and `publish` does not wait for the `gpu` jobs: a failure there
-never holds back the release.  (It does wait for the
-[GPU containers](#gpu-containers).) The attached image files are public once
-the release is published, as every release asset is.
+GPU AMI public. `publish` waits for the `gpu` jobs, as for the
+[GPU containers](#gpu-containers): a failure there holds the release back. To
+publish without the GPU images on purpose, name the release in the repository
+variable and run the failed jobs again:
+
+```bash
+gh variable set DIST_PUBLISH_WITHOUT_GPU --body vX.Y.Z && gh run rerun RUN_ID --failed
+```
+
+It counts for that release only, so the next one waits again. The attached image
+files are public once the release is published, as every release asset is.
 
 `gpu-amis.yml`, run by hand on the release's tag (`gh workflow run
 gpu-amis.yml --ref vVERSION`), boots each GPU AMI on its instance types

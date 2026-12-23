@@ -1572,6 +1572,9 @@ check "prune-amis GPU: another suffix is left alone" out_has "left alone, name n
 sup "1 exact-1 0.8.4 2027-08-31"; gpu_fix; runs env EXACT_SUPPORT="$SUP" TODAY=2027-06-01 KEEP=2 VERSION=0.9.0 PUBLISH=yes sh "$D/prune-amis.sh" us-west-2
 check "prune-amis GPU: a release with support stays, CPU and GPU" [ "$(gone_amis)" = "ami-c0.8.5 ami-g0.8.2 ami-g0.8.5 " ]
 
+runs python3 "$SRC/scripts/dist/release_test.py"
+check "release.yml: when it publishes (release_test.py)" rc_is 0
+
 # --- check-release.sh -------------------------------------------------------
 # live PYTHON: what GitHub answers, repository.json after a change to d
 live() {

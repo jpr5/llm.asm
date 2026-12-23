@@ -281,14 +281,14 @@ After a new version: `answers.py record` with one engine, `answers.py run --add`
 
 | family | CPU | NVIDIA | AMD | Apple GPU | references | model: engines that gave answers; or what to record |
 | --- | --- | --- | --- | --- | --- | --- |
-| Qwen3 | yes | yes | yes (V710) | yes | covered | qwen3-0.6b-q4_k_m: arm64, x86-64; qwen3-0.6b-q8_0: arm64, x86-64; qwen3-4b-q4_k_m: arm64, nvidia, x86-64 |
+| Qwen3 | yes | yes | yes (V710) | yes | covered | qwen3-0.6b-q4_k_m: arm64, nvidia, x86-64; qwen3-0.6b-q8_0: arm64, nvidia, x86-64; qwen3-4b-q4_k_m: arm64, nvidia, x86-64 |
 | Qwen3.5 | yes | yes | no | yes | covered | qwen3.5-0.8b-q4_k_m: arm64, x86-64; qwen3.5-4b-q4_k_m: arm64, nvidia, x86-64 |
 | Qwen3-Embedding | yes | yes | no | no | covered | qwen3-embedding-0.6b-q8_0: arm64, nvidia, x86-64 |
 | Qwen3-Reranker | yes | yes | no | no | covered | qwen3-reranker-0.6b-q8_0: arm64, nvidia, x86-64 |
 | Llama 3.x | yes | heads of 128 only (3B, 8B; not 1B) | no | no | covered | llama-3.2-1b-instruct-q8_0: arm64, x86-64; llama-3.2-3b-instruct-q4_k_m: arm64, nvidia, x86-64 |
 | Qwen2.5 | yes | heads of 128 only (3B, 7B; not 0.5B) | no | no | covered | qwen2.5-0.5b-instruct-q8_0: arm64, x86-64; qwen2.5-3b-instruct-q4_k_m: arm64, nvidia, x86-64 |
 | Mistral v0.3 | yes | yes | no | no | covered | mistral-7b-instruct-v0.3-q4_k_m: arm64, nvidia, x86-64 |
-| Phi-4-mini | yes | yes | no | no | covered | phi-4-mini-instruct-q4_k_m: arm64, x86-64 |
+| Phi-4-mini | yes | yes | no | no | covered | phi-4-mini-instruct-q4_k_m: arm64, nvidia, x86-64 |
 | Granite 3.x | yes | heads of 128 only (8B; not 2B) | no | no | covered | granite-3.1-2b-instruct-q4_k_m: arm64, x86-64 |
 | Granite 4.1, 4.2 | yes | heads of 128 only (4.1 8B) | no | no | covered | granite-4.1-3b-q4_k_m: arm64, x86-64; granite-4.1-8b-q4_k_m: arm64, nvidia, x86-64; granite-4.2-3b-q4_k_m: arm64, x86-64 |
 | Granite 4.0-H | yes | no | no | no | covered | granite-4.0-h-350m-q4_k_m: arm64, x86-64; granite-4.0-h-350m-q8_0: arm64, x86-64; granite-4.0-h-micro-q4_k_m: arm64, x86-64; granite-4.0-h-micro-q8_0: arm64, x86-64 |

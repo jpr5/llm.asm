@@ -6,6 +6,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 
 **Fixed**
 - On NVIDIA GPUs, `max_tokens` may be larger than the context, as on the CPU: the answer ends when the context is full.  It got a 400.
+- `scripts/eval_quant.py` no longer mixes up two models with the same file name, and skips a text too short to score.  Both it and `scripts/make_imatrix.py` stop instead of writing a file from bad numbers or from no text.
 
 ## v0.8.5 (December 23, 2026)
 

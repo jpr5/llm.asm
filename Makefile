@@ -2899,6 +2899,14 @@ test-gguf-real-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(A64_DUAL_TARGET)
 test-tie: $(TARGET) $(GGUF_DIR)/gguf.json
 	$(PYTHON) scripts/test_tie.py --dir $(GGUF_DIR) --bin $(TARGET)
 
+# The quality check (scripts/eval_quant.py) and the calibration tool
+# (scripts/make_imatrix.py) on tiny checkpoints: numpy only, no engine, a second.
+.PHONY: test-eval
+test-eval:
+	cd scripts && $(PYTHON) -B -m unittest test_eval_quant_checkpoint test_eval_quant_model_labels test_eval_short_texts \
+		test_eval_mixed test_eval_stream test_eval_thread_policy test_causal_attention test_reference_head_dim \
+		test_calibration_atomic test_calibration_text_only test_imatrix_activations
+
 # Both CPU loaders on files with one fault (scripts/test_gguf_faults.py): the same line, or the
 # same answer and logits. Small generated files of every family; needs both architectures'
 # engines, one of them through qemu-user.

@@ -12,6 +12,8 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"sync/atomic"
+	"unsafe"
 )
 
 const (
@@ -24,6 +26,10 @@ const (
 	// what it decrypts (a copy channel) or {nonce, key} for what it signs (a
 	// security-engine channel), then which of the two it is.
 	KeysSize = 124
+
+	// CountersSize is the size of the block in which the driver is told what
+	// a channel has encrypted.
+	CountersSize = 32
 )
 
 // ErrSpent: the channel's 32-bit message counter is used up. The driver must
@@ -40,6 +46,8 @@ type gcm struct {
 	aead cipher.AEAD
 	iv   [ivSize]byte
 	mask [ivSize]byte
+	msgs uint64 // with this key
+	size uint64
 }
 
 func newGCM(b []byte) (*gcm, error) { // iv, key, mask
@@ -78,6 +86,64 @@ type Keys struct {
 	dec     *gcm // a copy channel's
 	signKey []byte
 	nonce   [32]byte // the first 192 bits count the signatures
+	report  []byte   // the driver's counters
+}
+
+// Report makes k keep the driver's counters, a block of CountersSize bytes
+// given to the driver with the request for the keys.
+func (k *Keys) Report(b []byte) { k.report = b[:CountersSize] }
+
+func (k *Keys) count(g *gcm, n int, at int) {
+	g.msgs++
+	g.size += uint64(n)
+	if k.report != nil { // {messages in, out, bytes in, out}
+		atomic.StoreUint64((*uint64)(unsafe.Pointer(&k.report[8*at])), g.msgs)
+		atomic.StoreUint64((*uint64)(unsafe.Pointer(&k.report[16+8*at])), g.size)
+	}
+}
+
+// ivLimit: the IV is rotated at half of its 2^32 messages.
+const ivLimit = 1 << 31
+
+// Due says what must be rotated before more is sent: the IV of a direction,
+// or the keys, when a key has done limit units of work (16-byte blocks plus
+// messages). The channel must be idle for either.
+func (k *Keys) Due(limit uint64) (in, out, keys bool) {
+	for _, g := range []*gcm{k.enc, k.dec} {
+		if g == nil {
+			continue
+		}
+		used := binary.LittleEndian.Uint32(g.iv[:]) >= ivLimit
+		in, out = in || used && g == k.enc, out || used && g == k.dec
+		keys = keys || g.size/16+g.msgs >= limit
+	}
+	return
+}
+
+// SetIV takes a rotated IV from the bundle the driver returns for it (in: for
+// what the CPU encrypts, else for what it decrypts), and wipes the bundle. An
+// IV that does not move the channel's count on is refused: with the same key
+// it would be used twice.
+func (k *Keys) SetIV(b []byte, in bool) error {
+	defer clear(b[:KeysSize])
+	g, iv := k.enc, b[:ivSize]
+	if !in {
+		g, iv = k.dec, b[56:56+ivSize]
+	}
+	if g == nil {
+		return errors.New("gpucc: no such IV")
+	}
+	if binary.LittleEndian.Uint64(iv[4:]) <= binary.LittleEndian.Uint64(g.iv[4:]) {
+		return errors.New("gpucc: the driver returned an IV that was used")
+	}
+	copy(g.iv[:], iv)
+	return nil
+}
+
+// Same says whether two bundles hold the same key, without showing either.
+func (k *Keys) Same(o *Keys) bool {
+	iv, zero := make([]byte, ivSize), make([]byte, 16)
+	return hmac.Equal(k.enc.aead.Seal(nil, iv, zero, nil), o.enc.aead.Seal(nil, iv, zero, nil))
 }
 
 // ParseKeys reads the driver's key bundle and wipes it.
@@ -117,6 +183,7 @@ func (k *Keys) Seal(dst, tag, plain []byte) error {
 	out := k.enc.aead.Seal(nil, iv, plain, nil)
 	copy(dst, out[:len(plain)])
 	copy(tag, out[len(plain):])
+	k.count(k.enc, len(plain), 0)
 	return nil
 }
 
@@ -136,6 +203,7 @@ func (k *Keys) Open(sealed, tag []byte) ([]byte, error) {
 	if err != nil {
 		return nil, ErrAuth
 	}
+	k.count(k.dec, len(out), 1)
 	return out, nil
 }
 

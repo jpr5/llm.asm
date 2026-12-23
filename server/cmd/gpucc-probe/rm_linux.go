@@ -4,8 +4,12 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
+	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
+
+	"llm-asm/server/internal/gpucc"
 )
 
 // The driver's interface, as kernels/sm86/dense/nvrm.asm uses it (its
@@ -14,6 +18,7 @@ import (
 
 const (
 	escCardInfo  = 0xd20046c8
+	escFree      = 0xc0104629
 	escRegister  = 0xc00446c9
 	escControl   = 0xc020462a
 	escAlloc     = 0xc020462b
@@ -41,6 +46,20 @@ type rm struct {
 	doorbell                     *uint32
 	arena                        []byte // parameters: memory Go does not move
 	chanVA                       uint64
+	open                         []*channel // in the order they were made
+}
+
+// group is a channel group on one engine; channel one of its queues.
+type group struct {
+	engine, h, share uint32
+}
+
+type channel struct {
+	name  string
+	g     *group
+	h     uint32
+	token uint32
+	note  []byte // the driver's notifiers: 0 is the error
 }
 
 func (r *rm) params(n int) []byte {
@@ -58,7 +77,18 @@ func p64(b []byte, o int, v uint64) {
 }
 func g32(b []byte, o int) uint32 { return binary.LittleEndian.Uint32(b[o:]) }
 
-func ioctl(fd int, req uint32, b []byte) error {
+// What reaches the machine; the test puts a driver of its own here.
+var (
+	ioctl    = realIoctl
+	openFile = func(path string) (int, error) { return syscall.Open(path, syscall.O_RDWR|syscall.O_CLOEXEC, 0) }
+	mapFile  = func(fd, n int) ([]byte, error) {
+		return syscall.Mmap(fd, 0, n, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_SHARED)
+	}
+	closeFile = syscall.Close
+	ring      = func(r *rm, token uint32) { atomic.StoreUint32(r.doorbell, token) }
+)
+
+func realIoctl(fd int, req uint32, b []byte) error {
 	_, _, e := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), uintptr(req), uintptr(unsafe.Pointer(&b[0])))
 	if e != 0 {
 		return e
@@ -102,8 +132,18 @@ func (r *rm) control(object, cmd uint32, params []byte) error {
 	return status(fmt.Sprintf("control %#x", cmd), err, g32(b, 28))
 }
 
+func (r *rm) free(parent, object uint32) error {
+	b := r.arena[:16]
+	clear(b)
+	p32(b, 0, r.root)
+	p32(b, 4, parent)
+	p32(b, 8, object)
+	err := ioctl(r.ctl, escFree, b)
+	return status("free", err, g32(b, 12))
+}
+
 func open(path string) (int, error) {
-	fd, err := syscall.Open(path, syscall.O_RDWR|syscall.O_CLOEXEC, 0)
+	fd, err := openFile(path)
 	if err != nil {
 		err = fmt.Errorf("%s: %w", path, err)
 	}
@@ -124,13 +164,13 @@ func (r *rm) openDev() (int, error) {
 func (r *rm) cpu(parent, object uint32, n int, mmio bool) ([]byte, error) {
 	fd, err := open("/dev/nvidiactl")
 	if mmio {
-		syscall.Close(fd)
+		closeFile(fd)
 		fd, err = r.openDev()
 	}
 	if err != nil {
 		return nil, err
 	}
-	defer syscall.Close(fd)
+	defer closeFile(fd)
 	b := r.params(56)
 	p32(b, 0, r.root)
 	p32(b, 4, parent)
@@ -141,7 +181,7 @@ func (r *rm) cpu(parent, object uint32, n int, mmio bool) ([]byte, error) {
 	if err = status("map to the CPU", err, g32(b, 40)); err != nil {
 		return nil, err
 	}
-	return syscall.Mmap(fd, 0, n, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_SHARED)
+	return mapFile(fd, n)
 }
 
 func newRM() (*rm, error) {
@@ -251,42 +291,11 @@ func newRM() (*rm, error) {
 // mem allocates n bytes at the GPU address va: shared memory of the VM, open
 // to the host and the GPU's DMA, or the GPU's protected memory.
 func (r *rm) mem(va uint64, n int, shared bool) (uint32, []byte, error) {
-	b := r.params(128)
-	p32(b, 0, r.root)
-	p32(b, 32, 6)
-	p64(b, 64, uint64(n))
-	p64(b, 72, 4096)
-	p64(b, 88, uint64(n)-1)
-	class := uint32(0x40)
-	if shared {
-		class = 0x3e
-		p32(b, 4, 13)
-		p32(b, 8, 0xc101)
-		p32(b, 24, 0x1a000000)
-		p32(b, 28, 9|2<<25) // unprotected
-	} else {
-		p32(b, 8, 0x1c101)
-		p32(b, 24, 0x10000000) // contiguous
-		p32(b, 28, 5)          // protected, the default
-	}
-	h, err := r.alloc(r.device, class, b)
+	h, m, err := r.object(n, shared, shared)
 	if err != nil {
 		return 0, nil, err
 	}
-	var m []byte
-	if shared {
-		if m, err = r.cpu(r.device, h, n, false); err != nil {
-			return 0, nil, err
-		}
-	}
-	b = r.params(24)
-	p64(b, 0, va)
-	p64(b, 8, uint64(n))
-	err = ioctl(r.uvm, uvmExtRange, b)
-	if err = status("uvm range", err, g32(b, 16)); err != nil {
-		return 0, nil, err
-	}
-	b = r.params(64)
+	b := r.params(64)
 	p32(b, 0, r.root)
 	p32(b, 4, r.device)
 	p32(b, 8, r.virt)
@@ -298,6 +307,50 @@ func (r *rm) mem(va uint64, n int, shared bool) (uint32, []byte, error) {
 	if err = status("map for the GPU", err, g32(b, 56)); err != nil {
 		return 0, nil, err
 	}
+	return h, m, r.mapGPU(h, va, n)
+}
+
+// object allocates memory without a GPU address: system memory, private to
+// the VM unless shared, or the GPU's.
+func (r *rm) object(n int, system, shared bool) (uint32, []byte, error) {
+	b := r.params(128)
+	p32(b, 0, r.root)
+	p32(b, 32, 6)
+	p64(b, 64, uint64(n))
+	p64(b, 72, 4096)
+	p64(b, 88, uint64(n)-1)
+	class := uint32(0x40)
+	if system {
+		class = 0x3e
+		p32(b, 4, 13)
+		p32(b, 8, 0xc101)
+		p32(b, 24, 0x1a000000)
+		p32(b, 28, 9)
+		if shared {
+			p32(b, 28, 9|2<<25) // unprotected
+		}
+	} else {
+		p32(b, 8, 0x1c101)
+		p32(b, 24, 0x10000000) // contiguous
+		p32(b, 28, 5)          // protected, the default
+	}
+	h, err := r.alloc(r.device, class, b)
+	if err != nil || !system {
+		return h, nil, err
+	}
+	m, err := r.cpu(r.device, h, n, false)
+	return h, m, err
+}
+
+// mapGPU gives an object the GPU address va, for every channel of ours.
+func (r *rm) mapGPU(h uint32, va uint64, n int) error {
+	b := r.params(24)
+	p64(b, 0, va)
+	p64(b, 8, uint64(n))
+	err := ioctl(r.uvm, uvmExtRange, b)
+	if err = status("uvm range", err, g32(b, 16)); err != nil {
+		return err
+	}
 	b = r.params(9264)
 	p64(b, 0, va)
 	p64(b, 8, uint64(n))
@@ -308,76 +361,174 @@ func (r *rm) mem(va uint64, n int, shared bool) (uint32, []byte, error) {
 	p32(b, 9252, r.root)
 	p32(b, 9256, h)
 	err = ioctl(r.uvm, uvmMapExt, b)
-	return h, m, status("uvm map", err, g32(b, 9260))
+	return status("uvm map", err, g32(b, 9260))
 }
 
-// channel makes a group with one channel on engine: its queue of entries at
-// queueVA, its control block at userdOff of the memory object userd, its
-// notifiers in notify. class is what runs on it.
-func (r *rm) channel(engine, class uint32, queueVA uint64, entries int, userd uint32, userdOff uint64, notify uint32) (group, ch, token uint32, err error) {
+// gpuDoorbell maps the doorbells at va, so that a copy engine can ring one.
+func (r *rm) gpuDoorbell(va uint64) error {
+	b := r.params(2)
+	b[0] = 1 // the page behind BAR1; not the privileged one
+	h, err := r.alloc(r.sub, 0xc661, b)
+	if err != nil {
+		return err
+	}
+	return r.mapGPU(h, va, 1<<16)
+}
+
+func (r *rm) group(engine uint32) (*group, error) {
+	g := &group{engine: engine}
 	b := r.params(20)
 	if engine != engGraphics {
 		p32(b, 8, r.vas)
 	}
 	p32(b, 12, engine)
-	if group, err = r.alloc(r.device, 0xa06c, b); err != nil {
-		return
+	var err error
+	if g.h, err = r.alloc(r.device, 0xa06c, b); err != nil || engine != engGraphics {
+		return g, err
 	}
-	var share uint32
-	flags := uint32(1 << 2) // a channel with keys
-	if engine == engGraphics {
-		flags = 0
-		b = r.params(12)
-		p32(b, 0, r.vas)
-		p32(b, 4, 1)
-		if share, err = r.alloc(group, 0x9067, b); err != nil {
-			return
-		}
+	b = r.params(12)
+	p32(b, 0, r.vas)
+	p32(b, 4, 1)
+	g.share, err = r.alloc(g.h, 0x9067, b)
+	return g, err
+}
+
+// start lets the group's channels run.
+func (r *rm) start(g *group, on bool) error {
+	b := r.params(3)
+	if on {
+		b[0] = 1
 	}
-	b = r.params(368) // the 580 and 595 drivers' layout
+	return r.control(g.h, 0xa06c0101, b)
+}
+
+// channel makes a channel in g: its queue of entries at queueVA, its control
+// block at userdOff of the memory object userd. class is what runs on it.
+func (r *rm) channel(name string, g *group, class uint32, queueVA uint64, entries int, userd uint32, userdOff uint64) (*channel, error) {
+	notify, note, err := r.mem(notifyVA+uint64(len(r.open))<<20, 1<<16, true)
+	if err != nil {
+		return nil, fmt.Errorf("notifiers: %w", err)
+	}
+	clear(note)
+	c := &channel{name: name, g: g, note: note}
+	b := r.params(368) // the 580 and 595 drivers' layout
 	p32(b, 0, notify)
 	p32(b, 4, userd)
 	p64(b, 8, queueVA)
 	p32(b, 16, uint32(entries))
-	p32(b, 20, flags)
-	p32(b, 24, share)
+	if g.engine != engGraphics {
+		p32(b, 20, 1<<2) // a channel with keys
+	}
+	p32(b, 24, g.share)
 	p32(b, 32, userd)
 	p64(b, 64, userdOff)
-	p32(b, 128, engine)
-	if ch, err = r.alloc(group, 0xc56f, b); err != nil {
-		return
+	p32(b, 128, g.engine)
+	if c.h, err = r.alloc(g.h, 0xc56f, b); err != nil {
+		return nil, err
 	}
+	r.open = append(r.open, c)
 	b = nil
-	if engine != engGraphics && engine != engSec2 {
+	if g.engine != engGraphics && g.engine != engSec2 {
 		b = r.params(8)
 		p32(b, 0, 1)
-		p32(b, 4, engine)
+		p32(b, 4, g.engine)
 	}
-	if _, err = r.alloc(ch, class, b); err != nil {
-		return
+	if _, err = r.alloc(c.h, class, b); err != nil {
+		return nil, err
 	}
 	b = r.params(4)
 	p32(b, 0, ^uint32(0))
-	if err = r.control(ch, 0xc36f0108, b); err != nil {
-		return
+	if err = r.control(c.h, 0xc36f0108, b); err != nil {
+		return nil, err
 	}
-	token = g32(b, 0)
+	c.token = g32(b, 0)
 	b = r.params(56)
 	copy(b, r.uuid[:])
 	p32(b, 16, uint32(r.ctl))
 	p32(b, 20, r.root)
-	p32(b, 24, ch)
+	p32(b, 24, c.h)
 	p64(b, 32, r.chanVA)
 	p64(b, 40, uvmChanRange)
 	r.chanVA += uvmChanRange
 	err = ioctl(r.uvm, uvmRegChan, b)
-	if err = status("uvm register channel", err, g32(b, 48)); err != nil {
-		return
+	return c, status("uvm register channel", err, g32(b, 48))
+}
+
+// takeKeys asks for a channel's keys. counters, the first time, is the object
+// in which the driver is told what the channel has encrypted; the driver
+// clears it at every call. limit: the work after which new keys are due.
+func (r *rm) takeKeys(c *channel, counters uint32) (k *gpucc.Keys, limit uint64, err error) {
+	b := r.params(144)
+	p32(b, 124, counters)
+	if err := r.control(c.h, 0xc56f010b, b); err != nil {
+		return nil, 0, err
 	}
-	b = r.params(3)
-	b[0] = 1
-	err = r.control(group, 0xa06c0101, b)
-	return
+	limit = binary.LittleEndian.Uint64(b[128:])
+	k, err = gpucc.ParseKeys(b)
+	return k, limit, err
+}
+
+// newIV rotates one direction's IV on both sides. The channel must be idle.
+func (r *rm) newIV(c *channel, k *gpucc.Keys, in bool) error {
+	b := r.params(128)
+	if !in {
+		p32(b, 0, 1)
+	}
+	if err := r.control(c.h, 0xc56f010c, b); err != nil {
+		return err
+	}
+	return k.SetIV(b[4:], in)
+}
+
+// newKeys makes the driver and the card give the channels new keys. They must
+// be idle; the driver takes them off the engine and puts them back.
+func (r *rm) newKeys(cs ...*channel) error {
+	b := r.params(520)
+	p32(b, 0, uint32(len(cs)))
+	for i, c := range cs {
+		p32(b, 4+4*i, r.root)
+		p32(b, 260+4*i, c.h)
+	}
+	b[516] = 1
+	return r.control(r.sub, 0x2080111c, b)
+}
+
+// close gives everything back, the channel that failed first: reset, then
+// taken off its engine. What the driver answers is printed, with the time.
+func (r *rm) close(failed *channel) {
+	did := func(what string, f func() error) {
+		t := time.Now()
+		err := f()
+		if d := time.Since(t); err != nil || d > time.Second || failed != nil {
+			fmt.Printf("    %s: %v, %v\n", what, d.Round(time.Millisecond), orOK(err))
+		}
+	}
+	if failed != nil {
+		did("the "+failed.name+" reset", func() error {
+			b := r.params(16)
+			p32(b, 0, failed.g.engine)
+			return r.control(failed.h, 0x906f0102, b)
+		})
+	}
+	order := append([]*channel(nil), r.open...)
+	for i, c := range order {
+		if c == failed {
+			copy(order[1:i+1], order[:i])
+			order[0] = c
+		}
+	}
+	for _, c := range order {
+		did("the "+c.name+" stopped", func() error { return r.start(c.g, false) })
+		did("the "+c.name+" freed", func() error { return r.free(c.g.h, c.h) })
+	}
+	did("everything else freed", func() error { return r.free(0, r.root) })
+}
+
+func orOK(err error) any {
+	if err == nil {
+		return "done"
+	}
+	return err
 }
 
 func uid() string {

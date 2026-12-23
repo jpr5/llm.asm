@@ -1,12 +1,17 @@
 // gpucc-probe: the smallest proof that TIE can start work of its own on an
 // NVIDIA GPU in confidential mode (docs/GPU-CC.md). Without a library of
-// NVIDIA's it opens a security-engine channel, a copy channel and a compute
-// channel, sends 64 bytes and then 4 KiB into protected memory and back,
-// encrypted both ways, launches one kernel with a known result, and last
-// changes a message to see it refused. Driver 595.
+// NVIDIA's it opens a security-engine channel, two copy channels and a
+// compute channel, sends data into protected memory and back, encrypted both
+// ways, launches a kernel with a known result, runs many tokens' worth of
+// turns in two ways and times them, and rotates IVs and keys in between.
+// Driver 595.
+//
+// The work runs in a child process, so that the program ends and says why
+// even when the driver does not let go of the card.
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/rand"
 	_ "embed"
@@ -15,15 +20,20 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
+	"runtime"
+	"runtime/debug"
 	"sort"
+	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unsafe"
 
 	"llm-asm/server/internal/gpucc"
 )
 
-//go:embed launch.bin
+//go:embed launch.page
 var page []byte // gpu/cc/page.asm
 
 const (
@@ -37,8 +47,8 @@ const (
 	localN   = 16 << 20
 	dataVA   = 0x1040000000 // protected
 	dataN    = 4 << 20
-	notifyVA = 0x1050000000
-	notifyN  = 1 << 20
+	notifyVA = 0x1050000000 // 1 MiB apart
+	bellVA   = 0x1060000000 // the doorbells, for the GPU
 
 	entries = 512
 
@@ -50,6 +60,7 @@ const (
 	oTags     = 0x9000
 	oNotes    = 0xa000 // 64 values the copy engine copies out as "done"
 	oDone     = 0xb000
+	oTurn     = 0xc000  // the fixed turn's messages, tags and values
 	oText     = 0x10000 // 1 MiB of ciphertext in turns
 	oIn       = 0x400000
 	oOut      = 0x800000
@@ -57,37 +68,62 @@ const (
 	// protected memory, per channel
 	oQueue = 0x0
 	oUserd = 0x2000
-	oPush  = 0x4000 // 16 pushbuffers of 4 KiB
+	oPush  = 0x4000 // 16 pushbuffers of 4 KiB, then the fixed one
+	oFixed = 0x14000
 	stride = 0x20000
 
 	oSetup = 0x80000 // a semaphore
+
+	// the launch page
+	pArgs   = 0x260 // the kernel's arguments: {u64 out, u32 add}
+	pLaunch = 0x500
+	pSem    = 0x2000
+	pOut    = 0x3000
 )
 
+// refusal: the card did not take a message, or its answer did not verify.
+// Nothing more can be sent on the channel, and the card's session is over.
+type refusal struct {
+	c    *channel
+	what string
+}
+
+func (e *refusal) Error() string {
+	return fmt.Sprintf("%s; the driver's notifier for the %s says error %d, status %#x",
+		e.what, e.c.name, g32(e.c.note, 8), binary.LittleEndian.Uint16(e.c.note[14:]))
+}
+
 type sec struct {
-	r     *rm
-	m     []byte
-	keys  *gpucc.Keys
-	token uint32
-	put   uint32
-	seq   uint32
-	text  int // next ciphertext
-	tag   int
-	sign  int
-	s     gpucc.Stream
-	wait  time.Duration
+	*channel
+	r    *rm
+	m    []byte
+	keys *gpucc.Keys
+	put  uint32
+	seq  uint32
+	text int // next ciphertext
+	tag  int
+	sign int
+	s    gpucc.Stream
+	wait time.Duration
 }
 
 func word(b []byte, o int) *uint32 { return (*uint32)(unsafe.Pointer(&b[o])) }
 
-func ring(r *rm, token uint32) { atomic.StoreUint32(r.doorbell, token) }
+// patience is how long the card may take for one answer.
+var patience = 3 * time.Second
 
-func until(p *uint32, v uint32) error {
-	for t := time.Now(); atomic.LoadUint32(p) != v; {
-		if time.Since(t) > 5*time.Second {
-			return fmt.Errorf("no answer in 5 s (%#x, not %#x)", atomic.LoadUint32(p), v)
+// until waits for v; again, if not nil, is done now and then.
+func until(p *uint32, v uint32, again func()) bool {
+	t := time.Now()
+	for i := 1; atomic.LoadUint32(p) != v; i++ {
+		if again != nil && i%64 == 0 {
+			again()
+		}
+		if i%4096 == 0 && time.Since(t) > patience {
+			return false
 		}
 	}
-	return nil
+	return true
 }
 
 func (e *sec) nextTag() (uint64, []byte) {
@@ -138,24 +174,40 @@ func (e *sec) run() error {
 	t := time.Now()
 	atomic.StoreUint32(word(e.m, oSecUserd+0x8c), e.put)
 	ring(e.r, e.token)
-	err := until(word(e.m, oSem), e.seq)
+	if !until(word(e.m, oSem), e.seq, nil) {
+		return &refusal{e.channel, "the security engine did not answer"}
+	}
 	e.wait = time.Since(t)
-	return err
+	return nil
 }
 
 // queue is a channel whose queue lies in protected memory: the security
 // engine writes every entry.
 type queue struct {
-	e     *sec
-	base  uint64
-	token uint32
-	put   uint32
-	last  uint64
+	*channel
+	e    *sec
+	base uint64
+	put  uint32
+	last uint64
+	keys *gpucc.Keys
+	n    uint32 // answers
 }
 
-// submit puts the pushbuffer, the queue entry and the new end of the queue
-// into protected memory, then rings.
-func (q *queue) submit(s *gpucc.Stream) error {
+func (q *queue) next() gpucc.Next {
+	return gpucc.Next{Put: q.base + oUserd + 0x8c, Token: q.token}
+}
+
+// end adds the queue's new end: USERD +0x80 holds GET at +8 and PUT at +12.
+func (q *queue) end(put uint32) error {
+	var ctl [16]byte
+	binary.LittleEndian.PutUint32(ctl[8:], put)
+	binary.LittleEndian.PutUint32(ctl[12:], put)
+	return q.e.in(q.base+oUserd+0x80, ctl[:])
+}
+
+// add puts the pushbuffer, its queue entry and the queue's new end into what
+// the security engine will do next.
+func (q *queue) add(s *gpucc.Stream) error {
 	pb := q.base + oPush + 4096*uint64(q.put%16)
 	if err := q.e.in(pb, s.B); err != nil {
 		return err
@@ -173,86 +225,130 @@ func (q *queue) submit(s *gpucc.Stream) error {
 		return err
 	}
 	q.put = (q.put + 1) % entries
-	var ctl [16]byte // USERD +0x80: GET at +8, PUT at +12
-	binary.LittleEndian.PutUint32(ctl[8:], q.put)
-	binary.LittleEndian.PutUint32(ctl[12:], q.put)
-	if err := q.e.in(q.base+oUserd+0x80, ctl[:]); err != nil {
+	return q.end(q.put)
+}
+
+func (q *queue) submit(s *gpucc.Stream) error {
+	if err := q.add(s); err != nil {
 		return err
 	}
 	if err := q.e.run(); err != nil {
-		return fmt.Errorf("the launch through the security engine: %w", err)
+		return err
 	}
 	ring(q.e.r, q.token)
 	return nil
 }
 
-type copier struct {
-	queue
-	keys *gpucc.Keys
-	n    uint32
+// fix fills the whole queue with one entry for s, and puts its end ahead
+// entries past what has run, without ringing.
+func (q *queue) fix(s gpucc.Stream, ahead uint32) error {
+	if err := q.e.in(q.base+oFixed, s.B); err != nil {
+		return err
+	}
+	all := make([]byte, 8*entries)
+	for i := 0; i < entries; i++ {
+		binary.LittleEndian.PutUint64(all[8*i:], gpucc.GPEntry(q.base+oFixed, len(s.B)))
+	}
+	if err := q.e.in(q.base+oQueue, all); err != nil {
+		return err
+	}
+	return q.end((q.put + ahead) % entries)
 }
 
-// out runs s, then encrypts n bytes at src for the CPU and opens them.
-func (c *copier) out(s *gpucc.Stream, src uint64, n int) ([]byte, error) {
-	c.n++
-	note, done := oNotes+4*int(c.n%64), oDone+4*int(c.n%64)
-	atomic.StoreUint32(word(c.e.m, done), 0)
-	atomic.StoreUint32(word(c.e.m, note), c.n)
+// give adds to s: encrypt n bytes at src for the CPU, and say so.
+func (q *queue) give(s *gpucc.Stream, src uint64, n int) {
+	q.n++
+	note, done := oNotes+4*int(q.n%64), oDone+4*int(q.n%64)
+	atomic.StoreUint32(word(q.e.m, done), 0)
+	atomic.StoreUint32(word(q.e.m, note), q.n)
 	s.CopyOut(sharedVA+oOut, src, n, sharedVA+oDone+0x400, sharedVA+oDone+0x500)
 	s.CopyShared(sharedVA+uint64(done), sharedVA+uint64(note), 4)
-	if err := c.submit(s); err != nil {
-		return nil, err
-	}
-	if err := until(word(c.e.m, done), c.n); err != nil {
-		return nil, fmt.Errorf("the copy engine: %w", err)
-	}
-	iv := c.e.m[oDone+0x500:][:12]
-	if g := binary.LittleEndian.Uint32(iv); g != c.n {
-		fmt.Printf("   note: the card wrote IV %x for message %d\n", iv, c.n)
-	}
-	return c.keys.Open(c.e.m[oOut:oOut+n], c.e.m[oDone+0x400:])
 }
 
-func (r *rm) keys(ch uint32) (*gpucc.Keys, uint64, error) {
-	b := r.params(144)
-	if err := r.control(ch, 0xc56f010b, b); err != nil {
-		return nil, 0, err
+func (q *queue) take(n int) ([]byte, error) {
+	if !until(word(q.e.m, oDone+4*int(q.n%64)), q.n, nil) {
+		return nil, &refusal{q.channel, "the " + q.name + " did not answer"}
 	}
-	limit := binary.LittleEndian.Uint64(b[136:])
-	k, err := gpucc.ParseKeys(b)
-	return k, limit, err
+	p, err := q.keys.Open(q.e.m[oOut:oOut+n], q.e.m[oDone+0x400:])
+	if err != nil {
+		return nil, &refusal{q.channel, err.Error()}
+	}
+	return p, nil
+}
+
+func (q *queue) out(s *gpucc.Stream, src uint64, n int) ([]byte, error) {
+	q.give(s, src, n)
+	if err := q.submit(s); err != nil {
+		return nil, err
+	}
+	return q.take(n)
 }
 
 func ok(f string, a ...any) { fmt.Printf("ok  "+f+"\n", a...) }
 
-func median(d []time.Duration) time.Duration {
-	sort.Slice(d, func(i, j int) bool { return d[i] < d[j] })
-	return d[len(d)/2]
+type spread []time.Duration
+
+func (d spread) at(q float64) time.Duration {
+	i := int(q * float64(len(d)))
+	return d[min(i, len(d)-1)]
 }
 
-func run(tamper string, rounds int) (err error) {
+func (d spread) String() string {
+	sort.Slice(d, func(i, j int) bool { return d[i] < d[j] })
+	return fmt.Sprintf("median %v, 99%% within %v, worst %v (%d turns)",
+		d.at(0.5), d.at(0.99), d[len(d)-1], len(d))
+}
+
+type options struct {
+	tamper string
+	rounds int
+	turns  int
+	rotate int
+	bell   string
+	secKey bool
+}
+
+// probe is the card, set up.
+type probe struct {
+	r        *rm
+	m        []byte
+	e        *sec
+	c, a, g  *queue // copy (answers), copy (messages), compute
+	turn     gpucc.Turn
+	seen     uint32
+	limit    uint64
+	counters [][]byte
+	secret   []byte
+}
+
+func (p *probe) keys(c *channel) (*gpucc.Keys, error) {
+	h, b, err := p.r.object(4096, true, false) // private: only the driver reads it
+	if err != nil {
+		return nil, fmt.Errorf("the count buffer: %w", err)
+	}
+	k, limit, err := p.r.takeKeys(c, h)
+	if err != nil {
+		return nil, fmt.Errorf("the keys of the %s: %w", c.name, err)
+	}
+	k.Report(b)
+	p.counters = append(p.counters, b)
+	p.limit = limit
+	return k, nil
+}
+
+func (p *probe) open() error {
 	r, err := newRM()
 	if err != nil {
 		return err
 	}
+	p.r = r
 	ok("driver open as %s", uid())
 	hShared, m, err := r.mem(sharedVA, sharedN, true)
 	if err != nil {
 		return fmt.Errorf("shared memory: %w", err)
 	}
 	clear(m)
-	hNotify, notes, err := r.mem(notifyVA, notifyN, true)
-	if err != nil {
-		return fmt.Errorf("notifiers: %w", err)
-	}
-	clear(notes)
-	defer func() {
-		if err != nil {
-			for i := 0; i < 4; i++ {
-				fmt.Printf("    notifier %d: % x\n", i, notes[i*16:][:16])
-			}
-		}
-	}()
+	p.m = m
 	var h [4]uint32
 	for i, x := range []struct {
 		va uint64
@@ -262,218 +358,575 @@ func run(tamper string, rounds int) (err error) {
 			return fmt.Errorf("protected memory: %w", err)
 		}
 	}
-	ok("shared and protected memory")
 
-	// 1. the security engine
-	e := &sec{r: r, m: m}
-	_, ch, token, err := r.channel(engSec2, gpucc.ClassSec, sharedVA+oSecQueue, entries, hShared, oSecUserd, hNotify)
+	// the security engine
+	sg, err := r.group(engSec2)
 	if err != nil {
+		return fmt.Errorf("security-engine group: %w", err)
+	}
+	e := &sec{r: r, m: m}
+	p.e = e
+	if e.channel, err = r.channel("security-engine channel", sg, gpucc.ClassSec, sharedVA+oSecQueue, entries, hShared, oSecUserd); err != nil {
 		return fmt.Errorf("security-engine channel: %w", err)
 	}
-	e.token = token
-	var limit uint64
-	if e.keys, limit, err = r.keys(ch); err != nil {
-		return fmt.Errorf("its keys: %w", err)
-	}
-	if !e.keys.Signs() {
-		return errors.New("a security-engine channel without a signing key")
-	}
-	ok("a security-engine channel and its keys (new keys due after %d GB)", limit*16/1e9)
-	secret := make([]byte, 64)
-	rand.Read(secret)
-	if err = e.in(dataVA, secret); err != nil {
+	if err = r.start(sg, true); err != nil {
 		return err
 	}
-	if err = e.run(); err != nil {
-		return fmt.Errorf("the first decryption: %w", err)
+	if e.keys, err = p.keys(e.channel); err != nil {
+		return err
 	}
-	ok("64 bytes decrypted into protected memory by the security engine, %v", e.wait)
+	p.secret = make([]byte, 64)
+	rand.Read(p.secret)
+	if err = e.in(dataVA, p.secret); err != nil {
+		return err
+	}
 	if err = e.in(queueVA, make([]byte, queueN)); err != nil { // clean queues
 		return err
 	}
 	if err = e.run(); err != nil {
-		return fmt.Errorf("2 MiB: %w", err)
+		return err
 	}
-	ok("2 MiB decrypted by the security engine, %v (%.2f GB/s)", e.wait, queueN/e.wait.Seconds()/1e9)
+	ok("a security-engine channel, its keys and count buffer; new keys due after %d GB", p.limit*16/1e9)
 
-	// 2. a copy engine that encrypts
+	// two copy channels on one engine that encrypts
 	engine := uint32(0)
-	for i := uint32(0); i < 10; i++ {
+	for i := uint32(0); i < 10 && engine == 0; i++ {
 		b := r.params(8)
 		p32(b, 0, engCopy0+i)
-		if r.control(r.sub, 0x20802a03, b) != nil {
-			continue
-		}
-		fmt.Printf("    copy engine %d: capabilities %02x %02x\n", i, b[4], b[5])
-		if b[5]&4 != 0 && engine == 0 {
+		if r.control(r.sub, 0x20802a03, b) == nil && b[5]&4 != 0 {
 			engine = engCopy0 + i
 		}
 	}
 	if engine == 0 {
 		return errors.New("no copy engine that encrypts")
 	}
-	c := &copier{queue: queue{e: e, base: queueVA}}
-	if _, ch, c.token, err = r.channel(engine, gpucc.ClassCopy, c.base+oQueue, entries, h[0], oUserd, hNotify); err != nil {
-		return fmt.Errorf("copy channel: %w", err)
+	cg, err := r.group(engine)
+	if err != nil {
+		return fmt.Errorf("copy group: %w", err)
 	}
-	if c.keys, _, err = r.keys(ch); err != nil {
-		return fmt.Errorf("its keys: %w", err)
+	gg, err := r.group(engGraphics)
+	if err != nil {
+		return fmt.Errorf("compute group: %w", err)
 	}
-	ok("a copy channel on engine %d, its queue in protected memory, and its keys", engine-engCopy0)
-	var s gpucc.Stream
+	for i, x := range []struct {
+		q     **queue
+		name  string
+		g     *group
+		class uint32
+	}{{&p.c, "answer channel", cg, gpucc.ClassCopy}, {&p.a, "message channel", cg, gpucc.ClassCopy}, {&p.g, "compute channel", gg, gpucc.ClassCompute}} {
+		off := uint64(i) * stride
+		q := &queue{e: e, base: queueVA + off}
+		if q.channel, err = r.channel(x.name, x.g, x.class, q.base+oQueue, entries, h[0], off+oUserd); err != nil {
+			return fmt.Errorf("%s: %w", x.name, err)
+		}
+		*x.q = q
+	}
+	for _, g := range []*group{cg, gg} {
+		if err = r.start(g, true); err != nil {
+			return err
+		}
+	}
+	for _, q := range []*queue{p.c, p.a} {
+		if q.keys, err = p.keys(q.channel); err != nil {
+			return err
+		}
+	}
+	ok("two copy channels on engine %d and a compute channel, their queues in protected memory", engine-engCopy0)
+	return nil
+}
+
+// first: one copy both ways, then one launch.
+func (p *probe) first() error {
+	var s, as gpucc.Stream
 	s.Object(gpucc.ClassCopy)
-	got, err := c.out(&s, dataVA, 64)
+	as.Object(gpucc.ClassCopy)
+	if err := p.a.submit(&as); err != nil {
+		return err
+	}
+	got, err := p.c.out(&s, dataVA, 64)
 	if err != nil {
 		return err
 	}
-	if !bytes.Equal(got, secret) {
-		return fmt.Errorf("came back changed: %x, not %x", got, secret)
+	if !bytes.Equal(got, p.secret) {
+		return errors.New("64 bytes came back changed")
 	}
-	ok("the 64 bytes came back encrypted and are the same")
 	big := make([]byte, 4096)
 	rand.Read(big)
-	if err = c.keys.Seal(m[oIn:oIn+4096], m[oIn-16:], big); err != nil {
+	if err = p.c.keys.Seal(p.m[oIn:oIn+4096], p.m[oIn-16:], big); err != nil {
 		return err
 	}
 	s = gpucc.Stream{}
 	s.CopyIn(dataVA+0x1000, sharedVA+oIn, 4096, sharedVA+oIn-16)
-	if got, err = c.out(&s, dataVA+0x1000, 4096); err != nil {
+	if got, err = p.c.out(&s, dataVA+0x1000, 4096); err != nil {
 		return err
 	}
 	if !bytes.Equal(got, big) {
 		return errors.New("4 KiB through the copy engine came back changed")
 	}
-	ok("4 KiB in and out through the copy engine, the same")
+	ok("64 bytes in by the security engine and out by the copy engine, 4 KiB in and out by the copy engine: the same")
 
-	// 3. one launch
-	g := &queue{e: e, base: queueVA + stride}
-	if _, _, g.token, err = r.channel(engGraphics, gpucc.ClassCompute, g.base+oQueue, entries, h[0], stride+oUserd, hNotify); err != nil {
-		return fmt.Errorf("compute channel: %w", err)
-	}
-	ok("a compute channel, its queue in protected memory")
 	s = gpucc.Stream{}
 	s.ComputeSetup(localVA)
 	s.Release(queueVA+oSetup, 1)
-	if err = g.submit(&s); err != nil {
+	if err = p.g.submit(&s); err != nil {
 		return err
 	}
 	s = gpucc.Stream{}
 	s.Wait(queueVA+oSetup, 1)
-	if _, err = c.out(&s, queueVA+oSetup, 32); err != nil {
-		return fmt.Errorf("the compute channel's first work: %w", err)
+	if _, err = p.c.out(&s, queueVA+oSetup, 32); err != nil {
+		return err
 	}
-	ok("the compute channel runs")
 	full := append(bytes.Clone(page), make([]byte, 0x2000)...)
-	for i := 0x3000; i < 0x3400; i++ {
+	for i := pOut; i < pOut+1024; i++ {
 		full[i] = 0xee // so the answer can only be the kernel's
 	}
-	if err = e.in(pageVA, full); err != nil {
+	if err = p.e.in(pageVA, full); err != nil {
 		return err
 	}
 	s = gpucc.Stream{}
-	s.Launch(pageVA + 0x500)
-	t := time.Now()
-	if err = g.submit(&s); err != nil {
+	s.Launch(pageVA + pLaunch)
+	if err = p.g.submit(&s); err != nil {
 		return err
 	}
 	s = gpucc.Stream{}
-	s.Wait(pageVA+0x2000, 1)
-	if got, err = c.out(&s, pageVA+0x3000, 1024); err != nil {
-		return fmt.Errorf("the launch: %w", err)
+	s.Wait(pageVA+pSem, 1)
+	s.Release(pageVA+pSem, 0)
+	if got, err = p.c.out(&s, pageVA+pOut, 1024); err != nil {
+		return err
 	}
-	took := time.Since(t)
 	for i := 0; i < 256; i++ {
 		if v := binary.LittleEndian.Uint32(got[4*i:]); v != uint32(3*i+0x1000) {
 			return fmt.Errorf("thread %d gave %#x, not %#x", i, v, 3*i+0x1000)
 		}
 	}
-	ok("the kernel ran: 256 of 256 results right, %v from the first byte sent to the last read", took)
-	if bytes.Contains(m, got[:32]) || bytes.Contains(m, secret[:32]) || bytes.Contains(m, page[0x1000:0x1020]) {
+	if bytes.Contains(p.m, got[:32]) || bytes.Contains(p.m, p.secret[:32]) || bytes.Contains(p.m, page[0x1000:0x1020]) {
 		return errors.New("clear text in shared memory")
 	}
-	ok("no secret, code or result in the clear in shared memory")
-
-	// 4. times
-	var ds, dc []time.Duration
-	for i := 0; i < rounds; i++ {
-		if err = e.in(dataVA, secret); err != nil {
-			return err
-		}
-		if err = e.run(); err != nil {
-			return err
-		}
-		ds = append(ds, e.wait)
-		s = gpucc.Stream{}
-		t := time.Now()
-		if got, err = c.out(&s, dataVA, 32); err != nil {
-			return err
-		}
-		if !bytes.Equal(got, secret[:32]) {
-			return fmt.Errorf("round %d came back changed", i)
-		}
-		dc = append(dc, time.Since(t))
-	}
-	ok("%d rounds: 64 bytes in by the security engine %v (median); a copy channel's launch through it (3 decryptions) with 32 bytes out %v",
-		rounds, median(ds), median(dc))
-
-	// how fast a model could go in: 4 MiB at a time, without the CPU's part
-	load := make([]byte, 4<<20)
-	rand.Read(load)
-	var dl []time.Duration
-	for i := 0; i < 20; i++ {
-		if err = c.keys.Seal(m[oIn:oIn+len(load)], m[oIn-16:], load); err != nil {
-			return err
-		}
-		s = gpucc.Stream{}
-		s.CopyIn(dataVA, sharedVA+oIn, len(load), sharedVA+oIn-16)
-		t := time.Now()
-		if got, err = c.out(&s, dataVA+4<<20-32, 32); err != nil {
-			return err
-		}
-		dl = append(dl, time.Since(t))
-		if !bytes.Equal(got, load[len(load)-32:]) {
-			return errors.New("4 MiB came in changed")
-		}
-	}
-	d := median(dl)
-	ok("4 MiB in by the copy engine %v (median, its launch included), %.1f GB/s", d, float64(len(load))/(d-median(dc)).Seconds()/1e9)
-
-	// 5. a changed message: refused, and the channel does not live on
-	switch tamper {
-	case "copy":
-		if err = c.keys.Seal(m[oIn:oIn+32], m[oIn-16:], secret[:32]); err != nil {
-			return err
-		}
-		m[oIn-16] ^= 1
-		s = gpucc.Stream{}
-		s.CopyIn(dataVA, sharedVA+oIn, 32, sharedVA+oIn-16)
-		if _, e := c.out(&s, dataVA, 32); e == nil {
-			return errors.New("a changed message was taken")
-		}
-	case "security":
-		if err = e.in(dataVA, make([]byte, 64)); err != nil {
-			return err
-		}
-		m[oTags+16*((e.tag-1)%128)] ^= 1
-		if e.run() == nil {
-			return errors.New("a changed message was taken")
-		}
-	case "":
-		return nil
-	default:
-		return fmt.Errorf("-tamper %s", tamper)
-	}
-	ok("a message to the %s engine with one bit of its tag changed: refused", tamper)
+	ok("the kernel ran: 256 of 256 results right; no secret, code or result in the clear in shared memory")
 	return nil
 }
 
-func main() {
-	tamper := flag.String("tamper", "", "last, send the `engine` (security, copy) a changed message; the card may need a reset after it")
-	rounds := flag.Int("rounds", 200, "how many times to measure")
-	flag.Parse()
-	if err := run(*tamper, *rounds); err != nil {
-		fmt.Println("FAIL", err)
-		os.Exit(1)
+// args is the message of a turn: the kernel's arguments. The kernel adds the
+// token to 3 times its thread, so the answer shows that this message was read.
+func args(token uint32) []byte {
+	b := make([]byte, 32)
+	p64(b, 0, pageVA+pOut)
+	p32(b, 8, token)
+	return b
+}
+
+func right(got []byte, token uint32) error {
+	for i := uint32(0); i < 8; i++ {
+		if v := g32(got, int(4*i)); v != token+3*i {
+			return fmt.Errorf("token %#x: thread %d gave %#x", token, i, v)
+		}
 	}
-	fmt.Println("PASS")
+	return nil
+}
+
+// simple runs n turns with every submission through the security engine: in
+// one push of its own for both channels, or in two.
+func (p *probe) simple(n int, pushes int) (spread, error) {
+	var d spread
+	var tok [4]byte
+	for i := 0; i < n; i++ {
+		rand.Read(tok[:])
+		token := g32(tok[:], 0)
+		t := time.Now()
+		if err := p.e.in(pageVA+pArgs, args(token)); err != nil {
+			return nil, err
+		}
+		var s, a gpucc.Stream
+		s.Launch(pageVA + pLaunch)
+		if err := p.g.add(&s); err != nil {
+			return nil, err
+		}
+		if pushes == 2 {
+			if err := p.e.run(); err != nil {
+				return nil, err
+			}
+			ring(p.r, p.g.token)
+		}
+		a.Wait(pageVA+pSem, 1)
+		a.Release(pageVA+pSem, 0)
+		p.c.give(&a, pageVA+pOut, 32)
+		if err := p.c.add(&a); err != nil {
+			return nil, err
+		}
+		if err := p.e.run(); err != nil {
+			return nil, err
+		}
+		if pushes == 1 {
+			ring(p.r, p.g.token)
+		}
+		ring(p.r, p.c.token)
+		got, err := p.c.take(32)
+		if err != nil {
+			return nil, err
+		}
+		d = append(d, time.Since(t))
+		if err := right(got, token); err != nil {
+			return nil, err
+		}
+	}
+	return d, nil
+}
+
+// fix sets the fixed turn up; from then on the security engine is not used.
+func (p *probe) fix(bell bool) error {
+	const o = sharedVA + oTurn
+	p.turn = gpucc.Turn{Size: 32,
+		In: o, InTag: o + 0x100, State: pageVA + pArgs, Done: pageVA + pSem, Answer: pageVA + pOut,
+		Out: o + 0x200, OutTag: o + 0x300, OutIV: o + 0x400, Note: o + 0x500, Seen: o + 0x600,
+		Entries: entries, First: p.a.next(), Compute: p.g.next(), Second: p.c.next()}
+	if bell {
+		p.turn.Doorbell = bellVA + 0x90
+	}
+	var work gpucc.Stream
+	work.Launch(pageVA + pLaunch)
+	if err := p.a.fix(p.turn.Take(), 1); err != nil {
+		return err
+	}
+	if err := p.g.fix(work, 0); err != nil {
+		return err
+	}
+	if err := p.c.fix(p.turn.Give(), 0); err != nil {
+		return err
+	}
+	return p.e.run()
+}
+
+// token runs one fixed turn.
+func (p *probe) token(token uint32) ([]byte, error) {
+	m := p.m[oTurn:]
+	if err := p.a.keys.Seal(m[:32], m[0x100:], args(token)); err != nil {
+		return nil, err
+	}
+	return p.answer()
+}
+
+func (p *probe) answer() ([]byte, error) {
+	m := p.m[oTurn:]
+	p.seen++
+	atomic.StoreUint32(word(m, 0x500), p.seen)
+	ring(p.r, p.a.token)
+	var again func()
+	if p.turn.Doorbell == 0 {
+		again = func() { ring(p.r, p.g.token); ring(p.r, p.c.token) }
+	}
+	if !until(word(m, 0x600), p.seen, again) {
+		return nil, &refusal{p.a.channel, "no answer to a message"}
+	}
+	got, err := p.c.keys.Open(m[0x200:0x220], m[0x300:])
+	if err != nil {
+		return nil, &refusal{p.c.channel, err.Error()}
+	}
+	return got, nil
+}
+
+func (p *probe) fixed(n int) (spread, error) {
+	d := make(spread, 0, n)
+	var tok [4]byte
+	for i := 0; i < n; i++ {
+		rand.Read(tok[:])
+		token := g32(tok[:], 0)
+		t := time.Now()
+		got, err := p.token(token)
+		if err != nil {
+			return nil, err
+		}
+		d = append(d, time.Since(t))
+		if err := right(got, token); err != nil {
+			return nil, err
+		}
+	}
+	return d, nil
+}
+
+// rotations: new IVs, then new keys, with turns between all of them.
+func (p *probe) rotations(n int) error {
+	turns := func(when string) error {
+		if _, err := p.fixed(20); err != nil {
+			return fmt.Errorf("%s: %w", when, err)
+		}
+		return nil
+	}
+	var ivs, keys spread
+	for i := 0; i < n; i++ {
+		for _, x := range []struct {
+			q    *queue
+			in   bool
+			what string
+		}{{p.a, true, "a new IV for messages"}, {p.c, false, "a new IV for answers"}} {
+			t := time.Now()
+			if err := p.r.newIV(x.q.channel, x.q.keys, x.in); err != nil {
+				return fmt.Errorf("%s: %w", x.what, err)
+			}
+			ivs = append(ivs, time.Since(t))
+			if err := turns("after " + x.what); err != nil {
+				return err
+			}
+		}
+		oldA, oldC := p.a.keys, p.c.keys
+		if _, _, due := oldA.Due(1); !due {
+			return errors.New("nothing was counted")
+		}
+		told := g64(p.counters[2], 0)
+		t := time.Now()
+		if err := p.r.newKeys(p.a.channel, p.c.channel); err != nil {
+			return fmt.Errorf("new keys: %w", err)
+		}
+		for j, q := range []*queue{p.c, p.a} {
+			k, _, err := p.r.takeKeys(q.channel, 0)
+			if err != nil {
+				return fmt.Errorf("the new keys: %w", err)
+			}
+			k.Report(p.counters[1+j])
+			q.keys = k
+		}
+		keys = append(keys, time.Since(t))
+		if p.a.keys.Same(oldA) || p.c.keys.Same(oldC) || p.a.keys.Same(p.c.keys) {
+			return errors.New("a key did not change")
+		}
+		if left := g64(p.counters[2], 0); told == 0 || left != 0 {
+			return fmt.Errorf("the count buffer: %d messages before, %d after", told, left)
+		}
+		if err := turns("after new keys"); err != nil {
+			return err
+		}
+		m := p.m[oTurn:]
+		if _, err := oldC.Open(m[0x200:0x220], m[0x300:]); err == nil {
+			return errors.New("an old key opened a new answer")
+		}
+	}
+	ok("%d times: a new IV for messages, one for answers, new keys for both channels, and 20 right turns after each", n)
+	ok("a new IV: %v", ivs)
+	ok("new keys: %v", keys)
+	return nil
+}
+
+func g64(b []byte, o int) uint64 { return binary.LittleEndian.Uint64(b[o:]) }
+
+func (p *probe) run(o options) error {
+	if err := p.open(); err != nil {
+		return err
+	}
+	if err := p.first(); err != nil {
+		return err
+	}
+	for _, pushes := range []int{2, 1} {
+		d, err := p.simple(o.rounds, pushes)
+		if err != nil {
+			return err
+		}
+		ok("the simple way, %d security-engine pushes a token: %v", pushes, d)
+	}
+	bell := o.bell == "gpu"
+	if bell {
+		if err := p.r.gpuDoorbell(bellVA); err != nil {
+			fmt.Printf("    the doorbells cannot be mapped for the GPU (%v): the CPU rings them\n", err)
+			bell = false
+		}
+	}
+	if err := p.fix(bell); err != nil {
+		return err
+	}
+	d, err := p.fixed(o.turns)
+	if err != nil {
+		return err
+	}
+	who := "the CPU"
+	if bell {
+		who = "the GPU"
+	}
+	ok("the fixed schedule, two messages a token, %s ringing: %v", who, d)
+	if o.rotate > 0 {
+		if err := p.rotations(o.rotate); err != nil {
+			return err
+		}
+		if d, err = p.fixed(o.turns); err != nil {
+			return err
+		}
+		ok("the fixed schedule after them: %v", d)
+	}
+	if o.secKey {
+		old := p.e.keys
+		if err := p.r.newKeys(p.e.channel); err != nil {
+			return fmt.Errorf("new security-engine keys: %w", err)
+		}
+		k, _, err := p.r.takeKeys(p.e.channel, 0)
+		if err != nil {
+			return fmt.Errorf("new security-engine keys: %w", err)
+		}
+		k.Report(p.counters[0])
+		p.e.keys = k
+		if k.Same(old) {
+			return errors.New("the security engine's key did not change")
+		}
+		if err := p.e.in(dataVA, p.secret); err != nil {
+			return err
+		}
+		if err := p.e.run(); err != nil {
+			return err
+		}
+		ok("new keys for the security engine, and a message taken after them")
+	}
+	m := p.m[oTurn:]
+	switch o.tamper {
+	case "":
+		return nil
+	case "copy":
+		if err := p.a.keys.Seal(m[:32], m[0x100:], args(1)); err != nil {
+			return err
+		}
+		m[0x100] ^= 1
+		_, err = p.answer()
+	case "security":
+		if err := p.e.in(dataVA, make([]byte, 64)); err != nil {
+			return err
+		}
+		p.m[oTags+16*((p.e.tag-1)%128)] ^= 1
+		err = p.e.run()
+	default:
+		return fmt.Errorf("-tamper %s", o.tamper)
+	}
+	if err == nil {
+		return errors.New("a changed message was taken")
+	}
+	ok("a message with one bit of its tag changed: refused")
+	return err
+}
+
+// The child's last words before it gives the card back, and how it ends.
+const (
+	verdict  = "end "
+	exitFail = 1
+	exitLost = 3 // the card's session is over
+)
+
+func child(o options) {
+	runtime.LockOSThread()
+	debug.SetGCPercent(-1) // the times are the card's
+	p := &probe{}
+	err := p.run(o)
+	code, word := 0, "PASS"
+	var failed *channel
+	var ref *refusal
+	switch {
+	case errors.As(err, &ref):
+		code, word, failed = exitLost, "REFUSED "+err.Error(), ref.c
+	case err != nil:
+		code, word = exitFail, "FAIL "+err.Error()
+	}
+	fmt.Println(verdict + word)
+	if p.r != nil && p.r.root != 0 {
+		p.r.close(failed)
+	}
+	os.Exit(code)
+}
+
+// supervise runs the child and always ends: soon after the child's verdict,
+// or when it has said nothing for quiet.
+func supervise(quiet, grace time.Duration) int {
+	kill := func(p *os.Process) { p.Signal(syscall.SIGKILL) }
+	return superviseWith(quiet, grace, kill)
+}
+
+func scan(f *os.File) <-chan string {
+	lines := make(chan string, 256)
+	go func() {
+		for s := bufio.NewScanner(f); s.Scan(); {
+			lines <- s.Text()
+		}
+		close(lines)
+	}()
+	return lines
+}
+
+func wait(cmd *exec.Cmd) <-chan struct{} {
+	gone := make(chan struct{})
+	go func() { cmd.Wait(); close(gone) }()
+	return gone
+}
+
+func superviseWith(quiet, grace time.Duration, kill func(*os.Process)) int {
+	cmd := exec.Command("/proc/self/exe", os.Args[1:]...)
+	cmd.Env = append(os.Environ(), "GPUCC_CHILD=1")
+	cmd.Stderr = os.Stderr
+	out, w, err := os.Pipe()
+	if err != nil {
+		fmt.Println("FAIL", err)
+		return exitFail
+	}
+	cmd.Stdout = w
+	if err := cmd.Start(); err != nil {
+		fmt.Println("FAIL", err)
+		return exitFail
+	}
+	w.Close()
+	said, limit := "", time.NewTimer(quiet)
+	lines, gone, killed := scan(out), wait(cmd), false
+	for lines != nil || gone != nil {
+		select {
+		case l, more := <-lines:
+			if !more {
+				lines = nil
+				continue
+			}
+			if v, is := strings.CutPrefix(l, verdict); is {
+				said = v
+				limit.Reset(grace)
+			} else {
+				if said == "" {
+					limit.Reset(quiet)
+				}
+				fmt.Println(l)
+			}
+		case <-gone:
+			gone = nil
+		case <-limit.C:
+			killed = true
+			kill(cmd.Process)
+			if said == "" {
+				said = fmt.Sprintf("REFUSED no word for %v", quiet)
+			}
+			select {
+			case <-gone:
+			case <-time.After(2 * time.Second):
+				fmt.Printf("%s\nThe driver has not given the card back after %v: process %d ends when it does. The card needs a reset.\n",
+					said, grace, cmd.Process.Pid)
+				return exitLost
+			}
+			lines, gone = nil, nil
+		}
+	}
+	code := cmd.ProcessState.ExitCode()
+	if said == "" {
+		said, code = "FAIL "+cmd.ProcessState.String(), exitFail
+	}
+	fmt.Println(said)
+	if killed {
+		fmt.Printf("The work was stopped: it had not ended %v after that.\n", grace)
+	}
+	if killed || strings.HasPrefix(said, "REFUSED") {
+		code = exitLost
+	}
+	return code
+}
+
+func main() {
+	var o options
+	flag.StringVar(&o.tamper, "tamper", "", "last, send the `engine` (security, copy) a changed message; the card may need a reset after it")
+	flag.IntVar(&o.rounds, "rounds", 200, "turns of the simple way")
+	flag.IntVar(&o.turns, "turns", 2000, "turns of the fixed schedule")
+	flag.IntVar(&o.rotate, "rotate", 3, "how often to rotate the IVs and the keys")
+	flag.StringVar(&o.bell, "bell", "gpu", "who rings for the compute and the answer channel in the fixed schedule: `gpu` or cpu")
+	flag.BoolVar(&o.secKey, "security-key", false, "also rotate the security engine's key, which every user process on the card shares")
+	quiet := flag.Duration("quiet", 30*time.Second, "end after the work has said nothing for this long")
+	grace := flag.Duration("grace", 20*time.Second, "how long the driver may take to give the card back")
+	flag.Parse()
+	if os.Getenv("GPUCC_CHILD") != "" {
+		child(o)
+	}
+	os.Exit(supervise(*quiet, *grace))
 }

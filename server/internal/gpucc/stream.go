@@ -30,6 +30,7 @@ const (
 	// SecMax is the most one decryption of the security engine takes.
 	SecMax = 2 << 20
 
+	copySemaphore  = 0x240
 	copyLaunch     = 0x300
 	copyInHi       = 0x400
 	copyLength     = 0x418
@@ -41,7 +42,9 @@ const (
 	// compression state
 	launchCommon  = 2 | 1<<2 | 1<<7 | 1<<8 | 1<<26
 	launchSecure  = 1 << 20
-	launchOutside = 2 << 20 // both sides in shared memory
+	launchOutside = 2 << 20             // both sides in shared memory
+	launchSet     = 1<<2 | 1<<3 | 1<<26 // no copy: one word written, flushed
+	launchInc     = launchSet | 6<<14 | 1<<18 | 1<<19
 
 	hostSemaphore = 0x5c
 	semRelease    = 1 | 1<<20 | 1<<24 // after idle, 64-bit
@@ -143,6 +146,20 @@ func (s *Stream) CopyOut(dst, src uint64, n int, tagVA, ivVA uint64) {
 // says that it is done, with a value the CPU left there.
 func (s *Stream) CopyShared(dst, src uint64, n int) { s.copy(dst, src, n, launchOutside) }
 
+// CopySet makes the copy engine write v to va, in protected memory or to the
+// doorbell, once its copies before that are done.
+func (s *Stream) CopySet(va uint64, v uint32) {
+	s.Methods(subCopy, copySemaphore, hi(va), lo(va), v)
+	s.Methods(subCopy, copyLaunch, launchSet)
+}
+
+// CopyInc makes the copy engine add 1 to the word at va; from last it goes
+// back to 0.
+func (s *Stream) CopyInc(va uint64, last uint32) {
+	s.Methods(subCopy, copySemaphore, hi(va), lo(va), last)
+	s.Methods(subCopy, copyLaunch, launchInc)
+}
+
 // Release and Wait: a channel's own semaphores, 64-bit, in protected memory.
 func (s *Stream) Release(va, v uint64) {
 	s.Methods(subHost, hostSemaphore, lo(va), hi(va), lo(v), hi(v), semRelease)
@@ -178,4 +195,56 @@ func (s *Stream) Launch(va uint64) {
 	s.Methods(subCompute, 0x298, 0)
 	s.Methods(subCompute, 0x2b4, uint32(va>>8))
 	s.Methods(subCompute, 0x2c0, 9)
+}
+
+// Next is a channel another one starts: the word where its queue ends, and
+// what its doorbell is rung with.
+type Next struct {
+	Put   uint64
+	Token uint32
+}
+
+// Turn is the fixed schedule of one token. Three queues hold the same entry
+// in every place: one copy channel takes the message in and starts the other
+// two, the compute channel runs the launch, a second copy channel sends the
+// message out. Nothing of it is written again after the start: a turn is one
+// message in, one doorbell and one message out.
+//
+// The first channel's queue always ends one entry ahead of what has run, and
+// its doorbell has not been rung for that entry. So the CPU's doorbell, and
+// nothing else, starts the turn; the last channel moves the end on before it
+// says that it is done.
+type Turn struct {
+	Size                   int    // of both messages, a multiple of 32
+	In, InTag              uint64 // shared
+	State                  uint64 // protected: where the message goes
+	Done                   uint64 // protected: the launch sets it to 1, 64-bit
+	Answer                 uint64 // protected: what is sent out
+	Out, OutTag, OutIV     uint64 // shared
+	Note, Seen             uint64 // shared: the CPU's value, and its copy when done
+	Doorbell               uint64 // mapped for the GPU; 0: the CPU rings for all
+	Entries                uint32 // of each queue
+	First, Compute, Second Next
+}
+
+// Take is the first copy channel's pushbuffer.
+func (t *Turn) Take() (s Stream) {
+	s.CopyIn(t.State, t.In, t.Size, t.InTag)
+	for _, n := range []Next{t.Compute, t.Second} {
+		s.CopyInc(n.Put, t.Entries-1)
+		if t.Doorbell != 0 {
+			s.CopySet(t.Doorbell, n.Token)
+		}
+	}
+	return
+}
+
+// Give is the second copy channel's.
+func (t *Turn) Give() (s Stream) {
+	s.Wait(t.Done, 1)
+	s.Release(t.Done, 0)
+	s.CopyOut(t.Out, t.Answer, t.Size, t.OutTag, t.OutIV)
+	s.CopyInc(t.First.Put, t.Entries-1)
+	s.CopyShared(t.Seen, t.Note, 4)
+	return
 }

@@ -283,7 +283,7 @@ HOST=localhost</code></pre><button type="button" class="copy" data-copy>Copy</bu
   <h2 id="limits">Limits</h2>
   <ul class="plain">
     <li>With no operating system: build the image with <code>tie build --raw</code> (<a href="/models/build-your-own/">how</a>).  Granite 4.0-H micro (Q8_0) ran this way on AWS, on ARM (m7g.xlarge) and Intel (m7i.xlarge), and gave the container&#39;s answers in exact mode.</li>
-    <li>On a GPU: <code>tie build --gpu</code> makes a container of Granite 4.1 or 4.2 for NVIDIA&#39;s A10G, L4 and L40S.  4.1 3B, 4.1 8B and 4.2 3B (Q4_K_M) gave the CPU&#39;s answers in exact mode on an A10G, and 4.1 8B on an L4 and an L40S too.  Granite 4.0-H runs on CPUs.  One request at a time. <a href="/developers/#gpu">How to run it</a>.</li>
+    <li>On a GPU: <code>tie build --gpu</code> makes a container of Granite 4.1 or 4.2 for NVIDIA&#39;s A10G, L4 and L40S.  4.1 3B, 4.1 8B and 4.2 3B (Q4_K_M) gave the CPU&#39;s answers in exact mode on all three.  Granite 4.0-H runs on CPUs.  One request at a time. <a href="/developers/#gpu">How to run it</a>.</li>
     <li>Not run yet: slots and batched requests, speculative decoding, <code>/v1/decide</code> scoring, the 8-bit KV cache, contexts much past the 513-token benchmark prompt.</li>
     <li>On x86-64, checked on AVX-512 machines only (Sapphire Rapids, Zen 4); the AVX2 kernels on an AVX2-only CPU not yet.</li>
     <li>Granite 4.1 and 4.2: the 3B files ran on ARM64 only; on x86-64 only generated files (the release runs each image on an x86-64 runner before it publishes). Their 8B and 30B files have not run on either engine.</li>

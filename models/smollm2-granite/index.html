@@ -373,7 +373,7 @@ gcloud compute firewall-rules delete tie-8080 --quiet</code></pre><button type="
 
   <h2 id="limits">Limits</h2>
   <ul class="plain">
-    <li>On a GPU: <code>tie build --gpu</code> makes a container for NVIDIA&#39;s A10G, L4 and L40S.  SmolLM2-1.7B and Granite 3.1 2B (Q4_K_M) gave the CPU&#39;s answers in exact mode on an A10G.  One request at a time. <a href="/developers/#gpu">How to run it</a>.</li>
+    <li>On a GPU: <code>tie build --gpu</code> makes a container for NVIDIA&#39;s A10G, L4 and L40S.  SmolLM2-1.7B and Granite 3.1 2B (Q4_K_M) gave the CPU&#39;s answers in exact mode on all three.  One request at a time. <a href="/developers/#gpu">How to run it</a>.</li>
     <li>The context goes up to what the file says (<code>CTX_LEN</code>, default 2,048). Past 4,096 tokens is tested on Qwen3 and Mistral, not on these files.</li>
     <li>Tested on Graviton4, c7i and c7a; SmolLM2 and Granite 2B also measured on Graviton2 and 3. Not tried on Graviton5.</li>
     <li>SmolLM2: a message that starts with spaces is split into tokens slightly differently from llama.cpp (the line break and the spaces become two tokens instead of one).</li>

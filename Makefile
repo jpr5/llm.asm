@@ -3578,6 +3578,7 @@ test-gpu-separation:
 # whole; sources with errors are refused (needs nasm, python3)
 test-gpu-programs:
 	sh gpu/bm/runtime/ops/tests/test_programs.sh
+	$(PYTHON) tests/exact/gpu/test_kqctas.py
 # The sm70 (Volta) pack without a GPU: its build, then its own kernels for
 # the timing a V100 needs and the SASS emulator does not model (a wait on a
 # scoreboard set the cycle before; a SHFL or memory op reading a fixed-latency
@@ -3611,7 +3612,6 @@ test-exact-gpu-audit:
 # hazard collected (needs nasm, python3 with numpy)
 .PHONY: test-gpu-kq128
 test-gpu-kq128:
-	$(PYTHON) tests/exact/gpu/test_kqctas.py
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_kq128.py
 # The op layer's AMD RDNA3 backend (gpu/bm/kernels/gfx11, docs/GPU-OPS.md
 # "The gfx11 backend") without a GPU. test-gfx11-isa: every instruction form
@@ -3696,6 +3696,10 @@ test-exact-gpu-prompts: $(TARGET) $(GGUF_DIR)/gguf.json
 .PHONY: test-exact-gpu-prompts-q35
 test-exact-gpu-prompts-q35: $(Q35_TARGET)
 	sh scripts/gpu/test_exact_prompts.sh q35
+# The same for Phi-4-mini's types (synth-phi3-g4.gguf), with a decode step
+.PHONY: test-exact-gpu-prompts-phi3
+test-exact-gpu-prompts-phi3: $(TARGET)
+	sh scripts/gpu/test_exact_prompts.sh phi3
 # Prompts whose last chunk is one token (512 k + 1 tokens, or any chunk
 # size), Qwen3 and Qwen3.5, fast and exact, as on a GA10x and as on an Ada
 # GPU: tieops on the tracing NVRM; no kernel reads the fused gate|up's int8

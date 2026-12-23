@@ -119,23 +119,32 @@ func parseGPUReport(b []byte) (*gpuReport, error) {
 		return nil, fmt.Errorf("%d measurements, the header says %d", len(g.measurements), blocks)
 	}
 
-	// fields: type 2, size 2, data
+	// Fields: type 2, size 2, data. GB20x firmware puts a header before them
+	// ("NVDAOD", profile 2, major 1, minor 1, 2 reserved) and a value type of 2
+	// bytes between a field's type and its size.
+	head := 4
 	if bytes.HasPrefix(opaque, []byte("NVDAOD")) {
-		return nil, errors.New("the opaque data has NVIDIA's newer format, which this check does not read")
-	}
-	for len(opaque) > 0 {
-		if len(opaque) < 4 {
+		if len(opaque) < 12 {
 			return nil, errShort
 		}
-		t, n := binary.LittleEndian.Uint16(opaque), int(binary.LittleEndian.Uint16(opaque[2:]))
-		if len(opaque) < 4+n {
+		if p, major := binary.LittleEndian.Uint16(opaque[6:]), opaque[8]; p != 0 || major > 2 {
+			return nil, fmt.Errorf("opaque data of profile %d, version %d, which this check does not know", p, major)
+		}
+		head, opaque = 6, opaque[12:]
+	}
+	for len(opaque) > 0 {
+		if len(opaque) < head {
+			return nil, errShort
+		}
+		t, n := binary.LittleEndian.Uint16(opaque), int(binary.LittleEndian.Uint16(opaque[head-2:]))
+		if len(opaque) < head+n {
 			return nil, errShort
 		}
 		if _, twice := g.opaque[t]; twice {
 			return nil, fmt.Errorf("opaque field %d is there twice", t)
 		}
-		g.opaque[t] = opaque[4 : 4+n]
-		opaque = opaque[4+n:]
+		g.opaque[t] = opaque[head : head+n]
+		opaque = opaque[head+n:]
 	}
 	return g, nil
 }
@@ -164,10 +173,11 @@ func (g *gpuReport) vbios() string {
 	return fmt.Sprintf("%02X.%02X.%02X.%02X.%02X", b[3], b[2], b[1], b[0], b[4])
 }
 
-// The chip, from the certificate NVIDIA issued for it: "GH100 A01 GSP BROM".
+// The chip, from the certificate NVIDIA issued for it: "GH100 A01 GSP BROM",
+// "GB20X A01 GSP BROM".
 // NVIDIA's NVLink switches (LS_10) have the same root and send the same kind of
 // report, so the name decides that this is a GPU.
-var gpuChip = regexp.MustCompile(`^(G[A-Z][0-9]{3}[A-Z]?) `)
+var gpuChip = regexp.MustCompile(`^(G[A-Z][0-9]{2}[0-9X]) `)
 
 // The leaf's DICE extension (TCG) names the firmware its key was made for, as
 // SHA-384 digests: {the hash's OID, OCTET STRING of 48 bytes}. Hopper's and

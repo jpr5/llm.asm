@@ -4,6 +4,11 @@ package verify
 // github.com/NVIDIA/attestation-sdk a67d0552 (common-test-data; Apache-2.0,
 // testdata/NVIDIA-SAMPLES.md): an H100, a Blackwell GB100, and an NVLink
 // switch, which is an NVIDIA device but not a GPU.
+//
+// testdata/google-g4-gpu.json: the report of an RTX PRO 6000 Blackwell (GB202)
+// in confidential mode, on a Google Cloud g4-standard-48 Confidential VM
+// (us-east5-a, driver 595.112.07), December 23, 2026, for a nonce of ours. The
+// GPU was asked through NVIDIA's kernel driver, with no NVIDIA library.
 
 import (
 	"bytes"
@@ -32,6 +37,20 @@ func nvidiaSample(t *testing.T, name string) (*attest.GPUReport, []byte) {
 	b, err := os.ReadFile("testdata/" + name)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if strings.HasPrefix(name, "google-") {
+		var f struct {
+			attest.GPUReport
+			Nonce string
+		}
+		if err := json.Unmarshal(b, &f); err != nil {
+			t.Fatal(err)
+		}
+		nonce, err := hex.DecodeString(f.Nonce)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &f.GPUReport, nonce
 	}
 	if strings.HasSuffix(name, ".cmw.json") {
 		var f struct {
@@ -77,6 +96,7 @@ func TestGPUReportSamples(t *testing.T) {
 	for _, s := range []struct{ file, gpu string }{
 		{"nvidia-hopper.json", "NVIDIA GH100, driver 590.12, VBIOS 96.00.A5.00.01"},
 		{"nvidia-blackwell.cmw.json", "NVIDIA GB100, driver 575.32, VBIOS 97.00.88.00.0F"},
+		{"google-g4-gpu.json", "NVIDIA GB20X, driver 595.112.07, VBIOS 98.02.C4.00.02"},
 	} {
 		rep, nonce := nvidiaSample(t, s.file)
 		r, ms := VerifyGPU(rep, Expect{Nonce: nonce})
@@ -137,10 +157,19 @@ func TestGPUReportRefused(t *testing.T) {
 	mustFailOnly(t, r, "not one for signing reports")
 
 	// cut anywhere: an error, not a panic, and never a pass
-	for n := range rep.Report {
-		if r, _ := VerifyGPU(&attest.GPUReport{Report: rep.Report[:n], Chain: rep.Chain}, Expect{Nonce: nonce}); r.OK() {
-			t.Fatalf("a report cut to %d bytes passes", n)
+	g4, _ := nvidiaSample(t, "google-g4-gpu.json")
+	for _, b := range [][]byte{rep.Report, g4.Report} {
+		for n := range b {
+			if _, err := parseGPUReport(b[:n]); err == nil {
+				t.Fatalf("a report cut to %d bytes parses", n)
+			}
 		}
+	}
+	// a later version of the opaque data
+	b := bytes.Clone(g4.Report)
+	b[bytes.Index(b, []byte("NVDAOD"))+8] = 3
+	if _, err := parseGPUReport(b); err == nil || !strings.Contains(err.Error(), "version 3") {
+		t.Errorf("opaque data of version 3: %v", err)
 	}
 }
 
@@ -152,6 +181,12 @@ func FuzzParseGPUReport(f *testing.F) {
 	var s []struct{ Evidence []byte }
 	json.Unmarshal(b, &s)
 	f.Add(s[0].Evidence)
+	if b, err = os.ReadFile("testdata/google-g4-gpu.json"); err != nil {
+		f.Fatal(err)
+	}
+	var g attest.GPUReport
+	json.Unmarshal(b, &g)
+	f.Add(g.Report)
 	f.Fuzz(func(t *testing.T, b []byte) {
 		if g, err := parseGPUReport(b); err == nil {
 			g.text(gpuDriverVersion)

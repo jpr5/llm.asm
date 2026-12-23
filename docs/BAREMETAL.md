@@ -1566,6 +1566,26 @@ model:
   not measured on the image. The released arm64 images run `--fast`; the
   amd64 ones run exact mode, `scripts/dist/raw-image.sh`.)
 
+Files of eight families, booted once on each architecture (m7i and m7g, one disk image
+with both boot files, exact mode, a first launch from a new snapshot): eleven requests (system messages,
+several turns, thinking, streaming, sampling, `json_object`) answered as the Go server answers
+them with the Linux binary on the same file, refusals included (Mistral's template takes no
+system message). The memory is what the model and the engine use at `ctx=2048`.
+
+| | size | file, MiB | m7i: listening, memory | m7g: listening, memory |
+|---|---|---|---|---|
+| Qwen3-0.6B Q8_0 | large | 610 | 6.5 s, 2499 MiB | 8.1 s, 2679 MiB |
+| Qwen2.5-0.5B-Instruct Q8_0 | large | 644 | 8.4 s, 933 MiB | 6.8 s, 1109 MiB |
+| Llama-3.2-1B-Instruct Q8_0 | large | 1260 | 8.7 s, 1874 MiB | 10.3 s, 2048 MiB |
+| Phi-4-mini-instruct Q4_K_M | large | 2376 | 35.7 s, 3570 MiB | 25.4 s, 5192 MiB |
+| Nemotron-3-Nano-4B Q4_K_M | xlarge | 2706 | 48.4 s, 7819 MiB | 32.3 s, 5388 MiB |
+| Granite-4.0-H-Micro Q8_0 | xlarge | 3240 | 40.0 s, 4123 MiB | 34.3 s, 4259 MiB |
+| Mistral-7B-Instruct-v0.3 Q4_K_M, in two parts | xlarge | 4170 | 61.4 s, 7050 MiB | 47.5 s, 8178 MiB |
+| Gemma-4-E2B-it Q8_0, in two parts | xlarge | 4737 | 66.0 s, 5521 MiB | 66.9 s, 4906 MiB |
+
+Not booted on hardware: gpt-oss, DeepSeek-R1, SmolLM2, Granite 3 and 4.1 / 4.2, Qwen3-Next, Qwen3-MoE
+(generated files under QEMU, `make test-baremetal-chat-a64`, `-x86`; DeepSeek-R1 in `test-chat-*` only).
+
 ### What the load step saves
 
 c7g.xlarge, Qwen3-0.6B Q8_0, medians of 3. Before the load step the

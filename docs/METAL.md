@@ -475,8 +475,8 @@ does that the contract does not allow, measured on the M5 Max (Dec 18):
   off too (the Metal Shading Language allows it; a probe of `*`, `+`,
   `fma`, `/`, `sqrt` gave every IEEE result except where an operand or the
   result is subnormal; no compiler option changes it). An addend that small
-  changes a sum only where the sum is a rounding tie, but that happens: see
-  "Subnormals" below.
+  changes a sum only where the sum is a rounding tie, but that happens:
+  "Subnormals" below has what is done about it.
 - **division by `float(half)` is not correctly rounded**: the compiler
   takes a reciprocal that is an ulp off for about half of all fp16 values
   (`1.0f / float(h)`, fast math off), though `1.0f / x` of the same values
@@ -525,50 +525,59 @@ types (refused). Qwen3.5, Qwen3.5 MoE and Qwen4 have sections below.
 
 ### Subnormals
 
-Until Dec 23 exact mode took a subnormal for 0 as the GPU does, and real
-text shows it. Qwen3.5-35B-A3B Q4_K_M has a DeltaNet head in layer 0 (head
-11) whose decay is `e^-91.6` = 1.7e-40 for every token, so each of its
-steps adds a subnormal `S dec` to a product. Over 505,689 tokens of these
-docs the reference with and without the flush had another state for that
-head after 2,135 tokens, another output after 33, and another 8-bit row for
-the next matrix after 3. From such a row on every logit can differ. On the file
-cut to its first layer, the prompt ids `15,553,2985,279,491,2713,4581,49219`
-gave 127,630 of 248,320 logits that were not the CPU's (by up to 1.4e-6);
-the reference with the flush gave the same ones. The whole 35B file was not
-run on the CPU. Qwen3-0.6B (700 tokens) and Qwen3.5-2B (300 tokens) had no
-subnormal in any step counted.
+The contract keeps values below `2^-126` (EXACT.md, "Notation"), and the GPU
+gives 0 for them. Since tie-exact/0.2 every kernel gives the contract's bytes
+all the same; there is no list of exceptions. ["Too small"](EXACT.md#too-small)
+makes them rare: what an exponential gives is 0 or at least `2^-64`, and so is
+the largest value of a block of activations. What can still come out below
+`2^-126` is a product or a sum of such values.
 
-What exact mode does now, with no difference left on those prompts:
+A step that can is done as before, and looked at afterwards: a result of
+`2^-126` or less in magnitude that is not a true 0, or a partial sum that was
+one, is computed again in integers (`gpu/metal/sf32.h`: fma, mul, add, div,
+round, correctly rounded with subnormals). Chains and lane trees keep the
+smallest partial sum they saw, and one that was too small has the whole sum
+made again. Infinities and NaN stay with the float steps, which have them right.
 
 | step | |
 |---|---|
-| `x35_delta` | per column, the smallest nonzero exponents of the factors tell whether a product or partial sum can be subnormal; where none can, the step is as before. A subnormal `S dec` is replaced by `±2^-126`, which decides every tie the same way; what is left is computed in integers (`gpu/metal/sf32.h`: fma, mul, add, div, round, correctly rounded with subnormals) |
-| `kx_attn`, `x35_attn` | softmax weights, `o` and the merge of chunks: a flag when a weight is subnormal, then the sum again in integers |
-| `cexp` | the contract's exp gives subnormals just above its cut (`x >= -87.34`): computed as such |
+| products (`kx_*`, `xm_*`) | a block's scale is 0 or large enough ("Too small"), so its terms need no look |
+| `kx_attn`, `x35_attn` | the scores' accumulators and tree; softmax; `o` and the merge of chunks |
+| `x35_delta` | per column, the smallest nonzero exponents of the factors tell whether a product or partial sum can be subnormal; where none can, the step is as before |
+| norms, `x35_l2` | the sum of squares, the root's quotient and the rows it scales |
+| RoPE, SwiGLU, conv, gates, the F32 dots | each product and sum; `x35_ab`'s dots leave out the terms whose weight is 0 |
+
+The integer versions are functions of their own (not inlined): inlined, they
+cost registers in loops that never call them. In exact mode logits that are
+not finite give token `0xffffffff`, which the worker answers with error 15;
+the caches are cleared after it.
 
 `tests/exact/gpu/sf32_test.cc` checks `sf32.h` against the host's floats (100
-million cases on x86-64, 20 million on the M5 Max). Cost on the M5 Max, per
-call: `x35_delta` 108 to 125 µs on Qwen3.5-2B, 135 to 280 µs on the 35B's
-layer 0, which has five such heads; attention within the noise. Old and new in
-turns, six times, at loads of 10 to 26: Qwen3.5-2B Q4_K_M pp512 2,979 and
-2,879 tok/s, tg64 60.4 and 60.7; Qwen3-4B Q4_K_M pp512 1,578 and 1,548, tg64
-77.3 and 76.7. The 35B file was not measured whole.
+million cases on x86-64, 20 million on the M5 Max).
 
-**What is left:** a row or a block of 32 activations whose largest value is
-not 0 but below about 1e-35. Its 8-bit scale, or the result, is then itself
-subnormal, and the GPU gives 0. `tests/exact/metal.known` lists the 34
-golden records like that. None came up in 70 billion counted steps of the
-real models above.
+Speed in exact mode, tok/s, v0.8.6 and 0.2 in turns on the M5 Max on Dec 23, at
+loads of 8 to 21 (so the pairs count, not the speeds):
+
+| model | pp512 v0.8.6 | pp512 0.2 | tg64 v0.8.6 | tg64 0.2 |
+|---|---|---|---|---|
+| Qwen3-4B Q4_K_M | 1,914 / 1,760 / 1,592 | 1,792 / 1,685 / 1,600 | 88.7 / 83.0 / 77.0 | 87.8 / 85.3 / 79.6 |
+| Qwen3.5-2B Q4_K_M | 3,300 / 3,186 / 3,090 | 3,150 / 3,110 / 3,023 | 67.6 / 64.9 / 64.3 | 65.9 / 65.7 / 63.9 |
+| Qwen3.5-35B-A3B Q4_K_M | 159 | 166 | 19.1 | 19.2 |
+
+Real text has shown why this matters: Qwen3.5-35B-A3B has a DeltaNet head in
+layer 0 (head 11) whose decay is `e^-91.6` = 1.7e-40 for every token. In 0.2
+that decay is 0.
 
 ### Checks (`make test-exact-metal`)
 
 `tests/exact/metal.sh` runs the golden records through these kernels, the
 kernels whose threads work together 40 times each (`attn_stress.m`: every
 run must give the same bytes), and the whole-model cases through `tie-metal`
-([EXACT.md](EXACT.md#golden-suite)). On Dec 23 every golden record it has
-a kernel for passed except those in `metal.known`, and 16 of the 71 model cases
-ran and passed; the other 55 are families, types and shapes `tie-metal` refuses,
-or a 16-bit or 8-bit KV cache. It found, beside the subnormals, and fixed:
+([EXACT.md](EXACT.md#golden-suite)). Every golden record it has a kernel for
+passes, and 18 of the 76 model cases run and pass; the others are families,
+types and shapes `tie-metal` refuses, or a 16-bit or 8-bit KV cache.
+`tests/exact/finite_test.py --gpu` (its help has the flags) checks the answers
+that are not finite. The suite found, and fixed:
 
 - a file's YaRN scaling was ignored, in both modes: exact mode applies it
   now, fast mode refuses the file;

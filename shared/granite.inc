@@ -288,7 +288,7 @@ gh_heads_range:
     vucomisd xmm0, [rel gh_d20]
     ja      .sp                         ; softplus(v) = v (false on NaN)
     vmovsd  xmm1, [rel gh_dm110]        ; below -110: log(1 + exp(v)) is 0 in f64
-    vucomisd xmm1, xmm0                 ; (exp_f64 has no range below about -708)
+    vucomisd xmm1, xmm0                 ; (no need to call exp_f64 there)
     ja      .sp0
     call    exp_f64
     vaddsd  xmm0, xmm0, [rel gh_d1]

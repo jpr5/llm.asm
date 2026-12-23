@@ -116,7 +116,7 @@ def main():
         assert np.array_equal(out_mm16, cmp_v2), "A5 AVX2/VNNI v2 output is not bit-identical"
 
     # References
-    ref_exp = np.array([0.0 if x < -87.33654 else math.exp(float(x)) for x in in_exp], dtype=np.float64)
+    ref_exp = np.array([0.0 if x < -44.3614159 else math.exp(float(x)) for x in in_exp], dtype=np.float64)
     rel_exp = np.max(np.abs(out_exp.astype(np.float64) - ref_exp) / np.maximum(ref_exp, 1e-30))
 
     ref_sin = np.array([math.sin(float(x)) for x in in_sc], dtype=np.float64)

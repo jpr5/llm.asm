@@ -4374,7 +4374,7 @@ mamba_heads_range:
         fcmp    d0, d1
         b.gt    1f                              // softplus(v) = v (false on NaN)
         ldr     d1, d_m110                      // below -110: log(1 + exp(v)) is 0 in f64
-        fcmp    d0, d1                          // (exp_f64 has no range below about -708)
+        fcmp    d0, d1                          // (no need to call exp_f64 there)
         b.mi    2f
         bl      exp_f64
         fmov    d1, #1.0

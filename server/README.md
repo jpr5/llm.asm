@@ -742,7 +742,7 @@ more memory (prompts still read the 8-bit rows, at `--fast-prompt`'s speed); see
 - The server reads the CPU flags from `/proc/cpuinfo` at start and logs one
   line, `prompt mode mode=fast-prompt why=AMX-INT8` (`mode=fast-native
   why="AMD AVX-512 VNNI"` on AMD, or `mode=exact` with the reason). `/metrics` carries it as `asmllm_prompt_mode{mode="..."} 1`, and in exact mode the version of its arithmetic
-  ([EXACT.md](../docs/EXACT.md#version)) as `asmllm_exact_arithmetic{version="tie-exact/0.1"} 1`,
+  ([EXACT.md](../docs/EXACT.md#version)) as `asmllm_exact_arithmetic{version="tie-exact/0.2"} 1`,
   and the `listening` line shows the engine's full command.
 - The engine's own default (`asm-llm` on the command line) stays exact.
 - The KV cache follows the mode: 16-bit floats with `--fast`, `--fast-prompt` and `--fast-native`, 32-bit in exact mode (so with `TIE_EXACT=1`); `--kv f16`, `--kv f32` or `--kv q8` in `ENGINE_ARGS` is passed as given.

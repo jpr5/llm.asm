@@ -44,7 +44,7 @@ MATCH: 24 output tokens, sha256 e0ccaf5d2fa07558637034efdb5b19d68671775f5ca427c2
 or names the first field that differs, and exits with 1:
 
 ```
-NO MATCH: arithmetic: the receipt has "tie-exact/0.2", the replay "tie-exact/0.1"
+NO MATCH: arithmetic: the receipt has "tie-exact/0.1", the replay "tie-exact/0.2"
   exact mode's arithmetic is defined differently there: replay on the release that made the receipt
   a version 0.N is from before the final release: the arithmetic can change in any release, and an answer replays only on the same 0.N
   the output tokens are the same
@@ -118,7 +118,7 @@ The receipt, the request body byte for byte as it was sent, and the model file. 
 {"spec":"replay-receipt/0",
  "model":{"name":"qwen3-4b","sha256":"…"},
  "engine":{"name":"tie","version":"1.2.3","commit":"…"},
- "arithmetic":"tie-exact/0.1",
+ "arithmetic":"tie-exact/0.2",
  "mode":"exact",
  "input":{"sha256":"…"},
  "prompt":{"sha256":"…","tokens":27},

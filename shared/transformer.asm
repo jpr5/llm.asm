@@ -4613,7 +4613,10 @@ transformer_forward_batch:
     xor     eax, eax
     mov     [rel bb_pos], rax
     mov     [rel bb_kv], rax
-    xchg    rax, [rel bb_att_items]
+    ; not xchg: it locks the bus, and across a cache line that traps for ever
+    ; in an Intel TDX guest (Linux's split lock detection cannot be off there)
+    mov     rax, [rel bb_att_items]
+    mov     qword [rel bb_att_items], 0
     test    rax, rax
     jz      .rows_set
     mov     [rsp + 248], rax

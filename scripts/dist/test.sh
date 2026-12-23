@@ -1552,6 +1552,26 @@ for C in aws az gcp; do
 	check "prune $C: and nothing after it is deleted" [ "$(grep -cE 'deregister-image|image-version delete|images delete' "$STUB/calls")" = 1 ]
 done
 
+# prune-amis.sh: GPU images by row and GPU family, apart from the CPU images
+gpu_fix() {
+	reset
+	for v in 0.9.0 0.8.6 0.8.5 0.8.4; do
+		ami us-west-2 qwen3-4b-q4_k_m $v amd64 "ami-c$v" available 111122223333 "snap-c$v"
+		ami us-west-2 qwen3-4b-q4_k_m $v amd64-nvidia-ga10x "ami-g$v" available 111122223333 "snap-g$v"
+	done
+	ami us-west-2 qwen3-4b-q4_k_m 0.8.3 amd64-nvidia-ga10x ami-g0.8.3 available 111122223333 snap-g0.8.3 True
+	ami us-west-2 qwen3-4b-q4_k_m 0.8.2 amd64-nvidia-ga10x ami-g0.8.2 available 111122223333 snap-g0.8.2 True
+	for v in 0.8.6 0.8.4; do ami us-west-2 qwen3-4b-q4_k_m $v amd64-nvidia-ad10x "ami-a$v" available 111122223333 "snap-a$v"; done
+	ami us-west-2 qwen3-4b-q4_k_m 0.1.0 amd64-other-thing ami-other
+}
+gone_amis() { sed -n 's/.*deregister-image .*--image-id \([^ ]*\)$/\1/p' "$STUB/calls" | sort | tr '\n' ' '; }
+gpu_fix; runs env KEEP=2 VERSION=0.9.0 PUBLISH=yes sh "$D/prune-amis.sh" us-west-2
+check "prune-amis GPU: newest two of each family, the newest public one, and the CPU images apart" [ "$(gone_amis)" = "ami-c0.8.4 ami-c0.8.5 ami-g0.8.2 ami-g0.8.4 ami-g0.8.5 " ]
+check "prune-amis GPU: their snapshots too" calls_have "delete-snapshot --region us-west-2 --snapshot-id snap-g0.8.4"
+check "prune-amis GPU: another suffix is left alone" out_has "left alone, name not .*amd64-other-thing"
+sup "1 exact-1 0.8.4 2027-08-31"; gpu_fix; runs env EXACT_SUPPORT="$SUP" TODAY=2027-06-01 KEEP=2 VERSION=0.9.0 PUBLISH=yes sh "$D/prune-amis.sh" us-west-2
+check "prune-amis GPU: a release with support stays, CPU and GPU" [ "$(gone_amis)" = "ami-c0.8.5 ami-g0.8.2 ami-g0.8.5 " ]
+
 # --- check-release.sh -------------------------------------------------------
 # live PYTHON: what GitHub answers, repository.json after a change to d
 live() {

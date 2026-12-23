@@ -1237,8 +1237,9 @@ It needs, in the release account, the GPU instance types in the role's
 `BootRunInstance` statement and an on-demand G and VT instance quota
 (`L-DB2E81BA`) of at least 4 vCPUs in us-west-2.
 
-`prune-amis.sh` leaves GPU AMIs alone (their names do not parse as
-`PROJECT-ROW-vX.Y.Z-ARCH`); old ones are deregistered by hand.
+The `prune` job cleans up the GPU AMIs with the others: per row and GPU family,
+the newest ten releases stay, the newest public one, and those that
+`exact-support.tsv` names.
 
 ## GPU containers
 

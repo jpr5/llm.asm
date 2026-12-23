@@ -20,10 +20,13 @@
 # Nothing is deleted when exact-support.tsv is missing or wrong, or names a
 # release with support that has no AMI in any region given.
 #
+# No-OS GPU images (PROJECT-ROW-vX.Y.Z-amd64-FAMILY) are counted by row and GPU
+# family, apart from the row's CPU images.
+#
 # Only AMIs owned by the account the credentials are for (sts
 # get-caller-identity, describe-images --owners self) whose name is
-# PROJECT-ROW-vX.Y.Z-ARCH are considered; any other name, including a version
-# with a suffix, is left alone. Versions are ordered by number (0.6.0 >
+# PROJECT-ROW-vX.Y.Z-ARCH, or that and -FAMILY, are considered; any other name,
+# including a version with a suffix, is left alone. Versions are ordered by number (0.6.0 >
 # 0.5.10 > 0.5.9). An AMI that is not "available" is left alone. A snapshot
 # is deleted only if the account owns it and no other AMI uses it. Every
 # action and every AMI left in place is logged; the plan is printed before
@@ -60,16 +63,17 @@ for R in "$@"; do
 	       --output text) || die "$R: describe-images failed"
 	if [ -z "$LIST" ]; then say "$R: no $PROJECT AMIs"; continue; fi
 	# NAME ID STATE OWNER PUBLIC SNAPS -> ROW ARCH MAJ MIN PAT NAME ID STATE OWNER PUBLIC SNAPS
-	# (names that are not PROJECT-ROW-vX.Y.Z-ARCH go out as "skip NAME ID")
+	# (ARCH with -FAMILY for a GPU image; any other name goes out as "skip NAME ID")
 	PARSED=$(printf '%s\n' "$LIST" | awk -F '\t' -v OFS='\t' -v p="$PROJECT-" '
 		{
 			n = $1; ok = 0
 			if (index(n, p) == 1) {
 				a = n; sub(/.*-/, "", a)                 # after the last -
+				if (match(n, /-amd64-nvidia-[a-z0-9]+$/)) a = substr(n, RSTART + 1)   # amd64-FAMILY
 				rest = substr(n, 1, length(n) - length(a) - 1)
 				v = rest; sub(/.*-/, "", v)              # vX.Y.Z
 				row = substr(rest, length(p) + 1, length(rest) - length(p) - length(v) - 1)
-				if (a ~ /^[a-z0-9_]+$/ && v ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ && row ~ /^[a-z0-9._-]+$/) ok = 1
+				if (a ~ /^([a-z0-9_]+|amd64-nvidia-[a-z0-9]+)$/ && v ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ && row ~ /^[a-z0-9._-]+$/) ok = 1
 			}
 			if (!ok) { print "skip", n, $2; next }
 			split(substr(v, 2), x, ".")

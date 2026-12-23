@@ -1,7 +1,8 @@
 name: Exact contract
 
 # The exact-mode contract (docs/EXACT.md): the reference's goldens must have
-# their recorded bytes, and every exact-mode kernel of the runner's family must
+# their recorded bytes, the reference answers must be those of the arithmetic's
+# version, and every exact-mode kernel of the runner's family must
 # give them byte for byte (make test-exact-contract). Then the breakage check
 # (every planted contract violation must fail the suite) and the certification
 # check (exact mode refuses or avoids uncertified kernels). x86-64 on
@@ -52,6 +53,12 @@ jobs:
         run: lscpu | sed -n '1,20p'; grep -m1 -o 'avx512_vnni\|amx_int8\|i8mm\|asimddp' /proc/cpuinfo | sort -u || true
       - name: Reference goldens as recorded
         run: make test-exact-ref
+      - name: Reference answers unchanged under the same version
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -n "$BASE" ] && git fetch -q --depth=1 origin "$BASE"; then make test-exact-answers ANSWERS_BASE="$BASE"
+          else echo "no earlier revision to compare with"; fi
       - name: Every exact-mode kernel against the goldens
         run: make test-exact-contract
       - name: Planted contract violations are caught

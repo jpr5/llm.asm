@@ -1,0 +1,82 @@
+{
+ "family": "llama",
+ "arithmetic": "tie-exact/0.1",
+ "model": {
+  "repo": "unsloth/Llama-3.2-1B-Instruct-GGUF",
+  "revision": "b69aef112e9f895e6f98d7ae0949f72ff09aa401",
+  "file": "Llama-3.2-1B-Instruct-Q8_0.gguf",
+  "bytes": 1321082528,
+  "sha256": "3f87a880027e7b9ea8e0da9e4009584336f352af444a0e6e5c20721ac4c7ffd1"
+ },
+ "requests": "chat",
+ "answers": {
+  "capital": {
+   "prompt_tokens": 47,
+   "output_tokens": 7,
+   "finish_reason": "stop",
+   "text": "The capital of France is Paris.",
+   "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
+   "prompt_sha256": "2f67e78f238651c5602e40361c2635629e54aae4f6677a89e0306f2df185763c",
+   "logprobs_sha256": "4a38d79cfd9c777463c993e110aca0f2b182135a2b95b4c68b64c2d412575612",
+   "output": [791, 6864, 315, 9822, 374, 12366, 13]
+  },
+  "turns": {
+   "prompt_tokens": 74,
+   "output_tokens": 2,
+   "finish_reason": "stop",
+   "text": "23.",
+   "text_sha256": "bc4334f31265f7c5b10c9bc45f4defa7d35e0417c4c2b388c9f6809f3dafd143",
+   "prompt_sha256": "0fc12aa527e5f00ec084056a86467a14261d67e01fc417b11850bb5632878314",
+   "logprobs_sha256": "7847e72c6c0129d076b7e25c59ef4f8b3fd192ef84b95a3f2f5c3a910eeb6439",
+   "output": [1419, 13]
+  },
+  "code": {
+   "prompt_tokens": 50,
+   "output_tokens": 40,
+   "finish_reason": "length",
+   "text": "Here's a simple Python function that adds 1 to x:\n\n```python\ndef f(x):\n    \"\"\"\n    Adds 1 to the input x.\n\n    Args:\n        x (int): The",
+   "text_sha256": "1f6cda549c69a918fc1c402dfa97779b43a234b268f62419a810579038d5a34a",
+   "prompt_sha256": "a9d124e8f12a82ae987236ba10fb8d39ccd5a096f34156fcdfae61fc3e2da04a",
+   "logprobs_sha256": "2fc2703037341e1d5c1bc0b87d0add0bbdd0cff5ff9b728ef831d81c5a9624c9",
+   "output": [8586, 596, 264, 4382, 13325, 734, 430, 11621, 220, 16, 311, 865, 1473, 74694, 12958, 198, 755, 282, 2120, 997, 262, 3270, 262, 25483, 220, 16, 311, 279, 1988, 865, 382, 262, 18161, 512, 286, 865, 320, 396, 1680, 578]
+  },
+  "sampled": {
+   "prompt_tokens": 52,
+   "output_tokens": 48,
+   "finish_reason": "length",
+   "text": "As the sun set over the bustling city, a wise old crab named Charlie scuttled into a quaint café, where he ordered a cup of steaming hot coffee and a plate of fresh crab cakes, his favorite treat. The café's",
+   "text_sha256": "26af865f8ddb37c8baf1851ef8650c6adae67cc2769e12b9d394a3d51a3b7472",
+   "prompt_sha256": "6d64d80492eb6ec94c7e7515b1ebeee9d9c42c59d940139d8645a389cdb65eec",
+   "logprobs_sha256": "0ffd9622b7c83d6f2a82700f54f6e3b11b976751b4be3ef69d2fbf7bce5f389a",
+   "output": [2170, 279, 7160, 743, 927, 279, 90256, 3363, 11, 264, 24219, 2362, 60512, 7086, 25972, 1156, 21493, 839, 1139, 264, 88608, 53050, 11, 1405, 568, 11713, 264, 10747, 315, 4179, 6605, 4106, 11033, 323, 264, 12235, 315, 7878, 60512, 48669, 11, 813, 7075, 4322, 13, 578, 53050, 596]
+  },
+  "long": {
+   "prompt_tokens": 1482,
+   "output_tokens": 24,
+   "finish_reason": "length",
+   "text": "The section that mentions 62 hours is Section 20: the pump at station 10 ran for 62 hours,",
+   "text_sha256": "bbefdd7f8726e3bafa12e802200fe5e8ad4e0f9e5fd1c45e7c875034e4f8a587",
+   "prompt_sha256": "9af6986daec1e2998f7e4cd715ed05d32a20e73668cd1a48ee66f94fee1278ca",
+   "logprobs_sha256": "0312fd46a6bae9120ce6b8f7ba82b3c5421654c80e4b5e2cd635b704cfa2eacf",
+   "output": [791, 3857, 430, 34945, 220, 5538, 4207, 374, 11360, 220, 508, 25, 279, 14155, 520, 8216, 220, 605, 10837, 369, 220, 5538, 4207, 11]
+  }
+ },
+ "engines": [
+  {
+   "kind": "arm64",
+   "where": "Apple M5 Max, Linux container: arm64 · Apple (0x61/0x000) · dotprod i8mm bf16 · kernels il8mmla + q4il (features)",
+   "commit": "3166021b",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "x86-64",
+   "where": "Apple M5 Max, Linux container under Rosetta 2, prompts one token at a time: x86-64 · Intel (fam 6 model 44) · avx2 · kernel avx2 (forced)",
+   "commit": "3166021b",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  }
+ ]
+}

@@ -1,0 +1,83 @@
+{
+ "family": "qwen3-embedding",
+ "arithmetic": "tie-exact/0.1",
+ "model": {
+  "repo": "Qwen/Qwen3-Embedding-0.6B-GGUF",
+  "revision": "370f27d7550e0def9b39c1f16d3fbaa13aa67728",
+  "file": "Qwen3-Embedding-0.6B-Q8_0.gguf",
+  "bytes": 639150592,
+  "sha256": "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439"
+ },
+ "requests": "embed",
+ "answers": {
+  "two": {
+   "prompt_tokens": 22,
+   "vectors": [
+    {
+     "dimensions": 1024,
+     "sha256": "d7c3197b89af50a4bc408ebc2dc19cf6890bc87754fa0a5507928f81456a66c1",
+     "first": [-0.010530352, 0.045695394, 0.0069451034, -0.024248186]
+    },
+    {
+     "dimensions": 1024,
+     "sha256": "f08f598ba43816baa1153d9d370fa9be7073398f608a38b928c89da86823418b",
+     "first": [0.013963307, 0.01563196, -0.006578587, -0.0145543935]
+    }
+   ]
+  },
+  "dims": {
+   "prompt_tokens": 5,
+   "vectors": [
+    {
+     "dimensions": 256,
+     "sha256": "0f0775b4e296a1e396b9f31de1cc8a01b143d3144ccec2cf08222db93624fa48",
+     "first": [-0.033880845, -0.084071785, -0.015863648, -0.1052835]
+    }
+   ]
+  },
+  "long": {
+   "prompt_tokens": 1651,
+   "vectors": [
+    {
+     "dimensions": 1024,
+     "sha256": "6ef7bae8c82476899eb3f0c3cb01c9da90490dc34892c760975e5a32a31c884c",
+     "first": [0.028039727, -0.030771563, -0.008903824, 0.025670534]
+    }
+   ]
+  }
+ },
+ "engines": [
+  {
+   "kind": "arm64",
+   "where": "Apple M5 Max, Linux container: arm64 · Apple (0x61/0x000) · dotprod i8mm bf16 · kernels il8mmla + q4il (features)",
+   "commit": "3166021b",
+   "date": "2026-12-22",
+   "compared": "numbers",
+   "answers": ["two", "dims", "long"]
+  },
+  {
+   "kind": "x86-64",
+   "where": "Apple M5 Max, Linux container under Rosetta 2, prompts one token at a time: x86-64 · Intel (fam 6 model 44) · avx2 · kernel avx2 (forced)",
+   "commit": "3166021b",
+   "date": "2026-12-22",
+   "compared": "numbers",
+   "answers": ["two", "dims", "long"]
+  },
+  {
+   "kind": "x86-64",
+   "where": "AWS g5.2xlarge: x86-64 · AMD (fam 23 model 49) · avx2",
+   "commit": "c75a6f59 with branch gpu-serve's changes",
+   "date": "2026-12-22",
+   "compared": "numbers",
+   "answers": ["two", "dims", "long"]
+  },
+  {
+   "kind": "nvidia",
+   "where": "AWS g5.2xlarge: A10G, driver 610.43.02, tie-gpu, kernels sm86",
+   "commit": "c75a6f59 with branch gpu-serve's changes",
+   "date": "2026-12-22",
+   "compared": "numbers",
+   "answers": ["two", "dims", "long"]
+  }
+ ]
+}

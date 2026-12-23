@@ -1,0 +1,72 @@
+{
+ "family": "granite41",
+ "arithmetic": "tie-exact/0.1",
+ "model": {
+  "repo": "ibm-granite/granite-4.1-8b-GGUF",
+  "revision": "865b82c2e7970d82e3731278c88c57ae7138359c",
+  "file": "granite-4.1-8b-Q4_K_M.gguf",
+  "bytes": 5347914400,
+  "sha256": "ed902ac9eb6adce5a90c6a08c8ea201b50e23fdc5976d1cd0362006afac5309e"
+ },
+ "requests": "chat",
+ "answers": {
+  "capital": {
+   "prompt_tokens": 20,
+   "output_tokens": 7,
+   "finish_reason": "stop",
+   "text": "The capital of France is Paris.",
+   "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
+   "output": null
+  },
+  "turns": {
+   "prompt_tokens": 52,
+   "output_tokens": 2,
+   "finish_reason": "stop",
+   "text": "13.",
+   "text_sha256": "352e15aaca7dcf8dec5093dacd9256df4d66ba8677558e1cbba32c709cadeece",
+   "output": null
+  },
+  "code": {
+   "prompt_tokens": 23,
+   "output_tokens": 40,
+   "finish_reason": "length",
+   "text": "Certainly! Here's a Python function that adds 1 to the input `x`:\n\n```python\ndef f(x):\n    return x + 1\n```\n\nThis function takes a single parameter",
+   "text_sha256": "ee1f24482c473a55fff508925ca44783692030c443845d5e84742bb3077ca390",
+   "output": null
+  },
+  "sampled": {
+   "prompt_tokens": 25,
+   "output_tokens": 48,
+   "finish_reason": "length",
+   "text": "Once upon a time, a curious little crab named Crusty wandered into a bustling seaside café, drawn by the aroma of freshly brewed coffee and sizzling seafood. The attentive waiter, amused by Crusty's unexpected visit, placed a small bowl",
+   "text_sha256": "2109a6bded6053e1af6bea63c2389ed1633f1a1399397f5b77951962b3609d05",
+   "output": null
+  },
+  "long": {
+   "prompt_tokens": 1455,
+   "output_tokens": 24,
+   "finish_reason": "length",
+   "text": "Section 20 mentions that the pump at station 10 ran for 62 hours, with its bearing reaching 66 degrees",
+   "text_sha256": "10d62c9edcff29bc160e646caba9055120ed231c0c4ba78b0a9b4f0b25a1cfb0",
+   "output": null
+  }
+ },
+ "engines": [
+  {
+   "kind": "x86-64",
+   "where": "AWS g5.2xlarge: x86-64 · AMD (fam 23 model 49) · avx2",
+   "commit": "c75a6f59 with branch gpu-serve's changes",
+   "date": "2026-12-22",
+   "compared": "text",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "nvidia",
+   "where": "AWS g5.2xlarge: A10G, driver 610.43.02, tie-gpu, kernels sm86",
+   "commit": "c75a6f59 with branch gpu-serve's changes",
+   "date": "2026-12-22",
+   "compared": "text",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  }
+ ]
+}

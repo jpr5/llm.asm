@@ -1,0 +1,82 @@
+{
+ "family": "qwen3",
+ "arithmetic": "tie-exact/0.1",
+ "model": {
+  "repo": "unsloth/Qwen3-0.6B-GGUF",
+  "revision": "50968a4468ef4233ed78cd7c3de230dd1d61a56b",
+  "file": "Qwen3-0.6B-Q4_K_M.gguf",
+  "bytes": 396705472,
+  "sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a"
+ },
+ "requests": "chat",
+ "answers": {
+  "capital": {
+   "prompt_tokens": 24,
+   "output_tokens": 7,
+   "finish_reason": "stop",
+   "text": "The capital of France is Paris.",
+   "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
+   "prompt_sha256": "665eea727d38ae2ea1190f3a86b75856a1cd367ef70aabfb9f5d88b2058e9297",
+   "logprobs_sha256": "f2448a32889f72ade0686f68c4ccb7d89e6a57bf211dd0250e46c159d3d44cf2",
+   "output": [785, 6722, 315, 9625, 374, 12095, 13]
+  },
+  "turns": {
+   "prompt_tokens": 58,
+   "output_tokens": 3,
+   "finish_reason": "stop",
+   "text": "13.",
+   "text_sha256": "352e15aaca7dcf8dec5093dacd9256df4d66ba8677558e1cbba32c709cadeece",
+   "prompt_sha256": "f0667fc7015fca596e78c6413be16539ac72855bf6c9e7a5323cc58fec9fbe48",
+   "logprobs_sha256": "b2e20cdd4a9e6c9e1d8a2271ca77ffa2a24b9e451e54e162a24da430b0d6ef05",
+   "output": [16, 18, 13]
+  },
+  "code": {
+   "prompt_tokens": 27,
+   "output_tokens": 40,
+   "finish_reason": "length",
+   "text": "Here's a simple Python function that adds 1 to a variable `x`:\n\n```python\ndef f(x):\n    return x + 1\n```\n\n### Example usage:\n```python\n",
+   "text_sha256": "624448e37255d72fcdc41ee03f0a17c7a14a3ddce60e8920fb0af41de7f7b539",
+   "prompt_sha256": "81912859f873e407f314839b37588beb46b19e9cc77c53f513796356b5ac36fd",
+   "logprobs_sha256": "7271738d051824365413eea9c11f07f5aa7ab6c9d47ba0ddf5f756d4857d94d5",
+   "output": [8420, 594, 264, 4285, 13027, 729, 429, 11367, 220, 16, 311, 264, 3890, 1565, 87, 63, 1447, 73594, 12669, 198, 750, 282, 2075, 982, 262, 470, 856, 488, 220, 16, 198, 13874, 19324, 14374, 13383, 10431, 510, 73594, 12669, 198]
+  },
+  "sampled": {
+   "prompt_tokens": 29,
+   "output_tokens": 34,
+   "finish_reason": "stop",
+   "text": "A crab, known for its delicate and mysterious nature, navigated the bustling café where customers gathered to savor fresh coffee and enjoy the warmth of the café’s atmosphere.",
+   "text_sha256": "be77812440d64597122a747d6eae6a1be97b5e5239c8cfaf6a91847c0eb88637",
+   "prompt_sha256": "6c6e571e1d2a1fb75440a59b265f601bb74bdece16f955037199d843789fd3a0",
+   "logprobs_sha256": "968d5c11cf31fb9d3ae4e83482a936fdbf3f60ad65a0da84ba00bf1303b514ba",
+   "output": [32, 59412, 11, 3881, 369, 1181, 35201, 323, 25382, 6993, 11, 33412, 657, 279, 89156, 51950, 1380, 6310, 20190, 311, 274, 3292, 7722, 10799, 323, 4669, 279, 40363, 315, 279, 51950, 748, 16566, 13]
+  },
+  "long": {
+   "prompt_tokens": 1670,
+   "output_tokens": 24,
+   "finish_reason": "length",
+   "text": "The section that mentions **62 hours** is:\n\n**Section 47: the pump at station 4 ran",
+   "text_sha256": "4543ccc19907b4c9882605f570c4c61fcbe9821b431691b5a0dae57ec073c002",
+   "prompt_sha256": "53beaad6f2a9225e7d0f5e1a6b2adce0a5e376713fba618fa5cdb1c2cdb1592d",
+   "logprobs_sha256": "86c2ba816054a9c002c7f5eee76b839fcc10e9f0510d9caea4e09b73c0a96607",
+   "output": [785, 3772, 429, 33845, 3070, 21, 17, 4115, 334, 374, 1447, 334, 9620, 220, 19, 22, 25, 279, 13834, 518, 8056, 220, 19, 10613]
+  }
+ },
+ "engines": [
+  {
+   "kind": "arm64",
+   "where": "Apple M5 Max, Linux container: arm64 · Apple (0x61/0x000) · dotprod i8mm bf16 · kernels il8mmla + q4il (features)",
+   "commit": "3166021b",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "x86-64",
+   "where": "Apple M5 Max, Linux container under Rosetta 2, prompts one token at a time: x86-64 · Intel (fam 6 model 44) · avx2 · kernel avx2 (forced)",
+   "commit": "3166021b",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  }
+ ]
+}

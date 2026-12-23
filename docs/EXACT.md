@@ -42,6 +42,9 @@ A change that can change exact mode's output bytes, in the arithmetic or in whic
 1. `server/exact.version`, the one place the number is kept: the server embeds it and the bare-metal images are built with it.
 2. A new last line in `tests/exact/versions`: the number and the sha256 of `tests/exact/golden.sha256`.
 3. A row in the table above.
+4. The [reference answers](#reference-answers), recorded again.
+
+Version 1 needs every family below covered by reference answers; `answers.py check` refuses it before.
 
 `make exact-golden` refuses goldens that are not those of the current version, a number that skips or goes back, and anything that is neither `0.N` nor a whole number from 1; the server's tests compare the goldens too. Two things no check catches: an old line of `tests/exact/versions` edited in place, and a change to what the golden suite does not cover yet ("Gaps"), which needs a new number all the same.
 
@@ -244,6 +247,68 @@ A prompt chunk runs each head over its tokens in order with exactly these steps 
 Targets: `make test-exact-ref` (goldens as recorded), `make test-exact-contract` (this host's family), `make test-exact-plant`, `make test-exact-cert`, `make test-exact-builds`, `make test-exact-steps`. CI: `.github/workflows/exact-contract.yml` (x86-64 and arm64 runners).
 
 A GPU family plugs in the same way: a driver that reads the records of the groups it implements (`QUANT`, `MATVEC` for Q8_0 / Q4_K, `RMSNORM`, and so on) and writes the output regions, run by `run_exact.py --driver gpu=<cmd> --groups 'quant,mv_q8_0,mv_q4_k,rmsnorm'`; or a harness that reads `build/exact/golden/<group>.bin` / `.exp` directly. The goldens are generated, so the GPU box runs `make exact-golden` (a C compiler and python3) and checks `golden.sha256`.
+
+## Reference answers
+
+The golden suite checks operations. The reference answers check whole requests: `tests/exact/answers/` holds, for each model family, a small public model file (repository, revision, size, SHA-256; never the file), a few fixed requests, and what exact mode answers to them. For a chat these are the output's token ids, the SHA-256 of their log-probabilities (binary64, as the server gives them), the prompt's token count and fingerprint, the finish reason, the text and its SHA-256. The log-probabilities matter: other arithmetic changes them long before it changes a token. For embeddings it is the SHA-256 of each vector's 32-bit floats, for reranking the scores. Every file carries the version of the arithmetic.
+
+The requests: a short prompt, a conversation (an old answer in the prompt), code (tabs and newlines), a sampled answer with a seed, and a prompt of about 1,700 tokens, which crosses the attention's 512-position chunks three times. `requests.json` has them.
+
+```bash
+make exact-answers URL=http://localhost:8080
+```
+
+asks a running server in exact mode the requests of the model it runs, compares, and prints pass or fail for the family (exit status 1: an answer differs). The server names its arithmetic version and its model file. Answers of another version are not compared (exit status 2). A GPU engine gives neither receipts nor log-probabilities, so there the text, the counts and the finish reason are compared, and you name the model: `ANSWERS_OPTS="--model qwen3-4b-q4_k_m"`. A no-OS GPU image does not name its version either: add `--arithmetic tie-exact/0.1`, which is then your word. To run every model found in a directory, one server after the other:
+
+```bash
+tests/exact/answers.py run --server build/server/server --engine build/asm-llm --engine35 build/asm-llm-qwen35 --models DIR
+```
+
+(`--engine35`: x86-64 only.) `answers.py --help` has the rest.
+
+An answer that one kind of engine gave is a **candidate**: it can hold that engine's mistake. It becomes a reference when a second kind gives it too. `--add KIND --where TEXT` notes what an engine agrees with and what it does not. The kinds are `arm64`, `x86-64`, `nvidia`, `amd` and `metal`; two machines of one kind count once. The states: **covered** (two kinds, token ids recorded), **text only** (two kinds gave the same text and counts, but nobody recorded the ids), **candidate**, **missing**, and **disputed** (two kinds gave different answers, so one of them breaks the contract).
+
+`make test-exact-answers` needs no model and is part of `make test-exact-ref`. It fails when
+
+- `server/exact.version` changed and the answers were not recorded again,
+- an answer changed and the version did not (`tests/exact/answers/versions` holds the hash of every answer at each version; with `ANSWERS_BASE=REVISION`, as CI runs it, an answer that two kinds gave may not change even if its line there changes with it),
+- the version is a whole number and a family is not covered,
+- the table below is not up to date.
+
+After a new version: `answers.py record` with one engine, `answers.py run --add` with another.
+
+"Yes" under a GPU: its engine has exact mode for the family. What the images and containers serve is in [MODELS.md](MODELS.md#which-models-run-where). `answers.py list` prints this table.
+
+| family | CPU | NVIDIA | AMD | Apple GPU | references | model: engines that gave answers; or what to record |
+| --- | --- | --- | --- | --- | --- | --- |
+| Qwen3 | yes | yes | yes (V710) | yes | covered | qwen3-0.6b-q4_k_m: arm64, x86-64; qwen3-0.6b-q8_0: arm64, x86-64; qwen3-4b-q4_k_m: nvidia, x86-64 |
+| Qwen3.5 | yes | yes | no | yes | covered | qwen3.5-0.8b-q4_k_m: arm64, x86-64; qwen3.5-4b-q4_k_m: nvidia, x86-64 |
+| Qwen3-Embedding | yes | yes | no | no | covered | qwen3-embedding-0.6b-q8_0: arm64, nvidia, x86-64 |
+| Qwen3-Reranker | yes | yes | no | no | covered | qwen3-reranker-0.6b-q8_0: arm64, nvidia, x86-64 |
+| Llama 3.x | yes | heads of 128 only (3B, 8B; not 1B) | no | no | covered | llama-3.2-1b-instruct-q8_0: arm64, x86-64; llama-3.2-3b-instruct-q4_k_m: nvidia, x86-64 |
+| Qwen2.5 | yes | heads of 128 only (3B, 7B; not 0.5B) | no | no | covered | qwen2.5-0.5b-instruct-q8_0: arm64, x86-64; qwen2.5-3b-instruct-q4_k_m: nvidia, x86-64 |
+| Mistral v0.3 | yes | yes | no | no | candidate | mistral-7b-instruct-v0.3-q4_k_m: nvidia |
+| Phi-4-mini | yes | yes | no | no | missing | bartowski/microsoft_Phi-4-mini-instruct-GGUF Q4_K_M, 2.5 GB, on a 16 GB machine of each CPU type (GitHub's runners have that); Unsloth's file has a merge outside its vocabulary and is refused |
+| Granite 3.x | yes | heads of 128 only (8B; not 2B) | no | no | candidate | granite-3.1-2b-instruct-q4_k_m: x86-64 |
+| Granite 4.1, 4.2 | yes | heads of 128 only (4.1 8B) | no | no | text only | granite-4.1-8b-q4_k_m: nvidia, x86-64 |
+| Granite 4.0-H | yes | no | no | no | covered | granite-4.0-h-350m-q4_k_m: arm64, x86-64; granite-4.0-h-350m-q8_0: arm64, x86-64; granite-4.0-h-micro-q4_k_m: arm64, x86-64; granite-4.0-h-micro-q8_0: arm64, x86-64 |
+| SmolLM2 | yes | no | no | no | covered | smollm2-135m-instruct-q8_0: arm64, x86-64 |
+| Gemma 4 E2B, E4B, 12B, 31B | yes | no | no | no | missing | ggml-org/gemma-4-E2B-it-GGUF Q8_0, 5.0 GB, and a 12B file (no per-layer embeddings, another path), on a 16 GB machine of each CPU type (GitHub's runners have that) |
+| Nemotron 3 Nano 4B | yes | no | no | no | covered | nemotron-3-nano-4b-q4_k_m: arm64, x86-64 |
+| Kev decision models | yes | no | no | no | missing | kev-0.8b-q8_0, made by scripts/tie build --row kev-0.8b-q8_0, on a 16 GB machine of each CPU type (GitHub's runners have that); needs requests for /v1/decide and /v1/systemone |
+| Qwen3-30B-A3B | yes | refuses to start | no | no | missing | Qwen/Qwen3-30B-A3B-GGUF Q4_K_M, 18.6 GB, on a 32 GB machine of each CPU type |
+| Qwen3.5 and Qwen3.6 MoE | yes | refuses to start | no | yes | missing | unsloth/Qwen3.6-35B-A3B-GGUF UD-Q4_K_M, 22.1 GB, on a 64 GB machine of each CPU type |
+| Qwen3-Next | yes | no | no | no | missing | unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF Q4_K_M, on a 128 GB machine of each CPU type |
+| Qwen4 | yes | refuses to start | no | yes | missing | unsloth/Qwen4-35B-A3B-GGUF UD-Q4_K_M, 35.2 GB in two files, on a 64 GB machine of each CPU type |
+| gpt-oss | yes | no | no | no | missing | ggml-org/gpt-oss-20b-GGUF MXFP4, 12.1 GB, on a 32 GB machine of each CPU type; its requests need a fixed prompt_date |
+| Gemma 4 26B-A4B | yes | no | no | no | missing | ggml-org/gemma-4-26B-A4B-it-GGUF Q8_0, on a 64 GB machine of each CPU type |
+| Nemotron 3 Nano 30B-A3B | yes | no | no | no | missing | unsloth/Nemotron-3-Nano-30B-A3B-GGUF Q4_K_M, 24.6 GB, on a 64 GB machine of each CPU type |
+
+What the table does not say:
+
+- **NVIDIA.** The dense rows other than Qwen3.5's take attention heads of 128 values, so the smallest model of some families does not start in exact mode there, and those families have a second, larger file. The mixtures of experts and Qwen4 have no exact rows in use (Qwen3-30B-A3B's are under test): the engine refuses to start in exact mode, "no kernel for an op". Blackwell refuses exact mode for every model ([GPU-OPS.md](GPU-OPS.md#the-sm120-build-blackwell)).
+- **Equal logits.** The smaller token id wins (`argmax` above). On NVIDIA, exact mode's argmax can take the larger of two that are a multiple of 65,536 apart. No request here is known to have such a tie, so they do not test it.
+- **Real files compared in other ways.** For larger models [VERIFICATION.md](VERIFICATION.md) has hashes of logits and text that ARM64 and x86-64 machines gave alike. They are evidence that the arithmetic agrees, but not in this form.
 
 ## Certification
 

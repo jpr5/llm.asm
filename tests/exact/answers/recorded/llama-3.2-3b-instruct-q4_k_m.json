@@ -1,0 +1,72 @@
+{
+ "family": "llama",
+ "arithmetic": "tie-exact/0.1",
+ "model": {
+  "repo": "bartowski/Llama-3.2-3B-Instruct-GGUF",
+  "revision": "5ab33fa94d1d04e903623ae72c95d1696f09f9e8",
+  "file": "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+  "bytes": 2019377696,
+  "sha256": "6c1a2b41161032677be168d354123594c0e6e67d2b9227c84f296ad037c728ff"
+ },
+ "requests": "chat",
+ "answers": {
+  "capital": {
+   "prompt_tokens": 47,
+   "output_tokens": 7,
+   "finish_reason": "stop",
+   "text": "The capital of France is Paris.",
+   "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
+   "output": null
+  },
+  "turns": {
+   "prompt_tokens": 74,
+   "output_tokens": 2,
+   "finish_reason": "stop",
+   "text": "13.",
+   "text_sha256": "352e15aaca7dcf8dec5093dacd9256df4d66ba8677558e1cbba32c709cadeece",
+   "output": null
+  },
+  "code": {
+   "prompt_tokens": 50,
+   "output_tokens": 40,
+   "finish_reason": "length",
+   "text": "Here's a simple Python function that adds 1 to x:\n\n```python\ndef f(x):\n    \"\"\"\n    Adds 1 to the input number x.\n\n    Args:\n        x (int or",
+   "text_sha256": "28ec75d7da88599c02ba523bf03917eb3ae92d0a04563eebf69f6809b878b48f",
+   "output": null
+  },
+  "sampled": {
+   "prompt_tokens": 52,
+   "output_tokens": 48,
+   "finish_reason": "length",
+   "text": "As the sun set over the bustling beachside café, a curious crab named Charlie scuttled out of the kitchen, his shell glistening with a faint layer of powdered sugar, and made a beeline for a warm croissant. The",
+   "text_sha256": "25fc2e96db4b3c5c23120d57f346cdbcc7c96372b20a7bbeba33fc12d6142c66",
+   "output": null
+  },
+  "long": {
+   "prompt_tokens": 1482,
+   "output_tokens": 8,
+   "finish_reason": "stop",
+   "text": "Section 20 mentions 62 hours.",
+   "text_sha256": "deb104028eed030dcad3cea2d74923ecae3a6a1c2c8dbb3798ca00b677da52b0",
+   "output": null
+  }
+ },
+ "engines": [
+  {
+   "kind": "x86-64",
+   "where": "AWS g5.2xlarge: x86-64 · AMD (fam 23 model 49) · avx2",
+   "commit": "c75a6f59 with branch gpu-serve's changes",
+   "date": "2026-12-22",
+   "compared": "text",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "nvidia",
+   "where": "AWS g5.2xlarge: A10G, driver 610.43.02, tie-gpu, kernels sm86",
+   "commit": "c75a6f59 with branch gpu-serve's changes",
+   "date": "2026-12-22",
+   "compared": "text",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  }
+ ]
+}

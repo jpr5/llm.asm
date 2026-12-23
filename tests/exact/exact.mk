@@ -5,7 +5,14 @@
 #   make exact-golden          golden records + expected bytes from the reference
 #                              (build/exact/golden), checked against
 #                              tests/exact/golden.sha256
-#   make test-exact-ref        the reference alone: golden bytes as recorded
+#   make test-exact-ref        the reference alone: golden bytes as recorded,
+#                              and the reference answers those of this version
+#   make test-exact-answers    the reference answers alone (tests/exact/answers:
+#                              whole requests to whole models), no model needed;
+#                              ANSWERS_BASE=REF: none that two engines gave at
+#                              the git revision REF has changed
+#   make exact-answers URL=... a running server against them (docs/EXACT.md,
+#                              "Reference answers")
 #   make test-exact-contract   every exact-mode kernel of this host's family
 #                              against the goldens, byte for byte (x86-64:
 #                              AVX2, AVX-512 VNNI, AMX paths as the CPU has
@@ -33,7 +40,7 @@ EXACT_PY     := $(PYTHON) $(EXACT_DIR)/run_exact.py
 # extra harness options, e.g. EXACT_OPTS="--groups mv_*" or "--edge require"
 EXACT_OPTS   ?=
 
-.PHONY: exact-golden test-exact-ref test-exact-contract test-exact-contract-x86 \
+.PHONY: exact-golden test-exact-ref test-exact-answers exact-answers test-exact-contract test-exact-contract-x86 \
         test-exact-contract-a64 test-exact-plant
 
 $(EXACT_BUILD)/exact_gen: $(EXACT_REF_SRC)
@@ -48,8 +55,17 @@ $(EXACT_GOLDEN)/.stamp: $(EXACT_BUILD)/exact_gen
 exact-golden: $(EXACT_GOLDEN)/.stamp
 	@$(PYTHON) $(EXACT_DIR)/golden_sum.py --check $(EXACT_DIR)/golden.sha256 $(EXACT_GOLDEN)
 
-test-exact-ref: exact-golden
+test-exact-ref: exact-golden test-exact-answers
 	@$(PYTHON) $(EXACT_DIR)/versions_test.py
+
+ANSWERS_BASE ?=
+test-exact-answers:
+	@$(PYTHON) $(EXACT_DIR)/answers.py check $(if $(ANSWERS_BASE),--base $(ANSWERS_BASE))
+	@$(PYTHON) $(EXACT_DIR)/answers_test.py
+
+exact-answers:
+	@test -n "$(URL)" || { echo "make exact-answers URL=http://HOST:PORT [ANSWERS_OPTS=...]"; exit 2; }
+	@$(PYTHON) $(EXACT_DIR)/answers.py run --url $(URL) $(ANSWERS_OPTS)
 
 # ---- x86-64 family ---------------------------------------------------------
 EXACT_X86    := $(EXACT_BUILD)/x86

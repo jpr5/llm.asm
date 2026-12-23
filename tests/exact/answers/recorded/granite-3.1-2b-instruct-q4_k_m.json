@@ -1,0 +1,64 @@
+{
+ "family": "granite3",
+ "arithmetic": "tie-exact/0.1",
+ "model": {
+  "repo": "bartowski/granite-3.1-2b-instruct-GGUF",
+  "revision": "e47b8b46c04cede00f9e19d5a846551b14b2efce",
+  "file": "granite-3.1-2b-instruct-Q4_K_M.gguf",
+  "bytes": 1545295424,
+  "sha256": "774269c82fde2720ea18dcf457fb5bd028fe096139a0735f4ad59c0a270cfc9c"
+ },
+ "requests": "chat",
+ "answers": {
+  "capital": {
+   "prompt_tokens": 54,
+   "output_tokens": 8,
+   "finish_reason": "stop",
+   "text": "The capital of France is Paris.",
+   "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
+   "output": null
+  },
+  "turns": {
+   "prompt_tokens": 56,
+   "output_tokens": 3,
+   "finish_reason": "stop",
+   "text": "13.",
+   "text_sha256": "352e15aaca7dcf8dec5093dacd9256df4d66ba8677558e1cbba32c709cadeece",
+   "output": null
+  },
+  "code": {
+   "prompt_tokens": 61,
+   "output_tokens": 40,
+   "finish_reason": "length",
+   "text": "Here's the Python function that adds 1 to the input value `x`:\n\n```python\ndef f(x):\n    return x + 1\n```\n\nYou can use this",
+   "text_sha256": "c88e50407e5454dda69d7f9041db435ef8e02142b9f535e7a647637fe0cd91c5",
+   "output": null
+  },
+  "sampled": {
+   "prompt_tokens": 62,
+   "output_tokens": 48,
+   "finish_reason": "length",
+   "text": "In a quaint coastal town, a peculiar crustacean named Cedric frequented the local café, \"The Sandy Shore.\" Despite his claw-like pincers",
+   "text_sha256": "757b37506637da191db826fcd3e2e14b426baea4fd60c8779342fdba483260d4",
+   "output": null
+  },
+  "long": {
+   "prompt_tokens": 1762,
+   "output_tokens": 19,
+   "finish_reason": "stop",
+   "text": "Section 4 mentions the pump at station 1, which ran for 62 hours.",
+   "text_sha256": "ecdc9afeae3316211ae34ad0007e2f1088f90755425797dcf611b9067cbbe52c",
+   "output": null
+  }
+ },
+ "engines": [
+  {
+   "kind": "x86-64",
+   "where": "AWS g5.2xlarge: x86-64 · AMD (fam 23 model 49) · avx2",
+   "commit": "c75a6f59 with branch gpu-serve's changes",
+   "date": "2026-12-22",
+   "compared": "text",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  }
+ ]
+}

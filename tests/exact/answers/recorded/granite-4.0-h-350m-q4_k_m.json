@@ -1,0 +1,82 @@
+{
+ "family": "granite4h",
+ "arithmetic": "tie-exact/0.1",
+ "model": {
+  "repo": "ibm-granite/granite-4.0-h-350m-GGUF",
+  "revision": "ddc201ef6faff3b04a26f28055fe61cba9a8f9e7",
+  "file": "granite-4.0-h-350m-Q4_K_M.gguf",
+  "bytes": 222662560,
+  "sha256": "0a8d6a7373602fadfba274a640ba784b86cc6847f1c67f1b0a90fa2ec266b7fb"
+ },
+ "requests": "chat",
+ "answers": {
+  "capital": {
+   "prompt_tokens": 42,
+   "output_tokens": 7,
+   "finish_reason": "stop",
+   "text": "The capital of France is Paris.",
+   "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
+   "prompt_sha256": "1d05df268d48d1f67a7ffa702544f1bb71f2fea19835eae0d2a48b6a480eea91",
+   "logprobs_sha256": "53da0e8f7f313fe66adba0547b7f702a9d72df110cdeebacd642bb0ada72f738",
+   "output": [791, 6864, 315, 9822, 374, 12366, 13]
+  },
+  "turns": {
+   "prompt_tokens": 52,
+   "output_tokens": 2,
+   "finish_reason": "stop",
+   "text": "13.",
+   "text_sha256": "352e15aaca7dcf8dec5093dacd9256df4d66ba8677558e1cbba32c709cadeece",
+   "prompt_sha256": "e301a9ebd4adefe8fb158c822dd8d6f06ff55a9875303f6679238e6e4bf5ba50",
+   "logprobs_sha256": "eb1b0c045e0e5bf6e3e891c46fa2b23dc48a7394c241dbc2a32af71f1dbe7dfa",
+   "output": [1032, 13]
+  },
+  "code": {
+   "prompt_tokens": 45,
+   "output_tokens": 16,
+   "finish_reason": "stop",
+   "text": "I will write a Python function that adds 1 to the input value x.",
+   "text_sha256": "d490cb9a0407c1825a46e0c5976e10321ae98af86df2747f0e9a7e0ca934059f",
+   "prompt_sha256": "f31a9a7ddf20fbfd52dc4993ab32f886d98d7b1beb09dafb02f139f6b7202846",
+   "logprobs_sha256": "035adb195f7a30635d4d70f441cc0a2054558d7ce710596b29c9a9bf6ca5bd69",
+   "output": [40, 690, 3350, 264, 13325, 734, 430, 11621, 220, 16, 311, 279, 1988, 907, 865, 13]
+  },
+  "sampled": {
+   "prompt_tokens": 47,
+   "output_tokens": 18,
+   "finish_reason": "stop",
+   "text": "As I was preparing my morning meal, I saw a shiny, orange crab swimming nearby.",
+   "text_sha256": "69003259cefc43fd41cfeda229c04540c68e25ffc5fd199937da855744f5afa5",
+   "prompt_sha256": "1bfcdac678ac406cf5ad17dbc5a1cd375f65f52015382d68bf8ea130511cc1b1",
+   "logprobs_sha256": "d87644b822a015a46aa7a982f51d070156f8edcee8fc299d01e877fa05e82547",
+   "output": [2170, 358, 574, 20646, 856, 6693, 15496, 11, 358, 5602, 264, 42299, 11, 19087, 60512, 24269, 14373, 13]
+  },
+  "long": {
+   "prompt_tokens": 1477,
+   "output_tokens": 1,
+   "finish_reason": "stop",
+   "text": "62",
+   "text_sha256": "81b8a03f97e8787c53fe1a86bda042b6f0de9b0ec9c09357e107c99ba4d6948a",
+   "prompt_sha256": "221bf5bff72cd7d7a580d62ba96ba841d1f29383da2ec3d748d06588973c7e43",
+   "logprobs_sha256": "39071c1dfcbda17df0a7ffe86a4f6608ff04d0ab86d985269ea9d7223e993fe4",
+   "output": [5538]
+  }
+ },
+ "engines": [
+  {
+   "kind": "arm64",
+   "where": "Apple M5 Max, Linux container: arm64 · Apple (0x61/0x000) · dotprod i8mm bf16 · kernels il8mmla + q4il (features)",
+   "commit": "1523e4eb",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "x86-64",
+   "where": "Apple M5 Max, Linux container under Rosetta 2, prompts one token at a time: x86-64 · Intel (fam 6 model 44) · avx2 · kernel avx2 (forced)",
+   "commit": "1523e4eb",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  }
+ ]
+}

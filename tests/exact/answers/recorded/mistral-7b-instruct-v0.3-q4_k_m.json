@@ -1,0 +1,64 @@
+{
+ "family": "mistral",
+ "arithmetic": "tie-exact/0.1",
+ "model": {
+  "repo": "bartowski/Mistral-7B-Instruct-v0.3-GGUF",
+  "revision": "61fd4167fff3ab01ee1cfe0da183fa27a944db48",
+  "file": "Mistral-7B-Instruct-v0.3-Q4_K_M.gguf",
+  "bytes": 4372812000,
+  "sha256": "1270d22c0fbb3d092fb725d4d96c457b7b687a5f5a715abe1e818da303e562b6"
+ },
+ "requests": "chat-no-system",
+ "answers": {
+  "capital": {
+   "prompt_tokens": 17,
+   "output_tokens": 7,
+   "finish_reason": "stop",
+   "text": "The capital of France is Paris.",
+   "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
+   "output": null
+  },
+  "turns": {
+   "prompt_tokens": 40,
+   "output_tokens": 4,
+   "finish_reason": "stop",
+   "text": "13.",
+   "text_sha256": "352e15aaca7dcf8dec5093dacd9256df4d66ba8677558e1cbba32c709cadeece",
+   "output": null
+  },
+  "code": {
+   "prompt_tokens": 25,
+   "output_tokens": 40,
+   "finish_reason": "length",
+   "text": "Here is a simple Python function that adds 1 to the input variable `x`.\n\n```python\ndef f(x):\n    return x + 1\n```\n\n",
+   "text_sha256": "eb617b2d6aded9689993b4c63c2c468f6e3fa8e42c6cbfbe32bcdbc1170c2563",
+   "output": null
+  },
+  "sampled": {
+   "prompt_tokens": 26,
+   "output_tokens": 48,
+   "finish_reason": "length",
+   "text": "In a quaint seaside town, a crab named Clawdette, known for her unique shell patterns, discovered a charming café with a window overlooking the ocean. Every day, she'd watch the world from her favorite",
+   "text_sha256": "f41ae56805ace90ef69779ba6cb45af951a12a6ff9fd4e25241d6848b8d1290f",
+   "output": null
+  },
+  "long": {
+   "prompt_tokens": 1666,
+   "output_tokens": 24,
+   "finish_reason": "length",
+   "text": "Section 10 mentions 62 hours, as the pump at station 10 ran for 62",
+   "text_sha256": "5fe79a6eab9267deca9366217cece9bd4406f299fce78435bd528aca336fc9c6",
+   "output": null
+  }
+ },
+ "engines": [
+  {
+   "kind": "nvidia",
+   "where": "AWS g5.2xlarge: A10G, driver 610.43.02, tie-gpu, kernels sm86",
+   "commit": "c75a6f59 with branch gpu-serve's changes",
+   "date": "2026-12-22",
+   "compared": "text",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  }
+ ]
+}

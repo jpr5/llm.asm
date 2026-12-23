@@ -1,0 +1,82 @@
+{
+ "family": "granite4h",
+ "arithmetic": "tie-exact/0.1",
+ "model": {
+  "repo": "ibm-granite/granite-4.0-h-micro-GGUF",
+  "revision": "4a3531463f3d8d2294ee6f629e2f691f15f8f5c3",
+  "file": "granite-4.0-h-micro-Q8_0.gguf",
+  "bytes": 3397676704,
+  "sha256": "a009111abf2865b7aad1e66326a6c772cddc29bccd22898f470292068b27bb59"
+ },
+ "requests": "chat",
+ "answers": {
+  "capital": {
+   "prompt_tokens": 42,
+   "output_tokens": 7,
+   "finish_reason": "stop",
+   "text": "The capital of France is Paris.",
+   "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
+   "prompt_sha256": "1d05df268d48d1f67a7ffa702544f1bb71f2fea19835eae0d2a48b6a480eea91",
+   "logprobs_sha256": "004880e5b0347649d7a6d64c9cea6c2407c54d66971ac5b019647d057d4ce1c0",
+   "output": [791, 6864, 315, 9822, 374, 12366, 13]
+  },
+  "turns": {
+   "prompt_tokens": 52,
+   "output_tokens": 2,
+   "finish_reason": "stop",
+   "text": "13.",
+   "text_sha256": "352e15aaca7dcf8dec5093dacd9256df4d66ba8677558e1cbba32c709cadeece",
+   "prompt_sha256": "e301a9ebd4adefe8fb158c822dd8d6f06ff55a9875303f6679238e6e4bf5ba50",
+   "logprobs_sha256": "064fd960f511845b8c7a926d2e77dc2c925c7e98560af1d377d87b0ae9e27569",
+   "output": [1032, 13]
+  },
+  "code": {
+   "prompt_tokens": 45,
+   "output_tokens": 40,
+   "finish_reason": "length",
+   "text": "Sure, here is a simple Python function that adds 1 to the input x:\n\n```python\ndef f(x):\n    return x + 1\n```\n\nThis function takes an input `x",
+   "text_sha256": "2a7b1ac5d64f477f0f7ff5473bf46a0ae50396cb09f5222ab46ae2966b8bf8ab",
+   "prompt_sha256": "f31a9a7ddf20fbfd52dc4993ab32f886d98d7b1beb09dafb02f139f6b7202846",
+   "logprobs_sha256": "e2c2cb13251f813c93c5411d4a907e007414aa59cd5cb6f9bf638cf657595111",
+   "output": [40914, 11, 1618, 374, 264, 4382, 13325, 734, 430, 11621, 220, 16, 311, 279, 1988, 865, 1473, 74694, 12958, 198, 755, 282, 2120, 997, 262, 471, 865, 489, 220, 16, 198, 14196, 19884, 2028, 734, 5097, 459, 1988, 1595, 87]
+  },
+  "sampled": {
+   "prompt_tokens": 47,
+   "output_tokens": 48,
+   "finish_reason": "length",
+   "text": "Once upon a time in a bustling city, a unique café had a resident crab named Charlie who was known for his extraordinary ability to predict the café's daily sales. Charlie's uncanny predictions turned the café into a local phenomenon, making it",
+   "text_sha256": "6c7dcabc23f3149ae95fafc519b74b57547e6fc8b796239d0983cc0e2c0335c8",
+   "prompt_sha256": "1bfcdac678ac406cf5ad17dbc5a1cd375f65f52015382d68bf8ea130511cc1b1",
+   "logprobs_sha256": "6833f3d34df5d501830d5cf7f99c18365b60583b7f015a310f94be0efc1f916e",
+   "output": [12805, 5304, 264, 892, 304, 264, 90256, 3363, 11, 264, 5016, 53050, 1047, 264, 19504, 60512, 7086, 25972, 889, 574, 3967, 369, 813, 24674, 5845, 311, 7168, 279, 53050, 596, 7446, 6763, 13, 25972, 596, 21482, 13184, 20492, 6656, 279, 53050, 1139, 264, 2254, 25885, 11, 3339, 433]
+  },
+  "long": {
+   "prompt_tokens": 1477,
+   "output_tokens": 17,
+   "finish_reason": "stop",
+   "text": "Section 34 mentions that the pump at station 4 ran for 62 hours.",
+   "text_sha256": "59ceee5f63196d2e3707759162825197e4861900320b8aa329378e9142af9ab8",
+   "prompt_sha256": "221bf5bff72cd7d7a580d62ba96ba841d1f29383da2ec3d748d06588973c7e43",
+   "logprobs_sha256": "bc4e8920ce53024c6863fe774ab6916bc4a5d55a054e62ca33abe0487e3e6434",
+   "output": [9817, 220, 1958, 34945, 430, 279, 14155, 520, 8216, 220, 19, 10837, 369, 220, 5538, 4207, 13]
+  }
+ },
+ "engines": [
+  {
+   "kind": "arm64",
+   "where": "AWS m8g.2xlarge: arm64 · Neoverse V2 (0x41/0xd4f) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4il (features)",
+   "commit": "1523e4eb",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "x86-64",
+   "where": "AWS m7i.2xlarge: x86-64 · Intel (fam 6 model 143) · avx2 avx512 avx512vnni amx · kernel amx-vnni (features)",
+   "commit": "1523e4eb",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  }
+ ]
+}

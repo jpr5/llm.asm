@@ -1,0 +1,82 @@
+{
+ "family": "smollm2",
+ "arithmetic": "tie-exact/0.1",
+ "model": {
+  "repo": "bartowski/SmolLM2-135M-Instruct-GGUF",
+  "revision": "09816acd5d99df7be770d85ea30822623dab342c",
+  "file": "SmolLM2-135M-Instruct-Q8_0.gguf",
+  "bytes": 144811360,
+  "sha256": "5a1395716f7913741cc51d98581b9b1228d80987a9f7d3664106742eb06bba83"
+ },
+ "requests": "chat",
+ "answers": {
+  "capital": {
+   "prompt_tokens": 42,
+   "output_tokens": 7,
+   "finish_reason": "stop",
+   "text": "The capital of France is Paris.",
+   "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
+   "prompt_sha256": "a71937f7e32bc3970e2392f82c14571eb85900d80c2e6474882f2899517e6afb",
+   "logprobs_sha256": "e3f56e0e7bac6343cfc1b1656f54ff15161795fa5b20fb79dcb95d809bc6988a",
+   "output": [504, 3575, 282, 4649, 314, 7042, 30]
+  },
+  "turns": {
+   "prompt_tokens": 58,
+   "output_tokens": 5,
+   "finish_reason": "stop",
+   "text": "2 a.m.",
+   "text_sha256": "2b78e3fb94faa947a1f237cbb9a96eff9ae645437b0688d927314a0617e7a3d2",
+   "prompt_sha256": "1741a1f075b60ba6fd13673f76e7a7a05677daa22c00ea1ab1c81149b00151ad",
+   "logprobs_sha256": "5a15b705430d7b50c43e253ec996085c4dcbb932cbe5f505b273f9eafb928359",
+   "output": [34, 253, 30, 93, 30]
+  },
+  "code": {
+   "prompt_tokens": 49,
+   "output_tokens": 40,
+   "finish_reason": "length",
+   "text": "```python\ndef f(x):\n    return x + 1\n```\n\nYou can use this function like this:\n\n```python\nprint(f(1))  # Output",
+   "text_sha256": "d57578fd3a658a75eaa035cf10edd8c16e827f5fa414035ee4d6c95f921bda77",
+   "prompt_sha256": "dd87b3f839ffbba3d52b993bb63b0a91efb8394facd391c14a5af34c55faf51c",
+   "logprobs_sha256": "83f89ba05833db691a386e841c9ecb62fa16c4cef6c3f255c6f93cef48e99e30",
+   "output": [3725, 5367, 198, 1604, 275, 24, 104, 727, 472, 1003, 1792, 1232, 216, 33, 198, 3725, 198, 198, 2683, 416, 722, 451, 1517, 702, 451, 42, 198, 198, 3725, 5367, 198, 3272, 24, 86, 24, 33, 1292, 216, 907, 21367]
+  },
+  "sampled": {
+   "prompt_tokens": 47,
+   "output_tokens": 48,
+   "finish_reason": "length",
+   "text": "There was a small café in the heart of the city where a crab named Crabby lived. The café was filled with the sweet aroma of freshly baked cookies and the salty taste of the sea air. Every morning, a young couple, Alex",
+   "text_sha256": "8b42ff75a3c32cff5ab25c2b71e4fc489c3657510242338d8d41a14ccfb4e3ec",
+   "prompt_sha256": "24ced757125b664e952cf0fe1e592ab89870833b4efeef8b442fa839fd0cf4bc",
+   "logprobs_sha256": "c5aa0425da3a41d23871c87ea15fbb0a69f5d933d68df15f84fd95f8babb6227",
+   "output": [2122, 436, 253, 1165, 37366, 281, 260, 1911, 282, 260, 2240, 837, 253, 24541, 3365, 44656, 1717, 4161, 30, 378, 37366, 436, 4412, 351, 260, 6243, 25949, 282, 26993, 18907, 12834, 284, 260, 28214, 6309, 282, 260, 3426, 1512, 30, 5081, 5738, 28, 253, 1805, 6075, 28, 5325]
+  },
+  "long": {
+   "prompt_tokens": 1690,
+   "output_tokens": 24,
+   "finish_reason": "length",
+   "text": "Section 46: The pump at station 10 ran for 182 hours, and its bearing reached",
+   "text_sha256": "c57d7346a88d522ef85495c927d891dd1002e9515442305eeda51c69483d47f5",
+   "prompt_sha256": "3eab11c013a3b69652cf556866d67f1acad4be43a332fb20dca8c9687203bd97",
+   "logprobs_sha256": "ab9539b69c3e8aea4cd446d9b369f68fb55eba718d8d503ff882256fe93a6026",
+   "output": [3522, 216, 36, 38, 42, 378, 6680, 418, 5729, 216, 33, 32, 7674, 327, 216, 33, 40, 34, 2737, 28, 284, 624, 12422, 5388]
+  }
+ },
+ "engines": [
+  {
+   "kind": "arm64",
+   "where": "Apple M5 Max, Linux container: arm64 · Apple (0x61/0x000) · dotprod i8mm bf16 · kernels il8mmla + q4il (features)",
+   "commit": "3166021b",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "x86-64",
+   "where": "Apple M5 Max, Linux container under Rosetta 2, prompts one token at a time: x86-64 · Intel (fam 6 model 44) · avx2 · kernel avx2 (forced)",
+   "commit": "3166021b",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  }
+ ]
+}

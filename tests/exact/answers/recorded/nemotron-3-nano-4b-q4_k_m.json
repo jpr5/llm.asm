@@ -1,0 +1,82 @@
+{
+ "family": "nemotron",
+ "arithmetic": "tie-exact/0.1",
+ "model": {
+  "repo": "nvidia/NVIDIA-Nemotron-3-Nano-4B-GGUF",
+  "revision": "ba223d14e45525f7fae81db77ea8cabeb2fc6c25",
+  "file": "NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf",
+  "bytes": 2837072864,
+  "sha256": "be5d9a656a51922f24f1f09a759cebb694e1f5d9728bf0ef9f8c972c5a0b5ef2"
+ },
+ "requests": "chat",
+ "answers": {
+  "capital": {
+   "prompt_tokens": 29,
+   "output_tokens": 7,
+   "finish_reason": "stop",
+   "text": "The capital of France is Paris.",
+   "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
+   "prompt_sha256": "3335d815551c8ba8ae53589cca84e28abb503c9c03515ae1328b6d52b98728a2",
+   "logprobs_sha256": "1c7384f0cc37493c6c106b1e14ba9d662ef3ed6bccebe871ab501e8c3374b463",
+   "output": [1784, 8961, 1307, 5498, 1395, 6993, 1046]
+  },
+  "turns": {
+   "prompt_tokens": 61,
+   "output_tokens": 3,
+   "finish_reason": "stop",
+   "text": "13.",
+   "text_sha256": "352e15aaca7dcf8dec5093dacd9256df4d66ba8677558e1cbba32c709cadeece",
+   "prompt_sha256": "dd45c670eefef9e902225893b3feac5b4e06d1342f2949e909aff4df35155c0b",
+   "logprobs_sha256": "e2e720dde20706a6ab333e6034b9ff3b50ed32f615ea8b6624b752e249a9fad5",
+   "output": [1049, 1051, 1046]
+  },
+  "code": {
+   "prompt_tokens": 32,
+   "output_tokens": 40,
+   "finish_reason": "length",
+   "text": "Here's a simple Python function that adds 1 to x:\n\n```python\ndef f(x):\n    return x + 1\n```\n\nThis function takes one parameter `x` and returns the result",
+   "text_sha256": "55ea9aa6099ffab146d2c94af809ffedcde02c03184e5a00c61b14c446a29791",
+   "prompt_sha256": "9c612f1ec00d1f0d6bfbb3341d4639549bac736a780d8d4b1b9a8e964ed3dbb9",
+   "logprobs_sha256": "99466ddd4b538eb61ebde5a9ee217b17d4ce5f42d3da0a0ff6f168cb9e2efaf3",
+   "output": [11745, 1681, 1261, 6165, 17616, 2254, 1455, 26376, 1032, 1049, 1317, 2460, 2100, 1975, 29896, 1010, 3149, 1284, 4790, 3640, 1293, 1850, 2460, 1867, 1032, 1049, 1010, 2731, 4380, 2254, 9368, 1925, 9276, 2000, 1120, 1096, 1321, 10721, 1278, 2282]
+  },
+  "sampled": {
+   "prompt_tokens": 36,
+   "output_tokens": 46,
+   "finish_reason": "stop",
+   "text": "The crab scuttled into the café, where the espresso machine hissed like a stormy sea.  \nIt ordered a croissant, then scuttled out, leaving only a tiny footprint in the sugar.",
+   "text_sha256": "60e499b22869afb0b4abefbf573d2c0440e575b7016d67f7739435fc052428f2",
+   "prompt_sha256": "72bb7f8d7e6d5208efbc5fea22eddc8bc3ede9c2576e111cf90e2e2119f5810f",
+   "logprobs_sha256": "15bd0788a2456162dad6addabf543ea9dffe5ec626cb70cc7495dc808c10f6d1",
+   "output": [1784, 1272, 5988, 2058, 9450, 1970, 2203, 1278, 35858, 1044, 2478, 1278, 1823, 86703, 8832, 1794, 21317, 2479, 1261, 20558, 1121, 11196, 1046, 1256, 1010, 2757, 15823, 1261, 8934, 20229, 1044, 2430, 2058, 9450, 1970, 1848, 1044, 13355, 2342, 1261, 27465, 87732, 1294, 1278, 24224, 1046]
+  },
+  "long": {
+   "prompt_tokens": 1675,
+   "output_tokens": 10,
+   "finish_reason": "stop",
+   "text": "Section 20 mentions 62 hours.",
+   "text_sha256": "deb104028eed030dcad3cea2d74923ecae3a6a1c2c8dbb3798ca00b677da52b0",
+   "prompt_sha256": "d20484fab24930269c9ae68914d0351eec9b9a47ec3a4adb28fdbb00d19e61bb",
+   "logprobs_sha256": "c1c3a9e82779a4f181d910881ddf7365a7a195fb3b713227b3e1a12cff379fd9",
+   "output": [18654, 1032, 1050, 1048, 49241, 1032, 1054, 1050, 7700, 1046]
+  }
+ },
+ "engines": [
+  {
+   "kind": "arm64",
+   "where": "AWS m8g.2xlarge: arm64 · Neoverse V2 (0x41/0xd4f) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4il (features)",
+   "commit": "1523e4eb",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "x86-64",
+   "where": "AWS m7i.2xlarge: x86-64 · Intel (fam 6 model 143) · avx2 avx512 avx512vnni amx · kernel amx-vnni (features)",
+   "commit": "1523e4eb",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  }
+ ]
+}

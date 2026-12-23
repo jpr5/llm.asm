@@ -1,0 +1,82 @@
+{
+ "family": "granite4h",
+ "arithmetic": "tie-exact/0.1",
+ "model": {
+  "repo": "ibm-granite/granite-4.0-h-350m-GGUF",
+  "revision": "ddc201ef6faff3b04a26f28055fe61cba9a8f9e7",
+  "file": "granite-4.0-h-350m-Q8_0.gguf",
+  "bytes": 366195616,
+  "sha256": "c7d9873640dc303b6773dcc44e72e5bdf533e1c95ca8421e6191fbff5c94c942"
+ },
+ "requests": "chat",
+ "answers": {
+  "capital": {
+   "prompt_tokens": 42,
+   "output_tokens": 7,
+   "finish_reason": "stop",
+   "text": "The capital of France is Paris.",
+   "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
+   "prompt_sha256": "1d05df268d48d1f67a7ffa702544f1bb71f2fea19835eae0d2a48b6a480eea91",
+   "logprobs_sha256": "0731ce91ef2147e1e1720e070c9a4b9eb5c287b2af448a222da255b4428af308",
+   "output": [791, 6864, 315, 9822, 374, 12366, 13]
+  },
+  "turns": {
+   "prompt_tokens": 52,
+   "output_tokens": 1,
+   "finish_reason": "stop",
+   "text": "2",
+   "text_sha256": "d4735e3a265e16eee03f59718b9b5d03019c07d8b6c51f90da3a666eec13ab35",
+   "prompt_sha256": "e301a9ebd4adefe8fb158c822dd8d6f06ff55a9875303f6679238e6e4bf5ba50",
+   "logprobs_sha256": "a3daafab17cd99459344a0840aad95868a08e01161ce06dc43f3cf5af5eb0c00",
+   "output": [17]
+  },
+  "code": {
+   "prompt_tokens": 45,
+   "output_tokens": 40,
+   "finish_reason": "length",
+   "text": "Here is the code to add 1 to a given number:\n\n```python\ndef f(x: int) -> int:\n    \"\"\"\n    This function takes an integer as input and returns the number incremented",
+   "text_sha256": "1884925b7b7b6232326c9fd603d5a8fcf22e68dca21b31d0cc0eb4310165353e",
+   "prompt_sha256": "f31a9a7ddf20fbfd52dc4993ab32f886d98d7b1beb09dafb02f139f6b7202846",
+   "logprobs_sha256": "1d6cec66b29b96ecda1511e9a0474490ca3b6879f428825a265248248b3e1c66",
+   "output": [8586, 374, 279, 2082, 311, 923, 220, 16, 311, 264, 2728, 1396, 1473, 74694, 12958, 198, 755, 282, 2120, 25, 528, 8, 1492, 528, 512, 262, 3270, 262, 1115, 734, 5097, 459, 7698, 439, 1988, 323, 4780, 279, 1396, 88919]
+  },
+  "sampled": {
+   "prompt_tokens": 47,
+   "output_tokens": 40,
+   "finish_reason": "stop",
+   "text": "Once upon a time, a crab named Crabby visited the bustling café, eager to sample the various dishes. However, upon entering the cozy interior, he discovered a peculiar aroma that made him curious.",
+   "text_sha256": "0ebe70b0a8e8e4583845170e4c391780f55d2347907c1463f1ca01d41535434c",
+   "prompt_sha256": "1bfcdac678ac406cf5ad17dbc5a1cd375f65f52015382d68bf8ea130511cc1b1",
+   "logprobs_sha256": "a690654309a31200b62c3242bf385c1ad96d2b6f43951da58ae7c4e20a894b29",
+   "output": [12805, 5304, 264, 892, 11, 264, 60512, 7086, 75204, 1729, 12263, 279, 90256, 53050, 11, 24450, 311, 6205, 279, 5370, 26863, 13, 4452, 11, 5304, 16661, 279, 43535, 15135, 11, 568, 11352, 264, 44797, 55279, 430, 1903, 1461, 22999, 13]
+  },
+  "long": {
+   "prompt_tokens": 1477,
+   "output_tokens": 3,
+   "finish_reason": "stop",
+   "text": "Section 10",
+   "text_sha256": "082b83180bde49aee86302601aeb7a56dc3f266697c41ece452f6f40fef12fc6",
+   "prompt_sha256": "221bf5bff72cd7d7a580d62ba96ba841d1f29383da2ec3d748d06588973c7e43",
+   "logprobs_sha256": "5f8a4691c7acb39168d1acfc4bf903b3da56a48f5bed1eae93a6dd285ef33cf0",
+   "output": [9817, 220, 605]
+  }
+ },
+ "engines": [
+  {
+   "kind": "arm64",
+   "where": "Apple M5 Max, Linux container: arm64 · Apple (0x61/0x000) · dotprod i8mm bf16 · kernels il8mmla + q4il (features)",
+   "commit": "3166021b",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "x86-64",
+   "where": "Apple M5 Max, Linux container under Rosetta 2, prompts one token at a time: x86-64 · Intel (fam 6 model 44) · avx2 · kernel avx2 (forced)",
+   "commit": "3166021b",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  }
+ ]
+}

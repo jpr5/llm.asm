@@ -506,6 +506,7 @@ licence:
   - Qwen3-0.6B and Qwen3-1.7B are Apache-2.0 (Qwen team, Alibaba Cloud). The images carry the licence text and notices under `/licenses`.
   - TIE itself is MIT.
 limits:
+  - "On a Mac with Apple silicon, [the Mac download](/developers/#mac) runs Qwen3-4B (4-bit) on the Mac's own GPU, by name: `tie-serve qwen3-4b-q4_k_m`.  macOS 26 or newer; tested on an M5 Max so far."
   - "On a GPU: the ready-made images are of Qwen3-4B (4-bit), for NVIDIA's A10G, L4 and L40S.  Other sizes, the embedding model and the reranker build with `tie build --gpu`.  One request at a time."
   - "The default context is 2,048 tokens. Raise it with `CTX_LEN`: up to 4,096 in the released images, up to 40,960 from a GGUF file. A prompt can fill the context. A GGUF file that asks for YaRN (Unsloth's 128K files) goes to 131,072 tokens, and the engine lowers the context to what the memory holds of its KV cache (`CTX_LEN=auto`: as much as fits)."
   - "The bare-metal image has no TLS and handles 8 connections at a time: keep it on a private network or behind a load balancer."

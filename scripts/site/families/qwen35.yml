@@ -160,6 +160,7 @@ licence:
   - Qwen3.5-2B is Apache-2.0 (Qwen team, Alibaba Cloud).
   - TIE itself is MIT.
 limits:
+  - "On a Mac with Apple silicon, [the Mac download](/developers/#mac) runs Qwen3.5-4B (4-bit) on the Mac's own GPU, by name: `tie-serve qwen3.5-4b-q4_k_m`.  macOS 26 or newer; tested on an M5 Max so far."
   - "The bare-metal images are of Qwen3.5-4B only, for CPUs and for NVIDIA's A10G, L4 and L40S.  Other sizes build for a GPU with `tie build --gpu`.  On a GPU, one request at a time."
   - TIE's own `.asmbin` holds 4-bit Qwen3.5 as Q4_0 only (`export_weights.py --quant q4_0`); Q4_K Qwen3.5 runs from a GGUF file.
   - Qwen3.5-2B and 4B run from their GGUF files. Qwen3.5-9B shares the 4B's attention layout; its file hasn't been run yet.

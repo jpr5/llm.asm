@@ -5,7 +5,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 ## Next
 
 **Changed**
-- The no-OS x86-64 image keeps one copy of the model in memory.  Qwen3-4B runs in 4.3 GB, and Qwen3-8B in 8 GB, so a 16 GB machine is enough for it ([sizes](docs/DISTRIBUTION.md)).
+- The no-OS x86-64 image keeps one copy of the model in memory.  Qwen3-4B runs in 4.3 GB, and Qwen3-8B in 8 GB, so a 16 GB machine is enough for it ([sizes](docs/DISTRIBUTION.md#instance-sizes)).
 - On Azure, `tie verify` now fails when the launch measurement isn't one you gave or one TIE has seen there.  It used to pass with a warning, though without that check nothing shows that Azure's own vTPM made the evidence.  The line gives the value and the option to pin it ([docs](docs/ATTESTATION.md#azures-launch-measurements)).
 - On Google Cloud's Intel TDX, `tie verify` now fails when you give `--rtmr` without `--tdx-measurement`.  On their own, RTMR values can be put there by anyone's firmware.  The line gives the value to add ([docs](docs/ATTESTATION.md#what-an-unknown-launch-measurement-leaves-open)).
 

@@ -24,7 +24,7 @@
 <body class="model-page">
 <a class="skip-link" href="#main">Skip to content</a>
 <header class="site-header wrap">
-  <a class="brand" href="/" aria-label="TIE, Trusted Inference Engine, home"><img class="mark" src="/brand/tie-color-dark.svg" alt="" width="30" height="36"><span><b>TIE<span class="tm">&trade;</span></b> <span class="brand-name">Trusted Inference Engine</span></span></a>
+  <a class="brand" href="/" aria-label="TIE, Trusted Inference Engine, home"><img class="mark" src="/brand/tie-color-dark.svg" alt="" width="30" height="36"><span><b>TIE</b> <span class="brand-name">Trusted Inference Engine</span></span></a>
   <nav aria-label="Main">
     <a href="/models/">Models</a>
     <a href="/how-llms-work/">How LLMs work</a>
@@ -331,7 +331,8 @@ curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TO
       <li>Each release&#39;s GPU AMIs answer a chat request on a real instance before they go public. The security group must allow TCP 8080 from your clients only.</li>
       <li>For another region, copy the AMI into your own account there: <code>aws ec2 copy-image --source-region us-west-2 --source-image-id $AMI --region REGION --name NAME</code>.</li>
       <li>One request at a time; the rest wait in a queue. Chat only: <code>response_format</code>, <code>/v1/decide</code>, <code>/v1/embeddings</code> and <code>/v1/rerank</code> are for the CPU images.</li>
-      <li>It runs in fast mode: the same request gives the same answer each time, but a long answer can differ from the CPU images&#39; exact mode.</li>
+      <li>It starts in fast mode: the same request gives the same answer each time, but a long answer can differ from the CPU images&#39; exact mode. For exact mode, from v0.8.3 on, add a line <code>TIE_EXACT=1</code> to <code>ud.txt</code>: the answers are then the CPU images&#39;, byte for byte.</li>
+      <li>Exact mode is slower, most of all on long prompts. On an A10G it reads 512 tokens in 0.17 s (0.07 in fast mode) and 4,096 in 5.0 s (0.8).</li>
       <li>The image carries NVIDIA&#39;s signed GPU firmware, unmodified, under NVIDIA&#39;s licence (on the image as <code>/NVIDIA/LICENSE.txt</code>). There is no NVIDIA driver and no CUDA.</li>
       <li>The image has no TLS: keep it private, or behind a load balancer that terminates TLS. There is no SSH and no shell.</li>
     </ul>
@@ -589,8 +590,10 @@ curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TO
       <li>Your project needs GPU quota: <code>GPUS_ALL_REGIONS</code> and <code>NVIDIA_L4_GPUS</code>, 1 each.</li>
       <li>L4 machines are often sold out in a zone. On <code>ZONE_RESOURCE_POOL_EXHAUSTED</code>, or &quot;does not have enough resources available&quot;, try another zone.</li>
       <li>We booted this image on a g2-standard-4 with no external address, through an IAP tunnel; it was ready in about 30 seconds. The command here uses an external address instead.</li>
+      <li>Exact mode is checked on AWS, on the A10G, L4 and L40S. We have not run it on Google Cloud, where the image is the same.</li>
       <li>One request at a time; the rest wait in a queue. Chat only: <code>response_format</code>, <code>/v1/decide</code>, <code>/v1/embeddings</code> and <code>/v1/rerank</code> are for the CPU images.</li>
-      <li>It runs in fast mode: the same request gives the same answer each time, but a long answer can differ from the CPU images&#39; exact mode.</li>
+      <li>It starts in fast mode: the same request gives the same answer each time, but a long answer can differ from the CPU images&#39; exact mode. For exact mode, from v0.8.3 on, add a line <code>TIE_EXACT=1</code> to <code>ud.txt</code>: the answers are then the CPU images&#39;, byte for byte.</li>
+      <li>Exact mode is slower, most of all on long prompts. On an A10G it reads 512 tokens in 0.17 s (0.07 in fast mode) and 4,096 in 5.0 s (0.8).</li>
       <li>The image carries NVIDIA&#39;s signed GPU firmware, unmodified, under NVIDIA&#39;s licence (on the image as <code>/NVIDIA/LICENSE.txt</code>). There is no NVIDIA driver and no CUDA.</li>
       <li>The image has no TLS: keep it private, or behind a load balancer that terminates TLS. There is no SSH and no shell.</li>
     </ul>

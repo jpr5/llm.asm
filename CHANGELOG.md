@@ -10,10 +10,13 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 
 **Added**
 - Attestation and signed receipts on Azure's Intel TDX machines, run on DC2es_v6 and DC4es_v6.  You need a new server image and the new `tie verify` ([docs](docs/ATTESTATION.md#azure)).
+- The no-OS x86-64 image runs on Google Cloud's C3, C4, N4 and C4D, beside N2 ([docs](docs/BAREMETAL-X86.md)).
 
 **Fixed**
 - On Azure, a second check within about two seconds of the first could get the earlier report, which `tie verify` refuses.  The server now waits for a fresh one.
 - The GPU engine refuses a model file that was cut short, instead of reading past its end.
+- On Google's C3 the no-OS image's clock ran too fast, so timeouts came early.
+- When the no-OS x86-64 image can't start on Google Cloud, it stays up for a minute so you can read why in the serial log.
 
 ## v0.8.4 (December 23, 2026)
 

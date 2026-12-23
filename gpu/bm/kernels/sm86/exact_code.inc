@@ -17,9 +17,7 @@ pack_code_start:
 %include "exact_cv5.inc"
 %include "exact_rope.inc"
 %include "exact_scale.inc"
-%ifdef SASS_SM120
-%include "exact_tail.inc"               ; (the other packs: the dense image's)
-%endif
+%include "exact_tail.inc"
 %include "exact_moe.inc"
 %ifndef X_NO_Q35                        ; (a pack without exact_q35_rows.inc)
 %include "exact_q35.inc"

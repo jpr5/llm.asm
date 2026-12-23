@@ -553,8 +553,7 @@ NVIDIA's driver. No image or container uses it. What differs from sm86:
   tiles are left out too.
 - `k_norm_quant256` writes its Q8_1 copy at 2,048 and 1,024 values alone;
   another width takes the norm and the quantizer as two launches.
-- Exact kernels start with an L1 invalidate (`X_ENTRY`), and the last row and
-  the argmax have exact kernels of their own (`exact_tail.inc`).
+- Exact kernels start with an L1 invalidate (`X_ENTRY`).
 
 | model (Q4_K_M) | fast mode | exact mode |
 |---|---|---|
@@ -2147,7 +2146,7 @@ L40S yet. At 4,096 tokens attention is still 53% of Qwen3-4B's prompt.
 | `rope_kv` | "RoPE": frequencies and per-position sin/cos in binary64 with the contract's `log`, `exp`, `fast_sincos_f64`, then `(float)`; two `fma` per pair | the host computes the cos/sin rows of a chunk's positions with the CPU engine's routines (as `angles` tables are written today) and uploads them; K, V stored f32 or f16 RN |
 | `attention` | "Attention": `scale = fl(1 / fl(sqrt(hd)))`, scores by the 32-lane dot tree, softmax (max tree, contract exp, 8-lane sums, reciprocal then multiply), `o` by `fma` over positions ascending, chunks of 512 from 0, merge | per (head, query, chunk): a warp for scores, lanes over `head_dim` for `o` (serial over positions), then the merge; FFMA only, no HMMA; Qwen3.5's output gate as the CPU's sigmoid |
 | `swiglu` | "SwiGLU": `e = exp(-abs(g))`, the sign select, `fl(fl(fl(num * g) / fl(e + 1)) * up)` | elementwise; `div.rn` |
-| `argmax` | the first index of the largest value | any tree that keeps the smaller index on ties gives it (NaN-free inputs); whether fast's row does is to be checked |
+| `argmax` | the first index of the largest value | any tree that keeps the smaller index on ties gives it (NaN-free inputs). Metal's and the gfx packs' do. Upstream's dense `k_argmax_p1` / `_p2` do not always (equal values at 64 and 65,536 give 65,536), so the NVIDIA packs' exact rows take `k_x_argmax_p1` / `_p2` (`exact_tail.inc`); fast mode keeps upstream's |
 | `embed` | `fl(float(w) * ws)` per value; a Q6_K embedding widened to Q8_0 first | elementwise |
 | `last_row` | a copy | fast's row serves both modes |
 | `conv_l2`, `delta`, `gated_norm` | "Gated DeltaNet (Qwen3.5)" | the delta rule token by token in prompts too (the CPU reads a chunk with the arithmetic of one token at a time; fast's chunked prefill form is another rounding), a CTA a value head: "Exact mode for Qwen3.5 dense" above |

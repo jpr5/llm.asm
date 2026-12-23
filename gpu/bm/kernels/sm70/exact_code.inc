@@ -15,6 +15,7 @@ pack_code_start:
 %include "exact_gemm.inc"
 %include "exact_attn.inc"
 %include "exact_cv.inc"
+%include "exact_tail.inc"
 %include "gemm_q4k.inc"
 align 256
 pack_code_end:

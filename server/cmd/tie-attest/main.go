@@ -365,19 +365,38 @@ func cmdVerify(args []string) (bool, error) {
 	}
 	show("attestation "+base, res)
 	if *save != "" {
-		os.MkdirAll(*save, 0o755)
-		os.WriteFile(filepath.Join(*save, "evidence.json"), raw, 0o644)
-		os.WriteFile(filepath.Join(*save, "nonce.hex"), []byte(hex.EncodeToString(nonce)+"\n"), 0o644)
-		if err := saveCollateral(*save, exp.TDXCollateral); err != nil {
-			return false, err
-		}
-		if https {
-			os.WriteFile(filepath.Join(*save, "tls-key.hex"), []byte(exp.TLSKey+"\n"), 0o644)
+		if err := saveEvidence(*save, raw, nonce, exp); err != nil {
+			return false, fmt.Errorf("--save: %v", err)
 		}
 	}
 	ok := res.OK()
 	verdict(ok)
 	return ok, nil
+}
+
+// saveEvidence writes what the offline checks need. A TLS key of an earlier run
+// in dir goes when this one had none: it would be read as this evidence's.
+func saveEvidence(dir string, raw, nonce []byte, exp verify.Expect) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "evidence.json"), raw, 0o644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "nonce.hex"), []byte(hex.EncodeToString(nonce)+"\n"), 0o644); err != nil {
+		return err
+	}
+	if err := saveCollateral(dir, exp.TDXCollateral); err != nil {
+		return err
+	}
+	key := filepath.Join(dir, "tls-key.hex")
+	if exp.TLSKey != "" {
+		return os.WriteFile(key, []byte(exp.TLSKey+"\n"), 0o644)
+	}
+	if err := os.Remove(key); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }
 
 func verdict(ok bool) {

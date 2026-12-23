@@ -5,6 +5,8 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +14,7 @@ import (
 	"testing"
 
 	"llm-asm/server/internal/attest"
+	"llm-asm/server/internal/attest/verify"
 )
 
 // The test binary stands in for tie-attest when a test, or scripts/tie, runs it.
@@ -123,6 +126,30 @@ func TestTieOptionsNeverDropped(t *testing.T) {
 		if code, out := runWith(t, python, append([]string{"../../../scripts/tie", "verify"}, c.args...)...); code != c.code || !strings.Contains(out, c.want) {
 			t.Errorf("%q: exit %d, want %d and %q:\n%s", c.args, code, c.code, c.want, out)
 		}
+	}
+}
+
+// --save that cannot write is an error, and a directory used again holds only
+// what the last run had.
+func TestSave(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(attest.Evidence{Schema: attest.Schema, Nonce: r.URL.Query().Get("nonce")})
+	}))
+	defer ts.Close()
+	file := filepath.Join(t.TempDir(), "file")
+	os.WriteFile(file, nil, 0o644)
+	if code, out := runWith(t, os.Args[0], "verify", "--url", ts.URL, "--save", file); code != 2 || !strings.Contains(out, "--save: ") {
+		t.Errorf("a file for --save's directory: exit %d\n%s", code, out)
+	}
+	dir := t.TempDir()
+	if err := saveEvidence(dir, []byte("{}"), []byte("n"), verify.Expect{TLSKey: "aa"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveEvidence(dir, []byte("{}"), []byte("n"), verify.Expect{}); err != nil {
+		t.Fatal(err)
+	}
+	if exists(filepath.Join(dir, "tls-key.hex")) {
+		t.Error("the TLS key of an earlier run is still there")
 	}
 }
 

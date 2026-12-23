@@ -3690,6 +3690,23 @@ test-gpu-programs:
 test-gpu-contexts:
 	sh scripts/gpu/ops.sh
 	$(PYTHON) tests/exact/gpu/test_contexts.py
+# The system image for a Google Cloud VM with a GPU in confidential mode
+# (docs/GPU-CC.md, "The image for it"): ENGINE=FILE, KEYS=DIR and the rest as
+# scripts/gpu/cc-image.sh says; Linux or Docker.
+#   make test-gpu-cc-image    two test images, with keys made for the test,
+#                             started under QEMU without a GPU (x86-64 Linux:
+#                             the tools of scripts/gpu/cc-image-tools.Dockerfile
+#                             with TEST=1, and python3-virt-firmware's Python)
+CC_TEST := $(BUILD)/gpu/cc-image-test
+.PHONY: gpu-cc-image test-gpu-cc-image
+gpu-cc-image:
+	sh scripts/gpu/cc-image.sh $(or $(CC_STEPS),build sign pack)
+test-gpu-cc-image: $(TARGET) $(SYNTH_DIR)/models.json
+	[ -f $(CC_TEST)/keys/db.key ] || OUT=$(CC_TEST) KEYS=$(CC_TEST)/keys sh scripts/gpu/cc-image.sh keys
+	OUT=$(CC_TEST) KEYS=$(CC_TEST)/keys ENGINE=$(TARGET) MODEL=$(SYNTH_DIR)/synth-q2-q40.asmbin GPU=none SELFTEST=1 \
+		sh scripts/gpu/cc-image.sh build sign pack
+	OUT=$(BUILD)/gpu/cc-image-plain KEYS=$(CC_TEST)/keys ENGINE=$(TARGET) MODEL= sh scripts/gpu/cc-image.sh build sign pack
+	$(or $(CC_PYTHON),/usr/bin/python3) scripts/gpu/test_cc_image.py $(CC_TEST) $(BUILD)/gpu/cc-image-plain $(CC_CASES)
 # Replay receipts of the GPU container and the no-OS GPU image without a GPU
 # (docs/RECEIPTS.md): the null family against the CPU engine, and under QEMU.
 # Needs root and a 1 GiB hugepage.

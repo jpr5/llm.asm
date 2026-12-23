@@ -1,0 +1,15 @@
+# The Ubuntu 24.04 packages in the image: SHA-256, bytes, place in the archive.
+# Written by cc-image.sh lock. The kernel and NVIDIA's modules belong together.
+# snapshot 20261223T000000Z
+# kernel 7.0.0-1022-gcp
+480ae199307e6edb37b50194f9a718b8418abf606bf0abc20366d699fdc59316 16958554 pool/main/l/linux-signed-gcp-7.0/linux-image-7.0.0-1022-gcp_7.0.0-1022.24~24.04.1_amd64.deb
+5c869a68d3f1dd441799a26ccb2563b302e74584aa9cb801f9adb3c2c47c3bd6 168284352 pool/main/l/linux-gcp-7.0/linux-modules-7.0.0-1022-gcp_7.0.0-1022.24~24.04.1_amd64.deb
+89427c12254798ac641b10297905c9d5f1db4cf5711e31aba954ce740ab5353c 8116204 pool/restricted/l/linux-restricted-signatures-gcp-7.0/linux-modules-nvidia-595-server-open-7.0.0-1022-gcp_7.0.0-1022.24~24.04.1_amd64.deb
+7d236e2e44a2e07a301e962b7db7f5b32153cf5013d51f85678fdd05ec27d20b 74948866 pool/multiverse/n/nvidia-graphics-drivers-595-server/nvidia-firmware-595-server-595.112.07_595.112.07-0ubuntu0.24.04.1_amd64.deb
+0bac09c57824d9c058ade9dd38aa2920d3938cb2dc68a888e299e683c2b852df 135012 pool/multiverse/n/nvidia-graphics-drivers-595-server/nvidia-compute-utils-595-server_595.112.07-0ubuntu0.24.04.1_amd64.deb
+d9c054f352a5960c60c25aff25c98817ba328cfbb981d7ed2a7bb20d22c0afdf 158788 pool/multiverse/n/nvidia-graphics-drivers-595-server/libnvidia-cfg1-595-server_595.112.07-0ubuntu0.24.04.1_amd64.deb
+cd12e430170a46fa9c78b79a07f93d2a44e1a9668a588da6f23fa77733ac7f7e 609596 pool/multiverse/n/nvidia-graphics-drivers-595-server/nvidia-utils-595-server_595.112.07-0ubuntu0.24.04.1_amd64.deb
+4887ec97eca656b6f3a7ef4e830249f91c9138195c6f6ae49e0dfc4686455705 85935124 pool/multiverse/n/nvidia-graphics-drivers-595-server/libnvidia-compute-595-server_595.112.07-0ubuntu0.24.04.1_amd64.deb
+e6fe66bfd5bbb40043020611458689937464965f928832128bb952deb6c4e37f 3265412 pool/main/g/glibc/libc6_2.39-0ubuntu8.13_amd64.deb
+6feae1120bdccd6ed2c8895b965f83868e6d9bbe02ea95a37c1546ac86608364 131432 pool/main/c/ca-certificates/ca-certificates_20261130ubuntu0.24.04.1_all.deb
+bf0b34686502dc217f4978d23c4e5e6bbaab2086ae6e47d3a472b923a3899391 156544 pool/universe/s/systemd/systemd-boot-efi_255.4-1ubuntu8.19_amd64.deb

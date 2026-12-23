@@ -2,8 +2,8 @@
 
 A design, and a proof of it, run on a card on December 23, 2026: encrypted copies in and
 out, a kernel of ours with the right result, new keys while it works, and a fixed
-schedule that takes about 0.02 ms a token. **No TIE server does this yet.** A hang that we had at the start
-of some sessions has not come back since we changed one thing ([below](#the-proof)).
+schedule that takes about 0.02 ms a token. **No TIE server does this yet.** The hang that we had at the start
+of some sessions is gone since we changed one thing ([below](#the-proof)).
 
 In confidential mode an NVIDIA GPU's memory is closed to the CPU, and the GPU
 reads its work only from that memory. So `tieops`, which writes queues and
@@ -98,21 +98,25 @@ then copies a counter the CPU left in shared memory to where the CPU watches.
 
 ## Go and the assembly worker
 
-The worker keeps what it has: the driver's ioctls, memory, channels, doorbells,
-pushbuffers. The Go server, already its parent, gets the keys and does the
-cryptography, through one block of the VM's own (encrypted) memory that both map,
-passed as a file descriptor at the start:
+**In confidential mode the Go server owns the card.** It makes the ioctls, holds the channels and their keys,
+encrypts and decrypts, and rings. The reason: it has to hold the keys anyway, as the cryptography is
+Go's, and its code for this has run on a real card. The worker keeps what it is good at: the model's graph, the launch descriptors,
+the tokenizer. **This is for confidential mode only.** Everywhere else the assembly worker
+drives the card itself, as before.
 
-1. The worker opens the channels, puts each key bundle in the block, and Go takes
-   and wipes it.
-2. To send, the worker writes the clear bytes in the block and raises a request
-   counter. Go encrypts (and signs) into the block and raises the answer counter.
-   The worker copies the ciphertext to shared memory and rings.
-3. To receive, the worker copies ciphertext and tag from shared memory into the
-   block; Go opens them there. Nothing is read twice from shared memory.
+The worker reaches a card through four calls (allocate, copy, submit, wait; `bm_env`). In confidential mode they
+go to the server, through one block of the VM's own (encrypted) memory that both map, passed as a file
+descriptor at the start. Memory that the worker writes itself, launch slots and the state
+block, is ordinary memory of its own at the same addresses. A fifth call says which bytes of it are to be sent.
+The worker never sees a key, and nothing is read twice from shared memory.
 
-Go never maps the GPU and the worker never computes a tag. The price is one more
-copy of what crosses.
+Traced on the Blackwell engine with a file of Qwen3-4B's shape: of 31 allocations the CPU touches four. A token is 383
+launches, written once at the start, and 32 bytes of state; a chunk of 512 prompt tokens is 348 launches (696 KB); loading is 533
+copies (2.9 GB).
+
+**One process per card, a hard limit.** Two processes at once on one Blackwell hang now and then, and some give wrong
+answers ([GPU-OPS.md](GPU-OPS.md#the-sm120-build-blackwell)); the cause is not known. The server takes the
+card for itself and refuses to start, with a clear line, when another process has it. Not built yet.
 
 ## What crosses for one token
 
@@ -231,7 +235,7 @@ lands in RTMR1 is UEFI's rule for PCR 4, not something we have seen.
 
 ## The platform for Google's G4
 
-Built, tested in software, not yet run on a G4 as a whole. The name says who vouches: `google-vtpm`. How to use it,
+Built, and run on a G4 on December 23, 2026: the evidence and a signed receipt verified on another machine. The name says who vouches: `google-vtpm`. How to use it,
 and what it gives away about you, is in [ATTESTATION.md](ATTESTATION.md#google-cloud-with-an-nvidia-gpu).
 
 **The claim: Google says that this VM booted this, and NVIDIA says that this GPU is genuine.**
@@ -290,35 +294,110 @@ What our G4 showed, with Ubuntu's stock image and driver package:
 
 ### The image for it
 
-Secure Boot on and unsigned modules refused is a matter of the image and of how the VM is made. The build
-needs:
+`scripts/gpu/cc-image.sh` builds it, on Linux or in a container (Docker), like our other images: a disk that
+starts one signed file and nothing else, and on which only TIE runs. **Built, and started under QEMU without a GPU
+on December 23, 2026. Not yet started on a G4.**
 
-1. **Keys of our own.** A platform key, a key exchange key and a signing key, given to Google with the image
-   (`gcloud compute images create --platform-key-file --key-exchange-key-file --signature-database-file`).
-   Then the firmware starts what we signed and nothing else, not every system that
-   Microsoft's key covers. The signing key stays off the build machine.
-2. **One signed file** (UKI): Ubuntu's kernel, our initrd and the command line, made with `ukify`, signed, at
-   `EFI/BOOT/BOOTX64.EFI`. No shim, no GRUB, so no keys an owner could add.
-3. **The command line**: the root hash of the system disk, `module.sig_enforce=1`, `lockdown=integrity`.
-   Fixed in the file. The stub ignores any other while Secure Boot is on.
-4. **The system disk**, read-only under dm-verity, with what changes in memory only.
-5. **NVIDIA's modules from Ubuntu's package.** Canonical signed them (seen on our G4) and Ubuntu's kernel
-   trusts that key, so nothing of ours has to be signed again. The kernel and the module package have to be the same
-   version, pinned in the build.
-6. **Module loading closed** (`kernel.modules_disabled=1`) once `nvidia`, `nvidia-uvm`, the kernel's
-   ECDH and ECDSA modules, the network and the disk drivers are in, before the server opens its port.
-7. **No way in for root**: no SSH, no login on the serial console, no cloud-init, and **not Google's guest agent**,
-   which runs scripts from the VM's metadata as root. The token and the model's address come in as data that
-   the server reads.
-8. **The driver's start**: `nvidia-persistenced` with UVM persistence, the module options for the key
-   exchange, and the ready state, set only after the card's report has passed.
-9. **For Google**: the image marked as able to do UEFI, SEV and gVNIC, and the VM made with
-   `--shielded-secure-boot`.
-10. **The expected values**: the build prints PCR 4 and PCR 7 into `BUILD.JSON`. A new kernel or driver is a new
-    image with new values.
+```
+firmware, Secure Boot with our keys only
+  └─ one signed file: Ubuntu's kernel, its command line, an initrd with one program (tie-boot) and dm-verity
+       └─ the system partition, read-only, every block checked against the root hash in that command line
+            └─ tie-boot, the only program with root's rights: network, settings, GPU, no more kernel modules
+                 └─ the server and its engine, as user 65532, HTTPS on port 8443
+```
 
-Not tried: any of it. The first test is whether Ubuntu's kernel, started this way, loads NVIDIA's
-modules on a G4 at all.
+There is no shell, no service manager, no login, no SSH, no Google agent and no account on the disk. Its programs are
+`tie-boot` (Go, `server/cmd/tie-boot`), the server, the engine, and NVIDIA's `nvidia-persistenced` and
+`nvidia-smi`. Any step that fails turns the machine off, with a line on the serial console that says why. So does the end of the
+server.
+
+| the image needs | how it has it |
+|---|---|
+| keys of our own | a platform key, a key exchange key and a signing key (`cc-image.sh keys`), given to Google with the image. The firmware then starts what we signed, not every system that Microsoft's key covers |
+| the signing key away from the build machine | three steps, `build`, `sign`, `pack`. Only `sign` needs the key, and any machine with `sbsign` can do it. `pack` checks that what comes back is the file that was built |
+| one signed file | made with `ukify`. No shim, no GRUB, so no keys that an owner could add |
+| a fixed command line | the disk's root hash, `module.sig_enforce=1`, `lockdown=integrity`. A line from the boot entry is ignored. Words from the machine's SMBIOS are not: systemd's stub adds them, even under Secure Boot. So `tie-boot` compares the line with the one that was built, before it reads the disk, and stops |
+| a read-only system disk | squashfs under dm-verity. One wrong block stops the machine. What changes is in memory |
+| NVIDIA's modules, signed | from Ubuntu's package, signed by Canonical, which Ubuntu's kernel trusts. `cc-image.lock` pins eleven packages by SHA-256, and the kernel and module versions belong together |
+| module loading closed | `kernel.modules_disabled=1` once the network, NVIDIA's two modules and the signature code that they need are in |
+| settings as data | `TIE_TOKEN`, `TIE_MODEL_URL` with `_SHA256` and `_SIZE`, `TIE_MODEL_NAME` and `TIE_CTX` from the instance's user data. Any other line is left alone. Without a token nothing starts |
+| the driver's start | NVIDIA's daemon, then a report of the card for a fresh number, checked up to NVIDIA's root, and only then the ready state |
+| a TLS key nobody else has | made in memory at every start. Its digest is in the evidence |
+| the expected values | PCR 4, 7, 12 and 13, in SHA-256 and SHA-384, beside the image (`NAME.img.json`). Not in `BUILD.JSON`: that file is on the disk that they cover |
+
+**For Google** (not tried):
+
+```bash
+gcloud compute images create NAME --source-uri gs://BUCKET/tie-g4.tar.gz \
+  --guest-os-features UEFI_COMPATIBLE,GVNIC,SEV_CAPABLE \
+  --platform-key-file PK.bin --key-exchange-key-file KEK.bin \
+  --signature-database-file db.bin --forbidden-database-file dbx.bin
+gcloud compute instances create ... --machine-type g4-standard-48 --confidential-compute-type SEV \
+  --shielded-secure-boot --shielded-vtpm --metadata-from-file user-data=FILE
+```
+
+`dbx.bin` refuses nothing; it is there so that the list that is measured is the one we gave. PCR 4 and 7 were
+computed before the first start and came out the same under QEMU. Google's firmware measures the same things in the
+same order (the boot log of our G4), but whether it keeps our key lists byte for byte shows only at the first start there.
+Pin 4, 7, 12 and 13: `--pcr 12` and `13` at zero mean that nothing was added beside the file.
+
+**Tested** with `make test-gpu-cc-image` (`scripts/gpu/test_cc_image.py`; also in the bare-metal workflow, which has not run it yet; the way through Docker has not been tried either), under QEMU with
+OVMF, Secure Boot, a software TPM, and a stand-in for Google's metadata service:
+
+- The image starts, and an answer comes over HTTPS with the token; without it, or with another, 401.
+- Not started by the firmware: the boot file without a signature, with another key's, and with one digit of the command line
+  changed.
+- Refused by the kernel: a module without a signature, signed by a stranger, or changed; NVIDIA's own module
+  with its signature cut off. With it the kernel takes the module, which then finds no card. After the door is closed, a good
+  module too.
+- One changed byte on the system partition, in a file, in its first block and in the hash tree: the machine stops
+  before a server starts.
+- Nobody answers `root` or commands typed on the serial console. One port is open, and three programs run, of which
+  only `tie-boot` is root's. No shell, login, SSH, agent, account or setuid file is on the disk.
+- PCR 4, 7, 12 and 13 are what the build said. Two builds from the same files and keys give the same system partition and the same
+  PCR 4; the disk files differ, by the time in the signature.
+- The real image stops, says why and opens no port: without a card, without user data, without a token, with Secure Boot off, and
+  with words added to the command line through SMBIOS.
+
+**Not tested, because QEMU has none of it:** the card and everything after "NVIDIA's module finds no card"; memory
+encryption; Google's network card (gVNIC), firmware and image import. NVIDIA's daemon and
+`nvidia-smi` start with the image's files and say that there is no driver. The first test on a G4 is whether this kernel, started
+this way, brings up the card. The server computes on the CPU there until TIE's GPU engine works in confidential mode.
+
+**Before it is published:** the notices of all it links and ships (`scripts/dist/licenses.sh` does not know this form;
+the packages' own copyright files are on the disk), the offer of the kernel's source that the GPL asks for, NVIDIA's terms for its two
+programs, two libraries and the firmware, a place for the signing key, and a decision on how fast a new Ubuntu kernel becomes a new image.
+
+### Why this image has a Linux kernel, and our others do not
+
+**Because NVIDIA's driver is the only thing that can open a card in confidential mode, and it runs on an operating
+system.** Starting such a card is not only setting registers. The driver holds a key exchange with the
+card's own processor: certificates, ECDH and ECDSA on P-384, then AES-GCM for every message between them, and from
+that session the keys of every channel. Everything on this page begins after that, with keys that the driver hands us.
+
+Our no-OS images carry their own GPU driver (`gpu/bm`). It has no such key exchange. The rest of
+what Linux does here we have or nearly have: starting in an encrypted VM, a network card, a TPM.
+
+What it would take to do without:
+
+1. **The start of a Blackwell card.** Our driver starts two older generations (A10G; L4, L40S). Blackwell starts in another
+   way. We need this for a no-OS image on that card in any case, confidential or not.
+2. **The key exchange and the encrypted messages to the card's processor.** NVIDIA's source is open (MIT), so what
+   has to be said is known.
+3. **The cryptography under it**: P-384, SHA-384, HKDF, AES-GCM, X.509, without Go or an operating system. We
+   write none ourselves. So this means linking a library that others have written and checked into an image that so far has only
+   our code. That is the real decision; without it the first two do not help.
+4. **NVIDIA's changes.** The exchange belongs to the driver and its firmware, and changes with them. NVIDIA keeps its
+   Linux driver in step; ours we would have to.
+
+What the kernel costs until then: a kernel of 17 MB (packed), seven modules (NVIDIA's two are 23 MB), 73 MB of
+NVIDIA's firmware, two small NVIDIA programs with two libraries, and glibc for those. All of that is code that we did not write
+and that is as trusted as TIE. The evidence covers it (PCR 4), and little of it can be reached from outside: one port, one
+unprivileged server, no more modules. A hole in Ubuntu's kernel is still a hole in this image, and closing it means a
+new image with new values.
+
+**Recommendation:** keep Linux for the confidential GPU image, and look again when item 1 is done for its own
+reasons. Then item 3 is the question.
 
 ## What a session costs
 
@@ -397,9 +476,10 @@ the first after a boot. The driver logs no error of its own before it.
 | with count buffers for the copy channels (8:22 to 8:52 am) | 26 | 6 |
 | without them (9:10 to 9:12 am) | 20 | 0 |
 | with them again, the same boot (9:15 am) | 4 | 1 |
+| without them, another machine and zone, back to back (10:21 to 10:29 am) | 92, and the first after the boot | 0 |
 
-By chance alone a result this clear comes about once in 50 times, so this is strong evidence and
-not proof. We leave the buffers out; on Blackwell the driver has no use for them. **Why** a buffer that stays
+Together 7 of 30 with them and 0 of 113 without. By chance alone that comes about once in 100,000 times, so we
+take it as settled. We leave the buffers out; on Blackwell the driver has no use for them. **Why** a buffer that stays
 mapped stops the security engine, and why only after long runs, we do not know. The first suspect, the
 card dropping its clocks, looks innocent: one session rested eight times for 20 seconds, the stall of 2.1 ms
 that we take for the clocks going up came back after each rest, and every answer was right, the security
@@ -408,11 +488,10 @@ hang left to explain.
 
 ## Before this is more than a proof
 
-1. More long runs, to be sure that the hang is gone.
-2. The platform for Google's G4 on a real one; the sealed disk.
-3. The block shared by the worker and the server, and `tieops` on protected memory:
+1. The system image on a real G4 ([above](#the-image-for-it)).
+2. The block shared by the worker and the server, and `tieops` on protected memory:
    its launch slots and code are written through the window today.
-4. Loading a model through the copy engine.
-5. The order at start: report checked, then the model sent.
-6. One driver (595) and one card were tried. The channel structure is different from
+3. Loading a model through the copy engine.
+4. The order at start: report checked, then the model sent.
+5. One driver (595) and one card were tried. The channel structure is different from
    driver 610 on; the probe has only the older one. Hopper needs its own key rotation.

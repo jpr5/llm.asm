@@ -97,6 +97,33 @@ jobs:
           path: build/ci-logs/
           if-no-files-found: ignore
 
+  # The Linux image for a VM with a GPU in confidential mode (docs/GPU-CC.md),
+  # built with keys made for the run and started without a GPU.
+  gpu-cc-image:
+    name: x86 gpu-cc-image (kvm)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      - name: Install toolchain and QEMU
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends \
+            nasm binutils make python3-numpy qemu-system-x86 ovmf swtpm python3-virt-firmware \
+            cryptsetup-bin dosfstools gdisk mtools sbsigntool squashfs-tools systemd-ukify zstd
+
+      - name: Accelerator
+        run: sh scripts/ci_qemu_accel.sh x86 kvm
+
+      - name: Build and test
+        run: make test-gpu-cc-image PYTHON=/usr/bin/python3
+
   a64:
     name: arm64 ${{ matrix.suite }}
     runs-on: ubuntu-24.04-arm

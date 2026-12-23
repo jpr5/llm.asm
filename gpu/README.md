@@ -394,14 +394,14 @@ V100 runs is less than what an A10G runs:
 `tie build` prints which of these your file is.
 
 Run on December 23, 2026 on a Tesla V100-SXM2-16GB (Google Cloud), NVIDIA's
-driver 580.196.07, Docker 29.1.3, container toolkit 1.20.3, with `--gpus all`
-and with the three nodes by name: Qwen3-4B, Qwen3-8B (context 32,768 in fast
-mode; in exact mode 32,768 and 16,384) and Llama-3.2-3B, ready 3 to 4 s after
-the start, and seven refusals.  In exact mode Qwen3-8B gave the CPU server's
-answers, 8 of 8, and Qwen3-4B 7 of 8.  The eighth showed a fault in one kernel,
-now fixed: with the fix, `tieops` on the same card gave the CPU's tokens in six
-answers of 160 to 400 tokens.  The container itself has not run on a V100 since
-the fix.  Not run: Mistral, a 32 GB card, a V100 on PCIe.
+driver 580.196.07, Docker 29.1.3, container toolkit 1.20.3, with `--gpus all`,
+read-only and without capabilities, ready 3 to 4 s after the start.  In exact
+mode every answer was the CPU server's: Qwen3-4B 12 of 12 in each of two starts,
+Qwen3-8B 10 of 10, with prompts of up to 1,670 tokens and answers of up to 400.
+A receipt from the V100 replayed on the CPU server image of the same version.
+Qwen3-4B, Qwen3-8B and Llama-3.2-3B ran in fast mode.  The context is 32,768
+tokens, for Qwen3-8B in exact mode 16,384.  Not run: Mistral, a 32 GB card, a
+V100 on PCIe.
 
 Without a card, `make test-gpu-volta` starts the container's own program as on
 a V100, checks the refusals, and runs its launches on an emulator against the

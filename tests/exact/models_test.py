@@ -246,6 +246,13 @@ CASES.update({
     "qwen35-moe-256": case(lambda: qwen_moe("qwen36", dim=512, head_dim=256, rot=64), q35=1),
     "qwen4-256": case(lambda: qwen4(shape=dict(dim=512, head_dim=256, rot=64, per=2)), n=40, q35=1),
 })
+CASES.update({
+    # the requests without generated text (no Q6_K: which of its two row formats they read is not written down, docs/EXACT.md)
+    "ask-qwen3": case(lambda: qwen3(shape=P4, mtypes=of(Q4K, _l0__attn_v=Q8, _l1__ffn_down=Q8, **{EMB: Q8})), ask=True),
+    "ask-nemotron": case(nemotron, ask=True), "ask-llama": case(llama, ask=True), "ask-granite4h": case(granite4, ask=True), "ask-gemma4": case(gemma, ask=True),
+    "ask-qwen35": case(lambda: qwen35(shape=(256, 512, 4, 4, 2, 256), rot=64, mtypes=dict(K4, **{t: Q5K for t in ("attn_v.weight", "attn_gate.weight", "ffn_down.weight", EMB)})), ask=True, q35=1), "ask-qwen3-moe": case(lambda: qwen_moe("qwen3", q3m=True, E=128, used=8), ask=True, q35=1),
+    "ask-qwen4": case(lambda: qwen4(shape=dict(dim=512, head_dim=256, rot=64, per=2)), ask=True, q35=1),
+})
 KV = ("f32", "f16", "q8")
 
 

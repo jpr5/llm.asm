@@ -1752,6 +1752,10 @@ run_spec:
         ldr     x11, [x11]                      // logits but the last
         cmp     x11, #0
         csel    x10, xzr, x10, ne
+        ADDR    x11, g_q4_on                    // Qwen4: no way back past a wrong draft
+        ldr     x11, [x11]
+        cmp     x11, #0
+        csel    x10, xzr, x10, ne
         STQ     x10, spec_acc
         b       .Lsp_reply
 
@@ -1773,6 +1777,10 @@ run_spec:
         sub     x10, x10, #1
         cmp     x25, x10
         csel    x25, x10, x25, hi
+        ADDR    x10, g_q4_on                    // Qwen4: none
+        ldr     x10, [x10]
+        cmp     x10, #0
+        csel    x25, xzr, x25, ne
         ADDR    x26, spec_tok
         str     w22, [x26]
         ldr     x11, [x23, #CTX_BUF_PROMPT]
@@ -2107,7 +2115,8 @@ spec_emit:
 // state and conv history (CTX_DN_ZERO_BYTES each), slot pos % W_SPEC_RING
 // holding the state after position pos (spec_ringpos), so that a step can
 // go back to any position of the last W_SPEC_RING - 1. Nothing for models
-// without DeltaNet layers.
+// without DeltaNet layers; Qwen4 has more state (state.inc) and never goes back:
+// its steps verify no drafts, and a draft step that would go back is refused.
 // uint64 spec_ring_map(void) -> 0, or WE_NOMEM: maps the ring once.
         .type spec_ring_map, %function
 spec_ring_map:
@@ -2173,6 +2182,9 @@ spec_save:
 // state after position keep - 1: that state back (leaf).
         .type spec_restore, %function
 spec_restore:
+        ADDR    x10, g_q4_on                    // Qwen4 keeps more than the ring does (state.inc)
+        ldr     x10, [x10]
+        cbnz    x10, 3f
         ADDR    x10, g_ctx
         ldr     x12, [x10, #CTX_DN_ZERO_BYTES]
         cbz     x12, 2f
@@ -5014,18 +5026,8 @@ run_score:
         bl      rs_check
         cbnz    x0, .Lrs_ret
         ldr     w26, [x19, #4]                  // prefix length
-        // DeltaNet layers: room for two copies of the recurrent state
-        ldr     x10, [x24, #CTX_DN_ZERO_BYTES]
-        cbz     x10, 1f
-        LDQ     x11, w_snap
-        cbnz    x11, 1f
-        lsl     x0, x10, #1
-        bl      sys_mmap_anon
-        mov     x10, x0
-        mov     w0, #WE_NOMEM
-        tbnz    x10, #63, .Lrs_ret
-        STQ     x10, w_snap
-1:
+        bl      rs_snap_map
+        cbnz    x0, .Lrs_ret
         bl      sys_clock_ns
         STQ     x0, tm_prefill_start
         STQ     x0, tm_prefill_end
@@ -5349,18 +5351,8 @@ run_point:
         bl      rp_check
         cbnz    x0, .Lrp_ret
         ldr     w26, [x19, #4]                  // prefix length
-        // DeltaNet layers: room for the copies of the recurrent state
-        ldr     x10, [x24, #CTX_DN_ZERO_BYTES]
-        cbz     x10, 1f
-        LDQ     x11, w_snap
-        cbnz    x11, 1f
-        lsl     x0, x10, #1
-        bl      sys_mmap_anon
-        mov     x10, x0
-        mov     w0, #WE_NOMEM
-        tbnz    x10, #63, .Lrp_ret
-        STQ     x10, w_snap
-1:
+        bl      rs_snap_map
+        cbnz    x0, .Lrp_ret
         bl      sys_clock_ns
         STQ     x0, tm_prefill_start
         STQ     x0, tm_prefill_end
@@ -5757,31 +5749,42 @@ w_emit_logprobs:
         ret
         .size w_emit_logprobs, . - w_emit_logprobs
 
-// void rs_state_copy(slot in x0, restore in x1): the DeltaNet state and conv
-// history to (0) or from (1) copy `slot` of w_snap. Nothing to do for a model
-// without DeltaNet layers: its only state is the KV cache, indexed by position.
+// int rs_snap_map(void) -> 0, or WE_NOMEM: room for two copies of the state that
+// the model keeps outside the KV cache (state.inc), once.
+        .type rs_snap_map, %function
+rs_snap_map:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        LDQ     x10, rs_snapb
+        cbnz    x10, 1f
+        bl      state_bytes
+        cbz     x0, 1f                          // none
+        STQ     x0, rs_snapb
+        lsl     x0, x0, #1
+        bl      sys_mmap_anon
+        tbnz    x0, #63, 2f
+        STQ     x0, w_snap
+1:
+        mov     x0, #0
+        ldp     x29, x30, [sp], #16
+        ret
+2:
+        STQ     xzr, rs_snapb
+        mov     x0, #WE_NOMEM
+        ldp     x29, x30, [sp], #16
+        ret
+        .size rs_snap_map, . - rs_snap_map
+
+// void rs_state_copy(slot in x0, restore in x1): that state to (0) or from (1)
+// copy `slot` of w_snap. Nothing to do for a model without any.
         .type rs_state_copy, %function
 rs_state_copy:
-        ADDR    x10, g_ctx
-        ldr     x12, [x10, #CTX_DN_ZERO_BYTES]  // multiple of 64
-        cbz     x12, 3f
-        ldr     x13, [x10, #CTX_BUF_DN_STATE]
-        LDQ     x14, w_snap
-        madd    x14, x0, x12, x14
-        cbz     x1, 1f
-        mov     x15, x13
-        mov     x13, x14
-        mov     x14, x15
+        LDQ     x10, rs_snapb
+        cbz     x10, 1f
+        LDQ     x11, w_snap
+        madd    x0, x0, x10, x11
+        b       state_copy
 1:
-        ldp     q0, q1, [x13]
-        ldp     q2, q3, [x13, #32]
-        stp     q0, q1, [x14]
-        stp     q2, q3, [x14, #32]
-        add     x13, x13, #64
-        add     x14, x14, #64
-        subs    x12, x12, #64
-        b.ne    1b
-3:
         ret
         .size rs_state_copy, . - rs_state_copy
 
@@ -6347,7 +6350,8 @@ sl_bias:          .skip WS_MAX * WS_BIAS_SZ
 sl_marks:         .skip WS_MAX * WS_MARKS_SZ    // a SCORE's or POINT's w_marks, per slot
 sl_lps:           .skip WS_MAX * WS_MARKS_SZ    // its w_lps
 w_lpb:            .skip 8192                    // LOGPROBS frame
-w_snap:           .skip 8                       // 2 x CTX_DN_ZERO_BYTES, mapped at the first SCORE
+w_snap:           .skip 8                       // 2 x rs_snapb bytes, mapped at the first SCORE or POINT
+rs_snapb:         .skip 8                       // one copy of the state outside the KV cache (state_bytes)
 rs_gpos:          .skip 8
 rs_logz:          .skip 8
 w_marks:          .skip W_MAX_MARKS * 8         // {u32 kind, u32 token offset}

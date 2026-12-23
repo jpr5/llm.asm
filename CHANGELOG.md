@@ -20,6 +20,8 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - When a model doesn't fit in memory, the no-OS x86-64 image says how much it needs and how much there is.
 - On Google's C3 the no-OS image's clock ran too fast, so timeouts came early.
 - When the no-OS x86-64 image can't start on Google Cloud, it stays up for a minute so you can read why in the serial log.
+- `/v1/decide` gave wrong probabilities for every question after the first, and for the options after one of several tokens.  This was Granite 4.0-H and Nemotron 3 on x86 from v0.7.0, and Qwen4 on every CPU and Qwen3.5 and Qwen4 on Apple GPUs from v0.8.0.  If you saved decisions from them, ask again.
+- Qwen4 on ARM with a draft model could write other text than without one.
 - On Apple GPUs, exact mode could differ from the CPU in the last bits of a Qwen3.5 answer ([docs](docs/METAL.md#subnormals)), and Qwen3 files with YaRN scaling were read without it.
 
 ## v0.8.4 (December 23, 2026)

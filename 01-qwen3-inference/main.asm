@@ -159,6 +159,7 @@ default rel
 %endif
 
 extern g_ctx
+extern state_bytes, state_copy          ; shared/state.inc
 extern jg_vocab, jg_new, jg_compile, jg_mask, jg_check, jg_accept, jg_maskbuf
 extern sys_openat_wr
 %ifdef QWEN35
@@ -4087,22 +4088,9 @@ run_score:
     test    eax, eax
     jnz     .ret
 .v_done:
-%ifdef QWEN35
-    ; DeltaNet layers: room for two copies of the recurrent state
-    mov     rdi, [rbp + CTX_DN_ZERO_BYTES]
-    test    rdi, rdi
-    jz      .snap_ok
-    cmp     qword [rel w_snap], 0
-    jne     .snap_ok
-    shl     rdi, 1
-    call    sys_mmap_anon
-    mov     rcx, rax
-    mov     eax, WE_NOMEM
-    test    rcx, rcx
-    js      .ret
-    mov     [rel w_snap], rcx
-.snap_ok:
-%endif
+    call    rs_snap_map
+    test    eax, eax
+    jnz     .ret
     call    sys_clock_ns
     mov     [rel tm_prefill_start], rax
     mov     [rel tm_prefill_end], rax
@@ -4373,22 +4361,9 @@ run_point:
     jne     .ret
     cmp     r11, r12                    ; no token after the last MARK
     jne     .ret
-%ifdef QWEN35
-    ; DeltaNet layers: room for the copies of the recurrent state
-    mov     rdi, [rbp + CTX_DN_ZERO_BYTES]
-    test    rdi, rdi
-    jz      .snap_ok
-    cmp     qword [rel w_snap], 0
-    jne     .snap_ok
-    shl     rdi, 1
-    call    sys_mmap_anon
-    mov     rcx, rax
-    mov     eax, WE_NOMEM
-    test    rcx, rcx
-    js      .ret
-    mov     [rel w_snap], rcx
-.snap_ok:
-%endif
+    call    rs_snap_map
+    test    eax, eax
+    jnz     .ret
     call    sys_clock_ns
     mov     [rel tm_prefill_start], rax
     mov     [rel tm_prefill_end], rax
@@ -4741,33 +4716,44 @@ w_emit_logprobs:
     pop     rbx
     ret
 
-; void rs_state_copy(slot in edi, restore in esi): the DeltaNet state and conv
-; history to (0) or from (1) copy `slot` of w_snap. Nothing to do for a model
-; without DeltaNet layers: its only state is the KV cache, indexed by position.
+; int rs_snap_map(void) -> 0, or WE_NOMEM: room for two copies of the state that
+; the model keeps outside the KV cache (shared/state.inc), once.
+rs_snap_map:
+    sub     rsp, 8
+    cmp     qword [rel rs_snapb], 0
+    jne     .ok
+    call    state_bytes
+    test    rax, rax
+    jz      .ok                         ; none
+    js      .oom
+    mov     [rel rs_snapb], rax
+    lea     rdi, [rax*2]
+    call    sys_mmap_anon
+    test    rax, rax
+    js      .oom_map
+    mov     [rel w_snap], rax
+.ok:
+    xor     eax, eax
+    add     rsp, 8
+    ret
+.oom_map:
+    mov     qword [rel rs_snapb], 0
+.oom:
+    mov     eax, WE_NOMEM
+    add     rsp, 8
+    ret
+
+; void rs_state_copy(slot in edi, restore in esi): that state to (0) or from (1)
+; copy `slot` of w_snap. Nothing to do for a model without any.
 rs_state_copy:
-%ifdef QWEN35
-    lea     rax, [rel g_ctx]
-    mov     rcx, [rax + CTX_DN_ZERO_BYTES]  ; multiple of 64
-    test    rcx, rcx
+    mov     rax, [rel rs_snapb]
+    test    rax, rax
     jz      .out
-    mov     rdx, [rax + CTX_BUF_DN_STATE]
-    mov     eax, edi
-    imul    rax, rcx
-    add     rax, [rel w_snap]
-    test    esi, esi
-    jnz     .restore
-    mov     rsi, rdx
-    mov     rdi, rax
-    jmp     .copy
-.restore:
-    mov     rsi, rax
-    mov     rdi, rdx
-.copy:
-    shr     rcx, 3
-    cld
-    rep movsq
+    mov     edi, edi
+    imul    rdi, rax
+    add     rdi, [rel w_snap]
+    jmp     state_copy
 .out:
-%endif
     ret
 
 %if WS_ON
@@ -6304,7 +6290,8 @@ rs_multi:         resd 1
 alignb 8
 w_bias_ptr:       resq 1
 w_lpb:            resb 8192             ; LOGPROBS frame
-w_snap:           resq 1                ; 2 x CTX_DN_ZERO_BYTES, mapped at the first SCORE
+w_snap:           resq 1                ; 2 x rs_snapb bytes, mapped at the first SCORE or POINT
+rs_snapb:         resq 1                ; one copy of the state outside the KV cache (state_bytes)
 rs_plen:          resq 1
 rs_end:           resq 1
 rs_gpos:          resq 1

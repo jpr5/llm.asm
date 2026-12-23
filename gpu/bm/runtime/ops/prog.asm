@@ -4390,6 +4390,8 @@ ops_dump_logits:
     mov rdi,rbx
     call ops_act
     mov r13d,eax
+    cmp r13d,r12d                       ; (no handle left: 0)
+    jbe .bad
     mov dword [rel ops_ctx+OC_B],1
     lea rdi,[rel g_pf]
     mov esi,GK_DECODE
@@ -4415,6 +4417,8 @@ ops_dump_logits:
     call ops_run
     test eax,eax
     jz .bad
+    mov edi,r12d                        ; the two handles, for the next call
+    call ops_acts_keep
     xor eax,eax
     jmp .r
 .bad:

@@ -473,6 +473,9 @@ dump_logits:
     push rbx
     push r12
     sub rsp,8
+    mov rbx,[rel dump_buf]              ; (one for every token's)
+    test rbx,rbx
+    jnz .buf
     mov rdi,[rel vocab]
     shl rdi,2
     add rdi,4095
@@ -482,6 +485,8 @@ dump_logits:
     test rax,rax
     jz .bad
     mov rbx,rax
+    mov [rel dump_buf],rax
+.buf:
     mov rdi,rbx
     call ops_dump_logits
     test rax,rax
@@ -988,6 +993,7 @@ s_btg:       db "; decode ", 0
 
 section .bss
 dump_path:      resq 1
+dump_buf:       resq 1
 dump_steps:     resb 8                  ; TIE_DUMP_STEPS: 1, 2 once the file is open
 embed_on:       resb 8
 prof_path:      resq 1

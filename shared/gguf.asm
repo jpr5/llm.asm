@@ -146,7 +146,7 @@ global g_gg_q6r
 global g_gg_qkvmix
 global g_gg_mixa
 global g_gg_mixr
-global g_gg_cstride
+global g_gg_ctab
 global g_gg_cdelta
 global g_gg_coff
 %ifdef QWEN35
@@ -516,9 +516,7 @@ gguf_load:
     mov     rax, rdi
     sub     rax, [rel gg_hdr + GH_OFF_LAYERS]
     mov     [rel g_gg_cdelta], rax
-    mov     eax, [rel gg_hdr + GH_LAYERS]
-    imul    rax, [rel g_gg_cstride]
-    add     rdi, rax
+    add     rdi, [rel gg_csize]
     mov     [rel gg_imgsz], rdi
     mov     esi, LD_ALLOC_HUGE | LD_ALLOC_ZERO
     call    gg_alloc
@@ -6506,11 +6504,10 @@ gg_q6r:
 ; gg_e_q6reg(ecx = GQ_* group), in gg_walk before the group's matrices (ebp =
 ; layer, r12d = its first record, rbx = gg_hdr, r14d = dim, r15d = hidden;
 ; gg_e_dup: they are written with the group): a group of g_gg_q6grp
-; (fast mode, Q6_K in some layer) is followed by its Q6_K copy, gg_q6r bytes
-; in every layer: in a layer where the group is Q6_K its tensors' rows as the
-; file has them, one after the other (the rows of its matmul in order), the
-; place untouched elsewhere. Generating reads the copy, prompt chunks the
-; Q8_0 rows before it.
+; (fast mode, Q6_K in some layer) has a Q6_K copy, gg_q6r bytes: in a layer
+; where the group is Q6_K its tensors' rows as the file has them, one after
+; the other (the rows of its matmul in order), the place untouched in the
+; other layers' parts. Generating reads the copy, prompt chunks the Q8_0 rows.
 gg_e_q6reg:
     cmp     byte [rel gg_dry], 0
     jne     .ret
@@ -6535,9 +6532,8 @@ gg_e_q6reg:
 .c3:
     lea     rdx, [rel g_gg_coff]
     mov     rax, [rdx + rax*8]
-    mov     rdx, rbp
-    imul    rdx, [rel g_gg_cstride]
-    add     rax, rdx
+    lea     rdx, [rel g_gg_ctab]
+    add     rax, [rdx + rbp*8]
     add     rax, [rel gg_cbase]
     mov     [rel gg_wpos], rax
     mov     edi, ebp
@@ -6610,8 +6606,8 @@ gg_e_q6reg:
 
 ; gg_e_qkvmix, in gg_walk before the q|k|v group (ebp = layer, r12d = its
 ; first record, rbx = gg_hdr, r14d = dim): with g_gg_qkvmix (--fast-native,
-; some layer whose attn_q and attn_k are Q4_K and attn_v Q6_K) every layer
-; has g_gg_mixr bytes in the copy region (gg_copy_layout): in such a layer
+; some layer whose attn_q and attn_k are Q4_K and attn_v Q6_K) every part of
+; the copy region (gg_copy_layout) has g_gg_mixr bytes for it: in such a layer
 ; attn_q's then attn_k's rows as Q4_K (the engine's layout), and from
 ; g_gg_mixa attn_v's rows as the file has them (Q6_K); untouched elsewhere.
 ; Generating reads them (matmul_q6k.inc q6m_range), prompts the group's
@@ -6630,8 +6626,8 @@ gg_e_qkvmix:
     mov     [rsp], eax
     mov     [rsp + 4], ecx
     mov     r13, [rel gg_wpos]          ; the layer's place, kept
-    mov     rax, rbp                    ; the copy: gg_copy_layout's region
-    imul    rax, [rel g_gg_cstride]
+    lea     rax, [rel g_gg_ctab]        ; the copy: gg_copy_layout's region
+    mov     rax, [rax + rbp*8]
     add     rax, [rel g_gg_coff + 8]
     add     rax, [rel gg_cbase]
     mov     [rel gg_wpos], rax
@@ -6668,13 +6664,17 @@ gg_e_qkvmix:
     ret
 
 ; gg_copy_layout (after gg_prescan): --fast-native's copies of a layer
-; (gg_e_q6reg, gg_e_qkvmix) go to a region after the image's other bytes,
-; g_gg_cstride bytes per layer, so the layers keep exact mode's layout (the
-; bytes a prompt reads at the same places). Offsets in a layer's part
-; (g_gg_coff): the q|k|v Q6_K copy, the q|k + v copy, o, gate|up, down.
+; (gg_e_q6reg, gg_e_qkvmix) go to a region after the image's other bytes, so
+; the layers keep exact mode's layout (the bytes a prompt reads at the same
+; places). A layer that has any of them has a part there (g_gg_ctab: the
+; part's offset in the region; a Q4_K_M file has Q6_K matrices in about half
+; its layers). Offsets in a part (g_gg_coff): the q|k|v Q6_K copy, the
+; q|k + v copy, o, gate|up, down.
 gg_copy_layout:
     push    rbx
+    push    rbp
     push    r12
+    push    r13
     sub     rsp, 8
     lea     rbx, [rel gg_hdr]
     xor     r12d, r12d                  ; offset
@@ -6716,9 +6716,31 @@ gg_copy_layout:
     CL_GRP  GQ_O, 2
     CL_GRP  GQ_GU, 3
     CL_GRP  GQ_DOWN, 4
-    mov     [rel g_gg_cstride], r12
+    xor     ebp, ebp                    ; the layers' parts, r12 bytes each
+    xor     r13d, r13d
+.layer:
+    cmp     ebp, [rbx + GH_LAYERS]
+    jae     .done
+    lea     rax, [rel g_gg_ctab]
+    mov     [rax + rbp*8], r13
+    mov     edi, ebp
+    call    gg_layer_q6
+    mov     eax, edx
+    and     eax, [rel g_gg_q6grp]
+    mov     edi, ebp
+    call    gg_layer_mix
+    or      eax, edx
+    jz      .next
+    add     r13, r12
+.next:
+    inc     ebp
+    jmp     .layer
+.done:
+    mov     [rel gg_csize], r13
     add     rsp, 8
+    pop     r13
     pop     r12
+    pop     rbp
     pop     rbx
     ret
 
@@ -11044,8 +11066,9 @@ alignb 8
 g_gg_q6r:       resq 4                  ; ... its bytes by group (gg_q6r)
 g_gg_mixa:      resq 1                  ; gg_e_qkvmix: offset of its Q6_K rows
 g_gg_mixr:      resq 1                  ; ... and its bytes
-g_gg_cstride:   resq 1                  ; gg_copy_layout: copy bytes per layer
-g_gg_cdelta:    resq 1                  ; ... the region's offset from the first layer
+g_gg_ctab:      resq MODEL_MAX_LAYERS + 1 ; gg_copy_layout: per layer the offset of its part in the
+gg_csize:       resq 1                  ; copy region, the region's bytes,
+g_gg_cdelta:    resq 1                  ; ... its offset from the first layer
 g_gg_coff:      resq 5                  ; ... offsets in a layer's part (QKV, mix, O, GU, DOWN)
 gg_cbase:       resq 1                  ; ... the region's offset in the image
 %if ARCH_GG

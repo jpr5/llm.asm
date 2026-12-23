@@ -230,7 +230,7 @@ extern g_gg_lmq6
 extern g_gg_qkvmix
 extern g_gg_mixa
 extern g_gg_mixr
-extern g_gg_cstride
+extern g_gg_ctab
 extern g_gg_cdelta
 extern g_gg_coff
 extern g_q4mw
@@ -433,8 +433,8 @@ global gqa_attn_range
 %if Q6_ON
     ; --fast-native: the layer's copies, in the region after the image's
     ; other bytes (gguf.asm gg_copy_layout), so the layers keep main's layout
-    mov     rcx, rax
-    imul    rcx, [rel g_gg_cstride]
+    lea     rcx, [rel g_gg_ctab]
+    mov     rcx, [rcx + rax*8]
     add     rcx, [rel g_gg_cdelta]
     add     rcx, [rbx + CTX_LAYERS_PTR]
     mov     rdx, rcx

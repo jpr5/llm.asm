@@ -1938,8 +1938,8 @@ gm_setwt:
     pop     rcx
     jmp     matmul_set_wq4
 .base:                                  ; rax = the layer's copies (transformer.asm LAYER_PTRS)
-    mov     rax, rsi
-    imul    rax, [rel g_gg_cstride]
+    lea     rax, [rel g_gg_ctab]
+    mov     rax, [rax + rsi*8]
     add     rax, [rel g_gg_cdelta]
     add     rax, [rbx + CTX_LAYERS_PTR]
     ret

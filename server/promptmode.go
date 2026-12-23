@@ -17,6 +17,9 @@ import (
 // operator chose one: TIE_EXACT=1 (-exact), or a mode flag in ENGINE_ARGS
 // (--exact, --fast, --fast-prompt, --fast-native, or --kernel avx2 alone,
 // which keeps the engine's default, exact).
+// An image whose engine does not run on the CPU (the GPU container) says which
+// mode is its default (ENGINE_DEFAULT_MODE); there the server always names the
+// mode to the engine, whose own default is not exact.
 //   arm64: --fast (Graviton: the fast kernels read and generate faster)
 //   x86-64, Intel CPUs with AMX-INT8 (Sapphire Rapids and later):
 //          --fast-prompt, prompts 1.3 to 2.9 times as fast (the fast kernels
@@ -112,7 +115,13 @@ func choosePromptMode(c Config, goarch, cpuinfo string) (args, mode, why string)
 		return c.EngineArgs, m, "ENGINE_ARGS"
 	}
 	if c.Exact {
+		if c.DefaultMode != "" {
+			return strings.TrimSpace(c.EngineArgs + " --exact"), "exact", "TIE_EXACT"
+		}
 		return c.EngineArgs, "exact", "TIE_EXACT"
+	}
+	if c.DefaultMode != "" {
+		return strings.TrimSpace(c.EngineArgs + " --" + c.DefaultMode), c.DefaultMode, "ENGINE_DEFAULT_MODE"
 	}
 	if c.EngineRun != "" {
 		return c.EngineArgs, "exact", "ENGINE_RUN set"

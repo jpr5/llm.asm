@@ -264,8 +264,9 @@ lv_main:
     mov rsi,rbx
     jmp die_arg
 .args_done:
-    ; TIE_EXACT=1 with the image's own ENGINE_ARGS=--fast: the front end takes
-    ; ENGINE_ARGS, so this would be fast mode under an exact request
+    ; TIE_EXACT=1: exact mode, as on every other form of TIE (the Go server says
+    ; --exact as well). Beside a fast flag the two contradict each other: an
+    ; exact request never gets fast bytes
     cmp dword [rel g_exact_ask],1
     je .mode_ok
     lea rdi,[rel s_env_exact]
@@ -274,9 +275,15 @@ lv_main:
     jz .mode_ok
     cmp word [rax],'1'
     jne .mode_ok
+    cmp dword [rel g_exact_ask],0
+    jne .both
+    mov dword [rel g_exact_ask],1
+    jmp .mode_ok
+.both:
     lea rdi,[rel s_e_exact]
-    xor esi,esi
-    jmp die_arg
+    call kputs
+    mov edi,EXIT_REFUSED                ; another start would be the same
+    call plat_exit
 .mode_ok:
     cmp byte [rel g_worker],0
     jne .have_worker
@@ -1223,7 +1230,7 @@ s_e_unknown:    db "unknown option", 0
 s_e_noval:      db "this option needs a value", 0
 s_e_num:        db "not a number in range", 0
 s_env_exact:    db "TIE_EXACT=", 0
-s_e_exact:      db "TIE_EXACT=1 but the engine was started in fast mode: the GPU container takes the mode from ENGINE_ARGS (docker run -e ENGINE_ARGS=--exact)", 0
+s_e_exact:      db "tie-gpu: not starting: TIE_EXACT=1 asks for exact mode and ENGINE_ARGS names a fast one: leave one of them out", 10, 0
 s_e_memshare:   db "one worker drives one GPU: more than one worker (WORKERS above 1) is not supported", 0
 s_e_nomodel:    db "no model: -m FILE.gguf", 0
 s_e_open:       db "cannot read the model file", 0

@@ -281,7 +281,8 @@ IMAGE` makes it, on x86-64 Linux with nasm, binutils, make, python3 and Docker;
 `scripts/tie build ... --form container --gpu nvidia-linux` adds the licences and
 the build manifest. One image serves an A10G, an L4 or an L40S. It is
 built FROM scratch: the Go server, `tie-gpu` and the model, no libcuda and no
-other library. `-e ENGINE_ARGS=--exact` starts it in exact mode. The server's
+other library.  It starts in fast mode; `-e TIE_EXACT=1` starts it in exact
+mode, as for the CPU images and the no-OS images.  The server's
 settings are the CPU images' (`server/README.md`).
 
 **What `--gpus all` needs from the image:** nothing. The image has no file or
@@ -333,10 +334,10 @@ drives the GPU itself through Linux VFIO and serves the Go server as its
 engine worker, exactly as `asm-llm --worker` does: the worker protocol
 ([aarch64/DESIGN.md](../aarch64/DESIGN.md), "Worker mode") on stdin and
 stdout, started as `tie-gpu -m MODEL.gguf -c CTX -t N --fast --worker`.
-The server needs nothing new: the image sets `ENGINE_PATH=/tie-gpu`,
-`ENGINE_ARGS=--fast` (`docker run -e ENGINE_ARGS=--exact` for exact mode, as
-above, run with Qwen3-4B on an A10G; `TIE_EXACT=1` beside `--fast` is
-refused at start), `CTX_LEN=auto` (the model's context), `SLOTS=1`, `WORKERS=1`.
+The image sets `ENGINE_PATH=/tie-gpu`, `ENGINE_DEFAULT_MODE=fast` (the mode
+when the user names none; `TIE_EXACT=1` or a mode flag in `ENGINE_ARGS` wins,
+and `TIE_EXACT=1` beside `ENGINE_ARGS=--fast` stops the container with a line
+that says so), `CTX_LEN=auto` (the model's context), `SLOTS=1`, `WORKERS=1`.
 Neither NVIDIA's kernel driver nor its libraries are on the host or in the
 image.
 

@@ -111,7 +111,7 @@ $plecopy
 COPY --chmod=0555 --from=modelcheck /out/model.gguf.crc /model/model.gguf.crc
 COPY licenses/ /licenses/
 $who
-ENV LISTEN=:$HTTP_PORT ENGINE_PATH=/tie-gpu ENGINE_ARGS=--fast MODEL_PATH=/model/model.gguf \\
+ENV LISTEN=:$HTTP_PORT ENGINE_PATH=/tie-gpu ENGINE_DEFAULT_MODE=fast MODEL_PATH=/model/model.gguf \\
     MODEL_NAME=$name CTX_LEN=auto SLOTS=1 WORKERS=1$fwenv$pleenv
 EXPOSE $HTTP_PORT
 LABEL io.github.jpr5.tie.form="$form" io.github.jpr5.tie.gpu-family="$fam" \\

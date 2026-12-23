@@ -1906,7 +1906,7 @@ and seeded. Whole exact requests, one run each:
 | 4,552, 160 written | 9.41 s | 10.07 s | 5.96 s |
 
 The GPU container (`container.sh nvidia-ga10x`, ee41af20) of Qwen3-4B under
-Docker 29.1.3 on a g5.xlarge, `-e ENGINE_ARGS=--exact`: 13 of 13 answers the
+Docker 29.1.3 on a g5.xlarge, exact mode (now `-e TIE_EXACT=1`): 13 of 13 answers the
 CPU server's. Its program (`tie-gpu` on VFIO) on another g5's host behind the
 Go server, not inside Docker: 13 of 13 too, and in fast mode the no-OS
 image's 13 answers on that card. Given Qwen3.5-4B before its exact rows were in

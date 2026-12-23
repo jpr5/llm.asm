@@ -736,8 +736,9 @@ more memory (prompts still read the 8-bit rows, at `--fast-prompt`'s speed); see
 [USAGE.md](../docs/USAGE.md#exact-and-fast-mode).
 
 - `TIE_EXACT=1` (or `-exact`) keeps exact mode on those CPUs too (it matters for Q4_K weights).
+- An image whose engine does not run on the CPU sets `ENGINE_DEFAULT_MODE`, and the CPU's flags do not matter: the GPU container's is `fast`. `TIE_EXACT=1` works there as everywhere.
 - A mode flag in `ENGINE_ARGS` (`--exact`, `--fast`, `--fast-prompt`,
-  `--fast-native`, or `--kernel avx2`) wins over both: the server passes it as given.
+  `--fast-native`, or `--kernel avx2`) wins over all of these: the server passes it as given. (The GPU engine does not start with `TIE_EXACT=1` beside a fast flag.)
 - The server reads the CPU flags from `/proc/cpuinfo` at start and logs one
   line, `prompt mode mode=fast-prompt why=AMX-INT8` (`mode=fast-native
   why="AMD AVX-512 VNNI"` on AMD, or `mode=exact` with the reason). `/metrics` carries it as `asmllm_prompt_mode{mode="..."} 1`, and in exact mode the version of its arithmetic
@@ -787,6 +788,7 @@ Every flag has an environment variable; the flag wins.
 | `-engine-run` | `ENGINE_RUN` | empty | runner prefix (e.g. qemu) |
 | `-engine-args` | `ENGINE_ARGS` | empty | extra engine flags, split on blanks. A mode flag here (`--exact`, `--fast`, `--fast-prompt`, `--fast-native`, or `--kernel avx2`) is used as given, see [Engine mode](#engine-mode) |
 | `-exact` | `TIE_EXACT` | off | keep the engine's exact mode where the server otherwise adds `--fast` (arm64), `--fast-prompt` (Intel CPUs with AMX) or `--fast-native` (AMD CPUs with AVX-512 VNNI, x86 CPUs without AVX-512 VNNI) |
+| `-default-mode` | `ENGINE_DEFAULT_MODE` | empty | set by an image, not by its user: the engine's mode (`exact`, `fast`, `fast-prompt`, `fast-native`) when neither `TIE_EXACT` nor `ENGINE_ARGS` names one; empty: by the CPU |
 | `-model` | `MODEL_PATH` | `/model/model.asmbin` | model file |
 | `-verify` | `TIE_VERIFY` | `1` | the [model check](#model-check-at-start): `0` starts without comparing the model file with its check file |
 | `-build-manifest` | `BUILD_MANIFEST` | `/licenses/BUILD.JSON` | build manifest served at `GET /v1/build`; a missing file: 404, a file that is not a JSON object under 1 MiB: the server does not start |

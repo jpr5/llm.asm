@@ -32,6 +32,7 @@ type Config struct {
 	EngineRun          string
 	EngineArgs         string
 	Exact              bool        // TIE_EXACT / -exact: never turn on --fast-prompt by itself
+	DefaultMode        string      // ENGINE_DEFAULT_MODE: the image's mode when the user chose none (the GPU container: fast); empty: by the CPU
 	PromptMode         string      // exact, fast, fast-prompt or fast-native, as chosen at start (choosePromptMode)
 	Verify             bool        // TIE_VERIFY / -verify: 1 (default) or 0, the model check at start (modelcheck.go)
 	modelFiles         []modelFile // the model's files as they were at start (receipt.go)
@@ -132,6 +133,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	str(&c.EnginePath, "engine", "ENGINE_PATH", "/asm-llm", "asm-llm binary")
 	str(&c.EngineRun, "engine-run", "ENGINE_RUN", "", "runner prefix for the engine, e.g. 'qemu-aarch64 -cpu max'")
 	str(&c.EngineArgs, "engine-args", "ENGINE_ARGS", "", "extra engine flags, e.g. --fast-prompt (x86 with AMX)")
+	str(&c.DefaultMode, "default-mode", "ENGINE_DEFAULT_MODE", "", "the engine's mode when neither -exact nor a mode flag in -engine-args names one: exact, fast, fast-prompt or fast-native; empty: chosen by the CPU. Set by images whose engine does not run on the CPU")
 	fs.BoolVar(&c.Exact, "exact", envTrue("TIE_EXACT"), "keep the engine's exact mode on Intel CPUs with AMX, AMD CPUs with AVX-512 VNNI and x86 CPUs without AVX-512 VNNI, where the server otherwise adds --fast-prompt (Intel with AMX) or --fast-native (env TIE_EXACT=1)")
 	str(&c.ModelPath, "model", "MODEL_PATH", "/model/model.asmbin", ".asmbin model")
 	str(&c.PLEPath, "ple", "PLE_PATH", "", "PLE table (n-gram embeddings, a second GGUF file) of a Qwen4 model, the engine's --ple; needed by one, refused with any other model")
@@ -248,6 +250,8 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 		return c, false, errors.New("default-top-p must be in (0, 1]")
 	case c.RequestTimeout <= 0 || c.ShutdownTimeout <= 0 || c.StartupTimeout <= 0 || c.CancelTimeout <= 0 || c.WriteTimeout <= 0:
 		return c, false, errors.New("timeouts must be positive")
+	case c.DefaultMode != "" && userMode("--"+c.DefaultMode) != c.DefaultMode:
+		return c, false, errors.New("default-mode must be exact, fast, fast-prompt or fast-native")
 	case c.LogFormat != "text" && c.LogFormat != "json":
 		return c, false, errors.New("log-format must be text or json")
 	case (c.TLSCert == "") != (c.TLSKey == ""):

@@ -64,6 +64,42 @@ func TestChoosePromptMode(t *testing.T) {
 	}
 }
 
+// An image with a default mode of its own (the GPU container): the CPU does not
+// matter, and TIE_EXACT=1 or a mode flag in ENGINE_ARGS wins over the default.
+func TestDefaultMode(t *testing.T) {
+	for _, tc := range []struct {
+		name, args                  string
+		exact                       bool
+		wantArgs, wantMode, wantWhy string
+	}{
+		{"nothing said", "", false, "--fast", "fast", "ENGINE_DEFAULT_MODE"},
+		{"other args", "--gpu-options chunk=64", false, "--gpu-options chunk=64 --fast", "fast", "ENGINE_DEFAULT_MODE"},
+		{"TIE_EXACT", "", true, "--exact", "exact", "TIE_EXACT"},
+		{"TIE_EXACT and other args", "--gpu-options chunk=64", true, "--gpu-options chunk=64 --exact", "exact", "TIE_EXACT"},
+		{"--exact", "--exact", false, "--exact", "exact", "ENGINE_ARGS"},
+		{"both", "--exact", true, "--exact", "exact", "ENGINE_ARGS"},
+		{"--fast", "--fast", false, "--fast", "fast", "ENGINE_ARGS"},
+	} {
+		for _, cpu := range []string{spr, zen4, zen3, icx, ""} {
+			c := Config{EngineArgs: tc.args, Exact: tc.exact, DefaultMode: "fast"}
+			args, mode, why := choosePromptMode(c, "amd64", cpu)
+			if args != tc.wantArgs || mode != tc.wantMode || why != tc.wantWhy {
+				t.Errorf("%s: got %q %q %q, want %q %q %q", tc.name, args, mode, why, tc.wantArgs, tc.wantMode, tc.wantWhy)
+			}
+		}
+	}
+	t.Setenv("ENGINE_DEFAULT_MODE", "fast")
+	if c, _, err := parseConfig(nil, io.Discard); err != nil || c.DefaultMode != "fast" {
+		t.Fatalf("ENGINE_DEFAULT_MODE=fast: %q %v", c.DefaultMode, err)
+	}
+	for _, bad := range []string{"quick", "fast --exact"} {
+		t.Setenv("ENGINE_DEFAULT_MODE", bad)
+		if _, _, err := parseConfig(nil, io.Discard); err == nil {
+			t.Errorf("ENGINE_DEFAULT_MODE=%q was taken", bad)
+		}
+	}
+}
+
 func TestExactFlagAndEnv(t *testing.T) {
 	t.Setenv("TIE_EXACT", "1")
 	c, _, err := parseConfig(nil, io.Discard)

@@ -16,7 +16,7 @@ resources:
 # runtimeClassName: nvidia
 # exact mode, the CPU engines' bytes:
 # env:
-#   ENGINE_ARGS: --exact
+#   TIE_EXACT: "1"
 nodeSelector:
   kubernetes.io/arch: amd64
 tolerations:

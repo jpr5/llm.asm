@@ -172,7 +172,7 @@ for args, what in ((("--mem-share", "2"), "--mem-share"), (("--bogus",), "unknow
     rc = w.close()
     check("args: %s -> exit 2, says why" % what, rc == 2 and b"tie-gpu:" in w.err, w.err.decode(errors="replace").strip().splitlines()[-1][:90])
 p = subprocess.run([PROG, "-m", MODEL, "--fast", "--worker"], capture_output=True, stdin=subprocess.DEVNULL, env=dict(os.environ, TIE_EXACT="1"))
-check("args: --fast with TIE_EXACT=1 -> exit 2, names ENGINE_ARGS=--exact", p.returncode == 2 and b"ENGINE_ARGS=--exact" in p.stderr)
+check("args: --fast with TIE_EXACT=1 -> exit 78, says why", p.returncode == 78 and b"TIE_EXACT=1 asks for exact mode" in p.stderr)
 p = subprocess.run([PROG, "-m", MODEL], capture_output=True)
 check("args: no --worker -> exit 2, usage", p.returncode == 2 and b"usage" in p.stdout + p.stderr)
 if any(n.startswith("noiommu-") for n in os.listdir("/dev/vfio")):

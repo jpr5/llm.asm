@@ -1846,6 +1846,31 @@ prog_snap:
         ldp     x29, x30, [sp], #80
         ret
 
+// prog_clear(): every state zeros again, the KV caches too: a NaN left past the
+// end of the next sequence reaches its answer where a fast kernel reads a whole
+// tile and masks it. Between steps only.
+        .globl prog_clear
+prog_clear:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        LDRG    x9, g_prog
+        ldr     w20, [x9, #PH_NST]
+        mov     x19, #0
+1:      cmp     x19, x20
+        b.hs    2f
+        LADR    x9, g_stva
+        ldr     x0, [x9, x19, lsl #3]
+        bl      ops_map
+        LADR    x9, g_stbytes
+        ldr     x1, [x9, x19, lsl #3]
+        bl      _bzero
+        add     x19, x19, #1
+        b       1b
+2:      ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        ret
+
 // prog_logits() -> x0 CPU address of the logits ARGMAX reads (f32, vocab)
         .globl prog_logits
 prog_logits:

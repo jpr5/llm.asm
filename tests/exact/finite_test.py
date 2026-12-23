@@ -2,6 +2,7 @@
 """finite_test.py -- a result that is not finite ends the answer with an error (docs/EXACT.md).
 
   finite_test.py --bin NAME=CMD [--bin ...] [--bin35 NAME=CMD ...] [--no-point] [--no-score] [--slots N] [--flags "..."]
+                 [--plain] [--gpu]
 
 Small random files. In one a token's embedding is infinite, so every logit after it is NaN: an answer that
 reads it (or generates it: a bias picks it) stops there. In three others one row of the LM head gives +inf,
@@ -11,6 +12,7 @@ speculative steps, SCORE, POINT. Every one must end in ERROR 15 with the same te
 picked from such logits; the next request must be answered as before. A grammar's own -inf is no such
 result: the finite file must answer under one. Nor is a temperature that makes logit / temperature overflow:
 it gives temperature 0's tokens, after a bias and a grammar too. --no-point, --no-score: an engine that refuses those.
+An Apple GPU: --gpu --plain --no-point --no-spec --no-cli --flags "--exact -c 256".
 """
 import argparse
 import os
@@ -195,11 +197,12 @@ def main():
     for o in ("point", "score", "spec", "cli", "batch"):
         ap.add_argument("--no-" + o, dest=o, action="store_false")
     ap.add_argument("--plain", action="store_true", help="an engine without biases, grammars and log-probabilities")
+    ap.add_argument("--gpu", action="store_true", help="a file of the types and shape the GPU engines take")
     a = ap.parse_args()
     ref.load(build_dir=a.lib_dir, cc=a.cc)
     fails = 0
     with tempfile.TemporaryDirectory() as tmp:
-        for fam, blob, bins in (("qwen3", M.qwen3(shape=(64, 96, 2, 2, 1, 32)), a.bin), ("qwen35", None, a.bin35)):
+        for fam, blob, bins in (("qwen3", M.qwen3(shape=M.P4, mtypes=M.of(M.Q4K, emb=M.Q8)) if a.gpu else M.qwen3(shape=(64, 96, 2, 2, 1, 32)), a.bin), ("qwen35", None, a.bin35)):
             if not bins:
                 continue
             blob, tied = blob or M.qwen35(), fam == "qwen35"

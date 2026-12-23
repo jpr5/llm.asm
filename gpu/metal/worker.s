@@ -1014,6 +1014,7 @@ w_generate:
         bl      w_err
         b       .Lg_ret
 .Lg_e15:
+        bl      prog_clear
         mov     w0, #WE_NOT_FINITE
         LADR    x1, s_nf
         bl      w_err
@@ -1257,6 +1258,7 @@ w_score:
         b       11b
 
 .Ls_e15:                                        // ERROR in place of DONE
+        bl      prog_clear
         mov     w0, #WE_NOT_FINITE
         LADR    x1, s_nf
         bl      w_err

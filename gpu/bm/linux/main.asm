@@ -23,7 +23,13 @@
 ;   tieops MODEL.gguf probe FILE OPS    FILE's ids as a prompt, stopped after
 ;                                   op call N for each pair N F in the file
 ;                                   OPS: F floats of its output to
-;                                   TIE_DUMP_LOGITS
+;                                   TIE_DUMP_LOGITS; one whose float32
+;                                   values are not kept (the kernels read
+;                                   another form of it, or it was fused):
+;                                   nothing, a line that says so, and exit
+;                                   status 1 at the end
+; ids, bench, score and probe end with a line and exit status 1 when the ids do
+; not fit the context.
 ;   tieops MODEL.gguf lbench PP TG R  the same, the TG steps from an empty
 ;                                   context on the ids (llama-bench's and
 ;                                   upstream qwen35 --bench's measure)
@@ -509,7 +515,7 @@ dump_logits:
     add rdi,4095
     and rdi,-4096
     mov esi,1 | 2 | 8                   ; system memory, CPU-mapped
-    call gpu_alloc
+    call host_alloc
     test rax,rax
     jz .bad
     mov rbx,rax
@@ -658,6 +664,8 @@ score:
     mov [rel sc_len],rax
     test rax,rax
     jz usage
+    lea rdi,[rax+1]                     ; (every id is read, none written)
+    call check_fit
     mov byte [rel dump_steps],1         ; one file for every dump
     mov ebp,5                           ; argv: FIRST
 .spec:
@@ -725,7 +733,7 @@ score:
 ; probe FILE OPS: FILE's ids as one prompt, once for each pair N F in the file
 ; OPS (the N-th op call the prompt's graph makes, as TIE_XSTOP counts): the
 ; first F floats of its output appended to TIE_DUMP_LOGITS
-extern g_xcount
+extern g_xcount, ops_kept
 probe:
     cmp qword [rel argc],5
     jb usage
@@ -752,7 +760,7 @@ probe:
     add rdi,4095
     and rdi,-4096
     mov esi,1 | 2 | 8                   ; system memory, CPU-mapped
-    call gpu_alloc
+    call host_alloc
     test rax,rax
     jz usage
     mov [rel dump_buf],rax
@@ -761,28 +769,57 @@ probe:
     lea r9,[rel idbuf]
     call read_ids
     mov [rel nids],rbx
+    lea rdi,[rbx+1]
+    call check_fit
     mov byte [rel dump_steps],1         ; one file for every dump
     xor r12d,r12d
+    xor r13d,r13d                       ; exit status
 .l: cmp r12,[rel sc_len]
-    jae score.out
+    jb .op
+    mov edi,r13d
+    call sys_exit_group
+.op:
     lea rax,[rel genbuf]
     mov ecx,[rax+r12*8+4]
     mov [rel g_xn],ecx
     mov eax,[rax+r12*8]
     mov [rel g_xstop],eax
     mov dword [rel g_xcount],0
+    mov dword [rel ops_kept],0
     push r12
-    sub rsp,8
+    push r13
     call [rel ops+LO_RESET]
     lea rdi,[rel idbuf]
     mov rsi,[rel nids]
     call [rel ops+LO_PREFILL]
     mov dword [rel g_xstop],0           ; (the dump records an op of its own)
+    cmp dword [rel ops_kept],0
+    je .not_kept
     call dump_logits
-    add rsp,8
+.next:
+    pop r13
     pop r12
     inc r12
     jmp .l
+.not_kept:
+    mov edi,2
+    lea rsi,[rel s_probe_op]
+    call write_cstr
+    mov r12,[rsp+8]
+    lea rax,[rel genbuf]
+    mov esi,[rax+r12*8]
+    mov ebx,esi
+    mov edi,2
+    call write_u64
+    lea rsi,[rel s_not_kept]
+    cmp ebx,[rel g_xcount]              ; (counted on past the one asked for)
+    jbe .say
+    lea rsi,[rel s_no_such]
+.say:
+    mov edi,2
+    call write_cstr
+    mov dword [rsp],1
+    jmp .next
 
 ids:
     cmp qword [rel argc],5
@@ -1154,6 +1191,11 @@ emit:
 usage:
     lea rsi,[rel s_usage]
     jmp die
+; host_alloc(rdi = bytes, esi = flags) -> rax: gpu_alloc's, or without a GPU null_alloc's
+host_alloc:
+    cmp byte [rel nullfam],0
+    jne null_alloc
+    jmp gpu_alloc
 ; check_fit(rdi = the prompt's and the written tokens): ends the run when the
 ; context has no room for them (nothing below checks it)
 check_fit:
@@ -1182,6 +1224,9 @@ die:
     call sys_exit_group
 
 section .rodata
+s_probe_op:  db "tieops: probe: op ", 0
+s_not_kept:  db ": not kept in float32", 10, 0
+s_no_such:   db ": the prompt has fewer", 10, 0
 s_no_fit:    db "tieops: the prompt and the tokens to write do not fit the context (TIE_MAX_SEQ=N sets it)", 10, 0
 s_usage:     db "usage: tieops MODEL.gguf ids FILE N | encode FILE | bench|lbench PP TG [R]", 10, 0
 s_no_model:  db "tieops: cannot map the model", 10, 0

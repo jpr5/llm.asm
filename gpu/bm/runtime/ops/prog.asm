@@ -133,6 +133,7 @@ default rel
 %define TEXT_CAP        65536
 
 
+extern ops_watch
 extern ops_init, ops_upload_code, ops_act, ops_act_va, ops_begin, ops_record
 extern ops_end, ops_run, ops_flush, ops_ctx, ops_err, ops_reset_acts, ops_reset
 extern ops_act_set, ops_acts_keep, ops_settle, ops_share_q81
@@ -3588,6 +3589,7 @@ do_op:
     cmp dword [rel g_xn],0
     je .gr0
     mov edi,[rel g_opa+OPA_OUT]
+    mov [rel ops_watch],edi
     call ops_act_va
     mov [rel logits_va],rax
     mov eax,[rel g_xn]

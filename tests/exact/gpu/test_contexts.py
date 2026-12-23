@@ -6,6 +6,8 @@ longer one, and the model does not start on a card with room for it (Qwen3.5-35B
 65,536 on, when 24 GB cards never got there). For small files of each family's types (gen_fam_gguf.py), their
 context_length made 262,144: tieops with no GPU behind it (its "null" commands) records the decode graph and a
 prompt's at each context, in fast and in exact mode. The context may come out smaller, and the engine then says so.
+And tieops itself: ids, bench, score and probe refuse ids that do not fit the context, and probe an operation whose
+output is not kept in float32.
 """
 import os
 import re
@@ -49,6 +51,29 @@ def main():
                 bad += bool(wrong)
                 print("%s  %-22s %s%s%s" % ("FAIL" if wrong else "ok  ", name, "exact" if exact else "fast ",
                                             "  at most " + ", ".join(sorted(less)) if less else "", "  " + "; ".join(wrong) if wrong else ""), flush=True)
+        name = os.path.join(d, "synth-ll-g4.gguf")
+        ops, out = os.path.join(d, "ops"), os.path.join(d, "out")
+        with open(ops, "w") as f:
+            f.write("1 64\n2 64\n3 64\n9999 64\n")
+
+        def run(ctx, *cmd):
+            if os.path.exists(out):
+                os.remove(out)
+            r = subprocess.run([tieops, name, *cmd], env=dict(os.environ, TIE_MAX_SEQ=str(ctx), TIE_DUMP_LOGITS=out), capture_output=True, timeout=300)
+            return r.returncode, re.findall(r"^tieops: (the prompt and|probe: op \d+: [a-z]+)", r.stderr.decode("utf-8", "replace"), re.M), \
+                os.path.getsize(out) if os.path.exists(out) else 0
+        no = (1, ["the prompt and"], 0)
+        for what, got, want in (                                        # (40 ids)
+                ("ids that fit", run(41, "nullids", ids, "2")[:2], (0, [])), ("ids, one too long", run(40, "nullids", ids, "2"), no),
+                ("score that fits", run(40, "nullscore", ids, "40", "10", "10")[:2], (0, [])),
+                ("score, one too long", run(39, "nullscore", ids, "40", "10", "10"), no),
+                ("score, shorter sequences", run(39, "nullscore", ids, "20", "10", "10")[:2], (0, [])),
+                ("probe, one too long", run(39, "nullprobe", ids, ops), no),
+                ("probe, fast: op 2 has no float32 output", run(40, "nullprobe", ids, ops),
+                 (1, ["probe: op 2: not", "probe: op 9999: the"], 2 * 64 * 4))):
+            n += 1
+            bad += got != want
+            print("%s  tieops, %s%s" % ("ok  " if got == want else "FAIL", what, "" if got == want else "  %s, not %s" % (got, want)), flush=True)
     print("test_contexts: %s (%d starts)" % ("%d FAILED" % bad if bad else "ok", n))
     return 1 if bad else 0
 

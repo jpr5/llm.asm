@@ -12,7 +12,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - NVIDIA GPUs in an ordinary container: `docker run --gpus all`, or Kubernetes.
 - Llama 3.x, Qwen2.5, Mistral v0.3, Phi-4-mini, Granite 4.1, Qwen3-Embedding and Qwen3-Reranker on NVIDIA GPUs, in fast and exact mode.  Qwen3-30B-A3B and Qwen3.5-35B-A3B in fast mode ([what was checked](gpu/README.md#what-the-images-serve)).
 - Models over 4 GB with no operating system, on CPUs and NVIDIA GPUs.
-- Reference answers for 21 of 22 model families, to check your own server against ([docs](docs/EXACT.md#reference-answers)).
+- Reference answers for all 22 model families, to check your own server against ([docs](docs/EXACT.md#reference-answers)).
 - Exact mode's arithmetic has a version, `tie-exact/0.1`, in receipts and `/metrics`.
 
 **Fixed**

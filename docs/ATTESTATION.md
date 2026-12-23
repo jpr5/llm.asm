@@ -816,10 +816,13 @@ server, through the VM's vTPM, with no hashing or signing code of its own
 - **Verifying.** `tie-attest verify --url URL --token T --fetch-certs
   --efi BOOTX64.EFI [--manifest BUILD.JSON] [--config LLM.CFG]`: the
   server's checks (AMD chain, HCL report bound to the AK, quote, nonce,
-  manifest and model), plus the event log replayed to the quoted PCR 4 and
-  PCR 15, PCR 15's events equal to the served measurements, and PCR 4's
-  boot application equal to the Authenticode digest of the `BOOTX64.EFI`
-  given (`--image-digest` takes the digest instead). `--config` refuses an
+  manifest and model), plus the event log replayed to PCR 4 and PCR 15,
+  which the quote must cover, PCR 15's events equal to the served
+  measurements, and everything PCR 4 records as booted equal to the
+  Authenticode digest of the `BOOTX64.EFI` given (`--image-digest` takes the
+  digest instead). Nobody signs the event types in the log, so any digest in
+  PCR 4 but the firmware's own marks (boot action, separator) counts as a
+  program that booted. `--config` refuses an
   `LLM.CFG` with a `token=` line (read as `cfg.asm` reads it), since the
   image would not have started with it.
 - **Receipts.** The image's [receipts](RECEIPTS.md) are unsigned: it makes
@@ -1064,6 +1067,9 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   exactly one check. A plain and a streamed receipt verified, and across a
   container restart old and new told apart on the key alone; the same offline
   with the VM deleted. Not recorded in `testdata`.
+- The bare-metal checks on the reference TPM (`TestSimBareMetalForged`, in
+  `make test-attest`): evidence of the image verifies; evidence of another
+  system does not, whatever its event log says.
 - `azure-tdx` and `azure-sev-snp` offline: Azure's paravisor in software
   (`azure_sim_test.go`, in `make test-attest`), the TCG reference TPM with Azure's key
   and indices in it and a test-only signer in Intel's or AMD's place. The server

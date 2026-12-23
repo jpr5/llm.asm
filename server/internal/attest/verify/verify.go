@@ -314,7 +314,7 @@ func verifyMachine(ev *attest.Evidence, exp Expect) *Result {
 	// 3. The platform: AMD's or Intel's signature over a report that covers the AK.
 	verifyPlatform(r, ev, akPub, exp)
 	if bare {
-		verifyBareMetal(r, ev, exp)
+		verifyBareMetal(r, ev, sel, exp)
 	} else if len(exp.ImageDigests) > 0 || exp.ConfigSHA256 != "" {
 		r.add(false, "boot image or LLM.CFG pinned, but the evidence is not from the bare-metal image")
 	}

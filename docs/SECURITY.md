@@ -40,8 +40,10 @@ engine, server, build manifest, model and TLS key, so
 an HTTPS connection whose key matches ends in that server; the guest OS
 stays trusted ([ATTESTATION.md](ATTESTATION.md#what-it-proves)). On AWS
 Graviton AWS itself signs the evidence, so the host stays trusted there
-([NitroTPM](ATTESTATION.md#aws-graviton-nitrotpm)); the verifier accepts it
-only when asked to.
+([NitroTPM](ATTESTATION.md#aws-graviton-nitrotpm)), and on Google Cloud's machines
+with an NVIDIA GPU in confidential mode Google does
+([google-vtpm](ATTESTATION.md#google-cloud-with-an-nvidia-gpu)); the verifier accepts
+either only when asked to.
 
 ## The two servers are not equally protected
 

@@ -31,6 +31,8 @@ func TestPinsNeverIgnored(t *testing.T) {
 	tdx := Expect{Now: tdxDay}
 	tdx.tdxRoots = fake.expect().tdxRoots
 	tdx.TDXMeasurements = []string{tdxMRTD} // an RTMR counts only with it (TestCloudTDX)
+	google := newFakeGoogle(t)
+	googleExp := google.expect()
 	recording := func(name string) func(*testing.T) (*attest.Evidence, []byte) {
 		return func(t *testing.T) (*attest.Evidence, []byte) { return load(t, name) }
 	}
@@ -58,6 +60,10 @@ func TestPinsNeverIgnored(t *testing.T) {
 			map[string]string{"tdx-measurement": azureMRTD, "rtmr": strings.Repeat("00", 48), "pcr": "-", "engine-sha256": "-", "server-sha256": "-", "tls-key": "-"}},
 		{"aws nitrotpm", recording("nitrotpm"), Expect{Now: nitroRecorded, Platforms: []string{"nitrotpm"}},
 			map[string]string{"pcr": nitroPCR4, "engine-sha256": "-", "server-sha256": "-", "tls-key": "-"}},
+		{"google-vtpm (a test signer)", func(t *testing.T) (*attest.Evidence, []byte) {
+			nonce := []byte("0123456789abcdef")
+			return google.evidence(t, nonce), nonce
+		}, googleExp, map[string]string{"pcr": "-", "engine-sha256": "-", "server-sha256": "-", "tls-key": "-"}},
 		{"bare metal, no platform", recording("qemu-bm"), Expect{AllowNoPlatform: true},
 			map[string]string{"image-digest": qemuImage, "config": "-", "pcr": "-"}},
 		{"container, no platform", func(t *testing.T) (*attest.Evidence, []byte) {
@@ -109,10 +115,10 @@ func TestPinsNeverIgnored(t *testing.T) {
 			}
 			// a PCR the quote does not cover: served beside it, nobody signed the value
 			if ev.Quote != nil {
-				ev.PCRs["9"] = wrong
-				pcr9 := func(e *Expect, v string) { e.PCRs = map[int]string{9: v} }
+				ev.PCRs["10"] = wrong
+				pcr10 := func(e *Expect, v string) { e.PCRs = map[int]string{10: v} }
 				for _, v := range []string{wrong, ""} {
-					if f := added(pcr9, v); len(f) != 1 || !strings.Contains(f[0], "PCR 9") {
+					if f := added(pcr10, v); len(f) != 1 || !strings.Contains(f[0], "PCR 10") {
 						t.Errorf("an unquoted PCR pinned to %q: %q", v, f)
 					}
 				}

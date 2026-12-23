@@ -14,7 +14,6 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
@@ -32,10 +31,12 @@ import (
 	"llm-asm/server/internal/attest"
 )
 
-// TCG event types used here (TCG PC Client Platform Firmware Profile).
+// The event log (attest/eventlog.go), under the names it had here.
+type LogEvent = attest.LogEvent
+
 const (
-	evNoAction = 0x00000003
-	evIPL      = 0x0000000D
+	evNoAction = attest.EvNoAction
+	evIPL      = attest.EvIPL
 
 	algSHA256 = 0x000B
 
@@ -46,125 +47,10 @@ const (
 var bootMarks = []string{"Calling EFI Application from Boot Option", "Returning from EFI Application from Boot Option",
 	"\x00\x00\x00\x00"} // the separator
 
-// LogEvent is one TCG_PCR_EVENT2 of a crypto-agile event log, with its
-// SHA-256 digest (nil if the event has none).
-type LogEvent struct {
-	PCR    uint32
-	Type   uint32
-	SHA256 []byte
-	Data   []byte
-}
-
-// ParseEventLog parses a crypto-agile (TCG 2.0) event log: the spec id
-// event in the SHA-1 layout, then TCG_PCR_EVENT2s. Every length is checked
-// against the buffer.
-func ParseEventLog(b []byte) ([]LogEvent, error) {
-	r := &logReader{b: b}
-	r.u32()                    // PCR
-	if r.u32() != evNoAction { // the spec id event
-		return nil, errors.New("event log: first event is not the spec id event")
-	}
-	r.take(20)
-	spec := r.take(int(r.u32()))
-	if r.err != nil {
-		return nil, r.err
-	}
-	sizes, err := specSizes(spec)
-	if err != nil {
-		return nil, err
-	}
-	var out []LogEvent
-	for r.err == nil && r.off < len(b) {
-		e := LogEvent{PCR: r.u32(), Type: r.u32()}
-		n := r.u32()
-		if n > 16 {
-			return nil, fmt.Errorf("event log: event %d has %d digests", len(out)+1, n)
-		}
-		for i := uint32(0); i < n && r.err == nil; i++ {
-			alg := r.u16()
-			sz, ok := sizes[alg]
-			if !ok {
-				return nil, fmt.Errorf("event log: event %d: algorithm %#x not in the spec id event", len(out)+1, alg)
-			}
-			d := r.take(int(sz))
-			if alg == algSHA256 {
-				e.SHA256 = d
-			}
-		}
-		e.Data = r.take(int(r.u32()))
-		if r.err == nil {
-			out = append(out, e)
-		}
-	}
-	return out, r.err
-}
-
-// specSizes reads the digest sizes from a TCG_EfiSpecIDEvent.
-func specSizes(s []byte) (map[uint16]uint16, error) {
-	r := &logReader{b: s}
-	sig := r.take(16)
-	r.take(8) // platform class, version, errata, uintn size
-	n := r.u32()
-	if r.err != nil || !bytes.HasPrefix(sig, []byte("Spec ID Event03")) {
-		return nil, errors.New("event log: not a crypto-agile log (no Spec ID Event03)")
-	}
-	if n == 0 || n > 16 {
-		return nil, fmt.Errorf("event log: %d algorithms", n)
-	}
-	m := map[uint16]uint16{}
-	for i := uint32(0); i < n; i++ {
-		alg, sz := r.u16(), r.u16()
-		m[alg] = sz
-	}
-	return m, r.err
-}
-
-type logReader struct {
-	b   []byte
-	off int
-	err error
-}
-
-func (r *logReader) take(n int) []byte {
-	if r.err != nil {
-		return nil
-	}
-	if n < 0 || n > len(r.b)-r.off {
-		r.err = fmt.Errorf("event log: %d bytes at offset %d run past the end (%d)", n, r.off, len(r.b))
-		return nil
-	}
-	v := r.b[r.off : r.off+n]
-	r.off += n
-	return v
-}
-func (r *logReader) u16() uint16 {
-	if v := r.take(2); v != nil {
-		return binary.LittleEndian.Uint16(v)
-	}
-	return 0
-}
-func (r *logReader) u32() uint32 {
-	if v := r.take(4); v != nil {
-		return binary.LittleEndian.Uint32(v)
-	}
-	return 0
-}
-
-// ReplayLog extends the SHA-256 digests of the events of one PCR from zero
-// (EV_NO_ACTION events are not extended).
-func ReplayLog(events []LogEvent, pcr uint32) []byte {
-	v := make([]byte, sha256.Size)
-	for _, e := range events {
-		if e.PCR != pcr || e.Type == evNoAction || e.SHA256 == nil {
-			continue
-		}
-		h := sha256.New()
-		h.Write(v)
-		h.Write(e.SHA256)
-		v = h.Sum(nil)
-	}
-	return v
-}
+var (
+	ParseEventLog = attest.ParseEventLog
+	ReplayLog     = attest.ReplayLog
+)
 
 // ImageDigest is the Authenticode SHA-256 of a PE/COFF image (what UEFI
 // firmware measures into PCR 4 for a boot application), hex.

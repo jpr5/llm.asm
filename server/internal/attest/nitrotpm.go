@@ -32,7 +32,7 @@ import (
 const PlatformNitroTPM = "nitrotpm"
 
 // Platforms: every Platform.Type there is.
-var Platforms = []string{PlatformAzureSNP, "sev-snp", PlatformAzureTDX, PlatformTDX, PlatformNitroTPM}
+var Platforms = []string{PlatformAzureSNP, "sev-snp", PlatformAzureTDX, PlatformTDX, PlatformNitroTPM, PlatformGoogleVTPM}
 
 // NitroDigest names the hash of the document's PCRs, the only one AWS
 // defines: the TPM's SHA-384 bank.

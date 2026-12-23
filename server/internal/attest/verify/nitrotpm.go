@@ -115,6 +115,9 @@ func checkPlatform(r *Result, ev *attest.Evidence, exp Expect) bool {
 	case p == attest.PlatformNitroTPM:
 		return r.add(false, "platform nitrotpm is not accepted: it is not a confidential VM. AWS vouches for these measurements, "+
 			"no CPU vendor does, and the instance's memory is not encrypted against AWS. If that is enough: --attest-platform nitrotpm")
+	case p == attest.PlatformGoogleVTPM:
+		return r.add(false, "platform google-vtpm is not accepted: Google says that this VM booted this, and NVIDIA says that this GPU is genuine. "+
+			"No CPU vendor signs, so it does not protect against Google. If that is enough: --attest-platform google-vtpm")
 	case len(exp.Platforms) > 0:
 		return r.add(false, "platform %s is an accepted one (%s)", p, strings.Join(exp.Platforms, ", "))
 	}

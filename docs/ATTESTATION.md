@@ -23,12 +23,14 @@ on Google Cloud and Azure ([below](#intel-tdx)). The x86 bare-metal
 image attests on Azure confidential VMs ([below](#the-bare-metal-image)).
 On AWS Graviton, where there are no confidential VMs, AWS's NitroTPM signs
 instead: a weaker claim, run and verified on a c7g.large, that the verifier
-accepts only when asked to ([below](#aws-graviton-nitrotpm)).
+accepts only when asked to ([below](#aws-graviton-nitrotpm)). The same goes for Google
+Cloud's machines with an NVIDIA GPU in confidential mode, where Google signs for the VM
+and NVIDIA for the GPU ([below](#google-cloud-with-an-nvidia-gpu); not yet run there).
 
 [What it proves](#what-it-proves) · [Building](#building-an-image-that-attests) · [Running it](#running-it) ·
 [Verifying](#verifying) · [The evidence](#the-evidence) ·
 [The TLS key](#the-tls-key) · [The receipt key](#the-receipt-key) · [Libraries](#libraries-and-what-each-does) ·
-[Clouds](#clouds) · [Intel TDX](#intel-tdx) · [Graviton](#aws-graviton-nitrotpm) · [NVIDIA GPUs](#nvidia-gpu-reports) · [Limits](#limits-and-unknowns) ·
+[Clouds](#clouds) · [Intel TDX](#intel-tdx) · [Graviton](#aws-graviton-nitrotpm) · [Google with a GPU](#google-cloud-with-an-nvidia-gpu) · [NVIDIA GPUs](#nvidia-gpu-reports) · [Limits](#limits-and-unknowns) ·
 [Bare metal](#the-bare-metal-image) · [Tested](#tested)
 
 ## What it proves
@@ -188,10 +190,11 @@ unattested. Hashing costs about one second per GB of model at start.
 | setting | env | default | |
 |---|---|---|---|
 | `-attest` | `TIE_ATTEST` | off | measure, serve `GET /v1/attestation` and sign receipts |
-| `-attest-platform` | `ATTEST_PLATFORM` | `auto` | `azure` (the vTPM, on AMD and Intel), `sev-snp` (`/dev/sev-guest`: AWS, Google Cloud), `tdx` (configfs-tsm: Google Cloud), `nitrotpm` ([AWS, signed by AWS](#aws-graviton-nitrotpm)), `auto`: on arm64 `nitrotpm`; on x86-64 `tdx` or `sev-snp` if the guest gives such reports, else `azure` |
+| `-attest-platform` | `ATTEST_PLATFORM` | `auto` | `azure` (the vTPM, on AMD and Intel), `sev-snp` (`/dev/sev-guest`: AWS, Google Cloud), `tdx` (configfs-tsm: Google Cloud), `nitrotpm` ([AWS, signed by AWS](#aws-graviton-nitrotpm)), `google-vtpm` ([Google and NVIDIA](#google-cloud-with-an-nvidia-gpu); its evidence names your project and VM), `auto`: on arm64 `nitrotpm`; on x86-64 `tdx` or `sev-snp` if the guest gives such reports, else `azure` |
 | `-attest-tsm` | `ATTEST_TSM` | none | `tdx`: the directory of a configfs-tsm report entry mounted into the container ([Intel TDX](#running-it-on-google-cloud)); without it the server makes entries itself |
-| `-attest-tpm` | `ATTEST_TPM` | `/dev/tpmrm0` | the TPM (through the kernel's resource manager; Azure, `nitrotpm`) |
-| `-attest-pcr` | `ATTEST_PCR` | 15 | 8..15: PCRs software cannot reset (Azure, `nitrotpm`) |
+| `-attest-tpm` | `ATTEST_TPM` | `/dev/tpmrm0` | the TPM (through the kernel's resource manager; Azure, `nitrotpm`, `google-vtpm`) |
+| `-attest-pcr` | `ATTEST_PCR` | 15 | 8..15: PCRs software cannot reset (Azure, `nitrotpm`, `google-vtpm`) |
+| `-attest-event-log` | `ATTEST_EVENT_LOG` | `/sys/kernel/security/tpm0/binary_bios_measurements` | `google-vtpm`: the firmware's boot log |
 
 `TIE_RECEIPTS=1`, a setting of old builds, stops the server at start: a
 request asks for its receipt itself ([RECEIPTS.md](RECEIPTS.md#asking-for-one)).
@@ -320,7 +323,8 @@ base64, digests hex:
 | `pcrs` | the quoted SHA-256 PCR values (0-7 and the measurement PCR; Azure only) |
 | `quote` | `attest` (TPMS_ATTEST) and `signature` (TPMT_SIGNATURE), TPM wire format (Azure only) |
 | `ak` | the attestation key's TPMT_PUBLIC, its handle (`0x81000003`), Azure's certificate for it (NV `0x01C101D0`) (Azure only) |
-| `platform` | `tdx`: the TD quote (`td_quote`), Intel's certificates inside it. `azure-sev-snp`: the HCL report (NV `0x01400001`), the VCEK and ASK/ARK (PEM, from the Azure host's `THIM` endpoint at start), the user data written to NV `0x01400002` before the read. `azure-tdx`: the HCL report, the user data, and the TD quote for the TD report in it (`td_quote`). `sev-snp`: the SNP report (`report`, 1184 bytes), the VCEK or VLEK (`vcek`, `vlek`, PEM) and the ASK or ASVK and ARK (`chain`) as the host returned them or AMD's KDS gave them at start. `nitrotpm`: the attestation document (`document`, COSE_Sign1 over CBOR); `pcr_base` is then a SHA-384 value |
+| `platform` | `tdx`: the TD quote (`td_quote`), Intel's certificates inside it. `azure-sev-snp`: the HCL report (NV `0x01400001`), the VCEK and ASK/ARK (PEM, from the Azure host's `THIM` endpoint at start), the user data written to NV `0x01400002` before the read. `azure-tdx`: the HCL report, the user data, and the TD quote for the TD report in it (`td_quote`). `sev-snp`: the SNP report (`report`, 1184 bytes), the VCEK or VLEK (`vcek`, `vlek`, PEM) and the ASK or ASVK and ARK (`chain`) as the host returned them or AMD's KDS gave them at start. `nitrotpm`: the attestation document (`document`, COSE_Sign1 over CBOR); `pcr_base` is then a SHA-384 value. `google-vtpm`: the CA certificates below Google's root (`chain`, PEM) |
+| `event_log`, `gpu` | `google-vtpm`: the firmware's boot log; [the GPU's report](#nvidia-gpu-reports). `quote`, `pcrs` (0-9, 11-15) and `ak` are there as on Azure, with Google's certificate for the key (NV `0x01C10002`) |
 | `build` | the build manifest's bytes as measured |
 
 ## The TLS key
@@ -394,6 +398,7 @@ Confidential VMs are x86-64 only on all three clouds.
 | Azure | TDX: DCesv6/ECesv6 | yes: the paravisor hosts it and the TD quote names its attestation key | `azure-tdx`: vTPM quote + HCL report + TD quote | **built and run** (DC4es_v6 and DC2es_v6, westus; [below](#azure)); ECesv6 not tried |
 | Google | TDX: C3 and C4 Confidential VMs | no | `tdx`: TD quote with the measurements in REPORT_DATA | **built and run** (c3-standard-4, us-central1-a; [Intel TDX](#intel-tdx)); C4 not tried |
 | AWS | none: Graviton, not a confidential VM | no: NitroTPM is the Nitro hypervisor's | `nitrotpm`: a document signed by AWS over the PCRs and the nonce | **built and run** (c7g.large, us-east-2; [below](#aws-graviton-nitrotpm)) |
+| Google | SEV without SNP, with an RTX PRO 6000: g4-standard-48 | no: Google's virtual TPM | `google-vtpm`: vTPM quote with Google's certificate, the boot log, the GPU's report | built, tested in software; its parts seen on such a VM ([below](#google-cloud-with-an-nvidia-gpu)) |
 
 Why the report and not the vTPM on AWS and Google: a quote from a vTPM the
 hypervisor runs is signed by a key the cloud controls; Google's AK
@@ -401,7 +406,8 @@ certificate and AWS's NitroTPM attestation document root it in the
 cloud's CA, not in the CPU vendor's. Putting the measurements in
 REPORT_DATA keeps the claim the Azure path makes (AMD signs, for this
 nonce, over these digests) with one report per request and no TPM at all.
-The vTPMs still exist on those VMs; the server does not use them there.
+The vTPMs still exist on those VMs; the server does not use them there. It does where there is no such report:
+on Graviton, and on Google's machines with a GPU.
 
 On Graviton there is no such report, and the document rooted in AWS's Nitro
 CA is what there is ([below](#aws-graviton-nitrotpm)).
@@ -677,8 +683,8 @@ Without `--attest-platform nitrotpm` it fails on that one check, which says why.
 | the boot chain | `--pcr N=HEX` pins a SHA-384 PCR: 4 (what the firmware booted), 7 (secure boot), 12 (the kernel command line of a unified kernel image; zero on Ubuntu, where it pins nothing). Read them on an instance you trust with `tpm2_pcrread sha384:4,7`; they were the same after a reboot, and a new kernel or boot loader changes PCR 4. Without 4 or 7 a warning says the operating system is not pinned |
 
 `--attest-platform P` (repeatable) names the platforms you accept, and no
-other passes then: `azure-sev-snp`, `sev-snp`, `azure-tdx`, `tdx`, `nitrotpm`.
-Without it all but the last pass. `--snp-measurement`, `--tdx-measurement` and `--rtmr`
+other passes then: `azure-sev-snp`, `sev-snp`, `azure-tdx`, `tdx`, `nitrotpm`, `google-vtpm`.
+Without it all but the last two pass. `--snp-measurement`, `--tdx-measurement` and `--rtmr`
 fail on `nitrotpm` evidence, which has nothing to hold them to.
 
 **Receipts** are signed and checked as on the other platforms. AWS's signing
@@ -691,12 +697,85 @@ container: root on the instance can measure what it likes, and so can anyone
 with an AWS account on an instance of their own. The document names the
 instance (`module_id`, shown by the verifier); compare it with the one you started.
 
+## Google Cloud with an NVIDIA GPU
+
+Platform `google-vtpm`, for a g4-standard-48 Confidential VM: an RTX PRO 6000 in
+confidential mode, on a machine whose memory AMD SEV encrypts. SEV, unlike SEV-SNP, signs nothing.
+**Tested in software only, not yet run on such a VM as a whole** ([Tested](#tested)).
+
+**The claim: Google says that this VM booted this, and NVIDIA says that this GPU is genuine.**
+No CPU vendor signs, so it does not protect against Google. It has the rank of
+[`nitrotpm`](#aws-graviton-nitrotpm), and like that one the verifier refuses it unless you ask for it by name.
+
+> **Privacy, before you switch it on.** Google's certificate for the VM's key names your Google Cloud
+> project (id and number) and the VM (name, id and zone) in clear text. It is part of the
+> evidence, and Google's signature covers it, so it cannot be cut out. Everyone who may ask the
+> server for evidence, or to whom you give a saved one, can read them. The server prints them at its start.
+
+**It does not say that the GPU computed the answers.** TIE's GPU engine does not run on a card in
+confidential mode yet ([GPU-CC.md](GPU-CC.md)); a server that attests this way today computes on the CPU.
+
+```
+Google's EK/AK root ─► intermediate ─► certificate of the VM's attestation key
+                                          │ signs (ECDSA P-256)
+                                          ▼
+TPM quote  (SHA-256(nonce); PCRs 0-9, 11-15)
+   ├─ PCR 0: the firmware, and in the boot log its word that memory encryption is on
+   ├─ PCR 4, 7, 8, 9: what booted
+   └─ PCR 15 = base ⊕ engine ⊕ server ⊕ manifest ⊕ model ⊕ tls ⊕ receipt
+                                          │ replayed, hashed with the nonce
+                                          ▼
+GPU report  (signed by the GPU, certified by NVIDIA)
+```
+
+**Running it.** `ATTEST_PLATFORM=google-vtpm`; `auto` never chooses it. The server needs
+the TPM (`/dev/tpmrm0`), the GPU (`/dev/nvidiactl`, `/dev/nvidia0`), and the firmware's boot log,
+which only root and its group may read:
+
+```bash
+docker run … -e TIE_ATTEST=1 -e ATTEST_PLATFORM=google-vtpm \
+  --device /dev/tpmrm0 --group-add "$(stat -c %g /dev/tpmrm0)" \
+  --device /dev/nvidiactl --device /dev/nvidia0 \
+  -v /sys/kernel/security/tpm0:/sys/kernel/security/tpm0:ro --group-add 0
+```
+
+At start it measures, makes Google's key in the TPM from the template that Google keeps there, gets the
+certificates above it from the address in the certificate (Google's storage, plain HTTP; nothing is taken on
+trust), and has the GPU sign once. It does not start if
+
+- the boot log is missing, says "none" for memory encryption, or is not this start's;
+- the key is not the one Google's certificate is for;
+- there is not exactly one NVIDIA GPU, or it is not in confidential mode for production, or developer mode is on, by
+  the word of NVIDIA's driver.
+
+Every request for evidence has the GPU sign anew. If the GPU cannot, NVIDIA's driver ends
+confidential mode for it until the next boot, so give the token only to clients you trust with that.
+
+**Verifying**, with the platform named:
+
+```bash
+scripts/tie verify --attest https://HOST:8443 --token "$TOKEN" --manifest BUILD.JSON --insecure-tls \
+    --attest-platform google-vtpm [--pcr 4=HEX --pcr 7=HEX --pcr 8=HEX --pcr 9=HEX] --save DIR
+```
+
+| check | how |
+|---|---|
+| the key is a VM's of Google's | its certificate chains to Google's root `EK/AK CA Root`, which is built into the verifier and pinned by its SHA-256 (`594759594b9b61524f6c8ef668f7177f7b9066bc0674f2f49fe9e052be78beb2`). It must be for a key that signs, and name a Compute Engine VM in production. Google's documentation prints no fingerprint that we found; the certificate is in Google's [go-tpm-tools](https://github.com/google/go-tpm-tools/tree/main/server/ca-certs) and at the address that its intermediates name, the same in both. Revocation is not checked |
+| the quote | signed by that key, over the nonce, covering PCRs 0-9 and 11-15. Not 10, which Linux extends as it runs |
+| the VM's memory is encrypted | the boot log replays to the quoted PCR 0, and Google's entry in it names AMD SEV (or SEV-ES, SEV-SNP, TDX). **Evidence without the log, or whose log says "none", fails.** The certificate says nothing about it |
+| the GPU | its report must be there and pass, for this nonce and these measurements ([NVIDIA GPU reports](#nvidia-gpu-reports)) |
+| what runs, the TLS key | as for the others |
+| the boot chain | `--pcr`. With an image that GRUB starts, as Ubuntu's: 4, 7, 8 and 9. Without them a warning says that nothing covers what booted, nor the NVIDIA driver that checked the GPU. Secure Boot and the kernel's command line are shown from the log, where it replays |
+
+What a stock image leaves open, and what an image has to do about it, is in [GPU-CC.md](GPU-CC.md#the-image-for-it).
+
 ## NVIDIA GPU reports
 
 An NVIDIA data center GPU can sign a report of its own: measurements of its
 firmware and settings, for a nonce, by a key NVIDIA certified for that chip.
-`tie-attest` checks one. **No TIE server asks its GPU for a report yet**, so
-this says nothing about any TIE server today.
+`tie-attest` checks one. A server asks its GPU for one on `google-vtpm`
+([above](#google-cloud-with-an-nvidia-gpu)), through NVIDIA's kernel driver with no library of NVIDIA's
+(`server/internal/nvgpu`), and on no other platform.
 
 ```sh
 tie-attest gpu --report FILE --nonce HEX
@@ -738,8 +817,8 @@ which is refused), with a made-up GPU inside recorded evidence, and on a real ca
   compare the measurements with NVIDIA's values and asks about revocation, passed
   the same card. Recording: `testdata/google-g4-gpu.json`, the GPU's report alone.
 - That VM's evidence is signed by Google's vTPM key, not by AMD: with SEV, unlike
-  SEV-SNP, there is no report from the CPU. `tie-attest` has no platform for it,
-  so it warns that nothing ties the machine to confidential hardware.
+  SEV-SNP, there is no report from the CPU. The platform for it is
+  [`google-vtpm`](#google-cloud-with-an-nvidia-gpu).
 - Developer mode was off there, by the driver's word. No field of the report is
   known to say so.
 - TIE's GPU engine does not run on a card in confidential mode
@@ -1112,6 +1191,14 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   the one of December 8, so evidence pinned to that one failed, on that check
   alone; Google publishes an endorsement for both values. Recordings:
   `testdata/gcp-snp-receipt-*`, checked by `TestCloudReceipts`.
+- `google-vtpm`, in software, December 23, 2026: `TestSimGoogle` runs the server's side on the TCG reference TPM with
+  a boot log of Google's extended into it, a CA and a GPU of the test's own, and the verifier on what comes
+  out. `TestGoogle` changes that evidence: no boot log, a log that says "none", one written over or cut, a
+  value the quote does not cover, another key, a certificate for a key that does not sign or not for
+  production, no GPU report or one for another nonce, each pin; each fails, on its own line. `TestGoogleRoot`
+  chains a certificate that Google gave a VM of its own to the pinned root (samples:
+  `testdata/GOOGLE-SAMPLES.md`). The call for the GPU's report runs against a made-up driver, its structures compared
+  with NVIDIA's headers. **Not run**: the whole on a G4 VM.
 - Not tested: `scripts/tie build FILE.gguf --attest` for a model of your
   own (the row builds above ran); Intel TDX on C4 and ECesv6, on other sizes,
   zones and regions, on a host that is not up to date, and with a kernel update between

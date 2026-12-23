@@ -77,7 +77,7 @@ scripts/tie verify --receipt answer.json --evidence evidence/ --request request.
 
 ### What a verified receipt proves
 
-- This receipt was made by a process that held a key measured, on an AMD SEV-SNP or Intel TDX confidential VM, together with this engine, this server, this build manifest and this model. (On [AWS Graviton](ATTESTATION.md#aws-graviton-nitrotpm) it is AWS that vouches for the measurements, not a CPU vendor, and the machine is not a confidential VM: `--receipt` takes such evidence only with `--attest-platform nitrotpm`.) The key existed only in that server's memory.
+- This receipt was made by a process that held a key measured, on an AMD SEV-SNP or Intel TDX confidential VM, together with this engine, this server, this build manifest and this model. (On [AWS Graviton](ATTESTATION.md#aws-graviton-nitrotpm) it is AWS that vouches for the measurements, not a CPU vendor, and the machine is not a confidential VM: `--receipt` takes such evidence only with `--attest-platform nitrotpm`. On [Google Cloud with an NVIDIA GPU](ATTESTATION.md#google-cloud-with-an-nvidia-gpu) it is Google, and `--attest-platform google-vtpm`.) The key existed only in that server's memory.
 - Nothing in the receipt has changed since: the request's fingerprint, the settings, the fingerprints of the prompt's and the answer's tokens.
 
 ### What it still does not prove

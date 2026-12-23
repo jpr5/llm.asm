@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 
@@ -63,6 +64,16 @@ type Options struct {
 	// non-confidential VM): an AK is created in the endorsement hierarchy.
 	// Its evidence has no platform report and proves nothing about hardware.
 	AllowNoAzure bool
+
+	// The rest is for OpenGoogleVTPM (google.go).
+	// EventLog: the firmware's boot log.
+	EventLog []byte
+	// CACert gets a CA certificate (DER or PEM) from the address that a
+	// certificate names for its issuer.
+	CACert func(url string) ([]byte, error)
+	// GPU has the GPU sign a report over 32 bytes. Called at Open and for
+	// every request.
+	GPU func(nonce []byte) (*GPUReport, error)
 }
 
 // Device is an open TPM with TIE's measurements recorded.
@@ -89,6 +100,8 @@ type Device struct {
 	snp   *snpState   // an SEV-SNP guest without a vTPM in its trust boundary (OpenSNP)
 	tdx   TDXGuest    // an Intel TDX guest (OpenTDX)
 	nitro *nitroState // an AWS instance's NitroTPM (OpenNitroTPM)
+
+	google *googleState // a Google VM's virtual TPM (OpenGoogleVTPM)
 }
 
 func pcrSelection(pcrs ...int) tpm2.TPMLPCRSelection {
@@ -163,6 +176,10 @@ func (d *Device) measure() ([][]byte, error) {
 // Open measures the files into the PCR and prepares the keys. t is closed
 // by Close (also when Open fails).
 func Open(t transport.TPMCloser, opt Options) (d *Device, err error) {
+	return openTPM(t, opt, (*Device).openAK)
+}
+
+func openTPM(t transport.TPMCloser, opt Options, openKey func(*Device) error) (d *Device, err error) {
 	if opt.PCR < 8 || opt.PCR > 15 {
 		t.Close()
 		return nil, fmt.Errorf("PCR %d: use 8..15 (not resettable by software)", opt.PCR)
@@ -201,7 +218,7 @@ func Open(t transport.TPMCloser, opt Options) (d *Device, err error) {
 	if hex.EncodeToString(want) != hex.EncodeToString(d.value) {
 		return nil, fmt.Errorf("PCR %d changed while TIE measured: something else extends it", opt.PCR)
 	}
-	if err := d.openAK(); err != nil {
+	if err := openKey(d); err != nil {
 		return nil, err
 	}
 	return d, nil
@@ -231,6 +248,10 @@ func (d *Device) openAK() error {
 		}
 	}
 	if !d.opt.AllowNoAzure {
+		if _, err := (tpm2.NVReadPublic{NVIndex: tpm2.TPMHandle(GoogleAKCertIndex)}).Execute(d.t); err == nil {
+			return errors.New("this is a Google Cloud VM without SEV-SNP or Intel TDX: no CPU vendor signs for it. " +
+				"With an NVIDIA GPU in confidential mode there is google-vtpm, if Google's word is enough (docs/ATTESTATION.md)")
+		}
 		return errors.New("no Azure confidential VM attestation key (0x81000003) or HCL report (NV 0x01400001) in this TPM")
 	}
 	cp, err := tpm2.CreatePrimary{
@@ -412,7 +433,17 @@ func (d *Device) Evidence(nonce []byte, build []byte) (*Evidence, error) {
 		}
 		ev.Platform = p
 	}
-	pcrs := append(append([]int(nil), QuotedPCRs...), d.opt.PCR)
+	quoted := QuotedPCRs
+	if d.google != nil {
+		quoted = GooglePCRs
+		if err := d.googleEvidence(ev, nonce); err != nil {
+			return nil, err
+		}
+	}
+	pcrs := append([]int(nil), quoted...)
+	if !slices.Contains(pcrs, d.opt.PCR) {
+		pcrs = append(pcrs, d.opt.PCR)
+	}
 	for _, p := range pcrs {
 		v, err := readPCR(d.t, p)
 		if err != nil {

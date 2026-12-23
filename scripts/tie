@@ -2129,8 +2129,8 @@ def main(argv):
                    help="with --attest or --receipt: fetch what the evidence lacks from the CPU vendor (AMD: the chip's "
                         "certificate; Intel TDX: the collateral that gives the TCB status)")
     v.add_argument("--attest-platform", action="append", metavar="P",
-                   help="with --attest or --receipt: accept this platform and no other (azure-sev-snp, sev-snp, azure-tdx, tdx, nitrotpm; "
-                        "repeatable). Default: the confidential VMs, so not nitrotpm, which AWS vouches for")
+                   help="with --attest or --receipt: accept this platform and no other (azure-sev-snp, sev-snp, azure-tdx, tdx, nitrotpm, google-vtpm; "
+                        "repeatable). Default: the confidential VMs, so not nitrotpm, which AWS vouches for, or google-vtpm, which Google and NVIDIA do")
     v.add_argument("--pcr", action="append", metavar="N=HEX",
                    help="with --attest or --receipt: a pinned PCR value (nitrotpm: SHA-384)")
     v.add_argument("--engine-sha256", metavar="HEX",

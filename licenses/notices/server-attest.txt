@@ -18,3 +18,8 @@
   golang.org/x/sys, golang.org/x/crypto, google.golang.org/protobuf:
   License: BSD-3-Clause (GO-LICENSE.TXT, the same text).
   Copyright 2009 The Go Authors.
+  NVIDIA's open kernel modules
+  (https://github.com/NVIDIA/open-gpu-kernel-modules, 595.112.07): structure
+  layouts and numbers of the calls that ask a GPU for its report, from their
+  headers. License: MIT (the text in MIT-LLMASM.TXT).
+  Copyright (c) 2015-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.

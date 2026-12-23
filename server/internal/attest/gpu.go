@@ -4,8 +4,8 @@ import "crypto/sha256"
 
 // GPUReport is a report signed by an NVIDIA GPU: which chip answered a nonce,
 // and what it measured of its own firmware and settings. It names neither the
-// machine the GPU is in nor anything the GPU computed. No server serves one
-// yet (docs/ATTESTATION.md, "NVIDIA GPU reports").
+// machine the GPU is in nor anything the GPU computed. The server serves one
+// on google-vtpm (docs/ATTESTATION.md, "NVIDIA GPU reports").
 type GPUReport struct {
 	// Report: the SPDM 1.1 GET_MEASUREMENTS request and the GPU's signed
 	// response, one after the other, as NVIDIA's driver returns them.

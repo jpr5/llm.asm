@@ -8,7 +8,9 @@
 // outside the hardware's trust boundary, the SNP report itself carries
 // the nonce and the measurements in its REPORT_DATA (snp.go). On AWS
 // instances without SEV-SNP (Graviton) AWS itself signs, a weaker claim
-// that rests on no confidential-computing hardware (nitrotpm.go).
+// that rests on no confidential-computing hardware (nitrotpm.go). On Google
+// Cloud's VMs with an NVIDIA GPU Google signs for the VM and NVIDIA for the
+// GPU (google.go).
 //
 // No cryptography is implemented here. The keys behind the evidence live in
 // the TPM or the AMD secure processor, which make its signatures; receipts are
@@ -93,7 +95,8 @@ type Key struct {
 	Public []byte `json:"public"`
 	Handle string `json:"handle,omitempty"`
 	// Cert is the cloud's certificate for the attestation key, where the
-	// cloud provides one (Azure: NV index 0x01C101D0), DER. Informational.
+	// cloud provides one (Azure: NV index 0x01C101D0, informational; Google:
+	// NV index 0x01C10002, what the evidence rests on), DER.
 	Cert []byte `json:"cert,omitempty"`
 }
 
@@ -108,7 +111,9 @@ type Platform struct {
 	// REPORT_DATA = SHA-256(nonce) || the measurements replayed from zero;
 	// no TPM quote), "tdx" (an Intel TDX guest, Google Cloud: the same
 	// REPORT_DATA in a TD quote) or "nitrotpm" (an AWS instance's NitroTPM: a
-	// document AWS signs over the PCRs and the nonce; not a confidential VM).
+	// document AWS signs over the PCRs and the nonce; not a confidential VM)
+	// or "google-vtpm" (a Google Cloud VM's virtual TPM, whose key Google
+	// certifies, with an NVIDIA GPU's report; Google's word, google.go).
 	Type string `json:"type"`
 	// Document: the attestation document (nitrotpm), COSE_Sign1.
 	Document []byte `json:"document,omitempty"`
@@ -127,6 +132,8 @@ type Platform struct {
 	// certificate table of the extended report, or AMD's KDS at start); the
 	// verifier checks the VCEK or VLEK against AMD's roots embedded in
 	// go-sev-guest, not against Chain.
+	// google-vtpm: the CA certificates (PEM) between the attestation key's
+	// and Google's root.
 	VCEK  string `json:"vcek,omitempty"`
 	Chain string `json:"chain,omitempty"`
 	// UserData: the 64 bytes written to NV index 0x01400002 before the
@@ -162,7 +169,8 @@ type Evidence struct {
 	// Kind: empty for the server, KindBareMetal for the bare-metal image.
 	Kind string `json:"kind,omitempty"`
 	// EventLog: the firmware's TCG event log (crypto-agile format) as it
-	// stood before ExitBootServices (bare metal).
+	// stood before ExitBootServices (bare metal); google-vtpm: as the
+	// kernel keeps it.
 	EventLog []byte `json:"event_log,omitempty"`
 }
 

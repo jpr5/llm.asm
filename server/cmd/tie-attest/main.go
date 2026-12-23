@@ -17,7 +17,7 @@
 // connection the evidence came over. Expectations: --engine-sha256 H,
 // --server-sha256 H, --snp-measurement H (repeatable), --pcr N=H
 // (repeatable), --attest-platform P (repeatable; default: the confidential
-// VMs, so not nitrotpm), --allow-no-platform, --fetch-certs; for Intel TDX,
+// VMs, so not nitrotpm or google-vtpm), --allow-no-platform, --fetch-certs; for Intel TDX,
 // --tdx-measurement H and --rtmr N=H (repeatable) and --collateral FILE, and
 // --fetch-certs fetches Intel's collateral, without which the TCB status is
 // not checked (a warning says so; tdx.go); for the bare-metal
@@ -144,7 +144,7 @@ func (c *common) flags(fs *flag.FlagSet) {
 	oneVar(fs, &c.server, "server-sha256", "expected sha256 of the server binary")
 	fs.Var(&c.snp, "snp-measurement", "accepted SEV-SNP launch measurement, hex (repeatable); without it only the ones TIE has seen pass on Azure, elsewhere a warning")
 	fs.Var(&c.pcrs, "pcr", "pinned PCR value N=HEX (repeatable; nitrotpm: SHA-384 values)")
-	fs.Var(&c.platforms, "attest-platform", "accept this platform and no other: azure-sev-snp, sev-snp, azure-tdx, tdx or nitrotpm (repeatable; default: the confidential VMs, so not nitrotpm, which AWS vouches for)")
+	fs.Var(&c.platforms, "attest-platform", "accept this platform and no other: azure-sev-snp, sev-snp, azure-tdx, tdx, nitrotpm or google-vtpm (repeatable; default: the confidential VMs, so not nitrotpm, which AWS vouches for, or google-vtpm, which Google and NVIDIA do)")
 	fs.BoolVar(&c.noPlatform, "allow-no-platform", false, "accept evidence without a platform report (a TPM simulator; proves nothing about hardware)")
 	fs.BoolVar(&c.fetch, "fetch-certs", false, "fetch a missing VCEK from AMD's key distribution service; Intel TDX: fetch Intel's collateral and check the TCB status and revocation")
 	fs.BoolVar(&c.jsonOut, "json", false, "print the checks as JSON")

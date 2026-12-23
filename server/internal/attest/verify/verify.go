@@ -59,8 +59,8 @@ type Expect struct {
 	// elsewhere it is reported with a warning.
 	SNPMeasurements []string
 	// Platforms: the accepted Platform.Types, and no other. Empty: the
-	// confidential VMs. nitrotpm, which AWS vouches for and no CPU vendor,
-	// passes only when it is named here.
+	// confidential VMs. nitrotpm and google-vtpm, which the cloud vouches for
+	// and no CPU vendor, pass only when they are named here.
 	Platforms []string
 	// PCRs: pinned values of quoted PCRs (index -> hex).
 	PCRs map[int]string
@@ -87,6 +87,8 @@ type Expect struct {
 	roots map[string][]*trust.AMDRootCerts
 	// nitroRoots replaces AWS's Nitro root (tests).
 	nitroRoots *x509.CertPool
+	// googleRoots replaces Google's root (tests).
+	googleRoots *x509.CertPool
 	// nvidiaRoots replaces NVIDIA's device root (tests).
 	nvidiaRoots *x509.CertPool
 }
@@ -207,6 +209,9 @@ func pemBlocks(s string) []*x509.Certificate {
 // OK() is false if any failed.
 func Verify(ev *attest.Evidence, exp Expect) *Result {
 	r := verifyMachine(ev, exp)
+	if ev.GPU == nil && ev.Platform != nil && ev.Platform.Type == attest.PlatformGoogleVTPM {
+		r.add(false, "GPU report present (google-vtpm claims a genuine GPU)")
+	}
 	verifyGPU(r, ev, exp)
 	return r
 }
@@ -321,7 +326,12 @@ func verifyMachine(ev *attest.Evidence, exp Expect) *Result {
 	}
 
 	// 3. The platform: AMD's or Intel's signature over a report that covers the AK.
-	verifyPlatform(r, ev, akPub, exp)
+	if ev.Platform != nil && ev.Platform.Type == attest.PlatformGoogleVTPM {
+		r.add(!bare, "evidence of the server")
+		verifyGoogle(r, ev, akPub, sel, exp)
+	} else {
+		verifyPlatform(r, ev, akPub, exp)
+	}
 	if bare {
 		verifyBareMetal(r, ev, sel, exp)
 	} else if len(exp.ImageDigests) > 0 || exp.ConfigSHA256 != "" {

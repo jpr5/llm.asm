@@ -9,8 +9,9 @@ audit: they are the reference here) on the same rows:
                    reader on every path of the image (audit_exact.py's pass, integer
                    results 6 cycles), stalls, alignment, scoreboard waits
   whole tiles      k_kq4_imma_128 / k_kq6_imma_128 = the 64 x 128 kernel, bit for bit
+  operand reuse    every mark is on an operand the very next instruction reads again
   stream-K         + k_kq_fixup_128: the same values to rounding, whatever order
-                   the CTAs run in
+                   the CTAs run in, down to ranges of one step
   SwiGLU           k_kq4_glu_128 / k_kq6_glu_128 = the 64 x 128 GEMM over gate|up,
                    then k_swiglu_quant_q8_xs_batch: the down GEMM's int8 rows,
                    scales and XS, bit for bit (MUFU exact here, as both read it)
@@ -156,8 +157,33 @@ def static():
     return not bad
 
 
+def reuse():
+    """an operand marked for reuse (hi bits 58..60: slots a, b, c) is slot b of a product or a sum,
+    read again by the very next instruction, and not written by the first"""
+    code, syms = xemu.assemble('%include "kq128.inc"\n')
+    k = xemu.Kernels(code, syms, MACROS)
+    w = np.frombuffer(code[:len(code) // 16 * 16], np.uint64).reshape(-1, 2)
+    targets = {i.target for i in k.code.values() if i.name == "S_BRA"}
+    bad = marks = 0
+    for i, (lo, hi) in enumerate(w):
+        a = k.code.get(i * 16)
+        if a is None or a.name == "?" or not int(hi) >> 58 & 7:
+            continue
+        marks += 1
+        b, rb = k.code.get(i * 16 + 16), int(lo) >> 32 & 255
+        good = (int(hi) >> 58 & 7 == 2 and a.name in ("S_FMUL_R", "S_FFMA_R", "S_IMAD_R") and b is not None
+                and b.name == a.name and i * 16 + 16 not in targets and int(w[i + 1][0]) >> 32 & 255 == rb
+                and int(lo) >> 16 & 255 != rb)
+        bad += not good
+        if not good:
+            print("REUSE %#x %s" % (i * 16, a.name))
+    print("%s operand reuse: %d marks, %d wrong" % ("PASS" if marks and not bad else "FAIL", marks, bad))
+    return bool(marks) and not bad
+
+
 def main():
     ok = static()
+    ok &= reuse()
     ref = kernels('%macro S_PAD_256 0\nalign 256\n%endmacro\n%include "kernels_kq_imma_sm86.inc"\n')
     new = kernels('%include "kq128.inc"\n')
     try:
@@ -178,6 +204,14 @@ def main():
             r = gemm128(new, mem, wt, M, K, B, *a[:5], n, "rev")
             ok &= report("%s M=%d K=%d B=%d stream-K %d CTAs" % (wt, M, K, B, n), f, whole, exact=False)
             ok &= report("%s stream-K: CTA order" % wt, r, f)
+            # ranges of one, two and three steps (the loop ends in either half)
+            for n in (3, 4, 8):
+                M, K, B = 128, 512, 128
+                mem = xemu.Memory()
+                a = setup(mem, wt, M, K, B, np.random.default_rng(6))
+                whole = gemm128(new, mem, wt, M, K, B, *a[:5], 0, "fwd")
+                ok &= report("%s one tile in %d ranges" % (wt, n), gemm128(new, mem, wt, M, K, B, *a[:5], n, "fwd"),
+                             whole, exact=False)
             # gate|up with SwiGLU
             ff, K, B = 128, 512, 100
             mem = xemu.Memory()

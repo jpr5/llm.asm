@@ -14,7 +14,7 @@
 ; upstream's 128-register kernels end at R125; an L4 stopped k_kq4_imma_128
 ; at 176 with "Out Of Range Register"), rounded up to 8
 ; ============================================================================
-ROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kh_glu, OP_SWIGLU, k_kq4_glu_128, 184, 0xD000, 256, 1, q_kh_glu, 0, 0, 0
-ROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kh_glu, OP_SWIGLU, k_kq6_glu_128, 208, 0xD400, 256, 1, q_kh_glu, 0, 0, 0
-ROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_kh_dn, 0, k_kq4_imma_128, 184, 0xD000, 256, 1, q_kh_dn, 0, 0, 0
-ROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_kh_dn, 0, k_kq6_imma_128, 208, 0xD400, 256, 1, q_kh_dn, 0, 0, 0
+ROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kh_glu, OP_SWIGLU, k_kq4_glu_128, 232, 0xD000, 256, 1, q_kh_glu, 0, 0, 0
+ROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_Q8S, FMT_F32, PC_ANY, p_kh_glu, OP_SWIGLU, k_kq6_glu_128, 248, 0xD400, 256, 1, q_kh_glu, 0, 0, 0
+ROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_kh_dn, 0, k_kq4_imma_128, 232, 0xD000, 256, 1, q_kh_dn, 0, 0, 0
+ROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_kh_dn, 0, k_kq6_imma_128, 248, 0xD400, 256, 1, q_kh_dn, 0, 0, 0

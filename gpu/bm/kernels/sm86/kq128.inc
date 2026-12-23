@@ -11,9 +11,14 @@
 ; 64-deep step moves 1.5 fewer bytes a multiply-add through L2 and shared
 ; memory than the 64 x 128 tile (llama.cpp's MMQ tile for Q4_K / Q6_K on
 ; Ampere and Ada: mmq-config-ampere.cuh).
+; The step loop goes two 64-deep steps a turn, 32 slots a step: a slot starts
+; one tile's tensor ops, accumulates the tile of two slots before and does a
+; piece of the loads, of the next step's store and of the fetch of the one
+; after, so that the tensor cores, the FP32 units and the memory pipe work at
+; once.  Each step fetches two ahead, into one of two register sets.
 ;
-;   k_kq4_imma_128 / k_kq6_imma_128   block 256, R0..R175 / R0..R199 (QMD
-;     registers 184 / 208: the 2 the SM keeps, rounded up to 8), shmem 0xD000 /
+;   k_kq4_imma_128 / k_kq6_imma_128   block 256, R0..R223 / R0..R245 (QMD
+;     registers 232 / 248: the 2 the SM keeps, rounded up to 8), shmem 0xD000 /
 ;     0xD400 (the batched graphs' 64 KiB carveout). Upstream's constant bank
 ;     (k_gemm_kq4_imma_64x128) with tiles of 128 rows ([0x1a4] M/128, FX
 ;     partials 128 tok x 128 rows), plus [0x1b0] u32 rows a tile's index
@@ -75,6 +80,10 @@
 %define KH4_SSOFF       0x4C00
 %define KH6_SXOFF       0x5000
 
+; the next instruction reads the same register in operand slot b: the unit
+; keeps it (the operand reuse mark)
+%define RUB             (1 << 59)
+
 ; KH_DIVU q, r, a, b, t: upstream's KQ_DIVU (q = a / b, r = a - q b,
 ; fixed-latency instructions only). Clobbers t, P0, P1.
 %macro KH_DIVU 5
@@ -102,38 +111,6 @@
     %endrep
     S_IMAD_R            %2, %1, %4, RZ, CTRL_ALU(6)
     S_ISUB_R            %2, %3, %2, CTRL_ALU(6)
-%endmacro
-
-; upstream's KQ_ACCM: 8 accumulators of two 16x8 IMMA tiles whose int32
-; results sit on the magic 1.5*2^23: acc += ((bits - 1.5*2^23) * sx[tok]) * sw[row]
-; accA, intA, sxA0, sxA1, accB, intB, sxB0, sxB1, sw0 (row g), sw1 (row g+8)
-%macro KH_ACCM 10
-    %assign _k 0
-    %rep 4
-    S_FADD_I            (%2 + _k), (%2 + _k), 0xcb400000, CTRL_ALU(1)
-    %assign _k _k + 1
-    %endrep
-    %assign _k 0
-    %rep 4
-    S_FADD_I            (%6 + _k), (%6 + _k), 0xcb400000, CTRL_ALU(1)
-    %assign _k _k + 1
-    %endrep
-    S_FMUL_R            (%2 + 0), (%2 + 0), %3, CTRL_ALU(1)
-    S_FMUL_R            (%2 + 1), (%2 + 1), %4, CTRL_ALU(1)
-    S_FMUL_R            (%2 + 2), (%2 + 2), %3, CTRL_ALU(1)
-    S_FMUL_R            (%2 + 3), (%2 + 3), %4, CTRL_ALU(1)
-    S_FMUL_R            (%6 + 0), (%6 + 0), %7, CTRL_ALU(1)
-    S_FMUL_R            (%6 + 1), (%6 + 1), %8, CTRL_ALU(1)
-    S_FMUL_R            (%6 + 2), (%6 + 2), %7, CTRL_ALU(1)
-    S_FMUL_R            (%6 + 3), (%6 + 3), %8, CTRL_ALU(1)
-    S_FFMA_R            (%1 + 0), (%2 + 0), %9,  (%1 + 0), CTRL_ALU(1)
-    S_FFMA_R            (%1 + 1), (%2 + 1), %9,  (%1 + 1), CTRL_ALU(1)
-    S_FFMA_R            (%1 + 2), (%2 + 2), %10, (%1 + 2), CTRL_ALU(1)
-    S_FFMA_R            (%1 + 3), (%2 + 3), %10, (%1 + 3), CTRL_ALU(1)
-    S_FFMA_R            (%5 + 0), (%6 + 0), %9,  (%5 + 0), CTRL_ALU(1)
-    S_FFMA_R            (%5 + 1), (%6 + 1), %9,  (%5 + 1), CTRL_ALU(1)
-    S_FFMA_R            (%5 + 2), (%6 + 2), %10, (%5 + 2), CTRL_ALU(1)
-    S_FFMA_R            (%5 + 3), (%6 + 3), %10, (%5 + 3), CTRL_ALU(1)
 %endmacro
 
 ; LDSM offsets (stage 0) from R0 tid, R3 lane: R14 warp, R15 warp_m (0..3),
@@ -223,18 +200,20 @@
 ; ---------------------------------------------------------------------------
 ; Q4_K. Registers: R0..R7 A fragments (m0, m1), R8..R23 B fragments (n0..n7),
 ; R24..R39 IMMA results, R40..R55 sx (tokens 2t, 2t+1 of n0..n7), R128..R131
-; sw (rows g, g+8, g+16, g+24), R132..R135 the magic C, R136..R151 the
-; prefetched step (A nibbles, B, header or XS), R152 A, R154 B0, R156 B1,
-; R158 header / XS pointers, R160 A, R161 B, R162 scales / sx, R163 ss
-; stores, R164 / R165 A, R166 / R167 B LDSM, R168 sw, R169 sx, R170 -mw,
-; R171 ss reads, R172 step, R173 step end, R174 one, R175 XS bytes a step.
+; sw (rows g, g+8, g+16, g+24), R132..R135 the magic C, R136..R151 and
+; R208..R223 the two prefetched steps (A nibbles, B, header or XS), R152 A,
+; R154 B0, R156 B1, R158 header / XS pointers, R160 A, R161 B, R162 scales /
+; sx, R163 ss stores, R164 / R165 A, R166 / R167 B LDSM, R168 sw, R169 sx,
+; R170 -mw, R171 ss reads, R172 step, R173 step end, R174 one, R175 XS bytes
+; a step, R176..R187 the minimum's operands, R188..R205 store temporaries.
+; KH4_PREFETCH and KH4_STORE are a range's first step, before the loop.
 ; ---------------------------------------------------------------------------
 %macro KH4_PREFETCH 0
     S_LDG_E_128         R136, R152, 0, CTRL_WR(0, 1)
     S_LDG_E_128         R140, R154, 0, CTRL_WR(0, 1)
     S_LDG_E_128         R144, R156, 0, CTRL_WR(0, 1)
-    S_LDG_E_64          R148, R158, 0, CTRL_WR(1, 1), PRED_P2   ; {d, dmin}, {sc, m} of the row
-    S_LDG_E_128         R148, R158, 0, CTRL_WR(1, 1), PRED_P3   ; {sx, sx, ss, ss} of the token
+    S_LDG_E_64          R148, R158, 0, CTRL_WR(0, 1), PRED_P2   ; {d, dmin}, {sc, m} of the row
+    S_LDG_E_128         R148, R158, 0, CTRL_WR(0, 2), PRED_P3   ; {sx, sx, ss, ss} of the token
 %endmacro
 
 ; prefetched step -> the write stage (temps R0..R17)
@@ -302,68 +281,6 @@
     S_LOP3_I            R171, R171, KH_STG, LOP3_XOR, CTRL_ALU(6)
 %endmacro
 
-; one 32-deep sub-step: 16 IMMAs (two A tiles x eight B tiles) and their
-; accumulation; sub-step 0 loads sub-step 1's fragments as each set is read
-; for the last time
-%macro KH4_SUBSTEP 1
-%if %1 == 0
-    S_LDSM_16_M88_4     R0,  R164, 0x000, CTRL_WR(2, 1)
-    S_LDSM_16_M88_4     R4,  R164, 0x400, CTRL_WR(2, 1)
-    S_LDSM_16_M88_4     R8,  R166, 0x000, CTRL_WR(2, 1)
-    S_LDSM_16_M88_4     R12, R166, 0x400, CTRL_WR(2, 1)
-    S_LDSM_16_M88_4     R16, R166, 0x800, CTRL_WR(2, 1)
-    S_LDSM_16_M88_4     R20, R166, 0xC00, CTRL_WR(2, 1)
-%endif
-    S_LDS               R128, R168, (4*%1 + 0),   CTRL_WR(3, 1)
-    S_LDS               R129, R168, (4*%1 + 128), CTRL_WR(3, 1)
-    S_LDS               R130, R168, (4*%1 + 256), CTRL_WR(3, 1)
-    S_LDS               R131, R168, (4*%1 + 384), CTRL_WR(3, 1)
-    %assign _j 0
-    %rep 8
-    S_LDS_64            (40 + 2*_j), R169, (0x200*%1 + 32*_j), CTRL_WR(3, 1)
-    %assign _j _j + 1
-    %endrep
-    S_IMMA_16832_S8     R24, R0, R8,  R132, CTRL_WAIT(20, 6)  ; bars 2 (LDSM), 4
-    S_IMMA_16832_S8     R28, R0, R10, R132, CTRL_ALU(6)
-    S_IMMA_16832_S8     R32, R0, R12, R132, CTRL_ALU(6)
-    S_IMMA_16832_S8     R36, R0, R14, R132, CTRL_ALU(6)
-    S_NOP               CTRL_WAIT(8, 2)                     ; bar 3: sw, sx
-    KH_ACCM 64, 24, R40, R41, 68, 28, R42, R43, R128, R129
-    S_IMMA_16832_S8     R24, R0, R16, R132, CTRL_ALU(1)
-    S_IMMA_16832_S8     R28, R0, R18, R132, CTRL_ALU(1)
-    KH_ACCM 72, 32, R44, R45, 76, 36, R46, R47, R128, R129
-    S_IMMA_16832_S8     R32, R0, R20, R132, CTRL_ALU(1)
-    S_IMMA_16832_S8     R36, R0, R22, R132, CTRL_ALU(1)
-    KH_ACCM 80, 24, R48, R49, 84, 28, R50, R51, R128, R129
-    S_IMMA_16832_S8     R24, R4, R8,  R132, CTRL_ALU(1)
-    S_IMMA_16832_S8     R28, R4, R10, R132, CTRL_ALU(1)
-    KH_ACCM 88, 32, R52, R53, 92, 36, R54, R55, R128, R129
-%if %1 == 0
-    S_LDSM_16_M88_4     R0,  R165, 0x000, CTRL_WR(2, 1)
-    S_LDSM_16_M88_4     R8,  R167, 0x000, CTRL_WR(2, 1)
-%endif
-    S_IMMA_16832_S8     R32, R4, R12, R132, CTRL_ALU(1)
-    S_IMMA_16832_S8     R36, R4, R14, R132, CTRL_ALU(1)
-    KH_ACCM 96, 24, R40, R41, 100, 28, R42, R43, R130, R131
-%if %1 == 0
-    S_LDSM_16_M88_4     R12, R167, 0x400, CTRL_WR(2, 1)
-%endif
-    S_IMMA_16832_S8     R24, R4, R16, R132, CTRL_ALU(1)
-    S_IMMA_16832_S8     R28, R4, R18, R132, CTRL_ALU(1)
-    KH_ACCM 104, 32, R44, R45, 108, 36, R46, R47, R130, R131
-%if %1 == 0
-    S_LDSM_16_M88_4     R16, R167, 0x800, CTRL_WR(2, 1)
-%endif
-    S_IMMA_16832_S8     R32, R4, R20, R132, CTRL_ALU(1)
-    S_IMMA_16832_S8     R36, R4, R22, R132, CTRL_ALU(1)
-    KH_ACCM 112, 24, R48, R49, 116, 28, R50, R51, R130, R131
-%if %1 == 0
-    S_LDSM_16_M88_4     R4,  R165, 0x400, CTRL_WR(2, 1)
-    S_LDSM_16_M88_4     R20, R167, 0xC00, CTRL_WR(2, 1)
-%endif
-    KH_ACCM 120, 32, R52, R53, 124, 36, R54, R55, R130, R131
-%endmacro
-
 ; the minimum term of one BK=64 step on TF32 tensor cores (upstream's
 ; KQ4_MIN_TF32 for two A tiles x eight B tiles):
 ; acc[row, tok] += sum_k {-mw0, -mw1, x, x}[row] * {ss0, ss1, 0, 0}[tok]
@@ -411,6 +328,212 @@
     S_HMMA_1684_TF32    R124, R2, R11, R124, CTRL_ALU(8)
     S_BAR_SYNC          CTRL_ALU(6)                         ; lanes t < 2 read the stage the next STORE overwrites
 %%skip:
+%endmacro
+
+; ---------------------------------------------------------------------------
+; Q4_K, one 64-deep step: 32 slots of about 13 instructions, slot j issuing
+; IMMA j (sub-step j >> 4, A tile (j >> 3) & 1, B tile j & 7) into result bank
+; j & 3 and accumulating IMMA j - 2, so the tensor unit, the FP32 units and
+; shared memory work at once; a register is loaded for sub-step 1 in the slot
+; after its last reader. The minimum term of B tile n joins its accumulators
+; as soon as sub-step 1's product is in (the order of the additions is
+; upstream's: sub-step 0, sub-step 1, minimum).
+; Scoreboards: 0 the prefetch, 1 sw 2..3 and sx of tiles 4..7, 2 A0 and B 0..3,
+; 3 sw 0..1 and sx of tiles 0..3, 4 A1 and B 4..7, 5 the store's sources and
+; the minimum's operands. R176..R183 ss of the 8 tiles, R184..R187 -mw.
+; ---------------------------------------------------------------------------
+; the accumulation of IMMA result %1 (0..31); %2 the slot, whose first load
+; goes between the products and the sums
+%macro KH4_ACC 3
+    %assign _b 24 + 4 * ((%1) & 3)
+    %assign _x 40 + 2 * ((%1) & 7)
+    %assign _w 128 + 2 * (((%1) >> 3) & 1)
+    %assign _a 64 + 32 * (((%1) >> 3) & 1) + 4 * ((%1) & 7)
+    %assign _q ((%1) & 15) == 0
+    %assign _y ((%1) & 15) == 4
+    S_FADD_I            (_b + 0), (_b + 0), 0xcb400000, CTRL_ALU(1)
+    S_FADD_I            (_b + 2), (_b + 2), 0xcb400000, CTRL_ALU(1)
+    S_FADD_I            (_b + 1), (_b + 1), 0xcb400000, CTRL_ALU(1)
+    S_FADD_I            (_b + 3), (_b + 3), 0xcb400000, CTRL_ALU(1)
+    S_FMUL_R            (_b + 0), (_b + 0), (_x + 0), CTRL_WAIT((_q + _y) * 8, 1) | RUB
+    S_FMUL_R            (_b + 2), (_b + 2), (_x + 0), CTRL_ALU(1)
+    S_FMUL_R            (_b + 1), (_b + 1), (_x + 1), CTRL_ALU(1) | RUB
+    S_FMUL_R            (_b + 3), (_b + 3), (_x + 1), CTRL_ALU(2)
+    KH4_LOAD            %2, 0, %3
+    S_FFMA_R            (_a + 0), (_b + 0), (_w + 0), (_a + 0), CTRL_ALU(1) | RUB
+    S_FFMA_R            (_a + 1), (_b + 1), (_w + 0), (_a + 1), CTRL_ALU(1)
+    S_FFMA_R            (_a + 2), (_b + 2), (_w + 1), (_a + 2), CTRL_ALU(1) | RUB
+    S_FFMA_R            (_a + 3), (_b + 3), (_w + 1), (_a + 3), CTRL_ALU(1)
+%endmacro
+
+; tile %1's (0..15) minimum: {-mw0, -mw1, x, x}[row] {ss0, ss1, 0, 0}[token]
+%macro KH4_MINTILE 1
+%if %1 == 0
+    S_HMMA_1684_TF32    64, R184, R176, 64, CTRL_WAIT(32, 1)
+%else
+    S_HMMA_1684_TF32    (64 + 4 * (%1)), (184 + 2 * ((%1) >> 3)), (176 + ((%1) & 7)), (64 + 4 * (%1)), CTRL_ALU(1)
+%endif
+%endmacro
+
+; the loads of slot %1: %2 0 between its products and sums, 1 at its end
+%macro KH4_LOAD 3
+%if %2 == 0
+%if %1 == 8
+    S_LDSM_16_M88_4     R0,  R165, 0x000, CTRL_WR(2, 1)
+%elif %1 == 10
+    S_LDS               R128, R168, 4,         CTRL_WR(3, 1)
+%elif %1 == 11
+    S_LDSM_16_M88_4     R8,  R167, 0x000, CTRL_WR(2, 1)
+%elif %1 == 12
+    S_LDS               R129, R168, (4 + 128), CTRL_WR(3, 1)
+%elif %1 == 13
+    S_LDSM_16_M88_4     R12, R167, 0x400, CTRL_WR(2, 1)
+%elif %1 == 15
+    S_LDSM_16_M88_4     R16, R167, 0x800, CTRL_WR(4, 1)
+%elif %1 == 17
+    S_LDSM_16_M88_4     R20, R167, 0xC00, CTRL_WR(4, 1)
+%elif %1 == 18
+    S_LDSM_16_M88_4     R4,  R165, 0x400, CTRL_WR(4, 1)
+%elif %1 == 19
+    S_LDS               R130, R168, (4 + 256), CTRL_WR(3, 1)
+%elif %1 == 20
+    S_LDS               R131, R168, (4 + 384), CTRL_WR(3, 1)
+%elif %3 && %1 >= 3 && %1 <= 6                   ; the minimum's operands
+    S_LDS               (184 + %1 - 3), R170, (128 * (%1 - 3)), CTRL_WR(5, 1)
+%endif
+%else
+%if %1 >= 10 && %1 <= 17
+    S_LDS_64            (40 + 2 * (%1 - 10)), R169, (0x200 + 32 * (%1 - 10)), CTRL_WR(3, 1)
+%elif %3 && %1 >= 2 && %1 <= 9
+    S_LDS               (176 + %1 - 2), R171, (64 * (%1 - 2)), CTRL_WR(5, 1)
+%endif
+%endif
+%endmacro
+
+; the prefetch of the step at the pointers into set %1 on scoreboard %2, for
+; the threads in %3 (P4 / P5: the step exists), then the pointers a step on
+; (KH4_ADVANCE, once the addresses are read)
+%macro KH4_PREFETCH_SET 4
+    S_LDG_E_128         (%1 + 0), R152, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
+    S_LDG_E_128         (%1 + 4), R154, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
+    S_LDG_E_128         (%1 + 8), R156, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), %3
+    S_BRA               %%skip, %4, CTRL_ALU(5)
+    S_LDG_E_64          (%1 + 12), R158, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 1), PRED_P2
+    S_LDG_E_128         (%1 + 12), R158, 0, CTRL_WR_RD_WAIT(%2, 5, 0, 2), PRED_P3
+%%skip:
+%endmacro
+
+; the next step's store (KH4_STORE), a piece a slot from slot KH4_ST on, in
+; R188..R205; the barrier in slot 10 lets it overwrite the stage before
+%define KH4_ST          19
+%macro KH4_STORE_PIECE 3
+%if %1 == 0
+    S_LOP3_I            R188, (%2 + 0), 0x0f0f0f0f, LOP3_AND, CTRL_WAIT(1 << %3, 1)
+    S_LOP3_I            R189, (%2 + 1), 0x0f0f0f0f, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R190, (%2 + 2), 0x0f0f0f0f, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R191, (%2 + 3), 0x0f0f0f0f, LOP3_AND, CTRL_ALU(1)
+%elif %1 == 1
+    S_SHF_R_U32_I       R192, (%2 + 0), 4, CTRL_ALU(1)
+    S_SHF_R_U32_I       R193, (%2 + 1), 4, CTRL_ALU(1)
+    S_SHF_R_U32_I       R194, (%2 + 2), 4, CTRL_ALU(1)
+    S_SHF_R_U32_I       R195, (%2 + 3), 4, CTRL_ALU(1)
+    S_STS_128           R160, 0, R188, CTRL_RD(5, 1)        ; weights 16c .. 16c+15
+%elif %1 == 2
+    S_LOP3_I            R196, R160, 0x20, LOP3_XOR, CTRL_ALU(1)
+    S_LOP3_I            R192, R192, 0x0f0f0f0f, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R193, R193, 0x0f0f0f0f, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R194, R194, 0x0f0f0f0f, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R195, R195, 0x0f0f0f0f, LOP3_AND, CTRL_ALU(1)
+%elif %1 == 3
+    S_STS_128           R161, 0, (%2 + 4), CTRL_RD(5, 1)
+%elif %1 == 4
+    S_STS_128           R196, 0, R192, CTRL_RD(5, 1)        ; weights 32 + 16c ..
+%elif %1 == 5
+    S_STS_128           R161, 0x1000, (%2 + 8), CTRL_RD(5, 1)
+%elif %1 == 6
+    S_F16_TO_F32_H0     R204, (%2 + 12), CTRL_ALU(1), PRED_P2    ; d
+    S_F16_TO_F32_H1     R205, (%2 + 12), CTRL_ALU(1), PRED_P2    ; dmin
+    S_PRMT_I            R200, (%2 + 13), 0x4440, RZ, CTRL_ALU(1), PRED_P2  ; sc_lo
+    S_PRMT_I            R201, (%2 + 13), 0x4441, RZ, CTRL_ALU(1), PRED_P2  ; sc_hi
+    S_PRMT_I            R202, (%2 + 13), 0x4442, RZ, CTRL_ALU(1), PRED_P2  ; m_lo
+    S_PRMT_I            R203, (%2 + 13), 0x4443, RZ, CTRL_ALU(1), PRED_P2  ; m_hi
+%elif %1 == 7
+    S_FMUL_I            R205, R205, 0xbf800000, CTRL_ALU(1), PRED_P2  ; -dmin
+    S_I2F_S32           R200, R200, CTRL_ALU(1), PRED_P2
+    S_I2F_S32           R201, R201, CTRL_ALU(1), PRED_P2
+    S_I2F_S32           R202, R202, CTRL_ALU(1), PRED_P2
+    S_I2F_S32           R203, R203, CTRL_ALU(1), PRED_P2
+    S_STS               R162, 0, (%2 + 12), CTRL_RD(5, 1), PRED_P3
+%elif %1 == 8
+    S_FMUL_R            R200, R200, R204, CTRL_ALU(1), PRED_P2        ; sw0
+    S_FMUL_R            R201, R201, R204, CTRL_ALU(1), PRED_P2        ; sw1
+    S_FMUL_R            R202, R202, R205, CTRL_ALU(1), PRED_P2        ; -mw0
+    S_FMUL_R            R203, R203, R205, CTRL_ALU(1), PRED_P2        ; -mw1
+    S_STS               R162, 0x200, (%2 + 13), CTRL_RD(5, 1), PRED_P3
+%elif %1 == 9
+    S_STS_128           R162, 0, R200, CTRL_RD(5, 1), PRED_P2
+    S_STS_64            R163, 0, (%2 + 14), CTRL_RD(5, 1), PRED_P3
+%endif
+%endmacro
+
+; %1 0: the first step of a pair, 1: the second, with the pair's minimum
+%macro KH4_STEP 1
+    S_LDSM_16_M88_4     R0,  R164, 0x000, CTRL_WR(2, 1)
+    S_LDSM_16_M88_4     R8,  R166, 0x000, CTRL_WR(2, 1)
+    S_LDS               R128, R168, 0,   CTRL_WR(3, 1)
+    S_LDS               R129, R168, 128, CTRL_WR(3, 1)
+    S_LDS_64            R40, R169, 0x00, CTRL_WR(3, 1)
+    S_LDS_64            R42, R169, 0x20, CTRL_WR(3, 1)
+    S_LDSM_16_M88_4     R12, R166, 0x400, CTRL_WR(2, 1)
+    S_LDS_64            R44, R169, 0x40, CTRL_WR(3, 1)
+    S_LDS_64            R46, R169, 0x60, CTRL_WR(3, 2)
+    %assign _j 0
+    %rep 32
+    %assign _n _j & 7
+    %assign _s ((_j & 15) == 0) * 4 + ((_j & 15) == 4) * 16
+%if _j == 1 || _j == 2
+    %assign _t 15 - 4 * _j
+%else
+    %assign _t 1
+%endif
+    S_IMMA_16832_S8     (24 + 4 * (_j & 3)), (4 * ((_j >> 3) & 1)), (8 + 2 * _n), R132, CTRL_WAIT(_s, _t)
+%if _j == 0
+    S_LDSM_16_M88_4     R16, R166, 0x800, CTRL_WR(4, 1)
+    S_LDSM_16_M88_4     R20, R166, 0xC00, CTRL_WR(4, 1)
+    S_LDSM_16_M88_4     R4,  R164, 0x400, CTRL_WR(4, 1)
+    S_LDS               R130, R168, 256, CTRL_WR(3, 1)
+    S_LDS               R131, R168, 384, CTRL_WR(3, 1)
+    S_LDS_64            R48, R169, 0x80, CTRL_WR(3, 1)
+    S_LDS_64            R50, R169, 0xA0, CTRL_WR(3, 1)
+    S_LDS_64            R52, R169, 0xC0, CTRL_WR(3, 1)
+    S_LDS_64            R54, R169, 0xE0, CTRL_WR(3, 1)
+%endif
+%if _j >= 2
+    KH4_ACC             (_j - 2), _j, %1
+%endif
+%if %1 && _j >= 19
+    KH4_MINTILE         (_j - 19)
+%endif
+    KH4_LOAD            _j, 1, %1
+%if %1 && _j == 10
+    S_BAR_SYNC          CTRL_WAIT(32, 6)                    ; the minimum's operands are in: the store may overwrite
+%elif _j >= KH4_ST
+    KH4_STORE_PIECE     (_j - KH4_ST), (208 - 72 * %1), (1 - %1)
+%endif
+    %assign _j _j + 1
+    %endrep
+    KH4_ACC             30, 32, %1
+%if %1
+    KH4_MINTILE         13
+%endif
+    KH4_ACC             31, 33, %1
+%if %1
+    KH4_MINTILE         14
+%endif
+%if %1
+    S_NOP               CTRL_ALU(4)
+    KH4_MINTILE         15
+%endif
 %endmacro
 
 ; per-tile pointers and stage-0 offsets (bm R62, bn R63, k0 R59). In: R0 tid,
@@ -595,105 +718,250 @@
     S_LOP3_I            R178, R178, KH_STG, LOP3_XOR, CTRL_ALU(6)
 %endmacro
 
-; one A tile x two B tiles (upstream's KQ6_GROUP, split in two so a group's
-; IMMAs run while the group before is accumulated): KH6_MMA %1 the result
-; bank (R24 or R184: lo B0, hi B0, lo B1, hi B1 at +0, +4, +8, +12), %2 A
-; frag, %3 / %4 B pairs; KH6_ACC %1 the bank, %2 / %3 accumulators, %4 / %5
-; sx pairs, %6 / %7 {sc_lo, sc_hi} of rows g / g+8, %8 {d_g, d_g+8}:
-; v = lo sc_lo + hi sc_hi in int32, acc += (v sx) d
-%macro KH6_MMA 4
-    S_IMMA_16816_S8     (%1 + 0),  %2, %3, RZ, CTRL_ALU(4)
-    S_IMMA_16816_S8     (%1 + 4),  (%2 + 2), (%3 + 1), RZ, CTRL_ALU(4)
-    S_IMMA_16816_S8     (%1 + 8),  %2, %4, RZ, CTRL_ALU(4)
-    S_IMMA_16816_S8     (%1 + 12), (%2 + 2), (%4 + 1), RZ, CTRL_ALU(4)
-%endmacro
-%macro KH6_ACC 8
-    %assign _i 0
-    %rep 4
-    S_IMAD_R            (%1 + _i), (%1 + _i), (%6 + (_i / 2) * (%7 - %6)), RZ, CTRL_ALU(1)
-    S_IMAD_R            (%1 + 8 + _i), (%1 + 8 + _i), (%6 + (_i / 2) * (%7 - %6)), RZ, CTRL_ALU(1)
-    %assign _i _i + 1
-    %endrep
-    %assign _i 0
-    %rep 4
-    S_IMAD_R            (%1 + _i), (%1 + 4 + _i), (%6 + (_i / 2) * (%7 - %6) + 1), (%1 + _i), CTRL_ALU(1)
-    S_IMAD_R            (%1 + 8 + _i), (%1 + 12 + _i), (%6 + (_i / 2) * (%7 - %6) + 1), (%1 + 8 + _i), CTRL_ALU(1)
-    %assign _i _i + 1
-    %endrep
-    %assign _i 0
-    %rep 4
-    S_I2F_S32           (%1 + _i), (%1 + _i), CTRL_ALU(1)
-    S_I2F_S32           (%1 + 8 + _i), (%1 + 8 + _i), CTRL_ALU(1)
-    %assign _i _i + 1
-    %endrep
-    %assign _i 0
-    %rep 4
-    S_FMUL_R            (%1 + _i), (%1 + _i), (%4 + (_i & 1)), CTRL_ALU(1)
-    S_FMUL_R            (%1 + 8 + _i), (%1 + 8 + _i), (%5 + (_i & 1)), CTRL_ALU(1)
-    %assign _i _i + 1
-    %endrep
-    %assign _i 0
-    %rep 4
-    S_FFMA_R            (%2 + _i), (%1 + _i), (%8 + (_i / 2)), (%2 + _i), CTRL_ALU(1)
-    S_FFMA_R            (%3 + _i), (%1 + 8 + _i), (%8 + (_i / 2)), (%3 + _i), CTRL_ALU(1)
-    %assign _i _i + 1
-    %endrep
+; ---------------------------------------------------------------------------
+; Q6_K, one 64-deep step in 32 slots, as KH4_STEP: slot j issues tile j's two
+; IMMAs (16 deep each) into bank j & 3 and accumulates tile j - 2. The step
+; after next is fetched in slots 3..8 and the next one stored in slots
+; KH6_ST..; the d of a row is loaded once a step.
+; R200..R221 the second prefetched set (R140..R161's layout), R222..R245 the
+; address and store temporaries. Scoreboards: 0 / 1 the sets, 2 A0 and B 0..3,
+; 3 scales and sx, 4 A1 and B 4..7, 5 addresses and store sources.
+; ---------------------------------------------------------------------------
+%define KH6_ST          17
+; the first register of tile %1's bank (0..31)
+%define KH6_BANK(j)     (24 + 8 * ((j) & 1) + 160 * (((j) >> 1) & 1))
+
+; %1 the tile to accumulate or -1, %2 the slot
+%macro KH6_SLOT 2
+%if %1 >= 0
+    %assign _b KH6_BANK(%1)
+    %assign _x 40 + 2 * ((%1) & 7)
+    %assign _w 128 + 4 * (((%1) >> 3) & 1)
+    %assign _d 136 + 2 * (((%1) >> 3) & 1)
+    %assign _a 64 + 32 * (((%1) >> 3) & 1) + 4 * ((%1) & 7)
+    %assign _q (((%1) & 3) == 0 && ((%1) & 8) == 0) * 8
+    S_IMAD_R            (_b + 0), (_b + 0), (_w + 0), RZ, CTRL_WAIT(_q, 1) | RUB
+    S_IMAD_R            (_b + 1), (_b + 1), (_w + 0), RZ, CTRL_ALU(1)
+    S_IMAD_R            (_b + 2), (_b + 2), (_w + 2), RZ, CTRL_ALU(1) | RUB
+    S_IMAD_R            (_b + 3), (_b + 3), (_w + 2), RZ, CTRL_ALU(2)
+%endif
+%if %2 < 32
+    %assign _m ((%2) >> 3) & 1
+    %assign _n (%2) & 7
+    %assign _c KH6_BANK(%2)
+    %assign _s ((%2 & 15) == 0) * 4 + ((%2 & 15) == 4) * 16
+    S_IMMA_16816_S8     (_c + 0), (4 * _m), (8 + 2 * _n), RZ, CTRL_WAIT(_s, 1)
+%else
+    S_NOP               CTRL_ALU(1)
+%endif
+%if %1 >= 0
+    S_IMAD_R            (_b + 0), (_b + 4), (_w + 1), (_b + 0), CTRL_ALU(1) | RUB
+    S_IMAD_R            (_b + 1), (_b + 5), (_w + 1), (_b + 1), CTRL_ALU(1)
+    S_IMAD_R            (_b + 2), (_b + 6), (_w + 3), (_b + 2), CTRL_ALU(1) | RUB
+    S_IMAD_R            (_b + 3), (_b + 7), (_w + 3), (_b + 3), CTRL_ALU(2)
+%endif
+%if %2 < 32
+    S_IMMA_16816_S8     (_c + 4), (4 * _m + 2), (9 + 2 * _n), RZ, CTRL_ALU(1)
+%else
+    S_NOP               CTRL_ALU(1)
+%endif
+%if %1 >= 0
+    S_I2F_S32           (_b + 0), (_b + 0), CTRL_ALU(1)
+    S_I2F_S32           (_b + 1), (_b + 1), CTRL_ALU(1)
+    S_I2F_S32           (_b + 2), (_b + 2), CTRL_ALU(1)
+    S_I2F_S32           (_b + 3), (_b + 3), CTRL_ALU(3)
+    KH6_LOAD            %2, 0
+    S_NOP               CTRL_ALU(1)
+    S_FMUL_R            (_b + 0), (_b + 0), (_x + 0), CTRL_ALU(1) | RUB
+    S_FMUL_R            (_b + 2), (_b + 2), (_x + 0), CTRL_ALU(1)
+    S_FMUL_R            (_b + 1), (_b + 1), (_x + 1), CTRL_ALU(1) | RUB
+    S_FMUL_R            (_b + 3), (_b + 3), (_x + 1), CTRL_ALU(2)
+    KH6_LOAD            %2, 1
+    S_FFMA_R            (_a + 0), (_b + 0), (_d + 0), (_a + 0), CTRL_ALU(1) | RUB
+    S_FFMA_R            (_a + 1), (_b + 1), (_d + 0), (_a + 1), CTRL_ALU(1)
+    S_FFMA_R            (_a + 2), (_b + 2), (_d + 1), (_a + 2), CTRL_ALU(1) | RUB
+    S_FFMA_R            (_a + 3), (_b + 3), (_d + 1), (_a + 3), CTRL_ALU(1)
+%endif
 %endmacro
 
-%macro KH6_SUBSTEP 1
-%if %1 == 0
-    S_LDSM_16_M88_4     R0,  R173, 0x000, CTRL_WR(2, 1)
-    S_LDSM_16_M88_4     R4,  R173, 0x400, CTRL_WR(2, 1)
-    S_LDSM_16_M88_4     R8,  R175, 0x000, CTRL_WR(2, 1)
-    S_LDSM_16_M88_4     R12, R175, 0x400, CTRL_WR(2, 1)
-    S_LDSM_16_M88_4     R16, R175, 0x800, CTRL_WR(2, 1)
-    S_LDSM_16_M88_4     R20, R175, 0xC00, CTRL_WR(2, 1)
+; sub-step 1's loads, each after its registers' last reader
+%macro KH6_LOAD 2
+%if %2 == 0
+%if %1 == 8
+    S_LDSM_16_M88_4     R0,  R174, 0x000, CTRL_WR(2, 1)
+%elif %1 == 10
+    S_LDS_64            R128, R177, 8,         CTRL_WR(3, 1)
+%elif %1 == 11
+    S_LDSM_16_M88_4     R8,  R176, 0x000, CTRL_WR(2, 1)
+%elif %1 == 12
+    S_LDS_64            R130, R177, (8 + 256), CTRL_WR(3, 1)
+%elif %1 == 13
+    S_LDSM_16_M88_4     R12, R176, 0x400, CTRL_WR(2, 1)
+%elif %1 == 15
+    S_LDSM_16_M88_4     R16, R176, 0x800, CTRL_WR(4, 1)
+%elif %1 == 17
+    S_LDSM_16_M88_4     R20, R176, 0xC00, CTRL_WR(4, 1)
+%elif %1 == 18
+    S_LDSM_16_M88_4     R4,  R174, 0x400, CTRL_WR(4, 1)
+%elif %1 == 19
+    S_LDS_64            R132, R177, (8 + 512), CTRL_WR(3, 1)
+%elif %1 == 20
+    S_LDS_64            R134, R177, (8 + 768), CTRL_WR(3, 1)
 %endif
-    S_LDS_64            R128, R177, (8*%1 + 0),   CTRL_WR(3, 1)
-    S_LDS_64            R130, R177, (8*%1 + 256), CTRL_WR(3, 1)
-    S_LDS_64            R132, R177, (8*%1 + 512), CTRL_WR(3, 1)
-    S_LDS_64            R134, R177, (8*%1 + 768), CTRL_WR(3, 1)
-    S_LDS               R136, R177, 16,       CTRL_WR(3, 1)  ; d of rows g, g+8, g+16, g+24
+%elif %1 >= 11 && %1 <= 18
+    S_LDS_64            (40 + 2 * (%1 - 11)), R178, (0x200 + 32 * (%1 - 11)), CTRL_WR(3, 1)
+%endif
+%endmacro
+
+; the fetch of step R179 (the loop's step + 2) into set %2 (R140's place) on
+; scoreboard %3, piece %1; P5: it exists. KH6_PREFETCH's addresses.
+%macro KH6_FETCH_PIECE 3
+%if %1 == 0
+    S_SHF_R_U32_I       R222, R179, 2, CTRL_WAIT(32, 1)     ; sb
+    S_LOP3_I            R223, R179, 2, LOP3_AND, CTRL_ALU(1) ; 2n
+%elif %1 == 1
+    S_IMAD_I            R224, R222, 192, RZ, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R232, R179, 4, R168, CTRL_ALU(1)    ; P2: the scale word
+    S_IMAD_I            R234, R222, 2, R183, CTRL_ALU(1)    ; nb 16 + 2 sb
+%elif %1 == 2
+    S_IMAD_I            R225, R223, 32, R224, CTRL_ALU(1)   ; sb 192 + 64 n
+    S_IMAD_I            R226, R223, 16, R224, CTRL_ALU(1)   ; sb 192 + 32 n
+    S_IMAD_WIDE_U32_R   R236, R234, R181, R168, CTRL_ALU(1)
+%elif %1 == 3
+    S_IMAD_WIDE_U32_R   R228, R225, R181, R162, CTRL_ALU(1)
+    S_IADD3_I           R227, R226, 128, RZ, CTRL_ALU(1)
+    S_LDG_E_128         (%2 + 12), R164, 0, CTRL_WR_RD_WAIT(%3, 5, 0, 1), PRED_P5
+    S_LDG_E_128         (%2 + 16), R166, 0, CTRL_WR_RD_WAIT(%3, 5, 0, 1), PRED_P5
+%elif %1 == 4
+    S_IMAD_WIDE_U32_R   R230, R227, R181, R162, CTRL_ALU(1)
+    S_LDG_E_128         (%2 + 0), R228, 0,  CTRL_WR_RD_WAIT(%3, 5, 0, 1), PRED_P5
+    S_LDG_E_128         (%2 + 4), R228, 32, CTRL_WR_RD_WAIT(%3, 5, 0, 1), PRED_P5
+%elif %1 == 5
+    S_LDG_E_128         (%2 + 8), R230, 0,  CTRL_WR_RD_WAIT(%3, 5, 0, 1), PRED_P5
+    S_BRA               %%skip, PRED_NP5, CTRL_ALU(5)
+    S_LDG_E             (%2 + 20), R232, 0, CTRL_WR_RD_WAIT(%3, 5, 0, 1), PRED_P2
+    S_LDG_E_U16         (%2 + 21), R236, 0, CTRL_WR_RD_WAIT(%3, 5, 0, 1), PRED_P2
+    S_LDG_E_64          (%2 + 20), R168, 0, CTRL_WR_RD_WAIT(%3, 5, 0, 1), PRED_P3
+%%skip:
+%endif
+%endmacro
+
+; KH6_STORE from set %2 (scoreboard %3), piece %1; P0: the step stored is odd
+%macro KH6_STORE_PIECE 3
+%if %1 == 0
+    %assign _i 0
+    %rep 4
+%if _i == 0
+    S_SHF_R_U32_I       (%2 + _i), (%2 + _i), 4, CTRL_WAIT((1 << %3) + 32, 1), PRED_P0
+%else
+    S_SHF_R_U32_I       (%2 + _i), (%2 + _i), 4, CTRL_ALU(1), PRED_P0
+%endif
+    %assign _i _i + 1
+    %endrep
+    S_STS_128           R171, 0,      (%2 + 12), CTRL_RD(5, 1)
+%elif %1 == 1
+    %assign _i 0
+    %rep 4
+    S_SHF_R_U32_I       (%2 + 4 + _i), (%2 + 4 + _i), 4, CTRL_ALU(1), PRED_P0
+    S_SHL_I             (%2 + 8 + _i), (%2 + 8 + _i), 4, CTRL_ALU(1), PRED_NP0
+    %assign _i _i + 1
+    %endrep
+    S_LOP3_I            R222, R170, 0x20, LOP3_XOR, CTRL_ALU(1)
+%elif %1 == 2
+    S_STS_128           R171, 0x1000, (%2 + 16), CTRL_RD(5, 1)
+    %assign _i 0
+    %rep 4
+    S_LOP3_I            (224 + _i), (%2 + 8 + _i), 0x30303030, LOP3_AND, CTRL_ALU(1)
+    S_SHF_R_U32_I       (228 + _i), (%2 + 8 + _i), 2, CTRL_ALU(1)
+    %assign _i _i + 1
+    %endrep
+%elif %1 == 3
+    %assign _i 0
+    %rep 4
+    S_LOP3_3I           (232 + _i), (%2 + _i), 0x0f0f0f0f, (224 + _i), LOP3_AB_OR_C, CTRL_ALU(1)
+    S_LOP3_I            (228 + _i), (228 + _i), 0x30303030, LOP3_AND, CTRL_ALU(1)
+    %assign _i _i + 1
+    %endrep
+%elif %1 == 4
+    %assign _i 0
+    %rep 4
+    S_IADD3_I           (232 + _i), (232 + _i), 0x60606060, RZ, CTRL_ALU(1)
+    S_LOP3_3I           (236 + _i), (%2 + 4 + _i), 0x0f0f0f0f, (228 + _i), LOP3_AB_OR_C, CTRL_ALU(1)
+    %assign _i _i + 1
+    %endrep
+%elif %1 == 5
+    %assign _i 0
+    %rep 4
+    S_LOP3_I            (232 + _i), (232 + _i), 0x80808080, LOP3_XOR, CTRL_ALU(1)   ; q - 32
+    S_IADD3_I           (236 + _i), (236 + _i), 0x60606060, RZ, CTRL_ALU(1)
+    %assign _i _i + 1
+    %endrep
+%elif %1 == 6
+    S_STS_128           R170, 0, R232, CTRL_RD(5, 1)        ; weights 16c .. 16c+15
+    %assign _i 0
+    %rep 4
+    S_LOP3_I            (236 + _i), (236 + _i), 0x80808080, LOP3_XOR, CTRL_ALU(1)
+    %assign _i _i + 1
+    %endrep
+    S_F16_TO_F32_H0     R223, (%2 + 21), CTRL_ALU(1), PRED_P2     ; d
+%elif %1 == 7
+    S_PRMT_I            R240, (%2 + 20), 0x8880, RZ, CTRL_ALU(1), PRED_P2
+    S_PRMT_I            R241, (%2 + 20), 0x9991, RZ, CTRL_ALU(1), PRED_P2
+    S_PRMT_I            R242, (%2 + 20), 0xaaa2, RZ, CTRL_ALU(1), PRED_P2
+    S_PRMT_I            R243, (%2 + 20), 0xbbb3, RZ, CTRL_ALU(1), PRED_P2
+    S_STS               R172, 16, R223, CTRL_RD(5, 1), PRED_P2
+    S_STS               R172, 0,     (%2 + 20), CTRL_RD(5, 1), PRED_P3
+%elif %1 == 8
+    S_STS_128           R222, 0, R236, CTRL_RD(5, 1)        ; weights 32 + 16c ..
+%elif %1 == 9
+    S_STS               R172, 0x200, (%2 + 21), CTRL_RD(5, 1), PRED_P3
+    S_STS_128           R172, 0, R240, CTRL_RD(5, 1), PRED_P2   ; int32 sc[4] of this step
+%endif
+%endmacro
+
+; %1: 0 the pair's first step, 1 its second (the sets change places)
+%macro KH6_STEP 1
+    S_LDSM_16_M88_4     R0,  R173, 0x000, CTRL_WR(2, 1)
+    S_LDSM_16_M88_4     R8,  R175, 0x000, CTRL_WR(2, 1)
+    S_LDS_64            R128, R177, 0,        CTRL_WR(3, 1)
+    S_LDS_64            R130, R177, 256,      CTRL_WR(3, 1)
+    S_LDS               R136, R177, 16,       CTRL_WR(3, 1) ; d of rows g, g+8, g+16, g+24
     S_LDS               R137, R177, 256 + 16, CTRL_WR(3, 1)
+    S_LDS_64            R40, R178, 0x00, CTRL_WR(3, 1)
+    S_LDS_64            R42, R178, 0x20, CTRL_WR(3, 1)
+    S_LDSM_16_M88_4     R12, R175, 0x400, CTRL_WR(2, 1)
+    S_LDS_64            R44, R178, 0x40, CTRL_WR(3, 1)
+    S_LDS_64            R46, R178, 0x60, CTRL_WR(3, 2)
+    %assign _j 0
+    %rep 34
+%if _j < 2
+    KH6_SLOT            -1, _j
+%else
+    KH6_SLOT            (_j - 2), _j
+%endif
+%if _j == 0
+    S_LDSM_16_M88_4     R16, R175, 0x800, CTRL_WR(4, 1)
+    S_LDSM_16_M88_4     R20, R175, 0xC00, CTRL_WR(4, 1)
+    S_LDSM_16_M88_4     R4,  R173, 0x400, CTRL_WR(4, 1)
+    S_LDS_64            R132, R177, 512,      CTRL_WR(3, 1)
+    S_LDS_64            R134, R177, 768,      CTRL_WR(3, 1)
     S_LDS               R138, R177, 512 + 16, CTRL_WR(3, 1)
     S_LDS               R139, R177, 768 + 16, CTRL_WR(3, 1)
-    %assign _j 0
-    %rep 7
-    S_LDS_64            (40 + 2*_j), R178, (0x200*%1 + 32*_j), CTRL_WR(3, 1)
+%elif _j == 1
+    S_LDS_64            R48, R178, 0x80, CTRL_WR(3, 1)
+    S_LDS_64            R50, R178, 0xA0, CTRL_WR(3, 1)
+    S_LDS_64            R52, R178, 0xC0, CTRL_WR(3, 1)
+    S_LDS_64            R54, R178, 0xE0, CTRL_WR(3, 10)
+%elif _j >= 3 && _j <= 8
+    KH6_FETCH_PIECE     (_j - 3), (140 + 60 * %1), %1
+%elif _j == 10
+    S_LOP3_I            R222, R179, 1, LOP3_AND, CTRL_WAIT(32, 6)
+    S_ISETP_U32_I       CMP_EQ, P0, R222, 0, CTRL_ALU(1)    ; the step to store, R179 - 1, is odd
+%elif _j >= KH6_ST && _j < KH6_ST + 10
+    KH6_STORE_PIECE     (_j - KH6_ST), (200 - 60 * %1), (1 - %1)
+%endif
     %assign _j _j + 1
     %endrep
-    S_LDS_64            R54, R178, (0x200*%1 + 32*7), CTRL_WR(3, 2)
-    S_NOP               CTRL_WAIT(28, 2)                    ; bars 2 (LDSM), 3 (LDS), 4 (prefetch address reads)
-    KH6_MMA R24,  R0, R8,  R10
-    KH6_MMA R184, R0, R12, R14
-    KH6_ACC R24,  64, 68, R40, R42, R128, R130, R136
-    KH6_MMA R24,  R0, R16, R18
-    KH6_ACC R184, 72, 76, R44, R46, R128, R130, R136
-    KH6_MMA R184, R0, R20, R22
-    KH6_ACC R24,  80, 84, R48, R50, R128, R130, R136
-    KH6_MMA R24,  R4, R8,  R10
-    KH6_ACC R184, 88, 92, R52, R54, R128, R130, R136
-%if %1 == 0
-    S_LDSM_16_M88_4     R0,  R174, 0x000, CTRL_WR(2, 1)
-    S_LDSM_16_M88_4     R8,  R176, 0x000, CTRL_WR(2, 1)
-%endif
-    KH6_MMA R184, R4, R12, R14
-    KH6_ACC R24,  96, 100, R40, R42, R132, R134, R138
-%if %1 == 0
-    S_LDSM_16_M88_4     R12, R176, 0x400, CTRL_WR(2, 1)
-%endif
-    KH6_MMA R24,  R4, R16, R18
-    KH6_ACC R184, 104, 108, R44, R46, R132, R134, R138
-%if %1 == 0
-    S_LDSM_16_M88_4     R16, R176, 0x800, CTRL_WR(2, 1)
-%endif
-    KH6_MMA R184, R4, R20, R22
-    KH6_ACC R24,  112, 116, R48, R50, R132, R134, R138
-%if %1 == 0
-    S_LDSM_16_M88_4     R4,  R174, 0x400, CTRL_WR(2, 1)
-    S_LDSM_16_M88_4     R20, R176, 0xC00, CTRL_WR(2, 1)
-%endif
-    KH6_ACC R184, 120, 124, R52, R54, R132, R134, R138
 %endmacro
 
 %macro KH6_TILE_SETUP 0
@@ -1194,27 +1462,51 @@
     KH%1_STORE
     KH%1_ADVANCE
     KH%1_FLIP_ST
-    S_BAR_SYNC          CTRL_ALU(6)
-
-%%k_lp:
     S_IADD3_I           KH_K, KH_K, 1, RZ, CTRL_ALU(6)
     S_ISETP_U32_R       CMP_LT, P4, KH_K, KH_KEND, CTRL_YLD(13)
-    S_BRA               %%no_pf, PRED_NP4, CTRL_ALU(5)
-    KH%1_PREFETCH
-%%no_pf:
-    KH%1_SUBSTEP 0
-    KH%1_SUBSTEP 1
 %if %1 == 4
-    KH4_MIN
+    KH4_PREFETCH_SET    208, 1, PRED_P4, PRED_NP4
+%else
+    S_ISETP_U32_R       CMP_LT, P5, KH_K, KH_KEND, CTRL_YLD(13)
+    %assign _u 0
+    %rep 6
+    KH6_FETCH_PIECE     _u, 200, 1
+    S_NOP               CTRL_ALU(6)
+    %assign _u _u + 1
+    %endrep
 %endif
+    KH%1_ADVANCE
+    S_BAR_SYNC          CTRL_ALU(6)
+%%k_lp:
+    %assign _u 0
+    %rep 2
+    ; P4: a step follows; P5: one more after it, fetched now
+    S_IADD3_I           KH_K, KH_K, 1, RZ, CTRL_ALU(6)
+    S_ISETP_U32_R       CMP_LE, P4, KH_K, KH_KEND, CTRL_ALU(1)
+    S_ISETP_U32_R       CMP_LT, P5, KH_K, KH_KEND, CTRL_YLD(13)
+%if %1 == 4
+    KH4_PREFETCH_SET    (136 + 72 * _u), _u, PRED_P5, PRED_NP5
+%endif
+    KH%1_STEP           _u
+%if _u == 0 && %1 == 4
+    S_BRA               %%k_unpaired, PRED_NP4, CTRL_ALU(5)
+%else
     S_BRA               %%k_done, PRED_NP4, CTRL_ALU(5)
-    KH%1_STORE
+%endif
     KH%1_ADVANCE
     KH%1_FLIP
     S_BAR_SYNC          CTRL_ALU(6)
+    %assign _u _u + 1
+    %endrep
     S_BRA               %%k_lp, PRED_PT, CTRL_ALU(5)
+%if %1 == 4
+%%k_unpaired:
+    S_IADD3_I           KH_K, KH_K, -1, RZ, CTRL_ALU(6)     ; the steps done, for KH4_MIN
+    KH4_MIN
+%endif
 
 %%k_done:
+    S_NOP               CTRL_WAIT(32, 1)                    ; the last step's idle store
     S_NOP               CTRL_ALU(8)                         ; the last tensor results land
     S_NOP               CTRL_ALU(8)
     S_NOP               CTRL_ALU(8)

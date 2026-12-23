@@ -28,7 +28,7 @@ accepts only when asked to ([below](#aws-graviton-nitrotpm)).
 [What it proves](#what-it-proves) · [Building](#building-an-image-that-attests) · [Running it](#running-it) ·
 [Verifying](#verifying) · [The evidence](#the-evidence) ·
 [The TLS key](#the-tls-key) · [The receipt key](#the-receipt-key) · [Libraries](#libraries-and-what-each-does) ·
-[Clouds](#clouds) · [Intel TDX](#intel-tdx) · [Graviton](#aws-graviton-nitrotpm) · [Limits](#limits-and-unknowns) ·
+[Clouds](#clouds) · [Intel TDX](#intel-tdx) · [Graviton](#aws-graviton-nitrotpm) · [NVIDIA GPUs](#nvidia-gpu-reports) · [Limits](#limits-and-unknowns) ·
 [Bare metal](#the-bare-metal-image) · [Tested](#tested)
 
 ## What it proves
@@ -680,6 +680,45 @@ the clock; for saved evidence give it `--at TIME`.
 container: root on the instance can measure what it likes, and so can anyone
 with an AWS account on an instance of their own. The document names the
 instance (`module_id`, shown by the verifier); compare it with the one you started.
+
+## NVIDIA GPU reports
+
+An NVIDIA data center GPU can sign a report of its own: measurements of its
+firmware and settings, for a nonce, by a key NVIDIA certified for that chip.
+`tie-attest` checks one. **No TIE server asks its GPU for a report yet**, so
+this says nothing about any TIE server today.
+
+```sh
+tie-attest gpu --report FILE --nonce HEX
+```
+
+FILE is `{"report", "chain", "nonce"}` (the report in base64, the certificates as
+PEM), or the list NVIDIA's own tools write.
+
+| check | how |
+|---|---|
+| the key is a GPU's | the certificates chain to NVIDIA's device root, which is built into `tie-attest` (crypto/x509). The chip's own certificate, issued by NVIDIA, must name a GPU: NVIDIA's switches have the same root and send the same kind of report |
+| the report is signed by that key | ECDSA P-384 with SHA-384 over the request and the response (crypto/ecdsa) |
+| the report is for this nonce | the request in the signed bytes carries it |
+| the firmware | the report's firmware digest is one the key's certificate names |
+
+What it does **not** show, and says in its output:
+
+- That the measurements are good. They are printed, not compared with the values
+  NVIDIA publishes, so tampered or outdated GPU firmware would pass.
+- That the certificates are still valid with NVIDIA (revocation).
+- That confidential mode is on.
+- Which machine the GPU is in, or that it computed any answer.
+
+Evidence has a place for such a report (`gpu`). There the GPU's nonce must be
+SHA-256 of `"TIE GPU nonce v1\0"`, SHA-256(nonce) and the measurements replayed
+from zero, which include the TLS and receipt keys. So a report made for another
+request, or for a server that measured something else, fails. That the server asked
+the GPU in its own machine, and not one elsewhere, rests on the measured server.
+
+Tested with NVIDIA's published samples (an H100, a Blackwell GB100, and a switch,
+which is refused) and with a made-up GPU inside recorded evidence. Firmware that
+writes NVIDIA's newer opaque data format is refused.
 
 ## Limits and unknowns
 

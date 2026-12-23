@@ -154,6 +154,7 @@ type Evidence struct {
 	Quote    *Signed           `json:"quote,omitempty"`
 	AK       *Key              `json:"ak,omitempty"`
 	Platform *Platform         `json:"platform,omitempty"`
+	GPU      *GPUReport        `json:"gpu,omitempty"`
 	Mode     string            `json:"mode,omitempty"`
 	// Build: the build manifest's bytes as the server read them (base64),
 	// so their SHA-256 can be compared with the manifest event.

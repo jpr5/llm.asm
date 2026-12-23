@@ -1,0 +1,291 @@
+package verify
+
+// A report signed by an NVIDIA GPU. Standard library only: crypto/x509 for the
+// certificates, crypto/ecdsa and crypto/sha512 for the signature.
+//
+// What a passing report shows is small, and the lines say so: a key NVIDIA
+// certified for a GPU signed these measurements for this nonce. It does not
+// show that the measurements are good ones (they are not compared with the
+// values NVIDIA publishes), which machine the GPU is in, or that it computed
+// anything.
+//
+// The layout is SPDM 1.1 (DMTF DSP0274, GET_MEASUREMENTS and MEASUREMENTS) with
+// NVIDIA's fields in the opaque data, read from NVIDIA's attestation SDK
+// (github.com/NVIDIA/attestation-sdk).
+
+import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/sha512"
+	"crypto/x509"
+	_ "embed"
+	"encoding/asn1"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"math/big"
+	"regexp"
+	"time"
+
+	"llm-asm/server/internal/attest"
+)
+
+// NVIDIA Device Identity CA, the root of every NVIDIA device's certificates
+// (valid to 9999), from NVIDIA's attestation SDK. SHA-256 of the certificate:
+// 102bf659d5419614c9d8e6aecebc80454eb26b1df6a769ac720b9a690b167b48.
+//
+//go:embed nvidia-device-root.pem
+var nvidiaDeviceRoot []byte
+
+const (
+	spdmVersion         = 0x11
+	spdmGetMeasurements = 0xe0
+	spdmMeasurements    = 0x60
+	spdmRequestSize     = 37 // header 4, nonce 32, certificate slot 1
+	spdmSignatureSize   = 96 // ECDSA P-384, r then s
+)
+
+// The opaque data's fields that are read (NVIDIA's numbers).
+const (
+	gpuDriverVersion = 3
+	gpuVBIOSVersion  = 6
+	gpuFWID          = 20
+)
+
+// GPUMeasurement is one measurement in a GPU report. What each index stands for
+// is in the reference files NVIDIA publishes, not in the report.
+type GPUMeasurement struct {
+	Index int    `json:"index"`
+	Value string `json:"value"` // hex
+}
+
+type gpuReport struct {
+	nonce        []byte
+	signed, sig  []byte
+	measurements []GPUMeasurement
+	opaque       map[uint16][]byte
+}
+
+var errShort = errors.New("cut short")
+
+func parseGPUReport(b []byte) (*gpuReport, error) {
+	if len(b) < spdmRequestSize+8 {
+		return nil, errShort
+	}
+	req, rsp := b[:spdmRequestSize], b[spdmRequestSize:]
+	if req[0] != spdmVersion || req[1] != spdmGetMeasurements {
+		return nil, fmt.Errorf("starts with %x, not an SPDM 1.1 GET_MEASUREMENTS request", req[:2])
+	}
+	if rsp[0] != spdmVersion || rsp[1] != spdmMeasurements {
+		return nil, fmt.Errorf("the response starts with %x, not SPDM 1.1 MEASUREMENTS", rsp[:2])
+	}
+	g := &gpuReport{nonce: req[4:36], opaque: map[uint16][]byte{}}
+	blocks := int(rsp[4])
+	recLen := int(rsp[5]) | int(rsp[6])<<8 | int(rsp[7])<<16
+	rest := rsp[8:]
+	if len(rest) < recLen+32+2 {
+		return nil, errShort
+	}
+	rec, rest := rest[:recLen], rest[recLen+32:] // 32: the GPU's own nonce
+	opLen := int(binary.LittleEndian.Uint16(rest))
+	rest = rest[2:]
+	if len(rest) != opLen+spdmSignatureSize {
+		return nil, fmt.Errorf("%d bytes after the measurements, want %d", len(rest), opLen+spdmSignatureSize)
+	}
+	opaque := rest[:opLen]
+	g.sig = rest[opLen:]
+	g.signed = b[:len(b)-spdmSignatureSize]
+
+	// index 1, specification 1 (DMTF), size 2; then type 1, size 2, value
+	seen := map[byte]bool{}
+	for len(rec) > 0 {
+		if len(rec) < 7 {
+			return nil, errShort
+		}
+		n, v := int(binary.LittleEndian.Uint16(rec[2:])), int(binary.LittleEndian.Uint16(rec[5:]))
+		if rec[1] != 1 || n != v+3 || len(rec) < 4+n {
+			return nil, fmt.Errorf("measurement %d is malformed", rec[0])
+		}
+		if seen[rec[0]] {
+			return nil, fmt.Errorf("measurement %d is there twice", rec[0])
+		}
+		seen[rec[0]] = true
+		g.measurements = append(g.measurements, GPUMeasurement{int(rec[0]), hex.EncodeToString(rec[7 : 7+v])})
+		rec = rec[4+n:]
+	}
+	if len(g.measurements) != blocks || blocks == 0 {
+		return nil, fmt.Errorf("%d measurements, the header says %d", len(g.measurements), blocks)
+	}
+
+	// fields: type 2, size 2, data
+	if bytes.HasPrefix(opaque, []byte("NVDAOD")) {
+		return nil, errors.New("the opaque data has NVIDIA's newer format, which this check does not read")
+	}
+	for len(opaque) > 0 {
+		if len(opaque) < 4 {
+			return nil, errShort
+		}
+		t, n := binary.LittleEndian.Uint16(opaque), int(binary.LittleEndian.Uint16(opaque[2:]))
+		if len(opaque) < 4+n {
+			return nil, errShort
+		}
+		if _, twice := g.opaque[t]; twice {
+			return nil, fmt.Errorf("opaque field %d is there twice", t)
+		}
+		g.opaque[t] = opaque[4 : 4+n]
+		opaque = opaque[4+n:]
+	}
+	return g, nil
+}
+
+// text of a NUL-terminated opaque field, printable ASCII only.
+func (g *gpuReport) text(t uint16) string {
+	b, _, _ := bytes.Cut(g.opaque[t], []byte{0})
+	if len(b) == 0 {
+		return "not given"
+	}
+	for _, c := range b {
+		if c < 0x20 || c > 0x7e {
+			return hex.EncodeToString(b)
+		}
+	}
+	return string(b)
+}
+
+// vbios is the version as NVIDIA's tools print it (98.02.AF.00.02): the first
+// four bytes from the last to the first, then the fifth.
+func (g *gpuReport) vbios() string {
+	b := g.opaque[gpuVBIOSVersion]
+	if len(b) != 8 {
+		return "not given"
+	}
+	return fmt.Sprintf("%02X.%02X.%02X.%02X.%02X", b[3], b[2], b[1], b[0], b[4])
+}
+
+// The chip, from the certificate NVIDIA issued for it: "GH100 A01 GSP BROM".
+// NVIDIA's NVLink switches (LS_10) have the same root and send the same kind of
+// report, so the name decides that this is a GPU.
+var gpuChip = regexp.MustCompile(`^(G[A-Z][0-9]{3}[A-Z]?) `)
+
+// The leaf's DICE extension (TCG) names the firmware its key was made for, as
+// SHA-384 digests: {the hash's OID, OCTET STRING of 48 bytes}. Hopper's and
+// Blackwell's extensions differ around them, so the pair is looked for.
+var (
+	diceOID      = asn1.ObjectIdentifier{2, 23, 133, 5, 4, 1}
+	sha384Digest = []byte{0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02, 0x04, 0x30}
+)
+
+func certNamesFirmware(c *x509.Certificate, digest []byte) bool {
+	if len(digest) != sha512.Size384 {
+		return false
+	}
+	want := append(bytes.Clone(sha384Digest), digest...)
+	for _, e := range c.Extensions {
+		if len(e.Id) >= len(diceOID) && e.Id[:len(diceOID)].Equal(diceOID) && bytes.Contains(e.Value, want) {
+			return true
+		}
+	}
+	return false
+}
+
+// gpuSigner checks the chain and returns the certificate that signs reports and
+// the chip's name.
+func gpuSigner(chain string, roots *x509.CertPool, now time.Time) (*x509.Certificate, string, error) {
+	certs := pemBlocks(chain)
+	if len(certs) < 2 {
+		return nil, "", errors.New("no certificate chain")
+	}
+	if roots == nil {
+		roots = x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(nvidiaDeviceRoot) {
+			return nil, "", errors.New("the built-in NVIDIA root does not parse")
+		}
+	}
+	mid := x509.NewCertPool()
+	for _, c := range certs[1:] {
+		mid.AddCert(c)
+	}
+	leaf := certs[0]
+	paths, err := leaf.Verify(x509.VerifyOptions{Roots: roots, Intermediates: mid, CurrentTime: now,
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}})
+	if err != nil {
+		return nil, "", err
+	}
+	if leaf.IsCA || leaf.KeyUsage&x509.KeyUsageDigitalSignature == 0 {
+		return nil, "", errors.New("the first certificate is not one for signing reports")
+	}
+	// paths[0][1] is the chip's own certificate, issued by NVIDIA
+	m := gpuChip.FindStringSubmatch(paths[0][1].Subject.CommonName)
+	if m == nil {
+		return nil, "", fmt.Errorf("%q is an NVIDIA device but not a GPU", paths[0][1].Subject.CommonName)
+	}
+	return leaf, m[1], nil
+}
+
+func checkGPUSignature(leaf *x509.Certificate, g *gpuReport) error {
+	key, ok := leaf.PublicKey.(*ecdsa.PublicKey)
+	if !ok || key.Curve != elliptic.P384() {
+		return errors.New("the key is not ECDSA P-384")
+	}
+	h := sha512.Sum384(g.signed)
+	if !ecdsa.Verify(key, h[:], new(big.Int).SetBytes(g.sig[:48]), new(big.Int).SetBytes(g.sig[48:])) {
+		return errors.New("the signature does not verify")
+	}
+	return nil
+}
+
+// checkGPU adds the lines for a GPU report that must carry nonce.
+func checkGPU(r *Result, rep *attest.GPUReport, nonce []byte, nonceIs string, exp Expect) *gpuReport {
+	g, err := parseGPUReport(rep.Report)
+	if !r.add(err == nil, "GPU report parses%s", errSuffix(err)) {
+		return nil
+	}
+	leaf, chip, err := gpuSigner(rep.Chain, exp.nvidiaRoots, exp.Now)
+	if !r.add(err == nil, "GPU report: the key that signs it is certified by NVIDIA for a GPU%s", errSuffix(err)) {
+		return g
+	}
+	err = checkGPUSignature(leaf, g)
+	r.add(err == nil, "GPU report signed by that key%s", errSuffix(err))
+	r.add(bytes.Equal(g.nonce, nonce), "GPU report made for %s", nonceIs)
+	r.add(certNamesFirmware(leaf, g.opaque[gpuFWID]), "GPU report comes from the firmware the key was made for")
+	r.note("info", "GPU: NVIDIA %s, driver %s, VBIOS %s (as the report says)", chip, g.text(gpuDriverVersion), g.vbios())
+	h := sha512.New384()
+	for _, m := range g.measurements {
+		fmt.Fprintf(h, "%d %s\n", m.Index, m.Value)
+	}
+	r.note("warn", "GPU measurements NOT compared with the values NVIDIA publishes: tampered or outdated GPU firmware would pass here (%d values, digest %s)",
+		len(g.measurements), short(hex.EncodeToString(h.Sum(nil))))
+	r.note("warn", "GPU certificates not checked for revocation")
+	r.note("warn", "not shown by the GPU report: that confidential mode is on, which machine the GPU is in, or that it computed any answer")
+	return g
+}
+
+// verifyGPU checks the GPU report in a server's evidence, if there is one: its
+// nonce is GPUNonce of the client's nonce and the measurements.
+func verifyGPU(r *Result, ev *attest.Evidence, exp Expect) {
+	if ev.GPU == nil {
+		return
+	}
+	nonce := exp.Nonce
+	if exp.AnyNonce {
+		nonce, _ = hex.DecodeString(ev.Nonce)
+	}
+	value, err := attest.Replay(make([]byte, 32), ev.Events)
+	if !r.add(err == nil, "events replay, for the GPU report's nonce") {
+		return
+	}
+	checkGPU(r, ev.GPU, attest.GPUNonce(nonce, value), "this nonce and these measurements", exp)
+}
+
+// VerifyGPU checks a GPU report on its own, against the nonce the GPU was
+// asked with (exp.Nonce), and returns its measurements.
+func VerifyGPU(rep *attest.GPUReport, exp Expect) (*Result, []GPUMeasurement) {
+	r := &Result{}
+	g := checkGPU(r, rep, exp.Nonce, "this nonce", exp)
+	if g == nil {
+		return r, nil
+	}
+	return r, g.measurements
+}

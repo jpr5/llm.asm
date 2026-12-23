@@ -121,3 +121,13 @@ q_glu_ret120:
     pop r12
     pop rbx
     ret
+
+p_dim120:                               ; k_norm_quant256's Q8_1 widths
+    mov ecx,[rdi+OPA_K]
+    xor eax,eax
+    cmp ecx,2048
+    je .y
+    cmp ecx,1024
+    jne .r
+.y: inc eax
+.r: ret

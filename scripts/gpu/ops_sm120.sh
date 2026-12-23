@@ -14,6 +14,7 @@
 # tree beside gpu/upstream/shared, as bm.sh does, unmodified.
 # Needs nasm, GNU ld / objcopy, python3, make.
 # SM120_EXACT=1: with the exact rows certified (tie_rows.inc), for a test on a card
+# SM120_DENSE35=1: with dense Qwen3.5's fast rows (qwen35_rows.inc), the same
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
 out=$top/build/gpu/ops_sm120
@@ -47,7 +48,7 @@ nasm -Werror -f elf64 $inc -o "$out/graph.o" "$ops/graph.asm"
 nasm -Werror -f elf64 $inc -o "$out/prog.o" "$ops/prog.asm"
 nasm -f elf64 $inc -o "$out/tok.o" "$ops/tok.asm"
 nasm -Werror -f elf64 -DSASS_SM120 $inc -o "$out/qmd3.o" "$ops/encoders/qmd3.asm"
-nasm -Werror -f elf64 -DSASS_SM120 ${SM120_EXACT:+-DSM120_EXACT} $inc -o "$out/ops_pack.o" "$top/gpu/bm/kernels/sm86/ops_pack.asm"
+nasm -Werror -f elf64 -DSASS_SM120 ${SM120_EXACT:+-DSM120_EXACT} ${SM120_DENSE35:+-DSM120_DENSE35} $inc -o "$out/ops_pack.o" "$top/gpu/bm/kernels/sm86/ops_pack.asm"
 nasm -Werror -f elf64 -o "$out/sm120_absent.o" "$top/gpu/bm/kernels/sm86/sm120_absent.asm"
 nasm -Werror -f elf64 -I"$ops/" -I"$ops/families/" -o "$out/programs.o" "$ops/families/programs.asm"
 nasm -Werror -f elf64 $inc -o "$out/blob_shim.o" "$top/gpu/bm/blob_shim.asm"

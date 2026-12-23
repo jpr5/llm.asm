@@ -32,7 +32,15 @@ ROW OP_EMBED, WT_Q6_K, LG, ANYB, F35, 0, FMT_F32, PC_ANY, 0, 0, q35_k_embed_q6k,
 ROW OP_EMBED, WT_Q4_K, LG, ANYB, F35, 0, FMT_F32, PC_ANY, 0, 0, q35_k_embed_q4k, 64, 0x400, 32, 1, q_embed, 0, 9, 4096
 ROW OP_EMBED, WT_Q5_K, LG, ANYB, F35, 0, FMT_F32, PC_ANY, 0, 0, q35_k_embed_q5k, 64, 0x400, 32, 1, q_embed, 0, 9, 4096
 ; RMSNorm: one row (decode, the head) also writes the Q8_1 decode form
+%ifdef SASS_SM120
+; SM120: k_norm_quant256 writes the Q8_1 copy at 2048 and 1024 values alone
+; (kernels_decode.asm .rms256_gen_wr); another width takes the norm by itself
+; and OP_QUANT's kernel, as upstream's emit_rmsnorm does there
+ROW OP_NORM, WT_NONE, LA, ONE, F35, FMT_F32, FMT_F32|FMT_Q8_1, PC_ANY, p_dim120, 0, q35_k_norm_quant256, 56, 0x400, 256, 1, q_norm1, 0, 9, 4096
+ROW OP_NORM, WT_NONE, LA, ONE, F35, FMT_F32, FMT_F32, PC_ANY, 0, 0, q35_k_rmsnorm_256, 48, 0x400, 256, 1, q_norm1, 0, 9, 4096
+%else
 ROW OP_NORM, WT_NONE, LA, ONE, F35, FMT_F32, FMT_F32|FMT_Q8_1, PC_ANY, p_dim128, 0, q35_k_norm_quant256, 56, 0x400, 256, 1, q_norm1, 0, 9, 4096
+%endif
 ROW OP_NORM, WT_NONE, LA, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, 0, 0, q35_k_rmsnorm_256, 48, 0x400, 256, 1, q_normb, 0, 9, 4096
 ; projections: decode
 ; Q8_0 of one token, K % 1024 == 0: the DP4A GEMV on the Q8_1 row (two
@@ -76,10 +84,9 @@ ROW OP_FFN_GLU, WT_Q4_K, LG, MANY, F35, FMT_Q8XS, FMT_Q8XS, PC_ANY, p_glu_kq, 0,
 ROW OP_FFN_GLU, WT_Q5_K, LG, MANY, F35, FMT_Q8XS, FMT_Q8XS, PC_ANY, p_glu_kq, 0, q35_k_gemm_kq5g_imma_64x128, 128, 0x7C00, 256, 1, q_glu_kq, 0, 17, 8192
 ROW OP_FFN_GLU, WT_Q6_K, LG, MANY, F35, FMT_Q8XS, FMT_Q8XS, PC_ANY, p_glu_kq, 0, q35_k_gemm_kq6g_imma_64x128, 128, 0x7C00, 256, 1, q_glu_kq, 0, 17, 8192
 ; ... other chunks (two GEMVs, f32 SwiGLU)
-; SM120: dense Qwen3.5's fast graphs give wrong logits on an RTX PRO 4500
-; Blackwell (Dec 22, 2026; upstream's own engine is right there, so the fault is
-; in what this pack launches), so a dense file does not start in fast mode;
-; -DSM120_DENSE35 builds the rows in
+; SM120: dense Qwen3.5 does not start in fast mode: its first run on a card
+; (Dec 22, 2026) gave wrong logits (OP_NORM above, fixed since, not run on a
+; card yet). -DSM120_DENSE35 (SM120_DENSE35=1 ops_sm120.sh) builds the rows in
 %ifdef SASS_SM120
 %ifndef SM120_DENSE35
 %define NO_DENSE35

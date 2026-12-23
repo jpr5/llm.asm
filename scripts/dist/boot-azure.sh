@@ -18,7 +18,9 @@
 #                  subscription), Standard_D2as_v7 (AMD, NVMe) for amd64
 #   MYIP           the address the HTTP port is opened to (default: this
 #                  machine's public address)
-#   WAIT           seconds smoke.sh waits for the answer (default 600)
+#   WAIT           seconds smoke.sh waits for the answer (default 1200: the first
+#                  read of a disk made from a gallery image is slow, 5 GB of
+#                  model took 7 to 9 minutes)
 #
 # The VM gets what the image needs: the specialized image as it is, security
 # type Standard (the image is not signed for Secure Boot), accelerated
@@ -34,6 +36,8 @@ need_var SUBSCRIPTION "the Azure subscription id"
 : "${RG:=$(safe "$PROJECT")-boot}"
 : "${LOCATION:=westus2}"
 : "${RAW_ARCH:=arm64}"
+: "${WAIT:=1200}"
+export WAIT
 [ -n "${VM_SIZE:-}" ] || ! raw_size azure || VM_SIZE=$SIZE   # the row's size (raw-sizes.tsv)
 case $RAW_ARCH in
 arm64) : "${VM_SIZE:=Standard_D2pls_v7}" ;;

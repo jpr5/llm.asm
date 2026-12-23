@@ -7,7 +7,7 @@
         .include "bm.inc"
 
         .text
-        .global acpi_find
+        .global acpi_find, acpi_google
 
 // acpi_find(w0 = signature, 4 ASCII bytes little-endian) -> x0 = table or 0
 // Clobbers x9-x13.
@@ -33,3 +33,22 @@ acpi_find:
 3:      mov     x0, #0
         ret
         .size acpi_find, . - acpi_find
+
+// acpi_google() -> x0 = 1 on a Google Cloud machine (OEM id "Google" in the
+// FADT), else 0. Clobbers x9-x14.
+        .type acpi_google, %function
+acpi_google:
+        mov     x14, x30
+        ldr     w0, =0x50434146                 // "FACP"
+        bl      acpi_find
+        cbz     x0, 1f
+        ldur    w9, [x0, #10]                   // OEM id, 6 bytes
+        ldrh    w10, [x0, #14]
+        ldr     w11, =0x676F6F47                // "Goog"
+        mov     w12, #0x656C                    // "le"
+        cmp     w9, w11
+        ccmp    w10, w12, #0, eq
+        cset    x0, eq
+1:      ret     x14
+        .size acpi_google, . - acpi_google
+        .ltorg

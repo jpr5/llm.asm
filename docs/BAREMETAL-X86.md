@@ -197,7 +197,7 @@ firmware treats the image as relocatable.
   only the latest block. `plat_alloc_low` takes from below 4 GiB.
 - A model of 4 GiB or more is stored in parts and read as one file
   (`platform/parts.asm`, [BAREMETAL.md](BAREMETAL.md#models-of-4-gib-and-more)):
-  Qwen3-8B Q4_K_M ran on m7i.xlarge.
+  Qwen3-8B Q4_K_M ran on AWS, Google Cloud and Azure.
 - The model file (whole, or the parts an engine's load step asks for) goes
   above 4 GiB when the machine has a free range there of at least 2.5 times
   its size, so that the rest of the range still holds what the engine asks
@@ -731,10 +731,15 @@ with a seed.
 
 - **7 GB machines:** the image these runs used held the file beside the engine's
   own copy and did not start on a c4-standard-2. It now holds 4,259 MiB for this
-  model ([DISTRIBUTION.md](DISTRIBUTION.md#instance-sizes)); not run there since.
+  model ([DISTRIBUTION.md](DISTRIBUTION.md#instance-sizes)) and runs there:
+  listening 20.4 s after the image's entry, 2,843 MiB free, the five recorded
+  answers of `tests/exact/answers` (text, finish reason, token counts) and a
+  streamed one, stopped by the power button and started again.
+- **Qwen3-8B Q4_K_M,** in two parts, on c3-standard-4:
+  [BAREMETAL.md](BAREMETAL.md#models-of-4-gib-and-more).
 - **A failed start on Google Cloud:** Compute Engine gives no serial output
   of a machine that has stopped, so the image says why and powers off a
-  minute later there (seen on the c4-standard-2).
+  minute later there (seen on the c4-standard-2, before it fitted).
 - The same image on an n2-standard-2 gets virtio-net, with `nic-type=VIRTIO_NET`
   or none given. `scripts/dist/boot-gcp.sh` passed there and on a c3-standard-4.
 - Not run: C3D, N4D, H3 and the memory-optimized series, more than 4 vCPUs,

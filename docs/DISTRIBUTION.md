@@ -821,10 +821,9 @@ slot has a KV cache of 32-bit floats of its own and a Q6_K matrix is there
 twice, as 8-bit rows for prompts and as the file's rows for generating. The
 x86-64 1.7B image left 376 MiB free in 4 GiB under QEMU: too little for a
 c7i.large, hence the m7i.large. On a cloud the firmware keeps some memory
-for itself, so the 4 GiB figures leave less there. Google's c4-standard-2
-and c4d-standard-2 have 7 GB, too little for the x86-64 4B images (tried on the
-c4-standard-2: `engine_init failed`); c3-standard-4,
-c4-standard-4, c4d-standard-4 and n4-standard-2 (8 GB) ran Qwen3-4B.
+for itself, so the 4 GiB figures leave less there. On Google Cloud Qwen3-4B ran
+on c3-standard-4, c4-standard-4, c4d-standard-4, n4-standard-2 (8 GB) and
+c4-standard-2 (7 GB, 2.8 of them free).
 
 ## Azure and Google Cloud in the release
 

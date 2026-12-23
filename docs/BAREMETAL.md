@@ -98,7 +98,7 @@ exists even if the platform's own console does not come up.
 | `prompt` | | console mode: answer this prompt once, then exit |
 | `engine` | | passed to the engine untouched (asmllm: extra CLI words, e.g. `--kernel il16sdot`, or `--no-pretok`: the image cuts prompt text with the reference tokenizer's pre-tokenizer by default, as the Linux binaries do, [MODELS.md](MODELS.md#tokenizer)) |
 | `ip`, `gw` | DHCP | static `a.b.c.d/len` and gateway |
-| `onexit` | `poweroff` | `poweroff`, `reboot` or `halt` when the engine exits or faults |
+| `onexit` | `poweroff` | `poweroff`, `reboot` or `halt` when the engine exits or faults. On Google Cloud (OEM id in the FADT) a power-off after a failed start or a fault waits 60 s first: Compute Engine gives no serial output of a machine that has stopped |
 | `power` | from the ACPI tables | stop signal source: `off`, `ged:ADDR` or `pl061:ADDR,PIN[,SLEEPPIN]` (see [Stop and reboot requests](#stop-and-reboot-requests)) |
 | `sleep_button` | `off` | what the sleep button does: `off` (power off), `reboot` or `ignore` |
 | `stop_ms` | 2000 | how long a request in flight may keep running after a stop request |
@@ -480,12 +480,36 @@ block at offset 4611047424 of the model does not match MODEL.CRC`, `model
 check failed`, and the machine stopped by itself, 9 minutes after its launch:
 its volume was slower still.
 
-**The first boot of a new volume is slow, on EC2 with any image of this
-size.** A volume made from a snapshot fetches each block from S3 when it is
+**On Google Cloud and Azure** (Dec 23, 2026): the same file in two parts,
+`engine=--exact`, 4 vCPU and 16 GB each, images made with `publish-gcp.sh` and
+`publish-azure.sh` (private; both take an image of this size as they are).
+
+| | c4a-standard-4 (Axion) | c3-standard-4 (Xeon) | Standard_D4ps_v7 (Cobalt 200) | Standard_D4as_v7 (EPYC) |
+|---|---|---|---|---|
+| boot disk | hyperdisk-balanced | pd-balanced | Premium SSD, 5 GiB | the same |
+| first boot of a new machine: listening after the image's entry | 43.1 s | 40.3 s | 412 s | 535 s |
+| the read of the model in it | 172 MB/s | 194 MB/s | 15 MB/s | 10 MB/s |
+| the same after a restart | 42.9 s, 172 MB/s | 39.8 s, 197 MB/s | 132 s, 49 MB/s | 108 s, 51 MB/s |
+| model check | 0.60 s | 0.45 s | 0.49 s | 0.40 s |
+| memory free after the start | 6,771 MiB | 8,355 MiB | 6,614 MiB | 8,298 MiB |
+
+On each, on the first boot and after the restart: `/healthz`, 401 without the
+token, and seven chat requests (48 tokens, the same streamed, prompts of 15,
+513, 1,025 and 2,000 tokens, one sampled with a seed) with the text, finish
+reason and token counts of the Linux server in exact mode on a c4a-standard-4.
+A copy of each disk with one byte changed in the middle of `MODEL.BIN.2` was
+refused: `error: MODEL.BIN.2 is damaged or not in its place: the block at
+offset 4610981888 of the model does not match MODEL.CRC`, `model check failed`,
+power-off.
+
+**The first boot of a new volume is slow on EC2 and Azure with any image of
+this size;** on Google Cloud it is as fast as the next one. On EC2 a volume made from a snapshot fetches each block from S3 when it is
 first read, so an instance just launched from an AMI took 4 to 9 minutes to
 read 5 GB of model (about 10 to 22 MB/s), with the console at `loading ...`
 until then. That is not a hang: give health checks and scripts longer than
-that. The CPU images took 40 to 53 s from the same volume after a reboot.
+that. The CPU images took 40 to 53 s from the same volume after a reboot. On
+Azure a disk made from a gallery image did the same: 7 and 9 minutes on the first
+boot, about 2 after a restart.
 
 Under QEMU, on synthetic models:
 
@@ -497,7 +521,7 @@ Under QEMU, on synthetic models:
   by hand on a Mac's QEMU, with an 8 GiB guest): the bytes of the small model
   it was made from, and a byte changed in the second part refused.
 
-Not run: such an image on Azure or Google Cloud, a real model in three parts
+Not run: the GPU image of this size on Google Cloud, a real model in three parts
 or more, fast mode on a model of this size (CPU or GPU), other model
 families, and the GPU image after a reboot or on an L4 or L40S.
 
@@ -1798,7 +1822,7 @@ Cobalt.
 - Cold-start and Linux-baseline measurements: two instance types
   (c7g.xlarge, c7g.16xlarge), 3 runs each, with the image that read the
   whole file.
-- Azure: Standard_D2pls_v5, D2pls_v7 and D2ps_v7; no Cobalt 100 size, no
+- Azure: Standard_D2pls_v5, D2pls_v7, D2ps_v7 and D4ps_v7; no Cobalt 100 size, no
   timing against Linux there.
   The list is in [Azure](#not-tested-on-azure-and-limits).
 - Google Cloud: c4a-standard-2 and c4a-standard-4 only, through an IAP tunnel. Not run

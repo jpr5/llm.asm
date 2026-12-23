@@ -3268,8 +3268,8 @@ Granite 4.0-H tiny and small
 (Mamba-2 with a mixture of experts), Nemotron-H with experts on the x86
 engine ("Nemotron-H layers" below), batched decode and slots with a
 Mamba-2 model (refused by `tfb_setup` as for Qwen3.5), speculative decoding
-and the worker's SCORE on a Mamba-2 model (the state copies are in place,
-not run).
+on real Mamba-2 files. SCORE, POINT and SPEC on generated ones are cases of
+`make test-exact-models` (`ask-granite4h`, `ask-nemotron`).
 
 ## Nemotron-H layers (GGUF `nemotron_h`: Nemotron 3 Nano 4B)
 
@@ -3571,8 +3571,11 @@ group costs nothing for attention layers (the KV cache is indexed by
 position and later rows are overwritten); for DeltaNet layers the recurrent
 state and conv history are copied after the prefix and after a group that
 has a candidate of several tokens, and copied back before each use (two
-copies of `CTX_DN_ZERO_BYTES`, mapped at the first SCORE; computed for
-Qwen3.5-2B: 20 MB each). The score of a candidate is the sum of its tokens' ln p, as
+copies, mapped at the first SCORE or POINT; computed for Qwen3.5-2B: 20 MB
+each). `state.inc` (`shared/` and `aarch64/`) lists what is copied: the
+DeltaNet or Mamba-2 states and conv histories, and for Qwen4 the PLE conv
+histories, the indexer's unfinished block and the last 256 tokens. A new
+family with more state adds it there. The score of a candidate is the sum of its tokens' ln p, as
 float64, added in token order; ln p as for LOGPROBS.
 
 **SCORED** (24 bytes, one per candidate, in request order, sent when the
@@ -3926,7 +3929,8 @@ CHAT; no markers).
 **SPECD** (engine -> front end, `0x88`): u32 stop (0: the sequence goes on;
 otherwise the DONE stop reason), u32 tokens emitted by this step (DRAFT:
 tokens listed), u32 drafts accepted (a target PROMPT step: how many drafts
-one pass can check, 0 when it would read them one token at a time), u32 KV
+one pass can check, 0 when it would read them one token at a time, or for
+Qwen4, which has more state than the ring keeps, `state.inc`), u32 KV
 position, u32 pending token, u32 tokens generated in the sequence, then the
 listed ids (DRAFT). Errors as for GENERATE (5 for the fixed part, a target
 step without a running sequence, keep past the position or a DeltaNet

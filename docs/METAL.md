@@ -396,12 +396,9 @@ does that the contract does not allow, measured on the M5 Max (Dec 18):
 - **binary32 subnormals are flushed**, operands and results, with fast math
   off too (the Metal Shading Language allows it; a probe of `*`, `+`,
   `fma`, `/`, `sqrt` gave every IEEE result except where an operand or the
-  result is subnormal). In Qwen3's forward pass a subnormal arises only from
-  the contract's exp below -87.3 (a score that far below its row's maximum,
-  a SwiGLU gate beyond -87.3, a chunk merge weight). The CPU keeps it, the
-  GPU has 0; the value is below 2^-126 times the term it is added to, so a
-  byte can differ only where that addition is a rounding tie. Not seen in
-  any check below.
+  result is subnormal; no compiler option changes it). An addend that small
+  changes a sum only where the sum is a rounding tie, but that happens: see
+  "Subnormals" below.
 - **division by `float(half)` is not correctly rounded**: the compiler
   takes a reciprocal that is an ulp off for about half of all fp16 values
   (`1.0f / float(h)`, fast math off), though `1.0f / x` of the same values
@@ -445,10 +442,71 @@ per call: `kx_t_q4k` 11 to 13 ms before, 2.1 to 3.7 ms after (fast
 10-15% budget; prompts are still outside it ("What is left"). Reruns give the same bytes (two exact runs,
 64 tokens: same ids and logits).
 
-Not covered: the golden suite (`tests/exact`, a Metal driver for
-`run_exact.py` is not written), `--kv f16` and `--kv q8` (the cache is
-f32), other weight types (refused), Qwen4 (Qwen3.5 and Qwen3.5 MoE: their
-sections below).
+Not covered: `--kv f16` and `--kv q8` (the cache is f32), other weight
+types (refused). Qwen3.5, Qwen3.5 MoE and Qwen4 have sections below.
+
+### Subnormals
+
+Until Dec 23 exact mode took a subnormal for 0 as the GPU does, and real
+text shows it. Qwen3.5-35B-A3B Q4_K_M has a DeltaNet head in layer 0 (head
+11) whose decay is `e^-91.6` = 1.7e-40 for every token, so each of its
+steps adds a subnormal `S dec` to a product. Over 505,689 tokens of these
+docs the reference with and without the flush had another state for that
+head after 2,135 tokens, another output after 33, and another 8-bit row for
+the next matrix after 3. From such a row on every logit can differ. On the file
+cut to its first layer, the prompt ids `15,553,2985,279,491,2713,4581,49219`
+gave 127,630 of 248,320 logits that were not the CPU's (by up to 1.4e-6);
+the reference with the flush gave the same ones. The whole 35B file was not
+run on the CPU. Qwen3-0.6B (700 tokens) and Qwen3.5-2B (300 tokens) had no
+subnormal in any step counted.
+
+What exact mode does now, with no difference left on those prompts:
+
+| step | |
+|---|---|
+| `x35_delta` | per column, the smallest nonzero exponents of the factors tell whether a product or partial sum can be subnormal; where none can, the step is as before. A subnormal `S dec` is replaced by `±2^-126`, which decides every tie the same way; what is left is computed in integers (`gpu/metal/sf32.h`: fma, mul, add, div, round, correctly rounded with subnormals) |
+| `kx_attn`, `x35_attn` | softmax weights, `o` and the merge of chunks: a flag when a weight is subnormal, then the sum again in integers |
+| `cexp` | the contract's exp gives subnormals just above its cut (`x >= -87.34`): computed as such |
+
+`tests/exact/gpu/sf32_test.cc` checks `sf32.h` against the host's floats (100
+million cases on x86-64, 20 million on the M5 Max). Cost on the M5 Max, per
+call: `x35_delta` 108 to 125 µs on Qwen3.5-2B, 135 to 280 µs on the 35B's
+layer 0, which has five such heads; attention within the noise. Old and new in
+turns, six times, at loads of 10 to 26: Qwen3.5-2B Q4_K_M pp512 2,979 and
+2,879 tok/s, tg64 60.4 and 60.7; Qwen3-4B Q4_K_M pp512 1,578 and 1,548, tg64
+77.3 and 76.7. The 35B file was not measured whole.
+
+**What is left:** a row or a block of 32 activations whose largest value is
+not 0 but below about 1e-35. Its 8-bit scale, or the result, is then itself
+subnormal, and the GPU gives 0. `tests/exact/metal.known` lists the 34
+golden records like that. None came up in 70 billion counted steps of the
+real models above.
+
+### Checks (`make test-exact-metal`)
+
+`tests/exact/metal.sh` runs the golden records through these kernels, the
+kernels whose threads work together 40 times each (`attn_stress.m`: every
+run must give the same bytes), and the whole-model cases through `tie-metal`
+([EXACT.md](EXACT.md#golden-suite)). On Dec 23 every golden record it has
+a kernel for passed except those in `metal.known`, and 16 of the 71 model cases
+ran and passed; the other 55 are families, types and shapes `tie-metal` refuses,
+or a 16-bit or 8-bit KV cache. It found, beside the subnormals, and fixed:
+
+- a file's YaRN scaling was ignored, in both modes: exact mode applies it
+  now, fast mode refuses the file;
+- `ssm_alpha` / `ssm_beta` of a type other than Q8_0 ran as 8-bit products;
+- Q4_K `attn_q` and `attn_k` beside an `attn_v` of another type than Q4_K or
+  Q6_K (a Q8_0 one) were read as Q4_K; the CPU engines read them as Q8_0 rows;
+- while the above was being written, `x35_attn` gave other bytes in every
+  run once a row read more than 512 cells: a thread's array indexed by a loop
+  variable (`acc[i & 31]`) next to the integer steps. No threads race in the
+  source, and other builds of the same source were right, so it is taken for a
+  fault of the driver's compiler (macOS 27.2.1). The array is gone, the kernel
+  is stable over thousands of launches, and `attn_stress.m` watches it. No
+  release had it;
+- `/v1/decide` on Qwen3.5 and Qwen4 did not put the DeltaNet and conv states back
+  before the next question or option (`prog_snap`), and counted the logits
+  of rows past the tokenizer's last id; greedy decoding could pick such a row.
 
 ## Qwen3.5 (the qwen35 program)
 
@@ -506,10 +564,9 @@ for the prompt's logits (md5 `4987eec3...`), the same 8 greedy tokens, and
 the same bytes for the logits of the eighth step (decode on Metal, a
 17-token prompt on the CPU: md5 `6cef1944...`). Qwen3.5-2B Q8_0 (a copy
 of the program that lists Q8_0, not committed): the prompt's logits md5
-`52e862cc...`, the CPU's, and its 8 tokens. Not checked: a prompt longer
-than one chunk or 512 positions (the attention's chunk merge), Q4_K
-embeddings, the server's exact mode on Qwen3.5. Exact mode's speed was not
-measured.
+`52e862cc...`, the CPU's, and its 8 tokens. Prompts of 511 to 640 tokens
+(the attention's chunk merge) are cases of `make test-exact-metal`. Not checked:
+Q4_K embeddings, the server's exact mode on Qwen3.5.
 
 ## Qwen3.5 MoE (the qwen35moe program)
 

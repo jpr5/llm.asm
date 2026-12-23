@@ -50,6 +50,8 @@
 .equ PH_GHLEN,   116
 .equ PH_TMASK,   144
 
+.equ CTX_SAMPLE_N, 496                  // (aarch64/constants.inc)
+
 .equ MAX_SC,     64
 .equ MAX_TE,     64
 .equ MAX_AC,     48
@@ -727,6 +729,13 @@ do_op:
         ldr     w0, [x20, #OPA_IN]
         adrp    x1, g_logh@PAGE
         str     w0, [x1, g_logh@PAGEOFF]
+        LADR    x1, g_ctx                       // over the ids there are (cpuglue.s tok_load; 0: --ids
+        ldr     x1, [x1, #CTX_SAMPLE_N]         // alone): a row more has no token
+        cbz     x1, 1f
+        ldr     w0, [x20, #OPA_M]
+        cmp     w0, w1
+        csel    w0, w0, w1, ls
+        str     w0, [x20, #OPA_M]
 1:      LDRG    x0, g_plan
         cbz     x0, 1f
         bl      plan_op
@@ -917,40 +926,53 @@ record_stacked:
         str     x1, [x0, #OPA_W2]
         ldr     x1, [x10, #TR_TYPE]
         str     w1, [x0, #OPA_WT2]
-6:      bl      xcv_flag                        // exact prompts (docs/EXACT.md, the loader's
-        mov     w12, w0                         // choice): Q6_K rows as Q8_0 by the integer route;
-        cbz     w0, 7f
-        ldr     x9, [x20, x23, lsl #3]          // Q4_K q / k beside a Q6_K v by the float route
+6:      LDRG    x0, ops_mode                    // exact mode (docs/EXACT.md, "Load-time conversions"):
+        tbz     x0, #1, 7f                      // the matrices of a stack have one row format
+        ldr     x9, [x20, x23, lsl #3]          // this one's type
         ldr     x10, [x9, #TR_TYPE]
-        mov     w0, #2
-        cmp     x10, #WT_Q6_K
-        b.eq    71f
-        mov     w0, #0
         cmp     x10, #WT_Q4_K
-        b.ne    71f
-        LDRG    x11, g_x35                      // Qwen3.5: a Q4_K gate or up whose partner is
-        cbz     x11, 72f                        // of another type (the loader's rule)
-        cmp     x26, #2
-        b.ne    71f
+        ccmp    x10, #WT_Q6_K, #4, ne
+        b.ne    7f                              // (the others' rows are Q8_0's in every graph)
         ldr     x11, [x20]
         ldr     x11, [x11, #TR_TYPE]
         ldr     x13, [x20, #8]
         ldr     x13, [x13, #TR_TYPE]
-        cmp     x11, x13
-        mov     w1, #4
-        csel    w0, w1, wzr, ne
-        b       71f
-72:     cmp     x26, #3
-        b.lo    71f
-        cmp     x23, #2
-        b.hs    71f
-        ldr     x11, [x20, #16]                 // the stack's third matrix: v
-        ldr     x11, [x11, #TR_TYPE]
-        cmp     x11, #WT_Q6_K
-        mov     w1, #4
+        mov     x14, x13                        // the third, or the second again
+        cmp     x26, #3
+        b.lo    61f
+        ldr     x14, [x20, #16]
+        ldr     x14, [x14, #TR_TYPE]
+61:     mov     w0, #0
+        LDRG    x1, g_x35                       // Qwen3.5: q, k and v each their own; gate and up as here
+        cbz     x1, 62f
+        cmp     x26, #3
+        b.lo    62f
+        cmp     x10, #WT_Q6_K
+        mov     w1, #2
         csel    w0, w1, wzr, eq
-71:     and     w0, w0, w12
-        LADR    x9, g_opa2
+        b       71f
+62:     cmp     x11, x13                        // all of one type:
+        ccmp    x13, x14, #0, eq
+        b.ne    63f
+        cmp     x10, #WT_Q4_K                   // Q4_K as they are
+        b.eq    71f
+        bl      xcv_flag                        // Q6_K: the file's rows, a prompt's Q8_0 rows
+        and     w0, w0, #2                      // (integer route)
+        b       71f
+63:     bl      xcv_flag                        // else Q8_0 rows: Q6_K by the integer route, Q4_K by the
+        cbnz    w0, 64f                         // float route; but generating reads a Q6_K v beside
+        cmp     x26, #3                         // Q4_K q and k, and them, as the file has them
+        b.lo    64f
+        cmp     x11, #WT_Q4_K
+        ccmp    x13, #WT_Q4_K, #0, eq
+        ccmp    x14, #WT_Q6_K, #0, eq
+        mov     w0, #0
+        b.eq    71f
+64:     cmp     x10, #WT_Q6_K
+        mov     w0, #2
+        mov     w1, #4
+        csel    w0, w0, w1, eq
+71:     LADR    x9, g_opa2
         str     w0, [x9, #OPA_XCV]
 7:      ldr     x9, [x20, x23, lsl #3]
         ldr     x0, [x9, #TR_TYPE]
@@ -1028,7 +1050,8 @@ fmt_name:
 5:      strb    w4, [x2, x3]
         add     x3, x3, #1
         b       1b
-9:      mov     x0, x2
+9:      strb    wzr, [x2, x3]                   // (die2 prints it)
+        mov     x0, x2
         mov     x1, x3
         ret
 
@@ -1355,6 +1378,9 @@ prog_setup:
         bl      ops_alloc
         LADR    x1, g_stva
         str     x0, [x1, x21, lsl #3]
+        mul     x0, x23, x25
+        LADR    x1, g_stbytes
+        str     x0, [x1, x21, lsl #3]
         LADR    x1, g_ststr
         str     x23, [x1, x21, lsl #3]
         add     x21, x21, #1
@@ -1472,8 +1498,13 @@ prog_setup:
         ldr     x1, [x20, #M_FSIZE]
         bl      bk_realize
         LDRG    x0, ops_mode
-        tbz     x0, #1, 70f
+        tbz     x0, #1, 69f
         bl      xrope_tables
+        b       70f
+69:     bl      yarn_keys                       // fast mode's kernels make their own angles
+        cbz     w0, 70f
+        LADR    x0, s_yfast
+        bl      die
 70:
         ldp     x19, x20, [sp, #16]
         ldp     x21, x22, [sp, #32]
@@ -1491,11 +1522,58 @@ prog_setup:
 92:     LADR    x0, s_limits
         bl      die
 
+// yarn_keys() -> w0 a Qwen3 file's YaRN factor (f32 bits; 0: none), w1 its
+// original context, as the CPU engine takes them; another scaling is refused
+yarn_keys:
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        LADR    x9, g_m
+        ldp     x10, x11, [x9, #M_ARCH]
+        cmp     x11, #5                         // "qwen3"
+        b.ne    8f
+        LADR    x0, k_ystype
+        bl      gguf_archkey
+        bl      gguf_kv
+        cbz     x0, 8f
+        ldr     x9, [x0]                        // a string: length, bytes
+        cmp     x9, #4
+        b.ne    9f
+        ldr     w9, [x0, #8]
+        movz    w10, #0x6f6e                    // "none"
+        movk    w10, #0x656e, lsl #16
+        cmp     w9, w10
+        b.eq    8f
+        movz    w10, #0x6179                    // "yarn"
+        movk    w10, #0x6e72, lsl #16
+        cmp     w9, w10
+        b.ne    9f
+        LADR    x0, k_ysfac
+        bl      gguf_meta_at
+        str     w0, [sp, #16]
+        LADR    x0, k_ysctx
+        bl      gguf_meta_at
+        mov     w1, w0
+        ldr     w0, [sp, #16]
+        mov     w9, #0x3F800000                 // a factor above 1, finite, and a context
+        cmp     w0, w9
+        b.ls    9f
+        mov     w9, #0x7F800000
+        cmp     w0, w9
+        b.hs    9f
+        cbz     w1, 9f
+        ldp     x29, x30, [sp], #32
+        ret
+8:      mov     w0, #0
+        ldp     x29, x30, [sp], #32
+        ret
+9:      LADR    x0, s_yarn
+        bl      die
+
 // xrope_tables(): exact mode's RoPE tables, by the CPU engine's own routines
-// (aarch64/math.s init_rope_freqs, compute_rope_cs: docs/EXACT.md "RoPE"):
-// cos[pos][dims/2] for pos < ctx, then sin[pos][dims/2]
+// (aarch64/math.s init_rope_freqs, compute_rope_cs, arch.s arch_rope_yarn:
+// docs/EXACT.md "RoPE"): cos[pos][dims/2] for pos < ctx, then sin[pos][dims/2]
 xrope_tables:
-        stp     x29, x30, [sp, #-64]!
+        stp     x29, x30, [sp, #-80]!
         mov     x29, sp
         stp     x19, x20, [sp, #16]
         stp     x21, x22, [sp, #32]
@@ -1509,6 +1587,17 @@ xrope_tables:
         mov     x1, x20
         fmov    s0, w9                          // theta
         bl      init_rope_freqs
+        str     wzr, [sp, #64]
+        bl      yarn_keys
+        cbz     w0, 3f
+        mov     w3, w0
+        mov     w4, w1
+        LADR    x0, g_xinv
+        mov     x1, x20
+        LDRG    x2, g_xrope                     // (theta: its low word)
+        bl      rope_yarn
+        str     w0, [sp, #64]
+3:
         lsr     x20, x20, #1                    // half
         LADR    x0, g_m
         ldr     x21, [x0, #M_CTX]
@@ -1526,10 +1615,20 @@ xrope_tables:
         bl      compute_rope_cs
         add     x23, x23, #1
         b       1b
-2:      ldp     x19, x20, [sp, #16]
+2:      ldr     s1, [sp, #64]                   // YaRN: cos and sin times its factor
+        fcmp    s1, #0.0
+        b.eq    5f
+        mul     x24, x21, x20
+        lsl     x24, x24, #1
+4:      ldr     s0, [x19]
+        fmul    s0, s0, s1
+        str     s0, [x19], #4
+        subs    x24, x24, #1
+        b.ne    4b
+5:      ldp     x19, x20, [sp, #16]
         ldp     x21, x22, [sp, #32]
         ldp     x23, x24, [sp, #48]
-        ldp     x29, x30, [sp], #64
+        ldp     x29, x30, [sp], #80
         ret
 
 // map_file(x0 = path) -> x0 its bytes (read-only mapping)
@@ -1676,6 +1775,77 @@ prog_state:
         LDRG    x0, g_state
         b       ops_map
 
+// prog_snap(w0 = slot, w1 = 1: put back) -> x0 = 0, or -1: no memory. The states
+// that a sequence's first token finds zeroed (a DeltaNet's, conv histories, a
+// Qwen4 file's last tokens: a program's "zero" ones) copied to one of two slots
+// or back; the others are read by position. Between steps only.
+        .globl prog_snap
+prog_snap:
+        stp     x29, x30, [sp, #-80]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        str     x25, [sp, #64]
+        mov     w19, w0
+        mov     w20, w1
+        LDRG    x21, g_prog
+        ldr     w9, [x21, #PH_ST]
+        add     x22, x21, x9                    // {E bytes, when, zero} each
+        ldr     w21, [x21, #PH_NST]
+1:      mov     x23, #0                         // state
+        mov     x24, #0                         // bytes before it
+2:      cmp     x23, x21
+        b.hs    4f
+        mov     x9, #12
+        madd    x9, x23, x9, x22
+        ldr     w9, [x9, #8]
+        cbz     w9, 3f
+        LADR    x9, g_stbytes
+        ldr     x25, [x9, x23, lsl #3]
+        LDRG    x9, g_snap
+        cbz     x9, 25f                         // the first time: only their size
+        cbz     x25, 3f
+        LDRG    x10, g_snapb
+        mul     x10, x10, x19
+        add     x9, x9, x10
+        add     x9, x9, x24
+        str     x9, [sp, #72]
+        LADR    x9, g_stva
+        ldr     x0, [x9, x23, lsl #3]
+        bl      ops_map
+        ldr     x1, [sp, #72]
+        cmp     w20, #0
+        csel    x3, x1, x0, eq                  // to
+        csel    x1, x0, x1, eq                  // from
+        mov     x0, x3
+        mov     x2, x25
+        bl      _memcpy
+25:     add     x24, x24, x25
+3:      add     x23, x23, #1
+        b       2b
+4:      cbz     x24, 8f                         // none
+        LDRG    x9, g_snap
+        cbnz    x9, 8f
+        adrp    x9, g_snapb@PAGE
+        str     x24, [x9, g_snapb@PAGEOFF]
+        lsl     x0, x24, #1
+        mov     x1, #0
+        bl      ld_alloc                        // (cpuglue.s)
+        cbz     x0, 9f
+        adrp    x9, g_snap@PAGE
+        str     x0, [x9, g_snap@PAGEOFF]
+        b       1b
+8:      mov     x0, #0
+        b       10f
+9:      mov     x0, #-1
+10:     ldp     x19, x20, [sp, #16]
+        ldp     x21, x22, [sp, #32]
+        ldp     x23, x24, [sp, #48]
+        ldr     x25, [sp, #64]
+        ldp     x29, x30, [sp], #80
+        ret
+
 // prog_logits() -> x0 CPU address of the logits ARGMAX reads (f32, vocab)
         .globl prog_logits
 prog_logits:
@@ -1709,6 +1879,11 @@ prog_qwen4:                                     // the shared Qwen4 program (qwe
         .incbin "qwen4.opb"
 
         .section __TEXT,__cstring
+k_ystype:   .asciz "rope.scaling.type"
+k_ysfac:    .asciz "rope.scaling.factor"
+k_ysctx:    .asciz "rope.scaling.original_context_length"
+s_yarn:     .asciz "RoPE scaling not supported (YaRN with a factor above 1 and an original context)"
+s_yfast:    .asciz "the file's RoPE scaling (YaRN) is not supported in fast mode: use --exact"
 s_nokey:    .asciz "the GGUF lacks a key the program reads: "
 s_notensor: .asciz "a tensor the program reads is missing: "
 s_badtype:  .asciz "no kernels for the type of tensor "
@@ -1745,6 +1920,9 @@ s_empty:    .asciz ""
         .zerofill __DATA,__bss,g_acth,(MAX_AC * 4),3
         .zerofill __DATA,__bss,g_stva,(MAX_ST * 8),3
         .zerofill __DATA,__bss,g_ststr,(MAX_ST * 8),3
+        .zerofill __DATA,__bss,g_stbytes,(MAX_ST * 8),3
+        .zerofill __DATA,__bss,g_snap,8,3              // prog_snap's two copies
+        .zerofill __DATA,__bss,g_snapb,8,3             // ... the bytes of one
         .zerofill __DATA,__bss,g_stslot,(MAX_ST * PMAXL * 4),3
         .zerofill __DATA,__bss,g_rope,(MAX_RO * 8),3
         .globl prog_xcs

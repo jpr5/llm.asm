@@ -7222,3 +7222,4 @@ g_q6split: .skip 8                              // ... its first Q6_K row (at g_
         .include "gemma.inc"
         .include "gptoss.inc"
         .include "qwen4.inc"
+        .include "state.inc"

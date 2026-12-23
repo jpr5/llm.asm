@@ -6,16 +6,21 @@ the reference) to one family's driver, once per kernel variant, and requires
 the driver's output bytes to equal the reference's, record by record.
 
   run_exact.py --golden DIR --driver NAME=CMD[@SELECT] [--driver ...]
-               [--groups GLOB,GLOB] [--skip-groups GLOB] [--require-bits N]
+               [--groups GLOB,GLOB] [--skip-groups GLOB] [--require-bits N] [--skips]
+               [--known FILE]
 
 SELECT is a comma-separated list of EXC_SELECT arguments (a0,a1,...): the
 record is put first, its 8-byte status is checked (x86: matmul_isa_init's
 bits, which must include --require-bits / the variant's own mask after a
 colon, e.g. 2:3 = mode 2 and bits 0|1; arm64: 0, or -1 = not available on
-this CPU, reported as SKIP). Exit status 1 if any record differs.
+this CPU, reported as SKIP). --skips: the driver takes a file name as its last
+argument and writes there the numbers of the records it has no kernel for; they
+are counted, not compared, and a group of nothing else is a SKIP. --known: records
+(lines GROUP<tab>LABEL) this family is known not to give; they must differ, any
+other fails. Exit status 1 if any record differs.
 Python 3 standard library only.
 """
-import argparse, fnmatch, os, shlex, struct, subprocess, sys
+import argparse, fnmatch, os, shlex, struct, subprocess, sys, tempfile
 
 HDR = 128
 EXC_SELECT = 30
@@ -82,7 +87,10 @@ def main():
                          "report differences without failing (default), require them, or skip")
     ap.add_argument("--timeout", type=int, default=600)
     ap.add_argument("--max-show", type=int, default=5)
+    ap.add_argument("--skips", action="store_true", help="the driver says which records it has no kernel for")
+    ap.add_argument("--known", help="records that are to differ: lines GROUP<tab>LABEL")
     a = ap.parse_args()
+    known = set(tuple(l.rstrip("\n").split("\t")) for l in open(a.known) if not l.startswith("#")) if a.known else set()
 
     names = sorted(f[:-4] for f in os.listdir(a.golden) if f.endswith(".bin"))
     if a.groups:
@@ -115,20 +123,35 @@ def main():
             print("     %-22s select %s -> 0x%x" % (name, ",".join(sel), st))
         for g in names:
             blob, exp, recs = groups[g]
-            rc, out, err = run_one(cmd, sel, blob, a.timeout)
+            none = set()
+            if a.skips:
+                with tempfile.NamedTemporaryFile("r") as f:
+                    rc, out, err = run_one(cmd + [f.name], sel, blob, a.timeout)
+                    none = {int(x) - bool(sel) for x in open(f.name).read().split()}
+            else:
+                rc, out, err = run_one(cmd, sel, blob, a.timeout)
             if sel:
                 out = out[8:]
-            bad, pos, shown = [], 0, 0
-            for label, op, olen in recs:
+            bad, pos, shown, kn = [], 0, 0, 0
+            for i, (label, op, olen) in enumerate(recs):
                 got, w = out[pos:pos + olen], exp[pos:pos + olen]
-                if got != w:
+                if (g, label) in known and i not in none:
+                    kn += 1
+                    if got == w:
+                        bad.append("%s: listed in %s, but the bytes are right" % (label, a.known))
+                elif got != w and i not in none:
                     bad.append(describe(label, op, got, w) if len(got) == len(w) else "%s: output missing (driver rc %d)" % (label, rc))
                 pos += olen
             edge = g.startswith(EDGE)
             if rc != 0 and not bad:
                 bad.append("driver exit %d: %s" % (rc, err.decode(errors="replace").strip()[:200]))
+            if not bad and len(none) == len(recs):
+                print("SKIP %-22s %-18s no kernel" % (name, g))
+                skips += 1
+                continue
             if not bad:
-                print("PASS %-22s %-18s %4d records" % (name, g, len(recs)))
+                print("PASS %-22s %-18s %4d records%s" % (name, g, len(recs) - len(none) - kn, (", %d without a kernel" % len(none) if none else "") +
+                                                                 (", %d known to differ" % kn if kn else "")))
                 passes += 1
                 continue
             tag = "NOTE" if edge and a.edge == "report" else "FAIL"

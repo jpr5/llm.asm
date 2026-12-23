@@ -8,6 +8,7 @@ gives the logits after every position; the last len(ids) - n of them are
 generated tokens, which read the Q6_K rows a loader keeps. No engine code is
 used. numpy's binary32 +, -, *, / and sqrt round once, as the contract's fl.
 """
+import copy
 import ctypes as C
 import math
 import os
@@ -321,8 +322,12 @@ class Model:
         x = self.emb.row(t)
         return x if self.es is None else x * self.es
 
+    def final(self, x):
+        """What the LM head reads: a POINT request's vector (embeddings, Kev's head)."""
+        return rmsnorm(x, self.norm, self.eps)
+
     def out(self, x):
-        y = self.head(rmsnorm(x, self.norm, self.eps))
+        y = self.head(self.final(x))
         return y if self.ls is None else y * self.ls
 
     def start(self):
@@ -334,22 +339,75 @@ class Model:
         for l in range(self.layers):
             x = self.layer(l, x, self.pos, gen)
         self.pos += 1
+        self.last = x
         return self.out(x)
 
-    def logits(self, ids):
-        """After every token of a prompt."""
+    def logits(self, ids, at=None):
+        """After every token of a prompt, or after its first `at[0]`, `at[1]`, ... tokens."""
         self.start()
-        return np.stack([self.step(t) for t in ids])
+        keep = [z for z in (self.step(t) if at is None or i + 1 in at else self.feed(t) for i, t in enumerate(ids)) if z is not None]
+        return np.stack(keep)
 
-    def greedy(self, ids, n, top=20):
+    def feed(self, t):
+        """step() without the logits."""
+        out, self.out = self.out, lambda x: None
+        try:
+            return self.step(t)
+        finally:
+            del self.out
+
+    def after(self, prefix):
+        """The state after a prefix, to go back to: self.back()."""
+        self.start()
+        for t in prefix:
+            self.feed(t)
+        self.saved = copy.deepcopy({k: v for k, v in self.__dict__.items() if k in ("pos", "state", "toks", "phist")})
+
+    def back(self):
+        self.__dict__.update(copy.deepcopy(self.saved))
+
+    def point(self, prefix, groups):
+        """A POINT request: groups of parts of tokens after a prefix; the vector of each part's last token."""
+        self.after(prefix)
+        out = []
+        for g, parts in enumerate(groups):
+            self.back()
+            for m, part in enumerate(parts):
+                for t in part:
+                    self.feed(t)
+                out.append((g, m, self.pos - 1, f32(self.final(self.last)).reshape(-1)))
+        return out
+
+    def score(self, prefix, groups):
+        """A SCORE request: groups of (tokens after the prefix, candidate continuations); ln p of each candidate, the sum
+        of its tokens' in binary64."""
+        self.after(prefix)
+        out = []
+        for g, (own, cands) in enumerate(groups):
+            self.back()
+            for t in own[:-1]:
+                self.feed(t)
+            z, here = self.step(own[-1]), None
+            here = copy.deepcopy({k: v for k, v in self.__dict__.items() if k in ("pos", "state", "toks", "phist")})
+            for c, cand in enumerate(cands):
+                lp = logprob(z[:self.ids], cand[0])
+                self.__dict__.update(copy.deepcopy(here))
+                for t, u in zip(cand, cand[1:]):
+                    lp += logprob(self.step(t)[:self.ids], u)
+                out.append((g, c, len(cand), cand[0], lp))
+        return out
+
+    def greedy(self, ids, n, top=20, keep=None):
         """n greedy tokens after a prompt: [(token, ln p, [(id, ln p) of the `top` likeliest])], as a worker's
-        LOGPROBS frames have them."""
+        LOGPROBS frames have them. keep: a list that gets the logits each was picked from."""
         self.start()
         for t in ids:
             z = self.step(t)
         out = []
         for i in range(n):
             t, f = logprobs(z[:self.ids], top)
+            if keep is not None:
+                keep.append(z)
             out.append((t, *f))
             if i + 1 < n:
                 z = self.step(t, True)
@@ -545,7 +603,7 @@ class Gemma(Model):
         return y
 
     def out(self, x):
-        z = self.head(rmsnorm(x, self.norm, self.eps))
+        z = self.head(self.final(x))
         if self.cap:
             LIB.ref_softcap(P(z), len(z), self.cap)
         return z
@@ -827,8 +885,11 @@ class Qwen4(Qwen35):
         o = self.experts(n, f32(x))
         return np.stack([r + o * v for r, v in zip(res, w)])
 
+    def final(self, res):
+        return self.mix(res, self.mixers[0], False)[0]
+
     def out(self, res):
-        return self.head(self.mix(res, self.mixers[0], False)[0])
+        return self.head(self.final(res))
 
     def gate(self, z, o):
         o = f32(o).copy()
@@ -914,6 +975,15 @@ def top_k(score, k):
     """The ids of the k largest scores, the lower id first among equals; NaN as -inf."""
     s = np.where(np.isnan(score), F(-np.inf), score) + F(0)
     return [int(i) for i in np.argsort(-s, kind="stable")[:k]]
+
+
+def logprob(z, i):
+    """ln p of one id, as logprobs()."""
+    p = f32(z).copy()
+    LIB.ref_softmax_ml(P(p), len(p), None)
+    best = int(np.argmax(z))
+    lz = LIB.ref_log(float(p[best]))
+    return lz if i == best else (float(z[i]) - float(z[best])) + lz
 
 
 def logprobs(z, top):

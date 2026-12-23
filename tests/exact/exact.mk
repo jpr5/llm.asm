@@ -21,6 +21,7 @@
 #                              build and the ARMv8.0 build, A64_PORTABLE=1)
 #   make test-exact-models     whole small models of every family by the reference
 #                              (ref/model.py) against this host's engine
+#   make test-exact-metal      both on an Apple GPU (macOS)
 #   make test-exact-cert       exact mode refuses / avoids kernels whose
 #                              descriptor is not exact-certified (cert_test.py)
 #   make test-exact-plant      breaks the contract on purpose in throwaway
@@ -49,9 +50,10 @@ $(EXACT_BUILD)/exact_gen: $(EXACT_REF_SRC)
 	@mkdir -p $(EXACT_BUILD)
 	$(EXACT_CC) $(EXACT_CFLAGS) $(EXACT_DIR)/ref/exact_gen.c $(EXACT_DIR)/ref/exact_ref.c -lm -o $@
 
-$(EXACT_GOLDEN)/.stamp: $(EXACT_BUILD)/exact_gen
+$(EXACT_GOLDEN)/.stamp: $(EXACT_BUILD)/exact_gen $(EXACT_DIR)/server_ref.py $(EXACT_DIR)/server.txt
 	rm -rf $(EXACT_GOLDEN) && mkdir -p $(EXACT_GOLDEN)
 	$(EXACT_BUILD)/exact_gen $(EXACT_GOLDEN)
+	$(PYTHON) $(EXACT_DIR)/server_ref.py --out $(EXACT_GOLDEN)/server.exp --same $(EXACT_DIR)/server.txt
 	@touch $@
 
 exact-golden: $(EXACT_GOLDEN)/.stamp
@@ -217,6 +219,10 @@ else
 test-exact-models: $(A64_DUAL_TARGET)
 	$(EXACT_MODELS_PY) --bin "a64=$(A64_RUN) $(A64_DUAL_TARGET)"
 endif
+# an Apple GPU's kernels and engine (a Mac with the Metal toolchain; tests/exact/metal.sh)
+.PHONY: test-exact-metal
+test-exact-metal: exact-golden
+	BUILD=$(BUILD) PYTHON=$(PYTHON) sh $(EXACT_DIR)/metal.sh
 exact-models-golden:
 	$(EXACT_MODELS_PY)
 EXACT_BUILDS_PY = $(PYTHON) $(EXACT_DIR)/builds_test.py $(EXACT_BUILDS_SAME) $(foreach m,$(EXACT_BUILDS_MODELS),--model $(m))

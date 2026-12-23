@@ -10526,6 +10526,9 @@ ga_merge:
 %include "granite.inc"
 %include "nemoe.inc"
 %endif
+%ifndef BARE_METAL
+%include "state.inc"
+%endif
 
 section .rodata
 %if SSE2 == 0

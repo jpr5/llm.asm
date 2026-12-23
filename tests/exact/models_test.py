@@ -11,6 +11,11 @@
       no engine: the files' and the reference's bytes are those that
       golden.sha256 has (lines model/CASE.gguf, model/CASE.out); --write adds
       the lines of new cases, and never changes one that is there.
+  models_test.py --lib-dir DIR --metal tie-metal [--only GLOB]
+      the Apple GPU engine (docs/METAL.md) on the cases it can load; the others
+      are skipped with its reason. Every logit after the prompt's first 1, 2, ...
+      tokens (each a prompt of its own; of a long one some lengths) and at every
+      generated token
   models_test.py --lib-dir DIR --save OUT
       only the cases' files, for a GPU pack: scripts/gpu/exact_prompts.sh
       TIEOPS CPU OUT/CASE.gguf OUT/CASE.ids (widths a multiple of 256)
@@ -45,7 +50,9 @@ import granite_test  # noqa: E402
 import model as ref  # noqa: E402
 import nemotron_test  # noqa: E402
 import phi3_test  # noqa: E402
+import spec_test  # noqa: E402
 import steps_test as S  # noqa: E402
+import worker_test  # noqa: E402
 from gen_steps import steps  # noqa: E402
 
 Q2K, Q3K, Q4K, Q5K, Q6K, F32T, F16T, BF16T = G.T_Q2_K, G.T_Q3_K, G.T_Q4_K, G.T_Q5_K, G.T_Q6_K, G.T_F32, G.T_F16, G.T_BF16
@@ -97,9 +104,10 @@ def nemotron(**kw):
     return nemotron_test.build(rng(), nemotron_test.vocabulary(rng()), **kw)
 
 
-def case(build, n=12, gen=4, kv=0, q35=0, ends=()):
-    """ends: places of the prompt that hold Qwen's end-of-text token."""
-    return dict(build=build, n=n, gen=gen, kv=kv, q35=q35, ends=ends)
+def case(build, n=12, gen=4, kv=0, q35=0, ends=(), at=None, ask=False):
+    """ends: places of the prompt that hold Qwen's end-of-text token; at: the lengths of the prompt whose logits are
+    looked at (None: all); ask: a POINT and a SCORE request instead (embeddings, Kev's vectors; rerank, decide)."""
+    return dict(build=build, n=n, gen=gen, kv=kv, q35=q35, ends=ends, at=at, ask=ask)
 
 
 P4 = (256, 512, 2, 4, 2, 128)
@@ -176,9 +184,9 @@ def qwen_moe(tpl, exps=None, **kw):
     return gen_moe_gguf.build(rng(11), template(tpl), vocab=G.vocabulary(rng(11), q35=tpl == "qwen36"), mtypes=types, **kw)
 
 
-def qwen4(**types):
+def qwen4(shape={}, **types):
     """The file, and its table of n-gram rows (--ple)."""
-    blob, rows, width = gen_qwen4_gguf.build(rng(13), template("qwen4"), G.vocabulary(rng(11), q35=True),
+    blob, rows, width = gen_qwen4_gguf.build(rng(13), template("qwen4"), G.vocabulary(rng(11), q35=True), **shape,
                                              mtypes={k.replace("_l", "blk.", 1).replace("__", ".") + ".weight": t for k, t in types.items()})
     return blob, gen_qwen4_gguf.build_ple(rng(20), rows, width, Q8 if types else IQ4NL)
 
@@ -204,6 +212,54 @@ CASES.update({
                                     ffn_down_exps=Q5K, _l0__ffn_gate_exps=IQ4XS, _l0__ffn_up_exps=IQ4XS, hc_attn_down_inject=Q4K,
                                     hc_ffn_down_inject=Q6K, ple_key=BF16T, ple_value=BF16T, token_embd=Q5K, output=Q6K), n=40, q35=1, ends=(9, 20, 21)),
 })
+
+
+def decays(blob, hv, g):
+    """A Qwen3.5 file whose first DeltaNet heads forget at once: decays of about exp(g[h]), the input's part small."""
+    (nk, kv), tens = S.parse(blob)
+    for t in tens:
+        if t[0].endswith("ssm_a"):
+            a = np.frombuffer(t[3], np.float32).copy()
+            a[:len(g)] = np.array(g, np.float32) / np.float32(1.5)
+            t[3] = a.tobytes()
+        if t[0].endswith("ssm_dt.bias"):        # softplus(1.25) = 1.5
+            d = np.frombuffer(t[3], np.float32).copy()
+            d[:len(g)] = 1.25
+            t[3] = d.tobytes()
+    return S.emit((nk, kv), tens)
+
+
+K4 = dict({t: Q4K for t in ("attn_q.weight", "attn_k.weight", "attn_output.weight", "attn_qkv.weight", "ffn_gate.weight", "ffn_up.weight", "ssm_out.weight")},
+          **{t: Q6K for t in ("attn_v.weight", "attn_gate.weight", "ffn_down.weight", EMB)})
+CASES.update({
+    # a v of another type than q and k, one row format for the three
+    "load-groups": case(lambda: qwen3(shape=(256, 512, 5, 4, 2, 128), mtypes=of(
+        Q4K, _l0__attn_v=Q8, _l1__attn_q=Q6K, _l1__attn_k=Q6K, _l1__attn_v=Q8, _l2__attn_q=Q6K, _l2__attn_k=Q6K,
+        _l3__attn_q=Q8, _l3__attn_k=Q8, _l3__attn_v=Q6K, _l4__attn_q=Q8, _l4__attn_k=Q8))),
+    # shapes the GPU engines have kernels for (heads of 256, a model twice as wide as its experts), and decays that make
+    # S dec subnormal
+    "qwen35-256": case(lambda: qwen35(shape=(256, 512, 4, 4, 2, 256), rot=64, mtypes=K4), q35=1),
+    "qwen35-256-q5": case(lambda: qwen35(shape=(256, 512, 4, 4, 2, 256), rot=64, ab=Q4K, mtypes=dict(K4, **{
+        "attn_qkv.weight": Q5K, "ssm_out.weight": Q6K, "attn_output.weight": Q5K, "ffn_down.weight": Q5K, EMB: Q5K})), q35=1),
+    "qwen35-forget": case(lambda: decays(qwen35(shape=(256, 512, 4, 4, 2, 256), rot=64, lin_heads=8, mtypes=K4), 8,
+                                         (-91.6, -87.0, -100.0, -75.0, -60.0, -120.0)), n=24, q35=1),
+    "qwen35-moe-256": case(lambda: qwen_moe("qwen36", dim=512, head_dim=256, rot=64), q35=1),
+    "qwen4-256": case(lambda: qwen4(shape=dict(dim=512, head_dim=256, rot=64, per=2)), n=40, q35=1),
+})
+LONG = (511, 512, 513, 640)
+CASES.update({
+    # more than one chunk of 512 cells in the layouts of heads of 128 and 256 (Qwen4: 512 cells its indexer chose)
+    "qwen3-long": case(lambda: qwen3(mtypes=of(Q4K, _l0__attn_v=Q6K), drop_key="qwen3.context_length",
+                                     extra_keys=[("qwen3.context_length", G.U32, 2048)]), n=640, at=LONG),
+    "qwen35-long": case(lambda: qwen35(shape=(256, 512, 4, 4, 2, 256), rot=64, mtypes=K4, drop_key="qwen35.context_length",
+                                       extra_key=("qwen35.context_length", G.U32, 2048)), n=640, at=LONG, q35=1),
+    "qwen4-long": case(lambda: qwen4(shape=dict(dim=512, head_dim=256, rot=64, per=2, top_k=520)), n=640, at=(520, 523, 524, 525, 640), q35=1),
+    # the requests without generated text (no Q6_K: which of its two row formats they read is not written down, docs/EXACT.md)
+    "ask-qwen3": case(lambda: qwen3(shape=P4, mtypes=of(Q4K, _l0__attn_v=Q8, _l1__ffn_down=Q8, **{EMB: Q8})), ask=True),
+    "ask-nemotron": case(nemotron, ask=True), "ask-llama": case(llama, ask=True), "ask-granite4h": case(granite4, ask=True), "ask-gemma4": case(gemma, ask=True),
+    "ask-qwen35": case(lambda: qwen35(shape=(256, 512, 4, 4, 2, 256), rot=64, mtypes=dict(K4, **{t: Q5K for t in ("attn_v.weight", "attn_gate.weight", "ffn_down.weight", EMB)})), ask=True, q35=1), "ask-qwen3-moe": case(lambda: qwen_moe("qwen3", q3m=True, E=128, used=8), ask=True, q35=1),
+    "ask-qwen4": case(lambda: qwen4(shape=dict(dim=512, head_dim=256, rot=64, per=2)), ask=True, q35=1),
+})
 KV = ("f32", "f16", "q8")
 
 
@@ -211,10 +267,84 @@ def prompt(c):
     return [248044 if i in c["ends"] else 40 + (7 * i + 3 * i * i) % 800 for i in range(c["n"])]
 
 
+ASK = [40, 61, 94, 139, 196, 265, 346, 439, 544]        # the shared prefix, then POINT's groups and SCORE's
+POINTS = [[[50, 51, 52], [53], [54, 55, 56, 57]], [[60]], [[70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81], [82, 83]]]
+SCORES = [([90, 91], [[92], [93], [94, 95, 96]]), ([97], [[98, 99], [100]])]
+
+
+def asked(path, c):
+    """By the reference: the frames of the two requests, HIDDEN's then SCORED's, and ASK's 12 greedy tokens."""
+    m = ref.Model(path, c["kv"])
+    return [struct.pack("<IIII", g, k, len(v), pos) + v.tobytes() for g, k, pos, v in m.point(ASK, POINTS)] + [
+        struct.pack("<IIIId", *f) for f in m.score(ASK, SCORES)], [g[0] for g in m.greedy(ASK, 12)]
+
+
+def ask(cmd, path, want, tokens, flags, points=True):
+    """"" or how the engine's frames differ. The tokens are asked for with drafts, every third one wrong
+    (aarch64/tests/spec_test.py), so that the engine has to go back. points False: an engine that refuses POINT."""
+    tok = worker_test.seg_tokens
+    p, got = subprocess.Popen(cmd + ["-m", path, "--worker"] + flags, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL), []
+
+    def send(kind, payload, *kinds):
+        """The frames of these kinds up to the request's last one, that one's payload; an ERROR's: (None, payload)."""
+        if kind:
+            p.stdin.write(worker_test.frame(kind, payload))
+            p.stdin.flush()
+        out = []
+        while True:
+            h = p.stdout.read(8)
+            if len(h) < 8:
+                return None, b"the engine stopped"
+            n, _, k, _ = struct.unpack("<IBBH", h)
+            b = p.stdout.read(n)
+            if k in kinds:
+                out.append(b)
+            elif k == worker_test.T_ERROR:
+                return None, b
+            elif k in (worker_test.T_READY, worker_test.T_DONE, spec_test.T_SPECD):
+                return out, b
+
+    def draft(flags, ids):
+        return send(spec_test.T_SPEC, struct.pack("<IIIfQII", flags, len(tokens), 0, 0.0, 0, 1, 0) + tok(ids), worker_test.T_TOKEN)
+
+    try:
+        send(0, b"")
+        for kind, payload in ((worker_test.T_POINT, worker_test.point_payload([tok(ASK)], [[[tok(p)] for p in g] for g in POINTS])),
+                              (worker_test.T_SCORE, worker_test.score_payload([tok(ASK)], [([tok(own)], [[tok(x)] for x in cands]) for own, cands in SCORES]))):
+            out, end = send(kind, payload, worker_test.T_HIDDEN, worker_test.T_SCORED)
+            if out is None and kind == worker_test.T_POINT and not points and b"not supported" in end:
+                want = [w for w in want if len(w) == 24]
+            elif out is None:
+                return "ERROR %r" % end
+            got += out or []
+        for i, w in enumerate(want):
+            if i >= len(got) or got[i] != w:
+                what = "%s of group %d, %d" % ("the vector" if len(w) > 24 else "the score", *struct.unpack_from("<II", w))
+                return what + (" missing" if i >= len(got) else " differs")
+        if len(got) != len(want):
+            return "%d frames, not %d" % (len(got), len(want))
+        ids, out, end = [], *draft(spec_test.F_RESET | spec_test.F_PROMPT, ASK)
+        if out is None:                         # (an engine without these steps for the family)
+            return ""
+        while True:
+            ids += [struct.unpack_from("<I", b)[0] for b in out]
+            if struct.unpack_from("<I", end)[0] or not out:
+                break
+            n = min(5, struct.unpack_from("<I", end, 8)[0]) if len(ids) == 1 else n
+            out, end = draft(0, [t if (len(ids) + k) % 3 else (t + 1) % 200 for k, t in enumerate(tokens[len(ids):len(ids) + n])])
+            if out is None:
+                return "drafts: ERROR %r" % end
+        return "" if ids and ids == tokens[:len(ids)] else "drafts: the tokens %r, not %r" % (ids, tokens)
+    finally:
+        p.stdin.close()
+        p.stdout.close()
+        p.wait()
+
+
 def outputs(path, c):
     """The reference's: the logits after every prompt token, and the greedy tokens' log-probabilities."""
-    m = ref.Model(path, c["kv"])
-    return m.logits(prompt(c)), [g[1:] for g in m.greedy(prompt(c), c["gen"])]
+    m, steps_z = ref.Model(path, c["kv"]), []
+    return m.logits(prompt(c), c["at"]), [g[1:] for g in m.greedy(prompt(c), c["gen"], keep=steps_z)], steps_z
 
 
 def packed(z, gen):
@@ -238,15 +368,22 @@ def engine(cmd, path, c, z, gen, tmp):
     flags = ["--exact", "-c", "2048", "-t", "2", "--kv", KV[c["kv"]]] + (["--ple", path + ".ple"] if os.path.exists(path + ".ple") else [])
     if c["kv"] == 0:
         flags = [f for f in flags if f not in ("--kv", "f32")]          # (some families refuse the option)
-    r = subprocess.run(cmd + ["-m", path, "--tokens", ",".join(map(str, ids)), "-n", "0", "--dump-all-logits", out] + flags,
+    for k, want in zip(c["at"] or (), z):   # a long prompt: the logits of some of its beginnings
+        r = subprocess.run(cmd + ["-m", path, "--tokens", ",".join(map(str, ids[:k])), "-n", "1", "--dump-logits", out] + flags,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        if r.returncode:
+            return "exit %d: %s" % (r.returncode, r.stderr.decode(errors="replace").strip()[-200:])
+        if np.fromfile(out, np.float32).tobytes() != want.tobytes():
+            return "the logits after the first %d tokens" % k
+    r = subprocess.run(cmd + ["-m", path, "--tokens", ",".join(map(str, ids if not c["at"] else ids[:1])), "-n", "0", "--dump-all-logits", out] + flags,
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     if r.returncode:
         return "exit %d: %s" % (r.returncode, r.stderr.decode(errors="replace").strip()[-200:])
-    got = np.fromfile(out, np.float32)
+    got = np.fromfile(out, np.float32) if not c["at"] else z
     if got.size != z.size:
         return "%d logits, not %d" % (got.size, z.size)
     got = got.reshape(z.shape)
-    bad = [i for i in range(len(ids)) if got[i].tobytes() != z[i].tobytes()]
+    bad = [i for i in range(len(z)) if got[i].tobytes() != z[i].tobytes()]
     if bad:
         j = int(np.flatnonzero(got[bad[0]].view(np.uint32) != z[bad[0]].view(np.uint32))[0])
         return "the logits after prompt token %d of %d (%d positions differ): id %d has %r, the reference %r" % (
@@ -261,12 +398,48 @@ def engine(cmd, path, c, z, gen, tmp):
     return ""
 
 
+REFUSED = ("does not list the type", "no kernels for the type", "not supported", "does not serve architecture", "needs head dim", "PLE: needs",
+           "exact mode: ", "mixture of experts: ")
+
+
+def metal(cmd, path, c, z, steps_z, tmp):
+    """("" or how tie-metal differs from the reference, its reason not to load the file or "")."""
+    ids, out = prompt(c), os.path.join(tmp, "z")
+    if c["kv"]:
+        return "", "exact mode's cache is f32 there"
+    ple = ["--ple", path + ".ple"] if os.path.exists(path + ".ple") else []
+    if c["ask"]:                                # (steps_z: the greedy tokens)
+        r = subprocess.run(cmd + ["-m", path, "-c", "2048", "--ids", "40", "-n", "1"] + ple, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        err = r.stderr.decode(errors="replace").strip().split("\n")[-1]
+        if r.returncode and any(w in err for w in REFUSED):
+            return "", err.replace("tie-metal: ", "")
+        return ask(cmd, path, z, steps_z, ["-c", "2048"] + ple, points=False), ""
+    n = len(ids)
+    runs = list(zip(c["at"], [1] * len(z), z)) if c["at"] else [(k, 1, z[k - 1]) for k in range(1, n + 1) if n <= 40 or k in (1, 2, 7, 8, 9, 63, 64, 65, 511, 512, 513, 514, n)]
+    for k, g, want in runs + [(n, i + 1, s) for i, s in enumerate(steps_z)]:
+        r = subprocess.run(cmd + ["-m", path, "-c", "2048", "--ids", ",".join(map(str, ids[:k])), "-n", str(g), "--dump-logits", out] + ple,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        err = r.stderr.decode(errors="replace").strip().split("\n")[-1]
+        if r.returncode:
+            why = [w for w in REFUSED if w in err]
+            return ("", err.replace("tie-metal: ", "")) if why else ("exit %d: %s" % (r.returncode, err[-200:]), "")
+        if len(r.stdout.split()) < g:           # it stopped at an end of turn
+            break
+        got = np.fromfile(out, np.float32)
+        if got.tobytes() != want[:len(got)].tobytes() or not len(got):
+            bad = np.flatnonzero(got.view(np.uint32) != want[:len(got)].view(np.uint32))
+            return "%d tokens, generated token %d: %d of %d logits, id %d has %r, the reference %r" % (
+                k, g - 1, len(bad), len(got), bad[0], float(got[bad[0]]), float(want[bad[0]])), ""
+    return "", ""
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--lib-dir", required=True)
     ap.add_argument("--cc", default="cc")
     ap.add_argument("--bin", action="append", default=[])
     ap.add_argument("--bin35", action="append", default=[])
+    ap.add_argument("--metal", metavar="CMD")
     ap.add_argument("--only")
     ap.add_argument("--save", metavar="DIR", help="only write the cases' files: CASE.gguf (Qwen4: CASE.gguf.ple too), CASE.ids")
     ap.add_argument("--check", action="store_true")
@@ -296,19 +469,24 @@ def main():
                         f.write(b)
             if a.save:
                 continue
-            z, gen = outputs(path, c)
-            bad = []
-            for ext, data in ((".gguf", blob + ple), (".out", packed(z, gen))):
+            z, gen, steps_z = (*asked(path, c), ()) if c["ask"] else outputs(path, c)
+            bad, skip = [], ""
+            for ext, data in ((".gguf", blob + ple), (".out", b"".join(z) + struct.pack("<%dI" % len(gen), *gen) if c["ask"] else packed(z, gen))):
                 key, h = "model/" + name + ext, hashlib.sha256(data).hexdigest()
                 if key not in lines:
                     new.append((key, h))
                 elif lines[key] != h:
                     bad.append("the %s not the recorded bytes" % ("generated file has (another numpy, or generator?)" if ext == ".gguf" else "reference's output has"))
             for b, cmd in bins35 if c["q35"] else bins:
-                d = engine(cmd, path, c, z, gen, tmp)
+                ple = ["--ple", path + ".ple"] if ple else []
+                d = ask(cmd, path, z, gen, ["--exact", "-c", "2048", "-t", "2"] + ple) if c["ask"] else engine(cmd, path, c, z, gen, tmp)
                 if d:
                     bad.append("%s: %s" % (b, d))
-            print("%s %-18s %4d + %d tokens%s" % ("FAIL" if bad else "ok  ", name, c["n"], c["gen"], ": " + "; ".join(bad) if bad else ""), flush=True)
+            if a.metal:
+                d, skip = metal(shlex.split(a.metal), path, c, z, gen if c["ask"] else steps_z, tmp)
+                bad += ["metal: " + d] if d else []
+            print("%s %-18s %4d + %d tokens%s" % ("FAIL" if bad else "skip" if skip else "ok  ", name, len(ASK) if c["ask"] else c["n"], c["gen"],
+                                                  ": " + ("; ".join(bad) or skip) if bad or skip else ""), flush=True)
             fails += bool(bad)
     if a.save:
         return 0

@@ -560,6 +560,15 @@ func kevNormalize(p []float64) []float64 {
 	return out
 }
 
+// kevScore is the mean level, E[i].
+func kevScore(p []float64) float64 {
+	var score float64
+	for i, x := range p {
+		score = math.FMA(float64(i), x, score)
+	}
+	return score
+}
+
 // kevChoiceConfidence is (p_max - 1/K) / (1 - 1/K): 0 at uniform, 1 at certainty.
 func kevChoiceConfidence(p []float64) float64 {
 	k := float64(len(p))
@@ -658,12 +667,8 @@ func (w *jw) answer(q kevQuestion, p []float64) {
 		w.key(&first, "probabilities")
 		w.dist(q.keys, p, true)
 	default:
-		var score float64
-		for i, x := range p {
-			score = math.FMA(float64(i), x, score)
-		}
 		w.key(&first, "score")
-		w.num(pyRound4(score))
+		w.num(pyRound4(kevScore(p)))
 		w.key(&first, "legend")
 		w.WriteByte('{')
 		f2 := true

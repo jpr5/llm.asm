@@ -83,6 +83,11 @@ func rerankFrames(instr, query string, docs []string) ([]*ScoreRequest, []int, *
 	return append(frames, cur), first, nil
 }
 
+// rerankScore is P(yes) / (P(yes) + P(no)) = 1 / (1 + exp(lp_no - lp_yes)).
+func rerankScore(yes, no float64) float64 {
+	return 1 / (1 + exactExp(no-yes))
+}
+
 func (s *Server) handleRerank(w http.ResponseWriter, r *http.Request) {
 	info, _ := r.Context().Value(ctxKey{}).(*logInfo)
 	if info == nil {
@@ -247,8 +252,7 @@ func (s *Server) handleRerank(w http.ResponseWriter, r *http.Request) {
 	}
 	results := make([]result, len(docs))
 	for i := range docs {
-		// P(yes) / (P(yes) + P(no)) = 1 / (1 + exp(lp_no - lp_yes))
-		results[i] = result{Index: i, RelevanceScore: 1 / (1 + exactExp(lp[i][1]-lp[i][0]))}
+		results[i] = result{Index: i, RelevanceScore: rerankScore(lp[i][0], lp[i][1])}
 		if req.ReturnDocuments {
 			results[i].Document = map[string]any{"text": docs[i]}
 		}

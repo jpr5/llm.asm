@@ -14,10 +14,11 @@ links (docs/EXACT.md).
 --same names ways to ask for one mode, comma-separated, each a string of
 flags ("default": none), e.g. "default,--exact,--exact-q6,--exact --no-batch"
 (the default). Every --bin runs every --model at every thread count in each
-of them: the logits after the written tokens (--dump-logits), the logits of
-every prompt position (--dump-all-logits) and the text must be the same
+of them: the logits the prompt ends in (--dump-logits), the logits of every
+prompt position (--dump-all-logits), the text, and the log-probabilities of
+each generated token (gen_steps.py: neither dump has those) must be the same
 bytes for every binary and every way in a --same group. For a file with
-Q6_K tensors, the logits after the written tokens of a group that holds
+Q6_K tensors, the generated tokens' log-probabilities of a group that holds
 --exact-q6 must also differ from the ref binary's arithmetic of exact mode
 on the widened Q8_0 rows (--fast-prompt --no-q4k-batch --kv f32): a build
 that widens Q6_K while generating fails. (Prompt positions read the Q8_0
@@ -25,6 +26,8 @@ rows in both, so they may agree.) CMD may
 hold a runner (qemu-aarch64 ...). Python 3 standard library only.
 """
 import argparse, hashlib, os, shlex, struct, subprocess, sys, tempfile
+
+from gen_steps import steps
 
 PROMPT = "Explain why the sky is blue, briefly."
 WIDENED = ["--fast-prompt", "--no-q4k-batch", "--kv", "f32"]
@@ -80,8 +83,11 @@ def run(cmd, model, threads, extra, n, tmp):
                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=3600)
     if r.returncode or r2.returncode or not os.path.exists(last) or not os.path.exists(allp):
         return None, (r.stderr + r2.stderr).decode(errors="replace")[-400:]
+    st = steps(shlex.split(cmd), model, [40 + 7 * i for i in range(20)], n, ["-t", str(threads)] + extra)
+    if isinstance(st, str) or len(st) < 2:
+        return None, "the worker: %s" % (st if isinstance(st, str) else "no generated token")
     md5 = lambda b: hashlib.md5(b).hexdigest()
-    return (md5(open(last, "rb").read()), md5(open(allp, "rb").read()), md5(r.stdout)), ""
+    return (md5(open(last, "rb").read()), md5(open(allp, "rb").read()), md5(r.stdout), md5(b"".join(st[1:]))), ""
 
 
 def main():
@@ -123,11 +129,11 @@ def main():
                     if len(vals) != 1:
                         print("FAIL %s: %d different outputs" % (desc, len(vals)))
                         for case, v in sorted(seen.items()):
-                            print("       %-40s logits %s all %s text %s" % (case, v[0][:8], v[1][:8], v[2][:8]))
+                            print("       %-40s logits %s all %s text %s steps %s" % (case, *(x[:8] for x in v)))
                         fails += 1
                         continue
                     v = vals.pop()
-                    line = "ok   %s: logits %s, all positions %s, text %s" % (desc, v[0][:8], v[1][:8], v[2][:8])
+                    line = "ok   %s: logits %s, all positions %s, text %s, steps %s" % (desc, *(x[:8] for x in v))
                     if q6 and "--exact-q6" in g:
                         if widened is None:
                             widened, err = run(refcmd, model, t, WIDENED, a.n, tmp)
@@ -135,12 +141,12 @@ def main():
                             print("FAIL %s: the widened run failed\n  %s" % (desc, err))
                             fails += 1
                             continue
-                        if widened[0] == v[0]:
+                        if widened[3] == v[3]:
                             print("FAIL %s: the widened Q8_0 rows' bytes (%s): Q6_K rows not read as the file "
-                                  "has them" % (desc, widened[0][:8]))
+                                  "has them" % (desc, widened[3][:8]))
                             fails += 1
                             continue
-                        line += "; Q6_K rows as the file has them (widened: %s)" % widened[0][:8]
+                        line += "; Q6_K rows as the file has them (widened: %s)" % widened[3][:8]
                     print(line)
     finally:
         for f in os.listdir(tmp):

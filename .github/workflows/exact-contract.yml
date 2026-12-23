@@ -10,7 +10,9 @@ name: Exact contract
 # every Q8 / Q4 / Q6_K kernel (il8mmla only with i8mm), of the default, the
 # one-mode exact and the ARMv8.0 builds. Last, every build with an exact mode
 # end to end on generated GGUF files (make test-exact-builds): the same bytes,
-# and a file's Q6_K rows read as the file has them.
+# and a file's Q6_K rows read as the file has them; and which Q6_K matrices
+# generating reads so, for every loader path (make test-exact-steps; the x86-64
+# job runs the ARM64 engine beside its own under qemu).
 
 on:
   push:
@@ -34,7 +36,7 @@ jobs:
         include:
           - arch: x86-64
             runner: ubuntu-latest
-            tools: nasm
+            tools: nasm binutils-aarch64-linux-gnu qemu-user
           - arch: arm64
             runner: ubuntu-24.04-arm
             tools: ""
@@ -58,3 +60,5 @@ jobs:
         run: make test-exact-cert
       - name: Every build with an exact mode gives the same bytes
         run: make test-exact-builds
+      - name: Which Q6_K rows generating reads, every loader path
+        run: make test-exact-steps EXACT_STEPS_A64=1

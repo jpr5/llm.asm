@@ -3715,6 +3715,52 @@ gg_tname:
 903:
 .endm
 
+// q | k | v just added as Q8_0 rows from runs 0 .. 2 at sp, q and k Q4_K and
+// v Q6_K in the file, where Q6_K matrices keep the file's rows (g_gg_q6: exact
+// mode, --fast-native): a copy for generating, q | k as Q4_K (LT_QKM), then v
+// as the file's Q6_K rows (LT_QKM + 8); the x86 loader's gg_e_qkvmix. Runs 0
+// and 1 are not kept. Clobbers x0-x3, x9, x10.
+.macro  PLAN_QKM
+        ADDR    x9, g_gg_q6
+        ldr     x9, [x9]
+        cbz     x9, 904f
+        ldr     x9, [sp, #PL_RUNS + 16]
+        cmp     x9, #MF_GG_Q4K_Q8
+        b.ne    904f
+        ldr     x9, [sp, #PL_RUNS + 48]
+        cmp     x9, #MF_GG_Q4K_Q8
+        b.ne    904f
+        ldr     x9, [sp, #PL_RUNS + 80]
+        cmp     x9, #MF_GG_Q6_K
+        b.ne    904f
+        mov     x10, #MF_GG_Q4_K
+        str     x10, [sp, #PL_RUNS + 16]
+        str     x10, [sp, #PL_RUNS + 48]
+        mov     x10, #7                         // (Q4_K, the Q4 kernel's layout)
+        str     x10, [sp, #PL_FMT]
+        add     x0, x27, x28
+        mov     x1, x25
+        add     x2, x24, #LT_QKM
+        mov     x3, #2
+        bl      gg_add_mat
+        ldp     x9, x10, [sp, #PL_RUNS + 64]
+        stp     x9, x10, [sp, #PL_RUNS]
+        ldr     x10, [sp, #PL_RUNS + 88]
+        mov     x9, #MF_GG_Q6_KEEP
+        stp     x9, x10, [sp, #PL_RUNS + 16]
+        mov     x10, #3
+        str     x10, [sp, #PL_FMT]
+        mov     x0, x28
+        mov     x1, x25
+        add     x2, x24, #(LT_QKM + 8)
+        mov     x3, #1
+        bl      gg_add_mat
+        mov     x10, #1
+        ADDR    x9, g_gg_q6any
+        str     x10, [x9]
+904:
+.endm
+
         .type gg_plan, %function
 gg_plan:
         GG_ENTER
@@ -3845,43 +3891,7 @@ gg_plan:
         strb    w0, [x24, #LT_WT_PROJ]
         mov     w9, #LT_WT_FUSED
         strb    w9, [x24, #LT_WT_V]
-        // --fast-native (g_gg_q6), q and k Q4_K, v Q6_K: a copy for generating,
-        // q | k as Q4_K (LT_QKM), then v as the file's Q6_K rows (LT_QKM + 8);
-        // the x86 loader's gg_e_qkvmix
-        ADDR    x9, g_gg_q6
-        ldr     x9, [x9]
-        cbz     x9, 3f
-        ldr     x9, [sp, #PL_RUNS + 16]
-        cmp     x9, #MF_GG_Q4K_Q8
-        b.ne    3f
-        ldr     x9, [sp, #PL_RUNS + 80]
-        cmp     x9, #MF_GG_Q6_K
-        b.ne    3f
-        mov     x10, #MF_GG_Q4_K
-        str     x10, [sp, #PL_RUNS + 16]
-        str     x10, [sp, #PL_RUNS + 48]
-        mov     x10, #7                         // (Q4_K, the Q4 kernel's layout)
-        str     x10, [sp, #PL_FMT]
-        add     x0, x27, x28
-        mov     x1, x25
-        add     x2, x24, #LT_QKM
-        mov     x3, #2
-        bl      gg_add_mat
-        ldp     x9, x10, [sp, #PL_RUNS + 64]
-        stp     x9, x10, [sp, #PL_RUNS]
-        ldr     x10, [sp, #PL_RUNS + 88]
-        mov     x9, #MF_GG_Q6_KEEP
-        stp     x9, x10, [sp, #PL_RUNS + 16]
-        mov     x10, #3
-        str     x10, [sp, #PL_FMT]
-        mov     x0, x28
-        mov     x1, x25
-        add     x2, x24, #(LT_QKM + 8)
-        mov     x3, #1
-        bl      gg_add_mat
-        mov     x10, #1
-        ADDR    x9, g_gg_q6any
-        str     x10, [x9]
+        PLAN_QKM
 3:
         PLAN_SEG 0, 7, x25, x27                 // attn_output [dim, q_dim]
         mov     x0, x25
@@ -4263,50 +4273,11 @@ gg_plan:
         strb    w0, [x24, #LT_WT_PROJ]
         mov     w9, #LT_WT_FUSED
         strb    w9, [x24, #LT_WT_V]
-        // --fast-native (g_gg_q6), q and k Q4_K, v Q6_K: a copy for generating,
-        // q | k as Q4_K (LT_QKM), then v as the file's Q6_K rows (LT_QKM + 8),
-        // as the Qwen3 path above; the x86 loader's gg_e_qkvmix
-        ADDR    x9, g_gg_q6
-        ldr     x9, [x9]
-        cbz     x9, 6f
         ldr     x9, [x24, #LT_GM_FL]
         tbz     x9, #1, 6f
         tbz     x9, #0, 6f                      // (sliding-window layers with their own KV only:
         tbnz    x9, #2, 6f                      // the copy has their shape; as x86's gg_layer_mix)
-        ldr     x9, [sp, #PL_RUNS + 16]
-        cmp     x9, #MF_GG_Q4K_Q8
-        b.ne    6f
-        ldr     x9, [sp, #PL_RUNS + 48]
-        cmp     x9, #MF_GG_Q4K_Q8
-        b.ne    6f
-        ldr     x9, [sp, #PL_RUNS + 80]
-        cmp     x9, #MF_GG_Q6_K
-        b.ne    6f
-        mov     x10, #MF_GG_Q4_K
-        str     x10, [sp, #PL_RUNS + 16]
-        str     x10, [sp, #PL_RUNS + 48]
-        mov     x10, #7                         // (Q4_K, the Q4 kernel's layout)
-        str     x10, [sp, #PL_FMT]
-        add     x0, x27, x28
-        mov     x1, x25
-        add     x2, x24, #LT_QKM
-        mov     x3, #2
-        bl      gg_add_mat
-        ldp     x9, x10, [sp, #PL_RUNS + 64]
-        stp     x9, x10, [sp, #PL_RUNS]
-        ldr     x10, [sp, #PL_RUNS + 88]
-        mov     x9, #MF_GG_Q6_KEEP
-        stp     x9, x10, [sp, #PL_RUNS + 16]
-        mov     x10, #3
-        str     x10, [sp, #PL_FMT]
-        mov     x0, x28
-        mov     x1, x25
-        add     x2, x24, #(LT_QKM + 8)
-        mov     x3, #1
-        bl      gg_add_mat
-        mov     x10, #1
-        ADDR    x9, g_gg_q6any
-        str     x10, [x9]
+        PLAN_QKM
 6:
         PLAN_RUN 0, 7, x25, x27                 // attn_output [dim, q rows]
         GM_QT   1
@@ -4545,6 +4516,10 @@ gg_plan:
         mov     x3, #3
         bl      gg_add_mat
         strb    w0, [x24, #LT_WT_PROJ]
+        add     x0, x27, x28, lsl #1            // (Q6_K rows for generating, as the dense
+        mov     x1, x25                         // families: the x86 loader's gg_walk)
+        PLAN_Q6 0, 3
+        PLAN_QKM
         PLAN_RUN 0, 7, x25, x27                 // attn_output [dim, q rows]
         GM_QT   1
         mov     x0, x25
@@ -4553,6 +4528,9 @@ gg_plan:
         mov     x3, #1
         bl      gg_add_mat
         strb    w0, [x24, #LT_WT_OUT]
+        mov     x0, x25
+        mov     x1, x27
+        PLAN_Q6 1, 1
         b       .Lgp_gh_ffn
 .Lgp_gh_ssm:
         mov     x9, #LAYER_TYPE_MAMBA2

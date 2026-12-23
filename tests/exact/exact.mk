@@ -171,6 +171,20 @@ EXACT_BUILDS_MODELS ?= $(GGUF_DIR)/synth-g1.gguf $(GGUF_DIR)/synth-g3-q6k.gguf $
                        $(GGUF_DIR)/synth-u3-q6k.gguf $(GGUF_DIR)/synth-g5-q5km.gguf
 EXACT_BUILDS_SAME ?= --same "default,--exact,--exact-q6,--exact --no-batch"
 EXACT_PORTABLE_RUN ?= $(A64_RUN)
+# which Q6_K rows generating reads, for every loader path (steps_test.py): this host's engine
+# against the table in docs/EXACT.md; an x86-64 host with the ARM64 cross tools and
+# qemu-aarch64 runs both engines on each file (EXACT_STEPS_A64=1).  python3 + numpy
+#   make test-exact-steps
+EXACT_STEPS_PY = $(PYTHON) $(EXACT_DIR)/steps_test.py
+.PHONY: test-exact-steps
+ifeq ($(HOST_ARCH),x86_64)
+test-exact-steps: $(TARGET) $(Q35_TARGET) $(if $(EXACT_STEPS_A64),$(A64_EXACT_TARGET))
+	$(EXACT_STEPS_PY) --bin "x86=$(X86_RUN) $(TARGET)" --bin35 "x86=$(X86_RUN) $(Q35_TARGET)" $(if $(EXACT_STEPS_A64), \
+		--bin "a64=$(A64_RUN) $(A64_EXACT_TARGET)" --bin35 "a64=$(A64_RUN) $(A64_EXACT_TARGET)")
+else
+test-exact-steps: $(A64_DUAL_TARGET) $(A64_EXACT_TARGET)
+	$(EXACT_STEPS_PY) --bin "dual=$(A64_RUN) $(A64_DUAL_TARGET)" --bin "exact=$(A64_RUN) $(A64_EXACT_TARGET)"
+endif
 EXACT_BUILDS_PY = $(PYTHON) $(EXACT_DIR)/builds_test.py $(EXACT_BUILDS_SAME) $(foreach m,$(EXACT_BUILDS_MODELS),--model $(m))
 .PHONY: test-exact-builds test-exact-builds-a64 test-exact-builds-x86
 test-exact-builds-a64: $(A64_DUAL_TARGET) $(A64_EXACT_TARGET) $(GGUF_DIR)/gguf.json

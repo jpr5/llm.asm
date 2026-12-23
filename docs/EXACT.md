@@ -10,7 +10,21 @@ The contract is derived from the kernels as they stand (x86 `shared/*.asm`, arm6
 
 Since December 15, 2026, exact mode reads a GGUF file's Q6_K matrices as the file has them while generating (the Q6_K order below; before, the loader widened them to Q8_0 rows by the integer route and exact mode read those). Prompts still read the Q8_0 rows, which the loader keeps beside the Q6_K ones. This changes the output of files with Q6_K tensors (Q4_K_M, Q5_K_M, Q6_K files), not of Q8_0, Q4_0 or BF16 files or of .asmbin files (an .asmbin has no Q6_K rows: its converter widens them). It is one definition on every build that has an exact mode: the x86-64 engine (AVX2, AVX-512 VNNI, AMX) and the x86 bare-metal image, which runs that engine; the arm64 default build, the one-mode exact build (`A64_EXACT=1`), the ARMv8.0 build (`A64_PORTABLE=1`, whose Q6_K rows take their integer totals without `sdot`) and both arm64 bare-metal images, which lay the model out for the mode before the engine starts. `make test-exact-builds` and `make test-baremetal-gguf-a64` hold them to it ("Golden suite").
 
-Which Q6_K matrices keep the file's rows is the loader's choice, the one `--fast-native` makes, and the same on every build: the projections and the LM head of the dense families; in Gemma 4 files only some (the 12B Q4_K_M file: none, so its exact bytes did not change, [VERIFICATION.md](VERIFICATION.md#gemma-4-real-files)). Outside it: Qwen3.5 files (the `qwen35` and `qwen35moe` architectures) keep the widened Q8_0 rows on every build, the x86 Qwen3.5 build included, so they too have one set of bytes per file. The x86 `AVX1=1` and `SSE2=1` builds have no fused multiply-add and `FAST_Q8=0` keeps activations in 32-bit floats: none of them gives exact mode's bytes for any file (Qwen3-0.6B Q8_0: `54aa60f3` for `AVX1=1` and `d6fe4c60` for `FAST_Q8=0` against `41844d28`), and none reads Q4_K files. The arm64 one-mode fast build (`A64_EXACT=0`) has no exact mode.
+Which Q6_K matrices keep the file's rows is the loader's choice, the one `--fast-native` makes, and the same on every build:
+
+| Files | generating reads the file's rows of | the widened Q8_0 rows of |
+|---|---|---|
+| dense (Qwen3, Llama, Qwen2, Mistral, Granite, SmolLM2) | q, k, v (all three Q6_K, or v Q6_K beside Q4_K q and k), attn_output, gate and up (both Q6_K), ffn_down, the LM head | the rest |
+| Mamba-2 hybrids (Granite 4.0-H, Nemotron 3) | the same in their attention and FFN blocks, a shared expert's included; the LM head | the Mamba-2 mixer (ssm_in, ssm_out), the experts |
+| Phi-4-mini | the LM head | every other |
+| Gemma 4 | v beside Q4_K q and k in sliding-window layers with their own KV rows, ffn_down, a tied embedding as the LM head | the rest |
+| Qwen3.5, the Qwen mixtures of experts, Qwen4, gpt-oss | none | all |
+
+Qwen3.5's small ssm_alpha and ssm_beta run as floats of the file's values, in prompts too. `make test-exact-steps` holds both engines to this table ("Golden suite").
+
+**Releases 0.8.0 to 0.8.3 break this definition on ARM64 for Mamba-2 hybrids:** they read the widened rows of the attention matrices, so for a Granite 4.0-H or Nemotron 3 file with Q6_K attention tensors (Granite 4.0-H Q4_K_M: attn_v of some layers) the generated tokens' logits are not x86-64's. x86-64 has it right in those releases.
+
+Outside exact mode's definition: the x86 `AVX1=1` and `SSE2=1` builds have no fused multiply-add and `FAST_Q8=0` keeps activations in 32-bit floats: none of them gives exact mode's bytes for any file (Qwen3-0.6B Q8_0: `54aa60f3` for `AVX1=1` and `d6fe4c60` for `FAST_Q8=0` against `41844d28`), and none reads Q4_K files. The arm64 one-mode fast build (`A64_EXACT=0`) has no exact mode.
 
 ## Version
 
@@ -21,7 +35,7 @@ The contract has a version, one for every build. A [replay receipt](RECEIPTS.md)
 
 | Version | First release | What changed |
 |---|---|---|
-| 0.1 | 0.8.0 | the first numbered version: the arithmetic in this file. Releases 0.8.0 to 0.8.3 have it too; they were made before the number and give no receipts |
+| 0.1 | 0.8.0 | the first numbered version: the arithmetic in this file. Releases 0.8.0 to 0.8.3 have it too, but for ARM64 on Mamba-2 hybrids (above); they were made before the number and give no receipts |
 
 A change that can change exact mode's output bytes, in the arithmetic or in which rows a file's matrices are read from, takes the next number:
 
@@ -223,9 +237,11 @@ A prompt chunk runs each head over its tokens in order with exactly these steps 
 - `run_exact.py`: runs a driver on every group and requires byte equality record by record; reports the first differing value.
 - `plant.py` (`make test-exact-plant`): breaks the contract on purpose in throwaway copies (reassociated block sums, FMA split into multiply and add, another lane tree, flush-to-zero, an approximate reciprocal square root, `m / 127` for `m * fl(1/127)`) and requires the suite to fail on each.
 - `cert_test.py` (`make test-exact-cert`): the certification check below.
-- `builds_test.py` (`make test-exact-builds`): the builds end to end, where a build can differ although its kernels pass (which rows a mode reads, how it is set up before the model is laid out). On generated GGUF files (Q8_0 only, every matrix Q6_K, the types of a Q4_K_M and of a Q5_K_M file, a Q6_K head) every build with an exact mode on the host (arm64: default, `A64_EXACT=1`, `A64_PORTABLE=1`; x86-64: the build and its AVX2 kernels) must give the same logits after 12 written tokens, the same logits of every prompt position and the same text, at 1 and 3 threads, with no mode flag, `--exact`, `--exact-q6` and `--exact --no-batch`; and for files with Q6_K tensors not the bytes of exact arithmetic on the widened Q8_0 rows. `make test-baremetal-gguf-a64` boots the arm64 images on such files; `make test-baremetal-gguf-x86` the x86 image.
+- `builds_test.py` (`make test-exact-builds`): the builds end to end, where a build can differ although its kernels pass (which rows a mode reads, how it is set up before the model is laid out). On generated GGUF files (Q8_0 only, every matrix Q6_K, the types of a Q4_K_M and of a Q5_K_M file, a Q6_K head) every build with an exact mode on the host (arm64: default, `A64_EXACT=1`, `A64_PORTABLE=1`; x86-64: the build and its AVX2 kernels) must give the same logits of every prompt position, the same text, and the same log-probabilities at each of 12 generated tokens, at 1 and 3 threads, with no mode flag, `--exact`, `--exact-q6` and `--exact --no-batch`; and for files with Q6_K tensors not the bytes of exact arithmetic on the widened Q8_0 rows. `make test-baremetal-gguf-a64` boots the arm64 images on such files; `make test-baremetal-gguf-x86` the x86 image.
 
-Targets: `make test-exact-ref` (goldens as recorded), `make test-exact-contract` (this host's family), `make test-exact-plant`, `make test-exact-cert`, `make test-exact-builds`. CI: `.github/workflows/exact-contract.yml` (x86-64 and arm64 runners).
+- `steps_test.py` (`make test-exact-steps`): which Q6_K rows a loader has generating read, for every loader path and each role a tensor has in it. On small random files with Q6_K in one role, the log-probabilities of every generated token (`gen_steps.py`, through the engine's worker) must differ from those of the file with that matrix widened exactly where the table at the top says so, and be the same for every binary given. A prompt's logits and greedy text do not show this.
+
+Targets: `make test-exact-ref` (goldens as recorded), `make test-exact-contract` (this host's family), `make test-exact-plant`, `make test-exact-cert`, `make test-exact-builds`, `make test-exact-steps`. CI: `.github/workflows/exact-contract.yml` (x86-64 and arm64 runners).
 
 A GPU family plugs in the same way: a driver that reads the records of the groups it implements (`QUANT`, `MATVEC` for Q8_0 / Q4_K, `RMSNORM`, and so on) and writes the output regions, run by `run_exact.py --driver gpu=<cmd> --groups 'quant,mv_q8_0,mv_q4_k,rmsnorm'`; or a harness that reads `build/exact/golden/<group>.bin` / `.exp` directly. The goldens are generated, so the GPU box runs `make exact-golden` (a C compiler and python3) and checks `golden.sha256`.
 

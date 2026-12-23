@@ -3690,6 +3690,16 @@ test-gpu-programs:
 test-gpu-contexts:
 	sh scripts/gpu/ops.sh
 	$(PYTHON) tests/exact/gpu/test_contexts.py
+# The Blackwell engine on a card in confidential mode, which the Go server
+# owns (docs/GPU-CC.md), against the model of such a card: before every launch
+# its protected memory is what today's engine would have written, byte for
+# byte. No GPU. x86-64 Linux with nasm, ld, Go and numpy.
+.PHONY: test-gpu-cc
+test-gpu-cc: $(GGUF_DIR)/gguf.json
+	sh scripts/gpu/ops_sm120.sh
+	TRACE_DATA=1 sh scripts/gpu/trace/link120.sh ops $(BUILD)/gpu/ops_sm120/trace
+	cd server && { go test -count=1 -v ./internal/gpucc/... > ../$(BUILD)/gpu/cc-test.log 2>&1; rc=$$?; \
+		grep -E '^(ok|FAIL|---|panic)|_test.go' ../$(BUILD)/gpu/cc-test.log; exit $$rc; }
 # The system image for a Google Cloud VM with a GPU in confidential mode
 # (docs/GPU-CC.md, "The image for it"): ENGINE=FILE, KEYS=DIR and the rest as
 # scripts/gpu/cc-image.sh says; Linux or Docker.

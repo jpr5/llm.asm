@@ -28,7 +28,7 @@ L="$LD -static -nostdlib -z noexecstack -z muldefs -o $2 $tmp/trace_nvrm.o"
 case $1 in
 ops)
 	o=$top/build/gpu/ops_sm120; d=$top/build/gpu/ops_sm120-src/00-engine/kernels/sm86/dense/build
-	$L $o/linux_main.o $o/prog.o $o/graph.o $o/qmd3.o $o/ops_pack.o $o/sm120_absent.o $o/tok.o $o/programs.o \
+	$L $o/linux_main.o $o/cc_client.o $o/prog.o $o/graph.o $o/qmd3.o $o/ops_pack.o $o/sm120_absent.o $o/tok.o $o/programs.o \
 		$d/kernels_sm86.o $o/q35_kernels.o $o/ma_kernels.o $o/ma_moe.o $d/gguf_loader.o $d/tokenizer_gguf.o $d/pretok.o \
 		$d/math.o $d/tokenizer.o $d/nvrm.o $d/syscalls.o ;;
 ops70)

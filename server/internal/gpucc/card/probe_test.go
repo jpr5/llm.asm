@@ -1,4 +1,6 @@
-package main
+//go:build linux && amd64
+
+package card
 
 import (
 	"errors"
@@ -24,7 +26,10 @@ type driver struct {
 	files   map[int]*object
 	maps    []mapping
 	chans   []*gpuChannel
-	bell    bool // whether the doorbells can be mapped for the GPU
+	bell    bool              // whether the doorbells can be mapped for the GPU
+	launch  func(desc uint64) // of an engine's; the probe's own is played here
+	compute func(pb []byte)   // sees what the compute channel is about to run
+	others  []uint32          // processes with work on the card
 	freed   []uint32
 	reset   uint32
 }
@@ -157,6 +162,15 @@ func (d *driver) control(h, cmd uint32, p []byte) uint32 {
 		if p32At := g32(p, 0); p32At == engCopy0+4 {
 			p[4], p[5] = 0xe4, 7
 		}
+	case 0x2080018d:
+		p32(p, 8, uint32(len(d.others)))
+		for i, pid := range d.others {
+			p32(p, 12+4*i, pid)
+		}
+	case 0x20801201:
+		l := raw(g64(p, 8), 16)
+		p32(l, 4, 40)
+		p32(l, 12, 2)
 	case 0xa06c0101:
 		*d.objects[h].on = p[0] == 1
 	case 0xc36f0108:
@@ -223,6 +237,9 @@ func (d *driver) ring(_ *rm, token uint32) {
 			if s1 != (c.kind == gpucctest.Security) || s2 != s1 {
 				d.t.Fatalf("a queue or pushbuffer in the wrong memory, channel kind %d", c.kind)
 			}
+			if d.compute != nil && c.kind == gpucctest.Compute {
+				d.compute(pb)
+			}
 			if !d.card.Run(pb, c.kind, c.side) {
 				continue
 			}
@@ -239,7 +256,11 @@ func fake(t *testing.T, bell bool) *driver {
 	d := &driver{t: t, objects: map[uint32]*object{}, files: map[int]*object{}, bell: bell}
 	d.card = &gpucctest.Card{Mem: d.at, Bell: bellVA + 0x90, Fatal: t.Fatalf, Launch: func(desc uint64) {
 		if desc != pageVA+pLaunch {
-			t.Fatalf("launch of %#x", desc)
+			if d.launch == nil {
+				t.Fatalf("launch of %#x", desc)
+			}
+			d.launch(desc)
+			return
 		}
 		pg, _ := d.at(pageVA, pageN)
 		out, _ := d.at(g64(pg, pArgs), 1024)

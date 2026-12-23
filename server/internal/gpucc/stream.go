@@ -146,6 +146,10 @@ func (s *Stream) CopyOut(dst, src uint64, n int, tagVA, ivVA uint64) {
 // says that it is done, with a value the CPU left there.
 func (s *Stream) CopyShared(dst, src uint64, n int) { s.copy(dst, src, n, launchOutside) }
 
+// CopyInside copies between two places in protected memory, in the clear: any
+// address, any length.
+func (s *Stream) CopyInside(dst, src uint64, n int) { s.copy(dst, src, n, 0) }
+
 // CopySet makes the copy engine write v to va, in protected memory or to the
 // doorbell, once its copies before that are done.
 func (s *Stream) CopySet(va uint64, v uint32) {

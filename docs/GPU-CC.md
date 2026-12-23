@@ -116,7 +116,22 @@ copies (2.9 GB).
 
 **One process per card, a hard limit.** Two processes at once on one Blackwell hang now and then, and some give wrong
 answers ([GPU-OPS.md](GPU-OPS.md#the-sm120-build-blackwell)); the cause is not known. The server takes the
-card for itself and refuses to start, with a clear line, when another process has it. Not built yet.
+card for itself and refuses to start, with a clear line, when another process has it: it asks NVIDIA's driver who has work
+on the card, and takes a lock on the device file.
+
+**State, December 23, 2026: works against the model of the card, not yet run on one, and the server does not use it yet.**
+The engine's end is `gpu/bm/cc/client.asm`, the server's `server/internal/gpucc/worker` (the calls) and `card`
+(the card); `gpucc-engine` runs the engine on a card for tests. `make test-gpu-cc` holds it against today's engine: a recorder writes down
+every launch and every byte that today's engine puts where the GPU reads it, and before every launch the
+model card's protected memory has to be the same, byte for byte. It is, for four small models' worth of prompts in several chunks,
+tokens by the short way, prompts between them, and more tokens than the queues are long. Other tests: a message
+changed by the host ends the session, copies of any address and length, new keys on the way, a launch that has to
+wait for its data. Everywhere else the engine's launches are what they were before this change (recorded and compared, exact
+mode too, on Blackwell's and on the older cards' kernels).
+
+A token costs two calls between the engine and the server: 1.8 us in all with a free CPU for each, and 5 to 45 us on a
+machine whose two CPUs other programs kept busy. When one side has gone to sleep, after 20 ms without a call, waking it
+takes about 70 us, and up to 200 on that busy machine.
 
 ## What crosses for one token
 
@@ -125,11 +140,11 @@ pushbuffer, a queue entry and a pointer, and reads the next token, which the GPU
 has chosen. In protected memory all but the token can stay still, on three channels
 whose queues hold the same entry in every place:
 
-1. **In: one 32-byte message** (token, position, stop). The CPU encrypts it and rings
+1. **In: one message**, the state block (token, position; 96 bytes). The CPU encrypts it and rings
    the *message channel*. Its fixed pushbuffer decrypts it into the state block, moves
    the ends of the other two queues on by one, and rings their doorbells.
 2. The *compute channel* runs the launch and raises a semaphore in protected memory.
-3. **Out: one 32-byte message** (token, sequence number). The *answer channel*, a
+3. **Out: one message**, the state block again, now with the next token. The *answer channel*, a
    second copy channel in the same group, waits for that semaphore, clears it,
    encrypts the answer, moves the end of the message channel's queue on, and says
    "done".
@@ -427,7 +442,7 @@ decryption of 64 bytes.
 
 ## The proof
 
-`server/cmd/gpucc-probe` is a static Go program: no NVIDIA library, no C. For the
+`server/cmd/gpucc-probe` (its code is in `server/internal/gpucc/card`) is a static Go program: no NVIDIA library, no C. For the
 test it makes the ioctls itself. It launches one kernel whose answer is known
 (`gpu/cc/page.asm`: 256 threads, thread t writes 3t + 4096), after filling the
 answer's place with other bytes. `server/internal/gpucc` is the part to keep; its
@@ -489,9 +504,8 @@ hang left to explain.
 ## Before this is more than a proof
 
 1. The system image on a real G4 ([above](#the-image-for-it)).
-2. The block shared by the worker and the server, and `tieops` on protected memory:
-   its launch slots and code are written through the window today.
-3. Loading a model through the copy engine.
+2. The engine on protected memory, on a real card ([above](#go-and-the-assembly-worker)), and the server on top of it.
+3. Sampling: with a temperature the CPU needs the scores of every token, 0.6 MB, which would cross encrypted.
 4. The order at start: report checked, then the model sent.
 5. One driver (595) and one card were tried. The channel structure is different from
    driver 610 on; the probe has only the older one. Hopper needs its own key rotation.

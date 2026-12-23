@@ -140,6 +140,22 @@ jobs:
           sudo apt-get install -y --no-install-recommends binutils make
           make test-gpu-contexts
 
+  confidential:
+    name: The engine on a card in confidential mode (a model of the card, no GPU)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
+      - run: make test-gpu-cc
+
   prompts:
     name: Exact prompt logits on the SASS emulator against the CPU engine's (one token, a few, a one-token tail, a chunk)
     runs-on: ubuntu-latest

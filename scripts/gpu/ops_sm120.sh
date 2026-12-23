@@ -51,12 +51,13 @@ nasm -Werror -f elf64 -DSASS_SM120 ${SM120_EXACT:+-DSM120_EXACT} $inc -o "$out/o
 nasm -Werror -f elf64 -o "$out/sm120_absent.o" "$top/gpu/bm/kernels/sm86/sm120_absent.asm"
 nasm -Werror -f elf64 -I"$ops/" -I"$ops/families/" -o "$out/programs.o" "$ops/families/programs.asm"
 nasm -Werror -f elf64 $inc -o "$out/blob_shim.o" "$top/gpu/bm/blob_shim.asm"
-nasm -Werror -f elf64 $inc -o "$out/linux_main.o" "$top/gpu/bm/linux/main.asm"
+nasm -Werror -f elf64 -DCC_HOST $inc -o "$out/linux_main.o" "$top/gpu/bm/linux/main.asm"
+nasm -Werror -f elf64 -o "$out/cc_client.o" "$top/gpu/bm/cc/client.asm"	# a card in confidential mode
 model="$out/prog.o $out/graph.o $out/qmd3.o $out/ops_pack.o $out/sm120_absent.o $out/tok.o $out/programs.o \
 	$d/kernels_sm86.o $out/q35_kernels.o $out/ma_kernels.o $out/ma_moe.o $d/gguf_loader.o $d/tokenizer_gguf.o $d/pretok.o $d/math.o"
 
 # 3. the Linux program
-ld -static -nostdlib -z noexecstack -o "$out/tieops" "$out/linux_main.o" $model \
+ld -static -nostdlib -z noexecstack -o "$out/tieops" "$out/linux_main.o" "$out/cc_client.o" $model \
 	"$d/tokenizer.o" "$d/nvrm.o" "$d/syscalls.o"
 
 # 4. the blob: fixed base, relocations kept, packed by upstream's m3_blob.py

@@ -1,4 +1,6 @@
-package main
+//go:build linux && amd64
+
+package card
 
 import (
 	"encoding/binary"
@@ -296,19 +298,77 @@ func (r *rm) mem(va uint64, n int, shared bool) (uint32, []byte, error) {
 	if err != nil {
 		return 0, nil, err
 	}
+	return h, m, r.place(h, va, uint64(n))
+}
+
+// place gives an object of memory the GPU address va.
+func (r *rm) place(h uint32, va, n uint64) error {
 	b := r.params(64)
 	p32(b, 0, r.root)
 	p32(b, 4, r.device)
 	p32(b, 8, r.virt)
 	p32(b, 12, h)
-	p64(b, 24, uint64(n))
+	p64(b, 24, n)
 	p32(b, 32, 0x8110)
 	p64(b, 48, va)
-	err = ioctl(r.ctl, escMapDMA, b)
+	err := ioctl(r.ctl, escMapDMA, b)
 	if err = status("map for the GPU", err, g32(b, 56)); err != nil {
-		return 0, nil, err
+		return err
 	}
-	return h, m, r.mapGPU(h, va, n)
+	return r.mapGPU(h, va, int(n))
+}
+
+// protected allocates protected memory in pages of pg bytes, as nvrm.asm
+// allocates the GPU's: 2 MiB or 4 KiB, wherever there are any.
+func (r *rm) protected(n, pg uint64) (uint32, error) {
+	b := r.params(128)
+	p32(b, 0, r.root)
+	p32(b, 8, 0x1c101)
+	p32(b, 24, 0x18000000)
+	p32(b, 28, 5)
+	if pg == 2<<20 {
+		p32(b, 24, 0x19800000)
+		p32(b, 28, 0x100005)
+	}
+	p32(b, 32, 6)
+	p64(b, 64, n)
+	p64(b, 72, pg)
+	p64(b, 88, n-1)
+	return r.alloc(r.device, 0x40, b)
+}
+
+// others lists the processes, but this one, that have work on the GPU.
+func (r *rm) others() ([]int, error) {
+	const most = 950
+	b := r.params(12 + 4*most)
+	p32(b, 4, gpucc.ClassCompute)
+	if err := r.control(r.sub, 0x2080018d, b); err != nil {
+		return nil, err
+	}
+	var pids []int
+	for i := 0; i < int(g32(b, 8)) && i < most; i++ {
+		if pid := int(g32(b, 12+4*i)); pid != os.Getpid() {
+			pids = append(pids, pid)
+		}
+	}
+	return pids, nil
+}
+
+// sms: the shader units, processor clusters times units in each (GR_GET_INFO);
+// 0 if the driver does not say.
+func (r *rm) sms() uint32 {
+	b := r.params(96)
+	p32(b, 0, 2)
+	p64(b, 8, addr(b[64:]))
+	p32(b, 64, 0x09)
+	p32(b, 72, 0x20)
+	if r.control(r.sub, 0x20801201, b[:32]) != nil {
+		return 0
+	}
+	if n := g32(b, 68) * g32(b, 76); n <= 1024 {
+		return n
+	}
+	return 0
 }
 
 // object allocates memory without a GPU address: system memory, private to

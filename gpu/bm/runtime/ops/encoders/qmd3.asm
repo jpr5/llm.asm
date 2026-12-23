@@ -100,13 +100,14 @@ default rel
                                         ; next submit waits for idle first);
                                         ; +30 u16 1: split already
 %define GRA_TAIL        32              ; u64 host address of the last QMD
+%define GRA_ARMED       40              ; u32 1: run by fam_turn (enc_run)
 
 %define MAX_IMAGES      8
 
 extern pack_images, pack_images_end
-extern fam_alloc, fam_dma, fam_submit, fam_wait, fam_qmd
-extern ops_ctx
+extern fam_alloc, fam_dma, fam_submit, fam_wait, fam_qmd, fam_send, ops_ctx
 
+global g_fam_arm, g_fam_turn
 global enc_init, enc_upload_code, enc_kernel_va, enc_reset, enc_begin, enc_slot
 global ops_qmd, ops_qmd_x, enc_end, enc_run, enc_flush, enc_cur_graph
 global enc_row_cfg, enc_row_pf, enc_split_at, enc_maybe_split, enc_submit
@@ -507,8 +508,14 @@ enc_end:
     mov rsi,r12
     mov edx,[rbx+GRA_N]
     shl rdx,SLOT_SHIFT
+    push rax
+    push rdx
     call stream
+    pop rsi
+    pop rdi
+    call fam_send
     mov dword [rbx+GRA_INVALL],1
+    mov dword [rbx+GRA_ARMED],0
 .ok:
     xor eax,eax
     pop r13
@@ -544,6 +551,15 @@ stream:
 enc_run:
     cmp qword [rel g_stamps],0
     jne .prof
+%ifdef SASS_SM120
+    cmp qword [rel g_fam_turn],0        ; a persistent graph, once it has run
+    je .own                             ; (GRA_INVALL), as one turn of a fixed
+    cmp dword [rdi+GRA_DYN],0           ; schedule: gpu/bm/cc
+    jne .own
+    cmp dword [rdi+GRA_INVALL],0
+    je enc_turn
+.own:
+%endif
     call enc_submit
     mov rdi,[rel g_ctrl]
     add rdi,0x2000
@@ -676,6 +692,9 @@ enc_submit:
     mov [rax+QMD_REL0_PAYLOAD_OFF],ecx
 %elifdef SASS_SM120
     mov [rax+QMD5_OFF+68],rcx           ; v05 RELEASE_SEMAPHORE0_PAYLOAD (bit 544)
+    lea rdi,[rax+QMD5_OFF+64]
+    mov esi,32
+    call fam_send
 %else
     mov [rax+26*4],rcx
 %endif
@@ -753,6 +772,56 @@ enc_submit:
     ret
 
 %ifdef SASS_SM120
+; enc_turn(rdi = graph) -> eax 1 done | 0 timeout: the graph run by a host
+; that has its start laid out on the GPU: only the state block goes in, and it
+; comes back with the token (fam_turn). fam_arm lays it out, again after any
+; other submit. The tail then sets a word of its own to 1, which the host
+; clears.
+enc_turn:
+    push rbx
+    mov rbx,rdi
+    cmp dword [rbx+GRA_ARMED],0
+    je .arm
+    call [rel g_fam_turn]
+    cmp eax,2                           ; no longer laid out
+    jne .r
+.arm:
+    mov r10,[rbx+GRA_TAIL]
+    call dev_of
+    lea rdi,[rax+QMD5_OFF]
+    mov rcx,[rel g_ctrl]
+    add rcx,0x2040
+    mov [rdi+60],ecx                    ; RELEASE_SEMAPHORE0_ADDR (bit 480, 40 wide)
+    shr rcx,32
+    mov [rdi+64],cl
+    mov qword [rdi+68],1
+    add rdi,32
+    mov esi,64
+    call fam_send
+    mov rdi,[rel g_ctrl]                ; a pushbuffer that stays
+    add rdi,0x1800
+    mov dword [rdi],NVM_HDR(1, NVC7C0_INV_SHADER_CACHES_NO_WFI, 1)
+    mov dword [rdi+4],NVC7C0_INV_GLOBAL_DATA_VAL
+    mov dword [rdi+8],NVM_HDR(1, NVC7C0_INVALIDATE_SKED_CACHES, 1)
+    mov dword [rdi+12],0
+    mov dword [rdi+16],NVM_HDR(1, NVC7C0_SEND_PCAS_A, 1)
+    mov rax,[rbx+GRA_ROOT]
+    shr rax,8
+    mov [rdi+20],eax
+    mov dword [rdi+24],NVM_HDR(1, NVC7C0_SEND_SIGNALING_PCAS2_B, 1)
+    mov dword [rdi+28],NVC7C0_PCAS_PREFETCH_SCHEDULE
+    mov esi,8
+    mov rdx,[rel ops_ctx+OC_STATE]
+    mov rcx,[rel g_ctrl]
+    add rcx,0x2040
+    call [rel g_fam_arm]                ; (pushbuffer, dwords, state, done)
+    test eax,eax
+    jz .r
+    mov dword [rbx+GRA_ARMED],1
+    call [rel g_fam_turn]
+.r: pop rbx
+    ret
+
 ; qmd_to_v5(rdi = a host slot): its v03 QMD's fields to the v05 layout at
 ; +QMD5_OFF (upstream's gpu_qmd_to_v5 on cached memory): MAJOR 5, GRID_CTA,
 ; two more registers (SM120 keeps two per thread), and DEPENDENT_QMD0 to the
@@ -903,6 +972,8 @@ alignb 8
 enc_prof_buf:   resq 1                  ; the host's profile buffer (0: no profiling)
 enc_prof_cap:   resq 1                  ; its records
 enc_prof_n:     resq 1                  ; records written
+g_fam_arm:      resq 1                  ; gpu/bm/cc: cc_arm, cc_turn (else 0)
+g_fam_turn:     resq 1
 g_stamps:       resq 1
 g_prof_run:     resd 1
 alignb 64

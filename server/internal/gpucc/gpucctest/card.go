@@ -219,6 +219,8 @@ func (c *Card) copy(s *Side, how uint32, reg map[uint32]uint32, addr func(uint32
 			x = 0
 		}
 		le.PutUint32(w, x)
+	case 0x4000186: // both sides protected
+		copy(c.at(dst, n, false), c.at(src, n, false))
 	case 0x4200186: // both sides shared
 		copy(c.at(dst, n, true), c.at(src, n, true))
 	case 0x4100186: // across, encrypted

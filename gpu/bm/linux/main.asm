@@ -132,6 +132,47 @@ _start:
     mov [rel env+QE_GPU_WAIT],rax
     jmp .fam
 .gpu:
+%ifdef CC_HOST
+    ; TIE_CC_FD=N in the environment: the server that started this owns the
+    ; GPU (gpu/bm/cc/client.asm)
+    extern cc_open, cc_alloc, cc_dma, cc_submit, cc_wait, cc_send, cc_back, cc_arm, cc_turn
+    extern g_fam_send, g_fam_back, g_fam_arm, g_fam_turn, gpu_sm_count
+    mov rax,[rel argc]
+    mov rcx,[rel argv]
+    lea rcx,[rcx+rax*8+8]
+.cc:
+    mov rsi,[rcx]
+    test rsi,rsi
+    jz .nocc
+    add rcx,8
+    mov rax,'TIE_CC_F'
+    cmp [rsi],rax
+    jne .cc
+    movzx edi,byte [rsi+10]
+    sub edi,'0'
+    call cc_open
+    test rax,rax
+    jnz no_gpu
+    mov [rel gpu_sm_count],edx
+    lea rax,[rel cc_alloc]
+    mov [rel env+QE_GPU_ALLOC],rax
+    lea rax,[rel cc_dma]
+    mov [rel env+QE_GPU_DMA],rax
+    lea rax,[rel cc_submit]
+    mov [rel env+QE_GPU_SUBMIT],rax
+    lea rax,[rel cc_wait]
+    mov [rel env+QE_GPU_WAIT],rax
+    lea rax,[rel cc_send]
+    mov [rel g_fam_send],rax
+    lea rax,[rel cc_back]
+    mov [rel g_fam_back],rax
+    lea rax,[rel cc_arm]
+    mov [rel g_fam_arm],rax
+    lea rax,[rel cc_turn]
+    mov [rel g_fam_turn],rax
+    jmp .fam
+.nocc:
+%endif
     xor edi,edi
     call gpu_init
     test rax,rax
@@ -1191,11 +1232,10 @@ emit:
 usage:
     lea rsi,[rel s_usage]
     jmp die
-; host_alloc(rdi = bytes, esi = flags) -> rax: gpu_alloc's, or without a GPU null_alloc's
+; host_alloc(rdi = bytes, esi = flags) -> rax: gpu_alloc's, without a GPU
+; null_alloc's, on a GPU that the server owns cc_alloc's
 host_alloc:
-    cmp byte [rel nullfam],0
-    jne null_alloc
-    jmp gpu_alloc
+    jmp [rel env+QE_GPU_ALLOC]
 ; check_fit(rdi = the prompt's and the written tokens): ends the run when the
 ; context has no room for them (nothing below checks it)
 check_fit:

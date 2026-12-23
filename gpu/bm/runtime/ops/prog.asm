@@ -129,6 +129,8 @@ default rel
 %define HASH_BITS       13
 %define ALLOC_SYS       (1 | 2 | 8)
 %define ALLOC_BARVRAM   (2 | 8 | 16)
+%define STATE_BYTES     96              ; what pack_state writes at most (Qwen3.5: two
+                                        ; blocks, at 0 and 64) and a head answers in
 %define STAGE_BYTES     (16 << 20)
 %define ROPE_CACHE_N    1024
 %define TEXT_CAP        65536
@@ -148,6 +150,7 @@ extern init_rope_freqs, compute_rope_cs
 
 global ops_entry, ops_probe, ops_gguf_arch
 global fam_alloc, fam_dma, fam_submit, fam_wait, fam_qmd
+global fam_send, g_fam_send, g_fam_back ; (a host that does not own the GPU)
 extern gpu_sm_count
 global logits_va, vocab, g_env
 global ops_ple_base, ops_ple_size, ops_run_ids
@@ -420,6 +423,15 @@ fam_submit:
 fam_wait:
     mov rax,[rel g_env]
     jmp [rax+QE_GPU_WAIT]
+; fam_send(rdi = VA, rsi = bytes): the CPU wrote them, the GPU reads them after
+; the next submit. Where the CPU writes the GPU's own memory (g_fam_send 0:
+; every host but gpu/bm/cc) there is nothing to do
+fam_send:
+    mov rax,[rel g_fam_send]
+    test rax,rax
+    jz .r
+    jmp rax
+.r: ret
 fam_qmd:
     mov rax,[rel g_env]
     jmp [rax+QE_GPU_QMD]
@@ -2999,6 +3011,13 @@ alloc_forms:
     mov [rbx+OC_STATE],rax
     lea rcx,[rax+0x1000]
     mov [rbx+OC_IDS],rcx
+    mov rcx,[rel g_fam_back]
+    test rcx,rcx
+    jz .own
+    mov rdi,rax                         ; the token the GPU chose (pack_out_tok)
+    mov esi,STATE_BYTES
+    call rcx
+.own:
     mov edi,[rel ops_ctx+OC_FAM]
     call pack_forms                     ; -> eax FMT_* set (and PF_SHARE_Q81)
     mov r12d,eax
@@ -3565,7 +3584,12 @@ rope_angles:
     sub rdx,rsi
     mov rdi,[rel g_angles_va]
     call stream
-.d: pop r13
+.d: mov rdi,[rel g_angles_va]
+    mov esi,r13d
+    imul rsi,[rel g_rope_dims]
+    shl rsi,2
+    call fam_send
+    pop r13
     pop r12
     pop rbx
 .r: ret
@@ -4283,6 +4307,9 @@ set_state:
     mov edi,r12d
     mov esi,r13d
     call rope_angles
+    mov rdi,[rel ops_ctx+OC_STATE]
+    mov esi,STATE_BYTES
+    call fam_send
     sfence
     pop r13
     pop r12
@@ -4477,6 +4504,9 @@ lo_prefill:
     mov rsi,r12
     mov rcx,r14
     rep movsd
+    mov rdi,[rel ops_ctx+OC_IDS]
+    lea rsi,[r14*4]
+    call fam_send
     ; the state block and RoPE rows first: the encoder may start the
     ; graph's first segment while it records the rest (enc_maybe_split)
     mov rax,[rel ops_ctx+OC_IDS]
@@ -4767,6 +4797,9 @@ g_xn:           dd 0                    ; TIE_XN=F: dump op N's output's first F
 global g_chunk_max
 
 section .bss
+alignb 8
+g_fam_send:     resq 1                  ; gpu/bm/cc: cc_send, cc_back
+g_fam_back:     resq 1
 alignb 64
 t_rec:          resb MAX_T * TR_SIZE
 t_hash:         resd 1 << HASH_BITS

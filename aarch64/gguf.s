@@ -223,6 +223,7 @@ MR_HEAD    .req    x21
 // widths a register has to be loaded for: MR_GET, up to x21 (one float count, a K) and x26 (rows;
 // hidden_dim again after MR_ROWS)
 MR_ONE     .req    x21
+MR_HEADS   .req    x21
 MR_E       .req    x21
 MR_F       .req    x21
 MR_PLE     .req    x21
@@ -248,6 +249,9 @@ MR_EDIM    .req    x26
 .macro  MR_GET width
         .ifc    \width, ONE
         mov     x21, #1
+        .endif
+        .ifc    \width, HEADS
+        ldr     x21, [x19, #CTX_N_HEADS]
         .endif
         .ifc    \width, E
         MR_GETE 21
@@ -284,6 +288,7 @@ MR_EDIM    .req    x26
         .equ    LT_DS_SLOT,     (LT_GM_DS - LT_SLOT) / 8
         .equ    LT_PN_SLOT,     (LT_GM_PN - LT_SLOT) / 8
         .equ    LT_ROUTER_SLOT, (LT_MOE_ROUTER - LT_SLOT) / 8
+        .equ    LT_SHG_SLOT,    (LT_MOE_SHG - LT_SLOT) / 8
 .macro  MR_VEC kind, width, slot
         .if     mr_on
         MR_GET  \width
@@ -356,6 +361,9 @@ MR_EDIM    .req    x26
         .ifc    \rule, XQ8
         .set    mr_x, 1
         .endif
+        .ifc    \rule, MX
+        .set    mr_x, 1
+        .endif
         .if     mr_x
         MR_GETE 9
         str     x9, [x20, #GG_D2]
@@ -364,14 +372,14 @@ MR_EDIM    .req    x26
         .set    mr_n, 1
         MR_GET  \k
         MR_GET  \r1
-        PLAN_RUN 0, K_\k1, MR_\r1, MR_\k
+        MR_RUN  \rule, 0, K_\k1, MR_\r1, MR_\k
         .ifnb   \k2
         .set    mr_n, 2
-        PLAN_RUN 1, K_\k2, MR_\r2, MR_\k
+        MR_RUN  \rule, 1, K_\k2, MR_\r2, MR_\k
         .endif
         .ifnb   \k3
         .set    mr_n, 3
-        PLAN_RUN 2, K_\k3, MR_\r3, MR_\k
+        MR_RUN  \rule, 2, K_\k3, MR_\r3, MR_\k
         .endif
         MR_RULE_\rule
         .if     mr_n == 1
@@ -397,6 +405,17 @@ MR_EDIM    .req    x26
         ldr     x26, [x19, #CTX_HIDDEN_DIM]
         .endif
         .endif
+.endm
+.macro  MR_RUN  rule, seg, kind, m, k
+        .ifc    \rule, MX
+        GO_MXRUN \seg, \kind, \m, \k
+        .else
+        PLAN_RUN \seg, \kind, \m, \k
+        .endif
+.endm
+.macro  MR_RULE_MX
+        mov     x9, #6                          // 6: MXFP4 rows, never repacked
+        str     x9, [sp, #PL_FMT]
 .endm
 .macro  MR_RULE_Q4                              // runs 0 .. mr_n - 1 at sp: what the engine has them as
         GM_QT   mr_n
@@ -3791,21 +3810,6 @@ gg_tname:
         PLAN_DOWN \dk, x25, x26, 5
 .endm
 
-// gpt-oss: an F32 [\n, E] tensor (x21 = E) for layer slot \slot
-.macro  GO_BIAS kind, n, slot
-        add     x0, x23, #\kind
-        mov     x1, #GG_TYPE_F32
-        mov     x2, \n
-        mov     x3, x21
-        mul     x4, \n, x21
-        lsl     x4, x4, #2
-        bl      gg_tensor
-        mul     x1, \n, x21
-        lsl     x1, x1, #2
-        add     x2, x24, #LT_SLOT + \slot * 8
-        bl      ld_add_item
-        cbnz    x0, .Lgp_range
-.endm
 // gpt-oss: run \seg of the matrix being put together at sp, an MXFP4 stack
 // (GG_D2 experts) of tensor kind \kind: \rows rows of \k weights as the file
 // has them (MF_GG_MXFP4, 17 bytes per 32 weights)
@@ -4969,112 +4973,21 @@ gg_plan:
         mvn     x9, x22
         and     x9, x9, #GOF_SWA                // even layers: sliding window
         str     x9, [x24, #LT_GO_FL]
-        PLAN_VEC 0, x25, 0                      // attn_norm
-        PLAN_VEC K_POST_NORM, x25, 1            // post_attention_norm
-        PLAN_VEC 21, x27, LT_BQ_SLOT            // attn_q.bias
-        PLAN_VEC 22, x28, LT_BK_SLOT            // attn_k.bias
-        PLAN_VEC 23, x28, LT_BV_SLOT            // attn_v.bias
-        PLAN_VEC K_OBIAS, x25, 11               // attn_output.bias
-        ldr     x21, [x19, #CTX_N_HEADS]
-        PLAN_VEC K_SINKS, x21, 10               // attn_sinks.weight
-        PLAN_RUN 0, 4, x27, x25                 // q | k | v: one matrix of Q8_0 rows
-        PLAN_RUN 1, 5, x28, x25
-        PLAN_RUN 2, 6, x28, x25
-        GM_Q8   3
-        add     x0, x27, x28, lsl #1
-        mov     x1, x25
-        add     x2, x24, #LT_SLOT + 2 * 8
-        mov     x3, #3
-        bl      gg_add_mat
-        strb    w0, [x24, #LT_WT_PROJ]
-        mov     w9, #LT_WT_FUSED
-        strb    w9, [x24, #LT_WT_V]
-        PLAN_RUN 0, 7, x25, x27                 // attn_output [dim, q rows]
-        GM_Q8   1
-        mov     x0, x25
-        mov     x1, x27
-        add     x2, x24, #LT_SLOT + 3 * 8
-        mov     x3, #1
-        bl      gg_add_mat
-        strb    w0, [x24, #LT_WT_OUT]
-        ldr     w21, [x19, #CTX_MOE_E]
-        add     x0, x23, #24                    // ffn_gate_inp: F32 [dim, E]
-        mov     x1, #GG_TYPE_F32
-        mov     x2, x25
-        mov     x3, x21
-        mul     x4, x25, x21
-        lsl     x4, x4, #2
-        bl      gg_tensor
-        mul     x1, x25, x21
-        lsl     x1, x1, #2
-        add     x2, x24, #LT_MOE_ROUTER
-        bl      ld_add_item
-        cbnz    x0, .Lgp_range
-        add     x0, x23, #K_RBIAS               // ffn_gate_inp.bias: F32 [E]
-        mov     x1, #GG_TYPE_F32
-        mov     x2, x21
-        mov     x3, #0
-        lsl     x4, x21, #2
-        bl      gg_tensor
-        lsl     x1, x21, #2
-        add     x2, x24, #LT_MOE_SHG
-        bl      ld_add_item
-        cbnz    x0, .Lgp_range
-        GO_BIAS K_GBIAS, x26, 4                 // ffn_gate_exps.bias: F32 [F, E]
-        GO_BIAS K_UBIAS, x26, 5                 // ffn_up_exps.bias
-        GO_BIAS K_DBIAS, x25, 8                 // ffn_down_exps.bias: F32 [dim, E]
-        // the experts: MXFP4 stacks as their rows are; any other type as qwen35moe's
-        str     x21, [x20, #GG_D2]
-        mul     x27, x26, x21                   // rows of a gate / up stack: E x F
-        ADDR    x10, gg_tens                    // (x27, x28 are q_dim, kv_dim again below)
-        add     x11, x23, #25
+        MR_READ MR_P_go_norm
+        MR_READ MR_P_go_router
+        MR_READ MR_P_go_attn
+        ADDR    x10, gg_tens                    // the experts: MXFP4 when ffn_gate_exps is
+        add     x11, x23, #K_GATE_EXPS
         mov     x12, #TN_SIZE
         madd    x10, x11, x12, x10
         ldr     x10, [x10, #TN_TYPE]
         cmp     x10, #GG_TYPE_MXFP4
         b.ne    .Lgp_go_q8
-        GO_MXRUN 0, 25, x27, x25                // ffn_gate_exps [dim, F, E]
-        GO_MXRUN 1, 26, x27, x25                // ffn_up_exps
-        mov     x9, #6                          // 6: MXFP4 rows, never repacked
-        str     x9, [sp, #PL_FMT]
-        lsl     x0, x27, #1
-        mov     x1, x25
-        add     x2, x24, #LT_MOE_GU
-        mov     x3, #2
-        bl      gg_add_mat
-        strb    w0, [x24, #LT_MOE_WT_GU]
-        mul     x27, x25, x21                   // E x dim rows of F
-        GO_MXRUN 0, 27, x27, x26                // ffn_down_exps [F, dim, E]
-        mov     x9, #6
-        str     x9, [sp, #PL_FMT]
-        b       .Lgp_go_down
+        MR_READ MR_P_go_mx
+        b       .Lgp_go_next
 .Lgp_go_q8:
-        PLAN_RUN 0, 25, x27, x25
-        PLAN_RUN 1, 26, x27, x25
-        GM_Q8   2
-        mov     x9, #5                          // 5: Q8_0 rows, never repacked
-        str     x9, [sp, #PL_FMT]
-        lsl     x0, x27, #1
-        mov     x1, x25
-        add     x2, x24, #LT_MOE_GU
-        mov     x3, #2
-        bl      gg_add_mat
-        strb    w0, [x24, #LT_MOE_WT_GU]
-        mul     x27, x25, x21
-        PLAN_RUN 0, 27, x27, x26
-        GM_Q8   1
-        mov     x9, #5
-        str     x9, [sp, #PL_FMT]
-.Lgp_go_down:
-        mov     x0, x27
-        mov     x1, x26
-        add     x2, x24, #LT_MOE_DOWN
-        mov     x3, #1
-        bl      gg_add_mat
-        strb    w0, [x24, #LT_MOE_WT_DOWN]
-        str     xzr, [x20, #GG_D2]
-        ldr     x27, [x19, #CTX_Q_DIM]
-        ldr     x28, [x19, #CTX_KV_DIM]
+        MR_READ MR_P_go_q8
+.Lgp_go_next:
         add     x24, x24, #LT_STRIDE
         add     x23, x23, #TN_PER_LAYER
         add     x22, x22, #1

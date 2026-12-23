@@ -343,10 +343,13 @@ mr_f_%1_e:
 ; table: MR_AT and MRF_layout_tensor say where, MRB_layout_group which byte has the type.
 %define LAY_STD         0
 %define LAY_GM          1               ; gemma4: gg_gm_lt (GM_*)
+%define LAY_GO          2               ; gpt-oss: gg_go_lt (GO_*)
 %assign mr_lay LAY_STD
 %macro MR_AT 1                          ; %1: a tensor or a group
 %if mr_lay == LAY_GM
     GM_AT   MRF_GM_%1
+%elif mr_lay == LAY_GO
+    GO_AT   MRF_GO_%1
 %endif
 %endmacro
 %define MRF_GM_ATTN_NORM GM_AN
@@ -379,6 +382,24 @@ mr_f_%1_e:
 %define MRB_GM_XDOWN    7
 %define MRB_GM_PG       6
 %define MRB_GM_PP       6
+%define MRF_GO_ATTN_NORM GO_AN
+%define MRF_GO_POST_NORM GO_PN
+%define MRF_GO_BQ       GO_BQ
+%define MRF_GO_BK       GO_BK
+%define MRF_GO_BV       GO_BV
+%define MRF_GO_OBIAS    GO_BO
+%define MRF_GO_SINKS    GO_SK
+%define MRF_GO_RBIAS    GO_RB
+%define MRF_GO_GBIAS    GO_BG
+%define MRF_GO_UBIAS    GO_BU
+%define MRF_GO_DBIAS    GO_BD
+%define MRF_GO_ROUTER   GO_RT
+%define MRF_GO_QKV      GO_WQ
+%define MRF_GO_O        GO_WO
+%define MRF_GO_XGU      GO_WGU
+%define MRF_GO_XDOWN    GO_WD
+%define MRB_GO_XGU      0
+%define MRB_GO_XDOWN    1
 %macro MR_W 2                           ; register, width
 %if mr_lay == LAY_GM
     MR_W_GM %1, %2
@@ -394,6 +415,10 @@ mr_f_%1_e:
 %elifidn %2, KVDIM
     mov     %1, [rbx + GH_KV_HEADS]
     imul    %1, [rbx + GH_HEAD_DIM]
+%elifidn %2, HEADS
+    mov     %1, [rbx + GH_HEADS]
+%elif mr_lay == LAY_GO
+    MR_W_X  %1, %2, [rel gg_go], r15d
 %else
 %error MR_W: no width %2
 %endif
@@ -559,6 +584,8 @@ mr_f_%1_e:
 %assign mr_x 1
 %elifidn %3, XQ8
 %assign mr_x 1
+%elifidn %3, MX
+%assign mr_x 1
 %else
 %assign mr_x 0
 %endif
@@ -571,9 +598,17 @@ mr_f_%1_e:
 %if mr_lay == LAY_GM
     mov     rax, [rel gg_gm_cur]
     mov     [rax + GM_WT + MRB_GM_%1], cl
+%elif mr_lay == LAY_GO && mr_x
+    mov     rax, [rel gg_go_cur]
+    mov     [rax + GO_WT + MRB_GO_%1], cl
 %endif
     MR_AT   %1
 %define mr_wk %2
+%ifidn %3, MX
+%define mr_em gg_e_mx
+%else
+%define mr_em gg_e_mat
+%endif
 %assign mr_i (%0 - 3) / 2
 %rotate 3
 %rep mr_i
@@ -582,7 +617,7 @@ mr_f_%1_e:
     MR_W    edx, mr_wk
     mov     ecx, [rel gg_rt]
     mov     r8d, 1
-    call    gg_e_mat
+    call    mr_em
 %rotate 2
 %endrep
     PAD64
@@ -596,6 +631,8 @@ mr_f_%1_e:
     xor     ecx, ecx
 %elifidn %1, XQ8
     xor     ecx, ecx
+%elifidn %1, MX
+    mov     ecx, ET_MX
 %else
     mov     r8d, ET_Q4K
 %rep (%0 - 1) / 2
@@ -5556,6 +5593,7 @@ gg_walk_go:
     mov     rcx, [rel gg_wpos]
     mov     [rax + %1], rcx
 %endmacro
+%assign mr_lay LAY_GO
 gg_go_layer:
     push    r12
     imul    r12d, ebp, TN_PER_LAYER
@@ -5568,153 +5606,22 @@ gg_go_layer:
     not     edx
     and     edx, GOF_SWA
     mov     [rax + GO_FL], rdx
-    GO_AT   GO_AN
-    REC     K_ATTN_NORM
-    mov     esi, r14d
-    call    gg_e_vec
-    GO_AT   GO_PN
-    REC     K_POST_NORM
-    mov     esi, r14d
-    call    gg_e_vec
-    GO_AT   GO_BQ
-    REC     K_BQ
-    mov     esi, [rbx + GH_HEADS]
-    imul    esi, [rbx + GH_HEAD_DIM]
-    call    gg_e_vec
-    GO_AT   GO_BK
-    REC     K_BK
-    mov     esi, [rbx + GH_KV_HEADS]
-    imul    esi, [rbx + GH_HEAD_DIM]
-    call    gg_e_vec
-    GO_AT   GO_BV
-    REC     K_BV
-    mov     esi, [rbx + GH_KV_HEADS]
-    imul    esi, [rbx + GH_HEAD_DIM]
-    call    gg_e_vec
-    GO_AT   GO_BO
-    REC     K_OBIAS
-    mov     esi, r14d
-    call    gg_e_vec
-    GO_AT   GO_SK
-    REC     K_SINKS
-    mov     esi, [rbx + GH_HEADS]
-    call    gg_e_vec
-    GO_AT   GO_RB
-    REC     K_RBIAS
-    mov     esi, [rel gg_go]
-    call    gg_e_vec
-    GO_AT   GO_BG
-    REC     K_GBIAS
-    mov     esi, r15d
-    mov     edx, [rel gg_go]
-    call    gg_e_f32m
-    GO_AT   GO_BU
-    REC     K_UBIAS
-    mov     esi, r15d
-    mov     edx, [rel gg_go]
-    call    gg_e_f32m
-    GO_AT   GO_BD
-    REC     K_DBIAS
-    mov     esi, r14d
-    mov     edx, [rel gg_go]
-    call    gg_e_f32m
+    MR_READ MR_P_go_norm
     PAD64
-    GO_AT   GO_RT
-    REC     K_GROUTER
-    mov     esi, r14d
-    mov     edx, [rel gg_go]
-    call    gg_e_f32m
-    PAD64
-    GO_AT   GO_WQ                       ; q | k | v: one matmul, no gap between them
-    REC     K_Q
-    mov     esi, [rbx + GH_HEADS]
-    imul    esi, [rbx + GH_HEAD_DIM]
-    mov     edx, r14d
-    xor     ecx, ecx
-    mov     r8d, 1
-    call    gg_e_mat
-    REC     K_K
-    mov     esi, [rbx + GH_KV_HEADS]
-    imul    esi, [rbx + GH_HEAD_DIM]
-    mov     edx, r14d
-    xor     ecx, ecx
-    mov     r8d, 1
-    call    gg_e_mat
-    REC     K_V
-    mov     esi, [rbx + GH_KV_HEADS]
-    imul    esi, [rbx + GH_HEAD_DIM]
-    mov     edx, r14d
-    xor     ecx, ecx
-    mov     r8d, 1
-    call    gg_e_mat
-    PAD64
-    GO_AT   GO_WO
-    REC     K_O
-    mov     esi, r14d
-    mov     edx, [rbx + GH_HEADS]
-    imul    edx, [rbx + GH_HEAD_DIM]
-    xor     ecx, ecx
-    mov     r8d, 1
-    call    gg_e_mat
-    PAD64
-    ; the experts: stacks of E matrices
-    mov     rax, [rel gg_go]
-    mov     [rel gg_d2], rax
-    GO_AT   GO_WGU
+    MR_READ MR_P_go_router
+    MR_READ MR_P_go_attn
     REC     K_GEXPS
     call    gg_rec
     cmp     qword [rax + TN_TYPE], GT_MXFP4
     jne     .q8
-    mov     rax, [rel gg_go_cur]
-    mov     word [rax + GO_WT], ET_MX | (ET_MX << 8)
-    REC     K_GEXPS
-    mov     esi, r15d
-    imul    esi, [rel gg_go]
-    mov     edx, r14d
-    call    gg_e_mx
-    REC     K_UEXPS
-    mov     esi, r15d
-    imul    esi, [rel gg_go]
-    mov     edx, r14d
-    call    gg_e_mx
-    PAD64
-    GO_AT   GO_WD
-    REC     K_DEXPS
-    mov     esi, r14d
-    imul    esi, [rel gg_go]
-    mov     edx, r15d
-    call    gg_e_mx
+    MR_READ MR_P_go_mx
     jmp     .exps_done
 .q8:
-    mov     rax, [rel gg_go_cur]
-    mov     word [rax + GO_WT], 0
-    REC     K_GEXPS
-    mov     esi, r15d
-    imul    esi, [rel gg_go]
-    mov     edx, r14d
-    xor     ecx, ecx
-    mov     r8d, 1
-    call    gg_e_mat
-    REC     K_UEXPS
-    mov     esi, r15d
-    imul    esi, [rel gg_go]
-    mov     edx, r14d
-    xor     ecx, ecx
-    mov     r8d, 1
-    call    gg_e_mat
-    PAD64
-    GO_AT   GO_WD
-    REC     K_DEXPS
-    mov     esi, r14d
-    imul    esi, [rel gg_go]
-    mov     edx, r15d
-    xor     ecx, ecx
-    mov     r8d, 1
-    call    gg_e_mat
+    MR_READ MR_P_go_q8
 .exps_done:
-    mov     qword [rel gg_d2], 0
     pop     r12
     ret
+%assign mr_lay LAY_STD
 
 ; gg_e_mx(edi = record, esi = rows, edx = K): MXFP4 rows (a stack of gg_d2
 ; matrices) as the engine reads them (matmul_mx.inc): each row's code bytes,

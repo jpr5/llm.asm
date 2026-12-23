@@ -324,7 +324,8 @@ MR_NOTE MR_ROWS: tensors whose rows are one matrix: group, weights per row, rule
 MR_NOTE Rules: Q4: Q4_K rows when every tensor has them, else Q8_0 rows (every other type is converted). QK: the
 MR_NOTE same, with the Q6_K rows beside them where those are kept. Q8: Q8_0 rows, whatever the type.
 MR_NOTE XQ4, XQ8: as Q4 and Q8 for stacks of E matrices, the third dimension, whose rows are read by expert.
-MR_NOTE More widths: ONE, E (experts), F (expert width), EF (E * F), E2F (E * 2 F), EDIM (E * dim) ----
+MR_NOTE MX: MXFP4 rows of such stacks as they are, no other type. More widths: ONE, HEADS, E (experts)
+MR_NOTE F (expert width), EF (E * F), E2F (E * 2 F), EDIM (E * dim) ----
 
 MR_NOTE ---- gemma4. HEAD, QDIM, KVDIM and HIDDEN are those of the layer (gemma4.attention.sliding_window_pattern) ----
 MR_PROG gm_norm1
@@ -366,4 +367,30 @@ MR_ROWS XDOWN, F, XQ4, DOWN_EXPS, EDIM
 MR_PROG gm_ple
 MR_ROWS PG, DIM, Q8, PGATE, PLE
 MR_ROWS PP, PLE, Q8, PPROJ, DIM
+
+MR_NOTE ---- gpt-oss: HIDDEN is F. Its attention is Q8_0 rows, whatever the file has ----
+MR_PROG go_norm
+MR_VEC ATTN_NORM, DIM, 0
+MR_VEC POST_NORM, DIM, 1
+MR_VEC BQ, QDIM, LT_BQ_SLOT
+MR_VEC BK, KVDIM, LT_BK_SLOT
+MR_VEC BV, KVDIM, LT_BV_SLOT
+MR_VEC OBIAS, DIM, 11
+MR_VEC SINKS, HEADS, 10
+MR_VEC RBIAS, E, LT_SHG_SLOT
+MR_F32M GBIAS, HIDDEN, E, 4
+MR_F32M UBIAS, HIDDEN, E, 5
+MR_F32M DBIAS, DIM, E, 8
+MR_PROG go_router
+MR_F32M ROUTER, DIM, E, LT_ROUTER_SLOT
+MR_PROG go_attn
+MR_ROWS QKV, DIM, Q8, Q, QDIM, K, KVDIM, V, KVDIM
+MR_ROWS O, QDIM, Q8, O, DIM
+MR_NOTE the experts: MXFP4 when ffn_gate_exps is (the other two have to be MXFP4 then), else Q8_0 rows
+MR_PROG go_mx
+MR_ROWS XGU, DIM, MX, GATE_EXPS, EF, UP_EXPS, EF
+MR_ROWS XDOWN, F, MX, DOWN_EXPS, EDIM
+MR_PROG go_q8
+MR_ROWS XGU, DIM, XQ8, GATE_EXPS, EF, UP_EXPS, EF
+MR_ROWS XDOWN, F, XQ8, DOWN_EXPS, EDIM
 MR_PROG end

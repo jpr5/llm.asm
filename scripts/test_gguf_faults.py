@@ -23,9 +23,7 @@ KNOWN = [
     (r"^qwen(35|3next|3moe|4exp)", r"^architecture", r"neither byte-level BPE nor SentencePiece", r""),
     (r"^qwen(35|3next|3moe|4exp)", r"^architecture", r"is missing or has an unexpected type|without its hyper-connection", r"is missing or has an unexpected type|without its hyper-connection"),
     (r"^(granitehybrid|nemotron_h|nemotron_h_moe|gemma4|gpt-oss|llama|qwen2|granite|phi3|qwen3)$", r"^architecture", r"error", r"error"),
-    # order: a file with two faults (the number contradicts two tensors): the x86-64 image has the biases first, and splits
-    # phi3's fused tensors before it looks at a layer
-    (r"^gpt-oss", r"^key gpt-oss.expert_count", r"ffn_gate_inp.bias does not have the shape", r"ffn_gate_inp.weight does not have the shape"),
+    # order: a file with two faults (the number contradicts two tensors): x86-64 splits phi3's fused tensors before it looks at a layer
     (r"^phi3", r"^key phi3\.", r"attn_qkv.weight (is missing|does not have the shape)", r"attn_norm.weight (is missing|does not have the shape)"),
     # kernels: the x86-64 Mamba-2 kernels take channels 32 at a time, its line says so
     (r"^(granitehybrid|nemotron_h)", r"", r"unsupported Mamba-2 shape .*, 32-channel multiples", r"unsupported Mamba-2 shape"),

@@ -97,6 +97,21 @@ def main():
         good, msg = refused(os.path.join(d, f + ".gguf"), needle)
         ok(good, "%s refused: %s" % (f, msg.strip().splitlines()[0][:100]))
 
+    # the other families: the template's kind, and that a bare-metal image has a program for it
+    for f, kind, name in (("synth-sm1", 8, "smollm2"), ("synth-gr1", 9, "granite-3")):
+        r, _ = tie.check(os.path.join(d, f + ".gguf"), for_raw=True)
+        ok(r["template"]["kind"] == kind and r["template"]["known_as"] == name
+           and any("%s (kind %d" % (name, kind) in n for n in r["notes"]), "%s: --raw names its template, %s" % (f, name))
+    good, msg = refused(os.path.join(d, "bad-gr-template.gguf"), "none the engine knows for granite")
+    ok(good, "bad-gr-template refused: %s" % msg.strip().splitlines()[0][:100])
+    programs, tie.template_programs = tie.template_programs, lambda: {0: "qwen3"}
+    good, msg = refused(os.path.join(d, "synth-sm1.gguf"), "kind 8 has no program in the bare-metal images", for_raw=True)
+    ok(good, "a template without a program in the bare-metal images is refused for --raw")
+    ok(tie.check(os.path.join(d, "synth-sm1.gguf"))[0]["template"]["kind"] == 8, "... and not for the containers")
+    tie.template_programs = programs
+    have, want = set(tie.template_programs()), {k for k, _, _ in tie.template_rules()} | {0, 17, 18}
+    ok(have == want, "the bare-metal images have a program for every template the engines know: %s" % sorted(have ^ want))
+
     t = tempfile.mkdtemp(prefix="test-tie.")
     q40 = os.path.join(t, "q40.gguf")
     with_type(g1, q40, "blk.0.ffn_up.weight", 2)

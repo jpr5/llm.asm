@@ -322,6 +322,40 @@ def engine_templates():
     return fam
 
 
+def template_rules():
+    """How the engines tell a template of the other families: (kind, needle,
+    needle) in the order they are tried (gg_tpl_rules in aarch64/gguf.s)."""
+    text = open(os.path.join(REPO, "aarch64", "gguf.s"), encoding="utf-8").read()
+    rows = re.search(r"^gg_tpl_rules:\n(.*?)^\s*\.byte\s+0\s*$", text, re.M | re.S)
+    rules = re.findall(r'\.byte\s+(\d+)[^\n]*\n\s*NEEDLE\s+"([^"]*)"[^\n]*\n\s*NEEDLE\s+"([^"]*)"', rows.group(1)) if rows else []
+    if not rules or len(rules) != len(re.findall(r"\.byte", rows.group(1))):
+        raise SystemExit("tie: cannot read gg_tpl_rules in aarch64/gguf.s")
+    return [(int(k), a.replace("\\\\", "\\").encode(), b.replace("\\\\", "\\").encode()) for k, a, b in rules]
+
+
+def template_programs():
+    """The chat templates the bare-metal CPU images render, kind: family name
+    (shared/chat_rules.inc, which both images are assembled from)."""
+    text = open(os.path.join(REPO, "shared", "chat_rules.inc")).read()
+    out = {int(k): n for k, n in re.findall(r'^CT_KIND\s+(\d+),\s*"([^"]+)"', text, re.M) if n != "end"}
+    if not out:
+        raise SystemExit("tie: no chat templates in shared/chat_rules.inc")
+    return out
+
+
+def template_kind(arch, tpl):
+    """The kind of a file's template, as the engine's loader finds it (0:
+    Qwen3's and Qwen3.5's own), or None: the engine refuses the file."""
+    if arch == "qwen4exp":
+        return 18 if fnv1a64(tpl) in engine_templates().get("qwen4", []) else None
+    k = next((k for k, a, b in template_rules() if a in tpl and b in tpl), None)
+    if arch == "qwen3next":
+        return 0 if k == 6 else None
+    if arch.startswith("nemotron_h"):
+        return 17 if k == 16 else None
+    return k
+
+
 def known_template_texts():
     """The texts of the known templates kept in the tree, by family and hash."""
     fam = engine_templates()
@@ -543,9 +577,27 @@ def check(path, template_as=None, for_raw=False, quiet=False):
                     "own built-in %s template. If your model was trained on that format, pass --template-as %s; "
                     "if not, it needs a template the engine has (docs/build-your-own.md, Chat templates)"
                     % (len(tpl), tinfo["sha256"][:12], fam, min(diffs, key=lambda d: len(d or "")), fam, fam))
-    elif tpl is not None:
-        tinfo["action"] = "kept (the engine recognises this family's template itself)"
+        tinfo["kind"] = 0
+    elif tpl is None:
+        problems.append("no tokenizer.chat_template: the engine refuses a file without one")
+    else:
+        kind = template_kind(arch, tpl)
+        if kind is None:
+            problems.append("the chat template (%d bytes, sha256 %s...) is none the engine knows for %s: it refuses "
+                            "the file, with or without an OS (docs/build-your-own.md, Chat templates)"
+                            % (len(tpl), tinfo["sha256"][:12], arch))
+        else:
+            name = "qwen3-next" if arch == "qwen3next" else template_programs().get(kind)
+            tinfo.update(kind=kind, action="kept (the engine recognises this family's template itself)")
+            if name:
+                tinfo["known_as"] = name
+            elif for_raw:
+                problems.append("chat template kind %d has no program in the bare-metal images (shared/chat_rules.inc): "
+                                "they would refuse every chat request" % kind)
     report["template"] = tinfo
+    if for_raw and not problems:
+        notes.append("the bare-metal image renders this file's chat template itself: %s (kind %d, shared/chat_rules.inc)"
+                     % (tinfo.get("known_as") or fam, tinfo["kind"]))
     if for_raw and g.size >= FAT32_MAX:
         notes.append("the file is %d bytes: on the bare-metal disk it goes in %d parts (FAT32 holds no file of 4 GiB); "
                      "the machine needs about %d GiB of memory"

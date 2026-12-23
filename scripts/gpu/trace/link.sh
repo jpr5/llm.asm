@@ -12,17 +12,21 @@
 #            ops_sm70.sh first), its QMD v02_02 chains; as ops
 #   dense70  upstream's Volta dense engine (its objects in ops_sm70.sh's
 #            staging tree: make -C .../kernels/sm70/dense first); as dense
+#   gpu70    the container's tie-gpu on a V100 (scripts/gpu/vfio.sh nvidia-linux
+#            first): the Go server's engine worker, OUT -m MODEL -c CTX -t 1
+#            --fast|--exact --worker; its launches' symbols are in
+#            build/gpu/ops_sm70/tops.elf
 # A trace of a model needs its GGUF only for the shapes and the tokenizer:
 # a file of the same header with any tensor bytes traces the same.
 # TRACE_DATA=1: the trace also holds the bytes copied to the GPU and the
 # CPU-visible allocations at each submit (scripts/gpu/xemu/replay.py).
 set -eu
 top=$(cd "$(dirname "$0")/../../.." && pwd)
-[ $# -eq 2 ] || { echo "usage: link.sh ops|ops70|qwen35|dense|dense70 OUT" >&2; exit 2; }
+[ $# -eq 2 ] || { echo "usage: link.sh ops|ops70|qwen35|dense|dense70|gpu70 OUT" >&2; exit 2; }
 LD=${LD:-ld}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-v02=; case $1 in ops70) v02=-DQMD_V02 ;; dense70) v02="-DQMD_V02 -DNO_SM_COUNT" ;; esac
+v02=; case $1 in ops70) v02=-DQMD_V02 ;; dense70 | gpu70) v02="-DQMD_V02 -DNO_SM_COUNT" ;; esac
 nasm -f elf64 ${TRACE_DATA:+-DTRACE_DATA} $v02 "$top/scripts/gpu/trace/trace_nvrm.asm" -o "$tmp/trace_nvrm.o"
 L="$LD -static -nostdlib -z noexecstack -z muldefs -o $2 $tmp/trace_nvrm.o"
 case $1 in
@@ -48,6 +52,12 @@ dense70)
 	v=$top/build/gpu/ops_sm70-src/00-engine/kernels/sm70/dense/build
 	$L $v/main.o $v/gpu_model.o $v/kernels_sm70.o $v/gguf_loader.o $v/tokenizer_gguf.o \
 		$v/tokenizer.o $v/pretok.o $v/math.o $v/sampling.o $v/nvrm.o $v/syscalls.o ;;
-*) echo "link.sh: no engine $1 (ops, ops70, qwen35, dense, dense70)" >&2; exit 2 ;;
+gpu70)
+	g=$top/build/gpu/vfio/nvidia-linux; b=$top/build/gpu/bm/nvidia-linux
+	objcopy --prefix-symbols=v70_ "$tmp/trace_nvrm.o"
+	nasm -f elf64 "$top/scripts/gpu/trace/no_usermode.asm" -o "$tmp/no_usermode.o"
+	$L $tmp/no_usermode.o $g/plat.o $g/worker.o $b/engine.o $b/front_base.o $b/front_q35.o $b/math.o $b/family.o \
+		$b/nvrm_v70.o $top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o ;;
+*) echo "link.sh: no engine $1 (ops, ops70, qwen35, dense, dense70, gpu70)" >&2; exit 2 ;;
 esac
 echo "trace: $2 ($1)"

@@ -184,6 +184,22 @@ jobs:
           sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
       - run: make test-gpu-sm70
 
+  volta:
+    name: The GPU container's engine as on a V100 (sm70 pack, refusals, launches; logits on the emulator)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache: false
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
+      - run: make test-gpu-volta VOLTA_OPTS="--logits --quick"
+
   gfx11:
     name: gfx11 backend (forms against llvm-mc, kernels on the wave32 emulator, tieops and the runner, a one-token exact prompt)
     runs-on: ubuntu-latest

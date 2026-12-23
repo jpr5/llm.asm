@@ -162,6 +162,7 @@
         .equ    SL_PFX,     152                 // prefix length
         .equ    SL_GPOS,    160                 // SCORE: position after the group's own tokens
         .equ    SL_GRAM,    168                 // its grammar (jgram.s arena), or 0
+        .equ    SL_SNAP,    176                 // u32 SCORE: 1 the group's end is in w_snap (Mamba-2 state)
         .equ    SL_SZ,      192
         .equ    WD_PFX,     0                   // phases: the shared prefix
         .equ    WD_GROUP,   1                   // SCORE: a group's own tokens
@@ -3488,6 +3489,8 @@ worker_main:
         bl      rp_check
 26:
         cbnz    x0, .Lw_err
+        bl      rs_snap_map
+        cbnz    x0, .Lw_err
         LDQ     w0, w_slot
         mov     x1, x26
         bl      ws_dbegin
@@ -4214,6 +4217,9 @@ wd_step:
         b.eq    .Lwd_mark
         bl      sys_clock_ns                    // the prefix is read
         str     x0, [x20, #SL_T1]
+        mov     x0, #0                          // (a state beside the KV cache, to go
+        mov     x1, #0                          // back to: as run_score, run_point)
+        bl      rs_state_copy
         b       .Lwd_enter
 
         // ---- SCORE group read: every candidate's first token from its logits ----
@@ -4283,6 +4289,12 @@ wd_step:
         add     w10, w10, #1                    // prefix, logits at the last
         str     w10, [x20, #SL_GIDX]
         str     wzr, [x20, #SL_CIDX]
+        str     wzr, [x20, #SL_SNAP]
+        cbz     w10, 6f
+        mov     x0, #0
+        mov     x1, #1
+        bl      rs_state_copy
+6:
         ldr     x10, [x20, #SL_PFX]
         str     x10, [x20, #SL_POS]
         str     x26, [x20, #SL_TI]
@@ -4302,6 +4314,11 @@ wd_step:
         add     x24, x24, #1
         b       .Lwd_enter
 4:
+        ldr     w1, [x20, #SL_SNAP]             // the state at the end of the group:
+        mov     w10, #1                         // kept at its first such candidate,
+        str     w10, [x20, #SL_SNAP]            // put back for the others
+        mov     x0, #1
+        bl      rs_state_copy
         ldr     x10, [x20, #SL_GPOS]            // more: one pass per token but
         str     x10, [x20, #SL_POS]             // the last, from the end of the group
         str     x26, [x20, #SL_TI]
@@ -4319,6 +4336,12 @@ wd_step:
         add     w10, w10, #1
         str     w10, [x20, #SL_GIDX]
         str     wzr, [x20, #SL_CIDX]
+        str     wzr, [x20, #SL_SNAP]
+        cbz     w10, 6f
+        mov     x0, #0
+        mov     x1, #1
+        bl      rs_state_copy
+6:
         ldr     x10, [x20, #SL_PFX]
         str     x10, [x20, #SL_POS]
         str     x26, [x20, #SL_TI]
@@ -5761,7 +5784,11 @@ rs_snap_map:
         bl      state_bytes
         cbz     x0, 1f                          // none
         STQ     x0, rs_snapb
-        lsl     x0, x0, #1
+        LDQ     w10, w_nslots                   // two for each slot
+        cmp     w10, #1
+        csinc   w10, w10, wzr, hi
+        lsl     x10, x10, #1
+        mul     x0, x0, x10
         bl      sys_mmap_anon
         tbnz    x0, #63, 2f
         STQ     x0, w_snap
@@ -5777,12 +5804,22 @@ rs_snap_map:
         .size rs_snap_map, . - rs_snap_map
 
 // void rs_state_copy(slot in x0, restore in x1): that state to (0) or from (1)
-// copy `slot` of w_snap. Nothing to do for a model without any.
+// copy `slot` (0 or 1) of w_snap, of slot w_tag's two. Nothing to do for a
+// model without any.
         .type rs_state_copy, %function
 rs_state_copy:
         LDQ     x10, rs_snapb
         cbz     x10, 1f
+        stp     x29, x30, [sp, #-32]!
+        mov     x29, sp
+        stp     x0, x1, [sp, #16]
+        bl      state_bytes                     // (the slot's own buffers, in g_ctx)
+        ldp     x0, x1, [sp, #16]
+        ldp     x29, x30, [sp], #32
+        LDQ     x10, rs_snapb
         LDQ     x11, w_snap
+        LDQ     w12, w_tag
+        add     x0, x0, x12, lsl #1
         madd    x0, x0, x10, x11
         b       state_copy
 1:
@@ -6351,7 +6388,7 @@ sl_bias:          .skip WS_MAX * WS_BIAS_SZ
 sl_marks:         .skip WS_MAX * WS_MARKS_SZ    // a SCORE's or POINT's w_marks, per slot
 sl_lps:           .skip WS_MAX * WS_MARKS_SZ    // its w_lps
 w_lpb:            .skip 8192                    // LOGPROBS frame
-w_snap:           .skip 8                       // 2 x rs_snapb bytes, mapped at the first SCORE or POINT
+w_snap:           .skip 8                       // 2 x rs_snapb bytes a slot, mapped at the first SCORE or POINT
 rs_snapb:         .skip 8                       // one copy of the state outside the KV cache (state_bytes)
 rs_gpos:          .skip 8
 rs_logz:          .skip 8

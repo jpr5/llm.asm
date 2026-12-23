@@ -18,6 +18,13 @@ it with the Linux build of the same engine (python3 stdlib only).
            parallel clients, boot JSON, the poweroff route).
   verify   the model check: a model with its check file (MODEL.CRC), damaged
            models and check files, none at all, verify=0.
+  parts    a model stored in parts (FAT32 holds no file of 4 GiB; platform/
+           parts.s), with parts of a few MB: 2, 3 and 20 of them, reads across
+           their ends, a part missing, short, one too many, swapped, a byte
+           changed in each, no check file, verify=0, a receipt.
+  bigfile  a model file over 4 GiB, in two parts of the real size: the sparse
+           file of aarch64/tests/bigfile_test.py. About 9 GB of disk; on x86
+           the guest holds the file (--mem 8G), on ARM its tensors (--mem 3G).
   power    the stop request: system_powerdown on the QEMU monitor (QMP) and
            POST /v1/internal/poweroff, with the machine idle, in the middle
            of an answer and at the console prompt; the machine has to power
@@ -98,7 +105,7 @@ class Machine:
 
     def __init__(self, args, cfg, smp, model=None, machine="virt", net_port=None, timeout=180,
                  pci_serial=False, qmp=False, netdev=None, reboot=False, cpu=None, tcp_peer_conns=32,
-                 crc=None):
+                 crc=None, tweak=()):
         self.dir = tempfile.mkdtemp(prefix="bm-")
         # QEMU's user network shows every client as 10.0.2.2, and the rigs open
         # more connections at once than one peer gets by default (16): a cap of
@@ -118,7 +125,17 @@ class Machine:
             shutil.copy(args.efi, os.path.join(vol, "EFI", "BOOT", "BOOTX64.EFI" if x86 else "BOOTAA64.EFI"))
             shutil.copy(cfgf, os.path.join(vol, "LLM.CFG"))
             if model:
-                shutil.copy(model, os.path.join(vol, "model.bin"))
+                psize = 0
+                if crc:     # as mkimage.sh cuts a model whose check file names a part size
+                    with open(crc, "rb") as f:
+                        psize = int.from_bytes(f.read(28)[24:], "little")
+                if psize:
+                    with open(model, "rb") as f:
+                        for i, b in enumerate(iter(lambda: f.read(psize), b"")):
+                            with open(os.path.join(vol, "model.bin" + (".%d" % (i + 1) if i else "")), "wb") as g:
+                                g.write(b)
+                else:
+                    shutil.copy(model, os.path.join(vol, "model.bin"))
             if crc:         # the model's check file (platform/verify.s)
                 shutil.copy(crc, os.path.join(vol, "model.CRC"))
             self.img = "fat:rw:" + os.path.realpath(vol)
@@ -132,6 +149,7 @@ class Machine:
                 env["MODEL_CRC"] = crc
             subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, env=env)
             self.size = os.path.getsize(self.img)
+        self.tweak(tweak)
         self.log = os.path.join(self.dir, "serial.log")
         if x86:             # q35, OVMF code and a copy of its variable store in pflash
             fw = args.fw
@@ -168,6 +186,18 @@ class Machine:
         self.timeout = max(timeout, args.timeout)
         self.proc = subprocess.Popen(q, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                      stderr=subprocess.PIPE)
+
+    def tweak(self, files):
+        """Change the finished volume: (name, file to put there, or None to delete it)."""
+        for name, src in files:
+            if VVFAT:
+                p = os.path.join(self.dir, "vol", name)
+                os.unlink(p) if src is None else shutil.copy(src, p)
+            else:
+                i = ["-i", self.img + "@@1M"]
+                subprocess.run(["mdel"] + i + ["::/" + name] if src is None else
+                               ["mcopy", "-o"] + i + [src, "::/" + name], check=True,
+                               env=dict(os.environ, MTOOLS_SKIP_CHECK="1"))
 
     def serial(self):
         try:
@@ -421,16 +451,16 @@ def cmd_load(args):
     return fails
 
 
-def make_crc(args, model, out, block=65536):
+def make_crc(args, model, out, block=65536, part=0):
     """The model's check file: the Go tool (--tie-crc) where given, else scripts/tiecrc.py."""
     if args.tie_crc:
-        subprocess.run([args.tie_crc, "write", "-block", str(block), "-o", out, model], check=True,
+        subprocess.run([args.tie_crc, "write", "-block", str(block), "-part", str(part), "-o", out, model], check=True,
                        stdout=subprocess.DEVNULL)
     else:
         sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "scripts"))
         import tiecrc
         with open(model, "rb") as f, open(out, "wb") as g:
-            g.write(tiecrc.build(f.read(), block))
+            g.write(tiecrc.build(f.read(), block, part))
 
 
 def cmd_verify(args):
@@ -575,6 +605,177 @@ def cmd_verify(args):
                 fails += 1
             finally:
                 m.close()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return fails
+
+
+def cmd_parts(args):
+    """A model in parts: loaded and checked as one file, and refused, naming the part, when one
+    is missing, short, one too many, not in its place or changed."""
+    fails = 0
+    smp = args.smp[-1]
+    prompt, n = "Write a short poem about the sea.", 10
+    tmp = tempfile.mkdtemp(prefix="bm-parts-")
+    crc = os.path.join(tmp, "m.crc")
+
+    def boot(model, crcf, extra="", tweak=()):
+        cfg = "mode=console\nmodel=model.bin\nthreads=%d\nprompt=%s\nmax_tokens=%d\n%s" % (smp, prompt, n, extra)
+        m = Machine(args, cfg, smp, model, crc=crcf, tweak=tweak)
+        try:
+            return m.wait_exit().replace(b"\r\n", b"\n")
+        finally:
+            m.close()
+
+    def result(name, ok, s):
+        nonlocal fails
+        print("%s %s" % ("ok  " if ok else "FAIL", name), flush=True)
+        if not ok:
+            print(s.decode("latin1")[-1500:])
+            fails += 1
+
+    def answer(s):
+        a, b = s.find(b"[generate]\n"), s.rfind(b"\n[done status=0 ")
+        return s[a + 11:b] if a >= 0 and b >= 0 else None
+
+    def refused(name, line, tweak=(), crcf=crc, extra=""):
+        s = boot(model, crcf, extra, tweak)
+        result("%s: %s" % (name, line.decode().strip()), b"error: " + line in s and b"model check failed\n" in s
+               and b"[exit 2]" in s and b"[generate]" not in s, s)
+
+    def put(name, data):
+        p = os.path.join(tmp, name)
+        with open(p, "wb") as f:
+            f.write(data)
+        return p
+
+    try:
+        # 2 and 3 parts, 20 of 1 MiB; the first one's ends fall in the middle of tensors and of
+        # the firmware's 8 MiB reads. A GGUF file through its own load path
+        model = args.model[0]
+        size = os.path.getsize(model)
+        third = (size // 3 // 65536 + 1) * 65536
+        for mod, psize in [(model, size // 65536 * 3 // 4 * 65536), (model, 1 << 20)] + \
+                [(x, (os.path.getsize(x) // 3 // 65536 + 1) * 65536) for x in args.model[::-1]]:
+            make_crc(args, mod, crc, part=psize)
+            np = -(-os.path.getsize(mod) // psize)
+            s = boot(mod, crc)
+            result("%s in %d parts of %d: verified, same bytes as Linux" % (os.path.basename(mod), np, psize),
+                   b"loading model.bin (%d parts)" % np in s and b"model check: verified against model.CRC" in s
+                   and answer(s) == linux_cli(args, mod, prompt, n, smp)[:-1], s)
+        # model is in 3 parts from here on, crc its check file
+        with open(model, "rb") as f:
+            orig = f.read()
+        ps = [orig[i:i + third] for i in range(0, size, third)]
+        names = ["model.bin", "model.bin.2", "model.bin.3"]
+        refused("first part missing", b"model.bin is missing, but model.bin.2 is there\n", [(names[0], None)])
+        for i in (1, 2):
+            refused("part %d missing" % (i + 1), b"%s is missing: model.CRC expects model.bin in 3 parts\n" % names[i].encode(),
+                    [(names[i], None)])
+        for i in range(3):
+            refused("part %d short by one byte" % (i + 1),
+                    b"%s has %d bytes, model.CRC expects %d in part %d of 3: the part is cut short or not in its place\n" % (
+                        names[i].encode(), len(ps[i]) - 1, len(ps[i]), i + 1), [(names[i], put("short", ps[i][:-1]))])
+        refused("a fourth part", b"model.bin.4 is there, but model.CRC expects model.bin in 3 parts\n",
+                [("model.bin.4", put("more", orig[:1000]))])
+        p = [put("p%d" % i, b) for i, b in enumerate(ps)]
+        refused("parts 2 and 3 swapped", b"model.bin.2 has %d bytes, model.CRC expects %d in part 2 of 3" % (len(ps[2]), third),
+                [(names[1], p[2]), (names[2], p[1])])
+        s = boot(model, crc, tweak=[(names[0], p[1]), (names[1], p[0])])
+        mo = re.search(rb"error: model\.bin(\.2)? is damaged or not in its place: the block at offset \d+ of the model "
+                       rb"does not match model\.CRC\n", s)
+        result("parts 1 and 2, of one length, swapped: refused (%s)" % (mo.group(0).decode().strip() if mo else "no line"),
+               mo is not None and b"[exit 2]" in s and b"[generate]" not in s, s)
+        for i in range(3):
+            at = len(ps[i]) // 2 if i < 2 else len(ps[i]) - 1       # the last byte of the model
+            b = bytearray(ps[i])
+            b[at] ^= 1
+            refused("a byte changed in part %d" % (i + 1), b"%s is damaged or not in its place: the block at offset %d of the "
+                    b"model does not match model.CRC\n" % (names[i].encode(), (i * third + at) // 65536 * 65536),
+                    [(names[i], put("changed", bytes(b)))])
+        refused("no check file", b"model.bin.2 is there, but no model.CRC: a model in parts does not start without its check file\n",
+                [("model.CRC", None)])
+        # the layout of the GPU images before every part was checked: a check file of the first part alone
+        first = put("first", ps[0])
+        c1 = os.path.join(tmp, "first.crc")
+        make_crc(args, first, c1)
+        refused("a check file of the first part alone", b"model.bin.2 is there, but model.CRC expects model.bin as one file\n",
+                [("model.CRC", c1)])
+        s = boot(model, crc, "verify=0\n")
+        result("verify=0: boots unchecked", b"model check: off (verify=0)" in s and b"(3 parts)" in s and answer(s) is not None, s)
+        refused("verify=0, last part missing", b"model.bin.3 is missing: model.CRC expects model.bin in 3 parts\n",
+                [(names[2], None)], extra="verify=0\n")
+        # server: the parts in /v1/internal/boot, and a receipt that names the whole file
+        with open(crc, "rb") as f:
+            own = int.from_bytes(f.read(32)[28:], "little")
+        sha = hashlib.sha256(orig).hexdigest()
+        port = free_port()
+        m = Machine(args, "mode=server\nmodel=model.bin\nthreads=%d\nport=8080\nengine=--exact\nmodel_sha256=%s\nmodel_crc=%08x\n"
+                    "engine_version=0\nengine_commit=0\n" % (smp, sha, own), smp, model, net_port=port, crc=crc)
+        s = b""
+        try:
+            m.wait_for(b"http: listening")
+            j = json.loads(post(port, "/v1/internal/boot", None, method="GET")[2])
+            st, _, data = post(port, "/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 4,
+                                                              "temperature": 0, "receipt": True})
+            s = m.serial() + data
+            rc = json.loads(data)
+            result("server: model_parts %r, %r, %r bytes; the receipt has the whole file's sha256" % (
+                j.get("model_parts"), j.get("model_check"), size), j.get("model_parts") == 3 and j.get("model_check") == "verified"
+                and st == 200 and sha in json.dumps(rc.get("receipt")), s)
+        except Exception as e:
+            result("server: %r" % e, False, m.serial() + s)
+        finally:
+            m.close()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return fails
+
+
+PART = 4000 << 20       # what mkimage.sh and the release scripts cut a model of 4 GiB or more into
+
+
+def cmd_bigfile(args):
+    """A model file over 4 GiB, its layers above the 2^32-byte mark, gives the bytes of the
+    small model it was made from; a byte changed in its second part stops the boot."""
+    sys.path.insert(0, os.path.join(HERE, "..", "..", "tests"))
+    import bigfile_test
+    fails = 0
+    smp = args.smp[-1]
+    prompt, n = "Write a short poem about the sea.", 10
+    tmp = tempfile.mkdtemp(prefix="bm-big-")
+    try:
+        big, crc = os.path.join(tmp, "big.asmbin"), os.path.join(tmp, "big.crc")
+        size = bigfile_test.make_big(args.model[0], big)[0]
+        make_crc(args, big, crc, part=PART)
+        with open(big, "rb") as f:
+            f.seek(PART)
+            last = bytearray(f.read())
+        at = len(last) - 5000
+        last[at] ^= 1
+        changed = os.path.join(tmp, "changed")
+        with open(changed, "wb") as f:
+            f.write(last)
+        line = b"error: model.bin.2 is damaged or not in its place: the block at offset %d of the model does not match model.CRC\n" % (
+            (PART + at) // 65536 * 65536)
+        for name, tweak in (("verified, same bytes as Linux on the small file", ()),
+                            ("a byte changed in the second part: refused", [("model.bin.2", changed)])):
+            m = Machine(args, "mode=console\nmodel=model.bin\nthreads=%d\nprompt=%s\nmax_tokens=%d\n" % (smp, prompt, n),
+                        smp, big, crc=crc, tweak=tweak)
+            try:
+                s = m.wait_exit().replace(b"\r\n", b"\n")
+            finally:
+                m.close()
+            a, b = s.find(b"[generate]\n"), s.rfind(b"\n[done status=0 ")
+            if tweak:
+                ok = line in s and b"[exit 2]" in s and a < 0
+            else:
+                ok = (b"loading model.bin (2 parts)" in s and b"model check: verified against model.CRC" in s and a >= 0
+                      and s[a + 11:b] == linux_cli(args, args.model[0], prompt, n, smp)[:-1])
+            print("%s %d bytes in 2 parts, %s" % ("ok  " if ok else "FAIL", size, name), flush=True)
+            if not ok or args.verbose:
+                print(s.decode("latin1")[-1500:])
+            fails += not ok
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return fails
@@ -1821,7 +2022,7 @@ def power_cut(args):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["console", "server", "echo", "power", "load", "verify", "receipt"])
+    ap.add_argument("cmd", choices=["console", "server", "echo", "power", "load", "verify", "parts", "bigfile", "receipt"])
     ap.add_argument("--efi", required=True, help="BOOTAA64.EFI")
     ap.add_argument("--model-efi", help="power: image with the real engine for the mid-answer cases")
     ap.add_argument("--linux", help="Linux asm-llm binary of the same build mode")
@@ -1830,11 +2031,12 @@ def main():
     ap.add_argument("--smp", default="1,4", help="core counts, comma separated")
     ap.add_argument("--machine", default="virt", help="QEMU machines, ';' separated")
     ap.add_argument("--mem", default="1G")
+    ap.add_argument("--verbose", action="store_true", help="bigfile: the console output too")
     ap.add_argument("--timeout", type=int, default=180, help="seconds per boot")
     ap.add_argument("--prompts", type=int, default=3, help="console: how many of the built-in prompts")
     ap.add_argument("--qemu", help="default qemu-system-aarch64, or qemu-system-x86_64 with --arch x86")
     ap.add_argument("--go-server", default="build/server/server")
-    ap.add_argument("--tie-crc", help="verify: the Go tool that writes check files (default: scripts/tiecrc.py)")
+    ap.add_argument("--tie-crc", help="verify, parts: the Go tool that writes check files (default: scripts/tiecrc.py)")
     ap.add_argument("--vec-split", action="store_true", help="server, x86: the embeddings / rerank requests of more than one frame too")
     ap.add_argument("--vec-only", action="store_true",
                     help="server: only the checks before the chat requests and the embeddings / rerank ones (a real"
@@ -1848,7 +2050,7 @@ def main():
     args.smp = [int(x) for x in args.smp.split(",")]
     args.machine = args.machine.split(";")
     fails = {"console": cmd_console, "server": cmd_server, "echo": cmd_echo, "power": cmd_power,
-             "load": cmd_load, "verify": cmd_verify, "receipt": cmd_receipt}[args.cmd](args)
+             "load": cmd_load, "verify": cmd_verify, "parts": cmd_parts, "bigfile": cmd_bigfile, "receipt": cmd_receipt}[args.cmd](args)
     print("%s: %s" % (args.cmd, "all passed" if not fails else "%d FAILED" % fails))
     sys.exit(1 if fails else 0)
 

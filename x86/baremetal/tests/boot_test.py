@@ -15,6 +15,7 @@ QEMU here is TCG (emulation): this checks behaviour, not speed.
 """
 
 import argparse
+import hashlib
 import os
 import re
 import shlex
@@ -35,7 +36,7 @@ def clean(raw):
 
 class Boot:
     def __init__(self, args, cfg, smp=4, mem="1G", payload=None, stdin=False, cpu="max", netdev=None,
-                 nicdev="virtio-net-pci", machine="q35"):
+                 nicdev="virtio-net-pci", machine="q35", crc=None, tpm=False):
         self.args = args
         self.dir = tempfile.mkdtemp(prefix="bmx-")
         cfgf = os.path.join(self.dir, "llm.cfg")
@@ -46,6 +47,8 @@ class Boot:
         if payload:
             cmd += [payload, "MODEL.BIN"]
         env = dict(os.environ, BOOT_NAME="BOOTX64.EFI")
+        if crc:             # the payload's check file (platform/verify.asm, parts.asm)
+            env["MODEL_CRC"] = crc
         subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, env=env)
         vars_src = os.path.join(os.path.dirname(args.fw), os.path.basename(args.fw).replace("CODE", "VARS"))
         self.vars = os.path.join(self.dir, "vars.fd")
@@ -57,6 +60,16 @@ class Boot:
              "-drive", "if=none,file=%s,format=raw,id=d0" % self.img,
              "-device", "nvme,drive=d0,serial=bm0,bootindex=0",
              "-display", "none", "-monitor", "none", "-no-reboot"]
+        self.swtpm = None
+        if tpm:             # a TPM 2.0 (swtpm) that logs every command it gets
+            sock = os.path.join(self.dir, "tpm.sock")
+            self.tpm_log = os.path.join(self.dir, "tpm.log")
+            self.swtpm = subprocess.Popen(["swtpm", "socket", "--tpm2", "--tpmstate", "dir=" + self.dir,
+                                           "--ctrl", "type=unixio,path=" + sock, "--log", "level=20,file=" + self.tpm_log])
+            while not os.path.exists(sock) and self.swtpm.poll() is None:
+                time.sleep(0.1)
+            q += ["-chardev", "socket,id=tpm0,path=" + sock, "-tpmdev", "emulator,id=t0,chardev=tpm0",
+                  "-device", "tpm-crb,tpmdev=t0"]
         if netdev:          # a virtio-net card on the given backend (id n0)
             q += ["-netdev", netdev, "-device", nicdev + ",netdev=n0"]
         else:
@@ -113,6 +126,9 @@ class Boot:
         if self.p.poll() is None:
             self.p.kill()
             self.p.wait()
+        if self.swtpm and self.swtpm.poll() is None:
+            self.swtpm.kill()
+            self.swtpm.wait()
         shutil.rmtree(self.dir, ignore_errors=True)
 
 
@@ -193,6 +209,24 @@ class Wire:
                   and ipf[16:20] == MY_IP and csum(ipf) == 0 and csum(rep) == 0 and rep[8:] == payload)
             return f if ok else b"bad"
         return None
+
+
+def pcr15_extends(log):
+    """The SHA-256 digests TPM2_PCR_Extend put into PCR 15, from swtpm's log of the commands."""
+    out = []
+    for block in re.findall(r"SWTPM_IO_Read: length \d+\n((?:[ \t]*(?:[0-9A-Fa-f]{2}[ \t]*)+\n)+)", log):
+        c = bytes.fromhex("".join(block.split()))
+        if len(c) < 18 or struct.unpack(">I", c[6:10])[0] != 0x182 or struct.unpack(">I", c[10:14])[0] != 15:
+            continue
+        at = 18 + struct.unpack(">I", c[14:18])[0]
+        n, at = struct.unpack(">I", c[at:at + 4])[0], at + 4
+        for _ in range(n):
+            alg = struct.unpack(">H", c[at:at + 2])[0]
+            size = {0x4: 20, 0xB: 32, 0xC: 48, 0xD: 64, 0x12: 32}[alg]
+            if alg == 0xB:
+                out.append(c[at + 2:at + 2 + size].hex())
+            at += 2 + size
+    return out
 
 
 FAILS = []
@@ -288,6 +322,43 @@ def main():
             b.close()
         boot_case(args, "cvm: no token= in LLM.CFG", prompt, smp=2, want=answer,
                   has=["attest: no TCG2 protocol"])
+    if "measured" in run:
+        # the same image with a TPM: a model stored in three parts is measured
+        # into PCR 15 as the one file it is, and a byte changed in its last
+        # part gives another digest, also when MODEL.CRC was made to match
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts"))
+        import tiecrc
+        d = tempfile.mkdtemp(prefix="bmx-m-")
+        try:
+            data = os.urandom(3 * 1048576 + 123)
+            changed = data[:-1] + bytes([data[-1] ^ 1])
+            for name, model, of in (("three parts", data, data), ("last byte changed", changed, data),
+                                    ("last byte changed, MODEL.CRC made to match", changed, changed)):
+                p, c = os.path.join(d, "m"), os.path.join(d, "m.crc")
+                with open(p, "wb") as f:
+                    f.write(model)
+                with open(c, "wb") as f:
+                    f.write(tiecrc.build(of, 65536, 1376256))
+                b = Boot(args, prompt, smp=2, payload=p, crc=c, tpm=True)
+                try:
+                    exited = b.wait_exit(args.timeout)
+                    text = b.text()
+                    with open(b.tpm_log, errors="replace") as f:
+                        ext = pcr15_extends(f.read())
+                finally:
+                    b.close()
+                if model is not of:
+                    check("measured: %s: refused, naming the part" % name, exited and "error: MODEL.BIN.3 is damaged" in text
+                          and answer[0] not in text, text[-2000:])
+                    continue
+                check("measured: %s: starts" % name, exited and answer[0] in text and "(3 parts)" in text, text[-2000:])
+                h = hashlib.sha256(model).hexdigest()
+                check("measured: %s: PCR 15's third event is the whole file's sha256" % name, len(ext) == 3 and ext[2] == h,
+                      "%s, not %s" % (ext, h))
+                check("measured: %s: %s the original's" % (name, "is" if model is data else "is not"),
+                      len(ext) == 3 and (ext[2] == hashlib.sha256(data).hexdigest()) == (model is data), str(ext))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
     if want("smp"):
         for n in (1, 2, 4):
             boot_case(args, "smp %d" % n, prompt, smp=n, want=answer)

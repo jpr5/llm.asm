@@ -9,7 +9,8 @@
 //   4. the payload file LLM.CFG names: engine_load reads the byte ranges it
 //      asks for (efi_file_read) into memory it asks for (efi_load_alloc);
 //      if the engine leaves the file alone, read all of it into memory
-//      (the model check of verify.s on the bytes as they arrive)
+//      (the model check of verify.s on the bytes as they arrive). A model
+//      over FAT32's 4 GiB is stored in parts and read as one file (parts.s)
 //   5. note the wall-clock time
 //   6. GetMemoryMap + ExitBootServices, then jump to kernel_main
 // Nothing here knows what the payload file contains: byte ranges only.
@@ -161,6 +162,8 @@ efi_entry:
         bl      efi_puts
         b       31f
 30:     // size: seek to the end, read the position, seek back
+        bl      parts_one
+        mov     x0, x23
         mov     x1, #-1
         ldr     x9, [x23, #F_SETPOS]
         blr     x9
@@ -192,10 +195,15 @@ efi_entry:
         stp     x9, x10, [x25, #ENV_READ]
         ADRL    x9, efi_load_free
         stp     x9, xzr, [x25, #ENV_FREE]       // and no message yet
-        cbz     x23, 33f                        // the model check (verify.s), when there is a file
+        cbz     x23, 41f                        // the model check (verify.s), when there is a file
         mov     x0, x24
         mov     x1, x25
         bl      vf_begin
+        tbnz    x0, #63, 38f
+        ldr     x24, [x25, #ENV_FILE_SIZE]      // all of its parts
+        b       33f
+41:     mov     x0, x25                         // no file: nor a later part of one
+        bl      vf_absent
         tbnz    x0, #63, 38f
 33:     mov     x0, x25
         bl      engine_load
@@ -203,7 +211,15 @@ efi_entry:
         tbz     x0, #63, 32f
         bl      vf_failed                       // a block did not match: that is the error
         cbnz    x0, 39f
-        mov     w9, #1                          // reported again on the platform's console
+        LDG     x9, g_part_n                    // of a model in parts, check the rest of it: parts
+        cmp     x9, #1                          // in the wrong order are no model the engine knows,
+        b.ls    42f                             // and the check says which part it is
+        ldr     x28, [x25, #ENV_ERRMSG]
+        mov     x0, x25
+        bl      vf_end
+        tbnz    x0, #63, 38f
+        str     x28, [x25, #ENV_ERRMSG]
+42:     mov     w9, #1                          // reported again on the platform's console
         str     x9, [x26, #LOAD_FAILED]
         ADRL    x0, s_nl
         bl      efi_puts
@@ -250,6 +266,7 @@ efi_entry:
 34:     ADRL    x0, s_nl
         bl      efi_puts
 35:     cbz     x23, 36f
+        bl      parts_close
         mov     x0, x23
         ldr     x9, [x23, #F_CLOSE]
         blr     x9
@@ -376,7 +393,9 @@ efi_entry:
 // ENV_FREE): byte ranges of the payload file through the firmware's file
 // protocol, and memory that stays the engine's after ExitBootServices
 // (EfiLoaderData: the allocator of kernel.s hands out conventional memory
-// only). Valid until the file is closed, i.e. during engine_load.
+// only). Valid until the file is closed, i.e. during engine_load. A file
+// stored in parts (parts.s) is one file here: a read may cross from one
+// part to the next.
 //
 // efi_file_read(x0 = offset, x1 = length, x2 = destination) -> 0, or -1
 // ----------------------------------------------------------------------------
@@ -392,15 +411,30 @@ efi_file_read:
         LDG     x25, g_vf_ticks                 // the model check's time is not the read's
         LDG     x22, g_efi_model
         cbz     x22, 8f
+        mov     x26, #-1                        // the part the file position is set in
+1:      cbz     x20, 7f
+        LDG     x10, g_part_size
+        udiv    x27, x19, x10                   // the part this offset is in
+        msub    x11, x27, x10, x19              // and where in it
+        sub     x28, x10, x11                   // bytes to that part's end
+        cmp     x27, x26
+        b.eq    2f
+        LDG     x9, g_part_n
+        cmp     x27, x9
+        b.hs    8f
+        mov     x26, x27
+        ADRL    x9, g_part_file
+        ldr     x22, [x9, x27, lsl #3]
         mov     x0, x22
-        mov     x1, x19
+        mov     x1, x11
         ldr     x9, [x22, #F_SETPOS]
         blr     x9
         tbnz    x0, #63, 8f
-1:      cbz     x20, 7f
-        mov     x9, #READ_CHUNK
+2:      mov     x9, #READ_CHUNK
         cmp     x20, x9
         csel    x9, x20, x9, lo
+        cmp     x28, x9
+        csel    x9, x28, x9, lo
         str     x9, [x29, #96]
         mov     x0, x22
         add     x1, x29, #96

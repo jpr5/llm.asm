@@ -4485,10 +4485,10 @@ gg_plan:
         str     xzr, [x24, #LT_NPC]
         mov     w9, #LT_WT_FUSED
         strb    w9, [x24, #LT_WT_V]
-        PLAN_VEC 0, x25, 0                      // attn_norm
+        MR_READ MR_P_std_norm1
         ldr     x9, [x20, #GG_NEMO]             // (nemotron_h: the FFN block's attn_norm, below)
         cbnz    x9, 1f
-        PLAN_VEC 3, x25, 1                      // ffn_norm
+        MR_READ MR_P_std_norm2
 1:
         ADDR    x9, gg_gm_kvh
         mov     x10, #TN_PER_LAYER              // (the mixer's file layer)
@@ -4499,31 +4499,7 @@ gg_plan:
         add     x9, x27, x28, lsl #1
         str     x9, [x24, #LT_PROJ_M]
         str     x27, [x24, #LT_OUT_K]
-        PLAN_RUN 0, 4, x27, x25                 // q | k | v: one matrix
-        PLAN_RUN 1, 5, x28, x25
-        PLAN_RUN 2, 6, x28, x25
-        GM_QT   3
-        add     x0, x27, x28, lsl #1
-        mov     x1, x25
-        add     x2, x24, #LT_SLOT + 2 * 8
-        mov     x3, #3
-        bl      gg_add_mat
-        strb    w0, [x24, #LT_WT_PROJ]
-        add     x0, x27, x28, lsl #1            // (Q6_K rows for generating, as the dense
-        mov     x1, x25                         // families: the x86 loader's gg_walk)
-        PLAN_Q6 0, 3
-        PLAN_QKM
-        PLAN_RUN 0, 7, x25, x27                 // attn_output [dim, q rows]
-        GM_QT   1
-        mov     x0, x25
-        mov     x1, x27
-        add     x2, x24, #LT_SLOT + 3 * 8
-        mov     x3, #1
-        bl      gg_add_mat
-        strb    w0, [x24, #LT_WT_OUT]
-        mov     x0, x25
-        mov     x1, x27
-        PLAN_Q6 1, 1
+        MR_READ MR_P_std_attn
         b       .Lgp_gh_ffn
 .Lgp_gh_ssm:
         mov     x9, #LAYER_TYPE_MAMBA2
@@ -4590,7 +4566,7 @@ gg_plan:
 .Lgp_gh_ffn:
         ldr     x9, [x20, #GG_NEMO]
         cbnz    x9, .Lgp_nm_ffn
-        PLAN_FFN
+        MR_READ MR_P_std_ffn
 .Lgp_gh_next:
         add     x24, x24, #LT_STRIDE
         add     x23, x23, #TN_PER_LAYER

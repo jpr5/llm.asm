@@ -941,6 +941,15 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   `TestCloudAzureTDX`. In them the VM's id is overwritten with zeros, so exactly
   one check fails on them, "REPORT_DATA covers the runtime data"; the
   files as recorded pass it.
+- Azure's SEV-SNP again with the server code it now shares with `azure-tdx`,
+  Standard_DC2as_v5, westus, December 23, 2026: the image built on the VM as
+  above. The server picked `azure-sev-snp` by itself; every check passed with
+  the launch measurement of December 8 and the manifest pinned. Five requests one
+  straight after the other were each fresh, each after a wait of about two
+  seconds. Another launch measurement, an MRTD and another platform each failed
+  exactly one check. A plain and a streamed receipt verified, and across a
+  container restart old and new told apart on the key alone; the same offline
+  with the VM deleted. Not recorded in `testdata`.
 - `azure-tdx` and `azure-sev-snp` offline: Azure's paravisor in software
   (`azure_sim_test.go`, in `make test-attest`), the TCG reference TPM with Azure's key
   and indices in it and a test-only signer in Intel's or AMD's place. The server
@@ -961,8 +970,7 @@ server, through the VM's vTPM, with no hashing or signing code of its own
 - Not tested: `scripts/tie build FILE.gguf --attest` for a model of your
   own (the row builds above ran); Intel TDX on C4 and ECesv6, on other sizes,
   zones and regions, on a host that is not up to date, and with a kernel update between
-  two pinned checks; the bare-metal image on Azure's Intel TDX; `azure-sev-snp`
-  on a VM since its server code became shared with `azure-tdx` (the recordings and the simulator only); AWS eu-west-1, m6a/r6a and larger sizes
+  two pinned checks; the bare-metal image on Azure's Intel TDX; AWS eu-west-1, m6a/r6a and larger sizes
   (other launch measurements); Google zones other than us-central1-a;
   Genoa hosts on AWS and Google Cloud, Turin hosts; a certificate
   signed by a CA (`tie-attest` without `--insecure-tls`); a load balancer

@@ -33,7 +33,7 @@ variants:
     recipe: qwen35-4b
     status: shipped
     size: 2.74 GB (Q4_K_M)
-    notes: "Unsloth's 4-bit file: server image and bare-metal image. Each release boots the x86-64 bare-metal image on AWS, Azure and Google Cloud and asks it a question; the ARM64 one has answered under QEMU. Also the base of [Kev-4B](/models/kev/)."
+    notes: "Unsloth's 4-bit file: server image and bare-metal image.  The bare-metal image uses 3.3 GiB of memory: take an 8 GiB instance.  Each release boots the x86-64 bare-metal image on AWS, Azure and Google Cloud and asks it a question; the ARM64 one has answered under QEMU. Also the base of [Kev-4B](/models/kev/)."
 source:
   text: "Build the engine and the server once on an ARM64 Linux machine (it needs the GNU assembler and linker, and Go 1.22 or newer for the server), then follow the recipe for the model you want."
   code: |-

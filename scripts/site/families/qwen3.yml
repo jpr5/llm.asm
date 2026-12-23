@@ -40,7 +40,7 @@ variants:
   - name: "[Qwen3-4B](https://huggingface.co/Qwen/Qwen3-4B), Q4_K_M"
     status: shipped
     size: 2.50 GB
-    notes: "Unsloth's 4-bit file: server and eval images, bare-metal image, cloud images. Needs an 8 GiB instance as a bare-metal image."
+    notes: "Unsloth's 4-bit file: server and eval images, bare-metal image, cloud images.  The bare-metal image uses 3.8 GiB of memory on ARM64 and 4.2 on x86-64: take an 8 GiB instance."
   - name: "[Qwen3-4B](https://huggingface.co/Qwen/Qwen3-4B), 8-bit"
     recipe: qwen3-4b
     status: source
@@ -63,7 +63,7 @@ variants:
     recipe: qwen3-8b
     status: source
     size: 8.71, 15.70 and 34.82 GB (Q8_0); 9.00 and 19.76 GB (Q4_K_M, 14B and 32B)
-    notes: "Qwen's GGUF files, verified on hardware: AWS Graviton4 (all three) and Intel Sapphire Rapids (8B, 14B; 32B from the Q4_K_M file). In the engine; no prebuilt image."
+    notes: "Qwen's GGUF files, verified on hardware: AWS Graviton4 (all three) and Intel Sapphire Rapids (8B, 14B; 32B from the Q4_K_M file). In the engine; no prebuilt image.  8B's Q4_K_M file (5.03 GB) also ran as a bare-metal image, on a 16 GiB x86-64 machine (m7i.xlarge)."
   - name: "[Qwen3-8B-128K](https://huggingface.co/unsloth/Qwen3-8B-128K-GGUF) (YaRN), Q4_K_M"
     recipe: qwen3-128k
     status: source
@@ -251,7 +251,7 @@ sizing:
   - model: Qwen3-8B
     memory: 12 GB
     cpus: 16
-    notes: 8.7 GB in memory after loading (9.4 GB on Intel), plus 288 KiB of KV cache per token of context. Ran on c8g.4xlarge and c7i.4xlarge (32 GiB).
+    notes: 8.7 GB in memory after loading (9.4 GB on Intel), plus 288 KiB of KV cache per token of context. Ran on c8g.4xlarge and c7i.4xlarge (32 GiB).  As a bare-metal image on x86-64, the Q4_K_M file uses 7.8 GiB in exact mode.  Ran on m7i.xlarge (4 vCPU, 16 GiB).
   - model: Qwen3-14B
     memory: 20 GB
     cpus: 16

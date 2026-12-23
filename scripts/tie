@@ -769,6 +769,9 @@ def gpu_check(report, disk=True):
     if bad:
         raise Refused("the GPU engine for %s does not read tensors of type %s (it reads %s)"
                       % (arch, ", ".join(bad), ", ".join(sorted(types))))
+    if arch in ("llama", "qwen2", "granite", "phi3", "qwen3") and report.get("head_dim") != 128:
+        raise Refused("the GPU kernels for %s read attention heads of 128 values, this model's have %s: "
+                      "the CPU images run it" % (arch, report.get("head_dim")))
     if disk and report["bytes"] > GPU_MAX:
         raise Refused("the file is %d bytes: the GPU image holds a model of at most %d bytes (two FAT32 files)"
                       % (report["bytes"], GPU_MAX))

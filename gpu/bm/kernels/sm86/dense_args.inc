@@ -52,17 +52,21 @@ p_attn_pair_bias:
 p_rope_bias:
     mov ecx,[rdi+ATA_FLAGS]
     and ecx,ATF_NOT_PLAIN
-    xor eax,eax
     cmp ecx,ATF_BIAS
+    jne p_dense_no
+p_head_128:
+    xor eax,eax
+    cmp dword [rdi+ATA_HDIM],128
     sete al
     ret
 
-; the plain dense rows' RoPE (ops_pack.asm): none of these flags
+; the plain dense rows' RoPE (ops_pack.asm): none of these flags. The dense
+; RoPE and attention kernels are written for heads of 128: a file with others
+; (Llama-3.2-1B, Granite-3.1-2B, Qwen2.5-0.5B: 64) has no row and is refused
 p_rope_plain:
-    xor eax,eax
     test dword [rdi+ATA_FLAGS],ATF_NOT_PLAIN
-    setz al
-    ret
+    jnz p_dense_no
+    jmp p_head_128
 
 p_dense_no:
     xor eax,eax

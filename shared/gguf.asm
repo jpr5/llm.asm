@@ -2805,6 +2805,58 @@ gg_q4_check:
 %endif
 
 %if GH_ON
+; gg_nm_file(edi = record of an engine layer, after gg_nm_remap) -> edi = the record
+; the file's tensor had: its layer from gg_nm_map, in an FFN block attn_norm for
+; ffn_norm, ffn_up for ffn_gate, and the shared expert's in a nemotron_h_moe file.
+; The experts' records are the file's own. Clobbers rax, rcx, rdx.
+gg_nm_file:
+    cmp     edi, TN_EMB
+    jae     .ret
+    mov     eax, edi
+    xor     edx, edx
+    mov     ecx, TN_PER_LAYER
+    div     ecx                         ; layer, kind
+    xor     ecx, ecx                    ; the mixer's file layer, or the FFN block's
+    cmp     edx, K_ROUTER
+    je      .ffn
+    cmp     edx, K_UP_EXPS
+    je      .ffn
+    cmp     edx, K_DOWN_EXPS
+    je      .ffn
+    cmp     edx, K_PROBS_B
+    je      .ffn
+    cmp     edx, K_FFN_NORM
+    jne     .gate
+    mov     edx, K_ATTN_NORM
+    jmp     .ffn
+.gate:
+    cmp     edx, K_GATE
+    jne     .up
+    mov     edx, K_UP
+.up:
+    cmp     edx, K_UP
+    jne     .down
+    cmp     qword [rel gg_nemo], 2
+    jne     .ffn
+    mov     edx, K_UP_SHX
+    jmp     .ffn
+.down:
+    cmp     edx, K_DOWN
+    jne     .map
+    cmp     qword [rel gg_nemo], 2
+    jne     .ffn
+    mov     edx, K_DN_SHX
+.ffn:
+    inc     ecx
+.map:
+    lea     rax, [rcx + rax*2]
+    lea     rcx, [rel gg_nm_map]
+    movzx   eax, byte [rcx + rax]
+    imul    eax, eax, TN_PER_LAYER
+    lea     edi, [rax + rdx]
+.ret:
+    ret
+
 ; gg_nm_remap: a nemotron_h file. A layer is attention (KV heads), FFN (a width)
 ; or Mamba-2 (neither); an FFN block joins the mixer before it as one engine
 ; layer (aarch64/gguf.s: gg_nm_map, mixer then FFN or 0xFF), every FFN block one
@@ -3252,6 +3304,12 @@ gg_classify:
 
 ; gg_tname(edi = record) -> rsi = the tensor's name, rdx = its length (gg_name)
 gg_tname:
+%if GH_ON
+    cmp     qword [rel gg_nemo], 0      ; nemotron_h: the file's layer and tensor
+    je      .file
+    call    gg_nm_file
+.file:
+%endif
     lea     rsi, [rel gg_n_emb]
     mov     edx, gg_n_emb_e - gg_n_emb
     cmp     edi, TN_EMB

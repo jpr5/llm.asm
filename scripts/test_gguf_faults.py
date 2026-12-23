@@ -29,8 +29,6 @@ KNOWN = [
     (r"^phi3", r"^key phi3\.", r"attn_qkv.weight (is missing|does not have the shape)", r"attn_norm.weight (is missing|does not have the shape)"),
     # kernels: the x86-64 Mamba-2 kernels take channels 32 at a time, its line says so
     (r"^(granitehybrid|nemotron_h)", r"", r"unsupported Mamba-2 shape .*, 32-channel multiples", r"unsupported Mamba-2 shape"),
-    # nmname: the engine's layer and tensor instead of the file's
-    (r"^nemotron_h", r"", r"error: GGUF tensor blk", r"error: GGUF tensor blk"),
     # heads: key heads that do not divide the value heads
     (r"^qwen(35|3next|4exp)", r"ssm.group_count", r"ssm_conv1d.weight does not have the shape", r"unsupported Gated DeltaNet shape"),
     # conv: ple_conv1d's own line

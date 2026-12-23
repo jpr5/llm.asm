@@ -511,7 +511,7 @@ class Page
       ],
       'gotchas' => [
         "To pin a release, use `--image` with its name instead of the family: `#{"tie-#{row}-v0.7.0-arm64".tr('._', '--')}` (dots and underscores become hyphens). Each image's description carries the sha256 of the release's raw image.",
-        "C4A boots from Hyperdisk, which needs a disk of at least 4 GB; the image is 1 GB, hence `--boot-disk-size 10GB`. Secure Boot must be off: the image is not signed. The x86-64 image has no gVNIC driver yet, so it needs a machine type whose card is virtio-net (N1, N2, N2D, E2, C2), not C3 or later.",
+        "C4A boots from Hyperdisk, which needs a disk of at least 4 GB; the image is 1 GB, hence `--boot-disk-size 10GB`. Secure Boot must be off: the image is not signed. The x86-64 image is for machine types whose card is virtio-net (N1, N2, N2D, E2, C2). Next: C3 and later, with the gVNIC driver it already carries.",
         "An organization policy that forbids external IPs (`constraints/compute.vmExternalIpAccess`) refuses the `create`. Then add `no-address` to the network interface (`--network-interface nic-type=GVNIC,no-address`), set the firewall rule's source to `35.235.240.0/20`, and reach it through an IAP tunnel: `gcloud compute start-iap-tunnel tie 8080 --local-host-port=localhost:8080 --zone us-central1-a`, with `HOST=localhost`.",
         "The firewall rule lets only your current address reach 8080. The image has no TLS: keep it private, or behind a load balancer that terminates TLS.",
         "Metadata is readable by anyone with read access to the instance. There is no SSH and no shell."
@@ -626,7 +626,7 @@ class Page
       ],
       'gotchas' => [
         "Arm64: we booted the released Qwen3-0.6B file this way on Standard_D2pls_v5 (Ampere Altra, 2 vCPU), before the v5 sizes stopped getting quota; the scripts now try v7 first, the size the released image boots on from the gallery. It served `/healthz` and refused requests without the token. The chat check through `5-http-test.sh` has not run with these exact commands yet.",
-        "x86-64: #{b['azure_x86_note'] || 'not run on Azure yet.'}",
+        "x86-64: #{b['azure_x86_note'] || "these commands haven't been run on Azure yet."}",
         "Secure Boot must be off (security type Standard): the image is not signed. Accelerated networking is not used.",
         "`LOCATION` (default westus2), `RG` and `VM_SIZE` can be set the same way as `SUBSCRIPTION`, or in `config.local.sh` next to the scripts. Everything goes into one resource group. A size counts against the region's vCPU quota and its family's (4 each on a new subscription)."
       ],
@@ -653,7 +653,7 @@ class Page
       ],
       'gotchas' => [
         "The Arm64 image has booted on a C4A instance from our own build, with the token read from the metadata in 1 ms. This released file has not been run there.",
-        "x86-64: #{b['gcp_x86_note'] || 'not run on Google Cloud yet.'} It has no gVNIC driver yet, so it needs a machine type whose card is virtio-net (N1, N2, N2D, E2, C2), not C3 or later.",
+        "x86-64: #{b['gcp_x86_note'] || "these commands haven't been run on Google Cloud yet."} It is for machine types whose card is virtio-net (N1, N2, N2D, E2, C2). Next: C3 and later, with the gVNIC driver it already carries.",
         "`3-launch.sh` gives the instance no external address; the test script reaches it through an IAP tunnel.",
         "Metadata is readable by anyone with read access to the instance."
       ],
@@ -685,7 +685,7 @@ class Page
     end
     fam = "tie-#{row}-amd64-nvidia-ad10x".tr('._', '--')
     same = [
-      "One request at a time; the rest wait in a queue. Chat only: `response_format`, `/v1/decide`, `/v1/embeddings` and `/v1/rerank` are for the CPU images.",
+      "One request at a time; the rest wait in a queue. This image is for chat: `response_format`, `/v1/decide` and `/v1/embeddings` are for the CPU images.",
       "It starts in fast mode: the same request gives the same answer each time, but a long answer can differ from the CPU images' exact mode. For exact mode, from v0.8.3 on, add a line `TIE_EXACT=1` to `ud.txt`: the answers are then the CPU images', byte for byte.",
       g['exact_note'] || abort("#{row}: the GPU recipes need exact_note"),
       "The image carries NVIDIA's signed GPU firmware, unmodified, under NVIDIA's licence (on the image as `/NVIDIA/LICENSE.txt`). There is no NVIDIA driver and no CUDA.",
@@ -724,7 +724,7 @@ class Page
           "Your project needs GPU quota: `GPUS_ALL_REGIONS` and `NVIDIA_L4_GPUS`, 1 each.",
           "L4 machines are often sold out in a zone. On `ZONE_RESOURCE_POOL_EXHAUSTED`, or \"does not have enough resources available\", try another zone.",
           "We booted this image on a g2-standard-4 with no external address, through an IAP tunnel; it was ready in about 30 seconds. The command here uses an external address instead.",
-          "Exact mode is checked on AWS, on the A10G, L4 and L40S. We have not run it on Google Cloud, where the image is the same."
+          "Exact mode is checked on AWS, on the A10G, L4 and L40S, and on Google Cloud, on the L4."
         ] + same,
         'teardown' => "gcloud compute instances delete tie --zone us-central1-a --quiet\n" \
                       'gcloud compute firewall-rules delete tie-8080 --quiet'

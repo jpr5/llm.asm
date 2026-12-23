@@ -33,7 +33,7 @@ variants:
     recipe: qwen35-4b
     status: shipped
     size: 2.74 GB (Q4_K_M)
-    notes: "Unsloth's 4-bit file: server image and bare-metal image. Answers chat requests through the bare-metal image on ARM64 and x86-64 (under QEMU so far). Also the base of [Kev-4B](/models/kev/)."
+    notes: "Unsloth's 4-bit file: server image and bare-metal image. Each release boots the x86-64 bare-metal image on AWS, Azure and Google Cloud and asks it a question; the ARM64 one has answered under QEMU. Also the base of [Kev-4B](/models/kev/)."
 source:
   text: "Build the engine and the server once on an ARM64 Linux machine (it needs the GNU assembler and linker, and Go 1.22 or newer for the server), then follow the recipe for the model you want."
   code: |-
@@ -78,7 +78,7 @@ gpu:
   label: Qwen3.5-4B (4-bit)
   g5_status: tested   # both as printed, v0.8.2, Dec 22
   g6_status: tested
-  exact_note: "Exact mode is slower: on an A10G it reads 512 tokens in 0.18 s (0.08 in fast mode) and writes 128 in 1.7 s (0.9). It also needs about the size of the weights again in GPU memory, so the longest context can be shorter."
+  exact_note: "Exact mode is slower: on an A10G it reads 4,096 tokens in 1.7 s, then writes each token in 13.4 ms. It also needs about the size of the weights again in GPU memory, so the longest context can be shorter."
 container:
   image: server-qwen3.5-2b-q8_0
   image_size: about 2 GB
@@ -160,9 +160,9 @@ licence:
   - Qwen3.5-2B is Apache-2.0 (Qwen team, Alibaba Cloud).
   - TIE itself is MIT.
 limits:
-  - "The bare-metal images are of Qwen3.5-4B only. On a GPU: the same model, on NVIDIA's A10G, L4 and L40S, one request at a time."
+  - "The bare-metal images are of Qwen3.5-4B only, for CPUs and for NVIDIA's A10G, L4 and L40S.  Other sizes build for a GPU with `tie build --gpu`.  On a GPU, one request at a time."
   - TIE's own `.asmbin` holds 4-bit Qwen3.5 as Q4_0 only (`export_weights.py --quant q4_0`); Q4_K Qwen3.5 runs from a GGUF file.
-  - Qwen3.5-4B and 9B GGUF files are refused for now: their attention layout isn't supported yet.
+  - Qwen3.5-2B and 4B run from their GGUF files. Qwen3.5-9B shares the 4B's attention layout; its file hasn't been run yet.
   - The context goes up to what a GGUF file says (`CTX_LEN`, default 2,048). Past 4,096 tokens hasn't been tested on Qwen3.5.
   - The automated tests use small synthetic Qwen3.5 models; the real 2B model was checked against reference output.
 docs:

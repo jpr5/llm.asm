@@ -155,34 +155,40 @@ static inline float xs_fma(float a, float b, float c) { return as_type<float>(sf
 static inline float xs_mul(float a, float b) { return as_type<float>(sf32_mul(as_type<uint>(a), as_type<uint>(b))); }
 static inline float xs_add(float a, float b) { return xs_fma(1.0f, a, b); }
 static inline float xs_div(float a, float b) { return as_type<float>(sf32_div(as_type<uint>(a), as_type<uint>(b))); }
+// (the same out of line, for the steps that hardly ever need them: inlined, their
+// registers cost every thread)
+static __attribute__((noinline)) float xo_fma(float a, float b, float c) { return xs_fma(a, b, c); }
+static __attribute__((noinline)) float xo_div(float a, float b) { return xs_div(a, b); }
+static inline float xo_mul(float a, float b) { return xo_fma(a, b, as_type<float>((as_type<uint>(a) ^ as_type<uint>(b)) & 0x80000000u)); }
+static inline float xo_add(float a, float b) { return xo_fma(1.0f, a, b); }
 static inline float xmul(float a, float b) {
     const float r = a * b;
-    return (xlow(r) && xnz(a) && xnz(b)) ? xs_mul(a, b) : r;
+    return (xlow(r) && xnz(a) && xnz(b)) ? xo_mul(a, b) : r;
 }
 // fl(fl(a b) c)
 static inline float xmul2(float a, float b, float c) {
     const float r = (a * b) * c;
-    return (xlow(r) && xnz(a) && xnz(b) && xnz(c)) ? xs_mul(xs_mul(a, b), c) : r;
+    return (xlow(r) && xnz(a) && xnz(b) && xnz(c)) ? xo_mul(xo_mul(a, b), c) : r;
 }
 static inline float xadd(float a, float b) {
     const float r = a + b;
-    return (xlow(r) && (xnz(a) || xnz(b))) ? xs_add(a, b) : r;
+    return (xlow(r) && (xnz(a) || xnz(b))) ? xo_add(a, b) : r;
 }
 // fma(a, b, c), |b| at most 2^20
 static inline float xfma(float a, float b, float c) {
     const float r = fma(a, b, c);
-    return (((xlow(r) && ((xnz(a) && xnz(b)) || xnz(c))) || sf32_sub(as_type<uint>(c))) && isfinite(r)) ? xs_fma(a, b, c) : r;
+    return (((xlow(r) && ((xnz(a) && xnz(b)) || xnz(c))) || sf32_sub(as_type<uint>(c))) && isfinite(r)) ? xo_fma(a, b, c) : r;
 }
 // tree32 with its subnormals
 static inline float tree32x(float a, ushort lane) {
     const float a8 = simd_shuffle(a, ushort((lane + 8) & 31));
     const float a16 = simd_shuffle(a, ushort((lane + 16) & 31));
     const float a24 = simd_shuffle(a, ushort((lane + 24) & 31));
-    const float v = xs_add(xs_add(a, a8), xs_add(a16, a24));
-    const float w = xs_add(v, simd_shuffle(v, ushort((lane + 4) & 31)));
+    const float v = xo_add(xo_add(a, a8), xo_add(a16, a24));
+    const float w = xo_add(v, simd_shuffle(v, ushort((lane + 4) & 31)));
     const float w0 = simd_shuffle(w, 0), w1 = simd_shuffle(w, 1);
     const float w2 = simd_shuffle(w, 2), w3 = simd_shuffle(w, 3);
-    return xs_add(xs_add(w0, w1), xs_add(w2, w3));
+    return xo_add(xo_add(w0, w1), xo_add(w2, w3));
 }
 // the sum of squares of RMSNorm's lane: elements lane, lane + 32, ... of x
 template <typename P>
@@ -192,7 +198,7 @@ static inline float xsumsq(P x, uint n, ushort lane) {
     for (uint i = lane + 32; i < n; i += 32) acc = fma(x[i], x[i], acc);
     if (lo && isfinite(acc)) {
         acc = 0.0f;
-        for (uint i = lane; i < n; i += 32) acc = xs_fma(x[i], x[i], acc);
+        for (uint i = lane; i < n; i += 32) acc = xo_fma(x[i], x[i], acc);
     }
     return acc;
 }
@@ -209,7 +215,7 @@ static inline float xweight(float e, float r) { return xmul(e, r); }
 // product changes nothing (o is a float, far above it)
 static inline float xacc(float p, float v, float o) {
     const float r = fma(p, v, o);
-    return (((fabs(r) < 0x1p-60f && xnz(p)) || sf32_sub(as_type<uint>(o))) && isfinite(r)) ? xs_fma(p, v, o) : r;
+    return (((fabs(r) < 0x1p-60f && xnz(p)) || sf32_sub(as_type<uint>(o))) && isfinite(r)) ? xo_fma(p, v, o) : r;
 }
 
 // Quantize one block of 32 values, one per lane (docs/EXACT.md
@@ -597,14 +603,14 @@ kernel void kx_norm_q(device const uchar *W [[buffer(0)]], device uchar *A [[buf
 // the f32 cache.
 static inline float xsumsq4(float4 v) {
     const float a = v.x * v.x, b = fma(v.y, v.y, a), c = fma(v.z, v.z, b), d = fma(v.w, v.w, c);
-    return (a <= XMIN && isfinite(d)) ? xs_fma(v.w, v.w, xs_fma(v.z, v.z, xs_fma(v.y, v.y, xs_mul(v.x, v.x)))) : d;     // (they only grow)
+    return (a <= XMIN && isfinite(d)) ? xo_fma(v.w, v.w, xo_fma(v.z, v.z, xo_fma(v.y, v.y, xo_mul(v.x, v.x)))) : d;     // (they only grow)
 }
 static inline float4 xhead_norm(float4 v, float4 w, ushort lane, float eps) {
     const float ss = tree32(xsumsq4(v), lane);
     const float inv = 1.0f / sqrt(ss / float(HD) + eps);
     const float4 y = float4((v.x * inv) * w.x, (v.y * inv) * w.y, (v.z * inv) * w.z, (v.w * inv) * w.w);
     if (any(fabs(y) <= XMIN) && all(isfinite(y)))
-        return float4(xs_mul(xs_mul(v.x, inv), w.x), xs_mul(xs_mul(v.y, inv), w.y), xs_mul(xs_mul(v.z, inv), w.z), xs_mul(xs_mul(v.w, inv), w.w));
+        return float4(xo_mul(xo_mul(v.x, inv), w.x), xo_mul(xo_mul(v.y, inv), w.y), xo_mul(xo_mul(v.z, inv), w.z), xo_mul(xo_mul(v.w, inv), w.w));
     return y;
 }
 static inline float4 xrope(float4 v, device const float *cs, device const float *sn, ushort lane) {
@@ -613,8 +619,8 @@ static inline float4 xrope(float4 v, device const float *cs, device const float 
     const float4 m = float4(v.x * c0, v.y * c1, v.z * c0, v.w * c1);
     const float4 r = float4(fma(-v.z, s0, m.x), fma(-v.w, s1, m.y), fma(v.x, s0, m.z), fma(v.y, s1, m.w));
     if ((any(fabs(m) <= XMIN) || any(fabs(r) <= XMIN)) && all(isfinite(r)))
-        return float4(xs_fma(-v.z, s0, xs_mul(v.x, c0)), xs_fma(-v.w, s1, xs_mul(v.y, c1)),
-                      xs_fma(v.x, s0, xs_mul(v.z, c0)), xs_fma(v.y, s1, xs_mul(v.w, c1)));
+        return float4(xo_fma(-v.z, s0, xo_mul(v.x, c0)), xo_fma(-v.w, s1, xo_mul(v.y, c1)),
+                      xo_fma(v.x, s0, xo_mul(v.z, c0)), xo_fma(v.y, s1, xo_mul(v.w, c1)));
     return r;
 }
 static inline float4 ld4s(device const float *p, ushort lane) {
@@ -706,7 +712,7 @@ static INLINE void ychunk(threadgroup float *s, threadgroup float *ms, thread co
             for (uint pp = 0; pp < PP; pp++) {          // (what the tree loses under 2^-126 no exp sees)
                 device const float *kk = kc + (ulong)(t0 + min(p + pp, n - 1)) * HD + lane;
                 for (uint k = 0; k < GQ; k++)
-                    if (isfinite(a[k * PP + pp])) a[k * PP + pp] = xs_fma(qr[4 * k + 3], kk[96], xs_fma(qr[4 * k + 2], kk[64], xs_fma(qr[4 * k + 1], kk[32], xs_mul(qr[4 * k], kk[0]))));
+                    if (isfinite(a[k * PP + pp])) a[k * PP + pp] = xo_fma(qr[4 * k + 3], kk[96], xo_fma(qr[4 * k + 2], kk[64], xo_fma(qr[4 * k + 1], kk[32], xo_mul(qr[4 * k], kk[0]))));
             }
 #define XA_RS(nn, bit) { const bool hi = (lane & (bit)) != 0; \
         for (int i = 0; i < (nn); i++) { const float snd = hi ? a[i] : a[i + (nn)], kp = hi ? a[i + (nn)] : a[i]; \
@@ -1458,13 +1464,13 @@ XMV_INST("kx_mm_q80",   kx_mv_q80, 8)
 static inline float csilu(float g) {                    // SwiGLU's silu (up = 1)
     const float e = cexp(-fabs(g));
     const float num = (as_type<uint>(g) >> 31) ? e : 1.0f, r = (num * g) / (e + 1.0f);
-    return (xlow(r) && xnz(g) && num != 0.0f) ? xs_div(xs_mul(num, g), e + 1.0f) : r;
+    return (xlow(r) && xnz(g) && num != 0.0f) ? xo_div(xo_mul(num, g), e + 1.0f) : r;
 }
 // conv4_step's y: ((h0 w0 + h1 w1) + h2 w2) + x w3, every product and sum rounded
 static inline float xconv4(float h0, float w0, float h1, float w1, float h2, float w2, float x, float w3) {
     const float y = ((h0 * w0 + h1 * w1) + h2 * w2) + x * w3;
     if (!(fabs(y) < 0x1p-118f)) return y;               // (what was lost, or decided a tie, is below 2^-124)
-    return xs_add(xs_add(xs_add(xs_mul(h0, w0), xs_mul(h1, w1)), xs_mul(h2, w2)), xs_mul(x, w3));
+    return xo_add(xo_add(xo_add(xo_mul(h0, w0), xo_mul(h1, w1)), xo_mul(h2, w2)), xo_mul(x, w3));
 }
 
 struct X35cArgs {               // CONV_L2: qkv rows -> q, k, v rows; the conv history [3][C]
@@ -1685,8 +1691,12 @@ kernel void x35_ab(device const uchar *W [[buffer(0)]], device uchar *A [[buffer
     for (uint m = sg; m < a.M; m += nsg) {
         device const uchar *wr = W + a.w + (ulong)m * a.ldw;
         float r = 0.0f, lo = 1.0f;
-        for (uint i = lane; i < a.K; i += 32) { r = fma(wval(wr, a.wt, i), a.g ? (x[i] * inv) * g[i] : x[i], r); lo = min(lo, fabs(r)); }
-        XFOLD(r, lo, lane, for (uint i = lane; i < a.K; i += 32) r = xs_fma(wval(wr, a.wt, i), a.g ? xs_mul(xs_mul(x[i], inv), g[i]) : x[i], r))
+        for (uint i = lane; i < a.K; i += 32) {
+            const float w = wval(wr, a.wt, i);
+            r = fma(w, a.g ? (x[i] * inv) * g[i] : x[i], r);
+            lo = min(lo, w != 0.0f ? fabs(r) : 1.0f);   // (a code of 0 loses nothing)
+        }
+        XFOLD(r, lo, lane, for (uint i = lane; i < a.K; i += 32) r = xo_fma(wval(wr, a.wt, i), a.g ? xo_mul(xo_mul(x[i], inv), g[i]) : x[i], r))
         if (lane == 0) ((device float *)(A + a.y))[(ulong)b * a.ldy + m] = r;
     }
 }
@@ -1829,8 +1839,8 @@ static INLINE void ychunk35(threadgroup float *s, threadgroup float *ms, threadg
             for (int i = 0; i < D; i += 32)
                 for (int l = 0; l < 8; l++) {
                     const int p = i + 4 * l;
-                    acc[l] = float4(xs_fma(q[p], float(k[p]), acc[l].x), xs_fma(q[p + 1], float(k[p + 1]), acc[l].y),
-                                    xs_fma(q[p + 2], float(k[p + 2]), acc[l].z), xs_fma(q[p + 3], float(k[p + 3]), acc[l].w));
+                    acc[l] = float4(xo_fma(q[p], float(k[p]), acc[l].x), xo_fma(q[p + 1], float(k[p + 1]), acc[l].y),
+                                    xo_fma(q[p + 2], float(k[p + 2]), acc[l].z), xo_fma(q[p + 3], float(k[p + 3]), acc[l].w));
                 }
         }
         const float4 w = ((acc[0] + acc[2]) + (acc[4] + acc[6])) + ((acc[1] + acc[3]) + (acc[5] + acc[7]));
@@ -2070,7 +2080,7 @@ kernel void xm_route(device const uchar *W [[buffer(0)]], device uchar *A [[buff
         device const float *wr = (device const float *)(W + a.wr) + (ulong)e * a.K;
         float r = 0.0f, lo = 1.0f;
         for (uint i = lane; i < a.K; i += 32) { r = fma(wr[i], a.g ? (x[i] * inv) * g[i] : x[i], r); lo = min(lo, fabs(r)); }
-        XFOLD(r, lo, lane, for (uint i = lane; i < a.K; i += 32) r = xs_fma(wr[i], a.g ? xs_mul(xs_mul(x[i], inv), g[i]) : x[i], r))
+        XFOLD(r, lo, lane, for (uint i = lane; i < a.K; i += 32) r = xo_fma(wr[i], a.g ? xo_mul(xo_mul(x[i], inv), g[i]) : x[i], r))
         if (lane == 0) lg[e] = r;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -2199,7 +2209,7 @@ kernel void xg_add(device const uchar *W [[buffer(0)]], device uchar *A [[buffer
         const float inv = xnorm_inv(x, a.K, a.eps, lane);
         float dt = 0.0f, lo = 1.0f;
         for (uint i = lane; i < a.K; i += 32) { dt = fma(w[i], a.g ? (x[i] * inv) * g[i] : x[i], dt); lo = min(lo, fabs(dt)); }
-        XFOLD(dt, lo, lane, for (uint i = lane; i < a.K; i += 32) dt = xs_fma(w[i], a.g ? xs_mul(xs_mul(x[i], inv), g[i]) : x[i], dt))
+        XFOLD(dt, lo, lane, for (uint i = lane; i < a.K; i += 32) dt = xo_fma(w[i], a.g ? xo_mul(xo_mul(x[i], inv), g[i]) : x[i], dt))
         if (lane == 0) {
             const ulong e = sf_exp(sf_from_f32(as_type<uint>(dt)) ^ SF_SIGN);
             gsh[0] = xcut64(sf_div(SF_ONE, sf_add(e, SF_ONE)));
@@ -2240,7 +2250,7 @@ static inline float q4sig(float v) {
 static inline float sigmul(float o, float g) {
     const float e = cexp(-fabs(g));
     const float num = g < 0.0f ? e : 1.0f, r = (num * o) / (e + 1.0f);
-    return (xlow(r) && xnz(o) && num != 0.0f) ? xs_div(xs_mul(num, o), e + 1.0f) : r;
+    return (xlow(r) && xnz(o) && num != 0.0f) ? xo_div(xo_mul(num, o), e + 1.0f) : r;
 }
 struct XhArgs {                 // HcArgs (kernels.metal)
     ulong x, y, w, z;
@@ -2377,7 +2387,7 @@ kernel void xp_gate(device const uchar *W [[buffer(0)]], device uchar *A [[buffe
     const float ik = xnorm_inv(pk, K, a.eps, lane), iq = xnorm_inv(r, K, a.eps, lane);
     float d = 0.0f, lo = 1.0f;
     for (uint i = lane; i < K; i += 32) { d = fma((pk[i] * ik) * nk[i], (r[i] * iq) * nq[i], d); lo = min(lo, fabs(d)); }
-    XFOLD(d, lo, lane, for (uint i = lane; i < K; i += 32) d = xs_fma(xs_mul(xs_mul(pk[i], ik), nk[i]), xs_mul(xs_mul(r[i], iq), nq[i]), d))
+    XFOLD(d, lo, lane, for (uint i = lane; i < K; i += 32) d = xo_fma(xo_mul(xo_mul(pk[i], ik), nk[i]), xo_mul(xo_mul(r[i], iq), nq[i]), d))
     const float sc = xmul(d, 1.0f / sqrt(float(K)));
     const float ab = fabs(sc);
     float v = sqrt(ab > 1e-6f ? ab : 1e-6f);
@@ -2386,7 +2396,7 @@ kernel void xp_gate(device const uchar *W [[buffer(0)]], device uchar *A [[buffe
     const float g = q4sig(v);
     float acc = 0.0f, la = 1.0f;
     for (uint i = lane; i < K; i += 32) { const float gv = pv[i] * g; acc = fma(gv, gv, acc); la = min(la, acc); }
-    if (la <= XMIN && isfinite(acc)) { acc = 0.0f; for (uint i = lane; i < K; i += 32) { const float gv = xs_mul(pv[i], g); acc = xs_fma(gv, gv, acc); } }
+    if (la <= XMIN && isfinite(acc)) { acc = 0.0f; for (uint i = lane; i < K; i += 32) { const float gv = xo_mul(pv[i], g); acc = xo_fma(gv, gv, acc); } }
     const float in_ = 1.0f / sqrt(tree32(acc, lane) / float(K) + a.eps);
     device float *y = (device float *)(A + a.nrm) + (ulong)b * a.ldn + s * K;
     for (uint i = tid; i < K; i += nt) y[i] = xmul2(xmul(pv[i], g), in_, nc[i]);
@@ -2500,7 +2510,7 @@ kernel void xq_score(device const uchar *W [[buffer(0)]], device uchar *A [[buff
     for (uint h = 0; h < a.nh; h++) {
         float dt = 0.0f, lo = 1.0f;
         for (uint i = lane; i < a.hd; i += 32) { dt = fma(q[h * a.hd + i], pk[i], dt); lo = min(lo, fabs(dt)); }
-        XFOLD(dt, lo, lane, for (uint i = lane; i < a.hd; i += 32) dt = xs_fma(q[h * a.hd + i], pk[i], dt))
+        XFOLD(dt, lo, lane, for (uint i = lane; i < a.hd; i += 32) dt = xo_fma(q[h * a.hd + i], pk[i], dt))
         s = xadd(s, (as_type<uint>(dt) >> 31) ? 0.0f : dt);
     }
     if (lane == 0) ((device float *)(A + a.sc))[(ulong)b * a.ldsc + j] = s;

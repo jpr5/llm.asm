@@ -463,7 +463,7 @@ def main():
             (st, f'"dtype" is given twice in {json.dumps(norm)}'))
     r = run([sys.executable, "-c", "import sys, export_weights as e\n"
              "try:\n    e.load_safetensors_header(sys.argv[1])\n"
-             "except e.ExportError as x:\n    sys.exit(str(x))", st], cwd=HERE)
+             "except e.ExportError as x:\n    sys.exit(str(x))", os.path.abspath(st)], cwd=HERE)
     msg = r.stderr.decode()
     check("load_safetensors_header: dtype twice in one tensor refused (ExportError, message)",
           r.returncode == 1 and st in msg and f'"dtype" is given twice in {json.dumps(norm)}' in msg

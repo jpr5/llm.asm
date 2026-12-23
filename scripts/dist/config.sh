@@ -324,7 +324,7 @@ raw_tools() {
 # repository, the model's directory and the output directory at their own paths
 in_tools() {
 	if [ "$RAW_TOOLS" = host ]; then run "$@"; return; fi
-	run docker run --rm --user "$(id -u):$(id -g)" -v "$REPO:$REPO" -v "$OUT:$OUT" -v "$(cd "$(dirname "$WEIGHTS")" && pwd):/weights:ro" \
+	run docker run --rm --network none --user "$(id -u):$(id -g)" -v "$REPO:$REPO" -v "$OUT:$OUT" -v "$(cd "$(dirname "$WEIGHTS")" && pwd):/weights:ro" \
 		-w "$REPO" "$RAW_TOOLS" "$@"
 }
 
@@ -366,7 +366,8 @@ raw_image() {
 		GIB="?"
 		return 0
 	fi
-	sh "$DIST/verify.sh" --raw "$IMG" >/dev/null || die "$IMG does not match its checksum or signature"
+	# built here, or by fetch-raw.sh, which refuses a release's image without a bundle
+	CHECKSUM_ONLY=1 sh "$DIST/verify.sh" --raw "$IMG" >/dev/null || die "$IMG does not match its checksum or signature"
 	GIB=$(( ($(wc -c < "$IMG") + 1073741823) / 1073741824 ))
 	cfg_gate "$IMG"
 	gpu_gate "$IMG"

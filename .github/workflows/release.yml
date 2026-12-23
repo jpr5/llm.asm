@@ -821,6 +821,7 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
       ROW: ${{ matrix.row }}
       RAW_ARCH: ${{ matrix.arch }}
+      RAW_TOOLS: host      # a tool that is missing stops the job: no container stands in for it
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

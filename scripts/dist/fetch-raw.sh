@@ -15,6 +15,7 @@ need_tool gh
 F="$PROJECT-$ROW-v$VERSION-$RAW_ARCH.img"
 D="$WORK/raw"
 [ -n "$DRY_RUN" ] || mkdir -p "$D"
+[ -n "$DRY_RUN" ] || rm -f "$D/$F.sigstore.json"   # not one of an earlier run
 run gh release download "v$VERSION" --dir "$D" --clobber -p "$F.gz" -p "$F.gz.part-*" -p "$F.sha256" -p "$F.sigstore.json"
 [ -z "$DRY_RUN" ] || exit 0
 cd "$D" || exit 1
@@ -26,4 +27,6 @@ if [ ! -f "$F.gz" ]; then
 fi
 gunzip -f "$F.gz"
 [ -f "$F.sha256" ] || die "release v$VERSION has no $F.sha256"
+# a release's images are signed: one without its bundle is not taken for a cloud image
+[ -f "$F.sigstore.json" ] || [ "${CHECKSUM_ONLY:-}" = 1 ] || die "release v$VERSION has no signature for $F ($F.sigstore.json)"
 say "$D/$F ($(wc -c < "$F") bytes)"

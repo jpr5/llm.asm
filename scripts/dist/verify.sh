@@ -9,8 +9,11 @@
 #   2. the signed attestation that names the model inside, and prints it:
 #      model, quantization, sha256 of the weights, upstream, licences;
 # and then lists the provenance and SBOM attestations buildx attached, if
-# docker is at hand. --raw checks FILE against FILE.sha256 and, if it is
-# there, the signature bundle FILE.sigstore.json.
+# docker is at hand. --raw checks FILE against FILE.sha256 and against the
+# signature bundle FILE.sigstore.json. The checksum shows that the download is
+# whole; only the signature shows who made the file. So without the bundle
+# --raw fails, unless CHECKSUM_ONLY=1 says that the checksum is enough (an image
+# you built yourself).
 #
 # The signer is fixed by SOURCE_URL (or PROJECT and OWNER): the certificate
 # must come from SOURCE_URL/.github/workflows/release.yml at a tag v*.
@@ -53,8 +56,10 @@ if [ "$MODE" = raw ]; then
 		need_tool cosign
 		# shellcheck disable=SC2086
 		run cosign verify-blob --bundle "$F.sigstore.json" $IDARGS "$F"
+	elif [ "${CHECKSUM_ONLY:-}" = 1 ]; then
+		say "$F: no signature bundle ($F.sigstore.json) beside it: checksum only, which does not show who made it"
 	else
-		say "$F: no signature bundle ($F.sigstore.json) beside it: checksum only"
+		die "$F: no signature bundle beside it, so nothing shows who made it: get $F.sigstore.json too (CHECKSUM_ONLY=1: the checksum is enough)"
 	fi
 	exit 0
 fi

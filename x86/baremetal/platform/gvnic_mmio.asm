@@ -1,6 +1,6 @@
 ; ============================================================================
 ; gvnic_mmio.asm -- the three ways gvnic.asm touches the device. Kept apart so
-; the off-hardware test (tests/gvnic_mock.asm) can stand in for the card. The
+; a device model can stand in for the card. The
 ; counterpart of aarch64/baremetal/platform/gvnic_mmio.s. The BARs are
 ; uncacheable; x86 keeps stores in order, so no fence is needed here.
 ; ============================================================================

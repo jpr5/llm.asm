@@ -8,8 +8,7 @@
 # or, where instances may have external addresses, the image built in the
 # cloud: 1-upload-source.sh   2-make-image.sh   in place of 1-prebuilt.sh.
 # 8-facts.sh TYPE: what an Arm Linux instance shows of its hardware.
-# ARCH=x86_64 for the x86-64 image: an X86_64 image without the gVNIC
-# feature, on machine types whose card is virtio-net (N1, N2, N2D, E2, C2).
+# ARCH=x86_64 for the x86-64 image, on any x86 machine type (nic_type below).
 set -eu
 
 # Account settings (CLOUDSDK_CONFIG, PROJECT) come from the environment or
@@ -32,12 +31,13 @@ set -eu
 : "${PROMPT:=Explain how a CPU cache works in 3 concise sentences.}"
 : "${MAX_TOKENS:=48}"
 : "${GVNIC:=}"                                  # gqi-qpl | gqi-rda | dqo-qpl | dqo-rda: gvnic= in LLM.CFG
-: "${ARCH:=arm64}"                              # arm64 (gVNIC) or x86_64 (virtio-net)
+: "${ARCH:=arm64}"                              # arm64 or x86_64
 case $ARCH in
-arm64)  GCP_ARCH=ARM64; GCP_FEATURES=UEFI_COMPATIBLE,GVNIC; NIC_TYPE=GVNIC ;;
-x86_64) GCP_ARCH=X86_64; GCP_FEATURES=UEFI_COMPATIBLE; NIC_TYPE=VIRTIO_NET ;;
+arm64)  GCP_ARCH=ARM64 ;;
+x86_64) GCP_ARCH=X86_64 ;;
 *)      echo "ARCH is arm64 or x86_64" >&2; exit 1 ;;
 esac
+GCP_FEATURES=UEFI_COMPATIBLE,GVNIC
 : "${EXTERNAL_IP:=}"                            # 1: give the test instance an external address (off: reached through IAP)
 : "${TUNNEL_PORT:=18080}"                       # local end of the IAP tunnel
 IAP_RANGE=35.235.240.0/20                       # where IAP TCP forwarding connects from
@@ -61,12 +61,20 @@ GS="gs://$BUCKET/$PREFIX/$RUN"
 NAME="llm-asm-bm-$RUN"                          # image, firewall rule, network tag; instances add a suffix
 LABELS="rig=llm-asm-baremetal,run=$RUN"
 
-# boot disk type a machine series takes: C4A and N4A have Hyperdisk only; T2A,
-# and the x86 series with virtio-net, Persistent Disk
+# boot disk type a machine series takes: C4A, N4A, C4, C4D and N4 have
+# Hyperdisk only; the others here Persistent Disk
 disk_type() {
 	case "$1" in
-	t2a-*|n1-*|n2-*|n2d-*|e2-*|c2-*|c2d-*) echo "${BOOT_DISK_TYPE:-pd-balanced}" ;;
+	t2a-*|n1-*|n2-*|n2d-*|e2-*|c2-*|c2d-*|c3-*|c3d-*) echo "${BOOT_DISK_TYPE:-pd-balanced}" ;;
 	*) echo "${BOOT_DISK_TYPE:-hyperdisk-balanced}" ;;
+	esac
+}
+# network card of a machine series: x86 before the third generation has
+# virtio-net (gVNIC on request: NIC_TYPE=GVNIC), everything else gVNIC only
+nic_type() {
+	case "$1" in
+	n1-*|n2-*|n2d-*|e2-*|c2-*|c2d-*) echo "${NIC_TYPE:-VIRTIO_NET}" ;;
+	*) echo GVNIC ;;
 	esac
 }
 # exists KIND NAME [flags]: does the resource exist?
@@ -86,8 +94,7 @@ limit_flags() {
 	return 0
 }
 
-# make_image URI: the UEFI image of the run from an image.tar.gz (arm64 with
-# the gVNIC feature, or x86_64 without it)
+# make_image URI: the UEFI image of the run from an image.tar.gz
 make_image() {
 	put image "$NAME"
 	exists image "$NAME" || gcloud compute images create "$NAME" --source-uri "$1" --architecture "$GCP_ARCH" \

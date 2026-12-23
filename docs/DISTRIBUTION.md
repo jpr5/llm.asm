@@ -699,9 +699,10 @@ What the clouds' documents say:
   `<project>-<row>-v<version>-<arch>` in the family
   `<project>-<row>-<arch>`, dots and underscores as hyphens
   (`tie-qwen3-0-6b-q8-0-v0-7-0-arm64` in `tie-qwen3-0-6b-q8-0-arm64`).
-  The x86 CPU image has not been run on a gVNIC machine, so it is made
-  without the `GVNIC` feature and runs on the machine types whose card is virtio-net
-  (N1, N2, N2D, E2, C2), not on C3 and later.
+  Both architectures' images carry the `GVNIC` feature, which C3 and later
+  need. The x86-64 one has run on N2 (virtio-net) and on C3, C4, N4 and C4D
+  (gVNIC); C4, C4D and N4 boot from Hyperdisk (`--boot-disk-type
+  hyperdisk-balanced --boot-disk-size 10GB`).
 
 What was checked, on the 0.6.2 raw images of `qwen3-0.6b-q8_0` (both
 architectures), in a private gallery in westus2 of the Darkridge
@@ -818,7 +819,10 @@ slot has a KV cache of 32-bit floats of its own (exact mode). The ARM
 image streams the file into the kernels' layouts and keeps one copy. The
 x86-64 1.7B image left 376 MiB free in 4 GiB under QEMU: too little for a
 c7i.large, hence the m7i.large. On a cloud the firmware keeps some memory
-for itself, so the 4 GiB figures leave less there.
+for itself, so the 4 GiB figures leave less there. Google's c4-standard-2
+and c4d-standard-2 have 7 GB, too little for the x86-64 4B images (tried on the
+c4-standard-2: `engine_init failed`); c3-standard-4,
+c4-standard-4, c4d-standard-4 and n4-standard-2 (8 GB) ran Qwen3-4B.
 
 ## Azure and Google Cloud in the release
 
@@ -1371,7 +1375,7 @@ All in `scripts/dist/`; each has its usage in its header.
 | `site-images.sh DIR` | writes that list as `images` into a `gh-pages` checkout, commits and pushes it if it changed |
 | `raw-image.sh ROW` | the raw image: `STEPS="build pack sign upload"` builds, gzips, signs and attaches it |
 | `set-config.sh IMG ...` | edits `LLM.CFG` inside a private copy |
-| `publish-aws.sh`, `publish-azure.sh`, `publish-gcp.sh` | the raw image as a cloud image; nothing without `PUBLISH=yes`; `RAW_ARCH=amd64` for the x86 image: an `x86_64` AMI, an `x64` gallery image definition `<project>-<row>-amd64` (arm64: `-arm64`), an `X86_64` Compute Engine image without the gVNIC feature (virtio-net machine types), named and in a family ending in `-amd64` (arm64: `-arm64`). `publish-azure.sh` makes the gallery only with `CREATE_GALLERY=yes` |
+| `publish-aws.sh`, `publish-azure.sh`, `publish-gcp.sh` | the raw image as a cloud image; nothing without `PUBLISH=yes`; `RAW_ARCH=amd64` for the x86 image: an `x86_64` AMI, an `x64` gallery image definition `<project>-<row>-amd64` (arm64: `-arm64`), an `X86_64` Compute Engine image, named and in a family ending in `-amd64` (arm64: `-arm64`). `publish-azure.sh` makes the gallery only with `CREATE_GALLERY=yes` |
 | `fetch-raw.sh ROW` | the raw image of a row from the GitHub release (a draft too) into `build/dist/ROW/raw/`, unpacked, with its `.sha256` and bundle, where `publish-*.sh` look for it |
 | `boot-azure.sh ROW IMAGE`, `boot-gcp.sh ROW IMAGE` | boot a gallery image version or Compute Engine image as a user would, wait for `smoke.sh` and a 401 without the token, delete what they made |
 | `raw-sizes.tsv` | the instance type each raw row boots on, per cloud and architecture, by its memory in use ([Instance sizes](#instance-sizes)) |

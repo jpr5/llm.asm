@@ -10,9 +10,7 @@
 #   FAMILY            image family (default <project>-<row>-<arch>, made safe)
 #   VISIBILITY        public (default) or private
 #   IMG               the image file (default: what raw-image.sh built)
-#   RAW_ARCH          arm64 (default) or amd64: which of the row's raw images;
-#                     amd64 is an X86_64 image without the gVNIC feature, so its
-#                     instances get virtio-net (N1, N2, N2D, E2, C2)
+#   RAW_ARCH          arm64 (default) or amd64: which of the row's raw images
 #   CLOUDSDK_CONFIG   gcloud's configuration directory (default: gcloud's own)
 #
 # Names: a Compute Engine name has lower-case letters, digits and hyphens
@@ -23,7 +21,7 @@
 # It reuses the test rig's pieces (scripts/baremetal/gcp/): pack.py packs the
 # image as Compute Engine imports one (disk.raw in a tar.gz, whole GiB, backup
 # GPT at the new end), and the image is created with the rig's parameters:
-# ARM64, UEFI_COMPATIBLE, GVNIC (amd64: X86_64, UEFI_COMPATIBLE). Its
+# ARM64 or X86_64, UEFI_COMPATIBLE, GVNIC. Its
 # description carries the raw image's sha256. Public means the role Compute
 # Image User for allAuthenticatedUsers on this one image. An organisation
 # policy that restricts IAM members to its own domain
@@ -38,11 +36,8 @@ need_var GCP_PROJECT "the Google Cloud project id that holds the images"
 : "${GCP_LOCATION:=us}"
 : "${BUCKET:=$(safe "$PROJECT")-images-$GCP_PROJECT}"
 raw_image
-if [ "$RAW_ARCH" = amd64 ]; then
-	GCP_ARCH=X86_64 GCP_FEATURES=UEFI_COMPATIBLE
-else
-	GCP_ARCH=ARM64 GCP_FEATURES=UEFI_COMPATIBLE,GVNIC
-fi
+if [ "$RAW_ARCH" = amd64 ]; then GCP_ARCH=X86_64; else GCP_ARCH=ARM64; fi
+GCP_FEATURES=UEFI_COMPATIBLE,GVNIC
 : "${FAMILY:=$(safe "$PROJECT-$ROW-$RAW_ARCH")}"
 need_tool gcloud "the Google Cloud CLI"
 need_tool python3

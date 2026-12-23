@@ -1350,9 +1350,9 @@ re-arms, restarts.
 Run from a workstation with `gcloud`; defaults in `config.sh`
 (`ZONE`, `BUCKET`, `NETWORK`, `HELPER_TYPE`).
 Names of what exists are kept in `.state/`, results in `out/`.
-`ARCH=x86_64` takes the x86-64 image: an `X86_64` image without the gVNIC
-feature, on a machine type whose card is virtio-net (`n2-standard-2`,
-`e2-standard-2`; [BAREMETAL-X86.md](BAREMETAL-X86.md#phase-7-first-half-virtio-net-on-google-clouds-older-x86-machine-types)).
+`ARCH=x86_64` takes the x86-64 image: an `X86_64` image, on virtio-net
+machine types (`n2-standard-2`) and gVNIC ones (`c3-standard-4`,
+`c4-standard-4`; [BAREMETAL-X86.md](BAREMETAL-X86.md#phase-7-second-half-gvnic-on-google-clouds-newer-x86-machine-types)).
 
     cd scripts/baremetal/gcp
     ./0-check.sh c4a-standard-4                        # changes nothing: account, APIs, network, machine type, quota

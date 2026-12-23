@@ -6,9 +6,8 @@ x86 VM on AWS, Azure and Google Cloud straight into the inference server,
 with no operating system under it. Every release boots it with real models
 on m7i.large, Standard_D2as_v7 and n2-standard-2 before it is published. nasm only, the style of `shared/`.
 
-Where it stands: **phases 1 to 6 and 8 of the plan below are built, and
-the virtio-net half of 7**; 1 to 5 run under QEMU (q35, OVMF, TCG), 6 on
-AWS and 8 on Azure: UEFI entry and exit, its own page tables, the
+Where it stands: **phases 1 to 8 of the plan below are built**; 1 to 5 run
+under QEMU (q35, OVMF, TCG), 6 on AWS, 7 on Google Cloud and 8 on Azure: UEFI entry and exit, its own page tables, the
 serial console, ACPI, every core started into a parallel-for pool, a
 calibrated clock, the model-free `echo` engine answering on the serial
 console (phase 1); PCI, a virtio-net card, and ARP, IPv4, ICMP echo, UDP and
@@ -26,13 +25,13 @@ boots a c7i or c7a instance into the inference server with a real model
 Hyper-V, so the image boots an Azure generation 2 x86 VM into the inference
 server (phase 8); virtio-net's legacy transport and PCI configuration
 through ports 0xCF8 / 0xCFC, for Google Cloud's x86 machine types that
-predate gVNIC, so the image boots an N2 instance into the inference server
-(the first half of phase 7). The gVNIC driver is in the image as well and
-runs on Google Cloud's G2 machines, in the GPU image; the CPU image has not
-been run on a gVNIC machine (C3 and later). What was checked:
+predate gVNIC, so the image boots an N2 instance into the inference server;
+and the gVNIC driver, so it boots C3, C4, N4 and C4D instances, and G2 in the
+GPU image (phase 7). What was checked:
 [Verified under QEMU](#verified-under-qemu),
 [Phase 6](#phase-6-ena-on-aws-nitro-x86), [Phase 8](#phase-8-hyper-v-azure)
-and [Phase 7](#phase-7-first-half-virtio-net-on-google-clouds-older-x86-machine-types).
+and Phase 7 ([virtio-net](#phase-7-first-half-virtio-net-on-google-clouds-older-x86-machine-types),
+[gVNIC](#phase-7-second-half-gvnic-on-google-clouds-newer-x86-machine-types)).
 
     platform/   model-agnostic: UEFI entry and file reading, page tables,
                 memory, serial console, ACPI, cores (INIT-SIPI) and a
@@ -185,7 +184,10 @@ firmware treats the image as relocatable.
   services stay reachable through the identity map), then ACPI S5 (the
   FADT's PM1a control port and `SLP_TYPa` from the DSDT's `\_S5` package,
   found by a byte scan like `power.s`'s). Reboot: `ResetSystem(EfiResetCold)`,
-  port 0xCF9, then a triple fault. `onexit=` as on ARM.
+  port 0xCF9, then a triple fault. `onexit=` as on ARM. On a Google Cloud
+  machine (OEM id in the FADT) a power-off with an exit code other than 0, a
+  start that failed or a fault, waits 60 s first: Compute Engine gives no
+  serial output of a machine that has stopped.
 
 ### Memory and page tables (`kernel.asm`, `mmu.asm`)
 
@@ -667,7 +669,8 @@ What else it does differently:
 
 Google Cloud's x86 machine types before the third generation (N1, N2,
 N2D, E2, C2) give the guest a virtio-net card; the third generation on
-(C3, C3D, C4, N4) gives gVNIC only. The virtio-net driver now covers the
+(C3, C3D, C4, C4D, N4) gives gVNIC only
+([below](#phase-7-second-half-gvnic-on-google-clouds-newer-x86-machine-types)). The virtio-net driver covers the
 two ways that card may be presented:
 
 - **No MCFG table:** an i440FX-style machine (QEMU's `pc`, and as far as
@@ -686,10 +689,8 @@ two ways that card may be presented:
   takes Google Cloud when the FADT's OEM id is "Google".
 
 The Google Cloud rig (`scripts/baremetal/gcp/`) takes `ARCH=x86_64`: an
-X86_64 image with `UEFI_COMPATIBLE` and without `GVNIC`, instances with
-`nic-type=VIRTIO_NET` on Persistent Disk. The gVNIC driver (the second half of
-phase 7) is built and runs in the GPU image on G2; the CPU image on C3 and
-later has not been run.
+X86_64 image with `UEFI_COMPATIBLE,GVNIC`, and the card and boot disk the
+machine type takes (`nic_type` and `disk_type` in `config.sh`).
 
 What ran on Google Cloud (us-central1-a, the 0.6.1 release's Qwen3-0.6B
 Q8_0 raw image through `1-prebuilt.sh`, no external address, the token as
@@ -701,6 +702,45 @@ user data, reached through an IAP tunnel):
 
 Not run on Google Cloud: N1, N2D, E2 and C2, more than 2 cores, a byte
 comparison with the Linux binary on the same instance.
+
+## Phase 7, second half: gVNIC on Google Cloud's newer x86 machine types
+
+`gvnic.asm` is the port of the ARM driver ([BAREMETAL.md](BAREMETAL.md#gvnic-driver-platformgvnics)).
+What ran, on 2026-12-23 in us-central1-a: the Qwen3-4B Q4_K_M raw image of
+`raw-image.sh` with `trace=1` (exact mode, context 2048), imported as an
+X86_64 image with `UEFI_COMPATIBLE,GVNIC`, no external address, `TIE_TOKEN`
+as user data, reached through an IAP tunnel.
+
+| | c3-standard-4 | c4-standard-4 | n4-standard-2 | c4d-standard-4 |
+|---|---|---|---|---|
+| CPU, memory | Intel Sapphire Rapids, 4 vCPU, 16 GB | Intel Emerald Rapids, 4 vCPU, 15 GB | Intel Emerald Rapids, 2 vCPU, 8 GB | AMD Turin, 4 vCPU, 15 GB |
+| boot disk (NVMe), read by the firmware | pd-balanced, 2.5 GB in 16.3 s | hyperdisk-balanced, 15.0 s | hyperdisk-balanced, 15.2 s | hyperdisk-balanced, 15.3 s |
+| PCI configuration | ports 0xCF8 / 0xCFC, no MCFG | ECAM, buses 0-255, the disk behind bridges | ports, no MCFG | ECAM |
+| gVNIC | bus 0; GQI-QPL (DQO-RDA offered too) | same | GQI-QPL (DQO-QPL offered too) | GQI-QPL (DQO-RDA offered too) |
+| TSC | 2700046 kHz from the PM timer, `cpuid` wrong ([Clock](#clock-clockasm)) | 2300000 kHz from `cpuid` | 2100000 kHz from `cpuid` | 2695952 kHz from the PM timer |
+| listening after the firmware's start of the image | 23.5 s | 22.2 s | 22.4 s | 20.3 s |
+| 1,025-token prompt and 16 tokens, through the tunnel | 21.8 s | 19.4 s | 43.9 s | 11.6 s |
+| `gcloud compute instances stop` | power button seen, off in 17 s | 19 s | 18 s | 18 s |
+| start again to `/healthz` | 48 s | 49 s | 48 s | 32 s |
+
+On each, before the stop and after the start: `/healthz`, 401 without the
+token, and seven chat requests whose text, finish reason and token counts equal
+those of the Linux server in exact mode on an e2-standard-8: a 48-token answer,
+the same streamed, prompts of 15, 513, 1,025 and 2,000 tokens, and one sampled
+with a seed.
+
+- **7 GB is too little for this model:** on a c4-standard-2 the start ends
+  with `error: failed to load .asmbin model` and `engine_init failed` (under
+  QEMU with 7 GiB: `error: not enough memory for the model`). The file (2.5 GB)
+  and the engine's 4.9 GB beside it need an 8 GB machine
+  ([DISTRIBUTION.md](DISTRIBUTION.md#instance-sizes)).
+- **A failed start on Google Cloud:** Compute Engine gives no serial output
+  of a machine that has stopped, so the image says why and powers off a
+  minute later there (seen on the c4-standard-2).
+- The same image on an n2-standard-2 gets virtio-net, with `nic-type=VIRTIO_NET`
+  or none given. `scripts/dist/boot-gcp.sh` passed there and on a c3-standard-4.
+- Not run: C3D, N4D, H3 and the memory-optimized series, more than 4 vCPUs,
+  more than one NUMA node, the DQO formats, Local SSD, a live migration.
 
 ## Hosting the x86 engine (phase 4)
 
@@ -824,14 +864,15 @@ run as a guest, with a system call layer.
 A driver is the ARM `nic.s` record: `probe`, `tx`, `rx`, the MAC, optional
 `retry` and `json`; all polled. PCI configuration through ECAM (the MCFG
 table: q35 has it at 0xE0000000), with ports 0xCF8 / 0xCFC as the fallback
-on machines without an MCFG (bus 0 only, [Phase 7](#phase-7-first-half-virtio-net-on-google-clouds-older-x86-machine-types)).
+on machines without an MCFG (bus 0 only, [Phase 7](#phase-7-first-half-virtio-net-on-google-clouds-older-x86-machine-types);
+Google Cloud's N2, G2, C3 and N4).
 
 | cloud | card | x86 notes | from |
 |---|---|---|---|
 | QEMU, KVM hosts; Google Cloud N1, N2, N2D, E2, C2 (older shapes) | virtio-net: modern PCI (1af4:1041, or 1af4:1000 with the capabilities), else the legacy transport (1af4:1000, I/O BAR 0) | the same device as on ARM, plus the legacy transport ARM does not need; no IOMMU to bypass. Runs on Google Cloud's N2 | `virtio_net.asm` |
 | AWS Nitro x86 (c7i, m7i, c7a, ...) | ENA (1d0f:ec20 / ec21) | the same device and admin queue as on Graviton; no SMMU code (none needed on a c7i or c7a); the LLQ BAR write-combining through PAT entry 1 (`plat_map_wc`); BARs placed as on ARM; the MCFG table read whole ([Phase 6](#phase-6-ena-on-aws-nitro-x86)) | `ena.asm`, from `ena.s` |
 | Azure x86 (generation 2 VMs) | netvsc on VMBus | the same VMBus / NVSP / RNDIS protocol. Hypercalls through the hypercall page (a page of the image's code) instead of HVC; SynIC through MSRs instead of `HvSetVpRegisters`; SINT2 unmasked with a vector, never taken, instead of polling mode ([Phase 8](#phase-8-hyper-v-azure)). Shutdown through the same integration channel. Accelerated networking (Mellanox / MANA VF) unused, as on ARM. Runs on Standard_D2ls_v7 | `vmbus.asm`, `netvsc.asm`, `hv_ic.asm` |
-| Google Cloud x86, third generation on (C3, C3D, C4, N4, ...) | gVNIC (1ae0:0042) | built, run on G2 (the GPU image), not on C3 or later. The same queue formats. DQO's "MSI-X vectors that lead nowhere" become what iPXE does on x86: an MSI address in the 0xFEE00000 window, interrupts left off at the core, instead of the ARM ITS address | `gvnic.asm`, from `gvnic.s` |
+| Google Cloud x86, third generation on (C3, C4, C4D, N4, ...) and G2 | gVNIC (1ae0:0042) | runs on C3, C4, N4 and C4D ([Phase 7](#phase-7-second-half-gvnic-on-google-clouds-newer-x86-machine-types)), and on G2 in the GPU image. The same queue formats. DQO's "MSI-X vectors that lead nowhere" become what iPXE does on x86: an MSI address in the 0xFEE00000 window, interrupts left off at the core, instead of the ARM ITS address | `gvnic.asm`, from `gvnic.s` |
 
 ## What is shared with the ARM platform, and what is rewritten
 
@@ -912,7 +953,7 @@ QEMU first, then the engine, then one cloud at a time.
 | 4 | the x86 engine: `linux_abi.asm`, `asmllm.asm`; console and server tests against the Linux binary, Q4_K / Q4_0 models (GGUF, Qwen3.5 and the big model left for later) | 1380 + 60 test | done |
 | 5 | metadata token client, stop / reboot (PM1 fixed power button, Hyper-V shutdown channel later with phase 8), power routes; `md_test.py`, power tests | 1800 + 230 test | done |
 | 6 | ENA (AWS x86), WC mapping for LLQ; device-model test; runs on c7i and c7a with AMI boot mode `uefi` | 1600 + 724 test (the repository's EC2 rig left arm64-only) | done |
-| 7 | virtio-net on the older shapes (legacy transport, configuration through the 0xCF8 ports, Google's tables name the cloud), image import with `UEFI_COMPATIBLE`; then gVNIC (Google Cloud x86, C3 on) and `UEFI_COMPATIBLE,GVNIC` | 250 + scripts so far; gVNIC about 2000 | virtio-net half done, run on Google Cloud (n2-standard-2); gVNIC not built |
+| 7 | virtio-net on the older shapes (legacy transport, configuration through the 0xCF8 ports, Google's tables name the cloud), gVNIC (Google Cloud x86, C3 on), image import with `UEFI_COMPATIBLE,GVNIC` | 250 + 2000 + scripts | done, run on Google Cloud (N2; C3, C4, N4, C4D) |
 | 8 | Hyper-V x86 (hypercall page, SynIC MSRs, VMBus, netvsc, shutdown channel); Azure generation 2 x86 VHD | 2200 + scripts + the host model (`hv_mock.asm`) | done, run on Azure |
 | 9 | cold start and Linux baseline on x86 instance types; docs, verification tables | scripts and runs | |
 
@@ -957,9 +998,9 @@ was printed and that QEMU exited by itself after the power-off):
 ## Not tested and limits
 
 - Hardware: c7i.large and c7a.large on AWS (phase 6), Standard_D2ls_v7, D2s_v7 and D2as_v7 on
-  Azure (phase 8) and n2-standard-2 on Google Cloud (phase 7), 2 cores
-  each; the rest is TCG. gVNIC, cores beyond 4, x2APIC, the `cpuid` clock
-  source, the ACPI S5 fallback and the reboot path have not run.
+  Azure (phase 8), 2 cores each, and N2, C3, C4, N4 and C4D with 2 or 4 on
+  Google Cloud (phase 7); the rest is TCG. Cores beyond 4, x2APIC, the ACPI
+  S5 fallback and the reboot path have not run.
 - Azure: accelerated networking stays off in the rig; with it on, the
   host offers a MANA or Mellanox function beside netvsc, which this image
   leaves unused (`netvsc: the host has a VF ...` on the console), but that
@@ -1012,12 +1053,12 @@ was printed and that QEMU exited by itself after the power-off):
 
 | | where |
 |---|---|
-| that OVMF-derived firmware of each cloud boots the image (PE without real relocations, ImageBase 0) | EC2 x86 seen (c7i, c7a), Azure generation 2 seen (Standard_D2ls_v7); Google Cloud UEFI seen (n2-standard-2) |
-| which clock source each cloud offers (Nitro and Google: CPUID 0x40000010? HPET? PM timer? Azure: the Hyper-V frequency MSR), and whether the TSC is invariant and in step across cores | Nitro x86: `hv` (2400000 kHz on a c7i, 2600000 on a c7a), with HPET, PM timer and PIT present and within 0.005 %; Azure: `hv` (2600000 kHz on a D2ls_v7), PM timer within 0.002 %, no HPET or PIT; Google (n2-standard-2): the TSC timed against the PM timer, 2800035 kHz |
+| that OVMF-derived firmware of each cloud boots the image (PE without real relocations, ImageBase 0) | EC2 x86 seen (c7i, c7a), Azure generation 2 seen (Standard_D2ls_v7); Google Cloud UEFI seen (N2, C3, C4, N4, C4D) |
+| which clock source each cloud offers (Nitro and Google: CPUID 0x40000010? HPET? PM timer? Azure: the Hyper-V frequency MSR), and whether the TSC is invariant and in step across cores | Nitro x86: `hv` (2400000 kHz on a c7i, 2600000 on a c7a), with HPET, PM timer and PIT present and within 0.005 %; Azure: `hv` (2600000 kHz on a D2ls_v7), PM timer within 0.002 %, no HPET or PIT; Google: leaf 0x15 on C3 (wrong: 1900000 for 2700000 kHz), C4 (2300000) and N4 (2100000), nothing on N2 (2800035) and C4D (2695952), where the TSC is timed against the PM timer; no HPET; the PIT is there |
 | x2APIC: large EC2 and Google types start in x2APIC mode (more than 255 ids) | EC2 / Google types with many vCPUs, or KVM with `-cpu host,+x2apic` |
 | COM1 as the serial console on each cloud, or the SPCR's address | EC2 x86: COM1, read with `get-console-output`; Azure: the SPCR names COM1 (I/O 0x3f8), read as boot diagnostics; Google: COM1, read with `get-serial-port-output` |
-| ACPI power-off and the stop signal on each cloud | power-off seen on EC2 x86 (the route); Azure's `az vm stop` / `restart` through the shutdown channel seen; Google's `instances stop` seen as the ACPI power button (n2-standard-2) |
-| ENA LLQ with WC mapping on Nitro x86 (seen on c7i, c7a); netvsc on Hyper-V x86 (seen on Azure); virtio-net on Google's N2 (seen) / E2; gVNIC on C3 / C4 | phase 7 |
+| ACPI power-off and the stop signal on each cloud | power-off seen on EC2 x86 (the route); Azure's `az vm stop` / `restart` through the shutdown channel seen; Google's `instances stop` seen as the ACPI power button (N2, C3, C4, N4, C4D) |
+| ENA LLQ with WC mapping on Nitro x86 (seen on c7i, c7a); netvsc on Hyper-V x86 (seen on Azure); virtio-net on Google's N2 (seen) / E2; gVNIC on C3, C4, N4 and C4D (seen) | phase 7 |
 | real timing of the start-up IPIs and the boot | any of the above, or KVM |
 
 ## Decisions Jordan can overturn

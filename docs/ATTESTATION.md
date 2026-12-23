@@ -6,7 +6,8 @@ engine binary, server binary, build manifest and model file it runs, and,
 when it serves HTTPS, that the client's TLS connection ends in that server.
 The measurements are made once per start; every request for evidence gets
 a fresh quote or report over the client's nonce. `scripts/tie verify --attest URL`
-checks it.
+checks it. The server also signs the [replay receipts](RECEIPTS.md#signed-receipts)
+it gives with a key the evidence names, so a receipt can be tied to it later.
 
 Not in the default images: the server links the TPM and SEV-SNP code only
 when built with `-tags attest` ([Building](#building-an-image-that-attests)). The
@@ -22,15 +23,15 @@ image attests on Azure confidential VMs ([below](#the-bare-metal-image)).
 
 [What it proves](#what-it-proves) · [Building](#building-an-image-that-attests) · [Running it](#running-it) ·
 [Verifying](#verifying) · [The evidence](#the-evidence) ·
-[The TLS key](#the-tls-key) · [Libraries](#libraries-and-what-each-does) ·
+[The TLS key](#the-tls-key) · [The receipt key](#the-receipt-key) · [Libraries](#libraries-and-what-each-does) ·
 [Clouds](#clouds) · [Limits](#limits-and-unknowns) ·
-[Bare metal](#the-bare-metal-image) · [Tested](#tested) · [Future](#future)
+[Bare metal](#the-bare-metal-image) · [Tested](#tested)
 
 ## What it proves
 
 The claim is the same on every cloud: AMD's signature chain covers, for
-this request's nonce, the digests of the engine, server, manifest, model
-and TLS key that the server measured at start. How the measurements reach
+this request's nonce, the digests of the engine, server, manifest, model,
+TLS key and receipt key that the server measured at start. How the measurements reach
 the signed report differs.
 
 **Azure** (platform `azure-sev-snp`): the vTPM sits inside SNP's trust
@@ -52,9 +53,10 @@ runtime data    (JSON from the paravisor: the vTPM's attestation key HCLAkPub,
 vTPM attestation key ─ signs ─► TPM quote over SHA-256(nonce):
                               │   PCRs 0-7 (boot chain) and PCR 15
                               │
-                              └─ PCR 15 = base ⊕ engine ⊕ server ⊕ manifest ⊕ model ⊕ tls
+                              └─ PCR 15 = base ⊕ engine ⊕ server ⊕ manifest ⊕ model ⊕ tls ⊕ receipt
                                          (each ⊕ is a TPM extend: SHA-256(PCR || sha256 of the file);
-                                          tls: SHA-256 of the TLS certificate's public key)
+                                          tls: SHA-256 of the TLS certificate's public key;
+                                          receipt: SHA-256 of the key that signs receipts)
 ```
 
 **AWS and Google Cloud** (platform `sev-snp`): their vTPMs (NitroTPM,
@@ -72,7 +74,7 @@ SEV-SNP report  (launch measurement of the cloud's guest firmware, VMPL0,
                  debug off,
                  REPORT_DATA = SHA-256(nonce) || M)
                               │
-                              └─ M = 0 ⊕ engine ⊕ server ⊕ manifest ⊕ model ⊕ tls
+                              └─ M = 0 ⊕ engine ⊕ server ⊕ manifest ⊕ model ⊕ tls ⊕ receipt
                                      (the same chain of SHA-256 extends as PCR 15
                                       on Azure, started from 32 zero bytes)
 ```
@@ -168,7 +170,8 @@ At start, before the engine reads the model, the server hashes
 `ENGINE_PATH`, its own binary, `BUILD_MANIFEST` (absent is recorded as
 absent) and `MODEL_PATH` (and `PLE_PATH`, `DRAFT_MODEL_PATH`, `KEV_HEAD` when set),
 takes the SHA-256 of its TLS certificate's public key when `TLS_CERT` is
-set ([The TLS key](#the-tls-key)), and logs every digest. On Azure it
+set ([The TLS key](#the-tls-key)), makes [the receipt key](#the-receipt-key)
+and takes the SHA-256 of its public half, and logs every digest. On Azure it
 extends `ATTEST_PCR` (default 15) with each, reads the PCR back and checks
 it equals the replay; on `sev-snp` it keeps the replayed value for the
 reports and asks for one report to check the device works. Any
@@ -177,13 +180,13 @@ unattested. Hashing costs about one second per GB of model at start.
 
 | setting | env | default | |
 |---|---|---|---|
-| `-attest` | `TIE_ATTEST` | off | measure and serve `GET /v1/attestation` |
+| `-attest` | `TIE_ATTEST` | off | measure, serve `GET /v1/attestation` and sign receipts |
 | `-attest-platform` | `ATTEST_PLATFORM` | `auto` | `azure` (the vTPM), `sev-snp` (`/dev/sev-guest`: AWS, Google Cloud), `auto`: `sev-snp` if a guest device answers, else `azure` |
 | `-attest-tpm` | `ATTEST_TPM` | `/dev/tpmrm0` | the TPM (through the kernel's resource manager; Azure) |
 | `-attest-pcr` | `ATTEST_PCR` | 15 | 8..15: PCRs software cannot reset (Azure) |
 
-`TIE_RECEIPTS=1`, from builds before receipts were removed, stops the
-server at start ([Future](#future)).
+`TIE_RECEIPTS=1`, a setting of old builds, stops the server at start: a
+request asks for its receipt itself ([RECEIPTS.md](RECEIPTS.md#asking-for-one)).
 
 `GET /v1/attestation?nonce=HEX` (16 to 64 bytes, behind the bearer token
 like every `/v1/` route) answers with [the evidence](#the-evidence). Each
@@ -207,7 +210,9 @@ the measured TLS key to the key of the connection the evidence came over;
 VPC), whose key the attestation then vouches for (the token is sent before
 that check). `--save DIR` keeps the evidence, the nonce and the
 connection's TLS key, which `tie-attest offline --evidence FILE --nonce HEX
-[--tls-key HEX]` checks again later, offline.
+[--tls-key HEX]` checks again later, offline. The same directory is what
+`scripts/tie verify --receipt FILE --evidence DIR` checks a signed receipt
+against; it holds for one start of the server, so save it after each.
 
 | check | how |
 |---|---|
@@ -235,7 +240,7 @@ base64, digests hex:
 | field | |
 |---|---|
 | `nonce`, `arch`, `mode` | the nonce as given; `runtime.GOARCH`; the engine's prompt mode |
-| `pcr`, `pcr_base`, `events` | the measurement PCR (Azure; absent on `sev-snp`), its value before the server's first extend (on Ubuntu, systemd has already measured the machine id into PCR 15; a restarted container finds its previous run's value; zeros on `sev-snp`), and `{name, path, sha256, absent}` per measurement: `engine`, `server`, `manifest`, `model`, then `ple`, `draft`, `kev`, `tls` where they apply |
+| `pcr`, `pcr_base`, `events` | the measurement PCR (Azure; absent on `sev-snp`), its value before the server's first extend (on Ubuntu, systemd has already measured the machine id into PCR 15; a restarted container finds its previous run's value; zeros on `sev-snp`), and `{name, path, sha256, absent}` per measurement: `engine`, `server`, `manifest`, `model`, then `ple`, `draft`, `kev`, `tls` where they apply, then `receipt` (no path). Verifiers from before the `receipt` event refuse it as unknown |
 | `pcrs` | the quoted SHA-256 PCR values (0-7 and the measurement PCR; Azure only) |
 | `quote` | `attest` (TPMS_ATTEST) and `signature` (TPMT_SIGNATURE), TPM wire format (Azure only) |
 | `ak` | the attestation key's TPMT_PUBLIC, its handle (`0x81000003`), Azure's certificate for it (NV `0x01C101D0`) (Azure only) |
@@ -251,8 +256,8 @@ not the certificate, so a renewal for the same key keeps the digest; its
 compares it with the key its own TLS connection was made with knows the
 connection ends in the attested server: anything that terminates TLS in
 between presents another key and fails the check. That is what ties the
-answers on the connection to the evidence; there is no per-answer
-signature ([Future](#future)).
+answers on the connection to the evidence. To tie one answer to it for
+later, ask for a receipt ([below](#the-receipt-key)).
 
 The key is fixed for the run: a certificate reloaded from disk
 (`TLS_RELOAD`) is taken only if it is for the same key; a new key is
@@ -260,17 +265,34 @@ refused, logged, and needs a restart (which measures again). Behind a load
 balancer that terminates TLS the check fails, as it should: attest the
 server directly, or let the load balancer pass TLS through.
 
+## The receipt key
+
+Every start makes an Ed25519 key pair in the server's memory (Go's
+`crypto/ed25519`, the kernel's random numbers) and measures it as the last
+event, `receipt`: SHA-256 of the public key's SubjectPublicKeyInfo, the
+rule the TLS key follows. The server signs every
+[replay receipt](RECEIPTS.md#signed-receipts) with it and uses it for
+nothing else. TIE never writes the private key out and no route returns
+it; a restart makes another. So a receipt that this key signed came from
+the start this evidence describes, and saved evidence is enough to check
+that later: the nonce makes evidence fresh, which this does not need.
+
+It is a key in guest memory, not in the vTPM: only Azure's vTPM is inside
+the trust boundary, and one rule for all three clouds is simpler than two.
+What that costs is small, since root in the guest, who could read the key,
+could also make the vTPM sign.
+
 ## Libraries and what each does
 
 No cryptography is implemented in TIE. The attestation key stays in the
 vTPM and the report key in AMD's secure processor, which make every
-signature; the server only marshals TPM commands or asks the kernel's
-`sev-guest` driver for a report.
+signature in the evidence; the server only marshals TPM commands or asks the kernel's
+`sev-guest` driver for a report. Receipts are signed by Go's `crypto/ed25519`.
 The verifier uses:
 
 | library | used for |
 |---|---|
-| Go standard library | SHA-256 (measurements, nonce, replay, the TLS key), crypto/rsa (quote signatures, PKCS#1 v1.5), crypto/x509 and encoding/asn1 (certificates), crypto/tls (the connection's key), crypto/rand (nonce) |
+| Go standard library | SHA-256 (measurements, nonce, replay, the TLS and receipt keys), crypto/ed25519 (receipts: the key, signing, checking), crypto/rsa (quote signatures, PKCS#1 v1.5), crypto/x509 and encoding/asn1 (certificates), crypto/tls (the connection's key), crypto/rand (nonce) |
 | [go-tpm](https://github.com/google/go-tpm) `tpm2` (Google, Apache-2.0) | TPM 2.0 command and structure marshalling on the server (`/dev/tpmrm0`) and parsing in the verifier |
 | [go-sev-guest](https://github.com/google/go-sev-guest) `abi`, `verify` (Google, Apache-2.0) | parsing the SNP report, checking its signature and the VCEK/VLEK chain against AMD's roots embedded in it (verifier); on the server, `client` asks for reports (`/dev/sev-guest` or configfs-tsm, with go-configfs-tsm) and `verify` fetches a missing VCEK from AMD's KDS |
 | [go-tpm-tools](https://github.com/google/go-tpm-tools) `simulator` (tests only) | the TCG reference TPM (Microsoft's ms-tpm-20-ref, C, cgo) for `make test-attest` |
@@ -334,8 +356,15 @@ TDX on Google.
   the engine opens it; mount it read-only (the image is read-only already).
 - **Per start, not per answer**: the evidence says what the server ran
   and that the connection ends in it, for as long as the connection is
-  open; it is not a record a third party can check about one answer later
-  ([Future](#future)).
+  open. For a record of one answer that can be checked later, ask for a
+  [receipt](RECEIPTS.md#signed-receipts) and keep the evidence of that start.
+- **The receipt key is in guest memory**: root in the guest can read it
+  and sign anything with it, as root can make evidence for files the
+  server does not run. Swap or a memory dump of the guest would hold it too.
+- **Whose VM it was**: the evidence names the hardware, the firmware and
+  what the guest says it measured, not who runs the guest. Someone with a
+  confidential VM of their own can have any digests and a key of theirs
+  covered. Evidence from a third party is worth what you know of the VM.
 - **AK certificate chain** (Azure's vTPM CA to Microsoft's root): reported,
   not checked.
 - **TPM object slots**: Azure's vTPM has three; the server keeps none
@@ -380,6 +409,8 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   given (`--image-digest` takes the digest instead). `--config` refuses an
   `LLM.CFG` with a `token=` line (read as `cfg.asm` reads it), since the
   image would not have started with it.
+- **Receipts.** The image's [receipts](RECEIPTS.md) are unsigned: it makes
+  no receipt key, and its evidence names none.
 - **Not covered.** The token from the VM's user data (read after boot) and
   anything the host writes later are not measured; nor are the other user
   data lines (`TIE_ALLOW_UNPROTECTED_MEMORY`, `TIE_TCP_PEER_CONNS`,
@@ -401,8 +432,9 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   `tls` event: verifies against its own key, fails against another key and
   when the server measured none. The HTTP path over TLS (the server with
   `-tags tpmsim,attest`): the evidence's `tls` event is the key the
-  client's connection was made with, another key fails, answers carry no
-  receipt. A reloaded certificate for the measured key is taken, one for
+  client's connection was made with, another key fails; receipts asked for,
+  streamed and not, verify against the evidence and fail against that of
+  the server's next start. A reloaded certificate for the measured key is taken, one for
   another key refused. The verifier against evidence recorded on Azure
   (`server/internal/attest/verify/testdata`): it verifies, and a flipped
   byte in the SNP report, changed runtime data, another nonce, another
@@ -423,7 +455,8 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   and a terminator's key exactly one (the TLS key); the same evidence
   against AMD's real roots fails the chain (the served chain is not
   trusted); a VLEK report without its certificate fails; a VCEK missing
-  from the host's table is filled by the fetch at start.
+  from the host's table is filled by the fetch at start. Signed receipts:
+  [RECEIPTS.md](RECEIPTS.md#tests).
 - AWS, c6a.large (2 vCPU, AMD EPYC Milan, `AmdSevSnp=enabled`), us-east-2,
   and Google Cloud, n2d-standard-2 SEV_SNP Confidential VM (Milan),
   us-central1-a, both Ubuntu 24.04 (kernel 7.0), December 8, 2026: on each,
@@ -488,7 +521,9 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   start, `/v1/attestation` 404. It is 2.1 MB smaller (linux/amd64 7.8 MB
   against 9.9 MB stripped). The attest build has no verifier code
   (`go-sev-guest/verify`, `internal/attest/verify`).
-- Not tested: `scripts/tie build FILE.gguf --attest` for a model of your
+- Not tested: signed receipts on a confidential VM (the `receipt` event is
+  extended and quoted, or put in the report, by the code the other events
+  use); `scripts/tie build FILE.gguf --attest` for a model of your
   own (the row builds above ran); AWS eu-west-1, m6a/r6a and larger sizes
   (other launch measurements); Google zones other than us-central1-a;
   Genoa or Turin hosts; the arm64 attest image; a certificate
@@ -497,12 +532,3 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   launch measurements); `ATTEST_PCR` other than 15 on Azure; draft and Kev
   events on a real vTPM; `--fetch-certs` against AMD's KDS; the arm64
   server (no confidential VMs exist for it).
-
-## Future
-
-Receipts: a signed record per answer (request and answer digests, model,
-measured state) that a third party can check after the fact, for audit and
-compliance. Built once for the container and removed so the container and
-the bare-metal image attest the same way (per start or boot, the TLS key
-bound for the container). They return for both together, when a customer
-asks; the code is at tag `archive/attest-receipts`.

@@ -64,7 +64,14 @@ scripts/tie verify --attest https://your-server
 scripts/tie replay answer.json request.json --url http://localhost:8080
 ```
 
-A receipt shows that an answer follows from its input.  It isn't signed, so it doesn't show who produced it or when.  More: [docs/ATTESTATION.md](docs/ATTESTATION.md), [docs/RECEIPTS.md](docs/RECEIPTS.md).
+A receipt shows that an answer follows from its input.  On a server that attests, it's also signed with a key that the evidence names, so saved evidence shows later which engine and model gave the answer.  Neither shows when.
+
+```bash
+scripts/tie verify --attest https://your-server --save evidence/
+scripts/tie verify --receipt answer.json --evidence evidence/
+```
+
+More: [docs/ATTESTATION.md](docs/ATTESTATION.md), [docs/RECEIPTS.md](docs/RECEIPTS.md).
 
 ## Quick start
 

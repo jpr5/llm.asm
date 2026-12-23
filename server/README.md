@@ -31,7 +31,7 @@ The engine of the other architecture can run under qemu for testing:
 | `POST /v1/rerank` | relevance of documents to a query (`query`, `documents`, `top_n`, `return_documents`, optional `instruction`), results sorted by `relevance_score`, for Qwen3-Reranker: [Embeddings and reranking](#embeddings-and-reranking-v1embeddings-v1rerank) |
 | `GET /v1/models` | the one model, id `MODEL_NAME` (default `qwen3-0.6b`, for a llama, qwen2, granite, phi3 or gemma4 GGUF file its file name without `.gguf`), with the context the engine took in tokens (`context_length`, and `max_model_len` as vLLM names it); with `-kev-head` also a `models` list in Kev's shape (`kev-latest`, `jev-latest`) |
 | `GET /v1/build` | the image's build manifest (`/licenses/BUILD.JSON`, written by `scripts/tie build`): model sha256, sources, licences, recipe, exact-mode reference answer ([docs/build-your-own.md](../docs/build-your-own.md#the-build-manifest)); 404 when the image has none |
-| `GET /v1/attestation?nonce=HEX` | with `TIE_ATTEST=1`: the engine, server, manifest and model digests (and with TLS the certificate's key) measured at start, and evidence over the nonce (16 to 64 bytes) rooted in AMD's chain: on an Azure confidential VM a vTPM quote and the SEV-SNP report that ties the vTPM to it, on AWS and Google Cloud an SEV-SNP report carrying the nonce and the measurements ([docs/ATTESTATION.md](../docs/ATTESTATION.md)); 404 when attestation is off or not built in |
+| `GET /v1/attestation?nonce=HEX` | with `TIE_ATTEST=1`: the engine, server, manifest and model digests, the receipt key's (and with TLS the certificate's key) measured at start, and evidence over the nonce (16 to 64 bytes) rooted in AMD's chain: on an Azure confidential VM a vTPM quote and the SEV-SNP report that ties the vTPM to it, on AWS and Google Cloud an SEV-SNP report carrying the nonce and the measurements ([docs/ATTESTATION.md](../docs/ATTESTATION.md)); 404 when attestation is off or not built in |
 | `GET /healthz` | liveness: 200 while the process runs |
 | `GET /readyz` | readiness: 200 when the engine has loaded the model and is not shutting down, else 503 |
 | `GET /metrics` | Prometheus text format |
@@ -47,7 +47,7 @@ content as a string or an array of `text` parts; the last message must be
 (`text`, `json_object`, or `json_schema` with a schema of the subset in
 [docs/STRUCTURED.md](../docs/STRUCTURED.md): the reply is then a JSON value
 of the schema; a schema outside it is a 400 with code `invalid_schema`),
-`receipt` (`true`: a replay receipt with the answer, exact mode only,
+`receipt` (`true`: a replay receipt with the answer, exact mode only, signed when the server attests,
 [docs/RECEIPTS.md](../docs/RECEIPTS.md)), `prompt_date` (gpt-oss: the date its
 prompt carries, `YYYY-MM-DD`, default today),
 `stop` (only the
@@ -782,7 +782,7 @@ Every flag has an environment variable; the flag wins.
 | `-model` | `MODEL_PATH` | `/model/model.asmbin` | model file |
 | `-verify` | `TIE_VERIFY` | `1` | the [model check](#model-check-at-start): `0` starts without comparing the model file with its check file |
 | `-build-manifest` | `BUILD_MANIFEST` | `/licenses/BUILD.JSON` | build manifest served at `GET /v1/build`; a missing file: 404, a file that is not a JSON object under 1 MiB: the server does not start |
-| `-attest` | `TIE_ATTEST` | off | measure the engine, this binary, the build manifest, the model and, with TLS, the certificate's key before the engine starts (on Azure into a vTPM PCR; a reloaded certificate must keep that key), and serve `GET /v1/attestation`; the server does not start if the TPM or SEV-SNP guest device refuses, or if it was built without `-tags attest` ([docs/ATTESTATION.md](../docs/ATTESTATION.md)) |
+| `-attest` | `TIE_ATTEST` | off | measure the engine, this binary, the build manifest, the model and, with TLS, the certificate's key before the engine starts (on Azure into a vTPM PCR; a reloaded certificate must keep that key), serve `GET /v1/attestation`, and sign replay receipts with a key made and measured at start; the server does not start if the TPM or SEV-SNP guest device refuses, or if it was built without `-tags attest` ([docs/ATTESTATION.md](../docs/ATTESTATION.md)) |
 | `-attest-platform` | `ATTEST_PLATFORM` | `auto` | `azure` (vTPM), `sev-snp` (`/dev/sev-guest`, AWS and Google Cloud; in a container: `--device /dev/sev-guest` and a group that may open it), `auto`: `sev-snp` when a guest device answers, else `azure` |
 | `-attest-tpm` | `ATTEST_TPM` | `/dev/tpmrm0` | TPM device (in a container: `--device /dev/tpmrm0 --group-add <tss gid>`) |
 | `-attest-pcr` | `ATTEST_PCR` | 15 | PCR for the measurements, 8..15 |

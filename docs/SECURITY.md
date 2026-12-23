@@ -183,7 +183,9 @@ Container (`server/`):
   REPORT_DATA holds the nonce and the measurements. A
   client over HTTPS checks that the measured key is the one its connection
   was made with, so the channel ends in the attested server; a reloaded
-  certificate must keep that key. No cryptography in TIE: the vTPM or AMD's secure processor signs, go-tpm
+  certificate must keep that key. The server also makes a key in memory at
+  each start, measures it, and signs [replay receipts](RECEIPTS.md#signed-receipts)
+  with it (Go's `crypto/ed25519`). No cryptography in TIE: the vTPM or AMD's secure processor signs, go-tpm
   and go-sev-guest marshal, the verifier uses Go's standard library and
   go-sev-guest, with AMD's embedded roots ([ATTESTATION.md](ATTESTATION.md)). Tests:
   `make test-attest` (TPM simulator, go-sev-guest's test signer, recorded Azure evidence).
@@ -260,8 +262,12 @@ machine and file, in jinja2's sandbox, never in an image
   `verify=0` (`LLM.CFG`) turns the check off. A container built with
   `--attest` and run with `TIE_ATTEST=1` hashes the file at start and
   proves the digest to clients ([ATTESTATION.md](ATTESTATION.md)).
-- **A receipt is not a signature.** Anyone can write one. It shows that an
-  answer follows from its input, not who produced the answer or when. Its
+- **A receipt is signed only by a server that attests.** Anyone can write
+  an unsigned one: it shows that an answer follows from its input, not who
+  produced the answer or when. A signed one, checked against saved
+  evidence, shows which measured server made it, still not when, and as
+  far as nobody had root in that VM: the key is in the server's memory
+  ([RECEIPTS.md](RECEIPTS.md#signed-receipts)). A receipt's
   fingerprints do not contain the prompt, but a short or predictable
   request can be guessed by hashing guesses, so keep receipts as you
   would keep a log of who asked what.

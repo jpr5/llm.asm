@@ -2,7 +2,7 @@
 
 A receipt is a small JSON record that comes with an answer when you ask for one. It holds what it takes to produce the answer again and to check that it is the same. It holds fingerprints, not text, so it can sit in a log without giving away the prompt.
 
-[Asking for one](#asking-for-one) · [What it proves](#what-it-proves-and-what-it-does-not) · [Replaying](#replaying) · [What to keep](#what-to-keep) · [Format](#format) · [The model's fingerprint](#the-models-fingerprint)
+[Asking for one](#asking-for-one) · [What it proves](#what-it-proves-and-what-it-does-not) · [Replaying](#replaying) · [Signed receipts](#signed-receipts) · [What to keep](#what-to-keep) · [Format](#format) · [The model's fingerprint](#the-models-fingerprint)
 
 ## Asking for one
 
@@ -23,7 +23,8 @@ A request that cannot have a receipt is refused with a 400 and the code `receipt
 
 - It proves that the answer follows from this model file, this request and these settings. Anyone with the three can check it, on Intel, AMD or ARM, without trusting whoever made the receipt.
 - It does not prove that the answer is right.
-- It is not signed. Anyone can write one. It does not show who produced the answer, or that it was given on that day; `created` is only what the server's clock said.
+- Unless a server that attests made it, it is not signed: anyone can write one, and it does not show who produced the answer. [Signed receipts](#signed-receipts) do.
+- It does not show that the answer was given on that day; `created` is only what the server's clock said.
 - It covers the model's tokens, not what your application did with them.
 - An agent that called tools needs the tools' results in the request you keep.
 
@@ -51,9 +52,65 @@ NO MATCH: arithmetic: the receipt has "tie-exact/0.2", the replay "tie-exact/0.1
 
 Exit status 2 means the replay could not be run: no server, a server in a fast mode, a file that is no receipt. Another engine version, commit or arithmetic version is always "no match", even if the tokens agree, because the receipt names the engine it was made with. The model's name and the context length are not compared: two servers can differ there and give the same answer.
 
+## Signed receipts
+
+A container that attests ([ATTESTATION.md](ATTESTATION.md): built with `--attest`, run with `TIE_ATTEST=1` on a confidential VM) signs every receipt it gives. At start it makes an Ed25519 key in its own memory and measures it together with the engine, the server and the model, so the evidence for that start names the key. TIE writes the key nowhere, and it is gone when the server stops. There is nothing to switch on, and every other server's receipts are unsigned, as before.
+
+Save the evidence once for every start of the server, while it runs. After that the check is offline, and the server can be gone:
+
+```bash
+scripts/tie verify --attest https://HOST:8443 --token "$TOKEN" --manifest BUILD.JSON --save evidence/
+scripts/tie verify --receipt answer.json --evidence evidence/ --request request.json --manifest BUILD.JSON
+```
+
+`--receipt` takes the receipt or the whole answer that carried it. `--manifest` and `--snp-measurement` pin what the evidence must show, as they do for `--attest`; without them the check says which engine and model were measured, not that they are the ones you expect. It prints one line per check and exits with 0 if none failed, 1 if one did, 2 if it could not run:
+
+- the evidence itself, with every check of `tie verify --attest` except that the nonce is a new one and that the TLS key is the connection's: AMD's signature chain, the launch measurement, the measurements, the manifest;
+- the receipt's signature fits the receipt and its key;
+- the evidence names that key;
+- the receipt's model (and PLE table) is the measured one, and its engine version and commit are those of the measured build manifest;
+- with `--request`, the receipt was made for that request, byte for byte.
+
+**The evidence can be older or newer than the receipt.** A live check needs a new nonce, because evidence says what was running when it was made. Here the evidence has one job, to tie the key to the measurements, and a key belongs to one start only. Evidence from any moment of that start does it, whoever asked for it.
+
+**AMD's certificates expire**: the one behind AWS's reports after about a year, a chip's own after about seven. For evidence older than that, `--at YYYY-MM-DD` checks them as of the day the evidence was saved. That day is then your word, not something the evidence proves.
+
+### What a verified receipt proves
+
+- This receipt was made by a process that held a key measured, on an AMD SEV-SNP confidential VM, together with this engine, this server, this build manifest and this model. The key existed only in that server's memory.
+- Nothing in the receipt has changed since: the request's fingerprint, the settings, the fingerprints of the prompt's and the answer's tokens.
+
+### What it still does not prove
+
+- **That nobody with root in the VM interfered.** Root can read the key from the server's memory, or run another program that has the right digests measured with a key of its own. Someone who rents a confidential VM can do that too, so evidence is worth what you know of the VM it came from: save it yourself, from a server you or someone you trust runs. [ATTESTATION.md](ATTESTATION.md#limits-and-unknowns) has the whole list.
+- **When the answer was given.** `created` is signed, but it is still the server's clock. The key puts the answer after that start of the server, no more.
+- **That the answer is right.**
+- **That the text you hold is the answer.** The receipt has the fingerprint of the answer's tokens, not of its text. Replay it and compare the text.
+
+A replay and a signature answer different questions. `tie replay` shows that the answer follows from the model and the request, and trusts nobody. The signature shows which server gave it. `tie replay` reads signed receipts and leaves the signature alone.
+
+### The signature
+
+It is the receipt's last member. Everything before it is the unsigned receipt, byte for byte, and the format stays `replay-receipt/0`: a reader that does not know `signature` can ignore it.
+
+```json
+{"spec":"replay-receipt/0", … ,"created":1797987043,
+ "signature":{"alg":"ed25519","key":"MCowBQYDK2VwAyEA…","value":"…"}}
+```
+
+| Field | What it holds |
+|---|---|
+| `signature.alg` | `ed25519`, the only one |
+| `signature.key` | the public key, base64 of its SubjectPublicKeyInfo (DER): the text between the `BEGIN PUBLIC KEY` lines of a PEM file. Its SHA-256 is the `receipt` event of the matching evidence, which is how to find it among several |
+| `signature.value` | base64 of the 64-byte signature over the receipt without `signature`: the bytes from `{` to the end of `created`'s value, and `}` |
+
+The signature is over bytes. Blanks added or taken out do no harm, since the check removes them; keys in another order or a number written another way do. Keep the answer as it came.
+
+It can be checked without TIE's tools: `openssl pkeyutl -verify -pubin -rawin` for the signature, and the evidence as [ATTESTATION.md](ATTESTATION.md#the-evidence) describes it.
+
 ## What to keep
 
-The receipt, the request body byte for byte as it was sent, and the model file. The release that made the receipt must still be available too: its image or the source at `engine.commit`.
+The receipt, the request body byte for byte as it was sent, and the model file. The release that made the receipt must still be available too: its image or the source at `engine.commit`. For a signed receipt, also the evidence of the server start that made it: once the server has stopped, nobody can ask for it again.
 
 ## Format
 
@@ -88,6 +145,7 @@ The receipt, the request body byte for byte as it was sent, and the model file. 
 | `settings.prompt_date` | only for models whose template writes today's date into the prompt (gpt-oss), `YYYY-MM-DD`. A request can set it with `"prompt_date"`, which is how `tie replay` gets the same prompt on another day |
 | `output` | fingerprint and count of the token ids the model wrote, without the end-of-turn token, and why it stopped (`stop` or `length`) |
 | `created` | the answer's `created`: Unix time in seconds |
+| `signature` | only from a server that attests: [its signature](#the-signature) |
 
 What else a request can hold (`response_format`, `logit_bias`) is covered by `input.sha256` and used again from the request you kept.
 
@@ -125,12 +183,14 @@ The released ARM64 bare-metal images start in fast mode, so they refuse receipts
 - Exact mode only, and the CPU engines only.
 - The server cannot tell a build that is outside exact mode's definition ([EXACT.md](EXACT.md)): the x86 `AVX1=1` and `FAST_Q8=0` builds. Their receipts do not replay on other builds.
 - Chat completions only: `/v1/embeddings`, `/v1/rerank`, `/v1/decide` and `/v1/systemone` have none.
+- Only the container signs. The bare-metal images' receipts are unsigned, also on a confidential VM.
 
 ## Tests
 
 | Target | What it checks |
 |---|---|
 | `make test-server` (`receipt_test.go`) | the receipt's exact bytes, streamed and not; off by default; refused in fast mode, by an engine that cannot give the prompt's tokens and after the model file changed; gpt-oss's date; the arithmetic version against the golden suite |
+| `make test-attest` | signed receipts against the TPM simulator, go-sev-guest's test signer and the recorded evidence, through the server's API and `tie verify --receipt`: a good one, streamed and not; a changed one, field by field; one from another start; one whose model, PLE table, engine version or request is another; an unsigned one; evidence with the key written in; an expired certificate |
 | `make test-receipt-x86`, `test-receipt-a64` | the server with a real engine on a small model: prompt and output fingerprints against the token ids the engine's own CLI prints; `tie replay` matching, and naming each changed field |
 | `make test-sha256-x86`, `test-sha256-a64` | the bare-metal SHA-256: the official vectors, and Python's `hashlib` on 361 random messages, with the CPU's SHA instructions and without |
 | `make test-baremetal-receipt-x86`, `test-baremetal-receipt-a64` | the images under QEMU: the same receipts as the container's server byte for byte except `created`, replays in both directions, the refusals |

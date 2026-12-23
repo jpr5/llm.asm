@@ -521,9 +521,20 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   start, `/v1/attestation` 404. It is 2.1 MB smaller (linux/amd64 7.8 MB
   against 9.9 MB stripped). The attest build has no verifier code
   (`go-sev-guest/verify`, `internal/attest/verify`).
-- Not tested: signed receipts on a confidential VM (the `receipt` event is
-  extended and quoted, or put in the report, by the code the other events
-  use); `scripts/tie build FILE.gguf --attest` for a model of your
+- Signed receipts on AWS, c6a.large (AMD EPYC Milan, `AmdSevSnp=enabled`),
+  us-east-2, Ubuntu 24.04 (kernel 7.0), December 22, 2026: the image built
+  on the VM as above, in exact mode over https, checked from a Mac through
+  an SSH tunnel. The evidence passed every check with `receipt` as its last
+  event, manifest given and the launch measurement of December 8 pinned. A
+  plain and a streamed receipt verified with `--request`, and replayed to
+  the same tokens (the plain one to the same text). After a container
+  restart the old receipts failed against the new evidence and a new one
+  against the old, each on exactly one check, the key. With the VM
+  terminated, all of it checked the same offline. Recordings:
+  `testdata/aws-snp-receipt-*`, checked by `TestCloudReceipts`.
+- Not tested: signed receipts on Azure and Google Cloud (Azure: the
+  `receipt` event is extended into the PCR and quoted by the code the other
+  events use; Google Cloud: the code that ran on AWS); `scripts/tie build FILE.gguf --attest` for a model of your
   own (the row builds above ran); AWS eu-west-1, m6a/r6a and larger sizes
   (other launch measurements); Google zones other than us-central1-a;
   Genoa or Turin hosts; the arm64 attest image; a certificate

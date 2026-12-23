@@ -28,13 +28,14 @@ image takes its token from the user data it serves), the boot volume with
 with an error line; it is not treated as an attacker's input beyond that.
 
 Attestation (container, optional: an image built with `scripts/tie build
---attest`, run with `TIE_ATTEST=1` on an AMD SEV-SNP confidential VM:
-verified on Azure, AWS and Google Cloud) takes the
+--attest`, run with `TIE_ATTEST=1` on an AMD SEV-SNP confidential VM,
+verified on Azure, AWS and Google Cloud, or an Intel TDX one, verified on
+Google Cloud) takes the
 host out of one question: which engine and model are
 running. (A build of the x86-64 bare-metal image attests on Azure
 confidential VMs too, [ATTESTATION.md](ATTESTATION.md); the published
-images do not have it.) A client checks evidence rooted in AMD's signature chain (on
-Azure a vTPM quote, elsewhere the SNP report itself) over the measured
+images do not have it.) A client checks evidence rooted in AMD's or Intel's signature chain (on
+Azure a vTPM quote, elsewhere the SNP report or the TD quote itself) over the measured
 engine, server, build manifest, model and TLS key, so
 an HTTPS connection whose key matches ends in that server; the guest OS
 stays trusted ([ATTESTATION.md](ATTESTATION.md#what-it-proves)). On AWS
@@ -182,16 +183,18 @@ Container (`server/`):
   are hashed once, before the engine starts (on Azure, extended into a
   vTPM PCR); `GET /v1/attestation` (behind the token) gives, on Azure, a
   quote over the client's nonce and the SEV-SNP report that names the
-  vTPM's key, and on AWS and Google Cloud an SEV-SNP report whose
-  REPORT_DATA holds the nonce and the measurements. A
+  vTPM's key, and on AWS and Google Cloud an SEV-SNP report, or on Intel
+  TDX a TD quote, whose REPORT_DATA holds the nonce and the measurements; on
+  AWS Graviton, a NitroTPM document signed by AWS. A
   client over HTTPS checks that the measured key is the one its connection
   was made with, so the channel ends in the attested server; a reloaded
   certificate must keep that key. The server also makes a key in memory at
   each start, measures it, and signs [replay receipts](RECEIPTS.md#signed-receipts)
-  with it (Go's `crypto/ed25519`). No cryptography in TIE: the vTPM or AMD's secure processor signs, go-tpm
-  and go-sev-guest marshal, the verifier uses Go's standard library and
-  go-sev-guest, with AMD's embedded roots ([ATTESTATION.md](ATTESTATION.md)). Tests:
-  `make test-attest` (TPM simulator, go-sev-guest's test signer, recorded Azure evidence).
+  with it (Go's `crypto/ed25519`). No cryptography in TIE: the vTPM, AMD's secure processor,
+  Intel's quoting enclave or AWS signs, go-tpm
+  and go-sev-guest marshal, the verifier uses Go's standard library,
+  go-sev-guest and go-tdx-guest, with the embedded roots of AMD, Intel and AWS ([ATTESTATION.md](ATTESTATION.md)). Tests:
+  `make test-attest` (TPM simulator, go-sev-guest's test signer, evidence recorded on each platform).
 - Tests: `make test-server`, the fuzz targets of `server/fuzz_test.go`,
   the frame fuzz pass of `make test-worker-a64` / `test-worker-x86`.
 

@@ -354,7 +354,7 @@ Platform `tdx`, for Google Cloud's C3 and C4 Confidential VMs with TDX. Run and
 verified on one machine type, a c3-standard-4 ([Tested](#tested)); C4 has not
 been tried.
 
-**It needs a release after 0.8.3.** In the x86 engine of 0.5.5 to 0.8.3 (the
+**It needs release 0.8.4 or later.** In the x86 engine of 0.5.5 to 0.8.3 (the
 Qwen3.5 build excepted) a locked instruction straddles two cache lines. Linux
 traps that, and a TDX guest cannot switch the trap off to get past it, so the
 engine hangs on its first prompt. Seen on the code that followed 0.8.3, which

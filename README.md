@@ -51,14 +51,22 @@ The same description of Qwen3 runs on NVIDIA, AMD and Apple GPUs.  New hardware 
 
 Whoever approves an AI system wants to know what's really running, and whether an answer can be checked later.  Those are two different things, and TIE has one feature for each.
 
-**Attestation: proof of what's running.**  On an AMD SEV-SNP confidential VM, the server measures its engine, model and TLS key at start, and the hardware signs the evidence.  Run and verified on AWS, Azure and Google Cloud.  It's off by default: you build an image that has it, and start it with `TIE_ATTEST=1`.
+**Attestation: proof of what's running.**  The server measures its engine, model and TLS key at start, and the chip maker or the cloud signs the evidence:
+
+| Machine | Who vouches for it | Run and verified on |
+|---|---|---|
+| AMD SEV-SNP confidential VM | AMD | AWS, Azure, Google Cloud |
+| Intel TDX confidential VM | Intel | Google Cloud |
+| AWS Graviton | AWS | AWS |
+
+Graviton isn't a confidential VM: its memory isn't encrypted, and AWS signs the evidence, so `tie verify` accepts it only with `--attest-platform nitrotpm`.  Attestation is off by default: you build an image that has it, and start it with `TIE_ATTEST=1`.
 
 ```bash
 scripts/tie build model.gguf --name NAME --base REPO@COMMIT --license FILE --attest
 scripts/tie verify --attest https://your-server
 ```
 
-**Receipts: proof of what it said.**  Add `"receipt": true` to a chat request in exact mode, and the answer comes with a small record: fingerprints of the model file, the prompt and the answer, and every setting used.  Anyone with the same model can replay it later and get the same bytes.  Receipts work on the CPU engines and came after v0.8.3, so build from source until the next release.
+**Receipts: proof of what it said.**  Add `"receipt": true` to a chat request in exact mode, and the answer comes with a small record: fingerprints of the model file, the prompt and the answer, and every setting used.  Anyone with the same model can replay it later and get the same bytes.  Receipts work on the CPU engines.
 
 ```bash
 scripts/tie replay answer.json request.json --url http://localhost:8080
@@ -133,8 +141,7 @@ On most CPUs and models it's ahead of llama.cpp: 4% to 22% at writing text on Gr
 
 - **Ready-made NVIDIA GPU containers**.  Today you build your own
 - **NVIDIA Blackwell**
-- **Attestation on Intel and on ARM**, then on GPUs
-- **More models in the GPU images**
+- **Attestation on GPUs**
 - **Google Cloud's newer x86 machines** (C3 and later) for the bare-metal image, which runs on N2 there today
 - **A ready-made Mac download** for Apple GPUs
 

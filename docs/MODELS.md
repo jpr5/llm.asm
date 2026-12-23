@@ -30,7 +30,7 @@ Apple GPUs: [METAL.md](METAL.md).
 | Qwen3, 4-bit weights | `.asmbin` v4 with Q4_K or Q4_0 layer matrices (`--quant q4_k`, `--quant q4_0`) | real weights run on Graviton2-5 and an Apple M5; not on x86 hardware |
 | Qwen3.5-2B | `.asmbin` v3 | real weights run on Graviton2-5, an Apple M5 and an EPYC; test suites on synthetic models only |
 | Qwen3-8B, 14B, 32B | GGUF, `.asmbin` v2 / v1 with an untied LM head (both engines) | Qwen's Q8_0 GGUF files on Graviton4 (all three) and Sapphire Rapids (8B, 14B): perplexity within 0.5% of llama.cpp's, prompts 1.2–1.45× and decode 0.9–1.08× its speed on Graviton4; the `.asmbin` form on generated files only |
-| Qwen3.5-4B | `.asmbin` v3 | runs as the base of Kev-4B on Graviton3 (0.840 accuracy on Kev's test suite, against Kev's 0.838); not run as a chat model |
+| Qwen3.5-4B | `.asmbin` v3 | runs as the base of Kev-4B on Graviton3 (0.840 accuracy on Kev's test suite, against Kev's 0.838); as a chat model it runs from its GGUF file ([Qwen3.5](#qwen35)) |
 | Llama 3.2-1B Instruct | GGUF (both engines) | stock Q8_0 file: prompt ids and logits match a numpy reference, coherent answers; on Graviton4 and on EPYC Genoa and Sapphire Rapids, also through the server |
 | Qwen2.5 (and Qwen2.5-Coder, DeepSeek-R1-Distill-Qwen, same architecture) | GGUF (both engines) | stock Qwen2.5-0.5B-Instruct, Qwen2.5-Coder-1.5B-Instruct and DeepSeek-R1-Distill-Qwen-1.5B Q8_0 files, as above |
 | Mistral-7B-Instruct v0.3 | GGUF (both engines) | real weights on Graviton4, EPYC Genoa and Sapphire Rapids: answers and logits match the numpy reference, also through the server; prompt ids match llama.cpp's tokenizer; on Graviton4 prompts 1.3–1.5× and decode up to 1.2× llama.cpp's speed; on x86 the 8-bit file decodes at about llama.cpp's speed and reads prompts more slowly |
@@ -137,7 +137,7 @@ Row layouts, arithmetic and kernels: [aarch64/DESIGN.md](../aarch64/DESIGN.md), 
 | Model | Shape | `.asmbin` v3 | Status |
 |---|---|---:|---|
 | [Qwen3.5-2B](https://huggingface.co/Qwen/Qwen3.5-2B) | dim 2048, hidden 6144, 24 layers: 6 x (3 Gated DeltaNet + 1 gated attention), vocabulary 248,320 | 2,015,746,176 B | real weights run on Graviton2-5 and an Apple M5 (ARM engine) and on an EPYC (x86 build): golden token ids of the Hugging Face reference reproduced, same output on all machines. Test suites: synthetic models only |
-| [Qwen3.5-4B](https://huggingface.co/Qwen/Qwen3.5-4B) | dim 2560, hidden 9216, 32 layers: 8 x (3 Gated DeltaNet + 1 gated attention); DeltaNet 16 key heads and 32 value heads of 128; attention 16 heads / 4 KV heads of 256; vocabulary 248,320 | - | runs as the base of Kev-4B on Graviton3 (below). The chat model: Unsloth's `Qwen3.5-4B-Q4_K_M.gguf` (2,740,937,888 B) answered chat requests through the bare-metal image of each architecture under QEMU (the `qwen3.5-4b-q4_k_m` row, [DISTRIBUTION.md](DISTRIBUTION.md#model-matrix)); no quality or speed run yet |
+| [Qwen3.5-4B](https://huggingface.co/Qwen/Qwen3.5-4B) | dim 2560, hidden 9216, 32 layers: 8 x (3 Gated DeltaNet + 1 gated attention); DeltaNet 16 key heads and 32 value heads of 128; attention 16 heads / 4 KV heads of 256; vocabulary 248,320 | - | runs as the base of Kev-4B on Graviton3 (below). The chat model: Unsloth's `Qwen3.5-4B-Q4_K_M.gguf` (2,740,937,888 B) answered chat requests through the bare-metal image of each architecture under QEMU, and the release boots the x86-64 one on AWS, Azure and Google Cloud, where it answered (the `qwen3.5-4b-q4_k_m` row, [DISTRIBUTION.md](DISTRIBUTION.md#model-matrix)); no quality or speed run yet |
 
 The Qwen3.5-2B export has sha256 `9cc4697b605aa5dcea5bb2a9cf1be22eee13eccfc12f87c00d897589e8b44e94`.
 
@@ -390,7 +390,7 @@ Checked with that file:
 - The built-in chat template gives the text the file's template renders (jinja2) for a user turn with `enable_thinking` true, false and absent, on a small model with the file's vocabulary.
 - Memory: the peak resident size of the emulator process was 2,000,012 to 2,000,444 kB with the GGUF (the file is 1,964,856 kB) and 1,991,020 to 1,994,044 kB with the `.asmbin`, exact build, 2 threads, context 2048. The GGUF's tokenizer tables are built in memory (the merge table alone is 8 MB) where an `.asmbin`'s merge table is mapped from the file.
 
-Not compared: the project's own export of the Hugging Face checkpoint (not at hand: the weights of the two differ in any case, a stock file's `ssm_alpha` / `ssm_beta` are Q8_0 where the export has float32). On Graviton3 the file goes through the comparison with llama.cpp: perplexity within 0.1% of llama.cpp's ([VERIFICATION.md](VERIFICATION.md#quality-against-llamacpp)). Not run: other Qwen3.5 sizes as GGUF, the bare-metal image with a Qwen3.5 GGUF.
+Not compared: the project's own export of the Hugging Face checkpoint (not at hand: the weights of the two differ in any case, a stock file's `ssm_alpha` / `ssm_beta` are Q8_0 where the export has float32). On Graviton3 the file goes through the comparison with llama.cpp: perplexity within 0.1% of llama.cpp's ([VERIFICATION.md](VERIFICATION.md#quality-against-llamacpp)). Not run: Qwen3.5 sizes other than 2B and 4B as GGUF, the bare-metal image with this file.
 
 ### Tensor types
 
@@ -465,7 +465,7 @@ On Graviton3 its perplexity is within 0.4% of llama.cpp's on the same file ([VER
 
 On hardware (c7g.xlarge, bare-metal image, [BAREMETAL.md](BAREMETAL.md#models-on-the-image)): the stock `Qwen3-0.6B-Q8_0.gguf` and `Qwen3-1.7B-Q4_K_M.gguf` each boot as the image's model file, and the served completion equals the Linux binary's answer on the same file; 103.8 and 40.6 tokens/s; the Q4_K_M file is 1197 MiB in memory against 1056 MiB on disk, because its Q6_K tensors become 8-bit.
 
-Not done: real Q3_K, Q2_K and F16 files (see [tensor types](#tensor-types)), kernels for 5-, 6-, 3- or 2-bit weights, the legacy and IQ formats, a Qwen3.5 GGUF on the bare-metal image, the image with GGUF on other instance types, the native suites with GGUF files, GGUF versions 1 and 2, big-endian files. `tokenizer.ggml.pre` is not read: the pre-tokenizer's expression follows `general.architecture` ([Tokenizer](#tokenizer)).
+Not done: real Q3_K, Q2_K and F16 files (see [tensor types](#tensor-types)), kernels for 5-, 6-, 3- or 2-bit weights, the legacy and IQ formats, the image with GGUF on other instance types, the native suites with GGUF files, GGUF versions 1 and 2, big-endian files. `tokenizer.ggml.pre` is not read: the pre-tokenizer's expression follows `general.architecture` ([Tokenizer](#tokenizer)).
 
 ### Real files
 

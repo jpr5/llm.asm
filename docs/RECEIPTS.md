@@ -65,7 +65,7 @@ scripts/tie verify --receipt answer.json --evidence evidence/ --request request.
 
 `--receipt` takes the receipt or the whole answer that carried it. `--manifest` and `--snp-measurement` pin what the evidence must show, as they do for `--attest`; without them the check says which engine and model were measured, not that they are the ones you expect. It prints one line per check and exits with 0 if none failed, 1 if one did, 2 if it could not run:
 
-- the evidence itself, with every check of `tie verify --attest` except that the nonce is a new one and that the TLS key is the connection's: AMD's signature chain, the launch measurement, the measurements, the manifest;
+- the evidence itself, with every check of `tie verify --attest` except that the nonce is a new one and that the TLS key is the connection's: the signature chain of AMD, Intel or AWS, the launch measurement, the measurements, the manifest;
 - the receipt's signature fits the receipt and its key;
 - the evidence names that key;
 - the receipt's model (and PLE table) is the measured one, and its engine version and commit are those of the measured build manifest;
@@ -77,7 +77,7 @@ scripts/tie verify --receipt answer.json --evidence evidence/ --request request.
 
 ### What a verified receipt proves
 
-- This receipt was made by a process that held a key measured, on an AMD SEV-SNP confidential VM, together with this engine, this server, this build manifest and this model. (On [AWS Graviton](ATTESTATION.md#aws-graviton-nitrotpm) it is AWS that vouches for the measurements, not a CPU vendor, and the machine is not a confidential VM: `--receipt` takes such evidence only with `--attest-platform nitrotpm`.) The key existed only in that server's memory.
+- This receipt was made by a process that held a key measured, on an AMD SEV-SNP or Intel TDX confidential VM, together with this engine, this server, this build manifest and this model. (On [AWS Graviton](ATTESTATION.md#aws-graviton-nitrotpm) it is AWS that vouches for the measurements, not a CPU vendor, and the machine is not a confidential VM: `--receipt` takes such evidence only with `--attest-platform nitrotpm`.) The key existed only in that server's memory.
 - Nothing in the receipt has changed since: the request's fingerprint, the settings, the fingerprints of the prompt's and the answer's tokens.
 
 ### What it still does not prove

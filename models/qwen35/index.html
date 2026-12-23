@@ -80,7 +80,7 @@
     <thead><tr><th>Model</th><th>Status</th><th>Weights</th><th>Notes</th></tr></thead>
     <tbody>
       <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3.5-2B">Qwen3.5-2B</a></td><td class="st"><span class="badge ok">shipped</span> <a class="how" href="#build-qwen35-2b">how</a></td><td class="n" data-label="Weights">2.02 GB (Q8_0)</td><td class="q">Server image. Run on Graviton2 to 5, an Apple M5 and an AMD EPYC; output tokens match the official reference on our checks.</td></tr>
-      <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3.5-4B">Qwen3.5-4B</a>, Q4_K_M</td><td class="st"><span class="badge ok">shipped</span> <a class="how" href="#build-qwen35-4b">how</a></td><td class="n" data-label="Weights">2.74 GB (Q4_K_M)</td><td class="q">Unsloth&#39;s 4-bit file: server image and bare-metal image. Each release boots the x86-64 bare-metal image on AWS, Azure and Google Cloud and asks it a question; the ARM64 one has answered under QEMU. Also the base of <a href="/models/kev/">Kev-4B</a>.</td></tr>
+      <tr><td class="k"><a href="https://huggingface.co/Qwen/Qwen3.5-4B">Qwen3.5-4B</a>, Q4_K_M</td><td class="st"><span class="badge ok">shipped</span> <a class="how" href="#build-qwen35-4b">how</a></td><td class="n" data-label="Weights">2.74 GB (Q4_K_M)</td><td class="q">Unsloth&#39;s 4-bit file: server image and bare-metal image.  The bare-metal image uses 3.3 GiB of memory: take an 8 GiB instance.  Each release boots the x86-64 bare-metal image on AWS, Azure and Google Cloud and asks it a question; the ARM64 one has answered under QEMU. Also the base of <a href="/models/kev/">Kev-4B</a>.</td></tr>
     </tbody>
   </table></div>
 
@@ -153,7 +153,7 @@ TOKEN=$(openssl rand -hex 24)
 docker run -d --name tie --gpus all -p 8080:8080 -e API_KEY=$TOKEN ghcr.io/jpr5/tie:gpu-qwen3.5-4b-q4_k_m-$V
 until curl -fs localhost:8080/readyz &gt;/dev/null; do sleep 2; done   # the model loads first</code></pre><button type="button" class="copy" data-copy>Copy</button><span class="sr-only" role="status" data-copy-status></span></div>
     <ul class="gotchas">
-      <li>It starts in fast mode. Add <code>-e TIE_EXACT=1</code> for exact mode: the answers are then the CPU images&#39;, byte for byte.</li>
+      <li>It starts in fast mode. Add <code>-e TIE_EXACT=1</code> for exact mode: the answers are then the CPU images&#39;, byte for byte.  Add <code>&quot;receipt&quot;: true</code> to a chat request and the answer comes with <a href="/developers/#receipts">a receipt</a>, which replays on a CPU server too.</li>
       <li>One request at a time; the rest wait in a queue. <code>response_format</code> is for the CPU images.</li>
       <li>It runs as an ordinary user and has no CUDA in it. The host&#39;s driver runs the card.</li>
       <li>Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it <code>TLS_CERT</code> and <code>TLS_KEY</code>.</li>
@@ -264,7 +264,7 @@ curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TO
       <li>Each release&#39;s GPU AMIs answer a chat request on a real instance before they go public. The security group must allow TCP 8080 from your clients only.</li>
       <li>For another region, copy the AMI into your own account there: <code>aws ec2 copy-image --source-region us-west-2 --source-image-id $AMI --region REGION --name NAME</code>.</li>
       <li>One request at a time; the rest wait in a queue. This image is for chat: <code>response_format</code>, <code>/v1/decide</code> and <code>/v1/embeddings</code> are for the CPU images.</li>
-      <li>It starts in fast mode: the same request gives the same answer each time, but a long answer can differ from the CPU images&#39; exact mode. For exact mode, from v0.8.3 on, add a line <code>TIE_EXACT=1</code> to <code>ud.txt</code>: the answers are then the CPU images&#39;, byte for byte.</li>
+      <li>It starts in fast mode: the same request gives the same answer each time, but a long answer can differ from the CPU images&#39; exact mode. For exact mode, from v0.8.3 on, add a line <code>TIE_EXACT=1</code> to <code>ud.txt</code>: the answers are then the CPU images&#39;, byte for byte.  Add <code>&quot;receipt&quot;: true</code> to a chat request and the answer comes with <a href="/developers/#receipts">a receipt</a>, which replays on a CPU server too.</li>
       <li>Exact mode is slower: on an A10G it reads 4,096 tokens in 1.7 s, then writes each token in 13.4 ms. It also needs about the size of the weights again in GPU memory, so the longest context can be shorter.</li>
       <li>The image carries NVIDIA&#39;s signed GPU firmware, unmodified, under NVIDIA&#39;s licence (on the image as <code>/NVIDIA/LICENSE.txt</code>). There is no NVIDIA driver and no CUDA.</li>
       <li>The image has no TLS: keep it private, or behind a load balancer that terminates TLS. There is no SSH and no shell.</li>
@@ -436,7 +436,7 @@ curl -s http://$HOST:8080/v1/chat/completions -H &quot;Authorization: Bearer $TO
       <li>We booted this image on a g2-standard-4 with no external address, through an IAP tunnel; it was ready in about 30 seconds. The command here uses an external address instead.</li>
       <li>Exact mode is checked on AWS, on the A10G, L4 and L40S, and on Google Cloud, on the L4.</li>
       <li>One request at a time; the rest wait in a queue. This image is for chat: <code>response_format</code>, <code>/v1/decide</code> and <code>/v1/embeddings</code> are for the CPU images.</li>
-      <li>It starts in fast mode: the same request gives the same answer each time, but a long answer can differ from the CPU images&#39; exact mode. For exact mode, from v0.8.3 on, add a line <code>TIE_EXACT=1</code> to <code>ud.txt</code>: the answers are then the CPU images&#39;, byte for byte.</li>
+      <li>It starts in fast mode: the same request gives the same answer each time, but a long answer can differ from the CPU images&#39; exact mode. For exact mode, from v0.8.3 on, add a line <code>TIE_EXACT=1</code> to <code>ud.txt</code>: the answers are then the CPU images&#39;, byte for byte.  Add <code>&quot;receipt&quot;: true</code> to a chat request and the answer comes with <a href="/developers/#receipts">a receipt</a>, which replays on a CPU server too.</li>
       <li>Exact mode is slower: on an A10G it reads 4,096 tokens in 1.7 s, then writes each token in 13.4 ms. It also needs about the size of the weights again in GPU memory, so the longest context can be shorter.</li>
       <li>The image carries NVIDIA&#39;s signed GPU firmware, unmodified, under NVIDIA&#39;s licence (on the image as <code>/NVIDIA/LICENSE.txt</code>). There is no NVIDIA driver and no CUDA.</li>
       <li>The image has no TLS: keep it private, or behind a load balancer that terminates TLS. There is no SSH and no shell.</li>

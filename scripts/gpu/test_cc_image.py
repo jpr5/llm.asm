@@ -13,7 +13,6 @@ no GPU: what those need is not tested here.
 Needs qemu-system-x86_64, OVMF, swtpm, python3-virt-firmware, mtools,
 squashfs-tools. With /dev/kvm about 5 minutes, without about 10.
 """
-import base64
 import hashlib
 import json
 import logging
@@ -33,6 +32,9 @@ import urllib.request
 
 from virt.firmware.efi import devpath
 from virt.firmware.varstore import edk2
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from cc_image import carried, ours  # noqa: E402
 
 logging.disable(logging.CRITICAL)
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -60,6 +62,12 @@ os.write(1, head + data)
 def read(path):
     with open(path, "rb") as f:
         return f.read()
+
+
+def found(pattern, text):
+    """Whether the console shows it: as it stands, or once the kernel's lines are out of the middle of ours.
+    Every search goes through here, those for what must not be there too."""
+    return any(re.search(pattern, t, re.M) for t in (text, ours(text)))
 
 
 class Machine:
@@ -111,15 +119,18 @@ class Machine:
         while b := self.p.stdout.read1(65536):
             self.log += b.decode(errors="replace").replace("\r", "")
 
-    def wait(self, text, limit=WAIT):
-        """True once the console shows text (a pattern); False when the machine ended or the time is up."""
+    def has(self, pattern):
+        return found(pattern, self.log)
+
+    def wait(self, pattern, limit=WAIT):
+        """True once the console shows it; False when the machine ended or the time is up."""
         end = time.time() + limit
         while time.time() < end:
-            if re.search(text, self.log):
+            if self.has(pattern):
                 return True
             if self.p.poll() is not None:
                 self.reader.join(5)
-                return re.search(text, self.log) is not None
+                return self.has(pattern)
             time.sleep(0.2)
         return False
 
@@ -161,6 +172,30 @@ def replay(log):
     return {k: v.hex() for k, v in pcrs.items()}
 
 
+def digests(log):
+    """Where the SHA-256 digests of the events in PCR 4 and 7 lie in the boot log."""
+    sizes, places = {4: 20, 0xB: 32, 0xC: 48, 0xD: 64, 0x12: 32}, []
+    o = 32 + struct.unpack_from("<I", log, 28)[0]
+    while o + 12 <= len(log):
+        pcr, kind, count = struct.unpack_from("<III", log, o)
+        o += 12
+        for _ in range(count):
+            alg, = struct.unpack_from("<H", log, o)
+            if alg == 0xB and kind != 3 and pcr in (4, 7):
+                places.append(o + 2)
+            o += 2 + sizes[alg]
+        o += 4 + struct.unpack_from("<I", log, o)[0]
+    return places
+
+
+def damage(text, name, all_three):
+    """The console's text with a line of the kernel's in the middle of one that carries data, in one of its three goes or in all."""
+    at = [m.start() + 40 for m in re.finditer(r"carry [0-9a-f]{8} %s 3/" % name, text)]
+    for o in reversed(at if all_three else at[:1]):
+        text = text[:o] + "[    7.992354] a line of the kernel's\n" + text[o + 1:]
+    return text
+
+
 class Tests:
     def __init__(self, test, plain):
         self.test, self.plain, self.failed = os.path.abspath(test), os.path.abspath(plain), 0
@@ -188,6 +223,20 @@ class Tests:
 
     # --- cases ---
 
+    def case_console(self):
+        """No machine: a sentence of ours that the kernel's lines break on the console"""
+        want = "STOPPED: the kernel's command line is not the one"
+        run = "[    1.639800] Run /init as init process\n"
+        seen = "[    1.639795] x86/mm: passed\ntie-boot: STOPPED: the kernel's %scommand line is not the one this image was built with\n" % run  # on GitHub
+        self.check(not re.search(want, seen) and found(want, seen), "broken by one line: found")
+        self.check(found(want, seen.replace(run, run + "[   11.657237] ACPI: PM: state S5\n")), "broken by two: found")
+        self.check(found(want, seen.replace("not the", "n%sot the" % run)), "broken in two places: found")
+        self.check(found("x86/mm: passed$", seen) and found("Run /init as init process$", seen), "the kernel's own lines: found")
+        whole = "tie-boot: one\n" + run + "tie-boot: two\n"
+        self.check(ours(whole) == whole, "a kernel line between two of ours stays")
+        self.check(not found(want, seen.replace("not the one", "the one")), "another sentence, broken the same way: not found")
+        self.check(not found(want, seen.replace("command line", "[1] command line")), "what only looks like a line of the kernel's is not taken out")
+
     def case_contents(self):
         """Both images: no way in on the disk"""
         for out in (self.plain, self.test):
@@ -208,29 +257,41 @@ class Tests:
         with Machine(self.test, self.disk(self.test)) as m:
             if not self.check(m.wait("selftest: done"), "starts, with Secure Boot on and our keys", m):
                 return
-            lines = re.findall(r"^selftest: (ok|FAIL) (.*)$", m.log, re.M)
+            try:
+                said, log = carried(m.log, "said").decode(), carried(m.log, "log")
+            except ValueError as e:
+                self.check(False, "over the serial console: %s" % e, m)
+                return
+            lines = re.findall(r"^selftest: (ok|FAIL) (.*)$", said, re.M)
             for verdict, text in lines:
                 self.check(verdict == "ok", "inside: " + text[:150])
             self.check(len(lines) == 14, "inside: %d of 14 checks were made" % len(lines))
             want = json.loads(read(self.disk(self.test) + ".json"))["pcrs"]["sha256"]
-            have = dict(re.findall(r"tie-boot: PCR (\d+) sha256 ([0-9a-f]{64})", m.log))
+            have = dict(re.findall(r"tie-boot: PCR (\d+) sha256 ([0-9a-f]{64})", said))
             for n in ("4", "7", "12", "13"):
                 self.check(have.get(n) == want[n], "PCR %s is what the build says: %s" % (n, want[n]), None)
-            log = re.search(r"boot log: (\S+)", m.log)
-            got = replay(base64.b64decode(log[1])) if log else {}
+            got = replay(log)
             self.check(got.get(4) == have.get("4") and got.get(7) == have.get("7"), "the boot log gives the same PCR 4 and 7")
-            self.check("not used: ENGINE_PATH" in m.log, "a setting that is not ours in the user data is not used")
+            self.check(carried(damage(m.log, "log", False), "log") == log, "a line that the console breaks once is made up for")
+            try:
+                carried(damage(m.log, "log", True), "log")
+                self.check(False, "broken every time: taken all the same")
+            except ValueError as e:
+                self.check("1 of its" in str(e), "broken every time: %s" % e)
+            wrong = [bytes(log[:i]) + bytes([log[i] ^ 1]) + bytes(log[i + 1:]) for i in digests(log)]
+            self.check(len(wrong) > 4 and all(replay(w) != got for w in wrong), "a log with one bit of any digest changed would fail (%d tried)" % len(wrong))
+            self.check("not used: ENGINE_PATH" in said, "a setting that is not ours in the user data is not used")
             self.check(m.request("/v1/models", token=None)[0] == 401 and m.request("/v1/models", token="other")[0] == 401, "no token, wrong token: 401")
             status, a = m.request("/v1/chat/completions", body={"messages": [{"role": "user", "content": "hi"}], "max_tokens": 4})
             self.check(status == 200 and a["usage"]["completion_tokens"] > 0, "an answer over HTTPS with the token", m)
-            self.check(TOKEN not in m.log, "the token is not on the console")
+            self.check(not m.has(TOKEN), "the token is not on the console")
             seen = len(m.log)
             for line in ("", "root", "", "id", "echo $((40+2))"):
                 m.p.stdin.write(line.encode() + b"\r")
                 m.p.stdin.flush()
                 time.sleep(1)
             after = m.log[seen:]
-            self.check(not re.search(r"login|assword|uid=|^42$|[#$] $", after, re.M), "typing root and commands on the serial console: nobody answers")
+            self.check(not found(r"login|assword|uid=|^42$|[#$] $", after), "typing root and commands on the serial console: nobody answers")
             self.check(m.request("/healthz", token=None)[0] == 200, "still serving")
 
     def case_unsigned(self):
@@ -255,7 +316,7 @@ class Tests:
         with Machine(self.test, disk) as m:
             denied = m.wait(r"Access Denied|Security Violation", WAIT / 2)
             time.sleep(5)
-            self.check(denied and "Linux version" not in m.log and "tie-boot" not in m.log, "%s: refused" % what, m)
+            self.check(denied and not m.has("Linux version|tie-boot"), "%s: refused" % what, m)
 
     def case_verity(self):
         """One changed byte on the system partition: the machine stops"""
@@ -272,7 +333,7 @@ class Tests:
             del img
             with Machine(self.test, disk) as m:
                 stopped = m.wait("Kernel panic")
-                self.check(stopped and re.search("verity.*corrupted", m.log) and "starting the server" not in m.log, "%s: stopped" % what, m)
+                self.check(stopped and m.has("verity.*corrupted") and not m.has("starting the server"), "%s: stopped" % what, m)
 
     def page(self, system):
         """Where the 128 KiB of random bytes are: found by what is in them, as they cannot be compressed."""
@@ -284,24 +345,23 @@ class Tests:
         """A command line from outside: not taken"""
         want = read(self.plain + "/cmdline").decode()
         with Machine(self.plain, self.disk(self.plain), nvme=True, options=EXTRA + " rdinit=/x init=/x") as m:
-            m.wait("STOPPED")
+            stopped = m.wait("STOPPED: the GPU")
             got = re.search(r"Command line: (.*)", m.log)
-            self.check(got and got[1].strip() == want and "PCR 12 sha256 " + "0" * 64 in m.log,
+            self.check(got and got[1].strip() == want and m.has("PCR 12 sha256 " + "0" * 64),
                        "from the boot entry: the kernel has only the one in the boot file, PCR 12 is zero", m)
-            self.check("STOPPED: the GPU" in m.log, "from the boot entry: tie.gpu=none is not taken")
+            self.check(stopped, "from the boot entry: tie.gpu=none is not taken", m)
         # systemd's stub does take this one, and measures it into PCR 12
         with Machine(self.plain, self.disk(self.plain), nvme=True, smbios="io.systemd.stub.kernel-cmdline-extra=" + EXTRA) as m:
             self.check(m.wait("STOPPED: the kernel's command line is not the one"), "from the machine's SMBIOS: stops before it reads the disk", m)
         with Machine(self.plain, self.disk(self.plain), nvme=True, smbios="io.systemd.stub.kernel-cmdline-extra=rdinit=/bin/sh") as m:
-            self.check(m.wait("Kernel panic") and "tie-boot" not in m.log, "another first program, from there: there is none", m)
+            self.check(m.wait("Kernel panic") and not m.has("tie-boot"), "another first program, from there: there is none", m)
 
     def case_plain(self):
         """The real image where it must not serve"""
         with Machine(self.plain, self.disk(self.plain)) as m:
             self.check(m.wait("STOPPED: the GPU: nvidia.ko: no NVIDIA card"), "no GPU: stops, and says so", m)
-            self.check("starting the server" not in m.log and m.request("/healthz")[0] == 0, "and opens no port")
-            m.p.wait(60)
-            self.check("Power down" in m.log, "and turns the machine off", m)
+            self.check(not m.has("starting the server") and m.request("/healthz")[0] == 0, "and opens no port")
+            self.check(m.wait("Power down", 60), "and turns the machine off", m)
         with Machine(self.plain, self.disk(self.plain), user_data="# nothing\n") as m:
             self.check(m.wait("STOPPED: .*no TIE_TOKEN"), "no token in the user data: stops", m)
         with Machine(self.plain, self.disk(self.plain), user_data="") as m:
@@ -316,7 +376,7 @@ def main(a):
     t = Tests(a[0], a[1])
     print("QEMU with %s" % ("KVM" if KVM else "TCG: no /dev/kvm here"))
     try:
-        for name in a[2:] or ["contents", "good", "unsigned", "verity", "options", "plain"]:
+        for name in a[2:] or ["console", "contents", "good", "unsigned", "verity", "options", "plain"]:
             f, start = getattr(t, "case_" + name), time.time()
             print("%s: %s" % (name, f.__doc__), flush=True)
             f()

@@ -16,13 +16,16 @@ only Python.
   unsign IN.ko OUT.ko       a kernel module without its signature
   resign IN.ko OUT.ko SIG   a kernel module with SIG (CMS, DER) as its signature
 """
+import base64
 import hashlib
 import json
 import os
+import re
 import stat
 import struct
 import sys
 import uuid
+import zlib
 
 # who put a key into the lists: any number will do, but it is measured
 OWNER = uuid.UUID("7f0c2f5e-52f5-4d0f-9a5b-2f7c6c1d54e1").bytes_le
@@ -124,6 +127,28 @@ def unsign(ko):
         sys.exit("cc_image.py: the module has no signature")
     end = len(ko) - len(MODULE_MAGIC)
     return ko[:end - 12 - struct.unpack(">I", ko[end - 4:end])[0]]
+
+
+def ours(text):
+    """The serial console's text without the kernel's lines that begin in the middle of another line, so that
+    the other line is whole again. The kernel writes a line of its own in one go; a program's can be broken."""
+    return re.sub(r"(?<=[^\n])(?:\[ *[0-9]+\.[0-9]{6}\] [^\n]*\n)+", "", text)
+
+
+def carried(text, name):
+    """What tie-boot's self test sent over the serial console under that name (server/cmd/tie-boot/carry.go),
+    put together from the lines that came through whole. ValueError if some never did."""
+    parts, count = {}, 0
+    for m in re.finditer(r"carry ([0-9a-f]{8}) (%s ([0-9]+)/([0-9]+) ([A-Za-z0-9+/=]*)) \." % re.escape(name), text):
+        if zlib.crc32(m[2].encode()) == int(m[1], 16):
+            parts[int(m[3])], count = base64.b64decode(m[5], validate=True), int(m[4])
+    lost = [i for i in range(count) if i not in parts]
+    if not count or lost:
+        raise ValueError("%s: %s of its %d lines did not come through whole" % (name, len(lost) or "none", count))
+    data = b"".join(parts[i] for i in range(1, count))
+    if hashlib.sha256(data).digest() != parts[0]:
+        raise ValueError(name + ": not what was sent")
+    return data
 
 
 def main(a):

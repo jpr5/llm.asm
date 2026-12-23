@@ -16,7 +16,6 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -38,7 +37,7 @@ const (
 	userData = "http://169.254.169.254/computeMetadata/v1/instance/attributes/user-data"
 )
 
-func say(format string, a ...any) { fmt.Printf("tie-boot: "+format+"\n", a...) }
+func say(format string, a ...any) { tell("tie-boot: " + fmt.Sprintf(format, a...)) }
 
 func main() {
 	if os.Getpid() != 1 {
@@ -497,14 +496,15 @@ func selftest(name string, ok bool, got any) {
 	if !ok {
 		verdict = "FAIL"
 	}
-	fmt.Printf("selftest: %s %s: %v\n", verdict, name, got)
+	tell(fmt.Sprintf("selftest: %s %s: %v", verdict, name, got))
 }
 
 func selftestModules() {
 	// the firmware's boot log, for the test to compare with the PCRs that the
 	// build expects
 	log, err := os.ReadFile("/sys/kernel/security/tpm0/binary_bios_measurements")
-	selftest("boot log", err == nil, base64.StdEncoding.EncodeToString(log))
+	selftest("boot log read", err == nil && len(log) > 0, err)
+	carry(os.Stdout, "log", log)
 	refused := func(err error) bool { return err == syscall.EKEYREJECTED || err == syscall.ENOKEY }
 	for _, m := range []string{"unsigned.ko", "foreign.ko", "changed.ko"} {
 		err := loadModule("/test/" + m)
@@ -581,5 +581,10 @@ func selftestRunning() {
 		f.Close()
 	}
 	selftest("one port open: 8443", slices.Equal(ports, []string{"tcp6/20FB"}), ports)
-	fmt.Println("selftest: done")
+	record.Lock()
+	carry(os.Stdout, "said", []byte(record.String()))
+	record.Unlock()
+	for range 3 {
+		fmt.Println("selftest: done")
+	}
 }

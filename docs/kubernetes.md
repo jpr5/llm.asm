@@ -178,10 +178,16 @@ same class). The chart's security settings are the CPU images': user
 65532, read-only root, no capability. One pod takes one whole GPU and serves
 one request at a time; `replicaCount` adds GPUs.
 
+A Tesla V100 node takes the same chart and image.  It needs NVIDIA's 580 driver
+in its proprietary form, and runs fewer files ([gpu/README.md](../gpu/README.md#the-gpu-container),
+"Tesla V100"); with any other, the container stops and its log says why.  In a
+cluster with several kinds of GPU, choose the node with a `nodeSelector`.
+
 Run on December 22, 2026: k3s v1.37.4 on one A10G (AWS g5.xlarge), NVIDIA's
 driver 610.43.02, device plugin v0.18.0, Qwen3-4B Q4_K_M: the pod turned ready
-and answered a chat request. Not run: a managed cluster, more than one GPU or
-node, time-slicing, MIG.
+and answered a chat request. Not run: a V100 node (the container has run on a
+V100 under Docker, with the chart's user and restrictions), a managed cluster,
+more than one GPU or node, time-slicing, MIG.
 
 ## Pinning a release
 

@@ -1,6 +1,6 @@
-# One NVIDIA GPU a pod (A10G, L4 or L40S), on nodes with NVIDIA's kernel
-# driver and NVIDIA's device plugin: the GPU container (gpu/README.md, "The
-# GPU container"), one whole GPU, one request at a time.
+# One NVIDIA GPU a pod (A10G, L4 or L40S; a V100 for some files), on nodes with
+# NVIDIA's kernel driver and NVIDIA's device plugin: the GPU container
+# (gpu/README.md, "The GPU container"), one whole GPU, one request at a time.
 #   helm install tie deploy/helm/tie -f deploy/helm/tie/examples/nvidia-gpu.yaml \
 #     --set image.tag=gpu-qwen3-4b-q4_k_m-vVERSION
 # An image of your own: --set image.repository=REPOSITORY,image.tag=TAG.

@@ -64,6 +64,7 @@ func verifySNP(r *Result, ev *attest.Evidence, exp Expect) {
 	err = snpverify.SnpAttestation(&spb.Attestation{Report: rep, CertificateChain: chain}, snpOptions(exp))
 	r.add(err == nil, "SEV-SNP report signed by %s, chained to AMD's root%s", key, errSuffix(err))
 	checkSNPPolicy(r, rep.GetPolicy())
+	noteSNPFirmware(r, rep.GetReportedTcb())
 	r.add(rep.GetVmpl() == 0, "report from VMPL0 (the guest kernel), VMPL %d", rep.GetVmpl())
 	rd := rep.GetReportData()
 	r.add(len(rd) == 64 && bytes.Equal(rd[:32], attest.QualifyingData(exp.Nonce)), "report is %s: REPORT_DATA starts with SHA-256(nonce)", exp.fresh())
@@ -88,4 +89,8 @@ func checkSNPPolicy(r *Result, policy uint64) {
 	r.add(err == nil && !p.Debug, "guest policy: debugging off")
 	// a migration agent is a VM the host picks; it gets the guest's memory
 	r.add(err == nil && !p.MigrateMA, "guest policy: no migration agent")
+}
+
+func noteSNPFirmware(r *Result, tcb uint64) {
+	r.note("warn", "SEV-SNP firmware level NOT judged: the chip reports TCB %016x, and nothing here says if AMD has fixed holes since; nor were AMD's certificates checked for revocation", tcb)
 }

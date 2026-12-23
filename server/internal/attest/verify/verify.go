@@ -398,6 +398,7 @@ func verifyAzureSNP(r *Result, ev *attest.Evidence, hcl *attest.HCLReport, exp E
 	err = snpverify.SnpAttestation(&spb.Attestation{Report: rep, CertificateChain: chain}, snpOptions(exp))
 	r.add(err == nil, "SEV-SNP report signed by the chip's VCEK, chained to AMD's root%s", errSuffix(err))
 	checkSNPPolicy(r, rep.GetPolicy())
+	noteSNPFirmware(r, rep.GetReportedTcb())
 	r.add(rep.GetVmpl() == 0, "report from VMPL0 (the paravisor), VMPL %d", rep.GetVmpl())
 	checkLaunch(r, ev.Platform.Type, hex.EncodeToString(rep.GetMeasurement()), exp.SNPMeasurements)
 	return rep.GetReportData()
@@ -472,6 +473,9 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 	man, src := exp.Manifest, "the given manifest"
 	if man == nil {
 		man, src = ev.Build, "the served manifest"
+		if man != nil {
+			r.note("warn", "the build manifest is the server's own: what follows shows which model it measured, not that it is the one you expect (--manifest)")
+		}
 	}
 	if man == nil {
 		r.note("warn", "no build manifest: the model digest %s is not compared with one", events["model"].SHA256)
@@ -491,8 +495,10 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 		if r.add(json.Unmarshal(man, &m) == nil, "build manifest parses") {
 			r.add(m.Model.SHA256 != "" && events["model"].SHA256 == m.Model.SHA256,
 				"measured model %s is the manifest's model %s", short(events["model"].SHA256), short(m.Model.SHA256))
-			if ev.Kind != attest.KindBareMetal && exp.EngineSHA256 == "" && m.Reference.EngineSHA256 != "" {
-				if arch, sure := machine(ev); m.Reference.Platform == "linux/"+arch {
+			if ev.Kind != attest.KindBareMetal && exp.EngineSHA256 == "" {
+				if arch, sure := machine(ev); m.Reference.EngineSHA256 == "" {
+					r.note("warn", "measured engine NOT compared: the manifest has no digest of one (--engine-sha256)")
+				} else if m.Reference.Platform == "linux/"+arch {
 					r.add(events["engine"].SHA256 == m.Reference.EngineSHA256, "measured engine is the one the manifest's reference was recorded with")
 				} else if sure {
 					r.note("warn", "measured engine NOT compared: the manifest's is for %s, this machine is linux/%s (--engine-sha256)", m.Reference.Platform, arch)
@@ -501,6 +507,9 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 				}
 			}
 		}
+	}
+	if ev.Kind != attest.KindBareMetal && exp.ServerSHA256 == "" {
+		r.note("warn", "measured server %s NOT compared with anything: it is the program that answers, and what it measured is its word (--server-sha256)", short(events["server"].SHA256))
 	}
 	if exp.EngineSHA256 != "" {
 		r.add(strings.EqualFold(events["engine"].SHA256, exp.EngineSHA256), "measured engine is the expected one")

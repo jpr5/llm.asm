@@ -233,7 +233,7 @@ against; it holds for one start of the server, so save it after each.
 | REPORT_DATA (`sev-snp`) | the first 32 bytes are SHA-256(nonce), so the report was made for this request; the last 32 are the events replayed from zero |
 | the measurements | the events, replayed from the recorded base value (Azure) or from zero (`sev-snp`, where a base other than zero fails), give the quoted PCR 15 or REPORT_DATA's measurement value; names in the fixed order |
 | the TLS key | over https: the `tls` event equals SHA-256 of the SubjectPublicKeyInfo of the certificate this connection was made with (every connection of the run must present the same key); over plain HTTP, a warning that nothing ties the connection to the server |
-| what runs | the measured manifest is byte for byte the one given (`--manifest`; default the served one, which checks only consistency); the measured model sha256 is the manifest's; the measured engine is the one the manifest's reference answer was recorded with, if that is an engine for this machine: a confidential VM is x86-64 whatever `arch` in the evidence says, and on `nitrotpm` `arch` is only the server's word; a warning says when the engine was not compared; `--engine-sha256`, `--server-sha256`, `--pcr N=HEX` pin more |
+| what runs | the measured manifest is byte for byte the one given (`--manifest`; default the served one, which checks only consistency, and a warning says so); the measured model sha256 is the manifest's; the measured engine is the one the manifest's reference answer was recorded with, if that is an engine for this machine: a confidential VM is x86-64 whatever `arch` in the evidence says, and on `nitrotpm` `arch` is only the server's word; a warning says when the engine was not compared; `--engine-sha256`, `--server-sha256`, `--pcr N=HEX` pin more |
 
 Informational lines: the Azure AK certificate's issuer (Azure's vTPM CA;
 the chain to Microsoft's root is not checked), the VM configuration the
@@ -737,6 +737,13 @@ which is refused), with a made-up GPU inside recorded evidence, and on a real ca
 
 ## Limits and unknowns
 
+- **SEV-SNP firmware level and revocation**: the verifier shows the TCB the chip
+  reports and holds it to no minimum, and it does not ask AMD whether a
+  certificate was revoked. A warning says so. On Intel TDX `--fetch-certs`
+  checks both.
+- **The server binary** is measured and shown. It is what measured the rest, so
+  give `tie verify` its digest from the image you built (`--server-sha256`);
+  without it a warning says that it was compared with nothing.
 - **Guest OS in the trust base** (container path), as above. Pin PCRs 0-7
   to a known image and keep shell access off for anything stronger.
 - **Launch measurement**: Microsoft does not publish the paravisor's

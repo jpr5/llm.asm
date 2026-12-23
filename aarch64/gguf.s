@@ -3801,19 +3801,6 @@ gg_tname:
         bl      ld_add_item
         cbnz    x0, .Lgp_range
 .endm
-// one F32 vector of \nreg floats for the layer table field \off
-.macro  PLAN_VECF kind, nreg, off
-        add     x0, x23, #\kind
-        mov     x1, #GG_TYPE_F32
-        mov     x2, \nreg
-        mov     x3, #0
-        lsl     x4, \nreg, #2
-        bl      gg_tensor
-        lsl     x1, \nreg, #2
-        add     x2, x24, #\off
-        bl      ld_add_item
-        cbnz    x0, .Lgp_range
-.endm
 // run \seg of the matrix being put together at sp: tensor kind \kind, \mreg
 // rows of \kreg. The runs of one matrix have one weight type in the engine
 // (their types in the file may differ: all but Q4_K become Q8_0).

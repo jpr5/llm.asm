@@ -4,6 +4,16 @@ MR_NOTE includes this file once per pass: numbers, texts, pointers, and one pass
 MR_NOTE is here once. How an architecture carries it out (kernels, layouts, reading) is in the loader.
 MR_NOTE Text of a note: no quotes, no semicolons. The last argument of a name is the x86 build that knows it:
 MR_NOTE 1 build/asm-llm, 2 build/asm-llm-qwen35, 3 both. The ARM64 engine is one build and knows all.
+MR_NOTE
+MR_NOTE The rows decide what a file may have and what the engines make of it: names, types, shapes, families and
+MR_NOTE their keys, limits, templates. In the loaders are the kernels, the places of the tensors, the reading, the
+MR_NOTE conversions, the tokenizer and the arithmetic on the header. scripts/test_gguf_faults.py holds the two
+MR_NOTE loaders against each other on files with one fault. What differs on purpose, never an answer:
+MR_NOTE builds: the x86-64 build a file is not for does not know its keys or tokenizer, and says so in other words
+MR_NOTE order: where one fault contradicts two tensors, or a file has two faults, x86-64 may name another one than
+MR_NOTE ARM64: it checks the fused tensors of phi3 first, and the biases of qwen2, the experts of nemotron_h_moe
+MR_NOTE and the own tensors of qwen4exp after the layers
+MR_NOTE kernels: Mamba-2 channels come 32 at a time on x86-64. Q5_0 experts are Q5_0 rows there, Q8_0 on ARM64
 
 MR_NOTE ---- tensor types: name, GGUF number, weights per block, bytes per block, 1: a matrix may have it ----
 MR_TYPE F32,    0,  32,  128, 1

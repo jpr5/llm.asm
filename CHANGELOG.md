@@ -2,17 +2,19 @@
 
 What changed for people running TIE, newest first.  Downloads and image ids for each version: [releases](https://github.com/jpr5/llm.asm/releases).
 
-## Unreleased
+## v0.8.6 (December 23, 2026)
+
+**A bug-fix release.  Upgrade and ask again if you use `/v1/decide` on an ARM CPU with a Q8_0 file of Granite 4.0-H or Nemotron 3.**
 
 **Fixed**
-- On ARM, `/v1/decide` gave wrong probabilities for Q8_0 files of Granite 4.0-H and Nemotron 3, from v0.7.0 on: for every question after the first, and for the options after one of several tokens.  A server with `SLOTS=1` was right.  If you saved decisions from them, ask again.  `/v1/decide` gives no receipts, so none of yours is affected.
-- A token that a grammar rules out or that you banned can't come out of a sampled answer any more.  With `top_p` at 1 it could, very rarely.
-- A temperature just above 0 gives the answer of temperature 0.  Below about 1e-37 it gave wrong tokens.
-- A Qwen3.5 answer can't turn into nonsense any more when one of the model's internal values gets extremely small: on CPUs, and in exact mode on NVIDIA and Apple GPUs.  We found this in the code, and haven't seen it happen with a real model.
-- These three were wrong in exact mode too.  Only answers that were wrong change, so its arithmetic is still `tie-exact/0.1`, and your other receipts give the same tokens as before.  A receipt for one of the wrong answers replays only on the release that made it, and `tie replay` tells you when that can be the reason ([the list](docs/EXACT.md#corrections-to-01)).
-- A damaged `.asmbin` file whose layers don't start where they should is refused.  It used to load and give wrong answers.
-- On NVIDIA GPUs, `max_tokens` may be larger than the context, as on the CPU: the answer ends when the context is full.  It got a 400.
-- `scripts/eval_quant.py` no longer mixes up two models with the same file name, and skips a text too short to score.  Both it and `scripts/make_imatrix.py` stop instead of writing a file from bad numbers or from no text.
+- On ARM CPUs, `/v1/decide` gave wrong probabilities for Q8_0 files of Granite 4.0-H and Nemotron 3, from v0.7.0 to v0.8.5: for every question after the first in a request, and for the options after one of several tokens.  A server started with `SLOTS=1` was right.  If you saved decisions from them, ask again.
+- A sampled answer can no longer contain a token that you banned or that the format you asked for (`response_format`) rules out.  With `top_p` at 1 it could, very rarely.
+- An extremely small `temperature` gives the same answer as 0.  It gave wrong text.
+- A Qwen3.5 answer can't turn into nonsense any more when a number inside the model gets extremely small, on CPUs and in exact mode on NVIDIA and Apple GPUs.  The fault was found in the code, and hasn't been seen with a real model.
+- The last three fixes, for sampled answers, small temperatures and Qwen3.5, change exact mode too, but only answers that were wrong.  Its arithmetic is still `tie-exact/0.1`, and every other answer is the same as before.  To check a receipt from an earlier release, replay it on that release.  On this one, `tie replay` says when a corrected fault can be why the answers differ ([what was corrected](docs/EXACT.md#corrections-to-01)).
+- A damaged model file in TIE's own format (`.asmbin`), whose layers don't start where they should, is refused.  It used to load and give wrong answers.
+- On NVIDIA GPUs, `max_tokens` may be larger than the context, as on the CPU, and the answer ends when the context is full.  Such a request got a 400.
+- The tool that measures a model's quality, `scripts/eval_quant.py`, no longer mixes up two models with the same file name, and skips a text too short to score.  It and `scripts/make_imatrix.py`, which prepares a model for 4-bit weights, stop instead of writing a file from bad numbers or from no text.
 
 ## v0.8.5 (December 23, 2026)
 

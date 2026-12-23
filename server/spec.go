@@ -256,7 +256,7 @@ func (sp *Speculator) Point(ctx context.Context, req *PointRequest) ([]Hidden, *
 // speculable: greedy, no logprobs, no bias, no grammar, a new conversation (as the
 // server sends every request).
 func speculable(req *GenRequest) bool {
-	return req.Temperature == 0 && !req.Logprobs && len(req.Bias) == 0 && req.Grammar == nil && req.Reset &&
+	return req.Temperature == 0 && !req.Logprobs && len(req.Bias) == 0 && req.Grammar == nil && req.Reset && req.OnPrompt == nil &&
 		req.MaxTokens > 0
 }
 

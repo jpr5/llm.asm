@@ -128,6 +128,8 @@ type ArchTemplate struct {
 	// high; "" is medium, the template's default); Qwen4's (xhigh, high, low,
 	// off; "" is off)
 	Effort string
+	// Date: the date in gpt-oss's system message (YYYY-MM-DD); empty: today's.
+	Date string
 }
 
 // Known: the server can render this kind.
@@ -471,7 +473,7 @@ func (t *ArchTemplate) render(b *segBuilder, msgs []Message, openLast bool) {
 		b.tok(start)
 		b.text("system")
 		b.tok(msg)
-		b.text(harmonySystem(harmonyDate(), t.Effort))
+		b.text(harmonySystem(t.date(), t.Effort))
 		b.tok(end)
 		if len(msgs) > 0 && (msgs[0].Role == "system" || msgs[0].Role == "developer") {
 			if c := msgs[0].Content; c != "" {
@@ -633,6 +635,17 @@ func (t *ArchTemplate) OpenPrompt(msgs []Message) (prefix, reply []Segment) {
 	return b.done(), r.done()
 }
 
+// effort: the reasoning effort the prompt names, for templates that have one
+func (t *ArchTemplate) effort() string {
+	if t.Kind == tplGptOss {
+		if t.Effort == "" {
+			return "medium"
+		}
+		return t.Effort
+	}
+	return t.qwen4Effort()
+}
+
 // qwen4Effort: the reasoning effort Qwen4's system turn names
 func (t *ArchTemplate) qwen4Effort() string {
 	if t.Effort == "" {
@@ -665,6 +678,14 @@ func harmonySystem(date, effort string) string {
 	return "You are ChatGPT, a large language model trained by OpenAI.\nKnowledge cutoff: 2024-06\nCurrent date: " +
 		date + "\n\nReasoning: " + effort +
 		"\n\n# Valid channels: analysis, commentary, final. Channel must be included for every message."
+}
+
+// date: the date the prompt carries
+func (t *ArchTemplate) date() string {
+	if t.Date != "" {
+		return t.Date
+	}
+	return harmonyDate()
 }
 
 // harmonyDate: today's date in UTC as the template's strftime_now("%Y-%m-%d"),

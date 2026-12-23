@@ -36,6 +36,7 @@ type Server struct {
 	kev      *KevHead      // pointer head of a Kev model (-kev-head); nil: no /v1/systemone
 	build    []byte        // build manifest (-build-manifest); nil: GET /v1/build answers 404
 	pending  chan struct{} // places for requests being read and parsed (admit.go)
+	receipts *receiptFacts // what every receipt says about this server (receipt.go)
 	att      *attDevice    // TPM measurements and keys (-attest); nil: GET /v1/attestation answers 404
 }
 
@@ -45,7 +46,7 @@ func NewServer(cfg Config, eng Engine, log *slog.Logger) *Server {
 		slots = p.Slots()
 	}
 	s := &Server{cfg: cfg, eng: eng, queue: NewQueueSlots(cfg.QueueSize, slots), metrics: NewMetrics(), log: log, started: time.Now(),
-		pending: make(chan struct{}, pendingLimit(cfg))}
+		pending: make(chan struct{}, pendingLimit(cfg)), receipts: newReceiptFacts(cfg)}
 	if c, ok := eng.(interface{ Capacity() int }); ok {
 		s.queue.capacity = c.Capacity
 	}
@@ -350,6 +351,8 @@ type chatRequest struct {
 	ResponseFormat      json.RawMessage     `json:"response_format"`  // structured output (structured.go)
 	Think               *bool               `json:"think"`            // extension: enable Qwen3 thinking
 	ReasoningEffort     *string             `json:"reasoning_effort"` // gpt-oss: low, medium, high
+	PromptDate          *string             `json:"prompt_date"`      // extension, gpt-oss: the date its prompt carries, YYYY-MM-DD (default today)
+	Receipt             *bool               `json:"receipt"`          // extension: a replay receipt with the answer (receipt.go)
 	ChatTemplateKwargs  *struct {
 		EnableThinking *bool `json:"enable_thinking"`
 	} `json:"chat_template_kwargs"` // vLLM-style switch, same effect as think
@@ -366,6 +369,9 @@ type parsedChat struct {
 	logprobs     bool
 	trimSpace    bool        // drop the leading space of the reply's first piece (TrimsReplySpace)
 	filter       replyFilter // the template's (gpt-oss), or nil
+	date         string      // the date in the prompt, for templates that carry one
+	effort       string      // the reasoning effort, for templates that have one
+	receipt      *receiptRun // nil: none asked for
 	model        string
 }
 
@@ -564,7 +570,7 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	} else {
 		var b [8]byte
 		_, _ = rand.Read(b[:])
-		seed = binary.LittleEndian.Uint64(b[:])
+		seed = max(1, binary.LittleEndian.Uint64(b[:])&maxReceiptSeed)
 	}
 	if info.Arch != nil && info.Arch.Kind == tplQwen4 { // its effort: off, high with thinking on
 		a := *info.Arch
@@ -592,7 +598,24 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 			return nil, badRequest("reasoning_effort", "invalid_value", "reasoning_effort must be low, medium or high")
 		}
 	}
+	date := ""
+	if info.Arch != nil && info.Arch.Kind == tplGptOss {
+		a := *info.Arch
+		if req.PromptDate != nil {
+			if _, err := time.Parse(time.DateOnly, *req.PromptDate); err != nil {
+				return nil, badRequest("prompt_date", "invalid_value", "prompt_date must be a date, YYYY-MM-DD")
+			}
+			a.Date = *req.PromptDate
+		} else {
+			a.Date = harmonyDate() // once: the prompt and its receipt name the same day
+		}
+		date = a.Date
+		info.Arch = &a
+	} else if req.PromptDate != nil {
+		return nil, badRequest("prompt_date", "unsupported_parameter", "this model's prompt carries no date")
+	}
 	p := &parsedChat{
+		date: date,
 		gen: GenRequest{
 			Segments: BuildPromptFor(info, msgs, think), MaxTokens: uint32(maxTokens),
 			Temperature: float32(temp), TopP: float32(topP), Seed: seed, UseSeed: true,
@@ -604,6 +627,9 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	}
 	if info.Arch != nil {
 		p.filter = info.Arch.NewFilter(think)
+		if info.Arch.Kind == tplQwen4 || info.Arch.Kind == tplGptOss {
+			p.effort = info.Arch.effort()
+		}
 	}
 	if req.StreamOptions != nil {
 		p.includeUsage = req.StreamOptions.IncludeUsage
@@ -732,11 +758,17 @@ func (u *utf8Stream) flush() string {
 // decodeBody reads the JSON request body into v; on failure the error
 // response is written and it returns false.
 func (s *Server) decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	_, ok := s.decodeRaw(w, r, v)
+	return ok
+}
+
+// decodeRaw is decodeBody that also returns the body as received.
+func (s *Server) decodeRaw(w http.ResponseWriter, r *http.Request, v any) ([]byte, bool) {
 	raw, err := s.readBody(w, r)
 	var se *shapeError
 	if errors.As(err, &se) {
 		s.fail(w, r, badRequest("", "body_too_complex", "request body too complex: %s", se.msg))
-		return false
+		return nil, false
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	if err == nil {
@@ -747,16 +779,16 @@ func (s *Server) decodeBody(w http.ResponseWriter, r *http.Request, v any) bool 
 		if errors.As(err, &mbe) {
 			s.fail(w, r, &apiError{http.StatusRequestEntityTooLarge, "invalid_request_error", "body_too_large", "",
 				fmt.Sprintf("request body exceeds %d bytes", s.cfg.MaxBodyBytes)})
-			return false
+			return nil, false
 		}
 		s.fail(w, r, badRequest("", "invalid_json", "invalid JSON body: %v", err))
-		return false
+		return nil, false
 	}
 	if _, err := dec.Token(); err != io.EOF {
 		s.fail(w, r, badRequest("", "invalid_json", "unexpected data after the JSON object"))
-		return false
+		return nil, false
 	}
-	return true
+	return raw, true
 }
 
 // acquire waits for the engine. On failure the response is written (or the
@@ -823,10 +855,16 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req chatRequest
-	if !s.decodeBody(w, r, &req) {
+	raw, ok := s.decodeRaw(w, r, &req)
+	if !ok {
 		return
 	}
 	p, e := s.parseChat(&req)
+	if e == nil && req.Receipt != nil && *req.Receipt {
+		if e = s.receiptMode(); e == nil {
+			p.receipt, e = s.startReceipt(raw, p)
+		}
+	}
 	if e != nil {
 		s.fail(w, r, e)
 		return
@@ -852,6 +890,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	p.gen.OnLogprobs = func(t *TokenLogprob) { pending = t }
 	trim := spaceTrim{p.trimSpace}
 	done, err := s.eng.Generate(ctx, &p.gen, func(id uint32, b []byte) error {
+		p.receipt.token(id)
 		out = append(out, p.cut(&trim, id, b)...)
 		if pending != nil {
 			entries = append(entries, logprobEntry(b, pending))
@@ -869,6 +908,10 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			err = errors.New("cancelled")
 		}
+	}
+	if receiptRefused(p.receipt, err) || (err == nil && p.receipt != nil && !p.receipt.complete(done)) {
+		s.fail(w, r, errNoPromptIDs)
+		return
 	}
 	if err != nil {
 		if r.Context().Err() != nil && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -894,11 +937,15 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	if p.logprobs {
 		choice["logprobs"] = map[string]any{"content": entries, "refusal": nil}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	answer := map[string]any{
 		"id": id, "object": "chat.completion", "created": created, "model": p.model,
 		"choices": []map[string]any{choice},
 		"usage":   usage(done),
-	})
+	}
+	if p.receipt != nil {
+		answer["receipt"] = p.receipt.finish(done, created)
+	}
+	writeJSON(w, http.StatusOK, answer)
 }
 
 func usage(d *Done) map[string]any {
@@ -931,6 +978,14 @@ func sseChunkLogprobs(id string, created int64, model, text string, entries []ma
 	return append(append([]byte("data: "), b...), '\n', '\n')
 }
 
+// sseReceipt is the chunk that carries the receipt, after every other one: no
+// choices, as the usage chunk.
+func sseReceipt(id string, created int64, model string, receipt json.RawMessage) []byte {
+	b, _ := json.Marshal(map[string]any{"id": id, "object": "chat.completion.chunk", "created": created, "model": model,
+		"choices": []any{}, "receipt": receipt})
+	return append(append([]byte("data: "), b...), '\n', '\n')
+}
+
 var sseDone = []byte("data: [DONE]\n\n")
 
 func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.Request, p *parsedChat,
@@ -940,7 +995,8 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 	// writer goroutine drains q to the connection. A client that stops
 	// reading costs its own buffer (bounded) and, at the limit, its own
 	// request, not the engine. With a grammar the head waits for the first
-	// token, so that a schema the engine refuses is still a plain 400.
+	// token, so that a schema the engine refuses is still a plain 400; with a
+	// receipt too, which the engine may not be able to give.
 	var q *sseQueue
 	headSent := false
 	head := func() error {
@@ -974,7 +1030,7 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 		}
 	}
 	defer finish()
-	if p.gen.Grammar == nil {
+	if p.gen.Grammar == nil && p.receipt == nil {
 		if err := head(); err != nil {
 			info.errCode = "client_closed"
 			s.metrics.Request(499)
@@ -998,6 +1054,7 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 	p.gen.OnLogprobs = func(t *TokenLogprob) { pending = t }
 	trim := spaceTrim{p.trimSpace}
 	done, err := s.eng.Generate(ctx, &p.gen, func(id uint32, b []byte) error {
+		p.receipt.token(id)
 		if pending != nil {
 			entries = append(entries, logprobEntry(b, pending))
 			pending = nil
@@ -1038,6 +1095,10 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 			return
 		}
 	}
+	if receiptRefused(p.receipt, err) && !headSent {
+		s.fail(w, r, errNoPromptIDs)
+		return
+	}
 	if err != nil && !headSent { // nothing sent yet (a grammar request): a plain error answer
 		s.fail(w, r, s.engineFailure(ctx, err))
 		return
@@ -1059,6 +1120,9 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 	_ = send(sseChunk(id, created, p.model, map[string]any{}, finishReason(done.Stop), nil))
 	if p.includeUsage {
 		_ = send(sseChunk(id, created, p.model, nil, nil, usage(done)))
+	}
+	if p.receipt != nil && p.receipt.complete(done) {
+		_ = send(sseReceipt(id, created, p.model, p.receipt.finish(done, created)))
 	}
 	_ = send(sseDone)
 }

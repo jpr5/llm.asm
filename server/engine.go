@@ -567,7 +567,7 @@ func (s *Supervisor) generate(ctx context.Context, slot int, req *GenRequest, on
 	if err != nil {
 		return nil, err
 	}
-	return s.run(ctx, slot, false, data, handlers{onToken: onToken, onLogprobs: req.OnLogprobs})
+	return s.run(ctx, slot, false, data, handlers{onToken: onToken, onLogprobs: req.OnLogprobs, onPrompt: req.OnPrompt})
 }
 
 func (s *Supervisor) score(ctx context.Context, slot int, req *ScoreRequest) ([]Scored, *Done, error) {
@@ -603,6 +603,7 @@ func (s *Supervisor) point(ctx context.Context, slot int, req *PointRequest) ([]
 type handlers struct {
 	onToken    func(uint32, []byte) error
 	onLogprobs func(*TokenLogprob)
+	onPrompt   func([]uint32)
 	onScored   func(Scored)
 	onHidden   func(Hidden)
 	onSpecd    func(SpecD)
@@ -738,6 +739,13 @@ func (s *Supervisor) run(ctx context.Context, slot int, decision bool, data []by
 				if onLogprobs != nil && !cancelled {
 					onLogprobs(lp)
 				}
+			case framePrompt:
+				ids, err := parsePrompt(f.payload)
+				if err != nil || h.onPrompt == nil {
+					s.fail(p)
+					return nil, fmt.Errorf("unexpected or malformed PROMPT frame (%d bytes)", len(f.payload))
+				}
+				h.onPrompt(ids)
 			case frameScored:
 				sc, err := parseScored(f.payload)
 				if err != nil || onScored == nil {

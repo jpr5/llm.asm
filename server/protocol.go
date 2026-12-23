@@ -27,6 +27,7 @@ const (
 	frameScored   = 0x85
 	frameLogprobs = 0x86
 	frameHidden   = 0x87
+	framePrompt   = 0x89 // 0x88 is SPECD (spec.go)
 
 	flagReset    = 1
 	flagThink    = 2
@@ -34,6 +35,7 @@ const (
 	flagLogprobs = 8
 	flagBias     = 16
 	flagGrammar  = 32 // a grammar block follows: structured output
+	flagPrompt   = 64 // PROMPT frames first: the prompt's token ids
 
 	segTokens = 1
 	segText   = 2
@@ -136,6 +138,9 @@ type GenRequest struct {
 	// only tokens that continue a value of the schema, and the end of text
 	// only once the value is complete.
 	Grammar *Grammar
+	// OnPrompt receives the prompt's token ids as the model reads them, in
+	// one or more pieces before the first token (receipts); nil: not asked.
+	OnPrompt func([]uint32)
 }
 
 // Grammar is a GENERATE's grammar block: any JSON object, or a JSON Schema
@@ -277,6 +282,9 @@ func (r *GenRequest) Encode() ([]byte, error) {
 	}
 	if r.Grammar != nil {
 		flags |= flagGrammar
+	}
+	if r.OnPrompt != nil {
+		flags |= flagPrompt
 	}
 	b := make([]byte, 0, 8+n)
 	b = appendFrameHeader(b, frameGenerate, n)
@@ -503,6 +511,18 @@ func parseToken(p []byte) (uint32, []byte, error) {
 		return 0, nil, fmt.Errorf("malformed TOKEN frame (%d bytes)", len(p))
 	}
 	return binary.LittleEndian.Uint32(p[0:4]), p[8:], nil
+}
+
+// parsePrompt reads a PROMPT frame: u32 token ids.
+func parsePrompt(p []byte) ([]uint32, error) {
+	if len(p) == 0 || len(p)%4 != 0 {
+		return nil, fmt.Errorf("malformed PROMPT frame (%d bytes)", len(p))
+	}
+	ids := make([]uint32, len(p)/4)
+	for i := range ids {
+		ids[i] = binary.LittleEndian.Uint32(p[4*i:])
+	}
+	return ids, nil
 }
 
 func parseScored(p []byte) (Scored, error) {

@@ -2182,7 +2182,7 @@ bench-q4-a64: $(A64_RDIR)/asm-llm $(A64_RDIR)/q8_bench
 # test-server: go vet + unit tests + an integration test that drives the real
 # A64 engine (under A64_RUN when cross) with a synthetic model; test-server-x86
 # the same with the x86 engine (x86_64 host).
-SERVER_SRC := $(wildcard server/*.go server/internal/attest/*.go server/internal/modelcrc/*.go) server/go.mod
+SERVER_SRC := $(wildcard server/*.go server/internal/attest/*.go server/internal/modelcrc/*.go) server/go.mod server/exact.version
 # Without HOME (cloud-init, some CI runners) go has no build cache directory.
 GO_ENV     := $(if $(HOME)$(GOCACHE),,GOCACHE=$(abspath $(BUILD))/gocache)
 

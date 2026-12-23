@@ -31,10 +31,11 @@ type Config struct {
 	EnginePath         string
 	EngineRun          string
 	EngineArgs         string
-	Exact              bool   // TIE_EXACT / -exact: never turn on --fast-prompt by itself
-	PromptMode         string // exact, fast, fast-prompt or fast-native, as chosen at start (choosePromptMode)
-	Verify             bool   // TIE_VERIFY / -verify: 1 (default) or 0, the model check at start (modelcheck.go)
-	ModelCheck         string // its result: verified, unverified or off
+	Exact              bool        // TIE_EXACT / -exact: never turn on --fast-prompt by itself
+	PromptMode         string      // exact, fast, fast-prompt or fast-native, as chosen at start (choosePromptMode)
+	Verify             bool        // TIE_VERIFY / -verify: 1 (default) or 0, the model check at start (modelcheck.go)
+	modelFiles         []modelFile // the model's files as they were at start (receipt.go)
+	ModelCheck         string      // its result: verified, unverified or off
 	ModelPath          string
 	ModelName          string
 	PLEPath            string // a Qwen4 model's PLE table (ple.go); empty: none
@@ -501,6 +502,7 @@ func main() {
 	}
 
 	// before the engine reads it: a damaged model file stops here
+	cfg.modelFiles = statModel(cfg)
 	if res, err := checkModels(cfg, log); err != nil {
 		log.Error("model check", "err", err)
 		os.Exit(1)

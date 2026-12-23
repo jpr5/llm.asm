@@ -47,6 +47,9 @@ content as a string or an array of `text` parts; the last message must be
 (`text`, `json_object`, or `json_schema` with a schema of the subset in
 [docs/STRUCTURED.md](../docs/STRUCTURED.md): the reply is then a JSON value
 of the schema; a schema outside it is a 400 with code `invalid_schema`),
+`receipt` (`true`: a replay receipt with the answer, exact mode only,
+[docs/RECEIPTS.md](../docs/RECEIPTS.md)), `prompt_date` (gpt-oss: the date its
+prompt carries, `YYYY-MM-DD`, default today),
 `stop` (only the
 texts of the model's end-of-turn tokens, where the reply ends anyway, e.g.
 `["<|eot_id|>"]` for Llama 3; any other stop sequence is rejected with 400).

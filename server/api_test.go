@@ -23,6 +23,8 @@ import (
 type fakeEngine struct {
 	ready  atomic.Bool
 	tokens [][]byte
+	arch   *ArchTemplate
+	prompt []uint32 // the ids OnPrompt gets, and NPrompt
 	stop   uint32
 	delay  time.Duration
 	err    error
@@ -51,7 +53,7 @@ func newFake(tokens ...string) *fakeEngine {
 
 func (f *fakeEngine) Ready() bool { return f.ready.Load() }
 func (f *fakeEngine) Info() ReadyInfo {
-	return ReadyInfo{Version: 1, Vocab: 151936, MaxSeq: 2048, MaxPrompt: 8192, MaxGen: 8192}
+	return ReadyInfo{Version: 1, Vocab: 151936, MaxSeq: 2048, MaxPrompt: 8192, MaxGen: 8192, Arch: f.arch}
 }
 
 func (f *fakeEngine) Generate(ctx context.Context, req *GenRequest, onToken func(uint32, []byte) error) (*Done, error) {
@@ -67,6 +69,12 @@ func (f *fakeEngine) Generate(ctx context.Context, req *GenRequest, onToken func
 		return nil, f.err
 	}
 	d := &Done{Stop: f.stop, NPrompt: 10, PrefillNS: 1e6, DecodeNS: 2e6}
+	if f.prompt != nil {
+		d.NPrompt = uint32(len(f.prompt))
+		if req.OnPrompt != nil {
+			req.OnPrompt(f.prompt)
+		}
+	}
 	for i, b := range f.tokens {
 		if uint32(i) >= req.MaxTokens {
 			d.Stop = stopMaxTokens

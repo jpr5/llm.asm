@@ -13,7 +13,8 @@ name: Exact contract
 # end to end on generated GGUF files (make test-exact-builds): the same bytes,
 # and a file's Q6_K rows read as the file has them; and which Q6_K matrices
 # generating reads so, for every loader path (make test-exact-steps; the x86-64
-# job runs the ARM64 engine beside its own under qemu).
+# job runs the ARM64 engine beside its own under qemu). And small models of every
+# family computed by the reference against the runner's engine (make test-exact-models).
 
 on:
   push:
@@ -69,3 +70,5 @@ jobs:
         run: make test-exact-builds
       - name: Which Q6_K rows generating reads, every loader path
         run: make test-exact-steps EXACT_STEPS_A64=1
+      - name: Whole models by the reference, every family
+        run: make test-exact-models

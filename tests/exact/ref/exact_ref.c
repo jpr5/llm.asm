@@ -92,6 +92,7 @@ size_t ref_row_bytes(int wt, size_t K)
     case REF_Q4_0:     return K / 2 + K / 16;
     case REF_Q4_K:     return K / 2 + K / 16;
     case REF_Q6_K:     return K / 256 * 210;
+    case REF_MXFP4:    return K / 2 + K / 32;
     }
     return 0;
 }
@@ -100,7 +101,7 @@ int ref_k_ok(int wt, size_t K)
 {
     if (K == 0) return 0;
     switch (wt) {
-    case REF_Q8_0: case REF_Q8_0_F32: return K % 32 == 0;
+    case REF_Q8_0: case REF_Q8_0_F32: case REF_MXFP4: return K % 32 == 0;
     case REF_Q4_0: return K % 64 == 0;
     case REF_Q4_K: case REF_Q6_K: return K % 256 == 0;
     }
@@ -248,6 +249,29 @@ static float dot_q6_k(const uint8_t *row, const int8_t *xq, const float *xs, siz
     return fold4t(F, 0.0f);
 }
 
+/* MXFP4 (gpt-oss's experts): the blocks' code bytes, then their scale bytes.
+ * Byte j of a block of 32 holds weight j low, weight 16 + j high; weight =
+ * v(code) * d, v = {0, 1, 2, 3, 4, 6, 8, 12} and their negatives (codes 8 ..),
+ * d = 2^(e - 128) for the scale byte e. Then as Q8_0. */
+static float dot_mxfp4(const uint8_t *row, const int8_t *xq, const float *xs, size_t K)
+{
+    static const int8_t V[16] = {0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12};
+    float F[4] = {0, 0, 0, 0}, t = 0;
+    size_t nb = K / 32, ng = (K / 128) * 4;
+    for (size_t b = 0; b < nb; b++) {
+        int32_t T = 0;
+        for (int i = 0; i < 32; i++) {
+            uint8_t c = row[16 * b + i % 16];
+            T += V[i < 16 ? c & 15 : c >> 4] * xq[32 * b + i];
+        }
+        uint32_t e = row[K / 2 + b];
+        float s = ref_f32(e < 2 ? 0x00200000u << e : (e - 1) << 23) * xs[b];
+        if (b < ng) F[b % 4] = fmaf((float)T, s, F[b % 4]);
+        else t = fmaf((float)T, s, t);
+    }
+    return fold4t(F, t);
+}
+
 float ref_row_dot(int wt, const uint8_t *row, const int8_t *xq, const float *xs,
                   const float *xsum, size_t K)
 {
@@ -257,6 +281,7 @@ float ref_row_dot(int wt, const uint8_t *row, const int8_t *xq, const float *xs,
     case REF_Q4_0:     return dot_q4_0(row, xq, xs, K);
     case REF_Q4_K:     return dot_q4_k(row, xq, xs, xsum, K);
     case REF_Q6_K:     return dot_q6_k(row, xq, xs, K);
+    case REF_MXFP4:    return dot_mxfp4(row, xq, xs, K);
     }
     return 0;
 }
@@ -281,8 +306,10 @@ void ref_matmul_batch(int wt, const uint8_t *W, const float *X, size_t K,
         ref_matvec(wt, W, X + n * K, K, r0, r1, out + n * M);
 }
 
+static void dequant_q4_k(const uint8_t *row, size_t K, float *out);
 void ref_dequant_row(int wt, const uint8_t *row, size_t K, float *out)
 {
+    if (wt == REF_Q4_K) { dequant_q4_k(row, K, out); return; }
     for (size_t w = 0; w < K; w++) {
         if (wt == REF_Q4_0)
             out[w] = (float)(q4code(row, w) - 8) * f16at(row + K / 2 + 2 * (w / 32));
@@ -577,6 +604,27 @@ uint64_t ref_sample(const float *logits, float *probs, size_t n, float temp,
 /* ---- attention --------------------------------------------------------- */
 float ref_att_scale(size_t head_dim) { return 1.0f / sqrtf((float)head_dim); }
 
+/* The merge of C chunks' outputs o[c] (rows of `stride` floats) and {max, sum} ml[c];
+ * sink: a head's attention sink (gpt-oss), a score without a value, or 0 */
+void ref_attend_merge(const float *o, size_t stride, const float *ml, size_t nc, size_t hd, const float *sink, float *out)
+{
+    if (nc == 1) {
+        float a = sink ? ml[1] / (ml[1] + ref_expf(*sink - ml[0])) : 1.0f;
+        for (size_t i = 0; i < hd; i++) out[i] = sink ? a * o[i] : o[i];
+        return;
+    }
+    float M = ml[0], L = 0, a[64];
+    for (size_t c = 1; c < nc; c++) M = ref_max(M, ml[2 * c]);
+    for (size_t c = 0; c < nc; c++) { a[c] = ref_expf(ml[2 * c] - M) * ml[2 * c + 1]; L = L + a[c]; }
+    if (sink) L = L + ref_expf(*sink - M);
+    for (size_t c = 0; c < nc; c++) a[c] = a[c] / L;
+    for (size_t i = 0; i < hd; i++) {
+        float acc = 0;
+        for (size_t c = 0; c < nc; c++) acc = fmaf(a[c], o[c * stride + i], acc);
+        out[i] = acc;
+    }
+}
+
 /* One chunk [t0, t1]: s_t = fl(dot(q, k_t) * scale); softmax_ml; o = sum_t
  * fma(p_t, v_t, o) from +0, t ascending. Merge of C chunks (C > 1): M = max
  * m_c in order of c; w_c = fl(expf(fl(m_c - M)) * l_c); L = sum w_c in order
@@ -594,15 +642,161 @@ void ref_attend_head(const float *q, const float *k, const float *v, size_t n,
         for (size_t i = 0; i < hd; i++) o[c][i] = 0.0f;
         for (size_t t = t0; t < t1; t++) ref_saxpy(o[c], v + t * hd, hd, sc[t - t0]);
     }
-    if (nc == 1) { memcpy(out, o[0], hd * 4); return; }
-    float M = ml[0][0], L = 0, a[64];
-    for (size_t c = 1; c < nc; c++) M = ref_max(M, ml[c][0]);
-    for (size_t c = 0; c < nc; c++) { a[c] = ref_expf(ml[c][0] - M) * ml[c][1]; L = L + a[c]; }
-    for (size_t c = 0; c < nc; c++) a[c] = a[c] / L;
-    for (size_t i = 0; i < hd; i++) {
-        float acc = 0;
-        for (size_t c = 0; c < nc; c++) acc = fmaf(a[c], o[c][i], acc);
-        out[i] = acc;
+    ref_attend_merge(&o[0][0], 256, &ml[0][0], nc, hd, 0, out);
+}
+
+/* ---- the 8-bit cache (--kv q8) ------------------------------------------- */
+/* A cached row, per block of 32: amax = max |x|, d = fl(amax / 127), stored
+ * scale ds = fp16(d), q = clamp(rint(fl(x * fl(1 / d))), -128, 127); a stored
+ * scale of 0 gives zeros. */
+void ref_kvq_row(const float *x, size_t n, int8_t *q, float *ds)
+{
+    for (size_t b = 0; b < n / 32; b++) {
+        float am = 0;
+        for (int i = 0; i < 32; i++) am = ref_max(ref_f32(ref_bits32(x[32 * b + i]) & 0x7FFFFFFFu), am);
+        float d = am / 127.0f;
+        ds[b] = ref_f16_to_f32(ref_f32_to_f16(d));
+        float inv = 1.0f / d;
+        for (int i = 0; i < 32; i++) {
+            int32_t c = ds[b] == 0.0f ? 0 : ref_cvt_i32(x[32 * b + i] * inv);
+            q[32 * b + i] = (int8_t)(c > 127 ? 127 : c < -128 ? -128 : c);
+        }
+    }
+}
+
+/* q8 by q8: i_b exact; t_b = fl(i_b * (dq_b * dk_b)) (the scales' product is
+ * exact); (t0 + t1) + (t2 + t3), absent blocks 0 */
+static float kvq_dot(const int8_t *q, const float *dq, const int8_t *k, const float *dk, size_t n)
+{
+    float t[4] = {0, 0, 0, 0};
+    for (size_t b = 0; b < n / 32; b++) {
+        int32_t s = 0;
+        for (int i = 0; i < 32; i++) s += (int32_t)q[32 * b + i] * k[32 * b + i];
+        t[b] = (float)s * (dq[b] * dk[b]);
+    }
+    return (t[0] + t[1]) + (t[2] + t[3]);
+}
+
+/* one query head over positions [0, n) of a cache of kind kv: 0 binary32, 1
+ * fp16, 2 q8. k, v: the binary32 rows as computed, before they are stored.
+ * lo: the position of row 0 (a sliding window); chunks end at multiples of
+ * `chunk` positions, so the first can be short */
+void ref_attend_cached(const float *q, const float *k, const float *v, size_t lo, size_t n, size_t hd,
+                       float scale, size_t chunk, int kv, const float *sink, float *out)
+{
+    size_t c0 = lo / chunk, nc = (lo + n + chunk - 1) / chunk - c0;
+    float sc[1024], o[64][256], ml[64][2] = {{0}}, row[256], dq[8], dk[8];
+    int8_t qq[256], kq[256];
+    if (chunk > 1024 || nc > 64 || hd > 256 || (kv == 2 && hd > 128)) return;
+    if (kv == 2) ref_kvq_row(q, hd, qq, dq);
+    for (size_t c = 0; c < nc; c++) {
+        size_t t0 = c ? (c0 + c) * chunk - lo : 0, e = (c0 + c + 1) * chunk - lo, t1 = e < n ? e : n;
+        for (size_t t = t0; t < t1; t++) {
+            const float *kr = k + t * hd;
+            if (kv == 1) { for (size_t i = 0; i < hd; i++) row[i] = ref_f16_to_f32(ref_f32_to_f16(kr[i])); kr = row; }
+            if (kv == 2) { ref_kvq_row(kr, hd, kq, dk); sc[t - t0] = kvq_dot(qq, dq, kq, dk, hd) * scale; }
+            else sc[t - t0] = ref_dot_f32(q, kr, hd) * scale;
+        }
+        ref_softmax_ml(sc, t1 - t0, ml[c]);
+        for (size_t i = 0; i < hd; i++) o[c][i] = 0.0f;
+        for (size_t t = t0; t < t1; t++) {
+            const float *vr = v + t * hd;
+            if (kv == 1) { for (size_t i = 0; i < hd; i++) row[i] = ref_f16_to_f32(ref_f32_to_f16(vr[i])); vr = row; }
+            if (kv == 2) { ref_kvq_row(vr, hd, kq, dk); for (size_t i = 0; i < hd; i++) row[i] = (float)kq[i] * dk[i / 32]; vr = row; }
+            ref_saxpy(o[c], vr, hd, sc[t - t0]);
+        }
+    }
+    ref_attend_merge(&o[0][0], 256, &ml[0][0], nc, hd, sink, out);
+}
+
+/* ---- Gemma 4 --------------------------------------------------------------- */
+/* gate = gelu_tanh(gate) * up as x sigmoid(u): t = fl(fl(fl(x x) k2) + k1), u =
+ * fl(x t), e = exp(-|u|), fl(fl(fl(num x) / fl(e + 1)) up), num = u's sign bit ? e : 1 */
+void ref_gelu_mul(float *g, const float *up, size_t n)
+{
+    const float k1 = 1.5957691216057308f, k2 = 0.07135481627159595f;
+    for (size_t i = 0; i < n; i++) {
+        float x = g[i], t = x * x;
+        t = t * k2;
+        t = t + k1;
+        float u = t * x;
+        float e = ref_expf(ref_f32((ref_bits32(u) & 0x7FFFFFFFu) | 0x80000000u));
+        float y = (ref_bits32(u) >> 31) ? e : 1.0f;
+        y = y * x;
+        y = y / (e + 1.0f);
+        g[i] = y * up[i];
+    }
+}
+
+/* z = c tanh(z / c): v = fl(z fl(1 / c)), e = exp(-fl(|v| + |v|)), t = fl(fl(1 -
+ * e) / fl(1 + e)) with v's sign, fl(t c) */
+void ref_softcap(float *z, size_t n, float c)
+{
+    float ic = 1.0f / c;
+    for (size_t i = 0; i < n; i++) {
+        float v = z[i] * ic, a = ref_f32(ref_bits32(v) & 0x7FFFFFFFu);
+        float e = ref_expf(-(a + a));
+        float t = (1.0f - e) / (1.0f + e);
+        z[i] = ref_f32(ref_bits32(t) | (ref_bits32(v) & 0x80000000u)) * c;
+    }
+}
+
+/* a Q4_K row as binary32: fl(fl(fl(d sc_j) q) - fl(dmin m_j)) */
+static void dequant_q4_k(const uint8_t *row, size_t K, float *out)
+{
+    for (size_t w = 0; w < K; w++) {
+        const uint8_t *h = row + K / 2 + 16 * (w / 256);
+        uint32_t hi = h[12] | h[13] << 8 | h[14] << 16 | (uint32_t)h[15] << 24;
+        int j = (int)(w % 256) / 32;
+        int sc = (h[4 + j] & 15) | (int)((hi >> (2 * j)) & 3) << 4, m = (h[4 + j] >> 4) | (int)((hi >> (16 + 2 * j)) & 3) << 4;
+        float s = f16at(h) * (float)sc, o = f16at(h + 2) * (float)m;
+        float p = s * (float)q4code(row, w);
+        out[w] = p - o;
+    }
+}
+
+/* ---- gpt-oss ---------------------------------------------------------------- */
+/* g = fl(gate + bg), u = fl(up + bu); x = min(g, 7), y = max(min(u, 7), -7);
+ * gate = fl(fl(x / fl(exp(fl(x * -1.702)) + 1)) * fl(y + 1)) */
+void ref_oai_act(float *gate, const float *up, const float *bg, const float *bu, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        float x = ref_min(gate[i] + bg[i], 7.0f), y = ref_max(ref_min(up[i] + bu[i], 7.0f), -7.0f);
+        float e = ref_expf(x * -1.702f) + 1.0f;
+        float a = x / e, b = y + 1.0f;
+        gate[i] = a * b;
+    }
+}
+
+/* ---- Mamba-2 (Granite 4.0-H, Nemotron 3) ---------------------------------- */
+/* One head's step sizes, in binary64: v = dt + bias; sp = v if v > 20, 0 if
+ * v < -110, else log(1 + exp(v)); dt = (float) sp; a = dt * A; dA = 0 if a <
+ * -110, else (float) exp(a). */
+void ref_ssm_dt(float dt, float bias, float A, float *dt_out, float *dA_out)
+{
+    double v = (double)dt + (double)bias;
+    if (!(v > 20.0)) v = v < -110.0 ? 0.0 : ref_log(ref_exp(v) + 1.0);
+    *dt_out = (float)v;
+    double a = (double)*dt_out * (double)A;
+    *dA_out = a < -110.0 ? 0.0f : (float)ref_exp(a);
+}
+
+/* One head of P channels and N states, S[N][P]: per channel p, xdt = fl(x_p dt);
+ * for n ascending s = fma(xdt, B_n, fl(S[n][p] dA)), S[n][p] = s, acc =
+ * fma(s, C_n, acc) from +0; y_p = fl(acc + fl(x_p D)). */
+void ref_ssm_head(float *S, const float *x, const float *B, const float *C, float *y,
+                  size_t P, size_t N, float dA, float dt, float D)
+{
+    for (size_t p = 0; p < P; p++) {
+        float xdt = x[p] * dt, acc = 0;
+        for (size_t n = 0; n < N; n++) {
+            float t = S[n * P + p] * dA;
+            float s = fmaf(xdt, B[n], t);
+            S[n * P + p] = s;
+            acc = fmaf(s, C[n], acc);
+        }
+        float xd = x[p] * D;
+        y[p] = acc + xd;
     }
 }
 

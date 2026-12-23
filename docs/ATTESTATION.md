@@ -18,9 +18,8 @@ was built without attestation; build with tie build --attest") and
 exact mode, the API and every other behaviour are unchanged when it is off.
 Built for the container (`server/`) on AMD SEV-SNP confidential VMs and
 run and verified on Azure, AWS and Google Cloud (on the last two the SNP
-report itself carries the measurements; [Clouds](#clouds)). Intel TDX on
-Google Cloud is built and tested offline, not yet run on a real machine
-([below](#intel-tdx)). The x86 bare-metal
+report itself carries the measurements; [Clouds](#clouds)), and on Intel TDX
+on Google Cloud ([below](#intel-tdx)). The x86 bare-metal
 image attests on Azure confidential VMs ([below](#the-bare-metal-image)).
 On AWS Graviton, where there are no confidential VMs, AWS's NitroTPM signs
 instead: a weaker claim, run and verified on a c7g.large, that the verifier
@@ -226,7 +225,7 @@ against; it holds for one start of the server, so save it after each.
 |---|---|
 | the SNP report is AMD's | go-sev-guest: VCEK or VLEK signature (ECDSA P-384) over the report, VCEK ← ASK ← ARK or VLEK ← ASVK ← ARK against AMD's certificates embedded in go-sev-guest (the ASK and ARK served with the evidence are not trusted), TCB fields of the certificate against the report; the VCEK or VLEK comes with the evidence (Azure: from the host's THIM endpoint; AWS: from the host with each report; Google Cloud: fetched from AMD's KDS by the server at start), or from AMD's KDS with `--fetch-certs` (a VCEK only) |
 | guest policy | debug off; report from VMPL0 (Azure: the paravisor; AWS, Google Cloud: the guest kernel) |
-| launch measurement | equals one given with `--snp-measurement`; otherwise a warning (Azure: Azure's paravisor build, which Microsoft does not publish; the value above is the one observed on DC2as_v5 in westus, December 2026. AWS and Google Cloud: the cloud's guest firmware, and on AWS the vCPU count. Observed December 2026: AWS c6a.large, us-east-2, `7a89ccea…b1dc766`; Google n2d-standard-2, us-central1-a, `f6790085…eec4ea28`; the full values are in `server/internal/attest/verify/cloud_test.go`) |
+| launch measurement | equals one given with `--snp-measurement`; otherwise a warning (Azure: Azure's paravisor build, which Microsoft does not publish; the value above is the one observed on DC2as_v5 in westus, December 2026. AWS and Google Cloud: the cloud's guest firmware, and on AWS the vCPU count. Observed December 2026: AWS c6a.large, us-east-2, `7a89ccea…b1dc766`; Google n2d-standard-2, us-central1-a, `f6790085…eec4ea28` on December 8 and `b75f6e56…57bf7` on December 22; the full values are in `server/internal/attest/verify/cloud_test.go`) |
 | runtime data (Azure) | SHA-256 equals the first 32 bytes of REPORT_DATA; its `HCLAkPub` (RSA) is the key that signed the quote; its `user-data` is SHA-256(nonce), so the report was made for this request |
 | the quote (Azure) | TPM_GENERATED, type quote, extraData = SHA-256(nonce), RSASSA-SHA256 signature by the attestation key (crypto/rsa), the PCR values given hash to the quoted digest |
 | REPORT_DATA (`sev-snp`) | the first 32 bytes are SHA-256(nonce), so the report was made for this request; the last 32 are the events replayed from zero |
@@ -331,7 +330,7 @@ Confidential VMs are x86-64 only on all three clouds.
 | AWS | SEV-SNP: m6a, c6a, r6a with `AmdSevSnp=enabled` (us-east-2, eu-west-1); reports signed by a VLEK | no: NitroTPM is the Nitro hypervisor's | `sev-snp`: SNP report with the measurements in REPORT_DATA | **built and run** (c6a.large, us-east-2) |
 | Google | SEV-SNP: N2D Confidential VM | no: a Google-managed software vTPM | `sev-snp`, as AWS, VCEK from AMD's KDS | **built and run** (n2d-standard-2, us-central1-a) |
 | Azure | TDX: DCesv6/ECesv6 | yes (paravisor in the L1 VM) | | not built: the HCL report holds a TD report, which needs Azure's quote service to become verifiable ([what it would take](#azure)) |
-| Google | TDX: C3 and C4 Confidential VMs | no | `tdx`: TD quote with the measurements in REPORT_DATA | **built and tested offline, not yet run on a real machine** ([Intel TDX](#intel-tdx)) |
+| Google | TDX: C3 and C4 Confidential VMs | no | `tdx`: TD quote with the measurements in REPORT_DATA | **built and run** (c3-standard-4, us-central1-a; [Intel TDX](#intel-tdx)); C4 not tried |
 | AWS | none: Graviton, not a confidential VM | no: NitroTPM is the Nitro hypervisor's | `nitrotpm`: a document signed by AWS over the PCRs and the nonce | **built and run** (c7g.large, us-east-2; [below](#aws-graviton-nitrotpm)) |
 
 Why the report and not the vTPM on AWS and Google: a quote from a vTPM the
@@ -351,9 +350,15 @@ it does so for TDX too).
 
 ## Intel TDX
 
-Platform `tdx`, for Google Cloud's C3 and C4 Confidential VMs with TDX. **Built and tested
-offline; not yet run on a real machine.** What was tested, and how, is under
-[Tested](#tested).
+Platform `tdx`, for Google Cloud's C3 and C4 Confidential VMs with TDX. Run and
+verified on one machine type, a c3-standard-4 ([Tested](#tested)); C4 has not
+been tried.
+
+**It needs a release after 0.8.3.** In the x86 engine of 0.5.5 to 0.8.3 (the
+Qwen3.5 build excepted) a locked instruction straddles two cache lines. Linux
+traps that, and a TDX guest cannot switch the trap off to get past it, so the
+engine hangs on its first prompt. Seen on the code that followed 0.8.3, which
+had the instruction in the same place.
 
 The shape is `sev-snp`'s. The VM's vTPM is Google's, outside the trust
 boundary, so the TD quote carries the nonce and the measurements:
@@ -379,12 +384,15 @@ TD quote  (MRTD: Google's guest firmware; RTMR0-3: what booted after it;
 The quote comes from the kernel's `tdx_guest` driver through
 [configfs-tsm](https://docs.kernel.org/ABI/testing/configfs-tsm-report)
 (Linux 6.7 or later): report data goes into an entry's `inblob`, the quote
-comes out of `outblob`. Google's Ubuntu images have the driver in a package of
-its own. A container normally cannot write to `/sys/kernel/config`, so make
-one entry on the host, give it to the server's user and mount it:
+comes out of `outblob`. Google's Ubuntu 24.04 image (kernel 7.0.0-1022-gcp)
+loads the driver by itself; if `modprobe` does not find it on another kernel,
+[install](https://docs.cloud.google.com/confidential-computing/confidential-vm/docs/attestation)
+`linux-modules-extra-gcp`. A container has no `/sys/kernel/config`, and
+Docker's AppArmor profile keeps even root from writing to one that is mounted,
+so make one entry on the host, give it to the server's user and mount that:
 
 ```bash
-sudo apt-get install -y linux-modules-extra-gcp && sudo modprobe tdx_guest
+sudo modprobe tdx_guest
 e=/sys/kernel/config/tsm/report/tie
 sudo mkdir -p $e && cat $e/provider            # tdx_guest
 sudo chown 65532 $e/*                          # the image's user
@@ -395,8 +403,9 @@ docker run -d -p 8443:8443 --read-only -v /etc/tie:/etc/tie:ro \
   IMAGE       # built with --attest
 ```
 
-These steps have not been run on such a VM yet. The entry is gone after a
-reboot. Whoever can write to it can ask for a quote over any report data, so
+The entry is gone after a reboot: make it again before the container starts.
+Without `ATTEST_TSM` the server says that it finds no TPM (`auto`) or no
+quotes (`tdx`), and stops. Whoever can write to it can ask for a quote over any report data, so
 give it only to the server. The server fetches nothing: the quote has its
 certificates in it.
 
@@ -433,6 +442,25 @@ firmware into MRTD and what boots after it (boot loader, kernel) into the
 RTMRs. TIE shows them and holds them to values you give; it does not read the
 boot event log or say which OS image a value belongs to. The guest OS stays in
 the trust base all the same ([Limits](#limits-and-unknowns)).
+
+| register | what the event log of the c3-standard-4 showed in it | seen to change |
+|---|---|---|
+| MRTD | Google's firmware | with Google's updates |
+| RTMR0 | the firmware's settings: secure boot, boot order, the ACPI tables (which describe the machine, so expect another value on another machine type) | no |
+| RTMR1 | the disk's partition table, the boot loader (shim, GRUB) | **once, after the first boot**: a new VM enlarges its root partition. Take the value after a reboot; it was the same after the next one |
+| RTMR2 | GRUB's commands, the kernel and its command line | no; a kernel update would |
+| RTMR3 | nothing (zeros) | no |
+
+A container restart changes none of them.
+
+**MR_OWNER.** On Google Cloud every TD quote also has a field `MR_OWNER`, filled
+in by Google and covered by Intel's signature: SHA-384 over the VM's instance
+id, project number and zone, as the text
+`{"instanceId":N,"numericalProjectId":N,"zone":"ZONE"}`. The verifier prints it
+and does not check it. If you know the three, you can compute it and see that
+the evidence is from your own VM. It is a digest: the three cannot be read
+from it, but someone who knows them all can recognise the VM in evidence you
+publish.
 
 ### Azure
 
@@ -568,7 +596,8 @@ instance (`module_id`, shown by the verifier); compare it with the one you start
   updates the paravisor. On AWS it depends on AWS's OVMF build (published
   as source) and the vCPU count, so each instance size has its own; Google
   publishes signed endorsements of its firmware's values, not checked
-  here. Pin observed values on both.
+  here. Pin observed values on both, and expect Google's to change: the value
+  of an n2d-standard-2 in us-central1-a was another one two weeks later.
 - **No boot chain on AWS and Google Cloud**: the `sev-snp` evidence has no
   PCRs; the kernel and OS image are not recorded anywhere a verifier can
   check.
@@ -591,7 +620,7 @@ instance (`module_id`, shown by the verifier); compare it with the one you start
 - **The receipt key is in guest memory**: root in the guest can read it
   and sign anything with it, as root can make evidence for files the
   server does not run. Swap or a memory dump of the guest would hold it too.
-- **Whose VM it was**: the evidence names the hardware, the firmware and
+- **Whose VM it was** (on Google's TDX, see [MR_OWNER](#what-the-check-covers)): the evidence names the hardware, the firmware and
   what the guest says it measured, not who runs the guest. Someone with a
   confidential VM of their own can have any digests and a key of theirs
   covered. Evidence from a third party is worth what you know of the VM.
@@ -805,8 +834,27 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   after the container restart PCR 15 went on from the value the first start
   left, so each start's evidence replays from its own base. Recordings:
   `testdata/azure-snp-receipt-*`, checked by `TestCloudReceipts`.
-- Intel TDX, offline only; **nothing has run on a TDX machine of ours**
-  (`tdx_test.go` in `server/internal/attest`, `verify` and
+- Intel TDX on Google Cloud, c3-standard-4 (Sapphire Rapids), us-central1-a,
+  Ubuntu 24.04 (kernel 7.0), December 22, 2026: the image built on the VM as
+  above, run with the commands under [Intel TDX](#running-it-on-google-cloud)
+  in exact mode over https, checked from a Mac through an IAP tunnel. The
+  server picked `tdx` by itself. With `--fetch-certs` every check passed;
+  Intel's collateral of that evening gave the host's **TCB status as up to
+  date**, no certificate revoked. MRTD and all four RTMRs, pinned, passed
+  again, also after a container restart; after a reboot RTMR1 differed, as
+  described there. The reference answer was the manifest's. A plain and a
+  streamed receipt verified and replayed to the same tokens; across a restart
+  old and new told apart on exactly one check, the key. Through a TLS
+  terminator exactly one check failed, the TLS key. With one bit flipped in the
+  model the server refused to start (its [model check](../server/README.md));
+  with that switched off (`TIE_VERIFY=0`) the reference answer was the same and
+  exactly one check failed, the model. `MR_OWNER` was the digest of our VM's
+  id, project number and zone. With the VM gone, all of it checked the same
+  offline. The first attempt hung in the engine; the
+  fix is in, and 12 requests at once with 1070-token prompts then ran without
+  another such trap. Recordings: `testdata/gcp-tdx-*`, checked by `TestCloudTDX`
+  ("restart" there is after the reboot).
+- Intel TDX, offline (`tdx_test.go` in `server/internal/attest`, `verify` and
   `cmd/tie-attest`). With a test-only signer in Intel's place and
   `attest.OpenTDX` asking it for quotes: evidence verifies, and a signed
   receipt against it. Another nonce, each digest changed or two swapped,
@@ -824,9 +872,17 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   December 22, 2026: `tie-attest offline --fetch-certs` on two of those quotes
   got today's collateral from Intel's service and accepted it; one platform
   was up to date, the Google one (an old quote) out of date, and failed.
-- Not tested: signed receipts on Google Cloud (the code that ran on AWS);
-  `scripts/tie build FILE.gguf --attest` for a model of your
-  own (the row builds above ran); Intel TDX on a real machine (above); AWS eu-west-1, m6a/r6a and larger sizes
+- Signed receipts on Google Cloud's SEV-SNP, n2d-standard-2 (AMD EPYC Milan),
+  us-central1-a, Ubuntu 24.04 (kernel 7.0), December 22, 2026: the same steps
+  as on AWS, with the same results; the engine, server and manifest came out
+  byte for byte those built on the TDX machine. The launch measurement was not
+  the one of December 8, so evidence pinned to that one failed, on that check
+  alone; Google publishes an endorsement for both values. Recordings:
+  `testdata/gcp-snp-receipt-*`, checked by `TestCloudReceipts`.
+- Not tested: `scripts/tie build FILE.gguf --attest` for a model of your
+  own (the row builds above ran); Intel TDX on C4, on other C3 sizes and
+  zones, on a host that is not up to date, and with a kernel update between
+  two pinned checks; AWS eu-west-1, m6a/r6a and larger sizes
   (other launch measurements); Google zones other than us-central1-a;
   Genoa hosts on AWS and Google Cloud, Turin hosts; a certificate
   signed by a CA (`tie-attest` without `--insecure-tls`); a load balancer

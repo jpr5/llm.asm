@@ -104,7 +104,7 @@ M = models[NAME]
 
 class Fake(http.server.BaseHTTPRequestHandler):
     arithmetic, mode, receipts, metric, wrong, sha = M["arithmetic"], "exact", True, True, None, M["model"]["sha256"]
-    logprobs = True
+    logprobs, embeds = True, False
 
     def log_message(self, *_):
         pass
@@ -122,6 +122,8 @@ class Fake(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.embeds:                         # the GPU engine on an embedding model
+            return self.send(400, b'{"error":{"code":"invalid_value","message":"engine rejected the request: this model computes embeddings only (/v1/embeddings)"}}')
         want = body.pop("receipt", False)
         if body.pop("logprobs", None) and not self.logprobs:
             return self.send(400, b'{"error":{"code":"invalid_value","message":"engine rejected the request: logprobs and top_logprobs are not supported by the GPU engine"}}')
@@ -148,6 +150,7 @@ for what, attrs, args, code, says in (
         ("a model without references", {"sha": "f" * 64}, [], 2, "no reference answers"),
         ("receipts without log-probabilities", {"logprobs": False}, [], 0, "PASS"),
         ("receipts without log-probabilities, one wrong answer", {"logprobs": False, "wrong": "code"}, [], 1, "FAIL"),
+        ("an embedding model that is not named", {"embeds": True}, [], 2, "--model"),
         ("neither", {"logprobs": False, "receipts": False}, ["--model", NAME], 0, "(text and counts)"),
         ("no receipts, no model named", {"receipts": False}, [], 2, "--model"),
         ("no receipts, the model named", {"receipts": False}, ["--model", NAME], 0, "(text and counts)"),

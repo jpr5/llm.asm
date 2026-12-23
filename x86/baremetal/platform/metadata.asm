@@ -73,7 +73,7 @@ extern net_rand
 extern g_allow_unprot, tcp_cap_parse
 extern g_cfg, g_nic_name, g_nic_mac, g_nic_mtu, g_net_ip, g_net_mask, g_net_gw, g_net_tx
 extern plat_alloc, plat_clock_ns, net_poll, parse_ip, ip_send, inet_sum, nic_tx
-extern k_streq, k_atou, k_memcpy, k_memset, k_memeq, kputs, kputu, acpi_find
+extern k_streq, k_atou, k_memcpy, k_memset, k_memeq, kputs, kputu, acpi_google
 
 section .text
 global md_token, md_arp_input, md_tcp_input, g_md_lport, g_md_ip
@@ -146,14 +146,9 @@ md_token:
     call    k_streq
     test    eax, eax
     jnz     .cloud
-    mov     edi, 'FACP'                 ; another card on Google's tables
-    call    acpi_find
-    test    rax, rax
-    jz      .ret
-    cmp     dword [rax + 10], 'Goog'    ; OEM id
-    jne     .ret
-    cmp     word [rax + 14], 'le'
-    je      .cloud                      ; (r12d is C_GCP)
+    call    acpi_google                 ; another card on Google's tables
+    test    eax, eax
+    jnz     .cloud                      ; (r12d is C_GCP)
     jmp     .ret                        ; no cloud: LLM.CFG alone, as before
 
 .cloud:

@@ -8,7 +8,7 @@
 %include "bm.inc"
 
 section .text
-global acpi_find, g_rsdp
+global acpi_find, acpi_google, g_rsdp
 
 ; acpi_find(edi = signature, 4 ASCII bytes little-endian) -> rax = table or 0
 ; Clobbers rcx, rdx, rsi, r8.
@@ -52,6 +52,23 @@ acpi_find:
     jne     .next
     ret
 .none:
+    xor     eax, eax
+    ret
+
+; acpi_google() -> rax = 1 on a Google Cloud machine (OEM id "Google" in the
+; FADT), else 0. Clobbers as acpi_find, and edi.
+acpi_google:
+    mov     edi, 'FACP'
+    call    acpi_find
+    test    rax, rax
+    jz      .r
+    cmp     dword [rax + 10], 'Goog'
+    jne     .no
+    cmp     word [rax + 14], 'le'
+    jne     .no
+    mov     eax, 1
+.r: ret
+.no:
     xor     eax, eax
     ret
 

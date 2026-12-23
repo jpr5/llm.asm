@@ -3644,6 +3644,14 @@ test-exact-gpu-audit:
 .PHONY: test-gpu-kq128
 test-gpu-kq128:
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_kq128.py
+# The sm86 images the pack links (upstream's dense, qwen35-moe and multi-arch
+# kernels, the pack's own), without a GPU: no FMAX / FMIN reads a register
+# less than 5 cycles after the immediate MOV that wrote it, on any path. At 4
+# a GA102 read the old value (the PLE gate's 1e-6 clamp: Qwen4's logits
+# differed between fresh runs). Needs nasm, make, awk, python3
+.PHONY: test-gpu-fmnmx-imm
+test-gpu-fmnmx-imm:
+	$(PYTHON) tests/exact/gpu/test_fmnmx_imm.py
 # The op layer's AMD RDNA3 backend (gpu/bm/kernels/gfx11, docs/GPU-OPS.md
 # "The gfx11 backend") without a GPU. test-gfx11-isa: every instruction form
 # and kernel against llvm-mc for gfx1100 and gfx1101, byte for byte (llvm-mc

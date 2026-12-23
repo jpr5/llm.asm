@@ -468,7 +468,7 @@ KERNEL k_ple_gate_bcast
     S_LOP3_I            R26, R13, 0x80000000, LOP3_AND, CTRL_ALU(1) ; sign_bit
     S_LOP3_I            R27, R13, 0x7fffffff, LOP3_AND, CTRL_ALU(6) ; abs_s
     S_ISETP_U32_I       CMP_EQ, P2, R27, 0, CTRL_ALU(1)
-    S_MOV_I             R28, 0x358637bd, CTRL_ALU(PAD120(4, 1)) ; 1e-6f (SM120: FMNMX reads R28 5 cycles on, 3.2)
+    S_MOV_I             R28, 0x358637bd, CTRL_ALU(5)    ; 1e-6f (FMNMX reads R28 5 cycles on: at 4 a GA102 read the old R28, as SM120 does, 3.2)
     S_FMAX_R            R28, R27, R28, CTRL_ALU(6)      ; clamped = max(|s|, 1e-6)
     S_MUFU              MUFU_RSQ, R29, R28, CTRL_WR(0, 4)
     S_FMUL_R            R28, R28, R29, CTRL_WAIT(1, 6)  ; sqrt(clamped)

@@ -1,0 +1,122 @@
+# Changelog
+
+What changed for people running TIE, newest first.  Downloads and image ids for each version: [releases](https://github.com/jpr5/llm.asm/releases).
+
+## v0.8.4
+
+**Upgrade `tie verify` first.**  From v0.6.2 to v0.8.3 it could pass without checking some of the values you gave it: `--pcr`, and on AWS and Google Cloud `--efi`, `--image-digest` and `--config`.  Now every value is checked, or the command fails and says why.
+
+**Added**
+- Receipts: add `"receipt": true` to an exact-mode request, run it again later with `tie replay`, and get the same bytes.  On a machine that attests, the server signs them, and `tie verify --receipt` checks one offline ([docs](docs/RECEIPTS.md)).
+- Attestation on Intel TDX (Google Cloud) and AWS Graviton, beside AMD SEV-SNP ([docs](docs/ATTESTATION.md)).
+- NVIDIA GPUs in an ordinary container: `docker run --gpus all`, or Kubernetes.
+- Llama 3.x, Qwen2.5, Mistral v0.3, Phi-4-mini, Granite 4.1, Qwen3-Embedding and Qwen3-Reranker on NVIDIA GPUs, in fast and exact mode.  Qwen3-30B-A3B and Qwen3.5-35B-A3B in fast mode ([what was checked](gpu/README.md#what-the-images-serve)).
+- Models over 4 GB with no operating system, on CPUs and NVIDIA GPUs.
+- Reference answers for 21 of 22 model families, to check your own server against ([docs](docs/EXACT.md#reference-answers)).
+- Exact mode's arithmetic has a version, `tie-exact/0.1`, in receipts and `/metrics`.
+
+**Fixed**
+- Granite 4.0-H 4-bit files gave wrong exact-mode answers on ARM, from v0.8.0.  If you saved answers from them, record them again.
+- The x86 engine hung on Intel TDX machines, from v0.5.5.
+- A model the GPU engine can't run stops the container and says why.
+
+## v0.8.3 (December 22, 2026)
+
+**Added**
+- Exact mode on NVIDIA GPUs: Qwen3-4B and Qwen3.5-4B give the CPU's bytes on the A10G, L4 and L40S.  Set `TIE_EXACT=1`.
+- Qwen4-35B-A3B on ARM and x86 CPUs, from source.
+
+**Fixed**
+- On an L4 or L40S, prompts one token longer than a multiple of 512 got a wrong first word.
+- Qwen3.5 stopped after 1,024 tokens under Linux with NVIDIA's driver.
+
+## v0.8.2 (December 21, 2026)
+
+**Added**
+- NVIDIA GPUs: Qwen3-4B and Qwen3.5-4B boot on the A10G, L4 and L40S with no operating system and no CUDA, on AWS and Google Cloud.
+- Qwen3-30B-A3B on ARM and x86 CPUs, from source.
+- Tuned kernels for the CPU cores in NVIDIA's GB10.
+
+**Changed**
+- The container mirror on AWS moved to `public.ecr.aws/jpr5/tie`.
+
+**Fixed**
+- 8-bit models on x86 CPUs that have AVX but not AVX2.
+
+## v0.7.2 (December 12, 2026)
+
+**Added**
+- Images with no operating system for Qwen3-4B, Qwen3.5-4B, Qwen3-Embedding and Qwen3-Reranker, on AWS, Azure and Google Cloud.
+- A damaged model file stops the start.
+
+## v0.7.1 (December 10, 2026)
+
+**Added**
+- Containers for Granite 4.0-H micro, Granite 4.1 3B, Granite 4.2 3B, Nemotron 3 Nano 4B, Gemma 4 E2B and E4B, and gpt-oss-20b.
+- Public images on Azure and Google Cloud.
+
+## v0.7.0 (December 9, 2026)
+
+**Added**
+- Attestation on AMD SEV-SNP: `tie build --attest`, on Azure, AWS and Google Cloud.
+- Context up to 128K tokens.
+- Gemma 4 E2B, E4B and 26B-A4B, gpt-oss-20b, Qwen3-Next, Granite 4, and Nemotron 3 Nano 4B and 30B-A3B.
+- `tie chip`, which shows what TIE detects about your CPU and what it picks.
+
+## v0.6.2 (December 8, 2026)
+
+**Added**
+- Gemma 4 12B container.
+
+**Fixed**
+- Two ways a request could take the server down.
+
+## v0.6.1 (December 8, 2026)
+
+**Added**
+- `tie build`: your own fine-tuned model in the same images TIE ships.
+- Helm chart, structured output from a JSON schema, and speculative decoding with a draft model.
+- x86 images with no operating system on Azure and Google Cloud.
+
+## v0.6.0 (December 7, 2026)
+
+**Added**
+- Qwen3.6-35B-A3B on ARM and x86.
+- Many requests at once in the image with no operating system.
+- A container for every model family.
+
+## v0.5.8 (December 6, 2026)
+
+**Changed**
+- The image with no operating system is hardened: memory is never both writable and executable, with guard pages, SYN cookies and unpredictable TCP sequence numbers.
+
+## v0.5.7 (December 5, 2026)
+
+**Changed**
+- Prompts read faster on Intel CPUs with AMX, and in exact mode on ARM.
+
+## v0.5.6 (December 4, 2026)
+
+**Changed**
+- Exact mode has new arithmetic, so its output differs from v0.5.5 in the last digits.
+- ARM and x86 have the same modes: `--exact`, `--fast` and `--fast-prompt`.
+
+## v0.5.5 (December 3, 2026)
+
+**Added**
+- `/v1/embeddings` and `/v1/rerank`.
+- SmolLM2, Granite 3.x and Phi-4-mini.  Larger Qwen3, Qwen2.5 and Llama files.
+- The x86 image with no operating system, on AWS.
+
+## v0.5.4 (December 3, 2026)
+
+**Added**
+- Mistral 7B v0.3 on ARM.
+
+**Fixed**
+- Prompts longer than 8,192 bytes were cut.
+
+## v0.5.3 (December 3, 2026)
+
+**Added**
+- Containers, AMIs and raw images for Qwen3-0.6B, Qwen3-1.7B and Kev-4B.

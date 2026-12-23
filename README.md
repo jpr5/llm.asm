@@ -7,7 +7,7 @@
 
 Site: [trustedinference.ai](https://trustedinference.ai)
 
-[Quick start](#quick-start) · [TIE and llm.asm](#tie-and-llmasm) · [Proof](#proof) · [Models and performance](#models-and-performance) · [What's next](#whats-next) · [Usage](docs/USAGE.md) · [Security](docs/SECURITY.md) · [Verification](docs/VERIFICATION.md) · [MIT License](LICENSE)
+[Quick start](#quick-start) · [TIE and llm.asm](#tie-and-llmasm) · [Proof](#proof) · [Models and performance](#models-and-performance) · [What's next](#whats-next) · [Usage](docs/USAGE.md) · [Security](docs/SECURITY.md) · [Verification](docs/VERIFICATION.md) · [Changelog](CHANGELOG.md) · [MIT License](LICENSE)
 
 ## Why
 

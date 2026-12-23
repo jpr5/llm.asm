@@ -3734,6 +3734,17 @@ gg_header:
 %endif
     mov     [rbx + GH_LIN_KH], eax
     mov     [rbx + GH_LIN_VH], ecx
+    test    eax, eax                    ; a whole number of value heads per key head
+    jz      .lin
+    push    rax
+    push    rcx
+    mov     eax, ecx
+    xor     edx, edx
+    div     dword [rsp + 8]
+    pop     rcx
+    pop     rax
+    test    edx, edx
+    jnz     .lin
     mov     rax, [rel gg_q35 + 1*8]     ; state_size
     mov     [rbx + GH_LIN_KD], eax
     test    rcx, rcx

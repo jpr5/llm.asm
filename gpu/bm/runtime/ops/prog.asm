@@ -4479,6 +4479,7 @@ g_chunk_max:    dq MAX_CHUNK            ; a prompt chunk's tokens at most
 temperature:    dd 0                    ; engine.asm's sampling word (unused: logits stay whole)
 global g_xstop
 g_xstop:        dd 0                    ; tieops TIE_XSTOP (a debugging knob)
+global g_xcount
 g_xcount:       dd 0
 global g_xn
 g_xn:           dd 0                    ; TIE_XN=F: dump op N's output's first F floats

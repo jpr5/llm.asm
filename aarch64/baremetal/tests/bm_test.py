@@ -365,21 +365,29 @@ def cmd_console(args):
     return fails
 
 
+# what a load step may hold for a while besides what it keeps: the read window, the metadata, the hash
+# of the vocabulary (ARM: the scratch buffer, the strings and the hash)
+LOAD_SCRATCH = 64 << 20
 LOAD_KERNELS = ["", "--kernel il16sdot --q4-kernel q4il", "--kernel il8mmla --q4-kernel q4r1",
                 "--kernel r1legacy --q4-kernel q4il --no-pretok"]
 
 
+X86_LOAD_MODES = ["", "--fast-prompt", "--fast-native"]
+
+
 def cmd_load(args):
-    """The engine's load step: the model streamed into each kernel's layout gives the Linux
-    binary's bytes; the file is not kept in memory; a file the engine refuses gives the
-    Linux binary's error line; what the load step leaves to the engine still arrives whole."""
+    """The engine's load step: the model streamed into each kernel's layout (x86: a GGUF file
+    into the engine's image, in each mode) gives the Linux binary's bytes; the file is not in
+    memory beside it, then or later; a file the engine refuses gives the Linux binary's error
+    line; what the load step leaves to the engine still arrives whole."""
+    x86 = args.arch == "x86"
     fails = 0
     # (a prompt the pre-tokenizer cuts differently, so the last entry's --no-pretok shows)
     prompt, n = "Write a short poem about the sea.", 10
     smp = args.smp[-1]
     for model in args.model:
         size = os.path.getsize(model)
-        for opts in (args.engine_opts or LOAD_KERNELS):
+        for opts in (args.engine_opts or (X86_LOAD_MODES if x86 else LOAD_KERNELS)):
             cfg = "mode=console\nmodel=model.bin\nthreads=%d\nprompt=%s\nmax_tokens=%d\n" % (smp, prompt, n)
             if opts:
                 cfg += "engine=%s\n" % opts
@@ -392,18 +400,21 @@ def cmd_load(args):
             a, b = s.find(b"[generate]\r\n"), s.rfind(b"\r\n[done status=0 ")
             cmd = shlex.split(args.run) + [args.linux, "-m", model, "-p", prompt, "-n", str(n), "-t", str(smp)]
             r = subprocess.run(cmd + opts.split(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=600)
-            k = re.search(rb"payload (\d+) bytes, loaded (\d+) bytes", s)
+            k = re.search(rb"payload (\d+) bytes[^,]*, loaded (\d+) bytes \(at most (\d+)\)", s)
+            # (a GGUF file's tokenizer tables are built in memory: 8 MiB of merge table and more; and in
+            # exact mode its Q6_K matrices also as the kernel's rows, 274 bytes per 210 in the 4-row copy;
+            # x86: Q8_0 rows, 272 bytes per 210, and the file's, 210)
+            most = size + (size * 3 // 2 if x86 else size // 3 if model.endswith(".gguf") else size // 8 - (15 << 20)) + (16 << 20)
             if a < 0 or b < 0 or r.returncode != 0 or s[a + 12:b] != r.stdout[:-1]:
                 print("FAIL %s:\n%s" % (name, s.decode("latin1")[-1500:]))
                 fails += 1
-            # (a GGUF file's tokenizer tables are built in memory: 8 MiB of merge table and more; and in
-            # exact mode its Q6_K matrices also as the kernel's rows, 274 bytes per 210 in the 4-row copy)
-            elif not k or int(k.group(1)) != 0 or not size <= int(k.group(2)) <= size + (
-                    size // 3 + (16 << 20) if model.endswith(".gguf") else size // 8 + (1 << 20)):
+            elif not k or int(k.group(1)) != 0 or not size <= int(k.group(2)) <= most \
+                    or int(k.group(3)) > int(k.group(2)) + LOAD_SCRATCH:
                 print("FAIL %s: memory of the load step: %r (file %d bytes)" % (name, k and k.groups(), size))
                 fails += 1
             else:
-                print("ok   %s (%d bytes; file %d, loaded %s)" % (name, b - a - 12, size, k.group(2).decode()))
+                print("ok   %s (%d bytes; file %d, loaded %s, at most %s)" % (
+                    name, b - a - 12, size, k.group(2).decode(), k.group(3).decode()))
     if args.models_only:
         return fails
 
@@ -437,17 +448,25 @@ def cmd_load(args):
             fails += 1
         fails += refused("truncated model: %s" % line.decode().strip(), cut, "", line + b"engine_load failed\n",
                          b"[exit 2]", False)
+        # no GGUF file: x86 leaves it to the engine, which would use it as it is
         junk = os.path.join(tmp, "junk.asmbin")
         with open(junk, "wb") as g:
             g.write(b"not a model file\n" * 100)
-        fails += refused("a file that is no model", junk, "", b"error: failed to load .asmbin model\nengine_load failed\n",
-                         b"[exit 2]", False)
+        fails += refused("a file that is no model", junk, "", b"error: failed to load .asmbin model\n%s failed\n" % (
+                         b"engine_init" if x86 else b"engine_load"), b"[exit 2]", x86)
+        # the GGUF files the engine must refuse (gen_gguf.py), each with its line
+        if args.bad:
+            with open(args.bad) as f:
+                bad = json.load(f)["bad"]
+            for name, line in sorted(bad.items()):
+                fails += refused("%s: %s" % (name, line), os.path.join(os.path.dirname(args.bad), name), "",
+                                 line.encode() + b"\nengine_load failed\n", b"[exit 2]", False)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     # a kernel name the engine does not know: the load step leaves the file to the engine,
-    # which gets it whole and refuses the name itself
+    # which gets it whole and refuses the name itself (x86: the image does not depend on it)
     fails += refused("unknown kernel name: left to the engine", first, "engine=--kernel nosuch\n",
-                     b"unknown --kernel", b"engine_init failed", True)
+                     b"unknown --kernel", b"engine_init failed", not x86)
     return fails
 
 
@@ -1305,8 +1324,12 @@ def server_only(args, port):
         vals = [ms[k] for k in order]
         mem = j["memory_bytes"]
         size = os.path.getsize(args.model[0])
-        if args.arch == "x86":  # the file whole in memory (LOAD_WHOLE); the engine maps it
-            load_ok = mem["payload"] == size and mem["loaded"] == 0 and j["model_read_bytes"] == size
+        if args.arch == "x86" and not args.model[0].endswith(".gguf"):  # LOAD_WHOLE; the engine maps it
+            load_ok = (mem["payload"] == size and mem["loaded"] == 0 and mem["loaded_peak"] == 0
+                       and size <= j["model_read_bytes"] <= size + 4)
+        elif args.arch == "x86":
+            load_ok = (mem["payload"] == 0 and mem["loaded"] > 0 and mem["loaded_peak"] <= mem["loaded"] + LOAD_SCRATCH
+                       and j["model_read_bytes"] <= size + size // 8 + (16 << 20))
         else:                   # the load step: the model's bytes were read once, into about as much memory
             load_ok = (mem["payload"] == 0 and mem["loaded"] > 0
                        and size <= j["model_read_bytes"] <= size + 65536
@@ -2042,6 +2065,7 @@ def main():
                     help="server: only the checks before the chat requests and the embeddings / rerank ones (a real"
                          " Qwen3-Embedding or Qwen3-Reranker model)")
     ap.add_argument("--engine-opts", action="append", help="load, console: engine= words to run (repeatable; load's default: the kernel set)")
+    ap.add_argument("--bad", help="load: gen_gguf.py's gguf.json: the files it lists as bad are refused with their lines")
     ap.add_argument("--models-only", action="store_true",
                     help="load: the models only, not the refused files and kernel names (a one-mode image refuses --kernel)")
     add_arch_args(ap)

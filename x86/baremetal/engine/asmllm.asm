@@ -5,10 +5,13 @@
 ;
 ; The engine objects are linked in unchanged and run as a guest program
 ; (linux_abi.asm) in worker mode: `asm-llm -m FILE [-t N] [-c N] --worker`.
-; The model file is read whole into memory by the platform (LOAD_WHOLE); the
-; guest's mmap of it is that memory, and the engine converts it at load as
-; it does on Linux (the ARM image has a loader that reads it into its kernel
-; layouts instead; not done here).
+; Before that, and before the firmware is left, engine_load runs the engine's
+; loader (transformer.asm model_load, shared/gguf.asm) on a GGUF file: it
+; reads the tensors through the platform's firmware file access into the
+; engine's image, so the file is never in memory as a whole; the guest's
+; model_init then finds the model loaded. An .asmbin file is that image
+; already: the platform reads it whole (LOAD_WHOLE), and the guest's mmap of
+; it is that memory.
 ; This file is the other end of the worker protocol: engine_start renders
 ; the chat template into a GENERATE frame for a slot (`--slots N`, slots= in
 ; LLM.CFG), engine_step resumes the guest for one step (it yields at its poll
@@ -39,6 +42,7 @@
 %define WE_PROMPT_LEN   8
 %define RX_SIZE         W_MAX_PAYLOAD + 4096
 %define MAX_ARGS        32
+%define GGUF_MAGIC      0x46554747      ; "GGUF"
 %define DEF_SLOTS       4               ; slots= absent (server/'s SLOTS default)
 
 ; template table (g_tmpl, u32 each); T_SYSTEM = 0: send "system" as text
@@ -65,7 +69,8 @@
 %define TOK_USER        872
 %define TOK_ASSISTANT   77091
 
-extern la_start, la_resume, la_add_file, g_la_exit_code, k_memcpy, k_streq
+extern la_start, la_resume, la_add_file, g_la_exit_code, k_memcpy, k_streq, cpu_vec_on
+extern model_load, mode_pick, mode_settle, cpu_has_isa, g_model_err ; the engine's
 
 section .text
 global engine_load, engine_init, engine_info, engine_generate
@@ -169,10 +174,86 @@ build_argv:
     pop     rbx
 .r: ret
 
-; engine_load(rdi = plat_env) -> LOAD_WHOLE: the file once in memory; the
-; engine maps it and converts what it must at load, as on Linux
+; ----------------------------------------------------------------------------
+; engine_load(rdi = plat_env) -> LOAD_DONE: a GGUF file, made into the
+; engine's image; LOAD_WHOLE: any other file, used as it is (or a CPU
+; without the instructions, which the engine says itself); negative, with
+; ENV_ERRMSG: the loader refuses the file. While the firmware runs: no system
+; call, one core. The mode (Q6_K rows kept or not) is that of the engine=
+; words, by the engine's own rule; model_init checks it.
+; ----------------------------------------------------------------------------
 engine_load:
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    sub     rsp, 8
+    mov     rbx, rdi
+    cmp     qword [rbx + ENV_FILE_SIZE], 4
+    jb      .whole
+    xor     edi, edi
+    mov     esi, 4
+    lea     rdx, [rel g_magic]
+    call    [rbx + ENV_READ]
+    test    rax, rax
+    jnz     .whole                      ; (the platform's own read then says so)
+    cmp     dword [rel g_magic], GGUF_MAGIC
+    jne     .whole
+    call    cpu_vec_on
+    call    cpu_has_isa
+    test    eax, eax
+    jz      .whole
+    mov     rdi, rbx
+    call    build_argv
+    lea     rbp, [rel g_argv]           ; the mode words, the last one counts
+.arg:
+    mov     r12, [rbp]
+    add     rbp, 8
+    test    r12, r12
+    jz      .args_end
+    lea     r13, [rel mode_words]
+.word:
+    cmp     byte [r13], 0xFF
+    je      .arg
+    mov     rdi, r12
+    lea     rsi, [r13 + 1]
+    call    k_streq
+    test    eax, eax
+    jnz     .mode
+.skip:
+    inc     r13
+    cmp     byte [r13], 0
+    jne     .skip
+    inc     r13
+    jmp     .word
+.mode:
+    movzx   edi, byte [r13]
+    dec     edi
+    call    mode_pick
+    jmp     .arg
+.args_end:
+    call    mode_settle
+    mov     edx, eax
+    lea     rdi, [rbx + ENV_READ]       ; read, alloc, free: the loader's three
+    mov     rsi, [rbx + ENV_FILE_SIZE]
+    call    model_load
+    test    rax, rax
+    jz      .r                          ; LOAD_DONE
+    lea     rcx, [rel s_load_err]
+    cmp     rax, -5                     ; -5: the loader's own line
+    jne     .err
+    mov     rcx, [rel g_model_err]
+.err:
+    mov     [rbx + ENV_ERRMSG], rcx
+    mov     rax, -1
+    jmp     .r
+.whole:
     mov     eax, LOAD_WHOLE
+.r: add     rsp, 8
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
     ret
 
 ; ----------------------------------------------------------------------------
@@ -1009,6 +1090,10 @@ s_c:            db "-c", 0
 s_worker:       db "--worker", 0
 s_slots:        db "--slots", 0
 s_kv:           db "--kv", 0
+s_load_err:     db "error: failed to load .asmbin model", 10, 0
+; 1 + mode_pick's argument, the word; 0xFF ends the table
+mode_words:     db 1, "--exact", 0, 1, "--exact-q6", 0, 2, "--fast", 0
+                db 3, "--fast-prompt", 0, 4, "--fast-native", 0, 0xFF
 s_f32:          db "f32", 0
 s_model_id:     db "qwen3", 0
 s_model_id_v3:  db "qwen3.5", 0
@@ -1023,6 +1108,7 @@ alignb 16
 g_argv:         resq MAX_ARGS
 g_argc:         resq 1
 g_num_t:        resb 24
+g_magic:        resq 1
 g_num_c:        resb 24
 g_ready:        resb 80
 g_ready_len:    resq 1

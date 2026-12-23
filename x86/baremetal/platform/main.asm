@@ -129,7 +129,10 @@ plat_main:
     KPUTS   ", loaded "
     mov     rdi, [rel g_load + LOAD_MEM]
     call    kputu
-    KPUTS   ` bytes\n`
+    KPUTS   " bytes (at most "           ; (while the load step ran)
+    mov     rdi, [rel g_load + LOAD_PEAK]
+    call    kputu
+    KPUTS   `)\n`
     call    prot_note
     lea     r12, [rel g_cfg]
 %ifdef BM_SELFTEST

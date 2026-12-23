@@ -596,6 +596,10 @@ efi_load_alloc:
         ldr     x10, [x9, #LOAD_MEM]
         add     x10, x10, x19, lsl #12
         str     x10, [x9, #LOAD_MEM]
+        ldr     x11, [x9, #LOAD_PEAK]
+        cmp     x10, x11
+        csel    x11, x10, x11, hi
+        str     x11, [x9, #LOAD_PEAK]
         ldr     x0, [x29, #24]
 2:      ldr     x19, [sp, #16]
         ldp     x29, x30, [sp], #32

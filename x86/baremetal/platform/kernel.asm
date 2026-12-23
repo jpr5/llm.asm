@@ -32,7 +32,7 @@ extern cvm_probe_late
 
 section .text
 global kernel_main, plat_alloc, plat_alloc_low, plat_free, plat_mem_total, plat_exit, plat_fatal
-global cpu_regs_init, g_gdt_ptr, g_idt_ptr, g_mem_used, tss_load
+global cpu_regs_init, cpu_vec_on, g_gdt_ptr, g_idt_ptr, g_mem_used, tss_load
 
 ; ----------------------------------------------------------------------------
 ; kernel_main: entered from efi_entry right after ExitBootServices, still on
@@ -181,12 +181,28 @@ tss_load:
 ; core. Clobbers rax, rcx, rdx.
 ; ----------------------------------------------------------------------------
 cpu_regs_init:
-    push    rbx
-    push    r12
     mov     rax, cr0
     and     eax, ~(1 << 2)              ; EM off
     or      eax, (1 << 1) | (1 << 5) | (1 << 16) ; MP, NE, WP: read-only pages hold for the kernel too
     mov     cr0, rax
+    call    cpu_vec_on
+    fninit
+    mov     dword [rsp - 8], 0x1F80
+    ldmxcsr [rsp - 8]
+    mov     ecx, 0x277                  ; IA32_PAT: WB, WC, UC-, UC; WB, WT, UC-, UC
+    mov     eax, 0x00070106             ; (entry 1 WC, as Linux: plat_map_wc)
+    mov     edx, 0x00070406
+    wrmsr
+    ret
+
+; cpu_vec_on(): this core's AVX state (and AVX-512 where the CPU has it) on:
+; CR4 and XCR0. Of cpu_regs_init; also while the firmware still runs, for an
+; engine's load step that uses it (the firmware's own code and its interrupt
+; handlers keep to SSE, whose instructions leave the upper halves alone).
+; Clobbers rax, rcx, rdx, r8.
+cpu_vec_on:
+    push    rbx
+    push    r12
     mov     eax, 1
     cpuid
     mov     r12d, ecx
@@ -198,7 +214,7 @@ cpu_regs_init:
 .cr4:
     mov     cr4, rax
     test    r12d, 1 << 26
-    jz      .fpu
+    jz      .r
     mov     r8d, 3                      ; x87, SSE
     test    r12d, 1 << 28               ; AVX
     jz      .xcr
@@ -218,15 +234,7 @@ cpu_regs_init:
     xor     edx, edx
     xor     ecx, ecx
     xsetbv
-.fpu:
-    fninit
-    mov     dword [rsp - 8], 0x1F80
-    ldmxcsr [rsp - 8]
-    mov     ecx, 0x277                  ; IA32_PAT: WB, WC, UC-, UC; WB, WT, UC-, UC
-    mov     eax, 0x00070106             ; (entry 1 WC, as Linux: plat_map_wc)
-    mov     edx, 0x00070406
-    wrmsr
-    pop     r12
+.r: pop     r12
     pop     rbx
     ret
 

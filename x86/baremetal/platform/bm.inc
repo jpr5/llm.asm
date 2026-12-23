@@ -138,7 +138,8 @@ default rel
 %define LOAD_MEM        24
 %define LOAD_FAILED     32              ; 1: engine_load returned an error; 2: the model check failed
 %define LOAD_FAILED_CHECK 2
-%define LOAD_SIZE       40
+%define LOAD_PEAK       40              ; the most LOAD_MEM was during the load step
+%define LOAD_SIZE       48
 %define PARTS_MAX       99              ; files a model may be stored in (parts.asm)
 
 ; --- engine interface (docs/BAREMETAL.md, "Engine interface") ---
@@ -155,6 +156,7 @@ default rel
 %define ENV_ERRMSG      80
 %define ENV_SLOTS       88              ; slots= (requests at once), 0 = engine default
 %define ENV_SIZE        96
+%define LOAD_ALLOC_ZERO 2               ; ENV_ALLOC's flags: filled with zeros
 %define LOAD_DONE       0
 %define LOAD_WHOLE      1
 %define EI_NAME         0

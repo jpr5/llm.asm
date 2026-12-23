@@ -1830,9 +1830,41 @@ Exact mode reads long prompts slowly. Whole requests, one run each:
 | 4,507, 160 written | exact | 20.02 s | 19.16 s | 10.74 s |
 | | fast | 3.13 s | 3.10 s (104 written) | 1.90 s |
 
-Not run: `engine=--exact` in `LLM.CFG`, exact mode in the container (`tie-gpu`
-on VFIO), other models from an image (Qwen3.5-4B's exact mode has run under
-Linux alone: "Exact mode for Qwen3.5 dense" below), a refused model on a GPU.
+Qwen3.5-4B Q4_K_M (Unsloth's, main 65c8da5c), the same day and the same way
+(the CPU server at 8 threads): 18 of 18 answers the CPU server's on the A10G,
+the L4 and the L40S, one boot each. The 18: the 13 requests above (up to 4,552
+prompt tokens with this model's template), three more greedy ones that write
+past position 1,024 (up to 400 tokens written), and one with thinking on, greedy
+and seeded. Whole exact requests, one run each:
+
+| request (prompt tokens) | A10G | L4 | L40S |
+|---|---|---|---|
+| 516, 35 written | 0.93 s | 1.22 s | 0.59 s |
+| 2,072, 128 written | 4.45 s | 5.18 s | 2.76 s |
+| 4,552, 160 written | 9.41 s | 10.07 s | 5.96 s |
+
+The container's program (`tie-gpu` on VFIO, `ENGINE_ARGS=--exact`), on the
+A10G's host behind the Go server, not inside Docker, with Qwen3-4B: 13 of 13
+answers the CPU server's; in fast mode the 13 answers are the no-OS image's on
+that card. Given Qwen3.5-4B before its exact rows were in the pack, it did not
+start (`no kernel for an op`, exit 2).
+
+Where a long prompt's time goes (`tieops bench`, Qwen3-4B, the A10G, 3 runs
+within 0.3% of each other):
+
+| prompt tokens | exact | fast |
+|---|---|---|
+| 512 | 169 ms | 66 ms |
+| 1,024 | 471 ms | 139 ms |
+| 2,048 | 1,492 ms | 316 ms |
+| 4,096 | 5,035 ms | 781 ms |
+
+`TIE_PROF`: at 4,096 tokens attention (`k_x_attn_t`) is 79% of the exact
+prompt's time and the matrix products 18%; at 512 tokens 23% and 69%. A token
+written after 4,096 takes 75 ms, 89% of it attention (`k_x_attn`).
+
+Not run: `engine=--exact` in `LLM.CFG`; exact mode inside Docker, in `tie-gpu`
+on an L4 or L40S, or in `tie-gpu` with Qwen3.5; other models from an image.
 
 How the exact rows map the CPU engines' choices:
 

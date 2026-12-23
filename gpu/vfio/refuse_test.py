@@ -8,6 +8,9 @@ null; one 1 GiB hugepage and root). Per case the engine alone, then the Go serve
             again, and its last line has the engine's
   switch    TIE_EXACT=1 is the switch to exact mode in the GPU container (ENGINE_DEFAULT_MODE=fast, as its image has it):
             alone, beside ENGINE_ARGS=--exact, and for the engine by itself; beside --fast it is a stop
+  memory    a GPU with too little memory left, whichever allocation fails (the null family's memory made smaller in
+            a copy of the program): the engine says how much was missing, not that a kernel is, and does not exit
+            78: memory that another program holds may come free, so the server goes on trying
   other     any other failure (a model file that is not there): another status, and the server goes on trying
   full      an answer ends when the context is full, whatever max_tokens says (finish_reason length, as with the CPU
             engine: context - prompt + 1 tokens); a prompt longer than the context is a 400. --cpu ENGINE: the same
@@ -19,7 +22,9 @@ without a graph program, tensor types the kernels do not read; with --moe a mixt
 import argparse
 import json
 import os
+import re
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -107,6 +112,26 @@ def main():
         check("the image with TIE_EXACT=1 and ENGINE_ARGS=--fast: a stop", rc == 1 and got == "none" and "leave one of them out" in t.rstrip().split("\n")[-1], str(rc))
         rc, got, t = mode(dict(TIE_EXACT="1"), [a.gpu, "-m", good, "-c", "auto", "-t", "1", "--worker"])
         check("tie-gpu alone with TIE_EXACT=1: exact mode", rc == 0 and got == "exact", got)
+        prog = open(a.gpu, "rb").read()
+        at = prog.find(b"NULLVRAM") + 8
+        small = os.path.join(td, "tie-gpu")
+        if at > 8:                                      # (the null family's: gpu/bm/null/family.asm)
+            for mode_ in ("--fast", "--exact"):
+                n, last, wrong, up = 0, None, [], False
+                while not up and n < 1024:              # MiB: past the allocation that failed, until none does
+                    with open(small, "wb") as f:
+                        f.write(prog[:at] + struct.pack("<Q", n << 20) + prog[at + 8:])
+                    os.chmod(small, 0o755)
+                    r = subprocess.run([small, "-m", good, "-c", "auto", "-t", "1", mode_, "--worker"], stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=120)
+                    up = "tie-gpu: READY" in r.stderr
+                    m = re.search(r"^ops: out of GPU memory: (\d+) MiB asked for, with (\d+) MiB taken", r.stderr, re.M)
+                    if not up and (not m or r.returncode in (0, REFUSED) or "no kernel" in r.stderr):
+                        wrong.append("%d MiB: %d: %s" % (n, r.returncode, r.stderr.rstrip("\n").split("\n")[-1]))
+                    last = m and m.group(0) or last
+                    n = max(n + 1, int(m.group(1)) + int(m.group(2)) - 1) if m else n + 1
+                check("too little GPU memory, %s: said at every allocation" % mode_[2:], up and last and not wrong,
+                      "; ".join(wrong[:3]) or "%s; starts with %d MiB" % (last, n - 1))
         env = dict(os.environ, LISTEN="127.0.0.1:0", MODEL_PATH=os.path.join(td, "none.gguf"), ENGINE_PATH=a.gpu, ENGINE_ARGS="--fast",
                    CTX_LEN="auto", SLOTS="1", WORKERS="1")
         with open(os.path.join(td, "log"), "w+") as log:

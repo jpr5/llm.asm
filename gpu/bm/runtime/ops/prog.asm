@@ -275,10 +275,12 @@ ops_entry:
     lea rbx,[rel s_no_tensor]
     jmp .fail
 .oom:
-    lea rdi,[rel s_oom]
+    call say_oom
     xor ebx,ebx
-    jmp .fail
+    jmp .why
 .bad_graph:
+    cmp qword [rel g_oom],0             ; (not for want of a kernel)
+    jne .oom
     call no_row_why
     mov rbx,rax
     lea rdi,[rel s_bad_graph]
@@ -288,6 +290,7 @@ ops_entry:
     lea rdi,[rel s_bad_end]
 .fail:
     call say
+.why:
     mov rdx,rbx
     cmp rbx,1                           ; no reason: -1, one: -2
     sbb rax,rax
@@ -386,9 +389,25 @@ section .text
 ; The family's data path, through bm_env (fill_qmd also takes r10 = the
 ; constant bank's CPU pointer)
 ; ---------------------------------------------------------------------------
-fam_alloc:
+fam_alloc:                              ; (what failed, for say_oom)
+    push rdi
+    push rsi
+    sub rsp,8
     mov rax,[rel g_env]
-    jmp [rax+QE_GPU_ALLOC]
+    call [rax+QE_GPU_ALLOC]
+    add rsp,8
+    pop rsi
+    pop rdi
+    test rax,rax
+    jz .no
+    test esi,ALLOC_SYS & 1
+    jnz .r
+    add [rel g_taken],rdi
+.r: ret
+.no:
+    mov [rel g_oom],rdi
+    mov [rel g_oom_flags],esi
+    ret
 fam_dma:
     mov rax,[rel g_env]
     jmp [rax+QE_GPU_DMA]
@@ -436,6 +455,73 @@ say_hex:                                ; (eax)
     call say
     add rsp,24
     pop rbx
+    ret
+
+say_mib:                                ; (rdi = bytes): MiB, rounded up
+    sub rsp,40
+    lea rax,[rdi+0xfffff]
+    shr rax,20
+    lea rdi,[rsp+31]
+    mov byte [rdi],0
+    mov ecx,10
+.d: xor edx,edx
+    div rcx
+    add dl,'0'
+    dec rdi
+    mov [rdi],dl
+    test rax,rax
+    jnz .d
+    call say
+    lea rdi,[rel s_mib]
+    call say
+    add rsp,40
+    ret
+; say_oom(): the allocation that failed, the GPU memory the program had by then,
+; and what it sized its context for (free at its start: another program on the GPU
+; may have taken some since)
+say_oom:
+    sub rsp,8
+    lea rdi,[rel s_oom]
+    test dword [rel g_oom_flags],ALLOC_SYS & 1
+    jz .gpu
+    lea rdi,[rel s_oom_host]
+.gpu:
+    call say
+    mov rdi,[rel g_oom]
+    test rdi,rdi
+    jz .nl
+    lea rdi,[rel s_oom_n]
+    call say
+    mov rdi,[rel g_oom]
+    call say_mib
+    lea rdi,[rel s_oom_after]
+    call say
+    mov rdi,[rel g_taken]
+    call say_mib
+    lea rdi,[rel s_oom_of]
+    call say
+    mov rdi,[rel g_env]
+    mov rdi,[rdi+QE_VRAM_FREE]
+    call say_mib
+    lea rdi,[rel s_oom_free]
+    call say
+.nl:
+    lea rdi,[rel s_nl]
+    call say
+    add rsp,8
+    ret
+; say_graph(): why a graph could not be recorded or run
+say_graph:
+    cmp qword [rel g_oom],0
+    jne say_oom
+    sub rsp,8
+    lea rdi,[rel s_bad_graph]
+    call say
+    mov eax,[rel ops_err]
+    call say_hex
+    lea rdi,[rel s_bad_end]
+    call say
+    add rsp,8
     ret
 
 ; ===========================================================================
@@ -4033,12 +4119,7 @@ run_decode:
     jz .ok
     ; no rows for the new regime (Qwen4 on sm86: past the indexer's dense
     ; context): the turn ends, nothing runs
-    lea rdi,[rel s_bad_graph]
-    call say
-    mov eax,[rel ops_err]
-    call say_hex
-    lea rdi,[rel s_bad_end]
-    call say
+    call say_graph
     mov edi,[rel ops_ctx+OC_FAM]
     call pack_out_tok
     mov rcx,[rel ops_ctx+OC_STATE]
@@ -4270,12 +4351,7 @@ lo_prefill:
     call rax
     jmp .chunk
 .fail:
-    lea rdi,[rel s_bad_graph]
-    call say
-    mov eax,[rel ops_err]
-    call say_hex
-    lea rdi,[rel s_bad_end]
-    call say
+    call say_graph
     call gpu_timeout
 .done:
     pop r15
@@ -4457,7 +4533,13 @@ s_bad_arch:     db "ops: no graph program for this model's architecture", 10, 0
 s_bad_tok:      db "ops: the tokenizer could not be read", 10, 0
 s_bad_meta:     db "ops: the GGUF lacks a key the program reads", 10, 0
 s_bad_tensor:   db "ops: a tensor is missing or of a type the pack has no layout for: ", 0
-s_oom:          db "ops: out of device memory", 10, 0
+s_oom:          db "ops: out of GPU memory", 0
+s_oom_host:     db "ops: out of host memory", 0
+s_oom_n:        db ": ", 0
+s_oom_after:    db " asked for, with ", 0
+s_oom_of:       db " taken of the ", 0
+s_oom_free:     db " it counted on", 0
+s_mib:          db " MiB", 0
 s_bad_graph:    db "ops: no kernel for an op (ops_err 0x", 0
 s_bad_end:      db ": OP_* << 8 | cause; 2: no pack row for the call)", 10, 0
 s_no_tensor:    db "a tensor is missing or of a type the GPU's kernels do not read (named above)", 10, 0
@@ -4530,6 +4612,10 @@ ops_why:        resq 1                  ; no_row_why's: the pack's own reason, o
 g_name:         resb 64
 alignb 8
 g_env:          resq 1
+g_oom:          resq 1                  ; fam_alloc's: the bytes that could not be had, or 0
+g_taken:        resq 1                  ; the GPU memory it has given
+g_oom_flags:    resd 1
+alignb 8
 ops_ple_base:   resq 1                  ; a second GGUF (tieops TIE_PLE), or 0
 ops_ple_size:   resq 1
 ops_run_ids:    resq 1                  ; a chunk's ids (host), 0: a step's token

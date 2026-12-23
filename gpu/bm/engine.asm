@@ -241,6 +241,21 @@ engine_init:
     call front_init
     test rax,rax
     jnz .ret                            ; (said)
+    lea rbx,[rel s_cut]
+    mov rdi,[rel g_gguf]
+    mov rsi,[rel g_gguf_len]
+    call gguf_whole
+    test rax,rax
+    jnz .refuse
+    lea rbx,[rel s_cut_ple]
+    mov rdi,[rel g_ple]
+    test rdi,rdi
+    jz .files_ok
+    mov rsi,[rel g_ple+8]
+    call gguf_whole
+    test rax,rax
+    jnz .refuse
+.files_ok:
     ; 1. the engine's stack (upstream's driver and engine were written for
     ;    a larger one than the platform's), then the GPU
     mov edi,ES_STACK
@@ -542,6 +557,8 @@ put_line:
     jmp .l
 .r: pop rbx
     ret
+
+%include "gguf_whole.inc"
 
 ; engine_front() -> rax: the front end's table (the worker's READY)
 engine_front:
@@ -1160,6 +1177,8 @@ s_no_low:       db "gpu engine: no memory below 2 GiB for the model engine", 10,
 s_mode_fast:    db ", fast mode", 10, 0
 s_mode_exact:   db ", exact mode (the CPU engines' bytes)", 10, 0
 s_refuse:       db "gpu engine: not starting: ", 0
+s_cut:          db "the model file is cut short: its header names tensors past its end (copy or download it again)", 10, 0
+s_cut_ple:      db "the PLE table's file is cut short: its header names tensors past its end (copy or download it again)", 10, 0
 s_no_exact:     db "exact mode was asked for (--exact, or TIE_EXACT=1), and the GPU has none for this model", 10, 0
 s_no_ops:       db "gpu engine: the model engine stopped before it was ready (see above)", 10, 0
 s_no_mem:       db "gpu engine: out of memory", 10, 0

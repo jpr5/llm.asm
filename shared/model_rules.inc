@@ -431,4 +431,67 @@ MR_NOTE its shared expert, the FFN of the layer
 MR_PROG nme_ffn
 MR_ROWS GU, DIM, QK, UP_SH, HIDDEN
 MR_ROWS DOWN, HIDDEN, QK, DOWN_SH, DIM
+
+MR_NOTE ---- qwen35, qwen35moe, qwen3next, qwen3moe: attention or Gated DeltaNet (a linear layer), then an FFN or
+MR_NOTE experts. Widths: QG (2 * QDIM, q and the output gate), CH (conv channels: q, k and v), LINH
+MR_NOTE (value heads), LINHD (width of one), VAL (LINH * LINHD), CHVAL (CH + VAL), LINH2 (2 * LINH).
+MR_NOTE Q4_K with another type in a group is Q8_0 rows here, not a refusal, and no Q6_K rows are kept. The first
+MR_NOTE norm of a layer is std_norm1, the norms of q and k are std_qknorm, the second one of qwen3moe std_norm2.
+MR_PROG q35_norm2
+MR_VEC POST_NORM, DIM, 1
+MR_PROG q35_lin
+MR_CONV CONV, CH, 6
+MR_VEC SSM_A, LINH, 7
+MR_VEC DT, LINH, 8
+MR_VEC SSM_NORM, LINHD, 9
+MR_NOTE MR_FMAT: a matrix the engine has as float32, the numbers of the file, any type: tensor, weights per row, rows, slot
+MR_PROG q35_ab
+MR_FMAT BETA, DIM, LINH, 10
+MR_FMAT ALPHA, DIM, LINH, 11
+MR_NOTE MR_PARTS: a matrix of any type whose rows go to several places (which, is in the loader): tensor, weights
+MR_NOTE per row, rows. qwen3next: beta and alpha rows by key head. qwen4exp: all beta rows, then all alpha rows
+MR_PROG next_ba
+MR_PARTS BA, DIM, LINH2
+MR_PROG q4_ba
+MR_PARTS BAQ4, DIM, LINH2
+MR_NOTE the projection. MR_RUN: rows in their own type (Q4_K or Q8_0), runs of one type are one matrix.
+MR_NOTE attn_q: per head its q rows, then its gate rows
+MR_PROG q35_q
+MR_PARTS Q, DIM, QG
+MR_PROG q35_kv
+MR_RUN K, DIM, KVDIM
+MR_RUN V, DIM, KVDIM
+MR_PROG q3m_qkv
+MR_RUN Q, DIM, QDIM
+MR_RUN K, DIM, KVDIM
+MR_RUN V, DIM, KVDIM
+MR_PROG q35_qkvz
+MR_RUN QKV, DIM, CH
+MR_RUN AGATE, DIM, VAL
+MR_NOTE qwen3next files without attn_qkv: per key head q, k, v and gate rows
+MR_PROG next_in
+MR_PARTS SSMIN, DIM, CHVAL
+MR_PROG q4_qkvz
+MR_RUN QKVG, DIM, CHVAL
+MR_PROG q35_o
+MR_ROWS O, QDIM, Q4, O, DIM
+MR_PROG q35_ssmout
+MR_ROWS SOUT, VAL, Q4, SSM_OUT, DIM
+MR_PROG q35_ffn
+MR_ROWS GU, DIM, Q4, GATE, HIDDEN, UP, HIDDEN
+MR_ROWS DOWN, HIDDEN, Q4, DOWN, DIM
+MR_NOTE experts: the shared one is the FFN of the layer (qwen3moe has none)
+MR_PROG moe_ffn
+MR_ROWS GU, DIM, Q4, GATE_SH, HIDDEN, UP_SH, HIDDEN
+MR_ROWS DOWN, HIDDEN, Q4, DOWN_SH, DIM
+MR_PROG moe_router
+MR_F32M ROUTER, DIM, E, LT_ROUTER_SLOT
+MR_PROG moe_shg
+MR_VEC SHG, DIM, LT_SHG_SLOT
+MR_NOTE qwen3next: MR_FVEC: a vector of any type, as float32
+MR_PROG next_shg
+MR_FVEC SHG, DIM, LT_SHG_SLOT
+MR_PROG moe_exps
+MR_ROWS XGU, DIM, XQ4, GATE_EXPS, EF, UP_EXPS, EF
+MR_ROWS XDOWN, F, XQ4, DOWN_EXPS, EDIM
 MR_PROG end

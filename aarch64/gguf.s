@@ -233,6 +233,12 @@ MR_EDIM    .req    x26
 MR_CH      .req    x21                          // Mamba-2
 MR_INNER   .req    x21
 MR_GSIZE   .req    x21
+MR_QG      .req    x21                          // Qwen3.5
+MR_LINH    .req    x21
+MR_LINH2   .req    x21
+MR_LINHD   .req    x21
+MR_VAL     .req    x21
+MR_CHVAL   .req    x21
 MR_SSMH    .req    x26
 MR_GROUPS  .req    x26
 MR_SINROWS .req    x26
@@ -270,6 +276,28 @@ MR_SINROWS .req    x26
         .endif
         .ifc    \width, CH
         ldr     x21, [x19, #CTX_CONV_DIM]
+        .endif
+        .ifc    \width, QG
+        ldr     x9, [x19, #CTX_GATE_DIM]
+        add     x21, x27, x9
+        .endif
+        .ifc    \width, LINH
+        ldr     x21, [x19, #CTX_LIN_HEADS]
+        .endif
+        .ifc    \width, LINH2
+        ldr     x21, [x19, #CTX_LIN_HEADS]
+        lsl     x21, x21, #1
+        .endif
+        .ifc    \width, LINHD
+        ldr     x21, [x19, #CTX_LIN_DIM]
+        .endif
+        .ifc    \width, VAL
+        ldr     x21, [x19, #CTX_VAL_DIM]
+        .endif
+        .ifc    \width, CHVAL
+        ldr     x9, [x19, #CTX_CONV_DIM]
+        ldr     x21, [x19, #CTX_VAL_DIM]
+        add     x21, x9, x21
         .endif
         .ifc    \width, INNER
         ldr     x21, [x19, #CTX_SSM_INNER]
@@ -390,6 +418,28 @@ MR_SINROWS .req    x26
         cbnz    x0, .Lgp_range
         .endif
 .endm
+        .set    mr_seg, 0                       // the next run of a projection (0 before its programs)
+.macro  MR_RUN kind, k, rows
+        .if     mr_on
+        MR_GET  \rows
+        PLAN_RUN mr_seg, K_\kind, MR_\rows, MR_\k
+        .set    mr_seg, mr_seg + 1
+        .endif
+.endm
+.macro  MR_PARTS kind, k, rows                  // (x0 offset, x1 MF_*, x2 bytes of a row)
+        MR_RUN  \kind, \k, \rows
+.endm
+.macro  MR_FMAT kind, k, rows, slot
+        .if     mr_on
+        MR_GET  \rows
+        PLAN_FMAT K_\kind, MR_\k, MR_\rows, \slot
+        .endif
+.endm
+.macro  MR_FVEC kind, width, slot
+        .if     mr_on
+        PLAN_FMAT K_\kind, MR_\width, , \slot
+        .endif
+.endm
 .macro  MR_F32M kind, w0, w1, slot
         .if     mr_on
         MR_GET  \w0
@@ -436,14 +486,14 @@ MR_SINROWS .req    x26
         .set    mr_n, 1
         MR_GET  \k
         MR_GET  \r1
-        MR_RUN  \rule, 0, K_\k1, MR_\r1, MR_\k
+        MR_SEG  \rule, 0, K_\k1, MR_\r1, MR_\k
         .ifnb   \k2
         .set    mr_n, 2
-        MR_RUN  \rule, 1, K_\k2, MR_\r2, MR_\k
+        MR_SEG  \rule, 1, K_\k2, MR_\r2, MR_\k
         .endif
         .ifnb   \k3
         .set    mr_n, 3
-        MR_RUN  \rule, 2, K_\k3, MR_\r3, MR_\k
+        MR_SEG  \rule, 2, K_\k3, MR_\r3, MR_\k
         .endif
         MR_RULE_\rule
         .if     mr_n == 1
@@ -468,7 +518,7 @@ MR_SINROWS .req    x26
         MR_END
         .endif
 .endm
-.macro  MR_RUN  rule, seg, kind, m, k
+.macro  MR_SEG  rule, seg, kind, m, k
         .ifc    \rule, MX
         GO_MXRUN \seg, \kind, \m, \k
         .else
@@ -3783,28 +3833,35 @@ gg_tname:
         csel    x9, x9, xzr, eq
         str     x9, [sp, #PL_RT + \seg * 8]
 .endm
-// a matrix of x21 rows of x25 weights for layer slot \slot that the engine
+// a matrix of \m rows (none: a vector) of \k weights for layer slot \slot that the engine
 // keeps as floats: F32 as it is, any other type through gg_item (the file's
 // values, not requantized)
-.macro  PLAN_FMAT kind, slot
+.macro  PLAN_FMAT kind, k, m, slot
         add     x0, x23, #\kind
         mov     x1, #-1
-        mov     x2, x25
-        mov     x3, x21
+        mov     x2, \k
+        .ifb    \m
+        mov     x3, #0
         bl      gg_tensor
-        mul     x4, x2, x21                     // bytes in the file
+        mov     x4, x2                          // bytes in the file
+        lsl     x6, \k, #2
+        .else
+        mov     x3, \m
+        bl      gg_tensor
+        mul     x4, x2, \m
+        mul     x6, \k, \m
+        lsl     x6, x6, #2
+        .endif
+        add     x2, x24, #LT_SLOT + \slot * 8
         cmp     x1, #MF_GG_F32
         b.ne    101f
         mov     x1, x4
-        add     x2, x24, #LT_SLOT + \slot * 8
         bl      ld_add_item
         cbnz    x0, .Lgp_range
         b       102f
 101:
-        orr     x5, x1, x25, lsl #8
-        mul     x1, x25, x21
-        lsl     x1, x1, #2
-        add     x2, x24, #LT_SLOT + \slot * 8
+        orr     x5, x1, \k, lsl #8
+        mov     x1, x6
         mov     x3, #GI_FROWS
         bl      ld_add_citem
         cbnz    x0, .Lgp_range
@@ -3817,21 +3874,7 @@ gg_tname:
         ldp     x9, x10, [sp, #PL_RT]
         str     x9, [sp, #PL_FMT]
         cmp     x9, x10
-        b.eq    201f
-        ldr     x9, [x19, #CTX_VERSION]         // Q4_K with another type: refused in a Qwen3 file;
-        cmp     x9, #ASMBIN_VERSION_V3          // in a Qwen3.5 file the Q4_K one becomes Q8_0 too
-        b.ne    .Lgp_mixed
-        str     xzr, [sp, #PL_FMT]
-        mov     x10, #MF_GG_Q4K_Q8
-        ldr     x9, [sp, #PL_RUNS + 16]
-        cmp     x9, #MF_GG_Q4_K
-        csel    x9, x10, x9, eq
-        str     x9, [sp, #PL_RUNS + 16]
-        ldr     x9, [sp, #PL_RUNS + 48]
-        cmp     x9, #MF_GG_Q4_K
-        csel    x9, x10, x9, eq
-        str     x9, [sp, #PL_RUNS + 48]
-201:
+        b.ne    .Lgp_mixed                      // Q4_K with another type
         lsl     x0, \r, #1
         mov     x1, \k
         add     x2, x24, #LT_SLOT + \slot * 8
@@ -3854,12 +3897,6 @@ gg_tname:
         mov     x0, \r
         mov     x1, \k
         PLAN_Q6 3, 1
-.endm
-// gate | up and down_proj of the layer (both architectures; a qwen35moe layer's shared expert:
-// tensor kinds 28, 29, 30)
-.macro  PLAN_FFN gk=K_GATE, uk=K_UP, dk=K_DOWN
-        PLAN_GU \gk, \uk, x26, x25, 4
-        PLAN_DOWN \dk, x25, x26, 5
 .endm
 
 // gpt-oss: run \seg of the matrix being put together at sp, an MXFP4 stack
@@ -4959,35 +4996,75 @@ gg_plan:
         mov     w9, #LT_WT_FUSED
         strb    w9, [x24, #LT_WT_V]
         ldr     x9, [x20, #GG_Q4X]              // qwen4exp: no norms (the hyper-connection
-        cbnz    x9, 901f                        // mixers stand for them: .Lgp_q4)
-        PLAN_VEC 0, x25, 0                      // attn_norm
-        ldr     x9, [x20, #GG_Q3M]
-        cbnz    x9, 1f
-        PLAN_VEC 11, x25, 1                     // post_attention_norm
-        b       2f
+        cbnz    x9, 1f                          // mixers stand for them: gg_plan_q4)
+        MR_READ MR_P_std_norm1
 1:
-        PLAN_VEC 3, x25, 1                      // (qwen3moe: ffn_norm)
+        ldr     x9, [x24, #LT_TYPE]
+        cbnz    x9, 2f
+        ldr     x21, [x19, #CTX_HEAD_DIM]
+        MR_READ MR_P_std_qknorm
+        b       5f
 2:
-901:
+        MR_READ MR_P_q35_lin
+        ldr     x9, [x20, #GG_Q4X]
+        cbnz    x9, 3f
+        ldr     x9, [x20, #GG_NEXT]
+        cbnz    x9, 4f
+        MR_READ MR_P_q35_ab
+        b       5f
+3:
+        // qwen4exp: the first Hv rows of ssm_beta_alpha, then the next Hv, float32 (GI_FROWS)
+        .set    mr_seg, 0
+        MR_READ MR_P_q4_ba
+        mov     x3, #GI_FROWS
+        orr     x5, x1, x25, lsl #8
+        mul     x4, x2, x21                     // bytes of 2 Hv rows
+        lsr     x4, x4, #1
+        add     x6, x0, x4                      // the alpha rows
+        bl      gg_plan_ba
+        cbnz    x0, .Lgp_range
+        b       5f
+4:
+        // qwen3next: ssm_ba, per key head the beta rows of its value heads, then their alpha
+        // rows (gg_item_ba)
+        .set    mr_seg, 0
+        MR_READ MR_P_next_ba
+        mov     x3, #GI_BAROWS
+        orr     x5, x1, x25, lsl #8
+        ldr     x9, [x19, #CTX_LIN_GROUP]
+        orr     x5, x5, x9, lsl #32
+        mul     x4, x2, x21
+        mov     x6, x0
+        bl      gg_plan_ba
+        cbnz    x0, .Lgp_range
+5:
+        ldr     x9, [x20, #GG_Q4X]
+        cbnz    x9, 7f
+        ldr     x9, [x20, #GG_Q3M]
+        cbnz    x9, 6f
+        MR_READ MR_P_q35_norm2
+        b       7f
+6:
+        MR_READ MR_P_std_norm2
+7:
         ldr     x9, [x24, #LT_TYPE]
         cbnz    x9, .Lgp35_lin
-        ldr     x21, [x19, #CTX_HEAD_DIM]
-        PLAN_VEC 1, x21, 6                      // attn_q_norm
-        PLAN_VEC 2, x21, 7                      // attn_k_norm
         // W_proj = q | k | v | gate. attn_q has, per head, head_dim rows of q
         // and then head_dim rows of the output gate: two runs of every other block.
         // Runs of one weight type that follow each other are one matrix
         // (gg_add_proj): all four when the file has one type for them.
-        ldr     x9, [x19, #CTX_GATE_DIM]
-        add     x21, x27, x9
-        PLAN_RUN 0, 4, x21, x25
-        str     x27, [sp, #PL_RUNS + 8]
-        PLAN_RUN 1, 5, x28, x25
-        PLAN_RUN 2, 6, x28, x25
-        ldr     x9, [x19, #CTX_GATE_DIM]
         str     x27, [x24, #LT_OUT_K]
+        .set    mr_seg, 0
+        ldr     x9, [x20, #GG_Q3M]
+        cbz     x9, 1f
+        MR_READ MR_P_q3m_qkv
         mov     x0, #3
-        cbz     x9, 4f
+        b       4f
+1:
+        .set    mr_seg, 0
+        MR_READ MR_P_q35_q
+        str     x27, [sp, #PL_RUNS + 8]
+        MR_READ MR_P_q35_kv
         ldr     x10, [sp, #PL_RUNS]
         ldp     x14, x11, [sp, #PL_RUNS + 16]
         ldr     x12, [x19, #CTX_HEAD_DIM]
@@ -5004,68 +5081,36 @@ gg_plan:
         mov     x2, x24
         bl      gg_add_proj
         stp     xzr, xzr, [sp, #PL_GRP]
-        PLAN_SEG 0, 7, x25, x27                 // attn_output [dim, q_dim]
-        mov     x0, x25
-        mov     x1, x27
-        add     x2, x24, #LT_SLOT + 3 * 8
-        mov     x3, #1
-        bl      gg_add_mat
-        strb    w0, [x24, #LT_WT_OUT]
+        MR_READ MR_P_q35_o
         b       .Lgp35_ffn
 .Lgp35_lin:
-        ldr     x21, [x19, #CTX_CONV_DIM]       // ssm_conv1d: F32 [channel][tap] in the file
-        add     x0, x23, #15
-        mov     x1, #GG_TYPE_F32
-        mov     x2, #LIN_CONV_K
-        mov     x3, x21
-        lsl     x4, x21, #4
-        bl      gg_tensor
-        lsl     x1, x21, #4
-        add     x2, x24, #LT_SLOT + 6 * 8
-        mov     x3, #GI_CONV
-        mov     x4, x1
-        mov     x5, #LIN_CONV_K
-        bl      ld_add_citem
-        cbnz    x0, .Lgp_range
-        ldr     x21, [x19, #CTX_LIN_HEADS]
-        PLAN_VEC 16, x21, 7                     // ssm_a: -exp(A_log)
-        PLAN_VEC 17, x21, 8                     // ssm_dt.bias
-        ldr     x21, [x19, #CTX_LIN_DIM]
-        PLAN_VEC 18, x21, 9                     // ssm_norm
-        ldr     x21, [x19, #CTX_LIN_HEADS]
-        ldr     x9, [x20, #GG_Q4X]
-        cbnz    x9, .Lgp35_q4ba
-        ldr     x9, [x20, #GG_NEXT]
-        cbnz    x9, .Lgp35_ba
-        PLAN_FMAT 19, 10                        // ssm_beta
-        PLAN_FMAT 20, 11                        // ssm_alpha
-.Lgp35_wproj:
+        ldr     x9, [x19, #CTX_VAL_DIM]
+        str     x9, [x24, #LT_OUT_K]
+        ldr     x9, [x20, #GG_Q4X]              // qwen4exp: attn_qkv_gate, the rows of [qkv | z]
+        cbz     x9, 1f
+        .set    mr_seg, 0
+        MR_READ MR_P_q4_qkvz
+        mov     x0, #1
+        b       3f
+1:
         mov     x9, #TN_SIZE                    // qwen3next without attn_qkv: ssm_in
         ADDR    x10, gg_tens
-        add     x11, x23, #12
+        add     x11, x23, #K_QKV
         madd    x10, x11, x9, x10
         ldr     x10, [x10, #TN_SEEN]
-        cbnz    x10, 1f
+        cbnz    x10, 2f
         ldr     x9, [x20, #GG_NEXT]
         cbnz    x9, .Lgp35_ssmin
-1:
-        ldr     x21, [x19, #CTX_CONV_DIM]       // W_proj = attn_qkv | attn_gate: one matrix, or
-        PLAN_RUN 0, 12, x21, x25                // two when their weight types differ
-        ldr     x21, [x19, #CTX_VAL_DIM]
-        PLAN_RUN 1, 13, x21, x25
-        str     x21, [x24, #LT_OUT_K]
+2:
+        .set    mr_seg, 0                       // attn_qkv | attn_gate: one matrix, or
+        MR_READ MR_P_q35_qkvz                   // two when their weight types differ
         mov     x0, #2
+3:
         mov     x1, x25
         mov     x2, x24
         bl      gg_add_proj
 .Lgp35_ssmout:
-        PLAN_SEG 0, 14, x25, x21                // ssm_out [dim, value width]
-        mov     x0, x25
-        mov     x1, x21
-        add     x2, x24, #LT_SLOT + 3 * 8
-        mov     x3, #1
-        bl      gg_add_mat
-        strb    w0, [x24, #LT_WT_OUT]
+        MR_READ MR_P_q35_ssmout
 .Lgp35_ffn:
         ldr     x9, [x20, #GG_Q4X]              // qwen4exp: the layer's own tensors (q4_lt)
         cbz     x9, 902f
@@ -5073,7 +5118,7 @@ gg_plan:
 902:
         ldr     x9, [x20, #GG_MOE]
         cbnz    x9, .Lgp35_moe
-        PLAN_FFN
+        MR_READ MR_P_q35_ffn
 .Lgp35_next:
         add     x24, x24, #LT_STRIDE
         add     x23, x23, #TN_PER_LAYER
@@ -5098,193 +5143,28 @@ gg_plan:
 .Lgp35_moe:
         ldr     x9, [x20, #GG_Q3M]              // (qwen3moe: no shared expert, no dense FFN)
         cbnz    x9, 1f
-        PLAN_FFN 28, 29, 30
+        MR_READ MR_P_moe_ffn
 1:
-        ldr     w21, [x19, #CTX_MOE_E]
-        add     x0, x23, #24                    // ffn_gate_inp: F32 [dim, E]
-        mov     x1, #GG_TYPE_F32
-        mov     x2, x25
-        mov     x3, x21
-        mul     x4, x25, x21
-        lsl     x4, x4, #2
-        bl      gg_tensor
-        mul     x1, x25, x21
-        lsl     x1, x1, #2
-        add     x2, x24, #LT_MOE_ROUTER
-        bl      ld_add_item
-        cbnz    x0, .Lgp_range
+        MR_READ MR_P_moe_router
         ldr     x9, [x20, #GG_Q3M]
         cbnz    x9, 3f
         ldr     x9, [x20, #GG_NEXT]
         cbnz    x9, 2f
-        add     x0, x23, #31                    // ffn_gate_inp_shexp: F32 [dim]
-        mov     x1, #GG_TYPE_F32
-        mov     x2, x25
-        mov     x3, #0
-        lsl     x4, x25, #2
-        bl      gg_tensor
-        lsl     x1, x25, #2
-        add     x2, x24, #LT_MOE_SHG
-        bl      ld_add_item
-        cbnz    x0, .Lgp_range
+        MR_READ MR_P_moe_shg
         b       3f
 2:
-        add     x0, x23, #31                    // qwen3next: [dim] of any type, as float32
-        mov     x1, #-1                         // (F16 and BF16 in Qwen's and Unsloth's files:
-        mov     x2, x25                         // the file's values exactly)
-        mov     x3, #0
-        bl      gg_tensor
-        mov     x4, x2                          // bytes in the file
-        cmp     x1, #MF_GG_F32
-        b.ne    1f
-        mov     x1, x4
-        add     x2, x24, #LT_MOE_SHG
-        bl      ld_add_item
-        cbnz    x0, .Lgp_range
-        b       3f
-1:
-        orr     x5, x1, x25, lsl #8
-        lsl     x1, x25, #2
-        add     x2, x24, #LT_MOE_SHG
-        mov     x3, #GI_FROWS
-        bl      ld_add_citem
-        cbnz    x0, .Lgp_range
+        MR_READ MR_P_next_shg
 3:
-        ldr     w9, [x19, #CTX_MOE_F]
-        mul     x26, x9, x21                    // rows of a stack: E x F
-        str     x21, [x20, #GG_D2]
-        PLAN_RUN 0, 25, x26, x25                // ffn_gate_exps [dim, F, E]
-        PLAN_RUN 1, 26, x26, x25                // ffn_up_exps
-        ldp     x9, x10, [sp, #PL_RT]
-        cmp     x9, x10
-        b.eq    1f
-        mov     x9, #0                          // one Q4_K, one not: both Q8_0
-        mov     x10, #MF_GG_Q4K_Q8
-        ldr     x11, [sp, #PL_RUNS + 16]
-        cmp     x11, #MF_GG_Q4_K
-        csel    x11, x10, x11, eq
-        str     x11, [sp, #PL_RUNS + 16]
-        ldr     x11, [sp, #PL_RUNS + 48]
-        cmp     x11, #MF_GG_Q4_K
-        csel    x11, x10, x11, eq
-        str     x11, [sp, #PL_RUNS + 48]
-1:
-        cmp     x9, #2                          // 4: Q4_K rows, 5: Q8_0 rows, neither repacked
-        mov     x10, #4
-        mov     x11, #5
-        csel    x9, x10, x11, eq
-        str     x9, [sp, #PL_FMT]
-        lsl     x0, x26, #1
-        mov     x1, x25
-        add     x2, x24, #LT_MOE_GU
-        mov     x3, #2
-        bl      gg_add_mat
-        strb    w0, [x24, #LT_MOE_WT_GU]
-        ldr     w9, [x19, #CTX_MOE_F]
-        mul     x26, x25, x21                   // E x dim rows of F
-        PLAN_RUN 0, 27, x26, x9                 // ffn_down_exps [F, dim, E]
-        str     xzr, [x20, #GG_D2]
-        ldr     x9, [sp, #PL_RT]
-        cmp     x9, #2
-        mov     x10, #4
-        mov     x11, #5
-        csel    x9, x10, x11, eq
-        str     x9, [sp, #PL_FMT]
-        mov     x0, x26
-        ldr     w1, [x19, #CTX_MOE_F]
-        add     x2, x24, #LT_MOE_DOWN
-        mov     x3, #1
-        bl      gg_add_mat
-        strb    w0, [x24, #LT_MOE_WT_DOWN]
-        ldr     x26, [x19, #CTX_HIDDEN_DIM]     // (x26: hidden, as the loop has it)
+        MR_READ MR_P_moe_exps
         b       .Lgp35_next
-
-        // ---- qwen4exp: beta (slot 10) and alpha (slot 11) from ssm_beta_alpha [dim, 2 Hv]:
-        // its first Hv rows, then the next Hv, float32 (the file's values: GI_FROWS); W_proj
-        // = attn_qkv_gate [dim, conv + value width] as it is (the rows of [qkv | z]). x21 = Hv
-.Lgp35_q4ba:
-        add     x0, x23, #K_BAQ4
-        mov     x1, #-1
-        mov     x2, x25
-        lsl     x3, x21, #1
-        bl      gg_tensor                       // x0 = offset, x1 = MF_*, x2 = bytes of a row
-        mul     x4, x2, x21                     // bytes of Hv rows
-        orr     x5, x1, x25, lsl #8
-        sub     sp, sp, #32
-        stp     x0, x4, [sp]
-        str     x5, [sp, #16]
-        mul     x1, x25, x21
-        lsl     x1, x1, #2
-        add     x2, x24, #LT_SLOT + 10 * 8
-        mov     x3, #GI_FROWS
-        bl      ld_add_citem
-        cbnz    x0, .Lgp_range
-        ldp     x0, x4, [sp]
-        ldr     x5, [sp, #16]
-        add     x0, x0, x4                      // the alpha rows
-        mul     x1, x25, x21
-        lsl     x1, x1, #2
-        add     x2, x24, #LT_SLOT + 11 * 8
-        mov     x3, #GI_FROWS
-        bl      ld_add_citem
-        cbnz    x0, .Lgp_range
-        add     sp, sp, #32
-        ldr     x9, [x19, #CTX_CONV_DIM]        // (x28: kv_dim again after)
-        ldr     x21, [x19, #CTX_VAL_DIM]
-        add     x28, x9, x21
-        PLAN_RUN 0, K_QKVG, x28, x25
-        ldr     x28, [x19, #CTX_KV_DIM]
-        str     x21, [x24, #LT_OUT_K]
-        mov     x0, #1
-        mov     x1, x25
-        mov     x2, x24
-        bl      gg_add_proj
-        b       .Lgp35_ssmout
-
-        // ---- qwen3next: beta (slot 10) and alpha (slot 11) from ssm_ba [dim, 2 Hv], per key
-        // head the beta rows of its value heads, then their alpha rows; float32, the file's
-        // values (gg_item_ba). x21 = Hv ----
-.Lgp35_ba:
-        add     x0, x23, #43
-        mov     x1, #-1
-        mov     x2, x25
-        lsl     x3, x21, #1
-        bl      gg_tensor                       // x0 = offset, x1 = MF_*, x2 = bytes of a row
-        lsl     x9, x21, #1
-        mul     x4, x2, x9
-        orr     x5, x1, x25, lsl #8
-        ldr     x9, [x19, #CTX_LIN_GROUP]
-        orr     x5, x5, x9, lsl #32
-        sub     sp, sp, #32
-        stp     x0, x4, [sp]
-        str     x5, [sp, #16]
-        mul     x1, x25, x21
-        lsl     x1, x1, #2
-        add     x2, x24, #LT_SLOT + 10 * 8
-        mov     x3, #GI_BAROWS
-        bl      ld_add_citem
-        cbnz    x0, .Lgp_range
-        ldp     x0, x4, [sp]
-        ldr     x5, [sp, #16]
-        orr     x5, x5, #(1 << 40)
-        mul     x1, x25, x21
-        lsl     x1, x1, #2
-        add     x2, x24, #LT_SLOT + 11 * 8
-        mov     x3, #GI_BAROWS
-        bl      ld_add_citem
-        cbnz    x0, .Lgp_range
-        add     sp, sp, #32
-        b       .Lgp35_wproj
 
         // ---- qwen3next files from before llama.cpp split it: W_proj from ssm_in, whose rows
         // are per key head q (D), k (D), v (r D), z (r D). Four runs of one tensor, each a
         // block of every key head's rows (ME_GRP: the block size per run, ME_GMASK >> 16 the
         // rows from one key head to the next) ----
 .Lgp35_ssmin:
-        ldr     x9, [x19, #CTX_CONV_DIM]
-        ldr     x21, [x19, #CTX_VAL_DIM]
-        add     x21, x9, x21
-        PLAN_RUN 0, 44, x21, x25                // ssm_in [dim, conv + value width]
+        .set    mr_seg, 0
+        MR_READ MR_P_next_in
         ldp     x10, x11, [sp, #PL_RUNS]        // offset, rows
         ldp     x12, x13, [sp, #PL_RUNS + 16]   // MF_*, bytes of a row
         ldr     x14, [sp, #PL_RT]
@@ -5320,10 +5200,34 @@ gg_plan:
         mov     x2, x24
         bl      gg_add_proj
         stp     xzr, xzr, [sp, #PL_GRP]
-        ldr     x21, [x19, #CTX_VAL_DIM]
-        str     x21, [x24, #LT_OUT_K]
         b       .Lgp35_ssmout
         .size gg_plan, . - gg_plan
+
+// gg_plan_ba(x0 file offset of the beta rows, x6 of the alpha rows, x4 their bytes, x3 GI_*,
+// x5 its argument; bit 40 is set for alpha) -> x0 != 0: outside the file. x21 = 2 Hv, x24, x25
+// as in gg_plan: slots 10 and 11 of the layer, Hv rows of dim floats each.
+gg_plan_ba:
+        stp     x29, x30, [sp, #-64]!
+        mov     x29, sp
+        stp     x3, x4, [sp, #16]
+        stp     x5, x6, [sp, #32]
+        mul     x1, x25, x21
+        lsl     x1, x1, #1                      // Hv rows of floats
+        str     x1, [sp, #48]
+        add     x2, x24, #LT_SLOT + 10 * 8
+        bl      ld_add_citem
+        cbnz    x0, 1f
+        ldp     x3, x4, [sp, #16]
+        ldp     x5, x0, [sp, #32]
+        cmp     x3, #GI_BAROWS
+        orr     x9, x5, #(1 << 40)
+        csel    x5, x9, x5, eq
+        ldr     x1, [sp, #48]
+        add     x2, x24, #LT_SLOT + 11 * 8
+        bl      ld_add_citem
+1:
+        ldp     x29, x30, [sp], #64
+        ret
 
 // gg_add_proj(x0 runs, x1 K, x2 layer table entry): W_proj of a Qwen3.5 layer
 // from the caller's runs (PL_RUNS, PL_RT, PL_GRP and PL_GMASK at its sp).

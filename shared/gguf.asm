@@ -349,14 +349,18 @@ mr_f_%1_e:
 %define LAY_GM          1               ; gemma4: gg_gm_lt (GM_*)
 %define LAY_GO          2               ; gpt-oss: gg_go_lt (GO_*)
 %define LAY_GH          3               ; Mamba-2 layers, Nemotron-H experts: gg_gh_lt (GHL_*), r13 the entry
+%define LAY_Q35         4               ; Qwen3.5: the layer's slots in gg_tab, r13 the entry
 %assign mr_lay LAY_STD
-%macro MR_AT 1                          ; %1: a tensor or a group
+%macro MR_AT 2                          ; %1: a tensor or a group, %2 its slot (LAY_Q35)
 %if mr_lay == LAY_GM
     GM_AT   MRF_GM_%1
 %elif mr_lay == LAY_GO
     GO_AT   MRF_GO_%1
 %elif mr_lay == LAY_GH
     GH_AT   MRF_GH_%1
+%elif mr_lay == LAY_Q35
+    PAD64
+    WPOS_TO [r13 + 8 + (%2)*8]
 %endif
 %endmacro
 %define MRF_GM_ATTN_NORM GM_AN
@@ -423,6 +427,14 @@ mr_f_%1_e:
 %define MRB_GH_SOUT     GHL_WT + 1
 %define MRB_GH_XUP      GHL_EWT
 %define MRB_GH_XDOWN    GHL_EWT + 1
+%define LT_ROUTER_SLOT  12
+%define LT_SHG_SLOT     13
+%define MRF_Q35_O       3
+%define MRF_Q35_SOUT    3
+%define MRF_Q35_GU      4
+%define MRF_Q35_DOWN    5
+%define MRF_Q35_XGU     14
+%define MRF_Q35_XDOWN   15
 %macro MR_W 2                           ; register, width
 %if mr_lay == LAY_GM
     MR_W_GM %1, %2
@@ -444,6 +456,8 @@ mr_f_%1_e:
     MR_W_X  %1, %2, [rel gg_go], r15d
 %elif mr_lay == LAY_GH
     MR_W_GH %1, %2
+%elif mr_lay == LAY_Q35
+    MR_W_Q35 %1, %2
 %else
 %error MR_W: no width %2
 %endif
@@ -485,6 +499,39 @@ mr_f_%1_e:
     MR_W_X  %1, %2, [rel gg_ghexp], [rel gg_ghx + 8]
 %endif
 %endmacro
+%macro MR_W_Q35 2                       ; gg_walk35's; clobbers eax
+%ifidn %2, QG
+    mov     %1, [rbx + GH_HEADS]
+    imul    %1, [rbx + GH_HEAD_DIM]
+    add     %1, %1
+%elifidn %2, LINH
+    mov     %1, [rbx + GH_LIN_VH]
+%elifidn %2, LINH2
+    mov     %1, [rbx + GH_LIN_VH]
+    add     %1, %1
+%elifidn %2, LINHD
+    mov     %1, [rbx + GH_LIN_VD]
+%elifidn %2, VAL
+    mov     %1, [rbx + GH_LIN_VH]
+    imul    %1, [rbx + GH_LIN_VD]
+%elifidn %2, CH
+    mov     %1, [rbx + GH_LIN_KH]
+    imul    %1, [rbx + GH_LIN_KD]
+    add     %1, %1
+    mov     eax, [rbx + GH_LIN_VH]
+    imul    eax, [rbx + GH_LIN_VD]
+    add     %1, eax
+%elifidn %2, CHVAL
+    mov     %1, [rbx + GH_LIN_KH]
+    imul    %1, [rbx + GH_LIN_KD]
+    mov     eax, [rbx + GH_LIN_VH]
+    imul    eax, [rbx + GH_LIN_VD]
+    add     %1, eax
+    add     %1, %1
+%else
+    MR_W_X  %1, %2, [rel q35_moe_e], [rel q35_moe_f]
+%endif
+%endmacro
 %macro MR_W_X 4                         ; register, width, where E is, where F is
 %ifidn %2, ONE
     mov     %1, 1
@@ -508,7 +555,7 @@ mr_f_%1_e:
 %endmacro
 %macro MR_VEC 3
 %if mr_on
-    MR_AT   %1
+    MR_AT   %1, %3
     lea     edi, [r12 + K_%1]
     MR_W    esi, %2
     call    gg_e_vec
@@ -613,7 +660,7 @@ mr_f_%1_e:
 %endmacro
 %macro MR_CONV 3
 %if mr_on
-    MR_AT   %1
+    MR_AT   %1, %3
     lea     edi, [r12 + K_%1]
 %if mr_lay == LAY_GH
     call    gg_gh_conv
@@ -622,9 +669,46 @@ mr_f_%1_e:
 %endif
 %endif
 %endmacro
+%macro MR_FVEC 3
+%if mr_on
+    MR_AT   %1, %3
+    lea     edi, [r12 + K_%1]
+    MR_W    esi, %2
+    call    gg_e_fvec
+%endif
+%endmacro
+%macro MR_FMAT 4
+%if mr_on
+    MR_AT   %1, %4
+    lea     edi, [r12 + K_%1]
+    MR_W    edx, %2
+    MR_W    esi, %3
+    call    gg_e_fmat
+%endif
+%endmacro
+%macro MR_RUN 3
+%if mr_on
+    lea     edi, [r12 + K_%1]
+    MR_W    esi, %3
+    MR_W    edx, %2
+    call    gg_e_run
+%endif
+%endmacro
+%macro MR_PARTS 3                       ; its check; the function that reads it says which rows go where
+%if mr_on
+    cmp     byte [rel gg_dry], 0
+    je      %%written
+    lea     edi, [r12 + K_%1]
+    mov     esi, -1
+    MR_W    edx, %2
+    MR_W    ecx, %3
+    call    gg_tensor
+%%written:
+%endif
+%endmacro
 %macro MR_F32M 4
 %if mr_on
-    MR_AT   %1
+    MR_AT   %1, %4
     lea     edi, [r12 + K_%1]
     MR_W    esi, %2
     MR_W    edx, %3
@@ -664,8 +748,16 @@ mr_f_%1_e:
 %else
     mov     [r13 + MRB_GH_%1], cl
 %endif
+%elif mr_lay == LAY_Q35
+%if mr_x
+    lea     rax, [rel q35_moe_wt]
+    mov     [rax + rbp*2 + MRF_Q35_%1 - MRF_Q35_XGU], cl
+%else
+    mov     rax, [rel gg_lt_cur]
+    mov     [rax + LT_WT + MRF_Q35_%1 - 2], cl
 %endif
-    MR_AT   %1
+%endif
+    MR_AT   %1, MRF_Q35_%1
 %define mr_wk %2
 %ifidn %3, MX
 %define mr_em gg_e_mx
@@ -5667,40 +5759,8 @@ gg_e_mx:
 %ifdef QWEN35
 ; slot 4 gate | up (Q4_K when both are), slot 5 down of tensor kinds %1, %2, %3
 ; (the dense FFN, or a qwen35moe layer's shared expert)
-%macro FFN35 3
-    PAD64
-    WPOS_TO [r13 + 8 + 4*8]
-    REC     %1
-    call    gg_et35
-    push    rcx
-    REC     %2
-    call    gg_et35
-    pop     rax
-    and     ecx, eax
-    mov     rax, [rel gg_lt_cur]
-    mov     [rax + LT_WT + 2], cl
-    REC     %1
-    mov     esi, r15d
-    mov     edx, r14d
-    mov     r8d, 1
-    call    gg_e_mat
-    mov     rax, [rel gg_lt_cur]
-    movzx   ecx, byte [rax + LT_WT + 2]
-    REC     %2
-    mov     esi, r15d
-    mov     edx, r14d
-    mov     r8d, 1
-    call    gg_e_mat
-    PAD64
-    WPOS_TO [r13 + 8 + 5*8]
-    REC     %3
-    mov     esi, r14d
-    mov     edx, r15d
-    mov     ecx, 5
-    call    gg_e_slot
-%endmacro
-
 ; Qwen3.5 layers (convert_q35). [rsp] = q_dim, r13 = layer table entry.
+%assign mr_lay LAY_Q35
 gg_walk35:
     mov     eax, [rbx + GH_LAYERS]
     imul    eax, GG_DESC
@@ -5743,63 +5803,27 @@ gg_walk35:
     rep     stosq
     mov     dword [rel gg_run_t], -1
     mov     dword [rel gg_run_rows], 0
-    PAD64
-    WPOS_TO [r13 + 8 + 0*8]             ; slot 0 in_norm
     cmp     qword [rel gg_q4x], 0       ; (qwen4exp: no norms, the hyper-connection
     je      .in_norm                    ; mixers stand for them: zeros in their places)
+    PAD64
+    WPOS_TO [r13 + 8 + 0*8]
     lea     eax, [r14*4]
     add     [rel gg_wpos], rax
     jmp     .in_norm_done
 .in_norm:
-    REC     K_ATTN_NORM
-    mov     esi, r14d
-    call    gg_e_vec
+    MR_READ MR_P_std_norm1
 .in_norm_done:
     cmp     dword [r13], 0
     jne     .lin_small
-    PAD64
-    WPOS_TO [r13 + 8 + 6*8]             ; 6 q_norm, 7 k_norm
-    REC     K_Q_NORM
-    mov     esi, [rbx + GH_HEAD_DIM]
-    call    gg_e_vec
-    PAD64
-    WPOS_TO [r13 + 8 + 7*8]
-    REC     K_K_NORM
-    mov     esi, [rbx + GH_HEAD_DIM]
-    call    gg_e_vec
+    MR_READ MR_P_std_qknorm
     jmp     .post
 .lin_small:
-    PAD64
-    WPOS_TO [r13 + 8 + 6*8]             ; 6 conv_w, tap-major
-    REC     K_CONV
-    call    gg_e_conv
-    PAD64
-    WPOS_TO [r13 + 8 + 7*8]             ; 7 ssm_a
-    REC     K_SSM_A
-    mov     esi, [rbx + GH_LIN_VH]
-    call    gg_e_vec
-    PAD64
-    WPOS_TO [r13 + 8 + 8*8]             ; 8 dt_bias
-    REC     K_DT
-    mov     esi, [rbx + GH_LIN_VH]
-    call    gg_e_vec
-    PAD64
-    WPOS_TO [r13 + 8 + 9*8]             ; 9 ssm_norm
-    REC     K_SSM_NORM
-    mov     esi, [rbx + GH_LIN_VD]
-    call    gg_e_vec
+    MR_READ MR_P_q35_lin
     cmp     qword [rel gg_next], 0
     jne     .lin_ba
     cmp     qword [rel gg_q4x], 0       ; (qwen4exp: both from ssm_beta_alpha)
     jne     .lin_ba
-    PAD64
-    WPOS_TO [r13 + 8 + 10*8]            ; 10 ssm_beta, 11 ssm_alpha: float32 rows
-    REC     K_BETA
-    call    gg_e_fmat
-    PAD64
-    WPOS_TO [r13 + 8 + 11*8]
-    REC     K_ALPHA
-    call    gg_e_fmat
+    MR_READ MR_P_q35_ab
     jmp     .post
 .lin_ba:                                ; qwen3next: both from ssm_ba
     PAD64
@@ -5811,24 +5835,21 @@ gg_walk35:
     mov     esi, 1
     call    gg_e_baf
 .post:
-    PAD64
-    WPOS_TO [r13 + 8 + 1*8]             ; slot 1 post_norm (qwen3moe: ffn_norm)
     cmp     qword [rel gg_q4x], 0       ; (qwen4exp: zeros)
     je      .post_nq4
+    PAD64
+    WPOS_TO [r13 + 8 + 1*8]
     lea     eax, [r14*4]
     add     [rel gg_wpos], rax
-    jmp     .post_vec_done
+    jmp     .post_done
 .post_nq4:
     cmp     qword [rel gg_q3m], 0
     je      .post35
-    REC     K_FFN_NORM
-    jmp     .post_rec
+    MR_READ MR_P_std_norm2
+    jmp     .post_done
 .post35:
-    REC     K_POST_NORM
-.post_rec:
-    mov     esi, r14d
-    call    gg_e_vec
-.post_vec_done:
+    MR_READ MR_P_q35_norm2
+.post_done:
     PAD64
     WPOS_TO [r13 + 8 + 2*8]             ; slot 2 W_proj
     cmp     dword [r13], 0
@@ -5836,16 +5857,8 @@ gg_walk35:
     cmp     qword [rel gg_q3m], 0       ; qwen3moe: q | k | v, no gate
     jne     .q3m_proj
     ; q | k | v | gate: attn_q has, per head, head_dim rows of q, then head_dim of the gate
-    cmp     byte [rel gg_dry], 0
-    je      .q_write
-    REC     K_Q
-    mov     esi, -1
-    mov     edx, r14d
-    mov     ecx, [rsp]
-    add     ecx, ecx
-    call    gg_tensor
-.q_write:                               ; (each run in attn_q's, attn_k's, attn_v's weight type)
-    REC     K_Q
+    MR_READ MR_P_q35_q
+    REC     K_Q                         ; (each run in attn_q's, attn_k's, attn_v's weight type)
     call    gg_et35
     mov     [rel gg_qh_t], ecx
     mov     edi, ecx
@@ -5853,58 +5866,22 @@ gg_walk35:
     call    gg_run
     xor     esi, esi                    ; q rows: blocks 0, 2, 4, ...
     call    gg_e_qhalf
-    REC     K_K
-    mov     esi, [rbx + GH_KV_HEADS]
-    imul    esi, [rbx + GH_HEAD_DIM]
-    mov     edx, r14d
-    call    gg_e_run
-    REC     K_V
-    mov     esi, [rbx + GH_KV_HEADS]
-    imul    esi, [rbx + GH_HEAD_DIM]
-    mov     edx, r14d
-    call    gg_e_run
+    MR_READ MR_P_q35_kv
     mov     edi, [rel gg_qh_t]
     mov     esi, [rsp]
     call    gg_run
     mov     esi, [rbx + GH_HEAD_DIM]    ; gate rows: blocks 1, 3, 5, ...
     call    gg_e_qhalf
     jmp     .q_done
-.q3m_proj:                              ; (each run in its tensor's weight type)
-    REC     K_Q
-    mov     esi, [rsp]
-    mov     edx, r14d
-    call    gg_e_run
-    REC     K_K
-    mov     esi, [rbx + GH_KV_HEADS]
-    imul    esi, [rbx + GH_HEAD_DIM]
-    mov     edx, r14d
-    call    gg_e_run
-    REC     K_V
-    mov     esi, [rbx + GH_KV_HEADS]
-    imul    esi, [rbx + GH_HEAD_DIM]
-    mov     edx, r14d
-    call    gg_e_run
+.q3m_proj:
+    MR_READ MR_P_q3m_qkv
 .q_done:
-    PAD64
-    WPOS_TO [r13 + 8 + 3*8]             ; slot 3 o_proj
-    REC     K_O
-    mov     esi, r14d
-    mov     edx, [rsp]
-    mov     ecx, 3
-    call    gg_e_slot
+    MR_READ MR_P_q35_o
     jmp     .ffn
 .lin_proj:                              ; qkv | z, then out_proj
     cmp     qword [rel gg_q4x], 0       ; qwen4exp: attn_qkv_gate, [qkv | z] in one tensor
     je      .lin_nq4
-    REC     K_QKVG
-    mov     esi, [rbx + GH_LIN_KH]
-    imul    esi, [rbx + GH_LIN_KD]
-    add     esi, esi
-    mov     eax, [rbx + GH_LIN_VH]
-    imul    eax, [rbx + GH_LIN_VD]
-    lea     esi, [rsi + rax*2]          ; conv channels + value width
-    mov     edx, r14d
-    call    gg_e_run
+    MR_READ MR_P_q4_qkvz
     jmp     .lin_out
 .lin_nq4:
     cmp     qword [rel gg_next], 0      ; qwen3next without attn_qkv: ssm_in
@@ -5917,33 +5894,13 @@ gg_walk35:
     call    gg_e_ssmin
     jmp     .lin_out
 .lin_qkv:
-    REC     K_QKV
-    mov     esi, [rbx + GH_LIN_KH]
-    imul    esi, [rbx + GH_LIN_KD]
-    add     esi, esi
-    mov     eax, [rbx + GH_LIN_VH]
-    imul    eax, [rbx + GH_LIN_VD]
-    add     esi, eax                    ; conv channels
-    mov     edx, r14d
-    call    gg_e_run
-    REC     K_AGATE
-    mov     esi, [rbx + GH_LIN_VH]
-    imul    esi, [rbx + GH_LIN_VD]
-    mov     edx, r14d
-    call    gg_e_run
+    MR_READ MR_P_q35_qkvz
 .lin_out:
-    PAD64
-    WPOS_TO [r13 + 8 + 3*8]
-    REC     K_SSM_OUT
-    mov     esi, r14d
-    mov     edx, [rbx + GH_LIN_VH]
-    imul    edx, [rbx + GH_LIN_VD]
-    mov     ecx, 3
-    call    gg_e_slot
+    MR_READ MR_P_q35_ssmout
 .ffn:
     cmp     qword [rel gg_moe], 0
     jne     .ffn_moe
-    FFN35   K_GATE, K_UP, K_DOWN
+    MR_READ MR_P_q35_ffn
 .next:
     PAD64
     add     r13, GG_DESC
@@ -5994,68 +5951,21 @@ gg_walk35:
 .ffn_moe:
     cmp     qword [rel gg_q3m], 0       ; (qwen3moe: no shared expert, no dense FFN)
     jne     .ffn_router
-    FFN35   K_GATE_SH, K_UP_SH, K_DOWN_SH
+    MR_READ MR_P_moe_ffn
 .ffn_router:
-    PAD64
-    WPOS_TO [r13 + 8 + 12*8]
-    REC     K_ROUTER                    ; F32 [dim, E]
-    mov     esi, r14d
-    mov     edx, [rel q35_moe_e]
-    call    gg_e_f32m
+    MR_READ MR_P_moe_router
     cmp     qword [rel gg_q3m], 0
     jne     .shg_done
-    PAD64
-    WPOS_TO [r13 + 8 + 13*8]
-    REC     K_SHG                       ; F32 [dim] (qwen3next: any type, as float32)
-    mov     esi, r14d
     cmp     qword [rel gg_next], 0
     jne     .shg_any
-    call    gg_e_vec
+    MR_READ MR_P_moe_shg
     jmp     .shg_done
 .shg_any:
-    call    gg_e_fvec
+    MR_READ MR_P_next_shg
 .shg_done:
-    PAD64
-    WPOS_TO [r13 + 8 + 14*8]
-    mov     eax, [rel q35_moe_e]
-    mov     [rel gg_d2], rax            ; [dim, F, E] / [F, dim, E]
-    REC     K_GATE_EXPS
-    call    gg_et35
-    push    rcx
-    REC     K_UP_EXPS
-    call    gg_et35
-    pop     rax
-    and     ecx, eax
-    lea     rdx, [rel q35_moe_wt]
-    mov     [rdx + rbp*2], cl
-    REC     K_GATE_EXPS
-    mov     esi, [rel q35_moe_f]
-    imul    esi, [rel q35_moe_e]
-    mov     edx, r14d
-    mov     r8d, 1
-    call    gg_e_mat
-    lea     rdx, [rel q35_moe_wt]       ; the up rows right after the gate rows
-    movzx   ecx, byte [rdx + rbp*2]
-    REC     K_UP_EXPS
-    mov     esi, [rel q35_moe_f]
-    imul    esi, [rel q35_moe_e]
-    mov     edx, r14d
-    mov     r8d, 1
-    call    gg_e_mat
-    PAD64
-    WPOS_TO [r13 + 8 + 15*8]
-    REC     K_DOWN_EXPS
-    call    gg_et35
-    lea     rdx, [rel q35_moe_wt]
-    mov     [rdx + rbp*2 + 1], cl
-    REC     K_DOWN_EXPS
-    mov     esi, r14d
-    imul    esi, [rel q35_moe_e]
-    mov     edx, [rel q35_moe_f]
-    mov     r8d, 1
-    call    gg_e_mat
-    mov     qword [rel gg_d2], 0
+    MR_READ MR_P_moe_exps
     jmp     .next
+%assign mr_lay LAY_STD
 
 ; ----------------------------------------------------------------------------
 ; gg_walk_q4 (gg_walk35, both passes; rbx = gg_hdr, r14d = dim): a qwen4exp
@@ -6675,33 +6585,6 @@ gg_e_run:
     pop     rbx
     ret
 
-; gg_e_slot(edi = record, esi = rows, edx = K, ecx = layer slot 3 or 5): a
-; matrix in its weight type, noted for the slot
-gg_e_slot:
-    push    rbx
-    push    rbp
-    push    r12
-    push    r13
-    sub     rsp, 8
-    mov     ebx, edi
-    mov     ebp, esi
-    mov     r12d, edx
-    mov     r13d, ecx
-    call    gg_et35
-    mov     rax, [rel gg_lt_cur]
-    mov     [rax + r13 + LT_WT - 2], cl
-    mov     edi, ebx
-    mov     esi, ebp
-    mov     edx, r12d
-    mov     r8d, 1
-    call    gg_e_mat
-    add     rsp, 8
-    pop     r13
-    pop     r12
-    pop     rbp
-    pop     rbx
-    ret
-
 %endif
 
 ; gg_e_mat(edi = record, esi = rows, edx = K, ecx = engine type, r8d = 1: check in pass 1)
@@ -6891,7 +6774,7 @@ gg_e_conv:
     pop     rbx
     ret
 
-; gg_e_fmat(edi = record): ssm_beta / ssm_alpha [value heads][dim] as float32,
+; gg_e_fmat(edi = record, esi = rows, edx = K): a matrix (ssm_beta, ssm_alpha) as float32,
 ; the file's values (not requantized)
 gg_e_fmat:
     push    rbx
@@ -6900,8 +6783,10 @@ gg_e_fmat:
     push    r13
     push    r14
     mov     ebx, edi
-    mov     ebp, [rel gg_hdr + GH_LIN_VH]    ; rows
-    mov     r12d, [rel gg_hdr + GH_DIM]      ; K
+    mov     ebp, esi
+    mov     r12d, edx
+    push    rsi
+    push    rsi
     cmp     byte [rel gg_dry], 0
     je      .write
     mov     esi, -1
@@ -6932,9 +6817,9 @@ gg_e_fmat:
     dec     ebp
     jmp     .row
 .done:
-    mov     ebp, [rel gg_hdr + GH_LIN_VH]
 .adv:
-    mov     eax, ebp
+    pop     rax                         ; rows
+    pop     rax
     imul    eax, r12d
     shl     rax, 2
     add     [rel gg_wpos], rax
@@ -6950,6 +6835,7 @@ gg_e_fmat:
 ; per key head the beta rows of its r value heads, then their alpha rows: the Hv rows
 ; of one part as float32, the file's values (aarch64/gguf.s gg_item_ba): value head i
 ; is file row (i / r) * 2r + part * r + i % r
+%assign mr_lay LAY_Q35
 gg_e_baf:
     push    rbx
     push    rbp
@@ -6958,23 +6844,20 @@ gg_e_baf:
     push    r14
     push    r15
     sub     rsp, 24
-    lea     ebx, [r12 + K_BA]
-    cmp     qword [rel gg_q4x], 0       ; qwen4exp: ssm_beta_alpha, its Hv beta rows
-    je      .ba_rec                     ; then its Hv alpha rows
-    lea     ebx, [r12 + K_BAQ4]
-.ba_rec:
     mov     r15d, esi                   ; part
+    cmp     qword [rel gg_q4x], 0       ; qwen4exp: ssm_beta_alpha, its Hv beta rows
+    je      .ba                         ; then its Hv alpha rows
+    MR_READ MR_P_q4_ba
+    lea     ebx, [r12 + K_BAQ4]
+    jmp     .ba_rec
+.ba:
+    MR_READ MR_P_next_ba
+    lea     ebx, [r12 + K_BA]
+.ba_rec:
     mov     ebp, [rel gg_hdr + GH_LIN_VH]    ; Hv
     mov     r13d, [rel gg_hdr + GH_DIM]      ; K
     cmp     byte [rel gg_dry], 0
-    je      .write
-    mov     edi, ebx
-    mov     esi, -1
-    mov     edx, r13d
-    lea     ecx, [rbp + rbp]
-    call    gg_tensor
-    jmp     .adv
-.write:
+    jne     .adv
     mov     eax, ebp
     xor     edx, edx
     div     dword [rel gg_hdr + GH_LIN_KH]
@@ -7091,6 +6974,7 @@ gg_e_ssmin:
     push    r14
     push    r15
     sub     rsp, 40
+    MR_READ MR_P_next_in
     lea     ebx, [r12 + K_SSMIN]
     mov     r13d, [rel gg_hdr + GH_LIN_KD]  ; D
     mov     eax, [rel gg_hdr + GH_LIN_VH]
@@ -7100,15 +6984,6 @@ gg_e_ssmin:
     mov     r14d, eax                   ; r D
     lea     ebp, [r13 + r14]
     add     ebp, ebp                    ; a key head's rows: 2D + 2 r D
-    cmp     byte [rel gg_dry], 0
-    je      .typed
-    mov     edi, ebx
-    mov     esi, -1
-    mov     edx, [rel gg_hdr + GH_DIM]
-    mov     ecx, ebp
-    imul    ecx, [rel gg_hdr + GH_LIN_KH]
-    call    gg_tensor
-.typed:
     mov     edi, ebx
     call    gg_et35
     mov     r15d, ecx
@@ -7178,6 +7053,7 @@ gg_e_ssmin:
     pop     rbp
     pop     rbx
     ret
+%assign mr_lay LAY_STD
 %endif
 
 ; ----------------------------------------------------------------------------

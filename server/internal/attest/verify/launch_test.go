@@ -125,3 +125,30 @@ func TestSeenOnAzureDocs(t *testing.T) {
 		t.Errorf("docs/ATTESTATION.md does not have this table:\n%s", table.String())
 	}
 }
+
+// Azure's platform report has to be made for the nonce on a live server. In saved
+// evidence an older one is a warning. The two recordings are of one VM, so one's
+// report fits the other's vTPM key.
+func TestAzureReportAge(t *testing.T) {
+	ev, nonce := load(t, "azure-snp-receipt")
+	other, _ := load(t, "azure-snp-receipt-restart")
+	live := Expect{Nonce: nonce, Now: time.Date(2026, 12, 23, 4, 50, 0, 0, time.UTC)}
+	saved := live
+	saved.Saved = true
+	const fresh, warning = "platform report is fresh", "platform report NOT made for this nonce"
+	ev.Platform.UserData = "" // the hardware signed the user data in the report; this field is the server's
+	if r := Verify(ev, live); !r.OK() {
+		t.Fatalf("%q", failedChecks(r))
+	}
+	ev.Platform = other.Platform
+	onlyFail(t, Verify(ev, saved), fresh) // it says it is for another nonce
+	ev.Platform.UserData = ""
+	onlyFail(t, Verify(ev, live), fresh)
+	answer := must(os.ReadFile("testdata/azure-snp-receipt-answer.json"))
+	for _, r := range []*Result{Verify(ev, saved), VerifyReceipt(answer, nil, ev, Expect{Now: live.Now})} {
+		if !r.OK() {
+			t.Fatalf("%q", failedChecks(r))
+		}
+		hasCheck(t, r, "warn", warning)
+	}
+}

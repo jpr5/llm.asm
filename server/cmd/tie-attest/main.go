@@ -445,7 +445,7 @@ func cmdOffline(args []string) (bool, error) {
 	if exp.Now, err = parseAt(*at); err != nil {
 		return false, err
 	}
-	exp.TLSKey = strings.TrimSpace(*tlsKey)
+	exp.TLSKey, exp.Saved = strings.TrimSpace(*tlsKey), true
 	if err := c.tdx.expect(&exp, &ev, filepath.Dir(*evFile), c.fetch); err != nil {
 		return false, err
 	}

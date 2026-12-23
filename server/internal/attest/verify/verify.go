@@ -41,6 +41,10 @@ type Expect struct {
 	// not read). It then shows what was measured, not that it is fresh:
 	// enough for a receipt (VerifyReceipt), not for a live server.
 	AnyNonce bool
+	// Saved: the evidence was kept from an earlier check. One thing that fails
+	// on a live server is then a warning: a platform report that was not made
+	// for the nonce.
+	Saved bool
 	// Manifest: the build manifest (BUILD.JSON bytes) the client expects;
 	// nil: the one in the evidence is used, which checks only that the
 	// server measured what it serves.
@@ -437,11 +441,12 @@ func verifyRuntimeData(r *Result, ev *attest.Evidence, runtimeData []byte, akPub
 		r.note("info", "VM configuration (from the paravisor): %s", strings.Join(keys, " "))
 	}
 	want := hex.EncodeToString(attest.UserData(exp.Nonce))
-	if ev.Platform.UserData == "" {
-		r.note("warn", "platform report not refreshed with the nonce (the quote is fresh; the report may be older)")
+	ok := strings.EqualFold(rt.UserData, want) && (ev.Platform.UserData == "" || strings.EqualFold(ev.Platform.UserData, want))
+	if !ok && ev.Platform.UserData == "" && (exp.Saved || exp.AnyNonce) {
+		r.note("warn", "platform report NOT made for this nonce: only the TPM's quote was. The firmware and launch measurement above are "+
+			"those of some earlier time, which nothing here gives; a live server is refused for this")
 	} else {
-		r.add(strings.EqualFold(rt.UserData, want) && strings.EqualFold(ev.Platform.UserData, want),
-			"platform report is %s: its user data is SHA-256(nonce)", exp.fresh())
+		r.add(ok, "platform report is %s: its user data is SHA-256(nonce)", exp.fresh())
 	}
 	if len(ev.AK.Cert) > 0 {
 		var der asn1.RawValue

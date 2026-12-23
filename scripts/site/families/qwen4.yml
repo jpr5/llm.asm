@@ -6,14 +6,14 @@ slug: qwen4
 order: 3
 name: Qwen4
 title: Qwen4-35B-A3B
-summary: Alibaba's Qwen4, a mixture of experts of 35B with about 3B at work per token, from Unsloth's standard 4-bit GGUF file. Runs on both engines.
-card: Qwen4-35B-A3B, 4-bit, 35.2 GB to download. Both engines.
+summary: Alibaba's Qwen4, a mixture of experts of 35B with about 3B at work per token, from Unsloth's standard 4-bit GGUF files. Runs on both engines, and on an NVIDIA GPU with 24 GB.
+card: Qwen4-35B-A3B, 4-bit, 35.2 GB to download. Both engines, and NVIDIA GPUs with 24 GB.
 lede: >-
   Qwen4-35B-A3B is a mixture of experts: 35 billion weights in all, of which each token uses about 3 billion. TIE
-  runs it from Unsloth's published 4-bit file on ARM64 and x86-64 processors, text in and text out.
+  runs it from Unsloth's published 4-bit file on ARM64 and x86-64 processors, and a smaller 4-bit file on an NVIDIA GPU with 24 GB. Text in and text out.
 glance:
   What it is: "Qwen4-35B-A3B, from Alibaba's Qwen team. Apache-2.0."
-  Good for: "A bigger model than most here, on a machine without a GPU but with 64 GB of memory."
+  Good for: "A bigger model than most here, on a machine without a GPU but with 64 GB of memory, or on an NVIDIA GPU with 24 GB."
   Shipped: "From the next release, as a Docker image that downloads the model on first start."
   Endpoints: "`/v1/chat/completions`."
   Engines: "ARM64 (the same engine as every other model), x86-64 (a separate build: `make inference MODEL_ARCH=qwen35`)."
@@ -31,7 +31,12 @@ variants:
     recipe: qwen4-q4
     status: next
     size: 23.7 GB + 11.5 GB
-    notes: "[Unsloth's](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) 4-bit file and its table."
+    notes: "[Unsloth's](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) 4-bit file and its table, for a CPU."
+  - name: "[Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B), UD-IQ4_XS"
+    recipe: qwen4-gpu
+    status: source
+    size: 20.5 GB + 11.5 GB
+    notes: "[Unsloth's](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) smaller 4-bit file and the same table, for an NVIDIA GPU with 24 GB, in the container and in fast mode.  Run on an A10G.  Over 2,040 positions its predictions were as close to the full-precision model's as llama.cpp's on the same card ([how it was measured](https://github.com/jpr5/llm.asm/blob/main/docs/QWEN4.md#on-an-nvidia-gpu))."
 source:
   text: "Build the engine and the server once on an ARM64 Linux machine (it needs the GNU assembler and linker, and Go 1.22 or newer for the server), then fetch both files. On x86-64, run `make inference MODEL_ARCH=qwen35 server` instead (needs `nasm`) and use `build/asm-llm-qwen35`."
   code: |-
@@ -49,6 +54,16 @@ source:
           https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf
         build/a64/asm-llm -m models/qwen4-35b-a3b.gguf --ple models/qwen4-table.gguf \
           -p "Write a Python function that reverses a string." -n 128
+    - id: qwen4-gpu
+      title: "Qwen4-35B-A3B, UD-IQ4_XS, on an NVIDIA GPU"
+      status: untested
+      text: "Both files, pinned, and a container of them, built on x86-64 Linux with Docker. The host that runs it needs an A10G, L4 or L40S, NVIDIA's driver and its container toolkit.  Both files ran in the container on an A10G, mounted from the host."
+      code: |-
+        U=https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad
+        curl -L --create-dirs -o models/qwen4-gpu.gguf $U/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
+        curl -L -o models/qwen4-gpu-table.gguf $U/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf
+        scripts/tie build models/qwen4-gpu.gguf --ple models/qwen4-gpu-table.gguf --name qwen4-gpu \
+          --base REPO@COMMIT --license FILE --form container --gpu nvidia-linux
 recipes:
   - id: docker
     title: Docker
@@ -100,6 +115,7 @@ licence:
   - "Qwen4-35B-A3B is Apache-2.0, and so are Unsloth's converted files."
   - TIE itself is MIT.
 limits:
+  - "On a GPU: fast mode only, and a context of 2,048 tokens, prompt and answer together. An answer ends when the context is full."
   - One request at a time.
   - "Docker only: no bare-metal image and no ready-made cloud image."
   - "Text only: no images or video. Tool calls are not supported, and thinking has not been tested."

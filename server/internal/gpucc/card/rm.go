@@ -25,7 +25,6 @@ const (
 	escControl   = 0xc020462a
 	escAlloc     = 0xc020462b
 	escMap       = 0xc038464e
-	escMapDMA    = 0xc0404657
 	uvmInit      = 0x30000001
 	uvmMMInit    = 0x4b
 	uvmRegGPU    = 0x25
@@ -42,14 +41,14 @@ const (
 )
 
 type rm struct {
-	ctl, uvm, uvm2, dev          int
-	node                         string
-	root, device, sub, virt, vas uint32
-	uuid                         [16]byte
-	doorbell                     *uint32
-	arena                        []byte // parameters: memory Go does not move
-	chanVA                       uint64
-	open                         []*channel // in the order they were made
+	ctl, uvm, uvm2, dev    int
+	node                   string
+	root, device, sub, vas uint32
+	uuid                   [16]byte
+	doorbell               *uint32
+	arena                  []byte // parameters: memory Go does not move
+	chanVA                 uint64
+	open                   []*channel // in the order they were made
 }
 
 // group is a channel group on one engine; channel one of its queues.
@@ -246,11 +245,6 @@ func newRM() (*rm, error) {
 	if r.sub, err = r.alloc(r.device, 0x2080, r.params(4)); err != nil {
 		return nil, err
 	}
-	b = r.params(24)
-	p64(b, 8, 1<<49-1)
-	if r.virt, err = r.alloc(r.device, 0x70, b); err != nil {
-		return nil, err
-	}
 	um, err := r.alloc(r.sub, 0xc461, nil)
 	if err != nil {
 		return nil, err
@@ -298,24 +292,7 @@ func (r *rm) mem(va uint64, n int, shared bool) (uint32, []byte, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return h, m, r.place(h, va, uint64(n))
-}
-
-// place gives an object of memory the GPU address va.
-func (r *rm) place(h uint32, va, n uint64) error {
-	b := r.params(64)
-	p32(b, 0, r.root)
-	p32(b, 4, r.device)
-	p32(b, 8, r.virt)
-	p32(b, 12, h)
-	p64(b, 24, n)
-	p32(b, 32, 0x8110)
-	p64(b, 48, va)
-	err := ioctl(r.ctl, escMapDMA, b)
-	if err = status("map for the GPU", err, g32(b, 56)); err != nil {
-		return err
-	}
-	return r.mapGPU(h, va, int(n))
+	return h, m, r.mapGPU(h, va, n)
 }
 
 // protected allocates protected memory in pages of pg bytes, as nvrm.asm
@@ -384,7 +361,7 @@ func (r *rm) object(n int, system, shared bool) (uint32, []byte, error) {
 	if system {
 		class = 0x3e
 		p32(b, 8, 0xc101)
-		p32(b, 24, 0x1a000000)
+		p32(b, 24, 0x1a000000|1<<29) // the CPU caches it, and the GPU's accesses look there
 		p32(b, 28, 9)
 		if shared {
 			p32(b, 4, 13)       // a notifier: the driver maps it for itself, which a count buffer must not be
@@ -403,7 +380,11 @@ func (r *rm) object(n int, system, shared bool) (uint32, []byte, error) {
 	return h, m, err
 }
 
-// mapGPU gives an object the GPU address va, for every channel of ours.
+// mapGPU gives an object the GPU address va, for every channel of ours. The
+// memory driver (UVM) keeps their address space. The engine's own driver also
+// maps each object in the device's default one (RmMapMemoryDma), which no
+// channel uses, in 4 KiB pages. Not here: in this mode the driver has the GSP
+// write each page table, and that took most of a model's loading time.
 func (r *rm) mapGPU(h uint32, va uint64, n int) error {
 	b := r.params(24)
 	p64(b, 0, va)

@@ -90,7 +90,7 @@ func (d *driver) ioctl(fd int, req uint32, b []byte) error {
 	switch req {
 	case escCardInfo:
 		b[72], b[72+16], b[72+56] = 1, 9, 3
-	case escRegister, uvmInit, uvmMMInit, uvmRegGPU, uvmRegSpace, uvmRegChan, uvmExtRange, escMapDMA:
+	case escRegister, uvmInit, uvmMMInit, uvmRegGPU, uvmRegSpace, uvmRegChan, uvmExtRange:
 	case uvmUnregChan:
 		*d.channel(g32(b, 4)).group.on = false
 	case escAlloc:

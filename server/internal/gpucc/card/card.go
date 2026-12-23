@@ -145,7 +145,7 @@ func (c *Card) Alloc(n uint64) (uint64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("%d bytes of the GPU's memory: %w", n, err)
 	}
-	if err := c.p.r.place(h, va, n); err != nil {
+	if err := c.p.r.mapGPU(h, va, int(n)); err != nil {
 		return 0, err
 	}
 	c.next = va + n

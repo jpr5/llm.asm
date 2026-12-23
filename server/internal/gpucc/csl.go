@@ -82,6 +82,7 @@ func (g *gcm) next() ([]byte, error) {
 
 // Keys is a channel's key material on the CPU's side.
 type Keys struct {
+	out     []byte // Seal's, kept for the next: a message is up to 1 MiB
 	enc     *gcm
 	dec     *gcm // a copy channel's
 	signKey []byte
@@ -180,7 +181,8 @@ func (k *Keys) Seal(dst, tag, plain []byte) error {
 	if err != nil {
 		return err
 	}
-	out := k.enc.aead.Seal(nil, iv, plain, nil)
+	k.out = k.enc.aead.Seal(k.out[:0], iv, plain, nil)
+	out := k.out
 	copy(dst, out[:len(plain)])
 	copy(tag, out[len(plain):])
 	k.count(k.enc, len(plain), 0)

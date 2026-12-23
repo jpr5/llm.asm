@@ -1917,6 +1917,8 @@ model_check:
     cmp     dword [rel g_gg_q6grp], 0   ; a GGUF file in fast mode: the groups that
     jne     .mc_q6pl                    ; are Q4_K somewhere (the others are per
     cmp     dword [rel g_gg_qkvmix], 0  ; layer for their Q6_K copies only)
+    jne     .mc_q6pl
+    cmp     dword [rel g_gg_q4any], 0   ; (an .asmbin file does not say which)
     je      .mc_q4all
 .mc_q6pl:
     or      r15d, [rel g_gg_q4any]

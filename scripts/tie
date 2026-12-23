@@ -45,7 +45,11 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
 
   scripts/tie verify (--url URL [--token T] | --image REF [--platform P] [--rerun]
                       | --model FILE) [--manifest BUILD.JSON]
-      check a running server, an image or a model file against its manifest
+      check a running server, an image or a model file against its manifest.
+      Exit status of tie verify, here and below: 0 what was asked was checked
+      and passed, 1 a check failed, 2 it could not run or an option does not
+      apply, 3 --rerun had nothing to run (no model in the image, or no
+      reference in the manifest) and the rest passed
 
   scripts/tie chip [--bench [-m MODEL] [-t T ...] [-n TOKENS]] [--engine BIN]
       the engine's cpu line: chip, features, the kernels it picks and why
@@ -1592,7 +1596,7 @@ def verify(a):
         raise Refused("--receipt needs --evidence DIR: what tie verify --attest URL --save DIR wrote")
     if a.attest or a.receipt:
         return verify_attest(a)
-    ok = True
+    ok, reran = True, None
     man = json.load(open(a.manifest)) if a.manifest else None
 
     def result(good, what):
@@ -1657,7 +1661,8 @@ def verify(a):
             if not has_model:
                 say("note: the image has no model file in it, so none was compared")
             if a.rerun and not (ref.get("raw") and has_model):
-                say("note: --rerun: NOT run again: " + ("the image has no model file in it" if ref.get("raw") else "the manifest has no reference"))
+                reran = "the image has no model file in it" if ref.get("raw") else "the manifest has no reference to compare with"
+                say("NOT RUN: --rerun: %s" % reran)
             if a.rerun and ref.get("raw") and has_model:
                 arch = (a.platform or ref["platform"]).split("/")[1]
                 again = reference(arch, os.path.join(tmp, "asm-llm"), os.path.join(tmp, "model"), bool(ref.get("chat")), tmp)
@@ -1671,7 +1676,7 @@ def verify(a):
         if not man:
             raise Refused("--model needs --manifest")
         result(sha256_of(a.model) == man["model"]["sha256"], "%s: sha256 equals the manifest's" % a.model)
-    return 0 if ok else 1
+    return 1 if not ok else 3 if reran else 0
 
 
 # ---------------------------------------------------------------- replay
@@ -1875,7 +1880,8 @@ def main(argv):
     v.add_argument("--token", default=os.environ.get("TIE_TOKEN"))
     v.add_argument("--image")
     v.add_argument("--platform")
-    v.add_argument("--rerun", action="store_true")
+    v.add_argument("--rerun", action="store_true",
+                   help="with --image: run the reference again with the image's engine and model. Exit status 3 when it has none to run")
     v.add_argument("--model")
     v.add_argument("--manifest")
     v.add_argument("--attest", metavar="URL", help="check the server's attestation (docs/ATTESTATION.md)")

@@ -4,6 +4,8 @@ package main
 // without it.
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -127,6 +129,53 @@ func TestTieOptionsNeverDropped(t *testing.T) {
 	} {
 		if code, out := runWith(t, python, append([]string{"../../../scripts/tie", "verify"}, c.args...)...); code != c.code || !strings.Contains(out, c.want) {
 			t.Errorf("%q: exit %d, want %d and %q:\n%s", c.args, code, c.code, c.want, out)
+		}
+	}
+}
+
+// --rerun with nothing to run is no pass: it has an exit status of its own.
+// docker is a stand-in that serves one image from a directory.
+func TestTieRerunNotRun(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("no python3")
+	}
+	dir := t.TempDir()
+	write := func(name, s string, mode os.FileMode) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(s), mode); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	write("docker", `#!/bin/sh
+d=$(dirname "$0")
+case "$1" in
+create) echo cid ;;
+cp) cp "$d/$(basename "$2")" "$3" ;;
+image) printf '{"x.build.manifest.sha256":"%s"}\n' "$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$d/BUILD.JSON")" ;;
+esac
+`, 0o755)
+	write("asm-llm", "engine", 0o644)
+	write("model.asmbin", "weights", 0o644)
+	sum := func(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	const raw = `"raw":{"tokens":[1]},`
+	inside, outside := `"sha256":"`+sum("weights")+`"`, `"url":"https://x","sha256":"`+sum("weights")+`"`
+	for _, c := range []struct {
+		what, model, raw, engine string
+		args                     []string
+		code                     int
+		want                     string
+	}{
+		{"not asked for", outside, raw, "engine", nil, 0, "note: the image has no model file"},
+		{"no model", outside, raw, "engine", []string{"--rerun"}, 3, "NOT RUN: --rerun: the image has no model file in it"},
+		{"no reference", inside, "", "engine", []string{"--rerun"}, 3, "NOT RUN: --rerun: the manifest has no reference"},
+		{"another check failed", inside, "", "another engine", []string{"--rerun"}, 1, "FAIL engine binary"},
+	} {
+		write("BUILD.JSON", `{"model":{`+c.model+`},"reference":{`+c.raw+`"platform":"linux/amd64","engine_sha256":"`+sum(c.engine)+`"}}`, 0o644)
+		if code, out := runWith(t, python, append([]string{"../../../scripts/tie", "verify", "--image", "x"}, c.args...)...); code != c.code || !strings.Contains(out, c.want) {
+			t.Errorf("%s: exit %d, want %d and %q:\n%s", c.what, code, c.code, c.want, out)
 		}
 	}
 }

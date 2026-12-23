@@ -292,6 +292,8 @@ static inline ulong sf_log(ulong x) {
 
 // aarch64/math.s exp_f64
 static inline ulong sf_exp(ulong x) {
+    if (sf_gt(x, 0x40862E42FEFA39EFUL)) return SF_INF;          // 709.782712893384
+    if (sf_lt(x, 0xC0874910D52D3051UL)) return 0UL;             // -745.1332191019411
     const ulong kd = sf_rint(sf_mul(x, 0x3FF71547652B82FEUL));
     long k = sf_to_i64(kd);
     if (k == long(0x7FFFFFFFFFFFFFFFUL)) k = long(SF_SIGN);
@@ -308,7 +310,10 @@ static inline ulong sf_exp(ulong x) {
     p = sf_fma(p, r, SF_HALF);
     p = sf_fma(p, r, SF_ONE);
     p = sf_fma(p, r, SF_ONE);
-    ulong y = sf_mul(p, (ulong)(k + 1023) << 52);
+    ulong y;
+    if (k < -1022) y = sf_mul(sf_mul(p, (ulong)(k + 54 + 1023) << 52), 0x3C90000000000000UL);     // subnormal: rounded once
+    else if (k > 1023) y = sf_mul(sf_mul(p, 0x7FE0000000000000UL), 0x4000000000000000UL);          // 2^1023, then 2
+    else y = sf_mul(p, (ulong)(k + 1023) << 52);
     if (y == SF_DNAN) y = 0xFFF8000000000000UL;
     return y;
 }

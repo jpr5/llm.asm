@@ -171,7 +171,7 @@ engine worker, exactly as `asm-llm --worker` does: the worker protocol
 stdout, started as `tie-gpu -m MODEL.gguf -c CTX -t N --fast --worker`.
 The server needs nothing new: the image sets `ENGINE_PATH=/tie-gpu`,
 `ENGINE_ARGS=--fast` (`docker run -e ENGINE_ARGS=--exact` for exact mode, as
-above, run on an A10G's host, not yet inside Docker; `TIE_EXACT=1` beside `--fast` is
+above, run with Qwen3-4B on an A10G; `TIE_EXACT=1` beside `--fast` is
 refused at start), `CTX_LEN=auto` (the model's context), `SLOTS=1`, `WORKERS=1`.
 Neither NVIDIA's kernel driver nor its libraries are on the host or in the
 image.

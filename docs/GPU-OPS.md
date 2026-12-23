@@ -1809,15 +1809,16 @@ whole text, the prompt and generated token counts, the finish reason.
 | GPU | requests | the CPU server's answer |
 |---|---|---|
 | A10G (g5.xlarge) | 13 | 13 |
-| L4 (g6.xlarge) | 10 | 10 |
+| L4 (g6.xlarge) | 13 | 13 |
 | L40S (g6e.xlarge) | 13 | 13 |
 
 The 10: prompts of 23 to 4,507 tokens, up to 160 tokens written, thinking
 off; seven greedy and three sampled with a seed (temperature 0.7 or 0.8), two
 of them with a history. The other three: greedy prompts of 513, 1,025 and
-1,537 tokens, each ending in a chunk of one token; on the L4 only the first
-16 tokens' text was kept for these, and it is the CPU's. The CPU server gave
-the same 13 answers at 3 and at 8 threads. One boot per GPU.
+1,537 tokens, each ending in a chunk of one token. The CPU server gave the
+same 13 answers at 3 and at 8 threads. One boot per GPU: the L4's image from
+the code of ee41af20, the A10G's and the L40S's from before Qwen3.5's exact
+rows.
 
 Exact mode reads long prompts slowly. Whole requests, one run each:
 
@@ -1843,11 +1844,12 @@ and seeded. Whole exact requests, one run each:
 | 2,072, 128 written | 4.45 s | 5.18 s | 2.76 s |
 | 4,552, 160 written | 9.41 s | 10.07 s | 5.96 s |
 
-The container's program (`tie-gpu` on VFIO, `ENGINE_ARGS=--exact`), on the
-A10G's host behind the Go server, not inside Docker, with Qwen3-4B: 13 of 13
-answers the CPU server's; in fast mode the 13 answers are the no-OS image's on
-that card. Given Qwen3.5-4B before its exact rows were in the pack, it did not
-start (`no kernel for an op`, exit 2).
+The GPU container (`container.sh nvidia-ga10x`, ee41af20) of Qwen3-4B under
+Docker 29.1.3 on a g5.xlarge, `-e ENGINE_ARGS=--exact`: 13 of 13 answers the
+CPU server's. Its program (`tie-gpu` on VFIO) on another g5's host behind the
+Go server, not inside Docker: 13 of 13 too, and in fast mode the no-OS
+image's 13 answers on that card. Given Qwen3.5-4B before its exact rows were in
+the pack, the program did not start (`no kernel for an op`, exit 2).
 
 Where a long prompt's time goes (`tieops bench`, Qwen3-4B, the A10G, 3 runs
 within 0.3% of each other):
@@ -1863,8 +1865,8 @@ within 0.3% of each other):
 prompt's time and the matrix products 18%; at 512 tokens 23% and 69%. A token
 written after 4,096 takes 75 ms, 89% of it attention (`k_x_attn`).
 
-Not run: `engine=--exact` in `LLM.CFG`; exact mode inside Docker, in `tie-gpu`
-on an L4 or L40S, or in `tie-gpu` with Qwen3.5; other models from an image.
+Not run: `engine=--exact` in `LLM.CFG`; exact mode in the container on an L4 or
+L40S, or with Qwen3.5; other models from an image.
 
 How the exact rows map the CPU engines' choices:
 

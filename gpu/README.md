@@ -228,11 +228,18 @@ the engine does not start and the console says so.
 The model engines prefill it in chunks of up to 512 tokens themselves.
 
 A model file over FAT32's 4 GiB limit (Qwen3-8B Q4_K_M) goes on the image in
-two parts, `MODEL.GGUF` (the first 4000 MiB) and `MODEL.GGUF.2`
-(`scripts/gpu/image.sh`, so `tie build --gpu`, and `bm.sh image`);
-`engine_load` joins them in one allocation before ExitBootServices.
-`MODEL.CRC` covers `MODEL.GGUF`, the file the platform reads and checks;
-the second part is read by the engine and is not checked yet.
+parts of 4000 MiB, `MODEL.GGUF`, `MODEL.GGUF.2` ... (`scripts/gpu/image.sh`,
+so `tie build --gpu`, and `bm.sh image`). The platform reads them as one
+file and checks all of them against `MODEL.CRC`
+([docs/BAREMETAL.md](../docs/BAREMETAL.md#models-of-4-gib-and-more)): a part
+that is missing, short or damaged stops the start with its name. Run under
+QEMU with the `null` family (no GPU) and a small file in three parts, and on
+an A10G (g5.xlarge, Dec 22, 2026) with Qwen3-8B Q4_K_M in two: both parts
+verified, in exact mode the same five answers as the CPU server's, and a byte
+changed in the second part refused. Fast mode was not run with it. Images up
+to v0.8.3 carry their own boot program, which checks the first part only, and
+boot as before; that program and a disk made here, or this one and an older
+disk in two parts, do not go together.
 
 `scripts/gpu/ops.sh` also builds `build/gpu/ops/tieops`, the op runtime
 as a static Linux program on upstream's `nvrm.o` (NVIDIA's kernel driver):

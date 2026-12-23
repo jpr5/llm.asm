@@ -49,6 +49,7 @@ The disk image is GPT with one FAT32 EFI system partition:
     \LLM.CFG
     \MODEL.BIN            the model (any name; see model=)
     \MODEL.CRC            its check file: the image refuses a damaged model (see The model check)
+    \MODEL.BIN.2, .3 ..   the rest of a model of 4 GiB or more (see Models of 4 GiB and more)
 
 Models: any file the ARM64 engine reads: `.asmbin`, or a Qwen3 or Qwen3.5 GGUF
 file with Q8_0 or Q4_K_M weights ([MODELS.md](MODELS.md#gguf); on the image under QEMU
@@ -393,6 +394,110 @@ PMULL, where the CPU has it). It finds accidental damage, not a deliberate
 change: the sha256 sums and signatures of the release are what stand against
 that ([VERIFICATION.md](VERIFICATION.md)). The check file itself carries a
 CRC of its own contents. What it costs: [The model check, measured](#the-model-check-measured).
+
+### Models of 4 GiB and more
+
+The firmware reads FAT, and FAT32 holds no file of 4 GiB. `mkimage.sh`
+stores a larger model in parts of 4000 MiB (4,194,304,000 bytes):
+`MODEL.BIN` is the first one, `MODEL.BIN.2` the next, and so on, the last
+one shorter, up to 99. A model under 4 GiB is one file, as before.
+
+The check file holds the length of a part (its u32 at offset 24, 0 for one
+file; `tie-crc write --part 4194304000`) beside the size and the CRCs of
+the whole file, so the number and the lengths of the parts are known before
+anything is read. `raw-image.sh`, `scripts/tie build --raw` and
+`buildusb-writeusb.sh` write it; `mkimage.sh` makes one itself for a model
+of 4 GiB or more that comes without. `efi_file_read` turns an offset of the
+whole file into a part and an offset in it (`platform/parts.s`,
+`parts.asm`), and a read may cross from one part to the next: the engine,
+the model check, a receipt's fingerprint and the confidential VM image's
+measurement see one file. `/v1/internal/boot` has `"model_parts":N`.
+
+The image does not start on a model that is not all there. Each case has
+its line, then `model check failed`, exit status 2:
+
+| | |
+|---|---|
+| a part is missing | `error: MODEL.BIN.2 is missing: MODEL.CRC expects MODEL.BIN in 3 parts` |
+| a part is cut short, or is another one of another length | `error: MODEL.BIN.2 has N bytes, MODEL.CRC expects M in part 2 of 3: the part is cut short or not in its place` |
+| one part too many | `error: MODEL.BIN.4 is there, but MODEL.CRC expects MODEL.BIN in 3 parts` |
+| damaged, or swapped with one of the same length | `error: MODEL.BIN.2 is damaged or not in its place: the block at offset N of the model does not match MODEL.CRC` |
+| no check file | `error: MODEL.BIN.2 is there, but no MODEL.CRC: a model in parts does not start without its check file` |
+
+`verify=0` still compares the number and the lengths of the parts, not
+their contents. Only the number after the last part is looked for: a stray
+`MODEL.BIN.7` beside three parts goes unseen, and unread.
+
+Memory: `raw-image.sh` and `scripts/tie check --raw` print an estimate from
+the file's size, 1.5 times the file and 2 GiB on ARM64, 3 times and 4 GiB on
+x86-64, which keeps the file beside the weights it lays out. It comes from the
+model below; a Q8_0 file takes less.
+
+**On EC2** (Dec 22, 2026, us-west-2, private AMIs):
+Qwen's own Qwen3-8B Q4_K_M GGUF, 5,027,783,488 bytes, in two parts, with
+`engine=--exact`, on EC2's UEFI firmware (on Graviton it calls itself "built at
+09:00:00 on Nov  1 2018").
+
+| | m7g.large (Graviton3, 2 vCPU, 8 GiB) | r7i.xlarge (Xeon, 4 vCPU, 32 GiB) |
+|---|---|---|
+| `/v1/internal/boot` | `model_parts` 2, `model_check` `verified` | the same |
+| memory in use after the first answer | 7,801 MiB, 142 MiB free | 13,728 MiB |
+| model check | 0.80 s | 0.53 s |
+| first boot of a new instance: listening after the image's entry | 287 s | 243 s |
+| the read of the model in it, from a volume minutes old | 277 s, 22 MB/s | 229 s, 22 MB/s |
+| after a reboot (the volume read once) | 53.1 s, at 138 MB/s | 50.5 s, at 136 MB/s |
+| two chat requests, temperature 0 (48 tokens) and 0.8 with a seed (11 tokens) | text and token fingerprints of the Linux binary on Graviton3 | the same |
+
+- The receipts of both machines name the whole file's SHA-256 and differ from
+  the Linux server's only in `created` and, where the request gave none, the
+  seed. `tie replay` of the ARM64 machine's two answers on the x86-64 one:
+  `MATCH`.
+- **m7i.xlarge (16 GiB) is too small** for this model on x86-64: the parts
+  load and pass the check, then `error: not enough memory for the model`,
+  exit status 2, with 11,215 MiB free beside the file.
+- m7g.large has next to nothing to spare: take 16 GiB (r7g.large).
+- A spare copy of the ARM64 disk with one byte changed in the middle of
+  `MODEL.BIN.2`, on m7g.large: `error: MODEL.BIN.2 is damaged or not in its
+  place: the block at offset 4611047424 of the model does not match
+  MODEL.CRC`, `model check failed`, and the machine stopped by itself.
+
+**The GPU image on EC2** (the same day, a private AMI, `nvidia-ga10x`): the
+same file in two parts on g5.xlarge (A10G, 4 vCPU, 16 GiB), `TIE_EXACT=1` in
+the user data.
+
+| | |
+|---|---|
+| `/v1/internal/boot` | `model_parts` 2, `model_check` `verified` (0.39 s) |
+| first boot of a new instance: listening after the image's entry | 348 s |
+| the read of the model in it, from a volume minutes old | 336 s, 15 MB/s |
+| five chat requests: temperature 0, two turns, code, sampled with a seed, a long prompt | text and token counts of the Linux CPU server in exact mode, 5 of 5 |
+
+A copy of that disk with one byte changed in the middle of `MODEL.GGUF.2`, on
+another g5.xlarge: `error: MODEL.GGUF.2 is damaged or not in its place: the
+block at offset 4611047424 of the model does not match MODEL.CRC`, `model
+check failed`, and the machine stopped by itself, 9 minutes after its launch:
+its volume was slower still.
+
+**The first boot of a new volume is slow, on EC2 with any image of this
+size.** A volume made from a snapshot fetches each block from S3 when it is
+first read, so an instance just launched from an AMI took 4 to 9 minutes to
+read 5 GB of model (about 10 to 22 MB/s), with the console at `loading ...`
+until then. That is not a hang: give health checks and scripts longer than
+that. The CPU images took about 50 s from the same volume after a reboot.
+
+Under QEMU, on synthetic models:
+
+- `test-baremetal-parts-a64` and `-x86`: parts of 1 to 15 MB, 2, 3 and 20 of
+  them, every line of the table above.
+- A sparse file of 4,304,104,768 bytes in two parts of the real size, its
+  embedding across the 2^32-byte mark and its layers above it
+  (`test-baremetal-bigfile-a64` with a 3 GiB guest; on x86-64 the same disk
+  by hand on a Mac's QEMU, with an 8 GiB guest): the bytes of the small model
+  it was made from, and a byte changed in the second part refused.
+
+Not run: such an image on Azure or Google Cloud, a real model in three parts
+or more, fast mode on a model of this size (CPU or GPU), other model
+families, and the GPU image after a reboot or on an L4 or L40S.
 
 ### Memory protection
 
@@ -794,7 +899,7 @@ What the image finds on a Graviton instance (c7g.xlarge and c7g.16xlarge):
 | IOMMU | none, or SMMUv3 disabled | IORT present, no SMMU in front of the ENA function |
 | TX queue | | low-latency queue, 32 entries (the first of: LLQ 32, LLQ 256, host memory 32, host memory 256) |
 | firmware network stack | present after `ConnectController` on every handle | absent (`SNP no, TCP4 no`); the image does not use it |
-| model file | 20 MB and 644 MB synthetic | Qwen3-0.6B Q8_0, 643 MB; any file under 4 GiB (FAT32) |
+| model file | 20 MB and 644 MB synthetic | Qwen3-0.6B Q8_0, 643 MB, to Qwen3-8B Q4_K_M, 5.03 GB in two parts (m7g.large) |
 
 The ENA driver is written from the Linux headers and iPXE's polled driver
 (sources named in `platform/ena.s`). Two paths in it have not met hardware
@@ -842,6 +947,9 @@ first:
   (also `POST /v1/internal/poweroff`) terminates an instance started by
   `3-launch.sh` (`--instance-initiated-shutdown-behavior terminate`).
   `6-cleanup.sh --keep-ami` keeps the AMI for another `3-launch.sh`.
+- The first boot of each new instance reads its volume from the snapshot, about
+  10 to 22 MB/s: 4 to 9 minutes for a 5 GB model
+  ([above](#models-of-4-gib-and-more)).
 
 Measurements ([Cold start, against Linux](#cold-start-against-linux)):
 
@@ -1671,8 +1779,8 @@ Cobalt.
 - TCP has no congestion control, no out-of-order reassembly and no window
   scaling; packet loss and reordering are untested beyond what the EC2 runs
   met. DHCP renewal has not been observed (it comes at half the lease).
-- A model file must be under 4 GiB (FAT32): Qwen3-4B Q8_0 does not fit as
-  one file.
+- One real model of 4 GiB or more has been booted, on EC2 only
+  ([Models of 4 GiB and more](#models-of-4-gib-and-more)).
 - The load step on hardware: c7g.xlarge only, with an `.asmbin`, the stock
   Q8_0 GGUF and a Q4_K_M GGUF. Not run there: other instance types,
   `.asmbin` files with Q4 tensors, Qwen3.5. The first-read time on a fresh

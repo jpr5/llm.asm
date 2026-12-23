@@ -139,6 +139,7 @@ default rel
 %define LOAD_FAILED     32              ; 1: engine_load returned an error; 2: the model check failed
 %define LOAD_FAILED_CHECK 2
 %define LOAD_SIZE       40
+%define PARTS_MAX       99              ; files a model may be stored in (parts.asm)
 
 ; --- engine interface (docs/BAREMETAL.md, "Engine interface") ---
 %define ENV_PAYLOAD     0

@@ -13,7 +13,15 @@
 // file. A mismatch stops the boot like any other load error, naming the
 // file and the offset.
 //
-//   vf_begin(x0 = payload bytes, x1 = plat_env)  before the load step
+// A model stored in parts (parts.s: MODEL.BIN, MODEL.BIN.2 ..) is one file
+// here: the check file holds the length of a part and covers all of them,
+// and vf_begin opens them. Without its check file a model in parts does not
+// start, since nothing else says how many parts there are; with verify=0
+// the parts' number and lengths are still compared with the check file's.
+//
+//   vf_begin(x0 = payload bytes, x1 = plat_env)  before the load step; sets
+//                                   ENV_FILE_SIZE for a file in parts
+//   vf_absent(x0 = plat_env)        no payload file: -1 if a later part is there
 //   vf_feed(x0 = file offset, x1 = bytes, x2 = length)  efi_file_read
 //   vf_end(x0 = plat_env)                        after it, file still open
 //   vf_json / vf_print                           /v1/internal/boot, console
@@ -41,6 +49,7 @@
         .equ    MAGIC,          0x43524354      // "TCRC"
         .equ    MIN_SHIFT,      12              // blocks of 4 KiB ..
         .equ    MAX_SHIFT,      23              //   .. 8 MiB
+        .equ    H_PART,         24              // u32: bytes of a part, 0 for one file
         .equ    MAX_FILE,       0x4000000       // a check file is read whole: 64 MiB at most
         .equ    ST_DONE,        63              // block state: bit 63 checked,
         .equ    ST_DIRTY,       62              // bit 62 read out of order, bits 32..55 bytes
@@ -63,6 +72,7 @@
 
         .text
         .global vf_begin, vf_feed, vf_end, vf_failed, vf_json, vf_print, g_vf_state, g_vf_ticks, g_vf_check
+        .global vf_absent, msg_reset, msg_cat, msg_dec, msg_model, g_vf_msg, g_vf_cname     // parts.s
 
 // ----------------------------------------------------------------------------
 // crc_upd(w0 = crc, x1 = bytes, x2 = length) -> w0: the CRC32 instruction's
@@ -245,6 +255,7 @@ vf_begin:
         mov     x20, x1
         ADRL    x22, g_vf
         str     x19, [x22, #VF_SIZE]
+        bl      vf_names
         ADRL    x9, g_cfg
         ldr     x0, [x9, #CFG_VERIFY]
         cbz     x0, 1f
@@ -255,9 +266,8 @@ vf_begin:
         STG     x9, g_vf_state
         ADRL    x0, s_is_off
         bl      efi_puts
-        b       .Lvb_ok
-1:      bl      vf_names
-        mrs     x9, id_aa64isar0_el1
+        b       .Lvb_unchecked
+1:      mrs     x9, id_aa64isar0_el1
         ubfx    x10, x9, #16, #4                // CRC32
         ubfx    x11, x9, #4, #4                 // AES: 2 = with PMULL
         cmp     x11, #2
@@ -268,11 +278,14 @@ vf_begin:
         STG     x9, g_vf_state
         ADRL    x0, s_no_insn
         bl      efi_puts
-        b       .Lvb_ok
+        b       .Lvb_unchecked
 2:      ADRL    x0, g_vf_cname
         bl      efi_slurp
         cbnz    x0, 3f
-        mov     x9, #VF_UNVERIFIED              // no check file: boot, unverified
+        mov     x0, #2                          // no check file: no model in parts
+        bl      parts_extra
+        cbnz    x0, .Lvb_no_crc
+        mov     x9, #VF_UNVERIFIED              // and boot, unverified
         STG     x9, g_vf_state
         ADRL    x0, s_nl
         bl      efi_puts
@@ -343,8 +356,23 @@ vf_begin:
         cmp     w0, w9
         b.ne    .Lvb_damaged
         STG     w0, g_vf_check
+        ldr     w1, [x23, #H_PART]
+        cbz     w1, 6f
+        ldr     w9, [x23, #16]                  // parts: whole blocks, two or more of them
+        sub     w9, w9, #1
+        tst     w1, w9
+        b.ne    .Lvb_damaged
+        bl      vf_parts
+        cmp     x0, #1
+        b.eq    .Lvb_damaged
+        tbnz    x0, #63, .Lvb_fail
+        b       7f
+6:      mov     x0, #2                          // one file: no second part
+        bl      parts_extra
+        cbnz    x0, .Lvb_extra
         cmp     x25, x19
         b.ne    .Lvb_other
+7:
         add     x9, x23, #HDR
         str     x9, [x22, #VF_TAB]
         ldr     x9, [x22, #VF_ST]               // every block: nothing hashed, CRC ~0
@@ -359,6 +387,60 @@ vf_begin:
 .Lvb_ok:
         mov     x0, #0
         LEAVE
+        // the contents are not checked (verify=0, or no CRC32 instructions), but a
+        // model in parts is still all there: numbers and lengths as in the check
+        // file. Anything else about the check file is left alone, as for one file.
+.Lvb_unchecked:
+        ADRL    x0, g_vf_cname
+        bl      efi_slurp
+        mov     x23, x0
+        cbz     x0, 8f
+        cmn     x0, #1
+        b.eq    8f
+        stp     x0, x1, [x22, #VF_BUF]
+        cmp     x1, #HDR + 4
+        b.lo    8f
+        ldp     w9, w10, [x23]
+        movz    w11, #(MAGIC & 0xFFFF)
+        movk    w11, #(MAGIC >> 16), lsl #16
+        cmp     w9, w11
+        ccmp    w10, #1, #0, eq
+        b.ne    8f
+        ldr     x25, [x23, #8]
+        ldr     w1, [x23, #H_PART]
+        cbz     w1, 8f
+        bl      vf_parts
+        tbnz    x0, #63, .Lvb_fail
+        cbnz    x0, 8f
+        bl      vf_release
+        b       .Lvb_ok
+8:      mov     x0, #2
+        bl      parts_extra
+        cbnz    x0, 9f
+        bl      vf_release
+        b       .Lvb_ok
+9:      cbz     x23, .Lvb_no_crc
+.Lvb_extra:                                     // "MODEL.BIN.2 is there, but MODEL.CRC expects MODEL.BIN as one file"
+        bl      msg_second
+        ADRL    x0, s_there
+        bl      msg_cat
+        ADRL    x0, g_vf_cname
+        bl      msg_cat
+        ADRL    x0, s_expects
+        bl      msg_cat
+        bl      msg_model
+        ADRL    x0, s_one
+        bl      msg_cat
+        b       .Lvb_fail
+.Lvb_no_crc:                                    // "MODEL.BIN.2 is there, but no MODEL.CRC: ..."
+        bl      msg_second
+        ADRL    x0, s_there_no
+        bl      msg_cat
+        ADRL    x0, g_vf_cname
+        bl      msg_cat
+        ADRL    x0, s_needs
+        bl      msg_cat
+        b       .Lvb_fail
 .Lvb_unreadable:
         bl      msg_reset
         ADRL    x0, s_err_read
@@ -414,6 +496,73 @@ vf_begin:
         mov     x0, #-1
         LEAVE
         .size vf_begin, . - vf_begin
+
+// vf_parts(x1 = bytes of a part), of vf_begin (x19, x20, x25): open the parts
+// of a file of x25 bytes -> x0 = 0, x19 and the sizes above it set; -1 with the
+// message in g_vf_msg; 1: no such number of parts
+vf_parts:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        mov     x0, #1
+        cmp     x25, x1
+        b.ls    9f
+        mov     x9, #PARTS_MAX
+        mul     x9, x9, x1
+        cmp     x25, x9
+        b.hi    9f
+        mov     x0, x25
+        mov     x2, x19
+        bl      parts_open
+        cbnz    x0, 9f
+        mov     x19, x25
+        ADRL    x9, g_vf
+        str     x19, [x9, #VF_SIZE]
+        str     x19, [x20, #ENV_FILE_SIZE]
+        ADRL    x9, g_load
+        str     x19, [x9, #LOAD_FILE]
+9:      ldp     x29, x30, [sp], #16
+        ret
+
+// msg_second(): "error: " and the second part's name
+msg_second:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        bl      msg_reset
+        ADRL    x0, s_err
+        bl      msg_cat
+        mov     x0, #2
+        bl      part_name
+        bl      msg_cat
+        ldp     x29, x30, [sp], #16
+        ret
+
+// vf_absent(x0 = plat_env): there is no payload file -> x0 = 0, or -1 with
+// ENV_ERRMSG set: its second part is there
+        .type vf_absent, %function
+vf_absent:
+        ENTER
+        mov     x20, x0
+        mov     x0, #2
+        bl      parts_extra
+        cbz     x0, 9f
+        bl      msg_reset                       // "MODEL.BIN is missing, but MODEL.BIN.2 is there"
+        ADRL    x0, s_err
+        bl      msg_cat
+        bl      msg_model
+        ADRL    x0, s_missing_but
+        bl      msg_cat
+        mov     x0, #2
+        bl      part_name
+        bl      msg_cat
+        ADRL    x0, s_there_nl
+        bl      msg_cat
+        mov     x9, #VF_FAILED
+        STG     x9, g_vf_state
+        ADRL    x9, g_vf_msg
+        str     x9, [x20, #ENV_ERRMSG]
+        mov     x0, #-1
+9:      LEAVE
+        .size vf_absent, . - vf_absent
 
 // ----------------------------------------------------------------------------
 // vf_end(x0 = plat_env) -> x0 = 0, or -1 with ENV_ERRMSG set. After the load
@@ -523,20 +672,40 @@ vf_end:
         LEAVE
         .size vf_end, . - vf_end
 
-// vf_mismatch_msg(): "error: MODEL.BIN is damaged: the block at offset N does not match MODEL.CRC\n"
+// vf_mismatch_msg(): "error: MODEL.BIN is damaged: the block at offset N does not match MODEL.CRC\n";
+// of a model in parts the part, and N in the whole model: "error: MODEL.BIN.2 is damaged or not in
+// its place: the block at offset N of the model does not match MODEL.CRC\n"
 vf_mismatch_msg:
         stp     x29, x30, [sp, #-16]!
         mov     x29, sp
         bl      msg_reset
         ADRL    x0, s_err
         bl      msg_cat
+        LDG     x9, g_part_n
+        cmp     x9, #1
+        b.hi    1f
         bl      msg_model
         ADRL    x0, s_bad1
         bl      msg_cat
         ADRL    x9, g_vf
         ldr     x0, [x9, #VF_BAD]
         bl      msg_dec
-        ADRL    x0, s_bad2
+        b       2f
+1:      ADRL    x9, g_vf
+        ldr     x0, [x9, #VF_BAD]
+        LDG     x9, g_part_size
+        udiv    x0, x0, x9
+        add     x0, x0, #1
+        bl      part_name
+        bl      msg_cat
+        ADRL    x0, s_bad3
+        bl      msg_cat
+        ADRL    x9, g_vf
+        ldr     x0, [x9, #VF_BAD]
+        bl      msg_dec
+        ADRL    x0, s_bad4
+        bl      msg_cat
+2:      ADRL    x0, s_bad2
         bl      msg_cat
         ADRL    x0, g_vf_cname
         bl      msg_cat
@@ -685,6 +854,7 @@ msg_dec:
 
 // ----------------------------------------------------------------------------
 // vf_json(): ,"model_check":"..","model_check_ms":N,"model_check_reread_bytes":N
+// and ,"model_parts":N for a model stored in parts
 // (ob_* of http.s). vf_print(): the console line of boot_print.
 // ----------------------------------------------------------------------------
 vf_state_name:
@@ -710,7 +880,14 @@ vf_json:
         ADRL    x9, g_vf
         ldr     x0, [x9, #VF_REREAD]
         bl      ob_u
-        ldp     x29, x30, [sp], #16
+        LDG     x9, g_part_n
+        cmp     x9, #1
+        b.ls    1f
+        ADRL    x0, s_j_parts
+        bl      ob_s
+        LDG     x0, g_part_n
+        bl      ob_u
+1:      ldp     x29, x30, [sp], #16
         ret
         .size vf_json, . - vf_json
 
@@ -763,9 +940,18 @@ s_other1:       .asciz ": the file is cut short, or "
 s_other2:       .asciz " belongs to another model file\n"
 s_bad1:         .asciz " is damaged: the block at offset "
 s_bad2:         .asciz " does not match "
+s_bad3:         .asciz " is damaged or not in its place: the block at offset "
+s_bad4:         .asciz " of the model"
+s_there:        .asciz " is there, but "
+s_there_no:     .asciz " is there, but no "
+s_there_nl:     .asciz " is there\n"
+s_one:          .asciz " as one file\n"
+s_needs:        .asciz ": a model in parts does not start without its check file\n"
+s_missing_but:  .asciz " is missing, but "
 s_j_mc:         .asciz ",\"model_check\":\""
 s_j_ms:         .asciz "\",\"model_check_ms\":"
 s_j_reread:     .asciz ",\"model_check_reread_bytes\":"
+s_j_parts:      .asciz ",\"model_parts\":"
 n_none:         .asciz "none"
 n_off:          .asciz "off"
 n_unv:          .asciz "unverified"

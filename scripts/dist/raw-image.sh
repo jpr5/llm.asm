@@ -1,7 +1,10 @@
 #!/bin/sh
 # raw-image.sh [--dry-run] ROW -- the bare-metal UEFI disk image for one
 # model row: the canonical artifact the cloud images are made from.
-#   WEIGHTS=FILE   the model file (.asmbin or stock .gguf), under 4 GiB
+#   WEIGHTS=FILE   the model file (.asmbin or stock .gguf); one of 4 GiB or
+#                  more goes on the volume in parts of 4000 MiB, MODEL.BIN,
+#                  MODEL.BIN.2 ... (FAT32 holds no larger file)
+#   PART_BYTES=N   tests: parts of N bytes, whatever the model's size
 #   BUILD_MANIFEST=FILE  the build manifest of scripts/tie build: on the FAT
 #                  volume as \LICENSES\BUILD.JSON, its sha256 in .img.json
 #   RAW_ARCH=arm64 (default) or amd64 (x86-64)
@@ -77,10 +80,16 @@ step_build() {
 	[ -f "$WEIGHTS" ] || die "WEIGHTS=$WEIGHTS is not a file"
 	for _t in mkfs.fat mmd mcopy sgdisk; do need_tool "$_t" "dosfstools, mtools, gdisk"; done
 	BYTES=$(wc -c < "$WEIGHTS" | tr -d ' ')
-	[ "$BYTES" -lt 4294967296 ] || die "$WEIGHTS is $BYTES bytes: FAT32 holds no file of 4 GiB or more"
+	PART=${PART_BYTES:-0} NPARTS=1
+	[ "$BYTES" -lt 4294967296 ] || [ "$PART" -gt 0 ] || PART=4194304000
+	[ "$PART" -eq 0 ] || NPARTS=$(( (BYTES + PART - 1) / PART ))
 	SHA=$(sha256_of "$WEIGHTS")
 	say "# row $ROW ($R_MODEL, $R_QUANT): raw image $IMG"
 	say "# weights $WEIGHTS: $BYTES bytes, sha256 $SHA"
+	if [ "$NPARTS" -gt 1 ]; then
+		say "# on the volume in $NPARTS parts of $PART bytes"
+		say "# $(ram_note "$BYTES")"
+	fi
 	[ "$R_SHIP" = yes ] || say "# note: models.tsv marks this row '$R_SHIP' (docs/DISTRIBUTION.md, model matrix)"
 	case " $EXTRA_CFG" in *" token="*) die "no token= in EXTRA_CFG: use BAKE_TOKEN=yes TOKEN_FILE=file" ;; esac
 
@@ -131,10 +140,10 @@ step_build() {
 	# without Go, scripts/tiecrc.py writes the same file, more slowly)
 	if command -v go >/dev/null 2>&1; then
 		run make -C "$REPO" tie-crc
-		run "$REPO/build/tie-crc" write -o "$OUT/MODEL.CRC" "$WEIGHTS"
+		run "$REPO/build/tie-crc" write --part "$PART" -o "$OUT/MODEL.CRC" "$WEIGHTS"
 	else
 		say "# note: no go here: scripts/tiecrc.py writes MODEL.CRC (about 10 MB/s)"
-		run python3 "$REPO/scripts/tiecrc.py" write -o "$OUT/MODEL.CRC" "$WEIGHTS"
+		run python3 "$REPO/scripts/tiecrc.py" write --part "$PART" -o "$OUT/MODEL.CRC" "$WEIGHTS"
 	fi
 	# what a replay receipt says of the image (docs/RECEIPTS.md): the model's
 	# sha256, tied to the check file by that file's own CRC (its bytes 28..31,
@@ -157,10 +166,11 @@ step_build() {
 	printf '%s  %s\n' "$ISHA" "$NAME" > "$IMG.sha256"
 	MANIFEST_SHA=""
 	[ -z "${BUILD_MANIFEST:-}" ] || MANIFEST_SHA=$(sha256_of "$BUILD_MANIFEST")
-	printf '{"file":"%s","bytes":%s,"sha256":"%s","arch":"%s","boot":"uefi","row":"%s","model":"%s","quant":"%s","model_file":"MODEL.BIN","model_check_file":"MODEL.CRC","model_format":"%s","model_bytes":%s,"model_sha256":"%s","upstream":"%s","upstream_revision":"%s","extra_upstream":"%s","version":"%s","revision":"%s","licenses":"MIT AND Apache-2.0","token_baked":%s%s}\n' \
+	printf '{"file":"%s","bytes":%s,"sha256":"%s","arch":"%s","boot":"uefi","row":"%s","model":"%s","quant":"%s","model_file":"MODEL.BIN","model_check_file":"MODEL.CRC","model_format":"%s","model_bytes":%s,"model_sha256":"%s","upstream":"%s","upstream_revision":"%s","extra_upstream":"%s","version":"%s","revision":"%s","licenses":"MIT AND Apache-2.0","token_baked":%s%s%s}\n' \
 		"$NAME" "$IBYTES" "$ISHA" "$RAW_ARCH" "$ROW" "$R_MODEL" "$R_QUANT" "${WEIGHTS##*.}" "$BYTES" "$SHA" "$R_UPSTREAM" "$R_REVISION" "$R_EXTRA" "$VERSION" "$REVISION" \
 		"$([ "${BAKE_TOKEN:-}" = yes ] && echo true || echo false)" \
-		"${MANIFEST_SHA:+,\"build_manifest_sha256\":\"$MANIFEST_SHA\"}" > "$IMG.json"
+		"${MANIFEST_SHA:+,\"build_manifest_sha256\":\"$MANIFEST_SHA\"}" \
+		"$([ "$NPARTS" -gt 1 ] && printf ',"model_parts":%s,"model_part_bytes":%s' "$NPARTS" "$PART")" > "$IMG.json"
 	say "$IMG: $IBYTES bytes, sha256 $ISHA"
 }
 

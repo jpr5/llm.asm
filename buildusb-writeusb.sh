@@ -281,7 +281,8 @@ build() {
         fi ;;
     x86|arm64)
         [[ $ext == asmbin || $ext == gguf ]] || die "--target $TARGET reads an .asmbin or a .gguf"
-        (( $(fsize "$MODEL") < 4294967296 )) || die "$MODEL is 4 GiB or larger: FAT32 cannot hold it (--target os splits it)"
+        # FAT32 holds no file of 4 GiB: parts of 4000 MiB (aarch64/baremetal/mkimage.sh)
+        part=0; (( $(fsize "$MODEL") < 4294967296 )) || part=4194304000
         if [[ $TARGET == arm64 ]]; then
             info "Building BOOTAA64.EFI (make baremetal-a64)"
             make -s -C "$REPO" baremetal-a64 BM_ENGINE=asmllm
@@ -301,10 +302,10 @@ build() {
         crc="$tmp/MODEL.CRC"
         if command -v go >/dev/null 2>&1; then
             make -s -C "$REPO" tie-crc
-            "$REPO/build/tie-crc" write -o "$crc" "$MODEL"
+            "$REPO/build/tie-crc" write --part "$part" -o "$crc" "$MODEL"
         else
             info "MODEL.CRC with scripts/tiecrc.py (no go here; about 10 MB/s)"
-            python3 "$REPO/scripts/tiecrc.py" write -o "$crc" "$MODEL"
+            python3 "$REPO/scripts/tiecrc.py" write --part "$part" -o "$crc" "$MODEL"
         fi
         info "Packing $IMG (GPT + FAT32 ESP)"
         BOOT_NAME=$boot MODEL_CRC=$crc sh "$REPO/aarch64/baremetal/mkimage.sh" "$IMG" "$efi" "$tmp/LLM.CFG" "$MODEL" MODEL.BIN ;;

@@ -308,9 +308,9 @@ What this page says of those holds for them. A GPU adds:
   and a container given that is as trusted as root on the host. Use it
   only on a VM dedicated to TIE
   ([gpu/README.md](../gpu/README.md#the-gpu-container-without-nvidias-driver-platform-linux-vfio)).
-- **A model over 4,000 MiB** is stored in two parts on the bare-metal
-  disk, and the model check covers the first part only. In a container
-  the file is one, and all of it is checked.
+- **A model over 4,000 MiB** is stored in parts on the bare-metal disk, and
+  the model check covers all of them. In the images up to v0.8.3 it covers
+  the first part only.
 - **No attestation and no receipts yet.** Attestation covers the CPU
   forms. A GPU engine refuses a request for a receipt.
 

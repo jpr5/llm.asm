@@ -41,14 +41,18 @@ class TieCrc(unittest.TestCase):
     @unittest.skipUnless(TOOL, "TIE_CRC not set")
     def test_same_files_as_the_go_tool(self):
         with tempfile.TemporaryDirectory() as d:
-            for n, bs in ((1, 4096), (65536, 65536), (300001, 65536), (300001, 8 << 20), (12345, 4096)):
+            for n, bs, part in ((1, 4096, 0), (65536, 65536, 0), (300001, 65536, 0), (300001, 8 << 20, 0), (12345, 4096, 0),
+                                (300001, 65536, 131072), (131072, 65536, 131072), (12345, 4096, 4096)):
                 data = random.Random(n).randbytes(n)
                 m = os.path.join(d, "m")
                 with open(m, "wb") as f:
                     f.write(data)
-                subprocess.run([TOOL, "write", "-block", str(bs), m], check=True, stdout=subprocess.DEVNULL)
+                subprocess.run([TOOL, "write", "-block", str(bs), "-part", str(part), m], check=True, stdout=subprocess.DEVNULL)
                 with open(m + ".crc", "rb") as f:
-                    self.assertEqual(f.read(), tiecrc.build(data, bs), "n=%d block=%d" % (n, bs))
+                    side = f.read()
+                self.assertEqual(side, tiecrc.build(data, bs, part), "n=%d block=%d part=%d" % (n, bs, part))
+                self.assertEqual(int.from_bytes(side[24:28], "little"), part if n > part else 0)
+                self.assertIsNone(tiecrc.check(data, side))
 
 
 if __name__ == "__main__":

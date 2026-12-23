@@ -193,6 +193,9 @@ firmware treats the image as relocatable.
   `EfiConventionalMemory` regions of at least 1 MiB, zeroed, 4 KiB aligned
   (2 MiB from 2 MiB up), address 0 never handed out; `plat_free` gives back
   only the latest block. `plat_alloc_low` takes from below 4 GiB.
+- A model of 4 GiB or more is stored in parts and read as one file
+  (`platform/parts.asm`, [BAREMETAL.md](BAREMETAL.md#models-of-4-gib-and-more)):
+  Qwen3-8B Q4_K_M ran on r7i.xlarge; m7i.xlarge's 16 GiB were not enough.
 - The model file (whole, or the parts an engine's load step asks for) goes
   above 4 GiB when the machine has a free range there of at least 2.5 times
   its size, so that the rest of the range still holds what the engine asks

@@ -5,11 +5,11 @@
 #                           and the FAMILY adapter (scripts/gpu/bm.sh)
 #   \LLM.CFG                mode=server, model=MODEL.GGUF, port, name (no token)
 #   \MODEL.GGUF, \MODEL.CRC the model and its check file (platform verify.asm)
-#   \MODEL.GGUF.2           a model over 4000 MiB (FAT32 holds no file of
-#                           4 GiB): its bytes from 4000 MiB on, MODEL.GGUF the
-#                           ones before; gpu/bm/engine.asm's engine_load joins
-#                           them. MODEL.CRC covers MODEL.GGUF, the file the
-#                           platform reads and checks; not MODEL.GGUF.2
+#   \MODEL.GGUF.2, .3 ..    a model over 4000 MiB (FAT32 holds no file of
+#                           4 GiB): MODEL.GGUF is its first 4000 MiB, .2 the
+#                           next ones, and so on; the platform reads them as
+#                           one file (x86/baremetal/platform/parts.asm) and
+#                           MODEL.CRC covers all of them
 #   \LICENSES\*             LICENSES_DIR (scripts/dist/licenses.sh, BUILD.JSON)
 #   \GSP.DAT, \NVIDIA\*     NVIDIA's GSP firmware and its licence, unmodified
 #                           (scripts/gpu/firmware.sh install)
@@ -17,7 +17,8 @@
 # image boots on AWS (ENA), Azure (netvsc) and other clouds' NICs the
 # platform drives; the GPU must be one of FAMILY's.
 #   WEIGHTS=FILE        the model, a GGUF (required); over SPLIT_BYTES
-#                       (4000 MiB) it goes on the disk in two parts
+#                       (4000 MiB; a multiple of 64 KiB) it goes on the
+#                       disk in parts of that length
 #   MODEL_NAME=NAME     name= in LLM.CFG (default: the file's name)
 #   LICENSES_DIR=DIR    licence texts and notice for \LICENSES (optional)
 #   BUILD_MANIFEST=FILE its sha256 goes into OUT.img.json
@@ -44,23 +45,14 @@ size() { wc -c < "$1" | tr -d ' '; }
 bytes=$(size "$WEIGHTS")
 split=${SPLIT_BYTES:-4194304000}
 [ "$split" -lt 4294967296 ] || die "SPLIT_BYTES must be under 4 GiB"
-[ "$bytes" -lt $((split + 4294967296)) ] || die "$WEIGHTS is $bytes bytes: two FAT32 files hold at most $((split + 4294967295))"
 name=${MODEL_NAME:-$(basename "$WEIGHTS" .gguf)}
 out=$(cd "$(dirname "$img")" 2>/dev/null && pwd) || { mkdir -p "$(dirname "$img")"; out=$(cd "$(dirname "$img")" && pwd); }
 img=$out/$(basename "$img")
 tmp=$(mktemp -d "$out/.gpuimg.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
-# the model as stored: one file, or (over SPLIT_BYTES) MODEL.GGUF + MODEL.GGUF.2
-part1=$WEIGHTS part2= extra=0
-if [ "$bytes" -gt "$split" ]; then
-	part1=$tmp/MODEL.GGUF part2=$tmp/MODEL.GGUF.2
-	head -c "$split" "$WEIGHTS" > "$part1"
-	tail -c +$((split + 1)) "$WEIGHTS" > "$part2"
-	[ $(( $(size "$part1") + $(size "$part2") )) -eq "$bytes" ] || die "splitting $WEIGHTS failed"
-	extra=$(size "$part2")
-	echo "# $WEIGHTS is $bytes bytes: MODEL.GGUF (the first $split) and MODEL.GGUF.2 ($extra)"
-fi
+nparts=$(( (bytes + split - 1) / split ))
+[ "$nparts" -eq 1 ] || echo "# $WEIGHTS is $bytes bytes: $nparts parts of $split, MODEL.GGUF, MODEL.GGUF.2 .."
 
 efi=${GPU_EFI:-}
 if [ -z "$efi" ]; then
@@ -89,18 +81,14 @@ cfg=$tmp/LLM.CFG
 crc=$tmp/MODEL.CRC
 if command -v go >/dev/null 2>&1; then
 	make -s -C "$top" tie-crc
-	"$top/build/tie-crc" write -o "$crc" "$part1"
+	"$top/build/tie-crc" write --part "$split" -o "$crc" "$WEIGHTS"
 else
 	echo "# no go here: scripts/tiecrc.py writes MODEL.CRC (about 10 MB/s)"
-	python3 "$top/scripts/tiecrc.py" write -o "$crc" "$part1"
+	python3 "$top/scripts/tiecrc.py" write --part "$split" -o "$crc" "$WEIGHTS"
 fi
 
-EXTRA_BYTES=$(( $(size "$gsp") + extra + (4 << 20) )) LICENSES_DIR=${LICENSES_DIR:-} BOOT_NAME=BOOTX64.EFI MODEL_CRC=$crc \
-	sh "$top/aarch64/baremetal/mkimage.sh" "$img" "$efi" "$cfg" "$part1" MODEL.GGUF > /dev/null
-if [ -n "$part2" ]; then
-	mcopy -i "$img@@1M" "$part2" ::/MODEL.GGUF.2
-	rm -f "$part1" "$part2"
-fi
+EXTRA_BYTES=$(( $(size "$gsp") + (4 << 20) )) LICENSES_DIR=${LICENSES_DIR:-} BOOT_NAME=BOOTX64.EFI MODEL_CRC=$crc \
+	sh "$top/aarch64/baremetal/mkimage.sh" "$img" "$efi" "$cfg" "$WEIGHTS" MODEL.GGUF > /dev/null
 sh "$top/scripts/gpu/firmware.sh" install "$img@@1M"
 
 isha=$(sha "$img")
@@ -108,7 +96,14 @@ printf '%s  %s\n' "$isha" "$(basename "$img")" > "$img.sha256"
 msha=
 [ -z "${BUILD_MANIFEST:-}" ] || msha=$(sha "$BUILD_MANIFEST")
 parts=
-[ "$extra" -eq 0 ] || parts=",\"model_parts\":[{\"file\":\"MODEL.GGUF\",\"bytes\":$split},{\"file\":\"MODEL.GGUF.2\",\"bytes\":$extra}]"
+if [ "$nparts" -gt 1 ]; then
+	parts="{\"file\":\"MODEL.GGUF\",\"bytes\":$split}" n=2
+	while [ "$n" -le "$nparts" ]; do
+		left=$((bytes - (n - 1) * split)); [ "$left" -le "$split" ] || left=$split
+		parts="$parts,{\"file\":\"MODEL.GGUF.$n\",\"bytes\":$left}" n=$((n + 1))
+	done
+	parts=",\"model_parts\":[$parts]"
+fi
 printf '{"file":"%s","bytes":%s,"sha256":"%s","arch":"amd64","boot":"uefi","gpu":{"family":"%s","efi_sha256":"%s","firmware":{"file":"GSP.DAT","source":"NVIDIA driver %s gsp_ga10x.bin","sha256":"%s"}},"model_file":"MODEL.GGUF","model_check_file":"MODEL.CRC","model_bytes":%s,"model_sha256":"%s"%s,"name":"%s","token_baked":%s%s}\n' \
 	"$(basename "$img")" "$(size "$img")" "$isha" "$fam" "$(sha "$efi")" "$version" "$(sha "$gsp")" \
 	"$bytes" "$(sha "$WEIGHTS")" "$parts" "$name" "$([ "${BAKE_TOKEN:-}" = yes ] && echo true || echo false)" \

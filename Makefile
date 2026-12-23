@@ -2444,12 +2444,13 @@ clean:
 #   make test-baremetal-multi-a64                       requests at once in the engine's slots, queue, slow readers
 #   make test-baremetal-big-a64                         644 MB model
 #   make test-baremetal-verify-a64                      the model check (MODEL.CRC): damaged files refused
+#   make test-baremetal-parts-a64                       a model in parts (4 GiB and more), with small parts
 #   make test-hyperv-a64                                VMBus, netvsc, shutdown channel against a host model
 BM_DIR      := $(A64_DIR)/baremetal
 BM_BUILD    := $(A64_BUILD)/bm
 BM_ENGINE   ?= asmllm
 BM_PLAT_SRC := pe efi cfg util acpi console kernel mmu smp main boot power pci nic virtio_net ena ena_mmio gvnic gvnic_mmio smmu \
-               hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata siphash verify sha256 receipt
+               hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata siphash verify parts sha256 receipt
 BM_PLAT_OBJS := $(foreach o,$(BM_PLAT_SRC),$(BM_BUILD)/platform/$(o).o)
 BM_ASMLLM   := $(BM_BUILD)/engine/linux_abi.o $(BM_BUILD)/engine/asmllm.o \
                $(subst $(A64_BUILD)/transformer.o,$(BM_BUILD)/engine/transformer.o,$(subst @MM@,,$(filter-out @MM@,$(A64_P1_TMPL))))
@@ -3017,6 +3018,23 @@ test-baremetal-verify-a64: $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(A64_FAST_TARGE
 	$(PYTHON) $(BM_TEST_PY) verify --efi $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI --linux $(A64_FAST_TARGET) \
 		--run "$(A64_RUN)" $(foreach m,$(BM_VERIFY_MODELS),--model $(m)) --smp 2 --tie-crc $(BUILD)/tie-crc
 
+# A model stored in parts, as one of 4 GiB or more is (platform/parts.s), with
+# parts of a few MB: 2, 3 and 20 of them give the Linux binary's bytes; a part
+# missing, short, one too many, swapped or changed stops the boot, named; no
+# check file, verify=0; /v1/internal/boot and a receipt of the whole file.
+BM_PARTS_MODELS ?= $(WORKER_MODELS)/synth-s1-v2.asmbin $(GGUF_DIR)/synth-g1.gguf
+.PHONY: test-baremetal-parts-a64 test-baremetal-parts-x86
+test-baremetal-parts-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARGET) $(BUILD)/tie-crc $(GGUF_DIR)/gguf.json $(WORKER_DEP)
+	$(PYTHON) $(BM_TEST_PY) parts --efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI --linux $(A64_DUAL_TARGET) \
+		--run "$(A64_RUN)" $(foreach m,$(BM_PARTS_MODELS),--model $(m)) --smp 2 --tie-crc $(BUILD)/tie-crc
+
+# A model file over 4 GiB in parts of the real size (sparse, as test-bigfile's; about
+# 9 GB of disk under TMPDIR while it runs; x86: a guest of 8 GiB). Not in the suites.
+.PHONY: test-baremetal-bigfile-a64 test-baremetal-bigfile-x86
+test-baremetal-bigfile-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARGET) $(BUILD)/tie-crc $(WORKER_DEP)
+	$(PYTHON) $(BM_TEST_PY) bigfile --efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI --linux $(A64_DUAL_TARGET) \
+		--run "$(A64_RUN)" --model $(firstword $(BM_PARTS_MODELS)) --smp 2 --mem 3G --timeout 1200 --tie-crc $(BUILD)/tie-crc
+
 # The default (both-mode) image: each mode picked by engine= in LLM.CFG gives the
 # Linux binary's bytes with the same flag (released images: engine=--fast).
 test-baremetal-dual-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARGET) $(WORKER_DEP)
@@ -3198,7 +3216,7 @@ test-baremetal-big-q4k-a64: $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(A64_FAST_TARG
 test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-baremetal-console-a64 test-baremetal-server-a64 test-baremetal-models-a64 \
                     test-baremetal-echo-a64 test-baremetal-tcp-a64 test-baremetal-power-a64 test-baremetal-load-a64 \
                     test-baremetal-sec-a64 test-baremetal-md-a64 test-baremetal-wx-a64 test-baremetal-net-a64 \
-                    test-baremetal-multi-a64 test-baremetal-verify-a64
+                    test-baremetal-multi-a64 test-baremetal-verify-a64 test-baremetal-parts-a64
 
 # --- 10. Bare-metal UEFI image, x86-64 (x86/baremetal/, docs/BAREMETAL-X86.md) ----------
 # The x86 counterpart of section 9: BOOTX64.EFI, nasm objects linked at address 0 as a PIE
@@ -3232,7 +3250,7 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-baremetal-c
 BMX_DIR      := x86/baremetal
 BMX_BUILD    := $(BUILD)/x86/bm
 BMX_ENGINE   ?= echo
-BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock smp boot main pci pci_assign nic ena ena_mmio gvnic gvnic_mmio virtio_net hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata power siphash verify sha256 receipt
+BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock smp boot main pci pci_assign nic ena ena_mmio gvnic gvnic_mmio virtio_net hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata power siphash verify parts sha256 receipt
 BMX_PLAT_OBJS := $(foreach o,$(BMX_PLAT_SRC),$(BMX_BUILD)/platform/$(o).o)
 $(BMX_BUILD)/platform/fmt.o: $(BMX_DIR)/platform/pow10.inc
 $(foreach d,platform platform-st platform-probe platform-cvm,$(BMX_BUILD)/$(d)/receipt.o): server/exact.version
@@ -3368,6 +3386,13 @@ test-baremetal-boot-x86: $(BMX_BUILD)/echo/BOOTX64.EFI
 
 # The confidential VM image under QEMU (no SEV-SNP, no TPM: its CVM code stays
 # dormant): token= in LLM.CFG stops the boot, without it the echo answer
+# (test-baremetal-measured-x86: with swtpm as the TPM, what goes into PCR 15 for a
+# model in parts)
+.PHONY: test-baremetal-measured-x86
+test-baremetal-measured-x86: $(BMX_BUILD)/cvm-echo/BOOTX64.EFI
+	$(PYTHON) $(BMX_TEST_PY) --efi $(BMX_BUILD)/cvm-echo/BOOTX64.EFI --fw $(BMX_FW) \
+		--mkimage $(BM_DIR)/mkimage.sh --qemu "$(BMX_QEMU)" measured
+
 test-baremetal-cvm-x86: $(BMX_BUILD)/cvm-echo/BOOTX64.EFI
 	$(PYTHON) $(BMX_TEST_PY) --efi $(BMX_BUILD)/cvm-echo/BOOTX64.EFI --fw $(BMX_FW) \
 		--mkimage $(BM_DIR)/mkimage.sh --qemu "$(BMX_QEMU)" cvm
@@ -3509,6 +3534,14 @@ test-baremetal-verify-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(BUILD)/ti
 	TIE_CRC=$(BUILD)/tie-crc $(PYTHON) scripts/test_tiecrc.py
 	$(PYTHON) $(BM_TEST_PY) verify $(BMX_TEST_ENG) $(foreach m,$(BM_VERIFY_MODELS),--model $(m)) \
 		--smp 2 --timeout 1200 --tie-crc $(BUILD)/tie-crc
+
+test-baremetal-parts-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(BUILD)/tie-crc $(GGUF_DIR)/gguf.json $(WORKER_DEP)
+	$(PYTHON) $(BM_TEST_PY) parts $(BMX_TEST_ENG) $(foreach m,$(BM_PARTS_MODELS),--model $(m)) \
+		--smp 2 --timeout 1200 --tie-crc $(BUILD)/tie-crc
+
+test-baremetal-bigfile-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(BUILD)/tie-crc $(WORKER_DEP)
+	$(PYTHON) $(BM_TEST_PY) bigfile $(BMX_TEST_ENG) --model $(firstword $(BM_PARTS_MODELS)) \
+		--smp 2 --mem 8G --timeout 1200 --tie-crc $(BUILD)/tie-crc
 
 test-baremetal-models-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(WORKER_DEP)
 	$(PYTHON) $(BM_TEST_PY) console $(BMX_TEST_ENG) $(foreach m,$(BMX_MORE_MODELS),--model $(m)) \

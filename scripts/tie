@@ -24,7 +24,7 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
       families with a graph program (gpu/README.md): Qwen3 with its embedding
       and reranker models, Qwen2.5, Llama 3.x, Mistral v0.3, Granite, Phi-4-mini,
       Qwen3.5, the Qwen3 and Qwen3.5 mixtures of experts. A model over
-      4000 MiB goes on the disk in two parts, 8 GB at most. Needs this checkout's GPU paths (gpu/, scripts/gpu/) and
+      4000 MiB goes on the disk in parts. Needs this checkout's GPU paths (gpu/, scripts/gpu/) and
       a Linux host. --platforms "" with --gpu: the GPU images only.
       --gpu FAMILY --form container: the GPU container image instead of the
       disk (scripts/gpu/container.sh): the Go server in front, as in the CPU
@@ -141,10 +141,10 @@ GPU_ENGINES = {"qwen3": ("qwen3.asm, qwen3e.asm", GPU_DENSE), "qwen2": ("qwen2.a
                "qwen35moe": ("qwen35moe.asm", Q35_TYPES), "qwen3moe": ("qwen3moe.asm", GPU_MOE),
                "qwen4exp": ("qwen4.asm", GPU_MOE | {"F16", "BF16", "IQ4_NL"})}
 FAT32_MAX = 1 << 32
-# scripts/gpu/image.sh puts a model over 4000 MiB on the disk in two parts
-# (MODEL.GGUF, MODEL.GGUF.2; gpu/bm/engine.asm's engine_load joins them)
+# a model over that goes on a bare-metal disk in parts of 4000 MiB (MODEL.BIN,
+# MODEL.BIN.2 ..; aarch64/baremetal/mkimage.sh, platform/parts), 99 at most
 GPU_SPLIT = 4000 << 20
-GPU_MAX = GPU_SPLIT + FAT32_MAX - 1
+GPU_MAX = 99 * GPU_SPLIT
 # the added tokens of Qwen's own tokenizers: not reported as added by a fine-tune
 QWEN_ADDED = {"<|endoftext|>", "<|im_start|>", "<|im_end|>", "<|object_ref_start|>", "<|object_ref_end|>",
               "<|box_start|>", "<|box_end|>", "<|quad_start|>", "<|quad_end|>", "<|vision_start|>",
@@ -545,12 +545,20 @@ def check(path, template_as=None, for_raw=False, quiet=False):
         tinfo["action"] = "kept (the engine recognises this family's template itself)"
     report["template"] = tinfo
     if for_raw and g.size >= FAT32_MAX:
-        problems.append("the file is %d bytes: the bare-metal image's FAT32 volume holds no file of 4 GiB or more; "
-                        "build the container images only (no --raw / --ami), or use a smaller quant" % g.size)
+        notes.append("the file is %d bytes: on the bare-metal disk it goes in %d parts (FAT32 holds no file of 4 GiB); "
+                     "the machine needs about %d GiB of memory on ARM64, %d GiB on x86-64"
+                     % (g.size, -(-g.size // GPU_SPLIT), raw_ram(g.size, "arm64"), raw_ram(g.size, "amd64")))
     report["notes"] = notes
     if problems:
         raise Refused("\n".join("  " + x for x in problems))
     return report, (g, fixed)
+
+
+def raw_ram(size, arch):
+    """GiB of memory a bare-metal machine needs for a model of size bytes, as
+    ram_note in scripts/dist/config.sh estimates it."""
+    times, more = (30, 4) if arch == "amd64" else (15, 2)
+    return (size // 10 * times + (1 << 30) - 1 >> 30) + more
 
 
 def check_asmbin(path):
@@ -754,7 +762,7 @@ def gpu_families(a):
 def gpu_check(report, disk=True):
     """What the GPU image's model engine reads, before anything is built.
     Returns that engine's description (for the manifest). disk: the no-OS
-    disk's limit (two FAT32 files); the container maps one file whole."""
+    disk's limit (99 FAT32 files); the container maps one file whole."""
     arch = report["architecture"]
     if arch not in GPU_ENGINES:
         raise Refused("the GPU image runs %s GGUFs only; %s runs on the CPU images (server, raw)"
@@ -773,7 +781,7 @@ def gpu_check(report, disk=True):
         raise Refused("the GPU kernels for %s read attention heads of 128 values, this model's have %s: "
                       "the CPU images run it" % (arch, report.get("head_dim")))
     if disk and report["bytes"] > GPU_MAX:
-        raise Refused("the file is %d bytes: the GPU image holds a model of at most %d bytes (two FAT32 files)"
+        raise Refused("the file is %d bytes: the GPU image holds a model of at most %d bytes (99 FAT32 files)"
                       % (report["bytes"], GPU_MAX))
     return engine
 
@@ -1773,7 +1781,7 @@ def main(argv):
     c = sub.add_parser("check", help="check a GGUF file against the engine's rules")
     c.add_argument("model")
     c.add_argument("--template-as", choices=["qwen3", "qwen35"])
-    c.add_argument("--raw", action="store_true", help="also the bare-metal image's limits")
+    c.add_argument("--raw", action="store_true", help="also what the bare-metal image needs")
     c.add_argument("--write", metavar="FIXED.gguf", help="write the file with the known template, where it was replaced")
     c.add_argument("--json", action="store_true")
     b = sub.add_parser("build", help="build the images of a model")

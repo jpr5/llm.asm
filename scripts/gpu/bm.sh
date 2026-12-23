@@ -3,7 +3,8 @@
 # build/gpu/bm/FAMILY/BOOTX64.EFI. FAMILY: nvidia-ga10x (default), or null
 # (no GPU: every path but the GPU's, for QEMU).
 # bm.sh image FAMILY GGUF OUT [LLM.CFG] -- that EFI on a GPT disk image with
-# LLM.CFG, the model as MODEL.GGUF, and (nvidia-*) NVIDIA's GSP firmware and
+# LLM.CFG, the model as MODEL.GGUF (and .2, .3 .. over 4000 MiB) with
+# its check file, and (nvidia-*) NVIDIA's GSP firmware and
 # licence (firmware.sh install).
 #
 # Layers (gpu/README.md):
@@ -37,32 +38,17 @@ image() { # FAMILY GGUF OUT [CFG]
 		cfg=$tmp/LLM.CFG
 		printf 'mode=server\nmodel=MODEL.GGUF\n' > "$cfg"
 	fi
-	bytes=$(( $(stat -c %s "$efi") + $(stat -c %s "$gguf") + (100 << 20) ))
-	mib=$(( (bytes + (bytes >> 6)) / 1048576 + 8 ))
-	part=$tmp/esp.img
-	truncate -s "${mib}M" "$part"
-	mkfs.fat -F 32 -n LLMASM "$part" > /dev/null
-	mmd -i "$part" ::/EFI ::/EFI/BOOT
-	mcopy -i "$part" "$efi" ::/EFI/BOOT/BOOTX64.EFI
-	mcopy -i "$part" "$cfg" ::/LLM.CFG
-	gb=$(stat -c %s "$gguf")
-	lim=${SPLIT_BYTES:-4194304000}
-	if [ "$gb" -le "$lim" ]; then
-		mcopy -i "$part" "$gguf" ::/MODEL.GGUF
+	# the check file names the parts a model over 4000 MiB is stored in
+	crc=$tmp/MODEL.CRC
+	if command -v go > /dev/null 2>&1; then
+		make -s -C "$top" tie-crc
+		"$top/build/tie-crc" write --part "${SPLIT_BYTES:-4194304000}" -o "$crc" "$gguf"
 	else
-		# FAT32 holds files under 4 GiB: the first 4000 MiB as MODEL.GGUF,
-		# the rest as MODEL.GGUF.2 (gpu/bm/engine.asm's engine_load joins them)
-		head -c "$lim" "$gguf" > "$tmp/p1"
-		tail -c +$((lim + 1)) "$gguf" > "$tmp/p2"
-		mcopy -i "$part" "$tmp/p1" ::/MODEL.GGUF
-		mcopy -i "$part" "$tmp/p2" ::/MODEL.GGUF.2
-		rm -f "$tmp/p1" "$tmp/p2"
+		python3 "$top/scripts/tiecrc.py" write --part "${SPLIT_BYTES:-4194304000}" -o "$crc" "$gguf"
 	fi
-	case $fam in nvidia-*) sh "$top/scripts/gpu/firmware.sh" install "$part" ;; esac
-	rm -f "$out"
-	truncate -s "$((mib + 2))M" "$out"
-	sgdisk -o -n 1:2048:+${mib}M -t 1:ef00 -c 1:"EFI system" "$out" > /dev/null
-	dd if="$part" of="$out" bs=1M seek=1 conv=notrunc status=none
+	EXTRA_BYTES=$((100 << 20)) BOOT_NAME=BOOTX64.EFI MODEL_CRC=$crc \
+		sh "$top/aarch64/baremetal/mkimage.sh" "$out" "$efi" "$cfg" "$gguf" MODEL.GGUF > /dev/null
+	case $fam in nvidia-*) sh "$top/scripts/gpu/firmware.sh" install "$out@@1M" ;; esac
 	rm -rf "$tmp"
 	echo "image: $out ($fam, $(basename "$gguf"), EFI sha256 $(sha "$efi"))"
 }

@@ -8,7 +8,8 @@
 ;   3. find the ACPI RSDP and the cores (MADT)
 ;   4. the payload file LLM.CFG names: engine_load reads the byte ranges it
 ;      asks for (efi_file_read) into memory it asks for (efi_load_alloc); if
-;      the engine leaves the file alone, read all of it into memory
+;      the engine leaves the file alone, read all of it into memory. A model
+;      over FAT32's 4 GiB is stored in parts and read as one file (parts.asm)
 ;   5. one page below 1 MiB for the other cores' start code (smp.asm), the
 ;      TSC measured against the firmware's Stall() (clock.asm cross-check),
 ;      the wall-clock time
@@ -55,7 +56,8 @@ global efi_entry, efi_file_read, efi_load_alloc, efi_load_free
 global g_efi_image, g_efi_systab, g_payload, g_payload_len, g_epoch_base, g_epoch_tsc
 global g_mmap_buf, g_mmap_size, g_mmap_desc_size, g_load
 global efi_puts, efi_open, efi_pages_alloc, efi_pages_free, efi_slurp
-extern vf_begin, vf_end, vf_failed, vf_feed, g_vf_ticks
+extern vf_begin, vf_absent, vf_end, vf_failed, vf_feed, g_vf_ticks
+extern parts_one, parts_close, g_part_file, g_part_size, g_part_n
 %ifdef BM_CVMPROBE
 global efi_puthex, efi_putu
 extern cvm_probe_efi
@@ -197,6 +199,8 @@ efi_entry:
     call    efi_puts
     jmp     .have_size
 .size:
+    mov     rdi, r15
+    call    parts_one
     mov     rcx, r15                    ; seek to the end, read the position, seek back
     mov     rdx, -1
     call    [r15 + F_SETPOS]
@@ -226,10 +230,17 @@ efi_entry:
     mov     [r13 + ENV_FREE], rax
     mov     qword [r13 + ENV_ERRMSG], 0
     test    r15, r15                    ; the model check (verify.asm), when there is a file
-    jz      .load
+    jz      .absent
     mov     rdi, r14
     mov     rsi, r13
     call    vf_begin
+    test    rax, rax
+    js      .vf_fail
+    mov     r14, [r13 + ENV_FILE_SIZE]  ; all of its parts
+    jmp     .load
+.absent:
+    mov     rdi, r13                    ; no file: nor a later part of one
+    call    vf_absent
     test    rax, rax
     js      .vf_fail
 .load:
@@ -307,6 +318,7 @@ efi_entry:
 .load_close:
     test    r15, r15
     jz      .load_mark
+    call    parts_close
     mov     rcx, r15
     call    [r15 + F_CLOSE]
     mov     qword [rel g_efi_model], 0
@@ -468,7 +480,9 @@ efi_config_table:
 ; The platform's side of the engine's load step (ENV_READ, ENV_ALLOC,
 ; ENV_FREE), System V ABI: byte ranges of the payload file through the
 ; firmware's file protocol, and memory that stays the engine's after
-; ExitBootServices (EfiLoaderData). Valid during engine_load.
+; ExitBootServices (EfiLoaderData). Valid during engine_load. A file stored
+; in parts (parts.asm) is one file here: a read may cross from one part to
+; the next.
 ;
 ; efi_file_read(rdi = offset, rsi = length, rdx = destination) -> 0, or -1
 ; ----------------------------------------------------------------------------
@@ -480,7 +494,8 @@ efi_file_read:
     push    r13
     push    r14
     push    r15
-    sub     rsp, 56                     ; shadow space, offset, check ticks; rsp 16-aligned
+    sub     rsp, 72                     ; shadow space, offset, check ticks, part,
+                                        ; bytes left in it; rsp 16-aligned
     mov     r12, rsi                    ; left
     mov     r13, rdx                    ; destination
     mov     [rsp + 40], rdi             ; file offset
@@ -493,17 +508,33 @@ efi_file_read:
     mov     rbx, [rel g_efi_model]
     test    rbx, rbx
     jz      .fail
-    mov     rcx, rbx
-    mov     rdx, [rsp + 40]
-    call    [rbx + F_SETPOS]
-    test    rax, rax
-    js      .fail
+    mov     qword [rsp + 56], -1        ; the part the file position is set in
 .chunk:
     test    r12, r12
     jz      .ok
+    mov     rax, [rsp + 40]
+    xor     edx, edx
+    mov     rcx, [rel g_part_size]
+    div     rcx                         ; rax: the part this offset is in, rdx: where in it
+    sub     rcx, rdx
+    mov     [rsp + 64], rcx             ; bytes to that part's end
+    cmp     rax, [rsp + 56]
+    je      .same
+    cmp     rax, [rel g_part_n]
+    jae     .fail
+    mov     [rsp + 56], rax
+    lea     rcx, [rel g_part_file]
+    mov     rbx, [rcx + rax * 8]
+    mov     rcx, rbx                    ; (rdx: the position)
+    call    [rbx + F_SETPOS]
+    test    rax, rax
+    js      .fail
+.same:
     mov     rax, READ_CHUNK
     cmp     r12, rax
     cmovb   rax, r12
+    cmp     rax, [rsp + 64]
+    cmova   rax, [rsp + 64]
     mov     [rel g_rd_len], rax
     mov     rcx, rbx
     lea     rdx, [rel g_rd_len]
@@ -548,7 +579,7 @@ efi_file_read:
     sub     rax, rcx
     add     [rel g_load + LOAD_TICKS], rax
     mov     rax, r15
-    add     rsp, 56
+    add     rsp, 72
     pop     r15
     pop     r14
     pop     r13

@@ -31,7 +31,7 @@ else
 			# shellcheck disable=SC2046
 			gcloud compute instances create "$HELPER" --zone "$ZONE" --machine-type "$HELPER_TYPE" \
 				--image-family "$HELPER_IMAGE_FAMILY" --image-project "$HELPER_IMAGE_PROJECT" \
-				--boot-disk-size 20GB --boot-disk-type "$(disk_type "$HELPER_TYPE")" \
+				--boot-disk-size "${HELPER_DISK_GB:-20}GB" --boot-disk-type "$(disk_type "$HELPER_TYPE")" \
 				--network-interface "network=$NETWORK,nic-type=GVNIC" --scopes storage-rw \
 				--metadata-from-file "startup-script=$OUT/helper-startup.sh" \
 				--labels "$LABELS" $(limit_flags)

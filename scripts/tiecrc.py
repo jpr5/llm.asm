@@ -7,8 +7,11 @@ Slow (a few MB/s); for model files use the Go tool, server/cmd/tie-crc
 (make tie-crc). The tests use this one as an independent second
 implementation and to damage check files on purpose.
 
-    tiecrc.py write [--block BYTES] [-o OUT] MODEL
+    tiecrc.py write [--block BYTES] [--part BYTES] [-o OUT] MODEL
     tiecrc.py check [--crc FILE] MODEL
+
+--part: a model longer than that is stored on a bare-metal volume in parts of
+that many bytes (aarch64/baremetal/mkimage.sh cuts it so).
 """
 
 import argparse
@@ -20,6 +23,7 @@ MAGIC = 0x43524354          # "TCRC"
 VERSION = 1
 HEADER = 32
 DEFAULT_BLOCK = 64 << 10
+MAX_PARTS = 99
 
 
 def _table():
@@ -44,16 +48,23 @@ def crc32c(data, crc=0):
     return c ^ 0xFFFFFFFF
 
 
-def build(data, block=DEFAULT_BLOCK):
+def _part(size, block, part):
+    """The header's part size: part for a longer file, else 0."""
+    if part and (part % block or not 0 < part < 1 << 32 or size > MAX_PARTS * part):
+        raise ValueError("part size %d: under 4 GiB, a multiple of the block size, at most %d parts" % (part, MAX_PARTS))
+    return part if part and size > part else 0
+
+
+def build(data, block=DEFAULT_BLOCK, part=0):
     """The check file of the bytes data."""
     assert block & (block - 1) == 0 and (4 << 10) <= block <= (8 << 20)
     crcs = [crc32c(data[i:i + block]) for i in range(0, len(data), block)]
-    head = struct.pack("<IIQIII", MAGIC, VERSION, len(data), block, len(crcs), 0)
+    head = struct.pack("<IIQIII", MAGIC, VERSION, len(data), block, len(crcs), _part(len(data), block, part))
     table = struct.pack("<%dI" % len(crcs), *crcs)
     return head + struct.pack("<I", crc32c(table, crc32c(head))) + table
 
 
-def build_file(path, block=DEFAULT_BLOCK):
+def build_file(path, block=DEFAULT_BLOCK, part=0):
     """The check file of the file at path, read a block at a time."""
     assert block & (block - 1) == 0 and (4 << 10) <= block <= (8 << 20)
     crcs, size = [], 0
@@ -64,7 +75,7 @@ def build_file(path, block=DEFAULT_BLOCK):
                 break
             crcs.append(crc32c(b))
             size += len(b)
-    head = struct.pack("<IIQIII", MAGIC, VERSION, size, block, len(crcs), 0)
+    head = struct.pack("<IIQIII", MAGIC, VERSION, size, block, len(crcs), _part(size, block, part))
     table = struct.pack("<%dI" % len(crcs), *crcs)
     return head + struct.pack("<I", crc32c(table, crc32c(head))) + table
 
@@ -73,8 +84,9 @@ def check(data, side):
     """None when data matches the check file side, else the reason."""
     if len(side) < HEADER:
         return "the check file is damaged"
-    magic, ver, size, block, n, _, own = struct.unpack_from("<IIQIIII", side)
+    magic, ver, size, block, n, part, own = struct.unpack_from("<IIQIIII", side)
     if magic != MAGIC or ver != VERSION or block & (block - 1) or not (4 << 10) <= block <= (8 << 20) \
+            or part % block or (part and not part < size <= MAX_PARTS * part) \
             or n != (size + block - 1) // block or len(side) != HEADER + 4 * n \
             or crc32c(side[HEADER:], crc32c(side[:28])) != own:
         return "the check file is damaged"
@@ -91,6 +103,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     w = sub.add_parser("write")
     w.add_argument("--block", type=int, default=DEFAULT_BLOCK)
+    w.add_argument("--part", type=int, default=0)
     w.add_argument("-o")
     w.add_argument("model")
     c = sub.add_parser("check")
@@ -99,7 +112,7 @@ def main():
     a = ap.parse_args()
     if a.cmd == "write":
         out = a.o or a.model + ".crc"
-        side = build_file(a.model, a.block)
+        side = build_file(a.model, a.block, a.part)
         with open(out + ".part", "wb") as f:
             f.write(side)
         os.replace(out + ".part", out)

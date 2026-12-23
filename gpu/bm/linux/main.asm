@@ -24,7 +24,9 @@
 ; TIE_EMBED=PATH (ids, an embedding program: qwen3e) the head's output there,
 ; L2-normalised as the CPU engines' --embed (the ids end with the token the
 ; CPU's --embed appends, <|endoftext|>);
-; TIE_ALLOC_LOG=1 lists the GPU allocations; TIE_EXACT=1 records in exact
+; TIE_ALLOC_LOG=1 lists the GPU allocations; TIE_CACHED=1 asks for system
+; memory that the CPU caches, as the container does (family.asm: the model's
+; upload takes seconds, not most of a minute); TIE_EXACT=1 records in exact
 ; mode (PM_EXACT pack rows only: an op without one stops the run);
 ; TIE_EXACT=t also takes the exact rows under test (PM_XTEST); TIE_PROF=PATH
 ; times every launch on the GPU and writes the records to PATH at the end
@@ -290,6 +292,17 @@ _start:
     mov edi,1
     call sys_exit_group
 .maxseq11:
+    mov rax,'TIE_CACH'                  ; TIE_CACHED=1
+    cmp [rsi],rax
+    jne .maxseq12
+    cmp dword [rsi+8],'ED=1'
+    jne .env
+    cmp byte [rel nullfam],0
+    jne .env
+    lea rax,[rel cached_alloc]
+    mov [rel env+QE_GPU_ALLOC],rax
+    jmp .env
+.maxseq12:
     mov rax,'TIE_PROF'                  ; TIE_PROF=PATH: every launch's GPU time
     cmp [rsi],rax                       ; to PATH at the end (records:
     jne .env                            ; scripts/gpu/prof.py)
@@ -857,6 +870,17 @@ prof_dump:
     call write_cstr
     pop rbx
     ret
+
+; cached_alloc(rdi = bytes, esi = flags): gpu_alloc, system memory cached by
+; the CPU (family.asm nv_alloc; TIE_CACHED)
+cached_alloc:
+    cmp esi,2
+    jne .f
+    or esi,1                            ; GPU_ALLOC_SYSMEM
+.f: test esi,1
+    jz .a
+    or esi,32                           ; GPU_ALLOC_CACHED
+.a: jmp gpu_alloc
 
 ; log_alloc(rdi = bytes, esi = flags): gpu_alloc, then "alloc BYTES FLAGS VA"
 ; on stderr (TIE_ALLOC_LOG)

@@ -66,6 +66,7 @@
 
 align 256
 k_x_quant:
+    X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
     S_S2R               R2, SR_CTAID_Y, CTRL_WR(2, 1)
@@ -212,6 +213,7 @@ k_x_quant:
 
 align 256
 k_x_norm:
+    X_ENTRY
     XNORM_INV 0
     ; y_i = fl(fl(x_i inv) g_i)
     S_SHF_R_U32_I       R30, R24, 5, CTRL_ALU(6)
@@ -243,6 +245,7 @@ k_x_norm:
 ; ----------------------------------------------------------------------------
 align 256
 k_x_norm_q:
+    X_ENTRY
     XNORM_INV 1
     S_MOV_R             R48, R22, CTRL_ALU(1)                  ; inv
     S_MOV_C0            R50, 0x190, CTRL_ALU(1)
@@ -434,7 +437,7 @@ k_x_norm_q:
     S_ISETP_U32_I       CMP_NE, P5, R3, 0, CTRL_YLD(13)
     S_EXIT              PRED_P5, CTRL_ALU(1)
     S_EXIT              PRED_NP0, CTRL_ALU(5)
-    S_MOV_C0            R8, 0x160, CTRL_ALU(1)
+    S_MOV_C0            R8, 0x160, CTRL_WAIT(WB120(2), 1)      ; (SM120: the loads that read R10:R11 are done)
     S_MOV_C0            R9, 0x164, CTRL_ALU(1)
     S_MOV_C0            R10, 0x194, CTRL_ALU(5)
     S_IMAD_WIDE_U32_I   R8, R1, 4, R8, CTRL_ALU(6)
@@ -504,6 +507,7 @@ k_x_norm_q:
 
 align 256
 k_x_mv_q4k:
+    X_ENTRY
     XG8_PROLOGUE
     ; nibbles + 32 (t >> 1) + 16 (t & 1); codes + 64 (t >> 1) + 16 (t & 1);
     ; groups + K/2 + 8 ((t >> 1) & 1); xs, xsum + 256 ((t >> 1) & 1)
@@ -621,6 +625,7 @@ k_x_mv_q4k:
 
 align 256
 k_x_mv_q6k:
+    X_ENTRY
     XG8_PROLOGUE
     ; ql + 16 t; qh + 128 + 32 (t >> 2) + 16 (t & 1); codes + 128 (t >> 2) +
     ; 16 (t & 3); scales + nb 192 + 8 (t >> 2) + (t & 3); d + nb 208; xs +
@@ -720,6 +725,7 @@ k_x_mv_q6k:
 ; then the tail blocks' chain t in lane 0 (from +0), y = fl(fold(F) + t).
 align 256
 k_x_mv_q80:
+    X_ENTRY
     XGV_PROLOGUE
     S_IMAD_I            R28, R2, 32, RZ, CTRL_ALU(6)
     S_IMAD_I            R28, R3, 4, R28, CTRL_ALU(6)
@@ -798,6 +804,7 @@ k_x_mv_q80:
 ; ----------------------------------------------------------------------------
 align 256
 k_x_swiglu:
+    X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
     S_S2R               R2, SR_CTAID_Y, CTRL_WR(2, 1)

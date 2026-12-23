@@ -238,6 +238,7 @@
 ; ---- Q8_0 rows (K int8 codes | K/32 f16 scales) -----------------------------
 align 256
 k_x_mm_q80:
+    X_ENTRY
     XG_PROLOGUE
     ; scale pointers: row base + K, rows g, g+8, g+16, g+24
     S_IMAD_WIDE_U32_R   R16, R42, R1, R52, CTRL_ALU(6)         ; row (mt 0, g) + K
@@ -434,6 +435,7 @@ k_x_mm_q80:
 
 align 256
 k_x_mm_q4k:
+    X_ENTRY
     XG_PROLOGUE
     XG_META_PTRS
     XG_LD_NM            0, PRED_PT
@@ -480,6 +482,9 @@ k_x_mm_q4k:
     S_IADD3_I           R31, R31, -1, RZ, CTRL_ALU(6)
     S_BRA               .lp, PRED_PT, CTRL_ALU(5)
 .done:
+%ifdef SASS_SM120
+    S_NOP               CTRL_WAIT(10, 1)                       ; pass 1's loads have read their addresses
+%endif
     XG_FOLD                                                    ; F -> R64..R79
     ; pass 2: the G chains (meta and xsum pipelined as in pass 1)
     XG_META_PTRS

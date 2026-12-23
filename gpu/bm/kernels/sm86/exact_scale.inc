@@ -9,6 +9,7 @@
 ; ----------------------------------------------------------------------------
 align 256
 k_x_scale:
+    X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
     S_S2R               R2, SR_CTAID_Y, CTRL_WR(2, 1)

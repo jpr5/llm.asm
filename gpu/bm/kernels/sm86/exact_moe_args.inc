@@ -124,7 +124,7 @@ a_x_argmax35:                           ; (k_argmax_p2, the second slot, writes 
     call a_argmax
     add rsp,8
     pop rcx
-    add qword [rcx+1024+256+0x168],4
+    add qword [rcx+QSLOT+256+0x168],4
     ret
 
 ; ---- moe_route: k_x_route (E <= 256, used <= 32, K a multiple of 32)

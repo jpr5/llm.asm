@@ -171,6 +171,7 @@
 ; ----------------------------------------------------------------------------
 align 256
 k_x_embed_q4kg:
+    X_ENTRY
     XEMB_ROW
     XQ4G
     XEMB_OUT
@@ -183,6 +184,7 @@ k_x_embed_q4kg:
 ; ----------------------------------------------------------------------------
 align 256
 k_x_embed_q80g:
+    X_ENTRY
     XEMB_ROW
     S_IMAD_I            R10, R1, 8, R8, CTRL_ALU(6)            ; the 32-block
     S_IMAD_I            R11, R10, 34, RZ, CTRL_ALU(6)
@@ -313,6 +315,7 @@ k_x_embed_q80g:
 
 align 256
 k_x_wv_q6w:
+    X_ENTRY
     XWV_PROLOGUE
 .lp:
     XWV_Q6_BLOCK        0
@@ -388,6 +391,7 @@ k_x_wv_q6w:
 
 align 256
 k_x_wv_q4kg:
+    X_ENTRY
     XWV_PROLOGUE
     S_SHF_R_U32_I       R101, R101, 3, CTRL_ALU(6)             ; K / 256
     S_IMAD_WIDE_U32_I   R76, R9, 1, R6, CTRL_ALU(6)            ; row + lane
@@ -430,6 +434,7 @@ k_x_wv_q4kg:
 ; ----------------------------------------------------------------------------
 align 256
 k_x_moe_sum:
+    X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
     S_S2R               R2, SR_CTAID_Y, CTRL_WR(2, 1)
@@ -618,6 +623,7 @@ k_x_moe_sum:
 
 align 256
 k_x_route:
+    X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
     S_MOV_C0            R20, 0x178, CTRL_ALU(1)                ; E

@@ -49,6 +49,7 @@
 
 align 256
 k_x_cv_q6k:
+    X_ENTRY
     XCV_PROLOGUE
     XQ6W
     XCV_STORE
@@ -131,6 +132,7 @@ k_x_cv_q6k:
 
 align 256
 k_x_cv_q4k:
+    X_ENTRY
     XCV_PROLOGUE
     XQ4W
     XCV_STORE
@@ -146,6 +148,7 @@ k_x_cv_q4k:
 ; ----------------------------------------------------------------------------
 align 256
 k_x_embed_q4k:
+    X_ENTRY
     XEMB_ROW
     XQ4W
     XEMB_OUT
@@ -159,6 +162,7 @@ k_x_embed_q4k:
 ; ----------------------------------------------------------------------------
 align 256
 k_x_copy:
+    X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
     S_MOV_C0            R2, 0x160, CTRL_ALU(1)

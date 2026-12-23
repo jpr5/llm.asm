@@ -6,6 +6,15 @@
 %ifndef TIE_EXACT_EXT_INC
 %define TIE_EXACT_EXT_INC
 
+; X_ENTRY: every exact kernel's first line. On SM120 a chained launch's first
+; loads can come before its QMD's L1 invalidate and read a reused buffer's old
+; lines (00-engine/PORTING_SM120.md 3.6): CCTL.IVALL first. Nothing on SM86
+%macro X_ENTRY 0
+%ifdef SASS_SM120
+    S_CCTL_IVALL
+%endif
+%endmacro
+
 %ifnmacro S_SHF_L_U32_R
 ; S_SHF_L_U32_R Rd, Ra_lo, Rb_shift, Rc_hi, ctrl [, pred]  (SHF.L.U32 Rd, Ra, Rb, Rc:
 ; Rd = Ra << Rb, the shift 0..31)

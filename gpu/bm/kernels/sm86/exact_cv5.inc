@@ -66,6 +66,7 @@
 
 align 256
 k_x_cv_q5k:
+    X_ENTRY
     XCV_PROLOGUE
     XQ5W
     XCV_STORE
@@ -89,6 +90,7 @@ k_x_cv_q5k:
 
 align 256
 k_x_embed_q80:
+    X_ENTRY
     XEMB_ROW
     XQ8R
     XEMB_OUT

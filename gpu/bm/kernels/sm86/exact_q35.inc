@@ -48,6 +48,7 @@
 
 align 256
 k_x_cv_q6kg:
+    X_ENTRY
     XCVG_PROLOGUE
     XQ6G
     XCVG_STORE
@@ -55,6 +56,7 @@ k_x_cv_q6kg:
 
 align 256
 k_x_cv_q5kg:
+    X_ENTRY
     XCVG_PROLOGUE
     XQ5W
     XCVG_STORE
@@ -66,6 +68,7 @@ k_x_cv_q5kg:
 ; moved, the 6-bit scales and mins unpacked. grid (rows, K / 256), block 32
 align 256
 k_x_cv_q4kg:
+    X_ENTRY
     XCVG_PROLOGUE
     S_IMAD_I            R10, R1, 144, RZ, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R10, R10, 1, R6, CTRL_ALU(6)           ; the super-block
@@ -173,6 +176,7 @@ k_x_cv_q4kg:
 ; ----------------------------------------------------------------------------
 align 256
 k_x_dot_q8g:
+    X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
     S_S2R               R2, SR_CTAID_Y, CTRL_WR(2, 1)
@@ -232,6 +236,7 @@ k_x_dot_q8g:
 ; ----------------------------------------------------------------------------
 align 256
 k_x_conv35:
+    X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
     S_S2R               R2, SR_CTAID_Y, CTRL_WR(2, 1)
@@ -348,6 +353,7 @@ k_x_conv35:
 ;   [0x190] u32 C  [0x1a0] u32 B
 align 256
 k_x_cstate35:
+    X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
     S_MOV_C0            R4, 0x160, CTRL_ALU(1)
@@ -455,6 +461,7 @@ k_x_cstate35:
 %endmacro
 align 256
 k_x_gate35:
+    X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
     S_MOV_C0            R4, 0x160, CTRL_ALU(1)
@@ -602,6 +609,7 @@ k_x_gate35:
 ; ----------------------------------------------------------------------------
 align 256
 k_x_delta35:
+    X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
     S_MOV_C0            R4, 0x160, CTRL_ALU(1)
@@ -748,6 +756,7 @@ k_x_delta35:
 ; ----------------------------------------------------------------------------
 align 256
 k_x_gnorm35:
+    X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
     S_S2R               R2, SR_CTAID_Y, CTRL_WR(2, 1)
@@ -814,6 +823,7 @@ k_x_gnorm35:
 ; ----------------------------------------------------------------------------
 align 256
 k_x_rope35:
+    X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
     S_S2R               R2, SR_CTAID_Y, CTRL_WR(2, 1)
@@ -946,6 +956,7 @@ k_x_rope35:
 %macro XATTN5 2
 align 256
 %1:
+    X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R2, SR_CTAID_X, CTRL_WR(1, 1)
     S_S2R               R3, SR_CTAID_Y, CTRL_WR(2, 1)

@@ -5,6 +5,19 @@
 ; ============================================================================
 ; XROW: an exact row under test (PM_XTEST: taken only when a harness asks,
 ; TIE_EXACT=t); BROW: a fast row whose kernel keeps the contract too
+; SM120 (Blackwell): no exact row has run on such a card, so an SM120 build
+; takes them under TIE_EXACT=t alone and TIE_EXACT=1 stops at the first op;
+; -DSM120_EXACT builds them in as on SM86
+%ifdef SASS_SM120
+%ifndef SM120_EXACT
+%define PM_CERT PM_XTEST
+%define PM_BOTH PM_FAST | PM_XTEST
+%endif
+%endif
+%ifndef PM_CERT
+%define PM_CERT PM_EXACT | PM_XTEST
+%define PM_BOTH PM_FAST | PM_EXACT | PM_XTEST
+%endif
 %macro XROW 19
 %ifndef SM86ONLY_%[%11]
     dd %1, %2, %6, %7, PM_XTEST, %8
@@ -19,7 +32,7 @@
 ; exact bytes on Qwen3-4B / 8B / 14B Q4_K_M on an A10G and an L4
 %macro EROW 19
 %ifndef SM86ONLY_%[%11]
-    dd %1, %2, %6, %7, PM_EXACT | PM_XTEST, %8
+    dd %1, %2, %6, %7, PM_CERT, %8
     dq %11
     dd %12, %13, %14, %15
     dq %16, %17, %9
@@ -28,7 +41,7 @@
 %endmacro
 %macro BROW 19
 %ifndef SM86ONLY_%[%11]
-    dd %1, %2, %6, %7, PM_FAST | PM_EXACT | PM_XTEST, %8
+    dd %1, %2, %6, %7, PM_BOTH, %8
     dq %11
     dd %12, %13, %14, %15
     dq %16, %17, %9

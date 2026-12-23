@@ -20,6 +20,7 @@
 ; ----------------------------------------------------------------------------
 align 256
 k_x_rope:
+    X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
     S_S2R               R2, SR_CTAID_Y, CTRL_WR(2, 1)
@@ -200,6 +201,7 @@ k_x_rope:
 %macro XATTN 2
 align 256
 %1:
+    X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R2, SR_CTAID_X, CTRL_WR(1, 1)
     S_S2R               R3, SR_CTAID_Y, CTRL_WR(2, 1)
@@ -818,6 +820,7 @@ XATTN k_x_attn_t, 1
 
 align 256
 k_x_embed_q6k:
+    X_ENTRY
     XEMB_ROW
     XQ6W
     XEMB_OUT

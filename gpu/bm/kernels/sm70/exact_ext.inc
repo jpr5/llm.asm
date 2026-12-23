@@ -6,6 +6,13 @@
 %ifndef TIE_EXACT_EXT_INC
 %define TIE_EXACT_EXT_INC
 
+; the sm86 kernels' SM120 (Blackwell) forms: nothing here
+%macro X_ENTRY 0
+%endmacro
+%ifndef WB120
+%define WB120(mask) 0
+%endif
+
 ; S_F32_TO_F16_PACK Rd, RZ, Rb, ctrl: fp16(Rb) (RN) in the low half, 0 in the
 ; high one, as F2FP.PACK_AB Rd, RZ, Rb gives it. F2F is variable-latency on
 ; Volta (scoreboard 5), and a scoreboard is set a cycle after its instruction

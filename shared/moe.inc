@@ -537,6 +537,7 @@ moe_route:
     vcvtss2sd xmm0, xmm0, xmm0
     call    exp_f64
     vcvtsd2ss xmm0, xmm0, xmm0
+    CUT     xmm0, xmm1
     lea     rax, [rel moe_w]
     vmovss  [rax + r12*4], xmm0
     vmovss  xmm1, [rel moe_s]
@@ -600,6 +601,7 @@ moe_sig:
     vmovsd  xmm1, [rel d_one]
     vdivsd  xmm1, xmm1, xmm0
     vcvtsd2ss xmm0, xmm1, xmm1
+    CUT     xmm0, xmm1
     add     rsp, 8
     ret
 

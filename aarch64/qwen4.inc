@@ -682,6 +682,7 @@ q4_sig:
         fadd    d0, d0, d1
         fdiv    d0, d1, d0
         fcvt    s0, d0
+        CUT     s0
         ldp     x29, x30, [sp], #16
         ret
         .size q4_sig, . - q4_sig

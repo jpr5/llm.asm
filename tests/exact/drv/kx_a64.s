@@ -453,6 +453,11 @@ h_dngate:
         fmul    d0, d0, d1                      // g
         bl      exp_f64
         fcvt    s0, d0
+        mov     w9, #0x1F800000                 // below 2^-64: 0
+        fmov    s2, w9
+        movi    d3, #0
+        fcmp    s0, s2
+        fcsel   s0, s3, s0, mi
         OUTP    x9
         str     s0, [x9]                        // dec
         ldr     s0, [x19, #A3]
@@ -463,6 +468,11 @@ h_dngate:
         fadd    d0, d0, d1
         fdiv    d1, d1, d0
         fcvt    s1, d1
+        mov     w9, #0x1F800000                 // below 2^-64: 0
+        fmov    s2, w9
+        movi    d3, #0
+        fcmp    s1, s2
+        fcsel   s1, s3, s1, mi
         OUTP    x9
         str     s1, [x9, #4]                    // beta
         b       L_after

@@ -77,7 +77,7 @@
 // ----------------------------------------------------------------------------
 // (v0,v1) = fast_expf_avx2(v0,v1)            [8 x f32, lo = lanes 0..3]
 // Clobbers ONLY x9, v0-v7, v24-v31 (v8-v23 preserved for callers!).
-// Safe for all inputs: x < -87.33654 (or NaN, -inf) -> +0.0f, x > 88.37626
+// Safe for all inputs: x < -44.36142 (below 2^-64; or NaN, -inf) -> +0.0f, x > 88.37626
 // clamped. Cody-Waite range reduction + degree-6 Taylor polynomial.
 // ----------------------------------------------------------------------------
         .type fast_expf_avx2, %function
@@ -1431,7 +1431,7 @@ sample_top_p:
         .section .rodata
         .balign 16
 .Lexpc:
-        .word   0xC2AEAC50              // +0  f_exp_lo  = -87.3365447504
+        .word   0xC2317217              // +0  f_exp_lo  = -44.3614159, the first float from ln(2^-64) up
         .word   0x42B0C0A5              // +4  f_exp_hi  =  88.3762626647949
         .word   0x3FB8AA3B              // +8  f_log2e
         .word   0x3F318000              // +12 f_ln2_hi

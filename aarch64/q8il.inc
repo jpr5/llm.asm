@@ -1571,9 +1571,12 @@ q8b_quant_pair:
         fcmp    s16, s17
         fcsel   s16, s16, s17, gt               // max_abs
         fmul    s31, s16, s25                   // scale_x
+        mov     w14, #0x1F800000                // 2^-64 (quantize_x_q8_0)
+        fmov    s17, w14
         movi    d30, #0
-        fcmp    s16, #0.0
-        b.le    2f
+        fcmp    s16, s17
+        fcsel   s31, s30, s31, mi
+        b.lt    2f
         fdiv    s30, s26, s16
 2:
         fmul    v0.4s, v0.4s, v30.s[0]

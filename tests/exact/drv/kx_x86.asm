@@ -29,7 +29,7 @@ default rel
 %define A8          96
 
 extern sys_write_all, sys_exit_group
-extern fast_expf_avx2, fast_sincos_f64, log_f64, exp_f64
+extern fast_expf_avx2, fast_sincos_f64, log_f64, exp_f64, f_2m64
 extern init_rope_freqs, compute_rope_cs, rope_apply_avx2
 extern rmsnorm_avx2, softmax_ml_avx2, silu_mul_avx2, vec_add_avx2, argmax_f32
 extern sample_top_p
@@ -439,6 +439,8 @@ h_dngate:                               ; dec, beta
     vmulsd  xmm0, xmm0, xmm1            ; g
     call    exp_f64
     vcvtsd2ss xmm0, xmm0, xmm0
+    vcmpss  xmm1, xmm0, [rel f_2m64], 5  ; below 2^-64: 0
+    vandps  xmm0, xmm0, xmm1
     OUTP    rax
     vmovss  [rax], xmm0                 ; dec
     vmovss  xmm0, [r12 + A3]
@@ -449,6 +451,8 @@ h_dngate:                               ; dec, beta
     vmovsd  xmm1, [rel d_one]
     vdivsd  xmm1, xmm1, xmm0
     vcvtsd2ss xmm1, xmm1, xmm1
+    vcmpss  xmm0, xmm1, [rel f_2m64], 5  ; below 2^-64: 0
+    vandps  xmm1, xmm1, xmm0
     OUTP    rax
     vmovss  [rax + 4], xmm1             ; beta
     jmp     L_after

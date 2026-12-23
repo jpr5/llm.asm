@@ -270,6 +270,7 @@ gm_route:
     vcvtss2sd xmm0, xmm0, xmm0
     call    exp_f64
     vcvtsd2ss xmm0, xmm0, xmm0
+    CUT     xmm0, xmm1
     vmovss  [r13 + r12*4], xmm0
     vmovss  xmm1, [rsp]
     vaddss  xmm1, xmm1, xmm0

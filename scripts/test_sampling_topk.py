@@ -12,7 +12,7 @@ class TopKTests(unittest.TestCase):
 
     def test_skewed_top_two_drops_smaller_tail(self):
         for name, fn in self.builds.items():
-            for peak in (20., 40., 80.):
+            for peak in (20., 40., 44.):     # (e^-45 counts as 0: docs/EXACT.md, "Too small")
                 with self.subTest(build=name, peak=peak):
                     _, probs = self.sample(fn, [0., 1., peak, -1.], 0, top_k=2)
                     self.assertEqual(probs[0], 0.)

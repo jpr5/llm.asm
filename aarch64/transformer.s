@@ -65,6 +65,17 @@
         add     \reg, \reg, :lo12:\sym
 .endm
 
+// CUT reg: what an exponential or a sigmoid gave (exp_f64, then fcvt) counts as
+// zero below 2^-64 (docs/EXACT.md, "Too small"); NaN stays. Clobbers x9, v2, v3,
+// as exp_f64 does.
+.macro  CUT reg
+        mov     w9, #0x1F800000
+        fmov    s2, w9
+        movi    d3, #0
+        fcmp    \reg, s2
+        fcsel   \reg, s3, \reg, mi
+.endm
+
 // KVHALF reg, tmp: reg (bytes of float32 values, a multiple of 128) -> the
 // bytes of those values in the KV cache: 4 a value, 2 with --kv f16, 17 per
 // 16 with --kv q8 (32 int8 and a 16-bit scale a block). Clobbers tmp, flags.
@@ -4068,6 +4079,7 @@ deltanet_heads_range:
         fmul    d0, d0, d1                      // g
         bl      exp_f64
         fcvt    s0, d0
+        CUT     s0
         str     s0, [sp, #DH_DEC]               // dec = exp(g)
         ldr     x9, [sp, #DH_MB]
         add     x9, x9, #256
@@ -4079,6 +4091,7 @@ deltanet_heads_range:
         fadd    d0, d0, d1
         fdiv    d1, d1, d0
         fcvt    s1, d1
+        CUT     s1
         str     s1, [sp, #DH_BETA]              // beta = sigmoid(b)
 
         ldr     x9, [x19, #CTX_LIN_HEADS]
@@ -4363,6 +4376,7 @@ mamba_heads_range:
         movi    d0, #0
 1:
         fcvt    s0, d0
+        CUT     s0
         str     s0, [sp, #MH_DT]
         fcvt    d0, s0
         ldr     x9, [x20, #LT_SLOT + 7*8]
@@ -4378,6 +4392,7 @@ mamba_heads_range:
         movi    d0, #0
 4:
         fcvt    s0, d0
+        CUT     s0
         str     s0, [sp, #MH_DA]
 
         ldr     x25, [x19, #CTX_SSM_HDIM]       // P

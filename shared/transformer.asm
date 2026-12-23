@@ -27,6 +27,13 @@ default rel
 
 %include "constants.inc"
 %include "isa.inc"
+extern f_2m64                           ; 2^-64
+; CUT xmm, scratch: what an exponential or a sigmoid gave, in binary32, counts as
+; zero below 2^-64 (docs/EXACT.md, "Too small"); NaN stays
+%macro CUT 2
+    vcmpss  %2, %1, [rel f_2m64], 5     ; not below
+    vandps  %1, %1, %2
+%endmacro
 %ifndef SSE2
 %define SSE2 0
 %endif
@@ -6865,6 +6872,7 @@ dn_head:
     vmulsd  xmm0, xmm0, xmm1            ; g
     call    exp_f64
     vcvtsd2ss xmm0, xmm0, xmm0
+    CUT     xmm0, xmm1
     vmovss  [rsp + 0], xmm0             ; dec = exp(g)
     vmovss  xmm0, [rsp + 8]
     vcvtss2sd xmm0, xmm0, xmm0
@@ -6874,6 +6882,7 @@ dn_head:
     vmovsd  xmm1, [rel d_one]
     vdivsd  xmm1, xmm1, xmm0
     vcvtsd2ss xmm1, xmm1, xmm1
+    CUT     xmm1, xmm0
     vmovss  [rsp + 4], xmm1             ; beta = sigmoid(b)
 
     mov     rdi, r13

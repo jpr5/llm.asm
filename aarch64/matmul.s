@@ -265,11 +265,13 @@ dequant_row_q8_0:
         fcsel   s16, s16, s17, gt               // max_abs
 
         fmul    s18, s16, s25                   // scale_x = max_abs * (1/127)
+        mov     w14, #0x1F800000                // 2^-64: below it the block is zero,
+        fmov    s17, w14                        // its scale too
+        movi    d30, #0                         // inv_scale = 0 then and for a NaN
+        fcmp    s16, s17
+        fcsel   s18, s30, s18, mi
         str     s18, [x12, x9, lsl #2]
-
-        movi    d30, #0                         // inv_scale = 0 if !(max_abs > 0)
-        fcmp    s16, #0.0
-        b.le    2f                              // x86 jbe (incl. unordered)
+        b.lt    2f                              // (or unordered)
         fdiv    s30, s26, s16                   // 127 / max_abs
 2:
         fmul    v0.4s, v0.4s, v30.s[0]

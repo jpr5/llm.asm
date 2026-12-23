@@ -484,7 +484,7 @@ class Hybrid(Model):
         E, k = self.k("expert_count"), self.k("expert_used_count")
         x = f32(x)
         l = [LIB.ref_dot_f32(P(f32(r)), P(x), self.dim) for r in n["router"]]
-        p = np.array([1.0 / (LIB.ref_exp(-float(v)) + 1.0) for v in l], F)
+        p = np.array([sig(v) for v in l], F)
         sel = top_k(p + n["pb"], k)
         w = p[sel]
         if self.kv.get(self.arch + ".expert_weights_norm", False):
@@ -804,8 +804,7 @@ class Qwen35(Model):
             LIB.ref_saxpy(P(acc), P(y), self.dim, w)
         if "shg" in n:
             s = n["down"](swiglu(n["gate"](h), n["up"](h)))
-            g = 1.0 / (LIB.ref_exp(-float(LIB.ref_dot_f32(P(n["shg"]), P(h), self.dim))) + 1.0)
-            LIB.ref_saxpy(P(acc), P(s), self.dim, F(g))
+            LIB.ref_saxpy(P(acc), P(s), self.dim, sig(LIB.ref_dot_f32(P(n["shg"]), P(h), self.dim)))
         return acc
 
 
@@ -946,9 +945,14 @@ class Qwen4(Qwen35):
         return res + (g + swiglu(y, np.ones(len(y), F)).reshape(self.hc, -1))
 
 
+def cut(v):
+    """"Too small" (docs/EXACT.md): what an exponential or a sigmoid gives counts as zero below 2^-64."""
+    return F(0) if v < F(2.0 ** -64) else v
+
+
 def sig(v):
     """1 / (1 + exp(-v)) in binary64, rounded once."""
-    return F(1.0 / (LIB.ref_exp(-float(v)) + 1.0))
+    return cut(F(1.0 / (LIB.ref_exp(-float(v)) + 1.0)))
 
 
 def gelu(gate, up):
@@ -959,7 +963,7 @@ def gelu(gate, up):
 
 def softmax_ranked(l):
     """Weights of the chosen experts from their logits, in rank order: (float) exp(l - l_0) in binary64, over their sum."""
-    e, s = [F(LIB.ref_exp(float(v - l[0]))) for v in l], F(0)
+    e, s = [cut(F(LIB.ref_exp(float(v - l[0])))) for v in l], F(0)
     for v in e:
         s = s + v
     return [v / s for v in e]

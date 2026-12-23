@@ -461,6 +461,7 @@ go_pick:
     vcvtss2sd xmm0, xmm0, xmm0
     call    exp_f64
     vcvtsd2ss xmm0, xmm0, xmm0
+    CUT     xmm0, xmm1
     lea     rax, [rel go_w]
     vmovss  [rax + r12*4], xmm0
     vaddss  xmm0, xmm0, [rsp]

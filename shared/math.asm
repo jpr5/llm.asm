@@ -72,6 +72,7 @@ section .text
 
 %if !SSE2
 global fast_expf_avx2
+global f_2m64
 %endif
 global fast_expf_scalar
 global fast_sincos_f64
@@ -103,7 +104,7 @@ global sample_top_p
 ; ----------------------------------------------------------------------------
 ; ymm0 = fast_expf_avx2(ymm0)
 ; Clobbers ONLY ymm0..ymm5 (ymm6..ymm15 preserved for callers!).
-; Safe for all finite x: x < -87.33654 -> 0.0f, x > 88.37626 clamped.
+; Safe for all finite x: x < -44.36142 (below 2^-64) -> 0.0f, x > 88.37626 clamped.
 ; Cody-Waite range reduction + degree-6 Taylor polynomial (~2e-7 rel error).
 ; ----------------------------------------------------------------------------
 %if SSE2
@@ -1777,7 +1778,8 @@ i_127x4:     times 4 dd 127
 f_one:       dd 1.0
 f_half:      dd 0.5
 f_exp_hi:    dd 88.3762626647949
-f_exp_lo:    dd -87.3365447504000
+f_exp_lo:    dd 0xC2317217               ; -44.3614159: the first float from ln(2^-64) up
+f_2m64:      dd 0x1F800000               ; 2^-64 (docs/EXACT.md, "Too small")
 f_log2e:     dd 1.4426950408889634
 f_ln2_hi:    dd 0.693359375
 f_ln2_lo:    dd -0.000212194440

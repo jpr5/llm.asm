@@ -496,6 +496,7 @@ go_pick:
         fcvt    d0, s0
         bl      exp_f64
         fcvt    s0, d0
+        CUT     s0
         str     s0, [x24, x22, lsl #2]
         fadd    s9, s9, s0
         add     x22, x22, #1

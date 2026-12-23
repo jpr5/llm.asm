@@ -112,9 +112,16 @@ static float f16at(const uint8_t *p) { return ref_f16_to_f32((uint16_t)(p[0] | p
 static float f32at(const uint8_t *p) { uint32_t b = p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; return ref_f32(b); }
 
 /* ---- activations ------------------------------------------------------- */
-/* Per block of 32: m = max |x| by the fixed tree below; xs = fl(m * fl(1/127));
- * inv = fl(127 / m) if m > 0 else 0; q = clamp(cvt(fl(x * inv)), -127, 127)
- * with cvt's NaN / overflow value INT32_MIN; xsum = fl(float(sum q) * xs). */
+/* "Too small": below 2^-64 a value counts as zero in two places (docs/EXACT.md,
+ * "Too small"): the largest of a block of 32 activations, and what an
+ * exponential or a sigmoid gives. NaN is not below it. */
+#define TINY ref_f32(0x1F800000u)               /* 2^-64 */
+static float cut(float v) { return v < TINY ? 0.0f : v; }
+
+/* Per block of 32: m = max |x| by the fixed tree below; m < 2^-64: codes, xs
+ * and xsum 0; else xs = fl(m * fl(1/127)); inv = fl(127 / m) (0 for m NaN); q =
+ * clamp(cvt(fl(x * inv)), -127, 127) with cvt's NaN / overflow value INT32_MIN;
+ * xsum = fl(float(sum q) * xs). */
 void ref_quant_q8(const float *x, size_t K, int8_t *xq, float *xs, float *xsum)
 {
     const float inv127 = ref_f32(0x3C010204u);  /* fl(1 / 127) */
@@ -127,8 +134,8 @@ void ref_quant_q8(const float *x, size_t K, int8_t *xq, float *xs, float *xsum)
         for (int l = 0; l < 4; l++) t[l] = ref_max(t[l], t[l + 4]);
         t[0] = ref_max(t[0], t[2]); t[1] = ref_max(t[1], t[3]);
         float m = ref_max(t[0], t[1]);
-        float s = m * inv127;
-        float inv = (m > 0.0f) ? 127.0f / m : 0.0f;
+        float s = m < TINY ? 0.0f : m * inv127;
+        float inv = (m >= TINY) ? 127.0f / m : 0.0f;
         int32_t sum = 0;
         for (int i = 0; i < 32; i++) {
             int32_t c = ref_cvt_i32(v[i] * inv);
@@ -323,10 +330,11 @@ void ref_dequant_row(int wt, const uint8_t *row, size_t K, float *out)
 /* ---- exp, sin, cos, log ------------------------------------------------ */
 /* fast_expf: keep = (x >= lo); x = min(max(x, lo), hi); k = rint(fl(x * log2e));
  * r = fma(-k, ln2_hi, x); r = fma(-k, ln2_lo, r); p = Horner(c6..c2, 1, 1) by
- * fma; y = p * 2^k (k + 127 in the exponent field); keep ? y : +0. */
+ * fma; y = p * 2^k (k + 127 in the exponent field); keep ? y : +0. lo is the
+ * first float from ln(2^-64) up. */
 float ref_expf(float x)
 {
-    const float lo = -87.3365447504000f, hi = 88.3762626647949f;
+    const float lo = -44.3614158630371f, hi = 88.3762626647949f;
     const float log2e = 1.4426950408889634f, ln2_hi = 0.693359375f, ln2_lo = -0.000212194440f;
     const float c2 = 0.5f, c3 = 0.1666666716337204f, c4 = 0.0416666679084301f,
                 c5 = 0.008333333767950535f, c6 = 0.0013888889225199819f;
@@ -785,15 +793,15 @@ void ref_oai_act(float *gate, const float *up, const float *bg, const float *bu,
 
 /* ---- Mamba-2 (Granite 4.0-H, Nemotron 3) ---------------------------------- */
 /* One head's step sizes, in binary64: v = dt + bias; sp = v if v > 20, 0 if
- * v < -110, else log(1 + exp(v)); dt = (float) sp; a = dt * A; dA = 0 if a <
- * -110, else (float) exp(a). */
+ * v < -110, else log(1 + exp(v)); dt = cut((float) sp); a = dt * A; dA = 0 if
+ * a < -110, else cut((float) exp(a)). */
 void ref_ssm_dt(float dt, float bias, float A, float *dt_out, float *dA_out)
 {
     double v = (double)dt + (double)bias;
     if (!(v > 20.0)) v = v < -110.0 ? 0.0 : ref_log(ref_exp(v) + 1.0);
-    *dt_out = (float)v;
+    *dt_out = cut((float)v);
     double a = (double)*dt_out * (double)A;
-    *dA_out = a < -110.0 ? 0.0f : (float)ref_exp(a);
+    *dA_out = a < -110.0 ? 0.0f : cut((float)ref_exp(a));
 }
 
 /* One head of P channels and N states, S[N][P]: per channel p, xdt = fl(x_p dt);
@@ -856,14 +864,14 @@ void ref_dn_head(float *S, const float *q, const float *k, const float *v, float
 /* The head's decay and write strength, in binary64 with the contract's exp
  * and log: sp = double(a) + double(dt_bias); sp' = sp > 20 ? sp : log(exp(sp)
  * + 1) (NaN takes the second form); g = sp' * double(neg_exp_a); dec =
- * (float) exp(g); beta = (float) (1 / (exp(-double(b)) + 1)). */
+ * cut((float) exp(g)); beta = cut((float) (1 / (exp(-double(b)) + 1))). */
 void ref_dn_gate(float a, float dt_bias, float neg_exp_a, float b, float *dec, float *beta)
 {
     double sp = (double)a + (double)dt_bias;
     if (!(sp > 20.0)) sp = ref_log(ref_exp(sp) + 1.0);
     double g = sp * (double)neg_exp_a;
-    *dec = (float)ref_exp(g);
-    *beta = (float)(1.0 / (ref_exp(-(double)b) + 1.0));
+    *dec = cut((float)ref_exp(g));
+    *beta = cut((float)(1.0 / (ref_exp(-(double)b) + 1.0)));
 }
 
 /* l2norm of a head (n = 128): ss = dot(x, x) (the 32-lane tree); inv =

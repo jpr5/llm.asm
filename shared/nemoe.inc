@@ -131,6 +131,7 @@ nme_route_rest:
     vmovsd  xmm1, [rel nme_d1]
     vdivsd  xmm1, xmm1, xmm0
     vcvtsd2ss xmm0, xmm1, xmm1
+    CUT     xmm0, xmm1
     lea     rax, [r15 + NR_PROB]
     vmovss  [rax + rbp*4], xmm0
     mov     rax, [r12 + GHL_PB]

@@ -347,7 +347,7 @@ quantize_x_q8_0_to:
 %endif
     vmovss  xmm13, [rel q8_inv_127]
     vmovss  xmm14, [rel q8_f127]
-    vxorps  xmm15, xmm15, xmm15
+    vmovss  xmm15, [rel q8_tiny]
 %if AVX1
     vmovdqa xmm10, [rel q8_min_i8x16]
 %else
@@ -386,13 +386,16 @@ quantize_x_q8_0_to:
     vmaxss  xmm4, xmm4, xmm5            ; xmm4 = max_abs
 
     vmulss  xmm5, xmm4, xmm13           ; scale_x = max_abs / 127.0f
-    vmovss  [r10 + rax*4], xmm5
-
-    vxorps  xmm6, xmm6, xmm6            ; inv_scale = 0.0f if max_abs == 0
-    vucomiss xmm4, xmm15
-    jbe     .qinv_ok
+    vxorps  xmm6, xmm6, xmm6            ; inv_scale = 0.0f if max_abs < 2^-64 (the block
+    vucomiss xmm4, xmm15                ; is zero, its scale too) or NaN
+    jae     .qinv
+    jp      .qinv_ok
+    vxorps  xmm5, xmm5, xmm5
+    jmp     .qinv_ok
+.qinv:
     vdivss  xmm6, xmm14, xmm4           ; inv_scale = 127.0f / max_abs
 .qinv_ok:
+    vmovss  [r10 + rax*4], xmm5
     VBROADCASTSS_R ymm6, xmm6
 
     vmulps  ymm0, ymm0, ymm6
@@ -4863,6 +4866,7 @@ q8_pack_perm: dd 0, 4, 1, 5, 2, 6, 3, 7
 q8_abs_mask:  dd 0x7FFFFFFF
 q8_f127:      dd 127.0
 q8_inv_127:   dd 0.007874015748031496       ; 1.0f / 127.0f
+q8_tiny:      dd 0x1F800000                 ; 2^-64: a block whose largest value is below is zero
 q8_one16:     dw 1
 q8_min_i8:    db -127
 %if AVX1

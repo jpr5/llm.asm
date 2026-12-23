@@ -489,6 +489,7 @@ gm_route:
         fcvt    d0, s0
         bl      exp_f64
         fcvt    s0, d0
+        CUT     s0
         str     s0, [x22, x20, lsl #2]
         ldr     s5, [sp, #48]
         fadd    s5, s5, s0

@@ -294,6 +294,7 @@ moe_pick:
         fadd    d0, d0, d1
         fdiv    d1, d1, d0
         fcvt    s0, d1
+        CUT     s0
         str     s0, [x26, x11, lsl #2]
         ldr     s1, [x25, x11, lsl #2]
         fadd    s0, s0, s1
@@ -362,6 +363,7 @@ moe_pick:
         fcvt    d0, s0
         bl      exp_f64
         fcvt    s0, d0
+        CUT     s0
         str     s0, [x24, x11, lsl #2]
         fadd    s9, s9, s0
         add     x11, x11, #1
@@ -458,6 +460,7 @@ moe_pick:
         fadd    d0, d0, d1
         fdiv    d1, d1, d0
         fcvt    s0, d1
+        CUT     s0
 17:
         ldp     d8, d9, [sp, #96]
         ldp     x27, x28, [sp, #80]

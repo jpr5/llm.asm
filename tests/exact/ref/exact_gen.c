@@ -299,9 +299,11 @@ static void g_quant(void)
 
 /* activation blocks whose largest |x| is below 127 / FLT_MAX: 127 / m is
  * infinite, so every code is -127 (docs/EXACT.md, "Gaps") */
-static void g_edge_quant(void)
+/* a block's largest value around 2^-64 (below it the block is zero), and tiny */
+static void g_quant_tiny(void)
 {
-    static const uint32_t mx[] = {0x00000001u, 0x00800000u, 0x01000000u, 0x01B3A8A2u, 0x01B3A8A3u, 0x02000000u};
+    static const uint32_t mx[] = {0x00000001u, 0x00800000u, 0x01000000u, 0x01B3A8A2u, 0x01B3A8A3u, 0x02000000u,
+                                  0x1F000000u, 0x1F7FFFFFu, 0x1F800000u, 0x1F800001u, 0x20123456u, 0x2F800000u};
     for (size_t i = 0; i < sizeof mx / sizeof *mx; i++) {
         seed(900 + i);
         float x[64];
@@ -656,10 +658,10 @@ static void g_transc(void)
         float x[8];
         for (int l = 0; l < 8; l++) {
             uint32_t k = rnd_below(8);
-            x[l] = k == 0 ? (unif() - 1.0f) * 120.0f : k == 1 ? -87.33654f - unif() * 0.01f : k == 2 ? 88.3f + unif() : k == 3 ? gauss() * 1e-6f :
+            x[l] = k == 0 ? (unif() - 1.0f) * 120.0f : k == 1 ? -44.36f - unif() * 0.003f : k == 2 ? 88.3f + unif() : k == 3 ? gauss() * 1e-6f :
                    k == 4 ? -(float)rnd_below(200) : gauss() * 8.0f;
         }
-        if (i == 0) { x[0] = -87.3365447504000f; x[1] = 88.3762626647949f; x[2] = 0.0f; x[3] = -0.0f; x[4] = -1e30f; x[5] = 1e30f; x[6] = -87.0f; x[7] = 1.0f; }
+        if (i == 0) { x[0] = -44.3614158630371f; x[1] = 88.3762626647949f; x[2] = 0.0f; x[3] = -0.0f; x[4] = -1e30f; x[5] = 1e30f; x[6] = -44.3614196777344f; x[7] = -87.0f; }
         rec_begin(EXC_EXPF);
         arg(0, rec_add(x, 32));
         rec_out(NULL, 32, 0xA5);
@@ -736,6 +738,9 @@ static void g_deltanet(void)
         if (r == 1) { a = 20.0f; dtb = 0.5f; }                  /* past 20: sp itself */
         if (r == 2) { a = -60.0f; b = -100.0f; }                /* exp(sp) tiny, beta ~ 0 */
         if (r == 3) { b = 0.0f; nea = -0.0f; }
+        if (r >= 88) {                                          /* dec, beta on both sides of 2^-64 */
+            a = 20.0f; dtb = 0.5f; nea = -44.3614195558f / 20.5f + (float)(r - 92) * 1e-6f; b = -44.3614195558f + (float)(r - 92) * 1e-5f;
+        }
         rec_begin(EXC_DN_GATE);
         arg(0, ref_bits32(a)); arg(1, ref_bits32(dtb)); arg(2, ref_bits32(nea)); arg(3, ref_bits32(b));
         rec_out(NULL, 8, 0xA5);
@@ -788,14 +793,15 @@ static float coarse(int bits, int e)
  * kernel that flushes it to 0 gives another byte. */
 static void g_subnormal(void)
 {
-    static const uint32_t decs[] = {0x0001D779u, 0x0001D779u, 0x00000001u, 0x007FFFFFu, 0x00800000u, 0x0C000000u,
-                                    0x1A000000u, 0x24000000u, 0x00000000u, 0x3F000000u};
+    static const uint32_t decs[] = {0x1F800000u, 0x1F800000u, 0x1F812345u, 0x20000000u, 0x24000000u, 0x2C000000u,
+                                    0x34000000u, 0x3A000000u, 0x00000000u, 0x3F000000u};
     char lb[96];
     seed(1700);
     for (size_t r = 0; r < sizeof decs / sizeof *decs; r++) {
         float *S = malloc(128 * 128 * 4), q[128], k[128], v[128], *o = malloc(128 * 129 * 4);
         for (int i = 0; i < 128 * 128; i++) S[i] = coarse(12, (int)rnd_below(8) - 6);
         for (int i = 0; i < 128; i++) { q[i] = coarse(12, (int)rnd_below(4) - 6); k[i] = coarse(12, (int)rnd_below(4) - 5); v[i] = coarse(11, (int)rnd_below(4) - 3); }
+        if (r % 3 == 0) for (int i = 0; i < 128 * 128; i++) if (rnd_below(4) == 0) S[i] = coarse(12, -60 - (int)rnd_below(12));
         if (r % 3 == 1) for (int i = 0; i < 128 * 128; i++) if (rnd_below(4) == 0) S[i] = ref_f32(rnd_below(2) << 31 | rnd_below(1 + (1u << rnd_below(24))));
         if (r % 3 == 2) for (int i = 0; i < 128; i += 3) { k[i] = i % 2 ? 0.0f : k[i] * pow2f(-110); q[i] = i % 2 ? q[i] : ref_f32(rnd_below(0x800000u)); }
         if (r % 4 == 3) for (int i = 0; i < 128; i += 5) v[i] = i % 2 ? 0.0f : v[i] * pow2f(-118);
@@ -824,6 +830,53 @@ static void g_subnormal(void)
         ref_saxpy((float *)expbuf, x, n, alpha);
         snprintf(lb, sizeof lb, "saxpy alpha %g #%d", alpha, r);
         rec_end(lb);
+    }
+    /* each accumulator's first terms tiny, then products that end in a tie */
+    static const size_t ns[] = {128, 256, 1024, 2560};
+    for (int r = 0; r < 48; r++) {
+        const size_t n = ns[r % 4];
+        float *a = malloc(n * 4), *b = malloc(n * 4);
+        for (size_t i = 0; i < n; i++) {
+            const int tiny = i < 32 || (r % 8 >= 4 && rnd_below(8) == 0), e = r % 3 == 0 ? -72 : r % 3 == 1 ? -64 : -45;
+            a[i] = tiny ? coarse(12, e - (int)rnd_below(6)) : coarse(12, (int)rnd_below(6) - 6);
+            b[i] = tiny ? coarse(12, e - (int)rnd_below(6)) : coarse(12, (int)rnd_below(6) - 6);
+        }
+        if (r % 6 == 5) for (size_t i = 32; i < n; i++) a[i] = 0.0f;       /* the sum itself */
+        if (r < 24) {
+            rec_begin(EXC_DOT);
+            arg(0, rec_add(a, n * 4)); arg(1, rec_add(b, n * 4)); arg(2, n);
+            rec_out(NULL, 4, 0xA5);
+            float d = ref_dot_f32(a, b, n); memcpy(expbuf, &d, 4);
+            snprintf(lb, sizeof lb, "dot from tiny n=%zu #%d", n, r);
+        } else if (r < 36) {
+            rec_begin(EXC_RMSNORM);
+            arg(0, rec_add(a, n * 4)); arg(1, rec_add(b, n * 4)); arg(2, n); arg(3, ref_bits32(1e-6f));
+            rec_out(NULL, n * 4, 0xA5);
+            ref_rmsnorm((float *)expbuf, a, b, n, 1e-6f);
+            snprintf(lb, sizeof lb, "rmsnorm from tiny n=%zu #%d", n, r);
+        } else if (r < 42) {
+            const float al = (float)(1.0 / sqrt(128.0));
+            rec_begin(EXC_L2NORM);
+            arg(0, 128); arg(1, r & 1); arg(2, ref_bits32(al));
+            rec_out(a, 512, 0);
+            memcpy(expbuf, a, 512);
+            ref_l2norm((float *)expbuf, 128, r & 1, al);
+            snprintf(lb, sizeof lb, "l2norm from tiny #%d", r);
+        } else {
+            float *st = malloc(4 * n * 4), *w = malloc(4 * n * 4);
+            memcpy(st, a, n * 4);
+            for (size_t i = n; i < 4 * n; i++) st[i] = coarse(12, i % 5 == 0 ? -4 : i % 5 == 1 ? -130 + 7 : -60 - (int)rnd_below(10));
+            for (size_t i = 0; i < 4 * n; i++) w[i] = coarse(12, i % 3 ? -3 : -66);
+            rec_begin(EXC_CONV4);
+            arg(0, rec_add(w, 4 * n * 4)); arg(1, n);
+            rec_out(st, 4 * n * 4, 0);
+            memcpy(expbuf, st, 4 * n * 4);
+            ref_conv4((float *)expbuf, (float *)expbuf + n, w, n);
+            snprintf(lb, sizeof lb, "conv4 from tiny n=%zu #%d", n, r);
+            free(st); free(w);
+        }
+        rec_end(lb);
+        free(a); free(b);
     }
 }
 
@@ -862,7 +915,7 @@ int main(int argc, char **argv)
     struct { const char *name; void (*fn)(void); } G[] = {
         {"quant", g_quant}, {"dequant", g_dequant}, {"rmsnorm", g_rmsnorm}, {"rope", g_rope},
         {"softmax", g_softmax}, {"elem", g_elem}, {"argmax_sample", g_argmax_sample},
-        {"transc", g_transc}, {"edge_quant_tiny", g_edge_quant}, {"edge_q8_m128", g_edge_q8},
+        {"transc", g_transc}, {"quant_tiny", g_quant_tiny}, {"edge_q8_m128", g_edge_q8},
         {"edge_overflow", g_edge_overflow}, {"deltanet", g_deltanet},
     };
     for (size_t i = 0; i < sizeof G / sizeof *G; i++) { group_begin(G[i].name); G[i].fn(); group_end(); }

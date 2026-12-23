@@ -245,14 +245,17 @@ quantize_x_q8_0:
 
     movaps  xmm9, xmm8
     mulss   xmm9, xmm13                 ; scale_x = max_abs / 127.0f
-    movss   [r10 + rax*4], xmm9
-
-    xorps   xmm10, xmm10                ; inv_scale = 0.0f if max_abs == 0
-    ucomiss xmm8, xmm15
-    jbe     .qinv_ok
+    xorps   xmm10, xmm10                ; inv_scale = 0.0f if max_abs < 2^-64 (the block
+    ucomiss xmm8, xmm15                 ; is zero, its scale too) or NaN
+    jae     .qinv
+    jp      .qinv_ok
+    xorps   xmm9, xmm9
+    jmp     .qinv_ok
+.qinv:
     movaps  xmm10, xmm14
     divss   xmm10, xmm8                 ; inv_scale = 127.0f / max_abs
 .qinv_ok:
+    movss   [r10 + rax*4], xmm9
     shufps  xmm10, xmm10, 0
 
     mulps   xmm0, xmm10
@@ -618,6 +621,7 @@ h2f_7f800000:   times 4 dd 0x7F800000
 h2f_2p112:      times 4 dd 0x77800000       ; 2^112
 q8_f127:        dd 127.0
 q8_inv_127:     dd 0.007874015748031496     ; 1.0f / 127.0f
+q8_tiny:        dd 0x1F800000               ; 2^-64
 
 section .bss
 alignb 64

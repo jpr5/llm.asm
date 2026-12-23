@@ -298,6 +298,7 @@ gh_heads_range:
     vxorpd  xmm0, xmm0, xmm0
 .sp:
     vcvtsd2ss xmm0, xmm0, xmm0
+    CUT     xmm0, xmm1
     vmovss  [rsp], xmm0                 ; dt
     vcvtss2sd xmm0, xmm0, xmm0
     mov     rax, [rbx + GHL_A]
@@ -312,6 +313,7 @@ gh_heads_range:
     vxorpd  xmm0, xmm0, xmm0
 .da:
     vcvtsd2ss xmm0, xmm0, xmm0
+    CUT     xmm0, xmm1
     vmovss  [rsp + 4], xmm0             ; dA
 
     mov     r9, [rel g_gh_p]            ; P

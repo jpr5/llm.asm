@@ -16,6 +16,10 @@
 # scripts/gpu/firmware.sh fetch leaves (build/gpu/firmware/VERSION, with
 # gsp_ga10x.bin and NVIDIA's licence) read-only at /firmware, and the worker
 # checks the file's length and CRC32 against gpu/firmware.pins as built.
+# FAMILY nvidia-linux: the worker on NVIDIA's own kernel driver instead
+# (gpu/bm/linux/family.asm), for any Docker or Kubernetes host with that
+# driver and an A10G, L4 or L40S: no firmware, no VFIO, no capability, and
+# the image runs as user 65532. The rest of this comment is VFIO's.
 # On a host without an IOMMU the GPU can read and write all of the host's
 # memory; the worker drives it there only with TIE_GPU_FULL_HOST_ACCESS=1 in
 # the container's environment: for a VM dedicated to TIE only (gpu/README.md).
@@ -32,7 +36,7 @@ top=$(cd "$(dirname "$0")/../.." && pwd)
 die() { echo "container.sh: $*" >&2; exit 1; }
 [ $# -eq 2 ] || die "usage: container.sh FAMILY TAG (WEIGHTS=model.gguf)"
 fam=$1 tag=$2
-case $fam in nvidia-*|null) ;; *) die "FAMILY is a GPU family (nvidia-ga10x, nvidia-ad10x)" ;; esac
+case $fam in nvidia-*|null) ;; *) die "FAMILY is a GPU family (nvidia-linux, nvidia-ga10x, nvidia-ad10x)" ;; esac
 : "${WEIGHTS:?WEIGHTS=the model file (GGUF)}" "${HTTP_PORT:=8080}"
 [ -f "$WEIGHTS" ] || die "WEIGHTS=$WEIGHTS is not a file"
 case $WEIGHTS in *.gguf|*.GGUF) ;; *) die "the GPU engine reads GGUF files only" ;; esac
@@ -61,6 +65,16 @@ if [ -n "${LICENSES_DIR:-}" ]; then cp -R "$LICENSES_DIR/." "$ctx/licenses/"; fi
 sha() {
 	if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
 }
+if [ "$fam" = nvidia-linux ]; then
+	form=gpu-container-linux
+	who='# NVIDIA'"'"'s device nodes are open to every user
+USER 65532:65532'
+	fwenv=
+else
+	form=gpu-container
+	who="# root: the VFIO group of a host without an IOMMU is root's only, and the worker reads the hugepage's physical address"
+	fwenv=" TIE_FIRMWARE=/firmware"
+fi
 cat > "$ctx/Dockerfile" <<EOF
 # syntax=docker/dockerfile:1
 # the front end: the Dockerfile's frontend stage (ATTEST=0), the same source
@@ -85,14 +99,14 @@ RUN go build -trimpath -o /tie-crc ./cmd/tie-crc && /tie-crc write /out/model.gg
 FROM scratch
 COPY --from=frontend /out/server /server
 COPY tie-gpu /tie-gpu
-COPY model/model.gguf /model/model.gguf
-COPY --from=modelcheck /out/model.gguf.crc /model/model.gguf.crc
+COPY --chmod=0555 model/model.gguf /model/model.gguf
+COPY --chmod=0555 --from=modelcheck /out/model.gguf.crc /model/model.gguf.crc
 COPY licenses/ /licenses/
-# root: the VFIO group of a host without an IOMMU is root's only, and the worker reads the hugepage's physical address
+$who
 ENV LISTEN=:$HTTP_PORT ENGINE_PATH=/tie-gpu ENGINE_ARGS=--fast MODEL_PATH=/model/model.gguf \\
-    MODEL_NAME=$name CTX_LEN=auto SLOTS=1 WORKERS=1 TIE_FIRMWARE=/firmware
+    MODEL_NAME=$name CTX_LEN=auto SLOTS=1 WORKERS=1$fwenv
 EXPOSE $HTTP_PORT
-LABEL io.github.jpr5.tie.form="gpu-container" io.github.jpr5.tie.gpu-family="$fam" \\
+LABEL io.github.jpr5.tie.form="$form" io.github.jpr5.tie.gpu-family="$fam" \\
       io.github.jpr5.tie.program-sha256="$(sha "$prog")" io.github.jpr5.tie.model-sha256="$(sha "$WEIGHTS")"
 HEALTHCHECK --interval=15s --timeout=5s --start-period=120s --retries=3 CMD ["/server", "-healthcheck"]
 ENTRYPOINT ["/server"]
@@ -100,6 +114,10 @@ EOF
 DOCKER_BUILDKIT=1 docker build -q --platform linux/amd64 -t "$tag" "$ctx" > /dev/null
 if [ -n "${OCI_OUT:-}" ]; then docker save -o "$OCI_OUT" "$tag"; fi
 echo "container: $tag ($fam, $name, image $(docker image inspect -f '{{.Id}}' "$tag"))"
+if [ "$fam" = nvidia-linux ]; then
+	echo "run it (gpu/README.md, \"The GPU container\"): docker run -d --name tie --gpus all -p $HTTP_PORT:$HTTP_PORT -e API_KEY $tag"
+	exit 0
+fi
 cat <<EOF
 run it on the GPU's host (gpu/README.md, "The GPU container"):
   docker run -d --name tie -p $HTTP_PORT:$HTTP_PORT -e API_KEY -e TIE_GPU_FULL_HOST_ACCESS=1 \\

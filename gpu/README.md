@@ -177,7 +177,58 @@ own); the release builds, signs and registers those images for the rows of
 `DIST_GPU_ROWS`, and `gpu-amis.yml` makes their AMIs public once each has
 booted and answered ([docs/DISTRIBUTION.md](../docs/DISTRIBUTION.md), "GPU images").
 
-## The GPU container (platform linux-vfio)
+## The GPU container
+
+On a Linux host with NVIDIA's kernel driver and NVIDIA's container toolkit,
+one GPU, one command:
+
+```sh
+docker run -d --name tie --gpus all -p 8080:8080 -e API_KEY IMAGE
+```
+
+`WEIGHTS=MODEL.gguf MODEL_NAME=NAME sh scripts/gpu/container.sh nvidia-linux
+IMAGE` makes it, on x86-64 Linux with nasm, binutils, make, python3 and Docker;
+`scripts/tie build ... --form container --gpu nvidia-linux` adds the licences and
+the build manifest. One image serves an A10G, an L4 or an L40S. It is
+built FROM scratch: the Go server, `tie-gpu` and the model, no libcuda and no
+other library. `-e ENGINE_ARGS=--exact` starts it in exact mode. The server's
+settings are the CPU images' (`server/README.md`).
+
+**What `--gpus all` needs from the image:** nothing. The image has no file or
+variable for NVIDIA's toolkit; the toolkit creates the directories it mounts
+its libraries and tools into, and `tie-gpu` uses none of them. What it uses are
+three device nodes, `/dev/nvidiactl`, `/dev/nvidia-uvm` and `/dev/nvidia0`
+(`1`, ... on other GPUs), which any user may open. Without the toolkit
+Docker refuses `--gpus`; the nodes by name do the same:
+
+```sh
+docker run -d --name tie --device /dev/nvidiactl --device /dev/nvidia-uvm \
+  --device /dev/nvidia0 -p 8080:8080 -e API_KEY IMAGE
+```
+
+The image runs as user 65532 and needs no capability and no writable
+file system (`--read-only --cap-drop ALL --security-opt no-new-privileges`).
+The program is `gpu/bm/linux/family.asm`: upstream's `nvrm.o`, which speaks
+the kernel driver's ioctls, under the GPU engine and worker described below.
+It takes the first GPU, by PCI address, that the container may open, one
+per container, and sizes the context by the memory the driver reports free.
+One request at a time; the server queues the rest. On Kubernetes:
+[docs/kubernetes.md](../docs/kubernetes.md), "NVIDIA GPUs".
+
+Run on December 22, 2026 on an A10G (AWS g5.xlarge), NVIDIA's driver
+610.43.02 (open kernel module), Docker 29.1.3, container toolkit 1.20.3,
+Qwen3-4B Q4_K_M: with `--gpus all` in exact mode 13 of 13 answers were the CPU
+server's (the requests of docs/GPU-OPS.md, "Exact mode over HTTP"), ready 2.8 s
+after the engine started; one request each with the three nodes by name and
+with the locked-down options above. Not run: an L4 or L40S in this form, a host
+with more than one GPU, another driver version (`nvrm.o` has the
+structures of the 580, 595 and 610 series), MIG, Qwen3.5. An A100, H100 or T4
+is not supported: the kernel pack is for GA10x and AD10x.
+
+## The GPU container without NVIDIA's driver (platform linux-vfio)
+
+For a VM of its own, where the GPU is TIE's alone and NVIDIA's kernel driver
+is not wanted.
 
 Every Linux form puts TIE's Go server (`server/`) in front: TLS through
 Go's `crypto/tls`, the bearer token, limits, the queue and streaming are

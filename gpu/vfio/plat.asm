@@ -25,6 +25,11 @@
 ; SIGPIPE is blocked: a write to a front end that is gone is an error. The
 ; other signals keep their default actions (the Go server ends its worker
 ; with EOF on stdin, then SIGTERM).
+;
+; With NVRM defined (scripts/gpu/vfio.sh nvidia-linux) it is the platform of
+; the program that leaves the GPU to NVIDIA's kernel driver
+; (gpu/bm/linux/family.asm): an ordinary static executable (_start here, no
+; loader), its memory from mmap, no VFIO, no firmware.
 ; ============================================================================
 %include "bm.inc"
 
@@ -75,9 +80,14 @@ global plat_alloc, plat_alloc_low, plat_free, plat_mem_total, plat_exit
 global plat_fatal, plat_ncpus, plat_stack_alloc, plat_stack_free, pt_set
 global plat_map_mmio, plat_clock_ns, plat_unix_time, clock_ms
 global g_tsc_hz, g_mem_used
-global efi_open, efi_pages_alloc, efi_puts
+global efi_open, efi_puts
+%ifdef NVRM
+global _start
+%else
+global efi_pages_alloc
 global pci_find, pci_bar, pci_bdf, pci_assign_bars, pci_enable, acpi_find
 global g_vfio_dev, g_vfio_cfg_off, g_vfio_cfg_size
+%endif
 
 ; SYS n: a system call that keeps every register but rax (rcx and r11 kept)
 %macro SYS 1
@@ -95,6 +105,14 @@ global g_vfio_dev, g_vfio_cfg_off, g_vfio_cfg_size
 ; Memory, clock and console, then the program's front: lv_main(rdi = the
 ; initial stack: argc, argv, envp) -> exit status.
 ; ---------------------------------------------------------------------------
+%ifdef NVRM
+_start:
+    mov rsi,rsp
+    xor edx,edx
+    xor ecx,ecx
+    xor r8d,r8d
+    mov byte [rel g_arena_said],1       ; plat_alloc is mmap: nothing to say
+%endif
 lv_entry:
     and rsp,-16
     mov [rel g_arena_cur],rdx
@@ -117,6 +135,9 @@ lv_entry:
     SYS SYS_SIGPROCMASK
     add rsp,16
     call tsc_calibrate
+%ifdef NVRM
+    KPUTS `tie-gpu: TIE's GPU engine on NVIDIA's kernel driver (platform linux-nvidia)\n`
+%else
     KPUTS `tie-gpu: TIE's GPU image in a Linux process (platform linux-vfio)\n`
     KPUTS "memory: 1 GiB hugepage at VA == PA "
     mov rdi,[rel g_hp_base]
@@ -127,6 +148,7 @@ lv_entry:
     shr rdi,20
     call kputu
     KPUTS ` MiB free for the GPU's memory\n`
+%endif
     mov rdi,[rel g_stack0]
     call lv_main
     mov edi,eax
@@ -645,6 +667,11 @@ tsc_calibrate:
     pop rbx
     ret
 
+%ifdef NVRM
+efi_open:                               ; no firmware, and the model is one file
+    xor eax,eax
+    ret
+%else
 ; ---------------------------------------------------------------------------
 ; GSP.DAT, NVIDIA's firmware: efi_open gives the family adapter's preload
 ; (gsp.inc ga10x_preload) a file object with UEFI's file protocol layout and
@@ -1398,6 +1425,7 @@ plat_map_mmio:
     ret
 
 %include "pci_cfg.inc"
+%endif
 
 
 ; streq(rdi, rsi) -> rax = 1 if the NUL-terminated strings are equal, else 0

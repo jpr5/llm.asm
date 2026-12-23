@@ -75,7 +75,9 @@ case $fam in
 nvidia-ga10x) dir=ga10x table=gpu_family_ga10x isa=sm86 chip=GA102 ;;
 nvidia-ad10x) dir=ad10x table=gpu_family_ad10x isa=sm86 chip=AD102 ;;
 null)         dir=null table=gpu_family_null isa=sm86 chip= ;;
-*) echo "bm.sh: no family $fam (nvidia-ga10x, nvidia-ad10x, null)" >&2; exit 2 ;;
+# not an image: the GPU engine for scripts/gpu/vfio.sh nvidia-linux
+nvidia-linux) dir=linux table=gpu_family_linux isa=sm86 chip= ;;
+*) echo "bm.sh: no family $fam (nvidia-ga10x, nvidia-ad10x, null; nvidia-linux for vfio.sh)" >&2; exit 2 ;;
 esac
 out=$top/build/gpu/bm/$fam
 src=$top/build/gpu/bm-src
@@ -122,7 +124,9 @@ blobsyms="$blobsyms -DBLOB2_SMS=$(sym "$qe" bm_qwen35_entry gpu_sm_count)"
 
 # 2. the family adapter
 famflags=
-if [ "$dir" != null ]; then
+if [ "$dir" = linux ]; then
+	famflags="-I$top/build/gpu/ops-src/00-engine/kernels/sm86/dense/"
+elif [ "$dir" != null ]; then
 	sh "$top/scripts/gpu/firmware.sh" fetch
 	read -r url n h <<EOF
 $(awk '$1 == "source" { print $2, $3, $4 }' "$pins")
@@ -151,6 +155,7 @@ nasm -f elf64 -I"$top/x86/baremetal/platform/" -I"$top/gpu/bm/" -DGPU_FAMILY=$ta
 	-DBLOB_FILE="'$out/tops.blob'" -DBLOB2_FILE="'$out/q35.blob'" $blobsyms \
 	"$top/gpu/bm/engine.asm" -o "$out/engine.o"
 nasm -f elf64 -I"$top/shared/" "$top/shared/math.asm" -o "$out/math.o"
+if [ "$dir" = linux ]; then echo "bm: $out/engine.o ($fam: no image)"; exit 0; fi
 
 # 4. TIE's platform objects, as make baremetal-x86 builds them, and the image.
 #    main and metadata are built again with ENGINE_LATE: a server asks the

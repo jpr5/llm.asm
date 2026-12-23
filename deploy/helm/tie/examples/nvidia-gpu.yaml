@@ -1,0 +1,25 @@
+# One NVIDIA GPU a pod (A10G, L4 or L40S), on nodes with NVIDIA's kernel
+# driver and NVIDIA's device plugin: the GPU container (gpu/README.md, "The
+# GPU container"), one whole GPU, one request at a time.
+#   helm install tie deploy/helm/tie -f deploy/helm/tie/examples/nvidia-gpu.yaml \
+#     --set image.repository=REPOSITORY,image.tag=TAG
+# docs/kubernetes.md, "NVIDIA GPUs".
+model: qwen3-4b-q4_k_m
+resources:
+  requests:
+    cpu: "2"
+    memory: 6Gi
+  limits:
+    memory: 6Gi
+    nvidia.com/gpu: 1
+# where NVIDIA's container runtime is not the nodes' default one:
+# runtimeClassName: nvidia
+# exact mode, the CPU engines' bytes:
+# env:
+#   ENGINE_ARGS: --exact
+nodeSelector:
+  kubernetes.io/arch: amd64
+tolerations:
+  - key: nvidia.com/gpu
+    operator: Exists
+    effect: NoSchedule

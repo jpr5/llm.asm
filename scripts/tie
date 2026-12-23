@@ -28,8 +28,10 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
       --gpu FAMILY --form container: the GPU container image instead of the
       disk (scripts/gpu/container.sh): the Go server in front, as in the CPU
       images, and the same GPU engine as its worker, a Linux program that
-      drives the GPU itself through VFIO, no NVIDIA kernel driver; the host
-      mounts NVIDIA's firmware read-only (gpu/README.md). The same GGUFs as
+      runs on NVIDIA's own kernel driver (FAMILY nvidia-linux: A10G, L4,
+      L40S; docker run --gpus all) or drives the GPU itself through VFIO
+      (nvidia-ga10x, nvidia-ad10x), with no NVIDIA kernel driver, the host
+      mounting NVIDIA's firmware read-only (gpu/README.md). The same GGUFs as
       the disk; the model is one file in the image (no parts, no FAT32 limit)
       --skip-reference: no reference answer (no docker at hand)
 
@@ -117,6 +119,7 @@ K_TYPES = {"Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K"}
 # the sm86 pack: Qwen3 dense on F32, Q4_K, Q6_K; Qwen3.5 on K-quants), and
 # upstream's bare-metal Qwen3.5 engine for the Qwen3.5 files no program serves
 GPU_FAMILIES = ("nvidia-ga10x", "nvidia-ad10x")
+GPU_LINUX = "nvidia-linux"      # --form container only: NVIDIA's kernel driver on the host
 Q35_TYPES = {"F32", "F16", "BF16", "Q8_0", "Q4_K", "Q5_K", "Q6_K", "IQ4_XS"}
 GPU_ENGINES = {"qwen35": ("TIE's op runtime (gpu/bm/runtime/ops/families/qwen35.asm), or upstream's bare-metal "
                           "Qwen3.5 engine for a file that program does not serve (gpu/README.md)", Q35_TYPES),
@@ -725,9 +728,10 @@ def run_dist(script, args, env):
 # ------------------------------------------------------------- GPU images
 def gpu_families(a):
     fams = [x for x in (getattr(a, "gpu", "") or "").split(",") if x]
+    takes = GPU_FAMILIES + ((GPU_LINUX,) if getattr(a, "form", "") == "container" else ())
     for f in fams:
-        if f not in GPU_FAMILIES:
-            raise Refused("--gpu takes %s" % ", ".join(GPU_FAMILIES))
+        if f not in takes:
+            raise Refused("--gpu takes %s" % ", ".join(takes))
     if fams and not os.path.isfile(os.path.join(REPO, "scripts", "gpu", "image.sh")):
         raise Refused("--gpu needs the GPU paths (gpu/, scripts/gpu/; gpu/README.md); this checkout has none")
     return fams
@@ -811,9 +815,12 @@ def build_gpu_container(rowname, fams, weights, m, out, env, model_name, engine)
         g.pop("attest", None)
         fw = gpu_firmware_pin()
         fw["provided_by"] = "the host, mounted read-only at /firmware (scripts/gpu/firmware.sh fetch)"
+        platform = "TIE linux-vfio (gpu/vfio): the GPU through VFIO, no NVIDIA kernel driver"
+        if fam == GPU_LINUX:
+            fw = {"provided_by": "NVIDIA's kernel driver on the host"}
+            platform = "TIE linux-nvidia (gpu/bm/linux/family.asm): NVIDIA's kernel driver on the host"
         g["gpu"] = {"family": fam, "program_sha256": sha256_of(prog), "firmware": fw,
-                    "model_engine": engine,
-                    "platform": "TIE linux-vfio (gpu/vfio): the GPU through VFIO, no NVIDIA kernel driver",
+                    "model_engine": engine, "platform": platform,
                     "front_end": "TIE's Go server (server/), the CPU images' own; the GPU program is its engine worker"}
         path = write_manifest(g, os.path.join(out, "BUILD-gpu-container-%s.json" % fam))
         lic = os.path.join(out, "gpu", "licenses-container-" + fam)

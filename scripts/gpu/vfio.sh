@@ -4,8 +4,11 @@
 # executable that drives the GPU itself through VFIO, without NVIDIA's kernel
 # driver, and serves TIE's Go server as its engine worker (the worker
 # protocol on stdin/stdout, as asm-llm --worker). FAMILY: nvidia-ga10x
-# (default), nvidia-ad10x, or null (no GPU: every path but the GPU's, for a
-# test without one).
+# (default), nvidia-ad10x, null (no GPU: every path but the GPU's, for a
+# test without one), or nvidia-linux: the same program on NVIDIA's own kernel
+# driver in place of VFIO (gpu/bm/linux/family.asm, upstream's nvrm.o), one
+# binary for GA10x and AD10x GPUs, an ordinary static executable that needs
+# only /dev/nvidiactl, /dev/nvidia-uvm and /dev/nvidiaN.
 #
 # The same objects as the no-OS image (scripts/gpu/bm.sh builds them first):
 # the GPU engine, the model engine blobs and kernel packs, and the family
@@ -25,7 +28,8 @@ case $fam in
 nvidia-ga10x) dir=ga10x ;;
 nvidia-ad10x) dir=ad10x ;;
 null)         dir=null ;;
-*) echo "vfio.sh: no family $fam (nvidia-ga10x, nvidia-ad10x, null)" >&2; exit 2 ;;
+nvidia-linux) dir=linux ;;
+*) echo "vfio.sh: no family $fam (nvidia-ga10x, nvidia-ad10x, nvidia-linux, null)" >&2; exit 2 ;;
 esac
 sh "$top/scripts/gpu/bm.sh" "$fam"
 bmo=$top/build/gpu/bm/$fam
@@ -33,6 +37,18 @@ bm=$top/build/gpu/bm-src/00-engine/baremetal
 out=$top/build/gpu/vfio/$fam
 rm -rf "$out"
 mkdir -p "$out"
+sha() {
+	if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
+}
+if [ "$dir" = linux ]; then
+	for m in plat worker; do
+		nasm -f elf64 -DNVRM -I"$top/x86/baremetal/platform/" -I"$top/gpu/vfio/" "$top/gpu/vfio/$m.asm" -o "$out/$m.o"
+	done
+	ld -static -nostdlib -s -z noexecstack -o "$out/tie-gpu" "$out/plat.o" "$out/worker.o" "$bmo/engine.o" "$bmo/math.o" "$bmo/family.o" \
+		"$top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o"
+	echo "vfio: $out/tie-gpu ($fam, $(wc -c < "$out/tie-gpu" | tr -d ' ') bytes, sha256 $(sha "$out/tie-gpu"))"
+	exit 0
+fi
 
 # 1. the family adapter again, with the VFIO configuration accessors
 famflags=
@@ -57,7 +73,4 @@ objcopy -O binary "$out/image.elf" "$out/image.bin"
 nasm -f elf64 -DIMAGE_FILE="'$out/image.bin'" "$top/gpu/vfio/loader.asm" -o "$out/loader.o"
 # -s: no symbol table, so the program does not carry the checkout's paths
 ld -static -s -z noexecstack -o "$out/tie-gpu" "$out/loader.o"
-sha() {
-	if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
-}
 echo "vfio: $out/tie-gpu ($fam, $(wc -c < "$out/tie-gpu" | tr -d ' ') bytes, sha256 $(sha "$out/tie-gpu"))"

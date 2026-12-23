@@ -13,7 +13,7 @@ the engine.
 | op runtime | `gpu/bm/runtime/ops/prog.asm` (runs a program), `graph.asm` (records graphs), `tok.asm` (tokenizers), `ops.inc` (the vocabulary) | ops, formats, layouts; picks rows from the pack; never a kernel's arguments |
 | kernel pack | `gpu/bm/kernels/<isa>/ops_pack.asm` (+ `kernels/<isa>/*.inc`) | one table per ISA: op x weight type x layout x B class x family (x condition, predicate) -> kernel and its argument writer; each weight type's device layout |
 | backend | encoder `gpu/bm/runtime/ops/encoders/qmd3.asm`; family adapter `gpu/bm/<family>/` through `gpu/bm/family.inc` / `bm_env` | launch descriptors, chains, submit, wait, memory |
-| host | `gpu/bm/engine.asm` (bare metal and the container's `tie-gpu`), `gpu/bm/linux/main.asm` (`tieops`, a Linux test harness on NVIDIA's driver) | the engine interface: chat template, requests, sampling |
+| host | `gpu/bm/engine.asm` (bare metal and the container's `tie-gpu`, on VFIO or, with `gpu/bm/linux/family.asm`, on NVIDIA's kernel driver), `gpu/bm/linux/main.asm` (`tieops`, a Linux test harness on NVIDIA's driver) | the engine interface: chat template, requests, sampling |
 
 The files have upstream's layout (`00-engine/runtime/ops`, `kernels/sm86/
 ops_pack.asm`; "Layout" below). The runtime, the programs, the NVIDIA encoder

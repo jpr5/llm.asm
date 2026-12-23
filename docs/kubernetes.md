@@ -144,6 +144,35 @@ with node affinity, with commented instance-type, toleration and AVX2 label
 examples. Several replicas spread with `topologySpreadConstraints`; with
 `podDisruptionBudget.enabled=true` a drain keeps `minAvailable` of them up.
 
+## NVIDIA GPUs
+
+The GPU container ([gpu/README.md](../gpu/README.md), "The GPU container")
+runs on nodes with an A10G, L4 or L40S, NVIDIA's kernel driver, container
+toolkit and [device plugin](https://github.com/NVIDIA/k8s-device-plugin). Build
+it, push it to a registry of yours and install the chart with
+[`examples/nvidia-gpu.yaml`](../deploy/helm/tie/examples/nvidia-gpu.yaml), which
+asks for one `nvidia.com/gpu` a pod:
+
+```bash
+WEIGHTS=Qwen3-4B-Q4_K_M.gguf MODEL_NAME=qwen3-4b \
+  sh scripts/gpu/container.sh nvidia-linux REPOSITORY:TAG
+docker push REPOSITORY:TAG
+helm install tie deploy/helm/tie --namespace tie --create-namespace \
+  -f deploy/helm/tie/examples/nvidia-gpu.yaml \
+  --set image.repository=REPOSITORY,image.tag=TAG
+```
+
+Where NVIDIA's runtime is not the nodes' default one, as on k3s, add
+`--set runtimeClassName=nvidia` (and give the device plugin's DaemonSet the
+same class). The chart's security settings are the CPU images': user
+65532, read-only root, no capability. One pod takes one whole GPU and serves
+one request at a time; `replicaCount` adds GPUs.
+
+Run on December 22, 2026: k3s v1.37.4 on one A10G (AWS g5.xlarge), NVIDIA's
+driver 610.43.02, device plugin v0.18.0, Qwen3-4B Q4_K_M: the pod turned ready
+and answered a chat request. Not run: a managed cluster, more than one GPU or
+node, time-slicing, MIG.
+
 ## Pinning a release
 
 From the repository, the chart runs the moving `server-<model>` tag. Pin a

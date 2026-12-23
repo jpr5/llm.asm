@@ -156,16 +156,21 @@ Structured output is refused (400).
 
 ### What the images serve
 
-On an A10G (AWS g5, NVIDIA's driver 610.43.02, December 22, 2026), each file
+On an A10G (AWS g5, NVIDIA's driver 610.43.02, December 22 and 23, 2026), each file
 served by the Go server with the container's engine (`tie-gpu`), and by the CPU
 server started with `--exact`.  Requests: five conversations (one sampled with
 a seed, one of about 1,500 tokens), three embeddings requests or two rerank
-requests.
+requests.  Llama-3.2-1B Q8_0, Qwen2.5-0.5B and the Granite 2B and 3B files were
+compared with the [reference answers](../docs/EXACT.md#reference-answers), which
+ARM64 and x86-64 CPUs gave.
 
 | File | Exact mode against the CPU server | Fast mode |
 |---|---|---|
 | Qwen3-4B, Qwen3.5-4B, Llama-3.2-3B (Q4_K_M) | the same answers, 5 of 5 | sensible answers, a word or more different in 1 or 2 of 5 |
 | Qwen2.5-3B, Phi-4-mini, Granite-4.1-8B (Q4_K_M) | the same answers, 5 of 5 | sensible answers, the sampled one different |
+| Llama-3.2-1B, Granite-3.1-2B (Q4_K_M) | the same answers, 5 of 5 | the same answers here, 5 of 5 |
+| Qwen2.5-0.5B (Q8_0), Granite-4.1-3B, SmolLM2-1.7B (Q4_K_M) | the same answers, 5 of 5 | sensible answers, 1 or 2 of 5 different |
+| Llama-3.2-1B (Q8_0), Granite-4.2-3B (Q4_K_M) | the same answers, 5 of 5 | not run |
 | Qwen3-Embedding-0.6B (Q8_0) | the same vectors, 3 of 3 | close, not the same bytes |
 | Qwen3-Reranker-0.6B (Q8_0) | the same scores, 2 of 2 | close, not the same bytes |
 | Mistral-7B v0.3 (Q4_K_M) | the same answers, 5 of 5 | sensible answers, 2 of 5 different |
@@ -174,7 +179,9 @@ requests.
 Text can agree where the numbers do not, so exact mode's logits were compared
 too, all of them, at every generated token: Phi-4-mini over 48 tokens, and
 Qwen3-4B, Qwen3.5-4B, Qwen2.5-3B, Llama-3.2-3B, Mistral-7B and Granite-4.1-8B
-over 16 each.  All the same bytes as the CPU engine's.
+over 16 each; Llama-3.2-1B, Qwen2.5-0.5B, Granite-4.1-3B, Granite-4.2-3B and
+SmolLM2-1.7B over 200 each, and Granite-3.1-2B over 130.  All the same bytes as
+the CPU engine's.
 
 `docker run --gpus all` with the image `tie build` makes: Qwen2.5-3B,
 Llama-3.2-3B, Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B, exact mode, the same
@@ -188,9 +195,13 @@ Qwen2.5-3B in fast mode too, as in the table.  The first boot from a new
 snapshot reads slowly: Granite answered after 5 minutes, Phi-4-mini after one.
 Qwen4-35B-A3B is not run through either.
 
-- Attention heads must be 128 values wide.  Files with other heads
-  (Llama-3.2-1B, Granite-3.1-2B, Qwen2.5-0.5B: 64) do not start, and `tie
-  build --gpu` refuses them.
+- Attention heads are 128 values wide, or, in Llama, Qwen2.5, Granite and
+  SmolLM2 files, 64, with up to eight query heads a key and value head.  Other
+  widths do not start, and `tie build --gpu` refuses them.
+- The model's rows must be a multiple of 128 values: SmolLM2-135M (576) and
+  360M (960) are refused.
+- Qwen2.5-0.5B runs from its Q8_0 file.  Its 4-bit files have Q5_0 tensors,
+  which the GPU engine does not read.
 - Qwen2.5-3B in fast mode wrote nonsense for short prompts on the A10G: some
   CTAs of a Q4_K prompt GEMM read shared memory they had not written.  The
   launch now avoids that split (`kq_ctas`, `gpu/bm/kernels/sm86/ops_pack.asm`).

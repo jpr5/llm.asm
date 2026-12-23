@@ -2326,9 +2326,9 @@ the biases, then halves; `k_x_rope_p`: pairs, `fl(fl(a c) - fl(b s))`,
 `fl(fl(a s) + fl(b c))`; `k_x_rope_r`: halves of the first 96 dims, the
 rest as they are), and `k_x_scale` is one multiply.
 
-Heads of 64 values (Llama-3.2-1B, Granite 3.1-2B and 4.1-3B, SmolLM2-1.7B,
-Qwen2.5-0.5B), with one to eight query heads a KV head, have rows of their own
-on sm86 (`heads_rows.inc`, writers in `heads_args.inc`):
+Heads of 64 values (Llama-3.2-1B, Granite 3.1-2B, 4.1-3B and 4.2-3B,
+SmolLM2-1.7B, Qwen2.5-0.5B), with one to eight query heads a KV head, have rows
+of their own on sm86 (`heads_rows.inc`, writers in `heads_args.inc`):
 
 - exact mode: the kernels of heads of 128, assembled at 64.  `XROPE_B`,
   `XROPE_P` (`exact_rope.inc`), `XATTN` (`exact_attn.inc`), `XATTNB`,
@@ -2435,6 +2435,24 @@ llama-bench `-embd 1`):
 |---|---|---|---|---|
 | Qwen3-Reranker-0.6B Q8_0 | 34,457 / 518 | 23,654 / 427 | 37,531 / 320 | 28,243 / 302 |
 | Qwen3-Embedding-0.6B Q8_0 | 35,283 | 22,745 | 39,903 | 28,375 |
+
+Files with heads of 64 on an A10G (g5.xlarge, NVIDIA 610.43.02, Wed Dec 23,
+2026), `tieops lbench 512 128 5` against `llama-bench -p 512 -n 128 -r 5`
+with flash attention, its faster setting (llama.cpp b580dc116, the project's
+`full-cuda` container image).  Prompt / decode tok/s:
+
+| file | TIE, fast | llama.cpp | TIE, exact |
+|---|---|---|---|
+| Llama-3.2-1B-Instruct Q4_K_M | 25,540 / 478.1 | 21,678 / 456.0 | 11,009 / 327.8 |
+| Qwen2.5-0.5B-Instruct Q8_0 | 46,105 / 573.1 | 34,807 / 515.4 | 17,412 / 369.0 |
+| granite-3.1-2b-instruct Q4_K_M | 10,462 / 229.9 | 9,254 / 215.1 | 4,458 / 152.9 |
+| granite-4.1-3b Q4_K_M | 8,884 / 183.8 | 7,898 / 166.4 | 3,476 / 120.2 |
+| SmolLM2-1.7B-Instruct Q4_K_M | 15,686 / 344.7 | 13,241 / 339.7 | 3,229 / 232.9 |
+
+Exact mode there: the CPU engine's bytes (`asm-llm --exact` on the same
+machine) in every logit of the prompt and of each generated token, for made-up
+prompts of 1 to 1,700 ids, and the reference answers ([EXACT.md](EXACT.md)).
+Fast mode's prompt logits against exact mode's: correlation 0.9986 or more.
 
 ## Next (roadmap item 8)
 

@@ -155,8 +155,8 @@ examples. Several replicas spread with `topologySpreadConstraints`; with
 ## NVIDIA GPUs
 
 The GPU container ([gpu/README.md](../gpu/README.md), "The GPU container")
-runs on nodes with an A10G, L4 or L40S, NVIDIA's kernel driver, container
-toolkit and [device plugin](https://github.com/NVIDIA/k8s-device-plugin). Install
+runs on nodes with an A10G, L4 or L40S, or a V100 for some files, NVIDIA's
+kernel driver, container toolkit and [device plugin](https://github.com/NVIDIA/k8s-device-plugin). Install
 the chart with [`examples/nvidia-gpu.yaml`](../deploy/helm/tie/examples/nvidia-gpu.yaml), which
 asks for one `nvidia.com/gpu` a pod:
 

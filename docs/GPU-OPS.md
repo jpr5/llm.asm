@@ -519,13 +519,19 @@ sm86 kernels' 6 read the old value), the F2F of `S_F32_TO_F16_PACK` two or
 more cycles before the wait on its scoreboard (`scripts/gpu/xemu/sbscan.py`
 lists such waits), and k_x_mv_q4k's fold SHFL six cycles after the FADD it
 reads (`XG8_FOLD_STALL`; `scripts/gpu/xemu/mioscan.py` lists any SHFL or
-memory op reading a fixed-latency result sooner). `make test-gpu-sm70`
-builds the pack and runs both scans on its own kernels
-(`scripts/gpu/check_sm70.sh`), so these are caught before a V100. On a
-V100 (Dec 19) the prompt logits are the x86 CPU engine's `--exact` bytes
-for synth-g4-mix (1, 3, 5:4 and 9 tokens) and Qwen's Qwen3-4B Q4_K_M (1
-and 3 tokens, and the standard prompt's ten), and Qwen3-4B's 32 greedy
-tokens are the CPU's.
+memory op reading a fixed-latency result sooner). `k_x_mv_q6k`'s block totals
+hold the block's scale and pass 2^22, so they take the full-range I2F too
+(`XG8_I2F`). `make test-gpu-sm70` builds the pack, runs both scans on its own
+kernels (`scripts/gpu/check_sm70.sh`) and compares its exact kernels with the
+contract's reference (`kernels/sm70/tests/test_exact.py`), so these are caught
+before a V100. On a V100 the prompt logits are the x86 CPU engine's `--exact`
+bytes for synth-g4-mix (1, 3, 5:4 and 9 tokens) and Qwen3-4B Q4_K_M (1 to 110
+tokens). So are, to the bit, the gaps between the 20 likeliest tokens at each
+of the first 40 generated tokens, and the greedy tokens of four answers of
+Qwen3-4B (160 and three of 400) and two of Qwen3-8B (300).
+Greedy tokens alone are a weak check: before `XG8_I2F` every generated step's
+logits were wrong, and three of those six answers were the CPU's all the same. `TIE_DUMP_STEPS` is not usable on sm70 past
+position 64: from there the dump changes the run (without it the run is right).
 
 The pack's attention kernels read heads of 128 values and no q, k, v biases:
 `p_rope_plain` refuses a model with others, so Qwen2 files and 64-wide heads

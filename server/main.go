@@ -52,6 +52,7 @@ type Config struct {
 	RequestTimeout     time.Duration
 	ShutdownTimeout    time.Duration
 	StartupTimeout     time.Duration
+	startupSet         bool // StartupTimeout was given (startupTimeout)
 	CancelTimeout      time.Duration
 	WriteTimeout       time.Duration
 	MaxBodyBytes       int64
@@ -172,7 +173,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	flt(&c.DefaultTopP, "default-top-p", "DEFAULT_TOP_P", 0.95, "top_p when the request has none (as the CLI)")
 	dur(&c.RequestTimeout, "request-timeout", "REQUEST_TIMEOUT", 5*time.Minute, "per-request limit including queueing")
 	dur(&c.ShutdownTimeout, "shutdown-timeout", "SHUTDOWN_TIMEOUT", 25*time.Second, "time to finish in-flight requests on SIGTERM")
-	dur(&c.StartupTimeout, "startup-timeout", "ENGINE_STARTUP_TIMEOUT", 2*time.Minute, "time for the engine to load the model")
+	dur(&c.StartupTimeout, "startup-timeout", "ENGINE_STARTUP_TIMEOUT", 2*time.Minute, "time for the engine to load the model; when not given, the default plus the time to read the model's files at 50 MB/s")
 	dur(&c.CancelTimeout, "cancel-timeout", "ENGINE_CANCEL_TIMEOUT", 10*time.Second, "time for the engine to stop after a cancel before it is killed")
 	dur(&c.WriteTimeout, "write-timeout", "WRITE_TIMEOUT", 30*time.Second, "time one write of an answer may wait for the client to read; after it the connection is dropped and its request cancelled")
 	dur(&c.TLSReload, "tls-reload", "TLS_RELOAD", 30*time.Second, "how often the certificate and key files are checked for a change")
@@ -195,6 +196,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 				return c, false, fmt.Errorf("%s=%q: %v", name, v, err)
 			}
 			*p = d
+			c.startupSet = c.startupSet || p == &c.StartupTimeout
 		}
 	}
 	for name, p := range flts {
@@ -209,6 +211,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	if err := fs.Parse(args); err != nil {
 		return c, false, err
 	}
+	fs.Visit(func(f *flag.Flag) { c.startupSet = c.startupSet || f.Name == "startup-timeout" })
 	if fs.NArg() > 0 {
 		return c, false, fmt.Errorf("unexpected arguments: %v", fs.Args())
 	}
@@ -413,6 +416,28 @@ func warnMemory(s fetchSpec, avail int64, log *slog.Logger) bool {
 	return true
 }
 
+// loadRate is the slowest disk startupTimeout allows for, in bytes a second.
+const loadRate = 50_000_000
+
+// startupTimeout is the time an engine gets to load files: StartupTimeout as
+// it was given, or else its default and the time to read them at loadRate. A
+// file that is not there adds nothing: the engine says so itself.
+func startupTimeout(c Config, files ...string) time.Duration {
+	d := c.StartupTimeout
+	if c.startupSet {
+		return d
+	}
+	for _, f := range files {
+		if f == "" {
+			continue
+		}
+		if st, err := os.Stat(f); err == nil {
+			d += time.Duration(st.Size()/loadRate) * time.Second
+		}
+	}
+	return d
+}
+
 // probe implements -healthcheck for container HEALTHCHECK without a shell.
 // With TLS it asks over HTTPS without verifying the certificate: the probe
 // goes to this host's own listener, sends nothing secret and only reads the
@@ -570,7 +595,7 @@ func main() {
 			log.Info("worker", "worker", name, "cpus", fmt.Sprint(pl.CPUs), "threads", pl.Threads)
 		}
 		sup := NewSupervisor(SupervisorConfig{
-			Argv: engineArgvThreads(cfg, pl.Threads), StartupTimeout: cfg.StartupTimeout, CancelTimeout: cfg.CancelTimeout,
+			Argv: engineArgvThreads(cfg, pl.Threads), StartupTimeout: startupTimeout(cfg, cfg.ModelPath, cfg.PLEPath), CancelTimeout: cfg.CancelTimeout,
 			StopTimeout: 5 * time.Second, BackoffMin: 500 * time.Millisecond, BackoffMax: 30 * time.Second,
 			StableAfter: time.Minute, CPUs: pl.CPUs, Name: name, Slots: cfg.Slots, OnRefused: onRefused,
 		}, reaper, log)
@@ -584,7 +609,7 @@ func main() {
 				dname = name + "-draft"
 			}
 			dsup := NewSupervisor(SupervisorConfig{
-				Argv: engineArgvModel(dc, cfg.DraftModel, pl.Threads), StartupTimeout: cfg.StartupTimeout,
+				Argv: engineArgvModel(dc, cfg.DraftModel, pl.Threads), StartupTimeout: startupTimeout(cfg, cfg.DraftModel),
 				CancelTimeout: cfg.CancelTimeout, StopTimeout: 5 * time.Second, BackoffMin: 500 * time.Millisecond,
 				BackoffMax: 30 * time.Second, StableAfter: time.Minute, CPUs: pl.CPUs, Name: dname, Slots: 1, OnRefused: onRefused,
 			}, reaper, log)

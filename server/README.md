@@ -809,7 +809,7 @@ Every flag has an environment variable; the flag wins.
 | `-request-timeout` | `REQUEST_TIMEOUT` | 5m | per request, including the queue |
 | `-write-timeout` | `WRITE_TIMEOUT` | 30s | how long one write of an answer may wait for the client to read |
 | `-shutdown-timeout` | `SHUTDOWN_TIMEOUT` | 25s | drain time on SIGTERM |
-| `-startup-timeout` | `ENGINE_STARTUP_TIMEOUT` | 2m | model load |
+| `-startup-timeout` | `ENGINE_STARTUP_TIMEOUT` | 2m and the model's bytes at 50 MB/s | time for an engine to load its model (with a Qwen4 model, the PLE table counts too; a draft model's engine has its own); one that takes longer is killed and started again. 22 GB: 9m20s. A value given here is used as it is |
 | `-cancel-timeout` | `ENGINE_CANCEL_TIMEOUT` | 10s | cancel acknowledgement |
 | `-max-body` | `MAX_BODY_BYTES` | 1048576 | request body limit (413) |
 | `-max-pending` | `MAX_PENDING` | 0 | requests whose bodies are read and parsed at once, before the queue; more get 503 (0: workers × `SLOTS` + `QUEUE_SIZE`) |

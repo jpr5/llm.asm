@@ -97,9 +97,13 @@ others have no certificates to check HTTPS with.
 model load; `/readyz` answers 200 once the engine has loaded the model. The
 liveness and startup probes use `/healthz`, so a pod still downloading or
 loading is never restarted, and the readiness probe keeps it out of the
-Service until `/readyz` passes. A model that takes longer than the server's
-`ENGINE_STARTUP_TIMEOUT` (2 minutes; 15 for Qwen3.6-35B-A3B) to load makes
-the server exit and the pod restart: raise it in `env` for slow disks.
+Service until `/readyz` passes.
+
+The server gives the engine 2 minutes, plus the time to read the model's files
+at 50 MB/s, to load the model.  An engine that takes longer is killed and
+started again, and the pod stays unready.  For a slower disk set
+`ENGINE_STARTUP_TIMEOUT` in `env`: it is used as given (the chart sets 15
+minutes for two models).
 
 A model that the GPU engine cannot run (exact mode for a mixture of experts,
 say) ends the server with status 1, so the pod shows `CrashLoopBackOff`; the

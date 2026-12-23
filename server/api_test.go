@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -594,6 +595,56 @@ func TestOtherEndpoints(t *testing.T) {
 		}
 	}
 	_ = s
+}
+
+// The time to load a model grows with its files, unless the user gave one.
+func TestStartupTimeout(t *testing.T) {
+	t.Setenv("ENGINE_STARTUP_TIMEOUT", "")
+	os.Unsetenv("ENGINE_STARTUP_TIMEOUT") // restored by t.Setenv's cleanup
+	dir := t.TempDir()
+	file := func(name string, size int64) string {
+		p := filepath.Join(dir, name)
+		f, err := os.Create(p)
+		if err == nil {
+			err = f.Truncate(size) // sparse: takes no space
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+		return p
+	}
+	model, ple, small := file("model.gguf", 22_000_000_000), file("ple.gguf", 5_000_000_000), file("draft.gguf", 640_000_000)
+	conf := func(args ...string) Config {
+		c, _, err := parseConfig(args, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	for _, c := range []struct {
+		files []string
+		want  time.Duration
+	}{
+		{[]string{model, ""}, 2*time.Minute + 440*time.Second},
+		{[]string{model, ple}, 2*time.Minute + 540*time.Second},
+		{[]string{small}, 2*time.Minute + 12*time.Second},
+		{[]string{filepath.Join(dir, "missing")}, 2 * time.Minute},
+	} {
+		if d := startupTimeout(conf(), c.files...); d != c.want {
+			t.Errorf("%v: %s, want %s", c.files, d, c.want)
+		}
+	}
+	if d := startupTimeout(conf("-startup-timeout", "2m"), model); d != 2*time.Minute {
+		t.Errorf("flag: %s", d)
+	}
+	t.Setenv("ENGINE_STARTUP_TIMEOUT", "90s")
+	if d := startupTimeout(conf(), model, ple); d != 90*time.Second {
+		t.Errorf("environment: %s", d)
+	}
+	if d := startupTimeout(conf("-startup-timeout", "3m"), model); d != 3*time.Minute {
+		t.Errorf("flag over environment: %s", d)
+	}
 }
 
 func TestConfigEnvAndFlags(t *testing.T) {

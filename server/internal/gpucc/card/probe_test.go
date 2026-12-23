@@ -55,6 +55,7 @@ type gpuChannel struct {
 	userd    []byte
 	n        uint32
 	get, put uint32
+	fetched  [][]byte // pushbuffers read ahead, as the card does
 	side     *gpucctest.Side
 	bundle   []byte
 	counters []byte
@@ -221,6 +222,18 @@ func (d *driver) ring(_ *rm, token uint32) {
 		for len(d.card.Rung) > 0 {
 			for _, c := range d.chans {
 				if c.token == d.card.Rung[0] {
+					// The card reads the entries up to the new end, and their
+					// pushbuffers, at once: before any of them has run, and
+					// whatever a semaphore in one of them waits for.
+					for at := (c.get + uint32(len(c.fetched))) % c.n; at != g32(c.userd, 0x8c); at = (at + 1) % c.n {
+						q, s1 := d.at(c.queue+8*uint64(at), 8)
+						e := g64(q, 0)
+						pb, s2 := d.at(e&(1<<40-1), int(e>>42)*4)
+						if s1 != (c.kind == gpucctest.Security) || s2 != s1 {
+							d.t.Fatalf("a queue or pushbuffer in the wrong memory, channel kind %d", c.kind)
+						}
+						c.fetched = append(c.fetched, append([]byte(nil), pb...))
+					}
 					c.put = g32(c.userd, 0x8c)
 				}
 			}
@@ -231,12 +244,7 @@ func (d *driver) ring(_ *rm, token uint32) {
 			if c.get == c.put || !*c.group.on {
 				continue
 			}
-			q, s1 := d.at(c.queue+8*uint64(c.get), 8)
-			e := g64(q, 0)
-			pb, s2 := d.at(e&(1<<40-1), int(e>>42)*4)
-			if s1 != (c.kind == gpucctest.Security) || s2 != s1 {
-				d.t.Fatalf("a queue or pushbuffer in the wrong memory, channel kind %d", c.kind)
-			}
+			pb := c.fetched[0]
 			if d.compute != nil && c.kind == gpucctest.Compute {
 				d.compute(pb)
 			}
@@ -247,7 +255,7 @@ func (d *driver) ring(_ *rm, token uint32) {
 				p32(c.note, 8, 60)
 				return
 			}
-			c.get, busy = (c.get+1)%c.n, true
+			c.get, busy, c.fetched = (c.get+1)%c.n, true, c.fetched[1:]
 		}
 	}
 }

@@ -21,7 +21,6 @@ const (
 	engineVA = 0x4000000000 // the engine's memory, as its own driver places it
 	big      = 2 << 20
 
-	oOrder   = 0x80040 // protected, beside oSetup: copies done before a launch
 	scratch  = dataVA + big
 	scratchN = 1 << 20
 
@@ -35,15 +34,14 @@ const (
 	outN    = 8 << 20
 )
 
-// launchPatience is how long a launch may take: a long prompt's chunk.
-var launchPatience = 30 * time.Second
+// LaunchPatience is how long a launch may take: a long prompt's chunk.
+var LaunchPatience = 30 * time.Second
 
 // Card is the machine's GPU, owned by this process alone.
 type Card struct {
-	p     *probe
-	lock  int
-	next  uint64
-	order uint64
+	p    *probe
+	lock int
+	next uint64
 
 	s      gpucc.Stream // copies in: encrypted, not started
 	at     int          // the half they are in
@@ -247,22 +245,20 @@ func (c *Card) Copy(dst, src, n uint64) error {
 	return c.flush()
 }
 
-// Submit: the copies, then a word that says so; the compute channel waits for
-// that word and runs the pushbuffer.
+// Submit: the copies, and when they are done, the pushbuffer. The compute
+// channel's doorbell has to wait for them, and a semaphore in its queue would
+// not do: the card reads a pushbuffer ahead, as soon as it sees the queue's
+// entry, and this one is among what the copies bring.
 func (c *Card) Submit(va uint64, dwords int) error {
 	if err := c.disarm(); err != nil {
 		return err
 	}
-	c.order++
 	c.starts++
-	c.s.Release(queueVA+oOrder, c.order)
-	if err := c.started(); err != nil {
-		return err
-	}
-	var gate gpucc.Stream
-	gate.Wait(queueVA+oOrder, c.order)
-	if err := c.p.g.add(&gate); err != nil {
-		return err
+	sent := len(c.s.B) > 0
+	if sent {
+		if err := c.started(); err != nil {
+			return err
+		}
 	}
 	if err := c.p.g.entry(va, 4*dwords); err != nil {
 		return err
@@ -270,9 +266,25 @@ func (c *Card) Submit(va uint64, dwords int) error {
 	if err := c.p.e.run(); err != nil {
 		return err
 	}
-	ring(c.p.r, c.p.a.token)
+	if sent {
+		ring(c.p.r, c.p.a.token)
+		if err := c.copied(); err != nil {
+			return err
+		}
+		if err := c.other(); err != nil {
+			return err
+		}
+	}
 	ring(c.p.r, c.p.g.token)
-	return c.other()
+	return nil
+}
+
+// copied waits until the message channel has done all that it was given.
+func (c *Card) copied() error {
+	if n := c.p.a.n; n != 0 && !until(word(c.p.m, oDone+4*int(n%64)), n, nil) {
+		return &refusal{c.p.a.channel, "the message channel did not answer"}
+	}
+	return nil
 }
 
 // out encrypts ranges of protected memory for the CPU, after s, and opens
@@ -324,7 +336,7 @@ func (c *Card) Wait(va, v uint64, back []worker.Back) error {
 	}
 	var s gpucc.Stream
 	s.Wait(va, v)
-	if err := c.out(&s, back, launchPatience); err != nil {
+	if err := c.out(&s, back, LaunchPatience); err != nil {
 		return err
 	}
 	return c.rotate()
@@ -337,18 +349,12 @@ func (c *Card) Fetch(b []byte, va uint64) error {
 	if err := c.flush(); err != nil {
 		return err
 	}
+	if err := c.copied(); err != nil {
+		return err
+	}
 	for len(b) > 0 {
 		n := min(len(b), outN)
-		var s gpucc.Stream
-		{ // the copies before it, on the other channel
-			c.order++
-			c.s.Release(queueVA+oOrder, c.order)
-			if err := c.flush(); err != nil {
-				return err
-			}
-			s.Wait(queueVA+oOrder, c.order)
-		}
-		if err := c.out(&s, []worker.Back{{VA: va, B: b[:n]}}, patience); err != nil {
+		if err := c.out(&gpucc.Stream{}, []worker.Back{{VA: va, B: b[:n]}}, patience); err != nil {
 			return err
 		}
 		va, b = va+uint64(n), b[n:]
@@ -371,8 +377,8 @@ func (c *Card) Arm(pb []byte, state uint64, n int, done uint64) error {
 	if err := c.flush(); err != nil {
 		return err
 	}
-	if k := c.p.a.n; !until(word(c.p.m, oDone+4*int(k%64)), k, nil) {
-		return &refusal{c.p.a.channel, "the message channel did not answer"}
+	if err := c.copied(); err != nil {
+		return err
 	}
 	p, bell := c.p, c.p.turn.Doorbell
 	const o = sharedVA + oTurn
@@ -443,8 +449,10 @@ func (c *Card) rotate() error {
 	if !(inA || inC || outC || keysA || keysC) {
 		return nil
 	}
-	if n := p.a.n; !c.armed && n != 0 && !until(word(p.m, oDone+4*int(n%64)), n, nil) {
-		return &refusal{p.a.channel, "the message channel did not answer"}
+	if !c.armed {
+		if err := c.copied(); err != nil {
+			return err
+		}
 	}
 	if keysA || keysC {
 		if err := p.r.newKeys(p.a.channel, p.c.channel); err != nil {

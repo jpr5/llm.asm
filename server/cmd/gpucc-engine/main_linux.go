@@ -41,6 +41,7 @@ func main() {
 }
 
 func run(prog string, args []string) error {
+	card.LaunchPatience = 10 * time.Second // a test: a launch that hangs is to end it soon
 	start := time.Now()
 	c, err := card.Open(func(f string, a ...any) { fmt.Fprintf(os.Stderr, "gpucc-engine: "+f+"\n", a...) })
 	if err != nil {

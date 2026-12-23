@@ -144,9 +144,9 @@ type run struct {
 func engine(t *testing.T, bell bool, prepare func(*run), args ...string) *run {
 	prog := built(t, "build/gpu/ops_sm120/tieops")
 	r := &run{d: fake(t, bell)}
-	was, wasOK, wasLong := takeCard, ok, launchPatience
-	takeCard, launchPatience = func() (int, error) { return -1, nil }, 5*time.Second
-	defer func() { takeCard, ok, launchPatience = was, wasOK, wasLong }()
+	was, wasOK, wasLong := takeCard, ok, LaunchPatience
+	takeCard, LaunchPatience = func() (int, error) { return -1, nil }, 5*time.Second
+	defer func() { takeCard, ok, LaunchPatience = was, wasOK, wasLong }()
 	var err error
 	if r.c, err = Open(t.Logf); err != nil {
 		t.Fatal(err)
@@ -371,7 +371,7 @@ func TestChangedMessage(t *testing.T) {
 }
 
 // TestLaunchWaits: a launch does not start before what was sent for it is
-// there, also when the card comes to the compute channel first.
+// there, its pushbuffer included, which the card reads as soon as it is rung.
 func TestLaunchWaits(t *testing.T) {
 	d := fake(t, true)
 	was := takeCard
@@ -393,15 +393,15 @@ func TestLaunchWaits(t *testing.T) {
 			t.Error("the launch ran before its data was there")
 		}
 	}
-	rings, held := ring, false
+	rings, late := ring, make(chan bool, 1)
 	ring = func(r *rm, token uint32) {
-		switch token {
-		case c.p.a.token:
-			held = true // its doorbell takes longer to arrive
+		if token == c.p.a.token { // its doorbell takes longer to arrive
+			go func() {
+				time.Sleep(5 * time.Millisecond)
+				rings(r, token)
+				late <- true
+			}()
 			return
-		case c.p.g.token:
-			rings(r, token)
-			token = c.p.a.token
 		}
 		rings(r, token)
 	}
@@ -416,7 +416,7 @@ func TestLaunchWaits(t *testing.T) {
 	if err := c.Submit(va+4096, len(pb.B)/4); err != nil {
 		t.Fatal(err)
 	}
-	if !ran || !held {
+	if <-late; !ran {
 		t.Error("nothing ran")
 	}
 }

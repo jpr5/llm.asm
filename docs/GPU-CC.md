@@ -51,6 +51,11 @@ queue's end pointer. One security-engine pushbuffer decrypts them in that order
 into protected memory and raises a counter in shared memory; the CPU sees it and
 rings the other channel's doorbell.
 
+The doorbell has to wait until the pushbuffer is in place. A semaphore in the queue before it
+does not help: the card reads an entry's pushbuffer ahead, as soon as it sees the queue's new end, and
+then has read what was there before. Our first engine run on a card stood still for this reason; NVIDIA's
+own code sets a flag (SYNC_WAIT) on entries that must not be read ahead.
+
 Answers come back through the copy engine. It waits for the compute channel's
 semaphore in protected memory, encrypts the bytes into shared memory with a tag,
 then copies a counter the CPU left in shared memory to where the CPU watches.

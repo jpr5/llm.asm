@@ -158,6 +158,7 @@ licence:
   - "Nemotron 3 Nano is under the NVIDIA Nemotron Open Model License: commercial use and derivatives allowed; anyone who passes the weights on gives the licence with them and keeps NVIDIA's notice. The GGUF file is NVIDIA's own."
   - "TIE itself is MIT. The 4B server image carries NVIDIA's GGUF file, unmodified, with the licence text and NVIDIA's notice line in `/licenses`."
 limits:
+  - "With no operating system: build the image with `tie build --raw` ([how](/models/build-your-own/)).  The 4B ran this way on AWS, on ARM (m7g.xlarge) and Intel (m7i.xlarge), and gave the container's answers in exact mode.  It uses 7.6 GiB of memory on Intel and 5.3 on ARM: take a machine with 16 GiB."
   - "Not run yet: the 30B-A3B through the server, slots and batched requests, speculative decoding, `/v1/decide` scoring, the 8-bit KV cache, contexts much past the 505-token benchmark prompt."
   - "On x86-64, run on Sapphire Rapids (AVX-512, AMX) and, the 4B only, under Rosetta 2 (AVX2); not on AMD or an AVX2-only CPU."
   - "The 30B-A3B: not run on Graviton4, with the server, or past the 505-token prompt."

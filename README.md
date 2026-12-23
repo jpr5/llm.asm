@@ -94,6 +94,13 @@ curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' \
 
 For a bigger model, put `qwen3-1.7b` or `qwen3-4b` in the tag.  Every published image, with its command: `curl -L https://trustedinference.ai/images`.
 
+On a Linux host with an NVIDIA A10G, L4 or L40S, NVIDIA's driver and its container toolkit:
+
+```bash
+V=$(basename "$(curl -sLo /dev/null -w '%{url_effective}' https://github.com/jpr5/llm.asm/releases/latest)")   # newest release
+docker run --rm --gpus all -p 8080:8080 ghcr.io/jpr5/tie:gpu-qwen3-4b-q4_k_m-$V      # or gpu-qwen3.5-4b-q4_k_m-$V
+```
+
 **Exact mode:** the images pick the fastest mode for the chip, whose answers can differ from exact mode's in the last digits.  Set `TIE_EXACT=1` for exact mode.
 
 ### With no operating system, on AWS
@@ -115,7 +122,7 @@ Azure, Google Cloud, other regions, and checking an image's signature: [docs/DIS
 | | |
 |---|---|
 | **NVIDIA GPU**, no operating system | Qwen3-4B and Qwen3.5-4B on A10G, L4 and L40S, on AWS and Google Cloud: [gpu/README.md](gpu/README.md#ready-made-images) |
-| **NVIDIA GPU**, in a container | `docker run --gpus all` on a Linux host with NVIDIA's driver, or Kubernetes.  You build the image: [gpu/README.md](gpu/README.md#the-gpu-container) |
+| **NVIDIA GPU**, in a container | Ready-made for Qwen3-4B and Qwen3.5-4B ([above](#quick-start)), on Kubernetes too.  Other models with `tie build`: [gpu/README.md](gpu/README.md#the-gpu-container) |
 | **Apple GPU** | `make metal-macos`: [docs/METAL.md](docs/METAL.md) |
 | **Kubernetes** | `helm install tie oci://ghcr.io/jpr5/charts/tie --set model=qwen3-0.6b-q8_0`: [docs/kubernetes.md](docs/kubernetes.md) |
 | **Your own fine-tuned model** | `scripts/tie build` makes the same images we ship: [docs/build-your-own.md](docs/build-your-own.md) |
@@ -139,7 +146,6 @@ On most CPUs and models it's ahead of llama.cpp: 4% to 22% at writing text on Gr
 
 ## What's next
 
-- **Ready-made NVIDIA GPU containers**.  Today you build your own
 - **NVIDIA Blackwell**
 - **Attestation on GPUs**
 - **Google Cloud's newer x86 machines** (C3 and later) for the bare-metal image, which runs on N2 there today

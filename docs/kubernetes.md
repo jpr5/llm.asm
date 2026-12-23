@@ -156,19 +156,21 @@ examples. Several replicas spread with `topologySpreadConstraints`; with
 
 The GPU container ([gpu/README.md](../gpu/README.md), "The GPU container")
 runs on nodes with an A10G, L4 or L40S, NVIDIA's kernel driver, container
-toolkit and [device plugin](https://github.com/NVIDIA/k8s-device-plugin). Build
-it, push it to a registry of yours and install the chart with
-[`examples/nvidia-gpu.yaml`](../deploy/helm/tie/examples/nvidia-gpu.yaml), which
+toolkit and [device plugin](https://github.com/NVIDIA/k8s-device-plugin). Install
+the chart with [`examples/nvidia-gpu.yaml`](../deploy/helm/tie/examples/nvidia-gpu.yaml), which
 asks for one `nvidia.com/gpu` a pod:
 
 ```bash
-WEIGHTS=Qwen3-4B-Q4_K_M.gguf MODEL_NAME=qwen3-4b \
-  sh scripts/gpu/container.sh nvidia-linux REPOSITORY:TAG
-docker push REPOSITORY:TAG
+V=$(basename "$(curl -sLo /dev/null -w '%{url_effective}' https://github.com/jpr5/llm.asm/releases/latest)")   # newest release
 helm install tie deploy/helm/tie --namespace tie --create-namespace \
   -f deploy/helm/tie/examples/nvidia-gpu.yaml \
-  --set image.repository=REPOSITORY,image.tag=TAG
+  --set image.tag=gpu-qwen3-4b-q4_k_m-$V
 ```
+
+For Qwen3.5-4B, set `model=qwen3.5-4b-q4_k_m` and
+`image.tag=gpu-qwen3.5-4b-q4_k_m-$V`.  For another model, build the image
+([gpu/README.md](../gpu/README.md#the-gpu-container)), push it to a registry of
+yours, and set `image.repository=REPOSITORY,image.tag=TAG`.
 
 Where NVIDIA's runtime is not the nodes' default one, as on k3s, add
 `--set runtimeClassName=nvidia` (and give the device plugin's DaemonSet the

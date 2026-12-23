@@ -271,11 +271,16 @@ booted and answered ([docs/DISTRIBUTION.md](../docs/DISTRIBUTION.md), "GPU image
 ## The GPU container
 
 On a Linux host with NVIDIA's kernel driver and NVIDIA's container toolkit,
-one GPU, one command:
+one GPU:
 
 ```sh
-docker run -d --name tie --gpus all -p 8080:8080 -e API_KEY IMAGE
+V=$(basename "$(curl -sLo /dev/null -w '%{url_effective}' https://github.com/jpr5/llm.asm/releases/latest)")   # newest release
+docker run -d --name tie --gpus all -p 8080:8080 -e API_KEY ghcr.io/jpr5/tie:gpu-qwen3-4b-q4_k_m-$V
 ```
+
+`gpu-qwen3-4b-q4_k_m-vVERSION` and `gpu-qwen3.5-4b-q4_k_m-vVERSION` are
+ready-made, signed, from v0.8.4 on.  `API_KEY`, set in your shell, is the
+bearer token.  For another model, build the image:
 
 `WEIGHTS=MODEL.gguf MODEL_NAME=NAME sh scripts/gpu/container.sh nvidia-linux
 IMAGE` makes it, on x86-64 Linux with nasm, binutils, make, python3 and Docker;

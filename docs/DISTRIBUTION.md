@@ -1173,7 +1173,12 @@ says it has no GPU, and pushes nothing. With `-f push=true`, on a version tag
 only, it pushes `ghcr.io/OWNER/IMAGE:gpu-ROW-vVERSION`, refuses a tag that
 exists, signs the digest (keyless) and verifies the signature. The runners have
 no GPU: run each image on one (13 exact requests, docs/GPU-OPS.md) before
-pushing. The workflow has not been run yet.
+pushing. The ready-made images of v0.8.4, `gpu-qwen3-4b-q4_k_m-v0.8.4` and
+`gpu-qwen3.5-4b-q4_k_m-v0.8.4`, came from it.  The README, the site and the
+chart's example take the newest release's tag, so run it with `push=true` for
+every release.  To check a signature, use the command
+[above](#what-a-user-runs-to-verify) with `gpu-container\.yml` in place of
+`release\.yml`.
 
 ## Licences of what is shipped
 

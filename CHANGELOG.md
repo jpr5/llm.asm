@@ -15,8 +15,8 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - Images, downloads and the Helm chart are signed with cosign 3, in its new format.  Check them with cosign 3.1.3 or newer, or with 2.6.5 or newer of the 2.x line.  An older one may not find or read them.  Signatures of earlier releases stay as they are, and the same commands check them ([docs](docs/DISTRIBUTION.md#what-a-user-runs-to-verify)).
 
 **Fixed**
-- On NVIDIA GPUs, Qwen3's 128K files ran without their RoPE scaling (YaRN), so answers weren't the CPU's.  Both modes apply it now.
-- On NVIDIA GPUs, exact mode's bytes weren't the CPU's for a file that mixes types inside a layer in an unusual way, such as Q8_0 `attn_v` beside Q4_K `attn_q` and `attn_k`.  The usual Q4_K_M, Q6_K and Q8_0 files were right.
+- On NVIDIA and AMD GPUs, a Qwen3 file with YaRN scaling, such as Unsloth's Qwen3-8B-128K, ran without that scaling, in fast and exact mode.  Its answers were wrong, and an exact mode receipt from one doesn't replay on a CPU.  The scaling is applied now.  Files without YaRN aren't affected, and CPUs always applied it.
+- On NVIDIA and AMD GPUs, exact mode didn't give the CPU's answers for a file that mixes weight types inside a layer in an unusual way: `attn_q`, `attn_k` and `attn_v` of different types, or `ffn_gate` and `ffn_up`.  An `attn_v` in Q6_K beside Q4_K is the usual mix and was right.  So were the usual Q4_K_M, Q6_K and Q8_0 files, and fast mode.
 
 ## v0.8.6 (December 23, 2026)
 

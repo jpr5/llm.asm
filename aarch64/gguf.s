@@ -63,6 +63,8 @@
         .equ    MR_TPL_qwen3,   6               // the hashes of a template set
         .equ    MR_TPL_qwen35,  7
         .equ    MR_TPL_qwen4,   8
+        .equ    MR_FAMTEXT,     12              // the names of the families, and gg_families (FAM_*)
+        .equ    MR_FAMTAB,      13
         .equ    MR_P_std_norm1, 20              // programs (MR_PROG)
         .equ    MR_P_std_qknorm,21
         .equ    MR_P_std_bias,  22
@@ -153,6 +155,56 @@ mr_k9_\id:
         .elseif MR_PASS == MR_KEYTAB
         .quad   mr_k1_\id, mr_k2_\id, mr_k3_\id, mr_k4_\id, mr_k5_\id
         .quad   mr_k6_\id, mr_k7_\id, mr_k8_\id, mr_k9_\id
+        .endif
+.endm
+.macro  MR_SET id, value:vararg
+        .if     MR_PASS == MR_NUM
+        .equ    \id, \value
+        .endif
+.endm
+// gg_families: a name, its length, GA_*, the variant's word in g_gg (0: none) and its
+// value, 1 for a mixture of experts, the required keys, the key before the family's own nine
+        .equ    FAM_NAME,       0
+        .equ    FAM_LEN,        8
+        .equ    FAM_GA,         16
+        .equ    FAM_VAR,        24
+        .equ    FAM_VAL,        32
+        .equ    FAM_MOE,        40
+        .equ    FAM_NEED,       48
+        .equ    FAM_KEYS,       56
+        .equ    FAM_SIZE,       64
+        .equ    FAMV_PLAIN,     0               // the variants: word, value, experts
+        .equ    FAMV_MOE,       1
+        .equ    FAMV_NEXT,      2
+        .equ    FAMV_Q3M,       3
+        .equ    FAMV_Q4X,       4
+        .equ    FAMV_NEMO1,     5
+        .equ    FAMV_NEMO2,     6
+.macro  MR_FAMILY id, ga, text, variant, need, keys, build
+        .if     MR_PASS == MR_NUM
+        .equ    GA_\id, \ga
+        .elseif MR_PASS == MR_FAMTEXT
+mr_f_\id:
+        .ascii  "\text"
+mr_fe_\id:
+        .elseif MR_PASS == MR_FAMTAB
+        .quad   mr_f_\id, mr_fe_\id - mr_f_\id, \ga
+        .if     FAMV_\variant == FAMV_NEXT
+        .quad   GG_NEXT, 1, 1
+        .elseif FAMV_\variant == FAMV_Q3M
+        .quad   GG_Q3M, 1, 1
+        .elseif FAMV_\variant == FAMV_Q4X
+        .quad   GG_Q4X, 1, 1
+        .elseif FAMV_\variant == FAMV_MOE
+        .quad   0, 0, 1
+        .elseif FAMV_\variant == FAMV_NEMO1
+        .quad   GG_NEMO, 1, 0
+        .elseif FAMV_\variant == FAMV_NEMO2
+        .quad   GG_NEMO, 2, 0
+        .else
+        .quad   0, 0, 0
+        .endif
+        .quad   \need, \keys
         .endif
 .endm
 .macro  MR_TPL set, hash, build
@@ -317,7 +369,8 @@ MR_HEAD    .req    x21
                                                 // Qwen3 attention in every layer, experts without a
                                                 // shared one; its keys read as the qwen35moe ones
         .equ    GG_Q4X,         976             // 1: general.architecture qwen4exp (GG_MOE 1, GG_ARCH 2)
-        .equ    GG_SIZE,        984
+        .equ    GG_FAM,         984             // the file's entry in gg_families
+        .equ    GG_SIZE,        992
         // tensor record (gg_tens): layer * TN_PER_LAYER + kind; then the embedding, the final norm
         .equ    TN_OFF,         0               // offset in the data section
         .equ    TN_TYPE,        8
@@ -338,17 +391,9 @@ MR_HEAD    .req    x21
         .equ    TN_OHCD,        TN_EMB + 9      // output_hc_up (the hyper-connection mixer
         .equ    TN_OHCU,        TN_EMB + 10     // before the LM head)
         .equ    TN_COUNT,       TN_EMB + 11
-        .equ    KEY_REQUIRED,   0x7FFF          // keys 0..14
         .equ    TOK_BYTE,       6
         .equ    KEY_SEEN,       64              // keys from here on have no bit in GG_HAVE (never required)
-        .equ    GA_GEMMA4,      7               // gemma4 (Gemma 4 12B, 31B, E2B, E4B, 26B-A4B; text)
-        .equ    GA_GRANITEH,    9               // granitehybrid (Granite 4.0-H: Mamba-2 and attention)
         .equ    PFX_GH,         512             // GG_PFX bit of a granitehybrid.* key
-        .equ    GA_GPTOSS,      8               // gpt-oss (gpt-oss-20b, gpt-oss-120b)
-        .equ    GA_LLAMA,       3               // GG_ARCH: 1 qwen3, 2 qwen35, 3 llama, 4 qwen2, 5 granite, 6 phi3
-        .equ    GA_QWEN2,       4
-        .equ    GA_GRANITE,     5
-        .equ    GA_PHI3,        6
 
 // ----------------------------------------------------------------------------
 // Unwinding. Each entry point saves x19-x28 in a 96-byte frame, notes sp in
@@ -1375,130 +1420,27 @@ gg_parse:
 91:
         mov     x24, x0
         mov     x25, x1
-        ADDR    x2, gg_s_qwen4exp               // qwen4exp (Qwen4): the qwen35moe layers inside
-        mov     x3, #8                          // hyper-connections, its keys under its own
-        bl      gg_eq                           // prefix (gg_alias_q4), its own tensors (qwen4.inc)
-        cbz     x0, 96f
-        mov     x9, #1
-        str     x9, [x20, #GG_Q4X]
-        b       95f
-96:
+        ADDR    x26, gg_families
+92:
+        ldp     x2, x3, [x26, #FAM_NAME]
+        cbz     x2, 97f
         mov     x0, x24
         mov     x1, x25
-        ADDR    x2, gg_s_qwen3next              // qwen3next: the qwen35moe layers, its keys under
-        mov     x3, #9                          // its own prefix (gg_alias9)
         bl      gg_eq
-        cbz     x0, 94f
-        mov     x9, #1
-        str     x9, [x20, #GG_NEXT]
-        b       95f
-94:
-        mov     x0, x24                         // qwen3moe: Qwen3 attention layers with a mixture
-        mov     x1, x25                         // of experts and no shared expert, read as a
-        ADDR    x2, gg_s_qwen3moe               // qwen35moe file with no DeltaNet layers; its keys
-        mov     x3, #8                          // under its own prefix (gg_alias_q3m)
-        bl      gg_eq
-        cbz     x0, 941f
-        mov     x9, #1
-        str     x9, [x20, #GG_Q3M]
-        b       95f
-941:
-        mov     x0, x24
-        mov     x1, x25
-        ADDR    x2, gg_s_qwen35moe              // qwen35moe: Qwen3.5 layers with a mixture of experts
-        mov     x3, #9
-        bl      gg_eq
-        cbz     x0, 93f
-95:
-        mov     x9, #1
-        str     x9, [x20, #GG_MOE]
-        mov     x9, #2
-        b       92f
-93:
-        mov     x0, x24
-        mov     x1, x25
-        ADDR    x2, gg_s_qwen35                 // "qwen3": its first five characters
-        mov     x3, #5
-        bl      gg_eq
-        mov     x9, #1
-        cbnz    x0, 92f
-        mov     x0, x24
-        mov     x1, x25
-        ADDR    x2, gg_s_qwen35
-        mov     x3, #6
-        bl      gg_eq
-        mov     x9, #2
-        cbnz    x0, 92f
-        mov     x0, x24
-        mov     x1, x25
-        ADDR    x2, gg_s_llama
-        mov     x3, #5
-        bl      gg_eq
-        mov     x9, #GA_LLAMA
-        cbnz    x0, 92f
-        mov     x0, x24
-        mov     x1, x25
-        ADDR    x2, gg_s_qwen2
-        mov     x3, #5
-        bl      gg_eq
-        mov     x9, #GA_QWEN2
-        cbnz    x0, 92f
-        mov     x0, x24
-        mov     x1, x25
-        ADDR    x2, gg_s_granite
-        mov     x3, #7
-        bl      gg_eq
-        mov     x9, #GA_GRANITE
-        cbnz    x0, 92f
-        mov     x0, x24
-        mov     x1, x25
-        ADDR    x2, gg_s_phi3
-        mov     x3, #4
-        bl      gg_eq
-        mov     x9, #GA_PHI3
-        cbnz    x0, 92f
-        mov     x0, x24
-        mov     x1, x25
-        ADDR    x2, gg_s_gemma4
-        mov     x3, #6
-        bl      gg_eq
-        mov     x9, #GA_GEMMA4
-        cbnz    x0, 92f
-        mov     x0, x24
-        mov     x1, x25
-        ADDR    x2, gg_s_gptoss
-        mov     x3, #7
-        bl      gg_eq
-        mov     x9, #GA_GPTOSS
-        cbnz    x0, 92f
-        mov     x0, x24
-        mov     x1, x25
-        ADDR    x2, gg_s_graniteh
-        mov     x3, #13
-        bl      gg_eq
-        mov     x9, #GA_GRANITEH
-        cbnz    x0, 92f
-        mov     x0, x24                         // nemotron_h: granitehybrid's layers one block
-        mov     x1, x25                         // each (GG_NEMO 1), nemotron_h_moe: experts in
-        ADDR    x2, gg_s_nemoh                  // the FFN blocks (2)
-        mov     x3, #10
-        bl      gg_eq
-        mov     x10, #1
-        cbnz    x0, 96f
-        mov     x0, x24
-        mov     x1, x25
-        ADDR    x2, gg_s_nemoh
-        mov     x3, #14
-        bl      gg_eq
-        mov     x10, #2
-        cbz     x0, 97f
-96:
-        str     x10, [x20, #GG_NEMO]
-        mov     x9, #GA_GRANITEH
-        b       92f
+        cbnz    x0, 93f
+        add     x26, x26, #FAM_SIZE
+        b       92b
 97:
         FAIL    gg_e_arch
-92:
+93:
+        str     x26, [x20, #GG_FAM]
+        ldp     x9, x10, [x26, #FAM_VAR]
+        cbz     x9, 94f
+        str     x10, [x20, x9]
+94:
+        ldr     x9, [x26, #FAM_MOE]
+        str     x9, [x20, #GG_MOE]
+        ldr     x9, [x26, #FAM_GA]
         str     x9, [x20, #GG_ARCH]
         b       .Lkv
 .Lkv_template:
@@ -2190,16 +2132,12 @@ gg_parse:
 1:
         ldr     x9, [x20, #GG_HAVE]
         ldr     x11, [x20, #GG_ARCH]
-        mov     x12, #KEY_REQUIRED
-        cmp     x11, #2
-        b.ne    13f
-        ldr     x10, [x20, #GG_Q3M]             // and keys 16..22 (qwen3moe: none of them)
-        cbnz    x10, 131f
-        movk    x12, #0x7F, lsl #16
-131:
-        ldr     x10, [x20, #GG_MOE]             // qwen35moe: no feed_forward_length; the four
-        cbz     x10, 13f                        // expert keys instead (qwen3moe: no shared width)
-        bic     x12, x12, #(1 << 4)
+        ldr     x12, [x20, #GG_FAM]
+        mov     x0, #KEY_ARCH                   // (no general.architecture: no family)
+        cbz     x12, gg_fail_key
+        ldr     x12, [x12, #FAM_NEED]
+        ldr     x10, [x20, #GG_MOE]             // qwen35moe: the four expert keys (qwen3moe:
+        cbz     x10, 13f                        // no shared width)
         ldr     x10, [x20, #GG_MOEHAVE]
         mvn     x10, x10
         ldr     x13, [x20, #GG_Q3M]
@@ -2214,28 +2152,15 @@ gg_parse:
         add     x0, x0, #KEY_MOE_X
         b       gg_fail_key
 13:
-        cmp     x11, #GA_LLAMA                  // llama, qwen2, granite: key_length may be
-        b.lo    14f                             // absent (head_dim = dim / heads); the
-        bic     x12, x12, #(1 << 7)             // pre-tokenizer must be named
-        orr     x12, x12, #(1 << KEY_PRE)
-        cmp     x11, #GA_GRANITE                // granite: and its four scales
-        b.ne    140f
-        orr     x12, x12, #(0xF << KEY_GSCALE)
-140:
-        cmp     x11, #GA_GRANITEH               // granitehybrid: and its scales and the five
-        b.ne    141f                            // ssm keys (16..20)
-        orr     x12, x12, #(0x1F << KEY_Q35_FIRST)
-        ldr     x10, [x20, #GG_NEMO]            // nemotron_h: no scales, no RoPE base (its
-        cbnz    x10, 142f                       // attention has no RoPE)
-        orr     x12, x12, #(0xF << KEY_GSCALE)
-        b       141f
-142:
-        bic     x12, x12, #(1 << 9)
+        ldr     x10, [x20, #GG_NEMO]            // nemotron_h: no RoPE base
+        cbz     x10, 141f
         tbnz    x9, #9, 141f
         movz    w10, #0x4000                    // (10000.0 for the tables nothing reads)
         movk    w10, #0x461C, lsl #16
         str     x10, [x20, #GG_THETA]
 141:
+        cmp     x11, #GA_LLAMA
+        b.lo    14f
         ldr     x10, [x20, #GG_SPM]             // SentencePiece: scores, no merges, any
         cbz     x10, 14f                        // pre-tokenizer (llama.cpp reads none)
         bic     x12, x12, #(1 << 13)
@@ -2264,30 +2189,8 @@ gg_parse:
         sub     x9, x0, #1
         cmp     x9, #9
         b.hs    15f
-        mov     x9, #KEY_ALIAS                  // a dimension key: its name under the file's prefix
-        cmp     x11, #2
-        b.eq    151f
-        mov     x9, #KEY_LLAMA
-        cmp     x11, #GA_LLAMA
-        b.eq    151f
-        mov     x9, #KEY_QWEN2
-        cmp     x11, #GA_QWEN2
-        b.eq    151f
-        mov     x9, #KEY_GRANITE
-        cmp     x11, #GA_GRANITE
-        b.eq    151f
-        mov     x9, #KEY_PHI3
-        cmp     x11, #GA_PHI3
-        b.eq    151f
-        mov     x9, #KEY_GO
-        cmp     x11, #GA_GPTOSS
-        b.eq    151f
-        mov     x9, #KEY_GEMMA
-        cmp     x11, #GA_GEMMA4
-        b.eq    151f
-        mov     x9, #(KEY_GH - 1)
-        cmp     x11, #GA_GRANITEH
-        b.ne    15f
+        ldr     x9, [x20, #GG_FAM]              // one of the nine: its name under the file's prefix
+        ldr     x9, [x9, #FAM_KEYS]
 151:
         add     x0, x0, x9
 15:
@@ -8113,7 +8016,6 @@ gg_lookup:
 gg_scalar_size: .byte   1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8
 // offsets in g_gg of the header's dim, hidden_dim, n_layers, n_heads, n_kv_heads, head_dim
 gg_hdr_fields:  .byte   GG_EMB, GG_FF, GG_BLOCKS, GG_HEADS, GG_HEADS_KV, GG_KEY_LEN
-gg_s_qwen35:    .ascii  "qwen35"
 gg_s_gpt2:      .ascii  "gpt2"
 gg_s_byte:      .ascii  "<0x"
 gg_hexdig:      .ascii  "0123456789ABCDEF"
@@ -8126,10 +8028,8 @@ gg_s_qwen2:     .ascii  "qwen2"
 gg_s_llamabpe:  .ascii  "llama-bpe"
 gg_s_r1qwen:    .ascii  "deepseek-r1-qwen"
 gg_s_none:      .ascii  "none"
-gg_s_granite:   .ascii  "granite"
 gg_s_smollm:    .ascii  "smollm"
 gg_s_refact:    .ascii  "refact"
-gg_s_phi3:      .ascii  "phi3"
 gg_s_gpt4o:     .ascii  "gpt-4o"
 gg_s_tekken:    .ascii  "tekken"
 gg_s_pixtral:   .ascii  "pixtral"
@@ -8143,7 +8043,6 @@ gg_n_ohcd:      .asciz  "output_hc_down.weight"
 gg_n_ohcu:      .asciz  "output_hc_up.weight"
 gg_s_qwen35moe: .ascii  "qwen35moe"
 gg_s_gemma4:    .ascii  "gemma4"
-gg_s_gptoss:    .ascii  "gpt-oss"
 gg_s_yarn:      .ascii  "yarn"
 gg_s_graniteh:  .ascii  "granitehybrid"
 gg_s_nemoh:     .ascii  "nemotron_h_moe."
@@ -8179,6 +8078,7 @@ gg_spec_texts:
         .byte   4, 0xC4, 0x8A, 0xC4, 0x8A       // "\n\n"
         .balign 16
         MR_READ MR_TEXT
+        MR_READ MR_FAMTEXT
 gg_x1:          .asciz  "attn_q_norm.weight"
 gg_s_qwen3next: .ascii  "qwen3next"
 gg_s_qwen3moe:  .ascii  "qwen3moe"
@@ -8278,6 +8178,9 @@ gg_fmt_tab:                                     // by MF_*, FT_*
         FMT     gg_d_q5_1, 0, MR_TB_Q5_1, MR_TN_Q5_1, 0  // Q5_1
         FMT     gg_d_iq4nl, 0, MR_TB_IQ4_NL, MR_TN_IQ4_NL, 0  // IQ4_NL
         FMT     gg_d_iq4xs, 0, MR_TB_IQ4_XS, MR_TN_IQ4_XS, 0  // IQ4_XS
+gg_families:
+        MR_READ MR_FAMTAB
+        .quad   0
 gg_keys:
         MR_READ MR_KEYTAB
         .quad   0

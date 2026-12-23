@@ -194,6 +194,8 @@ global g_q4cr
 %define MR_TPL_qwen3    6               ; the hashes of a template set
 %define MR_TPL_qwen35   7
 %define MR_TPL_qwen4    8
+%define MR_FAMTEXT      12              ; the names of the families, and gg_families (FAM_*)
+%define MR_FAMTAB       13
 %define MR_GROUPS       9               ; the matrices of the programs: a kind's group (gg_group_of),
 %define MR_Q6BYTES      10              ; a group's Q6_K rows (gg_q6r, gg_e_q6reg)
 %define MR_Q6ROWS       11
@@ -273,6 +275,59 @@ mr_k_%1_%[mr_i]_e:
     dq mr_k_%1_%[mr_i], mr_k_%1_%[mr_i]_e - mr_k_%1_%[mr_i]
 %endif
 %endrep
+%endif
+%endif
+%endmacro
+%macro MR_SET 2+
+%if MR_PASS == MR_NUM
+%assign %1 %2
+%endif
+%endmacro
+; gg_families: a name, its length, GA_* (0: not in this build of the engine), the
+; variant's word and its value, 1 for a mixture of experts, the required keys,
+; the key before the family's own nine
+%define FAM_NAME        0
+%define FAM_LEN         8
+%define FAM_GA          16
+%define FAM_VAR         24
+%define FAM_VAL         32
+%define FAM_MOE         40
+%define FAM_NEED        48
+%define FAM_KEYS        56
+%define FAM_SIZE        64
+%macro MR_FAMILY 7
+%if MR_PASS == MR_NUM
+%assign GA_%1 %2
+%elif (%7) & MR_BUILD
+%if MR_PASS == MR_FAMTEXT
+mr_f_%1: db %3
+mr_f_%1_e:
+%elif MR_PASS == MR_FAMTAB
+%assign mr_ga %2
+%if ARCH_GG
+%if GM_ON == 0 && (mr_ga == GA_GEMMA4 || mr_ga == GA_GPTOSS)
+%assign mr_ga 0
+%elif GH_ON == 0 && mr_ga == GA_GRANITEH
+%assign mr_ga 0
+%endif
+%endif
+    dq      mr_f_%1, mr_f_%1_e - mr_f_%1, mr_ga
+%ifidn %4, NEXT
+    dq      gg_next, 1, 1
+%elifidn %4, Q3M
+    dq      gg_q3m, 1, 1
+%elifidn %4, Q4X
+    dq      gg_q4x, 1, 1
+%elifidn %4, MOE
+    dq      0, 0, 1
+%elifidn %4, NEMO1
+    dq      gg_nemo, 1, 0
+%elifidn %4, NEMO2
+    dq      gg_nemo, 2, 0
+%else
+    dq      0, 0, 0
+%endif
+    dq      %5, %6
 %endif
 %endif
 %endmacro
@@ -474,16 +529,8 @@ MR_READ MR_NUM
 %define GG_NGO          10
 %define KEY_GH          (KEY_GH9 + 1)   ; keys 1..9 under the granitehybrid prefix, then its scales, its
                                         ; ssm keys (as 16..20), expert_count, rope.scaling.finetuned
-%define GA_GRANITEH     9               ; granitehybrid (Granite 4.0-H: Mamba-2 and attention)
 %endif
-%define KEY_REQUIRED    0x7FFF          ; keys 0..14
 %define KEY_SEEN        64              ; keys from here on have no gg_have bit (none is required)
-%define GA_LLAMA        3               ; gg_arch: 1 qwen3, 2 qwen35, 3 llama, 4 qwen2, 5 granite, 6 phi3
-%define GA_QWEN2        4
-%define GA_GRANITE      5
-%define GA_PHI3         6
-%define GA_GEMMA4       7               ; gemma4 (Gemma 4 12B, 31B, E2B, E4B, 26B-A4B; text)
-%define GA_GPTOSS       8               ; gpt-oss (gpt-oss-20b, gpt-oss-120b)
 %define ET_MX           5               ; MXFP4 rows (matmul_mx.inc)
 
 ; header fields (the build's constants.inc defines some of them for one build only)
@@ -1823,180 +1870,41 @@ gg_parse:
 .arch:
     mov     r13, rax
     mov     r14, rdx
-%ifdef QWEN35
-    mov     rdi, r13                    ; qwen3next: the qwen35moe layers, its keys under
-    mov     rsi, r14                    ; its own prefix (gg_alias9)
-    lea     rdx, [rel gg_s_qwen3next]
-    mov     ecx, 9
-    call    gg_eq
-    test    eax, eax
-    jz      .arch_nnext
-    mov     qword [rel gg_next], 1
-    jmp     .arch_moe
-.arch_nnext:
-    mov     rdi, r13                    ; qwen3moe: Qwen3 attention layers with a mixture of
-    mov     rsi, r14                    ; experts and no shared expert, read as a qwen35moe
-    lea     rdx, [rel gg_s_qwen3moe]    ; file with no DeltaNet layers; its keys under its own
-    mov     ecx, 8                      ; prefix (gg_alias_q3m)
-    call    gg_eq
-    test    eax, eax
-    jz      .arch_nq3m
-    mov     qword [rel gg_q3m], 1
-    jmp     .arch_moe
-.arch_nq3m:
-    mov     rdi, r13                    ; qwen4exp (Qwen4): the qwen35moe layers inside
-    mov     rsi, r14                    ; hyper-connections, its keys under its own prefix
-    lea     rdx, [rel gg_s_qwen4exp]    ; (gg_alias_q4), its own tensors (gg_walk_q4)
-    mov     ecx, 8
-    call    gg_eq
-    test    eax, eax
-    jz      .arch_nq4
-    mov     qword [rel gg_q4x], 1
-    jmp     .arch_moe
-.arch_nq4:
-    mov     rdi, r13                    ; qwen35moe: Qwen3.5 layers with a mixture of experts
-    mov     rsi, r14
-    lea     rdx, [rel gg_s_qwen35moe]
-    mov     ecx, 9
-    call    gg_eq
-    mov     ebx, 2
-    test    eax, eax
-    jz      .arch_nmoe
-.arch_moe:
-    mov     ebx, 2
-    mov     qword [rel gg_moe], 1
-    jmp     .arch_ok
-.arch_nmoe:
-%endif
-    mov     rdi, r13
-    mov     rsi, r14
-    lea     rdx, [rel gg_s_qwen35]      ; "qwen3": its first five characters
-    mov     ecx, 5
-    call    gg_eq
-    mov     ebx, 1
-    test    eax, eax
-    jnz     .arch_ok
-    mov     rdi, r13
-    mov     rsi, r14
-    lea     rdx, [rel gg_s_qwen35]
-    mov     ecx, 6
-    call    gg_eq
-    mov     ebx, 2
-    test    eax, eax
-    jnz     .arch_ok
-    mov     rdi, r13
-    mov     rsi, r14
-    lea     rdx, [rel gg_s_llama]
-    mov     ecx, 5
-    call    gg_eq
-    mov     ebx, GA_LLAMA
-    test    eax, eax
-    jnz     .arch_ok
-    mov     rdi, r13
-    mov     rsi, r14
-    lea     rdx, [rel gg_s_qwen2]
-    mov     ecx, 5
-    call    gg_eq
-    mov     ebx, GA_QWEN2
-    test    eax, eax
-    jnz     .arch_ok
-    mov     rdi, r13
-    mov     rsi, r14
-    lea     rdx, [rel gg_s_granite]
-    mov     ecx, 7
-    call    gg_eq
-    mov     ebx, GA_GRANITE
-    test    eax, eax
-    jnz     .arch_ok
-    mov     rdi, r13
-    mov     rsi, r14
-    lea     rdx, [rel gg_s_phi3]
-    mov     ecx, 4
-    call    gg_eq
-    mov     ebx, GA_PHI3
-    test    eax, eax
-    jnz     .arch_ok
-%ifndef QWEN35
-    mov     rdi, r13
-    mov     rsi, r14
-    lea     rdx, [rel gg_s_gemma4]
-    mov     ecx, 6
-    call    gg_eq
-    mov     ebx, GA_GEMMA4
-    test    eax, eax
-    jnz     .arch_ok
-    mov     rdi, r13
-    mov     rsi, r14
-    lea     rdx, [rel gg_s_gptoss]
-    mov     ecx, 7
-    call    gg_eq
-    mov     ebx, GA_GPTOSS
-    test    eax, eax
-    jnz     .arch_ok
-%if GH_ON
-    mov     rdi, r13
-    mov     rsi, r14
-    lea     rdx, [rel gg_s_graniteh]
-    mov     ecx, 13
-    call    gg_eq
-    mov     ebx, GA_GRANITEH
-    test    eax, eax
-    jnz     .arch_ok
-    mov     rdi, r13                    ; nemotron_h: granitehybrid's layers one block
-    mov     rsi, r14                    ; each (gg_nemo 1), nemotron_h_moe: experts in
-    lea     rdx, [rel gg_s_nemoh]       ; the FFN blocks (2)
-    mov     ecx, 10
-    call    gg_eq
-    mov     r8d, 1
-    test    eax, eax
-    jnz     .arch_nm
-    mov     rdi, r13
-    mov     rsi, r14
-    lea     rdx, [rel gg_s_nemoh]
-    mov     ecx, 14
-    call    gg_eq
-    mov     r8d, 2
-    test    eax, eax
+    lea     rbx, [rel gg_families]
+.arch_lp:
+    mov     rdx, [rbx + FAM_NAME]
+    test    rdx, rdx
     jz      .arch_bad
-.arch_nm:
-    mov     [rel gg_nemo], r8
-    mov     ebx, GA_GRANITEH
-    jmp     .arch_ok
+    mov     rcx, [rbx + FAM_LEN]
+    mov     rdi, r13
+    mov     rsi, r14
+    call    gg_eq
+    test    eax, eax
+    jnz     .arch_ok
+    add     rbx, FAM_SIZE
+    jmp     .arch_lp
 .arch_bad:
-%else
-    mov     rdi, r13                    ; granitehybrid, nemotron_h(_moe): not in this
-    mov     rsi, r14                    ; build (GH_ON)
-    lea     rdx, [rel gg_s_graniteh]
-    mov     ecx, 13
-    call    gg_eq
-    test    eax, eax
-    jnz     .arch_isa
-    mov     rdi, r13
-    mov     rsi, r14
-    lea     rdx, [rel gg_s_nemoh]
-    mov     ecx, 10
-    call    gg_eq
-    test    eax, eax
-    jnz     .arch_isa
-    mov     rdi, r13
-    mov     rsi, r14
-    lea     rdx, [rel gg_s_nemoh]
-    mov     ecx, 14
-    call    gg_eq
-    test    eax, eax
-    jz      .arch_bad
+    FAIL    gg_e_arch
+%if ARCH_GG && (GM_ON == 0 || GH_ON == 0)
 .arch_isa:
     FAIL    gg_e_isa
-.arch_bad:
 %endif
-%endif
-    FAIL    gg_e_arch
 .arch_ok:
-%if ARCH_GG && GM_ON == 0
-    cmp     ebx, GA_GEMMA4              ; Gemma 4, gpt-oss: not in this build (GM_ON)
-    je      .arch_isa
-    cmp     ebx, GA_GPTOSS
-    je      .arch_isa
+    mov     [rel gg_fam], rbx
+    mov     rax, [rbx + FAM_VAR]
+    test    rax, rax
+    jz      .arch_plain
+    mov     rcx, [rbx + FAM_VAL]
+    mov     [rax], rcx
+.arch_plain:
+%ifdef QWEN35
+    mov     rax, [rbx + FAM_MOE]
+    mov     [rel gg_moe], rax
+%endif
+    mov     rbx, [rbx + FAM_GA]
+%if ARCH_GG && (GM_ON == 0 || GH_ON == 0)
+    test    ebx, ebx
+    jz      .arch_isa
 %endif
     mov     [rel gg_arch], rbx
     jmp     .kv
@@ -2274,19 +2182,16 @@ gg_parse:
 %endif
     mov     rax, [rel gg_have]
     mov     rbx, [rel gg_arch]
-    mov     ecx, KEY_REQUIRED
-    cmp     ebx, 2
-    jne     .req_fam
+    mov     rcx, [rel gg_fam]
+    test    rcx, rcx                    ; (no general.architecture: no family)
+    jnz     .req_named
+    mov     eax, KEY_ARCH
+    jmp     gg_fail_key
+.req_named:
+    mov     rcx, [rcx + FAM_NEED]
 %ifdef QWEN35
-    cmp     qword [rel gg_q3m], 0       ; and keys 16..22 (qwen3moe: none of them)
-    jne     .req_q35
-%endif
-    or      ecx, 0x7F << 16
-.req_q35:
-%ifdef QWEN35
-    cmp     qword [rel gg_moe], 0       ; qwen35moe: no feed_forward_length; the four
-    je      .req_fam                    ; expert keys instead (qwen3moe: no shared width)
-    and     ecx, ~(1 << 4)
+    cmp     qword [rel gg_moe], 0       ; qwen35moe: the four expert keys (qwen3moe: no
+    je      .req_nmoex                  ; shared width)
     mov     rdx, [rel gg_moehave]
     not     rdx
     mov     r8d, 0xF
@@ -2294,38 +2199,23 @@ gg_parse:
     cmp     qword [rel gg_q3m], 0
     cmovne  r8d, r9d
     and     edx, r8d
-    jz      .req_fam
+    jz      .req_nmoex
     bsf     eax, edx
     add     eax, KEY_MOE_X
     jmp     gg_fail_key
-%endif
-.req_fam:
-    cmp     ebx, GA_LLAMA               ; llama, qwen2, granite, phi3: key_length may be
-    jb      .req                        ; absent (head_dim = dim / heads); the
-    and     ecx, ~(1 << 7)              ; pre-tokenizer must be named
-    bts     rcx, KEY_PRE
-    cmp     ebx, GA_GRANITE             ; granite: and its four scales
-    jne     .req_gh
-    mov     rdx, 0xF << KEY_GSCALE
-    or      rcx, rdx
-.req_gh:
-%ifndef QWEN35
-    cmp     ebx, GA_GRANITEH            ; granitehybrid: and its scales and the five
-    jne     .req_spm                    ; ssm keys (16..20)
-    mov     rdx, (0xF << KEY_GSCALE) | (0x1F << KEY_Q35_FIRST)
-    cmp     qword [rel gg_nemo], 0      ; nemotron_h: no scales, no RoPE base (its
-    je      .req_gh_or                  ; attention has no RoPE)
-    mov     rdx, 0x1F << KEY_Q35_FIRST
-    btr     rcx, 9
+.req_nmoex:
+%else
+    cmp     qword [rel gg_nemo], 0      ; nemotron_h: no RoPE base
+    je      .req_rope
     bt      rax, 9
-    jc      .req_gh_or
+    jc      .req_rope
     mov     qword [rel gg_val + 9*8], 0x461C4000 ; (10000.0 for the tables nothing reads)
-.req_gh_or:
-    or      rcx, rdx
+.req_rope:
 %endif
-.req_spm:
     cmp     qword [rel gg_spm], 0       ; SentencePiece: scores, no merges, any
     je      .req                        ; pre-tokenizer (llama.cpp reads none)
+    cmp     ebx, GA_LLAMA
+    jb      .req
     btr     rcx, 13
     btr     rcx, KEY_PRE
     bts     rcx, KEY_SCORES
@@ -2356,37 +2246,11 @@ gg_parse:
     jmp     gg_fail_key
 .req_nmoe:
 %endif
-    lea     ecx, [rax - 1]              ; a dimension key: its name under the file's prefix
+    lea     ecx, [rax - 1]              ; one of the nine: its name under the file's prefix
     cmp     ecx, 9
     jae     gg_fail_key
-    mov     ecx, KEY_ALIAS
-    cmp     ebx, 2
-    je      .req_alias
-    mov     ecx, KEY_LLAMA
-    cmp     ebx, GA_LLAMA
-    je      .req_alias
-    mov     ecx, KEY_QWEN2
-    cmp     ebx, GA_QWEN2
-    je      .req_alias
-    mov     ecx, KEY_GRANITE
-    cmp     ebx, GA_GRANITE
-    je      .req_alias
-    mov     ecx, KEY_PHI3
-    cmp     ebx, GA_PHI3
-%ifndef QWEN35
-    je      .req_alias
-    mov     ecx, KEY_GH - 1
-    cmp     ebx, GA_GRANITEH
-    je      .req_alias
-    mov     ecx, KEY_GEMMA
-    cmp     ebx, GA_GEMMA4
-    je      .req_alias
-    mov     ecx, KEY_GO
-    cmp     ebx, GA_GPTOSS
-%endif
-    jne     gg_fail_key
-.req_alias:
-    add     eax, ecx
+    mov     rcx, [rel gg_fam]
+    add     eax, [rcx + FAM_KEYS]
     jmp     gg_fail_key
 .req_ok:
     mov     rax, [rel gg_pfx]           ; no key under another architecture's prefix
@@ -10308,7 +10172,6 @@ gg_fmt:
 MR_READ MR_FMT
     db 0xFF, 0, 0, 0
 gg_iq4_kv:      db -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113 ; IQ4 codes' values
-gg_s_qwen35:    db "qwen35"
 gg_s_gpt2:      db "gpt2"
 gg_hexdig:      db "0123456789ABCDEF"
 gg_n_emb:       db "token_embd.weight"
@@ -10326,10 +10189,8 @@ gg_s_llamabpe_e:
 gg_s_r1qwen:    db "deepseek-r1-qwen"
 gg_s_r1qwen_e:
 gg_s_none:      db "none"
-gg_s_granite:   db "granite"
 gg_s_smollm:    db "smollm"
 gg_s_refact:    db "refact"
-gg_s_phi3:      db "phi3"
 gg_s_gpt4o:     db "gpt-4o"
 gg_n_ropes:     db "rope_factors_short.weight"
 gg_n_ropes_e:
@@ -10355,7 +10216,6 @@ gg_s_qwen4exp:  db "qwen4exp"
 gg_s_think:     db 7, "<think>"
 %else
 gg_s_gemma4:    db "gemma4"
-gg_s_gptoss:    db "gpt-oss"
 gg_s_yarn:      db "yarn"
 gg_s_graniteh:  db "granitehybrid"
 gg_s_nemoh:     db "nemotron_h_moe."
@@ -10365,8 +10225,12 @@ gg_s_dbrx:      db "dbrx"
 gg_s_gdocl:     db "granite-docling"
 %endif
 MR_READ MR_TEXT
+MR_READ MR_FAMTEXT
 
 align 8
+gg_families:
+MR_READ MR_FAMTAB
+    dq 0
 gg_keys:
 MR_READ MR_KEYTAB
     dq 0, 0
@@ -10595,6 +10459,7 @@ gg_err:         resq 1
 gg_have:        resq 1                  ; bit i: key i of gg_keys was seen
 gg_kidx:        resq 1
 gg_pfx:         resq 1                  ; bit 0: a qwen3.* key was read, 1 qwen35.*, 2 llama.*, 3 qwen2.*, 4 granite.*, 5 phi3.*
+gg_fam:         resq 1                  ; its entry in gg_families
 gg_arch:        resq 1                  ; 1 qwen3, 2 qwen35, 3 llama, 4 qwen2, 5 granite, 6 phi3
 gg_pre:         resq 1                  ; tokenizer.ggml.pre: 1 llama-bpe, 2 qwen2 / deepseek-r1-qwen, 3 other,
                                         ; 4 smollm / refact, 5 gpt-4o

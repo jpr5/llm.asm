@@ -378,7 +378,8 @@ func TestTDXCollateral(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := verify(&kept)
-	hasCheck(t, r, "ok", "Intel's collateral of "+then.Local().Format(time.DateOnly)+": signed by Intel, no certificate revoked")
+	hasCheck(t, r, "ok", "good until ")
+	hasCheck(t, r, "ok", "signed by Intel, no certificate revoked")
 	// Intel's answer has no level as low as this early machine's: not up to date
 	hasCheck(t, r, "FAIL", "TCB status")
 	for _, c := range r.Checks {
@@ -403,7 +404,7 @@ func TestTDXCollateral(t *testing.T) {
 		}
 		return c2
 	}
-	const collateral = "Intel's collateral of"
+	const collateral = "Intel's collateral"
 	t.Run("changed", func(t *testing.T) { // an out-of-date level made up to date, or the reverse: Intel's signature is over it
 		mustFail(t, verify(change("/tcb?", func(b []byte) []byte {
 			return []byte(strings.Replace(string(b), "UpToDate", "OutOfDate", 1))
@@ -413,11 +414,6 @@ func TestTDXCollateral(t *testing.T) {
 		for _, u := range []string{"/tcb?", "/qe/identity", "pckcrl", "IntelSGXRootCA.der"} {
 			mustFail(t, verify(change(u, func([]byte) []byte { return nil })), collateral)
 		}
-	})
-	t.Run("stale when fetched", func(t *testing.T) {
-		c2 := *c
-		c2.Fetched = then.AddDate(0, 3, 0)
-		mustFail(t, verify(&c2), collateral)
 	})
 	t.Run("Intel does not answer", func(t *testing.T) {
 		if _, err := fetchTDXCollateral(context.Background(), ev, &TDXCollateral{}); err == nil {
@@ -435,7 +431,28 @@ func TestTDXCollateral(t *testing.T) {
 		if !r.OK() {
 			t.Fatalf("failed: %q", failedChecks(r))
 		}
-		hasCheck(t, r, "ok", "TCB status: platform, TDX module and quoting enclave up to date as of "+tdxDay.Local().Format(time.DateOnly))
+		hasCheck(t, r, "ok", "TCB status: platform, TDX module and quoting enclave up to date, by what Intel issued on "+tdxDay.AddDate(0, 0, -1).Local().Format(time.DateOnly))
+	})
+	t.Run("past its date", func(t *testing.T) { // Intel's date, whatever the file says of when it was fetched
+		c2 := f.collateral(t, c, "UpToDate")
+		e2 := e
+		e2.TDXCollateral = c2
+		for day, want := range map[int]string{28: "", 30: "ran out on " + tdxDay.AddDate(0, 0, 29).Local().Format(time.DateOnly)} {
+			for _, fetched := range []int{0, 20, 60} {
+				c2.Fetched, e2.Now = tdxDay.AddDate(0, 0, fetched), tdxDay.AddDate(0, 0, day)
+				if r := Verify(ev2, e2); want == "" {
+					if !r.OK() {
+						t.Errorf("day %d: %q", day, failedChecks(r))
+					}
+				} else {
+					onlyFail(t, r, want)
+				}
+			}
+		}
+		// answers beside those the check uses change nothing
+		c2.Responses["https://api.trustedservices.intel.com/tdx/certification/v4/tcb?fmspc=000000000000"] = PCSResponse{Body: []byte(`{"tcbInfo":{"issueDate":"2099-01-01T00:00:00Z","nextUpdate":"2000-01-01T00:00:00Z"}}`)}
+		e2.Now = tdxDay
+		hasCheck(t, Verify(ev2, e2), "ok", "Intel's collateral, issued "+tdxDay.AddDate(0, 0, -1).Local().Format(time.DateOnly))
 	})
 	for _, status := range []string{"OutOfDate", "ConfigurationNeeded", "Revoked"} {
 		t.Run(status, func(t *testing.T) {

@@ -1909,7 +1909,7 @@ def main(argv):
     v.add_argument("--evidence", metavar="DIR", help="with --receipt: what --attest --save wrote for that start of the server")
     v.add_argument("--request", metavar="FILE", help="with --receipt: the request body as sent, checked too")
     v.add_argument("--at", metavar="YYYY-MM-DD",
-                   help="with --receipt: check the CPU vendor's certificates as of this day (one expired since the evidence was saved)")
+                   help="with --receipt: check the CPU vendor's certificates and Intel's collateral as of this day (one expired since the evidence was saved)")
     rp = sub.add_parser("replay", help="run a request again from its receipt and compare")
     rp.add_argument("receipt", help="the receipt, or the answer that carried it (- : stdin)")
     rp.add_argument("request", help="the request body as sent")

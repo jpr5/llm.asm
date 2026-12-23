@@ -459,7 +459,7 @@ func cmdOffline(args []string) (bool, error) {
 	return ok, nil
 }
 
-const atHelp = "check the certificates as of this day (YYYY-MM-DD) or time (2026-12-22T21:00:00Z), when the evidence was saved, if one has expired since; default now"
+const atHelp = "check the certificates and Intel's collateral as of this day (YYYY-MM-DD) or time (2026-12-22T21:00:00Z), when the evidence was saved, if one has expired since; default now"
 
 // parseAt reads --at; the zero time for "".
 func parseAt(s string) (time.Time, error) {

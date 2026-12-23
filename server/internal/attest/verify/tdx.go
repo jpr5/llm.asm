@@ -19,6 +19,7 @@ import (
 	"crypto/x509"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -50,6 +51,8 @@ const (
 // may keep it; a server's word for it is never taken, since an old answer that
 // still checks out could hide a newer one.
 type TDXCollateral struct {
+	// Fetched is a note for whoever reads the file. Nobody signed it, so the
+	// check goes by Intel's own dates (signedDates).
 	Fetched   time.Time              `json:"fetched"`
 	Responses map[string]PCSResponse `json:"responses"` // by URL
 }
@@ -225,16 +228,7 @@ func verifyTDQuote(r *Result, p *attest.Platform, exp Expect) []byte {
 	if c := exp.TDXCollateral; c == nil {
 		r.note("warn", "TCB status NOT checked: whether this platform's firmware and TDX module are up to date, and whether its certificates were revoked, takes Intel's collateral (--fetch-certs)")
 	} else {
-		day := c.Fetched.Local().Format(time.DateOnly)
-		o := tdxOptions(exp, now, c.Fetched)
-		o.Getter, o.GetCollateral, o.CheckRevocations, o.DisableTcbStatusCheck = c, true, true, true
-		err = tdxverify.TdxQuote(quote, o)
-		if r.add(err == nil, "Intel's collateral of %s: signed by Intel, no certificate revoked, enclave and module as it names them%s", day, errSuffix(err)) {
-			o = tdxOptions(exp, now, c.Fetched)
-			o.Getter, o.GetCollateral, o.CheckRevocations = c, true, true
-			err = tdxverify.TdxQuote(quote, o)
-			r.add(err == nil, "TCB status: platform, TDX module and quoting enclave up to date as of %s%s", day, errSuffix(err))
-		}
+		verifyCollateral(r, quote, c, exp, now)
 	}
 	if len(attrs) == 8 {
 		r.note("info", "TDX: TEE TCB SVN %x, TD attributes %016x", td.GetTeeTcbSvn(), binary.LittleEndian.Uint64(attrs))
@@ -246,13 +240,93 @@ func verifyTDQuote(r *Result, p *attest.Platform, exp Expect) []byte {
 	return td.GetReportData()
 }
 
-// tdxOptions: certificates of the quote as of now, collateral as of the day it
-// was fetched; no network.
-func tdxOptions(exp Expect, now, fetched time.Time) *tdxverify.Options {
+// used is the collateral, and what of it the library asked for: a file can hold
+// other answers besides.
+type used struct {
+	*TDXCollateral
+	bodies [][]byte
+}
+
+func (u *used) Get(url string) (map[string][]string, []byte, error) {
+	h, b, err := u.TDXCollateral.Get(url)
+	if err == nil {
+		u.bodies = append(u.bodies, b)
+	}
+	return h, b, err
+}
+
+// signedDates are Intel's, from the bytes it signed: when it issued the TCB info
+// and the enclave identity (the older of the two), and the first day on which
+// one of the four parts runs out. They count once the signatures are checked.
+func (u *used) signedDates() (issued, until time.Time, err error) {
+	first := func(t *time.Time, v time.Time) {
+		if t.IsZero() || v.Before(*t) {
+			*t = v
+		}
+	}
+	for _, b := range u.bodies {
+		if l, err := x509.ParseRevocationList(b); err == nil {
+			first(&until, l.NextUpdate)
+			continue
+		}
+		var parts map[string]json.RawMessage // names as they are, as go-tdx-guest reads them
+		if err := json.Unmarshal(b, &parts); err != nil {
+			return issued, until, err
+		}
+		for _, name := range []string{"tcbInfo", "enclaveIdentity"} {
+			if parts[name] == nil {
+				continue
+			}
+			var d struct{ IssueDate, NextUpdate time.Time }
+			if err := json.Unmarshal(parts[name], &d); err != nil {
+				return issued, until, err
+			}
+			first(&issued, d.IssueDate)
+			first(&until, d.NextUpdate)
+		}
+	}
+	if issued.IsZero() || until.IsZero() {
+		return issued, until, errors.New("no dates in it")
+	}
+	return issued, until, nil
+}
+
+// verifyCollateral checks Intel's collateral as of now, the time of the whole
+// check: today, or the day the caller named (Expect.Now).
+func verifyCollateral(r *Result, quote any, c *TDXCollateral, exp Expect, now time.Time) {
+	check := func(at time.Time, status bool) (*used, error) {
+		u := &used{TDXCollateral: c}
+		o := tdxOptions(exp, now, at)
+		o.Getter, o.GetCollateral, o.CheckRevocations, o.DisableTcbStatusCheck = u, true, true, !status
+		return u, tdxverify.TdxQuote(quote, o)
+	}
+	day := func(t time.Time) string { return t.Local().Format(time.DateOnly) }
+	u, err := check(now, false)
+	issued, until, dates := u.signedDates()
+	if err != nil {
+		if dates == nil && now.After(until) {
+			if _, old := check(until, false); old == nil { // nothing else is wrong with it
+				r.add(false, "Intel's collateral, issued %s, ran out on %s: get it again (--fetch-certs), or check saved evidence as of the day it was saved (--at)", day(issued), day(until))
+				return
+			}
+		}
+		r.add(false, "Intel's collateral: signed by Intel, no certificate revoked, enclave and module as it names them%s", errSuffix(err))
+		return
+	}
+	if !r.add(dates == nil, "Intel's collateral, issued %s, good until %s: signed by Intel, no certificate revoked, enclave and module as it names them%s", day(issued), day(until), errSuffix(dates)) {
+		return
+	}
+	_, err = check(now, true)
+	r.add(err == nil, "TCB status: platform, TDX module and quoting enclave up to date, by what Intel issued on %s%s", day(issued), errSuffix(err))
+}
+
+// tdxOptions: certificates of the quote as of now, collateral as of at; no
+// network.
+func tdxOptions(exp Expect, now, at time.Time) *tdxverify.Options {
 	return &tdxverify.Options{
 		Getter:       &TDXCollateral{}, // answers nothing
 		TrustedRoots: exp.tdxRoots,     // nil: Intel's, embedded in go-tdx-guest
-		Now:          &tdxverify.TimeSet{PckCertChain: now, TcbInfo: fetched, QeIdentity: fetched, PckCrl: fetched, RootCaCrl: fetched},
+		Now:          &tdxverify.TimeSet{PckCertChain: now, TcbInfo: at, QeIdentity: at, PckCrl: at, RootCaCrl: at},
 	}
 }
 

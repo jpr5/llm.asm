@@ -493,8 +493,12 @@ about a month. `--fetch-certs` gets it from Intel's public service
 (`api.trustedservices.intel.com`, no account); Intel learns the platform's
 model, not the quote. With `--save` it is kept as `collateral.json` beside the
 evidence, and `tie-attest offline` and `verify --receipt` use it from there
-without a network: the status is then the one of the day it was fetched, and
-the line gives that day. Collateral from the server would not be taken: an
+without a network. The check goes by the dates Intel signed, and the line gives
+them: when Intel issued it, and until when it is good. After that day the check
+fails. Then either get today's (`--fetch-certs`), or name the day you mean with
+`--at YYYY-MM-DD`, say the day the evidence was saved: everything is then
+checked as of that day, which is your word and not something the evidence
+proves. The time the file says it was fetched is not looked at. Collateral from the server would not be taken: an
 older answer that still checks out could hide a newer one.
 
 ```bash

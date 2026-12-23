@@ -83,6 +83,8 @@ func TestOptionsNeverDropped(t *testing.T) {
 		{"twice", azure, []string{"--pcr", "4=" + wrong, "--pcr", "4=" + wrong}, 2, "--pcr: 4 is given twice"},
 		{"twice", tdx, []string{"--rtmr", "2=" + wrong, "--rtmr", "2=" + wrong}, 2, "--rtmr: 2 is given twice"},
 		{"two collaterals", tdx, []string{"--fetch-certs", "--collateral", testdata + "gcp-tdx-collateral.json"}, 2, "one of them"},
+		{"collateral past its date", append(tdx[:len(tdx)-2:len(tdx)-2], "--at", "2027-03-01"), []string{"--collateral", testdata + "gcp-tdx-collateral.json"}, 1, "ran out on 2027-01-"},
+		{"collateral as of the day it was saved", tdx, []string{"--collateral", testdata + "gcp-tdx-collateral.json"}, 0, "ok   TCB status"},
 		{"no nonce", []string{"offline", "--evidence", testdata + "aws-snp-evidence.json"}, nil, 2, "16 to 64 bytes"},
 	} {
 		if code, out := runWith(t, os.Args[0], append(append([]string(nil), c.base...), c.more...)...); code != c.code || !strings.Contains(out, c.want) {

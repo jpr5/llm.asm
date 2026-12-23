@@ -73,7 +73,7 @@ scripts/tie verify --receipt answer.json --evidence evidence/ --request request.
 
 **The evidence can be older or newer than the receipt.** A live check needs a new nonce, because evidence says what was running when it was made. Here the evidence has one job, to tie the key to the measurements, and a key belongs to one start only. Evidence from any moment of that start does it, whoever asked for it.
 
-**AMD's certificates expire**: the one behind AWS's reports after about a year, a chip's own after about seven. For evidence older than that, `--at YYYY-MM-DD` checks them as of the day the evidence was saved. That day is then your word, not something the evidence proves. `nitrotpm` evidence needs no `--at`: AWS's certificates last hours, and the check goes by the time AWS signed into the document.
+**AMD's certificates expire**: the one behind AWS's reports after about a year, a chip's own after about seven. For evidence older than that, `--at YYYY-MM-DD` checks them as of the day the evidence was saved. That day is then your word, not something the evidence proves. Evidence from Intel TDX with Intel's collateral beside it (`--fetch-certs --save`) needs it after about a month, when the [collateral](ATTESTATION.md#what-the-check-covers) runs out; without collateral it does not, and a warning says that the TCB status was not checked. `nitrotpm` evidence needs no `--at`: AWS's certificates last hours, and the check goes by the time AWS signed into the document.
 
 ### What a verified receipt proves
 

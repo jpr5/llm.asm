@@ -3066,8 +3066,8 @@ know the file (`aarch64/gguf.s`, `shared/gguf.asm`, the x86 Qwen3.5 build):
 
 - `general.architecture qwen3moe` sets `GG_Q3M` (and `GG_MOE`, `GG_ARCH` 2).
   Its keys are read as the qwen35moe ones (`gg_alias_q3m`: `qwen3moe.` ->
-  `qwen35moe.`; a missing key is reported under the file's prefix,
-  `gg_unalias_q3m`). Required: the dimension keys and `expert_count`,
+  `qwen35moe.`; a missing key is reported under the file's prefix).
+  Required: the dimension keys and `expert_count`,
   `expert_used_count`, `expert_feed_forward_length`; no ssm keys, no
   `full_attention_interval`, no `rope.dimension_count`, no shared width.
 - The v3 header gets interval 1 (every layer full attention), the rotary
@@ -4115,6 +4115,24 @@ layer table and its tokenizer section. Everything else (kernel layouts,
 allocation, the matrix loop, the checks of `model_check`) is the loader's
 own code.
 
+What a file may have is in `shared/model_rules.inc`, which this loader and
+the x86-64 one (`shared/gguf.asm`) are both assembled from: lines of macro
+calls that GAS and NASM read alike, so there is no generated file. Each
+loader defines the macros and includes the file once per pass (`MR_READ`).
+
+| rows | what they give |
+|---|---|
+| `MR_TYPE`, `MR_LIMIT` | tensor types (number, block, bytes, allowed for a matrix), limits |
+| `MR_KIND`, `MR_KEY`, `MR_KEYS9` | tensor names (`K_*`), metadata keys (`KEY_*`) |
+| `MR_SET`, `MR_FAMILY`, `MR_TPL` | families with their required keys, chat templates |
+| `MR_PROG` and the rows after it | the tensors of a layer in the order they are checked: shape, type, what the engine makes of the type |
+
+A new tensor or family is rows there, then its place in the layer table of
+each loader (`MRP_*`, `MRT_*` here, `MRF_*`, `MRB_*` in `gguf.asm`) and the
+branch that picks its programs. By hand in each loader: the layout, the
+reading, the conversions, the tokenizer, the arithmetic on the header, the
+embedding and the LM head. `make test-gguf-faults` compares the loaders.
+
 - `gg_parse`: a cursor over the file with a 4 MiB read window (the first
   half of the scratch buffer). Key / value table: the keys of `gg_keys` are
   acted on, each with one accepted type: sixteen for Qwen3, the same nine
@@ -4427,7 +4445,7 @@ following llama.cpp's `phi3` graph:
   llama.cpp uses LongRoPE's short factors; the engine never exceeds it, so
   the long factors are never read. `phi3.attention.sliding_window` is
   ignored, as llama.cpp ignores it for phi3.
-- `gg_plan` (`.Lgp_phi3`): `attn_qkv` holds q | k | v rows and `ffn_up`
+- `gg_plan` (programs `phi3_qkv`, `phi3_gu`): `attn_qkv` holds q | k | v rows and `ffn_up`
   gate | up rows (2 x feed_forward_length), which are the engine's fused
   matrices row for row: each is one run, any type a Qwen3 file's matrices
   may have. No biases, no QK-norm. `attn_qkv` is required (llama.cpp also
@@ -4489,7 +4507,7 @@ text only. The forward pass is llama.cpp's `gemma4` graph
   `gm_dq4k_row` (llama.cpp's `dequantize_row_q4_K`: (d sc) q - dmin m, each
   operation rounded; through `q4_unpack_row_k` when the run-time build's
   interleaved Q4_K kernel holds the matrix). The x86 loader follows the
-  same rule (`GM_ET`, a layer's `GM_WT` bytes, `g_gm_embq4`), so both
+  same rule (rule `Q4` of `shared/model_rules.inc`, a layer's `GM_WT` bytes, `g_gm_embq4`), so both
   engines run the same kernels on the same rows. With `--fast-native`
   (`g_gg_q6`) a layer whose ffn_down is Q6_K also gets the file's Q6_K
   rows (`PLAN_Q6`, x86 `gg_e_q6reg`), and one whose q and k are Q4_K and

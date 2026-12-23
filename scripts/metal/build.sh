@@ -33,7 +33,7 @@ xcrun -sdk macosx metal -std=metal4.0 -O3 -DMV_NR=$NR -DMV_NSG=$NSG -c gpu/metal
 xcrun -sdk macosx metal -std=metal4.0 -O3 -fno-fast-math -ffp-contract=off -c gpu/metal/kernels_exact.metal -o "$B/kernels_exact.air"
 xcrun -sdk macosx metallib "$B/kernels.air" "$B/kernels_exact.air" -o "$B/tie.metallib"
 # the CPU engine's tokenizer and sampler (aarch64/), assembled for Mach-O
-python3 scripts/metal/macho.py "$B/cpu" aarch64/constants.inc aarch64/unicode.inc \
+python3 scripts/metal/macho.py "$B/cpu" aarch64/constants.inc aarch64/unicode.inc shared/model_rules.inc \
     aarch64/gguf.s aarch64/tokenizer.s aarch64/pretok.s aarch64/arch.s aarch64/math.s
 OBJS=
 for f in gguf tokenizer pretok arch math; do

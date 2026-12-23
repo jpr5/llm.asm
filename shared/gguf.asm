@@ -167,7 +167,6 @@ global g_q4rec
 global g_q4cr
 %endif
 
-%define GG_MAX_STR      0x100000        ; longest string taken from the file
 %define GG_META         0x800000        ; bytes read for the metadata at first (gg_need asks for more)
 %define GG_WIN          0x1000000       ; the window tensors are read through (gg_src)
 %define GG_HASH_BITS    21              ; token text -> id (working memory)
@@ -176,19 +175,713 @@ global g_q4cr
 %define GG_TOK_NORMAL   1
 %define GG_TOK_UNUSED   5
 %define GG_TOK_BYTE     6
-%define GT_F32          0
-%define GT_F16          1
-%define GT_Q8_0         8
-%define GT_Q5_0         6
-%define GT_Q5_1         7
-%define GT_Q2_K         10
-%define GT_Q3_K         11
-%define GT_Q4_K         12
-%define GT_Q5_K         13
-%define GT_Q6_K         14
-%define GT_IQ4_NL       20
-%define GT_IQ4_XS       23
-%define GT_BF16         30
+; ----------------------------------------------------------------------------
+; shared/model_rules.inc, read once per pass (MR_PASS): the numbers here, the
+; texts and tables in .rodata. An entry another build knows has no number, no
+; text and no place in the tables.
+; ----------------------------------------------------------------------------
+%ifdef QWEN35
+%define MR_BUILD        2
+%else
+%define MR_BUILD        1
+%endif
+%define MR_NUM          0               ; GT_*, K_*, KEY_*, the limits
+%define MR_TEXT         1               ; the names
+%define MR_KEYTAB       2               ; gg_keys, gg_suffixes: {address, length}
+%define MR_KINDTAB      3
+%define MR_FMT          4               ; gg_fmt: {type, bytes of a block, weights in it}
+%define MR_TYPENAMES    5
+%define MR_TPL_qwen3    6               ; the hashes of a template set
+%define MR_TPL_qwen35   7
+%define MR_TPL_qwen4    8
+%define MR_FAMTEXT      12              ; the names of the families, and gg_families (FAM_*)
+%define MR_FAMTAB       13
+%define MR_GROUPS       9               ; the matrices of the programs: a kind's group (gg_group_of),
+%define MR_Q6BYTES      10              ; a group's Q6_K rows (gg_q6r, gg_e_q6reg)
+%define MR_Q6ROWS       11
+; (the programs, MR_PROG: 100 and up, numbered in the first pass)
+%macro MR_NOTE 0+
+%endmacro
+%macro MR_TYPE 5
+%if MR_PASS == MR_NUM
+%assign GT_%1 %2
+%elif MR_PASS == MR_FMT && %5
+    db %2, %4
+    dw %3
+%elif MR_PASS == MR_TYPENAMES
+    db %2, %str(%1), 0
+%endif
+%endmacro
+%macro MR_LIMIT 2
+%if MR_PASS == MR_NUM
+%assign %1 %2
+%endif
+%endmacro
+%macro MR_KIND 3
+%if (%3) & MR_BUILD
+%if MR_PASS == MR_NUM
+%assign K_%1 mr_kinds
+%assign mr_kinds mr_kinds + 1
+%elif MR_PASS == MR_TEXT
+mr_x_%1: db %2
+mr_x_%1_e:
+%elif MR_PASS == MR_KINDTAB
+    dq mr_x_%1, mr_x_%1_e - mr_x_%1
+%endif
+%endif
+%endmacro
+%macro MR_KEY 3
+%if (%3) & MR_BUILD
+%if MR_PASS == MR_NUM
+%assign KEY_%1 mr_keys
+%assign mr_keys mr_keys + 1
+%elif MR_PASS == MR_TEXT
+mr_k_%1: db %2
+mr_k_%1_e:
+%elif MR_PASS == MR_KEYTAB
+    dq mr_k_%1, mr_k_%1_e - mr_k_%1
+%endif
+%endif
+%endmacro
+%macro MR_NINE 9
+%if MR_PASS == MR_NUM
+%assign mr_i 0
+%rep 9
+%assign mr_i mr_i + 1
+%xdefine mr_nine_%[mr_i] %1
+%rotate 1
+%endrep
+%endif
+%endmacro
+%macro MR_KEYS9 3
+%if (%3) & MR_BUILD
+%if MR_PASS == MR_NUM
+%assign KEY_%1 mr_keys - 1
+%assign mr_keys mr_keys + 9
+%else
+%assign mr_i 0
+%rep 9
+%assign mr_i mr_i + 1
+%if MR_PASS == MR_TEXT
+mr_k_%1_%[mr_i]: db %2, mr_nine_%[mr_i]
+mr_k_%1_%[mr_i]_e:
+%elif MR_PASS == MR_KEYTAB
+    dq mr_k_%1_%[mr_i], mr_k_%1_%[mr_i]_e - mr_k_%1_%[mr_i]
+%endif
+%endrep
+%endif
+%endif
+%endmacro
+%macro MR_SET 2+
+%if MR_PASS == MR_NUM
+%assign %1 %2
+%endif
+%endmacro
+; gg_families: a name, its length, GA_* (0: not in this build of the engine), the
+; variant's word and its value, 1 for a mixture of experts, the required keys
+%define FAM_NAME        0
+%define FAM_LEN         8
+%define FAM_GA          16
+%define FAM_VAR         24
+%define FAM_VAL         32
+%define FAM_MOE         40
+%define FAM_NEED        48
+%define FAM_SIZE        56
+%macro MR_FAMILY 6
+%if MR_PASS == MR_NUM
+%assign GA_%1 %2
+%elif (%6) & MR_BUILD
+%if MR_PASS == MR_FAMTEXT
+mr_f_%1: db %3
+mr_f_%1_e:
+%elif MR_PASS == MR_FAMTAB
+%assign mr_ga %2
+%if ARCH_GG
+%if GM_ON == 0 && (mr_ga == GA_GEMMA4 || mr_ga == GA_GPTOSS)
+%assign mr_ga 0
+%elif GH_ON == 0 && mr_ga == GA_GRANITEH
+%assign mr_ga 0
+%endif
+%endif
+    dq      mr_f_%1, mr_f_%1_e - mr_f_%1, mr_ga
+%ifidn %4, NEXT
+    dq      gg_next, 1, 1
+%elifidn %4, Q3M
+    dq      gg_q3m, 1, 1
+%elifidn %4, Q4X
+    dq      gg_q4x, 1, 1
+%elifidn %4, MOE
+    dq      0, 0, 1
+%elifidn %4, NEMO1
+    dq      gg_nemo, 1, 0
+%elifidn %4, NEMO2
+    dq      gg_nemo, 2, 0
+%else
+    dq      0, 0, 0
+%endif
+    dq      %5
+%endif
+%endif
+%endmacro
+%macro MR_TPL 3
+%if MR_PASS == MR_TPL_%1 && ((%3) & MR_BUILD)
+    dq %2
+%endif
+%endmacro
+; The programs: MR_PASS = MR_P_name writes the code of the rows after MR_PROG
+; name, in gg_walk's frame (rbx = gg_hdr, r12d = the layer's first record, r14d =
+; dim, r15d = hidden). A matrix pass (MR_GROUPS ...) reads the rows of them all.
+%assign mr_on 0
+%macro MR_PROG 1
+%if MR_PASS == MR_NUM
+%assign MR_P_%1 100 + mr_progs
+%assign mr_progs mr_progs + 1
+%endif
+%assign mr_on (MR_PASS == MR_P_%1)
+%endmacro
+%macro PAD64 0
+    add     qword [rel gg_wpos], 63
+    and     qword [rel gg_wpos], -64
+%endmacro
+; Outside gg_walk's own layer (mr_lay LAY_STD) a layer's tensors have their places in a
+; table: MR_AT and MRF_layout_tensor say where, MRB_layout_group which byte has the type.
+%define LAY_STD         0
+%define LAY_GM          1               ; gemma4: gg_gm_lt (GM_*)
+%define LAY_GO          2               ; gpt-oss: gg_go_lt (GO_*)
+%define LAY_GH          3               ; Mamba-2 layers, Nemotron-H experts: gg_gh_lt (GHL_*), r13 the entry
+%define LAY_Q35         4               ; Qwen3.5: the layer's slots in gg_tab, r13 the entry
+%define LAY_Q4          5               ; qwen4exp's own tensors: q4_lt (Q4L_*), r13 the entry
+%assign mr_lay LAY_STD
+%macro MR_AT 2                          ; %1: a tensor or a group, %2 its slot (LAY_Q35)
+%if mr_lay == LAY_GM
+    GM_AT   MRF_GM_%1
+%elif mr_lay == LAY_GO
+    GO_AT   MRF_GO_%1
+%elif mr_lay == LAY_GH
+    GH_AT   MRF_GH_%1
+%elif mr_lay == LAY_Q35
+    PAD64
+    WPOS_TO [r13 + 8 + (%2)*8]
+%elif mr_lay == LAY_Q4
+    Q4PTR   Q4L_%1
+%endif
+%endmacro
+%define MRF_GM_ATTN_NORM GM_AN
+%define MRF_GM_Q_NORM   GM_QN
+%define MRF_GM_K_NORM   GM_KN
+%define MRF_GM_FFN_NORM GM_FN
+%define MRF_GM_POST_NORM GM_PA
+%define MRF_GM_POST_FFW GM_PF
+%define MRF_GM_OSCALE   GM_OS
+%define MRF_GM_PRE2     GM_P2
+%define MRF_GM_POST1    GM_P1
+%define MRF_GM_POST2    GM_PO2
+%define MRF_GM_GRSCALE  GM_RS
+%define MRF_GM_DSCALE   GM_DS
+%define MRF_GM_PNORM    GM_PN
+%define MRF_GM_ROUTER   GM_RT
+%define MRF_GM_QKV      GM_WQ
+%define MRF_GM_O        GM_WO
+%define MRF_GM_GU       GM_WG
+%define MRF_GM_DOWN     GM_WD
+%define MRF_GM_XGU      GM_EGU
+%define MRF_GM_XDOWN    GM_EDN
+%define MRF_GM_PG       GM_PG
+%define MRF_GM_PP       GM_PP
+%define MRB_GM_QKV      0
+%define MRB_GM_O        1
+%define MRB_GM_GU       2
+%define MRB_GM_DOWN     3
+%define MRB_GM_XGU      6
+%define MRB_GM_XDOWN    7
+%define MRB_GM_PG       6
+%define MRB_GM_PP       6
+%define MRF_GO_ATTN_NORM GO_AN
+%define MRF_GO_POST_NORM GO_PN
+%define MRF_GO_BQ       GO_BQ
+%define MRF_GO_BK       GO_BK
+%define MRF_GO_BV       GO_BV
+%define MRF_GO_OBIAS    GO_BO
+%define MRF_GO_SINKS    GO_SK
+%define MRF_GO_RBIAS    GO_RB
+%define MRF_GO_GBIAS    GO_BG
+%define MRF_GO_UBIAS    GO_BU
+%define MRF_GO_DBIAS    GO_BD
+%define MRF_GO_ROUTER   GO_RT
+%define MRF_GO_QKV      GO_WQ
+%define MRF_GO_O        GO_WO
+%define MRF_GO_XGU      GO_WGU
+%define MRF_GO_XDOWN    GO_WD
+%define MRB_GO_XGU      0
+%define MRB_GO_XDOWN    1
+%define MRF_GH_CONV     GHL_CONV
+%define MRF_GH_CONV_B   GHL_CB
+%define MRF_GH_SSM_A    GHL_A
+%define MRF_GH_DT       GHL_DTB
+%define MRF_GH_SSM_D    GHL_D
+%define MRF_GH_SSM_NORM GHL_NORM
+%define MRF_GH_SIN      GHL_WIN
+%define MRF_GH_SOUT     GHL_WOUT
+%define MRF_GH_ROUTER   GHL_ROUT
+%define MRF_GH_PROBS_B  GHL_PB
+%define MRF_GH_XUP      GHL_EUP
+%define MRF_GH_XDOWN    GHL_EDN
+%define MRB_GH_SIN      GHL_WT
+%define MRB_GH_SOUT     GHL_WT + 1
+%define MRB_GH_XUP      GHL_EWT
+%define MRB_GH_XDOWN    GHL_EWT + 1
+%define LT_ROUTER_SLOT  12
+%define LT_SHG_SLOT     13
+%define MRF_Q35_O       3
+%define MRF_Q35_SOUT    3
+%define MRF_Q35_GU      4
+%define MRF_Q35_DOWN    5
+%define MRF_Q35_XGU     14
+%define MRF_Q35_XDOWN   15
+%define Q4L_OHCN        0               ; g_q4g
+%define Q4L_OHCD        8
+%define Q4L_OHCU        16
+%define Q4L_WT_OHCD     24
+%define Q4L_WT_OHCU     25
+%macro MR_W 2                           ; register, width
+%if mr_lay == LAY_GM
+    MR_W_GM %1, %2
+%elifidn %2, DIM
+    mov     %1, r14d
+%elifidn %2, HIDDEN
+    mov     %1, r15d
+%elifidn %2, HEAD
+    mov     %1, [rbx + GH_HEAD_DIM]
+%elifidn %2, QDIM
+    mov     %1, [rbx + GH_HEADS]
+    imul    %1, [rbx + GH_HEAD_DIM]
+%elifidn %2, KVDIM
+    mov     %1, [rbx + GH_KV_HEADS]
+    imul    %1, [rbx + GH_HEAD_DIM]
+%elifidn %2, HEADS
+    mov     %1, [rbx + GH_HEADS]
+%elif mr_lay == LAY_GO
+    MR_W_X  %1, %2, [rel gg_go], r15d
+%elif mr_lay == LAY_GH
+    MR_W_GH %1, %2
+%elif mr_lay == LAY_Q35
+    MR_W_Q35 %1, %2
+%elif mr_lay == LAY_Q4
+    MR_W_Q4 %1, %2
+%else
+%error MR_W: no width %2
+%endif
+%endmacro
+%macro MR_W_GM 2                        ; gg_gm_layer's
+%ifidn %2, DIM
+    mov     %1, r14d
+%elifidn %2, HIDDEN
+    mov     %1, r15d
+%elifidn %2, HEAD
+    mov     %1, [rel gg_gm_hd]
+%elifidn %2, QDIM
+    mov     %1, [rbx + GH_HEADS]
+    imul    %1, [rel gg_gm_hd]
+%elifidn %2, KVDIM
+    mov     %1, [rel gg_gm_kvd]
+%elifidn %2, PLE
+    mov     %1, [rel gg_gm + 9*8]
+%else
+    MR_W_X  %1, %2, [rel gg_gm + 11*8], [rel gg_gm + 13*8]
+%endif
+%endmacro
+%macro MR_W_GH 2                        ; gg_gh_layer's, gg_nme_ext's
+%ifidn %2, CH
+    mov     %1, [rel g_gh_c]
+%elifidn %2, SSMH
+    mov     %1, [rel g_gh_h]
+%elifidn %2, INNER
+    mov     %1, [rel g_gh_inner]
+%elifidn %2, GSIZE
+    mov     %1, [rel g_gh_gsize]
+%elifidn %2, GROUPS
+    mov     %1, [rel g_gh_g]
+%elifidn %2, SINROWS
+    mov     %1, [rel g_gh_inner]
+    add     %1, [rel g_gh_c]
+    add     %1, [rel g_gh_h]
+%else
+    MR_W_X  %1, %2, [rel gg_ghexp], [rel gg_ghx + 8]
+%endif
+%endmacro
+%macro MR_W_Q35 2                       ; gg_walk35's; clobbers eax
+%ifidn %2, QG
+    mov     %1, [rbx + GH_HEADS]
+    imul    %1, [rbx + GH_HEAD_DIM]
+    add     %1, %1
+%elifidn %2, LINH
+    mov     %1, [rbx + GH_LIN_VH]
+%elifidn %2, LINH2
+    mov     %1, [rbx + GH_LIN_VH]
+    add     %1, %1
+%elifidn %2, LINHD
+    mov     %1, [rbx + GH_LIN_VD]
+%elifidn %2, VAL
+    mov     %1, [rbx + GH_LIN_VH]
+    imul    %1, [rbx + GH_LIN_VD]
+%elifidn %2, CH
+    mov     %1, [rbx + GH_LIN_KH]
+    imul    %1, [rbx + GH_LIN_KD]
+    add     %1, %1
+    mov     eax, [rbx + GH_LIN_VH]
+    imul    eax, [rbx + GH_LIN_VD]
+    add     %1, eax
+%elifidn %2, CHVAL
+    mov     %1, [rbx + GH_LIN_KH]
+    imul    %1, [rbx + GH_LIN_KD]
+    mov     eax, [rbx + GH_LIN_VH]
+    imul    eax, [rbx + GH_LIN_VD]
+    add     %1, eax
+    add     %1, %1
+%else
+    MR_W_X  %1, %2, [rel q35_moe_e], [rel q35_moe_f]
+%endif
+%endmacro
+%macro MR_W_Q4 2                        ; gg_walk_q4's frame
+%ifidn %2, HCDIM
+    mov     %1, [rsp]
+%elifidn %2, LRHC
+    mov     %1, [rsp + 4]
+%elifidn %2, LR
+    mov     %1, [rsp + 8]
+%elifidn %2, IKL
+    mov     %1, [rsp + 12]
+%elifidn %2, IQR
+    mov     %1, [rsp + 20]
+%else
+%error MR_W: no width %2
+%endif
+%endmacro
+%macro MR_W_X 4                         ; register, width, where E is, where F is
+%ifidn %2, ONE
+    mov     %1, 1
+%elifidn %2, E
+    mov     %1, %3
+%elifidn %2, F
+    mov     %1, %4
+%elifidn %2, EF
+    mov     %1, %4
+    imul    %1, %3
+%elifidn %2, E2F
+    mov     %1, %4
+    add     %1, %1
+    imul    %1, %3
+%elifidn %2, EDIM
+    mov     %1, r14d
+    imul    %1, %3
+%else
+%error MR_W: no width %2
+%endif
+%endmacro
+%macro MR_VEC 3
+%if mr_on
+    MR_AT   %1, %3
+    lea     edi, [r12 + K_%1]
+    MR_W    esi, %2
+    call    gg_e_vec
+%endif
+%endmacro
+%macro MR_MAT 6-*
+%if mr_on
+    MR_MATCODE %{1:-1}
+%elif MR_PASS == MR_GROUPS              ; a byte per kind from K_Q on
+%assign mr_i (%0 - 4) / 2
+%define mr_g GQ_%1
+%rotate 4
+%rep mr_i
+%if K_%1 != mr_next
+%error gg_group_of: the matrices are not in the order of their kinds
+%endif
+%assign mr_next mr_next + 1
+    db      mr_g
+%rotate 2
+%endrep
+%elif MR_PASS == MR_Q6BYTES             ; ecx = this group: rax = its rows * weights per row,
+    cmp     ecx, GQ_%1                  ; r9d = its number
+    jne     %%no
+    MR_W    r8d, %2
+    mov     r9d, GN_%1
+    xor     eax, eax
+%assign mr_i (%0 - 4) / 2
+%rotate 4
+%rep mr_i
+    MR_W    edx, %2
+    add     eax, edx
+%rotate 2
+%endrep
+    imul    rax, r8
+    jmp     .bytes
+%%no:
+%elif MR_PASS == MR_Q6ROWS              ; ecx = this group: a Q6_K copy of each of its tensors
+    cmp     ecx, GQ_%1
+    jne     %%no
+    MR_Q6CODE %{1:-1}
+    jmp     .skip
+%%no:
+%endif
+%endmacro
+%macro MR_Q6CODE 6-*
+%define mr_wk %2
+%assign mr_i (%0 - 4) / 2
+%rotate 4
+%rep mr_i
+    lea     edi, [r12 + K_%1]
+    MR_W    esi, %2
+    MR_W    edx, mr_wk
+    call    .one
+%rotate 2
+%endrep
+%endmacro
+; a matrix of gg_walk: its copies, then each tensor in its place, from a 64-byte
+; boundary. (NM_DRY: a nemotron_h layer's places without tensors)
+%macro MR_MATCODE 6-*
+%define mr_g GQ_%1
+%define mr_wk %2
+%assign mr_same %4
+%assign mr_ffn GQ_%1 & (GQ_GU | GQ_DOWN)
+%if mr_ffn
+    NM_DRY  1
+%endif
+    mov     ecx, mr_g
+    call    gg_e_q6reg
+%if GQ_%1 == GQ_QKV
+    call    gg_e_qkvmix
+%endif
+%assign mr_i (%0 - 4) / 2
+%assign mr_t 0
+%rotate 4
+%define mr_first K_%1
+%rep mr_i
+    PAD64
+%if mr_ffn && mr_t == 1
+    NM_DRY  0
+%endif
+    lea     edi, [r12 + K_%1]
+    MR_W    esi, %2
+    MR_W    edx, mr_wk
+    mov     ecx, mr_g
+    call    gg_e_lmat
+%if mr_ffn && (mr_t == 1 || mr_i > 1)
+    NM_DRY_END
+%endif
+%if mr_t == 1 && mr_same == 2           ; one weight type in the engine
+    lea     edi, [r12 + mr_first]
+    lea     esi, [r12 + K_%1]
+    call    gg_same
+%endif
+%assign mr_t mr_t + 1
+%rotate 2
+%endrep
+    PLFLUSH
+    PAD64
+%if mr_ffn && mr_i == 1
+    NM_DRY_END
+%endif
+%endmacro
+%macro MR_CONV 3
+%if mr_on
+    MR_AT   %1, %3
+    lea     edi, [r12 + K_%1]
+%if mr_lay == LAY_GH
+    call    gg_gh_conv
+%else
+    call    gg_e_conv
+%endif
+%endif
+%endmacro
+%macro MR_F16M 4
+%if mr_on
+    MR_AT   %1, %4
+    lea     edi, [r12 + K_%1]
+    MR_W    esi, %3
+    call    gg_e_pconv
+%endif
+%endmacro
+%macro MR_FVEC 3
+%if mr_on
+    MR_AT   %1, %3
+    lea     edi, [r12 + K_%1]
+    MR_W    esi, %2
+    call    gg_e_fvec
+%endif
+%endmacro
+%macro MR_FMAT 4
+%if mr_on
+    MR_AT   %1, %4
+    lea     edi, [r12 + K_%1]
+    MR_W    edx, %2
+    MR_W    esi, %3
+    call    gg_e_fmat
+%endif
+%endmacro
+%macro MR_RUN 3
+%if mr_on
+    lea     edi, [r12 + K_%1]
+    MR_W    esi, %3
+    MR_W    edx, %2
+    call    gg_e_run
+%endif
+%endmacro
+%macro MR_PARTS 3                       ; its check; the function that reads it says which rows go where
+%if mr_on
+    cmp     byte [rel gg_dry], 0
+    je      %%written
+    lea     edi, [r12 + K_%1]
+    mov     esi, -1
+    MR_W    edx, %2
+    MR_W    ecx, %3
+    call    gg_tensor
+%%written:
+%endif
+%endmacro
+%macro MR_F32M 4
+%if mr_on
+    MR_AT   %1, %4
+    lea     edi, [r12 + K_%1]
+    MR_W    esi, %2
+    MR_W    edx, %3
+    call    gg_e_f32m
+%endif
+%endmacro
+; one matrix from a 64-byte boundary, of one engine type (gg_rt), and the boundary after it
+%macro MR_ROWS 5-*
+%if mr_on
+    PAD64
+%ifidn %3, XQ4
+%assign mr_x 1
+%elifidn %3, XQ8
+%assign mr_x 1
+%elifidn %3, XQ5
+%assign mr_x 1
+%elifidn %3, MX
+%assign mr_x 1
+%else
+%assign mr_x 0
+%endif
+%if mr_x
+    MR_W    eax, E
+    mov     [rel gg_d2], rax
+%endif
+    MR_ROWTYPE %3, %{4:-1}
+    mov     [rel gg_rt], ecx
+%if mr_lay == LAY_GM
+    mov     rax, [rel gg_gm_cur]
+    mov     [rax + GM_WT + MRB_GM_%1], cl
+%elif mr_lay == LAY_GO && mr_x
+    mov     rax, [rel gg_go_cur]
+    mov     [rax + GO_WT + MRB_GO_%1], cl
+%elif mr_lay == LAY_GH
+%ifidn %3, XQ5
+    mov     [r13 + MRB_GH_%1], al       ; (gg_nme_et: 1 for Q5_0)
+%else
+    mov     [r13 + MRB_GH_%1], cl
+%endif
+%elif mr_lay == LAY_Q35
+%if mr_x
+    lea     rax, [rel q35_moe_wt]
+    mov     [rax + rbp*2 + MRF_Q35_%1 - MRF_Q35_XGU], cl
+%else
+    mov     rax, [rel gg_lt_cur]
+    mov     [rax + LT_WT + MRF_Q35_%1 - 2], cl
+%endif
+%elif mr_lay == LAY_Q4
+    mov     [r13 + Q4L_WT_%1], cl
+%endif
+    MR_AT   %1, MRF_Q35_%1
+%define mr_wk %2
+%ifidn %3, MX
+%define mr_em gg_e_mx
+%else
+%define mr_em gg_e_mat
+%endif
+%assign mr_i (%0 - 3) / 2
+%rotate 3
+%rep mr_i
+    lea     edi, [r12 + K_%1]
+    MR_W    esi, %2
+    MR_W    edx, mr_wk
+    mov     ecx, [rel gg_rt]
+    mov     r8d, 1
+    call    mr_em
+%rotate 2
+%endrep
+    PAD64
+%if mr_x
+    mov     qword [rel gg_d2], 0
+%endif
+%endif
+%endmacro
+%macro MR_ROWTYPE 3-*                   ; rule, tensors and their rows -> ecx
+%ifidn %1, Q8
+    xor     ecx, ecx
+%elifidn %1, XQ8
+    xor     ecx, ecx
+%elifidn %1, MX
+    mov     ecx, ET_MX
+%elifidn %1, XQ5
+    lea     edi, [r12 + K_%2]
+    call    gg_nme_et
+%else
+    mov     r8d, ET_Q4K
+%rep (%0 - 1) / 2
+    lea     edi, [r12 + K_%2]
+    call    gg_rec
+    cmp     qword [rax + TN_TYPE], GT_Q4_K
+    je      %%q4%2
+    xor     r8d, r8d
+%%q4%2:
+%rotate 2
+%endrep
+    mov     ecx, r8d
+%endif
+%endmacro
+; a fused tensor (gg_phi3's frame: [rsp] is free): checked whole, then its parts stand
+; in the records of the tensors it is made of
+%macro MR_FUSED 5-*
+%if mr_on
+    lea     edi, [r12 + K_%3]
+    mov     esi, -1
+    MR_W    edx, %2
+    MR_FUSEDROWS %{4:-1}
+    call    gg_tensor
+    lea     edi, [r12 + K_%3]
+    call    gg_rec
+    mov     r13, rax
+    mov     dword [rsp], 0              ; the part's first row
+%assign mr_i (%0 - 3) / 2
+%rotate 3
+%rep mr_i
+    lea     edi, [r12 + K_%1]           ; (its own record last: gg_part reads r13's first)
+    mov     esi, [rsp]
+    MR_W    edx, %2
+    add     [rsp], edx
+    call    gg_part
+%rotate 2
+%endrep
+%endif
+%endmacro
+%macro MR_FUSEDROWS 2-*                 ; ecx = the rows of all parts
+    xor     ecx, ecx
+%rep %0 / 2
+    MR_W    eax, %2
+    add     ecx, eax
+%rotate 2
+%endrep
+%endmacro
+%macro MR_READ 1                        ; one pass
+%define MR_PASS %1
+%include "model_rules.inc"
+%endmacro
+%assign mr_progs 0
+%assign mr_kinds 0
+%assign mr_keys 0
+MR_READ MR_NUM
+
 %define ET_Q8           0               ; engine row types
 %define ET_Q4K          2
 %define ET_Q6K          3               ; Q6_K rows as in the file (HDR_FLAG_Q4_PL layers)
@@ -204,10 +897,8 @@ global g_q4cr
 %define TN_SRS          48              ; bytes of a row in the file (set by gg_tensor)
 %ifdef QWEN35
 %define TN_D2           56              ; third dimension (qwen35moe's stacked experts), 0: none
-%define TN_PER_LAYER    52
 %else
 %define TN_D2           56              ; third dimension (gemma4 26B-A4B's stacked experts), 0: none
-%define TN_PER_LAYER    51
 %endif
 %define TN_BYTES        64              ; bytes of the data (set by gg_tensor)
 %define TN_DUP          72              ; image offset of a second copy of its rows, 0: none (gg_e_dup),
@@ -234,140 +925,22 @@ global g_q4cr
 %else
 %define TN_COUNT        (TN_EMB + 8)
 %endif
-%define K_ATTN_NORM     0
-%define K_Q_NORM        1
-%define K_K_NORM        2
-%define K_FFN_NORM      3
-%define K_Q             4
-%define K_K             5
-%define K_V             6
-%define K_O             7
-%define K_GATE          8
-%define K_UP            9
-%define K_DOWN          10
-%define K_POST_NORM     11
-%define K_QKV           12
-%define K_AGATE         13
-%define K_SSM_OUT       14
-%define K_CONV          15
-%define K_SSM_A         16
-%define K_DT            17
-%define K_SSM_NORM      18
-%define K_BETA          19
-%define K_ALPHA         20
-%define K_BQ            21              ; llama, qwen2: attn_q.bias, attn_k.bias, attn_v.bias
-%define K_BK            22
-%define K_BV            23
-%ifdef QWEN35
-%define K_ROUTER        24              ; qwen35moe: ffn_gate_inp (F32 [dim, E])
-%define K_GATE_EXPS     25              ; the experts, stacked [dim, F, E] / [F, dim, E]
-%define K_UP_EXPS       26
-%define K_DOWN_EXPS     27
-%define K_GATE_SH       28              ; the shared expert (the layer's dense FFN)
-%define K_UP_SH         29
-%define K_DOWN_SH       30
-%define K_SHG           31              ; ffn_gate_inp_shexp: F32 [dim] (qwen3next: F16, BF16 too)
-%define K_BA            32              ; qwen3next: ssm_ba [dim, 2 Hv]
-%define K_SSMIN         33              ; qwen3next (older files): ssm_in [dim, conv + value width]
-%define KEY_MOE         84              ; 84..90: keys 16..22, 91..99: keys 1..9 under the qwen35moe prefix
-%define KEY_MOE_X       100             ; 100..103: the qwen35moe expert keys (gg_moev)
-%define KEY_Q4X         104             ; 104..120: qwen4exp's own keys (read as qwen35moe.*: g_q4k)
-%define K_HCAN          34              ; qwen4exp: hc_attn_norm, hc_attn_down_inject, hc_attn_up,
-%define K_HCAD          35              ; hc_ffn_norm, hc_ffn_down_inject, hc_ffn_up
-%define K_HCAU          36
-%define K_HCFN          37
-%define K_HCFD          38
-%define K_HCFU          39
-%define K_QKVG          40              ; attn_qkv_gate [dim, conv + value width]
-%define K_BAQ4          41              ; ssm_beta_alpha [dim, 2 Hv]: beta rows, then alpha rows
-%define K_IKN           42              ; indexer.k_norm, k_proj, q_norm, q_proj
-%define K_IKP           43
-%define K_IQN           44
-%define K_IQP           45
-%define K_PCONV         46              ; ple_conv1d (F16 [4, hc dim]), ple_key, ple_norm_conv,
-%define K_PKEY          47              ; ple_norm_key, ple_norm_query, ple_value
-%define K_PNC           48
-%define K_PNK           49
-%define K_PNQ           50
-%define K_PVAL          51
-%define MOE_MAX_E       512             ; limits of moe.inc (aarch64/gguf.s refuses the same)
-%define MOE_MAX_K       16
-%define MOE_MAX_F       2048
-%else
-%define K_POST_FFW      24              ; gemma4: post_ffw_norm, layer_output_scale
-%define K_OSCALE        25              ; (post_attention_norm is K_POST_NORM)
-%define K_GROUTER       26              ; 26B-A4B: ffn_gate_inp (F32 [dim, E]) and its input scale
-%define K_GRSCALE       27
-%define K_GU_EXPS       28              ; the experts, stacked: gate | up [dim, 2F, E], down [F, dim, E]
-%define K_DN_EXPS       29
-%define K_DSCALE        30              ; ffn_down_exps.scale [E]
-%define K_PRE2          31              ; pre_ffw_norm_2, post_ffw_norm_1, post_ffw_norm_2
-%define K_POST1         32
-%define K_POST2         33
-%define K_PGATE         34              ; E2B / E4B: inp_gate [dim, ple], proj [ple, dim], post_norm
-%define K_PPROJ         35
-%define K_PNORM         36
-%define KEY_GEMMA       83              ; key 83 + i is key i (1..9) under the gemma4 prefix
-%define KEY_GEMMAX      93              ; 93..106: gemma4's own keys (gg_gm)
-%define GG_NGM          14
-%define K_OBIAS         37              ; gpt-oss: attn_output.bias, attn_sinks.weight, the
-%define K_SINKS         38              ; router's bias (the router is K_GROUTER), the experts
-%define K_RBIAS         39              ; stacked [K, F, E] (gate, up; down is K_DN_EXPS) and
-%define K_GEXPS         40              ; their biases
-%define K_UEXPS         41
-%define K_DEXPS         K_DN_EXPS
-%define K_GBIAS         42
-%define K_UBIAS         43
-%define K_DBIAS         44
-%define KEY_GO          106             ; key 106 + i is key i (1..9) under the gpt-oss prefix
-%define KEY_GOX         116             ; 116..125: gpt-oss's own keys (gg_go)
+%define TN_PER_LAYER    mr_kinds        ; (model_rules.inc MR_KIND)
+%ifndef QWEN35                          ; the default build's names for some of them
+%define K_GROUTER       K_ROUTER        ; gemma4 26B-A4B, gpt-oss, nemotron_h_moe: the router
+%define K_GEXPS         K_GATE_EXPS
+%define K_UEXPS         K_UP_EXPS
+%define K_DN_EXPS       K_DOWN_EXPS
+%define K_DEXPS         K_DOWN_EXPS
+%define K_SSM_IN        K_SSMIN
+%define K_UP_SHX        K_UP_SH         ; nemotron_h_moe: the shared expert
+%define K_DN_SHX        K_DOWN_SH
+%define GG_NGM          14              ; gemma4's own keys (KEY_GEMMAX, gg_gm), gpt-oss's (KEY_GOX, gg_go)
 %define GG_NGO          10
-%define GO_MAX_E        256             ; gpt-oss's experts: the limits of aarch64/gguf.s
-%define GO_MAX_K        16
-%define GO_MAX_F        4096
-%define K_SSM_IN        45              ; granitehybrid: Mamba-2 ssm_in, ssm_conv1d.bias, ssm_d
-%define K_CONV_B        46
-%define K_SSM_D         47
-%define K_PROBS_B       48              ; nemotron_h_moe: exp_probs_b.bias (F32 [E]), the shared
-%define K_UP_SHX        49              ; expert's ffn_up_shexp, ffn_down_shexp (the router is
-%define K_DN_SHX        50              ; K_GROUTER, the experts K_UEXPS and K_DN_EXPS)
-%define KEY_GHX         149             ; 149..153: granitehybrid's expert keys (gg_ghx)
-%define KEY_GH          126             ; 126..134: keys 1..9 under the granitehybrid prefix,
-                                        ; 135..138 its scales (58..61), 139..143 its ssm keys
-                                        ; (16..20), 144 expert_count, 145 rope.scaling.finetuned
-%define GA_GRANITEH     9               ; granitehybrid (Granite 4.0-H: Mamba-2 and attention)
+%define KEY_GH          (KEY_GH9 + 1)   ; keys 1..9 under the granitehybrid prefix, then its scales, its
+                                        ; ssm keys (as 16..20), expert_count, rope.scaling.finetuned
 %endif
-
-%define KEY_YARN        146             ; default build: 146..148, qwen3 rope.scaling.type, factor,
-                                        ; original_context_length (gg_yarn)
-%define KEY_REQUIRED    0x7FFF          ; keys 0..14
-%define KEY_Q35_FIRST   16              ; keys 16..22: qwen35 only
-%define KEY_ALIAS       22              ; key 22 + i is key i (1..9) under the qwen35 prefix
-%define KEY_LLAMA       31              ; key 31 + i is key i (1..9) under the llama prefix
-%define KEY_QWEN2       40              ; key 40 + i is key i (1..9) under the qwen2 prefix
-%define KEY_PRE         50              ; tokenizer.ggml.pre (llama, qwen2, granite, phi3: required)
-%define KEY_SCALE       51              ; 51, 52 (57, 71): llama / qwen2 (granite, phi3) .rope.scaling.type (refused unless none)
-%define KEY_SCORES      53              ; 53..56: a SentencePiece vocabulary (gg_spm_post)
-%define KEY_BOS         54
-%define KEY_ADDBOS      55
-%define KEY_ADDSP       56
-%define KEY_GROPE       57              ; granite.rope.scaling.type (refused unless none)
-%define KEY_GSCALE      58              ; 58..61: the four granite scales (granite only, required)
-%define KEY_GRANITE     61              ; key 61 + i is key i (1..9) under the granite prefix
-%define KEY_PHI3S       71              ; phi3.rope.scaling.type (refused unless none)
-%define KEY_PHI3X       72              ; 72..74: phi3 rope.dimension_count, rope.scaling.attn_factor,
-                                        ; rope.scaling.original_context_length (phi3 only, optional)
-%define KEY_PHI3        74              ; key 74 + i is key i (1..9) under the phi3 prefix
 %define KEY_SEEN        64              ; keys from here on have no gg_have bit (none is required)
-%define GA_LLAMA        3               ; gg_arch: 1 qwen3, 2 qwen35, 3 llama, 4 qwen2, 5 granite, 6 phi3
-%define GA_QWEN2        4
-%define GA_GRANITE      5
-%define GA_PHI3         6
-%define GA_GEMMA4       7               ; gemma4 (Gemma 4 12B, 31B, E2B, E4B, 26B-A4B; text)
-%define GM_MAX_E        256             ; gemma4 experts: at most, and per token (gemma.inc)
-%define GM_MAX_K        16
-%define GA_GPTOSS       8               ; gpt-oss (gpt-oss-20b, gpt-oss-120b)
-%define GT_MXFP4        39
 %define ET_MX           5               ; MXFP4 rows (matmul_mx.inc)
 
 ; header fields (the build's constants.inc defines some of them for one build only)
@@ -414,6 +987,10 @@ global g_q4cr
 %define GQ_GU           4
 %define GQ_DOWN         8
 %define GQ_ALL          15
+%define GN_QKV          0               ; their numbers (g_gg_q6r)
+%define GN_O            1
+%define GN_GU           2
+%define GN_DOWN         3
 %define GG_FLAGS2       3               ; output gate, norms hold 1 + w
 %define LIN_DIM_V       128             ; Gated DeltaNet head dimension
 %define LIN_CONV_V      4               ; and convolution taps
@@ -1703,180 +2280,41 @@ gg_parse:
 .arch:
     mov     r13, rax
     mov     r14, rdx
-%ifdef QWEN35
-    mov     rdi, r13                    ; qwen3next: the qwen35moe layers, its keys under
-    mov     rsi, r14                    ; its own prefix (gg_alias9)
-    lea     rdx, [rel gg_s_qwen3next]
-    mov     ecx, 9
-    call    gg_eq
-    test    eax, eax
-    jz      .arch_nnext
-    mov     qword [rel gg_next], 1
-    jmp     .arch_moe
-.arch_nnext:
-    mov     rdi, r13                    ; qwen3moe: Qwen3 attention layers with a mixture of
-    mov     rsi, r14                    ; experts and no shared expert, read as a qwen35moe
-    lea     rdx, [rel gg_s_qwen3moe]    ; file with no DeltaNet layers; its keys under its own
-    mov     ecx, 8                      ; prefix (gg_alias_q3m)
-    call    gg_eq
-    test    eax, eax
-    jz      .arch_nq3m
-    mov     qword [rel gg_q3m], 1
-    jmp     .arch_moe
-.arch_nq3m:
-    mov     rdi, r13                    ; qwen4exp (Qwen4): the qwen35moe layers inside
-    mov     rsi, r14                    ; hyper-connections, its keys under its own prefix
-    lea     rdx, [rel gg_s_qwen4exp]    ; (gg_alias_q4), its own tensors (gg_walk_q4)
-    mov     ecx, 8
-    call    gg_eq
-    test    eax, eax
-    jz      .arch_nq4
-    mov     qword [rel gg_q4x], 1
-    jmp     .arch_moe
-.arch_nq4:
-    mov     rdi, r13                    ; qwen35moe: Qwen3.5 layers with a mixture of experts
-    mov     rsi, r14
-    lea     rdx, [rel gg_s_qwen35moe]
-    mov     ecx, 9
-    call    gg_eq
-    mov     ebx, 2
-    test    eax, eax
-    jz      .arch_nmoe
-.arch_moe:
-    mov     ebx, 2
-    mov     qword [rel gg_moe], 1
-    jmp     .arch_ok
-.arch_nmoe:
-%endif
-    mov     rdi, r13
-    mov     rsi, r14
-    lea     rdx, [rel gg_s_qwen35]      ; "qwen3": its first five characters
-    mov     ecx, 5
-    call    gg_eq
-    mov     ebx, 1
-    test    eax, eax
-    jnz     .arch_ok
-    mov     rdi, r13
-    mov     rsi, r14
-    lea     rdx, [rel gg_s_qwen35]
-    mov     ecx, 6
-    call    gg_eq
-    mov     ebx, 2
-    test    eax, eax
-    jnz     .arch_ok
-    mov     rdi, r13
-    mov     rsi, r14
-    lea     rdx, [rel gg_s_llama]
-    mov     ecx, 5
-    call    gg_eq
-    mov     ebx, GA_LLAMA
-    test    eax, eax
-    jnz     .arch_ok
-    mov     rdi, r13
-    mov     rsi, r14
-    lea     rdx, [rel gg_s_qwen2]
-    mov     ecx, 5
-    call    gg_eq
-    mov     ebx, GA_QWEN2
-    test    eax, eax
-    jnz     .arch_ok
-    mov     rdi, r13
-    mov     rsi, r14
-    lea     rdx, [rel gg_s_granite]
-    mov     ecx, 7
-    call    gg_eq
-    mov     ebx, GA_GRANITE
-    test    eax, eax
-    jnz     .arch_ok
-    mov     rdi, r13
-    mov     rsi, r14
-    lea     rdx, [rel gg_s_phi3]
-    mov     ecx, 4
-    call    gg_eq
-    mov     ebx, GA_PHI3
-    test    eax, eax
-    jnz     .arch_ok
-%ifndef QWEN35
-    mov     rdi, r13
-    mov     rsi, r14
-    lea     rdx, [rel gg_s_gemma4]
-    mov     ecx, 6
-    call    gg_eq
-    mov     ebx, GA_GEMMA4
-    test    eax, eax
-    jnz     .arch_ok
-    mov     rdi, r13
-    mov     rsi, r14
-    lea     rdx, [rel gg_s_gptoss]
-    mov     ecx, 7
-    call    gg_eq
-    mov     ebx, GA_GPTOSS
-    test    eax, eax
-    jnz     .arch_ok
-%if GH_ON
-    mov     rdi, r13
-    mov     rsi, r14
-    lea     rdx, [rel gg_s_graniteh]
-    mov     ecx, 13
-    call    gg_eq
-    mov     ebx, GA_GRANITEH
-    test    eax, eax
-    jnz     .arch_ok
-    mov     rdi, r13                    ; nemotron_h: granitehybrid's layers one block
-    mov     rsi, r14                    ; each (gg_nemo 1), nemotron_h_moe: experts in
-    lea     rdx, [rel gg_s_nemoh]       ; the FFN blocks (2)
-    mov     ecx, 10
-    call    gg_eq
-    mov     r8d, 1
-    test    eax, eax
-    jnz     .arch_nm
-    mov     rdi, r13
-    mov     rsi, r14
-    lea     rdx, [rel gg_s_nemoh]
-    mov     ecx, 14
-    call    gg_eq
-    mov     r8d, 2
-    test    eax, eax
+    lea     rbx, [rel gg_families]
+.arch_lp:
+    mov     rdx, [rbx + FAM_NAME]
+    test    rdx, rdx
     jz      .arch_bad
-.arch_nm:
-    mov     [rel gg_nemo], r8
-    mov     ebx, GA_GRANITEH
-    jmp     .arch_ok
+    mov     rcx, [rbx + FAM_LEN]
+    mov     rdi, r13
+    mov     rsi, r14
+    call    gg_eq
+    test    eax, eax
+    jnz     .arch_ok
+    add     rbx, FAM_SIZE
+    jmp     .arch_lp
 .arch_bad:
-%else
-    mov     rdi, r13                    ; granitehybrid, nemotron_h(_moe): not in this
-    mov     rsi, r14                    ; build (GH_ON)
-    lea     rdx, [rel gg_s_graniteh]
-    mov     ecx, 13
-    call    gg_eq
-    test    eax, eax
-    jnz     .arch_isa
-    mov     rdi, r13
-    mov     rsi, r14
-    lea     rdx, [rel gg_s_nemoh]
-    mov     ecx, 10
-    call    gg_eq
-    test    eax, eax
-    jnz     .arch_isa
-    mov     rdi, r13
-    mov     rsi, r14
-    lea     rdx, [rel gg_s_nemoh]
-    mov     ecx, 14
-    call    gg_eq
-    test    eax, eax
-    jz      .arch_bad
+    FAIL    gg_e_arch
+%if ARCH_GG && (GM_ON == 0 || GH_ON == 0)
 .arch_isa:
     FAIL    gg_e_isa
-.arch_bad:
 %endif
-%endif
-    FAIL    gg_e_arch
 .arch_ok:
-%if ARCH_GG && GM_ON == 0
-    cmp     ebx, GA_GEMMA4              ; Gemma 4, gpt-oss: not in this build (GM_ON)
-    je      .arch_isa
-    cmp     ebx, GA_GPTOSS
-    je      .arch_isa
+    mov     [rel gg_fam], rbx
+    mov     rax, [rbx + FAM_VAR]
+    test    rax, rax
+    jz      .arch_plain
+    mov     rcx, [rbx + FAM_VAL]
+    mov     [rax], rcx
+.arch_plain:
+%ifdef QWEN35
+    mov     rax, [rbx + FAM_MOE]
+    mov     [rel gg_moe], rax
+%endif
+    mov     rbx, [rbx + FAM_GA]
+%if ARCH_GG && (GM_ON == 0 || GH_ON == 0)
+    test    ebx, ebx
+    jz      .arch_isa
 %endif
     mov     [rel gg_arch], rbx
     jmp     .kv
@@ -2154,19 +2592,16 @@ gg_parse:
 %endif
     mov     rax, [rel gg_have]
     mov     rbx, [rel gg_arch]
-    mov     ecx, KEY_REQUIRED
-    cmp     ebx, 2
-    jne     .req_fam
+    mov     rcx, [rel gg_fam]
+    test    rcx, rcx                    ; (no general.architecture: no family)
+    jnz     .req_named
+    mov     eax, KEY_ARCH
+    jmp     gg_fail_key
+.req_named:
+    mov     rcx, [rcx + FAM_NEED]
 %ifdef QWEN35
-    cmp     qword [rel gg_q3m], 0       ; and keys 16..22 (qwen3moe: none of them)
-    jne     .req_q35
-%endif
-    or      ecx, 0x7F << 16
-.req_q35:
-%ifdef QWEN35
-    cmp     qword [rel gg_moe], 0       ; qwen35moe: no feed_forward_length; the four
-    je      .req_fam                    ; expert keys instead (qwen3moe: no shared width)
-    and     ecx, ~(1 << 4)
+    cmp     qword [rel gg_moe], 0       ; qwen35moe: the four expert keys (qwen3moe: no
+    je      .req_nmoex                  ; shared width)
     mov     rdx, [rel gg_moehave]
     not     rdx
     mov     r8d, 0xF
@@ -2174,38 +2609,23 @@ gg_parse:
     cmp     qword [rel gg_q3m], 0
     cmovne  r8d, r9d
     and     edx, r8d
-    jz      .req_fam
+    jz      .req_nmoex
     bsf     eax, edx
     add     eax, KEY_MOE_X
     jmp     gg_fail_key
-%endif
-.req_fam:
-    cmp     ebx, GA_LLAMA               ; llama, qwen2, granite, phi3: key_length may be
-    jb      .req                        ; absent (head_dim = dim / heads); the
-    and     ecx, ~(1 << 7)              ; pre-tokenizer must be named
-    bts     rcx, KEY_PRE
-    cmp     ebx, GA_GRANITE             ; granite: and its four scales
-    jne     .req_gh
-    mov     rdx, 0xF << KEY_GSCALE
-    or      rcx, rdx
-.req_gh:
-%ifndef QWEN35
-    cmp     ebx, GA_GRANITEH            ; granitehybrid: and its scales and the five
-    jne     .req_spm                    ; ssm keys (16..20)
-    mov     rdx, (0xF << KEY_GSCALE) | (0x1F << KEY_Q35_FIRST)
-    cmp     qword [rel gg_nemo], 0      ; nemotron_h: no scales, no RoPE base (its
-    je      .req_gh_or                  ; attention has no RoPE)
-    mov     rdx, 0x1F << KEY_Q35_FIRST
-    btr     rcx, 9
+.req_nmoex:
+%else
+    cmp     qword [rel gg_nemo], 0      ; nemotron_h: no RoPE base
+    je      .req_rope
     bt      rax, 9
-    jc      .req_gh_or
+    jc      .req_rope
     mov     qword [rel gg_val + 9*8], 0x461C4000 ; (10000.0 for the tables nothing reads)
-.req_gh_or:
-    or      rcx, rdx
+.req_rope:
 %endif
-.req_spm:
     cmp     qword [rel gg_spm], 0       ; SentencePiece: scores, no merges, any
     je      .req                        ; pre-tokenizer (llama.cpp reads none)
+    cmp     ebx, GA_LLAMA
+    jb      .req
     btr     rcx, 13
     btr     rcx, KEY_PRE
     bts     rcx, KEY_SCORES
@@ -2220,53 +2640,6 @@ gg_parse:
     and     rdx, rax                    ; required and not seen
     jz      .req_ok
     bsf     rax, rdx                    ; the first one missing
-%ifdef QWEN35
-    cmp     qword [rel gg_moe], 0       ; qwen35moe: every name under its prefix
-    je      .req_nmoe
-    lea     ecx, [rax - KEY_Q35_FIRST]
-    cmp     ecx, 7
-    jae     .req_moe19
-    add     eax, KEY_MOE - KEY_Q35_FIRST
-    jmp     gg_fail_key
-.req_moe19:
-    lea     ecx, [rax - 1]
-    cmp     ecx, 9
-    jae     gg_fail_key
-    add     eax, KEY_MOE + 7 - 1
-    jmp     gg_fail_key
-.req_nmoe:
-%endif
-    lea     ecx, [rax - 1]              ; a dimension key: its name under the file's prefix
-    cmp     ecx, 9
-    jae     gg_fail_key
-    mov     ecx, KEY_ALIAS
-    cmp     ebx, 2
-    je      .req_alias
-    mov     ecx, KEY_LLAMA
-    cmp     ebx, GA_LLAMA
-    je      .req_alias
-    mov     ecx, KEY_QWEN2
-    cmp     ebx, GA_QWEN2
-    je      .req_alias
-    mov     ecx, KEY_GRANITE
-    cmp     ebx, GA_GRANITE
-    je      .req_alias
-    mov     ecx, KEY_PHI3
-    cmp     ebx, GA_PHI3
-%ifndef QWEN35
-    je      .req_alias
-    mov     ecx, KEY_GH - 1
-    cmp     ebx, GA_GRANITEH
-    je      .req_alias
-    mov     ecx, KEY_GEMMA
-    cmp     ebx, GA_GEMMA4
-    je      .req_alias
-    mov     ecx, KEY_GO
-    cmp     ebx, GA_GPTOSS
-%endif
-    jne     gg_fail_key
-.req_alias:
-    add     eax, ecx
     jmp     gg_fail_key
 .req_ok:
     mov     rax, [rel gg_pfx]           ; no key under another architecture's prefix
@@ -2620,7 +2993,7 @@ gg_alias9:
 
 ; gg_alias_q3m(rdi = name, rsi = length) -> rax, rdx: a qwen3moe.* name as the same
 ; key under qwen35moe. (a copy in gg_name, names up to 63 bytes), else the name as it
-; is. gg_unalias_q3m: a qwen35moe.* name under qwen3moe. (the name of a missing key).
+; is.
 ; Leaf; clobbers rcx, r8-r11.
 gg_alias_q3m:
     lea     r10, [rel gg_s_qwen3moe]
@@ -2634,11 +3007,6 @@ gg_alias_q4:                            ; (qwen4exp.* as qwen35moe.*: the same w
     mov     ecx, 8
     mov     r9d, 9
     jmp     gg_alias_pf
-gg_unalias_q3m:
-    lea     r10, [rel gg_s_qwen35moe]
-    lea     r11, [rel gg_s_qwen3moe]
-    mov     ecx, 9
-    mov     r9d, 8
 gg_alias_pf:
     push    rbx
     mov     rax, rdi
@@ -2821,6 +3189,58 @@ gg_q4_check:
 %endif
 
 %if GH_ON
+; gg_nm_file(edi = record of an engine layer, after gg_nm_remap) -> edi = the record
+; the file's tensor had: its layer from gg_nm_map, in an FFN block attn_norm for
+; ffn_norm, ffn_up for ffn_gate, and the shared expert's in a nemotron_h_moe file.
+; The experts' records are the file's own. Clobbers rax, rcx, rdx.
+gg_nm_file:
+    cmp     edi, TN_EMB
+    jae     .ret
+    mov     eax, edi
+    xor     edx, edx
+    mov     ecx, TN_PER_LAYER
+    div     ecx                         ; layer, kind
+    xor     ecx, ecx                    ; the mixer's file layer, or the FFN block's
+    cmp     edx, K_ROUTER
+    je      .ffn
+    cmp     edx, K_UP_EXPS
+    je      .ffn
+    cmp     edx, K_DOWN_EXPS
+    je      .ffn
+    cmp     edx, K_PROBS_B
+    je      .ffn
+    cmp     edx, K_FFN_NORM
+    jne     .gate
+    mov     edx, K_ATTN_NORM
+    jmp     .ffn
+.gate:
+    cmp     edx, K_GATE
+    jne     .up
+    mov     edx, K_UP
+.up:
+    cmp     edx, K_UP
+    jne     .down
+    cmp     qword [rel gg_nemo], 2
+    jne     .ffn
+    mov     edx, K_UP_SHX
+    jmp     .ffn
+.down:
+    cmp     edx, K_DOWN
+    jne     .map
+    cmp     qword [rel gg_nemo], 2
+    jne     .ffn
+    mov     edx, K_DN_SHX
+.ffn:
+    inc     ecx
+.map:
+    lea     rax, [rcx + rax*2]
+    lea     rcx, [rel gg_nm_map]
+    movzx   eax, byte [rcx + rax]
+    imul    eax, eax, TN_PER_LAYER
+    lea     edi, [rax + rdx]
+.ret:
+    ret
+
 ; gg_nm_remap: a nemotron_h file. A layer is attention (KV heads), FFN (a width)
 ; or Mamba-2 (neither); an FFN block joins the mixer before it as one engine
 ; layer (aarch64/gguf.s: gg_nm_map, mixer then FFN or 0xFF), every FFN block one
@@ -3075,30 +3495,34 @@ gg_fail_key:
     add     rcx, rax
     push    qword [rcx + 8]
     push    qword [rcx]
-%ifdef QWEN35
-    cmp     qword [rel gg_next], 0      ; qwen3next: the name under its own prefix
-    je      .named
-    mov     rdi, [rsp]
-    mov     rsi, [rsp + 8]
-    lea     rdx, [rel gg_s_qwen35moe]
-    lea     rcx, [rel gg_s_qwen3next]
-    call    gg_alias9
-    mov     [rsp], rax
-.named:
-    cmp     qword [rel gg_q3m], 0       ; qwen3moe: the name under its own prefix
-    je      .named3
-    mov     rdi, [rsp]
-    mov     rsi, [rsp + 8]
-    call    gg_unalias_q3m
-    mov     [rsp], rax
-    mov     [rsp + 8], rdx
-.named3:
-%endif
     call    gg_mb_start
     lea     rsi, [rel gg_m_key1]
     call    gg_mb_cstr
     pop     rsi
     pop     rdx
+    mov     rcx, [rel gg_fam]           ; a key of the family: under the file's own prefix
+    test    rcx, rcx
+    jz      .name
+    mov     eax, [rsi]
+    cmp     eax, "gene"                 ; (general.*, tokenizer.*: as they are)
+    je      .name
+    cmp     eax, "toke"
+    je      .name
+.dot:
+    cmp     byte [rsi], '.'
+    je      .prefix
+    inc     rsi
+    dec     rdx
+    jmp     .dot
+.prefix:
+    push    rsi
+    push    rdx
+    mov     rsi, [rcx + FAM_NAME]
+    mov     rdx, [rcx + FAM_LEN]
+    call    gg_mb_mem
+    pop     rdx
+    pop     rsi
+.name:
     call    gg_mb_mem
     lea     rsi, [rel gg_m_key2]
     call    gg_mb_cstr
@@ -3268,6 +3692,12 @@ gg_classify:
 
 ; gg_tname(edi = record) -> rsi = the tensor's name, rdx = its length (gg_name)
 gg_tname:
+%if GH_ON
+    cmp     qword [rel gg_nemo], 0      ; nemotron_h: the file's layer and tensor
+    je      .file
+    call    gg_nm_file
+.file:
+%endif
     lea     rsi, [rel gg_n_emb]
     mov     edx, gg_n_emb_e - gg_n_emb
     cmp     edi, TN_EMB
@@ -3385,6 +3815,13 @@ gg_tensor:
     je      .matrix
     cmp     rax, rsi
     jne     .type
+    cmp     esi, GT_F16                 ; F16 (qwen4exp's ple_conv1d): 2 bytes a weight
+    jne     .mx
+    lea     r9, [r13*2]
+    mov     r8, r9
+    imul    r8, r14
+    jmp     .shape
+.mx:
     cmp     esi, GT_MXFP4               ; MXFP4 (gpt-oss's experts): 17 bytes per 32
     jne     .f32
     test    r13d, 31
@@ -3692,6 +4129,17 @@ gg_header:
 %endif
     mov     [rbx + GH_LIN_KH], eax
     mov     [rbx + GH_LIN_VH], ecx
+    test    eax, eax                    ; a whole number of value heads per key head
+    jz      .lin
+    push    rax
+    push    rcx
+    mov     eax, ecx
+    xor     edx, edx
+    div     dword [rsp + 8]
+    pop     rcx
+    pop     rax
+    test    edx, edx
+    jnz     .lin
     mov     rax, [rel gg_q35 + 1*8]     ; state_size
     mov     [rbx + GH_LIN_KD], eax
     test    rcx, rcx
@@ -3952,47 +4400,6 @@ gg_gh_rows:
     add     [rel gg_wpos], rax
     ret
 
-; gg_gh_f32(edi = record, esi = d0, edx = d1, 0: a vector): an F32 tensor of
-; that shape, its d0 * max(d1, 1) floats as they are
-gg_gh_f32:
-    push    rbx
-    push    rbp
-    push    r12
-    mov     ebx, edi
-    mov     ebp, esi
-    mov     r12d, edx
-    cmp     byte [rel gg_dry], 0
-    je      .write
-    mov     esi, GT_F32
-    mov     edx, ebp
-    mov     ecx, r12d
-    call    gg_tensor
-    jmp     .adv
-.write:
-    mov     edi, ebx
-    call    gg_rec
-    mov     rdi, rax
-    mov     esi, ebp
-    mov     eax, r12d
-    test    eax, eax
-    jz      .w1
-    imul    rsi, rax
-.w1:
-    shl     rsi, 2
-    call    gg_copy
-.adv:
-    mov     eax, ebp
-    test    r12d, r12d
-    jz      .a1
-    imul    eax, r12d
-.a1:
-    shl     rax, 2
-    add     [rel gg_wpos], rax
-    pop     r12
-    pop     rbp
-    pop     rbx
-    ret
-
 ; gg_gh_conv(edi = record): ssm_conv1d, F32 [channel][tap] in the file
 ; ([4, C] in GGUF order), [tap][channel] in the image
 gg_gh_conv:
@@ -4043,17 +4450,6 @@ gg_gh_conv:
     pop     rbx
     ret
 
-; gg_gh_wt(edi = record) -> ecx = its engine type: Q4_K stays Q4_K, every
-; other type becomes Q8_0 (aarch64/gguf.s GM_QT of one tensor)
-gg_gh_wt:
-    call    gg_rec
-    xor     ecx, ecx
-    cmp     qword [rax + TN_TYPE], GT_Q4_K
-    jne     .ret
-    mov     ecx, ET_Q4K
-.ret:
-    ret
-
 ; gg_gh_layer: a granitehybrid layer's tail (gg_walk's frame: rbx = gg_hdr,
 ; ebp = layer, r12 = its records, r14 = dim): from a 64-byte boundary, a
 ; Mamba-2 layer's own tensors, their offsets in gg_gh_lt: conv weights
@@ -4066,6 +4462,7 @@ gg_gh_wt:
     mov     rcx, [rel gg_wpos]
     mov     [r13 + %1], rcx
 %endmacro
+%assign mr_lay LAY_GH
 gg_gh_layer:
     push    r13
     push    r15
@@ -4094,59 +4491,15 @@ gg_gh_layer:
 .ord_done:
     mov     [r13 + GHL_ORD], edx
     mov     byte [r13 + GHL_TYPE], LAYER_TYPE_MAMBA2
-    GH_AT   GHL_CONV
-    lea     edi, [r12 + K_CONV]
-    call    gg_gh_conv
-    GH_AT   GHL_CB
-    lea     edi, [r12 + K_CONV_B]
-    mov     esi, [rel g_gh_c]
-    xor     edx, edx
-    call    gg_gh_f32
-    GH_AT   GHL_A
-    lea     edi, [r12 + K_SSM_A]        ; [1, H]
-    mov     esi, 1
-    mov     edx, [rel g_gh_h]
-    call    gg_gh_f32
-    GH_AT   GHL_DTB
-    lea     edi, [r12 + K_DT]
-    mov     esi, [rel g_gh_h]
-    xor     edx, edx
-    call    gg_gh_f32
-    GH_AT   GHL_D
-    lea     edi, [r12 + K_SSM_D]        ; [1, H]
-    mov     esi, 1
-    mov     edx, [rel g_gh_h]
-    call    gg_gh_f32
-    GH_AT   GHL_NORM
-    lea     edi, [r12 + K_SSM_NORM]     ; [inner], or [inner / G, G]
-    mov     esi, [rel g_gh_inner]
-    xor     edx, edx
+    MR_READ MR_P_ssm_vecs
     cmp     qword [rel g_gh_g], 1
-    je      .norm
-    mov     esi, [rel g_gh_gsize]
-    mov     edx, [rel g_gh_g]
-.norm:
-    call    gg_gh_f32
-    GH_AT   GHL_WIN
-    lea     edi, [r12 + K_SSM_IN]       ; rows z | x B C | dt
-    call    gg_gh_wt
-    mov     [r13 + GHL_WT], cl
-    mov     esi, [rel g_gh_inner]
-    add     esi, [rel g_gh_c]
-    add     esi, [rel g_gh_h]
-    mov     edx, r14d
-    mov     r8d, 1
-    lea     edi, [r12 + K_SSM_IN]
-    call    gg_e_mat
-    GH_AT   GHL_WOUT
-    lea     edi, [r12 + K_SSM_OUT]      ; [dim, inner]
-    call    gg_gh_wt
-    mov     [r13 + GHL_WT + 1], cl
-    mov     esi, r14d
-    mov     edx, [rel g_gh_inner]
-    mov     r8d, 1
-    lea     edi, [r12 + K_SSM_OUT]
-    call    gg_e_mat
+    jne     .groups
+    MR_READ MR_P_ssm_norm1
+    jmp     .rows
+.groups:
+    MR_READ MR_P_ssm_norm
+.rows:
+    MR_READ MR_P_ssm_rows
     add     qword [rel gg_wpos], 63
     and     qword [rel gg_wpos], -64
     mov     rax, [rel gg_wpos]
@@ -4163,6 +4516,7 @@ gg_gh_layer:
     ret
 .over:
     FAIL    gg_e_ssm
+%assign mr_lay LAY_STD
 
 ; ----------------------------------------------------------------------------
 ; gg_header_gm: a gemma4 file (Gemma 4 12B, 31B: dense text). Two kinds of
@@ -4455,52 +4809,15 @@ gg_phi3:
     test    eax, 15
     jnz     .rot_bad
 .rot_ok:
-    mov     r14d, [rbx + GH_HEADS]
-    imul    r14d, [rbx + GH_HEAD_DIM]   ; q_dim
-    mov     r15d, [rbx + GH_KV_HEADS]
-    imul    r15d, [rbx + GH_HEAD_DIM]   ; kv_dim
+    mov     r14d, [rbx + GH_DIM]
+    mov     r15d, [rbx + GH_HIDDEN]
     xor     ebp, ebp                    ; layer
 .layer:
     cmp     ebp, [rbx + GH_LAYERS]
     jae     .done
     imul    r12d, ebp, TN_PER_LAYER
-    lea     edi, [r12 + K_QKV]          ; attn_qkv [dim, q_dim + 2 kv_dim]
-    mov     esi, -1
-    mov     edx, [rbx + GH_DIM]
-    lea     ecx, [r14 + r15*2]
-    call    gg_tensor
-    lea     edi, [r12 + K_QKV]
-    call    gg_rec
-    mov     r13, rax
-    lea     edi, [r12 + K_Q]
-    xor     esi, esi
-    mov     edx, r14d
-    call    gg_part
-    lea     edi, [r12 + K_K]
-    mov     esi, r14d
-    mov     edx, r15d
-    call    gg_part
-    lea     edi, [r12 + K_V]
-    lea     esi, [r14 + r15]
-    mov     edx, r15d
-    call    gg_part
-    lea     edi, [r12 + K_UP]           ; ffn_up [dim, 2 hidden]
-    mov     esi, -1
-    mov     edx, [rbx + GH_DIM]
-    mov     ecx, [rbx + GH_HIDDEN]
-    shl     ecx, 1
-    call    gg_tensor
-    lea     edi, [r12 + K_UP]
-    call    gg_rec
-    mov     r13, rax
-    lea     edi, [r12 + K_GATE]
-    xor     esi, esi
-    mov     edx, [rbx + GH_HIDDEN]
-    call    gg_part
-    lea     edi, [r12 + K_UP]           ; (last: it reads its own record first)
-    mov     esi, [rbx + GH_HIDDEN]
-    mov     edx, esi
-    call    gg_part
+    MR_READ MR_P_phi3_qkv
+    MR_READ MR_P_phi3_gu
     inc     ebp
     jmp     .layer
 .done:
@@ -4755,10 +5072,6 @@ gg_count_tok:
 ; check each tensor and only advance gg_wpos; 0: write. Offsets go to gg_hdr
 ; and gg_tab in both passes.
 ; ----------------------------------------------------------------------------
-%macro PAD64 0
-    add     qword [rel gg_wpos], 63
-    and     qword [rel gg_wpos], -64
-%endmacro
 %macro WPOS_TO 1                        ; %1 (memory, 8 bytes) = gg_wpos
     mov     rax, [rel gg_wpos]
     mov     %1, rax
@@ -4882,17 +5195,10 @@ gg_walk:
     imul    r12d, ebp, TN_PER_LAYER
     PAD64
     mov     r13, [rel gg_wpos]          ; layer start
-    REC     K_ATTN_NORM
-    mov     esi, r14d
-    call    gg_e_vec
+    MR_READ MR_P_std_norm1
     cmp     qword [rel gg_arch], GA_LLAMA
     jae     .no_qknorm
-    REC     K_Q_NORM
-    mov     esi, [rbx + GH_HEAD_DIM]
-    call    gg_e_vec
-    REC     K_K_NORM
-    mov     esi, [rbx + GH_HEAD_DIM]
-    call    gg_e_vec
+    MR_READ MR_P_std_qknorm
     jmp     .qknorm_done
 .no_qknorm:                             ; llama, qwen2: no QK-norm, zeros in its place
     mov     eax, [rbx + GH_HEAD_DIM]
@@ -4900,90 +5206,18 @@ gg_walk:
     add     [rel gg_wpos], rax
 .qknorm_done:
     NM_DRY  1
-    REC     K_FFN_NORM
-    mov     esi, r14d
-    call    gg_e_vec
+    MR_READ MR_P_std_norm2
     NM_DRY_END
 %if ARCH_GG
     call    gg_gh_ssm                   ; a Mamba-2 layer: no attention tensors
     test    eax, eax
     jnz     .gh_skip
 %endif
-    ; q, k, v [rows, dim]
-    mov     eax, [rbx + GH_HEADS]
-    imul    eax, [rbx + GH_HEAD_DIM]
-    mov     [rsp], eax                  ; q_dim
-    mov     ecx, GQ_QKV
-    call    gg_e_q6reg
-    call    gg_e_qkvmix
-    PAD64
-    REC     K_Q
-    mov     esi, [rsp]
-    mov     edx, r14d
-    mov     ecx, GQ_QKV
-    call    gg_e_lmat
-    PAD64
-    REC     K_K
-    mov     esi, [rbx + GH_KV_HEADS]
-    imul    esi, [rbx + GH_HEAD_DIM]
-    mov     edx, r14d
-    mov     ecx, GQ_QKV
-    call    gg_e_lmat
-    REC     K_Q                         ; attn_q with attn_k: one weight type in the engine
-    lea     esi, [r12 + K_K]
-    call    gg_same
-    PAD64
-    REC     K_V
-    mov     esi, [rbx + GH_KV_HEADS]
-    imul    esi, [rbx + GH_HEAD_DIM]
-    mov     edx, r14d
-    mov     ecx, GQ_QKV
-    call    gg_e_lmat
-    PLFLUSH
-    PAD64
-    mov     ecx, GQ_O
-    call    gg_e_q6reg
-    REC     K_O
-    mov     esi, r14d
-    mov     edx, [rsp]
-    mov     ecx, GQ_O
-    call    gg_e_lmat
-    PLFLUSH
-    PAD64
+    MR_READ MR_P_std_qkv
+    MR_READ MR_P_std_o
 .gh_attn_done:
-    NM_DRY  1
-    mov     ecx, GQ_GU
-    call    gg_e_q6reg
-    REC     K_GATE
-    mov     esi, r15d
-    mov     edx, r14d
-    mov     ecx, GQ_GU
-    call    gg_e_lmat
-    NM_DRY_END
-    PAD64
-    NM_DRY  0
-    REC     K_UP
-    mov     esi, r15d
-    mov     edx, r14d
-    mov     ecx, GQ_GU
-    call    gg_e_lmat
-    NM_DRY_END
-    REC     K_GATE
-    lea     esi, [r12 + K_UP]
-    call    gg_same
-    PLFLUSH
-    PAD64
-    NM_DRY  1
-    mov     ecx, GQ_DOWN
-    call    gg_e_q6reg
-    REC     K_DOWN
-    mov     esi, r14d
-    mov     edx, r15d
-    mov     ecx, GQ_DOWN
-    call    gg_e_lmat
-    PLFLUSH
-    PAD64
-    NM_DRY_END
+    MR_READ MR_P_std_gu
+    MR_READ MR_P_std_down
 %if ARCH_GG
     cmp     qword [rel gg_arch], GA_GRANITEH ; granitehybrid: a Mamba-2 layer's own
     jne     .no_gh                      ; tensors, every layer the same place for them
@@ -5269,32 +5503,7 @@ gg_walk_gm:
     mov     rcx, [rel gg_wpos]
     mov     [rax + %1], rcx
 %endmacro
-%macro GM_MAT 4                         ; tensor kind %1: %2 rows of %3 weights, engine
-    REC     %1                          ; type: byte %4 of the layer's GM_WT
-    mov     esi, %2
-    mov     edx, %3
-    mov     rax, [rel gg_gm_cur]
-    movzx   ecx, byte [rax + GM_WT + %4]
-    mov     r8d, 1
-    call    gg_e_mat
-%endmacro
-; GM_ET byte, kind...: byte of the layer's GM_WT = Q4_K (ET_Q4K) when every
-; tensor kind given is Q4_K in the file, else Q8_0 rows (the others converted)
-%macro GM_ET 2-4
-    mov     r8d, ET_Q4K
-%rep %0 - 1
-%rotate 1
-    REC     %1
-    call    gg_rec
-    cmp     qword [rax + TN_TYPE], GT_Q4_K
-    je      %%q4%1
-    xor     r8d, r8d
-%%q4%1:
-%endrep
-%rotate 1
-    mov     rax, [rel gg_gm_cur]
-    mov     [rax + GM_WT + %1], r8b
-%endmacro
+%assign mr_lay LAY_GM
 gg_gm_layer:
     push    r12
     push    r15
@@ -5344,87 +5553,23 @@ gg_gm_layer:
     or      edx, GMF_V
 .flags:
     mov     [rax + GM_FL], rdx
-    GM_AT   GM_AN
-    REC     K_ATTN_NORM
-    mov     esi, r14d
-    call    gg_e_vec
-    GM_AT   GM_QN
-    REC     K_Q_NORM
-    mov     esi, [rel gg_gm_hd]
-    call    gg_e_vec
+    MR_READ MR_P_gm_norm1
     GM_AT   GM_KN
     mov     rax, [rel gg_gm_cur]
     test    qword [rax + GM_FL], GMF_SH
     jnz     .no_kn
-    REC     K_K_NORM
-    mov     esi, [rel gg_gm_hd]
-    call    gg_e_vec
+    MR_READ MR_P_gm_knorm
 .no_kn:
-    GM_AT   GM_FN
-    REC     K_FFN_NORM
-    mov     esi, r14d
-    call    gg_e_vec
-    GM_AT   GM_PA
-    REC     K_POST_NORM
-    mov     esi, r14d
-    call    gg_e_vec
-    GM_AT   GM_PF
-    REC     K_POST_FFW
-    mov     esi, r14d
-    call    gg_e_vec
-    GM_AT   GM_OS
-    REC     K_OSCALE
-    mov     esi, 1
-    call    gg_e_vec
+    MR_READ MR_P_gm_norm2
     mov     rax, [rel gg_gm_cur]
     test    qword [rax + GM_FL], GMF_MOE
     jz      .v_moe
-    GM_AT   GM_P2                       ; 26B-A4B: the experts' norms and scales
-    REC     K_PRE2
-    mov     esi, r14d
-    call    gg_e_vec
-    GM_AT   GM_P1
-    REC     K_POST1
-    mov     esi, r14d
-    call    gg_e_vec
-    GM_AT   GM_PO2
-    REC     K_POST2
-    mov     esi, r14d
-    call    gg_e_vec
-    GM_AT   GM_RS
-    REC     K_GRSCALE
-    mov     esi, r14d
-    call    gg_e_vec
-    GM_AT   GM_DS
-    REC     K_DSCALE
-    mov     esi, [rel gg_gm + 11*8]
-    call    gg_e_vec
+    MR_READ MR_P_gm_xnorm
 .v_moe:
     cmp     qword [rel gg_gm + 9*8], 0
     je      .v_ple
-    GM_AT   GM_PN                       ; E2B / E4B: post_norm
-    REC     K_PNORM
-    mov     esi, r14d
-    call    gg_e_vec
+    MR_READ MR_P_gm_pnorm
 .v_ple:
-    PAD64
-    ; weight types: a matrix stays Q4_K where all its tensors are Q4_K
-    mov     rax, [rel gg_gm_cur]
-    test    qword [rax + GM_FL], GMF_V
-    jz      .et_qk
-    GM_ET   0, K_Q, K_K, K_V
-    jmp     .et_o
-.et_qk:
-    test    qword [rax + GM_FL], GMF_SH
-    jnz     .et_q
-    GM_ET   0, K_Q, K_K
-    jmp     .et_o
-.et_q:
-    GM_ET   0, K_Q
-.et_o:
-    GM_ET   1, K_O
-    GM_ET   2, K_GATE, K_UP
-    GM_ET   3, K_DOWN
     ; --fast-native's copies (gg_prescan): GM_WT bytes 4 (q|k Q4_K + v Q6_K)
     ; and 5 (ffn_down Q6_K) say where the layer has them
     mov     edi, ebp
@@ -5440,72 +5585,34 @@ gg_gm_layer:
     call    gg_e_qkvmix
     mov     ecx, GQ_DOWN
     call    gg_e_q6reg
-    GM_AT   GM_WQ                       ; q | k | v: one matmul, no gap between them
-    mov     eax, [rbx + GH_HEADS]
-    imul    eax, [rel gg_gm_hd]
-    GM_MAT  K_Q, eax, r14d, 0
     mov     rax, [rel gg_gm_cur]
-    test    qword [rax + GM_FL], GMF_SH
-    jnz     .no_v
-    GM_MAT  K_K, [rel gg_gm_kvd], r14d, 0
-    mov     rax, [rel gg_gm_cur]
-    test    qword [rax + GM_FL], GMF_V
-    jz      .no_v
-    GM_MAT  K_V, [rel gg_gm_kvd], r14d, 0
-.no_v:
-    PAD64
-    GM_AT   GM_WO
-    mov     eax, [rbx + GH_HEADS]
-    imul    eax, [rel gg_gm_hd]
-    GM_MAT  K_O, r14d, eax, 1
-    PAD64
-    GM_AT   GM_WG                       ; gate | up: one matmul
-    GM_MAT  K_GATE, r15d, r14d, 2
-    GM_MAT  K_UP, r15d, r14d, 2
-    PAD64
-    GM_AT   GM_WD
-    GM_MAT  K_DOWN, r14d, r15d, 3
-    PAD64
+    mov     rdx, [rax + GM_FL]
+    test    edx, GMF_SH
+    jnz     .q
+    test    edx, GMF_V
+    jz      .qk
+    MR_READ MR_P_gm_qkv
+    jmp     .ffn
+.qk:
+    MR_READ MR_P_gm_qk
+    jmp     .ffn
+.q:
+    MR_READ MR_P_gm_q
+.ffn:
+    MR_READ MR_P_gm_ffn
     mov     rax, [rel gg_gm_cur]
     test    qword [rax + GM_FL], GMF_MOE
     jz      .m_moe
-    GM_AT   GM_RT                       ; the router: f32 [E][dim]
-    REC     K_GROUTER
-    mov     esi, r14d
-    mov     edx, [rel gg_gm + 11*8]
-    call    gg_e_f32m
-    PAD64
-    mov     rax, [rel gg_gm + 11*8]     ; the experts: [dim, 2F, E] and [F, dim, E],
-    mov     [rel gg_d2], rax            ; Q4_K kept where the file has it, else Q8_0 rows
-    GM_ET   6, K_GU_EXPS
-    GM_ET   7, K_DN_EXPS
-    GM_AT   GM_EGU
-    mov     esi, [rel gg_gm + 13*8]
-    add     esi, esi
-    imul    esi, [rel gg_gm + 11*8]
-    GM_MAT  K_GU_EXPS, esi, r14d, 6
-    PAD64
-    GM_AT   GM_EDN
-    mov     esi, r14d
-    imul    esi, [rel gg_gm + 11*8]
-    GM_MAT  K_DN_EXPS, esi, [rel gg_gm + 13*8], 7
-    mov     qword [rel gg_d2], 0
-    PAD64
+    MR_READ MR_P_gm_exps
 .m_moe:
     cmp     qword [rel gg_gm + 9*8], 0
     je      .m_ple
-    mov     rax, [rel gg_gm_cur]        ; E2B / E4B: inp_gate, proj (Q8_0 rows)
-    mov     byte [rax + GM_WT + 6], 0
-    GM_AT   GM_PG
-    GM_MAT  K_PGATE, [rel gg_gm + 9*8], r14d, 6
-    PAD64
-    GM_AT   GM_PP
-    GM_MAT  K_PPROJ, r14d, [rel gg_gm + 9*8], 6
-    PAD64
+    MR_READ MR_P_gm_ple
 .m_ple:
     pop     r15
     pop     r12
     ret
+%assign mr_lay LAY_STD
 
 ; ----------------------------------------------------------------------------
 ; gg_walk_go: a gpt-oss image (gg_walk's frame: rbx = gg_hdr, r14 = dim, r15
@@ -5581,6 +5688,7 @@ gg_walk_go:
     mov     rcx, [rel gg_wpos]
     mov     [rax + %1], rcx
 %endmacro
+%assign mr_lay LAY_GO
 gg_go_layer:
     push    r12
     imul    r12d, ebp, TN_PER_LAYER
@@ -5593,153 +5701,22 @@ gg_go_layer:
     not     edx
     and     edx, GOF_SWA
     mov     [rax + GO_FL], rdx
-    GO_AT   GO_AN
-    REC     K_ATTN_NORM
-    mov     esi, r14d
-    call    gg_e_vec
-    GO_AT   GO_PN
-    REC     K_POST_NORM
-    mov     esi, r14d
-    call    gg_e_vec
-    GO_AT   GO_BQ
-    REC     K_BQ
-    mov     esi, [rbx + GH_HEADS]
-    imul    esi, [rbx + GH_HEAD_DIM]
-    call    gg_e_vec
-    GO_AT   GO_BK
-    REC     K_BK
-    mov     esi, [rbx + GH_KV_HEADS]
-    imul    esi, [rbx + GH_HEAD_DIM]
-    call    gg_e_vec
-    GO_AT   GO_BV
-    REC     K_BV
-    mov     esi, [rbx + GH_KV_HEADS]
-    imul    esi, [rbx + GH_HEAD_DIM]
-    call    gg_e_vec
-    GO_AT   GO_BO
-    REC     K_OBIAS
-    mov     esi, r14d
-    call    gg_e_vec
-    GO_AT   GO_SK
-    REC     K_SINKS
-    mov     esi, [rbx + GH_HEADS]
-    call    gg_e_vec
-    GO_AT   GO_RB
-    REC     K_RBIAS
-    mov     esi, [rel gg_go]
-    call    gg_e_vec
-    GO_AT   GO_BG
-    REC     K_GBIAS
-    mov     esi, r15d
-    mov     edx, [rel gg_go]
-    call    gg_e_f32m
-    GO_AT   GO_BU
-    REC     K_UBIAS
-    mov     esi, r15d
-    mov     edx, [rel gg_go]
-    call    gg_e_f32m
-    GO_AT   GO_BD
-    REC     K_DBIAS
-    mov     esi, r14d
-    mov     edx, [rel gg_go]
-    call    gg_e_f32m
+    MR_READ MR_P_go_norm
     PAD64
-    GO_AT   GO_RT
-    REC     K_GROUTER
-    mov     esi, r14d
-    mov     edx, [rel gg_go]
-    call    gg_e_f32m
-    PAD64
-    GO_AT   GO_WQ                       ; q | k | v: one matmul, no gap between them
-    REC     K_Q
-    mov     esi, [rbx + GH_HEADS]
-    imul    esi, [rbx + GH_HEAD_DIM]
-    mov     edx, r14d
-    xor     ecx, ecx
-    mov     r8d, 1
-    call    gg_e_mat
-    REC     K_K
-    mov     esi, [rbx + GH_KV_HEADS]
-    imul    esi, [rbx + GH_HEAD_DIM]
-    mov     edx, r14d
-    xor     ecx, ecx
-    mov     r8d, 1
-    call    gg_e_mat
-    REC     K_V
-    mov     esi, [rbx + GH_KV_HEADS]
-    imul    esi, [rbx + GH_HEAD_DIM]
-    mov     edx, r14d
-    xor     ecx, ecx
-    mov     r8d, 1
-    call    gg_e_mat
-    PAD64
-    GO_AT   GO_WO
-    REC     K_O
-    mov     esi, r14d
-    mov     edx, [rbx + GH_HEADS]
-    imul    edx, [rbx + GH_HEAD_DIM]
-    xor     ecx, ecx
-    mov     r8d, 1
-    call    gg_e_mat
-    PAD64
-    ; the experts: stacks of E matrices
-    mov     rax, [rel gg_go]
-    mov     [rel gg_d2], rax
-    GO_AT   GO_WGU
+    MR_READ MR_P_go_router
+    MR_READ MR_P_go_attn
     REC     K_GEXPS
     call    gg_rec
     cmp     qword [rax + TN_TYPE], GT_MXFP4
     jne     .q8
-    mov     rax, [rel gg_go_cur]
-    mov     word [rax + GO_WT], ET_MX | (ET_MX << 8)
-    REC     K_GEXPS
-    mov     esi, r15d
-    imul    esi, [rel gg_go]
-    mov     edx, r14d
-    call    gg_e_mx
-    REC     K_UEXPS
-    mov     esi, r15d
-    imul    esi, [rel gg_go]
-    mov     edx, r14d
-    call    gg_e_mx
-    PAD64
-    GO_AT   GO_WD
-    REC     K_DEXPS
-    mov     esi, r14d
-    imul    esi, [rel gg_go]
-    mov     edx, r15d
-    call    gg_e_mx
+    MR_READ MR_P_go_mx
     jmp     .exps_done
 .q8:
-    mov     rax, [rel gg_go_cur]
-    mov     word [rax + GO_WT], 0
-    REC     K_GEXPS
-    mov     esi, r15d
-    imul    esi, [rel gg_go]
-    mov     edx, r14d
-    xor     ecx, ecx
-    mov     r8d, 1
-    call    gg_e_mat
-    REC     K_UEXPS
-    mov     esi, r15d
-    imul    esi, [rel gg_go]
-    mov     edx, r14d
-    xor     ecx, ecx
-    mov     r8d, 1
-    call    gg_e_mat
-    PAD64
-    GO_AT   GO_WD
-    REC     K_DEXPS
-    mov     esi, r14d
-    imul    esi, [rel gg_go]
-    mov     edx, r15d
-    xor     ecx, ecx
-    mov     r8d, 1
-    call    gg_e_mat
+    MR_READ MR_P_go_q8
 .exps_done:
-    mov     qword [rel gg_d2], 0
     pop     r12
     ret
+%assign mr_lay LAY_STD
 
 ; gg_e_mx(edi = record, esi = rows, edx = K): MXFP4 rows (a stack of gg_d2
 ; matrices) as the engine reads them (matmul_mx.inc): each row's code bytes,
@@ -5817,40 +5794,8 @@ gg_e_mx:
 %ifdef QWEN35
 ; slot 4 gate | up (Q4_K when both are), slot 5 down of tensor kinds %1, %2, %3
 ; (the dense FFN, or a qwen35moe layer's shared expert)
-%macro FFN35 3
-    PAD64
-    WPOS_TO [r13 + 8 + 4*8]
-    REC     %1
-    call    gg_et35
-    push    rcx
-    REC     %2
-    call    gg_et35
-    pop     rax
-    and     ecx, eax
-    mov     rax, [rel gg_lt_cur]
-    mov     [rax + LT_WT + 2], cl
-    REC     %1
-    mov     esi, r15d
-    mov     edx, r14d
-    mov     r8d, 1
-    call    gg_e_mat
-    mov     rax, [rel gg_lt_cur]
-    movzx   ecx, byte [rax + LT_WT + 2]
-    REC     %2
-    mov     esi, r15d
-    mov     edx, r14d
-    mov     r8d, 1
-    call    gg_e_mat
-    PAD64
-    WPOS_TO [r13 + 8 + 5*8]
-    REC     %3
-    mov     esi, r14d
-    mov     edx, r15d
-    mov     ecx, 5
-    call    gg_e_slot
-%endmacro
-
 ; Qwen3.5 layers (convert_q35). [rsp] = q_dim, r13 = layer table entry.
+%assign mr_lay LAY_Q35
 gg_walk35:
     mov     eax, [rbx + GH_LAYERS]
     imul    eax, GG_DESC
@@ -5893,63 +5838,27 @@ gg_walk35:
     rep     stosq
     mov     dword [rel gg_run_t], -1
     mov     dword [rel gg_run_rows], 0
-    PAD64
-    WPOS_TO [r13 + 8 + 0*8]             ; slot 0 in_norm
     cmp     qword [rel gg_q4x], 0       ; (qwen4exp: no norms, the hyper-connection
     je      .in_norm                    ; mixers stand for them: zeros in their places)
+    PAD64
+    WPOS_TO [r13 + 8 + 0*8]
     lea     eax, [r14*4]
     add     [rel gg_wpos], rax
     jmp     .in_norm_done
 .in_norm:
-    REC     K_ATTN_NORM
-    mov     esi, r14d
-    call    gg_e_vec
+    MR_READ MR_P_std_norm1
 .in_norm_done:
     cmp     dword [r13], 0
     jne     .lin_small
-    PAD64
-    WPOS_TO [r13 + 8 + 6*8]             ; 6 q_norm, 7 k_norm
-    REC     K_Q_NORM
-    mov     esi, [rbx + GH_HEAD_DIM]
-    call    gg_e_vec
-    PAD64
-    WPOS_TO [r13 + 8 + 7*8]
-    REC     K_K_NORM
-    mov     esi, [rbx + GH_HEAD_DIM]
-    call    gg_e_vec
+    MR_READ MR_P_std_qknorm
     jmp     .post
 .lin_small:
-    PAD64
-    WPOS_TO [r13 + 8 + 6*8]             ; 6 conv_w, tap-major
-    REC     K_CONV
-    call    gg_e_conv
-    PAD64
-    WPOS_TO [r13 + 8 + 7*8]             ; 7 ssm_a
-    REC     K_SSM_A
-    mov     esi, [rbx + GH_LIN_VH]
-    call    gg_e_vec
-    PAD64
-    WPOS_TO [r13 + 8 + 8*8]             ; 8 dt_bias
-    REC     K_DT
-    mov     esi, [rbx + GH_LIN_VH]
-    call    gg_e_vec
-    PAD64
-    WPOS_TO [r13 + 8 + 9*8]             ; 9 ssm_norm
-    REC     K_SSM_NORM
-    mov     esi, [rbx + GH_LIN_VD]
-    call    gg_e_vec
+    MR_READ MR_P_q35_lin
     cmp     qword [rel gg_next], 0
     jne     .lin_ba
     cmp     qword [rel gg_q4x], 0       ; (qwen4exp: both from ssm_beta_alpha)
     jne     .lin_ba
-    PAD64
-    WPOS_TO [r13 + 8 + 10*8]            ; 10 ssm_beta, 11 ssm_alpha: float32 rows
-    REC     K_BETA
-    call    gg_e_fmat
-    PAD64
-    WPOS_TO [r13 + 8 + 11*8]
-    REC     K_ALPHA
-    call    gg_e_fmat
+    MR_READ MR_P_q35_ab
     jmp     .post
 .lin_ba:                                ; qwen3next: both from ssm_ba
     PAD64
@@ -5961,24 +5870,21 @@ gg_walk35:
     mov     esi, 1
     call    gg_e_baf
 .post:
-    PAD64
-    WPOS_TO [r13 + 8 + 1*8]             ; slot 1 post_norm (qwen3moe: ffn_norm)
     cmp     qword [rel gg_q4x], 0       ; (qwen4exp: zeros)
     je      .post_nq4
+    PAD64
+    WPOS_TO [r13 + 8 + 1*8]
     lea     eax, [r14*4]
     add     [rel gg_wpos], rax
-    jmp     .post_vec_done
+    jmp     .post_done
 .post_nq4:
     cmp     qword [rel gg_q3m], 0
     je      .post35
-    REC     K_FFN_NORM
-    jmp     .post_rec
+    MR_READ MR_P_std_norm2
+    jmp     .post_done
 .post35:
-    REC     K_POST_NORM
-.post_rec:
-    mov     esi, r14d
-    call    gg_e_vec
-.post_vec_done:
+    MR_READ MR_P_q35_norm2
+.post_done:
     PAD64
     WPOS_TO [r13 + 8 + 2*8]             ; slot 2 W_proj
     cmp     dword [r13], 0
@@ -5986,16 +5892,8 @@ gg_walk35:
     cmp     qword [rel gg_q3m], 0       ; qwen3moe: q | k | v, no gate
     jne     .q3m_proj
     ; q | k | v | gate: attn_q has, per head, head_dim rows of q, then head_dim of the gate
-    cmp     byte [rel gg_dry], 0
-    je      .q_write
-    REC     K_Q
-    mov     esi, -1
-    mov     edx, r14d
-    mov     ecx, [rsp]
-    add     ecx, ecx
-    call    gg_tensor
-.q_write:                               ; (each run in attn_q's, attn_k's, attn_v's weight type)
-    REC     K_Q
+    MR_READ MR_P_q35_q
+    REC     K_Q                         ; (each run in attn_q's, attn_k's, attn_v's weight type)
     call    gg_et35
     mov     [rel gg_qh_t], ecx
     mov     edi, ecx
@@ -6003,58 +5901,22 @@ gg_walk35:
     call    gg_run
     xor     esi, esi                    ; q rows: blocks 0, 2, 4, ...
     call    gg_e_qhalf
-    REC     K_K
-    mov     esi, [rbx + GH_KV_HEADS]
-    imul    esi, [rbx + GH_HEAD_DIM]
-    mov     edx, r14d
-    call    gg_e_run
-    REC     K_V
-    mov     esi, [rbx + GH_KV_HEADS]
-    imul    esi, [rbx + GH_HEAD_DIM]
-    mov     edx, r14d
-    call    gg_e_run
+    MR_READ MR_P_q35_kv
     mov     edi, [rel gg_qh_t]
     mov     esi, [rsp]
     call    gg_run
     mov     esi, [rbx + GH_HEAD_DIM]    ; gate rows: blocks 1, 3, 5, ...
     call    gg_e_qhalf
     jmp     .q_done
-.q3m_proj:                              ; (each run in its tensor's weight type)
-    REC     K_Q
-    mov     esi, [rsp]
-    mov     edx, r14d
-    call    gg_e_run
-    REC     K_K
-    mov     esi, [rbx + GH_KV_HEADS]
-    imul    esi, [rbx + GH_HEAD_DIM]
-    mov     edx, r14d
-    call    gg_e_run
-    REC     K_V
-    mov     esi, [rbx + GH_KV_HEADS]
-    imul    esi, [rbx + GH_HEAD_DIM]
-    mov     edx, r14d
-    call    gg_e_run
+.q3m_proj:
+    MR_READ MR_P_q3m_qkv
 .q_done:
-    PAD64
-    WPOS_TO [r13 + 8 + 3*8]             ; slot 3 o_proj
-    REC     K_O
-    mov     esi, r14d
-    mov     edx, [rsp]
-    mov     ecx, 3
-    call    gg_e_slot
+    MR_READ MR_P_q35_o
     jmp     .ffn
 .lin_proj:                              ; qkv | z, then out_proj
     cmp     qword [rel gg_q4x], 0       ; qwen4exp: attn_qkv_gate, [qkv | z] in one tensor
     je      .lin_nq4
-    REC     K_QKVG
-    mov     esi, [rbx + GH_LIN_KH]
-    imul    esi, [rbx + GH_LIN_KD]
-    add     esi, esi
-    mov     eax, [rbx + GH_LIN_VH]
-    imul    eax, [rbx + GH_LIN_VD]
-    lea     esi, [rsi + rax*2]          ; conv channels + value width
-    mov     edx, r14d
-    call    gg_e_run
+    MR_READ MR_P_q4_qkvz
     jmp     .lin_out
 .lin_nq4:
     cmp     qword [rel gg_next], 0      ; qwen3next without attn_qkv: ssm_in
@@ -6067,33 +5929,13 @@ gg_walk35:
     call    gg_e_ssmin
     jmp     .lin_out
 .lin_qkv:
-    REC     K_QKV
-    mov     esi, [rbx + GH_LIN_KH]
-    imul    esi, [rbx + GH_LIN_KD]
-    add     esi, esi
-    mov     eax, [rbx + GH_LIN_VH]
-    imul    eax, [rbx + GH_LIN_VD]
-    add     esi, eax                    ; conv channels
-    mov     edx, r14d
-    call    gg_e_run
-    REC     K_AGATE
-    mov     esi, [rbx + GH_LIN_VH]
-    imul    esi, [rbx + GH_LIN_VD]
-    mov     edx, r14d
-    call    gg_e_run
+    MR_READ MR_P_q35_qkvz
 .lin_out:
-    PAD64
-    WPOS_TO [r13 + 8 + 3*8]
-    REC     K_SSM_OUT
-    mov     esi, r14d
-    mov     edx, [rbx + GH_LIN_VH]
-    imul    edx, [rbx + GH_LIN_VD]
-    mov     ecx, 3
-    call    gg_e_slot
+    MR_READ MR_P_q35_ssmout
 .ffn:
     cmp     qword [rel gg_moe], 0
     jne     .ffn_moe
-    FFN35   K_GATE, K_UP, K_DOWN
+    MR_READ MR_P_q35_ffn
 .next:
     PAD64
     add     r13, GG_DESC
@@ -6144,68 +5986,21 @@ gg_walk35:
 .ffn_moe:
     cmp     qword [rel gg_q3m], 0       ; (qwen3moe: no shared expert, no dense FFN)
     jne     .ffn_router
-    FFN35   K_GATE_SH, K_UP_SH, K_DOWN_SH
+    MR_READ MR_P_moe_ffn
 .ffn_router:
-    PAD64
-    WPOS_TO [r13 + 8 + 12*8]
-    REC     K_ROUTER                    ; F32 [dim, E]
-    mov     esi, r14d
-    mov     edx, [rel q35_moe_e]
-    call    gg_e_f32m
+    MR_READ MR_P_moe_router
     cmp     qword [rel gg_q3m], 0
     jne     .shg_done
-    PAD64
-    WPOS_TO [r13 + 8 + 13*8]
-    REC     K_SHG                       ; F32 [dim] (qwen3next: any type, as float32)
-    mov     esi, r14d
     cmp     qword [rel gg_next], 0
     jne     .shg_any
-    call    gg_e_vec
+    MR_READ MR_P_moe_shg
     jmp     .shg_done
 .shg_any:
-    call    gg_e_fvec
+    MR_READ MR_P_next_shg
 .shg_done:
-    PAD64
-    WPOS_TO [r13 + 8 + 14*8]
-    mov     eax, [rel q35_moe_e]
-    mov     [rel gg_d2], rax            ; [dim, F, E] / [F, dim, E]
-    REC     K_GATE_EXPS
-    call    gg_et35
-    push    rcx
-    REC     K_UP_EXPS
-    call    gg_et35
-    pop     rax
-    and     ecx, eax
-    lea     rdx, [rel q35_moe_wt]
-    mov     [rdx + rbp*2], cl
-    REC     K_GATE_EXPS
-    mov     esi, [rel q35_moe_f]
-    imul    esi, [rel q35_moe_e]
-    mov     edx, r14d
-    mov     r8d, 1
-    call    gg_e_mat
-    lea     rdx, [rel q35_moe_wt]       ; the up rows right after the gate rows
-    movzx   ecx, byte [rdx + rbp*2]
-    REC     K_UP_EXPS
-    mov     esi, [rel q35_moe_f]
-    imul    esi, [rel q35_moe_e]
-    mov     edx, r14d
-    mov     r8d, 1
-    call    gg_e_mat
-    PAD64
-    WPOS_TO [r13 + 8 + 15*8]
-    REC     K_DOWN_EXPS
-    call    gg_et35
-    lea     rdx, [rel q35_moe_wt]
-    mov     [rdx + rbp*2 + 1], cl
-    REC     K_DOWN_EXPS
-    mov     esi, r14d
-    imul    esi, [rel q35_moe_e]
-    mov     edx, [rel q35_moe_f]
-    mov     r8d, 1
-    call    gg_e_mat
-    mov     qword [rel gg_d2], 0
+    MR_READ MR_P_moe_exps
     jmp     .next
+%assign mr_lay LAY_STD
 
 ; ----------------------------------------------------------------------------
 ; gg_walk_q4 (gg_walk35, both passes; rbx = gg_hdr, r14d = dim): a qwen4exp
@@ -6227,23 +6022,10 @@ gg_walk35:
     mov     [r13 + %1], rax
 %%dry:
 %endmacro
-%macro Q4VEC 3                          ; record (edi expression), floats, q4_lt offset
-    Q4PTR   %3
-    lea     edi, [%1]
-    mov     esi, %2
-    call    gg_e_vec
-%endmacro
-%macro Q4MAT 5                          ; record, rows, K, offset, weight-type offset
-    Q4PTR   %4
-    lea     edi, [%1]
-    call    gg_et35
-    mov     [r13 + %5], cl
-    lea     edi, [%1]
-    mov     esi, %2
-    mov     edx, %3
-    mov     r8d, 1
-    call    gg_e_mat
-%endmacro
+%define K_OHCN          (TN_OHCN - TN_EMB) ; (of the records from TN_EMB on)
+%define K_OHCD          (TN_OHCD - TN_EMB)
+%define K_OHCU          (TN_OHCU - TN_EMB)
+%assign mr_lay LAY_Q4
 gg_walk_q4:
     push    rbx
     push    rbp
@@ -6274,19 +6056,11 @@ gg_walk_q4:
     imul    eax, ebp, Q4L_STRIDE
     lea     r13, [rel q4_lt]
     add     r13, rax
-    Q4VEC   r12 + K_HCAN, [rsp], Q4L_HCAN
-    Q4MAT   r12 + K_HCAD, [rsp + 4], [rsp], Q4L_HCAD, Q4L_WT_HCAD
-    Q4MAT   r12 + K_HCAU, [rsp], [rsp + 8], Q4L_HCAU, Q4L_WT_HCAU
-    Q4VEC   r12 + K_HCFN, [rsp], Q4L_HCFN
-    Q4MAT   r12 + K_HCFD, [rsp + 4], [rsp], Q4L_HCFD, Q4L_WT_HCFD
-    Q4MAT   r12 + K_HCFU, [rsp], [rsp + 8], Q4L_HCFU, Q4L_WT_HCFU
+    MR_READ MR_P_q4_hc
     lea     rax, [rel g_q4rec]
     cmp     byte [rax + rbp], 0
     jne     .ple
-    Q4VEC   r12 + K_IKN, [rsp + 12], Q4L_IKN ; an attention layer: its indexer
-    Q4VEC   r12 + K_IQN, [rsp + 12], Q4L_IQN
-    Q4MAT   r12 + K_IKP, [rsp + 12], r14d, Q4L_IK, Q4L_WT_IK
-    Q4MAT   r12 + K_IQP, [rsp + 20], r14d, Q4L_IQ, Q4L_WT_IQ
+    MR_READ MR_P_q4_idx                 ; an attention layer: its indexer
     mov     byte [r13 + Q4L_QSA], 1
     jmp     .next
 .ple:
@@ -6302,25 +6076,15 @@ gg_walk_q4:
     imul    ecx, edx
     cmp     ecx, r14d
     jne     .shape
-    Q4MAT   r12 + K_PKEY, [rsp], r14d, Q4L_PKEY, Q4L_WT_PKEY
-    Q4MAT   r12 + K_PVAL, r14d, r14d, Q4L_PVAL, Q4L_WT_PVAL
-    Q4VEC   r12 + K_PNK, [rsp], Q4L_PNK
-    Q4VEC   r12 + K_PNQ, [rsp], Q4L_PNQ
-    Q4VEC   r12 + K_PNC, [rsp], Q4L_PNC
-    Q4PTR   Q4L_PCONV
-    lea     edi, [r12 + K_PCONV]
-    mov     esi, [rsp]
-    call    gg_e_pconv
+    MR_READ MR_P_q4_ple
     mov     byte [r13 + Q4L_PLE], 1
 .next:
     inc     ebp
     jmp     .layer
 .glob:
     lea     r13, [rel g_q4g]            ; the mixer before the LM head
-    xor     r15d, r15d                  ; (records r15 + TN_*: a base register, not rip)
-    Q4VEC   r15 + TN_OHCN, [rsp], 0
-    Q4MAT   r15 + TN_OHCD, [rsp + 8], [rsp], 8, 24
-    Q4MAT   r15 + TN_OHCU, [rsp], [rsp + 8], 16, 25
+    mov     r12d, TN_EMB
+    MR_READ MR_P_q4_head
     cmp     byte [rel gg_dry], 0
     jne     .ret
     mov     qword [rel g_q4_on], 1      ; qwen4.inc's forward pass
@@ -6335,6 +6099,7 @@ gg_walk_q4:
     ret
 .shape:
     FAIL    gg_e_q4shape
+%assign mr_lay LAY_STD
 
 ; gg_e_pconv(edi = record, esi = hc dim): ple_conv1d, F16 [4, hc dim] as the file
 ; has it (qwen4.inc widens it), checked in pass 1
@@ -6344,30 +6109,15 @@ gg_e_pconv:
     sub     rsp, 8
     mov     ebx, edi
     mov     ebp, esi
-    call    gg_rec
     cmp     byte [rel gg_dry], 0
     je      .write
-    cmp     qword [rax + TN_SEEN], 3
-    jne     .bad
-    cmp     qword [rax + TN_TYPE], GT_F16
-    jne     .bad
-    cmp     qword [rax + TN_D0], 4
-    jne     .bad
-    cmp     [rax + TN_D1], rbp
-    jne     .bad
-    mov     rcx, [rax + TN_OFF]
-    add     rcx, [rel gg_data]
-    jc      .range
-    mov     rdx, [rel ld_size]
-    cmp     rcx, rdx
-    ja      .range
-    sub     rdx, rcx
-    lea     r8, [rbp*8]
-    cmp     r8, rdx
-    ja      .range
-    mov     [rax + TN_AT], rcx
+    mov     esi, GT_F16
+    mov     edx, 4
+    mov     ecx, ebp
+    call    gg_tensor
     jmp     .adv
 .write:
+    call    gg_rec
     mov     rdi, rax
     lea     rsi, [rbp*8]
     call    gg_copy
@@ -6378,8 +6128,6 @@ gg_e_pconv:
     pop     rbp
     pop     rbx
     ret
-.bad:
-    FAIL    gg_e_q4conv
 .range:
     FAIL    gg_e_range
 %endif
@@ -6485,36 +6233,13 @@ gg_e_lmat:
 ; K / 256 * 210 over its tensors, up to a multiple of 64); also kept in
 ; g_gg_q6r (QKV, O, GU, DOWN). Clobbers rdx, r8-r10.
 gg_q6r:
-    lea     r10, [rel gg_hdr]
-    mov     eax, [r10 + GH_HEADS]
-    imul    eax, [r10 + GH_HEAD_DIM]    ; q_dim
-    mov     r8d, [r10 + GH_KV_HEADS]
-    imul    r8d, [r10 + GH_HEAD_DIM]    ; kv_dim
-    mov     r9d, [r10 + GH_DIM]
-    mov     edx, [r10 + GH_HIDDEN]
-    cmp     ecx, GQ_QKV
-    jne     .o
-    lea     eax, [rax + r8*2]           ; rows q | k | v, K = dim
-    imul    rax, r9
-    xor     r9d, r9d
-    jmp     .bytes
-.o:
-    cmp     ecx, GQ_O
-    jne     .gu
-    imul    rax, r9                     ; dim rows, K = q_dim
-    mov     r9d, 1
-    jmp     .bytes
-.gu:
-    cmp     ecx, GQ_GU
-    jne     .down
-    lea     rax, [rdx + rdx]
-    imul    rax, r9                     ; 2 hidden rows, K = dim
-    mov     r9d, 2
-    jmp     .bytes
-.down:
-    mov     rax, rdx
-    imul    rax, r9                     ; dim rows, K = hidden
-    mov     r9d, 3
+    push    rbx
+    push    r14
+    push    r15
+    lea     rbx, [rel gg_hdr]
+    mov     r14d, [rbx + GH_DIM]
+    mov     r15d, [rbx + GH_HIDDEN]
+    MR_READ MR_Q6BYTES
 .bytes:
     shr     rax, 8
     imul    rax, rax, 210
@@ -6522,6 +6247,9 @@ gg_q6r:
     and     rax, -64
     lea     r10, [rel g_gg_q6r]
     mov     [r10 + r9*8], rax
+    pop     r15
+    pop     r14
+    pop     rbx
     ret
 
 ; gg_e_q6reg(ecx = GQ_* group), in gg_walk before the group's matrices (ebp =
@@ -6564,51 +6292,7 @@ gg_e_q6reg:
     mov     ecx, [rsp + 8]
     test    edx, ecx
     jz      .skip
-    cmp     ecx, GQ_QKV
-    jne     .o
-    mov     eax, [rbx + GH_HEADS]
-    imul    eax, [rbx + GH_HEAD_DIM]
-    lea     edi, [r12 + K_Q]
-    mov     esi, eax
-    mov     edx, r14d
-    call    .one
-    lea     edi, [r12 + K_K]
-    mov     esi, [rbx + GH_KV_HEADS]
-    imul    esi, [rbx + GH_HEAD_DIM]
-    mov     edx, r14d
-    call    .one
-    lea     edi, [r12 + K_V]
-    mov     esi, [rbx + GH_KV_HEADS]
-    imul    esi, [rbx + GH_HEAD_DIM]
-    mov     edx, r14d
-    call    .one
-    jmp     .skip
-.o:
-    cmp     ecx, GQ_O
-    jne     .gu
-    lea     edi, [r12 + K_O]
-    mov     esi, r14d
-    mov     edx, [rbx + GH_HEADS]
-    imul    edx, [rbx + GH_HEAD_DIM]
-    call    .one
-    jmp     .skip
-.gu:
-    cmp     ecx, GQ_GU
-    jne     .down
-    lea     edi, [r12 + K_GATE]
-    mov     esi, r15d
-    mov     edx, r14d
-    call    .one
-    lea     edi, [r12 + K_UP]
-    mov     esi, r15d
-    mov     edx, r14d
-    call    .one
-    jmp     .skip
-.down:
-    lea     edi, [r12 + K_DOWN]
-    mov     esi, r14d
-    mov     edx, r15d
-    call    .one
+    MR_READ MR_Q6ROWS
 .skip:
     mov     [rel gg_wpos], r13
     add     rsp, 8
@@ -6906,33 +6590,6 @@ gg_e_run:
     pop     rbx
     ret
 
-; gg_e_slot(edi = record, esi = rows, edx = K, ecx = layer slot 3 or 5): a
-; matrix in its weight type, noted for the slot
-gg_e_slot:
-    push    rbx
-    push    rbp
-    push    r12
-    push    r13
-    sub     rsp, 8
-    mov     ebx, edi
-    mov     ebp, esi
-    mov     r12d, edx
-    mov     r13d, ecx
-    call    gg_et35
-    mov     rax, [rel gg_lt_cur]
-    mov     [rax + r13 + LT_WT - 2], cl
-    mov     edi, ebx
-    mov     esi, ebp
-    mov     edx, r12d
-    mov     r8d, 1
-    call    gg_e_mat
-    add     rsp, 8
-    pop     r13
-    pop     r12
-    pop     rbp
-    pop     rbx
-    ret
-
 %endif
 
 ; gg_e_mat(edi = record, esi = rows, edx = K, ecx = engine type, r8d = 1: check in pass 1)
@@ -7122,7 +6779,7 @@ gg_e_conv:
     pop     rbx
     ret
 
-; gg_e_fmat(edi = record): ssm_beta / ssm_alpha [value heads][dim] as float32,
+; gg_e_fmat(edi = record, esi = rows, edx = K): a matrix (ssm_beta, ssm_alpha) as float32,
 ; the file's values (not requantized)
 gg_e_fmat:
     push    rbx
@@ -7131,8 +6788,10 @@ gg_e_fmat:
     push    r13
     push    r14
     mov     ebx, edi
-    mov     ebp, [rel gg_hdr + GH_LIN_VH]    ; rows
-    mov     r12d, [rel gg_hdr + GH_DIM]      ; K
+    mov     ebp, esi
+    mov     r12d, edx
+    push    rsi
+    push    rsi
     cmp     byte [rel gg_dry], 0
     je      .write
     mov     esi, -1
@@ -7163,9 +6822,9 @@ gg_e_fmat:
     dec     ebp
     jmp     .row
 .done:
-    mov     ebp, [rel gg_hdr + GH_LIN_VH]
 .adv:
-    mov     eax, ebp
+    pop     rax                         ; rows
+    pop     rax
     imul    eax, r12d
     shl     rax, 2
     add     [rel gg_wpos], rax
@@ -7181,6 +6840,7 @@ gg_e_fmat:
 ; per key head the beta rows of its r value heads, then their alpha rows: the Hv rows
 ; of one part as float32, the file's values (aarch64/gguf.s gg_item_ba): value head i
 ; is file row (i / r) * 2r + part * r + i % r
+%assign mr_lay LAY_Q35
 gg_e_baf:
     push    rbx
     push    rbp
@@ -7189,23 +6849,20 @@ gg_e_baf:
     push    r14
     push    r15
     sub     rsp, 24
-    lea     ebx, [r12 + K_BA]
-    cmp     qword [rel gg_q4x], 0       ; qwen4exp: ssm_beta_alpha, its Hv beta rows
-    je      .ba_rec                     ; then its Hv alpha rows
-    lea     ebx, [r12 + K_BAQ4]
-.ba_rec:
     mov     r15d, esi                   ; part
+    cmp     qword [rel gg_q4x], 0       ; qwen4exp: ssm_beta_alpha, its Hv beta rows
+    je      .ba                         ; then its Hv alpha rows
+    MR_READ MR_P_q4_ba
+    lea     ebx, [r12 + K_BAQ4]
+    jmp     .ba_rec
+.ba:
+    MR_READ MR_P_next_ba
+    lea     ebx, [r12 + K_BA]
+.ba_rec:
     mov     ebp, [rel gg_hdr + GH_LIN_VH]    ; Hv
     mov     r13d, [rel gg_hdr + GH_DIM]      ; K
     cmp     byte [rel gg_dry], 0
-    je      .write
-    mov     edi, ebx
-    mov     esi, -1
-    mov     edx, r13d
-    lea     ecx, [rbp + rbp]
-    call    gg_tensor
-    jmp     .adv
-.write:
+    jne     .adv
     mov     eax, ebp
     xor     edx, edx
     div     dword [rel gg_hdr + GH_LIN_KH]
@@ -7322,6 +6979,7 @@ gg_e_ssmin:
     push    r14
     push    r15
     sub     rsp, 40
+    MR_READ MR_P_next_in
     lea     ebx, [r12 + K_SSMIN]
     mov     r13d, [rel gg_hdr + GH_LIN_KD]  ; D
     mov     eax, [rel gg_hdr + GH_LIN_VH]
@@ -7331,15 +6989,6 @@ gg_e_ssmin:
     mov     r14d, eax                   ; r D
     lea     ebp, [r13 + r14]
     add     ebp, ebp                    ; a key head's rows: 2D + 2 r D
-    cmp     byte [rel gg_dry], 0
-    je      .typed
-    mov     edi, ebx
-    mov     esi, -1
-    mov     edx, [rel gg_hdr + GH_DIM]
-    mov     ecx, ebp
-    imul    ecx, [rel gg_hdr + GH_LIN_KH]
-    call    gg_tensor
-.typed:
     mov     edi, ebx
     call    gg_et35
     mov     r15d, ecx
@@ -7409,6 +7058,7 @@ gg_e_ssmin:
     pop     rbp
     pop     rbx
     ret
+%assign mr_lay LAY_STD
 %endif
 
 ; ----------------------------------------------------------------------------
@@ -9060,6 +8710,7 @@ gg_nme_et:
 ; and down rows [F, dim, E]: Q5_0 stacks as Q5_0 rows (ET_Q5), others as Q8_0
 ; rows (never Q4_K); their offsets in the layer's gg_gh_lt entry (GHL_ROUT ..
 ; GHL_EDN), their types in GHL_EWT
+%assign mr_lay LAY_GH
 gg_nme_ext:
     push    rbx
     push    rbp
@@ -9079,40 +8730,7 @@ gg_nme_ext:
     imul    r13d, ebp, GHL_SZ
     lea     rax, [rel gg_gh_lt]
     add     r13, rax
-    PAD64
-    WPOS_TO [r13 + GHL_ROUT]
-    REC     K_GROUTER
-    mov     esi, r14d
-    mov     edx, [rel gg_ghexp]
-    call    gg_e_f32m
-    PAD64
-    WPOS_TO [r13 + GHL_PB]
-    REC     K_PROBS_B
-    mov     esi, [rel gg_ghexp]
-    call    gg_e_vec
-    PAD64
-    mov     rax, [rel gg_ghexp]
-    mov     [rel gg_d2], rax
-    WPOS_TO [r13 + GHL_EUP]
-    REC     K_UEXPS
-    call    gg_nme_et
-    mov     [r13 + GHL_EWT], al
-    mov     esi, [rel gg_ghx + 8]
-    imul    esi, [rel gg_ghexp]
-    mov     edx, r14d
-    mov     r8d, 1
-    call    gg_e_mat
-    PAD64
-    WPOS_TO [r13 + GHL_EDN]
-    REC     K_DN_EXPS
-    call    gg_nme_et
-    mov     [r13 + GHL_EWT + 1], al
-    mov     esi, r14d
-    imul    esi, [rel gg_ghexp]
-    mov     edx, [rel gg_ghx + 8]
-    mov     r8d, 1
-    call    gg_e_mat
-    mov     qword [rel gg_d2], 0
+    MR_READ MR_P_nme_exps
 .n:
     inc     ebp
     jmp     .l
@@ -9123,6 +8741,7 @@ gg_nme_ext:
     pop     rbp
     pop     rbx
     ret
+%assign mr_lay LAY_STD
 %endif
 
 %if ARCH_GG
@@ -9165,15 +8784,7 @@ gg_walk_ext:
     cmp     ebp, [rbx + GH_LAYERS]
     jae     .rope
     imul    r12d, ebp, TN_PER_LAYER
-    REC     K_BQ
-    mov     esi, r13d
-    call    gg_e_vec
-    REC     K_BK
-    mov     esi, r14d
-    call    gg_e_vec
-    REC     K_BV
-    mov     esi, r14d
-    call    gg_e_vec
+    MR_READ MR_P_std_bias
     inc     ebp
     jmp     .bias
 .rope:
@@ -10333,38 +9944,14 @@ gg_scalar_size: db 1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8
 ; key index (in gg_val) of the header's dim, hidden_dim, n_layers, n_heads, n_kv_heads, head_dim
 gg_hdr_fields:  db 3, 4, 1, 5, 6, 7
 ; group bit (GQ_*) of kinds K_Q .. K_DOWN
-gg_group_of:    db GQ_QKV, GQ_QKV, GQ_QKV, GQ_O, GQ_GU, GQ_GU, GQ_DOWN
+gg_group_of:                            ; by kind, K_Q .. K_DOWN
+%assign mr_next K_Q
+MR_READ MR_GROUPS
 ; GGUF matrix types the loader turns into engine rows: {type, bytes of a block, u16 weights in it}
 gg_fmt:
-    db GT_F32, 128
-    dw 32
-    db GT_F16, 64
-    dw 32
-    db GT_BF16, 64
-    dw 32
-    db GT_Q8_0, 34
-    dw 32
-    db GT_Q5_0, 22
-    dw 32
-    db GT_Q5_1, 24
-    dw 32
-    db GT_Q2_K, 84
-    dw 256
-    db GT_Q3_K, 110
-    dw 256
-    db GT_Q4_K, 144
-    dw 256
-    db GT_Q5_K, 176
-    dw 256
-    db GT_Q6_K, 210
-    dw 256
-    db GT_IQ4_NL, 18
-    dw 32
-    db GT_IQ4_XS, 136
-    dw 256
+MR_READ MR_FMT
     db 0xFF, 0, 0, 0
 gg_iq4_kv:      db -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113 ; IQ4 codes' values
-gg_s_qwen35:    db "qwen35"
 gg_s_gpt2:      db "gpt2"
 gg_hexdig:      db "0123456789ABCDEF"
 gg_n_emb:       db "token_embd.weight"
@@ -10382,10 +9969,8 @@ gg_s_llamabpe_e:
 gg_s_r1qwen:    db "deepseek-r1-qwen"
 gg_s_r1qwen_e:
 gg_s_none:      db "none"
-gg_s_granite:   db "granite"
 gg_s_smollm:    db "smollm"
 gg_s_refact:    db "refact"
-gg_s_phi3:      db "phi3"
 gg_s_gpt4o:     db "gpt-4o"
 gg_n_ropes:     db "rope_factors_short.weight"
 gg_n_ropes_e:
@@ -10400,180 +9985,7 @@ gg_n_plen_e:
 %1: db %2
 %1_e:
 %endmacro
-KS gk0,  "general.architecture"
-KS gk1,  "qwen3.block_count"
-KS gk2,  "qwen3.context_length"
-KS gk3,  "qwen3.embedding_length"
-KS gk4,  "qwen3.feed_forward_length"
-KS gk5,  "qwen3.attention.head_count"
-KS gk6,  "qwen3.attention.head_count_kv"
-KS gk7,  "qwen3.attention.key_length"
-KS gk8,  "qwen3.attention.layer_norm_rms_epsilon"
-KS gk9,  "qwen3.rope.freq_base"
-KS gk10, "tokenizer.ggml.model"
-KS gk11, "tokenizer.ggml.tokens"
-KS gk12, "tokenizer.ggml.token_type"
-KS gk13, "tokenizer.ggml.merges"
-KS gk14, "tokenizer.chat_template"
-KS gk15, "general.alignment"
-KS gk16, "qwen35.ssm.conv_kernel"
-KS gk17, "qwen35.ssm.state_size"
-KS gk18, "qwen35.ssm.group_count"
-KS gk19, "qwen35.ssm.time_step_rank"
-KS gk20, "qwen35.ssm.inner_size"
-KS gk21, "qwen35.full_attention_interval"
-KS gk22, "qwen35.rope.dimension_count"
-KS gk23, "qwen35.block_count"           ; keys 1..9 of a Qwen3.5 file
-KS gk24, "qwen35.context_length"
-KS gk25, "qwen35.embedding_length"
-KS gk26, "qwen35.feed_forward_length"
-KS gk27, "qwen35.attention.head_count"
-KS gk28, "qwen35.attention.head_count_kv"
-KS gk29, "qwen35.attention.key_length"
-KS gk30, "qwen35.attention.layer_norm_rms_epsilon"
-KS gk31, "qwen35.rope.freq_base"
-KS gk32, "llama.block_count"            ; keys 1..9 of a llama file
-KS gk33, "llama.context_length"
-KS gk34, "llama.embedding_length"
-KS gk35, "llama.feed_forward_length"
-KS gk36, "llama.attention.head_count"
-KS gk37, "llama.attention.head_count_kv"
-KS gk38, "llama.attention.key_length"
-KS gk39, "llama.attention.layer_norm_rms_epsilon"
-KS gk40, "llama.rope.freq_base"
-KS gk41, "qwen2.block_count"            ; keys 1..9 of a qwen2 file
-KS gk42, "qwen2.context_length"
-KS gk43, "qwen2.embedding_length"
-KS gk44, "qwen2.feed_forward_length"
-KS gk45, "qwen2.attention.head_count"
-KS gk46, "qwen2.attention.head_count_kv"
-KS gk47, "qwen2.attention.key_length"
-KS gk48, "qwen2.attention.layer_norm_rms_epsilon"
-KS gk49, "qwen2.rope.freq_base"
-KS gk50, "tokenizer.ggml.pre"
-KS gk51, "llama.rope.scaling.type"
-KS gk52, "qwen2.rope.scaling.type"
-KS gk53, "tokenizer.ggml.scores"
-KS gk54, "tokenizer.ggml.bos_token_id"
-KS gk55, "tokenizer.ggml.add_bos_token"
-KS gk56, "tokenizer.ggml.add_space_prefix"
-KS gk57, "granite.rope.scaling.type"
-KS gk58, "granite.embedding_scale"      ; keys 58..61: granite only
-KS gk59, "granite.residual_scale"
-KS gk60, "granite.attention.scale"
-KS gk61, "granite.logit_scale"
-KS gk62, "granite.block_count"          ; keys 1..9 of a granite file
-KS gk63, "granite.context_length"
-KS gk64, "granite.embedding_length"
-KS gk65, "granite.feed_forward_length"
-KS gk66, "granite.attention.head_count"
-KS gk67, "granite.attention.head_count_kv"
-KS gk68, "granite.attention.key_length"
-KS gk69, "granite.attention.layer_norm_rms_epsilon"
-KS gk70, "granite.rope.freq_base"
-KS gk71, "phi3.rope.scaling.type"
-KS gk72, "phi3.rope.dimension_count"    ; keys 72..74: phi3 only
-KS gk73, "phi3.rope.scaling.attn_factor"
-KS gk74, "phi3.rope.scaling.original_context_length"
-KS gk75, "phi3.block_count"             ; keys 1..9 of a phi3 file
-KS gk76, "phi3.context_length"
-KS gk77, "phi3.embedding_length"
-KS gk78, "phi3.feed_forward_length"
-KS gk79, "phi3.attention.head_count"
-KS gk80, "phi3.attention.head_count_kv"
-KS gk81, "phi3.attention.key_length"
-KS gk82, "phi3.attention.layer_norm_rms_epsilon"
-KS gk83, "phi3.rope.freq_base"
-KS gx0,  "attn_norm.weight"
-KS gx1,  "attn_q_norm.weight"
-KS gx2,  "attn_k_norm.weight"
-KS gx3,  "ffn_norm.weight"
-KS gx4,  "attn_q.weight"
-KS gx5,  "attn_k.weight"
-KS gx6,  "attn_v.weight"
-KS gx7,  "attn_output.weight"
-KS gx8,  "ffn_gate.weight"
-KS gx9,  "ffn_up.weight"
-KS gx10, "ffn_down.weight"
-KS gx11, "post_attention_norm.weight"   ; from here on: Qwen3.5
-KS gx12, "attn_qkv.weight"
-KS gx13, "attn_gate.weight"
-KS gx14, "ssm_out.weight"
-KS gx15, "ssm_conv1d.weight"
-KS gx16, "ssm_a"
-KS gx17, "ssm_dt.bias"
-KS gx18, "ssm_norm.weight"
-KS gx19, "ssm_beta.weight"
-KS gx20, "ssm_alpha.weight"
-KS gx21, "attn_q.bias"                  ; qwen2 (and llama files with biases)
-KS gx22, "attn_k.bias"
-KS gx23, "attn_v.bias"
 %ifdef QWEN35
-KS gk84, "qwen35moe.ssm.conv_kernel"    ; keys 16..22 of a qwen35moe file
-KS gk85, "qwen35moe.ssm.state_size"
-KS gk86, "qwen35moe.ssm.group_count"
-KS gk87, "qwen35moe.ssm.time_step_rank"
-KS gk88, "qwen35moe.ssm.inner_size"
-KS gk89, "qwen35moe.full_attention_interval"
-KS gk90, "qwen35moe.rope.dimension_count"
-KS gk91, "qwen35moe.block_count"        ; keys 1..9
-KS gk92, "qwen35moe.context_length"
-KS gk93, "qwen35moe.embedding_length"
-KS gk94, "qwen35moe.feed_forward_length"
-KS gk95, "qwen35moe.attention.head_count"
-KS gk96, "qwen35moe.attention.head_count_kv"
-KS gk97, "qwen35moe.attention.key_length"
-KS gk98, "qwen35moe.attention.layer_norm_rms_epsilon"
-KS gk99, "qwen35moe.rope.freq_base"
-KS gk100, "qwen35moe.expert_count"      ; gg_moev
-KS gk101, "qwen35moe.expert_used_count"
-KS gk102, "qwen35moe.expert_feed_forward_length"
-KS gk103, "qwen35moe.expert_shared_feed_forward_length"
-KS gx24, "ffn_gate_inp.weight"          ; qwen35moe: the router
-KS gx25, "ffn_gate_exps.weight"         ; the experts, stacked [K, F, E]
-KS gx26, "ffn_up_exps.weight"
-KS gx27, "ffn_down_exps.weight"
-KS gx28, "ffn_gate_shexp.weight"        ; the shared expert
-KS gx29, "ffn_up_shexp.weight"
-KS gx30, "ffn_down_shexp.weight"
-KS gx31, "ffn_gate_inp_shexp.weight"    ; its output gate
-KS gx32, "ssm_ba.weight"                ; qwen3next: beta and alpha rows per key head
-KS gx33, "ssm_in.weight"                ; qwen3next (older files): q, k, v, z per key head
-KS gk104, "qwen35moe.hyper_connection.count" ; qwen4exp's own keys (gg_alias_q4, g_q4k)
-KS gk105, "qwen35moe.hyper_connection.low_rank"
-KS gk106, "qwen35moe.attention.indexer.head_count"
-KS gk107, "qwen35moe.attention.indexer.key_length"
-KS gk108, "qwen35moe.attention.indexer.top_k"
-KS gk109, "qwen35moe.ple.ngram_size"
-KS gk110, "qwen35moe.ple.heads_per_ngram"
-KS gk111, "qwen35moe.ple.conv_kernel"
-KS gk112, "qwen35moe.ple.eos_token_id"
-KS gk113, "qwen35moe.embedding_length_per_layer_input"
-KS gk114, "qwen35moe.nextn_predict_layers"
-KS gk115, "qwen35moe.ple.layers"        ; arrays from here on
-KS gk116, "qwen35moe.ple.layer_multipliers"
-KS gk117, "qwen35moe.ple.head_offsets"
-KS gk118, "qwen35moe.ple.head_vocab_sizes"
-KS gk119, "qwen35moe.attention.compress_ratios"
-KS gk120, "qwen35moe.attention.recurrent_layers"
-KS gx34, "hc_attn_norm.weight"          ; qwen4exp: hyper-connections
-KS gx35, "hc_attn_down_inject.weight"
-KS gx36, "hc_attn_up.weight"
-KS gx37, "hc_ffn_norm.weight"
-KS gx38, "hc_ffn_down_inject.weight"
-KS gx39, "hc_ffn_up.weight"
-KS gx40, "attn_qkv_gate.weight"         ; [qkv | z] of a DeltaNet layer
-KS gx41, "ssm_beta_alpha.weight"        ; [beta | alpha]
-KS gx42, "indexer.k_norm.weight"        ; the sparse-attention indexer
-KS gx43, "indexer.k_proj.weight"
-KS gx44, "indexer.q_norm.weight"
-KS gx45, "indexer.q_proj.weight"
-KS gx46, "ple_conv1d.weight"            ; the n-gram per-layer embeddings
-KS gx47, "ple_key.weight"
-KS gx48, "ple_norm_conv.weight"
-KS gx49, "ple_norm_key.weight"
-KS gx50, "ple_norm_query.weight"
-KS gx51, "ple_value.weight"
 KS gg_n_ohcn, "output_hc_norm.weight"
 KS gg_n_ohcd, "output_hc_down.weight"
 KS gg_n_ohcu, "output_hc_up.weight"
@@ -10582,154 +9994,35 @@ gg_s_qwen3next: db "qwen3next"
 gg_s_qwen3moe:  db "qwen3moe"
 gg_s_qwen4exp:  db "qwen4exp"
 gg_s_think:     db 7, "<think>"
-%define GG_NKEYS 121
-%define GG_NSFX  52
 %else
-KS gk84, "gemma4.block_count"           ; keys 1..9 of a gemma4 file
-KS gk85, "gemma4.context_length"
-KS gk86, "gemma4.embedding_length"
-KS gk87, "gemma4.feed_forward_length"
-KS gk88, "gemma4.attention.head_count"
-KS gk89, "gemma4.attention.head_count_kv" ; (an array: KV heads per layer)
-KS gk90, "gemma4.attention.key_length"
-KS gk91, "gemma4.attention.layer_norm_rms_epsilon"
-KS gk92, "gemma4.rope.freq_base"
-KS gk93, "gemma4.attention.key_length_swa" ; keys 93..104: gemma4 only (gg_gm)
-KS gk94, "gemma4.attention.value_length_swa"
-KS gk95, "gemma4.attention.value_length"
-KS gk96, "gemma4.rope.freq_base_swa"
-KS gk97, "gemma4.rope.dimension_count"
-KS gk98, "gemma4.rope.dimension_count_swa"
-KS gk99, "gemma4.attention.sliding_window"
-KS gk100, "gemma4.attention.sliding_window_pattern" ; (BOOL array)
-KS gk101, "gemma4.final_logit_softcapping"
-KS gk102, "gemma4.embedding_length_per_layer_input"
-KS gk103, "gemma4.attention.shared_kv_layers"
-KS gk104, "gemma4.expert_count"
-KS gk105, "gemma4.expert_used_count"
-KS gk106, "gemma4.expert_feed_forward_length"
-KS gk107, "gpt-oss.block_count"         ; keys 1..9 of a gpt-oss file
-KS gk108, "gpt-oss.context_length"
-KS gk109, "gpt-oss.embedding_length"
-KS gk110, "gpt-oss.feed_forward_length"
-KS gk111, "gpt-oss.attention.head_count"
-KS gk112, "gpt-oss.attention.head_count_kv"
-KS gk113, "gpt-oss.attention.key_length"
-KS gk114, "gpt-oss.attention.layer_norm_rms_epsilon"
-KS gk115, "gpt-oss.rope.freq_base"
-KS gk116, "gpt-oss.expert_count"        ; keys 116..125: gpt-oss only (gg_go)
-KS gk117, "gpt-oss.expert_used_count"
-KS gk118, "gpt-oss.expert_feed_forward_length"
-KS gk119, "gpt-oss.attention.sliding_window"
-KS gk120, "gpt-oss.rope.scaling.type"
-KS gk121, "gpt-oss.rope.scaling.factor"
-KS gk122, "gpt-oss.rope.scaling.original_context_length"
-KS gk123, "gpt-oss.rope.scaling.yarn_beta_fast"
-KS gk124, "gpt-oss.rope.scaling.yarn_beta_slow"
-KS gk125, "gpt-oss.attention.value_length"
-KS gx24, "post_ffw_norm.weight"         ; gemma4
-KS gx25, "layer_output_scale.weight"
-KS gx26, "ffn_gate_inp.weight"          ; 26B-A4B
-KS gx27, "ffn_gate_inp.scale"
-KS gx28, "ffn_gate_up_exps.weight"
-KS gx29, "ffn_down_exps.weight"
-KS gx30, "ffn_down_exps.scale"
-KS gx31, "pre_ffw_norm_2.weight"
-KS gx32, "post_ffw_norm_1.weight"
-KS gx33, "post_ffw_norm_2.weight"
-KS gx34, "inp_gate.weight"              ; E2B / E4B
-KS gx35, "proj.weight"
-KS gx36, "post_norm.weight"
-KS gx37, "attn_output.bias"             ; gpt-oss (ffn_gate_inp.weight, ffn_down_exps.weight: above)
-KS gx38, "attn_sinks.weight"
-KS gx39, "ffn_gate_inp.bias"
-KS gx40, "ffn_gate_exps.weight"
-KS gx41, "ffn_up_exps.weight"
-KS gx42, "ffn_gate_exps.bias"
-KS gx43, "ffn_up_exps.bias"
-KS gx44, "ffn_down_exps.bias"
 gg_s_gemma4:    db "gemma4"
-gg_s_gptoss:    db "gpt-oss"
 gg_s_yarn:      db "yarn"
-KS gk126, "granitehybrid.block_count"   ; keys 1..9 of a granitehybrid file
-KS gk127, "granitehybrid.context_length"
-KS gk128, "granitehybrid.embedding_length"
-KS gk129, "granitehybrid.feed_forward_length"
-KS gk130, "granitehybrid.attention.head_count"
-KS gk131, "granitehybrid.attention.head_count_kv" ; (an array: 0 for a Mamba-2 layer)
-KS gk132, "granitehybrid.attention.key_length"
-KS gk133, "granitehybrid.attention.layer_norm_rms_epsilon"
-KS gk134, "granitehybrid.rope.freq_base"
-KS gk135, "granitehybrid.embedding_scale" ; its four scales (keys 58..61)
-KS gk136, "granitehybrid.residual_scale"
-KS gk137, "granitehybrid.attention.scale"
-KS gk138, "granitehybrid.logit_scale"
-KS gk139, "granitehybrid.ssm.conv_kernel" ; its ssm keys (16..20)
-KS gk140, "granitehybrid.ssm.state_size"
-KS gk141, "granitehybrid.ssm.group_count"
-KS gk142, "granitehybrid.ssm.time_step_rank"
-KS gk143, "granitehybrid.ssm.inner_size"
-KS gk144, "granitehybrid.expert_count"
-KS gk145, "granitehybrid.rope.scaling.finetuned"
-KS gx45, "ssm_in.weight"                ; granitehybrid: Mamba-2
-KS gx46, "ssm_conv1d.bias"
-KS gx47, "ssm_d"
 gg_s_graniteh:  db "granitehybrid"
 gg_s_nemoh:     db "nemotron_h_moe."
 gg_s_tekken:    db "tekken"
 gg_s_pixtral:   db "pixtral"
 gg_s_dbrx:      db "dbrx"
 gg_s_gdocl:     db "granite-docling"
-KS gk146, "qwen3.rope.scaling.type"     ; gg_yarn
-KS gk147, "qwen3.rope.scaling.factor"
-KS gk148, "qwen3.rope.scaling.original_context_length"
-KS gk149, "granitehybrid.expert_used_count" ; granitehybrid's expert keys (gg_ghx)
-KS gk150, "granitehybrid.expert_feed_forward_length"
-KS gk151, "granitehybrid.expert_shared_feed_forward_length"
-KS gk152, "granitehybrid.expert_weights_norm"
-KS gk153, "granitehybrid.expert_weights_scale"
-KS gx48, "exp_probs_b.bias"             ; nemotron_h_moe: the router's choice bias, the shared expert
-KS gx49, "ffn_up_shexp.weight"
-KS gx50, "ffn_down_shexp.weight"
-%define GG_NKEYS 154
-%define GG_NSFX  51
 %endif
+MR_READ MR_TEXT
+MR_READ MR_FAMTEXT
 
 align 8
-%macro KP 1
-    dq %1, %1_e - %1
-%endmacro
+gg_families:
+MR_READ MR_FAMTAB
+    dq 0
 gg_keys:
-%assign i 0
-%rep GG_NKEYS
-    KP gk %+ i
-%assign i i+1
-%endrep
+MR_READ MR_KEYTAB
     dq 0, 0
 gg_suffixes:
-%assign i 0
-%rep GG_NSFX
-    KP gx %+ i
-%assign i i+1
-%endrep
+MR_READ MR_KINDTAB
     dq 0, 0
-; FNV-1a (64 bit) of the chat templates the built-in template stands for (aarch64/gguf.s)
+; FNV-1a (64 bit) of the chat templates the built-in template stands for
 gg_templates:
-    dq 0x25c53352722a3ce6               ; Qwen3 (Qwen/Qwen3-0.6B-GGUF, 4100 bytes)
-    dq 0x16df8fc8bc7d0164               ; as Unsloth's Qwen3 files carry it (4761 bytes)
-    dq 0xb54ff7c6019392bd               ; as Unsloth's Qwen3-0.6B files carry it (4905 bytes)
-    dq 0x959a4551391a6549               ; as ggml-org's Qwen3-0.6B-GGUF files carry it (4168 bytes)
-    dq 0x2bfdb7aa9754484e               ; as Qwen/Qwen3-Embedding-0.6B-GGUF carries it (4116 bytes)
+MR_READ MR_TPL_qwen3
     dq 0
 gg_templates35:
-    dq 0xec78de75eacfb478               ; Qwen3.5 as Unsloth's GGUF files carry it (7816 bytes)
-%ifdef QWEN35
-    dq 0x77679534b83745d6               ; Qwen3.6 (Unsloth's Qwen3.6-35B-A3B files, 8057 bytes):
-                                        ; thinking on unless enable_thinking is false, a developer
-                                        ; role, two leading system messages merged
-    dq 0x6092d7fdd32bf5d5               ; Qwen3.5 as Unsloth's Qwen3.5-35B-A3B files carry it (7817
-                                        ; bytes): thinking on unless enable_thinking is false
-%endif
+MR_READ MR_TPL_qwen35
     dq 0
 %ifdef QWEN35
 ; qwen4exp: the names of its global tensors (gg_classify, gg_tname): {name, length, record}
@@ -10741,9 +10034,7 @@ gg_q4names:
 ; FNV-1a (64 bit) of the Qwen4 chat templates the built-in one stands for
 ; (tokenizer.asm: its system turn, reasoning off, <think></think>)
 gg_templates_q4:
-    dq 0xae90f9368635a80a               ; Qwen4-35B-A3B (Unsloth's GGUF files, 11373 bytes)
-    dq 0xd24d67eb409a8198               ; another text of it (11670 bytes): the same
-                                        ; turns, the prefilled <think> outside the generation mask
+MR_READ MR_TPL_qwen4
     dq 0
 %endif
 ; texts of the template tokens of a Qwen3.5 file, in the order of the v3 header
@@ -10847,22 +10138,7 @@ gg_tpl_rules:
     db      0
 ; GGUF tensor type numbers and names (for the refusal line); 0xFF ends the list
 gg_type_names:
-    db 0, "F32", 0
-    db 1, "F16", 0
-    db 2, "Q4_0", 0
-    db 3, "Q4_1", 0
-    db 6, "Q5_0", 0
-    db 7, "Q5_1", 0
-    db 8, "Q8_0", 0
-    db 10, "Q2_K", 0
-    db 11, "Q3_K", 0
-    db 12, "Q4_K", 0
-    db 13, "Q5_K", 0
-    db 14, "Q6_K", 0
-    db 20, "IQ4_NL", 0
-    db 23, "IQ4_XS", 0
-    db 30, "BF16", 0
-    db 39, "MXFP4", 0
+MR_READ MR_TYPENAMES
     db 0xFF
 gg_m_key1:      db "error: GGUF metadata key ", 0
 gg_m_key2:      db " is missing or has an unexpected type", 0
@@ -10927,7 +10203,6 @@ gg_e_moe:       db "error: unsupported mixture of experts (needs 1 to 512 expert
 gg_e_fambuild:  db "error: this is a Llama 3 or Qwen2 GGUF file; use the default build (make inference)", 10, 0
 gg_e_q4keys:    db "error: Qwen4 GGUF file without its hyper-connection, indexer or PLE keys", 10, 0
 gg_e_q4shape:   db "error: unsupported Qwen4 shape (needs 2 to 8 hyper-connection streams, a low rank in blocks of 32 up to 4096, 1 to 16 indexer heads of 32 to 256 in blocks of 32, one compress ratio above 1 that divides top_k, n-grams of 2 to 8 with at most 32 PLE heads, PLE conv kernel 4, one PLE layer that is a DeltaNet layer)", 10, 0
-gg_e_q4conv:    db "error: GGUF tensor ple_conv1d.weight is not F16", 10, 0
 %endif
 
 ; ============================================================================
@@ -10963,6 +10238,7 @@ gg_err:         resq 1
 gg_have:        resq 1                  ; bit i: key i of gg_keys was seen
 gg_kidx:        resq 1
 gg_pfx:         resq 1                  ; bit 0: a qwen3.* key was read, 1 qwen35.*, 2 llama.*, 3 qwen2.*, 4 granite.*, 5 phi3.*
+gg_fam:         resq 1                  ; its entry in gg_families
 gg_arch:        resq 1                  ; 1 qwen3, 2 qwen35, 3 llama, 4 qwen2, 5 granite, 6 phi3
 gg_pre:         resq 1                  ; tokenizer.ggml.pre: 1 llama-bpe, 2 qwen2 / deepseek-r1-qwen, 3 other,
                                         ; 4 smollm / refact, 5 gpt-4o
@@ -11003,6 +10279,7 @@ gg_q4:          resq 1                  ; GQ_* groups kept as Q4_K
 gg_q4pl:        resq 1                  ; GQ_* groups Q4_K in some layers only (HDR_FLAG_Q4_PL)
 gg_pldef:       resq 1                  ; bytes of a gg_q4pl group's slots still to skip (PLFLUSH)
 gg_wpos:        resq 1                  ; layout position
+gg_rt:          resq 1                  ; the engine type of the matrix MR_ROWS lays out
 %ifdef QWEN35
 gg_lt_cur:      resq 1                  ; the layer's q35_lt entry (gg_walk35)
 gg_run_t:       resd 1                  ; W_proj: weight type of the last run, -1 none

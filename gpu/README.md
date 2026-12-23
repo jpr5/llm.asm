@@ -164,17 +164,28 @@ requests.
 
 | File | Exact mode against the CPU server | Fast mode |
 |---|---|---|
-| Qwen3-4B, Qwen3.5-4B, Llama-3.2-3B, Granite-4.1-8B (Q4_K_M) | the same answers, 5 of 5 | sensible answers, a word or more different in 1 or 2 of 5 |
-| Qwen2.5-3B (Q4_K_M) | the same answers, 5 of 5 | see below |
+| Qwen3-4B, Qwen3.5-4B, Llama-3.2-3B (Q4_K_M) | the same answers, 5 of 5 | sensible answers, a word or more different in 1 or 2 of 5 |
+| Qwen2.5-3B, Phi-4-mini, Granite-4.1-8B (Q4_K_M) | the same answers, 5 of 5 | sensible answers, the sampled one different |
 | Qwen3-Embedding-0.6B (Q8_0) | the same vectors, 3 of 3 | close, not the same bytes |
 | Qwen3-Reranker-0.6B (Q8_0) | the same scores, 2 of 2 | close, not the same bytes |
-| Mistral-7B v0.3 (Q4_K_M) | answers, not yet compared with the CPU server's | answers |
-| Qwen3-30B-A3B (Q4_K_M) | does not start | `tieops`' token ids for one prompt; answers all five |
+| Mistral-7B v0.3 (Q4_K_M) | the same answers, 5 of 5 | sensible answers, 2 of 5 different |
+| Qwen3-30B-A3B, Qwen3.5-35B-A3B (Q4_K_M) | does not start | `tieops`' token ids for one prompt; answers all five |
 
-The no-OS image on g5.xlarge gave the CPU server's bytes in exact mode for
-Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B.  The other new families build and
-are not booted yet.  Not run through either on a GPU yet: Phi-4-mini,
-Qwen3.5-35B-A3B, Qwen4-35B-A3B.  `docker run` itself was not run with these files.
+Text can agree where the numbers do not, so exact mode's logits were compared
+too, all of them, at every generated token: Phi-4-mini over 48 tokens, and
+Qwen3-4B, Qwen3.5-4B, Qwen2.5-3B, Llama-3.2-3B, Mistral-7B and Granite-4.1-8B
+over 16 each.  All the same bytes as the CPU engine's.
+
+`docker run --gpus all` with the image `tie build` makes: Qwen2.5-3B,
+Llama-3.2-3B, Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B, exact mode, the same
+answers.  Both mixtures of experts ran there with the file mounted, not copied
+into an image: the same answers as without Docker.
+
+The no-OS image booted on g5.xlarge in exact mode, the same answers as the CPU
+server's: Qwen2.5-3B, Llama-3.2-3B, Mistral-7B, Qwen3-Embedding-0.6B and
+Qwen3-Reranker-0.6B; Qwen2.5-3B in fast mode too, as in the table.
+Granite-4.1-8B's image builds (5.5 GB) and Phi-4-mini's
+does too; neither is booted yet.  Qwen4-35B-A3B is not run through either.
 
 - Attention heads must be 128 values wide.  Files with other heads
   (Llama-3.2-1B, Granite-3.1-2B, Qwen2.5-0.5B: 64) do not start, and `tie
@@ -182,11 +193,18 @@ Qwen3.5-35B-A3B, Qwen4-35B-A3B.  `docker run` itself was not run with these file
 - Qwen2.5-3B in fast mode wrote nonsense for short prompts on the A10G: some
   CTAs of a Q4_K prompt GEMM read shared memory they had not written.  The
   launch now avoids that split (`kq_ctas`, `gpu/bm/kernels/sm86/ops_pack.asm`).
-  Checked on the SASS emulator, not on a GPU yet.
+  On the A10G since: right in both modes.
+- Phi-4-mini in fast mode faulted on a second prompt of 16 tokens or more (its
+  Q5_K kernels read the prompt's length from the wrong word), and in exact mode
+  its generated tokens read the file's Q6_K rows where the CPU engine reads
+  Q8_0 rows: close numbers, not the same.  Both are fixed and in the table.
+- When the GPU stops answering for 30 seconds, the container's engine ends.
+  The request gets a 500, and the server starts the engine again.  A no-OS
+  image still ends that answer early instead.
 - Mixtures of experts and Qwen4 run in fast mode only.
 - Qwen4 needs its PLE table, a second file: container only (`tie build ...
-  --ple FILE`).  None of the Qwen4 files looked at both has only tensor types the
-  GPU engine reads and leaves room on a 24 GB card.
+  --ple FILE`).  It is not proven here: none of the Qwen4 files looked at both
+  has only tensor types the GPU engine reads and leaves room on a 24 GB card.
 
 A prompt has the CPU engine's token ids: the front end is the CPU engine's
 tokenizer and chat template code, and the container's Go server renders a

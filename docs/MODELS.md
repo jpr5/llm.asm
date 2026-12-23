@@ -8,12 +8,11 @@ The engines read `.asmbin` files written by `scripts/export_weights.py`. Every d
 |---|---|---|
 | Qwen3 | ARM64, x86-64 | 4B ready-made, other sizes with `tie build` |
 | Qwen3.5 | ARM64, x86-64 | 4B ready-made, other sizes with `tie build` |
-| Qwen3-30B-A3B | ARM64, x86-64 | container with `tie build`, fast mode only |
-| Qwen3.5 and Qwen3.6 mixture of experts | ARM64, x86-64 | engine only |
+| Qwen3-30B-A3B, Qwen3.5-35B-A3B | ARM64, x86-64 | container with `tie build`, fast mode only |
+| Qwen3.6 mixture of experts | ARM64, x86-64 | engine only |
 | Qwen4-35B-A3B | ARM64, x86-64, from source | engine only |
 | Qwen3-Embedding, Qwen3-Reranker | ARM64, x86-64 | with `tie build` |
-| Llama 3.x, Qwen2.5, Granite 4.1 | ARM64, x86-64 | container with `tie build`, files with 128-wide attention heads |
-| Mistral v0.3, Phi-4-mini | ARM64, x86-64 | engine only |
+| Llama 3.x, Qwen2.5, Granite 4.1, Mistral v0.3, Phi-4-mini | ARM64, x86-64 | with `tie build`, files with 128-wide attention heads |
 | Qwen3-Next, Gemma 4, gpt-oss-20b, Nemotron 3 Nano, Granite 3.x, 4.0-H and 4.2, SmolLM2 | ARM64, x86-64 | |
 | Kev decision models | ARM64, x86-64 | |
 

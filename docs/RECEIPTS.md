@@ -37,14 +37,15 @@ scripts/tie replay answer.json request.json --engine build/asm-llm --model model
 The first asks a running server, a container or a bare-metal image. The second starts the server on this Linux machine with that engine and model, in exact mode, and stops it afterwards. The receipt can be a file of its own or the whole answer. `tie replay` checks that the request is the one the receipt was made for, runs it with the receipt's settings, asks for a new receipt, and compares:
 
 ```
-MATCH: 24 output tokens, sha256 fdf19ba6334380d0294c64225d26f45ef07f668e717396590928803f0742157d
+MATCH: 24 output tokens, sha256 e0ccaf5d2fa07558637034efdb5b19d68671775f5ca427c268c1d34b96df1c9b
 ```
 
 or names the first field that differs, and exits with 1:
 
 ```
-NO MATCH: arithmetic: the receipt has "tie-exact/0", the replay "tie-exact/1"
+NO MATCH: arithmetic: the receipt has "tie-exact/0.2", the replay "tie-exact/0.1"
   exact mode's arithmetic is defined differently there: replay on the release that made the receipt
+  a version 0.N is from before the final release: the arithmetic can change in any release, and an answer replays only on the same 0.N
   the output tokens are the same
 ```
 
@@ -60,7 +61,7 @@ The receipt, the request body byte for byte as it was sent, and the model file. 
 {"spec":"replay-receipt/0",
  "model":{"name":"qwen3-4b","sha256":"…"},
  "engine":{"name":"tie","version":"1.2.3","commit":"…"},
- "arithmetic":"tie-exact/1",
+ "arithmetic":"tie-exact/0.1",
  "mode":"exact",
  "input":{"sha256":"…"},
  "prompt":{"sha256":"…","tokens":27},
@@ -75,7 +76,7 @@ The receipt, the request body byte for byte as it was sent, and the model file. 
 | `model.name` | the name the server gives the model |
 | `model.sha256` | SHA-256 of the model file. `model.ple_sha256`: of its second file (Qwen4's PLE table), only for models that have one |
 | `engine` | `tie`, the release and the source commit. A build that was not made by `scripts/tie build` says `unknown` for the version |
-| `arithmetic` | the version of exact mode's definition ([EXACT.md](EXACT.md#version)) |
+| `arithmetic` | the version of exact mode's definition, `tie-exact/` and a number ([EXACT.md](EXACT.md#version)). `0.N`: before the final release, where any release can change it and an answer replays only on the same `0.N`; `N` is a count, so 0.10 comes after 0.9. `1`, `2`, ...: from the final release on, where a version is kept |
 | `mode` | always `exact` |
 | `input.sha256` | SHA-256 of the request body as received, before anything is parsed |
 | `prompt` | fingerprint and count of the token ids the model read: the chat template's tokens and yours |

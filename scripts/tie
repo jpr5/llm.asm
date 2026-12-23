@@ -1671,6 +1671,9 @@ def replay(a):
         if want != have:
             say("NO MATCH: %s: the receipt has %s, the replay %s" % (f, json.dumps(want), json.dumps(have)))
             why = RECEIPT_WHY.get(f) or RECEIPT_WHY.get(f.split(".")[0])
+            if f == "arithmetic" and any(re.fullmatch(r"tie-exact/0\.\d+", str(v)) for v in (want, have)):
+                why += "\n  a version 0.N is from before the final release: the arithmetic can change in any release, and an " \
+                       "answer replays only on the same 0.N"
             if why:
                 say("  " + why)
             if not f.startswith("output."):

@@ -14,7 +14,22 @@ Which Q6_K matrices keep the file's rows is the loader's choice, the one `--fast
 
 ## Version
 
-`server/exact.version` holds the version of this contract, one number for every build: a replay receipt names it as `tie-exact/N` ([RECEIPTS.md](RECEIPTS.md)). A change that can change exact mode's output bytes, in the arithmetic or in which rows a file's matrices are read from, takes the next number. `tests/exact/versions` records the golden suite's hash for each version, and `make exact-golden` and the server's tests fail when `tests/exact/golden.sha256` is not the one recorded for the current version. What the golden suite does not cover yet ("Gaps") is not caught by that check: raise the number by hand.
+The contract has a version, one for every build. A [replay receipt](RECEIPTS.md) names it as `tie-exact/VERSION`, now `tie-exact/0.1`.
+
+- **Now, before the final release: `0.N`.** `N` is a whole number that counts the changes, not a decimal: 0.9 is followed by 0.10. Any release can bring the next one, and an answer replays only on a release with the same `0.N`.
+- **From the final release on: `1`, then `2`, `3`,** without a dot. From 1 on, a version is kept.
+
+| Version | First release | What changed |
+|---|---|---|
+| 0.1 | 0.8.0 | the first numbered version: the arithmetic in this file. Releases 0.8.0 to 0.8.3 have it too; they were made before the number and give no receipts |
+
+A change that can change exact mode's output bytes, in the arithmetic or in which rows a file's matrices are read from, takes the next number:
+
+1. `server/exact.version`, the one place the number is kept: the server embeds it and the bare-metal images are built with it.
+2. A new last line in `tests/exact/versions`: the number and the sha256 of `tests/exact/golden.sha256`.
+3. A row in the table above.
+
+`make exact-golden` refuses goldens that are not those of the current version, a number that skips or goes back, and anything that is neither `0.N` nor a whole number from 1; the server's tests compare the goldens too. Two things no check catches: an old line of `tests/exact/versions` edited in place, and a change to what the golden suite does not cover yet ("Gaps"), which needs a new number all the same.
 
 ## Notation
 

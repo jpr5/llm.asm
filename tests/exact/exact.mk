@@ -49,6 +49,7 @@ exact-golden: $(EXACT_GOLDEN)/.stamp
 	@$(PYTHON) $(EXACT_DIR)/golden_sum.py --check $(EXACT_DIR)/golden.sha256 $(EXACT_GOLDEN)
 
 test-exact-ref: exact-golden
+	@$(PYTHON) $(EXACT_DIR)/versions_test.py
 
 # ---- x86-64 family ---------------------------------------------------------
 EXACT_X86    := $(EXACT_BUILD)/x86

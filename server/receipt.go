@@ -32,7 +32,8 @@ import (
 const receiptSpec = "replay-receipt/0"
 
 // exactVersion is the version of the exact-mode arithmetic (docs/EXACT.md,
-// "Version"), the one number every build reads; tests/exact/versions ties it
+// "Version"), which every build reads: 0.N, a count, until the final release and
+// a whole number from it on; tests/exact/versions ties it
 // to the golden suite.
 //
 //go:embed exact.version

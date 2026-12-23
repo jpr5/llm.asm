@@ -129,9 +129,6 @@ rc_write:
         ldr     x0, [x23, #CFG_COMMIT]
         bl      known
         S       s_arith
-        mov     x0, #TIE_EXACT_VERSION
-        bl      ob_u
-        S       s_input
         add     x0, x19, #RC_INPUT
         bl      ob_hex
         S       s_prompt
@@ -242,8 +239,9 @@ s_model:        .asciz "\"receipt\":{\"spec\":\"replay-receipt/0\",\"model\":{\"
 s_sha:          .asciz ",\"sha256\":"
 s_engine:       .asciz "},\"engine\":{\"name\":\"tie\",\"version\":"
 s_commit:       .asciz ",\"commit\":"
-s_arith:        .asciz "},\"arithmetic\":\"tie-exact/"
-s_input:        .asciz "\",\"mode\":\"exact\",\"input\":{\"sha256\":\""
+s_arith:        .ascii "},\"arithmetic\":\"tie-exact/"
+        .include "exact_version.inc"            // server/exact.version, as .ascii (Makefile)
+                .asciz "\",\"mode\":\"exact\",\"input\":{\"sha256\":\""
 s_prompt:       .asciz "\"},\"prompt\":{\"sha256\":\""
 s_tokens:       .asciz "\",\"tokens\":"
 s_temp:         .asciz "},\"settings\":{\"temperature\":"

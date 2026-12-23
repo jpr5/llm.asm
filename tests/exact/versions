@@ -1,4 +1,6 @@
 # The versions of the exact-mode contract (docs/EXACT.md, "Version") and the
-# sha256 of tests/exact/golden.sha256 at each. Goldens that change take a new
-# version: raise server/exact.version and add a line; never edit an old one.
-1 03e33dbade394dc66bf0688cd93717ec46a113caa4f837329697f35fbdb484fa
+# sha256 of tests/exact/golden.sha256 at each, oldest first. 0.1, 0.2, ... 0.9,
+# 0.10: the part after the dot counts up by one; from the final release on 1, 2,
+# 3. Goldens that change take a new version: raise server/exact.version and add
+# a line; never edit an old one.
+0.1 03e33dbade394dc66bf0688cd93717ec46a113caa4f837329697f35fbdb484fa

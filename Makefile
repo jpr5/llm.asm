@@ -2459,7 +2459,7 @@ BM_ENG_asmllm-dual  := $(BM_ASMLLM) $(A64_DDIR)/matmul.o
 BM_ENG_echo := $(BM_BUILD)/engine/echo.o
 BM_TAG      := $(BM_ENGINE)$(if $(filter asmllm,$(BM_ENGINE)),-$(A64_MODE))
 BM_EFI      := $(BM_BUILD)/$(BM_TAG)/BOOTAA64.EFI
-BM_ASFLAGS  := -march=armv8.2-a+lse -I$(BM_DIR)/platform --defsym TIE_EXACT_VERSION=$(EXACT_VERSION)
+BM_ASFLAGS  := -march=armv8.2-a+lse -I$(BM_DIR)/platform -I$(BM_BUILD)
 BM_CFG      ?= $(BM_DIR)/llm.cfg
 BM_SMP      ?= 4
 BM_RAM      ?= 2G
@@ -2481,7 +2481,10 @@ $(BM_BUILD)/platform/%.o: $(BM_DIR)/platform/%.s $(BM_DIR)/platform/bm.inc $(BM_
 	@mkdir -p $(dir $@)
 	$(A64_AS) $(BM_ASFLAGS) $< -o $@
 $(BM_BUILD)/platform/fmt.o: $(BM_DIR)/platform/pow10.inc
-$(BM_BUILD)/platform/receipt.o: server/exact.version
+$(BM_BUILD)/platform/receipt.o $(BM_BUILD)/platform-st/receipt.o: $(BM_BUILD)/exact_version.inc
+$(BM_BUILD)/exact_version.inc: server/exact.version
+	@mkdir -p $(dir $@)
+	printf '        .ascii  "%s"\n' "$(EXACT_VERSION)" > $@
 
 $(BM_BUILD)/engine/%.o: $(BM_DIR)/engine/%.s $(BM_DIR)/platform/bm.inc
 	@mkdir -p $(dir $@)
@@ -3232,7 +3235,7 @@ BMX_ENGINE   ?= echo
 BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock smp boot main pci pci_assign nic ena ena_mmio gvnic gvnic_mmio virtio_net hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata power siphash verify sha256 receipt
 BMX_PLAT_OBJS := $(foreach o,$(BMX_PLAT_SRC),$(BMX_BUILD)/platform/$(o).o)
 $(BMX_BUILD)/platform/fmt.o: $(BMX_DIR)/platform/pow10.inc
-$(BMX_BUILD)/platform/receipt.o: server/exact.version
+$(foreach d,platform platform-st platform-probe platform-cvm,$(BMX_BUILD)/$(d)/receipt.o): server/exact.version
 BMX_ENG_echo := $(BMX_BUILD)/engine/echo.o
 BMX_ENG_asmllm := $(BMX_BUILD)/engine/linux_abi.o $(BMX_BUILD)/engine/asmllm.o $(P1_OBJS)
 # the Qwen3.5 build of the engine (-DQWEN35=1, build/q35): Qwen3.5 .asmbin v3 and qwen35 GGUF files

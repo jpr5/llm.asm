@@ -48,8 +48,8 @@ IMAGES = {"sass_kernels_start": "sass_kernels_end", "pack_code_start": "pack_cod
 
 
 def is_argmax(name):
-    """the first launch of an argmax (the dense image's, upstream qwen35's)"""
-    return name.startswith("k_argmax_p1") or name.startswith("q35_k_argmax_fast_p1")
+    """the first launch of an argmax (the dense image's, exact mode's, upstream qwen35's)"""
+    return name.startswith(("k_argmax_p1", "k_x_argmax_p1", "q35_k_argmax_fast_p1"))
 
 
 class DevMemory(xemu.Memory):

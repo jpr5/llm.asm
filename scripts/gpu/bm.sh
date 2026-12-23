@@ -111,12 +111,15 @@ sym() { # ELF BASE_SYMBOL SYMBOL: offset of a symbol of a blob from its base
 # address of the logits of the last token, the vocabulary size and the
 # temperature word (its sampler: gpu/bm/engine.asm, "Sampling"), the GPU's
 # SM count, which it writes before the entry (the stream-K GEMM grids), and
-# the op runtime's probe and mode word (exact mode)
+# the op runtime's probe and mode word (exact mode), its copy of the head's
+# output to the host, the id that ends a turn, and a second GGUF (Qwen4's)
 te=$top/build/gpu/ops/tops.elf
 blobsyms="-DBLOB_TEXT_END=$(sym "$te" ops_entry __tie_text_end) -DBLOB_LOGITS=$(sym "$te" ops_entry logits_va)"
 blobsyms="$blobsyms -DBLOB_VOCAB=$(sym "$te" ops_entry vocab) -DBLOB_TEMP=$(sym "$te" ops_entry temperature)"
 blobsyms="$blobsyms -DBLOB_SMS=$(sym "$te" ops_entry gpu_sm_count) -DBLOB_PROBE=$(sym "$te" ops_entry ops_probe)"
-blobsyms="$blobsyms -DBLOB_MODE=$(sym "$te" ops_entry ops_mode)"
+blobsyms="$blobsyms -DBLOB_MODE=$(sym "$te" ops_entry ops_mode) -DBLOB_DUMP=$(sym "$te" ops_entry ops_dump_logits)"
+blobsyms="$blobsyms -DBLOB_IMEND=$(sym "$te" ops_entry tok_im_end) -DBLOB_PLE=$(sym "$te" ops_entry ops_ple_base)"
+blobsyms="$blobsyms -DBLOB_PLE_SIZE=$(sym "$te" ops_entry ops_ple_size)"
 qe=$out/q35.elf
 blobsyms="$blobsyms -DBLOB2_TEXT_END=$(sym "$qe" bm_qwen35_entry __tie_text_end) -DBLOB2_LOGITS=$(sym "$qe" bm_qwen35_entry logits)"
 blobsyms="$blobsyms -DBLOB2_VOCAB=$(sym "$qe" bm_qwen35_entry vocab) -DBLOB2_TEMP=$(sym "$qe" bm_qwen35_entry temperature)"
@@ -155,6 +158,22 @@ nasm -f elf64 -I"$top/x86/baremetal/platform/" -I"$top/gpu/bm/" -DGPU_FAMILY=$ta
 	-DBLOB_FILE="'$out/tops.blob'" -DBLOB2_FILE="'$out/q35.blob'" $blobsyms \
 	"$top/gpu/bm/engine.asm" -o "$out/engine.o"
 nasm -f elf64 -I"$top/shared/" "$top/shared/math.asm" -o "$out/math.o"
+#    and its front end: the CPU engine's own tokenizers and chat templates
+#    (gpu/bm/front.asm), in its two builds, each one object with only its
+#    table global (fe_base, fe_q35)
+fe="-f elf64 -DFAST_Q8=1 -DAVX1=0 -DAVX_VNNI=0 -DGG_TOK_ONLY -I$top/shared/ -I$top/gpu/bm/"
+for v in base q35; do
+	case $v in base) q= mods="gguf tokenizer pretok arch" ;; q35) q=-DQWEN35=1 mods="gguf tokenizer pretok" ;; esac
+	nasm $fe $q "$top/gpu/bm/front.asm" -o "$out/fe-$v.o"
+	feobjs=$out/fe-$v.o
+	for m in $mods; do
+		nasm $fe $q "$top/shared/$m.asm" -o "$out/fe-$v-$m.o"
+		feobjs="$feobjs $out/fe-$v-$m.o"
+	done
+	ld -r -o "$out/fe-$v.r.o" $feobjs
+	objcopy --keep-global-symbol=fe_$v "$out/fe-$v.r.o" "$out/front_$v.o"
+	rm -f $feobjs "$out/fe-$v.r.o"
+done
 if [ "$dir" = linux ]; then echo "bm: $out/engine.o ($fam: no image)"; exit 0; fi
 
 # 4. TIE's platform objects, as make baremetal-x86 builds them, and the image.
@@ -172,7 +191,7 @@ for o in $plat; do
 	esac
 done
 ld -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
-	-T "$top/x86/baremetal/platform/link.ld" $objs "$out/engine.o" "$out/math.o" "$out/family.o" -o "$out/image.elf"
+	-T "$top/x86/baremetal/platform/link.ld" $objs "$out/engine.o" "$out/front_base.o" "$out/front_q35.o" "$out/math.o" "$out/family.o" -o "$out/image.elf"
 objcopy -O binary "$out/image.elf" "$out/BOOTX64.EFI"
 truncate -s %4096 "$out/BOOTX64.EFI"
 echo "bm: $out/BOOTX64.EFI ($fam, $(stat -c %s "$out/BOOTX64.EFI") bytes, sha256 $(sha "$out/BOOTX64.EFI"))"

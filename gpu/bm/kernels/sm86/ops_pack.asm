@@ -436,12 +436,10 @@ a_argmax:
     lea r13,[r12+QSLOT]                 ; the second slot
     mov rdi,r13
     lea rsi,[rel k_argmax_p2]
-%ifdef SASS_SM120
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
     jz .p2
     lea rsi,[rel k_x_argmax_p2]         ; (exact_tail.inc)
 .p2:
-%endif
     mov edx,24
     mov ecx,0x400
     mov r8d,32
@@ -989,6 +987,8 @@ p_attn_pair:
     jnz p_attn_pair_any.r
 p_attn_pair_any:
     xor eax,eax
+    cmp dword [rdi+ATA_HDIM],128        ; (dense_args.inc p_rope_plain)
+    jne .r
     test rdx,rdx
     jz .r
     mov ecx,[rdi+OPA_OUT]
@@ -1163,6 +1163,56 @@ q_new:
     pop rbx
     ret
 
+; kq_ctas(rbx = OPA, esi = tiles, r14d = stream-K CTAs) -> r14d: at most as
+; many, so that no CTA's work starts with a lone 64-deep step of a tile (0:
+; whole tiles). A Q4_K GEMM adds its minimum term for two steps at a time, and
+; after a lone first step the other half of the product is shared memory the
+; CTA never wrote, times 0: NaN when the bytes there read as one. Q6_K has no
+; such term. Keeps every register but eax, ecx, r9 - r11
+kq_ctas:
+    cmp dword [rbx+OPA_WT],WT_Q4_K
+    jne .r
+    push rdx
+    push r8
+    push r12
+    push r13
+    mov r12d,[rbx+OPA_K]
+    shr r12d,6                          ; steps in a tile
+.n: cmp r14d,esi                        ; a whole tile first
+    jbe .d
+    mov r13d,esi
+    imul r13d,r12d                      ; steps in all
+    xor r8d,r8d                         ; CTA c: steps [c W / n, (c + 1) W / n)
+    xor r9d,r9d
+.c: inc r8d
+    mov eax,r8d
+    imul eax,r13d
+    xor edx,edx
+    div r14d
+    mov r10d,eax                        ; its end
+    sub eax,r9d
+    jz .z                               ; empty
+    cmp eax,1
+    je .bad
+    mov eax,r9d
+    xor edx,edx
+    div r12d
+    inc edx
+    cmp edx,r12d                        ; the last step of a tile
+    je .bad
+.z: mov r9d,r10d
+    cmp r8d,r14d
+    jb .c
+    jmp .d
+.bad:
+    dec r14d
+    jnz .n
+.d: pop r13
+    pop r12
+    pop r8
+    pop rdx
+.r: ret
+
 ; q_kq: the GEMM (rdi = cbuf, rsi = OPA, rdx = context, rcx = QMD) on the
 ; FMT_Q8S rows, then its fixup
 q_kq:
@@ -1249,8 +1299,9 @@ q_kq:
     cmp r14d,eax
     cmova r14d,eax
     test r14d,r14d
-    jnz .grid
+    jnz .n
     inc r14d
+.n: call kq_ctas
 .grid:
     mov [rdi+QA(0x40)],r14d
     test r14d,r14d

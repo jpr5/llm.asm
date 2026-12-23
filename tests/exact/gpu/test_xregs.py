@@ -15,7 +15,7 @@ import sys
 import xtest
 import xemu
 
-SRC = '%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_attnb.inc"\n%include "exact_cv.inc"\n' \
+SRC = '%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_attnb.inc"\n%include "exact_cv.inc"\n%include "exact_tail.inc"\n' \
       '%include "exact_cv5.inc"\n%include "exact_moe.inc"\n%include "exact_q35.inc"\n%include "exact_attn35b.inc"\n'
 
 
@@ -33,6 +33,7 @@ def main():
             m = re.match(r"\s*QNEW\s+(k_x_\w+)\s*,\s*(\d+)", line)
             if m:
                 rows[m[1]] = min(rows.get(m[1], 1 << 16), int(m[2]))
+    rows["k_x_argmax_p2"] = 24          # a_argmax's second launch (ops_pack.asm)
     starts = sorted((o, n) for n, o in k.syms.items() if "." not in n)
     ok = True
     for name, count in sorted(rows.items()):

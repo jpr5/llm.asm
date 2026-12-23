@@ -20,10 +20,11 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
       --gpu FAMILY[,FAMILY]: also the no-OS GPU disk image for each GPU family
       (nvidia-ga10x: A10G, AWS g5; nvidia-ad10x: L4 and L40S, AWS g6 / g6e,
       GCP G2): TIE's x86 bare-metal platform with the GPU engine, the model
-      and NVIDIA's GSP firmware (scripts/gpu/image.sh). Qwen3.5 GGUFs, and
-      Qwen3 dense GGUFs of F32 / Q4_K / Q6_K tensors (TIE's op runtime;
-      Qwen3.5 too, but for the files only upstream's engine serves); a model over 4000 MiB goes on the disk in two
-      parts. Needs this checkout's GPU paths (gpu/, scripts/gpu/) and
+      and NVIDIA's GSP firmware (scripts/gpu/image.sh). The GGUFs of the
+      families with a graph program (gpu/README.md): Qwen3 with its embedding
+      and reranker models, Qwen2.5, Llama 3.x, Mistral v0.3, Granite, Phi-4-mini,
+      Qwen3.5, the Qwen3 and Qwen3.5 mixtures of experts. A model over
+      4000 MiB goes on the disk in two parts, 8 GB at most. Needs this checkout's GPU paths (gpu/, scripts/gpu/) and
       a Linux host. --platforms "" with --gpu: the GPU images only.
       --gpu FAMILY --form container: the GPU container image instead of the
       disk (scripts/gpu/container.sh): the Go server in front, as in the CPU
@@ -32,7 +33,8 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
       L40S; docker run --gpus all) or drives the GPU itself through VFIO
       (nvidia-ga10x, nvidia-ad10x), with no NVIDIA kernel driver, the host
       mounting NVIDIA's firmware read-only (gpu/README.md). The same GGUFs as
-      the disk; the model is one file in the image (no parts, no FAT32 limit)
+      the disk; the model is one file in the image (no parts, no FAT32 limit).
+      --ple FILE: a Qwen4 model's second file, its PLE table (container only)
       --skip-reference: no reference answer (no docker at hand)
 
   scripts/tie build --row ROW --form server|eval|raw|gpu|container [--gpu FAMILY] [--attest]
@@ -113,7 +115,8 @@ REF_TOKENS = 32
 # on x86-64 (the ARM64 engine is one binary for all)
 ARCH_BUILD = {"qwen3": "qwen3", "llama": "qwen3", "qwen2": "qwen3", "granite": "qwen3", "phi3": "qwen3",
               "gemma4": "qwen3", "gpt-oss": "qwen3", "granitehybrid": "qwen3", "nemotron_h": "qwen3",
-              "nemotron_h_moe": "qwen3", "qwen35": "qwen35", "qwen35moe": "qwen35", "qwen3next": "qwen35"}
+              "nemotron_h_moe": "qwen3", "qwen35": "qwen35", "qwen35moe": "qwen35", "qwen3next": "qwen35",
+              "qwen3moe": "qwen35", "qwen4exp": "qwen35"}
 TYPE_NAMES = {0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 6: "Q5_0", 7: "Q5_1", 8: "Q8_0", 9: "Q8_1", 10: "Q2_K",
               11: "Q3_K", 12: "Q4_K", 13: "Q5_K", 14: "Q6_K", 15: "Q8_K", 16: "IQ2_XXS", 17: "IQ2_XS",
               18: "IQ3_XXS", 19: "IQ1_S", 20: "IQ4_NL", 21: "IQ3_S", 22: "IQ2_S", 23: "IQ4_XS", 24: "I8",
@@ -123,19 +126,20 @@ MATRIX_OK = {"F32", "F16", "BF16", "Q8_0", "Q4_K", "Q5_K", "Q6_K", "Q3_K", "Q2_K
 # MXFP4: only gpt-oss's expert stacks, kept as they are (docs/MODELS.md, gpt-oss)
 MXFP4_OK = re.compile(r"blk\.\d+\.ffn_(gate|up|down)_exps\.weight$")
 K_TYPES = {"Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K"}
-# the no-OS GPU image (--gpu): its families (scripts/gpu/bm.sh), and per GGUF
-# architecture the model engine the image runs and the tensor types it reads
-# (gpu/README.md): TIE's op runtime (graph programs gpu/bm/runtime/ops/families/*.asm on
-# the sm86 pack: Qwen3 dense on F32, Q4_K, Q6_K; Qwen3.5 on K-quants), and
-# upstream's bare-metal Qwen3.5 engine for the Qwen3.5 files no program serves
+# the GPU images (--gpu): their families (scripts/gpu/bm.sh), and per GGUF
+# architecture the graph program of TIE's op runtime that serves it and the
+# tensor types that program reads (gpu/bm/runtime/ops/families/*.asm, "types");
+# a Qwen3.5 file it does not serve runs on upstream's bare-metal engine
 GPU_FAMILIES = ("nvidia-ga10x", "nvidia-ad10x")
 GPU_LINUX = "nvidia-linux"      # --form container only: NVIDIA's kernel driver on the host
+GPU_DENSE = {"F32", "Q4_K", "Q6_K", "Q8_0"}
+GPU_MOE = {"F32", "Q4_K", "Q5_K", "Q6_K", "Q8_0"}
 Q35_TYPES = {"F32", "F16", "BF16", "Q8_0", "Q4_K", "Q5_K", "Q6_K", "IQ4_XS"}
-GPU_ENGINES = {"qwen35": ("TIE's op runtime (gpu/bm/runtime/ops/families/qwen35.asm), or upstream's bare-metal "
-                          "Qwen3.5 engine for a file that program does not serve (gpu/README.md)", Q35_TYPES),
-               "qwen35moe": ("upstream's bare-metal Qwen3.5 engine (gpu/README.md)", Q35_TYPES),
-               "qwen3": ("TIE's op runtime, Qwen3 dense (gpu/bm/runtime/ops/families/qwen3.asm, gpu/README.md)",
-                         {"F32", "Q4_K", "Q6_K"})}
+GPU_ENGINES = {"qwen3": ("qwen3.asm, qwen3e.asm", GPU_DENSE), "qwen2": ("qwen2.asm", GPU_DENSE),
+               "llama": ("llama.asm", GPU_DENSE), "granite": ("granite.asm", GPU_DENSE),
+               "phi3": ("phi3.asm", {"F32", "Q4_K", "Q5_K", "Q6_K"}), "qwen35": ("qwen35.asm", Q35_TYPES),
+               "qwen35moe": ("qwen35moe.asm", Q35_TYPES), "qwen3moe": ("qwen3moe.asm", GPU_MOE),
+               "qwen4exp": ("qwen4.asm", GPU_MOE | {"F16", "BF16", "IQ4_NL"})}
 FAT32_MAX = 1 << 32
 # scripts/gpu/image.sh puts a model over 4000 MiB on the disk in two parts
 # (MODEL.GGUF, MODEL.GGUF.2; gpu/bm/engine.asm's engine_load joins them)
@@ -342,7 +346,7 @@ def qwen3_specials():
 
 
 def family_of(arch):
-    return "qwen35" if arch in ("qwen35", "qwen35moe") else ("qwen3" if arch == "qwen3" else None)
+    return "qwen35" if arch in ("qwen35", "qwen35moe") else ("qwen3" if arch in ("qwen3", "qwen3moe") else None)
 
 
 # --------------------------------------------------------- template equivalence
@@ -755,11 +759,19 @@ def gpu_check(report, disk=True):
     if arch not in GPU_ENGINES:
         raise Refused("the GPU image runs %s GGUFs only; %s runs on the CPU images (server, raw)"
                       % (", ".join(sorted(GPU_ENGINES)), arch))
-    engine, types = GPU_ENGINES[arch]
+    prog, types = GPU_ENGINES[arch]
+    engine = "TIE's op runtime (gpu/bm/runtime/ops/families/%s)" % prog
+    if arch in ("qwen35", "qwen35moe"):
+        engine += ", or upstream's bare-metal Qwen3.5 engine for a file that program does not serve (gpu/README.md)"
+    if disk and arch == "qwen4exp":
+        raise Refused("a Qwen4 model needs its PLE table, a second file the no-OS disk has no place for: --form container")
     bad = sorted(set(report["tensor_types"]) - types)
     if bad:
         raise Refused("the GPU engine for %s does not read tensors of type %s (it reads %s)"
                       % (arch, ", ".join(bad), ", ".join(sorted(types))))
+    if arch in ("llama", "qwen2", "granite", "phi3", "qwen3") and report.get("head_dim") != 128:
+        raise Refused("the GPU kernels for %s read attention heads of 128 values, this model's have %s: "
+                      "the CPU images run it" % (arch, report.get("head_dim")))
     if disk and report["bytes"] > GPU_MAX:
         raise Refused("the file is %d bytes: the GPU image holds a model of at most %d bytes (two FAT32 files)"
                       % (report["bytes"], GPU_MAX))
@@ -809,7 +821,7 @@ def build_gpu(rowname, fams, weights, m, out, env, model_name, engine):
     return made
 
 
-def build_gpu_container(rowname, fams, weights, m, out, env, model_name, engine):
+def build_gpu_container(rowname, fams, weights, m, out, env, model_name, engine, ple=None):
     """The GPU container image of each family (--form container): the
     program first (its sha256 goes into the manifest), then the licences
     with that manifest, then the image (scripts/gpu/container.sh). It holds
@@ -840,7 +852,7 @@ def build_gpu_container(rowname, fams, weights, m, out, env, model_name, engine)
         run_dist("licenses.sh", [rowname, "raw", lic], dict(env, BUILD_MANIFEST=path))
         tag = "%s/%s:gpu-%s-%s-v%s" % (env.get("REGISTRY", "localhost"), env.get("IMAGE_NAME") or env.get("PROJECT", "tie"),
                                       fam, rowname, env["VERSION"])
-        e = dict(env, WEIGHTS=weights, MODEL_NAME=model_name, LICENSES_DIR=lic, GPU_PROGRAM=prog)
+        e = dict(env, WEIGHTS=weights, MODEL_NAME=model_name, LICENSES_DIR=lic, GPU_PROGRAM=prog, PLE_WEIGHTS=ple or "")
         say("+ sh scripts/gpu/container.sh %s %s" % (fam, tag))
         if subprocess.run(["sh", os.path.join(REPO, "scripts", "gpu", "container.sh"), fam, tag], env=e).returncode:
             raise Refused("scripts/gpu/container.sh %s failed" % fam)
@@ -995,6 +1007,10 @@ def build_user(a):
         say("# note: " + n)
     engine = gpu_check(report, disk=not gpu_container) if fams else None
     arch = report["architecture"]
+    if a.ple and not (gpu_container and arch == "qwen4exp"):
+        raise Refused("--ple is a Qwen4 model's second file, for --gpu FAMILY --form container")
+    if gpu_container and arch == "qwen4exp" and not (a.ple and os.path.isfile(a.ple)):
+        raise Refused("a Qwen4 model needs its PLE table: --ple FILE")
     weights = os.path.join(out, name + ".gguf")
     if fixed is not None:
         say("# writing %s with the known chat template" % weights)
@@ -1095,7 +1111,11 @@ def build_user(a):
             e2 = dict(e, VISIBILITY="private", PUBLISH="yes")
             e2.pop("STEPS", None)
             run_dist("publish-aws.sh", [name], e2)
-    gpus = (build_gpu_container if gpu_container else build_gpu)(name, fams, weights, m, out, env, name, engine) if fams else []
+    gpus = []
+    if fams and gpu_container:
+        gpus = build_gpu_container(name, fams, weights, m, out, env, name, engine, a.ple)
+    elif fams:
+        gpus = build_gpu(name, fams, weights, m, out, env, name, engine)
     say("")
     say("built %s: model sha256 %s" % (name, m["model"]["sha256"]))
     for f, where in results.items():
@@ -1761,6 +1781,7 @@ def main(argv):
     b.add_argument("--row", help="a row of scripts/dist/models.tsv (the release)")
     b.add_argument("--form", choices=["server", "eval", "raw", "gpu", "container"], default="server")
     b.add_argument("--gpu", default="", help="the no-OS GPU image for these GPU families: " + ", ".join(GPU_FAMILIES))
+    b.add_argument("--ple", metavar="FILE", help="a Qwen4 model's PLE table, its second GGUF (GPU container)")
     b.add_argument("--skip-reference", action="store_true", help="no reference answer (no docker for the engine)")
     b.add_argument("--dry-run", action="store_true")
     b.add_argument("--name")

@@ -24,6 +24,7 @@
 # memory; the worker drives it there only with TIE_GPU_FULL_HOST_ACCESS=1 in
 # the container's environment: for a VM dedicated to TIE only (gpu/README.md).
 #   WEIGHTS=FILE        the model, a GGUF (required)
+#   PLE_WEIGHTS=FILE    a Qwen4 model's PLE table, its second GGUF: /model/ple.gguf
 #   MODEL_NAME=NAME     the model id the API serves (default: the file's name)
 #   LICENSES_DIR=DIR    licence texts and notice for /licenses (optional)
 #   GPU_PROGRAM=FILE    a tie-gpu built already by vfio.sh FAMILY
@@ -55,6 +56,12 @@ rm -rf "$ctx"
 mkdir -p "$ctx/model" "$ctx/licenses"
 cp "$prog" "$ctx/tie-gpu"
 ln "$WEIGHTS" "$ctx/model/model.gguf" 2>/dev/null || cp "$WEIGHTS" "$ctx/model/model.gguf"
+plecopy= pleenv=
+if [ -n "${PLE_WEIGHTS:-}" ]; then
+	[ -f "$PLE_WEIGHTS" ] || die "PLE_WEIGHTS=$PLE_WEIGHTS is not a file"
+	ln "$PLE_WEIGHTS" "$ctx/model/ple.gguf" 2>/dev/null || cp "$PLE_WEIGHTS" "$ctx/model/ple.gguf"
+	plecopy="COPY --chmod=0555 model/ple.gguf /model/ple.gguf" pleenv=" PLE_PATH=/model/ple.gguf"
+fi
 # the server's tracked files (an untracked .go file would change the binary)
 if git -C "$top" rev-parse --git-dir > /dev/null 2>&1; then
 	(cd "$top" && git ls-files -z server | xargs -0 tar -cf -) | tar -xf - -C "$ctx"
@@ -100,11 +107,12 @@ FROM scratch
 COPY --from=frontend /out/server /server
 COPY tie-gpu /tie-gpu
 COPY --chmod=0555 model/model.gguf /model/model.gguf
+$plecopy
 COPY --chmod=0555 --from=modelcheck /out/model.gguf.crc /model/model.gguf.crc
 COPY licenses/ /licenses/
 $who
 ENV LISTEN=:$HTTP_PORT ENGINE_PATH=/tie-gpu ENGINE_ARGS=--fast MODEL_PATH=/model/model.gguf \\
-    MODEL_NAME=$name CTX_LEN=auto SLOTS=1 WORKERS=1$fwenv
+    MODEL_NAME=$name CTX_LEN=auto SLOTS=1 WORKERS=1$fwenv$pleenv
 EXPOSE $HTTP_PORT
 LABEL io.github.jpr5.tie.form="$form" io.github.jpr5.tie.gpu-family="$fam" \\
       io.github.jpr5.tie.program-sha256="$(sha "$prog")" io.github.jpr5.tie.model-sha256="$(sha "$WEIGHTS")"

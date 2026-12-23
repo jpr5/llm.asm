@@ -3363,7 +3363,8 @@ run_code:
 ; prompt chunks (rows > 1, or a one-token chunk recorded as a batch; not
 ; the head) read a tensor's prompt rows when it has them (TR_VA2: Q8_0),
 ; everything else its own (docs/EXACT.md: the CPU engines' loaders' choice);
-; a Q5_K tensor's Q8_0 rows are all exact mode reads of it
+; a Q5_K tensor's Q8_0 rows, and any a phi3 file's tensor has, are all
+; exact mode reads of it
 wsel:
     mov rax,[rdi+TR_VA]
     mov edx,[rdi+TR_TYPE]
@@ -3375,6 +3376,8 @@ wsel:
     jz .r
     cmp edx,WT_Q5_K                     ; read as Q8_0 rows alone (decode too)
     je .alt
+    cmp dword [rel g_arch_buf],'phi3'   ; the CPU engines' loader keeps no Q6_K
+    je .alt                             ; rows of a phi3 file (gg_layer_q6)
     cmp dword [rel ops_ctx+OC_FAM],FAM_QWEN35   ; the GGUF's blocks: the made
     je .alt                             ; rows are all exact mode reads
     cmp dword [rel g_head_mode],0

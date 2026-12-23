@@ -396,6 +396,10 @@ a_argmax:
     lea r13,[r12+1024]                  ; the second slot
     mov rdi,r13
     lea rsi,[rel k_argmax_p2]
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jz .p2
+    lea rsi,[rel k_x_argmax_p2]         ; (exact_tail.inc)
+.p2:
     mov edx,24
     mov ecx,0x400
     mov r8d,32

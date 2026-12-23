@@ -40,11 +40,15 @@ mkdir -p "$out"
 sha() {
 	if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
 }
+# the engine's front end alone (gpu/vfio/front_test.py's program: prompts as
+# token ids, no GPU)
+nasm -Werror -f elf64 -I"$top/gpu/bm/" "$top/gpu/bm/linux/front.asm" -o "$out/front.o"
+ld -static -z noexecstack -o "$out/front" "$out/front.o" "$bmo/front_base.o" "$bmo/front_q35.o"
 if [ "$dir" = linux ]; then
 	for m in plat worker; do
-		nasm -f elf64 -DNVRM -I"$top/x86/baremetal/platform/" -I"$top/gpu/vfio/" "$top/gpu/vfio/$m.asm" -o "$out/$m.o"
+		nasm -f elf64 -DNVRM -I"$top/x86/baremetal/platform/" -I"$top/gpu/vfio/" -I"$top/gpu/bm/" "$top/gpu/vfio/$m.asm" -o "$out/$m.o"
 	done
-	ld -static -nostdlib -s -z noexecstack -o "$out/tie-gpu" "$out/plat.o" "$out/worker.o" "$bmo/engine.o" "$bmo/math.o" "$bmo/family.o" \
+	ld -static -nostdlib -s -z noexecstack -o "$out/tie-gpu" "$out/plat.o" "$out/worker.o" "$bmo/engine.o" "$bmo/front_base.o" "$bmo/front_q35.o" "$bmo/math.o" "$bmo/family.o" \
 		"$top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o"
 	echo "vfio: $out/tie-gpu ($fam, $(wc -c < "$out/tie-gpu" | tr -d ' ') bytes, sha256 $(sha "$out/tie-gpu"))"
 	exit 0
@@ -62,13 +66,13 @@ nasm -f elf64 $famflags -I"$top/gpu/vfio/" -I"$top/gpu/bm/" -I"$bm/" "$top/gpu/b
 # 2. the linux-vfio platform and the worker front
 objs=
 for m in plat worker; do
-	nasm -f elf64 -I"$top/x86/baremetal/platform/" -I"$top/gpu/vfio/" "$top/gpu/vfio/$m.asm" -o "$out/$m.o"
+	nasm -f elf64 -I"$top/x86/baremetal/platform/" -I"$top/gpu/vfio/" -I"$top/gpu/bm/" "$top/gpu/vfio/$m.asm" -o "$out/$m.o"
 	objs="$objs $out/$m.o"
 done
 
 # 3. the image, and the program that carries it
 ld -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
-	-T "$top/gpu/vfio/image.ld" $objs "$bmo/engine.o" "$bmo/math.o" "$out/family.o" -o "$out/image.elf"
+	-T "$top/gpu/vfio/image.ld" $objs "$bmo/engine.o" "$bmo/front_base.o" "$bmo/front_q35.o" "$bmo/math.o" "$out/family.o" -o "$out/image.elf"
 objcopy -O binary "$out/image.elf" "$out/image.bin"
 nasm -f elf64 -DIMAGE_FILE="'$out/image.bin'" "$top/gpu/vfio/loader.asm" -o "$out/loader.o"
 # -s: no symbol table, so the program does not carry the checkout's paths

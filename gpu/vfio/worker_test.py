@@ -4,8 +4,8 @@
 The worker protocol of tie-gpu (gpu/vfio/worker.asm) against the protocol
 of the CPU engines (aarch64/DESIGN.md, "Worker mode"), on a GPU bound to
 vfio-pci (as root; TIE_FIRMWARE, TIE_GPU and, on a host without an IOMMU,
-TIE_GPU_FULL_HOST_ACCESS=1 from the environment): READY,
-the Go server's template read back, CHAT segments, max_tokens 0, every
+TIE_GPU_FULL_HOST_ACCESS=1 from the environment; a Qwen3 or Qwen3.5 model): READY,
+the Go server's template, CHAT, TEXT and token segments, PROMPT, SCORE, max_tokens 0, every
 refusal (ERROR 5 with the reason), cancel between tokens and in the prompt,
 EOF idle and during a request, unexpected frames, the fatal errors, -c, the
 arguments, and a short pass of mutated frames (exit 0 or 5, never a signal).
@@ -15,8 +15,8 @@ import os, random, select, struct, subprocess, sys, time
 PROG, MODEL = sys.argv[1], sys.argv[2]
 QUICK = "--quick" in sys.argv
 GEN, CANCEL, SCORE, POINT, SPEC = 1, 2, 3, 4, 5
-READY, TOKEN, DONE, ERROR = 0x81, 0x82, 0x83, 0x84
-RESET, THINK, SEED, LOGPROBS, BIAS, GRAMMAR = 1, 2, 4, 8, 16, 32
+READY, TOKEN, DONE, ERROR, SCORED, PROMPT = 0x81, 0x82, 0x83, 0x84, 0x85, 0x89
+RESET, THINK, SEED, LOGPROBS, BIAS, GRAMMAR, WANT_PROMPT = 1, 2, 4, 8, 16, 32, 64
 fails = []
 
 
@@ -70,13 +70,17 @@ class W:
 
     def until_done(self):
         """frames up to DONE or ERROR -> (tokens [(id, bytes)], done tuple or None, error (code, msg) or None)"""
-        toks = []
+        toks, self.prompt, self.scored = [], [], []
         while True:
             t, _, p = self.read()
             if t == TOKEN:
                 i, n = struct.unpack_from("<II", p)
                 assert len(p) == 8 + n
                 toks.append((i, p[8:]))
+            elif t == PROMPT:
+                self.prompt += struct.unpack("<%dI" % (len(p) // 4), p)
+            elif t == SCORED:
+                self.scored.append(struct.unpack("<IIIId", p))
             elif t == DONE:
                 assert len(p) == 40
                 return toks, struct.unpack("<IIIIQQII", p), None
@@ -104,8 +108,13 @@ def ready_info(p):
     u = struct.unpack_from("<%dI" % (len(p) // 4), p)
     names = "version vocab ctx max_prompt max_gen eos1 eos2 threads pool im_start im_end think_s think_e user assistant nl nl2 limit think".split()
     d = dict(zip(names, u))
-    if len(p) == 80:
-        d["slots"] = u[19]
+    if len(p) in (40, 80):              # with --slots: the slots, last
+        d["slots"] = u[-1]
+    if len(p) in (36, 40):              # Qwen3: the ids the server has built in (template.go)
+        d.update(im_start=151644, im_end=151645, think_s=151667, think_e=151668, user=872, assistant=77091, nl=198, nl2=271,
+                 limit=u[1], think=0)
+    elif len(p) not in (76, 80):
+        sys.exit("this test renders Qwen's ChatML: give it a Qwen3 or Qwen3.5 model (front_test.py takes any)")
     return d
 
 
@@ -177,7 +186,7 @@ if any(n.startswith("noiommu-") for n in os.listdir("/dev/vfio")):
 t0 = time.time()
 w = W()
 R = ready_info(w.ready)
-check("READY: 80 bytes (v3 + slots), version 1, one slot", len(w.ready) == 80 and R["version"] == 1 and R.get("slots") == 1,
+check("READY: 40 (Qwen3) or 80 bytes, version 1, one slot", len(w.ready) in (40, 80) and R["version"] == 1 and R.get("slots") == 1,
       "%.1f s after start" % (time.time() - t0))
 check("READY: vocabulary, context, template ids", R["vocab"] > 1000 and R["ctx"] > 0 and R["max_gen"] > 0 and
       all(R[k] < R["vocab"] for k in ("im_start", "im_end", "user", "assistant", "nl")) and R["threads"] == 1,
@@ -187,7 +196,7 @@ w.send(gen(segs, max_tokens=32))
 t1, d1, e1 = w.until_done()
 check("GENERATE greedy: TOKENs then DONE", d1 is not None and len(t1) > 0 and d1[3] == len(t1) and d1[0] in (1, 2),
       "stop %s prompt %s gen %s" % (d1 and d1[0], d1 and d1[2], d1 and d1[3]))
-check("TOKEN ids are 0xFFFFFFFF (the engine emits bytes)", all(i == 0xFFFFFFFF for i, _ in t1))
+check("TOKEN ids are tokens of the vocabulary", all(i < R["vocab"] for i, _ in t1))
 txt1 = b"".join(b for _, b in t1)
 w.send(gen(segs, max_tokens=32))
 t2, d2, _ = w.until_done()
@@ -206,27 +215,63 @@ w.send(gen(segs, max_tokens=0))
 t6, d6, e6 = w.until_done()
 check("max_tokens 0: prompt only, DONE stop 2, no TOKEN", d6 is not None and d6[0] == 2 and d6[3] == 0 and not t6 and d6[2] == d1[2],
       "prompt %s" % (d6 and d6[2]))
+w.send(gen(segs, flags=RESET | SEED | WANT_PROMPT, max_tokens=32))
+t7, d7, _ = w.until_done()
+ids = list(w.prompt)
+check("PROMPT: the prompt's ids first, the answer the same", len(ids) == d1[2] and b"".join(b for _, b in t7) == txt1)
+w.send(gen([seg_tokens(ids)], max_tokens=32))
+t8, d8, _ = w.until_done()
+check("the ids as one TOKENS segment: the same answer", b"".join(b for _, b in t8) == txt1 and d8[2] == d1[2])
+w.send(gen([seg_text(SHORT.encode())], max_tokens=4))
+_, d9, e9 = w.until_done()
+check("a raw TEXT prompt: served", d9 is not None and 0 < d9[2] < d1[2], e9 and e9[1])
+
+# SCORE: one-token candidates, then the same first tokens in longer ones, two groups after a shared prefix
+G, C = struct.pack("<II", 4, 0), struct.pack("<II", 5, 0)
+a, b, c = t1[0][0], ids[-1], ids[0]
+
+
+def score(parts):
+    return frame(SCORE, struct.pack("<IIQ", 0, len(parts), 0) + b"".join(parts))
+
+
+w.send(score([seg_tokens(ids), G, C, seg_tokens([a]), C, seg_tokens([b])]))
+_, ds, es = w.until_done()
+one = list(w.scored)
+check("SCORE: two candidates, DONE stop 6", ds is not None and ds[0] == 6 and ds[2] == len(ids) and ds[3] == 2 and
+      [x[:4] for x in one] == [(0, 0, 1, a), (0, 1, 1, b)], es and es[1])
+check("SCORE: the greedy token is the likelier", one[0][4] <= 0 and one[0][4] >= one[1][4], str([x[4] for x in one]))
+half = len(ids) // 2
+w.send(score([seg_tokens(ids[:half]), G, seg_tokens(ids[half:]), C, seg_tokens([a]), C, seg_tokens([a, b]), C, seg_tokens([a, c]),
+              G, seg_tokens(ids[half:]), C, seg_tokens([a, b]), C, seg_tokens([b])]))
+_, ds, es = w.until_done()
+two = {x[:2]: x[4] for x in w.scored}
+check("SCORE: longer candidates, two groups, the prefix read again: the same numbers",
+      ds is not None and len(two) == 5 and two[0, 0] == one[0][4] and two[0, 1] == two[1, 0] and two[0, 1] < two[0, 0] and
+      two[0, 2] < two[0, 0], (es and es[1]) or str(two))
+check("SCORE: ids read: the prefix once, each group, each further id", ds is not None and
+      ds[2] == len(ids) + (len(ids) - half) + 3, str(ds and ds[2]))
 
 # refusals: ERROR 5 with the reason, the worker serves on
 refusals = [
     ("LOGPROBS", gen(segs, flags=RESET | SEED | LOGPROBS, topn=2), 5, "logprobs"),
     ("BIAS", gen(segs, flags=RESET | SEED | BIAS, extra=struct.pack("<IIf", 1, 5, 1.0)), 5, "logit_bias"),
     ("GRAMMAR", gen(segs, flags=RESET | SEED | GRAMMAR, extra=struct.pack("<II", 1, 0)), 5, "structured output"),
-    ("SCORE", frame(SCORE, struct.pack("<IIQ", 0, 1, 0) + seg_tokens([1])), 5, "SCORE"),
-    ("POINT", frame(POINT, struct.pack("<IIQ", 0, 1, 0) + seg_tokens([1])), 5, "POINT"),
+    ("SCORE without a group", frame(SCORE, struct.pack("<IIQ", 0, 1, 0) + seg_tokens([1])), 6, ""),
+    ("SCORE with an empty candidate", score([seg_tokens([1]), G, C]), 9, ""),
+    ("SCORE with a MARK", score([seg_tokens([1]), G, struct.pack("<II", 6, 0)]), 6, ""),
+    ("POINT", frame(POINT, struct.pack("<IIQ", 0, 1, 0) + seg_tokens([1])), 5, "embedding model"),
     ("SPEC", frame(SPEC, b"\0" * 16), 5, "SPEC"),
     ("GENERATE without RESET (no --slots needed? slots on: accepted)", None, None, None),
-    ("raw TEXT prompt", gen([seg_text(SHORT.encode())]), 5, "chat template"),
-    ("token prompt", gen([seg_tokens([R["user"], R["nl"]])]), 5, "chat template"),
-    ("think part that disagrees with THINK", gen(segs, flags=RESET | SEED | THINK), 5, "chat template"),
+    ("empty prompt", gen([seg_tokens([])]), 9, ""),
     ("temperature > 0 without SEED", gen(segs, flags=RESET, temp=0.8), 5, "seed"),
     ("token id >= vocabulary", gen([seg_tokens([R["vocab"]])]), 7, ""),
-    ("flags: unknown bit", gen(segs, flags=RESET | SEED | 64), 5, ""),
+    ("flags: unknown bit", gen(segs, flags=RESET | SEED | 128), 5, ""),
     ("max_tokens 8193", gen(segs, max_tokens=8193), 5, ""),
     ("temperature NaN", gen(segs, temp=float("nan")), 5, ""),
     ("top_p 0", gen(segs, top_p=0.0), 5, ""),
     ("top_n without LOGPROBS", gen(segs, topn=3), 5, ""),
-    ("no segments", gen([], nseg=0), 5, ""),
+    ("no segments", gen([], nseg=0), 6, ""),
     ("bytes after the last segment", gen(segs, extra=b"\0\0\0\0"), 6, ""),
     ("segment kind 4 (GROUP) in a GENERATE", gen(segs + [struct.pack("<II", 4, 0)]), 6, ""),
     ("unknown frame type 0x09", frame(9, b""), 4, ""),
@@ -317,7 +362,7 @@ if not QUICK:
 # ---- EOF idle, -c
 w = W(("-c", "64", "--fast"))
 R3 = ready_info(w.ready)
-check("-c 64: READY context 64, 76 bytes (no --slots)", R3["ctx"] == 64 and len(w.ready) == 76)
+check("-c 64: READY context 64, 36 or 76 bytes (no --slots)", R3["ctx"] == 64 and len(w.ready) in (36, 76))
 s3 = chat_segments(R3, [("user", SHORT)])
 w.send(gen(s3, max_tokens=60))
 _, d, e = w.until_done()

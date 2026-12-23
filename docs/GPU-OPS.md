@@ -281,8 +281,9 @@ second GGUF, whose tensors `gguf_index` lists after the model's with layout
 `LAY_HOST` (not uploaded; the VA is the host address of the mapping);
 `ops.inc`'s out slots for ops 20-26; the keys `ldx=` (`conv_l2`, `hc_act`,
 `hc_add`) and `ldz=` (`gated_norm`) and `delta`'s A6. Metal reads each
-activation's row stride itself and ignores them. The bare-metal engine has
-no second file: a Qwen4 file is not served there (`ops_probe`: the table is
+activation's row stride itself and ignores them. The GPU container maps the
+table with `--ple` (the server's `PLE_PATH`); the no-OS disk has no place for a
+second file, so a Qwen4 file is not served there (`ops_probe`: the table is
 missing).
 
 Memory (a full-size Q4_K_M file, not one of Qwen's or Unsloth's; a trace of its header): the weights 20.49 GiB
@@ -553,8 +554,7 @@ NVIDIA's driver. No image or container uses it. What differs from sm86:
   tiles are left out too.
 - `k_norm_quant256` writes its Q8_1 copy at 2,048 and 1,024 values alone;
   another width takes the norm and the quantizer as two launches.
-- Exact kernels start with an L1 invalidate (`X_ENTRY`), and the last row and
-  the argmax have exact kernels of their own (`exact_tail.inc`).
+- Exact kernels start with an L1 invalidate (`X_ENTRY`).
 
 | model (Q4_K_M) | fast mode | exact mode |
 |---|---|---|
@@ -2147,7 +2147,7 @@ L40S yet. At 4,096 tokens attention is still 53% of Qwen3-4B's prompt.
 | `rope_kv` | "RoPE": frequencies and per-position sin/cos in binary64 with the contract's `log`, `exp`, `fast_sincos_f64`, then `(float)`; two `fma` per pair | the host computes the cos/sin rows of a chunk's positions with the CPU engine's routines (as `angles` tables are written today) and uploads them; K, V stored f32 or f16 RN |
 | `attention` | "Attention": `scale = fl(1 / fl(sqrt(hd)))`, scores by the 32-lane dot tree, softmax (max tree, contract exp, 8-lane sums, reciprocal then multiply), `o` by `fma` over positions ascending, chunks of 512 from 0, merge | per (head, query, chunk): a warp for scores, lanes over `head_dim` for `o` (serial over positions), then the merge; FFMA only, no HMMA; Qwen3.5's output gate as the CPU's sigmoid |
 | `swiglu` | "SwiGLU": `e = exp(-abs(g))`, the sign select, `fl(fl(fl(num * g) / fl(e + 1)) * up)` | elementwise; `div.rn` |
-| `argmax` | the first index of the largest value | any tree that keeps the smaller index on ties gives it (NaN-free inputs); whether fast's row does is to be checked |
+| `argmax` | the first index of the largest value | any tree that keeps the smaller index on ties gives it (NaN-free inputs). Metal's and the gfx packs' do. Upstream's dense `k_argmax_p1` / `_p2` do not always (equal values at 64 and 65,536 give 65,536), so the NVIDIA packs' exact rows take `k_x_argmax_p1` / `_p2` (`exact_tail.inc`); fast mode keeps upstream's |
 | `embed` | `fl(float(w) * ws)` per value; a Q6_K embedding widened to Q8_0 first | elementwise |
 | `last_row` | a copy | fast's row serves both modes |
 | `conv_l2`, `delta`, `gated_norm` | "Gated DeltaNet (Qwen3.5)" | the delta rule token by token in prompts too (the CPU reads a chunk with the arithmetic of one token at a time; fast's chunked prefill form is another rounding), a CTA a value head: "Exact mode for Qwen3.5 dense" above |
@@ -2339,7 +2339,9 @@ for a chunk), FMT_Q8XS allocated only for a file with Q5_K matrices
 (`dense_forms`). Exact mode reads a Q5_K matrix only as the Q8_0 rows made
 at load by the float route (`pack_derive_alt`, `k_x_cv_q5k`; `wsel`: decode
 too), as the CPU engines' loaders do; its Q5_K rows stay on the device
-beside them (0.35 GB for Phi-4-mini).
+beside them (0.35 GB for Phi-4-mini).  A phi3 file's Q6_K matrices are read as
+Q8_0 rows while generating too: the CPU engines' loader keeps no Q6_K rows of
+them (`test_exact_prompts.sh phi3` compares a generated token's logits).
 
 Q8_0 (Qwen3 Q8_0 files: Qwen3-Embedding, Qwen3-Reranker, Qwen3-0.6B Q8_0):
 the pack's rows are the dense engine's (`pack_q8_row`: K int8, then K / 32
@@ -2358,7 +2360,10 @@ it); the ids end with `<|endoftext|>`, the token `--embed` appends.
 
 Tokenizers: a file `gg_parse` does not take (Mistral's SentencePiece,
 Granite's and Phi's vocabularies) is served with its vocabulary alone
-(`tok_vocab_init`): ids in, pieces out; the host tokenizes.
+(`tok_vocab_init`): ids in, pieces out; the host tokenizes. That is `tieops`:
+the images' engine makes every family's ids itself, with the CPU engine's own
+tokenizers and chat templates (`gpu/bm/front.asm`; gpu/README.md, "What the
+images serve").
 
 On an A10G (g5.xlarge) and an L4 (g6.xlarge), Fri Dec 18, 2026 (session
 gpu1; NVIDIA 610.43.02; llama.cpp's latest release, v1.2.0, built there with

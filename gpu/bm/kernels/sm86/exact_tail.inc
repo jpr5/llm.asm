@@ -1,12 +1,12 @@
 ; ============================================================================
-; kernels/sm86/exact_tail.inc - exact mode's last row and argmax on SM120.
+; kernels/sm86/exact_tail.inc - exact mode's last row and argmax.
 ;
-; The other packs take the dense image's k_copy_last_x and k_argmax_p1 / _p2.
-; Both read a buffer that earlier launches filled with other values (the
-; layers' x; the logits and the argmax's scratch), and on SM120 a launch's
-; first loads can find the old lines in L1 (X_ENTRY, exact_ext.inc). These
-; begin with X_ENTRY; the arguments and grids are the dense image's.
-; The argmax takes the smaller index of two equal values (docs/EXACT.md).
+; The argmax takes the smaller index of two equal values (docs/EXACT.md), which
+; the dense image's k_argmax_p1 / _p2 (fast mode's) do not always do: with equal
+; values at 64 and 65,536 they give 65,536. The arguments and grids are the
+; dense image's. On SM120 the dense k_copy_last_x and argmax also read reused
+; buffers without the L1 invalidate a chained launch needs there; these begin
+; with X_ENTRY (exact_ext.inc).
 ; ============================================================================
 
 ; k_x_last: dst[i] = src[(B - 1) dim + i]; grid (dim / 256), block 256, regs 24
@@ -57,7 +57,7 @@ k_x_last:
 
 ; k_x_argmax_p1: grid 64, block 256: a lane four values of every 65,536; the
 ; CTA's best value and index to scratch[cta], scratch[64 + cta]. regs 32
-;   c0[0x160] u64 logits, [0x168] u64 scratch, [0x170] u32 count (4 n)
+;   c0[0x160] u64 logits, [0x168] u64 scratch, [0x170] u32 count
 align 256
 k_x_argmax_p1:
     X_ENTRY
@@ -69,6 +69,7 @@ k_x_argmax_p1:
     S_MOV_C0            R5, 0x16c, XC
     S_MOV_C0            R6, 0x170, XC
     S_MOV_I             R7, 0xff800000, XC                     ; -inf
+    S_MOV_R             R22, R7, XC
     S_IMAD_I            R9, R1, 256, R0, CTRL_WAIT(3, 6)
     S_SHL_I             R9, R9, 2, XC
     S_MOV_R             R8, R9, XC
@@ -91,6 +92,8 @@ k_x_argmax_p1:
     %assign _k 0
     %rep 4
     S_IADD3_I           R20, R9, _k, RZ, XC
+    S_ISETP_U32_R       CMP_LT, P2, R20, R6, XCP               ; (a count that is not 4 n)
+    S_FSEL_R            (16 + _k), (16 + _k), R22, P2, XC
     S_FSETP_R           CMP_GT, P1, (16 + _k), R7, XCP
     S_SEL_R             R8, R20, R8, P1, XC
     S_FSEL_R            R7, (16 + _k), R7, P1, XC

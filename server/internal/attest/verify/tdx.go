@@ -19,6 +19,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -124,6 +126,7 @@ type tdBody interface {
 	GetSeamAttributes() []byte
 	GetTdAttributes() []byte
 	GetMrTd() []byte
+	GetMrOwner() []byte
 	GetRtmrs() [][]byte
 	GetReportData() []byte
 }
@@ -200,7 +203,8 @@ func verifyTDX(r *Result, ev *attest.Evidence, exp Expect) {
 			r.note("info", "RTMR%d %x not pinned", i, v)
 		}
 	}
-	for i, want := range exp.RTMRs {
+	for _, i := range slices.Sorted(maps.Keys(exp.RTMRs)) {
+		want := exp.RTMRs[i]
 		r.add(i >= 0 && i < len(rtmrs) && strings.EqualFold(hex.EncodeToString(rtmrs[i]), want), "RTMR%d equals the pinned value", i)
 	}
 
@@ -221,6 +225,10 @@ func verifyTDX(r *Result, ev *attest.Evidence, exp Expect) {
 	}
 	if len(attrs) == 8 {
 		r.note("info", "TDX: TEE TCB SVN %x, TD attributes %016x", td.GetTeeTcbSvn(), binary.LittleEndian.Uint64(attrs))
+	}
+
+	if o := td.GetMrOwner(); len(o) > 0 && !zero(o) {
+		r.note("info", "MR_OWNER %x (Google Cloud: SHA-384 over the VM's instance id, project number and zone)", o)
 	}
 
 	// 5. What was measured against what the client expects.

@@ -10,12 +10,13 @@ import (
 )
 
 // Receipts signed on real confidential VMs, AWS (c6a.large with AmdSevSnp,
-// us-east-2: the measurements in the SNP report) and Azure (Standard_DC2as_v5,
+// us-east-2: the measurements in the SNP report), Google Cloud (n2d-standard-2,
+// us-central1-a: the same) and Azure (Standard_DC2as_v5,
 // westus: in PCR 15 of the vTPM), with the evidence tie verify --attest --save
 // wrote for each of two starts of the server: an image built there with
 // scripts/tie build --row qwen3-0.6b-q8_0 --form server --attest, in exact
-// mode over https. Recorded 2026-12-22, about 8:02 pm (AWS) and 8:50 pm
-// (Azure) Pacific; certificates are checked as of then.
+// mode over https. Recorded 2026-12-22, about 8:02 pm (AWS), 10:48 pm
+// (Google Cloud) and 8:50 pm (Azure) Pacific; certificates are checked as of then.
 func TestCloudReceipts(t *testing.T) {
 	for _, c := range []struct {
 		name, measurement string
@@ -23,6 +24,7 @@ func TestCloudReceipts(t *testing.T) {
 		forged            string // the check that fails when the key's digest is written into other evidence
 	}{
 		{"aws-snp-receipt", awsMeasurement, time.Date(2026, 12, 23, 4, 2, 0, 0, time.UTC), "REPORT_DATA covers the measurements"},
+		{"gcp-snp-receipt", gcpMeasurementDec22, time.Date(2026, 12, 23, 6, 48, 0, 0, time.UTC), "REPORT_DATA covers the measurements"},
 		{"azure-snp-receipt", azureMeasurement, time.Date(2026, 12, 23, 4, 50, 0, 0, time.UTC), "events replay to the quoted PCR 15"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

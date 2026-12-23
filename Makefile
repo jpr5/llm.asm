@@ -3338,6 +3338,12 @@ baremetal-image-x86-cvm: $(BMX_BUILD)/cvm-$(BMX_ENGINE)/BOOTX64.EFI
 	BOOT_NAME=BOOTX64.EFI sh $(BM_DIR)/mkimage.sh $(BMX_BUILD)/cvm-$(BMX_ENGINE)/disk.img $< $(BMX_CFG) \
 		$(if $(filter echo,$(BMX_ENGINE)),,"$(MODEL)" MODEL.BIN)
 
+# No locked instruction of the x86 engine or images may straddle a cache line
+# (scripts/check_split_locks.py says why). x86-64 host.
+.PHONY: check-locks
+check-locks: $(TARGET) $(Q35_TARGET) $(foreach t,echo asmllm asmllm-qwen35 cvm-echo cvm-asmllm,$(BMX_BUILD)/$(t)/image.elf) $(OS_ELF64)
+	$(PYTHON) scripts/check_split_locks.py $^
+
 baremetal-image-x86: $(BMX_EFI)
 	BOOT_NAME=BOOTX64.EFI sh $(BM_DIR)/mkimage.sh $(BMX_BUILD)/$(BMX_ENGINE)/disk.img $(BMX_EFI) $(BMX_CFG) \
 		$(if $(filter echo,$(BMX_ENGINE)),,"$(MODEL)" MODEL.BIN)

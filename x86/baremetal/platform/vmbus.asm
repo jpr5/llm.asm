@@ -1006,7 +1006,7 @@ vmbus_signal:
     shr     edx, 5
     lea     rcx, [rcx + rdx * 4]
     and     eax, 31
-    lock bts dword [rcx], eax
+    lock bts dword [rcx], eax           ; aligned: a dword of the interrupt page
 .sig:
 %ifdef BM_CVM
     cmp     qword [rel g_cvm_on], 0     ; [linux] vmbus_set_event: the 8-byte

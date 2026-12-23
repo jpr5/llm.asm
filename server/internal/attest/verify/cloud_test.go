@@ -23,6 +23,8 @@ const (
 	// on a c6a.large (2 vCPU), Google's firmware on an n2d-standard-2
 	awsMeasurement = "7a89cceaaba0bbdddc4f775acca3ef15d1f9bf8abccdc6115cfad7fb8eae113df3ee0bb50efa34db9c53ae065b1dc766"
 	gcpMeasurement = "f67900851e25a378f04b4d4b5f1ea4410c11deb74e97ddcc7e3363a33f6e1dbb7880d304005387bc98e9cbdceec4ea28"
+	// the same machine type and zone two weeks later: Google had put new firmware there
+	gcpMeasurementDec22 = "b75f6e56a86f413908335199014c353d8351d223b0acae723433333caaa34b4b8b14aa232372d1ac0544e157dd057bf7"
 )
 
 // recorded 2026-12-08, about 10:55 pm Pacific; certificates are checked as of then

@@ -211,6 +211,10 @@ jobs:
           make -j"$(nproc)" BUILD=build/avx1 AVX1=1 inference os isa-check build/avx1/test_math build/avx1/test_q4
           make -j"$(nproc)" BUILD=build/fq0 FAST_Q8=0 inference os test-math
           make -j"$(nproc)" BUILD=build/fq0-avx1 FAST_Q8=0 AVX1=1 inference os isa-check
+      - name: No locked instruction straddles a cache line, in the engines and the no-OS images (make check-locks)
+        run: |
+          make -j"$(nproc)" check-locks
+          python3 scripts/check_split_locks.py build/avx1/asm-llm build/fq0/asm-llm build/fq0-avx1/asm-llm
       - name: ARM64 bare-metal image assembles with the runner's cross binutils
         run: |
           sudo apt-get install -y --no-install-recommends binutils-aarch64-linux-gnu

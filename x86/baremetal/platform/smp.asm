@@ -421,7 +421,7 @@ cpu_wake_all:
     lea     rdx, [r12 + rax + CPU_STATE]
     mov     eax, CPU_OFF                ; never checked in: given up on
     mov     ecx, CPU_DEAD
-    lock cmpxchg [rdx], rcx
+    lock cmpxchg [rdx], rcx             ; aligned: g_cpus, 128 bytes per core
 .dn:
     inc     ebx
     jmp     .dead
@@ -500,7 +500,7 @@ ap_entry64:
 .mine:
     mov     eax, CPU_OFF                ; claim it, unless the boot core gave up on it
     mov     ecx, CPU_RUN
-    lock cmpxchg [r11 + CPU_STATE], rcx
+    lock cmpxchg [r11 + CPU_STATE], rcx ; aligned: g_cpus, 128 bytes per core
     jne     .lost
     mov     rsp, [r11 + CPU_KSTACK]
     mov     rax, r11
@@ -561,7 +561,7 @@ plat_cpu_start:
     mov     [rdx + CPU_FN], rdi
     mov     [rdx + CPU_ARG], rsi
     mov     qword [rdx + CPU_STATE], CPU_RUN
-    lock inc qword [rdx + CPU_SEQ]
+    lock inc qword [rdx + CPU_SEQ]      ; aligned: g_cpus, 128 bytes per core
     mov     rax, rcx
     jmp     .out
 .none:
@@ -667,13 +667,13 @@ pf_claim:
     cmp     r15, [rbx + PF_N]
     jae     .ret
     lea     rcx, [rax + 1]
-    lock cmpxchg [rbx + PF_WORD], rcx
+    lock cmpxchg [rbx + PF_WORD], rcx   ; aligned: g_pf, one line
     jne     .l
     mov     rdi, r14
     mov     rsi, r15
     mov     rdx, r12
     call    r13
-    lock inc qword [rbx + PF_DONE]
+    lock inc qword [rbx + PF_DONE]      ; aligned: g_pf, one line
     jmp     .l
 .ret:
     pop     r15

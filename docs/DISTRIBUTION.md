@@ -1160,6 +1160,19 @@ It needs, in the release account, the GPU instance types in the role's
 `prune-amis.sh` leaves GPU AMIs alone (their names do not parse as
 `PROJECT-ROW-vX.Y.Z-ARCH`); old ones are deregistered by hand.
 
+## GPU containers
+
+`gpu-container.yml` builds the GPU container on NVIDIA's kernel driver
+([gpu/README.md](../gpu/README.md), "The GPU container") for the rows it is
+given (default `qwen3-4b-q4_k_m` and `qwen3.5-4b-q4_k_m`). It is started by hand
+only (`gh workflow run gpu-container.yml --ref vVERSION`); no tag, push or
+release starts it. By default it builds each image, checks that it starts and
+says it has no GPU, and pushes nothing. With `-f push=true`, on a version tag
+only, it pushes `ghcr.io/OWNER/IMAGE:gpu-ROW-vVERSION`, refuses a tag that
+exists, signs the digest (keyless) and verifies the signature. The runners have
+no GPU: run each image on one (13 exact requests, docs/GPU-OPS.md) before
+pushing. The workflow has not been run yet.
+
 ## Licences of what is shipped
 
 Mechanism: [`licenses/`](../licenses/README.md) holds the licence texts and

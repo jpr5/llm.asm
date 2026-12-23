@@ -1,0 +1,144 @@
+name: GPU containers
+
+# The GPU container on NVIDIA's kernel driver (gpu/README.md, "The GPU
+# container") for rows of scripts/dist/models.tsv, one image per row for the
+# A10G, L4 and L40S. Started by hand only: no push, tag or release starts it,
+# and nothing in release.yml calls it. By default it builds and checks what
+# can be checked without a GPU, and pushes nothing.
+#
+# With `push`, on a version tag only, it pushes REGISTRY/OWNER/IMAGE:
+# gpu-ROW-vVERSION (never moved once there), signs the digest (keyless, this
+# workflow's identity on that tag) and verifies the signature. GitHub's
+# runners have no GPU: run the image on one before pushing
+# (docs/DISTRIBUTION.md, "GPU containers").
+on:
+  workflow_dispatch:
+    inputs:
+      rows:
+        description: "Rows of scripts/dist/models.tsv, space separated"
+        type: string
+        default: "qwen3-4b-q4_k_m qwen3.5-4b-q4_k_m"
+      push:
+        description: "Push and sign gpu-ROW-vVERSION (on a version tag only)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: gpu-container-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  PROJECT: ${{ vars.DIST_PROJECT }}
+  OWNER: ${{ vars.DIST_OWNER }}
+  IMAGE_NAME: ${{ vars.DIST_IMAGE_NAME || vars.DIST_PROJECT }}
+  COPYRIGHT_NOTICE: ${{ vars.DIST_COPYRIGHT_NOTICE }}
+  SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
+
+jobs:
+  plan:
+    name: plan
+    if: vars.DIST_PROJECT != '' && vars.DIST_OWNER != '' && vars.DIST_COPYRIGHT_NOTICE != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rows: ${{ steps.p.outputs.rows }}
+      version: ${{ steps.p.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Rows and version
+        id: p
+        env:
+          IN_ROWS: ${{ inputs.rows }}
+          IN_PUSH: ${{ inputs.push }}
+        run: |
+          case "$GITHUB_REF_TYPE:$GITHUB_REF_NAME" in
+            tag:v[0-9]*.[0-9]*.[0-9]*) VERSION=${GITHUB_REF_NAME#v} ;;
+            *) [ "$IN_PUSH" != true ] || { echo "::error::push is for a version tag (v1.2.3), not $GITHUB_REF"; exit 1; }
+               VERSION=0.0.0-dev ;;
+          esac
+          ROWS=$(python3 - "$IN_ROWS" <<'PY'
+          import csv, json, sys
+          rows = {r["row"]: r for r in csv.DictReader(open("scripts/dist/models.tsv"), delimiter="\t")}
+          out = sys.argv[1].split()
+          for r in out:
+              if r not in rows or "gpu-nvidia-" not in rows[r]["forms"]:
+                  sys.exit("::error::row %s: not in scripts/dist/models.tsv, or it lists no GPU form" % r)
+          if not out:
+              sys.exit("::error::no rows")
+          print(json.dumps(out))
+          PY
+          ) || { echo "$ROWS"; exit 1; }
+          echo "rows=$ROWS" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: ${{ matrix.row }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write      # used by the push step alone
+      id-token: write      # keyless signing, after a push alone
+    strategy:
+      fail-fast: false
+      matrix:
+        row: ${{ fromJSON(needs.plan.outputs.rows) }}
+    env:
+      ROW: ${{ matrix.row }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Free disk space for the weights
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+
+      - name: Tools
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm python3-numpy
+
+      - name: Model file (pinned sources)
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}   # optional; anonymous download works
+        run: sh scripts/dist/fetch-weights.sh "$ROW"
+
+      # tie build names it localhost/IMAGE_NAME:gpu-nvidia-linux-ROW-vVERSION
+      - name: Build (scripts/tie build)
+        run: |
+          python3 scripts/tie build --row "$ROW" --form container --gpu nvidia-linux
+          echo "BUILT=localhost/$IMAGE_NAME:gpu-nvidia-linux-$ROW-v$VERSION" >> "$GITHUB_ENV"
+
+      - name: Without a GPU it says so
+        run: |
+          docker run -d --name t --read-only --cap-drop ALL "$BUILT" > /dev/null
+          for _ in $(seq 60); do docker logs t 2>&1 | grep -q 'cannot open /dev/nvidiactl' && break; sleep 2; done
+          docker logs t 2>&1 | tail -20
+          docker logs t 2>&1 | grep -q 'cannot open /dev/nvidiactl'
+          docker rm -f t > /dev/null
+
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+        if: inputs.push && github.ref_type == 'tag'
+
+      - name: Push, sign and verify
+        if: inputs.push && github.ref_type == 'tag'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          REF="ghcr.io/$OWNER/$IMAGE_NAME:gpu-$ROW-v$VERSION"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          if docker manifest inspect "$REF" > /dev/null 2>&1; then echo "::error::$REF exists: a version tag is not moved"; exit 1; fi
+          docker tag "$BUILT" "$REF"
+          docker push "$REF"
+          DIGEST=$(docker image inspect --format '{{join .RepoDigests "\n"}}' "$REF" | grep "^ghcr.io/$OWNER/$IMAGE_NAME@" | head -1)
+          cosign sign --yes "$DIGEST"
+          cosign verify "$DIGEST" --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity "$SOURCE_URL/.github/workflows/gpu-container.yml@$GITHUB_REF" > /dev/null
+          echo "### $REF"$'\n'"$DIGEST" >> "$GITHUB_STEP_SUMMARY"

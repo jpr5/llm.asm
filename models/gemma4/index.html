@@ -285,6 +285,7 @@ HOST=localhost</code></pre><button type="button" class="copy" data-copy>Copy</bu
 
   <h2 id="limits">Limits</h2>
   <ul class="plain">
+    <li>With no operating system: build the image with <code>tie build --raw</code> (<a href="/models/build-your-own/">how</a>).  E2B (Q8_0) ran this way on AWS, on ARM (m7g.xlarge) and Intel (m7i.xlarge), and gave the container&#39;s answers in exact mode.</li>
     <li>Output checked on an Apple M5 Max (ARM64, in a Linux container), on AWS (Graviton4, Sapphire Rapids, AMD Zen 4) and on GitHub&#39;s x86-64 and ARM64 runners.</li>
     <li>E2B, E4B and 26B-A4B: 8-bit files only; the 26B-A4B not yet through the server; unsloth&#39;s 4-bit 26B-A4B files not yet run.</li>
     <li>One request at a time: no batched requests or prompt sharing with this model.</li>

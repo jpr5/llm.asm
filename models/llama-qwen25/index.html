@@ -389,6 +389,7 @@ gcloud compute firewall-rules delete tie-8080 --quiet</code></pre><button type="
 
   <h2 id="limits">Limits</h2>
   <ul class="plain">
+    <li>With no operating system: build the image with <code>tie build --raw</code> (<a href="/models/build-your-own/">how</a>).  Llama-3.2-1B and Qwen2.5-0.5B (Q8_0) ran this way on AWS, on ARM (m7g.large) and Intel (m7i.large), and gave the container&#39;s answers in exact mode.</li>
     <li>On a GPU: <code>tie build --gpu</code> makes a container for NVIDIA&#39;s A10G, L4 and L40S.  Llama-3.2-1B and 3B, Qwen2.5-0.5B (from its Q8_0 file) and Qwen2.5-3B gave the CPU&#39;s answers in exact mode on an A10G, and the two 3B files on an L4 and an L40S too.  One request at a time. <a href="/developers/#gpu">How to run it</a>.</li>
     <li>GGUF files only; TIE&#39;s own <code>.asmbin</code> format isn&#39;t available for these.</li>
     <li>Files that use rope scaling (<code>rope.scaling.type</code> other than <code>none</code>, a way to stretch the context) are refused, and so are chat formats TIE doesn&#39;t recognize.</li>

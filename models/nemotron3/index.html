@@ -235,6 +235,7 @@ HOST=localhost</code></pre><button type="button" class="copy" data-copy>Copy</bu
 
   <h2 id="limits">Limits</h2>
   <ul class="plain">
+    <li>With no operating system: build the image with <code>tie build --raw</code> (<a href="/models/build-your-own/">how</a>).  The 4B ran this way on AWS, on ARM (m7g.xlarge) and Intel (m7i.xlarge), and gave the container&#39;s answers in exact mode.  It uses 7.6 GiB of memory on Intel and 5.3 on ARM: take a machine with 16 GiB.</li>
     <li>Not run yet: the 30B-A3B through the server, slots and batched requests, speculative decoding, <code>/v1/decide</code> scoring, the 8-bit KV cache, contexts much past the 505-token benchmark prompt.</li>
     <li>On x86-64, run on Sapphire Rapids (AVX-512, AMX) and, the 4B only, under Rosetta 2 (AVX2); not on AMD or an AVX2-only CPU.</li>
     <li>The 30B-A3B: not run on Graviton4, with the server, or past the 505-token prompt.</li>

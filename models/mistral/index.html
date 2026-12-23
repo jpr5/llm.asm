@@ -364,6 +364,7 @@ gcloud compute firewall-rules delete tie-8080 --quiet</code></pre><button type="
 
   <h2 id="limits">Limits</h2>
   <ul class="plain">
+    <li>With no operating system: build the image with <code>tie build --raw</code> (<a href="/models/build-your-own/">how</a>).  The Q4_K_M file ran this way on AWS, on ARM (m7g.xlarge) and Intel (m7i.xlarge), and gave the container&#39;s answers in exact mode.</li>
     <li>On Intel CPUs with AMX at 16 threads the 8-bit file reads prompts at about llama.cpp&#39;s speed, not faster. On AMD EPYC the 4-bit file writes at about 0.9x llama.cpp&#39;s speed.</li>
     <li>The context can go up to the model&#39;s 32,768 tokens with <code>CTX_LEN</code>. The default is 2,048. A prompt can be at most 8,192 tokens.</li>
     <li>Output checked on Graviton4, c7i.4xlarge (Sapphire Rapids) and c7a.4xlarge (EPYC Genoa); speed also measured on Graviton2 and 3. Not tried on Graviton5 or other x86 CPUs.</li>

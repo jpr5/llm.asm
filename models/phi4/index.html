@@ -336,6 +336,7 @@ gcloud compute firewall-rules delete tie-8080 --quiet</code></pre><button type="
 
   <h2 id="limits">Limits</h2>
   <ul class="plain">
+    <li>With no operating system: build the image with <code>tie build --raw</code> (<a href="/models/build-your-own/">how</a>).  The Q4_K_M file ran this way on AWS, on ARM (m7g.large) and Intel (m7i.large), and gave the container&#39;s answers in exact mode.</li>
     <li>Output checked on Graviton4, c7i.4xlarge (Sapphire Rapids) and c7a.4xlarge (EPYC Genoa); speed also measured on Graviton2 and 3. Not tried on Graviton5 or other x86 CPUs.</li>
     <li>The context is limited to 4,096 tokens, though the model supports 131,072.</li>
   </ul>

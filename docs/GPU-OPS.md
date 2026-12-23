@@ -731,8 +731,9 @@ Blackwell in a Google Cloud Confidential VM (driver 595.112.07), Dec 23, 2026:
 The last three are changed builds, not run on a card without confidential mode.
 By the comments in NVIDIA's kernel driver, the hardware keeps the work queues of
 every channel but the security engine's in protected GPU memory in this mode, and
-what crosses to it is encrypted. docs/GPU-CC.md has a way to start work under
-these rules, with a first proof; `tieops` does not use it yet.
+what crosses to it is encrypted. A Go program that
+owns the card and runs `tieops` does start work under these rules, and Qwen3-4B
+gave the right answers that way ([GPU-CC.md](GPU-CC.md#the-engine-on-a-card)).
 
 Off a GPU: `tests/exact/gpu/audit_sm120.py` (upstream's SM120 latency and
 scoreboard checks on the pack's kernels; needs nvdisasm) and

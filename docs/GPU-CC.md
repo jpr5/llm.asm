@@ -53,7 +53,7 @@ rings the other channel's doorbell.
 
 The doorbell has to wait until the pushbuffer is in place. A semaphore in the queue before it
 does not help: the card reads an entry's pushbuffer ahead, as soon as it sees the queue's new end, and
-then has read what was there before. Our engine's first launch on a card never ran, and we put it down to this ([below](#first-run-of-the-engine-on-a-card)); NVIDIA's
+then has read what was there before. Our engine's first launch on a card never ran for this reason; NVIDIA's
 own code sets a flag (SYNC_WAIT) on entries that must not be read ahead.
 
 Answers come back through the copy engine. It waits for the compute channel's
@@ -124,7 +124,7 @@ answers ([GPU-OPS.md](GPU-OPS.md#the-sm120-build-blackwell)); the cause is not k
 card for itself and refuses to start, with a clear line, when another process has it: it asks NVIDIA's driver who has work
 on the card, and takes a lock on the device file.
 
-**State, December 23, 2026: works against the model of the card. On a real one it has loaded a model but not yet computed a token. The server does not use it yet.**
+**State, December 23, 2026: gives the right answers on a real card, with one model on one machine ([below](#the-engine-on-a-card)). The server does not use it yet, and there is no image to download.**
 The engine's end is `gpu/bm/cc/client.asm`, the server's `server/internal/gpucc/worker` (the calls) and `card`
 (the card); `gpucc-engine` runs the engine on a card for tests. `make test-gpu-cc` holds it against today's engine: a recorder writes down
 every launch and every byte that today's engine puts where the GPU reads it, and before every launch the
@@ -138,21 +138,39 @@ A token costs two calls between the engine and the server: 1.8 us in all with a 
 machine whose two CPUs other programs kept busy. When one side has gone to sleep, after 20 ms without a call, waking it
 takes about 70 us, and up to 200 on that busy machine.
 
-### First run of the engine on a card
+### The engine on a card
 
-On December 23, 2026, on a Google Cloud G4 (48 CPUs, RTX PRO 6000 Blackwell, driver 595.112.07), with Qwen3-4B in Q4_K_M:
+On December 23, 2026, on a Google Cloud G4 (g4-standard-48: 48 CPUs, RTX PRO 6000 Blackwell, driver 595.112.07) in confidential
+mode, with Unsloth's Qwen3-4B Q4_K_M, as an ordinary user, alone on the card. "Exact" is the build with
+`SM120_EXACT=1`; the ordinary Blackwell build refuses exact mode ([GPU-OPS.md](GPU-OPS.md#the-sm120-build-blackwell)).
 
-| | |
-|---|---|
-| opening the card, as an ordinary user | 4.1 s |
-| self-test: one copy, one kernel | right |
-| the two calls for a token, engine and server | 1.14 us; between submit and wait, 99% within 0.7 us, worst 0.9 us |
-| the model's copies into protected memory | all went in |
-| the first launch | never ran |
-| tokens, scores, load time, speed | not measured |
+**Exact mode, against the CPU engine's exact mode on the same machine:**
 
-The driver reported no fault. The cause we found is the reading ahead described under [Starting work](#starting-work): the model of the card
-hung in the same way once it read ahead too, and works with the fix. The fix has not run on a real card yet.
+| prompt | runs | 80 greedy tokens | scores after the prompt |
+|---|---|---|---|
+| a question, 25 tokens | 3 in one process, 1 in another | the same each time | the same bytes |
+| a licence text to summarise, 1,302 tokens | 2 in one process | the same each time | the same bytes |
+| made-up tokens, 1 and 513 | 1 each | not run | the same bytes |
+
+**Fast mode, against the CPU engine's exact scores:** correlation 0.9989 (25 tokens), 0.9997 (513) and 0.9995 (1). For the 25 tokens the top
+two change places, 33.03 and 32.35 in exact mode, 31.93 and 32.18 in fast, so fast mode's answer starts with another word. It
+was not compared with fast mode on a card outside confidential mode.
+
+**Speed**, a prompt of 512 tokens and 128 decoded, median of three:
+
+| | prompt tok/s | decode tok/s |
+|---|---|---|
+| fast | 20,200 | 325 |
+| exact | 8,200 | 196 |
+
+**Loading is slow**: 33 s in fast mode, 41 s in exact. Of that NVIDIA's driver takes 21 and 29 s to hand over the memory. Encrypting the 2.8 GB
+and copying them in takes 11 to 12 s, and most of that is the plain copy into the memory that both sides can see, not the
+encryption. Opening the card takes another 4 s, and giving the memory back 11 to 17 s.
+
+On an earlier machine that day the first launch never ran, because the card had read its pushbuffer ahead ([above](#starting-work)). The
+handover between engine and server, measured there: 1.14 us for a token's two calls, and 99% within 0.7 us between submit and wait.
+
+Not run on a card yet: other models, runs of hours, new keys while the engine works, and everything with the server.
 
 ## What crosses for one token
 

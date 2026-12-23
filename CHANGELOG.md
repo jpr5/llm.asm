@@ -12,7 +12,8 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - Attestation and signed receipts on Azure's Intel TDX machines, run on DC2es_v6 and DC4es_v6.  You need a new server image and the new `tie verify` ([docs](docs/ATTESTATION.md#azure)).
 
 **Fixed**
-- On Azure, the server could answer a check made within two seconds or so of the last one with the earlier report, and `tie verify` refuses that.  It now waits for a fresh one: on AMD and Intel machines, checks in a row all passed, each after about two seconds.  The old failure is worked out from those waits; we didn't reproduce it.
+- On Azure, a second check within about two seconds of the first could get the earlier report, which `tie verify` refuses.  The server now waits for a fresh one.
+- The GPU engine refuses a model file that was cut short, instead of reading past its end.
 
 ## v0.8.4 (December 23, 2026)
 

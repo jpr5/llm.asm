@@ -226,14 +226,14 @@ against; it holds for one start of the server, so save it after each.
 | check | how |
 |---|---|
 | the SNP report is AMD's | go-sev-guest: VCEK or VLEK signature (ECDSA P-384) over the report, VCEK ← ASK ← ARK or VLEK ← ASVK ← ARK against AMD's certificates embedded in go-sev-guest (the ASK and ARK served with the evidence are not trusted), TCB fields of the certificate against the report; the VCEK or VLEK comes with the evidence (Azure: from the host's THIM endpoint; AWS: from the host with each report; Google Cloud: fetched from AMD's KDS by the server at start), or from AMD's KDS with `--fetch-certs` (a VCEK only) |
-| guest policy | debug off; report from VMPL0 (Azure: the paravisor; AWS, Google Cloud: the guest kernel) |
+| guest policy | debug off, no migration agent (a VM of the host's choice that would get the guest's memory); report from VMPL0 (Azure: the paravisor; AWS, Google Cloud: the guest kernel) |
 | launch measurement | equals one given with `--snp-measurement`. Not given: on Azure it must be [one TIE has seen there](#azures-launch-measurements), or the check fails; on AWS and Google Cloud a warning (there it is the cloud's guest firmware, and on AWS the vCPU count too). Observed December 2026: AWS c6a.large, us-east-2, `7a89ccea…b1dc766`; Google n2d-standard-2, us-central1-a, `f6790085…eec4ea28` on December 8 and `b75f6e56…57bf7` on December 22; the full values are in `server/internal/attest/verify/cloud_test.go` |
-| runtime data (Azure) | SHA-256 equals the first 32 bytes of REPORT_DATA (of the SNP report or [the TD quote](#azure)); its `HCLAkPub` (RSA) is the key that signed the quote; its `user-data` is SHA-256(nonce), so the report was made for this request |
+| runtime data (Azure) | SHA-256 equals the first 32 bytes of REPORT_DATA (of the SNP report or [the TD quote](#azure)); its `HCLAkPub` (RSA) is the key that signed the quote; its `user-data` is SHA-256(nonce), so the report was made for this request. A live server whose report was not fails. In saved evidence (`tie-attest offline`, `--receipt`) that is a warning: the firmware and launch measurement are then those of some earlier time |
 | the quote (Azure) | TPM_GENERATED, type quote, extraData = SHA-256(nonce), RSASSA-SHA256 signature by the attestation key (crypto/rsa), the PCR values given hash to the quoted digest |
 | REPORT_DATA (`sev-snp`) | the first 32 bytes are SHA-256(nonce), so the report was made for this request; the last 32 are the events replayed from zero |
-| the measurements | the events, replayed from the recorded base value (Azure) or from zero (`sev-snp`, where a base other than zero fails), give the quoted PCR 15 or REPORT_DATA's measurement value; names in the fixed order |
+| the measurements | the events, replayed from the recorded base value (Azure) or from zero (`sev-snp`, where a base other than zero fails), give the quoted PCR 15 or REPORT_DATA's measurement value; the PCR is one of 8 to 15, which software cannot reset; names in the fixed order |
 | the TLS key | over https: the `tls` event equals SHA-256 of the SubjectPublicKeyInfo of the certificate this connection was made with (every connection of the run must present the same key); over plain HTTP, a warning that nothing ties the connection to the server |
-| what runs | the measured manifest is byte for byte the one given (`--manifest`; default the served one, which checks only consistency); the measured model sha256 is the manifest's; the measured engine is the one the manifest's reference answer was recorded with (when the platform matches); `--engine-sha256`, `--server-sha256`, `--pcr N=HEX` pin more |
+| what runs | the measured manifest is byte for byte the one given (`--manifest`; default the served one, which checks only consistency, and a warning says so); the measured model sha256 is the manifest's; the measured engine is the one the manifest's reference answer was recorded with, if that is an engine for this machine: a confidential VM is x86-64 whatever `arch` in the evidence says, and on `nitrotpm` `arch` is only the server's word; a warning says when the engine was not compared; `--engine-sha256`, `--server-sha256`, `--pcr N=HEX` pin more |
 
 Informational lines: the Azure AK certificate's issuer (Azure's vTPM CA;
 the chain to Microsoft's root is not checked), the VM configuration the
@@ -242,12 +242,17 @@ the product line, report version, reported TCB and policy, every measured
 digest.
 
 A value you pin is checked or refused, never ignored: one that the evidence
-cannot show fails the check, with a line that says why. `--pcr` needs a TPM
+cannot show fails the check, with a line that says why. An empty value (a shell
+variable nobody set), a second value for an option that takes one, and a word
+that is no option end the command with status 2. `--pcr` needs a TPM
 quote that covers the PCR (Azure: 0-7 and the measurement PCR; `sev-snp` has
 none); `--efi`, `--image-digest` and `--config` need evidence from the
 [bare-metal image](#the-bare-metal-image); `--snp-measurement` needs an SEV-SNP
 report; `--tdx-measurement` and `--rtmr` need a TD quote (`tdx`, `azure-tdx`), and
 on `tdx` `--rtmr` needs [`--tdx-measurement`](#what-an-unknown-launch-measurement-leaves-open) beside it.
+`tie verify` takes `--attest` or `--receipt` alone, not with `--url`, `--image` or
+`--model`, which are checks of their own, and refuses an option that nothing in
+the command would check.
 
 ### Azure's launch measurements
 
@@ -476,7 +481,7 @@ key ([below](#azure)).
 | the quote's signatures, and its certificates up to Intel's root, which go-tdx-guest embeds | yes | yes |
 | the quoting enclave is Intel's (`MRSIGNER`, `ISVPRODID`) and not a debug one; the platform's key would certify any enclave its owner runs | yes, against the values Intel publishes | also against Intel's current statement |
 | the TDX module is Intel's and not a debug one | yes | also against Intel's current statement |
-| the TD's debug attribute: a TD in debug mode is refused, its host can read its memory | yes | yes |
+| the TD's attributes: a TD in debug mode is refused, its host can read its memory, and so is one that can be migrated, whose memory goes to a service TD the host picks | yes | yes |
 | nonce and measurements in REPORT_DATA | yes | yes |
 | MRTD (`--tdx-measurement`) and the RTMRs (`--rtmr N=HEX`) | when pinned. Not pinned: on Azure MRTD must be [one TIE has seen there](#azures-launch-measurements), on Google Cloud a warning, and a failure if RTMRs are pinned without it; the RTMRs are listed | the same |
 | **TCB status**: are the platform's firmware, the TDX module and the quoting enclave up to date | **no**: the line `TCB status NOT checked` says so, as a warning | yes; anything but `UpToDate` fails, and so does no answer from Intel |
@@ -488,8 +493,12 @@ about a month. `--fetch-certs` gets it from Intel's public service
 (`api.trustedservices.intel.com`, no account); Intel learns the platform's
 model, not the quote. With `--save` it is kept as `collateral.json` beside the
 evidence, and `tie-attest offline` and `verify --receipt` use it from there
-without a network: the status is then the one of the day it was fetched, and
-the line gives that day. Collateral from the server would not be taken: an
+without a network. The check goes by the dates Intel signed, and the line gives
+them: when Intel issued it, and until when it is good. After that day the check
+fails. Then either get today's (`--fetch-certs`), or name the day you mean with
+`--at YYYY-MM-DD`, say the day the evidence was saved: everything is then
+checked as of that day, which is your word and not something the evidence
+proves. The time the file says it was fetched is not looked at. Collateral from the server would not be taken: an
 older answer that still checks out could hide a newer one.
 
 ```bash
@@ -737,6 +746,13 @@ which is refused), with a made-up GPU inside recorded evidence, and on a real ca
 
 ## Limits and unknowns
 
+- **SEV-SNP firmware level and revocation**: the verifier shows the TCB the chip
+  reports and holds it to no minimum, and it does not ask AMD whether a
+  certificate was revoked. A warning says so. On Intel TDX `--fetch-certs`
+  checks both.
+- **The server binary** is measured and shown. It is what measured the rest, so
+  give `tie verify` its digest from the image you built (`--server-sha256`);
+  without it a warning says that it was compared with nothing.
 - **Guest OS in the trust base** (container path), as above. Pin PCRs 0-7
   to a known image and keep shell access off for anything stronger.
 - **Launch measurement**: Microsoft does not publish the paravisor's
@@ -761,6 +777,11 @@ which is refused), with a made-up GPU inside recorded evidence, and on a real ca
   `ATTEST_PCR` picks another of 8..15.
 - **Model file between hash and load**: the server hashes the file, then
   the engine opens it; mount it read-only (the image is read-only already).
+- **Settings are not measured** (container): the evidence covers files and keys,
+  not the environment or the command line the server was started with
+  (`TIE_EXACT`, `ENGINE_ARGS`, `TIE_VERIFY`, ...), and `mode` in it is only what
+  the server says. A signed receipt names the settings of its answer. The
+  bare-metal image measures its `LLM.CFG`.
 - **Per start, not per answer**: the evidence says what the server ran
   and that the connection ends in it, for as long as the connection is
   open. For a record of one answer that can be checked later, ask for a
@@ -816,10 +837,16 @@ server, through the VM's vTPM, with no hashing or signing code of its own
 - **Verifying.** `tie-attest verify --url URL --token T --fetch-certs
   --efi BOOTX64.EFI [--manifest BUILD.JSON] [--config LLM.CFG]`: the
   server's checks (AMD chain, HCL report bound to the AK, quote, nonce,
-  manifest and model), plus the event log replayed to the quoted PCR 4 and
-  PCR 15, PCR 15's events equal to the served measurements, and PCR 4's
-  boot application equal to the Authenticode digest of the `BOOTX64.EFI`
-  given (`--image-digest` takes the digest instead). `--config` refuses an
+  manifest and model), plus the event log replayed to PCR 4 and PCR 15,
+  which the quote must cover, PCR 15's events equal to the served
+  measurements, and everything PCR 4 records as booted equal to the
+  Authenticode digest of the `BOOTX64.EFI` given (`--image-digest` takes the
+  digest instead). Nobody signs the event types in the log, so any digest in
+  PCR 4 but the firmware's own marks (boot action, separator) counts as a
+  program that booted. PCR 2 holds the drivers the firmware loaded before the
+  image; pin it too (`--pcr 2=HEX`, from an instance you trust), since a driver
+  in the boot options would run first and not show in PCR 4. Warnings say when
+  PCR 2 or `LLM.CFG` was compared with nothing. `--config` refuses an
   `LLM.CFG` with a `token=` line (read as `cfg.asm` reads it), since the
   image would not have started with it.
 - **Receipts.** The image's [receipts](RECEIPTS.md) are unsigned: it makes
@@ -1064,6 +1091,9 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   exactly one check. A plain and a streamed receipt verified, and across a
   container restart old and new told apart on the key alone; the same offline
   with the VM deleted. Not recorded in `testdata`.
+- The bare-metal checks on the reference TPM (`TestSimBareMetalForged`, in
+  `make test-attest`): evidence of the image verifies; evidence of another
+  system does not, whatever its event log says.
 - `azure-tdx` and `azure-sev-snp` offline: Azure's paravisor in software
   (`azure_sim_test.go`, in `make test-attest`), the TCG reference TPM with Azure's key
   and indices in it and a test-only signer in Intel's or AMD's place. The server

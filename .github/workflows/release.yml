@@ -374,7 +374,8 @@ jobs:
         run: |
           T="$KIND-$ROW-v$VERSION"
           M="build/dist/$ROW/BUILD-$KIND.json"
-          RERUN=--rerun; grep -q '"skipped"' "$M" && RERUN=""
+          # only where the image has the model and the manifest a reference: --rerun with nothing to run fails
+          RERUN=$(jq -r 'if (.reference.raw? // null) != null and (.model.url // "") == "" then "--rerun" else "" end' "$M")
           # the docker daemon will not pull from the runner's plain-HTTP registry: crane does
           load() { crane pull --platform linux/amd64 "$1" /tmp/img.tar && docker load -i /tmp/img.tar && rm -f /tmp/img.tar; }
           load "$REGISTRY/$OWNER/$IMAGE_NAME:$T"

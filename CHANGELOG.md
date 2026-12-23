@@ -2,20 +2,32 @@
 
 What changed for people running TIE, newest first.  Downloads and image ids for each version: [releases](https://github.com/jpr5/llm.asm/releases).
 
-## Next
+## v0.8.5 (December 23, 2026)
+
+**Upgrade `tie verify` and `tie-attest` first, then check your servers again.**  Up to v0.8.4 it could pass without holding a server to everything you asked for, above all with the no-OS image on Azure.  It's the tool that changed: your servers and images stay as they are, and evidence you saved can be checked again.
 
 **Changed**
+- `tie verify` now fails where it used to pass ([docs](docs/ATTESTATION.md#verifying)):
+  - the no-OS image on Azure, unless the image you gave is all that booted;
+  - an engine that isn't the manifest's, on every platform;
+  - a confidential VM set up so that it can be migrated;
+  - an Azure server whose hardware report wasn't made for this check;
+  - Intel's collateral past the date Intel gave it.  For evidence saved longer ago, add `--at` with the day you saved it, or `--fetch-certs`.
+- `tie verify` stops with status 2 instead of leaving an option out: an empty value (often a shell variable that isn't set), one given twice, a stray word, options that don't go together (`--attest` or `--receipt` with `--url`, `--image` or `--model`), or nothing to check.  Also when `--save` can't write, and when the server redirects.
+- `tie verify --image --rerun` exits with status 3 when there's nothing to run again.  It used to exit with 0.
+- `tie verify` warns when it compared something with nothing: the server binary, the engine, the manifest, `LLM.CFG`, the boot drivers, or AMD's firmware level.
+- `tie replay` compares the whole answer, not just its text.
 - The no-OS x86-64 image keeps one copy of the model in memory.  Qwen3-4B runs in 4.2 GiB, and Qwen3-8B in 7.8 GiB, so a 16 GiB machine is enough for it ([sizes](docs/DISTRIBUTION.md#instance-sizes)).
 - On Azure, `tie verify` now fails when the launch measurement isn't one you gave or one TIE has seen there.  It used to pass with a warning, though without that check nothing shows that Azure's own vTPM made the evidence.  The line gives the value and the option to pin it ([docs](docs/ATTESTATION.md#azures-launch-measurements)).
 - On Google Cloud's Intel TDX, `tie verify` now fails when you give `--rtmr` without `--tdx-measurement`.  On their own, RTMR values can be put there by anyone's firmware.  The line gives the value to add ([docs](docs/ATTESTATION.md#what-an-unknown-launch-measurement-leaves-open)).
 
 **Added**
 - Exact mode for Qwen3-30B-A3B and Qwen3.5-35B-A3B on NVIDIA's A10G and L4, with the CPU's bytes.  Other GPUs refuse it ([docs](gpu/README.md#what-the-images-serve)).
+- `tie verify --server-sha256` and `--engine-sha256` hold a server to the programs you built.
 - Receipts on NVIDIA GPUs, in the container and with no operating system.  They're the CPU's receipts byte for byte, so one made on either replays on the other.  The no-OS image has to be a new one ([docs](docs/RECEIPTS.md)).
 - Exact mode on the L4 and L40S for every other model file that has it on the A10G, checked against the reference answers ([what was checked](gpu/README.md#what-the-images-serve)).
 - The GPU container runs on a Tesla V100 with NVIDIA's 580 driver: Qwen3 Q4_K_M in fast and exact mode, Llama 3 in fast mode.  It picks the card's kernels itself, and `tie build` says whether your file runs there ([docs](gpu/README.md)).
 - Attestation and signed receipts on Azure's Intel TDX machines, run on DC2es_v6 and DC4es_v6.  You need a new server image and the new `tie verify` ([docs](docs/ATTESTATION.md#azure)).
-- Qwen4-35B-A3B on NVIDIA GPUs with 24 GB, in the container and in fast mode, from Unsloth's UD-IQ4_XS file ([docs](docs/QWEN4.md#on-an-nvidia-gpu)).
 - A download for Macs with Apple silicon, on the Mac's own GPU: no Xcode, macOS 26 or newer.  We've run it on an M5; tell us how it does on older chips ([docs](docs/METAL.md#the-download)).
 - The no-OS x86-64 image runs on Google Cloud's C3, C4, N4 and C4D, beside N2 ([docs](docs/BAREMETAL-X86.md)).
 - Small models on NVIDIA GPUs, in fast and exact mode: Llama-3.2-1B, Granite 3.1-2B, 4.1-3B and 4.2-3B, SmolLM2-1.7B, and Qwen2.5-0.5B from its Q8_0 file ([what was checked](gpu/README.md#what-the-images-serve)).

@@ -30,6 +30,13 @@ const (
 // recorded 2026-12-09; certificates are checked as of then
 var bmRecorded = time.Date(2026, 12, 9, 9, 35, 0, 0, time.UTC)
 
+// event types of PCR 4 (TCG PC Client Platform Firmware Profile)
+const (
+	evSeparator      = 0x00000004
+	evEFIBootSvcsApp = 0x80000003
+	evEFIAction      = 0x80000007
+)
+
 func bmExpect(t *testing.T, nonce []byte) Expect {
 	return Expect{Nonce: nonce, Manifest: manifest(t), SNPMeasurements: []string{azureMeasurement},
 		ImageDigests: []string{bmImage}, ConfigSHA256: bmConfig, Now: bmRecorded}

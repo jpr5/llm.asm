@@ -46,7 +46,11 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
 
   scripts/tie verify (--url URL [--token T] | --image REF [--platform P] [--rerun]
                       | --model FILE) [--manifest BUILD.JSON]
-      check a running server, an image or a model file against its manifest
+      check a running server, an image or a model file against its manifest.
+      Exit status of tie verify, here and below: 0 what was asked was checked
+      and passed, 1 a check failed, 2 it could not run or an option does not
+      apply, 3 --rerun had nothing to run (no model in the image, or no
+      reference in the manifest) and the rest passed
 
   scripts/tie chip [--bench [-m MODEL] [-t T ...] [-n TOKENS]] [--engine BIN]
       the engine's cpu line: chip, features, the kernels it picks and why
@@ -57,7 +61,7 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
   scripts/tie verify --attest URL [--token T] [--manifest BUILD.JSON] [--insecure-tls]
                      [--snp-measurement HEX]... [--save DIR] [--fetch-certs]
                      [--tdx-measurement HEX]... [--rtmr N=HEX]... [--pcr N=HEX]...
-                     [--attest-platform P]...
+                     [--attest-platform P]... [--engine-sha256 HEX] [--server-sha256 HEX]
       check a server's attestation, signed by the CPU vendor: which engine and model it
       runs and, over https, that its TLS key is the measured one
       (docs/ATTESTATION.md). On Intel TDX --fetch-certs asks Intel whether the
@@ -70,6 +74,7 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
   scripts/tie verify --receipt RECEIPT --evidence DIR [--request REQUEST] [--manifest BUILD.JSON]
                      [--snp-measurement HEX]... [--at YYYY-MM-DD]
                      [--tdx-measurement HEX]... [--rtmr N=HEX]... [--fetch-certs]
+                     [--engine-sha256 HEX] [--server-sha256 HEX]
       check, offline, that a signed receipt was made by an attested server:
       DIR is what verify --attest --save wrote for the same start of that
       server (docs/RECEIPTS.md "Signed receipts"). Runs tie-attest too
@@ -1675,8 +1680,6 @@ def verify_attest(a):
             args += ["--at", a.at]
     else:
         args = ["verify", "--url", a.attest]
-        if a.token:
-            args += ["--token", a.token]
         if a.insecure_tls:
             args += ["--insecure-tls"]
         if a.save:
@@ -1689,6 +1692,10 @@ def verify_attest(a):
         args += ["--tdx-measurement", m]
     for m in a.rtmr or []:
         args += ["--rtmr", m]
+    if a.engine_sha256:
+        args += ["--engine-sha256", a.engine_sha256]
+    if a.server_sha256:
+        args += ["--server-sha256", a.server_sha256]
     if a.fetch_certs:
         args += ["--fetch-certs"]
     for p in a.attest_platform or []:
@@ -1697,23 +1704,52 @@ def verify_attest(a):
         args += ["--pcr", p]
     if a.allow_no_platform:
         args += ["--allow-no-platform"]
-    return subprocess.run(cmd + args, cwd=cwd).returncode
+    # the token goes in the environment, not on a command line every user can read
+    env = dict(os.environ, TIE_TOKEN=a.token) if a.token else None
+    return subprocess.run(cmd + args, cwd=cwd, env=env).returncode
+
+
+# What each option of tie verify belongs to. One given for something else would
+# not be checked, so it is refused.
+VERIFY_USES = {
+    "attest": ("manifest", "token", "insecure_tls", "snp_measurement", "tdx_measurement", "rtmr", "fetch_certs", "attest_platform",
+               "pcr", "engine_sha256", "server_sha256", "allow_no_platform", "save"),
+    "receipt": ("manifest", "token", "snp_measurement", "tdx_measurement", "rtmr", "fetch_certs", "attest_platform", "pcr",
+                "engine_sha256", "server_sha256", "allow_no_platform", "evidence", "request", "at"),
+    "url": ("manifest", "token"),
+    "image": ("manifest", "token", "platform", "rerun"),
+    "model": ("manifest", "token"),
+}
+
+
+def verify_options(a):
+    """Every option given is one that something here checks."""
+    given = {k: v for k, v in vars(a).items() if k != "cmd" and v is not None and v is not False}
+    name = lambda k: "--" + k.replace("_", "-")
+    for k, v in given.items():
+        if k != "token" and any(not str(x).strip() for x in (v if isinstance(v, list) else [v])):
+            raise Refused("%s is empty" % name(k))
+    what = [k for k in VERIFY_USES if k in given]
+    if "attest" in what and "receipt" in what:
+        raise Refused("give --attest or --receipt, not both")
+    for k in ("attest", "receipt"):
+        if k in what and len(what) > 1:
+            raise Refused("give %s alone: it does not check %s" % (name(k), " or ".join(name(x) for x in what if x != k)))
+    if not what:
+        raise Refused("nothing to check: give --attest, --receipt, --url, --image or --model")
+    for k in given:
+        if k not in what and not any(k in VERIFY_USES[w] for w in what):
+            needs = [name(w) + {"attest": " URL", "receipt": " FILE"}.get(w, "") for w in VERIFY_USES if k in VERIFY_USES[w]]
+            raise Refused("%s needs %s: nothing here checks it" % (name(k), " or ".join(needs)))
 
 
 def verify(a):
+    verify_options(a)
     if a.receipt and not a.evidence:
         raise Refused("--receipt needs --evidence DIR: what tie verify --attest URL --save DIR wrote")
-    if a.attest and a.receipt:
-        raise Refused("give --attest or --receipt, not both")
     if a.attest or a.receipt:
         return verify_attest(a)
-    for given, name in ((a.snp_measurement, "--snp-measurement"), (a.tdx_measurement, "--tdx-measurement"),
-                        (a.rtmr, "--rtmr"), (a.pcr, "--pcr"), (a.attest_platform, "--attest-platform"),
-                        (a.fetch_certs, "--fetch-certs"), (a.save, "--save"),
-                        (a.request, "--request"), (a.at, "--at"), (a.evidence, "--evidence")):
-        if given:   # what was asked for is checked or refused, never ignored
-            raise Refused("%s needs --attest URL or --receipt FILE: nothing here checks it" % name)
-    ok = True
+    ok, reran = True, None
     man = json.load(open(a.manifest)) if a.manifest else None
 
     def result(good, what):
@@ -1726,6 +1762,8 @@ def verify(a):
         result(served.get("schema") == SCHEMA, "GET /v1/build: schema %s" % served.get("schema"))
         if man:
             result(served == man, "the served manifest equals %s" % a.manifest)
+        else:
+            say("note: the manifest is the server's own, and so is the reference answer in it (--manifest)")
         man = man or served
         chat = (man.get("reference") or {}).get("chat")
         if chat:
@@ -1771,6 +1809,13 @@ def verify(a):
             if ref.get("platform") and ref.get("platform") == (a.platform or ref["platform"]):
                 result(sha256_of(os.path.join(tmp, "asm-llm")) == ref.get("engine_sha256"),
                        "engine binary is the one the reference was recorded with")
+            else:
+                say("note: the engine binary was not compared: the manifest's is for %s" % (ref.get("platform") or "no platform"))
+            if not has_model:
+                say("note: the image has no model file in it, so none was compared")
+            if a.rerun and not (ref.get("raw") and has_model):
+                reran = "the image has no model file in it" if ref.get("raw") else "the manifest has no reference to compare with"
+                say("NOT RUN: --rerun: %s" % reran)
             if a.rerun and ref.get("raw") and has_model:
                 arch = (a.platform or ref["platform"]).split("/")[1]
                 again = reference(arch, os.path.join(tmp, "asm-llm"), os.path.join(tmp, "model"), bool(ref.get("chat")), tmp)
@@ -1784,7 +1829,7 @@ def verify(a):
         if not man:
             raise Refused("--model needs --manifest")
         result(sha256_of(a.model) == man["model"]["sha256"], "%s: sha256 equals the manifest's" % a.model)
-    return 0 if ok else 1
+    return 1 if not ok else 3 if reran else 0
 
 
 # ---------------------------------------------------------------- replay
@@ -1811,20 +1856,29 @@ def field(d, path):
     return d
 
 
-def answer_text(ans):
-    """The text of a chat answer; None if it holds none (a stream's chunk)."""
-    try:
-        return ans["choices"][0]["message"]["content"]
-    except (KeyError, IndexError, TypeError):
-        return None
+def answer_parts(ans):
+    """What a chat answer says, as [(name, value)]: every choice, its message field
+    by field, and why it stopped. Nothing for a stream's chunk, which has no
+    message."""
+    out = []
+    choices = ans.get("choices") if isinstance(ans, dict) else None
+    for i, c in enumerate(choices if isinstance(choices, list) else []):
+        at = "" if i == 0 else "choices[%d]." % i
+        if not isinstance(c, dict) or "delta" in c:
+            continue
+        m = c.get("message")
+        for k, v in sorted(m.items()) if isinstance(m, dict) else [("message", m)]:
+            out.append((at + ("text" if k == "content" else k), v))
+        out.append((at + "finish_reason", c.get("finish_reason")))
+    return out
 
 
 def load_receipt(path):
-    """The receipt, and the text of the answer when the file is the whole answer."""
+    """The receipt, and what the answer says when the file is the whole answer."""
     d = json.load(sys.stdin if path == "-" else open(path, encoding="utf-8"))
-    text = None
+    parts = answer_parts(d)
     if isinstance(d, dict) and "spec" not in d and isinstance(d.get("receipt"), dict):
-        d, text = d["receipt"], answer_text(d)
+        d = d["receipt"]
     if not isinstance(d, dict) or "spec" not in d:
         raise Refused("%s holds no receipt" % path)
     if d["spec"] != RECEIPT_SPEC:
@@ -1832,7 +1886,7 @@ def load_receipt(path):
     for f in RECEIPT_FIELDS:
         if f not in ("model.ple_sha256", "settings.reasoning_effort", "settings.prompt_date") and field(d, f) is None:
             raise Refused("%s: the receipt has no %s" % (path, f))
-    return d, text
+    return d, parts
 
 
 def replay_body(raw, rec):
@@ -1873,7 +1927,7 @@ def local_server(a):
 
 
 def replay(a):
-    rec, text = load_receipt(a.receipt)
+    rec, parts = load_receipt(a.receipt)
     raw = open(a.request, "rb").read()
     got = hashlib.sha256(raw).hexdigest()
     if got != field(rec, "input.sha256"):
@@ -1917,12 +1971,20 @@ def replay(a):
             if not f.startswith("output."):
                 say("  the output tokens are " + ("the same" if rec["output"] == new["output"] else "different"))
             return 1
-    if text is not None and text != answer_text(ans):
-        say("NO MATCH: text: the replay's tokens are the receipt's, but its text is not the text in %s" % a.receipt)
-        say("  the receipt holds the tokens' fingerprint, not the text: the text was changed after the answer was made")
+    if parts and parts != answer_parts(ans):
+        have, want = dict(parts), dict(answer_parts(ans))
+        f = next(k for k in sorted(set(have) | set(want), key=lambda k: (k != "text", k)) if k not in have or k not in want or have[k] != want[k])
+        say("NO MATCH: %s: the replay's tokens are the receipt's, but its %s is not the one in %s" % (f, f, a.receipt))
+        say("  the receipt holds the tokens' fingerprint, not the text: the answer was changed after it was made")
         return 1
-    say("MATCH: %d output tokens, sha256 %s%s" % (rec["output"]["tokens"], rec["output"]["sha256"],
-                                                  "" if text is None else ", and the same text"))
+    say("MATCH: %d output tokens, sha256 %s%s" % (rec["output"]["tokens"], rec["output"]["sha256"], ", and the same text" if parts else ""))
+    asked, s = json.loads(raw), rec["settings"]
+    for k, have in (("temperature", s["temperature"]), ("top_p", s["top_p"]), ("seed", s["seed"]), ("max_tokens", s["max_tokens"]),
+                    ("max_completion_tokens", s["max_tokens"]), ("think", s["thinking"]), ("prompt_date", s.get("prompt_date"))):
+        want = asked.get(k)
+        if want is not None and want != have and not (isinstance(want, float) and isinstance(have, (int, float)) and
+                                                      abs(want - have) <= 1e-6 * abs(want)):   # the engine's floats have 32 bits
+            say("  note: the request asks for %s %s, and the answer was made with %s" % (k, json.dumps(want), json.dumps(have)))
     if "signature" in rec:
         say("  note: a replay does not check the receipt's signature: tie verify --receipt does")
     if "unknown" in (rec["engine"]["version"], rec["engine"]["commit"]):
@@ -1974,7 +2036,8 @@ def main(argv):
     v.add_argument("--token", default=os.environ.get("TIE_TOKEN"))
     v.add_argument("--image")
     v.add_argument("--platform")
-    v.add_argument("--rerun", action="store_true")
+    v.add_argument("--rerun", action="store_true",
+                   help="with --image: run the reference again with the image's engine and model. Exit status 3 when it has none to run")
     v.add_argument("--model")
     v.add_argument("--manifest")
     v.add_argument("--attest", metavar="URL", help="check the server's attestation (docs/ATTESTATION.md)")
@@ -1997,6 +2060,10 @@ def main(argv):
                         "repeatable). Default: the confidential VMs, so not nitrotpm, which AWS vouches for")
     v.add_argument("--pcr", action="append", metavar="N=HEX",
                    help="with --attest or --receipt: a pinned PCR value (nitrotpm: SHA-384)")
+    v.add_argument("--engine-sha256", metavar="HEX",
+                   help="with --attest or --receipt: the engine binary's sha256 (without it, the manifest's, if that is for this machine)")
+    v.add_argument("--server-sha256", metavar="HEX",
+                   help="with --attest or --receipt: the server binary's sha256; without it a warning says that nothing was compared with it")
     v.add_argument("--allow-no-platform", action="store_true", help=argparse.SUPPRESS)
     v.add_argument("--save", metavar="DIR", help="with --attest: keep the evidence and nonce")
     v.add_argument("--receipt", metavar="FILE",
@@ -2004,7 +2071,7 @@ def main(argv):
     v.add_argument("--evidence", metavar="DIR", help="with --receipt: what --attest --save wrote for that start of the server")
     v.add_argument("--request", metavar="FILE", help="with --receipt: the request body as sent, checked too")
     v.add_argument("--at", metavar="YYYY-MM-DD",
-                   help="with --receipt: check the CPU vendor's certificates as of this day (one expired since the evidence was saved)")
+                   help="with --receipt: check the CPU vendor's certificates and Intel's collateral as of this day (one expired since the evidence was saved)")
     rp = sub.add_parser("replay", help="run a request again from its receipt and compare")
     rp.add_argument("receipt", help="the receipt, or the answer that carried it (- : stdin)")
     rp.add_argument("request", help="the request body as sent")

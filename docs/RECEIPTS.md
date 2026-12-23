@@ -35,7 +35,7 @@ scripts/tie replay answer.json request.json --url http://localhost:8080
 scripts/tie replay answer.json request.json --engine build/asm-llm --model model.gguf
 ```
 
-The first asks a running server, a container or a bare-metal image. The second starts the server on this Linux machine with that engine and model, in exact mode, and stops it afterwards. For a server with a self-signed certificate, name it in `SSL_CERT_FILE` (macOS's own `python3` ignores it). The receipt can be a file of its own or the whole answer; of a whole answer (not a stream's chunk) the text is compared too, which the receipt alone does not cover. `tie replay` checks that the request is the one the receipt was made for, runs it with the receipt's settings, asks for a new receipt, and compares:
+The first asks a running server, a container or a bare-metal image. The second starts the server on this Linux machine with that engine and model, in exact mode, and stops it afterwards. For a server with a self-signed certificate, name it in `SSL_CERT_FILE` (macOS's own `python3` ignores it). The receipt can be a file of its own or the whole answer; of a whole answer (not a stream's chunk) the text, every other field of the message and why it stopped are compared too, which the receipt alone does not cover. `tie replay` checks that the request is the one the receipt was made for, runs it with the receipt's settings, asks for a new receipt, and compares:
 
 ```
 MATCH: 24 output tokens, sha256 e0ccaf5d2fa07558637034efdb5b19d68671775f5ca427c268c1d34b96df1c9b, and the same text
@@ -50,7 +50,7 @@ NO MATCH: arithmetic: the receipt has "tie-exact/0.2", the replay "tie-exact/0.1
   the output tokens are the same
 ```
 
-Exit status 2 means the replay could not be run: no server, a server in a fast mode, a file that is no receipt. Another engine version, commit or arithmetic version is always "no match", even if the tokens agree, because the receipt names the engine it was made with. The model's name and the context length are not compared: two servers can differ there and give the same answer.
+Exit status 2 means the replay could not be run: no server, a server in a fast mode, a file that is no receipt. Another engine version, commit or arithmetic version is always "no match", even if the tokens agree, because the receipt names the engine it was made with. The replay goes by the receipt's settings. Where the request asked for others, a note says so: the server answered with settings of its own. The model's name and the context length are not compared: two servers can differ there and give the same answer.
 
 ## Signed receipts
 
@@ -73,7 +73,7 @@ scripts/tie verify --receipt answer.json --evidence evidence/ --request request.
 
 **The evidence can be older or newer than the receipt.** A live check needs a new nonce, because evidence says what was running when it was made. Here the evidence has one job, to tie the key to the measurements, and a key belongs to one start only. Evidence from any moment of that start does it, whoever asked for it.
 
-**AMD's certificates expire**: the one behind AWS's reports after about a year, a chip's own after about seven. For evidence older than that, `--at YYYY-MM-DD` checks them as of the day the evidence was saved. That day is then your word, not something the evidence proves. `nitrotpm` evidence needs no `--at`: AWS's certificates last hours, and the check goes by the time AWS signed into the document.
+**AMD's certificates expire**: the one behind AWS's reports after about a year, a chip's own after about seven. For evidence older than that, `--at YYYY-MM-DD` checks them as of the day the evidence was saved. That day is then your word, not something the evidence proves. Evidence from Intel TDX with Intel's collateral beside it (`--fetch-certs --save`) needs it after about a month, when the [collateral](ATTESTATION.md#what-the-check-covers) runs out; without collateral it does not, and a warning says that the TCB status was not checked. `nitrotpm` evidence needs no `--at`: AWS's certificates last hours, and the check goes by the time AWS signed into the document.
 
 ### What a verified receipt proves
 

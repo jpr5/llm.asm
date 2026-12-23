@@ -161,6 +161,8 @@ scripts/tie verify --image IMAGE --platform linux/arm64 --rerun
 scripts/tie verify --model my-model-Q4_K_M.gguf --manifest BUILD.JSON
 ```
 
+Exit status 0: everything you asked for was checked and passed.  1: a check failed.  2: it could not run, or an option does not apply.  3: `--rerun` had nothing to run, because the image has no model in it or the manifest no reference (`--skip-reference`), and the rest passed.
+
 `TIE_EXACT=1`: the server otherwise picks faster modes on some CPUs (ARM, AMX and AVX-512 x86), which are not exact.
 
 ### Fidelity against the Hugging Face model

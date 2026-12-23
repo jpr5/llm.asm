@@ -10,8 +10,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"time"
 
 	"llm-asm/server/internal/attest"
@@ -29,7 +27,7 @@ type tdxFlags struct {
 func (t *tdxFlags) flags(fs *flag.FlagSet) {
 	fs.Var(&t.mrtds, "tdx-measurement", "accepted Intel TDX launch measurement (MRTD), hex (repeatable); without it only the ones TIE has seen pass on Azure, elsewhere a warning")
 	fs.Var(&t.rtmrs, "rtmr", "Intel TDX: pinned RTMR value N=HEX (repeatable); on Google Cloud it needs --tdx-measurement too")
-	fs.StringVar(&t.collateral, "collateral", "", "Intel TDX: collateral that verify --fetch-certs --save kept (default: "+collateralFile+" beside saved evidence)")
+	oneVar(fs, &t.collateral, "collateral", "Intel TDX: collateral that verify --fetch-certs --save kept (default: "+collateralFile+" beside saved evidence)")
 }
 
 // expect fills in the TDX part of e. dir is where the evidence was saved, or
@@ -37,16 +35,14 @@ func (t *tdxFlags) flags(fs *flag.FlagSet) {
 // warning.
 func (t *tdxFlags) expect(e *verify.Expect, ev *attest.Evidence, dir string, fetch bool) error {
 	e.TDXMeasurements = t.mrtds
-	for _, p := range t.rtmrs {
-		n, v, ok := strings.Cut(p, "=")
-		i, err := strconv.Atoi(n)
-		if !ok || err != nil {
-			return fmt.Errorf("--rtmr %q: want N=HEX", p)
+	if len(t.rtmrs) > 0 {
+		var err error
+		if e.RTMRs, err = pins("rtmr", t.rtmrs); err != nil {
+			return err
 		}
-		if e.RTMRs == nil {
-			e.RTMRs = map[int]string{}
-		}
-		e.RTMRs[i] = v
+	}
+	if t.collateral != "" && fetch {
+		return fmt.Errorf("--collateral and --fetch-certs: one of them, the file's collateral or today's")
 	}
 	if !ev.Platform.HasTDQuote() {
 		if t.collateral != "" {

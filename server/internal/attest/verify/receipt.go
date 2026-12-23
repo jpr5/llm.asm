@@ -74,7 +74,14 @@ func VerifyReceipt(raw, request []byte, ev *attest.Evidence, exp Expect) *Result
 	var m struct {
 		Engine struct{ Version, Revision string }
 	}
-	if len(ev.Build) > 0 && json.Unmarshal(ev.Build, &m) == nil && m.Engine.Version != "" && m.Engine.Revision != "" {
+	man := exp.Manifest // what the evidence serves is not looked at when one is given
+	if man == nil {
+		man = ev.Build
+	}
+	ms := sha256.Sum256(man)
+	if hex.EncodeToString(ms[:]) != events["manifest"] || json.Unmarshal(man, &m) != nil || m.Engine.Version == "" || m.Engine.Revision == "" {
+		r.note("warn", "receipt: its engine %q, commit %q, NOT compared: no measured manifest that names one", f.Engine.Version, short(f.Engine.Commit))
+	} else {
 		r.add(f.Engine.Version == m.Engine.Version && f.Engine.Commit == m.Engine.Revision,
 			"receipt: its engine %s, commit %s, is the measured manifest's %s, %s",
 			f.Engine.Version, short(f.Engine.Commit), m.Engine.Version, short(m.Engine.Revision))

@@ -237,6 +237,39 @@ func TestSimNeedsAzureUnlessAllowed(t *testing.T) {
 	}
 }
 
+// PCR 16 and 23 can be set back to zero by whoever may use the TPM: the server
+// takes none of them, and evidence that names one is refused.
+func TestSimResettablePCR(t *testing.T) {
+	tpm := openSim(t)
+	f := writeFixture(t, "w", "w")
+	d := open(t, keepOpen{tpm}, f)
+	defer d.Close()
+	nonce := []byte("n0123456789abcdef0123456789abcde")
+	ev := evidence(t, d, nonce, f.manifest)
+	for _, e := range ev.Events {
+		if _, err := (tpm2.PCRExtend{
+			PCRHandle: tpm2.AuthHandle{Handle: 23, Auth: tpm2.PasswordAuth(nil)},
+			Digests:   tpm2.TPMLDigestValues{Digests: []tpm2.TPMTHA{{HashAlg: tpm2.TPMAlgSHA256, Digest: must(hex.DecodeString(e.SHA256))}}},
+		}).Execute(tpm); err != nil {
+			t.Fatal(err)
+		}
+	}
+	quote, err := tpm2.CreatePrimary{PrimaryHandle: tpm2.TPMRHEndorsement, InPublic: tpm2.New2B(attest.AKTemplate)}.Execute(tpm)
+	do(t, quote, err)
+	pub, err := quote.OutPublic.Contents()
+	do(t, pub, err)
+	q, err := tpm2.Quote{SignHandle: tpm2.AuthHandle{Handle: quote.ObjectHandle, Name: quote.Name, Auth: tpm2.PasswordAuth(nil)},
+		QualifyingData: tpm2.TPM2BData{Buffer: attest.QualifyingData(nonce)}, InScheme: tpm2.TPMTSigScheme{Scheme: tpm2.TPMAlgNull},
+		PCRSelect: tpm2.TPMLPCRSelection{PCRSelections: []tpm2.TPMSPCRSelection{{Hash: tpm2.TPMAlgSHA256, PCRSelect: tpm2.PCClientCompatible.PCRs(23)}}}}.Execute(tpm)
+	do(t, q, err)
+	value, err := attest.Replay(make([]byte, 32), ev.Events)
+	do(t, value, err)
+	ev.PCR, ev.PCRBase, ev.PCRs = 23, strings.Repeat("00", 32), map[string]string{"23": hex.EncodeToString(value)}
+	ev.AK.Public = tpm2.Marshal(pub)
+	ev.Quote = &attest.Signed{Attest: q.Quoted.Bytes(), Signature: tpm2.Marshal(&q.Signature)}
+	onlyFail(t, Verify(ev, Expect{Nonce: nonce, AllowNoPlatform: true}), "PCR 23 is one software cannot reset")
+}
+
 func TestSimMissingModel(t *testing.T) {
 	f := writeFixture(t, "w", "w")
 	f.files[3].Path = filepath.Join(f.dir, "nope")

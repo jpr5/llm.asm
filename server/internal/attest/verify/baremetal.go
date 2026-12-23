@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -33,14 +34,17 @@ import (
 
 // TCG event types used here (TCG PC Client Platform Firmware Profile).
 const (
-	evNoAction       = 0x00000003
-	evSeparator      = 0x00000004
-	evIPL            = 0x0000000D
-	evEFIAction      = 0x80000007
-	evEFIBootSvcsApp = 0x80000003
+	evNoAction = 0x00000003
+	evIPL      = 0x0000000D
 
 	algSHA256 = 0x000B
+
+	bareMetalPCR = 15 // the image's measurements, attest.asm
 )
+
+// bootMarks are the texts the firmware measures into PCR 4 around what it boots.
+var bootMarks = []string{"Calling EFI Application from Boot Option", "Returning from EFI Application from Boot Option",
+	"\x00\x00\x00\x00"} // the separator
 
 // LogEvent is one TCG_PCR_EVENT2 of a crypto-agile event log, with its
 // SHA-256 digest (nil if the event has none).
@@ -223,13 +227,37 @@ func FillVCEK(ev *attest.Evidence) error {
 	return fmt.Errorf("VCEK from AMD's KDS: %v", first)
 }
 
-// verifyBareMetal: the bare-metal checks, after the quote's (Verify).
-func verifyBareMetal(r *Result, ev *attest.Evidence, exp Expect) {
+// booted are the digests in PCR 4 of everything but bootMarks. A TPM keeps
+// digests only: the type of an event and its data are the word of whoever serves
+// the log. So a mark is known by the digest of its text, and anything else
+// counts as a program that ran, whatever the log calls it.
+func booted(log []LogEvent) []string {
+	marks := map[string]bool{}
+	for _, m := range bootMarks {
+		d := sha256.Sum256([]byte(m))
+		marks[string(d[:])] = true
+	}
+	var out []string
+	for _, e := range log {
+		if e.PCR == 4 && e.Type != evNoAction && e.SHA256 != nil && !marks[string(e.SHA256)] {
+			out = append(out, hex.EncodeToString(e.SHA256))
+		}
+	}
+	return out
+}
+
+// verifyBareMetal: the bare-metal checks, after the quote's (Verify). quoted:
+// the PCRs the quote covers.
+func verifyBareMetal(r *Result, ev *attest.Evidence, quoted []int, exp Expect) {
+	r.add(ev.PCR == bareMetalPCR, "the measurement PCR is %d, the image's", bareMetalPCR)
+	if !r.add(slices.Contains(quoted, 4) && slices.Contains(quoted, bareMetalPCR), "quote covers PCR 4 and PCR %d", bareMetalPCR) {
+		return // their values beside the quote are nobody's word
+	}
 	log, err := ParseEventLog(ev.EventLog)
 	if !r.add(err == nil && len(log) > 0, "event log parses (%d events)%s", len(log), errSuffix(err)) {
 		return
 	}
-	for _, p := range []uint32{4, 15} {
+	for _, p := range []uint32{4, bareMetalPCR} {
 		want, _ := hex.DecodeString(ev.PCRs[strconv.Itoa(int(p))])
 		r.add(bytes.Equal(ReplayLog(log, p), want), "event log replays to the quoted PCR %d", p)
 	}
@@ -254,13 +282,8 @@ func verifyBareMetal(r *Result, ev *attest.Evidence, exp Expect) {
 	r.add(match, "event log's PCR %d events are the measurements, in order (tie:%s)", ev.PCR,
 		strings.Join(attest.BareMetalEvents, ", tie:"))
 
-	// PCR 4: the boot applications the firmware ran, before the separator
-	var apps []string
-	for _, e := range log {
-		if e.PCR == 4 && e.Type == evEFIBootSvcsApp && e.SHA256 != nil {
-			apps = append(apps, hex.EncodeToString(e.SHA256))
-		}
-	}
+	// PCR 4: what the firmware booted
+	apps := booted(log)
 	switch {
 	case len(apps) == 0:
 		r.add(false, "PCR 4 records the boot image")
@@ -278,7 +301,12 @@ func verifyBareMetal(r *Result, ev *attest.Evidence, exp Expect) {
 		r.add(ok, "boot image is the expected BOOTX64.EFI (Authenticode sha256 %s)", strings.Join(apps, ", "))
 	}
 
-	if exp.ConfigSHA256 != "" {
+	if exp.PCRs[2] == "" {
+		r.note("warn", "PCR 2 not pinned: it holds the drivers the firmware loaded, and one of somebody else's would run before the boot image without showing in PCR 4 (--pcr 2=%s)", ev.PCRs["2"])
+	}
+	if exp.ConfigSHA256 == "" {
+		r.note("warn", "LLM.CFG NOT compared with anything (--config)")
+	} else {
 		for _, e := range ev.Events {
 			if e.Name == "config" {
 				r.add(strings.EqualFold(e.SHA256, exp.ConfigSHA256), "measured LLM.CFG is the expected one")

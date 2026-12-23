@@ -27,3 +27,16 @@ func TestClientRecordsTLSKey(t *testing.T) {
 		t.Fatalf("peer key %x, want %x", c.peer, want)
 	}
 }
+
+// Evidence comes over the connection whose key is checked, not from where that
+// server points; the token goes nowhere else either.
+func TestClientFollowsNoRedirect(t *testing.T) {
+	asked := false
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { asked = true; w.Write([]byte("{}")) }))
+	defer plain.Close()
+	ts := httptest.NewTLSServer(http.RedirectHandler(plain.URL+"/v1/attestation", http.StatusFound))
+	defer ts.Close()
+	if _, err := newClient(true).request("GET", ts.URL, "secret", nil); err == nil || !strings.Contains(err.Error(), "redirects to "+plain.URL) || asked {
+		t.Fatalf("followed: %v, %v", asked, err)
+	}
+}

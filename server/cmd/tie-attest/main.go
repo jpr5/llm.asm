@@ -47,15 +47,86 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"llm-asm/server/internal/attest"
 	"llm-asm/server/internal/attest/verify"
 )
 
+// The options. What was asked for is checked or refused: a value that is empty (a
+// shell variable nobody set), a second value for an option that takes one, and
+// anything left on the command line are errors, never passed over.
+
+var errEmpty = errors.New("it is empty")
+
 type list []string
 
-func (l *list) String() string     { return strings.Join(*l, ",") }
-func (l *list) Set(v string) error { *l = append(*l, v); return nil }
+func (l *list) String() string { return strings.Join(*l, ",") }
+func (l *list) Set(v string) error {
+	if strings.TrimSpace(v) == "" {
+		return errEmpty
+	}
+	*l = append(*l, v)
+	return nil
+}
+
+type one struct {
+	v   *string
+	set bool
+}
+
+func (o *one) String() string {
+	if o.v == nil {
+		return ""
+	}
+	return *o.v
+}
+func (o *one) Set(v string) error {
+	if strings.TrimSpace(v) == "" {
+		return errEmpty
+	}
+	if o.set {
+		return errors.New("it is given twice")
+	}
+	*o.v, o.set = v, true
+	return nil
+}
+
+func oneVar(fs *flag.FlagSet, p *string, name, usage string) { fs.Var(&one{v: p}, name, usage) }
+
+func oneOf(fs *flag.FlagSet, name, usage string) *string {
+	p := new(string)
+	oneVar(fs, p, name, usage)
+	return p
+}
+
+// parse stops at the first thing that is no option, and flag drops the rest,
+// options among them.
+func parse(fs *flag.FlagSet, args []string) error {
+	fs.Parse(args)
+	if fs.NArg() > 0 {
+		return fmt.Errorf("%q is no option: it and what follows it would not be checked", fs.Arg(0))
+	}
+	return nil
+}
+
+// pins reads N=HEX values, each N once.
+func pins(name string, l list) (map[int]string, error) {
+	m := map[int]string{}
+	for _, p := range l {
+		n, v, ok := strings.Cut(p, "=")
+		i, err := strconv.Atoi(n)
+		if !ok || err != nil || v == "" {
+			return nil, fmt.Errorf("--%s %q: want N=HEX", name, p)
+		}
+		if _, twice := m[i]; twice {
+			return nil, fmt.Errorf("--%s: %d is given twice", name, i)
+		}
+		m[i] = v
+	}
+	return m, nil
+}
 
 type common struct {
 	manifest, engine, server string
@@ -68,9 +139,9 @@ type common struct {
 }
 
 func (c *common) flags(fs *flag.FlagSet) {
-	fs.StringVar(&c.manifest, "manifest", "", "expected build manifest (BUILD.JSON); default: the one the server serves")
-	fs.StringVar(&c.engine, "engine-sha256", "", "expected sha256 of the engine binary")
-	fs.StringVar(&c.server, "server-sha256", "", "expected sha256 of the server binary")
+	oneVar(fs, &c.manifest, "manifest", "expected build manifest (BUILD.JSON); default: the one the server serves")
+	oneVar(fs, &c.engine, "engine-sha256", "expected sha256 of the engine binary")
+	oneVar(fs, &c.server, "server-sha256", "expected sha256 of the server binary")
 	fs.Var(&c.snp, "snp-measurement", "accepted SEV-SNP launch measurement, hex (repeatable); without it only the ones TIE has seen pass on Azure, elsewhere a warning")
 	fs.Var(&c.pcrs, "pcr", "pinned PCR value N=HEX (repeatable; nitrotpm: SHA-384 values)")
 	fs.Var(&c.platforms, "attest-platform", "accept this platform and no other: azure-sev-snp, sev-snp, azure-tdx, tdx or nitrotpm (repeatable; default: the confidential VMs, so not nitrotpm, which AWS vouches for)")
@@ -79,13 +150,13 @@ func (c *common) flags(fs *flag.FlagSet) {
 	fs.BoolVar(&c.jsonOut, "json", false, "print the checks as JSON")
 	fs.Var(&c.efis, "efi", "bare metal: the BOOTX64.EFI expected in PCR 4 (repeatable)")
 	fs.Var(&c.images, "image-digest", "bare metal: accepted Authenticode sha256 of BOOTX64.EFI, hex (repeatable)")
-	fs.StringVar(&c.config, "config", "", "bare metal: the expected LLM.CFG")
+	oneVar(fs, &c.config, "config", "bare metal: the expected LLM.CFG")
 	c.tdx.flags(fs)
 }
 
 func (c *common) expect(nonce []byte) (verify.Expect, error) {
 	e := verify.Expect{Nonce: nonce, EngineSHA256: c.engine, ServerSHA256: c.server, SNPMeasurements: c.snp, Platforms: c.platforms,
-		AllowNoPlatform: c.noPlatform, FetchCerts: c.fetch, PCRs: map[int]string{}}
+		AllowNoPlatform: c.noPlatform, FetchCerts: c.fetch}
 	if c.manifest != "" {
 		b, err := os.ReadFile(c.manifest)
 		if err != nil {
@@ -117,13 +188,9 @@ func (c *common) expect(nonce []byte) (verify.Expect, error) {
 		s := sha256.Sum256(b)
 		e.ConfigSHA256 = hex.EncodeToString(s[:])
 	}
-	for _, p := range c.pcrs {
-		n, v, ok := strings.Cut(p, "=")
-		i, err := strconv.Atoi(n)
-		if !ok || err != nil {
-			return e, fmt.Errorf("--pcr %q: want N=HEX", p)
-		}
-		e.PCRs[i] = v
+	var err error
+	if e.PCRs, err = pins("pcr", c.pcrs); err != nil {
+		return e, err
 	}
 	return e, nil
 }
@@ -153,7 +220,7 @@ func main() {
 		usage()
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "tie-attest:", err)
+		fmt.Fprintln(os.Stderr, "tie-attest:", printable(err.Error()))
 		os.Exit(2)
 	}
 	if !ok {
@@ -171,8 +238,23 @@ func show(title string, r *verify.Result) {
 	}
 	fmt.Println(title)
 	for _, c := range r.Checks {
-		fmt.Printf("  %-4s %s\n", c.Status, c.What)
+		fmt.Printf("  %-4s %s\n", c.Status, printable(c.What))
 	}
+}
+
+// printable keeps what a server wrote from acting on the terminal or passing for
+// lines of this program: control characters are shown as escapes, and a line has
+// an end.
+func printable(s string) string {
+	const most = 4000
+	if len(s) > most {
+		s = s[:most] + "…"
+	}
+	if strings.IndexFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) < 0 && utf8.ValidString(s) {
+		return s
+	}
+	q := strconv.Quote(s)
+	return strings.ReplaceAll(q[1:len(q)-1], `\"`, `"`)
 }
 
 // client: one connection's worth of TLS state. peer is the key (TLSKeyDigest)
@@ -194,7 +276,11 @@ func newClient(insecure bool) *client {
 		c.peer = k
 		return nil
 	}}
-	c.http = &http.Client{Timeout: 10 * time.Minute, Transport: &http.Transport{TLSClientConfig: tc, ForceAttemptHTTP2: true}}
+	// a redirect could lead from https to plain http, token and all, and the
+	// evidence would not have come over the connection whose key is checked
+	c.http = &http.Client{Timeout: 10 * time.Minute, CheckRedirect: func(r *http.Request, _ []*http.Request) error {
+		return fmt.Errorf("the server redirects to %s: give --url the server itself", r.URL.Redacted())
+	}, Transport: &http.Transport{TLSClientConfig: tc, ForceAttemptHTTP2: true}}
 	return c
 }
 
@@ -232,11 +318,13 @@ func cmdVerify(args []string) (bool, error) {
 	fs := flag.NewFlagSet("verify", flag.ExitOnError)
 	var c common
 	c.flags(fs)
-	url := fs.String("url", "", "server URL")
+	url := oneOf(fs, "url", "server URL")
 	token := fs.String("token", os.Getenv("TIE_TOKEN"), "bearer token (env TIE_TOKEN)")
 	insecure := fs.Bool("insecure-tls", false, "https: accept a certificate no CA signed (self-signed); its key is still checked against the attestation, but the token is sent before that check")
-	save := fs.String("save", "", "directory to write the evidence and nonce into")
-	fs.Parse(args)
+	save := oneOf(fs, "save", "directory to write the evidence and nonce into")
+	if err := parse(fs, args); err != nil {
+		return false, err
+	}
 	jsonOut = c.jsonOut
 	if *url == "" {
 		return false, fmt.Errorf("--url is required")
@@ -281,19 +369,38 @@ func cmdVerify(args []string) (bool, error) {
 	}
 	show("attestation "+base, res)
 	if *save != "" {
-		os.MkdirAll(*save, 0o755)
-		os.WriteFile(filepath.Join(*save, "evidence.json"), raw, 0o644)
-		os.WriteFile(filepath.Join(*save, "nonce.hex"), []byte(hex.EncodeToString(nonce)+"\n"), 0o644)
-		if err := saveCollateral(*save, exp.TDXCollateral); err != nil {
-			return false, err
-		}
-		if https {
-			os.WriteFile(filepath.Join(*save, "tls-key.hex"), []byte(exp.TLSKey+"\n"), 0o644)
+		if err := saveEvidence(*save, raw, nonce, exp); err != nil {
+			return false, fmt.Errorf("--save: %v", err)
 		}
 	}
 	ok := res.OK()
 	verdict(ok)
 	return ok, nil
+}
+
+// saveEvidence writes what the offline checks need. A TLS key of an earlier run
+// in dir goes when this one had none: it would be read as this evidence's.
+func saveEvidence(dir string, raw, nonce []byte, exp verify.Expect) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "evidence.json"), raw, 0o644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "nonce.hex"), []byte(hex.EncodeToString(nonce)+"\n"), 0o644); err != nil {
+		return err
+	}
+	if err := saveCollateral(dir, exp.TDXCollateral); err != nil {
+		return err
+	}
+	key := filepath.Join(dir, "tls-key.hex")
+	if exp.TLSKey != "" {
+		return os.WriteFile(key, []byte(exp.TLSKey+"\n"), 0o644)
+	}
+	if err := os.Remove(key); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }
 
 func verdict(ok bool) {
@@ -311,15 +418,17 @@ func cmdOffline(args []string) (bool, error) {
 	fs := flag.NewFlagSet("offline", flag.ExitOnError)
 	var c common
 	c.flags(fs)
-	evFile := fs.String("evidence", "", "evidence JSON (GET /v1/attestation)")
-	nonceHex := fs.String("nonce", "", "the nonce it was asked with, hex")
-	at := fs.String("at", "", atHelp)
-	tlsKey := fs.String("tls-key", "", "the TLS key (sha256 of the certificate's SubjectPublicKeyInfo, hex) the evidence was fetched over")
-	fs.Parse(args)
+	evFile := oneOf(fs, "evidence", "evidence JSON (GET /v1/attestation)")
+	nonceHex := oneOf(fs, "nonce", "the nonce it was asked with, hex")
+	at := oneOf(fs, "at", atHelp)
+	tlsKey := oneOf(fs, "tls-key", "the TLS key (sha256 of the certificate's SubjectPublicKeyInfo, hex) the evidence was fetched over")
+	if err := parse(fs, args); err != nil {
+		return false, err
+	}
 	jsonOut = c.jsonOut
 	nonce, err := hex.DecodeString(strings.TrimSpace(*nonceHex))
-	if err != nil || *evFile == "" {
-		return false, fmt.Errorf("--evidence and --nonce (hex) are required")
+	if err != nil || len(nonce) < 16 || len(nonce) > 64 || *evFile == "" { // what a server takes
+		return false, fmt.Errorf("--evidence and --nonce (16 to 64 bytes of hex) are required")
 	}
 	raw, err := os.ReadFile(*evFile)
 	if err != nil {
@@ -336,18 +445,21 @@ func cmdOffline(args []string) (bool, error) {
 	if exp.Now, err = parseAt(*at); err != nil {
 		return false, err
 	}
-	exp.TLSKey = strings.TrimSpace(*tlsKey)
+	exp.TLSKey, exp.Saved = strings.TrimSpace(*tlsKey), true
 	if err := c.tdx.expect(&exp, &ev, filepath.Dir(*evFile), c.fetch); err != nil {
 		return false, err
 	}
 	res := verify.Verify(&ev, exp)
+	if exp.TLSKey == "" {
+		res.Checks = append(res.Checks, verify.Check{Status: "warn", What: "TLS key NOT compared: nothing shows which server's connection this came over (--tls-key, from tls-key.hex)"})
+	}
 	show("attestation "+*evFile, res)
 	ok := res.OK()
 	verdict(ok)
 	return ok, nil
 }
 
-const atHelp = "check the certificates as of this day (YYYY-MM-DD) or time (2026-12-22T21:00:00Z), when the evidence was saved, if one has expired since; default now"
+const atHelp = "check the certificates and Intel's collateral as of this day (YYYY-MM-DD) or time (2026-12-22T21:00:00Z), when the evidence was saved, if one has expired since; default now"
 
 // parseAt reads --at; the zero time for "".
 func parseAt(s string) (time.Time, error) {
@@ -366,11 +478,13 @@ func cmdReceipt(args []string) (bool, error) {
 	fs := flag.NewFlagSet("receipt", flag.ExitOnError)
 	var c common
 	c.flags(fs)
-	recFile := fs.String("receipt", "", "the receipt, or the whole answer that carried it")
-	evFile := fs.String("evidence", "", "the directory verify --save wrote, or an evidence file, of the server start that made the receipt")
-	reqFile := fs.String("request", "", "the request body as sent: checked against the receipt")
-	at := fs.String("at", "", atHelp+", for nitrotpm the document's own time")
-	fs.Parse(args)
+	recFile := oneOf(fs, "receipt", "the receipt, or the whole answer that carried it")
+	evFile := oneOf(fs, "evidence", "the directory verify --save wrote, or an evidence file, of the server start that made the receipt")
+	reqFile := oneOf(fs, "request", "the request body as sent: checked against the receipt")
+	at := oneOf(fs, "at", atHelp+", for nitrotpm the document's own time")
+	if err := parse(fs, args); err != nil {
+		return false, err
+	}
 	jsonOut = c.jsonOut
 	if *recFile == "" || *evFile == "" {
 		return false, fmt.Errorf("--receipt and --evidence are required")

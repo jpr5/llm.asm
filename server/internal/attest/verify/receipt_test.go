@@ -104,6 +104,17 @@ func TestSNPReceipt(t *testing.T) {
 	t.Run("another engine version", func(t *testing.T) {
 		onlyFail(t, check(string(d.SignReceipt([]byte(strings.Replace(plain, "1.2.3", "1.2.4", 1))))), "the measured manifest's")
 	})
+	t.Run("another engine version, in a manifest nobody measured", func(t *testing.T) {
+		other := []byte(strings.Replace(plain, "1.2.3", "1.2.4", 1))
+		ev2 := *ev
+		ev2.Build = []byte(strings.Replace(build, "1.2.3", "1.2.4", 1)) // served beside the evidence; the client gives the right one
+		onlyFail(t, VerifyReceipt(d.SignReceipt(other), nil, &ev2, exp), "the measured manifest's")
+		if r := VerifyReceipt([]byte(signed), nil, &ev2, exp); !r.OK() {
+			t.Errorf("failed: %q", failedChecks(r))
+		}
+		ev2.Build = nil // nothing served: the given one is still compared
+		onlyFail(t, VerifyReceipt(d.SignReceipt(other), nil, &ev2, exp), "the measured manifest's")
+	})
 	t.Run("another request", func(t *testing.T) {
 		onlyFail(t, VerifyReceipt([]byte(signed), []byte(request+" "), ev, exp), "made for the given request")
 	})

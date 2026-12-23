@@ -31,8 +31,8 @@ serial console.
 Models: `os` boots an `.asmbin` (Qwen3 v1 / v2, v4 Q4_0 / Q4_K; models over
 4 GiB are split into `\LLM\MODEL.000`, `.001` ...); `--qwen35` (with `--iso`)
 the Qwen3.5 kernel and a v3 `.asmbin`. `x86` and `arm64` read an `.asmbin` or a
-GGUF file under 4 GiB (FAT32), stored as `MODEL.BIN` with its check file
-`MODEL.CRC` (a stick that corrupts the model is refused at boot); `x86
+GGUF file, stored as `MODEL.BIN` (from 4 GiB on in parts, `MODEL.BIN.2` ...)
+with its check file `MODEL.CRC` (a stick that corrupts the model is refused at boot); `x86
 --qwen35` is the Qwen3.5 build of the engine (the arm64 image holds both). The
 GPU targets read GGUF files only ([gpu/README.md](../gpu/README.md), "What the images
 serve"). Upstream's Qwen4-35B-A3B USB image (with its per-layer

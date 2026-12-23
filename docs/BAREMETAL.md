@@ -49,6 +49,7 @@ The disk image is GPT with one FAT32 EFI system partition:
     \LLM.CFG
     \MODEL.BIN            the model (any name; see model=)
     \MODEL.CRC            its check file: the image refuses a damaged model (see The model check)
+    \MODEL.BIN.2, .3 ..   the rest of a model of 4 GiB or more (see Models of 4 GiB and more)
 
 Models: any file the ARM64 engine reads: `.asmbin`, or a Qwen3 or Qwen3.5 GGUF
 file with Q8_0 or Q4_K_M weights ([MODELS.md](MODELS.md#gguf); on the image under QEMU
@@ -393,6 +394,58 @@ PMULL, where the CPU has it). It finds accidental damage, not a deliberate
 change: the sha256 sums and signatures of the release are what stand against
 that ([VERIFICATION.md](VERIFICATION.md)). The check file itself carries a
 CRC of its own contents. What it costs: [The model check, measured](#the-model-check-measured).
+
+### Models of 4 GiB and more
+
+The firmware reads FAT, and FAT32 holds no file of 4 GiB. `mkimage.sh`
+stores a larger model in parts of 4000 MiB (4,194,304,000 bytes):
+`MODEL.BIN` is the first one, `MODEL.BIN.2` the next, and so on, the last
+one shorter, up to 99. A model under 4 GiB is one file, as before.
+
+The check file holds the length of a part (its u32 at offset 24, 0 for one
+file; `tie-crc write --part 4194304000`) beside the size and the CRCs of
+the whole file, so the number and the lengths of the parts are known before
+anything is read. `raw-image.sh`, `scripts/tie build --raw` and
+`buildusb-writeusb.sh` write it; `mkimage.sh` makes one itself for a model
+of 4 GiB or more that comes without. `efi_file_read` turns an offset of the
+whole file into a part and an offset in it (`platform/parts.s`,
+`parts.asm`), and a read may cross from one part to the next: the engine,
+the model check, a receipt's fingerprint and the confidential VM image's
+measurement see one file. `/v1/internal/boot` has `"model_parts":N`.
+
+The image does not start on a model that is not all there. Each case has
+its line, then `model check failed`, exit status 2:
+
+| | |
+|---|---|
+| a part is missing | `error: MODEL.BIN.2 is missing: MODEL.CRC expects MODEL.BIN in 3 parts` |
+| a part is cut short, or is another one of another length | `error: MODEL.BIN.2 has N bytes, MODEL.CRC expects M in part 2 of 3: the part is cut short or not in its place` |
+| one part too many | `error: MODEL.BIN.4 is there, but MODEL.CRC expects MODEL.BIN in 3 parts` |
+| damaged, or swapped with one of the same length | `error: MODEL.BIN.2 is damaged or not in its place: the block at offset N of the model does not match MODEL.CRC` |
+| no check file | `error: MODEL.BIN.2 is there, but no MODEL.CRC: a model in parts does not start without its check file` |
+
+`verify=0` still compares the number and the lengths of the parts, not
+their contents. Only the number after the last part is looked for: a stray
+`MODEL.BIN.7` beside three parts goes unseen, and unread.
+
+Memory, estimated from the images measured so far
+([DISTRIBUTION.md](DISTRIBUTION.md#instance-sizes)): on ARM64 about 1.1
+times the file and 1.5 GiB; on x86-64, which keeps the file beside the
+weights it lays out, up to 2.4 times the file and 1.5 GiB. `raw-image.sh`
+and `scripts/tie check --raw` print the figure.
+
+What ran, under QEMU on synthetic models:
+
+- `test-baremetal-parts-a64` and `-x86`: parts of 1 to 15 MB, 2, 3 and 20 of
+  them, every line of the table.
+- A sparse file of 4,304,104,768 bytes in two parts of the real size, its
+  embedding across the 2^32-byte mark and its layers above it
+  (`test-baremetal-bigfile-a64` with a 3 GiB guest; on x86-64 the same disk
+  by hand on a Mac's QEMU, with an 8 GiB guest): the bytes of the small model
+  it was made from, and a byte changed in the second part refused.
+
+Not run: a real model of 4 GiB or more on the image, and any such image on a
+cloud.
 
 ### Memory protection
 
@@ -794,7 +847,7 @@ What the image finds on a Graviton instance (c7g.xlarge and c7g.16xlarge):
 | IOMMU | none, or SMMUv3 disabled | IORT present, no SMMU in front of the ENA function |
 | TX queue | | low-latency queue, 32 entries (the first of: LLQ 32, LLQ 256, host memory 32, host memory 256) |
 | firmware network stack | present after `ConnectController` on every handle | absent (`SNP no, TCP4 no`); the image does not use it |
-| model file | 20 MB and 644 MB synthetic | Qwen3-0.6B Q8_0, 643 MB; any file under 4 GiB (FAT32) |
+| model file | 20 MB and 644 MB synthetic | Qwen3-0.6B Q8_0, 643 MB; none of 4 GiB or more |
 
 The ENA driver is written from the Linux headers and iPXE's polled driver
 (sources named in `platform/ena.s`). Two paths in it have not met hardware
@@ -1671,8 +1724,8 @@ Cobalt.
 - TCP has no congestion control, no out-of-order reassembly and no window
   scaling; packet loss and reordering are untested beyond what the EC2 runs
   met. DHCP renewal has not been observed (it comes at half the lease).
-- A model file must be under 4 GiB (FAT32): Qwen3-4B Q8_0 does not fit as
-  one file.
+- No real model of 4 GiB or more has been booted
+  ([Models of 4 GiB and more](#models-of-4-gib-and-more)).
 - The load step on hardware: c7g.xlarge only, with an `.asmbin`, the stock
   Q8_0 GGUF and a Q4_K_M GGUF. Not run there: other instance types,
   `.asmbin` files with Q4 tensors, Qwen3.5. The first-read time on a fresh

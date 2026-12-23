@@ -63,7 +63,7 @@ scripts/tie build FILE.gguf --name NAME --base REPO[@COMMIT] --license FILE [opt
 | `--sha256 HEX` | the file must have this sha256 |
 | `--platforms` | default `linux/arm64,linux/amd64` |
 | `--eval` | also the `eval` image (engine and model, no server) |
-| `--raw arm64,amd64` | raw bare-metal images (model under 4 GiB) |
+| `--raw arm64,amd64` | raw bare-metal images; a model of 4 GiB or more goes on the disk in parts ([BAREMETAL.md](BAREMETAL.md#models-of-4-gib-and-more)) |
 | `--ami` | a private AMI of each raw image in your account (`AWS_PROFILE`, `AWS_REGION`, `BUCKET`) |
 | `--push REGISTRY/OWNER/NAME` | push to your registry; without it the images are written as OCI archives under `build/tie/NAME/` |
 | `--attest` | the server image can attest on an AMD SEV-SNP confidential VM, with the TLS key bound to it ([ATTESTATION.md](ATTESTATION.md)); without it the image has no attestation code and `TIE_ATTEST=1` stops the server at start |
@@ -92,9 +92,8 @@ The checks are the engine's own rules ([MODELS.md](MODELS.md#limits-checked-at-l
 | Weight types | a type the engine has no conversion for (Q4_0, Q5_0, IQ formats, ...), or a K type on rows that are not multiples of 256 |
 | Tokenizer | a Qwen file whose tokenizer is not byte-level BPE (`gpt2`); 2^20 tokens or more; an embedding with fewer rows than the vocabulary; a Qwen3 file without the nine chat-template tokens at the ids the engine has built in |
 | Chat template | see below |
-| Bare-metal size | with `--raw`: a file of 4 GiB or more (FAT32 holds none) |
 
-`scripts/tie check FILE.gguf` runs the checks alone.
+`scripts/tie check FILE.gguf` runs the checks alone; with `--raw` it also says, for a file of 4 GiB or more, how many parts it takes on the bare-metal disk and about how much memory the machine needs.
 
 ## Chat templates
 

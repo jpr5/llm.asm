@@ -171,7 +171,7 @@ The times for the model are computed from the rate.
 | `LLM.CFG` | |
 |---|---|
 | `model_sha256=` | the model file's SHA-256 |
-| `model_crc=` | the CRC of the check file `MODEL.CRC` made with it: the u32 at offset 28, 8 hex digits |
+| `model_crc=` | the CRC of the check file `MODEL.CRC` made with it: the u32 at offset 28, 8 hex digits. For a model stored in [parts](BAREMETAL.md#models-of-4-gib-and-more) both are the whole file's |
 | `engine_version=`, `engine_commit=` | the release and the commit |
 
 The image gives receipts only when the model passed the check at this boot and `MODEL.CRC` is the file `model_crc=` names. A CRC finds damage, not a deliberate change: someone who can edit the disk can make the image name another model. A replay shows it, since the answer then does not follow from the file the receipt names.

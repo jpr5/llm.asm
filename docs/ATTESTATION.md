@@ -614,6 +614,12 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   `EV_IPL` event named `tie:config`, `tie:manifest`, `tie:model` whose
   SHA-256 is the file's, extended by the server's rule, so PCR 15 replays
   from zero. A missing file is measured as zero bytes and marked absent.
+  A model stored in [parts](BAREMETAL.md#models-of-4-gib-and-more) is one
+  event with the whole file's SHA-256. `make test-baremetal-measured-x86`
+  shows it under QEMU with a software TPM (swtpm): the digest extended for
+  a model in three parts, and another digest when the last byte of the last
+  part is changed and `MODEL.CRC` is made again to match. Not run on a
+  confidential VM, nor with a model of 4 GiB or more.
   `LLM.CFG` holds no token: a `token=` line stops the boot (the image prints
   why and does not leave boot services). The bearer token is `TIE_TOKEN` in
   the VM's user data, so the measurement is the same for every deployment

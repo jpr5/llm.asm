@@ -2438,6 +2438,8 @@ clean:
 #   make baremetal-run-a64 MODEL=x.asmbin               boot it under QEMU, serial on stdio
 #   make test-baremetal-a64                             QEMU boots compared with the Linux binary
 #   make test-ena-a64 / test-gvnic-a64                  ENA / gVNIC driver against a device model
+#   make test-chat-a64 / test-chat-x86                  the images' chat templates against the Go server (Go)
+#   make test-baremetal-chat-a64 / -x86                 a small file of each family behind the image and the Go server
 #   make test-fmt-a64 / test-fmt-x86                    embeddings / rerank numbers and exp against the Go server (Go)
 #   make test-baremetal-tcp-a64                         TCP against a peer that loses and repeats segments
 #   make test-baremetal-sec-a64                         malformed frames and requests, slow clients, a fuzz pass
@@ -2463,7 +2465,7 @@ BM_ENG_asmllm-dual  := $(BM_ASMLLM) $(A64_DDIR)/matmul.o
 BM_ENG_echo := $(BM_BUILD)/engine/echo.o
 BM_TAG      := $(BM_ENGINE)$(if $(filter asmllm,$(BM_ENGINE)),-$(A64_MODE))
 BM_EFI      := $(BM_BUILD)/$(BM_TAG)/BOOTAA64.EFI
-BM_ASFLAGS  := -march=armv8.2-a+lse -I$(BM_DIR)/platform -I$(BM_BUILD)
+BM_ASFLAGS  := -march=armv8.2-a+lse -I$(BM_DIR)/platform -I$(BM_BUILD) -I$(A64_DIR) -I$(SHARED_DIR)
 BM_CFG      ?= $(BM_DIR)/llm.cfg
 BM_SMP      ?= 4
 BM_RAM      ?= 2G
@@ -2490,6 +2492,7 @@ $(BM_BUILD)/exact_version.inc: server/exact.version
 	@mkdir -p $(dir $@)
 	printf '        .ascii  "%s"\n' "$(EXACT_VERSION)" > $@
 
+$(BM_BUILD)/engine/asmllm.o: $(A64_DIR)/chat.inc $(SHARED_DIR)/chat_rules.inc
 $(BM_BUILD)/engine/%.o: $(BM_DIR)/engine/%.s $(BM_DIR)/platform/bm.inc
 	@mkdir -p $(dir $@)
 	$(A64_AS) $(BM_ASFLAGS) $< -o $@
@@ -3157,6 +3160,40 @@ test-fmt-a64: $(BM_BUILD)/fmt_drv
 	$(PYTHON) scripts/gen_pow10.py --check
 	$(PYTHON) $(BM_DIR)/tests/fmt_test.py --bin $(BM_BUILD)/fmt_drv --run "$(A64_RUN)" --n $(FMT_N) --go $(GO)
 
+# The images' chat templates (shared/chat_rules.inc through aarch64/chat.inc and
+# shared/chat.inc), as Linux programs, against the Go server's (server/template.go,
+# archtmpl.go): the same prompt for random conversations over every kind,
+# the same reply for random token streams; needs Go.
+.PHONY: test-chat-a64 test-chat-x86 test-baremetal-chat-a64 test-baremetal-chat-x86
+$(BM_BUILD)/chat_drv: $(BM_DIR)/tests/chat_drv.s $(A64_DIR)/chat.inc $(SHARED_DIR)/chat_rules.inc
+	@mkdir -p $(dir $@)
+	$(A64_AS) $(BM_ASFLAGS) $< -o $@.o
+	$(A64_LD) -static $@.o -o $@
+test-chat-a64: $(BM_BUILD)/chat_drv
+	cd server && CHAT_DRV="$(strip $(A64_RUN) $(abspath $<))" $(GO) test -count=1 -run '^TestChatAsm$$' .
+
+# A small generated file of each family (gen_gguf.py, and the generators of the
+# families' engine tests): CHAT_REQUESTS of bm_test.py to the image and to the Go
+# front end driving the Linux binary; the answers and the token counts must agree.
+CHAT_DIR ?= $(BUILD)/chat-models
+CHAT_FAMILIES := gemma/synth-gm gptoss/synth-go granite/synth-g41 granite/synth-g42 granite/synth-gh-k \
+                 nemotron/synth-nm-k phi3/synth-phi3-k spm/spm-made-rand
+CHAT_MODELS ?= $(CHAT_FAMILIES:%=$(CHAT_DIR)/%.gguf) $(GGUF_DIR)/synth-gr1.gguf $(GGUF_DIR)/synth-sm1.gguf \
+               $(GGUF_DIR)/synth-g4-mix.gguf
+CHAT_Q35    ?= $(GGUF_DIR)/synth-q1.gguf $(CHAT_DIR)/moe/synth-n1.gguf $(CHAT_DIR)/moe/synth-q1.gguf
+$(CHAT_DIR)/stamp: $(addprefix $(A64_DIR)/tests/,gemma_test.py gptoss_test.py granite_test.py nemotron_test.py \
+                   phi3_test.py spm_test.py gen_gguf.py gen_moe_gguf.py)
+	for f in gemma gptoss granite nemotron phi3 spm; do mkdir -p $(CHAT_DIR)/$$f; done
+	for f in gemma gptoss granite nemotron; do \
+		$(PYTHON) $(A64_DIR)/tests/$${f}_test.py --out $(CHAT_DIR)/$$f --only none || exit 1; done
+	$(PYTHON) $(A64_DIR)/tests/phi3_test.py --out $(CHAT_DIR)/phi3 --bin none=true > /dev/null || [ -s $(CHAT_DIR)/phi3/synth-phi3-k.gguf ]
+	$(PYTHON) $(A64_DIR)/tests/spm_test.py --keep $(CHAT_DIR)/spm --bin none=true > /dev/null || [ -s $(CHAT_DIR)/spm/spm-made-rand.gguf ]
+	$(PYTHON) $(A64_DIR)/tests/gen_moe_gguf.py --out $(CHAT_DIR)/moe
+	touch $@
+test-baremetal-chat-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARGET) $(BUILD)/server/server $(GGUF_DIR)/gguf.json $(CHAT_DIR)/stamp
+	$(PYTHON) $(BM_TEST_PY) chat --efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI --linux $(A64_DUAL_TARGET) \
+		--run "$(A64_RUN)" $(foreach m,$(CHAT_MODELS) $(CHAT_Q35),--model $(m)) --smp 2 --go-server $(BUILD)/server/server
+
 # Replay receipts from the image: the Go front end's bytes, tie replay, the refusals
 .PHONY: test-baremetal-receipt-a64
 test-baremetal-receipt-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARGET) $(BUILD)/server/server $(WORKER_DEP)
@@ -3232,7 +3269,7 @@ test-baremetal-big-q4k-a64: $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI $(A64_FAST_TARG
 	$(PYTHON) $(BM_TEST_PY) console --efi $(BM_BUILD)/asmllm-fast/BOOTAA64.EFI --linux $(A64_FAST_TARGET) \
 		--run "$(A64_RUN)" --model $(BUILD)/bm-big/q06-q4k.asmbin --smp 2 --mem 3G --timeout 600 --prompts 1
 
-test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-baremetal-console-a64 test-baremetal-server-a64 test-baremetal-models-a64 \
+test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-chat-a64 test-baremetal-chat-a64 test-baremetal-console-a64 test-baremetal-server-a64 test-baremetal-models-a64 \
                     test-baremetal-echo-a64 test-baremetal-tcp-a64 test-baremetal-power-a64 test-baremetal-load-a64 \
                     test-baremetal-sec-a64 test-baremetal-md-a64 test-baremetal-wx-a64 test-baremetal-net-a64 \
                     test-baremetal-multi-a64 test-baremetal-verify-a64 test-baremetal-parts-a64
@@ -3281,7 +3318,7 @@ BMX_ENG_asmllm := $(BMX_BUILD)/engine/linux_abi.o $(BMX_BUILD)/engine/asmllm.o $
 # the Qwen3.5 build of the engine (-DQWEN35=1, build/q35): Qwen3.5 .asmbin v3 and qwen35 GGUF files
 BMX_ENG_asmllm-qwen35 := $(BMX_BUILD)/engine/linux_abi.o $(BMX_BUILD)/engine/asmllm.o $(Q35_OBJS)
 BMX_EFI      := $(BMX_BUILD)/$(BMX_ENGINE)/BOOTX64.EFI
-BMX_NASM     := $(NASM) -f elf64 -I$(BMX_DIR)/platform/ -DTIE_EXACT_VERSION='"$(EXACT_VERSION)"'
+BMX_NASM     := $(NASM) -f elf64 -I$(BMX_DIR)/platform/ -I$(SHARED_DIR)/ -DTIE_EXACT_VERSION='"$(EXACT_VERSION)"'
 X86_LD       ?= $(if $(filter x86_64,$(HOST_ARCH)),ld,x86_64-linux-gnu-ld)
 # how to run the x86-64 Linux test programs (an emulator on another host)
 BMX_MOCK_RUN ?= $(if $(filter x86_64,$(HOST_ARCH)),,qemu-x86_64)
@@ -3303,6 +3340,7 @@ $(BMX_BUILD)/platform/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc 
 	@mkdir -p $(dir $@)
 	$(BMX_NASM) $< -o $@
 
+$(BMX_BUILD)/engine/asmllm.o: $(SHARED_DIR)/chat.inc $(SHARED_DIR)/chat_rules.inc
 $(BMX_BUILD)/engine/%.o: $(BMX_DIR)/engine/%.asm $(BMX_DIR)/platform/bm.inc
 	@mkdir -p $(dir $@)
 	$(BMX_NASM) $< -o $@
@@ -3532,6 +3570,21 @@ $(BMX_BUILD)/fmt_drv: $(BMX_BUILD)/fmt_drv.o $(BMX_BUILD)/platform/fmt.o
 test-fmt-x86: $(BMX_BUILD)/fmt_drv
 	$(PYTHON) scripts/gen_pow10.py --check
 	$(PYTHON) $(BM_DIR)/tests/fmt_test.py --bin $(BMX_BUILD)/fmt_drv --run "$(BMX_MOCK_RUN)" --n $(FMT_N) --go $(GO)
+
+# the chat templates against the Go server's, as test-chat-a64, and through the images
+$(BMX_BUILD)/chat_drv: $(BMX_DIR)/tests/chat_drv.asm $(SHARED_DIR)/chat.inc $(SHARED_DIR)/chat_rules.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) $< -o $@.o
+	$(X86_LD) -static $@.o -o $@
+test-chat-x86: $(BMX_BUILD)/chat_drv
+	cd server && CHAT_DRV="$(strip $(BMX_MOCK_RUN) $(abspath $<))" $(GO) test -count=1 -run '^TestChatAsm$$' .
+test-baremetal-chat-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(BMX_BUILD)/asmllm-qwen35/BOOTX64.EFI $(TARGET) $(Q35_TARGET) \
+                         $(BUILD)/server/server $(GGUF_DIR)/gguf.json $(CHAT_DIR)/stamp
+	$(PYTHON) $(BM_TEST_PY) chat $(BMX_TEST_ENG) $(foreach m,$(CHAT_MODELS),--model $(m)) \
+		--smp 2 --timeout 1200 --go-server $(BUILD)/server/server
+	$(PYTHON) $(BM_TEST_PY) chat --arch x86 --fw $(BMX_FW) --qemu "$(BMX_QEMU)" \
+		--efi $(BMX_BUILD)/asmllm-qwen35/BOOTX64.EFI --linux $(Q35_TARGET) --run "$(X86_RUN)" \
+		$(foreach m,$(CHAT_Q35),--model $(m)) --smp 2 --timeout 1200 --go-server $(BUILD)/server/server
 
 # VMBus, netvsc, the shutdown channel and power.asm's Hyper-V side against a
 # host model (x86/baremetal/tests/hv_mock.asm, a Linux program, and the ARM

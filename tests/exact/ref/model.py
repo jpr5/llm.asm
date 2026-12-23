@@ -165,10 +165,12 @@ def attend(q, K, V, scale, kv, lo=0, sink=None):
 
 class Model:
     def __init__(self, path, kv=0):
-        self.g = g = ga.GGUF(path)
+        self.path, self.g = path, ga.GGUF(path)
+        g = self.g
         self.kv, self.cache = g.kv, kv
         self.arch = g.kv["general.architecture"].decode()
-        self.__class__ = {"granitehybrid": Hybrid, "nemotron_h": Hybrid, "nemotron_h_moe": Hybrid, "gemma4": Gemma, "gpt-oss": GptOss}.get(self.arch, Model)
+        self.__class__ = {"granitehybrid": Hybrid, "nemotron_h": Hybrid, "nemotron_h_moe": Hybrid, "gemma4": Gemma, "gpt-oss": GptOss, "qwen35": Qwen35,
+                          "qwen35moe": Qwen35, "qwen3next": Qwen35, "qwen3moe": Qwen35, "qwen4exp": Qwen4}.get(self.arch, Model)
         self.dim, self.layers = self.k("embedding_length"), self.k("block_count")
         self.eps = F(self.k("attention.layer_norm_rms_epsilon"))
         self.setup()
@@ -602,6 +604,290 @@ class GptOss(Model):
             y = part(n["down"], e * self.dim, (e + 1) * self.dim)(g) + n["bdown"][e]
             LIB.ref_saxpy(P(acc), P(y), self.dim, w)
         return x + acc
+
+
+class Qwen35(Model):
+    """Qwen3.5 / 3.6 and Qwen3-Next: Gated DeltaNet layers, every full_attention_interval-th one attention with an
+    output gate and RoPE on part of a head; a dense FFN or a mixture of experts. Qwen3-MoE: Qwen3's attention in
+    every layer, a mixture without a shared expert. Generating reads what prompts do."""
+
+    def setup(self):
+        k = self.k
+        self.q3m, self.next = self.arch == "qwen3moe", self.arch == "qwen3next"
+        self.every = 1 if self.q3m else k("full_attention_interval", 4)
+        self.heads, self.kvh, self.hd = k("attention.head_count"), k("attention.head_count_kv"), k("attention.key_length")
+        self.scale = LIB.ref_att_scale(self.hd)
+        self.rope = Rope(freqs(self.hd if self.q3m else k("rope.dimension_count"), F(k("rope.freq_base"))))
+        self.emb = self.mat("token_embd.weight", to_q8=True)
+        self.head = self.mat("output.weight", to_q8=True) if self.has("output.weight") else self.emb
+        self.norm, self.es, self.ls = self.vec("output_norm.weight"), None, None
+        self.ids = ga.specials(self.g)[-1]      # ids from there on have no token
+        self.L = [self.make_layer(l) for l in range(self.layers)]
+
+    def floats(self, name):
+        """A small matrix as binary32: the file's values, without a conversion to 8 bits."""
+        dims, t, _ = self.g.tensors[name]
+        return f32(ga.file_weights(self.g, name, int(np.prod(dims[1:])), dims[0]))
+
+    def make_layer(self, l):
+        b, n = "blk.%d." % l, {}
+        n["an"] = self.vec(b + "attn_norm.weight")
+        n["fn"] = self.vec(b + ("ffn_norm.weight" if self.q3m else "post_attention_norm.weight"))
+        n["attn"] = (l + 1) % self.every == 0
+        if n["attn"]:
+            self.make_attn(n, b)
+        else:
+            self.make_deltanet(n, b)
+        if self.has(b + "ffn_gate.weight"):
+            n["gate"], n["up"] = self.pair(b + "ffn_gate.weight", b + "ffn_up.weight", False)
+            n["down"] = self.mat(b + "ffn_down.weight")
+        else:
+            self.make_experts(n, b)
+        return n
+
+    def make_attn(self, n, b):
+        for x in "qkv":                         # each in its own type
+            n[x] = self.mat(b + "attn_%s.weight" % x)
+        n["o"], n["qn"], n["kn"] = self.mat(b + "attn_output.weight"), self.vec(b + "attn_q_norm.weight"), self.vec(b + "attn_k_norm.weight")
+
+    def make_experts(self, n, b):
+        n["router"] = self.vec(b + "ffn_gate_inp.weight").reshape(-1, self.dim)
+        n["egate"], n["eup"] = self.pair(b + "ffn_gate_exps.weight", b + "ffn_up_exps.weight", False)
+        n["edn"] = self.mat(b + "ffn_down_exps.weight")
+        if not self.q3m:
+            n["gate"], n["up"] = self.pair(b + "ffn_gate_shexp.weight", b + "ffn_up_shexp.weight", False)
+            n["down"], n["shg"] = self.mat(b + "ffn_down_shexp.weight"), self.floats(b + "ffn_gate_inp_shexp.weight").reshape(-1)
+
+    def make_deltanet(self, n, b):
+        hk, hv = self.k("ssm.group_count"), self.k("ssm.time_step_rank")
+        r, n["out"] = hv // hk, self.mat(b + "ssm_out.weight")
+        if self.has(b + "ssm_in.weight"):       # per key head: its q, its k, its r value heads, their z
+            n["in"], per = [self.mat(b + "ssm_in.weight")], 2 * 128 + 2 * r * 128
+            part = lambda o, w: [np.arange(g * per + o, g * per + o + w) for g in range(hk)]
+            n["order"] = np.concatenate(part(0, 128) + part(128, 128) + part(256, r * 128) + part(256 + r * 128, r * 128))
+        else:
+            n["in"] = [self.mat(b + x) for x in ("attn_qkv.weight", "attn_gate.weight", "attn_qkv_gate.weight") if self.has(b + x)]
+        if self.has(b + "ssm_beta_alpha.weight"):       # the beta rows of all, then the alpha rows
+            w = self.floats(b + "ssm_beta_alpha.weight")
+            n["b"], n["a"], n["key"] = w[:hv], w[hv:], [h % hk for h in range(hv)]
+        elif self.next:                          # per key head: the beta rows of its value heads, then their alpha rows
+            w = self.floats(b + "ssm_ba.weight").reshape(hk, 2, r, self.dim)
+            n["b"], n["a"] = f32(w[:, 0].reshape(hv, -1)), f32(w[:, 1].reshape(hv, -1))
+            n["key"] = [h // r for h in range(hv)]
+        else:
+            n["b"], n["a"] = self.floats(b + "ssm_beta.weight"), self.floats(b + "ssm_alpha.weight")
+            n["key"] = [h % hk for h in range(hv)]
+        n["taps"] = f32(self.vec(b + "ssm_conv1d.weight").reshape(-1, 4).T)
+        n["A"], n["dtb"], n["gn"] = self.vec(b + "ssm_a"), self.vec(b + "ssm_dt.bias"), self.vec(b + "ssm_norm.weight")
+
+    def layer(self, l, x, pos, gen):
+        n = self.L[l]
+        h = rmsnorm(x, n["an"], self.eps)
+        x = x + (self.attend(n, h, self.state[l], pos) if n["attn"] else self.deltanet(n, h, l))
+        h = rmsnorm(x, n["fn"], self.eps)
+        return x + (self.experts(n, h) if "router" in n else n["down"](swiglu(n["gate"](h), n["up"](h))))
+
+    def attend(self, n, h, st, pos):
+        if not st:
+            st.append({"kv": []})
+        st = st[0]
+        q, k, v, g = n["q"](h), n["k"](h), n["v"](h), None
+        if not self.q3m:                        # W_q: per head its q rows, then its gate rows
+            q = q.reshape(self.heads, 2, self.hd)
+            q, g = q[:, 0], f32(q[:, 1]).reshape(-1)
+        q = np.stack([rmsnorm(r, n["qn"], self.eps) for r in q.reshape(self.heads, -1)])
+        k = np.stack([rmsnorm(r, n["kn"], self.eps) for r in k.reshape(self.kvh, -1)])
+        q, k = self.rope(q, self.heads, self.hd, pos), self.rope(k, self.kvh, self.hd, pos)
+        st["kv"].append((k, v.reshape(self.kvh, -1)))
+        at = [st["kv"][c] for c in self.cells(n, f32(h), st, pos)]
+        K, V = np.stack([s[0] for s in at], 1), np.stack([s[1] for s in at], 1)
+        o = np.concatenate([attend(q[i], K[i * self.kvh // self.heads], V[i * self.kvh // self.heads], self.scale, self.cache)
+                            for i in range(self.heads)])
+        if g is not None:
+            LIB.ref_sigmoid_mul(P(o), P(g), len(o))
+        return n["o"](o)
+
+    def cells(self, n, x, st, pos):
+        return range(pos + 1)
+
+    def gate(self, z, o):
+        return swiglu(z, o)
+
+    def deltanet(self, n, h, l):
+        hk, hv = self.k("ssm.group_count"), self.k("ssm.time_step_rank")
+        c = (2 * hk + hv) * 128
+        if not self.state[l]:
+            self.state[l] = [np.zeros((3, c), F), np.zeros((hv, 128, 128), F)]
+        hist, S = self.state[l]
+        w = np.concatenate([m(h) for m in n["in"]])
+        if "order" in n:
+            w = w[n["order"]]
+        y, z = w[:c].copy(), w[c:].copy()
+        LIB.ref_conv4(P(y), P(hist), P(n["taps"]), c)
+        y = swiglu(y, np.ones(c, F)).reshape(-1, 128)
+        q, k, v = y[:hk].copy(), y[hk:2 * hk].copy(), y[2 * hk:].copy()
+        for i in range(hk):
+            LIB.ref_l2norm(P(q[i]), 128, 1, F(1.0 / math.sqrt(128.0)))
+            LIB.ref_l2norm(P(k[i]), 128, 0, 0.0)
+        o, dec, beta, one = [], np.empty(1, F), np.empty(1, F), np.empty(128, F)
+        for i in range(hv):
+            a, b = (LIB.ref_dot_f32(P(f32(n[x][i])), P(h), self.dim) for x in "ab")
+            LIB.ref_dn_gate(a, n["dtb"][i], n["A"][i], b, P(dec), P(beta))
+            LIB.ref_dn_head(P(S[i]), P(q[n["key"][i]]), P(k[n["key"][i]]), P(v[i]), P(one), dec[0], beta[0])
+            o.append(rmsnorm(one, n["gn"], self.eps))
+        return n["out"](self.gate(z, np.concatenate(o)))
+
+    def experts(self, n, h):
+        l = np.array([LIB.ref_dot_f32(P(f32(r)), P(h), self.dim) for r in n["router"]], F)
+        sel = top_k(l, self.k("expert_used_count"))
+        ff, acc = n["eup"].M // len(l), np.zeros(self.dim, F)
+        for e, w in sorted(zip(sel, softmax_ranked(np.where(np.isnan(l), F(-np.inf), l)[sel]))):      # by id
+            y = part(n["edn"], e * self.dim, (e + 1) * self.dim)(swiglu(*(part(n[c], e * ff, (e + 1) * ff)(h) for c in ("egate", "eup"))))
+            LIB.ref_saxpy(P(acc), P(y), self.dim, w)
+        if "shg" in n:
+            s = n["down"](swiglu(n["gate"](h), n["up"](h)))
+            g = 1.0 / (LIB.ref_exp(-float(LIB.ref_dot_f32(P(n["shg"]), P(h), self.dim))) + 1.0)
+            LIB.ref_saxpy(P(acc), P(s), self.dim, F(g))
+        return acc
+
+
+class Qwen4(Qwen35):
+    """Qwen4: hc copies of the residual stream, mixed into one before every block (hyper-connections); an attention
+    layer attends to the blocks of cells its indexer picks; one layer adds rows of a table by the token's n-grams."""
+
+    def setup(self):
+        k = self.k
+        self.layers -= k("nextn_predict_layers", 0)
+        self.hc, self.lr, self.recurrent = k("hyper_connection.count"), k("hyper_connection.low_rank"), k("attention.recurrent_layers")
+        self.cr, self.topk = max(k("attention.compress_ratios")), k("attention.indexer.top_k")
+        self.ih, self.ikl = k("attention.indexer.head_count"), k("attention.indexer.key_length")
+        self.ng, self.per, self.eos = k("ple.ngram_size"), k("ple.heads_per_ngram"), k("ple.eos_token_id")
+        self.table = ga.GGUF(self.path + ".ple")
+        super().setup()
+        self.mixers = [self.mixer("output_hc_", "down.weight")]
+        self.inv = F(1) / F(self.hc)
+
+    def vec(self, name):
+        if name == "output_norm.weight":        # (its place is the last mixer's)
+            return None
+        return super().vec(name)
+
+    def mixer(self, b, down="down_inject.weight"):
+        return self.vec(b + "norm.weight").reshape(self.hc, -1), self.mat(b + down), self.mat(b + "up.weight")
+
+    def make_layer(self, l):
+        b, n = "blk.%d." % l, {"attn": not self.recurrent[l]}
+        n["m1"], n["m2"] = self.mixer(b + "hc_attn_"), self.mixer(b + "hc_ffn_")
+        if n["attn"]:
+            self.make_attn(n, b)
+            for x in "qk":
+                n["i" + x], n["in" + x] = self.mat(b + "indexer.%s_proj.weight" % x), self.vec(b + "indexer.%s_norm.weight" % x)
+        else:
+            self.make_deltanet(n, b)
+        self.make_experts(n, b)
+        if l in self.k("ple.layers"):
+            n["pk"], n["pv"] = self.mat(b + "ple_key.weight"), self.mat(b + "ple_value.weight")
+            n["pn"] = [self.vec(b + "ple_norm_%s.weight" % x).reshape(self.hc, -1) for x in ("key", "query", "conv")]
+            n["pw"] = f32(self.floats(b + "ple_conv1d.weight").reshape(-1, 4).T)
+        return n
+
+    def start(self):
+        super().start()
+        self.toks, self.phist = [], [np.zeros((3, self.hc * self.dim), F) for _ in range(self.ng)]
+
+    def embed(self, t):
+        self.toks.append(t)
+        return np.stack([self.emb.row(t)] * self.hc)
+
+    def norms(self, r, w):
+        return np.stack([rmsnorm(a, b, self.eps) for a, b in zip(r, w)])
+
+    def mix(self, res, m, inject=True):
+        """The streams as one, and each one's share of what is added next."""
+        xn = self.norms(res, m[0])
+        lo = m[1](xn.reshape(-1))
+        w = [F(sig(v * self.inv)) * F(2) for v in lo[self.lr:]] if inject else None
+        g = f32(m[2](swiglu(lo[:self.lr] * self.inv, np.ones(self.lr, F))))
+        xn = f32(xn.reshape(-1)).copy()
+        LIB.ref_sigmoid_mul(P(xn), P(g), len(xn))
+        xn = xn.reshape(self.hc, -1)
+        x = xn[0]
+        for r in xn[1:]:
+            x = x + r
+        return x * self.inv, w
+
+    def layer(self, l, res, pos, gen):
+        n = self.L[l]
+        if "pk" in n:
+            res = self.ngrams(n, res, pos)
+        x, w = self.mix(res, n["m1"])
+        o = self.attend(n, x, self.state[l], pos) if n["attn"] else self.deltanet(n, x, l)
+        res = np.stack([r + o * v for r, v in zip(res, w)])
+        x, w = self.mix(res, n["m2"])
+        o = self.experts(n, f32(x))
+        return np.stack([r + o * v for r, v in zip(res, w)])
+
+    def out(self, res):
+        return self.head(self.mix(res, self.mixers[0], False)[0])
+
+    def gate(self, z, o):
+        o = f32(o).copy()
+        LIB.ref_sigmoid_mul(P(o), P(f32(z)), len(o))
+        return o
+
+    def cells(self, n, x, st, pos):
+        """The indexer: a key per block of cr cells; once more blocks than top_k / cr are complete, the best and the
+        tail that is not a block yet."""
+        cr = self.cr
+        raw = st.setdefault("raw", [])
+        raw.append(n["ik"](x))
+        if len(raw) % cr == 0:
+            p = raw[-cr]
+            for r in raw[1 - cr:]:
+                p = p + r
+            p = rmsnorm(p * (F(1) / F(cr)), n["ink"], self.eps)
+            st.setdefault("pool", []).append(f32(self.rope(p, 1, self.ikl, pos + 1 - cr)[0]))
+        pool, top = st.get("pool", []), self.topk // cr
+        if len(pool) <= top:
+            return range(pos + 1)
+        q = [self.rope(rmsnorm(r, n["inq"], self.eps), 1, self.ikl, pos)[0] for r in n["iq"](x).reshape(self.ih, -1)]
+        score = []
+        for p in pool:
+            s = F(0)
+            for r in q:
+                d = LIB.ref_dot_f32(P(f32(r)), P(p), self.ikl)
+                s = F(d if d > 0 else 0) + s
+            score.append(s)
+        return [c for b in sorted(top_k(np.array(score, F), top)) for c in range(b * cr, b * cr + cr)] + list(range(len(pool) * cr, pos + 1))
+
+    def ngrams(self, n, res, pos):
+        c, mult = [self.toks[pos]], self.k("ple.layer_multipliers")
+        for s in range(1, self.ng):             # the token s back; from an end of text or the start on: end of text
+            c.append(self.eos if pos < s or (s > 1 and c[-1] == self.eos) else self.toks[pos - s])
+        m, rows = c[0] * mult[0] % 2**64, []
+        voc, off = self.k("ple.head_vocab_sizes"), self.k("ple.head_offsets")
+        K, M = self.table.tensors["per_layer_token_embd.weight"][0]
+        for s in range(1, self.ng):
+            m ^= c[s] * mult[s] % 2**64
+            for h in range((s - 1) * self.per, s * self.per):
+                r = m % voc[h] + off[h]
+                rows.append(ga.file_weights(self.table, "per_layer_token_embd.weight", M, K, r, r + 1)[0])
+        e = f32(np.concatenate(rows))
+        key, v = self.norms(n["pk"](e).reshape(self.hc, -1), n["pn"][0]), n["pv"](e)
+        q, r, g = self.norms(res, n["pn"][1]), F(1) / np.sqrt(F(self.dim)), []
+        for a, b in zip(key, q):
+            s = F(LIB.ref_dot_f32(P(f32(a)), P(f32(b)), self.dim)) * r
+            t = np.sqrt(max(abs(s), F(1e-6)))
+            g.append(v * F(sig(-t if s < 0 else F(0) if s == 0 else t)))
+        g = np.stack(g)
+        y = f32(self.norms(g, n["pn"][2]).reshape(-1)).copy()
+        LIB.ref_conv4(P(y), P(self.phist[pos % self.ng]), P(n["pw"]), len(y))
+        return res + (g + swiglu(y, np.ones(len(y), F)).reshape(self.hc, -1))
+
+
+def sig(v):
+    """1 / (1 + exp(-v)) in binary64, rounded once."""
+    return F(1.0 / (LIB.ref_exp(-float(v)) + 1.0))
 
 
 def gelu(gate, up):

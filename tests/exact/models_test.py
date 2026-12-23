@@ -11,6 +11,9 @@
       no engine: the files' and the reference's bytes are those that
       golden.sha256 has (lines model/CASE.gguf, model/CASE.out); --write adds
       the lines of new cases, and never changes one that is there.
+  models_test.py --lib-dir DIR --save OUT
+      only the cases' files, for a GPU pack: scripts/gpu/exact_prompts.sh
+      TIEOPS CPU OUT/CASE.gguf OUT/CASE.ids (widths a multiple of 256)
 
 The kernels' records (exact_gen.c) hold the operations; this holds what is made
 of them: the order of a layer's steps, which rows are read, rotary scalings,
@@ -34,6 +37,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(HERE, "ref"), HERE, os.path.join(HERE, "../../aarch64/tests"), os.path.join(HERE, "../../scripts")]
 import gemma_test  # noqa: E402
 import gen_gguf as G  # noqa: E402
+import gen_moe_gguf  # noqa: E402
+import gen_qwen4_gguf  # noqa: E402
 import golden_sum  # noqa: E402
 import gptoss_test  # noqa: E402
 import granite_test  # noqa: E402
@@ -92,8 +97,9 @@ def nemotron(**kw):
     return nemotron_test.build(rng(), nemotron_test.vocabulary(rng()), **kw)
 
 
-def case(build, n=12, gen=4, kv=0, q35=0):
-    return dict(build=build, n=n, gen=gen, kv=kv, q35=q35)
+def case(build, n=12, gen=4, kv=0, q35=0, ends=()):
+    """ends: places of the prompt that hold Qwen's end-of-text token."""
+    return dict(build=build, n=n, gen=gen, kv=kv, q35=q35, ends=ends)
 
 
 P4 = (256, 512, 2, 4, 2, 128)
@@ -158,17 +164,57 @@ CASES.update({
     "gpt-oss-edge": case(lambda: gptoss_test.build(rng(7), edge=True, experts=32), n=24),
     "gpt-oss-window": case(lambda: gptoss_test.build(rng(7), layers=2, window=100), n=640),
 })
+
+
+def qwen35(**kw):
+    return G.build35(rng(11), template("qwen35"), vocab=G.vocabulary(rng(11), q35=True), **kw)
+
+
+def qwen_moe(tpl, exps=None, **kw):
+    """A mixture; exps: the types of the experts' gate and up rows and of their down rows."""
+    types = dict(kw.pop("mtypes", {}), **({"ffn_gate_exps.weight": exps[0], "ffn_up_exps.weight": exps[0], "ffn_down_exps.weight": exps[1]} if exps else {}))
+    return gen_moe_gguf.build(rng(11), template(tpl), vocab=G.vocabulary(rng(11), q35=tpl == "qwen36"), mtypes=types, **kw)
+
+
+def qwen4(**types):
+    """The file, and its table of n-gram rows (--ple)."""
+    blob, rows, width = gen_qwen4_gguf.build(rng(13), template("qwen4"), G.vocabulary(rng(11), q35=True),
+                                             mtypes={k.replace("_l", "blk.", 1).replace("__", ".") + ".weight": t for k, t in types.items()})
+    return blob, gen_qwen4_gguf.build_ple(rng(20), rows, width, Q8 if types else IQ4NL)
+
+
+Q8, IQ4NL, IQ4XS = G.T_Q8_0, gen_qwen4_gguf.T_IQ4_NL, gen_qwen4_gguf.T_IQ4_XS
+CASES.update({
+    # Gated DeltaNet and gated attention with RoPE on part of a head, each layout of their matrices
+    "qwen35": case(qwen35, q35=1),
+    "qwen35-mix": case(lambda: qwen35(shape=(256, 512, 4, 4, 2, 64), rot=32, ab=Q6K, mtypes={
+        "ffn_gate.weight": Q4K, "ffn_up.weight": Q6K, "attn_q.weight": Q4K, "attn_v.weight": Q6K, "attn_qkv.weight": Q4K,
+        "attn_gate.weight": Q6K, EMB: Q4K}), q35=1),
+    # mixtures: a shared expert behind a gate, value heads in both orders, none (Qwen3-MoE)
+    "qwen35-moe": case(lambda: qwen_moe("qwen36"), q35=1),
+    "qwen35-moe-mix": case(lambda: qwen_moe("qwen36", (Q4K, Q5K), ab=F32T, head=Q6K, mtypes={"blk.3.ffn_down_exps.weight": Q6K}), q35=1),
+    "qwen3-next": case(lambda: qwen_moe("qwen3next", nxt=True, shg=F16T, drop_key="qwen3next.full_attention_interval"), q35=1),
+    "qwen3-next-in": case(lambda: qwen_moe("qwen3next", (Q4K, Q6K), nxt=True, legacy=True, ab=F32T, shg=BF16T, head=Q6K, mtypes={"ssm_in.weight": Q4K}), q35=1),
+    "qwen3-moe": case(lambda: qwen_moe("qwen3", q3m=True, E=128, used=8), q35=1),
+    "qwen3-moe-mix": case(lambda: qwen_moe("qwen3", (Q4K, Q4K), q3m=True, E=128, used=8, head=Q6K, mtypes={
+        "attn_q.weight": Q4K, "attn_k.weight": Q4K, "attn_output.weight": Q4K, "attn_v.weight": Q6K}), q35=1),
+    # hyper-connections, n-gram rows, the indexer's choice of cells
+    "qwen4": case(qwen4, n=40, q35=1),
+    "qwen4-mix": case(lambda: qwen4(attn_qkv_gate=Q6K, attn_q=Q4K, attn_k=Q4K, attn_v=Q6K, ssm_beta_alpha=Q4K, ffn_gate_exps=Q4K, ffn_up_exps=Q4K,
+                                    ffn_down_exps=Q5K, _l0__ffn_gate_exps=IQ4XS, _l0__ffn_up_exps=IQ4XS, hc_attn_down_inject=Q4K,
+                                    hc_ffn_down_inject=Q6K, ple_key=BF16T, ple_value=BF16T, token_embd=Q5K, output=Q6K), n=40, q35=1, ends=(9, 20, 21)),
+})
 KV = ("f32", "f16", "q8")
 
 
-def prompt(n):
-    return [40 + (7 * i + 3 * i * i) % 800 for i in range(n)]
+def prompt(c):
+    return [248044 if i in c["ends"] else 40 + (7 * i + 3 * i * i) % 800 for i in range(c["n"])]
 
 
 def outputs(path, c):
     """The reference's: the logits after every prompt token, and the greedy tokens' log-probabilities."""
     m = ref.Model(path, c["kv"])
-    return m.logits(prompt(c["n"])), [g[1:] for g in m.greedy(prompt(c["n"]), c["gen"])]
+    return m.logits(prompt(c)), [g[1:] for g in m.greedy(prompt(c), c["gen"])]
 
 
 def packed(z, gen):
@@ -188,7 +234,7 @@ def frame(b):
 
 def engine(cmd, path, c, z, gen, tmp):
     """"" or how this engine differs from the reference."""
-    ids, out = prompt(c["n"]), os.path.join(tmp, "z")
+    ids, out = prompt(c), os.path.join(tmp, "z")
     flags = ["--exact", "-c", "2048", "-t", "2", "--kv", KV[c["kv"]]] + (["--ple", path + ".ple"] if os.path.exists(path + ".ple") else [])
     if c["kv"] == 0:
         flags = [f for f in flags if f not in ("--kv", "f32")]          # (some families refuse the option)
@@ -222,6 +268,7 @@ def main():
     ap.add_argument("--bin", action="append", default=[])
     ap.add_argument("--bin35", action="append", default=[])
     ap.add_argument("--only")
+    ap.add_argument("--save", metavar="DIR", help="only write the cases' files: CASE.gguf (Qwen4: CASE.gguf.ple too), CASE.ids")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--write", action="store_true")
     a = ap.parse_args()
@@ -237,12 +284,18 @@ def main():
             path, blob, ple = os.path.join(tmp, "m.gguf"), c["build"](), b""
             if isinstance(blob, tuple):
                 blob, ple = blob
+            if a.save:
+                with open(os.path.join(a.save, name + ".ids"), "w") as f:
+                    f.write(",".join(map(str, prompt(c))))
+                path = os.path.join(a.save, name + ".gguf")
             if os.path.exists(path + ".ple"):
                 os.remove(path + ".ple")
             for p, b in ((path, blob), (path + ".ple", ple)):
                 if b:
                     with open(p, "wb") as f:
                         f.write(b)
+            if a.save:
+                continue
             z, gen = outputs(path, c)
             bad = []
             for ext, data in ((".gguf", blob + ple), (".out", packed(z, gen))):
@@ -257,6 +310,8 @@ def main():
                     bad.append("%s: %s" % (b, d))
             print("%s %-18s %4d + %d tokens%s" % ("FAIL" if bad else "ok  ", name, c["n"], c["gen"], ": " + "; ".join(bad) if bad else ""), flush=True)
             fails += bool(bad)
+    if a.save:
+        return 0
     if new and a.write:
         with open(os.path.join(HERE, "golden.sha256"), "a") as f:
             f.writelines("%s  %s\n" % (h, k) for k, h in new)

@@ -293,9 +293,54 @@ Qwen3.5's linear-attention layers (`deltanet_layer`, `deltanet_heads_range`; x86
 
 6. Gated norm: `o_h = rmsnorm(o_h) * gnorm_w` (RMSNorm above, `n = 128`, the model's eps), then over the `H 128` values `z = silu(z) * o` (SwiGLU above), and `W_out z` (a matrix-vector product).
 
-A prompt chunk runs each head over its tokens in order with exactly these steps per token. Qwen3.5's full-attention layers gate their output (`sigmoid_mul_avx2`): `e = exp(-|g|)`; `num = (sign bit of g) ? e : 1`; `o_i = fl(fl(num * o_i) / fl(e + 1))`; their partial RoPE and q / k norms are not written out here yet ("Gaps").
+A prompt chunk runs each head over its tokens in order with exactly these steps per token. Qwen3.5's full-attention layers gate their output (`sigmoid_mul_avx2`): `e = exp(-|g|)`; `num = (sign bit of g) ? e : 1`; `o_i = fl(fl(num * o_i) / fl(e + 1))` (["Qwen3.5, Qwen3-Next and Qwen3-MoE"](#qwen35-qwen3-next-and-qwen3-moe)).
 
 `exact_ref.c`: `ref_conv4`, `ref_l2norm`, `ref_dn_gate`, `ref_dn_head`, `ref_sigmoid_mul`; golden group `deltanet`.
+
+## Qwen3.5, Qwen3-Next and Qwen3-MoE
+
+`model.py`: `Qwen35`; x86 the Qwen3.5 build (`shared/transformer.asm`, `shared/moe.inc`), arm64 `aarch64/transformer.s`, `aarch64/moe.inc`. Per token:
+
+    x = the embedding row
+    x = x + A(N(x))            A: attention where (layer + 1) mod interval = 0, else Gated DeltaNet
+    x = x + B(N(x))            B: the dense layer's SwiGLU FFN, or the experts
+    logits = W_head N(x)
+
+`interval` is the file's `full_attention_interval`, 4 where it has none, 1 for Qwen3-MoE. The embedding and the head are Q8_0 rows whatever the file has; `ssm_alpha`, `ssm_beta` (Qwen3-Next: `ssm_ba`) and the shared expert's gate are read as floats, each the file's value; generating reads the rows a prompt does.
+
+*Attention.* `attn_q` has, per head, `head_dim` rows of `q` and then `head_dim` rows of the gate `g`. Each head of `q` and `k` goes through its RMSNorm, then RoPE on the first `rope.dimension_count` values; attention as above; the heads' outputs times sigmoid of `g` (above); `W_o`. Qwen3-MoE has no gate and turns the whole head.
+
+*Gated DeltaNet* as above. Value head `h` reads key head `h mod Hk`, in Qwen3-Next `floor(h / (H / Hk))`. Qwen3-Next's `ssm_ba` has per key head the beta rows of its value heads, then their alpha rows; its older `ssm_in` has per key head the rows of `q`, `k`, the value heads' `v` and their `z`.
+
+*Experts.* `h = N(x)`:
+
+1. `l_e = dot(router_e, h)`; the `k` largest, the lower id first among equals (-0 as +0, NaN as -inf); `u_j = (float) exp(double(l_j - l_0))` for rank `j`, `w_j = fl(u_j / U)`, `U` their sum in rank order.
+2. `y_e = W_down,e SwiGLU(W_gate,e h, W_up,e h)`; `o = fma(w_e, y_e, o)` from +0 in ascending id, not in rank order.
+3. With a shared expert `s` (the same FFN on its own matrices) and its gate vector `a`: `o = fma(c, s, o)`, `c = (float)(1 / (exp(-double(dot(a, h))) + 1))`.
+
+## Qwen4
+
+`model.py`: `Qwen4`; x86 `shared/qwen4.inc`, arm64 `aarch64/qwen4.inc`. The residual stream is `n` rows of `d` values (`hyper_connection.count`), each a copy of the embedding row at first. `f = fl(1 / float(n))`, `sig(v) = (float)(1 / (exp(-double(v)) + 1))`.
+
+    [the n-gram layer first: res = res + ...]
+    x, w = mix(res);  o = attention or Gated DeltaNet of x;  res_s = fl(res_s + fl(w_s * o))
+    x, w = mix(res);  o = the experts of x (above);          res_s = fl(res_s + fl(w_s * o))
+    logits = W_head (x of the last mix)
+
+There is no other norm around a block: `x` goes into its matrices as it is.
+
+*mix* (a norm row per stream, `W_di`, `W_up`): `xn_s = rmsnorm(res_s)`; `[lo | inj] = W_di xn` (all streams one vector); `w_s = 2 sig(fl(inj_s * f))`; `lo = silu(fl(lo * f)) * 1`; `xn = xn` times the sigmoid of `W_up lo` (the output gate's steps above); `x = fl(fl(fl(xn_0 + xn_1) + ...) * f)`. The last mix has no `inj`.
+
+*Gated DeltaNet* as Qwen3.5's, but the last step is `W_out (o` times the sigmoid of `z)`, by the output gate's steps, not `silu(z) * o`. `ssm_beta_alpha` has all beta rows, then all alpha rows.
+
+*The indexer* of an attention layer (blocks of `r = 4` cells, `compress_ratios`; heads of `m` values). Each cell keeps `W_ik x`. When a block's last cell is in: `p = fl(fl(fl(c_0 + c_1) + ...) * fl(1 / float(r)))`, RMSNorm, RoPE at the block's first position. While at most `t = floor(top_k / r)` blocks are complete, attention is over every cell. After that `u_h = W_iq x` per head, RMSNorm, RoPE at the token's position; block `j` scores the sum over the heads in order, from +0, of `max(dot(u_h, p_j), 0)`; the `t` best (the lower block first among equals) and the cells of the block not complete yet are attended to in the order of their positions, as if they were positions 0, 1, 2 and so on of a cache (so chunks of 512 count over them). The attention itself is Qwen3.5's.
+
+*The n-gram layer* (`ple.layers`; `g` sizes 2 to `ngram_size`). `c_0` is the token, `c_i` the token `i` back; from the start of the text on, and after a `c_i` with `i >= 1` that is the end-of-text token, every further `c_i` is that token. For size `g`, `m = (c_0 * k_0) xor ... xor (c_{g-1} * k_{g-1})` in 64 bits (`layer_multipliers`), and each of its heads reads table row `m mod vocab_h + offset_h`; the rows of all heads are the vector `e`. `key_s` = `W_key e` cut per stream, through RMSNorm; `v = W_value e`; `q_s = rmsnorm(res_s)`;
+
+    t = fl(dot(key_s, q_s) * fl(1 / fl(sqrt(float(d)))));  a = fl(sqrt(max(|t|, 1e-6))) with t's sign, 0 for t = 0
+    y_s = fl(v * sig(a));  n_s = rmsnorm(y_s);  z = silu(conv(n)) * 1;  res = fl(res + fl(y + z))
+
+`conv` is Gated DeltaNet's step 2 over all `n d` values, with one history for each `position mod ngram_size`.
 
 ## Mamba-2 (Granite 4.0-H, Nemotron 3)
 
@@ -332,7 +377,7 @@ Q5_0 rows (per 32 weights fp16 `d`, 32 high bits, 16 bytes of low nibbles; weigh
 - `ref/exact_ref.c`: the reference, one C function per operation above. Portable C99, built with `-ffp-contract=off`, explicit `fmaf` / `fma` where the contract fuses, no libm approximations. It gives the same bytes with gcc on x86-64 and on arm64, at `-O0` and `-O2` (checked); outside the domain (NaN from invalid operations) it would carry the host's default NaN, so the generator writes the contract's `0xFFC00000` there.
 - `ref/exact_gen.c`: writes the golden records from fixed seeds into `build/exact/golden/` (22 groups, 1,683 records, about 26 MB): `quant`, `dequant`, `rmsnorm`, `rope` (frequencies, sin/cos, apply), `softmax`, `elem` (SwiGLU, residual add, dot, saxpy), `argmax_sample`, `transc` (exp, sin/cos, log, exp64), `mv_q8_0`, `mv_q8_0f32`, `mv_q4_0`, `mv_q4_k`, `mv_q6_k` (one token: K from 32 to 4,096 with every tail length, 1 to 33 rows, row ranges that start and end inside interleave groups), `mm_*` (batches of 1 to 33 tokens, row ranges), `mm_q8_0_q4model` (Q8_0 chunks in a model with Q4 matrices), `deltanet` (Qwen3.5: the conv step, the head step on a whole 128 x 128 state, the decay and write strength, the q / k l2norm, the attention's sigmoid gate), and three edge groups. Inputs include large and tiny magnitudes, subnormal blocks, ties of the code rounding, cancelling pairs, extreme codes (127, -127, -128, 0 / 15 nibbles, Q6_K scales -128 and 127) and extreme fp16 scales (65504, subnormal, zero, negative).
 - `golden.sha256`: the goldens' bytes; `make exact-golden` regenerates them and checks.
-- `ref/model.py`, `models_test.py` (`make test-exact-models`): whole models. For each case a small random GGUF file, run by the reference (`exact_ref.c`'s operations in the order this file gives, on the matrices `gguf_to_asmbin.py` makes) and by the engines; the logits after every prompt token and the log-probabilities of generated tokens, with the prompt read in chunks and one token at a time, must be the reference's bytes. It covers what is made of the operations: the steps' order, one to three attention chunks with each KV cache, the rotary scalings, every type a loader converts, which rows are read when, recurrent states and expert routing. Each case has two lines in `golden.sha256` (`model/CASE.gguf`, `model/CASE.out`), so a change to any of it changes a golden.
+- `ref/model.py`, `models_test.py` (`make test-exact-models`): whole models. For each case a small random GGUF file, run by the reference (`exact_ref.c`'s operations in the order this file gives, on the matrices `gguf_to_asmbin.py` makes) and by the engines; the logits after every prompt token and the log-probabilities of generated tokens, with the prompt read in chunks and one token at a time, must be the reference's bytes. It covers what is made of the operations: the steps' order, one to three attention chunks with each KV cache, the rotary scalings, every type a loader converts, which rows are read when, recurrent states and expert routing. Each case has two lines in `golden.sha256` (`model/CASE.gguf`, `model/CASE.out`), so a change to any of it changes a golden. `--save` writes the files, which `scripts/gpu/exact_prompts.sh` runs on a GPU family's pack, on hardware or on its emulator, against the CPU engine.
 - `exc_proto.h`: the record format every family's driver speaks (stdin: records; stdout: each record's output region).
 - `drv/kx_x86.asm`, `drv/kx_a64.s`: the two CPU families' drivers. They call the engines' own entry points (quantize, then `matmul_q8_0_range` / `matmul_q8_0_batch_range` with the engine's dispatch), so the suite tests what the transformer runs (the `deltanet` group: `conv4_step_avx2`, `deltanet_head_avx2`, `sigmoid_mul_avx2`, and the decay / write strength and l2norm composed from `exp_f64`, `log_f64`, `dot_f32_avx2` and `scale_f32_avx2` as the transformers compose them). `EXC_SELECT` puts the driver on one kernel path: x86 `matmul_isa_init` modes and the start-up flags other CPUs get (AVX2; AVX-512 VNNI as on Intel; the same with threads sharing cores; as on AMD with q8z_rows and either Q4_K kernel; automatic, which takes AMX where the CPU has it); arm64 every Q8 kernel (`r1legacy`, `r1none`, `r2pf512`, `il16sdot`, `il8mmla`, `il4sdot`) with each Q4 kernel (`q4r1`, `q4il`) and its Q6_K kernel (`q6v_range`, or `q6i_range` on the 4-row copy), each on the copy the loader makes, plus the `A64_EXACT=1` build, the ARMv8.0 build (`A64_PORTABLE=1`, assembled for ARMv8.0; its one-token groups, since it reads prompts one token at a time) and the kernel-test way of repacking per call.
 - `run_exact.py`: runs a driver on every group and requires byte equality record by record; reports the first differing value.
@@ -422,6 +467,5 @@ Each kernel in a family's dispatch tables carries an exact-certified flag (`XC_C
 2. **NaN encoding.** Results of invalid operations (overflow followed by `inf - inf` or `inf * 0`) are outside the domain; today both engines produce `0xFFC00000` in the groups tested (`edge_overflow` passes), which the contract adopts, but not every kernel was written with that in mind.
 3. **Weight byte -128 in Q8_0** is exact on every kernel tested (`edge_q8_m128` passes), although DESIGN.md still says the fast arm64 variants need `[-127, 127]`.
 4. **argmax and sampling with NaN** follow x86's 8-lane order; the contract states it, but a simpler rule (NaN never wins) would be easier for other families. Top-k sampling exists only in the x86 routine and is off; it is not part of the contract.
-5. **Stale documentation.** aarch64/DESIGN.md "Exact arithmetic (x86 order)" for Q4 still describes the definition before December 2026 (eight float steps per block); VERIFICATION.md and this file describe the current one.
-6. **Not yet in the golden suite** (the engines' x86-against-arm64 end-to-end tests cover them, the reference does not): Qwen3.5's attention layers (partial RoPE, the q / k norms and the gate as composed there), the Qwen mixtures of experts, Qwen4.
-7. **Bare-metal engines** run the same kernels but select them in their own start-up code; the certification check covers the Linux engines.
+5. **Not in the golden suite**: attention over more than one chunk of 512 cells in the Qwen3.5 layouts (the merge itself is covered by the dense families), the embedding and reranking outputs, Kev's scores.
+6. **Bare-metal engines** run the same kernels but select them in their own start-up code; the certification check covers the Linux engines.

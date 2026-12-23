@@ -850,7 +850,7 @@ topologies (`--placement-test` with `-t 0` prints `auto: <n>`).
 
 ## Exact and fast kernels (`A64_EXACT`, `Q8_VARIANT`)
 
-Since December 2026 exact mode is the A5 arithmetic for Q8 and Q4-A5 for Q4 (docs/VERIFICATION.md "What exact means"), on both engines. The x86-order kernels described below ("exact" variant, the Q4 "Exact arithmetic (x86 order)") are history: an `A64_EXACT=1` build runs a plain one-row A5 kernel (`q8e_range_x`) and the plain Q4-A5 kernels, and the dual binary runs every mode on the fast object, with `--exact` turning q4kb off. Exact and fast output now differ only for Q4_K prompt chunks read by q4kb. Qwen3.5 models use q4kb too; the x86 Qwen3.5 build, which reads a prompt one token at a time, gives the same tokens the same arithmetic (q4kf for one token), so the bytes match.
+Since December 2026 exact mode is the A5 arithmetic for Q8 and Q4-A5 for Q4 (docs/VERIFICATION.md "What exact means"), on both engines. The x86-order kernels described below ("exact" variant) are history: an `A64_EXACT=1` build runs a plain one-row A5 kernel (`q8e_range_x`) and the plain Q4-A5 kernels, and the dual binary runs every mode on the fast object, with `--exact` turning q4kb off. Exact and fast output now differ only for Q4_K prompt chunks read by q4kb and through the KV cache (16-bit floats by default in the fast modes). Qwen3.5 models use q4kb too; the x86 Qwen3.5 build, which reads a prompt one token at a time, gives the same tokens the same arithmetic (q4kf for one token), so the bytes match.
 
 
 `matmul_q8_0_range` exists in two modes, chosen at assemble time with
@@ -1544,8 +1544,9 @@ READY frame and a Qwen3.5 model the 76-byte one.
 matrices (0.5625 bytes per weight against 1.0625 for Q8_0 v2). The file
 format and the x86 arithmetic were defined by another contributor's x86
 implementation (branch `kg/q4`: exporter, `shared/matmul.asm`,
-`shared/transformer.asm`); they are taken over byte for byte, so files and
-exact-mode output interoperate with that branch. This section records the
+`shared/transformer.asm`); the format is taken over byte for byte, so files
+interoperate with that branch; the arithmetic is no longer that branch's
+("Arithmetic", below). This section records the
 format, the arithmetic contract of each mode, the ARM kernels and what was
 checked. Sources: `aarch64/q4.inc` (plain kernels, exact and fast),
 `aarch64/q4il.inc` (interleaved copy and kernels), `aarch64/q8sel.inc`
@@ -1642,50 +1643,37 @@ and on ARM `q8_xi8[b] = 8 * (that integer sum)` (int32). The integer sum is
 exact; an invalid operation cannot occur (an infinite scale gives every
 infinite element the code -127, so the sum is not zero).
 
-### Exact arithmetic (x86 order; `A64_EXACT=1` reproduces it byte for byte)
+### Arithmetic (Q4-A5; every mode, both engines)
 
-Q4_0, per row, K/128 steps of four blocks then a 64-weight tail:
-
-    s_b = fl(ws_b * xs_b)                               (4 at a time)
-    d_{b,l} = sum of 4 adjacent (c - 8) * xq products   (8 int lanes per block)
-    acc[b % 4].lane[l] += float(d_{b,l}) * s_b          (fused; tail: blocks into acc0, acc1)
-    row = hsum((acc0 + acc1) + (acc2 + acc3))           (the Q8 reduction)
-
-x86 computes the int lanes with `vpsignb` / `vpmaddubsw` / `vpmaddwd`; codes
-are in [-8, 7] and activations never -128, so plain `sdot` gives the same
-lanes (no saturation: |pair| <= 2032).
-
-Q4_K, per row, per super-block (no tail):
-
-    S_j = fl(fl(float(sc_j) * d) * xs_j),  M_j = fl(float(m_j) * dmin)
-    min.lane[j] += M_j * q8_xsum[j]                     (fused, 8 lanes)
-    acc[j % 4].lane[l] += float(d_{j,l}) * S_j          (fused; d_{j,l} from unsigned codes)
-    row = hsum(((acc0 + acc1) + (acc2 + acc3)) - min)
-
-`hsum` = add adjacent lanes twice within each 128-bit half, then low + high.
-The A64 default NaN is mapped to the x86 one at the end, as for Q8.
-`dequant_row_q4_0`: `out = float(c - 8) * d` (one multiply).
-
-### Fast arithmetic (Q4-A5; default build)
-
-The same shape as A5 for Q8: one exact integer total per block, one
-conversion, one fused multiply-add per block.
+One order in exact and in fast mode, for one-token rows and for prompt chunks
+(but Q4_K chunks with `--fast` or `--fast-prompt`: q4kb, below). It is the
+contract's (docs/EXACT.md, "Q4_0" and "Q4_K"), and the same shape as A5 for
+Q8: one exact integer total per block of 32 weights, one conversion, one
+fused multiply-add per block.
 
     Q4_0:  T_b = sum_block (c - 8) * xq = (sum c * xq) - q8_xi8[b]
            F[b % 4] += float(T_b) * fl(ws_b * xs_b)     for whole 128-weight groups
            t += ...                                     the two blocks of a 64-weight tail, in order
            row = ((F0 + F1) + (F2 + F3)) + t
     Q4_K:  T_j = sum_block q * xq
+           S_j = fl(fl(float(sc_j) * d) * xs_j),  M_j = fl(float(m_j) * dmin)
            F[j % 4] += float(T_j) * S_j
            G[j % 4] += M_j * q8_xsum[j]
            row = ((F0 + F1) + (F2 + F3)) - ((G0 + G1) + (G2 + G3))
 
-S_j, M_j, s_b and q8_xsum are computed with the exact mode's operations, so
-they are the same floats in every mode. The unsigned-code trick (subtract
-8 * sum xq once per block) removes the per-byte subtraction; all integer
-steps are exact. Every fast Q4 kernel runs this per-row sequence, so they
-give identical bytes to each other, for any range and thread count (row
-independence as for Q8).
+`j` counts the sub-blocks of the whole row. The integer totals are exact in
+any order (|T| <= 32 * 15 * 127 < 2^24, so the conversion is too), so a kernel
+is free in how it adds the products: x86 with `vpmaddubsw` or `vpdpbusd`, ARM
+with `sdot`. The unsigned-code trick (subtract 8 * sum xq once per block)
+removes the per-byte subtraction. Rows are independent, so range, batch and
+thread count do not matter. The A64 default NaN is mapped to the x86 one at
+the end, as for Q8. `dequant_row_q4_0`: `out = float(c - 8) * d` (one
+multiply).
+
+Until December 2026 exact mode had another order (x86's of the time: eight
+float lanes per block, one fused step each, and an eight-lane reduction). Its
+kernels are still in `q4.inc` but not assembled; outputs recorded with it do
+not match today's.
 
 Kernels:
 
@@ -1751,46 +1739,40 @@ left.
 
 ### Error bound (kernel, derived)
 
-All modes compute the same real number per row,
+Every kernel approximates the same real number per row,
 
     Q4_0: R = sum_b s_b * sum_l d_{b,l}
     Q4_K: R = sum_j S_j * sum_l d_{j,l} - sum_j M_j * q8_xsum[j]
 
-with the factors identical floats in every mode and the integer parts exact
-(|block total| <= 32 * 15 * 127 < 2^24, so the conversion is exact). The
-float part accumulates terms with fmla (one rounding, product exact) and
+with the integer parts exact (above). The float part accumulates terms with fmla (one rounding, product exact) and
 fadd / fsub / faddp (one rounding each):
 
     |computed - R| <= gamma_h * T + N * 2^-150
     T = sum |factor| * sum_l |d_l|   (+ sum_j |M_j * q8_xsum[j]| for Q4_K)
     gamma_h = h*u / (1 - h*u), u = 2^-24, h <= ceil(nb/4) + 8, N <= 10*nb + 16
-    |fast - exact| <= 2 * gamma_h * T + 2 * N * 2^-150
 
 h counts the longest chain: nb/4 accumulator updates, the tail, and the row
-reduction (at most 6 in exact mode, 3 in fast mode). Rows with a non-finite
-exact result or factor, or where `T * (1 + gamma_h)` overflows float32, are
-excluded and counted. Observed worst case (`fast_q4_kernels.py`): 0.154 of
+reduction (3). Two orders of the same terms differ by at most twice the bound:
+that is what `fast_q4_kernels.py` allows against recorded results. Rows with a
+non-finite result or factor, or where `T * (1 + gamma_h)` overflows float32,
+are excluded and counted. Observed worst case (`fast_q4_kernels.py`): 0.154 of
 the bound on the golden inputs, 0.088 on the random matrices. End to end the
 same empirical logit tolerance as for Q8 applies (`fast_e2e.py`).
 
 ### Exact and fast output on a real model
 
-Fast and exact mode differ in the last bits of every matmul result (the
-bound above), for Q4 exactly as for Q8. The generated text is the same until
-some step where two logits are closer than that difference moved them (a
-near tie, or a sampled token at a boundary); from there the texts diverge.
-Whether that happens within a given number of tokens depends on the model
-and prompt, not on the format: on real weights (below) the
-64-token outputs of exact and fast mode had the same hash for Q8_0 and Q4_K
-and different hashes for Q4_0. That is within the contract; it is not
-evidence for or against either kernel. The check that separates a near tie
-from a wrong kernel is the one `fast_e2e.py` does on the synthetic models:
-dump the logits of the first differing step in both modes (`--tokens <prompt
-and the tokens before it> -n 1 --dump-logits`) and require them within the
-logit tolerance and the exact top-2 margin below twice that. It was not run
-on the real Q4_0 case. What the contract does promise, and what that run
-showed for every kernel and thread count: all fast kernels print the same
-text.
+Fast and exact mode run the same arithmetic but in two places: a Q4_K prompt
+chunk in fast mode runs q4kb (below), whose inputs have one scale per 256
+values, and the fast modes keep the KV cache in 16-bit floats unless told
+`--kv f32`. Where either applies the logits differ from exact mode's. The
+generated text is the same until some step where two logits are closer than
+that difference moved them (a near tie, or a sampled token at a boundary);
+from there the texts diverge. The check that
+separates a near tie from a wrong kernel is the one `fast_e2e.py` does on the
+synthetic models: dump the logits of the first differing step in both modes
+(`--tokens <prompt and the tokens before it> -n 1 --dump-logits`) and require
+them within the logit tolerance and the exact top-2 margin below twice that.
+Within a mode every kernel and thread count prints the same text.
 
 ### Kernel selection for Q4
 

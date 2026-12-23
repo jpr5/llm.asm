@@ -211,11 +211,8 @@ class Q35Ref(ref_asmbin.Model):
             b = "blk.%d." % l
             n = self.rms(x, self.vec(b + "attn_norm.weight", dim))
             if (l + 1) % self.interval == 0 and self.q3m:
-                # q | k | v one matrix: Q8_0 all three where v's type differs from q's (Q4_K)
-                w8 = (ttype(b + "attn_q.weight") == Q4K) != (ttype(b + "attn_v.weight") == Q4K)
-                P = self.mm(np.concatenate([self.mat(b + "attn_q.weight", qd, dim, w8),
-                                            self.mat(b + "attn_k.weight", kvd, dim, w8),
-                                            self.mat(b + "attn_v.weight", kvd, dim, w8)]), n)
+                P = self.mm(np.concatenate([self.mat(b + "attn_q.weight", qd, dim), self.mat(b + "attn_k.weight", kvd, dim),
+                                            self.mat(b + "attn_v.weight", kvd, dim)]), n)       # (each in its own type)
             elif (l + 1) % self.interval == 0:
                 q_rows = [(h * 2 * hd, h * 2 * hd + hd) for h in range(H)]
                 g_rows = [(h * 2 * hd + hd, (h + 1) * 2 * hd) for h in range(H)]

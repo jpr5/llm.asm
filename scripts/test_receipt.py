@@ -134,6 +134,13 @@ def main():
             rc, out = tie(bad, req, s.url)
             want = "output." if path == "settings.seed" else path    # the replay runs with the receipt's seed
             ok(rc == 1 and out.startswith("NO MATCH: " + want), "replay, another %s: %s" % (path, out.splitlines()[0][:70]))
+        for v, tok, note in (("0.8.5", "0" * 64, True), ("0.8.5", rec["output"]["sha256"], False), ("0.8.6", "0" * 64, False)):
+            bad = json.loads(json.dumps(rec))
+            bad["engine"]["version"], bad["output"]["sha256"] = v, tok
+            rc, out = tie(bad, req, s.url)
+            ok(rc == 1 and ("release 0.8.6 corrected errors of tie-exact/0.1" in out) == note and
+               ("the output tokens are " + ("different" if tok[:9] == "0" * 9 else "the same")) in out,
+               "replay, a receipt of %s with %s tokens: %s of the corrections" % (v, "other" if tok[:9] == "0" * 9 else "the same", "speaks" if note else "nothing"))
         rc, out = tie(rec, req + b" ", s.url)
         ok(rc == 1 and out.startswith("NO MATCH: input.sha256"), "replay, another request: " + out.splitlines()[0][:70])
     finally:

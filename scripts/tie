@@ -1904,6 +1904,23 @@ RECEIPT_WHY = {
 }
 
 
+# A release that corrected an error in an arithmetic version without a new number (docs/EXACT.md, "Corrections to 0.1").
+CORRECTED = {"tie-exact/0.1": (0, 8, 6)}
+
+
+def corrected(rec, new):
+    """The two receipts' tokens differ, and one engine is from before a correction, the other is not: what to say of it."""
+    at = CORRECTED.get(rec["arithmetic"]) if rec["arithmetic"] == new["arithmetic"] else None
+    old = [bool(m) and tuple(map(int, m.groups())) < at for m in (re.match(r"v?(\d+)\.(\d+)\.(\d+)", str(r["engine"]["version"]))
+                                                                for r in (rec, new))] if at else [0, 0]
+    if old[0] == old[1]:
+        return ""
+    return ("  this alone does not mean that the receipt or the answer was changed: release %s corrected errors of %s, and an\n"
+            "  answer that hit one gives other tokens since then. Replay it on %s to be sure\n"
+            "  (docs/EXACT.md, \"Corrections to 0.1\")" % (".".join(map(str, at)), rec["arithmetic"],
+                                                        "the release that made it, %s" % rec["engine"]["version"] if old[0] else "that release or a later one"))
+
+
 def field(d, path):
     for k in path.split("."):
         d = d.get(k) if isinstance(d, dict) else None
@@ -2024,6 +2041,8 @@ def replay(a):
                 say("  " + why)
             if not f.startswith("output."):
                 say("  the output tokens are " + ("the same" if rec["output"] == new["output"] else "different"))
+            if rec["output"] != new["output"] and corrected(rec, new):
+                say(corrected(rec, new))
             return 1
     if parts and parts != answer_parts(ans):
         have, want = dict(parts), dict(answer_parts(ans))

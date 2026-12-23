@@ -50,7 +50,7 @@ NO MATCH: arithmetic: the receipt has "tie-exact/0.2", the replay "tie-exact/0.1
   the output tokens are the same
 ```
 
-Exit status 2 means the replay could not be run: no server, a server in a fast mode, a file that is no receipt. Another engine version, commit or arithmetic version is always "no match", even if the tokens agree, because the receipt names the engine it was made with. The replay goes by the receipt's settings. Where the request asked for others, a note says so: the server answered with settings of its own. The model's name and the context length are not compared: two servers can differ there and give the same answer.
+Exit status 2 means the replay could not be run: no server, a server in a fast mode, a file that is no receipt. Another engine version, commit or arithmetic version is always "no match", even if the tokens agree, because the receipt names the engine it was made with. When the tokens differ too, and one of the two releases is from before one that [corrected an error](EXACT.md#corrections-to-01), `tie replay` says that the correction can be the reason: replay such a receipt on the release that made it. The replay goes by the receipt's settings. Where the request asked for others, a note says so: the server answered with settings of its own. The model's name and the context length are not compared: two servers can differ there and give the same answer.
 
 ## Signed receipts
 

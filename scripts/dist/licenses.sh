@@ -23,7 +23,8 @@
 #                                    the weights were taken from
 #   EXTRA_UPSTREAM                   the GGUF or Kev repository, if not the row's
 #   BUILD_MANIFEST                   the build manifest to add as BUILD.JSON
-#   ATTEST=1                         a server built with -tags attest (its notice)
+#   ATTEST=1                         a server built with -tags attest (its notice, and
+#                                    NVIDIA's for the code that speaks to its driver)
 # A row of kind user (a model of the user's own, scripts/tie build) needs
 #   USER_LICENSE                     the licence text of its weights
 # and takes USER_NOTICE, a notice file of its owner.
@@ -83,7 +84,7 @@ notice() {
 	fill engine
 	if [ "$FORM" = server ]; then
 		say ""; fill server
-		if [ "${ATTEST:-0}" = 1 ]; then fill server-attest; fi
+		if [ "${ATTEST:-0}" = 1 ]; then fill server-attest; say ""; fill nvidia-open; fi
 	fi
 	say ""
 	# the weights: a fragment of the model's own (model-MODEL.txt), else the Qwen one of the engine build

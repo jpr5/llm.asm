@@ -885,7 +885,7 @@ CFG
 	check "quota-gcp: just enough room" rc_is 0
 	printf 'IMAGES\t100.0\t%s.0\n' $((101 - NR)) > "$STUB/gcloud.quotas"; qg
 	check "quota-gcp: one short: stops" rc_is 1
-	check "quota-gcp: and says what the setting takes" out_has "takes room for $((11 * NR)) images"
+	check "quota-gcp: and says what the setting takes" out_has "takes room for $((10 * NR)) images"
 	printf 'tie-qwen3-0-6b-q8-0-v0-5-0-amd64\t\tREADY\n' > "$T/i"; cut -f 1 "$T/i" > "$STUB/gcloud.images"; qg
 	check "quota-gcp: an image of this release that is there already needs none" rc_is 0
 	rm "$STUB/gcloud.quotas" "$STUB/gcloud.images"; qg
@@ -1564,6 +1564,36 @@ for C in aws az gcp; do
 	check "prune $C: a release named since the plan is refused" sh -c "[ $_rc -ne 0 ] && grep -q 'refused: .* which exact-support.tsv names' '$T/out'"
 	check "prune $C: and nothing after it is deleted" [ "$(grep -cE 'deregister-image|image-version delete|images delete' "$STUB/calls")" = 1 ]
 done
+
+# quota-gcp.sh on a full project: deletes what prune-gcp.sh would after the
+# release, if that makes room. Row qr has an arm64 and an amd64 image.
+qr=qwen3-0.6b-q8_0
+qfix() {  # qfix LIMIT VERSION...: these releases are there, and nothing else
+	reset; _l=$1; shift
+	for v in "$@"; do for a in arm64 amd64; do printf 'tie-qwen3-0-6b-q8-0-v%s-%s\ttie-qwen3-0-6b-q8-0-%s\tREADY\n' "$(echo "$v" | tr . -)" $a $a; done; done > "$STUB/gcloud.images"
+	printf 'IMAGES\t%s.0\t%s.0\n' "$_l" $(($# * 2)) > "$STUB/gcloud.quotas"
+}
+qrun() { runs env EXACT_SUPPORT="$SUP" TODAY=2027-06-01 GCP_PROJECT=p PUBLISH=yes "$@" sh "$D/quota-gcp.sh" "$qr"; }
+qgone() { sed -n 's/.*images delete tie-qwen3-0-6b-q8-0-v\([0-9-]*\)-\([a-z0-9]*\) .*/\1:\2/p' "$STUB/calls" | sort | tr '\n' ' '; }
+sup
+qfix 8 2.0.0 1.9.0 1.8.0; qrun KEEP=3 VERSION=2.1.0
+check "quota-gcp: room: nothing is deleted" sh -c "[ $_rc -eq 0 ] && [ -z '$(qgone)' ]"
+qfix 6 2.0.0 1.9.0 1.8.0; qrun KEEP=3 VERSION=2.1.0
+check "quota-gcp: full: the oldest release goes, as after this one" sh -c "[ $_rc -eq 0 ] && [ '$(qgone)' = '1-8-0:amd64 1-8-0:arm64 ' ]"
+qfix 6 2.0.0 1.9.0 1.8.0; qrun KEEP=3 VERSION=2.1.0 PUBLISH=
+check "quota-gcp: full, without PUBLISH=yes: only said" sh -c "[ $_rc -eq 0 ] && [ -z '$(qgone)' ] && grep -q '2 images would go now' '$T/out'"
+qfix 5 2.0.0 1.9.0 1.8.0; qrun KEEP=3 VERSION=2.1.0
+check "quota-gcp: not enough even so: stops, nothing is deleted" sh -c "[ $_rc -eq 1 ] && [ -z '$(qgone)' ] && grep -q 'Nothing was deleted' '$T/out'"
+qfix 6 2.0.0 1.9.0 1.8.0; qrun KEEP=4 VERSION=2.1.0
+check "quota-gcp: full with what is to stay: stops, nothing is deleted" sh -c "[ $_rc -eq 1 ] && [ -z '$(qgone)' ]"
+sup "1 exact-1 1.8.0 2027-08-31"; qfix 6 2.0.0 1.9.0 1.8.0; qrun KEEP=3 VERSION=2.1.0
+check "quota-gcp: the oldest is a release with support: stops, nothing is deleted" sh -c "[ $_rc -eq 1 ] && [ -z '$(qgone)' ]"
+sup "1 exact-1 1.8.0 2027-08-31"; qfix 8 2.0.0 1.9.0 1.8.0 1.7.0; qrun KEEP=2 VERSION=2.1.0
+check "quota-gcp: around a release with support" sh -c "[ $_rc -eq 0 ] && [ '$(qgone)' = '1-7-0:amd64 1-7-0:arm64 1-9-0:amd64 1-9-0:arm64 ' ]"
+sup "1 exact-1 1.8.1,1.8.0 2027-08-31"; qfix 6 2.0.0 1.9.0 1.8.0; qrun KEEP=2 VERSION=1.8.1
+check "quota-gcp: a fix release of an older line does not cost a newer one its images" sh -c "[ $_rc -eq 1 ] && [ -z '$(qgone)' ]"
+qfix 6 2.0.0 1.9.0 1.8.0; qrun KEEP=3 VERSION=2.1.0 EXACT_SUPPORT="$T/none.tsv"
+check "quota-gcp: no exact-support.tsv: stops, nothing is deleted" sh -c "[ $_rc -ne 0 ] && [ -z '$(qgone)' ]"
 
 # prune-gcp.sh: images without a family (fix releases) are counted with their row
 sup; reset

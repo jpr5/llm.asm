@@ -897,9 +897,12 @@ does not hold the release back. For each row and architecture of the
 Compute Engine allows so many images per project (quota `IMAGES`). A release
 makes its images before the oldest ones go, so with R raw images (rows times
 architectures) and S releases kept for support the project needs room for
-R x (`DIST_IMAGE_KEEP` + S + 1). The release workflow's first job
-(`quota-gcp.sh`) counts, and stops the release before anything is built when
-its images do not fit.
+R x (`DIST_IMAGE_KEEP` + S). The release workflow's first job (`quota-gcp.sh`)
+counts before anything is built. When the release's images do not fit, it
+deletes the images that `prune-gcp` would delete after this release, if that is
+enough; if not, it deletes nothing and stops the release. Should the release
+then fail, the oldest release's Compute Engine images are gone a little early;
+its raw images stay on its GitHub release.
 
 ### Exact versions with support
 
@@ -1530,7 +1533,7 @@ All in `scripts/dist/`; each has its usage in its header.
 | `boot-azure.sh ROW IMAGE`, `boot-gcp.sh ROW IMAGE` | boot a gallery image version or Compute Engine image as a user would, wait for `smoke.sh` and a 401 without the token, delete what they made |
 | `raw-sizes.tsv` | the instance type each raw row boots on, per cloud and architecture, by its memory in use ([Instance sizes](#instance-sizes)) |
 | `exact-support.tsv`, `exact-support.sh list`, `check [vVERSION]` | the exact versions with support and their last releases ([Exact versions with support](#exact-versions-with-support)) |
-| `quota-gcp.sh ROW...` | whether the release's Compute Engine images fit the project's quota; changes nothing |
+| `quota-gcp.sh ROW...` | whether the release's Compute Engine images fit the project's quota; if not, deletes the ones that `prune-gcp.sh` would after the release, when that is enough; nothing without `PUBLISH=yes` |
 | `newest-release.sh` | whether `VERSION` is the newest release: `yes`, or `no` when a higher one is published |
 | `release_test.py` | when the release workflow publishes: its condition worked out for made-up results of the jobs |
 | `prune-azure.sh`, `prune-gcp.sh` | keep the newest `KEEP` (10; the release workflow passes `DIST_IMAGE_KEEP`) release versions of each image definition or family, `VERSION`, and the releases `exact-support.tsv` names; delete the others; nothing without `PUBLISH=yes` |

@@ -146,7 +146,9 @@ env:
 
 jobs:
   # Room for what the release adds in the cloud, before anything is built: the
-  # images a Google Cloud project may hold (scripts/dist/quota-gcp.sh). A job of
+  # images a Google Cloud project may hold (scripts/dist/quota-gcp.sh). When it
+  # is full, the images that prune-gcp would delete after this release go now,
+  # if that is enough; if not, nothing is deleted and the release stops. A job of
   # its own, because only this one needs the cloud role; plan waits for it, and
   # everything waits for plan. Off a tag its steps are skipped, not the job:
   # a job skipped here would skip the jobs after plan too.
@@ -154,7 +156,7 @@ jobs:
     name: room in the clouds
     if: vars.DIST_PROJECT != '' && vars.DIST_OWNER != '' && vars.DIST_REGISTRY != '' && vars.DIST_COPYRIGHT_NOTICE != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       contents: read
       id-token: write      # Google workload identity federation
@@ -164,6 +166,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      # main's list too: the tag's copy may be of an older branch
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: env.GCP == 'true'
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.repository.default_branch }}
+          path: default-branch
+          sparse-checkout: scripts/dist/exact-support.tsv
+          sparse-checkout-cone-mode: false
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         if: env.GCP == 'true'
         with:
@@ -177,9 +188,10 @@ jobs:
           GCP_PROJECT: ${{ vars.DIST_GCP_PROJECT }}
           KEEP: ${{ vars.DIST_IMAGE_KEEP || vars.DIST_AMI_KEEP || '10' }}
           ROWS: ${{ vars.DIST_ROWS }}
+          EXACT_SUPPORT: scripts/dist/exact-support.tsv default-branch/scripts/dist/exact-support.tsv
         run: |
           # shellcheck disable=SC2086
-          VERSION=${GITHUB_REF_NAME#v} sh scripts/dist/quota-gcp.sh $ROWS
+          VERSION=${GITHUB_REF_NAME#v} PUBLISH=yes sh scripts/dist/quota-gcp.sh $ROWS
 
   plan:
     name: plan

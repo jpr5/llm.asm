@@ -302,7 +302,7 @@ bearer token.  For another model, build the image:
 `WEIGHTS=MODEL.gguf MODEL_NAME=NAME sh scripts/gpu/container.sh nvidia-linux
 IMAGE` makes it, on x86-64 Linux with nasm, binutils, make, python3 and Docker;
 `scripts/tie build ... --form container --gpu nvidia-linux` adds the licences and
-the build manifest. One image serves an A10G, an L4 or an L40S. It is
+the build manifest. One image serves an A10G, an L4, an L40S and, for some files, a V100 (below). It is
 built FROM scratch: the Go server, `tie-gpu` and the model, no libcuda and no
 other library.  It starts in fast mode; `-e TIE_EXACT=1` starts it in exact
 mode, as for the CPU images and the no-OS images.  The server's
@@ -340,7 +340,25 @@ with `TIE_EXACT=1` the CPU server's answers, 5 of 5 each.  Not run: an L4 or
 L40S in this form, a host
 with more than one GPU, another driver version (`nvrm.o` has the
 structures of the 580, 595 and 610 series), MIG.  An A100, H100 or T4
-is not supported: the kernel pack is for GA10x and AD10x.
+is not supported: the engine says so and does not start.
+
+**Tesla V100.** The same image has a second set of kernels, for NVIDIA's Volta
+GPUs, and takes them when the driver says that the card is one.  Nothing is set
+by hand.  The host needs NVIDIA's 580 driver, the last with Volta, in its
+proprietary form (`nvidia-driver-580-server` on Ubuntu, not `-open`).  What a
+V100 runs is less than what an A10G runs:
+
+| File | On a V100 |
+|---|---|
+| Qwen3 Q4_K_M | fast and exact mode |
+| Llama 3.x, Mistral Q4_K_M | fast mode |
+| anything else (Qwen3.5, Qwen2.5, Granite, Phi-4-mini, Q8_0 files, mixtures of experts), or exact mode for Llama | the container stops and says why |
+
+`tie build` prints which of these your file is.  This container has not run on
+a V100 yet.  What has: the same kernels, as `tieops`, on December 19, 2026
+([docs/GPU-OPS.md](../docs/GPU-OPS.md)).  Without a card, `make test-gpu-volta`
+starts the container's own program as on a V100, checks the refusals, and runs
+its launches on an emulator against the CPU engine.
 
 ## The GPU container without NVIDIA's driver (platform linux-vfio)
 

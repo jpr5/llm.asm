@@ -5,9 +5,15 @@
 ; driver's ioctls (no libcuda, no library at all), under the GPU engine and
 ; the worker of the container's tie-gpu (scripts/gpu/vfio.sh nvidia-linux).
 ; GA10x and AD10x GPUs alike: nvrm.o takes either's compute class, and the
-; sm86 pack's kernels run on both.
+; sm86 pack's kernels run on both. A Volta GPU (Tesla V100) takes upstream's
+; Volta nvrm.o (kernels/sm70/dense; its symbols prefixed v70_), written for
+; NVIDIA's 580 driver, the last one with Volta, and the sm70 pack.
 ;
 ; What it adds to nvrm.o:
+;   which GPU  the driver says: a GPU that has no Turing usermode class (step
+;              13 of gpu_init) is older than what nvrm.o drives, and the Volta
+;              one is tried on it; without Volta's class either, TIE has no
+;              kernels for it. No list of PCI IDs
 ;   boot       the first GPU this process may open. nvrm.o numbers every GPU of
 ;              the host by PCI address, also those a container was not given:
 ;              for these the open fails (-8), and the next one is tried
@@ -17,7 +23,8 @@
 ;              into the staging buffer took 43 s
 ;   wait       30 s at most: nvrm.o's own wait has no end, and a faulted launch
 ;              never releases its semaphore. (gpu_dma_copy waits inside nvrm.o,
-;              without that limit)
+;              without that limit; the Volta one's gives up after 3 s, and the
+;              process ends then too)
 ;   vram_free  the driver's free framebuffer heap, less what the driver takes
 ;              for page tables as the engine allocates
 ; ============================================================================
@@ -38,9 +45,20 @@ default rel
 %define FB_HEAP_FREE    0x16            ; NV2080_CTRL_FB_INFO_INDEX_HEAP_FREE, KiB
 %define VRAM_RESERVE    (512 << 20)
 %define WAIT_NS         30000000000
+%define G_FD_DEV        12
+%define NO_USERMODE     -13             ; gpu_init: the GPU has no usermode class of its
+%define NO_CHANNEL      -23             ; ... no channel class (a Turing GPU)
+%define NO_COMPUTE      -24             ; ... no compute class (an A100)
+%define GR_GET_INFO     0x20801201      ; NV2080_CTRL_CMD_GR_GET_INFO: {u32 count, u64
+                                        ;   list, route}, list of {u32 index, u32 data}
+%define GR_TPCS         0x09            ; NV2080_CTRL_GR_INFO_INDEX_SHADER_PIPE_SUB_COUNT
+%define GR_SMS_A_TPC    0x20            ; ... LITTER_NUM_SM_PER_TPC
+%define V100_SMS        80
 
 extern gpu_init, gpu_alloc, gpu_dma_copy, gpu_submit_compute, gpu_fill_qmd_base
 extern gpu_sm_count, g_gpu
+extern v70_gpu_init, v70_gpu_alloc, v70_gpu_dma_copy, v70_gpu_submit_compute
+extern v70_gpu_fill_qmd_base, v70_g_gpu
 extern kputs, kputu, plat_clock_ns, plat_exit
 global gpu_family_linux
 
@@ -58,13 +76,45 @@ nv_boot:
     test rax,rax
     jns .ok
     cmp rax,-8                          ; /dev/nvidiaN is not this process's
+    je .next
+    cmp rax,NO_CHANNEL
+    je .other
+    cmp rax,NO_COMPUTE
+    je .other
+    cmp rax,NO_USERMODE
     jne .bad
-    mov edi,[rel g_gpu+G_FD_UVM2]
+    ; a GPU older than Turing: nothing is mapped yet, so the driver's files
+    ; closed is a clean start for the Volta code
+    mov edi,[rel g_gpu+G_FD_DEV]
     call close_fd
-    mov edi,[rel g_gpu+G_FD_UVM]
-    call close_fd
-    mov edi,[rel g_gpu+G_FD_CTL]        ; and with it the driver's client
-    call close_fd
+    call close_gpu
+    mov edi,ebx
+    call v70_gpu_init
+    test rax,rax
+    jns .volta
+    lea rcx,[rel v70_g_gpu]
+    mov [rel p_gpu],rcx
+    cmp rax,NO_USERMODE
+    jne .bad
+.other:
+    lea rdi,[k_other]
+    jmp .say
+.volta:
+    lea rcx,[rel v70_g_gpu]
+    mov [rel p_gpu],rcx
+    lea rcx,[rel v70_gpu_alloc]
+    mov [rel p_alloc],rcx
+    lea rcx,[rel v70_gpu_dma_copy]
+    mov [rel p_dma_copy],rcx
+    lea rcx,[rel v70_gpu_submit_compute]
+    mov [rel gpu_family_linux+GF_SUBMIT],rcx
+    lea rcx,[rel v70_gpu_fill_qmd_base]
+    mov [rel gpu_family_linux+GF_FILL_QMD],rcx
+    mov byte [rel g_volta],1
+    call volta_sms
+    jmp .ok
+.next:
+    call close_gpu
     inc ebx
     cmp ebx,64
     jb .try
@@ -87,7 +137,8 @@ nv_boot:
     call kputu
     lea rdi,[k_status]
     call kputs
-    mov edi,[rel g_gpu+G_LAST_ERR]
+    mov rax,[rel p_gpu]
+    mov edi,[rax+G_LAST_ERR]
     call kputu
     lea rdi,[k_nl]
 .say:
@@ -102,7 +153,8 @@ nv_boot:
     call kputu
     lea rdi,[k_sms]
     call kputs
-    mov edi,[rel gpu_sm_count]
+    call nv_sm_count
+    mov edi,eax
     call kputu
     lea rdi,[k_free]
     call kputs
@@ -111,10 +163,19 @@ nv_boot:
     shr rdi,20
     call kputu
     lea rdi,[k_mib]
+    lea rax,[k_mib70]
+    cmp byte [rel g_volta],0
+    cmovne rdi,rax
     call kputs
     xor eax,eax
     pop rbx
     ret
+close_gpu:                              ; nvrm.o's files but /dev/nvidiaN
+    mov edi,[rel g_gpu+G_FD_UVM2]
+    call close_fd
+    mov edi,[rel g_gpu+G_FD_UVM]
+    call close_fd
+    mov edi,[rel g_gpu+G_FD_CTL]        ; and with it the driver's client
 close_fd:
     mov eax,3
     syscall
@@ -127,11 +188,16 @@ nv_alloc:
 .f: test esi,1
     jz .a
     or esi,32                           ; GPU_ALLOC_CACHED
-.a: jmp gpu_alloc
+.a: jmp [rel p_alloc]
 
 nv_dma_copy:
     sub rsp,8
-    call gpu_dma_copy
+    call [rel p_dma_copy]
+    cmp byte [rel g_volta],0
+    je .ok
+    test rax,rax                        ; the Volta code's: 0, or a timeout
+    js gpu_silent
+.ok:
     mov eax,1
     add rsp,8
     ret
@@ -150,7 +216,7 @@ nv_wait:
 .l: mov ecx,4096
 .s: mov rax,[rbx]
     cmp rax,r12
-    jae .ok
+    jae nv_wait_ok
     pause
     dec ecx
     jnz .s
@@ -162,11 +228,12 @@ nv_wait:
     mov rcx,WAIT_NS
     cmp rax,rcx
     jb .l
+gpu_silent:
     lea rdi,[k_timeout]
     call kputs
     mov edi,5
     call plat_exit                      ; (does not return)
-.ok:
+nv_wait_ok:
     lfence
     mov eax,1
     pop r13
@@ -176,36 +243,88 @@ nv_wait:
 
 nv_sm_count:
     mov eax,[rel gpu_sm_count]
+    cmp byte [rel g_volta],0
+    jne .v
+    ret
+.v: mov eax,[rel g_volta_sms]
+    ret
+
+nv_volta:
+    movzx eax,byte [rel g_volta]
+    ret
+
+; g_volta_sms from the driver, as nvrm.o asks for its own GPUs (the Volta one
+; does not ask); a V100's if it does not say
+volta_sms:
+    push rbx
+    sub rsp,48
+    lea rbx,[rsp+32]
+    xor eax,eax
+    mov [rsp+16],rax
+    mov [rsp+24],rax
+    mov qword [rsp],2
+    mov [rsp+8],rbx
+    mov qword [rbx],GR_TPCS
+    mov qword [rbx+8],GR_SMS_A_TPC
+    mov edi,GR_GET_INFO
+    mov rsi,rsp
+    mov edx,32
+    call rm_control
+    test eax,eax
+    jnz .guess
+    mov eax,[rbx+4]
+    imul eax,[rbx+12]
+    lea ecx,[rax-1]
+    cmp ecx,1024
+    jb .r
+.guess:
+    mov eax,V100_SMS
+.r: mov [rel g_volta_sms],eax
+    add rsp,48
+    pop rbx
+    ret
+
+; rm_control(edi = command, rsi = parameters, edx = bytes) -> eax 0 | not 0: a
+; control call on the GPU's subdevice
+rm_control:
+    sub rsp,NVOS54_SIZE + 8
+    mov rcx,[rel p_gpu]
+    mov eax,[rcx+G_HROOT]
+    mov [rsp+NVOS54_HCLIENT],eax
+    mov eax,[rcx+G_HSUBDEV]
+    mov [rsp+NVOS54_HOBJECT],eax
+    mov [rsp+NVOS54_CMD],edi
+    mov dword [rsp+NVOS54_FLAGS],0
+    mov [rsp+NVOS54_PARAMS],rsi
+    mov [rsp+NVOS54_PARAMSSIZE],edx
+    mov dword [rsp+NVOS54_STATUS],0
+    mov edi,[rcx+G_FD_CTL]
+    mov rsi,IOCTL_NV_RM_CONTROL
+    mov rdx,rsp
+    mov eax,16                          ; ioctl
+    syscall
+    test rax,rax
+    js .r
+    mov eax,[rsp+NVOS54_STATUS]
+.r: add rsp,NVOS54_SIZE + 8
     ret
 
 ; () -> bytes: FB_HEAP_FREE less VRAM_RESERVE; three quarters of the memory if
 ; the driver does not say
 nv_vram_free:
     push rbx
-    sub rsp,NVOS54_SIZE + 32
-    lea rbx,[rsp+NVOS54_SIZE]           ; params (16 bytes), then the list
+    sub rsp,32
+    mov rbx,rsp                         ; params (16 bytes), then the list
     mov qword [rbx],1
     lea rax,[rbx+16]
     mov [rbx+8],rax
     mov qword [rax],FB_HEAP_FREE
-    mov eax,[rel g_gpu+G_HROOT]
-    mov [rsp+NVOS54_HCLIENT],eax
-    mov eax,[rel g_gpu+G_HSUBDEV]
-    mov [rsp+NVOS54_HOBJECT],eax
-    mov dword [rsp+NVOS54_CMD],FB_GET_INFO
-    mov dword [rsp+NVOS54_FLAGS],0
-    mov [rsp+NVOS54_PARAMS],rbx
-    mov dword [rsp+NVOS54_PARAMSSIZE],16
-    mov dword [rsp+NVOS54_STATUS],0
-    mov edi,[rel g_gpu+G_FD_CTL]
-    mov rsi,IOCTL_NV_RM_CONTROL
-    mov rdx,rsp
-    mov eax,16                          ; ioctl
-    syscall
-    test rax,rax
-    js .guess
-    cmp dword [rsp+NVOS54_STATUS],0
-    jne .guess
+    mov edi,FB_GET_INFO
+    mov rsi,rbx
+    mov edx,16
+    call rm_control
+    test eax,eax
+    jnz .guess
     mov eax,[rbx+20]
     shl rax,10
     jz .guess
@@ -214,26 +333,36 @@ nv_vram_free:
     xor eax,eax
     jmp .r
 .guess:
-    mov rax,[rel g_gpu+G_FB_SIZE]
+    mov rax,[rel p_gpu]
+    mov rax,[rax+G_FB_SIZE]
     mov rcx,rax
     shr rcx,2
     sub rax,rcx
-.r: add rsp,NVOS54_SIZE + 32
+.r: add rsp,32
     pop rbx
     ret
 
-section .rodata
+section .data
 align 8
-gpu_family_linux:
+gpu_family_linux:                       ; (GF_SUBMIT, GF_FILL_QMD: nv_boot, for Volta)
     dq k_family, k_isa, nv_preload, nv_boot
     dq nv_alloc, nv_dma_copy, gpu_submit_compute, nv_wait, gpu_fill_qmd_base, nv_vram_free
-    dq nv_sm_count
+    dq nv_sm_count, nv_volta
+p_gpu:      dq g_gpu                    ; the driver code in use: nvrm.o's, or v70_*
+p_alloc:    dq gpu_alloc
+p_dma_copy: dq gpu_dma_copy
+section .bss
+g_volta_sms: resd 1
+g_volta:    resb 1
+section .rodata
 k_family:   db "nvidia-linux", 0
-k_isa:      db "sm86", 0
+k_isa:      db "sm86 or sm70, the GPU's", 0
 k_ready:    db "gpu: NVIDIA's kernel driver, GPU ", 0
 k_sms:      db " of the host by PCI address, ", 0
 k_free:     db " SMs, ", 0
 k_mib:      db " MiB free for the model", 10, 0
+k_mib70:    db " MiB free for the model, Volta: kernels sm70", 10, 0
+k_other:    db "gpu: TIE has no kernels for this GPU: they are for an A10G, an L4, an L40S or a V100", 10, 0
 k_no_ctl:   db "gpu: cannot open /dev/nvidiactl: give the container a GPU (docker run --gpus all, nvidia.com/gpu: 1) on a host with NVIDIA's driver", 10, 0
 k_no_uvm:   db "gpu: cannot open /dev/nvidia-uvm (the host's nvidia-uvm module: modprobe nvidia-uvm, or nvidia-modprobe -u -c 0)", 10, 0
 k_no_dev:   db "gpu: no GPU this container may open (/dev/nvidia0, ...)", 10, 0

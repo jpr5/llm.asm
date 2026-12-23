@@ -7,7 +7,8 @@
 # (default), nvidia-ad10x, null (no GPU: every path but the GPU's, for a
 # test without one), or nvidia-linux: the same program on NVIDIA's own kernel
 # driver in place of VFIO (gpu/bm/linux/family.asm, upstream's nvrm.o), one
-# binary for GA10x and AD10x GPUs, an ordinary static executable that needs
+# binary for GA10x, AD10x and Volta GPUs (it carries the sm86 and the sm70
+# kernels and takes the card's), an ordinary static executable that needs
 # only /dev/nvidiactl, /dev/nvidia-uvm and /dev/nvidiaN.
 #
 # The same objects as the no-OS image (scripts/gpu/bm.sh builds them first):
@@ -49,7 +50,7 @@ if [ "$dir" = linux ]; then
 		nasm -f elf64 -DNVRM -I"$top/x86/baremetal/platform/" -I"$top/gpu/vfio/" -I"$top/gpu/bm/" "$top/gpu/vfio/$m.asm" -o "$out/$m.o"
 	done
 	ld -static -nostdlib -s -z noexecstack -o "$out/tie-gpu" "$out/plat.o" "$out/worker.o" "$bmo/engine.o" "$bmo/front_base.o" "$bmo/front_q35.o" "$bmo/math.o" "$bmo/family.o" \
-		"$top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o"
+		"$top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o" "$bmo/nvrm_v70.o"
 	echo "vfio: $out/tie-gpu ($fam, $(wc -c < "$out/tie-gpu" | tr -d ' ') bytes, sha256 $(sha "$out/tie-gpu"))"
 	exit 0
 fi

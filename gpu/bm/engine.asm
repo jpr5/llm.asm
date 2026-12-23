@@ -32,6 +32,10 @@
 ; loads the op runtime and asks it (ops_probe) whether a program serves
 ; the GGUF; if none does, the same memory takes upstream's engine for a
 ; Qwen3.5 file, and any other is refused.
+; On NVIDIA's own driver (scripts/gpu/bm.sh nvidia-linux) there is a third:
+; the op runtime with the sm70 pack, taken instead of the first when the
+; family says that the GPU is a Volta (GF_VOLTA). Upstream's Qwen3.5 engine
+; has no Volta kernels, so it does not stand in there.
 ;
 ; Sampling: temperature 0 is greedy, the GPU's own argmax (llm_ops returns
 ; it). Above 0 the logits of the last position (VRAM, written by the model
@@ -133,6 +137,18 @@
 %define BH_FILE         8
 %define BH_MEM          16
 %define BH_ENTRY        24
+; what this file reads in a loaded blob: offsets from its base (bt_*, below)
+%define BT_TEXT_END     0               ; the end of its code
+%define BT_LOGITS       8
+%define BT_VOCAB        16
+%define BT_TEMP         24
+%define BT_SMS          32
+%define BT_PROBE        40              ; the op runtime's from here on: 0 in
+%define BT_MODE         48              ; upstream's engine
+%define BT_DUMP         56
+%define BT_IMEND        64
+%define BT_PLE          72
+%define BT_PLE_SIZE     80
 %define BH_NRELOC       32
 %define BH_BASE         40
 %define BH_SIZE         64
@@ -274,6 +290,17 @@ engine_init:
     ;    the op runtime, or upstream's Qwen3.5 engine for a file no graph
     ;    program serves; one allocation that fits either
     lea r12,[rel blob]
+    lea rbx,[rel bt_ops]
+%ifdef BLOB70_FILE
+    lea rax,[rel GPU_FAMILY]
+    call [rax+GF_VOLTA]
+    mov [rel g_volta],al
+    test al,al
+    jz .pack
+    lea r12,[rel blob70]
+    lea rbx,[rel bt_ops70]
+.pack:
+%endif
     cmp qword [r12+BH_MAGIC],0
     je .bad_blob
     lea rax,[rel blob2]
@@ -289,25 +316,23 @@ engine_init:
     mov ecx,0x80000000
     cmp rax,rcx
     ja .no_low
-    mov qword [rel g_text_end],BLOB_TEXT_END
-    mov qword [rel g_sym_logits],BLOB_LOGITS
-    mov qword [rel g_sym_vocab],BLOB_VOCAB
-    mov qword [rel g_sym_temp],BLOB_TEMP
-    mov qword [rel g_sym_sms],BLOB_SMS
     call load_blob
     test rax,rax
     jnz .bad_blob
     cmp byte [rel g_exact],0
     je .probe
-    mov dword [r13+BLOB_MODE],PM_EXACT
+    mov rax,[rbx+BT_MODE]
+    mov dword [r13+rax],PM_EXACT
 .probe:
     mov rax,[rel g_ple]                 ; Qwen4's second file, in host memory
-    mov [r13+BLOB_PLE],rax
+    mov rcx,[rbx+BT_PLE]
+    mov [r13+rcx],rax
     mov rax,[rel g_ple+8]
-    mov [r13+BLOB_PLE_SIZE],rax
+    mov rcx,[rbx+BT_PLE_SIZE]
+    mov [r13+rcx],rax
     call fill_env
     mov rax,r13
-    add rax,BLOB_PROBE
+    add rax,[rbx+BT_PROBE]
     lea rdi,[rel g_env]
     call call_es                        ; does a graph program serve the GGUF?
     test rax,rax
@@ -316,6 +341,10 @@ engine_init:
     jne .no_exact
     ; none: upstream's Qwen3.5 engine in the same memory, from zero (for a
     ; Qwen3.5 file; it reads no other)
+%ifdef BLOB70_FILE
+    cmp byte [rel g_volta],0
+    jne .no_volta
+%endif
     lea rax,[rel fe_q35]
     cmp rax,[rel g_fe]
     jne .no_program
@@ -326,7 +355,7 @@ engine_init:
     call kputs
     mov rdi,r13
     mov rsi,r13
-    add rsi,[rel g_text_end]
+    add rsi,[rbx+BT_TEXT_END]
     mov edx,1                           ; PG_RW
     call pt_set
     test rax,rax
@@ -336,11 +365,7 @@ engine_init:
     xor eax,eax
     rep stosb
     lea r12,[rel blob2]
-    mov qword [rel g_text_end],BLOB2_TEXT_END
-    mov qword [rel g_sym_logits],BLOB2_LOGITS
-    mov qword [rel g_sym_vocab],BLOB2_VOCAB
-    mov qword [rel g_sym_temp],BLOB2_TEMP
-    mov qword [rel g_sym_sms],BLOB2_SMS
+    lea rbx,[rel bt_q35]
     call load_blob
     test rax,rax
     jnz .bad_blob
@@ -350,7 +375,7 @@ engine_init:
     ; times this (0: it assumes 80)
     lea rax,[rel GPU_FAMILY]
     call [rax+GF_SM_COUNT]
-    mov rcx,[rel g_sym_sms]
+    mov rcx,[rbx+BT_SMS]
     mov [r13+rcx],eax
     ; 3. the blob's environment (filled above)
     lea rdi,[rel s_blob]
@@ -363,17 +388,19 @@ engine_init:
     add rax,[r12+BH_ENTRY]
     lea rdi,[rel g_env]
     call call_es                        ; GGUF parse, weights to the GPU, graph
+    mov rbx,[rel g_bt]
     cmp qword [rel g_ops+LO_STEP],0
     je .no_ops
     ; the op runtime ends a turn it cannot go on with (a GPU timeout) by the
     ; id of <|im_end|>, which only ChatML has: the model's own end token
-    cmp qword [rel g_text_end],BLOB_TEXT_END
-    jne .info
+    mov rdx,[rbx+BT_IMEND]
+    test rdx,rdx
+    jz .info
     mov rax,[rel g_fe]
     mov rax,[rax+FE_DATA]
     mov eax,[rax+FI_EOS1]
     mov rcx,[rel g_blob]
-    mov [rcx+BLOB_IMEND],eax
+    mov [rcx+rdx],eax
 .info:
     lea rdi,[rel g_info]
     mov rax,[rel g_ops+56]              ; get_info
@@ -406,7 +433,7 @@ engine_init:
     ; the sampler's buffers: the logits' copy in coherent system memory (the
     ; copy engine writes it), the probabilities in host memory
     mov rax,[rel g_blob]
-    add rax,[rel g_sym_vocab]
+    add rax,[rbx+BT_VOCAB]
     mov rax,[rax]
     mov [rel g_vocab],rax
     ; a head whose output is not a number per token is an embedding model's
@@ -465,8 +492,8 @@ engine_init:
     jmp .say
 .no_ops:                                 ; (rax, rdx: the blob's answer)
     lea rdi,[rel s_no_ops]
-    cmp qword [rel g_text_end],BLOB_TEXT_END
-    jne .say                            ; upstream's engine gives none
+    cmp qword [rbx+BT_PROBE],0
+    je .say                             ; upstream's engine gives none
     cmp rax,-2
     jne .say
     mov rbx,rdx
@@ -474,6 +501,11 @@ engine_init:
 .no_exact:
     lea rbx,[rel s_no_exact]
     jmp .refuse
+%ifdef BLOB70_FILE
+.no_volta:
+    lea rbx,[rel s_no_volta]
+    jmp .refuse
+%endif
 .no_program:
     lea rbx,[rel s_no_program]
 .refuse:
@@ -769,9 +801,9 @@ parse_options:
     jmp .w
 .r: ret
 
-; load_blob(r12 = blob header, r13 = load address, zeroed, g_text_end set)
-; -> rax 0 | -1: the blob's image copied, its fixups applied, its code
-; read/execute; g_blob = r13
+; load_blob(r12 = blob header, r13 = load address, zeroed, rbx = its BT_*
+; table) -> rax 0 | -1: the blob's image copied, its fixups applied, its code
+; read/execute; g_blob = r13, g_bt = rbx
 load_blob:
     push r14
     push r15
@@ -805,9 +837,10 @@ load_blob:
     jmp .fix
 .fixed:
     mov [rel g_blob],r13
+    mov [rel g_bt],rbx
     mov rdi,r13                         ; code: read/execute; the rest stays read/write
     mov rsi,r13
-    add rsi,[rel g_text_end]
+    add rsi,[rbx+BT_TEXT_END]
     mov edx,3                           ; PG_CODE (mmu.asm)
     call pt_set
     test rax,rax
@@ -999,8 +1032,9 @@ gen_begin:
     ; upstream's decode path takes its single-token graph (logits whole in
     ; VRAM) whenever its temperature word is not 0 (the op runtime's word is
     ; read by nothing: its logits are always whole)
-    mov rax,[rel g_blob]
-    add rax,[rel g_sym_temp]
+    mov rax,[rel g_bt]
+    mov rax,[rax+BT_TEMP]
+    add rax,[rel g_blob]
     movzx ecx,byte [rel g_sample]
     mov [rax],ecx
     mov [rel g_req],rbx
@@ -1194,6 +1228,9 @@ s_no_front:     db "gpu engine: not starting: the model file could not be read: 
 s_no_front2:    db " (as a Qwen3.5 file: ", 0
 s_no_front3:    db ")", 10, 0
 s_no_program:   db "no graph program serves this model: a tensor it needs is missing (Qwen4: its PLE table, the second file), or of a type the GPU's kernels do not read", 10, 0
+%ifdef BLOB70_FILE
+s_no_volta:     db "no graph program serves this model on a Volta GPU (Tesla V100): its kernels read Q4_K and Q6_K matrices and no others: a Q4_K_M file of Qwen3, or of Llama or Mistral in fast mode", 10, 0
+%endif
 s_no_schema:    db "structured output (response_format) is not supported by the GPU engine", 0
 s_no_sampling:  db "sampling (temperature above 0) is not available: the GPU engine had no memory for the logits at boot; use temperature 0", 0
 s_fallback:     db "gpu engine: no graph program serves this model; upstream's Qwen3.5 engine instead", 10, 0
@@ -1202,6 +1239,21 @@ align 16
 blob:           incbin BLOB_FILE
 align 16
 blob2:          incbin BLOB2_FILE
+%ifdef BLOB70_FILE
+align 16
+blob70:         incbin BLOB70_FILE
+%endif
+align 8
+%macro BT_OPS 1                         ; (BT_* order)
+    dq %1_TEXT_END, %1_LOGITS, %1_VOCAB, %1_TEMP, %1_SMS
+    dq %1_PROBE, %1_MODE, %1_DUMP, %1_IMEND, %1_PLE, %1_PLE_SIZE
+%endmacro
+bt_ops:         BT_OPS BLOB
+%ifdef BLOB70_FILE
+bt_ops70:       BT_OPS BLOB70
+%endif
+bt_q35:         dq BLOB2_TEXT_END, BLOB2_LOGITS, BLOB2_VOCAB, BLOB2_TEMP, BLOB2_SMS
+                dq 0, 0, 0, 0, 0, 0
 
 section .bss
 alignb 16
@@ -1229,12 +1281,8 @@ g_probs:        resq 1
 g_rng:          resq 1
 g_temp:         resd 1
 g_topp:         resd 1
-g_text_end:     resq 1
+g_bt:           resq 1                  ; the loaded blob's offsets (BT_*)
 g_blob_mem:     resq 1                  ; the model engine's allocation
-g_sym_logits:   resq 1                  ; offsets of the loaded blob's symbols
-g_sym_vocab:    resq 1
-g_sym_temp:     resq 1
-g_sym_sms:      resq 1
 g_tok:          resd 1
 g_sample:       resb 1
 g_trim:         resb 1                  ; the reply's first piece loses its leading space
@@ -1242,4 +1290,5 @@ g_exact:        resb 1                  ; exact mode
 alignb 4
 g_exact_ask:    resd 1                  ; the host's word on the mode: 1 exact, 2 fast, 0 none
 g_cancel:       resb 1
+g_volta:        resb 1                  ; the GPU takes the sm70 pack
 g_on_es:        resb 1

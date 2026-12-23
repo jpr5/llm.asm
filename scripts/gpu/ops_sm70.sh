@@ -8,7 +8,10 @@
 #                               nvrm.o (NVIDIA's 580 driver, its ioctls), for
 #                               a V100 box; the "null" command form runs every
 #                               host path without a GPU
-# Volta has no GSP-RM firmware, so there is no bare-metal blob here: the
+#   build/gpu/ops_sm70/tops.blob  the same objects as a model engine blob, for
+#                               the GPU container on NVIDIA's driver
+#                               (scripts/gpu/bm.sh nvidia-linux)
+# Volta has no GSP-RM firmware, so no bare-metal image takes the blob: the
 # Volta GPU runs under NVIDIA's own driver. Upstream's objects are built in a
 # staging tree beside gpu/upstream/shared, unmodified; the GPU-independent
 # ones (GGUF reader, tokenizers, math, syscalls) are the sm86 dense tree's,
@@ -53,4 +56,11 @@ model="$out/prog.o $out/graph.o $out/qmd3.o $out/ops_pack.o $out/tok.o $out/prog
 # 3. the Linux program
 $LD -static -nostdlib -z noexecstack -o "$out/tieops" "$out/linux_main.o" $model \
 	"$d/tokenizer.o" "$v/nvrm.o" "$d/syscalls.o"
-ls -l "$out/tieops"
+
+# 4. the blob, as ops.sh links its own (the pack brings gpu_sm_count)
+nasm -Werror -f elf64 -I"$sh_/" -DBARE_METAL -o "$out/tokenizer_bm.o" "$sh_/tokenizer.asm"
+nasm -Werror -f elf64 $inc -DPACK_SM_COUNT -o "$out/blob_shim.o" "$top/gpu/bm/blob_shim.asm"
+$LD -static -nostdlib -q -z noexecstack --no-warn-rwx-segments -T "$top/gpu/bm/blob.ld" \
+	-o "$out/tops.elf" $model "$out/tokenizer_bm.o" "$out/blob_shim.o"
+python3 "$src/00-engine/baremetal/m3/m3_blob.py" "$out/tops.elf" "$out/tops.blob"
+ls -l "$out/tieops" "$out/tops.blob"

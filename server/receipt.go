@@ -333,8 +333,10 @@ func (rr *receiptRun) finish(d *Done, created int64) json.RawMessage {
 }
 
 // receiptRefused: the engine does not know the flag that asks for the
-// prompt's ids (the GPU engines), which it reports as a bad field.
+// prompt's ids (the Metal engine), which it reports as a bad field without
+// saying which. An engine that names its reason (the GPU engine on logprobs, a
+// chat with an embedding model) refuses something else.
 func receiptRefused(rr *receiptRun, err error) bool {
 	var ee *EngineError
-	return rr != nil && errors.As(err, &ee) && ee.Code == errField
+	return rr != nil && errors.As(err, &ee) && ee.Code == errField && (ee.Msg == "invalid request field" || ee.Msg == "unknown flags")
 }

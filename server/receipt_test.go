@@ -118,9 +118,16 @@ func TestReceiptOffAndRefused(t *testing.T) {
 	}
 	ask := `{"messages":[{"role":"user","content":"hi"}],"stream":true,"receipt":true}`
 	eng.prompt = nil // an engine that does not know the flag
-	eng.err = &EngineError{Code: errField, Msg: "flags"}
-	if code, got := postRaw(t, ts.URL, ask); code != 400 || !strings.Contains(got, "receipt_unavailable") {
-		t.Errorf("old engine: %d %s", code, got)
+	for _, msg := range []string{"invalid request field", "unknown flags"} { // the CPU engines' and the Metal engine's words
+		eng.err = &EngineError{Code: errField, Msg: msg}
+		if code, got := postRaw(t, ts.URL, ask); code != 400 || !strings.Contains(got, "receipt_unavailable") {
+			t.Errorf("%s: %d %s", msg, code, got)
+		}
+	}
+	eng.err = &EngineError{Code: errField, Msg: "logprobs are not supported by the GPU engine"} // the other field's refusal
+	other := strings.Replace(ask, `"stream":true`, `"logprobs":true`, 1)
+	if code, got := postRaw(t, ts.URL, other); code != 400 || !strings.Contains(got, "logprobs are not") || strings.Contains(got, "receipt") {
+		t.Errorf("another field refused: %d %s", code, got)
 	}
 	fast, eng := receiptServer(t, "fast-prompt")
 	if code, got := postRaw(t, fast.URL, ask); code != 400 || !strings.Contains(got, "TIE_EXACT=1") || eng.calls != 0 {

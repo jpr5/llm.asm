@@ -5,9 +5,9 @@
   answers.py run --url URL [--url URL ...] [--token T] [--model NAME] [--arithmetic V]
       sends a running server its model's requests and compares the answers;
       pass or fail per family. The server names its arithmetic version and its
-      model file; for one that cannot (docs/RECEIPTS.md: the GPU engines),
-      --model says which file it runs and, for an image without the metric,
-      --arithmetic which version it has. Answers of another version are not
+      model file; for one that cannot (docs/RECEIPTS.md: the Metal engine, and
+      the GPU engine on an embedding model), --model says which file it runs and,
+      for an image without the metric, --arithmetic which version it has. Answers of another version are not
       compared.
   answers.py run --server SRV --engine BIN [--engine35 BIN] --models DIR [--models DIR ...] [--only NAME]
       the same for every reference model found in DIR, one server after the
@@ -265,7 +265,8 @@ class Server:
     """What a running server says of itself, and its answers."""
 
     def __init__(self, url, token=None, arithmetic=None):
-        self.url, self.token, self.receipts, self.sha256, self.ple, self.said = url, token, True, None, None, arithmetic
+        self.url, self.token, self.sha256, self.ple, self.said = url, token, None, None, arithmetic
+        self.asks = ["logprobs", "receipt"]     # what a chat request asks for beside its body
         self.arithmetic, mode = None, None
         try:
             m = call(url, token, "/metrics", timeout=30).decode()
@@ -278,7 +279,12 @@ class Server:
             raise Refused("%s: %s" % (url, e))
         if mode and mode != "exact":
             raise Refused("%s runs in %s mode: start it with TIE_EXACT=1" % (url, mode))
-        r = self.chat({"messages": [{"role": "user", "content": "Hi"}], "max_tokens": 1})[1]
+        try:
+            r = self.chat({"messages": [{"role": "user", "content": "Hi"}], "max_tokens": 1})[1]
+        except Refused as e:
+            if "embedding model" not in str(e):
+                raise
+            r = None                            # the GPU engine: it answers /v1/embeddings alone
         if r:
             self.arithmetic, self.sha256, self.ple = r["arithmetic"], r["model"]["sha256"], r["model"].get("ple_sha256")
         if arithmetic and self.arithmetic and arithmetic != self.arithmetic:
@@ -288,28 +294,23 @@ class Server:
             raise Refused("%s does not say which arithmetic version it has: name it with --arithmetic" % url)
 
     def chat(self, body):
-        """The answer and its receipt; None, and no log-probabilities either,
-        from an engine that has none (the GPU engines)."""
-        if self.receipts:
+        """The answer and its receipt; None from an engine that has none.
+        Log-probabilities only where the server has them (the no-OS images and
+        the GPU engines do not)."""
+        while True:
             try:
-                d = json.loads(call(self.url, self.token, "/v1/chat/completions", dict(body, receipt=True, logprobs=True)))
-                if d.get("receipt"):
-                    return d, d["receipt"]
-                self.receipts = False       # a release from before receipts
-                return d, None
+                d = json.loads(call(self.url, self.token, "/v1/chat/completions", dict(body, **{k: True for k in self.asks})))
+                if "receipt" in self.asks and not d.get("receipt"):
+                    self.asks.remove("receipt")     # a release from before receipts
+                return d, d.get("receipt")
             except urllib.error.HTTPError as e:
                 t = e.read().decode("utf-8", "replace")
-                if e.code != 400 or "receipt" not in t:
+                no = next((k for k in self.asks if k in t), None) if e.code == 400 and "need exact mode" not in t else None
+                if not no:
                     raise Refused("%s: %d %s" % (self.url, e.code, t.strip()[:300]))
-                if "need exact mode" in t:
-                    raise Refused("%s: %s" % (self.url, t.strip()[:300]))
-                self.receipts = False
+                self.asks.remove(no)
             except OSError as e:
                 raise Refused("%s: %s" % (self.url, e))
-        try:
-            return json.loads(call(self.url, self.token, "/v1/chat/completions", body)), None
-        except urllib.error.HTTPError as e:
-            raise Refused("%s: %d %s" % (self.url, e.code, e.read().decode("utf-8", "replace").strip()[:300]))
 
     def answer(self, path, body):
         """The answer in the form the files have, without output's ids."""
@@ -505,7 +506,7 @@ def run(a):
         good = compare(srv, name, m, requests)
         results.append((m["family"], name, len(good), len(m["answers"])))
         if a.add:
-            what = "numbers" if m["requests"] in NUMBERS else "tokens" if srv.receipts else "text"
+            what = "numbers" if m["requests"] in NUMBERS else "tokens" if "receipt" in srv.asks else "text"
             m["disputed"] = [d for d in m.get("disputed", []) if d["kind"] != a.add]
             if len(good) < len(m["answers"]):
                 m["disputed"].append(entry(a, cpu, [r for r in m["answers"] if r not in good], what))

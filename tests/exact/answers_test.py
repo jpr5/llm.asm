@@ -104,6 +104,7 @@ M = models[NAME]
 
 class Fake(http.server.BaseHTTPRequestHandler):
     arithmetic, mode, receipts, metric, wrong, sha = M["arithmetic"], "exact", True, True, None, M["model"]["sha256"]
+    logprobs = True
 
     def log_message(self, *_):
         pass
@@ -122,7 +123,8 @@ class Fake(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         want = body.pop("receipt", False)
-        body.pop("logprobs", None)
+        if body.pop("logprobs", None) and not self.logprobs:
+            return self.send(400, b'{"error":{"code":"invalid_value","message":"engine rejected the request: logprobs and top_logprobs are not supported by the GPU engine"}}')
         if want and not self.receipts:
             return self.send(400, b'{"error":{"code":"receipt_unavailable","message":"receipts are not supported by this engine"}}')
         r = next((r for r, q in requests["chat"].items() if q["body"] == body), None)
@@ -144,6 +146,9 @@ for what, attrs, args, code, says in (
         ("another arithmetic version", {"arithmetic": "tie-exact/0.99"}, [], 2, "not compared"),
         ("a fast mode", {"mode": "fast"}, [], 2, "TIE_EXACT=1"),
         ("a model without references", {"sha": "f" * 64}, [], 2, "no reference answers"),
+        ("receipts without log-probabilities", {"logprobs": False}, [], 0, "PASS"),
+        ("receipts without log-probabilities, one wrong answer", {"logprobs": False, "wrong": "code"}, [], 1, "FAIL"),
+        ("neither", {"logprobs": False, "receipts": False}, ["--model", NAME], 0, "(text and counts)"),
         ("no receipts, no model named", {"receipts": False}, [], 2, "--model"),
         ("no receipts, the model named", {"receipts": False}, ["--model", NAME], 0, "(text and counts)"),
         ("no receipts, one wrong answer", {"receipts": False, "wrong": "long"}, ["--model", NAME], 1, "FAIL"),

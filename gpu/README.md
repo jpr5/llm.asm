@@ -136,9 +136,10 @@ user data's word the GPU image brings the network up before the engine
 (`ENGINE_LATE`, built by `bm.sh` into its own `main.o` and `metadata.o`; the
 CPU images' objects are unchanged). The console names the mode, on an L4 or
 L40S `gpu engine: family nvidia-ad10x, kernels sm89, exact mode (the CPU
-engines' bytes)`. Exact mode reads long prompts slowly (a 4,507-token request:
-20.0 s on an A10G, 3.1 s in fast mode). What was measured: docs/GPU-OPS.md,
-"Exact mode over HTTP".
+engines' bytes)`. Exact mode reads long prompts more slowly than fast mode: on
+an A10G, Qwen3-4B reads 4,096 tokens in 2.24 s (5.0 s in v0.8.3), against 0.8 s.
+What was measured: docs/GPU-OPS.md, "Exact mode over HTTP" and "Exact attention
+for long prompts".
 
 Requests run one at a time; the platform's API queues the rest (`queue=`).
 Embeddings and rerank are refused (404, "the served engine does not compute

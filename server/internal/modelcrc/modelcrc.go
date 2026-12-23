@@ -11,9 +11,14 @@
 //	8   u64  bytes of the model file
 //	16  u32  block size: a power of two, 4 KiB to 8 MiB
 //	20  u32  blocks: ceil(file bytes / block size)
-//	24  u32  0
+//	24  u32  bytes of a part, 0 for a model stored as one file
 //	28  u32  CRC32C of bytes 0..27 followed by the table
 //	32  u32  CRC32C of each block, in file order (the last one may be short)
+//
+// A bare-metal volume is FAT32, which holds no file of 4 GiB: a larger model
+// is stored there as MODEL.BIN, MODEL.BIN.2, MODEL.BIN.3 ..., each of the
+// length at offset 24 (a whole number of blocks); the last one may be
+// shorter. The sizes and the table are those of the whole file.
 //
 // A CRC32C finds accidental damage (a cut-short copy, zeroed or flipped
 // bytes); it is no defence against a deliberate change. That is the job of
@@ -38,6 +43,7 @@ const (
 	DefaultBlock = 64 << 10
 	MinBlock     = 4 << 10
 	MaxBlock     = 8 << 20
+	MaxParts     = 99 // files a model may be stored in on a bare-metal volume
 	// Suffix is appended to the model file's name: model.asmbin.crc. The
 	// bare-metal volume names it after the model file with the extension
 	// replaced: MODEL.BIN -> MODEL.CRC.
@@ -53,6 +59,7 @@ func Sum(b []byte) uint32 { return crc32.Checksum(b, table) }
 type Sidecar struct {
 	Size  int64
 	Block int
+	Part  int64 // bytes of a part, 0: one file
 	CRCs  []uint32
 }
 
@@ -78,11 +85,37 @@ func Parse(b []byte) (*Sidecar, error) {
 	if c != binary.LittleEndian.Uint32(b[28:]) {
 		return nil, fmt.Errorf("%w: its own CRC does not match", ErrDamaged)
 	}
-	s := &Sidecar{Size: int64(size), Block: int(bs), CRCs: make([]uint32, n)}
+	s := &Sidecar{Size: int64(size), Block: int(bs), Part: int64(binary.LittleEndian.Uint32(b[24:])), CRCs: make([]uint32, n)}
+	if s.Part != 0 && (s.Part%int64(bs) != 0 || s.Size <= s.Part || s.Parts() > MaxParts) {
+		return nil, fmt.Errorf("%w: parts of %d bytes", ErrDamaged, s.Part)
+	}
 	for i := range s.CRCs {
 		s.CRCs[i] = binary.LittleEndian.Uint32(b[HeaderBytes+4*i:])
 	}
 	return s, nil
+}
+
+// Parts is the number of files a bare-metal volume holds the model in.
+func (s *Sidecar) Parts() int64 {
+	if s.Part == 0 {
+		return 1
+	}
+	return (s.Size + s.Part - 1) / s.Part
+}
+
+// Split says the model is stored in parts of n bytes, when it is longer than that.
+func (s *Sidecar) Split(n int64) error {
+	if n <= 0 || n >= 1<<32 || n%int64(s.Block) != 0 {
+		return fmt.Errorf("part size %d: under 4 GiB and a multiple of the block size %d", n, s.Block)
+	}
+	s.Part = 0
+	if s.Size > n {
+		s.Part = n
+	}
+	if s.Parts() > MaxParts {
+		return fmt.Errorf("%d parts of %d bytes: at most %d", s.Parts(), n, MaxParts)
+	}
+	return nil
 }
 
 // Marshal is the check file's bytes.
@@ -93,6 +126,7 @@ func (s *Sidecar) Marshal() []byte {
 	binary.LittleEndian.PutUint64(b[8:], uint64(s.Size))
 	binary.LittleEndian.PutUint32(b[16:], uint32(s.Block))
 	binary.LittleEndian.PutUint32(b[20:], uint32(len(s.CRCs)))
+	binary.LittleEndian.PutUint32(b[24:], uint32(s.Part))
 	for i, c := range s.CRCs {
 		binary.LittleEndian.PutUint32(b[HeaderBytes+4*i:], c)
 	}

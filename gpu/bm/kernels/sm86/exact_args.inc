@@ -76,6 +76,7 @@ pack_forms_alloc:
     ; FMT_Q8E: int8 [MAX_CHUNK][max K], xs and xsum [max K / 32][MAX_CHUNK]
     mov rdi,r12
     imul rdi,rdi,MAX_CHUNK
+    mov [rel x_q8e_n],edi
     xor esi,esi
     call fam_alloc
     test rax,rax
@@ -328,6 +329,42 @@ a_x_attn_b:                             ; 8 tokens a CTA, a warp a token
     GRID eax,r8w,1
     ret
 
+; one token: the chunks' outputs and records in FMT_Q8E's int8 rows (nothing
+; reads those between a norm's readers and the output projection's quant)
+a_x_attn_c:
+    call a_x_attn
+    push rbx
+    push r12
+    mov eax,[rsi+ATA_KVSTRIDE]
+    add eax,512 * 512 - 1
+    shr eax,18
+    mov [rdi+0x1b0],eax                 ; chunks of the cache
+    mov ebx,[rsi+ATA_NKV]
+    mov dword [rcx+18*4],(128 << 16) | X_QMD_VERSION
+    GRID ebx,ax,1
+    imul eax,ebx
+    shl rax,11
+    mov r8,[rdx+OC_Q8E]
+    mov [rdi+0x1a0],r8
+    add r8,rax
+    mov [rdi+0x1a8],r8
+    mov r12,rdi
+    QNEW k_x_attn_m, 72, 0x1000, 128, 0, 0
+    test rax,rax
+    jz .r
+    mov rcx,rax
+    xor r8d,r8d
+.cp:                                    ; the same bank
+    mov rdx,[r12+0x160+r8]
+    mov [rax+256+0x160+r8],rdx
+    add r8d,8
+    cmp r8d,0x58
+    jb .cp
+    QG rcx, ebx, 1, 1
+.r: pop r12
+    pop rbx
+    ret
+
 a_x_swiglu:
     mov rax,[rsi+OPA_IN_VA]
     mov [rdi+0x160],rax
@@ -479,6 +516,26 @@ p_x_att_b:                              ; p_x_att, a group of 4, at most 65,536
     xor eax,eax
     ret
 
+p_x_att_c:                              ; p_x_att, a group of 4, a cache of whole
+    mov eax,[rdi+ATA_NKV]               ; tiles of 32 positions, at most 128 chunks,
+    shl eax,2                           ; whose outputs fit FMT_Q8E's rows
+    cmp eax,[rdi+ATA_NH]
+    jne .no
+    mov eax,[rdi+ATA_KVSTRIDE]
+    test eax,32 * 512 - 1
+    jnz .no
+    add eax,512 * 512 - 1
+    shr eax,18
+    cmp eax,128
+    ja .no
+    imul eax,[rdi+ATA_NKV]
+    imul eax,eax,2048 + 32
+    cmp eax,[rel x_q8e_n]
+    jbe p_x_att
+.no:
+    xor eax,eax
+    ret
+
 p_x_att:
     xor eax,eax
     cmp dword [rdi+ATA_HDIM],128
@@ -600,4 +657,6 @@ pack_derive_alt:
 
 section .bss
 g_dname:        resb 128
+alignb 4
+x_q8e_n:        resd 1                  ; bytes of FMT_Q8E's int8 rows
 section .text

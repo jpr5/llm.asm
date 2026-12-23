@@ -257,6 +257,34 @@ def t_attnb(rng):
     return ok
 
 
+def t_attnc(rng):
+    """one token, a CTA a chunk, and the merge (k_x_attn_c, k_x_attn_m)"""
+    k, L, ok = kern(), xtest.ref(), True
+    scale = np.float32(L.ref_att_scale(HD))
+    for nkv, start, maxseq in [(2, 0, 1024), (1, 40, 512), (1, 99, 512), (1, 511, 1024), (1, 1236, 2048)]:
+        nh = 4 * nkv
+        qkvd, CH, n = (nh + 2 * nkv) * HD, maxseq // 512, start + 1
+        x = rng.standard_normal((1, qkvd)).astype(np.float32)
+        kc = (rng.standard_normal((nkv, maxseq, HD)) * 2).astype(np.float32)
+        vc = rng.standard_normal((nkv, maxseq, HD)).astype(np.float32)
+        mem = xemu.Memory()
+        O = mem.zeros(nh * HD * 4, 0xA5)
+        p = (xemu.Params().q(0x160, O).q(0x168, mem.put(x)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc))
+             .q(0x180, state(mem, start, 1)).d(0x188, qkvd).d(0x18c, nh * HD).d(0x190, maxseq * HD * 4)
+             .f(0x194, float(scale)).d(0x198, 4).q(0x1a0, mem.zeros(nkv * CH * 2048, 0xA5))
+             .q(0x1a8, mem.zeros(nkv * CH * 32, 0xA5)).d(0x1b0, CH))
+        k.launch("k_x_attn_c", (nkv, CH, 1), 128, p.bytes(), mem, shmem=0x2400)
+        k.launch("k_x_attn_m", (nkv, 1, 1), 128, p.bytes(), mem, shmem=0x1000)
+        want = np.zeros((nh, HD), np.float32)
+        for h in range(nh):
+            q, o = np.ascontiguousarray(x[0, h * HD:(h + 1) * HD]), np.zeros(HD, np.float32)
+            L.ref_attend_head(xtest.ptr(q), xtest.ptr(np.ascontiguousarray(kc[h // 4, :n])),
+                              xtest.ptr(np.ascontiguousarray(vc[h // 4, :n])), n, HD, scale, 512, xtest.ptr(o))
+            want[h] = o
+        ok &= xtest.report("attn_c nkv=%d start=%d" % (nkv, start), mem.get(O, np.float32, nh * HD), want.ravel())
+    return ok
+
+
 def t_embed(rng):
     k = kern()
     ok = t_embed_q4k(rng)
@@ -431,7 +459,7 @@ def t_cv(rng):
     return ok
 
 
-GROUPS = {"cv": t_cv, "rope": t_rope, "rope_v": t_rope_v, "scale": t_scale, "attn": t_attn, "attnb": t_attnb, "embed": t_embed, "embed_q80": t_embed_q80, "swiglu": t_swiglu}
+GROUPS = {"cv": t_cv, "rope": t_rope, "rope_v": t_rope_v, "scale": t_scale, "attn": t_attn, "attnb": t_attnb, "attnc": t_attnc, "embed": t_embed, "embed_q80": t_embed_q80, "swiglu": t_swiglu}
 
 
 def main():

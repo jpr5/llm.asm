@@ -875,3 +875,347 @@ k_x_attn_b:
     %endrep
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
+
+; ----------------------------------------------------------------------------
+; k_x_attn_c, k_x_attn_m: one token (decode), a group of 4: every chunk of 512
+; positions in a CTA of its own, then the merge. The same steps.
+; k_x_attn_c: warp w reads the rows of tiles w, w + 4, .. from the cache
+;   (XB_DOTS 1); warp 0 the softmax; warp w the values 32 w .. 32 w + 31, a
+;   lane one value of each of the 4 queries. A chunk past the last position
+;   has nothing to do.
+;   grid = (nkv, chunks of the cache), block 128, shared 0x2400, regs 248
+;   c0: k_x_attn's, and [0x1a0] chunk outputs f32 [kv][chunk][4][128]
+;   [0x1a8] records [kv][chunk] {M [4], S [4]}  [0x1b0] u32 chunks of the cache
+; k_x_attn_m: a warp a query: M, L, a_c from the records (in shared, 8 bytes a
+;   chunk), out_i = fma(a_c, o_c,i, out_i) in chunk order; one chunk: out = o.
+;   grid = (nkv), block 128, shared 0x1000, regs 72; the same bank
+; ----------------------------------------------------------------------------
+align 256
+k_x_attn_c:
+    S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
+    S_S2R               R2, SR_CTAID_X, CTRL_WR(1, 1)
+    S_S2R               R15, SR_CTAID_Y, CTRL_WR(2, 1)         ; c
+    S_MOV_C0            R4, 0x180, CTRL_ALU(1)
+    S_MOV_C0            R5, 0x184, CTRL_ALU(6)
+    S_LDG_E             R7, R4, 20, CTRL_WR(3, 2)
+    S_NOP               CTRL_WAIT(15, 6)
+    S_IADD3_I           R7, R7, 1, RZ, CTRL_ALU(1)             ; n
+    S_SHL_I             R16, R15, 9, CTRL_ALU(6)               ; t0
+    S_ISUB_R            R17, R7, R16, CTRL_ALU(1)
+    S_ISETP_U32_R       CMP_GE, P0, R16, R7, CTRL_YLD(13)
+    S_EXIT              PRED_P0, CTRL_ALU(5)
+    S_IMIN_S32_I        R17, R17, 512, CTRL_ALU(1)             ; m
+    S_SHF_R_U32_I       R1, R0, 5, CTRL_ALU(1)                 ; warp
+    S_LOP3_I            R0, R0, 31, LOP3_AND, CTRL_ALU(6)      ; lane
+    S_SHF_R_U32_I       R30, R0, 3, CTRL_ALU(1)                ; group
+    S_LOP3_I            R31, R0, 7, LOP3_AND, CTRL_ALU(1)      ; l
+    S_LOP3_I            R36, R0, 1, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R37, R0, 2, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R38, R0, 4, LOP3_AND, CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_NE, P1, R36, 0, CTRL_ALU(1)
+    S_ISETP_U32_I       CMP_NE, P2, R37, 0, CTRL_ALU(1)
+    S_ISETP_U32_I       CMP_NE, P3, R38, 0, CTRL_ALU(1)
+    S_MOV_C0            R14, 0x194, CTRL_ALU(1)                ; scale
+    S_MOV_C0            R34, 0x190, CTRL_ALU(1)                ; KV head stride
+    S_MOV_I             R6, 0, CTRL_ALU(1)
+    S_MOV_C0            R10, 0x170, CTRL_ALU(1)
+    S_MOV_C0            R11, 0x174, CTRL_ALU(1)
+    S_MOV_C0            R12, 0x178, CTRL_ALU(1)
+    S_MOV_C0            R13, 0x17c, CTRL_ALU(1)
+    S_MOV_C0            R46, 0x168, CTRL_ALU(1)
+    S_MOV_C0            R47, 0x16c, CTRL_ALU(1)
+    S_IMAD_I            R44, R2, 512, R31, CTRL_ALU(6)
+    S_IMAD_R            R41, R2, R34, RZ, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R46, R44, 4, R46, CTRL_ALU(5)
+    S_IMAD_WIDE_U32_I   R10, R41, 1, R10, CTRL_ALU(2)          ; K head
+    S_IMAD_WIDE_U32_I   R12, R41, 1, R12, CTRL_ALU(4)          ; V head
+    %assign _q 0
+    %rep 4
+    %assign _m 0
+    %rep 4
+    %assign _s 0
+    %rep 4
+    S_LDG_E             (64 + 16 * _q + 4 * _m + _s), R46, (512 * _q + 32 * _m + 128 * _s), CTRL_WR(0, 1)
+    %assign _s (_s + 1)
+    %endrep
+    %assign _m (_m + 1)
+    %endrep
+    %assign _q (_q + 1)
+    %endrep
+    S_IADD3_I           R20, R17, 31, RZ, CTRL_ALU(6)
+    S_SHF_R_U32_I       R20, R20, 5, CTRL_ALU(1)               ; tiles
+    S_MOV_R             R21, R1, CTRL_ALU(1)
+    S_NOP               CTRL_ALU(5)
+    S_NOP               CTRL_WAIT(1, 2)
+.sc_lp:
+    S_ISETP_U32_R       CMP_GE, P0, R21, R20, CTRL_YLD(13)
+    S_BRA               .sc_done, PRED_P0, CTRL_ALU(5)
+    S_IMAD_I            R4, R21, 32, R16, CTRL_ALU(6)          ; rows t0 + 32 it + 8 g
+    S_IMAD_I            R4, R30, 8, R4, CTRL_ALU(6)
+    S_IMAD_I            R4, R4, 128, R31, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R4, R4, 4, R10, CTRL_ALU(6)
+    XB_DOTS 1
+    S_IMAD_I            R4, R21, 512, R6, CTRL_ALU(6)
+    S_IMAD_I            R4, R0, 16, R4, CTRL_ALU(6)
+    S_STS_128           R4, 0, 128, CTRL_RD(1, 2)
+    S_IADD3_I           R21, R21, 4, RZ, CTRL_WAIT(2, 6)
+    S_BRA               .sc_lp, PRED_PT, CTRL_ALU(5)
+.sc_done:
+    S_BAR_SYNC          CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_NE, P0, R1, 0, CTRL_YLD(13)
+    S_BRA               .v, PRED_P0, CTRL_ALU(5)
+    ; warp 0: the lanes' max over the whole groups of 32
+    S_SHF_R_U32_I       R35, R17, 5, CTRL_ALU(1)
+    S_IMAD_I            R4, R0, 16, R6, CTRL_ALU(1)
+    S_MOV_I             R39, 1, CTRL_ALU(5)
+    S_LDS_128           R24, R4, 0, CTRL_WR(0, 2)
+    S_NOP               CTRL_ALU(1)
+    S_NOP               CTRL_WAIT(1, 2)
+.mg_lp:
+    S_ISETP_U32_R       CMP_GE, P0, R39, R35, CTRL_YLD(13)
+    S_BRA               .mg_done, PRED_P0, CTRL_ALU(5)
+    S_IADD3_I           R4, R4, 512, RZ, CTRL_ALU(1)
+    S_IADD3_I           R39, R39, 1, RZ, CTRL_ALU(5)
+    S_LDS_128           128, R4, 0, CTRL_WR(0, 2)
+    S_NOP               CTRL_ALU(1)
+    S_NOP               CTRL_WAIT(1, 2)
+    S_FSETP_R           CMP_GT, P0, R24, 128, CTRL_ALU(1)
+    S_FSETP_R           CMP_GT, P4, R25, 129, CTRL_ALU(1)
+    S_FSETP_R           CMP_GT, P5, R26, 130, CTRL_ALU(1)
+    S_FSETP_R           CMP_GT, P6, R27, 131, CTRL_YLD(13)
+    S_FSEL_R            R24, R24, 128, P0, CTRL_ALU(1)
+    S_FSEL_R            R25, R25, 129, P4, CTRL_ALU(1)
+    S_FSEL_R            R26, R26, 130, P5, CTRL_ALU(1)
+    S_FSEL_R            R27, R27, 131, P6, CTRL_ALU(1)
+    S_BRA               .mg_lp, PRED_PT, CTRL_ALU(5)
+.mg_done:
+    XB_SOFTMAX
+    ; the record {M, S}
+    S_MOV_C0            R40, 0x1b0, CTRL_ALU(1)
+    S_MOV_C0            R52, 0x1a8, CTRL_ALU(1)
+    S_MOV_C0            R53, 0x1ac, CTRL_ALU(5)
+    S_IMAD_R            R40, R2, R40, R15, CTRL_ALU(6)
+    S_IMAD_I            R40, R40, 8, R30, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R52, R40, 4, R52, CTRL_ALU(6)
+    S_STG_E             R52, 0, R34, CTRL_RD(1, 1)
+    S_STG_E             R52, 16, R36, CTRL_RD(1, 1)
+    XB_PROBS
+.v:
+    S_BAR_SYNC          CTRL_ALU(6)
+    ; o: value d = lane + 32 warp, a row's 512 bytes apart; p_t of the 4 queries
+    S_IMAD_I            204, R1, 32, R0, CTRL_ALU(6)           ; d
+    S_IMAD_I            R4, R16, 128, 204, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R12, R4, 4, R12, CTRL_ALU(1)
+    S_MOV_R             202, R6, CTRL_ALU(1)
+    S_SHF_R_U32_I       200, R17, 5, CTRL_ALU(1)               ; whole tiles
+    S_LOP3_I            203, R17, 31, LOP3_AND, CTRL_ALU(1)    ; rows after them
+    S_MOV_I             201, 1, CTRL_ALU(1)
+    %assign _q 0
+    %rep 4
+    S_MOV_I             (192 + _q), 0, CTRL_ALU(1)
+    %assign _q (_q + 1)
+    %endrep
+    S_NOP               CTRL_ALU(5)
+.v_lp:
+    S_ISETP_U32_I       CMP_EQ, P0, 200, 0, CTRL_YLD(13)
+    S_BRA               .v_rest, PRED_P0, CTRL_ALU(5)
+    %assign _k 0
+    %rep 32
+    S_LDG_E             (32 + _k), R12, (512 * _k), CTRL_WR(0, 1)
+    %assign _k (_k + 1)
+    %endrep
+    %assign _k 0
+    %rep 32
+    S_LDS_128           (64 + 4 * _k), 202, (16 * _k), CTRL_WR(1, 1)
+    %assign _k (_k + 1)
+    %endrep
+    S_IADD3_I           200, 200, -1, RZ, CTRL_ALU(2)
+    S_NOP               CTRL_WAIT(3, 2)
+    %assign _k 0
+    %rep 32
+    %assign _q 0
+    %rep 4
+    S_FFMA_R            (192 + _q), (64 + 4 * _k + _q), (32 + _k), (192 + _q), CTRL_ALU(1)
+    %assign _q (_q + 1)
+    %endrep
+    %assign _k (_k + 1)
+    %endrep
+    S_IMAD_WIDE_U32_I   R12, 201, 16384, R12, CTRL_ALU(1)
+    S_IADD3_I           202, 202, 512, RZ, CTRL_ALU(5)
+    S_BRA               .v_lp, PRED_PT, CTRL_ALU(5)
+.v_rest:
+    S_ISETP_U32_I       CMP_EQ, P0, 203, 0, CTRL_YLD(13)
+    S_BRA               .v_done, PRED_P0, CTRL_ALU(5)
+    S_LDG_E             R32, R12, 0, CTRL_WR(0, 1)
+    S_LDS_128           R64, 202, 0, CTRL_WR(1, 2)
+    S_IADD3_I           203, 203, -1, RZ, CTRL_ALU(2)
+    S_NOP               CTRL_WAIT(3, 2)
+    %assign _q 0
+    %rep 4
+    S_FFMA_R            (192 + _q), (64 + _q), R32, (192 + _q), CTRL_ALU(1)
+    %assign _q (_q + 1)
+    %endrep
+    S_IMAD_WIDE_U32_I   R12, 201, 512, R12, CTRL_ALU(1)
+    S_IADD3_I           202, 202, 16, RZ, CTRL_ALU(5)
+    S_BRA               .v_rest, PRED_PT, CTRL_ALU(5)
+.v_done:
+    S_MOV_C0            R40, 0x1b0, CTRL_ALU(1)
+    S_MOV_C0            R52, 0x1a0, CTRL_ALU(1)
+    S_MOV_C0            R53, 0x1a4, CTRL_ALU(5)
+    S_IMAD_R            R40, R2, R40, R15, CTRL_ALU(6)
+    S_IMAD_I            R40, R40, 512, 204, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R52, R40, 4, R52, CTRL_ALU(6)
+    %assign _q 0
+    %rep 4
+    S_STG_E             R52, (512 * _q), (192 + _q), CTRL_ALU(1)
+    %assign _q (_q + 1)
+    %endrep
+    S_EXIT              PRED_PT, CTRL_ALU(5)
+    S_END_KERNEL
+
+align 256
+k_x_attn_m:
+    S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
+    S_S2R               R2, SR_CTAID_X, CTRL_WR(1, 1)
+    S_MOV_C0            R4, 0x180, CTRL_ALU(1)
+    S_MOV_C0            R5, 0x184, CTRL_ALU(6)
+    S_LDG_E             R7, R4, 20, CTRL_WR(2, 1)
+    S_MOV_C0            R40, 0x1b0, CTRL_ALU(1)
+    S_MOV_C0            R10, 0x1a8, CTRL_ALU(1)
+    S_MOV_C0            R11, 0x1ac, CTRL_ALU(1)
+    S_MOV_C0            R12, 0x1a0, CTRL_ALU(1)
+    S_MOV_C0            R13, 0x1a4, CTRL_ALU(1)
+    S_MOV_C0            R28, 0x160, CTRL_ALU(1)
+    S_MOV_C0            R29, 0x164, CTRL_ALU(1)
+    S_NOP               CTRL_WAIT(7, 6)
+    S_SHF_R_U32_I       R1, R0, 5, CTRL_ALU(1)                 ; query
+    S_LOP3_I            R0, R0, 31, LOP3_AND, CTRL_ALU(1)      ; lane
+    S_IADD3_I           R8, R7, 512, RZ, CTRL_ALU(1)
+    S_IMAD_R            R41, R2, R40, RZ, CTRL_ALU(6)          ; kv chunks
+    S_SHF_R_U32_I       R8, R8, 9, CTRL_ALU(1)                 ; chunks (n = R7 + 1)
+    S_IMAD_I            R42, R41, 512, R0, CTRL_ALU(6)
+    S_IMAD_I            R42, R1, 128, R42, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R12, R42, 4, R12, CTRL_ALU(1)          ; o_0 [query][lane]
+    S_IADD3_R           R43, R41, R0, RZ, CTRL_ALU(6)
+    S_IMAD_I            R43, R43, 8, R1, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R10, R43, 4, R10, CTRL_ALU(1)          ; record of chunk lane
+    S_IMAD_I            R44, R2, 512, R0, CTRL_ALU(6)
+    S_IMAD_I            R44, R1, 128, R44, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R28, R44, 4, R28, CTRL_ALU(1)          ; out
+    S_MOV_I             R9, 1, CTRL_ALU(1)
+    S_ISETP_U32_I       CMP_EQ, P3, R8, 1, CTRL_YLD(13)
+    S_BRA               .out, PRED_P3, CTRL_ALU(5)
+    ; the records to shared, 32 chunks at a time: {M, S} at 1024 query + 8 c
+    S_IMAD_I            R6, R1, 1024, RZ, CTRL_ALU(6)
+    S_IMAD_I            R4, R0, 8, R6, CTRL_ALU(1)
+    S_MOV_R             R5, R0, CTRL_ALU(6)
+.rc_lp:
+    S_ISETP_U32_R       CMP_LT, P0, R5, R8, CTRL_YLD(13)
+    S_LDG_E             R20, R10, 0, CTRL_WR(0, 1), PRED_P0
+    S_LDG_E             R21, R10, 16, CTRL_WR(0, 2), PRED_P0
+    S_NOP               CTRL_ALU(1)
+    S_NOP               CTRL_WAIT(1, 2)
+    S_STS               R4, 0, R20, CTRL_RD(1, 1), PRED_P0
+    S_STS               R4, 4, R21, CTRL_RD(1, 2), PRED_P0
+    S_IMAD_WIDE_U32_I   R10, R9, 1024, R10, CTRL_ALU(1)
+    S_IADD3_I           R5, R5, 32, RZ, CTRL_ALU(6)
+    S_ISUB_R            R22, R5, R0, CTRL_ALU(1)
+    S_IADD3_I           R4, R4, 256, RZ, CTRL_WAIT(2, 5)
+    S_ISETP_U32_R       CMP_LT, P0, R22, R8, CTRL_YLD(13)
+    S_BRA               .rc_lp, PRED_P0, CTRL_ALU(5)
+    S_LDS               R35, R6, 0, CTRL_WR(0, 1)              ; M
+    S_MOV_I             R34, 1, CTRL_ALU(5)
+    S_NOP               CTRL_WAIT(1, 2)
+.mm_lp:
+    S_IMAD_I            R4, R34, 8, R6, CTRL_ALU(6)
+    S_LDS               R20, R4, 0, CTRL_WR(0, 2)
+    S_NOP               CTRL_ALU(1)
+    S_NOP               CTRL_WAIT(1, 2)
+    XMAX                R35, R35, R20, P4
+    S_IADD3_I           R34, R34, 1, RZ, CTRL_ALU(6)
+    S_ISETP_U32_R       CMP_LT, P0, R34, R8, CTRL_YLD(13)
+    S_BRA               .mm_lp, PRED_P0, CTRL_ALU(5)
+    ; w_c, a lane a chunk, then L in order
+    S_IMAD_I            R4, R0, 8, R6, CTRL_ALU(1)
+    S_MOV_R             R5, R0, CTRL_ALU(6)
+.w_lp:
+    S_ISETP_U32_R       CMP_LT, P1, R5, R8, CTRL_ALU(1)
+    S_LDS_64            R20, R4, 0, CTRL_WR(0, 2)
+    S_NOP               CTRL_ALU(1)
+    S_NOP               CTRL_WAIT(1, 2)
+    S_FSUB_R            R20, R20, R35, CTRL_ALU(6)
+    XEXP                R20, R20, R48
+    S_FMUL_R            R20, R20, R21, CTRL_ALU(6)
+    S_STS               R4, 0, R20, CTRL_RD(1, 2), PRED_P1
+    S_IADD3_I           R5, R5, 32, RZ, CTRL_ALU(6)
+    S_ISUB_R            R22, R5, R0, CTRL_ALU(1)
+    S_IADD3_I           R4, R4, 256, RZ, CTRL_WAIT(2, 5)
+    S_ISETP_U32_R       CMP_LT, P0, R22, R8, CTRL_YLD(13)
+    S_BRA               .w_lp, PRED_P0, CTRL_ALU(5)
+    S_MOV_I             R36, 0, CTRL_ALU(1)                    ; L
+    S_MOV_I             R34, 0, CTRL_ALU(6)
+.l_lp:
+    S_IMAD_I            R4, R34, 8, R6, CTRL_ALU(6)
+    S_LDS               R20, R4, 0, CTRL_WR(0, 2)
+    S_IADD3_I           R34, R34, 1, RZ, CTRL_ALU(6)
+    S_ISETP_U32_R       CMP_LT, P0, R34, R8, CTRL_WAIT_YLD(1, 13)
+    S_FADD_R            R36, R36, R20, CTRL_ALU(1)
+    S_BRA               .l_lp, PRED_P0, CTRL_ALU(5)
+    ; a_c = fl(w_c / L)
+    S_IMAD_I            R4, R0, 8, R6, CTRL_ALU(1)
+    S_MOV_R             R5, R0, CTRL_ALU(6)
+.a_lp:
+    S_ISETP_U32_R       CMP_LT, P1, R5, R8, CTRL_ALU(1)
+    S_LDS               R20, R4, 0, CTRL_WR(0, 2)
+    S_NOP               CTRL_ALU(1)
+    S_NOP               CTRL_WAIT(1, 2)
+    XDIV                R20, R20, R36, R48
+    S_STS               R4, 0, R20, CTRL_RD(1, 2), PRED_P1
+    S_IADD3_I           R5, R5, 32, RZ, CTRL_ALU(6)
+    S_ISUB_R            R22, R5, R0, CTRL_ALU(1)
+    S_IADD3_I           R4, R4, 256, RZ, CTRL_WAIT(2, 5)
+    S_ISETP_U32_R       CMP_LT, P0, R22, R8, CTRL_YLD(13)
+    S_BRA               .a_lp, PRED_P0, CTRL_ALU(5)
+.out:
+    S_MOV_I             R34, 0, CTRL_ALU(1)
+    %assign _i 0
+    %rep 4
+    S_MOV_I             (24 + _i), 0, CTRL_ALU(1)
+    %assign _i (_i + 1)
+    %endrep
+    S_NOP               CTRL_ALU(5)
+.o_lp:
+    S_IMAD_I            R4, R34, 8, R6, CTRL_ALU(6)
+    %assign _i 0
+    %rep 4
+    S_LDG_E             (20 + _i), R12, (128 * _i), CTRL_WR(0, 1)
+    %assign _i (_i + 1)
+    %endrep
+    S_LDS               R30, R4, 0, CTRL_WR(0, 2), PRED_NP3
+    S_IADD3_I           R34, R34, 1, RZ, CTRL_ALU(1)
+    S_NOP               CTRL_WAIT(1, 2)
+    S_BRA               .one, PRED_P3, CTRL_ALU(5)
+    %assign _i 0
+    %rep 4
+    S_FFMA_R            (24 + _i), R30, (20 + _i), (24 + _i), CTRL_ALU(1)
+    %assign _i (_i + 1)
+    %endrep
+    S_IMAD_WIDE_U32_I   R12, R9, 2048, R12, CTRL_ALU(3)
+    S_ISETP_U32_R       CMP_LT, P0, R34, R8, CTRL_YLD(13)
+    S_BRA               .o_lp, PRED_P0, CTRL_ALU(5)
+    S_BRA               .st, PRED_PT, CTRL_ALU(5)
+.one:
+    %assign _i 0
+    %rep 4
+    S_MOV_R             (24 + _i), (20 + _i), CTRL_ALU(1)
+    %assign _i (_i + 1)
+    %endrep
+    S_NOP               CTRL_ALU(5)
+.st:
+    %assign _i 0
+    %rep 4
+    S_STG_E             R28, (128 * _i), (24 + _i), CTRL_ALU(1)
+    %assign _i (_i + 1)
+    %endrep
+    S_EXIT              PRED_PT, CTRL_ALU(5)
+    S_END_KERNEL

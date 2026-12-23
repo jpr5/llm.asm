@@ -83,7 +83,7 @@ options:
   - flag: --raw arm64,amd64
     status: untested
     what: Bare-metal images, no operating system.  A model over 4 GB is stored in parts and checked as one file.
-    notes: Needs `mtools`, `dosfstools` and `gdisk`. Written to `llm.asm/build/dist/my-model/raw/`. The same path builds our released raw images.
+    notes: Needs `mtools`, `dosfstools` and `gdisk`. Written to `llm.asm/build/dist/my-model/raw/`. The same path builds our released raw images.  The machine needs about 1.5 times the model file's size plus 2 GiB of memory.
   - flag: --ami
     status: untested
     what: A private AMI of each raw image, in your AWS account. With `--raw`.

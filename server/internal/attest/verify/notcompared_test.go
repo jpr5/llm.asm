@@ -29,6 +29,12 @@ func TestNotComparedIsSaid(t *testing.T) {
 			t.Errorf("no warning %q in\n%s", want, w)
 		}
 	}
+	bm, bmNonce := load(t, "azure-bm")
+	e := bmExpect(t, bmNonce)
+	e.ConfigSHA256 = ""
+	r := Verify(bm, e)
+	hasCheck(t, r, "warn", "PCR 2 not pinned")
+	hasCheck(t, r, "warn", "LLM.CFG NOT compared")
 	if w := warnings(Expect{Manifest: ev.Build, ServerSHA256: ev.Events[1].SHA256, SNPMeasurements: []string{awsMeasurement}}); strings.Contains(w, "ompared") || strings.Contains(w, "manifest") {
 		t.Errorf("everything was given, and still:\n%s", w)
 	}

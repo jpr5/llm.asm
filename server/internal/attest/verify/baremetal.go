@@ -301,7 +301,12 @@ func verifyBareMetal(r *Result, ev *attest.Evidence, quoted []int, exp Expect) {
 		r.add(ok, "boot image is the expected BOOTX64.EFI (Authenticode sha256 %s)", strings.Join(apps, ", "))
 	}
 
-	if exp.ConfigSHA256 != "" {
+	if exp.PCRs[2] == "" {
+		r.note("warn", "PCR 2 not pinned: it holds the drivers the firmware loaded, and one of somebody else's would run before the boot image without showing in PCR 4 (--pcr 2=%s)", ev.PCRs["2"])
+	}
+	if exp.ConfigSHA256 == "" {
+		r.note("warn", "LLM.CFG NOT compared with anything (--config)")
+	} else {
 		for _, e := range ev.Events {
 			if e.Name == "config" {
 				r.add(strings.EqualFold(e.SHA256, exp.ConfigSHA256), "measured LLM.CFG is the expected one")

@@ -773,6 +773,11 @@ which is refused), with a made-up GPU inside recorded evidence, and on a real ca
   `ATTEST_PCR` picks another of 8..15.
 - **Model file between hash and load**: the server hashes the file, then
   the engine opens it; mount it read-only (the image is read-only already).
+- **Settings are not measured** (container): the evidence covers files and keys,
+  not the environment or the command line the server was started with
+  (`TIE_EXACT`, `ENGINE_ARGS`, `TIE_VERIFY`, ...), and `mode` in it is only what
+  the server says. A signed receipt names the settings of its answer. The
+  bare-metal image measures its `LLM.CFG`.
 - **Per start, not per answer**: the evidence says what the server ran
   and that the connection ends in it, for as long as the connection is
   open. For a record of one answer that can be checked later, ask for a
@@ -834,7 +839,10 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   Authenticode digest of the `BOOTX64.EFI` given (`--image-digest` takes the
   digest instead). Nobody signs the event types in the log, so any digest in
   PCR 4 but the firmware's own marks (boot action, separator) counts as a
-  program that booted. `--config` refuses an
+  program that booted. PCR 2 holds the drivers the firmware loaded before the
+  image; pin it too (`--pcr 2=HEX`, from an instance you trust), since a driver
+  in the boot options would run first and not show in PCR 4. Warnings say when
+  PCR 2 or `LLM.CFG` was compared with nothing. `--config` refuses an
   `LLM.CFG` with a `token=` line (read as `cfg.asm` reads it), since the
   image would not have started with it.
 - **Receipts.** The image's [receipts](RECEIPTS.md) are unsigned: it makes

@@ -554,11 +554,21 @@ select {
 .bar-big span:last-child { border-right: 0; border-radius: 0 4px 4px 0; }
 .bar-small { width: 3px; background: var(--ember); }
 .bars figcaption { margin-top: 0.7rem; font-size: 0.88rem; color: var(--graphite); max-width: 80ch; }
-@media (max-width: 699px), (min-width: 900px) and (max-width: 1239px) { .bar-big span { font-size: 0; padding: 0; } }
 @media (min-width: 900px) {
   .bar-row { grid-template-columns: 16rem minmax(0, 1fr) 11rem; grid-template-areas: "name track total"; align-items: center; gap: 0 1.2rem; padding: 0; }
   .bar-total { text-align: right; }
   .bar-track { padding-block: 0.3rem; }
 }
+/* too narrow for the names side by side: a stack, built up from the kernel */
+@media (max-width: 699px), (min-width: 900px) and (max-width: 1239px) {
+  .bar-track { border-left: 0; border-bottom: 2px solid var(--ink); padding: 0; }
+  .bar { height: auto; }
+  .bar-big { flex-direction: column-reverse; }
+  .bar-big span, .bar-big span:first-child { flex: none; height: 2.1rem; border-right: 0; border-top: 2px solid var(--bg); padding-inline: 0.8rem; }
+  .bar-big span:first-child { height: 2.9rem; }
+  .bar-big span:last-child { border-top: 0; border-radius: 4px 4px 0 0; }
+  .bar-small { width: 100%; height: 3px; }
+}
+@media (min-width: 900px) and (max-width: 1239px) { .bar-row-tie { padding-top: 1.1rem; } }
 
 .foot-tm { display: block; font-size: 0.85rem; margin-top: 0.2rem; }

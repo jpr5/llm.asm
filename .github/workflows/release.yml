@@ -1608,7 +1608,19 @@ jobs:
         run: |
           helm lint --strict deploy/helm/tie
           helm package deploy/helm/tie --version "$VERSION" --app-version "$VERSION" -d build/chart
-          helm push "build/chart/tie-$VERSION.tgz" "oci://$REGISTRY/$OWNER/charts" 2>&1 | tee build/chart/push.log
+          # helm pushes the manifest by digest, reads it back and then tags it.
+          # ghcr.io can answer that read with 404 for a while ("failed to
+          # perform "Tag" on destination: ... not found"): push the same file
+          # again, which keeps its digest, for up to 150 s.
+          for WAIT in 10 20 30 40 50 0; do
+            RC=0
+            helm push "build/chart/tie-$VERSION.tgz" "oci://$REGISTRY/$OWNER/charts" > build/chart/push.log 2>&1 || RC=$?
+            cat build/chart/push.log
+            [ "$RC" != 0 ] || break
+            [ "$WAIT" != 0 ] || { echo "::error::helm push failed 6 times, last exit code $RC"; exit "$RC"; }
+            echo "::warning::helm push failed (exit code $RC), again in $WAIT s"
+            sleep "$WAIT"
+          done
           DIGEST=$(sed -n 's/^Digest: *//p' build/chart/push.log)
           case "$DIGEST" in sha256:*) ;; *) echo "::error::no digest from helm push"; exit 1 ;; esac
           cosign sign --yes "$REGISTRY/$OWNER/charts/tie@$DIGEST"

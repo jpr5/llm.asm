@@ -8,14 +8,16 @@ The engines read `.asmbin` files written by `scripts/export_weights.py`. Every d
 |---|---|---|
 | Qwen3 | ARM64, x86-64 | 4B ready-made, other sizes with `tie build` |
 | Qwen3.5 | ARM64, x86-64 | 4B ready-made, other sizes with `tie build` |
-| Qwen3, Qwen3.5 and Qwen3.6 mixture of experts | ARM64, x86-64 | engine only |
+| Qwen3-30B-A3B | ARM64, x86-64 | container with `tie build`, fast mode only |
+| Qwen3.5 and Qwen3.6 mixture of experts | ARM64, x86-64 | engine only |
 | Qwen4-35B-A3B | ARM64, x86-64, from source | engine only |
-| Qwen3-Embedding, Qwen3-Reranker | ARM64, x86-64 | engine only |
-| Llama 3.x, Qwen2.5, Mistral v0.3, Phi-4-mini | ARM64, x86-64 | engine only |
-| Qwen3-Next, Gemma 4, gpt-oss-20b, Nemotron 3 Nano, Granite 3.x and 4, SmolLM2 | ARM64, x86-64 | |
+| Qwen3-Embedding, Qwen3-Reranker | ARM64, x86-64 | with `tie build` |
+| Llama 3.x, Qwen2.5, Granite 4.1 | ARM64, x86-64 | container with `tie build`, files with 128-wide attention heads |
+| Mistral v0.3, Phi-4-mini | ARM64, x86-64 | engine only |
+| Qwen3-Next, Gemma 4, gpt-oss-20b, Nemotron 3 Nano, Granite 3.x, 4.0-H and 4.2, SmolLM2 | ARM64, x86-64 | |
 | Kev decision models | ARM64, x86-64 | |
 
-"Engine only" means the GPU engine runs the family from the command line ([docs/GPU-OPS.md](GPU-OPS.md)), and the GPU images don't serve it yet.
+"Engine only" means the GPU engine runs the family from the command line ([docs/GPU-OPS.md](GPU-OPS.md)), and serving it from a GPU image is not checked yet.  What was checked, file by file: [gpu/README.md](../gpu/README.md#what-the-images-serve).
 
 Apple GPUs: [METAL.md](METAL.md).
 

@@ -75,12 +75,11 @@ GCP G2; or `null` for testing without a GPU).
 puts that EFI, `LLM.CFG` (no token: `TIE_TOKEN` comes from the instance's
 user data), the model with its `MODEL.CRC`, the licences with `BUILD.JSON`
 (its `gpu` object: family, EFI sha256, firmware pin) and NVIDIA's firmware
-on one GPT disk. It takes Qwen3.5 GGUFs and Qwen3
-dense GGUFs whose tensors are F32, Q4_K and Q6_K (the types the sm86 pack
-has layouts for); the manifest's `gpu` object names the engine. Both run on
-TIE's op runtime (below); a Qwen3.5 file its program does not serve
-(`qwen35moe`, or projections of other types) runs on upstream's Qwen3.5
-engine, which the image carries too. Nothing GPU is built without `--gpu`, and a checkout
+on one GPT disk. It takes the GGUFs of the families with a graph program
+("What the images serve", below); the manifest's `gpu` object names the
+program. They run on TIE's op runtime; a Qwen3.5 file its program does not
+serve (projections of types the sm86 pack has no layout for) runs on
+upstream's Qwen3.5 engine, which the image carries too. Nothing GPU is built without `--gpu`, and a checkout
 without the GPU paths refuses it. `bm.sh image FAMILY
 GGUF OUT [LLM.CFG]` puts it on a GPT disk with `LLM.CFG`, the model as
 `MODEL.GGUF` and, for NVIDIA families, the firmware and licence
@@ -94,9 +93,10 @@ families' sticks (`gpu.yml`, `usb`). The layers, each behind one interface:
 | platform | TIE's `x86/baremetal/platform`, the same objects as `make baremetal-x86`: UEFI entry, memory, page tables, PCI (ECAM or ports, and `pci_assign.asm`: memory BARs the firmware left unassigned, placed in the parent bridge's windows, as on EC2 g6 / g6e), console, clock, cores | `plat_*`, `pci_*`, `kputs`, ... (docs/BAREMETAL.md) |
 | NIC | TIE's x86 drivers (ENA, netvsc, virtio-net, and gVNIC, ported from ARM: all four queue formats; run on Google Cloud's G2) | `nic.asm` records |
 | HTTP API | TIE's `http.asm` / `api.asm`: auth, limits, hardening | the engine interface |
-| GPU engine | `gpu/bm/engine.asm`: TIE's engine interface (`engine_load` .. `engine_step`): chat template, request loop, streaming, cancel, timing, sampling (TIE's CPU sampler, `shared/math.asm` `sample_top_p`, on the logits copied out of VRAM; temperature 0 is the GPU's argmax); loads the model engine blob below 2 GiB | `engine_*` (docs/BAREMETAL.md) |
-| model families | `gpu/bm/runtime/ops/families/<family>.asm`: a family as data, a graph program (tensors, activations, per-layer state, the forward pass as op calls) in NASM source that the macros of `gpu/bm/runtime/ops/opg.inc` write as the program's bytes; Qwen3 dense (`qwen3.asm`), Qwen3.5 (`qwen35.asm`) | the op vocabulary (`gpu/bm/runtime/ops/ops.inc`, [docs/GPU-OPS.md](../docs/GPU-OPS.md)) |
-| op runtime | `gpu/bm/runtime/ops/prog.asm` runs a program (GGUF, tokenizer, tensors and their layouts, buffers, decode graphs per regime, prefill chunks), `graph.asm` records its ops into graphs: picks each op's row in the pack, settles activation formats between producer and consumer (held producers, conversion rows), fuses pairs the pack has one kernel for; `tok.asm` (upstream's tokenizers); the layout of upstream's `00-engine/runtime/ops` (#509: docs/GPU-OPS.md, "Layout") | `hal/llm_ops.inc` (out), `bm_env` (in), `ops_probe` |
+| GPU engine | `gpu/bm/engine.asm`: TIE's engine interface (`engine_load` .. `engine_step`): request loop, streaming, cancel, timing, sampling (TIE's CPU sampler, `shared/math.asm` `sample_top_p`, on the logits copied out of VRAM; temperature 0 is the GPU's argmax); loads the model engine blob below 2 GiB | `engine_*` (docs/BAREMETAL.md) |
+| front end | `gpu/bm/front.asm`: every family's token ids and chat template, from the CPU engine's own sources (`shared/gguf.asm` built with `GG_TOK_ONLY`, `tokenizer.asm`, `pretok.asm`, `arch.asm`), in the CPU engine's two builds; `gpu/bm/frames.inc`: the worker protocol's prompts, SCORE and POINT | `gpu/bm/front.inc` (`FE_*`), `engine_frame` |
+| model families | `gpu/bm/runtime/ops/families/<family>.asm`: a family as data, a graph program (tensors, activations, per-layer state, the forward pass as op calls) in NASM source that the macros of `gpu/bm/runtime/ops/opg.inc` write as the program's bytes | the op vocabulary (`gpu/bm/runtime/ops/ops.inc`, [docs/GPU-OPS.md](../docs/GPU-OPS.md)) |
+| op runtime | `gpu/bm/runtime/ops/prog.asm` runs a program (GGUF, tokenizer, tensors and their layouts, buffers, decode graphs per regime, prefill chunks), `graph.asm` records its ops into graphs: picks each op's row in the pack, settles activation formats between producer and consumer (held producers, conversion rows), fuses pairs the pack has one kernel for; `tok.asm` (upstream's tokenizers, for `tieops`); the layout of upstream's `00-engine/runtime/ops` (#509: docs/GPU-OPS.md, "Layout") | `hal/llm_ops.inc` (out), `bm_env` (in), `ops_probe` |
 | graph encoder | `gpu/bm/runtime/ops/encoders/qmd3.asm`: NVIDIA's (QMD v3 launch chains, constant banks, pushbuffer submit) | `enc_*` / `ops_qmd` (docs/GPU-OPS.md, "Backends") |
 | kernel pack | `gpu/bm/kernels/<isa>/ops_pack.asm`: one table per ISA, op x weight type x layout x B class x family (x condition, predicate) -> kernel, registers, shared memory, block, argument writer, launch shape; each weight type's device layout. `sm86`: upstream's dense sm86 kernels (its decode GEMVs included) for the dense family, upstream's qwen35 kernels for Qwen3.5 (`kernels/sm86/qwen35_rows.inc`), exact mode's own kernels (`kernels/sm86/exact_*.inc`) | `pack_table`, `pack_layouts` (`ops.inc` `PE_*`, `PL_*`) |
 | model engine blob | the op runtime, programs, encoder and pack linked as one relocatable blob (`gpu/bm/blob.ld`, upstream's `m3/m3_blob.py`, `scripts/gpu/ops.sh`); and upstream's bare-metal Qwen3.5 engine (`00-engine/baremetal/qwen35`, `gpu/bm/q35blob.ld`) for the Qwen3.5 files no program serves | upstream's `hal/llm_ops.inc` table (model side) and `bm_env` (its GPU calls) |
@@ -149,8 +149,63 @@ What was measured: docs/GPU-OPS.md, "Exact mode over HTTP" and "Exact attention
 for long prompts".
 
 Requests run one at a time; the platform's API queues the rest (`queue=`).
-Embeddings and rerank are refused (404, "the served engine does not compute
-embeddings or rerank scores"), structured output too (400).
+`/v1/rerank` runs on every model with Qwen3's vocabulary (it is made for
+Qwen3-Reranker), `/v1/embeddings` on Qwen3-Embedding alone, which answers
+nothing else: the GPU's programs end in logits or in a vector, not both.
+Structured output is refused (400).
+
+### What the images serve
+
+On an A10G (AWS g5, NVIDIA's driver 610.43.02, December 22, 2026), each file
+served by the Go server with the container's engine (`tie-gpu`), and by the CPU
+server started with `--exact`.  Requests: five conversations (one sampled with
+a seed, one of about 1,500 tokens), three embeddings requests or two rerank
+requests.
+
+| File | Exact mode against the CPU server | Fast mode |
+|---|---|---|
+| Qwen3-4B, Qwen3.5-4B, Llama-3.2-3B, Granite-4.1-8B (Q4_K_M) | the same answers, 5 of 5 | sensible answers, a word or more different in 1 or 2 of 5 |
+| Qwen2.5-3B (Q4_K_M) | the same answers, 5 of 5 | see below |
+| Qwen3-Embedding-0.6B (Q8_0) | the same vectors, 3 of 3 | close, not the same bytes |
+| Qwen3-Reranker-0.6B (Q8_0) | the same scores, 2 of 2 | close, not the same bytes |
+| Mistral-7B v0.3 (Q4_K_M) | answers, not yet compared with the CPU server's | answers |
+| Qwen3-30B-A3B (Q4_K_M) | does not start | `tieops`' token ids for one prompt; answers all five |
+
+The no-OS image on g5.xlarge gave the CPU server's bytes in exact mode for
+Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B.  The other new families build and
+are not booted yet.  Not run through either on a GPU yet: Phi-4-mini,
+Qwen3.5-35B-A3B, Qwen4-35B-A3B.  `docker run` itself was not run with these files.
+
+- Attention heads must be 128 values wide.  Files with other heads
+  (Llama-3.2-1B, Granite-3.1-2B, Qwen2.5-0.5B: 64) do not start, and `tie
+  build --gpu` refuses them.
+- Qwen2.5-3B in fast mode wrote nonsense for short prompts on the A10G: some
+  CTAs of a Q4_K prompt GEMM read shared memory they had not written.  The
+  launch now avoids that split (`kq_ctas`, `gpu/bm/kernels/sm86/ops_pack.asm`).
+  Checked on the SASS emulator, not on a GPU yet.
+- Mixtures of experts and Qwen4 run in fast mode only.
+- Qwen4 needs its PLE table, a second file: container only (`tie build ...
+  --ple FILE`).  None of the Qwen4 files looked at both has only tensor types the
+  GPU engine reads and leaves room on a 24 GB card.
+
+A prompt has the CPU engine's token ids: the front end is the CPU engine's
+tokenizer and chat template code, and the container's Go server renders a
+conversation from the same READY frame. `gpu/vfio/front_test.py` checks that
+without a GPU: the Go server's own frames for a set of conversations, a rerank
+and an embeddings request, as ids on the CPU engine and on `tie-gpu`
+(`scripts/gpu/vfio.sh null`), and the no-OS image's rendering of the same
+messages (`build/gpu/vfio/null/front`):
+
+```sh
+(cd server && go build -o ../build/server .) && make inference build/asm-llm-qwen35 && sh scripts/gpu/vfio.sh null
+echo 1 > /sys/kernel/mm/hugepages/hugepages-1048576kB/nr_hugepages    # root; without --gpu: no hugepage
+python3 gpu/vfio/front_test.py --server build/server --cpu build/asm-llm --cpu35 build/asm-llm-qwen35 \
+  --front build/gpu/vfio/null/front --gpu build/gpu/vfio/null/tie-gpu MODEL.gguf ...
+```
+
+Exact mode: the dense families, the embedding model and the reranker. The
+mixtures of experts and Qwen4 have no exact rows yet: asked for exact mode,
+the engine does not start and the console says so.
 
 The model engines prefill it in chunks of up to 512 tokens themselves.
 
@@ -170,13 +225,9 @@ every host path without a GPU. `scripts/gpu/trace/` records an engine's
 launch stream without a GPU and compares two (docs/GPU-OPS.md,
 "Verification").
 
-The op runtime also runs Qwen2.5, Llama 3.x, Mistral, Granite dense, Phi-4-mini,
-Qwen3-Embedding, Qwen3-Reranker, the Qwen3 and Qwen3.5 mixtures of experts and
-Qwen4 through `tieops` (docs/GPU-OPS.md); the images do not serve them yet.
-
-Not yet: more than one request at a time on the GPU, those families in the
-images, structured output, and exact mode for the mixtures of experts
-(docs/GPU-OPS.md, "Next").
+Not yet: more than one request at a time on the GPU, structured output,
+`logprobs` and `logit_bias`, embeddings from a chat model, and exact mode for
+the mixtures of experts (docs/GPU-OPS.md, "Next").
 
 A row of `scripts/dist/models.tsv` lists the GPU families it is released
 for as forms `gpu-FAMILY` (as `tie build` writes them for a model of your
@@ -268,25 +319,27 @@ family, the program's sha256, the firmware pin and the front end). Nothing
 GPU is built without `--gpu`.
 
 It takes the GGUFs the disk takes (`tie build` checks them the same
-way): Qwen3.5, and Qwen3 dense of F32 / Q4_K / Q6_K tensors. The model is one file in the image,
-mapped whole: no parts and no FAT32 limit, and its check file covers all
-of it.
+way). The model is one file in the image, mapped whole: no parts and no FAT32
+limit, and its check file covers all of it. A file larger than half the
+host's memory is read as it is uploaded instead of ahead. A Qwen4 model's
+second file (its PLE table) goes in with `tie build ... --ple FILE`:
+`/model/ple.gguf`, `PLE_PATH`, the worker's `--ple`.
 
 **The worker** (`gpu/vfio/worker.asm`) sits on the engine interface
 (`engine_load` .. `engine_step`), as the platform's HTTP API does on the
 no-OS image:
 
-- READY is the v3 layout: the vocabulary and the template's token ids come
-  from the GGUF's `tokenizer.ggml.tokens`, so the server renders the chat
-  template as for a Qwen3.5 model. The worker reads the messages back out of
-  the GENERATE segments and gives them to `engine_start`, which renders the
-  same template itself (so the GPU sees the no-OS image's tokens). A prompt
-  that is not a conversation in that template (raw text or token
-  segments) is refused: the engine has no raw-prompt entry. One CHAT
-  segment is one user message.
-- TOKEN frames carry each token's bytes with the id 0xFFFFFFFF: the engine
-  gives bytes, not ids. The server uses ids only for templates of its own
-  (`archtmpl.go`), logprobs and speculative decoding.
+- READY is the CPU engine's for the same file, so the server renders the
+  model's own chat template, whichever family it is of.
+- The segments of a GENERATE (token ids, text, a CHAT turn), a SCORE or a
+  POINT become ids through the front end, as in the CPU engine's worker. A raw
+  prompt is served like any other.
+- SCORE (`/v1/rerank`, `/v1/decide`) runs on every model that writes tokens,
+  with the CPU engine's arithmetic over the logits. The GPU's cache has no way
+  back to an earlier position, so each group reads the shared prefix again.
+  POINT (`/v1/embeddings`) runs on an embedding model.
+- TOKEN frames carry each token's id and bytes; PROMPT frames the prompt's ids
+  when they are asked for.
 - CANCEL and EOF are polled between tokens and between prompt chunks
   (`GR_POLL`); the fatal errors (version, length, truncated frame, any frame
   but CANCEL during a request) end the worker with status 5, as the CPU
@@ -298,8 +351,8 @@ no-OS image:
 - Refused, never ignored, each with ERROR 5 and its reason, which the
   server answers as 400 "engine rejected the request: ... is not supported
   by the GPU engine": `logprobs` / `top_logprobs`, `logit_bias`,
-  `response_format` (structured output), `/v1/decide` and `/v1/rerank`
-  (SCORE), `/v1/embeddings` and `/v1/systemone` (POINT), speculative
+  `response_format` (structured output), POINT on a model that is not an
+  embedding model, everything but POINT on one, speculative
   decoding (SPEC), a GENERATE without RESET (continuing a cached
   conversation), and a temperature above 0 without a seed. In a stream
   the server has already sent its head, so the refusal arrives as an SSE

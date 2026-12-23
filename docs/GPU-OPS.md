@@ -281,8 +281,9 @@ second GGUF, whose tensors `gguf_index` lists after the model's with layout
 `LAY_HOST` (not uploaded; the VA is the host address of the mapping);
 `ops.inc`'s out slots for ops 20-26; the keys `ldx=` (`conv_l2`, `hc_act`,
 `hc_add`) and `ldz=` (`gated_norm`) and `delta`'s A6. Metal reads each
-activation's row stride itself and ignores them. The bare-metal engine has
-no second file: a Qwen4 file is not served there (`ops_probe`: the table is
+activation's row stride itself and ignores them. The GPU container maps the
+table with `--ple` (the server's `PLE_PATH`); the no-OS disk has no place for a
+second file, so a Qwen4 file is not served there (`ops_probe`: the table is
 missing).
 
 Memory (a full-size Q4_K_M file, not one of Qwen's or Unsloth's; a trace of its header): the weights 20.49 GiB
@@ -2357,7 +2358,10 @@ it); the ids end with `<|endoftext|>`, the token `--embed` appends.
 
 Tokenizers: a file `gg_parse` does not take (Mistral's SentencePiece,
 Granite's and Phi's vocabularies) is served with its vocabulary alone
-(`tok_vocab_init`): ids in, pieces out; the host tokenizes.
+(`tok_vocab_init`): ids in, pieces out; the host tokenizes. That is `tieops`:
+the images' engine makes every family's ids itself, with the CPU engine's own
+tokenizers and chat templates (`gpu/bm/front.asm`; gpu/README.md, "What the
+images serve").
 
 On an A10G (g5.xlarge) and an L4 (g6.xlarge), Fri Dec 18, 2026 (session
 gpu1; NVIDIA 610.43.02; llama.cpp's latest release, v1.2.0, built there with

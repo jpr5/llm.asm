@@ -250,7 +250,7 @@ A GPU family plugs in the same way: a driver that reads the records of the group
 
 ## Reference answers
 
-The golden suite checks operations. The reference answers check whole requests: `tests/exact/answers/` holds, for each model family, a small public model file (repository, revision, size, SHA-256; never the file), a few fixed requests, and what exact mode answers to them. For a chat these are the output's token ids, the SHA-256 of their log-probabilities (binary64, as the server gives them), the prompt's token count and fingerprint, the finish reason, the text and its SHA-256. The log-probabilities matter: other arithmetic changes them long before it changes a token. For embeddings it is the SHA-256 of each vector's 32-bit floats, for reranking the scores. Every file carries the version of the arithmetic.
+The golden suite checks operations. The reference answers check whole requests: `tests/exact/answers/` holds, for each model family, a small public model file (repository, revision, size, SHA-256; never the file), a few fixed requests, and what exact mode answers to them. For a chat these are the output's token ids, the SHA-256 of their log-probabilities (binary64, as the server gives them), the prompt's token count and fingerprint, the finish reason, the text and its SHA-256. The log-probabilities matter: other arithmetic changes them long before it changes a token. For embeddings it is the SHA-256 of each vector's 32-bit floats, for reranking the scores, for `/v1/decide` the options' log-probabilities, for Kev's `/v1/systemone` the head's logits. Every file carries the version of the arithmetic.
 
 The requests: a short prompt, a conversation (an old answer in the prompt), code (tabs and newlines), a sampled answer with a seed, and a prompt of about 1,700 tokens, which crosses the attention's 512-position chunks three times. `requests.json` has them. gpt-oss puts the date in its prompt, so its requests fix it (`prompt_date`).
 
@@ -295,14 +295,14 @@ After a new version: `answers.py record` with one engine, `answers.py run --add`
 | SmolLM2 | yes | no | no | no | covered | smollm2-135m-instruct-q8_0: arm64, x86-64 |
 | Gemma 4 E2B, E4B, 12B, 31B | yes | no | no | no | covered | gemma-4-12b-it-q4_k_m: arm64, x86-64; gemma-4-e2b-it-q4_k_m: arm64, x86-64 |
 | Nemotron 3 Nano 4B | yes | no | no | no | covered | nemotron-3-nano-4b-q4_k_m: arm64, x86-64 |
-| Kev decision models | yes | no | no | no | missing | kev-0.8b-q8_0, made by scripts/tie build --row kev-0.8b-q8_0, on a 16 GB machine of each CPU type (GitHub's runners have that); needs requests for /v1/decide and /v1/systemone |
+| Kev decision models | yes | no | no | no | covered | kev-0.8b-q8_0: arm64, x86-64 |
 | Qwen3-30B-A3B | yes | refuses to start | no | no | covered | qwen3-30b-a3b-q4_k_m: arm64, x86-64 |
-| Qwen3.5 and Qwen3.6 MoE | yes | refuses to start | no | yes | missing | unsloth/Qwen3.6-35B-A3B-GGUF UD-Q4_K_M, 22.1 GB, on a 64 GB machine of each CPU type |
-| Qwen3-Next | yes | no | no | no | missing | unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF Q4_K_M, on a 128 GB machine of each CPU type |
-| Qwen4 | yes | refuses to start | no | yes | missing | unsloth/Qwen4-35B-A3B-GGUF UD-Q4_K_M, 35.2 GB in two files, on a 64 GB machine of each CPU type |
+| Qwen3.5 and Qwen3.6 MoE | yes | refuses to start | no | yes | covered | qwen3.6-35b-a3b-ud-q4_k_m: arm64, x86-64 |
+| Qwen3-Next | yes | no | no | no | missing | unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF Q4_K_M, on a 128 GB machine of each CPU type (r8g.4xlarge and r7i.4xlarge: $2.00 an hour together, on demand in us-west-2, December 2026) |
+| Qwen4 | yes | refuses to start | no | yes | covered | qwen4-35b-a3b-ud-q4_k_m: arm64, x86-64 |
 | gpt-oss | yes | no | no | no | covered | gpt-oss-20b-mxfp4: arm64, x86-64 |
-| Gemma 4 26B-A4B | yes | no | no | no | missing | ggml-org/gemma-4-26B-A4B-it-GGUF Q8_0, on a 64 GB machine of each CPU type |
-| Nemotron 3 Nano 30B-A3B | yes | no | no | no | missing | unsloth/Nemotron-3-Nano-30B-A3B-GGUF Q4_K_M, 24.6 GB, on a 64 GB machine of each CPU type |
+| Gemma 4 26B-A4B | yes | no | no | no | covered | gemma-4-26b-a4b-it-q8_0: arm64, x86-64 |
+| Nemotron 3 Nano 30B-A3B | yes | no | no | no | covered | nemotron-3-nano-30b-a3b-q4_k_m: arm64, x86-64 |
 
 What the table does not say:
 

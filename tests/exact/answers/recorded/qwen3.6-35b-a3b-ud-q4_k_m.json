@@ -1,0 +1,82 @@
+{
+ "family": "qwen35moe",
+ "arithmetic": "tie-exact/0.1",
+ "model": {
+  "repo": "unsloth/Qwen3.6-35B-A3B-GGUF",
+  "revision": "a483e9e6cbd595906af30beda3187c2663a1118c",
+  "file": "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf",
+  "bytes": 22134528992,
+  "sha256": "ac0e2c1189e055faa36eff361580e79c5bd6f8e76bffb4ce547f167d53e31a61"
+ },
+ "requests": "chat",
+ "answers": {
+  "capital": {
+   "prompt_tokens": 24,
+   "output_tokens": 7,
+   "finish_reason": "stop",
+   "text": "The capital of France is Paris.",
+   "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
+   "prompt_sha256": "435594adc3f704227aba5d9c10f475fef5fc84eba7eec057cf0f865ca56e5f4b",
+   "logprobs_sha256": "2a42aa8191eba901db3e6b6f290d2c3b64c49c312436177ef9748193abeba61b",
+   "output": [760, 6511, 314, 9338, 369, 11751, 13]
+  },
+  "turns": {
+   "prompt_tokens": 58,
+   "output_tokens": 3,
+   "finish_reason": "stop",
+   "text": "13.",
+   "text_sha256": "352e15aaca7dcf8dec5093dacd9256df4d66ba8677558e1cbba32c709cadeece",
+   "prompt_sha256": "dc6361e5f989648e087e2b20cf7df2cec96e99b9ae6d606cb1ef81ef94df468f",
+   "logprobs_sha256": "c7384bb81c4937e9649a3f7584154b750fff59234517be5a0746058042b49b81",
+   "output": [16, 18, 13]
+  },
+  "code": {
+   "prompt_tokens": 29,
+   "output_tokens": 16,
+   "finish_reason": "stop",
+   "text": "```python\ndef f(x):\n    return x + 1\n```",
+   "text_sha256": "4a2cbc7458ae29d1ed464fb34428e03694a14854e2274c7f73f839e05348da24",
+   "prompt_sha256": "8ba2fcc2d818be1f736878269ca780711699c7d5c46aa684a2a7da168930b4de",
+   "logprobs_sha256": "a5791ca316838eb51bf12af9e7b6a3c9f8aa1270fa454886ab9853c0a530cc41",
+   "output": [71093, 12305, 198, 727, 281, 2007, 1590, 198, 262, 460, 830, 478, 220, 16, 198, 71093]
+  },
+  "sampled": {
+   "prompt_tokens": 29,
+   "output_tokens": 48,
+   "finish_reason": "length",
+   "text": "The barista smiled warmly as the hermit crab scuttled onto the counter to claim its usual spot by the window. With a delicate pinch, it tapped the glass for one more sip of the spilled espresso, savoring the last",
+   "text_sha256": "26511f0f93d6f03c4c19608510a80d71315591e25ece3b6bf5141232fbd5eae8",
+   "prompt_sha256": "bf40cd5f88876e5555d9e2542e7b2a86b7555da5229a957e2b23be03500b6760",
+   "logprobs_sha256": "604c741c315e44dd80cd149dc3766ecdd4e0407e307d55e064de880eabc8f167",
+   "output": [760, 3498, 8814, 29547, 93040, 430, 279, 1024, 1701, 57406, 1100, 20192, 806, 8366, 279, 5373, 310, 3591, 1141, 13087, 7458, 539, 279, 3136, 13, 2985, 264, 34036, 47589, 11, 424, 46810, 279, 8720, 364, 799, 777, 45057, 314, 279, 70543, 63214, 11, 274, 3185, 286, 279, 1483]
+  },
+  "long": {
+   "prompt_tokens": 1671,
+   "output_tokens": 10,
+   "finish_reason": "stop",
+   "text": "Section 20 mentions 62 hours.",
+   "text_sha256": "deb104028eed030dcad3cea2d74923ecae3a6a1c2c8dbb3798ca00b677da52b0",
+   "prompt_sha256": "892ae06666cd4b71adec0288d12b98d3b35bbe472868238b0e873f0eaa8ed238",
+   "logprobs_sha256": "4336c7f764da98b532fa5f65c3fd34286fbd3646fe1f5a2ea829a9cd6a742ad8",
+   "output": [9333, 220, 17, 15, 32726, 220, 21, 17, 3979, 13]
+  }
+ },
+ "engines": [
+  {
+   "kind": "arm64",
+   "where": "AWS r8g.2xlarge: arm64 · Neoverse V2 (0x41/0xd4f) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4il (features)",
+   "commit": "b7ef6a82",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "x86-64",
+   "where": "AWS r7i.2xlarge: x86-64 · Intel (fam 6 model 143) · avx2 avx512 avx512vnni amx · kernel amx-vnni (features)",
+   "commit": "b7ef6a82",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  }
+ ]
+}

@@ -1,0 +1,181 @@
+{
+ "family": "kev",
+ "arithmetic": "tie-exact/0.1",
+ "model": {
+  "repo": "jaredpalmer/kev-0.8b",
+  "revision": "bf75a6a8848ea6960ff2ed108d9ed44c2941174f",
+  "file": "kev-0.8b-q8_0.asmbin",
+  "bytes": 813844608,
+  "sha256": "6f348552c50c5a609f9f52f3da8e9aa6339ca9843e3f44917b8298a1cebcca09",
+  "make": "scripts/dist/fetch-weights.sh kev-0.8b-q8_0",
+  "head": {
+   "file": "kev-0.8b-q8_0.asmbin.kev",
+   "bytes": 2099456,
+   "sha256": "66b2ecb348bd60260e1c3722b3a879c904fc70e7f9b37458ed6fdf4259e5db90"
+  }
+ },
+ "requests": "kev",
+ "answers": {
+  "decide": {
+   "prompt_tokens": 84,
+   "decisions": [
+    {
+     "id": "spam",
+     "choice": "yes",
+     "logprobs": {
+      "no": -6.7438262219394405,
+      "yes": -6.2130645031894405
+     },
+     "tokens": {
+      "no": 1,
+      "yes": 1
+     },
+     "option_mass": 0.0031812203064279076
+    },
+    {
+     "id": "team",
+     "choice": "security",
+     "logprobs": {
+      "billing": -9.010074262395683,
+      "nobody": -11.217661967786134,
+      "security": -8.787099008336845
+     },
+     "tokens": {
+      "billing": 1,
+      "nobody": 2,
+      "security": 1
+     },
+     "option_mass": 0.00028829786502275717
+    }
+   ]
+  },
+  "decide-turns": {
+   "prompt_tokens": 86,
+   "decisions": [
+    {
+     "id": "prime",
+     "choice": "13",
+     "logprobs": {
+      "12": -6.689495883981152,
+      "13": -6.47131713489668,
+      "15": -6.771776996652051
+     },
+     "tokens": {
+      "12": 2,
+      "13": 2,
+      "15": 2
+     },
+     "option_mass": 0.003936753238947436
+    }
+   ]
+  },
+  "three": {
+   "prompt_tokens": 101,
+   "answers": {
+    "department": {
+     "type": "choice",
+     "choice": "shipping",
+     "confidence": 0.1946,
+     "probabilities": {
+      "returns": 0.2657,
+      "shipping": 0.4631,
+      "billing": 0.2713
+     }
+    },
+    "escalate": {
+     "type": "noul",
+     "noul": 0.556
+    },
+    "frustration": {
+     "type": "score",
+     "score": 1.2286,
+     "legend": {
+      "0": "Calm",
+      "1": "Frustrated",
+      "2": "Very angry"
+     },
+     "probabilities": {
+      "0": 0.0493,
+      "1": 0.6728,
+      "2": 0.2779
+     },
+     "confidence": 0.5092
+    }
+   },
+   "logits": {
+    "department": {
+     "returns": 2.478419883806199,
+     "shipping": 3.784525136093263,
+     "billing": 2.527317468964292
+    },
+    "escalate": {
+     "false": 1.0098540170367263,
+     "true": 1.5382576510499133
+    },
+    "frustration": {
+     "0": -0.18980589489905458,
+     "1": 5.9552809344438975,
+     "2": 3.876654131515295
+    }
+   },
+   "temperature": 2.3510958125672174
+  },
+  "object": {
+   "prompt_tokens": 69,
+   "answers": {
+    "ship": {
+     "type": "noul",
+     "noul": 0.697
+    }
+   },
+   "logits": {
+    "ship": {
+     "false": -0.6356453855884233,
+     "true": 1.3228447963525671
+    }
+   },
+   "temperature": 2.3510958125672174
+  },
+  "long": {
+   "prompt_tokens": 1679,
+   "answers": {
+    "which": {
+     "type": "choice",
+     "choice": "Section 20",
+     "confidence": 0.6548,
+     "probabilities": {
+      "Section 19": 0.1016,
+      "Section 20": 0.7699,
+      "Section 21": 0.1285
+     }
+    }
+   },
+   "logits": {
+    "which": {
+     "Section 19": -2.242592230867378,
+     "Section 20": 2.5188188701455347,
+     "Section 21": -1.6894351881531884
+    }
+   },
+   "temperature": 2.3510958125672174
+  }
+ },
+ "engines": [
+  {
+   "kind": "arm64",
+   "where": "AWS r8g.2xlarge: arm64 · Neoverse V2 (0x41/0xd4f) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4il (features)",
+   "commit": "b7ef6a82",
+   "date": "2026-12-22",
+   "compared": "numbers",
+   "answers": ["decide", "decide-turns", "three", "object", "long"]
+  },
+  {
+   "kind": "x86-64",
+   "where": "AWS r7i.2xlarge: x86-64 · Intel (fam 6 model 143) · avx2 avx512 avx512vnni amx · kernel amx-vnni (features)",
+   "commit": "b7ef6a82",
+   "date": "2026-12-22",
+   "compared": "numbers",
+   "answers": ["decide", "decide-turns", "three", "object", "long"]
+  }
+ ]
+}

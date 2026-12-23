@@ -365,19 +365,19 @@ curl -s localhost:8080/v1/systemone -H 'content-type: application/json' -d '{
   }}'
 ```
 
-The answer of Kev-0.8B Q8_0 on the exact engines (the same bytes from the
-x86-64 engine and from the ARM64 engine under qemu, apart from the time; laid
-out for reading):
+The answer of Kev-0.8B Q8_0 on the exact engines (arithmetic
+tie-exact/0.1; the same from Graviton4 and Sapphire Rapids, apart from the
+time; laid out for reading):
 
 ```json
 {"model": "kev-latest",
  "answers": {
-  "department":  {"type": "choice", "choice": "shipping", "confidence": 0.1964,
-                  "probabilities": {"returns": 0.2621, "shipping": 0.4643, "billing": 0.2736}},
-  "escalate":    {"type": "noul", "noul": 0.5496},
-  "frustration": {"type": "score", "score": 1.2334,
+  "department":  {"type": "choice", "choice": "shipping", "confidence": 0.1946,
+                  "probabilities": {"returns": 0.2657, "shipping": 0.4631, "billing": 0.2713}},
+  "escalate":    {"type": "noul", "noul": 0.556},
+  "frustration": {"type": "score", "score": 1.2286,
                   "legend": {"0": "Calm", "1": "Frustrated", "2": "Very angry"},
-                  "probabilities": {"0": 0.0488, "1": 0.6691, "2": 0.2821}, "confidence": 0.5036}},
+                  "probabilities": {"0": 0.0493, "1": 0.6728, "2": 0.2779}, "confidence": 0.5092}},
  "usage": {"input_tokens": 101, "output_tokens": 0},
  "latency_ms": 3278.9}
 ```

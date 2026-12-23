@@ -89,6 +89,13 @@ for what, got, says in (("the same", g, ""), ("other log-probabilities", dict(g,
     d = A.differs(w, got)
     ok(d.startswith(says) and bool(d) == bool(says), "differs: %s: %r" % (what, d))
 
+d = lambda ms: {"id": "decide-%d" % ms, "created": ms, "usage": {"prompt_tokens": 9}, "timing": {"total_ms": ms},
+                "decisions": [{"id": "q", "choice": "a", "index": 0, "probabilities": {"a": 1.0}, "logprobs": {"a": -0.5}, "tokens": {"a": 1}, "option_mass": 0.6, "ms": ms}]}
+k = lambda ms, l: {"answers": {"q": {"type": "noul", "noul": 0.5}}, "logits": {"q": {"no": l}}, "temperature": 2.0, "usage": {"input_tokens": 9, "output_tokens": 0}, "latency_ms": ms}
+ok(A.numbers("/v1/decide", d(1)) == A.numbers("/v1/decide", d(2)), "numbers: a decision's time counts")
+ok(A.numbers("/v1/systemone", k(1, 0.25)) == A.numbers("/v1/systemone", k(2, 0.25)), "numbers: a Kev answer's time counts")
+ok(bool(A.differs(A.numbers("/v1/systemone", k(1, 0.25)), A.numbers("/v1/systemone", k(1, 0.250001)))), "numbers: another logit, the same rounded answer, is not seen")
+
 # ---- run: against a made-up server ----
 families, requests, models = A.load()
 NAME = next(n for n, m in models.items() if m["requests"] == "chat" and all(A.has_ids(a) for a in m["answers"].values()))

@@ -1,0 +1,82 @@
+{
+ "family": "gemma4moe",
+ "arithmetic": "tie-exact/0.1",
+ "model": {
+  "repo": "ggml-org/gemma-4-26B-A4B-it-GGUF",
+  "revision": "1ca99aae748b4b01f609fa51eb23682ee5f00b85",
+  "file": "gemma-4-26B-A4B-it-Q8_0.gguf",
+  "bytes": 26859860992,
+  "sha256": "b5108fd13147d1c866bb595295bc9d56f5fe744d7209f18421031d0cc47009c6"
+ },
+ "requests": "chat",
+ "answers": {
+  "capital": {
+   "prompt_tokens": 25,
+   "output_tokens": 7,
+   "finish_reason": "stop",
+   "text": "The capital of France is Paris.",
+   "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
+   "prompt_sha256": "6e3fa72d79fe8519451df5ec4f31fa6c89fe30371ac51f90c362e44d6659055e",
+   "logprobs_sha256": "4bd95db64a61918b948333ed4eba0e8af28083f240e5af4c010c5d0cbea67a05",
+   "output": [818, 5279, 529, 7001, 563, 9079, 236761]
+  },
+  "turns": {
+   "prompt_tokens": 61,
+   "output_tokens": 3,
+   "finish_reason": "stop",
+   "text": "13.",
+   "text_sha256": "352e15aaca7dcf8dec5093dacd9256df4d66ba8677558e1cbba32c709cadeece",
+   "prompt_sha256": "7eba95c2ea2425ea468cc38e677743b30ef36f4eaf543fa42a3f9f8f218afec3",
+   "logprobs_sha256": "24e9f56e9a8319c2f063202009176b5f7620a6ed005fe80c9403c8f0609cea10",
+   "output": [236770, 236800, 236761]
+  },
+  "code": {
+   "prompt_tokens": 31,
+   "output_tokens": 17,
+   "finish_reason": "stop",
+   "text": "```python\ndef f(x):\n    return x + 1\n```",
+   "text_sha256": "4a2cbc7458ae29d1ed464fb34428e03694a14854e2274c7f73f839e05348da24",
+   "prompt_sha256": "1a70139ea9ee774f82f16676718e85204d45c6f5128b71630ddb93b3ab9ecd9d",
+   "logprobs_sha256": "e23530d9badbf4ca1e2718ce840f325ae17603a1f8c68113ce5b523b4354262b",
+   "output": [2717, 6719, 107, 2063, 517, 236769, 236781, 1473, 107, 140, 2060, 1123, 900, 236743, 236770, 107, 2717]
+  },
+  "sampled": {
+   "prompt_tokens": 29,
+   "output_tokens": 42,
+   "finish_reason": "stop",
+   "text": "Barnaby the crab scuttled across the patio, drawn by the irresistible aroma of toasted croissants. He settled under a tiny bistro table, content to watch the world go by one salty sip at a time.",
+   "text_sha256": "d8b3b9758aa75291133854db5fdb5868c5f655c45cedf108ffd0753613606335",
+   "prompt_sha256": "9b24a302eaafa1dfb2adbb8dbe1a02e78bd9212c7b42b743cb50e7d5a8b7af76",
+   "logprobs_sha256": "44e3f65028e42d8ba799643cb436fde04a0b9212e9153f802c72bf183d2fcff1",
+   "output": [93429, 5316, 506, 43695, 1060, 7775, 991, 3418, 506, 34034, 236764, 9710, 684, 506, 104959, 49333, 529, 101667, 172429, 236761, 1293, 21262, 1208, 496, 16383, 145788, 2633, 236764, 3004, 531, 4526, 506, 1902, 817, 684, 886, 80636, 53558, 657, 496, 990, 236761]
+  },
+  "long": {
+   "prompt_tokens": 1672,
+   "output_tokens": 10,
+   "finish_reason": "stop",
+   "text": "Section 20 mentions 62 hours.",
+   "text_sha256": "deb104028eed030dcad3cea2d74923ecae3a6a1c2c8dbb3798ca00b677da52b0",
+   "prompt_sha256": "ff70085116b69afc52a87de36c496600d4dd77691bce2efa6642685d7ee63330",
+   "logprobs_sha256": "f795f323f7141fd6da4e913daa5081089abd12a276d0c4601163928f727b5a3d",
+   "output": [11827, 236743, 236778, 236771, 42298, 236743, 236825, 236778, 3885, 236761]
+  }
+ },
+ "engines": [
+  {
+   "kind": "arm64",
+   "where": "AWS r8g.2xlarge: arm64 · Neoverse V2 (0x41/0xd4f) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4il (features)",
+   "commit": "b7ef6a82",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "x86-64",
+   "where": "AWS r7i.2xlarge: x86-64 · Intel (fam 6 model 143) · avx2 avx512 avx512vnni amx · kernel amx-vnni (features)",
+   "commit": "b7ef6a82",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  }
+ ]
+}

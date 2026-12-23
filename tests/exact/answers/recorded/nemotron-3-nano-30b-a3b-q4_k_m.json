@@ -1,0 +1,82 @@
+{
+ "family": "nemotronmoe",
+ "arithmetic": "tie-exact/0.1",
+ "model": {
+  "repo": "unsloth/Nemotron-3-Nano-30B-A3B-GGUF",
+  "revision": "9ad8b366c308f931b2a96b9306f0b41aef9cd405",
+  "file": "Nemotron-3-Nano-30B-A3B-Q4_K_M.gguf",
+  "bytes": 24574373664,
+  "sha256": "0e7f6e51fdd9039928749d07eed9e846dbfd97681646544c5406bcdd788e5940"
+ },
+ "requests": "chat",
+ "answers": {
+  "capital": {
+   "prompt_tokens": 29,
+   "output_tokens": 7,
+   "finish_reason": "stop",
+   "text": "The capital of France is Paris.",
+   "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
+   "prompt_sha256": "3335d815551c8ba8ae53589cca84e28abb503c9c03515ae1328b6d52b98728a2",
+   "logprobs_sha256": "01b9f9abfd448ff303a0d44e67c19c4673836243ffb43058c5d704c93d961ef9",
+   "output": [1784, 8961, 1307, 5498, 1395, 6993, 1046]
+  },
+  "turns": {
+   "prompt_tokens": 61,
+   "output_tokens": 3,
+   "finish_reason": "stop",
+   "text": "13.",
+   "text_sha256": "352e15aaca7dcf8dec5093dacd9256df4d66ba8677558e1cbba32c709cadeece",
+   "prompt_sha256": "dd45c670eefef9e902225893b3feac5b4e06d1342f2949e909aff4df35155c0b",
+   "logprobs_sha256": "64d5e1a559b32f60a152637d230f4bb5966e14119cc061226f86767f731c68f3",
+   "output": [1049, 1051, 1046]
+  },
+  "code": {
+   "prompt_tokens": 32,
+   "output_tokens": 40,
+   "finish_reason": "length",
+   "text": "Here’s a simple Python function that takes a number `x` and returns `x + 1`:\n\n```python\ndef f(x):\n    \"\"\"\n    Return the value of x incremented by",
+   "text_sha256": "4495f093af11a95cc61e66890ea6a5f1105328e8c2b58966cfa5b42eb9ba4fce",
+   "prompt_sha256": "9c612f1ec00d1f0d6bfbb3341d4639549bac736a780d8d4b1b9a8e964ed3dbb9",
+   "logprobs_sha256": "d326d43296649dfd058bacce354877e74a0f11b67fd3f762b3b37b72ffd1ac6e",
+   "output": [11745, 2190, 1261, 6165, 17616, 2254, 1455, 9368, 1261, 2782, 59199, 1096, 1120, 1096, 1321, 10721, 2000, 1120, 1867, 1032, 1049, 38097, 1975, 29896, 1010, 3149, 1284, 4790, 3640, 1293, 13118, 1293, 12162, 1278, 2632, 1307, 2460, 21413, 1286, 1536]
+  },
+  "sampled": {
+   "prompt_tokens": 36,
+   "output_tokens": 48,
+   "finish_reason": "length",
+   "text": "The crab scuttled into the café, pinching a stray sugar cube before settling into a tiny espresso cup. The barista, unfazed, slid a miniature saucer over and whispered, “Your table, sir.”",
+   "text_sha256": "71906b39a1a1e442105914b492a0590021a84b4928a96f8401664823eaeb894a",
+   "prompt_sha256": "72bb7f8d7e6d5208efbc5fea22eddc8bc3ede9c2576e111cf90e2e2119f5810f",
+   "logprobs_sha256": "5cf26df0c1351f8f9409ddedf52588957313aace961d7a779fd6169dc16f6a24",
+   "output": [1784, 1272, 5988, 2058, 9450, 1970, 2203, 1278, 35858, 1044, 14086, 18708, 1261, 96333, 24224, 50061, 3066, 67761, 2203, 1261, 27465, 1823, 86703, 19339, 1046, 1531, 4266, 3728, 1044, 20535, 1955, 1286, 1044, 35638, 1261, 85777, 9574, 3601, 2136, 1321, 30544, 1044, 2129, 16994, 4234, 1044, 18942, 4479]
+  },
+  "long": {
+   "prompt_tokens": 1675,
+   "output_tokens": 24,
+   "finish_reason": "length",
+   "text": "The section that mentions **62 hours** is **Section 20**.  \n\nIn Section 20,",
+   "text_sha256": "913b97d99d3904eefd180043f1dc3978a92660eef119f1b0048daa6e596a5f19",
+   "prompt_sha256": "d20484fab24930269c9ae68914d0351eec9b9a47ec3a4adb28fdbb00d19e61bb",
+   "logprobs_sha256": "0ab0596468a6b632750bb691fd06a05a57b15f7c7e4b476002fffb1368cbdb2e",
+   "output": [1784, 6079, 1455, 49241, 1603, 1054, 1050, 7700, 1438, 1395, 1603, 18654, 1032, 1050, 1048, 12617, 1256, 1267, 1785, 16481, 1032, 1050, 1048, 1044]
+  }
+ },
+ "engines": [
+  {
+   "kind": "arm64",
+   "where": "AWS r8g.2xlarge: arm64 · Neoverse V2 (0x41/0xd4f) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4il (features)",
+   "commit": "b7ef6a82",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "x86-64",
+   "where": "AWS r7i.2xlarge: x86-64 · Intel (fam 6 model 143) · avx2 avx512 avx512vnni amx · kernel amx-vnni (features)",
+   "commit": "b7ef6a82",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  }
+ ]
+}

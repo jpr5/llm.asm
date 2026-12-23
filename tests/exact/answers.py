@@ -50,6 +50,7 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 KINDS = ("arm64", "x86-64", "nvidia", "amd", "metal")
+NUMBERS = ("embed", "rerank", "kev")        # requests whose answers are numbers, not text
 ENGINE35 = ("qwen35", "qwen35moe", "qwen3moe", "qwen3next", "qwen4", "kev")  # families of the x86 engine's Qwen3.5 build
 
 
@@ -130,7 +131,8 @@ def answer_lines(requests, models):
 
 
 def answer_hash(requests, m, answer, r):
-    return sha(canon([m["model"]["sha256"], requests[m["requests"]][r], answer]))
+    files = [m["model"]["sha256"]] + [m["model"][k]["sha256"] for k in ("ple", "head") if k in m["model"]]
+    return sha(canon(["+".join(files), requests[m["requests"]][r], answer]))
 
 
 def text_only(answer):
@@ -263,7 +265,7 @@ class Server:
     """What a running server says of itself, and its answers."""
 
     def __init__(self, url, token=None, arithmetic=None):
-        self.url, self.token, self.receipts, self.sha256, self.said = url, token, True, None, arithmetic
+        self.url, self.token, self.receipts, self.sha256, self.ple, self.said = url, token, True, None, None, arithmetic
         self.arithmetic, mode = None, None
         try:
             m = call(url, token, "/metrics", timeout=30).decode()
@@ -278,7 +280,7 @@ class Server:
             raise Refused("%s runs in %s mode: start it with TIE_EXACT=1" % (url, mode))
         r = self.chat({"messages": [{"role": "user", "content": "Hi"}], "max_tokens": 1})[1]
         if r:
-            self.arithmetic, self.sha256 = r["arithmetic"], r["model"]["sha256"]
+            self.arithmetic, self.sha256, self.ple = r["arithmetic"], r["model"]["sha256"], r["model"].get("ple_sha256")
         if arithmetic and self.arithmetic and arithmetic != self.arithmetic:
             raise Refused("%s says %s, not %s" % (url, self.arithmetic, arithmetic))
         self.arithmetic = self.arithmetic or arithmetic
@@ -330,11 +332,18 @@ class Server:
 
 
 def numbers(path, d):
-    """Embeddings: each vector's binary32 values; reranking: the binary64 scores."""
+    """Embeddings: each vector's binary32 values; reranking: the binary64 scores;
+    decisions: the binary64 log-probabilities, or a Kev head's logits, without
+    the ids and times that change from call to call."""
     if path == "/v1/embeddings":
         return {"prompt_tokens": d["usage"]["prompt_tokens"],
                 "vectors": [{"dimensions": len(v["embedding"]), "sha256": sha(struct.pack("<%df" % len(v["embedding"]), *v["embedding"])),
                              "first": v["embedding"][:4]} for v in d["data"]]}
+    if path == "/v1/decide":
+        return {"prompt_tokens": d["usage"]["prompt_tokens"],
+                "decisions": [{k: x[k] for k in ("id", "choice", "logprobs", "tokens", "option_mass")} for x in d["decisions"]]}
+    if path == "/v1/systemone":
+        return {"prompt_tokens": d["usage"]["input_tokens"], "answers": d["answers"], "logits": d["logits"], "temperature": d["temperature"]}
     return {"prompt_tokens": d["usage"]["prompt_tokens"],
             "scores": [[r["index"], r["relevance_score"]] for r in d["results"]]}
 
@@ -415,6 +424,8 @@ class Local:
         self.err = tempfile.TemporaryFile()
         self.p = subprocess.Popen([a.server, "-listen", addr, "-engine", engine, "-model", path, "-exact", "-ctx", str(a.ctx),
                                    "-engine-args", ("--exact " + a.engine_args).strip()] + (["-engine-run", " ".join(run)] if run else [])
+                                  + (["-ple", beside(path, m["model"]["ple"])] if "ple" in m["model"] else [])
+                                  + (["-kev-head", beside(path, m["model"]["head"])] if "head" in m["model"] else [])
                                   + (["-threads", str(a.threads)] if a.threads else []), env=env, stdout=self.err, stderr=self.err)
         self.url = "http://" + addr
         t = time.time()
@@ -440,9 +451,23 @@ class Local:
         self.p.wait()
 
 
+def beside(path, x):
+    """A model's second file (Qwen4's PLE table, Kev's head), in the folder of the first."""
+    p = os.path.join(os.path.dirname(path), os.path.basename(x["file"]))
+    if not os.path.exists(p) or os.path.getsize(p) != x["bytes"]:
+        raise Refused("%s: not there, or not the reference's (size)" % p)
+    if x["bytes"] < 1 << 26 and sha(open(p, "rb").read()) != x["sha256"]:       # a larger one is in the server's receipt
+        raise Refused("%s: not the reference's (sha256)" % p)
+    return p
+
+
+def same_model(srv, m):
+    return srv.sha256 == m["model"]["sha256"] and ("ple" not in m["model"] or srv.ple == m["model"]["ple"]["sha256"])
+
+
 def find_model(dirs, m):
     for d in dirs:
-        p = os.path.join(d, m["model"]["file"])
+        p = os.path.join(d, os.path.basename(m["model"]["file"]))
         if os.path.exists(p):
             if os.path.getsize(p) != m["model"]["bytes"]:
                 print("  %s is not the reference's file (size)" % p)
@@ -462,6 +487,8 @@ def add_entry(m, e):
 
 def fetch_hint(m):
     x = m["model"]
+    if "make" in x:
+        return x["make"]
     return "https://huggingface.co/%s/resolve/%s/%s" % (x["repo"], x["revision"], x["file"])
 
 
@@ -478,7 +505,7 @@ def run(a):
         good = compare(srv, name, m, requests)
         results.append((m["family"], name, len(good), len(m["answers"])))
         if a.add:
-            what = "numbers" if m["requests"] in ("embed", "rerank") else "tokens" if srv.receipts else "text"
+            what = "numbers" if m["requests"] in NUMBERS else "tokens" if srv.receipts else "text"
             m["disputed"] = [d for d in m.get("disputed", []) if d["kind"] != a.add]
             if len(good) < len(m["answers"]):
                 m["disputed"].append(entry(a, cpu, [r for r in m["answers"] if r not in good], what))
@@ -492,7 +519,7 @@ def run(a):
         for u in a.url:
             try:
                 srv = Server(u, a.token, a.arithmetic)
-                names = [n for n, m in models.items() if m["model"]["sha256"] == srv.sha256] if srv.sha256 else [a.model] if a.model else []
+                names = [n for n, m in models.items() if same_model(srv, m)] if srv.sha256 else [a.model] if a.model else []
                 if not names or names[0] not in models:
                     raise Refused("%s: %s; the reference models: %s" % (u, "no reference answers for its model file " + srv.sha256 if srv.sha256
                                                                          else "it does not name its model file: say which with --model", ", ".join(models)))
@@ -516,7 +543,7 @@ def run(a):
             try:
                 s = Local(a, name, m, path)
                 srv = Server(s.url)
-                if srv.sha256 != m["model"]["sha256"]:
+                if not same_model(srv, m):
                     raise Refused("%s has sha256 %s, not the reference's file" % (path, srv.sha256))
                 one(srv, name, s.cpu())
             except Refused as e:
@@ -560,7 +587,7 @@ def record(a):
                 log = os.path.join(tmp, "frames")
                 s = Local(a, name, m, path, log)
                 srv = Server(s.url)
-                if srv.arithmetic != now or srv.sha256 != m["model"]["sha256"]:
+                if srv.arithmetic != now or not same_model(srv, m):
                     raise Refused("%s: the server has %s and model %s" % (name, srv.arithmetic, srv.sha256))
                 new, at = {}, os.path.getsize(log)
                 for r in need:
@@ -582,7 +609,7 @@ def record(a):
                 if not same:
                     m["arithmetic"], m["answers"], m["engines"] = now, {}, []
                 m["answers"] = {r: new.get(r) or m["answers"][r] for r in requests[m["requests"]]}
-                add_entry(m, entry(a, s.cpu(), list(new), "tokens" if m["requests"] not in ("embed", "rerank") else "numbers"))
+                add_entry(m, entry(a, s.cpu(), list(new), "numbers" if m["requests"] in NUMBERS else "tokens"))
                 save(name, m)
             except Refused as e:
                 bad = 1

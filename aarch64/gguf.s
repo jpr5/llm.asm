@@ -65,13 +65,7 @@
         .equ    MR_TPL_qwen4,   8
         .equ    MR_FAMTEXT,     12              // the names of the families, and gg_families (FAM_*)
         .equ    MR_FAMTAB,      13
-        .equ    MR_P_std_norm1, 20              // programs (MR_PROG)
-        .equ    MR_P_std_qknorm,21
-        .equ    MR_P_std_bias,  22
-        .equ    MR_P_std_norm2, 23
-        .equ    MR_P_std_attn,  24
-        .equ    MR_P_std_ffn,   25
-        .equ    MR_P_end,       26
+        // (the programs, MR_PROG: 100 and up, numbered in the first pass)
 .macro  MR_NOTE text:vararg
 .endm
 .macro  MR_TYPE id, num, weights, bytes, matrix
@@ -215,6 +209,10 @@ mr_fe_\id:
 // frame (PLAN_VEC, PLAN_QKV ... below).
         .set    mr_on, 0
 .macro  MR_PROG name
+        .if     MR_PASS == MR_NUM
+        .equ    MR_P_\name, 100 + mr_progs
+        .set    mr_progs, mr_progs + 1
+        .endif
         .set    mr_on, (MR_PASS == MR_P_\name)
 .endm
 MR_DIM     .req    x25                          // the widths, in gg_plan
@@ -244,10 +242,43 @@ MR_HEAD    .req    x21
         .endif
         .endif
 .endm
+// where a group's matrix goes in the layer table, and its weight type
+        .equ    MRP_QKV,        LT_SLOT + 2 * 8
+        .equ    MRT_QKV,        LT_WT_PROJ
+        .equ    MRP_O,          LT_SLOT + 3 * 8
+        .equ    MRT_O,          LT_WT_OUT
+        .equ    MRP_GU,         LT_SLOT + 4 * 8
+        .equ    MRT_GU,         LT_WT_GU
+        .equ    MRP_DOWN,       LT_SLOT + 5 * 8
+        .equ    MRT_DOWN,       LT_WT_DOWN
+// the matrix of the runs 0 .. \n - 1 at sp, \m rows of \k weights, for the group's place
+.macro  MR_PUT group, m, k, n
+        mov     x0, \m
+        mov     x1, \k
+        add     x2, x24, #MRP_\group
+        mov     x3, #\n
+        bl      gg_add_mat
+        strb    w0, [x24, #MRT_\group]
+        .ifc    \group, QKV
+        mov     w9, #LT_WT_FUSED
+        strb    w9, [x24, #LT_WT_V]
+        .endif
+.endm
+.macro  MR_FUSED group, k, whole, k1, r1, k2, r2, k3, r3
+        .if     mr_on
+        add     x21, MR_\r1, MR_\r2             // the tensor's rows as they are: one run
+        .ifnb   \r3
+        add     x21, x21, MR_\r3
+        .endif
+        PLAN_SEG 0, K_\whole, x21, MR_\k
+        MR_PUT  \group, x21, MR_\k, 1
+        .endif
+.endm
 .macro  MR_READ pass                            // one pass
         .set    MR_PASS, \pass
         .include "model_rules.inc"
 .endm
+        .set    mr_progs, 0
         .set    mr_kinds, 0
         .set    mr_keys, 0
         MR_READ MR_NUM
@@ -3634,6 +3665,9 @@ gg_tname:
         ldr     x9, [x19, #CTX_VERSION]         // (not Qwen3.5: the x86 Qwen3.5 build widens)
         cmp     x9, #ASMBIN_VERSION_V3
         b.eq    902f
+        ldr     x9, [x20, #GG_ARCH]             // (nor phi3: its fused tensors stay as they are)
+        cmp     x9, #GA_PHI3
+        b.eq    902f
         .irp    sg, 0, 1, 2, 3
         .if     \sg < \n
         ldr     x10, [sp, #PL_RUNS + \sg * 32 + 16]
@@ -3854,8 +3888,6 @@ gg_plan:
         b       .Lgp35
 1:
         ldr     x9, [x20, #GG_ARCH]
-        cmp     x9, #GA_PHI3
-        b.eq    .Lgp_phi3
         cmp     x9, #GA_GEMMA4
         b.eq    .Lgp_gm
         cmp     x9, #GA_GPTOSS
@@ -3884,8 +3916,24 @@ gg_plan:
         MR_READ MR_P_std_bias
 52:
         MR_READ MR_P_std_norm2
-        MR_READ MR_P_std_attn
-        MR_READ MR_P_std_ffn
+        ldr     x9, [x20, #GG_ARCH]             // phi3: attn_qkv is q | k | v
+        cmp     x9, #GA_PHI3
+        b.eq    53f
+        MR_READ MR_P_std_qkv
+        b       54f
+53:
+        MR_READ MR_P_phi3_qkv
+54:
+        MR_READ MR_P_std_o
+        ldr     x9, [x20, #GG_ARCH]             // and ffn_up is gate | up
+        cmp     x9, #GA_PHI3
+        b.eq    55f
+        MR_READ MR_P_std_gu
+        b       56f
+55:
+        MR_READ MR_P_phi3_gu
+56:
+        MR_READ MR_P_std_down
         add     x24, x24, #LT_STRIDE
         add     x23, x23, #TN_PER_LAYER
         add     x22, x22, #1
@@ -4488,7 +4536,8 @@ gg_plan:
         add     x9, x27, x28, lsl #1
         str     x9, [x24, #LT_PROJ_M]
         str     x27, [x24, #LT_OUT_K]
-        MR_READ MR_P_std_attn
+        MR_READ MR_P_std_qkv
+        MR_READ MR_P_std_o
         b       .Lgp_gh_ffn
 .Lgp_gh_ssm:
         mov     x9, #LAYER_TYPE_MAMBA2
@@ -4555,7 +4604,8 @@ gg_plan:
 .Lgp_gh_ffn:
         ldr     x9, [x20, #GG_NEMO]
         cbnz    x9, .Lgp_nm_ffn
-        MR_READ MR_P_std_ffn
+        MR_READ MR_P_std_gu
+        MR_READ MR_P_std_down
 .Lgp_gh_next:
         add     x24, x24, #LT_STRIDE
         add     x23, x23, #TN_PER_LAYER
@@ -4789,56 +4839,6 @@ gg_plan:
         mov     x10, #1
         str     x10, [x9]
         b       .Lgp_head
-
-        // ---- phi3 (Phi-4-mini): attn_qkv is q | k | v and ffn_up is gate | up,
-        // the rows of the engine's fused matrices as they are; no biases ----
-.Lgp_phi3:
-        str     xzr, [x24, #LT_TYPE]
-        str     xzr, [x24, #LT_NPC]
-        add     x21, x27, x28, lsl #1
-        str     x21, [x24, #LT_PROJ_M]
-        str     x27, [x24, #LT_OUT_K]
-        PLAN_VEC 0, x25, 0                      // attn_norm
-        PLAN_VEC 3, x25, 1                      // ffn_norm
-        add     x21, x27, x28, lsl #1
-        PLAN_SEG 0, 12, x21, x25                // attn_qkv
-        mov     x0, x21
-        mov     x1, x25
-        add     x2, x24, #LT_SLOT + 2 * 8
-        mov     x3, #1
-        bl      gg_add_mat
-        strb    w0, [x24, #LT_WT_PROJ]
-        mov     w9, #LT_WT_FUSED
-        strb    w9, [x24, #LT_WT_V]
-        PLAN_SEG 0, 7, x25, x27                 // attn_output [dim, q_dim]
-        mov     x0, x25
-        mov     x1, x27
-        add     x2, x24, #LT_SLOT + 3 * 8
-        mov     x3, #1
-        bl      gg_add_mat
-        strb    w0, [x24, #LT_WT_OUT]
-        lsl     x21, x26, #1
-        PLAN_SEG 0, 9, x21, x25                 // ffn_up [dim, 2 * hidden]
-        mov     x0, x21
-        mov     x1, x25
-        add     x2, x24, #LT_SLOT + 4 * 8
-        mov     x3, #1
-        bl      gg_add_mat
-        strb    w0, [x24, #LT_WT_GU]
-        PLAN_SEG 0, 10, x25, x26                // ffn_down [dim, hidden]
-        mov     x0, x25
-        mov     x1, x26
-        add     x2, x24, #LT_SLOT + 5 * 8
-        mov     x3, #1
-        bl      gg_add_mat
-        strb    w0, [x24, #LT_WT_DOWN]
-        add     x24, x24, #LT_STRIDE
-        add     x23, x23, #TN_PER_LAYER
-        add     x22, x22, #1
-        ldr     x9, [x19, #CTX_N_LAYERS]
-        cmp     x22, x9
-        b.lo    .Lgp_phi3
-        b       .Lgp_emb
 
         // phi3 RoPE: on the first rope.dimension_count dims of a head (even,
         // a multiple of 16 for the kernels); the LongRoPE short factors divide

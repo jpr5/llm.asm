@@ -199,13 +199,7 @@ global g_q4cr
 %define MR_GROUPS       9               ; the matrices of the programs: a kind's group (gg_group_of),
 %define MR_Q6BYTES      10              ; a group's Q6_K rows (gg_q6r, gg_e_q6reg)
 %define MR_Q6ROWS       11
-%define MR_P_std_norm1  20              ; programs (MR_PROG)
-%define MR_P_std_qknorm 21
-%define MR_P_std_bias   22
-%define MR_P_std_norm2  23
-%define MR_P_std_attn   24
-%define MR_P_std_ffn    25
-%define MR_P_end        26
+; (the programs, MR_PROG: 100 and up, numbered in the first pass)
 %macro MR_NOTE 0+
 %endmacro
 %macro MR_TYPE 5
@@ -339,6 +333,10 @@ mr_f_%1_e:
 ; dim, r15d = hidden). A matrix pass (MR_GROUPS ...) reads the rows of them all.
 %assign mr_on 0
 %macro MR_PROG 1
+%if MR_PASS == MR_NUM
+%assign MR_P_%1 100 + mr_progs
+%assign mr_progs mr_progs + 1
+%endif
 %assign mr_on (MR_PASS == MR_P_%1)
 %endmacro
 %macro MR_W 2                           ; register, width
@@ -462,10 +460,44 @@ mr_f_%1_e:
     NM_DRY_END
 %endif
 %endmacro
+; a fused tensor (gg_phi3's frame: [rsp] is free): checked whole, then its parts stand
+; in the records of the tensors it is made of
+%macro MR_FUSED 5-*
+%if mr_on
+    lea     edi, [r12 + K_%3]
+    mov     esi, -1
+    MR_W    edx, %2
+    MR_FUSEDROWS %{4:-1}
+    call    gg_tensor
+    lea     edi, [r12 + K_%3]
+    call    gg_rec
+    mov     r13, rax
+    mov     dword [rsp], 0              ; the part's first row
+%assign mr_i (%0 - 3) / 2
+%rotate 3
+%rep mr_i
+    lea     edi, [r12 + K_%1]           ; (its own record last: gg_part reads r13's first)
+    mov     esi, [rsp]
+    MR_W    edx, %2
+    add     [rsp], edx
+    call    gg_part
+%rotate 2
+%endrep
+%endif
+%endmacro
+%macro MR_FUSEDROWS 2-*                 ; ecx = the rows of all parts
+    xor     ecx, ecx
+%rep %0 / 2
+    MR_W    eax, %2
+    add     ecx, eax
+%rotate 2
+%endrep
+%endmacro
 %macro MR_READ 1                        ; one pass
 %define MR_PASS %1
 %include "model_rules.inc"
 %endmacro
+%assign mr_progs 0
 %assign mr_kinds 0
 %assign mr_keys 0
 MR_READ MR_NUM
@@ -4491,52 +4523,15 @@ gg_phi3:
     test    eax, 15
     jnz     .rot_bad
 .rot_ok:
-    mov     r14d, [rbx + GH_HEADS]
-    imul    r14d, [rbx + GH_HEAD_DIM]   ; q_dim
-    mov     r15d, [rbx + GH_KV_HEADS]
-    imul    r15d, [rbx + GH_HEAD_DIM]   ; kv_dim
+    mov     r14d, [rbx + GH_DIM]
+    mov     r15d, [rbx + GH_HIDDEN]
     xor     ebp, ebp                    ; layer
 .layer:
     cmp     ebp, [rbx + GH_LAYERS]
     jae     .done
     imul    r12d, ebp, TN_PER_LAYER
-    lea     edi, [r12 + K_QKV]          ; attn_qkv [dim, q_dim + 2 kv_dim]
-    mov     esi, -1
-    mov     edx, [rbx + GH_DIM]
-    lea     ecx, [r14 + r15*2]
-    call    gg_tensor
-    lea     edi, [r12 + K_QKV]
-    call    gg_rec
-    mov     r13, rax
-    lea     edi, [r12 + K_Q]
-    xor     esi, esi
-    mov     edx, r14d
-    call    gg_part
-    lea     edi, [r12 + K_K]
-    mov     esi, r14d
-    mov     edx, r15d
-    call    gg_part
-    lea     edi, [r12 + K_V]
-    lea     esi, [r14 + r15]
-    mov     edx, r15d
-    call    gg_part
-    lea     edi, [r12 + K_UP]           ; ffn_up [dim, 2 hidden]
-    mov     esi, -1
-    mov     edx, [rbx + GH_DIM]
-    mov     ecx, [rbx + GH_HIDDEN]
-    shl     ecx, 1
-    call    gg_tensor
-    lea     edi, [r12 + K_UP]
-    call    gg_rec
-    mov     r13, rax
-    lea     edi, [r12 + K_GATE]
-    xor     esi, esi
-    mov     edx, [rbx + GH_HIDDEN]
-    call    gg_part
-    lea     edi, [r12 + K_UP]           ; (last: it reads its own record first)
-    mov     esi, [rbx + GH_HIDDEN]
-    mov     edx, esi
-    call    gg_part
+    MR_READ MR_P_phi3_qkv
+    MR_READ MR_P_phi3_gu
     inc     ebp
     jmp     .layer
 .done:
@@ -4936,9 +4931,11 @@ gg_walk:
     test    eax, eax
     jnz     .gh_skip
 %endif
-    MR_READ MR_P_std_attn
+    MR_READ MR_P_std_qkv
+    MR_READ MR_P_std_o
 .gh_attn_done:
-    MR_READ MR_P_std_ffn
+    MR_READ MR_P_std_gu
+    MR_READ MR_P_std_down
 %if ARCH_GG
     cmp     qword [rel gg_arch], GA_GRANITEH ; granitehybrid: a Mamba-2 layer's own
     jne     .no_gh                      ; tensors, every layer the same place for them

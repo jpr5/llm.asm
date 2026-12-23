@@ -277,7 +277,7 @@ MR_NOTE Qwen4-35B-A3B, Unsloth: 11373 bytes, and 11670 with the prefilled think 
 MR_TPL qwen4,  0xae90f9368635a80a, 2
 MR_TPL qwen4,  0xd24d67eb409a8198, 2
 
-MR_NOTE ---- a layer of Qwen3 and of the Llama family (llama, qwen2, granite, phi3 once its fused tensors are split).
+MR_NOTE ---- a layer of Qwen3 and of the Llama family (llama, qwen2, granite, phi3).
 MR_NOTE A program is the rows from its MR_PROG to the next one, and a loader reads one per pass. The order of the
 MR_NOTE rows is the order of the checks, so it decides which refusal a file with two faults gets.
 MR_NOTE Widths: DIM, HIDDEN, HEAD (head_dim), QDIM (heads * head_dim), KVDIM (KV heads * head_dim) ----
@@ -300,10 +300,20 @@ MR_NOTE first tensors have to be Q4_K together or not at all (else the file is r
 MR_NOTE its rows. Q4_K stays when every tensor of the group has it. Any other type becomes Q8_0. A group
 MR_NOTE with one Q4_K tensor less (attn_v of a Q4_K_M file) is Q8_0 as a whole. Where Q6_K rows are kept
 MR_NOTE (exact mode, --fast-native) a Q6_K group has them beside its Q8_0 rows.
-MR_PROG std_attn
+MR_PROG std_qkv
 MR_MAT QKV, DIM, 2, 2, Q, QDIM, K, KVDIM, V, KVDIM
+MR_PROG std_o
 MR_MAT O, QDIM, 3, 1, O, DIM
-MR_PROG std_ffn
+MR_PROG std_gu
 MR_MAT GU, DIM, 4, 2, GATE, HIDDEN, UP, HIDDEN
+MR_PROG std_down
 MR_MAT DOWN, HIDDEN, 5, 1, DOWN, DIM
+MR_NOTE MR_FUSED: one tensor of the file that holds the rows of a group: group, weights per row, the tensor
+MR_NOTE itself, then the tensors it stands for and their rows, in order. Its type is that of them all. phi3 has two, in
+MR_NOTE the places of std_qkv and std_gu, and keeps no Q6_K rows. On purpose: with a fault in a fused tensor
+MR_NOTE and another in a tensor before it, x86-64 names the fused one, which it splits before it reads a layer.
+MR_PROG phi3_qkv
+MR_FUSED QKV, DIM, QKV, Q, QDIM, K, KVDIM, V, KVDIM
+MR_PROG phi3_gu
+MR_FUSED GU, DIM, UP, GATE, HIDDEN, UP, HIDDEN
 MR_PROG end

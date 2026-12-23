@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"runtime/pprof"
 	"syscall"
 	"time"
 
@@ -72,7 +73,13 @@ func run(prog string, args []string) error {
 	go func() { done <- cmd.Wait() }()
 	var ended error
 	gone := false
-	err = b.Serve(c, func() bool {
+	if p := os.Getenv("TIE_CC_PROF"); p != "" { // a Go CPU profile
+		if f, err := os.Create(p); err == nil && pprof.StartCPUProfile(f) == nil {
+			defer pprof.StopCPUProfile()
+		}
+	}
+	clock := &timed{g: c}
+	err = b.Serve(clock, func() bool {
 		if !gone {
 			select {
 			case ended = <-done:
@@ -86,6 +93,7 @@ func run(prog string, args []string) error {
 		ended = <-done
 	}
 	fmt.Fprintf(os.Stderr, "gpucc-engine: %s\n", c)
+	fmt.Fprintf(os.Stderr, "gpucc-engine: the engine's calls: %s\n", clock)
 	if err == nil && b.Short != nil {
 		err = b.Short
 	}

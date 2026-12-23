@@ -7,7 +7,7 @@
 ; data path. A test and benchmark harness for a Linux GPU box; the product
 ; paths are the bare-metal image and the container's tie-gpu.
 ;
-;   tieops MODEL.gguf ids FILE N    prompt ids from FILE (decimal, any
+;   tieops MODEL.gguf ids FILE N [R]    prompt ids from FILE (decimal, any
 ;                                   separators): prefill, then N greedy
 ;                                   tokens; prints GEN_TOKENS and the text
 ;   tieops MODEL.gguf bench PP TG R prefill of PP tokens and TG decoded
@@ -555,12 +555,14 @@ dump_logits:
     shl rdi,2
     add rdi,4095
     and rdi,-4096
+    mov [rel dump_bytes],rdi
     mov esi,1 | 2 | 8                   ; system memory, CPU-mapped
     call host_alloc
     test rax,rax
     jz .bad
     mov rbx,rax
     mov [rel dump_buf],rax
+    call dump_back
 .buf:
     mov rdi,rbx
     call ops_dump_logits
@@ -800,11 +802,13 @@ probe:
     shl rdi,2
     add rdi,4095
     and rdi,-4096
+    mov [rel dump_bytes],rdi
     mov esi,1 | 2 | 8                   ; system memory, CPU-mapped
     call host_alloc
     test rax,rax
     jz usage
     mov [rel dump_buf],rax
+    call dump_back
     mov rax,[rel argv]
     mov rdi,[rax+24]
     lea r9,[rel idbuf]
@@ -876,6 +880,7 @@ ids:
     mov [rel ngen],rax
     lea rdi,[rbx+rax]
     call check_fit
+.again:
     call [rel ops+LO_RESET]
     call sys_clock_ns
     mov r14,rax
@@ -989,6 +994,15 @@ ids:
     mov edi,2
     lea rsi,[rel s_us_nl]
     call write_cstr
+    cmp qword [rel argc],6              ; ids FILE N R: R times
+    jb .last
+    mov rax,[rel argv]
+    mov rdi,[rax+40]
+    call parse_u64
+    inc qword [rel nrep]
+    cmp [rel nrep],rax
+    jb .again
+.last:
     call prof_dump
     xor edi,edi
     call sys_exit_group
@@ -1236,6 +1250,19 @@ usage:
 ; null_alloc's, on a GPU that the server owns cc_alloc's
 host_alloc:
     jmp [rel env+QE_GPU_ALLOC]
+; dump_back(rax = dump_buf): on a GPU that the server owns, what the GPU writes
+; there comes to the CPU with every wait
+dump_back:
+%ifdef CC_HOST
+    mov rcx,[rel g_fam_back]
+    test rcx,rcx
+    jz .r
+    mov rdi,rax
+    mov rsi,[rel dump_bytes]
+    jmp rcx
+.r:
+%endif
+    ret
 ; check_fit(rdi = the prompt's and the written tokens): ends the run when the
 ; context has no room for them (nothing below checks it)
 check_fit:
@@ -1268,7 +1295,7 @@ s_probe_op:  db "tieops: probe: op ", 0
 s_not_kept:  db ": not kept in float32", 10, 0
 s_no_such:   db ": the prompt has fewer", 10, 0
 s_no_fit:    db "tieops: the prompt and the tokens to write do not fit the context (TIE_MAX_SEQ=N sets it)", 10, 0
-s_usage:     db "usage: tieops MODEL.gguf ids FILE N | encode FILE | bench|lbench PP TG [R]", 10, 0
+s_usage:     db "usage: tieops MODEL.gguf ids FILE N [R] | encode FILE | bench|lbench PP TG [R]", 10, 0
 s_no_model:  db "tieops: cannot map the model", 10, 0
 s_no_gpu:    db "tieops: gpu_init failed", 10, 0
 s_load_fail: db "tieops: the model engine did not start", 10, 0
@@ -1298,6 +1325,7 @@ sc_len:         resq 1
 sc_first:       resq 1
 sc_step:        resq 1
 dump_buf:       resq 1
+dump_bytes:     resq 1
 dump_steps:     resb 8                  ; TIE_DUMP_STEPS: 1, 2 once the file is open
 embed_on:       resb 8
 prof_path:      resq 1

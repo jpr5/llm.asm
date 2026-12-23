@@ -10,11 +10,13 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - On Google Cloud's Intel TDX, `tie verify` now fails when you give `--rtmr` without `--tdx-measurement`.  On their own, RTMR values can be put there by anyone's firmware.  The line gives the value to add ([docs](docs/ATTESTATION.md#what-an-unknown-launch-measurement-leaves-open)).
 
 **Added**
+- Exact mode for Qwen3-30B-A3B and Qwen3.5-35B-A3B on NVIDIA's A10G and L4, with the CPU's bytes.  Other GPUs refuse it ([docs](gpu/README.md#what-the-images-serve)).
 - Receipts on NVIDIA GPUs, in the container and with no operating system.  They're the CPU's receipts byte for byte, so one made on either replays on the other.  The no-OS image has to be a new one ([docs](docs/RECEIPTS.md)).
 - Attestation and signed receipts on Azure's Intel TDX machines, run on DC2es_v6 and DC4es_v6.  You need a new server image and the new `tie verify` ([docs](docs/ATTESTATION.md#azure)).
 - The no-OS x86-64 image runs on Google Cloud's C3, C4, N4 and C4D, beside N2 ([docs](docs/BAREMETAL-X86.md)).
 
 **Fixed**
+- The GPU engine reads a model file larger than the machine's memory.  It said "cannot read the model file", on a g5.xlarge with either mixture of experts.
 - On Azure, a second check within about two seconds of the first could get the earlier report, which `tie verify` refuses.  The server now waits for a fresh one.
 - The GPU engine refuses a model file that was cut short, instead of reading past its end.
 - When a model doesn't fit in memory, the no-OS x86-64 image says how much it needs and how much there is.

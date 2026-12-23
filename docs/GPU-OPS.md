@@ -201,27 +201,35 @@ emulator (`replay.py`, the synthetic files of `moegpu-run/gen.py` at the
 real shapes) gives the CPU engine's argmax at cosine 0.99975 or more for
 prompts of 1 and 17 ids (Qwen3-30B-A3B's shapes) and 1, 17, 40 (Qwen3.5's).
 
-Exact mode on sm86 (qwen3moe; rows under test, `XROW`: `TIE_EXACT=t`;
-`kernels/sm86/exact_moe.inc`, writers in `exact_moe_args.inc`) follows the
-CPU engines' Qwen3.5 loaders (`shared/gguf.asm` `gg_et35`): Q4_K matrices
-are Q4_K rows, every other type Q8_0 rows (Q6_K by the integer route, a
-Q4_K embedding by the float route). The file stays on the device as it is
-(`weights gguf`): the Q8_0 rows of a Q6_K matrix (attn_v, the experts' down
-rows of some layers, the LM head) are made in registers, a 32-block at a
-time, by the integer route's steps (`XQ6G`, the dense pack's `XQ6W` on the
-GGUF block), so exact mode needs no copy of any weight. The matrix
-products are warp-per-row GEMVs (`k_x_wv_q4kg`, `k_x_wv_q6w`: a warp a row
-and token, a lane a weight of the 32-block, the block's integer total by
-shuffles, then the contract's float steps block by block), so a row's
-chains are the contract's for any B and any chunking; the same kernels take
-an expert's rows (W + the route's expert times the expert's bytes) and the
-route's own input row (h). The ops:
+Exact mode on sm86 (both families, `EROW`: `TIE_EXACT=1`;
+`kernels/sm86/exact_moe.inc`, `exact_gemmg.inc`, `exact_gemvg.inc`, writers
+in `exact_moe_args.inc`) follows the CPU engines' Qwen3.5 loaders
+(`shared/gguf.asm` `gg_et35`): Q4_K matrices are Q4_K rows, every other type
+Q8_0 rows (Q5_K and Q6_K by the integer route, a Q4_K embedding by the float
+route). The file stays on the device as it is (`weights gguf`), without a
+second copy of any weight: a Q5_K or Q6_K matrix (attn_v, the experts' down
+rows, the LM head) becomes Q8_0 rows as it is read, by the integer route's
+steps (`XQ6G`, the dense pack's `XQ6W` on the GGUF block, its two divisions
+by reciprocals that give the same bytes), and qwen35moe's Q8_0 matrices are
+put into the exact GEMMs' row format in place at load (`k_x_ip_q80`).
+
+Up to 15 tokens a matrix product is a GEMV with eight lanes a row
+(`k_x_gv_q4kg`, gate and up in one launch; `k_x_gv_q5kg`, `k_x_gv_q6kg`).
+From 16 on it is a GEMM of 64 rows by 32 tokens a CTA (`k_x_gm_q4kg`; Q5_K
+and Q6_K rows first become Q8_0 rows in 64 MB of scratch, `k_x_cvf_q5kg`,
+`k_x_cvf_q6kg`, as many experts at a time as fit, then `k_x_gm_q80`), and the
+experts' products run by expert: `k_x_bucket` lists each expert's (token,
+route) pairs, and the GEMM reads an expert's rows once for 32 of them. Every
+kernel takes the contract's float steps block by block for each output, so
+its bytes do not depend on B, the chunking or the tile. The ops:
 
 | op | exact row |
 |---|---|
-| `moe_route` | `k_x_route`: a warp an expert, `dot_f32`'s 32 lanes and tree; warp 0 the top `used` (NaN as -inf, -0 as +0, larger then lower id), `e_j = (float)exp_f64(l_j - l_0)` in binary64 (`DFMA` / `DMUL`, `FRND.F64`, the exponent field built from the integer as `exp_f64` does), S in rank order, `w_j = e_j / S` by the exact division |
-| `moe_glu` | the gate and the up GEMVs of each (token, route) into A4 (`[B used][gate \| up]`), `k_x_swiglu` into the experts' FMT_Q8E rows (`x_moe_alloc`, 40 MB), the down GEMVs (Q4_K or Q6_K) into A4, `k_x_moe_sum`: `acc = fma(w_e, y_e, acc)` from +0 over the routes in ascending expert id, then `fl(OUT + acc)` |
-| embed, norm (also a chunk's last row), quant, RoPE, attention, argmax, last row | the dense family's exact kernels; `k_x_embed_q4kg` for the GGUF Q4_K embedding |
+| `moe_route` | `k_x_rdots`: `dot_f32`'s 32 lanes and tree, a warp a token and 8 experts, 8 steps in flight; `k_x_route`: the top `used` (NaN as -inf, -0 as +0, larger then lower id), `e_j = (float)exp_f64(l_j - l_0)` in binary64 (`DFMA` / `DMUL`, `FRND.F64`, the exponent field built from the integer as `exp_f64` does), S in rank order, `w_j = e_j / S` by the exact division |
+| `moe_glu` | the gate and the up products of each (token, route) into A4 (`[B used][gate \| up]`), `k_x_swiglu` into the experts' FMT_Q8E rows (`x_moe_alloc`), the down products into A4, `k_x_moe_sum`: `acc = fma(w_e, y_e, acc)` from +0 over the routes in ascending expert id, then `fl(OUT + acc)` |
+| `gate_add` | `k_x_gate_add`: `dot_f32` with the shared expert's gate, its sigmoid in binary64 (`XD_SIGMOID`, the steps of `moe_sig`), one fma |
+| embed, norm (also a chunk's last row), quant, RoPE, attention, argmax, last row | the dense families' exact kernels, attention with 8 query heads to a KV head as two CTAs of 4 (`x_group48`: in these two families only); `k_x_embed_q4kg`, `k_x_embed_q6kg`, `k_x_embed_q80g` for a GGUF embedding |
+| the DeltaNet's steps, gated attention (qwen35moe) | Qwen3.5 dense's exact kernels ("Exact mode for Qwen3.5 dense" below) |
 
 Each kernel matches the contract's reference on the SASS emulator
 (`exact_ref.c`'s `ref_row_dot`, `ref_dot_f32`, `ref_quant_q8`,
@@ -230,18 +238,46 @@ writes them) byte for byte (the binary64 encodings are ptxas's for
 sm_86: `DFMA`, `DMUL`, `DADD`, `FRND.F64`, `F2F` both ways, each with a
 write scoreboard as ptxas sets one).
 
-On an A10G (December 22, 2026, session tie-moeexact-gpu1) these rows on
-Qwen's Qwen3-30B-A3B Q4_K_M give the x86 CPU engine's `--exact` prompt logits
-for prompts of 36, 48, 88 and 672 ids. They stay under test: a 512-token
-prompt takes 16.24 s and decode writes 11.3 tok/s, against 4,335 and 169
-tok/s in fast mode. `test_xregs.py` checks the register count of every exact
-row and of every launch an exact row's writer adds (`QNEW`): the two top
-registers must stay free, and a launch without that ends in `ops: GPU
-timeout`.
+On the GPUs (December 23, 2026, session tie-moex2: an L4 g6.2xlarge and an
+A10G g5.xlarge, NVIDIA 610.43.02; Qwen's Qwen3-30B-A3B-Q4_K_M and Unsloth's
+Qwen3.5-35B-A3B-Q4_K_M), against the x86 CPU engine with `--exact`, both
+models on both GPUs:
 
-qwen35moe is not served in exact mode: `gate_add` has no exact row (it would
-be `moe_sig`'s binary64 steps and one fma), nor do the Q8_0 matrices of its
-files (the DeltaNet steps' rows: "Exact mode for Qwen3.5 dense" below). Metal
+- every logit the sampler is given (151,669 a token, 248,077 for the 35B) at
+  each of 24 generated tokens after a 48-id chat prompt, and at each of 16
+  after a 1,016-id prompt, whose answer passes position 1,024: the same bytes;
+- five conversations through the Go server and `tie-gpu`, twice: the same
+  answers.
+
+`tieops MODEL lbench 512 128 3`, tok/s, the median of three with `TIE_PROF`
+recording; fast mode's from the table above:
+
+| GPU | model | exact pp512 | fast pp512 | exact tg128 | fast tg128 |
+|---|---|---|---|---|---|
+| A10G | Qwen3-30B-A3B | 2,246 | 4,333 | 107.5 | 168.8 |
+| A10G | Qwen3.5-35B-A3B | 1,807 | 4,580 | 75.8 | 135.9 |
+| L4 | Qwen3-30B-A3B | 1,582 | 3,050 | 80.0 | 101.2 |
+| L4 | Qwen3.5-35B-A3B | 1,311 | 2,958 | 56.5 | 78.7 |
+
+Most of a written token is the GEMVs (Qwen3-30B-A3B on the L4: 76% of 12 ms),
+which read the same rows as fast mode's and do more arithmetic for each.
+
+Exact mode of these two families is for the GPUs it has run on: `x_ran`
+(`exact_moe_args.inc`) lists architecture, Ada or not, and SM count (L4 58,
+A10G 80). On any other GPU, an L40S among them, `TIE_EXACT=1` does not start,
+with a line that says why; `TIE_EXACT=t` runs it for a check there, and an
+entry follows only from one. The list goes by the file's architecture: another
+file of these families (Qwen3.6-35B-A3B is a `qwen35moe`) starts if the pack
+has rows for its tensor types.
+
+`make test-exact-gpu-prompts-q3moe` and `-q35moe` run whole prompts of small
+files of these types (`gen_fam_gguf.py`'s `synth-q3moe-g4.gguf`,
+`synth-q35moe-g4.gguf`) on the emulator against the CPU engine, a decode step
+included.  `test_xregs.py` checks the register count of every exact row and of
+every launch an exact row's writer adds (`QNEW`): the two top registers must
+stay free, and a launch without that ends in `ops: GPU timeout`.
+
+Metal
 serves the three ops in fast mode (docs/METAL.md) and builds `qwen35moe.opb`
 and `qwen4.opb`;
 `qwen3moe.asm` is not yet in Metal's build (`scripts/metal/build.sh`,
@@ -1805,7 +1841,8 @@ The rows' kernels are checked byte for byte against the contract's reference
 (`tests/exact/ref/exact_ref.c`, `scripts/gguf_to_asmbin.py`'s widening) on a
 SASS emulator, without a GPU: `tests/exact/gpu/test_xmath.py` (division,
 square root, exp), `test_xrows.py` (quantization, RMSNorm, the GEMVs and
-GEMMs), `test_xattn.py` (q/k norm + RoPE + KV store, attention with chunks
+GEMMs), `test_xmoe.py` (the same on GGUF blocks, and the experts'),
+`test_xattn.py` (q/k norm + RoPE + KV store, attention with chunks
 of 512 and the merge, the Q6_K embedding, SwiGLU, the load-time Q8_0 rows),
 each instruction under a scoreboard and latency audit
 (`scripts/gpu/xemu`): among its rules, a register a memory op or shuffle
@@ -2450,7 +2487,10 @@ for the CPU's bytes in the same session. Then:
   L4's prompt GEMMs for 7B / 8B files (below llama.cpp's with flash
   attention), sliding-window attention, F16 / BF16 projections, Q5_K rows
   in exact mode without the Q5_K copy beside them.
-- Qwen3.5 mixture-of-experts: the ops' rows are in (fast mode, above);
-  left: Qwen3-30B-A3B's decode on the L4 (2% under llama.cpp with flash
-  attention), exact mode on the GPU (rows under test).
+- Mixtures of experts: fast and exact mode are in (above); left:
+  Qwen3-30B-A3B's fast decode on the L4 (2% under llama.cpp with flash
+  attention), exact mode on GPUs other than the L4 and the A10G, the exact
+  GEMVs' speed (`k_x_mv_q80`, 44% of the 35B's token on the L4).
+- Exact attention for the dense files with 8 query heads to a KV head
+  (Qwen2.5-3B, Qwen3-32B) on the mixtures' faster kernels: after a run on a GPU.
 - dense family rows with `PE_FAM` 0 once a second dense family shares them.

@@ -186,17 +186,19 @@ requests.
 | Qwen3-Embedding-0.6B (Q8_0) | the same vectors, 3 of 3 | close, not the same bytes |
 | Qwen3-Reranker-0.6B (Q8_0) | the same scores, 2 of 2 | close, not the same bytes |
 | Mistral-7B v0.3 (Q4_K_M) | the same answers, 5 of 5 | sensible answers, 2 of 5 different |
-| Qwen3-30B-A3B, Qwen3.5-35B-A3B (Q4_K_M) | does not start | `tieops`' token ids for one prompt; answers all five |
+| Qwen3-30B-A3B, Qwen3.5-35B-A3B (Q4_K_M) | the same answers, 5 of 5, also on an L4 | `tieops`' token ids for one prompt; answers all five |
 
 Text can agree where the numbers do not, so exact mode's logits were compared
 too, all of them, at every generated token: Phi-4-mini over 48 tokens, and
 Qwen3-4B, Qwen3.5-4B, Qwen2.5-3B, Llama-3.2-3B, Mistral-7B and Granite-4.1-8B
-over 16 each.  All the same bytes as the CPU engine's.
+over 16 each; Qwen3-30B-A3B and Qwen3.5-35B-A3B over 24, and over 16 after a
+prompt of 1,016 tokens, on the A10G and on an L4.  All the same bytes as the CPU
+engine's.
 
 `docker run --gpus all` with the image `tie build` makes: Qwen2.5-3B,
 Llama-3.2-3B, Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B, exact mode, the same
-answers.  Both mixtures of experts ran there with the file mounted, not copied
-into an image: the same answers as without Docker.
+answers.  Both mixtures of experts ran there in fast mode with the file mounted,
+not copied into an image: the same answers as without Docker.
 
 The no-OS image booted on g5.xlarge in exact mode, the same answers as the CPU
 server's: Qwen2.5-3B, Llama-3.2-3B, Mistral-7B, Phi-4-mini, Granite-4.1-8B
@@ -219,7 +221,11 @@ Qwen4-35B-A3B is not run through either.
 - When the GPU stops answering for 30 seconds, the container's engine ends.
   The request gets a 500, and the server starts the engine again.  A no-OS
   image still ends that answer early instead.
-- Mixtures of experts and Qwen4 run in fast mode only.
+- Mixtures of experts run in exact mode on the A10G and the L4, the GPUs their
+  logits were compared on.  Any other GPU refuses it, an L40S too.
+- A mixture of experts' file may be larger than the machine's memory: a
+  g5.xlarge (16 GB) serves both.
+- Qwen4 runs in fast mode only.
 - A model the engine cannot run in the mode asked for, or a model file that is
   cut short, stops the container: exit status 1, and the last line of `docker
   logs` says why.  Any other failure still restarts the engine.
@@ -246,9 +252,10 @@ python3 gpu/vfio/front_test.py --server build/server --cpu build/asm-llm --cpu35
 checks the refusals the same way: the engine's status (78) and reason, and that
 the server stops with it.
 
-Exact mode: the dense families, the embedding model and the reranker. The
-mixtures of experts and Qwen4 have no exact rows yet: asked for exact mode,
-the engine does not start and the console says so.
+Exact mode: the dense families, the embedding model, the reranker, and on the
+A10G and the L4 the mixtures of experts (`qwen3moe`, `qwen35moe`).  Qwen4 has no
+exact rows yet.  Asked for exact mode where it has none, the engine does not
+start and the console says so.
 
 The model engines prefill it in chunks of up to 512 tokens themselves.
 
@@ -277,7 +284,7 @@ launch stream without a GPU and compares two (docs/GPU-OPS.md,
 
 Not yet: more than one request at a time on the GPU, structured output,
 `logprobs` and `logit_bias`, embeddings from a chat model, and exact mode for
-the mixtures of experts (docs/GPU-OPS.md, "Next").
+Qwen4 (docs/GPU-OPS.md, "Next").
 
 A row of `scripts/dist/models.tsv` lists the GPU families it is released
 for as forms `gpu-FAMILY` (as `tie build` writes them for a model of your

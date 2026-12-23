@@ -8,7 +8,7 @@ The engines read `.asmbin` files written by `scripts/export_weights.py`. Every d
 |---|---|---|
 | Qwen3 | ARM64, x86-64 | 4B ready-made, other sizes with `tie build` |
 | Qwen3.5 | ARM64, x86-64 | 4B ready-made, other sizes with `tie build` |
-| Qwen3-30B-A3B, Qwen3.5-35B-A3B | ARM64, x86-64 | container with `tie build`, fast mode only |
+| Qwen3-30B-A3B, Qwen3.5-35B-A3B | ARM64, x86-64 | container with `tie build`; exact mode on the A10G and L4 |
 | Qwen3.6 mixture of experts | ARM64, x86-64 | engine only |
 | Qwen4-35B-A3B | ARM64, x86-64, from source | engine only |
 | Qwen3-Embedding, Qwen3-Reranker | ARM64, x86-64 | with `tie build` |

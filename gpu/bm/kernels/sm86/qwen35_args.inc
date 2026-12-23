@@ -979,6 +979,9 @@ q_glu_small:
     mov [rax+12*4],ecx
     mov [rax+13*4],edx
     mov dword [rax+14*4],1
+%ifdef SASS_SM120
+    jmp q_glu_swiglu120                 ; (sm120_args.inc)
+%endif
     ; k_swiglu (upstream's legacy launch: 32 threads, 64 registers)
     lea rsi,[rel q35_k_swiglu]
     mov edx,64

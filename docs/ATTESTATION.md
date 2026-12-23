@@ -242,7 +242,9 @@ the product line, report version, reported TCB and policy, every measured
 digest.
 
 A value you pin is checked or refused, never ignored: one that the evidence
-cannot show fails the check, with a line that says why. `--pcr` needs a TPM
+cannot show fails the check, with a line that says why. An empty value (a shell
+variable nobody set), a second value for an option that takes one, and a word
+that is no option end the command with status 2. `--pcr` needs a TPM
 quote that covers the PCR (Azure: 0-7 and the measurement PCR; `sev-snp` has
 none); `--efi`, `--image-digest` and `--config` need evidence from the
 [bare-metal image](#the-bare-metal-image); `--snp-measurement` needs an SEV-SNP

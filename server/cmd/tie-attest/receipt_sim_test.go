@@ -17,15 +17,6 @@ import (
 	"llm-asm/server/internal/attest"
 )
 
-// The test binary stands in for tie-attest when scripts/tie runs it.
-func TestMain(m *testing.M) {
-	if os.Getenv("TIE_ATTEST_TEST_MAIN") != "" {
-		main()
-		return
-	}
-	os.Exit(m.Run())
-}
-
 // scripts/tie verify --receipt on evidence and receipts of a TPM simulator:
 // the options, the output and the exit status.
 func TestTieVerifyReceipt(t *testing.T) {

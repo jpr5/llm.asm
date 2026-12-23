@@ -49,11 +49,13 @@ func readGPUFile(b []byte) ([]gpuFile, error) {
 
 func cmdGPU(args []string) (bool, error) {
 	fs := flag.NewFlagSet("gpu", flag.ExitOnError)
-	file := fs.String("report", "", "the GPU's report and certificates (JSON), as TIE or NVIDIA's tools save them")
-	nonceHex := fs.String("nonce", "", "the nonce you had the GPU asked with, hex; default the file's own, which doesn't show that the report is fresh")
-	at := fs.String("at", "", atHelp)
+	file := oneOf(fs, "report", "the GPU's report and certificates (JSON), as TIE or NVIDIA's tools save them")
+	nonceHex := oneOf(fs, "nonce", "the nonce you had the GPU asked with, hex; default the file's own, which doesn't show that the report is fresh")
+	at := oneOf(fs, "at", atHelp)
 	fs.BoolVar(&jsonOut, "json", false, "print the checks as JSON")
-	fs.Parse(args)
+	if err := parse(fs, args); err != nil {
+		return false, err
+	}
 	if *file == "" {
 		return false, fmt.Errorf("--report is required")
 	}

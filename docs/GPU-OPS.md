@@ -286,12 +286,17 @@ table with `--ple` (the server's `PLE_PATH`); the no-OS disk has no place for a
 second file, so a Qwen4 file is not served there (`ops_probe`: the table is
 missing).
 
-Memory (a full-size Q4_K_M file, not one of Qwen's or Unsloth's; a trace of its header): the weights 20.49 GiB
-(the GGUF's data region uploaded whole, the unused MTP block with it),
-82 GPU allocations of 21,314 MiB in all at the 2,048 positions a 24 GB
-card gets (`size_context`'s floor); the 11.5 GB table stays in host memory
-(the mapping; the page cache holds the rows read), 16 rows of 72 bytes a
-token.
+The experts take Q4_K or IQ4_XS gates and ups (IQ4_XS: upstream's
+`k_moe_gate_up_swiglu_iq4xs` for one token and up to 15 rows,
+`k_moe_grouped_iq4xs_hmma` for a chunk of 16 or more) with Q4_K or Q5_K downs,
+and Q4_K ones with Q6_K downs. The PLE key and value matrices may be BF16.
+`pack_ctx_max` caps the context at the positions the rows serve (`top_k + 3`),
+which `size_context` rounds down to 2,048.
+
+Memory (Unsloth's UD-IQ4_XS): the weights 19.1 GiB (the GGUF's data region
+uploaded whole, the unused MTP block with it), 19,917 MiB in use on an A10G;
+the 11.5 GB table stays in host memory (the mapping; the page cache holds the
+rows read), 16 rows of 72 bytes a token.
 
 Checked without a GPU (Sat Dec 19, 2026): the kernels on the SASS emulator
 against NumPy (the pack's hc_act, hc_add, gnorm_sig, delta_gates, mv_bf16,
@@ -308,16 +313,18 @@ PLE rows of 128), the prompt's logits on the emulator (replay.py, the LM
 head's first 256) against upstream's NumPy reference (`qwen4_ref.py`,
 float64, its experts replaced the same way): 1 id (the decode graph), 5,
 20 in chunks of 15, 33 in chunks of 8 (its last a decode step after the
-chunks): max difference 0.68%, 0.31%, 0.26% and 0.47% of the logits' spread, the same argmax and top 5 each time. The
-IMMA GEMMs (chunks of 16 rows or more) and the flash attention are not in
-that check: xemu does not decode an instruction of upstream's
-`k_gemm_kq4g_imma_64x128`.
+chunks): max difference 0.68%, 0.31%, 0.26% and 0.47% of the logits' spread, the same argmax and top 5 each time. With
+UD-IQ4_XS's tensor types and the experts in (Dec 23, 2026; a generated file, 64
+experts, layers of half the real width): 1, 5 and 20 ids, the last one chunk
+through the grouped experts and the IMMA GEMMs, max difference 0.37%, 0.34% and
+0.60% of the spread; 1 id at the full width 0.34%. `make test-gpu-iq4xs` runs the two
+IQ4_XS kernels alone. The flash attention is not in these checks.
 
-Not yet: a run on an A10G / L4. The MoE rows take Q4_K or Q5_K expert downs,
-or Q6_K ones with 128 experts (Qwen3-30B-A3B); that Q4_K_M has Q6_K downs
-with 256 experts in 21 of its 41 blocks (0-4, 7, 10, ..., 31, 34-40), so
-its first block's `moe_glu` has no row. Then the indexer's keys and
-selection past 2,050 positions, exact mode.
+On an A10G: [QWEN4.md](QWEN4.md#on-an-nvidia-gpu).
+
+Not yet: gates and ups in other types (UD-Q4_K_M has Q5_K ones), an IQ4_NL
+embedding (UD-Q4_K_S), the indexer's keys and selection past 2,050 positions,
+exact mode.
 
 ## Weights and activations
 

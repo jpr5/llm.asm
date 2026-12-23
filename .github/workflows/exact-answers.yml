@@ -1,0 +1,162 @@
+name: Exact answers
+
+# Exact mode's reference answers (docs/EXACT.md, "Reference answers") on real
+# x86-64 and ARM64 machines, by hand: every model file of tests/exact/answers/
+# is fetched from Hugging Face at its pinned revision and asked its requests.
+# After a new version of the arithmetic the answers are recorded; else they
+# are compared. The last job puts both machines' answers together: the
+# artifact `answers` is the folder to commit, and the summary says what
+# changed since the version before. Nothing is written to the repository.
+#
+# A runner has 16 GB of memory: larger files run with swap, which is slow.
+
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "model files, by name (tests/exact/answers/recorded), separated by spaces; empty: all up to max_gb"
+        default: ""
+      max_gb:
+        description: "leave out files larger than this many GB"
+        default: "13"
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      parts: ${{ steps.p.outputs.parts }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: p
+        env:
+          ONLY: ${{ inputs.only }}
+          MAX: ${{ inputs.max_gb }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import glob, json, os
+          only, small, parts = os.environ["ONLY"].split(), [], []
+          for p in glob.glob("tests/exact/answers/recorded/*.json"):
+              name, x = os.path.basename(p)[:-5], json.load(open(p))["model"]
+              gb = (x["bytes"] + x.get("ple", {}).get("bytes", 0)) / 1e9
+              if name in only or not only and gb <= float(os.environ["MAX"]):
+                  small.append((gb, name))
+          # parts of up to 9 GB, a larger file alone
+          for gb, name in sorted(small, reverse=True):
+              for q in parts:
+                  if q["gb"] + gb <= 9:
+                      q["gb"] += gb
+                      q["names"] += " " + name
+                      break
+              else:
+                  parts.append({"gb": gb, "names": name})
+          print("parts=" + json.dumps([dict(q, n=i, gb=round(q["gb"], 1)) for i, q in enumerate(parts)]))
+          PY
+
+  ask:
+    name: ${{ matrix.kind }}, part ${{ matrix.part.n }} (${{ matrix.part.gb }} GB)
+    needs: plan
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        kind: [x86-64, arm64]
+        part: ${{ fromJSON(needs.plan.outputs.parts) }}
+    runs-on: ${{ matrix.kind == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 300
+    env:
+      KIND: ${{ matrix.kind }}
+      NAMES: ${{ matrix.part.names }}
+      GB: ${{ matrix.part.gb }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}   # optional; anonymous download works
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Install build tools
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends make binutils python3-numpy ${{ matrix.kind == 'x86-64' && 'nasm' || '' }}
+      - name: Build
+        run: |
+          make build/server/server
+          if [ "$KIND" = x86-64 ]; then make inference && make inference MODEL_ARCH=qwen35; else make inference-a64; fi
+      - name: Disk and swap for a large file
+        if: matrix.part.gb > 10
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+          df -h / /mnt; free -g
+          sudo fallocate -l "$(python3 -c "print(int($GB * 1.1 + 4))")G" /swap-answers
+          sudo chmod 600 /swap-answers; sudo mkswap /swap-answers; sudo swapon /swap-answers
+          free -g
+      - name: Ask
+        run: |
+          mkdir -p models out
+          if [ "$KIND" = x86-64 ]; then ENGINE="build/asm-llm --engine35 build/asm-llm-qwen35"; else ENGINE=build/a64/asm-llm; fi
+          rc=0
+          for name in $NAMES; do
+            f=tests/exact/answers/recorded/$name.json
+            case $name in
+            kev-*)
+              sh scripts/dist/fetch-weights.sh "$name"
+              find . -name "$name.asmbin*" -not -path "./models/*" -exec mv {} models/ \; ;;
+            *)
+              python3 - "$f" <<'PY' > urls
+          import json, os, sys
+          x = json.load(open(sys.argv[1]))["model"]
+          for y in [x] + ([x["ple"]] if "ple" in x else []):
+              print("https://huggingface.co/%s/resolve/%s/%s models/%s %s" % (x["repo"], x["revision"], y["file"], os.path.basename(y["file"]), y["sha256"]))
+          PY
+              while read -r url to sum; do
+                curl -fsSL --retry 5 --retry-all-errors ${HF_TOKEN:+-H "Authorization: Bearer $HF_TOKEN"} -o "$to" "$url"
+                echo "$sum  $to" | sha256sum -c -
+              done < urls ;;
+            esac
+            if python3 -c "import json,sys; sys.exit(json.load(open('$f'))['arithmetic'] != 'tie-exact/' + open('server/exact.version').read().strip())"; then c=run; else c=record; fi
+            # shellcheck disable=SC2086
+            python3 tests/exact/answers.py $c --server build/server/server --engine $ENGINE --models models --only "$name" \
+              --add "$KIND" --where "GitHub Actions" --commit "$(git rev-parse --short=8 HEAD)" || rc=1
+            cp "$f" out/
+            rm -rf models/*
+          done
+          exit $rc
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: part-${{ matrix.kind }}-${{ matrix.part.n }}
+          path: out
+          retention-days: 7
+
+  together:
+    name: both machines' answers
+    needs: ask
+    if: "!cancelled()"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: part-*
+          path: parts
+      - name: Merge
+        run: |
+          rc=0
+          python3 tests/exact/answers.py merge parts/* | tee merged || rc=1
+          python3 tests/exact/answers.py changes | tee -a merged
+          { echo '```'; cat merged; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: answers
+          path: |
+            tests/exact/answers/recorded
+            tests/exact/answers/versions
+          retention-days: 30

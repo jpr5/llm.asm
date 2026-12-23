@@ -34,9 +34,9 @@
 ;     sampler (TIE's sample_top_p) with the request's seed. A request with a
 ;     temperature above 0 must carry SEED (the engine reseeds per request).
 ;   - Context: the engine's (the model's) context; -c N below it caps it.
-;     Prompt plus max_tokens must fit it (the engine reserves the answer's
-;     room before it reads the prompt), else ERROR 8. max_tokens 0 reads the
-;     prompt only.
+;     A prompt longer than it: ERROR 8. An answer ends when it is full, as
+;     the CPU engine's (stop 3), whatever max_tokens says. max_tokens 0 reads
+;     the prompt only.
 ;   - --ple FILE: a Qwen4 model's second GGUF (its PLE table), mapped
 ;     read-only; the front end's PLE_PATH.
 ;
@@ -101,6 +101,7 @@
 ; DONE stop reasons
 %define WS_EOS          1
 %define WS_MAXTOK       2
+%define WS_CTX_FULL     3
 %define WS_CANCELLED    4
 %define WS_ERROR        5
 ; why a running request was stopped from the front end's side
@@ -113,6 +114,7 @@ extern engine_load, engine_init, engine_info, engine_step, engine_cancel
 extern engine_frame, engine_front      ; a frame's request; the front end's table
 extern g_exact_ask                     ; 1: exact mode, 2: fast (gpu/bm/engine.asm)
 extern g_ctx                           ; the context the engine checks a prompt against
+extern g_full                          ; 1: the running answer ends with the context, not at max_tokens
 extern g_ple                           ; Qwen4's second file: address, bytes
 extern kputs, kputu, kputc, plat_exit, lv_mmap, lv_env_get
 
@@ -970,7 +972,12 @@ generate:
     je .stop
     mov ecx,WS_MAXTOK
     cmp eax,GS_LENGTH
+    jne .not_length
+    cmp byte [rel g_full],0             ; the context was full before max_tokens
     je .stop
+    mov ecx,WS_CTX_FULL
+    jmp .stop
+.not_length:
     cmp dword [rel g_kind],1
     jne .cancelled
     cmp qword [rel g_maxtok],0
@@ -1004,8 +1011,11 @@ generate:
     xor ecx,ecx
     cmp dword [rel g_kind],1            ; (0 after a SCORE or a POINT)
     cmovne eax,ecx
+    mov rcx,[rel g_cap]                 ; (a full context's last token is not in it)
+    cmp rax,rcx
+    cmova rax,rcx
     mov [rdi+32],eax                    ; KV position: the tokens of this request
-    mov rax,[rel g_cap]
+    mov rax,rcx
     mov [rdi+36],eax
     SEND FT_DONE, 40
     cmp qword [rel g_reason],WR_EOF

@@ -83,16 +83,32 @@ Other files of that repository, from their headers:
 | File | On the GPU |
 |---|---|
 | UD-Q4_K_S (22.7 GB) | does not start: the engine has no kernel for its IQ4_NL embedding |
-| UD-Q4_K_M (23.7 GB) | does not start: Q5_K gate and up experts in layers 32 to 39 |
+| UD-Q4_K_M (23.7 GB) | does not start: Q5_K gate and up experts in layers 32 to 39, a Q8_0 output matrix |
+
+`tie build --gpu` reads the header and refuses such a file, naming the tensor.
 
 Run on an A10G (AWS g5.2xlarge, 32 GB of memory, driver 610.43.02, December 23, 2026) with `docker run --gpus all`, both files mounted:
 
 - Eight conversations, greedy: all answered sensibly, four of them word for word as the exact CPU engine on the same files.  The other four say the same in other words, from the first words on in three.
 - 40 `/v1/decide` questions about five texts: the same choice as the exact CPU engine in all 40, no probability more than 0.025 away.
-- Whole logits after three prompts, against the exact CPU engine: KL 3e-6, 0.018 and 0.98.  At the third, a chat's first word, upstream's float reference sides with the CPU: it gives the CPU's choice 0.94, the CPU engine 0.93 and the GPU 0.28.  Fast mode has not been measured over many positions.
 - Two fresh starts gave the same bytes, answers and probabilities.
 - 1,400 to 1,490 tokens/s on a 512-token prompt, 106 tokens/s writing.  The engine is ready in 5 s when the file is in the page cache, in 46 s when it is read from local disk.
-- Prompt and `max_tokens` together must fit in 2,048 tokens; a request over that gets a 400.
+- The context is 2,048 tokens: an answer ends when it is full.
+
+How close fast mode is, over 4,096 tokens of wikitext-2 in sequences of 512 (scored: positions 256 to 510, 2,040 in all; TIE's prompt 256 tokens, then a token at a time).  KL and agreement are against a float32 run of the same file (upstream's NumPy reference, every weight dequantized, nothing else rounded):
+
+| Engine | Perplexity | KL, mean | median | 99th percentile | over 0.5 | Same first choice |
+|---|---|---|---|---|---|---|
+| float32 | 7.219 | | | | | |
+| TIE on the A10G, fast mode | 7.200 | 0.026 | 0.007 | 0.29 | 8 | 94.2% |
+| llama.cpp (3f4c934) on the A10G, CUDA | 7.207 | 0.024 | 0.008 | 0.24 | 4 | 94.7% |
+| TIE on the CPU, exact mode | 7.207 | 0.029 | 0.008 | 0.32 | 10 | 94.6% |
+| llama.cpp on the CPU | 7.225 | 0.044 | 0.014 | 0.42 | 17 | 91.6% |
+
+- TIE and llama.cpp on the GPU are equally close within this sample's error: the difference in mean KL is 0.002, its 95% interval -0.001 to 0.006.  TIE's fast mode on this CPU (AVX-512 VNNI) gave exact mode's numbers.
+- After prompt chunks of 16 tokens (248 positions): mean KL 0.025, 99th percentile 0.25.
+- At single positions every engine can be far off: the largest KL is 2.1 for TIE on the GPU, 1.6 for llama.cpp there, 3.1 for TIE on the CPU, 3.5 for llama.cpp on the CPU.  The model picks 8 of 256 experts per layer and token, and the 8th and 9th are often nearly tied (router logits less than 0.01 apart in 21% of the choices).  The GPU's roundings, put into the float32 run, change the set in 30% of them.
+- At one such position, a chat's first word, float32 gives a word 0.94, the CPU 0.93 and the GPU 0.28 (KL 0.99).  Random noise of 0.1% on each matrix product changes as many expert sets there and moves the KL by up to 0.5, 0.2% by up to 2.6.  With the experts float32 chose, the GPU's roundings leave a KL of 0.0002.
 
 ## Checked
 

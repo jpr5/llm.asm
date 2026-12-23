@@ -92,7 +92,6 @@ engine_frame:
     mov rcx,[rel g_n]
     test rcx,rcx
     jz .r
-    add rcx,[rbx+GR_MAX_TOKENS]         ; the prompt leaves room for the answer
     mov eax,PWE_LONG
     cmp rcx,[rel g_ctx]
     ja .r

@@ -259,7 +259,7 @@ mounted.
 - Qwen4 needs its PLE table, a second file: container only (`tie build ...
   --ple FILE`).  Use Unsloth's UD-IQ4_XS, which fits a 24 GB card; UD-Q4_K_M
   has experts in types the GPU engine has no kernel for, and does not start.
-  The context is 2,048 tokens, prompt and `max_tokens` together.
+  The context is 2,048 tokens.
 
 A prompt has the CPU engine's token ids: the front end is the CPU engine's
 tokenizer and chat template code, and the container's Go server renders a
@@ -469,9 +469,9 @@ no-OS image:
   but CANCEL during a request) end the worker with status 5, as the CPU
   engines do. One request at a time (READY says one slot); every request
   starts from an empty cache.
-- `-c N` below the model's context caps it; prompt plus `max_tokens` must
-  fit the context (the engine reserves the answer's room), else ERROR 8
-  (the server's 400 `context_length_exceeded`).
+- `-c N` below the model's context caps it.  A prompt longer than the context
+  is ERROR 8 (the server's 400 `context_length_exceeded`); an answer ends when
+  the context is full, as the CPU engine's does.
 - Refused, never ignored, each with ERROR 5 and its reason, which the
   server answers as 400 "engine rejected the request: ... is not supported
   by the GPU engine": `logprobs` / `top_logprobs`, `logit_bias`,

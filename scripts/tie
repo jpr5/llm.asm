@@ -126,10 +126,10 @@ TYPE_NAMES = {0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 6: "Q5_0", 7: "Q5_1", 8:
               18: "IQ3_XXS", 19: "IQ1_S", 20: "IQ4_NL", 21: "IQ3_S", 22: "IQ2_S", 23: "IQ4_XS", 24: "I8",
               25: "I16", 26: "I32", 27: "I64", 28: "F64", 29: "IQ1_M", 30: "BF16", 34: "TQ1_0", 35: "TQ2_0",
               39: "MXFP4"}
-MATRIX_OK = {"F32", "F16", "BF16", "Q8_0", "Q4_K", "Q5_K", "Q6_K", "Q3_K", "Q2_K", "Q5_0", "Q5_1"}
+MATRIX_OK = {"F32", "F16", "BF16", "Q8_0", "Q4_K", "Q5_K", "Q6_K", "Q3_K", "Q2_K", "Q5_0", "Q5_1", "IQ4_NL", "IQ4_XS"}
 # MXFP4: only gpt-oss's expert stacks, kept as they are (docs/MODELS.md, gpt-oss)
 MXFP4_OK = re.compile(r"blk\.\d+\.ffn_(gate|up|down)_exps\.weight$")
-K_TYPES = {"Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K"}
+K_TYPES = {"Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K", "IQ4_XS"}
 # the GPU images (--gpu): their families (scripts/gpu/bm.sh), and per GGUF
 # architecture the graph program of TIE's op runtime that serves it and the
 # tensor types that program reads (gpu/bm/runtime/ops/families/*.asm, "types");
@@ -492,13 +492,15 @@ def check(path, template_as=None, for_raw=False, quiet=False):
             pass
         elif tn not in MATRIX_OK:
             problems.append("tensor %s has type %s, which is not supported (Q8_0, Q4_K, and Q6_K, Q5_K, Q3_K, Q2_K, "
-                            "Q5_0, Q5_1, F16, BF16, F32, which become Q8_0 at load; MXFP4 for gpt-oss experts only)"
+                            "Q5_0, Q5_1, IQ4_NL, IQ4_XS, F16, BF16, F32, which become Q8_0 at load; MXFP4 for gpt-oss experts only)"
                             % (name, tn))
         elif tn in K_TYPES and dims[0] % 256:
             problems.append("tensor %s has type %s on rows of %d weights (a multiple of 256 needed)" % (name, tn, dims[0]))
     if q4_0:
         problems.append("%d tensors are Q4_0 (%s, ...). %s" % (len(q4_0), q4_0[0], Q4_0_HELP))
     report["tensor_types"] = dict(sorted(types.items()))
+    report["next_layers"] = g.kv.get(p + "nextn_predict_layers") or 0
+    report["tensor_type"] = {name: TYPE_NAMES.get(t, "type %d" % t) for name, (_, t, _) in g.tensors.items()}
     ft = g.kv.get("general.file_type")
     report["quant"] = FILE_TYPES.get(ft) or max((k for k in types if k not in ("F32",)), key=lambda k: types[k], default="f32").lower()
 
@@ -852,7 +854,7 @@ def manifest(row, weights, report, ref, extra):
         m["model"].update(file=os.path.basename(weights), bytes=os.path.getsize(weights), sha256=sha256_of(weights),
                           format=weights.rsplit(".", 1)[-1])
     if report:
-        m["check"] = {k: v for k, v in report.items() if k not in ("file", "bytes", "notes")}
+        m["check"] = {k: v for k, v in report.items() if k not in ("file", "bytes", "notes", "tensor_type", "next_layers")}
     m.update(extra)
     return m
 
@@ -894,6 +896,47 @@ def gpu_families(a):
     return fams
 
 
+def program_types(prog):
+    """The tensors a graph program declares: (name with %d for the layer,
+    optional, types), from its "tensor" and "ltensor" lines."""
+    out = []
+    for f in prog.split(", "):
+        for line in open(os.path.join(REPO, "gpu", "bm", "runtime", "ops", "families", f)):
+            m = re.match(r'l?tensor\s+\w+\s+"([^"]+)"(\s+optional)?\s+types((?: (?:f32|f16|bf16|q\d\w*|iq\d\w*))+)', line)
+            if m:
+                out.append((m.group(1), bool(m.group(2)), {t.upper() for t in m.group(3).split()}))
+    return out
+
+
+def gpu_tensors(report, prog):
+    """The first tensor whose type the GPU engine refuses, as a sentence, or
+    None: per tensor, the types its program declares, and for the mixtures
+    of experts the narrower ones NVIDIA's kernels have (gpu/bm/kernels/sm86:
+    p_mg, p_mg6, p_glu_apart, q35_derive)."""
+    arch, have = report["architecture"], report["tensor_type"]
+    layers = range(report["layers"] - report["next_layers"])
+    for pat, _, types in program_types(prog):
+        for name in ([pat % l for l in layers] if "%d" in pat else [pat]):
+            if name in have and have[name] not in types:
+                return "tensor %s has type %s, the GPU engine for %s reads %s there" % (name, have[name], arch, ", ".join(sorted(types)))
+    if arch in ("qwen3moe", "qwen4exp"):
+        head = "output.weight" if "output.weight" in have else "token_embd.weight"
+        if have.get(head) == "Q8_0":
+            return "tensor %s has type Q8_0, the GPU engine for %s reads Q4_K, Q5_K, Q6_K as the output matrix" % (head, arch)
+        for l in layers:
+            gate, up, down = (have.get("blk.%d.ffn_%s_exps.weight" % (l, k)) for k in ("gate", "up", "down"))
+            downs = {"Q4_K": ("Q4_K", "Q5_K", "Q6_K"), "IQ4_XS": ("Q4_K", "Q5_K")}
+            if gate != up or gate not in downs or down not in downs[gate]:
+                return ("layer %d's experts have types %s, %s, %s (gate, up, down), the GPU engine for %s reads gate and up "
+                        "both Q4_K%s, down Q4_K or Q5_K, or Q6_K beside Q4_K"
+                        % (l, gate, up, down, arch, " or both IQ4_XS" if arch == "qwen4exp" else ""))
+            gate, up = (have.get("blk.%d.ffn_%s_shexp.weight" % (l, k)) for k in ("gate", "up"))
+            if gate and (gate != up or gate not in ("Q8_0", "Q4_K")):
+                return ("layer %d's shared expert has types %s, %s (gate, up), the GPU engine for %s reads both Q8_0 or both Q4_K"
+                        % (l, gate, up, arch))
+    return None
+
+
 def gpu_check(report, disk=True):
     """What the GPU image's model engine reads, before anything is built.
     Returns that engine's description (for the manifest). disk: the no-OS
@@ -912,6 +955,10 @@ def gpu_check(report, disk=True):
     if bad:
         raise Refused("the GPU engine for %s does not read tensors of type %s (it reads %s)"
                       % (arch, ", ".join(bad), ", ".join(sorted(types))))
+    if arch not in ("qwen35", "qwen35moe"):     # those have the other engine
+        why = gpu_tensors(report, prog)
+        if why:
+            raise Refused(why + ": the CPU images run it")
     if arch in GPU_HEADS:
         hd, nh, nkv, dim = (report.get(k) or 0 for k in ("head_dim", "heads", "kv_heads", "dim"))
         if hd not in GPU_HEADS[arch]:
@@ -2031,7 +2078,7 @@ def main(argv):
         if a.cmd == "check":
             report, (g, fixed) = check(a.model, template_as=a.template_as, for_raw=a.raw)
             if a.json:
-                say(json.dumps(report, indent=1, ensure_ascii=False))
+                say(json.dumps({k: v for k, v in report.items() if k not in ("tensor_type", "next_layers")}, indent=1, ensure_ascii=False))
             else:
                 say("%s: %s, %d layers, dim %d, %d tokens (%d control or user-defined), %s; template %s"
                     % (a.model, report["architecture"], report["layers"], report["dim"], report["vocab"],

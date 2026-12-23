@@ -25,6 +25,7 @@ import argparse
 import hashlib
 import importlib.machinery
 import importlib.util
+import json
 import os
 import shlex
 import struct
@@ -112,6 +113,15 @@ def main():
     have, want = set(tie.template_programs()), {k for k, _, _ in tie.template_rules()} | {0, 17, 18}
     ok(have == want, "the bare-metal images have a program for every template the engines know: %s" % sorted(have ^ want))
 
+    # the memory estimate against what the images had in use on EC2
+    for name, m in json.load(open(os.path.join(tie.REPO, "scripts", "dist", "raw-memory.json"))).items():
+        tens = {(k if l < 0 else "blk.%d.%s" % (l, k)): (dims, tn) for k, dims, tn, ls in m["tensors"] for l in ls}
+        kv = {"%s.%s" % (m["arch"], k): v for k, v in m["kv"].items()}
+        for mach in ("arm64", "amd64"):
+            est, used = tie.raw_memory(m["arch"], kv, tens, mach), m[mach]
+            ok(used <= est <= used * 7 / 6, "%s, %s: %d MiB in use, the estimate %d (%+.1f%%)"
+               % (name, mach, used >> 20, est >> 20, 100 * (est / used - 1)))
+
     t = tempfile.mkdtemp(prefix="test-tie.")
     q40 = os.path.join(t, "q40.gguf")
     with_type(g1, q40, "blk.0.ffn_up.weight", 2)
@@ -128,7 +138,7 @@ def main():
         o.truncate(tie.FAT32_MAX + 4096)
     try:
         rep, _ = tie.check(big, for_raw=True, quiet=True)
-        ok(any("in 2 parts" in n and "about 9 GiB of memory" in n for n in rep["notes"]),
+        ok(any("in 2 parts" in n for n in rep["notes"]) and any("GiB of memory on arm64" in n for n in rep["notes"]),
            "a file of 4 GiB or more goes on the bare-metal disk in parts, with the memory it needs: %s" % rep["notes"])
         rep, _ = tie.check(big, quiet=True)
         ok(not any("parts" in n for n in rep["notes"]), "... and nothing of it for the containers")

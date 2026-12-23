@@ -19,7 +19,7 @@ It does four things, in order:
 - A clone of this repository at a release tag (the engine version is taken from the tag).
 - Docker with buildx. Both platforms build on either kind of host without emulation.
 - Python 3. `jinja2` only if your chat template is not one the engine knows ([Chat templates](#chat-templates)).
-- For `--raw`: `mtools`, `dosfstools`, `gdisk`. For `--ami`: the AWS CLI and an S3 bucket (`BUCKET`), as in [DISTRIBUTION.md](DISTRIBUTION.md#your-own-ami).
+- For `--raw`: nothing more. A Linux host with `nasm`, `mtools`, `dosfstools`, `gdisk` and binutils for the image's architecture uses its own; elsewhere the boot file and the disk are made in a container (`scripts/dist/raw-tools.Dockerfile`). For `--ami`: the AWS CLI and an S3 bucket (`BUCKET`), as in [DISTRIBUTION.md](DISTRIBUTION.md#your-own-ami).
 
 ## From a fine-tune to a GGUF file
 
@@ -78,6 +78,8 @@ docker load -i build/tie/NAME/NAME-server.oci.tar     # needs Docker's container
 docker run --rm -p 8080:8080 <the tag it printed>
 ```
 
+The command with `--raw arm64,amd64` and the stock Llama-3.2-1B-Instruct Q8_0 file as `my-model` ran on an x86-64 and on an ARM64 Ubuntu 24.04 host (both raw images on each, the other architecture's in the container). The amd64 image of the first booted on m7i.large, the arm64 image of the second on m7g.large, with the token in the user data, and answered 11 requests as the server image of the same build did in the raw image's mode (amd64 exact, arm64 `--fast`).
+
 Signing is the release scripts' too: `COSIGN_KEY=... sh scripts/dist/sign.sh NAME server` with your own key, or keyless from your CI.
 
 ## What is checked
@@ -93,7 +95,7 @@ The checks are the engine's own rules ([MODELS.md](MODELS.md#limits-checked-at-l
 | Tokenizer | a Qwen file whose tokenizer is not byte-level BPE (`gpt2`); 2^20 tokens or more; an embedding with fewer rows than the vocabulary; a Qwen3 file without the nine chat-template tokens at the ids the engine has built in |
 | Chat template | see below |
 
-`scripts/tie check FILE.gguf` runs the checks alone; with `--raw` it also says which chat template the bare-metal image renders for the file (one it has no program for is refused) and, for a file of 4 GiB or more, how many parts it takes on the bare-metal disk and about how much memory the machine needs.
+`scripts/tie check FILE.gguf` runs the checks alone; with `--raw` it also says which chat template the bare-metal image renders for the file (one it has no program for is refused), about how much memory the machine needs on each architecture and, for a file of 4 GiB or more, how many parts it takes on the bare-metal disk.
 
 ## Chat templates
 
@@ -188,4 +190,4 @@ The release workflow builds every published image with `scripts/tie build --row 
 
 Tested: see [VERIFICATION.md](VERIFICATION.md#build-your-own-model-scriptstie).
 
-Not tested: `--attest` for a model of your own (the same build for one of our rows, `--row ... --attest`, ran and verified on confidential VMs on Azure, AWS and Google Cloud, and on AWS Graviton, [ATTESTATION.md](ATTESTATION.md#tested)); `--ami` end to end from `tie build`; `--push` to a registry other than a local one; signing a user build with a user key; a fine-tune of Qwen3.5, Llama, Granite or Phi; the bare-metal image serving `GET /v1/build` (it does not: the manifest is on its boot partition only).
+Not tested: `--attest` for a model of your own (the same build for one of our rows, `--row ... --attest`, ran and verified on confidential VMs on Azure, AWS and Google Cloud, and on AWS Graviton, [ATTESTATION.md](ATTESTATION.md#tested)); `--ami` end to end from `tie build`; `--push` to a registry other than a local one; signing a user build with a user key; a fine-tune of Qwen3.5, Llama, Granite or Phi; `--raw` on a Mac; the bare-metal image serving `GET /v1/build` (it does not: the manifest is on its boot partition only).

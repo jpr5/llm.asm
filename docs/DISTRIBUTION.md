@@ -808,7 +808,7 @@ jobs boot the row that needs the most of each boot file on its size
 size unless `VM_SIZE` or `MACHINE_TYPE` is set (`config.sh`, `raw_size`),
 and the site's recipes name it. A raw row in `DIST_ROWS` without a line
 there stops the plan job. For a model with no measured line,
-`raw-image.sh` prints an estimate from the file's size (`ram_note`).
+`raw-image.sh` prints an estimate from the file's header (`ram_note`).
 
 | Row | arm64 MiB | x86-64 MiB | AWS | Azure | Google Cloud |
 |---|---|---|---|---|---|

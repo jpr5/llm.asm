@@ -452,9 +452,15 @@ its line, then `model check failed`, exit status 2:
 their contents. Only the number after the last part is looked for: a stray
 `MODEL.BIN.7` beside three parts goes unseen, and unread.
 
-Memory: `raw-image.sh` and `scripts/tie check --raw` print an estimate from
-the file's size, 1.5 times the file and 2 GiB. It comes from the model below; a
-Q8_0 file takes less.
+Memory: `raw-image.sh` and `scripts/tie check --raw` print an estimate for each
+architecture from the file's header (`raw_memory` in `scripts/tie`): the rows the kernels
+read for the types and shapes of its tensors, the KV caches at 2,048 tokens, and what the
+firmware keeps. For the eight families under [Models on the image](#models-on-the-image)
+it is never under what was in use and at most a sixth over (`make test-tie`,
+`scripts/dist/raw-memory.json`). The x86-64 loader gives every layer the same places, so a
+file whose layers differ takes more there: Nemotron 3 Nano 4B 7.6 GiB against 5.3 on
+ARM64. An arm64 image with less memory than the estimate starts all the same and
+reads prompts one token at a time. Exact mode is assumed; `engine=--fast` takes less.
 
 **On EC2** (us-west-2, private AMIs; ARM64 on Dec 22, 2026, x86-64 on Dec 23):
 Qwen's own Qwen3-8B Q4_K_M GGUF, 5,027,783,488 bytes, in two parts, with

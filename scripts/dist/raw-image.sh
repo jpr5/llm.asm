@@ -78,7 +78,9 @@ step_build() {
 	dist_revision
 	need_var WEIGHTS "the model file of row $ROW (.asmbin or .gguf)"
 	[ -f "$WEIGHTS" ] || die "WEIGHTS=$WEIGHTS is not a file"
-	for _t in mkfs.fat mmd mcopy sgdisk; do need_tool "$_t" "dosfstools, mtools, gdisk"; done
+	raw_tools
+	DISK_WEIGHTS=$WEIGHTS                   # its path where the disk is made
+	[ "$RAW_TOOLS" = host ] || DISK_WEIGHTS=/weights/$(basename "$WEIGHTS")
 	BYTES=$(wc -c < "$WEIGHTS" | tr -d ' ')
 	PART=${PART_BYTES:-0} NPARTS=1
 	[ "$BYTES" -lt 4294967296 ] || [ "$PART" -gt 0 ] || PART=4194304000
@@ -86,10 +88,8 @@ step_build() {
 	SHA=$(sha256_of "$WEIGHTS")
 	say "# row $ROW ($R_MODEL, $R_QUANT): raw image $IMG"
 	say "# weights $WEIGHTS: $BYTES bytes, sha256 $SHA"
-	if [ "$NPARTS" -gt 1 ]; then
-		say "# on the volume in $NPARTS parts of $PART bytes"
-		say "# $(ram_note "$BYTES")"
-	fi
+	[ "$NPARTS" -eq 1 ] || say "# on the volume in $NPARTS parts of $PART bytes"
+	say "# $(ram_note "$WEIGHTS")"
 	[ "$R_SHIP" = yes ] || say "# note: models.tsv marks this row '$R_SHIP' (docs/DISTRIBUTION.md, model matrix)"
 	case " $EXTRA_CFG" in *" token="*) die "no token= in EXTRA_CFG: use BAKE_TOKEN=yes TOKEN_FILE=file" ;; esac
 
@@ -122,13 +122,15 @@ step_build() {
 	fi
 
 	if [ "$RAW_ARCH" = arm64 ]; then
-		run make -C "$REPO" baremetal-a64 BM_ENGINE=asmllm
+		in_tools make -C "$REPO" baremetal-a64 BM_ENGINE=asmllm
 		EFI="$REPO/build/a64/bm/asmllm-dual/BOOTAA64.EFI" BOOT=BOOTAA64.EFI
 	else
 		# the x86 engine is two builds: Qwen3 (and the GGUF families), and the
 		# QWEN35 one for Qwen3.5; the ARM image holds both
 		BMX=asmllm; [ "$R_ARCH" = qwen35 ] && BMX=asmllm-qwen35
-		run make -C "$REPO" baremetal-x86 "BMX_ENGINE=$BMX"
+		_x=x86_64-linux-gnu-                    # the Makefile's names for a cross build
+		case $(uname -m) in x86_64) set -- ;; *) set -- HOST_ARCH=x86_64 LD=${_x}ld X86_LD=${_x}ld OBJCOPY=${_x}objcopy X86_OBJCOPY=${_x}objcopy BMX_OBJCOPY=${_x}objcopy ;; esac
+		in_tools make -C "$REPO" baremetal-x86 "BMX_ENGINE=$BMX" "$@"
 		EFI="$REPO/build/x86/bm/$BMX/BOOTX64.EFI" BOOT=BOOTX64.EFI
 	fi
 	if [ -n "$DRY_RUN" ]; then
@@ -150,7 +152,7 @@ step_build() {
 	if [ -z "$DRY_RUN" ]; then
 		sh "$DIST/receipt-cfg.sh" "$OUT/MODEL.CRC" "$SHA" "$VERSION" "$REVISION" >> "$CFG"
 	fi
-	run env "LICENSES_DIR=$OUT/licenses" "BOOT_NAME=$BOOT" "MODEL_CRC=$OUT/MODEL.CRC" sh "$REPO/aarch64/baremetal/mkimage.sh" "$IMG" "$EFI" "$CFG" "$WEIGHTS" MODEL.BIN
+	in_tools env "LICENSES_DIR=$OUT/licenses" "BOOT_NAME=$BOOT" "MODEL_CRC=$OUT/MODEL.CRC" sh "$REPO/aarch64/baremetal/mkimage.sh" "$IMG" "$EFI" "$CFG" "$DISK_WEIGHTS" MODEL.BIN
 	if [ -n "$DRY_RUN" ]; then
 		say "+ write $IMG.sha256 and $IMG.json"
 		return 0

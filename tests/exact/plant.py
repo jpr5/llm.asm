@@ -54,7 +54,7 @@ PLANTS = [
          what="flush-to-zero on (FPCR.FZ) for every kernel",
          file="tests/exact/drv/kx_a64.s",
          old="_start:\n", new="_start:\n        mrs     x9, fpcr\n        orr     x9, x9, #(1 << 24)\n        msr     fpcr, x9\n",
-         groups="quant,mv_q8_0,dequant,rmsnorm,elem"),
+         groups="subnormal,rmsnorm,elem"),      # (with tie-exact/0.2 the products have no subnormals)
     dict(id="a64-quant-div", arch="aarch64",
          what="activation scale xs = m / 127 (a division) instead of m * fl(1/127)",
          file="aarch64/matmul.s",
@@ -97,7 +97,7 @@ PLANTS = [
          old="_start:\n    and     rsp, -16\n",
          new="_start:\n    and     rsp, -16\n    sub     rsp, 16\n    stmxcsr [rsp]\n    or      dword [rsp], 0x8040\n"
              "    ldmxcsr [rsp]\n    add     rsp, 16\n",
-         groups="quant,mv_q8_0,dequant,rmsnorm,elem"),
+         groups="subnormal,rmsnorm,elem"),      # (with tie-exact/0.2 the products have no subnormals)
     dict(id="x86-q4k8-gorder", arch="x86_64",
          what="Q4_K AVX2 prompt chunks, rows in lanes (q4k8_batch): the min term "
               "folded as ((G0+G2)+(G1+G3)) instead of ((G0+G1)+(G2+G3))",

@@ -48,7 +48,7 @@ func (t *tdxFlags) expect(e *verify.Expect, ev *attest.Evidence, dir string, fet
 		}
 		e.RTMRs[i] = v
 	}
-	if ev.Platform == nil || ev.Platform.Type != attest.PlatformTDX {
+	if !ev.Platform.HasTDQuote() {
 		if t.collateral != "" {
 			return fmt.Errorf("--collateral: the evidence is not from an Intel TDX guest")
 		}

@@ -188,7 +188,7 @@ func ImageDigestFile(path string) (string, error) {
 // evidence as PEM. Nothing fetched is trusted: the verifier checks the
 // VCEK against AMD's roots embedded in go-sev-guest.
 func FillVCEK(ev *attest.Evidence) error {
-	if ev.Platform == nil || ev.Platform.Type != "azure-sev-snp" || ev.Platform.VCEK != "" {
+	if ev.Platform == nil || ev.Platform.Type != attest.PlatformAzureSNP || ev.Platform.VCEK != "" {
 		return nil
 	}
 	hcl, err := attest.ParseHCLReport(ev.Platform.HCLReport)

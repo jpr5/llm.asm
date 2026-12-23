@@ -56,7 +56,7 @@ Whoever approves an AI system wants to know what's really running, and whether a
 | Machine | Who vouches for it | Run and verified on |
 |---|---|---|
 | AMD SEV-SNP confidential VM | AMD | AWS, Azure, Google Cloud |
-| Intel TDX confidential VM | Intel | Google Cloud |
+| Intel TDX confidential VM | Intel | Azure, Google Cloud |
 | AWS Graviton | AWS | AWS |
 
 Graviton isn't a confidential VM: its memory isn't encrypted, and AWS signs the evidence, so `tie verify` accepts it only with `--attest-platform nitrotpm`.  Attestation is off by default: you build an image that has it, and start it with `TIE_ATTEST=1`.

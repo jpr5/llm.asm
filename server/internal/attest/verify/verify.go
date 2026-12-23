@@ -217,7 +217,7 @@ func Verify(ev *attest.Evidence, exp Expect) *Result {
 		verifyTDX(r, ev, exp)
 		return r
 	}
-	if len(exp.TDXMeasurements) > 0 || len(exp.RTMRs) > 0 {
+	if !ev.Platform.HasTDQuote() && (len(exp.TDXMeasurements) > 0 || len(exp.RTMRs) > 0) {
 		r.add(false, "TDX values pinned, but the evidence is not from a TDX guest")
 	}
 	if ev.Platform != nil && ev.Platform.Type == attest.PlatformNitroTPM {
@@ -301,7 +301,7 @@ func Verify(ev *attest.Evidence, exp Expect) *Result {
 		}
 	}
 
-	// 3. The platform: AMD's signature over an SNP report that covers the AK.
+	// 3. The platform: AMD's or Intel's signature over a report that covers the AK.
 	verifyPlatform(r, ev, akPub, exp)
 	if bare {
 		verifyBareMetal(r, ev, exp)
@@ -334,17 +334,42 @@ func verifyPlatform(r *Result, ev *attest.Evidence, akPub *tpm2.TPMTPublic, exp 
 		}
 		return
 	}
-	if !r.add(ev.Platform.Type == "azure-sev-snp", "platform %s", ev.Platform.Type) {
+	tdx := ev.Platform.Type == attest.PlatformAzureTDX
+	if !r.add(tdx || ev.Platform.Type == attest.PlatformAzureSNP, "platform %s", ev.Platform.Type) {
 		return
 	}
 	hcl, err := attest.ParseHCLReport(ev.Platform.HCLReport)
 	if !r.add(err == nil, "HCL report parses") {
 		return
 	}
-	r.add(hcl.ReportType == attest.HCLReportTypeSNP && hcl.HashType == attest.HCLHashSHA256, "HCL report: SEV-SNP, REPORT_DATA = SHA-256(runtime data)")
+	var reportData []byte
+	if tdx {
+		if len(exp.SNPMeasurements) > 0 {
+			r.add(false, "SEV-SNP launch measurement pinned, but the evidence is from an Intel TDX guest (pin with --tdx-measurement)")
+		}
+		r.add(hcl.ReportType == attest.HCLReportTypeTDX && hcl.HashType == attest.HCLHashSHA256, "HCL report: Intel TDX, REPORT_DATA = SHA-256(runtime data)")
+		// the TD report in the HCL report is not looked at: nobody signed it.
+		// The quote is the same report, signed.
+		reportData = verifyTDQuote(r, ev.Platform, exp,
+			"Azure's paravisor, which holds the vTPM: until it is pinned, nothing here shows that this vTPM is Azure's and not a program's")
+	} else {
+		r.add(hcl.ReportType == attest.HCLReportTypeSNP && hcl.HashType == attest.HCLHashSHA256, "HCL report: SEV-SNP, REPORT_DATA = SHA-256(runtime data)")
+		reportData = verifyAzureSNP(r, ev, hcl, exp)
+	}
+	if reportData == nil {
+		return
+	}
+	rd := sha256.Sum256(hcl.RuntimeData)
+	r.add(bytes.HasPrefix(reportData, rd[:]), "REPORT_DATA covers the runtime data")
+	verifyRuntimeData(r, ev, hcl.RuntimeData, akPub, exp)
+}
+
+// verifyAzureSNP checks the SNP report in an HCL report and returns its
+// REPORT_DATA, nil if it does not parse.
+func verifyAzureSNP(r *Result, ev *attest.Evidence, hcl *attest.HCLReport, exp Expect) []byte {
 	rep, err := abi.ReportToProto(hcl.HWReport)
 	if !r.add(err == nil, "SEV-SNP report parses") {
-		return
+		return nil
 	}
 	chain := &spb.CertificateChain{}
 	if c := pemBlocks(ev.Platform.VCEK); len(c) == 1 {
@@ -362,8 +387,6 @@ func verifyPlatform(r *Result, ev *attest.Evidence, akPub *tpm2.TPMTPublic, exp 
 	pol, err := abi.ParseSnpPolicy(rep.GetPolicy())
 	r.add(err == nil && !pol.Debug, "guest policy: debugging off")
 	r.add(rep.GetVmpl() == 0, "report from VMPL0 (the paravisor), VMPL %d", rep.GetVmpl())
-	rd := sha256.Sum256(hcl.RuntimeData)
-	r.add(bytes.Equal(rep.GetReportData()[:32], rd[:]), "REPORT_DATA covers the runtime data")
 	meas := hex.EncodeToString(rep.GetMeasurement())
 	if len(exp.SNPMeasurements) == 0 {
 		r.note("warn", "launch measurement %s not pinned (the paravisor's firmware; pin with --snp-measurement)", meas)
@@ -374,8 +397,14 @@ func verifyPlatform(r *Result, ev *attest.Evidence, akPub *tpm2.TPMTPublic, exp 
 		}
 		r.add(ok, "launch measurement %s is an accepted one", meas)
 	}
+	return rep.GetReportData()
+}
+
+// verifyRuntimeData: what Azure's paravisor says in the runtime data, which
+// the hardware's report covers: the vTPM's attestation key and the nonce.
+func verifyRuntimeData(r *Result, ev *attest.Evidence, runtimeData []byte, akPub *tpm2.TPMTPublic, exp Expect) {
 	var rt attest.RuntimeData
-	if !r.add(json.Unmarshal(hcl.RuntimeData, &rt) == nil, "runtime data parses") {
+	if !r.add(json.Unmarshal(runtimeData, &rt) == nil, "runtime data parses") {
 		return
 	}
 	akKey, _ := tpm2.Pub(*akPub)

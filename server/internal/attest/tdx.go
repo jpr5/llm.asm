@@ -167,14 +167,19 @@ func (d *Device) tdxQuote(nonce []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("TD quote: %v", err)
 	}
+	return q, checkTDQuote(q, want[:])
+}
+
+// checkTDQuote: q is a TD quote whose REPORT_DATA starts with want.
+func checkTDQuote(q, want []byte) error {
 	got, err := tdxQuoteReportData(q)
 	if err != nil {
-		return nil, fmt.Errorf("TD quote: %v", err)
+		return fmt.Errorf("TD quote: %v", err)
 	}
-	if !bytes.Equal(got, want[:]) {
-		return nil, errors.New("TD quote: made for other report data")
+	if !bytes.HasPrefix(got, want) {
+		return errors.New("TD quote: made for other report data")
 	}
-	return q, nil
+	return nil
 }
 
 func (d *Device) tdxEvidence(nonce, build []byte) (*Evidence, error) {

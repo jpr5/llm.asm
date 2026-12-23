@@ -30,7 +30,7 @@ with an error line; it is not treated as an attacker's input beyond that.
 Attestation (container, optional: an image built with `scripts/tie build
 --attest`, run with `TIE_ATTEST=1` on an AMD SEV-SNP confidential VM,
 verified on Azure, AWS and Google Cloud, or an Intel TDX one, verified on
-Google Cloud) takes the
+Azure and Google Cloud) takes the
 host out of one question: which engine and model are
 running. (A build of the x86-64 bare-metal image attests on Azure
 confidential VMs too, [ATTESTATION.md](ATTESTATION.md); the published
@@ -182,9 +182,9 @@ Container (`server/`):
   the build manifest, the model and, with TLS, the certificate's public key
   are hashed once, before the engine starts (on Azure, extended into a
   vTPM PCR); `GET /v1/attestation` (behind the token) gives, on Azure, a
-  quote over the client's nonce and the SEV-SNP report that names the
-  vTPM's key, and on AWS and Google Cloud an SEV-SNP report, or on Intel
-  TDX a TD quote, whose REPORT_DATA holds the nonce and the measurements; on
+  quote over the client's nonce and the SEV-SNP report or Intel TDX quote that
+  names the vTPM's key, and on AWS and Google Cloud an SEV-SNP report, or on
+  Google Cloud's Intel TDX a TD quote, whose REPORT_DATA holds the nonce and the measurements; on
   AWS Graviton, a NitroTPM document signed by AWS. A
   client over HTTPS checks that the measured key is the one its connection
   was made with, so the channel ends in the attested server; a reloaded
@@ -280,7 +280,8 @@ machine and file, in jinja2's sandbox, never in an image
 - **Attestation's limits.** It proves what the server measured, so it is
   as good as the guest OS (root on the VM can measure the right files and
   run something else) and as current as the pinned launch measurement of
-  Azure's paravisor; it says nothing about the host's view of prompts on
+  Azure's paravisor. Without that pin the vTPM in Azure's evidence could be
+  anyone's program; the verifier warns. It says nothing about the host's view of prompts on
   the wire ([ATTESTATION.md](ATTESTATION.md#limits-and-unknowns)).
 - **`/metrics`, `/v1/internal/boot`, `/v1/internal/power`** show counters,
   timings, memory sizes and a device address. Without a token they are

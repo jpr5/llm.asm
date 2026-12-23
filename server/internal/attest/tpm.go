@@ -52,10 +52,13 @@ type Options struct {
 	Files []File // measured in this order
 	Arch  string // runtime.GOARCH of the server, reported
 	Mode  string // the engine's prompt mode, reported
-	// Platform, when set, returns the VCEK and its chain (PEM) for an Azure
+	// PlatformCerts, when set, returns the VCEK and its chain (PEM) for an Azure
 	// SEV-SNP report; called once at Open. nil or an error: the evidence
 	// carries none and the verifier fetches them from AMD.
 	PlatformCerts func() (vcek, chain string, err error)
+	// TDQuote turns an Azure TDX guest's TD report into a TD quote
+	// (FetchAzureTDQuote); called at Open and for every request.
+	TDQuote func(tdReport []byte) ([]byte, error)
 	// AllowNoAzure: a TPM without Azure's attestation key (a simulator, a
 	// non-confidential VM): an AK is created in the endorsement hierarchy.
 	// Its evidence has no platform report and proves nothing about hardware.
@@ -80,7 +83,7 @@ type Device struct {
 	akCert   []byte
 	akFlush  bool
 
-	azure       bool
+	azure       string // PlatformAzureSNP or PlatformAzureTDX; "" without Azure's key
 	vcek, chain string
 
 	snp   *snpState   // an SEV-SNP guest without a vTPM in its trust boundary (OpenSNP)
@@ -201,11 +204,11 @@ func Open(t transport.TPMCloser, opt Options) (d *Device, err error) {
 	if err := d.openAK(); err != nil {
 		return nil, err
 	}
-	if d.azure && opt.PlatformCerts != nil {
-		d.vcek, d.chain, _ = opt.PlatformCerts()
-	}
 	return d, nil
 }
+
+// AzurePlatform is the Platform.Type on an Azure confidential VM, else "".
+func (d *Device) AzurePlatform() string { return d.azure }
 
 func (d *Device) openAK() error {
 	r, err := tpm2.ReadPublic{ObjectHandle: tpm2.TPMHandle(AzureAKHandle)}.Execute(d.t)
@@ -221,11 +224,10 @@ func (d *Device) openAK() error {
 			d.ak = tpm2.NamedHandle{Handle: tpm2.TPMHandle(AzureAKHandle), Name: r.Name}
 			d.akPub = *pub
 			d.akHandle = "0x81000003"
-			d.azure = true
 			if c, err := nvRead(d.t, AzureAKCertIndex); err == nil {
 				d.akCert = firstDER(c) // the index is larger than the certificate
 			}
-			return nil
+			return d.openAzure()
 		}
 	}
 	if !d.opt.AllowNoAzure {
@@ -233,7 +235,7 @@ func (d *Device) openAK() error {
 	}
 	cp, err := tpm2.CreatePrimary{
 		PrimaryHandle: tpm2.TPMRHEndorsement,
-		InPublic:      tpm2.New2B(akTemplate),
+		InPublic:      tpm2.New2B(AKTemplate),
 	}.Execute(d.t)
 	if err != nil {
 		return fmt.Errorf("create attestation key: %v", err)
@@ -248,9 +250,9 @@ func (d *Device) openAK() error {
 	return nil
 }
 
-// akTemplate: RSA-2048 restricted signing key (RSASSA, SHA-256), the usual
+// AKTemplate: RSA-2048 restricted signing key (RSASSA, SHA-256), the usual
 // attestation key shape, for TPMs without Azure's.
-var akTemplate = tpm2.TPMTPublic{
+var AKTemplate = tpm2.TPMTPublic{
 	Type:    tpm2.TPMAlgRSA,
 	NameAlg: tpm2.TPMAlgSHA256,
 	ObjectAttributes: tpm2.TPMAObject{
@@ -403,18 +405,11 @@ func (d *Device) Evidence(nonce []byte, build []byte) (*Evidence, error) {
 	if len(build) > 0 {
 		ev.Build = build
 	}
-	if d.azure {
-		p := &Platform{Type: "azure-sev-snp", VCEK: d.vcek, Chain: d.chain}
-		if err := nvWrite(d.t, AzureUserDataIndex, UserData(nonce)); err == nil {
-			p.UserData = hex.EncodeToString(UserData(nonce))
-		} else {
-			p.UserDataError = err.Error()
-		}
-		rep, err := nvRead(d.t, AzureReportIndex)
+	if d.azure != "" {
+		p, err := d.azurePlatform(nonce)
 		if err != nil {
-			return nil, fmt.Errorf("HCL report: %v", err)
+			return nil, err
 		}
-		p.HCLReport = rep
 		ev.Platform = p
 	}
 	pcrs := append(append([]int(nil), QuotedPCRs...), d.opt.PCR)

@@ -1,10 +1,12 @@
 package verify
 
-// Evidence from an Intel TDX guest (platform "tdx": Google Cloud C3, C4). The TD
-// quote is the whole proof: Intel's certificate chain over the platform's
-// quoting enclave, which signed a TD report whose REPORT_DATA is SHA-256(nonce)
-// followed by the measurements replayed from zero. go-tdx-guest checks the
-// signatures and certificates, against Intel's root embedded in it.
+// TD quotes, from Intel TDX guests: Intel's certificate chain over the
+// platform's quoting enclave, which signed a TD report. go-tdx-guest checks the
+// signatures and certificates, against Intel's root embedded in it. On
+// platform "tdx" (Google Cloud C3, C4) the quote is the whole proof: its
+// REPORT_DATA is SHA-256(nonce) followed by the measurements replayed from
+// zero (verifyTDX). On "azure-tdx" it covers the vTPM's attestation key
+// (verifyPlatform). verifyTDQuote is what both share.
 //
 // All of that works offline. Whether the platform is up to date (its TCB
 // status) and whether its certificates were revoked is not in the quote:
@@ -103,7 +105,7 @@ func FetchTDXCollateral(ctx context.Context, ev *attest.Evidence) (*TDXCollatera
 }
 
 func fetchTDXCollateral(ctx context.Context, ev *attest.Evidence, from trust.HTTPSGetter) (*TDXCollateral, error) {
-	if ev.Platform == nil || ev.Platform.Type != attest.PlatformTDX {
+	if !ev.Platform.HasTDQuote() {
 		return nil, errors.New("not TDX evidence")
 	}
 	c := &TDXCollateral{Fetched: time.Now().UTC().Truncate(time.Second), Responses: map[string]PCSResponse{}}
@@ -152,11 +154,27 @@ func verifyTDX(r *Result, ev *attest.Evidence, exp Expect) {
 		r.add(false, "PCR, SEV-SNP or bare-metal values pinned, but tdx evidence has none (pin with --tdx-measurement and --rtmr)")
 	}
 
-	// 2. The quote: Intel's signature chain, and that the parts under it are
-	// Intel's and not in debug mode.
-	quote, err := abi.QuoteToProto(ev.Platform.TDQuote)
-	if !r.add(err == nil, "platform tdx: TD quote parses%s", errSuffix(err)) {
+	// 2. The quote, over the nonce and the measurements.
+	rd := verifyTDQuote(r, ev.Platform, exp, "the cloud's guest firmware")
+	if rd == nil {
 		return
+	}
+	r.add(bytes.HasPrefix(rd, attest.QualifyingData(exp.Nonce)), "quote is %s: REPORT_DATA starts with SHA-256(nonce)", exp.fresh())
+	r.add(len(rd) == 64 && bytes.Equal(rd[32:], value), "REPORT_DATA covers the measurements")
+
+	// 3. What was measured against what the client expects.
+	verifyExpectations(r, ev, exp)
+}
+
+// verifyTDQuote checks the TD quote of p and what is pinned of it, all but its
+// REPORT_DATA, which it returns; nil if the quote does not parse. firmware is
+// what MRTD measures.
+func verifyTDQuote(r *Result, p *attest.Platform, exp Expect, firmware string) []byte {
+	// 1. Intel's signature chain, and that the parts under it are Intel's and
+	// not in debug mode.
+	quote, err := abi.QuoteToProto(p.TDQuote)
+	if !r.add(err == nil, "platform %s: TD quote parses%s", p.Type, errSuffix(err)) {
+		return nil
 	}
 	var td tdBody
 	var qe *pb.EnclaveReport
@@ -167,7 +185,7 @@ func verifyTDX(r *Result, ev *attest.Evidence, exp Expect) {
 		td, qe = q.GetTdQuoteBodyDescriptor().GetTdQuoteBodyV5(), q.GetSignedData().GetCertificationData().GetQeReportCertificationData().GetQeReport()
 	default:
 		r.add(false, "TD quote of a known version (%T)", quote)
-		return
+		return nil
 	}
 	now := exp.Now
 	if now.IsZero() {
@@ -182,14 +200,11 @@ func verifyTDX(r *Result, ev *attest.Evidence, exp Expect) {
 	// bits 0-7 of TD ATTRIBUTES (TUD): any of them set makes the TD's memory readable to the host
 	attrs := td.GetTdAttributes()
 	r.add(len(attrs) == 8 && attrs[0] == 0, "TD attributes: debugging off")
-	rd := td.GetReportData()
-	r.add(len(rd) == 64 && bytes.Equal(rd[:32], attest.QualifyingData(exp.Nonce)), "quote is %s: REPORT_DATA starts with SHA-256(nonce)", exp.fresh())
-	r.add(len(rd) == 64 && bytes.Equal(rd[32:], value), "REPORT_DATA covers the measurements")
 
-	// 3. The boot chain: MRTD and the RTMRs mean something only when pinned.
+	// 2. The boot chain: MRTD and the RTMRs mean something only when pinned.
 	mrtd := hex.EncodeToString(td.GetMrTd())
 	if len(exp.TDXMeasurements) == 0 {
-		r.note("warn", "launch measurement (MRTD) %s not pinned (the cloud's guest firmware; pin with --tdx-measurement)", mrtd)
+		r.note("warn", "launch measurement (MRTD) %s not pinned (%s; pin with --tdx-measurement)", mrtd, firmware)
 	} else {
 		ok := false
 		for _, m := range exp.TDXMeasurements {
@@ -208,7 +223,7 @@ func verifyTDX(r *Result, ev *attest.Evidence, exp Expect) {
 		r.add(i >= 0 && i < len(rtmrs) && strings.EqualFold(hex.EncodeToString(rtmrs[i]), want), "RTMR%d equals the pinned value", i)
 	}
 
-	// 4. What only Intel's collateral says.
+	// 3. What only Intel's collateral says.
 	if c := exp.TDXCollateral; c == nil {
 		r.note("warn", "TCB status NOT checked: whether this platform's firmware and TDX module are up to date, and whether its certificates were revoked, takes Intel's collateral (--fetch-certs)")
 	} else {
@@ -230,9 +245,7 @@ func verifyTDX(r *Result, ev *attest.Evidence, exp Expect) {
 	if o := td.GetMrOwner(); len(o) > 0 && !zero(o) {
 		r.note("info", "MR_OWNER %x (Google Cloud: SHA-384 over the VM's instance id, project number and zone)", o)
 	}
-
-	// 5. What was measured against what the client expects.
-	verifyExpectations(r, ev, exp)
+	return td.GetReportData()
 }
 
 // tdxOptions: certificates of the quote as of now, collateral as of the day it

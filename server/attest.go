@@ -9,7 +9,7 @@ package main
 // moment that signs its replay receipts (receipt.go). On an Azure
 // confidential VM it extends a vTPM PCR with each and serves GET
 // /v1/attestation?nonce=HEX as a TPM quote over the nonce plus the platform
-// report that ties the vTPM's attestation key to AMD's signature chain. On
+// report that ties the vTPM's attestation key to AMD's or Intel's signature chain. On
 // an SEV-SNP guest that reaches the AMD secure processor itself (AWS,
 // Google Cloud: /dev/sev-guest) each answer is an SNP report whose
 // REPORT_DATA holds the nonce and the measurements; on an Intel TDX guest
@@ -78,6 +78,7 @@ func startAttestation(cfg Config, log *slog.Logger, tlsCert *x509.Certificate) (
 		PCR: cfg.AttestPCR, Files: attestFiles(cfg, tlsCert),
 		Arch: runtime.GOARCH, Mode: cfg.PromptMode,
 		PlatformCerts: func() (string, string, error) { return attest.FetchAzureCerts(context.Background()) },
+		TDQuote:       func(r []byte) ([]byte, error) { return attest.FetchAzureTDQuote(context.Background(), r) },
 	}
 	platform := cfg.AttestPlatform
 	if platform == "auto" && runtime.GOARCH == "arm64" {
@@ -132,6 +133,7 @@ func startAttestation(cfg Config, log *slog.Logger, tlsCert *x509.Certificate) (
 		if d, err = attest.Open(t, opt); err != nil {
 			return nil, err
 		}
+		platform = d.AzurePlatform()
 	}
 	for _, e := range d.Events() {
 		log.Info("measured", "platform", platform, "name", e.Name, "path", e.Path, "sha256", e.SHA256, "absent", e.Absent)

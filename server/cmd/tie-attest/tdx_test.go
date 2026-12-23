@@ -39,6 +39,10 @@ func TestTDXFlags(t *testing.T) {
 	if e, err := expect(tdxFlags{collateral: other}, ev, dir, false); err != nil || e.TDXCollateral.Fetched.Equal(day) {
 		t.Fatalf("the file given: %v, %v", e.TDXCollateral, err)
 	}
+	azure := &attest.Evidence{Platform: &attest.Platform{Type: "azure-tdx"}}
+	if e, err := expect(tdxFlags{}, azure, dir, false); err != nil || e.TDXCollateral == nil {
+		t.Fatalf("azure-tdx: %v, %v", e.TDXCollateral, err)
+	}
 	// evidence saved again there without collateral: the old file is not its
 	if err := saveCollateral(dir, nil); err != nil {
 		t.Fatal(err)

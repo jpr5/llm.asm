@@ -102,7 +102,8 @@ type Key struct {
 type Platform struct {
 	// Type: "azure-sev-snp" (an Azure confidential VM on AMD SEV-SNP; the
 	// HCL report holds an SNP report whose REPORT_DATA covers the vTPM's
-	// attestation key) or "sev-snp" (an SEV-SNP guest that asks the AMD
+	// attestation key), "azure-tdx" (the same on Intel TDX: a TD quote for the
+	// TD report in the HCL report comes with it), "sev-snp" (an SEV-SNP guest that asks the AMD
 	// secure processor for the report itself, AWS and Google Cloud:
 	// REPORT_DATA = SHA-256(nonce) || the measurements replayed from zero;
 	// no TPM quote), "tdx" (an Intel TDX guest, Google Cloud: the same
@@ -113,7 +114,7 @@ type Platform struct {
 	Document []byte `json:"document,omitempty"`
 	// Report: the SEV-SNP attestation report (sev-snp), 1184 bytes.
 	Report []byte `json:"report,omitempty"`
-	// TDQuote: the TD quote (tdx), version 4 or 5, with Intel's certificates
+	// TDQuote: the TD quote (tdx, azure-tdx), version 4 or 5, with Intel's certificates
 	// for the platform in it.
 	TDQuote []byte `json:"td_quote,omitempty"`
 	// VLEK: the cloud's versioned loaded endorsement key certificate (PEM)
@@ -134,6 +135,11 @@ type Platform struct {
 	UserData string `json:"user_data,omitempty"`
 	// UserDataError: why the write was refused, when it was.
 	UserDataError string `json:"user_data_error,omitempty"`
+}
+
+// HasTDQuote: a platform whose hardware report is a TD quote.
+func (p *Platform) HasTDQuote() bool {
+	return p != nil && (p.Type == PlatformTDX || p.Type == PlatformAzureTDX)
 }
 
 // Evidence is the body of GET /v1/attestation.

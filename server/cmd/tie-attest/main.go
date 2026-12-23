@@ -70,7 +70,7 @@ func (c *common) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.server, "server-sha256", "", "expected sha256 of the server binary")
 	fs.Var(&c.snp, "snp-measurement", "accepted SEV-SNP launch measurement, hex (repeatable)")
 	fs.Var(&c.pcrs, "pcr", "pinned PCR value N=HEX (repeatable; nitrotpm: SHA-384 values)")
-	fs.Var(&c.platforms, "attest-platform", "accept this platform and no other: azure-sev-snp, sev-snp, tdx or nitrotpm (repeatable; default: the confidential VMs, so not nitrotpm, which AWS vouches for)")
+	fs.Var(&c.platforms, "attest-platform", "accept this platform and no other: azure-sev-snp, sev-snp, azure-tdx, tdx or nitrotpm (repeatable; default: the confidential VMs, so not nitrotpm, which AWS vouches for)")
 	fs.BoolVar(&c.noPlatform, "allow-no-platform", false, "accept evidence without a platform report (a TPM simulator; proves nothing about hardware)")
 	fs.BoolVar(&c.fetch, "fetch-certs", false, "fetch a missing VCEK from AMD's key distribution service; Intel TDX: fetch Intel's collateral and check the TCB status and revocation")
 	fs.BoolVar(&c.jsonOut, "json", false, "print the checks as JSON")

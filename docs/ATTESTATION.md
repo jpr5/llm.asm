@@ -19,7 +19,7 @@ exact mode, the API and every other behaviour are unchanged when it is off.
 Built for the container (`server/`) on AMD SEV-SNP confidential VMs and
 run and verified on Azure, AWS and Google Cloud (on the last two the SNP
 report itself carries the measurements; [Clouds](#clouds)), and on Intel TDX
-on Google Cloud ([below](#intel-tdx)). The x86 bare-metal
+on Google Cloud and Azure ([below](#intel-tdx)). The x86 bare-metal
 image attests on Azure confidential VMs ([below](#the-bare-metal-image)).
 On AWS Graviton, where there are no confidential VMs, AWS's NitroTPM signs
 instead: a weaker claim, run and verified on a c7g.large, that the verifier
@@ -39,7 +39,7 @@ this request's nonce, the digests of the engine, server, manifest, model,
 TLS key and receipt key that the server measured at start. How the measurements reach
 the signed report differs.
 
-**Azure** (platform `azure-sev-snp`): the vTPM sits inside SNP's trust
+**Azure** (platform `azure-sev-snp`; on Intel TDX [the same with Intel's quote](#azure)): the vTPM sits inside SNP's trust
 boundary (Azure's paravisor at VMPL0 hosts it), so the measurements go into
 a vTPM PCR and the SNP report vouches for the key that quotes it:
 
@@ -134,8 +134,8 @@ server images are a possible later addition if there is demand.
 
 ## Running it
 
-On an Azure confidential VM (DCasv5/DCadsv5, DCasv6/ECasv6; Linux with a
-vTPM, e.g. `Canonical:ubuntu-24_04-lts:cvm:latest`, security type
+On an Azure confidential VM (AMD: DCasv5/DCadsv5, DCasv6/ECasv6; Intel TDX:
+DCesv6/ECesv6; Linux with a vTPM, e.g. `Canonical:ubuntu-24_04-lts:cvm:latest`, security type
 `ConfidentialVM`, vTPM on):
 
 ```bash
@@ -165,7 +165,8 @@ docker run -d -p 8443:8443 --read-only -v /etc/tie:/etc/tie:ro \
 The server picks the platform itself (`ATTEST_PLATFORM=auto`): `tdx` when
 configfs-tsm says the guest is an Intel TDX one, `sev-snp`
 when an SEV-SNP guest device answers (configfs-tsm or `/dev/sev-guest`),
-otherwise the TPM. On Google Cloud the host returns no certificates with
+otherwise the TPM, where Azure's paravisor says whether the VM is an AMD
+(`azure-sev-snp`) or an Intel one (`azure-tdx`). On Google Cloud the host returns no certificates with
 the report, so the server fetches the chip's VCEK and its ASK/ARK from
 AMD's KDS once at start (outbound HTTPS to `kdsintf.amd.com`; a VM without
 an external IP needs Cloud NAT); without it the evidence has no VCEK and
@@ -187,7 +188,7 @@ unattested. Hashing costs about one second per GB of model at start.
 | setting | env | default | |
 |---|---|---|---|
 | `-attest` | `TIE_ATTEST` | off | measure, serve `GET /v1/attestation` and sign receipts |
-| `-attest-platform` | `ATTEST_PLATFORM` | `auto` | `azure` (the vTPM), `sev-snp` (`/dev/sev-guest`: AWS, Google Cloud), `tdx` (configfs-tsm: Google Cloud), `nitrotpm` ([AWS, signed by AWS](#aws-graviton-nitrotpm)), `auto`: on arm64 `nitrotpm`; on x86-64 `tdx` or `sev-snp` if the guest gives such reports, else `azure` |
+| `-attest-platform` | `ATTEST_PLATFORM` | `auto` | `azure` (the vTPM, on AMD and Intel), `sev-snp` (`/dev/sev-guest`: AWS, Google Cloud), `tdx` (configfs-tsm: Google Cloud), `nitrotpm` ([AWS, signed by AWS](#aws-graviton-nitrotpm)), `auto`: on arm64 `nitrotpm`; on x86-64 `tdx` or `sev-snp` if the guest gives such reports, else `azure` |
 | `-attest-tsm` | `ATTEST_TSM` | none | `tdx`: the directory of a configfs-tsm report entry mounted into the container ([Intel TDX](#running-it-on-google-cloud)); without it the server makes entries itself |
 | `-attest-tpm` | `ATTEST_TPM` | `/dev/tpmrm0` | the TPM (through the kernel's resource manager; Azure, `nitrotpm`) |
 | `-attest-pcr` | `ATTEST_PCR` | 15 | 8..15: PCRs software cannot reset (Azure, `nitrotpm`) |
@@ -198,7 +199,8 @@ request asks for its receipt itself ([RECEIPTS.md](RECEIPTS.md#asking-for-one)).
 `GET /v1/attestation?nonce=HEX` (16 to 64 bytes, behind the bearer token
 like every `/v1/` route) answers with [the evidence](#the-evidence). Each
 call runs a dozen vTPM commands on Azure, one SNP report request on
-`sev-snp`, one call at a time.
+`sev-snp`, one call at a time. Azure's paravisor makes a new report only some
+two seconds after the last one, so a call right after another waits for it.
 
 ## Verifying
 
@@ -226,7 +228,7 @@ against; it holds for one start of the server, so save it after each.
 | the SNP report is AMD's | go-sev-guest: VCEK or VLEK signature (ECDSA P-384) over the report, VCEK ← ASK ← ARK or VLEK ← ASVK ← ARK against AMD's certificates embedded in go-sev-guest (the ASK and ARK served with the evidence are not trusted), TCB fields of the certificate against the report; the VCEK or VLEK comes with the evidence (Azure: from the host's THIM endpoint; AWS: from the host with each report; Google Cloud: fetched from AMD's KDS by the server at start), or from AMD's KDS with `--fetch-certs` (a VCEK only) |
 | guest policy | debug off; report from VMPL0 (Azure: the paravisor; AWS, Google Cloud: the guest kernel) |
 | launch measurement | equals one given with `--snp-measurement`; otherwise a warning (Azure: Azure's paravisor build, which Microsoft does not publish; the value above is the one observed on DC2as_v5 in westus, December 2026. AWS and Google Cloud: the cloud's guest firmware, and on AWS the vCPU count. Observed December 2026: AWS c6a.large, us-east-2, `7a89ccea…b1dc766`; Google n2d-standard-2, us-central1-a, `f6790085…eec4ea28` on December 8 and `b75f6e56…57bf7` on December 22; the full values are in `server/internal/attest/verify/cloud_test.go`) |
-| runtime data (Azure) | SHA-256 equals the first 32 bytes of REPORT_DATA; its `HCLAkPub` (RSA) is the key that signed the quote; its `user-data` is SHA-256(nonce), so the report was made for this request |
+| runtime data (Azure) | SHA-256 equals the first 32 bytes of REPORT_DATA (of the SNP report or [the TD quote](#azure)); its `HCLAkPub` (RSA) is the key that signed the quote; its `user-data` is SHA-256(nonce), so the report was made for this request |
 | the quote (Azure) | TPM_GENERATED, type quote, extraData = SHA-256(nonce), RSASSA-SHA256 signature by the attestation key (crypto/rsa), the PCR values given hash to the quoted digest |
 | REPORT_DATA (`sev-snp`) | the first 32 bytes are SHA-256(nonce), so the report was made for this request; the last 32 are the events replayed from zero |
 | the measurements | the events, replayed from the recorded base value (Azure) or from zero (`sev-snp`, where a base other than zero fails), give the quoted PCR 15 or REPORT_DATA's measurement value; names in the fixed order |
@@ -244,7 +246,7 @@ cannot show fails the check, with a line that says why. `--pcr` needs a TPM
 quote that covers the PCR (Azure: 0-7 and the measurement PCR; `sev-snp` has
 none); `--efi`, `--image-digest` and `--config` need evidence from the
 [bare-metal image](#the-bare-metal-image); `--snp-measurement` needs an SEV-SNP
-report; `--tdx-measurement` and `--rtmr` need a TD quote.
+report; `--tdx-measurement` and `--rtmr` need a TD quote (`tdx`, `azure-tdx`).
 
 ## The evidence
 
@@ -258,7 +260,7 @@ base64, digests hex:
 | `pcrs` | the quoted SHA-256 PCR values (0-7 and the measurement PCR; Azure only) |
 | `quote` | `attest` (TPMS_ATTEST) and `signature` (TPMT_SIGNATURE), TPM wire format (Azure only) |
 | `ak` | the attestation key's TPMT_PUBLIC, its handle (`0x81000003`), Azure's certificate for it (NV `0x01C101D0`) (Azure only) |
-| `platform` | `tdx`: the TD quote (`td_quote`), Intel's certificates inside it. `azure-sev-snp`: the HCL report (NV `0x01400001`), the VCEK and ASK/ARK (PEM, from the Azure host's `THIM` endpoint at start), the user data written to NV `0x01400002` before the read. `sev-snp`: the SNP report (`report`, 1184 bytes), the VCEK or VLEK (`vcek`, `vlek`, PEM) and the ASK or ASVK and ARK (`chain`) as the host returned them or AMD's KDS gave them at start. `nitrotpm`: the attestation document (`document`, COSE_Sign1 over CBOR); `pcr_base` is then a SHA-384 value |
+| `platform` | `tdx`: the TD quote (`td_quote`), Intel's certificates inside it. `azure-sev-snp`: the HCL report (NV `0x01400001`), the VCEK and ASK/ARK (PEM, from the Azure host's `THIM` endpoint at start), the user data written to NV `0x01400002` before the read. `azure-tdx`: the HCL report, the user data, and the TD quote for the TD report in it (`td_quote`). `sev-snp`: the SNP report (`report`, 1184 bytes), the VCEK or VLEK (`vcek`, `vlek`, PEM) and the ASK or ASVK and ARK (`chain`) as the host returned them or AMD's KDS gave them at start. `nitrotpm`: the attestation document (`document`, COSE_Sign1 over CBOR); `pcr_base` is then a SHA-384 value |
 | `build` | the build manifest's bytes as measured |
 
 ## The TLS key
@@ -329,7 +331,7 @@ Confidential VMs are x86-64 only on all three clouds.
 | Azure | SEV-SNP: DCasv5/ECasv5, DCadsv5, DCasv6/ECasv6 | yes: the paravisor at VMPL0 hosts it and the SNP report names its attestation key | `azure-sev-snp`: vTPM quote + HCL report | **built and run** (DC2as_v5, westus) |
 | AWS | SEV-SNP: m6a, c6a, r6a with `AmdSevSnp=enabled` (us-east-2, eu-west-1); reports signed by a VLEK | no: NitroTPM is the Nitro hypervisor's | `sev-snp`: SNP report with the measurements in REPORT_DATA | **built and run** (c6a.large, us-east-2) |
 | Google | SEV-SNP: N2D Confidential VM | no: a Google-managed software vTPM | `sev-snp`, as AWS, VCEK from AMD's KDS | **built and run** (n2d-standard-2, us-central1-a) |
-| Azure | TDX: DCesv6/ECesv6 | yes (paravisor in the L1 VM) | | not built: the HCL report holds a TD report, which needs Azure's quote service to become verifiable ([what it would take](#azure)) |
+| Azure | TDX: DCesv6/ECesv6 | yes: the paravisor hosts it and the TD quote names its attestation key | `azure-tdx`: vTPM quote + HCL report + TD quote | **built and run** (DC4es_v6 and DC2es_v6, westus; [below](#azure)); ECesv6 not tried |
 | Google | TDX: C3 and C4 Confidential VMs | no | `tdx`: TD quote with the measurements in REPORT_DATA | **built and run** (c3-standard-4, us-central1-a; [Intel TDX](#intel-tdx)); C4 not tried |
 | AWS | none: Graviton, not a confidential VM | no: NitroTPM is the Nitro hypervisor's | `nitrotpm`: a document signed by AWS over the PCRs and the nonce | **built and run** (c7g.large, us-east-2; [below](#aws-graviton-nitrotpm)) |
 
@@ -350,17 +352,18 @@ it does so for TDX too).
 
 ## Intel TDX
 
-Platform `tdx`, for Google Cloud's C3 and C4 Confidential VMs with TDX. Run and
-verified on one machine type, a c3-standard-4 ([Tested](#tested)); C4 has not
-been tried.
+Two platforms: `tdx`, for Google Cloud's C3 and C4 Confidential VMs, and
+`azure-tdx`, for Azure's DCesv6 and ECesv6 ([below](#azure)). Run and verified
+on a c3-standard-4 and on a DC4es_v6 and DC2es_v6 ([Tested](#tested)); C4 and
+ECesv6 have not been tried.
 
-**It needs release 0.8.4 or later.** In the x86 engine of 0.5.5 to 0.8.3 (the
+**`tdx` needs release 0.8.4 or later, `azure-tdx` the one after it.** In the x86 engine of 0.5.5 to 0.8.3 (the
 Qwen3.5 build excepted) a locked instruction straddles two cache lines. Linux
 traps that, and a TDX guest cannot switch the trap off to get past it, so the
 engine hangs on its first prompt. Seen on the code that followed 0.8.3, which
 had the instruction in the same place.
 
-The shape is `sev-snp`'s. The VM's vTPM is Google's, outside the trust
+On Google Cloud the shape is `sev-snp`'s. The VM's vTPM is Google's, outside the trust
 boundary, so the TD quote carries the nonce and the measurements:
 
 ```
@@ -411,6 +414,9 @@ certificates in it.
 
 ### What the check covers
 
+The same on both platforms, except that on Azure REPORT_DATA covers the vTPM's
+key ([below](#azure)).
+
 | check | without `--fetch-certs` (offline) | with it |
 |---|---|---|
 | the quote's signatures, and its certificates up to Intel's root, which go-tdx-guest embeds | yes | yes |
@@ -437,7 +443,7 @@ scripts/tie verify --attest https://HOST:8443 --token "$TOKEN" --manifest BUILD.
     --insecure-tls --fetch-certs --save DIR [--tdx-measurement HEX] [--rtmr N=HEX]
 ```
 
-Unlike `sev-snp`, the hardware records the boot chain: Google measures the
+On Google Cloud, unlike `sev-snp`, the hardware records the boot chain: Google measures the
 firmware into MRTD and what boots after it (boot loader, kernel) into the
 RTMRs. TIE shows them and holds them to values you give; it does not read the
 boot event log or say which OS image a value belongs to. The guest OS stays in
@@ -464,19 +470,54 @@ publish.
 
 ### Azure
 
-Not built. Azure's TDX VMs (DCesv6, ECesv6) keep the vTPM inside the trust
-boundary, as its SEV-SNP ones do, so this would be the `azure-sev-snp` path
-with another report in it. It would need:
+Platform `azure-tdx`: the `azure-sev-snp` path with Intel's report in it. Azure
+runs its paravisor inside the TD, in front of the guest OS, and the paravisor
+holds the vTPM. So the measurements go into PCR 15, and the TD quote vouches
+for the key that quotes it:
 
-- the server to take the TD report out of the HCL report (vTPM NV
-  `0x01400001`, report type TDX) and have it signed: a POST to the VM's
-  metadata service, `http://169.254.169.254/acc/tdquote`, which returns the TD
-  quote. The kernel's configfs-tsm does not serve there;
-- the evidence to carry that quote beside the HCL report;
-- the verifier to check the quote as here, that its REPORT_DATA starts with
-  SHA-256 of the runtime data, and the TPM quote as on `azure-sev-snp`;
-- a look at which values Azure's paravisor puts in MRTD and the attributes,
-  and a run on a real VM.
+```
+Intel SGX root CA ─► PCK Platform CA ─► PCK ─► Intel's quoting enclave
+                                                │ signs
+                                                ▼
+TD quote        (MRTD: Azure's paravisor; RTMR0-3: zeros; debugging off;
+                 REPORT_DATA = SHA-256(runtime data))
+                              │ covers
+                              ▼
+runtime data    (from the paravisor: the vTPM's attestation key HCLAkPub,
+                 VM configuration, user data = SHA-256(nonce))
+                              │ names
+                              ▼
+vTPM attestation key ─ signs ─► TPM quote over SHA-256(nonce): PCRs 0-7 and PCR 15
+```
+
+**Running it**: the [Azure command](#running-it), unchanged; the server sees
+which of the two it is on. The paravisor gives a TD report, which only the
+machine it was made on can check, so for every request the server has the Azure
+host's quoting enclave sign it: a POST to `http://169.254.169.254/acc/tdquote`,
+the VM's metadata address. A container reaches it over Docker's default
+network. A server that gets no quote at start stops. The kernel's configfs-tsm
+gives none on these VMs.
+
+**Verifying**: as above, with `--fetch-certs` for the TCB status, and with the
+vTPM's PCRs to pin as well:
+
+```bash
+scripts/tie verify --attest https://HOST:8443 --token "$TOKEN" --manifest BUILD.JSON \
+    --insecure-tls --fetch-certs --save DIR --attest-platform azure-tdx \
+    --tdx-measurement efef2fafedab1cecacab0acbb3ec70ab6638b474a4469022745c1c8ba0470be4cfa1170ad5c82f57bff4833acde55e4c \
+    [--pcr 4=HEX --pcr 7=HEX]
+```
+
+| register | what is in it |
+|---|---|
+| MRTD | Azure's paravisor. **Pin it.** Everything the vTPM says rests on it: a TD with other firmware, on another cloud say, can get a genuine quote over runtime data of its own making, naming a key that signs any PCRs. The verifier warns when it isn't pinned. Microsoft [publishes no values](https://github.com/microsoft/openvmm/issues/2247); the one above is what we saw in westus in December 2026, the same on both sizes, and it will change when Azure updates the paravisor |
+| RTMR0-3 | zeros. The boot chain is in the vTPM's PCRs |
+| PCRs 0-7 | firmware, boot loader, secure boot. After the VM's first reboot PCR 5, which holds the disk's partition table, had another value, as RTMR1 has on Google Cloud: take it after a reboot; 0-4, 6 and 7 stayed the same |
+
+The runtime data holds the VM's Azure id (`vmUniqueId`) in clear text. The
+verifier doesn't print it, but whoever gets the evidence can read it, and it
+can't be taken out: the hardware's signature covers it. The same goes for
+`azure-sev-snp`.
 
 ## AWS Graviton (NitroTPM)
 
@@ -487,7 +528,7 @@ Nitro hypervisor runs, and that hands out *attestation documents* AWS signs.
 
 **It is a weaker claim than the others here, and not a confidential VM:**
 
-| | `sev-snp`, `azure-sev-snp`, `tdx` | `nitrotpm` |
+| | `sev-snp`, `azure-sev-snp`, `tdx`, `azure-tdx` | `nitrotpm` |
 |---|---|---|
 | who signs | AMD's or Intel's hardware | AWS's hypervisor |
 | who has to be believed about what was measured | AMD or Intel (and the guest OS) | AWS (and the guest OS) |
@@ -573,8 +614,8 @@ Without `--attest-platform nitrotpm` it fails on that one check, which says why.
 | the boot chain | `--pcr N=HEX` pins a SHA-384 PCR: 4 (what the firmware booted), 7 (secure boot), 12 (the kernel command line of a unified kernel image; zero on Ubuntu, where it pins nothing). Read them on an instance you trust with `tpm2_pcrread sha384:4,7`; they were the same after a reboot, and a new kernel or boot loader changes PCR 4. Without 4 or 7 a warning says the operating system is not pinned |
 
 `--attest-platform P` (repeatable) names the platforms you accept, and no
-other passes then: `azure-sev-snp`, `sev-snp`, `tdx`, `nitrotpm`. Without it
-the first three pass. `--snp-measurement`, `--tdx-measurement` and `--rtmr`
+other passes then: `azure-sev-snp`, `sev-snp`, `azure-tdx`, `tdx`, `nitrotpm`.
+Without it all but the last pass. `--snp-measurement`, `--tdx-measurement` and `--rtmr`
 fail on `nitrotpm` evidence, which has nothing to hold them to.
 
 **Receipts** are signed and checked as on the other platforms. AWS's signing
@@ -593,7 +634,8 @@ instance (`module_id`, shown by the verifier); compare it with the one you start
   to a known image and keep shell access off for anything stronger.
 - **Launch measurement**: Microsoft does not publish the paravisor's
   measurements; pin observed values, and expect them to change when Azure
-  updates the paravisor. On AWS it depends on AWS's OVMF build (published
+  updates the paravisor. Without the pin nothing shows that the vTPM in the
+  evidence is Azure's ([why](#azure)). On AWS it depends on AWS's OVMF build (published
   as source) and the vCPU count, so each instance size has its own; Google
   publishes signed endorsements of its firmware's values, not checked
   here. Pin observed values on both, and expect Google's to change: the value
@@ -878,6 +920,37 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   December 22, 2026: `tie-attest offline --fetch-certs` on two of those quotes
   got today's collateral from Intel's service and accepted it; one platform
   was up to date, the Google one (an old quote) out of date, and failed.
+- Intel TDX on Azure, Standard_DC4es_v6 (4 vCPU, Emerald Rapids), westus,
+  Ubuntu 24.04 CVM image (kernel 7.0), December 23, 2026: the image built on
+  the VM with `scripts/tie build --row qwen3-0.6b-q8_0 --form server --attest`,
+  run with the [Azure command](#running-it) in exact mode over https, checked
+  from a Mac through an SSH tunnel. The server picked `azure-tdx` by itself.
+  Every check passed with the manifest given, MRTD, the four RTMRs, PCR 4 and 7
+  and the platform pinned; with `--fetch-certs` the host's **TCB status was up
+  to date** and no certificate revoked. Exactly one check failed for each of:
+  another MRTD, RTMR, PCR 4, a PCR the quote does not cover, an SNP measurement
+  pinned, another platform named, a TLS terminator in between, one bit of the
+  model flipped (with `TIE_VERIFY=0`: otherwise the server refused to start; it
+  gave the same reference answer, the manifest's). A plain and a streamed
+  receipt verified with their requests and replayed to the same tokens; across a container
+  restart old and new told apart on the key alone. The same pins held after the
+  restart, after a reboot, and with the VM resized to a DC2es_v6. Checks
+  one straight after the other were each fresh. 12 requests at once with 1,216-
+  to 1,516-token prompts ran through. With the VM deleted, all of it checked the
+  same offline. Recordings: `testdata/azure-tdx-*`, checked by
+  `TestCloudAzureTDX`. In them the VM's id is overwritten with zeros, so exactly
+  one check fails on them, "REPORT_DATA covers the runtime data"; the
+  files as recorded pass it.
+- `azure-tdx` and `azure-sev-snp` offline: Azure's paravisor in software
+  (`azure_sim_test.go`, in `make test-attest`), the TCG reference TPM with Azure's key
+  and indices in it and a test-only signer in Intel's or AMD's place. The server
+  opens it, evidence and receipts verify. Each of these fails, on exactly the check
+  meant for it: every pin with another value, or one the evidence has nothing for; an older
+  platform report; a changed quote, runtime data, report type, measurement, PCR
+  value or TPM signature; a genuine quote for another report; a TPM quote signed
+  again with another key; a TD in debug mode; another model; another start's
+  receipt. The server does not start without a quoting service, or when it
+  gives a quote for something else.
 - Signed receipts on Google Cloud's SEV-SNP, n2d-standard-2 (AMD EPYC Milan),
   us-central1-a, Ubuntu 24.04 (kernel 7.0), December 22, 2026: the same steps
   as on AWS, with the same results; the engine, server and manifest came out
@@ -886,9 +959,10 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   alone; Google publishes an endorsement for both values. Recordings:
   `testdata/gcp-snp-receipt-*`, checked by `TestCloudReceipts`.
 - Not tested: `scripts/tie build FILE.gguf --attest` for a model of your
-  own (the row builds above ran); Intel TDX on C4, on other C3 sizes and
-  zones, on a host that is not up to date, and with a kernel update between
-  two pinned checks; AWS eu-west-1, m6a/r6a and larger sizes
+  own (the row builds above ran); Intel TDX on C4 and ECesv6, on other sizes,
+  zones and regions, on a host that is not up to date, and with a kernel update between
+  two pinned checks; the bare-metal image on Azure's Intel TDX; `azure-sev-snp`
+  on a VM since its server code became shared with `azure-tdx` (the recordings and the simulator only); AWS eu-west-1, m6a/r6a and larger sizes
   (other launch measurements); Google zones other than us-central1-a;
   Genoa hosts on AWS and Google Cloud, Turin hosts; a certificate
   signed by a CA (`tie-attest` without `--insecure-tls`); a load balancer

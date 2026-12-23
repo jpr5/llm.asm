@@ -53,6 +53,8 @@ func TestPinsNeverIgnored(t *testing.T) {
 			nonce := []byte("0123456789abcdef")
 			return must(fake.open(t, "weights").Evidence(nonce, nil)), nonce
 		}, tdx, map[string]string{"tdx-measurement": tdxMRTD, "rtmr": tdxRTMR, "engine-sha256": "-", "server-sha256": "-", "tls-key": "-"}},
+		{"azure tdx", recording("azure-tdx"), Expect{Now: azureTDXRecorded},
+			map[string]string{"tdx-measurement": azureMRTD, "rtmr": strings.Repeat("00", 48), "pcr": "-", "engine-sha256": "-", "server-sha256": "-", "tls-key": "-"}},
 		{"aws nitrotpm", recording("nitrotpm"), Expect{Now: nitroRecorded, Platforms: []string{"nitrotpm"}},
 			map[string]string{"pcr": nitroPCR4, "engine-sha256": "-", "server-sha256": "-", "tls-key": "-"}},
 		{"bare metal, no platform", recording("qemu-bm"), Expect{AllowNoPlatform: true},

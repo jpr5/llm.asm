@@ -1,0 +1,52 @@
+#!/bin/sh
+# tie-serve [MODEL] [server flags]: TIE's server on this Mac's GPU, on
+# 127.0.0.1:8080 unless LISTEN says otherwise.
+#
+# MODEL is a GGUF file, or a name from models.tsv: that file is downloaded into
+# model/ the first time and checked against its sha256. Without MODEL: MODEL_PATH,
+# or the model in model/ (model/model.path: where it lies). A Qwen4 model's PLE
+# table: TIE_PLE, or model/ple/, or model/ple.path.
+#
+# Fast mode unless TIE_EXACT=1 (exact mode: the CPU engines' bytes); the model's
+# own context (CTX_LEN auto: up to 65,536 tokens) unless CTX_LEN says
+# otherwise. Every other setting is the server's own (-help).
+d=$(cd "$(dirname "$0")/.." && pwd)
+fail() { echo "tie-serve: $*" >&2; exit 1; }
+names() {
+    echo "Give a GGUF file, or one of these names to download it:" >&2
+    awk -F '\t' '!/^#/ && NF { printf "  %s (%.1f GB)\n", $1, $4 / 1e9 }' "$d/models.tsv" >&2
+}
+
+[ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] || fail "this needs a Mac with Apple silicon"
+v=$(sw_vers -productVersion)
+[ "${v%%.*}" -ge 26 ] || fail "this needs macOS 26 or newer (this Mac has $v)"
+
+m=${MODEL_PATH:-}
+case "${1:-}" in
+"" | -*) ;;
+*.gguf) m=$1; shift ;;
+*)
+    l=$(awk -F '\t' -v n="$1" '$1 == n' "$d/models.tsv")
+    [ -n "$l" ] || { echo "tie-serve: no model named $1." >&2; names; exit 1; }
+    f() { printf '%s\n' "$l" | cut -f "$1"; }
+    mkdir -p "$d/model"
+    m="$d/model/$(f 2)"
+    MODEL_SHA256=$(f 3) MODEL_SIZE=$(f 4) MODEL_URL=$(f 5)
+    export MODEL_SHA256 MODEL_SIZE MODEL_URL
+    [ -f "$m" ] || echo "tie-serve: downloading $1 into $d/model (once)" >&2
+    shift ;;
+esac
+[ -n "$m" ] || m=$(ls "$d"/model/*.gguf 2>/dev/null | head -1)
+[ -n "$m" ] || [ ! -f "$d/model/model.path" ] || m=$(cat "$d/model/model.path")
+[ -n "$m" ] || { echo "tie-serve: no model." >&2; names; exit 1; }
+[ -n "${MODEL_URL:-}" ] || [ -f "$m" ] || fail "$m: no such file (a drive not attached?)"
+p=${TIE_PLE:-}
+[ -n "$p" ] || p=$(ls "$d"/model/ple/*.gguf 2>/dev/null | head -1)
+[ -n "$p" ] || [ ! -f "$d/model/ple.path" ] || p=$(cat "$d/model/ple.path")
+[ -z "$p" ] || [ -f "$p" ] || fail "$p: no such file (a drive not attached?)"
+[ -z "$p" ] || export TIE_PLE="$p"
+export ENGINE_PATH="$d/bin/tie-metal" MODEL_PATH="$m"
+export SLOTS="${SLOTS:-1}" WORKERS="${WORKERS:-1}" LISTEN="${LISTEN:-127.0.0.1:8080}"
+export CTX_LEN="${CTX_LEN:-auto}"
+export BUILD_MANIFEST="${BUILD_MANIFEST:-$d/licenses/BUILD.JSON}"
+exec "$d/bin/server" "$@"

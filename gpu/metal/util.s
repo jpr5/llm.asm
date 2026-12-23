@@ -120,7 +120,9 @@ ob_flush:
 1:      ldp     x29, x30, [sp], #16
         ret
 
-// die(x0 = message): message and newline to stderr, exit 1.
+// die(x0 = message): message and newline to stderr, exit with g_exit: 1, and
+// EXIT_REFUSED in a worker before its READY (main.s, worker.s), which tells the
+// server not to start it again (server/engine.go engineRefused).
         .globl die
 die:
         stp     x29, x30, [sp, #-16]!
@@ -136,7 +138,8 @@ die:
         bl      ob_ch
         mov     w0, #2
         bl      ob_flush
-        mov     w0, #1
+        adrp    x1, g_exit@PAGE
+        ldr     w0, [x1, g_exit@PAGEOFF]
         bl      _exit
 
 // die2(x0 = message, x1 = what it is about): "error: message what"
@@ -158,7 +161,8 @@ die2:
         bl      ob_ch
         mov     w0, #2
         bl      ob_flush
-        mov     w0, #1
+        adrp    x1, g_exit@PAGE
+        ldr     w0, [x1, g_exit@PAGEOFF]
         bl      _exit
 
 // now_ns() -> x0 nanoseconds (CLOCK_UPTIME_RAW)
@@ -215,3 +219,8 @@ s_err:  .asciz  "tie-metal: "
 
         .zerofill __DATA,__bss,g_ob,65536,4
         .zerofill __DATA,__bss,g_obn,8,3
+
+        .section __DATA,__data
+        .globl g_exit
+        .p2align 2
+g_exit: .long   1

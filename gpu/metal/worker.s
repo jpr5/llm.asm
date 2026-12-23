@@ -645,6 +645,9 @@ worker_main:
 9:      mov     w0, #FR_READY
         mov     x1, x9
         bl      w_send
+        adrp    x1, g_exit@PAGE                 // from here on a stop is a failure
+        mov     w0, #1
+        str     w0, [x1, g_exit@PAGEOFF]
         // requests
 2:      LADR    x0, g_hdr
         mov     x1, #8

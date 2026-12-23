@@ -148,17 +148,23 @@ mtl_init:
         ldp     x29, x30, [sp], #80
         ret
 
-// mtl_fail(x0 = what): print what and the NSError at [x29+64], exit 1.
+// mtl_fail(x0 = what): what Metal says (the NSError at [x29+64]), then what,
+// as the last line; exit as die does.
 mtl_fail:
+        mov     x19, x0
+        ldr     x20, [x29, #64]
+        cbz     x20, 1f
+        LADR    x0, s_says
         bl      ob_str
-        ldr     x0, [x29, #64]
-        cbz     x0, 1f
+        mov     x0, x20
         SEL     x1, S_localizedDescription
         bl      _objc_msgSend
         SEL     x1, S_UTF8String
         bl      _objc_msgSend
         bl      ob_str
-1:      LADR    x0, s_empty
+        mov     w0, #10
+        bl      ob_ch
+1:      mov     x0, x19
         bl      die
 
 // ----------------------------------------------------------------------------
@@ -742,9 +748,10 @@ kernel_names:
 
         .section __TEXT,__cstring
 s_nodev:   .asciz "no Metal device"
-s_nolib:   .asciz "metal library: "
+s_nolib:   .asciz "this macOS cannot load the kernels: macOS 26 or newer is needed (docs/METAL.md, \"Which Macs\")"
 s_nofn:    .asciz "kernel missing from the metallib: "
-s_nopso:   .asciz "pipeline: "
+s_nopso:   .asciz "this Mac's GPU cannot run the kernels (docs/METAL.md, \"Which Macs\")"
+s_says:    .asciz "tie-metal: Metal says: "
 s_nowrap:  .asciz "could not wrap the model file in a Metal buffer"
 s_noarena: .asciz "could not allocate the arena"
 s_cbfail:  .asciz "command buffer failed: "

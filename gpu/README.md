@@ -233,10 +233,13 @@ so `tie build --gpu`, and `bm.sh image`). The platform reads them as one
 file and checks all of them against `MODEL.CRC`
 ([docs/BAREMETAL.md](../docs/BAREMETAL.md#models-of-4-gib-and-more)): a part
 that is missing, short or damaged stops the start with its name. Run under
-QEMU with the `null` family (no GPU) and a small file in three parts; not on
-a GPU yet. Images up to v0.8.3 carry their own boot program, which checks
-the first part only, and boot as before; that program and a disk made here,
-or this one and an older disk in two parts, do not go together.
+QEMU with the `null` family (no GPU) and a small file in three parts, and on
+an A10G (g5.xlarge, Dec 22, 2026) with Qwen3-8B Q4_K_M in two: both parts
+verified, in exact mode the same five answers as the CPU server's, and a byte
+changed in the second part refused. Fast mode was not run with it. Images up
+to v0.8.3 carry their own boot program, which checks the first part only, and
+boot as before; that program and a disk made here, or this one and an older
+disk in two parts, do not go together.
 
 `scripts/gpu/ops.sh` also builds `build/gpu/ops/tieops`, the op runtime
 as a static Linux program on upstream's `nvrm.o` (NVIDIA's kernel driver):

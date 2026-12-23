@@ -433,7 +433,7 @@ the file's size, 1.5 times the file and 2 GiB on ARM64, 3 times and 4 GiB on
 x86-64, which keeps the file beside the weights it lays out. It comes from the
 model below; a Q8_0 file takes less.
 
-**On EC2** (Dec 22, 2026, us-west-2, private AMIs built from `03c66a6f`):
+**On EC2** (Dec 22, 2026, us-west-2, private AMIs):
 Qwen's own Qwen3-8B Q4_K_M GGUF, 5,027,783,488 bytes, in two parts, with
 `engine=--exact`, on EC2's UEFI firmware (on Graviton it calls itself "built at
 09:00:00 on Nov  1 2018").
@@ -461,6 +461,30 @@ Qwen's own Qwen3-8B Q4_K_M GGUF, 5,027,783,488 bytes, in two parts, with
   place: the block at offset 4611047424 of the model does not match
   MODEL.CRC`, `model check failed`, and the machine stopped by itself.
 
+**The GPU image on EC2** (the same day, a private AMI, `nvidia-ga10x`): the
+same file in two parts on g5.xlarge (A10G, 4 vCPU, 16 GiB), `TIE_EXACT=1` in
+the user data.
+
+| | |
+|---|---|
+| `/v1/internal/boot` | `model_parts` 2, `model_check` `verified` (0.39 s) |
+| first boot of a new instance: listening after the image's entry | 348 s |
+| the read of the model in it, from a volume minutes old | 336 s, 15 MB/s |
+| five chat requests: temperature 0, two turns, code, sampled with a seed, a long prompt | text and token counts of the Linux CPU server in exact mode, 5 of 5 |
+
+A copy of that disk with one byte changed in the middle of `MODEL.GGUF.2`, on
+another g5.xlarge: `error: MODEL.GGUF.2 is damaged or not in its place: the
+block at offset 4611047424 of the model does not match MODEL.CRC`, `model
+check failed`, and the machine stopped by itself, 9 minutes after its launch:
+its volume was slower still.
+
+**The first boot of a new volume is slow, on EC2 with any image of this
+size.** A volume made from a snapshot fetches each block from S3 when it is
+first read, so an instance just launched from an AMI took 4 to 9 minutes to
+read 5 GB of model (about 10 to 22 MB/s), with the console at `loading ...`
+until then. That is not a hang: give health checks and scripts longer than
+that. The CPU images took about 50 s from the same volume after a reboot.
+
 Under QEMU, on synthetic models:
 
 - `test-baremetal-parts-a64` and `-x86`: parts of 1 to 15 MB, 2, 3 and 20 of
@@ -472,7 +496,8 @@ Under QEMU, on synthetic models:
   it was made from, and a byte changed in the second part refused.
 
 Not run: such an image on Azure or Google Cloud, a real model in three parts
-or more, fast mode on a model of this size, and other model families.
+or more, fast mode on a model of this size (CPU or GPU), other model
+families, and the GPU image after a reboot or on an L4 or L40S.
 
 ### Memory protection
 
@@ -922,6 +947,9 @@ first:
   (also `POST /v1/internal/poweroff`) terminates an instance started by
   `3-launch.sh` (`--instance-initiated-shutdown-behavior terminate`).
   `6-cleanup.sh --keep-ami` keeps the AMI for another `3-launch.sh`.
+- The first boot of each new instance reads its volume from the snapshot, about
+  10 to 22 MB/s: 4 to 9 minutes for a 5 GB model
+  ([above](#models-of-4-gib-and-more)).
 
 Measurements ([Cold start, against Linux](#cold-start-against-linux)):
 

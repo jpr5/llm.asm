@@ -246,7 +246,14 @@ CASES.update({
     "qwen35-moe-256": case(lambda: qwen_moe("qwen36", dim=512, head_dim=256, rot=64), q35=1),
     "qwen4-256": case(lambda: qwen4(shape=dict(dim=512, head_dim=256, rot=64, per=2)), n=40, q35=1),
 })
+LONG = (511, 512, 513, 640)
 CASES.update({
+    # more than one chunk of 512 cells in the layouts of heads of 128 and 256 (Qwen4: 512 cells its indexer chose)
+    "qwen3-long": case(lambda: qwen3(mtypes=of(Q4K, _l0__attn_v=Q6K), drop_key="qwen3.context_length",
+                                     extra_keys=[("qwen3.context_length", G.U32, 2048)]), n=640, at=LONG),
+    "qwen35-long": case(lambda: qwen35(shape=(256, 512, 4, 4, 2, 256), rot=64, mtypes=K4, drop_key="qwen35.context_length",
+                                       extra_key=("qwen35.context_length", G.U32, 2048)), n=640, at=LONG, q35=1),
+    "qwen4-long": case(lambda: qwen4(shape=dict(dim=512, head_dim=256, rot=64, per=2, top_k=520)), n=640, at=(520, 523, 524, 525, 640), q35=1),
     # the requests without generated text (no Q6_K: which of its two row formats they read is not written down, docs/EXACT.md)
     "ask-qwen3": case(lambda: qwen3(shape=P4, mtypes=of(Q4K, _l0__attn_v=Q8, _l1__ffn_down=Q8, **{EMB: Q8})), ask=True),
     "ask-nemotron": case(nemotron, ask=True), "ask-llama": case(llama, ask=True), "ask-granite4h": case(granite4, ask=True), "ask-gemma4": case(gemma, ask=True),

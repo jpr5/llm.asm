@@ -50,9 +50,10 @@ $(EXACT_BUILD)/exact_gen: $(EXACT_REF_SRC)
 	@mkdir -p $(EXACT_BUILD)
 	$(EXACT_CC) $(EXACT_CFLAGS) $(EXACT_DIR)/ref/exact_gen.c $(EXACT_DIR)/ref/exact_ref.c -lm -o $@
 
-$(EXACT_GOLDEN)/.stamp: $(EXACT_BUILD)/exact_gen
+$(EXACT_GOLDEN)/.stamp: $(EXACT_BUILD)/exact_gen $(EXACT_DIR)/server_ref.py $(EXACT_DIR)/server.txt
 	rm -rf $(EXACT_GOLDEN) && mkdir -p $(EXACT_GOLDEN)
 	$(EXACT_BUILD)/exact_gen $(EXACT_GOLDEN)
+	$(PYTHON) $(EXACT_DIR)/server_ref.py --out $(EXACT_GOLDEN)/server.exp --same $(EXACT_DIR)/server.txt
 	@touch $@
 
 exact-golden: $(EXACT_GOLDEN)/.stamp

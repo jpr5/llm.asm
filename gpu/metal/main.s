@@ -103,6 +103,9 @@ _main:
         cbz     x0, 51f
         mov     x0, #1
         str     x0, [sp, #128]
+        adrp    x1, g_exit@PAGE
+        mov     w0, #EXIT_REFUSED
+        str     w0, [x1, g_exit@PAGEOFF]
         b       1b
 51:     mov     x0, x27
         LADR    x1, o_t                         // -t N: threads, a CPU engine's flag (ignored)

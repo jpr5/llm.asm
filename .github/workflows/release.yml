@@ -70,6 +70,12 @@ name: Release images
 # make_public, makes them public (docs/DISTRIBUTION.md, "GPU images"). The
 # `gpu` jobs do not gate the release: publish does not wait for them.
 #
+# The Mac download (the `mac` job): TIE on the Apple GPU as a program,
+# PROJECT-vVERSION-macos-arm64.tar.gz (scripts/dist/mac.sh, docs/METAL.md),
+# built and tried on GitHub's Mac runner, signed like the raw images and
+# attached. Publish waits for it: the README names it with the newest
+# release's number.
+#
 # GPU containers (DIST_GPU_ROWS): the `gpu-container` job calls
 # gpu-container.yml, which builds each row's container on NVIDIA's kernel
 # driver and, on a tag, pushes and signs gpu-ROW-vVERSION
@@ -1058,6 +1064,80 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # The Mac download: the Apple GPU engine with its kernels compiled in, the
+  # server and tie-serve (scripts/dist/mac.sh; no model). A dry run does all
+  # but sign and attach.
+  mac:
+    name: mac download
+    needs: [plan, draft]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.draft.result == 'success' || needs.draft.result == 'skipped')
+    runs-on: macos-26
+    timeout-minutes: 45
+    permissions:
+      contents: write      # upload to the release
+      id-token: write      # keyless signing
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false   # only the upload step gets a token
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+        if: github.ref_type == 'tag'
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: server/go.mod
+          cache: false
+      - name: Tools (nasm, Xcode's Metal toolchain)
+        run: |
+          brew install --quiet nasm
+          xcrun metal --version 2>/dev/null || xcodebuild -downloadComponent MetalToolchain
+          xcodebuild -version; xcrun metal --version; sw_vers
+
+      - name: Build and package
+        run: sh scripts/dist/mac.sh
+
+      # with a small model (396 MB, pinned by the reference answers)
+      - name: Try it as a user has it
+        shell: bash   # with pipefail
+        env:
+          NO_GPU: ok
+        run: |
+          python3 - tests/exact/answers/recorded/qwen3-0.6b-q4_k_m.json <<'PY'
+          import hashlib, json, sys, urllib.request
+          m = json.load(open(sys.argv[1]))["model"]
+          url = "https://huggingface.co/%s/resolve/%s/%s" % (m["repo"], m["revision"], m["file"])
+          urllib.request.urlretrieve(url, "model.gguf")
+          assert hashlib.sha256(open("model.gguf", "rb").read()).hexdigest() == m["sha256"], url
+          PY
+          sh scripts/metal/test-package.sh "build/dist/mac/$PROJECT-v$VERSION-macos-arm64.tar.gz" \
+            model.gguf qwen3-0.6b-q4_k_m | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Sign (keyless, this run's identity)
+        if: github.ref_type == 'tag'
+        run: STEPS=sign sh scripts/dist/mac.sh
+
+      - name: Verify what a user would verify, and attach to the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          CERT_IDENTITY_REGEXP="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
+          export CERT_IDENTITY_REGEXP
+          sh scripts/dist/verify.sh --raw "build/dist/mac/$PROJECT-v$VERSION-macos-arm64.tar.gz"
+          STEPS=upload sh scripts/dist/mac.sh
+
+      - name: Summary
+        run: |
+          {
+            echo "### Mac download v$VERSION"
+            echo "\`$(cat "build/dist/mac/$PROJECT-v$VERSION-macos-arm64.tar.gz.sha256")\`"
+            [ "$GITHUB_REF_TYPE" = tag ] || echo "not a tag: not signed, not attached"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   # The GPU container of each row of DIST_GPU_ROWS, built, and on a tag
   # pushed and signed, by the workflow that can also be started by hand. The
   # signature names gpu-container.yml, not this file. A tag that is there
@@ -1534,14 +1614,14 @@ jobs:
   # generated notes.
   publish:
     name: publish the release
-    needs: [plan, image, smoke, importer, draft, raw, gpu-container, public, boot, azure, boot-azure, gcp, boot-gcp]
+    needs: [plan, image, smoke, importer, draft, raw, mac, gpu-container, public, boot, azure, boot-azure, gcp, boot-gcp]
     if: >-
       !cancelled() && github.ref_type == 'tag' &&
       needs.plan.result == 'success' && needs.draft.result == 'success' &&
       (needs.image.result == 'success' || needs.image.result == 'skipped') &&
       (needs.smoke.result == 'success' || needs.smoke.result == 'skipped') &&
       (needs.importer.result == 'success' || needs.importer.result == 'skipped') &&
-      needs.raw.result == 'success' &&
+      needs.raw.result == 'success' && needs.mac.result == 'success' &&
       (needs.gpu-container.result == 'success' || (needs.gpu-container.result == 'skipped' && needs.plan.outputs.gpu == '[]')) &&
       (needs.public.result == 'success' || (needs.public.result == 'skipped' && vars.DIST_AMI_ROLE_ARN == '')) &&
       (needs.boot.result == 'success' || (needs.boot.result == 'skipped' && vars.DIST_AMI_ROLE_ARN == '')) &&

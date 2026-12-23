@@ -118,6 +118,7 @@
 .equ K_XP_CONV,  111
 .equ K_XQ_PREP,  112
 .equ K_XQ_SCORE, 113
+.equ EXIT_REFUSED, 78                      // EX_CONFIG
 .equ NKERNELS,   114
 
 // ---- model record g_m (gguf.s fills the general fields; main.s M_CTX) ------

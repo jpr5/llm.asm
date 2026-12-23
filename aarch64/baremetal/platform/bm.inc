@@ -191,7 +191,8 @@
 .equ    EI_VEC_SLOT,    56              // 1: SCORE and POINT run in a slot beside the others
 .equ    EI_EXACT,       64              // -> the KV cache's number format ("f32") when the engine runs in
                                         // exact mode and reports a prompt's ids (receipts); else 0
-.equ    EI_SIZE,        72
+.equ    EI_TMPL,        72              // the chat template: 0 Qwen3's (a reranker's prompt needs it), else another
+.equ    EI_SIZE,        80
 // struct gen_req, argument of engine_generate and engine_start
 .equ    GR_NMSG,        0
 .equ    GR_MSGS,        8               // -> MSG_SIZE bytes each
@@ -219,6 +220,7 @@
 .equ    GR_BUILD,       152             // build(ctx, dst, end) -> x0 = end of the payload, 0: too long
 .equ    GR_RESULT,      160             // result(ctx, type, payload, len): SCORED and HIDDEN frames
 .equ    GR_WSTOP,       168             // out: u32 the stop of the engine's DONE frame
+.equ    GR_DAY,         172             // out: u32 the date the prompt carries (gpt-oss), days since 1970; 0: none
 .equ    GR_SIZE,        176
 .equ    GK_SCORE,       3
 .equ    GK_POINT,       4

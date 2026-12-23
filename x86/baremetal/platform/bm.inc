@@ -170,7 +170,8 @@ default rel
 %define EI_VEC_SLOT     56              ; 1: SCORE and POINT run in a slot beside the others
 %define EI_EXACT        64              ; -> the KV cache's number format ("f32") when the engine runs in
                                         ; exact mode and reports a prompt's ids (receipts); else 0
-%define EI_SIZE         72
+%define EI_TMPL         72              ; the chat template: 0 Qwen3's (a reranker's prompt needs it), else another
+%define EI_SIZE         80
 %define GR_NMSG         0
 %define GR_MSGS         8
 %define GR_MAX_TOKENS   16
@@ -197,6 +198,7 @@ default rel
 %define GR_BUILD        152             ; build(ctx, dst, end) -> rax = end of the payload, 0: too long
 %define GR_RESULT       160             ; result(ctx, type, payload, len): SCORED and HIDDEN frames
 %define GR_WSTOP        168             ; out: u32 the stop of the engine's DONE frame
+%define GR_DAY          172             ; out: u32 the date the prompt carries (gpt-oss), days since 1970; 0: none
 %define GR_SIZE         176
 %define GK_SCORE        3
 %define GK_POINT        4

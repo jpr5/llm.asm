@@ -456,8 +456,11 @@ api_vec:
 
     ; ---- rerank ----
 .rerank:
+    cmp     qword [rel g_engine_info + EI_TMPL], 0
+    jne     .no_vocab
     cmp     qword [rel g_engine_info + EI_VOCAB], Q3_VOCAB_MIN
     jae     .vocab_ok
+.no_vocab:
     FAIL    "not_a_reranker", "", "the served model does not have the Qwen3 vocabulary the reranker prompt needs", 404
 .vocab_ok:
     cmp     qword [rel g_vraw + R_HAS_QUERY], 0

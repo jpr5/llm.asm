@@ -32,10 +32,11 @@
 ; loads the op runtime and asks it (ops_probe) whether a program serves
 ; the GGUF; if none does, the same memory takes upstream's engine for a
 ; Qwen3.5 file, and any other is refused.
-; On NVIDIA's own driver (scripts/gpu/bm.sh nvidia-linux) there is a third:
-; the op runtime with the sm70 pack, taken instead of the first when the
-; family says that the GPU is a Volta (GF_VOLTA). Upstream's Qwen3.5 engine
-; has no Volta kernels, so it does not stand in there.
+; On NVIDIA's own driver (scripts/gpu/bm.sh nvidia-linux) there are two more:
+; the op runtime with the sm70 pack and with the sm120 one, taken instead of
+; the first when the family says that the GPU is a Volta or a Blackwell
+; (GF_PACK). The build of upstream's Qwen3.5 engine here has kernels for
+; neither, so it does not stand in there.
 ;
 ; Sampling: temperature 0 is greedy, the GPU's own argmax (llm_ops returns
 ; it). Above 0 the logits of the last position (VRAM, written by the model
@@ -293,12 +294,16 @@ engine_init:
     lea rbx,[rel bt_ops]
 %ifdef BLOB70_FILE
     lea rax,[rel GPU_FAMILY]
-    call [rax+GF_VOLTA]
-    mov [rel g_volta],al
-    test al,al
-    jz .pack
+    call [rax+GF_PACK]
+    mov [rel g_pack],al
+    cmp al,PACK_SM86
+    je .pack
     lea r12,[rel blob70]
     lea rbx,[rel bt_ops70]
+    cmp al,PACK_SM70
+    je .pack
+    lea r12,[rel blob120]
+    lea rbx,[rel bt_ops120]
 .pack:
 %endif
     cmp qword [r12+BH_MAGIC],0
@@ -342,8 +347,8 @@ engine_init:
     ; none: upstream's Qwen3.5 engine in the same memory, from zero (for a
     ; Qwen3.5 file; it reads no other)
 %ifdef BLOB70_FILE
-    cmp byte [rel g_volta],0
-    jne .no_volta
+    cmp byte [rel g_pack],PACK_SM86
+    jne .no_other
 %endif
     lea rax,[rel fe_q35]
     cmp rax,[rel g_fe]
@@ -502,8 +507,11 @@ engine_init:
     lea rbx,[rel s_no_exact]
     jmp .refuse
 %ifdef BLOB70_FILE
-.no_volta:
+.no_other:
     lea rbx,[rel s_no_volta]
+    lea rax,[rel s_no_blackwell]
+    cmp byte [rel g_pack],PACK_SM70
+    cmovne rbx,rax
     jmp .refuse
 %endif
 .no_program:
@@ -1269,6 +1277,7 @@ s_no_front3:    db ")", 10, 0
 s_no_program:   db "no graph program serves this model: a tensor it needs is missing (Qwen4: its PLE table, the second file), or of a type the GPU's kernels do not read", 10, 0
 %ifdef BLOB70_FILE
 s_no_volta:     db "no graph program serves this model on a Volta GPU (Tesla V100): its kernels read Q4_K and Q6_K matrices and no others: a Q4_K_M file of Qwen3, or of Llama or Mistral in fast mode", 10, 0
+s_no_blackwell: db "no graph program serves this model on a Blackwell GPU: a kernel it needs is missing there; Q4_K_M files of Qwen3, Qwen3.5 and Qwen3.5-35B-A3B run", 10, 0
 %endif
 s_no_schema:    db "structured output (response_format) is not supported by the GPU engine", 0
 s_no_sampling:  db "sampling (temperature above 0) is not available: the GPU engine had no memory for the logits at boot; use temperature 0", 0
@@ -1281,6 +1290,8 @@ blob2:          incbin BLOB2_FILE
 %ifdef BLOB70_FILE
 align 16
 blob70:         incbin BLOB70_FILE
+align 16
+blob120:        incbin BLOB120_FILE
 %endif
 align 8
 %macro BT_OPS 1                         ; (BT_* order)
@@ -1290,6 +1301,7 @@ align 8
 bt_ops:         BT_OPS BLOB
 %ifdef BLOB70_FILE
 bt_ops70:       BT_OPS BLOB70
+bt_ops120:      BT_OPS BLOB120
 %endif
 bt_q35:         dq BLOB2_TEXT_END, BLOB2_LOGITS, BLOB2_VOCAB, BLOB2_TEMP, BLOB2_SMS
                 dq 0, 0, 0, 0, 0, 0
@@ -1331,5 +1343,5 @@ alignb 4
 g_exact_ask:    resd 1                  ; the host's word on the mode: 1 exact, 2 fast, 0 none
 g_cancel:       resb 1
 g_full:         resb 1                  ; g_max is the context's end, not max_tokens
-g_volta:        resb 1                  ; the GPU takes the sm70 pack
+g_pack:         resb 1                  ; the kernel pack the GPU takes (PACK_*)
 g_on_es:        resb 1

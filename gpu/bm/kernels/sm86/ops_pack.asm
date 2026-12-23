@@ -197,7 +197,11 @@ pack_images:
     dq kq128_start, kq128_end           ; the 128 x 128 prompt GEMMs (kq128_code.inc)
 pack_images_end:
 
+%ifdef SASS_SM120
+pack_name:      db "sm120", 0
+%else
 pack_name:      db "sm86", 0
+%endif
 align 4
 ; the ops whose producer the runtime holds until its consumer says which
 ; form it reads (a norm that can also write Q8_1, a chunk's attention or

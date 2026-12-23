@@ -7,13 +7,19 @@
 ; GA10x and AD10x GPUs alike: nvrm.o takes either's compute class, and the
 ; sm86 pack's kernels run on both. A Volta GPU (Tesla V100) takes upstream's
 ; Volta nvrm.o (kernels/sm70/dense; its symbols prefixed v70_), written for
-; NVIDIA's 580 driver, the last one with Volta, and the sm70 pack.
+; NVIDIA's 580 driver, the last one with Volta, and the sm70 pack. A Blackwell
+; GPU (GB20x: RTX PRO 6000) takes nvrm.o built for SM120, with its doorbell
+; mapped through BAR1 (scripts/gpu/nvrm_sm120.py; its symbols prefixed v120_),
+; and the sm120 pack.
 ;
 ; What it adds to nvrm.o:
 ;   which GPU  the driver says: a GPU that has no Turing usermode class (step
 ;              13 of gpu_init) is older than what nvrm.o drives, and the Volta
 ;              one is tried on it; without Volta's class either, TIE has no
-;              kernels for it. No list of PCI IDs
+;              kernels for it. One that has neither Ada's nor Ampere's compute
+;              class (step 24) is tried as a Blackwell GPU, from a clean start;
+;              one without Hopper's usermode class or Blackwell's compute class
+;              is none. No list of PCI IDs
 ;   boot       the first GPU this process may open. nvrm.o numbers every GPU of
 ;              the host by PCI address, also those a container was not given:
 ;              for these the open fails (-8), and the next one is tried
@@ -39,6 +45,10 @@ default rel
 %define G_HROOT         16
 %define G_HSUBDEV       24
 %define G_LAST_ERR      84
+%define G_MMIO          88              ; the doorbell page and the 3 MiB of queues,
+%define G_FIFO          96              ;   as gpu_init mapped them to the CPU
+%define MMIO_BYTES      0x10000
+%define FIFO_BYTES      (3 << 20)
 %define G_FB_SIZE       184
 %define FB_GET_INFO     0x20801301      ; NV2080_CTRL_CMD_FB_GET_INFO: {u32 count,
                                         ;   u64 list}, list of {u32 index, u32 data}
@@ -48,7 +58,7 @@ default rel
 %define G_FD_DEV        12
 %define NO_USERMODE     -13             ; gpu_init: the GPU has no usermode class of its
 %define NO_CHANNEL      -23             ; ... no channel class (a Turing GPU)
-%define NO_COMPUTE      -24             ; ... no compute class (an A100)
+%define NO_COMPUTE      -24             ; ... no compute class (an A100, a Blackwell GPU)
 %define GR_GET_INFO     0x20801201      ; NV2080_CTRL_CMD_GR_GET_INFO: {u32 count, u64
                                         ;   list, route}, list of {u32 index, u32 data}
 %define GR_TPCS         0x09            ; NV2080_CTRL_GR_INFO_INDEX_SHADER_PIPE_SUB_COUNT
@@ -59,6 +69,8 @@ extern gpu_init, gpu_alloc, gpu_dma_copy, gpu_submit_compute, gpu_fill_qmd_base
 extern gpu_sm_count, g_gpu
 extern v70_gpu_init, v70_gpu_alloc, v70_gpu_dma_copy, v70_gpu_submit_compute
 extern v70_gpu_fill_qmd_base, v70_g_gpu
+extern v120_gpu_init, v120_gpu_alloc, v120_gpu_dma_copy, v120_gpu_submit_compute
+extern v120_gpu_fill_qmd_base, v120_g_gpu, v120_gpu_sm_count
 extern kputs, kputu, plat_clock_ns, plat_exit
 global gpu_family_linux
 
@@ -80,7 +92,7 @@ nv_boot:
     cmp rax,NO_CHANNEL
     je .other
     cmp rax,NO_COMPUTE
-    je .other
+    je .newer
     cmp rax,NO_USERMODE
     jne .bad
     ; a GPU older than Turing: nothing is mapped yet, so the driver's files
@@ -110,8 +122,45 @@ nv_boot:
     mov [rel gpu_family_linux+GF_SUBMIT],rcx
     lea rcx,[rel v70_gpu_fill_qmd_base]
     mov [rel gpu_family_linux+GF_FILL_QMD],rcx
-    mov byte [rel g_volta],1
+    mov byte [rel g_pack],PACK_SM70
     call volta_sms
+    jmp .ok
+.newer:
+    ; a GPU without Ada's or Ampere's compute class: what that gpu_init mapped
+    ; and opened is given back (a mapping keeps the driver's client alive), then
+    ; the SM120 build's
+    lea rdi,[k_newer]
+    call kputs
+    mov rdi,[rel g_gpu+G_MMIO]
+    mov esi,MMIO_BYTES
+    call unmap
+    mov rdi,[rel g_gpu+G_FIFO]
+    mov esi,FIFO_BYTES
+    call unmap
+    mov edi,[rel g_gpu+G_FD_DEV]
+    call close_fd
+    call close_gpu
+    lea rcx,[rel v120_g_gpu]
+    mov [rel p_gpu],rcx
+    mov edi,ebx
+    call v120_gpu_init
+    test rax,rax
+    jns .blackwell
+    cmp rax,NO_USERMODE
+    je .other
+    cmp rax,NO_COMPUTE
+    je .other
+    jmp .bad
+.blackwell:
+    lea rcx,[rel v120_gpu_alloc]
+    mov [rel p_alloc],rcx
+    lea rcx,[rel v120_gpu_dma_copy]
+    mov [rel p_dma_copy],rcx
+    lea rcx,[rel v120_gpu_submit_compute]
+    mov [rel gpu_family_linux+GF_SUBMIT],rcx
+    lea rcx,[rel v120_gpu_fill_qmd_base]
+    mov [rel gpu_family_linux+GF_FILL_QMD],rcx
+    mov byte [rel g_pack],PACK_SM120
     jmp .ok
 .next:
     call close_gpu
@@ -164,8 +213,11 @@ nv_boot:
     call kputu
     lea rdi,[k_mib]
     lea rax,[k_mib70]
-    cmp byte [rel g_volta],0
-    cmovne rdi,rax
+    cmp byte [rel g_pack],PACK_SM70
+    cmove rdi,rax
+    lea rax,[k_mib120]
+    cmp byte [rel g_pack],PACK_SM120
+    cmove rdi,rax
     call kputs
     xor eax,eax
     pop rbx
@@ -178,6 +230,10 @@ close_gpu:                              ; nvrm.o's files but /dev/nvidiaN
     mov edi,[rel g_gpu+G_FD_CTL]        ; and with it the driver's client
 close_fd:
     mov eax,3
+    syscall
+    ret
+unmap:                                  ; (address, bytes)
+    mov eax,11
     syscall
     ret
 
@@ -193,8 +249,8 @@ nv_alloc:
 nv_dma_copy:
     sub rsp,8
     call [rel p_dma_copy]
-    cmp byte [rel g_volta],0
-    je .ok
+    cmp byte [rel g_pack],PACK_SM70
+    jne .ok
     test rax,rax                        ; the Volta code's: 0, or a timeout
     js gpu_silent
 .ok:
@@ -243,14 +299,18 @@ nv_wait_ok:
 
 nv_sm_count:
     mov eax,[rel gpu_sm_count]
-    cmp byte [rel g_volta],0
-    jne .v
+    cmp byte [rel g_pack],PACK_SM70
+    je .v
+    cmp byte [rel g_pack],PACK_SM120
+    je .b
     ret
 .v: mov eax,[rel g_volta_sms]
     ret
+.b: mov eax,[rel v120_gpu_sm_count]
+    ret
 
-nv_volta:
-    movzx eax,byte [rel g_volta]
+nv_pack:
+    movzx eax,byte [rel g_pack]
     ret
 
 ; g_volta_sms from the driver, as nvrm.o asks for its own GPUs (the Volta one
@@ -344,25 +404,27 @@ nv_vram_free:
 
 section .data
 align 8
-gpu_family_linux:                       ; (GF_SUBMIT, GF_FILL_QMD: nv_boot, for Volta)
+gpu_family_linux:                       ; (GF_SUBMIT, GF_FILL_QMD: nv_boot, for Volta, Blackwell)
     dq k_family, k_isa, nv_preload, nv_boot
     dq nv_alloc, nv_dma_copy, gpu_submit_compute, nv_wait, gpu_fill_qmd_base, nv_vram_free
-    dq nv_sm_count, nv_volta
-p_gpu:      dq g_gpu                    ; the driver code in use: nvrm.o's, or v70_*
+    dq nv_sm_count, nv_pack
+p_gpu:      dq g_gpu                    ; the driver code in use: nvrm.o's, or v70_*, v120_*
 p_alloc:    dq gpu_alloc
 p_dma_copy: dq gpu_dma_copy
 section .bss
 g_volta_sms: resd 1
-g_volta:    resb 1
+g_pack:     resb 1                      ; PACK_*
 section .rodata
 k_family:   db "nvidia-linux", 0
-k_isa:      db "sm86 or sm70, the GPU's", 0
+k_isa:      db "sm86, sm70 or sm120, the GPU's", 0
 k_ready:    db "gpu: NVIDIA's kernel driver, GPU ", 0
 k_sms:      db " of the host by PCI address, ", 0
 k_free:     db " SMs, ", 0
 k_mib:      db " MiB free for the model", 10, 0
 k_mib70:    db " MiB free for the model, Volta: kernels sm70", 10, 0
-k_other:    db "gpu: TIE has no kernels for this GPU: they are for an A10G, an L4, an L40S or a V100", 10, 0
+k_mib120:   db " MiB free for the model, Blackwell: kernels sm120", 10, 0
+k_newer:    db "gpu: no A10G, L4 or L40S: trying the GPU as a Blackwell one", 10, 0
+k_other:    db "gpu: TIE has no kernels for this GPU: they are for an A10G, an L4, an L40S, a V100 or an RTX PRO 6000 (Blackwell)", 10, 0
 k_no_ctl:   db "gpu: cannot open /dev/nvidiactl: give the container a GPU (docker run --gpus all, nvidia.com/gpu: 1) on a host with NVIDIA's driver", 10, 0
 k_no_uvm:   db "gpu: cannot open /dev/nvidia-uvm (the host's nvidia-uvm module: modprobe nvidia-uvm, or nvidia-modprobe -u -c 0)", 10, 0
 k_no_dev:   db "gpu: no GPU this container may open (/dev/nvidia0, ...)", 10, 0

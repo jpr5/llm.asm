@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """share_test.py --tieops TIEOPS --cpu ASM_LLM [--cpu35 ASM_LLM_QWEN35] [--runs N] [--lengths 7,40,600,1200]
-                 [--tokens 8] [--timeout 60] [--refs DIR] [--refs-only] A.gguf B.gguf
+                 [--tokens 8] [--timeout 60] [--refs DIR] [--refs-only]
+                 [--keep-going] A.gguf B.gguf
 
 Two programs on one GPU at the same time, in exact mode, against the CPU engine's bytes. On a GPU box
 (NVIDIA's driver); TIEOPS is scripts/gpu/ops.sh's.
@@ -14,6 +15,7 @@ Two programs on one GPU at the same time, in exact mode, against the CPU engine'
 
 A run is right when every logit's bytes and every token are the CPU's. The first run that differs, fails or
 takes longer than --timeout stops both loops: its files stay in the work directory, named at the end.
+With --keep-going every run is made and the bad ones are counted, with the last line each one wrote.
 Exit status 0: all right, 1: not. The contexts are only as long as the prompts need (TIE_MAX_SEQ), so that
 two models fit on the card: tieops sizes its own as if the card were its alone. The prompts are made-up ids, as in scripts/gpu/exact_prompts.sh.
 """
@@ -46,6 +48,7 @@ def main():
     ap.add_argument("--timeout", type=int, default=60)
     ap.add_argument("--refs", type=os.path.abspath)
     ap.add_argument("--refs-only", action="store_true", help="the CPU engine's part alone, into --refs (no GPU)")
+    ap.add_argument("--keep-going", action="store_true", help="count the bad runs, do not stop at the first")
     ap.add_argument("models", nargs=2, type=os.path.abspath)
     a = ap.parse_args()
     lengths = [int(x) for x in a.lengths.split(",")]
@@ -123,6 +126,11 @@ def main():
     done = [0, 0]
     t0 = time.time()
 
+    def last(name):
+        with open(os.path.join(work, name + ".log"), "rb") as f:
+            t = f.read().decode("utf-8", "replace").strip().splitlines()
+        return "\n            " + t[-1][-300:] if t else ""
+
     def loop(k):
         m = a.models[k]
         while not stop.is_set() and min(done) < each:
@@ -130,9 +138,11 @@ def main():
             name = "%s-%d-%d" % ("AB"[k], done[k] + 1, n)
             e = once(m, n, name)
             with lock:
-                if e:
+                if e and not stop.is_set():
+                    bad.append("%s, run %d, %d ids: %s (%s)%s" % (os.path.basename(m), done[k] + 1, n, e, name, last(name)))
+                    print("BAD       " + bad[-1], flush=True)
+                if e and not a.keep_going:
                     stop.set()
-                    bad.append("%s, run %d, %d ids: %s (%s)" % (os.path.basename(m), done[k] + 1, n, e, name))
                     for p in list(procs):
                         p.kill()
                     return
@@ -146,7 +156,7 @@ def main():
         t.start()
     for t in ts:
         t.join()
-    print("shared    %d + %d runs right in %.0f s" % (done[0], done[1], time.time() - t0))
+    print("shared    %d + %d runs, %d bad, in %.0f s" % (done[0], done[1], len(bad), time.time() - t0))
     for b in bad:
         print("          " + b)
     print("share_test: %s" % ("NOT RIGHT; files: " + work if bad else "ok"))

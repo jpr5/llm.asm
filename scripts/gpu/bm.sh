@@ -111,14 +111,19 @@ qe=$out/q35.elf
 blobsyms="$blobsyms -DBLOB2_TEXT_END=$(sym "$qe" bm_qwen35_entry __tie_text_end) -DBLOB2_LOGITS=$(sym "$qe" bm_qwen35_entry logits)"
 blobsyms="$blobsyms -DBLOB2_VOCAB=$(sym "$qe" bm_qwen35_entry vocab) -DBLOB2_TEMP=$(sym "$qe" bm_qwen35_entry temperature)"
 blobsyms="$blobsyms -DBLOB2_SMS=$(sym "$qe" bm_qwen35_entry gpu_sm_count)"
-# on NVIDIA's own driver a Volta GPU (Tesla V100) too: the op runtime with the
-# sm70 pack, a third blob, which the engine takes when the family says so
+# on NVIDIA's own driver a Volta GPU (Tesla V100) and a Blackwell one too: the
+# op runtime with the sm70 pack and with the sm120 pack, two more blobs, which
+# the engine takes when the family says so
 if [ "$dir" = linux ]; then
 	sh "$top/scripts/gpu/ops_sm70.sh" > "$out/ops_sm70.log"
 	cp "$top/build/gpu/ops_sm70/tops.blob" "$out/tops70.blob"
 	blobsyms="$blobsyms -DBLOB70_FILE='$out/tops70.blob'$(opsyms BLOB70 "$top/build/gpu/ops_sm70/tops.elf")"
 	# upstream's Volta driver code beside the other one: its symbols v70_*
 	objcopy --prefix-symbols=v70_ "$top/build/gpu/ops_sm70-src/00-engine/kernels/sm70/dense/build/nvrm.o" "$out/nvrm_v70.o"
+	sh "$top/scripts/gpu/ops_sm120.sh" > "$out/ops_sm120.log"
+	cp "$top/build/gpu/ops_sm120/tops.blob" "$out/tops120.blob"
+	blobsyms="$blobsyms -DBLOB120_FILE='$out/tops120.blob'$(opsyms BLOB120 "$top/build/gpu/ops_sm120/tops.elf")"
+	objcopy --prefix-symbols=v120_ "$top/build/gpu/ops_sm120-src/00-engine/kernels/sm86/dense/build/nvrm.o" "$out/nvrm_v120.o"
 fi
 
 # 2. the family adapter

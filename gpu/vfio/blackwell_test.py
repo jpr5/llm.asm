@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""blackwell_test.py
+
+The GPU container's engine on a Blackwell GPU, without a GPU: build/tie-gpu120, which is tie-gpu of
+scripts/gpu/vfio.sh nvidia-linux linked against the tracing NVRM (scripts/gpu/trace/link.sh gpu120). The
+driver code for Ampere and Ada answers as on a Blackwell GPU, none of its compute classes, so the program
+has to go on to its SM120 driver code and kernels by itself.
+
+  doorbell  the driver code the other cards run is upstream's nvrm.asm, assembled as it is; the SM120
+            build's differs from it in the doorbell page's class alone, and the script that changes it
+            (scripts/gpu/nvrm_sm120.py) stops when upstream's lines are not the ones it knows
+  pack      the sm120 kernels are loaded, and the program says so
+  launches  a prompt's launches are tieops' (scripts/gpu/trace/link120.sh ops, build/tieops120), one by one,
+            with their arguments
+  refused   exact mode, and what the sm120 pack cannot compute: exit 78 and the reason on the last line
+
+make test-gpu-blackwell builds what it needs. Models: small ones with random weights
+(tests/exact/gpu/gen_fam_gguf.py). Needs nasm, python3 with numpy.
+"""
+import difflib
+import os
+import subprocess
+import sys
+import tempfile
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import volta_test as v  # noqa: E402
+
+gen_fam_gguf = v.gen_fam_gguf
+B, G = v.B, os.path.join(v.B, "gpu")
+v.OPS, v.ELF = os.path.join(B, "tieops120"), os.path.join(G, "ops_sm120", "tops.elf")
+GPU = os.path.join(B, "tie-gpu120")
+SM86 = os.path.join("00-engine", "kernels", "sm86", "dense")
+SM70 = os.path.join("00-engine", "kernels", "sm70", "dense")
+bad = 0
+
+
+def check(what, ok, info=""):
+    global bad
+    bad += not ok
+    print("%s  %s%s" % ("ok  " if ok else "FAIL", what, "  " + info if info else ""), flush=True)
+
+
+def read(*path):
+    with open(os.path.join(*path), "rb") as f:
+        return f.read()
+
+
+def doorbell(td):
+    edit = os.path.join(v.ROOT, "scripts", "gpu", "nvrm_sm120.py")
+    for name, tree, src in (("A10G, L4 and L40S", "ops-src", SM86), ("V100", "ops_sm70-src", SM70)):
+        o = os.path.join(td, "nvrm.o")
+        subprocess.run(["nasm", "-f", "elf64", "-O3", "-I" + os.path.join(v.ROOT, src) + "/", "-I" + os.path.join(v.ROOT, SM86) + "/",
+                        "-o", o, os.path.join(v.ROOT, src, "nvrm.asm")], check=True)
+        code = []
+        for x in (o, os.path.join(G, tree, src, "build", "nvrm.o")):
+            subprocess.run(["objcopy", "-O", "binary", "-j", ".text", x, os.path.join(td, "text")], check=True)
+            code.append(read(td, "text"))
+        check("%s: upstream's driver code, unchanged" % name, code[0] and code[0] == code[1]
+              and read(v.ROOT, src, "nvrm.asm") == read(G, tree, src, "nvrm.asm"), "%d bytes" % len(code[1]))
+    a, b = (read(d, SM86, "nvrm.asm").decode().splitlines() for d in (v.ROOT, os.path.join(G, "ops_sm120-src")))
+    d = [x for x in difflib.unified_diff(a, b, lineterm="", n=0) if x[0] in "+-" and x[:3] not in ("+++", "---")]
+    check("Blackwell: the doorbell page's class alone differs", len(d) == 7 and "TURING_USERMODE_A" in d[0] and "0xc661" in d[3], "%d lines" % len(d))
+    for form in ("bar1", "read"):
+        p = os.path.join(td, "changed.asm")
+        with open(p, "w") as f:
+            f.write("\n".join(a).replace("mov     esi, TURING_USERMODE_A", "mov     esi, dword TURING_USERMODE_A").replace("USERD_GPPUT], ecx", "USERD_GPPUT], edx"))
+        was = read(p)
+        r = subprocess.run([sys.executable, edit, p, form], capture_output=True, text=True)
+        check("    upstream's lines changed: the build stops (%s)" % form, r.returncode != 0 and "changed" in r.stderr and read(p) == was, r.stderr.split("\n")[0])
+
+
+def main():
+    with tempfile.TemporaryDirectory() as td:
+        doorbell(td)
+
+        def save(name, blob):
+            p = os.path.join(td, name)
+            with open(p, "wb") as f:
+                f.write(blob)
+            return p
+
+        rng = np.random.default_rng
+        qwen3 = os.path.join(B, "gguf", "synth-g4-mix.gguf")
+        q35 = save("q35.gguf", gen_fam_gguf.build_q35(rng(7)))
+        moe = save("moe.gguf", gen_fam_gguf.build_moe(rng(7), True))
+        for name, path, mode, why in (("Qwen3", qwen3, "--exact", "exact mode"), ("Qwen3.5", q35, "--exact", "exact mode"),
+                                      ("Qwen3-30B-A3B's kind", moe, "--fast", "no kernel for one of its operations"), ("Qwen3-30B-A3B's kind", moe, "--exact", "exact mode")):
+            r = subprocess.run([GPU, "-m", path, "-c", "auto", "-t", "1", mode, "--worker"], cwd=td, stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, errors="replace", timeout=120)
+            last = r.stderr.rstrip("\n").split("\n")[-1]
+            check("%s, %s mode: does not start" % (name, mode[2:]), r.returncode == v.REFUSED and why in last, "%d: %s" % (r.returncode, last))
+        for name, path, lengths in (("Qwen3", qwen3, (1, 9, 70, 500)), ("Qwen3.5", q35, (1, 9, 70, 513))):
+            for n in lengths:
+                d = os.path.join(td, "%s-%d" % (name, n))
+                os.mkdir(d)
+                ids = [i % 500 for i in v.ids_of(n)]
+                rc, types, log = v.run(GPU, path, "--fast", ids, d)
+                check("%s, %d tokens: the sm120 pack" % (name, n), rc == 0 and types[:1] == [v.READY] and types[-1:] == [v.DONE]
+                      and "kernel pack sm120" in log and "Blackwell: kernels sm120" in log, "" if rc == 0 else "%d: %s" % (rc, log[-400:]))
+                mine, trace = os.path.join(d, "trace.bin"), os.path.join(d, "gpu.bin")
+                if rc or not os.path.exists(mine):
+                    continue
+                os.rename(mine, trace)
+                with open(os.path.join(d, "ids"), "w") as f:
+                    f.write(",".join(map(str, ids)))
+                r = subprocess.run([v.OPS, path, "ids", os.path.join(d, "ids"), "1"], cwd=d, capture_output=True, text=True, errors="replace",
+                                   env=dict(os.environ, TIE_MAX_SEQ="1024", TIE_EXACT="0"))
+                if r.returncode:
+                    check("tieops", False, r.stderr[-300:])
+                    continue
+                check("    its launches are tieops'", *v.compare(trace, mine))
+    print("blackwell_test: %s" % ("%d FAILED" % bad if bad else "ok"))
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

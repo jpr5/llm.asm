@@ -13,6 +13,8 @@
 # ma_; shared/: tokenizer, pretok, math, syscalls) are built in a staging
 # tree beside gpu/upstream/shared, as bm.sh does, unmodified.
 # Needs nasm, GNU ld / objcopy, python3, make.
+# nvrm.asm's doorbell is changed in the staging tree (scripts/gpu/nvrm_sm120.py).
+# NVRM120_DOORBELL=read or bar0: its other forms, for a test on a card
 # SM120_EXACT=1: with the exact rows certified (tie_rows.inc), for a test on a card
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
@@ -27,6 +29,7 @@ q35=$src/00-engine/kernels/sm86/qwen35-moe
 sh_=$src/shared
 
 # 1. upstream's objects
+python3 "$top/scripts/gpu/nvrm_sm120.py" "$dense/nvrm.asm" "${NVRM120_DOORBELL:-bar1}"
 make -s -C "$dense" SASS_DEFINES=-DSASS_SM120 build/kernels_sm86.o build/gguf_loader.o build/tokenizer_gguf.o \
 	build/nvrm.o build/syscalls.o build/pretok.o build/math.o build/tokenizer.o
 make -s -C "$q35" SASS_DEFINES=-DSASS_SM120 build/kernels.o
@@ -51,7 +54,7 @@ nasm -Werror -f elf64 -DSASS_SM120 ${SM120_EXACT:+-DSM120_EXACT} $inc -o "$out/o
 nasm -Werror -f elf64 -o "$out/sm120_absent.o" "$top/gpu/bm/kernels/sm86/sm120_absent.asm"
 nasm -Werror -f elf64 -I"$ops/" -I"$ops/families/" -o "$out/programs.o" "$ops/families/programs.asm"
 nasm -Werror -f elf64 $inc -o "$out/blob_shim.o" "$top/gpu/bm/blob_shim.asm"
-nasm -Werror -f elf64 -DCC_HOST $inc -o "$out/linux_main.o" "$top/gpu/bm/linux/main.asm"
+nasm -Werror -f elf64 -DSASS_SM120 -DCC_HOST $inc -o "$out/linux_main.o" "$top/gpu/bm/linux/main.asm"
 nasm -Werror -f elf64 -o "$out/cc_client.o" "$top/gpu/bm/cc/client.asm"	# a card in confidential mode
 model="$out/prog.o $out/graph.o $out/qmd3.o $out/ops_pack.o $out/sm120_absent.o $out/tok.o $out/programs.o \
 	$d/kernels_sm86.o $out/q35_kernels.o $out/ma_kernels.o $out/ma_moe.o $d/gguf_loader.o $d/tokenizer_gguf.o $d/pretok.o $d/math.o"

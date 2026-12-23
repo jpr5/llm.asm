@@ -461,6 +461,9 @@ wait_timed:
     mov rcx,30000000000
     cmp rax,rcx
     jb .l
+%ifdef SASS_SM120
+    call stuck_report
+%endif
     xor eax,eax
     jmp .r
 .ok:
@@ -470,6 +473,73 @@ wait_timed:
     pop r12
     pop rbx
     ret
+
+%ifdef SASS_SM120
+; stuck_report(rbx = the semaphore, r12 = the value waited for): where a launch
+; that never answered stands, on stderr, then the doorbell once more and two
+; seconds of waiting.  Entries read short of the written end, and an answer
+; now: the GPU had not seen the end pointer when the doorbell rang.  All read,
+; and an older value in the semaphore: the last launch it ran was not the one
+; written, or it did not finish
+%define G_MMIO          88              ; g_gpu (nvrm.asm GPU_*)
+%define G_FIFO          96
+%define G_COMP_PUT      112
+%define G_TOKEN_COMP    64
+%define COMP_USERD      0x80000         ; nvrm.asm GPFIFO_COMP_USERD
+%include "nvrm_consts.inc"
+extern g_gpu
+stuck_report:
+    push r13
+    push r14
+    sub rsp,8
+    lea r13,[rel g_gpu]
+    mov r14,[r13+G_FIFO]
+    lea rsi,[rel s_stuck]
+    mov eax,[r14+COMP_USERD+USERD_GPGET]
+    call .say
+    lea rsi,[rel s_stuck_put]
+    mov eax,[r14+COMP_USERD+USERD_GPPUT]
+    call .say
+    lea rsi,[rel s_stuck_cpu]
+    movzx eax,word [r13+G_COMP_PUT]     ; (the queue has 65536 entries)
+    call .say
+    lea rsi,[rel s_stuck_sem]
+    mov rax,[rbx]
+    call .say
+    lea rsi,[rel s_stuck_want]
+    mov rax,r12
+    call .say
+    sfence
+    mov rax,[r13+G_MMIO]
+    mov ecx,[r13+G_TOKEN_COMP]
+    mov [rax+USERMODE_DOORBELL_OFF],ecx
+    sfence
+    call sys_clock_ns
+    mov r13,rax
+.w: mov rax,[rbx]
+    cmp rax,r12
+    lea rsi,[rel s_stuck_yes]
+    jae .d
+    call sys_clock_ns
+    sub rax,r13
+    mov rcx,2000000000
+    cmp rax,rcx
+    jb .w
+    lea rsi,[rel s_stuck_no]
+.d: mov edi,2
+    call write_cstr
+    add rsp,8
+    pop r14
+    pop r13
+    ret
+.say:                                   ; (rsi = text, rax = a number)
+    push rax
+    mov edi,2
+    call write_cstr
+    pop rsi
+    mov edi,2
+    jmp write_u64
+%endif
 
 ; the null family
 null_alloc:                             ; (bytes, flags) -> zeroed host memory
@@ -1291,6 +1361,15 @@ die:
     call sys_exit_group
 
 section .rodata
+%ifdef SASS_SM120
+s_stuck:     db "tieops: no answer in 30 s: queue entries read ", 0
+s_stuck_put: db ", end in GPU memory ", 0
+s_stuck_cpu: db ", end written ", 0
+s_stuck_sem: db "; semaphore ", 0
+s_stuck_want: db ", waited for ", 0
+s_stuck_yes: db "; the doorbell again: answered", 10, 0
+s_stuck_no:  db "; the doorbell again: no answer", 10, 0
+%endif
 s_probe_op:  db "tieops: probe: op ", 0
 s_not_kept:  db ": not kept in float32", 10, 0
 s_no_such:   db ": the prompt has fewer", 10, 0

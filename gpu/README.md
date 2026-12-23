@@ -344,7 +344,8 @@ bearer token.  For another model, build the image:
 `WEIGHTS=MODEL.gguf MODEL_NAME=NAME sh scripts/gpu/container.sh nvidia-linux
 IMAGE` makes it, on x86-64 Linux with nasm, binutils, make, python3 and Docker;
 `scripts/tie build ... --form container --gpu nvidia-linux` adds the licences and
-the build manifest. One image serves an A10G, an L4, an L40S and, for some files, a V100 (below). It is
+the build manifest. One image serves an A10G, an L4, an L40S and, for some
+files, a V100 or an RTX PRO 6000 Blackwell (below). It is
 built FROM scratch: the Go server, `tie-gpu` and the model, no libcuda and no
 other library.  It starts in fast mode; `-e TIE_EXACT=1` starts it in exact
 mode, as for the CPU images and the no-OS images.  The server's
@@ -409,6 +410,16 @@ A receipt from the V100 replayed on the CPU server image of the same version.
 Qwen3-4B, Qwen3-8B and Llama-3.2-3B ran in fast mode.  The context is 32,768
 tokens, for Qwen3-8B in exact mode 16,384.  Not run: Mistral, a 32 GB card, a
 V100 on PCIe.
+
+**RTX PRO 6000 Blackwell.** The image has a third set of kernels, for NVIDIA's
+Blackwell GPUs, and takes them when the driver says that the card is one.  They
+run in fast mode only: with `TIE_EXACT=1` the container stops and says so.
+Q4_K_M files of Qwen3, Qwen3.5 and Qwen3.5-35B-A3B start; what else the kernels
+can't run stops with the reason.  Give the card to one container: with a second
+program on it, runs sometimes hang ([why](../docs/GPU-OPS.md#the-sm120-build-blackwell)).
+The kernels have run on an RTX PRO 4500 Blackwell from the command line; the
+container has not run on a Blackwell card yet.  `make test-gpu-blackwell`
+checks its start and its launches without one.
 
 Without a card, `make test-gpu-volta` starts the container's own program as on
 a V100, checks the refusals, and runs its launches on an emulator against the

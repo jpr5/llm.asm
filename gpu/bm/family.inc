@@ -27,7 +27,10 @@
 %define GF_SM_COUNT     80      ; () -> eax = the GPU's enabled SMs after
                                 ;   GF_BOOT, 0 if unknown (the kernel pack's
                                 ;   stream-K GEMMs size their grids by it)
-%define GF_VOLTA        88      ; () -> eax 1: a Volta GPU, which takes the sm70
-                                ;   pack; else 0, after GF_BOOT. The family of
+%define GF_PACK         88      ; () -> eax = the kernel pack the GPU takes, a
+                                ;   PACK_*, after GF_BOOT. The family of
                                 ;   NVIDIA's own driver alone (gpu/bm/linux)
+%define PACK_SM86       0       ; Ampere, Ada
+%define PACK_SM70       1       ; Volta
+%define PACK_SM120      2       ; Blackwell
 %define GF_SIZE         96

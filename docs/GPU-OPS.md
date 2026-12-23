@@ -665,7 +665,15 @@ can be added or reordered without touching a program.
 
 `scripts/gpu/ops_sm120.sh` builds the sm86 pack, its kernels and the encoder
 with `-DSASS_SM120`: `build/gpu/ops_sm120/tieops`, a Linux test program on
-NVIDIA's driver. No image or container uses it. What differs from sm86:
+NVIDIA's driver, and `tops.blob`, the fourth one in the GPU container's
+`tie-gpu` (`BLOB120_*`). `gpu/bm/linux/family.asm` tries a GPU as a Blackwell
+one when the sm86 `nvrm.o` stops at step 24 on it, with neither Ada's nor
+Ampere's compute class: it unmaps and closes what that one opened, and starts
+the SM120 `nvrm.o` (symbols `v120_*`). `make test-gpu-blackwell` checks that
+path without a card (`gpu/vfio/blackwell_test.py`): the program linked against
+the tracing NVRM (`trace/link.sh gpu120`), its launches against `tieops`', the
+refusals, and that the other cards' `nvrm.o` is upstream's code unchanged. The
+container has not run on a Blackwell card yet. What differs from sm86:
 
 - Launch descriptors are QMD v05, written beside each v03 slot
   (`encoders/qmd3.asm` `qmd_to_v5`), so a launch slot is 2,048 bytes (`QSLOT`).
@@ -675,6 +683,12 @@ NVIDIA's driver. No image or container uses it. What differs from sm86:
 - `k_norm_quant256` writes its Q8_1 copy at 2,048 and 1,024 values alone;
   another width takes the norm and the quantizer as two launches.
 - Exact kernels start with an L1 invalidate (`X_ENTRY`).
+- The doorbell page is class C661's, mapped through BAR1, as NVIDIA's own
+  clients map it from Hopper on. `scripts/gpu/nvrm_sm120.py` changes the build
+  tree's copy of `nvrm.asm`, and stops the build if upstream's lines are not the
+  ones it knows. `NVRM120_DOORBELL=bar0` builds upstream's code as it is, and
+  `=read` the BAR0 doorbell after a read through BAR1, for comparisons on a card.
+  The build has not run on a card with either.
 
 | model (Q4_K_M) | fast mode | exact mode |
 |---|---|---|
@@ -713,8 +727,27 @@ GPU, runs hang and some give wrong logits, with no Xid in the kernel log:
 | upstream's own SM120 engine, fast mode | 60 | 3 of 120 | 0 of 120 |
 
 The wrong outputs in the table are Qwen3.5-4B's; a Qwen3-4B run had one earlier
-that day. The hangs are not particular to this pack; the cause of either is not
-known. Run one process on the GPU.
+that day. These runs had upstream's BAR0 doorbell. The hangs are not particular
+to this pack; the cause of either is not known. Run one process on the GPU.
+
+What could explain them, and the test for each
+(`tests/exact/gpu/share_test.py --keep-going`, two exact models, 600 tokens;
+`tieops` writes where the queue stood when a launch does not answer for 30 s,
+and rings once more):
+
+| suspect | why | test |
+|---|---|---|
+| the BAR0 doorbell passes writes still on their way through BAR1 | queue entries, the end pointer, launch descriptors and Qwen3.5's per-run angle table all go through BAR1; from Hopper on NVIDIA's driver rings through BAR1, or flushes it first | `NVRM120_DOORBELL=bar0` against `bar1` and `read`; after a hang, whether a second ring gets the answer |
+| instruction or constant caches keep another program's lines | both programs use the same GPU addresses, and a persistent graph's runs invalidate global data only | invalidate every cache on every run; give one program other addresses |
+| a switch in the middle of a launch chain | two channels take turns; the driver's default is to switch when idle | a longer time slice |
+| an old launch descriptor in the scheduler's cache | the tail's descriptor is written again for each run | the launch action that invalidates and copies first |
+| the other program's start or exit | its mappings change while this one runs | load both, then only decode |
+| the driver | one version tried, 610.43.02 | another version |
+| stale L1 lines | kernels read what others wrote | unlikely: see the third row above |
+
+Two causes the source rules out. The GPU reads a queue entry's pushbuffer ahead
+of a wait before it, but here each pushbuffer is whole before its entry is
+written. And no kernel uses shader local memory, whose size is fixed.
 
 #### Confidential mode
 

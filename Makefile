@@ -3730,6 +3730,12 @@ test-gpu-sm70:
 .PHONY: test-gpu-volta
 test-gpu-volta:
 	sh scripts/gpu/test_volta.sh $(VOLTA_OPTS)
+# The GPU container's engine on a Blackwell card, without one: the driver code
+# of the other cards unchanged, its choice of the kernel pack, its refusals
+# (exact mode among them), its launches
+.PHONY: test-gpu-blackwell
+test-gpu-blackwell:
+	sh scripts/gpu/test_blackwell.sh
 # The sm86 exact kernels (gpu/bm/kernels/sm86/exact_*.inc) under upstream's
 # SM86 emulator audit, without a GPU: a static pass over the whole image
 # (every fixed-latency result and predicate against its first reader on every

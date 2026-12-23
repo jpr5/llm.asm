@@ -991,6 +991,14 @@ def gpu_volta(report):
     return "fast and exact mode" if arch == "qwen3" else "fast mode only"
 
 
+def gpu_blackwell(report):
+    """The same for a Blackwell card (the sm120 build of the A10G's kernels,
+    which leaves some out)."""
+    if report["architecture"] not in ("qwen3", "qwen35", "qwen35moe") or set(report["tensor_types"]) - {"F32", "Q4_K", "Q6_K"}:
+        return "not tried (Q4_K_M files of Qwen3 and Qwen3.5 are)"
+    return "fast mode only"
+
+
 def gpu_firmware_pin():
     pins = os.path.join(REPO, "gpu", "firmware.pins")
     fw = {}
@@ -1072,6 +1080,7 @@ def build_gpu_container(rowname, fams, weights, m, out, env, model_name, engine,
             raise Refused("scripts/gpu/container.sh %s failed" % fam)
         if fam == GPU_LINUX and m.get("check"):
             say("# on a V100 (NVIDIA's driver 580): " + gpu_volta(m["check"]))
+            say("# on an RTX PRO 6000 Blackwell: " + gpu_blackwell(m["check"]))
         made.append((fam, tag))
     return made
 

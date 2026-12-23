@@ -3,10 +3,22 @@
 ; that finds no Turing usermode class. For link.sh gpu70: the container's
 ; tie-gpu (scripts/gpu/vfio.sh nvidia-linux) then takes its Volta driver code,
 ; which is the tracing NVRM there, with a V100's 16 GB.
+; -DNEWER (link.sh gpu120): as it answers on a Blackwell GPU, -24, the step
+; that finds no compute class of Ada or Ampere; the tracing NVRM is the SM120
+; build's then, with 32 GB.
 bits 64
 default rel
 global gpu_init
-extern g_gpu, v70_g_gpu
+%ifdef NEWER
+%define OTHER   v120_g_gpu
+%define FB_GIB  32
+%define STEP    -24
+%else
+%define OTHER   v70_g_gpu
+%define FB_GIB  16
+%define STEP    -13
+%endif
+extern g_gpu, OTHER
 section .text
 gpu_init:
     or eax,-1                           ; GPU_FD_*: no file (closed by the caller)
@@ -15,9 +27,9 @@ gpu_init:
     mov [rdx+4],eax
     mov [rdx+8],eax
     mov [rdx+12],eax
-    lea rdx,[rel v70_g_gpu]
+    lea rdx,[rel OTHER]
     mov [rdx],eax
-    mov rax,16 << 30
+    mov rax,FB_GIB << 30
     mov [rdx+184],rax                   ; GPU_FB_SIZE
-    mov rax,-13
+    mov rax,STEP
     ret

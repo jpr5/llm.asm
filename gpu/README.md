@@ -182,10 +182,11 @@ answers.  Both mixtures of experts ran there with the file mounted, not copied
 into an image: the same answers as without Docker.
 
 The no-OS image booted on g5.xlarge in exact mode, the same answers as the CPU
-server's: Qwen2.5-3B, Llama-3.2-3B, Mistral-7B, Qwen3-Embedding-0.6B and
-Qwen3-Reranker-0.6B; Qwen2.5-3B in fast mode too, as in the table.
-Granite-4.1-8B's image builds (5.5 GB) and Phi-4-mini's
-does too; neither is booted yet.  Qwen4-35B-A3B is not run through either.
+server's: Qwen2.5-3B, Llama-3.2-3B, Mistral-7B, Phi-4-mini, Granite-4.1-8B
+(5.35 GB, stored in two parts), Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B;
+Qwen2.5-3B in fast mode too, as in the table.  The first boot from a new
+snapshot reads slowly: Granite answered after 5 minutes, Phi-4-mini after one.
+Qwen4-35B-A3B is not run through either.
 
 - Attention heads must be 128 values wide.  Files with other heads
   (Llama-3.2-1B, Granite-3.1-2B, Qwen2.5-0.5B: 64) do not start, and `tie

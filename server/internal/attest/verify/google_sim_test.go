@@ -46,7 +46,7 @@ func TestSimGoogle(t *testing.T) {
 	tpm := openSim(t)
 	for _, e := range must(attest.ParseEventLog(g.log)) {
 		if e.Type != attest.EvNoAction && e.PCR < 15 {
-			extend(t, tpm, e.PCR, e.SHA256)
+			extend(t, tpm, e.PCR, e.Digest)
 		}
 	}
 	template := akTemplate()

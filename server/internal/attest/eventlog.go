@@ -22,22 +22,29 @@ const (
 	EvEFIVariable    = 0x80000001
 	EvEFIBootSvcsApp = 0x80000003
 
-	algSHA256 = 0x000B
+	AlgSHA256 = 0x000B
+	AlgSHA384 = 0x000C
 )
 
 // LogEvent is one TCG_PCR_EVENT2 of a crypto-agile event log, with its
-// SHA-256 digest (nil if the event has none).
+// digest of the algorithm the log was read for (nil if the event has none). In
+// Intel TDX's log PCR is the measurement register's index: 0 MRTD, 1 to 4
+// RTMR0 to 3.
 type LogEvent struct {
 	PCR    uint32
 	Type   uint32
-	SHA256 []byte
+	Digest []byte
 	Data   []byte
 }
 
-// ParseEventLog parses a crypto-agile (TCG 2.0) event log: the spec id
+// ParseEventLog parses a crypto-agile (TCG 2.0) event log for its SHA-256
+// digests.
+func ParseEventLog(b []byte) ([]LogEvent, error) { return ParseEventLogOf(b, AlgSHA256) }
+
+// ParseEventLogOf parses one for the digests of an algorithm: the spec id
 // event in the SHA-1 layout, then TCG_PCR_EVENT2s. Every length is checked
 // against the buffer.
-func ParseEventLog(b []byte) ([]LogEvent, error) {
+func ParseEventLogOf(b []byte, want uint16) ([]LogEvent, error) {
 	r := &logReader{b: b}
 	r.u32()                    // PCR
 	if r.u32() != EvNoAction { // the spec id event
@@ -66,8 +73,8 @@ func ParseEventLog(b []byte) ([]LogEvent, error) {
 				return nil, fmt.Errorf("event log: event %d: algorithm %#x not in the spec id event", len(out)+1, alg)
 			}
 			d := r.take(int(sz))
-			if alg == algSHA256 {
-				e.SHA256 = d
+			if alg == want {
+				e.Digest = d
 			}
 		}
 		e.Data = r.take(int(r.u32()))
@@ -134,12 +141,12 @@ func (r *logReader) u32() uint32 {
 func ReplayLog(events []LogEvent, pcr uint32) []byte {
 	v := make([]byte, sha256.Size)
 	for _, e := range events {
-		if e.PCR != pcr || e.Type == EvNoAction || e.SHA256 == nil {
+		if e.PCR != pcr || e.Type == EvNoAction || e.Digest == nil {
 			continue
 		}
 		h := sha256.New()
 		h.Write(v)
-		h.Write(e.SHA256)
+		h.Write(e.Digest)
 		v = h.Sum(nil)
 	}
 	return v
@@ -148,5 +155,5 @@ func ReplayLog(events []LogEvent, pcr uint32) []byte {
 // Holds: the event's digest is the SHA-256 of b, so b is what was measured.
 func (e *LogEvent) Holds(b []byte) bool {
 	h := sha256.Sum256(b)
-	return bytes.Equal(h[:], e.SHA256)
+	return bytes.Equal(h[:], e.Digest)
 }

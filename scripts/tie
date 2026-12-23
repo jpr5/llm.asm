@@ -1797,7 +1797,7 @@ def http_json(url, token=None, body=None, timeout=600):
         return json.loads(r.read())
 
 
-TIE_ATTEST_CHECKS = "2"         # const checks in server/cmd/tie-attest/main.go
+TIE_ATTEST_CHECKS = "3"         # const checks in server/cmd/tie-attest/main.go
 
 
 def tie_attest():

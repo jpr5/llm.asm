@@ -201,7 +201,7 @@ func logWith(t *testing.T, log []byte, pcr, kind uint32, change func(data []byte
 			change(e.Data)
 			if rehash {
 				h := sha256.Sum256(e.Data)
-				copy(e.SHA256, h[:])
+				copy(e.Digest, h[:])
 			}
 			return out
 		}

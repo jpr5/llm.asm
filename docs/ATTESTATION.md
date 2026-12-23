@@ -286,6 +286,28 @@ own Azure account and run the check against it: Azure started that one, so what
 it shows is Azure's. If it is the same value, pin it. Don't take a value from
 the evidence of the server you are checking.
 
+### Google Cloud's launch measurements
+
+For the [bare-metal image](#on-google-clouds-intel-tdx) on Google Cloud's Intel
+TDX the rule is the same as on Azure: MRTD must be one you pinned
+(`--tdx-measurement`) or one in this list, or the check fails. It is Google's
+firmware, and only that firmware's word says which image booted. For the server
+in a container an MRTD that is not pinned stays a warning
+([why](#what-an-unknown-launch-measurement-leaves-open)).
+
+These are the values TIE has read on machines of its own. The list is in the
+verifier (`server/internal/attest/verify/launch.go`), and `--tdx-measurement`
+takes one of yours in its place:
+
+| MRTD | seen on | when |
+|---|---|---|
+| `8fd75eca6224a7adfb22d3c65d41cd0e8ba0e5d9a67d97f084fafa9aa2c1eff61829137cfd58e7e3cdaa7602c58912c5` | us-central1-a, c3-standard-4 | December 22, 2026 |
+
+Google updates this firmware, so expect other values. When one is refused, create
+a confidential VM of the same kind in your own project, run the check against
+it, and pin what it shows if it is the same. Don't take a value from the
+evidence of the server you are checking.
+
 ### What an unknown launch measurement leaves open
 
 Someone who can start a confidential VM with firmware of their own, on hardware
@@ -305,7 +327,9 @@ Cloud, not on the server you are checking. On `azure-tdx` a pinned RTMR needs no
 paravisor TIE saw on Azure, so the RTMRs under it are what that paravisor left in them
 (zeros so far; the PCRs are the ones worth pinning).
 
-With nothing pinned, `tdx` and `sev-snp` pass with a warning. What holds without it: a genuine chip signed for your nonce, debugging
+With nothing pinned, `tdx` and `sev-snp` pass with a warning for the server in a
+container; the bare-metal image needs [a known MRTD](#google-clouds-launch-measurements).
+What holds without it: a genuine chip signed for your nonce, debugging
 is off, and the measurements and the TLS key are what the VM that asked put there.
 
 The pin is not the whole answer on any of them: root in a genuine VM can also
@@ -490,7 +514,7 @@ key ([below](#azure)).
 | the TDX module is Intel's and not a debug one | yes | also against Intel's current statement |
 | the TD's attributes: a TD in debug mode is refused, its host can read its memory, and so is one that can be migrated, whose memory goes to a service TD the host picks | yes | yes |
 | nonce and measurements in REPORT_DATA | yes | yes |
-| MRTD (`--tdx-measurement`) and the RTMRs (`--rtmr N=HEX`) | when pinned. Not pinned: on Azure MRTD must be [one TIE has seen there](#azures-launch-measurements), on Google Cloud a warning, and a failure if RTMRs are pinned without it; the RTMRs are listed | the same |
+| MRTD (`--tdx-measurement`) and the RTMRs (`--rtmr N=HEX`) | when pinned. Not pinned: on Azure MRTD must be [one TIE has seen there](#azures-launch-measurements), on Google Cloud a warning ([for the bare-metal image](#google-clouds-launch-measurements) as on Azure), and a failure if RTMRs are pinned without it; the RTMRs are listed | the same |
 | **TCB status**: are the platform's firmware, the TDX module and the quoting enclave up to date | **no**: the line `TCB status NOT checked` says so, as a warning | yes; anything but `UpToDate` fails, and so does no answer from Intel |
 | **revocation** of the platform's certificates | **no**, the same warning | yes, against Intel's lists |
 
@@ -931,7 +955,23 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   in the boot options would run first and not show in PCR 4. Warnings say when
   PCR 2 or `LLM.CFG` was compared with nothing. `--config` refuses an
   `LLM.CFG` with a `token=` line (read as `cfg.asm` reads it), since the
-  image would not have started with it.
+  image would not have started with it. Without `--efi` or `--image-digest` a
+  warning says that the image was compared with nothing, and more than one
+  program in PCR 4 fails.
+- **What it does not show: who answered.** The evidence shows that a genuine
+  confidential VM runs this image and this model. It does not show that your
+  chats are answered there. The image serves plain HTTP and its receipts are
+  unsigned, so nothing in the evidence belongs to your connection: whoever sits
+  between you and the VM, the cloud's host included, can read and change
+  requests and answers, or answer the chats with another model and pass only
+  `/v1/attestation` on to the genuine VM. Every check passes then. A TLS
+  proxy in front of the image does not change that: its key is not measured.
+  If you need this, run the server in a container with TLS: there the
+  evidence names [the key of the connection](#the-tls-key), and
+  [the key that signs receipts](#the-receipt-key). In exact mode you can also
+  run an answer again yourself (`tie replay`). Planned, not built: a receipt's
+  digest inside the hardware's quote, which shows that an answer came
+  from the attested VM.
 - **Receipts.** The image's [receipts](RECEIPTS.md) are unsigned: it makes
   no receipt key, and its evidence names none.
 - **Not covered.** The token from the VM's user data (read after boot) and
@@ -944,6 +984,31 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   [as for the server](#azures-launch-measurements).
 - **Running it.** `CVM=1` in the Azure rig (`scripts/baremetal/azure/`,
   [BAREMETAL.md](BAREMETAL.md#azure-scripts-scriptsbaremetalazure)).
+
+### On Google Cloud's Intel TDX
+
+**Not run on a TDX machine yet.** `tie-attest` checks this evidence, and has been
+tested with evidence made up by a test signer.
+
+There is no vTPM in it. The CPU keeps the registers, and Intel signs
+them with the quote:
+
+| register | what is in it | the check |
+|---|---|---|
+| MRTD | Google's firmware | [pinned, or one TIE has seen](#google-clouds-launch-measurements), or it fails |
+| RTMR0 | the firmware's settings and the machine's ACPI tables, which the host writes | shown; pin it with `--rtmr 0=HEX` |
+| RTMR1 | every driver and program the firmware ran, by Authenticode SHA-384, and the partition table | the event log replays to it, and everything in it that ran is the `BOOTX64.EFI` given (`--efi`, or `--image-digest` with the SHA-384) |
+| RTMR3 | `LLM.CFG`, the build manifest and the model, extended by the image in this order | the events served replay to it |
+| REPORT_DATA | SHA-256 of the nonce, then the same three replayed from zero | both compared |
+
+- **RTMR3.** An extend takes 48 bytes: the file's SHA-256, then 16 zero bytes. The
+  register becomes SHA-384(register || those 48 bytes), starting from zeros.
+- **The event log** is only the server's word. What counts as harmless in RTMR1 is
+  an event whose digest is that of the firmware's own marks or of a
+  well-formed partition table. Any other digest counts as a program that ran,
+  whatever the log calls it. Drivers are in the same register, so there is no
+  second one to pin.
+- **What it does not show** is the same as on Azure: who answered.
 
 ## Tested
 
@@ -977,6 +1042,15 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   recorded there, container and bare metal, AMD and Intel, live and with a
   receipt: pinned right, pinned wrong, not pinned and on the list, not pinned and
   not on it. AWS's and Google Cloud's recordings still pass with the warning.
+- The bare-metal image's evidence on Google Cloud's TDX (`TestTDXBareMetal`), made
+  up with the test signer: it passes, and each of these fails: an MRTD
+  neither pinned nor on the list; another program or a driver before the image
+  or in its place, under any name in the event log; a log that is missing, cut
+  off, or doesn't replay; other measurements in RTMR3 than in REPORT_DATA; another
+  model, manifest or `LLM.CFG`; an old nonce; a TD in debug mode or one that can
+  be migrated; container evidence passed off as the image's, and the reverse. The
+  replay itself is checked on a genuine boot (`TestTDXGenuineEventLog`): the quote
+  and event log that Google publishes with go-tdx-guest.
 - RTMRs pinned without MRTD (`TestCloudTDX`), on the evidence recorded on Google
   Cloud, live and with a receipt: right or wrong values fail; with MRTD pinned
   too, or no RTMR pinned, it passes. On Azure's a right RTMR passes with an MRTD on
@@ -1217,7 +1291,7 @@ server, through the VM's vTPM, with no hashing or signing code of its own
 - Not tested: `scripts/tie build FILE.gguf --attest` for a model of your
   own (the row builds above ran); Intel TDX on C4 and ECesv6, on other sizes,
   zones and regions, on a host that is not up to date, and with a kernel update between
-  two pinned checks; the bare-metal image on Azure's Intel TDX; AWS eu-west-1, m6a/r6a and larger sizes
+  two pinned checks; the bare-metal image on Intel TDX, Google Cloud's or Azure's; AWS eu-west-1, m6a/r6a and larger sizes
   (other launch measurements); Google zones other than us-central1-a;
   Genoa hosts on AWS and Google Cloud, Turin hosts; a certificate
   signed by a CA (`tie-attest` without `--insecure-tls`); a load balancer

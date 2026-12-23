@@ -20,6 +20,8 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - On NVIDIA's L4, fast mode reads the prompts of 7B and 8B Q4_K_M files faster ([speeds](docs/GPU-OPS.md#l4-prompts)).  The answers are the same.
 - On Apple GPUs, exact mode gives the CPU's bytes without the exceptions it had for extremely small numbers.  It reads prompts slightly more slowly in exchange.
 - Images, downloads and the Helm chart are signed with cosign 3, in its new format.  Check them with cosign 3.1.3 or newer, or with 2.6.5 or newer of the 2.x line.  An older one may not find or read them.  Signatures of earlier releases stay as they are, and the same commands check them ([docs](docs/DISTRIBUTION.md#what-a-user-runs-to-verify)).
+- `tie-attest` on the no-OS image's evidence: when you give no image to compare with, it now fails if more than one program booted.  It used to warn.  Run `make tie-attest` again after you upgrade.
+- The docs say plainly what the no-OS image's evidence doesn't show: that your chats are answered by the machine that attests.  For that, run the server in a container with TLS ([docs](docs/ATTESTATION.md#the-bare-metal-image)).
 
 **Fixed**
 - On NVIDIA and AMD GPUs, a Qwen3 file with YaRN scaling, such as Unsloth's Qwen3-8B-128K, ran without that scaling, in fast and exact mode.  Its answers were wrong, and an exact mode receipt from one doesn't replay on a CPU.  The scaling is applied now.  Files without YaRN aren't affected, and CPUs always applied it.

@@ -246,6 +246,7 @@ licence:
   - Gemma 4 is Apache-2.0 (Google), the first Gemma generation under it. The GGUF files are ggml-org's and unsloth's conversions, under the same licence.
   - TIE itself is MIT. The server images carry the GGUF files, unmodified, with the Apache-2.0 text and a notice in `/licenses`.
 limits:
+  - "With no operating system: build the image with `tie build --raw` ([how](/models/build-your-own/)).  E2B (Q8_0) ran this way on AWS, on ARM (m7g.xlarge) and Intel (m7i.xlarge), and gave the container's answers in exact mode."
   - "Output checked on an Apple M5 Max (ARM64, in a Linux container), on AWS (Graviton4, Sapphire Rapids, AMD Zen 4) and on GitHub's x86-64 and ARM64 runners."
   - "E2B, E4B and 26B-A4B: 8-bit files only; the 26B-A4B not yet through the server; unsloth's 4-bit 26B-A4B files not yet run."
   - "One request at a time: no batched requests or prompt sharing with this model."

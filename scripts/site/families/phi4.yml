@@ -145,6 +145,7 @@ licence:
   - Phi-4-mini-instruct is MIT (Microsoft). The GGUF file is bartowski's conversion.
   - TIE itself is MIT, and ships none of the weights.
 limits:
+  - "With no operating system: build the image with `tie build --raw` ([how](/models/build-your-own/)).  The Q4_K_M file ran this way on AWS, on ARM (m7g.large) and Intel (m7i.large), and gave the container's answers in exact mode."
   - "Output checked on Graviton4, c7i.4xlarge (Sapphire Rapids) and c7a.4xlarge (EPYC Genoa); speed also measured on Graviton2 and 3. Not tried on Graviton5 or other x86 CPUs."
   - "The context is limited to 4,096 tokens, though the model supports 131,072."
 docs:

@@ -83,7 +83,7 @@ options:
   - flag: --raw arm64,amd64
     status: untested
     what: Bare-metal images, no operating system.  A model over 4 GB is stored in parts and checked as one file.
-    notes: Needs `mtools`, `dosfstools` and `gdisk`. Written to `llm.asm/build/dist/my-model/raw/`. The same path builds our released raw images.  The machine needs about 1.5 times the model file's size plus 2 GiB of memory.
+    notes: Needs `mtools`, `dosfstools` and `gdisk`. Written to `llm.asm/build/dist/my-model/raw/`. The same path builds our released raw images.  The machine needs about 1.5 times the model file's size plus 2 GiB of memory; Nemotron 3 Nano 4B needs more, 7.6 GiB on x86-64.  Images of Qwen3, Qwen2.5, Llama 3.2, Phi-4-mini, Nemotron 3 Nano 4B, Granite 4.0-H Micro, Mistral 7B v0.3 and Gemma 4 E2B booted on AWS, on ARM (m7g) and Intel (m7i), and gave the container's answers in exact mode.  `tie build --raw` refuses a file whose chat template TIE doesn't know, and says so.
   - flag: --ami
     status: untested
     what: A private AMI of each raw image, in your AWS account. With `--raw`.

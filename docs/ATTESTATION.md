@@ -205,13 +205,14 @@ two seconds after the last one, so a call right after another waits for it.
 ## Verifying
 
 ```bash
-make tie-attest                       # or TIE_ATTEST_BIN=..., or go on PATH
+make tie-attest                       # or TIE_ATTEST_BIN=..., or go on PATH; again after every upgrade
 scripts/tie verify --attest https://HOST:8443 --token "$TOKEN" \
     --manifest BUILD.JSON [--insecure-tls] \
     --snp-measurement 6587d41e46995d71808f7d92d859e0ed093bea3c55a342c866a20cd1a213ae4e20241bdbc44d5255222da65cce1c7f48
 ```
 
-`tie verify --attest` runs `tie-attest verify` (`server/cmd/tie-attest`):
+`tie verify --attest` runs `tie-attest verify` (`server/cmd/tie-attest`, of the
+same release: it refuses another one):
 a fresh 32-byte nonce, `GET /v1/attestation`, then every check below, one
 line each, exit status 0 only if none failed. Over https it also holds
 the measured TLS key to the key of the connection the evidence came over;

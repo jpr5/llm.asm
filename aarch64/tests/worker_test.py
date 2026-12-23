@@ -69,7 +69,8 @@ import time
 VERSION = 1
 T_GENERATE, T_CANCEL, T_SCORE, T_POINT = 0x01, 0x02, 0x03, 0x04
 T_READY, T_TOKEN, T_DONE, T_ERROR, T_SCORED, T_LOGPROBS, T_HIDDEN = 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87
-F_RESET, F_THINK, F_SEED, F_LOGPROBS, F_BIAS, F_GRAMMAR = 1, 2, 4, 8, 16, 32
+T_PROMPT = 0x89
+F_RESET, F_THINK, F_SEED, F_LOGPROBS, F_BIAS, F_GRAMMAR, F_PROMPT = 1, 2, 4, 8, 16, 32, 64
 F_UNASSIGNED = 1 << 31                          # a GENERATE flag bit kept unassigned (always ERROR 5)
 SEG_TOKENS, SEG_TEXT, SEG_CHAT, SEG_GROUP, SEG_CAND, SEG_MARK = 1, 2, 3, 4, 5, 6
 S_EOS, S_MAX, S_CTX, S_CANCEL, S_ERROR, S_SCORED, S_POINTED = 1, 2, 3, 4, 5, 6, 7
@@ -118,13 +119,13 @@ def seg_chat(b):
 
 def generate_payload(segments, max_tokens=16, temp=0.0, top_p=0.95, seed=None,
                      reset=True, think=False, flags=None, reserved=0, nseg=None, top_n=None, bias=None,
-                     grammar=None):
+                     grammar=None, prompt_ids=False):
     """top_n: LOGPROBS with that many top ids; bias: [(token id, bias)];
-    grammar: (kind, schema bytes), or raw block bytes."""
+    grammar: (kind, schema bytes), or raw block bytes; prompt_ids: PROMPT."""
     if flags is None:
         flags = ((F_RESET if reset else 0) | (F_THINK if think else 0) | (F_SEED if seed is not None else 0) |
                  (F_LOGPROBS if top_n is not None else 0) | (F_BIAS if bias is not None else 0) |
-                 (F_GRAMMAR if grammar is not None else 0))
+                 (F_GRAMMAR if grammar is not None else 0) | (F_PROMPT if prompt_ids else 0))
     hdr = struct.pack("<IIffQII", flags, max_tokens, temp, top_p, seed or 0,
                       len(segments) if nseg is None else nseg, reserved or top_n or 0)
     tail = b""
@@ -228,7 +229,7 @@ class Worker:
                 return None
         n, ver, ftype, res = struct.unpack("<IBBH", self.buf[:8])
         if ver != VERSION or res != 0 or ftype not in (T_READY, T_TOKEN, T_DONE, T_ERROR, T_SCORED, T_LOGPROBS,
-                                                      T_HIDDEN):
+                                                      T_HIDDEN, T_PROMPT):
             raise AssertionError("bad frame from worker: %r" % self.buf[:8])
         while len(self.buf) < 8 + n:
             if not self._fill(deadline):
@@ -253,6 +254,7 @@ class Worker:
     def result(self, timeout=None, on_token=None):
         """Read frames of one request -> dict(kind='done'|'error'|'eof', ...)."""
         toks, data, scores, raw, lps, hid, tbytes = [], b"", [], b"", [], [], []
+        prompt = None       # the ids of the PROMPT frames, None without one
         while True:
             f = self.read_frame(timeout)
             if f is None:
@@ -271,6 +273,10 @@ class Worker:
                     raise AssertionError("HIDDEN of %d bytes for dim %d" % (len(p), dim))
                 hid.append((g, m, pos, p[16:]))
                 raw += p
+            elif ftype == T_PROMPT:
+                if not p or len(p) % 4 or toks or lps:
+                    raise AssertionError("PROMPT frame of %d bytes after %d tokens" % (len(p), len(toks)))
+                prompt = (prompt or []) + list(struct.unpack("<%dI" % (len(p) // 4), p))
             elif ftype == T_LOGPROBS:
                 if len(lps) != len(toks):
                     raise AssertionError("two LOGPROBS frames for one TOKEN")
@@ -305,7 +311,7 @@ class Worker:
                 if lps and len(lps) != len(toks):
                     raise AssertionError("%d LOGPROBS frames for %d tokens" % (len(lps), len(toks)))
                 return dict(kind="done", ids=toks, text=data, scores=scores, raw=raw, lps=lps, hidden=hid, stop=stop,
-                            flags=flags, n_prompt=npr, tok_bytes=tbytes,
+                            flags=flags, n_prompt=npr, tok_bytes=tbytes, prompt=prompt,
                             n_gen=ngen, prefill_ns=pre, decode_ns=dec, pos=pos, max_seq=mseq)
             elif ftype == T_ERROR:
                 code, ln = struct.unpack("<II", p[:8])
@@ -1282,6 +1288,14 @@ def g_logprobs(cfg):
         r = w.request(segs, max_tokens=6, top_n=5)
         check(r["kind"] == "done" and r["ids"] == plain["ids"] and r["text"] == plain["text"],
               "logprobs %s: same tokens with LOGPROBS" % model)
+        # the prompt's ids only when asked for (PROMPT), alone or with LOGPROBS
+        check(r.get("prompt") is None and plain["prompt"] is None, "logprobs %s: no PROMPT frame unasked" % model)
+        both = w.request(segs, max_tokens=6, top_n=5, prompt_ids=True)
+        check(both.get("prompt") == prompt and both["n_prompt"] == len(prompt) and both["ids"] == r["ids"] and
+              both["raw"] == r["raw"], "logprobs %s: with PROMPT, the CLI's prompt ids and the same LOGPROBS" % model)
+        alone = w.request(segs, max_tokens=6, prompt_ids=True)
+        check(alone.get("prompt") == prompt and alone["ids"] == plain["ids"] and not alone["lps"],
+              "logprobs %s: PROMPT without LOGPROBS" % model)
         check(len(r.get("lps", [])) == len(r["ids"]) > 0, "logprobs %s: one frame per token" % model)
         out += r.get("raw", b"")
         seq = prompt + r["ids"][:-1]
@@ -1349,7 +1363,7 @@ def g_logprobs(cfg):
     bad = [
         ("top_n 21", generate_payload(c, top_n=21), E_FIELD),
         ("top_n without LOGPROBS", generate_payload(c, reserved=3), E_FIELD),
-        ("unknown flag 64", generate_payload(c, flags=64), E_FIELD),
+        ("unknown flag", generate_payload(c, flags=F_UNASSIGNED), E_FIELD),
         ("bias: no block", generate_payload(c, flags=F_RESET | F_BIAS), E_SEGMENT),
         ("bias: zero entries", blk(0, b""), E_FIELD),
         ("bias: 1025 entries", blk(1025, struct.pack("<If", 1, 1.0) * 1025), E_FIELD),

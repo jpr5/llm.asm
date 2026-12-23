@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math"
@@ -39,6 +40,11 @@ func fakeWorker(mode string) {
 	send := func(typ byte, p []byte) {
 		out.Write(frameBytes(typ, p))
 		out.Flush()
+	}
+	if status, ok := strings.CutPrefix(mode, "exit:"); ok { // ends before READY, as an engine that cannot load
+		fmt.Fprint(os.Stderr, "ops: something else\ngpu engine: not starting: this model, no\n")
+		n, _ := strconv.Atoi(status)
+		os.Exit(n)
 	}
 	if mode == "noready" {
 		time.Sleep(time.Hour)
@@ -307,6 +313,50 @@ func TestSupervisorStartupTimeout(t *testing.T) {
 	}
 	if _, err := s.Generate(context.Background(), simpleReq(1), nil); !errors.Is(err, errEngineUnavailable) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// An engine that says it cannot run the model here (engineRefused) is not
+// started again; its last line is the reason. Any other status is a failure
+// that another start may cure.
+func TestSupervisorRefusedModel(t *testing.T) {
+	for _, status := range []int{engineRefused, 2} {
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("FAKE_WORKER", "exit:"+strconv.Itoa(status))
+		reasons := make(chan string, 1)
+		s := NewSupervisor(SupervisorConfig{
+			Argv: []string{exe, "-test.run=^$"}, StartupTimeout: 5 * time.Second, CancelTimeout: time.Second,
+			StopTimeout: time.Second, BackoffMin: 10 * time.Millisecond, BackoffMax: 20 * time.Millisecond,
+			StableAfter: time.Minute, OnRefused: func(r string) { reasons <- r },
+		}, NewReaper(false), slog.New(slog.NewTextHandler(io.Discard, nil)))
+		go s.Run()
+		if status == engineRefused {
+			select {
+			case r := <-reasons:
+				if r != "gpu engine: not starting: this model, no" {
+					t.Errorf("reason %q", r)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("not refused")
+			}
+			<-s.stopped // Run has ended by itself
+			if s.Restarts() != 0 || s.Ready() {
+				t.Errorf("restarts %d, ready %v", s.Restarts(), s.Ready())
+			}
+		} else {
+			for end := time.Now().Add(5 * time.Second); s.Restarts() < 2; time.Sleep(5 * time.Millisecond) {
+				if time.Now().After(end) {
+					t.Fatalf("status %d: %d restarts", status, s.Restarts())
+				}
+			}
+			if len(reasons) != 0 {
+				t.Errorf("status %d counts as refused", status)
+			}
+		}
+		s.Stop()
 	}
 }
 

@@ -556,6 +556,13 @@ func main() {
 	plans := planWorkers(nWorkers, affinityCPUs(), cpuCount(), cfg.Threads)
 	var sups []*Supervisor
 	var workers []poolWorker
+	refused := make(chan string, 1)
+	onRefused := func(reason string) {
+		select {
+		case refused <- reason:
+		default: // another worker said so already
+		}
+	}
 	for i, pl := range plans {
 		name := ""
 		if len(plans) > 1 {
@@ -565,7 +572,7 @@ func main() {
 		sup := NewSupervisor(SupervisorConfig{
 			Argv: engineArgvThreads(cfg, pl.Threads), StartupTimeout: cfg.StartupTimeout, CancelTimeout: cfg.CancelTimeout,
 			StopTimeout: 5 * time.Second, BackoffMin: 500 * time.Millisecond, BackoffMax: 30 * time.Second,
-			StableAfter: time.Minute, CPUs: pl.CPUs, Name: name, Slots: cfg.Slots,
+			StableAfter: time.Minute, CPUs: pl.CPUs, Name: name, Slots: cfg.Slots, OnRefused: onRefused,
 		}, reaper, log)
 		go sup.Run()
 		sups = append(sups, sup)
@@ -579,7 +586,7 @@ func main() {
 			dsup := NewSupervisor(SupervisorConfig{
 				Argv: engineArgvModel(dc, cfg.DraftModel, pl.Threads), StartupTimeout: cfg.StartupTimeout,
 				CancelTimeout: cfg.CancelTimeout, StopTimeout: 5 * time.Second, BackoffMin: 500 * time.Millisecond,
-				BackoffMax: 30 * time.Second, StableAfter: time.Minute, CPUs: pl.CPUs, Name: dname, Slots: 1,
+				BackoffMax: 30 * time.Second, StableAfter: time.Minute, CPUs: pl.CPUs, Name: dname, Slots: 1, OnRefused: onRefused,
 			}, reaper, log)
 			go dsup.Run()
 			sups = append(sups, dsup)
@@ -640,7 +647,9 @@ func main() {
 
 	sigs := make(chan os.Signal, 2)
 	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
+	var cannot string // why no engine here can run the model
 	select {
+	case cannot = <-refused:
 	case sig := <-sigs:
 		log.Info("shutting down", "signal", sig.String(), "deadline", cfg.ShutdownTimeout.String())
 	case err := <-serveErr:
@@ -663,6 +672,13 @@ func main() {
 	cancelAll()
 	for _, sup := range sups {
 		sup.Stop()
+	}
+	if cannot != "" { // the last line: what docker logs and kubectl logs show
+		if att != nil {
+			att.Close()
+		}
+		log.Error("stopped: the engine cannot run this model here, and starting it again would not help", "reason", cannot)
+		os.Exit(1)
 	}
 	log.Info("stopped")
 }

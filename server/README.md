@@ -538,7 +538,14 @@ send them. When `GOMEMLIMIT` is unset and the container has a memory
 limit (cgroup), the Go heap gets a soft limit of a quarter of it.
 
 The worker is restarted with exponential backoff (0.5 s up to 30 s) whenever
-it exits; `/readyz` fails while it is down and requests get 503. On SIGTERM or
+it exits; `/readyz` fails while it is down and requests get 503.  The one
+exception: exit status 78 before it is ready says that this engine cannot run
+this model here, and no restart would change that.  The server then stops with
+status 1, and its last log line has the engine's reason.  Only the GPU engine
+has that status (exact mode for a mixture of experts, attention heads it has
+no kernels for: [gpu/README.md](../gpu/README.md#what-the-images-serve)).  The
+CPU engines exit with 2 whenever a model does not load, also for lack of
+memory, and are restarted.  On SIGTERM or
 SIGINT the server fails readiness, stops accepting connections, lets running
 requests finish for `SHUTDOWN_TIMEOUT`, then cancels them, then stops the
 worker (EOF on its stdin, then SIGTERM, then SIGKILL). As PID 1 it also reaps

@@ -202,6 +202,9 @@ does too; neither is booted yet.  Qwen4-35B-A3B is not run through either.
   The request gets a 500, and the server starts the engine again.  A no-OS
   image still ends that answer early instead.
 - Mixtures of experts and Qwen4 run in fast mode only.
+- A model the engine cannot run in the mode asked for stops the container: exit
+  status 1, and the last line of `docker logs` says why.  Any other failure
+  still restarts the engine.
 - Qwen4 needs its PLE table, a second file: container only (`tie build ...
   --ple FILE`).  It is not proven here: none of the Qwen4 files looked at both
   has only tensor types the GPU engine reads and leaves room on a 24 GB card.
@@ -220,6 +223,10 @@ echo 1 > /sys/kernel/mm/hugepages/hugepages-1048576kB/nr_hugepages    # root; wi
 python3 gpu/vfio/front_test.py --server build/server --cpu build/asm-llm --cpu35 build/asm-llm-qwen35 \
   --front build/gpu/vfio/null/front --gpu build/gpu/vfio/null/tie-gpu MODEL.gguf ...
 ```
+
+`gpu/vfio/refuse_test.py --server build/server --gpu build/gpu/vfio/null/tie-gpu`
+checks the refusals the same way: the engine's status (78) and reason, and that
+the server stops with it.
 
 Exact mode: the dense families, the embedding model and the reranker. The
 mixtures of experts and Qwen4 have no exact rows yet: asked for exact mode,

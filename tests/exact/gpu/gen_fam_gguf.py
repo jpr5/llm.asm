@@ -43,8 +43,8 @@ sys.path.insert(0, os.path.join(ROOT, "aarch64", "tests"))
 import gen_gguf as g  # noqa: E402
 
 
-def build(rng, arch, heads, kv_heads, untied=False, bias=False, ropef=False):
-    hidden, layers, hd = 512, 3, 128
+def build(rng, arch, heads, kv_heads, untied=False, bias=False, ropef=False, hd=128):
+    hidden, layers = 512, 3
     dim = heads * hd                    # the CPU engines: q_dim = dim for these families
     a = arch
     eos, pad, bos = 151645, 151643, 151643

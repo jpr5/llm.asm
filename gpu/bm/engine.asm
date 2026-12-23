@@ -188,7 +188,8 @@ engine_load:
     ret
 
 ; ---------------------------------------------------------------------------
-; engine_init(rdi = env) -> 0 or negative
+; engine_init(rdi = env) -> 0 or negative: -2 when this model cannot run here
+; in the mode asked for, whatever the start (the last line says why), else -1
 ; ---------------------------------------------------------------------------
 engine_init:
     push rbx
@@ -239,7 +240,7 @@ engine_init:
     ; the tokenizer and the chat template, before the GPU is touched
     call front_init
     test rax,rax
-    jnz .fail
+    jnz .ret                            ; (said)
     ; 1. the engine's stack (upstream's driver and engine were written for
     ;    a larger one than the platform's), then the GPU
     mov edi,ES_STACK
@@ -447,18 +448,26 @@ engine_init:
 .no_low:
     lea rdi,[rel s_no_low]
     jmp .say
-.no_ops:
+.no_ops:                                 ; (rax, rdx: the blob's answer)
     lea rdi,[rel s_no_ops]
-    lea rax,[rel s_no_exact_ops]
-    cmp byte [rel g_exact],0
-    cmovne rdi,rax
-    jmp .say
+    cmp qword [rel g_text_end],BLOB_TEXT_END
+    jne .say                            ; upstream's engine gives none
+    cmp rax,-2
+    jne .say
+    mov rbx,rdx
+    jmp .refuse
 .no_exact:
-    lea rdi,[rel s_no_exact]
-    jmp .say
+    lea rbx,[rel s_no_exact]
+    jmp .refuse
 .no_program:
-    lea rdi,[rel s_no_program]
-    jmp .say
+    lea rbx,[rel s_no_program]
+.refuse:
+    lea rdi,[rel s_refuse]
+    call kputs
+    mov rdi,rbx
+    call kputs
+    mov rax,-2
+    jmp .ret
 .no_mem:
     lea rdi,[rel s_no_mem]
 .say:
@@ -473,8 +482,8 @@ engine_init:
     pop rbx
     ret
 
-; front_init() -> rax 0 with g_fe set, or -1 (said why): the CPU engine's
-; default build reads the file, or its Qwen3.5 build does
+; front_init() -> rax 0 with g_fe set, or engine_init's -1 or -2 (said why):
+; the CPU engine's default build reads the file, or its Qwen3.5 build does
 front_init:
     push rbx
     lea rbx,[rel fe_base]
@@ -483,31 +492,54 @@ front_init:
     call [rbx+FE_INIT]
     test rax,rax
     jz .ok
-    push rax
+    push rdx
     push rax
     lea rbx,[rel fe_q35]
     mov rdi,[rel g_gguf]
     mov rsi,[rel g_gguf_len]
     call [rbx+FE_INIT]
     pop rdi
-    pop rdi
+    pop rcx
     test rax,rax
     jz .ok
     mov rbx,rax
-    push rdi
+    or rcx,rdx                          ; memory ran out: not the file's fault
+    push rcx
     push rdi
     lea rdi,[rel s_no_front]
     call kputs
     pop rdi
-    pop rdi
-    call kputs                          ; each build's reason
-    mov rdi,rbx
+    call put_line                       ; each build's reason, on one line
+    lea rdi,[rel s_no_front2]
     call kputs
-    mov rax,-1
+    mov rdi,rbx
+    call put_line
+    lea rdi,[rel s_no_front3]
+    call kputs
+    pop rcx
+    cmp rcx,1                           ; 0: -2, 1: -1
+    sbb rax,rax
+    dec rax
     jmp .r
 .ok:
     mov [rel g_fe],rbx
     xor eax,eax
+.r: pop rbx
+    ret
+
+; put_line(rdi = NUL-terminated): it without its "error: " and its line end
+put_line:
+    push rbx
+    mov rbx,rdi
+    cmp dword [rbx],'erro'
+    jne .l
+    add rbx,7
+.l: movzx edi,byte [rbx]
+    cmp edi,' '
+    jb .r
+    call kputc
+    inc rbx
+    jmp .l
 .r: pop rbx
     ret
 
@@ -1127,14 +1159,16 @@ s_bad_blob:     db "gpu engine: the model engine blob is missing or damaged", 10
 s_no_low:       db "gpu engine: no memory below 2 GiB for the model engine", 10, 0
 s_mode_fast:    db ", fast mode", 10, 0
 s_mode_exact:   db ", exact mode (the CPU engines' bytes)", 10, 0
-s_no_exact:     db "gpu engine: exact mode was asked for (--exact in engine=, or TIE_EXACT=1) and the GPU has none for this model: not starting", 10, 0
-s_no_exact_ops: db "gpu engine: the model engine did not start in exact mode (see above; 'no kernel for an op': the GPU has no exact mode for this model): not starting", 10, 0
+s_refuse:       db "gpu engine: not starting: ", 0
+s_no_exact:     db "exact mode was asked for (--exact, or TIE_EXACT=1), and the GPU has none for this model", 10, 0
 s_no_ops:       db "gpu engine: the model engine stopped before it was ready (see above)", 10, 0
 s_no_mem:       db "gpu engine: out of memory", 10, 0
 s_fw_bad:       db "the GPU's firmware could not be read (GSP.DAT)", 0
 s_bad_frame:    db "the engine refused the request", 0
-s_no_front:     db "gpu engine: the model's tokenizer or chat template could not be read:", 10, 0
-s_no_program:   db "gpu engine: no graph program serves this model: a tensor it needs is missing (Qwen4: its PLE table, the second file), or of a type the GPU's kernels do not read: not starting", 10, 0
+s_no_front:     db "gpu engine: not starting: the model file could not be read: ", 0
+s_no_front2:    db " (as a Qwen3.5 file: ", 0
+s_no_front3:    db ")", 10, 0
+s_no_program:   db "no graph program serves this model: a tensor it needs is missing (Qwen4: its PLE table, the second file), or of a type the GPU's kernels do not read", 10, 0
 s_no_schema:    db "structured output (response_format) is not supported by the GPU engine", 0
 s_no_sampling:  db "sampling (temperature above 0) is not available: the GPU engine had no memory for the logits at boot; use temperature 0", 0
 s_fallback:     db "gpu engine: no graph program serves this model; upstream's Qwen3.5 engine instead", 10, 0

@@ -50,7 +50,9 @@
 ; over 1 MiB (3), a truncated frame (11), any frame but CANCEL while a
 ; request runs (DONE with stop 5, then ERROR 10): exit 5. EOF at a frame
 ; boundary: exit 0; during a request: DONE (stop 4), exit 0. A write error
-; on stdout: exit 5. The console (the engine's and the driver's log) is
+; on stdout: exit 5. A model the engine cannot run here in the mode asked for
+; (engine_init's -2): exit 78 (EX_CONFIG), its last line says why, and the Go
+; server stops instead of starting it again. The console (the engine's and the driver's log) is
 ; stderr, which the Go server logs line by line.
 ; ============================================================================
 %include "bm.inc"
@@ -71,6 +73,7 @@
 %define PROT_READ       1
 %define PROT_WRITE      2
 %define EINTR           4
+%define EXIT_REFUSED    78              ; server/engine.go engineRefused
 
 %define PROTO           1
 %define FT_GENERATE     0x01
@@ -478,6 +481,11 @@ load_model:
     xor esi,esi
     jmp die_arg
 .init_failed:
+    cmp rax,-2
+    jne .init
+    mov edi,EXIT_REFUSED
+    call plat_exit
+.init:
     lea rdi,[rel s_e_init]
     xor esi,esi
     jmp die_arg

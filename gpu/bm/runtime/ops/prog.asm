@@ -153,7 +153,9 @@ global temperature, ops_vocab, prog_gguf_meta, kv_find_typed, t_find, t_has_type
 
 section .text.entry
 ; ---------------------------------------------------------------------------
-; ops_entry(rdi = bm_env) -> rax 0 (llm_ops filled) | negative
+; ops_entry(rdi = bm_env) -> rax 0 (llm_ops filled); -1: something ran out,
+; another start may do; -2: this file cannot run here in the mode asked for,
+; rdx = why (a line)
 ; ---------------------------------------------------------------------------
 ops_entry:
     push rbx
@@ -248,15 +250,17 @@ ops_entry:
     jmp .ret
 .bad_gguf:
     lea rdi,[rel s_bad_gguf]
-    jmp .fail
+    jmp .file
 .bad_arch:
     lea rdi,[rel s_bad_arch]
-    jmp .fail
+    jmp .file
 .bad_tok:
     lea rdi,[rel s_bad_tok]
-    jmp .fail
+    jmp .file
 .bad_meta:
     lea rdi,[rel s_bad_meta]
+.file:
+    lea rbx,[rdi+5]                     ; (after "ops: ")
     jmp .fail
 .bad_tensor:
     lea rdi,[rel s_bad_tensor]
@@ -267,11 +271,15 @@ ops_entry:
     call say
 .bt_nl:
     lea rdi,[rel s_nl]
+    lea rbx,[rel s_no_tensor]
     jmp .fail
 .oom:
     lea rdi,[rel s_oom]
+    xor ebx,ebx
     jmp .fail
 .bad_graph:
+    call no_row_why
+    mov rbx,rax
     lea rdi,[rel s_bad_graph]
     call say
     mov eax,[rel ops_err]
@@ -279,7 +287,11 @@ ops_entry:
     lea rdi,[rel s_bad_end]
 .fail:
     call say
-    mov rax,-1
+    mov rdx,rbx
+    cmp rbx,1                           ; no reason: -1, one: -2
+    sbb rax,rax
+    not rax
+    lea rax,[rax-1]
 .ret:
     add rsp,8
     pop r15
@@ -288,6 +300,42 @@ ops_entry:
     pop r12
     pop rbp
     pop rbx
+    ret
+
+; no_row_why() -> rax: why a graph could not be recorded, or 0 when it is not
+; for want of a pack row (ops_err's low byte 2, 3: no row for a call, none for
+; a form its input needs)
+no_row_why:
+    mov ecx,[rel ops_err]
+    movzx eax,cl
+    sub eax,2
+    cmp eax,1
+    ja .no
+    shr ecx,8                           ; the call: a dense attention's
+    cmp ecx,OP_ROPE_KV
+    je .attn
+    cmp ecx,OP_ATTENTION
+    jne .mode
+.attn:
+    mov eax,[rel g_opa+OPA_OP]          ; (the pair is refused at either of the two)
+    cmp eax,OP_ROPE_KV
+    je .width
+    cmp eax,OP_ATTENTION
+    jne .mode
+.width:
+    cmp dword [rel ops_ctx+OC_FAM],FAM_QWEN3
+    jne .mode
+    lea rax,[rel s_no_heads]
+    cmp dword [rel g_opa+ATA_HDIM],128
+    jne .r
+.mode:
+    lea rax,[rel s_no_exact]
+    test dword [rel ops_mode],PM_EXACT
+    jnz .r
+    lea rax,[rel s_no_row]
+.r: ret
+.no:
+    xor eax,eax
     ret
 
 ; ---------------------------------------------------------------------------
@@ -4394,6 +4442,10 @@ s_bad_tensor:   db "ops: a tensor is missing or of a type the pack has no layout
 s_oom:          db "ops: out of device memory", 10, 0
 s_bad_graph:    db "ops: no kernel for an op (ops_err 0x", 0
 s_bad_end:      db ": OP_* << 8 | cause; 2: no pack row for the call)", 10, 0
+s_no_tensor:    db "a tensor is missing or of a type the GPU's kernels do not read (named above)", 10, 0
+s_no_heads:     db "the GPU's kernels have none for its attention heads, which are not 128 values wide", 10, 0
+s_no_exact:     db "exact mode was asked for (--exact, or TIE_EXACT=1), and the GPU has none for this model", 10, 0
+s_no_row:       db "the GPU has no kernel for one of its operations (above)", 10, 0
 s_timeout:      db "ops: GPU timeout", 10, 0
 s_noname:       db "model", 0
 k_arch:         db "general.architecture", 0

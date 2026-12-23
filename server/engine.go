@@ -257,11 +257,24 @@ type SupervisorConfig struct {
 	StopTimeout    time.Duration
 	BackoffMin     time.Duration
 	BackoffMax     time.Duration
-	StableAfter    time.Duration // a run this long resets the backoff
-	CPUs           []int         // the engine's affinity (its threads inherit it); empty = this process's
-	Name           string        // worker name in log lines, e.g. "w1"; empty with one worker
-	Slots          int           // > 1: start the engine with --slots (Argv already has it); requests per slot
+	StableAfter    time.Duration       // a run this long resets the backoff
+	CPUs           []int               // the engine's affinity (its threads inherit it); empty = this process's
+	Name           string              // worker name in log lines, e.g. "w1"; empty with one worker
+	Slots          int                 // > 1: start the engine with --slots (Argv already has it); requests per slot
+	OnRefused      func(reason string) // the engine cannot run this model here (engineRefused): Run has given up
 }
+
+// engineRefused is the exit status of an engine that cannot run this model on
+// this machine in the mode asked for, whatever the start (EX_CONFIG;
+// gpu/vfio/worker.asm EXIT_REFUSED). Its last line on stderr says why. The CPU
+// engines have no such status: they exit 2 when a model does not load for any
+// reason, too little memory included, and are started again.
+const engineRefused = 78
+
+// refusedError: the engine ended before READY with engineRefused.
+type refusedError struct{ reason string }
+
+func (e *refusedError) Error() string { return "the engine cannot run this model: " + e.reason }
 
 type Supervisor struct {
 	cfg      SupervisorConfig
@@ -360,7 +373,8 @@ func (s *Supervisor) Info() ReadyInfo {
 	return s.cur.info
 }
 
-// Run keeps one worker alive until Stop. It returns when the worker is gone.
+// Run keeps one worker alive until Stop, or until the engine says that it
+// cannot run this model here (OnRefused). It returns when the worker is gone.
 func (s *Supervisor) Run() {
 	defer close(s.stopped)
 	backoff := s.cfg.BackoffMin
@@ -380,6 +394,13 @@ func (s *Supervisor) Run() {
 		p, err := s.start()
 		if err != nil {
 			s.log.Error("engine start failed", "err", err)
+			var ref *refusedError
+			if errors.As(err, &ref) {
+				if s.cfg.OnRefused != nil {
+					s.cfg.OnRefused(ref.reason)
+				}
+				return
+			}
 			backoff = min(backoff*2, s.cfg.BackoffMax)
 			continue
 		}
@@ -461,12 +482,17 @@ func (s *Supervisor) start() (*workerProc, error) {
 		outR.Close()
 		_ = p.proc.Release()
 	}()
+	var lastLine string // valid once errDone is closed
+	errDone := make(chan struct{})
 	go func() { // engine stderr -> our log, line by line
+		defer close(errDone)
 		defer errR.Close()
 		sc := bufio.NewScanner(errR)
 		sc.Buffer(make([]byte, 4096), 64<<10)
 		for sc.Scan() {
-			if line := sc.Text(); strings.HasPrefix(line, "cpu: ") {
+			line := sc.Text()
+			lastLine = line
+			if strings.HasPrefix(line, "cpu: ") {
 				s.log.Info("engine cpu", "line", line) // the startup line (docs/USAGE.md)
 			} else {
 				s.log.Warn("engine stderr", "line", line)
@@ -481,6 +507,17 @@ func (s *Supervisor) start() (*workerProc, error) {
 	case f, ok := <-p.frames:
 		if !ok {
 			<-p.exited
+			if p.status.Exited() && p.status.ExitStatus() == engineRefused {
+				ref := &refusedError{reason: describe(p.status)}
+				select {
+				case <-errDone:
+					if lastLine != "" {
+						ref.reason = lastLine
+					}
+				case <-time.After(2 * time.Second): // someone else holds its stderr open
+				}
+				return nil, ref
+			}
 			return nil, fmt.Errorf("engine exited before READY (%s)", describe(p.status))
 		}
 		if f.typ != frameReady {

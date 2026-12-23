@@ -101,6 +101,10 @@ Service until `/readyz` passes. A model that takes longer than the server's
 `ENGINE_STARTUP_TIMEOUT` (2 minutes; 15 for Qwen3.6-35B-A3B) to load makes
 the server exit and the pod restart: raise it in `env` for slow disks.
 
+A model that the GPU engine cannot run (exact mode for a mixture of experts,
+say) ends the server with status 1, so the pod shows `CrashLoopBackOff`; the
+last line of `kubectl logs --previous` says why.
+
 ## Security
 
 The images are built from scratch and run as user 65532. The chart runs them

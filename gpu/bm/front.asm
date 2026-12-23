@@ -45,7 +45,8 @@ global g_ctx, sys_mmap_anon, sys_munmap, sys_write_all, str_len
 
 section .text
 ; ---------------------------------------------------------------------------
-; fe_init(rdi = GGUF, rsi = bytes) -> rax 0, or a line that says why not
+; fe_init(rdi = GGUF, rsi = bytes) -> rax 0, or a line that says why not, and
+; rdx 1 when memory ran out on the way (0: the file itself is the reason)
 ; ---------------------------------------------------------------------------
 fe_init:
     push rbx
@@ -138,9 +139,13 @@ fe_init:
     mov [rel buf],rax
     test rax,rax
     lea rax,[rel s_mem]
-    jz .r
+    jz .mem
     xor eax,eax
-.r: pop r13
+    jmp .r
+.mem:
+    mov byte [rel no_mem],1
+.r: movzx edx,byte [rel no_mem]
+    pop r13
     pop r12
     pop rbx
     ret
@@ -1006,6 +1011,7 @@ sys_mmap_anon:
     add rsp,8
     test rax,rax
     jnz .r
+    mov byte [rel no_mem],1
     mov rax,-12
 .r: ret
 sys_munmap:
@@ -1082,6 +1088,8 @@ info:           resb FI_SIZE
 alignb 8
 ready:          resb 48                 ; fe_ready's: kind, ids
 buf:            resq 1                  ; the piece of text being collected
+no_mem:         resb 1                  ; an allocation failed
+alignb 8
 b_len:          resq 1
 o_ids:          resq 1
 o_n:            resq 1

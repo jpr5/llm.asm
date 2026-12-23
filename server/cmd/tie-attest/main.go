@@ -276,7 +276,11 @@ func newClient(insecure bool) *client {
 		c.peer = k
 		return nil
 	}}
-	c.http = &http.Client{Timeout: 10 * time.Minute, Transport: &http.Transport{TLSClientConfig: tc, ForceAttemptHTTP2: true}}
+	// a redirect could lead from https to plain http, token and all, and the
+	// evidence would not have come over the connection whose key is checked
+	c.http = &http.Client{Timeout: 10 * time.Minute, CheckRedirect: func(r *http.Request, _ []*http.Request) error {
+		return fmt.Errorf("the server redirects to %s: give --url the server itself", r.URL.Redacted())
+	}, Transport: &http.Transport{TLSClientConfig: tc, ForceAttemptHTTP2: true}}
 	return c
 }
 

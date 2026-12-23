@@ -95,7 +95,7 @@ options:
   - flag: --form container --gpu nvidia-linux
     status: untested
     what: A container for an NVIDIA GPU (A10G, L4 or L40S), run with `docker run --gpus all`.
-    notes: "Build it on x86-64 Linux. Images of Qwen2.5-3B, Llama-3.2-3B, Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B built with `tie build` gave the CPU's answers on an A10G in exact mode ([gpu/README.md](https://github.com/jpr5/llm.asm/blob/main/gpu/README.md#what-the-images-serve))."
+    notes: "Build it on x86-64 Linux. Images of Qwen2.5-3B, Llama-3.2-3B, Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B built with `tie build` gave the CPU's answers on an A10G in exact mode. Exact mode for the mixtures of experts, Qwen3-30B-A3B and Qwen3.5-35B-A3B, is on the A10G and L4 ([gpu/README.md](https://github.com/jpr5/llm.asm/blob/main/gpu/README.md#what-the-images-serve))."
   - flag: --attest
     status: untested
     what: A server image that can prove which engine and model it runs, and that you are talking to it over TLS, on a confidential VM or on AWS Graviton.

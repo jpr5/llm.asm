@@ -225,6 +225,7 @@ licence:
     Qwen2.5 and DeepSeek files under the terms on their model cards. Read the card of the file you use.
   - TIE itself is MIT, and ships none of these files.
 limits:
+  - "On a GPU: `tie build --gpu` makes a container for NVIDIA's A10G, L4 and L40S.  Llama-3.2-1B and 3B, Qwen2.5-0.5B (from its Q8_0 file) and Qwen2.5-3B gave the CPU's answers in exact mode on an A10G, and the two 3B files on an L4 and an L40S too.  One request at a time. [How to run it](/developers/#gpu)."
   - GGUF files only; TIE's own `.asmbin` format isn't available for these.
   - "Files that use rope scaling (`rope.scaling.type` other than `none`, a way to stretch the context) are refused, and so are chat formats TIE doesn't recognize."
   - "Qwen2.5-7B and Llama-3.1-8B ran with the engine only, not yet through the server."

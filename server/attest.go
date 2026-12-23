@@ -5,7 +5,8 @@ package main
 // Attestation (TIE_ATTEST=1, off by default; in the binary only when built
 // with -tags attest: scripts/tie build --attest, attest_off.go otherwise).
 // Once, at start, the server hashes the engine, itself, the build manifest
-// and the model, and with TLS the key of its certificate. On an Azure
+// and the model, with TLS the key of its certificate, and a key made at that
+// moment that signs its replay receipts (receipt.go). On an Azure
 // confidential VM it extends a vTPM PCR with each and serves GET
 // /v1/attestation?nonce=HEX as a TPM quote over the nonce plus the platform
 // report that ties the vTPM's attestation key to AMD's signature chain. On

@@ -1,8 +1,14 @@
-// Command tie-attest checks a TIE server's attestation (docs/ATTESTATION.md).
-// scripts/tie verify --attest runs it.
+// Command tie-attest checks a TIE server's attestation (docs/ATTESTATION.md)
+// and the replay receipts an attesting server signs (docs/RECEIPTS.md).
+// scripts/tie verify --attest and --receipt run it.
 //
 //	tie-attest verify --url URL [--token T] [--manifest BUILD.JSON] [--insecure-tls] [--save DIR] [expectations]
 //	tie-attest offline --evidence FILE --nonce HEX [--tls-key HEX] [expectations]
+//	tie-attest receipt --receipt FILE --evidence DIR [--request FILE] [--at DATE] [expectations]
+//
+// receipt checks a signed receipt, or the whole answer that carried it,
+// against evidence saved from the server start that made it (verify --save
+// DIR, or the evidence file itself), offline.
 //
 // Over https the server's measured TLS key must be the key of the
 // connection the evidence came over. Expectations: --engine-sha256 H,
@@ -107,7 +113,8 @@ func (c *common) expect(nonce []byte) (verify.Expect, error) {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: tie-attest verify --url URL [options] | tie-attest offline --evidence FILE --nonce HEX [options]")
+	fmt.Fprintln(os.Stderr, "usage: tie-attest verify --url URL [options] | tie-attest offline --evidence FILE --nonce HEX [options] | "+
+		"tie-attest receipt --receipt FILE --evidence DIR [options]")
 	os.Exit(2)
 }
 
@@ -122,6 +129,8 @@ func main() {
 		ok, err = cmdVerify(os.Args[2:])
 	case "offline":
 		ok, err = cmdOffline(os.Args[2:])
+	case "receipt":
+		ok, err = cmdReceipt(os.Args[2:])
 	default:
 		usage()
 	}
@@ -302,6 +311,56 @@ func cmdOffline(args []string) (bool, error) {
 	exp.TLSKey = strings.TrimSpace(*tlsKey)
 	res := verify.Verify(&ev, exp)
 	show("attestation "+*evFile, res)
+	ok := res.OK()
+	verdict(ok)
+	return ok, nil
+}
+
+func cmdReceipt(args []string) (bool, error) {
+	fs := flag.NewFlagSet("receipt", flag.ExitOnError)
+	var c common
+	c.flags(fs)
+	recFile := fs.String("receipt", "", "the receipt, or the whole answer that carried it")
+	evFile := fs.String("evidence", "", "the directory verify --save wrote, or an evidence file, of the server start that made the receipt")
+	reqFile := fs.String("request", "", "the request body as sent: checked against the receipt")
+	at := fs.String("at", "", "check AMD's certificates as of this day (YYYY-MM-DD), the day the evidence was saved, when one has expired since; default now")
+	fs.Parse(args)
+	jsonOut = c.jsonOut
+	if *recFile == "" || *evFile == "" {
+		return false, fmt.Errorf("--receipt and --evidence are required")
+	}
+	rec, err := os.ReadFile(*recFile)
+	if err != nil {
+		return false, err
+	}
+	var request []byte
+	if *reqFile != "" {
+		if request, err = os.ReadFile(*reqFile); err != nil {
+			return false, err
+		}
+	}
+	if st, err := os.Stat(*evFile); err == nil && st.IsDir() {
+		*evFile = filepath.Join(*evFile, "evidence.json")
+	}
+	raw, err := os.ReadFile(*evFile)
+	if err != nil {
+		return false, err
+	}
+	var ev attest.Evidence
+	if err := json.Unmarshal(raw, &ev); err != nil {
+		return false, fmt.Errorf("evidence: %v", err)
+	}
+	exp, err := c.expect(nil)
+	if err != nil {
+		return false, err
+	}
+	if *at != "" {
+		if exp.Now, err = time.Parse(time.DateOnly, *at); err != nil {
+			return false, fmt.Errorf("--at %q: want YYYY-MM-DD", *at)
+		}
+	}
+	res := verify.VerifyReceipt(rec, request, &ev, exp)
+	show("receipt "+*recFile+", evidence "+*evFile, res)
 	ok := res.OK()
 	verdict(ok)
 	return ok, nil

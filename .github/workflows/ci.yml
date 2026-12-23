@@ -270,8 +270,8 @@ jobs:
         run: sh scripts/test_usb_images.sh
 
   # Attestation (server/internal/attest; the server with -tags attest):
-  # measurement, quote and the TLS key binding against the TCG reference TPM
-  # (go-tpm-tools' simulator), the verifier against evidence recorded on an
+  # measurement, quote, the TLS key binding and signed receipts against the TCG
+  # reference TPM (go-tpm-tools' simulator), the verifier against evidence recorded on an
   # Azure SEV-SNP confidential VM. The default server (no tag) must link no
   # TPM code and no module outside the standard library.
   attest:

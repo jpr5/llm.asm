@@ -18,6 +18,10 @@ type attDevice struct{}
 
 func (*attDevice) Close() error { return nil }
 
+// SignReceipt is never called: without attestation there is no attDevice and
+// a receipt is not signed.
+func (*attDevice) SignReceipt(b []byte) []byte { return b }
+
 func startAttestation(Config, *slog.Logger, *x509.Certificate) (*attDevice, error) {
 	return nil, errNoAttest
 }

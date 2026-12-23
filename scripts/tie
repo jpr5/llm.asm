@@ -58,6 +58,12 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
       (docs/ATTESTATION.md).
       Runs tie-attest (TIE_ATTEST_BIN, PATH, build/tie-attest, or go run)
 
+  scripts/tie verify --receipt RECEIPT --evidence DIR [--request REQUEST] [--manifest BUILD.JSON]
+                     [--snp-measurement HEX]... [--at YYYY-MM-DD]
+      check, offline, that a signed receipt was made by an attested server:
+      DIR is what verify --attest --save wrote for the same start of that
+      server (docs/RECEIPTS.md "Signed receipts"). Runs tie-attest too
+
   scripts/tie replay RECEIPT REQUEST (--url URL [--token T]
                       | --engine ASM-LLM --model FILE [--server SERVER])
       run a request again with its receipt's settings and say match or no
@@ -1473,24 +1479,35 @@ def tie_attest():
 
 def verify_attest(a):
     cmd, cwd = tie_attest()
-    args = ["verify", "--url", a.attest]
-    if a.token:
-        args += ["--token", a.token]
+    if a.receipt:
+        args = ["receipt", "--receipt", os.path.abspath(a.receipt), "--evidence", os.path.abspath(a.evidence)]
+        if a.request:
+            args += ["--request", os.path.abspath(a.request)]
+        if a.at:
+            args += ["--at", a.at]
+    else:
+        args = ["verify", "--url", a.attest]
+        if a.token:
+            args += ["--token", a.token]
+        if a.insecure_tls:
+            args += ["--insecure-tls"]
+        if a.save:
+            args += ["--save", os.path.abspath(a.save)]
     if a.manifest:
         args += ["--manifest", os.path.abspath(a.manifest)]
     for m in a.snp_measurement or []:
         args += ["--snp-measurement", m]
-    if a.insecure_tls:
-        args += ["--insecure-tls"]
-    if a.save:
-        args += ["--save", os.path.abspath(a.save)]
     if a.allow_no_platform:
         args += ["--allow-no-platform"]
     return subprocess.run(cmd + args, cwd=cwd).returncode
 
 
 def verify(a):
-    if a.attest:
+    if a.receipt and not a.evidence:
+        raise Refused("--receipt needs --evidence DIR: what tie verify --attest URL --save DIR wrote")
+    if a.attest and a.receipt:
+        raise Refused("give --attest or --receipt, not both")
+    if a.attest or a.receipt:
         return verify_attest(a)
     ok = True
     man = json.load(open(a.manifest)) if a.manifest else None
@@ -1687,6 +1704,8 @@ def replay(a):
                 say("  the output tokens are " + ("the same" if rec["output"] == new["output"] else "different"))
             return 1
     say("MATCH: %d output tokens, sha256 %s" % (rec["output"]["tokens"], rec["output"]["sha256"]))
+    if "signature" in rec:
+        say("  note: a replay does not check the receipt's signature: tie verify --receipt does")
     if "unknown" in (rec["engine"]["version"], rec["engine"]["commit"]):
         say("  note: the server does not know its version or commit, so the engines were not compared in full")
     return 0
@@ -1738,9 +1757,16 @@ def main(argv):
     v.add_argument("--attest", metavar="URL", help="check the server's attestation (docs/ATTESTATION.md)")
     v.add_argument("--insecure-tls", action="store_true",
                    help="with --attest over https: accept a self-signed certificate (its key is checked against the attestation)")
-    v.add_argument("--snp-measurement", action="append", help="with --attest: an accepted SEV-SNP launch measurement")
+    v.add_argument("--snp-measurement", action="append",
+                   help="with --attest or --receipt: an accepted SEV-SNP launch measurement")
     v.add_argument("--allow-no-platform", action="store_true", help=argparse.SUPPRESS)
     v.add_argument("--save", metavar="DIR", help="with --attest: keep the evidence and nonce")
+    v.add_argument("--receipt", metavar="FILE",
+                   help="check a signed receipt, or the answer that carried it, against saved evidence (docs/RECEIPTS.md)")
+    v.add_argument("--evidence", metavar="DIR", help="with --receipt: what --attest --save wrote for that start of the server")
+    v.add_argument("--request", metavar="FILE", help="with --receipt: the request body as sent, checked too")
+    v.add_argument("--at", metavar="YYYY-MM-DD",
+                   help="with --receipt: check AMD's certificates as of this day (one expired since the evidence was saved)")
     rp = sub.add_parser("replay", help="run a request again from its receipt and compare")
     rp.add_argument("receipt", help="the receipt, or the answer that carried it (- : stdin)")
     rp.add_argument("request", help="the request body as sent")

@@ -12,16 +12,23 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-tpm/tpm2/transport"
 	"github.com/google/go-tpm/tpm2/transport/simulator"
 
 	"llm-asm/server/internal/attest"
 	"llm-asm/server/internal/attest/verify"
 )
 
+// keepOpen: the simulator outlives one server start.
+type keepOpen struct{ transport.TPMCloser }
+
+func (keepOpen) Close() error { return nil }
+
 // The HTTP path end to end on the TPM simulator, over TLS: the server
 // measures its certificate's key at start; evidence from GET
 // /v1/attestation verifies and its tls event is the key the client's
-// connection was made with. Answers carry no receipt.
+// connection was made with. An answer carries a receipt when asked for one,
+// signed by the key the evidence names.
 func TestAttestationHTTPSim(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, s string) string {
@@ -29,7 +36,9 @@ func TestAttestationHTTPSim(t *testing.T) {
 		os.WriteFile(p, []byte(s), 0o644)
 		return p
 	}
-	f := startTLS(t, newFake("Hel", "lo"), func(c *Config) {
+	eng := newFake("Hel", "lo")
+	eng.prompt = []uint32{7, 8, 9}
+	f := startTLS(t, eng, func(c *Config) {
 		c.EnginePath = write("asm-llm", "engine")
 		c.ModelPath = write("model.asmbin", "weights")
 		c.PLEPath = write("ple.gguf", "table")
@@ -51,7 +60,9 @@ func TestAttestationHTTPSim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err := attest.Open(sim, attest.Options{PCR: 15, Files: files, Arch: "amd64", Mode: "exact", AllowNoAzure: true})
+	defer sim.Close()
+	opt := attest.Options{PCR: 15, Files: files, Arch: "amd64", Mode: "exact", AllowNoAzure: true}
+	d, err := attest.Open(keepOpen{sim}, opt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,6 +106,41 @@ func TestAttestationHTTPSim(t *testing.T) {
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusOK || strings.Contains(buf.String(), "receipt") {
 			t.Fatalf("%d %s", resp.StatusCode, buf.String())
+		}
+	}
+
+	// the same requests asking for a receipt; then the server's next start
+	d2, err := attest.Open(keepOpen{sim}, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d2.Close()
+	next, err := d2.Evidence(nonce, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	anySim := verify.Expect{AllowNoPlatform: true}
+	for _, body := range []string{
+		`{"messages":[{"role":"user","content":"hi"}],"max_tokens":4,"receipt":true}`,
+		`{"messages":[{"role":"user","content":"hi"}],"max_tokens":4,"receipt":true,"stream":true}`,
+	} {
+		resp, err := c.Post(f.url+"/v1/chat/completions", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		buf.ReadFrom(resp.Body)
+		resp.Body.Close()
+		answer := buf.Bytes()
+		if strings.Contains(body, "stream") { // the chunk before [DONE]
+			ev := strings.Split(strings.TrimSpace(buf.String()), "\n\n")
+			answer = []byte(strings.TrimPrefix(ev[len(ev)-2], "data: "))
+		}
+		if r := verify.VerifyReceipt(answer, []byte(body), &ev, anySim); !r.OK() {
+			t.Fatalf("receipt: %+v\n%s", r.Checks, answer)
+		}
+		if verify.VerifyReceipt(answer, []byte(body), next, anySim).OK() {
+			t.Fatal("the receipt verified against another start's evidence")
 		}
 	}
 }

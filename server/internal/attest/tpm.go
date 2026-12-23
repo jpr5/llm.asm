@@ -1,10 +1,12 @@
 package attest
 
-// The server side: measure files (and the TLS key) into a PCR once at start,
-// then quote over each client's nonce. Every key operation is a TPM command
-// (go-tpm marshals them); nothing here computes a signature.
+// The server side: measure files (and the TLS and receipt keys) into a PCR
+// once at start, then quote over each client's nonce. Every operation of the
+// attestation key is a TPM command (go-tpm marshals them); nothing here
+// computes a signature.
 
 import (
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/asn1"
 	"encoding/hex"
@@ -69,6 +71,9 @@ type Device struct {
 	value  []byte
 	events []Event
 
+	receiptKey ed25519.PrivateKey // of this start, in memory only (receipt.go)
+	receiptPub []byte             // its public key, SubjectPublicKeyInfo
+
 	ak       tpm2.NamedHandle
 	akPub    tpm2.TPMTPublic
 	akHandle string
@@ -115,10 +120,16 @@ func readPCR(t transport.TPM, pcr int) ([]byte, error) {
 	return r.PCRValues.Digests[0].Buffer, nil
 }
 
-// measure hashes opt.Files in order into d.events and returns the digests.
+// measure makes the receipt key, hashes opt.Files and the key in order into
+// d.events and returns the digests.
 func (d *Device) measure() ([][]byte, error) {
-	digests := make([][]byte, 0, len(d.opt.Files))
-	for _, f := range d.opt.Files {
+	key, err := d.newReceiptKey()
+	if err != nil {
+		return nil, err
+	}
+	files := append(append([]File(nil), d.opt.Files...), key)
+	digests := make([][]byte, 0, len(files))
+	for _, f := range files {
 		h, err := f.Digest, error(nil)
 		if h == nil {
 			h, err = hashFile(f.Path)

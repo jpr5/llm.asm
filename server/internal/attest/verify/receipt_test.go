@@ -1,0 +1,155 @@
+package verify
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"llm-asm/server/internal/attest"
+)
+
+func hexSHA(b string) string { h := sha256.Sum256([]byte(b)); return hex.EncodeToString(h[:]) }
+
+// unsigned is a receipt as the server writes it before signing.
+func unsigned(model, request string) string {
+	return `{"spec":"replay-receipt/0","model":{"name":"m","sha256":"` + hexSHA(model) + `"},` +
+		`"engine":{"name":"tie","version":"1.2.3","commit":"abc"},"input":{"sha256":"` + hexSHA(request) + `"},` +
+		`"output":{"sha256":"` + hexSHA("out") + `","tokens":2,"finish_reason":"stop"},"created":1797987043}`
+}
+
+func onlyFail(t *testing.T, r *Result, substr string) {
+	t.Helper()
+	mustFail(t, r, substr)
+	if f := failedChecks(r); len(f) != 1 {
+		t.Fatalf("want exactly one failed check, got %q", f)
+	}
+}
+
+// A receipt signed by a server start, against evidence of that start.
+func TestSNPReceipt(t *testing.T) {
+	signer, roots := testSigner(t)
+	build := `{"engine":{"version":"1.2.3","revision":"abc"},"model":{"sha256":"` + hexSHA("weights") + `"}}`
+	start := func() (*attest.Device, *attest.Evidence) {
+		files := snpFiles(t, "weights")
+		bs := sha256.Sum256([]byte(build))
+		files[2].Digest = bs[:]
+		d, err := attest.OpenSNP((&fakeSNP{signer: signer, certs: true}).quote, nil, attest.Options{Files: files, Arch: "amd64", Mode: "exact"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ev, err := d.Evidence([]byte("whoever asked, whenever, 32 byte"), []byte(build))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d, ev
+	}
+	d, ev := start()
+	exp := Expect{roots: roots, Manifest: []byte(build), SNPMeasurements: []string{snpMeasurement}, Now: time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)}
+	const request = `{"messages":[]}`
+	plain := unsigned("weights", request)
+	signed := string(d.SignReceipt([]byte(plain)))
+	check := func(raw string) *Result { return VerifyReceipt([]byte(raw), []byte(request), ev, exp) }
+
+	if !strings.HasPrefix(signed, strings.TrimSuffix(plain, "}")+`,"signature":{"alg":"ed25519","key":"`) {
+		t.Fatalf("the signature is not added after the unsigned receipt's bytes: %s", signed)
+	}
+	if r := check(signed); !r.OK() {
+		t.Fatalf("failed: %q", failedChecks(r))
+	}
+
+	t.Run("kept another way", func(t *testing.T) {
+		var spaced bytes.Buffer
+		json.Indent(&spaced, []byte(signed), "", "  ")
+		for _, raw := range []string{spaced.String(), `{"id":"x","receipt":` + signed + `,"usage":{}}`} {
+			if r := check(raw); !r.OK() {
+				t.Errorf("%s: %q", raw, failedChecks(r))
+			}
+		}
+	})
+	t.Run("changed", func(t *testing.T) {
+		for _, c := range [][2]string{
+			{hexSHA("out"), hexSHA("our")},
+			{`"tokens":2`, `"tokens":3`},
+			{`"created":1797987043`, `"created":1797987044`},
+			{`"spec":"replay-receipt/0",`, `"spec":"replay-receipt/0","note":"mine",`},
+			{`,"created":1797987043`, `,"model":{"sha256":"` + hexSHA("weightz") + `"},"created":1797987043`}, // a second model
+			{`"value":"`, `"value":"AAAA`},
+		} {
+			raw := strings.Replace(signed, c[0], c[1], 1)
+			if raw == signed {
+				t.Fatalf("%q not in the receipt", c[0])
+			}
+			onlyFail(t, check(raw), "the signature is its key's")
+		}
+		// something after the signature is not covered by it
+		onlyFail(t, check(strings.TrimSuffix(signed, "}")+`,"note":"mine"}`), "not the receipt's last member")
+	})
+	t.Run("another start", func(t *testing.T) { // the same engine and model, another key
+		d2, ev2 := start()
+		onlyFail(t, VerifyReceipt([]byte(signed), nil, ev2, exp), "another start")
+		onlyFail(t, check(string(d2.SignReceipt([]byte(plain)))), "another start")
+	})
+	t.Run("another model", func(t *testing.T) {
+		onlyFail(t, check(string(d.SignReceipt([]byte(unsigned("weightz", request))))), "is the measured model")
+	})
+	t.Run("a PLE table nobody measured", func(t *testing.T) {
+		p := strings.Replace(plain, `"},"engine"`, `","ple_sha256":"`+hexSHA("ple")+`"},"engine"`, 1)
+		onlyFail(t, check(string(d.SignReceipt([]byte(p)))), "PLE table")
+	})
+	t.Run("another engine version", func(t *testing.T) {
+		onlyFail(t, check(string(d.SignReceipt([]byte(strings.Replace(plain, "1.2.3", "1.2.4", 1))))), "the measured manifest's")
+	})
+	t.Run("another request", func(t *testing.T) {
+		onlyFail(t, VerifyReceipt([]byte(signed), []byte(request+" "), ev, exp), "made for the given request")
+	})
+	t.Run("unsigned", func(t *testing.T) {
+		onlyFail(t, check(plain), "the receipt is not signed")
+		if _, _, err := attest.SplitReceipt([]byte(plain)); !errors.Is(err, attest.ErrUnsigned) {
+			t.Fatal(err)
+		}
+		onlyFail(t, check(`{"id":"x"}`), "no receipt in it")
+	})
+	t.Run("evidence made up", func(t *testing.T) { // the key's digest written into evidence of another start
+		_, ev2 := start()
+		ev2.Events = append([]attest.Event(nil), ev2.Events...)
+		ev2.Events[len(ev2.Events)-1] = ev.Events[len(ev.Events)-1]
+		onlyFail(t, VerifyReceipt([]byte(signed), nil, ev2, exp), "REPORT_DATA covers the measurements")
+		e := exp
+		e.roots = nil // AMD's own
+		onlyFail(t, VerifyReceipt([]byte(signed), nil, ev, e), "chained to AMD's root")
+	})
+	t.Run("a certificate that has expired since", func(t *testing.T) {
+		e := exp
+		e.Now = time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
+		onlyFail(t, VerifyReceipt([]byte(signed), nil, ev, e), "chained to AMD's root")
+	})
+	t.Run("a live check still needs its nonce", func(t *testing.T) {
+		mustFail(t, Verify(ev, exp), "nonce is ours")
+	})
+}
+
+// Evidence recorded on real hardware before receipts were signed: it checks
+// out with its own nonce, and names no receipt key.
+func TestReceiptOldEvidence(t *testing.T) {
+	signer, _ := testSigner(t)
+	d, err := attest.OpenSNP((&fakeSNP{signer: signer}).quote, nil, attest.Options{Files: snpFiles(t, "w")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"azure-snp", "aws-snp", "gcp-snp"} {
+		ev, _ := load(t, name)
+		raw := d.SignReceipt([]byte(`{"spec":"replay-receipt/0","model":{"sha256":"` + ev.Events[3].SHA256 + `"}}`))
+		r := VerifyReceipt(raw, nil, ev, Expect{Now: recorded})
+		mustFail(t, r, "names no receipt key")
+		for _, f := range failedChecks(r) {
+			if !strings.HasPrefix(f, "receipt: ") {
+				t.Errorf("%s: %s", name, f)
+			}
+		}
+	}
+}

@@ -116,6 +116,8 @@ def main():
            and st["input"]["sha256"] == hashlib.sha256(again).hexdigest(), "streamed: the same receipt")
         rc, out = tie(rec, req, s.url)
         ok(rc == 0 and out.startswith("MATCH"), "replay: " + out.splitlines()[0])
+        rc, out = tie(dict(rec, signature={"alg": "ed25519", "key": "", "value": ""}), req, s.url)
+        ok(rc == 0 and out.startswith("MATCH") and "does not check the receipt's signature" in out, "replay of a signed receipt: the same, and says so")
         for path, val in (("arithmetic", "tie-exact/0.9"), ("engine.version", "0.0.1"), ("model.sha256", "0" * 64), ("settings.seed", 7)):
             bad = json.loads(json.dumps(rec))
             d = bad

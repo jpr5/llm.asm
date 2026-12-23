@@ -65,7 +65,7 @@ func verifySNP(r *Result, ev *attest.Evidence, exp Expect) {
 	r.add(err == nil && !pol.Debug, "guest policy: debugging off")
 	r.add(rep.GetVmpl() == 0, "report from VMPL0 (the guest kernel), VMPL %d", rep.GetVmpl())
 	rd := rep.GetReportData()
-	r.add(len(rd) == 64 && bytes.Equal(rd[:32], attest.QualifyingData(exp.Nonce)), "report is fresh: REPORT_DATA starts with SHA-256(nonce)")
+	r.add(len(rd) == 64 && bytes.Equal(rd[:32], attest.QualifyingData(exp.Nonce)), "report is %s: REPORT_DATA starts with SHA-256(nonce)", exp.fresh())
 	r.add(len(rd) == 64 && bytes.Equal(rd[32:], value), "REPORT_DATA covers the measurements")
 	meas := hex.EncodeToString(rep.GetMeasurement())
 	if len(exp.SNPMeasurements) == 0 {

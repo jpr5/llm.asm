@@ -1,16 +1,17 @@
 // Package attest is the evidence that a TIE server is running a given
 // engine and model: measurements made once per start, among them the key
-// of the server's TLS certificate, and a report signed for a client's
-// nonce that ties them to the CPU vendor's signature chain. On an Azure
+// of the server's TLS certificate and the key it signs replay receipts
+// with (receipt.go), and a report signed for a client's nonce that ties them to the CPU vendor's signature chain. On an Azure
 // confidential VM the measurements go into its virtual TPM, which quotes
 // them, and the platform report covers the TPM's attestation key
 // (tpm.go). On other SEV-SNP guests (AWS, Google Cloud), whose vTPM is
 // outside the hardware's trust boundary, the SNP report itself carries
 // the nonce and the measurements in its REPORT_DATA (snp.go).
 //
-// No cryptography is implemented here. Keys live in the TPM or the AMD
-// secure processor, and every signature is made there; verification uses Go's standard library
-// (crypto/sha256, crypto/rsa, crypto/x509), go-tpm for the TPM
+// No cryptography is implemented here. The keys behind the evidence live in
+// the TPM or the AMD secure processor, which make its signatures; receipts are
+// signed by crypto/ed25519 with a key in the server's memory. Verification uses
+// Go's standard library (crypto/sha256, crypto/rsa, crypto/x509), go-tpm for the TPM
 // structures and go-sev-guest for AMD SEV-SNP reports and certificates.
 // docs/ATTESTATION.md describes the scheme and what it proves.
 package attest
@@ -27,10 +28,11 @@ const Schema = "tie.attestation/v1"
 
 // The measurements, in the order they are extended into the PCR. The first
 // four are always there; ple (a Qwen4 model's table), draft and kev only when
-// the server runs them, tls when it serves HTTPS (TLSKeyDigest of its certificate).
+// the server runs them, tls when it serves HTTPS (TLSKeyDigest of its certificate),
+// receipt (ReceiptSignature.KeyDigest of the receipt key) not from servers older than it.
 var (
 	RequiredEvents = []string{"engine", "server", "manifest", "model"}
-	OptionalEvents = []string{"ple", "draft", "kev", "tls"}
+	OptionalEvents = []string{"ple", "draft", "kev", "tls", ReceiptEvent}
 )
 
 // KindBareMetal marks evidence from the bare-metal image on an Azure

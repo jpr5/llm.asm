@@ -3,11 +3,13 @@ package main
 // Replay receipts (docs/RECEIPTS.md): "receipt": true in a chat request adds
 // a record to the answer that holds what it takes to produce the answer again
 // and to check it: fingerprints of the model file, the request, the prompt's
-// and the reply's token ids, and the settings as used. Unsigned: it proves
-// that the answer follows from its input, not who made it or when. Exact mode
-// only, since a fast mode's answer differs between chips.
+// and the reply's token ids, and the settings as used. It proves that
+// the answer follows from its input, not who made it or when. Exact mode only,
+// since a fast mode's answer differs between chips. A server that attests
+// (attest.go) signs it with a key its evidence names; every other server's
+// receipts are unsigned.
 //
-// The bare-metal images write the same record (platform/receipt.asm and .s):
+// The bare-metal images write the same unsigned record (platform/receipt.asm and .s):
 // the same keys in the same order, no blanks, the same numbers.
 
 import (
@@ -125,6 +127,7 @@ func float32Number(f float32) json.Number {
 // receiptRun collects one answer's facts while the engine works on it.
 type receiptRun struct {
 	r              receipt
+	att            *attDevice // signs the receipt; nil: this server does not attest
 	prompt, output *tokenHash
 }
 
@@ -287,7 +290,7 @@ func (s *Server) startReceipt(raw []byte, p *parsedChat) (*receiptRun, *apiError
 	}
 	in := sha256.Sum256(raw)
 	g := &p.gen
-	rr := &receiptRun{prompt: newTokenHash(), output: newTokenHash(), r: receipt{
+	rr := &receiptRun{att: s.att, prompt: newTokenHash(), output: newTokenHash(), r: receipt{
 		Spec: receiptSpec, Model: f.model, Engine: f.engine, Arithmetic: arithmeticVersion(), Mode: "exact",
 		Input: receiptDigest{hex.EncodeToString(in[:])},
 		Settings: receiptSettings{Temperature: float32Number(g.Temperature), TopP: float32Number(g.TopP),
@@ -312,7 +315,7 @@ func (rr *receiptRun) token(id uint32) {
 // complete: the engine reported the whole prompt it read.
 func (rr *receiptRun) complete(d *Done) bool { return rr.prompt.n == uint64(d.NPrompt) }
 
-// finish is the receipt's bytes.
+// finish is the receipt's bytes, signed on a server that attests.
 func (rr *receiptRun) finish(d *Done, created int64) json.RawMessage {
 	rr.r.Prompt = rr.prompt.sum()
 	o := rr.output.sum()
@@ -322,7 +325,11 @@ func (rr *receiptRun) finish(d *Done, created int64) json.RawMessage {
 	if err := json.NewEncoder(&b).Encode(rr.r); err != nil {
 		return json.RawMessage("null")
 	}
-	return bytes.TrimSpace(b.Bytes())
+	out := bytes.TrimSpace(b.Bytes())
+	if rr.att != nil {
+		out = rr.att.SignReceipt(out)
+	}
+	return out
 }
 
 // receiptRefused: the engine does not know the flag that asks for the

@@ -36,6 +36,10 @@ import (
 // Expect is what the verifier holds the evidence to.
 type Expect struct {
 	Nonce []byte
+	// AnyNonce: take the evidence with the nonce it was made for (Nonce is
+	// not read). It then shows what was measured, not that it is fresh:
+	// enough for a receipt (VerifyReceipt), not for a live server.
+	AnyNonce bool
 	// Manifest: the build manifest (BUILD.JSON bytes) the client expects;
 	// nil: the one in the evidence is used, which checks only that the
 	// server measured what it serves.
@@ -70,6 +74,14 @@ type Expect struct {
 	Now time.Time
 	// roots replaces AMD's roots (tests with a test-only signer).
 	roots map[string][]*trust.AMDRootCerts
+}
+
+// fresh is what a report over the nonce is.
+func (e *Expect) fresh() string {
+	if e.AnyNonce {
+		return "for that nonce"
+	}
+	return "fresh"
 }
 
 // Check is one line of the verdict.
@@ -183,7 +195,15 @@ func Verify(ev *attest.Evidence, exp Expect) *Result {
 	if !r.add(ev.Schema == attest.Schema, "schema %s", ev.Schema) {
 		return r
 	}
-	r.add(ev.Nonce == hex.EncodeToString(exp.Nonce), "nonce is ours")
+	if exp.AnyNonce {
+		n, err := hex.DecodeString(ev.Nonce)
+		if !r.add(err == nil, "nonce %s: the evidence's own (it says what was measured, not when)", short(ev.Nonce)) {
+			return r
+		}
+		exp.Nonce = n
+	} else {
+		r.add(ev.Nonce == hex.EncodeToString(exp.Nonce), "nonce is ours")
+	}
 	if ev.Platform != nil && ev.Platform.Type == "sev-snp" {
 		verifySNP(r, ev, exp)
 		return r
@@ -360,7 +380,7 @@ func verifyPlatform(r *Result, ev *attest.Evidence, akPub *tpm2.TPMTPublic, exp 
 		r.note("warn", "platform report not refreshed with the nonce (the quote is fresh; the report may be older)")
 	} else {
 		r.add(strings.EqualFold(rt.UserData, want) && strings.EqualFold(ev.Platform.UserData, want),
-			"platform report is fresh: its user data is SHA-256(nonce)")
+			"platform report is %s: its user data is SHA-256(nonce)", exp.fresh())
 	}
 	if len(ev.AK.Cert) > 0 {
 		var der asn1.RawValue

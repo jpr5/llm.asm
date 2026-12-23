@@ -549,19 +549,18 @@ def check(path, template_as=None, for_raw=False, quiet=False):
     report["template"] = tinfo
     if for_raw and g.size >= FAT32_MAX:
         notes.append("the file is %d bytes: on the bare-metal disk it goes in %d parts (FAT32 holds no file of 4 GiB); "
-                     "the machine needs about %d GiB of memory on ARM64, %d GiB on x86-64"
-                     % (g.size, -(-g.size // GPU_SPLIT), raw_ram(g.size, "arm64"), raw_ram(g.size, "amd64")))
+                     "the machine needs about %d GiB of memory"
+                     % (g.size, -(-g.size // GPU_SPLIT), raw_ram(g.size)))
     report["notes"] = notes
     if problems:
         raise Refused("\n".join("  " + x for x in problems))
     return report, (g, fixed)
 
 
-def raw_ram(size, arch):
+def raw_ram(size):
     """GiB of memory a bare-metal machine needs for a model of size bytes, as
     ram_note in scripts/dist/config.sh estimates it."""
-    times, more = (30, 4) if arch == "amd64" else (15, 2)
-    return (size // 10 * times + (1 << 30) - 1 >> 30) + more
+    return (size // 10 * 15 + (1 << 30) - 1 >> 30) + 2
 
 
 def check_asmbin(path):

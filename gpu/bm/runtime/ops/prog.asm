@@ -4443,7 +4443,7 @@ s_oom:          db "ops: out of device memory", 10, 0
 s_bad_graph:    db "ops: no kernel for an op (ops_err 0x", 0
 s_bad_end:      db ": OP_* << 8 | cause; 2: no pack row for the call)", 10, 0
 s_no_tensor:    db "a tensor is missing or of a type the GPU's kernels do not read (named above)", 10, 0
-s_no_heads:     db "the GPU's kernels have none for its attention heads, which are not 128 values wide", 10, 0
+s_no_heads:     db "the GPU's kernels have none for its attention heads (how wide they are, or how many share a key and value head)", 10, 0
 s_no_exact:     db "exact mode was asked for (--exact, or TIE_EXACT=1), and the GPU has none for this model", 10, 0
 s_no_row:       db "the GPU has no kernel for one of its operations (above)", 10, 0
 s_timeout:      db "ops: GPU timeout", 10, 0

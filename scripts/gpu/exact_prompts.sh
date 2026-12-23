@@ -8,9 +8,12 @@
 #          i = 0 .. LEN-1), or FILE[:CHUNK]: the ids in FILE (decimal,
 #          comma-separated, as the CPU engine's PROMPT_TOKENS line);
 #          CHUNK: TIE_CHUNK, prompt chunks of at most CHUNK (default 512)
-#          LEN[:CHUNK]+1 (--emu alone): the logits after one decode step, of
-#          id 0 (what the host reads back from the tracing NVRM, which runs
-#          nothing); the CPU engine reads the prompt with that id at its end
+#          LEN[:CHUNK]+N (--emu alone, N 1 .. 9): the prompt's logits and
+#          those after each of N decode steps, of id 0 (what the host reads
+#          back from the tracing NVRM, which runs nothing); the CPU engine
+#          reads the prompt with as many ids 0 at its end, so the file must
+#          be one whose prompts and generated tokens read the same rows
+#          (docs/EXACT.md: no Q6_K matrix but the LM head, or phi3, qwen35)
 #   CPU    the CPU engine (asm-llm): --tokens IDS -n 1 --exact --dump-logits
 #   TIEOPS tieops (scripts/gpu/ops.sh) on a GPU box: TIE_EXACT (default 1)
 #          and TIE_DUMP_LOGITS, every logit compared
@@ -51,11 +54,11 @@ rc=0
 n=0
 for c in "$@"; do
 	n=$((n + 1))
-	b=${c%+1}; spec=${b%:*}; ch=512
+	b=${c%+[1-9]}; spec=${b%:*}; ch=512
 	[ "$spec" != "$b" ] && ch=${b##*:}
 	step=0
-	[ "$b" != "$c" ] && step=1
-	[ $step = 0 ] || [ $emu = 1 ] || { echo "exact_prompts: $c: +1 is for --emu"; rc=1; continue; }
+	[ "$b" != "$c" ] && step=${c##*+}
+	[ $step = 0 ] || [ $emu = 1 ] || { echo "exact_prompts: $c: +N is for --emu"; rc=1; continue; }
 	d=$tmp/$n; mkdir -p "$d"
 	if [ -f "$spec" ]; then
 		tr -d ' \n' < "$spec" > "$d/ids"
@@ -71,7 +74,6 @@ for c in "$@"; do
 		python3 "$top/scripts/gpu/xemu/replay.py" "$tie" "$d/trace.bin" --head-ctas "${EMU_CTAS:-64}" \
 			--ids "$d/ids" --made "$tmp/made" --stop-at-argmax $((step + 1)) --logits "$d/gpu.f32" > "$d/replay.log" 2>&1 ||
 			{ echo "exact_prompts: $c: replay failed"; tail -3 "$d/replay.log"; rc=1; continue; }
-		[ $step = 0 ] || echo "$(cat "$d/ids"),0" > "$d/ids"
 		cmpn=${EMU_LOGITS:-512}
 	elif [ $cosim = 1 ]; then
 		( cd "$d" && TIE_MAX_SEQ=${TIE_MAX_SEQ:-64} TIE_CHUNK=$ch TIE_EXACT=${TIE_EXACT:-1} TIE_DUMP_LOGITS="$d/gpu.f32" \
@@ -87,14 +89,18 @@ for c in "$@"; do
 	fi
 	# (the CPU engine's context is 2048 positions unless -c says more)
 	ctx=2048; [ "$len" -gt 2000 ] && ctx=$((len + 64))
-	"$cpu" -m "$model" -c $ctx --tokens "$(cat "$d/ids")" -n 1 --exact --dump-logits "$d/cpu.f32" -t 4 > "$d/cpu.out" 2> "$d/cpu.err" ||
-		{ echo "exact_prompts: $c: the CPU engine failed"; tail -3 "$d/cpu.err"; rc=1; continue; }
+	k=0
+	while [ $k -le $step ]; do
+		out=$d/cpu.f32.$((k + 1)); [ $k = $step ] && out=$d/cpu.f32
+		"$cpu" -m "$model" -c $ctx --tokens "$(cat "$d/ids")" -n 1 --exact --dump-logits "$out" -t 4 > "$d/cpu.out" 2> "$d/cpu.err" || break
+		echo "$(cat "$d/ids"),0" > "$d/ids"
+		k=$((k + 1))
+	done
+	[ $k -gt $step ] || { echo "exact_prompts: $c: the CPU engine failed"; tail -3 "$d/cpu.err"; rc=1; continue; }
 	python3 - "$d" "$cmpn" "$c: $len ids, chunks of $ch" $step <<'EOF' || rc=1
 import hashlib, os, re, sys
 import numpy as np
 d, n, what, step = sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4])
-c = np.fromfile(d + "/cpu.f32", np.uint32)
-g = np.fromfile(d + "/gpu.f32", np.uint32)
 if n:
     if os.path.exists(d + "/replay.log"):
         log = open(d + "/replay.log").read()
@@ -106,21 +112,29 @@ if n:
         if not ran or len(cut) > 1 + step:
             print("exact_prompts: %s: the replay cut %s, not the head alone" % (what, cut))
             sys.exit(1)
-    if len(c) < n or len(g) < n or not g[:n].any():
-        print("exact_prompts: %s: fewer than %d logits (cpu %d, gpu %d) or none written" % (what, n, len(c), len(g)))
-        sys.exit(1)
-    c, g = c[:n], g[:n]
-mc, mg = hashlib.md5(c.tobytes()).hexdigest()[:8], hashlib.md5(g.tobytes()).hexdigest()[:8]
-if len(c) == len(g) and (c == g).all():
-    print("%s: logits %s%s: SAME" % (what, mc, " (the first %d)" % n if n else ""))
-    sys.exit(0)
-if len(c) != len(g):
-    print("%s: cpu %s gpu %s: DIFF (%d vs %d logits)" % (what, mc, mg, len(c), len(g)))
-else:
-    fc, fg = c.view(np.float32), g.view(np.float32)
-    print("%s: cpu %s gpu %s: DIFF (%d of %d logits, max |d| %.3g)" % (what, mc, mg, int((c != g).sum()), len(c),
-                                                               float(np.nanmax(np.abs(fc - fg)))))
-sys.exit(1)
+bad = 0
+for k in range(step + 1):
+    x = "" if k == step else ".%d" % (k + 1)
+    w = what if not step else what + (", the prompt" if k == 0 else ", generated token %d" % k)
+    c = np.fromfile(d + "/cpu.f32" + x, np.uint32)
+    g = np.fromfile(d + "/gpu.f32" + x, np.uint32)
+    if n:
+        if len(c) < n or len(g) < n or not g[:n].any():
+            print("exact_prompts: %s: fewer than %d logits (cpu %d, gpu %d) or none written" % (w, n, len(c), len(g)))
+            sys.exit(1)
+        c, g = c[:n], g[:n]
+    mc, mg = hashlib.md5(c.tobytes()).hexdigest()[:8], hashlib.md5(g.tobytes()).hexdigest()[:8]
+    if len(c) == len(g) and (c == g).all():
+        print("%s: logits %s%s: SAME" % (w, mc, " (the first %d)" % n if n else ""))
+        continue
+    bad = 1
+    if len(c) != len(g):
+        print("%s: cpu %s gpu %s: DIFF (%d vs %d logits)" % (w, mc, mg, len(c), len(g)))
+    else:
+        fc, fg = c.view(np.float32), g.view(np.float32)
+        print("%s: cpu %s gpu %s: DIFF (%d of %d logits, max |d| %.3g)" % (w, mc, mg, int((c != g).sum()), len(c),
+                                                                   float(np.nanmax(np.abs(fc - fg)))))
+sys.exit(bad)
 EOF
 done
 exit $rc

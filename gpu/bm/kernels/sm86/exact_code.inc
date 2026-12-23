@@ -23,6 +23,10 @@ pack_code_start:
 %include "exact_q35.inc"
 %include "exact_attn35b.inc"
 %endif
+%ifndef SASS_SM120                      ; heads of 64 (heads_rows.inc)
+%include "exact_heads.inc"
+%include "heads_fast.inc"
+%endif
 %include "moe_kernels.inc"
 %include "qwen4_kernels.inc"
 align 256

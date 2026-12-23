@@ -143,6 +143,8 @@ GPU_ENGINES = {"qwen3": ("qwen3.asm, qwen3e.asm", GPU_DENSE), "qwen2": ("qwen2.a
                "phi3": ("phi3.asm", {"F32", "Q4_K", "Q5_K", "Q6_K"}), "qwen35": ("qwen35.asm", Q35_TYPES),
                "qwen35moe": ("qwen35moe.asm", Q35_TYPES), "qwen3moe": ("qwen3moe.asm", GPU_MOE),
                "qwen4exp": ("qwen4.asm", GPU_MOE | {"F16", "BF16", "IQ4_NL"})}
+# the widths of attention head the dense families' kernels read (gpu/README.md)
+GPU_HEADS = {"llama": (64, 128), "qwen2": (64, 128), "granite": (64, 128), "phi3": (128,), "qwen3": (128,)}
 FAT32_MAX = 1 << 32
 # a model over that goes on a bare-metal disk in parts of 4000 MiB (MODEL.BIN,
 # MODEL.BIN.2 ..; aarch64/baremetal/mkimage.sh, platform/parts), 99 at most
@@ -780,9 +782,17 @@ def gpu_check(report, disk=True):
     if bad:
         raise Refused("the GPU engine for %s does not read tensors of type %s (it reads %s)"
                       % (arch, ", ".join(bad), ", ".join(sorted(types))))
-    if arch in ("llama", "qwen2", "granite", "phi3", "qwen3") and report.get("head_dim") != 128:
-        raise Refused("the GPU kernels for %s read attention heads of 128 values, this model's have %s: "
-                      "the CPU images run it" % (arch, report.get("head_dim")))
+    if arch in GPU_HEADS:
+        hd, nh, nkv, dim = (report.get(k) or 0 for k in ("head_dim", "heads", "kv_heads", "dim"))
+        if hd not in GPU_HEADS[arch]:
+            raise Refused("the GPU kernels for %s read attention heads of %s values, this model's have %s: "
+                          "the CPU images run it" % (arch, " or ".join(map(str, GPU_HEADS[arch])), hd))
+        if hd == 64 and nh > 8 * (nkv or nh):
+            raise Refused("the GPU kernels read up to 8 query heads a KV head, this model has %d to %d: "
+                          "the CPU images run it" % (nh, nkv))
+        if dim % 128:
+            raise Refused("the GPU kernels read rows of a multiple of 128 values, this model's have %d: "
+                          "the CPU images run it" % dim)
     if disk and report["bytes"] > GPU_MAX:
         raise Refused("the file is %d bytes: the GPU image holds a model of at most %d bytes (99 FAT32 files)"
                       % (report["bytes"], GPU_MAX))

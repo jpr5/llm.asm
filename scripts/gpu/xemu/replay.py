@@ -9,7 +9,7 @@ against the CPU engine on a small file.
 
   --stop-at-argmax N  stop before the Nth argmax launch (default 1: the
                       prompt's head) and write the logits it would read
-  --logits FILE       where (float32)
+  --logits FILE       where (float32); each earlier argmax's to FILE.1, FILE.2, ..
   --max-ctas N        run only the first N CTAs of a larger grid (the LM
                       head over a large vocabulary: its first rows); each
                       launch cut so is named on a line of its own
@@ -201,9 +201,12 @@ def main():
             k, off, name = kernels_at(pa)
             if is_argmax(name):
                 nargmax += 1
-                if nargmax == stop_n:
+                if out or nargmax == stop_n:
                     lva, m = struct.unpack_from("<Q", cb, 0x160)[0], struct.unpack_from("<I", cb, 0x170)[0]
                     lg = mem.get(lva, np.float32, m)
+                    if out and nargmax < stop_n:
+                        lg.tofile("%s.%d" % (out, nargmax))
+                if nargmax == stop_n:
                     print("replay: %d launches in %.0f s; logits at %#x, %d values" % (nl, time.time() - t0, lva, m))
                     if out:
                         lg.tofile(out)
@@ -247,7 +250,7 @@ def main():
             k.syms = {"e": off}
             st = time.time()
             k.launch("e", grid, block, bytes(cb[0x160:0x300]), mem, shmem=max(smem, 0x400),
-                     ctas=order, audit=audit and name.startswith("k_x_"))
+                     ctas=order, audit=audit and name.startswith(("k_x_", "k_h_")))
             for x, key in keys.items():
                 made[key] = bytes(mem.get(d + x * ds, np.uint8, ds))
             nl += 1

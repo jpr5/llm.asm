@@ -10,7 +10,7 @@ null; one 1 GiB hugepage and root). Per case the engine alone, then the Go serve
             alone, beside ENGINE_ARGS=--exact, and for the engine by itself; beside --fast it is a stop
   other     any other failure (a model file that is not there): another status, and the server goes on trying
 
-The models are small ones with random weights, written here: 64-wide heads, a file cut short, an architecture
+The models are small ones with random weights, written here: 96-wide heads, a file cut short, an architecture
 without a graph program, tensor types the kernels do not read; with --moe a mixture of experts asked for exact mode.
 """
 import argparse
@@ -48,13 +48,13 @@ def main():
             with open(p, "wb") as f:
                 f.write(gen_fam_gguf.build(np.random.default_rng(7), **kw))
             return p
-        h64 = model("heads64.gguf", arch="llama", heads=8, kv_heads=2, hd=64)
+        h96 = model("heads96.gguf", arch="llama", heads=8, kv_heads=2, hd=96)
         good = model("heads128.gguf", arch="llama", heads=4, kv_heads=1)
         b = open(good, "rb").read()
         arch = os.path.join(td, "arch.gguf")
         with open(arch, "wb") as f:                     # (the same length: every offset stays)
             f.write(b.replace(b"llama", b"lxama"))
-        cases = [("64-wide heads, fast", h64, "--fast", "128 values wide"), ("64-wide heads, exact", h64, "--exact", "128 values wide"),
+        cases = [("96-wide heads, fast", h96, "--fast", "attention heads"), ("96-wide heads, exact", h96, "--exact", "attention heads"),
                  ("an unknown architecture", arch, "--fast", "could not be read")]
         for what, n in (("in its last tensor", len(b) - 4096), ("half way", len(b) // 2)):
             for mode in ("--fast", "--exact"):

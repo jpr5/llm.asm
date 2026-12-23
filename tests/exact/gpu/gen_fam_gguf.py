@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """gen_fam_gguf.py --out DIR -- small GGUF files of the dense families after
 Qwen3 in a Q4_K_M file's types, shaped for the GPU op runtime's rows (head
-dim 128, every row a multiple of 256), for the exact-mode prompt checks on
+dim 128 or 64, every row a multiple of 256, or of 128 in a Q8_0 file), for the exact-mode prompt checks on
 the SASS emulator and on a GPU (scripts/gpu/exact_prompts.sh) against the
 CPU engine:
 
@@ -14,6 +14,13 @@ CPU engine:
   synth-gr-g4.gguf    granite: 4 heads on 1 KV head (dim 512), its four scales, tied Q6_K
                       embedding, a vocabulary of 4099 (refact, Granite 3.1's
                       template)
+  synth-ll-h64.gguf   llama, heads of 64 (Llama-3.2-1B): 4 heads on 1 KV head (dim 256), tied Q6_K
+                      embedding, rope_freqs.weight; every other matrix Q4_K, so that prompts and
+                      generated tokens read the same rows (docs/EXACT.md)
+  synth-gr-h64.gguf   granite, heads of 64: 8 heads on 8 KV heads (dim 512; SmolLM2-1.7B's grouping);
+                      the types of synth-ll-h64
+  synth-q2-h64.gguf   qwen2, heads of 64, every matrix Q8_0 (Qwen2.5-0.5B's Q8_0 file): 6 heads on
+                      2 KV heads (dim 384: rows that are no multiple of 256), an untied output.weight
   synth-phi3-g4.gguf  phi3 (Phi-4-mini's types): 4 heads on 2 KV heads (dim 512), RoPE
                       on the first 96 dims, LongRoPE factors and attn_factor
                       (context 8192, 256 the original one), attn_qkv Q5_K,
@@ -26,7 +33,7 @@ CPU engine:
                       head) in 1; attn_qkv and ssm_out Q5_K, ssm_alpha and ssm_beta Q8_0,
                       ffn_down Q6_K (Q4_K in 2), attn_v and the tied embedding Q6_K
 
-The others: head dim 128, FFN 512, 3 layers, attn_q, attn_k, attn_output, ffn_gate, ffn_up Q4_K; attn_v
+The others: head dim 128 (h64: 64), FFN 512, 3 layers, attn_q, attn_k, attn_output, ffn_gate, ffn_up Q4_K; attn_v
 and ffn_down Q6_K in layers 0 and 2, Q4_K in layer 1; the Qwen vocabulary
 of aarch64/tests/gen_gguf.py (pre smollm and SmolLM2's template for llama,
 qwen2 and the Qwen3 template for qwen2; granite: gen_gguf's Granite vocabulary).
@@ -43,7 +50,7 @@ sys.path.insert(0, os.path.join(ROOT, "aarch64", "tests"))
 import gen_gguf as g  # noqa: E402
 
 
-def build(rng, arch, heads, kv_heads, untied=False, bias=False, ropef=False, hd=128):
+def build(rng, arch, heads, kv_heads, untied=False, bias=False, ropef=False, hd=128, q8=False, six=True):
     hidden, layers = 512, 3
     dim = heads * hd                    # the CPU engines: q_dim = dim for these families
     a = arch
@@ -76,23 +83,24 @@ def build(rng, arch, heads, kv_heads, untied=False, bias=False, ropef=False, hd=
     if arch == "granite":
         keys += [(a + "." + k, g.F32, v) for k, v in g.GRANITE_SCALES.items()]
     q, kvd = heads * hd, kv_heads * hd
-    emb_t = g.T_Q4_K if untied else g.T_Q6_K
+    q4 = g.T_Q8_0 if q8 else g.T_Q4_K
+    emb_t = q4 if untied or q8 else g.T_Q6_K
     tens = [("output_norm.weight", g.T_F32, [dim]), ("token_embd.weight", emb_t, [dim, len(tokens)])]
     if ropef:
         tens.append(("rope_freqs.weight", g.T_F32, [hd // 2]))
     for l in range(layers):
         b = "blk.%d." % l
-        six = g.T_Q6_K if l != 1 else g.T_Q4_K
-        tens += [(b + "attn_k.weight", g.T_Q4_K, [dim, kvd]), (b + "attn_norm.weight", g.T_F32, [dim]),
-                 (b + "attn_output.weight", g.T_Q4_K, [q, dim]), (b + "attn_q.weight", g.T_Q4_K, [dim, q]),
-                 (b + "attn_v.weight", six, [dim, kvd]), (b + "ffn_down.weight", six, [hidden, dim]),
-                 (b + "ffn_gate.weight", g.T_Q4_K, [dim, hidden]), (b + "ffn_norm.weight", g.T_F32, [dim]),
-                 (b + "ffn_up.weight", g.T_Q4_K, [dim, hidden])]
+        vd = g.T_Q6_K if six and not q8 and l != 1 else q4
+        tens += [(b + "attn_k.weight", q4, [dim, kvd]), (b + "attn_norm.weight", g.T_F32, [dim]),
+                 (b + "attn_output.weight", q4, [q, dim]), (b + "attn_q.weight", q4, [dim, q]),
+                 (b + "attn_v.weight", vd, [dim, kvd]), (b + "ffn_down.weight", vd, [hidden, dim]),
+                 (b + "ffn_gate.weight", q4, [dim, hidden]), (b + "ffn_norm.weight", g.T_F32, [dim]),
+                 (b + "ffn_up.weight", q4, [dim, hidden])]
         if bias:
             tens += [(b + "attn_q.bias", g.T_F32, [q]), (b + "attn_k.bias", g.T_F32, [kvd]),
                      (b + "attn_v.bias", g.T_F32, [kvd])]
     if untied:
-        tens.append(("output.weight", g.T_Q6_K, [dim, len(tokens)]))
+        tens.append(("output.weight", q4 if q8 else g.T_Q6_K, [dim, len(tokens)]))
     g.MAKE[g.T_Q6_K] = g.q6k_tensor
     data = bytearray()
     infos = b""
@@ -103,8 +111,9 @@ def build(rng, arch, heads, kv_heads, untied=False, bias=False, ropef=False, hd=
             # llama.cpp's llama3 factors: 1 for the high frequencies, the scale
             # factor for the low, a ramp between
             f = np.ones(hd // 2, np.float32)
-            f[40:] = 8.0
-            f[28:40] = np.linspace(1.5, 7.5, 12, dtype=np.float32)
+            a, b = hd * 7 // 32, hd * 5 // 16
+            f[b:] = 8.0
+            f[a:b] = np.linspace(1.5, 7.5, b - a, dtype=np.float32)
             data += f.tobytes()
         elif len(dims) == 1:
             if name.endswith(".bias"):
@@ -230,7 +239,10 @@ def main():
     for name, kw in (("synth-ll-g4.gguf", dict(arch="llama", heads=2, kv_heads=1, ropef=True)),
                      ("synth-ll-g4u.gguf", dict(arch="llama", heads=4, kv_heads=1, untied=True)),
                      ("synth-q2-g4.gguf", dict(arch="qwen2", heads=4, kv_heads=2, bias=True)),
-                     ("synth-gr-g4.gguf", dict(arch="granite", heads=4, kv_heads=1))):
+                     ("synth-gr-g4.gguf", dict(arch="granite", heads=4, kv_heads=1)),
+                     ("synth-ll-h64.gguf", dict(arch="llama", heads=4, kv_heads=1, ropef=True, hd=64, six=False)),
+                     ("synth-gr-h64.gguf", dict(arch="granite", heads=8, kv_heads=8, hd=64, six=False)),
+                     ("synth-q2-h64.gguf", dict(arch="qwen2", heads=6, kv_heads=2, bias=True, untied=True, hd=64, q8=True))):
         if a.only not in (None, name):
             continue
         blob = build(np.random.default_rng(a.seed + len(name)), **kw)

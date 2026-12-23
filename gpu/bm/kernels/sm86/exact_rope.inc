@@ -20,8 +20,16 @@
 ;   stride (bytes); k_x_rope_b: [0x1c0] q bias  [0x1c8] k bias  [0x1d0] v
 ;   bias (128 floats a head)
 ; ----------------------------------------------------------------------------
+; XROPE_B name, head_dim (64 or 128), bias, half: the split-halves kernel
+; (k_x_rope_b: 128, 1, 0). A lane holds head_dim / 32 values, _np pairs of
+; them (R10 + j, R10 + _np + j). bias 0: no biases. half 1 (fast mode: not
+; the contract's): K and V stored as FP16, a row 2 head_dim bytes.
+%macro XROPE_B 4
+%assign _nv (%2 / 32)
+%assign _np (%2 / 64)
+%assign _hl (5 + _np)                   ; log2(head_dim)
 align 256
-k_x_rope_b:
+%1:
     X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
@@ -42,106 +50,159 @@ k_x_rope_b:
     S_NOP               CTRL_WAIT(7, 6)                        ; tid, ctaid
     S_ISETP_U32_R       CMP_LT, P0, R1, R25, CTRL_ALU(1)       ; P0: a q head
     S_ISUB_R            R30, R1, R25, CTRL_ALU(1)              ; kv (a k head)
-    ; x: row b, column 128 h + lane (q heads, then k heads)
+    ; x: row b, column head_dim h + lane (q heads, then k heads)
     S_IMAD_R            R28, R2, R24, R0, CTRL_ALU(6)
-    S_IMAD_I            R28, R1, 128, R28, CTRL_ALU(6)
+    S_IMAD_I            R28, R1, %2, R28, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R4, R28, 4, R4, CTRL_ALU(1)            ; &x
     S_SEL_R             R31, R1, R30, P0, CTRL_ALU(1)          ; the head in its bias
     S_SEL_R             R6, R6, R8, P0, CTRL_ALU(1)
     S_SEL_R             R7, R7, R9, P0, CTRL_ALU(3)
-    S_LDG_E             R10, R4, 0, CTRL_WR(0, 1)
-    S_LDG_E             R11, R4, 128, CTRL_WR(0, 1)
-    S_LDG_E             R12, R4, 256, CTRL_WR(0, 1)
-    S_LDG_E             R13, R4, 384, CTRL_WR(0, 1)
-    S_IMAD_I            R29, R31, 128, R0, CTRL_ALU(6)
+    %assign _j 0
+    %rep _nv
+    S_LDG_E             (10 + _j), R4, (128 * _j), CTRL_WR(0, 1)
+    %assign _j (_j + 1)
+    %endrep
+    S_IMAD_I            R29, R31, %2, R0, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R6, R29, 4, R6, CTRL_ALU(6)            ; &b
-    S_LDG_E             R14, R6, 0, CTRL_WR(1, 1)
-    S_LDG_E             R15, R6, 128, CTRL_WR(1, 1)
-    S_LDG_E             R16, R6, 256, CTRL_WR(1, 1)
-    S_LDG_E             R17, R6, 384, CTRL_WR(1, 1)
-    ; cos / sin of the position: [pos][64], i = lane and lane + 32
+    %if %3
+    %assign _j 0
+    %rep _nv
+    S_LDG_E             (14 + _j), R6, (128 * _j), CTRL_WR(1, 1)
+    %assign _j (_j + 1)
+    %endrep
+    %endif
+    ; cos / sin of the position: [pos][head_dim / 2], i = lane (and lane + 32)
     S_IADD3_R           R3, R3, R2, RZ, CTRL_WAIT_YLD(8, 6)    ; pos
-    S_IMAD_I            R29, R3, 64, R0, CTRL_ALU(1)
+    S_IMAD_I            R29, R3, (%2 / 2), R0, CTRL_ALU(1)
     S_MOV_C0            R8, 0x188, CTRL_ALU(1)
     S_MOV_C0            R9, 0x18c, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R8, R29, 4, R8, CTRL_ALU(1)
     S_MOV_C0            R18, 0x190, CTRL_ALU(1)
     S_MOV_C0            R19, 0x194, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R18, R29, 4, R18, CTRL_ALU(6)
-    S_LDG_E             R40, R8, 0, CTRL_WR(2, 1)              ; c0
-    S_LDG_E             R41, R8, 128, CTRL_WR(2, 1)            ; c1
-    S_LDG_E             R42, R18, 0, CTRL_WR(2, 1)             ; s0
-    S_LDG_E             R43, R18, 128, CTRL_WR(2, 1)           ; s1
-    S_NOP               CTRL_WAIT(3, 2)                        ; x, b
+    %assign _j 0
+    %rep _np
+    S_LDG_E             (40 + _j), R8, (128 * _j), CTRL_WR(2, 1)    ; c
+    %assign _j (_j + 1)
+    %endrep
+    %assign _j 0
+    %rep _np
+    S_LDG_E             (42 + _j), R18, (128 * _j), CTRL_WR(2, (1 + 2 / _nv - 2 / 4))    ; s
+    %assign _j (_j + 1)
+    %endrep
+    S_NOP               CTRL_WAIT((1 + 2 * %3), 2)             ; x, b
+    %if %3
     ; x = fl(x + b)
-    S_FADD_R            R10, R10, R14, CTRL_ALU(1)
-    S_FADD_R            R11, R11, R15, CTRL_ALU(1)
-    S_FADD_R            R12, R12, R16, CTRL_ALU(1)
-    S_FADD_R            R13, R13, R17, CTRL_ALU(1)
+    %assign _j 0
+    %rep _nv
+    S_FADD_R            (10 + _j), (10 + _j), (14 + _j), CTRL_ALU(1)
+    %assign _j (_j + 1)
+    %endrep
+    %if _nv < 4
+    S_NOP               CTRL_ALU(2)
+    %endif
+    %endif
     S_NOP               CTRL_WAIT(4, 2)                        ; cos, sin
-    ; pair (x0 = R10, x2 = R12) with c0, s0; (x1 = R11, x3 = R13) with c1, s1
-    S_FMUL_R            R20, R10, R40, CTRL_ALU(1)             ; fl(x1 c)
-    S_FMUL_R            R21, R12, R40, CTRL_ALU(1)             ; fl(x2 c)
-    S_FMUL_R            R22, R11, R41, CTRL_ALU(1)
-    S_FMUL_R            R23, R13, R41, CTRL_ALU(1)
-    S_LOP3_I            R32, R12, 0x80000000, LOP3_XOR, CTRL_ALU(1)   ; -x2
-    S_LOP3_I            R33, R13, 0x80000000, LOP3_XOR, CTRL_ALU(5)
-    S_FFMA_R            R34, R32, R42, R20, CTRL_ALU(1)        ; x1'
-    S_FFMA_R            R35, R10, R42, R21, CTRL_ALU(1)        ; x2'
-    S_FFMA_R            R36, R33, R43, R22, CTRL_ALU(1)
-    S_FFMA_R            R37, R11, R43, R23, CTRL_ALU(4)
+    ; pair j (x1 = R10 + j, x2 = R10 + _np + j) with c_j, s_j
+    %assign _j 0
+    %rep _np
+    S_FMUL_R            (20 + 2 * _j), (10 + _j), (40 + _j), CTRL_ALU(1)         ; fl(x1 c)
+    S_FMUL_R            (21 + 2 * _j), (10 + _np + _j), (40 + _j), CTRL_ALU(1)   ; fl(x2 c)
+    %assign _j (_j + 1)
+    %endrep
+    %assign _j 0
+    %rep _np
+    S_LOP3_I            (32 + _j), (10 + _np + _j), 0x80000000, LOP3_XOR, CTRL_ALU((1 + 4 * ((_j + 1) / _np) + 2 / _np - 1))   ; -x2
+    %assign _j (_j + 1)
+    %endrep
+    %assign _j 0
+    %rep _np
+    S_FFMA_R            (34 + 2 * _j), (32 + _j), (42 + _j), (20 + 2 * _j), CTRL_ALU(1)    ; x1'
+    S_FFMA_R            (35 + 2 * _j), (10 + _j), (42 + _j), (21 + 2 * _j), CTRL_ALU((1 + 3 * ((_j + 1) / _np)))    ; x2'
+    %assign _j (_j + 1)
+    %endrep
     S_BRA               .k, PRED_NP0, CTRL_ALU(5)
     ; a q head: in place
-    S_STG_E             R4, 0, R34, CTRL_ALU(1)
-    S_STG_E             R4, 128, R36, CTRL_ALU(1)
-    S_STG_E             R4, 256, R35, CTRL_ALU(1)
-    S_STG_E             R4, 384, R37, CTRL_ALU(1)
+    %assign _j 0
+    %rep _nv
+    S_STG_E             R4, (128 * _j), (34 + 2 * (_j % _np) + _j / _np), CTRL_ALU(1)
+    %assign _j (_j + 1)
+    %endrep
     S_EXIT              PRED_PT, CTRL_ALU(5)
 .k:
-    ; v at x + 4 nkv 128 and its bias at [0x1d0] + 512 kv + 4 lane; K / V
-    ; cache + kv stride + pos 512 + 4 lane
-    S_SHL_I             R29, R26, 9, CTRL_ALU(6)               ; nkv 512 bytes
+    ; v at x + 4 nkv head_dim and its bias at [0x1d0] + 4 (head_dim kv + lane);
+    ; K / V cache + kv stride + a row a position + the lane's values
+    S_SHL_I             R29, R26, (2 + _hl), CTRL_ALU(6)       ; nkv 4 head_dim bytes
     S_IMAD_WIDE_U32_I   R8, R29, 1, R4, CTRL_ALU(1)            ; &v
     S_MOV_C0            R18, 0x1d0, CTRL_ALU(1)
     S_MOV_C0            R19, 0x1d4, CTRL_ALU(1)
-    S_IMAD_I            R31, R30, 128, R0, CTRL_ALU(3)
-    S_LDG_E             R44, R8, 0, CTRL_WR(0, 1)
-    S_LDG_E             R45, R8, 128, CTRL_WR(0, 1)
-    S_LDG_E             R46, R8, 256, CTRL_WR(0, 1)
-    S_LDG_E             R47, R8, 384, CTRL_WR(0, 1)
+    S_IMAD_I            R31, R30, %2, R0, CTRL_ALU((2 + 4 / _nv))
+    %assign _j 0
+    %rep _nv
+    S_LDG_E             (44 + _j), R8, (128 * _j), CTRL_WR(0, 1)
+    %assign _j (_j + 1)
+    %endrep
     S_IMAD_WIDE_U32_I   R18, R31, 4, R18, CTRL_ALU(6)          ; &bv
-    S_LDG_E             R48, R18, 0, CTRL_WR(1, 1)
-    S_LDG_E             R49, R18, 128, CTRL_WR(1, 1)
-    S_LDG_E             R50, R18, 256, CTRL_WR(1, 1)
-    S_LDG_E             R51, R18, 384, CTRL_WR(1, 1)
+    %if %3
+    %assign _j 0
+    %rep _nv
+    S_LDG_E             (48 + _j), R18, (128 * _j), CTRL_WR(1, 1)
+    %assign _j (_j + 1)
+    %endrep
+    %endif
     S_IMAD_R            R32, R30, R27, RZ, CTRL_ALU(6)         ; kv stride
-    S_IMAD_I            R33, R3, 512, R32, CTRL_ALU(6)         ; + pos 512
-    S_IMAD_I            R33, R0, 4, R33, CTRL_ALU(6)           ; + 4 lane
+    S_IMAD_I            R33, R3, ((4 * %2) >> %4), R32, CTRL_ALU(6)    ; + a row a position
+    S_IMAD_I            R33, R0, (4 >> %4), R33, CTRL_ALU(6)   ; + the lane
     S_MOV_C0            R6, 0x178, CTRL_ALU(1)
     S_MOV_C0            R7, 0x17c, CTRL_ALU(1)
     S_MOV_C0            R38, 0x180, CTRL_ALU(1)
     S_MOV_C0            R39, 0x184, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R6, R33, 1, R6, CTRL_ALU(2)
     S_IMAD_WIDE_U32_I   R38, R33, 1, R38, CTRL_ALU(6)
-    S_STG_E             R6, 0, R34, CTRL_ALU(1)
-    S_STG_E             R6, 128, R36, CTRL_ALU(1)
-    S_STG_E             R6, 256, R35, CTRL_ALU(1)
-    S_STG_E             R6, 384, R37, CTRL_ALU(1)
-    S_NOP               CTRL_WAIT(3, 2)                        ; v, bv
-    S_FADD_R            R44, R44, R48, CTRL_ALU(1)
-    S_FADD_R            R45, R45, R49, CTRL_ALU(1)
-    S_FADD_R            R46, R46, R50, CTRL_ALU(1)
-    S_FADD_R            R47, R47, R51, CTRL_ALU(4)
-    S_STG_E             R38, 0, R44, CTRL_ALU(1)
-    S_STG_E             R38, 128, R45, CTRL_ALU(1)
-    S_STG_E             R38, 256, R46, CTRL_ALU(1)
-    S_STG_E             R38, 384, R47, CTRL_ALU(1)
+    %assign _j 0
+    %rep _nv
+    %if %4
+    S_F32_TO_F16_PACK   (52 + _j), RZ, (34 + 2 * (_j % _np) + _j / _np), CTRL_ALU(6)
+    S_STG_E_U16         R6, (64 * _j), (52 + _j), CTRL_ALU(1)
+    %else
+    S_STG_E             R6, (128 * _j), (34 + 2 * (_j % _np) + _j / _np), CTRL_ALU(1)
+    %endif
+    %assign _j (_j + 1)
+    %endrep
+    S_NOP               CTRL_WAIT((1 + 2 * %3), 2)             ; v, bv
+    %if %3
+    %assign _j 0
+    %rep _nv
+    S_FADD_R            (44 + _j), (44 + _j), (48 + _j), CTRL_ALU((1 + 3 * ((_j + 1) / _nv)))
+    %assign _j (_j + 1)
+    %endrep
+    %if _nv < 4
+    S_NOP               CTRL_ALU(1)
+    %endif
+    %endif
+    %assign _j 0
+    %rep _nv
+    %if %4
+    S_F32_TO_F16_PACK   (56 + _j), RZ, (44 + _j), CTRL_ALU(6)
+    S_STG_E_U16         R38, (64 * _j), (56 + _j), CTRL_ALU(1)
+    %else
+    S_STG_E             R38, (128 * _j), (44 + _j), CTRL_ALU(1)
+    %endif
+    %assign _j (_j + 1)
+    %endrep
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
+%endmacro
+
+XROPE_B k_x_rope_b, 128, 1, 0
 
 ; ----------------------------------------------------------------------------
+; XROPE_P name, head_dim (64 or 128): adjacent pairs, a lane head_dim / 64 of
+; them (k_x_rope_p: 128)
+%macro XROPE_P 2
+%assign _np (%2 / 64)
 align 256
-k_x_rope_p:
+%1:
     X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
@@ -158,60 +219,96 @@ k_x_rope_p:
     S_NOP               CTRL_WAIT(7, 6)                        ; tid, ctaid
     S_ISETP_U32_R       CMP_LT, P0, R1, R25, CTRL_ALU(1)       ; P0: a q head
     S_ISUB_R            R30, R1, R25, CTRL_ALU(1)              ; kv (a k head)
-    ; x: row b, column 128 h + 4 lane
+    ; x: row b, column head_dim h + 2 _np lane
     S_IMAD_R            R28, R2, R24, RZ, CTRL_ALU(6)
-    S_IMAD_I            R28, R1, 128, R28, CTRL_ALU(6)
-    S_IMAD_I            R28, R0, 4, R28, CTRL_ALU(6)
+    S_IMAD_I            R28, R1, %2, R28, CTRL_ALU(6)
+    S_IMAD_I            R28, R0, (2 * _np), R28, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R4, R28, 4, R4, CTRL_ALU(6)            ; &x
+    %if _np == 2
     S_LDG_E_128         R12, R4, 0, CTRL_WR(0, 1)              ; a0 b0 a1 b1
-    ; cos / sin of the position: [pos][64], i = 2 lane and 2 lane + 1
+    %else
+    S_LDG_E_64          R12, R4, 0, CTRL_WR(0, 1)              ; a0 b0
+    %endif
+    ; cos / sin of the position: [pos][head_dim / 2], i = _np lane (and + 1)
     S_IADD3_R           R3, R3, R2, RZ, CTRL_WAIT_YLD(8, 6)    ; pos
     S_IMAD_I            R29, R3, 32, R0, CTRL_ALU(1)           ; (pos 64 + 2 lane) / 2
     S_MOV_C0            R8, 0x188, CTRL_ALU(1)
     S_MOV_C0            R9, 0x18c, CTRL_ALU(6)
-    S_IMAD_WIDE_U32_I   R8, R29, 8, R8, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R8, R29, (4 * _np), R8, CTRL_ALU(1)
     S_MOV_C0            R18, 0x190, CTRL_ALU(1)
     S_MOV_C0            R19, 0x194, CTRL_ALU(6)
-    S_IMAD_WIDE_U32_I   R18, R29, 8, R18, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R18, R29, (4 * _np), R18, CTRL_ALU(6)
+    %if _np == 2
     S_LDG_E_64          R40, R8, 0, CTRL_WR(2, 1)              ; c0 c1
     S_LDG_E_64          R42, R18, 0, CTRL_WR(2, 2)             ; s0 s1
+    %else
+    S_LDG_E             R40, R8, 0, CTRL_WR(2, 1)              ; c0
+    S_LDG_E             R42, R18, 0, CTRL_WR(2, 2)             ; s0
+    %endif
     S_NOP               CTRL_WAIT(5, 2)                        ; x, cos, sin
     ; a' = fl(fl(a c) - fl(b s)), b' = fl(fl(a s) + fl(b c))
     S_FMUL_R            R44, R12, R40, CTRL_ALU(1)             ; a0 c0
     S_FMUL_R            R45, R13, R42, CTRL_ALU(1)             ; b0 s0
     S_FMUL_R            R46, R12, R42, CTRL_ALU(1)             ; a0 s0
     S_FMUL_R            R47, R13, R40, CTRL_ALU(1)             ; b0 c0
+    %if _np == 2
     S_FMUL_R            R48, R14, R41, CTRL_ALU(1)             ; a1 c1
     S_FMUL_R            R49, R15, R43, CTRL_ALU(1)             ; b1 s1
     S_FMUL_R            R50, R14, R43, CTRL_ALU(1)             ; a1 s1
     S_FMUL_R            R51, R15, R41, CTRL_ALU(1)             ; b1 c1
+    %else
+    S_NOP               CTRL_ALU(4)
+    %endif
     S_FSUB_R            R52, R44, R45, CTRL_ALU(1)             ; a0'
     S_FADD_R            R53, R46, R47, CTRL_ALU(1)             ; b0'
+    %if _np == 2
     S_FSUB_R            R54, R48, R49, CTRL_ALU(1)             ; a1'
     S_FADD_R            R55, R50, R51, CTRL_ALU(4)             ; b1'
+    %else
+    S_NOP               CTRL_ALU(5)
+    %endif
     S_BRA               .k, PRED_NP0, CTRL_ALU(5)
     ; a q head: in place
+    %if _np == 2
     S_STG_E_128         R4, 0, R52, CTRL_ALU(1)
+    %else
+    S_STG_E_64          R4, 0, R52, CTRL_ALU(1)
+    %endif
     S_EXIT              PRED_PT, CTRL_ALU(5)
 .k:
-    ; v at x + 4 nkv 128; K / V cache + kv stride + pos 512 + 16 lane
-    S_SHL_I             R29, R26, 9, CTRL_ALU(6)               ; nkv 512 bytes
+    ; v at x + 4 nkv head_dim; K / V cache + kv stride + a row a position
+    S_SHL_I             R29, R26, (7 + _np), CTRL_ALU(6)       ; nkv 4 head_dim bytes
     S_IMAD_WIDE_U32_I   R8, R29, 1, R4, CTRL_ALU(6)            ; &v
+    %if _np == 2
     S_LDG_E_128         R56, R8, 0, CTRL_WR(0, 1)
+    %else
+    S_LDG_E_64          R56, R8, 0, CTRL_WR(0, 1)
+    %endif
     S_IMAD_R            R32, R30, R27, RZ, CTRL_ALU(6)         ; kv stride
-    S_IMAD_I            R33, R3, 512, R32, CTRL_ALU(6)         ; + pos 512
-    S_IMAD_I            R33, R0, 16, R33, CTRL_ALU(6)          ; + 16 lane
+    S_IMAD_I            R33, R3, (4 * %2), R32, CTRL_ALU(6)    ; + a row a position
+    S_IMAD_I            R33, R0, (8 * _np), R33, CTRL_ALU(6)   ; + the lane
     S_MOV_C0            R6, 0x178, CTRL_ALU(1)
     S_MOV_C0            R7, 0x17c, CTRL_ALU(1)
     S_MOV_C0            R38, 0x180, CTRL_ALU(1)
     S_MOV_C0            R39, 0x184, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R6, R33, 1, R6, CTRL_ALU(2)
     S_IMAD_WIDE_U32_I   R38, R33, 1, R38, CTRL_ALU(6)
+    %if _np == 2
     S_STG_E_128         R6, 0, R52, CTRL_ALU(1)
+    %else
+    S_STG_E_64          R6, 0, R52, CTRL_ALU(1)
+    %endif
     S_NOP               CTRL_WAIT(1, 2)                        ; v
+    %if _np == 2
     S_STG_E_128         R38, 0, R56, CTRL_ALU(1)
+    %else
+    S_STG_E_64          R38, 0, R56, CTRL_ALU(1)
+    %endif
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
+%endmacro
+
+XROPE_P k_x_rope_p, 128
 
 ; ----------------------------------------------------------------------------
 ; k_x_rope_r: split halves on the first 96 dims of a head (Phi-4-mini: the

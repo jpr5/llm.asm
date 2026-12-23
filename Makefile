@@ -3712,6 +3712,13 @@ test-exact-gpu-prompts-q35: $(Q35_TARGET)
 .PHONY: test-exact-gpu-prompts-phi3
 test-exact-gpu-prompts-phi3: $(TARGET)
 	sh scripts/gpu/test_exact_prompts.sh phi3
+# The same for attention heads of 64 values (Llama-3.2-1B, Granite-3.1-2B,
+# Qwen2.5-0.5B: synth-ll-h64, synth-gr-h64, synth-q2-h64), with generated
+# tokens; and fast mode's kernels at that width against a binary64 reference
+.PHONY: test-exact-gpu-prompts-h64
+test-exact-gpu-prompts-h64: $(TARGET)
+	$(PYTHON) tests/exact/gpu/test_xheads.py
+	sh scripts/gpu/test_exact_prompts.sh h64
 # Prompts whose last chunk is one token (512 k + 1 tokens, or any chunk
 # size), Qwen3 and Qwen3.5, fast and exact, as on a GA10x and as on an Ada
 # GPU: tieops on the tracing NVRM; no kernel reads the fused gate|up's int8

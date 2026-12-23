@@ -2326,6 +2326,31 @@ the biases, then halves; `k_x_rope_p`: pairs, `fl(fl(a c) - fl(b s))`,
 `fl(fl(a s) + fl(b c))`; `k_x_rope_r`: halves of the first 96 dims, the
 rest as they are), and `k_x_scale` is one multiply.
 
+Heads of 64 values (Llama-3.2-1B, Granite 3.1-2B and 4.1-3B, SmolLM2-1.7B,
+Qwen2.5-0.5B), with one to eight query heads a KV head, have rows of their own
+on sm86 (`heads_rows.inc`, writers in `heads_args.inc`):
+
+- exact mode: the kernels of heads of 128, assembled at 64.  `XROPE_B`,
+  `XROPE_P` (`exact_rope.inc`), `XATTN` (`exact_attn.inc`), `XATTNB`,
+  `XATTNC` and `XATTNM` (`exact_attnb.inc`) take the width;
+  `exact_heads.inc` is the list at 64.  The steps are the same, on 2 values of
+  a row a lane instead of 4.
+- fast mode (`heads_fast.inc`): `k_h_attn`, a prompt chunk's attention on
+  HMMA.16816, 32 queries by 32 keys a tile, a warp a query head, so the heads
+  that share a KV head load its rows once; `k_h_attn_1` (`_1b`: with biases),
+  one token's RoPE, KV store and attention in one launch.
+
+Another width is another list and, in fast mode, another tile: no file of the
+families above has one.  A file with other heads has no row and is refused, as
+is one whose heads have a q / k norm at 64.
+
+Rows of 128 k values that are no multiple of 256 (Qwen2.5-0.5B: 896) are
+served from a Q8_0 file: the exact GEMMs and GEMVs go by 128 already;
+`k_h_embed_q80` and fast mode's `k_h_mv_q80` do too, and `k_h_quant_q8` writes
+a chunk's int8 rows for the GEMMs without running over the next row, as
+upstream's kernels do there (they write 256 values at a time).  Such a file's
+4-bit versions have Q5_0 tensors, which no GPU kernel reads.
+
 Rows (`kernels/sm86/dense_rows.inc`, writers in `dense_args.inc`): in fast
 mode upstream's dense engine's Qwen2 bias kernels
 (`k_fused_qk_rope_gqa_bias_f16`, `k_qk_norm_rope_kv_batch_bias_f16`) beside

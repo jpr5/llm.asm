@@ -24,7 +24,7 @@
 %define VF_NONE         0               ; no payload file
 %define VF_OFF          1               ; verify=0
 %define VF_UNVERIFIED   2               ; no check file (or no SSE4.2)
-%define VF_ON           3               ; checking; after vf_end: verified
+                                        ; 3 VF_ON (bm.inc): checking; after vf_end: verified
 %define VF_FAILED       4
 
 %define HDR             32
@@ -42,7 +42,7 @@ extern g_cfg, g_load, k_streq, efi_puts, efi_slurp, efi_pages_alloc, efi_pages_f
 extern ob_s, ob_u, kputs, kputu, clock_ms
 
 section .text
-global vf_begin, vf_feed, vf_end, vf_failed, vf_json, vf_print, g_vf_state, g_vf_ticks
+global vf_begin, vf_feed, vf_end, vf_failed, vf_json, vf_print, g_vf_state, g_vf_ticks, g_vf_check
 
 ; ----------------------------------------------------------------------------
 ; crc_upd(edi = crc, rsi = bytes, rdx = length) -> eax: crc32's value (no
@@ -346,6 +346,7 @@ vf_begin:
     jne     .damaged
     cmp     r15, r12
     jne     .other
+    mov     [rel g_vf_check], eax
     lea     rax, [rbx + HDR]
     mov     [rel g_vf_tab], rax
     mov     rdi, [rel g_vf_st]          ; every block: nothing hashed, CRC ~0
@@ -792,6 +793,7 @@ section .bss
 alignb 8
 g_vf_state:     resq 1
 g_vf_ticks:     resq 1                  ; TSC ticks spent on the check
+g_vf_check:     resq 1                  ; u32 the check file's own CRC (receipt.asm)
 g_vf_clmul:     resq 1
 g_vf_mlen:      resq 1
 g_vf_st:        resq 1                  ; block states (8 bytes each)

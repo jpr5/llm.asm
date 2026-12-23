@@ -143,6 +143,10 @@ cfg_keys:                               ; order = CFG_* offsets
     db      "tcp_peer_conns", 0
     db      "allow_unprotected_tcp", 0
     db      "verify", 0
+    db      "model_sha256", 0
+    db      "model_crc", 0
+    db      "engine_version", 0
+    db      "engine_commit", 0
 %ifdef BM_SELFTEST
     db      "selftest", 0
 %endif

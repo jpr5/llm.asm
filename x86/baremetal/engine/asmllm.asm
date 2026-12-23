@@ -32,6 +32,7 @@
 %define WF_THINK        2
 %define WF_SEED         4
 %define WF_GRAMMAR      32
+%define WF_PROMPT       64
 %define WE_SCHEMA       14
 %define SEG_TOKENS      1
 %define SEG_TEXT        2
@@ -64,7 +65,7 @@
 %define TOK_USER        872
 %define TOK_ASSISTANT   77091
 
-extern la_start, la_resume, la_add_file, g_la_exit_code, k_memcpy
+extern la_start, la_resume, la_add_file, g_la_exit_code, k_memcpy, k_streq
 
 section .text
 global engine_load, engine_init, engine_info, engine_generate
@@ -278,6 +279,54 @@ engine_info:
     cmp     qword [rel g_nslots], 2
     cmovb   eax, ecx
     mov     [rdi + EI_VEC_SLOT], rax
+    push    rbx                         ; (keeps rdi: engine_info's struct)
+    mov     rbx, rdi
+    call    exact_kv
+    mov     [rbx + EI_EXACT], rax
+    pop     rbx
+    ret
+
+; exact_kv() -> rax = the KV cache's number format when the engine's command
+; line leaves it in exact mode (its default; the last mode word counts), or 0
+exact_kv:
+    push    rbx
+    push    r12
+    push    r13
+    lea     rbx, [rel g_argv]
+    lea     r12, [rel s_f32]
+    mov     r13d, 1                     ; exact
+.arg:
+    mov     rsi, [rbx]
+    add     rbx, 8
+    test    rsi, rsi
+    jz      .end
+    cmp     dword [rsi], '--fa'         ; --fast, --fast-prompt, --fast-native
+    jne     .ex
+    cmp     word [rsi + 4], 'st'
+    jne     .arg
+    xor     r13d, r13d
+    jmp     .arg
+.ex:
+    cmp     dword [rsi], '--ex'         ; --exact, --exact-q6
+    jne     .kv
+    mov     r13d, 1
+    jmp     .arg
+.kv:
+    lea     rdi, [rel s_kv]
+    call    k_streq
+    test    eax, eax
+    jz      .arg
+    cmp     qword [rbx], 0
+    je      .end
+    mov     r12, [rbx]
+    jmp     .arg
+.end:
+    xor     eax, eax
+    test    r13d, r13d
+    cmovnz  rax, r12
+    pop     r13
+    pop     r12
+    pop     rbx
     ret
 
 ; ----------------------------------------------------------------------------
@@ -448,6 +497,10 @@ build_generate:
     je      .flags2
     or      eax, WF_GRAMMAR
 .flags2:
+    test    qword [rbx + GR_FLAGS], GRF_PROMPT
+    jz      .flags3
+    or      eax, WF_PROMPT
+.flags3:
     mov     [rbp + 8], eax
     mov     rax, [rbx + GR_MAX_TOKENS]
     mov     [rbp + 12], eax
@@ -791,6 +844,8 @@ guest_stdout:
     je      .result
     cmp     eax, WT_HIDDEN
     je      .result
+    cmp     eax, WT_PROMPT
+    je      .result
     cmp     eax, WT_DONE
     je      .done
     cmp     eax, WT_ERROR
@@ -841,13 +896,14 @@ guest_stdout:
     mov     rdi, [rcx + GR_CTX]
     lea     rsi, [r14 + 8]
     mov     edx, [r14 + 4]
+    mov     ecx, [r14]                  ; the token id
     call    rax
     test    rax, rax
     jz      .frame
     mov     rdi, rbp                    ; the receiver wants no more
     call    engine_cancel
     jmp     .frame
-.result:                                ; SCORED, HIDDEN: to the request's receiver
+.result:                                ; SCORED, HIDDEN, PROMPT: to the request's receiver
     mov     rcx, [rsp]
     test    rcx, rcx
     jz      .frame
@@ -952,6 +1008,8 @@ s_t:            db "-t", 0
 s_c:            db "-c", 0
 s_worker:       db "--worker", 0
 s_slots:        db "--slots", 0
+s_kv:           db "--kv", 0
+s_f32:          db "f32", 0
 s_model_id:     db "qwen3", 0
 s_model_id_v3:  db "qwen3.5", 0
 align 8

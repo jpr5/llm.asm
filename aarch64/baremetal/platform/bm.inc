@@ -116,11 +116,15 @@
 .equ    CFG_PEERS,      192             // tcp_peer_conns=N: the TCP per-peer cap (tcp.s)
 .equ    CFG_TCP_OFF,    200             // allow_unprotected_tcp=1: no TCP per-peer cap
 .equ    CFG_VERIFY,     208             // verify=0: no model check (verify.s)
+.equ    CFG_MODEL_SHA,  216             // model_sha256=, model_crc=, engine_version=, engine_commit=:
+.equ    CFG_MODEL_CRC,  224             // what a replay receipt says of the image (receipt.s)
+.equ    CFG_VERSION,    232
+.equ    CFG_COMMIT,     240
 .ifdef BM_SELFTEST
-.equ    CFG_SELFTEST,   216             // test image only: selftest.s
-.equ    CFG_COUNT,      28
+.equ    CFG_SELFTEST,   248             // test image only: selftest.s
+.equ    CFG_COUNT,      32
 .else
-.equ    CFG_COUNT,      27
+.equ    CFG_COUNT,      31
 .endif
 .equ    CFG_BUF_SIZE,   4096
 
@@ -183,7 +187,9 @@
 .equ    EI_VOCAB,       40              // vocabulary size (0: an engine without one, e.g. echo)
 .equ    EI_EOS,         48              // <|endoftext|>, the token embeddings pool (READY's EOS2)
 .equ    EI_VEC_SLOT,    56              // 1: SCORE and POINT run in a slot beside the others
-.equ    EI_SIZE,        64
+.equ    EI_EXACT,       64              // -> the KV cache's number format ("f32") when the engine runs in
+                                        // exact mode and reports a prompt's ids (receipts); else 0
+.equ    EI_SIZE,        72
 // struct gen_req, argument of engine_generate and engine_start
 .equ    GR_NMSG,        0
 .equ    GR_MSGS,        8               // -> MSG_SIZE bytes each
@@ -216,9 +222,21 @@
 .equ    GK_POINT,       4
 .equ    WT_SCORED,      0x85
 .equ    WT_HIDDEN,      0x87
+.equ    WT_PROMPT,      0x89
 .equ    WS_SCORED,      6               // DONE stops of SCORE and POINT
 .equ    WS_POINTED,     7
 .equ    GRF_THINK,      1
+.equ    GRF_PROMPT,     2               // GR_RESULT gets the prompt's ids first (PROMPT frames)
+// replay receipts (receipt.s): a chat job's part
+.equ    SHA_SIZE,       104             // sha256.s's state
+.equ    RC_ON,          0               // 0: no receipt asked for
+.equ    RC_NPROMPT,     8               // tokens hashed
+.equ    RC_NOUT,        16
+.equ    RC_INPUT,       24              // sha256 of the request body
+.equ    RC_PROMPT,      56              // hash states: the prompt's and the output's ids
+.equ    RC_OUTPUT,      RC_PROMPT + SHA_SIZE
+.equ    RC_SIZE,        RC_OUTPUT + SHA_SIZE
+.equ    VF_ON,          3               // g_vf_state: checking; after vf_end: verified (verify.s)
 .equ    MSG_ROLE,       0               // ROLE_*
 .equ    MSG_TEXT,       8
 .equ    MSG_LEN,        16

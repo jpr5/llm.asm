@@ -27,6 +27,7 @@ QEMU here is TCG (emulation): this checks behaviour, not speed.
 """
 
 import argparse
+import hashlib
 import http.client
 import json
 import os
@@ -751,12 +752,12 @@ REQUESTS = [
 ]
 
 
-def start_go(args, model, threads, port):
+def start_go(args, model, threads, port, extra=()):
     # -exact: the image runs the engine's default mode (no engine= line), so the front end
     # must not add --fast-prompt by itself on a host CPU that has AMX or AMD AVX-512 VNNI
     cmd = [args.go_server, "--listen", "127.0.0.1:%d" % port, "--engine", args.linux,
            "--engine-run", args.run, "--model", model, "--model-name", "qwen3", "--threads", str(threads),
-           "-exact"]
+           "-exact"] + list(extra)
     p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     end = time.time() + 120
     while time.time() < end:
@@ -913,6 +914,92 @@ VEC_SPLIT = [
     ("/v1/embeddings", "600 inputs (two frames)", {"input": [[i % 50 + 1] for i in range(600)]}),
     ("/v1/rerank", "300 documents (two frames)", {"query": "q", "documents": ["d%d" % i for i in range(300)], "top_n": 3}),
 ]
+
+
+RECEIPT_REQUESTS = [
+    ("greedy", {"messages": [U("hello world")], "max_tokens": 8, "seed": 3, "receipt": True}),
+    ("sampling, stream, usage", {"messages": [U("pick something")], "max_tokens": 8, "temperature": 0.8, "top_p": 0.9,
+                                 "seed": -7, "stream": True, "stream_options": {"include_usage": True}, "receipt": True}),
+    ("think, escapes, blanks", '{ "receipt" : true, "messages":[{"role":"system","content":"caf\\u00e9"},{"role":"user",'
+     '"content":"\\ud83d\\ude00 \\" \\n"}],"max_tokens":4,"think":true,"temperature":1e-5,"seed":9007199254740993 }'),
+    ("json_schema", {"messages": [U("the invoice")], "max_tokens": 8, "seed": 0, "response_format": RF_INVOICE, "receipt": True}),
+    ("receipt false", {"messages": [U("hello")], "max_tokens": 2, "receipt": False}),
+    ("receipt not a boolean", {"messages": [U("hello")], "receipt": 1}),
+    ("too long, stream", {"messages": [U("x " * 3000)], "stream": True, "receipt": True}),
+]
+
+
+def cmd_receipt(args):
+    """Replay receipts (docs/RECEIPTS.md): the image's receipt has the bytes of the Go front
+    end's for the same request, but for "created"; tie replay of one of them on the image; no
+    receipt in a fast mode, or when LLM.CFG's fingerprint is of another check file."""
+    fails = 0
+    model, smp = args.model[0], args.smp[-1]
+    tmp = tempfile.mkdtemp(prefix="bm-receipt-")
+    crc = os.path.join(tmp, "m.crc")
+    make_crc(args, model, crc)
+    with open(crc, "rb") as f:
+        check = f.read()[31:27:-1].hex()
+    with open(model, "rb") as f:
+        sha = hashlib.sha256(f.read()).hexdigest()
+    with open(os.path.join(tmp, "BUILD.JSON"), "w") as f:
+        json.dump({"engine": {"version": "1.2.3", "revision": "abc-dirty"}}, f)
+    cfg = ("mode=server\nmodel=model.bin\nthreads=%d\nport=8080\nname=qwen3\nmodel_sha256=%s\nengine_version=1.2.3\n"
+           "engine_commit=abc-dirty\n" % (smp, sha))
+    created = re.compile(rb'"created":[0-9]+')
+
+    def receipt(r):
+        m = re.search(rb'"receipt":(\{.*?"created":[0-9]+\})', r[2])
+        return created.sub(b"", m.group(1)) if m else None
+
+    def result(ok, name, info=""):
+        nonlocal fails
+        print("%s %-32s %s" % ("ok  " if ok else "FAIL", name, info))
+        fails += not ok
+
+    bport, gport = free_port(), free_port()
+    m = Machine(args, cfg + "engine=--exact\nmodel_crc=%s\n" % check, smp, model, args.machine[0], net_port=bport, crc=crc)
+    go = None
+    try:
+        m.wait_for(b"http: listening")
+        go = start_go(args, model, smp, gport, ("-build-manifest", os.path.join(tmp, "BUILD.JSON")))
+        for name, body in RECEIPT_REQUESTS:
+            stream = isinstance(body, dict) and body.get("stream", False)
+            a, b = (post(p, "/v1/chat/completions", body) for p in (bport, gport))
+            ra, rb = receipt(a), receipt(b)
+            same = digest(a[0], a[1], a[2], stream) == digest(b[0], b[1], b[2], stream) and ra == rb
+            want = a[0] == 200 and "receipt false" != name
+            result(same and (ra is not None) == want, name, "%d, %s" % (a[0], "%d bytes" % len(ra) if ra else "no receipt"))
+            if not same:
+                print("  bare metal %r\n  go + linux %r" % (a[2][-1500:], b[2][-1500:]))
+        req = json.dumps({"messages": [U("pick")], "max_tokens": 8, "temperature": 0.9, "receipt": True}).encode()
+        for made, on in ((gport, bport), (bport, gport)):       # a seed the server picked
+            for n, d in (("req", req), ("ans", post(made, "/v1/chat/completions", req)[2])):
+                with open(os.path.join(tmp, n), "wb") as f:
+                    f.write(d)
+            r = subprocess.run([sys.executable, os.path.join(HERE, "..", "..", "..", "scripts", "tie"), "replay",
+                                os.path.join(tmp, "ans"), os.path.join(tmp, "req"), "--url", "http://127.0.0.1:%d" % on],
+                               capture_output=True, text=True)
+            result(r.returncode == 0, "tie replay, the %s's receipt" % ("server" if made == gport else "image"),
+                   (r.stdout + r.stderr).strip()[:100])
+        if b"*** " in m.serial():
+            result(False, "no fault", m.serial().decode("latin1")[-1500:])
+    finally:
+        m.close()
+        if go:
+            go.terminate()
+            go.wait()
+    for name, extra, want in (("fast mode", "engine=--fast\nmodel_crc=%s\n" % check, b"engine=--exact"),
+                              ("another check file", "engine=--exact\nmodel_crc=00000000\n", b"model_crc=")):
+        m = Machine(args, cfg + extra, smp, model, args.machine[0], net_port=bport, crc=crc)
+        try:
+            m.wait_for(b"http: listening")
+            a = post(bport, "/v1/chat/completions", RECEIPT_REQUESTS[0][1])
+            result(a[0] == 400 and b"receipt_unavailable" in a[2] and want in a[2], name + ": refused", a[2].decode().strip()[:120])
+        finally:
+            m.close()
+    shutil.rmtree(tmp)
+    return fails
 
 
 def vec_compare(args, bport, gport):
@@ -1734,7 +1821,7 @@ def power_cut(args):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["console", "server", "echo", "power", "load", "verify"])
+    ap.add_argument("cmd", choices=["console", "server", "echo", "power", "load", "verify", "receipt"])
     ap.add_argument("--efi", required=True, help="BOOTAA64.EFI")
     ap.add_argument("--model-efi", help="power: image with the real engine for the mid-answer cases")
     ap.add_argument("--linux", help="Linux asm-llm binary of the same build mode")
@@ -1761,7 +1848,7 @@ def main():
     args.smp = [int(x) for x in args.smp.split(",")]
     args.machine = args.machine.split(";")
     fails = {"console": cmd_console, "server": cmd_server, "echo": cmd_echo, "power": cmd_power,
-             "load": cmd_load, "verify": cmd_verify}[args.cmd](args)
+             "load": cmd_load, "verify": cmd_verify, "receipt": cmd_receipt}[args.cmd](args)
     print("%s: %s" % (args.cmd, "all passed" if not fails else "%d FAILED" % fails))
     sys.exit(1 if fails else 0)
 

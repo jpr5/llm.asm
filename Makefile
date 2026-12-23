@@ -2191,6 +2191,8 @@ bench-q4-a64: $(A64_RDIR)/asm-llm $(A64_RDIR)/q8_bench
 # test-server: go vet + unit tests + an integration test that drives the real
 # A64 engine (under A64_RUN when cross) with a synthetic model; test-server-x86
 # the same with the x86 engine (x86_64 host).
+# the exact-mode contract's version (docs/EXACT.md): the server embeds the file, the bare-metal images get it here
+EXACT_VERSION := $(strip $(shell cat server/exact.version))
 SERVER_SRC := $(wildcard server/*.go server/internal/attest/*.go server/internal/modelcrc/*.go) server/go.mod server/exact.version
 # Without HOME (cloud-init, some CI runners) go has no build cache directory.
 GO_ENV     := $(if $(HOME)$(GOCACHE),,GOCACHE=$(abspath $(BUILD))/gocache)
@@ -2447,7 +2449,7 @@ BM_DIR      := $(A64_DIR)/baremetal
 BM_BUILD    := $(A64_BUILD)/bm
 BM_ENGINE   ?= asmllm
 BM_PLAT_SRC := pe efi cfg util acpi console kernel mmu smp main boot power pci nic virtio_net ena ena_mmio gvnic gvnic_mmio smmu \
-               hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata siphash verify sha256
+               hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata siphash verify sha256 receipt
 BM_PLAT_OBJS := $(foreach o,$(BM_PLAT_SRC),$(BM_BUILD)/platform/$(o).o)
 BM_ASMLLM   := $(BM_BUILD)/engine/linux_abi.o $(BM_BUILD)/engine/asmllm.o \
                $(subst $(A64_BUILD)/transformer.o,$(BM_BUILD)/engine/transformer.o,$(subst @MM@,,$(filter-out @MM@,$(A64_P1_TMPL))))
@@ -2457,7 +2459,7 @@ BM_ENG_asmllm-dual  := $(BM_ASMLLM) $(A64_DDIR)/matmul.o
 BM_ENG_echo := $(BM_BUILD)/engine/echo.o
 BM_TAG      := $(BM_ENGINE)$(if $(filter asmllm,$(BM_ENGINE)),-$(A64_MODE))
 BM_EFI      := $(BM_BUILD)/$(BM_TAG)/BOOTAA64.EFI
-BM_ASFLAGS  := -march=armv8.2-a+lse -I$(BM_DIR)/platform
+BM_ASFLAGS  := -march=armv8.2-a+lse -I$(BM_DIR)/platform --defsym TIE_EXACT_VERSION=$(EXACT_VERSION)
 BM_CFG      ?= $(BM_DIR)/llm.cfg
 BM_SMP      ?= 4
 BM_RAM      ?= 2G
@@ -2479,6 +2481,7 @@ $(BM_BUILD)/platform/%.o: $(BM_DIR)/platform/%.s $(BM_DIR)/platform/bm.inc $(BM_
 	@mkdir -p $(dir $@)
 	$(A64_AS) $(BM_ASFLAGS) $< -o $@
 $(BM_BUILD)/platform/fmt.o: $(BM_DIR)/platform/pow10.inc
+$(BM_BUILD)/platform/receipt.o: server/exact.version
 
 $(BM_BUILD)/engine/%.o: $(BM_DIR)/engine/%.s $(BM_DIR)/platform/bm.inc
 	@mkdir -p $(dir $@)
@@ -3114,6 +3117,13 @@ test-fmt-a64: $(BM_BUILD)/fmt_drv
 	$(PYTHON) scripts/gen_pow10.py --check
 	$(PYTHON) $(BM_DIR)/tests/fmt_test.py --bin $(BM_BUILD)/fmt_drv --run "$(A64_RUN)" --n $(FMT_N) --go $(GO)
 
+# Replay receipts from the image: the Go front end's bytes, tie replay, the refusals
+.PHONY: test-baremetal-receipt-a64
+test-baremetal-receipt-a64: $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI $(A64_DUAL_TARGET) $(BUILD)/server/server $(WORKER_DEP)
+	$(PYTHON) $(BM_TEST_PY) receipt --efi $(BM_BUILD)/asmllm-dual/BOOTAA64.EFI --linux $(A64_DUAL_TARGET) \
+		--run "$(A64_RUN)" --model $(firstword $(BM_TEST_MODELS)) --smp $(BM_TEST_SMP) \
+		--go-server $(BUILD)/server/server
+
 # platform/sha256.s against the official vectors and hashlib, as a Linux program
 .PHONY: test-sha256-a64
 $(BM_BUILD)/sha256_drv.o: $(BM_DIR)/tests/sha256_drv.s
@@ -3219,15 +3229,16 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-baremetal-c
 BMX_DIR      := x86/baremetal
 BMX_BUILD    := $(BUILD)/x86/bm
 BMX_ENGINE   ?= echo
-BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock smp boot main pci pci_assign nic ena ena_mmio gvnic gvnic_mmio virtio_net hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata power siphash verify sha256
+BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock smp boot main pci pci_assign nic ena ena_mmio gvnic gvnic_mmio virtio_net hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata power siphash verify sha256 receipt
 BMX_PLAT_OBJS := $(foreach o,$(BMX_PLAT_SRC),$(BMX_BUILD)/platform/$(o).o)
 $(BMX_BUILD)/platform/fmt.o: $(BMX_DIR)/platform/pow10.inc
+$(BMX_BUILD)/platform/receipt.o: server/exact.version
 BMX_ENG_echo := $(BMX_BUILD)/engine/echo.o
 BMX_ENG_asmllm := $(BMX_BUILD)/engine/linux_abi.o $(BMX_BUILD)/engine/asmllm.o $(P1_OBJS)
 # the Qwen3.5 build of the engine (-DQWEN35=1, build/q35): Qwen3.5 .asmbin v3 and qwen35 GGUF files
 BMX_ENG_asmllm-qwen35 := $(BMX_BUILD)/engine/linux_abi.o $(BMX_BUILD)/engine/asmllm.o $(Q35_OBJS)
 BMX_EFI      := $(BMX_BUILD)/$(BMX_ENGINE)/BOOTX64.EFI
-BMX_NASM     := $(NASM) -f elf64 -I$(BMX_DIR)/platform/
+BMX_NASM     := $(NASM) -f elf64 -I$(BMX_DIR)/platform/ -DTIE_EXACT_VERSION='"$(EXACT_VERSION)"'
 X86_LD       ?= $(if $(filter x86_64,$(HOST_ARCH)),ld,x86_64-linux-gnu-ld)
 # how to run the x86-64 Linux test programs (an emulator on another host)
 BMX_MOCK_RUN ?= $(if $(filter x86_64,$(HOST_ARCH)),,qemu-x86_64)
@@ -3385,6 +3396,12 @@ test-baremetal-modes-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(WORKER_DEP
 # BMX_VEC_SPLIT=--vec-split: the embeddings / rerank requests of two frames too
 # (minutes under TCG; CI passes it with KVM)
 BMX_VEC_SPLIT ?=
+# Replay receipts from the image: the Go front end's bytes, tie replay, the refusals
+.PHONY: test-baremetal-receipt-x86
+test-baremetal-receipt-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(BUILD)/server/server $(WORKER_DEP)
+	$(PYTHON) $(BM_TEST_PY) receipt $(BMX_TEST_ENG) --model $(firstword $(BM_TEST_MODELS)) \
+		--smp $(BM_TEST_SMP) --go-server $(BUILD)/server/server
+
 # platform/sha256.asm against the official vectors and hashlib, as a Linux program (qemu-x86_64
 # -cpu max has the SHA extensions where the host has not: BMX_MOCK_RUN)
 .PHONY: test-sha256-x86

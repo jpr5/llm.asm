@@ -566,6 +566,14 @@ if command -v mkfs.fat >/dev/null && command -v mcopy >/dev/null && command -v s
 	check "raw-image: manifest says no token" grep -q '"token_baked":false' "$RI.json"
 	MTOOLS_SKIP_CHECK=1 mcopy -n -i "$RI@@1048576" ::/MODEL.CRC "$T/raw.crc" 2>/dev/null || :
 	check "raw-image: MODEL.CRC on the volume checks MODEL.BIN" python3 "$SRC/scripts/tiecrc.py" check --crc "$T/raw.crc" "$RAWW"
+	check "raw-image: LLM.CFG has the model's sha256 and MODEL.CRC's own CRC" python3 -c "
+import hashlib, sys
+cfg = dict(l.split('=', 1) for l in sys.stdin.read().split() if '=' in l)
+crc = open('$T/raw.crc', 'rb').read()
+assert cfg['model_sha256'] == hashlib.sha256(open('$RAWW', 'rb').read()).hexdigest()
+assert cfg['model_crc'] == '%08x' % int.from_bytes(crc[28:32], 'little') and cfg['engine_version'] and cfg['engine_commit']" <<CFG
+$(MTOOLS_SKIP_CHECK=1 mtype -i "$RI@@1048576" ::/LLM.CFG)
+CFG
 
 	runs env WEIGHTS="$RAWW" STEPS=sign sh "$D/raw-image.sh" "$ROW"
 	check "raw-image sign outside Actions without a key: refused" rc_not0

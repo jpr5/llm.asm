@@ -6,7 +6,7 @@
 ;   an array of {"type":"text","text":...}), max_tokens,
 ;   max_completion_tokens, temperature, top_p, seed, stream,
 ;   stream_options.include_usage, think, chat_template_kwargs.enable_thinking,
-;   model; n must be 1; stop, tools and logprobs are refused.
+;   model, receipt; n must be 1; stop, tools and logprobs are refused.
 ;
 ; The request is parsed in place (strings are unescaped where they lie in the
 ; body) and becomes a job of its connection (below), started in an engine
@@ -37,8 +37,10 @@ extern g_cfg, g_engine_info, g_power_cut, s_ct_json, s_t_invalid
 
 section .text
 global api_chat, api_init, api_tick, api_sched, api_has_job, api_stop
-global api_cancel_all, api_active, api_abort_all, job_out, g_stopping, g_reply_job
+global api_cancel_all, api_active, api_abort_all, job_out, g_stopping, g_reply_job, g_gen
 global api_vec_job, job_of, gen_error, js_ws, js_str, js_null, js_bool, js_num, js_skip, js_raw
+extern rc_unavailable, rc_begin, rc_prompt, rc_token, rc_write
+extern sha256_init, sha256_update, sha256_final
 extern api_vec, vec_done, vec_finalize, vec_path
 
 ; if the key (r14, length r15) is %1, go to %2
@@ -115,6 +117,16 @@ api_chat:
     mov     edx, C_SIZE
     call    k_memset
     mov     qword [rel c_think_kw], -1
+    lea     rdi, [rel c_sha]            ; the body as received: the parser
+    call    sha256_init                 ; unescapes strings where they lie
+    lea     rdi, [rel c_sha]
+    mov     rsi, r12
+    mov     rdx, r13
+    sub     rdx, r12
+    call    sha256_update
+    lea     rdi, [rel c_sha]
+    lea     rsi, [rel c_input]
+    call    sha256_final
 
     WS
     EXPECT  '{'
@@ -154,6 +166,7 @@ api_chat:
     KEY     "logprobs", .k_logprobs
     KEY     "model", .k_model
     KEY     "response_format", .k_rfmt
+    KEY     "receipt", .k_receipt
     call    js_skip
     test    eax, eax
     jnz     .bad_json
@@ -223,6 +236,12 @@ api_chat:
     test    edx, edx
     jz      .bad_json
     mov     [rel c_think], rax
+    jmp     .next
+.k_receipt:
+    call    js_bool
+    test    edx, edx
+    jz      .bad_json
+    mov     [rel c_receipt], rax
     jmp     .next
 .k_logprobs:
     call    js_bool
@@ -896,7 +915,10 @@ api_chat:
     mov     rax, [rel c_seed]
     cmp     qword [rel c_has_seed], 0
     jne     .seed_set
-    call    rand64
+    call    rand64                      ; below 2^53: every JSON reader keeps it
+    shr     rax, 11
+    mov     ecx, 1
+    cmovz   rax, rcx
 .seed_set:
     mov     [rbp + GR_SEED], rax
     mov     rax, [rel c_think]
@@ -905,6 +927,22 @@ api_chat:
     cmovne  rax, rcx
     and     eax, 1
     mov     [rbp + GR_FLAGS], rax
+    mov     qword [rbp + GR_RESULT], 0
+    cmp     qword [rel c_receipt], 0
+    je      .rc_ok
+    call    rc_unavailable
+    test    rax, rax
+    jz      .rc_on
+    mov     r8, rax
+    mov     edi, 400
+    lea     rdx, [rel s_rc_code]
+    lea     rcx, [rel s_rc_param]
+    jmp     .fail
+.rc_on:
+    or      qword [rbp + GR_FLAGS], GRF_PROMPT
+    lea     rax, [rel rc_result]
+    mov     [rbp + GR_RESULT], rax
+.rc_ok:
     mov     rax, [rel c_nmsg]
     mov     [rbp + GR_NMSG], rax
     lea     rax, [rel c_msgs]
@@ -995,8 +1033,9 @@ api_chat:
 %if J_GR + GR_SIZE > J_VKIND
 %error "J_GR"
 %endif
+%define J_RC            (J_MSGS + MAX_MESSAGES * MSG_SIZE) ; its receipt (RC_SIZE); chat jobs only
 %define J_SIZE          8192
-%if J_MSGS + MAX_MESSAGES * MSG_SIZE > J_SIZE
+%if J_RC + RC_SIZE > J_SIZE
 %error "J_SIZE"
 %endif
 %if T_SIZE != 128
@@ -1010,7 +1049,7 @@ api_chat:
 %define JF_USAGE        2
 %define JF_GONE         4               ; the client left or stalled: cancelled, no answer
 %define JF_OVER         8               ; its answer buffer filled, or it stalled: reset
-%define JF_DEFER        16              ; a structured stream: its head waits for the first token
+%define JF_DEFER        16              ; a structured stream, or one with a receipt: its head waits for the first token
 %define OUT_SIZE        4194304         ; the largest answer (as RESP_SIZE of http.asm)
 %define DEF_QUEUE       16              ; half the connections; a one-slot model still takes 6 at once
 %define SEND_STALL_NS   10000000000     ; a client may leave its send buffer full this long
@@ -1166,8 +1205,21 @@ job_new:
     mov     rcx, [rel c_usage]
     and     ecx, 1
     lea     rax, [rax + rcx * 2]
+    mov     qword [r13 + J_RC + RC_ON], 0
+    cmp     qword [rel c_receipt], 0
+    je      .norc
+    push    rax
+    sub     rsp, 8
+    lea     rdi, [r13 + J_RC]
+    lea     rsi, [rel c_input]
+    call    rc_begin
+    add     rsp, 8
+    pop     rax
+    jmp     .defer                      ; as the Go server: refused with a 400
+.norc:
     cmp     dword [r13 + J_GR + GR_GKIND], 0 ; a schema may yet be refused: a 400,
     je      .flags                      ; not a stream, until the first token
+.defer:
     test    eax, JF_STREAM
     jz      .flags
     or      eax, JF_DEFER
@@ -1666,7 +1718,18 @@ job_flush:
     pop     rbx
     ret
 
-; api_emit(rdi = job, rsi = bytes, rdx = n) -> rax = nonzero: stop: the
+; rc_result(rdi = job, esi = type, rdx = payload, ecx = length): the engine's
+; PROMPT frames, into the job's receipt
+rc_result:
+    cmp     esi, WT_PROMPT
+    jne     .r
+    add     rdi, J_RC
+    mov     rsi, rdx
+    mov     edx, ecx
+    jmp     rc_prompt
+.r: ret
+
+; api_emit(rdi = job, rsi = bytes, rdx = n, ecx = token id) -> rax = nonzero: stop: the
 ; engine's output for the job, into its text and (streams) its answer buffer
 api_emit:
     push    rbx
@@ -1677,6 +1740,13 @@ api_emit:
     mov     rbx, rdi
     mov     r12, rsi
     mov     r13, rdx
+    cmp     qword [rbx + J_RC + RC_ON], 0
+    je      .enter
+    lea     rdi, [rbx + J_RC]
+    mov     esi, ecx
+    call    rc_token
+    mov     rdi, rbx
+.enter:
     call    job_enter
     test    qword [rbx + J_FLAGS], JF_DEFER
     jz      .go
@@ -1752,6 +1822,7 @@ job_finalize:
     cmp     qword [rel g_power_cut], 0  ; cut by a stop request: answer
     je      .gone                       ; with what there is ("length")
     mov     qword [rbp + GR_STOP], GS_LENGTH
+    mov     qword [r15 + J_RC + RC_ON], 0 ; cut short: it cannot be replayed
 .whole:
     mov     edi, 1
     call    utf8_push
@@ -1770,6 +1841,14 @@ job_finalize:
     call    ob_tail
     mov     edi, ','
     call    ob_c
+    cmp     qword [r15 + J_RC + RC_ON], 0
+    je      .usage
+    lea     rdi, [r15 + J_RC]
+    mov     rsi, [r15 + J_CREATED]
+    call    rc_write
+    mov     edi, ','
+    call    ob_c
+.usage:
     call    ob_usage
     lea     rdi, [rel s_r_end]
     call    ob_s
@@ -1828,6 +1907,7 @@ job_finalize:
     cmp     qword [rel g_power_cut], 0  ; cut by a stop request: answer
     je      .gone                       ; with what there is ("length")
     mov     qword [rbp + GR_STOP], GS_LENGTH
+    mov     qword [r15 + J_RC + RC_ON], 0
 .s_rest:
     mov     edi, 1                      ; what is left of a cut-off sequence
     call    utf8_push
@@ -1846,7 +1926,7 @@ job_finalize:
     lea     rdi, [rel s_c_end]
     call    ob_s
     cmp     qword [rel c_usage], 0
-    je      .s_end
+    je      .s_receipt
     lea     rdi, [rel s_c_usage]
     call    ob_s
     lea     rdi, [rel s_o_chunk]
@@ -1854,6 +1934,20 @@ job_finalize:
     mov     edi, ','
     call    ob_c
     call    ob_usage
+    lea     rdi, [rel s_c_end]
+    call    ob_s
+.s_receipt:                             ; the receipt's chunk, the last one
+    cmp     qword [r15 + J_RC + RC_ON], 0
+    je      .s_end
+    lea     rdi, [rel s_c_usage]
+    call    ob_s
+    lea     rdi, [rel s_o_chunk]
+    call    ob_tail
+    mov     edi, ','
+    call    ob_c
+    lea     rdi, [r15 + J_RC]
+    mov     rsi, [r15 + J_CREATED]
+    call    rc_write
     lea     rdi, [rel s_c_end]
     call    ob_s
 .s_end:
@@ -2809,6 +2903,8 @@ s_o_chunk:      db "chat.completion.chunk", 0
 s_r_a:          db `{"choices":[{"finish_reason":`, 0
 s_r_b:          db `,"index":0,"message":{"content":`, 0
 s_r_c:          db `,"role":"assistant"}}],`, 0
+s_rc_code:      db "receipt_unavailable", 0
+s_rc_param:     db "receipt", 0
 s_r_end:        db `}\n`, 0
 s_t_created:    db `"created":`, 0
 s_t_id:         db `,"id":"chatcmpl-`, 0
@@ -2855,6 +2951,7 @@ c_usage:        resq 1
 c_think:        resq 1
 c_think_kw:     resq 1
 c_logprobs:     resq 1
+c_receipt:      resq 1
 c_n_bad:        resq 1
 c_stop_bad:     resq 1
 c_tools_bad:    resq 1
@@ -2868,6 +2965,8 @@ c_rf_js_ok:     resq 1                  ; json_schema: an object; name, strict o
 c_rf_schema:    resq 1                  ; the schema's JSON text in the body, or 0
 c_rf_schema_len: resq 1
 C_SIZE          equ $ - c_state
+c_input:        resb 32                 ; sha256 of the request body
+c_sha:          resb SHA_SIZE
 c_created:      resq 1
 c_rng:          resq 1
 c_id:           resb 32

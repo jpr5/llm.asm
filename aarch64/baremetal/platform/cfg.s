@@ -50,6 +50,11 @@
 //                         TIE_ALLOW_UNPROTECTED_TCP in the user data wins
 //   verify=0            no model check: the payload file is not compared with
 //                         its check file (MODEL.CRC beside MODEL.BIN; verify.s)
+//   model_sha256=HEX, model_crc=HEX, engine_version=V, engine_commit=C
+//                         what a replay receipt says of the image (receipt.s),
+//                         written by scripts/dist/raw-image.sh: the payload
+//                         file's sha256, and the CRC at offset 28 of the
+//                         MODEL.CRC made with it
 // ============================================================================
 
         .include "bm.inc"
@@ -161,6 +166,10 @@ cfg_keys:                                       // order = CFG_* offsets
         .asciz  "tcp_peer_conns"
         .asciz  "allow_unprotected_tcp"
         .asciz  "verify"
+        .asciz  "model_sha256"
+        .asciz  "model_crc"
+        .asciz  "engine_version"
+        .asciz  "engine_commit"
 .ifdef BM_SELFTEST
         .asciz  "selftest"
 .endif

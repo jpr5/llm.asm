@@ -32,6 +32,7 @@
         .equ    WF_THINK,       2
         .equ    WF_SEED,        4
         .equ    WF_GRAMMAR,     32
+        .equ    WF_PROMPT,      64
         .equ    WE_SCHEMA,      14
         .equ    SEG_TOKENS,     1
         .equ    SEG_TEXT,       2
@@ -406,7 +407,32 @@ engine_info:
         cmp     x9, #2
         csinc   x11, x11, xzr, hs
         str     x11, [x0, #EI_VEC_SLOT]
-        ret
+        // exact mode (q8_exact, set by the engine's mode_settle): the KV
+        // cache's number format, --kv among the engine= words or f32
+        str     xzr, [x0, #EI_EXACT]
+        LDG     x9, q8_exact
+        cbz     x9, 5f
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        str     x21, [sp, #32]
+        mov     x19, x0
+        ADRL    x20, g_argv
+        ADRL    x21, s_f32
+2:      ldr     x0, [x20], #8
+        cbz     x0, 4f
+        ADRL    x1, s_kv
+        bl      str_eq
+        cbz     x0, 2b
+        ldr     x9, [x20]
+        cmp     x9, #0
+        csel    x21, x21, x9, eq
+        b       2b
+4:      str     x21, [x19, #EI_EXACT]
+        ldp     x19, x20, [sp, #16]
+        ldr     x21, [sp, #32]
+        ldp     x29, x30, [sp], #48
+5:      ret
         .size engine_info, . - engine_info
 
 // engine_slots() -> x0 = requests engine_start can run at once (the engine's
@@ -565,7 +591,10 @@ build_generate:
 7:      ldr     w10, [x19, #GR_GKIND]
         cbz     w10, 71f
         orr     w9, w9, #WF_GRAMMAR
-71:     str     w9, [x24, #8]
+71:     ldr     x10, [x19, #GR_FLAGS]
+        tbz     x10, #1, 72f                    // GRF_PROMPT
+        orr     w9, w9, #WF_PROMPT
+72:     str     w9, [x24, #8]
         ldr     x9, [x19, #GR_MAX_TOKENS]
         str     w9, [x24, #12]
         ldr     x9, [x19, #GR_TEMP]             // temperature, top_p
@@ -887,6 +916,8 @@ guest_stdout:
         b.eq    .Lresult
         cmp     w9, #WT_HIDDEN
         b.eq    .Lresult
+        cmp     w9, #WT_PROMPT
+        b.eq    .Lresult
         cmp     w9, #WT_DONE
         b.eq    .Ldone
         cmp     w9, #WT_ERROR
@@ -933,12 +964,13 @@ guest_stdout:
         ldr     x0, [x26, #GR_CTX]
         add     x1, x25, #8
         ldr     w2, [x25, #4]
+        ldr     w3, [x25]                       // the token id
         blr     x9
         cbz     x0, 1b
         mov     x0, x27                         // the receiver wants no more
         bl      engine_cancel
         b       1b
-.Lresult:                                       // SCORED, HIDDEN: to the request's receiver
+.Lresult:                                       // SCORED, HIDDEN, PROMPT: to the request's receiver
         cbz     x26, 1b
         ldr     x10, [x26, #GR_RESULT]
         cbz     x10, 1b
@@ -1031,6 +1063,8 @@ s_worker:       .asciz "--worker"
 s_kernel:       .asciz "--kernel"
 s_q4kernel:     .asciz "--q4-kernel"
 s_exact:        .asciz "--exact"
+s_kv:           .asciz "--kv"
+s_f32:          .asciz "f32"
 s_fast:         .asciz "--fast"
 s_fastp:        .asciz "--fast-prompt"
 s_fastn:        .asciz "--fast-native"

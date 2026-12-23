@@ -136,6 +136,16 @@ step_build() {
 		say "# note: no go here: scripts/tiecrc.py writes MODEL.CRC (about 10 MB/s)"
 		run python3 "$REPO/scripts/tiecrc.py" write -o "$OUT/MODEL.CRC" "$WEIGHTS"
 	fi
+	# what a replay receipt says of the image (docs/RECEIPTS.md): the model's
+	# sha256, tied to the check file by that file's own CRC (its bytes 28..31,
+	# little-endian), and the engine's version and commit
+	say "# LLM.CFG gets model_sha256=, model_crc=, engine_version= and engine_commit= (replay receipts)"
+	if [ -z "$DRY_RUN" ]; then
+		# shellcheck disable=SC2046
+		set -- $(od -An -tx1 -j28 -N4 "$OUT/MODEL.CRC")
+		printf 'model_sha256=%s\nmodel_crc=%s\nengine_version=%s\nengine_commit=%s\n' \
+			"$SHA" "$4$3$2$1" "$VERSION" "$REVISION" >> "$CFG"
+	fi
 	run env "LICENSES_DIR=$OUT/licenses" "BOOT_NAME=$BOOT" "MODEL_CRC=$OUT/MODEL.CRC" sh "$REPO/aarch64/baremetal/mkimage.sh" "$IMG" "$EFI" "$CFG" "$WEIGHTS" MODEL.BIN
 	if [ -n "$DRY_RUN" ]; then
 		say "+ write $IMG.sha256 and $IMG.json"

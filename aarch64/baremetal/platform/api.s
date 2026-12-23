@@ -6,7 +6,7 @@
 //   an array of {"type":"text","text":...}), max_tokens,
 //   max_completion_tokens, temperature, top_p, seed, stream,
 //   stream_options.include_usage, think, chat_template_kwargs.enable_thinking,
-//   model, response_format (structured output: text, json_object or
+//   model, receipt, response_format (structured output: text, json_object or
 //   json_schema; the engine compiles the schema); n must be 1; stop, tools
 //   and logprobs are refused.
 //
@@ -88,6 +88,15 @@ api_chat:
         bl      k_memset
         mov     x9, #-1
         STG     x9, c_think_kw
+        ADRL    x0, c_sha                       // the body as received: the parser
+        bl      sha256_init                     // unescapes strings where they lie
+        ADRL    x0, c_sha
+        mov     x1, x26
+        sub     x2, x27, x26
+        bl      sha256_update
+        ADRL    x0, c_sha
+        ADRL    x1, c_input
+        bl      sha256_final
 
         WS
         EXPECT  '{'
@@ -125,6 +134,7 @@ api_chat:
         KEY     "logprobs", .Lk_logprobs
         KEY     "model", .Lk_model
         KEY     "response_format", .Lk_rfmt
+        KEY     "receipt", .Lk_receipt
         bl      js_skip
         cbnz    x0, .Lbad_json
 .Lnext: WS
@@ -194,6 +204,11 @@ api_chat:
         bl      js_bool
         cbz     x1, .Lbad_json
         STG     x0, c_think
+        b       .Lnext
+.Lk_receipt:
+        bl      js_bool
+        cbz     x1, .Lbad_json
+        STG     x0, c_receipt
         b       .Lnext
 .Lk_logprobs:
         bl      js_bool
@@ -785,8 +800,10 @@ api_chat:
         LDG     x9, c_seed
         LDG     w10, c_has_seed
         cbnz    w10, 12f
-        bl      rand64
-        mov     x9, x0
+        bl      rand64                          // below 2^53: every JSON reader keeps it
+        lsr     x9, x0, #11
+        cmp     x9, #0
+        cinc    x9, x9, eq
 12:     str     x9, [x22, #GR_SEED]
         LDG     x9, c_think
         LDG     x10, c_think_kw
@@ -794,7 +811,22 @@ api_chat:
         csel    x9, x9, x10, eq
         and     x9, x9, #1
         str     x9, [x22, #GR_FLAGS]
-        LDG     x9, c_nmsg
+        str     xzr, [x22, #GR_RESULT]
+        LDG     x9, c_receipt
+        cbz     x9, 122f
+        bl      rc_unavailable
+        cbz     x0, 121f
+        mov     x4, x0
+        mov     w0, #400
+        ADRL    x2, s_rc_code
+        ADRL    x3, s_rc_param
+        b       .Lfail
+121:    ldr     x9, [x22, #GR_FLAGS]
+        orr     x9, x9, #GRF_PROMPT
+        str     x9, [x22, #GR_FLAGS]
+        ADRL    x9, rc_result
+        str     x9, [x22, #GR_RESULT]
+122:    LDG     x9, c_nmsg
         str     x9, [x22, #GR_NMSG]
         ADRL    x9, c_msgs
         str     x9, [x22, #GR_MSGS]
@@ -882,8 +914,9 @@ api_chat:
         .if     J_GR + GR_SIZE > J_VKIND
         .error  "J_GR"
         .endif
+        .equ    J_RC,           J_MSGS + MAX_MESSAGES * MSG_SIZE // its receipt (RC_SIZE); chat jobs only
         .equ    J_SIZE,         8192
-        .if     J_MSGS + MAX_MESSAGES * MSG_SIZE > J_SIZE
+        .if     J_RC + RC_SIZE > J_SIZE
         .error  "J_SIZE"
         .endif
         .if     T_SIZE != 128
@@ -897,13 +930,13 @@ api_chat:
         .equ    JF_USAGE,       2
         .equ    JF_GONE,        4               // the client left or stalled: cancelled, no answer
         .equ    JF_OVER,        8               // its answer buffer filled, or it stalled: reset
-        .equ    JF_DEFER,       16              // a structured stream: its head waits for the first token
+        .equ    JF_DEFER,       16              // a structured stream, or one with a receipt: its head waits for the first token
         .equ    OUT_SIZE,       4194304         // the largest answer (as RESP_SIZE of http.s)
         .equ    DEF_QUEUE,      16              // half the connections; a one-slot model still takes 6 at once
         .equ    SEND_STALL_NS,  10000000000     // a client may leave its send buffer full this long
 
         .global api_init, api_tick, api_sched, api_has_job, api_stop, api_cancel_all
-        .global api_active, api_abort_all, g_stopping, g_reply_job
+        .global api_active, api_abort_all, g_stopping, g_reply_job, g_gen
         .global api_vec_job, job_of, gen_error, js_ws, js_str, js_null, js_bool, js_num, js_skip, js_raw
 
 // api_init(): two answer buffer pairs per engine slot, the queue limit
@@ -1054,13 +1087,21 @@ job_new:
         str     x9, [x20, #J_GR + GR_EMIT]
         str     x20, [x20, #J_GR + GR_CTX]
         str     xzr, [x20, #J_GR + GR_POLL]
-        LDG     x9, c_stream
+        LDG     x21, c_receipt
+        str     xzr, [x20, #J_RC + RC_ON]
+        cbz     x21, 3f
+        mov     x9, #J_RC
+        add     x0, x20, x9
+        ADRL    x1, c_input
+        bl      rc_begin
+3:      LDG     x9, c_stream
         LDG     x10, c_usage
         and     x9, x9, #1
         and     x10, x10, #1
         orr     x9, x9, x10, lsl #1
         ldr     w10, [x20, #J_GR + GR_GKIND]    // a schema may yet be refused: a 400,
-        cmp     w10, #0                         // not a stream, until the first token
+        orr     w10, w10, w21                   // not a stream, until the first token
+        cmp     w10, #0                         // (a receipt: as the Go server)
         ccmp    x9, #0, #4, ne
         and     x10, x9, #1
         orr     x10, x9, x10, lsl #4
@@ -1528,7 +1569,19 @@ job_flush:
 9:      LEAVE
         .ltorg
 
-// api_emit(x0 = job, x1 = bytes, x2 = n) -> x0 = nonzero: stop: the engine's
+// rc_result(x0 = job, x1 = type, x2 = payload, x3 = length): the engine's PROMPT
+// frames, into the job's receipt
+rc_result:
+        cmp     x1, #WT_PROMPT
+        b.ne    1f
+        mov     x9, #J_RC
+        add     x0, x0, x9
+        mov     x1, x2
+        mov     x2, x3
+        b       rc_prompt
+1:      ret
+
+// api_emit(x0 = job, x1 = bytes, x2 = n, w3 = token id) -> x0 = nonzero: stop: the engine's
 // output for the job, into its text and (streams) its answer buffer
 api_emit:
         stp     x29, x30, [sp, #-48]!
@@ -1538,7 +1591,14 @@ api_emit:
         mov     x19, x0
         mov     x20, x1
         mov     x21, x2
-        bl      job_enter
+        ldr     x9, [x19, #J_RC + RC_ON]
+        cbz     x9, 4f
+        mov     x9, #J_RC
+        add     x0, x19, x9
+        mov     w1, w3
+        bl      rc_token
+        mov     x0, x19
+4:      bl      job_enter
         ldr     x9, [x19, #J_FLAGS]
         tbz     x9, #4, 3f
         and     x9, x9, #~JF_DEFER
@@ -1603,6 +1663,7 @@ job_finalize:
         cbz     x9, .Ljf_gone                   // with what there is ("length")
         mov     x9, #GS_LENGTH
         str     x9, [x22, #GR_STOP]
+        str     xzr, [x28, #J_RC + RC_ON]       // cut short: it cannot be replayed
 2:      mov     w0, #1
         bl      utf8_push
         bl      ob_reset
@@ -1620,7 +1681,15 @@ job_finalize:
         bl      ob_tail
         mov     w0, #','
         bl      ob_c
-        bl      ob_usage
+        ldr     x9, [x28, #J_RC + RC_ON]
+        cbz     x9, 21f
+        mov     x9, #J_RC
+        add     x0, x28, x9
+        ldr     x1, [x28, #J_CREATED]
+        bl      rc_write
+        mov     w0, #','
+        bl      ob_c
+21:     bl      ob_usage
         ADRL    x0, s_r_end
         bl      ob_s
         mov     w0, #200
@@ -1679,6 +1748,7 @@ job_finalize:
         cbz     x9, .Ljf_gone                   // with what there is ("length")
         mov     x9, #GS_LENGTH
         str     x9, [x22, #GR_STOP]
+        str     xzr, [x28, #J_RC + RC_ON]
 11:     mov     w0, #1                          // what is left of a cut-off sequence
         bl      utf8_push
         LDG     x9, g_utf_len
@@ -1695,7 +1765,7 @@ job_finalize:
         ADRL    x0, s_c_end
         bl      ob_s
         LDG     x9, c_usage
-        cbz     x9, 3f
+        cbz     x9, 21f
         ADRL    x0, s_c_usage
         bl      ob_s
         ADRL    x0, s_o_chunk
@@ -1703,6 +1773,20 @@ job_finalize:
         mov     w0, #','
         bl      ob_c
         bl      ob_usage
+        ADRL    x0, s_c_end
+        bl      ob_s
+21:     ldr     x9, [x28, #J_RC + RC_ON]        // the receipt's chunk, the last one
+        cbz     x9, 3f
+        ADRL    x0, s_c_usage
+        bl      ob_s
+        ADRL    x0, s_o_chunk
+        bl      ob_tail
+        mov     w0, #','
+        bl      ob_c
+        mov     x9, #J_RC
+        add     x0, x28, x9
+        ldr     x1, [x28, #J_CREATED]
+        bl      rc_write
         ADRL    x0, s_c_end
         bl      ob_s
 3:      ADRL    x0, s_done
@@ -2560,6 +2644,8 @@ s_o_chunk:      .asciz "chat.completion.chunk"
 s_r_a:          .asciz "{\"choices\":[{\"finish_reason\":"
 s_r_b:          .asciz ",\"index\":0,\"message\":{\"content\":"
 s_r_c:          .asciz ",\"role\":\"assistant\"}}],"
+s_rc_code:      .asciz "receipt_unavailable"
+s_rc_param:     .asciz "receipt"
 s_r_end:        .asciz "}\n"
 s_t_created:    .asciz "\"created\":"
 s_t_id:         .asciz ",\"id\":\"chatcmpl-"
@@ -2611,6 +2697,7 @@ c_usage:        .quad 0
 c_think:        .quad 0
 c_think_kw:     .quad 0
 c_logprobs:     .quad 0
+c_receipt:      .quad 0
 c_n_bad:        .quad 0
 c_stop_bad:     .quad 0
 c_tools_bad:    .quad 0
@@ -2624,6 +2711,8 @@ c_rf_js_ok:     .quad 0                         // json_schema: an object; name,
 c_rf_schema:    .quad 0                         // the schema's JSON text in the body, or 0
 c_rf_schema_len: .quad 0
         .equ    C_SIZE, . - c_state
+c_input:        .skip 32                        // sha256 of the request body
+c_sha:          .skip SHA_SIZE
 c_created:      .quad 0
 c_rng:          .quad 0
 c_id:           .skip 32

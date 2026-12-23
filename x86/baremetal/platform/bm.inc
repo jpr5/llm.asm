@@ -103,11 +103,15 @@ default rel
 %define CFG_PEERS       208             ; tcp_peer_conns=N: the TCP per-peer cap (tcp.asm)
 %define CFG_TCP_OFF     216             ; allow_unprotected_tcp=1: no TCP per-peer cap
 %define CFG_VERIFY      224             ; verify=0: no model check (verify.asm)
+%define CFG_MODEL_SHA   232             ; model_sha256=, model_crc=, engine_version=, engine_commit=:
+%define CFG_MODEL_CRC   240             ; what a replay receipt says of the image (receipt.asm)
+%define CFG_VERSION     248
+%define CFG_COMMIT      256
 %ifdef BM_SELFTEST
-%define CFG_SELFTEST    232             ; test image only: selftest.asm
-%define CFG_COUNT       30
+%define CFG_SELFTEST    264             ; test image only: selftest.asm
+%define CFG_COUNT       34
 %else
-%define CFG_COUNT       29
+%define CFG_COUNT       33
 %endif
 %define CFG_BUF_SIZE    4096
 
@@ -160,7 +164,9 @@ default rel
 %define EI_VOCAB        40              ; vocabulary size (0: an engine without one, e.g. echo)
 %define EI_EOS          48              ; <|endoftext|>, the token embeddings pool (READY's EOS2)
 %define EI_VEC_SLOT     56              ; 1: SCORE and POINT run in a slot beside the others
-%define EI_SIZE         64
+%define EI_EXACT        64              ; -> the KV cache's number format ("f32") when the engine runs in
+                                        ; exact mode and reports a prompt's ids (receipts); else 0
+%define EI_SIZE         72
 %define GR_NMSG         0
 %define GR_MSGS         8
 %define GR_MAX_TOKENS   16
@@ -192,9 +198,11 @@ default rel
 %define GK_POINT        4
 %define WT_SCORED       0x85
 %define WT_HIDDEN       0x87
+%define WT_PROMPT       0x89
 %define WS_SCORED       6               ; DONE stops of SCORE and POINT
 %define WS_POINTED      7
 %define GRF_THINK       1
+%define GRF_PROMPT      2               ; GR_RESULT gets the prompt's ids first (PROMPT frames)
 %define MSG_ROLE        0
 %define MSG_TEXT        8
 %define MSG_LEN         16
@@ -211,6 +219,17 @@ default rel
 %define GEN_BAD_SCHEMA  4               ; the schema of GR_GKIND 2 is refused (GR_ERRMSG says why)
 %define START_AGAIN     3               ; engine_start: not now, call again after engine_step
 %define MAX_SLOTS       16
+
+; --- replay receipts (receipt.asm): a chat job's part ---
+%define SHA_SIZE        104             ; sha256.asm's state
+%define RC_ON           0               ; 0: no receipt asked for
+%define RC_NPROMPT      8               ; tokens hashed
+%define RC_NOUT         16
+%define RC_INPUT        24              ; sha256 of the request body
+%define RC_PROMPT       56              ; hash states: the prompt's and the output's ids
+%define RC_OUTPUT       (RC_PROMPT + SHA_SIZE)
+%define RC_SIZE         (RC_OUTPUT + SHA_SIZE)
+%define VF_ON           3               ; g_vf_state: checking; after vf_end: verified (verify.asm)
 
 ; --- local APIC (smp.asm) ---
 %define LAPIC_ID        0x20

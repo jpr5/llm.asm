@@ -34,7 +34,7 @@
         .equ    VF_NONE,        0               // no payload file
         .equ    VF_OFF,         1               // verify=0
         .equ    VF_UNVERIFIED,  2               // no check file (or no CRC32 instructions)
-        .equ    VF_ON,          3               // checking; after vf_end: verified
+                                                // 3 VF_ON (bm.inc): checking; after vf_end: verified
         .equ    VF_FAILED,      4
 
         .equ    HDR,            32              // check file header
@@ -62,7 +62,7 @@
         .equ    VF_MSG_MAX,     320
 
         .text
-        .global vf_begin, vf_feed, vf_end, vf_failed, vf_json, vf_print, g_vf_state, g_vf_ticks
+        .global vf_begin, vf_feed, vf_end, vf_failed, vf_json, vf_print, g_vf_state, g_vf_ticks, g_vf_check
 
 // ----------------------------------------------------------------------------
 // crc_upd(w0 = crc, x1 = bytes, x2 = length) -> w0: the CRC32 instruction's
@@ -342,6 +342,7 @@ vf_begin:
         ldr     w9, [x23, #28]
         cmp     w0, w9
         b.ne    .Lvb_damaged
+        STG     w0, g_vf_check
         cmp     x25, x19
         b.ne    .Lvb_other
         add     x9, x23, #HDR
@@ -779,6 +780,7 @@ vf_names_tab:   .quad n_none, n_off, n_unv, n_ver, n_fail
         .bss
         .balign 8
 g_vf_state:     .quad 0
+g_vf_check:     .quad 0                         // u32 the check file's own CRC (receipt.s)
 g_vf_pmull:     .quad 0
 g_vf_mlen:      .quad 0
 g_vf_ticks:     .quad 0                         // timer ticks spent on the check

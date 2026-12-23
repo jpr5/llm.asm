@@ -53,6 +53,10 @@ type Expect struct {
 	// SNPMeasurements: accepted SEV-SNP launch measurements (hex, 48
 	// bytes). Empty: not pinned, reported with a warning.
 	SNPMeasurements []string
+	// Platforms: the accepted Platform.Types, and no other. Empty: the
+	// confidential VMs. nitrotpm, which AWS vouches for and no CPU vendor,
+	// passes only when it is named here.
+	Platforms []string
 	// PCRs: pinned values of quoted PCRs (index -> hex).
 	PCRs map[int]string
 	// AllowNoPlatform: accept evidence without a platform report (a TPM
@@ -76,6 +80,8 @@ type Expect struct {
 	tdxPins // the same for Intel TDX (tdx.go)
 	// roots replaces AMD's roots (tests with a test-only signer).
 	roots map[string][]*trust.AMDRootCerts
+	// nitroRoots replaces AWS's Nitro root (tests).
+	nitroRoots *x509.CertPool
 }
 
 // fresh is what a report over the nonce is.
@@ -206,12 +212,17 @@ func Verify(ev *attest.Evidence, exp Expect) *Result {
 	} else {
 		r.add(ev.Nonce == hex.EncodeToString(exp.Nonce), "nonce is ours")
 	}
+	accepted := checkPlatform(r, ev, exp)
 	if ev.Platform != nil && ev.Platform.Type == attest.PlatformTDX {
 		verifyTDX(r, ev, exp)
 		return r
 	}
 	if len(exp.TDXMeasurements) > 0 || len(exp.RTMRs) > 0 {
 		r.add(false, "TDX values pinned, but the evidence is not from a TDX guest")
+	}
+	if ev.Platform != nil && ev.Platform.Type == attest.PlatformNitroTPM {
+		verifyNitroTPM(r, ev, exp, accepted)
+		return r
 	}
 	if ev.Platform != nil && ev.Platform.Type == "sev-snp" {
 		verifySNP(r, ev, exp)

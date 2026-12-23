@@ -83,8 +83,9 @@ type Device struct {
 	azure       bool
 	vcek, chain string
 
-	snp *snpState // an SEV-SNP guest without a vTPM in its trust boundary (OpenSNP)
-	tdx TDXGuest  // an Intel TDX guest (OpenTDX)
+	snp   *snpState   // an SEV-SNP guest without a vTPM in its trust boundary (OpenSNP)
+	tdx   TDXGuest    // an Intel TDX guest (OpenTDX)
+	nitro *nitroState // an AWS instance's NitroTPM (OpenNitroTPM)
 }
 
 func pcrSelection(pcrs ...int) tpm2.TPMLPCRSelection {
@@ -389,6 +390,9 @@ func (d *Device) Evidence(nonce []byte, build []byte) (*Evidence, error) {
 	}
 	if d.tdx != nil {
 		return d.tdxEvidence(nonce, build)
+	}
+	if d.nitro != nil {
+		return d.nitroEvidence(nonce, build)
 	}
 	qd := QualifyingData(nonce)
 	ev := &Evidence{

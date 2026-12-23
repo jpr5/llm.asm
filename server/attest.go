@@ -13,7 +13,8 @@ package main
 // an SEV-SNP guest that reaches the AMD secure processor itself (AWS,
 // Google Cloud: /dev/sev-guest) each answer is an SNP report whose
 // REPORT_DATA holds the nonce and the measurements; on an Intel TDX guest
-// (Google Cloud, attest_tdx.go) a TD quote with the same. docs/ATTESTATION.md;
+// (Google Cloud, attest_tdx.go) a TD quote with the same. On an AWS Graviton
+// instance AWS's NitroTPM signs instead (attest_nitrotpm.go). docs/ATTESTATION.md;
 // server/internal/attest does the work.
 
 import (
@@ -79,6 +80,11 @@ func startAttestation(cfg Config, log *slog.Logger, tlsCert *x509.Certificate) (
 		PlatformCerts: func() (string, string, error) { return attest.FetchAzureCerts(context.Background()) },
 	}
 	platform := cfg.AttestPlatform
+	if platform == "auto" && runtime.GOARCH == "arm64" {
+		// the only one there is on ARM. On x86-64 it must be asked for: an
+		// instance started without SEV-SNP by mistake must not pass for less
+		platform = attest.PlatformNitroTPM
+	}
 	var td attest.TDXGuest
 	if platform == "auto" || platform == attest.PlatformTDX {
 		g, err := tdxGuest(cfg.AttestTSM)
@@ -105,6 +111,11 @@ func startAttestation(cfg Config, log *slog.Logger, tlsCert *x509.Certificate) (
 	if platform == attest.PlatformTDX {
 		var err error
 		if d, err = attest.OpenTDX(td, opt); err != nil {
+			return nil, err
+		}
+	} else if platform == attest.PlatformNitroTPM {
+		var err error
+		if d, err = openNitroTPM(cfg.AttestTPM, opt); err != nil {
 			return nil, err
 		}
 	} else if platform == "sev-snp" {

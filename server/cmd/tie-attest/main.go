@@ -3,7 +3,7 @@
 // scripts/tie verify --attest and --receipt run it.
 //
 //	tie-attest verify --url URL [--token T] [--manifest BUILD.JSON] [--insecure-tls] [--save DIR] [expectations]
-//	tie-attest offline --evidence FILE --nonce HEX [--tls-key HEX] [expectations]
+//	tie-attest offline --evidence FILE --nonce HEX [--tls-key HEX] [--at TIME] [expectations]
 //	tie-attest receipt --receipt FILE --evidence DIR [--request FILE] [--at DATE] [expectations]
 //
 // receipt checks a signed receipt, or the whole answer that carried it,
@@ -13,7 +13,8 @@
 // Over https the server's measured TLS key must be the key of the
 // connection the evidence came over. Expectations: --engine-sha256 H,
 // --server-sha256 H, --snp-measurement H (repeatable), --pcr N=H
-// (repeatable), --allow-no-platform, --fetch-certs; for Intel TDX,
+// (repeatable), --attest-platform P (repeatable; default: the confidential
+// VMs, so not nitrotpm), --allow-no-platform, --fetch-certs; for Intel TDX,
 // --tdx-measurement H and --rtmr N=H (repeatable) and --collateral FILE, and
 // --fetch-certs fetches Intel's collateral, without which the TCB status is
 // not checked (a warning says so; tdx.go); for the bare-metal
@@ -39,6 +40,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -54,7 +56,7 @@ func (l *list) Set(v string) error { *l = append(*l, v); return nil }
 
 type common struct {
 	manifest, engine, server string
-	snp, pcrs                list
+	snp, pcrs, platforms     list
 	efis, images             list
 	config                   string
 	noPlatform, fetch        bool
@@ -67,7 +69,8 @@ func (c *common) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.engine, "engine-sha256", "", "expected sha256 of the engine binary")
 	fs.StringVar(&c.server, "server-sha256", "", "expected sha256 of the server binary")
 	fs.Var(&c.snp, "snp-measurement", "accepted SEV-SNP launch measurement, hex (repeatable)")
-	fs.Var(&c.pcrs, "pcr", "pinned PCR value N=HEX (repeatable)")
+	fs.Var(&c.pcrs, "pcr", "pinned PCR value N=HEX (repeatable; nitrotpm: SHA-384 values)")
+	fs.Var(&c.platforms, "attest-platform", "accept this platform and no other: azure-sev-snp, sev-snp, tdx or nitrotpm (repeatable; default: the confidential VMs, so not nitrotpm, which AWS vouches for)")
 	fs.BoolVar(&c.noPlatform, "allow-no-platform", false, "accept evidence without a platform report (a TPM simulator; proves nothing about hardware)")
 	fs.BoolVar(&c.fetch, "fetch-certs", false, "fetch a missing VCEK from AMD's key distribution service; Intel TDX: fetch Intel's collateral and check the TCB status and revocation")
 	fs.BoolVar(&c.jsonOut, "json", false, "print the checks as JSON")
@@ -78,7 +81,7 @@ func (c *common) flags(fs *flag.FlagSet) {
 }
 
 func (c *common) expect(nonce []byte) (verify.Expect, error) {
-	e := verify.Expect{Nonce: nonce, EngineSHA256: c.engine, ServerSHA256: c.server, SNPMeasurements: c.snp,
+	e := verify.Expect{Nonce: nonce, EngineSHA256: c.engine, ServerSHA256: c.server, SNPMeasurements: c.snp, Platforms: c.platforms,
 		AllowNoPlatform: c.noPlatform, FetchCerts: c.fetch, PCRs: map[int]string{}}
 	if c.manifest != "" {
 		b, err := os.ReadFile(c.manifest)
@@ -86,6 +89,11 @@ func (c *common) expect(nonce []byte) (verify.Expect, error) {
 			return e, err
 		}
 		e.Manifest = b
+	}
+	for _, p := range c.platforms {
+		if !slices.Contains(attest.Platforms, p) {
+			return e, fmt.Errorf("--attest-platform %q: one of %s", p, strings.Join(attest.Platforms, ", "))
+		}
 	}
 	e.ImageDigests = append(e.ImageDigests, c.images...)
 	for _, f := range c.efis {
@@ -300,6 +308,7 @@ func cmdOffline(args []string) (bool, error) {
 	c.flags(fs)
 	evFile := fs.String("evidence", "", "evidence JSON (GET /v1/attestation)")
 	nonceHex := fs.String("nonce", "", "the nonce it was asked with, hex")
+	at := fs.String("at", "", atHelp)
 	tlsKey := fs.String("tls-key", "", "the TLS key (sha256 of the certificate's SubjectPublicKeyInfo, hex) the evidence was fetched over")
 	fs.Parse(args)
 	jsonOut = c.jsonOut
@@ -319,6 +328,9 @@ func cmdOffline(args []string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if exp.Now, err = parseAt(*at); err != nil {
+		return false, err
+	}
 	exp.TLSKey = strings.TrimSpace(*tlsKey)
 	if err := c.tdx.expect(&exp, &ev, filepath.Dir(*evFile), c.fetch); err != nil {
 		return false, err
@@ -330,6 +342,21 @@ func cmdOffline(args []string) (bool, error) {
 	return ok, nil
 }
 
+const atHelp = "check the certificates as of this day (YYYY-MM-DD) or time (2026-12-22T21:00:00Z), when the evidence was saved, if one has expired since; default now"
+
+// parseAt reads --at; the zero time for "".
+func parseAt(s string) (time.Time, error) {
+	if s == "" {
+		return time.Time{}, nil
+	}
+	for _, f := range []string{time.DateOnly, time.RFC3339} {
+		if t, err := time.Parse(f, s); err == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("--at %q: want YYYY-MM-DD, or a time as 2026-12-22T21:00:00Z", s)
+}
+
 func cmdReceipt(args []string) (bool, error) {
 	fs := flag.NewFlagSet("receipt", flag.ExitOnError)
 	var c common
@@ -337,7 +364,7 @@ func cmdReceipt(args []string) (bool, error) {
 	recFile := fs.String("receipt", "", "the receipt, or the whole answer that carried it")
 	evFile := fs.String("evidence", "", "the directory verify --save wrote, or an evidence file, of the server start that made the receipt")
 	reqFile := fs.String("request", "", "the request body as sent: checked against the receipt")
-	at := fs.String("at", "", "check the CPU vendor's certificates as of this day (YYYY-MM-DD), the day the evidence was saved, when one has expired since; default now")
+	at := fs.String("at", "", atHelp+", for nitrotpm the document's own time")
 	fs.Parse(args)
 	jsonOut = c.jsonOut
 	if *recFile == "" || *evFile == "" {
@@ -368,10 +395,8 @@ func cmdReceipt(args []string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if *at != "" {
-		if exp.Now, err = time.Parse(time.DateOnly, *at); err != nil {
-			return false, fmt.Errorf("--at %q: want YYYY-MM-DD", *at)
-		}
+	if exp.Now, err = parseAt(*at); err != nil {
+		return false, err
 	}
 	if err := c.tdx.expect(&exp, &ev, filepath.Dir(*evFile), c.fetch); err != nil {
 		return false, err

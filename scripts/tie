@@ -52,9 +52,10 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
       issue body (default model: Qwen3-1.7B Q4_K_M, downloaded once)
 
   scripts/tie verify --attest URL [--token T] [--manifest BUILD.JSON] [--insecure-tls]
-                     [--snp-measurement HEX]... [--save DIR]
-                     [--tdx-measurement HEX]... [--rtmr N=HEX]... [--fetch-certs]
-      check a server's hardware-rooted attestation: which engine and model it
+                     [--snp-measurement HEX]... [--save DIR] [--fetch-certs]
+                     [--tdx-measurement HEX]... [--rtmr N=HEX]... [--pcr N=HEX]...
+                     [--attest-platform P]...
+      check a server's attestation, signed by the CPU vendor: which engine and model it
       runs and, over https, that its TLS key is the measured one
       (docs/ATTESTATION.md). On Intel TDX --fetch-certs asks Intel whether the
       platform is up to date; without it a warning says that was not checked.
@@ -1506,6 +1507,10 @@ def verify_attest(a):
         args += ["--rtmr", m]
     if a.fetch_certs:
         args += ["--fetch-certs"]
+    for p in a.attest_platform or []:
+        args += ["--attest-platform", p]
+    for p in a.pcr or []:
+        args += ["--pcr", p]
     if a.allow_no_platform:
         args += ["--allow-no-platform"]
     return subprocess.run(cmd + args, cwd=cwd).returncode
@@ -1519,7 +1524,8 @@ def verify(a):
     if a.attest or a.receipt:
         return verify_attest(a)
     for given, name in ((a.snp_measurement, "--snp-measurement"), (a.tdx_measurement, "--tdx-measurement"),
-                        (a.rtmr, "--rtmr"), (a.fetch_certs, "--fetch-certs"), (a.save, "--save"),
+                        (a.rtmr, "--rtmr"), (a.pcr, "--pcr"), (a.attest_platform, "--attest-platform"),
+                        (a.fetch_certs, "--fetch-certs"), (a.save, "--save"),
                         (a.request, "--request"), (a.at, "--at"), (a.evidence, "--evidence")):
         if given:   # what was asked for is checked or refused, never ignored
             raise Refused("%s needs --attest URL or --receipt FILE: nothing here checks it" % name)
@@ -1794,6 +1800,11 @@ def main(argv):
     v.add_argument("--fetch-certs", action="store_true",
                    help="with --attest or --receipt: fetch what the evidence lacks from the CPU vendor (AMD: the chip's "
                         "certificate; Intel TDX: the collateral that gives the TCB status)")
+    v.add_argument("--attest-platform", action="append", metavar="P",
+                   help="with --attest or --receipt: accept this platform and no other (azure-sev-snp, sev-snp, tdx, nitrotpm; "
+                        "repeatable). Default: the confidential VMs, so not nitrotpm, which AWS vouches for")
+    v.add_argument("--pcr", action="append", metavar="N=HEX",
+                   help="with --attest or --receipt: a pinned PCR value (nitrotpm: SHA-384)")
     v.add_argument("--allow-no-platform", action="store_true", help=argparse.SUPPRESS)
     v.add_argument("--save", metavar="DIR", help="with --attest: keep the evidence and nonce")
     v.add_argument("--receipt", metavar="FILE",

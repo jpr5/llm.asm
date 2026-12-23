@@ -1,6 +1,10 @@
   Built with attestation (scripts/tie build --attest), it also links:
   github.com/google/go-tpm: License: Apache-2.0 (APACHE-2.0.TXT).
   Copyright (c) 2018, Google LLC. No NOTICE file.
+  github.com/fxamacker/cbor: License: MIT (the text in MIT-LLMASM.TXT).
+  Copyright (c) 2019-present Faye Amacker.
+  github.com/x448/float16: License: MIT (the text in MIT-LLMASM.TXT).
+  Copyright (c) 2019 Montgomery Edwards448 and Faye Amacker.
   github.com/google/go-sev-guest: License: Apache-2.0 (APACHE-2.0.TXT).
   Copyright 2022 Google LLC. No NOTICE file.
   github.com/google/go-configfs-tsm: License: Apache-2.0 (APACHE-2.0.TXT).

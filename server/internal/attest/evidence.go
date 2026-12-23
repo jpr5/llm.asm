@@ -6,7 +6,9 @@
 // them, and the platform report covers the TPM's attestation key
 // (tpm.go). On other SEV-SNP guests (AWS, Google Cloud), whose vTPM is
 // outside the hardware's trust boundary, the SNP report itself carries
-// the nonce and the measurements in its REPORT_DATA (snp.go).
+// the nonce and the measurements in its REPORT_DATA (snp.go). On AWS
+// instances without SEV-SNP (Graviton) AWS itself signs, a weaker claim
+// that rests on no confidential-computing hardware (nitrotpm.go).
 //
 // No cryptography is implemented here. The keys behind the evidence live in
 // the TPM or the AMD secure processor, which make its signatures; receipts are
@@ -103,9 +105,12 @@ type Platform struct {
 	// attestation key) or "sev-snp" (an SEV-SNP guest that asks the AMD
 	// secure processor for the report itself, AWS and Google Cloud:
 	// REPORT_DATA = SHA-256(nonce) || the measurements replayed from zero;
-	// no TPM quote), or "tdx" (an Intel TDX guest, Google Cloud: the same
-	// REPORT_DATA in a TD quote).
+	// no TPM quote), "tdx" (an Intel TDX guest, Google Cloud: the same
+	// REPORT_DATA in a TD quote) or "nitrotpm" (an AWS instance's NitroTPM: a
+	// document AWS signs over the PCRs and the nonce; not a confidential VM).
 	Type string `json:"type"`
+	// Document: the attestation document (nitrotpm), COSE_Sign1.
+	Document []byte `json:"document,omitempty"`
 	// Report: the SEV-SNP attestation report (sev-snp), 1184 bytes.
 	Report []byte `json:"report,omitempty"`
 	// TDQuote: the TD quote (tdx), version 4 or 5, with Intel's certificates

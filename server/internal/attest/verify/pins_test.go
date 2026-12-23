@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"llm-asm/server/internal/attest"
+	"llm-asm/server/internal/attest/nitrotest"
 )
 
 func TestPinsNeverIgnored(t *testing.T) {
@@ -30,6 +31,7 @@ func TestPinsNeverIgnored(t *testing.T) {
 	fake := newFakeTDX()
 	tdx := Expect{Now: tdxDay}
 	tdx.tdxRoots = fake.expect().tdxRoots
+	nitro := &nitrotest.TPM{Signer: nitroSigner(t), Now: nitroNow}
 	recording := func(name string) func(*testing.T) (*attest.Evidence, []byte) {
 		return func(t *testing.T) (*attest.Evidence, []byte) { return load(t, name) }
 	}
@@ -53,6 +55,11 @@ func TestPinsNeverIgnored(t *testing.T) {
 			nonce := []byte("0123456789abcdef")
 			return must(fake.open(t, "weights").Evidence(nonce, nil)), nonce
 		}, tdx, map[string]string{"tdx-measurement": tdxMRTD, "rtmr": tdxRTMR, "engine-sha256": "-", "server-sha256": "-", "tls-key": "-"}},
+		{"nitrotpm (a test signer)", func(t *testing.T) (*attest.Evidence, []byte) {
+			nonce := []byte("0123456789abcdef")
+			return nitroEvidence(t, openNitro(t, nitro, snpFiles(t, "weights")), nonce, nil), nonce
+		}, Expect{Now: nitroNow, Platforms: []string{"nitrotpm"}, nitroRoots: nitro.Signer.Roots()},
+			map[string]string{"pcr": strings.Repeat("00", 48), "engine-sha256": "-", "server-sha256": "-", "tls-key": "-"}},
 		{"bare metal, no platform", recording("qemu-bm"), Expect{AllowNoPlatform: true},
 			map[string]string{"image-digest": qemuImage, "config": "-", "pcr": "-"}},
 		{"container, no platform", func(t *testing.T) (*attest.Evidence, []byte) {

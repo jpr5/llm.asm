@@ -61,6 +61,9 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
       runs and, over https, that its TLS key is the measured one
       (docs/ATTESTATION.md). On Intel TDX --fetch-certs asks Intel whether the
       platform is up to date; without it a warning says that was not checked.
+      On Azure a launch measurement that is neither given (--snp-measurement,
+      on Intel TDX --tdx-measurement) nor one TIE has seen there fails; the
+      line gives the value and the option to pin it
       Runs tie-attest (TIE_ATTEST_BIN, PATH, build/tie-attest, or go run)
 
   scripts/tie verify --receipt RECEIPT --evidence DIR [--request REQUEST] [--manifest BUILD.JSON]
@@ -1822,9 +1825,11 @@ def main(argv):
     v.add_argument("--insecure-tls", action="store_true",
                    help="with --attest over https: accept a self-signed certificate (its key is checked against the attestation)")
     v.add_argument("--snp-measurement", action="append",
-                   help="with --attest or --receipt: an accepted SEV-SNP launch measurement")
+                   help="with --attest or --receipt: an accepted SEV-SNP launch measurement. "
+                        "Without it, on Azure only the ones TIE has seen there pass; on AWS and Google Cloud a warning")
     v.add_argument("--tdx-measurement", action="append",
-                   help="with --attest or --receipt: an accepted Intel TDX launch measurement (MRTD)")
+                   help="with --attest or --receipt: an accepted Intel TDX launch measurement (MRTD). "
+                        "Without it, on Azure only the ones TIE has seen there pass; on Google Cloud a warning")
     v.add_argument("--rtmr", action="append", metavar="N=HEX", help="with --attest or --receipt: an Intel TDX RTMR's value")
     v.add_argument("--fetch-certs", action="store_true",
                    help="with --attest or --receipt: fetch what the evidence lacks from the CPU vendor (AMD: the chip's "

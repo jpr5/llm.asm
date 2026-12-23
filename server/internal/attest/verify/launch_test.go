@@ -1,0 +1,120 @@
+package verify
+
+import (
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"llm-asm/server/internal/attest"
+)
+
+// Azure's launch measurement on the evidence recorded there, live and with
+// receipts: pinned, one TIE has seen, and one nobody vouches for.
+func TestAzureLaunchMeasurement(t *testing.T) {
+	seen := SeenOnAzure
+	defer func() { SeenOnAzure = seen }()
+	other := strings.Repeat("5a", 48)
+	for _, c := range []struct {
+		name, option, value string
+		at                  time.Time
+		pin                 func(*Expect, string)
+		id                  []string // what fails on the recording anyway (azure_tdx_test.go)
+		receipt             bool
+	}{
+		{"azure-snp-receipt", "--snp-measurement ", azureMeasurement, time.Date(2026, 12, 23, 4, 50, 0, 0, time.UTC),
+			func(e *Expect, v string) { e.SNPMeasurements = []string{v} }, nil, true},
+		{"azure-bm", "--snp-measurement ", azureMeasurement, bmRecorded,
+			func(e *Expect, v string) { e.SNPMeasurements = []string{v} }, nil, false},
+		{"azure-tdx", "--tdx-measurement ", azureMRTD, azureTDXRecorded,
+			func(e *Expect, v string) { e.TDXMeasurements = []string{v} }, []string{noID}, true},
+	} {
+		ev, nonce := load(t, c.name)
+		checks := map[string]func(pin string) *Result{"live": func(pin string) *Result {
+			e := Expect{Nonce: nonce, Now: c.at}
+			if pin != "" {
+				c.pin(&e, pin)
+			}
+			return Verify(ev, e)
+		}}
+		if c.receipt {
+			answer := must(os.ReadFile("testdata/" + c.name + "-answer.json"))
+			checks["receipt"] = func(pin string) *Result {
+				e := Expect{Now: c.at}
+				if pin != "" {
+					c.pin(&e, pin)
+				}
+				return VerifyReceipt(answer, nil, ev, e)
+			}
+		}
+		for how, check := range checks {
+			t.Run(c.name+" "+how, func(t *testing.T) {
+				// fails: exactly these, besides the recording's own
+				fails := func(r *Result, want ...string) {
+					t.Helper()
+					got := failedChecks(r)
+					for _, w := range append(slices.Clone(c.id), want...) {
+						i := slices.IndexFunc(got, func(f string) bool { return strings.Contains(f, w) })
+						if i < 0 {
+							t.Fatalf("want a failed check %q, failed: %q", w, failedChecks(r))
+						}
+						got = slices.Delete(got, i, i+1)
+					}
+					if len(got) != 0 {
+						t.Fatalf("failed too: %q", got)
+					}
+				}
+				SeenOnAzure = seen
+				r := check("")
+				fails(r)
+				hasCheck(t, r, "ok", c.value+" is not pinned, but it equals the value TIE saw on Azure (westus, ")
+				hasCheck(t, r, "ok", "2026); Microsoft publishes none")
+				r = check(c.value)
+				fails(r)
+				hasCheck(t, r, "ok", c.value+" is an accepted one")
+				fails(check(other), "is an accepted one") // on the list, but not what the client asked for
+
+				SeenOnAzure = nil
+				fails(check(""), c.option+c.value) // the line gives the option to pin it
+				fails(check(c.value))
+				// a value seen on the other platform does not count
+				for _, s := range seen {
+					if s.Value != c.value {
+						SeenOnAzure = append(SeenOnAzure, SeenMeasurement{ev.Platform.Type, s.Value, s.Where, s.When})
+					} else {
+						SeenOnAzure = append(SeenOnAzure, SeenMeasurement{"tdx", s.Value, s.Where, s.When})
+					}
+				}
+				fails(check(""), "neither pinned nor one TIE has seen")
+			})
+		}
+	}
+}
+
+// The other clouds warn, as before.
+func TestLaunchMeasurementElsewhere(t *testing.T) {
+	for name, at := range map[string]time.Time{"aws-snp": awsRecorded, "gcp-snp": gcpRecorded, "gcp-tdx": tdxDay.AddDate(0, 0, 1)} {
+		ev, nonce := load(t, name)
+		r := Verify(ev, Expect{Nonce: nonce, Now: at})
+		if !r.OK() {
+			t.Errorf("%s: %q", name, failedChecks(r))
+		}
+		hasCheck(t, r, "warn", "not pinned (the cloud's guest firmware")
+	}
+}
+
+// docs/ATTESTATION.md has the list as it is here.
+func TestSeenOnAzureDocs(t *testing.T) {
+	var table strings.Builder
+	for _, s := range SeenOnAzure {
+		if len(s.Value) != 96 || s.Value != strings.ToLower(s.Value) || !strings.HasPrefix(s.Platform, "azure-") || !slices.Contains(attest.Platforms, s.Platform) {
+			t.Errorf("%+v", s)
+		}
+		table.WriteString("| `" + s.Platform + "` | `" + s.Value + "` | " + s.Where + " | " + s.When + " |\n")
+	}
+	doc := string(must(os.ReadFile("../../../../docs/ATTESTATION.md")))
+	if !strings.Contains(doc, "|---|---|---|---|\n"+table.String()+"\n") {
+		t.Errorf("docs/ATTESTATION.md does not have this table:\n%s", table.String())
+	}
+}

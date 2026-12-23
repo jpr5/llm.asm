@@ -187,10 +187,8 @@ func TestSimAzureTDX(t *testing.T) {
 		return e
 	}
 
-	t.Run("nothing pinned", func(t *testing.T) {
-		r := Verify(ev, with(func(e *Expect) { e.TDXMeasurements, e.RTMRs = nil, nil }))
-		wantOK(t, r)
-		hasCheck(t, r, "warn", "MRTD) "+tdxMRTD+" not pinned (Azure's paravisor")
+	t.Run("nothing pinned", func(t *testing.T) { // a paravisor TIE has not seen
+		onlyFail(t, Verify(ev, with(func(e *Expect) { e.TDXMeasurements, e.RTMRs = nil, nil })), "--tdx-measurement "+tdxMRTD)
 	})
 	t.Run("pinned", func(t *testing.T) {
 		for what, c := range map[string]struct {

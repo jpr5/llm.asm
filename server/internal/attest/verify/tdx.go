@@ -155,7 +155,7 @@ func verifyTDX(r *Result, ev *attest.Evidence, exp Expect) {
 	}
 
 	// 2. The quote, over the nonce and the measurements.
-	rd := verifyTDQuote(r, ev.Platform, exp, "the cloud's guest firmware")
+	rd := verifyTDQuote(r, ev.Platform, exp)
 	if rd == nil {
 		return
 	}
@@ -167,9 +167,8 @@ func verifyTDX(r *Result, ev *attest.Evidence, exp Expect) {
 }
 
 // verifyTDQuote checks the TD quote of p and what is pinned of it, all but its
-// REPORT_DATA, which it returns; nil if the quote does not parse. firmware is
-// what MRTD measures.
-func verifyTDQuote(r *Result, p *attest.Platform, exp Expect, firmware string) []byte {
+// REPORT_DATA, which it returns; nil if the quote does not parse.
+func verifyTDQuote(r *Result, p *attest.Platform, exp Expect) []byte {
 	// 1. Intel's signature chain, and that the parts under it are Intel's and
 	// not in debug mode.
 	quote, err := abi.QuoteToProto(p.TDQuote)
@@ -202,16 +201,7 @@ func verifyTDQuote(r *Result, p *attest.Platform, exp Expect, firmware string) [
 	r.add(len(attrs) == 8 && attrs[0] == 0, "TD attributes: debugging off")
 
 	// 2. The boot chain: MRTD and the RTMRs mean something only when pinned.
-	mrtd := hex.EncodeToString(td.GetMrTd())
-	if len(exp.TDXMeasurements) == 0 {
-		r.note("warn", "launch measurement (MRTD) %s not pinned (%s; pin with --tdx-measurement)", mrtd, firmware)
-	} else {
-		ok := false
-		for _, m := range exp.TDXMeasurements {
-			ok = ok || strings.EqualFold(m, mrtd)
-		}
-		r.add(ok, "launch measurement (MRTD) %s is an accepted one", mrtd)
-	}
+	checkLaunch(r, p.Type, hex.EncodeToString(td.GetMrTd()), exp.TDXMeasurements)
 	rtmrs := td.GetRtmrs()
 	for i, v := range rtmrs {
 		if _, ok := exp.RTMRs[i]; !ok {
@@ -261,7 +251,7 @@ func tdxOptions(exp Expect, now, fetched time.Time) *tdxverify.Options {
 // tdxPins is the TDX part of Expect.
 type tdxPins struct {
 	// TDXMeasurements: accepted launch measurements (MRTD, hex, 48 bytes) of
-	// a TDX guest. Empty: not pinned, reported with a warning.
+	// a TDX guest. Empty: as SNPMeasurements.
 	TDXMeasurements []string
 	// RTMRs: pinned values of a TDX guest's runtime registers (index -> hex).
 	RTMRs map[int]string

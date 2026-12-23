@@ -8,7 +8,6 @@ package verify
 import (
 	"bytes"
 	"encoding/hex"
-	"strings"
 
 	"github.com/google/go-sev-guest/abi"
 	"github.com/google/go-sev-guest/kds"
@@ -70,16 +69,7 @@ func verifySNP(r *Result, ev *attest.Evidence, exp Expect) {
 	rd := rep.GetReportData()
 	r.add(len(rd) == 64 && bytes.Equal(rd[:32], attest.QualifyingData(exp.Nonce)), "report is %s: REPORT_DATA starts with SHA-256(nonce)", exp.fresh())
 	r.add(len(rd) == 64 && bytes.Equal(rd[32:], value), "REPORT_DATA covers the measurements")
-	meas := hex.EncodeToString(rep.GetMeasurement())
-	if len(exp.SNPMeasurements) == 0 {
-		r.note("warn", "launch measurement %s not pinned (the cloud's guest firmware; pin with --snp-measurement)", meas)
-	} else {
-		ok := false
-		for _, m := range exp.SNPMeasurements {
-			ok = ok || strings.EqualFold(m, meas)
-		}
-		r.add(ok, "launch measurement %s is an accepted one", meas)
-	}
+	checkLaunch(r, p.Type, hex.EncodeToString(rep.GetMeasurement()), exp.SNPMeasurements)
 	line := ""
 	if fms := rep.GetCpuid1EaxFms(); fms != 0 {
 		line = kds.ProductLineFromFms(fms) + ", "

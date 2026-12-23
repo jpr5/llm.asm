@@ -2,6 +2,17 @@
 
 What changed for people running TIE, newest first.  Downloads and image ids for each version: [releases](https://github.com/jpr5/llm.asm/releases).
 
+## Next
+
+**Changed**
+- On Azure, `tie verify` now fails when the launch measurement isn't one you gave or one TIE has seen there.  It used to pass with a warning, though without that check nothing shows that Azure's own vTPM made the evidence.  The line gives the value and the option to pin it ([docs](docs/ATTESTATION.md#azures-launch-measurements)).
+
+**Added**
+- Attestation and signed receipts on Azure's Intel TDX machines, run on DC2es_v6 and DC4es_v6.  You need a new server image and the new `tie verify` ([docs](docs/ATTESTATION.md#azure)).
+
+**Fixed**
+- On Azure, the server could answer a check made within two seconds or so of the last one with the earlier report, and `tie verify` refuses that.  It now waits for a fresh one: on AMD and Intel machines, checks in a row all passed, each after about two seconds.  The old failure is worked out from those waits; we didn't reproduce it.
+
 ## v0.8.4 (December 23, 2026)
 
 **Upgrade `tie verify` first.**  From v0.6.2 to v0.8.3 it could pass without checking some of the values you gave it: `--pcr`, and on AWS and Google Cloud `--efi`, `--image-digest` and `--config`.  Now every value is checked, or the command fails and says why.

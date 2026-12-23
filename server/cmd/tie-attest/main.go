@@ -68,7 +68,7 @@ func (c *common) flags(fs *flag.FlagSet) {
 	fs.StringVar(&c.manifest, "manifest", "", "expected build manifest (BUILD.JSON); default: the one the server serves")
 	fs.StringVar(&c.engine, "engine-sha256", "", "expected sha256 of the engine binary")
 	fs.StringVar(&c.server, "server-sha256", "", "expected sha256 of the server binary")
-	fs.Var(&c.snp, "snp-measurement", "accepted SEV-SNP launch measurement, hex (repeatable)")
+	fs.Var(&c.snp, "snp-measurement", "accepted SEV-SNP launch measurement, hex (repeatable); without it only the ones TIE has seen pass on Azure, elsewhere a warning")
 	fs.Var(&c.pcrs, "pcr", "pinned PCR value N=HEX (repeatable; nitrotpm: SHA-384 values)")
 	fs.Var(&c.platforms, "attest-platform", "accept this platform and no other: azure-sev-snp, sev-snp, azure-tdx, tdx or nitrotpm (repeatable; default: the confidential VMs, so not nitrotpm, which AWS vouches for)")
 	fs.BoolVar(&c.noPlatform, "allow-no-platform", false, "accept evidence without a platform report (a TPM simulator; proves nothing about hardware)")

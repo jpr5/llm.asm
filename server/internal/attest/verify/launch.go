@@ -1,0 +1,58 @@
+package verify
+
+// Launch measurements: what the hardware says was loaded first into the
+// confidential VM. On Azure that is the paravisor, which holds the vTPM, and
+// the vTPM signs all the rest. A program in its place could have a key of its
+// own named in the hardware's report and sign any PCRs with it. So on Azure an
+// unknown measurement fails the check, pinned or not.
+
+import (
+	"slices"
+	"strings"
+
+	"llm-asm/server/internal/attest"
+)
+
+// SeenMeasurement is a launch measurement TIE read on a real Azure machine.
+type SeenMeasurement struct {
+	Platform string // Platform.Type
+	Value    string // hex, 48 bytes
+	Where    string // region and sizes
+	When     string
+}
+
+// SeenOnAzure is the list of Azure's paravisors TIE has seen, and the only one:
+// the table in docs/ATTESTATION.md is taken from it (TestSeenOnAzureDocs).
+// Microsoft publishes no values. Add one only from a machine of our own.
+var SeenOnAzure = []SeenMeasurement{
+	{attest.PlatformAzureSNP, "6587d41e46995d71808f7d92d859e0ed093bea3c55a342c866a20cd1a213ae4e20241bdbc44d5255222da65cce1c7f48",
+		"westus, DC2as_v5", "December 8 to 23, 2026"},
+	{attest.PlatformAzureTDX, "efef2fafedab1cecacab0acbb3ec70ab6638b474a4469022745c1c8ba0470be4cfa1170ad5c82f57bff4833acde55e4c",
+		"westus, DC4es_v6 and DC2es_v6", "December 23, 2026"},
+}
+
+// checkLaunch holds a platform's launch measurement to the pinned ones. With
+// none pinned, on Azure it has to be one TIE has seen; on the other clouds, where
+// the report itself covers the measurements, a warning says it is not pinned.
+func checkLaunch(r *Result, platform, value string, pinned []string) {
+	name, option := "launch measurement", "--snp-measurement"
+	if platform == attest.PlatformTDX || platform == attest.PlatformAzureTDX {
+		name, option = "launch measurement (MRTD)", "--tdx-measurement"
+	}
+	if len(pinned) > 0 {
+		r.add(slices.ContainsFunc(pinned, func(m string) bool { return strings.EqualFold(m, value) }), "%s %s is an accepted one", name, value)
+		return
+	}
+	if platform != attest.PlatformAzureSNP && platform != attest.PlatformAzureTDX {
+		r.note("warn", "%s %s not pinned (the cloud's guest firmware; pin with %s)", name, value, option)
+		return
+	}
+	for _, s := range SeenOnAzure {
+		if s.Platform == platform && s.Value == value {
+			r.add(true, "%s %s is not pinned, but it equals the value TIE saw on Azure (%s, %s); Microsoft publishes none", name, value, s.Where, s.When)
+			return
+		}
+	}
+	r.add(false, "%s %s is neither pinned nor one TIE has seen on Azure, so nothing shows that the vTPM behind this evidence is Azure's. "+
+		"Once you trust it (docs/ATTESTATION.md says how to tell): %s %s", name, value, option, value)
+}

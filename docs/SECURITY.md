@@ -280,8 +280,9 @@ machine and file, in jinja2's sandbox, never in an image
 - **Attestation's limits.** It proves what the server measured, so it is
   as good as the guest OS (root on the VM can measure the right files and
   run something else) and as current as the pinned launch measurement of
-  Azure's paravisor. Without that pin the vTPM in Azure's evidence could be
-  anyone's program; the verifier warns. It says nothing about the host's view of prompts on
+  Azure's paravisor. On Azure the verifier refuses a launch measurement that is
+  neither pinned nor one TIE has seen there; on AWS and Google Cloud it warns about an
+  unpinned one ([what that leaves open](ATTESTATION.md#what-an-unknown-launch-measurement-leaves-open)). It says nothing about the host's view of prompts on
   the wire ([ATTESTATION.md](ATTESTATION.md#limits-and-unknowns)).
 - **`/metrics`, `/v1/internal/boot`, `/v1/internal/power`** show counters,
   timings, memory sizes and a device address. Without a token they are

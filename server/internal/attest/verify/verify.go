@@ -51,7 +51,8 @@ type Expect struct {
 	EngineSHA256 string
 	ServerSHA256 string
 	// SNPMeasurements: accepted SEV-SNP launch measurements (hex, 48
-	// bytes). Empty: not pinned, reported with a warning.
+	// bytes). Empty: not pinned; on Azure it must then be one of SeenOnAzure,
+	// elsewhere it is reported with a warning.
 	SNPMeasurements []string
 	// Platforms: the accepted Platform.Types, and no other. Empty: the
 	// confidential VMs. nitrotpm, which AWS vouches for and no CPU vendor,
@@ -350,8 +351,7 @@ func verifyPlatform(r *Result, ev *attest.Evidence, akPub *tpm2.TPMTPublic, exp 
 		r.add(hcl.ReportType == attest.HCLReportTypeTDX && hcl.HashType == attest.HCLHashSHA256, "HCL report: Intel TDX, REPORT_DATA = SHA-256(runtime data)")
 		// the TD report in the HCL report is not looked at: nobody signed it.
 		// The quote is the same report, signed.
-		reportData = verifyTDQuote(r, ev.Platform, exp,
-			"Azure's paravisor, which holds the vTPM: until it is pinned, nothing here shows that this vTPM is Azure's and not a program's")
+		reportData = verifyTDQuote(r, ev.Platform, exp)
 	} else {
 		r.add(hcl.ReportType == attest.HCLReportTypeSNP && hcl.HashType == attest.HCLHashSHA256, "HCL report: SEV-SNP, REPORT_DATA = SHA-256(runtime data)")
 		reportData = verifyAzureSNP(r, ev, hcl, exp)
@@ -387,16 +387,7 @@ func verifyAzureSNP(r *Result, ev *attest.Evidence, hcl *attest.HCLReport, exp E
 	pol, err := abi.ParseSnpPolicy(rep.GetPolicy())
 	r.add(err == nil && !pol.Debug, "guest policy: debugging off")
 	r.add(rep.GetVmpl() == 0, "report from VMPL0 (the paravisor), VMPL %d", rep.GetVmpl())
-	meas := hex.EncodeToString(rep.GetMeasurement())
-	if len(exp.SNPMeasurements) == 0 {
-		r.note("warn", "launch measurement %s not pinned (the paravisor's firmware; pin with --snp-measurement)", meas)
-	} else {
-		ok := false
-		for _, m := range exp.SNPMeasurements {
-			ok = ok || strings.EqualFold(m, meas)
-		}
-		r.add(ok, "launch measurement %s is an accepted one", meas)
-	}
+	checkLaunch(r, ev.Platform.Type, hex.EncodeToString(rep.GetMeasurement()), exp.SNPMeasurements)
 	return rep.GetReportData()
 }
 

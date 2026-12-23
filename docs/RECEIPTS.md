@@ -63,7 +63,7 @@ scripts/tie verify --attest https://HOST:8443 --token "$TOKEN" --manifest BUILD.
 scripts/tie verify --receipt answer.json --evidence evidence/ --request request.json --manifest BUILD.JSON
 ```
 
-`--receipt` takes the receipt or the whole answer that carried it. `--manifest`, `--snp-measurement` and `--tdx-measurement` pin what the evidence must show, as they do for `--attest`; without them the check says which engine and model were measured, not that they are the ones you expect. It prints one line per check and exits with 0 if none failed, 1 if one did, 2 if it could not run:
+`--receipt` takes the receipt or the whole answer that carried it. `--manifest`, `--snp-measurement` and `--tdx-measurement` pin what the evidence must show, as they do for `--attest`; without them the check says which engine and model were measured, not that they are the ones you expect. Evidence from Azure whose launch measurement is neither pinned nor [one TIE has seen there](ATTESTATION.md#azures-launch-measurements) fails. It prints one line per check and exits with 0 if none failed, 1 if one did, 2 if it could not run:
 
 - the evidence itself, with every check of `tie verify --attest` except that the nonce is a new one and that the TLS key is the connection's: the signature chain of AMD, Intel or AWS, the launch measurement, the measurements, the manifest;
 - the receipt's signature fits the receipt and its key;

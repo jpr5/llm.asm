@@ -86,7 +86,7 @@ SEV-SNP report  (launch measurement of the cloud's guest firmware, VMPL0,
 
 A verifier that accepts the chain knows: the report came from a genuine AMD
 SEV-SNP chip running Azure's paravisor, or the cloud's guest firmware on
-AWS and Google Cloud (if the launch measurement is pinned); the quote came from that VM's vTPM, now (the nonce); the server
+AWS and Google Cloud (there only if the launch measurement is pinned); the quote came from that VM's vTPM, now (the nonce); the server
 extended the vTPM's PCR 15 with exactly these digests and nothing has
 extended it since (on AWS and Google Cloud: the server asked for this
 report over exactly these digests); the measured model is the one the build manifest names;
@@ -227,7 +227,7 @@ against; it holds for one start of the server, so save it after each.
 |---|---|
 | the SNP report is AMD's | go-sev-guest: VCEK or VLEK signature (ECDSA P-384) over the report, VCEK ← ASK ← ARK or VLEK ← ASVK ← ARK against AMD's certificates embedded in go-sev-guest (the ASK and ARK served with the evidence are not trusted), TCB fields of the certificate against the report; the VCEK or VLEK comes with the evidence (Azure: from the host's THIM endpoint; AWS: from the host with each report; Google Cloud: fetched from AMD's KDS by the server at start), or from AMD's KDS with `--fetch-certs` (a VCEK only) |
 | guest policy | debug off; report from VMPL0 (Azure: the paravisor; AWS, Google Cloud: the guest kernel) |
-| launch measurement | equals one given with `--snp-measurement`; otherwise a warning (Azure: Azure's paravisor build, which Microsoft does not publish; the value above is the one observed on DC2as_v5 in westus, December 2026. AWS and Google Cloud: the cloud's guest firmware, and on AWS the vCPU count. Observed December 2026: AWS c6a.large, us-east-2, `7a89ccea…b1dc766`; Google n2d-standard-2, us-central1-a, `f6790085…eec4ea28` on December 8 and `b75f6e56…57bf7` on December 22; the full values are in `server/internal/attest/verify/cloud_test.go`) |
+| launch measurement | equals one given with `--snp-measurement`. Not given: on Azure it must be [one TIE has seen there](#azures-launch-measurements), or the check fails; on AWS and Google Cloud a warning (there it is the cloud's guest firmware, and on AWS the vCPU count too). Observed December 2026: AWS c6a.large, us-east-2, `7a89ccea…b1dc766`; Google n2d-standard-2, us-central1-a, `f6790085…eec4ea28` on December 8 and `b75f6e56…57bf7` on December 22; the full values are in `server/internal/attest/verify/cloud_test.go` |
 | runtime data (Azure) | SHA-256 equals the first 32 bytes of REPORT_DATA (of the SNP report or [the TD quote](#azure)); its `HCLAkPub` (RSA) is the key that signed the quote; its `user-data` is SHA-256(nonce), so the report was made for this request |
 | the quote (Azure) | TPM_GENERATED, type quote, extraData = SHA-256(nonce), RSASSA-SHA256 signature by the attestation key (crypto/rsa), the PCR values given hash to the quoted digest |
 | REPORT_DATA (`sev-snp`) | the first 32 bytes are SHA-256(nonce), so the report was made for this request; the last 32 are the events replayed from zero |
@@ -247,6 +247,53 @@ quote that covers the PCR (Azure: 0-7 and the measurement PCR; `sev-snp` has
 none); `--efi`, `--image-digest` and `--config` need evidence from the
 [bare-metal image](#the-bare-metal-image); `--snp-measurement` needs an SEV-SNP
 report; `--tdx-measurement` and `--rtmr` need a TD quote (`tdx`, `azure-tdx`).
+
+### Azure's launch measurements
+
+On Azure the launch measurement is the paravisor's, and everything else rests on
+it: the paravisor holds the vTPM, and the vTPM signs the measurements. So an
+unknown one is not accepted, on `azure-sev-snp` and `azure-tdx`, live and with
+`--receipt`:
+
+| the launch measurement is | the check |
+|---|---|
+| pinned (`--snp-measurement`, on TDX `--tdx-measurement`) | passes if it equals one you gave, fails otherwise; the list below plays no part |
+| not pinned, but on the list below | passes, and the line says where and when TIE saw it |
+| not pinned and not on the list | fails, and the line gives the value and the option to pin it |
+
+Microsoft [publishes no values](https://github.com/microsoft/openvmm/issues/2247).
+These are the ones TIE has read on Azure machines of its own. The list is in the
+verifier (`server/internal/attest/verify/launch.go`):
+
+| platform | launch measurement | seen on | when |
+|---|---|---|---|
+| `azure-sev-snp` | `6587d41e46995d71808f7d92d859e0ed093bea3c55a342c866a20cd1a213ae4e20241bdbc44d5255222da65cce1c7f48` | westus, DC2as_v5 | December 8 to 23, 2026 |
+| `azure-tdx` | `efef2fafedab1cecacab0acbb3ec70ab6638b474a4469022745c1c8ba0470be4cfa1170ad5c82f57bff4833acde55e4c` | westus, DC4es_v6 and DC2es_v6 | December 23, 2026 |
+
+Azure will update its paravisor, and other regions may run another one. When a
+value is refused, create a confidential VM of the same kind and region in your
+own Azure account and run the check against it: Azure started that one, so what
+it shows is Azure's. If it is the same value, pin it. Don't take a value from
+the evidence of the server you are checking.
+
+### What an unknown launch measurement leaves open
+
+Someone who can start a confidential VM with firmware of their own, on hardware
+they run themselves or as the cloud's operator, gets genuine signatures from AMD
+or Intel over what that firmware says. What that is worth to them:
+
+| platform | what they can fake | what pinning the launch measurement adds |
+|---|---|---|
+| `azure-sev-snp`, `azure-tdx` | everything the vTPM says: the runtime data names a key of theirs, which signs any PCR values, those you pinned with `--pcr` included, and any measurements | the vTPM is Azure's: PCRs 0-7 are what booted, and PCR 15 can't be set back |
+| `tdx` (Google Cloud) | any measurements (engine, server, manifest, model, TLS and receipt key): REPORT_DATA is what the VM's software asks for. And any RTMRs, those you pinned with `--rtmr` included: they start at zero, and their firmware can extend them just as Google's would. **`--rtmr` proves nothing without `--tdx-measurement`** | with the RTMRs pinned too, they are what booted |
+| `sev-snp` (AWS, Google Cloud) | any measurements, for the same reason. There is no boot chain to fake: the evidence has none | the cloud's firmware started the VM. That firmware boots any disk, and nothing records which, so root in another VM on the same cloud can still fake the measurements |
+
+On `tdx` and `sev-snp` the verifier only warns about a launch measurement that is
+not pinned. What holds without it: a genuine chip signed for your nonce, debugging
+is off, and the measurements and the TLS key are what the VM that asked put there.
+
+The pin is not the whole answer on any of them: root in a genuine VM can also
+have false measurements signed ([Limits](#limits-and-unknowns)).
 
 ## The evidence
 
@@ -424,7 +471,7 @@ key ([below](#azure)).
 | the TDX module is Intel's and not a debug one | yes | also against Intel's current statement |
 | the TD's debug attribute: a TD in debug mode is refused, its host can read its memory | yes | yes |
 | nonce and measurements in REPORT_DATA | yes | yes |
-| MRTD (`--tdx-measurement`) and the RTMRs (`--rtmr N=HEX`) | only when pinned; a warning for MRTD, the values listed for the RTMRs | the same |
+| MRTD (`--tdx-measurement`) and the RTMRs (`--rtmr N=HEX`) | when pinned. Not pinned: on Azure MRTD must be [one TIE has seen there](#azures-launch-measurements), on Google Cloud a warning; the RTMRs are listed | the same |
 | **TCB status**: are the platform's firmware, the TDX module and the quoting enclave up to date | **no**: the line `TCB status NOT checked` says so, as a warning | yes; anything but `UpToDate` fails, and so does no answer from Intel |
 | **revocation** of the platform's certificates | **no**, the same warning | yes, against Intel's lists |
 
@@ -504,13 +551,12 @@ vTPM's PCRs to pin as well:
 ```bash
 scripts/tie verify --attest https://HOST:8443 --token "$TOKEN" --manifest BUILD.JSON \
     --insecure-tls --fetch-certs --save DIR --attest-platform azure-tdx \
-    --tdx-measurement efef2fafedab1cecacab0acbb3ec70ab6638b474a4469022745c1c8ba0470be4cfa1170ad5c82f57bff4833acde55e4c \
-    [--pcr 4=HEX --pcr 7=HEX]
+    [--tdx-measurement HEX] [--pcr 4=HEX --pcr 7=HEX]
 ```
 
 | register | what is in it |
 |---|---|
-| MRTD | Azure's paravisor. **Pin it.** Everything the vTPM says rests on it: a TD with other firmware, on another cloud say, can get a genuine quote over runtime data of its own making, naming a key that signs any PCRs. The verifier warns when it isn't pinned. Microsoft [publishes no values](https://github.com/microsoft/openvmm/issues/2247); the one above is what we saw in westus in December 2026, the same on both sizes, and it will change when Azure updates the paravisor |
+| MRTD | Azure's paravisor: [checked, pinned or not](#azures-launch-measurements) |
 | RTMR0-3 | zeros. The boot chain is in the vTPM's PCRs |
 | PCRs 0-7 | firmware, boot loader, secure boot. After the VM's first reboot PCR 5, which holds the disk's partition table, had another value, as RTMR1 has on Google Cloud: take it after a reboot; 0-4, 6 and 7 stayed the same |
 
@@ -633,9 +679,8 @@ instance (`module_id`, shown by the verifier); compare it with the one you start
 - **Guest OS in the trust base** (container path), as above. Pin PCRs 0-7
   to a known image and keep shell access off for anything stronger.
 - **Launch measurement**: Microsoft does not publish the paravisor's
-  measurements; pin observed values, and expect them to change when Azure
-  updates the paravisor. Without the pin nothing shows that the vTPM in the
-  evidence is Azure's ([why](#azure)). On AWS it depends on AWS's OVMF build (published
+  measurements; the verifier takes [the ones TIE has seen](#azures-launch-measurements),
+  and it refuses the next one until you pin it or update `tie verify`. On AWS it depends on AWS's OVMF build (published
   as source) and the vCPU count, so each instance size has its own; Google
   publishes signed endorsements of its firmware's values, not checked
   here. Pin observed values on both, and expect Google's to change: the value
@@ -724,8 +769,8 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   `TIE_ALLOW_UNPROTECTED_TCP`). The token decides who may call the API, not
   which engine, model or configuration answers; the host that supplies the
   user data could read it anyway, as it can read the plain HTTP the image
-  serves. The launch measurement is the paravisor's, pinned with
-  `--snp-measurement` as for the server.
+  serves. The launch measurement is the paravisor's and checked
+  [as for the server](#azures-launch-measurements).
 - **Running it.** `CVM=1` in the Azure rig (`scripts/baremetal/azure/`,
   [BAREMETAL.md](BAREMETAL.md#azure-scripts-scriptsbaremetalazure)).
 
@@ -757,6 +802,10 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   report: a right value passes, a wrong
   one fails, one the evidence has nothing for fails, and so does a PCR value
   served beside the quote but not covered by it.
+- Azure's launch measurement (`TestAzureLaunchMeasurement`), on evidence
+  recorded there, container and bare metal, AMD and Intel, live and with a
+  receipt: pinned right, pinned wrong, not pinned and on the list, not pinned and
+  not on it. AWS's and Google Cloud's recordings still pass with the warning.
 - The `sev-snp` path (`go test -tags attest ./internal/...`), against
   go-sev-guest's test-only AMD signer (its own ARK, ASK, ASVK, VCEK and
   VLEK as roots), with `attest.OpenSNP` asking a fake guest for reports:

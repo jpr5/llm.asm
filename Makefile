@@ -2447,7 +2447,7 @@ BM_DIR      := $(A64_DIR)/baremetal
 BM_BUILD    := $(A64_BUILD)/bm
 BM_ENGINE   ?= asmllm
 BM_PLAT_SRC := pe efi cfg util acpi console kernel mmu smp main boot power pci nic virtio_net ena ena_mmio gvnic gvnic_mmio smmu \
-               hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata siphash verify
+               hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata siphash verify sha256
 BM_PLAT_OBJS := $(foreach o,$(BM_PLAT_SRC),$(BM_BUILD)/platform/$(o).o)
 BM_ASMLLM   := $(BM_BUILD)/engine/linux_abi.o $(BM_BUILD)/engine/asmllm.o \
                $(subst $(A64_BUILD)/transformer.o,$(BM_BUILD)/engine/transformer.o,$(subst @MM@,,$(filter-out @MM@,$(A64_P1_TMPL))))
@@ -3114,6 +3114,16 @@ test-fmt-a64: $(BM_BUILD)/fmt_drv
 	$(PYTHON) scripts/gen_pow10.py --check
 	$(PYTHON) $(BM_DIR)/tests/fmt_test.py --bin $(BM_BUILD)/fmt_drv --run "$(A64_RUN)" --n $(FMT_N) --go $(GO)
 
+# platform/sha256.s against the official vectors and hashlib, as a Linux program
+.PHONY: test-sha256-a64
+$(BM_BUILD)/sha256_drv.o: $(BM_DIR)/tests/sha256_drv.s
+	@mkdir -p $(dir $@)
+	$(A64_AS) $(BM_ASFLAGS) $< -o $@
+$(BM_BUILD)/sha256_drv: $(BM_BUILD)/sha256_drv.o $(BM_BUILD)/platform/sha256.o
+	$(A64_LD) $^ -o $@
+test-sha256-a64: $(BM_BUILD)/sha256_drv
+	$(PYTHON) $(BM_DIR)/tests/sha256_test.py --bin $< --run "$(A64_RUN)"
+
 # power.s's scan of the ACPI tables on tables built by the test (QEMU's and an
 # AWS Graviton's layout), as a Linux program
 $(BM_BUILD)/power_scan.o: $(BM_DIR)/tests/power_scan.s $(BM_DIR)/platform/bm.inc
@@ -3209,7 +3219,7 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-baremetal-c
 BMX_DIR      := x86/baremetal
 BMX_BUILD    := $(BUILD)/x86/bm
 BMX_ENGINE   ?= echo
-BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock smp boot main pci pci_assign nic ena ena_mmio gvnic gvnic_mmio virtio_net hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata power siphash verify
+BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock smp boot main pci pci_assign nic ena ena_mmio gvnic gvnic_mmio virtio_net hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata power siphash verify sha256
 BMX_PLAT_OBJS := $(foreach o,$(BMX_PLAT_SRC),$(BMX_BUILD)/platform/$(o).o)
 $(BMX_BUILD)/platform/fmt.o: $(BMX_DIR)/platform/pow10.inc
 BMX_ENG_echo := $(BMX_BUILD)/engine/echo.o
@@ -3375,6 +3385,17 @@ test-baremetal-modes-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(WORKER_DEP
 # BMX_VEC_SPLIT=--vec-split: the embeddings / rerank requests of two frames too
 # (minutes under TCG; CI passes it with KVM)
 BMX_VEC_SPLIT ?=
+# platform/sha256.asm against the official vectors and hashlib, as a Linux program (qemu-x86_64
+# -cpu max has the SHA extensions where the host has not: BMX_MOCK_RUN)
+.PHONY: test-sha256-x86
+$(BMX_BUILD)/sha256_drv.o: $(BMX_DIR)/tests/sha256_drv.asm
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) $< -o $@
+$(BMX_BUILD)/sha256_drv: $(BMX_BUILD)/sha256_drv.o $(BMX_BUILD)/platform/sha256.o
+	$(X86_LD) $^ -o $@
+test-sha256-x86: $(BMX_BUILD)/sha256_drv
+	$(PYTHON) $(BM_DIR)/tests/sha256_test.py --bin $< --run "$(BMX_MOCK_RUN)"
+
 test-baremetal-server-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(BUILD)/server/server $(WORKER_DEP)
 	$(PYTHON) $(BM_TEST_PY) server $(BMX_TEST_ENG) --model $(firstword $(BM_TEST_MODELS)) \
 		--smp $(BM_TEST_SMP) --go-server $(BUILD)/server/server $(BMX_VEC_SPLIT)

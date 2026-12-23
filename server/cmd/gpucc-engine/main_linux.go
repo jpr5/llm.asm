@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"runtime"
 	"runtime/pprof"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -31,7 +32,12 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: gpucc-engine PROGRAM ARGUMENTS...")
 		os.Exit(2)
 	}
-	if err := run(os.Args[1], os.Args[2:]); err != nil {
+	runs, _ := strconv.Atoi(os.Getenv("TIE_CC_RUNS")) // so often, one after the other
+	err := run(os.Args[1], os.Args[2:])
+	for ; runs > 1 && err == nil; runs-- {
+		err = run(os.Args[1], os.Args[2:])
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "gpucc-engine:", err)
 		if card.Refused(err) {
 			fmt.Fprintln(os.Stderr, "gpucc-engine: the card's session is over: restart the machine")

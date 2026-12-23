@@ -144,15 +144,15 @@ On December 23, 2026, on a Google Cloud G4 (g4-standard-48: 48 CPUs, RTX PRO 600
 mode, with Unsloth's Qwen3-4B Q4_K_M, as an ordinary user, alone on the card. "Exact" is the build with
 `SM120_EXACT=1`; the ordinary Blackwell build refuses exact mode ([GPU-OPS.md](GPU-OPS.md#the-sm120-build-blackwell)).
 
-**Exact mode, against the CPU engine's exact mode on the same machine:**
+**Exact mode, against the CPU engine's exact mode on the same machine** (two machines, one after the other):
 
 | prompt | runs | 80 greedy tokens | scores after the prompt |
 |---|---|---|---|
-| a question, 25 tokens | 3 in one process, 1 in another | the same each time | the same bytes |
-| a licence text to summarise, 1,302 tokens | 2 in one process | the same each time | the same bytes |
+| a question, 25 tokens | 9, in 6 processes | the same each time | the same bytes |
+| a licence text to summarise, 1,302 tokens | 5, in 4 processes | the same each time | the same bytes |
 | made-up tokens, 1 and 513 | 1 each | not run | the same bytes |
 
-**Fast mode, against the CPU engine's exact scores:** correlation 0.9989 (25 tokens), 0.9997 (513) and 0.9995 (1). For the 25 tokens the top
+**Fast mode, against the CPU engine's exact scores:** correlation 0.9989 (25 tokens), 0.9997 (513), 0.9994 (1,302) and 0.9995 (1). For the 25 tokens the top
 two change places, 33.03 and 32.35 in exact mode, 31.93 and 32.18 in fast, so fast mode's answer starts with another word. It
 was not compared with fast mode on a card outside confidential mode.
 
@@ -160,17 +160,23 @@ was not compared with fast mode on a card outside confidential mode.
 
 | | prompt tok/s | decode tok/s |
 |---|---|---|
-| fast | 20,200 | 325 |
+| fast | 22,500 | 330 |
 | exact | 8,200 | 196 |
 
-**Loading is slow**: 33 s in fast mode, 41 s in exact. Of that NVIDIA's driver takes 21 and 29 s to hand over the memory. Encrypting the 2.8 GB
-and copying them in takes 11 to 12 s, and most of that is the plain copy into the memory that both sides can see, not the
-encryption. Opening the card takes another 4 s, and giving the memory back 11 to 17 s.
+**Loading** takes 2.0 s, after 0.4 s to open the card; a run of 80 tokens ends 3.2 to 3.4 s after it began. The first try took 33 s in fast mode and 41 s in exact, for two reasons:
+
+| | | before | after |
+|---|---|---|---|
+| Every allocation was also mapped in an address space that no channel uses, in 4 KiB pages, as the engine's own driver does. In this mode NVIDIA's driver has the GSP write each page table | 31 allocations | 21 to 29 s | 2.5 ms |
+| The CPU did not cache the memory that both sides see | 2.8 GB encrypted and copied in | 11 to 12 s | 1.4 s |
+
+Cached is safe there by the driver's own rules: it maps system memory for the GPU as coherent, so that the GPU looks into the CPU's caches,
+whichever way the CPU maps it.
 
 On an earlier machine that day the first launch never ran, because the card had read its pushbuffer ahead ([above](#starting-work)). The
 handover between engine and server, measured there: 1.14 us for a token's two calls, and 99% within 0.7 us between submit and wait.
 
-Not run on a card yet: other models, runs of hours, new keys while the engine works, and everything with the server.
+Qwen3.5-4B runs in fast mode (12,300 and 191 tok/s), but its answers have not been checked. Not run on a card yet: Qwen3.5 in exact mode, other models, runs of hours, new keys while the engine works, and everything with the server.
 
 ## What crosses for one token
 

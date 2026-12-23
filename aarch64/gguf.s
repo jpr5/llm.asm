@@ -4400,21 +4400,26 @@ gg_plan:
         mov     x10, #TN_SIZE
         ADDR    x11, gg_tens
         madd    x11, x9, x10, x11
+        ldr     x10, [x11, #TN_TYPE]
         ldr     x11, [x11, #TN_SEEN]
         cbz     x11, .Lgp_done
+        ldr     x21, [x20, #GG_ARCH]            // gpt-oss, qwen35moe: Q8_0 rows whatever the type
+        cmp     x21, #GA_GPTOSS                 // (as the x86 loader's gg_walk_go, gg_walk35)
+        b.eq    3f
+        cmp     x21, #GA_QWEN35
+        b.eq    3f
+        cmp     x10, #GG_TYPE_Q4_K
+        b.ne    3f
+        FAIL    gg_e_outq4
+3:
         ldr     x21, [x19, #CTX_VOCAB_SIZE]
         mov     x23, #TN_OUT
         PLAN_SEG 0, 0, x21, x25
-        ldr     x9, [x20, #GG_ARCH]             // gpt-oss: Q8_0 rows whatever the type
-        cmp     x9, #GA_GPTOSS                  // (as the x86 loader's gg_walk_go)
-        b.ne    3f
+        ldr     x9, [x20, #GG_ARCH]
+        cmp     x9, #GA_GPTOSS
+        b.ne    4f
         GM_Q8   1
         b       5f
-3:
-        ldr     x9, [sp, #PL_FMT]
-        cmp     x9, #2
-        b.ne    4f
-        FAIL    gg_e_outq4
 4:
         Q6_HEAD                                 // fast mode, Q6_K: the file's rows
         ADDR    x9, g_gg_lmq6

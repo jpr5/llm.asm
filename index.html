@@ -216,7 +216,7 @@
       <dt>The external audit</dt>
       <dd>TIE has been externally audited for security hardening, and it will keep being audited as it changes. Talk to us for the details.</dd>
       <dt>Attestation: proof at run time</dt>
-      <dd>Your team can check which model and code TIE is running.  On a confidential VM, a cloud machine that keeps its memory encrypted even from the provider, the chip maker vouches for the evidence: AMD for SEV-SNP machines on AWS, Azure and Google Cloud, Intel for TDX machines on Google Cloud.  On AWS Graviton, where memory isn't encrypted, AWS vouches for it.  You turn it on when you build your image.  <a href="https://github.com/jpr5/llm.asm/blob/main/docs/ATTESTATION.md">How it works</a></dd>
+      <dd>Your team can check which model and code TIE is running.  On a confidential VM, a cloud machine that keeps its memory encrypted even from the provider, the chip maker vouches for the evidence: AMD for SEV-SNP machines on AWS, Azure and Google Cloud, Intel for TDX machines on Azure and Google Cloud.  On AWS Graviton, where memory isn't encrypted, AWS vouches for it.  You turn it on when you build your image.  <a href="https://github.com/jpr5/llm.asm/blob/main/docs/ATTESTATION.md">How it works</a></dd>
       <dt>Replay</dt>
       <dd>In exact mode, the same input gives the same answer, byte for byte, on Intel, AMD, ARM and NVIDIA. Every check is published with how it was run, so your team can repeat it. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/VERIFICATION.md">Every check</a></dd>
       <dt>Signed releases</dt>

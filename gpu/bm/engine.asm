@@ -1268,7 +1268,7 @@ s_no_front2:    db " (as a Qwen3.5 file: ", 0
 s_no_front3:    db ")", 10, 0
 s_no_program:   db "no graph program serves this model: a tensor it needs is missing (Qwen4: its PLE table, the second file), or of a type the GPU's kernels do not read", 10, 0
 %ifdef BLOB70_FILE
-s_no_volta:     db "no graph program serves this model on a Volta GPU (Tesla V100): its kernels read Q4_K and Q6_K matrices and no others: a Q4_K_M file of Qwen3, Llama or Mistral, in fast mode", 10, 0
+s_no_volta:     db "no graph program serves this model on a Volta GPU (Tesla V100): its kernels read Q4_K and Q6_K matrices and no others: a Q4_K_M file of Qwen3, or of Llama or Mistral in fast mode", 10, 0
 %endif
 s_no_schema:    db "structured output (response_format) is not supported by the GPU engine", 0
 s_no_sampling:  db "sampling (temperature above 0) is not available: the GPU engine had no memory for the logits at boot; use temperature 0", 0

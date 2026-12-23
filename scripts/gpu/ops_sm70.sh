@@ -11,8 +11,6 @@
 #   build/gpu/ops_sm70/tops.blob  the same objects as a model engine blob, for
 #                               the GPU container on NVIDIA's driver
 #                               (scripts/gpu/bm.sh nvidia-linux)
-# SM70_EXACT=1: exact mode without TIE_EXACT=t, which refuses until this
-# version's rows have run on a V100 (kernels/sm70/ops_pack.asm p_x_ran).
 # Volta has no GSP-RM firmware, so no bare-metal image takes the blob: the
 # Volta GPU runs under NVIDIA's own driver. Upstream's objects are built in a
 # staging tree beside gpu/upstream/shared, unmodified; the GPU-independent
@@ -49,7 +47,7 @@ nasm -Werror -f elf64 $inc -o "$out/graph.o" "$ops/graph.asm"
 nasm -Werror -f elf64 $inc -DSTATE_VRAM -o "$out/prog.o" "$ops/prog.asm"
 nasm -f elf64 $inc -o "$out/tok.o" "$ops/tok.asm"
 nasm -Werror -f elf64 $inc -DQMD_V02 -o "$out/qmd3.o" "$ops/encoders/qmd3.asm"
-nasm -Werror -f elf64 $inc ${SM70_EXACT:+-DSM70_EXACT} -o "$out/ops_pack.o" "$top/gpu/bm/kernels/sm70/ops_pack.asm"
+nasm -Werror -f elf64 $inc -o "$out/ops_pack.o" "$top/gpu/bm/kernels/sm70/ops_pack.asm"
 nasm -Werror -f elf64 -I"$ops/" -I"$ops/families/" -o "$out/programs.o" "$ops/families/programs.asm"
 nasm -Werror -f elf64 $inc -DVRAM_FREE_GIB=14 -o "$out/linux_main.o" "$top/gpu/bm/linux/main.asm"
 model="$out/prog.o $out/graph.o $out/qmd3.o $out/ops_pack.o $out/tok.o $out/programs.o \

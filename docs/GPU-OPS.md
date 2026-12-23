@@ -633,9 +633,7 @@ Greedy tokens alone are a weak check: before `XG8_I2F` every generated step's
 logits were wrong, and three of those six answers were the CPU's all the same. `TIE_DUMP_STEPS` is not usable on sm70 past
 position 64: from there the dump changes the run (without it the run is right).
 
-All that was tie-exact/0.1. 0.2's rows have run on the emulator only, so exact
-mode is refused on a V100, with the reason (`p_x_ran`), but under `TIE_EXACT=t`
-and in a build with `SM70_EXACT=1`, which a test on a card needs.
+All that was tie-exact/0.1. What 0.2 ran on a V100: "tie-exact/0.2 on the cards".
 
 The pack's attention kernels read heads of 128 values and no q, k, v biases:
 `p_rope_plain` refuses a model with others, so Qwen2 files and 64-wide heads
@@ -2166,6 +2164,37 @@ the same up to there.) Speed, `lbench 512 128`, ms, exact / fast:
 
 Other Qwen3.5 sizes and other files' types have not been run in exact mode on
 a GPU.
+
+### tie-exact/0.2 on the cards
+
+December 23, 2026.  "Answers": the recorded answers of 0.2 that x86-64 and ARM64
+machines of GitHub's gave ([EXACT.md](EXACT.md#reference-answers)), through the
+Go server and the GPU container's engine, token ids, text and counts.
+"Files": the golden suite's small model files (`tests/exact/models_test.py
+--save`) that the card serves, `tieops` against the CPU engine on the same
+machine, every prompt logit bit for bit, in one chunk and in chunks of 4.
+"Decide": `/v1/decide`, five questions over two inputs, every number
+against the CPU engine's.  "Not finite": `tests/exact/finite_test.py --gpu`.
+
+| card | commit | answers | files | decide | not finite |
+|---|---|---|---|---|---|
+| A10G (g5.xlarge) | 7544828b | see below | 12 the same, 3 not | Qwen3-4B, Qwen3.5-4B: the same | exact, fast: error |
+| L4 (g6.xlarge) | 5c6728e7 | Qwen3-4B, Qwen3.5-4B: 10 of 10 | 15 of 15 | both: the same | exact, fast: error |
+| L40S (g6e.xlarge) | 5c6728e7 | Qwen3-4B, Qwen3.5-4B, Qwen3.5-35B-A3B: 15 of 15 | 15 of 15 | both 4B files: the same | exact, fast: error |
+| Tesla V100 (Google n1) | 5c6728e7 | Qwen3-4B: 5 of 5 | 4 of 4 | Qwen3-4B: the same | exact: error, on a Q4_K_M file |
+
+The A10G ran before two faults were fixed that it showed: YaRN scaling left out,
+and layers of mixed types read by the wrong rows (its three files).  The L4 ran
+those files after the fix.  The A10G's answers (Qwen3-4B, Qwen3.5-4B, Qwen3.5-35B-A3B,
+15 of 15) were compared with 0.1's recordings, before 0.2's existed; 0.2's turned
+out to be the same bytes.  The V100's program was built with exact mode allowed
+(it was refused there until this run); the kernels are the shipped ones.
+
+**Fast mode can miss a number that is not finite.**  With a token whose
+embedding is infinite, in a file of Q4_K and Q6_K tensors, fast mode on the L4
+and the V100 gave an answer and no error: the infinity was gone before the
+logits, most likely where a row becomes 8-bit.  Exact mode ends in the error.
+Such a file is damaged.
 
 ### Exact speed (December 17, 2026)
 

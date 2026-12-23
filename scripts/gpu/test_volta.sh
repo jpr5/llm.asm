@@ -10,11 +10,7 @@ set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$top"
 make -s build/asm-llm build/server/server
-# as it ships: exact mode refused until this version of it has run on a V100
 sh scripts/gpu/vfio.sh nvidia-linux
-sh scripts/gpu/trace/link.sh gpu70 build/tie-gpu70-shipped
-# with exact mode, for everything else
-SM70_EXACT=1 sh scripts/gpu/vfio.sh nvidia-linux
 sh scripts/gpu/trace/link.sh gpu70 build/tie-gpu70
 sh scripts/gpu/trace/link.sh ops70 build/tieops70
 TRACE_DATA=1 sh scripts/gpu/trace/link.sh gpu70 build/tie-gpu70-data

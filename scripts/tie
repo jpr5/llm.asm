@@ -987,8 +987,8 @@ def gpu_volta(report):
     decides at its start; this says it at the build."""
     arch, types = report["architecture"], set(report["tensor_types"])
     if arch not in ("qwen3", "llama") or types - {"F32", "Q4_K", "Q6_K"} or report.get("head_dim") != 128:
-        return "does not start (its kernels run Q4_K_M files of Qwen3, Llama and Mistral, in fast mode)"
-    return "fast mode only"
+        return "does not start (its kernels run Q4_K_M files of Qwen3, and of Llama and Mistral in fast mode)"
+    return "fast and exact mode" if arch == "qwen3" else "fast mode only"
 
 
 def gpu_firmware_pin():

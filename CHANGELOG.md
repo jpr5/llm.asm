@@ -11,7 +11,6 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - In exact mode, `/v1/decide` can give slightly different probabilities for a file with Q6_K tensors, such as a Q4_K_M file.  It now reads the same form of the weights for every token.  Some options were read with another.
 - When the model's output contains a NaN or an infinity, the request ends with an error: status 500, code `output_not_finite`.  It used to give an answer made from it.  A damaged model file is the likely reason.
 - On Apple GPUs, exact mode gives the CPU's bytes without the exceptions it had for extremely small numbers.  It reads prompts up to about 6% more slowly in exchange.
-- On a Tesla V100, exact mode doesn't start for now, and the engine says why: this version of it hasn't run on such a card yet.  Fast mode is unchanged.  To keep exact mode there, stay on v0.8.6.
 - Images, downloads and the Helm chart are signed with cosign 3, in its new format.  Check them with cosign 3.1.3 or newer, or with 2.6.5 or newer of the 2.x line.  An older one may not find or read them.  Signatures of earlier releases stay as they are, and the same commands check them ([docs](docs/DISTRIBUTION.md#what-a-user-runs-to-verify)).
 
 **Fixed**

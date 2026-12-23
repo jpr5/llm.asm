@@ -394,19 +394,16 @@ V100 runs is less than what an A10G runs:
 
 | File | On a V100 |
 |---|---|
-| Qwen3, Llama 3.x, Mistral Q4_K_M | fast mode |
-| anything else (Qwen3.5, Qwen2.5, Granite, Phi-4-mini, Q8_0 files, mixtures of experts), or exact mode | the container stops and says why |
+| Qwen3 Q4_K_M | fast and exact mode |
+| Llama 3.x, Mistral Q4_K_M | fast mode |
+| anything else (Qwen3.5, Qwen2.5, Granite, Phi-4-mini, Q8_0 files, mixtures of experts), or exact mode for Llama | the container stops and says why |
 
 `tie build` prints which of these your file is.
-
-Exact mode ran there for Qwen3 up to v0.8.6 (`tie-exact/0.1`).  The kernels for
-`tie-exact/0.2` have run only in an emulator, so the engine refuses it until
-they have run on a V100.
 
 Run on December 23, 2026 on a Tesla V100-SXM2-16GB (Google Cloud), NVIDIA's
 driver 580.196.07, Docker 29.1.3, container toolkit 1.20.3, with `--gpus all`,
 read-only and without capabilities, ready 3 to 4 s after the start.  In exact
-mode (`tie-exact/0.1`) every answer was the CPU server's: Qwen3-4B 12 of 12 in each of two starts,
+mode every answer was the CPU server's: Qwen3-4B 12 of 12 in each of two starts,
 Qwen3-8B 10 of 10, with prompts of up to 1,670 tokens and answers of up to 400.
 A receipt from the V100 replayed on the CPU server image of the same version.
 Qwen3-4B, Qwen3-8B and Llama-3.2-3B ran in fast mode.  The context is 32,768

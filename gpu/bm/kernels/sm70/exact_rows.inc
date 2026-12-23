@@ -5,12 +5,11 @@
 ; GEMMs (k_x_mm_*) have no IMMA here (exact_ext.inc XG_MMAS: 6 KB of shared
 ; memory, 248 registers); no K-tile attention (k_x_attn_t: 49 KB of shared
 ; memory and the sm86 carveout): k_x_attn takes every chunk.
-; EROW (TIE_EXACT=1): tie-exact/0.1's were checked on a V100 against the CPU
-; engine's exact bytes, prompts and generated tokens (docs/GPU-OPS.md). 0.2's
-; have run on the emulator only, so p_x_ran refuses exact mode there.
+; EROW (TIE_EXACT=1): checked on a V100, 0.2 as 0.1, against the CPU engine's exact bytes,
+; prompts and generated tokens (docs/GPU-OPS.md).
 ; ============================================================================
-EROW OP_EMBED,  WT_Q6_K, LP, ANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, p_x_ran, 0, k_x_embed_q6k, 72, 0x400, 256, 1, a_x_embed, 0, 0, 0
-EROW OP_EMBED,  WT_Q4_K, LP, ANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, p_x_ran, 0, k_x_embed_q4k, 72, 0x400, 256, 1, a_x_embed, 0, 0, 0
+EROW OP_EMBED,  WT_Q6_K, LP, ANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, p_x_k256, 0, k_x_embed_q6k, 72, 0x400, 256, 1, a_x_embed, 0, 0, 0
+EROW OP_EMBED,  WT_Q4_K, LP, ANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, p_x_k256, 0, k_x_embed_q4k, 72, 0x400, 256, 1, a_x_embed, 0, 0, 0
 EROW OP_NORM,   WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_x_norm, 0, k_x_norm, 56, 0x400, 32, 1, a_x_norm, 0, 0, 0
 EROW OP_NORM,   WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_x_norm_q, 0, k_x_norm_q, 72, 0x400, 32, 1, a_x_norm_q, 0, 0, 0
 EROW OP_QUANT,  WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_Q8E, PC_ANY, 0, 0, k_x_quant, 56, 0x400, 256, 1, a_x_quant, 0, 0, 0

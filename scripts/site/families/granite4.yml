@@ -269,7 +269,7 @@ licence:
   - TIE itself is MIT. The server images carry IBM's GGUF files, unmodified, with the Apache-2.0 text and a notice in `/licenses`.
 limits:
   - "With no operating system: build the image with `tie build --raw` ([how](/models/build-your-own/)).  Granite 4.0-H micro (Q8_0) ran this way on AWS, on ARM (m7g.xlarge) and Intel (m7i.xlarge), and gave the container's answers in exact mode."
-  - "On a GPU: `tie build --gpu` makes a container of Granite 4.1 or 4.2 for NVIDIA's A10G, L4 and L40S.  4.1 3B, 4.1 8B and 4.2 3B (Q4_K_M) gave the CPU's answers in exact mode on an A10G, and 4.1 8B on an L4 and an L40S too.  Granite 4.0-H runs on CPUs.  One request at a time. [How to run it](/developers/#gpu)."
+  - "On a GPU: `tie build --gpu` makes a container of Granite 4.1 or 4.2 for NVIDIA's A10G, L4 and L40S.  4.1 3B, 4.1 8B and 4.2 3B (Q4_K_M) gave the CPU's answers in exact mode on all three.  Granite 4.0-H runs on CPUs.  One request at a time. [How to run it](/developers/#gpu)."
   - "Not run yet: slots and batched requests, speculative decoding, `/v1/decide` scoring, the 8-bit KV cache, contexts much past the 513-token benchmark prompt."
   - "On x86-64, checked on AVX-512 machines only (Sapphire Rapids, Zen 4); the AVX2 kernels on an AVX2-only CPU not yet."
   - "Granite 4.1 and 4.2: the 3B files ran on ARM64 only; on x86-64 only generated files (the release runs each image on an x86-64 runner before it publishes). Their 8B and 30B files have not run on either engine."

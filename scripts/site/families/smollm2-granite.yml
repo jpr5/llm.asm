@@ -205,7 +205,7 @@ licence:
   - SmolLM2 and Granite 3.x are Apache-2.0 (Hugging Face and IBM). The GGUF files are bartowski's conversions.
   - TIE itself is MIT, and ships none of the weights.
 limits:
-  - "On a GPU: `tie build --gpu` makes a container for NVIDIA's A10G, L4 and L40S.  SmolLM2-1.7B and Granite 3.1 2B (Q4_K_M) gave the CPU's answers in exact mode on an A10G.  One request at a time. [How to run it](/developers/#gpu)."
+  - "On a GPU: `tie build --gpu` makes a container for NVIDIA's A10G, L4 and L40S.  SmolLM2-1.7B and Granite 3.1 2B (Q4_K_M) gave the CPU's answers in exact mode on all three.  One request at a time. [How to run it](/developers/#gpu)."
   - The context goes up to what the file says (`CTX_LEN`, default 2,048). Past 4,096 tokens is tested on Qwen3 and Mistral, not on these files.
   - "Tested on Graviton4, c7i and c7a; SmolLM2 and Granite 2B also measured on Graviton2 and 3. Not tried on Graviton5."
   - "SmolLM2: a message that starts with spaces is split into tokens slightly differently from llama.cpp (the line break and the spaces become two tokens instead of one)."

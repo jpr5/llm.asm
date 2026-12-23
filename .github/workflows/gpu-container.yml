@@ -118,11 +118,11 @@ jobs:
 
       - name: Without a GPU it says so
         run: |
-          docker run -d --name t --read-only --cap-drop ALL "$BUILT" > /dev/null
-          for _ in $(seq 60); do docker logs t 2>&1 | grep -q 'cannot open /dev/nvidiactl' && break; sleep 2; done
-          docker logs t 2>&1 | tail -20
-          docker logs t 2>&1 | grep -q 'cannot open /dev/nvidiactl'
-          docker rm -f t > /dev/null
+          docker run -d --name tie-gpu-check --read-only --cap-drop ALL "$BUILT" > /dev/null
+          for _ in $(seq 60); do docker logs tie-gpu-check 2>&1 | grep -q 'cannot open /dev/nvidiactl' && break; sleep 2; done
+          docker logs tie-gpu-check 2>&1 | tail -20
+          docker logs tie-gpu-check 2>&1 | grep -q 'cannot open /dev/nvidiactl'
+          docker rm -f tie-gpu-check > /dev/null
 
       - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
         if: inputs.push && github.ref_type == 'tag'

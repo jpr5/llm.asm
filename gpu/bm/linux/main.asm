@@ -20,7 +20,8 @@
 ; Environment: TIE_MAX_SEQ=N sizes the context to N positions; TIE_SPLIT=N
 ; the first segment of a prompt chunk's graph (launches; 0: no split);
 ; TIE_CHUNK=N prompt chunks of N tokens at most (1..512; a test knob);
-; TIE_DUMP_LOGITS=PATH (ids) writes the prompt's logits there (float32);
+; TIE_DUMP_LOGITS=PATH (ids) writes the prompt's logits there (float32),
+; TIE_DUMP_STEPS=PATH those and, after them, each generated token's;
 ; TIE_EMBED=PATH (ids, an embedding program: qwen3e) the head's output there,
 ; L2-normalised as the CPU engines' --embed (the ids end with the token the
 ; CPU's --embed appends, <|endoftext|>);
@@ -205,9 +206,18 @@ _start:
     jne .maxseq6
     mov rax,'_LOGITS='
     cmp [rsi+8],rax
-    jne .env
+    jne .steps
     lea rax,[rsi+16]
     mov [rel dump_path],rax
+    jmp .env
+.steps:                                 ; TIE_DUMP_STEPS=PATH: every token's
+    cmp dword [rsi+8],'_STE'
+    jne .env
+    cmp dword [rsi+11],'EPS='
+    jne .env
+    lea rax,[rsi+15]
+    mov [rel dump_path],rax
+    mov byte [rel dump_steps],1
     jmp .env
 .maxseq6:
     mov rax,'TIE_XSTO'                  ; TIE_XSTOP=N: only the first N op
@@ -463,6 +473,9 @@ dump_logits:
     push rbx
     push r12
     sub rsp,8
+    mov rbx,[rel dump_buf]              ; (one for every token's)
+    test rbx,rbx
+    jnz .buf
     mov rdi,[rel vocab]
     shl rdi,2
     add rdi,4095
@@ -472,6 +485,8 @@ dump_logits:
     test rax,rax
     jz .bad
     mov rbx,rax
+    mov [rel dump_buf],rax
+.buf:
     mov rdi,rbx
     call ops_dump_logits
     test rax,rax
@@ -511,10 +526,18 @@ dump_logits:
     mov edi,-100
     mov rsi,[rel dump_path]
     mov edx,0x241
+    cmp byte [rel dump_steps],2         ; TIE_DUMP_STEPS, not the prompt's: O_APPEND
+    jne .open
+    mov edx,0x441
+.open:
     mov r10d,0o644
     syscall
     test eax,eax
     js .bad
+    cmp byte [rel dump_steps],0
+    je .fd
+    mov byte [rel dump_steps],2
+.fd:
     mov r12d,eax
     mov edi,r12d
     mov rsi,rbx
@@ -619,6 +642,9 @@ ids:
     mov edi,r15d
     call [rel ops+LO_STEP]
     mov r15d,eax
+    cmp byte [rel dump_steps],0
+    je .gen
+    call dump_logits
     jmp .gen
 .gen_done:
     call sys_clock_ns
@@ -967,6 +993,8 @@ s_btg:       db "; decode ", 0
 
 section .bss
 dump_path:      resq 1
+dump_buf:       resq 1
+dump_steps:     resb 8                  ; TIE_DUMP_STEPS: 1, 2 once the file is open
 embed_on:       resb 8
 prof_path:      resq 1
 alignb 16

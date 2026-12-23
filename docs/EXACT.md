@@ -428,14 +428,14 @@ After a new version: `answers.py record` with one engine, `answers.py run --add`
 | Qwen3.5 | yes | yes | no | yes | covered | qwen3.5-0.8b-q4_k_m: arm64, x86-64; qwen3.5-4b-q4_k_m: arm64, nvidia, x86-64 |
 | Qwen3-Embedding | yes | yes | no | no | covered | qwen3-embedding-0.6b-q8_0: arm64, nvidia, x86-64 |
 | Qwen3-Reranker | yes | yes | no | no | covered | qwen3-reranker-0.6b-q8_0: arm64, nvidia, x86-64 |
-| Llama 3.x | yes | heads of 128 only (3B, 8B; not 1B) | no | no | covered | llama-3.2-1b-instruct-q8_0: arm64, x86-64; llama-3.2-3b-instruct-q4_k_m: arm64, nvidia, x86-64 |
-| Qwen2.5 | yes | heads of 128 only (3B, 7B; not 0.5B) | no | no | covered | qwen2.5-0.5b-instruct-q8_0: arm64, x86-64; qwen2.5-3b-instruct-q4_k_m: arm64, nvidia, x86-64 |
+| Llama 3.x | yes | yes | no | no | covered | llama-3.2-1b-instruct-q8_0: arm64, nvidia, x86-64; llama-3.2-3b-instruct-q4_k_m: arm64, nvidia, x86-64 |
+| Qwen2.5 | yes | yes (0.5B: the Q8_0 file) | no | no | covered | qwen2.5-0.5b-instruct-q8_0: arm64, nvidia, x86-64; qwen2.5-3b-instruct-q4_k_m: arm64, nvidia, x86-64 |
 | Mistral v0.3 | yes | yes | no | no | covered | mistral-7b-instruct-v0.3-q4_k_m: arm64, nvidia, x86-64 |
 | Phi-4-mini | yes | yes | no | no | covered | phi-4-mini-instruct-q4_k_m: arm64, nvidia, x86-64 |
-| Granite 3.x | yes | heads of 128 only (8B; not 2B) | no | no | covered | granite-3.1-2b-instruct-q4_k_m: arm64, x86-64 |
-| Granite 4.1, 4.2 | yes | heads of 128 only (4.1 8B) | no | no | covered | granite-4.1-3b-q4_k_m: arm64, x86-64; granite-4.1-8b-q4_k_m: arm64, nvidia, x86-64; granite-4.2-3b-q4_k_m: arm64, x86-64 |
+| Granite 3.x | yes | yes | no | no | covered | granite-3.1-2b-instruct-q4_k_m: arm64, nvidia, x86-64 |
+| Granite 4.1, 4.2 | yes | yes | no | no | covered | granite-4.1-3b-q4_k_m: arm64, nvidia, x86-64; granite-4.1-8b-q4_k_m: arm64, nvidia, x86-64; granite-4.2-3b-q4_k_m: arm64, nvidia, x86-64 |
 | Granite 4.0-H | yes | no | no | no | covered | granite-4.0-h-350m-q4_k_m: arm64, x86-64; granite-4.0-h-350m-q8_0: arm64, x86-64; granite-4.0-h-micro-q4_k_m: arm64, x86-64; granite-4.0-h-micro-q8_0: arm64, x86-64 |
-| SmolLM2 | yes | no | no | no | covered | smollm2-135m-instruct-q8_0: arm64, x86-64 |
+| SmolLM2 | yes | 1.7B; not 135M, 360M | no | no | covered | smollm2-135m-instruct-q8_0: arm64, x86-64 |
 | Gemma 4 E2B, E4B, 12B, 31B | yes | no | no | no | covered | gemma-4-12b-it-q4_k_m: arm64, x86-64; gemma-4-e2b-it-q4_k_m: arm64, x86-64 |
 | Nemotron 3 Nano 4B | yes | no | no | no | covered | nemotron-3-nano-4b-q4_k_m: arm64, x86-64 |
 | Kev decision models | yes | no | no | no | covered | kev-0.8b-q8_0: arm64, x86-64 |
@@ -449,7 +449,7 @@ After a new version: `answers.py record` with one engine, `answers.py run --add`
 
 What the table does not say:
 
-- **NVIDIA.** The dense rows other than Qwen3.5's take attention heads of 128 values, so the smallest model of some families does not start in exact mode there, and those families have a second, larger file. The mixtures of experts and Qwen4 have no exact rows in use (Qwen3-30B-A3B's are under test): the engine refuses to start in exact mode, "no kernel for an op". Blackwell refuses exact mode for every model ([GPU-OPS.md](GPU-OPS.md#the-sm120-build-blackwell)).
+- **NVIDIA.** The dense rows other than Qwen3.5's take attention heads of 128 or 64 values and rows of a multiple of 128 values, so SmolLM2-135M and 360M do not start there. The mixtures of experts and Qwen4 have no exact rows in use (Qwen3-30B-A3B's are under test): the engine refuses to start in exact mode, "no kernel for an op". Blackwell refuses exact mode for every model ([GPU-OPS.md](GPU-OPS.md#the-sm120-build-blackwell)).
 - **Equal logits.** The smaller token id wins (`argmax` above). On NVIDIA, releases before 0.8.4 can take the larger of two that are a multiple of 65,536 apart. No request here is known to have such a tie, so they do not test it.
 - **Real files compared in other ways.** For larger models [VERIFICATION.md](VERIFICATION.md) has hashes of logits and text that ARM64 and x86-64 machines gave alike. They are evidence that the arithmetic agrees, but not in this form.
 

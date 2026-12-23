@@ -1,5 +1,5 @@
 #!/bin/sh
-# test_exact_prompts.sh [q35 | phi3] -- exact mode's prompt logits from the op runtime's
+# test_exact_prompts.sh [q35 | phi3 | h64] -- exact mode's prompt logits from the op runtime's
 # sm86 rows equal the CPU engine's, without a GPU: tieops (scripts/gpu/ops.sh)
 # linked against the tracing NVRM with TRACE_DATA=1, each prompt's launches
 # replayed on the SASS emulator (scripts/gpu/exact_prompts.sh --emu), on
@@ -18,6 +18,11 @@
 # phi3: synth-phi3-g4.gguf (Phi-4-mini's types: Q5_K attn_qkv, Q6_K ffn_down),
 # with a decode step: the CPU engines keep a phi3 file's Q6_K matrices as Q8_0
 # rows alone, so a generated token reads those too.
+# h64: the three files with attention heads of 64: synth-ll-h64.gguf
+# (Llama-3.2-1B's shape: four query heads a KV head) with three generated
+# tokens, synth-gr-h64.gguf (granite, one query head a KV head) and
+# synth-q2-h64.gguf (Qwen2.5-0.5B's Q8_0 file: three a KV head, biases, rows
+# of 384 values) with two.
 # CPU_ENGINE: the CPU engine (default build/asm-llm, make inference; q35:
 # build/asm-llm-qwen35, make inference MODEL_ARCH=qwen35);
 # GGUF_DIR: where gen_gguf.py's files are (default build/gguf, written if
@@ -34,6 +39,9 @@ q35)
 phi3)
 	out=$out-phi3; cpu=${CPU_ENGINE:-$top/build/asm-llm}
 	model=$out/synth-phi3-g4.gguf; cases="$out/ids3+1 $out/ids9" ;;
+h64)
+	out=$out-h64; cpu=${CPU_ENGINE:-$top/build/asm-llm}
+	model="$out/synth-ll-h64.gguf $out/synth-gr-h64.gguf $out/synth-q2-h64.gguf" ;;
 *)
 	cpu=${CPU_ENGINE:-$top/build/asm-llm}
 	model=$gg/synth-g4-mix.gguf; cases="1 3 5:4 9" ;;
@@ -41,13 +49,23 @@ esac
 mkdir -p "$out"
 [ -x "$cpu" ] || { echo "test_exact_prompts: no CPU engine at $cpu (make inference)"; exit 1; }
 if [ -n "${1:-}" ]; then
-	python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$out" --only "${model##*/}" > "$out/gguf.log"
+	for m in $model; do python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$out" --only "${m##*/}"; done > "$out/gguf.log"
 elif [ ! -f "$model" ]; then
 	python3 "$top/aarch64/tests/gen_gguf.py" --out "$gg" > "$out/gguf.log"
 fi
-# (that file's 1,024 tokens: ids of its own)
-[ "${1:-}" != phi3 ] || for n in 3 9; do seq -s , 300 71 $((300 + 71 * (n - 1))) > "$out/ids$n"; done
+# (the phi3 file's 1,024 tokens, the granite one's 4,099: ids of their own)
+[ -z "${1:-}" ] || for n in 3 9; do seq -s , 300 71 $((300 + 71 * (n - 1))) > "$out/ids$n"; done
 sh "$top/scripts/gpu/ops.sh" > "$out/ops.log" 2>&1 || { tail -20 "$out/ops.log"; exit 1; }
 TRACE_DATA=1 sh "$top/scripts/gpu/trace/link.sh" ops "$out/tieops-trace" > /dev/null
-sh "$top/scripts/gpu/exact_prompts.sh" --emu "$out/tieops-trace" "$cpu" "$model" $cases &&
+prompts() { sh "$top/scripts/gpu/exact_prompts.sh" --emu "$out/tieops-trace" "$cpu" "$@"; }
+if [ "${1:-}" = h64 ]; then
+	rc=0
+	prompts "$out/synth-ll-h64.gguf" 1 3+3 5:4 9 || rc=1
+	prompts "$out/synth-gr-h64.gguf" "$out/ids3+2" "$out/ids9" || rc=1
+	export EMU_LOGITS=256               # (a Q8_0 head: 4 rows a CTA)
+	prompts "$out/synth-q2-h64.gguf" 3+2 9 || rc=1
+	[ $rc = 0 ]
+else
+	prompts "$model" $cases
+fi &&
 	echo "test_exact_prompts: exact prompt logits as the CPU's"

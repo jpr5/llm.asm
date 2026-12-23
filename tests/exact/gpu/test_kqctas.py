@@ -57,7 +57,7 @@ def main():
                 bad += 1
     f, keep = build()
     n = 0
-    for steps in (4, 8, 12, 16, 24, 32, 36, 40, 48, 64, 96, 144):
+    for steps in (4, 8, 12, 16, 24, 32, 36, 40, 48, 64, 96, 128, 144):
         opa = (ctypes.c_uint32 * 2)(1, steps * 64)
         for tiles in range(1, 130):
             for ask in (24, 46, 58, 60, 72, 80, 116, 120, 128, 142, 160, 192, 256):

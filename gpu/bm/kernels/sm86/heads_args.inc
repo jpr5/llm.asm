@@ -1,0 +1,243 @@
+; ============================================================================
+; kernels/sm86/heads_args.inc - argument writers and predicates of
+; heads_rows.inc (heads of 64; Q8_0 rows of 128 k values, k odd)
+; ============================================================================
+%define HD_W    64
+
+; p_h_width(rdi = OPA) -> ZF set, eax 0: heads of 64, every rotary dim, one to
+; eight query heads a KV head (ecx: how many); ZF clear, eax 0: not
+p_h_width:
+    cmp dword [rdi+ATA_HDIM],HD_W
+    jne .no
+    mov ecx,[rdi+ATA_ROT]
+    test ecx,ecx
+    jz .rot
+    cmp ecx,HD_W
+    jne .no
+.rot:
+    mov ecx,[rdi+ATA_NKV]
+    test ecx,ecx
+    jz .no
+    push rdx
+    mov eax,[rdi+ATA_NH]
+    xor edx,edx
+    div ecx
+    mov ecx,eax
+    test edx,edx
+    pop rdx
+    jnz .no
+    lea eax,[rcx-1]
+    cmp eax,8
+    jae .no
+    xor eax,eax
+    ret
+.no:
+    xor eax,eax
+    cmp esp,0                           ; (ZF clear)
+    ret
+
+; the RoPE rows: halves (fast: llama's rows are permuted to them at upload),
+; halves after the q, k, v biases, adjacent pairs; no q / k norm
+p_h_rope:
+    xor r8d,r8d
+    jmp p_h_rope_f
+p_h_rope_b:
+    mov r8d,ATF_BIAS
+    jmp p_h_rope_f
+p_h_rope_p:
+    mov r8d,ATF_PAIRS
+p_h_rope_f:
+    call p_h_width
+    jne .r
+    mov ecx,[rdi+ATA_FLAGS]
+    and ecx,ATF_NOT_PLAIN | ATF_QKNORM
+    cmp ecx,r8d
+    sete al
+.r: ret
+
+; one token's RoPE and attention: the attention reads the q|k|v this RoPE wrote
+p_h_pair:
+    xor r8d,r8d
+    jmp p_h_pair_f
+p_h_pair_b:
+    mov r8d,ATF_BIAS
+p_h_pair_f:
+    call p_h_rope_f
+    test eax,eax
+    jz .r
+    xor eax,eax
+    test rdx,rdx
+    jz .r
+    mov ecx,[rdi+OPA_OUT]
+    cmp ecx,[rdx+OPA_IN]
+    sete al
+.r: ret
+
+; attention: _2, _4: at most so many query heads a KV head
+p_h_att_2:
+    mov r8d,2
+    jmp p_h_att_n
+p_h_att_4:
+    mov r8d,4
+    jmp p_h_att_n
+p_h_att:
+    mov r8d,8
+p_h_att_n:
+    call p_h_width
+    jne .r
+    cmp ecx,r8d
+    ja .r
+    test dword [rdi+ATA_FLAGS],ATF_NOT_PLAIN
+    setz al
+.r: ret
+
+p_h_att_k128:                           ; an output row of 128 k values, k odd
+    call p_h_att
+    test eax,eax
+    jnz p_h_k128
+    ret
+
+; exact, a prompt chunk's rows: four query heads a KV head and at most 96
+; chunks of 512 positions (64 records in shared memory, 32 in an output row)
+p_h_att_b:
+    call p_h_att
+    test eax,eax
+    jz .r
+    cmp ecx,4
+    sete al
+    cmp dword [rdi+ATA_KVSTRIDE],96 * 512 * HD_W * 4
+    jbe .r
+    xor eax,eax
+.r: ret
+
+p_h_att_t:                              ; four or more: K through a shared tile
+    call p_h_att
+    test eax,eax
+    jz .r
+    cmp ecx,4
+    setae al
+.r: ret
+
+; exact, one token: four query heads a KV head, a cache of whole tiles of 32
+; positions, at most 128 chunks, whose outputs fit FMT_Q8E's rows (p_x_att_c)
+p_h_att_c:
+    call p_h_att
+    test eax,eax
+    jz .r
+    cmp ecx,4
+    jne .no
+    mov eax,[rdi+ATA_KVSTRIDE]
+    test eax,32 * HD_W * 4 - 1
+    jnz .no
+    add eax,512 * HD_W * 4 - 1
+    shr eax,17                          ; / (512 x 256)
+    cmp eax,128
+    ja .no
+    imul eax,[rdi+ATA_NKV]
+    imul eax,eax,4 * HD_W * 4 + 32
+    cmp eax,[rel x_q8e_n]
+    ja .no
+    mov eax,1
+.r: ret
+.no:
+    xor eax,eax
+    ret
+
+; Q8_0 rows of 128 k values, k odd; p_h_mm: and 64 k output rows
+p_h_mm:
+    xor eax,eax
+    test dword [rdi+OPA_M],63
+    jnz p_h_k128.r
+p_h_k128:
+    xor eax,eax
+    cmp dword [rdi+OPA_M1],0
+    jne .r
+    mov ecx,[rdi+OPA_K]
+    and ecx,255
+    cmp ecx,128
+    sete al
+.r: ret
+
+; k_h_embed_q80: a_x_embed's bank, a CTA more for the last 128 values
+a_h_embed:
+    call a_x_embed
+    inc dword [rcx+12*4]
+    ret
+
+; k_h_attn: k_x_attn's bank and block, B; 32 tokens a CTA
+a_h_attn:
+    call a_x_attn
+    mov eax,[rsi+OPA_ROWS]
+    mov [rdi+0x19c],eax
+    add eax,31
+    shr eax,5
+    mov [rcx+13*4],ax
+    ret
+
+; k_h_attn, then k_h_quant_q8 on its rows
+a_h_attn_q:
+    call a_h_attn
+    push rbx
+    push r12
+    mov rbx,rsi
+    mov r12,rdx
+    QNEW k_h_quant_q8, 48, 0x400, 256, 0, 0
+    test rax,rax
+    jz .r
+    lea r8,[rax+256+0x160]
+    mov rcx,[r12+OC_Q8B]
+    mov [r8],rcx
+    mov rcx,[r12+OC_Q8B_SC]
+    mov [r8+8],rcx
+    mov rcx,[rbx+OPA_OUT_VA]
+    mov [r8+0x10],rcx
+    mov qword [r8+0x18],0               ; no norm
+    mov rcx,[r12+OC_STATE]
+    mov [r8+0x20],rcx
+    mov ecx,[rbx+OPA_K]
+    mov [r8+0x28],ecx
+    mov rcx,rax
+    push rcx
+    mov edi,[rbx+OPA_ROWS]
+    call pack_bpad
+    pop rcx
+    QG rcx, eax, 1, 1
+.r: pop r12
+    pop rbx
+    ret
+
+; k_x_attn_c_h64, then k_x_attn_m_h64: a_x_attn_c's launches (exact_args.inc)
+; with rows of 64 floats
+a_h_attn_c:
+    call a_x_attn
+    push rbx
+    push r12
+    mov eax,[rsi+ATA_KVSTRIDE]
+    add eax,512 * HD_W * 4 - 1
+    shr eax,17
+    mov [rdi+0x1b0],eax                 ; chunks of the cache
+    mov ebx,[rsi+ATA_NKV]
+    mov dword [rcx+18*4],(128 << 16) | X_QMD_VERSION
+    GRID ebx,ax,1
+    imul eax,ebx
+    shl rax,10                          ; a chunk's four outputs
+    mov r8,[rdx+OC_Q8E]
+    mov [rdi+0x1a0],r8
+    add r8,rax
+    mov [rdi+0x1a8],r8
+    mov r12,rdi
+    QNEW k_x_attn_m_h64, 72, 0x1000, 128, 0, 0
+    test rax,rax
+    jz .r
+    mov rcx,rax
+    xor r8d,r8d
+.cp:                                    ; the same bank
+    mov rdx,[r12+0x160+r8]
+    mov [rax+256+0x160+r8],rdx
+    add r8d,8
+    cmp r8d,0x58
+    jb .cp
+    QG rcx, ebx, 1, 1
+.r: pop r12
+    pop rbx
+    ret

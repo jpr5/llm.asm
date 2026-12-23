@@ -17,14 +17,15 @@ sys.path.insert(0, os.path.join(xtest.ROOT, "scripts"))
 import gguf_to_asmbin as g2a  # noqa: E402
 
 K = None
-HD = 128
+HD = 128                                # a head's values; the _h64 groups run at 64
+SFX = ""                                # the kernels' names at that width
 
 
 def kern():
     global K
     if K is None:
         K = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_attn.inc"\n%include "exact_attnb.inc"\n%include "exact_cv.inc"\n%include "exact_cv5.inc"\n'
-                          '%include "exact_rope.inc"\n%include "exact_scale.inc"\n')
+                          '%include "exact_rope.inc"\n%include "exact_scale.inc"\n%include "exact_heads.inc"\n')
     return K
 
 
@@ -106,6 +107,8 @@ def t_rope_v(rng):
                                              ("k_x_rope_p", 8, 2, 2, 37, 64), ("k_x_rope_p", 3, 1, 1, 15, 16),
                                              ("k_x_rope_r", 4, 2, 3, 0, 64), ("k_x_rope_r", 6, 2, 2, 37, 64),
                                              ("k_x_rope_r", 3, 1, 1, 15, 16)]:
+        if HD != 128 and kname == "k_x_rope_r":
+            continue
         qkvd = (nh + 2 * nkv) * HD
         x = (rng.standard_normal((B, qkvd)) * np.exp2(rng.integers(-6, 6, (B, 1)))).astype(np.float32)
         x[0, 5] = np.float32(-0.0)
@@ -124,7 +127,7 @@ def t_rope_v(rng):
              .q(0x188, mem.put(cos)).q(0x190, mem.put(sin)).q(0x198, state(mem, start, B)).d(0x1a0, qkvd)
              .d(0x1a4, nh).d(0x1a8, nkv).d(0x1ac, stride)
              .q(0x1c0, mem.put(bq)).q(0x1c8, mem.put(bk)).q(0x1d0, mem.put(bv)))
-        k.launch(kname, (nh + nkv, B, 1), 32, p.bytes(), mem)
+        k.launch(kname + SFX, (nh + nkv, B, 1), 32, p.bytes(), mem)
         gx = mem.get(X, np.float32, B * qkvd).reshape(B, qkvd)
         gk = mem.get(KC, np.float32, nkv * maxseq * HD).reshape(nkv, maxseq, HD)
         gv = mem.get(VC, np.float32, nkv * maxseq * HD).reshape(nkv, maxseq, HD)
@@ -154,7 +157,7 @@ def t_rope_v(rng):
                     v = x[b, (nh + nkv + kv) * HD:(nh + nkv + kv + 1) * HD]
                     wv.append(v + bv[kv * HD:(kv + 1) * HD] if bias else v)
                     gvv.append(gv[kv, pos])
-        tag = "%s nh=%d nkv=%d B=%d start=%d" % (kname, nh, nkv, B, start)
+        tag = "%s nh=%d nkv=%d B=%d start=%d" % (kname + SFX, nh, nkv, B, start)
         ok &= xtest.report("rope q " + tag, np.concatenate(gq), np.concatenate(wq))
         ok &= xtest.report("rope k " + tag, np.concatenate(gkk), np.concatenate(wk))
         ok &= xtest.report("rope v " + tag, np.concatenate(gvv), np.concatenate(wv))
@@ -202,7 +205,7 @@ def t_attn(rng):
         for kname, sh in (("k_x_attn", 4096 * group), ("k_x_attn_t", 0xC200))[:2 if group >= 4 else 1]:
             O = mem.zeros(B * nh * HD * 4, 0xA5)
             p = p.q(0x160, O)
-            k.launch(kname, (nkv, B, 1), 32 * group, p.bytes(), mem, shmem=sh)
+            k.launch(kname + SFX, (nkv, B, 1), 32 * group, p.bytes(), mem, shmem=sh)
             gots.append((kname, mem.get(O, np.float32, B * nh * HD).reshape(B, nh, HD)))
         got = gots[0][1]
         want = np.zeros_like(got)
@@ -217,7 +220,7 @@ def t_attn(rng):
                 L.ref_attend_head(xtest.ptr(q), xtest.ptr(kk), xtest.ptr(vv), n, HD, scale, 512, xtest.ptr(o))
                 want[b, h] = o
         for kname, got in gots:
-            ok &= xtest.report("%s nh=%d nkv=%d B=%d start=%d" % (kname[2:], nh, nkv, B, start), got.ravel(), want.ravel())
+            ok &= xtest.report("%s nh=%d nkv=%d B=%d start=%d" % (kname[2:] + SFX, nh, nkv, B, start), got.ravel(), want.ravel())
     return ok
 
 
@@ -227,6 +230,8 @@ def t_attnb(rng):
     L, ok = xtest.ref(), True
     scale = np.float32(L.ref_att_scale(HD))
     inc = '%include "exact_kernels.inc"\n%include "exact_attnb.inc"\n'
+    if HD != 128:
+        inc += '%%assign xb_nv %d\nXATTNB k_x_attn_b%s\n' % (HD // 32, SFX)
     for shc, nkv, B, start, maxseq in [(64, 1, 8, 0, 64), (64, 2, 3, 28, 64), (64, 1, 10, 57, 80), (64, 1, 8, 508, 516),
                                        (64, 1, 8, 1020, 1100), (1, 1, 2, 1700, 1800)]:
         k = xtest.kernels(("%%define XB_SHC %d\n" % shc) + inc)
@@ -242,7 +247,7 @@ def t_attnb(rng):
         p = (xemu.Params().q(0x160, O).q(0x168, mem.put(x)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc))
              .q(0x180, state(mem, start, B)).d(0x188, qkvd).d(0x18c, nh * HD).d(0x190, maxseq * HD * 4)
              .f(0x194, float(scale)).d(0x198, 4).d(0x19c, B))
-        k.launch("k_x_attn_b", (nkv, (B + 7) // 8, 1), 256, p.bytes(), mem, shmem=0x18000)
+        k.launch("k_x_attn_b" + SFX, (nkv, (B + 7) // 8, 1), 256, p.bytes(), mem, shmem=0x18000)
         want = np.zeros((B, nh, HD), np.float32)
         for b in range(B):
             n = start + b + 1
@@ -252,7 +257,7 @@ def t_attnb(rng):
                 L.ref_attend_head(xtest.ptr(q), xtest.ptr(np.ascontiguousarray(kc[h // 4, :n])),
                                   xtest.ptr(np.ascontiguousarray(vc[h // 4, :n])), n, HD, scale, 512, xtest.ptr(o))
                 want[b, h] = o
-        ok &= xtest.report("attn_b nkv=%d B=%d start=%d records %d" % (nkv, B, start, shc),
+        ok &= xtest.report("attn_b" + SFX + " nkv=%d B=%d start=%d records %d" % (nkv, B, start, shc),
                            mem.get(O, np.float32, B * nh * HD), want.ravel())
     return ok
 
@@ -271,17 +276,17 @@ def t_attnc(rng):
         O = mem.zeros(nh * HD * 4, 0xA5)
         p = (xemu.Params().q(0x160, O).q(0x168, mem.put(x)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc))
              .q(0x180, state(mem, start, 1)).d(0x188, qkvd).d(0x18c, nh * HD).d(0x190, maxseq * HD * 4)
-             .f(0x194, float(scale)).d(0x198, 4).q(0x1a0, mem.zeros(nkv * CH * 2048, 0xA5))
+             .f(0x194, float(scale)).d(0x198, 4).q(0x1a0, mem.zeros(nkv * CH * 16 * HD, 0xA5))
              .q(0x1a8, mem.zeros(nkv * CH * 32, 0xA5)).d(0x1b0, CH))
-        k.launch("k_x_attn_c", (nkv, CH, 1), 128, p.bytes(), mem, shmem=0x2400)
-        k.launch("k_x_attn_m", (nkv, 1, 1), 128, p.bytes(), mem, shmem=0x1000)
+        k.launch("k_x_attn_c" + SFX, (nkv, CH, 1), 128, p.bytes(), mem, shmem=0x2400)
+        k.launch("k_x_attn_m" + SFX, (nkv, 1, 1), 128, p.bytes(), mem, shmem=0x1000)
         want = np.zeros((nh, HD), np.float32)
         for h in range(nh):
             q, o = np.ascontiguousarray(x[0, h * HD:(h + 1) * HD]), np.zeros(HD, np.float32)
             L.ref_attend_head(xtest.ptr(q), xtest.ptr(np.ascontiguousarray(kc[h // 4, :n])),
                               xtest.ptr(np.ascontiguousarray(vc[h // 4, :n])), n, HD, scale, 512, xtest.ptr(o))
             want[h] = o
-        ok &= xtest.report("attn_c nkv=%d start=%d" % (nkv, start), mem.get(O, np.float32, nh * HD), want.ravel())
+        ok &= xtest.report("attn_c" + SFX + " nkv=%d start=%d" % (nkv, start), mem.get(O, np.float32, nh * HD), want.ravel())
     return ok
 
 
@@ -459,7 +464,21 @@ def t_cv(rng):
     return ok
 
 
+def at_width(hd, f):
+    """f with heads of hd values"""
+    def run(rng):
+        global HD, SFX
+        HD, SFX = hd, "_h%d" % hd
+        try:
+            return f(rng)
+        finally:
+            HD, SFX = 128, ""
+    return run
+
+
 GROUPS = {"cv": t_cv, "rope": t_rope, "rope_v": t_rope_v, "scale": t_scale, "attn": t_attn, "attnb": t_attnb, "attnc": t_attnc, "embed": t_embed, "embed_q80": t_embed_q80, "swiglu": t_swiglu}
+for _n in ("rope_v", "attn", "attnb", "attnc"):      # the same kernels at heads of 64 (exact_heads.inc)
+    GROUPS[_n + "_h64"] = at_width(64, GROUPS[_n])
 
 
 def main():

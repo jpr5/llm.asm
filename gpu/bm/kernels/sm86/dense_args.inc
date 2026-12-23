@@ -61,8 +61,9 @@ p_head_128:
     ret
 
 ; the plain dense rows' RoPE (ops_pack.asm): none of these flags. The dense
-; RoPE and attention kernels are written for heads of 128: a file with others
-; (Llama-3.2-1B, Granite-3.1-2B, Qwen2.5-0.5B: 64) has no row and is refused
+; engine's RoPE and attention kernels are written for heads of 128; heads of
+; 64 have rows of their own (heads_rows.inc), others none: such a file is
+; refused
 p_rope_plain:
     test dword [rdi+ATA_FLAGS],ATF_NOT_PLAIN
     jnz p_dense_no

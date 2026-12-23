@@ -7,7 +7,7 @@ sm86_emu.py, #507), the rules upstream's #508 fixed the dense kernels by:
     I2F, IDP4A: 5; other ALU: 4; INT_LAT if given) and every predicate (13
     cycles to a guard or select) against its first reader on every path from
     its producer (fall-through and branch targets), over the whole image
-  dynamic: test_xmath, test_xrows, test_xattn and test_x35's cases, plus k_x_copy, run on
+  dynamic: test_xmath, test_xrows, test_xattn, test_xheads and test_x35's cases, plus k_x_copy, run on
     sm86_emu with every hazard collected (memory-op sources: a scoreboard wait,
     no window), each case still checked byte for byte against the reference
 
@@ -28,7 +28,8 @@ from sm86_macros import ctrl_fields  # noqa: E402
 
 SRC = ('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n'
        '%include "exact_attn.inc"\n%include "exact_attnb.inc"\n%include "exact_cv.inc"\n%include "exact_cv5.inc"\n%include "exact_rope.inc"\n'
-       '%include "exact_scale.inc"\n%include "exact_tail.inc"\n%include "exact_moe.inc"\n%include "exact_q35.inc"\n%include "exact_attn35b.inc"\n')
+       '%include "exact_scale.inc"\n%include "exact_tail.inc"\n%include "exact_moe.inc"\n%include "exact_q35.inc"\n%include "exact_attn35b.inc"\n'
+       '%include "exact_heads.inc"\n%include "heads_fast.inc"\n')
 MACROS = emu.MACRO_FILES + [os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm86", "exact_ext.inc"),
                             os.path.join(emu.DENSE, "..", "qwen35-moe", "sass_qwen35_ext.inc")]
 MADE = []
@@ -199,7 +200,8 @@ def main():
     import test_xrows
     import test_xattn
     import test_x35
-    for mod in (test_xmath, test_xrows, test_xattn, test_x35):
+    import test_xheads
+    for mod in (test_xmath, test_xrows, test_xattn, test_xheads, test_x35):
         if a.only and mod.__name__ not in a.only.split(","):
             continue
         sys.argv = [mod.__file__]
@@ -223,7 +225,7 @@ def main():
     ok &= not hz
     # the instructions of each kernel of the full image that no case ran
     # (padding and S_END_KERNEL's tail aside)
-    for kn in sorted(n for n in k.syms if n.startswith("k_x_") and "." not in n):
+    for kn in sorted(n for n in k.syms if n.startswith(("k_x_", "k_h_")) and "." not in n):
         pcs = [pc for pc in k.code if top(k, pc) == kn and k.code[pc].name not in ("?", "S_END_KERNEL")]
         miss = [pc for pc in pcs if (kn, pc - k.syms[kn]) not in ran]
         movs_miss = [pc for pc in miss if k.code[pc].name == "S_MOV_C0"]

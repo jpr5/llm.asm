@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""test_xheads.py -- fast mode's kernels at heads of 64 and the Q8_0 ones for
+rows of 128 k values (gpu/bm/kernels/sm86/heads_fast.inc) on the emulator:
+against a binary64 reference within FP16's error, since fast mode has no
+bytes to keep (k_h_embed_q80, which exact mode takes too: byte for byte);
+nothing written outside the rows of the call. Exact mode's kernels at this
+width: test_xattn.py's _h64 groups.  test_xheads.py [GROUP ...]"""
+import sys
+
+import numpy as np
+
+import xlayout
+import xtest
+import xemu
+
+HD = 64
+K = None
+
+
+def kern():
+    global K
+    if K is None:
+        K = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_attn.inc"\n%include "exact_cv5.inc"\n'
+                          '%include "exact_rope.inc"\n%include "heads_fast.inc"\n')
+    return K
+
+
+def state(mem, start, B):
+    st = np.zeros(16, np.uint32)
+    st[1], st[4], st[5] = start, B, start
+    return mem.put(st)
+
+
+def close(name, got, want, tol):
+    got, want = np.asarray(got, np.float64).ravel(), np.asarray(want, np.float64).ravel()
+    scale = np.sqrt(np.mean(want ** 2))
+    err = float(np.max(np.abs(got - want))) / scale if np.isfinite(got).all() else float("inf")
+    good = err < tol
+    print("%s %-60s max |d| / rms %.2e (%d values)" % ("PASS" if good else "FAIL", name, err, len(want)))
+    return good
+
+
+def attend(q, k, v, scale):
+    """softmax(q k^T scale) v in binary64, q one head's row"""
+    s = k.astype(np.float64) @ q.astype(np.float64) * scale
+    p = np.exp(s - s.max())
+    return (p / p.sum()) @ v.astype(np.float64)
+
+
+def turn(x, c, s):
+    a, b = x[..., :HD // 2].astype(np.float64), x[..., HD // 2:].astype(np.float64)
+    return np.concatenate([a * c - b * s, a * s + b * c], -1)
+
+
+def t_attn(rng):
+    """k_h_attn: groups of 1 to 8, chunks that end inside a tile, a cache whose
+    rows past the chunk's last are NaN"""
+    k, ok = kern(), True
+    for nkv, group, B, start, maxseq in [(1, 4, 40, 0, 64), (2, 1, 3, 0, 40), (1, 2, 33, 30, 70), (1, 7, 5, 95, 104),
+                                         (1, 5, 32, 64, 96), (2, 3, 17, 47, 64), (1, 8, 2, 126, 131), (1, 4, 1, 32, 33)]:
+        nh, scale = nkv * group, np.float32(1 / 8.0)
+        qkvd = (nh + 2 * nkv) * HD
+        x = rng.standard_normal((B, qkvd)).astype(np.float32)
+        kc = rng.standard_normal((nkv, maxseq, HD)).astype(np.float16)
+        vc = rng.standard_normal((nkv, maxseq, HD)).astype(np.float16)
+        kc[:, start + B:], vc[:, start + B:] = np.nan, np.nan
+        mem = xemu.Memory()
+        O = mem.zeros((B + 1) * nh * HD * 4, 0xA5)
+        p = (xemu.Params().q(0x160, O).q(0x168, mem.put(x)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc))
+             .q(0x180, state(mem, start, B)).d(0x188, qkvd).d(0x18c, nh * HD).d(0x190, maxseq * HD * 2)
+             .f(0x194, float(scale)).d(0x198, group).d(0x19c, B))
+        k.launch("k_h_attn", (nkv, (B + 31) // 32, 1), 32 * group, p.bytes(), mem, shmem=0x2000 + 0x1000 * group)
+        want = np.array([[attend(x[b, h * HD:(h + 1) * HD], kc[h // group, :start + b + 1], vc[h // group, :start + b + 1],
+                                 scale) for h in range(nh)] for b in range(B)])
+        tag = "attn nkv=%d group=%d B=%d start=%d" % (nkv, group, B, start)
+        ok &= close(tag, mem.get(O, np.float32, B * nh * HD), want, 8e-3)
+        if (mem.get(O + B * nh * HD * 4, np.uint8, nh * HD * 4) != 0xA5).any():
+            print("FAIL %s: a row past the chunk written" % tag)
+            ok = False
+    return ok
+
+
+def t_attn1(rng):
+    """k_h_attn_1 and _1b: RoPE, the KV store and the attention of one token"""
+    k, ok = kern(), True
+    for bias, nkv, group, pos, maxseq in [(0, 2, 4, 0, 64), (0, 1, 1, 5, 16), (1, 2, 7, 63, 64), (0, 1, 8, 130, 160),
+                                          (1, 1, 3, 40, 64), (0, 3, 5, 17, 32)]:
+        nh, scale = nkv * group, np.float32(1 / 8.0)
+        x = rng.standard_normal((1, (nh + 2 * nkv) * HD)).astype(np.float32)
+        b = rng.standard_normal((nh + 2 * nkv) * HD).astype(np.float32) * bias
+        kc = rng.standard_normal((nkv, maxseq, HD)).astype(np.float16)
+        vc = rng.standard_normal((nkv, maxseq, HD)).astype(np.float16)
+        kc[:, pos:], vc[:, pos:] = np.nan, np.nan
+        ang = rng.uniform(-3, 3, (maxseq, HD // 2))
+        cos, sin = np.cos(ang).astype(np.float32), np.sin(ang).astype(np.float32)
+        mem = xemu.Memory()
+        X, stride = mem.put(x), maxseq * HD * 2
+        KC, VC, O = mem.put(kc), mem.put(vc), mem.zeros((nh + 1) * HD * 4, 0xA5)
+        bv = [mem.put(b[a * HD:c * HD]) for a, c in ((0, nh), (nh, nh + nkv), (nh + nkv, nh + 2 * nkv))]
+        p = (xemu.Params().q(0x160, O).q(0x168, X).q(0x170, X + nh * HD * 4).q(0x178, X + (nh + nkv) * HD * 4)
+             .q(0x190, KC).q(0x198, VC).q(0x1a0, mem.put(cos)).q(0x1a8, mem.put(sin)).q(0x1b0, state(mem, pos, 1))
+             .d(0x1b8, stride).d(0x1bc, (65536 + group - 1) // group).f(0x1c0, float(scale)).d(0x1cc, group)
+             .q(0x1d8, bv[0]).q(0x1e0, bv[1]).q(0x1e8, bv[2]))
+        k.launch("k_h_attn_1b" if bias else "k_h_attn_1", (nh, 1, 1), 512, p.bytes(), mem, shmem=0x1400)
+        y = (x[0].astype(np.float64) + b).reshape(-1, HD)
+        q, kn, vn = turn(y[:nh], cos[pos], sin[pos]), turn(y[nh:nh + nkv], cos[pos], sin[pos]), y[nh + nkv:]
+        want = []
+        for h in range(nh):
+            kv = h // group
+            want.append(attend(q[h], np.concatenate([kc[kv, :pos], kn[kv:kv + 1]]),
+                               np.concatenate([vc[kv, :pos], vn[kv:kv + 1]]), scale))
+        tag = "attn_1%s nkv=%d group=%d pos=%d" % ("b" if bias else "", nkv, group, pos)
+        ok &= close(tag, mem.get(O, np.float32, nh * HD), want, 2e-3)
+        gk = mem.get(KC, np.float16, nkv * maxseq * HD).reshape(nkv, maxseq, HD)
+        gv = mem.get(VC, np.float16, nkv * maxseq * HD).reshape(nkv, maxseq, HD)
+        ok &= close(tag + " K row", gk[:, pos], kn, 3e-3) and close(tag + " V row", gv[:, pos], vn, 3e-3)
+        gk[:, pos], gv[:, pos] = kc[:, pos], vc[:, pos]
+        if (gk.view(np.uint16) != kc.view(np.uint16)).any() or (gv.view(np.uint16) != vc.view(np.uint16)).any() or \
+           (mem.get(O + nh * HD * 4, np.uint8, HD * 4) != 0xA5).any():
+            print("FAIL %s: something else written" % tag)
+            ok = False
+    return ok
+
+
+def t_rope(rng):
+    """k_h_rope and _b: a chunk's RoPE, the FP16 KV store"""
+    k, ok = kern(), True
+    for bias, nh, nkv, B, start, maxseq in [(0, 4, 2, 3, 0, 16), (1, 7, 1, 2, 9, 16), (1, 4, 2, 3, 5, 8)]:
+        qkvd = (nh + 2 * nkv) * HD
+        x = rng.standard_normal((B, qkvd)).astype(np.float32)
+        b = rng.standard_normal(qkvd).astype(np.float32) * bias
+        ang = rng.uniform(-3, 3, (maxseq, HD // 2))
+        cos, sin = np.cos(ang).astype(np.float32), np.sin(ang).astype(np.float32)
+        mem = xemu.Memory()
+        X, stride = mem.put(x), maxseq * HD * 2
+        KC, VC = mem.zeros(nkv * stride, 0xA5), mem.zeros(nkv * stride, 0xA5)
+        p = (xemu.Params().q(0x160, X).q(0x178, KC).q(0x180, VC).q(0x188, mem.put(cos)).q(0x190, mem.put(sin))
+             .q(0x198, state(mem, start, B)).d(0x1a0, qkvd).d(0x1a4, nh).d(0x1a8, nkv).d(0x1ac, stride)
+             .q(0x1c0, mem.put(b[:nh * HD])).q(0x1c8, mem.put(b[nh * HD:(nh + nkv) * HD])).q(0x1d0, mem.put(b[(nh + nkv) * HD:])))
+        k.launch("k_h_rope_b" if bias else "k_h_rope", (nh + nkv, B, 1), 32, p.bytes(), mem)
+        y = (x.astype(np.float64) + b).reshape(B, -1, HD)
+        c, s = cos[start:start + B, None], sin[start:start + B, None]
+        tag = "rope%s nh=%d nkv=%d B=%d start=%d" % ("_b" if bias else "", nh, nkv, B, start)
+        ok &= close(tag + " q", mem.get(X, np.float32, B * qkvd).reshape(B, -1, HD)[:, :nh], turn(y[:, :nh], c, s), 1e-6)
+        gk = mem.get(KC, np.float16, nkv * maxseq * HD).reshape(nkv, maxseq, HD)
+        gv = mem.get(VC, np.float16, nkv * maxseq * HD).reshape(nkv, maxseq, HD)
+        ok &= close(tag + " K", gk[:, start:start + B].transpose(1, 0, 2), turn(y[:, nh:nh + nkv], c, s), 3e-3)
+        ok &= close(tag + " V", gv[:, start:start + B].transpose(1, 0, 2), y[:, nh + nkv:], 3e-3)
+        rest = np.r_[0:start, start + B:maxseq]
+        if (gk[:, rest].view(np.uint16) != 0xA5A5).any() or (gv[:, rest].view(np.uint16) != 0xA5A5).any():
+            print("FAIL %s: another position written" % tag)
+            ok = False
+    return ok
+
+
+def q80_rows(rng, M, Kd):
+    q8 = rng.integers(-128, 128, (M, Kd)).astype(np.int8)
+    sc = (rng.uniform(0.5, 1.5, (M, Kd // 32)) / 127).astype(np.float16)
+    return q8, sc, np.concatenate([q8.view(np.uint8), sc.view(np.uint8).reshape(M, Kd // 16)], axis=1)
+
+
+def t_q80(rng):
+    k, ok = kern(), True
+    for M, Kd, add in [(5, 896, 0), (4, 128, 1), (7, 384, 1)]:
+        q8, sc, dev = q80_rows(rng, M, Kd)
+        x, y0 = rng.standard_normal(Kd).astype(np.float32), rng.standard_normal(M + 3).astype(np.float32)
+        mem = xemu.Memory()
+        Y = mem.put(y0)
+        p = (xemu.Params().q(0x160, Y).q(0x168, mem.put(dev)).q(0x170, mem.put(x)).d(0x178, M).d(0x17c, Kd)
+             .d(0x180, dev.shape[1]).d(0x184, add))
+        k.launch("k_h_mv_q80", ((M + 3) // 4, 1, 1), 128, p.bytes(), mem)
+        w = (q8.reshape(M, -1, 32) * sc[..., None].astype(np.float64)).reshape(M, Kd)
+        got = mem.get(Y, np.float32, M + 3)
+        ok &= close("mv_q80 M=%d K=%d add=%d" % (M, Kd, add), got[:M], w @ x + y0[:M] * add, 1e-5)
+        ok &= bool((got[M:] == y0[M:]).all())
+    for V, Kd, B in [(6, 896, 3), (4, 512, 2), (3, 576, 1)]:
+        q8, sc, dev = q80_rows(rng, V, Kd)
+        ids = rng.integers(0, V, B).astype(np.uint32)
+        mem = xemu.Memory()
+        Y = mem.zeros((B * Kd + 256) * 4, 0xA5)
+        p = (xemu.Params().q(0x160, mem.put(dev)).q(0x168, Y).q(0x170, mem.put(ids)).d(0x178, Kd).d(0x17c, dev.shape[1])
+             .d(0x180, 1))
+        k.launch("k_h_embed_q80", ((Kd + 255) // 256, B, 1), 256, p.bytes(), mem)
+        want = (q8.astype(np.float32).reshape(V, -1, 32) * sc[..., None].astype(np.float32)).reshape(V, Kd)[ids]
+        ok &= xtest.report("embed q80 V=%d K=%d B=%d" % (V, Kd, B), mem.get(Y, np.float32, B * Kd), want.ravel())
+        ok &= bool((mem.get(Y + B * Kd * 4, np.uint8, 1024) == 0xA5).all())
+    return ok
+
+
+def t_quant(rng):
+    """k_h_quant_q8: a chunk's FMT_Q8 rows, after the norm and as they are;
+    a row's last block apart from the next row's first"""
+    k, ok = kern(), True
+    for Kd, B, pad, norm in [(896, 3, 64, 1), (384, 2, 64, 0), (128, 1, 64, 1)]:
+        x = (rng.standard_normal((B, Kd)) * np.exp2(rng.integers(-3, 3, (B, 1)))).astype(np.float32)
+        x[0, 32:64] = 0
+        w = rng.uniform(0.5, 1.5, Kd).astype(np.float32)
+        mem = xemu.Memory()
+        Q, S = mem.zeros(pad * Kd + 64, 0xA5), mem.zeros(pad * Kd // 8 + 64, 0xA5)
+        p = (xemu.Params().q(0x160, Q).q(0x168, S).q(0x170, mem.put(x)).q(0x178, mem.put(w) if norm else 0)
+             .q(0x180, state(mem, 0, B)).d(0x188, Kd).f(0x18c, 1e-6).f(0x190, 1.0 / Kd))
+        k.launch("k_h_quant_q8", (pad, 1, 1), 256, p.bytes(), mem, shmem=0x400)
+        y = x.astype(np.float64)
+        if norm:
+            y = y / np.sqrt((y ** 2).mean(1, keepdims=True) + 1e-6) * w
+        q, s = mem.get(Q, np.int8, pad * Kd).reshape(pad, Kd), mem.get(S, np.float32, pad * Kd // 32).reshape(pad, -1)
+        got = (q.reshape(pad, -1, 32) * s[..., None].astype(np.float64)).reshape(pad, Kd)
+        m = np.abs(y).reshape(B, -1, 32).max(2)
+        tag = "quant_q8 K=%d B=%d norm=%d" % (Kd, B, norm)
+        good = (np.abs(got[:B] - y).reshape(B, -1, 32) <= m[..., None] * (0.5 / 127 + 1e-5)).all() and not q[B:].any() \
+            and not s[B:].any() and np.allclose(s[:B], m / 127, rtol=1e-5) \
+            and (mem.get(Q + pad * Kd, np.uint8, 64) == 0xA5).all() and (mem.get(S + pad * Kd // 8, np.uint8, 64) == 0xA5).all()
+        print("%s %s" % ("PASS" if good else "FAIL", tag))
+        ok &= bool(good)
+    return ok
+
+
+GROUPS = {"quant": t_quant, "rope": t_rope, "attn1": t_attn1, "q80": t_q80, "attn": t_attn}
+
+
+def main():
+    ok = True
+    for g in sys.argv[1:] or list(GROUPS):
+        ok &= GROUPS[g](np.random.default_rng(11))
+    print("xheads: %s" % ("ok" if ok else "FAILED"))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

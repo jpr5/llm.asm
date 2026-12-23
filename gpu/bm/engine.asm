@@ -142,13 +142,7 @@
 %define PM_EXACT        2               ; ops_mode (gpu/bm/runtime/ops/ops.inc)
 %define DEF_CHUNK       0               ; whole prompts (the model engine takes 512 a call)
 
-; EFI_FILE_PROTOCOL (the second part of a split model, before ExitBootServices)
-%define EF_CLOSE        16
-%define EF_READ         32
-%define EF_GETPOS       48
-%define EF_SETPOS       56
-
-extern GPU_FAMILY, efi_open
+extern GPU_FAMILY
 extern plat_alloc, plat_alloc_low, plat_stack_alloc, plat_clock_ns, pt_set
 extern kputs, kputc, kputu, kputx
 extern sample_top_p, softmax_avx2, argmax_f32, log_f64
@@ -164,10 +158,8 @@ global g_exact_ask, g_ple, g_ctx
 
 ; engine_load(rdi = env) -> LOAD_WHOLE, or negative: the family reads its
 ; firmware while the firmware's services exist
-; A model file over FAT32's 4 GiB limit is stored in parts: the model= file
-; and "<name>.2" beside it (bm.sh image splits it). With a second part this
-; reads both, in order, into one allocation (LOAD_DONE); otherwise the
-; platform reads the file whole (LOAD_WHOLE).
+; The platform reads the model whole, all parts of one over FAT32's 4 GiB
+; (x86/baremetal/platform/parts.asm), and checks it against MODEL.CRC.
 engine_load:
     push rbx
     push r12
@@ -180,90 +172,7 @@ engine_load:
     call [rax+GF_PRELOAD]
     test rax,rax
     js .bad
-    ; "<name>.2"
-    mov rsi,[rbx+ENV_NAME]
-    test rsi,rsi
-    jz .whole
-    lea rdi,[rel g_part2]
-    mov ecx,240
-.cp:
-    mov al,[rsi]
-    test al,al
-    jz .cpd
-    mov [rdi],al
-    inc rsi
-    inc rdi
-    dec ecx
-    jnz .cp
-    jmp .whole
-.cpd:
-    mov dword [rdi],0x00322e            ; ".2", NUL
-    lea rdi,[rel g_part2]
-    call efi_open
-    test rax,rax
-    jz .whole
-    mov r12,rax                         ; part 2
-    mov rcx,r12                         ; its size: to the end, the position
-    mov rdx,-1
-    call [r12+EF_SETPOS]
-    mov rcx,r12
-    lea rdx,[rsp+32]
-    call [r12+EF_GETPOS]
-    mov r13,[rsp+32]
-    mov rcx,r12
-    xor edx,edx
-    call [r12+EF_SETPOS]
-    mov r14,[rbx+ENV_FILE_SIZE]         ; part 1
-    lea rdi,[r14+r13]
-    xor esi,esi
-    call [rbx+ENV_ALLOC]
-    test rax,rax
-    jz .bad_split
-    mov r15,rax
-    xor edi,edi
-    mov rsi,r14
-    mov rdx,r15
-    call [rbx+ENV_READ]
-    test rax,rax
-    jnz .bad_split
-    xor eax,eax                         ; bytes of part 2 read
-    mov [rsp+40],rax
-.rd:
-    mov rax,r13
-    sub rax,[rsp+40]
-    jz .read
-    mov ecx,16 << 20
-    cmp rax,rcx
-    cmova rax,rcx
-    mov [rsp+32],rax
-    mov rcx,r12
-    lea rdx,[rsp+32]
-    lea r8,[r15+r14]
-    add r8,[rsp+40]
-    call [r12+EF_READ]
-    test rax,rax
-    js .bad_split
-    mov rax,[rsp+32]
-    test rax,rax
-    jz .bad_split
-    add [rsp+40],rax
-    jmp .rd
-.read:
-    mov rcx,r12
-    call [r12+EF_CLOSE]
-    mov [rel g_gguf],r15
-    add r14,r13
-    mov [rel g_gguf_len],r14
-    mov byte [rel g_split],1
-    mov eax,LOAD_DONE
-    jmp .ret
-.whole:
     mov eax,LOAD_WHOLE
-    jmp .ret
-.bad_split:
-    lea rax,[rel s_split_bad]
-    mov [rbx+ENV_ERRMSG],rax
-    mov rax,-1
     jmp .ret
 .bad:
     lea rax,[rel s_fw_bad]
@@ -288,13 +197,10 @@ engine_init:
     push r14
     push r15
     mov rbx,rdi
-    cmp byte [rel g_split],0            ; engine_load read the parts itself
-    jne .payload
     mov rax,[rbx+ENV_PAYLOAD]
     mov [rel g_gguf],rax
     mov rax,[rbx+ENV_PAYLOAD_LEN]
     mov [rel g_gguf_len],rax
-.payload:
     mov rax,[rbx+ENV_NAME]
     mov [rel g_file_name],rax
     ; engine= words: chunk=N, the most prompt tokens one prefill call takes
@@ -1226,7 +1132,6 @@ s_no_exact_ops: db "gpu engine: the model engine did not start in exact mode (se
 s_no_ops:       db "gpu engine: the model engine stopped before it was ready (see above)", 10, 0
 s_no_mem:       db "gpu engine: out of memory", 10, 0
 s_fw_bad:       db "the GPU's firmware could not be read (GSP.DAT)", 0
-s_split_bad:    db "the model's parts could not be read (model= and <model>.2)", 0
 s_bad_frame:    db "the engine refused the request", 0
 s_no_front:     db "gpu engine: the model's tokenizer or chat template could not be read:", 10, 0
 s_no_program:   db "gpu engine: no graph program serves this model: a tensor it needs is missing (Qwen4: its PLE table, the second file), or of a type the GPU's kernels do not read: not starting", 10, 0
@@ -1273,11 +1178,9 @@ g_sym_temp:     resq 1
 g_sym_sms:      resq 1
 g_tok:          resd 1
 g_sample:       resb 1
-g_split:        resb 1
 g_trim:         resb 1                  ; the reply's first piece loses its leading space
 g_exact:        resb 1                  ; exact mode
 alignb 4
 g_exact_ask:    resd 1                  ; the host's word on the mode: 1 exact, 2 fast, 0 none
-g_part2:        resb 256
 g_cancel:       resb 1
 g_on_es:        resb 1

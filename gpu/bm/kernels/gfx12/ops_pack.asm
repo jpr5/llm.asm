@@ -16,7 +16,7 @@ extern ops_qmd, enc_kernel_va, enc_slot, ops_ctx, ops_mode, ops_many, t_find, fa
 global pack_table, pack_table_end, pack_layouts, pack_layouts_end
 global pack_images, pack_images_end, pack_name, pack_bpad
 global pack_hold_ops, pack_regime, pack_state, pack_out_tok, pack_forms, pack_derive
-global pack_tail_batch, pack_forms_alloc, pack_derive_alt
+global pack_ctx_max, pack_tail_batch, pack_forms_alloc, pack_derive_alt
 global gfx12_code_start, gfx12_code_end
 
 ; the launch record (encoders/pm4.asm LR_*): the grid in workgroups
@@ -988,6 +988,11 @@ pack_out_tok:
 ; a one-token chunk after others runs the chunk graph at B = 1
 pack_tail_batch:
     mov eax,1
+    ret
+
+; pack_ctx_max() -> rax: the positions its rows serve at most (0: any)
+pack_ctx_max:
+    xor eax,eax
     ret
 
 ; pack_forms(edi = family) -> eax: FMT_Q8E in both modes

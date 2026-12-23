@@ -92,15 +92,15 @@ ltensor q_norm    "blk.%d.attn_q_norm.weight" optional  types f32
 ltensor k_norm    "blk.%d.attn_k_norm.weight" optional  types f32
 ltensor wo        "blk.%d.attn_output.weight" optional  types q8_0 q4_k q5_k q6_k
 ltensor wrouter   "blk.%d.ffn_gate_inp.weight"  types f32
-ltensor wge       "blk.%d.ffn_gate_exps.weight"  types q8_0 q4_k q5_k q6_k
-ltensor wue       "blk.%d.ffn_up_exps.weight"  types q8_0 q4_k q5_k q6_k
+ltensor wge       "blk.%d.ffn_gate_exps.weight"  types q8_0 q4_k q5_k q6_k iq4_xs
+ltensor wue       "blk.%d.ffn_up_exps.weight"  types q8_0 q4_k q5_k q6_k iq4_xs
 ltensor wde       "blk.%d.ffn_down_exps.weight"  types q8_0 q4_k q5_k q6_k
 ltensor wgs       "blk.%d.ffn_gate_shexp.weight"  types q8_0 q4_k q5_k q6_k
 ltensor wus       "blk.%d.ffn_up_shexp.weight"  types q8_0 q4_k q5_k q6_k
 ltensor wds       "blk.%d.ffn_down_shexp.weight"  types q8_0 q4_k q5_k q6_k
 ltensor wsg       "blk.%d.ffn_gate_inp_shexp.weight"  types f32
-ltensor pkey      "blk.%d.ple_key.weight" optional  types q8_0 q4_k q5_k q6_k
-ltensor pval      "blk.%d.ple_value.weight" optional  types q8_0 q4_k q5_k q6_k
+ltensor pkey      "blk.%d.ple_key.weight" optional  types bf16 q8_0 q4_k q5_k q6_k
+ltensor pval      "blk.%d.ple_value.weight" optional  types bf16 q8_0 q4_k q5_k q6_k
 ltensor pnk       "blk.%d.ple_norm_key.weight" optional  types f32
 ltensor pnq       "blk.%d.ple_norm_query.weight" optional  types f32
 ltensor pnc       "blk.%d.ple_norm_conv.weight" optional  types f32

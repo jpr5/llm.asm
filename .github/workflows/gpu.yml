@@ -133,6 +133,8 @@ jobs:
       # No FMAX / FMIN of the sm86 images reads an immediate MOV's register
       # under 5 cycles after it (a second)
       - run: make test-gpu-fmnmx-imm
+      # Qwen4's IQ4_XS experts on the emulator against NumPy
+      - run: make test-gpu-iq4xs
 
   prompts:
     name: Exact prompt logits on the SASS emulator against the CPU engine's (one token, a few, a one-token tail, a chunk)

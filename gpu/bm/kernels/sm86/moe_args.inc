@@ -18,10 +18,10 @@
 extern q35_k_embed_q8_fast, q35_k_gemv_q8_dp4a
 extern q35_k_gemm_imma_64x128_q8_0, q35_k_gemm_imma_q8_0, q35_k_gemm_imma_16x16_sk4_q8_0
 extern q35_k_router_gemv2048, q35_k_gemv_f32_4w, q35_k_gemm_f32_hmma_sm86, q35_k_moe_router_topk_256
-extern q35_k_moe_gate_up_dp4a, q35_k_moe_gate_up_swiglu_q4k
+extern q35_k_moe_gate_up_dp4a, q35_k_moe_gate_up_swiglu_q4k, q35_k_moe_gate_up_swiglu_iq4xs
 extern q35_k_moe_down_q5k_accum, q35_k_moe_down_q4k_accum
 extern q35_k_moe_bucket_p1_cnt, q35_k_moe_bucket_p2_scan, q35_k_moe_bucket_p3_scatter
-extern q35_k_moe_grouped_q4k_hmma, q35_k_moe_grouped_q5k_gu_hmma
+extern q35_k_moe_grouped_q4k_hmma, q35_k_moe_grouped_q5k_gu_hmma, q35_k_moe_grouped_iq4xs_hmma
 extern q35_k_moe_grouped_q5k_hmma, q35_k_moe_grouped_q4k_down_hmma, q35_k_moe_scatter_add
 extern q35_k_shared_gu_q8_dp4a, q35_k_gemv_q8_planar
 
@@ -576,13 +576,15 @@ q_mr_topk:
     ret
 
 ; ---------------------------------------------------------------------------
-; OP_MOE_GLU: the routed experts (W0 gate, W1 up: Q4_K; W2 down: Q5_K or
-; Q4_K, expert-major), their weighted sum to OUT (add: OUT +=)
+; OP_MOE_GLU: the routed experts (W0 gate, W1 up: Q4_K, or IQ4_XS in Qwen4's
+; rows; W2 down: Q5_K or Q4_K, expert-major), their weighted sum to OUT (add:
+; OUT +=)
 ; ---------------------------------------------------------------------------
 ; (rdi = OPA) -> eax 1: the shapes upstream's expert kernels take
 p_mg:
     xor eax,eax
-    cmp dword [rdi+OPA_WT1],WT_Q4_K
+    mov ecx,[rdi+OPA_WT]                ; gate and up of one type
+    cmp ecx,[rdi+OPA_WT1]
     jne .r
     mov ecx,[rdi+OPA_WT2]
     cmp ecx,WT_Q5_K
@@ -740,15 +742,8 @@ mg_first:
     ret
 
 ; 2 .. 15 rows (or a shape the grouped GEMMs refuse): k_moe_gate_up_swiglu_q4k
-; on f32 rows (grid: rows / 4, rank, token), the down projection's accumulation
-p_mg_small:
-    call p_mg
-    test eax,eax
-    jz .r
-    xor eax,eax
-    cmp dword [rdi+OPA_WT],WT_Q4_K
-    sete al
-.r: ret
+; (IQ4_XS: _iq4xs, one token's too) on f32 rows (grid: rows / 4, rank, token),
+; the down projection's accumulation
 q_mg_small:
     push rbx
     push r12
@@ -758,8 +753,16 @@ q_mg_small:
     mov rbx,rsi
     mov r12,rdx
     mov r13,rcx
-    sub rsp,40                          ; mg_first's: the row's own launch
     lea rax,[rel q35_k_moe_gate_up_swiglu_q4k]
+    cmp dword [rbx+OPA_WT],WT_IQ4_XS
+    jne .split
+    lea rax,[rel q35_k_moe_gate_up_swiglu_iq4xs]
+    cmp dword [rbx+OPA_ROWS],1          ; one token's routes: the split form's bytes
+    jne .split
+    mov r14,[rbx+OPA_IN2_VA]
+    jmp .go
+.split:
+    sub rsp,40                          ; mg_first's: the row's own launch
     mov [rsp],rax
     mov dword [rsp+8],64
     mov dword [rsp+12],0x400
@@ -770,12 +773,14 @@ q_mg_small:
     add rsp,40
     test rax,rax
     jz .r
+    mov r14,[rel moe_sids]
+.go:
     lea rdi,[r13+256]
     A64 0x00, [rbx+OPA_W]
     A64 0x08, [rbx+OPA_W1]
     A64 0x10, [rbx+OPA_IN_VA]
     A64 0x18, [rbx+OPA_A3_VA]
-    A64 0x20, [rel moe_sids]
+    mov [rdi+QA(0x20)],r14
     A32 0x28, [rbx+OPA_M]
     A32 0x2c, [rbx+OPA_K]
     A32 0x30, [rbx+OPA_WSTRIDE]
@@ -786,8 +791,13 @@ q_mg_small:
     mov edx,[rbx+MOA_USED]
     mov r8d,[rbx+OPA_ROWS]
     QG r13, ecx, edx, r8d
-    mov r13,[rel moe_sids]
+    mov r13,r14                         ; ids, then their weights
+    mov eax,[rbx+MOA_USED]
+    lea r14,[r13+rax*4]
+    cmp r13,[rel moe_sids]
+    jne .dn
     mov r14,[rel moe_sprob]
+.dn:
     call mg_down_accum
 .r: add rsp,8
     pop r14
@@ -889,6 +899,9 @@ q_mg_grp:
     shr ecx,2
     QG r15, ecx, 1, 1
     ; gate | up, SwiGLU
+    lea rsi,[rel q35_k_moe_grouped_iq4xs_hmma]
+    cmp dword [rbx+OPA_WT],WT_IQ4_XS
+    je .gu
     lea rsi,[rel q35_k_moe_grouped_q4k_hmma]
     cmp dword [rbx+OPA_WT],WT_Q5_K
     jne .gu

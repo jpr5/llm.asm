@@ -52,7 +52,7 @@ extern ops_qmd, ops_qmd_x, enc_kernel_va, enc_slot, ops_ctx
 global pack_table, pack_table_end, pack_layouts, pack_layouts_end
 global pack_images, pack_images_end, pack_name, pack_bpad
 global pack_hold_ops, pack_regime, pack_state, pack_out_tok, pack_forms, pack_derive
-global pack_tail_batch
+global pack_ctx_max, pack_tail_batch
 
 %define QMD_DW11_SYSMEMBAR 0x44014000   ; kernels/sm70/dense nvrm_consts.inc
 %define QMD_SASS_SM70      0x70
@@ -1014,6 +1014,11 @@ pack_out_tok:
 ; runs the chunk graph at B = 1, as the dense engine's gpu_prefill_batch does
 pack_tail_batch:
     mov eax,1
+    ret
+
+; pack_ctx_max() -> rax: the positions its rows serve at most (0: any)
+pack_ctx_max:
+    xor eax,eax
     ret
 
 ; pack_forms(edi = family) -> eax: the scratch forms its rows read; the

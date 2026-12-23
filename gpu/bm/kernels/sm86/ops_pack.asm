@@ -56,7 +56,7 @@ extern ops_qmd, ops_qmd_x, enc_kernel_va, enc_slot, ops_ctx
 global pack_table, pack_table_end, pack_layouts, pack_layouts_end
 global pack_images, pack_images_end, pack_name, pack_bpad
 global pack_hold_ops, pack_regime, pack_state, pack_out_tok, pack_forms, pack_derive
-global pack_tail_batch
+global pack_tail_batch, pack_ctx_max
 extern q35_sass_begin, q35_sass_end
 extern ma_sass_kernels_start, ma_sass_kernels_end, ma_k_gemv_f32_4w, ma_sass_moe_end
 
@@ -1406,6 +1406,22 @@ pack_tail_batch:
     je q35_tail_batch
     mov eax,1
     ret
+
+; pack_ctx_max() -> rax: the positions its rows serve at most (0: any): with
+; an indexer (Qwen4), those where every cell is attended (p_qsa), top_k +
+; kpool - 1
+extern prog_gguf_meta
+pack_ctx_max:
+    lea rdi,[rel k_qsa_top]
+    call prog_gguf_meta
+    jc .any
+    mov eax,eax
+    add rax,3                           ; kpool 4 (families/qwen4.asm)
+    ret
+.any:
+    xor eax,eax
+    ret
+k_qsa_top:  db "@attention.indexer.top_k", 0
 
 ; pack_forms(edi = family) -> eax: the scratch forms its rows read; the
 ; one-row Q8_1 form in the prompt rows' storage, as the dense engine keeps it

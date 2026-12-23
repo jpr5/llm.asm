@@ -3652,6 +3652,12 @@ test-gpu-kq128:
 .PHONY: test-gpu-fmnmx-imm
 test-gpu-fmnmx-imm:
 	$(PYTHON) tests/exact/gpu/test_fmnmx_imm.py
+# The IQ4_XS expert gates and ups of the sm86 pack (Qwen4's UD-IQ4_XS files):
+# upstream's few-row and grouped kernels on the SASS emulator, launched as the
+# pack launches them, against NumPy (needs nasm, make, python3 with numpy)
+.PHONY: test-gpu-iq4xs
+test-gpu-iq4xs:
+	XEMU_POISON=1 $(PYTHON) tests/exact/gpu/test_iq4xs.py
 # The op layer's AMD RDNA3 backend (gpu/bm/kernels/gfx11, docs/GPU-OPS.md
 # "The gfx11 backend") without a GPU. test-gfx11-isa: every instruction form
 # and kernel against llvm-mc for gfx1100 and gfx1101, byte for byte (llvm-mc

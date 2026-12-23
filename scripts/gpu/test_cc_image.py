@@ -354,7 +354,7 @@ class Tests:
         with Machine(self.plain, self.disk(self.plain), nvme=True, smbios="io.systemd.stub.kernel-cmdline-extra=" + EXTRA) as m:
             self.check(m.wait("STOPPED: the kernel's command line is not the one"), "from the machine's SMBIOS: stops before it reads the disk", m)
         with Machine(self.plain, self.disk(self.plain), nvme=True, smbios="io.systemd.stub.kernel-cmdline-extra=rdinit=/bin/sh") as m:
-            self.check(m.wait("Kernel panic") and not m.has("tie-boot"), "another first program, from there: there is none", m)
+            self.check(m.wait("Kernel panic") and m.has("rdinit=/bin/sh failed") and not m.has("tie-boot"), "another first program, from there: there is none", m)
 
     def case_plain(self):
         """The real image where it must not serve"""

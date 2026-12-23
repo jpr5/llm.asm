@@ -219,6 +219,18 @@ else
 test-exact-models: $(A64_DUAL_TARGET)
 	$(EXACT_MODELS_PY) --bin "a64=$(A64_RUN) $(A64_DUAL_TARGET)"
 endif
+# logits and hidden vectors that are not finite end an answer with an error (finite_test.py)
+EXACT_FINITE_PY = $(PYTHON) $(EXACT_DIR)/finite_test.py --lib-dir $(EXACT_BUILD)/ref --cc $(EXACT_CC)
+.PHONY: test-exact-finite
+ifeq ($(HOST_ARCH),x86_64)
+test-exact-finite: $(TARGET) $(Q35_TARGET)
+	$(EXACT_FINITE_PY) --bin "x86=$(X86_RUN) $(TARGET)" --bin35 "x86=$(X86_RUN) $(Q35_TARGET)"
+	$(EXACT_FINITE_PY) --bin "x86=$(X86_RUN) $(TARGET)" --slots 3
+else
+test-exact-finite: $(A64_DUAL_TARGET)
+	$(EXACT_FINITE_PY) --bin "a64=$(A64_RUN) $(A64_DUAL_TARGET)" --bin35 "a64=$(A64_RUN) $(A64_DUAL_TARGET)"
+	$(EXACT_FINITE_PY) --bin "a64=$(A64_RUN) $(A64_DUAL_TARGET)" --slots 3
+endif
 # an Apple GPU's kernels and engine (a Mac with the Metal toolchain; tests/exact/metal.sh)
 .PHONY: test-exact-metal
 test-exact-metal: exact-golden

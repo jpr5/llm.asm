@@ -331,9 +331,9 @@ class ModelCheckTests(unittest.TestCase):
 
     def test_tables_at_the_end_of_the_file(self):
         """A table that ends exactly at the end of the file is accepted."""
-        data = bytearray(self.base[2])
-        at = self.size - 256
-        data[at:] = bytes(range(256))
+        data = bytearray(self.base[2]) + bytes(range(256))
+        at = self.size
+        struct.pack_into(HDR["file_size"][1], data, HDR["file_size"][0], len(data))
         self.tok_table("bytes", at - self.off_tok)(data)
         result = self.run_model(data)
         self.assertEqual(result.returncode, 0, result.stderr)

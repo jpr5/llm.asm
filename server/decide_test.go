@@ -242,6 +242,10 @@ func TestDecideEngineErrors(t *testing.T) {
 	if resp, m := postDecide(t, ts, body); resp.StatusCode != 400 || errCode(m) != "invalid_value" {
 		t.Fatalf("engine rejects: %d %v", resp.StatusCode, m)
 	}
+	f.err = &EngineError{Code: errNotFinite, Msg: "the model's output is not finite"}
+	if resp, m := postDecide(t, ts, body); resp.StatusCode != 500 || errCode(m) != "output_not_finite" {
+		t.Fatalf("not finite: %d %v", resp.StatusCode, m)
+	}
 	f.err = errEngineDied
 	if resp, m := postDecide(t, ts, body); resp.StatusCode != 500 || errCode(m) != "engine_error" {
 		t.Fatalf("engine died: %d %v", resp.StatusCode, m)

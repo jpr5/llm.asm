@@ -690,6 +690,9 @@ func (s *Server) engineFailure(ctx context.Context, err error) *apiError {
 		return schemaError(ee.Msg)
 	case errors.As(err, &ee) && ee.BadRequest():
 		return badRequest("messages", "invalid_value", "engine rejected the request: %s", ee.Msg)
+	case errors.As(err, &ee) && ee.Code == errNotFinite:
+		s.log.Error("the model's output is not finite")
+		return &apiError{http.StatusInternalServerError, "server_error", "output_not_finite", "", ee.Msg}
 	case errors.Is(err, errEngineUnavailable):
 		return &apiError{http.StatusServiceUnavailable, "server_error", "engine_unavailable", "", "the engine is not ready"}
 	case errors.Is(err, errPayloadTooLarge):

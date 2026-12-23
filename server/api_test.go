@@ -22,16 +22,17 @@ import (
 // fakeEngine emits fixed token byte strings; it honours ctx and onToken
 // errors the way the supervisor does (cancel -> Done with stopCancelled).
 type fakeEngine struct {
-	ready  atomic.Bool
-	tokens [][]byte
-	arch   *ArchTemplate
-	prompt []uint32 // the ids OnPrompt gets, and NPrompt
-	stop   uint32
-	delay  time.Duration
-	err    error
-	mu     sync.Mutex
-	last   *GenRequest
-	calls  int
+	ready    atomic.Bool
+	tokens   [][]byte
+	arch     *ArchTemplate
+	prompt   []uint32 // the ids OnPrompt gets, and NPrompt
+	stop     uint32
+	delay    time.Duration
+	err      error
+	errAfter error // after the tokens
+	mu       sync.Mutex
+	last     *GenRequest
+	calls    int
 	// Score: scores(group, candidate) is the candidate's log-probability
 	// (default -(candidate + 1)); lastScore is the request.
 	scores    func(g, c int) float64
@@ -109,6 +110,9 @@ func (f *fakeEngine) Generate(ctx context.Context, req *GenRequest, onToken func
 			d.Stop = stopCancelled
 			return d, nil
 		}
+	}
+	if f.errAfter != nil {
+		return nil, f.errAfter
 	}
 	return d, nil
 }
@@ -539,6 +543,7 @@ func TestEngineErrors(t *testing.T) {
 		{&EngineError{Code: errPromptLen, Msg: "prompt too long"}, 400, "context_length_exceeded"},
 		{&EngineError{Code: errToken, Msg: "token id out of range"}, 400, "invalid_value"},
 		{&EngineError{Code: errProtocol, Msg: "x"}, 500, "engine_error"},
+		{&EngineError{Code: errNotFinite, Msg: "the model's output is not finite"}, 500, "output_not_finite"},
 		{errEngineDied, 500, "engine_error"},
 		{errEngineUnavailable, 503, "engine_unavailable"},
 	} {

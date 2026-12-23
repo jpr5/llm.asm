@@ -72,3 +72,5 @@ jobs:
         run: make test-exact-steps EXACT_STEPS_A64=1
       - name: Whole models by the reference, every family
         run: make test-exact-models
+      - name: Results that are not finite end in an error
+        run: make test-exact-finite

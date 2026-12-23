@@ -3652,7 +3652,11 @@ too large, 4 unknown frame type, 5 invalid request field, 6 malformed
 segment list, 7 token id out of range, 8 prompt too long, 9 empty prompt,
 10 unexpected frame during generation, 11 truncated frame, 12 out of memory
 (SCORE on a DeltaNet model, a grammar), 13 slot busy (`--slots`), 14 schema
-refused (GENERATE with GRAMMAR). Codes 2, 3, 10
+refused (GENERATE with GRAMMAR), 15 the model's output is not finite: a logit
+the engine can pick from is infinite or NaN (looked at before a bias or a
+grammar's -inf), or a value of a HIDDEN vector is. 15 comes in place of DONE,
+after the TOKEN frames of the tokens before it, and the next request starts a
+new conversation; the CLI prints the message and exits 1. Codes 2, 3, 10
 and 11 are fatal: the worker sends ERROR and exits with status 5 (after a
 bad length or version it cannot find the next frame boundary). All others
 reject one request.

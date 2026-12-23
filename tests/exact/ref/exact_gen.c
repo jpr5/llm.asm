@@ -528,13 +528,14 @@ static uint64_t rng_for(uint64_t k)
 }
 
 /* The ends of the draw: refused ids (-inf, a grammar's mask) first and last, u = 0 and its largest value;
- * a running sum that is u (its token, not the next one); probabilities that are 0 beside ones that are not. */
+ * a running sum that is u (its token, not the next one); probabilities that are 0 beside ones that are not;
+ * from 0.2 on, probabilities just above and just below 2^-64 at temperature 2. */
 static void sample_ends(void)
 {
-    const float no = -ref_f32(0x7F800000u);
+    const float no = -ref_f32(0x7F800000u), at = 2 * ref_f32(0xC2317217u), under = 2 * ref_f32(0xC2317218u);
     const uint64_t top = (1u << 24) - 1;
     float x[24], pr[24];
-    for (int c = 0; c < 14; c++) {
+    for (int c = 0; c < 18; c++) {
         size_t n = 0;
         uint64_t k = 0;
         float temp = 1.0f, topp = 1.0f;
@@ -553,6 +554,12 @@ static void sample_ends(void)
             k = c < 10 ? 1u << 23 : 3u << 21;
             topp = c & 1 ? 0.5f : 1.0f;
             what = "equal";
+        } else if (c >= 14) {                           /* the cut-off, first in the order */
+            static const int ord[4][3] = {{1, 2, 0}, {2, 1, 0}, {1, 0, 2}, {0, 1, 2}};
+            const float v[3] = {0.0f, under, at};
+            for (int i = 0; i < 3; i++) x[n++] = v[ord[c - 14][i]];
+            temp = 2.0f; k = c == 17 ? top : 0;
+            what = "cut";
         } else {                                        /* exp(-90) counts as 0 (Softmax) */
             static const float v[2][4] = {{-90.0f, -87.0f, 0.0f, -90.0f}, {-90.0f, 0.0f, -87.0f, -90.0f}};
             for (int i = 0; i < 4; i++) x[n++] = v[c - 12][i];

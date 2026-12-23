@@ -111,6 +111,7 @@
         .equ    WS_ERROR,       5
         .equ    WS_SCORED,      6
         .equ    WS_POINTED,     7
+        .equ    WS_NOT_FINITE,  8               // never sent: ERROR in place of DONE
         .equ    WD_CTX_RESET,   1               // DONE flags
         .equ    WD_KV_DISCARDED, 2
         .equ    WE_FRAME,       1               // ERROR codes (index into w_err_tab)
@@ -127,6 +128,7 @@
         .equ    WE_NOMEM,       12
         .equ    WE_BUSY,        13              // --slots: the slot is in use
         .equ    WE_SCHEMA,      14              // the grammar block's schema is refused
+        .equ    WE_NOT_FINITE,  15              // an infinity or a NaN in the logits or a hidden vector
         .equ    EXIT_WORKER,    5               // exit code after a fatal protocol error
 
         // worker slots (--slots): an entry of sl_tab ("Worker slots" below);
@@ -1299,6 +1301,8 @@ run_tokens:
         // L2-normalised, as dim float32 values; no generation
         LDQ     x0, opt_embed
         cbz     x0, .Lno_embed
+        bl      hidden_ok
+        cbz     x0, not_finite_exit
         ldr     x9, [x24, #CTX_BUF_X]
         ldr     x10, [x24, #CTX_DIM]
         movi    v0.2s, #0
@@ -1365,6 +1369,7 @@ run_tokens:
         mov     x23, #0                         // n_gen = 0
         LDQ     x19, opt_max_tok
 .Ldec_lp:
+        tbnz    x22, #63, .Lrt_not_finite
         cmp     x23, x19
         b.hs    .Lstop_max
         // Stop on EOS (<|im_end|> or <|endoftext|>)
@@ -1629,6 +1634,17 @@ run_tokens:
         ldp     x29, x30, [sp], #96
         ret
 
+        // The logits were not finite: no token. Worker: ERROR in place of DONE,
+        // and the next request starts a new conversation. Else exit 1.
+.Lrt_not_finite:
+        LDQ     w10, opt_worker
+        cbz     w10, not_finite_exit
+        mov     w10, #WS_NOT_FINITE
+        STQ     w10, w_stop
+        mov     x21, #0
+        STQ     xzr, g_chat_pos
+        b       .Lrt_worker_ret
+
         // Worker mode: cancel (or EOF on stdin) during prefill. The KV cache
         // holds a partial prompt, so it is discarded (g_chat_pos = 0).
 .Lrt_prefill_cancel:
@@ -1654,7 +1670,7 @@ run_tokens:
         .size run_tokens, . - run_tokens
 
 // ----------------------------------------------------------------------------
-// uint64 run_spec(x0 n) -> 0, or an ERROR code (nothing sent). A SPEC frame
+// uint64 run_spec(x0 n) -> 0, or an ERROR code (no SPECD sent). A SPEC frame
 // (worker mode, one slot), its n tokens in CTX_BUF_PROMPT, the fixed part in
 // w_rx. Greedy only. See DESIGN.md "Speculative decoding".
 //   PROMPT (with RESET): the tokens are a prompt, read as run_tokens reads
@@ -1844,9 +1860,7 @@ run_spec:
         bl      transformer_forward
         add     x0, x21, x27
         bl      spec_save
-        ldr     x0, [x23, #CTX_BUF_LOGITS]
-        ldr     x1, [x23, #CTX_SAMPLE_N]
-        bl      argmax_f32
+        bl      spec_pick
         ADDR    x10, spec_ids
         str     w0, [x10, x27, lsl #2]
         add     x27, x27, #1
@@ -1860,6 +1874,8 @@ run_spec:
         ldr     w22, [x10]
         mov     x25, #1                         // i
 4:
+        cmn     w22, #1
+        b.eq    .Lsp_not_finite
         mov     x0, x22
         add     x1, x21, x25
         bl      spec_emit
@@ -1952,9 +1968,7 @@ run_spec:
         add     x25, x25, #1
         cmp     x25, x20
         b.lo    2b
-        ldr     x0, [x23, #CTX_BUF_LOGITS]
-        ldr     x1, [x23, #CTX_SAMPLE_N]
-        bl      argmax_f32
+        bl      spec_pick
         mov     x22, x0
 .Lsp_gen:
         ldr     w26, [x24, #4]                  // tokens to list, 1..16
@@ -1969,6 +1983,8 @@ run_spec:
         // x22: the next token, picked from the logits in CTX_BUF_LOGITS.
         // With p_min, a token the draft gives a probability below it ends
         // the list (llama.cpp's --draft-p-min): softmax in place.
+        cmn     w22, #1
+        b.eq    .Lsp_not_finite
         ldr     s0, [x24, #12]
         fcmp    s0, #0.0
         b.eq    14f
@@ -2001,9 +2017,7 @@ run_spec:
         mov     x0, x21
         bl      spec_save
         add     x21, x21, #1
-        ldr     x0, [x23, #CTX_BUF_LOGITS]
-        ldr     x1, [x23, #CTX_SAMPLE_N]
-        bl      argmax_f32
+        bl      spec_pick
         mov     x22, x0
         b       7b
 8:
@@ -2011,7 +2025,13 @@ run_spec:
         mov     x22, #0
         b       .Lsp_reply
 
+.Lsp_not_finite:                                // no token; the sequence ends
+        STQ     xzr, g_chat_pos
+        mov     w0, #WE_NOT_FINITE
+        b       .Lsp_err
 .Lsp_stopped:                                   // w0 = stop reason
+        cmp     w0, #WS_NOT_FINITE
+        b.eq    .Lsp_not_finite
         STQ     xzr, spec_on
         LDQ     x21, g_chat_pos
         mov     x22, #0
@@ -2059,6 +2079,25 @@ run_spec:
         STQ     xzr, spec_on
         b       .Lsp_ret
         .size run_spec, . - run_spec
+
+// uint32 spec_pick(void) -> w0 = the greedy token of the logits in
+// CTX_BUF_LOGITS, or -1 when one is not finite
+        .type spec_pick, %function
+spec_pick:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        bl      logits_ok
+        mov     x10, x0
+        mov     w0, #-1
+        ldp     x29, x30, [sp], #16
+        cbz     x10, 1f
+        ADDR    x10, g_ctx
+        ldr     x0, [x10, #CTX_BUF_LOGITS]
+        ldr     x1, [x10, #CTX_SAMPLE_N]
+        b       argmax_f32
+1:
+        ret
+        .size spec_pick, . - spec_pick
 
 // uint64 spec_emit(x0 token, x1 the position it would be fed at) -> 0, or
 // the stop reason: run_tokens' checks around one generated token, in its
@@ -2271,6 +2310,7 @@ batch_bench:
         cmp     x26, x19
         b.lo    2b
         bl      pick_next_token
+        tbnz    x0, #63, not_finite_exit
         add     x9, sp, #BB_TOK
         str     w0, [x9, x25, lsl #2]
         ldr     x9, [x23, #CTX_BUF_GEN]
@@ -2305,6 +2345,7 @@ batch_bench:
         mov     x0, x25
         bl      tfb_swap
         bl      pick_next_token
+        tbnz    x0, #63, not_finite_exit
         add     x9, sp, #BB_TOK
         str     w0, [x9, x25, lsl #2]
         ldr     x9, [x23, #CTX_BUF_GEN]
@@ -2584,12 +2625,50 @@ go_emit:
         .size go_emit, . - go_emit
 
 // ----------------------------------------------------------------------------
+// uint32 logits_ok(void) -> x0 = 1 when the logits of the last pass, over the
+// ids the engine can generate, are all finite, else 0 (docs/EXACT.md, "Results
+// that are not finite"). hidden_ok: the same of the vector after the final norm.
+// not_finite_exit: the CLI's message and exit 1.
+// ----------------------------------------------------------------------------
+        .type logits_ok, %function
+logits_ok:
+        ADDR    x10, g_ctx
+        ldr     x0, [x10, #CTX_BUF_LOGITS]
+        ldr     x1, [x10, #CTX_SAMPLE_N]
+        b       all_finite
+        .size logits_ok, . - logits_ok
+
+        .type hidden_ok, %function
+hidden_ok:
+        ADDR    x10, g_ctx
+        ldr     x0, [x10, #CTX_BUF_X]
+        ldr     x1, [x10, #CTX_DIM]
+        b       all_finite
+        .size hidden_ok, . - hidden_ok
+
+not_finite_exit:
+        PUTS    2, msg_err_finite
+        mov     x0, #1
+        bl      sys_exit_group
+
+// ----------------------------------------------------------------------------
 // uint64 pick_next_token(void) -> x0
 // Greedy argmax when !(opt_temp > 0.0f) (NaN -> greedy, as vucomiss/ja),
-// else temperature + top-p sampling.
+// else temperature + top-p sampling. -1, and no token, when a logit is not
+// finite: checked before the bias and before the grammar's mask, whose -inf
+// is legal.
 // ----------------------------------------------------------------------------
         .type pick_next_token, %function
 pick_next_token:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        bl      logits_ok
+        mov     x10, x0
+        mov     x0, #-1
+        ldp     x29, x30, [sp], #16
+        cbnz    x10, 1f
+        ret
+1:
         ADDR    x10, g_ctx
         LDQ     w11, w_nbias                    // worker requests with a logit bias
         cbz     w11, 2f
@@ -3401,6 +3480,10 @@ worker_main:
         bl      run_tokens
         STQ     xzr, w_gram
 .Lw_done:
+        LDQ     w10, w_stop
+        cmp     w10, #WS_NOT_FINITE
+        mov     w0, #WE_NOT_FINITE              // ERROR in place of DONE
+        b.eq    .Lw_err
 
         // DONE: {u32 stop, flags, n_prompt, n_gen, u64 prefill_ns, decode_ns,
         //        u32 ctx_pos, max_seq}
@@ -3885,6 +3968,8 @@ ws_after:
         mov     x21, x1
         bl      ws_slot_ptr
         mov     x20, x0
+        mov     w1, #WS_NOT_FINITE              // the logits were not finite
+        tbnz    x21, #63, 8f
         STQ     w19, w_tag
         str     x21, [x20, #SL_TOK]
         ldr     x10, [x20, #SL_NGEN]
@@ -3935,7 +4020,8 @@ ws_after:
         .size ws_after, . - ws_after
 
 // void ws_finish(x0 slot, w1 stop reason; the slot's buffers in g_ctx):
-// DONE for the slot, its KV pages given back, the slot free.
+// DONE for the slot (WS_NOT_FINITE: that ERROR in its place), its KV pages
+// given back, the slot free.
         .type ws_finish, %function
 ws_finish:
         stp     x29, x30, [sp, #-48]!
@@ -3947,6 +4033,12 @@ ws_finish:
         bl      ws_slot_ptr
         mov     x20, x0
         STQ     w19, w_tag
+        cmp     w22, #WS_NOT_FINITE
+        b.ne    1f
+        mov     w0, #WE_NOT_FINITE
+        bl      w_send_error
+        b       2f
+1:
         bl      sys_clock_ns
         mov     x21, x0
         ADDR    x9, w_tx
@@ -3971,6 +4063,7 @@ ws_finish:
         mov     w0, #WT_DONE
         mov     x1, #40
         bl      w_send_tx
+2:
         bl      tfb_kv_release
         str     wzr, [x20, #SL_STATE]
         LDQ     w10, w_active
@@ -4225,6 +4318,8 @@ wd_step:
 .Lwd_group:
         ldr     x10, [x20, #SL_POS]
         str     x10, [x20, #SL_GPOS]
+        bl      logits_ok
+        cbz     x0, .Lwd_not_finite
         bl      rs_prep
         add     x25, x24, #1
 1:
@@ -4246,6 +4341,8 @@ wd_step:
 
         // ---- SCORE candidate pass at token t: ln p of token t + 1 ----
 .Lwd_cand:
+        bl      logits_ok
+        cbz     x0, .Lwd_not_finite
         bl      rs_prep
         ldr     x26, [x20, #SL_TI]
         ldr     w0, [x22, x26, lsl #2]
@@ -4266,6 +4363,8 @@ wd_step:
 
         // ---- POINT: the vector at the token before the MARK ----
 .Lwd_mark:
+        bl      hidden_ok
+        cbz     x0, .Lwd_not_finite
         mov     x0, x20
         bl      wd_hidden
         add     x24, x24, #1
@@ -4354,6 +4453,10 @@ wd_step:
         str     w10, [x20, #SL_PHASE]
         b       .Lwd_ret
 
+.Lwd_not_finite:                                // ERROR in place of DONE
+        str     xzr, [x20, #SL_POS]
+        mov     w1, #WS_NOT_FINITE
+        b       .Lwd_fin
 .Lwd_end:                                       // all answered: DONE, KV position 0
         str     xzr, [x20, #SL_POS]
         ldr     w10, [x20, #SL_MODE]
@@ -4361,6 +4464,7 @@ wd_step:
         mov     w1, #WS_SCORED
         mov     w11, #WS_POINTED
         csel    w1, w11, w1, eq
+.Lwd_fin:
         mov     x0, x19
         bl      ws_finish
 .Lwd_ret:
@@ -5147,6 +5251,8 @@ run_score:
         b       3b
 4:
         STQ     x21, rs_gpos
+        bl      logits_ok
+        cbz     x0, .Lrs_not_finite
         bl      rs_prep
         // first token of every candidate of the group, from these logits
         add     x27, x25, #1
@@ -5199,6 +5305,8 @@ run_score:
         bl      rs_forward
         cbnz    x0, .Lrs_cancel
         add     x21, x21, #1
+        bl      logits_ok
+        cbz     x0, .Lrs_not_finite
         bl      rs_prep
         add     x27, x27, #1
         ldr     w0, [x22, x27, lsl #2]
@@ -5238,6 +5346,10 @@ run_score:
         add     x25, x25, #1
         b       .Lrs_m
 
+.Lrs_not_finite:                                // ERROR in place of DONE
+        mov     w10, #WS_NOT_FINITE
+        STQ     w10, w_stop
+        b       .Lrs_finish
 .Lrs_cancel:                                    // w_stop is set
         LDQ     w10, w_flags
         orr     w10, w10, #WD_KV_DISCARDED
@@ -5460,6 +5572,8 @@ run_point:
         add     x21, x21, #1
         b       .Lrp_mark
 2:
+        bl      hidden_ok
+        cbz     x0, .Lrp_not_finite
         // HIDDEN {u32 group, u32 mark, u32 dim, u32 position, dim x f32}
         ADDR    x12, w_tx
         ldr     x11, [x24, #CTX_DIM]
@@ -5497,6 +5611,10 @@ run_point:
         add     x25, x25, #1
         b       .Lrp_m
 
+.Lrp_not_finite:                                // ERROR in place of DONE
+        mov     w10, #WS_NOT_FINITE
+        STQ     w10, w_stop
+        b       .Lrp_finish
 .Lrp_cancel:                                    // w_stop is set
         LDQ     w10, w_flags
         orr     w10, w10, #WD_KV_DISCARDED
@@ -6114,7 +6232,7 @@ w_fconsts:
         .balign 8
 w_err_tab:
         .quad   w_e0, w_e1, w_e2, w_e3, w_e4, w_e5, w_e6, w_e7, w_e8, w_e9, w_e10, w_e11, w_e12, w_e13
-        .quad   w_e14
+        .quad   w_e14, w_e15
 w_e0:           .asciz "ok"
 w_e1:           .asciz "bad frame header"
 w_e2:           .asciz "unsupported protocol version"
@@ -6130,6 +6248,7 @@ w_e11:          .asciz "truncated frame"
 w_e12:          .asciz "out of memory"
 w_e13:          .asciz "slot busy"
 w_e14:          .asciz "invalid schema"
+w_e15:          .asciz "the model's output is not finite"
 
 flg_m:          .asciz "-m"
 flg_p:          .asciz "-p"
@@ -6243,6 +6362,7 @@ msg_err_option: .asciz "error: unknown option: "
 msg_err_operand: .asciz "error: unexpected argument: "
 msg_err_missing_value: .asciz "error: missing value for "
 msg_err_model:  .asciz "error: failed to load .asmbin model\n"
+msg_err_finite: .asciz "error: the model's output is not finite\n"
 msg_err_prompt: .asciz "error: empty prompt\n"
 msg_err_line: .asciz "error: chat line too long (>65535 bytes) or contains NUL\n"
 msg_err_prompt_long: .asciz "error: prompt too long: its tokens do not fit in the context or the prompt buffer (the larger of 8192 and -c)\n"

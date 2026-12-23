@@ -78,6 +78,7 @@ default rel
 %define WS_ERROR            5
 %define WS_SCORED           6
 %define WS_POINTED          7
+%define WS_NOT_FINITE       8           ; never sent: ERROR in place of DONE
 %define WD_CTX_RESET        1           ; DONE flags
 %define WD_KV_DISCARDED     2
 %define WE_FRAME            1           ; ERROR codes (index into w_err_tab)
@@ -94,6 +95,7 @@ default rel
 %define WE_NOMEM            12
 %define WE_BUSY             13          ; --slots: the slot is in use
 %define WE_SCHEMA           14          ; the grammar block's schema is refused
+%define WE_NOT_FINITE       15          ; an infinity or a NaN in the logits or a hidden vector
 %define JG_ERR              1536        ; jgram.asm: the message of a refused schema
 %ifdef QWEN35
 %define CTX_SCORE_N         CTX_SAMPLE_N    ; ids the engine can generate
@@ -187,6 +189,7 @@ extern write_u64
 extern write_f64_2dp
 
 extern argmax_f32
+extern all_finite
 extern softmax_avx2
 extern log_f64
 extern sys_mmap_anon
@@ -2019,6 +2022,9 @@ worker_main:
     call    run_tokens
     mov     qword [rel w_gram], 0
 .w_done:
+    mov     edi, WE_NOT_FINITE          ; ERROR in place of DONE
+    cmp     dword [rel w_stop], WS_NOT_FINITE
+    je      .err
 
     ; DONE: {u32 stop, flags, n_prompt, n_gen, u64 prefill_ns, decode_ns,
     ;        u32 ctx_pos, max_seq}
@@ -2372,6 +2378,9 @@ run_tokens:
     lea     rsi, [r13 + r12 - 1]
     mov     edx, 2
     call    transformer_forward
+    call    hidden_ok
+    test    eax, eax
+    jz      .not_finite_exit
     mov     rsi, [rbp + CTX_BUF_X]
     mov     rdx, [rbp + CTX_DIM]
     xorps   xmm0, xmm0
@@ -2460,6 +2469,8 @@ run_tokens:
     xor     r15d, r15d                  ; n_gen = 0
     mov     rbx, [rel opt_max_tok]
 .decode_lp:
+    cmp     r14, -1
+    je      .not_finite
     cmp     r15, rbx
     jae     .stop_max
     ; Stop on EOS (<|im_end|> or <|endoftext|>)
@@ -2747,6 +2758,22 @@ run_tokens:
     pop     rbx
     ret
 
+    ; The logits were not finite: no token. Worker: ERROR in place of DONE, and
+    ; the next request starts a new conversation. Else a message and exit 1.
+.not_finite:
+    cmp     dword [rel opt_worker], 0
+    je      .not_finite_exit
+    mov     dword [rel w_stop], WS_NOT_FINITE
+    xor     r13d, r13d
+    mov     qword [rel g_chat_pos], 0
+    jmp     .rt_worker_ret
+.not_finite_exit:
+    mov     edi, 2
+    lea     rsi, [rel msg_err_finite]
+    call    write_cstr
+    mov     edi, 1
+    call    sys_exit_group
+
     ; Worker mode: cancel (or EOF on stdin) during prefill. The KV cache holds
     ; a partial prompt, so it is discarded (g_chat_pos = 0).
 .rt_prefill_cancel:
@@ -2769,7 +2796,7 @@ run_tokens:
     jmp     .rt_done
 
 ; ----------------------------------------------------------------------------
-; uint32 run_spec(uint64 n in rdi) -> 0, or an ERROR code (nothing sent). A
+; uint32 run_spec(uint64 n in rdi) -> 0, or an ERROR code (no SPECD sent). A
 ; SPEC frame (worker mode, one slot), its n tokens in CTX_BUF_PROMPT, the
 ; fixed part in w_rx. Greedy only. The ARM engine's run_spec (aarch64/main.s)
 ; step for step; see aarch64/DESIGN.md "Speculative decoding".
@@ -2942,8 +2969,7 @@ run_spec:
     shl     rdi, 2
     imul    rdi, r15
     add     rdi, [rel spec_lbuf]
-    mov     rsi, [rbp + SPEC_LIMIT]
-    call    argmax_f32
+    call    spec_pick
     lea     rcx, [rel spec_ids]
     mov     [rcx + r15*4], eax
     inc     r15
@@ -2960,8 +2986,7 @@ run_spec:
     mov     edx, 1
     call    transformer_forward
     mov     rdi, [rbp + CTX_BUF_LOGITS]
-    mov     rsi, [rbp + SPEC_LIMIT]
-    call    argmax_f32
+    call    spec_pick
     lea     rcx, [rel spec_ids]
     mov     [rcx + r15*4], eax
     inc     r15
@@ -2973,6 +2998,8 @@ run_spec:
     mov     r14d, [rel spec_ids]
     mov     r15d, 1                     ; i
 .acc_lp:
+    cmp     r14d, -1
+    je      .not_finite
     mov     rdi, r14
     lea     rsi, [r13 + r15]
     call    spec_emit
@@ -3045,8 +3072,7 @@ run_spec:
     jb      .feed
 .fed:
     mov     rdi, [rbp + CTX_BUF_LOGITS]
-    mov     rsi, [rbp + SPEC_LIMIT]
-    call    argmax_f32
+    call    spec_pick
     mov     r14, rax
 .gen:
     mov     r12d, [rbx + 4]             ; tokens to list, 1..16
@@ -3063,6 +3089,8 @@ run_spec:
     ; r14: the next token, picked from the logits in CTX_BUF_LOGITS. With
     ; p_min, a token the draft gives a probability below it ends the list
     ; (llama.cpp's --draft-p-min): softmax in place.
+    cmp     r14d, -1
+    je      .not_finite
     cmp     dword [rbx + 12], 0
     je      .gen_take
     mov     rdi, [rbp + CTX_BUF_LOGITS]
@@ -3090,8 +3118,7 @@ run_spec:
     call    transformer_forward
     inc     r13
     mov     rdi, [rbp + CTX_BUF_LOGITS]
-    mov     rsi, [rbp + SPEC_LIMIT]
-    call    argmax_f32
+    call    spec_pick
     mov     r14, rax
     jmp     .gen_lp
 .gen_done:
@@ -3100,7 +3127,13 @@ run_spec:
     xor     r14d, r14d
     jmp     .reply
 
+.not_finite:                            ; no token; the sequence ends
+    mov     qword [rel g_chat_pos], 0
+    mov     eax, WE_NOT_FINITE
+    jmp     .err
 .stopped:                               ; eax = stop reason
+    cmp     eax, WS_NOT_FINITE
+    je      .not_finite
     mov     qword [rel spec_on], 0
     mov     r13, [rel g_chat_pos]
     xor     r14d, r14d
@@ -3147,6 +3180,23 @@ run_spec:
 .err:
     mov     qword [rel spec_on], 0
     jmp     .ret
+
+; uint32 spec_pick(const float *logits in rdi) -> eax = the greedy token, or -1
+; when a logit is not finite
+spec_pick:
+    push    rbx
+    mov     rbx, rdi
+    lea     rsi, [rel g_ctx]
+    mov     rsi, [rsi + SPEC_LIMIT]
+    call    all_finite
+    mov     rdi, rbx
+    lea     rsi, [rel g_ctx]
+    mov     rsi, [rsi + SPEC_LIMIT]
+    pop     rbx
+    test    eax, eax
+    jnz     argmax_f32
+    mov     eax, -1
+    ret
 
 ; uint32 spec_emit(uint64 token in rdi, uint64 the position it would be fed
 ; at in rsi) -> 0, or the stop reason: run_tokens' checks around one generated
@@ -3385,10 +3435,34 @@ read_stdin_line:
     ret
 
 ; ----------------------------------------------------------------------------
+; uint32 logits_ok(void): eax = 1 when the logits of the last pass, over the ids
+; the engine can generate, are all finite, else 0 (docs/EXACT.md, "Results
+; that are not finite"). hidden_ok: the same of the vector after the final norm.
+; ----------------------------------------------------------------------------
+logits_ok:
+    lea     rax, [rel g_ctx]
+    mov     rdi, [rax + CTX_BUF_LOGITS]
+    mov     rsi, [rax + CTX_SCORE_N]
+    jmp     all_finite
+hidden_ok:
+    lea     rax, [rel g_ctx]
+    mov     rdi, [rax + CTX_BUF_X]
+    mov     rsi, [rax + CTX_DIM]
+    jmp     all_finite
+
+; ----------------------------------------------------------------------------
 ; uint64 pick_next_token(void) -> rax
 ; Greedy argmax when opt_temp <= 0.0f, else temperature + top-p sampling.
+; -1, and no token, when a logit is not finite: checked before the bias and
+; before the grammar's mask, whose -inf is legal.
 ; ----------------------------------------------------------------------------
 pick_next_token:
+    call    logits_ok
+    test    eax, eax
+    jnz     .finite
+    mov     rax, -1
+    ret
+.finite:
     lea     rax, [rel g_ctx]
     mov     ecx, [rel w_nbias]          ; worker requests with a logit bias
     test    ecx, ecx
@@ -4211,6 +4285,9 @@ run_score:
     jmp     .g_lp
 .g_done:
     mov     [rel rs_gpos], r13
+    call    logits_ok
+    test    eax, eax
+    jz      .not_finite
     call    rs_prep
     ; first token of every candidate of the group, from these logits
     lea     r15, [rbx + 1]
@@ -4268,6 +4345,9 @@ run_score:
     test    eax, eax
     jnz     .cancel
     inc     r13
+    call    logits_ok
+    test    eax, eax
+    jz      .not_finite
     call    rs_prep
     inc     r15
     mov     edi, [r14 + r15*4]
@@ -4303,6 +4383,9 @@ run_score:
     inc     rbx
     jmp     .m
 
+.not_finite:                            ; ERROR in place of DONE
+    mov     dword [rel w_stop], WS_NOT_FINITE
+    jmp     .finish
 .cancel:                                ; w_stop is set
     or      dword [rel w_flags], WD_KV_DISCARDED
     jmp     .finish
@@ -4469,6 +4552,9 @@ run_point:
     inc     r13
     jmp     .mark
 .send:
+    call    hidden_ok
+    test    eax, eax
+    jz      .not_finite
     ; HIDDEN {u32 group, u32 mark, u32 dim, u32 position, dim x f32}
     lea     rsi, [rel w_tx]
     mov     rcx, [rbp + CTX_DIM]
@@ -4503,6 +4589,9 @@ run_point:
     inc     ebx
     jmp     .m
 
+.not_finite:                            ; ERROR in place of DONE
+    mov     dword [rel w_stop], WS_NOT_FINITE
+    jmp     .finish
 .cancel:                                ; w_stop is set
     or      dword [rel w_flags], WD_KV_DISCARDED
     jmp     .finish
@@ -5042,6 +5131,9 @@ ws_after:
     mov     r13, rsi
     call    ws_slot_ptr
     mov     rbx, rax
+    mov     esi, WS_NOT_FINITE          ; the logits were not finite
+    cmp     r13, -1
+    je      .fin
     mov     [rel w_tag], r12d
     mov     [rbx + SL_TOK], r13
     mov     esi, WS_MAX_TOKENS
@@ -5084,7 +5176,8 @@ ws_after:
     pop     rbx
     ret
 
-; void ws_finish(edi slot, esi stop reason): DONE for the slot, the pages of
+; void ws_finish(edi slot, esi stop reason): DONE for the slot (WS_NOT_FINITE:
+; that ERROR in its place), the pages of
 ; the KV blocks it wrote given back (madvise MADV_DONTNEED: the next request
 ; reads zeros), the slot free.
 ws_finish:
@@ -5098,6 +5191,12 @@ ws_finish:
     call    ws_slot_ptr
     mov     rbx, rax
     mov     [rel w_tag], r12d
+    cmp     r13d, WS_NOT_FINITE
+    jne     .done
+    mov     edi, WE_NOT_FINITE
+    call    w_send_error
+    jmp     .sent
+.done:
     call    sys_clock_ns
     ; DONE: {u32 stop, flags, n_prompt, n_gen, u64 prefill_ns, decode_ns,
     ;        u32 ctx_pos, max_seq}
@@ -5126,6 +5225,7 @@ ws_finish:
     mov     edi, WT_DONE
     mov     esi, 40
     call    w_send_tx
+.sent:
     mov     rsi, [rbx + SL_POS]         ; blocks written: the highest
     cmp     rsi, [rbx + SL_HW]          ; position a SCORE / POINT reached
     jae     .blocks
@@ -5372,6 +5472,9 @@ wd_step:
 .group:
     mov     rax, [rbx + SL_POS]
     mov     [rbx + SL_GPOS], rax
+    call    logits_ok
+    test    eax, eax
+    jz      .not_finite
     call    rs_prep
     lea     rcx, [rbp + 1]
     mov     [rsp + 24], rcx
@@ -5394,6 +5497,9 @@ wd_step:
 
     ; ---- SCORE candidate pass at token t: ln p of token t + 1 ----
 .cand:
+    call    logits_ok
+    test    eax, eax
+    jz      .not_finite
     call    rs_prep
     mov     rax, [rbx + SL_TI]
     mov     [rsp + 8], rax
@@ -5417,6 +5523,9 @@ wd_step:
     ; ---- POINT: the vector at the token before the MARK ----
     ; HIDDEN {u32 group, u32 mark, u32 dim, u32 position, dim x f32}
 .mark:
+    call    hidden_ok
+    test    eax, eax
+    jz      .not_finite
     lea     rsi, [rel w_tx]
     lea     r9, [rel g_ctx]
     mov     rcx, [r9 + CTX_DIM]
@@ -5515,6 +5624,9 @@ wd_step:
     mov     dword [rbx + SL_PHASE], WD_MARK
     jmp     .ret
 
+.not_finite:                            ; ERROR in place of DONE
+    mov     esi, WS_NOT_FINITE
+    jmp     .fin
 .end:                                   ; all answered: DONE, KV position 0
     mov     qword [rbx + SL_POS], 0
     mov     esi, WS_SCORED
@@ -6038,7 +6150,7 @@ d_1e6:          dq 1000000.0
 d_1e9:          dq 1000000000.0
 w_err_tab:
     dq      w_e0, w_e1, w_e2, w_e3, w_e4, w_e5, w_e6, w_e7, w_e8, w_e9, w_e10, w_e11, w_e12, w_e13
-    dq      w_e14
+    dq      w_e14, w_e15
 w_temp_max:     dd 100.0                ; max temperature
 gram_ninf:      dd 0xFF800000           ; -inf: refused ids (pick_gram)
 w_one:          dd 1.0
@@ -6057,6 +6169,7 @@ w_e11:          db "truncated frame", 0
 w_e12:          db "out of memory", 0
 w_e13:          db "slot busy", 0
 w_e14:          db "invalid schema", 0
+w_e15:          db "the model's output is not finite", 0
 
 
 flg_m:          db "-m", 0
@@ -6160,6 +6273,7 @@ msg_err_operand: db "error: unexpected argument: ", 0
 msg_err_missing_value: db "error: missing value for ", 0
 msg_err_model:  db "error: failed to load .asmbin model", 10, 0
 msg_err_mem:    db "error: not enough memory for the model", 10, 0
+msg_err_finite: db "error: the model's output is not finite", 10, 0
 msg_err_prompt: db "error: empty prompt", 10, 0
 msg_err_line: db "error: chat line too long (>65535 bytes) or contains NUL", 10, 0
 msg_err_prompt_long: db "error: prompt too long: its tokens do not fit in the context or the prompt buffer (the larger of 8192 and -c)", 10, 0

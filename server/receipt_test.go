@@ -105,6 +105,24 @@ func TestReceiptBytes(t *testing.T) {
 	}
 }
 
+// An answer that ends in a result that is not finite: the error, no finish
+// reason, no receipt, streamed (after the tokens that came before) or not.
+func TestNotFinite(t *testing.T) {
+	ts, eng := receiptServer(t, "exact")
+	eng.errAfter = &EngineError{Code: errNotFinite, Msg: "the model's output is not finite"}
+	for _, stream := range []string{"", `,"stream":true`} {
+		code, got := postRaw(t, ts.URL, `{"messages":[{"role":"user","content":"hi"}],"receipt":true`+stream+`}`)
+		want := 500
+		if stream != "" {
+			want = 200
+		}
+		if code != want || !strings.Contains(got, `"code":"output_not_finite"`) || !strings.Contains(got, "the model's output is not finite") ||
+			strings.Contains(got, `"finish_reason":"`) || strings.Contains(got, "replay-receipt") {
+			t.Errorf("stream %q: %d %s", stream, code, got)
+		}
+	}
+}
+
 func TestReceiptOffAndRefused(t *testing.T) {
 	ts, eng := receiptServer(t, "exact")
 	for _, extra := range []string{"", `,"receipt":false`, `,"receipt":null`} {

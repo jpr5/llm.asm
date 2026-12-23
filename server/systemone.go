@@ -817,6 +817,8 @@ func (s *Server) handleSystemOne(w http.ResponseWriter, r *http.Request) {
 				s.eng.Info().MaxSeq, s.eng.Info().MaxPrompt))
 		case errors.As(err, &ee) && ee.BadRequest():
 			s.kevFail(w, r, http.StatusUnprocessableEntity, "invalid_value", "engine rejected the request: "+ee.Msg)
+		case errors.As(err, &ee) && ee.Code == errNotFinite:
+			s.kevFail(w, r, http.StatusInternalServerError, "output_not_finite", ee.Msg)
 		case errors.Is(err, errEngineUnavailable):
 			s.kevFail(w, r, http.StatusServiceUnavailable, "engine_unavailable", "the engine is not ready")
 		case errors.Is(ctx.Err(), context.DeadlineExceeded):

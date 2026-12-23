@@ -33,6 +33,7 @@
 //                       s0 dec, s1 beta)  one Gated DeltaNet head step
 //   vec_add_avx2     : (x0 float *dst_inout, x1 const float *src, x2 n)
 //   argmax_f32       : (x0 const float *x, x1 n) -> x0
+//   all_finite       : (x0 const float *x, x1 n) -> x0
 //   sample_top_p     : (x0 logits, x1 probs, x2 vocab, s0 temp, s1 topp,
 //                       x3 uint64 *rng_state) -> x0
 // The AAPCS64 functions clobber only caller-saved registers (x0-x17, v0-v7,
@@ -72,6 +73,7 @@
         .global relu2_f32
         .global vec_add_avx2
         .global argmax_f32
+        .global all_finite
         .global sample_top_p
 
 // ----------------------------------------------------------------------------
@@ -1165,6 +1167,39 @@ vec_add_avx2:
 2:
         ret
         .size vec_add_avx2, . - vec_add_avx2
+
+// ----------------------------------------------------------------------------
+// uint32 all_finite(const float *x, uint64 n)
+// x0 = x, x1 = n -> x0 = 1 when no x is infinite or NaN, else 0 (x - x is 0 for
+// a finite x, else NaN). Clobbers x1, v0-v2.
+// ----------------------------------------------------------------------------
+        .type all_finite, %function
+all_finite:
+        movi    v0.16b, #0
+1:
+        cmp     x1, #8
+        b.lo    2f
+        ldp     q1, q2, [x0], #32
+        fsub    v1.4s, v1.4s, v1.4s
+        fsub    v2.4s, v2.4s, v2.4s
+        orr     v0.16b, v0.16b, v1.16b
+        orr     v0.16b, v0.16b, v2.16b
+        sub     x1, x1, #8
+        b       1b
+2:
+        cbz     x1, 3f
+        ldr     s1, [x0], #4
+        fsub    s1, s1, s1
+        orr     v0.16b, v0.16b, v1.16b
+        sub     x1, x1, #1
+        b       2b
+3:
+        fcmeq   v0.4s, v0.4s, v0.4s             // 0 in a lane with a NaN
+        uminv   s0, v0.4s
+        fmov    w0, s0
+        and     w0, w0, #1
+        ret
+        .size all_finite, . - all_finite
 
 // ----------------------------------------------------------------------------
 // uint64 argmax_f32(const float *x, uint64 n)

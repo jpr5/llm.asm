@@ -3058,13 +3058,14 @@ tfb_verify:
         bl      q4kb_hold
         mov     x21, #0                         // each token's greedy pick
 8:
-        ADDR    x9, tfb_slots
-        mov     x10, #TFB_SZ
-        madd    x9, x21, x10, x9
-        ldr     x0, [x9, #(CTX_BUF_LOGITS - TFB_LO)]
-        ADDR    x9, g_ctx
-        ldr     x1, [x9, #CTX_SAMPLE_N]
+        bl      .Ltp_logits
+        bl      all_finite
+        mov     w11, w0
+        mov     w0, #-1                         // one is not finite: no token
+        cbz     w11, 81f
+        bl      .Ltp_logits
         bl      argmax_f32
+81:
         ldr     x10, [sp, #TP_IDS]
         str     w0, [x10, x21, lsl #2]
         add     x21, x21, #1
@@ -3087,6 +3088,14 @@ tfb_verify:
         ldp     x19, x20, [sp, #16]
         ldp     x29, x30, [sp]
         add     sp, sp, #TP_FRAME
+        ret
+.Ltp_logits:                                    // x0, x1 = token x21's logits and their count
+        ADDR    x9, tfb_slots
+        mov     x10, #TFB_SZ
+        madd    x9, x21, x10, x9
+        ldr     x0, [x9, #(CTX_BUF_LOGITS - TFB_LO)]
+        ADDR    x9, g_ctx
+        ldr     x1, [x9, #CTX_SAMPLE_N]
         ret
 // Gemma 4: pieces of up to GM_CB tokens through gemma_chunk, a lone last
 // token through transformer_forward (no logits either way)

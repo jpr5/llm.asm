@@ -99,6 +99,7 @@ global deltanet_head_avx2
 global ssm_scan_head
 %endif
 global argmax_f32
+global all_finite
 global sample_top_p
 
 ; ----------------------------------------------------------------------------
@@ -1350,6 +1351,60 @@ vec_add_avx2:
     ret
 
 %endif
+; ----------------------------------------------------------------------------
+; uint32 all_finite(const float *x, uint64 n)
+; rdi = x, rsi = n -> eax = 1 when no x is infinite or NaN, else 0
+; (x - x is 0 for a finite x, else NaN). Clobbers rcx, xmm0, xmm1.
+; ----------------------------------------------------------------------------
+all_finite:
+    xor     ecx, ecx
+%if SSE2
+    xorps   xmm0, xmm0
+.v_lp:
+    lea     rax, [rcx + 4]
+    cmp     rax, rsi
+    ja      .v_red
+    movups  xmm1, [rdi + rcx*4]
+    subps   xmm1, xmm1
+    orps    xmm0, xmm1
+    mov     rcx, rax
+    jmp     .v_lp
+.v_red:
+    cmpps   xmm0, xmm0, 3               ; unordered
+    movmskps eax, xmm0
+%else
+    vxorps  xmm0, xmm0, xmm0
+.v_lp:
+    lea     rax, [rcx + 8]
+    cmp     rax, rsi
+    ja      .v_red
+    vmovups ymm1, [rdi + rcx*4]
+    vsubps  ymm1, ymm1, ymm1
+    vorps   ymm0, ymm0, ymm1
+    mov     rcx, rax
+    jmp     .v_lp
+.v_red:
+    vcmpps  ymm0, ymm0, ymm0, 3         ; unordered
+    vmovmskps eax, ymm0
+%endif
+    test    eax, eax
+    jnz     .no
+.t_lp:
+    cmp     rcx, rsi
+    jae     .yes
+    mov     eax, [rdi + rcx*4]
+    and     eax, 0x7F800000
+    cmp     eax, 0x7F800000
+    je      .no
+    inc     rcx
+    jmp     .t_lp
+.yes:
+    mov     eax, 1
+    ret
+.no:
+    xor     eax, eax
+    ret
+
 ; ----------------------------------------------------------------------------
 ; uint64 argmax_f32(const float *x, uint64 n)
 ; rdi = x, rsi = n -> rax = index of maximum float (first index on tie)

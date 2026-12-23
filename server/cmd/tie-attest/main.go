@@ -195,6 +195,11 @@ func (c *common) expect(nonce []byte) (verify.Expect, error) {
 	return e, nil
 }
 
+// checks counts up with every release that checks more. scripts/tie asks for it
+// (tie-attest checks) and runs no tie-attest with another number: one left over
+// from an earlier release would pass what this one refuses.
+const checks = 2
+
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: tie-attest verify --url URL [options] | tie-attest offline --evidence FILE --nonce HEX [options] | "+
 		"tie-attest receipt --receipt FILE --evidence DIR [options] | tie-attest gpu --report FILE [--nonce HEX]")
@@ -208,6 +213,9 @@ func main() {
 	var ok bool
 	var err error
 	switch os.Args[1] {
+	case "checks":
+		fmt.Println(checks)
+		return
 	case "verify":
 		ok, err = cmdVerify(os.Args[2:])
 	case "offline":

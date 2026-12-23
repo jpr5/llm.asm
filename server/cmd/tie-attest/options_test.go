@@ -133,6 +133,29 @@ func TestTieOptionsNeverDropped(t *testing.T) {
 	}
 }
 
+// scripts/tie runs the tie-attest of its own release only: an older one, found on
+// PATH or in build/, would pass what this one refuses.
+func TestTieRefusesAnotherTieAttest(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("no python3")
+	}
+	for what, script := range map[string]string{
+		"before there was a number": "echo usage >&2; exit 2",
+		"another number":            "echo 1",
+		"one that takes anything":   "exit 0",
+	} {
+		old := filepath.Join(t.TempDir(), "tie-attest")
+		os.WriteFile(old, []byte("#!/bin/sh\n"+script+"\n"), 0o755)
+		c := exec.Command(python, "../../../scripts/tie", "verify", "--attest", "http://127.0.0.1:1")
+		c.Env = append(os.Environ(), "TIE_ATTEST_BIN="+old)
+		out, _ := c.CombinedOutput()
+		if c.ProcessState.ExitCode() != 2 || !strings.Contains(string(out), "make tie-attest") {
+			t.Errorf("%s: exit %d\n%s", what, c.ProcessState.ExitCode(), out)
+		}
+	}
+}
+
 // --rerun with nothing to run is no pass: it has an exit status of its own.
 // docker is a stand-in that serves one image from a directory.
 func TestTieRerunNotRun(t *testing.T) {

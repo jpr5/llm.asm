@@ -313,6 +313,34 @@ check "verify --dry-run" rc_is 0
 check "verify --dry-run: no cosign call" calls_lack "cosign"
 check "verify --dry-run: says it would wait" out_has "tried again for up to 300 s"
 
+# --raw: the checksum is served beside the file; who made it only the bundle says
+printf 'download\n' > "$T/dl.img"
+(cd "$T" && sha256sum dl.img > dl.img.sha256)
+reset; runs sh "$D/verify.sh" --raw "$T/dl.img"
+check "verify --raw without a signature bundle: fails" rc_not0
+check "verify --raw without a signature bundle: says so" out_has "no signature bundle"
+runs env CHECKSUM_ONLY=1 sh "$D/verify.sh" --raw "$T/dl.img"
+check "verify --raw, CHECKSUM_ONLY=1" rc_is 0
+echo '{}' > "$T/dl.img.sigstore.json"
+reset; runs sh "$D/verify.sh" --raw "$T/dl.img"
+check "verify --raw with a bundle" rc_is 0
+check "verify --raw with a bundle: cosign checks it against the release workflow" calls_re "verify-blob --bundle .*dl.img.sigstore.json --certificate-identity-regexp .*release"
+# fetch-raw.sh, whose image becomes public cloud images: a gh that has what $T/rel holds
+_row=$(awk -F '\t' 'NR > 1 && $11 == "yes" && ("," $10 ",") ~ /,raw,/ {print $1; exit}' "$D/models.tsv")
+_img="tie-$_row-v0.5.0-arm64.img"
+mkdir -p "$T/rel" "$T/ghbin"
+printf '#!/bin/sh\nwhile [ "$1" != --dir ]; do shift; done\ncp "%s"/* "$2"\n' "$T/rel" > "$T/ghbin/gh"
+chmod +x "$T/ghbin/gh"
+printf 'image\n' | gzip -n > "$T/rel/$_img.gz"
+printf '%s  %s\n' "$(printf 'image\n' | sha256sum | cut -d ' ' -f 1)" "$_img" > "$T/rel/$_img.sha256"
+runs env PATH="$T/ghbin:$PATH" sh "$D/fetch-raw.sh" "$_row"
+check "fetch-raw: a release without the image's signature: refused" rc_not0
+check "fetch-raw: says so" out_has "no signature"
+echo '{}' > "$T/rel/$_img.sigstore.json"
+runs env PATH="$T/ghbin:$PATH" sh "$D/fetch-raw.sh" "$_row"
+check "fetch-raw: signed" rc_is 0
+rm -rf "$R/build/dist/$_row"
+
 # --- raw-sizes.tsv: a size for every raw row that ships ----------------------
 awk -F '\t' 'NR > 1 && $11 == "yes" && ("," $10 ",") ~ /,raw,/ {print $1}' "$D/models.tsv" > "$T/rawrows"
 while read -r _r; do
@@ -555,7 +583,7 @@ if command -v mkfs.fat >/dev/null && command -v mcopy >/dev/null && command -v s
 	check "raw-image --dry-run: shows the gzip" out_has "gzip -9 -n"
 
 	reset; ri RAW_TOOLS=tie-raw-tools STEPS=build
-	check "raw-image, a host without the tools: make runs in the container" calls_re "docker run --rm --user .* tie-raw-tools make -C .* baremetal-a64"
+	check "raw-image, a host without the tools: make runs in the container" calls_re "docker run --rm --network none --user .* tie-raw-tools make -C .* baremetal-a64"
 	check "raw-image, a host without the tools: not on the host" [ "$(grep -c "^make .*baremetal-a64" "$STUB/calls")" = 0 ]
 	# a model in parts, as one of 4 GiB or more is stored (PART_BYTES: small ones)
 	head -c 200000 /dev/urandom > "$T/parts.asmbin"

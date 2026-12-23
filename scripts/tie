@@ -1707,10 +1707,17 @@ def http_json(url, token=None, body=None, timeout=600):
         return json.loads(r.read())
 
 
+TIE_ATTEST_CHECKS = "2"         # const checks in server/cmd/tie-attest/main.go
+
+
 def tie_attest():
-    """The verifier binary (server/cmd/tie-attest), or go run of it."""
+    """The verifier binary (server/cmd/tie-attest), or go run of it. One of
+    another release is refused: it would check less, or not what this file says."""
     for c in (os.environ.get("TIE_ATTEST_BIN"), shutil.which("tie-attest"), os.path.join(REPO, "build", "tie-attest")):
         if c and os.access(c, os.X_OK):
+            p = subprocess.run([c, "checks"], capture_output=True, text=True)
+            if p.returncode or p.stdout.strip() != TIE_ATTEST_CHECKS:
+                raise Refused("%s is of another release than this scripts/tie: build it again (make tie-attest)" % c)
             return [c], None
     if shutil.which("go"):
         return ["go", "run", "./cmd/tie-attest"], os.path.join(REPO, "server")

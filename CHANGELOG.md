@@ -4,7 +4,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 
 ## v0.8.5 (December 23, 2026)
 
-**Upgrade `tie verify` and `tie-attest` first, then check your servers again.**  Up to v0.8.4 it could pass without holding a server to everything you asked for, above all with the no-OS image on Azure.  It's the tool that changed: your servers and images stay as they are, and evidence you saved can be checked again.
+**Upgrade `tie verify` and `tie-attest` first, then check your servers again.**  Up to v0.8.4 it could pass without holding a server to everything you asked for, above all with the no-OS image on Azure.  After you check out v0.8.5, run `make tie-attest` again: `tie verify` won't use one from another release.  It's the tool that changed: your servers and images stay as they are, and evidence you saved can be checked again.
 
 **Changed**
 - `tie verify` now fails where it used to pass ([docs](docs/ATTESTATION.md#verifying)):
@@ -17,6 +17,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - `tie verify --image --rerun` exits with status 3 when there's nothing to run again.  It used to exit with 0.
 - `tie verify` warns when it compared something with nothing: the server binary, the engine, the manifest, `LLM.CFG`, the boot drivers, or AMD's firmware level.
 - `tie replay` compares the whole answer, not just its text.
+- `scripts/dist/verify.sh --raw` fails when the signature file isn't beside the download.  It used to pass on the checksum alone, which doesn't show who made the file ([docs](docs/DISTRIBUTION.md#what-a-user-runs-to-verify)).
 - The no-OS x86-64 image keeps one copy of the model in memory.  Qwen3-4B runs in 4.2 GiB, and Qwen3-8B in 7.8 GiB, so a 16 GiB machine is enough for it ([sizes](docs/DISTRIBUTION.md#instance-sizes)).
 - On Azure, `tie verify` now fails when the launch measurement isn't one you gave or one TIE has seen there.  It used to pass with a warning, though without that check nothing shows that Azure's own vTPM made the evidence.  The line gives the value and the option to pin it ([docs](docs/ATTESTATION.md#azures-launch-measurements)).
 - On Google Cloud's Intel TDX, `tie verify` now fails when you give `--rtmr` without `--tdx-measurement`.  On their own, RTMR values can be put there by anyone's firmware.  The line gives the value to add ([docs](docs/ATTESTATION.md#what-an-unknown-launch-measurement-leaves-open)).

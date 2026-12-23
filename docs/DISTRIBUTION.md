@@ -384,8 +384,14 @@ buildx attestations:
     gunzip -k PROJECT-qwen3-0.6b-q8_0-v0.5.1-arm64.img.gz
     PROJECT=... OWNER=... sh scripts/dist/verify.sh --raw PROJECT-qwen3-0.6b-q8_0-v0.5.1-arm64.img
 
-`--raw` checks the file against the `.sha256` beside it and, if the
-`.sigstore.json` bundle is there, its signature. Without a checkout:
+`--raw` checks the file against the `.sha256` beside it and its signature in
+the `.sigstore.json` bundle. The checksum shows that the download is whole. Only
+the signature shows that this repository's release workflow made the file, so
+without the bundle the check fails (`CHECKSUM_ONLY=1` for an image you built).
+Use cosign 3.1.3 or newer, or 2.6.5 or newer of the 2.x line:
+[older ones](https://github.com/sigstore/cosign/security/advisories/GHSA-fx35-mq7g-6g98)
+can be made to accept a file somebody else signed.
+Without a checkout:
 
     cosign verify-blob --bundle FILE.sigstore.json FILE \
       --certificate-identity-regexp '^https://github\.com/OWNER/PROJECT/\.github/workflows/release\.yml@refs/tags/v' \

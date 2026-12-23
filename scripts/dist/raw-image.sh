@@ -215,8 +215,9 @@ step_upload() {
 		# a release asset is public once the release is: the gate of publish-*.sh
 		VISIBILITY=public cfg_gate "$IMG"
 		gpu_gate "$IMG"
-		sh "$DIST/verify.sh" --raw "$IMG" >/dev/null || die "$IMG does not match its checksum or signature"
-		sh "$DIST/verify.sh" --raw "$GZ" >/dev/null || die "$GZ does not match its checksum or signature"
+		# (a private build need not be signed; the release workflow signs, and verifies without this)
+		CHECKSUM_ONLY=1 sh "$DIST/verify.sh" --raw "$IMG" >/dev/null || die "$IMG does not match its checksum or signature"
+		CHECKSUM_ONLY=1 sh "$DIST/verify.sh" --raw "$GZ" >/dev/null || die "$GZ does not match its checksum or signature"
 		_unz=$(gzip -dc "$GZ" | sha256sum | cut -d ' ' -f 1)
 		[ "$_unz" = "$(cut -d ' ' -f 1 < "$IMG.sha256")" ] || die "$GZ does not unpack to $IMG"
 		ZBYTES=$(wc -c < "$GZ" | tr -d ' ')

@@ -312,9 +312,12 @@ Run on December 22, 2026 on an A10G (AWS g5.xlarge), NVIDIA's driver
 Qwen3-4B Q4_K_M: with `--gpus all` in exact mode 13 of 13 answers were the CPU
 server's (the requests of docs/GPU-OPS.md, "Exact mode over HTTP"), ready 2.8 s
 after the engine started; one request each with the three nodes by name and
-with the locked-down options above. Not run: an L4 or L40S in this form, a host
+with the locked-down options above.  On December 23, the images of Qwen3-4B and
+Qwen3.5-4B as the release's workflow builds them: fast mode by default, and
+with `TIE_EXACT=1` the CPU server's answers, 5 of 5 each.  Not run: an L4 or
+L40S in this form, a host
 with more than one GPU, another driver version (`nvrm.o` has the
-structures of the 580, 595 and 610 series), MIG, Qwen3.5. An A100, H100 or T4
+structures of the 580, 595 and 610 series), MIG.  An A100, H100 or T4
 is not supported: the kernel pack is for GA10x and AD10x.
 
 ## The GPU container without NVIDIA's driver (platform linux-vfio)

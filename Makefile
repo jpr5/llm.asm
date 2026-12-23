@@ -3572,6 +3572,7 @@ test-exact-gpu-audit:
 # hazard collected (needs nasm, python3 with numpy)
 .PHONY: test-gpu-kq128
 test-gpu-kq128:
+	$(PYTHON) tests/exact/gpu/test_kqctas.py
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_kq128.py
 # The op layer's AMD RDNA3 backend (gpu/bm/kernels/gfx11, docs/GPU-OPS.md
 # "The gfx11 backend") without a GPU. test-gfx11-isa: every instruction form

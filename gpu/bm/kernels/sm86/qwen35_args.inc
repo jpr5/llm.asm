@@ -753,8 +753,9 @@ q35_kq:
     cmp r14d,eax
     cmova r14d,eax
     test r14d,r14d
-    jnz .grid
+    jnz .n
     inc r14d
+.n: call kq_ctas                        ; (ops_pack.asm)
 .grid:
     mov [rdi+QA(0x40)],r14d
     test r14d,r14d

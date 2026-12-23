@@ -1885,9 +1885,10 @@ How the exact rows map the CPU engines' choices:
 - Attention: a CTA per (kv head, token), a warp per query head; scores a
   lane per position, `o` lanes over head_dim; with more than one chunk of
   512 a first pass keeps each chunk's max and sum and a second runs the
-  merge in chunk order. A chunk's rows with a group of 4 or more
-  (`k_x_attn_t`) read K through a shared tile of 32 rows that warps 0 .. 3
-  fill with coalesced loads, so the group reads each row once.
+  merge in chunk order (`k_x_attn`). Groups of 4 run other layouts of the
+  same steps ("Exact attention for long prompts" below); a chunk's rows with
+  a larger group (`k_x_attn_t`) read K through a shared tile of 32 rows that
+  warps 0 .. 3 fill with coalesced loads, so the group reads each row once.
 - Norm and quant: a held norm whose reader takes `FMT_Q8E` (every matrix
   product) runs `k_x_norm_q` for up to 16 rows: sixteen warps a row, each
   with the sum of squares' same steps, then the row's 32-blocks quantized
@@ -2004,6 +2005,42 @@ A10G time, the rest of the chunk less. On the A10G neither is held back
 (1,695 to 1,710 MHz throughout, TIE 116 ms a chunk every run, 4,410 tok/s against
 llama.cpp's 4,198). So TIE's GEMMs spend more energy per chunk than
 llama.cpp's MMQ; where in them is to be measured.
+
+### Exact attention for long prompts
+
+Groups of 4 query heads (Qwen3-4B and 8B; Qwen3.5's heads of 256 with their
+gate) have their own exact kernels (`exact_attnb.inc`, `exact_attn35b.inc`).
+The rounding steps and their order are `docs/EXACT.md`'s; what differs is
+which thread holds what:
+
+- Prompts (`k_x_attn_b`, `k_x_attn35_b`): a CTA takes 8 tokens (heads of 256:
+  4), a warp a token's 4 queries, and loads each K and V row once, through a
+  shared tile of 32 rows. A dot's 32 lanes are spread over 8 threads, 4 a
+  thread, for 4 queries and 8 rows at a time, so one K value loaded serves 4
+  fmas; the queries stay in registers (heads of 256: in shared memory). The
+  tree's last three steps go across the threads, each halving the rows a
+  thread holds. Past one chunk the scores are still computed twice.
+- One token (`k_x_attn_c`, `k_x_attn35_c`, then `k_x_attn_m`,
+  `k_x_attn35_m`): a CTA a chunk of 512 positions, then a launch that merges
+  the chunks in order. Their outputs lie in `FMT_Q8E`'s int8 rows, which
+  nothing reads at that point: no more device memory.
+
+A10G (g5.xlarge), December 22, 2026, session tie-xattn-gpu1, Q4_K_M files,
+exact mode, main ee41af20 / these kernels:
+
+| | Qwen3-4B | Qwen3.5-4B |
+|---|---|---|
+| prompt of 512 tokens | 169.7 / 144.8 ms | 176.5 / 174.3 ms |
+| 1,024 | 469 / 331 ms | |
+| 2,048 | 1,494 / 817 ms | |
+| 4,096 | 5,038 / 2,236 ms | 2,003 / 1,705 ms |
+| one token after 512 | 16.2 / 9.9 ms | 15.5 / 13.1 ms |
+| one token after 4,096 | 74.7 / 11.6 ms | 38.1 / 13.4 ms |
+
+The prompt logits equal the x86 CPU engine's: Qwen3-4B's for prompts of 2 to
+4,096 ids and, one token at a time, of 40, 600 and 1,100; Qwen3.5-4B's for 3
+and 1,100 ids and, one token at a time, 40 and 600. Not run on an L4 or an
+L40S yet. At 4,096 tokens attention is still 53% of Qwen3-4B's prompt.
 
 ### What every exact row keeps
 

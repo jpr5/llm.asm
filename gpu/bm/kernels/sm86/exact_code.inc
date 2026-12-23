@@ -20,6 +20,7 @@ pack_code_start:
 %include "exact_moe.inc"
 %ifndef X_NO_Q35                        ; (a pack without exact_q35_rows.inc)
 %include "exact_q35.inc"
+%include "exact_attn35b.inc"
 %endif
 %include "moe_kernels.inc"
 %include "qwen4_kernels.inc"

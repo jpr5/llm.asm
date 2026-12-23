@@ -317,6 +317,28 @@ p_x35_att_t:                            ; the tile: a group of 4
     xor eax,eax
     ret
 
+p_x35_att_b:                            ; the tile's groups, at most 65,536 positions
+    cmp dword [rdi+ATA_KVSTRIDE],65536 * 1024
+    jbe p_x35_att_t
+    xor eax,eax
+    ret
+
+p_x35_att_c:                            ; a cache of whole tiles of 32 positions, at
+    mov eax,[rdi+ATA_KVSTRIDE]          ; most 128 chunks, whose outputs fit FMT_Q8E's
+    test eax,32 * 1024 - 1              ; int8 rows
+    jnz .no
+    add eax,512 * 1024 - 1
+    shr eax,19
+    cmp eax,128
+    ja .no
+    imul eax,[rdi+ATA_NKV]
+    imul eax,eax,4096 + 32
+    cmp eax,[rel x_q8e_n]
+    jbe p_x35_att_t
+.no:
+    xor eax,eax
+    ret
+
 p_x35_att:                              ; heads of 256, a group of 4 at most
     xor eax,eax
     cmp dword [rdi+ATA_HDIM],256
@@ -355,6 +377,54 @@ a_x35_attn:
     mov rax,[rsi+OPA_IN2_VA]
     mov [rdi+0x1a0],rax
     mov dword [rdi+0x194],0x3d800000    ; 1 / sqrt(256)
+    ret
+
+a_x35_attn_b:                           ; 4 tokens a CTA, a warp a token
+    push rcx
+    call a_x35_attn
+    pop rcx
+    mov eax,[rsi+OPA_ROWS]
+    mov [rdi+0x19c],eax
+    add eax,3
+    shr eax,2
+    mov r8d,eax
+    mov eax,[rsi+ATA_NKV]
+    GRID eax,r8w,1
+    ret
+
+a_x35_attn_c:                           ; as a_x_attn_c
+    push rcx
+    call a_x35_attn
+    pop rcx
+    push rbx
+    push r12
+    mov eax,[rsi+ATA_KVSTRIDE]
+    add eax,512 * 1024 - 1
+    shr eax,19
+    mov [rdi+0x1b0],eax                 ; chunks of the cache
+    mov ebx,[rsi+ATA_NKV]
+    GRID ebx,ax,1
+    imul eax,ebx
+    shl rax,12
+    mov r8,[rdx+OC_Q8E]
+    mov [rdi+0x1b8],r8
+    add r8,rax
+    mov [rdi+0x1c0],r8
+    mov r12,rdi
+    QNEW k_x_attn35_m, 88, 0x1000, 128, 0, 0
+    test rax,rax
+    jz .r
+    mov rcx,rax
+    xor r8d,r8d
+.cp:                                    ; the same bank
+    mov rdx,[r12+0x160+r8]
+    mov [rax+256+0x160+r8],rdx
+    add r8d,8
+    cmp r8d,0x68
+    jb .cp
+    QG rcx, ebx, 1, 1
+.r: pop r12
+    pop rbx
     ret
 
 ; ---- gate, up, silu(gate) up as FMT_Q8E: gate | up into the scratch A3

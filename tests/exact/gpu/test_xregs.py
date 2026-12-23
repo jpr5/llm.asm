@@ -16,7 +16,7 @@ import xtest
 import xemu
 
 SRC = '%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_attnb.inc"\n%include "exact_cv.inc"\n' \
-      '%include "exact_cv5.inc"\n%include "exact_moe.inc"\n%include "exact_q35.inc"\n'
+      '%include "exact_cv5.inc"\n%include "exact_moe.inc"\n%include "exact_q35.inc"\n%include "exact_attn35b.inc"\n'
 
 
 def main():

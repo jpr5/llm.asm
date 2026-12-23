@@ -84,6 +84,7 @@ extern sys_close
 extern sys_fstat
 extern sys_mmap_file
 extern gguf_load
+extern ld_view
 %endif
 extern sys_mmap_anon
 extern sys_munmap
@@ -597,6 +598,8 @@ model_init:
     mov     [rel ld_linux_fd], r13
     call    ld_q6
     mov     edx, eax
+    lea     rax, [rel ld_linux_view]
+    mov     [rel ld_view], rax
     lea     rdi, [rel ld_linux_ops]
     mov     rsi, r14
     call    model_load
@@ -1596,6 +1599,56 @@ ld_linux_read:
     mov     rax, -1
 .ret:
     pop     r13
+    pop     r12
+    pop     rbx
+    ret
+; ld_linux_view(rdi = offset, rsi = bytes) -> rax = the file's bytes there,
+; until the next call (0 bytes: the last ones go), or 0. The page cache's own
+; pages: a read would copy them. The disk starts on all of them now (fadvise),
+; while the first are converted.
+ld_linux_view:
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    mov     rbx, rdi
+    mov     r12, rsi
+    mov     rdi, [rel ld_linux_vat]
+    test    rdi, rdi
+    jz      .map
+    mov     rsi, [rel ld_linux_vlen]
+    call    sys_munmap
+    mov     qword [rel ld_linux_vat], 0
+.map:
+    xor     eax, eax
+    test    r12, r12
+    jz      .ret
+    mov     r9, rbx
+    and     r9, -4096
+    and     ebx, 4095
+    lea     rsi, [rbx + r12]
+    mov     [rel ld_linux_vlen], rsi
+    xor     edi, edi
+    mov     edx, PROT_READ
+    mov     r10d, MAP_PRIVATE
+    mov     r8, [rel ld_linux_fd]
+    mov     eax, SYS_mmap
+    syscall
+    cmp     rax, -4096
+    ja      .none
+    mov     [rel ld_linux_vat], rax
+    add     rbx, rax
+    mov     rdi, r8
+    mov     rsi, r9
+    mov     rdx, [rel ld_linux_vlen]
+    mov     r10d, POSIX_FADV_WILLNEED   ; (advice: its answer does not matter)
+    mov     eax, SYS_fadvise64
+    syscall
+    mov     rax, rbx
+    jmp     .ret
+.none:
+    xor     eax, eax
+.ret:
+    add     rsp, 8
     pop     r12
     pop     rbx
     ret
@@ -10602,6 +10655,8 @@ g_model_err: resq 1                    ; message of the last model_init -5
 g_ld_img: resq 1                       ; model_load's image until model_init takes it, and its size
 g_ld_imgsz: resq 1
 ld_linux_fd: resq 1
+ld_linux_vat: resq 1                    ; ld_linux_view's mapping, or 0, and its size
+ld_linux_vlen: resq 1
 %endif
 %if SSE2 == 0
 ga_pair: resq 1                        ; gqa_attn_range items are pairs of heads

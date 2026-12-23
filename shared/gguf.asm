@@ -11,10 +11,10 @@
 ; byte range, allocate, free (LD_OPS_* in constants.inc, the interface of
 ; aarch64/loader.s) -- and is never in memory as a whole: its metadata and
 ; tensor table are held until the image is made; a tensor's rows come through
-; a window of GG_WIN bytes and are written in the image as they come, vectors
-; straight to their place. Each tensor is read once. Nothing here makes a
-; system call: the no-OS image runs this before it leaves the firmware
-; (engine_load, x86/baremetal/engine/asmllm.asm).
+; a window of GG_WIN bytes (ours, or the platform's: ld_view) and are written in
+; the image as they come, vectors straight to their place. Each tensor is read
+; once. Nothing here makes a system call: the no-OS image runs this before it
+; leaves the firmware (engine_load, x86/baremetal/engine/asmllm.asm).
 ;
 ;   ld_*, gg_src  the file and the window
 ;   gg_parse    header (another version than 3 is "not a model file"),
@@ -137,6 +137,7 @@ global g_gh_eps
 %endif
 
 global gguf_load
+global ld_view
 global g_gg_q6
 global g_gg_embq6
 global g_gg_lmq6
@@ -522,10 +523,13 @@ gguf_load:
     call    gg_alloc
     mov     [rel gg_img], rax
 %ifndef GG_TOK_ONLY
+    cmp     qword [rel ld_view], 0      ; the window: ours, or the platform shows the file
+    jne     .win
     mov     edi, GG_WIN
     xor     esi, esi
     call    gg_alloc
     mov     [rel gg_win], rax
+.win:
 %endif
     mov     rdi, [rel gg_hdr + GH_VOCAB]
     mov     edi, edi
@@ -611,6 +615,14 @@ gg_release:
     mov     rdi, [rel gg_tmp]
     mov     rsi, [rel gg_tmpsz]
     call    ld_free
+    lea     rax, [rel ld_view]
+    xor     edi, edi
+    xor     esi, esi
+    cmp     [rax], rdi
+    je      .win
+    call    ld_call                     ; the last bytes shown
+    mov     qword [rel gg_win], 0
+.win:
     mov     rdi, [rel gg_win]
     mov     esi, GG_WIN
     call    ld_free
@@ -675,7 +687,8 @@ gg_read:
 ; ----------------------------------------------------------------------------
 ; gg_src(rdi = tensor record's address, rsi = offset in its data, rdx = bytes,
 ; at most GG_WIN) -> rax = those bytes, until the next gg_src. What is not in
-; the window is read into it, with as much of the tensor after it as fits.
+; the window is read into it, with as much of the tensor after it as fits; or
+; the platform has the file at hand and shows that part of it (ld_view).
 ; gg_copy(rdi = tensor record's address, rsi = bytes): the first bytes of its
 ; data straight to the image's gg_wpos.
 ; Both keep rbx, rbp, r12-r15.
@@ -707,8 +720,18 @@ gg_src:
     mov     qword [rel gg_wlen], 0
     mov     rdi, rbx
     mov     rsi, r12
+    lea     rax, [rel ld_view]
+    cmp     qword [rax], 0
+    je      .fill
+    call    ld_call
+    test    rax, rax
+    jz      gg_read.fail
+    mov     [rel gg_win], rax
+    jmp     .filled
+.fill:
     mov     rdx, [rel gg_win]
     call    gg_read
+.filled:
     mov     [rel gg_wat], rbx
     mov     [rel gg_wlen], r12
     xor     eax, eax
@@ -8375,7 +8398,8 @@ gg_int_q8:
 .blk:
     xor     r8d, r8d                    ; m
     xor     ecx, ecx
-.m:
+    align 64                            ; (both loops: half of a Q4_K_M file's load; 2% of it
+.m:                                     ; is where they start in a cache line)
     mov     eax, [r12 + rcx*4]
     mov     edx, eax
     neg     edx
@@ -8403,6 +8427,7 @@ gg_int_q8:
     div     r9
     mov     r11, rax
     xor     ecx, ecx
+    align 64
 .q:
     mov     eax, [r12 + rcx*4]
     mov     r10d, eax
@@ -10918,6 +10943,10 @@ alignb 8
 ld_op_read:     resq 1                  ; LD_OPS_*
 ld_op_alloc:    resq 1
 ld_op_free:     resq 1
+ld_view:        resq 1                  ; void *view(rdi offset, rsi bytes): the file's bytes
+                                        ; in place, until the next call (0 bytes: no more), or
+                                        ; 0. Set by a platform that has them (Linux); 0: tensors
+                                        ; come through read and the window
 ld_size:        resq 1                  ; the file's size
 gg_sp:          resq 1                  ; stack pointer gg_fail unwinds to
 gg_base:        resq 1                  ; the first bytes of the file, and how many

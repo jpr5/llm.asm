@@ -18,6 +18,7 @@
 %define SYS_futex           202
 %define SYS_sched_setaffinity 203
 %define SYS_sched_getaffinity 204
+%define SYS_fadvise64       221
 %define SYS_clock_gettime   228
 %define SYS_exit_group      231
 %define SYS_openat          257
@@ -40,6 +41,7 @@
 %define MAP_PRIV_ANON       0x22        ; MAP_PRIVATE | MAP_ANONYMOUS
 %define MADV_DONTNEED       4
 %define MADV_HUGEPAGE       14
+%define POSIX_FADV_WILLNEED 3
 %define CLOCK_MONOTONIC     1
 
 ; CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM.

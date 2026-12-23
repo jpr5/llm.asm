@@ -425,8 +425,11 @@ q_quantxs:
     A64 0x00, [rdx+IMMA_Q]
     A64 0x08, [rdx+IMMA_SC]
     A64 0x10, [rsi+OPA_IN_VA]
-    mov rax,[rdx+OC_STATE]
+    mov rax,[rdx+OC_STATE]              ; the kernel's B at +16: Qwen3.5's state has
+    cmp dword [rdx+OC_FAM],FAM_QWEN35   ; it at +8, the dense one at +16 (its +8 is
+    jne .st                             ; the last token: Phi-4-mini)
     sub rax,8
+.st:
     mov [rdi+QA(0x18)],rax
     A32 0x20, [rsi+OPA_K]
     A64 0x28, [rdx+KQ_SS]
@@ -640,6 +643,9 @@ q_gemv_bn:
 %define KB_PF       28
 %define KB_KSH      32
 kq_bufs:
+    lea r8,[rel kb_q5d]
+    cmp dword [rel d_q5],0              ; a dense file's Q5_K (dense_args.inc d_kq5)
+    jne .r
     lea r8,[rel kb_q35]
     cmp dword [rel ops_ctx+OC_FAM],FAM_QWEN35
     je .r
@@ -1328,6 +1334,8 @@ align 4
 ; Qwen3.5 (upstream qwen35's kq_pack_gemm): FMT_Q8XS, its state at -8 (B at
 ; +8), the fixup only with stream-K
 kb_q35:     dd OC_Q8X, OC_Q8X_SC, OC_Q8X_SS, OC_KQ_FX, -8, 0, 9, 4096, 9
+; a dense file's Q5_K matrices (Phi-4-mini): FMT_Q8XS, the dense state
+kb_q5d:     dd OC_Q8X, OC_Q8X_SC, OC_Q8X_SS, OC_KQ_FX, 0, 0, 9, 4096, 9
 ; dense (upstream dense's gpu_prefill_batch pack GEMMs): FMT_Q8S, its state
 ; (B at +16), the fixup always (a grid of one without stream-K)
 kb_dense:   dd OC_Q8B, OC_Q8B_SC, OC_Q8B_SS, OC_FX, 0, 1, 0, 0, 6

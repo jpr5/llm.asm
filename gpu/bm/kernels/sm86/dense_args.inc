@@ -169,13 +169,16 @@ d_kq5:
     mov eax,[rel ops_ctx+OC_FAM]
     mov [rel d_fam],eax
     mov dword [rel ops_ctx+OC_FAM],FAM_QWEN35
+    mov dword [rel d_q5],1              ; (kq_bufs: B where the dense state has it)
     call q35_kq
+    mov dword [rel d_q5],0
     mov ecx,[rel d_fam]
     mov [rel ops_ctx+OC_FAM],ecx
     ret
 
 section .bss
 d_fam:          resd 1
+d_q5:           resd 1
 section .text
 
 ; ---------------------------------------------------------------------------

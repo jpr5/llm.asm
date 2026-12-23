@@ -2339,7 +2339,9 @@ for a chunk), FMT_Q8XS allocated only for a file with Q5_K matrices
 (`dense_forms`). Exact mode reads a Q5_K matrix only as the Q8_0 rows made
 at load by the float route (`pack_derive_alt`, `k_x_cv_q5k`; `wsel`: decode
 too), as the CPU engines' loaders do; its Q5_K rows stay on the device
-beside them (0.35 GB for Phi-4-mini).
+beside them (0.35 GB for Phi-4-mini).  A phi3 file's Q6_K matrices are read as
+Q8_0 rows while generating too: the CPU engines' loader keeps no Q6_K rows of
+them (`test_exact_prompts.sh phi3` compares a generated token's logits).
 
 Q8_0 (Qwen3 Q8_0 files: Qwen3-Embedding, Qwen3-Reranker, Qwen3-0.6B Q8_0):
 the pack's rows are the dense engine's (`pack_q8_row`: K int8, then K / 32

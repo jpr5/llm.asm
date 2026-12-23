@@ -4,12 +4,25 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 
 ## Next
 
+**Upgrade `tie verify` and `tie-attest` first, then check your servers again.**  Up to v0.8.4 it could pass without holding a server to everything you asked for, above all with the no-OS image on Azure.  It's the tool that changed: your servers and images stay as they are, and evidence you saved can be checked again.
+
 **Changed**
+- `tie verify` now fails where it used to pass ([docs](docs/ATTESTATION.md#verifying)):
+  - the no-OS image on Azure, unless the image you gave is all that booted;
+  - an engine that isn't the manifest's, on every platform;
+  - a confidential VM set up so that it can be migrated;
+  - an Azure server whose hardware report wasn't made for this check;
+  - Intel's collateral past the date Intel gave it.  For evidence saved longer ago, add `--at` with the day you saved it, or `--fetch-certs`.
+- `tie verify` stops with status 2 instead of leaving an option out: an empty value (often a shell variable that isn't set), one given twice, a stray word, options that don't go together (`--attest` or `--receipt` with `--url`, `--image` or `--model`), or nothing to check.  Also when `--save` can't write, and when the server redirects.
+- `tie verify --image --rerun` exits with status 3 when there's nothing to run again.  It used to exit with 0.
+- `tie verify` warns when it compared something with nothing: the server binary, the engine, the manifest, `LLM.CFG`, the boot drivers, or AMD's firmware level.
+- `tie replay` compares the whole answer, not just its text.
 - The no-OS x86-64 image keeps one copy of the model in memory.  Qwen3-4B runs in 4.3 GB, and Qwen3-8B in 8 GB, so a 16 GB machine is enough for it ([sizes](docs/DISTRIBUTION.md#instance-sizes)).
 - On Azure, `tie verify` now fails when the launch measurement isn't one you gave or one TIE has seen there.  It used to pass with a warning, though without that check nothing shows that Azure's own vTPM made the evidence.  The line gives the value and the option to pin it ([docs](docs/ATTESTATION.md#azures-launch-measurements)).
 - On Google Cloud's Intel TDX, `tie verify` now fails when you give `--rtmr` without `--tdx-measurement`.  On their own, RTMR values can be put there by anyone's firmware.  The line gives the value to add ([docs](docs/ATTESTATION.md#what-an-unknown-launch-measurement-leaves-open)).
 
 **Added**
+- `tie verify --server-sha256` and `--engine-sha256` hold a server to the programs you built.
 - Receipts on NVIDIA GPUs, in the container and with no operating system.  They're the CPU's receipts byte for byte, so one made on either replays on the other.  The no-OS image has to be a new one ([docs](docs/RECEIPTS.md)).
 - Attestation and signed receipts on Azure's Intel TDX machines, run on DC2es_v6 and DC4es_v6.  You need a new server image and the new `tie verify` ([docs](docs/ATTESTATION.md#azure)).
 - The no-OS x86-64 image runs on Google Cloud's C3, C4, N4 and C4D, beside N2 ([docs](docs/BAREMETAL-X86.md)).

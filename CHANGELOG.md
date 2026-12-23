@@ -7,10 +7,10 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 **Exact mode has a new version of its arithmetic, `tie-exact/0.2`.**  A receipt replays only on a release with the same version, so replay the ones you have on the release that made them.
 
 **Changed**
-- Exact mode treats a number inside the model that is too small to matter as 0, by one rule on every chip ([docs](docs/EXACT.md#too-small)).  Ordinary answers stay as they were: the ones we recorded with 0.1 and have asked again came out the same.
+- Exact mode treats a number inside the model that is too small to matter as 0, by one rule on every chip ([docs](docs/EXACT.md#too-small)).  Ordinary answers stay as they were: all 175 that we recorded with 0.1, from 36 model files, came out the same.
 - In exact mode, `/v1/decide` can give slightly different probabilities for a file with Q6_K tensors, such as a Q4_K_M file.  It now reads the same form of the weights for every token.  Some options were read with another.
 - When the model's output contains a NaN or an infinity, the request ends with an error: status 500, code `output_not_finite`.  It used to give an answer made from it.  A damaged model file is the likely reason.
-- On Apple GPUs, exact mode gives the CPU's bytes without the exceptions it had for extremely small numbers.  It reads prompts up to about 6% more slowly in exchange.
+- On Apple GPUs, exact mode gives the CPU's bytes without the exceptions it had for extremely small numbers.  It reads prompts slightly more slowly in exchange.
 - Images, downloads and the Helm chart are signed with cosign 3, in its new format.  Check them with cosign 3.1.3 or newer, or with 2.6.5 or newer of the 2.x line.  An older one may not find or read them.  Signatures of earlier releases stay as they are, and the same commands check them ([docs](docs/DISTRIBUTION.md#what-a-user-runs-to-verify)).
 
 **Fixed**

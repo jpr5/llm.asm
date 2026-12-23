@@ -148,7 +148,6 @@ On most CPUs and models it's ahead of llama.cpp: 4% to 22% at writing text on Gr
 
 - **NVIDIA Blackwell**
 - **Attestation on GPUs**
-- **Google Cloud's newer x86 machines** (C3 and later) for the bare-metal image, which runs on N2 there today
 - **A ready-made Mac download** for Apple GPUs
 
 Need something that isn't here?  [Ask for it](https://github.com/jpr5/llm.asm/issues/new).

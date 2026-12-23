@@ -40,13 +40,14 @@ need_var GCP_PROJECT "the Google Cloud project id"
 : "${FIREWALL_TAG:=}"
 [ -n "${MACHINE_TYPE:-}" ] || ! raw_size gcp || MACHINE_TYPE=$SIZE   # the row's size (raw-sizes.tsv)
 case $RAW_ARCH in
-arm64) : "${MACHINE_TYPE:=c4a-standard-2}"; NIC_TYPE=GVNIC ;;
-amd64) : "${MACHINE_TYPE:=n2-standard-2}"; NIC_TYPE=VIRTIO_NET ;;
+arm64) : "${MACHINE_TYPE:=c4a-standard-2}" ;;
+amd64) : "${MACHINE_TYPE:=n2-standard-2}" ;;
 *) die "RAW_ARCH is arm64 or amd64" ;;
 esac
 case $MACHINE_TYPE in
-n1-*|n2-*|n2d-*|e2-*|c2-*|c2d-*|t2a-*) DISK=pd-balanced ;;
-*) DISK=hyperdisk-balanced ;;
+n1-*|n2-*|n2d-*|e2-*|c2-*|c2d-*) DISK=pd-balanced NIC_TYPE=VIRTIO_NET ;;
+t2a-*|c3-*|c3d-*) DISK=pd-balanced NIC_TYPE=GVNIC ;;
+*) DISK=hyperdisk-balanced NIC_TYPE=GVNIC ;;
 esac
 need_tool gcloud "the Google Cloud CLI"
 need_tool openssl

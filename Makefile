@@ -3243,6 +3243,7 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-baremetal-c
 #   make test-baremetal-md-x86               TIE_TOKEN from stand-in metadata services
 #   make test-baremetal-wx-x86               W^X and guard pages: deliberate faults (test image)
 #   make test-baremetal-net-x86              SipHash, ISNs, SYN cookies, DHCP and ARP checks
+#   make test-clock-x86                      which figure for the TSC's frequency is used
 #   make test-baremetal-multi-x86            requests at once in the engine's slots, queue, slow readers
 #   make test-baremetal-cvm-x86              the confidential VM image: token= in LLM.CFG refused
 #   make test-hyperv-x86                     VMBus, netvsc, shutdown channel against a host model; fuzz pass
@@ -3250,10 +3251,11 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-baremetal-c
 BMX_DIR      := x86/baremetal
 BMX_BUILD    := $(BUILD)/x86/bm
 BMX_ENGINE   ?= echo
-BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock smp boot main pci pci_assign nic ena ena_mmio gvnic gvnic_mmio virtio_net hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata power siphash verify parts sha256 receipt
+BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock clock_pick smp boot main pci pci_assign nic ena ena_mmio gvnic gvnic_mmio virtio_net hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata power siphash verify parts sha256 receipt
 BMX_PLAT_OBJS := $(foreach o,$(BMX_PLAT_SRC),$(BMX_BUILD)/platform/$(o).o)
 $(BMX_BUILD)/platform/fmt.o: $(BMX_DIR)/platform/pow10.inc
 $(foreach d,platform platform-st platform-probe platform-cvm,$(BMX_BUILD)/$(d)/receipt.o): server/exact.version
+$(foreach d,platform platform-st platform-probe platform-cvm,$(BMX_BUILD)/$(d)/clock.o $(BMX_BUILD)/$(d)/clock_pick.o): $(BMX_DIR)/platform/clock_src.inc
 BMX_ENG_echo := $(BMX_BUILD)/engine/echo.o
 BMX_ENG_asmllm := $(BMX_BUILD)/engine/linux_abi.o $(BMX_BUILD)/engine/asmllm.o $(P1_OBJS)
 # the Qwen3.5 build of the engine (-DQWEN35=1, build/q35): Qwen3.5 .asmbin v3 and qwen35 GGUF files
@@ -3446,6 +3448,16 @@ $(BMX_BUILD)/sha256_drv: $(BMX_BUILD)/sha256_drv.o $(BMX_BUILD)/platform/sha256.
 	$(X86_LD) $^ -o $@
 test-sha256-x86: $(BMX_BUILD)/sha256_drv
 	$(PYTHON) $(BM_DIR)/tests/sha256_test.py --bin $< --run "$(BMX_MOCK_RUN)"
+
+# platform/clock_pick.asm: which figure for the TSC's frequency is used, on real machines' figures
+.PHONY: test-clock-x86
+$(BMX_BUILD)/clock_drv.o: $(BMX_DIR)/tests/clock_drv.asm
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) $< -o $@
+$(BMX_BUILD)/clock_drv: $(BMX_BUILD)/clock_drv.o $(BMX_BUILD)/platform/clock_pick.o
+	$(X86_LD) $^ -o $@
+test-clock-x86: $(BMX_BUILD)/clock_drv
+	$(PYTHON) $(BMX_DIR)/tests/clock_test.py --bin $< --run "$(BMX_MOCK_RUN)"
 
 test-baremetal-server-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(BUILD)/server/server $(WORKER_DEP)
 	$(PYTHON) $(BM_TEST_PY) server $(BMX_TEST_ENG) --model $(firstword $(BM_TEST_MODELS)) \

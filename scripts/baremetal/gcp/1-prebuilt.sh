@@ -1,8 +1,8 @@
 #!/bin/sh
 # 1-prebuilt.sh [DISK.img] -- the run's image without a helper instance: a
 # disk image is packed as Compute Engine imports one (pack.py), uploaded,
-# and made an arm64 UEFI image with the gVNIC feature (ARCH=x86_64: an
-# x86-64 UEFI image, virtio-net). Needs python3.
+# and made an arm64 (ARCH=x86_64: an x86-64) UEFI image with the gVNIC
+# feature. Needs python3.
 #
 # Without an argument the disk image is built from the checked-out tree:
 #   ENGINE=echo ./1-prebuilt.sh                    no model: platform and network only

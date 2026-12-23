@@ -13,7 +13,7 @@
 ;     of RAM, as iPXE does on x86 (there is no ITS); nothing is taken as an
 ;     interrupt. Its control word is written with pci_write16, which goes
 ;     through ports 0xCF8 / 0xCFC on a machine without an MCFG table (Google
-;     Cloud's i440FX-style x86 machines), where configuration is a copy.
+;     Cloud's N2, G2 and C3), where configuration is a copy.
 ;   - BAR sizes are probed only through ECAM (pci_bar_size writes the copy
 ;     in port mode): without an MCFG table the doorbell BAR's size is not
 ;     known and doorbell indices are not checked against it (as gvnic.s does
@@ -24,8 +24,8 @@
 ; Registers: rbx = g_gv in everything below that is not a NIC entry; values
 ; that live across a call are in rbx, rbp, r12-r15 or on the stack. All
 ; device access goes through gv_rd32 / gv_wr32 / gv_wr16 (gvnic_mmio.asm),
-; which the off-hardware test replaces with a device model
-; (x86/baremetal/tests/gvnic_mock.asm, aarch64/baremetal/tests/gvnic_test.py).
+; so that a device model can stand in for the card, as gvnic_mock.s does for
+; gvnic.s (aarch64/baremetal/tests/gvnic_test.py); there is none for x86 yet.
 ; ============================================================================
 
 %include "bm.inc"

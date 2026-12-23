@@ -19,9 +19,11 @@
 %define REG_SIZE        24
 %define ST_RUNTIME      88
 %define RT_RESET        104
+%define FAIL_HOLD_S     60              ; plat_exit on Google Cloud
 
 extern con_init, kputs, kputu, kputx, mmu_init, clock_init, cpu_init, plat_main, power_init
 extern boot_mark, boot_mem_mark, g_mmap_buf, g_mmap_size, g_mmap_desc_size
+extern clock_delay_us, g_tsc_hz, acpi_google
 extern g_cfg, g_efi_systab, acpi_find, _image_base, g_gs_ok, g_map_top, g_cpus, g_arena_end
 extern plat_stack_alloc, plat_stack_free, plat_in_stack_arena, mmu_fw_exec, g_arena
 %ifdef BM_CVMPROBE
@@ -505,7 +507,10 @@ plat_free:
     ret
 
 ; ----------------------------------------------------------------------------
-; plat_exit(rdi = code): print the exit line, then power off, reboot or halt
+; plat_exit(rdi = code): print the exit line, then power off, reboot or halt.
+; Google Cloud gives no serial output of a machine that has stopped, so there
+; a power-off with a code other than 0 (a start that failed, a fault) waits
+; FAIL_HOLD_S for the reason to be read.
 ; (LLM.CFG onexit=, default poweroff). Does not return.
 ; Power-off: the firmware's ResetSystem (runtime services, which the
 ; identity map keeps reachable), then ACPI S5 through the FADT and the
@@ -536,6 +541,20 @@ plat_exit:
     lidt    [rel null_idt]
     int3                                ; no IDT: triple fault, reset
 .off:
+    test    rbx, rbx
+    jz      .now
+    cmp     qword [rel g_tsc_hz], 0     ; no clock yet
+    je      .now
+    call    acpi_google
+    test    eax, eax
+    jz      .now
+    KPUTS   "powering off in "
+    mov     edi, FAIL_HOLD_S
+    call    kputu
+    KPUTS   ` s: Google Cloud drops this log when the machine stops\n`
+    mov     edi, FAIL_HOLD_S * 1000000
+    call    clock_delay_us
+.now:
     call    mmu_fw_exec
     mov     edi, 2                      ; EfiResetShutdown
     call    efi_reset

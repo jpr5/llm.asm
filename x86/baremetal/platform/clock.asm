@@ -16,10 +16,13 @@
 ; auto (the default) takes the first of these that answers. One reference
 ; is measured even when CPUID gives the frequency, as a cross-check: the
 ; first of hpet, pmtimer, pit that exists (or the one clock= names); trace=1
-; measures all of them. A measurement counts the TSC over 10 ms of the
-; reference, three times, and keeps the median; a run whose reads were held
-; up (an emulated core not scheduled) is taken again. The boot line lists every
-; figure there is, so a log shows how far they agree.
+; measures all of them. A figure of cpuid or hv that the reference and the
+; firmware's Stall() both contradict is not used (clock_pick.asm): Google
+; Cloud's C3 says 1900000 kHz in leaf 0x15 while its TSC runs at 2700000.
+; A measurement counts the TSC over 10 ms of the reference, three times, and
+; keeps the median; a run whose reads were held up (an emulated core not
+; scheduled) is taken again. The boot line lists every figure there is, so a
+; log shows how far they agree.
 ;
 ;   plat_clock_ns()     nanoseconds since efi_entry (the TSC from there)
 ;   plat_unix_time()    seconds since 1970 (from the firmware's GetTime)
@@ -33,16 +36,10 @@
 %include "bm.inc"
 
 %define WINDOW_MS       10
-%define SRC_NONE        0
-%define SRC_CPUID       1
-%define SRC_HV          2
-%define SRC_HPET        3
-%define SRC_PMTIMER     4
-%define SRC_PIT         5
-%define SRC_STALL       6
-%define SRC_COUNT       7
+%include "clock_src.inc"
 
 extern acpi_find, g_cfg, kputs, kputu, k_streq, g_boot_t0, g_epoch_base, g_epoch_tsc
+extern clock_pick
 
 section .text
 global clock_init, plat_clock_ns, plat_unix_time, clock_delay_us, clock_ms
@@ -212,8 +209,9 @@ clock_init:
     div     rcx
     mov     [rel g_khz + 8 * SRC_STALL], rax
 
-    ; pick: clock=NAME, else the first that answered
+    ; pick: clock=NAME, else clock_pick's
     xor     r14d, r14d
+    mov     dword [rel g_doubt], r14d
     lea     rax, [rel g_cfg]
     mov     r15, [rax + CFG_CLOCK]
     test    r15, r15
@@ -237,17 +235,10 @@ clock_init:
     inc     ebx
     jmp     .byname
 .auto:
-    mov     ebx, 1
-.first:
-    cmp     ebx, SRC_COUNT
-    jae     .picked
-    lea     rax, [rel g_khz]
-    cmp     qword [rax + rbx * 8], 0
-    jne     .take
-    inc     ebx
-    jmp     .first
-.take:
-    mov     r14d, ebx
+    lea     rdi, [rel g_khz]
+    call    clock_pick
+    mov     r14d, eax
+    mov     [rel g_doubt], edx
 .picked:
     mov     [rel g_src], r14
     lea     rax, [rel g_khz]
@@ -276,6 +267,16 @@ clock_init:
     lea     rax, [rel src_names]
     mov     rdi, [rax + r14 * 8]
     call    kputs
+    mov     ecx, [rel g_doubt]
+    test    ecx, ecx
+    jz      .sure
+    lea     rax, [rel src_names]
+    mov     r12, [rax + rcx * 8]
+    KPUTS   " (not "
+    mov     rdi, r12
+    call    kputs
+    KPUTS   ": two measurements contradict it)"
+.sure:
     mov     eax, 0x80000000
     cpuid
     cmp     eax, 0x80000007
@@ -594,4 +595,6 @@ g_trace:        resq 1
 g_prev:         resq 1                  ; measure: TSC at the last read
 g_maxgap:       resq 1                  ; measure: longest time between two reads
 g_named:        resq 1
+g_doubt:        resd 1                  ; the source clock_pick passed over, or 0
+alignb 8
 g_khz:          resq SRC_COUNT

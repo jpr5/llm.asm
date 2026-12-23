@@ -411,6 +411,31 @@ def main():
     if want("clock"):
         boot_case(args, "clock=pmtimer", prompt + "clock=pmtimer\n", smp=1, has=["kHz from pmtimer"], want=answer)
         boot_case(args, "clock=pit", prompt + "clock=pit\n", smp=1, has=["kHz from pit"], want=answer)
+    if want("failed"):
+        # A start that fails (a check file that is not one) powers off with exit code 2;
+        # on Google's machines only after a minute, since their log goes with the machine.
+        d = tempfile.mkdtemp(prefix="bmx-f-")
+        try:
+            p, crc = os.path.join(d, "payload.bin"), os.path.join(d, "payload.crc")
+            for f in (p, crc):
+                with open(f, "wb") as g:
+                    g.write(os.urandom(200000 if f == p else 64))
+            for name, mach in (("failed start", "pc"), ("failed start, Google's ACPI OEM id", "pc,x-oem-id=Google")):
+                b = Boot(args, prompt, smp=1, payload=p, crc=crc, machine=mach)
+                try:
+                    said = b.wait_for("[exit 2]\n", args.timeout)
+                    t0 = time.time()
+                    check(name + ": exit code 2", said, b.text()[-1500:])
+                    exited = b.wait_exit(90)
+                    held, note = time.time() - t0, "powering off in 60 s" in b.text()
+                    if "Google" in mach:
+                        check(name + ": says so and powers off a minute later", exited and note and held > 50, "%.0f s" % held)
+                    else:
+                        check(name + ": powers off at once", exited and not note and held < 20, "%.0f s" % held)
+                finally:
+                    b.close()
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
     if want("maxtokens"):
         boot_case(args, "max_tokens=2", prompt + "max_tokens=2\n", smp=2,
                   want=["[generate]\nHELLO FROM THE X86 IMAGE, POOL A\n[done status=0 stop=2 prompt=39 completion=2]"])

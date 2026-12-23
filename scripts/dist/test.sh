@@ -704,7 +704,7 @@ CFG
 	reset; ri RAW_ARCH=amd64 STEPS="build pack"
 	: > "$STUB/calls"; runs env RAW_ARCH=amd64 GCP_PROJECT=p PUBLISH=yes VISIBILITY=private sh "$D/publish-gcp.sh" "$ROW"
 	check "publish-gcp amd64: published" rc_is 0
-	check "publish-gcp amd64: X86_64 UEFI image, no gVNIC feature" calls_re "compute images create tie-qwen3-0-6b-q8-0-v0-5-0-amd64 .*--architecture X86_64 --guest-os-features UEFI_COMPATIBLE --family"
+	check "publish-gcp amd64: X86_64 UEFI image with the gVNIC feature" calls_re "compute images create tie-qwen3-0-6b-q8-0-v0-5-0-amd64 .*--architecture X86_64 --guest-os-features UEFI_COMPATIBLE,GVNIC --family"
 	check "publish-gcp amd64: family of the row and arch" calls_have "--family tie-qwen3-0-6b-q8-0-amd64 "
 	check "publish-gcp amd64: private: no IAM binding" calls_lack "add-iam-policy-binding"
 	check "publish-gcp amd64: the sha256 in the description" calls_re "raw image sha256 [0-9a-f]\{64\}"

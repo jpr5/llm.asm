@@ -72,7 +72,8 @@ type Expect struct {
 	// empty: reported only.
 	ConfigSHA256 string
 	// Now: time for certificate validity; zero: now.
-	Now time.Time
+	Now     time.Time
+	tdxPins // the same for Intel TDX (tdx.go)
 	// roots replaces AMD's roots (tests with a test-only signer).
 	roots map[string][]*trust.AMDRootCerts
 }
@@ -204,6 +205,13 @@ func Verify(ev *attest.Evidence, exp Expect) *Result {
 		exp.Nonce = n
 	} else {
 		r.add(ev.Nonce == hex.EncodeToString(exp.Nonce), "nonce is ours")
+	}
+	if ev.Platform != nil && ev.Platform.Type == attest.PlatformTDX {
+		verifyTDX(r, ev, exp)
+		return r
+	}
+	if len(exp.TDXMeasurements) > 0 || len(exp.RTMRs) > 0 {
+		r.add(false, "TDX values pinned, but the evidence is not from a TDX guest")
 	}
 	if ev.Platform != nil && ev.Platform.Type == "sev-snp" {
 		verifySNP(r, ev, exp)

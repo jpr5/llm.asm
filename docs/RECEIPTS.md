@@ -183,6 +183,7 @@ The released ARM64 bare-metal images start in fast mode, so they refuse receipts
 - Exact mode only, and the CPU engines only.
 - The server cannot tell a build that is outside exact mode's definition ([EXACT.md](EXACT.md)): the x86 `AVX1=1` and `FAST_Q8=0` builds. Their receipts do not replay on other builds.
 - Chat completions only: `/v1/embeddings`, `/v1/rerank`, `/v1/decide` and `/v1/systemone` have none.
+- On Intel TDX, signed receipts are tested offline only, not yet on a real machine ([ATTESTATION.md](ATTESTATION.md#intel-tdx)).
 - Only the container signs. The bare-metal images' receipts are unsigned, also on a confidential VM.
 
 ## Tests

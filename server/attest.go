@@ -12,7 +12,8 @@ package main
 // report that ties the vTPM's attestation key to AMD's signature chain. On
 // an SEV-SNP guest that reaches the AMD secure processor itself (AWS,
 // Google Cloud: /dev/sev-guest) each answer is an SNP report whose
-// REPORT_DATA holds the nonce and the measurements. docs/ATTESTATION.md;
+// REPORT_DATA holds the nonce and the measurements; on an Intel TDX guest
+// (Google Cloud, attest_tdx.go) a TD quote with the same. docs/ATTESTATION.md;
 // server/internal/attest does the work.
 
 import (
@@ -68,7 +69,7 @@ func attestFiles(cfg Config, tlsCert *x509.Certificate) []attest.File {
 	return files
 }
 
-// startAttestation measures and opens the TPM or the SEV-SNP guest device;
+// startAttestation measures and opens the TPM, the SEV-SNP guest device or TDX quotes;
 // any failure stops the server (a server asked to attest does not run
 // unattested).
 func startAttestation(cfg Config, log *slog.Logger, tlsCert *x509.Certificate) (*attDevice, error) {
@@ -78,6 +79,16 @@ func startAttestation(cfg Config, log *slog.Logger, tlsCert *x509.Certificate) (
 		PlatformCerts: func() (string, string, error) { return attest.FetchAzureCerts(context.Background()) },
 	}
 	platform := cfg.AttestPlatform
+	var td attest.TDXGuest
+	if platform == "auto" || platform == attest.PlatformTDX {
+		g, err := tdxGuest(cfg.AttestTSM)
+		switch {
+		case err == nil:
+			td, platform = g, attest.PlatformTDX
+		case platform == attest.PlatformTDX:
+			return nil, fmt.Errorf("no Intel TDX guest quotes (configfs-tsm, the tdx_guest driver): %v", err)
+		}
+	}
 	var qp client.QuoteProvider
 	if platform == "auto" || platform == "sev-snp" {
 		p, err := client.GetQuoteProvider()
@@ -91,7 +102,12 @@ func startAttestation(cfg Config, log *slog.Logger, tlsCert *x509.Certificate) (
 		}
 	}
 	var d *attest.Device
-	if platform == "sev-snp" {
+	if platform == attest.PlatformTDX {
+		var err error
+		if d, err = attest.OpenTDX(td, opt); err != nil {
+			return nil, err
+		}
+	} else if platform == "sev-snp" {
 		var err error
 		d, err = attest.OpenSNP(qp.GetRawQuote, fetchSNPCerts, opt)
 		if err != nil {

@@ -103,10 +103,14 @@ type Platform struct {
 	// attestation key) or "sev-snp" (an SEV-SNP guest that asks the AMD
 	// secure processor for the report itself, AWS and Google Cloud:
 	// REPORT_DATA = SHA-256(nonce) || the measurements replayed from zero;
-	// no TPM quote).
+	// no TPM quote), or "tdx" (an Intel TDX guest, Google Cloud: the same
+	// REPORT_DATA in a TD quote).
 	Type string `json:"type"`
 	// Report: the SEV-SNP attestation report (sev-snp), 1184 bytes.
 	Report []byte `json:"report,omitempty"`
+	// TDQuote: the TD quote (tdx), version 4 or 5, with Intel's certificates
+	// for the platform in it.
+	TDQuote []byte `json:"td_quote,omitempty"`
 	// VLEK: the cloud's versioned loaded endorsement key certificate (PEM)
 	// when the report is signed by a VLEK (AWS), as the host returned it.
 	VLEK string `json:"vlek,omitempty"`

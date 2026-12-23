@@ -84,6 +84,7 @@ type Device struct {
 	vcek, chain string
 
 	snp *snpState // an SEV-SNP guest without a vTPM in its trust boundary (OpenSNP)
+	tdx TDXGuest  // an Intel TDX guest (OpenTDX)
 }
 
 func pcrSelection(pcrs ...int) tpm2.TPMLPCRSelection {
@@ -385,6 +386,9 @@ func (d *Device) Evidence(nonce []byte, build []byte) (*Evidence, error) {
 	defer d.mu.Unlock()
 	if d.snp != nil {
 		return d.snpEvidence(nonce, build)
+	}
+	if d.tdx != nil {
+		return d.tdxEvidence(nonce, build)
 	}
 	qd := QualifyingData(nonce)
 	ev := &Evidence{

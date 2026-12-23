@@ -18,18 +18,21 @@ was built without attestation; build with tie build --attest") and
 exact mode, the API and every other behaviour are unchanged when it is off.
 Built for the container (`server/`) on AMD SEV-SNP confidential VMs and
 run and verified on Azure, AWS and Google Cloud (on the last two the SNP
-report itself carries the measurements; [Clouds](#clouds)). The x86 bare-metal
+report itself carries the measurements; [Clouds](#clouds)). Intel TDX on
+Google Cloud is built and tested offline, not yet run on a real machine
+([below](#intel-tdx)). The x86 bare-metal
 image attests on Azure confidential VMs ([below](#the-bare-metal-image)).
 
 [What it proves](#what-it-proves) · [Building](#building-an-image-that-attests) · [Running it](#running-it) ·
 [Verifying](#verifying) · [The evidence](#the-evidence) ·
 [The TLS key](#the-tls-key) · [The receipt key](#the-receipt-key) · [Libraries](#libraries-and-what-each-does) ·
-[Clouds](#clouds) · [Limits](#limits-and-unknowns) ·
+[Clouds](#clouds) · [Intel TDX](#intel-tdx) · [Limits](#limits-and-unknowns) ·
 [Bare metal](#the-bare-metal-image) · [Tested](#tested)
 
 ## What it proves
 
-The claim is the same on every cloud: AMD's signature chain covers, for
+The claim is the same on every cloud: the CPU vendor's signature chain (AMD's
+here; Intel's on [TDX](#intel-tdx)) covers, for
 this request's nonce, the digests of the engine, server, manifest, model,
 TLS key and receipt key that the server measured at start. How the measurements reach
 the signed report differs.
@@ -157,7 +160,8 @@ docker run -d -p 8443:8443 --read-only -v /etc/tie:/etc/tie:ro \
   IMAGE       # built with --attest
 ```
 
-The server picks the platform itself (`ATTEST_PLATFORM=auto`): `sev-snp`
+The server picks the platform itself (`ATTEST_PLATFORM=auto`): `tdx` when
+configfs-tsm says the guest is an Intel TDX one, `sev-snp`
 when an SEV-SNP guest device answers (configfs-tsm or `/dev/sev-guest`),
 otherwise the TPM. On Google Cloud the host returns no certificates with
 the report, so the server fetches the chip's VCEK and its ASK/ARK from
@@ -181,7 +185,8 @@ unattested. Hashing costs about one second per GB of model at start.
 | setting | env | default | |
 |---|---|---|---|
 | `-attest` | `TIE_ATTEST` | off | measure, serve `GET /v1/attestation` and sign receipts |
-| `-attest-platform` | `ATTEST_PLATFORM` | `auto` | `azure` (the vTPM), `sev-snp` (`/dev/sev-guest`: AWS, Google Cloud), `auto`: `sev-snp` if a guest device answers, else `azure` |
+| `-attest-platform` | `ATTEST_PLATFORM` | `auto` | `azure` (the vTPM), `sev-snp` (`/dev/sev-guest`: AWS, Google Cloud), `tdx` (configfs-tsm: Google Cloud), `auto`: `tdx` or `sev-snp` if the guest gives such reports, else `azure` |
+| `-attest-tsm` | `ATTEST_TSM` | none | `tdx`: the directory of a configfs-tsm report entry mounted into the container ([Intel TDX](#running-it-on-google-cloud)); without it the server makes entries itself |
 | `-attest-tpm` | `ATTEST_TPM` | `/dev/tpmrm0` | the TPM (through the kernel's resource manager; Azure) |
 | `-attest-pcr` | `ATTEST_PCR` | 15 | 8..15: PCRs software cannot reset (Azure) |
 
@@ -236,8 +241,8 @@ A value you pin is checked or refused, never ignored: one that the evidence
 cannot show fails the check, with a line that says why. `--pcr` needs a TPM
 quote that covers the PCR (Azure: 0-7 and the measurement PCR; `sev-snp` has
 none); `--efi`, `--image-digest` and `--config` need evidence from the
-[bare-metal image](#the-bare-metal-image); `--snp-measurement` needs a platform
-report.
+[bare-metal image](#the-bare-metal-image); `--snp-measurement` needs an SEV-SNP
+report; `--tdx-measurement` and `--rtmr` need a TD quote.
 
 ## The evidence
 
@@ -251,7 +256,7 @@ base64, digests hex:
 | `pcrs` | the quoted SHA-256 PCR values (0-7 and the measurement PCR; Azure only) |
 | `quote` | `attest` (TPMS_ATTEST) and `signature` (TPMT_SIGNATURE), TPM wire format (Azure only) |
 | `ak` | the attestation key's TPMT_PUBLIC, its handle (`0x81000003`), Azure's certificate for it (NV `0x01C101D0`) (Azure only) |
-| `platform` | `azure-sev-snp`: the HCL report (NV `0x01400001`), the VCEK and ASK/ARK (PEM, from the Azure host's `THIM` endpoint at start), the user data written to NV `0x01400002` before the read. `sev-snp`: the SNP report (`report`, 1184 bytes), the VCEK or VLEK (`vcek`, `vlek`, PEM) and the ASK or ASVK and ARK (`chain`) as the host returned them or AMD's KDS gave them at start |
+| `platform` | `tdx`: the TD quote (`td_quote`), Intel's certificates inside it. `azure-sev-snp`: the HCL report (NV `0x01400001`), the VCEK and ASK/ARK (PEM, from the Azure host's `THIM` endpoint at start), the user data written to NV `0x01400002` before the read. `sev-snp`: the SNP report (`report`, 1184 bytes), the VCEK or VLEK (`vcek`, `vlek`, PEM) and the ASK or ASVK and ARK (`chain`) as the host returned them or AMD's KDS gave them at start |
 | `build` | the build manifest's bytes as measured |
 
 ## The TLS key
@@ -302,6 +307,8 @@ The verifier uses:
 | Go standard library | SHA-256 (measurements, nonce, replay, the TLS and receipt keys), crypto/ed25519 (receipts: the key, signing, checking), crypto/rsa (quote signatures, PKCS#1 v1.5), crypto/x509 and encoding/asn1 (certificates), crypto/tls (the connection's key), crypto/rand (nonce) |
 | [go-tpm](https://github.com/google/go-tpm) `tpm2` (Google, Apache-2.0) | TPM 2.0 command and structure marshalling on the server (`/dev/tpmrm0`) and parsing in the verifier |
 | [go-sev-guest](https://github.com/google/go-sev-guest) `abi`, `verify` (Google, Apache-2.0) | parsing the SNP report, checking its signature and the VCEK/VLEK chain against AMD's roots embedded in it (verifier); on the server, `client` asks for reports (`/dev/sev-guest` or configfs-tsm, with go-configfs-tsm) and `verify` fetches a missing VCEK from AMD's KDS |
+| [go-tdx-guest](https://github.com/google/go-tdx-guest) `abi`, `verify` (Google, Apache-2.0) | verifier only: parsing the TD quote, checking its signatures and certificates against Intel's root embedded in it, and Intel's collateral. Its latest tag (v0.3.1, 2024) lacks fixes to the TCB check, so a commit of December 21, 2026 is pinned. It brings go-cose (MPL-2.0), cbor and float16 (MIT) for a quote format TIE does not use |
+| [go-configfs-tsm](https://github.com/google/go-configfs-tsm) `report` (Google, Apache-2.0) | the server's requests for TD quotes |
 | [go-tpm-tools](https://github.com/google/go-tpm-tools) `simulator` (tests only) | the TCG reference TPM (Microsoft's ms-tpm-20-ref, C, cgo) for `make test-attest` |
 | go-sev-guest `testing` (tests only) | a test-only AMD signer (ARK, ASK, ASVK, VCEK, VLEK) that signs SNP reports for any REPORT_DATA |
 
@@ -319,8 +326,8 @@ Confidential VMs are x86-64 only on all three clouds.
 | Azure | SEV-SNP: DCasv5/ECasv5, DCadsv5, DCasv6/ECasv6 | yes: the paravisor at VMPL0 hosts it and the SNP report names its attestation key | `azure-sev-snp`: vTPM quote + HCL report | **built and run** (DC2as_v5, westus) |
 | AWS | SEV-SNP: m6a, c6a, r6a with `AmdSevSnp=enabled` (us-east-2, eu-west-1); reports signed by a VLEK | no: NitroTPM is the Nitro hypervisor's | `sev-snp`: SNP report with the measurements in REPORT_DATA | **built and run** (c6a.large, us-east-2) |
 | Google | SEV-SNP: N2D Confidential VM | no: a Google-managed software vTPM | `sev-snp`, as AWS, VCEK from AMD's KDS | **built and run** (n2d-standard-2, us-central1-a) |
-| Azure | TDX: DCesv6/ECesv6 | yes (paravisor in the L1 VM) | | not built: the HCL report holds a TD report, which needs Azure's quote service to become verifiable |
-| Google | TDX: C3, C4 | no | (a TDX quote with the measurements in REPORT_DATA; go-tdx-guest) | not built: SEV-SNP covers Google with the same code and verifier; TDX adds Intel's PCS collateral to the verifier |
+| Azure | TDX: DCesv6/ECesv6 | yes (paravisor in the L1 VM) | | not built: the HCL report holds a TD report, which needs Azure's quote service to become verifiable ([what it would take](#azure)) |
+| Google | TDX: C3 and C4 Confidential VMs | no | `tdx`: TD quote with the measurements in REPORT_DATA | **built and tested offline, not yet run on a real machine** ([Intel TDX](#intel-tdx)) |
 
 Why the report and not the vTPM on AWS and Google: a quote from a vTPM the
 hypervisor runs is signed by a key the cloud controls; Google's AK
@@ -333,8 +340,109 @@ The vTPMs still exist on those VMs; the server does not use them there.
 Not chosen, for later: NitroTPM attestation documents (they need no
 SEV-SNP, so they would cover Graviton, but their root is AWS's Nitro CA);
 Google's launch endorsements (Google signs the expected launch
-measurement of its firmware, which would replace pinning an observed one);
-TDX on Google.
+measurement of its firmware, which would replace pinning an observed one;
+it does so for TDX too).
+
+## Intel TDX
+
+Platform `tdx`, for Google Cloud's C3 and C4 Confidential VMs with TDX. **Built and tested
+offline; not yet run on a real machine.** What was tested, and how, is under
+[Tested](#tested).
+
+The shape is `sev-snp`'s. The VM's vTPM is Google's, outside the trust
+boundary, so the TD quote carries the nonce and the measurements:
+
+```
+Intel SGX root CA ─► PCK Platform CA ─► PCK (this platform, this firmware TCB)
+                                         │ signs
+                                         ▼
+report of Intel's quoting enclave (names its attestation key)
+                                         │ signs
+                                         ▼
+TD quote  (MRTD: Google's guest firmware; RTMR0-3: what booted after it;
+           debugging off; REPORT_DATA = SHA-256(nonce) || M)
+                                         │
+                                         └─ M = 0 ⊕ engine ⊕ server ⊕ manifest ⊕ model ⊕ tls ⊕ receipt
+```
+
+[Signed receipts](#the-receipt-key) and [the TLS key](#the-tls-key) work as on
+`sev-snp`; the measurements are the same events.
+
+### Running it on Google Cloud
+
+The quote comes from the kernel's `tdx_guest` driver through
+[configfs-tsm](https://docs.kernel.org/ABI/testing/configfs-tsm-report)
+(Linux 6.7 or later): report data goes into an entry's `inblob`, the quote
+comes out of `outblob`. Google's Ubuntu images have the driver in a package of
+its own. A container normally cannot write to `/sys/kernel/config`, so make
+one entry on the host, give it to the server's user and mount it:
+
+```bash
+sudo apt-get install -y linux-modules-extra-gcp && sudo modprobe tdx_guest
+e=/sys/kernel/config/tsm/report/tie
+sudo mkdir -p $e && cat $e/provider            # tdx_guest
+sudo chown 65532 $e/*                          # the image's user
+docker run -d -p 8443:8443 --read-only -v /etc/tie:/etc/tie:ro \
+  -v $e:/run/tsm -e ATTEST_TSM=/run/tsm \
+  -e TIE_ATTEST=1 -e TIE_EXACT=1 -e LISTEN=:8443 \
+  -e TLS_CERT=/etc/tie/tls.crt -e TLS_KEY=/etc/tie/tls.key -e API_KEY_FILE=/etc/tie/token ... \
+  IMAGE       # built with --attest
+```
+
+These steps have not been run on such a VM yet. The entry is gone after a
+reboot. Whoever can write to it can ask for a quote over any report data, so
+give it only to the server. The server fetches nothing: the quote has its
+certificates in it.
+
+### What the check covers
+
+| check | without `--fetch-certs` (offline) | with it |
+|---|---|---|
+| the quote's signatures, and its certificates up to Intel's root, which go-tdx-guest embeds | yes | yes |
+| the quoting enclave is Intel's (`MRSIGNER`, `ISVPRODID`) and not a debug one; the platform's key would certify any enclave its owner runs | yes, against the values Intel publishes | also against Intel's current statement |
+| the TDX module is Intel's and not a debug one | yes | also against Intel's current statement |
+| the TD's debug attribute: a TD in debug mode is refused, its host can read its memory | yes | yes |
+| nonce and measurements in REPORT_DATA | yes | yes |
+| MRTD (`--tdx-measurement`) and the RTMRs (`--rtmr N=HEX`) | only when pinned; a warning for MRTD, the values listed for the RTMRs | the same |
+| **TCB status**: are the platform's firmware, the TDX module and the quoting enclave up to date | **no**: the line `TCB status NOT checked` says so, as a warning | yes; anything but `UpToDate` fails, and so does no answer from Intel |
+| **revocation** of the platform's certificates | **no**, the same warning | yes, against Intel's lists |
+
+A quote does not say whether its platform is up to date. Intel does, in signed
+collateral (TCB info, enclave identity, revocation lists) that runs out after
+about a month. `--fetch-certs` gets it from Intel's public service
+(`api.trustedservices.intel.com`, no account); Intel learns the platform's
+model, not the quote. With `--save` it is kept as `collateral.json` beside the
+evidence, and `tie-attest offline` and `verify --receipt` use it from there
+without a network: the status is then the one of the day it was fetched, and
+the line gives that day. Collateral from the server would not be taken: an
+older answer that still checks out could hide a newer one.
+
+```bash
+scripts/tie verify --attest https://HOST:8443 --token "$TOKEN" --manifest BUILD.JSON \
+    --insecure-tls --fetch-certs --save DIR [--tdx-measurement HEX] [--rtmr N=HEX]
+```
+
+Unlike `sev-snp`, the hardware records the boot chain: Google measures the
+firmware into MRTD and what boots after it (boot loader, kernel) into the
+RTMRs. TIE shows them and holds them to values you give; it does not read the
+boot event log or say which OS image a value belongs to. The guest OS stays in
+the trust base all the same ([Limits](#limits-and-unknowns)).
+
+### Azure
+
+Not built. Azure's TDX VMs (DCesv6, ECesv6) keep the vTPM inside the trust
+boundary, as its SEV-SNP ones do, so this would be the `azure-sev-snp` path
+with another report in it. It would need:
+
+- the server to take the TD report out of the HCL report (vTPM NV
+  `0x01400001`, report type TDX) and have it signed: a POST to the VM's
+  metadata service, `http://169.254.169.254/acc/tdquote`, which returns the TD
+  quote. The kernel's configfs-tsm does not serve there;
+- the evidence to carry that quote beside the HCL report;
+- the verifier to check the quote as here, that its REPORT_DATA starts with
+  SHA-256 of the runtime data, and the TPM quote as on `azure-sev-snp`;
+- a look at which values Azure's paravisor puts in MRTD and the attributes,
+  and a run on a real VM.
 
 ## Limits and unknowns
 
@@ -452,8 +560,9 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   certificates embedded in go-sev-guest, not against the chain served
   with them.
 - Pinned values (`TestPinsNeverIgnored`): each option against evidence
-  recorded on AWS, Google Cloud and Azure (container and bare metal), and
-  against evidence without a platform report: a right value passes, a wrong
+  recorded on AWS, Google Cloud and Azure (container and bare metal), against
+  TDX evidence from the test signer, and against evidence without a platform
+  report: a right value passes, a wrong
   one fails, one the evidence has nothing for fails, and so does a PCR value
   served beside the quote but not covered by it.
 - The `sev-snp` path (`go test -tags attest ./internal/...`), against
@@ -551,13 +660,32 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   after the container restart PCR 15 went on from the value the first start
   left, so each start's evidence replays from its own base. Recordings:
   `testdata/azure-snp-receipt-*`, checked by `TestCloudReceipts`.
+- Intel TDX, offline only; **nothing has run on a TDX machine of ours**
+  (`tdx_test.go` in `server/internal/attest`, `verify` and
+  `cmd/tie-attest`). With a test-only signer in Intel's place and
+  `attest.OpenTDX` asking it for quotes: evidence verifies, and a signed
+  receipt against it. Another nonce, each digest changed or two swapped,
+  another model, a non-zero base, a byte flipped in each part of the quote,
+  another MRTD or RTMR, another TLS key, Intel's real root or another test
+  root, an expired certificate, a TD in debug mode, a debug or foreign TDX
+  module or quoting enclave each fail, as do values of another platform
+  pinned. Collateral: up to date passes; out of date, configuration needed,
+  revoked, a changed or missing part, one past its date or signed by someone
+  else each fail. With the genuine quotes published with go-tdx-guest, one of
+  them from Google Cloud: signatures, certificates and the enclave, module
+  and debug checks pass against Intel's root, and only the nonce and the
+  measurements fail, since they were made for other report data. The requests
+  to the kernel run against go-configfs-tsm's fake of configfs-tsm. By hand,
+  December 22, 2026: `tie-attest offline --fetch-certs` on two of those quotes
+  got today's collateral from Intel's service and accepted it; one platform
+  was up to date, the Google one (an old quote) out of date, and failed.
 - Not tested: signed receipts on Google Cloud (the code that ran on AWS);
   `scripts/tie build FILE.gguf --attest` for a model of your
-  own (the row builds above ran); AWS eu-west-1, m6a/r6a and larger sizes
+  own (the row builds above ran); Intel TDX on a real machine (above); AWS eu-west-1, m6a/r6a and larger sizes
   (other launch measurements); Google zones other than us-central1-a;
   Genoa hosts on AWS and Google Cloud, Turin hosts; the arm64 attest image; a certificate
   signed by a CA (`tie-attest` without `--insecure-tls`); a load balancer
-  passing TLS through; TDX; Azure DCasv6 and other sizes or regions (other
+  passing TLS through; Azure DCasv6 and other sizes or regions (other
   launch measurements); `ATTEST_PCR` other than 15 on Azure; draft and Kev
   events on a real vTPM; `--fetch-certs` against AMD's KDS; the arm64
   server (no confidential VMs exist for it).

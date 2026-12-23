@@ -19,12 +19,17 @@ func TestPinsNeverIgnored(t *testing.T) {
 	}{
 		{"snp-measurement", func(e *Expect, v string) { e.SNPMeasurements = []string{v} }},
 		{"image-digest", func(e *Expect, v string) { e.ImageDigests = []string{v} }}, // --efi FILE gives one too
+		{"tdx-measurement", func(e *Expect, v string) { e.TDXMeasurements = []string{v} }},
+		{"rtmr", func(e *Expect, v string) { e.RTMRs = map[int]string{2: v} }},
 		{"config", func(e *Expect, v string) { e.ConfigSHA256 = v }},
 		{"pcr", func(e *Expect, v string) { e.PCRs = map[int]string{4: v} }},
 		{"engine-sha256", func(e *Expect, v string) { e.EngineSHA256 = v }},
 		{"server-sha256", func(e *Expect, v string) { e.ServerSHA256 = v }},
 		{"tls-key", func(e *Expect, v string) { e.TLSKey = v }},
 	}
+	fake := newFakeTDX()
+	tdx := Expect{Now: tdxDay}
+	tdx.tdxRoots = fake.expect().tdxRoots
 	recording := func(name string) func(*testing.T) (*attest.Evidence, []byte) {
 		return func(t *testing.T) (*attest.Evidence, []byte) { return load(t, name) }
 	}
@@ -44,6 +49,10 @@ func TestPinsNeverIgnored(t *testing.T) {
 			map[string]string{"snp-measurement": azureMeasurement, "pcr": "-", "engine-sha256": "-", "server-sha256": "-", "tls-key": "-"}},
 		{"azure bare metal", recording("azure-bm"), Expect{Now: bmRecorded},
 			map[string]string{"snp-measurement": azureMeasurement, "image-digest": bmImage, "config": bmConfig, "pcr": "-"}},
+		{"tdx (a test signer)", func(t *testing.T) (*attest.Evidence, []byte) {
+			nonce := []byte("0123456789abcdef")
+			return must(fake.open(t, "weights").Evidence(nonce, nil)), nonce
+		}, tdx, map[string]string{"tdx-measurement": tdxMRTD, "rtmr": tdxRTMR, "engine-sha256": "-", "server-sha256": "-", "tls-key": "-"}},
 		{"bare metal, no platform", recording("qemu-bm"), Expect{AllowNoPlatform: true},
 			map[string]string{"image-digest": qemuImage, "config": "-", "pcr": "-"}},
 		{"container, no platform", func(t *testing.T) (*attest.Evidence, []byte) {

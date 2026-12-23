@@ -1,0 +1,252 @@
+package verify
+
+// Evidence from an Intel TDX guest (platform "tdx": Google Cloud C3, C4). The TD
+// quote is the whole proof: Intel's certificate chain over the platform's
+// quoting enclave, which signed a TD report whose REPORT_DATA is SHA-256(nonce)
+// followed by the measurements replayed from zero. go-tdx-guest checks the
+// signatures and certificates, against Intel's root embedded in it.
+//
+// All of that works offline. Whether the platform is up to date (its TCB
+// status) and whether its certificates were revoked is not in the quote:
+// Intel says so, in signed collateral that expires. Without the collateral the
+// result has a warning; with it, both are checks like the others.
+
+import (
+	"bytes"
+	"context"
+	"crypto/x509"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/go-tdx-guest/abi"
+	pb "github.com/google/go-tdx-guest/proto/tdx"
+	tdxverify "github.com/google/go-tdx-guest/verify"
+	"github.com/google/go-tdx-guest/verify/trust"
+	"llm-asm/server/internal/attest"
+)
+
+// tdqeSigner is MRSIGNER of Intel's quoting enclave for TDs, and tdqeProduct
+// its ISVPRODID, as Intel publishes them (the "TD_QE" identity:
+// https://api.trustedservices.intel.com/tdx/certification/v4/qe/identity).
+// The platform's key certifies whichever enclave its owner runs, so a quote
+// counts only if that enclave is Intel's. go-tdx-guest compares the two only
+// when it has the collateral; here they are always compared.
+const (
+	tdqeSigner  = "dc9e2a7c6f948f17474e34a7fc43ed030f7c1563f1babddf6340c82e0e54a8c5"
+	tdqeProduct = 2
+)
+
+// TDXCollateral is what Intel's Provisioning Certification Service answered
+// about a quote's platform: TCB info, quoting enclave identity and revocation
+// lists, all signed by Intel. The verifier fetches it (FetchTDXCollateral) and
+// may keep it; a server's word for it is never taken, since an old answer that
+// still checks out could hide a newer one.
+type TDXCollateral struct {
+	Fetched   time.Time              `json:"fetched"`
+	Responses map[string]PCSResponse `json:"responses"` // by URL
+}
+
+// PCSResponse is one answer: the issuer chain headers and the body.
+type PCSResponse struct {
+	Header map[string][]string `json:"header,omitempty"`
+	Body   []byte              `json:"body"`
+}
+
+// Get makes the collateral a trust.HTTPSGetter: go-tdx-guest asks it, not the
+// network.
+func (c *TDXCollateral) Get(url string) (map[string][]string, []byte, error) {
+	r, ok := c.Responses[url]
+	if !ok {
+		return nil, nil, fmt.Errorf("the collateral has no answer for %s", url)
+	}
+	return r.Header, r.Body, nil
+}
+
+// recorder keeps what it fetches.
+type recorder struct {
+	from trust.HTTPSGetter
+	to   *TDXCollateral
+	err  error
+}
+
+func (g *recorder) Get(url string) (map[string][]string, []byte, error) {
+	return g.GetContext(context.Background(), url)
+}
+
+func (g *recorder) GetContext(ctx context.Context, url string) (map[string][]string, []byte, error) {
+	h, b, err := trust.GetWith(ctx, g.from, url)
+	if err != nil {
+		g.err = errors.Join(g.err, err)
+		return nil, nil, err
+	}
+	keep := map[string][]string{}
+	for k, v := range h {
+		if strings.HasSuffix(k, "Issuer-Chain") {
+			keep[k] = v
+		}
+	}
+	g.to.Responses[url] = PCSResponse{Header: keep, Body: b}
+	return h, b, nil
+}
+
+// FetchTDXCollateral gets the collateral for the quote in ev from Intel (HTTPS
+// to api.trustedservices.intel.com and certificates.trustedservices.intel.com;
+// Intel learns the platform's model, not the quote). Verify checks it.
+func FetchTDXCollateral(ctx context.Context, ev *attest.Evidence) (*TDXCollateral, error) {
+	return fetchTDXCollateral(ctx, ev, &trust.SimpleHTTPSGetter{})
+}
+
+func fetchTDXCollateral(ctx context.Context, ev *attest.Evidence, from trust.HTTPSGetter) (*TDXCollateral, error) {
+	if ev.Platform == nil || ev.Platform.Type != attest.PlatformTDX {
+		return nil, errors.New("not TDX evidence")
+	}
+	c := &TDXCollateral{Fetched: time.Now().UTC().Truncate(time.Second), Responses: map[string]PCSResponse{}}
+	rec := &recorder{from: from, to: c}
+	// the library knows which answers a quote needs; its verdict is Verify's business
+	err := tdxverify.RawTdxQuoteContext(ctx, ev.Platform.TDQuote, &tdxverify.Options{GetCollateral: true, CheckRevocations: true, Getter: rec})
+	if rec.err != nil {
+		return nil, fmt.Errorf("Intel's collateral: %v", rec.err)
+	}
+	if len(c.Responses) < 4 { // TCB info, enclave identity, two revocation lists
+		return nil, fmt.Errorf("Intel's collateral: %v", err)
+	}
+	return c, nil
+}
+
+// tdBody: what versions 4 and 5 of the quote have in common.
+type tdBody interface {
+	GetTeeTcbSvn() []byte
+	GetMrSignerSeam() []byte
+	GetSeamAttributes() []byte
+	GetTdAttributes() []byte
+	GetMrTd() []byte
+	GetRtmrs() [][]byte
+	GetReportData() []byte
+}
+
+func zero(b []byte) bool { return len(b) > 0 && len(bytes.Trim(b, "\x00")) == 0 }
+
+func verifyTDX(r *Result, ev *attest.Evidence, exp Expect) {
+	// 1. The measurements, replayed from zero, as on sev-snp.
+	base, err := hex.DecodeString(ev.PCRBase)
+	r.add(err == nil && bytes.Equal(base, make([]byte, 32)), "measurements start from zero")
+	r.add(attest.CheckEventNames(ev.Events) == nil, "events: %s", eventNames(ev.Events))
+	value, err := attest.Replay(make([]byte, 32), ev.Events)
+	if !r.add(err == nil, "events replay") {
+		return
+	}
+	r.PCRValue = value
+	for _, e := range ev.Events {
+		if e.Name == "model" {
+			r.ModelSHA256 = e.SHA256
+		}
+	}
+	if len(exp.PCRs) > 0 || len(exp.SNPMeasurements) > 0 || len(exp.ImageDigests) > 0 || exp.ConfigSHA256 != "" {
+		r.add(false, "PCR, SEV-SNP or bare-metal values pinned, but tdx evidence has none (pin with --tdx-measurement and --rtmr)")
+	}
+
+	// 2. The quote: Intel's signature chain, and that the parts under it are
+	// Intel's and not in debug mode.
+	quote, err := abi.QuoteToProto(ev.Platform.TDQuote)
+	if !r.add(err == nil, "platform tdx: TD quote parses%s", errSuffix(err)) {
+		return
+	}
+	var td tdBody
+	var qe *pb.EnclaveReport
+	switch q := quote.(type) {
+	case *pb.QuoteV4:
+		td, qe = q.GetTdQuoteBody(), q.GetSignedData().GetCertificationData().GetQeReportCertificationData().GetQeReport()
+	case *pb.QuoteV5:
+		td, qe = q.GetTdQuoteBodyDescriptor().GetTdQuoteBodyV5(), q.GetSignedData().GetCertificationData().GetQeReportCertificationData().GetQeReport()
+	default:
+		r.add(false, "TD quote of a known version (%T)", quote)
+		return
+	}
+	now := exp.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	err = tdxverify.TdxQuote(quote, tdxOptions(exp, now, now))
+	r.add(err == nil, "TD quote signed by the platform's quoting enclave, chained to Intel's root%s", errSuffix(err))
+	at := qe.GetAttributes()
+	r.add(hex.EncodeToString(qe.GetMrSigner()) == tdqeSigner && qe.GetIsvProdId() == tdqeProduct && len(at) == 16 && at[0]&2 == 0,
+		"the quoting enclave is Intel's, debugging off")
+	r.add(zero(td.GetMrSignerSeam()) && zero(td.GetSeamAttributes()), "the TDX module is Intel's, debugging off")
+	// bits 0-7 of TD ATTRIBUTES (TUD): any of them set makes the TD's memory readable to the host
+	attrs := td.GetTdAttributes()
+	r.add(len(attrs) == 8 && attrs[0] == 0, "TD attributes: debugging off")
+	rd := td.GetReportData()
+	r.add(len(rd) == 64 && bytes.Equal(rd[:32], attest.QualifyingData(exp.Nonce)), "quote is %s: REPORT_DATA starts with SHA-256(nonce)", exp.fresh())
+	r.add(len(rd) == 64 && bytes.Equal(rd[32:], value), "REPORT_DATA covers the measurements")
+
+	// 3. The boot chain: MRTD and the RTMRs mean something only when pinned.
+	mrtd := hex.EncodeToString(td.GetMrTd())
+	if len(exp.TDXMeasurements) == 0 {
+		r.note("warn", "launch measurement (MRTD) %s not pinned (the cloud's guest firmware; pin with --tdx-measurement)", mrtd)
+	} else {
+		ok := false
+		for _, m := range exp.TDXMeasurements {
+			ok = ok || strings.EqualFold(m, mrtd)
+		}
+		r.add(ok, "launch measurement (MRTD) %s is an accepted one", mrtd)
+	}
+	rtmrs := td.GetRtmrs()
+	for i, v := range rtmrs {
+		if _, ok := exp.RTMRs[i]; !ok {
+			r.note("info", "RTMR%d %x not pinned", i, v)
+		}
+	}
+	for i, want := range exp.RTMRs {
+		r.add(i >= 0 && i < len(rtmrs) && strings.EqualFold(hex.EncodeToString(rtmrs[i]), want), "RTMR%d equals the pinned value", i)
+	}
+
+	// 4. What only Intel's collateral says.
+	if c := exp.TDXCollateral; c == nil {
+		r.note("warn", "TCB status NOT checked: whether this platform's firmware and TDX module are up to date, and whether its certificates were revoked, takes Intel's collateral (--fetch-certs)")
+	} else {
+		day := c.Fetched.Local().Format(time.DateOnly)
+		o := tdxOptions(exp, now, c.Fetched)
+		o.Getter, o.GetCollateral, o.CheckRevocations, o.DisableTcbStatusCheck = c, true, true, true
+		err = tdxverify.TdxQuote(quote, o)
+		if r.add(err == nil, "Intel's collateral of %s: signed by Intel, no certificate revoked, enclave and module as it names them%s", day, errSuffix(err)) {
+			o = tdxOptions(exp, now, c.Fetched)
+			o.Getter, o.GetCollateral, o.CheckRevocations = c, true, true
+			err = tdxverify.TdxQuote(quote, o)
+			r.add(err == nil, "TCB status: platform, TDX module and quoting enclave up to date as of %s%s", day, errSuffix(err))
+		}
+	}
+	if len(attrs) == 8 {
+		r.note("info", "TDX: TEE TCB SVN %x, TD attributes %016x", td.GetTeeTcbSvn(), binary.LittleEndian.Uint64(attrs))
+	}
+
+	// 5. What was measured against what the client expects.
+	verifyExpectations(r, ev, exp)
+}
+
+// tdxOptions: certificates of the quote as of now, collateral as of the day it
+// was fetched; no network.
+func tdxOptions(exp Expect, now, fetched time.Time) *tdxverify.Options {
+	return &tdxverify.Options{
+		Getter:       &TDXCollateral{}, // answers nothing
+		TrustedRoots: exp.tdxRoots,     // nil: Intel's, embedded in go-tdx-guest
+		Now:          &tdxverify.TimeSet{PckCertChain: now, TcbInfo: fetched, QeIdentity: fetched, PckCrl: fetched, RootCaCrl: fetched},
+	}
+}
+
+// tdxPins is the TDX part of Expect.
+type tdxPins struct {
+	// TDXMeasurements: accepted launch measurements (MRTD, hex, 48 bytes) of
+	// a TDX guest. Empty: not pinned, reported with a warning.
+	TDXMeasurements []string
+	// RTMRs: pinned values of a TDX guest's runtime registers (index -> hex).
+	RTMRs map[int]string
+	// TDXCollateral: Intel's collateral for the quote's platform. nil: the
+	// TCB status and revocation are not checked, and a warning says so.
+	TDXCollateral *TDXCollateral
+	// tdxRoots replaces Intel's root (tests with a test-only signer).
+	tdxRoots *x509.CertPool
+}

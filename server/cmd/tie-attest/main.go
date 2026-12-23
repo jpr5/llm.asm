@@ -13,7 +13,10 @@
 // Over https the server's measured TLS key must be the key of the
 // connection the evidence came over. Expectations: --engine-sha256 H,
 // --server-sha256 H, --snp-measurement H (repeatable), --pcr N=H
-// (repeatable), --allow-no-platform, --fetch-certs; for the bare-metal
+// (repeatable), --allow-no-platform, --fetch-certs; for Intel TDX,
+// --tdx-measurement H and --rtmr N=H (repeatable) and --collateral FILE, and
+// --fetch-certs fetches Intel's collateral, without which the TCB status is
+// not checked (a warning says so; tdx.go); for the bare-metal
 // image, --efi BOOTX64.EFI or --image-digest H (repeatable; PCR 4) and
 // --config LLM.CFG (one without token=: the image refuses a token in its
 // measured LLM.CFG and reads TIE_TOKEN from the user data). With --fetch-certs and --save, a VCEK fetched from AMD
@@ -56,6 +59,7 @@ type common struct {
 	config                   string
 	noPlatform, fetch        bool
 	jsonOut                  bool
+	tdx                      tdxFlags
 }
 
 func (c *common) flags(fs *flag.FlagSet) {
@@ -65,11 +69,12 @@ func (c *common) flags(fs *flag.FlagSet) {
 	fs.Var(&c.snp, "snp-measurement", "accepted SEV-SNP launch measurement, hex (repeatable)")
 	fs.Var(&c.pcrs, "pcr", "pinned PCR value N=HEX (repeatable)")
 	fs.BoolVar(&c.noPlatform, "allow-no-platform", false, "accept evidence without a platform report (a TPM simulator; proves nothing about hardware)")
-	fs.BoolVar(&c.fetch, "fetch-certs", false, "fetch a missing VCEK from AMD's key distribution service")
+	fs.BoolVar(&c.fetch, "fetch-certs", false, "fetch a missing VCEK from AMD's key distribution service; Intel TDX: fetch Intel's collateral and check the TCB status and revocation")
 	fs.BoolVar(&c.jsonOut, "json", false, "print the checks as JSON")
 	fs.Var(&c.efis, "efi", "bare metal: the BOOTX64.EFI expected in PCR 4 (repeatable)")
 	fs.Var(&c.images, "image-digest", "bare metal: accepted Authenticode sha256 of BOOTX64.EFI, hex (repeatable)")
 	fs.StringVar(&c.config, "config", "", "bare metal: the expected LLM.CFG")
+	c.tdx.flags(fs)
 }
 
 func (c *common) expect(nonce []byte) (verify.Expect, error) {
@@ -250,6 +255,9 @@ func cmdVerify(args []string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if err := c.tdx.expect(&exp, &ev, "", c.fetch); err != nil {
+		return false, err
+	}
 	https := strings.HasPrefix(strings.ToLower(base), "https://")
 	if https {
 		exp.TLSKey = hex.EncodeToString(cl.peer)
@@ -263,6 +271,9 @@ func cmdVerify(args []string) (bool, error) {
 		os.MkdirAll(*save, 0o755)
 		os.WriteFile(filepath.Join(*save, "evidence.json"), raw, 0o644)
 		os.WriteFile(filepath.Join(*save, "nonce.hex"), []byte(hex.EncodeToString(nonce)+"\n"), 0o644)
+		if err := saveCollateral(*save, exp.TDXCollateral); err != nil {
+			return false, err
+		}
 		if https {
 			os.WriteFile(filepath.Join(*save, "tls-key.hex"), []byte(exp.TLSKey+"\n"), 0o644)
 		}
@@ -309,6 +320,9 @@ func cmdOffline(args []string) (bool, error) {
 		return false, err
 	}
 	exp.TLSKey = strings.TrimSpace(*tlsKey)
+	if err := c.tdx.expect(&exp, &ev, filepath.Dir(*evFile), c.fetch); err != nil {
+		return false, err
+	}
 	res := verify.Verify(&ev, exp)
 	show("attestation "+*evFile, res)
 	ok := res.OK()
@@ -323,7 +337,7 @@ func cmdReceipt(args []string) (bool, error) {
 	recFile := fs.String("receipt", "", "the receipt, or the whole answer that carried it")
 	evFile := fs.String("evidence", "", "the directory verify --save wrote, or an evidence file, of the server start that made the receipt")
 	reqFile := fs.String("request", "", "the request body as sent: checked against the receipt")
-	at := fs.String("at", "", "check AMD's certificates as of this day (YYYY-MM-DD), the day the evidence was saved, when one has expired since; default now")
+	at := fs.String("at", "", "check the CPU vendor's certificates as of this day (YYYY-MM-DD), the day the evidence was saved, when one has expired since; default now")
 	fs.Parse(args)
 	jsonOut = c.jsonOut
 	if *recFile == "" || *evFile == "" {
@@ -358,6 +372,9 @@ func cmdReceipt(args []string) (bool, error) {
 		if exp.Now, err = time.Parse(time.DateOnly, *at); err != nil {
 			return false, fmt.Errorf("--at %q: want YYYY-MM-DD", *at)
 		}
+	}
+	if err := c.tdx.expect(&exp, &ev, filepath.Dir(*evFile), c.fetch); err != nil {
+		return false, err
 	}
 	res := verify.VerifyReceipt(rec, request, &ev, exp)
 	show("receipt "+*recFile+", evidence "+*evFile, res)

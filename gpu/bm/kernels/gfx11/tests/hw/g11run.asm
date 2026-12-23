@@ -36,7 +36,7 @@ extern enc_init, enc_upload_code, enc_begin, enc_slot, enc_end, enc_run, ops_qmd
 extern gfx11_code_start, gfx11_code_end
 
 global _start, fam_alloc, fam_dma, fam_submit, fam_wait
-global ops_ctx, ops_mode, ops_many, t_find, gpu_fill_qmd_base_g11
+global ops_ctx, ops_mode, ops_why, ops_many, t_find, gpu_fill_qmd_base_g11
 
 section .text
 _start:
@@ -662,6 +662,7 @@ s_failed:   db " failed", 10, 0
 s_nl:       db 10, 0
 align 4
 ops_mode:   dd PM_FAST
+ops_why:    dq 0                        ; (the pack's reason for a refusal)
 ops_many:   dd 0
 
 section .bss

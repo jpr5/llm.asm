@@ -2,7 +2,7 @@
 
 What changed for people running TIE, newest first.  Downloads and image ids for each version: [releases](https://github.com/jpr5/llm.asm/releases).
 
-## v0.8.4
+## v0.8.4 (December 23, 2026)
 
 **Upgrade `tie verify` first.**  From v0.6.2 to v0.8.3 it could pass without checking some of the values you gave it: `--pcr`, and on AWS and Google Cloud `--efi`, `--image-digest` and `--config`.  Now every value is checked, or the command fails and says why.
 

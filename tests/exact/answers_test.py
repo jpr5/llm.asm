@@ -53,6 +53,15 @@ texts = {"m": model(["x86-64", "nvidia"], None)}
 texts2 = copy.deepcopy(changed)
 for a in two["m"]["answers"].values():
     a.update(prompt_sha256="p", logprobs_sha256="l")
+arm, x86 = model(["arm64"]), model(["x86-64"])
+ok(A.model_state(A.merged(arm, x86)) == "covered" and A.merged(None, x86) == x86, "merge: two engines agree")
+ok(A.merged(A.merged(arm, x86), x86) == A.merged(arm, x86), "merge: twice is once")
+other = copy.deepcopy(x86)
+other["answers"]["a"] = answer("z", [1, 3])
+m = A.merged(arm, other)
+ok(A.model_state(m) == "disputed" and m["answers"] == arm["answers"] and A.confirmed(m, "a") == ["arm64"] and A.confirmed(m, "b") == ["arm64", "x86-64"],
+   "merge: two engines differ")
+ok(A.merged(arm, model(["x86-64"], v="0.2"))["arithmetic"] == "tie-exact/0.2", "merge: a later version replaces")
 L = lambda ms: A.answer_lines(REQ, ms)
 for what, ms, lock, now, base, good in (
         ("as recorded", two, L(two), "0.1", None, True),

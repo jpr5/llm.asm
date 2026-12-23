@@ -18,6 +18,12 @@
       writes the answers of this engine: for models without answers, or with
       those of an earlier arithmetic version. It never replaces an answer of
       the current one.
+  answers.py merge DIR [DIR ...]
+      each DIR a copy of answers/recorded in which another engine recorded or
+      compared: an answer both have gets the engines of both, one they
+      differ in is noted as disputed (exit status 1).
+  answers.py changes
+      which answers are not those of the version before (answers/versions)
   answers.py list [--markdown]
       the families: which engines have an exact mode for them, and the state
   answers.py check [--base REF]
@@ -31,6 +37,7 @@ Exit status: 0 all compared answers match, 1 one does not, 2 nothing could be
 compared (or, for check, 1 with the reasons).
 """
 import argparse
+import copy
 import datetime
 import glob
 import hashlib
@@ -429,7 +436,7 @@ class Local:
                                   + (["-threads", str(a.threads)] if a.threads else []), env=env, stdout=self.err, stderr=self.err)
         self.url = "http://" + addr
         t = time.time()
-        while time.time() - t < 600 and self.p.poll() is None:
+        while time.time() - t < 1800 and self.p.poll() is None:
             try:
                 urllib.request.urlopen(self.url + "/readyz", timeout=5).close()
                 return
@@ -624,6 +631,62 @@ def record(a):
     return bad
 
 
+def merged(m, o):
+    """The model's file m with what o, the same file from another machine, has beside it; m None: o."""
+    if m is None or m["arithmetic"] != o["arithmetic"]:
+        return copy.deepcopy(o)
+    m = copy.deepcopy(m)
+    for r, a in o["answers"].items():
+        m["answers"].setdefault(r, a)
+    same = [r for r, a in o["answers"].items() if m["answers"][r] == a]
+    for e in o["engines"]:
+        good, bad = [r for r in e["answers"] if r in same], [r for r in e["answers"] if r not in same]
+        if good and e not in m["engines"]:
+            add_entry(m, dict(e, answers=good))
+        if bad and dict(e, answers=bad) not in m.get("disputed", []):
+            m.setdefault("disputed", []).append(dict(e, answers=bad))
+    m.setdefault("disputed", []).extend(d for d in o.get("disputed", []) if d not in m.get("disputed", []))
+    if not m["disputed"]:
+        del m["disputed"]
+    return m
+
+
+def merge(a):
+    _, _, models = load()
+    now, bad = current(), 0
+    for name in models:
+        m = models[name] if models[name]["arithmetic"] == now else None
+        for d in a.dir:
+            p = os.path.join(d, name + ".json")
+            if os.path.exists(p):
+                o = json.load(open(p, encoding="utf-8"))
+                if o["arithmetic"] == now:
+                    m = merged(m, o)
+        if m:
+            save(name, m)
+            bad |= "disputed" in m
+            print("%-40s %-10s %s" % (name, model_state(m), ", ".join(sorted({e["kind"] for e in m["engines"]}))))
+        else:
+            print("%-40s not recorded for %s" % (name, now))
+    seal()
+    return int(bad)
+
+
+def changes(a):
+    now, lines = current().split("/")[1], parse_lock(open(os.path.join(HERE, "answers/versions")).read())
+    earlier = [l[0] for l in lines if l[0] != now]
+    if not earlier:
+        raise Refused("no answers of an earlier version")
+    was, have = {l[1:3]: l[4] for l in lines if l[0] == earlier[-1]}, {l[1:3]: l[4] for l in lines if l[0] == now}
+    both = [k for k in have if k in was]
+    diff = [k for k in both if have[k] != was[k]]
+    for k in diff:
+        print("changed since %s: %s %s" % ((earlier[-1],) + k))
+    print("%s: %d answers, %d the same bytes as in %s, %d changed, %d new; %d of %s not recorded again" % (
+        now, len(have), len(both) - len(diff), earlier[-1], len(diff), len(have) - len(both), len([k for k in was if k not in have]), earlier[-1]))
+    return 0
+
+
 def main(argv):
     if argv[:1] == ["--tee"]:
         return tee(argv[1:])
@@ -650,13 +713,15 @@ def main(argv):
         p.add_argument("--date")
     c = sub.add_parser("check")
     c.add_argument("--base")
+    sub.add_parser("merge").add_argument("dir", nargs="+")
+    sub.add_parser("changes")
     sub.add_parser("list").add_argument("--markdown", action="store_true")
     sub.add_parser("seal")
     a = ap.parse_args(argv)
     try:
         if a.cmd in ("run", "record") and a.add and not a.where:
             raise Refused("--add needs --where")
-        return {"run": run, "record": record, "check": check, "list": listing, "seal": lambda _: seal()}[a.cmd](a) or 0
+        return {"run": run, "record": record, "merge": merge, "changes": changes, "check": check, "list": listing, "seal": lambda _: seal()}[a.cmd](a) or 0
     except Refused as e:
         print("NOT COMPARED: %s" % e, file=sys.stderr)
         return 2

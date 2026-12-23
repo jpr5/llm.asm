@@ -42,7 +42,7 @@ From 1 on, each version also gets security fixes for a time after the next one i
 | Version | First release | What changed |
 |---|---|---|
 | 0.1 | 0.8.0 | the first numbered version: the arithmetic in this file. Releases 0.8.0 to 0.8.3 have it too, but for ARM64 on Mamba-2 hybrids (above); they were made before the number and give no receipts |
-| 0.2 | the one after 0.8.5 | one rule for values that are too small to matter (["Too small"](#too-small)); an answer ends with an error where the model's output is not finite; every token of a request that generates nothing reads the prompt's rows (in 0.1 some read the other ones, which mattered for files with Q6_K tensors); sampling never picks a token of probability 0, and a temperature near 0 is greedy; `exp` in binary64 over its whole range |
+| 0.2 | the one after 0.8.6 | one rule for values that are too small to matter (["Too small"](#too-small)); an answer ends with an error where the model's output is not finite; every token of a request that generates nothing reads the prompt's rows (in 0.1 some read the other ones, which mattered for files with Q6_K tensors); no exception for the Apple GPU: every step gives the bytes below, subnormals included |
 
 A change that can change exact mode's output bytes, in the arithmetic or in which rows a file's matrices are read from, takes the next number, unless it only [corrects an error](#corrections-to-01):
 
@@ -470,7 +470,7 @@ An answer that one kind of engine gave is a **candidate**: it can hold that engi
 - the version is a whole number and a family is not covered,
 - the table below is not up to date.
 
-After a new version: `answers.py record` with one engine, `answers.py run --add` with another.
+After a new version: `answers.py record` with one engine, `answers.py run --add` with another. Or the workflow "Exact answers" (`.github/workflows/exact-answers.yml`), started by hand: it records them on an x86-64 and an ARM64 machine of GitHub's, puts both together (`answers.py merge`), and lists what is not the earlier version's (`answers.py changes`); its artifact is the folder to commit. A file above 13 GB has to be named, and runs there with swap.
 
 "Yes" under a GPU: its engine has exact mode for the family. What the images and containers serve is in [MODELS.md](MODELS.md#which-models-run-where). `answers.py list` prints this table.
 

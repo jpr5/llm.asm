@@ -1,0 +1,242 @@
+MR_NOTE The model rules both CPU loaders are assembled from: shared/gguf.asm (NASM) and aarch64/gguf.s (GAS).
+MR_NOTE Every line is a macro call that either assembler reads. A loader defines the macros, sets MR_PASS and
+MR_NOTE includes this file once per pass: numbers, texts, pointers, and one pass per layer program. A rule
+MR_NOTE is here once. How an architecture carries it out (kernels, layouts, reading) is in the loader.
+MR_NOTE Text of a note: no quotes, no semicolons. The last argument of a name is the x86 build that knows it:
+MR_NOTE 1 build/asm-llm, 2 build/asm-llm-qwen35, 3 both. The ARM64 engine is one build and knows all.
+
+MR_NOTE ---- tensor types: name, GGUF number, weights per block, bytes per block, 1: a matrix may have it ----
+MR_TYPE F32,    0,  32,  128, 1
+MR_TYPE F16,    1,  32,  64,  1
+MR_TYPE Q4_0,   2,  32,  18,  0
+MR_TYPE Q4_1,   3,  32,  20,  0
+MR_TYPE Q5_0,   6,  32,  22,  1
+MR_TYPE Q5_1,   7,  32,  24,  1
+MR_TYPE Q8_0,   8,  32,  34,  1
+MR_TYPE Q2_K,   10, 256, 84,  1
+MR_TYPE Q3_K,   11, 256, 110, 1
+MR_TYPE Q4_K,   12, 256, 144, 1
+MR_TYPE Q5_K,   13, 256, 176, 1
+MR_TYPE Q6_K,   14, 256, 210, 1
+MR_TYPE IQ4_NL, 20, 32,  18,  1
+MR_TYPE IQ4_XS, 23, 256, 136, 1
+MR_TYPE BF16,   30, 32,  64,  1
+MR_TYPE MXFP4,  39, 32,  17,  0
+
+MR_NOTE ---- limits: experts, experts per token, expert width (moe.inc, gemma.inc, gptoss.inc on both) ----
+MR_LIMIT MOE_MAX_E, 512
+MR_LIMIT MOE_MAX_K, 16
+MR_LIMIT MOE_MAX_F, 2048
+MR_LIMIT GM_MAX_E,  256
+MR_LIMIT GM_MAX_K,  16
+MR_LIMIT GO_MAX_E,  256
+MR_LIMIT GO_MAX_K,  16
+MR_LIMIT GO_MAX_F,  4096
+MR_NOTE the longest string taken from a file
+MR_LIMIT GG_MAX_STR, 0x100000
+
+MR_NOTE ---- tensors of a layer: id (K_*), the name after blk.N. ----
+MR_KIND ATTN_NORM, "attn_norm.weight", 3
+MR_KIND Q_NORM,    "attn_q_norm.weight", 3
+MR_KIND K_NORM,    "attn_k_norm.weight", 3
+MR_KIND FFN_NORM,  "ffn_norm.weight", 3
+MR_KIND Q,         "attn_q.weight", 3
+MR_KIND K,         "attn_k.weight", 3
+MR_KIND V,         "attn_v.weight", 3
+MR_KIND O,         "attn_output.weight", 3
+MR_KIND GATE,      "ffn_gate.weight", 3
+MR_KIND UP,        "ffn_up.weight", 3
+MR_KIND DOWN,      "ffn_down.weight", 3
+MR_KIND POST_NORM, "post_attention_norm.weight", 3
+MR_KIND QKV,       "attn_qkv.weight", 3
+MR_KIND AGATE,     "attn_gate.weight", 3
+MR_KIND SSM_OUT,   "ssm_out.weight", 3
+MR_KIND CONV,      "ssm_conv1d.weight", 3
+MR_KIND SSM_A,     "ssm_a", 3
+MR_KIND DT,        "ssm_dt.bias", 3
+MR_KIND SSM_NORM,  "ssm_norm.weight", 3
+MR_KIND BETA,      "ssm_beta.weight", 3
+MR_KIND ALPHA,     "ssm_alpha.weight", 3
+MR_KIND BQ,        "attn_q.bias", 3
+MR_KIND BK,        "attn_k.bias", 3
+MR_KIND BV,        "attn_v.bias", 3
+MR_KIND ROUTER,    "ffn_gate_inp.weight", 3
+MR_KIND GATE_EXPS, "ffn_gate_exps.weight", 3
+MR_KIND UP_EXPS,   "ffn_up_exps.weight", 3
+MR_KIND DOWN_EXPS, "ffn_down_exps.weight", 3
+MR_KIND GATE_SH,   "ffn_gate_shexp.weight", 2
+MR_KIND UP_SH,     "ffn_up_shexp.weight", 3
+MR_KIND DOWN_SH,   "ffn_down_shexp.weight", 3
+MR_KIND SHG,       "ffn_gate_inp_shexp.weight", 2
+MR_KIND POST_FFW,  "post_ffw_norm.weight", 1
+MR_KIND OSCALE,    "layer_output_scale.weight", 1
+MR_KIND GRSCALE,   "ffn_gate_inp.scale", 1
+MR_KIND GU_EXPS,   "ffn_gate_up_exps.weight", 1
+MR_KIND DSCALE,    "ffn_down_exps.scale", 1
+MR_KIND PRE2,      "pre_ffw_norm_2.weight", 1
+MR_KIND POST1,     "post_ffw_norm_1.weight", 1
+MR_KIND POST2,     "post_ffw_norm_2.weight", 1
+MR_KIND PGATE,     "inp_gate.weight", 1
+MR_KIND PPROJ,     "proj.weight", 1
+MR_KIND PNORM,     "post_norm.weight", 1
+MR_KIND BA,        "ssm_ba.weight", 2
+MR_KIND SSMIN,     "ssm_in.weight", 3
+MR_KIND OBIAS,     "attn_output.bias", 1
+MR_KIND SINKS,     "attn_sinks.weight", 1
+MR_KIND RBIAS,     "ffn_gate_inp.bias", 1
+MR_KIND GBIAS,     "ffn_gate_exps.bias", 1
+MR_KIND UBIAS,     "ffn_up_exps.bias", 1
+MR_KIND DBIAS,     "ffn_down_exps.bias", 1
+MR_KIND CONV_B,    "ssm_conv1d.bias", 1
+MR_KIND SSM_D,     "ssm_d", 1
+MR_KIND PROBS_B,   "exp_probs_b.bias", 1
+MR_KIND HCAN,      "hc_attn_norm.weight", 2
+MR_KIND HCAD,      "hc_attn_down_inject.weight", 2
+MR_KIND HCAU,      "hc_attn_up.weight", 2
+MR_KIND HCFN,      "hc_ffn_norm.weight", 2
+MR_KIND HCFD,      "hc_ffn_down_inject.weight", 2
+MR_KIND HCFU,      "hc_ffn_up.weight", 2
+MR_KIND QKVG,      "attn_qkv_gate.weight", 2
+MR_KIND BAQ4,      "ssm_beta_alpha.weight", 2
+MR_KIND IKN,       "indexer.k_norm.weight", 2
+MR_KIND IKP,       "indexer.k_proj.weight", 2
+MR_KIND IQN,       "indexer.q_norm.weight", 2
+MR_KIND IQP,       "indexer.q_proj.weight", 2
+MR_KIND PCONV,     "ple_conv1d.weight", 2
+MR_KIND PKEY,      "ple_key.weight", 2
+MR_KIND PNC,       "ple_norm_conv.weight", 2
+MR_KIND PNK,       "ple_norm_key.weight", 2
+MR_KIND PNQ,       "ple_norm_query.weight", 2
+MR_KIND PVAL,      "ple_value.weight", 2
+
+MR_NOTE ---- metadata keys, in the order of their numbers (KEY_*). MR_NINE: the names every family has under its
+MR_NOTE own prefix. MR_KEYS9: a family with that prefix, KEY_id + 1 to KEY_id + 9 ----
+MR_NINE ".block_count", ".context_length", ".embedding_length", ".feed_forward_length", ".attention.head_count", ".attention.head_count_kv", ".attention.key_length", ".attention.layer_norm_rms_epsilon", ".rope.freq_base"
+MR_KEY ARCH,         "general.architecture", 3
+MR_KEYS9 QWEN3,   "qwen3", 3
+MR_KEY TOK_MODEL,    "tokenizer.ggml.model", 3
+MR_KEY TOKENS,       "tokenizer.ggml.tokens", 3
+MR_KEY TOK_TYPES,    "tokenizer.ggml.token_type", 3
+MR_KEY MERGES,       "tokenizer.ggml.merges", 3
+MR_KEY TEMPLATE,     "tokenizer.chat_template", 3
+MR_KEY ALIGN,        "general.alignment", 3
+MR_KEY Q35_FIRST,    "qwen35.ssm.conv_kernel", 3
+MR_KEY Q35_FIRST_1,  "qwen35.ssm.state_size", 3
+MR_KEY Q35_FIRST_2,  "qwen35.ssm.group_count", 3
+MR_KEY Q35_FIRST_3,  "qwen35.ssm.time_step_rank", 3
+MR_KEY Q35_FIRST_4,  "qwen35.ssm.inner_size", 3
+MR_KEY Q35_FIRST_5,  "qwen35.full_attention_interval", 3
+MR_KEY Q35_FIRST_6,  "qwen35.rope.dimension_count", 3
+MR_KEYS9 ALIAS,   "qwen35", 3
+MR_KEYS9 LLAMA,   "llama", 3
+MR_KEYS9 QWEN2,   "qwen2", 3
+MR_KEY PRE,          "tokenizer.ggml.pre", 3
+MR_KEY SCALE,        "llama.rope.scaling.type", 3
+MR_KEY SCALE_1,      "qwen2.rope.scaling.type", 3
+MR_KEY SCORES,       "tokenizer.ggml.scores", 3
+MR_KEY BOS,          "tokenizer.ggml.bos_token_id", 3
+MR_KEY ADDBOS,       "tokenizer.ggml.add_bos_token", 3
+MR_KEY ADDSP,        "tokenizer.ggml.add_space_prefix", 3
+MR_KEY GROPE,        "granite.rope.scaling.type", 3
+MR_KEY GSCALE,       "granite.embedding_scale", 3
+MR_KEY GSCALE_1,     "granite.residual_scale", 3
+MR_KEY GSCALE_2,     "granite.attention.scale", 3
+MR_KEY GSCALE_3,     "granite.logit_scale", 3
+MR_KEYS9 GRANITE, "granite", 3
+MR_KEY PHI3S,        "phi3.rope.scaling.type", 3
+MR_KEY PHI3X,        "phi3.rope.dimension_count", 3
+MR_KEY PHI3X_1,      "phi3.rope.scaling.attn_factor", 3
+MR_KEY PHI3X_2,      "phi3.rope.scaling.original_context_length", 3
+MR_KEYS9 PHI3,    "phi3", 3
+MR_KEY MOE,          "qwen35moe.ssm.conv_kernel", 2
+MR_KEY MOE_1,        "qwen35moe.ssm.state_size", 2
+MR_KEY MOE_2,        "qwen35moe.ssm.group_count", 2
+MR_KEY MOE_3,        "qwen35moe.ssm.time_step_rank", 2
+MR_KEY MOE_4,        "qwen35moe.ssm.inner_size", 2
+MR_KEY MOE_5,        "qwen35moe.full_attention_interval", 2
+MR_KEY MOE_6,        "qwen35moe.rope.dimension_count", 2
+MR_KEYS9 MOE9,    "qwen35moe", 2
+MR_KEY MOE_X,        "qwen35moe.expert_count", 2
+MR_KEY MOE_X_1,      "qwen35moe.expert_used_count", 2
+MR_KEY MOE_X_2,      "qwen35moe.expert_feed_forward_length", 2
+MR_KEY MOE_X_3,      "qwen35moe.expert_shared_feed_forward_length", 2
+MR_KEYS9 GEMMA,   "gemma4", 1
+MR_KEY GEMMAX,       "gemma4.attention.key_length_swa", 1
+MR_KEY GEMMAX_1,     "gemma4.attention.value_length_swa", 1
+MR_KEY GEMMAX_2,     "gemma4.attention.value_length", 1
+MR_KEY GEMMAX_3,     "gemma4.rope.freq_base_swa", 1
+MR_KEY GEMMAX_4,     "gemma4.rope.dimension_count", 1
+MR_KEY GEMMAX_5,     "gemma4.rope.dimension_count_swa", 1
+MR_KEY GEMMAX_6,     "gemma4.attention.sliding_window", 1
+MR_KEY GEMMAX_7,     "gemma4.attention.sliding_window_pattern", 1
+MR_KEY GEMMAX_8,     "gemma4.final_logit_softcapping", 1
+MR_KEY GEMMAX_9,     "gemma4.embedding_length_per_layer_input", 1
+MR_KEY GEMMAX_10,    "gemma4.attention.shared_kv_layers", 1
+MR_KEY GEMMAX_11,    "gemma4.expert_count", 1
+MR_KEY GEMMAX_12,    "gemma4.expert_used_count", 1
+MR_KEY GEMMAX_13,    "gemma4.expert_feed_forward_length", 1
+MR_KEYS9 GO,      "gpt-oss", 1
+MR_KEY GOX,          "gpt-oss.expert_count", 1
+MR_KEY GOX_1,        "gpt-oss.expert_used_count", 1
+MR_KEY GOX_2,        "gpt-oss.expert_feed_forward_length", 1
+MR_KEY GOX_3,        "gpt-oss.attention.sliding_window", 1
+MR_KEY GOX_4,        "gpt-oss.rope.scaling.type", 1
+MR_KEY GOX_5,        "gpt-oss.rope.scaling.factor", 1
+MR_KEY GOX_6,        "gpt-oss.rope.scaling.original_context_length", 1
+MR_KEY GOX_7,        "gpt-oss.rope.scaling.yarn_beta_fast", 1
+MR_KEY GOX_8,        "gpt-oss.rope.scaling.yarn_beta_slow", 1
+MR_KEY GOX_9,        "gpt-oss.attention.value_length", 1
+MR_KEYS9 GH9,     "granitehybrid", 1
+MR_KEY GHS,          "granitehybrid.embedding_scale", 1
+MR_KEY GHS_1,        "granitehybrid.residual_scale", 1
+MR_KEY GHS_2,        "granitehybrid.attention.scale", 1
+MR_KEY GHS_3,        "granitehybrid.logit_scale", 1
+MR_KEY GHSSM,        "granitehybrid.ssm.conv_kernel", 1
+MR_KEY GHSSM_1,      "granitehybrid.ssm.state_size", 1
+MR_KEY GHSSM_2,      "granitehybrid.ssm.group_count", 1
+MR_KEY GHSSM_3,      "granitehybrid.ssm.time_step_rank", 1
+MR_KEY GHSSM_4,      "granitehybrid.ssm.inner_size", 1
+MR_KEY GHE,          "granitehybrid.expert_count", 1
+MR_KEY GHR,          "granitehybrid.rope.scaling.finetuned", 1
+MR_KEY YARN,         "qwen3.rope.scaling.type", 1
+MR_KEY YARN_1,       "qwen3.rope.scaling.factor", 1
+MR_KEY YARN_2,       "qwen3.rope.scaling.original_context_length", 1
+MR_KEY GHX,          "granitehybrid.expert_used_count", 1
+MR_KEY GHX_1,        "granitehybrid.expert_feed_forward_length", 1
+MR_KEY GHX_2,        "granitehybrid.expert_shared_feed_forward_length", 1
+MR_KEY GHX_3,        "granitehybrid.expert_weights_norm", 1
+MR_KEY GHX_4,        "granitehybrid.expert_weights_scale", 1
+MR_KEY Q4X,          "qwen35moe.hyper_connection.count", 2
+MR_KEY Q4X_1,        "qwen35moe.hyper_connection.low_rank", 2
+MR_KEY Q4X_2,        "qwen35moe.attention.indexer.head_count", 2
+MR_KEY Q4X_3,        "qwen35moe.attention.indexer.key_length", 2
+MR_KEY Q4X_4,        "qwen35moe.attention.indexer.top_k", 2
+MR_KEY Q4X_5,        "qwen35moe.ple.ngram_size", 2
+MR_KEY Q4X_6,        "qwen35moe.ple.heads_per_ngram", 2
+MR_KEY Q4X_7,        "qwen35moe.ple.conv_kernel", 2
+MR_KEY Q4X_8,        "qwen35moe.ple.eos_token_id", 2
+MR_KEY Q4X_9,        "qwen35moe.embedding_length_per_layer_input", 2
+MR_KEY Q4X_10,       "qwen35moe.nextn_predict_layers", 2
+MR_KEY Q4X_11,       "qwen35moe.ple.layers", 2
+MR_KEY Q4X_12,       "qwen35moe.ple.layer_multipliers", 2
+MR_KEY Q4X_13,       "qwen35moe.ple.head_offsets", 2
+MR_KEY Q4X_14,       "qwen35moe.ple.head_vocab_sizes", 2
+MR_KEY Q4X_15,       "qwen35moe.attention.compress_ratios", 2
+MR_KEY Q4X_16,       "qwen35moe.attention.recurrent_layers", 2
+
+MR_NOTE ---- chat templates the built-in one stands for: set, FNV-1a (64 bit) of the text, build ----
+MR_NOTE Qwen3: Qwen/Qwen3-0.6B-GGUF (4100 bytes), Unsloth (4761), Unsloth Qwen3-0.6B (4905),
+MR_NOTE ggml-org Qwen3-0.6B-GGUF (4168), Qwen/Qwen3-Embedding-0.6B-GGUF (4116)
+MR_TPL qwen3,  0x25c53352722a3ce6, 3
+MR_TPL qwen3,  0x16df8fc8bc7d0164, 3
+MR_TPL qwen3,  0xb54ff7c6019392bd, 3
+MR_TPL qwen3,  0x959a4551391a6549, 3
+MR_TPL qwen3,  0x2bfdb7aa9754484e, 3
+MR_NOTE Qwen3.5: Unsloth (7816 bytes). Qwen3.6-35B-A3B (8057) and Qwen3.5-35B-A3B (7817), Unsloth: thinking on
+MR_NOTE unless enable_thinking is false, Qwen3.6 with a developer role and two leading system messages merged
+MR_TPL qwen35, 0xec78de75eacfb478, 3
+MR_TPL qwen35, 0x77679534b83745d6, 2
+MR_TPL qwen35, 0x6092d7fdd32bf5d5, 2
+MR_NOTE Qwen4-35B-A3B, Unsloth: 11373 bytes, and 11670 with the prefilled think tag outside the generation mask
+MR_TPL qwen4,  0xae90f9368635a80a, 2
+MR_TPL qwen4,  0xd24d67eb409a8198, 2

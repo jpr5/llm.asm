@@ -50,12 +50,123 @@
         add     \reg, \reg, :lo12:\sym
 .endm
 
+// ----------------------------------------------------------------------------
+// shared/model_rules.inc, read once per pass (MR_PASS): the numbers here, the
+// texts and tables in .rodata.
+// ----------------------------------------------------------------------------
+        .equ    MR_NUM,         0               // GG_TYPE_*, K_*, KEY_*, the limits
+        .equ    MR_TEXT,        1               // the names
+        .equ    MR_KEYTAB,      2               // gg_keys, gg_suffixes: addresses
+        .equ    MR_KINDTAB,     3
+        .equ    MR_FMT,         4               // gg_mtypes: {type, MF_*}
+        .equ    MR_TYPENAMES,   5
+        .equ    MR_TPL_qwen3,   6               // the hashes of a template set
+        .equ    MR_TPL_qwen35,  7
+        .equ    MR_TPL_qwen4,   8
+.macro  MR_NOTE text:vararg
+.endm
+.macro  MR_TYPE id, num, weights, bytes, matrix
+        .if     MR_PASS == MR_NUM
+        .equ    GG_TYPE_\id, \num
+        .equ    MR_TB_\id, \bytes              // (gg_fmt_tab)
+        .equ    MR_TN_\id, \weights
+        .elseif MR_PASS == MR_FMT && \matrix
+        .byte   \num, MF_GG_\id
+        .elseif MR_PASS == MR_TYPENAMES
+        .byte   \num
+        .asciz  "\id"
+        .endif
+.endm
+.macro  MR_LIMIT id, value
+        .if     MR_PASS == MR_NUM
+        .equ    \id, \value
+        .endif
+.endm
+.macro  MR_KIND id, text, build
+        .if     MR_PASS == MR_NUM
+        .equ    K_\id, mr_kinds
+        .set    mr_kinds, mr_kinds + 1
+        .elseif MR_PASS == MR_TEXT
+mr_x_\id:
+        .asciz  "\text"
+        .elseif MR_PASS == MR_KINDTAB
+        .quad   mr_x_\id
+        .endif
+.endm
+.macro  MR_KEY id, text, build
+        .if     MR_PASS == MR_NUM
+        .equ    KEY_\id, mr_keys
+        .set    mr_keys, mr_keys + 1
+        .elseif MR_PASS == MR_TEXT
+mr_k_\id:
+        .asciz  "\text"
+        .elseif MR_PASS == MR_KEYTAB
+        .quad   mr_k_\id
+        .endif
+.endm
+.macro  MR_NINE a, b, c, d, e, f, g, h, i
+        .if     MR_PASS == MR_NUM
+        .macro  MR_NINE_TEXT id, prefix
+mr_k1_\id:
+        .ascii  "\prefix"
+        .asciz  "\a"
+mr_k2_\id:
+        .ascii  "\prefix"
+        .asciz  "\b"
+mr_k3_\id:
+        .ascii  "\prefix"
+        .asciz  "\c"
+mr_k4_\id:
+        .ascii  "\prefix"
+        .asciz  "\d"
+mr_k5_\id:
+        .ascii  "\prefix"
+        .asciz  "\e"
+mr_k6_\id:
+        .ascii  "\prefix"
+        .asciz  "\f"
+mr_k7_\id:
+        .ascii  "\prefix"
+        .asciz  "\g"
+mr_k8_\id:
+        .ascii  "\prefix"
+        .asciz  "\h"
+mr_k9_\id:
+        .ascii  "\prefix"
+        .asciz  "\i"
+        .endm
+        .endif
+.endm
+.macro  MR_KEYS9 id, prefix, build
+        .if     MR_PASS == MR_NUM
+        .equ    KEY_\id, mr_keys - 1
+        .set    mr_keys, mr_keys + 9
+        .elseif MR_PASS == MR_TEXT
+        MR_NINE_TEXT \id, "\prefix"
+        .elseif MR_PASS == MR_KEYTAB
+        .quad   mr_k1_\id, mr_k2_\id, mr_k3_\id, mr_k4_\id, mr_k5_\id
+        .quad   mr_k6_\id, mr_k7_\id, mr_k8_\id, mr_k9_\id
+        .endif
+.endm
+.macro  MR_TPL set, hash, build
+        .if     MR_PASS == MR_TPL_\set
+        .quad   \hash
+        .endif
+.endm
+.macro  MR_READ pass                            // one pass
+        .set    MR_PASS, \pass
+        .include "model_rules.inc"
+.endm
+        .set    mr_kinds, 0
+        .set    mr_keys, 0
+        MR_READ MR_NUM
+        .equ    TN_PER_LAYER,   mr_kinds
+        .equ    K_GROUTER,      K_ROUTER        // the router of gemma4 26B-A4B, gpt-oss, nemotron_h_moe
+        .equ    K_DN_EXPS,      K_DOWN_EXPS
+        .equ    KEY_GH,         KEY_GH9 + 1     // keys 1..9 under the granitehybrid prefix, then its scales, its
+                                                // ssm keys (as 16..20), expert_count, rope.scaling.finetuned
+
         .equ    GG_WIN,         0x400000        // read window: first half of the scratch buffer
-        .equ    GG_MAX_STR,     0x100000        // longest string taken from the file
-        .equ    GG_TYPE_F32,    0
-        .equ    GG_TYPE_Q8_0,   8
-        .equ    GG_TYPE_Q4_K,   12
-        .equ    GG_TYPE_Q6_K,   14
         // locals of gg_plan: the runs of the matrix being put together
         .equ    PL_RUNS,        0               // 4 x {file offset, rows, MF_*, bytes of a row in the file}
         .equ    PL_FMT,         128             // the engine's weight type for the runs (0 Q8_0, 2 Q4_K)
@@ -175,7 +286,6 @@
         .equ    TN_SEEN,        32              // 1 + number of dimensions
         .equ    TN_D2,          40
         .equ    TN_SIZE,        48
-        .equ    TN_PER_LAYER,   72
         .equ    TN_EMB,         MODEL_MAX_LAYERS * TN_PER_LAYER
         .equ    TN_ONORM,       TN_EMB + 1
         .equ    TN_OUT,         TN_EMB + 2      // output.weight (qwen3, llama, qwen2, granite: an untied LM head)
@@ -188,90 +298,13 @@
         .equ    TN_OHCD,        TN_EMB + 9      // output_hc_up (the hyper-connection mixer
         .equ    TN_OHCU,        TN_EMB + 10     // before the LM head)
         .equ    TN_COUNT,       TN_EMB + 11
-        // qwen4exp's tensor kinds (gg_suffixes 54..71)
-        .equ    K_HCAN,         54              // hc_attn_norm, hc_attn_down_inject, hc_attn_up
-        .equ    K_HCAD,         55
-        .equ    K_HCAU,         56
-        .equ    K_HCFN,         57              // hc_ffn_norm, hc_ffn_down_inject, hc_ffn_up
-        .equ    K_HCFD,         58
-        .equ    K_HCFU,         59
-        .equ    K_QKVG,         60              // attn_qkv_gate [dim, conv + value width]
-        .equ    K_BA,           61              // ssm_beta_alpha [dim, 2 Hv]: beta rows, then alpha rows
-        .equ    K_IKN,          62              // indexer.k_norm, k_proj, q_norm, q_proj
-        .equ    K_IKP,          63
-        .equ    K_IQN,          64
-        .equ    K_IQP,          65
-        .equ    K_PCONV,        66              // ple_conv1d (F16 [4, hc dim]), ple_key, ple_norm_conv,
-        .equ    K_PKEY,         67              // ple_norm_key, ple_norm_query, ple_value
-        .equ    K_PNC,          68
-        .equ    K_PNK,          69
-        .equ    K_PNQ,          70
-        .equ    K_PVAL,         71
-        .equ    KEY_Q4X,        174             // 174..190: qwen4exp's own keys (read as qwen35moe.*: g_q4k)
-        .equ    GG_TYPE_F16,    1
         .equ    KEY_REQUIRED,   0x7FFF          // keys 0..14
-        .equ    KEY_Q35_FIRST,  16              // keys 16..22: qwen35 only
-        .equ    KEY_ALIAS,      22              // key 22 + i is key i (1..9) under the qwen35 prefix
-        .equ    KEY_LLAMA,      31              // key 31 + i is key i (1..9) under the llama prefix
-        .equ    KEY_QWEN2,      40              // key 40 + i is key i (1..9) under the qwen2 prefix
-        .equ    KEY_PRE,        50              // tokenizer.ggml.pre (llama, qwen2, granite, phi3: required)
-        .equ    KEY_SCALE,      51              // 51, 52 (57, 71): llama / qwen2 (granite, phi3) .rope.scaling.type (refused unless none)
-        .equ    KEY_SCORES,     53              // 53..56: a SentencePiece vocabulary (gg_spm_tables)
-        .equ    KEY_BOS,        54
-        .equ    KEY_ADDBOS,     55
-        .equ    KEY_ADDSP,      56
-        .equ    KEY_GROPE,      57              // granite.rope.scaling.type (refused unless none)
-        .equ    KEY_GSCALE,     58              // 58..61: the four granite scales (granite only, required)
-        .equ    KEY_GRANITE,    61              // key 61 + i is key i (1..9) under the granite prefix
         .equ    TOK_BYTE,       6
-        .equ    KEY_PHI3S,      71              // phi3.rope.scaling.type
-        .equ    KEY_PHI3X,      72              // 72..74: phi3 rope.dimension_count, rope.scaling.attn_factor,
-                                                // rope.scaling.original_context_length
-        .equ    KEY_PHI3,       74              // key 74 + i is key i (1..9) under the phi3 prefix
         .equ    KEY_SEEN,       64              // keys from here on have no bit in GG_HAVE (never required)
-        .equ    KEY_MOE,        84              // 84..90: keys 16..22, 91..99: keys 1..9 under the qwen35moe prefix
-        .equ    KEY_MOE_X,      100             // 100..103: the qwen35moe expert keys (GG_MOEV)
-        .equ    KEY_GEMMA,      103             // key 103 + i is key i (1..9) under the gemma4 prefix
-        .equ    KEY_GEMMAX,     113             // 113..126: gemma4's own keys (GG_GM)
         .equ    GA_GEMMA4,      7               // gemma4 (Gemma 4 12B, 31B, E2B, E4B, 26B-A4B; text)
-        .equ    GM_MAX_E,       256             // gemma4 experts: at most, and per token (gemma.inc)
-        .equ    GM_MAX_K,       16
         .equ    GA_GRANITEH,    9               // granitehybrid (Granite 4.0-H: Mamba-2 and attention)
-        .equ    KEY_GH,         146             // 146..154: keys 1..9 under the granitehybrid prefix,
-                                                // 155..158 its scales (58..61), 159..163 its ssm keys
-                                                // (16..20), 164 expert_count, 165 rope.scaling.finetuned
         .equ    PFX_GH,         512             // GG_PFX bit of a granitehybrid.* key
-        .equ    K_POST_NORM,    11              // gemma4's tensor kinds (gg_suffixes)
-        .equ    K_GROUTER,      24              // 26B-A4B: ffn_gate_inp (F32 [dim, E]), the experts' down
-        .equ    K_DN_EXPS,      27              // rows (as qwen35moe's)
-        .equ    K_POST_FFW,     32
-        .equ    K_OSCALE,       33
-        .equ    K_GRSCALE,      34              // ffn_gate_inp.scale, ffn_gate_up_exps [dim, 2F, E],
-        .equ    K_GU_EXPS,      35              // ffn_down_exps.scale
-        .equ    K_DSCALE,       36
-        .equ    K_PRE2,         37              // pre_ffw_norm_2, post_ffw_norm_1, post_ffw_norm_2
-        .equ    K_POST1,        38
-        .equ    K_POST2,        39
-        .equ    K_PGATE,        40              // E2B / E4B: inp_gate [dim, ple], proj [ple, dim], post_norm
-        .equ    K_PPROJ,        41
-        .equ    K_PNORM,        42
-        .equ    KEY_GO,         126             // key 126 + i is key i (1..9) under the gpt-oss prefix
-        .equ    KEY_GOX,        136             // 136..145: gpt-oss's own keys (GG_GO)
         .equ    GA_GPTOSS,      8               // gpt-oss (gpt-oss-20b, gpt-oss-120b)
-        .equ    GO_MAX_E,       256             // gpt-oss: experts, at most, and per token (the
-        .equ    GO_MAX_K,       16              // x86 engine's limits too)
-        .equ    GO_MAX_F,       4096            // gpt-oss: the widest expert (gptoss.inc buffers)
-        .equ    K_OBIAS,        45              // gpt-oss's tensor kinds (gg_suffixes)
-        .equ    K_SINKS,        46
-        .equ    K_RBIAS,        47
-        .equ    K_GBIAS,        48
-        .equ    K_UBIAS,        49
-        .equ    K_DBIAS,        50
-        .equ    GG_TYPE_MXFP4,  39
-        .equ    KEY_YARN,       166             // 166..168: qwen3 rope.scaling.type, factor,
-                                                // original_context_length
-        .equ    KEY_GHX,        169             // 169..173: granitehybrid's expert keys (GG_GHX)
-        .equ    K_PROBS_B,      53              // nemotron_h_moe: exp_probs_b.bias (F32 [E])
         .equ    GA_LLAMA,       3               // GG_ARCH: 1 qwen3, 2 qwen35, 3 llama, 4 qwen2, 5 granite, 6 phi3
         .equ    GA_QWEN2,       4
         .equ    GA_GRANITE,     5
@@ -5351,7 +5384,7 @@ gg_plan:
         // its first Hv rows, then the next Hv, float32 (the file's values: GI_FROWS); W_proj
         // = attn_qkv_gate [dim, conv + value width] as it is (the rows of [qkv | z]). x21 = Hv
 .Lgp35_q4ba:
-        add     x0, x23, #K_BA
+        add     x0, x23, #K_BAQ4
         mov     x1, #-1
         mov     x2, x25
         lsl     x3, x21, #1
@@ -8051,223 +8084,14 @@ gg_n_ropes:     .asciz  "rope_factors_short.weight"
 gg_n_ple:       .asciz  "per_layer_token_embd.weight"
 gg_n_plep:      .asciz  "per_layer_model_proj.weight"
 gg_n_plen:      .asciz  "per_layer_proj_norm.weight"
-gg_k0:          .asciz  "general.architecture"
-gg_k1:          .asciz  "qwen3.block_count"
-gg_k2:          .asciz  "qwen3.context_length"
-gg_k3:          .asciz  "qwen3.embedding_length"
-gg_k4:          .asciz  "qwen3.feed_forward_length"
-gg_k5:          .asciz  "qwen3.attention.head_count"
-gg_k6:          .asciz  "qwen3.attention.head_count_kv"
-gg_k7:          .asciz  "qwen3.attention.key_length"
-gg_k8:          .asciz  "qwen3.attention.layer_norm_rms_epsilon"
-gg_k9:          .asciz  "qwen3.rope.freq_base"
-gg_k10:         .asciz  "tokenizer.ggml.model"
-gg_k11:         .asciz  "tokenizer.ggml.tokens"
-gg_k12:         .asciz  "tokenizer.ggml.token_type"
-gg_k13:         .asciz  "tokenizer.ggml.merges"
-gg_k14:         .asciz  "tokenizer.chat_template"
-gg_k15:         .asciz  "general.alignment"
-gg_k16:         .asciz  "qwen35.ssm.conv_kernel"
-gg_k17:         .asciz  "qwen35.ssm.state_size"
-gg_k18:         .asciz  "qwen35.ssm.group_count"
-gg_k19:         .asciz  "qwen35.ssm.time_step_rank"
-gg_k20:         .asciz  "qwen35.ssm.inner_size"
-gg_k21:         .asciz  "qwen35.full_attention_interval"
-gg_k22:         .asciz  "qwen35.rope.dimension_count"
-gg_k23:         .asciz  "qwen35.block_count"            // keys 1..9 of a Qwen3.5 file
-gg_k24:         .asciz  "qwen35.context_length"
-gg_k25:         .asciz  "qwen35.embedding_length"
-gg_k26:         .asciz  "qwen35.feed_forward_length"
-gg_k27:         .asciz  "qwen35.attention.head_count"
-gg_k28:         .asciz  "qwen35.attention.head_count_kv"
-gg_k29:         .asciz  "qwen35.attention.key_length"
-gg_k30:         .asciz  "qwen35.attention.layer_norm_rms_epsilon"
-gg_k31:         .asciz  "qwen35.rope.freq_base"
-gg_k32:         .asciz  "llama.block_count"             // keys 1..9 of a llama file
-gg_k33:         .asciz  "llama.context_length"
-gg_k34:         .asciz  "llama.embedding_length"
-gg_k35:         .asciz  "llama.feed_forward_length"
-gg_k36:         .asciz  "llama.attention.head_count"
-gg_k37:         .asciz  "llama.attention.head_count_kv"
-gg_k38:         .asciz  "llama.attention.key_length"
-gg_k39:         .asciz  "llama.attention.layer_norm_rms_epsilon"
-gg_k40:         .asciz  "llama.rope.freq_base"
-gg_k41:         .asciz  "qwen2.block_count"             // keys 1..9 of a qwen2 file
-gg_k42:         .asciz  "qwen2.context_length"
-gg_k43:         .asciz  "qwen2.embedding_length"
-gg_k44:         .asciz  "qwen2.feed_forward_length"
-gg_k45:         .asciz  "qwen2.attention.head_count"
-gg_k46:         .asciz  "qwen2.attention.head_count_kv"
-gg_k47:         .asciz  "qwen2.attention.key_length"
-gg_k48:         .asciz  "qwen2.attention.layer_norm_rms_epsilon"
-gg_k49:         .asciz  "qwen2.rope.freq_base"
-gg_k50:         .asciz  "tokenizer.ggml.pre"
-gg_k51:         .asciz  "llama.rope.scaling.type"
-gg_k52:         .asciz  "qwen2.rope.scaling.type"
-gg_k53:         .asciz  "tokenizer.ggml.scores"
-gg_k54:         .asciz  "tokenizer.ggml.bos_token_id"
-gg_k55:         .asciz  "tokenizer.ggml.add_bos_token"
-gg_k56:         .asciz  "tokenizer.ggml.add_space_prefix"
-gg_k57:         .asciz  "granite.rope.scaling.type"
-gg_k58:         .asciz  "granite.embedding_scale"       // keys 58..61: granite only
-gg_k59:         .asciz  "granite.residual_scale"
-gg_k60:         .asciz  "granite.attention.scale"
-gg_k61:         .asciz  "granite.logit_scale"
-gg_k62:         .asciz  "granite.block_count"           // keys 1..9 of a granite file
-gg_k63:         .asciz  "granite.context_length"
-gg_k64:         .asciz  "granite.embedding_length"
-gg_k65:         .asciz  "granite.feed_forward_length"
-gg_k66:         .asciz  "granite.attention.head_count"
-gg_k67:         .asciz  "granite.attention.head_count_kv"
-gg_k68:         .asciz  "granite.attention.key_length"
-gg_k69:         .asciz  "granite.attention.layer_norm_rms_epsilon"
-gg_k70:         .asciz  "granite.rope.freq_base"
-gg_k71:         .asciz  "phi3.rope.scaling.type"
-gg_k72:         .asciz  "phi3.rope.dimension_count"
-gg_k73:         .asciz  "phi3.rope.scaling.attn_factor"
-gg_k74:         .asciz  "phi3.rope.scaling.original_context_length"
-gg_k75:         .asciz  "phi3.block_count"              // keys 1..9 of a phi3 file
-gg_k76:         .asciz  "phi3.context_length"
-gg_k77:         .asciz  "phi3.embedding_length"
-gg_k78:         .asciz  "phi3.feed_forward_length"
-gg_k79:         .asciz  "phi3.attention.head_count"
-gg_k80:         .asciz  "phi3.attention.head_count_kv"
-gg_k81:         .asciz  "phi3.attention.key_length"
-gg_k82:         .asciz  "phi3.attention.layer_norm_rms_epsilon"
-gg_k83:         .asciz  "phi3.rope.freq_base"
-gg_k84:         .asciz  "qwen35moe.ssm.conv_kernel"     // keys 16..22 of a qwen35moe file
-gg_k85:         .asciz  "qwen35moe.ssm.state_size"
-gg_k86:         .asciz  "qwen35moe.ssm.group_count"
-gg_k87:         .asciz  "qwen35moe.ssm.time_step_rank"
-gg_k88:         .asciz  "qwen35moe.ssm.inner_size"
-gg_k89:         .asciz  "qwen35moe.full_attention_interval"
-gg_k90:         .asciz  "qwen35moe.rope.dimension_count"
-gg_k91:         .asciz  "qwen35moe.block_count"         // keys 1..9
-gg_k92:         .asciz  "qwen35moe.context_length"
-gg_k93:         .asciz  "qwen35moe.embedding_length"
-gg_k94:         .asciz  "qwen35moe.feed_forward_length"
-gg_k95:         .asciz  "qwen35moe.attention.head_count"
-gg_k96:         .asciz  "qwen35moe.attention.head_count_kv"
-gg_k97:         .asciz  "qwen35moe.attention.key_length"
-gg_k98:         .asciz  "qwen35moe.attention.layer_norm_rms_epsilon"
-gg_k99:         .asciz  "qwen35moe.rope.freq_base"
-gg_k100:        .asciz  "qwen35moe.expert_count"        // GG_MOEV
-gg_k101:        .asciz  "qwen35moe.expert_used_count"
-gg_k102:        .asciz  "qwen35moe.expert_feed_forward_length"
-gg_k103:        .asciz  "qwen35moe.expert_shared_feed_forward_length"
-gg_k166:        .asciz  "qwen3.rope.scaling.type"
-gg_k167:        .asciz  "qwen3.rope.scaling.factor"
-gg_k168:        .asciz  "qwen3.rope.scaling.original_context_length"
-gg_k169:        .asciz  "granitehybrid.expert_used_count"       // granitehybrid's expert keys (GG_GHX)
-gg_k170:        .asciz  "granitehybrid.expert_feed_forward_length"
-gg_k171:        .asciz  "granitehybrid.expert_shared_feed_forward_length"
-gg_k172:        .asciz  "granitehybrid.expert_weights_norm"
-gg_k173:        .asciz  "granitehybrid.expert_weights_scale"
-gg_k174:        .asciz  "qwen35moe.hyper_connection.count"      // qwen4exp's own keys (gg_alias_q4)
-gg_k175:        .asciz  "qwen35moe.hyper_connection.low_rank"
-gg_k176:        .asciz  "qwen35moe.attention.indexer.head_count"
-gg_k177:        .asciz  "qwen35moe.attention.indexer.key_length"
-gg_k178:        .asciz  "qwen35moe.attention.indexer.top_k"
-gg_k179:        .asciz  "qwen35moe.ple.ngram_size"
-gg_k180:        .asciz  "qwen35moe.ple.heads_per_ngram"
-gg_k181:        .asciz  "qwen35moe.ple.conv_kernel"
-gg_k182:        .asciz  "qwen35moe.ple.eos_token_id"
-gg_k183:        .asciz  "qwen35moe.embedding_length_per_layer_input"
-gg_k184:        .asciz  "qwen35moe.nextn_predict_layers"
-gg_k185:        .asciz  "qwen35moe.ple.layers"                  // arrays from here on
-gg_k186:        .asciz  "qwen35moe.ple.layer_multipliers"
-gg_k187:        .asciz  "qwen35moe.ple.head_offsets"
-gg_k188:        .asciz  "qwen35moe.ple.head_vocab_sizes"
-gg_k189:        .asciz  "qwen35moe.attention.compress_ratios"
-gg_k190:        .asciz  "qwen35moe.attention.recurrent_layers"
 gg_s_qwen4exp:  .ascii  "qwen4exp"
-gg_x54:         .asciz  "hc_attn_norm.weight"           // qwen4exp: hyper-connections
-gg_x55:         .asciz  "hc_attn_down_inject.weight"
-gg_x56:         .asciz  "hc_attn_up.weight"
-gg_x57:         .asciz  "hc_ffn_norm.weight"
-gg_x58:         .asciz  "hc_ffn_down_inject.weight"
-gg_x59:         .asciz  "hc_ffn_up.weight"
-gg_x60:         .asciz  "attn_qkv_gate.weight"          // [qkv | z] of a DeltaNet layer
-gg_x61:         .asciz  "ssm_beta_alpha.weight"         // [beta | alpha]
-gg_x62:         .asciz  "indexer.k_norm.weight"         // the sparse-attention indexer
-gg_x63:         .asciz  "indexer.k_proj.weight"
-gg_x64:         .asciz  "indexer.q_norm.weight"
-gg_x65:         .asciz  "indexer.q_proj.weight"
-gg_x66:         .asciz  "ple_conv1d.weight"             // the n-gram per-layer embeddings
-gg_x67:         .asciz  "ple_key.weight"
-gg_x68:         .asciz  "ple_norm_conv.weight"
-gg_x69:         .asciz  "ple_norm_key.weight"
-gg_x70:         .asciz  "ple_norm_query.weight"
-gg_x71:         .asciz  "ple_value.weight"
 gg_n_ohcn:      .asciz  "output_hc_norm.weight"
 gg_n_ohcd:      .asciz  "output_hc_down.weight"
 gg_n_ohcu:      .asciz  "output_hc_up.weight"
 gg_s_qwen35moe: .ascii  "qwen35moe"
-gg_k104:        .asciz  "gemma4.block_count"            // keys 1..9 of a gemma4 file
-gg_k105:        .asciz  "gemma4.context_length"
-gg_k106:        .asciz  "gemma4.embedding_length"
-gg_k107:        .asciz  "gemma4.feed_forward_length"
-gg_k108:        .asciz  "gemma4.attention.head_count"
-gg_k109:        .asciz  "gemma4.attention.head_count_kv" // (an array: KV heads per layer)
-gg_k110:        .asciz  "gemma4.attention.key_length"
-gg_k111:        .asciz  "gemma4.attention.layer_norm_rms_epsilon"
-gg_k112:        .asciz  "gemma4.rope.freq_base"
-gg_k113:        .asciz  "gemma4.attention.key_length_swa" // keys 113..124: gemma4 only (GG_GM)
-gg_k114:        .asciz  "gemma4.attention.value_length_swa"
-gg_k115:        .asciz  "gemma4.attention.value_length"
-gg_k116:        .asciz  "gemma4.rope.freq_base_swa"
-gg_k117:        .asciz  "gemma4.rope.dimension_count"
-gg_k118:        .asciz  "gemma4.rope.dimension_count_swa"
-gg_k119:        .asciz  "gemma4.attention.sliding_window"
-gg_k120:        .asciz  "gemma4.attention.sliding_window_pattern" // (BOOL array)
-gg_k121:        .asciz  "gemma4.final_logit_softcapping"
-gg_k122:        .asciz  "gemma4.embedding_length_per_layer_input"
-gg_k123:        .asciz  "gemma4.attention.shared_kv_layers"
-gg_k124:        .asciz  "gemma4.expert_count"
-gg_k125:        .asciz  "gemma4.expert_used_count"
-gg_k126:        .asciz  "gemma4.expert_feed_forward_length"
 gg_s_gemma4:    .ascii  "gemma4"
-gg_k127:        .asciz  "gpt-oss.block_count"           // keys 1..9 of a gpt-oss file
-gg_k128:        .asciz  "gpt-oss.context_length"
-gg_k129:        .asciz  "gpt-oss.embedding_length"
-gg_k130:        .asciz  "gpt-oss.feed_forward_length"
-gg_k131:        .asciz  "gpt-oss.attention.head_count"
-gg_k132:        .asciz  "gpt-oss.attention.head_count_kv"
-gg_k133:        .asciz  "gpt-oss.attention.key_length"
-gg_k134:        .asciz  "gpt-oss.attention.layer_norm_rms_epsilon"
-gg_k135:        .asciz  "gpt-oss.rope.freq_base"
-gg_k136:        .asciz  "gpt-oss.expert_count"          // keys 136..145: gpt-oss only (GG_GO)
-gg_k137:        .asciz  "gpt-oss.expert_used_count"
-gg_k138:        .asciz  "gpt-oss.expert_feed_forward_length"
-gg_k139:        .asciz  "gpt-oss.attention.sliding_window"
-gg_k140:        .asciz  "gpt-oss.rope.scaling.type"
-gg_k141:        .asciz  "gpt-oss.rope.scaling.factor"
-gg_k142:        .asciz  "gpt-oss.rope.scaling.original_context_length"
-gg_k143:        .asciz  "gpt-oss.rope.scaling.yarn_beta_fast"
-gg_k144:        .asciz  "gpt-oss.rope.scaling.yarn_beta_slow"
-gg_k145:        .asciz  "gpt-oss.attention.value_length"
 gg_s_gptoss:    .ascii  "gpt-oss"
 gg_s_yarn:      .ascii  "yarn"
-gg_k146:        .asciz  "granitehybrid.block_count"     // keys 1..9 of a granitehybrid file
-gg_k147:        .asciz  "granitehybrid.context_length"
-gg_k148:        .asciz  "granitehybrid.embedding_length"
-gg_k149:        .asciz  "granitehybrid.feed_forward_length"
-gg_k150:        .asciz  "granitehybrid.attention.head_count"
-gg_k151:        .asciz  "granitehybrid.attention.head_count_kv" // (an array: 0 for a Mamba-2 layer)
-gg_k152:        .asciz  "granitehybrid.attention.key_length"
-gg_k153:        .asciz  "granitehybrid.attention.layer_norm_rms_epsilon"
-gg_k154:        .asciz  "granitehybrid.rope.freq_base"
-gg_k155:        .asciz  "granitehybrid.embedding_scale" // its four scales (keys 58..61)
-gg_k156:        .asciz  "granitehybrid.residual_scale"
-gg_k157:        .asciz  "granitehybrid.attention.scale"
-gg_k158:        .asciz  "granitehybrid.logit_scale"
-gg_k159:        .asciz  "granitehybrid.ssm.conv_kernel" // its ssm keys (16..20)
-gg_k160:        .asciz  "granitehybrid.ssm.state_size"
-gg_k161:        .asciz  "granitehybrid.ssm.group_count"
-gg_k162:        .asciz  "granitehybrid.ssm.time_step_rank"
-gg_k163:        .asciz  "granitehybrid.ssm.inner_size"
-gg_k164:        .asciz  "granitehybrid.expert_count"
-gg_k165:        .asciz  "granitehybrid.rope.scaling.finetuned"
 gg_s_graniteh:  .ascii  "granitehybrid"
 gg_s_nemoh:     .ascii  "nemotron_h_moe."
 gg_s_dbrx:      .ascii  "dbrx"
@@ -8301,69 +8125,16 @@ gg_spec_texts:
         .balign 16
         .byte   4, 0xC4, 0x8A, 0xC4, 0x8A       // "\n\n"
         .balign 16
-gg_x0:          .asciz  "attn_norm.weight"
+        MR_READ MR_TEXT
 gg_x1:          .asciz  "attn_q_norm.weight"
-gg_x2:          .asciz  "attn_k_norm.weight"
-gg_x3:          .asciz  "ffn_norm.weight"
-gg_x4:          .asciz  "attn_q.weight"
-gg_x5:          .asciz  "attn_k.weight"
-gg_x6:          .asciz  "attn_v.weight"
-gg_x7:          .asciz  "attn_output.weight"
-gg_x8:          .asciz  "ffn_gate.weight"
-gg_x9:          .asciz  "ffn_up.weight"
-gg_x10:         .asciz  "ffn_down.weight"
-gg_x11:         .asciz  "post_attention_norm.weight"    // from here on: Qwen3.5
-gg_x12:         .asciz  "attn_qkv.weight"
-gg_x13:         .asciz  "attn_gate.weight"
-gg_x14:         .asciz  "ssm_out.weight"
-gg_x15:         .asciz  "ssm_conv1d.weight"
-gg_x16:         .asciz  "ssm_a"
-gg_x17:         .asciz  "ssm_dt.bias"
-gg_x18:         .asciz  "ssm_norm.weight"
-gg_x19:         .asciz  "ssm_beta.weight"
-gg_x20:         .asciz  "ssm_alpha.weight"
-gg_x21:         .asciz  "attn_q.bias"                   // qwen2 (and llama files with biases)
-gg_x22:         .asciz  "attn_k.bias"
-gg_x23:         .asciz  "attn_v.bias"
-gg_x24:         .asciz  "ffn_gate_inp.weight"           // qwen35moe: the router
-gg_x25:         .asciz  "ffn_gate_exps.weight"          // the experts, stacked [K, F, E]
-gg_x26:         .asciz  "ffn_up_exps.weight"
-gg_x27:         .asciz  "ffn_down_exps.weight"
-gg_x28:         .asciz  "ffn_gate_shexp.weight"         // the shared expert
-gg_x29:         .asciz  "ffn_up_shexp.weight"
-gg_x30:         .asciz  "ffn_down_shexp.weight"
-gg_x31:         .asciz  "ffn_gate_inp_shexp.weight"     // its output gate
-gg_x32:         .asciz  "post_ffw_norm.weight"          // gemma4
-gg_x33:         .asciz  "layer_output_scale.weight"
-gg_x34:         .asciz  "ffn_gate_inp.scale"            // 26B-A4B
-gg_x35:         .asciz  "ffn_gate_up_exps.weight"
-gg_x36:         .asciz  "ffn_down_exps.scale"
-gg_x37:         .asciz  "pre_ffw_norm_2.weight"
-gg_x38:         .asciz  "post_ffw_norm_1.weight"
-gg_x39:         .asciz  "post_ffw_norm_2.weight"
-gg_x40:         .asciz  "inp_gate.weight"               // E2B / E4B
-gg_x41:         .asciz  "proj.weight"
-gg_x42:         .asciz  "post_norm.weight"
-gg_x43:         .asciz  "ssm_ba.weight"                 // qwen3next: beta and alpha rows per key head
-gg_x44:         .asciz  "ssm_in.weight"                 // qwen3next (older files): q, k, v, z per key head
 gg_s_qwen3next: .ascii  "qwen3next"
 gg_s_qwen3moe:  .ascii  "qwen3moe"
 gg_s_think:     .byte   7
                 .ascii  "<think>"
-gg_x45:         .asciz  "attn_output.bias"              // gpt-oss
-gg_x46:         .asciz  "attn_sinks.weight"
-gg_x47:         .asciz  "ffn_gate_inp.bias"
-gg_x48:         .asciz  "ffn_gate_exps.bias"
-gg_x49:         .asciz  "ffn_up_exps.bias"
-gg_x50:         .asciz  "ffn_down_exps.bias"
-gg_x51:         .asciz  "ssm_conv1d.bias"               // granitehybrid: Mamba-2 (ssm_in: kind 44)
-gg_x52:         .asciz  "ssm_d"
-gg_x53:         .asciz  "exp_probs_b.bias"              // nemotron_h_moe: the router's choice bias
 // GGUF matrix types the loader turns into engine rows: {type, MF_*}; 0xFF ends the list
 gg_mtypes:
-        .byte   0, MF_GG_F32, 1, MF_GG_F16, 30, MF_GG_BF16, 8, MF_GG_Q8_0, 10, MF_GG_Q2_K, 11, MF_GG_Q3_K
-        .byte   12, MF_GG_Q4_K, 13, MF_GG_Q5_K, 14, MF_GG_Q6_K, 6, MF_GG_Q5_0, 7, MF_GG_Q5_1
-        .byte   20, MF_GG_IQ4_NL, 23, MF_GG_IQ4_XS, 0xFF
+        MR_READ MR_FMT
+        .byte   0xFF
 gg_iq4_kv:                                      // the values of IQ4_NL and IQ4_XS codes
         .byte   -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113
 // GGUF tensor type numbers and names (for the refusal line); 0xFF ends the list
@@ -8373,38 +8144,7 @@ gg_q5_tab:                                      // gg_q5_rows: tbl selectors, th
         .byte   2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3
         .byte   1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128
 gg_type_names:
-        .byte   0
-        .asciz  "F32"
-        .byte   1
-        .asciz  "F16"
-        .byte   2
-        .asciz  "Q4_0"
-        .byte   3
-        .asciz  "Q4_1"
-        .byte   6
-        .asciz  "Q5_0"
-        .byte   7
-        .asciz  "Q5_1"
-        .byte   8
-        .asciz  "Q8_0"
-        .byte   10
-        .asciz  "Q2_K"
-        .byte   11
-        .asciz  "Q3_K"
-        .byte   12
-        .asciz  "Q4_K"
-        .byte   13
-        .asciz  "Q5_K"
-        .byte   14
-        .asciz  "Q6_K"
-        .byte   20
-        .asciz  "IQ4_NL"
-        .byte   23
-        .asciz  "IQ4_XS"
-        .byte   30
-        .asciz  "BF16"
-        .byte   39
-        .asciz  "MXFP4"
+        MR_READ MR_TYPENAMES
         .byte   0xFF
 gg_m_key1:      .asciz  "error: GGUF metadata key "
 gg_m_key2:      .asciz  " is missing or has an unexpected type"
@@ -8469,82 +8209,40 @@ gg_conv:                                        // by MF_*: (x0 src, x1 dst, x2 
 .endm
 gg_fmt_tab:                                     // by MF_*, FT_*
         FMT     0, 0, 0, 32, 0
-        FMT     gg_d_q8, 0, 34, 32, 0           // Q8_0
-        FMT     gg_d_q4k, 0, 144, 256, 0        // Q4_K
-        FMT     0, gg_v_q6k, 210, 256, 208      // Q6_K
-        FMT     0, gg_v_q3k, 110, 256, 108      // Q3_K
-        FMT     gg_d_q5k, 0, 176, 256, 0        // Q5_K
-        FMT     gg_d_q2k, 0, 84, 256, 0         // Q2_K
-        FMT     gg_d_q4k, 0, 144, 256, 0        // Q4_K to Q8_0
-        FMT     0, 0, 128, 32, 0                // F32
-        FMT     gg_d_f16, 0, 64, 32, 0          // F16
-        FMT     gg_d_bf16, 0, 64, 32, 0         // BF16
-        FMT     0, 0, 210, 256, 208             // Q6_K kept (fast mode)
-        FMT     0, 0, 17, 32, 0                 // MXFP4 kept (gpt-oss's experts)
-        FMT     gg_d_q5_0, 0, 22, 32, 0         // Q5_0 (to Q8_0 rows: gg_q5_rows)
-        FMT     gg_d_q5_1, 0, 24, 32, 0         // Q5_1
-        FMT     gg_d_iq4nl, 0, 18, 32, 0        // IQ4_NL
-        FMT     gg_d_iq4xs, 0, 136, 256, 0      // IQ4_XS
-gg_keys:        .quad   gg_k0, gg_k1, gg_k2, gg_k3, gg_k4, gg_k5, gg_k6, gg_k7, gg_k8, gg_k9
-                .quad   gg_k10, gg_k11, gg_k12, gg_k13, gg_k14, gg_k15, gg_k16, gg_k17, gg_k18, gg_k19
-                .quad   gg_k20, gg_k21, gg_k22, gg_k23, gg_k24, gg_k25, gg_k26, gg_k27, gg_k28, gg_k29
-                .quad   gg_k30, gg_k31, gg_k32, gg_k33, gg_k34, gg_k35, gg_k36, gg_k37, gg_k38, gg_k39
-                .quad   gg_k40, gg_k41, gg_k42, gg_k43, gg_k44, gg_k45, gg_k46, gg_k47, gg_k48, gg_k49
-                .quad   gg_k50, gg_k51, gg_k52, gg_k53, gg_k54, gg_k55, gg_k56, gg_k57, gg_k58, gg_k59
-                .quad   gg_k60, gg_k61, gg_k62, gg_k63, gg_k64, gg_k65, gg_k66, gg_k67, gg_k68, gg_k69
-                .quad   gg_k70, gg_k71, gg_k72, gg_k73, gg_k74, gg_k75, gg_k76, gg_k77, gg_k78, gg_k79
-                .quad   gg_k80, gg_k81, gg_k82, gg_k83, gg_k84, gg_k85, gg_k86, gg_k87, gg_k88, gg_k89
-                .quad   gg_k90, gg_k91, gg_k92, gg_k93, gg_k94, gg_k95, gg_k96, gg_k97, gg_k98, gg_k99
-                .quad   gg_k100, gg_k101, gg_k102, gg_k103, gg_k104, gg_k105, gg_k106, gg_k107, gg_k108, gg_k109
-                .quad   gg_k110, gg_k111, gg_k112, gg_k113, gg_k114, gg_k115, gg_k116, gg_k117, gg_k118, gg_k119
-                .quad   gg_k120, gg_k121, gg_k122, gg_k123, gg_k124, gg_k125, gg_k126, gg_k127, gg_k128, gg_k129
-                .quad   gg_k130, gg_k131, gg_k132, gg_k133, gg_k134, gg_k135, gg_k136, gg_k137, gg_k138, gg_k139
-                .quad   gg_k140, gg_k141, gg_k142, gg_k143, gg_k144, gg_k145, gg_k146, gg_k147, gg_k148, gg_k149
-                .quad   gg_k150, gg_k151, gg_k152, gg_k153, gg_k154, gg_k155, gg_k156, gg_k157, gg_k158, gg_k159
-                .quad   gg_k160, gg_k161, gg_k162, gg_k163, gg_k164, gg_k165, gg_k166, gg_k167, gg_k168, gg_k169
-                .quad   gg_k170, gg_k171, gg_k172, gg_k173, gg_k174, gg_k175, gg_k176, gg_k177, gg_k178
-                .quad   gg_k179, gg_k180, gg_k181, gg_k182, gg_k183, gg_k184, gg_k185, gg_k186, gg_k187
-                .quad   gg_k188, gg_k189, gg_k190, 0
-gg_suffixes:    .quad   gg_x0, gg_x1, gg_x2, gg_x3, gg_x4, gg_x5, gg_x6, gg_x7, gg_x8, gg_x9, gg_x10
-                .quad   gg_x11, gg_x12, gg_x13, gg_x14, gg_x15, gg_x16, gg_x17, gg_x18, gg_x19, gg_x20
-                .quad   gg_x21, gg_x22, gg_x23, gg_x24, gg_x25, gg_x26, gg_x27, gg_x28, gg_x29, gg_x30
-                .quad   gg_x31, gg_x32, gg_x33, gg_x34, gg_x35, gg_x36, gg_x37, gg_x38, gg_x39, gg_x40
-                .quad   gg_x41, gg_x42, gg_x43, gg_x44, gg_x45, gg_x46, gg_x47, gg_x48, gg_x49, gg_x50
-                .quad   gg_x51, gg_x52, gg_x53, gg_x54, gg_x55, gg_x56, gg_x57, gg_x58, gg_x59, gg_x60
-                .quad   gg_x61, gg_x62, gg_x63, gg_x64, gg_x65, gg_x66, gg_x67, gg_x68, gg_x69, gg_x70
-                .quad   gg_x71, 0
+        FMT     gg_d_q8, 0, MR_TB_Q8_0, MR_TN_Q8_0, 0  // Q8_0
+        FMT     gg_d_q4k, 0, MR_TB_Q4_K, MR_TN_Q4_K, 0  // Q4_K
+        FMT     0, gg_v_q6k, MR_TB_Q6_K, MR_TN_Q6_K, 208  // Q6_K
+        FMT     0, gg_v_q3k, MR_TB_Q3_K, MR_TN_Q3_K, 108  // Q3_K
+        FMT     gg_d_q5k, 0, MR_TB_Q5_K, MR_TN_Q5_K, 0  // Q5_K
+        FMT     gg_d_q2k, 0, MR_TB_Q2_K, MR_TN_Q2_K, 0  // Q2_K
+        FMT     gg_d_q4k, 0, MR_TB_Q4_K, MR_TN_Q4_K, 0  // Q4_K to Q8_0
+        FMT     0, 0, MR_TB_F32, MR_TN_F32, 0  // F32
+        FMT     gg_d_f16, 0, MR_TB_F16, MR_TN_F16, 0  // F16
+        FMT     gg_d_bf16, 0, MR_TB_BF16, MR_TN_BF16, 0  // BF16
+        FMT     0, 0, MR_TB_Q6_K, MR_TN_Q6_K, 208  // Q6_K kept (fast mode)
+        FMT     0, 0, MR_TB_MXFP4, MR_TN_MXFP4, 0  // MXFP4 kept (gpt-oss's experts)
+        FMT     gg_d_q5_0, 0, MR_TB_Q5_0, MR_TN_Q5_0, 0  // Q5_0 (to Q8_0 rows: gg_q5_rows)
+        FMT     gg_d_q5_1, 0, MR_TB_Q5_1, MR_TN_Q5_1, 0  // Q5_1
+        FMT     gg_d_iq4nl, 0, MR_TB_IQ4_NL, MR_TN_IQ4_NL, 0  // IQ4_NL
+        FMT     gg_d_iq4xs, 0, MR_TB_IQ4_XS, MR_TN_IQ4_XS, 0  // IQ4_XS
+gg_keys:
+        MR_READ MR_KEYTAB
+        .quad   0
+gg_suffixes:
+        MR_READ MR_KINDTAB
+        .quad   0
 // qwen4exp: the names of its global tensors (gg_classify, gg_tname): {name, length, record}
 gg_q4names:     .quad   gg_n_ohcn, 21, TN_OHCN, gg_n_ohcd, 21, TN_OHCD, gg_n_ohcu, 19, TN_OHCU, 0
 // FNV-1a (64 bit) of the Qwen4 chat templates the built-in one (arch_tpls 18) stands for
 gg_templates_q4:
-        .quad   0xae90f9368635a80a              // Qwen4-35B-A3B (Unsloth's GGUF files, 11373 bytes)
-        .quad   0xd24d67eb409a8198              // another text of it (11670 bytes): the
-                                                // same turns, the prefilled <think> outside the
-                                                // generation mask
+        MR_READ MR_TPL_qwen4
         .quad   0
 // FNV-1a (64 bit) of the chat templates the built-in template stands for
 gg_templates:
-        .quad   0x25c53352722a3ce6              // Qwen3 (Qwen/Qwen3-0.6B-GGUF, 4100 bytes)
-        .quad   0x16df8fc8bc7d0164              // Qwen3 as Unsloth's GGUF files carry it (4761 bytes):
-                                                // the same output, tool-call loop and splits reworded
-        .quad   0xb54ff7c6019392bd              // and as Unsloth's Qwen3-0.6B files carry it (4905 bytes):
-                                                // that one with an assistant message's content allowed
-                                                // to be absent and blank reasoning text left out
-        .quad   0x959a4551391a6549              // and as ggml-org's Qwen3-0.6B-GGUF files carry it
-                                                // (4168 bytes): Qwen's with message content that is
-                                                // no string read as empty and tool responses found
-                                                // with startswith / endswith in a reversed loop
-        .quad   0x2bfdb7aa9754484e              // and as Qwen/Qwen3-Embedding-0.6B-GGUF carries it
-                                                // (4116 bytes): Qwen's, tool responses found with
-                                                // startswith / endswith in a reversed loop
+        MR_READ MR_TPL_qwen3
         .quad   0
 gg_templates35:
-        .quad   0xec78de75eacfb478              // Qwen3.5 as Unsloth's GGUF files carry it (7816 bytes)
-        .quad   0x77679534b83745d6              // Qwen3.6 (Unsloth's Qwen3.6-35B-A3B files, 8057 bytes):
-                                                // thinking on unless enable_thinking is false, a developer
-                                                // role, two leading system messages merged
-        .quad   0x6092d7fdd32bf5d5              // Qwen3.5 as Unsloth's Qwen3.5-35B-A3B files carry it
-                                                // (7817 bytes): thinking on unless enable_thinking is false
+        MR_READ MR_TPL_qwen35
         .quad   0
         .balign 4
 // token ids the engine has built in, and the text each must have

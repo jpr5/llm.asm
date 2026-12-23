@@ -439,6 +439,8 @@ $(Q35_BUILD)/%.o: $(SHARED_DIR)/%.asm $(SHARED_DIR)/constants.inc $(SHARED_DIR)/
 
 $(Q35_BUILD)/transformer.o: $(SHARED_DIR)/moe.inc $(SHARED_DIR)/qwen4.inc
 
+$(BUILD)/gguf.o $(Q35_BUILD)/gguf.o: $(SHARED_DIR)/model_rules.inc
+
 $(Q35_BUILD)/main.o: $(P1_DIR)/main.asm $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc | $(Q35_BUILD)
 	$(NASM) $(Q35_AFLAGS) $< -o $@
 
@@ -717,7 +719,7 @@ GO          ?= $(shell command -v go 2>/dev/null || echo /usr/local/go/bin/go)
 DOCKER      ?= docker
 A64_DIR     := aarch64
 A64_BUILD   := $(BUILD)/a64
-A64_ASFLAGS := $(A64_MARCH) $(A64_PORTABLE_DEFSYM) $(if $(TFB_PF),--defsym TFB_PF_MAX=$(TFB_PF)) -I$(A64_DIR)
+A64_ASFLAGS := $(A64_MARCH) $(A64_PORTABLE_DEFSYM) $(if $(TFB_PF),--defsym TFB_PF_MAX=$(TFB_PF)) -I$(A64_DIR) -I$(SHARED_DIR)
 A64_LDFLAGS := -static -z noexecstack
 A64_P1_LDFLAGS := -static $(LDFLAGS)
 
@@ -735,6 +737,7 @@ $(A64_PSTAMP): FORCE | $(A64_BUILD)
 $(A64_BUILD)/%.o: $(A64_DIR)/%.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_BUILD)
 	$(A64_AS) $(A64_ASFLAGS) $< -o $@
 
+$(A64_BUILD)/gguf.o: $(SHARED_DIR)/model_rules.inc
 $(A64_BUILD)/transformer.o: $(A64_DIR)/moe.inc $(A64_DIR)/gemma.inc $(A64_DIR)/gptoss.inc $(A64_DIR)/qwen4.inc
 $(A64_BUILD)/%.o: $(A64_DIR)/tests/%.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_BUILD)
 	$(A64_AS) $(A64_ASFLAGS) $< -o $@

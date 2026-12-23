@@ -308,25 +308,21 @@ class GGUFHeader:
 
 # ------------------------------------------------------- what the engine knows
 def engine_templates():
-    """FNV-1a hashes of the chat templates the engines accept, by family, read
-    from both loaders' tables so this check cannot drift from them."""
-    def table(text, label, comment):
-        m = re.search(r"^%s:\s*\n(.*?)^\s*(?:\.quad|dq)\s+0\s*$" % label, text, re.S | re.M)
-        if not m:
-            raise SystemExit("tie: table %s not found in the engine source" % label)
-        return [int(h, 16) for h in re.findall(r"(?:\.quad|dq)\s+0x([0-9a-fA-F]+)", m.group(1))]
-    a64 = open(os.path.join(REPO, "aarch64", "gguf.s")).read()
-    x86 = open(os.path.join(REPO, "shared", "gguf.asm")).read()
-    fam = {"qwen3": table(a64, "gg_templates", "//"), "qwen35": table(a64, "gg_templates35", "//")}
-    if table(x86, "gg_templates", ";") != fam["qwen3"]:
-        raise SystemExit("tie: the ARM64 and x86-64 loaders list other Qwen3 templates")
+    """FNV-1a hashes of the chat templates the engines accept, by family, from
+    the rules both loaders are assembled from (shared/model_rules.inc)."""
+    text = open(os.path.join(REPO, "shared", "model_rules.inc")).read()
+    fam = {"qwen3": [], "qwen35": []}
+    for f, h in re.findall(r"^MR_TPL\s+(\w+),\s*0x([0-9a-fA-F]+)", text, re.M):
+        fam.setdefault(f, []).append(int(h, 16))
+    if not fam["qwen3"] or not fam["qwen35"]:
+        raise SystemExit("tie: no chat templates in shared/model_rules.inc")
     return fam
 
 
 def known_template_texts():
     """The texts of the known templates kept in the tree, by family and hash."""
     fam = engine_templates()
-    out = {"qwen3": {}, "qwen35": {}}
+    out = {k: {} for k in fam}
     d = os.path.join(REPO, "aarch64", "tests")
     for f in sorted(os.listdir(d)):
         if f.endswith(".jinja") and "chat_template" in f:

@@ -488,6 +488,7 @@ jobs:
         if: github.ref_type == 'tag' && needs.plan.outputs.dry != 'true'
         env:
           VERIFY_WAIT: "300"
+          GH_TOKEN: ${{ github.token }}   # is a newer release out? (newest-release.sh)
         run: |
           CERT_IDENTITY_REGEXP="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
           export CERT_IDENTITY_REGEXP
@@ -1529,7 +1530,10 @@ jobs:
           workload_identity_provider: ${{ vars.DIST_GCP_WIF_PROVIDER }}
           service_account: ${{ vars.DIST_GCP_SERVICE_ACCOUNT }}
       - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+      # in no family if a newer release is out (newest-release.sh)
       - name: Image in its family, shared with every Google Cloud user
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           CERT_IDENTITY_REGEXP="^$(printf '%s/.github/workflows/release.yml@%s' "$SOURCE_URL" "$GITHUB_REF" | sed 's/[.]/\\./g')\$"
           export CERT_IDENTITY_REGEXP
@@ -1747,6 +1751,9 @@ jobs:
     permissions:
       contents: write      # publish the release
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Publish
         env:
           GPU: ${{ needs.gpu.result }}
@@ -1771,8 +1778,11 @@ jobs:
               gh api "repos/$GH_REPO/releases/generate-notes" -f tag_name="$TAG" --jq .body > notes.md
               gh release edit "$TAG" --notes-file notes.md ;;
           esac
-          gh release edit "$TAG" --draft=false --latest
-          echo "### $TAG published" >> "$GITHUB_STEP_SUMMARY"
+          # "latest" stays where it is while a newer release is out
+          NEWEST=$(VERSION=${TAG#v} sh scripts/dist/newest-release.sh)
+          case "$NEWEST" in yes) LATEST=true ;; no) LATEST=false ;; *) echo "::error::newest-release.sh: '$NEWEST'"; exit 1 ;; esac
+          gh release edit "$TAG" --draft=false --latest="$LATEST"
+          echo "### $TAG published$([ "$LATEST" = true ] || echo ", not as latest: a newer release is out")" >> "$GITHUB_STEP_SUMMARY"
           [ "$GPU" = success ] || [ "$GPU" = skipped ] || echo "::warning::$TAG is published without all of its GPU images (DIST_PUBLISH_WITHOUT_GPU)"
 
   # The Helm chart (deploy/helm/tie) as an OCI artifact beside the images,

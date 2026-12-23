@@ -7,7 +7,11 @@
 #   GCP_LOCATION      storage location of the image (default us)
 #   BUCKET            bucket for the upload (default <project name>-images-<GCP_PROJECT>;
 #                     created without public access if it does not exist)
-#   FAMILY            image family (default <project>-<row>-<arch>, made safe)
+#   FAMILY            image family (default <project>-<row>-<arch>, made safe).
+#                     A family gives the image made last, whatever its version,
+#                     so an image made while a newer release is out goes into
+#                     none (newest-release.sh; NEWEST=yes or no answers it by
+#                     hand)
 #   VISIBILITY        public (default) or private
 #   IMG               the image file (default: what raw-image.sh built)
 #   RAW_ARCH          arm64 (default) or amd64: which of the row's raw images
@@ -60,12 +64,23 @@ READY*"raw image sha256 $ISHA") say "# image $NAME exists in $GCP_PROJECT, of th
 *) die "image $NAME exists in $GCP_PROJECT already and is not READY or not of this raw image (sha256 $ISHA): $HAVE. Delete it first to publish it again" ;;
 esac
 
-say "publish-gcp: image $NAME, family $FAMILY, project $GCP_PROJECT ($VISIBILITY)"
+if [ -n "$DRY_RUN" ] && [ -z "${NEWEST:-}" ]; then
+	say "# note: in no family if a newer release than v$VERSION is out (newest-release.sh)"
+elif [ -z "$HAVE" ]; then
+	N=$(sh "$DIST/newest-release.sh") || die "nothing was created"
+	[ "$N" = yes ] || FAMILY=""
+else
+	FAMILY=$(gcloud compute images describe "$NAME" --project "$GCP_PROJECT" --format='value(family)') || die "cannot read the family of $NAME"
+fi
+IN=${FAMILY:+"family $FAMILY"}
+: "${IN:=no family (a newer release is out)}"
+
+say "publish-gcp: image $NAME, $IN, project $GCP_PROJECT ($VISIBILITY)"
 say ""
 say "Would create:"
 say "  - bucket gs://$BUCKET in $GCP_LOCATION, if it does not exist (no public access)   [free while empty]"
 say "  - object $OBJ, deleted again at the end                     [one-time: Cloud Storage]"
-say "  - image $NAME in family $FAMILY, stored in $GCP_LOCATION ($GIB GiB of disk, whole GiB)"
+say "  - image $NAME in $IN, stored in $GCP_LOCATION ($GIB GiB of disk, whole GiB)"
 say "                                                              [recurring: custom image storage, per GiB-month]"
 if [ "$VISIBILITY" = public ]; then
 	say "  - IAM binding on that image: allAuthenticatedUsers -> roles/compute.imageUser"
@@ -94,7 +109,7 @@ g storage cp "$TAR" "$OBJ"
 
 # 3. image (rig: make_image of gcp/config.sh, plus the family)
 g compute images create "$NAME" --source-uri "$OBJ" --architecture "$GCP_ARCH" \
-	--guest-os-features "$GCP_FEATURES" --family "$FAMILY" --storage-location "$GCP_LOCATION" \
+	--guest-os-features "$GCP_FEATURES" ${FAMILY:+--family "$FAMILY"} --storage-location "$GCP_LOCATION" \
 	--description "$PROJECT $VERSION, $R_MODEL $R_QUANT, no operating system, raw image sha256 $ISHA" \
 	--labels "project=$(safe "$PROJECT"),row=$(safe "$ROW"),version=$(safe "v$VERSION"),arch=$RAW_ARCH"
 g storage rm "$OBJ"
@@ -106,6 +121,6 @@ fi
 if [ "$VISIBILITY" = public ]; then
 	retry gcloud compute images add-iam-policy-binding "$NAME" --member=allAuthenticatedUsers --role=roles/compute.imageUser --project "$GCP_PROJECT"
 fi
-say "image projects/$GCP_PROJECT/global/images/$NAME, family projects/$GCP_PROJECT/global/images/family/$FAMILY ($VISIBILITY)"
+say "image projects/$GCP_PROJECT/global/images/$NAME, $IN ($VISIBILITY)"
 [ -n "$DRY_RUN" ] || printf '%s\t%s\t%s\t%s\n' "$GCP_LOCATION" "projects/$GCP_PROJECT/global/images/$NAME" \
-	"projects/$GCP_PROJECT/global/images/family/$FAMILY" "sha256=$ISHA" > "$IMG.gcp.txt"
+	"${FAMILY:+projects/$GCP_PROJECT/global/images/family/$FAMILY}" "sha256=$ISHA" > "$IMG.gcp.txt"

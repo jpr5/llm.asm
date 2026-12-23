@@ -1,13 +1,17 @@
 #!/bin/sh
 # prune-gcp.sh [--dry-run] -- keep the images of the newest KEEP releases in
-# each image family <project>-<row>-<arch>, the release being published and the
+# each row and architecture (<project>-<row>-<arch>, the image's name without
+# its version; a fix release of an older line has no family), the release being published and the
 # releases that exact-support.tsv names (the last ones of each exact version
 # with support); delete the others. The release workflow's `prune-gcp` job runs it with KEEP
 # from DIST_IMAGE_KEEP (10 when unset). A removed release's raw image stays
 # on its GitHub release.
 #
 #   GCP_PROJECT      the project that holds the images (required)
-#   KEEP=10          release versions kept per family
+#   KEEP=10          release versions kept per row and architecture
+#   INCOMING         names of images VERSION is about to make: they count as
+#                    there, so what goes is what would go once they are
+#                    (quota-gcp.sh)
 #   VERSION          the release being published: never touched (default: the tag v* on HEAD)
 #   EXACT_SUPPORT    as for exact-support.sh
 #   PUBLISH=yes      needed to change anything (publish_gate)
@@ -34,15 +38,20 @@ TAB=$(printf '\t')
 
 PLAN=$(mktemp "${TMPDIR:-/tmp}/prune-gcp.XXXXXX")
 trap 'rm -f "$PLAN"' EXIT
-say "project $GCP_PROJECT: keeping the newest $KEEP versions of each $PROJECT image family, and v$VERSION"
+say "project $GCP_PROJECT: keeping the newest $KEEP versions of each $PROJECT row and architecture, and v$VERSION"
 support_load
 LIST=$(gcloud compute images list --project "$GCP_PROJECT" --no-standard-images \
        --filter="labels.project=$(safe "$PROJECT")" --format='value(name,family,status)') || die "images list failed"
-# NAME FAMILY STATUS -> FAMILY MAJ MIN PAT NAME STATUS
+for N in ${INCOMING:-}; do
+	printf '%s\n' "$LIST" | cut -f 1 | grep -qxF "$N" || LIST=$(printf '%s\n%s\t\tINCOMING' "$LIST" "$N")
+done
+# NAME FAMILY STATUS -> GROUP MAJ MIN PAT NAME STATUS, GROUP the name without
+# -vX-Y-Z
 PARSED=$(printf '%s\n' "$LIST" | awk -F '\t' -v OFS='\t' 'NF {
 	if (match($1, /-v[0-9]+-[0-9]+-[0-9]+-[a-z0-9]+$/)) {
-		v = substr($1, RSTART + 2); sub(/-[a-z0-9]+$/, "", v); split(v, x, "-")
-		print ($2 == "" ? "-" : $2), x[1] + 0, x[2] + 0, x[3] + 0, $1, $3
+		g = substr($1, 1, RSTART - 1); v = substr($1, RSTART + 2)
+		a = v; sub(/.*-/, "", a); sub(/-[a-z0-9]+$/, "", v); split(v, x, "-")
+		print g "-" a, x[1] + 0, x[2] + 0, x[3] + 0, $1, $3
 	} else print "skip", $1 }')
 printf '%s\n' "$PARSED" | awk -F '\t' '$1 == "skip" { print "left alone, name not ...-vX-Y-Z-ARCH: " $2 }'
 RANKED=$(printf '%s\n' "$PARSED" | awk -F '\t' 'NF && $1 != "skip"' | sort -t "$TAB" -k1,1 -k2,2nr -k3,3nr -k4,4nr |

@@ -28,6 +28,8 @@
 #   check-release.sh  the description and topics on GitHub against
 #                  repository.json, the changelog entry of a tag, and
 #                  exact-support.tsv
+#   newest-release.sh  and what asks it: promote.sh, publish-gcp.sh
+#   release_test.py    when the release workflow publishes
 #   mirror.sh, quota-gcp.sh, scripts/ci/retry.sh, and publish-*.sh and
 #                  raw-image.sh run again after a failure
 # The scripts run from a copy in a repository of its own under $TMPDIR, so
@@ -44,7 +46,7 @@ unset GITHUB_RUN_ID GITHUB_REPOSITORY GITHUB_SERVER_URL ACTIONS_ID_TOKEN_REQUEST
 	DIGEST FORCE_TAG OCI_OUT DRY_RUN PUBLISH IMG SNAPSHOT_ID AMI_ID UNBLOCK_PUBLIC_AMIS \
 	PUBLISH_REGIONS AWS_REGION VISIBILITY STEPS WEIGHTS BAKE_TOKEN TOKEN_FILE EXTRA_CFG \
 	GH_REPO GH_TOKEN GITHUB_ENV MODEL_REVISION EXTRA_REVISION HF_TOKEN HF_ENDPOINT \
-	RAW_ARCH TOKEN WAIT GITHUB_STEP_SUMMARY KEEP AMI_REGIONS EXACT_SUPPORT TODAY RETRIES 2>/dev/null || true
+	RAW_ARCH TOKEN WAIT GITHUB_STEP_SUMMARY KEEP AMI_REGIONS EXACT_SUPPORT TODAY RETRIES NEWEST INCOMING 2>/dev/null || true
 
 R="$T/repo"
 mkdir -p "$R/scripts" "$R/aarch64/baremetal"
@@ -237,7 +239,7 @@ cat > "$T/bin/gcloud" <<'EOF'
 echo "gcloud $*" >> "$STUB/calls"
 [ ! -s "$STUB/fail" ] || ! printf '%s\n' "$*" | grep -qFf "$STUB/fail" || exit 1
 case "$*" in
-"compute images describe "*) l=$(grep "^$4	" "$STUB/gcloud.exists" 2>/dev/null) || exit 1; printf '%s\n' "${l#*	}" ;;
+"compute images describe "*) l=$(grep "^$4	" "$STUB/gcloud.exists" 2>/dev/null) || exit 1; case "$*" in *"value(family)"*) cat "$STUB/gcloud.family" 2>/dev/null ;; *) printf '%s\n' "${l#*	}" ;; esac ;;
 "compute project-info describe "*) cat "$STUB/gcloud.quotas" 2>/dev/null || exit 1 ;;
 "compute images delete "*) [ ! -f "$STUB/hook" ] || sh "$STUB/hook" ;;
 "compute images list "*) cat "$STUB/gcloud.images" 2>/dev/null ;;
@@ -250,6 +252,7 @@ cat > "$T/bin/gh" <<'EOF'
 #!/bin/sh
 echo "gh $*" >> "$STUB/calls"
 case "$1 $2" in
+"api --paginate") [ -f "$STUB/gh.releases" ] || { echo "HTTP 503" >&2; exit 1; }; cat "$STUB/gh.releases" ;;
 "api repos/"*) [ -f "$STUB/gh.repo" ] || { echo "HTTP 503" >&2; exit 1; }; cat "$STUB/gh.repo" ;;
 "release view") if [ -s "$STUB/gh.down" ]; then n=$(cat "$STUB/gh.down"); [ "$n" -le 0 ] || { echo $((n - 1)) > "$STUB/gh.down"; echo "read: connection reset by peer" >&2; exit 1; }; fi
 	[ -f "$STUB/gh.release" ] || { echo "release not found" >&2; exit 1; }; cat "$STUB/gh.release" ;;
@@ -840,15 +843,16 @@ CFG
 	: > "$STUB/calls"; runs env VERSION=0.5.0-rc1 RAW_ARCH=amd64 SUBSCRIPTION=s PUBLISH=yes sh "$D/publish-azure.sh" "$ROW"
 	check "publish-azure: a version with a suffix: refused" rc_not0
 	reset; ri RAW_ARCH=amd64 STEPS="build pack"
-	: > "$STUB/calls"; runs env RAW_ARCH=amd64 GCP_PROJECT=p PUBLISH=yes VISIBILITY=private sh "$D/publish-gcp.sh" "$ROW"
+	: > "$STUB/calls"; runs env NEWEST=yes RAW_ARCH=amd64 GCP_PROJECT=p PUBLISH=yes VISIBILITY=private sh "$D/publish-gcp.sh" "$ROW"
 	check "publish-gcp amd64: published" rc_is 0
 	check "publish-gcp amd64: X86_64 UEFI image with the gVNIC feature" calls_re "compute images create tie-qwen3-0-6b-q8-0-v0-5-0-amd64 .*--architecture X86_64 --guest-os-features UEFI_COMPATIBLE,GVNIC --family"
 	check "publish-gcp amd64: family of the row and arch" calls_have "--family tie-qwen3-0-6b-q8-0-amd64 "
 	check "publish-gcp amd64: private: no IAM binding" calls_lack "add-iam-policy-binding"
 	check "publish-gcp amd64: the sha256 in the description" calls_re "raw image sha256 [0-9a-f]\{64\}"
 	check "publish-gcp amd64: the paths for the release" grep -q "family/tie-qwen3-0-6b-q8-0-amd64" "$RX.gcp.txt"
-	: > "$STUB/calls"; runs env RAW_ARCH=amd64 GCP_PROJECT=p PUBLISH=yes sh "$D/publish-gcp.sh" "$ROW"
+	: > "$STUB/calls"; runs env NEWEST=yes RAW_ARCH=amd64 GCP_PROJECT=p PUBLISH=yes sh "$D/publish-gcp.sh" "$ROW"
 	check "publish-gcp amd64: public: allAuthenticatedUsers" calls_have "add-iam-policy-binding tie-qwen3-0-6b-q8-0-v0-5-0-amd64 --member=allAuthenticatedUsers --role=roles/compute.imageUser"
+	echo tie-qwen3-0-6b-q8-0-amd64 > "$STUB/gcloud.family"; printf 'v0.5.0\nv0.4.9\n' > "$STUB/gh.releases"
 	gp() { : > "$STUB/calls"; rm -f "$RX.gcp.txt"; runs env RAW_ARCH=amd64 GCP_PROJECT=p PUBLISH=yes sh "$D/publish-gcp.sh" "$ROW"; }
 	RXSHA=$(cut -d ' ' -f 1 < "$RX.sha256")
 	printf 'tie-qwen3-0-6b-q8-0-v0-5-0-amd64\tREADY\ttie 0.5.0, raw image sha256 %064d\n' 1 > "$STUB/gcloud.exists"; gp
@@ -864,7 +868,16 @@ CFG
 	rm "$STUB/gcloud.exists"; echo "images create" > "$STUB/fail"; gp
 	check "publish-gcp: the image cannot be made: fails" rc_not0
 	check "publish-gcp: and the upload is deleted" calls_have "storage rm gs://tie-images-p/dist/tie-qwen3-0-6b-q8-0-v0-5-0-amd64.tar.gz"
-	rm "$STUB/fail"
+	rm "$STUB/fail"; gp
+	check "publish-gcp: the newest release: in its family" calls_have "--family tie-qwen3-0-6b-q8-0-amd64 "
+	printf 'v0.5.0\nv0.10.0\n' > "$STUB/gh.releases"; gp
+	check "publish-gcp: a newer release is out: made" sh -c "[ $_rc -eq 0 ] && grep -q 'images create tie-qwen3-0-6b-q8-0-v0-5-0-amd64' '$STUB/calls'"
+	check "publish-gcp: a newer release is out: in no family" calls_lack "--family"
+	check "publish-gcp: a newer release is out: public, and the release's list names no family" sh -c "grep -q add-iam-policy-binding '$STUB/calls' && ! grep -q 'images/family' '$RX.gcp.txt' && [ \$(awk -F '\t' '{print NF}' '$RX.gcp.txt') = 4 ]"
+	printf 'tie-qwen3-0-6b-q8-0-v0-5-0-amd64\tREADY\ttie 0.5.0, raw image sha256 %s\n' "$RXSHA" > "$STUB/gcloud.exists"; : > "$STUB/gcloud.family"; gp
+	check "publish-gcp: taken up, in no family: the list says so" sh -c "[ $_rc -eq 0 ] && ! grep -q 'images/family' '$RX.gcp.txt'"
+	rm "$STUB/gh.releases" "$STUB/gcloud.exists"; gp
+	check "publish-gcp: GitHub does not say whether a newer release is out: nothing made" sh -c "[ $_rc -ne 0 ] && ! grep -q 'images create\|storage cp' '$STUB/calls'"
 	# quota-gcp.sh: the images a release adds must fit before anything is built
 	NR=$(awk -F '\t' -v r="$ROW" '$1 == r { print gsub(/linux\//, "", $9) }' "$D/models.tsv")
 	qg() { runs env GCP_PROJECT=p sh "$D/quota-gcp.sh" "$ROW"; }
@@ -1552,6 +1565,13 @@ for C in aws az gcp; do
 	check "prune $C: and nothing after it is deleted" [ "$(grep -cE 'deregister-image|image-version delete|images delete' "$STUB/calls")" = 1 ]
 done
 
+# prune-gcp.sh: images without a family (fix releases) are counted with their row
+sup; reset
+{ for v in 2-1-0 2-0-0 1-9-0; do printf 'tie-a-v%s-arm64\ttie-a-arm64\tREADY\ntie-b-v%s-arm64\ttie-b-arm64\tREADY\n' $v $v; done
+  printf 'tie-a-v1-8-1-arm64\t\tREADY\ntie-b-v1-8-1-arm64\t\tREADY\n'; } > "$STUB/gcloud.images"
+runs env KEEP=3 VERSION=2.1.0 GCP_PROJECT=p PUBLISH=yes sh "$D/prune-gcp.sh"
+check "prune-gcp: images without a family are ranked with their row's" [ "$(sed -n 's/.*images delete \([^ ]*\) .*/\1/p' "$STUB/calls" | sort | tr '\n' ' ')" = "tie-a-v1-8-1-arm64 tie-b-v1-8-1-arm64 " ]
+
 # prune-amis.sh: GPU images by row and GPU family, apart from the CPU images
 gpu_fix() {
 	reset
@@ -1572,6 +1592,24 @@ check "prune-amis GPU: another suffix is left alone" out_has "left alone, name n
 sup "1 exact-1 0.8.4 2027-08-31"; gpu_fix; runs env EXACT_SUPPORT="$SUP" TODAY=2027-06-01 KEEP=2 VERSION=0.9.0 PUBLISH=yes sh "$D/prune-amis.sh" us-west-2
 check "prune-amis GPU: a release with support stays, CPU and GPU" [ "$(gone_amis)" = "ami-c0.8.5 ami-g0.8.2 ami-g0.8.5 " ]
 
+# --- newest-release.sh, promote.sh: a fix release moves nothing back -----------
+nr() { runs env VERSION="$1" sh "$D/newest-release.sh"; }
+reset; printf 'v0.9.0\nv0.10.2\nv0.10.1\nv1.0.0-rc1\nnightly\n' > "$STUB/gh.releases"
+nr 0.10.2; check "newest-release: the highest one" [ "$(cat "$T/out")" = yes ]
+nr 0.11.0; check "newest-release: not published yet, higher than all" [ "$(cat "$T/out")" = yes ]
+nr 0.10.1; check "newest-release: an older one run again" [ "$(cat "$T/out")" = no ]
+nr 0.9.1; check "newest-release: 0.10 is higher than 0.9" [ "$(cat "$T/out")" = no ]
+nr 1.0.0; check "newest-release: a name with a suffix does not count" [ "$(cat "$T/out")" = yes ]
+: > "$STUB/gh.releases"; nr 0.1.0; check "newest-release: the first release" [ "$(cat "$T/out")" = yes ]
+rm "$STUB/gh.releases"; nr 9.9.9; check "newest-release: no answer from GitHub: an error, not a yes" sh -c "[ $_rc -ne 0 ] && ! grep -qx yes '$T/out'"
+pro() { : > "$STUB/calls"; runs env DIGEST=sha256:aa SKIP_VERIFY=1 VERSION=1.4.4 "$@" sh "$D/promote.sh" qwen3-0.6b-q8_0 server; }
+reset; printf 'v1.4.3\n' > "$STUB/gh.releases"; pro
+check "promote: the newest release: the moving tags move, on the mirror too" sh -c "[ $_rc -eq 0 ] && [ '$(count 'crane tag')' = 4 ]"
+printf 'v1.4.3\nv2.0.0\n' > "$STUB/gh.releases"; pro
+check "promote: a fix release of an older line moves no tag" sh -c "[ $_rc -eq 0 ] && ! grep -q 'crane tag' '$STUB/calls' && grep -q 'a newer release than v1.4.4 is out' '$T/out'"
+rm "$STUB/gh.releases"; pro
+check "promote: GitHub does not say: stops, no tag moved" sh -c "[ $_rc -ne 0 ] && ! grep -q 'crane tag' '$STUB/calls'"
+pro NEWEST=yes; check "promote: NEWEST=yes by hand" calls_have "crane tag"
 runs python3 "$SRC/scripts/dist/release_test.py"
 check "release.yml: when it publishes (release_test.py)" rc_is 0
 

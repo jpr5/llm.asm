@@ -306,6 +306,14 @@ kind, the row and the engine version:
   `server-kev-0.8b`. There is no `eval-kev-*` image.
 - There is no `latest`: an image without a model in its tag does not exist.
 - The moving tags are set by `promote.sh` only after the digest verifies.
+- Nothing moves back.  What follows the newest release (the moving tags,
+  GitHub's "latest", the Compute Engine image family) stays where it is while a
+  release with a higher number is published: a fix release of an older line,
+  such as a 1.4.4 after 2.0.0, has only its own version tag, a release that
+  isn't "latest", and a Compute Engine image in no family.  Azure's `latest` and
+  Helm take the highest version by themselves.  `newest-release.sh` asks GitHub
+  each time, right before a tag, "latest" or a family would move, and stops the
+  job when it gets no answer.
 - A version is the engine's. New weights for an old engine version (a
   re-export, another upstream revision) need a new version; the version
   tag is not reused.
@@ -1512,7 +1520,7 @@ All in `scripts/dist/`; each has its usage in its header.
 | `mirror.sh ROW KIND` | copies that digest to every mirror and checks it |
 | `sign.sh ROW KIND` | cosign signature and model attestation, in every repository |
 | `verify.sh IMAGE`, `verify.sh --raw FILE` | what a user runs; `VERIFY_WAIT=` waits for a registry that lags |
-| `promote.sh ROW KIND` | moves the moving tags to the verified digest |
+| `promote.sh ROW KIND` | moves the moving tags to the verified digest, unless a newer release is out |
 | `images.sh` | the plain-text list of published images (`TAGS_FILE=` instead of `crane ls`) |
 | `site-images.sh DIR` | writes that list as `images` into a `gh-pages` checkout, commits and pushes it if it changed |
 | `raw-image.sh ROW` | the raw image: `STEPS="build pack sign upload"` builds, gzips, signs and attaches it |
@@ -1523,6 +1531,8 @@ All in `scripts/dist/`; each has its usage in its header.
 | `raw-sizes.tsv` | the instance type each raw row boots on, per cloud and architecture, by its memory in use ([Instance sizes](#instance-sizes)) |
 | `exact-support.tsv`, `exact-support.sh list`, `check [vVERSION]` | the exact versions with support and their last releases ([Exact versions with support](#exact-versions-with-support)) |
 | `quota-gcp.sh ROW...` | whether the release's Compute Engine images fit the project's quota; changes nothing |
+| `newest-release.sh` | whether `VERSION` is the newest release: `yes`, or `no` when a higher one is published |
+| `release_test.py` | when the release workflow publishes: its condition worked out for made-up results of the jobs |
 | `prune-azure.sh`, `prune-gcp.sh` | keep the newest `KEEP` (10; the release workflow passes `DIST_IMAGE_KEEP`) release versions of each image definition or family, `VERSION`, and the releases `exact-support.tsv` names; delete the others; nothing without `PUBLISH=yes` |
 | `public-amis.sh ROW[:ARCH]...` | makes a release's AMIs public in the order given, as many as the quota allows |
 | `prune-amis.sh REGION...` | keeps the AMIs of the newest `KEEP` (10; the release workflow passes `DIST_AMI_KEEP`) release versions of each row and architecture, of `VERSION` and of the releases `exact-support.tsv` names, and the newest public one of each row and architecture per region; deregisters the older ones and deletes their snapshots; nothing without `PUBLISH=yes` |

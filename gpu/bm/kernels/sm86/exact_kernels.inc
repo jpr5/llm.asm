@@ -39,8 +39,11 @@
     S_SHFL_IDX          R11, R11, 0, CTRL_WR(0, 2)             ; m
     S_NOP               CTRL_WAIT(1, 9)
     S_FMUL_I            R13, R11, 0x3c010204, CTRL_ALU(1)      ; xs
-    S_MOV_I             R22, 0x42fe0000, CTRL_ALU(4)           ; 127
-    S_FSETP_R           CMP_GT, P1, R11, RZ, CTRL_ALU(2)
+    S_MOV_I             R12, XF_2M64, CTRL_ALU(1)
+    S_MOV_I             R22, 0x42fe0000, CTRL_ALU(5)           ; 127
+    S_FSETP_R           CMP_GE, P1, R11, R12, CTRL_ALU(2)
+    S_FSETP_R           CMP_LT, P2, R11, R12, CTRL_YLD(13)
+    S_FSEL_R            R13, RZ, R13, P2, XC                   ; m < 2^-64: xs 0, codes 0 (a NaN stays)
     XDIV                R14, R22, R11, R32
     S_FSEL_R            R14, R14, RZ, P1, XC                   ; inv
     S_FMUL_R            R15, R10, R14, XC                      ; v

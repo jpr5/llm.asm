@@ -63,7 +63,7 @@ def main():
     ok &= xtest.report("XSQRT", run(k, "k_xt_sqrt", s), np.sqrt(s))
     # exp: the contract's fast_expf
     L = xtest.ref()
-    xs = np.concatenate([(rng.random(N_RAND) * 200 - 100).astype(np.float32), np.float32([-87.3365447504, 88.3762626647949, 0, -0.0, 1e-30, -1e-30, 88.5, -90, np.inf, -np.inf, np.nan]),
+    xs = np.concatenate([(rng.random(N_RAND) * 200 - 100).astype(np.float32), np.uint32([0xC2317216, 0xC2317217, 0xC2317218]).view(np.float32), np.float32([-44, -45, -87.3365447504, 88.3762626647949, 0, -0.0, 1e-30, -1e-30, 88.5, -90, np.inf, -np.inf, np.nan]),
                          rand_f32(rng, 256, -60, 7)])
     want = np.array([L.ref_expf(float(v)) for v in xs], np.float32)
     ok &= xtest.report("XEXP", run(k, "k_xt_exp", xs), want)

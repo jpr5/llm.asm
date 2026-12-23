@@ -244,8 +244,16 @@
     S_IADD3_R           %1, (%3+3), (%3+14), RZ, XC
 %endmacro
 
+; XCUT v, t, P: 0 for v < 2^-64 (docs/EXACT.md, "Too small"; a NaN stays)
+%macro XCUT 3
+    S_MOV_I             %2, XF_2M64, XC
+    S_FSETP_R           CMP_LT, %3, %1, %2, XCP
+    S_FSEL_R            %1, RZ, %1, %3, XC
+%endmacro
+
 ; XEXP d, x, T  (fast_expf; d may be x; T .. T+5)
-%define XF_EXP_LO   0xc2aeac50          ; -87.3365447504
+%define XF_EXP_LO   0xc2317217          ; -44.3614159: the first float from ln(2^-64) up
+%define XF_2M64     0x1f800000          ; 2^-64 (docs/EXACT.md, "Too small")
 %define XF_EXP_HI   0x42b0c0a5          ;  88.3762626647949
 %macro XEXP 3
     S_MOV_I             (%3+0), XF_EXP_LO, XC

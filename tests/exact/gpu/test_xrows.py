@@ -30,6 +30,11 @@ def act_rows(rng, B, n, kinds=True):
         x[-1, 96:128] = np.float32(np.arange(-16, 16)) * np.float32(0.5)       # ties of x * 127/m
         x[-1, 96] = np.float32(-8.0)
         x[0, 0] = np.float32(-0.0)
+    if kinds and n >= 256:                          # largest values 2^-64 and the float below it, and one of each block alone
+        x[-1, 128:160], x[-1, 160:192] = np.float32(2.0 ** -64), np.nextafter(np.float32(2.0 ** -64), np.float32(0))
+        x[-1, 192:224] = 0
+        x[-1, 200] = -np.float32(2.0 ** -64)
+        x[-1, 224:256] = (rng.standard_normal(32) * 2.0 ** -68).astype(np.float32)
     return x
 
 
@@ -237,7 +242,8 @@ def t_tail(rng):
         X, Y, S = mem.put(x), mem.zeros(4 * n + 64, 0xAB), mem.put(np.uint32([0, 0, 0, 0, B, 0, 0, 0]))
         k.launch("k_x_last", ((n + 255) // 256, 1, 1), 256, xemu.Params().q(0x160, Y).q(0x168, X).q(0x170, S).d(0x178, n).bytes(), mem, regs=24)
         ok &= xtest.report("last row B=%d K=%d" % (B, n), mem.get(Y, np.float32, n), x[-1])
-    for n, kind in ((151936, "random"), (151936, "ties"), (262144, "ties"), (4096, "equal"), (65600, "max last"), (512, "-0 0"), (4099, "past the end")):
+    for n, kind in ((151936, "random"), (151936, "ties"), (262144, "ties"), (4096, "equal"), (65600, "max last"), (512, "-0 0"), (4099, "past the end"),
+                    (151936, "NaN"), (151936, "+inf"), (4099, "-inf"), (262144, "two"), (512, "first")):
         x = rng.standard_normal(n).astype(np.float32)
         if kind == "ties":
             x[rng.integers(n // 2, n, 9)] = np.float32(9)
@@ -249,11 +255,15 @@ def t_tail(rng):
         elif kind == "-0 0":
             x = -np.abs(x)
             x[300], x[77] = np.float32(0.0), np.float32(-0.0)
+        elif kind != "random" and kind != "past the end":        # not finite: no token (docs/EXACT.md)
+            x[{"NaN": 90001, "+inf": 131, "-inf": n - 1, "two": 200000, "first": 0}[kind]] = np.float32({"+inf": np.inf, "-inf": -np.inf}.get(kind, np.nan))
+            if kind == "two":
+                x[7] = np.inf
         mem = xemu.Memory()
-        X, C, S = mem.put(np.append(x, np.float32([99] * (-n % 4)))), mem.zeros(512, 0xCD), mem.zeros(64)
+        X, C, S = mem.put(np.append(x, np.float32([99, np.nan, np.inf][:-n % 4]))), mem.zeros(512, 0xCD), mem.zeros(64)
         k.launch("k_x_argmax_p1", (64, 1, 1), 256, xemu.Params().q(0x160, X).q(0x168, C).d(0x170, n).bytes(), mem, regs=32)
         k.launch("k_x_argmax_p2", (1, 1, 1), 32, xemu.Params().q(0x160, C).q(0x168, S).bytes(), mem, regs=24)
-        got, want = int(mem.get(S, np.uint32, 3)[2]), int(xtest.ref().ref_argmax(xtest.ptr(x), n))
+        got, want = int(mem.get(S, np.uint32, 3)[2]), int(xtest.ref().ref_argmax(xtest.ptr(x), n)) if np.isfinite(x).all() else 0xffffffff
         print("%s argmax %d %s: %d, want %d" % ("PASS" if got == want else "FAIL", n, kind, got, want))
         ok &= got == want
     return ok

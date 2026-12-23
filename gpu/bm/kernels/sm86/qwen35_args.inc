@@ -21,7 +21,6 @@ extern q35_k_delta128_fast, q35_k_rmsnorm_swiglu_heads
 extern q35_k_qk_norm_rope_kv_half, q35_k_flash256_half, q35_k_attn_gate_256_prefill_half
 extern q35_k_attn_gate_256_stripes, q35_k_attn_merge_stripes
 extern q35_k_attn_gate_256_half, q35_k_attn_gate_128_half
-extern q35_k_argmax_fast_p1, q35_k_argmax_fast_p2
 extern enc_slot
 
 %macro QGRID 3
@@ -1290,40 +1289,6 @@ q_stripes:
     mov edx,[rbx+OPA_ROWS]
     mov [r13+QSLOT+12*4],eax
     mov [r13+QSLOT+13*4],edx
-    mov dword [r13+QSLOT+14*4],1
-    pop r13
-    pop r12
-    pop rbx
-    ret
-
-; emit_argmax: per-CTA maxima into the scratch (A3), then the token at state +12
-q_argmax:
-    push rbx
-    push r12
-    push r13
-    mov rbx,rsi
-    mov r12,rdx
-    mov r13,rcx
-    A64 0x00, [rbx+OPA_IN_VA]
-    A64 0x08, [rbx+OPA_A3_VA]
-    A32 0x10, [rbx+OPA_M]
-    QGRID 128, 1, 1
-    lea rdi,[r13+QSLOT]
-    lea rsi,[rel q35_k_argmax_fast_p2]
-    mov edx,32
-    mov ecx,0x400
-    mov r8d,128
-    mov r9d,9
-    mov r10d,4096
-    call ops_qmd_x
-    lea rdi,[r13+QSLOT+256]
-    A64 0x00, [rbx+OPA_A3_VA]
-    mov rax,[r12+OC_STATE]
-    add rax,12
-    mov [rdi+QA(0x08)],rax
-    mov dword [rdi+QA(0x10)],128
-    mov dword [r13+QSLOT+12*4],1
-    mov dword [r13+QSLOT+13*4],1
     mov dword [r13+QSLOT+14*4],1
     pop r13
     pop r12

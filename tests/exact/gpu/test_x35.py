@@ -141,6 +141,9 @@ def t_gate(rng):
     far = np.array([-700, -708, -709, -709.5, -710, -712, -744, -745.5, -746, -760, -1100, -1500, -2900, -40000, -1e30, 708, 709, 710, 1500, 1e30], F)
     dt[-len(far):], nea[-len(far):], a[1, -len(far):] = 0.5, (far / F(20.5)).astype(F), 20
     b[2, :len(far)], b[3, :len(far)] = far, -far
+    # on both sides of 2^-64 (docs/EXACT.md, "Too small")
+    b[4], b[5] = np.float32(-44.3614195558) + np.arange(-16, 16, dtype=F) * F(3.8147e-6), np.linspace(-50, -40, 32)
+    a[6], a[7:15] = 20, np.log(np.linspace(1, 60, 8)).astype(F)[:, None]
     mem = xemu.Memory()
     A, E = mem.put(a), mem.put(b)
     p = (xemu.Params().q(0x160, A).q(0x168, E).q(0x170, mem.put(nea)).q(0x178, mem.put(dt)).d(0x180, B * H).d(0x184, H))

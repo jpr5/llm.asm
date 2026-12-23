@@ -477,6 +477,7 @@ k_x_cstate35:
     S_SEL_R             R95, RZ, R95, P0, CTRL_ALU(6)
     S_F2F_F32_F64       %1, R94, XDS
     XDW
+    XCUT                %1, R70, P0
 %endmacro
 %macro XDLOGC 2
     XDC                 R70, %1, %2
@@ -592,6 +593,7 @@ k_x_gate35:
     XD_EXP
     S_F2F_F32_F64       R24, R72, XDS                          ; dec
     XDW
+    XCUT                R24, R70, P0
     ; beta
     S_LOP3_I            R17, R17, 0x80000000, LOP3_XOR, CTRL_ALU(6)
     XD_SIGMOID          R25, R17

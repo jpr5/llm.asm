@@ -125,4 +125,4 @@ ROW OP_ATTENTION, WT_NONE, LA, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_stripes, 0
 ROW OP_ATTENTION, WT_NONE, LA, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_hd256, 0, q35_k_attn_gate_256_half, 64, 0x1400, 128, 1, q_attn_vec, 0, 9, 4096
 ROW OP_ATTENTION, WT_NONE, LA, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_hd128, 0, q35_k_attn_gate_128_half, 64, 0x1400, 128, 1, q_attn_vec, 0, 9, 4096
 ; the token
-ROW OP_ARGMAX, WT_NONE, LA, ONE, F35, FMT_F32, 0, PC_ANY, 0, 0, q35_k_argmax_fast_p1, 32, 0x400, 256, 2, q_argmax, 0, 9, 4096
+ROW OP_ARGMAX, WT_NONE, LA, ONE, F35, FMT_F32, 0, PC_ANY, 0, 0, k_x_argmax_p1, 32, 0x400, 256, 2, a_x_argmax35, 0, 0, 0

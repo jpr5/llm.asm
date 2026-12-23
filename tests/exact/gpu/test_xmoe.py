@@ -276,12 +276,18 @@ def t_sum(K, L, rng):
     return ok
 
 
+def cut(v):
+    """docs/EXACT.md, "Too small": an exponential's binary64 result as binary32, 0 below 2^-64."""
+    v = np.float32(v)
+    return np.float32(0) if v < 2.0 ** -64 else v
+
+
 def t_gate(K, L, rng):
     """the shared expert's gate (TIE's emulator alone has its binary64 instructions)"""
     import ctypes
     L.ref_exp.restype, L.ref_exp.argtypes = ctypes.c_double, [ctypes.c_double]
     ok = True
-    for M, B, big in [(256, 3, 1), (768, 2, 30), (512, 4, 200), (256, 12, 1500)]:      # the last: past the ends of exp's range
+    for M, B, big in [(256, 3, 1), (768, 2, 30), (512, 4, 200), (256, 12, 1500), (256, 12, 160)]:      # the last: past the ends of exp's range
         w = (rng.standard_normal(M) * big / 16).astype(np.float32)
         x, a0, a3, o = (rng.standard_normal((B, M)).astype(np.float32) for _ in range(4))
         mem = xemu.Memory()
@@ -293,7 +299,7 @@ def t_gate(K, L, rng):
         for b in range(B):
             r = np.ascontiguousarray(x[b])
             d = np.float32(L.ref_dot_f32(xtest.ptr(w), xtest.ptr(r), M))
-            gs = np.float32(1.0 / (L.ref_exp(-float(d)) + 1.0))
+            gs = cut(1.0 / (L.ref_exp(-float(d)) + 1.0))
             for i in range(M):
                 want[b, i] = np.float32(o[b, i] + fma32(gs, a0[b, i], a3[b, i]))
         ok &= xtest.report("gate_add K=%d B=%d" % (M, B), mem.get(O, np.float32, B * M), want.ravel())
@@ -306,7 +312,7 @@ def route_ref(L, l, used):
     L.ref_exp.restype, L.ref_exp.argtypes = ctypes.c_double, [ctypes.c_double]
     k = np.where(np.isnan(l), np.float32(-np.inf), l) + np.float32(0)
     ids = sorted(range(len(l)), key=lambda e: (-float(k[e]), e))[:used]
-    e = [np.float32(L.ref_exp(float(np.float32(k[i] - k[ids[0]])))) for i in ids]
+    e = [cut(L.ref_exp(float(np.float32(k[i] - k[ids[0]])))) for i in ids]
     S = np.float32(0)
     for v in e:
         S = np.float32(S + v)
@@ -350,6 +356,9 @@ def t_route(K, L, rng):
             l[1, 1], l[1, 3], l[1, 6] = np.nan, -0.0, 0.0
         if B > 2:                                       # weights past the end of exp's range: 0
             l[2, :3] = np.sort(l[2, :3]) * 1000 + 1500
+            if B > 3:                                   # and on both sides of 2^-64
+                l[3] = -60
+                l[3, :5] = 1, 1 - 44.36142, 1 - 44.361416, 1 - 44.4, 1 - 44.3
         mem = xemu.Memory()
         O = mem.put(np.full((B, 2 * used + 2), 0xA5A5A5A5, np.uint32))
         p = (xemu.Params().q(0x160, O).q(0x168, mem.put(l)).d(0x178, E).d(0x180, used).d(0x188, 2 * used + 2))

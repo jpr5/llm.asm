@@ -793,6 +793,7 @@ k_x_route:
     XDW
     S_F2F_F32_F64       R50, R72, XDS                          ; e_j
     XDW
+    XCUT                R50, R51, P0
     ; S = e_0 + e_1 + ... in rank order (from +0), every lane
     S_MOV_I             R51, 0, CTRL_ALU(6)
     %assign _q 0

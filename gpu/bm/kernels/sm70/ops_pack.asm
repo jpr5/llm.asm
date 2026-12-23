@@ -40,7 +40,7 @@ extern k_embed_q4_k, k_embed_q6_k, k_embed_batch_q4_k, k_embed_batch_q6_k
 extern k_rmsnorm, k_rmsnorm_q8_1, k_quant_q8_1_vec
 extern k_matvec_q4_k_q8_1, k_matvec_q4_k_q8_1_4w, k_matvec_q6_k_q8_1, k_matvec_q6_k_q8_1_4w
 extern k_matvec_swiglu_q4_k_q8_1
-extern k_fused_qk_rope_gqa_f16, k_swiglu_vec, k_argmax_p1, k_argmax_p2
+extern k_fused_qk_rope_gqa_f16, k_swiglu_vec
 extern k_rmsnorm_batch_outf16
 extern k_gemm_q4_k_hmma_sm86, k_gemm_q6_k_hmma_sm86
 extern k_qk_norm_rope_kv_batch_f16
@@ -102,7 +102,7 @@ ROW OP_MATMUL, WT_Q6_K, LP, ONE, FAM_QWEN3, FMT_Q8_1, FMT_F32, PC_ANY, 0, 0, k_m
 ROW OP_ROPE_KV, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32|FMT_PAIR2(FMT_Q8_1), PC_ANY, p_attn_pair, OP_ATTENTION, k_fused_qk_rope_gqa_f16, 48, 0x2800, 512, 1, a_attn_fused_q81, 0, 0, 0
 ROW OP_ROPE_KV, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_attn_pair, OP_ATTENTION, k_fused_qk_rope_gqa_f16, 48, 0x2800, 512, 1, a_attn_fused, 0, 0, 0
 ROW OP_SWIGLU, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_in_place, 0, k_swiglu_vec, 24, 0x400, 256, 1, a_swiglu, 0, 0, 0
-ROW OP_ARGMAX, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, 0, PC_ANY, 0, 0, k_argmax_p1, 32, 0x400, 256, 2, a_argmax, 0, 0, 0
+ROW OP_ARGMAX, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, 0, PC_ANY, 0, 0, k_x_argmax_p1, 32, 0x400, 256, 2, a_argmax, 0, 0, 0
 ; ---- a prefill chunk, B > 1 (gpu_prefill_batch) ----
 ROW OP_EMBED,  WT_Q4_K, LP, MANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, 0, 0, k_embed_batch_q4_k, 32, 0x400, 256, 1, a_embed_b, s_gy_b, 0, 0
 ROW OP_EMBED,  WT_Q6_K, LP, MANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, 0, 0, k_embed_batch_q6_k, 40, 0x400, 256, 1, a_embed_b, s_gy_b, 0, 0
@@ -396,11 +396,7 @@ a_argmax:
     GRID 64,1,1
     lea r13,[r12+1024]                  ; the second slot
     mov rdi,r13
-    lea rsi,[rel k_argmax_p2]
-    test dword [rel ops_mode],PM_EXACT | PM_XTEST
-    jz .p2
-    lea rsi,[rel k_x_argmax_p2]         ; (exact_tail.inc)
-.p2:
+    lea rsi,[rel k_x_argmax_p2]         ; (exact_tail.inc: they say when a logit is not finite)
     mov edx,24
     mov ecx,0x400
     mov r8d,32

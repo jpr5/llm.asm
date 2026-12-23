@@ -56,7 +56,10 @@ k_x_last:
 %endmacro
 
 ; k_x_argmax_p1: grid 64, block 256: a lane four values of every 65,536; the
-; CTA's best value and index to scratch[cta], scratch[64 + cta]. regs 32
+; CTA's best value and index to scratch[cta], scratch[64 + cta]. An infinity or
+; a NaN counts as +inf at index 0xffffffff, so one of them anywhere is the
+; answer: the engine's "not finite" (docs/EXACT.md, "Results that are not finite").
+; regs 32
 ;   c0[0x160] u64 logits, [0x168] u64 scratch, [0x170] u32 count
 align 256
 k_x_argmax_p1:
@@ -70,6 +73,8 @@ k_x_argmax_p1:
     S_MOV_C0            R6, 0x170, XC
     S_MOV_I             R7, 0xff800000, XC                     ; -inf
     S_MOV_R             R22, R7, XC
+    S_MOV_I             R24, 0x7f800000, XC                    ; +inf
+    S_MOV_I             R25, 0xffffffff, XC
     S_IMAD_I            R9, R1, 256, R0, CTRL_WAIT(3, 6)
     S_SHL_I             R9, R9, 2, XC
     S_MOV_R             R8, R9, XC
@@ -93,7 +98,12 @@ k_x_argmax_p1:
     %rep 4
     S_IADD3_I           R20, R9, _k, RZ, XC
     S_ISETP_U32_R       CMP_LT, P2, R20, R6, XCP               ; (a count that is not 4 n)
+    S_SEL_R             R23, (16 + _k), RZ, P2, XC
     S_FSEL_R            (16 + _k), (16 + _k), R22, P2, XC
+    S_LOP3_I            R23, R23, 0x7fffffff, LOP3_AND, XC
+    S_ISETP_U32_R       CMP_GE, P3, R23, R24, XCP
+    S_SEL_R             (16 + _k), R24, (16 + _k), P3, XC
+    S_SEL_R             R20, R25, R20, P3, XC
     S_FSETP_R           CMP_GT, P1, (16 + _k), R7, XCP
     S_SEL_R             R8, R20, R8, P1, XC
     S_FSEL_R            R7, (16 + _k), R7, P1, XC

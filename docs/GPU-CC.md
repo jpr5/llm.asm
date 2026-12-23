@@ -2,8 +2,8 @@
 
 A design, and a proof of it, run on a card on December 23, 2026: encrypted copies in and
 out, a kernel of ours with the right result, new keys while it works, and a fixed
-schedule that takes about 0.02 ms a token. **No TIE server does this yet**, and the card
-sometimes hangs when a new session follows a long one ([below](#the-proof)).
+schedule that takes about 0.02 ms a token. **No TIE server does this yet.** A hang that we had at the start
+of some sessions has not come back since we changed one thing ([below](#the-proof)).
 
 In confidential mode an NVIDIA GPU's memory is closed to the CPU, and the GPU
 reads its work only from that memory. So `tieops`, which writes queues and
@@ -214,7 +214,7 @@ What each platform shows today:
 | `azure-sev-snp` | H100, NCC40ads_H100_v5 | PCRs 0-7 and 15 | kernel and initrd only if the image starts them as one signed file, which [Canonical says](https://discourse.ubuntu.com/t/ubuntu-22-04-kernel-update-impact-on-azure-cvms/48245) of its images for these VMs and we have not checked; an added command line no | no | PCRs 8-14 in the quote (`QuotedPCRs`) and in the verifier, and the sealed disk |
 | `azure-tdx` | none we know of | the same | the same | no | the same |
 | `sev-snp` (AWS, Google) | none | the firmware's launch measurement | no | no | there is no register to put it in |
-| none yet: Google G4 (AMD SEV without SNP) | RTX PRO 6000, g4-standard-48 | TIE has no platform for it | Google's virtual TPM has them (PCRs 4, 8, 9), signed by Google, not by AMD | no | [the platform](#the-platform-for-googles-g4), and the sealed disk |
+| `google-vtpm`: Google G4 (AMD SEV without SNP) | RTX PRO 6000, g4-standard-48 | PCRs 0-9 and 11-15, the boot log, the GPU's report | Google's virtual TPM has them (PCRs 4, 8, 9), signed by Google, not by AMD | no | the sealed disk |
 | `nitrotpm` (AWS Graviton) | none | PCRs, 4, 7 and 12 to pin | only as one signed file | no | |
 | our bare-metal image | none: it has no NVIDIA driver | the whole image in PCR 4 | yes, there is no Linux | does not apply | |
 
@@ -231,7 +231,8 @@ lands in RTMR1 is UEFI's rule for PCR 4, not something we have seen.
 
 ## The platform for Google's G4
 
-A design; not built. The name says who vouches: `google-vtpm`.
+Built, tested in software, not yet run on a G4 as a whole. The name says who vouches: `google-vtpm`. How to use it,
+and what it gives away about you, is in [ATTESTATION.md](ATTESTATION.md#google-cloud-with-an-nvidia-gpu).
 
 **The claim: Google says that this VM booted this, and NVIDIA says that this GPU is genuine.**
 The VM's memory is encrypted with AMD SEV, but AMD signs nothing, so that too is Google's word.
@@ -242,13 +243,13 @@ and server. It does not protect against Google. Same rank as `nitrotpm`.
 Google's EK/AK root ─► intermediate ─► certificate of the VM's attestation key
                                           │ signs (ECDSA P-256)
                                           ▼
-TPM quote  (SHA-256(nonce); PCRs 0-15)
+TPM quote  (SHA-256(nonce); PCRs 0-9, 11-15)
    ├─ PCR 0: the firmware, and Google's word that memory encryption is on
    ├─ PCR 4, 7: our one signed file (kernel, command line with the disk's root hash, initrd), Secure Boot's keys
    └─ PCR 15 = base ⊕ engine ⊕ server ⊕ manifest ⊕ model ⊕ tls ⊕ receipt
                                           │ replayed, hashed with the nonce
                                           ▼
-GPU report  (NVIDIA's root; confidential mode on, developer mode off)
+GPU report  (signed by the GPU, certified by NVIDIA)
 ```
 
 - **Server.** The quote and the events in PCR 15 are the Azure path's code. New is where the key
@@ -385,54 +386,30 @@ driver after 20 seconds: 27 to 31 seconds in all. Exit codes: 0 all right, 1 a f
 card's session is lost. The child stays in the driver, using a CPU, until the reset. It holds
 nothing of the caller's open; the first version did, and a caller that read its output waited.
 
-**Open: the card sometimes hangs at the start of a session.** In 6 of 77 starts the security
-engine stopped answering within the first few messages, once before we had sent any, inside
-NVIDIA's own setup. All 6 were among the 26 starts that followed a long run (20,000
-tokens or more, with key changes); none among the 41 after a short one or the 10 first
-after a boot. It happened with the GPU and with the CPU ringing. 25 seconds of patience
-did not help, nor did giving the channels back in NVIDIA's order. The driver logs no
-error of its own before it.
+**A hang, and what makes it go away.** With the count buffers for the copy channels (above), the card
+sometimes hung at the start of a session: the security engine stopped answering within the first few
+messages, once inside NVIDIA's own setup, before we had sent any. It happened only after a long run
+(20,000 tokens or more, with key changes): 7 of 30 such starts, and none of the 41 after a short run or
+the first after a boot. The driver logs no error of its own before it.
 
-*What the driver's source says* (595.112.07, the version the card ran). A key change leaves
-nothing behind that could do this. A copy channel's keys and IVs belong to the channel and go with it;
-what stays is one seed, moved on by one step on both sides, and if the two sides
-disagreed the next message would be refused, not hang. The security engine's key and its
-channel count are touched only when a channel opens. The driver expects no idling, no stop and no last
-count from the client before a channel is freed. The numbers agree: short sessions with 10
-and with 50 key changes were followed by good starts. So the length of the run matters,
-not the keys.
+| December 23, 2026 | starts after a long run | hung |
+|---|---|---|
+| with count buffers for the copy channels (8:22 to 8:52 am) | 26 | 6 |
+| without them (9:10 to 9:12 am) | 20 | 0 |
+| with them again, the same boot (9:15 am) | 4 | 1 |
 
-Two explanations are left:
-
-1. **The card is dropping its clocks** (the likelier one). A long run raises them, a short one does
-   not: after 20,000 tokens a key change took 5.5 ms, in short sessions 10.8. Each long run also
-   had one stall of about 2.1 ms, early, and never a second: the switch up. The switch down comes
-   some seconds after the work ends, when the next session is sending its first messages.
-   Others report this card (its workstation edition, without confidential mode) hanging
-   [when idle](https://forums.developer.nvidia.com/t/deterministic-xid-120-gsp-kernel-panic-on-rtx-pro-6000-blackwell-under-sustained-cublas-workload-595-84/376750?page=2),
-   and that keeping it out of the low power states stops it. We know that report from a search
-   result only. If this is it, **a server that rests between requests is at risk too**.
-2. **The count buffers that the driver never gave back**, above: two pages a session, freed but
-   still mapped. Our first runs on the card had none and never hung, but they were short.
-   It does not explain why only long runs matter. The probe no longer does it.
-
-*The experiment that tells them apart*, about 15 minutes:
-
-| step | if the clocks | if the buffers | if neither |
-|---|---|---|---|
-| A. up to 20 long runs, one after the other, with the new probe | hangs, about 1 start in 4 | 20 good starts | hangs |
-| B. the same with the clocks locked (`nvidia-smi -lgc`, `-lmc`) | 20 good starts | 20 good starts | hangs |
-| C. one session, 8 rests of 20 seconds, work after each (`-again 8 -idle 20s`) | may hang: then a server has to keep the clocks up | good | |
-
-At 1 in 4, twenty good starts by luck have a chance below 1 in 100. If the clocks cannot be locked in
-confidential mode, B waits a minute between the runs instead.
-
-Until then: one session per boot, and a restart of the server means a reset of the VM.
+By chance alone a result this clear comes about once in 50 times, so this is strong evidence and
+not proof. We leave the buffers out; on Blackwell the driver has no use for them. **Why** a buffer that stays
+mapped stops the security engine, and why only after long runs, we do not know. The first suspect, the
+card dropping its clocks, looks innocent: one session rested eight times for 20 seconds, the stall of 2.1 ms
+that we take for the clocks going up came back after each rest, and every answer was right, the security
+engine's in 0.55 ms. We did not read the clocks, and the test with locked clocks was not run, as there was no
+hang left to explain.
 
 ## Before this is more than a proof
 
-1. The hang at the start of a session: the experiment above.
-2. The platform for Google's G4, the sealed disk and the evidence for it, above.
+1. More long runs, to be sure that the hang is gone.
+2. The platform for Google's G4 on a real one; the sealed disk.
 3. The block shared by the worker and the server, and `tieops` on protected memory:
    its launch slots and code are written through the window today.
 4. Loading a model through the copy engine.

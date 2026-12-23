@@ -130,7 +130,7 @@ def overrun(stream):
 def next_token(stream, at):
     """exact mode's argmax writes the next id at the state block + at, where the host reads it, and
     the decode step's embedding takes that block"""
-    out = [c[1] + 8 for k, c, _, _ in stream if k == "k_argmax_p2"]
+    out = [c[1] + 8 for k, c, _, _ in stream if k == "k_x_argmax_p2"]
     state = [c[2] for k, c, _, _ in stream if k.startswith("k_x_embed")][1:]
     return len(out) == 2 and state == [out[0] - at]
 

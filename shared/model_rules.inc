@@ -225,8 +225,8 @@ MR_KEY Q4X_15,       "qwen35moe.attention.compress_ratios", 2
 MR_KEY Q4X_16,       "qwen35moe.attention.recurrent_layers", 2
 
 MR_NOTE ---- chat templates the built-in one stands for: set, FNV-1a (64 bit) of the text, build ----
-MR_NOTE Qwen3: Qwen/Qwen3-0.6B-GGUF (4100 bytes), Unsloth (4761), Unsloth Qwen3-0.6B (4905),
-MR_NOTE ggml-org Qwen3-0.6B-GGUF (4168), Qwen/Qwen3-Embedding-0.6B-GGUF (4116)
+MR_NOTE Qwen3: Qwen/Qwen3-0.6B-GGUF (4100 bytes), Unsloth (4761), Unsloth Qwen3-0.6B (4905)
+MR_NOTE and ggml-org Qwen3-0.6B-GGUF (4168), Qwen/Qwen3-Embedding-0.6B-GGUF (4116)
 MR_TPL qwen3,  0x25c53352722a3ce6, 3
 MR_TPL qwen3,  0x16df8fc8bc7d0164, 3
 MR_TPL qwen3,  0xb54ff7c6019392bd, 3
@@ -240,3 +240,34 @@ MR_TPL qwen35, 0x6092d7fdd32bf5d5, 2
 MR_NOTE Qwen4-35B-A3B, Unsloth: 11373 bytes, and 11670 with the prefilled think tag outside the generation mask
 MR_TPL qwen4,  0xae90f9368635a80a, 2
 MR_TPL qwen4,  0xd24d67eb409a8198, 2
+
+MR_NOTE ---- a layer of Qwen3 and of the Llama family (llama, qwen2, granite, phi3 once its fused tensors are split).
+MR_NOTE A program is the rows from its MR_PROG to the next one, and a loader reads one per pass. The order of the
+MR_NOTE rows is the order of the checks, so it decides which refusal a file with two faults gets.
+MR_NOTE Widths: DIM, HIDDEN, HEAD (head_dim), QDIM (heads * head_dim), KVDIM (KV heads * head_dim) ----
+MR_NOTE MR_VEC: an F32 vector: tensor, width, its slot in the ARM64 layer table (LT_SLOT)
+MR_PROG std_norm1
+MR_VEC ATTN_NORM, DIM, 0
+MR_NOTE Qwen3 only
+MR_PROG std_qknorm
+MR_VEC Q_NORM, HEAD, 6
+MR_VEC K_NORM, HEAD, 7
+MR_NOTE the Llama family, where layer 0 has attn_q.bias (qwen2)
+MR_PROG std_bias
+MR_VEC BQ, QDIM, LT_BQ_SLOT
+MR_VEC BK, KVDIM, LT_BK_SLOT
+MR_VEC BV, KVDIM, LT_BV_SLOT
+MR_PROG std_norm2
+MR_VEC FFN_NORM, DIM, 1
+MR_NOTE MR_MAT: tensors whose rows are one matrix in the engine: group, weights per row, slot, how many of the
+MR_NOTE first tensors have to be Q4_K together or not at all (else the file is refused), then each tensor and
+MR_NOTE its rows. Q4_K stays when every tensor of the group has it. Any other type becomes Q8_0. A group
+MR_NOTE with one Q4_K tensor less (attn_v of a Q4_K_M file) is Q8_0 as a whole. Where Q6_K rows are kept
+MR_NOTE (exact mode, --fast-native) a Q6_K group has them beside its Q8_0 rows.
+MR_PROG std_attn
+MR_MAT QKV, DIM, 2, 2, Q, QDIM, K, KVDIM, V, KVDIM
+MR_MAT O, QDIM, 3, 1, O, DIM
+MR_PROG std_ffn
+MR_MAT GU, DIM, 4, 2, GATE, HIDDEN, UP, HIDDEN
+MR_MAT DOWN, HIDDEN, 5, 1, DOWN, DIM
+MR_PROG end

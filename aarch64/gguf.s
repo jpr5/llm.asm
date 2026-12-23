@@ -63,6 +63,13 @@
         .equ    MR_TPL_qwen3,   6               // the hashes of a template set
         .equ    MR_TPL_qwen35,  7
         .equ    MR_TPL_qwen4,   8
+        .equ    MR_P_std_norm1, 20              // programs (MR_PROG)
+        .equ    MR_P_std_qknorm,21
+        .equ    MR_P_std_bias,  22
+        .equ    MR_P_std_norm2, 23
+        .equ    MR_P_std_attn,  24
+        .equ    MR_P_std_ffn,   25
+        .equ    MR_P_end,       26
 .macro  MR_NOTE text:vararg
 .endm
 .macro  MR_TYPE id, num, weights, bytes, matrix
@@ -151,6 +158,39 @@ mr_k9_\id:
 .macro  MR_TPL set, hash, build
         .if     MR_PASS == MR_TPL_\set
         .quad   \hash
+        .endif
+.endm
+// The programs: MR_PASS = MR_P_name writes the code of the rows after MR_PROG name, in gg_plan's
+// frame (PLAN_VEC, PLAN_QKV ... below).
+        .set    mr_on, 0
+.macro  MR_PROG name
+        .set    mr_on, (MR_PASS == MR_P_\name)
+.endm
+MR_DIM     .req    x25                          // the widths, in gg_plan
+MR_HIDDEN  .req    x26
+MR_QDIM    .req    x27
+MR_KVDIM   .req    x28
+MR_HEAD    .req    x21
+.macro  MR_VEC kind, width, slot
+        .if     mr_on
+        PLAN_VEC K_\kind, MR_\width, \slot
+        .endif
+.endm
+.macro  MR_MAT group, width, slot, same, k1, r1, k2, r2, k3, r3
+        .if     mr_on
+        .ifc    \group, QKV
+        PLAN_QKV K_\k1, MR_\r1, K_\k2, MR_\r2, K_\k3, MR_\r3, MR_\width, \slot
+        .else
+        .ifc    \group, O
+        PLAN_O  K_\k1, MR_\r1, MR_\width, \slot
+        .else
+        .ifc    \group, GU
+        PLAN_GU K_\k1, K_\k2, MR_\r1, MR_\width, \slot
+        .else
+        PLAN_DOWN K_\k1, MR_\r1, MR_\width, \slot
+        .endif
+        .endif
+        .endif
         .endif
 .endm
 .macro  MR_READ pass                            // one pass
@@ -3600,11 +3640,10 @@ gg_tname:
         cbnz    x0, .Lgp_range
 102:
 .endm
-// gate | up and down_proj of the layer (both architectures; a qwen35moe layer's shared expert:
-// tensor kinds 28, 29, 30)
-.macro  PLAN_FFN gk=8, uk=9, dk=10
-        PLAN_RUN 0, \gk, x26, x25               // gate | up: one matrix, one weight type
-        PLAN_RUN 1, \uk, x26, x25
+// gate | up of the layer: \r rows each of \k weights
+.macro  PLAN_GU gk, uk, r, k, slot
+        PLAN_RUN 0, \gk, \r, \k               // gate | up: one matrix, one weight type
+        PLAN_RUN 1, \uk, \r, \k
         ldp     x9, x10, [sp, #PL_RT]
         str     x9, [sp, #PL_FMT]
         cmp     x9, x10
@@ -3623,25 +3662,34 @@ gg_tname:
         csel    x9, x10, x9, eq
         str     x9, [sp, #PL_RUNS + 48]
 201:
-        lsl     x0, x26, #1
-        mov     x1, x25
-        add     x2, x24, #LT_SLOT + 4 * 8
+        lsl     x0, \r, #1
+        mov     x1, \k
+        add     x2, x24, #LT_SLOT + \slot * 8
         mov     x3, #2
         bl      gg_add_mat
         strb    w0, [x24, #LT_WT_GU]
-        lsl     x0, x26, #1
-        mov     x1, x25
+        lsl     x0, \r, #1
+        mov     x1, \k
         PLAN_Q6 2, 2
-        PLAN_SEG 0, \dk, x25, x26               // ffn_down [dim, hidden]
-        mov     x0, x25
-        mov     x1, x26
-        add     x2, x24, #LT_SLOT + 5 * 8
+.endm
+// down_proj
+.macro  PLAN_DOWN dk, r, k, slot
+        PLAN_SEG 0, \dk, \r, \k               // ffn_down [dim, hidden]
+        mov     x0, \r
+        mov     x1, \k
+        add     x2, x24, #LT_SLOT + \slot * 8
         mov     x3, #1
         bl      gg_add_mat
         strb    w0, [x24, #LT_WT_DOWN]
-        mov     x0, x25
-        mov     x1, x26
+        mov     x0, \r
+        mov     x1, \k
         PLAN_Q6 3, 1
+.endm
+// gate | up and down_proj of the layer (both architectures; a qwen35moe layer's shared expert:
+// tensor kinds 28, 29, 30)
+.macro  PLAN_FFN gk=K_GATE, uk=K_UP, dk=K_DOWN
+        PLAN_GU \gk, \uk, x26, x25, 4
+        PLAN_DOWN \dk, x25, x26, 5
 .endm
 
 // gpt-oss: an F32 [\n, E] tensor (x21 = E) for layer slot \slot
@@ -3794,6 +3842,79 @@ gg_tname:
 904:
 .endm
 
+// q | k | v of the layer: \rq, \rk and \rv rows of \k weights (\rk = \rv)
+.macro  PLAN_QKV q, rq, kk, rk, v, rv, k, slot
+        PLAN_SEG 0, \q, \rq, \k                 // q | k | v: one matrix if v has their type
+        PLAN_SEG 1, \kk, \rk, \k
+        add     x0, x23, #\v
+        mov     x1, #-1
+        mov     x2, \k
+        mov     x3, \rv
+        bl      gg_tensor
+        cmp     x1, #MF_GG_Q4_K
+        mov     x9, #2
+        csel    x9, x9, xzr, eq
+        ldr     x10, [sp, #PL_FMT]
+        cmp     x10, x9
+        b.ne    301f
+        stp     x0, \rv, [sp, #PL_RUNS + 64]
+        stp     x1, x2, [sp, #PL_RUNS + 80]
+        add     x0, \rq, \rk, lsl #1
+        mov     x1, \k
+        add     x2, x24, #LT_SLOT + \slot * 8
+        mov     x3, #3
+        bl      gg_add_mat
+        strb    w0, [x24, #LT_WT_PROJ]
+        mov     w9, #LT_WT_FUSED
+        strb    w9, [x24, #LT_WT_V]
+        add     x0, \rq, \rk, lsl #1
+        mov     x1, \k
+        PLAN_Q6 0, 3
+        b       302f
+301:
+        // v of another type than q and k (one of them Q4_K): the three become
+        // Q8_0, one matrix, as the x86 loader and gguf_to_asmbin.py --widen do
+        stp     x0, \rv, [sp, #PL_RUNS + 64]
+        stp     x1, x2, [sp, #PL_RUNS + 80]
+        str     xzr, [sp, #PL_FMT]
+        mov     x10, #MF_GG_Q4K_Q8
+        ldr     x9, [sp, #PL_RUNS + 16]
+        cmp     x9, #MF_GG_Q4_K
+        csel    x9, x10, x9, eq
+        str     x9, [sp, #PL_RUNS + 16]
+        ldr     x9, [sp, #PL_RUNS + 48]
+        cmp     x9, #MF_GG_Q4_K
+        csel    x9, x10, x9, eq
+        str     x9, [sp, #PL_RUNS + 48]
+        ldr     x9, [sp, #PL_RUNS + 80]
+        cmp     x9, #MF_GG_Q4_K
+        csel    x9, x10, x9, eq
+        str     x9, [sp, #PL_RUNS + 80]
+        add     x0, \rq, \rk, lsl #1
+        mov     x1, \k
+        add     x2, x24, #LT_SLOT + \slot * 8
+        mov     x3, #3
+        bl      gg_add_mat
+        strb    w0, [x24, #LT_WT_PROJ]
+        mov     w9, #LT_WT_FUSED
+        strb    w9, [x24, #LT_WT_V]
+        PLAN_QKM
+302:
+.endm
+// attn_output [dim, q_dim]
+.macro  PLAN_O o, r, k, slot
+        PLAN_SEG 0, \o, \r, \k
+        mov     x0, \r
+        mov     x1, \k
+        add     x2, x24, #LT_SLOT + \slot * 8
+        mov     x3, #1
+        bl      gg_add_mat
+        strb    w0, [x24, #LT_WT_OUT]
+        mov     x0, \r
+        mov     x1, \k
+        PLAN_Q6 1, 1
+.endm
+
         .type gg_plan, %function
 gg_plan:
         GG_ENTER
@@ -3852,91 +3973,23 @@ gg_plan:
         str     x9, [x24, #LT_PROJ_M]
         str     x27, [x24, #LT_OUT_K]
         ldr     x21, [x19, #CTX_HEAD_DIM]
-        PLAN_VEC 0, x25, 0                      // attn_norm
+        MR_READ MR_P_std_norm1
         ldr     x9, [x20, #GG_ARCH]
         cmp     x9, #GA_LLAMA
         b.hs    51f
-        PLAN_VEC 1, x21, 6                      // attn_q_norm
-        PLAN_VEC 2, x21, 7                      // attn_k_norm
+        MR_READ MR_P_std_qknorm
         b       52f
 51:
         // llama, qwen2, granite: no QK-Norm. q, k, v biases where layer 0 has them
         // (qwen2), in slots 6, 7, 9 (AF_QKV_BIAS)
         ADDR    x11, gg_tens                    // layer 0's attn_q.bias record
-        ldr     x11, [x11, #21 * TN_SIZE + TN_SEEN]
+        ldr     x11, [x11, #K_BQ * TN_SIZE + TN_SEEN]
         cbz     x11, 52f
-        PLAN_VEC 21, x27, LT_BQ_SLOT            // attn_q.bias
-        PLAN_VEC 22, x28, LT_BK_SLOT            // attn_k.bias
-        PLAN_VEC 23, x28, LT_BV_SLOT            // attn_v.bias
+        MR_READ MR_P_std_bias
 52:
-        PLAN_VEC 3, x25, 1                      // ffn_norm
-        PLAN_SEG 0, 4, x27, x25                 // q | k | v: one matrix if v has their type
-        PLAN_SEG 1, 5, x28, x25
-        add     x0, x23, #6
-        mov     x1, #-1
-        mov     x2, x25
-        mov     x3, x28
-        bl      gg_tensor
-        cmp     x1, #MF_GG_Q4_K
-        mov     x9, #2
-        csel    x9, x9, xzr, eq
-        ldr     x10, [sp, #PL_FMT]
-        cmp     x10, x9
-        b.ne    2f
-        stp     x0, x28, [sp, #PL_RUNS + 64]
-        stp     x1, x2, [sp, #PL_RUNS + 80]
-        add     x0, x27, x28, lsl #1
-        mov     x1, x25
-        add     x2, x24, #LT_SLOT + 2 * 8
-        mov     x3, #3
-        bl      gg_add_mat
-        strb    w0, [x24, #LT_WT_PROJ]
-        mov     w9, #LT_WT_FUSED
-        strb    w9, [x24, #LT_WT_V]
-        add     x0, x27, x28, lsl #1
-        mov     x1, x25
-        PLAN_Q6 0, 3
-        b       3f
-2:
-        // v of another type than q and k (one of them Q4_K): the three become
-        // Q8_0, one matrix, as the x86 loader and gguf_to_asmbin.py --widen do
-        stp     x0, x28, [sp, #PL_RUNS + 64]
-        stp     x1, x2, [sp, #PL_RUNS + 80]
-        str     xzr, [sp, #PL_FMT]
-        mov     x10, #MF_GG_Q4K_Q8
-        ldr     x9, [sp, #PL_RUNS + 16]
-        cmp     x9, #MF_GG_Q4_K
-        csel    x9, x10, x9, eq
-        str     x9, [sp, #PL_RUNS + 16]
-        ldr     x9, [sp, #PL_RUNS + 48]
-        cmp     x9, #MF_GG_Q4_K
-        csel    x9, x10, x9, eq
-        str     x9, [sp, #PL_RUNS + 48]
-        ldr     x9, [sp, #PL_RUNS + 80]
-        cmp     x9, #MF_GG_Q4_K
-        csel    x9, x10, x9, eq
-        str     x9, [sp, #PL_RUNS + 80]
-        add     x0, x27, x28, lsl #1
-        mov     x1, x25
-        add     x2, x24, #LT_SLOT + 2 * 8
-        mov     x3, #3
-        bl      gg_add_mat
-        strb    w0, [x24, #LT_WT_PROJ]
-        mov     w9, #LT_WT_FUSED
-        strb    w9, [x24, #LT_WT_V]
-        PLAN_QKM
-3:
-        PLAN_SEG 0, 7, x25, x27                 // attn_output [dim, q_dim]
-        mov     x0, x25
-        mov     x1, x27
-        add     x2, x24, #LT_SLOT + 3 * 8
-        mov     x3, #1
-        bl      gg_add_mat
-        strb    w0, [x24, #LT_WT_OUT]
-        mov     x0, x25
-        mov     x1, x27
-        PLAN_Q6 1, 1
-        PLAN_FFN
+        MR_READ MR_P_std_norm2
+        MR_READ MR_P_std_attn
+        MR_READ MR_P_std_ffn
         add     x24, x24, #LT_STRIDE
         add     x23, x23, #TN_PER_LAYER
         add     x22, x22, #1

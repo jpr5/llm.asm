@@ -194,6 +194,16 @@ global g_q4cr
 %define MR_TPL_qwen3    6               ; the hashes of a template set
 %define MR_TPL_qwen35   7
 %define MR_TPL_qwen4    8
+%define MR_GROUPS       9               ; the matrices of the programs: a kind's group (gg_group_of),
+%define MR_Q6BYTES      10              ; a group's Q6_K rows (gg_q6r, gg_e_q6reg)
+%define MR_Q6ROWS       11
+%define MR_P_std_norm1  20              ; programs (MR_PROG)
+%define MR_P_std_qknorm 21
+%define MR_P_std_bias   22
+%define MR_P_std_norm2  23
+%define MR_P_std_attn   24
+%define MR_P_std_ffn    25
+%define MR_P_end        26
 %macro MR_NOTE 0+
 %endmacro
 %macro MR_TYPE 5
@@ -269,6 +279,134 @@ mr_k_%1_%[mr_i]_e:
 %macro MR_TPL 3
 %if MR_PASS == MR_TPL_%1 && ((%3) & MR_BUILD)
     dq %2
+%endif
+%endmacro
+; The programs: MR_PASS = MR_P_name writes the code of the rows after MR_PROG
+; name, in gg_walk's frame (rbx = gg_hdr, r12d = the layer's first record, r14d =
+; dim, r15d = hidden). A matrix pass (MR_GROUPS ...) reads the rows of them all.
+%assign mr_on 0
+%macro MR_PROG 1
+%assign mr_on (MR_PASS == MR_P_%1)
+%endmacro
+%macro MR_W 2                           ; register, width
+%ifidn %2, DIM
+    mov     %1, r14d
+%elifidn %2, HIDDEN
+    mov     %1, r15d
+%elifidn %2, HEAD
+    mov     %1, [rbx + GH_HEAD_DIM]
+%elifidn %2, QDIM
+    mov     %1, [rbx + GH_HEADS]
+    imul    %1, [rbx + GH_HEAD_DIM]
+%elifidn %2, KVDIM
+    mov     %1, [rbx + GH_KV_HEADS]
+    imul    %1, [rbx + GH_HEAD_DIM]
+%else
+%error MR_W: no width %2
+%endif
+%endmacro
+%macro MR_VEC 3
+%if mr_on
+    lea     edi, [r12 + K_%1]
+    MR_W    esi, %2
+    call    gg_e_vec
+%endif
+%endmacro
+%macro MR_MAT 6-*
+%if mr_on
+    MR_MATCODE %{1:-1}
+%elif MR_PASS == MR_GROUPS              ; a byte per kind from K_Q on
+%assign mr_i (%0 - 4) / 2
+%define mr_g GQ_%1
+%rotate 4
+%rep mr_i
+%if K_%1 != mr_next
+%error gg_group_of: the matrices are not in the order of their kinds
+%endif
+%assign mr_next mr_next + 1
+    db      mr_g
+%rotate 2
+%endrep
+%elif MR_PASS == MR_Q6BYTES             ; ecx = this group: rax = its rows * weights per row,
+    cmp     ecx, GQ_%1                  ; r9d = its number
+    jne     %%no
+    MR_W    r8d, %2
+    mov     r9d, GN_%1
+    xor     eax, eax
+%assign mr_i (%0 - 4) / 2
+%rotate 4
+%rep mr_i
+    MR_W    edx, %2
+    add     eax, edx
+%rotate 2
+%endrep
+    imul    rax, r8
+    jmp     .bytes
+%%no:
+%elif MR_PASS == MR_Q6ROWS              ; ecx = this group: a Q6_K copy of each of its tensors
+    cmp     ecx, GQ_%1
+    jne     %%no
+    MR_Q6CODE %{1:-1}
+    jmp     .skip
+%%no:
+%endif
+%endmacro
+%macro MR_Q6CODE 6-*
+%define mr_wk %2
+%assign mr_i (%0 - 4) / 2
+%rotate 4
+%rep mr_i
+    lea     edi, [r12 + K_%1]
+    MR_W    esi, %2
+    MR_W    edx, mr_wk
+    call    .one
+%rotate 2
+%endrep
+%endmacro
+; a matrix of gg_walk: its copies, then each tensor in its place, from a 64-byte
+; boundary. (NM_DRY: a nemotron_h layer's places without tensors)
+%macro MR_MATCODE 6-*
+%define mr_g GQ_%1
+%define mr_wk %2
+%assign mr_same %4
+%assign mr_ffn GQ_%1 & (GQ_GU | GQ_DOWN)
+%if mr_ffn
+    NM_DRY  1
+%endif
+    mov     ecx, mr_g
+    call    gg_e_q6reg
+%if GQ_%1 == GQ_QKV
+    call    gg_e_qkvmix
+%endif
+%assign mr_i (%0 - 4) / 2
+%assign mr_t 0
+%rotate 4
+%define mr_first K_%1
+%rep mr_i
+    PAD64
+%if mr_ffn && mr_t == 1
+    NM_DRY  0
+%endif
+    lea     edi, [r12 + K_%1]
+    MR_W    esi, %2
+    MR_W    edx, mr_wk
+    mov     ecx, mr_g
+    call    gg_e_lmat
+%if mr_ffn && (mr_t == 1 || mr_i > 1)
+    NM_DRY_END
+%endif
+%if mr_t == 1 && mr_same == 2           ; one weight type in the engine
+    lea     edi, [r12 + mr_first]
+    lea     esi, [r12 + K_%1]
+    call    gg_same
+%endif
+%assign mr_t mr_t + 1
+%rotate 2
+%endrep
+    PLFLUSH
+    PAD64
+%if mr_ffn && mr_i == 1
+    NM_DRY_END
 %endif
 %endmacro
 %macro MR_READ 1                        ; one pass
@@ -392,6 +530,10 @@ MR_READ MR_NUM
 %define GQ_GU           4
 %define GQ_DOWN         8
 %define GQ_ALL          15
+%define GN_QKV          0               ; their numbers (g_gg_q6r)
+%define GN_O            1
+%define GN_GU           2
+%define GN_DOWN         3
 %define GG_FLAGS2       3               ; output gate, norms hold 1 + w
 %define LIN_DIM_V       128             ; Gated DeltaNet head dimension
 %define LIN_CONV_V      4               ; and convolution taps
@@ -4860,17 +5002,10 @@ gg_walk:
     imul    r12d, ebp, TN_PER_LAYER
     PAD64
     mov     r13, [rel gg_wpos]          ; layer start
-    REC     K_ATTN_NORM
-    mov     esi, r14d
-    call    gg_e_vec
+    MR_READ MR_P_std_norm1
     cmp     qword [rel gg_arch], GA_LLAMA
     jae     .no_qknorm
-    REC     K_Q_NORM
-    mov     esi, [rbx + GH_HEAD_DIM]
-    call    gg_e_vec
-    REC     K_K_NORM
-    mov     esi, [rbx + GH_HEAD_DIM]
-    call    gg_e_vec
+    MR_READ MR_P_std_qknorm
     jmp     .qknorm_done
 .no_qknorm:                             ; llama, qwen2: no QK-norm, zeros in its place
     mov     eax, [rbx + GH_HEAD_DIM]
@@ -4878,90 +5013,16 @@ gg_walk:
     add     [rel gg_wpos], rax
 .qknorm_done:
     NM_DRY  1
-    REC     K_FFN_NORM
-    mov     esi, r14d
-    call    gg_e_vec
+    MR_READ MR_P_std_norm2
     NM_DRY_END
 %if ARCH_GG
     call    gg_gh_ssm                   ; a Mamba-2 layer: no attention tensors
     test    eax, eax
     jnz     .gh_skip
 %endif
-    ; q, k, v [rows, dim]
-    mov     eax, [rbx + GH_HEADS]
-    imul    eax, [rbx + GH_HEAD_DIM]
-    mov     [rsp], eax                  ; q_dim
-    mov     ecx, GQ_QKV
-    call    gg_e_q6reg
-    call    gg_e_qkvmix
-    PAD64
-    REC     K_Q
-    mov     esi, [rsp]
-    mov     edx, r14d
-    mov     ecx, GQ_QKV
-    call    gg_e_lmat
-    PAD64
-    REC     K_K
-    mov     esi, [rbx + GH_KV_HEADS]
-    imul    esi, [rbx + GH_HEAD_DIM]
-    mov     edx, r14d
-    mov     ecx, GQ_QKV
-    call    gg_e_lmat
-    REC     K_Q                         ; attn_q with attn_k: one weight type in the engine
-    lea     esi, [r12 + K_K]
-    call    gg_same
-    PAD64
-    REC     K_V
-    mov     esi, [rbx + GH_KV_HEADS]
-    imul    esi, [rbx + GH_HEAD_DIM]
-    mov     edx, r14d
-    mov     ecx, GQ_QKV
-    call    gg_e_lmat
-    PLFLUSH
-    PAD64
-    mov     ecx, GQ_O
-    call    gg_e_q6reg
-    REC     K_O
-    mov     esi, r14d
-    mov     edx, [rsp]
-    mov     ecx, GQ_O
-    call    gg_e_lmat
-    PLFLUSH
-    PAD64
+    MR_READ MR_P_std_attn
 .gh_attn_done:
-    NM_DRY  1
-    mov     ecx, GQ_GU
-    call    gg_e_q6reg
-    REC     K_GATE
-    mov     esi, r15d
-    mov     edx, r14d
-    mov     ecx, GQ_GU
-    call    gg_e_lmat
-    NM_DRY_END
-    PAD64
-    NM_DRY  0
-    REC     K_UP
-    mov     esi, r15d
-    mov     edx, r14d
-    mov     ecx, GQ_GU
-    call    gg_e_lmat
-    NM_DRY_END
-    REC     K_GATE
-    lea     esi, [r12 + K_UP]
-    call    gg_same
-    PLFLUSH
-    PAD64
-    NM_DRY  1
-    mov     ecx, GQ_DOWN
-    call    gg_e_q6reg
-    REC     K_DOWN
-    mov     esi, r14d
-    mov     edx, r15d
-    mov     ecx, GQ_DOWN
-    call    gg_e_lmat
-    PLFLUSH
-    PAD64
-    NM_DRY_END
+    MR_READ MR_P_std_ffn
 %if ARCH_GG
     cmp     qword [rel gg_arch], GA_GRANITEH ; granitehybrid: a Mamba-2 layer's own
     jne     .no_gh                      ; tensors, every layer the same place for them
@@ -6463,36 +6524,13 @@ gg_e_lmat:
 ; K / 256 * 210 over its tensors, up to a multiple of 64); also kept in
 ; g_gg_q6r (QKV, O, GU, DOWN). Clobbers rdx, r8-r10.
 gg_q6r:
-    lea     r10, [rel gg_hdr]
-    mov     eax, [r10 + GH_HEADS]
-    imul    eax, [r10 + GH_HEAD_DIM]    ; q_dim
-    mov     r8d, [r10 + GH_KV_HEADS]
-    imul    r8d, [r10 + GH_HEAD_DIM]    ; kv_dim
-    mov     r9d, [r10 + GH_DIM]
-    mov     edx, [r10 + GH_HIDDEN]
-    cmp     ecx, GQ_QKV
-    jne     .o
-    lea     eax, [rax + r8*2]           ; rows q | k | v, K = dim
-    imul    rax, r9
-    xor     r9d, r9d
-    jmp     .bytes
-.o:
-    cmp     ecx, GQ_O
-    jne     .gu
-    imul    rax, r9                     ; dim rows, K = q_dim
-    mov     r9d, 1
-    jmp     .bytes
-.gu:
-    cmp     ecx, GQ_GU
-    jne     .down
-    lea     rax, [rdx + rdx]
-    imul    rax, r9                     ; 2 hidden rows, K = dim
-    mov     r9d, 2
-    jmp     .bytes
-.down:
-    mov     rax, rdx
-    imul    rax, r9                     ; dim rows, K = hidden
-    mov     r9d, 3
+    push    rbx
+    push    r14
+    push    r15
+    lea     rbx, [rel gg_hdr]
+    mov     r14d, [rbx + GH_DIM]
+    mov     r15d, [rbx + GH_HIDDEN]
+    MR_READ MR_Q6BYTES
 .bytes:
     shr     rax, 8
     imul    rax, rax, 210
@@ -6500,6 +6538,9 @@ gg_q6r:
     and     rax, -64
     lea     r10, [rel g_gg_q6r]
     mov     [r10 + r9*8], rax
+    pop     r15
+    pop     r14
+    pop     rbx
     ret
 
 ; gg_e_q6reg(ecx = GQ_* group), in gg_walk before the group's matrices (ebp =
@@ -6542,51 +6583,7 @@ gg_e_q6reg:
     mov     ecx, [rsp + 8]
     test    edx, ecx
     jz      .skip
-    cmp     ecx, GQ_QKV
-    jne     .o
-    mov     eax, [rbx + GH_HEADS]
-    imul    eax, [rbx + GH_HEAD_DIM]
-    lea     edi, [r12 + K_Q]
-    mov     esi, eax
-    mov     edx, r14d
-    call    .one
-    lea     edi, [r12 + K_K]
-    mov     esi, [rbx + GH_KV_HEADS]
-    imul    esi, [rbx + GH_HEAD_DIM]
-    mov     edx, r14d
-    call    .one
-    lea     edi, [r12 + K_V]
-    mov     esi, [rbx + GH_KV_HEADS]
-    imul    esi, [rbx + GH_HEAD_DIM]
-    mov     edx, r14d
-    call    .one
-    jmp     .skip
-.o:
-    cmp     ecx, GQ_O
-    jne     .gu
-    lea     edi, [r12 + K_O]
-    mov     esi, r14d
-    mov     edx, [rbx + GH_HEADS]
-    imul    edx, [rbx + GH_HEAD_DIM]
-    call    .one
-    jmp     .skip
-.gu:
-    cmp     ecx, GQ_GU
-    jne     .down
-    lea     edi, [r12 + K_GATE]
-    mov     esi, r15d
-    mov     edx, r14d
-    call    .one
-    lea     edi, [r12 + K_UP]
-    mov     esi, r15d
-    mov     edx, r14d
-    call    .one
-    jmp     .skip
-.down:
-    lea     edi, [r12 + K_DOWN]
-    mov     esi, r14d
-    mov     edx, r15d
-    call    .one
+    MR_READ MR_Q6ROWS
 .skip:
     mov     [rel gg_wpos], r13
     add     rsp, 8
@@ -9143,15 +9140,7 @@ gg_walk_ext:
     cmp     ebp, [rbx + GH_LAYERS]
     jae     .rope
     imul    r12d, ebp, TN_PER_LAYER
-    REC     K_BQ
-    mov     esi, r13d
-    call    gg_e_vec
-    REC     K_BK
-    mov     esi, r14d
-    call    gg_e_vec
-    REC     K_BV
-    mov     esi, r14d
-    call    gg_e_vec
+    MR_READ MR_P_std_bias
     inc     ebp
     jmp     .bias
 .rope:
@@ -10311,7 +10300,9 @@ gg_scalar_size: db 1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8
 ; key index (in gg_val) of the header's dim, hidden_dim, n_layers, n_heads, n_kv_heads, head_dim
 gg_hdr_fields:  db 3, 4, 1, 5, 6, 7
 ; group bit (GQ_*) of kinds K_Q .. K_DOWN
-gg_group_of:    db GQ_QKV, GQ_QKV, GQ_QKV, GQ_O, GQ_GU, GQ_GU, GQ_DOWN
+gg_group_of:                            ; by kind, K_Q .. K_DOWN
+%assign mr_next K_Q
+MR_READ MR_GROUPS
 ; GGUF matrix types the loader turns into engine rows: {type, bytes of a block, u16 weights in it}
 gg_fmt:
 MR_READ MR_FMT

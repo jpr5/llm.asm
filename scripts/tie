@@ -1518,6 +1518,11 @@ def verify(a):
         raise Refused("give --attest or --receipt, not both")
     if a.attest or a.receipt:
         return verify_attest(a)
+    for given, name in ((a.snp_measurement, "--snp-measurement"), (a.tdx_measurement, "--tdx-measurement"),
+                        (a.rtmr, "--rtmr"), (a.fetch_certs, "--fetch-certs"), (a.save, "--save"),
+                        (a.request, "--request"), (a.at, "--at"), (a.evidence, "--evidence")):
+        if given:   # what was asked for is checked or refused, never ignored
+            raise Refused("%s needs --attest URL or --receipt FILE: nothing here checks it" % name)
     ok = True
     man = json.load(open(a.manifest)) if a.manifest else None
 

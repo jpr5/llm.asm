@@ -459,6 +459,8 @@ def cmd_load(args):
             with open(args.bad) as f:
                 bad = json.load(f)["bad"]
             for name, line in sorted(bad.items()):
+                if x86 and name.startswith("bad35") != ("qwen35" in args.efi):     # the other build's
+                    continue
                 fails += refused("%s: %s" % (name, line), os.path.join(os.path.dirname(args.bad), name), "",
                                  line.encode() + b"\nengine_load failed\n", b"[exit 2]", False)
     finally:
@@ -557,7 +559,7 @@ def cmd_verify(args):
         mo = re.search(rb"error: model\.bin is damaged: the block at offset (\d+) does not match model\.CRC\n", s)
         bad = bad_blocks(z)
         ok = refused(s, b"is damaged: the block at offset") and mo is not None and int(mo.group(1)) in bad
-        if args.arch == "x86" and ok:   # the whole file is read in order: the first block that differs
+        if args.arch == "x86" and ok and not model.endswith(".gguf"):   # read whole, in order: the first that differs
             ok = int(mo.group(1)) == min(bad)
         fails += result("last 75%% zeroed: refused (%s)" % (mo.group(0).decode().strip() if mo else "no line"), ok, s)
         # one byte flipped in the middle: refused at its block
@@ -613,7 +615,7 @@ def cmd_verify(args):
                 j = json.loads(data)
                 ok = (st == 200 and j.get("model_check") == state and j["model_check_ms"] >= 0
                       and (b"model check: %s" % state.encode()) in m.serial())
-                if state == "verified" and args.arch != "x86":   # streamed: some blocks read again
+                if state == "verified" and (args.arch != "x86" or model.endswith(".gguf")):   # streamed: some blocks read again
                     ok = ok and 0 <= j["model_check_reread_bytes"] < size
                 print("%s server, %s: /v1/internal/boot model_check %r, %r ms, %r bytes read again" % (
                     "ok  " if ok else "FAIL", state, j.get("model_check"), j.get("model_check_ms"),

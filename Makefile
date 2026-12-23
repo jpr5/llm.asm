@@ -3550,16 +3550,20 @@ test-baremetal-load-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(GGUF_DIR)/g
 	$(PYTHON) $(BM_TEST_PY) load $(BMX_TEST_ENG) $(foreach m,$(BMX_LOAD_MODELS),--model $(m)) \
 		--smp 2 --timeout 1200 --bad $(GGUF_DIR)/gguf.json
 
-# The model check, as test-baremetal-verify-a64 (the x86 image reads the whole
-# file in order: the first block that differs is the one named)
+# The model check, as test-baremetal-verify-a64 (the x86 image reads an .asmbin file
+# whole, in order: the first block that differs is the one named), and again on a GGUF
+# file, which the load step reads tensor by tensor
+BMX_STREAMED ?= $(GGUF_DIR)/synth-g4-mix.gguf
 test-baremetal-verify-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(BUILD)/tie-crc $(GGUF_DIR)/gguf.json $(WORKER_DEP)
 	TIE_CRC=$(BUILD)/tie-crc $(PYTHON) scripts/test_tiecrc.py
 	$(PYTHON) $(BM_TEST_PY) verify $(BMX_TEST_ENG) $(foreach m,$(BM_VERIFY_MODELS),--model $(m)) \
 		--smp 2 --timeout 1200 --tie-crc $(BUILD)/tie-crc
+	$(PYTHON) $(BM_TEST_PY) verify $(BMX_TEST_ENG) --model $(BMX_STREAMED) --smp 2 --timeout 1200 --tie-crc $(BUILD)/tie-crc
 
 test-baremetal-parts-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(BUILD)/tie-crc $(GGUF_DIR)/gguf.json $(WORKER_DEP)
 	$(PYTHON) $(BM_TEST_PY) parts $(BMX_TEST_ENG) $(foreach m,$(BM_PARTS_MODELS),--model $(m)) \
 		--smp 2 --timeout 1200 --tie-crc $(BUILD)/tie-crc
+	$(PYTHON) $(BM_TEST_PY) parts $(BMX_TEST_ENG) --model $(BMX_STREAMED) --smp 2 --timeout 1200 --tie-crc $(BUILD)/tie-crc
 
 test-baremetal-bigfile-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(BUILD)/tie-crc $(WORKER_DEP)
 	$(PYTHON) $(BM_TEST_PY) bigfile $(BMX_TEST_ENG) --model $(firstword $(BM_PARTS_MODELS)) \

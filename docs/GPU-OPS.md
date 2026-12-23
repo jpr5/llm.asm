@@ -560,7 +560,8 @@ NVIDIA's driver. No image or container uses it. What differs from sm86:
 |---|---|---|
 | Qwen3-4B | runs | does not start |
 | Qwen3.5-35B-A3B | runs | does not start (as on sm86) |
-| Qwen3.5-4B, other dense Qwen3.5 | does not start | does not start |
+| Qwen3.5-4B | runs | does not start |
+| other dense Qwen3.5 | starts (the 4B's rows; not run on a card) | does not start |
 | Qwen3-30B-A3B | does not start: its kernels are SM86 code | does not start |
 
 Measured on an RTX PRO 4500 Blackwell (g7.2xlarge, driver 610.43.02), prompt of
@@ -570,19 +571,30 @@ Measured on an RTX PRO 4500 Blackwell (g7.2xlarge, driver 610.43.02), prompt of
 |---|---|---|
 | Qwen3-4B, fast, Dec 22, 2026 | 10,115 | 208 |
 | Qwen3-4B, llama.cpp 3f4c934 CUDA, Dec 19 | 8,986 | 186 |
+| Qwen3.5-4B, fast, Dec 22, 2026 | 6,430 | 192 |
 | Qwen3.5-35B-A3B, fast, Dec 19 | 6,658 | 193 |
 | Qwen3.5-35B-A3B, llama.cpp 3f4c934 CUDA, Dec 19 | 6,818 | 176 |
 
-Exact mode is built but refuses. On Dec 22 Qwen3-4B's and Qwen3.5-4B's logits
-were the CPU engine's bytes for prompts of 1, 9, 513 and 832 tokens and for 600
-read one at a time, and 64 greedy tokens gave the same text. One more run of the last
-Qwen3-4B case, with another process on the GPU, gave other logits; 42 repeats
-gave the CPU engine's. The one launch of that run without an L1 invalidate has
-one now, which has not run on a card. `SM120_EXACT=1` builds the exact rows in.
+Fast Qwen3.5-4B, on Dec 22: its logits against the CPU engine's exact ones
+correlate at 0.9996 to 0.9998 with the same top token for six prompts (1 to 832
+tokens), 64 greedy tokens gave exact mode's text, and 20 of 20 starts finished.
 
-Fast Qwen3.5-4B gave wrong logits that day, because of the `k_norm_quant256`
-width above. The fix agrees with sm86 on the SASS emulator and has not run on a
-card; `SM120_DENSE35=1` builds those rows in.
+Exact mode is built but refuses; `SM120_EXACT=1` builds its rows in. With the
+GPU to itself, on Dec 22, Qwen3-4B's and Qwen3.5-4B's logits were the CPU
+engine's bytes for prompts of 1, 9, 513 and 832 tokens and for 600 read one at a
+time, and 64 greedy tokens gave the same text. With a second process on the
+GPU, runs hang and some give wrong logits, with no Xid in the kernel log:
+
+| two processes at once, on Dec 22 | pairs | runs that hung | runs with wrong output |
+|---|---|---|---|
+| exact Qwen3-4B and exact Qwen3.5-4B, 40 tokens each | 120 | 4 of 240 | 1 of 240 |
+| the same, 600 tokens each | 20 | 2 of 40 | 1 of 40 |
+| the same, 40 tokens, without the last row's and argmax's L1 invalidate | 120 | 3 of 240 | 1 of 240 |
+| upstream's own SM120 engine, fast mode | 60 | 3 of 120 | 0 of 120 |
+
+The wrong outputs in the table are Qwen3.5-4B's; a Qwen3-4B run had one earlier
+that day. The hangs are not particular to this pack; the cause of either is not
+known. Run one process on the GPU.
 
 Off a GPU: `tests/exact/gpu/audit_sm120.py` (upstream's SM120 latency and
 scoreboard checks on the pack's kernels; needs nvdisasm) and

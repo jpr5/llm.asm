@@ -125,10 +125,10 @@ it is the whole prompt.
 
 NVIDIA Blackwell: there is no image and no container for it yet. The op
 runtime builds for it (`scripts/gpu/ops_sm120.sh`) as a Linux test program,
-`tieops`, on NVIDIA's own driver. On an RTX PRO 4500 Blackwell it runs Qwen3-4B
-and Qwen3.5-35B-A3B in fast mode. Exact mode, Qwen3.5-4B (and the other dense
-Qwen3.5 sizes) and Qwen3-30B-A3B do not start there. What was measured and why
-each refuses: docs/GPU-OPS.md, "The SM120 build (Blackwell)".
+`tieops`, on NVIDIA's own driver. On an RTX PRO 4500 Blackwell it runs Qwen3-4B,
+Qwen3.5-4B and Qwen3.5-35B-A3B in fast mode, one process on the GPU at a time.
+Exact mode and Qwen3-30B-A3B do not start there. What was measured and why each
+refuses: docs/GPU-OPS.md, "The SM120 build (Blackwell)".
 
 Exact mode ([docs/EXACT.md](../docs/EXACT.md)): the image starts in fast
 mode. `TIE_EXACT=1` in the instance's user data, or `engine=--exact` in

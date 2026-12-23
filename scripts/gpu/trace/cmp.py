@@ -64,7 +64,9 @@ def load(binp, trp):
         for st, en in ends.items():
             if st not in symd: continue
             size = symd[en] - symd[st]
-            if allocs[i][1] >= size and allocs[i][1] - size < 0x100000 and (best is None or size > best[1]):
+            # (the image whose bytes were copied there; else the largest that fits)
+            if allocs[i][1] >= size and allocs[i][1] - size < 0x100000 and (
+                    best is None or (size == dmad[i], size) > (best[1] == dmad[i], best[1])):
                 best = (st, size)
         img_of[i] = best[0]
     def kernel(q):

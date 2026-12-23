@@ -67,7 +67,7 @@ case $DEF in *[!A-Za-z0-9._-]*) die "image definition $DEF: letters, digits, . _
 STATE="$WORK/publish"
 VHD="$STATE/${RAWNAME%.img}.vhd"
 SA=$(cat "$STATE/azure-storage" 2>/dev/null || true)
-[ -n "$SA" ] || SA="img$(LC_ALL=C tr -dc 'a-z0-9' < /dev/urandom | head -c 16)"
+[ -n "$SA" ] || SA="img$(head -c 1024 /dev/urandom | LC_ALL=C tr -dc 'a-z0-9' | head -c 16)"   # (a bounded read: with SIGPIPE ignored, tr on the device never ends)
 BLOB="https://$SA.blob.core.windows.net/vhds/${RAWNAME%.img}.vhd"
 # shellcheck disable=SC2086
 NREG=$(printf '%s\n' $TARGET_REGIONS | wc -l | tr -d ' ')

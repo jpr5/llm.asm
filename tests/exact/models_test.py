@@ -259,6 +259,9 @@ CASES.update({
     "ask-nemotron": case(nemotron, ask=True), "ask-llama": case(llama, ask=True), "ask-granite4h": case(granite4, ask=True), "ask-gemma4": case(gemma, ask=True),
     "ask-qwen35": case(lambda: qwen35(shape=(256, 512, 4, 4, 2, 256), rot=64, mtypes=dict(K4, **{t: Q5K for t in ("attn_v.weight", "attn_gate.weight", "ffn_down.weight", EMB)})), ask=True, q35=1), "ask-qwen3-moe": case(lambda: qwen_moe("qwen3", q3m=True, E=128, used=8), ask=True, q35=1),
     "ask-qwen4": case(lambda: qwen4(shape=dict(dim=512, head_dim=256, rot=64, per=2)), ask=True, q35=1),
+    # decays below 2^-1022 and below what binary64 can hold: 0 (docs/EXACT.md, "Corrections to 0.1")
+    "qwen35-forget-all": case(lambda: decays(qwen35(shape=(256, 512, 4, 4, 2, 256), rot=64, lin_heads=8, mtypes=K4), 8,
+                                             (-706.0, -709.5, -720.0, -744.0, -746.0, -1100.0, -2900.0, -1e6)), n=24, q35=1),
 })
 KV = ("f32", "f16", "q8")
 
@@ -308,9 +311,30 @@ def ask(cmd, path, want, tokens, flags, points=True):
         return send(spec_test.T_SPEC, struct.pack("<IIIfQII", flags, len(tokens), 0, 0.0, 0, 1, 0) + tok(ids), worker_test.T_TOKEN)
 
     try:
-        send(0, b"")
-        for kind, payload in ((worker_test.T_POINT, worker_test.point_payload([tok(ASK)], [[[tok(p)] for p in g] for g in POINTS])),
-                              (worker_test.T_SCORE, worker_test.score_payload([tok(ASK)], [([tok(own)], [[tok(x)] for x in cands]) for own, cands in SCORES]))):
+        ready = send(0, b"")[1]
+        n = len(ready) - 4 * (len(ready) in (44, 72, 84))   # (server/protocol.go parseReady)
+        slots = n in (40, 68, 80) and struct.unpack_from("<I", ready, n - 4)[0] or 1
+        both = [(worker_test.T_POINT, worker_test.point_payload([tok(ASK)], [[[tok(p)] for p in g] for g in POINTS])),
+                              (worker_test.T_SCORE, worker_test.score_payload([tok(ASK)], [([tok(own)], [[tok(x)] for x in cands]) for own, cands in SCORES]))]
+        if slots > 1 and points:                # the two side by side, each in either slot
+            for order in (both, both[::-1], [both[0], both[0]], [both[1], both[1]]):
+                p.stdin.write(b"".join(worker_test.frame(k, b, reserved=i) for i, (k, b) in enumerate(order)))
+                p.stdin.flush()
+                seen, left = [[], []], 2
+                while left:
+                    h = p.stdout.read(8)
+                    if len(h) < 8:
+                        return "the engine stopped"
+                    n, _, k, slot = struct.unpack("<IBBH", h)
+                    b = p.stdout.read(n)
+                    if k == worker_test.T_ERROR:
+                        return "two at once: ERROR %r" % b
+                    seen[slot] += [b] if k in (worker_test.T_HIDDEN, worker_test.T_SCORED) else []
+                    left -= k == worker_test.T_DONE
+                for i, (k, _) in enumerate(order):
+                    if seen[i] != [w for w in want if (len(w) == 24) == (k == worker_test.T_SCORE)]:
+                        return "two at once: the %s in slot %d differ" % ("scores" if k == worker_test.T_SCORE else "vectors", i)
+        for kind, payload in both:
             out, end = send(kind, payload, worker_test.T_HIDDEN, worker_test.T_SCORED)
             if out is None and kind == worker_test.T_POINT and not points and b"not supported" in end:
                 want = [w for w in want if len(w) == 24]
@@ -479,7 +503,10 @@ def main():
                     bad.append("the %s not the recorded bytes" % ("generated file has (another numpy, or generator?)" if ext == ".gguf" else "reference's output has"))
             for b, cmd in bins35 if c["q35"] else bins:
                 ple = ["--ple", path + ".ple"] if ple else []
-                d = ask(cmd, path, z, gen, ["--exact", "-c", "2048", "-t", "2"] + ple) if c["ask"] else engine(cmd, path, c, z, gen, tmp)
+                d = "" if c["ask"] else engine(cmd, path, c, z, gen, tmp)
+                for more in ([], ["--no-batch"], ["--slots", "2"]) if c["ask"] else ():
+                    got = "" if d else ask(cmd, path, z, gen, ["--exact", "-c", "2048", "-t", "2"] + ple + more)
+                    d = d or (got and " ".join(more + [got]))
                 if d:
                     bad.append("%s: %s" % (b, d))
             if a.metal:

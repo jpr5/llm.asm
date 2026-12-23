@@ -510,6 +510,101 @@ static void g_elem(void)
         }
 }
 
+/* the generator state whose next draw is u = k * 2^-24 */
+static uint64_t rng_for(uint64_t k)
+{
+    uint64_t w = (k << 40) | 1, inv = 1, m = 0x2545F4914F6CDD1Dull;
+    for (int i = 0; i < 6; i++) inv *= 2 - m * inv;      /* the odd multiplier's inverse mod 2^64 */
+    w *= inv;
+    static const int sh[] = {-27, 25, -12};             /* undo s ^= s >> 27, s << 25, s >> 12 */
+    for (int j = 0; j < 3; j++) {
+        uint64_t v = w;
+        for (int i = 0; i < 6; i++) v = w ^ (sh[j] > 0 ? v << sh[j] : v >> -sh[j]);
+        w = v;
+    }
+    return w;
+}
+
+/* The ends of the draw: refused ids (-inf, a grammar's mask) first and last, u = 0 and its largest value;
+ * a running sum that is u (its token, not the next one); probabilities that are 0 beside ones that are not. */
+static void sample_ends(void)
+{
+    const float no = -ref_f32(0x7F800000u);
+    const uint64_t top = (1u << 24) - 1;
+    float x[24], pr[24];
+    for (int c = 0; c < 14; c++) {
+        size_t n = 0;
+        uint64_t k = 0;
+        float temp = 1.0f, topp = 1.0f;
+        const char *what = "";
+        if (c < 8) {                                    /* refused ids around 7, 12, 19 equal ones */
+            static const int cnt[] = {7, 12, 19, 7};
+            for (int i = 0; i < 2; i++) x[n++] = no;
+            for (int i = 0; i < cnt[c / 2]; i++) x[n++] = 0.0f;
+            for (int i = 0; i < 2; i++) x[n++] = no;
+            k = c & 1 ? top : 0;
+            topp = c / 2 == 3 ? 0.9f : 1.0f;
+            what = "refused";
+        } else if (c < 12) {                            /* the sum after the first, or after the third of 8, is u */
+            n = c < 10 ? 2 : 8;
+            for (size_t i = 0; i < n; i++) x[i] = 0.0f;
+            k = c < 10 ? 1u << 23 : 3u << 21;
+            topp = c & 1 ? 0.5f : 1.0f;
+            what = "equal";
+        } else {                                        /* exp(-90) counts as 0 (Softmax) */
+            static const float v[2][4] = {{-90.0f, -87.0f, 0.0f, -90.0f}, {-90.0f, 0.0f, -87.0f, -90.0f}};
+            for (int i = 0; i < 4; i++) x[n++] = v[c - 12][i];
+            k = c == 13 ? top : 0;
+            what = "edge";
+        }
+        uint64_t rng = rng_for(k);
+        rec_begin(EXC_SAMPLE);
+        arg(0, rec_add(x, n * 4)); arg(1, n); arg(2, ref_bits32(temp)); arg(3, ref_bits32(topp));
+        uint8_t o[16 + sizeof x];
+        memset(o, 0xA5, sizeof o);
+        memcpy(o + 8, &rng, 8);
+        rec_out(o, 16 + n * 4, 0);
+        uint64_t idx = ref_sample(x, pr, n, temp, topp, &rng);
+        if (!(pr[idx] > 0)) { fprintf(stderr, "exact_gen: sample_ends %d picked a probability of 0\n", c); exit(1); }
+        memcpy(expbuf, &idx, 8); memcpy(expbuf + 8, &rng, 8); memcpy(expbuf + 16, pr, n * 4);
+        char lb[128];
+        snprintf(lb, sizeof lb, "sample ends %s #%d n=%zu k=%llu topp=%g", what, c, n, (unsigned long long)k, topp);
+        rec_end(lb);
+    }
+}
+
+/* temperatures so small that logit / temp is not finite: the greedy token */
+static void sample_cold(void)
+{
+    static const float temps[] = {1e-37f, 1e-38f, 1e-39f, 1e-45f};
+    float x[40], pr[40];
+    seed(907);
+    for (int c = 0; c < 24; c++) {
+        size_t n = c % 6 == 5 ? 7 : 33;
+        float temp = temps[c / 6];
+        for (size_t i = 0; i < n; i++) x[i] = gauss() * 6.0f;
+        if (c % 6 == 1) for (size_t i = 0; i < n; i++) x[i] = -fabsf(x[i]) - 20.0f;       /* all below 0 */
+        if (c % 6 == 2) for (size_t i = 0; i < n; i++) x[i] = i == 11 ? 0.0f : -fabsf(x[i]); /* the largest is 0 */
+        if (c % 6 == 3) { x[9] = x[20] = 40.0f; }                                          /* a tie */
+        if (c % 6 == 4) { x[0] = 1.0f; x[1] = 30.0f; x[2] = 0.0f; x[32] = -2.0f; x[5] = -ref_f32(0x7F800000u); }
+        uint64_t rng = rng_for(c & 1 ? (1u << 24) - 1 : rnd_below(1u << 24));
+        float topp = c % 2 ? 1.0f : 0.95f;
+        rec_begin(EXC_SAMPLE);
+        arg(0, rec_add(x, n * 4)); arg(1, n); arg(2, ref_bits32(temp)); arg(3, ref_bits32(topp));
+        uint8_t o[16 + sizeof x];
+        memset(o, 0xA5, sizeof o);
+        memcpy(o + 8, &rng, 8);
+        rec_out(o, 16 + n * 4, 0);
+        uint64_t idx = ref_sample(x, pr, n, temp, topp, &rng);
+        for (size_t i = 0; i < n; i++) if (!isfinite(pr[i])) { fprintf(stderr, "exact_gen: sample_cold %d\n", c); exit(1); }
+        if (idx != ref_argmax(x, n)) { fprintf(stderr, "exact_gen: sample_cold %d is not greedy\n", c); exit(1); }
+        memcpy(expbuf, &idx, 8); memcpy(expbuf + 8, &rng, 8); memcpy(expbuf + 16, pr, n * 4);
+        char lb[128];
+        snprintf(lb, sizeof lb, "sample cold #%d n=%zu temp=%g topp=%g", c, n, temp, topp);
+        rec_end(lb);
+    }
+}
+
 static void g_argmax_sample(void)
 {
     static const size_t ns[] = {1, 5, 8, 9, 16, 17, 100, 151936};
@@ -732,6 +827,34 @@ static void g_subnormal(void)
     }
 }
 
+/* What was wrong in tie-exact/0.1 up to v0.8.5 (docs/EXACT.md, "Corrections to 0.1") */
+static void g_corrections(void)
+{
+    char lb[96];
+    sample_ends();
+    sample_cold();
+    /* the ends of exp's range: subnormal results, 0, k = 1024, +inf */
+    static const double ends[] = {-707.9, -708.3964185322641, -708.4, -709.5, -720.0, -743.7, -744.9, -745.1332191019411, -745.13321910194122,
+                                  -746.0, -800.0, -1400.0, -1e5, -1e300, 709.0, 709.4, 709.782712893384, 709.78271289338409, 710.0, 1000.0, 1e19, 1e300};
+    for (size_t i = 0; i < sizeof ends / sizeof *ends; i++) {
+        rec_begin(EXC_EXP64); arg(0, ref_bits64(ends[i]));
+        rec_out(NULL, 8, 0xA5);
+        double ee = ref_exp(ends[i]); memcpy(expbuf, &ee, 8);
+        snprintf(lb, sizeof lb, "exp64 end %.17g", ends[i]); rec_end(lb);
+    }
+    /* the decay and the write strength past those ends */
+    static const float past[] = {-700, -709, -712, -745, -746, -760, -1100, -1500, -2900, -40000, -1e30f, 709, 712, 1500, 1e30f};
+    for (size_t r = 0; r < sizeof past / sizeof *past; r++) {
+        float a = 20.0f, dtb = 0.5f, nea = past[r] / 20.5f, b = past[r];
+        rec_begin(EXC_DN_GATE);
+        arg(0, ref_bits32(a)); arg(1, ref_bits32(dtb)); arg(2, ref_bits32(nea)); arg(3, ref_bits32(b));
+        rec_out(NULL, 8, 0xA5);
+        float d2[2]; ref_dn_gate(a, dtb, nea, b, d2, d2 + 1); memcpy(expbuf, d2, 8);
+        snprintf(lb, sizeof lb, "dn_gate end %g", past[r]);
+        rec_end(lb);
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) { fprintf(stderr, "usage: exact_gen <outdir>\n"); return 2; }
@@ -755,6 +878,7 @@ int main(int argc, char **argv)
         if (wts[w] == REF_Q8_0) { group_begin("mm_q8_0_q4model"); g_batch_q(REF_Q8_0, 2); group_end(); }
     }
     group_begin("subnormal"); g_subnormal(); group_end();
+    group_begin("corrections"); g_corrections(); group_end();
     fprintf(stderr, "exact_gen: %llu records in %s\n", (unsigned long long)nrec, gdir);
     return 0;
 }

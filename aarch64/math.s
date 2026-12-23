@@ -307,13 +307,21 @@ log_f64:
 
 // ----------------------------------------------------------------------------
 // d0 = exp_f64(d0 = x)
-// Range reduction + degree-10 Taylor polynomial in FP64.
+// Range reduction + degree-10 Taylor polynomial in FP64, over its whole range
+// as shared/math.asm has it: +inf above 709.78, 0 below -745.13, subnormal
+// results rounded once.
 // Clobbers ONLY x9, x10, v0-v3.
 // ----------------------------------------------------------------------------
         .type exp_f64, %function
 exp_f64:
         adrp    x9, .Ld
         add     x9, x9, :lo12:.Ld
+        ldp     d1, d2, [x9, #272]
+        fcmp    d0, d1
+        b.gt    6f                              // (NaN: neither; it stays one)
+        fcmp    d0, d2
+        b.mi    7f
+2:
         ldr     d1, [x9, #32]                   // log2e
         fmul    d1, d0, d1
         frintn  d1, d1                          // k_d
@@ -347,6 +355,10 @@ exp_f64:
         fmadd   d3, d3, d0, d2
         fmadd   d3, d3, d0, d2
 
+        cmn     x10, #1022
+        b.lt    4f
+        cmp     x10, #1023
+        b.gt    5f
         add     x10, x10, #1023
         lsl     x10, x10, #52
         fmov    d2, x10                         // 2^k
@@ -361,6 +373,28 @@ exp_f64:
         movz    x9, #0xFFF8, lsl #48
         fmov    d0, x9
 1:
+        ret
+4:                                              // subnormal: 2^(k + 54) first, one rounding, in the last step
+        add     x10, x10, #(1023 + 54)
+        lsl     x10, x10, #52
+        fmov    d2, x10
+        fmul    d0, d3, d2
+        movz    x9, #0x3C90, lsl #48            // 2^-54
+        fmov    d2, x9
+        fmul    d0, d0, d2
+        ret
+5:                                              // k = 1024, finite where the polynomial is below 1
+        movz    x9, #0x7FE0, lsl #48            // 2^1023
+        fmov    d2, x9
+        fmul    d0, d3, d2
+        fadd    d0, d0, d0
+        ret
+6:
+        movz    x9, #0x7FF0, lsl #48
+        fmov    d0, x9
+        ret
+7:
+        fmov    d0, xzr
         ret
         .size exp_f64, . - exp_f64
 
@@ -1221,7 +1255,9 @@ argmax_f32:
 // x0 = logits, x1 = probs, x2 = vocab, s0 = temp, s1 = topp, x3 = &rng
 // Scales logits by 1/temp into probs, runs softmax_avx2, then samples with
 // xorshift64* either from the full CDF (1 - topp <= 1e-5) or from the
-// min-p-filtered CDF (keep p >= max_p * 1.0 * (1 - topp)). Returns token ID.
+// min-p-filtered CDF (keep p >= max_p * 1.0 * (1 - topp)). Returns token ID: of
+// the tokens whose probability is not 0, the first whose running sum is >= u,
+// else the last (not "> u": see shared/math.asm).
 // ----------------------------------------------------------------------------
         .type sample_top_p, %function
 sample_top_p:
@@ -1238,6 +1274,7 @@ sample_top_p:
 
         fmov    s2, #1.0
         fdiv    s2, s2, s0                      // inv_temp
+        str     s2, [sp, #8]
         mov     x9, #0
 1:
         add     x10, x9, #8
@@ -1263,6 +1300,30 @@ sample_top_p:
         mov     x0, x20
         mov     x1, x21
         bl      softmax_avx2
+
+        // A temperature so small that the largest logit / temp is not finite:
+        // the softmax's sum is 0 and every p NaN, or 1 / temp is infinite. The
+        // greedy token then has all the probability.
+        ldr     s0, [x20]
+        fcmp    s0, s0
+        b.vs    31f
+        ldr     w9, [sp, #8]
+        mov     w10, #0x7F800000
+        cmp     w9, w10
+        b.lo    33f
+31:
+        mov     x0, x19
+        mov     x1, x21
+        bl      argmax_f32
+        mov     x9, #0
+32:
+        str     wzr, [x20, x9, lsl #2]
+        add     x9, x9, #1
+        cmp     x9, x21
+        b.lo    32b
+        fmov    s0, #1.0
+        str     s0, [x20, x0, lsl #2]
+33:
 
         // xorshift64* -> uniform u in [0, 1)
         ldr     x9, [x22]
@@ -1329,7 +1390,7 @@ sample_top_p:
         mov     x10, x0
         fadd    s6, s6, s7
         fcmp    s6, s0
-        b.ge    30f                             // x86 jae (ordered >=)
+        b.ge    30f
 16:
         add     x0, x0, #1
         b       15b
@@ -1340,17 +1401,22 @@ sample_top_p:
 20:     // full CDF
         movi    d6, #0
         mov     x0, #0
+        mov     x10, #0                         // last token with a positive probability
 21:
         cmp     x0, x21
         b.hs    22f
         ldr     s7, [x20, x0, lsl #2]
+        fcmp    s7, #0.0
+        b.le    23f                             // a probability of 0 is never picked
+        mov     x10, x0
         fadd    s6, s6, s7
         fcmp    s6, s0
         b.ge    30f
+23:
         add     x0, x0, #1
         b       21b
 22:
-        sub     x0, x21, #1
+        mov     x0, x10
 30:
         ldr     d8, [sp], #16
         ldp     x21, x22, [sp, #32]
@@ -1422,3 +1488,5 @@ sample_top_p:
         .quad   0x3EFA01A01A01A01A      // +248 d_e8
         .quad   0x3EC71DE3A556C736      // +256 d_e9
         .quad   0x3E927E4FB7789F71      // +264 d_e10
+        .quad   0x40862E42FEFA39EF      // +272 d_exp_upper = 709.782712893384
+        .quad   0xC0874910D52D3051      // +280 d_exp_lower = -745.1332191019411

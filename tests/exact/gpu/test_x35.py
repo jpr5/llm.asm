@@ -137,6 +137,10 @@ def t_gate(rng):
     b[0, :10] = [0, -0.0, 40, -40, 88, -88, 120, -120, -160, 1e-30]
     nea, dt = -np.exp(rng.uniform(0, 3, H)).astype(F), (rng.standard_normal(H) * 3).astype(F)
     dt[:8] = 0
+    # past the ends of exp's range: a + dt = 20.5, the exponent far[h]; nea has one value a head, so head by head
+    far = np.array([-700, -708, -709, -709.5, -710, -712, -744, -745.5, -746, -760, -1100, -1500, -2900, -40000, -1e30, 708, 709, 710, 1500, 1e30], F)
+    dt[-len(far):], nea[-len(far):], a[1, -len(far):] = 0.5, (far / F(20.5)).astype(F), 20
+    b[2, :len(far)], b[3, :len(far)] = far, -far
     mem = xemu.Memory()
     A, E = mem.put(a), mem.put(b)
     p = (xemu.Params().q(0x160, A).q(0x168, E).q(0x170, mem.put(nea)).q(0x178, mem.put(dt)).d(0x180, B * H).d(0x184, H))

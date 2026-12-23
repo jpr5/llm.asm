@@ -400,8 +400,9 @@ k_x_cstate35:
 ; ----------------------------------------------------------------------------
 %define XD_LN2_LO   0xfefa39ef
 %define XD_LN2_HI   0x3fe62e42
-; XD_EXP: R72 = exp_f64(R64); R66 .. R79 used
+; XD_EXP: R72 = exp_f64(R64), as far as binary32 or a sum with 1 can tell; R64 .. R79, P0 used
 %macro XD_EXP 0
+    XDRANGE
     XDC                 R70, XD_LOG2E_LO, XD_LOG2E_HI
     S_DMUL              R72, R64, R70, XDS
     XDW

@@ -22,6 +22,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 
 **Fixed**
 - **Rebuild your own no-OS CPU image if it isn't Qwen3 or Qwen3.5.**  An image made with `tie build --raw` from another model family wrote chat prompts in Qwen3's format: it refused every chat, or (Gemma 4, gpt-oss, Phi-4-mini, DeepSeek-R1 distills) answered from a wrong prompt.  Each family now gets its own format, and `tie build --raw` refuses a file whose format it doesn't know.  The images we publish were never affected.
+- `tie build --raw` works from an x86-64 or ARM64 Linux host with nothing but Docker and the disk tools installed, and says how much memory the model needs, worked out from its file.
 - The GPU engine reads a model file larger than the machine's memory.  It said "cannot read the model file", on a g5.xlarge with either mixture of experts.
 - On Azure, a second check within about two seconds of the first could get the earlier report, which `tie verify` refuses.  The server now waits for a fresh one.
 - The GPU engine refuses a model file that was cut short, instead of reading past its end.

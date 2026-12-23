@@ -227,7 +227,39 @@ def t_gemm(rng):
     return ok
 
 
-GROUPS = {"quant": t_quant, "norm": t_norm, "gemv": t_gemv, "gemm": t_gemm}
+def t_tail(rng):
+    """the last row and the argmax of an SM120 build (exact_tail.inc)"""
+    k = xtest.kernels('%include "exact_math.inc"\n%include "exact_tail.inc"\n')
+    ok = True
+    for B, n in ((1, 2560), (7, 1024)):
+        x = rng.standard_normal((B, n)).astype(np.float32)
+        mem = xemu.Memory()
+        X, Y, S = mem.put(x), mem.zeros(4 * n + 64, 0xAB), mem.put(np.uint32([0, 0, 0, 0, B, 0, 0, 0]))
+        k.launch("k_x_last", ((n + 255) // 256, 1, 1), 256, xemu.Params().q(0x160, Y).q(0x168, X).q(0x170, S).d(0x178, n).bytes(), mem, regs=24)
+        ok &= xtest.report("last row B=%d K=%d" % (B, n), mem.get(Y, np.float32, n), x[-1])
+    for n, kind in ((151936, "random"), (151936, "ties"), (262144, "ties"), (4096, "equal"), (65600, "max last"), (512, "-0 0")):
+        x = rng.standard_normal(n).astype(np.float32)
+        if kind == "ties":
+            x[rng.integers(n // 2, n, 9)] = np.float32(9)
+            x[[70000, 65536, 64, 140000]] = np.float32(9)
+        elif kind == "equal":
+            x[:] = np.float32(-3)
+        elif kind == "max last":
+            x[-1] = np.float32(50)
+        elif kind == "-0 0":
+            x = -np.abs(x)
+            x[300], x[77] = np.float32(0.0), np.float32(-0.0)
+        mem = xemu.Memory()
+        X, C, S = mem.put(x), mem.zeros(512, 0xCD), mem.zeros(64)
+        k.launch("k_x_argmax_p1", (64, 1, 1), 256, xemu.Params().q(0x160, X).q(0x168, C).d(0x170, n).bytes(), mem, regs=32)
+        k.launch("k_x_argmax_p2", (1, 1, 1), 32, xemu.Params().q(0x160, C).q(0x168, S).bytes(), mem, regs=24)
+        got, want = int(mem.get(S, np.uint32, 3)[2]), int(xtest.ref().ref_argmax(xtest.ptr(x), n))
+        print("%s argmax %d %s: %d, want %d" % ("PASS" if got == want else "FAIL", n, kind, got, want))
+        ok &= got == want
+    return ok
+
+
+GROUPS = {"quant": t_quant, "norm": t_norm, "gemv": t_gemv, "gemm": t_gemm, "tail": t_tail}
 
 
 def main():

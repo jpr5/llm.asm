@@ -3,6 +3,13 @@
 ; (docs/GPU-OPS.md "Exact mode"; their kernels: exact_*.inc, their argument
 ; writers: exact_args.inc), after ops_pack.asm's fast rows
 ; ============================================================================
+%ifdef SASS_SM120
+%define X_LAST      k_x_last            ; (exact_tail.inc)
+%define X_ARGMAX_P1 k_x_argmax_p1
+%else
+%define X_LAST      k_copy_last_x
+%define X_ARGMAX_P1 k_argmax_p1
+%endif
 ; ---- dense, exact mode (docs/GPU-OPS.md "Exact mode"; kernels/sm86/exact_*.inc):
 ; f32 activations, FMT_Q8E for the matrix products, the f32 KV cache; the
 ; one-token rows read the file's Q4_K / Q6_K rows, a chunk's rows the Q4_K
@@ -38,8 +45,8 @@ EROW OP_QUANT,  WT_Q6_K, LQ8, ONE, FAM_QWEN3, 0, 0, PC_ANY, p_x_cv, 0, k_x_cv_q6
 EROW OP_QUANT,  WT_Q4_K, LQ8, ONE, FAM_QWEN3, 0, 0, PC_ANY, p_x_cv, 0, k_x_cv_q4k, 72, 0x400, 256, 1, a_x_cv, 0, 0, 0
 ; the fast rows' argmax and last-row copy keep the contract (integer compares,
 ; a copy): exact mode takes the same kernels
-EROW OP_ARGMAX, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, 0, PC_ANY, 0, 0, k_argmax_p1, 32, 0x400, 256, 2, a_argmax, 0, 0, 0
-EROW OP_LAST_ROW, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_copy_last_x, 24, 0x400, 256, 1, a_last_row, 0, 0, 0
+EROW OP_ARGMAX, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, 0, PC_ANY, 0, 0, X_ARGMAX_P1, 32, 0x400, 256, 2, a_argmax, 0, 0, 0
+EROW OP_LAST_ROW, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, 0, 0, X_LAST, 24, 0x400, 256, 1, a_last_row, 0, 0, 0
 ; ---- the Qwen3.5 numerics family on the file's GGUF blocks (qwen3moe:
 ; weights gguf), exact mode (exact_moe.inc, exact_moe_args.inc): the norms,
 ; FMT_Q8E, argmax and last row serve the dense Qwen3.5 files too
@@ -61,5 +68,5 @@ XROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_att_t, 
 XROW OP_ATTENTION, WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_att, 0, k_x_attn, 128, 0x8000, 128, 1, a_x_attn35, 0, 0, 0
 XROW OP_MOE_ROUTE, WT_F32, LG, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_xmr, 0, k_x_route, 112, 0x400, 128, 1, a_xmr, 0, 0, 0
 XROW OP_MOE_GLU, WT_Q4_K, LG, ANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_xmg, 0, k_x_wv_q4kg, 112, 0x400, 128, 1, x_mg, 0, 0, 0
-EROW OP_ARGMAX, WT_NONE, LA, ONE, F35, FMT_F32, 0, PC_ANY, 0, 0, k_argmax_p1, 32, 0x400, 256, 2, a_x_argmax35, 0, 0, 0
-EROW OP_LAST_ROW, WT_NONE, LA, ONE, F35, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_copy_last_x, 24, 0x400, 256, 1, a_last_row, 0, 0, 0
+EROW OP_ARGMAX, WT_NONE, LA, ONE, F35, FMT_F32, 0, PC_ANY, 0, 0, X_ARGMAX_P1, 32, 0x400, 256, 2, a_x_argmax35, 0, 0, 0
+EROW OP_LAST_ROW, WT_NONE, LA, ONE, F35, FMT_F32, FMT_F32, PC_ANY, 0, 0, X_LAST, 24, 0x400, 256, 1, a_last_row, 0, 0, 0

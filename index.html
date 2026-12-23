@@ -193,7 +193,7 @@
       <dt>Your data stays put</dt>
       <dd>No outside service is involved. Prompts and answers stay on your machines, and the server works with no internet connection at all.</dd>
       <dt>Proof of what's running</dt>
-      <dd>On cloud machines that keep memory encrypted even from the provider, TIE proves which model and code it is running. Checked on AWS, Azure and Google Cloud.</dd>
+      <dd>TIE proves which model and code it is running.  On AMD and Intel machines that keep memory encrypted even from the cloud provider, the chip maker vouches for it.  On AWS Graviton, AWS does.  Checked on AWS, Azure and Google Cloud.</dd>
     </dl>
   </div>
 </section>
@@ -216,7 +216,7 @@
       <dt>The external audit</dt>
       <dd>TIE has been externally audited for security hardening, and it will keep being audited as it changes. Talk to us for the details.</dd>
       <dt>Attestation: proof at run time</dt>
-      <dd>On a confidential VM, a cloud machine that keeps its memory encrypted even from the provider, your team can check which model and code TIE is running. The evidence is signed by AMD's hardware, not by us. You turn it on when you build your image; it has run on AWS, Azure and Google Cloud. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/ATTESTATION.md">How it works</a></dd>
+      <dd>Your team can check which model and code TIE is running.  On a confidential VM, a cloud machine that keeps its memory encrypted even from the provider, the chip maker vouches for the evidence: AMD for SEV-SNP machines on AWS, Azure and Google Cloud, Intel for TDX machines on Google Cloud.  On AWS Graviton, where memory isn't encrypted, AWS vouches for it.  You turn it on when you build your image.  <a href="https://github.com/jpr5/llm.asm/blob/main/docs/ATTESTATION.md">How it works</a></dd>
       <dt>Replay</dt>
       <dd>In exact mode, the same input gives the same answer, byte for byte, on Intel, AMD, ARM and NVIDIA. Every check is published with how it was run, so your team can repeat it. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/VERIFICATION.md">Every check</a></dd>
       <dt>Signed releases</dt>
@@ -231,7 +231,7 @@
       <h2 id="h-proof">Same question, same answer. Across every chip, every time.</h2>
       <p>The vast majority of model servers can't promise that. Their answers shift with the hardware and with how requests are batched together, even with randomness turned off. Move to cheaper servers and the testing starts over; a decision disputed months later can't be reproduced.</p>
       <p>TIE's exact mode gives byte-identical output on ARM, Intel and AMD alike, and on NVIDIA GPUs for the models we publish there. Keep the model file, the input, the settings and the TIE version, and any past answer replays exactly: for an auditor, for a dispute, or after a move to new hardware, with nothing to re-validate.</p>
-      <p>Exact mode is one switch, on any image. Without it, TIE uses a faster mode on GPUs and newer CPUs, whose answers can differ from exact mode's.</p>
+      <p>Exact mode is one switch, on every published image. Without it, TIE uses a faster mode on GPUs and newer CPUs, whose answers can differ from exact mode's.</p>
     </div>
     <div>
       <div class="table-scroll">
@@ -349,7 +349,7 @@
       <h3 id="h-else">Pick something else if</h3>
       <ul>
         <li>The work is open-ended: chat, coding, long reasoning. Frontier models are the right choice there.</li>
-        <li>You have your own NVIDIA or AMD cards. So far TIE's NVIDIA images run only on AWS and Google Cloud. <a href="#roadmap">Roadmap</a></li>
+        <li>Your GPUs are AMD, or NVIDIA cards other than the A10G, L4 and L40S.  <a href="#roadmap">Roadmap</a></li>
         <li>You need a big model, or a family TIE doesn't run yet.</li>
         <li>Your data can leave, your volume is low and you have no server to run it on. A hosted API is simpler then.</li>
         <li>You want the largest community and tooling. That's llama.cpp.</li>
@@ -368,18 +368,18 @@
         <ul class="ruled road-today">
           <li><strong>Any CPU you have</strong> <span>x86-64 and Arm64. A container for Docker, Helm or any Linux host, and on a Mac or Windows PC through Docker. Images with no operating system on AWS, Azure and Google Cloud.</span></li>
           <li><strong>NVIDIA GPUs on AWS and Google Cloud</strong> <span>Images with no operating system for Qwen3-4B and Qwen3.5-4B: the A10G, L4 and L40S on AWS (g5, g6 and g6e, in us-west-2) and the L4 on Google Cloud (G2).</span></li>
+          <li><strong>NVIDIA GPUs in a container</strong> <span>On your own Linux host with NVIDIA's driver, or on Kubernetes: build it with <code>tie build</code>, run it with <code>docker run --gpus all</code>.  For Qwen3, Qwen3.5, Qwen2.5, Llama 3.x, Mistral, Phi-4-mini and Granite 4.1, and Qwen3's embedding and reranking models.  Made for the A10G, L4 and L40S, tested on an A10G so far.  <a href="/developers/#gpu">How to run it</a></span></li>
           <li><strong>Apple Silicon GPUs</strong> <span>A native macOS program you build from source, with exact mode included. Tested on an M5 Max so far. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/METAL.md#packaging">How to build it</a></span></li>
-          <li><strong>Exact mode</strong> <span>The same answer on every CPU, every time, and on NVIDIA GPUs with Qwen3-4B and Qwen3.5-4B.</span></li>
+          <li><strong>Exact mode</strong> <span>The same answer on every CPU, every time, and on NVIDIA GPUs with every family above.</span></li>
           <li><strong>Faster than llama.cpp</strong> <span>Overall, on the same CPU. <a href="#speed">The numbers</a></span></li>
         </ul>
       </div>
       <div>
         <h3>Coming next</h3>
         <ol class="road-queue">
-          <li class="soon"><strong>NVIDIA GPUs in containers</strong> <span>On your own Linux hosts and on Kubernetes.</span></li>
+          <li class="soon"><strong>Ready-made NVIDIA containers</strong> <span>Pull one and run it.  Today you build your own.</span></li>
+          <li><strong>Attestation on GPUs</strong></li>
           <li><strong>A ready-made Mac download</strong> <span>TIE for Apple Silicon GPUs, with nothing to build.</span></li>
-          <li><strong>Faster long prompts in exact mode on GPUs</strong></li>
-          <li><strong>More models on GPU</strong></li>
           <li><strong>NVIDIA GPUs on Azure</strong></li>
         </ol>
         <p class="road-after"><strong>Help wanted:</strong> NVIDIA on Windows. <strong>Later:</strong> NVIDIA Blackwell.</p>

@@ -165,7 +165,7 @@
       </div>
       <div>
         <dt>Attestation: proof of what's running</dt>
-        <dd>On a confidential VM, the hardware signs evidence of exactly which model and code TIE is running, and your team verifies it. It works on AWS, Azure and Google Cloud, on AMD SEV-SNP machines. <a href="https://github.com/jpr5/llm.asm/blob/main/docs/ATTESTATION.md">How attestation works</a></dd>
+        <dd>TIE gives signed evidence of exactly which model and code it's running, and your team verifies it.  On a confidential VM the chip maker vouches for it: AMD for SEV-SNP on AWS, Azure and Google Cloud, Intel for TDX on Google Cloud.  On AWS Graviton, AWS does.  <a href="https://github.com/jpr5/llm.asm/blob/main/docs/ATTESTATION.md">How attestation works</a></dd>
       </div>
       <div>
         <dt>Receipts: proof of what it said</dt>
@@ -192,7 +192,7 @@
       </div>
       <div>
         <dt>The NVIDIA driver</dt>
-        <dd>TIE's GPU images start the card with llm.asm's driver, which talks to the hardware without CUDA, and run many of its GPU kernels. I added the cloud images, exact mode and some of the speed.</dd>
+        <dd>TIE's no-OS GPU images start the card with llm.asm's driver, which talks to the hardware without CUDA, and run many of its GPU kernels. I added the cloud images, exact mode and some of the speed.</dd>
       </div>
       <div>
         <dt>The first no-OS image</dt>

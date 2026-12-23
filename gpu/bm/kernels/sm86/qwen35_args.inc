@@ -1386,23 +1386,29 @@ q35_forms:
     mov eax,FMT_Q8_1 | FMT_Q8XS
     ret
 
-; pack_derive: every 2-D Q8_0 layer matrix with K <= 4096, K % 256 == 0 as
-; planar rows (upstream qwen35's prepare_imma_weights: k_q8_planar), in place
-; of the file's (the same bytes a row: ecx 1), where upstream keeps both
+; pack_derive: every 2-D Q8_0 layer matrix with K <= 8192 (Qwen4's hyper-
+; connection rows; upstream's limit is 4096), K % 256 == 0, and Qwen4's
+; output_hc_* ones, as planar rows (upstream qwen35's prepare_imma_weights:
+; k_q8_planar), in place of the file's (the same bytes a row: ecx 1), where
+; upstream keeps both
 q35_derive:
     xor eax,eax
     cmp dword [rdi+TR_TYPE],WT_Q8_0
     jne .r
     mov rcx,[rdi+TR_NE0]
-    cmp rcx,4096
+    cmp rcx,8192
     ja .r
     test ecx,255
     jnz .r
-    cmp dword [rdi+TR_NLEN],4
+    cmp dword [rdi+TR_NLEN],10
     jb .r
     mov rcx,[rdi+TR_NAME]
     cmp dword [rcx],'blk.'
+    je .mat
+    mov rdx,'output_h'
+    cmp [rcx],rdx
     jne .r
+.mat:
     mov eax,[rdi+TR_SRCSTR]
     mov rdx,[rdi+TR_NE1]
     imul rdx,rax

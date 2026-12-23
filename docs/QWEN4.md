@@ -1,6 +1,6 @@
 # Qwen4 (GGUF `qwen4exp`)
 
-[Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) (Apache-2.0). Text only. On the CPU the family is one module in each engine: `aarch64/qwen4.inc` (ARM64) and `shared/qwen4.inc` (x86-64, the Qwen3.5 build: `make inference MODEL_ARCH=qwen35`), operation for operation, so exact mode gives the same bytes on both. The GPU op layer has its program (`gpu/bm/runtime/ops/families/qwen4.asm`, ops 20-26), which Metal runs in fast and exact mode, the indexer's selection included ([METAL.md](METAL.md#qwen4-the-qwen4-program); exact: the CPU engine's bytes on a full-size file); NVIDIA sm86 has rows for them in fast mode with dense attention (up to 2,050 positions; [GPU-OPS.md](GPU-OPS.md#qwen4-on-sm86-ops-20-26-fast-mode)), its experts waiting on the MoE ops' rows.
+[Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B) (Apache-2.0). Text only. On the CPU the family is one module in each engine: `aarch64/qwen4.inc` (ARM64) and `shared/qwen4.inc` (x86-64, the Qwen3.5 build: `make inference MODEL_ARCH=qwen35`), operation for operation, so exact mode gives the same bytes on both. The GPU op layer has its program (`gpu/bm/runtime/ops/families/qwen4.asm`, ops 20-26), which Metal runs in fast and exact mode, the indexer's selection included ([METAL.md](METAL.md#qwen4-the-qwen4-program); exact: the CPU engine's bytes on a full-size file); NVIDIA GPUs run it in fast mode with dense attention, in a context of 2,048 tokens ([On an NVIDIA GPU](#on-an-nvidia-gpu)).
 
 ## Files
 
@@ -15,7 +15,7 @@ A Qwen4 model is two files:
 asm-llm -m Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf --ple Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf -p "..."
 ```
 
-Unsloth's UD-Q4_K_M mixes types by layer: the experts' gate and up are IQ4_XS in layers 0-7, Q4_K in 8-31 and Q5_K from 32 on, their down Q5_K or Q6_K; almost everything else is Q8_0, the embedding Q5_K. The CPU engines read all of them ([tensor types](MODELS.md#tensor-types)); Q4_K layers stay Q4_K, the rest becomes Q8_0 rows, so the weights take 28.7 GiB of memory. These two files run on both engines ([Checked](#checked)). Metal and NVIDIA have no rows for IQ4_XS matrices: they need a file without them.
+Unsloth's UD-Q4_K_M mixes types by layer: the experts' gate and up are IQ4_XS in layers 0-7, Q4_K in 8-31 and Q5_K from 32 on, their down Q5_K or Q6_K; almost everything else is Q8_0, the embedding Q5_K. The CPU engines read all of them ([tensor types](MODELS.md#tensor-types)); Q4_K layers stay Q4_K, the rest becomes Q8_0 rows, so the weights take 28.7 GiB of memory. These two files run on both engines ([Checked](#checked)). Metal has no rows for IQ4_XS matrices and needs a file without them; NVIDIA GPUs read IQ4_XS experts, but not this file's Q5_K ones ([On an NVIDIA GPU](#on-an-nvidia-gpu)).
 
 `--ple` is llama.cpp's flag for the same thing. The engine maps the table read-only and reads 16 rows of 128 values per token (IQ4_NL, Q8_0, F32, F16 or BF16 rows; the header and every head's rows are checked against the file). Without `--ple` the engine stops with one line saying so.
 
@@ -67,6 +67,33 @@ Exact mode gives the same bytes at every thread count, prompts in chunks or one 
 
 Prompt chunks are the Qwen3.5 build's: each token of a chunk runs `qwen4_forward` as a coroutine on its own buffers, and every matrix of the family parks (`q4_mm`, kind `Q4MM_KIND` + its weight type) until the chunk's tokens are all there, then runs once over them (the batched kernels, each row the one-token kernel's in exact mode); what a token keeps across those matrices (its streams, normed streams, gates, `w`, PLE rows) is in its slot's rows. Weights as on ARM: Q4_K kept, Q8_0 rows for the rest.
 
+## On an NVIDIA GPU
+
+In the GPU container ([gpu/README.md](../gpu/README.md#the-gpu-container)), in fast mode.  Exact mode refuses to start.  The file to use is Unsloth's UD-IQ4_XS, both shards at revision `3260a77d`:
+
+| File | Bytes | sha256 |
+|---|---|---|
+| `UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf`, the model | 20,516,282,464 | `9ac1d6d207656af457571f7acd06896f0af1a71c40cd14ea1c99d2c1d2bd1832` |
+| `UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf`, the PLE table | 11,520,258,240 | `419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4` |
+
+The table stays in the host's memory, 16 rows read per token.  The rest takes 19.5 GiB on the card.
+
+Other files of that repository, from their headers:
+
+| File | On the GPU |
+|---|---|
+| UD-Q4_K_S (22.7 GB) | does not start: the engine has no kernel for its IQ4_NL embedding |
+| UD-Q4_K_M (23.7 GB) | does not start: Q5_K gate and up experts in layers 32 to 39 |
+
+Run on an A10G (AWS g5.2xlarge, 32 GB of memory, driver 610.43.02, December 23, 2026) with `docker run --gpus all`, both files mounted:
+
+- Eight conversations, greedy: all answered sensibly, four of them word for word as the exact CPU engine on the same files.  The other four say the same in other words, from the first words on in three.
+- 40 `/v1/decide` questions about five texts: the same choice as the exact CPU engine in all 40, no probability more than 0.025 away.
+- Whole logits after three prompts, against the exact CPU engine: KL 3e-6, 0.018 and 0.98.  At the third, a chat's first word, upstream's float reference sides with the CPU: it gives the CPU's choice 0.94, the CPU engine 0.93 and the GPU 0.28.  Fast mode has not been measured over many positions.
+- Two fresh starts gave the same bytes, answers and probabilities.
+- 1,400 to 1,490 tokens/s on a 512-token prompt, 106 tokens/s writing.  The engine is ready in 5 s when the file is in the page cache, in 46 s when it is read from local disk.
+- Prompt and `max_tokens` together must fit in 2,048 tokens; a request over that gets a 400.
+
 ## Checked
 
 Generated files (`aarch64/tests/gen_qwen4_gguf.py`: dim 256, 4 layers + an MTP block, 4 streams, PLE at layer 1 with 8 heads, indexer top_k 16 so a 36-token prompt uses the selection; `synth-q1` all Q8_0, `synth-q2-q4km` a Q4_K_M file's types, `synth-q3-udq4km` and `synth-q4-udq4kxl` those of Unsloth's UD-Q4_K_M and UD-Q4_K_XL, the table IQ4_NL or Q8_0), in an arm64 Linux container on an Apple M5 Max:
@@ -107,4 +134,4 @@ Memory: with UD-Q4_K_M and an 8,192-token context (the container image's default
 
 On a Mac the table can stay host-side (unified memory: a no-copy buffer of the mapped file), the 16-row gather and IQ4_NL dequant are a few KB per token.
 
-Not yet: on NVIDIA, exact mode, the indexer's selection (past 2,050 positions) and a run with the experts (sm86's fast rows for ops 20-26: [GPU-OPS.md](GPU-OPS.md#qwen4-on-sm86-ops-20-26-fast-mode); Metal runs both modes, the selection included: [METAL.md](METAL.md#qwen4-the-qwen4-program)); thinking on (`--think`) and the template's tool calls; the MTP block (speculative decoding); `--slots` / `--batch` (one sequence); prompts past 2,050 tokens in chunks (they run one token at a time from there); `.asmbin`.
+Not yet: on NVIDIA, exact mode and the indexer's selection (past 2,050 positions; sm86's fast rows for ops 20-26: [GPU-OPS.md](GPU-OPS.md#qwen4-on-sm86-ops-20-26-fast-mode); Metal runs both modes, the selection included: [METAL.md](METAL.md#qwen4-the-qwen4-program)); thinking on (`--think`) and the template's tool calls; the MTP block (speculative decoding); `--slots` / `--batch` (one sequence); prompts past 2,050 tokens in chunks (they run one token at a time from there); `.asmbin`.

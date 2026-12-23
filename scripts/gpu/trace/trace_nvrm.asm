@@ -7,7 +7,7 @@
 ; pushbuffer's addresses take). Records to ./trace.bin, 32 bytes each unless
 ; noted: A (allocation: VA, bytes, flags), D (DMA: VA, bytes, FNV-1a of the
 ; bytes), S (submit), H (at each submit, FNV-1a of each CPU-visible
-; allocation up to 1 MiB), W (a wait nothing released), L (16 bytes, then
+; allocation up to 8 MiB), W (a wait nothing released), L (16 bytes, then
 ; the QMD's 256 and its constant bank 0's first 768: each launch along the
 ; DEP0 chain from SEND_PCAS_A). The kernels do not run: a trace is the
 ; launch stream, which scripts/gpu/trace/cmp.py compares between engines.
@@ -79,10 +79,11 @@ gpu_alloc:
     and rcx,rdx
     lea rax,[rcx+rdi]
     mov [rel cur],rax
-    ; CPU-visible (flags bit 1) and at most 1 MiB: hashed at each submit
+    ; CPU-visible (flags bit 1) and at most 8 MiB (Qwen4's staged PLE rows are
+    ; 4 MiB): hashed at each submit
     test esi,2
     jz .nocpu
-    cmp rdi,1 << 20
+    cmp rdi,8 << 20
     ja .nocpu
     mov eax,[rel ncpu]
     cmp eax,64

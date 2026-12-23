@@ -10,7 +10,7 @@ The engines read `.asmbin` files written by `scripts/export_weights.py`. Every d
 | Qwen3.5 | ARM64, x86-64 | 4B ready-made, other sizes with `tie build` |
 | Qwen3-30B-A3B, Qwen3.5-35B-A3B | ARM64, x86-64 | container with `tie build`, fast mode only |
 | Qwen3.6 mixture of experts | ARM64, x86-64 | engine only |
-| Qwen4-35B-A3B | ARM64, x86-64, from source | engine only |
+| Qwen4-35B-A3B | ARM64, x86-64, from source | container with `tie build --ple`, Unsloth's UD-IQ4_XS, fast mode only |
 | Qwen3-Embedding, Qwen3-Reranker | ARM64, x86-64 | with `tie build` |
 | Llama 3.x, Qwen2.5, Granite 3.x, 4.1 and 4.2, SmolLM2-1.7B, Mistral v0.3, Phi-4-mini | ARM64, x86-64 | with `tie build` |
 | Qwen3-Next, Gemma 4, gpt-oss-20b, Nemotron 3 Nano, Granite 4.0-H, SmolLM2-135M and 360M | ARM64, x86-64 | |
@@ -258,7 +258,7 @@ The official file, Unsloth's UD-Q4_K_M with its table, on 8-vCPU, 64 GB machines
 
 wikitext-2, 4 chunks of 512 (1,020 scored tokens): perplexity 5.391 on both machines against llama.cpp's 5.383 (Graviton4) and 5.365 (Sapphire Rapids); the same top token as llama.cpp at 94.2% of positions, mean KL 0.024. Past 2,050 tokens a prompt is read one token at a time: 3,186 tokens in exact mode took 63 s on Graviton4 and 119 s on Sapphire Rapids (8 threads). Exact mode, the float reference and the greedy answers: [QWEN4.md](QWEN4.md#checked).
 
-Metal runs it in fast mode ([METAL.md](METAL.md#qwen4-the-qwen4-program)). Not yet: NVIDIA; thinking on and tool calls; the MTP block; `--slots` / `--batch`; prompt chunks past 2,050 tokens; `.asmbin`.
+Metal runs it in fast mode ([METAL.md](METAL.md#qwen4-the-qwen4-program)). NVIDIA GPUs run Unsloth's UD-IQ4_XS in fast mode with a context of 2,048 tokens ([QWEN4.md](QWEN4.md#on-an-nvidia-gpu)). Not yet: thinking on and tool calls; the MTP block; `--slots` / `--batch`; prompt chunks past 2,050 tokens; `.asmbin`.
 
 ## Granite 4.0-H (Mamba-2 hybrid, GGUF)
 

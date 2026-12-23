@@ -39,6 +39,7 @@
 %define WT_Q6_K         14
 %define WT_BF16         30
 %define WT_IQ4_NL       20
+%define WT_IQ4_XS       23
 %define WT_NONE         0xffffffff
 %define WT_ANY          0xfffffffe      ; pack rows only: any weight type
 

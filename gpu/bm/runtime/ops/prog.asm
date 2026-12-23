@@ -137,7 +137,7 @@ extern ops_init, ops_upload_code, ops_act, ops_act_va, ops_begin, ops_record
 extern ops_end, ops_run, ops_flush, ops_ctx, ops_err, ops_reset_acts, ops_reset
 extern ops_act_set, ops_acts_keep, ops_settle, ops_share_q81
 extern pack_layouts, pack_layouts_end, pack_name, pack_regime, pack_state
-extern pack_out_tok, pack_forms, pack_derive, pack_tail_batch
+extern pack_out_tok, pack_forms, pack_derive, pack_tail_batch, pack_ctx_max
 extern ops_many
 extern ops_mode, pack_derive_alt
 extern prog_table, prog_table_end
@@ -1995,6 +1995,15 @@ size_context:
     mov r12,[rel g_prog]
     mov edi,[r12+PH_CAP]
     call eval
+    push rax
+    sub rsp,8
+    call pack_ctx_max                   ; and the pack's rows' last position
+    add rsp,8
+    pop rcx
+    test rax,rax
+    cmovz rax,rcx
+    cmp rax,rcx
+    cmova rax,rcx
     mov rcx,[rel g_env]
     mov rdx,[rcx+QE_MAX_SEQ]
     test rdx,rdx
@@ -4462,7 +4471,7 @@ gguf_widths:    db 1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8
 align 4
 ; type, elements per block, bytes per block
 type_blocks:    dd 0, 1, 4,  1, 1, 2,  8, 32, 34,  12, 256, 144,  13, 256, 176
-                dd 14, 256, 210,  30, 1, 2,  20, 32, 18,  -1, 0, 0
+                dd 14, 256, 210,  30, 1, 2,  20, 32, 18,  23, 256, 136,  -1, 0, 0
 
 section .data
 align 8

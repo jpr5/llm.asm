@@ -142,7 +142,7 @@ GPU_ENGINES = {"qwen3": ("qwen3.asm, qwen3e.asm", GPU_DENSE), "qwen2": ("qwen2.a
                "llama": ("llama.asm", GPU_DENSE), "granite": ("granite.asm", GPU_DENSE),
                "phi3": ("phi3.asm", {"F32", "Q4_K", "Q5_K", "Q6_K"}), "qwen35": ("qwen35.asm", Q35_TYPES),
                "qwen35moe": ("qwen35moe.asm", Q35_TYPES), "qwen3moe": ("qwen3moe.asm", GPU_MOE),
-               "qwen4exp": ("qwen4.asm", GPU_MOE | {"F16", "BF16", "IQ4_NL"})}
+               "qwen4exp": ("qwen4.asm", GPU_MOE | {"F16", "BF16", "IQ4_NL", "IQ4_XS"})}
 # the widths of attention head the dense families' kernels read (gpu/README.md)
 GPU_HEADS = {"llama": (64, 128), "qwen2": (64, 128), "granite": (64, 128), "phi3": (128,), "qwen3": (128,)}
 FAT32_MAX = 1 << 32

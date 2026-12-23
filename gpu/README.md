@@ -200,6 +200,7 @@ ARM64 and x86-64 CPUs gave.
 | Qwen3-Reranker-0.6B (Q8_0) | the same scores, 2 of 2 | close, not the same bytes |
 | Mistral-7B v0.3 (Q4_K_M) | the same answers, 5 of 5 | sensible answers, 2 of 5 different |
 | Qwen3-30B-A3B, Qwen3.5-35B-A3B (Q4_K_M) | does not start | `tieops`' token ids for one prompt; answers all five |
+| Qwen4-35B-A3B (Unsloth's UD-IQ4_XS and its table), in the container | does not start | sensible answers, 4 of 8 different; the same choice in 40 of 40 `/v1/decide` questions ([more](../docs/QWEN4.md#on-an-nvidia-gpu)) |
 
 Text can agree where the numbers do not, so exact mode's logits were compared
 too, all of them, at every generated token: Phi-4-mini over 48 tokens, and
@@ -224,7 +225,8 @@ server's: Qwen2.5-3B, Llama-3.2-3B, Mistral-7B, Phi-4-mini, Granite-4.1-8B
 (5.35 GB, stored in two parts), Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B;
 Qwen2.5-3B in fast mode too, as in the table.  The first boot from a new
 snapshot reads slowly: Granite answered after 5 minutes, Phi-4-mini after one.
-Qwen4-35B-A3B is not run through either.
+Qwen4-35B-A3B has no no-OS image; it ran in the container on December 23, both files
+mounted.
 
 - Attention heads are 128 values wide, or, in Llama, Qwen2.5, Granite and
   SmolLM2 files, 64, with up to eight query heads a key and value head.  Other
@@ -249,8 +251,9 @@ Qwen4-35B-A3B is not run through either.
   cut short, stops the container: exit status 1, and the last line of `docker
   logs` says why.  Any other failure still restarts the engine.
 - Qwen4 needs its PLE table, a second file: container only (`tie build ...
-  --ple FILE`).  It is not proven here: none of the Qwen4 files looked at both
-  has only tensor types the GPU engine reads and leaves room on a 24 GB card.
+  --ple FILE`).  Use Unsloth's UD-IQ4_XS, which fits a 24 GB card; UD-Q4_K_M
+  has experts in types the GPU engine has no kernel for, and does not start.
+  The context is 2,048 tokens, prompt and `max_tokens` together.
 
 A prompt has the CPU engine's token ids: the front end is the CPU engine's
 tokenizer and chat template code, and the container's Go server renders a

@@ -27,7 +27,7 @@
 ;   tensor NAME "gguf name" [optional] [types T...]
 ;   ltensor NAME "blk.%d.name" [optional] [types T...]   (per layer)
 ;                           (types: the GGUF types the program and its pack
-;                           rows serve, f32 f16 bf16 q8_0 q4_k q5_k q6_k iq4_nl;
+;                           rows serve, f32 f16 bf16 q8_0 q4_k q5_k q6_k iq4_nl iq4_xs;
 ;                           none: any; another type: the file is not served)
 ;   act NAME E [rows]       (f32, E elements; rows: x MAX_CHUNK)
 ;   view NAME = ACT + E     (E elements into ACT's first row)
@@ -276,6 +276,7 @@ OPG_HCKEYS hc_add
 %define OPG_GT_q6_k     14
 %define OPG_GT_bf16     30
 %define OPG_GT_iq4_nl   20
+%define OPG_GT_iq4_xs   23
 
 ; expression byte codes (the runtime's evaluator)
 ; END 0, U32 1 (+ dword), F32 2 (+ dword), META 3 (+ string), META_OR 4

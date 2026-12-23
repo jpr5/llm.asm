@@ -83,7 +83,7 @@ options:
   - flag: --raw arm64,amd64
     status: tested
     what: Bare-metal images, no operating system.  A model over 4 GB is stored in parts and checked as one file.
-    notes: Written to `llm.asm/build/dist/my-model/raw/`. The same path builds our released raw images.  The build prints about how much memory the machine needs, worked out from the file, as does `tie check --raw`.  Run as printed here with Llama-3.2-1B, on x86-64 and ARM64 Linux hosts with Docker; the images booted on AWS and gave the container's answers.  Images of Qwen3, Qwen2.5, Llama 3.2, Phi-4-mini, Nemotron 3 Nano 4B, Granite 4.0-H Micro, Mistral 7B v0.3 and Gemma 4 E2B booted there too, on ARM (m7g) and Intel (m7i), and gave the container's answers in exact mode.  `tie build --raw` refuses a file whose chat template TIE doesn't know, and says so.
+    notes: Written to `llm.asm/build/dist/my-model/raw/`. The same path builds our released raw images.  The build prints about how much memory the machine needs, worked out from the file, as does `tie check --raw`.  Run as printed here with Llama-3.2-1B, on x86-64 and ARM64 Linux hosts with Docker; the images booted on AWS and gave the container's answers.  Images of Qwen3, Qwen2.5, Llama 3.2, Phi-4-mini, Nemotron 3 Nano 4B, Granite 4.0-H Micro, Mistral 7B v0.3 and Gemma 4 E2B booted there too, on ARM (m7g) and Intel (m7i), and gave the container's answers in exact mode.  `tie build --raw` refuses a file whose chat template TIE doesn't know, and says so ([Chat templates](#templates)).
   - flag: --ami
     status: untested
     what: A private AMI of each raw image, in your AWS account. With `--raw`.
@@ -95,7 +95,7 @@ options:
   - flag: --form container --gpu nvidia-linux
     status: untested
     what: A container for an NVIDIA GPU (A10G, L4 or L40S), run with `docker run --gpus all`.
-    notes: "Build it on x86-64 Linux. Images of Qwen2.5-3B, Llama-3.2-3B, Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B built with `tie build` gave the CPU's answers on an A10G in exact mode. `tie build --gpu` refuses a file the GPU engine doesn't read, and names the tensor. Qwen3-30B-A3B has exact mode on the A10G, L4 and L40S, and Qwen3.5-35B-A3B on the A10G and L4 ([gpu/README.md](https://github.com/jpr5/llm.asm/blob/main/gpu/README.md#what-the-images-serve))."
+    notes: "Build it on x86-64 Linux. Images of Qwen2.5-3B, Llama-3.2-3B, Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B built with `tie build` gave the CPU's answers on an A10G in exact mode. `tie build --gpu` refuses a file the GPU engine doesn't read, and names the tensor. The mixtures of experts Qwen3-30B-A3B and Qwen3.5-35B-A3B have exact mode on the A10G, L4 and L40S ([gpu/README.md](https://github.com/jpr5/llm.asm/blob/main/gpu/README.md#what-the-images-serve))."
   - flag: --attest
     status: untested
     what: A server image that can prove which engine and model it runs, and that you are talking to it over TLS, on a confidential VM or on AWS Graviton.

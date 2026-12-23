@@ -458,9 +458,17 @@ say_hex:                                ; (eax)
     ret
 
 say_mib:                                ; (rdi = bytes): MiB, rounded up
+    sub rsp,8
+    add rdi,0xfffff
+    shr rdi,20
+    call say_dec
+    lea rdi,[rel s_mib]
+    call say
+    add rsp,8
+    ret
+say_dec:                                ; (rdi)
     sub rsp,40
-    lea rax,[rdi+0xfffff]
-    shr rax,20
+    mov rax,rdi
     lea rdi,[rsp+31]
     mov byte [rdi],0
     mov ecx,10
@@ -471,8 +479,6 @@ say_mib:                                ; (rdi = bytes): MiB, rounded up
     mov [rdi],dl
     test rax,rax
     jnz .d
-    call say
-    lea rdi,[rel s_mib]
     call say
     add rsp,40
     ret
@@ -2091,10 +2097,14 @@ size_context:
     call pack_ctx_max                   ; and the pack's rows' last position
     add rsp,8
     pop rcx
+    mov qword [rel g_ctx_top],0
     test rax,rax
     cmovz rax,rcx
     cmp rax,rcx
     cmova rax,rcx
+    jae .top
+    mov [rel g_ctx_top],rax             ; the pack's, below the model's
+.top:
     mov rcx,[rel g_env]
     mov rdx,[rcx+QE_MAX_SEQ]
     test rdx,rdx
@@ -2112,6 +2122,10 @@ size_context:
     mov eax,1
     shl rax,cl
     mov rbx,rax                         ; cap
+    cmp qword [rel g_ctx_top],0
+    je .rv
+    mov [rel g_ctx_top],rbx
+.rv:
     mov edi,[r12+PH_RESERVE]
     call eval
     push rax                            ; and the copies the pack derives
@@ -2145,7 +2159,15 @@ size_context:
     mov ebx,2048
 .pick:
     mov [rel g_max_seq],rbx
-    pop r12
+    cmp rbx,[rel g_ctx_top]
+    jne .r
+    lea rdi,[rel s_ctx_top]
+    call say
+    mov rdi,rbx
+    call say_dec
+    lea rdi,[rel s_ctx_top_of]
+    call say
+.r: pop r12
     pop rbx
     ret
 
@@ -4540,6 +4562,8 @@ s_oom_after:    db " asked for, with ", 0
 s_oom_of:       db " taken of the ", 0
 s_oom_free:     db " it counted on", 0
 s_mib:          db " MiB", 0
+s_ctx_top:      db "ops: context ", 0
+s_ctx_top_of:   db ", the most this model runs with in this mode on this GPU", 10, 0
 s_bad_graph:    db "ops: no kernel for an op (ops_err 0x", 0
 s_bad_end:      db ": OP_* << 8 | cause; 2: no pack row for the call)", 10, 0
 s_no_tensor:    db "a tensor is missing or of a type the GPU's kernels do not read (named above)", 10, 0
@@ -4616,6 +4640,7 @@ g_oom:          resq 1                  ; fam_alloc's: the bytes that could not 
 g_taken:        resq 1                  ; the GPU memory it has given
 g_oom_flags:    resd 1
 alignb 8
+g_ctx_top:      resq 1                  ; size_context's: the pack's limit when it is below the model's
 ops_ple_base:   resq 1                  ; a second GGUF (tieops TIE_PLE), or 0
 ops_ple_size:   resq 1
 ops_run_ids:    resq 1                  ; a chunk's ids (host), 0: a step's token

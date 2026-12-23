@@ -3666,7 +3666,7 @@ test-baremetal-q35-x86: $(BMX_BUILD)/asmllm-qwen35/BOOTX64.EFI $(Q35_TARGET) $(G
 # upstream's own shared code in gpu/upstream (gpu/README.md). No CPU target
 # depends on these.
 GPU_TARGET ?= nvidia-ga10x
-.PHONY: gpu test-gpu-separation test-gpu-programs test-gpu-receipt gpu-firmware test-gpu-firmware
+.PHONY: gpu test-gpu-separation test-gpu-programs test-gpu-contexts test-gpu-receipt gpu-firmware test-gpu-firmware
 gpu:
 	sh scripts/gpu/build.sh $(GPU_TARGET)
 test-gpu-separation:
@@ -3677,6 +3677,11 @@ test-gpu-separation:
 test-gpu-programs:
 	sh gpu/bm/runtime/ops/tests/test_programs.sh
 	$(PYTHON) tests/exact/gpu/test_kqctas.py
+# Every context size from 512 to 262,144 has kernels for its graphs, fast and
+# exact, or the engine takes a smaller one and says so (no GPU)
+test-gpu-contexts:
+	sh scripts/gpu/ops.sh
+	$(PYTHON) tests/exact/gpu/test_contexts.py
 # Replay receipts of the GPU container and the no-OS GPU image without a GPU
 # (docs/RECEIPTS.md): the null family against the CPU engine, and under QEMU.
 # Needs root and a 1 GiB hugepage.

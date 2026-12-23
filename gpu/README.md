@@ -1,8 +1,26 @@
 # gpu
 
+TIE's GPU engine: what the GPU images are, how to build and run them, and
+which part comes from where.
+
+## Ready-made images
+
+Qwen3-4B and Qwen3.5-4B (4-bit) boot straight onto the card: no operating
+system, no NVIDIA driver to install, no CUDA.
+
+| Cloud | GPU | Image name |
+|---|---|---|
+| AWS, us-west-2 (owner 035136508051) | A10G (g5) | `tie-<model>-v<version>-amd64-nvidia-ga10x` |
+| AWS, us-west-2 | L4 (g6), L40S (g6e) | `tie-<model>-v<version>-amd64-nvidia-ad10x` |
+| Google Cloud, project `tie-release-images` | L4 (G2) | family `tie-qwen3-4b-q4-k-m-amd64-nvidia-ad10x` or `tie-qwen3-5-4b-q4-k-m-amd64-nvidia-ad10x` |
+
+`<model>` is `qwen3-4b-q4_k_m` or `qwen3.5-4b-q4_k_m`.  From v0.8.3, add `TIE_EXACT=1` to the user data for the same bytes as on a CPU.  They answer one request at a time.  Commands: [Qwen3](https://trustedinference.ai/models/qwen3/#aws-gpu), [Qwen3.5](https://trustedinference.ai/models/qwen35/#aws-gpu).
+
+## Where the code comes from
+
 Upstream's GPU engine lives in [`../00-engine`](../00-engine), exactly as
 upstream has it, so upstream merges take its changes as they come. Nothing
-in the CPU engine, the bare-metal platform, the server or the images uses it.
+in the CPU engine, the bare-metal platform, the server or the CPU images uses it.
 
 Apple GPUs (M-series, Metal) have their own engine in [`metal/`](metal):
 `tie-metal`, a native macOS program in arm64 assembly that drives Metal
@@ -74,7 +92,7 @@ families' sticks (`gpu.yml`, `usb`). The layers, each behind one interface:
 | layer | what | interface |
 |---|---|---|
 | platform | TIE's `x86/baremetal/platform`, the same objects as `make baremetal-x86`: UEFI entry, memory, page tables, PCI (ECAM or ports, and `pci_assign.asm`: memory BARs the firmware left unassigned, placed in the parent bridge's windows, as on EC2 g6 / g6e), console, clock, cores | `plat_*`, `pci_*`, `kputs`, ... (docs/BAREMETAL.md) |
-| NIC | TIE's x86 drivers (ENA, netvsc, virtio-net, and gVNIC, ported from ARM: all four queue formats; built, not yet run against a device or its model) | `nic.asm` records |
+| NIC | TIE's x86 drivers (ENA, netvsc, virtio-net, and gVNIC, ported from ARM: all four queue formats; run on Google Cloud's G2) | `nic.asm` records |
 | HTTP API | TIE's `http.asm` / `api.asm`: auth, limits, hardening | the engine interface |
 | GPU engine | `gpu/bm/engine.asm`: TIE's engine interface (`engine_load` .. `engine_step`): chat template, request loop, streaming, cancel, timing, sampling (TIE's CPU sampler, `shared/math.asm` `sample_top_p`, on the logits copied out of VRAM; temperature 0 is the GPU's argmax); loads the model engine blob below 2 GiB | `engine_*` (docs/BAREMETAL.md) |
 | model families | `gpu/bm/runtime/ops/families/<family>.asm`: a family as data, a graph program (tensors, activations, per-layer state, the forward pass as op calls) in NASM source that the macros of `gpu/bm/runtime/ops/opg.inc` write as the program's bytes; Qwen3 dense (`qwen3.asm`), Qwen3.5 (`qwen35.asm`) | the op vocabulary (`gpu/bm/runtime/ops/ops.inc`, [docs/GPU-OPS.md](../docs/GPU-OPS.md)) |
@@ -144,15 +162,19 @@ every host path without a GPU. `scripts/gpu/trace/` records an engine's
 launch stream without a GPU and compares two (docs/GPU-OPS.md,
 "Verification").
 
-Not yet: more than one request at a time on the GPU, embeddings / rerank,
-structured output, exact mode for the mixtures of experts and the other
-dense families (docs/GPU-OPS.md, "Next").
+The op runtime also runs Qwen2.5, Llama 3.x, Mistral, Granite dense, Phi-4-mini,
+Qwen3-Embedding, Qwen3-Reranker, the Qwen3 and Qwen3.5 mixtures of experts and
+Qwen4 through `tieops` (docs/GPU-OPS.md); the images do not serve them yet.
+
+Not yet: more than one request at a time on the GPU, those families in the
+images, structured output, and exact mode for the mixtures of experts
+(docs/GPU-OPS.md, "Next").
 
 A row of `scripts/dist/models.tsv` lists the GPU families it is released
 for as forms `gpu-FAMILY` (as `tie build` writes them for a model of your
 own); the release builds, signs and registers those images for the rows of
-`DIST_GPU_ROWS`, and leaves their AMIs private
-([docs/DISTRIBUTION.md](../docs/DISTRIBUTION.md), "GPU images").
+`DIST_GPU_ROWS`, and `gpu-amis.yml` makes their AMIs public once each has
+booted and answered ([docs/DISTRIBUTION.md](../docs/DISTRIBUTION.md), "GPU images").
 
 ## The GPU container (platform linux-vfio)
 

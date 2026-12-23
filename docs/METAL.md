@@ -1,9 +1,19 @@
-# Apple GPU (Metal): design
+# Apple GPU (Metal)
 
-Roadmap item 9: TIE on the GPU of Apple M-series Macs, as a native macOS
-program. Started Dec 15, 2026 on an M5 Max (40-core GPU, 128 GB), macOS
-27.2.1, Xcode 27.3. Everything marked measured was run on that machine;
-the rest is design.
+TIE on the GPU of Apple M-series Macs, as a native macOS program. It is
+built from source (`make metal-macos`, [Packaging](#packaging)); there is no
+ready-made download yet.
+
+| Family | Fast mode | Exact mode (the CPU engines' bytes) |
+|---|---|---|
+| Qwen3 | yes | yes |
+| Qwen3.5 | yes | yes |
+| Qwen3.5 / 3.6 mixture of experts | yes | yes |
+| Qwen4 | yes | yes |
+
+Qwen3's mixture of experts (Qwen3-30B-A3B) and the other families do not run
+on Metal yet. Everything here marked measured was run on an M5 Max (40-core
+GPU, 128 GB), macOS 27.2.1, Xcode 27.3.
 
 ## Form
 
@@ -15,11 +25,11 @@ Apple GPU form is a native program: `tie-metal`, one arm64 Mach-O file.
   Linux-only pieces have `_other.go` twins). It starts an engine as
   `ENGINE_PATH -m MODEL -c CTX ... --worker` and speaks the worker protocol
   ([aarch64/DESIGN.md](../aarch64/DESIGN.md), "Worker mode") over stdin and
-  stdout. `tie-metal --worker` is the planned third engine behind it, beside
+  stdout. `tie-metal --worker` is another engine behind it, beside
   the arm64 and x86-64 CPU engines and the NVIDIA GPU worker
   (`gpu/vfio/worker.asm`). TLS (Go's `crypto/tls`), the bearer token, limits,
   the queue and streaming are the container images' own: the form changes
-  where the program runs, not the front end (decision 68).
+  where the program runs, not the front end.
 - **Packaging:** `make metal-macos [MODEL=FILE.gguf]` (`scripts/metal/package.sh`),
   "Packaging" below.
 - **What runs:** `tie-metal -m MODEL.gguf [--exact | --fast] --ids 1,2,3 -n N
@@ -733,11 +743,8 @@ s). Not checked: streaming, sampling with a seed, thinking on, tools,
 2. **Sampling** is the CPU engine's `sample_top_p`, one step at a time;
    sampled decode does not queue steps on the GPU yet.
 3. **More families on the same ops:** Qwen2.5, Llama, Mistral (no q/k norm,
-   biases, other RoPE flags: new pack rows, no new runtime). Qwen3.5
-   (`qwen35.opb`) needs the CONV_L2, DELTA, GATED_NORM and FFN_GLU kernels,
-   partial RoPE and the gated attention output, and `prog.s` to fill the
-   record's A4 .. A7 and per-layer states as that program uses them: not
-   started.
+   biases, other RoPE flags: new pack rows, no new runtime), and Qwen3's
+   mixture of experts.
 4. **Stacking policy:** stacked gate | up cost Qwen3-0.6B decode 2%
    (599 vs 612 tok/s, under the lock, 1:51-1:59 am) and gained Qwen3-4B
    2%; single A/B runs the same night put the loss on gate | up (q | k

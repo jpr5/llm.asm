@@ -3,8 +3,12 @@
 What the appliance defends against, what it does not, and how to deploy it
 so that the second list does not matter. The image has been externally
 audited for security hardening by an independent security firm; the
-findings and fixes are listed below. The plan is to keep having it
-audited as it changes.
+findings and fixes are listed below. It keeps being audited as it
+changes; what the audit has covered so far is in the
+[Audit record](#audit-record).
+
+This page is about the bare-metal image and the container on CPUs. What a
+GPU adds is in [GPU images](#gpu-images).
 
 ## Threat model
 
@@ -27,7 +31,9 @@ Attestation (container, optional: an image built with `scripts/tie build
 --attest`, run with `TIE_ATTEST=1` on an AMD SEV-SNP confidential VM:
 verified on Azure, AWS and Google Cloud) takes the
 host out of one question: which engine and model are
-running. A client checks evidence rooted in AMD's signature chain (on
+running. (A build of the x86-64 bare-metal image attests on Azure
+confidential VMs too, [ATTESTATION.md](ATTESTATION.md); the published
+images do not have it.) A client checks evidence rooted in AMD's signature chain (on
 Azure a vTPM quote, elsewhere the SNP report itself) over the measured
 engine, server, build manifest, model and TLS key, so
 an HTTPS connection whose key matches ends in that server; the guest OS
@@ -129,6 +135,10 @@ Bare-metal image (`aarch64/baremetal/platform/`):
   to serve. `TIE_ALLOW_UNPROTECTED_MEMORY=1` in the user data (or
   `allow_unprotected_memory=1` in `LLM.CFG`) overrides it: the console prints a
   warning and `/readyz` answers `ready; no memory protection: ...`.
+- Receipts ([RECEIPTS.md](RECEIPTS.md)): only a request that asks for one
+  gets one, and it holds fingerprints and settings, never text. The image
+  works out SHA-256 for them itself (`platform/sha256.s`, `sha256.asm`);
+  no key or token goes into that code.
 - Tests: `make test-baremetal-sec-a64` (malformed frames and requests, the
   slow-client cases, a seeded fuzz pass), `make test-baremetal-tcp-a64`,
   `make test-baremetal-md-a64` (the token from stand-in metadata
@@ -185,7 +195,11 @@ offset table and the token ids inside its byte and merge tables are checked
 against the file and the vocabulary before anything is read through them,
 in `.asmbin` and GGUF files alike; a file that fails is refused with one
 line and exit status 2 (`scripts/test_model_check.py`,
-`make test-gguf-a64`).
+`make test-gguf-a64`). The file's contents are compared with a check file
+that ships beside it (one CRC32C per 64 KiB) before the model is served,
+in the container and in the bare-metal image, and a file that does not
+match stops the start ([server/README.md](../server/README.md#model-check-at-start),
+[BAREMETAL.md](BAREMETAL.md#the-model-check)).
 
 Chat templates: neither engine nor server interprets one. The engine
 renders its own built-in templates and refuses a Qwen file whose template
@@ -199,8 +213,8 @@ machine and file, in jinja2's sandbox, never in an image
 
 - **No TLS in the image, by design.** TLS is terminated at the load
   balancer or a proxy in front of the instance, never in the image: the
-  image carries no cryptography beyond the keyed hash above, and keeps
-  none to maintain. Between that load balancer and the instance the token
+  image carries no cryptography beyond the keyed hash above and SHA-256
+  for receipts, neither of which protects traffic. Between that load balancer and the instance the token
   and every prompt and completion cross the network in clear text; anyone
   who can read that traffic has the token.
 - **Little isolation in the image.** One address space and one privilege
@@ -216,8 +230,8 @@ machine and file, in jinja2's sandbox, never in an image
 - **No per-client limit.** Both servers run at most `slots=` / `SLOTS`
   requests at once and queue a few more, oldest first, then answer 503;
   nothing stops one client from taking all of them. Where the engine has no
-  slots (Qwen3.5, 4-bit weights, ARM without i8mm, the x86 AVX1 build) the
-  image runs one request at a time and a long one delays those behind it
+  slots (Qwen3.5, 4-bit weights, ARM without i8mm, the x86 AVX1 build, and
+  every GPU image) the image runs one request at a time and a long one delays those behind it
   (not the health routes).
 - **The layer-2 segment.** An attacker on the same segment, which a cloud
   VPC does not give to other tenants, can still answer DHCP and ARP first
@@ -236,15 +250,21 @@ machine and file, in jinja2's sandbox, never in an image
   tokenizer does not look for the template's special tokens in it, so a
   user message does not forge a system turn at the token level. What the model does with instructions
   inside the text is not something either server controls.
-- **Weights of a damaged model file.** The loaders check structure, not
-  content: a file whose weight bytes changed loads and answers wrongly.
-  Check the file's checksum when it is copied. The build manifest
-  (`GET /v1/build`, `/licenses/BUILD.JSON`) records the sha256 and an
-  exact-mode reference answer for that check (`scripts/tie verify`); the
-  engine does not hash the file at load, and the manifest is only as
-  trustworthy as the image's signature. A container server built
-  with `--attest` and run with `TIE_ATTEST=1` hashes it at start and proves the digest to clients
-  ([ATTESTATION.md](ATTESTATION.md)); the bare-metal image does not.
+- **A model file changed on purpose.** The model check finds accidental
+  damage. A CRC is not a signature: whoever can change the file can change
+  its check file too. Against that stand the sha256 and the signature of
+  the release, to be checked when the file is copied; `GET /v1/build` and
+  `/licenses/BUILD.JSON` record the sha256 and an exact-mode reference
+  answer (`scripts/tie verify`). A file without a check file is served
+  and reported as unverified, and `TIE_VERIFY=0` (container) or
+  `verify=0` (`LLM.CFG`) turns the check off. A container built with
+  `--attest` and run with `TIE_ATTEST=1` hashes the file at start and
+  proves the digest to clients ([ATTESTATION.md](ATTESTATION.md)).
+- **A receipt is not a signature.** Anyone can write one. It shows that an
+  answer follows from its input, not who produced the answer or when. Its
+  fingerprints do not contain the prompt, but a short or predictable
+  request can be guessed by hashing guesses, so keep receipts as you
+  would keep a log of who asked what.
 - **Attestation's limits.** It proves what the server measured, so it is
   as good as the guest OS (root on the VM can measure the right files and
   run something else) and as current as the pinned launch measurement of
@@ -253,6 +273,32 @@ machine and file, in jinja2's sandbox, never in an image
 - **`/metrics`, `/v1/internal/boot`, `/v1/internal/power`** show counters,
   timings, memory sizes and a device address. Without a token they are
   open to the network.
+
+## GPU images
+
+The GPU images put another engine behind the same front ends: the
+bare-metal image's own HTTP and TCP code, or the container's Go server.
+What this page says of those holds for them. A GPU adds:
+
+- **NVIDIA's firmware is trusted.** The card runs NVIDIA's GSP firmware,
+  signed by NVIDIA and closed. It is downloaded from NVIDIA, checked
+  against pinned sizes and sha256 sums when the image is built, and
+  checked again (length and CRC32) before it is loaded
+  ([gpu/README.md](../gpu/README.md#nvidias-firmware)). Nobody outside
+  NVIDIA can audit it.
+- **The card can reach the machine's memory.** A GPU reads and writes
+  memory by itself, and on cloud machines without an IOMMU nothing
+  confines it. In the bare-metal image that is no new boundary: there is
+  one address space already. In the container it is one: on such a host
+  the worker refuses to start unless `TIE_GPU_FULL_HOST_ACCESS=1` is set,
+  and a container given that is as trusted as root on the host. Use it
+  only on a VM dedicated to TIE
+  ([gpu/README.md](../gpu/README.md#the-gpu-container-platform-linux-vfio)).
+- **A model over 4,000 MiB** is stored in two parts on the bare-metal
+  disk, and the model check covers the first part only. In the container
+  the file is one, and all of it is checked.
+- **No attestation and no receipts yet.** Attestation covers the CPU
+  forms. A GPU engine refuses a request for a receipt.
 
 ## Deploying it
 
@@ -281,7 +327,7 @@ machine and file, in jinja2's sandbox, never in an image
    running instance takes effect at its next restart. Container: the file is read once at start; replace the
    secret and restart, one replica at a time. Rotate after anyone with
    network visibility leaves, and on a schedule.
-6. **Model files.** Take them from a source you trust, keep a checksum
+6. **Model files.** Take them from a source you trust, keep a sha256
    with the deployment and compare it after copying.
 7. **Watch** `tcp_table_full`, `tcp_given_up` and `tcp_evicted` in the
    `nic` object of `/v1/internal/boot` and the `http: 503` lines on the
@@ -298,8 +344,10 @@ thing to attach.
 
 ## Audit record
 
-The external audit: the image's network path read line by line, the Go server, the loaders by
-reading and by fuzzing.
+The external audit covered the bare-metal image's network path, read line
+by line, the Go server, and the loaders, by reading and by fuzzing. Not in
+its scope so far: the GPU engines (NVIDIA, AMD, Apple) and replay
+receipts.
 
 | finding | where | status |
 |---|---|---|

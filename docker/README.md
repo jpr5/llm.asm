@@ -22,26 +22,21 @@ the target platform, does on a foreign host.
 Both are `FROM scratch`: no shell, no libc, nothing written to disk. They run
 with a read-only root filesystem and all capabilities dropped.
 
-Status. Built and run: the amd64 eval and server images on an AWS c7a
-instance (AMD EPYC 9R14): both run as uid 65532 with a read-only root
-filesystem, a chat completion returns, and the engine inside the image gives
-the same output bytes as the native x86 binary. The arm64 eval and server
-images ran on an Apple M5 (Linux VM under Docker Desktop). One multi-arch OCI
-archive per target was built with `OCI_OUT`; its index lists linux/amd64 and
-linux/arm64. The same build is published as
-`ghcr.io/jpr5/llm.asm:eval-qwen3-0.6b` and `:server-qwen3-0.6b` (one tag per
-target, both platforms), built from the merged code. The arm64 eval image
-was pulled from the registry and run on the M5, the amd64 images on the
-EPYC (same output hashes as the native binaries). Known not to
-work: the amd64 image under Docker Desktop's x86 emulation on Apple silicon
-(the engine dies with SIGSEGV); it runs on real x86.
+Status. The release workflow builds both images for every published model,
+starts each server image on linux/amd64 and linux/arm64 and asks it a
+question before the release is published ([docs/DISTRIBUTION.md](../docs/DISTRIBUTION.md)).
+The one exception is Qwen3.6-35B, whose file is too large for the
+workflow's machines. The images run as uid 65532 with a read-only root
+filesystem. Known not to work: the amd64 image under Docker Desktop's x86
+emulation on Apple silicon (the engine dies with SIGSEGV); it runs on real
+x86.
 
 Prebuilt, with the Qwen3-0.6B Q8_0 weights inside (about 615 MB per platform):
 
 ```bash
-docker run --rm -it ghcr.io/jpr5/llm.asm:eval-qwen3-0.6b
-docker run --rm ghcr.io/jpr5/llm.asm:eval-qwen3-0.6b -p "Hello" -n 64
-docker run --rm -p 8080:8080 --read-only ghcr.io/jpr5/llm.asm:server-qwen3-0.6b
+docker run --rm -it ghcr.io/jpr5/tie:eval-qwen3-0.6b
+docker run --rm ghcr.io/jpr5/tie:eval-qwen3-0.6b -p "Hello" -n 64
+docker run --rm -p 8080:8080 --read-only ghcr.io/jpr5/tie:server-qwen3-0.6b
 curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' \
   -d '{"messages":[{"role":"user","content":"What is 2+2?"}],"max_tokens":32}'
 ```
@@ -95,7 +90,7 @@ docker buildx build --platform linux/amd64,linux/arm64 --target eval \
 
 The images carry the weights: about 1.8 GB per platform for Qwen3-1.7B and
 4.3 GB for Qwen3-4B. Both are published, for both platforms, as
-`ghcr.io/jpr5/llm.asm:eval-qwen3-1.7b`, `:server-qwen3-1.7b`,
+`ghcr.io/jpr5/tie:eval-qwen3-1.7b`, `:server-qwen3-1.7b`,
 `:eval-qwen3-4b` and `:server-qwen3-4b`. The arm64 eval images were pulled
 and run on the M5 (same output hash as the native build), and the arm64
 1.7B server image answered a chat completion there; the amd64 images
@@ -256,7 +251,7 @@ in the images:
 
 ```bash
 docker run --rm -p 8443:8080 --read-only --cap-drop ALL -v /etc/asm-llm/tls:/tls:ro \
-    -e TLS_CERT=/tls/tls.crt -e TLS_KEY=/tls/tls.key -e API_KEY_FILE=/tls/api-key ghcr.io/jpr5/llm.asm:server-qwen3-0.6b
+    -e TLS_CERT=/tls/tls.crt -e TLS_KEY=/tls/tls.key -e API_KEY_FILE=/tls/api-key ghcr.io/jpr5/tie:server-qwen3-0.6b
 ```
 
 ```bash

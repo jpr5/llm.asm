@@ -17,8 +17,9 @@ Two forms ship:
   engine alone (`eval`), with the weights inside. One image per model row
   and kind, for linux/amd64 and linux/arm64 where both engines can read the
   model file.
-- **A raw disk image**: the no-OS ARM64 UEFI image with the engine and one
-  model on a FAT partition. The release workflow attaches it, gzipped and
+- **A raw disk image**: the no-OS UEFI image, for ARM64 or x86-64, with the
+  engine and one model on a FAT partition; for two models also with the
+  NVIDIA GPU engine ([GPU images](#gpu-images)). The release workflow attaches it, gzipped and
   signed, to the GitHub release of the tag; the AMI, the Azure gallery image
   and the Google Compute Engine image are made from it.
 
@@ -57,7 +58,7 @@ and then prints the commands that would change something.
 
 `scripts/dist/models.tsv` is the list the scripts read. A row is one model
 file: a model, a weight type and where the file comes from. `ship` in that
-file is `yes` for the rows whose container images exist and were run today,
+file is `yes` for the rows whose container images the release builds,
 `hold` for rows that need a decision or a first real run, `no` for rows
 that cannot be built.
 
@@ -89,13 +90,15 @@ engines read. Both are listed; which of them ships is open.
 
 What was verified is taken from [VERIFICATION.md](VERIFICATION.md),
 [MODELS.md](MODELS.md) and [BAREMETAL.md](BAREMETAL.md), not re-run.
-"Published" means the image pushed by hand under today's tags.
+The release builds the rows of `DIST_ROWS`, starts each server image on both
+architectures and asks it a question, and boots the Qwen3-4B and x86-64
+Qwen3.5-4B raw images on AWS, Azure and Google Cloud.
 
 | Row | File | Platforms | Container images | Raw image | Engine with these real weights |
 |---|---|---|---|---|---|
-| `qwen3-0.6b-q8_0` | export, 643 MB | amd64, arm64 | published; arm64 run on an Apple M5, amd64 on an EPYC, output hashes of the native binaries | booted on AWS c7g.xlarge and c7g.16xlarge, Azure Standard_D2pls_v5, Google c4a-standard-4; answer equal to the Linux binary's | Graviton2-5, M5, EPYC |
-| `qwen3-1.7b-q8_0` | export, 1.8 GB | amd64, arm64 | published; run as above (the arm64 and amd64 server images answered a chat completion) | not booted | Graviton2-5, M5, EPYC |
-| `qwen3-4b-q8_0` | export, 4.3 GB | amd64, arm64 | published; run as above | none: BAREMETAL.md says the file does not fit FAT32, though the v2 export (4,284,422,336 B) is under 4 GiB; not tried | Graviton2-5, M5, EPYC |
+| `qwen3-0.6b-q8_0` | export, 643 MB | amd64, arm64 | server and eval images from the first release; arm64 run on an Apple M5, amd64 on an EPYC, output hashes of the native binaries | booted on AWS c7g.xlarge and c7g.16xlarge, Azure Standard_D2pls_v5, Google c4a-standard-4; answer equal to the Linux binary's | Graviton2-5, M5, EPYC |
+| `qwen3-1.7b-q8_0` | export, 1.8 GB | amd64, arm64 | server and eval images from the first release; run as above | published for both architectures | Graviton2-5, M5, EPYC |
+| `qwen3-4b-q8_0` | export, 4.3 GB | amd64, arm64 | not released: the 4-bit row `qwen3-4b-q4_k_m` ships instead | none | Graviton2-5, M5, EPYC |
 | `qwen3-0.6b-q4_k` | export, 423 MB | amd64, arm64 | never built | booted on c7g.xlarge, answer equal to the Linux binary's | Graviton2-5 (ARM). x86 Q4 kernels: development host only |
 | `qwen3-1.7b-q4_k` | export, 1.1 GB | amd64, arm64 | never built | not booted | Graviton2-5, M5; perplexity measured ([MODELS.md](MODELS.md#quality)). x86: development host only |
 | `qwen3-4b-q4_k` | export, 2.5 GB | amd64, arm64 | never built | not booted; over GitHub's 2 GiB per asset, uploaded in parts | Graviton2-5. x86: development host only |
@@ -106,7 +109,7 @@ What was verified is taken from [VERIFICATION.md](VERIFICATION.md),
 | `qwen3.5-2b-q4_k_m` | gguf (Unsloth) | arm64 | never built | no run recorded | Graviton3: perplexity within 0.1% of llama.cpp's on the same file ([VERIFICATION.md](VERIFICATION.md#quality-against-llamacpp)). Its Q4_K matrices run as Q4_K; the Q5_K and Q6_K ones become Q8_0 |
 | `qwen3.5-4b-q4_k_m` | gguf (Unsloth), 2.7 GB | amd64, arm64 | server and eval images from release 0.7.2 (pinned in `pins/qwen3.5-4b-q4_k_m.tsv`), smoke-tested on both architectures by the release; the x86-64 server runs the engine's Qwen3.5 build | the stock file built by `raw-image.sh` for both architectures (x86-64: the image of the engine's Qwen3.5 build, `BMX_ENGINE=asmllm-qwen35`) and booted under QEMU as `qwen3-4b-q4_k_m`: a chat completion and a streamed one ("Paris"); 3406 MiB in use on arm64, 5983 MiB on x86-64. On the ARM image prompts are read one token at a time (the prompt-chunk buffers of the extra sequences do not fit, [BAREMETAL.md](BAREMETAL.md#requests-at-once)). Raw images from release 0.7.2; the release booted the x86-64 image on AWS m7i.large, Azure Standard_D2as_v7 and Google n2-standard-2, and each answered. The arm64 image is not on a cloud yet (the release boots one arm64 image, Qwen3-4B's, which has the same boot file) | no quality run recorded |
 | `kev-0.8b-q8_0` | kev export, 814 MB + 2 MB head | amd64, arm64 | server image only; never built. Pinned (`pins/kev-0.8b-q8_0.tsv`), `ship` still `hold` | none (no `/v1/systemone` in the image) | development host only: x86-64 natively, ARM64 under qemu. Not on ARM or server hardware |
-| `kev-4b-q8_0` | kev export, 4.5 GB + 5 MB head | amd64, arm64 | server image only; ships: pinned in `pins/kev-4b-q8_0.tsv` ([Kev rows](#kev-rows)), built once `DIST_ROWS` names it | none: no `/v1/systemone` in the bare-metal image, and the model file (4,494,217,152 B) is over FAT32's 4 GiB | Graviton3: the server on the real weights, `transfer-v4` accuracy 0.840 against Kev's 0.838 (MODELS.md). x86 engine on c7a and c7i: 0.838 and 0.837, median 4.7 s and 5.2 s per request |
+| `kev-4b-q8_0` | kev export, 4.5 GB + 5 MB head | amd64, arm64 | server image only, in every release; pinned in `pins/kev-4b-q8_0.tsv` ([Kev rows](#kev-rows)) | none: no `/v1/systemone` in the bare-metal image, and the model file (4,494,217,152 B) is over FAT32's 4 GiB | Graviton3: the server on the real weights, `transfer-v4` accuracy 0.840 against Kev's 0.838 (MODELS.md). x86 engine on c7a and c7i: 0.838 and 0.837, median 4.7 s and 5.2 s per request |
 | `qwen3-embedding-0.6b-q8_0` | export, 643 MB | amd64, arm64 | server image from 0.5.7, raw images from 0.7.2; pinned in `pins/qwen3-embedding-0.6b-q8_0.tsv`. Built on c7i and c7g from the pinned export; `smoke.sh` passed on both (`/v1/embeddings`, the same numbers on both) | the pinned export built by `raw-image.sh` for both architectures and booted under QEMU's TCG: `smoke.sh` passed on arm64, x86-64 answered the same request (`smoke.sh`'s 120 s per request is too short for x86-64 under TCG); 1781 MiB in use on arm64, 2520 MiB on x86-64. Request by request (49 requests and errors, `bm_test.py server --vec-only`) the same bytes as `server/` on this export, on both architectures under TCG. Not on a cloud yet | Graviton3, Graviton4, c7i, c7a: cosine 0.9985 or more against Hugging Face ([VERIFICATION.md](VERIFICATION.md#embeddings-and-reranking-point-score-v1embeddings-v1rerank)) |
 | `qwen3-reranker-0.6b-q8_0` | export, 643 MB | amd64, arm64 | server image from 0.5.7, raw images from 0.7.2; pinned in `pins/qwen3-reranker-0.6b-q8_0.tsv`. Built on c7i and c7g; `smoke.sh` passed on both (`/v1/rerank`, the same scores on both) | as the embedding row: `smoke.sh` passed on arm64 under TCG, x86-64 answered the same request; 1781 MiB in use on arm64, 2520 MiB on x86-64; the same bytes as `server/` request by request under TCG on both architectures. Not on a cloud yet | Graviton3, Graviton4, c7i, c7a: scores within 0.048 of Hugging Face, the same order ([VERIFICATION.md](VERIFICATION.md#embeddings-and-reranking-point-score-v1embeddings-v1rerank)) |
 | `qwen2.5-0.5b-instruct-q8_0` | gguf (Qwen), 676 MB | amd64, arm64 | server image from 0.6.0 | none | Graviton4, EPYC Genoa, Sapphire Rapids: output matches an independent reference ([MODELS.md](MODELS.md#llama-3x-and-qwen25-gguf)) |
@@ -125,30 +128,18 @@ What was verified is taken from [VERIFICATION.md](VERIFICATION.md),
 
 Reading it:
 
-- Only the three Qwen3 Q8_0 rows are in the state "built, pushed, pulled
-  and run on hardware", and only the 0.6B Q8_0 raw image has run on all
-  three clouds.
-- The stock GGUF rows assume Unsloth's repositories. `unsloth/Qwen3-1.7B-GGUF`
-  and `unsloth/Qwen3.5-2B-GGUF` were looked at; the 0.6B and 4B names in
-  `models.tsv` follow the pattern and were not checked. Qwen's own
-  `Qwen/Qwen3-0.6B-GGUF` holds a Q8_0 file only.
-- Kev-4B runs on both engines (Graviton3; c7a and c7i on x86); its server
-  image is the first built with the Qwen3.5 build of the x86 engine.
 - Revisions: `models.tsv` pins the Hugging Face commit for Qwen3-0.6B and
   1.7B (the ones `scripts/ci_fetch_model.sh` uses) and the bases of the two
   Kev rows, whose pin files hold every revision and checksum; the pin file
   of a gguf or fetch row holds its file's commit, sha256 and size. A row
   without either must have them recorded before it ships.
 
-The Dockerfile was extended for the rows that were impossible before
-(none of this was built, there is no Docker daemon on the development
-host):
+The Dockerfile's settings for rows other than a Qwen3 `.asmbin`:
 
 - `--build-arg MODEL_ARCH=qwen35` builds the Qwen3.5 x86 engine for the
-  amd64 image (`make inference MODEL_ARCH=qwen35` itself was run and
-  builds);
+  amd64 image;
 - the weights directory may hold one stock `.gguf` instead of an `.asmbin`
-  (`docker/export_weights.sh`, run by hand on the three cases);
+  (`docker/export_weights.sh`);
 - a Kev head `NAME.asmbin.kev` beside the `.asmbin` goes to
   `/model/model.asmbin.kev`, and `--build-arg KEV_HEAD=` sets the server's
   `KEV_HEAD`;
@@ -707,8 +698,8 @@ What the clouds' documents say:
   `<project>-<row>-v<version>-<arch>` in the family
   `<project>-<row>-<arch>`, dots and underscores as hyphens
   (`tie-qwen3-0-6b-q8-0-v0-7-0-arm64` in `tie-qwen3-0-6b-q8-0-arm64`).
-  The x86 image has no gVNIC driver yet, so it is made without the
-  `GVNIC` feature and runs on the machine types whose card is virtio-net
+  The x86 CPU image has not been run on a gVNIC machine, so it is made
+  without the `GVNIC` feature and runs on the machine types whose card is virtio-net
   (N1, N2, N2D, E2, C2), not on C3 and later.
 
 What was checked, on the 0.6.2 raw images of `qwen3-0.6b-q8_0` (both
@@ -1145,6 +1136,10 @@ family:
    DEFER_PUBLIC=yes`: every check a public AMI needs, then the AMI,
    **private**). Its description names the GPU and NVIDIA's licence.
 
+Google Cloud's G2 (L4) images are published by hand in `tie-release-images`,
+in the families `tie-qwen3-4b-q4-k-m-amd64-nvidia-ad10x` and
+`tie-qwen3-5-4b-q4-k-m-amd64-nvidia-ad10x`.
+
 No job of `release.yml` boots a GPU (the hosted runners have none) or makes a
 GPU AMI public, and `publish` does not wait for the GPU jobs: a GPU failure
 never holds back the CPU release. The attached image files are public once
@@ -1438,35 +1433,21 @@ Run on the development host (x86-64):
 | `release.yml` | `actionlint` 1.7.12 with shellcheck: clean |
 | `scripts/check_tree.sh`, `shellcheck` | pass; shellcheck's remaining notes are style |
 
-Not run, anywhere:
+The release workflow runs on every tag. For
+v0.8.3 it built, signed and published 21 server images and 4 eval images,
+raw images of six rows for both architectures (as AMIs, Azure gallery
+versions and Compute Engine images), the GPU images and the Helm chart;
+answered from each server image on both architectures but Qwen3.6-35B's;
+and booted Qwen3-4B (both architectures) and Qwen3.5-4B (x86-64) on AWS,
+Azure and Google Cloud.
 
-- any `docker build` with the changed `Dockerfile` (no Docker daemon on
-  the host): the `licenses` context, `MODEL_ARCH`, `KEV_HEAD`, a GGUF as
-  weights, `--provenance` and `--sbom` together with `--metadata-file`;
-- `crane`, `skopeo`, `cosign`: not installed, and their
-  flags in the scripts are from their documentation as remembered. In
-  particular `cosign attest --type <URI>` with a custom predicate, the
-  bundle format of `cosign sign-blob`, and the output format `verify.sh`
-  parses need a first real run;
-- the workflow's `draft`, `raw` and `site` jobs on GitHub, and with them
-  `cosign sign-blob` and `verify-blob` with a real bundle, `gh release
-  view` of a draft, and the raw build on a hosted runner;
-- a Kev row's export in the release job, and so whether it gives the
-  pinned bytes;
-- any registry, any release upload;
-- a container of any row other than the three published Qwen3 Q8_0 ones
-  and the embedding and reranker rows (built with `make image-server` and
-  run through `smoke.sh` on c7i and c7g, not through the workflow);
-- the workflow's `prune` job, and `prune-amis.sh` with `PUBLISH=yes`
-  against AWS (no AMI has been removed by it yet);
-- the workflow's `smoke` job, the x86 rows of the `raw`, `public` and
-  `boot` jobs, and the import image's `--arch amd64`, before their first
-  tag;
-- the workflow's `azure`, `gcp`, `boot-azure`, `boot-gcp`, `prune-azure`
-  and `prune-gcp` jobs, `fetch-raw.sh` against a draft release, the
-  Azure login through the federated credential, `boot-gcp.sh`,
-  `prune-azure.sh` and `prune-gcp.sh` against a cloud, and anything on
-  Google Cloud (see [Azure and Google Cloud in the release](#azure-and-google-cloud-in-the-release)).
+Not run:
+
+- the Qwen3.6-35B server image in the workflow (a hosted runner has neither
+  the disk nor the memory);
+- a boot on a cloud, in the workflow, of the rows other than Qwen3-4B and
+  Qwen3.5-4B, and of the arm64 Qwen3.5-4B image;
+- a user's own `cosign` key instead of keyless signing.
 
 ## Decisions for the owner
 
@@ -1536,16 +1517,7 @@ Settled:
 
 Still open:
 
-1. **Which rows ship**: the release workflow builds only rows it can
-   fetch from pinned sources: Qwen3-0.6B and 1.7B Q8_0, and the Kev rows.
-   Kev-4B ships; Kev-0.8B is pinned and held. The 1.7B raw image has not
-   been booted.
-2. **The token for public raw images**: the image now reads `TIE_TOKEN`
-   from the user data at boot and refuses `/v1/` without a token on a
-   cloud. Left to decide: whether that is enough to publish, once it has
-   been seen working on each cloud (so far only against stand-in metadata
-   services under QEMU).
-3. **The licence of upstream pull request #64's code** (question 6 above).
+1. **The licence of upstream pull request #64's code** (question 6 above).
 
 ## Sources
 

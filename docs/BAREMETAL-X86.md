@@ -1,9 +1,10 @@
 # Bare-metal UEFI image (x86-64)
 
 `x86/baremetal/` builds `BOOTX64.EFI`: the x86-64 counterpart of the ARM64
-image of [BAREMETAL.md](BAREMETAL.md), a UEFI application that is to boot an
+image of [BAREMETAL.md](BAREMETAL.md), a UEFI application that boots an
 x86 VM on AWS, Azure and Google Cloud straight into the inference server,
-with no operating system under it. nasm only, the style of `shared/`.
+with no operating system under it. Every release boots it with real models
+on m7i.large, Standard_D2as_v7 and n2-standard-2 before it is published. nasm only, the style of `shared/`.
 
 Where it stands: **phases 1 to 6 and 8 of the plan below are built, and
 the virtio-net half of 7**; 1 to 5 run under QEMU (q35, OVMF, TCG), 6 on
@@ -26,7 +27,9 @@ Hyper-V, so the image boots an Azure generation 2 x86 VM into the inference
 server (phase 8); virtio-net's legacy transport and PCI configuration
 through ports 0xCF8 / 0xCFC, for Google Cloud's x86 machine types that
 predate gVNIC, so the image boots an N2 instance into the inference server
-(the first half of phase 7; no gVNIC driver yet). What was checked:
+(the first half of phase 7). The gVNIC driver is in the image as well and
+runs on Google Cloud's G2 machines, in the GPU image; the CPU image has not
+been run on a gVNIC machine (C3 and later). What was checked:
 [Verified under QEMU](#verified-under-qemu),
 [Phase 6](#phase-6-ena-on-aws-nitro-x86), [Phase 8](#phase-8-hyper-v-azure)
 and [Phase 7](#phase-7-first-half-virtio-net-on-google-clouds-older-x86-machine-types).
@@ -672,8 +675,9 @@ two ways that card may be presented:
 
 The Google Cloud rig (`scripts/baremetal/gcp/`) takes `ARCH=x86_64`: an
 X86_64 image with `UEFI_COMPATIBLE` and without `GVNIC`, instances with
-`nic-type=VIRTIO_NET` on Persistent Disk. gVNIC on x86 (C3 and later, the
-second half of phase 7) is not built.
+`nic-type=VIRTIO_NET` on Persistent Disk. The gVNIC driver (the second half of
+phase 7) is built and runs in the GPU image on G2; the CPU image on C3 and
+later has not been run.
 
 What ran on Google Cloud (us-central1-a, the 0.6.1 release's Qwen3-0.6B
 Q8_0 raw image through `1-prebuilt.sh`, no external address, the token as
@@ -812,10 +816,10 @@ on machines without an MCFG (bus 0 only, [Phase 7](#phase-7-first-half-virtio-ne
 
 | cloud | card | x86 notes | from |
 |---|---|---|---|
-| QEMU, KVM hosts; Google Cloud N1, N2, N2D, E2, C2 (older shapes) | virtio-net: modern PCI (1af4:1041, or 1af4:1000 with the capabilities), else the legacy transport (1af4:1000, I/O BAR 0) | the same device as on ARM, plus the legacy transport ARM does not need; no IOMMU to bypass. Google Cloud not run yet | `virtio_net.asm` |
+| QEMU, KVM hosts; Google Cloud N1, N2, N2D, E2, C2 (older shapes) | virtio-net: modern PCI (1af4:1041, or 1af4:1000 with the capabilities), else the legacy transport (1af4:1000, I/O BAR 0) | the same device as on ARM, plus the legacy transport ARM does not need; no IOMMU to bypass. Runs on Google Cloud's N2 | `virtio_net.asm` |
 | AWS Nitro x86 (c7i, m7i, c7a, ...) | ENA (1d0f:ec20 / ec21) | the same device and admin queue as on Graviton; no SMMU code (none needed on a c7i or c7a); the LLQ BAR write-combining through PAT entry 1 (`plat_map_wc`); BARs placed as on ARM; the MCFG table read whole ([Phase 6](#phase-6-ena-on-aws-nitro-x86)) | `ena.asm`, from `ena.s` |
 | Azure x86 (generation 2 VMs) | netvsc on VMBus | the same VMBus / NVSP / RNDIS protocol. Hypercalls through the hypercall page (a page of the image's code) instead of HVC; SynIC through MSRs instead of `HvSetVpRegisters`; SINT2 unmasked with a vector, never taken, instead of polling mode ([Phase 8](#phase-8-hyper-v-azure)). Shutdown through the same integration channel. Accelerated networking (Mellanox / MANA VF) unused, as on ARM. Runs on Standard_D2ls_v7 | `vmbus.asm`, `netvsc.asm`, `hv_ic.asm` |
-| Google Cloud x86, third generation on (C3, C3D, C4, N4, ...) | gVNIC (1ae0:0042) | not built yet. The same queue formats. DQO's "MSI-X vectors that lead nowhere" become what iPXE does on x86: an MSI address in the 0xFEE00000 window, interrupts left off at the core, instead of the ARM ITS address | `gvnic.s` (1979) |
+| Google Cloud x86, third generation on (C3, C3D, C4, N4, ...) | gVNIC (1ae0:0042) | built, run on G2 (the GPU image), not on C3 or later. The same queue formats. DQO's "MSI-X vectors that lead nowhere" become what iPXE does on x86: an MSI address in the 0xFEE00000 window, interrupts left off at the core, instead of the ARM ITS address | `gvnic.asm`, from `gvnic.s` |
 
 ## What is shared with the ARM platform, and what is rewritten
 

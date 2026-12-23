@@ -1,8 +1,27 @@
 # Benchmarks against llama.cpp
 
+The CPU engines. NVIDIA and AMD GPUs against llama.cpp: [GPU-OPS.md](GPU-OPS.md). Apple GPUs: [METAL.md](METAL.md#speed).
+
 Decode throughput in tok/s, this engine / llama.cpp, Q8_0 unless a section says otherwise ([Q4 weights](#graviton-qwen3-with-q4-weights)). Median of 3 interleaved rounds. How the numbers were taken: [Method](#method). What limits them: [Where llama.cpp wins or ties, and other caveats](#where-llamacpp-wins-or-ties-and-other-caveats).
 
 This engine alone: [Time to first response (TTFR)](#time-to-first-response-ttfr) per Graviton generation, and [Thread count and instance size](#thread-count-and-instance-size) on Graviton4 and Graviton5.
+
+## At a glance
+
+Lead over llama.cpp at writing text, 8-bit weights, each engine at its best thread count:
+
+| | Qwen3-0.6B | Qwen3-1.7B | Qwen3-4B | Qwen3.5-2B |
+|---|---:|---:|---:|---:|
+| Graviton2 | 11% | 6% | 4% | 9% |
+| Graviton3 | 15% | 10% | 6% | 20% |
+| Graviton4 | 22% | 11% | 6% | 21% |
+| Graviton5 | 14% | 7% | -7% | - |
+
+Median of 3 interleaved rounds on `.16xlarge` instances.  Graviton5 is a separate run against llama.cpp with its memory interleaved.  At one thread the two are level.
+
+- **4-bit weights:** 2% to 29% ahead on Graviton2 to 5, at the best thread count.
+- **Boot to first answer:** 15.5 to 22.5 s with no operating system on a c7g.xlarge, against 50.0 s for the same engine on Linux.
+- **Quality:** perplexity within 0.5% of llama.cpp on the same file, across nine Qwen3 and Qwen3.5 files.
 
 ## NVIDIA GB10 and Graviton5: the kernels of Cortex-X925 and Cortex-A725, December 16, 2026
 

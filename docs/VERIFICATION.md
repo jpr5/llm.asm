@@ -1,6 +1,6 @@
 # Verification
 
-What has been run, on what, and what came out. [Not tested](#not-tested) at the end is the single list of gaps for the whole repository.
+What has been run on the CPU engines, the server and the bare-metal images, on what, and what came out. [Not tested](#not-tested) at the end lists the gaps. GPUs have their own record: NVIDIA and AMD in [GPU-OPS.md](GPU-OPS.md), Apple in [METAL.md](METAL.md). Attestation: [ATTESTATION.md](ATTESTATION.md#tested).
 
 The checks compare the engines with each other: the A64 exact mode and the x86 engine give byte-identical output, and fast mode is checked against exact mode. Comparisons against Python and PyTorch references are upstream's and are documented upstream. The test targets named here are described in [TESTING.md](TESTING.md).
 
@@ -482,7 +482,7 @@ Full tables in [BAREMETAL.md](BAREMETAL.md#verified-on-hardware).
 | `test-e2e-a64` (390 cases) and `test-fast-e2e-a64` with prompts read in chunks and paired attention | development host | byte-identical with the x86 recordings; fast mode 0 failures |
 | `test-batch-a64`: `--batch B` against single runs of each sequence, B = 2 to 16, 1 to 4 threads, six synthetic models; chunked prompts against `--no-batch-prompt` | development host | the same tokens, up to where a single run stops at end of text (the batch keeps going) |
 | The same comparison on real Qwen3-0.6B Q8_0 (GGUF and `.asmbin`), B = 4 to 9, 1 to 3 threads | development host | the same tokens |
-| Prompt speed, decode speed with 512 to 3,000 tokens of context, batched decode against llama.cpp | Graviton3 (c7g.4xlarge) | [BENCHMARKS.md](BENCHMARKS.md#graviton3-several-sequences-long-contexts-and-prompts) |
+| Prompt speed, decode speed with 512 to 3,000 tokens of context, batched decode against llama.cpp | Graviton3 (c7g.4xlarge) | [BENCHMARKS.md](BENCHMARKS.md#graviton3-and-graviton4-several-sequences-long-contexts-and-prompts) |
 | x86 paired attention: `e2e.py compare` of the AVX2/FMA build (390 cases) and the Qwen3.5 build (190 cases) against the recordings made before the change | development host | every model case byte-identical (only the usage banner cases differ: the recordings hold the AArch64 banner) |
 | x86 paired attention, AVX1 build: 390 cases against the AVX1 build without it; `isa-check AVX1=1` | development host | byte-identical; no instruction outside AVX1 |
 | x86 paired attention: SSE2 bare-metal kernel | development host | the same bytes as before the change (the SSE2 build keeps the per-head calls) |
@@ -558,7 +558,6 @@ Deployment and platforms:
 - Real pre-AVX2 x86 hardware: the CPU check ran under qemu only.
 - The amd64 image under x86 emulation on Apple silicon: with Docker Desktop the engine dies with SIGSEGV there. It runs on real x86.
 - Assemblers other than GNU binutils 2.41 and 2.42 and clang 18 for A64, nasm 2.16 for x86, and the Debian bookworm packages the Dockerfile installs.
-- The release workflow (`release.yml`) end to end: no tag has been pushed.
 - `scripts/tie build --ami`, `--push` to a registry other than one on the runner, and `--raw` for a model of a user's own (the raw path was run for release rows only); booting a raw image built through `scripts/tie` (its boot file, model and `LLM.CFG` are byte-identical to the previous path's); a user build signed with a user's key.
 
 Long contexts and the 8-bit KV cache:
@@ -597,7 +596,7 @@ Engines:
 - Kernel choice above 32 threads with the shipped table: the automatic choice was confirmed at up to 32 threads; 64 threads rest on the forced-kernel sweeps. The Q4 Graviton5 threshold (`q4il` up to 8 threads) ran under qemu only and was removed on December 16, 2026 after hardware runs at 10 to 64 threads ([BENCHMARKS.md](BENCHMARKS.md#nvidia-gb10-and-graviton5-the-kernels-of-cortex-x925-and-cortex-a725-december-16-2026)); on Graviton2-4 forced Q4 kernels were measured at 1, 8 and 32 threads, nothing between.
 - 4 KiB pages for the interleaved kernels with the NUMA placement on: measured on Graviton5 by turning THP off for the system; the engine's own rule (no `madvise`) is checked under qemu (`-strace`) only, and has not run on a two-node machine of another chip.
 - Batched decode, chunked prompts and paired attention on Graviton2, 4 and 5, Apple M5 and with Qwen3-1.7B and 4B: measured on Graviton3 with Qwen3-0.6B only. Decode with `il8mmla` in place of `il16sdot` rests on the kernel sweeps in [aarch64/DESIGN.md](../aarch64/DESIGN.md), "Run-time kernel selection".
-- x86 paired attention on x86 hardware other than the development host's 2-CPU Xeon and a c7a.4xlarge (EPYC 9R14: the same tokens before and after at every point of the context benchmark); Intel servers; the x86 bare-metal kernels with it (built, not booted).
+- x86 paired attention on x86 hardware other than the development host's 2-CPU Xeon and a c7a.4xlarge (EPYC 9R14: the same tokens before and after at every point of the context benchmark); Intel servers.
 - Worker slots on real weights under load other than Qwen3-0.6B on Graviton3 (12 CPUs); Graviton4 and 5, Apple; the slots' memory use near the context limit with many slots busy; `/v1/decide` and `/v1/systemone` traffic mixed with chat under slots (SCORE and POINT in a slot beside chat requests ran with synthetic models under qemu only, not on ARM hardware or real weights).
 - More than 64 CPUs in one process (the pool caps at 64 threads; the affinity buffer holds 8192 CPUs).
 - x86 hardware with Q4 weights: the x86 engine's Q4 kernels ran on the development host only.
@@ -610,9 +609,9 @@ Engines:
 Bare-metal image (the full list is in [BAREMETAL.md](BAREMETAL.md#not-tested-and-limits)):
 
 - Graviton generations other than Graviton3; `.metal` types.
-- Azure beyond Standard_D2pls_v5; Google Cloud beyond c4a-standard-4 through an IAP tunnel.
+- Azure's Cobalt 100 (v6) sizes; Google Cloud's gVNIC x86 machines (C3 and later) with the CPU image. The release boots Standard_D2ps_v7 (Cobalt 200), Standard_D2as_v7, c4a-standard-2, n2-standard-2, m7g.large and m7i.large.
 - Sustained load and many clients; packet loss.
-- Real Q4_0 and Qwen3.5 weights (synthetic models under QEMU only).
+- Real Q4_0 weights (synthetic models under QEMU only), and real Qwen3.5 weights on ARM64 hardware (the x86-64 Qwen3.5-4B image boots in every release).
 
 Benchmarks and quality:
 

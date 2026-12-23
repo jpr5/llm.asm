@@ -148,7 +148,7 @@ not of the shape above is a 400 with `code` `invalid_value` and `param`
 The engine does all of it (`aarch64/jgram.s`, `shared/jgram.asm`); the Go
 front end and the bare-metal HTTP server only check the envelope and pass
 the schema's text in the GENERATE frame's grammar block
-([aarch64/DESIGN.md](../aarch64/DESIGN.md#worker-mode), flag bit 5). That
+([aarch64/DESIGN.md](../aarch64/DESIGN.md#worker-mode---worker), flag bit 5). That
 is why the bare-metal images, which run the same engine as a guest, need
 nothing of their own beyond parsing `response_format`.
 

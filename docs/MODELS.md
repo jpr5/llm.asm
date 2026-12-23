@@ -2,6 +2,50 @@
 
 The engines read `.asmbin` files written by `scripts/export_weights.py`. Every dimension comes from the file header. Both engines also read stock Qwen3 and Qwen3.5 GGUF files directly ([GGUF](#gguf)), Llama 3.x, Qwen2 / Qwen2.5 and Mistral v0.3 GGUF files ([Llama 3.x and Qwen2.5](#llama-3x-and-qwen25-gguf), [Mistral v0.3](#mistral-v03-gguf); on x86 the default build), and SmolLM2 and Granite 3.x GGUF files ([SmolLM2 and Granite](#smollm2-and-granite-3x-gguf)). Qwen3.6 and Qwen3-Next mixtures of experts: [Qwen3.6](#qwen36-35b-a3b-mixture-of-experts-gguf-arm-and-x86-engines), [Qwen3-Next](#qwen3-next-mixture-of-experts-gguf-arm-and-x86-engines). Both also read Granite 4.0-H, the Mamba-2 hybrid ([Granite 4.0-H](#granite-40-h-mamba-2-hybrid-gguf)), and Granite 4.1 and 4.2 ([Granite 4.1 and 4.2](#granite-41-and-42-gguf); on x86 the default build), and NVIDIA's Nemotron 3 Nano 4B and 30B-A3B, Mamba-2 hybrids, the 30B with experts ([Nemotron 3 Nano](#nemotron-3-nano-mamba-2-hybrid-gguf); on x86 the default build).
 
+## Which models run where
+
+| Family | CPU | NVIDIA GPU images |
+|---|---|---|
+| Qwen3 | ARM64, x86-64 | 4B ready-made, other sizes with `tie build` |
+| Qwen3.5 | ARM64, x86-64 | 4B ready-made, other sizes with `tie build` |
+| Qwen3, Qwen3.5 and Qwen3.6 mixture of experts | ARM64, x86-64 | engine only |
+| Qwen4-35B-A3B | ARM64, x86-64, from source | engine only |
+| Qwen3-Embedding, Qwen3-Reranker | ARM64, x86-64 | engine only |
+| Llama 3.x, Qwen2.5, Mistral v0.3, Phi-4-mini | ARM64, x86-64 | engine only |
+| Qwen3-Next, Gemma 4, gpt-oss-20b, Nemotron 3 Nano, Granite 3.x and 4, SmolLM2 | ARM64, x86-64 | |
+| Kev decision models | ARM64, x86-64 | |
+
+"Engine only" means the GPU engine runs the family from the command line ([docs/GPU-OPS.md](GPU-OPS.md)), and the GPU images don't serve it yet.
+
+Apple GPUs: [METAL.md](METAL.md).
+
+## What has been run
+
+| Model | Weight formats | Status |
+|---|---|---|
+| Qwen3-0.6B | `.asmbin` v2 (default), v1 | verified on hardware (Graviton2-5, Apple M5, EPYC) |
+| Qwen3-1.7B | `.asmbin` v2 (default), v1 | verified on hardware with the real weights (Graviton2-5, Apple M5, EPYC) |
+| Qwen3-4B | `.asmbin` v2 (default), v1 | verified on hardware with the real weights (Graviton2-5, Apple M5, EPYC) |
+| Qwen3, 4-bit weights | `.asmbin` v4 with Q4_K or Q4_0 layer matrices (`--quant q4_k`, `--quant q4_0`) | real weights run on Graviton2-5 and an Apple M5; not on x86 hardware |
+| Qwen3.5-2B | `.asmbin` v3 | real weights run on Graviton2-5, an Apple M5 and an EPYC; test suites on synthetic models only |
+| Qwen3-8B, 14B, 32B | GGUF, `.asmbin` v2 / v1 with an untied LM head (both engines) | Qwen's Q8_0 GGUF files on Graviton4 (all three) and Sapphire Rapids (8B, 14B): perplexity within 0.5% of llama.cpp's, prompts 1.2–1.45× and decode 0.9–1.08× its speed on Graviton4; the `.asmbin` form on generated files only |
+| Qwen3.5-4B | `.asmbin` v3 | runs as the base of Kev-4B on Graviton3 (0.840 accuracy on Kev's test suite, against Kev's 0.838); not run as a chat model |
+| Llama 3.2-1B Instruct | GGUF (both engines) | stock Q8_0 file: prompt ids and logits match a numpy reference, coherent answers; on Graviton4 and on EPYC Genoa and Sapphire Rapids, also through the server |
+| Qwen2.5 (and Qwen2.5-Coder, DeepSeek-R1-Distill-Qwen, same architecture) | GGUF (both engines) | stock Qwen2.5-0.5B-Instruct, Qwen2.5-Coder-1.5B-Instruct and DeepSeek-R1-Distill-Qwen-1.5B Q8_0 files, as above |
+| Mistral-7B-Instruct v0.3 | GGUF (both engines) | real weights on Graviton4, EPYC Genoa and Sapphire Rapids: answers and logits match the numpy reference, also through the server; prompt ids match llama.cpp's tokenizer; on Graviton4 prompts 1.3–1.5× and decode up to 1.2× llama.cpp's speed; on x86 the 8-bit file decodes at about llama.cpp's speed and reads prompts more slowly |
+| SmolLM2 | GGUF (both engines) | SmolLM2-1.7B-Instruct Q8_0 on Graviton4, EPYC Genoa and Sapphire Rapids ([x86](#x86-on-the-real-files)): answers and logits match the numpy reference, also through the server; prompt ids match llama.cpp's tokenizer but for one case; on Graviton4 prompts 1.1–1.3× and decode 0.9–1.2× llama.cpp's speed |
+| Granite 3.0 / 3.1 | GGUF (both engines) | granite-3.1-2b- and 8b-instruct Q8_0 on Graviton4 and x86 ([x86](#x86-on-the-real-files)): answers and logits match the numpy reference, also through the server; prompt ids match llama.cpp's tokenizer; on Graviton4 prompts 1.3–1.7× and decode 1.05–1.3× llama.cpp's speed |
+| Phi-4-mini-instruct | GGUF (both engines) | Phi-4-mini-instruct Q8_0 on Graviton4, EPYC Genoa and Sapphire Rapids: answers and logits match the numpy reference, also through the server; prompt ids match llama.cpp's tokenizer; on Graviton4 prompts 1.3–1.4× and decode 0.99–1.08× llama.cpp's speed, on x86 decode about level and prompts slower |
+| Gemma 4 12B, 31B, E2B, E4B and 26B-A4B, text | GGUF (both engines) | 12B Q8_0 on an Apple M5 Max: prompt ids, chat ids and 8 of 8 greedy answers equal llama.cpp's, also after a 3,539-token prompt; 31B Q8_0 on Graviton4: 7 of 8; Q4_K_M runs its Q4_K matrices and LM head as Q4_K (6 of 8); E2B and E4B Q8_0 (per-layer embeddings, shared KV layers) on the M5 Max: 6 of 8 each; 26B-A4B Q8_0 (experts) on Graviton4 and Sapphire Rapids: 6 and 8 of 8; x86 (AVX2, AVX-512, AMX) and ARM64 the same bytes in exact mode for all six files |
+| gpt-oss-20b, text | GGUF (both engines) | ggml-org's MXFP4 file on an Apple M5, Graviton4 and Sapphire Rapids: chat ids equal llama.cpp's, 5 of 8 greedy answers equal (llama.cpp with and without flash attention differs from itself as much); MXFP4 experts run as they are; ARM64 and x86 the same bytes in exact mode; prompts 1.09–1.30× and writing 1.04–1.20× llama.cpp's speed; reasoning shown as Qwen3's thinking; gpt-oss-120b takes the same path, not run |
+| Nemotron 3 Nano 4B | GGUF (both engines) | NVIDIA's Q4_K_M file on an Apple M5 Max, Graviton4 and Sapphire Rapids: chat ids equal llama.cpp's, 8 of 10 greedy answers equal, about as close to a float64 reference as llama.cpp; ARM64 and x86 the same bytes in exact mode; prompts 3.0–4.0× and writing 1.07–1.6× llama.cpp's speed; the 30B-A3B (experts) on the ARM engine: Unsloth's Q4_K_M file on Graviton3, as close to llama.cpp as llama.cpp's own KV-cache settings are to each other, prompts 2.0–3.0× and writing 1.12–1.5× llama.cpp's speed |
+| Granite 4.0-H micro, 1b, 350m; Granite 4.1 and 4.2 | GGUF (both engines) | IBM's files on an Apple M5: chat ids equal llama.cpp's, 9 of 10 (micro) and 6 / 7 of 10 (4.1 / 4.2 3B) greedy answers equal; 4.0-H (Mamba-2 hybrid) ARM64 and x86 the same bytes in exact mode on Graviton3/4, Sapphire Rapids and Zen 4, faster than llama.cpp but at one thread on Zen 4; 4.1 and 4.2 on x86 only on generated files ([below](#granite-40-h-mamba-2-hybrid-gguf)) |
+| Llama 3.1-8B, Qwen2.5-7B | GGUF (both engines) | bartowski's Q8_0 files on Graviton4 and Sapphire Rapids: correct answers; Qwen2.5-7B within 0.3% of llama.cpp's perplexity; Llama 3.1-8B 1% lower, with logits further from llama.cpp's than the Qwen files' (cause not found). Qwen2.5-14B not run |
+
+Both engines also load a stock GGUF file as it is (`-m model.gguf`): Qwen3 and Qwen3.5 files with Q8_0 weights, Qwen3 and Qwen3.5 Q4_K_M files (Q4_K tensors run as they are), and files of other K types or float weights (Q6_K, Q5_K, Q3_K, Q2_K, F32, F16, BF16: turned into 8-bit Q8_0 rows at load, where llama.cpp runs them as they are; Q5_K, Q6_K and BF16 were run on real files). The x86 engine runs a tensor group whose type changes from layer to layer (Q4_K_M, Q4_K_S) as Q8_0. Both engines also run Llama 3.x and Qwen2 / Qwen2.5 ([below](#llama-3x-and-qwen25-gguf)), SmolLM2 and Granite 3.x ([below](#smollm2-and-granite-3x-gguf)), Phi-4-mini ([below](#phi-4-mini-gguf)) and gpt-oss ([below](#gpt-oss-gguf)) GGUF files.
+
+This section is about the CPU engines. What runs on NVIDIA and AMD GPUs: [GPU-OPS.md](GPU-OPS.md). On Apple GPUs: [METAL.md](METAL.md).
+
 ## Qwen3
 
 Qwen3 dense text models. All share the vocabulary (151,936), head_dim 128, RMSNorm eps 1e-6, RoPE theta 1e6 and SiLU. Up to 4B the embedding is the LM head; 8B and larger store their own (`lm_head.weight`, GGUF `output.weight`), which an `.asmbin` carries after the final norm, its offset at header offset 112 (upstream's layout).

@@ -82,7 +82,7 @@ a step policy on 503 `queue_full` responses (`asmllm_requests_total{code="503"}`
 `ALBRequestCountPerTarget` is a weaker fallback because request durations vary
 with `max_tokens`. Behind the ALB keep `QUEUE_SIZE` at its default of 4, so a
 busy task answers 503 at once instead of holding requests
-([server/README.md](../server/README.md#queue-size-behind-a-load-balancer-or-on-its-own)).
+([server/README.md](../../server/README.md#queue-size-behind-a-load-balancer-or-on-its-own)).
 
 ## Push the image to ECR
 

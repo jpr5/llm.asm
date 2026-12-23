@@ -6,9 +6,10 @@ is no operating system under it: no Linux, no libc, A64 assembly only (GNU as
 or clang). It serves the same chat-completions API as `server/`, with the
 same engine as the Linux binary and the same output.
 
-It runs on AWS Graviton (c7g: 4 and 64 vCPU), on an Azure ARM64 VM (Hyper-V;
-Standard_D2pls_v5: [Azure](#azure)), on a Google Cloud C4A instance ([Google Cloud](#google-cloud)) and under
-QEMU. What was checked where: [Verified on hardware](#verified-on-hardware),
+It runs on AWS Graviton (c7g: 4 and 64 vCPU; m7g), on Azure ARM64 VMs (Hyper-V;
+Cobalt 200 and Ampere: [Azure](#azure)), on Google Cloud C4A instances ([Google Cloud](#google-cloud)) and under
+QEMU. Every release boots its Qwen3-4B image on m7g.large, Standard_D2ps_v7 and
+c4a-standard-2 and waits for an answer before it is published. What was checked where: [Verified on hardware](#verified-on-hardware),
 [Verified under QEMU](#verified-under-qemu),
 [Not tested and limits](#not-tested-and-limits).
 The x86-64 counterpart, `x86/baremetal/` (`BOOTX64.EFI`), runs on AWS,
@@ -908,11 +909,12 @@ What the console shows, in order, and what a stop at each point means:
 
 ## Azure
 
-Azure's ARM64 VMs (Cobalt 100: Dpsv6, Dplsv6, Epsv6; Ampere: Dpsv5, Dplsv5)
+Azure's ARM64 VMs (Cobalt 200: Dpsv7, Dplsv7; Cobalt 100: Dpsv6, Dplsv6, Epsv6; Ampere: Dpsv5, Dplsv5)
 are generation 2 Hyper-V guests. The code was written from the sources named
 below and against a model of the host written from the same sources
-(`make test-hyperv-a64`). It has since booted and served HTTP on one Azure
-size, Standard_D2pls_v5 (Ampere, SCSI disk), with the model-free engine:
+(`make test-hyperv-a64`). It runs on Cobalt 200 (Standard_D2ps_v7 and D2pls_v7,
+NVMe disk), where every release boots it with a real model, and on
+Standard_D2pls_v5 (Ampere, SCSI disk), whose first run is under
 [Verified on hardware](#azure-standard_d2pls_v5). What that run did not
 cover is listed at the end of this section.
 
@@ -928,7 +930,7 @@ What differs from AWS, and what the image does about it:
 | cores | PSCI, HVC, MADT | the same; *seen*: 2 of 2 cores started |
 | clock | generic timer | generic timer; Hyper-V virtualizes it (Linux uses it there since 5.15 [7]); *seen* |
 | RAM | from the UEFI memory map | from the UEFI memory map; RAM starts at address 0 there [6] (the allocator never hands out address 0) |
-| disk | NVMe, read through the firmware | SCSI or NVMe (v6 sizes are NVMe-only [8]), read through the firmware: the firmware that loaded `BOOTAA64.EFI` from the volume has the file protocol on it. *Seen* with SCSI; NVMe not tried |
+| disk | NVMe, read through the firmware | SCSI or NVMe (v6 and v7 sizes are NVMe-only [8]), read through the firmware: the firmware that loaded `BOOTAA64.EFI` from the volume has the file protocol on it. *Seen* with both |
 | stop request | ACPI power button (PL061 pin) | no ACPI button: a message on the VMBus shutdown channel [5]; `platform/hv_ic.s`, polled like the other sources. *Seen*: the channel opens; a request arriving on it has not been confirmed |
 | restart request | the power button, as for a stop | the same channel with other flags: the image resets (PSCI `SYSTEM_RESET`) |
 | Secure Boot | off | must be off (security type Standard): the image is not signed |
@@ -1057,7 +1059,8 @@ Secure Boot off).
   subscription was refused every v6 (Cobalt) size in westus2 and offered v5
   and v7. `3-launch.sh` without an argument takes the first offered size of
   `VM_SIZES` (Standard_D2pls_v6, then Standard_D2pls_v5: 2 vCPU and 4 GiB
-  each); the v7 sizes have not been tried.
+  each). The release's own script, `scripts/dist/boot-azure.sh`, uses the v7
+  sizes (Cobalt 200).
 - `7-stop-test.sh` (`stoptest.py`) decides whether Azure's stop and restart
   reach the image, without the serial log: around `az vm stop` and
   `az vm restart` a connection waits on `GET /v1/internal/power/event`. An
@@ -1104,9 +1107,8 @@ What the serial log shows, in order, and what a stop at each point means:
 
 ### Not tested on Azure, and limits
 
-- The Cobalt sizes (v6: NVMe disk controller, marking the disk for NVMe
-  with `az rest`, `--disk-controller-type NVMe`) and the v7 sizes: the
-  subscription used was not offered v6. Only Standard_D2pls_v5 ran.
+- Cobalt 100 (the v6 sizes): the subscription used is not offered them.
+  Cobalt 200 (v7) and Ampere (v5) run.
 - A restart request as such: Azure's restart reached the image as a
   shutdown request, so the `Hyper-V restart` path (action `reset`) has run
   against the host model only.
@@ -1677,15 +1679,17 @@ Cobalt.
   launch is not understood ([above](#models-on-the-image)).
 - The weights are one allocation, so a model needs that much contiguous
   free memory in the firmware's map (the whole-file read needed the same).
-- Real weights on the image: Qwen3-0.6B Q8_0 and Q4_K, Qwen3-1.7B Q4_K_M.
-  Q4_0 and Qwen3.5 run under QEMU on synthetic models.
+- Real weights on the image, on hardware: Qwen3-0.6B Q8_0 and Q4_K,
+  Qwen3-1.7B Q4_K_M, Qwen3-4B Q4_K_M. Qwen3.5-4B Q4_K_M under QEMU only
+  (its x86-64 image boots on hardware in every release); Q4_0 under QEMU
+  on synthetic models.
 - Cold-start and Linux-baseline measurements: two instance types
   (c7g.xlarge, c7g.16xlarge), 3 runs each, with the image that read the
   whole file.
-- Azure: one size (Standard_D2pls_v5), three runs, one of them with a real
-  model; no Cobalt size, no timing against Linux there.
+- Azure: Standard_D2pls_v5, D2pls_v7 and D2ps_v7; no Cobalt 100 size, no
+  timing against Linux there.
   The list is in [Azure](#not-tested-on-azure-and-limits).
-- Google Cloud: c4a-standard-4 only, through an IAP tunnel. Not run
+- Google Cloud: c4a-standard-2 and c4a-standard-4 only, through an IAP tunnel. Not run
   there: N4A and T2A; a live migration; an instance with an external
   address; cold-start timing; a soak longer than 300 requests. Requests
   lost among the first through a new tunnel (3 of 35 with a model, 1 of 5
@@ -1713,8 +1717,8 @@ Cobalt.
   `param` for a bad content part names the message, not the part; invalid
   UTF-8 inside a JSON string is passed through.
 - Console mode keeps no conversation history.
-- The token from the instance metadata has met only the stand-in services
-  of `md_test.py`, not AWS, Azure or Google Cloud. Not handled: a user data
+- The token from the instance metadata: every release boots with `TIE_TOKEN`
+  in the user data on AWS, Azure and Google Cloud. Not handled: a user data
   that is gzip-compressed or a MIME multipart (a `TIE_TOKEN=` line must be in
   the text as stored), IPv6-only instances. The user data is read once, at
   boot: a new token takes effect when the instance restarts after its user

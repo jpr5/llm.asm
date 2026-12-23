@@ -102,7 +102,7 @@ families' sticks (`gpu.yml`, `usb`). The layers, each behind one interface:
 | model engine blob | the op runtime, programs, encoder and pack linked as one relocatable blob (`gpu/bm/blob.ld`, upstream's `m3/m3_blob.py`, `scripts/gpu/ops.sh`); and upstream's bare-metal Qwen3.5 engine (`00-engine/baremetal/qwen35`, `gpu/bm/q35blob.ld`) for the Qwen3.5 files no program serves | upstream's `hal/llm_ops.inc` table (model side) and `bm_env` (its GPU calls) |
 | GPU family adapter | `gpu/bm/<family>/family.asm` (`ga10x`, `ad10x`): upstream's `drivers/nvidia_ga10x` sources, unmodified (Ada through upstream's own `GPU_TARGET_AD10X`), with TIE's glue `gpu/bm/nvidia/gsp.inc` that gives them what upstream's loader gave (PCI record, BAR maps, firmware, frames, console); each family file holds only its name, ISA and its cloud SKUs, matched before upstream's table (A10G 2237; L4 27b8, L40S 26b9: no display), and, through the glue's optional `NV_BEFORE_PROBE` hook, any step of its own before the driver's probe (the AD10x ERoT's grant of the EEPROM, without which the L40S's VBIOS reads as zeros, is upstream's probe's now, #438) | `gpu/bm/family.inc` (`GF_*`: preload, boot, alloc, dma_copy, submit, wait, fill_qmd, vram_free) |
 
-Adding a family (Blackwell GB20x next) is a new `gpu/bm/<family>/`
+Adding a family (Blackwell GB20x next: below) is a new `gpu/bm/<family>/`
 and a row in `bm.sh`; adding a kernel pack or model engine is a new blob
 behind the same family table. Cloud specifics stay out of `00-engine`
 (the A10G's PCI ID is in the GA10x adapter's own table). TIE's sm86 kernel
@@ -122,6 +122,13 @@ CPU engine exactly on both GPUs, and on the L40S (AWS g6e.xlarge) once the
 AD10x adapter asked the ERoT for the EEPROM. The default was 64-token calls
 until the prompt's projections became the kernel pack's GEMMs; since then
 it is the whole prompt.
+
+NVIDIA Blackwell: there is no image and no container for it yet. The op
+runtime builds for it (`scripts/gpu/ops_sm120.sh`) as a Linux test program,
+`tieops`, on NVIDIA's own driver. On an RTX PRO 4500 Blackwell it runs Qwen3-4B
+and Qwen3.5-35B-A3B in fast mode. Exact mode, Qwen3.5-4B (and the other dense
+Qwen3.5 sizes) and Qwen3-30B-A3B do not start there. What was measured and why
+each refuses: docs/GPU-OPS.md, "The SM120 build (Blackwell)".
 
 Exact mode ([docs/EXACT.md](../docs/EXACT.md)): the image starts in fast
 mode. `TIE_EXACT=1` in the instance's user data, or `engine=--exact` in

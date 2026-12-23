@@ -536,8 +536,57 @@ Qwen3-8B Q4_K_M, pp512 / tg128 tok/s: TIE 5,729 / 227 and 3,105 / 128
 upstream's Volta engine 4,692 / 193 and 2,633 / 117; llama.cpp b13269 CUDA
 5,075 / 185 and 3,060 / 123.
 
-A new ISA (sm89, sm120) is a new pack file with its own table and layouts;
-rows of a pack can be added or reordered without touching a program.
+A new ISA is a new pack file with its own table and layouts, or, where upstream
+re-encodes the same kernels (sm120), a build of the sm86 pack; rows of a pack
+can be added or reordered without touching a program.
+
+### The SM120 build (Blackwell)
+
+`scripts/gpu/ops_sm120.sh` builds the sm86 pack, its kernels and the encoder
+with `-DSASS_SM120`: `build/gpu/ops_sm120/tieops`, a Linux test program on
+NVIDIA's driver. No image or container uses it. What differs from sm86:
+
+- Launch descriptors are QMD v05, written beside each v03 slot
+  (`encoders/qmd3.asm` `qmd_to_v5`), so a launch slot is 2,048 bytes (`QSLOT`).
+- Upstream has no SM120 form of some kernels (`sm120_absent.inc`): their rows
+  are left out and the next row serves the call. The pack's 128 x 128 prompt
+  tiles are left out too.
+- `k_norm_quant256` writes its Q8_1 copy at 2,048 and 1,024 values alone;
+  another width takes the norm and the quantizer as two launches.
+- Exact kernels start with an L1 invalidate (`X_ENTRY`), and the last row and
+  the argmax have exact kernels of their own (`exact_tail.inc`).
+
+| model (Q4_K_M) | fast mode | exact mode |
+|---|---|---|
+| Qwen3-4B | runs | does not start |
+| Qwen3.5-35B-A3B | runs | does not start (as on sm86) |
+| Qwen3.5-4B, other dense Qwen3.5 | does not start | does not start |
+| Qwen3-30B-A3B | does not start: its kernels are SM86 code | does not start |
+
+Measured on an RTX PRO 4500 Blackwell (g7.2xlarge, driver 610.43.02), prompt of
+512 / 128 decoded tokens, median of three:
+
+| | prompt tok/s | decode tok/s |
+|---|---|---|
+| Qwen3-4B, fast, Dec 22, 2026 | 10,115 | 208 |
+| Qwen3-4B, llama.cpp 3f4c934 CUDA, Dec 19 | 8,986 | 186 |
+| Qwen3.5-35B-A3B, fast, Dec 19 | 6,658 | 193 |
+| Qwen3.5-35B-A3B, llama.cpp 3f4c934 CUDA, Dec 19 | 6,818 | 176 |
+
+Exact mode is built but refuses. On Dec 22 Qwen3-4B's and Qwen3.5-4B's logits
+were the CPU engine's bytes for prompts of 1, 9, 513 and 832 tokens and for 600
+read one at a time, and 64 greedy tokens gave the same text. One more run of the last
+Qwen3-4B case, with another process on the GPU, gave other logits; 42 repeats
+gave the CPU engine's. The one launch of that run without an L1 invalidate has
+one now, which has not run on a card. `SM120_EXACT=1` builds the exact rows in.
+
+Fast Qwen3.5-4B gave wrong logits that day, because of the `k_norm_quant256`
+width above. The fix agrees with sm86 on the SASS emulator and has not run on a
+card; `SM120_DENSE35=1` builds those rows in.
+
+Off a GPU: `tests/exact/gpu/audit_sm120.py` (upstream's SM120 latency and
+scoreboard checks on the pack's kernels; needs nvdisasm) and
+`scripts/gpu/trace/link120.sh` with `cmp.py` (launch streams against sm86's).
 
 ## Backends
 

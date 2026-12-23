@@ -56,7 +56,7 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
   scripts/tie verify --attest URL [--token T] [--manifest BUILD.JSON] [--insecure-tls]
                      [--snp-measurement HEX]... [--save DIR] [--fetch-certs]
                      [--tdx-measurement HEX]... [--rtmr N=HEX]... [--pcr N=HEX]...
-                     [--attest-platform P]...
+                     [--attest-platform P]... [--engine-sha256 HEX] [--server-sha256 HEX]
       check a server's attestation, signed by the CPU vendor: which engine and model it
       runs and, over https, that its TLS key is the measured one
       (docs/ATTESTATION.md). On Intel TDX --fetch-certs asks Intel whether the
@@ -69,6 +69,7 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
   scripts/tie verify --receipt RECEIPT --evidence DIR [--request REQUEST] [--manifest BUILD.JSON]
                      [--snp-measurement HEX]... [--at YYYY-MM-DD]
                      [--tdx-measurement HEX]... [--rtmr N=HEX]... [--fetch-certs]
+                     [--engine-sha256 HEX] [--server-sha256 HEX]
       check, offline, that a signed receipt was made by an attested server:
       DIR is what verify --attest --save wrote for the same start of that
       server (docs/RECEIPTS.md "Signed receipts"). Runs tie-attest too
@@ -1522,8 +1523,6 @@ def verify_attest(a):
             args += ["--at", a.at]
     else:
         args = ["verify", "--url", a.attest]
-        if a.token:
-            args += ["--token", a.token]
         if a.insecure_tls:
             args += ["--insecure-tls"]
         if a.save:
@@ -1536,6 +1535,10 @@ def verify_attest(a):
         args += ["--tdx-measurement", m]
     for m in a.rtmr or []:
         args += ["--rtmr", m]
+    if a.engine_sha256:
+        args += ["--engine-sha256", a.engine_sha256]
+    if a.server_sha256:
+        args += ["--server-sha256", a.server_sha256]
     if a.fetch_certs:
         args += ["--fetch-certs"]
     for p in a.attest_platform or []:
@@ -1544,22 +1547,51 @@ def verify_attest(a):
         args += ["--pcr", p]
     if a.allow_no_platform:
         args += ["--allow-no-platform"]
-    return subprocess.run(cmd + args, cwd=cwd).returncode
+    # the token goes in the environment, not on a command line every user can read
+    env = dict(os.environ, TIE_TOKEN=a.token) if a.token else None
+    return subprocess.run(cmd + args, cwd=cwd, env=env).returncode
+
+
+# What each option of tie verify belongs to. One given for something else would
+# not be checked, so it is refused.
+VERIFY_USES = {
+    "attest": ("manifest", "token", "insecure_tls", "snp_measurement", "tdx_measurement", "rtmr", "fetch_certs", "attest_platform",
+               "pcr", "engine_sha256", "server_sha256", "allow_no_platform", "save"),
+    "receipt": ("manifest", "token", "snp_measurement", "tdx_measurement", "rtmr", "fetch_certs", "attest_platform", "pcr",
+                "engine_sha256", "server_sha256", "allow_no_platform", "evidence", "request", "at"),
+    "url": ("manifest", "token"),
+    "image": ("manifest", "token", "platform", "rerun"),
+    "model": ("manifest", "token"),
+}
+
+
+def verify_options(a):
+    """Every option given is one that something here checks."""
+    given = {k: v for k, v in vars(a).items() if k != "cmd" and v is not None and v is not False}
+    name = lambda k: "--" + k.replace("_", "-")
+    for k, v in given.items():
+        if k != "token" and any(not str(x).strip() for x in (v if isinstance(v, list) else [v])):
+            raise Refused("%s is empty" % name(k))
+    what = [k for k in VERIFY_USES if k in given]
+    if "attest" in what and "receipt" in what:
+        raise Refused("give --attest or --receipt, not both")
+    for k in ("attest", "receipt"):
+        if k in what and len(what) > 1:
+            raise Refused("give %s alone: it does not check %s" % (name(k), " or ".join(name(x) for x in what if x != k)))
+    if not what:
+        raise Refused("nothing to check: give --attest, --receipt, --url, --image or --model")
+    for k in given:
+        if k not in what and not any(k in VERIFY_USES[w] for w in what):
+            needs = [name(w) + {"attest": " URL", "receipt": " FILE"}.get(w, "") for w in VERIFY_USES if k in VERIFY_USES[w]]
+            raise Refused("%s needs %s: nothing here checks it" % (name(k), " or ".join(needs)))
 
 
 def verify(a):
+    verify_options(a)
     if a.receipt and not a.evidence:
         raise Refused("--receipt needs --evidence DIR: what tie verify --attest URL --save DIR wrote")
-    if a.attest and a.receipt:
-        raise Refused("give --attest or --receipt, not both")
     if a.attest or a.receipt:
         return verify_attest(a)
-    for given, name in ((a.snp_measurement, "--snp-measurement"), (a.tdx_measurement, "--tdx-measurement"),
-                        (a.rtmr, "--rtmr"), (a.pcr, "--pcr"), (a.attest_platform, "--attest-platform"),
-                        (a.fetch_certs, "--fetch-certs"), (a.save, "--save"),
-                        (a.request, "--request"), (a.at, "--at"), (a.evidence, "--evidence")):
-        if given:   # what was asked for is checked or refused, never ignored
-            raise Refused("%s needs --attest URL or --receipt FILE: nothing here checks it" % name)
     ok = True
     man = json.load(open(a.manifest)) if a.manifest else None
 
@@ -1573,6 +1605,8 @@ def verify(a):
         result(served.get("schema") == SCHEMA, "GET /v1/build: schema %s" % served.get("schema"))
         if man:
             result(served == man, "the served manifest equals %s" % a.manifest)
+        else:
+            say("note: the manifest is the server's own, and so is the reference answer in it (--manifest)")
         man = man or served
         chat = (man.get("reference") or {}).get("chat")
         if chat:
@@ -1618,6 +1652,12 @@ def verify(a):
             if ref.get("platform") and ref.get("platform") == (a.platform or ref["platform"]):
                 result(sha256_of(os.path.join(tmp, "asm-llm")) == ref.get("engine_sha256"),
                        "engine binary is the one the reference was recorded with")
+            else:
+                say("note: the engine binary was not compared: the manifest's is for %s" % (ref.get("platform") or "no platform"))
+            if not has_model:
+                say("note: the image has no model file in it, so none was compared")
+            if a.rerun and not (ref.get("raw") and has_model):
+                say("note: --rerun: NOT run again: " + ("the image has no model file in it" if ref.get("raw") else "the manifest has no reference"))
             if a.rerun and ref.get("raw") and has_model:
                 arch = (a.platform or ref["platform"]).split("/")[1]
                 again = reference(arch, os.path.join(tmp, "asm-llm"), os.path.join(tmp, "model"), bool(ref.get("chat")), tmp)
@@ -1841,6 +1881,10 @@ def main(argv):
                         "repeatable). Default: the confidential VMs, so not nitrotpm, which AWS vouches for")
     v.add_argument("--pcr", action="append", metavar="N=HEX",
                    help="with --attest or --receipt: a pinned PCR value (nitrotpm: SHA-384)")
+    v.add_argument("--engine-sha256", metavar="HEX",
+                   help="with --attest or --receipt: the engine binary's sha256 (without it, the manifest's, if that is for this machine)")
+    v.add_argument("--server-sha256", metavar="HEX",
+                   help="with --attest or --receipt: the server binary's sha256; without it a warning says that nothing was compared with it")
     v.add_argument("--allow-no-platform", action="store_true", help=argparse.SUPPRESS)
     v.add_argument("--save", metavar="DIR", help="with --attest: keep the evidence and nonce")
     v.add_argument("--receipt", metavar="FILE",

@@ -250,6 +250,9 @@ none); `--efi`, `--image-digest` and `--config` need evidence from the
 [bare-metal image](#the-bare-metal-image); `--snp-measurement` needs an SEV-SNP
 report; `--tdx-measurement` and `--rtmr` need a TD quote (`tdx`, `azure-tdx`), and
 on `tdx` `--rtmr` needs [`--tdx-measurement`](#what-an-unknown-launch-measurement-leaves-open) beside it.
+`tie verify` takes `--attest` or `--receipt` alone, not with `--url`, `--image` or
+`--model`, which are checks of their own, and refuses an option that nothing in
+the command would check.
 
 ### Azure's launch measurements
 

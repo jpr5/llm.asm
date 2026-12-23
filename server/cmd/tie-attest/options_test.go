@@ -6,6 +6,7 @@ package main
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -80,6 +81,44 @@ func TestOptionsNeverDropped(t *testing.T) {
 	} {
 		if code, out := runWith(t, os.Args[0], append(append([]string(nil), c.base...), c.more...)...); code != c.code || !strings.Contains(out, c.want) {
 			t.Errorf("%s %q: exit %d, want %d and %q:\n%s", c.what, c.more, code, c.code, c.want, out)
+		}
+	}
+}
+
+func TestTieOptionsNeverDropped(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("no python3")
+	}
+	model := filepath.Join(t.TempDir(), "model")
+	os.WriteFile(model, []byte("not the model"), 0o644)
+	rec := []string{"--receipt", testdata + "aws-snp-receipt-answer.json", "--evidence", testdata + "aws-snp-receipt-evidence.json"}
+	for _, c := range []struct {
+		args []string
+		code int
+		want string
+	}{
+		{append(rec, "--at", "2026-12-23"), 0, "\nverified\n"},
+		{append(rec, "--at", "2026-12-23", "--server-sha256", strings.Repeat("5a", 32)), 1, "FAIL measured server is the expected one"},
+		{append(rec, "--at", "2026-12-23", "--engine-sha256", strings.Repeat("5a", 32)), 1, "FAIL measured engine is the expected one"},
+		{append(rec, "--at", "2026-12-23", "--manifest", ""), 2, "--manifest is empty"},
+		{append(rec, "--at", "2026-12-23", "--pcr", ""), 2, "--pcr is empty"},
+		{append(rec, "--at", "2026-12-23", "--model", model), 2, "give --receipt alone: it does not check --model"},
+		{append(rec, "--save", "x"), 2, "--save needs --attest URL"},
+		{append(rec, "--insecure-tls"), 2, "--insecure-tls needs --attest URL"},
+		{append(rec, "--attest", "http://x"), 2, "give --attest or --receipt, not both"},
+		{[]string{"--attest", "http://127.0.0.1:1", "--model", model}, 2, "give --attest alone: it does not check --model"},
+		{[]string{"--attest", "http://127.0.0.1:1", "--url", "http://127.0.0.1:1", "--image", "x"}, 2, "it does not check --url or --image"},
+		{[]string{"--attest", "http://127.0.0.1:1", "--request", model}, 2, "--request needs --receipt FILE"},
+		{[]string{"--attest", "http://127.0.0.1:1", "--at", "2026-12-23"}, 2, "--at needs --receipt FILE"},
+		{[]string{"--attest", ""}, 2, "--attest is empty"},
+		{[]string{"--model", model, "--manifest", model, "--rerun"}, 2, "--rerun needs --image"},
+		{[]string{"--model", model, "--pcr", "4=aa"}, 2, "--pcr needs --attest URL or --receipt FILE"},
+		{[]string{"--manifest", model}, 2, "nothing to check"},
+		{nil, 2, "nothing to check"},
+	} {
+		if code, out := runWith(t, python, append([]string{"../../../scripts/tie", "verify"}, c.args...)...); code != c.code || !strings.Contains(out, c.want) {
+			t.Errorf("%q: exit %d, want %d and %q:\n%s", c.args, code, c.code, c.want, out)
 		}
 	}
 }

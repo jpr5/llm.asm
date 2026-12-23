@@ -9,16 +9,23 @@ null; one 1 GiB hugepage and root). Per case the engine alone, then the Go serve
   switch    TIE_EXACT=1 is the switch to exact mode in the GPU container (ENGINE_DEFAULT_MODE=fast, as its image has it):
             alone, beside ENGINE_ARGS=--exact, and for the engine by itself; beside --fast it is a stop
   other     any other failure (a model file that is not there): another status, and the server goes on trying
+  full      an answer ends when the context is full, whatever max_tokens says (finish_reason length, as with the CPU
+            engine: context - prompt + 1 tokens); a prompt longer than the context is a 400. --cpu ENGINE: the same
+            requests to the CPU engine, the same counts
 
 The models are small ones with random weights, written here: 96-wide heads, a file cut short, an architecture
 without a graph program, tensor types the kernels do not read; with --moe a mixture of experts asked for exact mode.
 """
 import argparse
+import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
 
 import numpy as np
 
@@ -34,6 +41,7 @@ def main():
     ap.add_argument("--server", required=True, type=os.path.abspath)
     ap.add_argument("--gpu", required=True, type=os.path.abspath)
     ap.add_argument("--moe", type=os.path.abspath)
+    ap.add_argument("--cpu", type=os.path.abspath, help="the CPU engine (build/asm-llm)")
     a = ap.parse_args()
     bad = 0
 
@@ -110,6 +118,40 @@ def main():
             log.seek(0)
             n = log.read().count("restarting engine")
         check("no model file: the server goes on trying", up and n >= 2, "%d restarts in 3 s" % n)
+
+        def usage(engine, args, asks):
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                port = s.getsockname()[1]
+            env = dict(os.environ, LISTEN="127.0.0.1:%d" % port, MODEL_PATH=good, ENGINE_PATH=engine, ENGINE_ARGS=args, CTX_LEN="512",
+                       SLOTS="1", WORKERS="1")
+            p = subprocess.Popen([a.server], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            out = []
+            try:
+                for _ in range(300):
+                    try:
+                        urllib.request.urlopen("http://127.0.0.1:%d/readyz" % port, timeout=5)
+                        break
+                    except (urllib.error.URLError, OSError):
+                        time.sleep(0.1)
+                for text, n in asks:
+                    body = json.dumps(dict(messages=[dict(role="user", content=text)], max_tokens=n, temperature=0)).encode()
+                    r = urllib.request.Request("http://127.0.0.1:%d/v1/chat/completions" % port, body, {"Content-Type": "application/json"})
+                    try:
+                        d = json.loads(urllib.request.urlopen(r, timeout=60).read())
+                        out.append((d["usage"]["prompt_tokens"], d["usage"]["completion_tokens"], d["choices"][0]["finish_reason"]))
+                    except urllib.error.HTTPError as e:
+                        out.append((e.code, json.loads(e.read())["error"]["code"]))
+            finally:
+                p.terminate()
+                p.wait(30)
+            return out
+        asks = [("Hi", 512), ("Hi", 5), ("Hi there", 512), ("abc " * 400, 5)]
+        got = usage(a.gpu, "--fast", asks)
+        n, m = got[0][0], got[2][0]
+        check("a full context ends the answer", got == [(n, 513 - n, "length"), (n, 5, "length"), (m, 513 - m, "length"), (400, "context_length_exceeded")], str(got))
+        if a.cpu:
+            check("the CPU engine: the same", usage(a.cpu, "--fast-prompt", asks) == got, str(got))
     print("refuse_test: %s" % ("%d FAILED" % bad if bad else "ok"))
     return 1 if bad else 0
 

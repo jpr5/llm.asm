@@ -168,7 +168,7 @@ section .text
 global engine_load, engine_init, engine_info, engine_generate
 global engine_slots, engine_start, engine_cancel, engine_step
 global engine_frame, engine_front
-global g_exact_ask, g_ple, g_ctx
+global g_exact_ask, g_ple, g_ctx, g_full
 
 %include "frames.inc"
 
@@ -913,10 +913,7 @@ engine_start:
     mov eax,GEN_BAD_REQUEST
     cmp byte [rel g_embed],0
     jne .why
-    mov eax,GEN_TOO_LONG
-    mov rcx,[rel g_ctx]                 ; the prompt leaves room for the answer
-    sub rcx,[rbx+GR_MAX_TOKENS]
-    jbe .r
+    mov rcx,[rel g_ctx]                 ; the longest prompt
     mov rdi,[rbx+GR_MSGS]
     mov rsi,[rbx+GR_NMSG]
     mov rdx,[rel g_ids]
@@ -1041,6 +1038,16 @@ gen_begin:
     mov byte [rel g_cancel],0
     mov qword [rel g_ngen],0
     mov qword [rel g_decode_ns],0
+    ; the answer ends at max_tokens or, as the CPU engines' does, when the
+    ; context is full: every position read, one token written after the last
+    mov rcx,[rel g_ctx]
+    sub rcx,[rel g_n]
+    inc rcx
+    mov rax,[rbx+GR_MAX_TOKENS]
+    cmp rax,rcx
+    seta [rel g_full]
+    cmova rax,rcx
+    mov [rel g_max],rax
     call plat_clock_ns
     mov r14,rax
     mov rax,[rel g_ops+LO_RESET]
@@ -1121,7 +1128,7 @@ engine_step:
     inc qword [rel g_ngen]
     mov rax,[rel g_ngen]
     mov r12d,GS_LENGTH
-    cmp rax,[rbx+GR_MAX_TOKENS]
+    cmp rax,[rel g_max]
     jae .finish
     mov rax,[rbx+GR_POLL]
     test rax,rax
@@ -1273,6 +1280,7 @@ g_fe:           resq 1                  ; the front end's table (front.inc)
 g_ple:          resq 2                  ; a second GGUF in host memory and its bytes (Qwen4), or 0
 g_req:          resq 1
 g_ngen:         resq 1
+g_max:          resq 1                  ; the request's tokens at most
 g_decode_ns:    resq 1
 g_chunk:        resq 1
 g_vocab:        resq 1
@@ -1290,5 +1298,6 @@ g_exact:        resb 1                  ; exact mode
 alignb 4
 g_exact_ask:    resd 1                  ; the host's word on the mode: 1 exact, 2 fast, 0 none
 g_cancel:       resb 1
+g_full:         resb 1                  ; g_max is the context's end, not max_tokens
 g_volta:        resb 1                  ; the GPU takes the sm70 pack
 g_on_es:        resb 1

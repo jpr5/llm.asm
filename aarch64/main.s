@@ -2878,6 +2878,7 @@ mode_settle:
         tbnz    x0, #63, 9f
         mov     x10, #0
 8:      STQ     x10, q8_exact
+        STQ     w10, draw_01                    // exact mode keeps tie-exact/0.1's draw
 9:      ldp     x19, x20, [sp, #16]
         ldp     x29, x30, [sp], #32
         ret

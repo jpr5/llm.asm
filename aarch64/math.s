@@ -73,6 +73,7 @@
         .global vec_add_avx2
         .global argmax_f32
         .global sample_top_p
+        .global draw_01
 
 // ----------------------------------------------------------------------------
 // (v0,v1) = fast_expf_avx2(v0,v1)            [8 x f32, lo = lanes 0..3]
@@ -1222,6 +1223,8 @@ argmax_f32:
 // Scales logits by 1/temp into probs, runs softmax_avx2, then samples with
 // xorshift64* either from the full CDF (1 - topp <= 1e-5) or from the
 // min-p-filtered CDF (keep p >= max_p * 1.0 * (1 - topp)). Returns token ID.
+// A token whose probability is 0 is never picked, except in exact mode
+// (draw_01 = 1), which keeps tie-exact/0.1's draw (as shared/math.asm).
 // ----------------------------------------------------------------------------
         .type sample_top_p, %function
 sample_top_p:
@@ -1282,6 +1285,8 @@ sample_top_p:
         ldr     s1, [x11, #36]                  // 2^-24
         fmul    s0, s0, s1                      // u
 
+        adrp    x12, draw_01
+        ldr     w12, [x12, :lo12:draw_01]
         fmov    s5, #1.0
         fsub    s5, s5, s8                      // 1 - topp
         ldr     s1, [x11, #40]                  // 1e-5
@@ -1329,7 +1334,9 @@ sample_top_p:
         mov     x10, x0
         fadd    s6, s6, s7
         fcmp    s6, s0
-        b.ge    30f                             // x86 jae (ordered >=)
+        b.gt    30f                             // u is in [0, kept sum): half-open intervals
+        b.ne    16f
+        cbnz    w12, 30f
 16:
         add     x0, x0, #1
         b       15b
@@ -1340,16 +1347,31 @@ sample_top_p:
 20:     // full CDF
         movi    d6, #0
         mov     x0, #0
+        mov     x10, #0                         // last token with a positive probability
 21:
         cmp     x0, x21
         b.hs    22f
         ldr     s7, [x20, x0, lsl #2]
+        cbnz    w12, 25f
+        fcmp    s7, #0.0
+        b.le    23f
+        mov     x10, x0
+        fadd    s6, s6, s7
+        fcmp    s6, s0
+        b.gt    30f
+        b       23f
+25:
         fadd    s6, s6, s7
         fcmp    s6, s0
         b.ge    30f
+23:
         add     x0, x0, #1
         b       21b
 22:
+        cbnz    w12, 24f
+        mov     x0, x10
+        b       30f
+24:
         sub     x0, x21, #1
 30:
         ldr     d8, [sp], #16
@@ -1358,6 +1380,11 @@ sample_top_p:
         ldp     x29, x30, [sp], #48
         ret
         .size sample_top_p, . - sample_top_p
+
+        .bss
+        .balign 4
+draw_01:        .skip 4                         // 1: exact mode (sample_top_p)
+        .text
 
 // ============================================================================
 // Constants: exact bit patterns copied from the x86 object (shared/math.asm).

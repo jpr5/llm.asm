@@ -229,6 +229,7 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends python3-numpy
           python3 scripts/test_math.py
+          python3 scripts/test_sampling_cdf.py
           make test-q4
           python3 scripts/test_math.py build/avx1/test_math
           python3 scripts/test_math.py build/fq0/test_math

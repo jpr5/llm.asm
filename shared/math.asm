@@ -99,6 +99,7 @@ global ssm_scan_head
 %endif
 global argmax_f32
 global sample_top_p
+global draw_01
 
 ; ----------------------------------------------------------------------------
 ; ymm0 = fast_expf_avx2(ymm0)
@@ -1460,7 +1461,10 @@ argmax_f32:
 ; r9 = top_k (0 or >= vocab disables top-k)
 ; Scales logits by 1/temp into probs, runs softmax_avx2, optionally keeps the
 ; top-k tokens, then applies optional top-p and samples with xorshift64*.
-; Returns sampled token ID.
+; Returns sampled token ID. A token whose probability is 0 is never picked, as
+; upstream has it (#338), except in exact mode (draw_01 = 1): tie-exact/0.1's
+; draw takes the first running sum >= u, else the last id, and its answers
+; have to come out again.
 ; ----------------------------------------------------------------------------
 sample_top_p:
     push    rbx
@@ -1660,7 +1664,10 @@ sample_top_p:
     mov     rdx, rax
     vaddss  xmm6, xmm6, xmm7
     vucomiss xmm6, xmm0
-    jae     .ret_rax
+    ja      .ret_rax                    ; u is in [0, kept sum): half-open intervals
+    jb      .cf_next
+    cmp     dword [rel draw_01], 0
+    jne     .ret_rax
 .cf_next:
     inc     rax
     jmp     .cdf_filt
@@ -1671,14 +1678,32 @@ sample_top_p:
 .full_cdf:
     vxorps  xmm6, xmm6, xmm6
     xor     eax, eax
+    cmp     dword [rel draw_01], 0
+    jne     .cdf_01
+    vxorps  xmm5, xmm5, xmm5
+    xor     edx, edx                    ; last token with a positive probability
 .cdf_lp:
+    cmp     rax, r14
+    jae     .ret_last
+    vmovss  xmm7, [r13 + rax*4]
+    vucomiss xmm7, xmm5
+    jbe     .cdf_next
+    mov     rdx, rax
+    vaddss  xmm6, xmm6, xmm7
+    vucomiss xmm6, xmm0
+    ja      .ret_rax
+.cdf_next:
+    inc     rax
+    jmp     .cdf_lp
+
+.cdf_01:
     cmp     rax, r14
     jae     .ret_end
     vaddss  xmm6, xmm6, [r13 + rax*4]
     vucomiss xmm6, xmm0
     jae     .ret_rax
     inc     rax
-    jmp     .cdf_lp
+    jmp     .cdf_01
 .ret_end:
     lea     rax, [r14 - 1]
 .ret_rax:
@@ -1688,6 +1713,10 @@ sample_top_p:
     pop     r12
     pop     rbx
     ret
+
+section .bss
+alignb 4
+draw_01:     resd 1                      ; 1: exact mode (sample_top_p)
 
 section .rodata
 align 32

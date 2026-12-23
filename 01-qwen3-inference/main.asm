@@ -190,7 +190,7 @@ extern argmax_f32
 extern softmax_avx2
 extern log_f64
 extern sys_mmap_anon
-extern sample_top_p
+extern sample_top_p, draw_01
 extern tp_init
 extern tp_shutdown
 extern tp_n_threads
@@ -1449,6 +1449,11 @@ mode_settle:
     jne     .set
     mov     dword [rel opt_kv], 1
 .set:
+    xor     eax, eax                    ; exact mode keeps tie-exact/0.1's draw
+    cmp     dword [rel opt_fast], 0
+    sete    al
+    or      eax, [rel opt_exq6]
+    mov     [rel draw_01], eax
     xor     eax, eax
     cmp     dword [rel opt_fast], 0
     setne   al

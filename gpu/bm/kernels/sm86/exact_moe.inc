@@ -530,7 +530,7 @@ k_x_rdots:
 ; exp_f64 (shared/math.asm): k = rint(x log2e), r = fma(-k, ln2_hi, x),
 ; r = fma(-k, ln2_lo = 0, r), p = 1/10!, p = fma(p, r, c) for c = 1/9! ..
 ; 1/3!, 1/2, 1, 1, then p 2^k (the exponent field k + 1023, the 64-bit shift
-; of the integer)
+; of the integer), x held to +-708
 ; ----------------------------------------------------------------------------
 %define XD_LOG2E_LO 0x652b82fe
 %define XD_LOG2E_HI 0x3ff71547
@@ -564,6 +564,17 @@ k_x_rdots:
 %define XDS CTRL_WR(5, 2)
 %macro XDW 0
     S_NOP               CTRL_WAIT(32, 2)
+%endmacro
+; XDRANGE: x (R64, R65) held to about -708 .. 708, a NaN kept: past there 2^k has
+; no exponent field, and the result, rounded to binary32 or 1 added to it, is
+; that of exp's ends (0, +inf). R66, R67, P0 used
+%macro XDRANGE 0
+    S_LOP3_I            R66, R65, 0x7fffffff, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R67, R65, 0x80000000, LOP3_AND, CTRL_ALU(6)
+    S_IADD3_I           R66, R66, -0x40862001, RZ, CTRL_ALU(1)         ; |x| >= 708 + 2^-10, not a NaN
+    S_LOP3_I            R67, R67, 0x40862000, LOP3_OR, CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_LT, P0, R66, (0x7ff00001 - 0x40862001), CTRL_YLD(13)
+    S_SEL_R             R65, R67, R65, P0, CTRL_ALU(6)
 %endmacro
 ; XDHORNER c_lo, c_hi: p (R68) = fma(p, r (R66), c)
 %macro XDHORNER 2
@@ -746,6 +757,7 @@ k_x_route:
     S_FSUB_R            R32, R48, R32, CTRL_ALU(6)             ; fl(l_j - l_0)
     S_F2F_F64_F32       R64, R32, XDS                          ; x
     XDW
+    XDRANGE
     XDC                 R70, XD_LOG2E_LO, XD_LOG2E_HI
     S_DMUL              R72, R64, R70, XDS
     XDW

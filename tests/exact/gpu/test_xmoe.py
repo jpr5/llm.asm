@@ -281,7 +281,7 @@ def t_gate(K, L, rng):
     import ctypes
     L.ref_exp.restype, L.ref_exp.argtypes = ctypes.c_double, [ctypes.c_double]
     ok = True
-    for M, B, big in [(256, 3, 1), (768, 2, 30), (512, 4, 200)]:
+    for M, B, big in [(256, 3, 1), (768, 2, 30), (512, 4, 200), (256, 12, 1500)]:      # the last: past the ends of exp's range
         w = (rng.standard_normal(M) * big / 16).astype(np.float32)
         x, a0, a3, o = (rng.standard_normal((B, M)).astype(np.float32) for _ in range(4))
         mem = xemu.Memory()
@@ -348,6 +348,8 @@ def t_route(K, L, rng):
         if B > 1:                                       # NaN is -inf, -0 is +0, a tie at zero
             l[1] = -np.abs(l[1])
             l[1, 1], l[1, 3], l[1, 6] = np.nan, -0.0, 0.0
+        if B > 2:                                       # weights past the end of exp's range: 0
+            l[2, :3] = np.sort(l[2, :3]) * 1000 + 1500
         mem = xemu.Memory()
         O = mem.put(np.full((B, 2 * used + 2), 0xA5A5A5A5, np.uint32))
         p = (xemu.Params().q(0x160, O).q(0x168, mem.put(l)).d(0x178, E).d(0x180, used).d(0x188, 2 * used + 2))

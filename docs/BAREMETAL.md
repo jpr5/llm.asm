@@ -110,7 +110,7 @@ exists even if the platform's own console does not come up.
 | `allow_unprotected_memory` | off | `1`: serve even when memory protection could not be set up, with a warning ([Memory protection](#memory-protection)); `TIE_ALLOW_UNPROTECTED_MEMORY` in the user data wins over it |
 | `tcp_peer_conns` | 16 | the TCP per-peer cap: connections (handshakes included) one client address may hold of the 32, 1 to 32; anything else keeps 16 with a console note ([Settings from the user data](#settings-from-the-user-data)); `TIE_TCP_PEER_CONNS` in the user data wins over it |
 | `allow_unprotected_tcp` | off | `1`: no TCP per-peer cap, with a warning; `TIE_ALLOW_UNPROTECTED_TCP` in the user data wins over it |
-| `model_sha256`, `model_crc`, `engine_version`, `engine_commit` | none | what a [replay receipt](RECEIPTS.md#the-models-fingerprint) says of the image; `scripts/dist/raw-image.sh` writes them |
+| `model_sha256`, `model_crc`, `engine_version`, `engine_commit` | none | what a [replay receipt](RECEIPTS.md#the-models-fingerprint) says of the image; `scripts/dist/raw-image.sh` and `scripts/gpu/image.sh` write them |
 | `verify` | on | `off`: no [model check](#the-model-check); the model loads without being compared with its check file |
 
 HTTP routes: `GET /healthz`, `GET /readyz` (`ready`, or `ready; no memory protection: WHAT`

@@ -148,6 +148,23 @@ an A10G, Qwen3-4B reads 4,096 tokens in 2.24 s, against 0.8 s.
 What was measured: docs/GPU-OPS.md, "Exact mode over HTTP" and "Exact attention
 for long prompts".
 
+Replay receipts ([docs/RECEIPTS.md](../docs/RECEIPTS.md)): in exact mode
+`"receipt": true` in a chat request gives the CPU images' receipt, in the
+container and in the no-OS image.  A GPU receipt replays on a CPU server, and a
+CPU server's on a GPU.  They are the CPU forms' own code: the Go server's, and
+the platform's (`x86/baremetal/platform/receipt.asm`).  The engine gives them
+the prompt's token ids and says that it runs in exact mode.  The model's
+fingerprint is in `LLM.CFG`, written with the image, so a boot takes no longer.
+`make test-gpu-receipt` checks both forms without a GPU.
+
+Run on an A10G (AWS g5.xlarge, NVIDIA's driver 610.43.02 for the container,
+December 23, 2026) with Qwen3-4B and Qwen3.5-4B Q4_K_M, against an exact CPU
+server on an Intel m7i.xlarge: for five fixed requests per model both GPU forms
+gave the CPU server's receipts, except `created` and the context length.  Six
+receipts per model made on the CPU server replayed on each GPU form, and six
+made on each GPU form replayed on the CPU server.  The container's first receipt also waits while the
+server hashes the model file: 1.8 s and 2.0 s there, once per start.
+
 Requests run one at a time; the platform's API queues the rest (`queue=`).
 `/v1/rerank` runs on every model with Qwen3's vocabulary (it is made for
 Qwen3-Reranker), `/v1/embeddings` on Qwen3-Embedding alone, which answers
@@ -381,7 +398,7 @@ no-OS image:
   back to an earlier position, so each group reads the shared prefix again.
   POINT (`/v1/embeddings`) runs on an embedding model.
 - TOKEN frames carry each token's id and bytes; PROMPT frames the prompt's ids
-  when they are asked for.
+  when they are asked for (receipts).
 - CANCEL and EOF are polled between tokens and between prompt chunks
   (`GR_POLL`); the fatal errors (version, length, truncated frame, any frame
   but CANCEL during a request) end the worker with status 5, as the CPU

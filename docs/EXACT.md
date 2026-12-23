@@ -258,7 +258,7 @@ The requests: a short prompt, a conversation (an old answer in the prompt), code
 make exact-answers URL=http://localhost:8080
 ```
 
-asks a running server in exact mode the requests of the model it runs, compares, and prints pass or fail for the family (exit status 1: an answer differs). The server names its arithmetic version and its model file. Answers of another version are not compared (exit status 2). A GPU engine gives neither receipts nor log-probabilities, so there the text, the counts and the finish reason are compared, and you name the model: `ANSWERS_OPTS="--model qwen3-4b-q4_k_m"`. A no-OS GPU image does not name its version either: add `--arithmetic tie-exact/0.1`, which is then your word. To run every model found in a directory, one server after the other:
+asks a running server in exact mode the requests of the model it runs, compares, and prints pass or fail for the family (exit status 1: an answer differs). The server names its arithmetic version and its model file. Answers of another version are not compared (exit status 2). The no-OS images and the GPU engines give no log-probabilities, so there the token ids and the text are compared.  An engine without receipts (the Apple GPU's, and an embedding model on an NVIDIA GPU) does not name its model file: you name it, `ANSWERS_OPTS="--model qwen3-4b-q4_k_m"`, and for a chat the text, the counts and the finish reason are compared.  A server that gives neither a receipt nor its version needs `--arithmetic tie-exact/0.1` too, which is then your word. To run every model found in a directory, one server after the other:
 
 ```bash
 tests/exact/answers.py run --server build/server/server --engine build/asm-llm --engine35 build/asm-llm-qwen35 --models DIR

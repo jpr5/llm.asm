@@ -66,7 +66,7 @@ scripts/tie build model.gguf --name NAME --base REPO@COMMIT --license FILE --att
 scripts/tie verify --attest https://your-server
 ```
 
-**Receipts: proof of what it said.**  Add `"receipt": true` to a chat request in exact mode, and the answer comes with a small record: fingerprints of the model file, the prompt and the answer, and every setting used.  Anyone with the same model can replay it later and get the same bytes.  Receipts work on the CPU engines.
+**Receipts: proof of what it said.**  Add `"receipt": true` to a chat request in exact mode, and the answer comes with a small record: fingerprints of the model file, the prompt and the answer, and every setting used.  Anyone with the same model can replay it later and get the same bytes.  Receipts work on CPUs and on NVIDIA GPUs, and one made on either replays on the other.
 
 ```bash
 scripts/tie replay answer.json request.json --url http://localhost:8080

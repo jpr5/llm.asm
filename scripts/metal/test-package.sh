@@ -61,6 +61,7 @@ if [ "$r" != 0 ]; then
     cat "$T/out"
     { [ "$r" = 1 ] && [ "${NO_GPU:-}" = ok ] && grep -q "GPU cannot run the kernels" "$T/out"; } || fail "tie-metal (exit $r)"
     says 1 'GPU cannot run the kernels' "$D/bin/tie-serve" "$MODEL"
+    echo "NOT RUN: no answer was made: this Mac's GPU can't run the kernels. Run this test on this very archive on a Mac with an M5"
     exit 0
 fi
 ok "tie-metal: $(tail -1 "$T/out")"

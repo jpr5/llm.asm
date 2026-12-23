@@ -26,7 +26,7 @@ curl -fL --remote-name-all https://github.com/jpr5/llm.asm/releases/download/$V/
 shasum -a 256 -c $F.tar.gz.sha256 && tar xzf $F.tar.gz && $F/bin/tie-serve qwen3-4b-q4_k_m
 ```
 
-That finds the newest release, downloads it (4 MB), checks it, and starts the server on
+That finds the newest release, downloads it (4 MB), checks that it arrived whole, and starts the server on
 `http://127.0.0.1:8080`. The first start downloads the model (2.5 GB) into the
 folder and checks it; later starts use that file. Ctrl-C stops the server. In a
 second window:
@@ -42,8 +42,29 @@ curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' \
   `TIE_EXACT=1`. Everything else is the server's own ([settings](../server/README.md)).
 - **To remove it,** delete the folder. Nothing is installed and nothing outside it
   is written.
-- **The signature** (cosign, as for every release file): download
-  `$F.tar.gz.sigstore.json` too, then [verify it](DISTRIBUTION.md#what-a-user-runs-to-verify).
+
+### Checking who made it
+
+The `.sha256` lies beside the archive on the same page, so it shows that the
+download is whole, not who made it: whoever could replace one could replace both.
+The signature shows who. To check it before you run anything, paste this in place
+of the last line above. It takes cosign 3.1.3 or newer (`brew install cosign`), or
+2.6.5 or newer of the 2.x line: [older ones](https://github.com/sigstore/cosign/security/advisories/GHSA-fx35-mq7g-6g98)
+can be made to accept a file somebody else signed.
+
+```bash
+curl -fLO https://github.com/jpr5/llm.asm/releases/download/$V/$F.tar.gz.sigstore.json
+cosign verify-blob $F.tar.gz --bundle $F.tar.gz.sigstore.json \
+  --certificate-identity https://github.com/jpr5/llm.asm/.github/workflows/release.yml@refs/tags/$V \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com &&
+  tar xzf $F.tar.gz && $F/bin/tie-serve qwen3-4b-q4_k_m
+```
+
+`Verified OK` means that the release workflow of this repository made this very
+file for tag `$V`, and a public log has the signature. It does not say that the source at that
+tag is good: that is for you to read, or to trust us with. The archive holds the
+sha256 of each model `tie-serve` downloads by name, so the model is checked by way of
+the same signature. A model file of your own is not.
 
 ### Which Macs
 
@@ -68,8 +89,8 @@ approved. TIE has no Apple signature, so:
 | with `curl` | it has no mark, and TIE runs |
 | with a browser | it is marked. Finder and `tar` both pass the mark on to the programs, and macOS stops `tie-metal` with a warning |
 
-So use the commands above. What shows that the file is ours is the checksum and
-the cosign signature, not the missing mark. Seen on macOS 27.2.1; Finder's part
+So use the commands above. The missing mark says nothing about the file: what shows
+that it is ours is the [signature](#checking-who-made-it). Seen on macOS 27.2.1; Finder's part
 on macOS 26.7.3.
 
 ## Form

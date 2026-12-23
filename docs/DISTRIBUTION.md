@@ -388,6 +388,9 @@ buildx attestations:
 the `.sigstore.json` bundle. The checksum shows that the download is whole. Only
 the signature shows that this repository's release workflow made the file, so
 without the bundle the check fails (`CHECKSUM_ONLY=1` for an image you built).
+Use cosign 3.1.3 or newer, or 2.6.5 or newer of the 2.x line:
+[older ones](https://github.com/sigstore/cosign/security/advisories/GHSA-fx35-mq7g-6g98)
+can be made to accept a file somebody else signed.
 Without a checkout:
 
     cosign verify-blob --bundle FILE.sigstore.json FILE \

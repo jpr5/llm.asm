@@ -1,11 +1,12 @@
 ; ============================================================================
 ; kernels/sm86/sm120_args.inc - SM120's own rows' predicates and argument
 ; writers (ops_pack.asm, %ifdef SASS_SM120): upstream's Blackwell build of
-; the qwen35 engine has no IMMA K-quant GEMMs, so a chunk's Q4_K GEMMs on
-; the GGUF blocks take k_gemm_q4k_hmma_sm86 on the f32 rows, as its own
-; host_graph.asm does on SM120 (.try_q4k)
+; the qwen35 engine has no IMMA K-quant GEMMs, so a chunk's Q4_K, Q5_K and
+; Q6_K GEMMs on the GGUF blocks take k_gemm_q4k_hmma_sm86, _q5k_ and _q6k_ on
+; the f32 rows, as its own host_graph.asm does on SM120 (.try_q4k, .try_q5k,
+; .try_q6k)
 ; ============================================================================
-extern q35_k_gemm_q4k_hmma_sm86
+extern q35_k_gemm_q4k_hmma_sm86, q35_k_gemm_q5k_hmma_sm86, q35_k_gemm_q6k_hmma_sm86
 
 ; one matrix, M % 64, K % 256, 16-byte aligned rows, 16 rows or more. The
 ; kernel reads c0[0x180] (M) only as the output's row stride (its epilogue),

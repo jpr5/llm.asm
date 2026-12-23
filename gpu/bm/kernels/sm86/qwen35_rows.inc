@@ -58,6 +58,8 @@ ROW OP_MATMUL, WT_Q8_0, LQ, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_k256_m, 0, q3
 ; SM120: a chunk's Q4_K GEMM on the GGUF blocks, as upstream's Blackwell
 ; qwen35 does (sm120_args.inc), with the output's row stride (LDY)
 ROW OP_MATMUL, WT_Q4_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_hmma120, 0, q35_k_gemm_q4k_hmma_sm86, 122, 0x4000, 128, 1, q_hmma120, 0, 17, 4096
+ROW OP_MATMUL, WT_Q5_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_hmma120, 0, q35_k_gemm_q5k_hmma_sm86, 126, 0x4000, 128, 1, q_hmma120, 0, 17, 4096
+ROW OP_MATMUL, WT_Q6_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_hmma120, 0, q35_k_gemm_q6k_hmma_sm86, 126, 0x4000, 128, 1, q_hmma120, 0, 17, 4096
 %endif
 ROW OP_MATMUL, WT_Q4_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_ldy_m, 0, q35_k_gemv_q4k_1w, 48, 0x400, 128, 1, q_gemv_q4k, 0, 9, 4096
 ROW OP_MATMUL, WT_Q5_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_k256_m, 0, q35_k_gemv_q5k_1w, 64, 0x400, 128, 1, q_gemv_q5k, 0, 9, 4096

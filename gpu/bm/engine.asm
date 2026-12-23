@@ -161,7 +161,7 @@
 extern GPU_FAMILY
 extern plat_alloc, plat_alloc_low, plat_stack_alloc, plat_clock_ns, pt_set
 extern kputs, kputc, kputu, kputx
-extern sample_top_p, softmax_avx2, argmax_f32, log_f64
+extern sample_top_p, all_finite, softmax_avx2, argmax_f32, log_f64
 extern fe_base, fe_q35
 
 section .text
@@ -1100,6 +1100,8 @@ engine_step:
     cmp byte [rel g_cancel],0
     jne .finish
     mov r13d,[rel g_tok]
+    cmp r13d,-1                         ; the logits were not finite: no token
+    je .not_finite
     mov r12d,GS_STOP
     mov rax,[rel g_fe]
     mov rcx,[rax+FE_DATA]
@@ -1155,7 +1157,21 @@ engine_step:
     add [rel g_decode_ns],rax
     mov eax,1
     jmp .ret
+.not_finite:
+    mov r12d,GS_CANCELLED
+    call .end
+    mov dword [rbx+GR_STATUS],GEN_NOT_FINITE
+    jmp .idle
 .finish:
+    call .end
+.idle:
+    xor eax,eax
+.ret:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.end:
     mov [rbx+GR_STOP],r12
     mov rax,[rel g_ngen]
     mov [rbx+GR_NGEN],rax
@@ -1164,12 +1180,6 @@ engine_step:
     mov dword [rbx+GR_STATUS],GEN_OK
     mov dword [rbx+GR_DONE],1
     mov qword [rel g_req],0
-.idle:
-    xor eax,eax
-.ret:
-    pop r13
-    pop r12
-    pop rbx
     ret
 .frame:
     pop r13
@@ -1179,7 +1189,8 @@ engine_step:
 
 ; sample_tok() -> eax: the next token drawn from the logits of the last
 ; position, copied out of VRAM, with TIE's CPU engine's sampler and this
-; request's temperature, top-p and generator state
+; request's temperature, top-p and generator state; -1 when a logit is not
+; finite, as the kernels' argmax says it (docs/EXACT.md)
 sample_tok:
     sub rsp,8
     call fetch_logits
@@ -1188,12 +1199,32 @@ sample_tok:
     mov rdx,[rel g_fe]                  ; over the ids the engine can generate
     mov rdx,[rdx+FE_DATA]
     mov edx,[rdx+FI_LIMIT]
+    call logits_ok
+    jz .bad
     movss xmm0,[rel g_temp]
     movss xmm1,[rel g_topp]
     lea rcx,[rel g_rng]
     xor r9d,r9d                         ; no top-k, as TIE's CPU engine
     call sample_top_p
     add rsp,8
+    ret
+.bad:
+    mov eax,-1
+    add rsp,8
+    ret
+
+; logits_ok(rdi = f32s, edx = count) -> ZF set when one is infinite or a NaN;
+; keeps rdi, rsi, rdx
+logits_ok:
+    push rdi
+    push rsi
+    push rdx
+    mov esi,edx
+    call all_finite
+    pop rdx
+    pop rsi
+    pop rdi
+    test eax,eax
     ret
 
 ; engine_generate(rdi = request) -> GEN_*: the console's call, start then step

@@ -481,6 +481,7 @@ frame_step:
 
     ; SCORE: every candidate's first id from these logits
     call score_prep
+    jc .not_finite
     mov r15d,r12d
 .first:
     cmp r15d,[rel g_nmarks]
@@ -516,12 +517,16 @@ frame_step:
     jc .cancelled
 .more:
     mov byte [rel g_moved],1
-.c: mov rcx,[rel g_ids]
-    mov edi,[rcx+r15*4]
-    mov rax,[rel g_ops+LO_STEP]
+.c: mov rdi,[rel g_ids]                 ; read as the prompt is, on its rows: nothing
+    lea rdi,[rdi+r15*4]                 ; here is generated text (docs/EXACT.md)
+    mov esi,1
+    call run_ids
+    jc .cancelled
+    mov rax,[rel g_ops+LO_HEAD]
     call call_es
     inc qword [rel g_npr]
     call score_prep
+    jc .not_finite
     inc r15d
     mov rcx,[rel g_ids]
     mov edi,[rcx+r15*4]
@@ -562,6 +567,10 @@ frame_step:
     call call_es
     test rax,rax
     jnz .gone
+    mov rdi,[rel g_lhost]
+    mov edx,[rel g_vocab]
+    call logits_ok
+    jz .not_finite
     mov rdx,[rel g_vec]                 ; HIDDEN {u32 group, mark, dim, position, f32s}
     mov eax,[rel g_gidx]
     mov [rdx],eax
@@ -609,6 +618,9 @@ frame_step:
     cmove ecx,eax
     mov eax,GS_STOP
     jmp .fin
+.not_finite:                            ; no score, no vector: the request ends
+    mov dword [rel g_fstat],GEN_NOT_FINITE
+    jmp .cancelled
 .gone:
     lea rdi,[rel s_no_vec]
     call kputs
@@ -626,7 +638,9 @@ frame_step:
     sub rax,[rel g_t0]
     mov [rbx+GR_PREFILL_NS],rax
     mov qword [rbx+GR_DECODE_NS],0
-    mov dword [rbx+GR_STATUS],GEN_OK
+    xor eax,eax                         ; GEN_OK
+    xchg eax,[rel g_fstat]
+    mov [rbx+GR_STATUS],eax
     mov dword [rbx+GR_DONE],1
     mov dword [rel g_kind],0
     mov qword [rel g_req],0
@@ -718,12 +732,17 @@ fetch_logits:
 ; score_prep(), score_lp(edi = id) -> xmm0: main.asm's rs_prep and rs_lp.
 ; ln p(t) = (logit[t] - the largest) + ln of the largest's probability, over
 ; the ids the engine can generate
-score_prep:
+score_prep:                             ; CF set: a logit is not finite
     push rbx
     call fetch_logits
     mov rcx,[rel g_fe]
     mov rcx,[rcx+FE_DATA]
     mov ebx,[rcx+FI_LIMIT]
+    mov rdi,[rel g_lhost]
+    mov edx,ebx
+    call logits_ok
+    stc
+    jz .r
     mov rsi,[rel g_lhost]
     mov rdi,[rel g_probs]
     mov ecx,ebx
@@ -742,7 +761,8 @@ score_prep:
     vcvtss2sd xmm0,xmm0,xmm0
     call log_f64
     vmovsd [rel g_logz],xmm0
-    pop rbx
+    clc
+.r: pop rbx
     ret
 score_lp:
     mov rax,[rel g_lhost]
@@ -762,6 +782,7 @@ s_no_vec:       db "gpu engine: the embedding could not be read back from the GP
 
 section .bss
 alignb 8
+g_fstat:        resq 1                  ; the running SCORE's or POINT's GEN_* at its end
 g_text:         resq 1                  ; a CHAT segment, NUL-terminated
 g_frame:        resq 1                  ; the payload GR_BUILD writes
 g_run:          resq 1                  ; a group: the prefix and its ids

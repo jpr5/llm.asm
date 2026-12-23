@@ -13,18 +13,25 @@
 ; The blob speaks upstream's bm_env (the loader's table: GGUF in memory, the
 ; five GPU data-path calls, console, and hooks of upstream's OS, which are
 ; no-ops here) and fills upstream's model-agnostic hal/llm_ops.inc table:
-; reset, encode, decode_piece, prefill, greedy_head, decode_step. The chat
-; template (ChatML with the model's own special ids), the request loop,
-; streaming, cancel and timing are this file's, as for TIE's other engines;
+; reset, prefill, greedy_head, decode_step (its encode and decode_piece are
+; not used). Token ids and chat templates are the front end's
+; (gpu/bm/front.asm: the CPU engine's own tokenizers), the request loop,
+; streaming, cancel and timing this file's, as for TIE's other engines;
 ; the HTTP API, auth and limits are TIE's platform, unchanged.
 ;
+; A request is a conversation (engine_start: the no-OS platform's API) or a
+; frame of the worker protocol (engine_frame, frames.inc: the container's
+; worker, and SCORE and POINT, which the API builds as frames too: rerank and
+; embeddings).
+;
 ; Two model engine blobs, both speaking those two tables: the op runtime
-; (Qwen3 dense, Qwen3.5), and upstream's Qwen3.5 engine (00-engine/
-; baremetal/qwen35 with the qwen35 host code and kernels/<isa>/qwen35-moe)
-; for the Qwen3.5 files no graph program serves yet (qwen35moe, and
-; projections of types the op runtime's pack has no rows for). engine_init
+; (every family with a graph program: gpu/bm/runtime/ops/families), and
+; upstream's Qwen3.5 engine (00-engine/baremetal/qwen35 with the qwen35 host
+; code and kernels/<isa>/qwen35-moe) for the Qwen3.5 files no program serves
+; (projections of types the op runtime's pack has no rows for). engine_init
 ; loads the op runtime and asks it (ops_probe) whether a program serves
-; the GGUF; if none does, the same memory takes upstream's engine instead.
+; the GGUF; if none does, the same memory takes upstream's engine for a
+; Qwen3.5 file, and any other is refused.
 ;
 ; Sampling: temperature 0 is greedy, the GPU's own argmax (llm_ops returns
 ; it). Above 0 the logits of the last position (VRAM, written by the model
@@ -42,9 +49,11 @@
 ; Requests run one at a time (one slot): the platform's API queues the others
 ; (queue= in LLM.CFG) and starts each when the slot is free.
 ;
-; Not yet: SCORE / POINT (embeddings, rerank: the API answers that the route
-; is not served, as for an engine without a vocabulary), structured output
-; (refused with a clear error).
+; An embedding model (Qwen3-Embedding) answers POINT alone: its program ends
+; in a vector, not in logits. Every other model answers GENERATE and SCORE.
+;
+; Not yet: structured output (refused with a clear error), hidden vectors of a
+; model that is not an embedding model.
 ;
 ; Exact mode (docs/EXACT.md: the CPU engines' bytes; docs/GPU-OPS.md, "Exact
 ; mode"): --exact in engine=, or TIE_EXACT=1 in the user data
@@ -54,6 +63,7 @@
 ; ============================================================================
 %include "bm.inc"
 %include "family.inc"
+%include "front.inc"
 
 %ifndef GPU_FAMILY
 %error "GPU_FAMILY names the family table (scripts/gpu/bm.sh)"
@@ -72,6 +82,9 @@
 %endif
 %ifndef BLOB_MODE
 %error "BLOB_MODE (the op runtime's ops_mode) comes from scripts/gpu/bm.sh"
+%endif
+%ifndef BLOB_DUMP
+%error "BLOB_DUMP, BLOB_IMEND, BLOB_PLE and BLOB_PLE_SIZE (the op runtime's) come from scripts/gpu/bm.sh"
 %endif
 %ifndef BLOB2_FILE
 %error "BLOB2_FILE, BLOB2_TEXT_END and BLOB2_* (upstream's Qwen3.5 engine) come from scripts/gpu/bm.sh"
@@ -114,12 +127,6 @@
 %define LO_STEP         40
 %define LI_NAME         0
 %define LI_CTX_MAX      24
-%define LI_IM_START     48
-%define LI_IM_END       52
-%define LI_THINK_S      56
-%define LI_THINK_E      60
-%define LI_FLAGS        68
-%define LIF_QWEN3_TPL   2               ; think on: nothing after "assistant\n"
 %define LI_SIZE         128
 ; upstream's m3/m3_env.inc blob header
 %define BH_MAGIC        0
@@ -144,12 +151,16 @@
 extern GPU_FAMILY, efi_open
 extern plat_alloc, plat_alloc_low, plat_stack_alloc, plat_clock_ns, pt_set
 extern kputs, kputc, kputu, kputx
-extern sample_top_p
+extern sample_top_p, softmax_avx2, argmax_f32, log_f64
+extern fe_base, fe_q35
 
 section .text
 global engine_load, engine_init, engine_info, engine_generate
 global engine_slots, engine_start, engine_cancel, engine_step
-global g_exact_ask
+global engine_frame, engine_front
+global g_exact_ask, g_ple, g_ctx
+
+%include "frames.inc"
 
 ; engine_load(rdi = env) -> LOAD_WHOLE, or negative: the family reads its
 ; firmware while the firmware's services exist
@@ -319,6 +330,10 @@ engine_init:
     call kputs
     cmp qword [rel g_gguf],0
     je .no_model
+    ; the tokenizer and the chat template, before the GPU is touched
+    call front_init
+    test rax,rax
+    jnz .fail
     ; 1. the engine's stack (upstream's driver and engine were written for
     ;    a larger one than the platform's), then the GPU
     mov edi,ES_STACK
@@ -364,6 +379,10 @@ engine_init:
     je .probe
     mov dword [r13+BLOB_MODE],PM_EXACT
 .probe:
+    mov rax,[rel g_ple]                 ; Qwen4's second file, in host memory
+    mov [r13+BLOB_PLE],rax
+    mov rax,[rel g_ple+8]
+    mov [r13+BLOB_PLE_SIZE],rax
     call fill_env
     mov rax,r13
     add rax,BLOB_PROBE
@@ -373,7 +392,14 @@ engine_init:
     jz .loaded
     cmp byte [rel g_exact],0            ; upstream's engine has no exact mode
     jne .no_exact
-    ; none: upstream's Qwen3.5 engine in the same memory, from zero
+    ; none: upstream's Qwen3.5 engine in the same memory, from zero (for a
+    ; Qwen3.5 file; it reads no other)
+    lea rax,[rel fe_q35]
+    cmp rax,[rel g_fe]
+    jne .no_program
+    mov rax,[rax+FE_DATA]
+    cmp dword [rax+FI_KIND],0
+    jne .no_program
     lea rdi,[rel s_fallback]
     call kputs
     mov rdi,r13
@@ -417,23 +443,62 @@ engine_init:
     call call_es                        ; GGUF parse, weights to the GPU, graph
     cmp qword [rel g_ops+LO_STEP],0
     je .no_ops
+    ; the op runtime ends a turn it cannot go on with (a GPU timeout) by the
+    ; id of <|im_end|>, which only ChatML has: the model's own end token
+    cmp qword [rel g_text_end],BLOB_TEXT_END
+    jne .info
+    mov rax,[rel g_fe]
+    mov rax,[rax+FE_DATA]
+    mov eax,[rax+FI_EOS1]
+    mov rcx,[rel g_blob]
+    mov [rcx+BLOB_IMEND],eax
+.info:
     lea rdi,[rel g_info]
     mov rax,[rel g_ops+56]              ; get_info
     call call_es
-    ; prompt buffer: the context's tokens
     mov rax,[rel g_info+LI_CTX_MAX]
     mov [rel g_ctx],rax
-    lea rdi,[rax*4+4096]
+    ; the prompt's ids (a frame's at most: one a byte), one group's of a SCORE
+    ; or POINT, a CHAT segment's text, a frame of the API's
+    mov edi,FRAME_MAX * 4 + 4096
     call plat_alloc
     test rax,rax
     jz .no_mem
     mov [rel g_ids],rax
+    mov rdi,[rel g_ctx]
+    lea rdi,[rdi*4+4096]
+    call plat_alloc
+    test rax,rax
+    jz .no_mem
+    mov [rel g_run],rax
+    mov edi,FRAME_MAX + 4096
+    call plat_alloc
+    test rax,rax
+    jz .no_mem
+    mov [rel g_text],rax
+    mov edi,FRAME_MAX + 4096
+    call plat_alloc
+    test rax,rax
+    jz .no_mem
+    mov [rel g_frame],rax
     ; the sampler's buffers: the logits' copy in coherent system memory (the
     ; copy engine writes it), the probabilities in host memory
     mov rax,[rel g_blob]
     add rax,[rel g_sym_vocab]
     mov rax,[rax]
     mov [rel g_vocab],rax
+    ; a head whose output is not a number per token is an embedding model's
+    mov rcx,[rel g_fe]
+    mov rcx,[rcx+FE_DATA]
+    mov ecx,[rcx+FI_VOCAB]
+    cmp rax,rcx
+    setne [rel g_embed]
+    lea rdi,[rax*4+4096]
+    call plat_alloc
+    test rax,rax
+    jz .no_mem
+    mov [rel g_vec],rax
+    mov rax,[rel g_vocab]
     lea rdi,[rax*4+4095]
     and rdi,-4096
     mov esi,2
@@ -485,6 +550,9 @@ engine_init:
 .no_exact:
     lea rdi,[rel s_no_exact]
     jmp .say
+.no_program:
+    lea rdi,[rel s_no_program]
+    jmp .say
 .no_mem:
     lea rdi,[rel s_no_mem]
 .say:
@@ -497,6 +565,49 @@ engine_init:
     pop r13
     pop r12
     pop rbx
+    ret
+
+; front_init() -> rax 0 with g_fe set, or -1 (said why): the CPU engine's
+; default build reads the file, or its Qwen3.5 build does
+front_init:
+    push rbx
+    lea rbx,[rel fe_base]
+    mov rdi,[rel g_gguf]
+    mov rsi,[rel g_gguf_len]
+    call [rbx+FE_INIT]
+    test rax,rax
+    jz .ok
+    push rax
+    push rax
+    lea rbx,[rel fe_q35]
+    mov rdi,[rel g_gguf]
+    mov rsi,[rel g_gguf_len]
+    call [rbx+FE_INIT]
+    pop rdi
+    pop rdi
+    test rax,rax
+    jz .ok
+    mov rbx,rax
+    push rdi
+    push rdi
+    lea rdi,[rel s_no_front]
+    call kputs
+    pop rdi
+    pop rdi
+    call kputs                          ; each build's reason
+    mov rdi,rbx
+    call kputs
+    mov rax,-1
+    jmp .r
+.ok:
+    mov [rel g_fe],rbx
+    xor eax,eax
+.r: pop rbx
+    ret
+
+; engine_front() -> rax: the front end's table (the worker's READY)
+engine_front:
+    mov rax,[rel g_fe]
     ret
 
 ; fill_env: upstream's bm_env from the family table and this file's hooks
@@ -538,8 +649,10 @@ fill_env:
     mov [rdi+QE_NET_POLL_RX],rax
     lea rax,[rel g_ops]
     mov [rdi+QE_LLM_OPS],rax
-    mov qword [rdi+QE_PLE_BASE],0
-    mov qword [rdi+QE_PLE_SIZE],0
+    mov rax,[rel g_ple]
+    mov [rdi+QE_PLE_BASE],rax
+    mov rax,[rel g_ple+8]
+    mov [rdi+QE_PLE_SIZE],rax
     mov qword [rdi+QE_MAX_SEQ],0
     lea rax,[rel hook_host_alloc]
     mov [rdi+QE_HOST_ALLOC],rax
@@ -766,9 +879,13 @@ engine_info:
     mov [rdi+EI_MAX_TOKENS],rax
     mov qword [rdi+EI_THREADS],1
     mov qword [rdi+EI_SLOTS],1
-    mov qword [rdi+EI_VOCAB],0
-    mov qword [rdi+EI_EOS],0
-    mov qword [rdi+EI_VEC_SLOT],0
+    mov rcx,[rel g_fe]
+    mov rcx,[rcx+FE_DATA]
+    mov eax,[rcx+FI_VOCAB]
+    mov [rdi+EI_VOCAB],rax
+    mov eax,[rcx+FI_EOS2]               ; <|endoftext|>, which the embeddings pool
+    mov [rdi+EI_EOS],rax
+    mov qword [rdi+EI_VEC_SLOT],1       ; one slot: SCORE and POINT run in it
     ret
 
 engine_slots:
@@ -780,67 +897,100 @@ engine_cancel:
     ret
 
 ; ---------------------------------------------------------------------------
-; push_tok(edi = id); enc(rdi = text, rsi = bytes): onto the prompt at
-; g_n. -> CF set when the prompt does not fit
-; ---------------------------------------------------------------------------
-push_tok:
-    mov rax,[rel g_n]
-    cmp rax,[rel g_cap]
-    jae .full
-    mov rcx,[rel g_ids]
-    mov [rcx+rax*4],edi
-    inc qword [rel g_n]
-    clc
-    ret
-.full:
-    stc
-    ret
-enc:
-    test rsi,rsi
-    jz .ok
-    mov rcx,[rel g_cap]
-    sub rcx,[rel g_n]
-    cmp rsi,rcx                         ; at most one token per byte: if the
-    ja .full                            ; bytes fit, the tokens do
-    mov rdx,[rel g_n]
-    shl rdx,2
-    add rdx,[rel g_ids]
-    mov rax,[rel g_ops+LO_ENCODE]
-    call call_es
-    add [rel g_n],rax
-.ok:
-    clc
-    ret
-.full:
-    stc
-    ret
-%macro ENC_LIT 1
-    lea rdi,[rel %1]
-    mov esi,%1_len
-    call enc
-    jc .too_long
-%endmacro
-
-; ---------------------------------------------------------------------------
 ; engine_start(rdi = request, rsi = slot) -> 0, GEN_BAD_REQUEST, GEN_TOO_LONG,
-; START_AGAIN. The prompt is the model's ChatML (Qwen3 / 3.5): each message
-; <|im_start|>role\n text <|im_end|>\n, then <|im_start|>assistant\n and the
-; think block opened (GRF_THINK) or given empty. The whole prompt is
-; prefilled here; engine_step then makes one token per call.
+; GEN_BAD_SCHEMA, START_AGAIN. A conversation in the model's chat template, or
+; a frame GR_BUILD writes (GK_SCORE, GK_POINT). A conversation's whole prompt
+; is prefilled here; engine_step then makes one token per call.
 ; ---------------------------------------------------------------------------
 engine_start:
+    push rbx
+    push r12
+    push r13
+    mov rbx,rdi
+    mov eax,START_AGAIN
+    cmp qword [rel g_req],0
+    jne .r
+    cmp dword [rbx+GR_KIND],0
+    jne .frame
+    lea rcx,[rel s_no_schema]
+    mov eax,GEN_BAD_SCHEMA
+    cmp dword [rbx+GR_GKIND],0
+    jne .why
+    lea rcx,[rel s_embed_only]
+    mov eax,GEN_BAD_REQUEST
+    cmp byte [rel g_embed],0
+    jne .why
+    mov eax,GEN_TOO_LONG
+    mov rcx,[rel g_ctx]                 ; the prompt leaves room for the answer
+    sub rcx,[rbx+GR_MAX_TOKENS]
+    jbe .r
+    mov rdi,[rbx+GR_MSGS]
+    mov rsi,[rbx+GR_NMSG]
+    mov rdx,[rel g_ids]
+    mov r8,[rbx+GR_FLAGS]
+    and r8d,GRF_THINK
+    mov rax,[rel g_fe]
+    call [rax+FE_CHAT]
+    test rax,rax
+    js .not
+    mov [rel g_n],rax
+    mov rdi,rbx
+    call gen_begin
+    ; SentencePiece writes a space in front of a reply (Mistral): dropped, as
+    ; llama.cpp's detokenizer and the Go server do
+    mov rcx,[rel g_fe]
+    mov rcx,[rcx+FE_DATA]
+    cmp dword [rcx+FI_KIND],7
+    sete [rel g_trim]
+    jmp .r
+.not:
+    cmp rax,-1
+    mov eax,GEN_TOO_LONG
+    je .r
+    mov rcx,rdx
+    mov eax,GEN_BAD_REQUEST
+.why:
+    mov [rbx+GR_ERRMSG],rcx
+.r: pop r13
+    pop r12
+    pop rbx
+    ret
+.frame:
+    mov rdi,[rbx+GR_CTX]
+    mov rsi,[rel g_frame]
+    lea rdx,[rsi+FRAME_MAX]
+    call [rbx+GR_BUILD]
+    mov rdx,rax
+    mov eax,GEN_TOO_LONG
+    test rdx,rdx
+    jz .r
+    mov rdi,rbx
+    mov rsi,[rel g_frame]
+    sub rdx,rsi
+    mov ecx,[rbx+GR_KIND]
+    call engine_frame
+    test eax,eax
+    jz .r
+    cmp eax,PWE_LONG
+    mov eax,GEN_TOO_LONG
+    je .r
+    mov eax,GEN_BAD_REQUEST
+    cmp qword [rbx+GR_ERRMSG],0
+    jne .r
+    lea rcx,[rel s_bad_frame]
+    jmp .why
+
+; ---------------------------------------------------------------------------
+; gen_begin(rdi = request) -> GEN_OK or GEN_BAD_REQUEST (GR_ERRMSG): the
+; prompt of g_n ids in g_ids read, its first token chosen
+; ---------------------------------------------------------------------------
+gen_begin:
     push rbx
     push r12
     push r13
     push r14
     sub rsp,8
     mov rbx,rdi
-    cmp qword [rel g_req],0
-    jne .again
-    cmp dword [rbx+GR_KIND],0
-    jne .bad
-    cmp dword [rbx+GR_GKIND],0
-    jne .no_schema
     ; sampling (the API gives temperature 0..2, top_p in (0, 1] and a seed)
     mov eax,[rbx+GR_TEMP]
     mov [rel g_temp],eax
@@ -862,68 +1012,30 @@ engine_start:
     mov dword [rbx+GR_DONE],0
     mov dword [rbx+GR_STATUS],GEN_OK
     mov qword [rbx+GR_ERRMSG],0
-    mov qword [rel g_n],0
-    mov rax,[rel g_ctx]
-    sub rax,[rbx+GR_MAX_TOKENS]
-    jbe .too_long
-    mov [rel g_cap],rax                 ; the prompt leaves room for the answer
-    mov r12,[rbx+GR_MSGS]
-    mov r13,[rbx+GR_NMSG]
-.msg:
-    test r13,r13
-    jz .open
-    mov edi,[rel g_info+LI_IM_START]
-    call push_tok
-    jc .too_long
-    mov rax,[r12+MSG_ROLE]
-    cmp rax,ROLE_SYSTEM
-    je .sys
-    cmp rax,ROLE_ASSISTANT
-    je .ast
-    ENC_LIT r_user
-    jmp .text
-.sys:
-    ENC_LIT r_system
-    jmp .text
-.ast:
-    ENC_LIT r_assistant
-.text:
-    mov rdi,[r12+MSG_TEXT]
-    mov rsi,[r12+MSG_LEN]
-    call enc
-    jc .too_long
-    mov edi,[rel g_info+LI_IM_END]
-    call push_tok
-    jc .too_long
-    ENC_LIT r_nl
-    add r12,MSG_SIZE
-    dec r13
-    jmp .msg
-.open:
-    mov edi,[rel g_info+LI_IM_START]
-    call push_tok
-    jc .too_long
-    ENC_LIT r_assistant
-    mov edi,[rel g_info+LI_THINK_S]
-    test edi,edi
-    jz .prompt
-    test qword [rbx+GR_FLAGS],GRF_THINK
-    jz .no_think_tok
-    test dword [rel g_info+LI_FLAGS],LIF_QWEN3_TPL
-    jnz .prompt                         ; Qwen3: thinking adds nothing
-    call push_tok
-    jc .too_long
-    ENC_LIT r_nl
-    jmp .prompt
-.no_think_tok:
-    call push_tok
-    jc .too_long
-    ENC_LIT r_nl2
-    mov edi,[rel g_info+LI_THINK_E]
-    call push_tok
-    jc .too_long
-    ENC_LIT r_nl2
-.prompt:
+    mov byte [rel g_trim],0
+    ; the prompt's ids first, for who asks (PROMPT)
+    test qword [rbx+GR_FLAGS],GRF_PROMPT
+    jz .no_ids
+    cmp qword [rbx+GR_RESULT],0
+    je .no_ids
+    xor r12d,r12d
+.ids:
+    mov rcx,[rel g_n]
+    sub rcx,r12
+    jz .no_ids
+    mov eax,PROMPT_IDS
+    cmp rcx,rax
+    cmova rcx,rax
+    mov r13,rcx
+    mov rdi,[rbx+GR_CTX]
+    mov esi,WT_PROMPT
+    mov rdx,[rel g_ids]
+    lea rdx,[rdx+r12*4]
+    shl ecx,2
+    call [rbx+GR_RESULT]
+    add r12,r13
+    jmp .ids
+.no_ids:
     ; upstream's decode path takes its single-token graph (logits whole in
     ; VRAM) whenever its temperature word is not 0 (the op runtime's word is
     ; read by nothing: its logits are always whole)
@@ -939,31 +1051,15 @@ engine_start:
     mov r14,rax
     mov rax,[rel g_ops+LO_RESET]
     call call_es
-    xor r12d,r12d                       ; prompt tokens prefilled
-.pf:
-    mov rsi,[rel g_n]
-    sub rsi,r12
-    jz .pf_done
-    mov rax,[rel g_chunk]
-    test rax,rax
-    jz .pf_go
-    cmp rsi,rax
-    cmova rsi,rax
-.pf_go:
-    mov r13,rsi
     mov rdi,[rel g_ids]
-    lea rdi,[rdi+r12*4]
-    mov rax,[rel g_ops+LO_PREFILL]
-    call call_es
-    add r12,r13
-    jmp .pf
-.pf_done:
+    mov rsi,[rel g_n]
+    call run_ids                        ; (cancelled: engine_step ends it)
     mov rax,[rel g_ops+LO_HEAD]
     call call_es
     cmp byte [rel g_sample],0
-    je .pf_tok
+    je .tok
     call sample_tok
-.pf_tok:
+.tok:
     mov [rel g_tok],eax
     call plat_clock_ns
     sub rax,r14
@@ -972,26 +1068,10 @@ engine_start:
     mov [rbx+GR_NPROMPT],rax
     xor eax,eax
     jmp .ret
-.again:
-    mov eax,START_AGAIN
-    jmp .ret
-.bad:
-    lea rax,[rel s_bad_kind]
-    mov [rbx+GR_ERRMSG],rax
-    mov eax,GEN_BAD_REQUEST
-    jmp .ret
-.no_schema:
-    lea rax,[rel s_no_schema]
-    mov [rbx+GR_ERRMSG],rax
-    mov eax,GEN_BAD_SCHEMA
-    jmp .ret
 .no_sampling:
     lea rax,[rel s_no_sampling]
     mov [rbx+GR_ERRMSG],rax
     mov eax,GEN_BAD_REQUEST
-    jmp .ret
-.too_long:
-    mov eax,GEN_TOO_LONG
 .ret:
     add rsp,8
     pop r14
@@ -1012,18 +1092,34 @@ engine_step:
     mov rbx,[rel g_req]
     test rbx,rbx
     jz .idle
+    cmp dword [rel g_kind],0            ; SCORE, POINT: its next group
+    jne .frame
     mov r12d,GS_CANCELLED
     cmp byte [rel g_cancel],0
     jne .finish
     mov r13d,[rel g_tok]
     mov r12d,GS_STOP
-    cmp r13d,[rel g_info+LI_IM_END]
+    mov rax,[rel g_fe]
+    mov rcx,[rax+FE_DATA]
+    cmp r13d,[rcx+FI_EOS1]
+    je .finish
+    cmp r13d,[rcx+FI_EOS2]
     je .finish
     mov edi,r13d                        ; the token's bytes to the client
-    mov rax,[rel g_ops+LO_PIECE]
-    call call_es
+    call [rax+FE_PIECE]
     mov rsi,rax
+    cmp byte [rel g_trim],0
+    je .send
+    mov byte [rel g_trim],0
+    test rdx,rdx
+    jz .send
+    cmp byte [rsi],' '
+    jne .send
+    inc rsi
+    dec rdx
+.send:
     mov rdi,[rbx+GR_CTX]
+    mov ecx,r13d                        ; (and its id)
     call [rbx+GR_EMIT]
     mov r12d,GS_CANCELLED
     test rax,rax
@@ -1073,24 +1169,23 @@ engine_step:
     pop r12
     pop rbx
     ret
+.frame:
+    pop r13
+    pop r12
+    pop rbx
+    jmp frame_step
 
 ; sample_tok() -> eax: the next token drawn from the logits of the last
 ; position, copied out of VRAM, with TIE's CPU engine's sampler and this
 ; request's temperature, top-p and generator state
 sample_tok:
     sub rsp,8
-    mov rax,[rel g_blob]
-    add rax,[rel g_sym_logits]
-    mov rsi,[rax]                       ; VRAM address of the logits
-    mov rdi,[rel g_lhost]
-    mov rdx,[rel g_vocab]
-    shl rdx,2
-    lea rax,[rel GPU_FAMILY]
-    mov rax,[rax+GF_DMA_COPY]
-    call call_es
+    call fetch_logits
     mov rdi,[rel g_lhost]
     mov rsi,[rel g_probs]
-    mov rdx,[rel g_vocab]
+    mov rdx,[rel g_fe]                  ; over the ids the engine can generate
+    mov rdx,[rdx+FE_DATA]
+    mov edx,[rdx+FI_LIMIT]
     movss xmm0,[rel g_temp]
     movss xmm1,[rel g_topp]
     lea rcx,[rel g_rng]
@@ -1115,16 +1210,6 @@ engine_generate:
     ret
 
 section .rodata
-r_system:       db "system", 10
-r_system_len    equ $ - r_system
-r_user:         db "user", 10
-r_user_len      equ $ - r_user
-r_assistant:    db "assistant", 10
-r_assistant_len equ $ - r_assistant
-r_nl:           db 10
-r_nl_len        equ $ - r_nl
-r_nl2:          db 10, 10
-r_nl2_len       equ $ - r_nl2
 s_hello:        db "gpu engine: family ", 0
 s_isa:          db ", kernels ", 0
 s_nl:           db 10, 0
@@ -1142,7 +1227,9 @@ s_no_ops:       db "gpu engine: the model engine stopped before it was ready (se
 s_no_mem:       db "gpu engine: out of memory", 10, 0
 s_fw_bad:       db "the GPU's firmware could not be read (GSP.DAT)", 0
 s_split_bad:    db "the model's parts could not be read (model= and <model>.2)", 0
-s_bad_kind:     db "this engine only generates (no score or point requests)", 0
+s_bad_frame:    db "the engine refused the request", 0
+s_no_front:     db "gpu engine: the model's tokenizer or chat template could not be read:", 10, 0
+s_no_program:   db "gpu engine: no graph program serves this model: a tensor it needs is missing (Qwen4: its PLE table, the second file), or of a type the GPU's kernels do not read: not starting", 10, 0
 s_no_schema:    db "structured output (response_format) is not supported by the GPU engine", 0
 s_no_sampling:  db "sampling (temperature above 0) is not available: the GPU engine had no memory for the logits at boot; use temperature 0", 0
 s_fallback:     db "gpu engine: no graph program serves this model; upstream's Qwen3.5 engine instead", 10, 0
@@ -1166,7 +1253,8 @@ g_es_top:       resq 1
 g_ctx:          resq 1
 g_ids:          resq 1
 g_n:            resq 1
-g_cap:          resq 1
+g_fe:           resq 1                  ; the front end's table (front.inc)
+g_ple:          resq 2                  ; a second GGUF in host memory and its bytes (Qwen4), or 0
 g_req:          resq 1
 g_ngen:         resq 1
 g_decode_ns:    resq 1
@@ -1186,6 +1274,7 @@ g_sym_sms:      resq 1
 g_tok:          resd 1
 g_sample:       resb 1
 g_split:        resb 1
+g_trim:         resb 1                  ; the reply's first piece loses its leading space
 g_exact:        resb 1                  ; exact mode
 alignb 4
 g_exact_ask:    resd 1                  ; the host's word on the mode: 1 exact, 2 fast, 0 none

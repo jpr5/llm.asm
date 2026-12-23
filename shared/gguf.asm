@@ -48,6 +48,10 @@
 ; Every length and offset read from the file is checked against the file
 ; size before it is used. A failure anywhere unwinds to gguf_load (gg_fail)
 ; with one "error: ...\n" line; memory taken so far is given back.
+;
+; -DGG_TOK_ONLY: the tokenizer's part of the image alone (gg_e_tok, llama-bpe's
+; whole-token hash, the SentencePiece tables, the compiled chat template), for
+; a front end whose weights are elsewhere: no tensor is checked or converted.
 ; ============================================================================
 
 bits 64
@@ -459,11 +463,13 @@ gguf_load:
     call    gg_header
     test    eax, eax
     jnz     .hdr_only
+%ifndef GG_TOK_ONLY
 %if ARCH_GG
     call    gg_phi3
 %endif
     call    gg_prescan
     call    gg_copy_layout
+%endif
     call    gg_count_tok
 
     mov     byte [rel gg_dry], 1        ; pass 1: check every tensor, lay the image out
@@ -486,11 +492,13 @@ gguf_load:
     ; pages the walks of a virtual machine's two page tables cost it (m7a,
     ; one core: a read stream 24.5 GB/s with 4 KB pages, 31.6 with 2 MB).
     ; Advice only: refused or ignored, the image is the same.
+%ifndef GG_TOK_ONLY
     mov     rdi, rax
     mov     rsi, [rel gg_imgsz]
     mov     edx, GG_MADV_HUGEPAGE
     mov     eax, GG_SYS_MADVISE
     syscall
+%endif
     mov     rdi, [rel gg_hdr + GH_VOCAB]
     mov     edi, edi
     shl     rdi, 3                      ; a pointer per token
@@ -4668,6 +4676,16 @@ gg_walk:
     PAD64
     WPOS_TO [rbx + GH_OFF_TOK]
     call    gg_e_tok
+%ifdef GG_TOK_ONLY
+%if ARCH_GG
+    cmp     qword [rel gg_arch], GA_LLAMA
+    jb      .tok_only
+    call    gg_walk_ext
+.tok_only:
+%endif
+    WPOS_TO [rbx + GH_SIZE]
+    jmp     gg_walk_ret
+%endif
     PAD64
     WPOS_TO [rbx + GH_OFF_EMBED]
     mov     edi, TN_EMB                 ; (checked after the layers, as aarch64/gguf.s does)
@@ -5668,6 +5686,12 @@ gg_walk35:
     PAD64
     WPOS_TO [rbx + GH_OFF_TOK]
     call    gg_e_tok
+%ifdef GG_TOK_ONLY
+    mov     rax, [rel gg_q4x]           ; (Qwen4: its chat template, tokenizer.asm)
+    mov     [rel g_q4_on], rax
+    WPOS_TO [rbx + GH_SIZE]
+    jmp     gg_walk_ret
+%endif
     PAD64
     WPOS_TO [rbx + GH_OFF_EMBED]
     mov     edi, TN_EMB
@@ -8911,6 +8935,9 @@ gg_walk_ext:
 .no_nme:
 %endif
     lea     rbx, [rel gg_hdr]
+%ifdef GG_TOK_ONLY
+    jmp     .whole
+%endif
     mov     r13d, [rbx + GH_HEADS]
     imul    r13d, [rbx + GH_HEAD_DIM]   ; q_dim
     mov     r14d, [rbx + GH_KV_HEADS]

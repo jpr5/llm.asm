@@ -79,7 +79,6 @@
     <div><dt>Other weight types</dt><dd><code>Q8_0</code> and <code>Q4_K</code> run as they are. <code>Q6_K</code>, <code>Q5_K</code>, <code>Q3_K</code>, <code>Q2_K</code>, <code>F16</code>, <code>BF16</code> and <code>F32</code> load, but become Q8_0 when loaded, with Q8_0's memory and speed. The IQ formats, Q5_0 and the rest are refused.</dd></div>
     <div><dt>Tokenizer changes</dt><dd>A Qwen file must keep its byte-level BPE tokenizer, and a Qwen3 file its nine chat tokens (<code>&lt;|im_start|&gt;</code>, <code>&lt;think&gt;</code> and the rest) at the ids the engine has built in. Adding tokens at the end is fine (<a href="#tokens">below</a>).</dd></div>
     <div><dt>Chat formats it doesn't know</dt><dd>See <a href="#templates">Chat templates</a>.</dd></div>
-    <div><dt>Bare-metal images of 4 GiB or more</dt><dd>The bare-metal image keeps the model on a FAT32 boot partition, and FAT32 can't hold a file of 4 GiB or more. Build the container images only, or use a smaller quantization.</dd></div>
   </dl>
 
   <h2 id="steps">Steps</h2>

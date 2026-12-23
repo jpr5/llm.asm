@@ -25,7 +25,7 @@ archs:
   - id: qwen35moe
     status: untested
     models: Qwen3.6-35B-A3B, a mixture of experts ([page](/models/qwen36/))
-    notes: At 24 GiB and more, container images only.
+    notes: At 24 GiB and more. Not run as a bare-metal image yet.
   - id: qwen3moe
     status: untested
     models: Qwen3-30B-A3B, a mixture of experts
@@ -37,7 +37,7 @@ archs:
   - id: qwen3next
     status: untested
     models: Qwen3-Next-80B-A3B ([page](/models/qwen3next/))
-    notes: At 48 GiB and more, container images only. Built on the Qwen3.5 engine build.
+    notes: At 48 GiB and more. Not run as a bare-metal image yet. Built on the Qwen3.5 engine build.
   - id: llama
     status: untested
     models: Llama 3.x, Mistral 7B, SmolLM2 ([Llama](/models/llama-qwen25/), [Mistral](/models/mistral/), [SmolLM2](/models/smollm2-granite/))
@@ -61,7 +61,7 @@ archs:
   - id: nemotron_h_moe
     status: untested
     models: Nemotron 3 Nano 30B-A3B ([page](/models/nemotron3/))
-    notes: At 25 GiB and more, container images only.
+    notes: At 25 GiB and more. Not run as a bare-metal image yet.
   - id: phi3
     status: untested
     models: Phi-4-mini ([page](/models/phi4/))
@@ -82,7 +82,7 @@ options:
     notes: Run in our first test fine-tune.
   - flag: --raw arm64,amd64
     status: untested
-    what: Bare-metal images, no operating system, for a model under 4 GiB.
+    what: Bare-metal images, no operating system.  A model over 4 GB is stored in parts and checked as one file.
     notes: Needs `mtools`, `dosfstools` and `gdisk`. Written to `llm.asm/build/dist/my-model/raw/`. The same path builds our released raw images.
   - flag: --ami
     status: untested

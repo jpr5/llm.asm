@@ -57,8 +57,7 @@ variants:
     notes: 9B not examined. 27B ships full weights with a separate output table, which the engines don't support yet.
 images: [server-kev-4b-q8_0]
 no_baremetal: >-
-  There is no bare-metal image of Kev yet: the 4.5 GB model file is over the 4 GiB file-size limit of the
-  image's disk format (FAT32), and the bare-metal server has no `/v1/systemone`.
+  There is no bare-metal image of Kev yet: the bare-metal server has no `/v1/systemone`.
 container:
   image: server-kev-4b-q8_0
   image_size: about 4.5 GB
@@ -183,7 +182,7 @@ licence:
     the trained weights is not settled. No training data is in the image.
   - TIE itself is MIT.
 limits:
-  - No bare-metal image yet (the model is over the image's 4 GiB file limit, and the bare-metal server has no `/v1/systemone`).
+  - No bare-metal image yet (the bare-metal server has no `/v1/systemone`).
   - About 8,000 bytes of state and questions per request.
   - "Context: 2,048 tokens by default, up to 4,096 (`CTX_LEN`)."
   - "Our numbers are for the 8-bit model TIE runs, not Kev's full-precision original; the server README measures the difference."

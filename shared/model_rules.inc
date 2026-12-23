@@ -316,4 +316,54 @@ MR_PROG phi3_qkv
 MR_FUSED QKV, DIM, QKV, Q, QDIM, K, KVDIM, V, KVDIM
 MR_PROG phi3_gu
 MR_FUSED GU, DIM, UP, GATE, HIDDEN, UP, HIDDEN
+
+MR_NOTE ---- the other families: rows that name what the engine does with a type. Both loaders read the rows of
+MR_NOTE a program in this order, a loader decides which programs a layer has.
+MR_NOTE MR_F32M: an F32 matrix as it is: tensor, its two dimensions, slot
+MR_NOTE MR_ROWS: tensors whose rows are one matrix: group, weights per row, rule, then each tensor and its rows.
+MR_NOTE Rules: Q4: Q4_K rows when every tensor has them, else Q8_0 rows (every other type is converted). QK: the
+MR_NOTE same, with the Q6_K rows beside them where those are kept. Q8: Q8_0 rows, whatever the type.
+MR_NOTE XQ4, XQ8: as Q4 and Q8 for stacks of E matrices, the third dimension, whose rows are read by expert.
+MR_NOTE More widths: ONE, E (experts), F (expert width), EF (E * F), E2F (E * 2 F), EDIM (E * dim) ----
+
+MR_NOTE ---- gemma4. HEAD, QDIM, KVDIM and HIDDEN are those of the layer (gemma4.attention.sliding_window_pattern) ----
+MR_PROG gm_norm1
+MR_VEC ATTN_NORM, DIM, 0
+MR_VEC Q_NORM, HEAD, 6
+MR_NOTE a layer with a KV cache of its own
+MR_PROG gm_knorm
+MR_VEC K_NORM, HEAD, 7
+MR_PROG gm_norm2
+MR_VEC FFN_NORM, DIM, 1
+MR_VEC POST_NORM, DIM, 9
+MR_VEC POST_FFW, DIM, 10
+MR_VEC OSCALE, ONE, 11
+MR_NOTE a file with experts (26B-A4B)
+MR_PROG gm_xnorm
+MR_VEC PRE2, DIM, LT_P2_SLOT
+MR_VEC POST1, DIM, LT_P1_SLOT
+MR_VEC POST2, DIM, LT_PO2_SLOT
+MR_VEC GRSCALE, DIM, LT_RS_SLOT
+MR_VEC DSCALE, E, LT_DS_SLOT
+MR_NOTE a file with per-layer embeddings of PLE floats (E2B, E4B)
+MR_PROG gm_pnorm
+MR_VEC PNORM, DIM, LT_PN_SLOT
+MR_NOTE one of three: attn_v is there, it is not (v is the k projection), the layer reads the KV cache of another
+MR_PROG gm_qkv
+MR_ROWS QKV, DIM, Q4, Q, QDIM, K, KVDIM, V, KVDIM
+MR_PROG gm_qk
+MR_ROWS QKV, DIM, Q4, Q, QDIM, K, KVDIM
+MR_PROG gm_q
+MR_ROWS QKV, DIM, Q4, Q, QDIM
+MR_PROG gm_ffn
+MR_ROWS O, QDIM, Q4, O, DIM
+MR_ROWS GU, DIM, Q4, GATE, HIDDEN, UP, HIDDEN
+MR_ROWS DOWN, HIDDEN, QK, DOWN, DIM
+MR_PROG gm_exps
+MR_F32M ROUTER, DIM, E, LT_ROUTER_SLOT
+MR_ROWS XGU, DIM, XQ4, GU_EXPS, E2F
+MR_ROWS XDOWN, F, XQ4, DOWN_EXPS, EDIM
+MR_PROG gm_ple
+MR_ROWS PG, DIM, Q8, PGATE, PLE
+MR_ROWS PP, PLE, Q8, PPROJ, DIM
 MR_PROG end

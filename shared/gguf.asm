@@ -339,8 +339,50 @@ mr_f_%1_e:
 %endif
 %assign mr_on (MR_PASS == MR_P_%1)
 %endmacro
+; Outside gg_walk's own layer (mr_lay LAY_STD) a layer's tensors have their places in a
+; table: MR_AT and MRF_layout_tensor say where, MRB_layout_group which byte has the type.
+%define LAY_STD         0
+%define LAY_GM          1               ; gemma4: gg_gm_lt (GM_*)
+%assign mr_lay LAY_STD
+%macro MR_AT 1                          ; %1: a tensor or a group
+%if mr_lay == LAY_GM
+    GM_AT   MRF_GM_%1
+%endif
+%endmacro
+%define MRF_GM_ATTN_NORM GM_AN
+%define MRF_GM_Q_NORM   GM_QN
+%define MRF_GM_K_NORM   GM_KN
+%define MRF_GM_FFN_NORM GM_FN
+%define MRF_GM_POST_NORM GM_PA
+%define MRF_GM_POST_FFW GM_PF
+%define MRF_GM_OSCALE   GM_OS
+%define MRF_GM_PRE2     GM_P2
+%define MRF_GM_POST1    GM_P1
+%define MRF_GM_POST2    GM_PO2
+%define MRF_GM_GRSCALE  GM_RS
+%define MRF_GM_DSCALE   GM_DS
+%define MRF_GM_PNORM    GM_PN
+%define MRF_GM_ROUTER   GM_RT
+%define MRF_GM_QKV      GM_WQ
+%define MRF_GM_O        GM_WO
+%define MRF_GM_GU       GM_WG
+%define MRF_GM_DOWN     GM_WD
+%define MRF_GM_XGU      GM_EGU
+%define MRF_GM_XDOWN    GM_EDN
+%define MRF_GM_PG       GM_PG
+%define MRF_GM_PP       GM_PP
+%define MRB_GM_QKV      0
+%define MRB_GM_O        1
+%define MRB_GM_GU       2
+%define MRB_GM_DOWN     3
+%define MRB_GM_XGU      6
+%define MRB_GM_XDOWN    7
+%define MRB_GM_PG       6
+%define MRB_GM_PP       6
 %macro MR_W 2                           ; register, width
-%ifidn %2, DIM
+%if mr_lay == LAY_GM
+    MR_W_GM %1, %2
+%elifidn %2, DIM
     mov     %1, r14d
 %elifidn %2, HIDDEN
     mov     %1, r15d
@@ -356,8 +398,48 @@ mr_f_%1_e:
 %error MR_W: no width %2
 %endif
 %endmacro
+%macro MR_W_GM 2                        ; gg_gm_layer's
+%ifidn %2, DIM
+    mov     %1, r14d
+%elifidn %2, HIDDEN
+    mov     %1, r15d
+%elifidn %2, HEAD
+    mov     %1, [rel gg_gm_hd]
+%elifidn %2, QDIM
+    mov     %1, [rbx + GH_HEADS]
+    imul    %1, [rel gg_gm_hd]
+%elifidn %2, KVDIM
+    mov     %1, [rel gg_gm_kvd]
+%elifidn %2, PLE
+    mov     %1, [rel gg_gm + 9*8]
+%else
+    MR_W_X  %1, %2, [rel gg_gm + 11*8], [rel gg_gm + 13*8]
+%endif
+%endmacro
+%macro MR_W_X 4                         ; register, width, where E is, where F is
+%ifidn %2, ONE
+    mov     %1, 1
+%elifidn %2, E
+    mov     %1, %3
+%elifidn %2, F
+    mov     %1, %4
+%elifidn %2, EF
+    mov     %1, %4
+    imul    %1, %3
+%elifidn %2, E2F
+    mov     %1, %4
+    add     %1, %1
+    imul    %1, %3
+%elifidn %2, EDIM
+    mov     %1, r14d
+    imul    %1, %3
+%else
+%error MR_W: no width %2
+%endif
+%endmacro
 %macro MR_VEC 3
 %if mr_on
+    MR_AT   %1
     lea     edi, [r12 + K_%1]
     MR_W    esi, %2
     call    gg_e_vec
@@ -458,6 +540,74 @@ mr_f_%1_e:
     PAD64
 %if mr_ffn && mr_i == 1
     NM_DRY_END
+%endif
+%endmacro
+%macro MR_F32M 4
+%if mr_on
+    MR_AT   %1
+    lea     edi, [r12 + K_%1]
+    MR_W    esi, %2
+    MR_W    edx, %3
+    call    gg_e_f32m
+%endif
+%endmacro
+; one matrix from a 64-byte boundary, of one engine type (gg_rt), and the boundary after it
+%macro MR_ROWS 5-*
+%if mr_on
+    PAD64
+%ifidn %3, XQ4
+%assign mr_x 1
+%elifidn %3, XQ8
+%assign mr_x 1
+%else
+%assign mr_x 0
+%endif
+%if mr_x
+    MR_W    eax, E
+    mov     [rel gg_d2], rax
+%endif
+    MR_ROWTYPE %3, %{4:-1}
+    mov     [rel gg_rt], ecx
+%if mr_lay == LAY_GM
+    mov     rax, [rel gg_gm_cur]
+    mov     [rax + GM_WT + MRB_GM_%1], cl
+%endif
+    MR_AT   %1
+%define mr_wk %2
+%assign mr_i (%0 - 3) / 2
+%rotate 3
+%rep mr_i
+    lea     edi, [r12 + K_%1]
+    MR_W    esi, %2
+    MR_W    edx, mr_wk
+    mov     ecx, [rel gg_rt]
+    mov     r8d, 1
+    call    gg_e_mat
+%rotate 2
+%endrep
+    PAD64
+%if mr_x
+    mov     qword [rel gg_d2], 0
+%endif
+%endif
+%endmacro
+%macro MR_ROWTYPE 3-*                   ; rule, tensors and their rows -> ecx
+%ifidn %1, Q8
+    xor     ecx, ecx
+%elifidn %1, XQ8
+    xor     ecx, ecx
+%else
+    mov     r8d, ET_Q4K
+%rep (%0 - 1) / 2
+    lea     edi, [r12 + K_%2]
+    call    gg_rec
+    cmp     qword [rax + TN_TYPE], GT_Q4_K
+    je      %%q4%2
+    xor     r8d, r8d
+%%q4%2:
+%rotate 2
+%endrep
+    mov     ecx, r8d
 %endif
 %endmacro
 ; a fused tensor (gg_phi3's frame: [rsp] is free): checked whole, then its parts stand
@@ -5221,32 +5371,7 @@ gg_walk_gm:
     mov     rcx, [rel gg_wpos]
     mov     [rax + %1], rcx
 %endmacro
-%macro GM_MAT 4                         ; tensor kind %1: %2 rows of %3 weights, engine
-    REC     %1                          ; type: byte %4 of the layer's GM_WT
-    mov     esi, %2
-    mov     edx, %3
-    mov     rax, [rel gg_gm_cur]
-    movzx   ecx, byte [rax + GM_WT + %4]
-    mov     r8d, 1
-    call    gg_e_mat
-%endmacro
-; GM_ET byte, kind...: byte of the layer's GM_WT = Q4_K (ET_Q4K) when every
-; tensor kind given is Q4_K in the file, else Q8_0 rows (the others converted)
-%macro GM_ET 2-4
-    mov     r8d, ET_Q4K
-%rep %0 - 1
-%rotate 1
-    REC     %1
-    call    gg_rec
-    cmp     qword [rax + TN_TYPE], GT_Q4_K
-    je      %%q4%1
-    xor     r8d, r8d
-%%q4%1:
-%endrep
-%rotate 1
-    mov     rax, [rel gg_gm_cur]
-    mov     [rax + GM_WT + %1], r8b
-%endmacro
+%assign mr_lay LAY_GM
 gg_gm_layer:
     push    r12
     push    r15
@@ -5296,87 +5421,23 @@ gg_gm_layer:
     or      edx, GMF_V
 .flags:
     mov     [rax + GM_FL], rdx
-    GM_AT   GM_AN
-    REC     K_ATTN_NORM
-    mov     esi, r14d
-    call    gg_e_vec
-    GM_AT   GM_QN
-    REC     K_Q_NORM
-    mov     esi, [rel gg_gm_hd]
-    call    gg_e_vec
+    MR_READ MR_P_gm_norm1
     GM_AT   GM_KN
     mov     rax, [rel gg_gm_cur]
     test    qword [rax + GM_FL], GMF_SH
     jnz     .no_kn
-    REC     K_K_NORM
-    mov     esi, [rel gg_gm_hd]
-    call    gg_e_vec
+    MR_READ MR_P_gm_knorm
 .no_kn:
-    GM_AT   GM_FN
-    REC     K_FFN_NORM
-    mov     esi, r14d
-    call    gg_e_vec
-    GM_AT   GM_PA
-    REC     K_POST_NORM
-    mov     esi, r14d
-    call    gg_e_vec
-    GM_AT   GM_PF
-    REC     K_POST_FFW
-    mov     esi, r14d
-    call    gg_e_vec
-    GM_AT   GM_OS
-    REC     K_OSCALE
-    mov     esi, 1
-    call    gg_e_vec
+    MR_READ MR_P_gm_norm2
     mov     rax, [rel gg_gm_cur]
     test    qword [rax + GM_FL], GMF_MOE
     jz      .v_moe
-    GM_AT   GM_P2                       ; 26B-A4B: the experts' norms and scales
-    REC     K_PRE2
-    mov     esi, r14d
-    call    gg_e_vec
-    GM_AT   GM_P1
-    REC     K_POST1
-    mov     esi, r14d
-    call    gg_e_vec
-    GM_AT   GM_PO2
-    REC     K_POST2
-    mov     esi, r14d
-    call    gg_e_vec
-    GM_AT   GM_RS
-    REC     K_GRSCALE
-    mov     esi, r14d
-    call    gg_e_vec
-    GM_AT   GM_DS
-    REC     K_DSCALE
-    mov     esi, [rel gg_gm + 11*8]
-    call    gg_e_vec
+    MR_READ MR_P_gm_xnorm
 .v_moe:
     cmp     qword [rel gg_gm + 9*8], 0
     je      .v_ple
-    GM_AT   GM_PN                       ; E2B / E4B: post_norm
-    REC     K_PNORM
-    mov     esi, r14d
-    call    gg_e_vec
+    MR_READ MR_P_gm_pnorm
 .v_ple:
-    PAD64
-    ; weight types: a matrix stays Q4_K where all its tensors are Q4_K
-    mov     rax, [rel gg_gm_cur]
-    test    qword [rax + GM_FL], GMF_V
-    jz      .et_qk
-    GM_ET   0, K_Q, K_K, K_V
-    jmp     .et_o
-.et_qk:
-    test    qword [rax + GM_FL], GMF_SH
-    jnz     .et_q
-    GM_ET   0, K_Q, K_K
-    jmp     .et_o
-.et_q:
-    GM_ET   0, K_Q
-.et_o:
-    GM_ET   1, K_O
-    GM_ET   2, K_GATE, K_UP
-    GM_ET   3, K_DOWN
     ; --fast-native's copies (gg_prescan): GM_WT bytes 4 (q|k Q4_K + v Q6_K)
     ; and 5 (ffn_down Q6_K) say where the layer has them
     mov     edi, ebp
@@ -5392,72 +5453,34 @@ gg_gm_layer:
     call    gg_e_qkvmix
     mov     ecx, GQ_DOWN
     call    gg_e_q6reg
-    GM_AT   GM_WQ                       ; q | k | v: one matmul, no gap between them
-    mov     eax, [rbx + GH_HEADS]
-    imul    eax, [rel gg_gm_hd]
-    GM_MAT  K_Q, eax, r14d, 0
     mov     rax, [rel gg_gm_cur]
-    test    qword [rax + GM_FL], GMF_SH
-    jnz     .no_v
-    GM_MAT  K_K, [rel gg_gm_kvd], r14d, 0
-    mov     rax, [rel gg_gm_cur]
-    test    qword [rax + GM_FL], GMF_V
-    jz      .no_v
-    GM_MAT  K_V, [rel gg_gm_kvd], r14d, 0
-.no_v:
-    PAD64
-    GM_AT   GM_WO
-    mov     eax, [rbx + GH_HEADS]
-    imul    eax, [rel gg_gm_hd]
-    GM_MAT  K_O, r14d, eax, 1
-    PAD64
-    GM_AT   GM_WG                       ; gate | up: one matmul
-    GM_MAT  K_GATE, r15d, r14d, 2
-    GM_MAT  K_UP, r15d, r14d, 2
-    PAD64
-    GM_AT   GM_WD
-    GM_MAT  K_DOWN, r14d, r15d, 3
-    PAD64
+    mov     rdx, [rax + GM_FL]
+    test    edx, GMF_SH
+    jnz     .q
+    test    edx, GMF_V
+    jz      .qk
+    MR_READ MR_P_gm_qkv
+    jmp     .ffn
+.qk:
+    MR_READ MR_P_gm_qk
+    jmp     .ffn
+.q:
+    MR_READ MR_P_gm_q
+.ffn:
+    MR_READ MR_P_gm_ffn
     mov     rax, [rel gg_gm_cur]
     test    qword [rax + GM_FL], GMF_MOE
     jz      .m_moe
-    GM_AT   GM_RT                       ; the router: f32 [E][dim]
-    REC     K_GROUTER
-    mov     esi, r14d
-    mov     edx, [rel gg_gm + 11*8]
-    call    gg_e_f32m
-    PAD64
-    mov     rax, [rel gg_gm + 11*8]     ; the experts: [dim, 2F, E] and [F, dim, E],
-    mov     [rel gg_d2], rax            ; Q4_K kept where the file has it, else Q8_0 rows
-    GM_ET   6, K_GU_EXPS
-    GM_ET   7, K_DN_EXPS
-    GM_AT   GM_EGU
-    mov     esi, [rel gg_gm + 13*8]
-    add     esi, esi
-    imul    esi, [rel gg_gm + 11*8]
-    GM_MAT  K_GU_EXPS, esi, r14d, 6
-    PAD64
-    GM_AT   GM_EDN
-    mov     esi, r14d
-    imul    esi, [rel gg_gm + 11*8]
-    GM_MAT  K_DN_EXPS, esi, [rel gg_gm + 13*8], 7
-    mov     qword [rel gg_d2], 0
-    PAD64
+    MR_READ MR_P_gm_exps
 .m_moe:
     cmp     qword [rel gg_gm + 9*8], 0
     je      .m_ple
-    mov     rax, [rel gg_gm_cur]        ; E2B / E4B: inp_gate, proj (Q8_0 rows)
-    mov     byte [rax + GM_WT + 6], 0
-    GM_AT   GM_PG
-    GM_MAT  K_PGATE, [rel gg_gm + 9*8], r14d, 6
-    PAD64
-    GM_AT   GM_PP
-    GM_MAT  K_PPROJ, r14d, [rel gg_gm + 9*8], 6
-    PAD64
+    MR_READ MR_P_gm_ple
 .m_ple:
     pop     r15
     pop     r12
     ret
+%assign mr_lay LAY_STD
 
 ; ----------------------------------------------------------------------------
 ; gg_walk_go: a gpt-oss image (gg_walk's frame: rbx = gg_hdr, r14 = dim, r15
@@ -10531,6 +10554,7 @@ gg_q4:          resq 1                  ; GQ_* groups kept as Q4_K
 gg_q4pl:        resq 1                  ; GQ_* groups Q4_K in some layers only (HDR_FLAG_Q4_PL)
 gg_pldef:       resq 1                  ; bytes of a gg_q4pl group's slots still to skip (PLFLUSH)
 gg_wpos:        resq 1                  ; layout position
+gg_rt:          resq 1                  ; the engine type of the matrix MR_ROWS lays out
 %ifdef QWEN35
 gg_lt_cur:      resq 1                  ; the layer's q35_lt entry (gg_walk35)
 gg_run_t:       resd 1                  ; W_proj: weight type of the last run, -1 none

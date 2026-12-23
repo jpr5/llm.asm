@@ -53,7 +53,7 @@ rings the other channel's doorbell.
 
 The doorbell has to wait until the pushbuffer is in place. A semaphore in the queue before it
 does not help: the card reads an entry's pushbuffer ahead, as soon as it sees the queue's new end, and
-then has read what was there before. Our first engine run on a card stood still for this reason; NVIDIA's
+then has read what was there before. Our engine's first launch on a card never ran, and we put it down to this ([below](#first-run-of-the-engine-on-a-card)); NVIDIA's
 own code sets a flag (SYNC_WAIT) on entries that must not be read ahead.
 
 Answers come back through the copy engine. It waits for the compute channel's
@@ -124,7 +124,7 @@ answers ([GPU-OPS.md](GPU-OPS.md#the-sm120-build-blackwell)); the cause is not k
 card for itself and refuses to start, with a clear line, when another process has it: it asks NVIDIA's driver who has work
 on the card, and takes a lock on the device file.
 
-**State, December 23, 2026: works against the model of the card, not yet run on one, and the server does not use it yet.**
+**State, December 23, 2026: works against the model of the card. On a real one it has loaded a model but not yet computed a token. The server does not use it yet.**
 The engine's end is `gpu/bm/cc/client.asm`, the server's `server/internal/gpucc/worker` (the calls) and `card`
 (the card); `gpucc-engine` runs the engine on a card for tests. `make test-gpu-cc` holds it against today's engine: a recorder writes down
 every launch and every byte that today's engine puts where the GPU reads it, and before every launch the
@@ -137,6 +137,22 @@ mode too, on Blackwell's and on the older cards' kernels).
 A token costs two calls between the engine and the server: 1.8 us in all with a free CPU for each, and 5 to 45 us on a
 machine whose two CPUs other programs kept busy. When one side has gone to sleep, after 20 ms without a call, waking it
 takes about 70 us, and up to 200 on that busy machine.
+
+### First run of the engine on a card
+
+On December 23, 2026, on a Google Cloud G4 (48 CPUs, RTX PRO 6000 Blackwell, driver 595.112.07), with Qwen3-4B in Q4_K_M:
+
+| | |
+|---|---|
+| opening the card, as an ordinary user | 4.1 s |
+| self-test: one copy, one kernel | right |
+| the two calls for a token, engine and server | 1.14 us; between submit and wait, 99% within 0.7 us, worst 0.9 us |
+| the model's copies into protected memory | all went in |
+| the first launch | never ran |
+| tokens, scores, load time, speed | not measured |
+
+The driver reported no fault. The cause we found is the reading ahead described under [Starting work](#starting-work): the model of the card
+hung in the same way once it read ahead too, and works with the fix. The fix has not run on a real card yet.
 
 ## What crosses for one token
 

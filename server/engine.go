@@ -261,11 +261,11 @@ type SupervisorConfig struct {
 	CPUs           []int               // the engine's affinity (its threads inherit it); empty = this process's
 	Name           string              // worker name in log lines, e.g. "w1"; empty with one worker
 	Slots          int                 // > 1: start the engine with --slots (Argv already has it); requests per slot
-	OnRefused      func(reason string) // the engine cannot run this model here (engineRefused): Run has given up
+	OnRefused      func(reason string) // the engine does not start with this model and these settings (engineRefused): Run has given up
 }
 
-// engineRefused is the exit status of an engine that cannot run this model on
-// this machine in the mode asked for, whatever the start (EX_CONFIG;
+// engineRefused is the exit status of an engine that would refuse every start:
+// this machine or this mode cannot run the model, or two settings conflict (EX_CONFIG;
 // gpu/vfio/worker.asm EXIT_REFUSED). Its last line on stderr says why. The CPU
 // engines have no such status: they exit 2 when a model does not load for any
 // reason, too little memory included, and are started again.
@@ -274,7 +274,9 @@ const engineRefused = 78
 // refusedError: the engine ended before READY with engineRefused.
 type refusedError struct{ reason string }
 
-func (e *refusedError) Error() string { return "the engine cannot run this model: " + e.reason }
+func (e *refusedError) Error() string {
+	return "the engine does not start with this model and these settings: " + e.reason
+}
 
 type Supervisor struct {
 	cfg      SupervisorConfig
@@ -374,7 +376,7 @@ func (s *Supervisor) Info() ReadyInfo {
 }
 
 // Run keeps one worker alive until Stop, or until the engine says that it
-// cannot run this model here (OnRefused). It returns when the worker is gone.
+// does not start with this model and these settings (OnRefused). It returns when the worker is gone.
 func (s *Supervisor) Run() {
 	defer close(s.stopped)
 	backoff := s.cfg.BackoffMin

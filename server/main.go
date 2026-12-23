@@ -706,7 +706,7 @@ func main() {
 		if att != nil {
 			att.Close()
 		}
-		log.Error("stopped: the engine cannot run this model here, and starting it again would not help", "reason", cannot)
+		log.Error("stopped: the engine does not start with this model and these settings, and starting it again would not help", "reason", cannot)
 		os.Exit(1)
 	}
 	log.Info("stopped")

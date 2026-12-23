@@ -395,7 +395,7 @@ computed before the first start and came out the same under QEMU. Google's firmw
 same order (the boot log of our G4), but whether it keeps our key lists byte for byte shows only at the first start there.
 Pin 4, 7, 12 and 13: `--pcr 12` and `13` at zero mean that nothing was added beside the file.
 
-**Tested** with `make test-gpu-cc-image` (`scripts/gpu/test_cc_image.py`; also in the bare-metal workflow, which has not run it yet; the way through Docker has not been tried either), under QEMU with
+**Tested** with `make test-gpu-cc-image` (`scripts/gpu/test_cc_image.py`; also in the bare-metal workflow; the way through Docker has not been tried), under QEMU with
 OVMF, Secure Boot, a software TPM, and a stand-in for Google's metadata service:
 
 - The image starts, and an answer comes over HTTPS with the token; without it, or with another, 401.

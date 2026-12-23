@@ -339,17 +339,24 @@ mr_f_%1_e:
 %endif
 %assign mr_on (MR_PASS == MR_P_%1)
 %endmacro
+%macro PAD64 0
+    add     qword [rel gg_wpos], 63
+    and     qword [rel gg_wpos], -64
+%endmacro
 ; Outside gg_walk's own layer (mr_lay LAY_STD) a layer's tensors have their places in a
 ; table: MR_AT and MRF_layout_tensor say where, MRB_layout_group which byte has the type.
 %define LAY_STD         0
 %define LAY_GM          1               ; gemma4: gg_gm_lt (GM_*)
 %define LAY_GO          2               ; gpt-oss: gg_go_lt (GO_*)
+%define LAY_GH          3               ; Mamba-2 layers, Nemotron-H experts: gg_gh_lt (GHL_*), r13 the entry
 %assign mr_lay LAY_STD
 %macro MR_AT 1                          ; %1: a tensor or a group
 %if mr_lay == LAY_GM
     GM_AT   MRF_GM_%1
 %elif mr_lay == LAY_GO
     GO_AT   MRF_GO_%1
+%elif mr_lay == LAY_GH
+    GH_AT   MRF_GH_%1
 %endif
 %endmacro
 %define MRF_GM_ATTN_NORM GM_AN
@@ -400,6 +407,22 @@ mr_f_%1_e:
 %define MRF_GO_XDOWN    GO_WD
 %define MRB_GO_XGU      0
 %define MRB_GO_XDOWN    1
+%define MRF_GH_CONV     GHL_CONV
+%define MRF_GH_CONV_B   GHL_CB
+%define MRF_GH_SSM_A    GHL_A
+%define MRF_GH_DT       GHL_DTB
+%define MRF_GH_SSM_D    GHL_D
+%define MRF_GH_SSM_NORM GHL_NORM
+%define MRF_GH_SIN      GHL_WIN
+%define MRF_GH_SOUT     GHL_WOUT
+%define MRF_GH_ROUTER   GHL_ROUT
+%define MRF_GH_PROBS_B  GHL_PB
+%define MRF_GH_XUP      GHL_EUP
+%define MRF_GH_XDOWN    GHL_EDN
+%define MRB_GH_SIN      GHL_WT
+%define MRB_GH_SOUT     GHL_WT + 1
+%define MRB_GH_XUP      GHL_EWT
+%define MRB_GH_XDOWN    GHL_EWT + 1
 %macro MR_W 2                           ; register, width
 %if mr_lay == LAY_GM
     MR_W_GM %1, %2
@@ -419,6 +442,8 @@ mr_f_%1_e:
     mov     %1, [rbx + GH_HEADS]
 %elif mr_lay == LAY_GO
     MR_W_X  %1, %2, [rel gg_go], r15d
+%elif mr_lay == LAY_GH
+    MR_W_GH %1, %2
 %else
 %error MR_W: no width %2
 %endif
@@ -439,6 +464,25 @@ mr_f_%1_e:
     mov     %1, [rel gg_gm + 9*8]
 %else
     MR_W_X  %1, %2, [rel gg_gm + 11*8], [rel gg_gm + 13*8]
+%endif
+%endmacro
+%macro MR_W_GH 2                        ; gg_gh_layer's, gg_nme_ext's
+%ifidn %2, CH
+    mov     %1, [rel g_gh_c]
+%elifidn %2, SSMH
+    mov     %1, [rel g_gh_h]
+%elifidn %2, INNER
+    mov     %1, [rel g_gh_inner]
+%elifidn %2, GSIZE
+    mov     %1, [rel g_gh_gsize]
+%elifidn %2, GROUPS
+    mov     %1, [rel g_gh_g]
+%elifidn %2, SINROWS
+    mov     %1, [rel g_gh_inner]
+    add     %1, [rel g_gh_c]
+    add     %1, [rel g_gh_h]
+%else
+    MR_W_X  %1, %2, [rel gg_ghexp], [rel gg_ghx + 8]
 %endif
 %endmacro
 %macro MR_W_X 4                         ; register, width, where E is, where F is
@@ -567,6 +611,17 @@ mr_f_%1_e:
     NM_DRY_END
 %endif
 %endmacro
+%macro MR_CONV 3
+%if mr_on
+    MR_AT   %1
+    lea     edi, [r12 + K_%1]
+%if mr_lay == LAY_GH
+    call    gg_gh_conv
+%else
+    call    gg_e_conv
+%endif
+%endif
+%endmacro
 %macro MR_F32M 4
 %if mr_on
     MR_AT   %1
@@ -583,6 +638,8 @@ mr_f_%1_e:
 %ifidn %3, XQ4
 %assign mr_x 1
 %elifidn %3, XQ8
+%assign mr_x 1
+%elifidn %3, XQ5
 %assign mr_x 1
 %elifidn %3, MX
 %assign mr_x 1
@@ -601,6 +658,12 @@ mr_f_%1_e:
 %elif mr_lay == LAY_GO && mr_x
     mov     rax, [rel gg_go_cur]
     mov     [rax + GO_WT + MRB_GO_%1], cl
+%elif mr_lay == LAY_GH
+%ifidn %3, XQ5
+    mov     [r13 + MRB_GH_%1], al       ; (gg_nme_et: 1 for Q5_0)
+%else
+    mov     [r13 + MRB_GH_%1], cl
+%endif
 %endif
     MR_AT   %1
 %define mr_wk %2
@@ -633,6 +696,9 @@ mr_f_%1_e:
     xor     ecx, ecx
 %elifidn %1, MX
     mov     ecx, ET_MX
+%elifidn %1, XQ5
+    lea     edi, [r12 + K_%2]
+    call    gg_nme_et
 %else
     mov     r8d, ET_Q4K
 %rep (%0 - 1) / 2
@@ -4207,47 +4273,6 @@ gg_gh_rows:
     add     [rel gg_wpos], rax
     ret
 
-; gg_gh_f32(edi = record, esi = d0, edx = d1, 0: a vector): an F32 tensor of
-; that shape, its d0 * max(d1, 1) floats as they are
-gg_gh_f32:
-    push    rbx
-    push    rbp
-    push    r12
-    mov     ebx, edi
-    mov     ebp, esi
-    mov     r12d, edx
-    cmp     byte [rel gg_dry], 0
-    je      .write
-    mov     esi, GT_F32
-    mov     edx, ebp
-    mov     ecx, r12d
-    call    gg_tensor
-    jmp     .adv
-.write:
-    mov     edi, ebx
-    call    gg_rec
-    mov     rdi, rax
-    mov     esi, ebp
-    mov     eax, r12d
-    test    eax, eax
-    jz      .w1
-    imul    rsi, rax
-.w1:
-    shl     rsi, 2
-    call    gg_copy
-.adv:
-    mov     eax, ebp
-    test    r12d, r12d
-    jz      .a1
-    imul    eax, r12d
-.a1:
-    shl     rax, 2
-    add     [rel gg_wpos], rax
-    pop     r12
-    pop     rbp
-    pop     rbx
-    ret
-
 ; gg_gh_conv(edi = record): ssm_conv1d, F32 [channel][tap] in the file
 ; ([4, C] in GGUF order), [tap][channel] in the image
 gg_gh_conv:
@@ -4298,17 +4323,6 @@ gg_gh_conv:
     pop     rbx
     ret
 
-; gg_gh_wt(edi = record) -> ecx = its engine type: Q4_K stays Q4_K, every
-; other type becomes Q8_0 (aarch64/gguf.s GM_QT of one tensor)
-gg_gh_wt:
-    call    gg_rec
-    xor     ecx, ecx
-    cmp     qword [rax + TN_TYPE], GT_Q4_K
-    jne     .ret
-    mov     ecx, ET_Q4K
-.ret:
-    ret
-
 ; gg_gh_layer: a granitehybrid layer's tail (gg_walk's frame: rbx = gg_hdr,
 ; ebp = layer, r12 = its records, r14 = dim): from a 64-byte boundary, a
 ; Mamba-2 layer's own tensors, their offsets in gg_gh_lt: conv weights
@@ -4321,6 +4335,7 @@ gg_gh_wt:
     mov     rcx, [rel gg_wpos]
     mov     [r13 + %1], rcx
 %endmacro
+%assign mr_lay LAY_GH
 gg_gh_layer:
     push    r13
     push    r15
@@ -4349,59 +4364,15 @@ gg_gh_layer:
 .ord_done:
     mov     [r13 + GHL_ORD], edx
     mov     byte [r13 + GHL_TYPE], LAYER_TYPE_MAMBA2
-    GH_AT   GHL_CONV
-    lea     edi, [r12 + K_CONV]
-    call    gg_gh_conv
-    GH_AT   GHL_CB
-    lea     edi, [r12 + K_CONV_B]
-    mov     esi, [rel g_gh_c]
-    xor     edx, edx
-    call    gg_gh_f32
-    GH_AT   GHL_A
-    lea     edi, [r12 + K_SSM_A]        ; [1, H]
-    mov     esi, 1
-    mov     edx, [rel g_gh_h]
-    call    gg_gh_f32
-    GH_AT   GHL_DTB
-    lea     edi, [r12 + K_DT]
-    mov     esi, [rel g_gh_h]
-    xor     edx, edx
-    call    gg_gh_f32
-    GH_AT   GHL_D
-    lea     edi, [r12 + K_SSM_D]        ; [1, H]
-    mov     esi, 1
-    mov     edx, [rel g_gh_h]
-    call    gg_gh_f32
-    GH_AT   GHL_NORM
-    lea     edi, [r12 + K_SSM_NORM]     ; [inner], or [inner / G, G]
-    mov     esi, [rel g_gh_inner]
-    xor     edx, edx
+    MR_READ MR_P_ssm_vecs
     cmp     qword [rel g_gh_g], 1
-    je      .norm
-    mov     esi, [rel g_gh_gsize]
-    mov     edx, [rel g_gh_g]
-.norm:
-    call    gg_gh_f32
-    GH_AT   GHL_WIN
-    lea     edi, [r12 + K_SSM_IN]       ; rows z | x B C | dt
-    call    gg_gh_wt
-    mov     [r13 + GHL_WT], cl
-    mov     esi, [rel g_gh_inner]
-    add     esi, [rel g_gh_c]
-    add     esi, [rel g_gh_h]
-    mov     edx, r14d
-    mov     r8d, 1
-    lea     edi, [r12 + K_SSM_IN]
-    call    gg_e_mat
-    GH_AT   GHL_WOUT
-    lea     edi, [r12 + K_SSM_OUT]      ; [dim, inner]
-    call    gg_gh_wt
-    mov     [r13 + GHL_WT + 1], cl
-    mov     esi, r14d
-    mov     edx, [rel g_gh_inner]
-    mov     r8d, 1
-    lea     edi, [r12 + K_SSM_OUT]
-    call    gg_e_mat
+    jne     .groups
+    MR_READ MR_P_ssm_norm1
+    jmp     .rows
+.groups:
+    MR_READ MR_P_ssm_norm
+.rows:
+    MR_READ MR_P_ssm_rows
     add     qword [rel gg_wpos], 63
     and     qword [rel gg_wpos], -64
     mov     rax, [rel gg_wpos]
@@ -4418,6 +4389,7 @@ gg_gh_layer:
     ret
 .over:
     FAIL    gg_e_ssm
+%assign mr_lay LAY_STD
 
 ; ----------------------------------------------------------------------------
 ; gg_header_gm: a gemma4 file (Gemma 4 12B, 31B: dense text). Two kinds of
@@ -4973,10 +4945,6 @@ gg_count_tok:
 ; check each tensor and only advance gg_wpos; 0: write. Offsets go to gg_hdr
 ; and gg_tab in both passes.
 ; ----------------------------------------------------------------------------
-%macro PAD64 0
-    add     qword [rel gg_wpos], 63
-    and     qword [rel gg_wpos], -64
-%endmacro
 %macro WPOS_TO 1                        ; %1 (memory, 8 bytes) = gg_wpos
     mov     rax, [rel gg_wpos]
     mov     %1, rax
@@ -8861,6 +8829,7 @@ gg_nme_et:
 ; and down rows [F, dim, E]: Q5_0 stacks as Q5_0 rows (ET_Q5), others as Q8_0
 ; rows (never Q4_K); their offsets in the layer's gg_gh_lt entry (GHL_ROUT ..
 ; GHL_EDN), their types in GHL_EWT
+%assign mr_lay LAY_GH
 gg_nme_ext:
     push    rbx
     push    rbp
@@ -8880,40 +8849,7 @@ gg_nme_ext:
     imul    r13d, ebp, GHL_SZ
     lea     rax, [rel gg_gh_lt]
     add     r13, rax
-    PAD64
-    WPOS_TO [r13 + GHL_ROUT]
-    REC     K_GROUTER
-    mov     esi, r14d
-    mov     edx, [rel gg_ghexp]
-    call    gg_e_f32m
-    PAD64
-    WPOS_TO [r13 + GHL_PB]
-    REC     K_PROBS_B
-    mov     esi, [rel gg_ghexp]
-    call    gg_e_vec
-    PAD64
-    mov     rax, [rel gg_ghexp]
-    mov     [rel gg_d2], rax
-    WPOS_TO [r13 + GHL_EUP]
-    REC     K_UEXPS
-    call    gg_nme_et
-    mov     [r13 + GHL_EWT], al
-    mov     esi, [rel gg_ghx + 8]
-    imul    esi, [rel gg_ghexp]
-    mov     edx, r14d
-    mov     r8d, 1
-    call    gg_e_mat
-    PAD64
-    WPOS_TO [r13 + GHL_EDN]
-    REC     K_DN_EXPS
-    call    gg_nme_et
-    mov     [r13 + GHL_EWT + 1], al
-    mov     esi, r14d
-    imul    esi, [rel gg_ghexp]
-    mov     edx, [rel gg_ghx + 8]
-    mov     r8d, 1
-    call    gg_e_mat
-    mov     qword [rel gg_d2], 0
+    MR_READ MR_P_nme_exps
 .n:
     inc     ebp
     jmp     .l
@@ -8924,6 +8860,7 @@ gg_nme_ext:
     pop     rbp
     pop     rbx
     ret
+%assign mr_lay LAY_STD
 %endif
 
 %if ARCH_GG

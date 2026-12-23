@@ -393,4 +393,42 @@ MR_ROWS XDOWN, F, MX, DOWN_EXPS, EDIM
 MR_PROG go_q8
 MR_ROWS XGU, DIM, XQ8, GATE_EXPS, EF, UP_EXPS, EF
 MR_ROWS XDOWN, F, XQ8, DOWN_EXPS, EDIM
+
+MR_NOTE ---- Mamba-2 (granitehybrid, nemotron_h). Widths: CH (inner + 2 groups * state), SSMH (its heads) and
+MR_NOTE INNER, GSIZE (inner / groups), GROUPS, SINROWS (inner + CH + SSMH). An attention layer is std_qkv and std_o.
+MR_NOTE On purpose: x86-64 refuses a CH that is no multiple of 32 (its kernels), ARM64 runs it ----
+MR_PROG ssm_vecs
+MR_NOTE MR_CONV: F32, 4 taps by channel in the file, channel by tap in the engine: tensor, channels, slot
+MR_CONV CONV, CH, 6
+MR_VEC CONV_B, CH, 10
+MR_F32M SSM_A, ONE, SSMH, 7
+MR_VEC DT, SSMH, 8
+MR_F32M SSM_D, ONE, SSMH, 11
+MR_NOTE one group: a vector
+MR_PROG ssm_norm1
+MR_VEC SSM_NORM, INNER, 9
+MR_PROG ssm_norm
+MR_F32M SSM_NORM, GSIZE, GROUPS, 9
+MR_PROG ssm_rows
+MR_ROWS SIN, DIM, Q4, SSMIN, SINROWS
+MR_ROWS SOUT, INNER, Q4, SSM_OUT, DIM
+MR_NOTE nemotron_h: a file block is a mixer or an FFN without a gate. An FFN block goes with the mixer before it.
+MR_NOTE x86-64 puts its tensors in the records of std_norm2, std_gu and std_down (gg_nm_remap)
+MR_PROG nm_norm
+MR_VEC ATTN_NORM, DIM, 1
+MR_PROG nm_ffn
+MR_ROWS GU, DIM, QK, UP, HIDDEN
+MR_ROWS DOWN, HIDDEN, QK, DOWN, DIM
+MR_NOTE nemotron_h_moe. Rule XQ5: as XQ8, but an engine with a Q5_0 kernel (x86-64) reads Q5_0 rows as
+MR_NOTE they are, the same numbers. On purpose: x86-64 checks them after the layers, so in a file with two faults it may
+MR_NOTE name the other one
+MR_PROG nme_exps
+MR_F32M ROUTER, DIM, E, LT_ROUTER_SLOT
+MR_VEC PROBS_B, E, LT_SHG_SLOT
+MR_ROWS XUP, DIM, XQ5, UP_EXPS, EF
+MR_ROWS XDOWN, F, XQ5, DOWN_EXPS, EDIM
+MR_NOTE its shared expert, the FFN of the layer
+MR_PROG nme_ffn
+MR_ROWS GU, DIM, QK, UP_SH, HIDDEN
+MR_ROWS DOWN, HIDDEN, QK, DOWN_SH, DIM
 MR_PROG end

@@ -1024,11 +1024,16 @@ kernel void k_swiglu(device const uchar *W [[buffer(0)]], device uchar *A [[buff
 // writes the id to `tok` (the next step's input) and to outs[step]. One
 // threadgroup over the whole vocabulary was 25 us a token on Qwen3-4B.
 // ----------------------------------------------------------------------------
+// A logit that is an infinity or a NaN wins over all (AM_BAD, looked for by its
+// bits: this file is compiled with fast math): outs[step] is then 0xffffffff
+// (docs/EXACT.md, "Results that are not finite"), and `tok` 0, for the steps
+// queued already.
 #define AM_SPAN 2048
+#define AM_BAD 0xFFFFFFFEu
 struct Am1Args { ulong x, part; uint n, pad; };
 
 static inline void am_merge(thread float &best, thread uint &idx, float ov, uint oi) {
-    if (ov > best || (ov == best && oi < idx)) { best = ov; idx = oi; }
+    if (oi == AM_BAD || (idx != AM_BAD && (ov > best || (ov == best && oi < idx)))) { best = ov; idx = oi; }
 }
 static inline void am_simd(thread float &best, thread uint &idx) {
     for (ushort o = 16; o > 0; o >>= 1) {
@@ -1049,7 +1054,9 @@ kernel void k_argmax1(device const uchar *W [[buffer(0)]], device uchar *A [[buf
     float best = -INFINITY;
     uint idx = 0xFFFFFFFFu;
     for (uint i = i0 + tid; i < i1; i += 256) {
-        const float v = x[i];
+        const uint u = ((device const uint *)x)[i];
+        if ((u & 0x7F800000u) == 0x7F800000u) { idx = AM_BAD; break; }
+        const float v = as_type<float>(u);
         if (v > best) { best = v; idx = i; }
     }
     am_simd(best, idx);
@@ -1078,9 +1085,10 @@ kernel void k_argmax(device const uchar *W [[buffer(0)]], device uchar *A [[buff
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (tid == 0) {
         for (uint s = 1; s < 8; s++) am_merge(best, idx, bv[s], bi[s]);
-        ((device uint *)(A + a.tok))[0] = idx;      // state: the next step's token
-        ((device uint *)(A + a.tok))[3] = idx;      //        out_tok
-        ((device uint *)(A + a.outs))[a.step] = idx;
+        const bool bad = idx == AM_BAD;
+        ((device uint *)(A + a.tok))[0] = bad ? 0u : idx;       // state: the next step's token
+        ((device uint *)(A + a.tok))[3] = bad ? 0u : idx;       //        out_tok
+        ((device uint *)(A + a.outs))[a.step] = bad ? 0xFFFFFFFFu : idx;
     }
 }
 

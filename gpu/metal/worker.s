@@ -29,6 +29,8 @@
 .equ FR_CANCEL,     0x02
 .equ FR_SCORE,      0x03
 .equ FR_POINT,      0x04
+.equ WE_NOT_FINITE, 15              // ERROR: an infinity or a NaN in the logits
+.equ WS_NOT_FINITE, 8
 .equ FR_READY,      0x81
 .equ FR_TOKEN,      0x82
 .equ FR_DONE,       0x83
@@ -435,7 +437,8 @@ w_prefill:
         ldp     x29, x30, [sp], #48
         ret
 
-// rs_prep(): ln p of any id from the last pass's logits: g_lmax, g_logz
+// rs_prep() -> w0 0 when a logit is not finite, else 1 and what gives
+// ln p of any id from the last pass's logits: g_lmax, g_logz
 // (the CPU engine's rs_prep: softmax_avx2 on a copy, argmax_f32, log_f64)
 rs_prep:
         stp     x29, x30, [sp, #-32]!
@@ -445,6 +448,9 @@ rs_prep:
         mov     x19, x0
         LADR    x9, g_ctx
         ldr     x20, [x9, #CTX_SAMPLE_N]        // the ids there are: a row more has no token
+        mov     x1, x20
+        bl      all_finite
+        cbz     w0, 1f
         LDRG    x0, g_probs
         mov     x1, x19
         lsl     x2, x20, #2
@@ -464,7 +470,8 @@ rs_prep:
         bl      log_f64
         adrp    x10, g_logz@PAGE
         str     d0, [x10, g_logz@PAGEOFF]
-        ldp     x19, x20, [sp, #16]
+        mov     w0, #1
+1:      ldp     x19, x20, [sp, #16]
         ldp     x29, x30, [sp], #32
         ret
 
@@ -489,20 +496,31 @@ rs_lp:
         ret
 
 // w_sample() -> x0 an id from the last pass's logits (the CPU engine's
-// sample_top_p: temperature, top-p, xorshift64*)
+// sample_top_p: temperature, top-p, xorshift64*), or -1 when one is not finite
 w_sample:
-        stp     x29, x30, [sp, #-16]!
+        stp     x29, x30, [sp, #-48]!
         mov     x29, sp
         bl      prog_logits
         LDRG    x1, g_probs
         LADR    x9, g_ctx
         ldr     x2, [x9, #CTX_SAMPLE_N]
+        stp     x0, x1, [sp, #16]
+        str     x2, [sp, #32]
+        mov     x1, x2
+        bl      all_finite
+        mov     w9, w0
+        ldp     x0, x1, [sp, #16]
+        ldr     x2, [sp, #32]
+        cbz     w9, 1f
         LADR    x9, g_temp
         ldr     s0, [x9]
         ldr     s1, [x9, #4]
         LADR    x3, g_rng
         bl      sample_top_p
-        ldp     x29, x30, [sp], #16
+        ldp     x29, x30, [sp], #48
+        ret
+1:      mov     x0, #-1
+        ldp     x29, x30, [sp], #48
         ret
 
 // ----------------------------------------------------------------------------
@@ -901,6 +919,8 @@ w_generate:
         bl      now_ns
         sub     x5, x0, x26
         ldr     w0, [sp, #104]
+        cmp     w0, #WS_NOT_FINITE
+        b.eq    .Lg_e15
         mov     w1, #0
         mov     w2, w24
         mov     w3, w28
@@ -925,6 +945,9 @@ w_generate:
 .Lg_emit:
         stp     x29, x30, [sp, #-16]!
         mov     w25, w0
+        mov     w9, #WS_NOT_FINITE              // (never sent: ERROR in place of DONE)
+        cmn     w0, #1
+        b.eq    2f
         bl      is_eos
         cbz     x0, 1f
         mov     w9, #1                          // EOS (x29: w_generate's frame)
@@ -988,6 +1011,11 @@ w_generate:
 .Lg_e6trail:
         mov     w0, #6
         LADR    x1, s_trail
+        bl      w_err
+        b       .Lg_ret
+.Lg_e15:
+        mov     w0, #WE_NOT_FINITE
+        LADR    x1, s_nf
         bl      w_err
         b       .Lg_ret
 .Lg_e9:
@@ -1142,6 +1170,7 @@ w_score:
         add     x28, x28, x22
 8:      add     x22, x22, x26                   // base: prefix + own
         bl      rs_prep
+        cbz     w0, .Ls_e15
         mov     x20, x23                        // every candidate's first token from this pass
 9:      cmp     x20, x25
         b.hs    10f
@@ -1196,6 +1225,7 @@ w_score:
         bl      w_prefill
         add     x28, x28, #1
         bl      rs_prep
+        cbz     w0, .Ls_e15
         ldr     x9, [sp, #136]
         add     x9, x19, x9
         LADR    x10, g_toks
@@ -1226,6 +1256,11 @@ w_score:
         add     x20, x20, #1
         b       11b
 
+.Ls_e15:                                        // ERROR in place of DONE
+        mov     w0, #WE_NOT_FINITE
+        LADR    x1, s_nf
+        bl      w_err
+        b       .Ls_ret
 .Ls_stop:                                       // CANCEL, end of input, another frame
         str     x0, [sp, #128]
         cmp     x0, #5
@@ -1322,6 +1357,7 @@ w_score:
         .section __TEXT,__cstring
 s_e10:      .asciz "a frame other than CANCEL arrived during a request"
 s_trunc:    .asciz "truncated frame"
+s_nf:       .asciz "the model's output is not finite"
 s_ver:      .asciz "unsupported protocol version"
 s_big:      .asciz "frame too large"
 s_res:      .asciz "reserved header bits set"

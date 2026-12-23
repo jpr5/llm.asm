@@ -9,14 +9,14 @@ struct KtArgs { ulong a, b, c, y; uint n, m; float p, q; };     // byte offsets 
 KT(kt_expf) { if (i < a.n) ((device float *)(A + a.y))[i] = cexp(LDF(a.a)[i]); }
 KT(kt_log64) { if (i < a.n) ((device ulong *)(A + a.y))[i] = sf_log(((device const ulong *)(A + a.a))[i]); }
 KT(kt_exp64) { if (i < a.n) ((device ulong *)(A + a.y))[i] = sf_exp(((device const ulong *)(A + a.a))[i]); }
-KT(kt_silu) { if (i < a.n) { device float *y = (device float *)(A + a.y) + i; *y = csilu(*y) * LDF(a.a)[i]; } }
+KT(kt_silu) { if (i < a.n) { device float *y = (device float *)(A + a.y) + i; *y = xmul(csilu(*y), LDF(a.a)[i]); } }
 KT(kt_sigmoid) { if (i < a.n) { device float *y = (device float *)(A + a.y) + i; *y = sigmul(*y, LDF(a.a)[i]); } }
 KT(kt_saxpy) { if (i < a.n) { device float *y = (device float *)(A + a.y) + i; *y = xacc(a.p, LDF(a.a)[i], *y); } }
 kernel void kt_dot(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]], constant KtArgs &a [[buffer(2)]],
                    ushort lane [[thread_index_in_simdgroup]]) {
-    float d = 0.0f;
-    for (uint i = lane; i < a.n; i += 32) d = fma(LDF(a.a)[i], LDF(a.b)[i], d);
-    const float r = tree32(d, lane);
+    float r = 0.0f, lo = 1.0f;
+    for (uint i = lane; i < a.n; i += 32) { r = fma(LDF(a.a)[i], LDF(a.b)[i], r); lo = min(lo, fabs(r)); }
+    XFOLD(r, lo, lane, for (uint i = lane; i < a.n; i += 32) r = xs_fma(LDF(a.a)[i], LDF(a.b)[i], r))
     if (lane == 0) *(device float *)(A + a.y) = r;
 }
 // RoPE on heads of 128 (kx_rope's xrope), a simdgroup a head

@@ -7,7 +7,6 @@ the driver's output bytes to equal the reference's, record by record.
 
   run_exact.py --golden DIR --driver NAME=CMD[@SELECT] [--driver ...]
                [--groups GLOB,GLOB] [--skip-groups GLOB] [--require-bits N] [--skips]
-               [--known FILE]
 
 SELECT is a comma-separated list of EXC_SELECT arguments (a0,a1,...): the
 record is put first, its 8-byte status is checked (x86: matmul_isa_init's
@@ -15,9 +14,8 @@ bits, which must include --require-bits / the variant's own mask after a
 colon, e.g. 2:3 = mode 2 and bits 0|1; arm64: 0, or -1 = not available on
 this CPU, reported as SKIP). --skips: the driver takes a file name as its last
 argument and writes there the numbers of the records it has no kernel for; they
-are counted, not compared, and a group of nothing else is a SKIP. --known: records
-(lines GROUP<tab>LABEL) this family is known not to give; they must differ, any
-other fails. Exit status 1 if any record differs.
+are counted, not compared, and a group of nothing else is a SKIP.
+Exit status 1 if any record differs.
 Python 3 standard library only.
 """
 import argparse, fnmatch, os, shlex, struct, subprocess, sys, tempfile
@@ -88,9 +86,7 @@ def main():
     ap.add_argument("--timeout", type=int, default=600)
     ap.add_argument("--max-show", type=int, default=5)
     ap.add_argument("--skips", action="store_true", help="the driver says which records it has no kernel for")
-    ap.add_argument("--known", help="records that are to differ: lines GROUP<tab>LABEL")
     a = ap.parse_args()
-    known = set(tuple(l.rstrip("\n").split("\t")) for l in open(a.known) if not l.startswith("#")) if a.known else set()
 
     names = sorted(f[:-4] for f in os.listdir(a.golden) if f.endswith(".bin"))
     if a.groups:
@@ -132,14 +128,10 @@ def main():
                 rc, out, err = run_one(cmd, sel, blob, a.timeout)
             if sel:
                 out = out[8:]
-            bad, pos, shown, kn = [], 0, 0, 0
+            bad, pos = [], 0
             for i, (label, op, olen) in enumerate(recs):
                 got, w = out[pos:pos + olen], exp[pos:pos + olen]
-                if (g, label) in known and i not in none:
-                    kn += 1
-                    if got == w:
-                        bad.append("%s: listed in %s, but the bytes are right" % (label, a.known))
-                elif got != w and i not in none:
+                if got != w and i not in none:
                     bad.append(describe(label, op, got, w) if len(got) == len(w) else "%s: output missing (driver rc %d)" % (label, rc))
                 pos += olen
             edge = g.startswith(EDGE)
@@ -150,8 +142,7 @@ def main():
                 skips += 1
                 continue
             if not bad:
-                print("PASS %-22s %-18s %4d records%s" % (name, g, len(recs) - len(none) - kn, (", %d without a kernel" % len(none) if none else "") +
-                                                                 (", %d known to differ" % kn if kn else "")))
+                print("PASS %-22s %-18s %4d records%s" % (name, g, len(recs) - len(none), ", %d without a kernel" % len(none) if none else ""))
                 passes += 1
                 continue
             tag = "NOTE" if edge and a.edge == "report" else "FAIL"

@@ -99,7 +99,7 @@ static inline int ccvt(float v) {
 
 // exp (fast_expf): the contract's polynomial
 static inline float cexp(float x) {
-    const float lo = -87.3365447504f, hi = 88.3762626647949f;
+    const float lo = as_type<float>(0xC2317217u), hi = 88.3762626647949f;     // lo: the first float from ln(2^-64) up
     const bool keep = x >= lo;
     x = min(max(x, lo), hi);
     const float k = rint(x * 1.4426950408889634f);
@@ -113,9 +113,12 @@ static inline float cexp(float x) {
     p = fma(p, r, 1.0f);
     p = fma(p, r, 1.0f);
     const float t = as_type<float>(uint(int(k) + 127) << 23), y = p * t;
-    if (y == 0.0f && keep)              // the last few values before -87.3365: just below 2^-126
-        return as_type<float>(sf32_mul(as_type<uint>(p), as_type<uint>(t)));
     return keep ? y : 0.0f;
+}
+// cut((float) d) of an exponential, a sigmoid or a softplus in binary64: 0 below 2^-64 ("Too small"; d is not negative)
+static inline float xcut64(ulong d) {
+    const uint u = sf_to_f32(d);
+    return u < 0x1F800000u ? 0.0f : as_type<float>(u);
 }
 
 // RMSNorm's 32-lane tree over a simdgroup's accumulators (lane l holds
@@ -138,27 +141,75 @@ static inline float tree32(float a, ushort lane) {
 // for a subnormal result. A finite step with normal (or zero) operands and a
 // result above 2^-126 is the contract's as it is (an fma keeps a subnormal
 // product inside). A subnormal addend of a larger sum matters too: it decides
-// a rounding tie. So where one can arise, the step is looked at and, if need
-// be, made again in integers (sf32.h).
+// a rounding tie. No exponential is one (docs/EXACT.md, "Too small"), and a value
+// that goes to quant32 may be taken as 0: its code is 0 beside one of 2^-64 or
+// more, and without one the block is. Everywhere else a step that gives 0
+// or less than 2^-126 is looked at and, where it should not, made again in
+// integers (sf32.h). A sum over many steps keeps its smallest partial sum (lo)
+// and is made again as a whole: a later step cannot hide what was lost. sf32.h
+// takes finite values only: an infinity or a NaN stays the hardware's.
 #define XMIN 0x1p-126f
 static inline bool xnz(float a) { return (as_type<uint>(a) << 1) != 0u; }
+static inline bool xlow(float a) { return fabs(a) <= XMIN; }
 static inline float xs_fma(float a, float b, float c) { return as_type<float>(sf32_fma(as_type<uint>(a), as_type<uint>(b), as_type<uint>(c))); }
 static inline float xs_mul(float a, float b) { return as_type<float>(sf32_mul(as_type<uint>(a), as_type<uint>(b))); }
-// a softmax weight fl(e r), r = 1 / S at most 1
-static inline float xweight(float e, float r) {
-    const float p = e * r;
-    return (p == 0.0f && xnz(e)) ? xs_mul(e, r) : p;
+static inline float xs_add(float a, float b) { return xs_fma(1.0f, a, b); }
+static inline float xs_div(float a, float b) { return as_type<float>(sf32_div(as_type<uint>(a), as_type<uint>(b))); }
+static inline float xmul(float a, float b) {
+    const float r = a * b;
+    return (xlow(r) && xnz(a) && xnz(b)) ? xs_mul(a, b) : r;
 }
+// fl(fl(a b) c)
+static inline float xmul2(float a, float b, float c) {
+    const float r = (a * b) * c;
+    return (xlow(r) && xnz(a) && xnz(b) && xnz(c)) ? xs_mul(xs_mul(a, b), c) : r;
+}
+static inline float xadd(float a, float b) {
+    const float r = a + b;
+    return (xlow(r) && (xnz(a) || xnz(b))) ? xs_add(a, b) : r;
+}
+// fma(a, b, c), |b| at most 2^20
+static inline float xfma(float a, float b, float c) {
+    const float r = fma(a, b, c);
+    return (((xlow(r) && ((xnz(a) && xnz(b)) || xnz(c))) || sf32_sub(as_type<uint>(c))) && isfinite(r)) ? xs_fma(a, b, c) : r;
+}
+// tree32 with its subnormals
+static inline float tree32x(float a, ushort lane) {
+    const float a8 = simd_shuffle(a, ushort((lane + 8) & 31));
+    const float a16 = simd_shuffle(a, ushort((lane + 16) & 31));
+    const float a24 = simd_shuffle(a, ushort((lane + 24) & 31));
+    const float v = xs_add(xs_add(a, a8), xs_add(a16, a24));
+    const float w = xs_add(v, simd_shuffle(v, ushort((lane + 4) & 31)));
+    const float w0 = simd_shuffle(w, 0), w1 = simd_shuffle(w, 1);
+    const float w2 = simd_shuffle(w, 2), w3 = simd_shuffle(w, 3);
+    return xs_add(xs_add(w0, w1), xs_add(w2, w3));
+}
+// the sum of squares of RMSNorm's lane: elements lane, lane + 32, ... of x
+template <typename P>
+static inline float xsumsq(P x, uint n, ushort lane) {
+    float acc = x[lane] * x[lane];
+    const bool lo = acc <= XMIN;                        // (it only grows)
+    for (uint i = lane + 32; i < n; i += 32) acc = fma(x[i], x[i], acc);
+    if (lo && isfinite(acc)) {
+        acc = 0.0f;
+        for (uint i = lane; i < n; i += 32) acc = xs_fma(x[i], x[i], acc);
+    }
+    return acc;
+}
+// the lanes' sums of a dot, folded; lo: the smallest partial sum of any of them. again: the lane's
+// sum made in integers
+#define XFOLD(d, lo, lane, again) { \
+    const float d_ = tree32(d, lane); \
+    if (simd_any((lo) <= XMIN) && isfinite(d_)) { d = 0.0f; again; d = tree32x(d, lane); } \
+    else d = xlow(d_) ? tree32x(d, lane) : d_; }
+
+// a softmax weight fl(e r), r = 1 / S at most 1
+static inline float xweight(float e, float r) { return xmul(e, r); }
 // fma(p, v, o) where p may be subnormal: at |result| >= 2^-60 a subnormal
 // product changes nothing (o is a float, far above it)
 static inline float xacc(float p, float v, float o) {
     const float r = fma(p, v, o);
-    return ((fabs(r) < 0x1p-60f && xnz(p)) || sf32_sub(as_type<uint>(o))) ? xs_fma(p, v, o) : r;
-}
-// a chunk's share fl(w / L)
-static inline float xshare(float w, float L) {
-    const float a = w / L;
-    return (a == 0.0f && xnz(w)) ? as_type<float>(sf32_div(as_type<uint>(w), as_type<uint>(L))) : a;
+    return (((fabs(r) < 0x1p-60f && xnz(p)) || sf32_sub(as_type<uint>(o))) && isfinite(r)) ? xs_fma(p, v, o) : r;
 }
 
 // Quantize one block of 32 values, one per lane (docs/EXACT.md
@@ -174,8 +225,8 @@ static inline void quant32(float v, ushort lane, device char *q, device float *x
     const float u0 = simd_shuffle(u, 0), u1 = simd_shuffle(u, 1);
     const float u2 = simd_shuffle(u, 2), u3 = simd_shuffle(u, 3);
     const float m = cmax(cmax(u0, u2), cmax(u1, u3));
-    const float s = m * as_type<float>(0x3C010204u);
-    const float inv = (m > 0.0f) ? 127.0f / m : 0.0f;
+    const float s = m < 0x1p-64f ? 0.0f : m * as_type<float>(0x3C010204u);      // ("Too small"; a NaN stays)
+    const float inv = (m >= 0x1p-64f) ? 127.0f / m : 0.0f;
     const int c = clamp(ccvt(v * inv), -127, 127);
     q[lane] = char(c);
     const int sum = simd_sum(c);
@@ -529,9 +580,7 @@ kernel void kx_norm_q(device const uchar *W [[buffer(0)]], device uchar *A [[buf
     device const float *x = LDF(a.x) + (ulong)tg * a.ldx;
     device const float *g = (device const float *)(W + a.w);
     device uchar *y = A + a.y + (ulong)tg * a.ldy;
-    float acc = 0.0f;
-    for (uint i = lane; i < a.n; i += 32) acc = fma(x[i], x[i], acc);
-    const float ss = tree32(acc, lane);
+    const float ss = tree32(xsumsq(x, a.n, lane), lane);
     const float inv = 1.0f / sqrt(ss / float(a.n) + a.eps);
     for (uint b = sg; b < a.n / 32; b += 32) {
         const uint i = 32 * b + lane;
@@ -546,17 +595,27 @@ kernel void kx_norm_q(device const uchar *W [[buffer(0)]], device uchar *A [[buf
 // one lane). cos / sin come from the host's tables (the CPU engine's own
 // init_rope_freqs and compute_rope_cs). q stays f32 in its row; K and V go to
 // the f32 cache.
+static inline float xsumsq4(float4 v) {
+    const float a = v.x * v.x, b = fma(v.y, v.y, a), c = fma(v.z, v.z, b), d = fma(v.w, v.w, c);
+    return (a <= XMIN && isfinite(d)) ? xs_fma(v.w, v.w, xs_fma(v.z, v.z, xs_fma(v.y, v.y, xs_mul(v.x, v.x)))) : d;     // (they only grow)
+}
 static inline float4 xhead_norm(float4 v, float4 w, ushort lane, float eps) {
-    float acc = 0.0f;
-    acc = fma(v.x, v.x, acc); acc = fma(v.y, v.y, acc); acc = fma(v.z, v.z, acc); acc = fma(v.w, v.w, acc);
-    const float ss = tree32(acc, lane);
+    const float ss = tree32(xsumsq4(v), lane);
     const float inv = 1.0f / sqrt(ss / float(HD) + eps);
-    return float4((v.x * inv) * w.x, (v.y * inv) * w.y, (v.z * inv) * w.z, (v.w * inv) * w.w);
+    const float4 y = float4((v.x * inv) * w.x, (v.y * inv) * w.y, (v.z * inv) * w.z, (v.w * inv) * w.w);
+    if (any(fabs(y) <= XMIN) && all(isfinite(y)))
+        return float4(xs_mul(xs_mul(v.x, inv), w.x), xs_mul(xs_mul(v.y, inv), w.y), xs_mul(xs_mul(v.z, inv), w.z), xs_mul(xs_mul(v.w, inv), w.w));
+    return y;
 }
 static inline float4 xrope(float4 v, device const float *cs, device const float *sn, ushort lane) {
     // v = (x_l, x_{l+32}, x_{l+64}, x_{l+96}): pairs (x, z) and (y, w)
     const float c0 = cs[lane], s0 = sn[lane], c1 = cs[lane + 32], s1 = sn[lane + 32];
-    return float4(fma(-v.z, s0, v.x * c0), fma(-v.w, s1, v.y * c1), fma(v.x, s0, v.z * c0), fma(v.y, s1, v.w * c1));
+    const float4 m = float4(v.x * c0, v.y * c1, v.z * c0, v.w * c1);
+    const float4 r = float4(fma(-v.z, s0, m.x), fma(-v.w, s1, m.y), fma(v.x, s0, m.z), fma(v.y, s1, m.w));
+    if ((any(fabs(m) <= XMIN) || any(fabs(r) <= XMIN)) && all(isfinite(r)))
+        return float4(xs_fma(-v.z, s0, xs_mul(v.x, c0)), xs_fma(-v.w, s1, xs_mul(v.y, c1)),
+                      xs_fma(v.x, s0, xs_mul(v.z, c0)), xs_fma(v.y, s1, xs_mul(v.w, c1)));
+    return r;
 }
 static inline float4 ld4s(device const float *p, ushort lane) {
     return float4(p[lane], p[lane + 32], p[lane + 64], p[lane + 96]);
@@ -628,19 +687,27 @@ static INLINE void ychunk(threadgroup float *s, threadgroup float *ms, thread co
     constexpr uint NTH = GQ * HD, NSG = NTH / 32, PP = 32 / GQ;
     const uint n = t1 - t0;
     for (uint p = sg * PP; p < n; p += NSG * PP) {
-        float a[32];
+        float a[32], lo = 1.0f;
         for (uint pp = 0; pp < PP; pp++) {
             device const float *kk = kc + (ulong)(t0 + min(p + pp, n - 1)) * HD + lane;
             const float k0 = kk[0], k1 = kk[32], k2 = kk[64], k3 = kk[96];
             for (uint k = 0; k < GQ; k++) {
-                float acc = 0.0f;
-                acc = fma(qr[4 * k + 0], k0, acc);
+                float acc = qr[4 * k + 0] * k0;
+                lo = min(lo, fabs(acc));
                 acc = fma(qr[4 * k + 1], k1, acc);
+                lo = min(lo, fabs(acc));
                 acc = fma(qr[4 * k + 2], k2, acc);
+                lo = min(lo, fabs(acc));
                 acc = fma(qr[4 * k + 3], k3, acc);
                 a[k * PP + pp] = acc;
             }
         }
+        if (lo <= XMIN)                                 // a partial sum that may have been subnormal: this lane's again
+            for (uint pp = 0; pp < PP; pp++) {          // (what the tree loses under 2^-126 no exp sees)
+                device const float *kk = kc + (ulong)(t0 + min(p + pp, n - 1)) * HD + lane;
+                for (uint k = 0; k < GQ; k++)
+                    if (isfinite(a[k * PP + pp])) a[k * PP + pp] = xs_fma(qr[4 * k + 3], kk[96], xs_fma(qr[4 * k + 2], kk[64], xs_fma(qr[4 * k + 1], kk[32], xs_mul(qr[4 * k], kk[0]))));
+            }
 #define XA_RS(nn, bit) { const bool hi = (lane & (bit)) != 0; \
         for (int i = 0; i < (nn); i++) { const float snd = hi ? a[i] : a[i + (nn)], kp = hi ? a[i + (nn)] : a[i]; \
             a[i] = kp + simd_shuffle_xor(snd, ushort(bit)); } }
@@ -695,19 +762,17 @@ static INLINE void ychunk(threadgroup float *s, threadgroup float *ms, thread co
 // (< HD) runs the GQ heads' chains of dim d, fma over the positions
 // ascending, each V value read once for the GQ heads
 template <int GQ>
-static INLINE void ychunk_o(threadgroup float *s, threadgroup const float *ms, threadgroup atomic_uint *sn,
+static INLINE void ychunk_o(threadgroup float *s, threadgroup const float *ms,
                             device const float *vc, uint t0, uint t1, uint tid, thread float *o) {
     constexpr uint NTH = GQ * HD;
     const uint n = t1 - t0;
     for (uint i = tid; i < GQ * n; i += NTH) {
         const uint kk = i / n, t = i % n;
-        const float w = xweight(s[kk * ATT_CHUNK + t], 1.0f / ms[2 * kk + 1]);
-        s[kk * ATT_CHUNK + t] = w;
-        if (sf32_sub(as_type<uint>(w))) atomic_store_explicit(&sn[kk], 1u, memory_order_relaxed);
+        s[kk * ATT_CHUNK + t] = s[kk * ATT_CHUNK + t] * (1.0f / ms[2 * kk + 1]);        // 0 or at least 2^-73
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     bool lo[GQ];                                        // a sum in the subnormals' range: the chain again
-    for (uint k = 0; k < GQ; k++) lo[k] = atomic_load_explicit(&sn[k], memory_order_relaxed) != 0u;
+    for (uint k = 0; k < GQ; k++) lo[k] = false;
     for (uint k = 0; k < GQ; k++) o[k] = 0.0f;
     if (tid < HD) {
         device const float *vv = vc + (ulong)t0 * HD + tid;
@@ -748,7 +813,6 @@ kernel void kx_attn(device const uchar *W [[buffer(0)]], device uchar *A [[buffe
     threadgroup float s[GQ * ATT_CHUNK];
     threadgroup float ms[2 * GQ];
     threadgroup float mc[GQ * 128], sc[GQ * 128];       // chunks' M and S (64K positions)
-    threadgroup atomic_uint sn[GQ];                     // a head's weights: one is subnormal
     const uint k = tid / HD, d = tid % HD;
     const uint hq = tg.x * GQ + k, b = tg.y, pos = a.sp + b;
     const uint G = a.nh / a.nkv, h = (tg.x * GQ) / G;
@@ -757,7 +821,6 @@ kernel void kx_attn(device const uchar *W [[buffer(0)]], device uchar *A [[buffe
     q[tid] = LDF(a.q)[(ulong)b * a.ldq + hq * HD + d];
     const float scale = 1.0f / sqrt(float(HD));
     const uint nch = pos / ATT_CHUNK + 1;
-    if (d == 0) atomic_store_explicit(&sn[k], 0u, memory_order_relaxed);
     threadgroup_barrier(mem_flags::mem_threadgroup);
     float qr[4 * GQ];                                   // lane's q values: head j, i = lane + 32 m
     for (uint j = 0; j < GQ; j++)
@@ -765,7 +828,7 @@ kernel void kx_attn(device const uchar *W [[buffer(0)]], device uchar *A [[buffe
     float out[GQ];                                      // thread d < HD: dim d of the GQ heads
     if (nch == 1) {
         ychunk<GQ>(s, ms, qr, kc, 0, pos + 1, scale, tid, sg, lane);
-        ychunk_o<GQ>(s, ms, sn, vc, 0, pos + 1, tid, out);
+        ychunk_o<GQ>(s, ms, vc, 0, pos + 1, tid, out);
     } else {
         for (uint j = 0; j < GQ; j++) out[j] = 0.0f;
         for (uint c = 0; c < nch; c++) {
@@ -779,14 +842,14 @@ kernel void kx_attn(device const uchar *W [[buffer(0)]], device uchar *A [[buffe
             for (uint c = 1; c < nch; c++) M = cmax(M, mk[c]);
             float L = 0.0f;
             for (uint c = 0; c < nch; c++) { const float w = cexp(mk[c] - M) * sk2[c]; mk[c] = w; L = L + w; }
-            for (uint c = 0; c < nch; c++) mk[c] = xshare(mk[c], L);
+            for (uint c = 0; c < nch; c++) mk[c] = mk[c] / L;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint c = 0; c < nch; c++) {
             const uint t0 = c * ATT_CHUNK, t1 = min((c + 1) * ATT_CHUNK, pos + 1);
             ychunk<GQ>(s, ms, qr, kc, t0, t1, scale, tid, sg, lane);
             float o[GQ];
-            ychunk_o<GQ>(s, ms, sn, vc, t0, t1, tid, o);
+            ychunk_o<GQ>(s, ms, vc, t0, t1, tid, o);
             for (uint j = 0; j < GQ; j++) out[j] = xacc(mc[j * 128 + c], o[j], out[j]);
         }
     }
@@ -1394,8 +1457,14 @@ XMV_INST("kx_mm_q80",   kx_mv_q80, 8)
 // ============================================================================
 static inline float csilu(float g) {                    // SwiGLU's silu (up = 1)
     const float e = cexp(-fabs(g));
-    const float num = (as_type<uint>(g) >> 31) ? e : 1.0f;
-    return (num * g) / (e + 1.0f);
+    const float num = (as_type<uint>(g) >> 31) ? e : 1.0f, r = (num * g) / (e + 1.0f);
+    return (xlow(r) && xnz(g) && num != 0.0f) ? xs_div(xs_mul(num, g), e + 1.0f) : r;
+}
+// conv4_step's y: ((h0 w0 + h1 w1) + h2 w2) + x w3, every product and sum rounded
+static inline float xconv4(float h0, float w0, float h1, float w1, float h2, float w2, float x, float w3) {
+    const float y = ((h0 * w0 + h1 * w1) + h2 * w2) + x * w3;
+    if (!(fabs(y) < 0x1p-118f)) return y;               // (what was lost, or decided a tie, is below 2^-124)
+    return xs_add(xs_add(xs_add(xs_mul(h0, w0), xs_mul(h1, w1)), xs_mul(h2, w2)), xs_mul(x, w3));
 }
 
 struct X35cArgs {               // CONV_L2: qkv rows -> q, k, v rows; the conv history [3][C]
@@ -1416,7 +1485,7 @@ kernel void x35_conv(device const uchar *W [[buffer(0)]], device uchar *A [[buff
     const float w0 = w[0], w1 = w[1], w2 = w[2], w3 = w[3];
     for (uint b = 0; b < a.B; b++) {
         const float x = LDF(a.x)[(ulong)b * a.ldx + c];
-        float y = ((h0 * w0 + h1 * w1) + h2 * w2) + x * w3;
+        float y = xconv4(h0, w0, h1, w1, h2, w2, x, w3);
         h0 = h1; h1 = h2; h2 = x;
         y = csilu(y);
         if (c < a.kd)          ((device float *)(A + a.q))[(ulong)b * a.ldq + c] = y;
@@ -1434,14 +1503,14 @@ kernel void x35_l2(device const uchar *W [[buffer(0)]], device uchar *A [[buffer
     const bool isq = u < a.nqk;
     device float *x = isq ? (device float *)(A + a.q) + (ulong)b * a.ldq + u * 128
                           : (device float *)(A + a.k) + (ulong)b * a.ldk + (u - a.nqk) * 128;
-    float v[4], acc = 0.0f;
-    for (uint m = 0; m < 4; m++) { v[m] = x[lane + 32 * m]; acc = fma(v[m], v[m], acc); }
-    const float ss = tree32(acc, lane);
+    float v[4];
+    for (uint m = 0; m < 4; m++) v[m] = x[lane + 32 * m];
+    const float ss = tree32(xsumsq4(float4(v[0], v[1], v[2], v[3])), lane);
     const float inv = 1.0f / sqrt(ss + a.eps);
     const float qs = as_type<float>(0x3db504f3u);
     for (uint m = 0; m < 4; m++) {
-        float y = inv * v[m];
-        if (isq) y = qs * y;
+        float y = xmul(inv, v[m]);
+        if (isq) y = xmul(qs, y);
         x[lane + 32 * m] = y;
     }
 }
@@ -1580,9 +1649,9 @@ kernel void x35_dngate(device const uchar *W [[buffer(0)]], device uchar *A [[bu
     ulong sp = sf_add(sf_from_f32(*al), sf_from_f32(dtb));
     if (!sf_gt(sp, 0x4034000000000000UL))              // 20
         sp = sf_log(sf_add(sf_exp(sp), SF_ONE));
-    *al = sf_to_f32(sf_exp(sf_mul(sp, sf_from_f32(nea))));
+    *al = as_type<uint>(xcut64(sf_exp(sf_mul(sp, sf_from_f32(nea)))));
     const ulong e = sf_exp(sf_from_f32(*be) ^ SF_SIGN);
-    *be = sf_to_f32(sf_div(SF_ONE, sf_add(e, SF_ONE)));
+    *be = as_type<uint>(xcut64(sf_div(SF_ONE, sf_add(e, SF_ONE))));
 }
 
 struct X35bArgs {               // exact mode's ssm_alpha / ssm_beta: y[b][m] = dot(W[m], n)
@@ -1612,15 +1681,12 @@ kernel void x35_ab(device const uchar *W [[buffer(0)]], device uchar *A [[buffer
                    ushort nsg [[simdgroups_per_threadgroup]]) {
     device const float *x = LDF(a.x) + (ulong)b * a.ldx;
     device const float *g = (device const float *)(W + a.g);
-    float acc = 0.0f;
-    for (uint i = lane; i < a.K; i += 32) acc = fma(x[i], x[i], acc);
-    const float ss = tree32(acc, lane);
-    const float inv = 1.0f / sqrt(ss / float(a.K) + a.eps);
+    const float inv = 1.0f / sqrt(tree32(xsumsq(x, a.K, lane), lane) / float(a.K) + a.eps);
     for (uint m = sg; m < a.M; m += nsg) {
         device const uchar *wr = W + a.w + (ulong)m * a.ldw;
-        float d = 0.0f;
-        for (uint i = lane; i < a.K; i += 32) d = fma(wval(wr, a.wt, i), a.g ? (x[i] * inv) * g[i] : x[i], d);
-        const float r = tree32(d, lane);
+        float r = 0.0f, lo = 1.0f;
+        for (uint i = lane; i < a.K; i += 32) { r = fma(wval(wr, a.wt, i), a.g ? (x[i] * inv) * g[i] : x[i], r); lo = min(lo, fabs(r)); }
+        XFOLD(r, lo, lane, for (uint i = lane; i < a.K; i += 32) r = xs_fma(wval(wr, a.wt, i), a.g ? xs_mul(xs_mul(x[i], inv), g[i]) : x[i], r))
         if (lane == 0) ((device float *)(A + a.y))[(ulong)b * a.ldy + m] = r;
     }
 }
@@ -1638,9 +1704,9 @@ kernel void x35_gnorm(device const uchar *W [[buffer(0)]], device uchar *A [[buf
     device const float *z = LDF(a.z) + (ulong)b * a.ldz + h * 128;
     device const float *w = (device const float *)(W + a.w);
     device float *y = (device float *)(A + a.y) + (ulong)b * a.ldy + h * 128;
-    float v[4], acc = 0.0f;
-    for (uint m = 0; m < 4; m++) { v[m] = x[lane + 32 * m]; acc = fma(v[m], v[m], acc); }
-    const float ss = tree32(acc, lane);
+    float v[4];
+    for (uint m = 0; m < 4; m++) v[m] = x[lane + 32 * m];
+    const float ss = tree32(xsumsq4(float4(v[0], v[1], v[2], v[3])), lane);
     const float inv = 1.0f / sqrt(ss / 128.0f + a.eps);
     for (uint m = 0; m < 4; m++) {
         const uint i = lane + 32 * m;
@@ -1687,11 +1753,8 @@ kernel void x35_rope(device const uchar *W [[buffer(0)]], device uchar *A [[buff
         float v[NM];
         for (uint m = 0; m < NM; m++) v[m] = src[lane + 32 * m];
         if (u < a.nh + a.nkv) {
-            float acc = 0.0f;
-            for (uint m = 0; m < NM; m++) acc = fma(v[m], v[m], acc);
-            const float ss = tree32(acc, lane);
-            const float inv = 1.0f / sqrt(ss / float(D) + a.eps);
-            for (uint m = 0; m < NM; m++) v[m] = (v[m] * inv) * nw[lane + 32 * m];
+            const float inv = 1.0f / sqrt(tree32(xsumsq(src, D, lane), lane) / float(D) + a.eps);
+            for (uint m = 0; m < NM; m++) v[m] = xmul2(v[m], inv, nw[lane + 32 * m]);
             const uint hm = half_ / 32;
             for (uint m = 0; m < hm; m++) {
                 const uint i = lane + 32 * m;
@@ -1699,8 +1762,8 @@ kernel void x35_rope(device const uchar *W [[buffer(0)]], device uchar *A [[buff
                 if (a.cs) {                     // the contract: x1' = fma(-x2, s, fl(x1 c)), x2' = fma(x1, s, fl(x2 c))
                     const float c = LDF(a.cs)[(ulong)pos * half_ + i];
                     const float s = LDF(a.cs)[((ulong)a.ctx + pos) * half_ + i];
-                    v[m] = fma(-x1, s, x0 * c);
-                    v[m + hm] = fma(x0, s, x1 * c);
+                    v[m] = xfma(-x1, s, xmul(x0, c));
+                    v[m + hm] = xfma(x0, s, xmul(x1, c));
                 } else {
                     const float f = float(pos) * precise::pow(a.theta, -float(2 * i) / float(a.rot));
                     const float c = precise::cos(f), s = precise::sin(f);
@@ -1752,13 +1815,24 @@ static INLINE void ychunk35(threadgroup float *s, threadgroup float *ms, threadg
     const uint n = t1 - t0;
     for (uint t = tid; t < n; t += D) {
         device const CT *k = kc + (ulong)ps.at(t0 + t) * D;
-        float4 acc[8];                                  // lanes 4 l + 0..3
+        float4 acc[8], lo = float4(1.0f);               // lanes 4 l + 0..3
         for (int l = 0; l < 8; l++) acc[l] = float4(0.0f);
         for (int i = 0; i < D; i += 32)
             for (int l = 0; l < 8; l++) {
                 const int p = i + 4 * l;
                 acc[l] = fma(float4(q[p], q[p + 1], q[p + 2], q[p + 3]), float4(k[p], k[p + 1], k[p + 2], k[p + 3]), acc[l]);
+                lo = min(lo, fabs(acc[l]));
             }
+        if (is_same_v<CT, float> && any(lo <= XMIN) &&
+            all(isfinite((acc[0] + acc[1] + acc[2] + acc[3]) + (acc[4] + acc[5] + acc[6] + acc[7])))) {  // a partial sum that may have been subnormal: all again
+            for (int l = 0; l < 8; l++) acc[l] = float4(0.0f);
+            for (int i = 0; i < D; i += 32)
+                for (int l = 0; l < 8; l++) {
+                    const int p = i + 4 * l;
+                    acc[l] = float4(xs_fma(q[p], float(k[p]), acc[l].x), xs_fma(q[p + 1], float(k[p + 1]), acc[l].y),
+                                    xs_fma(q[p + 2], float(k[p + 2]), acc[l].z), xs_fma(q[p + 3], float(k[p + 3]), acc[l].w));
+                }
+        }
         const float4 w = ((acc[0] + acc[2]) + (acc[4] + acc[6])) + ((acc[1] + acc[3]) + (acc[5] + acc[7]));
         s[t] = ((w.x + w.y) + (w.z + w.w)) * scale;
     }
@@ -1805,16 +1879,16 @@ static INLINE float ychunk35_o(threadgroup const float *s, threadgroup const flo
                                uint t0, uint t1, uint tid, PSel ps) {
     const uint n = t1 - t0;
     const float r = 1.0f / ms[1];
-    bool lo = false;                                    // a weight or a sum in the subnormals' range: the chain again
+    bool lo = false;                                    // a sum in the subnormals' range: the chain again
     float o = 0.0f;
     for (uint t = 0; t < n; t++) {
-        const float e = s[t], p = e * r;
+        const float e = s[t], p = e * r;                // 0 or at least 2^-73
         o = fma(p, float(vc[(ulong)ps.at(t0 + t) * D + tid]), o);
-        lo = lo | (xnz(e) & ((p == 0.0f) | (fabs(o) <= XMIN)));
+        lo = lo | ((e != 0.0f) & (fabs(o) <= XMIN));
     }
     if (lo) {
         o = 0.0f;
-        for (uint t = 0; t < n; t++) o = xacc(xweight(s[t], r), float(vc[(ulong)ps.at(t0 + t) * D + tid]), o);
+        for (uint t = 0; t < n; t++) o = xacc(s[t] * r, float(vc[(ulong)ps.at(t0 + t) * D + tid]), o);
     }
     return o;
 }
@@ -1859,7 +1933,7 @@ kernel void x35_attn(device const uchar *W [[buffer(0)]], device uchar *A [[buff
             for (uint c = 1; c < nch; c++) M = cmax(M, mc[c]);
             float L = 0.0f;
             for (uint c = 0; c < nch; c++) { const float w = cexp(mc[c] - M) * sc[c]; mc[c] = w; L = L + w; }
-            for (uint c = 0; c < nch; c++) mc[c] = xshare(mc[c], L);
+            for (uint c = 0; c < nch; c++) mc[c] = mc[c] / L;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint c = 0; c < nch; c++) {
@@ -1897,10 +1971,7 @@ template [[host_name("x35_attn_f")]] kernel void x35_attn<256, float>(device con
 // expert joined by one fma, then the residual add.
 // ============================================================================
 static inline float xnorm_inv(device const float *x, uint K, float eps, ushort lane) {
-    float acc = 0.0f;
-    for (uint i = lane; i < K; i += 32) acc = fma(x[i], x[i], acc);
-    const float ss = tree32(acc, lane);
-    return 1.0f / sqrt(ss / float(K) + eps);
+    return 1.0f / sqrt(tree32(xsumsq(x, K, lane), lane) / float(K) + eps);
 }
 static inline void q8e_codes(device const uchar *xq, int j, thread float *q) {
     device const uint4 *p = (device const uint4 *)(xq + 32 * j);
@@ -1997,9 +2068,9 @@ kernel void xm_route(device const uchar *W [[buffer(0)]], device uchar *A [[buff
     const float inv = xnorm_inv(x, a.K, a.eps, lane);
     for (uint e = sg; e < a.E; e += nsg) {
         device const float *wr = (device const float *)(W + a.wr) + (ulong)e * a.K;
-        float d = 0.0f;
-        for (uint i = lane; i < a.K; i += 32) d = fma(wr[i], a.g ? (x[i] * inv) * g[i] : x[i], d);
-        const float r = tree32(d, lane);
+        float r = 0.0f, lo = 1.0f;
+        for (uint i = lane; i < a.K; i += 32) { r = fma(wr[i], a.g ? (x[i] * inv) * g[i] : x[i], r); lo = min(lo, fabs(r)); }
+        XFOLD(r, lo, lane, for (uint i = lane; i < a.K; i += 32) r = xs_fma(wr[i], a.g ? xs_mul(xs_mul(x[i], inv), g[i]) : x[i], r))
         if (lane == 0) lg[e] = r;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -2024,7 +2095,7 @@ kernel void xm_route(device const uchar *W [[buffer(0)]], device uchar *A [[buff
     }
     float ew[16], S = 0.0f;
     for (uint j = 0; j < a.used; j++) {
-        ew[j] = as_type<float>(sf_to_f32(sf_exp(sf_from_f32(as_type<uint>(lv[j] - lv[0])))));
+        ew[j] = xcut64(sf_exp(sf_from_f32(as_type<uint>(lv[j] - lv[0]))));
         S = S + ew[j];
     }
     device uint *rt = (device uint *)(A + a.rt) + (ulong)b * a.ldrt;
@@ -2105,9 +2176,9 @@ kernel void xm_comb(device const uchar *W [[buffer(0)]], device uchar *A [[buffe
         float acc = 0.0f;
         for (uint k = 0; k < a.used; k++) {
             const uint j = ord[k];
-            acc = fma(ed[j * a.K + r], ((device const float *)rt)[a.used + j], acc);
+            acc = xacc(((device const float *)rt)[a.used + j], ed[j * a.K + r], acc);
         }
-        y[r] = a.add ? y[r] + acc : acc;
+        y[r] = a.add ? xadd(y[r], acc) : acc;
     }
 }
 
@@ -2126,12 +2197,12 @@ kernel void xg_add(device const uchar *W [[buffer(0)]], device uchar *A [[buffer
         device const float *g = (device const float *)(W + a.g);
         device const float *w = (device const float *)(W + a.w);
         const float inv = xnorm_inv(x, a.K, a.eps, lane);
-        float d = 0.0f;
-        for (uint i = lane; i < a.K; i += 32) d = fma(w[i], a.g ? (x[i] * inv) * g[i] : x[i], d);
-        const float dt = tree32(d, lane);
+        float dt = 0.0f, lo = 1.0f;
+        for (uint i = lane; i < a.K; i += 32) { dt = fma(w[i], a.g ? (x[i] * inv) * g[i] : x[i], dt); lo = min(lo, fabs(dt)); }
+        XFOLD(dt, lo, lane, for (uint i = lane; i < a.K; i += 32) dt = xs_fma(w[i], a.g ? xs_mul(xs_mul(x[i], inv), g[i]) : x[i], dt))
         if (lane == 0) {
             const ulong e = sf_exp(sf_from_f32(as_type<uint>(dt)) ^ SF_SIGN);
-            gsh[0] = as_type<float>(sf_to_f32(sf_div(SF_ONE, sf_add(e, SF_ONE))));
+            gsh[0] = xcut64(sf_div(SF_ONE, sf_add(e, SF_ONE)));
         }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -2140,8 +2211,8 @@ kernel void xg_add(device const uchar *W [[buffer(0)]], device uchar *A [[buffer
     device const float *r = a.r ? LDF(a.r) + (ulong)b * a.ldr : nullptr;
     device float *y = (device float *)(A + a.y) + (ulong)b * a.ldy;
     for (uint i = tid; i < a.K; i += nt) {          // no A3 (Qwen4): OUT holds the routed sum,
-        if (r) y[i] = y[i] + fma(gs, s[i], r[i]);   // and the result is its fma (moe.inc step 7)
-        else   y[i] = fma(gs, s[i], y[i]);
+        if (r) y[i] = xadd(y[i], xacc(gs, s[i], r[i])); // and the result is its fma (moe.inc step 7)
+        else   y[i] = xacc(gs, s[i], y[i]);
     }
 }
 
@@ -2163,12 +2234,13 @@ kernel void kx_quant(device const uchar *W [[buffer(0)]], device uchar *A [[buff
 // ============================================================================
 static inline float q4sig(float v) {
     const ulong e = sf_exp(sf_from_f32(as_type<uint>(v)) ^ SF_SIGN);
-    return as_type<float>(sf_to_f32(sf_div(SF_ONE, sf_add(e, SF_ONE))));
+    return xcut64(sf_div(SF_ONE, sf_add(e, SF_ONE)));
 }
 // sigmoid_mul's o * sigmoid(g): fl(fl(num o) / fl(e + 1)), e = exp(-|g|), num = g < 0 ? e : 1
 static inline float sigmul(float o, float g) {
     const float e = cexp(-fabs(g));
-    return ((g < 0.0f ? e : 1.0f) * o) / (e + 1.0f);
+    const float num = g < 0.0f ? e : 1.0f, r = (num * o) / (e + 1.0f);
+    return (xlow(r) && xnz(o) && num != 0.0f) ? xs_div(xs_mul(num, o), e + 1.0f) : r;
 }
 struct XhArgs {                 // HcArgs (kernels.metal)
     ulong x, y, w, z;
@@ -2187,7 +2259,7 @@ kernel void xh_pre(device const uchar *W [[buffer(0)]], device uchar *A [[buffer
     const float inv = xnorm_inv(x, a.K, a.eps, lane);       // every simdgroup the same
     device const float *w = (device const float *)(W + a.w) + s * a.K;
     device float *y = (device float *)(A + a.y) + (ulong)b * a.ldy + s * a.K;
-    for (uint i = tid; i < a.K; i += nt) y[i] = (x[i] * inv) * w[i];
+    for (uint i = tid; i < a.K; i += nt) y[i] = xmul2(x[i], inv, w[i]);
 }
 // q4_lo_inj's lo: silu(fl(lo * 1/hc)), the first M columns
 kernel void xh_act(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
@@ -2196,7 +2268,7 @@ kernel void xh_act(device const uchar *W [[buffer(0)]], device uchar *A [[buffer
     device const float *x = LDF(a.x) + (ulong)b * a.ldx;
     device float *y = (device float *)(A + a.y) + (ulong)b * a.ldy;
     const float rh = 1.0f / float(a.hc);
-    for (uint i = tid; i < a.M; i += nt) y[i] = csilu(x[i] * rh);
+    for (uint i = tid; i < a.M; i += nt) y[i] = csilu(xmul(x[i], rh));
 }
 // q4_gate_mean: (((xn_0 sig(g_0) + xn_1 sig(g_1)) + ...) * 1/hc
 kernel void xh_mix(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
@@ -2208,8 +2280,8 @@ kernel void xh_mix(device const uchar *W [[buffer(0)]], device uchar *A [[buffer
     device const float *x = LDF(a.x) + (ulong)b * a.ldx + i;
     device const float *z = LDF(a.z) + (ulong)b * a.ldz + i;
     float acc = sigmul(x[0], z[0]);
-    for (uint s = 1; s < a.hc; s++) acc = acc + sigmul(x[s * a.K], z[s * a.K]);
-    ((device float *)(A + a.y))[(ulong)b * a.ldy + i] = acc * (1.0f / float(a.hc));
+    for (uint s = 1; s < a.hc; s++) acc = xadd(acc, sigmul(x[s * a.K], z[s * a.K]));
+    ((device float *)(A + a.y))[(ulong)b * a.ldy + i] = xmul(acc, 1.0f / float(a.hc));
 }
 // q4_comb: res_s = res_s + fl(w_s o), w_s = sig(fl(inj_s * 1/hc)) doubled (flags 1: res_s = o)
 kernel void xh_add(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
@@ -2228,7 +2300,7 @@ kernel void xh_add(device const uchar *W [[buffer(0)]], device uchar *A [[buffer
     if (i >= a.K) return;
     const float v = LDF(a.x)[(ulong)b * a.ldx + i];
     device float *y = (device float *)(A + a.y) + (ulong)b * a.ldy + i;
-    for (uint s = 0; s < a.hc; s++) y[s * a.K] = (a.flags & 1) ? v : y[s * a.K] + v * ws[s];
+    for (uint s = 0; s < a.hc; s++) y[s * a.K] = (a.flags & 1) ? v : xadd(y[s * a.K], xmul(v, ws[s]));
 }
 
 // ---- the PLE layer (q4_ple_emb, q4_ple_post) ------------------------------------
@@ -2303,19 +2375,21 @@ kernel void xp_gate(device const uchar *W [[buffer(0)]], device uchar *A [[buffe
     device const float *nq = (device const float *)(W + a.nq) + s * K;
     device const float *nc = (device const float *)(W + a.nc) + s * K;
     const float ik = xnorm_inv(pk, K, a.eps, lane), iq = xnorm_inv(r, K, a.eps, lane);
-    float d = 0.0f;
-    for (uint i = lane; i < K; i += 32) d = fma((pk[i] * ik) * nk[i], (r[i] * iq) * nq[i], d);
-    const float sc = tree32(d, lane) * (1.0f / sqrt(float(K)));
+    float d = 0.0f, lo = 1.0f;
+    for (uint i = lane; i < K; i += 32) { d = fma((pk[i] * ik) * nk[i], (r[i] * iq) * nq[i], d); lo = min(lo, fabs(d)); }
+    XFOLD(d, lo, lane, for (uint i = lane; i < K; i += 32) d = xs_fma(xs_mul(xs_mul(pk[i], ik), nk[i]), xs_mul(xs_mul(r[i], iq), nq[i]), d))
+    const float sc = xmul(d, 1.0f / sqrt(float(K)));
     const float ab = fabs(sc);
     float v = sqrt(ab > 1e-6f ? ab : 1e-6f);
-    if (sc < 0.0f) v = -v;
-    if (sc == 0.0f) v = 0.0f;
+    if (as_type<uint>(sc) >> 31) v = -v;                // (by its bits: a subnormal is not 0)
+    if (!xnz(sc)) v = 0.0f;
     const float g = q4sig(v);
-    float acc = 0.0f;
-    for (uint i = lane; i < K; i += 32) { const float gv = pv[i] * g; acc = fma(gv, gv, acc); }
+    float acc = 0.0f, la = 1.0f;
+    for (uint i = lane; i < K; i += 32) { const float gv = pv[i] * g; acc = fma(gv, gv, acc); la = min(la, acc); }
+    if (la <= XMIN && isfinite(acc)) { acc = 0.0f; for (uint i = lane; i < K; i += 32) { const float gv = xs_mul(pv[i], g); acc = xs_fma(gv, gv, acc); } }
     const float in_ = 1.0f / sqrt(tree32(acc, lane) / float(K) + a.eps);
     device float *y = (device float *)(A + a.nrm) + (ulong)b * a.ldn + s * K;
-    for (uint i = tid; i < K; i += nt) y[i] = ((pv[i] * g) * in_) * nc[i];
+    for (uint i = tid; i < K; i += nt) y[i] = xmul2(xmul(pv[i], g), in_, nc[i]);
     if (tid == 0) ((device float *)(A + a.gate))[(ulong)b * a.ldg + s] = g;
 }
 // the conv (conv4_step on the rows n positions apart), then res += (fl(value
@@ -2338,10 +2412,10 @@ kernel void xp_conv(device const uchar *W [[buffer(0)]], device uchar *A [[buffe
             const int t = int(b) - int((3 - k) * a.n);
             v[k] = (t >= 0) ? nrm[(ulong)t * a.ldn + c] : h[H + t];
         }
-        const float y = ((v[0] * w0 + v[1] * w1) + v[2] * w2) + v[3] * w3;
-        const float gv = LDF(a.pv)[(ulong)b * a.ldv + j] * LDF(a.gate)[(ulong)b * a.ldg + s];
+        const float y = xconv4(v[0], w0, v[1], w1, v[2], w2, v[3], w3);
+        const float gv = xmul(LDF(a.pv)[(ulong)b * a.ldv + j], LDF(a.gate)[(ulong)b * a.ldg + s]);
         device float *rr = (device float *)(A + a.res) + (ulong)b * a.ldr + c;
-        *rr = *rr + (gv + csilu(y));
+        *rr = xadd(*rr, xadd(gv, csilu(y)));
     }
     for (int r = 0; r < H; r++) {
         const int t = int(a.B) - H + r;
@@ -2365,13 +2439,11 @@ static inline float xqs_nr(device const uchar *A, float v, float w, uint p, cons
     sh[t] = v;
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (sg == 0) {
-        float acc = 0.0f;
-        for (uint i = lane; i < a.hd; i += 32) acc = fma(sh[i], sh[i], acc);
-        const float ss = tree32(acc, lane);
+        const float ss = tree32(xsumsq(sh, a.hd, lane), lane);
         if (lane == 0) iv[0] = 1.0f / sqrt(ss / float(a.hd) + a.eps);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    v = (v * iv[0]) * w;
+    v = xmul2(v, iv[0], w);
     threadgroup_barrier(mem_flags::mem_threadgroup);
     sh[t] = v;
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -2380,7 +2452,7 @@ static inline float xqs_nr(device const uchar *A, float v, float w, uint p, cons
         const uint i = t % hr;
         const float c = LDF(a.cs)[(ulong)p * hr + i], s = LDF(a.cs)[((ulong)a.tctx + p) * hr + i];
         const float x0 = sh[i], x1 = sh[i + hr];
-        v = (t < hr) ? fma(-x1, s, x0 * c) : fma(x0, s, x1 * c);
+        v = (t < hr) ? xfma(-x1, s, xmul(x0, c)) : xfma(x0, s, xmul(x1, c));
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     return v;
@@ -2408,9 +2480,9 @@ kernel void xq_prep(device const uchar *W [[buffer(0)]], device uchar *A [[buffe
     for (uint r = 0; r < a.kp; r++) {
         const uint c = j * a.kp + r;
         const float x = (c >= a.sp) ? kr[(ulong)(c - a.sp) * a.ldk + t] : raw[(ulong)c * a.hd + t];
-        v = (r == 0) ? x : v + x;
+        v = (r == 0) ? x : xadd(v, x);
     }
-    v = v * (1.0f / float(a.kp));
+    v = xmul(v, 1.0f / float(a.kp));
     v = xqs_nr(A, v, ((device const float *)(W + a.kn))[t], j * a.kp, a, t, lane, sg, sh, iv);
     ((device float *)(A + a.pool))[(ulong)j * a.hd + t] = v;
 }
@@ -2426,10 +2498,10 @@ kernel void xq_score(device const uchar *W [[buffer(0)]], device uchar *A [[buff
     device const float *pk = LDF(a.pool) + (ulong)j * a.hd;
     float s = 0.0f;
     for (uint h = 0; h < a.nh; h++) {
-        float d = 0.0f;
-        for (uint i = lane; i < a.hd; i += 32) d = fma(q[h * a.hd + i], pk[i], d);
-        const float dt = tree32(d, lane);
-        s = s + (dt > 0.0f ? dt : 0.0f);
+        float dt = 0.0f, lo = 1.0f;
+        for (uint i = lane; i < a.hd; i += 32) { dt = fma(q[h * a.hd + i], pk[i], dt); lo = min(lo, fabs(dt)); }
+        XFOLD(dt, lo, lane, for (uint i = lane; i < a.hd; i += 32) dt = xs_fma(q[h * a.hd + i], pk[i], dt))
+        s = xadd(s, (as_type<uint>(dt) >> 31) ? 0.0f : dt);
     }
     if (lane == 0) ((device float *)(A + a.sc))[(ulong)b * a.ldsc + j] = s;
 }

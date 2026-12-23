@@ -443,6 +443,8 @@ run_gen:
         cmp     x19, x27
         b.hs    33f
         ldr     w0, [x26, x19, lsl #2]
+        cmn     w0, #1                          // a logit was not finite
+        b.eq    34f
         bl      is_eos
         cbnz    x0, 33f
         cbz     x19, 32f
@@ -452,6 +454,8 @@ run_gen:
         bl      ob_u64
         add     x19, x19, #1
         b       31b
+34:     LADR    x0, s_notfin
+        bl      die
 33:     mov     x22, x19
         mov     w0, #10
         bl      ob_ch
@@ -763,6 +767,7 @@ o_ple:    .asciz "--ple"
 s_envple: .asciz "TIE_PLE"
 o_auto:   .asciz "auto"
 s_usage:  .asciz "usage: tie-metal -m MODEL.gguf [-c CTX] [--exact | --fast] [--opb PROGRAM.opb] [--ple PLE.gguf] (--worker | --ids 1,2,3 [-n N] [--dump-logits FILE] | --bench PP TG R)"
+s_notfin:   .asciz "the model's output is not finite"
 s_noids:  .asciz "no prompt ids (--ids 1,2,3)"
 s_ctx:    .asciz "prompt plus tokens to generate exceed the context (-c)"
 s_m1:     .asciz "tie-metal: qwen3 layers "

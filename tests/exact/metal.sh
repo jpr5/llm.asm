@@ -4,8 +4,7 @@
 # Metal toolchain.
 #   1. the golden records through gpu/metal/kernels_exact.metal's kernels
 #      (drv/kx_metal.m), the engine's choice of kernel and the two others;
-#      records of ops and shapes it has none for are counted, not compared, and
-#      those of metal.known are to differ
+#      records of ops and shapes it has none for are counted, not compared
 #      and the kernels whose threads work together, 40 times each: the same bytes
 #      (drv/attn_stress.m)
 #   2. whole small models through build/metal/tie-metal (models_test.py --metal)
@@ -30,7 +29,7 @@ c++ -O2 -ffp-contract=off -I gpu/metal tests/exact/gpu/sf32_test.cc -o "$O/sf32_
 clang -O2 -fobjc-arc -Wall -framework Metal -framework Foundation tests/exact/drv/attn_stress.m -o "$O/attn_stress"
 rc=0
 "$O/attn_stress" "$O/kx.metallib" 40 || rc=1
-$PY tests/exact/run_exact.py --golden "$B/golden" --skips --known tests/exact/metal.known --skip-groups 'mv_q8_0f32,mv_q4_0,mm_q4_0' \
+$PY tests/exact/run_exact.py --golden "$B/golden" --skips --skip-groups 'mv_q8_0f32,mv_q4_0,mm_q4_0' \
 	--driver "metal=$O/kx_metal $O/kx.metallib@0" --driver "metal-rows=$O/kx_metal $O/kx.metallib@1" \
 	--driver "metal-tiles=$O/kx_metal $O/kx.metallib@2" ${GROUPS_ONLY:+--groups "$GROUPS_ONLY"} || rc=1
 [ "${MODELS:-}" = none ] && exit $rc

@@ -223,6 +223,11 @@ func verifyMachine(ev *attest.Evidence, exp Expect) *Result {
 		r.add(ev.Nonce == hex.EncodeToString(exp.Nonce), "nonce is ours")
 	}
 	accepted := checkPlatform(r, ev, exp)
+	// nobody signs the kind, and it decides what is compared (nitrotpm: verifyNitroTPM)
+	bare := ev.Kind == attest.KindBareMetal && (ev.Platform == nil || ev.Platform.Type != "sev-snp" && ev.Platform.Type != attest.PlatformTDX)
+	if ev.Kind != "" && !bare {
+		r.add(false, "evidence of kind %q, which there is not on this platform", ev.Kind)
+	}
 	if ev.Platform != nil && ev.Platform.Type == attest.PlatformTDX {
 		verifyTDX(r, ev, exp)
 		return r
@@ -293,7 +298,6 @@ func verifyMachine(ev *attest.Evidence, exp Expect) *Result {
 	value, _ := hex.DecodeString(ev.PCRs[strconv.Itoa(ev.PCR)])
 	r.PCRValue = value
 	base, err := hex.DecodeString(ev.PCRBase)
-	bare := ev.Kind == attest.KindBareMetal
 	if bare {
 		// measured by the firmware into a PCR that is zero at boot: no
 		// base to take on trust
@@ -488,8 +492,14 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 		if r.add(json.Unmarshal(man, &m) == nil, "build manifest parses") {
 			r.add(m.Model.SHA256 != "" && events["model"].SHA256 == m.Model.SHA256,
 				"measured model %s is the manifest's model %s", short(events["model"].SHA256), short(m.Model.SHA256))
-			if ev.Kind != attest.KindBareMetal && exp.EngineSHA256 == "" && m.Reference.EngineSHA256 != "" && m.Reference.Platform == "linux/"+ev.Arch {
-				r.add(events["engine"].SHA256 == m.Reference.EngineSHA256, "measured engine is the one the manifest's reference was recorded with")
+			if ev.Kind != attest.KindBareMetal && exp.EngineSHA256 == "" && m.Reference.EngineSHA256 != "" {
+				if arch, sure := machine(ev); m.Reference.Platform == "linux/"+arch {
+					r.add(events["engine"].SHA256 == m.Reference.EngineSHA256, "measured engine is the one the manifest's reference was recorded with")
+				} else if sure {
+					r.note("warn", "measured engine NOT compared: the manifest's is for %s, this machine is linux/%s (--engine-sha256)", m.Reference.Platform, arch)
+				} else {
+					r.note("warn", "measured engine NOT compared: the manifest's is for %s, and the server says it is linux/%s, which nobody signed (--engine-sha256)", m.Reference.Platform, arch)
+				}
 			}
 		}
 	}
@@ -512,6 +522,16 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 	for _, n := range names {
 		r.note("info", "measured %-8s %s %s", n, events[n].SHA256, events[n].Path)
 	}
+}
+
+// machine is the architecture the evidence is from. The hardware of a
+// confidential VM says so itself: SEV-SNP and TDX are x86-64. Elsewhere it is the
+// server's word (sure is false).
+func machine(ev *attest.Evidence) (arch string, sure bool) {
+	if ev.Platform != nil && ev.Platform.Type != attest.PlatformNitroTPM {
+		return "amd64", true
+	}
+	return ev.Arch, false
 }
 
 func short(h string) string {

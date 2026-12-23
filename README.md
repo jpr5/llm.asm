@@ -83,11 +83,19 @@ More: [docs/ATTESTATION.md](docs/ATTESTATION.md), [docs/RECEIPTS.md](docs/RECEIP
 
 ## Quick start
 
-On a Graviton instance, an Apple silicon Mac, or an x86-64 machine with AVX2.  The image picks the right engine, and the model is inside:
+On a Graviton instance, an Apple silicon Mac, or an x86-64 machine with AVX2.  The image picks the right engine, and the model is inside.  To chat:
 
 ```bash
-docker run --rm -it ghcr.io/jpr5/tie:eval-qwen3-0.6b                 # chat
-docker run --rm -p 8080:8080 ghcr.io/jpr5/tie:server-qwen3-0.6b       # OpenAI-compatible server
+docker run --rm -it ghcr.io/jpr5/tie:eval-qwen3-0.6b
+```
+
+As an OpenAI-compatible server, then a question from a second window:
+
+```bash
+docker run --rm -p 8080:8080 ghcr.io/jpr5/tie:server-qwen3-0.6b
+```
+
+```bash
 curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' \
   -d '{"messages":[{"role":"user","content":"What is 2+2?"}],"max_tokens":32}'
 ```

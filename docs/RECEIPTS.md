@@ -6,7 +6,7 @@ A receipt is a small JSON record that comes with an answer when you ask for one.
 
 ## Asking for one
 
-Add `"receipt": true` to a chat request. The server must run in exact mode: `TIE_EXACT=1` for the container, `engine=--exact` in `LLM.CFG` for the bare-metal images.
+Add `"receipt": true` to a chat request. The server must run in exact mode: `TIE_EXACT=1` for the container, `engine=--exact` in `LLM.CFG` for the bare-metal images.  It's the same on an NVIDIA GPU, and the bare-metal GPU image also takes `TIE_EXACT=1` from the instance's user data.
 
 ```bash
 printf '%s' '{"messages":[{"role":"user","content":"Name three rivers."}],"temperature":0.7,"max_tokens":40,"receipt":true}' > request.json
@@ -17,11 +17,11 @@ The answer has one more field, `receipt`. With `"stream": true` the receipt come
 
 The container's first receipt waits while the server reads and hashes the model file ([below](#the-models-fingerprint)); later ones add nothing you would notice.
 
-A request that cannot have a receipt is refused with a 400 and the code `receipt_unavailable`: the server runs in a fast mode (its answers differ between chips), the engine is one of the GPU engines (they do not report the prompt's tokens), or a bare-metal image does not have its model's fingerprint.
+A request that cannot have a receipt is refused with a 400 and the code `receipt_unavailable`: the server runs in a fast mode (its answers differ between chips), the engine is the Apple GPU's (it does not report the prompt's tokens), or a bare-metal image does not have its model's fingerprint.
 
 ## What it proves, and what it does not
 
-- It proves that the answer follows from this model file, this request and these settings. Anyone with the three can check it, on Intel, AMD or ARM, without trusting whoever made the receipt.
+- It proves that the answer follows from this model file, this request and these settings. Anyone with the three can check it, on an Intel, AMD or ARM CPU or an NVIDIA GPU, without trusting whoever made the receipt.
 - It does not prove that the answer is right.
 - Unless a server that attests made it, it is not signed: anyone can write one, and it does not show who produced the answer. [Signed receipts](#signed-receipts) do.
 - It does not show that the answer was given on that day; `created` is only what the server's clock said.
@@ -166,7 +166,7 @@ How long the hash takes depends on whether the CPU has SHA instructions. Measure
 
 The times for the model are computed from the rate.
 
-**Bare metal.** The image does not hash the model. `scripts/dist/raw-image.sh` hashes it when it builds the disk and writes the result into `LLM.CFG`, tied to the [model check](BAREMETAL.md#the-model-check) the image makes at every boot:
+**Bare metal.** The image does not hash the model, so a receipt costs nothing at boot. `scripts/dist/raw-image.sh` (for a GPU, `scripts/gpu/image.sh`) hashes it when it builds the disk and writes the result into `LLM.CFG`, tied to the [model check](BAREMETAL.md#the-model-check) the image makes at every boot:
 
 | `LLM.CFG` | |
 |---|---|
@@ -176,14 +176,17 @@ The times for the model are computed from the rate.
 
 The image gives receipts only when the model passed the check at this boot and `MODEL.CRC` is the file `model_crc=` names. A CRC finds damage, not a deliberate change: someone who can edit the disk can make the image name another model. A replay shows it, since the answer then does not follow from the file the receipt names.
 
-The released ARM64 bare-metal images start in fast mode, so they refuse receipts until `engine=--fast` in `LLM.CFG` is changed to `engine=--exact`.
+The released ARM64 bare-metal images start in fast mode, so they refuse receipts until `engine=--fast` in `LLM.CFG` is changed to `engine=--exact`.  The GPU images start in fast mode too: start them with `TIE_EXACT=1` in the user data.  Those of v0.8.4 and earlier give no receipts.
+
+**NVIDIA GPUs.** Exact mode gives the CPU engines' bytes there, so a GPU receipt is the CPU's: the same model file, request and settings give the same receipt, except `created`, and `settings.context` when the two servers' contexts differ.  Nothing in it says that a GPU made it.  It replays on a CPU server, and a CPU server's receipt replays on a GPU.  It works for the models that have exact mode on the GPU ([the list](EXACT.md#reference-answers)); the others do not start in exact mode.
 
 ## Limits
 
-- Exact mode only, and the CPU engines only.
+- Exact mode only, on the CPU engines and the NVIDIA GPU engine.  Not on Apple GPUs, and the AMD GPU engine has no server.
 - The server cannot tell a build that is outside exact mode's definition ([EXACT.md](EXACT.md)): the x86 `AVX1=1` and `FAST_Q8=0` builds. Their receipts do not replay on other builds.
 - Chat completions only: `/v1/embeddings`, `/v1/rerank`, `/v1/decide` and `/v1/systemone` have none.
-- Only the container signs. The bare-metal images' receipts are unsigned, also on a confidential VM.
+- On a GPU, `logprobs`, `logit_bias` and `response_format` are refused, with or without a receipt.  A CPU receipt of a request that has one of the last two does not replay there.
+- Only the CPU container signs.  A GPU receipt is unsigned: there is no attestation on GPUs yet. The bare-metal images' receipts are unsigned, also on a confidential VM.
 
 ## Tests
 
@@ -194,3 +197,5 @@ The released ARM64 bare-metal images start in fast mode, so they refuse receipts
 | `make test-receipt-x86`, `test-receipt-a64` | the server with a real engine on a small model: prompt and output fingerprints against the token ids the engine's own CLI prints; `tie replay` matching, and naming each changed field and a changed text |
 | `make test-sha256-x86`, `test-sha256-a64` | the bare-metal SHA-256: the official vectors, and Python's `hashlib` on 361 random messages, with the CPU's SHA instructions and without |
 | `make test-baremetal-receipt-x86`, `test-baremetal-receipt-a64` | the images under QEMU: the same receipts as the container's server byte for byte except `created`, replays in both directions, the refusals |
+| `make test-gpu-receipt` | the NVIDIA forms without a GPU (root, one 1 GiB hugepage): the container's receipts byte for byte the CPU container's except the output, replays, the refusals; the bare-metal GPU image under QEMU against the container, its model in one file and in parts |
+| `gpu/vfio/receipt_test.py --same` | on a GPU: the container's receipts byte for byte the CPU container's, replays in both directions |

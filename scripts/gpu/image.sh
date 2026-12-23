@@ -3,7 +3,9 @@
 # --gpu FAMILY): one GPT disk, one FAT32 EFI system partition holding
 #   \EFI\BOOT\BOOTX64.EFI   TIE's x86 bare-metal platform with the GPU engine
 #                           and the FAMILY adapter (scripts/gpu/bm.sh)
-#   \LLM.CFG                mode=server, model=MODEL.GGUF, port, name (no token)
+#   \LLM.CFG                mode=server, model=MODEL.GGUF, port, name (no token),
+#                           and what replay receipts name: the model's sha256,
+#                           VERSION and REVISION (docs/RECEIPTS.md)
 #   \MODEL.GGUF, \MODEL.CRC the model and its check file (platform verify.asm)
 #   \MODEL.GGUF.2, .3 ..    a model over 4000 MiB (FAT32 holds no file of
 #                           4 GiB): MODEL.GGUF is its first 4000 MiB, .2 the
@@ -23,6 +25,8 @@
 #   LICENSES_DIR=DIR    licence texts and notice for \LICENSES (optional)
 #   BUILD_MANIFEST=FILE its sha256 goes into OUT.img.json
 #   GPU_EFI=FILE        a BOOTX64.EFI built already by bm.sh FAMILY
+#   VERSION, REVISION   the release and the commit (scripts/tie sets both);
+#                       REVISION's default: this checkout's
 #   HTTP_PORT (8080), EXTRA_CFG="key=value ..." (no token= there)
 #   BAKE_TOKEN=yes TOKEN_FILE=FILE  a private image only: token= in LLM.CFG
 # Needs what bm.sh needs, and mkfs.fat, mtools, sgdisk; go (tie-crc) or
@@ -42,6 +46,10 @@ sha() {
 	if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
 }
 size() { wc -c < "$1" | tr -d ' '; }
+if [ -z "${REVISION:-}" ]; then
+	REVISION=$(git -C "$top" rev-parse HEAD 2>/dev/null || true)
+	[ -z "$(git -C "$top" status --porcelain --untracked-files=no 2>/dev/null)" ] || REVISION=$REVISION-dirty
+fi
 bytes=$(size "$WEIGHTS")
 split=${SPLIT_BYTES:-4194304000}
 [ "$split" -lt 4294967296 ] || die "SPLIT_BYTES must be under 4 GiB"
@@ -86,6 +94,8 @@ else
 	echo "# no go here: scripts/tiecrc.py writes MODEL.CRC (about 10 MB/s)"
 	python3 "$top/scripts/tiecrc.py" write --part "$split" -o "$crc" "$WEIGHTS"
 fi
+wsha=$(sha "$WEIGHTS")
+sh "$top/scripts/dist/receipt-cfg.sh" "$crc" "$wsha" "${VERSION:-}" "$REVISION" >> "$cfg"
 
 EXTRA_BYTES=$(( $(size "$gsp") + (4 << 20) )) LICENSES_DIR=${LICENSES_DIR:-} BOOT_NAME=BOOTX64.EFI MODEL_CRC=$crc \
 	sh "$top/aarch64/baremetal/mkimage.sh" "$img" "$efi" "$cfg" "$WEIGHTS" MODEL.GGUF > /dev/null
@@ -106,6 +116,6 @@ if [ "$nparts" -gt 1 ]; then
 fi
 printf '{"file":"%s","bytes":%s,"sha256":"%s","arch":"amd64","boot":"uefi","gpu":{"family":"%s","efi_sha256":"%s","firmware":{"file":"GSP.DAT","source":"NVIDIA driver %s gsp_ga10x.bin","sha256":"%s"}},"model_file":"MODEL.GGUF","model_check_file":"MODEL.CRC","model_bytes":%s,"model_sha256":"%s"%s,"name":"%s","token_baked":%s%s}\n' \
 	"$(basename "$img")" "$(size "$img")" "$isha" "$fam" "$(sha "$efi")" "$version" "$(sha "$gsp")" \
-	"$bytes" "$(sha "$WEIGHTS")" "$parts" "$name" "$([ "${BAKE_TOKEN:-}" = yes ] && echo true || echo false)" \
+	"$bytes" "$wsha" "$parts" "$name" "$([ "${BAKE_TOKEN:-}" = yes ] && echo true || echo false)" \
 	"${msha:+,\"build_manifest_sha256\":\"$msha\"}" > "$img.json"
 echo "$img: $(size "$img") bytes, sha256 $isha ($fam, EFI sha256 $(sha "$efi"))"

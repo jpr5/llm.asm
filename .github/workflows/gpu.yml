@@ -12,9 +12,9 @@ name: GPU
 on:
   push:
     branches: [main]
-    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'tests/exact/gpu/**', 'tests/exact/ref/**', 'Makefile', 'buildusb-writeusb.sh', '.github/workflows/gpu.yml']
+    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'tests/exact/gpu/**', 'tests/exact/ref/**', 'Makefile', 'buildusb-writeusb.sh', 'server/receipt*.go', 'x86/baremetal/platform/receipt.asm', '.github/workflows/gpu.yml']
   pull_request:
-    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'tests/exact/gpu/**', 'tests/exact/ref/**', 'Makefile', 'buildusb-writeusb.sh', '.github/workflows/gpu.yml']
+    paths: ['00-engine/**', 'gpu/**', 'scripts/gpu/**', 'tests/gpu/**', 'tests/exact/gpu/**', 'tests/exact/ref/**', 'Makefile', 'buildusb-writeusb.sh', 'server/receipt*.go', 'x86/baremetal/platform/receipt.asm', '.github/workflows/gpu.yml']
   workflow_dispatch:
 
 concurrency:
@@ -87,8 +87,33 @@ jobs:
             mtype -i "$img@@1M" ::/LLM.CFG > build/usb-ci/$fam.cfg
             cat build/usb-ci/$fam.cfg
             grep -qx 'model=MODEL.GGUF' build/usb-ci/$fam.cfg
+            grep -qx "model_sha256=$(sha256sum < build/usb-ci/standin.gguf | cut -d' ' -f1)" build/usb-ci/$fam.cfg
+            grep -qE '^model_crc=[0-9a-f]{8}$' build/usb-ci/$fam.cfg
+            grep -qx "engine_commit=$(git rev-parse HEAD)" build/usb-ci/$fam.cfg
             grep -q "\"family\":\"nvidia-$fam\"" "$img.json"
           done
+
+  receipts:
+    name: Replay receipts of the GPU container and image (no GPU)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      # root: the engine reads its hugepage's physical address. The hugepage
+      # before anything else, while a free 1 GiB of memory is easy to find
+      - name: One 1 GiB hugepage
+        run: |
+          echo 1 | sudo tee /sys/kernel/mm/hugepages/hugepages-1048576kB/nr_hugepages
+          grep -qx 1 /sys/kernel/mm/hugepages/hugepages-1048576kB/free_hugepages
+      - name: Install toolchain and QEMU
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy qemu-system-x86 ovmf ipxe-qemu mtools dosfstools gdisk
+      - run: sudo env "PATH=$PATH" make test-gpu-receipt
 
   programs:
     name: Graph programs (NASM source, read back whole), sm86 exact kernels' hazard audit

@@ -1133,12 +1133,14 @@ RECEIPT_REQUESTS = [
 def cmd_receipt(args):
     """Replay receipts (docs/RECEIPTS.md): the image's receipt has the bytes of the Go front
     end's for the same request, but for "created"; tie replay of one of them on the image; no
-    receipt in a fast mode, or when LLM.CFG's fingerprint is of another check file."""
+    receipt in a fast mode, or when LLM.CFG's fingerprint is of another check file. --part: the
+    model stored in parts. With the GPU engine (scripts/gpu/bm.sh, vfio.sh null: --efi, --linux)
+    both servers refuse structured output, each in its own words."""
     fails = 0
     model, smp = args.model[0], args.smp[-1]
     tmp = tempfile.mkdtemp(prefix="bm-receipt-")
     crc = os.path.join(tmp, "m.crc")
-    make_crc(args, model, crc)
+    make_crc(args, model, crc, part=args.part)
     with open(crc, "rb") as f:
         check = f.read()[31:27:-1].hex()
     with open(model, "rb") as f:
@@ -1169,6 +1171,7 @@ def cmd_receipt(args):
             a, b = (post(p, "/v1/chat/completions", body) for p in (bport, gport))
             ra, rb = receipt(a), receipt(b)
             same = digest(a[0], a[1], a[2], stream) == digest(b[0], b[1], b[2], stream) and ra == rb
+            same = same or a[0] == b[0] == 400 and all(b"not supported by the GPU engine" in x[2] for x in (a, b))
             want = a[0] == 200 and "receipt false" != name
             result(same and (ra is not None) == want, name, "%d, %s" % (a[0], "%d bytes" % len(ra) if ra else "no receipt"))
             if not same:
@@ -2037,6 +2040,7 @@ def main():
     ap.add_argument("--qemu", help="default qemu-system-aarch64, or qemu-system-x86_64 with --arch x86")
     ap.add_argument("--go-server", default="build/server/server")
     ap.add_argument("--tie-crc", help="verify, parts: the Go tool that writes check files (default: scripts/tiecrc.py)")
+    ap.add_argument("--part", type=int, default=0, help="receipt: the model in parts of this many bytes (whole 64 KiB blocks)")
     ap.add_argument("--vec-split", action="store_true", help="server, x86: the embeddings / rerank requests of more than one frame too")
     ap.add_argument("--vec-only", action="store_true",
                     help="server: only the checks before the chat requests and the embeddings / rerank ones (a real"

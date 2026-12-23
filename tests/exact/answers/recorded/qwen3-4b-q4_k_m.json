@@ -93,6 +93,14 @@
    "date": "2026-12-22",
    "compared": "tokens",
    "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "nvidia",
+   "where": "AWS g5.xlarge: A10G, driver 610.43.02, kernels sm86, container",
+   "commit": "f3c3d655a58cfcc51849fc739b3d4851fb31fed8",
+   "date": "2026-12-23",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
   }
  ]
 }

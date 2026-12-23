@@ -1,0 +1,35 @@
+#!/bin/sh
+# test_receipt.sh -- replay receipts (docs/RECEIPTS.md) of the GPU container and
+# of the no-OS GPU image, without a GPU: the null family (scripts/gpu/vfio.sh
+# null) on small models with random weights.
+#   container   gpu/vfio/receipt_test.py: the CPU container's receipts byte for
+#               byte but for the output, replays, refusals
+#   no-OS image bm_test.py receipt under QEMU, its model in one file and in
+#               parts: the container's receipts byte for byte
+# Needs what bm.sh needs, go, numpy, qemu-system-x86_64 with OVMF, mtools,
+# dosfstools, gdisk, root and one free 1 GiB hugepage (reserved here if none is).
+set -eu
+top=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$top"
+hp=/sys/kernel/mm/hugepages/hugepages-1048576kB
+if [ "$(cat $hp/free_hugepages 2>/dev/null || echo 0)" = 0 ]; then
+	sync
+	echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || :
+	echo 1 > /proc/sys/vm/compact_memory 2>/dev/null || :
+	echo $(($(cat $hp/nr_hugepages 2>/dev/null || echo 0) + 1)) > $hp/nr_hugepages 2>/dev/null || :
+	[ "$(cat $hp/free_hugepages 2>/dev/null || echo 0)" != 0 ] || { echo "test_receipt: no 1 GiB hugepage ($hp; root)" >&2; exit 1; }
+fi
+make -s build/asm-llm build/asm-llm-qwen35 build/server/server
+sh scripts/gpu/vfio.sh null
+gpu=build/gpu/vfio/null/tie-gpu
+m=$(mktemp -d)
+trap 'rm -rf "$m"' EXIT
+python3 tests/exact/gpu/gen_fam_gguf.py --out "$m"
+rc=0
+python3 gpu/vfio/receipt_test.py --server build/server/server --cpu build/asm-llm --cpu35 build/asm-llm-qwen35 --gpu $gpu \
+	"$m/synth-phi3-g4.gguf" "$m/synth-gr-g4.gguf" "$m/synth-ll-g4.gguf" "$m/synth-q35-g4.gguf" || rc=1
+for part in 0 1048576; do
+	python3 aarch64/baremetal/tests/bm_test.py receipt --arch x86 --efi build/gpu/bm/null/BOOTX64.EFI --linux $gpu \
+		--model "$m/synth-phi3-g4.gguf" --part $part --smp 1 --mem 4G --timeout 400 || rc=1
+done
+exit $rc

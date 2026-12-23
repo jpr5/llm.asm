@@ -841,6 +841,11 @@ engine_info:
     mov eax,[rcx+FI_EOS2]               ; <|endoftext|>, which the embeddings pool
     mov [rdi+EI_EOS],rax
     mov qword [rdi+EI_VEC_SLOT],1       ; one slot: SCORE and POINT run in it
+    xor eax,eax                         ; exact mode: its KV cache is 32-bit floats, as
+    lea rcx,[rel s_kv]                  ; the CPU engines' (the platform's receipts)
+    cmp byte [rel g_exact],0
+    cmovne rax,rcx
+    mov [rdi+EI_EXACT],rax
     ret
 
 engine_slots:
@@ -1165,6 +1170,7 @@ engine_generate:
     ret
 
 section .rodata
+s_kv:           db "f32", 0
 s_hello:        db "gpu engine: family ", 0
 s_isa:          db ", kernels ", 0
 s_nl:           db 10, 0

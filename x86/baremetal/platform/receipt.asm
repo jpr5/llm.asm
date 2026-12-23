@@ -244,5 +244,5 @@ s_false:        db "false", 0
 s_stop:         db "stop", 0
 s_length:       db "length", 0
 s_unknown:      db "unknown", 0
-s_m_mode:       db "receipts need exact mode on the CPU engine: start the image with engine=--exact in LLM.CFG", 0
+s_m_mode:       db "receipts need exact mode: start the image with engine=--exact in LLM.CFG", 0
 s_m_model:      db "this image has no checked fingerprint of its model file (model_sha256= and model_crc= in LLM.CFG, and MODEL.CRC)", 0

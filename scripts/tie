@@ -545,12 +545,19 @@ def check(path, template_as=None, for_raw=False, quiet=False):
         tinfo["action"] = "kept (the engine recognises this family's template itself)"
     report["template"] = tinfo
     if for_raw and g.size >= FAT32_MAX:
-        problems.append("the file is %d bytes: the bare-metal image's FAT32 volume holds no file of 4 GiB or more; "
-                        "build the container images only (no --raw / --ami), or use a smaller quant" % g.size)
+        notes.append("the file is %d bytes: on the bare-metal disk it goes in %d parts (FAT32 holds no file of 4 GiB); "
+                     "the machine needs about %d GiB of memory on ARM64, %d GiB on x86-64"
+                     % (g.size, -(-g.size // GPU_SPLIT), raw_ram(g.size, "arm64"), raw_ram(g.size, "amd64")))
     report["notes"] = notes
     if problems:
         raise Refused("\n".join("  " + x for x in problems))
     return report, (g, fixed)
+
+
+def raw_ram(size, arch):
+    """GiB of memory a bare-metal machine needs for a model of size bytes, as
+    ram_note in scripts/dist/config.sh estimates it."""
+    return (size // 10 * (24 if arch == "amd64" else 11) + (3 << 29) + (1 << 30) - 1) >> 30
 
 
 def check_asmbin(path):
@@ -1773,7 +1780,7 @@ def main(argv):
     c = sub.add_parser("check", help="check a GGUF file against the engine's rules")
     c.add_argument("model")
     c.add_argument("--template-as", choices=["qwen3", "qwen35"])
-    c.add_argument("--raw", action="store_true", help="also the bare-metal image's limits")
+    c.add_argument("--raw", action="store_true", help="also what the bare-metal image needs")
     c.add_argument("--write", metavar="FIXED.gguf", help="write the file with the known template, where it was replaced")
     c.add_argument("--json", action="store_true")
     b = sub.add_parser("build", help="build the images of a model")

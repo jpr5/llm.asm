@@ -111,13 +111,14 @@ def main():
     with open(big, "wb") as o, open(g1, "rb") as i:
         o.write(i.read())
         o.truncate(tie.FAT32_MAX + 4096)
-    good, msg = refused(big, "FAT32 volume holds no file of 4 GiB", for_raw=True)
-    ok(good, "a file of 4 GiB or more is refused for the bare-metal image")
     try:
-        tie.check(big)
-        ok(True, "... and accepted for the containers")
+        rep, _ = tie.check(big, for_raw=True, quiet=True)
+        ok(any("in 2 parts" in n and "6 GiB of memory on ARM64, 12 GiB on x86-64" in n for n in rep["notes"]),
+           "a file of 4 GiB or more goes on the bare-metal disk in parts, with the memory it needs: %s" % rep["notes"])
+        rep, _ = tie.check(big, quiet=True)
+        ok(not any("parts" in n for n in rep["notes"]), "... and nothing of it for the containers")
     except tie.Refused as e:
-        ok(False, "... and accepted for the containers: %s" % e)
+        ok(False, "a file of 4 GiB or more is accepted: %s" % e)
     os.unlink(big)
 
     g = tie.GGUFHeader(g1)

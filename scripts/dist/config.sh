@@ -295,6 +295,18 @@ gpu_gate() {
 	sh "$REPO/scripts/gpu/firmware.sh" check "$1@@1048576" || die "$1: NVIDIA's firmware, licence or README is missing or changed"
 }
 
+# ram_note BYTES: the memory a machine needs for a raw image with a model of
+# that many bytes, by RAW_ARCH: about the file on arm64 (one copy, in the
+# kernels' layout), up to 2.4 times the file on amd64 (the file and the
+# weights laid out: raw-sizes.tsv has 2.4 for Q4_K_M, 2 for Q8_0), and 1.5
+# GiB for the KV cache, the firmware and the platform. An estimate: the row's
+# measured figure belongs in raw-sizes.tsv.
+ram_note() {
+	case ${RAW_ARCH:-arm64} in amd64) _f=24 ;; *) _f=11 ;; esac
+	_g=$(( ($1 / 10 * _f + 1610612736 + 1073741823) / 1073741824 ))
+	echo "the machine needs about $_g GiB of memory ($RAW_ARCH; an estimate from the file's size)"
+}
+
 # raw_size CLOUD: SIZE, the instance type of CLOUD (aws, azure, gcp) a raw
 # image of the row and RAW_ARCH boots on, from scripts/dist/raw-sizes.tsv
 # (sized by what the image holds in memory); returns 1 when the row is not

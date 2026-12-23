@@ -89,9 +89,13 @@ else
 	g compute firewall-rules create "$N" --network "$NETWORK" --direction INGRESS --allow tcp:8080 \
 		--source-ranges "$FROM" --target-tags "$N" --description "$PROJECT boot test: HTTP from $FROM" >/dev/null
 fi
+# 10 GB, the least a boot disk may have, or the image's own size (whole GiB)
+DISK_GB=$(g compute images describe "$IMAGE" --format='value(diskSizeGb)' 2>/dev/null || true)
+case $DISK_GB in ''|*[!0-9]*) DISK_GB=10 ;; esac
+[ "$DISK_GB" -ge 10 ] || DISK_GB=10
 T0=$(date +%s)
 g compute instances create "$N" --zone "$ZONE" --machine-type "$MACHINE_TYPE" --image "$IMAGE" \
-	--boot-disk-size 10GB --boot-disk-type "$DISK" --network-interface "$NIC" --tags "$TAG" \
+	--boot-disk-size "${DISK_GB}GB" --boot-disk-type "$DISK" --network-interface "$NIC" --tags "$TAG" \
 	--no-service-account --no-scopes --no-shielded-secure-boot \
 	--max-run-duration=3600s --instance-termination-action=DELETE \
 	--labels "purpose=$(safe "$PROJECT")-boot" --metadata-from-file "user-data=$UD" >/dev/null

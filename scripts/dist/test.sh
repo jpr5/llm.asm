@@ -550,8 +550,23 @@ if command -v mkfs.fat >/dev/null && command -v mcopy >/dev/null && command -v s
 	check "raw-image --dry-run: LLM.CFG without a token" out_has "LLM.CFG gets no token"
 	check "raw-image --dry-run: shows the gzip" out_has "gzip -9 -n"
 
+	# a model in parts, as one of 4 GiB or more is stored (PART_BYTES: small ones)
+	head -c 200000 /dev/urandom > "$T/parts.asmbin"
+	reset; runs env WEIGHTS="$T/parts.asmbin" PART_BYTES=65536 STEPS=build sh "$D/raw-image.sh" "$ROW"
+	check "raw-image, parts: built" rc_is 0
+	check "raw-image, parts: says how much memory" out_has "the machine needs about 2 GiB of memory (arm64"
+	check "raw-image, parts: in the manifest" grep -q '"model_parts":4,"model_part_bytes":65536}' "$RI.json"
+	for _p in MODEL.BIN MODEL.BIN.2 MODEL.BIN.3 MODEL.BIN.4 MODEL.CRC; do
+		MTOOLS_SKIP_CHECK=1 mcopy -n -i "$RI@@1048576" "::/$_p" "$T/$_p" 2>/dev/null || :
+	done
+	cat "$T/MODEL.BIN" "$T/MODEL.BIN.2" "$T/MODEL.BIN.3" "$T/MODEL.BIN.4" > "$T/joined" 2>/dev/null || :
+	check "raw-image, parts: joined, the model" cmp "$T/joined" "$T/parts.asmbin"
+	check "raw-image, parts: MODEL.CRC checks the whole model" python3 "$SRC/scripts/tiecrc.py" check --crc "$T/MODEL.CRC" "$T/parts.asmbin"
+
 	reset; ri STEPS="build pack"
 	check "raw-image build pack" rc_is 0
+	check "raw-image: a small model is one file" sh -c "! MTOOLS_SKIP_CHECK=1 mdir -b -i '$RI@@1048576' ::/ | grep -q 'MODEL.BIN.2'"
+	check "raw-image: no parts in the manifest" sh -c "! grep -q model_parts '$RI.json'"
 	check "raw-image: built through make baremetal-a64" calls_have "baremetal-a64 BM_ENGINE=asmllm"
 	check "raw-image: image" [ -s "$RI" ]
 	check "raw-image: manifest" [ -s "$RI.json" ]

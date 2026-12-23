@@ -40,12 +40,16 @@ elif [ "$(get token-from)" = metadata ]; then
 	printf 'TIE_TOKEN=%s\n' "$(get token)" > "$OUT/userdata.txt"
 	set -- --metadata-from-file "user-data=$OUT/userdata.txt"
 fi
+# 10 GB, the least a boot disk may have, or the image's own size (whole GiB)
+DISK_GB=$(gcloud compute images describe "$(get image)" --format='value(diskSizeGb)' 2>/dev/null || true)
+case $DISK_GB in ''|*[!0-9]*) DISK_GB=10 ;; esac
+[ "$DISK_GB" -ge 10 ] || DISK_GB=10
 if ! exists instance "$INST"; then
 	put instance "$INST"
 	put instance-started "$(date -u +%s)"
 	# shellcheck disable=SC2046
 	gcloud compute instances create "$INST" --zone "$ZONE" --machine-type "$TYPE" --image "$(get image)" \
-		--boot-disk-size 10GB --boot-disk-type "$(disk_type "$TYPE")" \
+		--boot-disk-size "${DISK_GB}GB" --boot-disk-type "$(disk_type "$TYPE")" \
 		--network-interface "$NIC" --tags "$NAME" \
 		--no-service-account --no-scopes --no-shielded-secure-boot \
 		--labels "$LABELS" $(limit_flags) "$@"

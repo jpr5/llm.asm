@@ -1,6 +1,8 @@
 # Our own work on a GPU in confidential mode
 
-A design, and the smallest proof of it. No TIE server does this yet.
+A design, and the smallest proof of it, run on a card on December 23, 2026: one
+encrypted copy in and out, then one kernel of ours with the right result. **No TIE
+server does this yet.**
 
 In confidential mode an NVIDIA GPU's memory is closed to the CPU, and the GPU
 reads its work only from that memory. So `tieops`, which writes queues and
@@ -47,8 +49,7 @@ another channel the CPU encrypts three things into shared memory: the
 pushbuffer, the 16 bytes around its queue entry, and the 16 bytes around the
 queue's end pointer. One security-engine pushbuffer decrypts them in that order
 into protected memory and raises a counter in shared memory; the CPU sees it and
-rings the other channel's doorbell. Nothing about a doorbell is secret: rung
-early or twice, it finds no new entry.
+rings the other channel's doorbell.
 
 Answers come back through the copy engine. It waits for the compute channel's
 semaphore in protected memory, encrypts the bytes into shared memory with a tag,
@@ -60,7 +61,7 @@ then copies a counter the CPU left in shared memory to where the CPU watches.
   a 32-bit message count, then a 64-bit channel count, XORed with a mask from the
   driver (zero for a Blackwell copy channel). Both ends count, starting with 1;
   the IV is not sent. So a message changed, repeated, dropped or out of order
-  fails, and the channel ends.
+  fails, and the channel ends. On the card we ran, the GPU then had to be reset.
 - **Signatures** on the security engine: HMAC-SHA-256 over the operation's
   (method, value) pairs as little-endian words, then a 256-bit nonce whose low
   192 bits count.
@@ -92,8 +93,8 @@ passed as a file descriptor at the start:
 3. To receive, the worker copies ciphertext and tag from shared memory into the
    block; Go opens them there. Nothing is read twice from shared memory.
 
-Go never maps the GPU and the worker never computes a tag. The cost is one more
-copy of what crosses: nothing for a token, a few percent of a model's loading.
+Go never maps the GPU and the worker never computes a tag. The price is one more
+copy of what crosses.
 
 ## What crosses for one token
 
@@ -102,7 +103,6 @@ pushbuffer, a queue entry and a pointer, and reads the next token, which the GPU
 has chosen. In protected memory all but the token can stay still:
 
 - The decode graph's descriptors, constants and pushbuffer are recorded once.
-  Its semaphore is set and cleared by the GPU; the position is counted there.
 - **In: one 32-byte message** (token, position, stop) to a copy channel whose
   pushbuffer never changes: decrypt it into the state block, move the compute
   channel's end pointer, ring its doorbell from the GPU.
@@ -111,13 +111,12 @@ has chosen. In protected memory all but the token can stay still:
 
 That is NVIDIA's own fast path (its WLC and LCIC channel pair) with the token in
 place of a pushbuffer: one encryption, one decryption, no signature, no use of the
-security engine, about 0.5 us of a CPU's time. It needs a fixed schedule that never
-runs early; a decryption of bytes not yet written would end the channel. The simple
-way, every submission through the security engine, comes first and costs what the
-proof below measured. Sampling on the CPU, if a request needs it, sends the top
-candidates out in the same message. A prompt sends its token ids in one message;
-its launches are recorded per chunk today (about 0.6 us each) and would cross as one
-batch of up to 2 MiB.
+security engine, 0.2 us of a CPU's time (measured). It is not built. It needs a
+fixed schedule that never runs early: a decryption of bytes not yet written would
+end the channel. The simple way, every submission through the security engine,
+comes first and adds about 1.2 ms a token (below): a model that makes 200 tokens a
+second would make about 160. A prompt's launches are recorded per chunk today and
+would cross as one batch of up to 2 MiB.
 
 ## Who is at the other end
 
@@ -127,34 +126,69 @@ batch of up to 2 MiB.
 - The report `tie-attest gpu` checks is asked for inside that session, and the chain
   that comes with it is the session's. So a chain up to NVIDIA's root and a
   good report say that the keys are shared with that GPU, not with a machine in
-  between. This is read from the source; it holds as far as the driver in the VM is
-  the real one, which the VM's evidence measures.
+  between. This is read from the source, not tried with a false GPU. It holds only if
+  the driver in the VM is the real one, so the VM's evidence has to cover the kernel
+  and its modules, not just the server and the engine it names today.
 - The binding stays as it is (docs/ATTESTATION.md): the GPU signs
   SHA-256("TIE GPU nonce v1\0", SHA-256(nonce), the VM's measurements replayed),
-  among them the TLS key, the receipt key and the model's hash. The VM's evidence
-  measures the server, the worker and the driver. A receipt signed by that key then
-  says: this server, in this VM, sent this model to a GPU of NVIDIA's in
-  confidential mode.
+  among them the TLS key, the receipt key and the model's hash. A receipt
+  signed by that key then says: this server, in this VM, sent this model to a GPU of
+  NVIDIA's in confidential mode.
 - The server must refuse to load a model until the GPU's own report has passed, with
   confidential mode on, developer mode off and NVIDIA's reference values met. The
   last is not in `tie-attest` yet.
-- Not covered: the host can always stop the machine, and sees sizes and times. One
-  answer per message, padded to a fixed size, hides the token's length but not its
-  time.
+- Not covered: the host can always stop the machine, and sees sizes and times.
 
 ## What a session costs
 
-Per start: channels and keys once, then the model encrypted on the CPU and
-decrypted by a copy engine. Per token: the two messages above. The numbers the
-proof gave are below.
+| when | what | time |
+|---|---|---|
+| start | opening the driver, memory, three channels and their keys | 1.9 s, most of it the driver's |
+| start | the model: encrypted by the CPU, 3.4 GB/s on one core; decrypted by one copy engine, 3.2 to 3.7 GB/s in pieces of 4 MiB, each piece's launch not counted | about 2 s for a 5 GB file if both run at once (an estimate) |
+| a token, the simple way | two launches through the security engine, one answer out | 1.2 ms |
+| a token, the fixed schedule | two messages of 32 bytes | not built, not measured |
+
+The security engine is only for small things: 0.17 GB/s, and 0.58 ms for one
+decryption of 64 bytes.
 
 ## The proof
 
-`server/cmd/gpucc-probe` (Go only, for the test: it makes the ioctls itself). It
-opens the three channels, sends 64 bytes and 4 KiB in and back, launches one
-kernel whose answer is known (`gpu/cc/page.asm`: 256 threads, thread t writes
-3t + 4096), looks for clear text in shared memory, measures, and last changes one
-bit of a message. `server/internal/gpucc` is the part to keep; its tests run it
-against a model of the card written from this page.
+`server/cmd/gpucc-probe` is a static Go program: no NVIDIA library, no C. For the
+test it makes the ioctls itself. It launches one kernel whose answer is known
+(`gpu/cc/page.asm`: 256 threads, thread t writes 3t + 4096), after filling the
+answer's place with other bytes. `server/internal/gpucc` is the part to keep; its
+tests run it against a model of the card written from this page.
 
-Not run on a card yet.
+Run on an RTX PRO 6000 Blackwell in a Google Cloud g4-standard-48 Confidential VM
+(AMD SEV), us-central1-f, driver 595.112.07, firmware 98.02.C4.00.02,
+confidential mode on, environment production, developer mode off, as an ordinary
+user:
+
+| step | result |
+|---|---|
+| a security-engine channel and its keys, without root | given |
+| 64 bytes into protected memory by the security engine, back by the copy engine | the same |
+| 4 KiB in and out by the copy engine | the same |
+| the kernel | 256 of 256 right, 1.18 ms from the first byte sent to the last read |
+| the secret, the code and the result searched for in shared memory | not there |
+| the whole run again | right in all 10 runs whose output was kept, over 4 boots (two more were cut off by the tests of refused messages) |
+| one bit of a tag changed, to the security engine | refused (Xid 60) |
+| the same, to the copy engine | refused (Xid 71) |
+
+After a refused message the program did not exit and the driver kept logging
+errors; after the first, `nvidia-smi` hung too. A reset of the VM cleared it. So a host
+that changes bytes can stop the service, which it can do anyway, but the server must
+treat a refused message as the end of the card's session.
+
+## Before this is more than a proof
+
+1. Give the driver the buffer where it counts our messages, and follow its key
+   rotation. Without the buffer it logs a failed assertion when a channel closes, and
+   nothing would rotate the keys. IV rotation is not run either.
+2. The two-message schedule for a token, with the GPU ringing the doorbell.
+3. The block shared by the worker and the server, and `tieops` on protected memory:
+   its launch slots and code are written through the window today.
+4. Loading a model through the copy engine.
+5. The order at start: report checked, then the model sent.
+6. One driver (595) and one card were tried. The channel structure is different from
+   driver 610 on; the probe has only the older one.

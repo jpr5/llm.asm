@@ -230,7 +230,7 @@ func median(d []time.Duration) time.Duration {
 	return d[len(d)/2]
 }
 
-func run(tamper bool, rounds int) (err error) {
+func run(tamper string, rounds int) (err error) {
 	r, err := newRM()
 	if err != nil {
 		return err
@@ -416,8 +416,41 @@ func run(tamper bool, rounds int) (err error) {
 	ok("%d rounds: 64 bytes in by the security engine %v (median); a copy channel's launch through it (3 decryptions) with 32 bytes out %v",
 		rounds, median(ds), median(dc))
 
-	// 5. a changed message: the channel does not live on
-	if tamper {
+	// how fast a model could go in: 4 MiB at a time, without the CPU's part
+	load := make([]byte, 4<<20)
+	rand.Read(load)
+	var dl []time.Duration
+	for i := 0; i < 20; i++ {
+		if err = c.keys.Seal(m[oIn:oIn+len(load)], m[oIn-16:], load); err != nil {
+			return err
+		}
+		s = gpucc.Stream{}
+		s.CopyIn(dataVA, sharedVA+oIn, len(load), sharedVA+oIn-16)
+		t := time.Now()
+		if got, err = c.out(&s, dataVA+4<<20-32, 32); err != nil {
+			return err
+		}
+		dl = append(dl, time.Since(t))
+		if !bytes.Equal(got, load[len(load)-32:]) {
+			return errors.New("4 MiB came in changed")
+		}
+	}
+	d := median(dl)
+	ok("4 MiB in by the copy engine %v (median, its launch included), %.1f GB/s", d, float64(len(load))/(d-median(dc)).Seconds()/1e9)
+
+	// 5. a changed message: refused, and the channel does not live on
+	switch tamper {
+	case "copy":
+		if err = c.keys.Seal(m[oIn:oIn+32], m[oIn-16:], secret[:32]); err != nil {
+			return err
+		}
+		m[oIn-16] ^= 1
+		s = gpucc.Stream{}
+		s.CopyIn(dataVA, sharedVA+oIn, 32, sharedVA+oIn-16)
+		if _, e := c.out(&s, dataVA, 32); e == nil {
+			return errors.New("a changed message was taken")
+		}
+	case "security":
 		if err = e.in(dataVA, make([]byte, 64)); err != nil {
 			return err
 		}
@@ -425,13 +458,17 @@ func run(tamper bool, rounds int) (err error) {
 		if e.run() == nil {
 			return errors.New("a changed message was taken")
 		}
-		ok("a message with one bit of its tag changed: refused")
+	case "":
+		return nil
+	default:
+		return fmt.Errorf("-tamper %s", tamper)
 	}
+	ok("a message to the %s engine with one bit of its tag changed: refused", tamper)
 	return nil
 }
 
 func main() {
-	tamper := flag.Bool("tamper", false, "last, send a changed message (ends the channel)")
+	tamper := flag.String("tamper", "", "last, send the `engine` (security, copy) a changed message; the card may need a reset after it")
 	rounds := flag.Int("rounds", 200, "how many times to measure")
 	flag.Parse()
 	if err := run(*tamper, *rounds); err != nil {

@@ -871,6 +871,8 @@ engine_info:
     mov rcx,[rcx+FE_DATA]
     mov eax,[rcx+FI_VOCAB]
     mov [rdi+EI_VOCAB],rax
+    mov eax,[rcx+FI_KIND]
+    mov [rdi+EI_TMPL],rax
     mov eax,[rcx+FI_EOS2]               ; <|endoftext|>, which the embeddings pool
     mov [rdi+EI_EOS],rax
     mov qword [rdi+EI_VEC_SLOT],1       ; one slot: SCORE and POINT run in it

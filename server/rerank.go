@@ -105,7 +105,7 @@ func (s *Server) handleRerank(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, e)
 		return
 	}
-	if s.eng.Info().Vocab < q3VocabMin {
+	if info := s.eng.Info(); info.Vocab < q3VocabMin || info.Arch != nil || info.Tmpl != nil { // (another template: other ids)
 		s.fail(w, r, &apiError{http.StatusNotFound, "invalid_request_error", "not_a_reranker", "",
 			"the served model does not have the Qwen3 vocabulary the reranker prompt needs"})
 		return

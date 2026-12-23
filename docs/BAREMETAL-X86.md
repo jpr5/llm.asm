@@ -808,7 +808,8 @@ What is built (`engine/linux_abi.asm` 706 lines, `engine/asmllm.asm`
 - Qwen3.5 needs the engine's `QWEN35` build (`build/asm-llm-qwen35`), so it
   is an image of its own: `make baremetal-x86 BMX_ENGINE=asmllm-qwen35`
   (`build/x86/bm/asmllm-qwen35/BOOTX64.EFI`), the platform with that build
-  linked in; the glue already takes a v3 model's template ids from READY.
+  linked in. Chat templates are those of the ARM image, from the same table
+  ([BAREMETAL.md](BAREMETAL.md#chat-templates)).
   `raw-image.sh` builds it for a row of arch `qwen35`.
   `make test-baremetal-q35-x86` compares its console bytes with the Linux
   binary on a v3 `.asmbin`, a Qwen3.5 GGUF file and one with the types of a

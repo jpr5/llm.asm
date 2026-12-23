@@ -12,13 +12,14 @@
 // guest for one step (it yields at its poll between steps), and the TOKEN /
 // DONE / ERROR frames of each slot become the callbacks and results of that
 // slot's request. engine_generate is one request to its end (the console).
-// The template is the one of
-// server/template.go: Qwen3 token ids for .asmbin v1 / v2 models, and for a
-// v3 model (Qwen3.5) the ids its READY frame carries.
+// The chat template is the model's own, as the engine's READY frame names it
+// (chat.inc, shared/chat_rules.inc: what server/template.go and archtmpl.go
+// write); a reply's tokens pass its filter (gpt-oss: the final channel).
 // ============================================================================
 
         .arch   armv8.2-a
         .include "bm.inc"
+        .include "chat.inc"
 
         .equ    W_MAX_PAYLOAD,  65536           // a frame from the engine
         .equ    W_MAX_REQUEST,  1048576         // a frame to it (GENERATE), as the engines read
@@ -41,29 +42,8 @@
         .equ    MAX_ARGS,       32
         .equ    DEF_SLOTS,      4               // slots= absent (server/'s SLOTS default)
 
-        // template table (g_tmpl, u32 each); T_SYSTEM = 0: send "system" as text
-        .equ    T_IM_START,     0
-        .equ    T_IM_END,       4
-        .equ    T_THINK_START,  8
-        .equ    T_THINK_END,    12
-        .equ    T_USER,         16
-        .equ    T_ASSISTANT,    20
-        .equ    T_NL,           24
-        .equ    T_NL2,          28
-        .equ    T_SYSTEM,       32
-        .equ    T_THINK_NL,     36              // thinking: the prompt ends in <think> \n
+        .equ    READY_ARCH,     64              // READY payload with a file's template: kind, ids
         .equ    READY_V3,       76              // READY payload of a v3 model
-
-        // Qwen3 template tokens (as server/template.go)
-        .equ    TOK_IM_START,   151644
-        .equ    TOK_IM_END,     151645
-        .equ    TOK_THINK_START, 151667
-        .equ    TOK_THINK_END,  151668
-        .equ    TOK_NL,         198
-        .equ    TOK_NL2,        271
-        .equ    TOK_SYSTEM,     8948
-        .equ    TOK_USER,       872
-        .equ    TOK_ASSISTANT,  77091
 
         .text
         .global engine_load, engine_init, engine_info, engine_generate
@@ -328,32 +308,40 @@ engine_init:
         cbnz    x0, 8f
         LDG     w9, g_have_ready
         cbz     w9, 8f
-        // template ids: Qwen3's, or the ones a v3 model's READY frame carries
-        ADRL    x9, g_tmpl
-        ADRL    x10, qwen3_tmpl
-        ldp     x11, x12, [x10]
-        stp     x11, x12, [x9]
-        ldp     x11, x12, [x10, #16]
-        stp     x11, x12, [x9, #16]
-        ldr     x11, [x10, #32]
-        str     x11, [x9, #32]
+        // the chat template (chat.inc): Qwen3's, or what READY says: a file's own (kind,
+        // ids), or Qwen3's layout with a v3 model's ids
+        ADRL    x9, qwen3_tmpl
+        STG     x9, g_ids
         LDG     x10, g_ready_len
-        cmp     x10, #READY_V3
+        cmp     x10, #READY_ARCH
         b.lo    7f
-        ADRL    x10, g_ready                    // u32 9..16: the eight ids, 18: think newline
-        add     x10, x10, #36
-        ldp     w11, w12, [x10]
-        stp     w11, w12, [x9]
-        ldp     w11, w12, [x10, #8]
-        stp     w11, w12, [x9, #8]
-        ldp     w11, w12, [x10, #16]
-        stp     w11, w12, [x9, #16]
-        ldp     w11, w12, [x10, #24]
-        stp     w11, w12, [x9, #24]
-        sub     x10, x10, #36
-        str     wzr, [x9, #T_SYSTEM]
-        ldr     w11, [x10, #72]
-        str     w11, [x9, #T_THINK_NL]
+        ADRL    x20, g_ready
+        cmp     x10, #READY_V3
+        b.hs    6f
+        add     x9, x20, #40
+        STG     x9, g_ids
+        ldr     w0, [x20, #36]
+        STG     x0, g_kind
+        bl      chat_name
+        cbnz    x0, 7f
+        KPUTS   "error: this image does not have the model's chat template (kind "
+        LDG     x0, g_kind
+        bl      kputu
+        KPUTS   "): it refuses chat requests\n"
+        b       7f
+6:      ADRL    x9, g_tmpl                      // u32 9..16: the eight ids, 18: thinking
+        STG     x9, g_ids                       // ("system" has none: it goes as text)
+        ldur    q0, [x20, #36]
+        ldur    q1, [x20, #52]
+        stp     q0, q1, [x9]
+        ldr     w10, [x20, #72]
+        mov     x11, #CRF_OPENS
+        mov     x12, #CRF_NOBLOCK
+        cmp     w10, #1
+        csel    x11, x11, xzr, eq
+        cmp     w10, #2
+        csel    x11, x12, x11, eq
+        STG     x11, g_crf
 7:      mov     x0, #0
         b       9f
 8:      LDG     x0, g_la_exit_code
@@ -383,12 +371,23 @@ fmt_u:
 // ----------------------------------------------------------------------------
         .type engine_info, %function
 engine_info:
+        mov     x12, x0
+        mov     x13, x30
+        LDG     x0, g_kind                      // the family's name (name= in LLM.CFG: another)
+        bl      chat_name
+        mov     x30, x13
         ADRL    x9, s_model_id
+        cmp     x0, #0
+        csel    x9, x9, x0, eq
+        LDG     x11, g_kind
         LDG     x10, g_ready_len
         cmp     x10, #READY_V3
         b.lo    1f
         ADRL    x9, s_model_id_v3
-1:      str     x9, [x0, #EI_NAME]
+        mov     x11, #-1                        // (its ids are not Qwen3's)
+1:      mov     x0, x12
+        str     x9, [x0, #EI_NAME]
+        str     x11, [x0, #EI_TMPL]
         ADRL    x10, g_ready                    // READY payload
         ldr     w9, [x10, #8]
         str     x9, [x0, #EI_CTX]
@@ -445,121 +444,54 @@ engine_slots:
         .size engine_slots, . - engine_slots
 
 // ----------------------------------------------------------------------------
-// build_generate(x0 = gen_req, x1 = slot) -> x0 = 0 and the GENERATE frame
-// in g_tx (g_tx_len), or GEN_TOO_LONG. Prompt layout (Qwen3 template):
-//   <|im_start|>{role}\n{content}<|im_end|>\n   per message
-//   <|im_start|>assistant\n  and, unless thinking is on, <think>\n\n</think>\n\n
-// Earlier assistant messages keep only the text after their last </think>.
-// x20 = write pointer, x21 = payload end, x22 = open TOKENS segment or 0,
-// x23 = segments; the slot at [sp, #96]
+// build_generate(x0 = gen_req, x1 = slot) -> x0 = 0 and the GENERATE frame in g_tx
+// (g_tx_len); GEN_TOO_LONG; or GEN_BAD_REQUEST, GR_ERRMSG says why. The segments are
+// chat_render's, of the model's chat template.
+// x19 = request, x20 = write pointer, x21 = payload end, x22 = slot, x23 = segments, x24 = g_tx
 // ----------------------------------------------------------------------------
-.macro  TOK which
-        ADRL    x9, g_tmpl
-        ldr     w0, [x9, #\which]
-        bl      .Ladd_tok
-.endm
         .type build_generate, %function
 build_generate:
-        ENTER   16
+        ENTER
         mov     x19, x0
-        str     x1, [sp, #96]
+        mov     x22, x1
         ADRL    x24, g_tx
-        add     x20, x24, #8 + 32
         add     x21, x24, #8
         add     x21, x21, #W_MAX_REQUEST
-        mov     x22, #0
-        mov     x23, #0
-        ldr     x25, [x19, #GR_NMSG]
-        ldr     x26, [x19, #GR_MSGS]
-.Lmsg:  cbz     x25, .Lmsgs_done
-        TOK     T_IM_START
-        ldr     x9, [x26, #MSG_ROLE]
-        ADRL    x10, g_tmpl
-        ldr     w0, [x10, #T_USER]
-        cmp     x9, #ROLE_USER
-        b.eq    1f
-        ldr     w0, [x10, #T_ASSISTANT]
-        cmp     x9, #ROLE_ASSISTANT
-        b.eq    1f
-        ldr     w0, [x10, #T_SYSTEM]
-        cbnz    w0, 1f
-        mov     x22, #0                         // no id for "system": the role name as text
-        add     x9, x20, #8 + 6
-        cmp     x9, x21
-        b.hi    .Ltoo_long
-        mov     w9, #SEG_TEXT
-        mov     w10, #6
-        stp     w9, w10, [x20], #8
-        add     x23, x23, #1
-        ldr     w9, =0x74737973                 // "syst"
-        str     w9, [x20], #4
-        mov     w9, #0x6D65                     // "em"
-        strh    w9, [x20], #2
-        b       11f
-1:      bl      .Ladd_tok
-11:     TOK     T_NL
-        ldp     x27, x28, [x26, #MSG_TEXT]      // text, length
-        ldr     x9, [x26, #MSG_ROLE]
-        cmp     x9, #ROLE_ASSISTANT
-        b.ne    4f
-        // keep what follows the last "</think>", without leading newlines
-        cmp     x28, #8
-        b.lo    4f
-        sub     x10, x28, #8                    // candidate offset, from the end
-2:      add     x11, x27, x10
-        ldr     x12, [x11]
-        ldr     x13, =0x3E6B6E6968742F3C        // "</think>"
-        cmp     x12, x13
-        b.eq    3f
-        cbz     x10, 4f
-        sub     x10, x10, #1
-        b       2b
-3:      add     x10, x10, #8
-        add     x27, x27, x10
-        sub     x28, x28, x10
-31:     cbz     x28, 4f
-        ldrb    w9, [x27]
-        cmp     w9, #'\n'
-        b.ne    4f
-        add     x27, x27, #1
-        sub     x28, x28, #1
-        b       31b
-4:      cbz     x28, 5f
-        mov     x22, #0                         // close the TOKENS segment
-        add     x9, x20, #8
-        add     x9, x9, x28
-        cmp     x9, x21
-        b.hi    .Ltoo_long
-        mov     w9, #SEG_TEXT
-        stp     w9, w28, [x20], #8
-        add     x23, x23, #1
-        mov     x0, x20
-        mov     x1, x27
-        mov     x2, x28
-        bl      k_memcpy
+        bl      plat_unix_time                  // today, for a template that says it
+        mov     x9, #0x5180                     // 86400
+        movk    x9, #1, lsl #16
+        udiv    x25, x0, x9
+        mov     w0, w25
+        ADRL    x1, g_date
+        bl      plat_date
+        ADRL    x0, g_chat
+        LDG     x9, g_kind
+        LDG     x10, g_ids
+        stp     x9, x10, [x0, #CR_KIND]         // and CR_IDS
+        cmp     x9, #13                         // (gpt-oss: its prompt has the date)
+        csel    w25, w25, wzr, eq
+        str     w25, [x19, #GR_DAY]
+        ldr     x10, [x19, #GR_FLAGS]
+        and     x10, x10, #CRF_THINK            // GRF_THINK
+        ADRL    x11, g_sl_reply                 // the reply's filter, from its start
+        add     x11, x11, x22, lsl #4           // CF_SIZE
+        stp     w9, w10, [x11]                  // CF_KIND, CF_THINK
+        str     xzr, [x11, #CF_STATE]
+        LDG     x11, g_crf
+        orr     x10, x10, x11
+        ADRL    x11, g_date
+        stp     x10, x11, [x0, #CR_FLAGS]       // and CR_DATE
+        ldp     x9, x10, [x19, #GR_NMSG]        // and GR_MSGS
+        stp     x10, x9, [x0, #CR_MSGS]         // and CR_NMSG
+        add     x9, x24, #8 + 32
+        stp     x9, x21, [x0, #CR_OUT]          // and CR_END
+        bl      chat_render
+        cbz     x0, .Ltoo_long
+        tbnz    x0, #63, .Lgen_refused
         mov     x20, x0
-5:      TOK     T_IM_END
-        TOK     T_NL
-        add     x26, x26, #MSG_SIZE
-        sub     x25, x25, #1
-        b       .Lmsg
-.Lmsgs_done:
-        TOK     T_IM_START
-        TOK     T_ASSISTANT
-        TOK     T_NL
-        ldr     x9, [x19, #GR_FLAGS]
-        tbnz    x9, #0, 60f
-        TOK     T_THINK_START
-        TOK     T_NL2
-        TOK     T_THINK_END
-        TOK     T_NL2
-        b       6f
-60:     ADRL    x9, g_tmpl                      // thinking: Qwen3.5 opens the block itself
-        ldr     w9, [x9, #T_THINK_NL]
-        cbz     w9, 6f
-        TOK     T_THINK_START
-        TOK     T_NL
-6:      ldr     w9, [x19, #GR_GKIND]            // structured output: the grammar block
+        ADRL    x9, g_chat
+        ldr     x23, [x9, #CR_SEGS]
+        ldr     w9, [x19, #GR_GKIND]            // structured output: the grammar block
         cbz     w9, 61f
         mov     w10, #0
         cmp     w9, #2
@@ -581,8 +513,7 @@ build_generate:
         sub     x9, x9, #8
         str     w9, [x24]                       // payload length
         mov     w9, #(1 | (WT_GENERATE << 8))   // version 1, GENERATE, the slot
-        ldr     x10, [sp, #96]
-        orr     w9, w9, w10, lsl #16
+        orr     w9, w9, w22, lsl #16
         str     w9, [x24, #4]
         mov     w9, #(WF_RESET | WF_SEED)
         ldr     x10, [x19, #GR_FLAGS]
@@ -610,29 +541,14 @@ build_generate:
         b       .Lgen_ret
 .Ltoo_long:
         mov     x0, #GEN_TOO_LONG
-.Lgen_ret:
-        LEAVE   16
-
-// append token w0 to the open TOKENS segment (start one if needed)
-.Ladd_tok:
-        cbnz    x22, 1f
-        add     x9, x20, #12
-        cmp     x9, x21
-        b.hi    2f
-        mov     x22, x20
-        mov     w9, #SEG_TOKENS
-        stp     w9, wzr, [x20], #8
-        add     x23, x23, #1
-1:      add     x9, x20, #4
-        cmp     x9, x21
-        b.hi    2f
-        str     w0, [x20], #4
-        ldr     w9, [x22, #4]
-        add     w9, w9, #1
-        str     w9, [x22, #4]
-        ret
-2:      mov     x0, #GEN_TOO_LONG               // unwinds build_generate
         b       .Lgen_ret
+.Lgen_refused:
+        ADRL    x9, g_chat
+        ldr     x9, [x9, #CR_WHY]
+        str     x9, [x19, #GR_ERRMSG]
+        mov     x0, #GEN_BAD_REQUEST
+.Lgen_ret:
+        LEAVE
         .size build_generate, . - build_generate
         .ltorg
 
@@ -961,11 +877,16 @@ guest_stdout:
         cbz     x26, 1b
         ldr     x9, [x26, #GR_EMIT]
         cbz     x9, 1b
-        ldr     x0, [x26, #GR_CTX]
+        mov     x28, x9
+        ADRL    x0, g_sl_reply                  // the piece as the client gets it
+        add     x0, x0, x27, lsl #4             // CF_SIZE
         add     x1, x25, #8
         ldr     w2, [x25, #4]
         ldr     w3, [x25]                       // the token id
-        blr     x9
+        LDG     x4, g_ids
+        bl      chat_reply
+        ldr     x0, [x26, #GR_CTX]
+        blr     x28
         cbz     x0, 1b
         mov     x0, x27                         // the receiver wants no more
         bl      engine_cancel
@@ -1072,11 +993,11 @@ s_exq6:         .asciz "--exact-q6"
 s_slots:        .asciz "--slots"
 s_il8mmla:      .asciz "il8mmla"
 s_load_err:     .asciz "error: failed to load .asmbin model\n"
-s_model_id:     .asciz "qwen3"
+s_model_id:     .asciz "model"
 s_model_id_v3:  .asciz "qwen3.5"
         .balign 4
-qwen3_tmpl:     .long TOK_IM_START, TOK_IM_END, TOK_THINK_START, TOK_THINK_END
-                .long TOK_USER, TOK_ASSISTANT, TOK_NL, TOK_NL2, TOK_SYSTEM, 0
+// <|im_start|>, <|im_end|>, <think>, </think>, "user", "assistant", "\n", "\n\n", "system"
+qwen3_tmpl:     .long 151644, 151645, 151667, 151668, 872, 77091, 198, 271, 8948
 
         .bss
         .balign 16
@@ -1087,7 +1008,13 @@ g_num_t:        .skip 24
 g_num_c:        .skip 24
 g_ready:        .skip 80
 g_ready_len:    .quad 0
-g_tmpl:         .skip 40
+g_tmpl:         .skip 40                        // a v3 model's ids
+g_ids:          .quad 0                         // -> the ids of the chat template
+g_kind:         .quad 0                         // READY's kind, 0: Qwen3's layout
+g_crf:          .quad 0                         // CRF_OPENS, CRF_NOBLOCK
+g_chat:         .skip CR_SIZE
+g_date:         .skip 16                        // the prompt's date
+g_sl_reply:     .skip MAX_SLOTS * CF_SIZE
 g_have_ready:   .quad 0
 g_num_s:        .skip 24
         .global g_want_slots                    // transformer.s (BM_KV): KV caches for these

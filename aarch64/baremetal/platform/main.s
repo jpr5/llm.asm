@@ -263,7 +263,15 @@ print_done:
         ldr     x0, [x22, #GR_NGEN]
         bl      kputu
         KPUTS   "]\n"
-        ldp     x29, x30, [sp], #16
+        cmp     x25, #0                         // refused: why
+        b.le    2f
+        ldr     x9, [x22, #GR_ERRMSG]
+        cbz     x9, 2f
+        KPUTS   "error: "
+        ldr     x0, [x22, #GR_ERRMSG]
+        bl      kputs
+        KPUTS   "\n"
+2:      ldp     x29, x30, [sp], #16
         ret
 
 // poll callback of the console: a stop request cuts the answer short after

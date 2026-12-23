@@ -93,13 +93,13 @@ The checks are the engine's own rules ([MODELS.md](MODELS.md#limits-checked-at-l
 | Tokenizer | a Qwen file whose tokenizer is not byte-level BPE (`gpt2`); 2^20 tokens or more; an embedding with fewer rows than the vocabulary; a Qwen3 file without the nine chat-template tokens at the ids the engine has built in |
 | Chat template | see below |
 
-`scripts/tie check FILE.gguf` runs the checks alone; with `--raw` it also says, for a file of 4 GiB or more, how many parts it takes on the bare-metal disk and about how much memory the machine needs.
+`scripts/tie check FILE.gguf` runs the checks alone; with `--raw` it also says which chat template the bare-metal image renders for the file (one it has no program for is refused) and, for a file of 4 GiB or more, how many parts it takes on the bare-metal disk and about how much memory the machine needs.
 
 ## Chat templates
 
-The engine never runs a chat template. It has the Qwen templates built in and renders those itself, and it refuses a file whose `tokenizer.chat_template` is not one it knows, by hash. That keeps template code, which is a small program, out of the engine and out of the image.
+The engine never runs a chat template. It has the templates of the families it reads built in and renders those itself, and it refuses a file whose `tokenizer.chat_template` is not one it knows: a Qwen3 or Qwen3.5 file's by hash, the other families' by the special tokens and fixed texts the template writes. `tie check` prints which one it found. The bare-metal images render the same templates ([BAREMETAL.md](BAREMETAL.md#chat-templates)). That keeps template code, which is a small program, out of the engine and out of the image.
 
-Fine-tuning tools often save a template of their own: reformatted, a comment added, a tool-call branch rewritten. `tie build` handles that like this:
+Fine-tuning tools often save a template of their own: reformatted, a comment added, a tool-call branch rewritten. for a Qwen3 or Qwen3.5 file `tie build` handles that like this:
 
 1. **Known by hash**: kept.
 2. **Not known, but renders the same**: the file's template and each known one are rendered on 78 conversations (system, user and assistant turns, with and without the generation prompt, thinking on, off and unset). If one known template gives the same text in every case, the file gets that template's exact text (the header is rewritten; the tensor data is copied unchanged), and the manifest records the original's sha256 and `"action": "replaced-equivalent"`.

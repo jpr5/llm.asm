@@ -117,7 +117,7 @@ var archIDs = map[uint32]int{tplLlama31: 4, tplLlama30: 4, tplR1: 4, tplR1Think:
 
 // archZero: the one id of a kind that may be 0, a token's id and not the
 // padding (Granite's <|end_of_text|>).
-var archZero = map[uint32]int{tplGranite: 2}
+var archZero = map[uint32]int{tplGranite: 2, tplGranite4: 2, tplGranite41: 2}
 
 // ArchTemplate is the chat template of a Llama 3.x / Qwen2 GGUF file, from
 // the engine's READY frame.

@@ -357,7 +357,15 @@ print_done:
     mov     rdi, [r14 + GR_NGEN]
     call    kputu
     KPUTS   `]\n`
-    add     rsp, 8
+    test    rbx, rbx                    ; refused: why
+    jle     .r
+    cmp     qword [r14 + GR_ERRMSG], 0
+    je      .r
+    KPUTS   "error: "
+    mov     rdi, [r14 + GR_ERRMSG]
+    call    kputs
+    KPUTS   `\n`
+.r: add     rsp, 8
     ret
 
 ; poll callback of the console: a stop request cuts the answer short after

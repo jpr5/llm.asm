@@ -20,7 +20,7 @@
         .include "bm.inc"
 
         .text
-        .global rc_unavailable, rc_begin, rc_prompt, rc_token, rc_write
+        .global rc_unavailable, rc_begin, rc_prompt, rc_token, rc_write, plat_date
 
 rc_unavailable:
         stp     x29, x30, [sp, #-48]!
@@ -109,6 +109,66 @@ rc_token:
         bl      ob_s
         .endm
 
+// plat_date(w0 = days since 1970, x1 = 10 bytes): YYYY-MM-DD. Leaf; clobbers x9-x15
+        .type plat_date, %function
+plat_date:
+        mov     w9, #1970
+1:      mov     w10, #365                       // the days of year w9
+        tst     w9, #3
+        b.ne    3f
+        mov     w11, #100
+        udiv    w12, w9, w11
+        msub    w13, w12, w11, w9
+        cbnz    w13, 2f
+        tst     w12, #3
+        b.ne    3f
+2:      add     w10, w10, #1
+3:      subs    w11, w0, w10
+        b.lo    4f
+        mov     w0, w11
+        add     w9, w9, #1
+        b       1b
+4:      sub     w10, w10, #365 - 28             // February's
+        mov     w12, #0                         // month - 1
+        mov     w13, #0xAD5                     // 31 days: 0, 2, 4, 6, 7, 9, 11; else 30
+5:      lsr     w14, w13, w12
+        and     w14, w14, #1
+        add     w14, w14, #30
+        cmp     w12, #1
+        csel    w14, w10, w14, eq
+        subs    w11, w0, w14
+        b.lo    6f
+        mov     w0, w11
+        add     w12, w12, #1
+        b       5b
+6:      mov     w10, #10
+        add     w11, w0, #1                     // the day, then the month
+        add     x13, x1, #8
+        mov     w14, #'-'
+        strb    w14, [x1, #4]
+        strb    w14, [x1, #7]
+        add     w12, w12, #1
+        mov     w15, #2
+7:      udiv    w14, w11, w10
+        msub    w11, w14, w10, w11
+        add     w14, w14, #'0'
+        add     w11, w11, #'0'
+        strb    w14, [x13]
+        strb    w11, [x13, #1]
+        sub     x13, x13, #3
+        mov     w11, w12
+        subs    w15, w15, #1
+        b.ne    7b
+        add     x13, x1, #3                     // the year
+8:      udiv    w14, w9, w10
+        msub    w11, w14, w10, w9
+        add     w11, w11, #'0'
+        strb    w11, [x13], #-1
+        mov     w9, w14
+        cbnz    w9, 8b
+        ret
+        .size plat_date, . - plat_date
+
 rc_write:
         ENTER   32                              // [sp, #96]: a digest
         mov     x19, x0
@@ -164,7 +224,17 @@ rc_write:
         tst     x9, #GRF_THINK
         csel    x0, x0, x10, ne
         bl      ob_s
-        S       s_context
+        ldr     w0, [x21, #GR_DAY]              // gpt-oss: what its system message says
+        cbz     w0, 2f
+        add     x1, sp, #96
+        bl      plat_date
+        strb    wzr, [sp, #106]
+        S       s_day
+        add     x0, sp, #96
+        bl      ob_s
+        mov     w0, #'"'
+        bl      ob_c
+2:      S       s_context
         ldr     x0, [x22, #EI_CTX]
         bl      ob_u
         S       s_kv
@@ -249,6 +319,7 @@ s_top_p:        .asciz ",\"top_p\":"
 s_seed:         .asciz ",\"seed\":"
 s_max:          .asciz ",\"max_tokens\":"
 s_think:        .asciz ",\"thinking\":"
+s_day:          .asciz ",\"reasoning_effort\":\"medium\",\"prompt_date\":\""
 s_context:      .asciz ",\"context\":"
 s_kv:           .asciz ",\"kv\":"
 s_output:       .asciz "},\"output\":{\"sha256\":\""

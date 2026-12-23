@@ -989,6 +989,62 @@ REQUESTS = [
 ]
 
 
+# every chat template (shared/chat_rules.inc): the prompt's length and the greedy answer are the Go front end's
+SYS = {"role": "system", "content": "  You are terse.\n"}
+ASST = {"role": "assistant", "content": "<think>\nhm\n</think>\n\n first answer "}
+CHAT_REQUESTS = [
+    ("one message", {"messages": [U("hello world")], "max_tokens": 8}),
+    ("system", {"messages": [SYS, U("hello world ")], "max_tokens": 8}),
+    ("turns", {"messages": [U("first question"), ASST, U(" second question"), {"role": "assistant", "content": ""}, U("third")],
+               "max_tokens": 8}),
+    ("system, turns, think", {"messages": [SYS, U("first question"), ASST, U("second question")], "max_tokens": 8, "think": True}),
+    ("assistant messages in a row", {"messages": [U("a"), ASST, {"role": "assistant", "content": "<|channel>thought\nx<channel|> more"}, U("b")],
+                                     "max_tokens": 8}),
+    ("two system messages", {"messages": [SYS, U("a"), ASST, SYS, U("b")], "max_tokens": 8}),
+    ("stream, think", {"messages": [U("hello world")], "max_tokens": 12, "stream": True, "think": True,
+                       "stream_options": {"include_usage": True}}),
+    ("json_object", {"messages": [U("an object")], "max_tokens": 8, "response_format": {"type": "json_object"}}),
+]
+
+
+def cmd_chat(args):
+    """Each --model behind the image's API and behind the Go front end: CHAT_REQUESTS answered alike."""
+    fails = 0
+    for model in args.model:
+        smp, bport, gport = args.smp[-1], free_port(), free_port()
+        name = os.path.basename(model)
+        m = Machine(args, "mode=server\nmodel=model.bin\nthreads=%d\nport=8080\n" % smp, smp, model, args.machine[0], net_port=bport)
+        go = None
+        try:
+            m.wait_for(b"http: listening")
+            family = json.loads(post(bport, "/v1/models", None, method="GET")[2])["data"][0]["id"]
+            go = start_go(args, model, smp, gport, ("-model-name", family))
+            bad = 0
+            for what, body in CHAT_REQUESTS:
+                stream = body.get("stream", False)
+                a, b = (digest(*post(p, "/v1/chat/completions", body)[:3], stream) for p in (bport, gport))
+                if a != b:
+                    print("FAIL %s, %s\n  bare metal %s\n  go + linux %s" % (name, what, a, b))
+                    bad += 1
+            a, b = (digest(*post(p, "/v1/rerank", {"query": "q", "documents": ["a"]})[:3], False) if family != "qwen3" else 0
+                    for p in (bport, gport))
+            if a != b:
+                print("FAIL %s, rerank\n  bare metal %s\n  go + linux %s" % (name, a, b))
+                bad += 1
+            if b"*** " in m.serial():
+                print("FAIL %s: the machine reported a fault\n%s" % (name, m.serial().decode("latin1")[-1500:]))
+                bad += 1
+            if not bad:
+                print("ok   %-28s %-12s %d requests as the Go front end" % (name, family, len(CHAT_REQUESTS)))
+            fails += bad
+        finally:
+            m.close()
+            if go:
+                go.terminate()
+                go.wait()
+    return fails
+
+
 def start_go(args, model, threads, port, extra=()):
     # -exact: the image runs the engine's default mode (no engine= line), so the front end
     # must not add --fast-prompt by itself on a host CPU that has AMX or AMD AVX-512 VNNI
@@ -2095,7 +2151,7 @@ def power_cut(args):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["console", "server", "echo", "power", "load", "verify", "parts", "bigfile", "receipt"])
+    ap.add_argument("cmd", choices=["console", "chat", "server", "echo", "power", "load", "verify", "parts", "bigfile", "receipt"])
     ap.add_argument("--efi", required=True, help="BOOTAA64.EFI")
     ap.add_argument("--model-efi", help="power: image with the real engine for the mid-answer cases")
     ap.add_argument("--linux", help="Linux asm-llm binary of the same build mode")
@@ -2124,7 +2180,7 @@ def main():
     fix_arch_args(args)
     args.smp = [int(x) for x in args.smp.split(",")]
     args.machine = args.machine.split(";")
-    fails = {"console": cmd_console, "server": cmd_server, "echo": cmd_echo, "power": cmd_power,
+    fails = {"console": cmd_console, "chat": cmd_chat, "server": cmd_server, "echo": cmd_echo, "power": cmd_power,
              "load": cmd_load, "verify": cmd_verify, "parts": cmd_parts, "bigfile": cmd_bigfile, "receipt": cmd_receipt}[args.cmd](args)
     print("%s: %s" % (args.cmd, "all passed" if not fails else "%d FAILED" % fails))
     sys.exit(1 if fails else 0)

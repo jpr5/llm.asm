@@ -51,12 +51,14 @@ The disk image is GPT with one FAT32 EFI system partition:
     \MODEL.CRC            its check file: the image refuses a damaged model (see The model check)
     \MODEL.BIN.2, .3 ..   the rest of a model of 4 GiB or more (see Models of 4 GiB and more)
 
-Models: any file the ARM64 engine reads: `.asmbin`, or a Qwen3 or Qwen3.5 GGUF
-file with Q8_0 or Q4_K_M weights ([MODELS.md](MODELS.md#gguf); on the image under QEMU
+Models: any file the ARM64 engine reads: `.asmbin`, or a GGUF file of any family in
+[MODELS.md](MODELS.md) but Qwen4, whose table does not fit an image. The image writes the
+prompt itself, from the file's chat template ([Chat templates](#chat-templates)). Files that
+ran: Qwen3 and Qwen3.5 with Q8_0 or Q4_K_M weights ([MODELS.md](MODELS.md#gguf); on the image under QEMU
 with generated files and the stock Qwen3-4B and Qwen3.5-4B Q4_K_M files, on EC2 with
 the stock Qwen3-0.6B Q8_0 and a Qwen3-1.7B Q4_K_M file, [Models on the image](#models-on-the-image)).
 Qwen3 with Q8_0, Q4_0 and Q4_K weights and Qwen3.5 (`.asmbin` v3 and GGUF) run in the same
-image; the chat template ids of a v3 model come from the engine. The memory each
+image. The memory each
 released image needs, and the instance types it boots on:
 [DISTRIBUTION.md](DISTRIBUTION.md#instance-sizes).
 
@@ -122,6 +124,27 @@ and `POST /v1/rerank` (below), `GET /v1/internal/boot`,
 and the [power routes](#stop-and-reboot-requests). Nothing else listens;
 ICMP echo is answered. Up to `slots=` chat requests run at once and every
 route is answered while they do ([Requests at once](#requests-at-once)).
+
+### Chat templates
+
+The engine recognises the file's template when it loads it and says which one it is in its
+READY frame: a kind and the ids of the template's special tokens. The image has a program for
+every kind, one table for ARM64 and x86-64 (`shared/chat_rules.inc`, run by `aarch64/chat.inc`
+and `shared/chat.inc`): Qwen3, Qwen3.5, Qwen2.5, Llama 3.x, DeepSeek-R1, ChatML, Mistral,
+SmolLM2, Granite 3 and 4, Phi-4-mini, Gemma 4, gpt-oss, Nemotron 3. System messages, several
+turns, the think block and what is left out of a reply (gpt-oss's channel names) are the Go
+server's, byte for byte: `make test-chat-a64` and `test-chat-x86` compare the two on random
+conversations, `make test-baremetal-chat-a64` and `-x86` boot a small file of each family.
+A reply ends at the tokens the engine has for the family.
+
+An engine that names a kind the image has no program for is refused chat, never answered from
+another template: the console says so at start, and `POST /v1/chat/completions` gives a 400 with
+the same reason. `scripts/tie check --raw` and `tie build --raw` name the template they found
+and refuse such a file. `/v1/rerank` is for files with Qwen3's template and refused for others,
+here and in `server/`.
+
+gpt-oss's system message holds the date: the image takes it from its clock, and its replay
+receipts carry it as `prompt_date`, as `server/`'s do.
 
 ### Embeddings and reranking
 
@@ -765,7 +788,7 @@ interface, and both platforms provide it to the same object files:
 |---|---|---|
 | model file | read by the loader (`aarch64/loader.s`) with `pread`, from `model_init` | read by the loader (`aarch64/loader.s`) in `engine_load`, through the platform's `read` |
 | process start, system calls | the kernel | `engine/linux_abi.s`: `svc` traps served from `plat_*` (files in memory, `mmap` = `plat_alloc`, `clone` = one core per thread, `futex` = WFE/SEV) |
-| other end of the worker protocol | `server/` (Go) | `engine/asmllm.s`: chat template (Qwen3 ids, or a v3 model's own), GENERATE/TOKEN/DONE frames per slot (`--slots`) |
+| other end of the worker protocol | `server/` (Go) | `engine/asmllm.s`: chat template (`aarch64/chat.inc`, [Chat templates](#chat-templates)), GENERATE/TOKEN/DONE frames per slot (`--slots`) |
 | HTTP | `server/` (Go) | `platform/http.s`, `api.s` |
 
 The load step is the one place where the image calls engine code directly
@@ -783,12 +806,11 @@ program as the engine" and is reusable by any engine built the same way.
 
 ## Adding another model
 
-- **A model the ARM64 engine reads** needs nothing: put the `.asmbin` on the
-  image. Qwen3 (Q8_0, Q4_0, Q4_K) and Qwen3.5 are that case.
+- **A model the ARM64 engine reads** needs nothing: put the `.asmbin` or GGUF file on the
+  image. A new chat template is a program in `shared/chat_rules.inc`, for both architectures.
 - **Another engine of the same program shape** (a Linux binary with a
   `--worker` mode): link its objects instead of `aarch64/*.o`; `linux_abi.s`
-  is unchanged. If its chat template differs in more than token ids, copy
-  `engine/asmllm.s` and change `build_generate`. Its `engine_load` can
+  is unchanged. Its `engine_load` can
   return `LOAD_WHOLE` and let the guest open the file from memory. Add `BM_ENG_<name>` and the
   name to the `BM_IMAGE_RULES` list in the Makefile. A system call that
   `la_trap` does not serve returns `-ENOSYS`; add the case there.
@@ -1543,6 +1565,26 @@ model:
   the mode before the engine starts, [EXACT.md](EXACT.md): more memory,
   not measured on the image. The released arm64 images run `--fast`; the
   amd64 ones run exact mode, `scripts/dist/raw-image.sh`.)
+
+Files of eight families, booted once on each architecture (m7i and m7g, one disk image
+with both boot files, exact mode, a first launch from a new snapshot): eleven requests (system messages,
+several turns, thinking, streaming, sampling, `json_object`) answered as the Go server answers
+them with the Linux binary on the same file, refusals included (Mistral's template takes no
+system message). The memory is what the model and the engine use at `ctx=2048`.
+
+| | size | file, MiB | m7i: listening, memory | m7g: listening, memory |
+|---|---|---|---|---|
+| Qwen3-0.6B Q8_0 | large | 610 | 6.5 s, 2499 MiB | 8.1 s, 2679 MiB |
+| Qwen2.5-0.5B-Instruct Q8_0 | large | 644 | 8.4 s, 933 MiB | 6.8 s, 1109 MiB |
+| Llama-3.2-1B-Instruct Q8_0 | large | 1260 | 8.7 s, 1874 MiB | 10.3 s, 2048 MiB |
+| Phi-4-mini-instruct Q4_K_M | large | 2376 | 35.7 s, 3570 MiB | 25.4 s, 5192 MiB |
+| Nemotron-3-Nano-4B Q4_K_M | xlarge | 2706 | 48.4 s, 7819 MiB | 32.3 s, 5388 MiB |
+| Granite-4.0-H-Micro Q8_0 | xlarge | 3240 | 40.0 s, 4123 MiB | 34.3 s, 4259 MiB |
+| Mistral-7B-Instruct-v0.3 Q4_K_M, in two parts | xlarge | 4170 | 61.4 s, 7050 MiB | 47.5 s, 8178 MiB |
+| Gemma-4-E2B-it Q8_0, in two parts | xlarge | 4737 | 66.0 s, 5521 MiB | 66.9 s, 4906 MiB |
+
+Not booted on hardware: gpt-oss, DeepSeek-R1, SmolLM2, Granite 3 and 4.1 / 4.2, Qwen3-Next, Qwen3-MoE
+(generated files under QEMU, `make test-baremetal-chat-a64`, `-x86`; DeepSeek-R1 in `test-chat-*` only).
 
 ### What the load step saves
 

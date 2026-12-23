@@ -443,9 +443,11 @@ api_vec:
 .Lrerank:
         ADRL    x9, g_engine_info
         ldr     x10, [x9, #EI_VOCAB]
+        ldr     x9, [x9, #EI_TMPL]
         mov     x11, #(Q3_VOCAB_MIN & 0xffff)
         movk    x11, #(Q3_VOCAB_MIN >> 16), lsl #16
-        cmp     x10, x11
+        cmp     x9, #0
+        ccmp    x10, x11, #0, eq                // (another template: as a small vocabulary)
         b.hs    1f
         FAIL    "not_a_reranker", "", "the served model does not have the Qwen3 vocabulary the reranker prompt needs", 404
 1:      ldr     x9, [x23, #R_HAS_QUERY]

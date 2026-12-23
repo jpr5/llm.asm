@@ -17,11 +17,14 @@
 ; LLM.CFG), engine_step resumes the guest for one step (it yields at its poll
 ; between steps), and the TOKEN / DONE / ERROR frames of each slot become the
 ; callbacks and results of that slot's request. engine_generate is one
-; request to its end (the console). The template is the one of server/template.go: Qwen3 token ids,
-; or for a v3 model (Qwen3.5) the ids its READY frame carries.
+; request to its end (the console). The chat template is the model's own, as the
+; engine's READY frame names it (chat.inc, chat_rules.inc: what server/template.go
+; and archtmpl.go write); a reply's tokens pass its filter (gpt-oss: the final
+; channel).
 ; ============================================================================
 
 %include "bm.inc"
+%include "chat.inc"
 
 %define W_MAX_PAYLOAD   65536           ; a frame from the engine
 %define W_MAX_REQUEST   1048576         ; a frame to it (GENERATE), as the engines read
@@ -45,30 +48,11 @@
 %define GGUF_MAGIC      0x46554747      ; "GGUF"
 %define DEF_SLOTS       4               ; slots= absent (server/'s SLOTS default)
 
-; template table (g_tmpl, u32 each); T_SYSTEM = 0: send "system" as text
-%define T_IM_START      0
-%define T_IM_END        4
-%define T_THINK_START   8
-%define T_THINK_END     12
-%define T_USER          16
-%define T_ASSISTANT     20
-%define T_NL            24
-%define T_NL2           28
-%define T_SYSTEM        32
-%define T_THINK_NL      36              ; thinking: the prompt ends in <think> \n
+%define READY_ARCH      64              ; READY payload with a file's template: kind, ids
 %define READY_V3        76              ; READY payload of a v3 model
 
-; Qwen3 template tokens (as server/template.go)
-%define TOK_IM_START    151644
-%define TOK_IM_END      151645
-%define TOK_THINK_START 151667
-%define TOK_THINK_END   151668
-%define TOK_NL          198
-%define TOK_NL2         271
-%define TOK_SYSTEM      8948
-%define TOK_USER        872
-%define TOK_ASSISTANT   77091
 
+extern kputs, kputu, plat_unix_time, plat_date
 extern la_start, la_resume, la_add_file, g_la_exit_code, k_memcpy, k_streq, cpu_vec_on
 extern model_load, mode_pick, mode_settle, cpu_has_isa, g_model_err ; the engine's
 
@@ -284,20 +268,46 @@ engine_init:
     jnz     .exited
     cmp     qword [rel g_have_ready], 0
     je      .exited
-    ; template ids: Qwen3's, or the ones a v3 model's READY frame carries
+    ; the chat template (chat.inc): Qwen3's, or what READY says: a file's own (kind,
+    ; ids), or Qwen3's layout with a v3 model's ids
     lea     rdi, [rel g_tmpl]
     lea     rsi, [rel qwen3_tmpl]
     mov     edx, 40
     call    k_memcpy
-    cmp     qword [rel g_ready_len], READY_V3
+    lea     rax, [rel g_tmpl]
+    mov     [rel g_ids], rax
+    mov     rax, [rel g_ready_len]
+    cmp     rax, READY_ARCH
     jb      .ok
-    lea     rdi, [rel g_tmpl]           ; u32 9..16: the eight ids, 18: think newline
+    cmp     rax, READY_V3
+    jae     .v3
+    lea     rax, [rel g_ready + 40]
+    mov     [rel g_ids], rax
+    mov     edi, [rel g_ready + 36]
+    mov     [rel g_kind], rdi
+    call    chat_name
+    test    rax, rax
+    jnz     .ok
+    KPUTS   "error: this image does not have the model's chat template (kind "
+    mov     rdi, [rel g_kind]
+    call    kputu
+    KPUTS   `): it refuses chat requests\n`
+    jmp     .ok
+.v3:
+    lea     rdi, [rel g_tmpl]           ; u32 9..16: the eight ids, 18: thinking
     lea     rsi, [rel g_ready + 36]
     mov     edx, 32
     call    k_memcpy
-    mov     dword [rel g_tmpl + T_SYSTEM], 0
+    mov     dword [rel g_tmpl + 32], 0  ; "system" goes as text
     mov     eax, [rel g_ready + 72]
-    mov     [rel g_tmpl + T_THINK_NL], eax
+    xor     ecx, ecx
+    cmp     eax, 1
+    mov     edx, CRF_OPENS
+    cmove   ecx, edx
+    cmp     eax, 2
+    mov     edx, CRF_NOBLOCK
+    cmove   ecx, edx
+    mov     [rel g_crf], rcx
 .ok:
     xor     eax, eax
     pop     rbx
@@ -337,11 +347,23 @@ fmt_u:
 ; engine_info(rdi = struct engine_info *)
 ; ----------------------------------------------------------------------------
 engine_info:
-    lea     rax, [rel s_model_id]
-    lea     rcx, [rel s_model_id_v3]
+    push    rbx
+    mov     rbx, rdi
+    mov     rdi, [rel g_kind]           ; the family's name (name= in LLM.CFG: another)
+    call    chat_name
+    lea     rcx, [rel s_model_id]
+    test    rax, rax
+    cmovz   rax, rcx
+    mov     rdi, [rel g_kind]
     cmp     qword [rel g_ready_len], READY_V3
-    cmovae  rax, rcx
-    mov     [rdi + EI_NAME], rax
+    jb      .named
+    lea     rax, [rel s_model_id_v3]
+    dec     rdi                         ; (its ids are not Qwen3's)
+.named:
+    mov     [rbx + EI_NAME], rax
+    mov     [rbx + EI_TMPL], rdi
+    mov     rdi, rbx
+    pop     rbx
     mov     eax, [rel g_ready + 8]      ; READY payload: max_seq, max_gen, pool threads
     mov     [rdi + EI_CTX], rax
     mov     eax, [rel g_ready + 16]
@@ -412,137 +434,62 @@ exact_kv:
 
 ; ----------------------------------------------------------------------------
 ; build_generate(rdi = gen_req, rsi = slot) -> rax = 0 and the GENERATE frame
-; in g_tx (g_tx_len), or GEN_TOO_LONG. Prompt layout (Qwen3 template):
-;   <|im_start|>{role}\n{content}<|im_end|>\n   per message
-;   <|im_start|>assistant\n  and, unless thinking is on, <think>\n\n</think>\n\n
-; Earlier assistant messages keep only the text after their last </think>.
-; rbx = request, rbp = g_tx, r12 = write pointer, r13 = payload end,
-; r14 = open TOKENS segment or 0, r15 = segments; on the stack the messages
-; left, the next message and the slot
+; in g_tx (g_tx_len); GEN_TOO_LONG; or GEN_BAD_REQUEST, GR_ERRMSG says why. The
+; segments are chat_render's, of the model's chat template.
+; rbx = request, rbp = g_tx, r12 = write pointer, r13 = payload end, r14 = slot
 ; ----------------------------------------------------------------------------
-%macro  TOK 1
-    mov     eax, [rel g_tmpl + %1]
-    call    add_tok
-    jc      .too_long
-%endmacro
-%define EG_LEFT         0
-%define EG_MSG          8
-%define EG_SLOT         16
 build_generate:
     push    rbx
     push    rbp
     push    r12
     push    r13
     push    r14
-    push    r15
-    sub     rsp, 24
     mov     rbx, rdi
-    mov     [rsp + EG_SLOT], rsi
+    mov     r14, rsi
     lea     rbp, [rel g_tx]
-    lea     r12, [rbp + 8 + 32]
     lea     r13, [rbp + 8 + W_MAX_REQUEST]
-    xor     r14d, r14d
-    xor     r15d, r15d
-    mov     rax, [rbx + GR_NMSG]
-    mov     [rsp + EG_LEFT], rax
+    call    plat_unix_time              ; today, for a template that says it
+    xor     edx, edx
+    mov     ecx, 86400
+    div     rcx
+    mov     [rel g_day], eax
+    mov     edi, eax
+    lea     rsi, [rel g_date]
+    call    plat_date
+    lea     rdi, [rel g_chat]
+    mov     rax, [rel g_kind]
+    mov     [rdi + CR_KIND], rax
+    lea     rcx, [rel g_sl_reply]       ; the reply's filter, from its start
+    mov     rdx, r14
+    shl     rdx, 4                      ; CF_SIZE
+    add     rcx, rdx
+    mov     [rcx + CF_KIND], eax
+    mov     qword [rcx + CF_STATE], 0
+    xor     edx, edx
+    cmp     eax, 13                     ; (gpt-oss: its prompt has the date)
+    cmove   edx, [rel g_day]
+    mov     [rbx + GR_DAY], edx
+    mov     rax, [rbx + GR_FLAGS]
+    and     eax, CRF_THINK              ; GRF_THINK
+    mov     [rcx + CF_THINK], eax
+    or      rax, [rel g_crf]
+    mov     [rdi + CR_FLAGS], rax
+    mov     rax, [rel g_ids]
+    mov     [rdi + CR_IDS], rax
     mov     rax, [rbx + GR_MSGS]
-    mov     [rsp + EG_MSG], rax
-.msg:
-    cmp     qword [rsp + EG_LEFT], 0
-    je      .msgs_done
-    TOK     T_IM_START
-    mov     rcx, [rsp + EG_MSG]
-    mov     rcx, [rcx + MSG_ROLE]
-    mov     eax, [rel g_tmpl + T_USER]
-    cmp     rcx, ROLE_USER
-    je      .role
-    mov     eax, [rel g_tmpl + T_ASSISTANT]
-    cmp     rcx, ROLE_ASSISTANT
-    je      .role
-    mov     eax, [rel g_tmpl + T_SYSTEM]
-    test    eax, eax
-    jnz     .role
-    xor     r14d, r14d                  ; no id for "system": the role name as text
-    lea     rax, [r12 + 8 + 6]
-    cmp     rax, r13
-    ja      .too_long
-    mov     dword [r12], SEG_TEXT
-    mov     dword [r12 + 4], 6
-    mov     dword [r12 + 8], 'syst'
-    mov     word [r12 + 12], 'em'
-    add     r12, 14
-    inc     r15
-    jmp     .role_nl
-.role:
-    call    add_tok
-    jc      .too_long
-.role_nl:
-    TOK     T_NL
-    mov     rcx, [rsp + EG_MSG]
-    mov     rsi, [rcx + MSG_TEXT]       ; text, length
-    mov     rdx, [rcx + MSG_LEN]
-    cmp     qword [rcx + MSG_ROLE], ROLE_ASSISTANT
-    jne     .text
-    ; keep what follows the last "</think>", without leading newlines
-    cmp     rdx, 8
-    jb      .text
-    lea     rcx, [rdx - 8]              ; candidate offset, from the end
-    mov     rax, '</think>'
-.find:
-    cmp     [rsi + rcx], rax
-    je      .found
-    test    rcx, rcx
-    jz      .text
-    dec     rcx
-    jmp     .find
-.found:
-    add     rcx, 8
-    add     rsi, rcx
-    sub     rdx, rcx
-.nl:
-    test    rdx, rdx
-    jz      .text
-    cmp     byte [rsi], `\n`
-    jne     .text
-    inc     rsi
-    dec     rdx
-    jmp     .nl
-.text:
-    test    rdx, rdx
-    jz      .end
-    xor     r14d, r14d                  ; close the TOKENS segment
-    lea     rax, [r12 + 8 + rdx]
-    cmp     rax, r13
-    ja      .too_long
-    mov     dword [r12], SEG_TEXT
-    mov     [r12 + 4], edx
-    inc     r15
-    lea     rdi, [r12 + 8]
-    call    k_memcpy
+    mov     [rdi + CR_MSGS], rax
+    mov     rax, [rbx + GR_NMSG]
+    mov     [rdi + CR_NMSG], rax
+    lea     rax, [rel g_date]
+    mov     [rdi + CR_DATE], rax
+    lea     rax, [rbp + 8 + 32]
+    mov     [rdi + CR_OUT], rax
+    mov     [rdi + CR_END], r13
+    call    chat_render
+    test    rax, rax
+    jz      .too_long
+    js      .refused
     mov     r12, rax
-.end:
-    TOK     T_IM_END
-    TOK     T_NL
-    add     qword [rsp + EG_MSG], MSG_SIZE
-    dec     qword [rsp + EG_LEFT]
-    jmp     .msg
-.msgs_done:
-    TOK     T_IM_START
-    TOK     T_ASSISTANT
-    TOK     T_NL
-    test    qword [rbx + GR_FLAGS], 1
-    jnz     .think
-    TOK     T_THINK_START
-    TOK     T_NL2
-    TOK     T_THINK_END
-    TOK     T_NL2
-    jmp     .frame
-.think:
-    cmp     dword [rel g_tmpl + T_THINK_NL], 0 ; Qwen3.5 opens the block itself
-    je      .frame
-    TOK     T_THINK_START
-    TOK     T_NL
-.frame:
     mov     eax, [rbx + GR_GKIND]       ; structured output: the grammar block
     test    eax, eax
     jz      .header
@@ -567,8 +514,7 @@ build_generate:
     sub     eax, 8
     mov     [rbp], eax                  ; payload length
     mov     dword [rbp + 4], 1 | (WT_GENERATE << 8) ; version 1, GENERATE, the slot
-    mov     eax, [rsp + EG_SLOT]
-    mov     [rbp + 6], ax
+    mov     [rbp + 6], r14w
     mov     eax, WF_RESET | WF_SEED
     test    qword [rbx + GR_FLAGS], 1
     jz      .flags
@@ -589,7 +535,8 @@ build_generate:
     mov     [rbp + 16], rax
     mov     rax, [rbx + GR_SEED]
     mov     [rbp + 24], rax
-    mov     [rbp + 32], r15d
+    mov     eax, [rel g_chat + CR_SEGS]
+    mov     [rbp + 32], eax
     mov     dword [rbp + 36], 0
     mov     rax, r12
     sub     rax, rbp
@@ -599,40 +546,17 @@ build_generate:
     jmp     .ret
 .too_long:
     mov     eax, GEN_TOO_LONG
+    jmp     .ret
+.refused:
+    mov     rax, [rel g_chat + CR_WHY]
+    mov     [rbx + GR_ERRMSG], rax
+    mov     eax, GEN_BAD_REQUEST
 .ret:
-    add     rsp, 24
-    pop     r15
     pop     r14
     pop     r13
     pop     r12
     pop     rbp
     pop     rbx
-    ret
-
-; add_tok(eax = token): append to the open TOKENS segment (start one if
-; needed); CF = 1 if the payload is full. Uses r12 - r15 of engine_generate.
-add_tok:
-    test    r14, r14
-    jnz     .put
-    lea     rcx, [r12 + 12]
-    cmp     rcx, r13
-    ja      .full
-    mov     r14, r12
-    mov     dword [r12], SEG_TOKENS
-    mov     dword [r12 + 4], 0
-    add     r12, 8
-    inc     r15
-.put:
-    lea     rcx, [r12 + 4]
-    cmp     rcx, r13
-    ja      .full
-    mov     [r12], eax
-    add     r12, 4
-    inc     dword [r14 + 4]
-    clc
-    ret
-.full:
-    stc
     ret
 
 ; ----------------------------------------------------------------------------
@@ -975,9 +899,20 @@ guest_stdout:
     test    rax, rax
     jz      .frame
     mov     rdi, [rcx + GR_CTX]
+    push    rax
+    push    rdi
+    mov     rdi, rbp                    ; the piece as the client gets it
+    shl     rdi, 4                      ; CF_SIZE
+    lea     rcx, [rel g_sl_reply]
+    add     rdi, rcx
     lea     rsi, [r14 + 8]
     mov     edx, [r14 + 4]
     mov     ecx, [r14]                  ; the token id
+    mov     r8, [rel g_ids]
+    call    chat_reply
+    pop     rdi
+    pop     rax
+    mov     ecx, [r14]
     call    rax
     test    rax, rax
     jz      .frame
@@ -1095,13 +1030,12 @@ s_load_err:     db "error: failed to load .asmbin model", 10, 0
 mode_words:     db 1, "--exact", 0, 1, "--exact-q6", 0, 2, "--fast", 0
                 db 3, "--fast-prompt", 0, 4, "--fast-native", 0, 0xFF
 s_f32:          db "f32", 0
-s_model_id:     db "qwen3", 0
+s_model_id:     db "model", 0
 s_model_id_v3:  db "qwen3.5", 0
 align 8
 cancel_frame:   dq (1 | (WT_CANCEL << 8)) << 32 ; length 0, version 1, CANCEL
-align 4
-qwen3_tmpl:     dd TOK_IM_START, TOK_IM_END, TOK_THINK_START, TOK_THINK_END
-                dd TOK_USER, TOK_ASSISTANT, TOK_NL, TOK_NL2, TOK_SYSTEM, 0
+align 4                                 ; <|im_start|>, <|im_end|>, <think>, </think>, "user", "assistant",
+qwen3_tmpl:     dd 151644, 151645, 151667, 151668, 872, 77091, 198, 271, 8948, 0 ; "\n", "\n\n", "system"
 
 section .bss
 alignb 16
@@ -1112,7 +1046,15 @@ g_magic:        resq 1
 g_num_c:        resb 24
 g_ready:        resb 80
 g_ready_len:    resq 1
-g_tmpl:         resb 40
+g_tmpl:         resd 10                 ; Qwen3's ids, or a v3 model's
+alignb 8
+g_ids:          resq 1                  ; -> the ids of the chat template
+g_kind:         resq 1                  ; READY's kind, 0: Qwen3's layout
+g_crf:          resq 1                  ; CRF_OPENS, CRF_NOBLOCK
+g_chat:         resb CR_SIZE
+g_date:         resb 12                 ; the prompt's date, and its day
+g_day:          resd 1
+g_sl_reply:     resb MAX_SLOTS * CF_SIZE
 g_have_ready:   resq 1
 g_num_s:        resb 24
 g_want_slots:   resq 1                  ; slots asked for (--slots when 2 or more)

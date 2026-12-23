@@ -6,6 +6,9 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 
 **Exact mode has a new version of its arithmetic, `tie-exact/0.2`.**  A receipt replays only on a release with the same version, so replay the ones you have on the release that made them.
 
+**Added**
+- Attestation on Google Cloud's g4-standard-48, a Confidential VM with an NVIDIA RTX PRO 6000 ([docs](docs/ATTESTATION.md#google-cloud-with-an-nvidia-gpu)).  `tie verify --attest-platform google-vtpm` checks that Google vouches for the VM and NVIDIA for the GPU.  TIE still computes the answers there on the CPU.
+
 **Changed**
 - Exact mode treats a number inside the model that is too small to matter as 0, by one rule on every chip ([docs](docs/EXACT.md#too-small)).  Ordinary answers stay as they were: all 175 that we recorded with 0.1, from 36 model files, came out the same.
 - In exact mode, `/v1/decide` can give slightly different probabilities for a file with Q6_K tensors, such as a Q4_K_M file.  It now reads the same form of the weights for every token.  Some options were read with another.

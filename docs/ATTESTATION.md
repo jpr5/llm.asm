@@ -824,8 +824,8 @@ which is refused), with a made-up GPU inside recorded evidence, and on a real ca
   [`google-vtpm`](#google-cloud-with-an-nvidia-gpu).
 - Developer mode was off there, by the driver's word. No field of the report is
   known to say so.
-- TIE's GPU engine does not run on a card in confidential mode
-  ([GPU-OPS.md](GPU-OPS.md#confidential-mode)).
+- The server has no GPU engine for a card in confidential mode yet, so it answers there from the
+  CPU. A test program runs one ([GPU-CC.md](GPU-CC.md#the-engine-on-a-card)).
 
 ## Limits and unknowns
 

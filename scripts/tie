@@ -557,7 +557,8 @@ def check(path, template_as=None, for_raw=False, quiet=False):
 def raw_ram(size, arch):
     """GiB of memory a bare-metal machine needs for a model of size bytes, as
     ram_note in scripts/dist/config.sh estimates it."""
-    return (size // 10 * (24 if arch == "amd64" else 11) + (3 << 29) + (1 << 30) - 1) >> 30
+    times, more = (30, 4) if arch == "amd64" else (15, 2)
+    return (size // 10 * times + (1 << 30) - 1 >> 30) + more
 
 
 def check_asmbin(path):

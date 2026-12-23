@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -251,6 +252,10 @@ func Verify(ev *attest.Evidence, exp Expect) *Result {
 		return r
 	}
 	for p, want := range exp.PCRs {
+		if !slices.Contains(sel, p) { // a value served beside the quote is nobody's word
+			r.add(false, "PCR %d pinned, but the quote does not cover it", p)
+			continue
+		}
 		r.add(strings.EqualFold(ev.PCRs[strconv.Itoa(p)], want), "PCR %d equals the pinned value", p)
 	}
 
@@ -300,6 +305,9 @@ func eventNames(ev []attest.Event) string {
 
 func verifyPlatform(r *Result, ev *attest.Evidence, akPub *tpm2.TPMTPublic, exp Expect) {
 	if ev.Platform == nil {
+		if len(exp.SNPMeasurements) > 0 {
+			r.add(false, "launch measurement pinned, but the evidence has no platform report")
+		}
 		if exp.AllowNoPlatform {
 			r.note("warn", "no platform report: the attestation key is not tied to confidential-computing hardware")
 		} else {

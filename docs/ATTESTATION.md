@@ -230,7 +230,14 @@ Informational lines: the Azure AK certificate's issuer (Azure's vTPM CA;
 the chain to Microsoft's root is not checked), the VM configuration the
 paravisor reports (`console-enabled`, `secure-boot`, ...), on `sev-snp`
 the product line, report version, reported TCB and policy, every measured
-digest. `--pcr` on `sev-snp` evidence fails: there is no quote to pin.
+digest.
+
+A value you pin is checked or refused, never ignored: one that the evidence
+cannot show fails the check, with a line that says why. `--pcr` needs a TPM
+quote that covers the PCR (Azure: 0-7 and the measurement PCR; `sev-snp` has
+none); `--efi`, `--image-digest` and `--config` need evidence from the
+[bare-metal image](#the-bare-metal-image); `--snp-measurement` needs a platform
+report.
 
 ## The evidence
 
@@ -444,6 +451,11 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   terminator's. The VCEK in those recordings verifies against AMD's
   certificates embedded in go-sev-guest, not against the chain served
   with them.
+- Pinned values (`TestPinsNeverIgnored`): each option against evidence
+  recorded on AWS, Google Cloud and Azure (container and bare metal), and
+  against evidence without a platform report: a right value passes, a wrong
+  one fails, one the evidence has nothing for fails, and so does a PCR value
+  served beside the quote but not covered by it.
 - The `sev-snp` path (`go test -tags attest ./internal/...`), against
   go-sev-guest's test-only AMD signer (its own ARK, ASK, ASVK, VCEK and
   VLEK as roots), with `attest.OpenSNP` asking a fake guest for reports:

@@ -37,6 +37,9 @@ func verifySNP(r *Result, ev *attest.Evidence, exp Expect) {
 	if len(exp.PCRs) > 0 {
 		r.add(false, "PCR values pinned, but sev-snp evidence has no TPM quote")
 	}
+	if len(exp.ImageDigests) > 0 || exp.ConfigSHA256 != "" {
+		r.add(false, "boot image or LLM.CFG pinned, but the evidence is not from the bare-metal image")
+	}
 
 	// 2. The report: AMD's signature, the guest policy, and REPORT_DATA.
 	rep, err := abi.ReportToProto(p.Report)

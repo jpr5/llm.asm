@@ -406,6 +406,12 @@ k_x_norm_q:
 %ifndef XG8_FOLD_STALL
 %define XG8_FOLD_STALL 3
 %endif
+; XG8_I2F d, s, T, ctrl: d = float(s) (RN), for k_x_mv_q6k's totals: |s| up to
+; 127 * 127 * 32 * 32 (sc is in the total), past 2^22; T a scratch register, as
+; XI2F's (exact_math.inc), which a pack without a full-range I2F takes here too
+%ifndef XG8_I2F
+%define XG8_I2F(d, s, t, c) S_I2F_S32 d, s, c
+%endif
 %macro XG8_PROLOGUE 0
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
@@ -694,8 +700,8 @@ k_x_mv_q6k:
     S_SHFL_BFLY         R56, R52, 4, CTRL_WR(3, 5)             ; blocks 4 + p, 6 + p
     S_SHFL_BFLY         R57, R53, 4, CTRL_WR(3, 2)
     S_F16_TO_F32_H0     R62, R38, CTRL_ALU(1)                  ; d
-    S_I2F_S32           R54, R52, CTRL_ALU(1)
-    S_I2F_S32           R55, R53, CTRL_ALU(4)
+    XG8_I2F(R54, R52, R58, CTRL_ALU(1))
+    XG8_I2F(R55, R53, R59, CTRL_ALU(4))
     S_FMUL_R            R44, R62, R44, CTRL_ALU(3)             ; fl(d xs)
     S_FMUL_R            R45, R62, R45, CTRL_ALU(2)
     S_FMUL_R            R46, R62, R46, CTRL_ALU(1)
@@ -703,8 +709,8 @@ k_x_mv_q6k:
     S_FFMA_R            R48, R54, R44, R48, CTRL_ALU(1)
     S_FFMA_R            R49, R55, R45, R49, CTRL_ALU(1)
     S_NOP               CTRL_WAIT(8, 1)
-    S_I2F_S32           R56, R56, CTRL_ALU(1)
-    S_I2F_S32           R57, R57, CTRL_ALU(5)
+    XG8_I2F(R56, R56, R58, CTRL_ALU(1))
+    XG8_I2F(R57, R57, R59, CTRL_ALU(5))
     S_FFMA_R            R48, R56, R46, R48, CTRL_ALU(5)
     S_FFMA_R            R49, R57, R47, R49, CTRL_ALU(1)
     XG8_Q6_LOADH        PRED_P2

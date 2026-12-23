@@ -171,10 +171,10 @@ func (d *driver) control(h, cmd uint32, p []byte) uint32 {
 				return 0x40
 			}
 		}
-		if c.counters == nil {
-			d.t.Error("keys taken without a count buffer")
+		if (c.counters != nil) != (c.kind == gpucctest.Security) {
+			d.t.Error("the security engine's channel, and no other, needs a count buffer")
 		}
-		clear(c.counters[:32])
+		clear(c.counters[:min(32, len(c.counters))])
 		copy(p, c.bundle)
 		p64(p, 128, 23e9)
 		p64(p, 136, 24e9)
@@ -266,7 +266,7 @@ func TestProbe(t *testing.T) {
 	for _, bell := range []bool{true, false} {
 		fake(t, bell)
 		p := &probe{}
-		if err := p.run(options{rounds: 600, turns: 1200, rotate: 2, bell: "gpu", secKey: true}); err != nil {
+		if err := p.run(options{rounds: 600, turns: 1200, rotate: 2, bell: "gpu", secKey: true, again: 2, idle: time.Millisecond}); err != nil {
 			t.Fatal(err)
 		}
 		if (p.turn.Doorbell != 0) != bell {

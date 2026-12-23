@@ -320,6 +320,8 @@ type options struct {
 	rotate int
 	bell   string
 	secKey bool
+	idle   time.Duration
+	again  int
 }
 
 // probe is the card, set up.
@@ -331,21 +333,29 @@ type probe struct {
 	turn     gpucc.Turn
 	seen     uint32
 	limit    uint64
-	counters [][]byte
+	counters []byte // the security engine's
 	secret   []byte
 }
 
+// keys takes a new channel's keys. Only the security engine's channel gets a
+// count buffer. On Blackwell the driver looks at none for a copy channel, and
+// never gives one back: it stays mapped in the kernel after the channel is
+// gone (confComputeRotationNotifHandler_GB100).
 func (p *probe) keys(c *channel) (*gpucc.Keys, error) {
-	h, b, err := p.r.object(4096, true, false) // private: only the driver reads it
-	if err != nil {
-		return nil, fmt.Errorf("the count buffer: %w", err)
+	var h uint32
+	if c == p.e.channel {
+		var err error
+		if h, p.counters, err = p.r.object(4096, true, false); err != nil { // private: only the driver reads it
+			return nil, fmt.Errorf("the count buffer: %w", err)
+		}
 	}
 	k, limit, err := p.r.takeKeys(c, h)
 	if err != nil {
 		return nil, fmt.Errorf("the keys of the %s: %w", c.name, err)
 	}
-	k.Report(b)
-	p.counters = append(p.counters, b)
+	if h != 0 {
+		k.Report(p.counters)
+	}
 	p.limit = limit
 	return k, nil
 }
@@ -697,25 +707,20 @@ func (p *probe) rotations(n int) error {
 		if _, _, due := oldA.Due(1); !due {
 			return errors.New("nothing was counted")
 		}
-		told := g64(p.counters[2], 0)
 		t := time.Now()
 		if err := p.r.newKeys(p.a.channel, p.c.channel); err != nil {
 			return fmt.Errorf("new keys: %w", err)
 		}
-		for j, q := range []*queue{p.c, p.a} {
+		for _, q := range []*queue{p.c, p.a} {
 			k, _, err := p.r.takeKeys(q.channel, 0)
 			if err != nil {
 				return fmt.Errorf("the new keys: %w", err)
 			}
-			k.Report(p.counters[1+j])
 			q.keys = k
 		}
 		keys = append(keys, time.Since(t))
 		if p.a.keys.Same(oldA) || p.c.keys.Same(oldC) || p.a.keys.Same(p.c.keys) {
 			return errors.New("a key did not change")
-		}
-		if left := g64(p.counters[2], 0); told == 0 || left != 0 {
-			return fmt.Errorf("the count buffer: %d messages before, %d after", told, left)
 		}
 		if err := turns("after new keys"); err != nil {
 			return err
@@ -775,6 +780,24 @@ func (p *probe) run(o options) error {
 		}
 		ok("the fixed schedule after them: %v", d)
 	}
+	for i := 1; i <= o.again; i++ { // does the card still answer after a rest?
+		for left := o.idle; left > 0; left -= 5 * time.Second {
+			time.Sleep(min(left, 5*time.Second))
+			fmt.Println("    idle")
+		}
+		t := time.Now()
+		if err := p.e.in(dataVA, p.secret); err != nil {
+			return err
+		}
+		if err := p.e.run(); err != nil {
+			return fmt.Errorf("after rest %d: %w", i, err)
+		}
+		took := time.Since(t)
+		if d, err = p.fixed(o.turns); err != nil {
+			return fmt.Errorf("after rest %d: %w", i, err)
+		}
+		ok("after rest %d of %v: the security engine in %v, the fixed schedule %v", i, o.idle, took, d)
+	}
 	if o.secKey {
 		old := p.e.keys
 		if err := p.r.newKeys(p.e.channel); err != nil {
@@ -784,7 +807,7 @@ func (p *probe) run(o options) error {
 		if err != nil {
 			return fmt.Errorf("new security-engine keys: %w", err)
 		}
-		k.Report(p.counters[0])
+		k.Report(p.counters)
 		p.e.keys = k
 		if k.Same(old) {
 			return errors.New("the security engine's key did not change")
@@ -953,6 +976,8 @@ func main() {
 	flag.IntVar(&o.rotate, "rotate", 3, "how often to rotate the IVs and the keys")
 	flag.StringVar(&o.bell, "bell", "gpu", "who rings for the compute and the answer channel in the fixed schedule: `gpu` or cpu")
 	flag.BoolVar(&o.secKey, "security-key", false, "also rotate the security engine's key, which every user process on the card shares")
+	flag.IntVar(&o.again, "again", 0, "then rest and go on, this many times, in the same session")
+	flag.DurationVar(&o.idle, "idle", 15*time.Second, "how long each rest is")
 	flag.DurationVar(&patience, "patience", patience, "how long the card may take for one answer")
 	quiet := flag.Duration("quiet", 30*time.Second, "end after the work has said nothing for this long")
 	grace := flag.Duration("grace", 20*time.Second, "how long the driver may take to give the card back")

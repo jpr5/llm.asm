@@ -329,6 +329,7 @@ a_x_attn_b:                             ; 8 tokens a CTA, a warp a token
     GRID eax,r8w,1
     ret
 
+%ifndef X_NO_Q35                        ; (QNEW: exact_moe_args.inc; sm70 has no such row)
 ; one token: the chunks' outputs and records in FMT_Q8E's int8 rows (nothing
 ; reads those between a norm's readers and the output projection's quant)
 a_x_attn_c:
@@ -364,6 +365,7 @@ a_x_attn_c:
 .r: pop r12
     pop rbx
     ret
+%endif
 
 a_x_swiglu:
     mov rax,[rsi+OPA_IN_VA]

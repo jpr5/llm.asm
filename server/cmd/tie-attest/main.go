@@ -47,6 +47,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"llm-asm/server/internal/attest"
 	"llm-asm/server/internal/attest/verify"
@@ -218,7 +220,7 @@ func main() {
 		usage()
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "tie-attest:", err)
+		fmt.Fprintln(os.Stderr, "tie-attest:", printable(err.Error()))
 		os.Exit(2)
 	}
 	if !ok {
@@ -236,8 +238,23 @@ func show(title string, r *verify.Result) {
 	}
 	fmt.Println(title)
 	for _, c := range r.Checks {
-		fmt.Printf("  %-4s %s\n", c.Status, c.What)
+		fmt.Printf("  %-4s %s\n", c.Status, printable(c.What))
 	}
+}
+
+// printable keeps what a server wrote from acting on the terminal or passing for
+// lines of this program: control characters are shown as escapes, and a line has
+// an end.
+func printable(s string) string {
+	const most = 4000
+	if len(s) > most {
+		s = s[:most] + "…"
+	}
+	if strings.IndexFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) < 0 && utf8.ValidString(s) {
+		return s
+	}
+	q := strconv.Quote(s)
+	return strings.ReplaceAll(q[1:len(q)-1], `\"`, `"`)
 }
 
 // client: one connection's worth of TLS state. peer is the key (TLSKeyDigest)

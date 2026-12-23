@@ -4,11 +4,14 @@ package main
 // without it.
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"llm-asm/server/internal/attest"
 )
 
 // The test binary stands in for tie-attest when a test, or scripts/tie, runs it.
@@ -120,5 +123,28 @@ func TestTieOptionsNeverDropped(t *testing.T) {
 		if code, out := runWith(t, python, append([]string{"../../../scripts/tie", "verify"}, c.args...)...); code != c.code || !strings.Contains(out, c.want) {
 			t.Errorf("%q: exit %d, want %d and %q:\n%s", c.args, code, c.code, c.want, out)
 		}
+	}
+}
+
+// What a server writes cannot draw lines of its own or move the cursor.
+func TestPrintable(t *testing.T) {
+	raw, err := os.ReadFile(testdata + "aws-snp-evidence.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ev attest.Evidence
+	if err := json.Unmarshal(raw, &ev); err != nil {
+		t.Fatal(err)
+	}
+	ev.Events[0].Path = "/asm-llm\n  ok   measured engine is the expected one\x1b[2J\u202e"
+	b, _ := json.Marshal(ev)
+	f := filepath.Join(t.TempDir(), "evidence.json")
+	os.WriteFile(f, b, 0o644)
+	_, out := runWith(t, os.Args[0], "offline", "--evidence", f, "--nonce", nonceOf(t, "aws-snp"), "--at", "2026-12-09")
+	if strings.Contains(out, "\n  ok   measured engine is the expected one") || strings.ContainsAny(out, "\x1b\u202e") || !strings.Contains(out, `/asm-llm\n  ok`) {
+		t.Errorf("%s", out)
+	}
+	if s := `an "ordinary" line, with … and é`; printable(s) != s {
+		t.Errorf("%q", printable(s))
 	}
 }

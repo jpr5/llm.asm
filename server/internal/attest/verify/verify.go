@@ -528,7 +528,11 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 	}
 	sort.Strings(names)
 	for _, n := range names {
-		r.note("info", "measured %-8s %s %s", n, events[n].SHA256, events[n].Path)
+		path := events[n].Path
+		if path != "" {
+			path = " (" + path + " by the server's word)"
+		}
+		r.note("info", "measured %-8s %s%s", n, events[n].SHA256, path)
 	}
 }
 

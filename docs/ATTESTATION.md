@@ -22,16 +22,19 @@ report itself carries the measurements; [Clouds](#clouds)). Intel TDX on
 Google Cloud is built and tested offline, not yet run on a real machine
 ([below](#intel-tdx)). The x86 bare-metal
 image attests on Azure confidential VMs ([below](#the-bare-metal-image)).
+On AWS Graviton, where there are no confidential VMs, AWS's NitroTPM signs
+instead: a weaker claim, built but not yet run on a real machine
+([below](#aws-graviton-nitrotpm)).
 
 [What it proves](#what-it-proves) · [Building](#building-an-image-that-attests) · [Running it](#running-it) ·
 [Verifying](#verifying) · [The evidence](#the-evidence) ·
 [The TLS key](#the-tls-key) · [The receipt key](#the-receipt-key) · [Libraries](#libraries-and-what-each-does) ·
-[Clouds](#clouds) · [Intel TDX](#intel-tdx) · [Limits](#limits-and-unknowns) ·
+[Clouds](#clouds) · [Intel TDX](#intel-tdx) · [Graviton](#aws-graviton-nitrotpm) · [Limits](#limits-and-unknowns) ·
 [Bare metal](#the-bare-metal-image) · [Tested](#tested)
 
 ## What it proves
 
-The claim is the same on every cloud: the CPU vendor's signature chain (AMD's
+The claim is the same on every confidential VM: the CPU vendor's signature chain (AMD's
 here; Intel's on [TDX](#intel-tdx)) covers, for
 this request's nonce, the digests of the engine, server, manifest, model,
 TLS key and receipt key that the server measured at start. How the measurements reach
@@ -185,10 +188,10 @@ unattested. Hashing costs about one second per GB of model at start.
 | setting | env | default | |
 |---|---|---|---|
 | `-attest` | `TIE_ATTEST` | off | measure, serve `GET /v1/attestation` and sign receipts |
-| `-attest-platform` | `ATTEST_PLATFORM` | `auto` | `azure` (the vTPM), `sev-snp` (`/dev/sev-guest`: AWS, Google Cloud), `tdx` (configfs-tsm: Google Cloud), `auto`: `tdx` or `sev-snp` if the guest gives such reports, else `azure` |
+| `-attest-platform` | `ATTEST_PLATFORM` | `auto` | `azure` (the vTPM), `sev-snp` (`/dev/sev-guest`: AWS, Google Cloud), `tdx` (configfs-tsm: Google Cloud), `nitrotpm` ([AWS, signed by AWS](#aws-graviton-nitrotpm)), `auto`: on arm64 `nitrotpm`; on x86-64 `tdx` or `sev-snp` if the guest gives such reports, else `azure` |
 | `-attest-tsm` | `ATTEST_TSM` | none | `tdx`: the directory of a configfs-tsm report entry mounted into the container ([Intel TDX](#running-it-on-google-cloud)); without it the server makes entries itself |
-| `-attest-tpm` | `ATTEST_TPM` | `/dev/tpmrm0` | the TPM (through the kernel's resource manager; Azure) |
-| `-attest-pcr` | `ATTEST_PCR` | 15 | 8..15: PCRs software cannot reset (Azure) |
+| `-attest-tpm` | `ATTEST_TPM` | `/dev/tpmrm0` | the TPM (through the kernel's resource manager; Azure, `nitrotpm`) |
+| `-attest-pcr` | `ATTEST_PCR` | 15 | 8..15: PCRs software cannot reset (Azure, `nitrotpm`) |
 
 `TIE_RECEIPTS=1`, a setting of old builds, stops the server at start: a
 request asks for its receipt itself ([RECEIPTS.md](RECEIPTS.md#asking-for-one)).
@@ -256,7 +259,7 @@ base64, digests hex:
 | `pcrs` | the quoted SHA-256 PCR values (0-7 and the measurement PCR; Azure only) |
 | `quote` | `attest` (TPMS_ATTEST) and `signature` (TPMT_SIGNATURE), TPM wire format (Azure only) |
 | `ak` | the attestation key's TPMT_PUBLIC, its handle (`0x81000003`), Azure's certificate for it (NV `0x01C101D0`) (Azure only) |
-| `platform` | `tdx`: the TD quote (`td_quote`), Intel's certificates inside it. `azure-sev-snp`: the HCL report (NV `0x01400001`), the VCEK and ASK/ARK (PEM, from the Azure host's `THIM` endpoint at start), the user data written to NV `0x01400002` before the read. `sev-snp`: the SNP report (`report`, 1184 bytes), the VCEK or VLEK (`vcek`, `vlek`, PEM) and the ASK or ASVK and ARK (`chain`) as the host returned them or AMD's KDS gave them at start |
+| `platform` | `tdx`: the TD quote (`td_quote`), Intel's certificates inside it. `azure-sev-snp`: the HCL report (NV `0x01400001`), the VCEK and ASK/ARK (PEM, from the Azure host's `THIM` endpoint at start), the user data written to NV `0x01400002` before the read. `sev-snp`: the SNP report (`report`, 1184 bytes), the VCEK or VLEK (`vcek`, `vlek`, PEM) and the ASK or ASVK and ARK (`chain`) as the host returned them or AMD's KDS gave them at start. `nitrotpm`: the attestation document (`document`, COSE_Sign1 over CBOR); `pcr_base` is then a SHA-384 value |
 | `build` | the build manifest's bytes as measured |
 
 ## The TLS key
@@ -309,11 +312,12 @@ The verifier uses:
 | [go-sev-guest](https://github.com/google/go-sev-guest) `abi`, `verify` (Google, Apache-2.0) | parsing the SNP report, checking its signature and the VCEK/VLEK chain against AMD's roots embedded in it (verifier); on the server, `client` asks for reports (`/dev/sev-guest` or configfs-tsm, with go-configfs-tsm) and `verify` fetches a missing VCEK from AMD's KDS |
 | [go-tdx-guest](https://github.com/google/go-tdx-guest) `abi`, `verify` (Google, Apache-2.0) | verifier only: parsing the TD quote, checking its signatures and certificates against Intel's root embedded in it, and Intel's collateral. Its latest tag (v0.3.1, 2024) lacks fixes to the TCB check, so a commit of December 21, 2026 is pinned. It brings go-cose (MPL-2.0), cbor and float16 (MIT) for a quote format TIE does not use |
 | [go-configfs-tsm](https://github.com/google/go-configfs-tsm) `report` (Google, Apache-2.0) | the server's requests for TD quotes |
+| [fxamacker/cbor](https://github.com/fxamacker/cbor) (MIT) | reading and writing CBOR for `nitrotpm`, on both sides; the document's signature is checked with crypto/ecdsa and crypto/sha512, its certificates with crypto/x509 |
 | [go-tpm-tools](https://github.com/google/go-tpm-tools) `simulator` (tests only) | the TCG reference TPM (Microsoft's ms-tpm-20-ref, C, cgo) for `make test-attest` |
 | go-sev-guest `testing` (tests only) | a test-only AMD signer (ARK, ASK, ASVK, VCEK, VLEK) that signs SNP reports for any REPORT_DATA |
 
-Only a server built with `-tags attest` links go-tpm and go-sev-guest (with
-go-configfs-tsm, google/logger, google/uuid, multierr, protobuf, x/crypto
+Only a server built with `-tags attest` links go-tpm, cbor and go-sev-guest (with
+go-configfs-tsm, google/logger, google/uuid, float16, multierr, protobuf, x/crypto
 and x/sys; still static, `CGO_ENABLED=0`); the default server links no
 module outside the standard library. The verifier is its own binary.
 
@@ -328,6 +332,7 @@ Confidential VMs are x86-64 only on all three clouds.
 | Google | SEV-SNP: N2D Confidential VM | no: a Google-managed software vTPM | `sev-snp`, as AWS, VCEK from AMD's KDS | **built and run** (n2d-standard-2, us-central1-a) |
 | Azure | TDX: DCesv6/ECesv6 | yes (paravisor in the L1 VM) | | not built: the HCL report holds a TD report, which needs Azure's quote service to become verifiable ([what it would take](#azure)) |
 | Google | TDX: C3 and C4 Confidential VMs | no | `tdx`: TD quote with the measurements in REPORT_DATA | **built and tested offline, not yet run on a real machine** ([Intel TDX](#intel-tdx)) |
+| AWS | none: Graviton, not a confidential VM | no: NitroTPM is the Nitro hypervisor's | `nitrotpm`: a document signed by AWS over the PCRs and the nonce | built, tested offline, **not run on a real machine** ([below](#aws-graviton-nitrotpm)) |
 
 Why the report and not the vTPM on AWS and Google: a quote from a vTPM the
 hypervisor runs is signed by a key the cloud controls; Google's AK
@@ -337,9 +342,10 @@ REPORT_DATA keeps the claim the Azure path makes (AMD signs, for this
 nonce, over these digests) with one report per request and no TPM at all.
 The vTPMs still exist on those VMs; the server does not use them there.
 
-Not chosen, for later: NitroTPM attestation documents (they need no
-SEV-SNP, so they would cover Graviton, but their root is AWS's Nitro CA);
-Google's launch endorsements (Google signs the expected launch
+On Graviton there is no such report, and the document rooted in AWS's Nitro
+CA is what there is ([below](#aws-graviton-nitrotpm)).
+
+Not chosen, for later: Google's launch endorsements (Google signs the expected launch
 measurement of its firmware, which would replace pinning an observed one;
 it does so for TDX too).
 
@@ -443,6 +449,113 @@ with another report in it. It would need:
   SHA-256 of the runtime data, and the TPM quote as on `azure-sev-snp`;
 - a look at which values Azure's paravisor puts in MRTD and the attributes,
   and a run on a real VM.
+
+## AWS Graviton (NitroTPM)
+
+Platform `nitrotpm`. **Built and tested offline, not yet run on a real
+machine.** ARM instances have no confidential-computing hardware, so there is no CPU
+vendor to sign anything. What AWS offers on them is NitroTPM: a TPM that the
+Nitro hypervisor runs, and that hands out *attestation documents* AWS signs.
+
+**It is a weaker claim than the others here, and not a confidential VM:**
+
+| | `sev-snp`, `azure-sev-snp`, `tdx` | `nitrotpm` |
+|---|---|---|
+| who signs | AMD's or Intel's hardware | AWS's hypervisor |
+| who has to be believed about what was measured | AMD or Intel (and the guest OS) | AWS (and the guest OS) |
+| the VM's memory | encrypted against the cloud | not encrypted against AWS |
+
+What a check does show: AWS vouches that an instance's TPM held exactly these
+measurements when it was asked with your nonce. That catches a wrong or
+changed model, engine or server, and anything between you and the server. It
+does not protect against AWS. So the verifier refuses this evidence unless you
+ask for it by name, `--attest-platform nitrotpm`, and then still opens with a
+warning that says whose word it is.
+
+```
+AWS Nitro root ─► AWS's CAs ─► signing certificate (short-lived)
+                              │ signs (ECDSA P-384)
+                              ▼
+attestation document  (your nonce, the time, the TPM's SHA-384 PCRs)
+                              │
+                              ├─ PCR 4, 7, 12: what booted
+                              └─ PCR 15 = base ⊕ engine ⊕ server ⊕ manifest ⊕ model ⊕ tls ⊕ receipt
+                                         (each ⊕ is SHA-384(PCR || SHA-384(the event's SHA-256 digest)))
+```
+
+The document holds only the SHA-384 bank, hence the second hash. The server
+extends the SHA-256 bank too, by the rule of the other platforms; the evidence does
+not use it.
+
+**What it needs**
+
+- An instance type on [AWS's NitroTPM list](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/enable-nitrotpm-prerequisites.html).
+  For Graviton that has M, C and R from the 6th generation on, X8g and later,
+  I8g and later, Im4gn, T4g, T9g and G5g, in virtualized sizes. AWS's
+  [attestable AMIs](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/attestable-ami.html)
+  support `arm64`. Some types have a NitroTPM too small for a document (one is
+  [reported for t3](https://github.com/sealzone/nitrotpm#requirements)); the server then stops at start and says
+  so. Avoid T4g until it has been tried.
+- An AMI registered with UEFI boot and TPM 2.0. AWS publishes no Linux AMI that
+  has it, and it [cannot be added later](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/enable-nitrotpm-support-on-ami.html):
+  register a snapshot of a stock image's root volume again.
+
+  ```bash
+  aws ec2 register-image --name NAME --architecture arm64 --boot-mode uefi --tpm-support v2.0 \
+    --ena-support --virtualization-type hvm --root-device-name /dev/sda1 \
+    --block-device-mappings 'DeviceName=/dev/sda1,Ebs={SnapshotId=snap-…}'
+  ```
+- Linux 6.3 or later, whose `/dev/tpmrm0` carries AWS's command. On an older
+  kernel (Amazon Linux 2023 with 6.1) give the container `/dev/tpm0` as well.
+- The TPM's owner password left empty, as AWS delivers it.
+
+**Running it**: the [Azure command](#running-it), on the arm64 image. On ARM
+`ATTEST_PLATFORM=auto` means `nitrotpm`. On x86-64 it has to be asked for with
+`ATTEST_PLATFORM=nitrotpm`, so that an instance started without
+`AmdSevSnp=enabled` by mistake stops instead of quietly giving the weaker evidence. At start the
+server measures, extends the PCR, asks for one document and checks that it holds the
+PCR; if any of that fails it does not start.
+
+**How the document is asked for**: as AWS's own
+[nitro-tpm-attest](https://github.com/aws/NitroTPM-Tools) does it, without
+that tool in the image. The server defines a temporary NV index of 5 KB in the TPM
+with a random password, writes the request into it, sends vendor command
+`0x20000001`, reads the answer and removes the index. A server killed in
+between leaves the index behind (`tpm2_nvundefine` removes it).
+
+**Verifying**: as for the others, with the platform named:
+
+```bash
+scripts/tie verify --attest https://HOST:8443 --token "$TOKEN" --manifest BUILD.JSON --insecure-tls \
+    --attest-platform nitrotpm [--pcr 4=HEX --pcr 7=HEX] --save DIR
+```
+
+Without `--attest-platform nitrotpm` it fails on that one check, which says why. The checks:
+
+| check | how |
+|---|---|
+| the document is AWS's | its signing certificate chains to AWS's Nitro root, which is built into the verifier (SHA-256 `641a0321…8f79bb5b`, as [AWS publishes it](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/nitrotpm-attestation-document-validate.html)), and every certificate is valid now (crypto/x509; the root served with the document is not trusted; revocation is not checked, as AWS says to). The signature is COSE_Sign1 with ES384 and nothing else (crypto/ecdsa) |
+| it is a NitroTPM's | a Nitro Enclave's document, which the same root signs, is refused |
+| it is fresh | it holds the nonce |
+| the measurements | the events replayed from the base give the signed PCR, one of 8 to 15, which software cannot reset |
+| what runs, the TLS key | as for the others |
+| the boot chain | `--pcr N=HEX` pins a SHA-384 PCR: 4 (what the firmware booted), 7 (secure boot), 12 (the kernel command line). Without 4 or 7 a warning says the operating system is not pinned |
+
+`--attest-platform P` (repeatable) names the platforms you accept, and no
+other passes then: `azure-sev-snp`, `sev-snp`, `tdx`, `nitrotpm`. Without it
+the first three pass. `--snp-measurement`, `--tdx-measurement` and `--rtmr`
+fail on `nitrotpm` evidence, which has nothing to hold them to.
+
+**Receipts** are signed and checked as on the other platforms. AWS's signing
+certificates are short-lived ([three hours](https://aws.amazon.com/blogs/compute/validating-attestation-documents-produced-by-aws-nitro-enclaves)
+for Nitro Enclaves), so `--receipt` checks them as of the time in the document
+and says so (it needs `--attest-platform nitrotpm` too). That time is AWS's, signed with the rest. `tie-attest offline` goes by
+the clock; for saved evidence give it `--at TIME`.
+
+**What it does not show**, besides the [limits](#limits-and-unknowns) of every
+container: root on the instance can measure what it likes, and so can anyone
+with an AWS account on an instance of their own. The document names the
+instance (`module_id`, shown by the verifier); compare it with the one you started.
 
 ## Limits and unknowns
 
@@ -636,6 +749,20 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   is not the manifest's. The tampered evidence with the genuine digest
   written in failed the replay. Those recordings are the testdata above;
   the evidence format, quote and measurements are unchanged since.
+- `nitrotpm`: **nothing has run on a real AWS instance.** Offline (`go test
+  ./internal/...`), a NitroTPM in software with a certificate chain of its own
+  (`internal/attest/nitrotest`), written from AWS's documentation and the
+  source of its tool: the server measures, asks and gets a document that
+  verifies. Each of these fails: a changed byte in the document, another nonce, an
+  expired or not yet valid certificate, a chain to another root, a CA missing from it, another
+  key's signature, another algorithm, a Nitro Enclave's document, a swapped or
+  forged measurement, a PCR extended after start, a resettable PCR, another
+  model, a terminator's TLS key, evidence nobody asked for by name. Receipts verify after the certificate has expired and fail against another
+  start. The request: both TPM devices, NV indices in use, a busy TPM, one
+  too small. With `make test-attest` the PCRs are those of the TCG reference TPM. The built-in
+  root has the fingerprint AWS publishes, and the signature and certificate
+  code accepted a published Nitro Enclaves document that AWS signed in 2023
+  (checked once, not in the tests).
 - The default build (CI job `attest`): no go-tpm, go-sev-guest or
   `internal/attest` symbols (`go tool nm`), no module dependency (`go
   version -m`), static on amd64 and arm64; `TIE_ATTEST=1` refused at
@@ -687,5 +814,5 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   signed by a CA (`tie-attest` without `--insecure-tls`); a load balancer
   passing TLS through; Azure DCasv6 and other sizes or regions (other
   launch measurements); `ATTEST_PCR` other than 15 on Azure; draft and Kev
-  events on a real vTPM; `--fetch-certs` against AMD's KDS; the arm64
-  server (no confidential VMs exist for it).
+  events on a real vTPM; `--fetch-certs` against AMD's KDS; `nitrotpm`, and
+  with it the arm64 server, on a real instance.

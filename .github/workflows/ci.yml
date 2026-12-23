@@ -312,7 +312,7 @@ jobs:
           echo "go-tpm / go-sev-guest / internal/attest symbols in the default server: $n"
           test "$n" = 0
           CGO_ENABLED=0 go build -trimpath -tags attest -o /tmp/server-attest-sym .
-          n=$(go tool nm /tmp/server-attest-sym | grep -c -E 'go-sev-guest/verify\.|go-tdx-guest|internal/attest/verify' || true)
+          n=$(go tool nm /tmp/server-attest-sym | grep -c -E 'go-sev-guest/verify\.|go-tdx-guest|go-cose|internal/attest/verify' || true)
           echo "verifier symbols in the attest server: $n"
           test "$n" = 0
           CGO_ENABLED=0 go test -count=1 -run 'Attest|TLS|Stdlib' .

@@ -37,7 +37,9 @@ images do not have it.) A client checks evidence rooted in AMD's signature chain
 Azure a vTPM quote, elsewhere the SNP report itself) over the measured
 engine, server, build manifest, model and TLS key, so
 an HTTPS connection whose key matches ends in that server; the guest OS
-stays trusted ([ATTESTATION.md](ATTESTATION.md#what-it-proves)).
+stays trusted ([ATTESTATION.md](ATTESTATION.md#what-it-proves)). On AWS
+Graviton AWS itself signs the evidence, so the host stays trusted there
+([NitroTPM](ATTESTATION.md#aws-graviton-nitrotpm); not yet run on a real machine).
 
 ## The two servers are not equally protected
 

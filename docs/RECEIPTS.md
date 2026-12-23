@@ -73,11 +73,11 @@ scripts/tie verify --receipt answer.json --evidence evidence/ --request request.
 
 **The evidence can be older or newer than the receipt.** A live check needs a new nonce, because evidence says what was running when it was made. Here the evidence has one job, to tie the key to the measurements, and a key belongs to one start only. Evidence from any moment of that start does it, whoever asked for it.
 
-**AMD's certificates expire**: the one behind AWS's reports after about a year, a chip's own after about seven. For evidence older than that, `--at YYYY-MM-DD` checks them as of the day the evidence was saved. That day is then your word, not something the evidence proves.
+**AMD's certificates expire**: the one behind AWS's reports after about a year, a chip's own after about seven. For evidence older than that, `--at YYYY-MM-DD` checks them as of the day the evidence was saved. That day is then your word, not something the evidence proves. `nitrotpm` evidence needs no `--at`: AWS's certificates last hours, and the check goes by the time AWS signed into the document.
 
 ### What a verified receipt proves
 
-- This receipt was made by a process that held a key measured, on an AMD SEV-SNP confidential VM, together with this engine, this server, this build manifest and this model. The key existed only in that server's memory.
+- This receipt was made by a process that held a key measured, on an AMD SEV-SNP confidential VM, together with this engine, this server, this build manifest and this model. (On [AWS Graviton](ATTESTATION.md#aws-graviton-nitrotpm) it is AWS that vouches for the measurements, not a CPU vendor, and the machine is not a confidential VM: `--receipt` takes such evidence only with `--attest-platform nitrotpm`.) The key existed only in that server's memory.
 - Nothing in the receipt has changed since: the request's fingerprint, the settings, the fingerprints of the prompt's and the answer's tokens.
 
 ### What it still does not prove

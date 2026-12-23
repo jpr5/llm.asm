@@ -119,8 +119,11 @@ Traced on the Blackwell engine with a file of Qwen3-4B's shape: of 31 allocation
 launches, written once at the start, and 32 bytes of state; a chunk of 512 prompt tokens is 348 launches (696 KB); loading is 533
 copies (2.9 GB).
 
-**One process per card, a hard limit.** Two processes at once on one Blackwell hang now and then, and some give wrong
-answers ([GPU-OPS.md](GPU-OPS.md#the-sm120-build-blackwell)); the cause is not known. The server takes the
+**One process per card, a hard limit.** On the ordinary path two processes at once on one Blackwell hung now and then, and some
+gave wrong answers. With the doorbell rung through BAR0 some work was left waiting; through BAR1 none was in 202 runs
+([GPU-OPS.md](GPU-OPS.md#the-sm120-build-blackwell)). There the queues and their end pointers reach the GPU through BAR1.
+In confidential mode they do not: the GPU's own engines write them into its memory, and the security engine's are in the
+VM's memory. Two processes have not been tried in this mode. The server takes the
 card for itself and refuses to start, with a clear line, when another process has it: it asks NVIDIA's driver who has work
 on the card, and takes a lock on the device file.
 

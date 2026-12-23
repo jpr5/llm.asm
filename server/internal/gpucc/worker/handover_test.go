@@ -76,7 +76,7 @@ func TestHandover(t *testing.T) {
 		what          string
 		tokens, pause int
 	}{{"back to back", 100000, 0}, {"with work of the engine's between", 2000, 20000}, {"after the server has gone to sleep", 100, 2000000}} {
-		b, err := NewBlock(1<<20, 1)
+		b, err := NewBlock(1<<20, 1, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -145,7 +145,7 @@ func (g *sent) Send(va uint64, b []byte) error {
 // TestRanges: what is sent are whole blocks around what the engine named, and
 // nothing that it does not have.
 func TestRanges(t *testing.T) {
-	b, err := NewBlock(1<<20, 1)
+	b, err := NewBlock(1<<20, 1, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

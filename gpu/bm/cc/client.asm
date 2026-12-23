@@ -24,6 +24,7 @@ default rel
 %define B_ARG           0x088           ; u64 x 3
 %define B_RES           0x0c0           ; u64 x 2
 %define B_SMS           0x0f0           ; u32: the GPU's SMs, from the server
+%define B_VRAM          0x0f8           ; u64: bytes free for the model, from the server
 %define B_NSEND         0x100           ; u32 ranges to send with the next submit
 %define B_SEND          0x108           ; {u64 VA, u64 bytes} x MAX_SEND
 %define MAX_SEND        64
@@ -48,7 +49,7 @@ default rel
 %define SYS_futex       202
 %define MAP_FIXED_NEW   0x100001        ; MAP_SHARED | MAP_FIXED_NOREPLACE
 
-global cc_open, cc_alloc, cc_dma, cc_submit, cc_wait, cc_send, cc_back, cc_arm, cc_turn
+global cc_open, cc_alloc, cc_dma, cc_submit, cc_wait, cc_send, cc_back, cc_arm, cc_turn, cc_vram
 
 section .text
 
@@ -69,6 +70,12 @@ cc_open:
     mov edx,[rax+B_SMS]
     xor eax,eax
 .r: ret
+
+; cc_vram() -> rax = the bytes free for the model when the block was made
+cc_vram:
+    mov rax,[g_block]
+    mov rax,[rax+B_VRAM]
+    ret
 
 ; call_(edi = op, rsi, rdx, rcx = arguments) -> rax, rdx
 call_:

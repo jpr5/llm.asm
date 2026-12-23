@@ -64,7 +64,9 @@ nvidia-gb20x) dir=gb20x table=gpu_family_gb20x isa=sm86 chip=GB202 ;;
 null)         dir=null table=gpu_family_null isa=sm86 chip= ;;
 # not an image: the GPU engine for scripts/gpu/vfio.sh nvidia-linux
 nvidia-linux) dir=linux table=gpu_family_linux isa=sm86 chip= ;;
-*) echo "bm.sh: no family $fam (nvidia-ga10x, nvidia-ad10x, nvidia-gb20x, null; nvidia-linux for vfio.sh)" >&2; exit 2 ;;
+# nor this: a Blackwell in confidential mode, for vfio.sh nvidia-cc (docs/GPU-CC.md)
+nvidia-cc)    dir=cc table=gpu_family_cc isa=sm120 chip= ;;
+*) echo "bm.sh: no family $fam (nvidia-ga10x, nvidia-ad10x, nvidia-gb20x, null; nvidia-linux, nvidia-cc for vfio.sh)" >&2; exit 2 ;;
 esac
 out=$top/build/gpu/bm/$fam
 src=$top/build/gpu/bm-src
@@ -83,21 +85,31 @@ bm=$src/00-engine/baremetal
 #      Qwen3.5 files no graph program serves (gpu/bm/engine.asm)
 #    A Blackwell image takes the runtime with the sm120 pack instead
 #    (scripts/gpu/ops_sm120.sh), and refuses what no graph program serves.
-ops=ops
-[ "$dir" != gb20x ] || ops=ops_sm120
-sh "$top/scripts/gpu/$ops.sh" > "$out/ops.log"
-cp "$top/build/gpu/$ops/tops.blob" "$out/tops.blob"
-make -s -C "$bm/qwen35" GPU_ISA=$isa build/bm_qwen35_main.o build/kernels.o build/math.o build/tokenizer.o build/pretok.o
-q=$bm/qwen35/build
-ld -static -nostdlib -q -z noexecstack -T "$top/gpu/bm/q35blob.ld" -o "$out/q35.elf" \
-	"$q/bm_qwen35_main.o" "$q/kernels.o" "$q/math.o" "$q/tokenizer.o" "$q/pretok.o"
-python3 "$bm/m3/m3_blob.py" "$out/q35.elf" "$out/q35.blob"
 sym() { # ELF BASE_SYMBOL SYMBOL: offset of a symbol of a blob from its base
 	_b=$(nm "$1" | awk -v s="$2" '$3 == s { print $1; exit }')
 	_a=$(nm "$1" | awk -v s="$3" '$3 == s { print $1; exit }')
 	[ -n "$_a" ] && [ -n "$_b" ] || { echo "bm.sh: the model engine $1 has no symbol $3" >&2; exit 1; }
 	echo $(( 0x$_a - 0x$_b ))
 }
+if [ "$dir" = cc ]; then
+	# Blackwell's kernels, the exact rows with them: the program that owns the
+	# card lets no second process on it, for which they are refused elsewhere
+	SM120_EXACT=1 sh "$top/scripts/gpu/ops_sm120.sh" > "$out/ops.log"
+	ops=$top/build/gpu/ops_sm120
+else
+	o=ops
+	[ "$dir" != gb20x ] || o=ops_sm120
+	sh "$top/scripts/gpu/$o.sh" > "$out/ops.log"
+	ops=$top/build/gpu/$o
+fi
+cp "$ops/tops.blob" "$out/tops.blob"
+if [ "$dir" != cc ]; then
+make -s -C "$bm/qwen35" GPU_ISA=$isa build/bm_qwen35_main.o build/kernels.o build/math.o build/tokenizer.o build/pretok.o
+q=$bm/qwen35/build
+ld -static -nostdlib -q -z noexecstack -T "$top/gpu/bm/q35blob.ld" -o "$out/q35.elf" \
+	"$q/bm_qwen35_main.o" "$q/kernels.o" "$q/math.o" "$q/tokenizer.o" "$q/pretok.o"
+python3 "$bm/m3/m3_blob.py" "$out/q35.elf" "$out/q35.blob"
+fi
 # what the GPU engine reads in each blob: the end of its code, the VRAM
 # address of the logits of the last token, the vocabulary size and the
 # temperature word (its sampler: gpu/bm/engine.asm, "Sampling"), the GPU's
@@ -111,11 +123,19 @@ opsyms() { # PREFIX ELF: the op runtime's, as nasm definitions
 		printf ' -D%s_%s=%s' "$1" "${_s%%:*}" "$_o"
 	done
 }
-blobsyms=$(opsyms BLOB "$top/build/gpu/$ops/tops.elf")
+blobsyms=$(opsyms BLOB "$ops/tops.elf")
+if [ "$dir" = cc ]; then
+	# the runtime's calls beyond bm_env (gpu/bm/cc/client.asm)
+	for _s in SEND:g_fam_send BACK:g_fam_back ARM:g_fam_arm TURN:g_fam_turn; do
+		blobsyms="$blobsyms -DBLOB_FAM_${_s%%:*}=$(sym "$ops/tops.elf" ops_entry "${_s#*:}")"
+	done
+else
+blobsyms="$blobsyms -DBLOB2_FILE='$out/q35.blob'"
 qe=$out/q35.elf
 blobsyms="$blobsyms -DBLOB2_TEXT_END=$(sym "$qe" bm_qwen35_entry __tie_text_end) -DBLOB2_LOGITS=$(sym "$qe" bm_qwen35_entry logits)"
 blobsyms="$blobsyms -DBLOB2_VOCAB=$(sym "$qe" bm_qwen35_entry vocab) -DBLOB2_TEMP=$(sym "$qe" bm_qwen35_entry temperature)"
 blobsyms="$blobsyms -DBLOB2_SMS=$(sym "$qe" bm_qwen35_entry gpu_sm_count)"
+fi
 # on NVIDIA's own driver a Volta GPU (Tesla V100) and a Blackwell one too: the
 # op runtime with the sm70 pack and with the sm120 pack, two more blobs, which
 # the engine takes when the family says so
@@ -151,7 +171,7 @@ elif [ -n "${GB20X_SIM:-}" ] && [ "$dir" = gb20x ]; then
 	gsp=$out/GSP.DAT
 	bmb_image -DBMB_SIM -DBMB_SIM_BLOBS ${GB20X_FAULT:+-DBMB_FAULT=$GB20X_FAULT}
 	famflags="$famflags -DBMB_SIM $(gspflags)"
-elif [ "$dir" != null ]; then
+elif [ "$dir" != null ] && [ "$dir" != cc ]; then
 	sh "$top/scripts/gpu/firmware.sh" fetch
 	read -r url n h <<EOF
 $(awk '$1 == "source" { print $2, $3, $4 }' "$pins")
@@ -190,7 +210,7 @@ nasm -f elf64 $famflags ${BM_FAMFLAGS:-} -I"$top/gpu/bm/" -I"$bm/" "$top/gpu/bm/
 engflags=
 [ "$dir" != gb20x ] || engflags=-DBLACKWELL
 nasm -f elf64 $engflags -I"$top/x86/baremetal/platform/" -I"$top/gpu/bm/" -DGPU_FAMILY=$table \
-	-DBLOB_FILE="'$out/tops.blob'" -DBLOB2_FILE="'$out/q35.blob'" $blobsyms \
+	-DBLOB_FILE="'$out/tops.blob'" $blobsyms \
 	"$top/gpu/bm/engine.asm" -o "$out/engine.o"
 nasm -f elf64 -I"$top/shared/" "$top/shared/math.asm" -o "$out/math.o"
 #    and its front end: the CPU engine's own tokenizers and chat templates
@@ -209,7 +229,7 @@ for v in base q35; do
 	objcopy --keep-global-symbol=fe_$v "$out/fe-$v.r.o" "$out/front_$v.o"
 	rm -f $feobjs "$out/fe-$v.r.o"
 done
-if [ "$dir" = linux ]; then echo "bm: $out/engine.o ($fam: no image)"; exit 0; fi
+case $dir in linux | cc) echo "bm: $out/engine.o ($fam: no image)"; exit 0 ;; esac
 
 # 4. TIE's platform objects, as make baremetal-x86 builds them, and the image.
 #    main and metadata are built again with ENGINE_LATE: a server asks the

@@ -23,7 +23,7 @@ const (
 	bOp             = 0x080
 	bArg            = 0x088
 	bRes            = 0x0c0
-	bSMs            = 0x0f0
+	bSMs, bVRAM     = 0x0f0, 0x0f8
 	bNSend, bSend   = 0x100, 0x108
 	maxSend         = 64
 
@@ -109,7 +109,7 @@ type host struct {
 
 // NewBlock makes the block and room for arena bytes of what the engine and
 // the server both touch. sms: the GPU's shader units, for the engine.
-func NewBlock(arena int, sms uint32) (*Block, error) {
+func NewBlock(arena int, sms uint32, free uint64) (*Block, error) {
 	name := []byte("tie-gpu\x00")
 	const memfdCreate, cloexec = 319, 1
 	fd, _, e := syscall.Syscall(memfdCreate, uintptr(unsafe.Pointer(&name[0])), cloexec, 0)
@@ -128,7 +128,7 @@ func NewBlock(arena int, sms uint32) (*Block, error) {
 		return nil, err
 	}
 	b := &Block{File: f, m: m, used: page}
-	*b.u32(bSMs) = sms
+	*b.u32(bSMs), *b.u64(bVRAM) = sms, free
 	return b, nil
 }
 

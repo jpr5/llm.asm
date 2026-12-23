@@ -124,7 +124,7 @@ answers ([GPU-OPS.md](GPU-OPS.md#the-sm120-build-blackwell)); the cause is not k
 card for itself and refuses to start, with a clear line, when another process has it: it asks NVIDIA's driver who has work
 on the card, and takes a lock on the device file.
 
-**State, December 23, 2026: gives the right answers on a real card, with one model on one machine ([below](#the-engine-on-a-card)). The server does not use it yet, and there is no image to download.**
+**State, December 23, 2026: gives the right answers on a real card, with one model on one machine ([below](#the-engine-on-a-card)). The server can run it (next section), which has been tested against the model of the card only. There is no image to download.**
 The engine's end is `gpu/bm/cc/client.asm`, the server's `server/internal/gpucc/worker` (the calls) and `card`
 (the card); `gpucc-engine` runs the engine on a card for tests. `make test-gpu-cc` holds it against today's engine: a recorder writes down
 every launch and every byte that today's engine puts where the GPU reads it, and before every launch the
@@ -180,6 +180,35 @@ On an earlier machine that day the first launch never ran, because the card had 
 handover between engine and server, measured there: 1.14 us for a token's two calls, and 99% within 0.7 us between submit and wait.
 
 Qwen3.5-4B runs in fast mode (12,300 and 191 tok/s), but its answers have not been checked. Not run on a card yet: Qwen3.5 in exact mode, other models, runs of hours, new keys while the engine works, and everything with the server.
+
+### The server on this engine
+
+`scripts/gpu/cc.sh` builds `build/gpu/cc/tie-gpu-cc`, the server's engine for such a card (`ENGINE_PATH`): one static program, the Go
+program that owns the card (`server/cmd/tie-gpu-cc`, `card.Host`) with the GPU container's worker inside, built with Blackwell's kernels
+(`scripts/gpu/vfio.sh nvidia-cc`). It is one file so that the digest of the engine that the server measures covers both. Exact mode is
+allowed in it, because no second process gets onto its card.
+
+It runs as two processes and the worker. The outer one is what the server sees. It only watches the inner one, which has the
+card, because NVIDIA's driver can hold a process for good when the card has stopped.
+
+At each start, before it sends anything of the model to the card, it asks the card for its signed report on a new random number, checks it up to
+NVIDIA's root, and checks that confidential mode is on for production and developer mode is off.
+
+**There is no CPU engine behind it.** What happens instead of an answer:
+
+| what goes wrong | the request | the server |
+|---|---|---|
+| no card, not NVIDIA's, not in confidential mode, or another process has it | there is none yet | does not start, and says why (status 78, as for a model that the engine cannot run) |
+| a launch does not end within 30 s, a message was changed, or new keys are refused | ends with an error, not as if finished | starts the engine once more; the card then does not work, so the server stops and says that the machine has to be restarted |
+| a call to the driver does not come back | the same, after 50 s | the same |
+| the worker itself fails | ends with an error | starts it again, as for every engine |
+
+`make test-gpu-cc` tries each of these but the first line's real cards on the model of the card, and holds the worker's launches against those of the test
+program above, byte for byte. With a temperature above 0 the engine draws the token on the CPU, as on every GPU, from scores that it
+fetches out of protected memory. That costs more here than elsewhere and has not been measured.
+
+The evidence for a client (`google-vtpm`) has the GPU's report whichever engine runs. What says that the GPU computed the answers is the
+measured engine: compare its digest with `tie-gpu-cc`'s (`--engine-sha256`).
 
 ## What crosses for one token
 
@@ -425,7 +454,7 @@ OVMF, Secure Boot, a software TPM, and a stand-in for Google's metadata service:
 **Not tested, because QEMU has none of it:** the card and everything after "NVIDIA's module finds no card"; memory
 encryption; Google's network card (gVNIC), firmware and image import. NVIDIA's daemon and
 `nvidia-smi` start with the image's files and say that there is no driver. The first test on a G4 is whether this kernel, started
-this way, brings up the card. The server computes on the CPU there until TIE's GPU engine works in confidential mode.
+this way, brings up the card. For the card the image is built with `ENGINE=build/gpu/cc/tie-gpu-cc`; the tests use the CPU engine, as there is no card.
 
 **Before it is published:** the notices of all it links and ships (`scripts/dist/licenses.sh` does not know this form;
 the packages' own copyright files are on the disk), the offer of the kernel's source that the GPL asks for, NVIDIA's terms for its two

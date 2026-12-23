@@ -60,7 +60,8 @@ var _ worker.GPU = (*Card)(nil)
 
 // ErrTaken: two processes at work on one Blackwell hang now and then, and some
 // give wrong answers (docs/GPU-OPS.md). So there is one.
-var ErrTaken = errors.New("another process has the GPU: TIE wants it for itself, as two processes on one card hang now and then")
+var ErrTaken = errors.New("another process has the GPU: TIE wants it for itself, as two processes on one card hang now and then " +
+	"(if it is an engine that ended and cannot give the card back, restart the machine)")
 
 // Open takes the card: channels, keys, and the probe's proof that a copy comes
 // back the same and a launch gives the right result.
@@ -134,6 +135,9 @@ func (c *Card) Close() {
 
 // SMs is the number of the GPU's shader units, 0 if the driver does not say.
 func (c *Card) SMs() uint32 { return c.p.r.sms() }
+
+// Free is how much of the GPU's memory a model may take.
+func (c *Card) Free() uint64 { return c.p.r.room() }
 
 func (c *Card) Alloc(n uint64) (uint64, error) {
 	pg := uint64(4096)

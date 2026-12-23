@@ -32,6 +32,7 @@ type driver struct {
 	others  []uint32          // processes with work on the card
 	freed   []uint32
 	reset   uint32
+	noKeys  bool // refuses to change them
 }
 
 type object struct {
@@ -172,6 +173,10 @@ func (d *driver) control(h, cmd uint32, p []byte) uint32 {
 		l := raw(g64(p, 8), 16)
 		p32(l, 4, 40)
 		p32(l, 12, 2)
+	case 0x20801301:
+		if l := raw(g64(p, 8), 8); g32(l, 0) == 0x16 {
+			p32(l, 4, 97<<20) // KiB
+		}
 	case 0xa06c0101:
 		*d.objects[h].on = p[0] == 1
 	case 0xc36f0108:
@@ -198,6 +203,9 @@ func (d *driver) control(h, cmd uint32, p []byte) uint32 {
 		d.idle(c)
 		c.side.NewIV(p[4:], g32(p, 0) == 0)
 	case 0x2080111c:
+		if d.noKeys {
+			return 0x56
+		}
 		if len(p) != 520 || p[516] != 1 {
 			return 0x1f
 		}
@@ -325,6 +333,9 @@ func TestRefused(t *testing.T) {
 
 // TestMain: with GPUCC_CHILD set this binary is the probe's child, played.
 func TestMain(m *testing.M) {
+	if os.Getenv(hostChild) != "" {
+		playInner()
+	}
 	if os.Getenv("GPUCC_CHILD") == "" {
 		os.Exit(m.Run())
 	}

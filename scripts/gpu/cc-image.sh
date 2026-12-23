@@ -16,7 +16,8 @@
 #   pack    the disk: OUT/NAME.img, its .sha256 and .json (what is inside, and
 #           the PCR 4 and 7 to expect), and NAME.tar.gz, as Google takes it
 #
-#   ENGINE=FILE     the engine's program for the image (build)
+#   ENGINE=FILE     the engine's program for the image (build): for the card,
+#                   build/gpu/cc/tie-gpu-cc (cc.sh)
 #   MODEL=FILE      a model to put into the image; without it the server gets
 #                   the one that the instance's user data names (build)
 #   SERVER=FILE     the server, built with -tags attest (default: built here)
@@ -227,7 +228,7 @@ do_build() {
 	# whose work it is, and what went in
 	for f in "$d"/usr/share/doc/*/copyright; do cp "$f" "$r/licenses/packages/$(basename "$(dirname "$f")").txt"; done
 	cp "$top/LICENSE" "$r/licenses/LICENSE.txt"
-	cp "$top/licenses/notices/server-attest.txt" "$r/licenses/"
+	cp "$top/licenses/notices/server-attest.txt" "$top/licenses/notices/nvidia-open.txt" "$r/licenses/"
 	python3 - "$r/licenses/BUILD.JSON" "$tmp/packages" "$REVISION" "$kver" "$drv" "$GPU" "$SELFTEST" "$r" "${MODEL##*.}" <<'PY'
 import hashlib, json, os, sys
 out, packages, rev, kver, drv, gpu, selftest, root, ext = sys.argv[1:]

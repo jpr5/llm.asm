@@ -8,8 +8,11 @@
 # test without one), or nvidia-linux: the same program on NVIDIA's own kernel
 # driver in place of VFIO (gpu/bm/linux/family.asm, upstream's nvrm.o), one
 # binary for GA10x, AD10x, Volta and Blackwell GPUs (it carries the sm86, the
-# sm70 and the sm120 kernels and takes the card's), an ordinary static executable that needs
-# only /dev/nvidiactl, /dev/nvidia-uvm and /dev/nvidiaN.
+# sm70 and the sm120 kernels and takes the card's), an ordinary static
+# executable that needs only /dev/nvidiactl, /dev/nvidia-uvm and /dev/nvidiaN.
+# Or nvidia-cc: the engine for a Blackwell in confidential mode, which drives
+# no GPU itself: it runs under the Go program that owns the card
+# (server/cmd/tie-gpu-cc, which carries it; docs/GPU-CC.md).
 #
 # The same objects as the no-OS image (scripts/gpu/bm.sh builds them first):
 # the GPU engine, the model engine blobs and kernel packs, and the family
@@ -30,7 +33,8 @@ nvidia-ga10x) dir=ga10x ;;
 nvidia-ad10x) dir=ad10x ;;
 null)         dir=null ;;
 nvidia-linux) dir=linux ;;
-*) echo "vfio.sh: no family $fam (nvidia-ga10x, nvidia-ad10x, nvidia-linux, null)" >&2; exit 2 ;;
+nvidia-cc)    dir=cc ;;
+*) echo "vfio.sh: no family $fam (nvidia-ga10x, nvidia-ad10x, nvidia-linux, nvidia-cc, null)" >&2; exit 2 ;;
 esac
 sh "$top/scripts/gpu/bm.sh" "$fam"
 bmo=$top/build/gpu/bm/$fam
@@ -45,12 +49,18 @@ sha() {
 # token ids, no GPU)
 nasm -Werror -f elf64 -I"$top/gpu/bm/" "$top/gpu/bm/linux/front.asm" -o "$out/front.o"
 ld -static -z noexecstack -o "$out/front" "$out/front.o" "$bmo/front_base.o" "$bmo/front_q35.o"
-if [ "$dir" = linux ]; then
+if [ "$dir" = linux ] || [ "$dir" = cc ]; then
 	for m in plat worker; do
 		nasm -f elf64 -DNVRM -I"$top/x86/baremetal/platform/" -I"$top/gpu/vfio/" -I"$top/gpu/bm/" "$top/gpu/vfio/$m.asm" -o "$out/$m.o"
 	done
+	if [ "$dir" = cc ]; then
+		# nvrm.o for its gpu_fill_qmd_base alone
+		drivers="$top/build/gpu/ops_sm120/cc_client.o $top/build/gpu/ops_sm120-src/00-engine/kernels/sm86/dense/build/nvrm.o"
+	else
+		drivers="$top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o $bmo/nvrm_v70.o $bmo/nvrm_v120.o"
+	fi
 	ld -static -nostdlib -s -z noexecstack -o "$out/tie-gpu" "$out/plat.o" "$out/worker.o" "$bmo/engine.o" "$bmo/front_base.o" "$bmo/front_q35.o" "$bmo/math.o" "$bmo/family.o" \
-		"$top/build/gpu/ops-src/00-engine/kernels/sm86/dense/build/nvrm.o" "$bmo/nvrm_v70.o" "$bmo/nvrm_v120.o"
+		$drivers
 	echo "vfio: $out/tie-gpu ($fam, $(wc -c < "$out/tie-gpu" | tr -d ' ') bytes, sha256 $(sha "$out/tie-gpu"))"
 	exit 0
 fi

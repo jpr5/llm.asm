@@ -92,7 +92,9 @@
 %ifndef BLOB_DUMP
 %error "BLOB_DUMP, BLOB_IMEND, BLOB_PLE and BLOB_PLE_SIZE (the op runtime's) come from scripts/gpu/bm.sh"
 %endif
-%ifndef BLOB2_FILE
+%ifdef BLOB_FAM_SEND                    ; a card in confidential mode (gpu/bm/cc): the
+extern cc_send, cc_back, cc_arm, cc_turn ; op runtime alone, whose calls these are
+%elifndef BLOB2_FILE
 %error "BLOB2_FILE, BLOB2_TEXT_END and BLOB2_* (upstream's Qwen3.5 engine) come from scripts/gpu/bm.sh"
 %endif
 
@@ -309,10 +311,14 @@ engine_init:
 %endif
     cmp qword [r12+BH_MAGIC],0
     je .bad_blob
+%ifdef BLOB2_FILE
     lea rax,[rel blob2]
+%endif
     mov rdi,[r12+BH_MEM]
+%ifdef BLOB2_FILE
     cmp rdi,[rax+BH_MEM]
     cmovb rdi,[rax+BH_MEM]
+%endif
     mov [rel g_blob_mem],rdi
     call plat_alloc_low
     test rax,rax
@@ -336,6 +342,16 @@ engine_init:
     mov rax,[rel g_ple+8]
     mov rcx,[rbx+BT_PLE_SIZE]
     mov [r13+rcx],rax
+%ifdef BLOB_FAM_SEND
+    lea rax,[rel cc_send]
+    mov [r13+BLOB_FAM_SEND],rax
+    lea rax,[rel cc_back]
+    mov [r13+BLOB_FAM_BACK],rax
+    lea rax,[rel cc_arm]
+    mov [r13+BLOB_FAM_ARM],rax
+    lea rax,[rel cc_turn]
+    mov [r13+BLOB_FAM_TURN],rax
+%endif
     call fill_env
     mov rax,r13
     add rax,[rbx+BT_PROBE]
@@ -347,6 +363,9 @@ engine_init:
     jne .no_exact
     ; none: upstream's Qwen3.5 engine in the same memory, from zero (for a
     ; Qwen3.5 file; it reads no other)
+%ifndef BLOB2_FILE
+    jmp .no_program
+%else
 %ifdef BLOB70_FILE
     cmp byte [rel g_pack],PACK_SM86
     jne .no_other
@@ -378,6 +397,7 @@ engine_init:
     call load_blob
     test rax,rax
     jnz .bad_blob
+%endif
 .loaded:
     ; the GPU's enabled SMs (the family's GF_SM_COUNT, from GSP-RM) into the
     ; model engine's gpu_sm_count: its stream-K GEMM grids are CTAs per SM
@@ -1289,8 +1309,10 @@ s_fallback:     db "gpu engine: no graph program serves this model; upstream's Q
 s_no_sampler:   db "gpu engine: no memory for the sampler's logits: only temperature 0 will be served", 10, 0
 align 16
 blob:           incbin BLOB_FILE
+%ifdef BLOB2_FILE
 align 16
 blob2:          incbin BLOB2_FILE
+%endif
 %ifdef BLOB70_FILE
 align 16
 blob70:         incbin BLOB70_FILE
@@ -1307,8 +1329,10 @@ bt_ops:         BT_OPS BLOB
 bt_ops70:       BT_OPS BLOB70
 bt_ops120:      BT_OPS BLOB120
 %endif
+%ifdef BLOB2_FILE
 bt_q35:         dq BLOB2_TEXT_END, BLOB2_LOGITS, BLOB2_VOCAB, BLOB2_TEMP, BLOB2_SMS
                 dq 0, 0, 0, 0, 0, 0
+%endif
 
 section .bss
 alignb 16

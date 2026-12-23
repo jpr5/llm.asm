@@ -20,6 +20,7 @@ __pycache__/
 *.log
 config.local.sh
 /server/server
+/server/cmd/tie-gpu-cc/tie-gpu
 scripts/quality/.state/
 scripts/quality/out/
 scripts/load/.state/

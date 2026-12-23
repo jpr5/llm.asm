@@ -331,6 +331,20 @@ func (r *rm) others() ([]int, error) {
 	return pids, nil
 }
 
+// room is the driver's free memory less what page tables and the channels of
+// the engine may still take; 0 if the driver does not say.
+func (r *rm) room() uint64 {
+	b := r.params(24) // {count, list}, the list: {index, KiB}
+	p32(b, 0, 1)
+	p64(b, 8, addr(b[16:]))
+	p32(b, 16, 0x16)
+	if r.control(r.sub, 0x20801301, b[:16]) != nil {
+		return 0
+	}
+	n, keep := uint64(g32(b, 20))<<10, uint64(1<<30)
+	return max(n, keep) - keep
+}
+
 // sms: the shader units, processor clusters times units in each (GR_GET_INFO);
 // 0 if the driver does not say.
 func (r *rm) sms() uint32 {

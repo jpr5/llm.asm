@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"math"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -45,6 +46,13 @@ func fakeWorker(mode string) {
 		fmt.Fprint(os.Stderr, "ops: something else\ngpu engine: not starting: this model, no\n")
 		n, _ := strconv.Atoi(status)
 		os.Exit(n)
+	}
+	if first, ok := strings.CutPrefix(mode, "lost:"); ok { // the card is lost with a request under way, and for good
+		if _, err := os.Stat(first); err == nil {
+			fmt.Fprint(os.Stderr, "tie-gpu-cc: the card does not work. Restart the machine\n")
+			os.Exit(engineRefused)
+		}
+		os.WriteFile(first, nil, 0o600)
 	}
 	if mode == "noready" {
 		time.Sleep(time.Hour)
@@ -181,7 +189,9 @@ func fakeWorker(mode string) {
 				send(frameLogprobs, lp)
 			}
 			send(frameToken, tok)
-			n++
+			if n++; strings.HasPrefix(mode, "lost:") {
+				os.Exit(engineRefused)
+			}
 		}
 		le.PutUint32(done[0:], stop)
 		le.PutUint32(done[8:], 3)
@@ -358,6 +368,43 @@ func TestSupervisorRefusedModel(t *testing.T) {
 		}
 		s.Stop()
 	}
+}
+
+// A card in confidential mode that is lost (cmd/tie-gpu-cc): the request
+// under way fails, and the next start says for good that there is no engine.
+// Nobody else answers in its place.
+func TestSupervisorCardLost(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_WORKER", "lost:"+filepath.Join(t.TempDir(), "started"))
+	reasons := make(chan string, 1)
+	s := NewSupervisor(SupervisorConfig{
+		Argv: []string{exe, "-test.run=^$"}, StartupTimeout: 5 * time.Second, CancelTimeout: time.Second,
+		StopTimeout: time.Second, BackoffMin: 10 * time.Millisecond, BackoffMax: 20 * time.Millisecond,
+		StableAfter: time.Minute, OnRefused: func(r string) { reasons <- r },
+	}, NewReaper(false), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	go s.Run()
+	waitReady(t, s, true)
+	tokens := 0
+	d, err := s.Generate(context.Background(), simpleReq(8), func(uint32, []byte) error { tokens++; return nil })
+	if err == nil || tokens > 1 {
+		t.Errorf("%+v, %v after %d tokens", d, err, tokens)
+	}
+	select {
+	case r := <-reasons:
+		if r != "tie-gpu-cc: the card does not work. Restart the machine" {
+			t.Errorf("reason %q", r)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("still trying")
+	}
+	<-s.stopped
+	if _, err := s.Generate(context.Background(), simpleReq(1), nil); !errors.Is(err, errEngineUnavailable) || s.Ready() {
+		t.Errorf("afterwards: %v, ready %v", err, s.Ready())
+	}
+	s.Stop()
 }
 
 func TestSupervisorStopEndsWorker(t *testing.T) {

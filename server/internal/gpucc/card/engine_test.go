@@ -154,7 +154,7 @@ func engine(t *testing.T, bell bool, prepare func(*run), args ...string) *run {
 	if r.c.SMs() != 80 {
 		t.Errorf("%d shader units", r.c.SMs())
 	}
-	if r.b, err = worker.NewBlock(64<<20, r.c.SMs()); err != nil {
+	if r.b, err = worker.NewBlock(64<<20, r.c.SMs(), r.c.Free()); err != nil {
 		t.Fatal(err)
 	}
 	defer r.b.Close()

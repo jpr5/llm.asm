@@ -1654,7 +1654,7 @@ tp_claim:
     mov     edi, esi
     shl     rdi, 32
     or      rdi, rdx
-    lock cmpxchg [r11], rdi
+    lock cmpxchg [r11], rdi             ; aligned: tp_rng, a line per range
     jne     .an
     cmp     [rel tp_dgen], esi
     jne     .stale
@@ -1669,7 +1669,7 @@ tp_claim:
     mov     edi, esi
     shl     rdi, 32
     or      rdi, r8
-    lock cmpxchg [r11], rdi
+    lock cmpxchg [r11], rdi             ; aligned: tp_rng, a line per range
     jne     .an
     mov     [r11 + 16], r10
     mov     ecx, esi
@@ -1705,7 +1705,7 @@ tp_init_range:
     mov     edi, esi
     shl     rdi, 32
     or      rdi, r8
-    lock cmpxchg [r11], rdi
+    lock cmpxchg [r11], rdi             ; aligned: tp_rng, a line per range
     jne     .l
     mov     [r11 + 16], r10
     mov     edx, esi

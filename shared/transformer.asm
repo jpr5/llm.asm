@@ -6950,7 +6950,7 @@ dn_chunk_range:
     shl     rdx, 6
     add     rdx, [rbx + CTX_GA_LEFT]
     mov     eax, -1
-    lock xadd [rdx], eax
+    lock xadd [rdx], eax                ; aligned: a line per head, from a 64-byte boundary
     cmp     eax, 1
     jne     %%skip
     mov     rdi, %1

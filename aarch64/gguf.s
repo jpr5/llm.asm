@@ -239,6 +239,11 @@ MR_LINH2   .req    x21
 MR_LINHD   .req    x21
 MR_VAL     .req    x21
 MR_CHVAL   .req    x21
+MR_HCDIM   .req    x26                          // qwen4exp (gg_plan_q4's)
+MR_LR      .req    x27
+MR_LRHC    .req    x21
+MR_IKL     .req    x21
+MR_IQR     .req    x21
 MR_SSMH    .req    x26
 MR_GROUPS  .req    x26
 MR_SINROWS .req    x26
@@ -298,6 +303,19 @@ MR_SINROWS .req    x26
         ldr     x9, [x19, #CTX_CONV_DIM]
         ldr     x21, [x19, #CTX_VAL_DIM]
         add     x21, x9, x21
+        .endif
+        .ifc    \width, LRHC
+        add     x21, x27, x28
+        .endif
+        .ifc    \width, IKL
+        ADDR    x9, g_q4k
+        ldr     x21, [x9, #(Q4K_IKL * 8)]
+        .endif
+        .ifc    \width, IQR
+        ADDR    x9, g_q4k
+        ldr     x21, [x9, #(Q4K_IKL * 8)]
+        ldr     x9, [x9, #(Q4K_IH * 8)]
+        mul     x21, x21, x9
         .endif
         .ifc    \width, INNER
         ldr     x21, [x19, #CTX_SSM_INNER]
@@ -418,6 +436,24 @@ MR_SINROWS .req    x26
         cbnz    x0, .Lgp_range
         .endif
 .endm
+.macro  MR_F16M kind, taps, rows, slot
+        .if     mr_on
+        add     x0, x23, #K_\kind
+        mov     x1, #GG_TYPE_F16
+        mov     x2, #\taps
+        mov     x3, MR_\rows
+        lsl     x4, MR_\rows, #1
+        mov     x9, #\taps
+        mul     x4, x4, x9
+        bl      gg_tensor
+        lsl     x1, MR_\rows, #1
+        mov     x9, #\taps
+        mul     x1, x1, x9
+        add     x2, x24, #LT_SLOT + \slot * 8
+        bl      ld_add_item
+        cbnz    x0, .Lgp_range
+        .endif
+.endm
         .set    mr_seg, 0                       // the next run of a projection (0 before its programs)
 .macro  MR_RUN kind, k, rows
         .if     mr_on
@@ -462,6 +498,18 @@ MR_SINROWS .req    x26
         .equ    MRT_SIN,        LT_WT_PROJ
         .equ    MRP_SOUT,       LT_SLOT + 3 * 8
         .equ    MRT_SOUT,       LT_WT_OUT
+        .irp    gr, HCAD, HCAU, HCFD, HCFU, IK, IQ, PKEY, PVAL
+        .equ    MRP_\gr, Q4L_\gr
+        .equ    MRT_\gr, Q4L_WT_\gr
+        .endr
+        .irp    v, HCAN, HCFN, IKN, IQN, PNK, PNQ, PNC, PCONV
+        .equ    \v\()_SLOT, (Q4L_\v - LT_SLOT) / 8
+        .endr
+        .equ    OHCN_SLOT,      -LT_SLOT / 8    // g_q4g
+        .equ    MRP_OHCD,       8
+        .equ    MRT_OHCD,       24
+        .equ    MRP_OHCU,       16
+        .equ    MRT_OHCU,       25
         .equ    MR6_GU,         2
         .equ    MR6_DOWN,       3               // LT_Q6: the group's Q6_K copy
 .macro  MR_ROWS group, k, rule, k1, r1, k2, r2, k3, r3
@@ -5345,15 +5393,9 @@ gg_add_proj:
 // key / value matrices, three norms and its conv weights (F16, as in the file).
 // Matrices keep Q8_0 and Q4_K; other types become Q8_0 rows (gg_add_mat, PLAN_SEG).
 // x24 = the q4_lt entry, x25 = dim, x26 = hc * dim, x27 = low rank, x28 = hc.
-.macro  Q4MAT kind, mreg, kreg, off, wt
-        PLAN_SEG 0, \kind, \mreg, \kreg
-        mov     x0, \mreg
-        mov     x1, \kreg
-        add     x2, x24, #\off
-        mov     x3, #1
-        bl      gg_add_mat
-        strb    w0, [x24, #\wt]
-.endm
+        .equ    K_OHCN,         TN_OHCN - TN_EMB        // (of the records from TN_EMB on)
+        .equ    K_OHCD,         TN_OHCD - TN_EMB
+        .equ    K_OHCU,         TN_OHCU - TN_EMB
 gg_plan_q4:
         stp     x29, x30, [sp, #-80]!
         mov     x29, sp
@@ -5371,24 +5413,11 @@ gg_plan_q4:
         ldr     x28, [x9, #(Q4K_HC * 8)]
         ldr     x27, [x9, #(Q4K_LR * 8)]
         mul     x26, x28, x25
-        add     x21, x27, x28                   // rows of down_inject
-        PLAN_VECF K_HCAN, x26, Q4L_HCAN
-        Q4MAT   K_HCAD, x21, x26, Q4L_HCAD, Q4L_WT_HCAD
-        Q4MAT   K_HCAU, x26, x27, Q4L_HCAU, Q4L_WT_HCAU
-        PLAN_VECF K_HCFN, x26, Q4L_HCFN
-        Q4MAT   K_HCFD, x21, x26, Q4L_HCFD, Q4L_WT_HCFD
-        Q4MAT   K_HCFU, x26, x27, Q4L_HCFU, Q4L_WT_HCFU
+        MR_READ MR_P_q4_hc
         ADDR    x9, g_q4rec
         ldrb    w9, [x9, x22]
         cbnz    w9, 1f
-        ADDR    x9, g_q4k                       // attention: the indexer
-        ldr     x21, [x9, #(Q4K_IKL * 8)]
-        ldr     x10, [x9, #(Q4K_IH * 8)]
-        mul     x28, x10, x21                   // (x28: q_proj rows from here on)
-        PLAN_VECF K_IKN, x21, Q4L_IKN
-        PLAN_VECF K_IQN, x21, Q4L_IQN
-        Q4MAT   K_IKP, x21, x25, Q4L_IK, Q4L_WT_IK
-        Q4MAT   K_IQP, x28, x25, Q4L_IQ, Q4L_WT_IQ
+        MR_READ MR_P_q4_idx
         mov     w9, #1
         strb    w9, [x24, #Q4L_QSA]
         b       9f
@@ -5407,21 +5436,7 @@ gg_plan_q4:
         mul     x10, x10, x11
         cmp     x10, x25
         b.ne    8f
-        Q4MAT   K_PKEY, x26, x25, Q4L_PKEY, Q4L_WT_PKEY
-        Q4MAT   K_PVAL, x25, x25, Q4L_PVAL, Q4L_WT_PVAL
-        PLAN_VECF K_PNK, x26, Q4L_PNK
-        PLAN_VECF K_PNQ, x26, Q4L_PNQ
-        PLAN_VECF K_PNC, x26, Q4L_PNC
-        add     x0, x23, #K_PCONV               // ple_conv1d: F16 [taps][hc dim], as it is
-        mov     x1, #GG_TYPE_F16
-        mov     x2, #4
-        mov     x3, x26
-        lsl     x4, x26, #3
-        bl      gg_tensor
-        lsl     x1, x26, #3
-        add     x2, x24, #Q4L_PCONV
-        bl      ld_add_item
-        cbnz    x0, .Lgp_range
+        MR_READ MR_P_q4_ple
         mov     w9, #1
         strb    w9, [x24, #Q4L_PLE]
 9:
@@ -5453,9 +5468,7 @@ gg_plan_q4g:
         ldr     x28, [x9, #(Q4K_HC * 8)]
         ldr     x27, [x9, #(Q4K_LR * 8)]
         mul     x26, x28, x25
-        PLAN_VECF (TN_OHCN - TN_EMB), x26, 0
-        Q4MAT   (TN_OHCD - TN_EMB), x27, x26, 8, 24
-        Q4MAT   (TN_OHCU - TN_EMB), x26, x27, 16, 25
+        MR_READ MR_P_q4_head
         add     sp, sp, #PL_SIZE
         ldp     x27, x28, [sp, #64]
         ldp     x25, x26, [sp, #48]

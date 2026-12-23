@@ -494,4 +494,35 @@ MR_FVEC SHG, DIM, LT_SHG_SLOT
 MR_PROG moe_exps
 MR_ROWS XGU, DIM, XQ4, GATE_EXPS, EF, UP_EXPS, EF
 MR_ROWS XDOWN, F, XQ4, DOWN_EXPS, EDIM
+
+MR_NOTE ---- qwen4exp: its own tensors (q4_lt: Q4L_*). Widths: HCDIM (streams * dim), LR (low rank), LRHC (LR +
+MR_NOTE streams), IKL (width of an indexer head), IQR (indexer heads * IKL). On purpose: x86-64 checks them after
+MR_NOTE all layers, ARM64 with the layer, so in a file with two faults the loaders may name different ones ----
+MR_NOTE the hyper-connection mixers of a layer
+MR_PROG q4_hc
+MR_VEC HCAN, HCDIM, HCAN_SLOT
+MR_ROWS HCAD, HCDIM, Q4, HCAD, LRHC
+MR_ROWS HCAU, LR, Q4, HCAU, HCDIM
+MR_VEC HCFN, HCDIM, HCFN_SLOT
+MR_ROWS HCFD, HCDIM, Q4, HCFD, LRHC
+MR_ROWS HCFU, LR, Q4, HCFU, HCDIM
+MR_NOTE the indexer of an attention layer
+MR_PROG q4_idx
+MR_VEC IKN, IKL, IKN_SLOT
+MR_VEC IQN, IKL, IQN_SLOT
+MR_ROWS IK, DIM, Q4, IKP, IKL
+MR_ROWS IQ, DIM, Q4, IQP, IQR
+MR_NOTE the layer with per-layer embeddings. MR_F16M: an F16 matrix as it is: tensor, taps, rows, slot
+MR_PROG q4_ple
+MR_ROWS PKEY, DIM, Q4, PKEY, HCDIM
+MR_ROWS PVAL, DIM, Q4, PVAL, DIM
+MR_VEC PNK, HCDIM, PNK_SLOT
+MR_VEC PNQ, HCDIM, PNQ_SLOT
+MR_VEC PNC, HCDIM, PNC_SLOT
+MR_F16M PCONV, 4, HCDIM, PCONV_SLOT
+MR_NOTE output_hc_norm, output_hc_down, output_hc_up: the mixer before the LM head
+MR_PROG q4_head
+MR_VEC OHCN, HCDIM, OHCN_SLOT
+MR_ROWS OHCD, HCDIM, Q4, OHCD, LR
+MR_ROWS OHCU, LR, Q4, OHCU, HCDIM
 MR_PROG end

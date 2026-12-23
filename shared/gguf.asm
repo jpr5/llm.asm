@@ -350,6 +350,7 @@ mr_f_%1_e:
 %define LAY_GO          2               ; gpt-oss: gg_go_lt (GO_*)
 %define LAY_GH          3               ; Mamba-2 layers, Nemotron-H experts: gg_gh_lt (GHL_*), r13 the entry
 %define LAY_Q35         4               ; Qwen3.5: the layer's slots in gg_tab, r13 the entry
+%define LAY_Q4          5               ; qwen4exp's own tensors: q4_lt (Q4L_*), r13 the entry
 %assign mr_lay LAY_STD
 %macro MR_AT 2                          ; %1: a tensor or a group, %2 its slot (LAY_Q35)
 %if mr_lay == LAY_GM
@@ -361,6 +362,8 @@ mr_f_%1_e:
 %elif mr_lay == LAY_Q35
     PAD64
     WPOS_TO [r13 + 8 + (%2)*8]
+%elif mr_lay == LAY_Q4
+    Q4PTR   Q4L_%1
 %endif
 %endmacro
 %define MRF_GM_ATTN_NORM GM_AN
@@ -435,6 +438,11 @@ mr_f_%1_e:
 %define MRF_Q35_DOWN    5
 %define MRF_Q35_XGU     14
 %define MRF_Q35_XDOWN   15
+%define Q4L_OHCN        0               ; g_q4g
+%define Q4L_OHCD        8
+%define Q4L_OHCU        16
+%define Q4L_WT_OHCD     24
+%define Q4L_WT_OHCU     25
 %macro MR_W 2                           ; register, width
 %if mr_lay == LAY_GM
     MR_W_GM %1, %2
@@ -458,6 +466,8 @@ mr_f_%1_e:
     MR_W_GH %1, %2
 %elif mr_lay == LAY_Q35
     MR_W_Q35 %1, %2
+%elif mr_lay == LAY_Q4
+    MR_W_Q4 %1, %2
 %else
 %error MR_W: no width %2
 %endif
@@ -530,6 +540,21 @@ mr_f_%1_e:
     add     %1, %1
 %else
     MR_W_X  %1, %2, [rel q35_moe_e], [rel q35_moe_f]
+%endif
+%endmacro
+%macro MR_W_Q4 2                        ; gg_walk_q4's frame
+%ifidn %2, HCDIM
+    mov     %1, [rsp]
+%elifidn %2, LRHC
+    mov     %1, [rsp + 4]
+%elifidn %2, LR
+    mov     %1, [rsp + 8]
+%elifidn %2, IKL
+    mov     %1, [rsp + 12]
+%elifidn %2, IQR
+    mov     %1, [rsp + 20]
+%else
+%error MR_W: no width %2
 %endif
 %endmacro
 %macro MR_W_X 4                         ; register, width, where E is, where F is
@@ -669,6 +694,14 @@ mr_f_%1_e:
 %endif
 %endif
 %endmacro
+%macro MR_F16M 4
+%if mr_on
+    MR_AT   %1, %4
+    lea     edi, [r12 + K_%1]
+    MR_W    esi, %3
+    call    gg_e_pconv
+%endif
+%endmacro
 %macro MR_FVEC 3
 %if mr_on
     MR_AT   %1, %3
@@ -756,6 +789,8 @@ mr_f_%1_e:
     mov     rax, [rel gg_lt_cur]
     mov     [rax + LT_WT + MRF_Q35_%1 - 2], cl
 %endif
+%elif mr_lay == LAY_Q4
+    mov     [r13 + Q4L_WT_%1], cl
 %endif
     MR_AT   %1, MRF_Q35_%1
 %define mr_wk %2
@@ -5987,23 +6022,10 @@ gg_walk35:
     mov     [r13 + %1], rax
 %%dry:
 %endmacro
-%macro Q4VEC 3                          ; record (edi expression), floats, q4_lt offset
-    Q4PTR   %3
-    lea     edi, [%1]
-    mov     esi, %2
-    call    gg_e_vec
-%endmacro
-%macro Q4MAT 5                          ; record, rows, K, offset, weight-type offset
-    Q4PTR   %4
-    lea     edi, [%1]
-    call    gg_et35
-    mov     [r13 + %5], cl
-    lea     edi, [%1]
-    mov     esi, %2
-    mov     edx, %3
-    mov     r8d, 1
-    call    gg_e_mat
-%endmacro
+%define K_OHCN          (TN_OHCN - TN_EMB) ; (of the records from TN_EMB on)
+%define K_OHCD          (TN_OHCD - TN_EMB)
+%define K_OHCU          (TN_OHCU - TN_EMB)
+%assign mr_lay LAY_Q4
 gg_walk_q4:
     push    rbx
     push    rbp
@@ -6034,19 +6056,11 @@ gg_walk_q4:
     imul    eax, ebp, Q4L_STRIDE
     lea     r13, [rel q4_lt]
     add     r13, rax
-    Q4VEC   r12 + K_HCAN, [rsp], Q4L_HCAN
-    Q4MAT   r12 + K_HCAD, [rsp + 4], [rsp], Q4L_HCAD, Q4L_WT_HCAD
-    Q4MAT   r12 + K_HCAU, [rsp], [rsp + 8], Q4L_HCAU, Q4L_WT_HCAU
-    Q4VEC   r12 + K_HCFN, [rsp], Q4L_HCFN
-    Q4MAT   r12 + K_HCFD, [rsp + 4], [rsp], Q4L_HCFD, Q4L_WT_HCFD
-    Q4MAT   r12 + K_HCFU, [rsp], [rsp + 8], Q4L_HCFU, Q4L_WT_HCFU
+    MR_READ MR_P_q4_hc
     lea     rax, [rel g_q4rec]
     cmp     byte [rax + rbp], 0
     jne     .ple
-    Q4VEC   r12 + K_IKN, [rsp + 12], Q4L_IKN ; an attention layer: its indexer
-    Q4VEC   r12 + K_IQN, [rsp + 12], Q4L_IQN
-    Q4MAT   r12 + K_IKP, [rsp + 12], r14d, Q4L_IK, Q4L_WT_IK
-    Q4MAT   r12 + K_IQP, [rsp + 20], r14d, Q4L_IQ, Q4L_WT_IQ
+    MR_READ MR_P_q4_idx                 ; an attention layer: its indexer
     mov     byte [r13 + Q4L_QSA], 1
     jmp     .next
 .ple:
@@ -6062,25 +6076,15 @@ gg_walk_q4:
     imul    ecx, edx
     cmp     ecx, r14d
     jne     .shape
-    Q4MAT   r12 + K_PKEY, [rsp], r14d, Q4L_PKEY, Q4L_WT_PKEY
-    Q4MAT   r12 + K_PVAL, r14d, r14d, Q4L_PVAL, Q4L_WT_PVAL
-    Q4VEC   r12 + K_PNK, [rsp], Q4L_PNK
-    Q4VEC   r12 + K_PNQ, [rsp], Q4L_PNQ
-    Q4VEC   r12 + K_PNC, [rsp], Q4L_PNC
-    Q4PTR   Q4L_PCONV
-    lea     edi, [r12 + K_PCONV]
-    mov     esi, [rsp]
-    call    gg_e_pconv
+    MR_READ MR_P_q4_ple
     mov     byte [r13 + Q4L_PLE], 1
 .next:
     inc     ebp
     jmp     .layer
 .glob:
     lea     r13, [rel g_q4g]            ; the mixer before the LM head
-    xor     r15d, r15d                  ; (records r15 + TN_*: a base register, not rip)
-    Q4VEC   r15 + TN_OHCN, [rsp], 0
-    Q4MAT   r15 + TN_OHCD, [rsp + 8], [rsp], 8, 24
-    Q4MAT   r15 + TN_OHCU, [rsp], [rsp + 8], 16, 25
+    mov     r12d, TN_EMB
+    MR_READ MR_P_q4_head
     cmp     byte [rel gg_dry], 0
     jne     .ret
     mov     qword [rel g_q4_on], 1      ; qwen4.inc's forward pass
@@ -6095,6 +6099,7 @@ gg_walk_q4:
     ret
 .shape:
     FAIL    gg_e_q4shape
+%assign mr_lay LAY_STD
 
 ; gg_e_pconv(edi = record, esi = hc dim): ple_conv1d, F16 [4, hc dim] as the file
 ; has it (qwen4.inc widens it), checked in pass 1

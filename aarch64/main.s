@@ -82,6 +82,8 @@
         .equ    WT_ERROR,       0x84
         .equ    WT_SCORED,      0x85
         .equ    WT_LOGPROBS,    0x86
+        .equ    WT_PROMPT,      0x89            // prompt token ids (WF_PROMPT)
+        .equ    W_PROMPT_IDS,   2000            // the most ids in one PROMPT frame (w_lpb holds it)
         .equ    WT_HIDDEN,      0x87
         .equ    W_MAX_TOP,      20              // top_logprobs of a GENERATE
         .equ    W_MAX_BIAS,     1024            // logit bias entries of a GENERATE
@@ -95,6 +97,7 @@
         .equ    WF_LOGPROBS,    8
         .equ    WF_BIAS,        16
         .equ    WF_GRAMMAR,     32              // a grammar block follows (structured output)
+        .equ    WF_PROMPT,      64              // PROMPT frames with the prompt's token ids first
         .equ    SEG_TOKENS,     1               // segment kinds
         .equ    SEG_TEXT,       2
         .equ    SEG_CHAT,       3
@@ -3075,7 +3078,7 @@ worker_main:
         b.lo    .Lw_err
         ADDR    x24, w_rx
         ldr     w10, [x24, #0]                  // flags
-        tst     w10, #0xFFFFFFC0
+        tst     w10, #0xFFFFFF80
         b.ne    .Lw_err
         ldr     w10, [x24, #4]                  // max_tokens
         cmp     w10, #MAX_GEN_TOKENS
@@ -3337,6 +3340,12 @@ worker_main:
         ldr     x10, [x23, #CTX_MAX_SEQ]
         cmp     x26, x10
         b.hi    .Lw_err
+        ldr     w10, [x24, #0]
+        tbz     w10, #6, 20f                    // WF_PROMPT
+        ldr     x0, [x23, #CTX_BUF_PROMPT]
+        mov     x1, x26
+        bl      w_send_prompt
+20:
         LDQ     w10, w_nslots
         cmp     w10, #1
         b.ls    21f
@@ -4677,6 +4686,50 @@ w_send_tx:
         ldp     x29, x30, [sp], #16
         ret
         .size w_send_tx, . - w_send_tx
+
+// ----------------------------------------------------------------------------
+// void w_send_prompt(uint32 *ids in x0, uint64 n in x1): the prompt as the
+// model reads it, in PROMPT frames of at most W_PROMPT_IDS ids (u32 each)
+// ----------------------------------------------------------------------------
+        .type w_send_prompt, %function
+w_send_prompt:
+        stp     x29, x30, [sp, #-48]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        str     x21, [sp, #32]
+        mov     x19, x0
+        mov     x20, x1
+1:
+        cbz     x20, 3f
+        mov     x21, #W_PROMPT_IDS
+        cmp     x20, x21
+        csel    x21, x20, x21, lo
+        ADDR    x1, w_lpb
+        lsl     w10, w21, #2
+        str     w10, [x1]
+        mov     w10, #(W_VERSION | (WT_PROMPT << 8))
+        LDQ     w11, w_tag
+        orr     w10, w10, w11, lsl #16
+        str     w10, [x1, #4]
+        add     x12, x1, #8
+        mov     x13, x21
+2:
+        ldr     w10, [x19], #4
+        str     w10, [x12], #4
+        subs    x13, x13, #1
+        b.ne    2b
+        mov     x0, #1
+        sub     x2, x12, x1
+        bl      sys_write_all
+        cbnz    x0, w_write_failed
+        sub     x20, x20, x21
+        b       1b
+3:
+        ldp     x19, x20, [sp, #16]
+        ldr     x21, [sp, #32]
+        ldp     x29, x30, [sp], #48
+        ret
+        .size w_send_prompt, . - w_send_prompt
 
 w_write_failed:
         mov     x0, #EXIT_WORKER

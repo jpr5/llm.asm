@@ -50,6 +50,8 @@ default rel
 %define WT_ERROR            0x84
 %define WT_SCORED           0x85
 %define WT_LOGPROBS         0x86
+%define WT_PROMPT           0x89        ; prompt token ids (WF_PROMPT)
+%define W_PROMPT_IDS        2000        ; the most ids in one PROMPT frame (w_lpb holds it)
 %define WT_HIDDEN           0x87
 %define W_MAX_TOP           20          ; top_logprobs of a GENERATE
 %define W_MAX_BIAS          1024        ; logit bias entries of a GENERATE
@@ -62,6 +64,7 @@ default rel
 %define WF_LOGPROBS         8
 %define WF_BIAS             16
 %define WF_GRAMMAR          32          ; a grammar block follows (structured output)
+%define WF_PROMPT           64          ; PROMPT frames with the prompt's token ids first
 %define SEG_TOKENS          1           ; segment kinds
 %define SEG_TEXT            2
 %define SEG_CHAT            3
@@ -1647,7 +1650,7 @@ worker_main:
     cmp     r12d, W_REQ_FIXED
     jb      .err
     lea     rbx, [rel w_rx]
-    test    dword [rbx], ~(WF_RESET | WF_THINK | WF_SEED | WF_LOGPROBS | WF_BIAS | WF_GRAMMAR)
+    test    dword [rbx], ~(WF_RESET | WF_THINK | WF_SEED | WF_LOGPROBS | WF_BIAS | WF_GRAMMAR | WF_PROMPT)
     jnz     .err
     cmp     dword [rbx + 4], MAX_GEN_TOKENS
     ja      .err
@@ -1926,6 +1929,12 @@ worker_main:
     mov     edi, WE_PROMPT_LEN
     cmp     r14, [rbp + CTX_MAX_SEQ]
     ja      .err
+    test    dword [rbx], WF_PROMPT
+    jz      .no_ids
+    mov     rdi, [rbp + CTX_BUF_PROMPT]
+    mov     rsi, r14
+    call    w_send_prompt
+.no_ids:
 %if WS_ON
     cmp     dword [rel w_nslots], 1
     jbe     .apply
@@ -3475,6 +3484,49 @@ w_send_tx:
     test    rax, rax
     jnz     w_write_failed
     add     rsp, 8
+    ret
+
+; ----------------------------------------------------------------------------
+; void w_send_prompt(uint32 *ids in rdi, uint64 n in rsi): the prompt as the
+; model reads it, in PROMPT frames of at most W_PROMPT_IDS ids (u32 each)
+; ----------------------------------------------------------------------------
+w_send_prompt:
+    push    rbx
+    push    r12
+    push    r13                         ; 3 pushes -> 16B aligned
+    mov     rbx, rdi
+    mov     r12, rsi
+.lp:
+    test    r12, r12
+    jz      .ret
+    mov     r13d, W_PROMPT_IDS
+    cmp     r12, r13
+    cmovb   r13, r12
+    lea     rax, [rel w_lpb]
+    lea     ecx, [r13*4]
+    mov     [rax], ecx
+    mov     ecx, [rel w_tag]
+    shl     ecx, 16
+    or      ecx, W_VERSION | (WT_PROMPT << 8)
+    mov     [rax + 4], ecx
+    lea     rdi, [rax + 8]
+    mov     rsi, rbx
+    mov     rcx, r13
+    cld
+    rep movsd
+    mov     rbx, rsi
+    mov     edi, 1
+    mov     rsi, rax
+    lea     rdx, [r13*4 + 8]
+    call    sys_write_all
+    test    rax, rax
+    jnz     w_write_failed
+    sub     r12, r13
+    jmp     .lp
+.ret:
+    pop     r13
+    pop     r12
+    pop     rbx
     ret
 
 w_write_failed:

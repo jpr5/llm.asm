@@ -3480,7 +3480,7 @@ a front end's optional feature word after it) never coincide.
 
 | off | type | field |
 |---|---|---|
-| 0 | u32 | flags: bit 0 RESET (new conversation: KV position 0), bit 1 THINK (for CHAT segments), bit 2 SEED (reseed the sampler), bit 3 LOGPROBS, bit 4 BIAS, bit 5 GRAMMAR; other bits must be 0 |
+| 0 | u32 | flags: bit 0 RESET (new conversation: KV position 0), bit 1 THINK (for CHAT segments), bit 2 SEED (reseed the sampler), bit 3 LOGPROBS, bit 4 BIAS, bit 5 GRAMMAR, bit 6 PROMPT; other bits must be 0 |
 | 4 | u32 | max_tokens, 0..8192 |
 | 8 | f32 | temperature, 0..100 (0 = greedy) |
 | 12 | f32 | top_p, (0, 1] |
@@ -3533,6 +3533,12 @@ in the `--chat` REPL, including the REPL's automatic reset when
 `pos + n_prompt + 64 >= max_seq` (reported in DONE flags) and the closing
 `<|im_end|>\n` it feeds after each reply. The sampler state persists between
 requests unless SEED is set (as in the REPL).
+
+**PROMPT** (type `0x89`; with the PROMPT flag, after the request has passed its checks and
+before anything else is sent for it): the prompt as the model reads it, u32
+token ids, at most 2000 a frame, as many frames as it takes. The server hashes
+them for a replay receipt ([docs/RECEIPTS.md](../docs/RECEIPTS.md)). The GPU
+engines do not know the flag and answer ERROR 5.
 
 **TOKEN** (one per generated token, written as soon as it is sampled):
 u32 token id, u32 n, n raw token bytes (a token can hold part of a UTF-8

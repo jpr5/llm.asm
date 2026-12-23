@@ -373,6 +373,9 @@ func TestChangedMessage(t *testing.T) {
 // TestLaunchWaits: a launch does not start before what was sent for it is
 // there, its pushbuffer included, which the card reads as soon as it is rung.
 func TestLaunchWaits(t *testing.T) {
+	if raced {
+		t.Skip("the model writes memory as a card does, and the race detector takes that for a race")
+	}
 	d := fake(t, true)
 	was := takeCard
 	takeCard = func() (int, error) { return -1, nil }

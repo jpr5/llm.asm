@@ -53,16 +53,19 @@ func TestSimBareMetalForged(t *testing.T) {
 		ImageDigests: []string{hex.EncodeToString(image)}, ConfigSHA256: hexSHA(config), Now: time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)}
 
 	// what the firmware records when it boots an image, and what the image does
+	event := func(pcr, kind uint32, sum, data []byte) LogEvent {
+		return LogEvent{PCR: pcr, Type: kind, SHA256: sum, Data: data}
+	}
 	boot := func(images ...[]byte) []LogEvent {
-		out := []LogEvent{{4, evEFIAction, digest(bootMarks[0]), []byte(bootMarks[0])}, {4, evSeparator, digest("\x00\x00\x00\x00"), make([]byte, 4)}}
+		out := []LogEvent{event(4, evEFIAction, digest(bootMarks[0]), []byte(bootMarks[0])), event(4, evSeparator, digest("\x00\x00\x00\x00"), make([]byte, 4))}
 		for _, d := range images {
-			out = append(out, LogEvent{4, evEFIBootSvcsApp, d, nil})
+			out = append(out, event(4, evEFIBootSvcsApp, d, nil))
 		}
 		return out
 	}
 	tie := func(pcr uint32) []LogEvent {
-		return []LogEvent{{pcr, evIPL, digest(config), []byte("tie:config")}, {pcr, evIPL, digest(snpManifest()), []byte("tie:manifest")},
-			{pcr, evIPL, digest(model), []byte("tie:model")}}
+		return []LogEvent{event(pcr, evIPL, digest(config), []byte("tie:config")), event(pcr, evIPL, digest(snpManifest()), []byte("tie:manifest")),
+			event(pcr, evIPL, digest(model), []byte("tie:model"))}
 	}
 	linux := [][]byte{digest("shim"), digest("grub"), digest("linux")}
 
@@ -131,7 +134,7 @@ func TestSimBareMetalForged(t *testing.T) {
 		onlyFail(t, Verify(make_(t, 15, []int{15}, ran, genuine), exp), "quote covers PCR 4 and PCR 15")
 	})
 	t.Run("what really booted under another event type", func(t *testing.T) {
-		ran := append(append(boot(linux...), LogEvent{4, evEFIBootSvcsApp, image, nil}), tie(15)...)
+		ran := append(append(boot(linux...), event(4, evEFIBootSvcsApp, image, nil)), tie(15)...)
 		for name, relabel := range map[string]func(*LogEvent){
 			"action":             func(e *LogEvent) { e.Type, e.Data = evEFIAction, []byte(bootMarks[0]) },
 			"separator":          func(e *LogEvent) { e.Type, e.Data = evSeparator, make([]byte, 4) },

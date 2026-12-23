@@ -3696,10 +3696,7 @@ test-gpu-contexts:
 # byte. No GPU. x86-64 Linux with nasm, ld, Go and numpy.
 .PHONY: test-gpu-cc
 test-gpu-cc: $(GGUF_DIR)/gguf.json
-	sh scripts/gpu/ops_sm120.sh
-	TRACE_DATA=1 sh scripts/gpu/trace/link120.sh ops $(BUILD)/gpu/ops_sm120/trace
-	cd server && { go test -count=1 -v ./internal/gpucc/... > ../$(BUILD)/gpu/cc-test.log 2>&1; rc=$$?; \
-		grep -E '^(ok|FAIL|---|panic)|_test.go' ../$(BUILD)/gpu/cc-test.log; exit $$rc; }
+	sh scripts/gpu/test_cc.sh
 # The system image for a Google Cloud VM with a GPU in confidential mode
 # (docs/GPU-CC.md, "The image for it"): ENGINE=FILE, KEYS=DIR and the rest as
 # scripts/gpu/cc-image.sh says; Linux or Docker.
@@ -3707,16 +3704,11 @@ test-gpu-cc: $(GGUF_DIR)/gguf.json
 #                             started under QEMU without a GPU (x86-64 Linux:
 #                             the tools of scripts/gpu/cc-image-tools.Dockerfile
 #                             with TEST=1, and python3-virt-firmware's Python)
-CC_TEST := $(BUILD)/gpu/cc-image-test
 .PHONY: gpu-cc-image test-gpu-cc-image
 gpu-cc-image:
 	sh scripts/gpu/cc-image.sh $(or $(CC_STEPS),build sign pack)
 test-gpu-cc-image: $(TARGET) $(SYNTH_DIR)/models.json
-	[ -f $(CC_TEST)/keys/db.key ] || OUT=$(CC_TEST) KEYS=$(CC_TEST)/keys sh scripts/gpu/cc-image.sh keys
-	OUT=$(CC_TEST) KEYS=$(CC_TEST)/keys ENGINE=$(TARGET) MODEL=$(SYNTH_DIR)/synth-q2-q40.asmbin GPU=none SELFTEST=1 \
-		sh scripts/gpu/cc-image.sh build sign pack
-	OUT=$(BUILD)/gpu/cc-image-plain KEYS=$(CC_TEST)/keys ENGINE=$(TARGET) MODEL= sh scripts/gpu/cc-image.sh build sign pack
-	$(or $(CC_PYTHON),/usr/bin/python3) scripts/gpu/test_cc_image.py $(CC_TEST) $(BUILD)/gpu/cc-image-plain $(CC_CASES)
+	sh scripts/gpu/test_cc_image.sh $(TARGET) $(SYNTH_DIR)/synth-q2-q40.asmbin $(CC_CASES)
 # Replay receipts of the GPU container and the no-OS GPU image without a GPU
 # (docs/RECEIPTS.md): the null family against the CPU engine, and under QEMU.
 # Needs root and a 1 GiB hugepage.

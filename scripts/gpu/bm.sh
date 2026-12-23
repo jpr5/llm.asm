@@ -60,10 +60,11 @@ fam=${1:-nvidia-ga10x}
 case $fam in
 nvidia-ga10x) dir=ga10x table=gpu_family_ga10x isa=sm86 chip=GA102 ;;
 nvidia-ad10x) dir=ad10x table=gpu_family_ad10x isa=sm86 chip=AD102 ;;
+nvidia-gb20x) dir=gb20x table=gpu_family_gb20x isa=sm86 chip=GB202 ;;
 null)         dir=null table=gpu_family_null isa=sm86 chip= ;;
 # not an image: the GPU engine for scripts/gpu/vfio.sh nvidia-linux
 nvidia-linux) dir=linux table=gpu_family_linux isa=sm86 chip= ;;
-*) echo "bm.sh: no family $fam (nvidia-ga10x, nvidia-ad10x, null; nvidia-linux for vfio.sh)" >&2; exit 2 ;;
+*) echo "bm.sh: no family $fam (nvidia-ga10x, nvidia-ad10x, nvidia-gb20x, null; nvidia-linux for vfio.sh)" >&2; exit 2 ;;
 esac
 out=$top/build/gpu/bm/$fam
 src=$top/build/gpu/bm-src
@@ -80,8 +81,12 @@ bm=$src/00-engine/baremetal
 #      (scripts/gpu/ops.sh: gpu/bm/runtime/ops, gpu/bm/kernels/<isa>),
 #    - upstream's qwen35 objects for the ISA (gpu/bm/q35blob.ld), for the
 #      Qwen3.5 files no graph program serves (gpu/bm/engine.asm)
-sh "$top/scripts/gpu/ops.sh" > "$out/ops.log"
-cp "$top/build/gpu/ops/tops.blob" "$out/tops.blob"
+#    A Blackwell image takes the runtime with the sm120 pack instead
+#    (scripts/gpu/ops_sm120.sh), and refuses what no graph program serves.
+ops=ops
+[ "$dir" != gb20x ] || ops=ops_sm120
+sh "$top/scripts/gpu/$ops.sh" > "$out/ops.log"
+cp "$top/build/gpu/$ops/tops.blob" "$out/tops.blob"
 make -s -C "$bm/qwen35" GPU_ISA=$isa build/bm_qwen35_main.o build/kernels.o build/math.o build/tokenizer.o build/pretok.o
 q=$bm/qwen35/build
 ld -static -nostdlib -q -z noexecstack -T "$top/gpu/bm/q35blob.ld" -o "$out/q35.elf" \
@@ -106,7 +111,7 @@ opsyms() { # PREFIX ELF: the op runtime's, as nasm definitions
 		printf ' -D%s_%s=%s' "$1" "${_s%%:*}" "$_o"
 	done
 }
-blobsyms=$(opsyms BLOB "$top/build/gpu/ops/tops.elf")
+blobsyms=$(opsyms BLOB "$top/build/gpu/$ops/tops.elf")
 qe=$out/q35.elf
 blobsyms="$blobsyms -DBLOB2_TEXT_END=$(sym "$qe" bm_qwen35_entry __tie_text_end) -DBLOB2_LOGITS=$(sym "$qe" bm_qwen35_entry logits)"
 blobsyms="$blobsyms -DBLOB2_VOCAB=$(sym "$qe" bm_qwen35_entry vocab) -DBLOB2_TEMP=$(sym "$qe" bm_qwen35_entry temperature)"
@@ -128,8 +133,24 @@ fi
 
 # 2. the family adapter
 famflags=
+gspflags() { # the GSP firmware the image will accept as GSP.DAT
+	echo "-DGSP_BYTES=$(stat -c %s "$gsp") -DGSP_CRC32=0x$(python3 -c 'import sys,zlib; print("%08x" % zlib.crc32(open(sys.argv[1],"rb").read()))' "$gsp")"
+}
+bmb_image() { # [nasm options]: upstream's Blackwell driver with TIE's hook
+	(cd "$out" && nasm -Werror -f bin -DBMB_STEP=9 -DBMB_FW=610 -DBMB_ENGINE -DBMB_HOLD_S=1 "$@" -I"$out/" \
+		-I"$top/gpu/bm/gb20x/hook/" -I"$bm/" -I"$src/00-engine/kernels/sm86/dense/" "$bm/drivers/nvidia_gb20x/bmb.asm" -o "$out/bmb.efi")
+	famflags="-DBMB_FILE='$out/bmb.efi' -DFW_DIR='$out/media/BMB' -I$src/00-engine/kernels/sm86/dense/"
+}
 if [ "$dir" = linux ]; then
 	famflags="-I$top/build/gpu/ops-src/00-engine/kernels/sm86/dense/"
+elif [ -n "${GB20X_SIM:-}" ] && [ "$dir" = gb20x ]; then
+	# a test build (scripts/gpu/test_gb20x.sh): upstream's simulated GPU behind
+	# QEMU's edu device, made-up firmware, GSP.DAT for its disk beside it
+	python3 "$bm/tests/bmb_blobs.py" synth "$out/media" "$out/bmb-pins.inc"
+	mv "$out/media/BMB/GSP.ELF" "$out/GSP.DAT"
+	gsp=$out/GSP.DAT
+	bmb_image -DBMB_SIM -DBMB_SIM_BLOBS ${GB20X_FAULT:+-DBMB_FAULT=$GB20X_FAULT}
+	famflags="$famflags -DBMB_SIM $(gspflags)"
 elif [ "$dir" != null ]; then
 	sh "$top/scripts/gpu/firmware.sh" fetch
 	read -r url n h <<EOF
@@ -146,16 +167,29 @@ EOF
 		{ echo "bm.sh: $tgz is not the pinned source" >&2; exit 1; }
 	mkdir -p "$bm/build"
 	tar -xzf "$tgz" -C "$bm/build"
-	(cd "$bm" && python3 tests/extract_ga102_blobs.py "build/open-gpu-kernel-modules-$version" build/ga102_blobs.inc $chip)
+	ogkm=$bm/build/open-gpu-kernel-modules-$version
 	gsp=$fw/gsp_ga10x.bin
-	famflags="-DGSP_BYTES=$(stat -c %s "$gsp") -DGSP_CRC32=0x$(python3 -c 'import sys,zlib; print("%08x" % zlib.crc32(open(sys.argv[1],"rb").read()))' "$gsp")"
+	if [ "$dir" = gb20x ]; then
+		# upstream's Blackwell driver, a program of its own (gpu/bm/gb20x/
+		# family.asm), its engine replaced by TIE's hook, and the FSP and
+		# GSP boot images it checks against upstream's pins
+		python3 "$bm/tests/bmb_blobs.py" pins 610 "$out/bmb-pins.inc"
+		python3 "$bm/tests/bmb_blobs.py" media 610 "$ogkm" "$gsp" "$out/media" > "$out/media.log"
+		rm -f "$out/media/BMB/GSP.ELF"
+		bmb_image
+	else
+		(cd "$bm" && python3 tests/extract_ga102_blobs.py "build/open-gpu-kernel-modules-$version" build/ga102_blobs.inc $chip)
+	fi
+	famflags="$famflags $(gspflags)"
 fi
 # BM_FAMFLAGS: test builds only (-DNULL_PCI_ASSIGN_TEST=1 or 2, gpu/bm/null/family.asm)
 nasm -f elf64 $famflags ${BM_FAMFLAGS:-} -I"$top/gpu/bm/" -I"$bm/" "$top/gpu/bm/$dir/family.asm" -o "$out/family.o"
 
 # 3. the GPU engine, and the sampler of TIE's CPU engine (shared/math.asm:
 #    sample_top_p, the same temperature / top-p / xorshift64* sampling)
-nasm -f elf64 -I"$top/x86/baremetal/platform/" -I"$top/gpu/bm/" -DGPU_FAMILY=$table \
+engflags=
+[ "$dir" != gb20x ] || engflags=-DBLACKWELL
+nasm -f elf64 $engflags -I"$top/x86/baremetal/platform/" -I"$top/gpu/bm/" -DGPU_FAMILY=$table \
 	-DBLOB_FILE="'$out/tops.blob'" -DBLOB2_FILE="'$out/q35.blob'" $blobsyms \
 	"$top/gpu/bm/engine.asm" -o "$out/engine.o"
 nasm -f elf64 -I"$top/shared/" "$top/shared/math.asm" -o "$out/math.o"

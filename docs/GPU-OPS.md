@@ -796,7 +796,7 @@ copy, submit, wait, fill a launch descriptor, free VRAM. A pack's argument
 writers are the only code that knows a kernel's constant-bank layout; the
 encoder knows only descriptors and chains.
 
-A new GPU family (Blackwell GB20x) is a new adapter and, if its ISA differs,
+A new GPU family is a new adapter and, if its ISA differs,
 a new pack; a new backend (Metal) is a new encoder, pack and host, and runs
 the same programs.
 

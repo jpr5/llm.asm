@@ -3736,6 +3736,10 @@ test-gpu-volta:
 .PHONY: test-gpu-blackwell
 test-gpu-blackwell:
 	sh scripts/gpu/test_blackwell.sh
+# The no-OS Blackwell image's start under QEMU, on upstream's simulated GPU
+.PHONY: test-gpu-gb20x
+test-gpu-gb20x:
+	sh scripts/gpu/test_gb20x.sh
 # The sm86 exact kernels (gpu/bm/kernels/sm86/exact_*.inc) under upstream's
 # SM86 emulator audit, without a GPU: a static pass over the whole image
 # (every fixed-latency result and predicate against its first reader on every

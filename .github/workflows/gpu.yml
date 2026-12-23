@@ -57,7 +57,7 @@ jobs:
       - run: make test-gpu-separation
 
   usb:
-    name: GPU USB stick images build (buildusb-writeusb.sh --target ga10x / ad10x)
+    name: GPU USB stick images build (buildusb-writeusb.sh --target ga10x / ad10x / gb20x)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -73,12 +73,12 @@ jobs:
       # The build packs the model file without reading it: a stand-in keeps a
       # model download out of this job. What is checked is the image: GPT, the
       # ESP's boot file, LLM.CFG, the model and its check file, NVIDIA's GSP firmware.
-      - name: Build both families' images and look inside them
+      - name: Build each family's image and look inside them
         run: |
           set -eu
           mkdir -p build/usb-ci
           { printf 'GGUF\003\000\000\000'; head -c 1048576 /dev/zero; } > build/usb-ci/standin.gguf
-          for fam in ga10x ad10x; do
+          for fam in ga10x ad10x gb20x; do
             ./buildusb-writeusb.sh build/usb-ci/standin.gguf --target $fam --build-only --out build/usb-ci
             img=build/usb-ci/tie-$fam-standin.img
             sgdisk -p "$img" | grep -E '^ +1 .*EF00'
@@ -284,6 +284,10 @@ jobs:
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
       - run: make test-gpu-blackwell
+      # The no-OS image's start on upstream's simulated GPU, under QEMU
+      - run: |
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf ipxe-qemu
+          make test-gpu-gb20x
 
   gfx11:
     name: gfx11 backend (forms against llvm-mc, kernels on the wave32 emulator, tieops and the runner, a one-token exact prompt)

@@ -24,11 +24,12 @@
 #                 HTTP API on the cards the platform drives (virtio-net, ENA,
 #                 gVNIC, netvsc), else the serial console prompt.
 #   arm64         the same for ARM64 (aarch64/baremetal, BOOTAA64.EFI).
-#   ga10x, ad10x  the no-OS GPU image (scripts/gpu/image.sh, scripts/tie build
+#   ga10x, ad10x, gb20x  the no-OS GPU image (scripts/gpu/image.sh, scripts/tie build
 #                 --gpu): TIE's x86 platform with the GPU engine and NVIDIA's GSP
 #                 firmware, fetched and checked by scripts/gpu/firmware.sh.
 #                 ga10x: GA102 (A10G, RTX 30xx); ad10x: AD102 / AD104 (L4,
-#                 L40S, RTX 40xx). Needs the checkout's GPU paths.
+#                 L40S, RTX 40xx); gb20x: GB202 / GB203 (RTX PRO 6000 Blackwell,
+#                 RTX 5090; not run on a card yet). Needs the checkout's GPU paths.
 #
 # Options:
 #   --target T         as above
@@ -189,7 +190,8 @@ while (( $# )); do
                       os|x86|arm64) TARGET=$1 ;;
                       ga10x|nvidia-ga10x) TARGET=ga10x ;;
                       ad10x|nvidia-ad10x) TARGET=ad10x ;;
-                      *) die "--target: os, x86, arm64, ga10x or ad10x" ;;
+                      gb20x|nvidia-gb20x) TARGET=gb20x ;;
+                      *) die "--target: os, x86, arm64, ga10x, ad10x or gb20x" ;;
                   esac ;;
         --iso) ISO=1 ;;
         --cmdline) shift; CMDLINE=${1-} ;;
@@ -309,7 +311,7 @@ build() {
         fi
         info "Packing $IMG (GPT + FAT32 ESP)"
         BOOT_NAME=$boot MODEL_CRC=$crc sh "$REPO/aarch64/baremetal/mkimage.sh" "$IMG" "$efi" "$tmp/LLM.CFG" "$MODEL" MODEL.BIN ;;
-    ga10x|ad10x)
+    ga10x|ad10x|gb20x)
         [[ -f $REPO/scripts/gpu/image.sh ]] || die "this checkout has no GPU paths (scripts/gpu/)"
         [[ $ext == gguf ]] || die "the GPU engine reads GGUF files only"
         IMG="$OUT_DIR/tie-$TARGET-$base.img"

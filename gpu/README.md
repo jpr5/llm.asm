@@ -69,7 +69,8 @@ open-source kernel modules, not from this firmware.
 `scripts/gpu/bm.sh [FAMILY]` builds TIE's x86 bare-metal image with a GPU
 engine linked in place of the CPU one: `build/gpu/bm/FAMILY/BOOTX64.EFI`
 (`nvidia-ga10x`: A10G, AWS g5; `nvidia-ad10x`: L4 and L40S, AWS g6 and g6e,
-GCP G2; or `null` for testing without a GPU).
+GCP G2; `nvidia-gb20x`: RTX PRO 6000 Blackwell, GCP G4 and AWS g7e, below; or
+`null` for testing without a GPU).
 `scripts/tie build MODEL.gguf ... --gpu FAMILY[,FAMILY]` (or `--row ROW
 --form gpu --gpu FAMILY`) makes the product image: `scripts/gpu/image.sh`
 puts that EFI, `LLM.CFG` (no token: `TIE_TOKEN` comes from the instance's
@@ -84,9 +85,9 @@ without the GPU paths refuses it. `bm.sh image FAMILY
 GGUF OUT [LLM.CFG]` puts it on a GPT disk with `LLM.CFG`, the model as
 `MODEL.GGUF` and, for NVIDIA families, the firmware and licence
 (`firmware.sh install`). On a USB stick: `buildusb-writeusb.sh MODEL.gguf
---target ga10x|ad10x` builds the `image.sh` disk and writes it to a USB drive
-with the writer's guards ([docs/USB.md](../docs/USB.md)); CI builds both
-families' sticks (`gpu.yml`, `usb`). The layers, each behind one interface:
+--target ga10x|ad10x|gb20x` builds the `image.sh` disk and writes it to a USB drive
+with the writer's guards ([docs/USB.md](../docs/USB.md)); CI builds each
+family's stick (`gpu.yml`, `usb`). The layers, each behind one interface:
 
 | layer | what | interface |
 |---|---|---|
@@ -102,7 +103,7 @@ families' sticks (`gpu.yml`, `usb`). The layers, each behind one interface:
 | model engine blob | the op runtime, programs, encoder and pack linked as one relocatable blob (`gpu/bm/blob.ld`, upstream's `m3/m3_blob.py`, `scripts/gpu/ops.sh`); and upstream's bare-metal Qwen3.5 engine (`00-engine/baremetal/qwen35`, `gpu/bm/q35blob.ld`) for the Qwen3.5 files no program serves | upstream's `hal/llm_ops.inc` table (model side) and `bm_env` (its GPU calls) |
 | GPU family adapter | `gpu/bm/<family>/family.asm` (`ga10x`, `ad10x`): upstream's `drivers/nvidia_ga10x` sources, unmodified (Ada through upstream's own `GPU_TARGET_AD10X`), with TIE's glue `gpu/bm/nvidia/gsp.inc` that gives them what upstream's loader gave (PCI record, BAR maps, firmware, frames, console); each family file holds only its name, ISA and its cloud SKUs, matched before upstream's table (A10G 2237; L4 27b8, L40S 26b9: no display), and, through the glue's optional `NV_BEFORE_PROBE` hook, any step of its own before the driver's probe (the AD10x ERoT's grant of the EEPROM, without which the L40S's VBIOS reads as zeros, is upstream's probe's now, #438) | `gpu/bm/family.inc` (`GF_*`: preload, boot, alloc, dma_copy, submit, wait, fill_qmd, vram_free) |
 
-Adding a family (Blackwell GB20x next: below) is a new `gpu/bm/<family>/`
+Adding a family is a new `gpu/bm/<family>/`
 and a row in `bm.sh`; adding a kernel pack or model engine is a new blob
 behind the same family table. Cloud specifics stay out of `00-engine`
 (the A10G's PCI ID is in the GA10x adapter's own table). TIE's sm86 kernel
@@ -123,12 +124,19 @@ AD10x adapter asked the ERoT for the EEPROM. The default was 64-token calls
 until the prompt's projections became the kernel pack's GEMMs; since then
 it is the whole prompt.
 
-NVIDIA Blackwell: there is no image and no container for it yet. The op
-runtime builds for it (`scripts/gpu/ops_sm120.sh`) as a Linux test program,
-`tieops`, on NVIDIA's own driver. On an RTX PRO 4500 Blackwell it runs Qwen3-4B,
-Qwen3.5-4B and Qwen3.5-35B-A3B in fast mode, one process on the GPU at a time.
-Exact mode and Qwen3-30B-A3B do not start there. What was measured and why each
-refuses: docs/GPU-OPS.md, "The SM120 build (Blackwell)".
+NVIDIA Blackwell (`nvidia-gb20x`): Q4_K_M files of Qwen3, Qwen3.5 and
+Qwen3.5-35B-A3B, in fast mode only; `TIE_EXACT=1` stops the image with the
+reason. **It hasn't run on a card yet**, and no release has it. Upstream's
+Blackwell driver (`00-engine/baremetal/drivers/nvidia_gb20x`) is a UEFI program
+that needs the firmware's services, and TIE's platform has left them when the
+GPU starts. So `gpu/bm/gb20x/family.asm` plays that firmware for it: the few
+boot services, the PCI protocol and the files it asks for, on TIE's platform,
+with upstream's program unchanged but for the engine it would run
+(`gpu/bm/gb20x/hook`). `make test-gpu-gb20x` boots the image under QEMU against
+upstream's simulated GPU: chain of trust, GSP boot, channels, a kernel and a
+copy, and the way out when the GPU does not answer. The engine's own launches
+need a card. The kernels ran on an RTX PRO 4500 Blackwell under NVIDIA's driver:
+docs/GPU-OPS.md, "The SM120 build (Blackwell)".
 
 Exact mode ([docs/EXACT.md](../docs/EXACT.md)): the image starts in fast
 mode. `TIE_EXACT=1` in the instance's user data, or `engine=--exact` in

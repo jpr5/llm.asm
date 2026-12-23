@@ -36,7 +36,8 @@
 ; the op runtime with the sm70 pack and with the sm120 one, taken instead of
 ; the first when the family says that the GPU is a Volta or a Blackwell
 ; (GF_PACK). The build of upstream's Qwen3.5 engine here has kernels for
-; neither, so it does not stand in there.
+; neither, so it does not stand in there. The Blackwell image (BLACKWELL) has
+; the op runtime with the sm120 pack as its first blob, and no other either.
 ;
 ; Sampling: temperature 0 is greedy, the GPU's own argmax (llm_ops returns
 ; it). Above 0 the logits of the last position (VRAM, written by the model
@@ -349,6 +350,9 @@ engine_init:
 %ifdef BLOB70_FILE
     cmp byte [rel g_pack],PACK_SM86
     jne .no_other
+%elifdef BLACKWELL                      ; (that engine's kernels here are the sm86 ones)
+    lea rbx,[rel s_no_blackwell]
+    jmp .refuse
 %endif
     lea rax,[rel fe_q35]
     cmp rax,[rel g_fe]
@@ -1277,8 +1281,8 @@ s_no_front3:    db ")", 10, 0
 s_no_program:   db "no graph program serves this model: a tensor it needs is missing (Qwen4: its PLE table, the second file), or of a type the GPU's kernels do not read", 10, 0
 %ifdef BLOB70_FILE
 s_no_volta:     db "no graph program serves this model on a Volta GPU (Tesla V100): its kernels read Q4_K and Q6_K matrices and no others: a Q4_K_M file of Qwen3, or of Llama or Mistral in fast mode", 10, 0
-s_no_blackwell: db "no graph program serves this model on a Blackwell GPU: a kernel it needs is missing there; Q4_K_M files of Qwen3, Qwen3.5 and Qwen3.5-35B-A3B run", 10, 0
 %endif
+s_no_blackwell: db "no graph program serves this model on a Blackwell GPU: a kernel it needs is missing there; Q4_K_M files of Qwen3, Qwen3.5 and Qwen3.5-35B-A3B run", 10, 0
 s_no_schema:    db "structured output (response_format) is not supported by the GPU engine", 0
 s_no_sampling:  db "sampling (temperature above 0) is not available: the GPU engine had no memory for the logits at boot; use temperature 0", 0
 s_fallback:     db "gpu engine: no graph program serves this model; upstream's Qwen3.5 engine instead", 10, 0

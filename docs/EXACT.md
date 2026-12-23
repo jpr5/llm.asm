@@ -40,9 +40,11 @@ The contract has a version, one for every build. A [replay receipt](RECEIPTS.md)
 A change that can change exact mode's output bytes, in the arithmetic or in which rows a file's matrices are read from, takes the next number:
 
 1. `server/exact.version`, the one place the number is kept: the server embeds it and the bare-metal images are built with it.
-2. A new last line in `tests/exact/versions`: the number and the sha256 of `tests/exact/golden.sha256`.
+2. The changed goldens written (`golden_sum.py --write`, `models_test.py`), and a new last line in `tests/exact/versions`: the number and the sha256 of `tests/exact/golden.sha256`.
 3. A row in the table above.
 4. The [reference answers](#reference-answers), recorded again.
+
+Records of what the golden suite did not cover before change no arithmetic and take no number: they are new lines at the end of `golden.sha256`, and `tests/exact/versions` gets a further line of the version it has. The check then wants every earlier line of that version to be the hash of a beginning of the list, so a record that changes as others are added is refused.
 
 Version 1 needs every family below covered by reference answers; `answers.py check` refuses it before.
 
@@ -118,11 +120,13 @@ This is Q8_0's order with `ws_b = d` of the super-block. Prompts read the Q8_0 r
 
 ### Load-time conversions
 
-Exact mode reads several GGUF types as Q8_0 rows made at load; the conversion is part of the contract. Integer route (Q6_K, Q3_K): per 32 weights with `m` the largest integer `|v|`, `q8 = sign(v) * floor((2 |v| 127 + m) / (2m))` and the block scale `fp16(fl(fl(d * m) / 127))`. Float route (F32, F16, BF16, Q5_K, Q2_K, IQ4_NL, IQ4_XS, converted Q4_K): each weight dequantized as llama.cpp does (one rounding per product and per subtraction), then `scale = fp16(fl(max |w| / 127))`, `q8 = rint(fl(w * fl(1 / scale)))` clamped to `-127..127`, zeros for a scale that rounds to zero. `scripts/gguf_to_asmbin.py` is the reference ([MODELS.md](MODELS.md)).
+Exact mode reads several GGUF types as Q8_0 rows made at load; the conversion is part of the contract. Integer route (Q6_K, Q3_K): per 32 weights with `m` the largest integer `|v|`, `q8 = sign(v) * floor((2 |v| 127 + m) / (2m))` and the block scale `fp16(fl(fl(d * m) / 127))`. Float route (F32, F16, BF16, Q5_K, Q2_K, IQ4_NL, IQ4_XS, converted Q4_K): each weight dequantized as llama.cpp does (one rounding per product and per subtraction), then `scale = fp16(fl(max |w| / 127))`, `q8 = rint(fl(w * fl(1 / scale)))` clamped to `-127..127`, zeros for a scale that rounds to zero. `scripts/gguf_to_asmbin.py` is the reference ([MODELS.md](MODELS.md)). Q5_0 and MXFP4 rows run as they are, without a conversion.
 
-### Other formats exact mode runs, not in the golden suite yet
+Some matrices are one to the engine and have one row format for prompts: `ffn_gate` with `ffn_up`, and, except in the Qwen3.5 layouts (each its own type there), `attn_q`, `attn_k` and `attn_v` of a layer. Where all of such a group are Q4_K they run as Q4_K; otherwise each becomes Q8_0 rows, a Q4_K one among them by the float route. (While generating, the table at the top applies: a Q4_K `q` and `k` beside a Q6_K `v` are then read as Q4_K.)
 
-MXFP4 (gpt-oss experts) as in [VERIFICATION.md](VERIFICATION.md#what-exact-means); Q5_0 rows (`matmul_q5_0_range_px`).
+### MXFP4 (gpt-oss's experts)
+
+Row: `K/2` bytes of codes, then `K/32` scale bytes `e`. Byte `j` of a block of 32 holds weight `j` in its low nibble and weight `16 + j` in its high one. The code's three low bits stand for `V = 0, 1, 2, 3, 4, 6, 8, 12`, the high bit for the sign, and the block's scale is `ws = 2^(e - 128)` (half the format's `2^(e - 127)`, since `V` is twice its values; subnormal for `e < 2`). With the integers `V` as codes and `ws` as the scales the steps are Q8_0's.
 
 ## Elementwise operations and reductions
 
@@ -163,7 +167,20 @@ Per position: `angle = fl64(double(pos) * inv_freq_i)`; `sin, cos` by `fast_sinc
 
 Apply to each head (`h = head_dim / 2`): `x1' = fma(-x2, sin_i, fl(x1 * cos_i))`, `x2' = fma(x1, sin_i, fl(x2 * cos_i))` with `x1 = x_i`, `x2 = x_{i+h}`.
 
-Not covered here: YaRN and the Llama 3 frequency scaling, partial rotary dimensions, and the other architectures' RoPE variants (they are in the engines; see "Gaps").
+**Pairs (llama and granite files).** llama.cpp writes their `q` and `k` rows so that angle `i` turns the values `2i` and `2i + 1` of a head. They stay in that order, here and in the KV cache, and with `a = x_{2i}`, `b = x_{2i+1}`: `x_{2i}' = fl(fl(a * cos_i) - fl(b * sin_i))`, `x_{2i+1}' = fl(fl(a * sin_i) + fl(b * cos_i))`. Nothing is fused.
+
+**Part of a head.** With `rope.dimension_count` `r` below the head's size the first `r` values are rotated (as halves of `r / 2`), with `inv_freq` of `r`; the rest stay.
+
+**Frequency divisors.** A file's `rope_freqs.weight` (Llama 3.1 and later) or `rope_factors_short.weight` (Phi-4-mini) divides the table once, in binary64: `inv_freq_i = inv_freq_i / double(f_i)`. Phi's `rope.scaling.attn_factor` multiplies the binary32 `cos_i` and `sin_i`.
+
+**YaRN** (factor `s`, original context `L`, `beta` 32 and 1; `n = r / 2` pairs), once on the table, all in binary64. Let `f_k = inv_freq_k` for `k < n` and `inv_freq_{k-n} / double(theta)` for `n <= k < r`.
+
+    low  = max(#{k : f_k >= 2 pi 32 / L} - 1, 0)          high = min(first k with f_k <= 2 pi / L (else r), r - 1)
+    mix_i = 1 - min(max((i - low) / max(high - low, 0.001), 0), 1)
+    inv_freq_i = ((1 - mix_i) / s + mix_i) * inv_freq_i
+    factor on cos and sin = (float) (0.1 * ln(s) + 1)
+
+`2 pi 32 / L` is `(2 pi * 32) / L`. `ln(s)`: `s = m * 2^e` with `m` in `[1, 2)`, `z = (m - 1) / (m + 1)`, the sum of `z^(2k+1) / (2k + 1)` for `k = 0 .. 23` in order (each power the one before times `z * z`), that sum added to itself, plus `e * ln2`.
 
 ### Softmax (`softmax_ml_avx2`; attention, sampling)
 
@@ -188,6 +205,8 @@ The LM head is a matrix-vector product above (Q8_0 rows, or a file's Q6_K rows).
 
 Sampling (`sample_top_p`): `p_i = fl(logit_i * fl(1 / temp))`, softmax as above; xorshift64* (`s ^= s >> 12; s ^= s << 25; s ^= s >> 27`, output `s * 0x2545F4914F6CDD1D`), `u = fl(float(top 24 bits) * 2^-24)`; if not `fl(1 - topp) > 1e-5`: the first `i` whose running sum `c = fl(c + p_i)` is `>= u`, else the last index; otherwise `thr = fl(fl(max p * 1) * fl(1 - topp))` (max by `max` from `p_0`, in order), `target = fl(u * K)` with `K` the in-order sum of the `p_i >= thr`, and the first kept `i` whose running sum of kept values is `>= target`, else the last kept index. Top-k is not part of exact mode (the x86 routine has it, always off; the arm64 routine has none).
 
+**Log-probabilities** (`logprobs`, `/v1/decide`): over the ids the engine can pick, `p` = the softmax above of the logits, `t` = the argmax of the logits; `ln p(t) = log(double(p_t))` (RoPE's `log`), and for any other id `ln p(i) = (double(z_i) - double(z_t)) + ln p(t)`.
+
 ## Attention
 
 Per query head and position, with K and V rows of `head_dim` floats (`--kv f32`; `--kv f16`: each value stored as fp16 rounded to nearest even when written, widened exactly when read, then the same steps).
@@ -199,9 +218,59 @@ Per query head and position, with K and V rows of `head_dim` floats (`--kv f32`;
 
 Positions `0 .. pos` are split into chunks of 512 starting at 0 (`ATT_CHUNK`). With one chunk the output is `o_0`. With several (`ga_merge`): `M = max` of the `M_c` in order of `c`; `w_c = fl(exp(fl(M_c - M)) * S_c)`; `L = sum of w_c` in order from +0; `a_c = fl(w_c / L)`; `out_i = fma(a_c, o_c,i, out_i)` for `c` ascending, from +0. Pairing two query heads in one pass, the paged cache and any thread or tile split do not change these steps.
 
-`--kv q8`: K and V rows stored as llama.cpp's q8_0 (int8 per 32 values, fp16 scale); scores quantize the query the same way and use int8 dot products per block with a fixed order of additions; V widens exactly (`int8 * scale`) and then follows the f32 steps ([VERIFICATION.md](VERIFICATION.md#8-bit-kv-cache)). The score order is not written out here yet ("Gaps").
+**`--kv q8`.** A K or V row is stored per block of 32 values as `m = max |x|`, `d = fl(m / 127)`, the scale `ds = fp16(d)` and `c_i = rint(fl(x_i * fl(1 / d)))` as int8 (saturated), zeros where `ds` is 0. A score quantizes the query row the same way; for block `b`, `t_b = fl(float(I_b) * fl(dq_b * dk_b))` with `I_b` the exact integer dot product of the codes (the product of the scales is exact), and `s_t = fl(fl(fl(t0 + t1) + fl(t2 + t3)) * scale)`, blocks past the head's last counting as 0. V widens exactly (`c_i * ds`) and follows the steps above.
 
-`exp_f64`, `log_f64` and the attention steps are in `exact_ref.c` (`ref_attend_head`); the attention composition is not yet compared with the engines at kernel level.
+`exact_ref.c`: `ref_attend_cached`, `ref_attend_merge`, `ref_kvq_row`.
+
+## Whole models
+
+The order of the steps, per token; `N(x)` is RMSNorm with the block's weights and the file's epsilon, `W x` a matrix-vector product, `+` a residual add. `tests/exact/ref/model.py` is this section as code.
+
+**Dense layer** (Qwen3, Llama, Qwen2, Mistral, Granite, SmolLM2, Phi-4-mini):
+
+    h = N(x);  q, k, v = W_q h, W_k h, W_v h               Qwen2: then + the biases
+    Qwen3: each head of q and of k through its RMSNorm (n = head_dim)
+    RoPE on q and k at the token's position;  k and v into the cache
+    head i of q attends to KV head floor(i * kv_heads / heads)
+    x = x + W_o (the heads' outputs)
+    h = N(x);  x = x + W_down (SwiGLU(W_gate h, W_up h))
+
+and at the end `logits = W_head N(x)`. Phi-4-mini's `attn_qkv` and `ffn_up` hold the rows of `q, k, v` and of `gate, up`.
+
+**Granite's scales** (`es` embedding, `rs` residual, `as` attention, `ls` logit): the file means `x = e * es`, `x += rs * f(x)`; it runs as `y = x / rs`. The embedding row is multiplied by `(float)(double(es) / double(rs))`, the residual adds are plain, every RMSNorm that reads the residual stream has the epsilon `(float)(double(eps) / (double(rs) * double(rs)))`, the scores' scale is `as`, and the logits are multiplied by `(float)(1 / double(ls))`.
+
+**Gemma 4** (`d` its width; `model.py`: `Gemma`; x86 `shared/gemma.inc`, arm64 `aarch64/gemma.inc`):
+
+    x = (the embedding row) * fl(sqrt(d))
+    h = N(x);  q, k, v = W_q h, W_k h, W_v h               v = W_k h where the file has no W_v
+    each head of q and of k through its RMSNorm; each head of v through RMSNorm with weights 1
+    RoPE on q and k, with the layer kind's frequencies;  attention with scale = 1
+    x = x + N(W_o (the heads' outputs))
+    h = N(x);  x = x + N(W_down (gelu(W_gate h) * (W_up h)))
+    x = x * (the layer's output scale)
+    logits = softcap(W_head N(x))
+
+- Every `N` has its own weights and the file's epsilon. A `v` taken from `W_k h` is `k` before its norm and RoPE.
+- A sliding-window layer (window `W`) attends to the positions `max(pos + 1 - W, 0) .. pos`, a global one to all. Chunks end where they do without a window, at multiples of 512 counted from position 0, so the first may be short.
+- A global layer's frequencies are divided by `rope_freqs.weight`; a sliding one's have a base and a head size of their own.
+- The last `shared_kv_layers` layers have a `q` only and read the cache of the last earlier layer of their kind with one.
+- `gelu(x) * up`: `t = fl(fl(fl(x * x) * k2) + k1)`, `u = fl(t * x)`, `e = exp(-|u|)`, `num = (sign bit of u) ? e : 1`, result `fl(fl(fl(num * x) / fl(e + 1)) * up)`; `k1 = 1.5957691216057308`, `k2 = 0.07135481627159595` in binary32.
+- `softcap` with the file's `c`: `v = fl(z * fl(1 / c))`, `e = exp(-fl(|v| + |v|))`, `z = fl(fl(fl(1 - e) / fl(1 + e)) * c)` with the sign of `v`.
+
+*Per-layer inputs* (E2B, E4B; `n` values a layer). From the scaled embedding `x`, `p = W_pp x`, cut into one row a layer; `in_l = fl(rmsnorm(p_l) + fl(row_l * fl(fl(sqrt(n)) / fl(sqrt(2)))))` with `row` the token's row of `per_layer_token_embd`, the norm's weights each multiplied by `fl(1 / fl(sqrt(2)))` and its epsilon `fl(eps / fl(r * r))`, `r = fl(1 / fl(sqrt(d)))`. In each layer after the FFN's add: `x = x + N(W_pj (gelu(W_pg x) * in_l))`.
+
+*Experts* (26B-A4B), beside the dense FFN `D = W_down (...)` above:
+
+1. `r = rmsnorm(x)` with weights 1, `r_i = fl(fl(r_i * fl(1 / fl(sqrt(d)))) * rs_i)` (the router's scale row), `l_e = dot(router_e, r)`.
+2. The `k` largest `l_e`, the lower id first among equals (-0 as +0, NaN as -inf). `u_j = (float) exp(double(l_j - l_0))` for rank `j`, `w_j = fl(u_j / U)` with `U` their sum in rank order.
+3. `y_e = W_down,e (gelu(W_gate,e h) * (W_up,e h))`, `h` = `x` through the experts' own norm; `E` = the sum over the chosen in RANK order of `fl(fl(y_e * ds_e) * w_e)`, the first taken as it is, each product rounded.
+4. The FFN's output before its last norm is `fl(N(D) + N(E))`.
+
+**gpt-oss** (`model.py`: `GptOss`; x86 `shared/gptoss.inc`, arm64 `aarch64/gptoss.inc`): the dense layer's attention with biases on `q`, `k`, `v` and on `W_o`'s output, and with an attention sink; even layers (from 0) slide over the file's window as Gemma's do, odd ones attend to all.
+
+- *Sink.* A head's sink `a` is a score without a value. With one chunk: `o_i = fl(c * o_i)`, `c = fl(S / fl(S + exp(fl(a - M))))` from the chunk's `M` and `S`. With several, `L` of the merge ends with `L = fl(L + exp(fl(a - M)))`.
+- *Frequencies* (YaRN by correction dimensions; binary64, RoPE's `log`; head size `hd`, `lt = log(theta)`): `corr(b) = hd * log(L / (b * 2 pi)) / (lt + lt)`; `lo = max(floor(corr(beta_fast)), 0)`, `hi = min(ceil(corr(beta_slow)), hd - 1)`; `mix_i = 1 - min(max((i - lo) / max(hi - lo, 0.001), 0), 1)`; `inv_freq_i = ((1 - mix_i) * (1 / s) + mix_i) * inv_freq_i`; the cosines and sines times `(float)(log(s) * 0.1 + 1)`.
+- *Experts.* `l_e = fl(dot(router_e, h) + b_e)`; choice and weights as Gemma's steps 2; each expert `y = W_down,e act(W_gate,e h, W_up,e h) + b`, `act(g, u) = fl(fl(X / fl(exp(fl(X * -1.702)) + 1)) * fl(Y + 1))` with `X = min(fl(g + bg), 7)`, `Y = max(min(fl(u + bu), 7), -7)`; the output is `o = fma(w_e, y_e, o)` from +0 in ascending id, then `x = x + o`.
 
 ## Gated DeltaNet (Qwen3.5)
 
@@ -228,6 +297,34 @@ A prompt chunk runs each head over its tokens in order with exactly these steps 
 
 `exact_ref.c`: `ref_conv4`, `ref_l2norm`, `ref_dn_gate`, `ref_dn_head`, `ref_sigmoid_mul`; golden group `deltanet`.
 
+## Mamba-2 (Granite 4.0-H, Nemotron 3)
+
+A mixer layer (`gh_mamba`, x86 `shared/granite.inc`; `mamba2_layer`, arm64 `aarch64/transformer.s`): `H` heads of `P` channels, `N` states, `G` groups, `inner = H P`, `C = inner + 2 G N` conv channels. The state `S[h][n][p]` and the last three conv inputs start at zero at position 0. On the normed input `h`:
+
+1. `[z | u | dt] = W_in h` (`inner`, `C` and `H` values).
+2. `u` through the conv of [Gated DeltaNet](#gated-deltanet-qwen35) (step 2) with the layer's taps, `u = fl(u + bias)`, then `silu(u) * 1`; `[X | B | Cc] = u` (`inner`, `G N`, `G N`).
+3. Per head `h`, group `g = floor(h / (H / G))`, in binary64 with RoPE's `exp` and `log`: `v = double(dt_h) + double(dt_bias_h)`; `sp = v` if `v > 20`, 0 if `v < -110`, else `log(exp(v) + 1)`; `d = (float) sp`; `a = double(d) * double(A_h)`; `dA = 0` if `a < -110`, else `(float) exp(a)`.
+4. Per channel `p` alone:
+
+        xd = fl(X_p * d)
+        s = fma(xd, B_n, fl(S[n][p] * dA));  S[n][p] = s;  y = fma(s, Cc_n, y)      n = 0 .. N-1, y from +0
+        Y_p = fl(y + fl(X_p * D_h))
+
+5. `z = silu(z) * Y` (SwiGLU's steps), RMSNorm per group of `inner / G` values with the layer's norm weights and the file's own epsilon (not Granite's), and `x = x + W_out z`.
+
+Granite 4.0-H: a layer is a mixer or attention (Granite's scales, no RoPE), then the dense FFN. Nemotron 3 Nano: a layer is one block, `x = x + f(N(x))` with `f` a mixer, attention (no RoPE), or `W_down relu2(W_up h)`, `relu2(v) = fl(m * m)`, `m = max(v, +0)` (+0 for a zero of either sign).
+
+**Nemotron's experts** (`nemoe.inc`, `aarch64/moe.inc`). With `s` the shared expert's `W_down relu2(W_up h)`:
+
+1. `l_e = dot(router_e, h)` in binary32 (RMSNorm's tree); `p_e = (float)(1 / (exp(-double(l_e)) + 1))`; the choice is by `fl(p_e + b_e)`.
+2. The `k` largest, the lower id first among equals; -0 counts as +0 and NaN as -inf.
+3. Their weights `p_e`; with `expert_weights_norm`, `S` = their sum in rank order, at least 2^-14, and `w = fl(p_e / S)`; then `w = fl(w * expert_weights_scale)`.
+4. `y_e = W_down,e relu2(W_up,e h)`; `o = fma(w_e, y_e, o)` from +0 in ascending id, not in rank order; then `o = fma(1, s, o)`.
+
+Q5_0 rows (per 32 weights fp16 `d`, 32 high bits, 16 bytes of low nibbles; weight `d * (q - 16)`) give the bytes of the Q8_0 row with the codes `q - 16` and the same scale.
+
+`exact_ref.c`: `ref_ssm_dt`, `ref_ssm_head`, `ref_conv4`; `model.py`: `Hybrid`.
+
 ## Golden suite
 
 `tests/exact/` holds the contract's executable form and the checks that hold every kernel family to it.
@@ -235,6 +332,7 @@ A prompt chunk runs each head over its tokens in order with exactly these steps 
 - `ref/exact_ref.c`: the reference, one C function per operation above. Portable C99, built with `-ffp-contract=off`, explicit `fmaf` / `fma` where the contract fuses, no libm approximations. It gives the same bytes with gcc on x86-64 and on arm64, at `-O0` and `-O2` (checked); outside the domain (NaN from invalid operations) it would carry the host's default NaN, so the generator writes the contract's `0xFFC00000` there.
 - `ref/exact_gen.c`: writes the golden records from fixed seeds into `build/exact/golden/` (22 groups, 1,683 records, about 26 MB): `quant`, `dequant`, `rmsnorm`, `rope` (frequencies, sin/cos, apply), `softmax`, `elem` (SwiGLU, residual add, dot, saxpy), `argmax_sample`, `transc` (exp, sin/cos, log, exp64), `mv_q8_0`, `mv_q8_0f32`, `mv_q4_0`, `mv_q4_k`, `mv_q6_k` (one token: K from 32 to 4,096 with every tail length, 1 to 33 rows, row ranges that start and end inside interleave groups), `mm_*` (batches of 1 to 33 tokens, row ranges), `mm_q8_0_q4model` (Q8_0 chunks in a model with Q4 matrices), `deltanet` (Qwen3.5: the conv step, the head step on a whole 128 x 128 state, the decay and write strength, the q / k l2norm, the attention's sigmoid gate), and three edge groups. Inputs include large and tiny magnitudes, subnormal blocks, ties of the code rounding, cancelling pairs, extreme codes (127, -127, -128, 0 / 15 nibbles, Q6_K scales -128 and 127) and extreme fp16 scales (65504, subnormal, zero, negative).
 - `golden.sha256`: the goldens' bytes; `make exact-golden` regenerates them and checks.
+- `ref/model.py`, `models_test.py` (`make test-exact-models`): whole models. For each case a small random GGUF file, run by the reference (`exact_ref.c`'s operations in the order this file gives, on the matrices `gguf_to_asmbin.py` makes) and by the engines; the logits after every prompt token and the log-probabilities of generated tokens, with the prompt read in chunks and one token at a time, must be the reference's bytes. It covers what is made of the operations: the steps' order, one to three attention chunks with each KV cache, the rotary scalings, every type a loader converts, which rows are read when, recurrent states and expert routing. Each case has two lines in `golden.sha256` (`model/CASE.gguf`, `model/CASE.out`), so a change to any of it changes a golden.
 - `exc_proto.h`: the record format every family's driver speaks (stdin: records; stdout: each record's output region).
 - `drv/kx_x86.asm`, `drv/kx_a64.s`: the two CPU families' drivers. They call the engines' own entry points (quantize, then `matmul_q8_0_range` / `matmul_q8_0_batch_range` with the engine's dispatch), so the suite tests what the transformer runs (the `deltanet` group: `conv4_step_avx2`, `deltanet_head_avx2`, `sigmoid_mul_avx2`, and the decay / write strength and l2norm composed from `exp_f64`, `log_f64`, `dot_f32_avx2` and `scale_f32_avx2` as the transformers compose them). `EXC_SELECT` puts the driver on one kernel path: x86 `matmul_isa_init` modes and the start-up flags other CPUs get (AVX2; AVX-512 VNNI as on Intel; the same with threads sharing cores; as on AMD with q8z_rows and either Q4_K kernel; automatic, which takes AMX where the CPU has it); arm64 every Q8 kernel (`r1legacy`, `r1none`, `r2pf512`, `il16sdot`, `il8mmla`, `il4sdot`) with each Q4 kernel (`q4r1`, `q4il`) and its Q6_K kernel (`q6v_range`, or `q6i_range` on the 4-row copy), each on the copy the loader makes, plus the `A64_EXACT=1` build, the ARMv8.0 build (`A64_PORTABLE=1`, assembled for ARMv8.0; its one-token groups, since it reads prompts one token at a time) and the kernel-test way of repacking per call.
 - `run_exact.py`: runs a driver on every group and requires byte equality record by record; reports the first differing value.
@@ -244,7 +342,7 @@ A prompt chunk runs each head over its tokens in order with exactly these steps 
 
 - `steps_test.py` (`make test-exact-steps`): which Q6_K rows a loader has generating read, for every loader path and each role a tensor has in it. On small random files with Q6_K in one role, the log-probabilities of every generated token (`gen_steps.py`, through the engine's worker) must differ from those of the file with that matrix widened exactly where the table at the top says so, and be the same for every binary given. A prompt's logits and greedy text do not show this.
 
-Targets: `make test-exact-ref` (goldens as recorded), `make test-exact-contract` (this host's family), `make test-exact-plant`, `make test-exact-cert`, `make test-exact-builds`, `make test-exact-steps`. CI: `.github/workflows/exact-contract.yml` (x86-64 and arm64 runners).
+Targets: `make test-exact-ref` (goldens as recorded), `make test-exact-contract` (this host's family), `make test-exact-plant`, `make test-exact-cert`, `make test-exact-builds`, `make test-exact-steps`, `make test-exact-models`. CI: `.github/workflows/exact-contract.yml` (x86-64 and arm64 runners).
 
 A GPU family plugs in the same way: a driver that reads the records of the groups it implements (`QUANT`, `MATVEC` for Q8_0 / Q4_K, `RMSNORM`, and so on) and writes the output regions, run by `run_exact.py --driver gpu=<cmd> --groups 'quant,mv_q8_0,mv_q4_k,rmsnorm'`; or a harness that reads `build/exact/golden/<group>.bin` / `.exp` directly. The goldens are generated, so the GPU box runs `make exact-golden` (a C compiler and python3) and checks `golden.sha256`.
 
@@ -325,5 +423,5 @@ Each kernel in a family's dispatch tables carries an exact-certified flag (`XC_C
 3. **Weight byte -128 in Q8_0** is exact on every kernel tested (`edge_q8_m128` passes), although DESIGN.md still says the fast arm64 variants need `[-127, 127]`.
 4. **argmax and sampling with NaN** follow x86's 8-lane order; the contract states it, but a simpler rule (NaN never wins) would be easier for other families. Top-k sampling exists only in the x86 routine and is off; it is not part of the contract.
 5. **Stale documentation.** aarch64/DESIGN.md "Exact arithmetic (x86 order)" for Q4 still describes the definition before December 2026 (eight float steps per block); VERIFICATION.md and this file describe the current one.
-6. **Not yet in the golden suite** (the engines' x86-against-arm64 end-to-end tests cover them, the reference does not): the attention composition (paired heads, chunk merge) and the `--kv q8` score order; Qwen3.5's attention layers (partial RoPE, the q / k norms and the gate as composed there), Mamba-2 / SSM, MoE routing, Gemma 4, gpt-oss (sinks) and Nemotron layers; YaRN and other RoPE scalings; MXFP4 and Q5_0 rows; the load-time conversions as the asm loaders do them (the Python converter is compared with the gguf package, not with the loaders); `--kv f16` rounding as written by the engines.
+6. **Not yet in the golden suite** (the engines' x86-against-arm64 end-to-end tests cover them, the reference does not): Qwen3.5's attention layers (partial RoPE, the q / k norms and the gate as composed there), the Qwen mixtures of experts, Qwen4.
 7. **Bare-metal engines** run the same kernels but select them in their own start-up code; the certification check covers the Linux engines.

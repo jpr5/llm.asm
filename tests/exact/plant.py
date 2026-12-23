@@ -7,6 +7,7 @@ block sum, a fused multiply-add split into a multiply and an add, another
 lane-reduction tree, flush-to-zero, an approximate reciprocal square root, a
 rounding point moved. The copy's kernels are rebuilt and
 `make test-exact-contract-<arch>` must fail; the unplanted copy must pass.
+Plants with `models` build the engine and run those cases of models_test.py.
 
   plant.py --arch x86_64|aarch64 [--only ID,ID] [--keep]
 
@@ -114,18 +115,47 @@ PLANTS = [
          old="    vhaddps xmm0, xmm10, xmm10          ; F0 + F1, F2 + F3\n",
          new="    vpermilps xmm0, xmm10, 0xD8\n    vhaddps xmm0, xmm0, xmm0\n",
          groups="mv_q6_k,mm_q6_k"),
+    # ---- whole models (models: the cases of models_test.py) ----------------------
+    dict(id="x86-pairs-fused", arch="x86_64", models="llama-f16",
+         what="RoPE on pairs (rope_pairs): a c - b s with the second product fused",
+         file="shared/arch.asm",
+         old="    vmulps  xmm7, xmm3, xmm5            ; b s\n    vsubps  xmm6, xmm6, xmm7\n",
+         new="    vfnmadd231ps xmm6, xmm3, xmm5\n"),
+    dict(id="x86-merge-order", arch="x86_64", models="llama-f32",
+         what="attention over several chunks (ga_merge): the scores' maximum over the chunks taken from the first alone",
+         file="shared/transformer.asm",
+         old="    vmaxss  xmm9, xmm9, [rdx + rbp]\n    add     rdx, r14\n    inc     rcx\n    jmp     .m_lp\n",
+         new="    add     rdx, r14\n    inc     rcx\n    jmp     .m_lp\n"),
+    dict(id="x86-experts-rank", arch="x86_64", models="nemotron-moe",
+         what="Nemotron's experts (nme_tail): added in rank order, not by id",
+         file="shared/nemoe.inc",
+         old="    cmp     [r9 + rax*4], edx\n    jbe     .ord_put\n",
+         new="    jmp     .ord_put\n"),
+    dict(id="a64-pairs-fused", arch="aarch64", models="llama-f16",
+         what="RoPE on pairs (rope_pairs): a c - b s with the second product fused",
+         file="aarch64/arch.s",
+         old="        fmul    v6.4s, v1.4s, v3.4s\n        fsub    v4.4s, v4.4s, v6.4s\n",
+         new="        fmls    v4.4s, v1.4s, v3.4s\n"),
+    dict(id="a64-ssm-fused", arch="aarch64", models="granite4h",
+         what="Mamba-2 head step (ssm_scan_head): y + x D fused",
+         file="aarch64/math.s",
+         old="        fmul    v16.4s, v16.4s, v30.4s          // x * D\n", new="        fmla    v24.4s, v16.4s, v30.4s\n        movi    v16.2d, #0\n"),
 ]
 
 
-def copy_tree(src, dst):
+def copy_tree(src, dst, models=False):
     shutil.copy2(os.path.join(src, "Makefile"), dst)
-    for d in ("shared", "aarch64", "tests"):
+    for d in ("shared", "aarch64", "tests") + (("01-qwen3-inference", "scripts") if models else ()):
         shutil.copytree(os.path.join(src, d), os.path.join(dst, d), symlinks=True)
     os.makedirs(os.path.join(dst, "server"))      # the contract's version (golden_sum.py, the Makefile)
     shutil.copy2(os.path.join(src, "server", "exact.version"), os.path.join(dst, "server"))
 
 
-def run_suite(tree, arch, groups):
+def run_suite(tree, arch, groups, models=None):
+    if models:
+        p = subprocess.run(["make", "-s", "BUILD=" + os.path.join(tree, "build"), "test-exact-models", "EXACT_MODELS_OPTS=--only " + models],
+                           cwd=tree, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=3600)
+        return p.returncode, p.stdout.decode(errors="replace")
     tgt = "test-exact-contract-x86" if arch == "x86_64" else "test-exact-contract-a64"
     opts = "--edge skip --max-show 2" + (" --groups " + groups if groups else "")
     p = subprocess.run(["make", "-s", "BUILD=" + os.path.join(tree, "build"), tgt, "EXACT_OPTS=" + opts],
@@ -156,7 +186,7 @@ def main():
         for p in plants:
             tree = os.path.join(work, p["id"])
             os.mkdir(tree)
-            copy_tree(src, tree)
+            copy_tree(src, tree, "models" in p)
             path = os.path.join(tree, p["file"])
             text = open(path).read()
             n = text.count(p["old"])
@@ -165,7 +195,7 @@ def main():
                 bad += 1
                 continue
             open(path, "w").write(text.replace(p["old"], p["new"], 1))
-            rc, out = run_suite(tree, a.arch, p["groups"])
+            rc, out = run_suite(tree, a.arch, p.get("groups"), p.get("models"))
             failed = sorted(set(re.findall(r"^FAIL (\S+)", out, re.M)))
             ran = sorted(set(re.findall(r"^(?:PASS|FAIL) (\S+)", out, re.M)))
             first = re.search(r"^FAIL .*\n\s+(.*)$", out, re.M)

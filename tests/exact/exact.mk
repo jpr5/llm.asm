@@ -19,6 +19,8 @@
 #                              them; arm64: every Q8 / Q4 / Q6_K kernel of the
 #                              run-time selection build, the A64_EXACT=1
 #                              build and the ARMv8.0 build, A64_PORTABLE=1)
+#   make test-exact-models     whole small models of every family by the reference
+#                              (ref/model.py) against this host's engine
 #   make test-exact-cert       exact mode refuses / avoids kernels whose
 #                              descriptor is not exact-certified (cert_test.py)
 #   make test-exact-plant      breaks the contract on purpose in throwaway
@@ -201,6 +203,22 @@ else
 test-exact-steps: $(A64_DUAL_TARGET) $(A64_EXACT_TARGET)
 	$(EXACT_STEPS_PY) --bin "dual=$(A64_RUN) $(A64_DUAL_TARGET)" --bin "exact=$(A64_RUN) $(A64_EXACT_TARGET)"
 endif
+# whole models by the reference (ref/model.py) against this host's engine, byte for byte, and the
+# reference's bytes against golden.sha256 (models_test.py).  python3 + numpy, a C compiler
+#   make test-exact-models [EXACT_MODELS_OPTS="--only 'llama-*'"]
+#   make exact-models-golden     the reference alone, no engine (EXACT_MODELS_OPTS=--write: adds new cases)
+EXACT_MODELS_OPTS ?=
+EXACT_MODELS_PY = $(PYTHON) $(EXACT_DIR)/models_test.py --lib-dir $(EXACT_BUILD)/ref --cc $(EXACT_CC) $(EXACT_MODELS_OPTS)
+.PHONY: test-exact-models exact-models-golden
+ifeq ($(HOST_ARCH),x86_64)
+test-exact-models: $(TARGET) $(Q35_TARGET)
+	$(EXACT_MODELS_PY) --bin "x86=$(X86_RUN) $(TARGET)" --bin35 "x86=$(X86_RUN) $(Q35_TARGET)"
+else
+test-exact-models: $(A64_DUAL_TARGET)
+	$(EXACT_MODELS_PY) --bin "a64=$(A64_RUN) $(A64_DUAL_TARGET)"
+endif
+exact-models-golden:
+	$(EXACT_MODELS_PY)
 EXACT_BUILDS_PY = $(PYTHON) $(EXACT_DIR)/builds_test.py $(EXACT_BUILDS_SAME) $(foreach m,$(EXACT_BUILDS_MODELS),--model $(m))
 .PHONY: test-exact-builds test-exact-builds-a64 test-exact-builds-x86
 test-exact-builds-a64: $(A64_DUAL_TARGET) $(A64_EXACT_TARGET) $(GGUF_DIR)/gguf.json

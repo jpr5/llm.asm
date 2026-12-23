@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""models_test.py -- whole models against the exact-mode contract, byte for byte.
+
+  models_test.py --lib-dir DIR --bin NAME=CMD [--bin ...] [--bin35 NAME=CMD ...] [--only GLOB]
+      every case below: a small random GGUF file, run by the reference
+      (ref/model.py, docs/EXACT.md) and by each engine. The logits after every
+      prompt token (--dump-all-logits), then greedy tokens with their
+      log-probabilities (the worker, gen_steps.py; the prompt read in chunks,
+      and with --no-batch one token at a time) must be the reference's.
+  models_test.py --lib-dir DIR --check | --write
+      no engine: the files' and the reference's bytes are those that
+      golden.sha256 has (lines model/CASE.gguf, model/CASE.out); --write adds
+      the lines of new cases, and never changes one that is there.
+
+The kernels' records (exact_gen.c) hold the operations; this holds what is made
+of them: the order of a layer's steps, which rows are read, rotary scalings,
+the KV caches, recurrent states, expert routing, and the matrices a loader
+makes of each GGUF type. --bin35: the x86 engine's Qwen3.5 build, for the cases
+that need it. Needs numpy and a C compiler.
+"""
+import argparse
+import fnmatch
+import hashlib
+import os
+import shlex
+import struct
+import subprocess
+import sys
+import tempfile
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [os.path.join(HERE, "ref"), HERE, os.path.join(HERE, "../../aarch64/tests"), os.path.join(HERE, "../../scripts")]
+import gemma_test  # noqa: E402
+import gen_gguf as G  # noqa: E402
+import golden_sum  # noqa: E402
+import gptoss_test  # noqa: E402
+import granite_test  # noqa: E402
+import model as ref  # noqa: E402
+import nemotron_test  # noqa: E402
+import phi3_test  # noqa: E402
+import steps_test as S  # noqa: E402
+from gen_steps import steps  # noqa: E402
+
+Q2K, Q3K, Q4K, Q5K, Q6K, F32T, F16T, BF16T = G.T_Q2_K, G.T_Q3_K, G.T_Q4_K, G.T_Q5_K, G.T_Q6_K, G.T_F32, G.T_F16, G.T_BF16
+rng, template = S.rng, S.template
+PROJ = ["%s.weight" % x for x in ("attn_q", "attn_k", "attn_v", "attn_output", "ffn_gate", "ffn_up", "ffn_down")]
+EMB = "token_embd.weight"
+
+
+def of(t, **more):
+    """Every projection of type t, then the given ones (emb: the embedding, _: a dot)."""
+    return dict({p: t for p in PROJ}, **{EMB if k == "emb" else k.replace("_l", "blk.", 1).replace("__", ".") + ".weight": v for k, v in more.items()})
+
+
+def qwen3(seed=5, shape=(256, 512, 2, 2, 1, 128), **kw):
+    return G.build(rng(seed), template("qwen3"), shape=shape, **kw)[0]
+
+
+def llama(**kw):
+    """A small vocabulary and a context past two attention chunks."""
+    return G.build_arch(rng(), n_vocab=1024, drop_key="llama.context_length", extra_key=("llama.context_length", G.U32, 2048), **kw)
+
+
+def yarn(factor, orig, shape):
+    k = "qwen3.rope.scaling."
+    return qwen3(8, shape, extra_keys=[(k + "type", G.STR, b"yarn"), (k + "factor", G.F32, factor), (k + "original_context_length", G.U32, orig)])
+
+
+def rope_freqs():
+    """Llama 3.1's rope_freqs.weight: divisors of the inverse frequencies."""
+    head, tens = S.parse(llama())
+    return S.emit(head, tens + [["rope_freqs.weight", (16,), F32T, np.linspace(1.0, 32.0, 16, dtype=np.float32).tobytes()]])
+
+
+def qwen2():
+    """The Qwen3 file without its q / k norms, with biases on q, k and v."""
+    (nk, kv), tens = S.parse(G.build(rng(), template("smollm2"), shape=(64, 96, 2, 4, 2, 32))[0])
+    r = rng(6)
+    bias = [["blk.%d.attn_%s.bias" % (l, c), (n,), F32T, r.uniform(-1, 1, n).astype(np.float32).tobytes()]
+            for l in range(2) for c, n in (("q", 128), ("k", 64), ("v", 64))]
+    return S.emit((nk, kv.replace(b"qwen3", b"qwen2")), [t for t in tens if "_norm.weight" not in t[0] or "attn_norm" in t[0] or
+                                                         "ffn_norm" in t[0] or t[0] == "output_norm.weight"] + bias)
+
+
+def granite4(**kw):
+    return granite_test.build(rng(), vocab=G.arch_vocabulary(rng(), "granite", 4099), **kw)
+
+
+def nemotron(**kw):
+    return nemotron_test.build(rng(), nemotron_test.vocabulary(rng()), **kw)
+
+
+def case(build, n=12, gen=4, kv=0, q35=0):
+    return dict(build=build, n=n, gen=gen, kv=kv, q35=q35)
+
+
+P4 = (256, 512, 2, 4, 2, 128)
+CASES = {
+    # attention: heads on KV heads, one to three chunks of 512 positions, the three caches
+    "qwen3": case(lambda: qwen3(shape=(64, 96, 2, 2, 1, 32)), n=20),
+    "qwen3-4h2k": case(lambda: qwen3(shape=(128, 96, 2, 4, 2, 64)), n=20),
+    "llama-f32": case(llama, n=1100), "llama-f16": case(llama, n=600, kv=1), "llama-q8": case(llama, n=1100, kv=2),
+    "qwen3-f16": case(lambda: qwen3(shape=P4), kv=1), "qwen3-q8": case(lambda: qwen3(shape=P4), kv=2),
+    # rotary scalings, biases, Granite's scales, Phi's joined matrices
+    "yarn": case(lambda: yarn(4.0, 4096, (256, 512, 2, 2, 1, 128)), n=40),
+    "yarn-short": case(lambda: yarn(3.3, 300, (64, 96, 2, 2, 1, 64)), n=40),
+    "llama3-freqs": case(rope_freqs, n=40), "qwen2": case(qwen2, n=20),
+    "granite": case(lambda: G.build_arch(rng(), b"granite", eps=0.2, shape=(64, 96, 4, 2, 1, 32)), n=20),
+    "phi3": case(lambda: phi3_test.build(rng()), n=20),
+    "phi3-mix": case(lambda: phi3_test.build(rng(), shape=(256, 512, 2, 4, 2, 64), factors=False, attn_factor=False, mtypes={
+        "attn_qkv.weight": Q6K, EMB: Q6K, "ffn_up.weight": Q4K, "ffn_down.weight": Q6K})),
+    # what the loader makes of each type, and of a group of two
+    "load-q4km": case(lambda: qwen3(mtypes=of(Q4K, emb=Q6K, _l0__attn_v=Q6K, _l0__ffn_down=Q6K))),
+    "load-q4ks": case(lambda: qwen3(mtypes=of(Q4K, emb=Q6K, _l0__attn_v=Q5K, _l0__ffn_down=Q5K))),
+    "load-q5km": case(lambda: qwen3(mtypes=of(Q5K, emb=Q6K, _l0__attn_v=Q6K, _l0__ffn_down=Q6K))),
+    "load-q6k": case(lambda: qwen3(mtypes=of(Q6K, emb=Q6K))), "load-q6k-head": case(lambda: qwen3(head=Q6K, mtypes=of(Q4K, emb=Q6K))),
+    "load-q3k": case(lambda: qwen3(mtypes=of(Q3K, emb=Q3K))), "load-q2k": case(lambda: qwen3(mtypes=of(Q2K, emb=Q2K))),
+    "load-f16": case(lambda: qwen3(mtypes=of(F16T, emb=F16T))), "load-f32": case(lambda: qwen3(mtypes=of(F32T))),
+    "load-bf16": case(lambda: qwen3(mtypes=of(BF16T))),
+    "load-each": case(lambda: qwen3(mtypes=dict(zip(PROJ, (Q5K, Q2K, F16T, Q3K, BF16T, Q6K, F32T)), **{EMB: Q5K}))),
+}
+CASES.update({
+    # Mamba-2 hybrids, ReLU^2 blocks, routed experts, Q5_0 rows
+    "granite4h": case(granite4, n=20),
+    "granite4h-mix": case(lambda: S.granite(types=dict(q=Q4K, k=Q4K, v=Q6K, o=Q6K, gate=Q6K, up=Q6K, down=Q6K, emb=Q6K, out_proj=Q6K, **{"in": Q4K})), n=20),
+    "nemotron": case(nemotron, n=20),
+    "nemotron-mix": case(lambda: S.nemotron(types=dict(q=Q6K, k=Q6K, v=Q6K, o=Q6K, out_proj=Q4K, up=Q6K, down=Q6K, out=Q6K, **{"in": Q6K})), n=20),
+    "nemotron-moe": case(lambda: nemotron(moe=True), n=20),
+    "nemotron-moe-mix": case(lambda: S.nemotron(moe=True, F=256, Fsh=256, types=dict(up_sh=Q6K, down_sh=Q6K, q=Q4K, k=Q4K, v=Q6K, up_exps=Q6K)), n=20),
+})
+
+
+def gemma(**kw):
+    vocab, merges = gemma_test.vocabulary()
+    return gemma_test.build(rng(7), vocab=vocab, merges=merges, **kw)
+
+
+# E2B / E4B in small: per-layer embeddings, the last three layers on other layers' K and V
+PLE = dict(pattern=(1, 0, 1, 1, 0, 1, 1, 0), kvs=1, kvg=1, no_v_global=False, ple=64, shared=3)
+G4 = dict(q=Q4K, k=Q4K, o=Q4K, gate=Q4K, up=Q4K, emb=Q4K)
+CASES.update({
+    # sliding windows (the last across attention chunks), GELU, soft-capped logits, per-layer embeddings, experts
+    "gemma4": case(gemma, n=24), "gemma4-f16": case(gemma, n=24, kv=1),
+    "gemma4-window": case(lambda: gemma(pattern=(1, 0), window=100), n=640),
+    "gemma4-q5": case(lambda: gemma(dim=256, hidden=512, heads=8, softcap=30.0, types=dict(G4, v=Q5K, down=Q6K)), n=24),
+    "gemma4-q6": case(lambda: gemma(dim=256, hidden=512, heads=8, softcap=30.0, types=dict(G4, v=Q6K, o=Q6K, gate=Q6K, up=Q6K, down=Q6K, emb=Q6K)), n=24),
+    "gemma4-ple": case(lambda: gemma(hidden=[256] * 5 + [512] * 3, **PLE), n=24),
+    "gemma4-ple-mix": case(lambda: gemma(dim=256, heads=8, softcap=30.0, hidden=[512] * 5 + [1024] * 3, types=dict(
+        G4, v=Q6K, down=Q6K, ple_emb=Q5K, ple_gate=F32T, ple_out=F32T), **PLE), n=24),
+    "gemma4-moe": case(lambda: gemma(hidden=160, moe=(8, 2, 96)), n=24),
+    "gemma4-moe-mix": case(lambda: gemma(dim=256, hidden=256, heads=8, softcap=30.0, moe=(8, 2, 96), types=dict(G4, gu_exps=Q4K)), n=24),
+})
+CASES.update({
+    # attention sinks (one chunk and two), MXFP4 rows (all their scales), OpenAI's gate, its YaRN, a softmax router
+    "gpt-oss": case(lambda: gptoss_test.build(rng(7)), n=24), "gpt-oss-f16": case(lambda: gptoss_test.build(rng(7)), n=24, kv=1),
+    "gpt-oss-edge": case(lambda: gptoss_test.build(rng(7), edge=True, experts=32), n=24),
+    "gpt-oss-window": case(lambda: gptoss_test.build(rng(7), layers=2, window=100), n=640),
+})
+KV = ("f32", "f16", "q8")
+
+
+def prompt(n):
+    return [40 + (7 * i + 3 * i * i) % 800 for i in range(n)]
+
+
+def outputs(path, c):
+    """The reference's: the logits after every prompt token, and the greedy tokens' log-probabilities."""
+    m = ref.Model(path, c["kv"])
+    return m.logits(prompt(c["n"])), [g[1:] for g in m.greedy(prompt(c["n"]), c["gen"])]
+
+
+def packed(z, gen):
+    return z.tobytes() + b"".join(struct.pack("<d", lp) + b"".join(struct.pack("<Id", *t) for t in top) for lp, top in gen)
+
+
+def frame(b):
+    """A LOGPROBS frame without the tokens' texts."""
+    lp, n, _ = struct.unpack_from("<dII", b)
+    p, top = 16, []
+    for _ in range(n):
+        i, size, l = struct.unpack_from("<IId", b, p)
+        p += 16 + size
+        top.append((i, l))
+    return lp, top
+
+
+def engine(cmd, path, c, z, gen, tmp):
+    """"" or how this engine differs from the reference."""
+    ids, out = prompt(c["n"]), os.path.join(tmp, "z")
+    flags = ["--exact", "-c", "2048", "-t", "2", "--kv", KV[c["kv"]]] + (["--ple", path + ".ple"] if os.path.exists(path + ".ple") else [])
+    if c["kv"] == 0:
+        flags = [f for f in flags if f not in ("--kv", "f32")]          # (some families refuse the option)
+    r = subprocess.run(cmd + ["-m", path, "--tokens", ",".join(map(str, ids)), "-n", "0", "--dump-all-logits", out] + flags,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    if r.returncode:
+        return "exit %d: %s" % (r.returncode, r.stderr.decode(errors="replace").strip()[-200:])
+    got = np.fromfile(out, np.float32)
+    if got.size != z.size:
+        return "%d logits, not %d" % (got.size, z.size)
+    got = got.reshape(z.shape)
+    bad = [i for i in range(len(ids)) if got[i].tobytes() != z[i].tobytes()]
+    if bad:
+        j = int(np.flatnonzero(got[bad[0]].view(np.uint32) != z[bad[0]].view(np.uint32))[0])
+        return "the logits after prompt token %d of %d (%d positions differ): id %d has %r, the reference %r" % (
+            bad[0], len(ids), len(bad), j, float(got[bad[0], j]), float(z[bad[0], j]))
+    for more in ([], ["--no-batch"]):
+        got = steps(cmd, path, ids, c["gen"], flags + more)
+        if isinstance(got, str):
+            return " ".join(more + [got])
+        got = [frame(b) for b in got]
+        if len(got) < 2 or got != gen[:len(got)]:
+            return " ".join(more + ["log-probabilities of generated token %d" % next((i for i, (a, b) in enumerate(zip(got, gen)) if a != b), len(got))])
+    return ""
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--lib-dir", required=True)
+    ap.add_argument("--cc", default="cc")
+    ap.add_argument("--bin", action="append", default=[])
+    ap.add_argument("--bin35", action="append", default=[])
+    ap.add_argument("--only")
+    ap.add_argument("--check", action="store_true")
+    ap.add_argument("--write", action="store_true")
+    a = ap.parse_args()
+    ref.load(build_dir=a.lib_dir, cc=a.cc)
+    split = lambda bins: [(b.split("=", 1)[0], shlex.split(b.split("=", 1)[1])) for b in bins]
+    bins, bins35 = split(a.bin), split(a.bin35) or split(a.bin)
+    lines = golden_sum.read(os.path.join(HERE, "golden.sha256"))
+    fails, new = 0, []
+    with tempfile.TemporaryDirectory(prefix="exact-models-") as tmp:
+        for name, c in CASES.items():
+            if a.only and not any(fnmatch.fnmatchcase(name, x) for x in a.only.split(",")):
+                continue
+            path, blob, ple = os.path.join(tmp, "m.gguf"), c["build"](), b""
+            if isinstance(blob, tuple):
+                blob, ple = blob
+            if os.path.exists(path + ".ple"):
+                os.remove(path + ".ple")
+            for p, b in ((path, blob), (path + ".ple", ple)):
+                if b:
+                    with open(p, "wb") as f:
+                        f.write(b)
+            z, gen = outputs(path, c)
+            bad = []
+            for ext, data in ((".gguf", blob + ple), (".out", packed(z, gen))):
+                key, h = "model/" + name + ext, hashlib.sha256(data).hexdigest()
+                if key not in lines:
+                    new.append((key, h))
+                elif lines[key] != h:
+                    bad.append("the %s not the recorded bytes" % ("generated file has (another numpy, or generator?)" if ext == ".gguf" else "reference's output has"))
+            for b, cmd in bins35 if c["q35"] else bins:
+                d = engine(cmd, path, c, z, gen, tmp)
+                if d:
+                    bad.append("%s: %s" % (b, d))
+            print("%s %-18s %4d + %d tokens%s" % ("FAIL" if bad else "ok  ", name, c["n"], c["gen"], ": " + "; ".join(bad) if bad else ""), flush=True)
+            fails += bool(bad)
+    if new and a.write:
+        with open(os.path.join(HERE, "golden.sha256"), "a") as f:
+            f.writelines("%s  %s\n" % (h, k) for k, h in new)
+        print("added %d lines to golden.sha256; tests/exact/versions needs a line of it" % len(new))
+    elif new:
+        print("not in golden.sha256: " + ", ".join(k for k, _ in new))
+        fails += 1
+    gone = [k for k in lines if k.startswith("model/") and k[6:].rsplit(".", 1)[0] not in CASES]
+    if gone:
+        print("in golden.sha256 without a case: " + ", ".join(gone))
+        fails += 1
+    print("exact models: %s" % ("%d failed" % fails if fails else "the contract's bytes"))
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

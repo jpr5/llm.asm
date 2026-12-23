@@ -37,8 +37,17 @@ CASES = [  # what, exact.version, table, goldens, accepted
     ("-1", "-1", table("0.1", "-1"), "g-1", False),
     ("an empty table", "0.1", [], "g", False),
 ]
+GREW = [  # what, exact.version, table, the list's beginnings, accepted
+    ("records added under the same version", "0.1", [("0.1", "a"), ("0.1", "ab")], ["a", "ab"], True),
+    ("added twice", "0.2", [("0.1", "x"), ("0.2", "a"), ("0.2", "ab"), ("0.2", "abc")], ["a", "ab", "abc"], True),
+    ("a new version after records were added", "0.2", [("0.1", "x"), ("0.1", "xy"), ("0.2", "ab")], ["a", "ab"], True),
+    ("a record changed as others were added", "0.1", [("0.1", "a"), ("0.1", "cb")], ["c", "cb"], False),
+    ("records taken away again", "0.1", [("0.1", "a"), ("0.1", "ab"), ("0.1", "a")], ["a"], False),
+    ("records added without a line", "0.1", [("0.1", "a")], ["a", "ab"], False),
+]
 bad = [what for what, now, rows, golden, good in CASES if (table_error(now, rows, golden) == "") != good]
+bad += [what for what, now, rows, grown, good in GREW if (table_error(now, rows, grown[-1], grown) == "") != good]
 for what in bad:
     print("FAIL " + what)
-print("versions: %d cases, %d wrong" % (len(CASES), len(bad)))
+print("versions: %d cases, %d wrong" % (len(CASES) + len(GREW), len(bad)))
 sys.exit(1 if bad else 0)

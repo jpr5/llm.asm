@@ -4,3 +4,4 @@
 # 3. Goldens that change take a new version: raise server/exact.version and add
 # a line; never edit an old one.
 0.1 03e33dbade394dc66bf0688cd93717ec46a113caa4f837329697f35fbdb484fa
+0.1 f71096f4adcf054c64d561b466ea7a8fe3b71f203ba925e880c5f61f60735b63

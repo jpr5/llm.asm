@@ -35,7 +35,8 @@ enum {
     REF_Q4_0     = 1,   /* K/2 packed codes (64-weight groups), K/32 fp16 */
     REF_Q4_K     = 2,   /* K/2 packed codes, K/256 16-byte headers        */
     REF_Q6_K     = 3,   /* K/256 GGUF blocks of 210 bytes                 */
-    REF_Q8_0_F32 = 4    /* K int8 codes, then K/32 fp32 scales (v1)       */
+    REF_Q8_0_F32 = 4,   /* K int8 codes, then K/32 fp32 scales (v1)       */
+    REF_MXFP4    = 5    /* K/2 packed codes, then K/32 scale bytes         */
 };
 size_t ref_row_bytes(int wtype, size_t K);
 int    ref_k_ok(int wtype, size_t K);         /* K a multiple of the block */
@@ -52,7 +53,7 @@ void  ref_matvec(int wtype, const uint8_t *W, const float *x, size_t K,
 /* a batch of N tokens, out[n * M + r] */
 void  ref_matmul_batch(int wtype, const uint8_t *W, const float *X, size_t K,
                        size_t M, size_t N, size_t r0, size_t r1, float *out);
-/* a row widened to float (embedding lookup): Q8_0, Q8_0_F32, Q4_0 */
+/* a row widened to float (embedding lookup): Q8_0, Q8_0_F32, Q4_0, Q4_K */
 void  ref_dequant_row(int wtype, const uint8_t *row, size_t K, float *out);
 
 /* ---- elementwise and reductions ---------------------------------------- */
@@ -81,7 +82,25 @@ uint64_t ref_sample(const float *logits, float *probs, size_t n, float temp,
  * with more than one chunk the chunks are merged as docs/EXACT.md states. */
 void  ref_attend_head(const float *q, const float *k, const float *v, size_t n,
                       size_t head_dim, float att_scale, size_t chunk, float *out);
+void  ref_attend_merge(const float *o, size_t stride, const float *ml, size_t nc, size_t head_dim, const float *sink, float *out);
+/* the same over a cache of kind kv (0 binary32, 1 fp16, 2 q8), k and v as computed,
+ * their first row at position lo */
+void  ref_attend_cached(const float *q, const float *k, const float *v, size_t lo, size_t n, size_t head_dim,
+                        float att_scale, size_t chunk, int kv, const float *sink, float *out);
+void  ref_kvq_row(const float *x, size_t n, int8_t *q, float *scale);   /* an 8-bit cache row */
 float ref_att_scale(size_t head_dim);         /* 1 / sqrt(head_dim) */
+
+/* ---- Gemma 4, docs/EXACT.md "Gemma 4" ----------------------------------- */
+void  ref_gelu_mul(float *gate, const float *up, size_t n);
+void  ref_softcap(float *z, size_t n, float cap);
+
+/* ---- gpt-oss, docs/EXACT.md "gpt-oss" ----------------------------------- */
+void  ref_oai_act(float *gate, const float *up, const float *bias_gate, const float *bias_up, size_t n);
+
+/* ---- Mamba-2 (Granite 4.0-H, Nemotron 3), docs/EXACT.md "Mamba-2" ------- */
+void  ref_ssm_dt(float dt, float bias, float A, float *dt_out, float *dA_out);
+void  ref_ssm_head(float *S, const float *x, const float *B, const float *C, float *y,
+                   size_t P, size_t N, float dA, float dt, float D);
 
 /* ---- Gated DeltaNet (Qwen3.5), docs/EXACT.md "Gated DeltaNet" ---------- */
 void  ref_conv4(float *x, float *state, const float *w, size_t n);

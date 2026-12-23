@@ -1,0 +1,642 @@
+#!/usr/bin/env python3
+"""model.py -- whole models by the exact-mode contract (docs/EXACT.md): the
+operations of exact_ref.c in the order the contract gives for each family, on
+the matrices the loader is to make of a GGUF file (scripts/gguf_to_asmbin.py).
+
+Slow and plain: one position at a time, one row at a time. logits(g, ids, n)
+gives the logits after every position; the last len(ids) - n of them are
+generated tokens, which read the Q6_K rows a loader keeps. No engine code is
+used. numpy's binary32 +, -, *, / and sqrt round once, as the contract's fl.
+"""
+import ctypes as C
+import math
+import os
+import subprocess
+import sys
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "../../../scripts"))
+import gguf_to_asmbin as ga  # noqa: E402
+
+F = np.float32
+LIB = None
+Q8_0, Q4_K, Q6_K, MXFP4 = 0, 2, 3, 5                      # exact_ref.h's weight types
+
+
+def load(path=None, build_dir=None, cc="cc"):
+    """exact_ref.c as a library (built into build_dir)."""
+    global LIB
+    if path is None:
+        os.makedirs(build_dir, exist_ok=True)
+        path = os.path.join(build_dir, "libexact_ref.so")
+        subprocess.run([cc, "-std=c99", "-O2", "-Wall", "-ffp-contract=off", "-fno-fast-math", "-shared", "-fPIC",
+                        os.path.join(HERE, "exact_ref.c"), "-lm", "-o", path], check=True)
+    L = C.CDLL(path)
+    p, z, f = C.c_void_p, C.c_size_t, C.c_float
+    for name, res, args in (
+            ("ref_matvec", None, [C.c_int, p, p, z, z, z, p]), ("ref_dequant_row", None, [C.c_int, p, z, p]),
+            ("ref_expf", f, [f]), ("ref_log", C.c_double, [C.c_double]), ("ref_exp", C.c_double, [C.c_double]),
+            ("ref_rope_freqs", None, [p, z, f]), ("ref_rope_cs", None, [p, p, p, z, C.c_uint64]),
+            ("ref_rope_apply", None, [p, p, p, z, z]), ("ref_rmsnorm", None, [p, p, p, z, f]),
+            ("ref_softmax_ml", None, [p, z, p]), ("ref_silu_mul", None, [p, p, z]), ("ref_dot_f32", f, [p, p, z]),
+            ("ref_saxpy", None, [p, p, z, f]), ("ref_att_scale", f, [z]),
+            ("ref_attend_cached", None, [p, p, p, z, z, z, f, z, C.c_int, p, p]),
+            ("ref_oai_act", None, [p, p, p, p, z]), ("ref_gelu_mul", None, [p, p, z]), ("ref_softcap", None, [p, z, f]),
+            ("ref_ssm_dt", None, [f, f, f, p, p]), ("ref_ssm_head", None, [p, p, p, p, p, z, z, f, f, f]),
+            ("ref_conv4", None, [p, p, p, z]), ("ref_dn_head", None, [p, p, p, p, p, f, f]),
+            ("ref_dn_gate", None, [f, f, f, f, p, p]), ("ref_l2norm", None, [p, z, C.c_int, f]),
+            ("ref_sigmoid_mul", None, [p, p, z])):
+        fn = getattr(L, name)
+        fn.restype, fn.argtypes = res, args
+    LIB = L
+
+
+def P(a):
+    return a.ctypes.data
+
+
+def f32(a):
+    return np.ascontiguousarray(a, F)
+
+
+class Matrix:
+    """M rows of K weights: `prompt` = (type, rows) that prompts read, `gen` those that generating reads."""
+
+    def __init__(self, M, K, prompt, gen=None):
+        self.M, self.K, self.prompt, self.gen = M, K, prompt, gen or prompt
+
+    def __call__(self, x, gen=False, r0=0, r1=None):
+        t, rows = self.gen if gen else self.prompt
+        r1 = self.M if r1 is None else r1
+        out = np.zeros(self.M, F)
+        x = f32(x)
+        assert x.shape == (self.K,)
+        LIB.ref_matvec(t, P(rows), P(x), self.K, r0, r1, P(out))
+        return out[r0:r1]
+
+    def row(self, r):
+        t, rows = self.prompt
+        out = np.zeros(self.K, F)
+        LIB.ref_dequant_row(t, P(rows[r]), self.K, P(out))
+        return out
+
+
+def part(m, r0, r1):
+    """Rows r0 .. r1 - 1 of a matrix."""
+    return Matrix(r1 - r0, m.K, (m.prompt[0], m.prompt[1][r0:r1]), (m.gen[0], m.gen[1][r0:r1]))
+
+
+def rmsnorm(x, w, eps):
+    out = np.empty(len(x), F)
+    x, w = f32(x), f32(w)
+    LIB.ref_rmsnorm(P(out), P(x), P(w), len(x), eps)
+    return out
+
+
+def swiglu(gate, up):
+    g, up = f32(gate).copy(), f32(up)
+    LIB.ref_silu_mul(P(g), P(up), len(g))
+    return g
+
+
+class Rope:
+    """The angles' cos and sin by position. inv: binary64 inverse frequencies; scale: on cos and sin."""
+
+    def __init__(self, inv, scale=None, pairs=False):
+        self.inv, self.scale, self.pairs, self.memo = np.ascontiguousarray(inv, np.float64), scale, pairs, {}
+
+    def __call__(self, vec, heads, hd, pos):
+        """vec: heads rows of hd, the first 2 len(inv) values of each rotated."""
+        h = len(self.inv)
+        if pos not in self.memo:
+            c, s = np.empty(h, F), np.empty(h, F)
+            LIB.ref_rope_cs(P(c), P(s), P(self.inv), h, pos)
+            if self.scale is not None:
+                c, s = c * F(self.scale), s * F(self.scale)
+            self.memo[pos] = c, s
+        c, s = self.memo[pos]
+        v = f32(vec).reshape(heads, hd).copy()
+        if self.pairs:                          # llama.cpp's q / k rows: angle i turns values 2 i and 2 i + 1
+            a, b = v[:, 0:2 * h:2].copy(), v[:, 1:2 * h:2].copy()
+            v[:, 0:2 * h:2], v[:, 1:2 * h:2] = a * c - b * s, a * s + b * c
+            return v
+        for r in v:
+            part = r[:2 * h].copy()
+            LIB.ref_rope_apply(P(part), P(c), P(s), 1, 2 * h)
+            r[:2 * h] = part
+        return v
+
+
+def freqs(rot, theta):
+    inv = np.empty(rot // 2, np.float64)
+    LIB.ref_rope_freqs(P(inv), rot, theta)
+    return inv
+
+
+def yarn(inv, theta, factor, orig, rot):
+    """llama.cpp's YaRN (beta 32 and 1) on the inverse frequencies, in binary64; and the factor on cos and sin."""
+    two_pi, s, n = 6.283185307179586, float(factor), rot // 2
+    f = [inv[k] if k < n else inv[k - n] / float(theta) for k in range(rot)]
+    low = max(sum(x >= two_pi * 32.0 / orig for x in f) - 1, 0)
+    high = min(next((k for k, x in enumerate(f) if x <= two_pi / orig), rot), rot - 1)
+    den, out = max(float(high) - float(low), 0.001), []
+    for i in range(n):
+        mix = 1.0 - min(max((i - float(low)) / den, 0.0), 1.0)
+        out.append(((1.0 - mix) / s + mix) * inv[i])
+    m, e = math.frexp(s)
+    m, e = m * 2.0, e - 1
+    z = (m - 1.0) / (m + 1.0)
+    zz, t = z * z, 0.0
+    for k in range(24):
+        t += z / float(2 * k + 1)
+        z *= zz
+    return np.array(out), F(0.1 * (t + t + e * 0.6931471805599453) + 1.0)
+
+
+def attend(q, K, V, scale, kv, lo=0, sink=None):
+    """One query head over the rows K, V of its KV head, the first at position lo."""
+    out = np.empty(len(q), F)
+    q, K, V = f32(q), f32(K), f32(V)
+    LIB.ref_attend_cached(P(q), P(K), P(V), lo, len(K), len(q), scale, 512, kv, None if sink is None else P(sink), P(out))
+    return out
+
+
+class Model:
+    def __init__(self, path, kv=0):
+        self.g = g = ga.GGUF(path)
+        self.kv, self.cache = g.kv, kv
+        self.arch = g.kv["general.architecture"].decode()
+        self.__class__ = {"granitehybrid": Hybrid, "nemotron_h": Hybrid, "nemotron_h_moe": Hybrid, "gemma4": Gemma, "gpt-oss": GptOss}.get(self.arch, Model)
+        self.dim, self.layers = self.k("embedding_length"), self.k("block_count")
+        self.eps = F(self.k("attention.layer_norm_rms_epsilon"))
+        self.setup()
+
+    def k(self, name, default=None):
+        return self.kv.get(self.arch + "." + name, default) if default is not None else self.kv[self.arch + "." + name]
+
+    def has(self, name):
+        return name in self.g.tensors
+
+    def vec(self, name):
+        dims, t, _ = self.g.tensors[name]
+        assert t == 0, name
+        return np.frombuffer(self.g.raw(name, 4 * int(np.prod(dims))).tobytes(), F)
+
+    def raw6(self, name):
+        dims, t, _ = self.g.tensors[name]
+        assert t == 14
+        return np.ascontiguousarray(self.g.raw(name, dims[1] * dims[0] // 256 * 210).reshape(dims[1], -1))
+
+    def mat(self, name, keep=False, only=False, to_q8=False):
+        """The loader's rows of a matrix. keep: generating reads a Q6_K matrix's own rows; only: prompts too;
+        to_q8: a Q4_K one becomes Q8_0 rows for prompts, and with keep generating reads it as Q4_K."""
+        dims, t, off = self.g.tensors[name]
+        K, M = dims[0], int(np.prod(dims[1:]))
+        self.g.tensors[name] = [K, M], t, off   # a stack of experts: one matrix, expert after expert
+        sort = np.ascontiguousarray
+        if t == 39:                             # MXFP4 blocks {scale byte, 16 code bytes}: the codes, then the scales
+            blk = self.g.raw(name, M * K // 32 * 17).reshape(M, K // 32, 17)
+            return Matrix(M, K, (MXFP4, sort(np.concatenate([blk[:, :, 1:].reshape(M, -1), blk[:, :, 0]], axis=1))))
+        rows, wt = ga.rows_for(self.g, name, M, K, q4k_to_q8=to_q8)
+        prompt, own = (wt, sort(rows)), None
+        if t == 14 and (keep or only):
+            own = Q6_K, sort(self.raw6(name))
+        if t == 12 and to_q8 and keep:
+            own = Q4_K, sort(ga.rows_for(self.g, name, M, K)[0])
+        return Matrix(M, K, own if only and own else prompt, own)
+
+    def qkv(self, b):
+        """attn_q, attn_k, attn_v: one matrix to the engine. All Q4_K: Q4_K; else each as Q8_0 rows, and generating
+        reads the file's where all three are Q6_K, or q and k Q4_K beside a Q6_K v."""
+        t = [self.typ(b + "attn_%s.weight" % x) for x in "qkv"]
+        keep = t in ([14, 14, 14], [12, 12, 14])
+        return {x: self.mat(b + "attn_%s.weight" % x, keep, to_q8=t != [12] * 3) for x in "qkv"}
+
+    def pair(self, one, two, keep=True):
+        """Two matrices the engine runs as one (ffn_gate with ffn_up)."""
+        t = [self.typ(one), self.typ(two)]
+        return [self.mat(x, keep and t == [14, 14], to_q8=t != [12, 12]) for x in (one, two)]
+
+    def typ(self, name):
+        return self.g.tensors[name][1]
+
+    # ---- the dense families ----
+    def setup(self):
+        a, L = self.arch, self.layers
+        kvh = self.k("attention.head_count_kv")
+        self.kv_layer = kvh if isinstance(kvh, list) else [kvh] * L       # (0: a hybrid's layer without attention)
+        self.heads, self.kvh = self.k("attention.head_count"), max(self.kv_layer)
+        self.hd = self.k("attention.key_length", self.dim // self.heads)
+        self.scale, self.es, self.ls = LIB.ref_att_scale(self.hd), None, None
+        self.file_eps = self.eps
+        if a in ("granite", "granitehybrid"):
+            self.granite()
+        self.emb = self.mat("token_embd.weight")
+        self.head = self.mat("output.weight" if self.has("output.weight") else "token_embd.weight", only=True)
+        self.norm = self.vec("output_norm.weight")
+        self.ids = self.head.M                  # ids the engine picks from
+        self.rope = self.make_rope()
+        self.L = [self.make_layer(l) for l in range(L)]
+
+    def granite(self):
+        """x = e * es, x += rs * f(x) runs as y = x / rs: y = e * (es / rs), y += f(y), with eps / rs^2 in every
+        RMSNorm; the logits times 1 / ls. Each in binary64, rounded once."""
+        es, rs, ls = (float(self.k(x + "_scale")) for x in ("embedding", "residual", "logit"))
+        self.es, self.ls = F(es / rs), F(1.0 / ls)
+        self.eps = F(float(self.eps) / (rs * rs))
+        self.scale = F(self.k("attention.scale"))
+
+    def make_rope(self):
+        rot, theta, scale = self.k("rope.dimension_count", self.hd), F(self.k("rope.freq_base")), None
+        inv = freqs(rot, theta)
+        for name in ("rope_freqs.weight", "rope_factors_short.weight"):
+            if self.has(name):
+                inv = inv / self.vec(name).astype(np.float64)
+        if self.arch == "phi3" and "phi3.rope.scaling.attn_factor" in self.kv:
+            scale = F(self.k("rope.scaling.attn_factor"))
+        if self.kv.get(self.arch + ".rope.scaling.type") == b"yarn":
+            inv, scale = yarn(inv, theta, F(self.k("rope.scaling.factor")), self.k("rope.scaling.original_context_length"), rot)
+        return Rope(inv, scale, self.arch in ("llama", "granite"))
+
+    def make_layer(self, l):
+        b, n = "blk.%d." % l, {}
+        n["an"], n["fn"] = self.vec(b + "attn_norm.weight"), self.vec(b + "ffn_norm.weight")
+        self.make_attention(n, b)
+        self.make_ffn(n, b)
+        return n
+
+    def make_attention(self, n, b):
+        if self.arch == "phi3":                 # attn_qkv: q, k and v rows
+            m, q, k = self.mat(b + "attn_qkv.weight"), self.heads * self.hd, self.kvh * self.hd
+            n["q"], n["k"], n["v"] = part(m, 0, q), part(m, q, q + k), part(m, q + k, q + 2 * k)
+            n["o"] = self.mat(b + "attn_output.weight")
+            return
+        n.update(self.qkv(b))
+        n["o"] = self.mat(b + "attn_output.weight", True)
+        for x in "qkv":
+            if self.has(b + "attn_%s.bias" % x):
+                n["b" + x] = self.vec(b + "attn_%s.bias" % x)
+        if self.has(b + "attn_q_norm.weight"):
+            n["qn"], n["kn"] = self.vec(b + "attn_q_norm.weight"), self.vec(b + "attn_k_norm.weight")
+
+    def make_ffn(self, n, b):
+        if self.arch == "phi3":                 # ffn_up: gate, then up
+            g = self.mat(b + "ffn_up.weight")
+            n["gate"], n["up"] = part(g, 0, g.M // 2), part(g, g.M // 2, g.M)
+            n["down"] = self.mat(b + "ffn_down.weight")
+            return
+        n["gate"], n["up"] = self.pair(b + "ffn_gate.weight", b + "ffn_up.weight")
+        n["down"] = self.mat(b + "ffn_down.weight", True)
+
+    def attention(self, n, x, st, pos, gen):
+        h = rmsnorm(x, n["an"], self.eps)
+        q, k, v = (n[c](h, gen) for c in "qkv")
+        if "bq" in n:
+            q, k, v = q + n["bq"], k + n["bk"], v + n["bv"]
+        q, k = q.reshape(self.heads, -1), k.reshape(self.kvh, -1)
+        if "qn" in n:
+            q = np.stack([rmsnorm(r, n["qn"], self.eps) for r in q])
+            k = np.stack([rmsnorm(r, n["kn"], self.eps) for r in k])
+        if self.rope:
+            q, k = self.rope(q, self.heads, self.hd, pos), self.rope(k, self.kvh, self.hd, pos)
+        st.append((k, v.reshape(self.kvh, -1)))
+        K, V = np.stack([s[0] for s in st], 1), np.stack([s[1] for s in st], 1)
+        o = [attend(q[i], K[i * self.kvh // self.heads], V[i * self.kvh // self.heads], self.scale, self.cache) for i in range(self.heads)]
+        return n["o"](np.concatenate(o), gen)
+
+    def ffn(self, n, x, gen):
+        h = rmsnorm(x, n["fn"], self.eps)
+        return n["down"](swiglu(n["gate"](h, gen), n["up"](h, gen)), gen)
+
+    def layer(self, l, x, pos, gen):
+        n = self.L[l]
+        x = x + self.attention(n, x, self.state[l], pos, gen)
+        return x + self.ffn(n, x, gen)
+
+    def embed(self, t):
+        x = self.emb.row(t)
+        return x if self.es is None else x * self.es
+
+    def out(self, x):
+        y = self.head(rmsnorm(x, self.norm, self.eps))
+        return y if self.ls is None else y * self.ls
+
+    def start(self):
+        self.pos, self.state = 0, [[] for _ in range(self.layers)]
+
+    def step(self, t, gen=False):
+        """The logits after one more token; gen: a generated one, which reads the Q6_K rows a loader keeps."""
+        x = self.embed(t)
+        for l in range(self.layers):
+            x = self.layer(l, x, self.pos, gen)
+        self.pos += 1
+        return self.out(x)
+
+    def logits(self, ids):
+        """After every token of a prompt."""
+        self.start()
+        return np.stack([self.step(t) for t in ids])
+
+    def greedy(self, ids, n, top=20):
+        """n greedy tokens after a prompt: [(token, ln p, [(id, ln p) of the `top` likeliest])], as a worker's
+        LOGPROBS frames have them."""
+        self.start()
+        for t in ids:
+            z = self.step(t)
+        out = []
+        for i in range(n):
+            t, f = logprobs(z[:self.ids], top)
+            out.append((t, *f))
+            if i + 1 < n:
+                z = self.step(t, True)
+        return out
+
+
+class Hybrid(Model):
+    """Granite 4.0-H: in some layers a Mamba-2 mixer in place of the attention, then the FFN; no RoPE. Nemotron 3
+    Nano: a layer is one block alone, a mixer, attention, or an FFN down (relu(up x)^2), with experts or without."""
+
+    def make_rope(self):
+        return None
+
+    def make_layer(self, l):
+        b, n, nemo = "blk.%d." % l, {"attn": self.kv_layer[l] > 0}, self.arch != "granitehybrid"
+        n["an"] = self.vec(b + "attn_norm.weight")
+        n["ffn"] = self.k("feed_forward_length")[l] > 0 if nemo else True
+        n["mix"] = not n["attn"] and not (nemo and n["ffn"])
+        if n["attn"]:
+            self.make_attention(n, b)
+        if n["mix"]:
+            for x, name in (("cb", "ssm_conv1d.bias"), ("dtb", "ssm_dt.bias"), ("A", "ssm_a"), ("D", "ssm_d"), ("gn", "ssm_norm.weight")):
+                n[x] = self.vec(b + name)
+            n["in"], n["out"] = self.mat(b + "ssm_in.weight"), self.mat(b + "ssm_out.weight")
+            n["taps"] = f32(self.vec(b + "ssm_conv1d.weight").reshape(-1, 4).T)
+        if not nemo:
+            n["fn"] = self.vec(b + "ffn_norm.weight")
+            self.make_ffn(n, b)
+        elif n["ffn"] and self.has(b + "ffn_gate_inp.weight"):
+            n["up"], n["down"] = self.mat(b + "ffn_up_shexp.weight", True), self.mat(b + "ffn_down_shexp.weight", True)
+            n["router"] = self.vec(b + "ffn_gate_inp.weight").reshape(-1, self.dim)
+            n["pb"] = self.vec(b + "exp_probs_b.bias")
+            n["eup"], n["edn"] = self.mat(b + "ffn_up_exps.weight"), self.mat(b + "ffn_down_exps.weight")
+        elif n["ffn"]:
+            n["up"], n["down"] = self.mat(b + "ffn_up.weight", True), self.mat(b + "ffn_down.weight", True)
+        return n
+
+    def layer(self, l, x, pos, gen):
+        n = self.L[l]
+        if n["mix"]:
+            x = x + self.mamba(n, rmsnorm(x, n["an"], self.eps), l)
+        if n["attn"]:
+            x = x + self.attention(n, x, self.state[l], pos, gen)
+        if "fn" in n:
+            return x + self.ffn(n, x, gen)
+        if n["ffn"]:
+            h = rmsnorm(x, n["an"], self.eps)
+            y = n["down"](relu2(n["up"](h, gen)), gen)
+            return x + (self.experts(n, h, y) if "router" in n else y)
+        return x
+
+    def mamba(self, n, h, l):
+        inner, N, H, G = (self.k(x) for x in ("ssm.inner_size", "ssm.state_size", "ssm.time_step_rank", "ssm.group_count"))
+        p, c = inner // H, inner + 2 * G * N
+        if not self.state[l]:
+            self.state[l] = [np.zeros((3, c), F), np.zeros((H, N, p), F)]
+        hist, S = self.state[l]
+        w = n["in"](h)
+        z, xbc, dt = w[:inner].copy(), w[inner:inner + c].copy(), w[inner + c:]
+        LIB.ref_conv4(P(xbc), P(hist), P(n["taps"]), c)
+        xbc = swiglu(xbc + n["cb"], np.ones(c, F))
+        x, B, Cc = xbc[:inner].reshape(H, p).copy(), xbc[inner:inner + G * N].reshape(G, N).copy(), xbc[inner + G * N:].reshape(G, N).copy()
+        y, a, b = np.empty((H, p), F), np.empty(1, F), np.empty(1, F)
+        for i in range(H):
+            g = i // (H // G)
+            LIB.ref_ssm_dt(dt[i], n["dtb"][i], n["A"][i], P(a), P(b))
+            LIB.ref_ssm_head(P(S[i]), P(x[i]), P(B[g]), P(Cc[g]), P(y[i]), p, N, b[0], a[0], n["D"][i])
+        z = swiglu(z, y.reshape(-1)).reshape(G, -1)
+        z = np.concatenate([rmsnorm(z[g], n["gn"].reshape(G, -1)[g], self.file_eps) for g in range(G)])
+        return n["out"](z)
+
+    def experts(self, n, x, shared):
+        """Nemotron's routed experts, then the shared one."""
+        E, k = self.k("expert_count"), self.k("expert_used_count")
+        x = f32(x)
+        l = [LIB.ref_dot_f32(P(f32(r)), P(x), self.dim) for r in n["router"]]
+        p = np.array([1.0 / (LIB.ref_exp(-float(v)) + 1.0) for v in l], F)
+        sel = top_k(p + n["pb"], k)
+        w = p[sel]
+        if self.kv.get(self.arch + ".expert_weights_norm", False):
+            total = F(0)
+            for v in w:
+                total = total + v
+            w = w / max(total, F(6.103515625e-05))
+        w = w * F(self.kv.get(self.arch + ".expert_weights_scale", 1.0))
+        up, dn, ff = n["eup"], n["edn"], n["eup"].M // E
+        acc = np.zeros(self.dim, F)
+        for e, v in sorted(zip(sel, w)):        # by id, not by rank
+            h = relu2(part(up, e * ff, (e + 1) * ff)(x))
+            y = part(dn, e * self.dim, (e + 1) * self.dim)(h)
+            LIB.ref_saxpy(P(acc), P(y), self.dim, v)
+        LIB.ref_saxpy(P(acc), P(f32(shared)), self.dim, 1.0)
+        return acc
+
+
+class Gemma(Model):
+    def setup(self):
+        k = self.k
+        self.heads, self.pat, self.win = k("attention.head_count"), k("attention.sliding_window_pattern"), k("attention.sliding_window")
+        kvh = k("attention.head_count_kv")
+        self.kv_layer = kvh if isinstance(kvh, list) else [kvh] * self.layers
+        self.own = self.layers - self.kv.get("gemma4.attention.shared_kv_layers", 0)       # layers with a KV cache of their own
+        self.hd = [k("attention.key_length_swa") if p else k("attention.key_length") for p in self.pat]
+        ff = self.vec("rope_freqs.weight").astype(np.float64)
+        self.ropes = [Rope(freqs(k("attention.key_length"), F(k("rope.freq_base"))) / ff),
+                      Rope(freqs(k("attention.key_length_swa"), F(k("rope.freq_base_swa"))))]
+        self.emb = self.mat("token_embd.weight")
+        self.head = self.mat("token_embd.weight", only=True)
+        self.norm, self.ids = self.vec("output_norm.weight"), self.head.M
+        self.es, self.cap = np.sqrt(F(self.dim)), F(self.kv.get("gemma4.final_logit_softcapping", 0.0))
+        self.ple = self.kv.get("gemma4.embedding_length_per_layer_input", 0)
+        self.experts_n = self.kv.get("gemma4.expert_count", 0)
+        if self.ple:
+            self.pt, self.pp = self.mat("per_layer_token_embd.weight", to_q8=True), self.mat("per_layer_model_proj.weight", to_q8=True)
+            r2 = np.sqrt(F(2))
+            self.pw = self.vec("per_layer_proj_norm.weight") * (F(1) / r2)
+            r = F(1) / np.sqrt(F(self.dim))
+            self.peps, self.pts = self.eps / (r * r), np.sqrt(F(self.ple)) / r2
+        self.L = [self.make_layer(l) for l in range(self.layers)]
+
+    def make_layer(self, l):
+        b, n = "blk.%d." % l, {}
+        for x, name in (("an", "attn_norm"), ("qn", "attn_q_norm"), ("kn", "attn_k_norm"), ("fn", "ffn_norm"), ("pa", "post_attention_norm"),
+                        ("pf", "post_ffw_norm"), ("os", "layer_output_scale"), ("p1", "post_ffw_norm_1"), ("p2", "pre_ffw_norm_2"),
+                        ("po", "post_ffw_norm_2"), ("pn", "post_norm")):
+            if self.has(b + name + ".weight"):
+                n[x] = self.vec(b + name + ".weight")
+        if l < self.own:
+            names = [x for x in "qkv" if self.has(b + "attn_%s.weight" % x)]
+            t = [self.typ(b + "attn_%s.weight" % x) for x in names]
+            keep = self.pat[l] and t == [12, 12, 14]
+            for x in names:
+                n[x] = self.mat(b + "attn_%s.weight" % x, keep, to_q8=t != [12] * len(t))
+        else:
+            n["q"] = self.mat(b + "attn_q.weight")
+        n["o"] = self.mat(b + "attn_output.weight")
+        n["gate"], n["up"] = self.pair(b + "ffn_gate.weight", b + "ffn_up.weight", False)
+        n["down"] = self.mat(b + "ffn_down.weight", True)
+        if self.ple:
+            n["pg"], n["pj"] = self.mat(b + "inp_gate.weight", to_q8=True), self.mat(b + "proj.weight", to_q8=True)
+        if self.experts_n:
+            n["router"], n["rs"] = self.vec(b + "ffn_gate_inp.weight").reshape(-1, self.dim), self.vec(b + "ffn_gate_inp.scale")
+            n["egu"], n["edn"], n["ds"] = self.mat(b + "ffn_gate_up_exps.weight"), self.mat(b + "ffn_down_exps.weight", to_q8=True), self.vec(b + "ffn_down_exps.scale")
+        return n
+
+    def embed(self, t):
+        x = self.emb.row(t) * self.es
+        if self.ple:                            # the layers' inputs: a projection of x, normed, and the token's own row
+            p = self.pp(x).reshape(self.layers, self.ple)
+            row = (self.pt.row(t) * self.pts).reshape(self.layers, self.ple)
+            self.pin = [rmsnorm(p[l], self.pw, self.peps) + row[l] for l in range(self.layers)]
+        return x
+
+    def layer(self, l, x, pos, gen):
+        n, eps, swa, hd, kvh = self.L[l], self.eps, self.pat[l], self.hd[l], self.kv_layer[l]
+        h, rope = rmsnorm(x, n["an"], eps), self.ropes[bool(swa)]
+        q = rope(np.stack([rmsnorm(r, n["qn"], eps) for r in n["q"](h, gen).reshape(self.heads, hd)]), self.heads, hd, pos)
+        src = l
+        if l < self.own:
+            k = n["k"](h, gen)
+            v = n["v"](h, gen) if "v" in n else k
+            one = np.ones(hd, F)
+            v = np.stack([rmsnorm(r, one, eps) for r in v.reshape(kvh, hd)])
+            k = rope(np.stack([rmsnorm(r, n["kn"], eps) for r in k.reshape(kvh, hd)]), kvh, hd, pos)
+            self.state[l].append((k, v))
+        else:                                   # the last sliding-window layer with a cache, or the last global one
+            src = max(i for i in range(self.own) if bool(self.pat[i]) == bool(swa))
+        lo = max(pos + 1 - self.win, 0) if swa else 0
+        st = self.state[src][lo:]
+        K, V = np.stack([s[0] for s in st], 1), np.stack([s[1] for s in st], 1)
+        o = [attend(q[i], K[i * kvh // self.heads], V[i * kvh // self.heads], F(1), self.cache, lo) for i in range(self.heads)]
+        x = x + rmsnorm(n["o"](np.concatenate(o), gen), n["pa"], eps)
+        h = rmsnorm(x, n["fn"], eps)
+        d = n["down"](gelu(n["gate"](h, gen), n["up"](h, gen)), gen)
+        if self.experts_n:
+            d = rmsnorm(d, n["p1"], eps) + rmsnorm(self.experts(n, x), n["po"], eps)
+        x = x + rmsnorm(d, n["pf"], eps)
+        if self.ple:
+            x = x + rmsnorm(n["pj"](gelu(n["pg"](x), self.pin[l])), n["pn"], eps)
+        return x * n["os"][0]
+
+    def experts(self, n, x):
+        xr = rmsnorm(x, np.ones(self.dim, F), self.eps) * (F(1) / np.sqrt(F(self.dim))) * n["rs"]
+        l = np.array([LIB.ref_dot_f32(P(f32(r)), P(f32(xr)), self.dim) for r in n["router"]], F)
+        sel = top_k(l, self.k("expert_used_count"))
+        w = softmax_ranked(l[sel])
+        xe, E, y = rmsnorm(x, n["p2"], self.eps), self.experts_n, None
+        ff = n["egu"].M // E // 2
+        for e, v in zip(sel, w):                # in rank order
+            gu = part(n["egu"], 2 * e * ff, 2 * (e + 1) * ff)(xe)
+            t = part(n["edn"], e * self.dim, (e + 1) * self.dim)(gelu(gu[:ff], gu[ff:])) * n["ds"][e] * v
+            y = t if y is None else y + t
+        return y
+
+    def out(self, x):
+        z = self.head(rmsnorm(x, self.norm, self.eps))
+        if self.cap:
+            LIB.ref_softcap(P(z), len(z), self.cap)
+        return z
+
+
+class GptOss(Model):
+    def make_rope(self):
+        """YaRN by its correction dimensions (llama.cpp's rope_yarn, ext_factor 1), in binary64."""
+        hd, theta = self.hd, F(self.k("rope.freq_base"))
+        inv = freqs(hd, theta)
+        if self.kv.get("gpt-oss.rope.scaling.type") != b"yarn":
+            return Rope(inv)
+        lt = LIB.ref_log(float(theta))
+        orig = float(self.k("rope.scaling.original_context_length"))
+        corr = lambda b: float(hd) * LIB.ref_log(orig / (float(F(b)) * 6.283185307179586)) / (lt + lt)
+        lo = max(math.floor(corr(self.k("rope.scaling.yarn_beta_fast"))), 0.0)
+        hi = min(math.ceil(corr(self.k("rope.scaling.yarn_beta_slow"))), float(hd - 1))
+        span, s, out = max(hi - lo, 0.001), float(F(self.k("rope.scaling.factor"))), []
+        for i in range(hd // 2):
+            ramp = 1.0 - min(max((i - lo) / span, 0.0), 1.0)
+            out.append(((1.0 - ramp) * (1.0 / s) + ramp) * inv[i])
+        return Rope(np.array(out), F(LIB.ref_log(s) * 0.1 + 1.0))
+
+    def make_layer(self, l):
+        b = "blk.%d." % l
+        n = {"an": self.vec(b + "attn_norm.weight"), "fn": self.vec(b + "ffn_norm.weight" if self.has(b + "ffn_norm.weight") else b + "post_attention_norm.weight")}
+        for x in "qkv":
+            n[x], n["b" + x] = self.mat(b + "attn_%s.weight" % x, to_q8=True), self.vec(b + "attn_%s.bias" % x)
+        n["o"], n["bo"] = self.mat(b + "attn_output.weight", to_q8=True), self.vec(b + "attn_output.bias")
+        n["sink"] = self.vec(b + "attn_sinks.weight")
+        n["router"], n["br"] = self.vec(b + "ffn_gate_inp.weight").reshape(-1, self.dim), self.vec(b + "ffn_gate_inp.bias")
+        for x in ("gate", "up", "down"):
+            n[x] = self.mat(b + "ffn_%s_exps.weight" % x, to_q8=True)
+            n["b" + x] = self.vec(b + "ffn_%s_exps.bias" % x).reshape(self.k("expert_count"), -1)
+        return n
+
+    def layer(self, l, x, pos, gen):
+        n, st = self.L[l], self.state[l]
+        h = rmsnorm(x, n["an"], self.eps)
+        q, k, v = (n[c](h) + n["b" + c] for c in "qkv")
+        st.append((self.rope(k, self.kvh, self.hd, pos), v.reshape(self.kvh, -1)))
+        q = self.rope(q, self.heads, self.hd, pos)
+        lo = max(pos + 1 - self.k("attention.sliding_window"), 0) if l % 2 == 0 else 0
+        K, V = np.stack([s[0] for s in st[lo:]], 1), np.stack([s[1] for s in st[lo:]], 1)
+        o = [attend(q[i], K[i * self.kvh // self.heads], V[i * self.kvh // self.heads], self.scale, self.cache, lo, n["sink"][i:i + 1].copy())
+             for i in range(self.heads)]
+        x = x + (n["o"](np.concatenate(o)) + n["bo"])
+        h = rmsnorm(x, n["fn"], self.eps)
+        r = np.array([LIB.ref_dot_f32(P(f32(w)), P(h), self.dim) for w in n["router"]], F) + n["br"]
+        sel = top_k(r, self.k("expert_used_count"))
+        E, acc = len(r), np.zeros(self.dim, F)
+        ff = n["gate"].M // E
+        for e, w in sorted(zip(sel, softmax_ranked(r[sel]))):       # by id
+            g, u = (f32(part(n[c], e * ff, (e + 1) * ff)(h)).copy() for c in ("gate", "up"))
+            LIB.ref_oai_act(P(g), P(u), P(f32(n["bgate"][e])), P(f32(n["bup"][e])), ff)
+            y = part(n["down"], e * self.dim, (e + 1) * self.dim)(g) + n["bdown"][e]
+            LIB.ref_saxpy(P(acc), P(y), self.dim, w)
+        return x + acc
+
+
+def gelu(gate, up):
+    g, up = f32(gate).copy(), f32(up)
+    LIB.ref_gelu_mul(P(g), P(up), len(g))
+    return g
+
+
+def softmax_ranked(l):
+    """Weights of the chosen experts from their logits, in rank order: (float) exp(l - l_0) in binary64, over their sum."""
+    e, s = [F(LIB.ref_exp(float(v - l[0]))) for v in l], F(0)
+    for v in e:
+        s = s + v
+    return [v / s for v in e]
+
+
+def relu2(x):
+    """max(x, 0)^2, +0 for a zero of either sign."""
+    m = np.where(x > 0, x, F(0))
+    return m * m
+
+
+def top_k(score, k):
+    """The ids of the k largest scores, the lower id first among equals; NaN as -inf."""
+    s = np.where(np.isnan(score), F(-np.inf), score) + F(0)
+    return [int(i) for i in np.argsort(-s, kind="stable")[:k]]
+
+
+def logprobs(z, top):
+    """The likeliest id (the lower of equals), its ln p and those of the `top` likeliest: p of the largest logit by
+    the contract's softmax, its log in binary64; any other's is its logit's distance added to that."""
+    p = z.copy()
+    LIB.ref_softmax_ml(P(p), len(p), None)
+    order = np.argsort(-z, kind="stable")[:max(top, 1)]
+    best, lz = int(order[0]), None
+    lz = LIB.ref_log(float(p[best]))
+    lp = [(int(i), (float(z[i]) - float(z[best])) + lz) for i in order]
+    return best, (lp[0][1], lp[:top])

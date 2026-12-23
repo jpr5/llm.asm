@@ -165,6 +165,14 @@ receipts per model made on the CPU server replayed on each GPU form, and six
 made on each GPU form replayed on the CPU server.  The container's first receipt also waits while the
 server hashes the model file: 1.8 s and 2.0 s there, once per start.
 
+On an L4 (g6.xlarge) and an L40S (g6e.xlarge), the same day: the container's
+engine behind the Go server gave the CPU server's receipts byte for byte except
+`created`, and receipts replayed in both directions (`gpu/vfio/receipt_test.py
+--same`; Qwen3-4B, Qwen3.5-4B, Qwen3-0.6B Q8_0 and Qwen3.5-0.8B on the L4, the two
+small ones on the L40S).  The no-OS images of Qwen3-4B and Qwen3.5-4B, booted
+once on each card, gave the reference answers, 5 of 5 each, and a receipt that
+replays on the image.
+
 Requests run one at a time; the platform's API queues the rest (`queue=`).
 `/v1/rerank` runs on every model with Qwen3's vocabulary (it is made for
 Qwen3-Reranker), `/v1/embeddings` on Qwen3-Embedding alone, which answers
@@ -199,6 +207,12 @@ Qwen3-4B, Qwen3.5-4B, Qwen2.5-3B, Llama-3.2-3B, Mistral-7B and Granite-4.1-8B
 over 16 each; Llama-3.2-1B, Qwen2.5-0.5B, Granite-4.1-3B, Granite-4.2-3B and
 SmolLM2-1.7B over 200 each, and Granite-3.1-2B over 130.  All the same bytes as
 the CPU engine's.
+
+On an L4 and an L40S (December 23, 2026) exact mode was run against the
+[reference answers](../docs/EXACT.md#reference-answers), token by token: the
+files above that have it, and Qwen3-0.6B (Q4_K_M, Q8_0) and Qwen3.5-0.8B
+(Q4_K_M).  All 12 files gave every answer on both cards.  In fast
+mode only Qwen3-4B and Qwen3.5-4B were asked there, one question each.
 
 `docker run --gpus all` with the image `tie build` makes: Qwen2.5-3B,
 Llama-3.2-3B, Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B, exact mode, the same
@@ -347,8 +361,9 @@ server's (the requests of docs/GPU-OPS.md, "Exact mode over HTTP"), ready 2.8 s
 after the engine started; one request each with the three nodes by name and
 with the locked-down options above.  On December 23, the images of Qwen3-4B and
 Qwen3.5-4B as the release's workflow builds them: fast mode by default, and
-with `TIE_EXACT=1` the CPU server's answers, 5 of 5 each.  Not run: an L4 or
-L40S in this form, a host
+with `TIE_EXACT=1` the CPU server's answers, 5 of 5 each.  The published v0.8.4
+images did the same on an L4 (g6.xlarge) and an L40S (g6e.xlarge), and their
+receipts name the reference answers' tokens.  Not run: a host
 with more than one GPU, another driver version (`nvrm.o` has the
 structures of the 580, 595 and 610 series), MIG.  An A100, H100 or T4
 is not supported: the kernel pack is for GA10x and AD10x.

@@ -1943,8 +1943,8 @@ within 0.3% of each other):
 prompt's time and the matrix products 18%; at 512 tokens 23% and 69%. A token
 written after 4,096 takes 75 ms, 89% of it attention (`k_x_attn`).
 
-Not run: `engine=--exact` in `LLM.CFG`; exact mode in the container on an L4 or
-L40S, or with Qwen3.5; other models from an image.
+Not run: `engine=--exact` in `LLM.CFG`.  Every model with exact rows, in the
+container on an A10G, an L4 and an L40S: [gpu/README.md](../gpu/README.md#what-the-images-serve).
 
 How the exact rows map the CPU engines' choices:
 
@@ -2117,8 +2117,36 @@ exact mode, main ee41af20 / these kernels:
 
 The prompt logits equal the x86 CPU engine's: Qwen3-4B's for prompts of 2 to
 4,096 ids and, one token at a time, of 40, 600 and 1,100; Qwen3.5-4B's for 3
-and 1,100 ids and, one token at a time, 40 and 600. Not run on an L4 or an
-L40S yet. At 4,096 tokens attention is still 53% of Qwen3-4B's prompt.
+and 1,100 ids and, one token at a time, 40 and 600. On an L4 and an L40S
+(December 23): both models' for prompts of 7, 40, 600 and 1,200 ids, with the
+eight tokens after them. At 4,096 tokens attention is still 53% of Qwen3-4B's prompt.
+
+### Two programs on one card
+
+On Blackwell a second program on the GPU makes runs hang or, rarely, go wrong
+("The SM120 build", above).  The A10G, the L4 and the L40S don't show it:
+
+| card | runs side by side | hung | not the CPU engine's bytes |
+|---|---|---|---|
+| A10G (g5.2xlarge), Dec 22, 2026 | 240 | 0 | 0 |
+| L4 (g6.xlarge), Dec 23 | 242 | 0 | 0 |
+| L40S (g6e.xlarge), Dec 23 | 121 | 0 | 0 |
+
+Two loops of `tieops`, Qwen3-4B's and Qwen3.5-4B's (Q4_K_M, exact mode), at the
+same time; every run loads its model, reads a prompt and ends, and all its
+logits after the prompt are compared.  On the L4 and the L40S the prompts are 7,
+40, 600 and 1,200 tokens in turn, and eight written tokens are compared too; on
+the A10G they were 40 tokens.  `tests/exact/gpu/share_test.py` runs it:
+
+```sh
+python3 tests/exact/gpu/share_test.py --tieops build/gpu/ops/tieops --cpu build/asm-llm --cpu35 build/asm-llm-qwen35 \
+  Qwen3-4B-Q4_K_M.gguf Qwen3.5-4B-Q4_K_M.gguf
+```
+
+Both models have to fit: at the contexts `tieops` picks by itself these two
+need 22.6 GiB together, an L4 has 22.5, and the second one stops at its start with "no kernel for
+an op" (the message of a failed allocation too).  The test sets 2,048 tokens.
+Fast mode and the container were not run in pairs on the L4 or the L40S.
 
 ### What every exact row keeps
 

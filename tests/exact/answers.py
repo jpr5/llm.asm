@@ -282,7 +282,7 @@ class Server:
         try:
             r = self.chat({"messages": [{"role": "user", "content": "Hi"}], "max_tokens": 1})[1]
         except Refused as e:
-            if "embedding model" not in str(e):
+            if "embeddings only" not in str(e):
                 raise
             r = None                            # the GPU engine: it answers /v1/embeddings alone
         if r:
@@ -305,10 +305,9 @@ class Server:
                 return d, d.get("receipt")
             except urllib.error.HTTPError as e:
                 t = e.read().decode("utf-8", "replace")
-                no = next((k for k in self.asks if k in t), None) if e.code == 400 and "need exact mode" not in t else None
-                if not no:
+                if e.code != 400 or "need exact mode" in t or not any(k in t for k in self.asks):
                     raise Refused("%s: %d %s" % (self.url, e.code, t.strip()[:300]))
-                self.asks.remove(no)
+                self.asks.pop(0)                # log-probabilities first: v0.8.4's GPU container blames the receipt for them
             except OSError as e:
                 raise Refused("%s: %s" % (self.url, e))
 
@@ -544,6 +543,9 @@ def run(a):
             try:
                 s = Local(a, name, m, path)
                 srv = Server(s.url)
+                if not srv.sha256:                  # no receipt names it (the GPU engine on an embedding model)
+                    with open(path, "rb") as f:
+                        srv.sha256 = hashlib.file_digest(f, "sha256").hexdigest()
                 if not same_model(srv, m):
                     raise Refused("%s has sha256 %s, not the reference's file" % (path, srv.sha256))
                 one(srv, name, s.cpu())

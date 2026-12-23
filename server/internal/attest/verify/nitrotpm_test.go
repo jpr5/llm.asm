@@ -2,8 +2,8 @@ package verify
 
 // The nitrotpm path against a software NitroTPM and a test root
 // (attest/nitrotest): the server side (attest.OpenNitroTPM) and the verifier
-// meet end to end, offline. Nothing here ran on, or was recorded on, a real
-// AWS instance; only the pinned root is AWS's.
+// meet end to end, offline. Recordings from a real instance are in
+// nitrotpm_cloud_test.go.
 
 import (
 	"crypto/sha256"

@@ -23,8 +23,8 @@ Google Cloud is built and tested offline, not yet run on a real machine
 ([below](#intel-tdx)). The x86 bare-metal
 image attests on Azure confidential VMs ([below](#the-bare-metal-image)).
 On AWS Graviton, where there are no confidential VMs, AWS's NitroTPM signs
-instead: a weaker claim, built but not yet run on a real machine
-([below](#aws-graviton-nitrotpm)).
+instead: a weaker claim, run and verified on a c7g.large, that the verifier
+accepts only when asked to ([below](#aws-graviton-nitrotpm)).
 
 [What it proves](#what-it-proves) · [Building](#building-an-image-that-attests) · [Running it](#running-it) ·
 [Verifying](#verifying) · [The evidence](#the-evidence) ·
@@ -332,7 +332,7 @@ Confidential VMs are x86-64 only on all three clouds.
 | Google | SEV-SNP: N2D Confidential VM | no: a Google-managed software vTPM | `sev-snp`, as AWS, VCEK from AMD's KDS | **built and run** (n2d-standard-2, us-central1-a) |
 | Azure | TDX: DCesv6/ECesv6 | yes (paravisor in the L1 VM) | | not built: the HCL report holds a TD report, which needs Azure's quote service to become verifiable ([what it would take](#azure)) |
 | Google | TDX: C3 and C4 Confidential VMs | no | `tdx`: TD quote with the measurements in REPORT_DATA | **built and tested offline, not yet run on a real machine** ([Intel TDX](#intel-tdx)) |
-| AWS | none: Graviton, not a confidential VM | no: NitroTPM is the Nitro hypervisor's | `nitrotpm`: a document signed by AWS over the PCRs and the nonce | built, tested offline, **not run on a real machine** ([below](#aws-graviton-nitrotpm)) |
+| AWS | none: Graviton, not a confidential VM | no: NitroTPM is the Nitro hypervisor's | `nitrotpm`: a document signed by AWS over the PCRs and the nonce | **built and run** (c7g.large, us-east-2; [below](#aws-graviton-nitrotpm)) |
 
 Why the report and not the vTPM on AWS and Google: a quote from a vTPM the
 hypervisor runs is signed by a key the cloud controls; Google's AK
@@ -452,8 +452,8 @@ with another report in it. It would need:
 
 ## AWS Graviton (NitroTPM)
 
-Platform `nitrotpm`. **Built and tested offline, not yet run on a real
-machine.** ARM instances have no confidential-computing hardware, so there is no CPU
+Platform `nitrotpm`. Run and verified on one instance type, a c7g.large
+([Tested](#tested)). ARM instances have no confidential-computing hardware, so there is no CPU
 vendor to sign anything. What AWS offers on them is NitroTPM: a TPM that the
 Nitro hypervisor runs, and that hands out *attestation documents* AWS signs.
 
@@ -473,7 +473,7 @@ ask for it by name, `--attest-platform nitrotpm`, and then still opens with a
 warning that says whose word it is.
 
 ```
-AWS Nitro root ─► AWS's CAs ─► signing certificate (short-lived)
+AWS Nitro root ─► AWS's CAs ─► signing certificate (valid three hours)
                               │ signs (ECDSA P-384)
                               ▼
 attestation document  (your nonce, the time, the TPM's SHA-384 PCRs)
@@ -495,7 +495,7 @@ not use it.
   [attestable AMIs](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/attestable-ami.html)
   support `arm64`. Some types have a NitroTPM too small for a document (one is
   [reported for t3](https://github.com/sealzone/nitrotpm#requirements)); the server then stops at start and says
-  so. Avoid T4g until it has been tried.
+  so. T4g has not been tried.
 - An AMI registered with UEFI boot and TPM 2.0. AWS publishes no Linux AMI that
   has it, and it [cannot be added later](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/enable-nitrotpm-support-on-ami.html):
   register a snapshot of a stock image's root volume again.
@@ -506,7 +506,10 @@ not use it.
     --block-device-mappings 'DeviceName=/dev/sda1,Ebs={SnapshotId=snap-…}'
   ```
 - Linux 6.3 or later, whose `/dev/tpmrm0` carries AWS's command. On an older
-  kernel (Amazon Linux 2023 with 6.1) give the container `/dev/tpm0` as well.
+  kernel (Amazon Linux 2023 with 6.1) the server goes to `/dev/tpm0` for it: give
+  the container that device as well, and `--group-add 0`, its group on Ubuntu.
+- `/dev/tpmrm0` open to a group. On a stock Ubuntu image it is root's only;
+  installing `tpm2-tools` makes the `tss` group the command below uses.
 - The TPM's owner password left empty, as AWS delivers it.
 
 **Running it**: the [Azure command](#running-it), on the arm64 image. On ARM
@@ -539,7 +542,7 @@ Without `--attest-platform nitrotpm` it fails on that one check, which says why.
 | it is fresh | it holds the nonce |
 | the measurements | the events replayed from the base give the signed PCR, one of 8 to 15, which software cannot reset |
 | what runs, the TLS key | as for the others |
-| the boot chain | `--pcr N=HEX` pins a SHA-384 PCR: 4 (what the firmware booted), 7 (secure boot), 12 (the kernel command line). Without 4 or 7 a warning says the operating system is not pinned |
+| the boot chain | `--pcr N=HEX` pins a SHA-384 PCR: 4 (what the firmware booted), 7 (secure boot), 12 (the kernel command line of a unified kernel image; zero on Ubuntu, where it pins nothing). Read them on an instance you trust with `tpm2_pcrread sha384:4,7`; they were the same after a reboot, and a new kernel or boot loader changes PCR 4. Without 4 or 7 a warning says the operating system is not pinned |
 
 `--attest-platform P` (repeatable) names the platforms you accept, and no
 other passes then: `azure-sev-snp`, `sev-snp`, `tdx`, `nitrotpm`. Without it
@@ -547,8 +550,7 @@ the first three pass. `--snp-measurement`, `--tdx-measurement` and `--rtmr`
 fail on `nitrotpm` evidence, which has nothing to hold them to.
 
 **Receipts** are signed and checked as on the other platforms. AWS's signing
-certificates are short-lived ([three hours](https://aws.amazon.com/blogs/compute/validating-attestation-documents-produced-by-aws-nitro-enclaves)
-for Nitro Enclaves), so `--receipt` checks them as of the time in the document
+certificates are valid for three hours, so `--receipt` checks them as of the time in the document
 and says so (it needs `--attest-platform nitrotpm` too). That time is AWS's, signed with the rest. `tie-attest offline` goes by
 the clock; for saved evidence give it `--at TIME`.
 
@@ -749,7 +751,25 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   is not the manifest's. The tampered evidence with the genuine digest
   written in failed the replay. Those recordings are the testdata above;
   the evidence format, quote and measurements are unchanged since.
-- `nitrotpm`: **nothing has run on a real AWS instance.** Offline (`go test
+- `nitrotpm` on AWS, c7g.large (Graviton3, 2 vCPU), us-east-2, Ubuntu 24.04
+  arm64 (kernel 7.0) from an AMI registered as [above](#aws-graviton-nitrotpm),
+  December 22, 2026: the image built on the instance with `scripts/tie build
+  --row qwen3-0.6b-q8_0 --form server --attest` (linux/arm64), run with
+  `TIE_ATTEST=1`, `TIE_EXACT=1` and a self-signed `TLS_CERT`, as the container's
+  non-root user with `/dev/tpmrm0` through the `tss` group. The server picked
+  `nitrotpm` by itself. `scripts/tie verify --attest --attest-platform nitrotpm`
+  from a Mac, over https through an SSH tunnel, passed every check against AWS's
+  root, manifest given and PCR 4 and 7 pinned to what `tpm2_pcrread` gave on the
+  instance. Exactly one check failed for each of: the platform not named, another PCR 4 or
+  7, a launch measurement or RTMR pinned, a TLS terminator in between, one bit
+  of the model flipped (it gave the same reference answer). A plain and a
+  streamed receipt verified with their requests; after a container restart the
+  old one failed against the new evidence and the new one against the old, on
+  the key alone. It also verified with `ATTEST_TPM=/dev/tpm0`, and after a reboot with the
+  same pinned PCRs. A document was 4.9 KB and took 0.26 s; no NV index stayed
+  behind. AWS's signing certificate was valid for three hours. Recordings:
+  `testdata/nitrotpm-*`, checked by `TestCloudNitroTPM`.
+- `nitrotpm` offline (`go test
   ./internal/...`), a NitroTPM in software with a certificate chain of its own
   (`internal/attest/nitrotest`), written from AWS's documentation and the
   source of its tool: the server measures, asks and gets a document that
@@ -760,9 +780,7 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   model, a terminator's TLS key, evidence nobody asked for by name. Receipts verify after the certificate has expired and fail against another
   start. The request: both TPM devices, NV indices in use, a busy TPM, one
   too small. With `make test-attest` the PCRs are those of the TCG reference TPM. The built-in
-  root has the fingerprint AWS publishes, and the signature and certificate
-  code accepted a published Nitro Enclaves document that AWS signed in 2023
-  (checked once, not in the tests).
+  root has the fingerprint AWS publishes.
 - The default build (CI job `attest`): no go-tpm, go-sev-guest or
   `internal/attest` symbols (`go tool nm`), no module dependency (`go
   version -m`), static on amd64 and arm64; `TIE_ATTEST=1` refused at
@@ -810,9 +828,9 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   `scripts/tie build FILE.gguf --attest` for a model of your
   own (the row builds above ran); Intel TDX on a real machine (above); AWS eu-west-1, m6a/r6a and larger sizes
   (other launch measurements); Google zones other than us-central1-a;
-  Genoa hosts on AWS and Google Cloud, Turin hosts; the arm64 attest image; a certificate
+  Genoa hosts on AWS and Google Cloud, Turin hosts; a certificate
   signed by a CA (`tie-attest` without `--insecure-tls`); a load balancer
   passing TLS through; Azure DCasv6 and other sizes or regions (other
   launch measurements); `ATTEST_PCR` other than 15 on Azure; draft and Kev
-  events on a real vTPM; `--fetch-certs` against AMD's KDS; `nitrotpm`, and
-  with it the arm64 server, on a real instance.
+  events on a real vTPM; `--fetch-certs` against AMD's KDS; `nitrotpm`
+  on other instance types than c7g.large, on x86-64, and on a kernel before 6.3.

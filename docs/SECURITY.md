@@ -39,7 +39,8 @@ engine, server, build manifest, model and TLS key, so
 an HTTPS connection whose key matches ends in that server; the guest OS
 stays trusted ([ATTESTATION.md](ATTESTATION.md#what-it-proves)). On AWS
 Graviton AWS itself signs the evidence, so the host stays trusted there
-([NitroTPM](ATTESTATION.md#aws-graviton-nitrotpm); not yet run on a real machine).
+([NitroTPM](ATTESTATION.md#aws-graviton-nitrotpm)); the verifier accepts it
+only when asked to.
 
 ## The two servers are not equally protected
 

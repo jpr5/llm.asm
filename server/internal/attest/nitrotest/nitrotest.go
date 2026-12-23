@@ -27,7 +27,7 @@ import (
 )
 
 // Signer is a test root, two CAs below it and a signing certificate that is
-// valid for three hours, as AWS's are for Nitro Enclaves.
+// valid for three hours, as AWS's are.
 type Signer struct {
 	Root   *x509.Certificate
 	Bundle [][]byte // as the document carries it, root first
@@ -337,7 +337,7 @@ func (t *TPM) answer(request []byte) ([]byte, error) {
 // Document is the signed document over nonce and the PCRs as they are.
 func (t *TPM) Document(nonce []byte) ([]byte, error) {
 	d := attest.NitroDocument{
-		ModuleID: "i-0123456789abcdef0-tpm0123456789abcdef", Timestamp: uint64(t.Now.UnixMilli()), Digest: "SHA384",
+		ModuleID: "i-0123456789abcdef0-tpm0000000000000000", Timestamp: uint64(t.Now.UnixMilli()), Digest: "SHA384",
 		PCRs: map[uint32][]byte{}, Certificate: t.Signer.Leaf, CABundle: t.Signer.Bundle, Nonce: nonce,
 	}
 	for i := range t.SHA384 {

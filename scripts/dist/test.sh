@@ -890,7 +890,7 @@ printf 'export\t-\tkev-4b-q8_0.asmbin\t%s\n' "$(printf 'export' | sha256sum | cu
 check "fetch-weights kev: a file without sha256 under an export pin" rc_is 0
 check "fetch-weights kev: that file downloaded at its commit" calls_have "$HF/Qwen/Qwen3.5-4B-Base/resolve/$BASEC/tokenizer_config.json"
 
-reset; goodpins; sed -i "3s/[0-9a-f]*\$/$(printf '%064d' 0)/" "$KP"; fw
+reset; goodpins; sed -i.bak "3s/[0-9a-f]*\$/$(printf '%064d' 0)/" "$KP"; rm -f "$KP.bak"; fw   # (-i.bak: macOS's sed too)
 check "fetch-weights kev: wrong sha256: refused" rc_not0
 check "fetch-weights kev: wrong sha256: no export" [ ! -f "$KW" ]
 

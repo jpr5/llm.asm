@@ -16,7 +16,9 @@
    "finish_reason": "stop",
    "text": "The capital of France is Paris.",
    "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
-   "output": null
+   "prompt_sha256": "b69fb301f68285bb4a87720e1f2f9ed1526b7f25842e29439048fa937aaa996c",
+   "logprobs_sha256": "2b5339cbf060333ccd731001ae4a0f7f527e50fc0d6e48b37e002062a871ef84",
+   "output": [1183, 6333, 1070, 5611, 1117, 6233, 29491]
   },
   "turns": {
    "prompt_tokens": 40,
@@ -24,7 +26,9 @@
    "finish_reason": "stop",
    "text": "13.",
    "text_sha256": "352e15aaca7dcf8dec5093dacd9256df4d66ba8677558e1cbba32c709cadeece",
-   "output": null
+   "prompt_sha256": "e9ad1c90b1b278d8ac681877996bcbfcf08b4f4b39fd0c07f72090141869e802",
+   "logprobs_sha256": "c9a64c5f6db766157929bd089242d36c73f970b41f58b71cf5c4f68cb1e2e24c",
+   "output": [29473, 29508, 29538, 29491]
   },
   "code": {
    "prompt_tokens": 25,
@@ -32,7 +36,9 @@
    "finish_reason": "length",
    "text": "Here is a simple Python function that adds 1 to the input variable `x`.\n\n```python\ndef f(x):\n    return x + 1\n```\n\n",
    "text_sha256": "eb617b2d6aded9689993b4c63c2c468f6e3fa8e42c6cbfbe32bcdbc1170c2563",
-   "output": null
+   "prompt_sha256": "5d561271b6fd35206ef28d24d4172e99f8737034646e26b9ca1f64b87599cb14",
+   "logprobs_sha256": "ff3b2eef2f1430f54dddfb8f582db96fcb78763b062c7491cd01aaaa6b7c1c10",
+   "output": [4771, 1117, 1032, 4356, 22134, 1676, 1137, 14401, 29473, 29508, 1066, 1040, 3555, 8628, 2320, 29512, 10197, 781, 781, 14708, 29600, 18435, 781, 2038, 1053, 29500, 29512, 2097, 781, 3055, 1372, 2086, 1416, 29473, 29508, 781, 14708, 29600, 781, 781]
   },
   "sampled": {
    "prompt_tokens": 26,
@@ -40,7 +46,9 @@
    "finish_reason": "length",
    "text": "In a quaint seaside town, a crab named Clawdette, known for her unique shell patterns, discovered a charming café with a window overlooking the ocean. Every day, she'd watch the world from her favorite",
    "text_sha256": "f41ae56805ace90ef69779ba6cb45af951a12a6ff9fd4e25241d6848b8d1290f",
-   "output": null
+   "prompt_sha256": "610be2d7585f97d5ff77a809775872be3113162997ad8ddea0e40397e1ce060f",
+   "logprobs_sha256": "b30e2096a5d3afe98eb91f9ac4e14d856270b79f99730460632e4c80eecef5b1",
+   "output": [1328, 1032, 1294, 2458, 29211, 1315, 4504, 29493, 1032, 2207, 1143, 5928, 2134, 1835, 29483, 3954, 29493, 3419, 1122, 1327, 5610, 10811, 12301, 29493, 9092, 1032, 26212, 29113, 1163, 1032, 3692, 1522, 14145, 1040, 14761, 29491, 4971, 2138, 29493, 1398, 29510, 29483, 3822, 1040, 2294, 1245, 1327, 7424]
   },
   "long": {
    "prompt_tokens": 1666,
@@ -48,7 +56,9 @@
    "finish_reason": "length",
    "text": "Section 10 mentions 62 hours, as the pump at station 10 ran for 62",
    "text_sha256": "5fe79a6eab9267deca9366217cece9bd4406f299fce78435bd528aca336fc9c6",
-   "output": null
+   "prompt_sha256": "b397b16fec3a41c769af1316922f26aeebcdc73614ffdf21e504695edd768f99",
+   "logprobs_sha256": "d94d4fffbcfa97ea5e0d41e82bf29b2e0511b5b3aaab6f593f56fe2bff392452",
+   "output": [9165, 29473, 29508, 29502, 5266, 1362, 29473, 29552, 29518, 4084, 29493, 1158, 1040, 12816, 1206, 5854, 29473, 29508, 29502, 6359, 1122, 29473, 29552, 29518]
   }
  },
  "engines": [
@@ -58,6 +68,22 @@
    "commit": "c75a6f59 with branch gpu-serve's changes",
    "date": "2026-12-22",
    "compared": "text",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "arm64",
+   "where": "AWS m8g.2xlarge: arm64 · Neoverse V2 (0x41/0xd4f) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4il (features)",
+   "commit": "3d8eee1a",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "x86-64",
+   "where": "AWS m7i.2xlarge: x86-64 · Intel (fam 6 model 143) · avx2 avx512 avx512vnni amx · kernel amx-vnni (features)",
+   "commit": "3d8eee1a",
+   "date": "2026-12-22",
+   "compared": "tokens",
    "answers": ["capital", "turns", "code", "sampled", "long"]
   }
  ]

@@ -1,0 +1,82 @@
+{
+ "family": "phi3",
+ "arithmetic": "tie-exact/0.1",
+ "model": {
+  "repo": "bartowski/microsoft_Phi-4-mini-instruct-GGUF",
+  "revision": "7ff82c2aaa4dde30121698a973765f39be5288c0",
+  "file": "microsoft_Phi-4-mini-instruct-Q4_K_M.gguf",
+  "bytes": 2491874688,
+  "sha256": "01999f17c39cc3074afae5e9c539bc82d45f2dd7faa3917c66cbef76fce8c0c2"
+ },
+ "requests": "chat",
+ "answers": {
+  "capital": {
+   "prompt_tokens": 15,
+   "output_tokens": 7,
+   "finish_reason": "stop",
+   "text": "The capital of France is Paris.",
+   "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
+   "prompt_sha256": "528c26840e9fdda5fff592298091a5a5653765da1c78850b19de419869acf5f3",
+   "logprobs_sha256": "da4de79050ce80bf3cba587ffa1a101c9ecb9d574e6985bb01f9fd07fc34b568",
+   "output": [976, 9029, 328, 10128, 382, 12650, 13]
+  },
+  "turns": {
+   "prompt_tokens": 37,
+   "output_tokens": 2,
+   "finish_reason": "stop",
+   "text": "13.",
+   "text_sha256": "352e15aaca7dcf8dec5093dacd9256df4d66ba8677558e1cbba32c709cadeece",
+   "prompt_sha256": "62a60da987d0a28387fda16a25af2098cc28cc65f7cfea880c61803270f96216",
+   "logprobs_sha256": "84787990b6ce52a7a9ff93ca3dab1cb973c901c91e38bb84f4c936919e7624f0",
+   "output": [1311, 13]
+  },
+  "code": {
+   "prompt_tokens": 18,
+   "output_tokens": 40,
+   "finish_reason": "length",
+   "text": "Certainly! Below is a Python function named `f` that takes an argument `x` and returns `x + 1`.\n\n```python\ndef f(x):\n    return x + 1\n",
+   "text_sha256": "c6162ad2b16320a5c1819b2b779c7aeacfcf8a4cb0fafd5c2f260cde09b82eb8",
+   "prompt_sha256": "48d7c19f12f02b2d3f58d49bd08a5bced4ab5afcb80216bc2d47d66383f3b11f",
+   "logprobs_sha256": "f05d72025e0851def5117ca3b8b7ab0ac6e3d241fa27f6d0a68b9bd8db3885b5",
+   "output": [185334, 0, 35307, 382, 261, 26534, 1114, 11484, 2700, 69, 63, 484, 6948, 448, 10383, 2700, 87, 63, 326, 7377, 2700, 87, 659, 220, 16, 174390, 168394, 29010, 198, 1314, 285, 4061, 1883, 271, 622, 1215, 659, 220, 16, 198]
+  },
+  "sampled": {
+   "prompt_tokens": 20,
+   "output_tokens": 48,
+   "finish_reason": "length",
+   "text": "On a sunny morning, a crab 🦀 named Charlie discovered a cozy café nestled beside the beach, where he was welcomed with warm pastries and a gentle wave of coffee. Charlie soon became the café's favorite customer, delighting in the",
+   "text_sha256": "84c1152d65ac246029113626f7bf3a27d76554754c98b15c9f66d343f26fa083",
+   "prompt_sha256": "2f285cd7c6c4e5796e2c616d8358506e6ad770abb930274cae1ab86f9529b04a",
+   "logprobs_sha256": "dc0a9f43ce41880084f0dd421e088d028654bb9a6faf5ba6927eeec25a46e5b4",
+   "output": [2219, 261, 46726, 8709, 11, 261, 92239, 9552, 99, 222, 11484, 41704, 16988, 261, 45980, 30469, 112281, 49662, 290, 11334, 11, 1919, 501, 673, 48148, 483, 9144, 165311, 326, 261, 25748, 20485, 328, 12525, 13, 41704, 6780, 10288, 290, 30469, 885, 8340, 5989, 11, 20040, 289, 306, 290]
+  },
+  "long": {
+   "prompt_tokens": 1450,
+   "output_tokens": 8,
+   "finish_reason": "stop",
+   "text": "Section 34 mentions 62 hours.",
+   "text_sha256": "bef75bb2f695d8f53db88a790d01db5863675bbf0d741e921601b099c0c3b2b6",
+   "prompt_sha256": "9afcae16578ca03a155d81cdad9ceae8801eb1fc52d1d2a6893581101e4d1de4",
+   "logprobs_sha256": "524ff33ae0fb2118872208703396a3535f0e6c94d2ba24168ac1e0e29312f984",
+   "output": [12311, 220, 3020, 66396, 220, 8947, 5123, 13]
+  }
+ },
+ "engines": [
+  {
+   "kind": "arm64",
+   "where": "AWS m8g.2xlarge: arm64 · Neoverse V2 (0x41/0xd4f) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4il (features)",
+   "commit": "3d8eee1a",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "x86-64",
+   "where": "AWS m7i.2xlarge: x86-64 · Intel (fam 6 model 143) · avx2 avx512 avx512vnni amx · kernel amx-vnni (features)",
+   "commit": "3d8eee1a",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  }
+ ]
+}

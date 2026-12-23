@@ -1,0 +1,82 @@
+{
+ "family": "gemma4",
+ "arithmetic": "tie-exact/0.1",
+ "model": {
+  "repo": "unsloth/gemma-4-E2B-it-GGUF",
+  "revision": "0314792d7f1f7e229411f620751375812bb9faf2",
+  "file": "gemma-4-E2B-it-Q4_K_M.gguf",
+  "bytes": 3106738272,
+  "sha256": "740185b21d22ceb83a11c3aa62ad5842ef32c70f6096d756bbee85a1e4ec34b8"
+ },
+ "requests": "chat",
+ "answers": {
+  "capital": {
+   "prompt_tokens": 21,
+   "output_tokens": 7,
+   "finish_reason": "stop",
+   "text": "The capital of France is Paris.",
+   "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
+   "prompt_sha256": "975e5884ff30361a65aefb319279ed69392d01a3fe938b8d05f7ff9f605e7c1f",
+   "logprobs_sha256": "d4817aa5497628e7c77e6b606107042bbba3130888c5f47a375e6179be789fbb",
+   "output": [818, 5279, 529, 7001, 563, 9079, 236761]
+  },
+  "turns": {
+   "prompt_tokens": 57,
+   "output_tokens": 3,
+   "finish_reason": "stop",
+   "text": "13.",
+   "text_sha256": "352e15aaca7dcf8dec5093dacd9256df4d66ba8677558e1cbba32c709cadeece",
+   "prompt_sha256": "8de4616c7b648cde55a8527c037ad0b82999f20208effd19a694e3275a60f509",
+   "logprobs_sha256": "b7973b821d0a31fc99949daa4e61468f44de5922621b8216c329e8402aa32a64",
+   "output": [236770, 236800, 236761]
+  },
+  "code": {
+   "prompt_tokens": 27,
+   "output_tokens": 40,
+   "finish_reason": "length",
+   "text": "Here are a few ways to write the Python function `f(x)` that adds 1 to `x`, depending on how you want to define it:\n\n### 1. Using a `",
+   "text_sha256": "0af09a58f4436517abfc462f1e7dee2e3f67db820dd2de9cc8f373175f7f39be",
+   "prompt_sha256": "ea85707181a49cf2dae039860fcd1de56d1acb3470f15573557b980161fd8738",
+   "logprobs_sha256": "52342e0dc605a11d7ee73148094dae757158ffbbb6d032862ef8fc00088e3fc4",
+   "output": [8291, 659, 496, 2321, 4861, 531, 4903, 506, 17856, 1292, 2165, 236760, 236769, 236781, 54557, 600, 13586, 236743, 236770, 531, 2165, 236781, 8347, 10167, 580, 1217, 611, 1461, 531, 8540, 625, 236787, 108, 10354, 236743, 236770, 236761, 10352, 496, 2165]
+  },
+  "sampled": {
+   "prompt_tokens": 25,
+   "output_tokens": 48,
+   "finish_reason": "length",
+   "text": "Barnaby the crab, with his bright red shell, secretly admired the patrons sipping lattes at \"The Clam & Bean.\" One day, he bravely scurried onto the patio, hoping to order a tiny, crustacean-sized",
+   "text_sha256": "bed09cf0cfcc8643a94c027c364fd7029c93374ae26a9a7b2656f05e5f1c8a48",
+   "prompt_sha256": "40d67a03d77033af240ee24379d92d21c08ec312fd16ab83428dfcec0b5e4cb7",
+   "logprobs_sha256": "f20640b35f0338617e10ceaecf2cab44b5088ccabb263b557eff93eeb9cdac57",
+   "output": [93429, 5316, 506, 43695, 236764, 607, 914, 7804, 2604, 11411, 236764, 63787, 62876, 506, 56800, 124404, 537, 43101, 657, 623, 818, 1958, 546, 833, 61796, 1781, 3656, 1719, 236764, 668, 145292, 171868, 3610, 8990, 506, 34034, 236764, 18430, 531, 1900, 496, 16383, 236764, 37163, 792, 508, 236772, 21928]
+  },
+  "long": {
+   "prompt_tokens": 1668,
+   "output_tokens": 24,
+   "finish_reason": "length",
+   "text": "Let's scan the list for a duration of 62 hours:\n\n* Section 20: the pump",
+   "text_sha256": "cbb6da6bf4f6017bbf4f8d38f4dcf855bdd49d439472a8574ff7c69e5e3d48f5",
+   "prompt_sha256": "40c14fdf675cefd72704634397d733f7f6d31d78d80dbd7e9ccddec7e2017159",
+   "logprobs_sha256": "94623cbd9ecffddf28603b7a5b96a68556ae565ab993a9a3ba65fc7e8fa79100",
+   "output": [6481, 236789, 236751, 13952, 506, 1694, 573, 496, 12032, 529, 236743, 236825, 236778, 3885, 236787, 108, 236829, 7371, 236743, 236778, 236771, 236787, 506, 9730]
+  }
+ },
+ "engines": [
+  {
+   "kind": "arm64",
+   "where": "AWS m8g.2xlarge: arm64 · Neoverse V2 (0x41/0xd4f) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4il (features)",
+   "commit": "3d8eee1a",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "x86-64",
+   "where": "AWS m7i.2xlarge: x86-64 · Intel (fam 6 model 143) · avx2 avx512 avx512vnni amx · kernel amx-vnni (features)",
+   "commit": "3d8eee1a",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  }
+ ]
+}

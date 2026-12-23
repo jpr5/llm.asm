@@ -1,0 +1,82 @@
+{
+ "family": "gemma4",
+ "arithmetic": "tie-exact/0.1",
+ "model": {
+  "repo": "unsloth/gemma-4-12b-it-GGUF",
+  "revision": "fc034cfff751157913579611efad8462ac1be606",
+  "file": "gemma-4-12b-it-Q4_K_M.gguf",
+  "bytes": 7121861440,
+  "sha256": "0a270ec9fe6b34f4a0d33992b6135117b484ebc4766ab76b51d4ae8c457e4c42"
+ },
+ "requests": "chat",
+ "answers": {
+  "capital": {
+   "prompt_tokens": 25,
+   "output_tokens": 7,
+   "finish_reason": "stop",
+   "text": "The capital of France is Paris.",
+   "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
+   "prompt_sha256": "6e3fa72d79fe8519451df5ec4f31fa6c89fe30371ac51f90c362e44d6659055e",
+   "logprobs_sha256": "1318d74cdf14862750f0d361b22c4192123266485f98245bb3cef7bd7004b2fc",
+   "output": [818, 5279, 529, 7001, 563, 9079, 236761]
+  },
+  "turns": {
+   "prompt_tokens": 61,
+   "output_tokens": 3,
+   "finish_reason": "stop",
+   "text": "13.",
+   "text_sha256": "352e15aaca7dcf8dec5093dacd9256df4d66ba8677558e1cbba32c709cadeece",
+   "prompt_sha256": "7eba95c2ea2425ea468cc38e677743b30ef36f4eaf543fa42a3f9f8f218afec3",
+   "logprobs_sha256": "de71b7ad03d461f65d1bf9c5568ad92a222c46d2c816d962cec5de6f7e1b366a",
+   "output": [236770, 236800, 236761]
+  },
+  "code": {
+   "prompt_tokens": 31,
+   "output_tokens": 24,
+   "finish_reason": "stop",
+   "text": "Here is the completed function:\n\n```python\ndef f(x):\n    return x + 1\n```",
+   "text_sha256": "1040a3db3e5c71660732e280533ef8fa11491ccccd5d04f6273a57abe98e9350",
+   "prompt_sha256": "1a70139ea9ee774f82f16676718e85204d45c6f5128b71630ddb93b3ab9ecd9d",
+   "logprobs_sha256": "3eb4d9dcc7b751eeff0cf737a92d37932698239289dbb923faa7058ff4efd66c",
+   "output": [8291, 563, 506, 7723, 1292, 236787, 108, 2717, 6719, 107, 2063, 517, 236769, 236781, 1473, 107, 140, 2060, 1123, 900, 236743, 236770, 107, 2717]
+  },
+  "sampled": {
+   "prompt_tokens": 29,
+   "output_tokens": 39,
+   "finish_reason": "stop",
+   "text": "The crab scuttled across the sidewalk and squeezed through the front door of the seaside café. He sat on a tiny stool, clicking his claws in rhythm with the espresso machine's hum.",
+   "text_sha256": "6b6a15c64631163daf3107f4202c634fef427bb5668573397be365c0e370e680",
+   "prompt_sha256": "9b24a302eaafa1dfb2adbb8dbe1a02e78bd9212c7b42b743cb50e7d5a8b7af76",
+   "logprobs_sha256": "a8ebd26b99e7308dc2c27d0935e670ad5036111be5af5cbbd172d6cc841fdaad",
+   "output": [818, 43695, 1060, 7775, 991, 3418, 506, 51367, 532, 80120, 1343, 506, 3645, 5232, 529, 506, 77707, 33443, 236761, 1293, 2838, 580, 496, 16383, 67733, 236764, 21679, 914, 89893, 528, 34824, 607, 506, 71164, 5464, 236789, 236751, 2346, 236761]
+  },
+  "long": {
+   "prompt_tokens": 1672,
+   "output_tokens": 10,
+   "finish_reason": "stop",
+   "text": "Section 20 mentions 62 hours.",
+   "text_sha256": "deb104028eed030dcad3cea2d74923ecae3a6a1c2c8dbb3798ca00b677da52b0",
+   "prompt_sha256": "ff70085116b69afc52a87de36c496600d4dd77691bce2efa6642685d7ee63330",
+   "logprobs_sha256": "07c480cc2d7ec814a346eb0f9542933910af296f9e1188626e38bb49bf0c6d89",
+   "output": [11827, 236743, 236778, 236771, 42298, 236743, 236825, 236778, 3885, 236761]
+  }
+ },
+ "engines": [
+  {
+   "kind": "arm64",
+   "where": "AWS m8g.2xlarge: arm64 · Neoverse V2 (0x41/0xd4f) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4il (features)",
+   "commit": "3d8eee1a",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "x86-64",
+   "where": "AWS m7i.2xlarge: x86-64 · Intel (fam 6 model 143) · avx2 avx512 avx512vnni amx · kernel amx-vnni (features)",
+   "commit": "3d8eee1a",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  }
+ ]
+}

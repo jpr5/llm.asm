@@ -125,12 +125,18 @@ def family_state(fam, models):
 def answer_lines(requests, models):
     """version model request state sha256: what a version of the arithmetic
     answers to one request with one model file."""
-    out = []
-    for name, m in models.items():
-        for r in m["answers"]:
-            h = sha(canon([m["model"]["sha256"], requests[m["requests"]][r], m["answers"][r]]))
-            out.append((m["arithmetic"].split("/")[1], name, r, "agreed" if len(confirmed(m, r)) > 1 else "candidate", h))
-    return out
+    return [(m["arithmetic"].split("/")[1], name, r, "agreed" if len(confirmed(m, r)) > 1 else "candidate", answer_hash(requests, m, m["answers"][r], r))
+            for name, m in models.items() for r in m["answers"]]
+
+
+def answer_hash(requests, m, answer, r):
+    return sha(canon([m["model"]["sha256"], requests[m["requests"]][r], answer]))
+
+
+def text_only(answer):
+    """The answer as engines without receipts give it: no token ids, no
+    fingerprint of the prompt, no log-probabilities."""
+    return {k: None if k == "output" else v for k, v in answer.items() if k not in ("prompt_sha256", "logprobs_sha256")}
 
 
 def parse_lock(text):
@@ -189,6 +195,10 @@ def check_errors(families, requests, models, lock, now, base=None):
                        "a new one, answers.py seal" % (k + (v,)))
     for l in base or []:
         if l[0] == v and l[3] == "agreed" and l[4] != (have.get(l[1:3]) or ("", ""))[1]:
+            m = models.get(l[1], {"answers": {}})
+            a = m["answers"].get(l[2], {})
+            if "text" in a and l[4] == answer_hash(requests, m, text_only(a), l[2]):
+                continue                # the same answer, now with its token ids
             bad.append("%s %s: two engines gave the earlier answer under %s, and it has changed or is gone: "
                        "that needs a new version" % (l[1], l[2], v))
     if "." not in v:                    # from the final release on, no family without references

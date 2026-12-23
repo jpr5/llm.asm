@@ -16,7 +16,9 @@
    "finish_reason": "stop",
    "text": "The capital of France is Paris.",
    "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
-   "output": null
+   "prompt_sha256": "665eea727d38ae2ea1190f3a86b75856a1cd367ef70aabfb9f5d88b2058e9297",
+   "logprobs_sha256": "cf68f77332d884984155148adff0c1e5806023378d8760089ec1dc2462839fcc",
+   "output": [785, 6722, 315, 9625, 374, 12095, 13]
   },
   "turns": {
    "prompt_tokens": 58,
@@ -24,7 +26,9 @@
    "finish_reason": "stop",
    "text": "13.",
    "text_sha256": "352e15aaca7dcf8dec5093dacd9256df4d66ba8677558e1cbba32c709cadeece",
-   "output": null
+   "prompt_sha256": "f0667fc7015fca596e78c6413be16539ac72855bf6c9e7a5323cc58fec9fbe48",
+   "logprobs_sha256": "9d908ecfb6b256def8b49a7c504e6c889c4b0e41fe6ce3e01863dd7b61a20aa0",
+   "output": [16, 18, 13]
   },
   "code": {
    "prompt_tokens": 27,
@@ -32,7 +36,9 @@
    "finish_reason": "length",
    "text": "Sure! Here's a simple Python function that adds 1 to the input `x`:\n\n```python\ndef f(x):\n    return x + 1\n```\n\nThis function takes a single",
    "text_sha256": "c8a873cf47e20cce0575f5ec6438e0e0ff7e88448d55dcefe61d31f2cd197693",
-   "output": null
+   "prompt_sha256": "81912859f873e407f314839b37588beb46b19e9cc77c53f513796356b5ac36fd",
+   "logprobs_sha256": "c6485f151407bce3535e0e90f3ae70826f62971a60c4506dde22f462d10307e2",
+   "output": [39814, 0, 5692, 594, 264, 4285, 13027, 729, 429, 11367, 220, 16, 311, 279, 1946, 1565, 87, 63, 1447, 73594, 12669, 198, 750, 282, 2075, 982, 262, 470, 856, 488, 220, 16, 198, 13874, 19324, 1986, 729, 4990, 264, 3175]
   },
   "sampled": {
    "prompt_tokens": 29,
@@ -40,7 +46,9 @@
    "finish_reason": "stop",
    "text": "A crab wandered into a cozy café, curious about the steaming cups of coffee on the counter. As the barista smiled, the crab tapped its claw on the counter, accidentally ordering a latte by mistake.",
    "text_sha256": "472062b67e78d316dde1e7ef8f9887c019afe09be98cf53a71cefa49b7ab59b4",
-   "output": null
+   "prompt_sha256": "6c6e571e1d2a1fb75440a59b265f601bb74bdece16f955037199d843789fd3a0",
+   "logprobs_sha256": "9d7bdebd9265321a09fe5bee871b4018a50c7e2d5e6ae821703825e40b8863ca",
+   "output": [32, 59412, 81194, 1119, 264, 42435, 51950, 11, 22208, 911, 279, 4087, 6469, 25374, 315, 10799, 389, 279, 5546, 13, 1634, 279, 3619, 9087, 30545, 11, 279, 59412, 48423, 1181, 56490, 389, 279, 5546, 11, 32384, 21391, 264, 6844, 665, 553, 16523, 13]
   },
   "long": {
    "prompt_tokens": 1670,
@@ -48,7 +56,9 @@
    "finish_reason": "length",
    "text": "To find which section mentions **62 hours**, we need to scan through the list of sections and look for the one",
    "text_sha256": "494622218b8d2482e168ea0d00c02cd140554ca7067f45f2ca3dbfa8b9931b4a",
-   "output": null
+   "prompt_sha256": "53beaad6f2a9225e7d0f5e1a6b2adce0a5e376713fba618fa5cdb1c2cdb1592d",
+   "logprobs_sha256": "b3ebd144e7a6601b4e4a0e29fffb70740638eb8c01e5cbcb579c0e965494eca1",
+   "output": [1249, 1477, 892, 3772, 33845, 3070, 21, 17, 4115, 97219, 582, 1184, 311, 8569, 1526, 279, 1140, 315, 14158, 323, 1401, 369, 279, 825]
   }
  },
  "engines": [
@@ -66,6 +76,22 @@
    "commit": "c75a6f59 with branch gpu-serve's changes",
    "date": "2026-12-22",
    "compared": "text",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "arm64",
+   "where": "AWS m8g.2xlarge: arm64 · Neoverse V2 (0x41/0xd4f) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4il (features)",
+   "commit": "3d8eee1a",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "x86-64",
+   "where": "AWS m7i.2xlarge: x86-64 · Intel (fam 6 model 143) · avx2 avx512 avx512vnni amx · kernel amx-vnni (features)",
+   "commit": "3d8eee1a",
+   "date": "2026-12-22",
+   "compared": "tokens",
    "answers": ["capital", "turns", "code", "sampled", "long"]
   }
  ]

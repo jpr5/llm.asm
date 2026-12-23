@@ -1,0 +1,82 @@
+{
+ "family": "gptoss",
+ "arithmetic": "tie-exact/0.1",
+ "model": {
+  "repo": "ggml-org/gpt-oss-20b-GGUF",
+  "revision": "41e8a94d15d62070b36cf4553a0250717ecf46b8",
+  "file": "gpt-oss-20b-MXFP4.gguf",
+  "bytes": 12109566624,
+  "sha256": "27cd6c432c7672cb812a92f611cf3ba7bbc35928262bb1e1253ff4ee6ae35901"
+ },
+ "requests": "chat-dated",
+ "answers": {
+  "capital": {
+   "prompt_tokens": 79,
+   "output_tokens": 48,
+   "finish_reason": "length",
+   "text": "The capital of France is Paris.",
+   "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
+   "prompt_sha256": "8d9fd60c59be9df78da47856251d877b3eb5978c5c66b86c6ab258fe9abb0ca6",
+   "logprobs_sha256": "6dd56a7bb6536be2bc96dd0b875f6814144c770d309766ec4cd821b725161064",
+   "output": [200005, 35644, 200008, 976, 1825, 31064, 25, 392, 4827, 382, 290, 9029, 328, 10128, 30, 30985, 306, 1001, 21872, 3692, 2632, 6052, 25, 392, 976, 9029, 328, 10128, 382, 12650, 3692, 21926, 1001, 21872, 13, 200007, 200006, 173781, 200005, 17196, 200008, 976, 9029, 328, 10128, 382, 12650, 13]
+  },
+  "turns": {
+   "prompt_tokens": 112,
+   "output_tokens": 24,
+   "finish_reason": "length",
+   "text": "",
+   "text_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "prompt_sha256": "65afd0250773bc8ae4567178621eb4c9f38827557cc89f20c1bc6f9901e4e730",
+   "logprobs_sha256": "1c7870a4735d52827d14a291bc9fbd42162cfe277228c6998e9480839e2ff699",
+   "output": [200005, 35644, 200008, 976, 1825, 10648, 290, 2613, 9197, 5151, 220, 702, 13, 623, 2613, 9197, 1934, 220, 994, 382, 220, 1311, 13, 3164]
+  },
+  "code": {
+   "prompt_tokens": 82,
+   "output_tokens": 40,
+   "finish_reason": "length",
+   "text": "",
+   "text_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "prompt_sha256": "016f95912e2691eb29ff32abd48f5a2c04bd762bf9f8c302047469c8780dbc59",
+   "logprobs_sha256": "0297dd22b8d7999abc1dd44eabd94c89a5e7c063ed1b9d5bf5d3ab8a2d9e10be",
+   "output": [200005, 35644, 200008, 976, 1825, 5003, 25, 392, 10930, 261, 26534, 1114, 484, 19282, 220, 16, 316, 1215, 364, 271, 1056, 285, 4061, 3127, 2678, 12280, 1682, 261, 1114, 484, 19282, 220, 16, 316, 1215, 13, 52762, 1151, 1023, 1682]
+  },
+  "sampled": {
+   "prompt_tokens": 84,
+   "output_tokens": 48,
+   "finish_reason": "length",
+   "text": "",
+   "text_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "prompt_sha256": "3a9355b77689911e3c4f4a86662bba5018058693585c1b4468f573adf6d92dc6",
+   "logprobs_sha256": "f74b380556f8edba1097202bb66f47c860182be6883d28da1961c7136f62ea4d",
+   "output": [200005, 35644, 200008, 976, 1825, 10648, 261, 1920, 2011, 81632, 4869, 1078, 261, 92239, 326, 261, 30469, 13, 2632, 581, 1309, 316, 10635, 261, 4022, 4869, 483, 9707, 1920, 40536, 13, 1225, 1757, 28726, 261, 92239, 326, 261, 30469, 13, 1416, 665, 413, 12879, 13, 623, 1825, 9289]
+  },
+  "long": {
+   "prompt_tokens": 1514,
+   "output_tokens": 24,
+   "finish_reason": "length",
+   "text": "",
+   "text_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "prompt_sha256": "6f8cf8db7caf4346a349c7143c514f4db7aa467f358b877ff4d787a47babd17b",
+   "logprobs_sha256": "0ceb7eae22fe4e92a7f85a4a888773273179bcf167ddebb3521aebb7719a205e",
+   "output": [200005, 35644, 200008, 2167, 1309, 316, 8420, 290, 1701, 1562, 13, 623, 4928, 25, 392, 34405, 7102, 66396, 220, 8947, 5123, 16842, 2632, 581]
+  }
+ },
+ "engines": [
+  {
+   "kind": "arm64",
+   "where": "AWS m8g.2xlarge: arm64 · Neoverse V2 (0x41/0xd4f) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4il (features)",
+   "commit": "3d8eee1a",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "x86-64",
+   "where": "AWS m7i.2xlarge: x86-64 · Intel (fam 6 model 143) · avx2 avx512 avx512vnni amx · kernel amx-vnni (features)",
+   "commit": "3d8eee1a",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  }
+ ]
+}

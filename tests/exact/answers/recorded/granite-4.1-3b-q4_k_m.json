@@ -1,0 +1,82 @@
+{
+ "family": "granite41",
+ "arithmetic": "tie-exact/0.1",
+ "model": {
+  "repo": "ibm-granite/granite-4.1-3b-GGUF",
+  "revision": "ab4701481089b58a082ef63cc1cee738887293ff",
+  "file": "granite-4.1-3b-Q4_K_M.gguf",
+  "bytes": 2099501664,
+  "sha256": "662b0626cd58f443baea23559b469df6576a81d349649c59413b36a9fb32eb29"
+ },
+ "requests": "chat",
+ "answers": {
+  "capital": {
+   "prompt_tokens": 20,
+   "output_tokens": 7,
+   "finish_reason": "stop",
+   "text": "The capital of France is Paris.",
+   "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
+   "prompt_sha256": "0a5c1379b12863ca7c51c44e1608b92a6b0d2ff93ecb9297877fc06281e9e6f2",
+   "logprobs_sha256": "d4817aa5497628e7c77e6b606107042bbba3130888c5f47a375e6179be789fbb",
+   "output": [791, 6864, 315, 9822, 374, 12366, 13]
+  },
+  "turns": {
+   "prompt_tokens": 52,
+   "output_tokens": 2,
+   "finish_reason": "stop",
+   "text": "13.",
+   "text_sha256": "352e15aaca7dcf8dec5093dacd9256df4d66ba8677558e1cbba32c709cadeece",
+   "prompt_sha256": "e301a9ebd4adefe8fb158c822dd8d6f06ff55a9875303f6679238e6e4bf5ba50",
+   "logprobs_sha256": "bc23f52a65008f6377cb15e39ad8cc9a4e27a4627a82c66cc2a5c6203610ff82",
+   "output": [1032, 13]
+  },
+  "code": {
+   "prompt_tokens": 23,
+   "output_tokens": 29,
+   "finish_reason": "stop",
+   "text": "Here is the implementation of the function that adds 1 to x:\n\n```python\ndef f(x):\n    return x + 1\n```",
+   "text_sha256": "6aa59ee36e8a9319f2456728043d305a529fb91dbef57cdfff64fc22030ae5e9",
+   "prompt_sha256": "e9f5f8625f2907af38c2efafd92e8930c62d65ad23a22b23517c627e1bb87dde",
+   "logprobs_sha256": "72da381a1fdf7ea9fa6df469923b0c4c30031f16967d73d12657f08a3563cef8",
+   "output": [8586, 374, 279, 8292, 315, 279, 734, 430, 11621, 220, 16, 311, 865, 1473, 74694, 12958, 198, 755, 282, 2120, 997, 262, 471, 865, 489, 220, 16, 198, 74694]
+  },
+  "sampled": {
+   "prompt_tokens": 25,
+   "output_tokens": 48,
+   "finish_reason": "length",
+   "text": "A curious crab named Charlie wandered into a cozy café, where he discovered a menu featuring clam chowder and clam cakes, which he couldn't resist trying. After enjoying his meal, Charlie left the café with a full belly and a newfound",
+   "text_sha256": "e2dfb3830b61ebe6006181b298d6bf80782b663b092f5eb06f3dd525a6e795bb",
+   "prompt_sha256": "b4a14c34ccf64eea0809b70a186d60583817f89194f017873deb57c4a3846397",
+   "logprobs_sha256": "355bf4cf04d5ca9169e836112c7e4ff9115a2e13167d6d8a84d362eaa8ccb997",
+   "output": [32, 22999, 60512, 7086, 25972, 82294, 1139, 264, 43535, 53050, 11, 1405, 568, 11352, 264, 5130, 16850, 60610, 523, 363, 1126, 323, 60610, 48669, 11, 902, 568, 7846, 956, 22884, 4560, 13, 4740, 22128, 813, 15496, 11, 25972, 2163, 279, 53050, 449, 264, 2539, 36517, 323, 264, 94621]
+  },
+  "long": {
+   "prompt_tokens": 1455,
+   "output_tokens": 8,
+   "finish_reason": "stop",
+   "text": "Section 26 mentions 62 hours.",
+   "text_sha256": "881c6715ab8e930d93671486200352dbac31e8921acb6ebbad88adae064f3e2d",
+   "prompt_sha256": "f22647c62f34bda0a4d1b3ffc2e93e3213b5e7fde137cd3959d70d15bd0d6f0d",
+   "logprobs_sha256": "32061674bc128a54e4fb9a7d7094f0f3266f1a96303f30f7df5af2ad6f4fa686",
+   "output": [9817, 220, 1627, 34945, 220, 5538, 4207, 13]
+  }
+ },
+ "engines": [
+  {
+   "kind": "arm64",
+   "where": "AWS m8g.2xlarge: arm64 · Neoverse V2 (0x41/0xd4f) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4il (features)",
+   "commit": "3d8eee1a",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "x86-64",
+   "where": "AWS m7i.2xlarge: x86-64 · Intel (fam 6 model 143) · avx2 avx512 avx512vnni amx · kernel amx-vnni (features)",
+   "commit": "3d8eee1a",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  }
+ ]
+}

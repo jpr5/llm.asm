@@ -49,6 +49,10 @@ nobody["m"]["engines"] = []
 later = {"m": model(["arm64", "x86-64"], v="0.2")}
 final = {"m": model(["arm64", "x86-64"], v="1"), "n": dict(model(["arm64", "nvidia"], v="1"), family="g")}
 half = {"m": model(["arm64", "x86-64"], v="1"), "n": dict(model(["x86-64", "nvidia"], None, v="1"), family="g")}
+texts = {"m": model(["x86-64", "nvidia"], None)}
+texts2 = copy.deepcopy(changed)
+for a in two["m"]["answers"].values():
+    a.update(prompt_sha256="p", logprobs_sha256="l")
 L = lambda ms: A.answer_lines(REQ, ms)
 for what, ms, lock, now, base, good in (
         ("as recorded", two, L(two), "0.1", None, True),
@@ -60,6 +64,9 @@ for what, ms, lock, now, base, good in (
         ("an answer taken away with its line", gone, L(gone), "0.1", L(two), False),
         ("a changed answer that only one engine had given", changed1, L(changed1), "0.1", L(one), True),
         ("a second engine agrees", two, L(two), "0.1", L(one), True),
+        ("token ids for an answer that had only its text", two, L(two), "0.1", L(texts), True),
+        ("token ids and another text", texts2, L(texts2), "0.1", L(texts), False),
+        ("token ids taken away", texts, L(texts), "0.1", L(two), False),
         ("a second engine agrees, not sealed", two, L(one), "0.1", None, False),
         ("a line missing", two, L(two)[1:], "0.1", None, False),
         ("a text that is not its hash's", hashed, L(hashed), "0.1", None, False),

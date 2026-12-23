@@ -16,7 +16,9 @@
    "finish_reason": "stop",
    "text": "The capital of France is Paris.",
    "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
-   "output": null
+   "prompt_sha256": "435594adc3f704227aba5d9c10f475fef5fc84eba7eec057cf0f865ca56e5f4b",
+   "logprobs_sha256": "790b5639a3ed02126f75d0155449d5a094b2f41821471072585924ec350ea96a",
+   "output": [760, 6511, 314, 9338, 369, 11751, 13]
   },
   "turns": {
    "prompt_tokens": 58,
@@ -24,7 +26,9 @@
    "finish_reason": "stop",
    "text": "13.",
    "text_sha256": "352e15aaca7dcf8dec5093dacd9256df4d66ba8677558e1cbba32c709cadeece",
-   "output": null
+   "prompt_sha256": "dc6361e5f989648e087e2b20cf7df2cec96e99b9ae6d606cb1ef81ef94df468f",
+   "logprobs_sha256": "04420fac611f75e83e20ec4cb761ac18640b3f6829670cebf360e23e90b0d5de",
+   "output": [16, 18, 13]
   },
   "code": {
    "prompt_tokens": 29,
@@ -32,7 +36,9 @@
    "finish_reason": "stop",
    "text": "```python\ndef f(x):\n    return x + 1\n```",
    "text_sha256": "4a2cbc7458ae29d1ed464fb34428e03694a14854e2274c7f73f839e05348da24",
-   "output": null
+   "prompt_sha256": "8ba2fcc2d818be1f736878269ca780711699c7d5c46aa684a2a7da168930b4de",
+   "logprobs_sha256": "8c0c4f289a88b86473b5cb38095331d2a69bb29db94cb6d814e29bdb59b067af",
+   "output": [71093, 12305, 198, 727, 281, 2007, 1590, 198, 262, 460, 830, 478, 220, 16, 198, 71093]
   },
   "sampled": {
    "prompt_tokens": 29,
@@ -40,7 +46,9 @@
    "finish_reason": "length",
    "text": "A tiny crab scuttled across the wet pavement, hoping to slip inside the café door before the summer heat rose. Instead of finding a seat, he accidentally knocked over a tray of iced coffee, splashing the drink all over his",
    "text_sha256": "e43d7b20da085f0fb61a77c2a5c65ace5d07db0e0b73b6a1c2dd133f53d1918a",
-   "output": null
+   "prompt_sha256": "bf40cd5f88876e5555d9e2542e7b2a86b7555da5229a957e2b23be03500b6760",
+   "logprobs_sha256": "598e23cd435d0224d765867bd006c3a82d7086db34c63b86082a53910d86cc2c",
+   "output": [32, 13280, 57406, 1100, 20192, 806, 3808, 279, 13988, 62170, 11, 15193, 310, 20485, 4613, 279, 50203, 5817, 1518, 279, 7094, 8364, 15537, 13, 11746, 314, 8996, 264, 10407, 11, 551, 31315, 30932, 888, 264, 33540, 314, 220, 7332, 10482, 11, 12145, 18476, 279, 6808, 660, 888, 780]
   },
   "long": {
    "prompt_tokens": 1671,
@@ -48,7 +56,9 @@
    "finish_reason": "length",
    "text": "Based on the text provided, here is the breakdown of the sections mentioning specific hours:\n\n*   **Section 3",
    "text_sha256": "dbba95b3408d54ffe6a79be30d8ba6cb726c73224f70f3323502b1e4bc775650",
-   "output": null
+   "prompt_sha256": "892ae06666cd4b71adec0288d12b98d3b35bbe472868238b0e873f0eaa8ed238",
+   "logprobs_sha256": "9712027de4f7140d51930672dd49620591532e96a4134e9291f8ea5cb2c5da2e",
+   "output": [27775, 383, 279, 1414, 3766, 11, 1532, 369, 279, 29006, 314, 279, 13753, 42820, 3050, 3979, 25, 271, 9, 256, 2972, 9333, 220, 18]
   }
  },
  "engines": [
@@ -66,6 +76,22 @@
    "commit": "c75a6f59 with branch gpu-serve's changes",
    "date": "2026-12-22",
    "compared": "text",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "arm64",
+   "where": "AWS m8g.2xlarge: arm64 · Neoverse V2 (0x41/0xd4f) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4il (features)",
+   "commit": "3d8eee1a",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "x86-64",
+   "where": "AWS m7i.2xlarge: x86-64 · Intel (fam 6 model 143) · avx2 avx512 avx512vnni amx · kernel amx-vnni (features)",
+   "commit": "3d8eee1a",
+   "date": "2026-12-22",
+   "compared": "tokens",
    "answers": ["capital", "turns", "code", "sampled", "long"]
   }
  ]

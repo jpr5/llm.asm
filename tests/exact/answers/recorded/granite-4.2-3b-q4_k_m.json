@@ -1,0 +1,82 @@
+{
+ "family": "granite41",
+ "arithmetic": "tie-exact/0.1",
+ "model": {
+  "repo": "ibm-granite/granite-4.2-3b-GGUF",
+  "revision": "c40945d71cd90f249a56985e8155551a9188dc30",
+  "file": "granite-4.2-3b-Q4_K_M.gguf",
+  "bytes": 2244011552,
+  "sha256": "e0406663965846ae22a403456eb826ccce5f450840491f71952f18a7cb78e7d5"
+ },
+ "requests": "chat",
+ "answers": {
+  "capital": {
+   "prompt_tokens": 27,
+   "output_tokens": 7,
+   "finish_reason": "stop",
+   "text": "The capital of France is Paris.",
+   "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
+   "prompt_sha256": "256198867a2259ef3af18704d8fce0b73b7f17c0662d3afde368e978cb36e3e4",
+   "logprobs_sha256": "c2c4591ad3d27b38594516ae0cf59a8c474e6cc7e9aa1bba87dc00bc6ea5e6f3",
+   "output": [791, 6864, 315, 9822, 374, 12366, 13]
+  },
+  "turns": {
+   "prompt_tokens": 57,
+   "output_tokens": 9,
+   "finish_reason": "stop",
+   "text": "Next prime after 11 is 13.",
+   "text_sha256": "3c5e0c8a598a4e9d1b1605e16a6e77ca45c1a7d53f477a9632dca3339c8a3256",
+   "prompt_sha256": "55eb639d512254d0385c430e916f4ca703082023725ce2f37692b7f0550589f4",
+   "logprobs_sha256": "12cfab07c362adb350c07c6ea008aa2d6233a8f7de937d52807b8717a510eb50",
+   "output": [5971, 10461, 1306, 220, 806, 374, 220, 1032, 13]
+  },
+  "code": {
+   "prompt_tokens": 34,
+   "output_tokens": 40,
+   "finish_reason": "length",
+   "text": "Here's a simple Python function that adds 1 to x:\n\n```python\ndef f(x):\n    return x + 1\n```\n\nThis function takes a number `",
+   "text_sha256": "4550b9772c0131bbe2a8f122093f859e605a8b9185a46ebedee799d9e46ab281",
+   "prompt_sha256": "852987555e6114903c7fbcc631a469a0e4c629b00f4b87d5693030885232b80a",
+   "logprobs_sha256": "c81cd9b26d2e68b97746e66fd1e1970b17a1f0bd3b5d880d14765955f178c5ec",
+   "output": [8586, 596, 264, 4382, 13325, 734, 430, 11621, 220, 16, 311, 865, 25, 198, 198, 74694, 12958, 198, 755, 282, 7, 87, 1680, 198, 262, 471, 865, 489, 220, 16, 198, 74694, 198, 198, 2028, 734, 5097, 264, 1396, 1595]
+  },
+  "sampled": {
+   "prompt_tokens": 32,
+   "output_tokens": 48,
+   "finish_reason": "length",
+   "text": "A crab scuttled into a seaside café, where warm light spilled over sandy floors and the scent of roasted nuts filled the air. There, it shared a crusted crustacean cake with a friendly fish, savoring the moment",
+   "text_sha256": "5af391332edc76be01832b6d6be8813de58eafba601cb4c0220768fbbd2817b4",
+   "prompt_sha256": "7b2c37606976ce40e8f4a5204e6edec8626e42bb14b80c1457178c3e5709b7f6",
+   "logprobs_sha256": "caa73fed2ded0919bdac5dee61de87434274195c8372c7a1cb5c5523fccc15c5",
+   "output": [32, 60512, 1156, 21493, 839, 1139, 264, 93876, 53050, 11, 1405, 8369, 3177, 74125, 927, 68539, 27035, 323, 279, 41466, 315, 54662, 31049, 10409, 279, 3805, 13, 2684, 11, 433, 6222, 264, 1589, 28244, 40712, 580, 276, 19692, 449, 264, 11919, 7795, 11, 274, 3372, 287, 279, 4545]
+  },
+  "long": {
+   "prompt_tokens": 1464,
+   "output_tokens": 24,
+   "finish_reason": "length",
+   "text": "Section 20: the pump at station 10 ran for 62 hours, and its bearing reached 66 degrees.",
+   "text_sha256": "2671d8579f896b4e8327841b0bee91a2847e260de6fdee0a6304d9c0773e9136",
+   "prompt_sha256": "e8484936f34183bd4f31490cd398e0ade5006d0d0f7a37bd1d97c47a2dbf6f95",
+   "logprobs_sha256": "5d1b2dc032ff64b009fdee4ffde1305033810d893bc6fb5bdb7e80436065d9fc",
+   "output": [9817, 220, 508, 25, 279, 14155, 520, 8216, 220, 605, 10837, 369, 220, 5538, 4207, 11, 323, 1202, 18534, 8813, 220, 2287, 12628, 13]
+  }
+ },
+ "engines": [
+  {
+   "kind": "arm64",
+   "where": "AWS m8g.2xlarge: arm64 · Neoverse V2 (0x41/0xd4f) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4il (features)",
+   "commit": "3d8eee1a",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "x86-64",
+   "where": "AWS m7i.2xlarge: x86-64 · Intel (fam 6 model 143) · avx2 avx512 avx512vnni amx · kernel amx-vnni (features)",
+   "commit": "3d8eee1a",
+   "date": "2026-12-22",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  }
+ ]
+}

@@ -204,5 +204,91 @@
     "top_n": 2
    }
   }
+ },
+ "chat-dated": {
+  "capital": {
+   "path": "/v1/chat/completions",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "What is the capital of France? Answer in one sentence."
+     }
+    ],
+    "max_tokens": 48,
+    "temperature": 0,
+    "prompt_date": "2026-12-22"
+   }
+  },
+  "turns": {
+   "path": "/v1/chat/completions",
+   "body": {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are terse."
+     },
+     {
+      "role": "user",
+      "content": "Name a prime above 10."
+     },
+     {
+      "role": "assistant",
+      "content": "11."
+     },
+     {
+      "role": "user",
+      "content": "And the next one? It's 2 a.m., so be quick."
+     }
+    ],
+    "max_tokens": 24,
+    "temperature": 0,
+    "prompt_date": "2026-12-22"
+   }
+  },
+  "code": {
+   "path": "/v1/chat/completions",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Write a Python function that adds 1 to x.\n\n\tdef f(x):\n"
+     }
+    ],
+    "max_tokens": 40,
+    "temperature": 0,
+    "prompt_date": "2026-12-22"
+   }
+  },
+  "sampled": {
+   "path": "/v1/chat/completions",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Tell me a two-sentence story about a crab 🦀 and a café."
+     }
+    ],
+    "max_tokens": 48,
+    "temperature": 0.8,
+    "top_p": 0.9,
+    "seed": 1234,
+    "prompt_date": "2026-12-22"
+   }
+  },
+  "long": {
+   "path": "/v1/chat/completions",
+   "body": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Section 1: the pump at station 7 ran for 5 hours, and its bearing reached 45 degrees. Section 2: the pump at station 1 ran for 8 hours, and its bearing reached 50 degrees. Section 3: the pump at station 8 ran for 11 hours, and its bearing reached 55 degrees. Section 4: the pump at station 2 ran for 14 hours, and its bearing reached 60 degrees. Section 5: the pump at station 9 ran for 17 hours, and its bearing reached 65 degrees. Section 6: the pump at station 3 ran for 20 hours, and its bearing reached 70 degrees. Section 7: the pump at station 10 ran for 23 hours, and its bearing reached 75 degrees. Section 8: the pump at station 4 ran for 26 hours, and its bearing reached 43 degrees. Section 9: the pump at station 11 ran for 29 hours, and its bearing reached 48 degrees. Section 10: the pump at station 5 ran for 32 hours, and its bearing reached 53 degrees. Section 11: the pump at station 12 ran for 35 hours, and its bearing reached 58 degrees. Section 12: the pump at station 6 ran for 38 hours, and its bearing reached 63 degrees. Section 13: the pump at station 0 ran for 41 hours, and its bearing reached 68 degrees. Section 14: the pump at station 7 ran for 44 hours, and its bearing reached 73 degrees. Section 15: the pump at station 1 ran for 47 hours, and its bearing reached 41 degrees. Section 16: the pump at station 8 ran for 50 hours, and its bearing reached 46 degrees. Section 17: the pump at station 2 ran for 53 hours, and its bearing reached 51 degrees. Section 18: the pump at station 9 ran for 56 hours, and its bearing reached 56 degrees. Section 19: the pump at station 3 ran for 59 hours, and its bearing reached 61 degrees. Section 20: the pump at station 10 ran for 62 hours, and its bearing reached 66 degrees. Section 21: the pump at station 4 ran for 65 hours, and its bearing reached 71 degrees. Section 22: the pump at station 11 ran for 68 hours, and its bearing reached 76 degrees. Section 23: the pump at station 5 ran for 71 hours, and its bearing reached 44 degrees. Section 24: the pump at station 12 ran for 74 hours, and its bearing reached 49 degrees. Section 25: the pump at station 6 ran for 77 hours, and its bearing reached 54 degrees. Section 26: the pump at station 0 ran for 80 hours, and its bearing reached 59 degrees. Section 27: the pump at station 7 ran for 83 hours, and its bearing reached 64 degrees. Section 28: the pump at station 1 ran for 86 hours, and its bearing reached 69 degrees. Section 29: the pump at station 8 ran for 89 hours, and its bearing reached 74 degrees. Section 30: the pump at station 2 ran for 92 hours, and its bearing reached 42 degrees. Section 31: the pump at station 9 ran for 95 hours, and its bearing reached 47 degrees. Section 32: the pump at station 3 ran for 98 hours, and its bearing reached 52 degrees. Section 33: the pump at station 10 ran for 101 hours, and its bearing reached 57 degrees. Section 34: the pump at station 4 ran for 104 hours, and its bearing reached 62 degrees. Section 35: the pump at station 11 ran for 107 hours, and its bearing reached 67 degrees. Section 36: the pump at station 5 ran for 110 hours, and its bearing reached 72 degrees. Section 37: the pump at station 12 ran for 113 hours, and its bearing reached 40 degrees. Section 38: the pump at station 6 ran for 116 hours, and its bearing reached 45 degrees. Section 39: the pump at station 0 ran for 119 hours, and its bearing reached 50 degrees. Section 40: the pump at station 7 ran for 122 hours, and its bearing reached 55 degrees. Section 41: the pump at station 1 ran for 125 hours, and its bearing reached 60 degrees. Section 42: the pump at station 8 ran for 128 hours, and its bearing reached 65 degrees. Section 43: the pump at station 2 ran for 131 hours, and its bearing reached 70 degrees. Section 44: the pump at station 9 ran for 134 hours, and its bearing reached 75 degrees. Section 45: the pump at station 3 ran for 137 hours, and its bearing reached 43 degrees. Section 46: the pump at station 10 ran for 140 hours, and its bearing reached 48 degrees. Section 47: the pump at station 4 ran for 143 hours, and its bearing reached 53 degrees. Section 48: the pump at station 11 ran for 146 hours, and its bearing reached 58 degrees. Section 49: the pump at station 5 ran for 149 hours, and its bearing reached 63 degrees. Section 50: the pump at station 12 ran for 152 hours, and its bearing reached 68 degrees. Section 51: the pump at station 6 ran for 155 hours, and its bearing reached 73 degrees. Section 52: the pump at station 0 ran for 158 hours, and its bearing reached 41 degrees. Section 53: the pump at station 7 ran for 161 hours, and its bearing reached 46 degrees. Section 54: the pump at station 1 ran for 164 hours, and its bearing reached 51 degrees. Section 55: the pump at station 8 ran for 167 hours, and its bearing reached 56 degrees. Section 56: the pump at station 2 ran for 170 hours, and its bearing reached 61 degrees. Section 57: the pump at station 9 ran for 173 hours, and its bearing reached 66 degrees. Section 58: the pump at station 3 ran for 176 hours, and its bearing reached 71 degrees. Section 59: the pump at station 10 ran for 179 hours, and its bearing reached 76 degrees. Section 60: the pump at station 4 ran for 182 hours, and its bearing reached 44 degrees.\n\nWhich section mentions 62 hours?"
+     }
+    ],
+    "max_tokens": 24,
+    "temperature": 0,
+    "prompt_date": "2026-12-22"
+   }
+  }
  }
 }

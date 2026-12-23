@@ -43,23 +43,39 @@ EROW OP_LAST_ROW, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, 0, 0, k
 ; ---- the Qwen3.5 numerics family on the file's GGUF blocks (qwen3moe:
 ; weights gguf), exact mode (exact_moe.inc, exact_moe_args.inc): the norms,
 ; FMT_Q8E, argmax and last row serve the dense Qwen3.5 files too
-; (exact_q35_rows.inc); the rest, qwen3moe's alone, under test:
+; (exact_q35_rows.inc); the rest are qwen3moe's, for the GPUs they are proven
+; on (exact_moe_args.inc p_xmr); the Q8_0 embedding, which no file has run on a
+; GPU, stays under test:
 ; Q4_K rows as the file has them, Q6_K rows as their Q8_0 rows made block by
 ; block (the CPU loaders' integer route), a Q4_K embedding by the float
 ; route, the MoE ops' steps; the dense rows' norm, RoPE and attention kernels
-XROW OP_EMBED,  WT_Q4_K, LG, ANY, F35, 0, FMT_F32, PC_ANY, p_x_k256, 0, k_x_embed_q4kg, 72, 0x400, 256, 1, a_x_embed, 0, 0, 0
-XROW OP_EMBED,  WT_Q8_0, LG, ANY, F35, 0, FMT_F32, PC_ANY, p_x_k256, 0, k_x_embed_q80g, 72, 0x400, 256, 1, a_x_embed, 0, 0, 0
+EROW OP_EMBED,  WT_Q4_K, LG, ANY, F35, 0, FMT_F32, PC_ANY, p_x_k256, 0, k_x_embed_q4kg, 72, 0x400, 256, 1, a_x_embed, 0, 0, 0
+EROW OP_EMBED,  WT_Q6_K, LG, ANY, F35, 0, FMT_F32, PC_ANY, p_x_k256, 0, k_x_embed_q6kg, 72, 0x400, 256, 1, a_x_embed, 0, 0, 0
+EROW OP_EMBED,  WT_Q8_0, LG, ANY, F35, 0, FMT_F32, PC_ANY, p_x_k256, 0, k_x_embed_q80g, 72, 0x400, 256, 1, a_x_embed, 0, 0, 0
 EROW OP_NORM,   WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_x_norm_l, 0, k_x_norm_q, 72, 0x400, 32, 1, a_x_norm_lq, 0, 0, 0
 EROW OP_NORM,   WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_norm_l, 0, k_x_norm, 56, 0x400, 32, 1, a_x_norm_l, 0, 0, 0
 EROW OP_NORM,   WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_x_norm_q, 0, k_x_norm_q, 72, 0x400, 32, 1, a_x_norm_q, 0, 0, 0
 EROW OP_NORM,   WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_norm, 0, k_x_norm, 56, 0x400, 32, 1, a_x_norm, 0, 0, 0
 EROW OP_QUANT,  WT_NONE, LA, ANY, F35, FMT_F32, FMT_Q8E, PC_ANY, 0, 0, k_x_quant, 56, 0x400, 256, 1, a_x_quant, 0, 0, 0
-XROW OP_MATMUL, WT_Q4_K, LG, ANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_xwv, 0, k_x_wv_q4kg, 112, 0x400, 128, 1, a_xwv, 0, 0, 0
-XROW OP_MATMUL, WT_Q6_K, LG, ANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_xwv, 0, k_x_wv_q6w, 112, 0x400, 128, 1, a_xwv, 0, 0, 0
-XROW OP_ROPE_KV, WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_att, 0, k_x_rope, 64, 0x400, 32, 1, a_x_rope35, 0, 0, 0
-XROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_att_t, 0, k_x_attn_t, 136, 0xC200, 128, 1, a_x_attn35, 0, 26, 0
-XROW OP_ATTENTION, WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_att, 0, k_x_attn, 128, 0x8000, 128, 1, a_x_attn35, 0, 0, 0
-XROW OP_MOE_ROUTE, WT_F32, LG, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_xmr, 0, k_x_route, 112, 0x400, 128, 1, a_xmr, 0, 0, 0
-XROW OP_MOE_GLU, WT_Q4_K, LG, ANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_xmg, 0, k_x_wv_q4kg, 112, 0x400, 128, 1, x_mg, 0, 0, 0
+EROW OP_MATMUL, WT_Q4_K, LG, MANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_xgm, 0, k_x_gm_q4kg, 248, 0x400, 128, 1, a_xgm, 0, 0, 0
+EROW OP_MATMUL, WT_Q6_K, LG, MANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_xgm6, 0, k_x_cvf_q6kg, 136, 0x400, 128, 1, q_xgm6, 0, 0, 0
+EROW OP_MATMUL, WT_Q4_K, LG, ANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_xwv, 0, k_x_gv_q4kg, 104, 0x400, 128, 1, a_xwv, 0, 0, 0
+EROW OP_MATMUL, WT_Q6_K, LG, ANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_xwv, 0, k_x_gv_q6kg, 136, 0x400, 128, 1, a_xwv, 0, 0, 0
+EROW OP_MATMUL, WT_Q5_K, LG, MANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_xgm6, 0, k_x_cvf_q5kg, 136, 0x400, 128, 1, q_xgm6, 0, 0, 0
+EROW OP_MATMUL, WT_Q5_K, LG, ANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_xwv, 0, k_x_gv_q5kg, 136, 0x400, 128, 1, a_xwv, 0, 0, 0
+EROW OP_ROPE_KV, WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_att, 0, k_x_rope, 64, 0x400, 32, 1, a_x_rope35, 0, 0, 0
+EROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_att_b, 0, k_x_attn_b, 248, 0x18000, 256, 1, a_x_attn_b, 0, 26, 0
+EROW OP_ATTENTION, WT_NONE, LA, ONE, F35, FMT_F32, FMT_F32, PC_ANY, p_x_att_c, 0, k_x_attn_c, 248, 0x2400, 128, 1, a_x_attn_c, 0, 0, 0
+EROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_att_t, 0, k_x_attn_t, 136, 0xC200, 128, 1, a_x_attn35, 0, 26, 0
+EROW OP_ATTENTION, WT_NONE, LA, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x_att, 0, k_x_attn, 128, 0x8000, 128, 1, a_x_attn35, 0, 0, 0
+EROW OP_MOE_ROUTE, WT_F32, LG, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_xmr, 0, k_x_rdots, 136, 0x400, 128, 1, a_xmr, 0, 0, 0
+EROW OP_MOE_GLU, WT_Q4_K, LG, MANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_xmg_grp, 0, k_x_bucket, 48, 0x400, 128, 1, x_mg_grp, 0, 0, 0
+EROW OP_MOE_GLU, WT_Q4_K, LG, ANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_xmg, 0, k_x_gv_q4kg, 104, 0x400, 128, 1, x_mg, 0, 0, 0
 EROW OP_ARGMAX, WT_NONE, LA, ONE, F35, FMT_F32, 0, PC_ANY, 0, 0, k_x_argmax_p1, 32, 0x400, 256, 2, a_x_argmax35, 0, 0, 0
 EROW OP_LAST_ROW, WT_NONE, LA, ONE, F35, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_x_last, 24, 0x400, 256, 1, a_last_row, 0, 0, 0
+; qwen35moe's own, under test: Q8_0 matrices as the exact rows, made in place at
+; load; the shared expert on them and its gate (the rest: exact_q35_rows.inc)
+EROW OP_QUANT,  WT_Q8_0, LQ8, ONE, F35, 0, 0, PC_ANY, p_x35_ip, 0, k_x_ip_q80, 24, 0x2400, 256, 1, a_x35_ip, 0, 0, 0
+EROW OP_FFN_GLU, WT_Q8_0, LQ8, ONE, F35, FMT_Q8E, FMT_Q8E, PC_ANY, p_x35_glu1, 0, k_x_mv_q80, 48, 0x400, 128, 1, a_x35_glu1q8, 0, 0, 0
+EROW OP_FFN_GLU, WT_Q8_0, LQ8, MANY, F35, FMT_Q8E, FMT_Q8E, PC_ANY, p_x35_glub, 0, k_x_mm_q80, 200, 0x400, 128, 1, a_x35_glubq8, 0, 0, 0
+EROW OP_GATE_ADD, WT_F32, LG, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x35_ga, 0, k_x_gate_add, 104, 0x400, 256, 1, a_x35_ga, 0, 0, 0

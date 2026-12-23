@@ -33,6 +33,9 @@
 ; M, R28:R29 the output row, R30 group, R31 lane & 7, R32..R63 loads, R64..
 ; R127 q, R128..R223 temps, R224..R239 out. P1 P2 P3: bits 0, 1, 2 of lane.
 ; ============================================================================
+; A group of 8 runs as two of 4 on the same KV head: c0[0x1b4] = 1 (0: a group of
+; 4), ctaid.x counts them, and c0[0x190] is the KV head stride over their number
+%define XB_ANDN 0x30                    ; LOP3: a & ~b
 %define XB_TILE     0x10000
 %define XB_REC      0x14000
 %ifndef XB_SHC
@@ -594,7 +597,9 @@ k_x_attn_b:
     S_IMAD_I            R23, R31, 16, R23, CTRL_ALU(6)
     S_IADD3_I           R23, R23, XB_TILE, RZ, CTRL_ALU(1)
     ; the K and V heads, the output row, q (row b, head 4 kv + query)
-    S_IMAD_R            R41, R2, R34, RZ, CTRL_ALU(1)
+    S_MOV_C0            R41, 0x1b4, CTRL_ALU(6)
+    S_LOP3_R            R41, R2, R41, XB_ANDN, CTRL_ALU(6)     ; the KV head times CTAs a head
+    S_IMAD_R            R41, R41, R34, RZ, CTRL_ALU(1)
     S_MOV_C0            R10, 0x170, CTRL_ALU(1)
     S_MOV_C0            R11, 0x174, CTRL_ALU(1)
     S_MOV_C0            R12, 0x178, CTRL_ALU(1)
@@ -927,7 +932,9 @@ k_x_attn_c:
     S_MOV_C0            R46, 0x168, CTRL_ALU(1)
     S_MOV_C0            R47, 0x16c, CTRL_ALU(1)
     S_IMAD_I            R44, R2, 512, R31, CTRL_ALU(6)
-    S_IMAD_R            R41, R2, R34, RZ, CTRL_ALU(1)
+    S_MOV_C0            R41, 0x1b4, CTRL_ALU(6)
+    S_LOP3_R            R41, R2, R41, XB_ANDN, CTRL_ALU(6)     ; the KV head times CTAs a head
+    S_IMAD_R            R41, R41, R34, RZ, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R46, R44, 4, R46, CTRL_ALU(5)
     S_IMAD_WIDE_U32_I   R10, R41, 1, R10, CTRL_ALU(2)          ; K head
     S_IMAD_WIDE_U32_I   R12, R41, 1, R12, CTRL_ALU(4)          ; V head

@@ -238,29 +238,30 @@ def t_rope(rng):
 def t_attnb(rng):
     """4 tokens a CTA (k_x_attn35_b); one token, a CTA a chunk (k_x_attn35_c, _m)"""
     k, L, HD, ok = kern(), ref(), 256, True
-    for nkv, start, B in ((1, 0, 4), (2, 30, 3), (1, 97, 5), (1, 510, 4), (1, 1040, 2), (2, 0, 1), (1, 70, 1), (1, 1130, 1)):
-        nh, ms = 4 * nkv, (start + B + 511) // 512 * 512
+    for nkv, start, B, g in ((1, 0, 4, 4), (2, 30, 3, 4), (1, 97, 5, 4), (1, 510, 4, 4), (1, 1040, 2, 4), (2, 0, 1, 4), (1, 70, 1, 4),
+                             (1, 1130, 1, 4), (2, 30, 3, 8), (1, 510, 4, 8), (2, 40, 1, 8), (1, 1130, 1, 8)):
+        nh, ms = g * nkv, (start + B + 511) // 512 * 512
         q, qg = noise(rng, (B, nh, HD), -2, 2), noise(rng, (B, nh, 2, HD), -3, 5)
         kc, vc = noise(rng, (nkv, ms, HD), -2, 2), noise(rng, (nkv, ms, HD), -4, 4)
         mem, CH = xemu.Memory(), ms // 512
         O = mem.zeros(4 * B * nh * HD, 0xA5)
         p = (xemu.Params().q(0x160, O).q(0x168, mem.put(q)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc))
-             .q(0x180, state(mem, start, B)).d(0x188, nh * HD).d(0x18c, nh * HD).d(0x190, ms * HD * 4)
+             .q(0x180, state(mem, start, B)).d(0x188, nh * HD).d(0x18c, nh * HD).d(0x190, ms * HD * 4 * 4 // g).d(0x1b4, g // 4 - 1)
              .f(0x194, 0.0625).d(0x198, 4).d(0x19c, B).q(0x1a0, mem.put(qg)).d(0x1a8, 2 * nh * HD).d(0x1b0, CH)
-             .q(0x1b8, mem.zeros(nkv * CH * 4096, 0xA5)).q(0x1c0, mem.zeros(nkv * CH * 32, 0xA5)))
+             .q(0x1b8, mem.zeros(nh // 4 * CH * 4096, 0xA5)).q(0x1c0, mem.zeros(nh // 4 * CH * 32, 0xA5)))
         if B > 1:
-            k.launch("k_x_attn35_b", (nkv, (B + 3) // 4, 1), 128, p.bytes(), mem, shmem=0x16000)
+            k.launch("k_x_attn35_b", (nh // 4, (B + 3) // 4, 1), 128, p.bytes(), mem, shmem=0x16000)
         else:
-            k.launch("k_x_attn35_c", (nkv, CH, 1), 128, p.bytes(), mem, shmem=0x6000)
-            k.launch("k_x_attn35_m", (nkv, 1, 1), 128, p.bytes(), mem, shmem=0x1000)
+            k.launch("k_x_attn35_c", (nh // 4, CH, 1), 128, p.bytes(), mem, shmem=0x6000)
+            k.launch("k_x_attn35_m", (nh // 4, 1, 1), 128, p.bytes(), mem, shmem=0x1000)
         want = []
         for b in range(B):
             for h in range(nh):
                 n, o = start + b + 1, np.zeros(HD, F)
-                L.ref_attend_head(P(c(q[b, h])), P(c(kc[h // 4, :n])), P(c(vc[h // 4, :n])), n, HD, F(0.0625), 512, P(o))
+                L.ref_attend_head(P(c(q[b, h])), P(c(kc[h // g, :n])), P(c(vc[h // g, :n])), n, HD, F(0.0625), 512, P(o))
                 L.ref_sigmoid_mul(P(o), P(c(qg[b, h, 1])), HD)
                 want.append(o)
-        ok &= xtest.report("attn35 %s nkv=%d start=%d B=%d" % ("b" if B > 1 else "c", nkv, start, B),
+        ok &= xtest.report("attn35 %s nkv=%d group=%d start=%d B=%d" % ("b" if B > 1 else "c", nkv, g, start, B),
                            mem.get(O, F, B * nh * HD), np.concatenate(want))
     return ok
 

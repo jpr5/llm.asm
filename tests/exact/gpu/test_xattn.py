@@ -227,10 +227,11 @@ def t_attnb(rng):
     L, ok = xtest.ref(), True
     scale = np.float32(L.ref_att_scale(HD))
     inc = '%include "exact_kernels.inc"\n%include "exact_attnb.inc"\n'
-    for shc, nkv, B, start, maxseq in [(64, 1, 8, 0, 64), (64, 2, 3, 28, 64), (64, 1, 10, 57, 80), (64, 1, 8, 508, 516),
-                                       (64, 1, 8, 1020, 1100), (1, 1, 2, 1700, 1800)]:
+    for shc, nkv, B, start, maxseq, g in [(64, 1, 8, 0, 64, 4), (64, 2, 3, 28, 64, 4), (64, 1, 10, 57, 80, 4),
+                                          (64, 1, 8, 508, 516, 4), (64, 1, 8, 1020, 1100, 4),
+                                          (1, 1, 2, 1700, 1800, 4), (64, 1, 9, 27, 64, 8), (64, 2, 2, 511, 520, 8)]:
         k = xtest.kernels(("%%define XB_SHC %d\n" % shc) + inc)
-        nh = 4 * nkv
+        nh = g * nkv                                     # (8: two CTAs of 4 a KV head)
         qkvd = (nh + 2 * nkv) * HD
         x = rng.standard_normal((B, qkvd)).astype(np.float32)
         kc = (rng.standard_normal((nkv, maxseq, HD)) * 2).astype(np.float32)
@@ -240,19 +241,19 @@ def t_attnb(rng):
         mem = xemu.Memory()
         O = mem.zeros(B * nh * HD * 4, 0xA5)
         p = (xemu.Params().q(0x160, O).q(0x168, mem.put(x)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc))
-             .q(0x180, state(mem, start, B)).d(0x188, qkvd).d(0x18c, nh * HD).d(0x190, maxseq * HD * 4)
-             .f(0x194, float(scale)).d(0x198, 4).d(0x19c, B))
-        k.launch("k_x_attn_b", (nkv, (B + 7) // 8, 1), 256, p.bytes(), mem, shmem=0x18000)
+             .q(0x180, state(mem, start, B)).d(0x188, qkvd).d(0x18c, nh * HD).d(0x190, maxseq * HD * 4 * 4 // g)
+             .f(0x194, float(scale)).d(0x198, 4).d(0x19c, B).d(0x1b4, g // 4 - 1))
+        k.launch("k_x_attn_b", (nh // 4, (B + 7) // 8, 1), 256, p.bytes(), mem, shmem=0x18000)
         want = np.zeros((B, nh, HD), np.float32)
         for b in range(B):
             n = start + b + 1
             for h in range(nh):
                 q = np.ascontiguousarray(x[b, h * HD:(h + 1) * HD])
                 o = np.zeros(HD, np.float32)
-                L.ref_attend_head(xtest.ptr(q), xtest.ptr(np.ascontiguousarray(kc[h // 4, :n])),
-                                  xtest.ptr(np.ascontiguousarray(vc[h // 4, :n])), n, HD, scale, 512, xtest.ptr(o))
+                L.ref_attend_head(xtest.ptr(q), xtest.ptr(np.ascontiguousarray(kc[h // g, :n])),
+                                  xtest.ptr(np.ascontiguousarray(vc[h // g, :n])), n, HD, scale, 512, xtest.ptr(o))
                 want[b, h] = o
-        ok &= xtest.report("attn_b nkv=%d B=%d start=%d records %d" % (nkv, B, start, shc),
+        ok &= xtest.report("attn_b nkv=%d group=%d B=%d start=%d records %d" % (nkv, g, B, start, shc),
                            mem.get(O, np.float32, B * nh * HD), want.ravel())
     return ok
 
@@ -261,8 +262,9 @@ def t_attnc(rng):
     """one token, a CTA a chunk, and the merge (k_x_attn_c, k_x_attn_m)"""
     k, L, ok = kern(), xtest.ref(), True
     scale = np.float32(L.ref_att_scale(HD))
-    for nkv, start, maxseq in [(2, 0, 1024), (1, 40, 512), (1, 99, 512), (1, 511, 1024), (1, 1236, 2048)]:
-        nh = 4 * nkv
+    for nkv, start, maxseq, g in [(2, 0, 1024, 4), (1, 40, 512, 4), (1, 99, 512, 4), (1, 511, 1024, 4),
+                                  (1, 1236, 2048, 4), (2, 40, 512, 8), (1, 1100, 1536, 8)]:
+        nh = g * nkv                                     # (8: two CTAs of 4 a KV head)
         qkvd, CH, n = (nh + 2 * nkv) * HD, maxseq // 512, start + 1
         x = rng.standard_normal((1, qkvd)).astype(np.float32)
         kc = (rng.standard_normal((nkv, maxseq, HD)) * 2).astype(np.float32)
@@ -270,18 +272,18 @@ def t_attnc(rng):
         mem = xemu.Memory()
         O = mem.zeros(nh * HD * 4, 0xA5)
         p = (xemu.Params().q(0x160, O).q(0x168, mem.put(x)).q(0x170, mem.put(kc)).q(0x178, mem.put(vc))
-             .q(0x180, state(mem, start, 1)).d(0x188, qkvd).d(0x18c, nh * HD).d(0x190, maxseq * HD * 4)
-             .f(0x194, float(scale)).d(0x198, 4).q(0x1a0, mem.zeros(nkv * CH * 2048, 0xA5))
-             .q(0x1a8, mem.zeros(nkv * CH * 32, 0xA5)).d(0x1b0, CH))
-        k.launch("k_x_attn_c", (nkv, CH, 1), 128, p.bytes(), mem, shmem=0x2400)
-        k.launch("k_x_attn_m", (nkv, 1, 1), 128, p.bytes(), mem, shmem=0x1000)
+             .q(0x180, state(mem, start, 1)).d(0x188, qkvd).d(0x18c, nh * HD).d(0x190, maxseq * HD * 4 * 4 // g)
+             .f(0x194, float(scale)).d(0x198, 4).q(0x1a0, mem.zeros(nh // 4 * CH * 2048, 0xA5))
+             .q(0x1a8, mem.zeros(nh // 4 * CH * 32, 0xA5)).d(0x1b0, CH).d(0x1b4, g // 4 - 1))
+        k.launch("k_x_attn_c", (nh // 4, CH, 1), 128, p.bytes(), mem, shmem=0x2400)
+        k.launch("k_x_attn_m", (nh // 4, 1, 1), 128, p.bytes(), mem, shmem=0x1000)
         want = np.zeros((nh, HD), np.float32)
         for h in range(nh):
             q, o = np.ascontiguousarray(x[0, h * HD:(h + 1) * HD]), np.zeros(HD, np.float32)
-            L.ref_attend_head(xtest.ptr(q), xtest.ptr(np.ascontiguousarray(kc[h // 4, :n])),
-                              xtest.ptr(np.ascontiguousarray(vc[h // 4, :n])), n, HD, scale, 512, xtest.ptr(o))
+            L.ref_attend_head(xtest.ptr(q), xtest.ptr(np.ascontiguousarray(kc[h // g, :n])),
+                              xtest.ptr(np.ascontiguousarray(vc[h // g, :n])), n, HD, scale, 512, xtest.ptr(o))
             want[h] = o
-        ok &= xtest.report("attn_c nkv=%d start=%d" % (nkv, start), mem.get(O, np.float32, nh * HD), want.ravel())
+        ok &= xtest.report("attn_c nkv=%d group=%d start=%d" % (nkv, g, start), mem.get(O, np.float32, nh * HD), want.ravel())
     return ok
 
 

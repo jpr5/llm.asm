@@ -3625,11 +3625,11 @@ test-gpu-sm70:
 # (every fixed-latency result and predicate against its first reader on every
 # path, a MOV from c[0x0] 6 cycles; stalls over 11 yield; operand alignment;
 # no wait on a scoreboard set the cycle before), then the emulator tests'
-# cases (test_xmath, test_xrows, test_xattn, test_x35) with every hazard collected, each
-# still checked byte for byte. Fails on any hazard or failed case (needs nasm,
+# cases (test_xmath, test_xrows, test_xattn, test_xmoe, test_x35) with every hazard
+# collected, each still checked byte for byte. Fails on any hazard or failed case (needs nasm,
 # python3 with numpy, cc). EXACT_GPU_AUDIT_OPTS=--static-only: the static
 # pass alone (about a second). Then every exact row's register count against
-# its kernel, and test_x35's binary64 kernel on TIE's emulator, whose
+# its kernel, and test_x35's and test_xmoe's binary64 kernels on TIE's emulator, whose
 # instructions upstream's does not have.
 EXACT_GPU_AUDIT_OPTS ?=
 .PHONY: test-exact-gpu-audit
@@ -3637,6 +3637,7 @@ test-exact-gpu-audit:
 	$(PYTHON) tests/exact/gpu/audit_exact.py $(EXACT_GPU_AUDIT_OPTS)
 	$(PYTHON) tests/exact/gpu/test_xregs.py
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_x35.py gate
+	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_xmoe.py route gate
 # The 128 x 128 prompt GEMMs of the sm86 pack's Ada rows (gpu/bm/kernels/
 # sm86/kq128.inc) on the same emulator: the static pass over their image,
 # then each against upstream's 64 x 128 kernels on the same rows, every
@@ -3731,6 +3732,16 @@ test-exact-gpu-prompts-q35: $(Q35_TARGET)
 .PHONY: test-exact-gpu-prompts-phi3
 test-exact-gpu-prompts-phi3: $(TARGET)
 	sh scripts/gpu/test_exact_prompts.sh phi3
+# The same for Qwen3-30B-A3B's types (synth-q3moe-g4.gguf: experts), with a
+# decode step and a chunk that runs by expert
+.PHONY: test-exact-gpu-prompts-q3moe
+test-exact-gpu-prompts-q3moe: $(Q35_TARGET)
+	sh scripts/gpu/test_exact_prompts.sh q3moe
+# The same for Qwen3.5-35B-A3B's types (synth-q35moe-g4.gguf: the DeltaNet and
+# gated attention with experts, a shared expert and Q8_0 projections)
+.PHONY: test-exact-gpu-prompts-q35moe
+test-exact-gpu-prompts-q35moe: $(Q35_TARGET)
+	sh scripts/gpu/test_exact_prompts.sh q35moe
 # Prompts whose last chunk is one token (512 k + 1 tokens, or any chunk
 # size), Qwen3 and Qwen3.5, fast and exact, as on a GA10x and as on an Ada
 # GPU: tieops on the tracing NVRM; no kernel reads the fused gate|up's int8

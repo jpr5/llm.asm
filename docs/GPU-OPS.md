@@ -534,6 +534,18 @@ for synth-g4-mix (1, 3, 5:4 and 9 tokens) and Qwen's Qwen3-4B Q4_K_M (1
 and 3 tokens, and the standard prompt's ten), and Qwen3-4B's 32 greedy
 tokens are the CPU's.
 
+The pack's attention kernels read heads of 128 values and no q, k, v biases:
+`p_rope_plain` refuses a model with others, so Qwen2 files and 64-wide heads
+find no row and do not start. The same objects also link as a blob (`build/gpu/ops_sm70/tops.blob`),
+the third one in the GPU container's `tie-gpu` (`scripts/gpu/bm.sh
+nvidia-linux`, `BLOB70_*`). `gpu/bm/linux/family.asm` tells the cards apart
+by the driver's answer: `gpu_init` of the sm86 `nvrm.o` stops at step 13 on a
+GPU without a Turing usermode class, before it has mapped anything, and the
+Volta `nvrm.o` (symbols `v70_*`) is tried on it. `make test-gpu-volta` checks
+that path without a card (`gpu/vfio/volta_test.py`): the program linked against
+the tracing NVRM (`trace/link.sh gpu70`), its launches against `tieops`', the
+refusals, and the logits on the emulator.
+
 The state block (and the ids) sits in BAR VRAM on sm70 (`prog.asm`
 STATE_VRAM, set by `ops_sm70.sh`), as upstream's Volta engine mirrors its
 state into VRAM: a prompt chunk's kernels read it from every CTA. A decode

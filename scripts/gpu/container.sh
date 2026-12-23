@@ -18,8 +18,9 @@
 # checks the file's length and CRC32 against gpu/firmware.pins as built.
 # FAMILY nvidia-linux: the worker on NVIDIA's own kernel driver instead
 # (gpu/bm/linux/family.asm), for any Docker or Kubernetes host with that
-# driver and an A10G, L4 or L40S: no firmware, no VFIO, no capability, and
-# the image runs as user 65532. The rest of this comment is VFIO's.
+# driver and an A10G, L4 or L40S, or a V100 (fewer files: gpu/README.md): no
+# firmware, no VFIO, no capability, and the image runs as user 65532. The rest
+# of this comment is VFIO's.
 # On a host without an IOMMU the GPU can read and write all of the host's
 # memory; the worker drives it there only with TIE_GPU_FULL_HOST_ACCESS=1 in
 # the container's environment: for a VM dedicated to TIE only (gpu/README.md).

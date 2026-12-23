@@ -3639,6 +3639,12 @@ test-gpu-receipt:
 test-gpu-sm70:
 	sh scripts/gpu/ops_sm70.sh
 	sh scripts/gpu/check_sm70.sh
+# The GPU container's engine on a V100, without one: its choice of the kernel
+# pack, its refusals, its launches (VOLTA_OPTS="--logits --quick": and the
+# logits, on the SASS emulator)
+.PHONY: test-gpu-volta
+test-gpu-volta:
+	sh scripts/gpu/test_volta.sh $(VOLTA_OPTS)
 # The sm86 exact kernels (gpu/bm/kernels/sm86/exact_*.inc) under upstream's
 # SM86 emulator audit, without a GPU: a static pass over the whole image
 # (every fixed-latency result and predicate against its first reader on every

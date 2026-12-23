@@ -99,17 +99,27 @@ sym() { # ELF BASE_SYMBOL SYMBOL: offset of a symbol of a blob from its base
 # SM count, which it writes before the entry (the stream-K GEMM grids), and
 # the op runtime's probe and mode word (exact mode), its copy of the head's
 # output to the host, the id that ends a turn, and a second GGUF (Qwen4's)
-te=$top/build/gpu/ops/tops.elf
-blobsyms="-DBLOB_TEXT_END=$(sym "$te" ops_entry __tie_text_end) -DBLOB_LOGITS=$(sym "$te" ops_entry logits_va)"
-blobsyms="$blobsyms -DBLOB_VOCAB=$(sym "$te" ops_entry vocab) -DBLOB_TEMP=$(sym "$te" ops_entry temperature)"
-blobsyms="$blobsyms -DBLOB_SMS=$(sym "$te" ops_entry gpu_sm_count) -DBLOB_PROBE=$(sym "$te" ops_entry ops_probe)"
-blobsyms="$blobsyms -DBLOB_MODE=$(sym "$te" ops_entry ops_mode) -DBLOB_DUMP=$(sym "$te" ops_entry ops_dump_logits)"
-blobsyms="$blobsyms -DBLOB_IMEND=$(sym "$te" ops_entry tok_im_end) -DBLOB_PLE=$(sym "$te" ops_entry ops_ple_base)"
-blobsyms="$blobsyms -DBLOB_PLE_SIZE=$(sym "$te" ops_entry ops_ple_size)"
+opsyms() { # PREFIX ELF: the op runtime's, as nasm definitions
+	for _s in TEXT_END:__tie_text_end LOGITS:logits_va VOCAB:vocab TEMP:temperature SMS:gpu_sm_count PROBE:ops_probe \
+		MODE:ops_mode DUMP:ops_dump_logits IMEND:tok_im_end PLE:ops_ple_base PLE_SIZE:ops_ple_size; do
+		_o=$(sym "$2" ops_entry "${_s#*:}") || exit 1
+		printf ' -D%s_%s=%s' "$1" "${_s%%:*}" "$_o"
+	done
+}
+blobsyms=$(opsyms BLOB "$top/build/gpu/ops/tops.elf")
 qe=$out/q35.elf
 blobsyms="$blobsyms -DBLOB2_TEXT_END=$(sym "$qe" bm_qwen35_entry __tie_text_end) -DBLOB2_LOGITS=$(sym "$qe" bm_qwen35_entry logits)"
 blobsyms="$blobsyms -DBLOB2_VOCAB=$(sym "$qe" bm_qwen35_entry vocab) -DBLOB2_TEMP=$(sym "$qe" bm_qwen35_entry temperature)"
 blobsyms="$blobsyms -DBLOB2_SMS=$(sym "$qe" bm_qwen35_entry gpu_sm_count)"
+# on NVIDIA's own driver a Volta GPU (Tesla V100) too: the op runtime with the
+# sm70 pack, a third blob, which the engine takes when the family says so
+if [ "$dir" = linux ]; then
+	sh "$top/scripts/gpu/ops_sm70.sh" > "$out/ops_sm70.log"
+	cp "$top/build/gpu/ops_sm70/tops.blob" "$out/tops70.blob"
+	blobsyms="$blobsyms -DBLOB70_FILE='$out/tops70.blob'$(opsyms BLOB70 "$top/build/gpu/ops_sm70/tops.elf")"
+	# upstream's Volta driver code beside the other one: its symbols v70_*
+	objcopy --prefix-symbols=v70_ "$top/build/gpu/ops_sm70-src/00-engine/kernels/sm70/dense/build/nvrm.o" "$out/nvrm_v70.o"
+fi
 
 # 2. the family adapter
 famflags=

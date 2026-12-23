@@ -30,7 +30,8 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
       disk (scripts/gpu/container.sh): the Go server in front, as in the CPU
       images, and the same GPU engine as its worker, a Linux program that
       runs on NVIDIA's own kernel driver (FAMILY nvidia-linux: A10G, L4,
-      L40S; docker run --gpus all) or drives the GPU itself through VFIO
+      L40S, and a V100 for some files, which the build says; docker run
+      --gpus all) or drives the GPU itself through VFIO
       (nvidia-ga10x, nvidia-ad10x), with no NVIDIA kernel driver, the host
       mounting NVIDIA's firmware read-only (gpu/README.md). The same GGUFs as
       the disk; the model is one file in the image (no parts, no FAT32 limit).
@@ -794,6 +795,16 @@ def gpu_check(report, disk=True):
     return engine
 
 
+def gpu_volta(report):
+    """What the nvidia-linux container does with this file on a V100: its
+    kernels (gpu/bm/kernels/sm70) are fewer than the A10G's. The engine
+    decides at its start; this says it at the build."""
+    arch, types = report["architecture"], set(report["tensor_types"])
+    if arch not in ("qwen3", "llama") or types - {"F32", "Q4_K", "Q6_K"} or report.get("head_dim") != 128:
+        return "does not start (its kernels run Q4_K_M files of Qwen3, and of Llama and Mistral in fast mode)"
+    return "fast and exact mode" if arch == "qwen3" else "fast mode only"
+
+
 def gpu_firmware_pin():
     pins = os.path.join(REPO, "gpu", "firmware.pins")
     fw = {}
@@ -873,6 +884,8 @@ def build_gpu_container(rowname, fams, weights, m, out, env, model_name, engine,
         say("+ sh scripts/gpu/container.sh %s %s" % (fam, tag))
         if subprocess.run(["sh", os.path.join(REPO, "scripts", "gpu", "container.sh"), fam, tag], env=e).returncode:
             raise Refused("scripts/gpu/container.sh %s failed" % fam)
+        if fam == GPU_LINUX and m.get("check"):
+            say("# on a V100 (NVIDIA's driver 580): " + gpu_volta(m["check"]))
         made.append((fam, tag))
     return made
 

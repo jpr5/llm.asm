@@ -12,7 +12,10 @@ default rel
 %define QE_HOST_ALLOC   248             ; bm_env (gpu/bm/engine.asm)
 
 extern fam_dma, g_env
-global sys_mmap_anon, str_len, sys_write_all, gpu_dma_copy, gpu_sm_count
+global sys_mmap_anon, str_len, sys_write_all, gpu_dma_copy
+%ifndef PACK_SM_COUNT                   ; (the sm70 pack has its own)
+global gpu_sm_count
+%endif
 
 section .text
 ; sys_mmap_anon(rdi = bytes) -> zeroed pages, or -12 (keeps every register
@@ -45,6 +48,8 @@ sys_write_all:
 gpu_dma_copy:
     jmp fam_dma
 
+%ifndef PACK_SM_COUNT
 section .data
 align 4
 gpu_sm_count: dd 0                     ; the GPU's SMs (gpu/bm/engine.asm writes it)
+%endif

@@ -557,8 +557,9 @@ frame_step:
     ; POINT: the vector after every MARK of the group
 .marks:
     mov rdi,[rel g_lhost]
-    mov rax,[rel g_blob]
-    add rax,BLOB_DUMP                   ; the head's output as f32 (ops_dump_logits)
+    mov rax,[rel g_bt]
+    mov rax,[rax+BT_DUMP]
+    add rax,[rel g_blob]                ; the head's output as f32 (ops_dump_logits)
     call call_es
     test rax,rax
     jnz .gone
@@ -703,7 +704,8 @@ run_ids:
 fetch_logits:
     sub rsp,8
     mov rax,[rel g_blob]
-    add rax,[rel g_sym_logits]
+    mov rcx,[rel g_bt]
+    add rax,[rcx+BT_LOGITS]
     mov rsi,[rax]
     mov rdi,[rel g_lhost]
     mov rdx,[rel g_vocab]

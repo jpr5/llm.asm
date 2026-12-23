@@ -109,7 +109,7 @@ ROW OP_EMBED,  WT_Q6_K, LP, MANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, 0, 0, k_embed_b
 ROW OP_NORM,   WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F16P, PC_ANY, 0, 0, k_rmsnorm_batch_outf16, 64, 0x400, 256, 1, a_norm_f16p, s_gx_b, 0, 0
 ROW OP_MATMUL, WT_Q4_K, LP, MANY, FAM_QWEN3, FMT_F16P, FMT_F32, PC_ANY, 0, 0, k_gemm_q4_k_hmma_sm86, 128, 0x4000, 128, 1, a_gemm_hmma, s_gemm_q4k, 0, 0
 ROW OP_MATMUL, WT_Q6_K, LP, MANY, FAM_QWEN3, FMT_F16P, FMT_F32, PC_ANY, 0, 0, k_gemm_q6_k_hmma_sm86, 128, 0x4000, 128, 1, a_gemm_hmma, s_gemm_q6k, 0, 0
-ROW OP_ROPE_KV, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_qk_norm_rope_kv_batch_f16, 48, 0x400, 32, 1, a_rope_b, s_gy_b, 0, 0
+ROW OP_ROPE_KV, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_rope_plain, 0, k_qk_norm_rope_kv_batch_f16, 48, 0x400, 32, 1, a_rope_b, s_gy_b, 0, 0
 ROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F16P, PC_ANY, 0, 0, k_causal_gqa_batch_f16_outf16, 64, 0x4000, 256, 1, a_attn_b_f16p, s_attn_f16p, 0, 0
 ROW OP_SWIGLU, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F16P, PC_ANY, 0, 0, k_swiglu_batch_outf16, 32, 0x400, 256, 1, a_swiglu_b, s_gy_b, 0, 0
 ; the last row of a chunk (the head reads one row)
@@ -140,7 +140,8 @@ pack_images_end:
 pack_name:      db "sm70", 0
 align 4
 ; the GPU's SMs for the runtime (OC_SMS; the sm86 nvrm.o asks GSP-RM, the
-; Volta one does not): a V100's 80. No sm70 row reads it (no stream-K).
+; Volta one does not): a V100's 80; the container's engine writes the
+; driver's own count. No sm70 row reads it (no stream-K).
 global gpu_sm_count
 gpu_sm_count:   dd 80
 ; the ops whose producer the runtime holds until its consumer says which
@@ -875,7 +876,12 @@ cv_q6k:
 ; row) -> eax 1 match
 ; ---------------------------------------------------------------------------
 ; the decode attention reads the q|k|v the RoPE row wrote, into its own output
+; (a head of 128 values, no biases, pairs or gates: these kernels read none of
+; that, so a model that has them finds no row and does not start)
 p_attn_pair:
+    call p_rope_plain
+    test eax,eax
+    jz .r
     xor eax,eax
     test rdx,rdx
     jz .r
@@ -883,6 +889,14 @@ p_attn_pair:
     cmp ecx,[rdx+OPA_IN]
     jne .r
     mov eax,1
+.r: ret
+
+p_rope_plain:
+    xor eax,eax
+    cmp dword [rdi+ATA_HDIM],128
+    jne .r
+    test dword [rdi+ATA_FLAGS],ATF_BIAS | ATF_PAIRS | ATF_QGATE | ATF_GATE
+    setz al
 .r: ret
 
 ; k_swiglu_vec writes its gate in place

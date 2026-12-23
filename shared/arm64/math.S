@@ -413,7 +413,7 @@ L\name:
 mc_f:
     constant F_ONE,        mc_f, float,   1.0
     constant F_EXP_HI,     mc_f, float,   88.3762626647949
-    constant F_EXP_LO,     mc_f, float,   -87.3365447504000
+    constant F_EXP_LO,     mc_f, float,   -44.3614158630371
     constant F_LOG2E,      mc_f, float,   1.4426950408889634
     constant F_LN2_HI,     mc_f, float,   0.693359375
     constant F_LN2_LO,     mc_f, float,   -0.000212194440

@@ -239,6 +239,15 @@ decode:
 .Lpredict:
     ldr     x0, [x20, #CTX_BUF_LOGITS]
     mov     x1, x24
+.Lfinite:                               /* no token from an infinity or a NaN */
+    ldr     w2, [x0], #4
+    ubfx    w2, w2, #23, #8
+    cmp     w2, #255
+    b.eq    .Lnot_finite
+    subs    x1, x1, #1
+    b.ne    .Lfinite
+    ldr     x0, [x20, #CTX_BUF_LOGITS]
+    mov     x1, x24
     .ifdef DARWIN_TEST_LOGITS
     bl      __wrap_argmax_f32
     .else
@@ -326,6 +335,9 @@ decimal:
     cbnz    x1, .Lreport
     address x1, load_error
     b       .Lreport
+.Lnot_finite:
+    address x1, not_finite
+    b       .Lreport
 .Lbounds:
     address x1, bounds
     b       .Lreport
@@ -385,6 +397,7 @@ usage:      .asciz "usage: asm-llm -m MODEL --tokens ID[,ID...] -n COUNT --print
     .endif
     .endif
 bounds:     .asciz "error: token or context outside model bounds\n"
+not_finite: .asciz "\nerror: the model's output is not finite\n"
 load_error: .asciz "error: failed to load .asmbin model\n"
 
     .bss

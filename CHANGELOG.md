@@ -21,6 +21,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - Small models on NVIDIA GPUs, in fast and exact mode: Llama-3.2-1B, Granite 3.1-2B, 4.1-3B and 4.2-3B, SmolLM2-1.7B, and Qwen2.5-0.5B from its Q8_0 file ([what was checked](gpu/README.md#what-the-images-serve)).
 
 **Fixed**
+- **Rebuild your own no-OS CPU image if it isn't Qwen3 or Qwen3.5.**  An image made with `tie build --raw` from another model family wrote chat prompts in Qwen3's format: it refused every chat, or (Gemma 4, gpt-oss, Phi-4-mini, DeepSeek-R1 distills) answered from a wrong prompt.  Each family now gets its own format, and an image that doesn't know the model's says so and doesn't start.  The images we publish were never affected.
 - The GPU engine reads a model file larger than the machine's memory.  It said "cannot read the model file", on a g5.xlarge with either mixture of experts.
 - On Azure, a second check within about two seconds of the first could get the earlier report, which `tie verify` refuses.  The server now waits for a fresh one.
 - The GPU engine refuses a model file that was cut short, instead of reading past its end.

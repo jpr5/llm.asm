@@ -532,12 +532,18 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   against the old, each on exactly one check, the key. With the VM
   terminated, all of it checked the same offline. Recordings:
   `testdata/aws-snp-receipt-*`, checked by `TestCloudReceipts`.
-- Not tested: signed receipts on Azure and Google Cloud (Azure: the
-  `receipt` event is extended into the PCR and quoted by the code the other
-  events use; Google Cloud: the code that ran on AWS); `scripts/tie build FILE.gguf --attest` for a model of your
+- Signed receipts on Azure, Standard_DC2as_v5 (AMD EPYC Genoa), westus,
+  Ubuntu 24.04 CVM image, December 22, 2026: the same steps as on AWS, with
+  the same results. The `receipt` event is the last one extended into PCR 15,
+  the launch measurement (Azure's paravisor) is the one of December 8, and
+  after the container restart PCR 15 went on from the value the first start
+  left, so each start's evidence replays from its own base. Recordings:
+  `testdata/azure-snp-receipt-*`, checked by `TestCloudReceipts`.
+- Not tested: signed receipts on Google Cloud (the code that ran on AWS);
+  `scripts/tie build FILE.gguf --attest` for a model of your
   own (the row builds above ran); AWS eu-west-1, m6a/r6a and larger sizes
   (other launch measurements); Google zones other than us-central1-a;
-  Genoa or Turin hosts; the arm64 attest image; a certificate
+  Genoa hosts on AWS and Google Cloud, Turin hosts; the arm64 attest image; a certificate
   signed by a CA (`tie-attest` without `--insecure-tls`); a load balancer
   passing TLS through; TDX; Azure DCasv6 and other sizes or regions (other
   launch measurements); `ATTEST_PCR` other than 15 on Azure; draft and Kev

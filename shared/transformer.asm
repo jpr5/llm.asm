@@ -2016,6 +2016,10 @@ model_check:
     ; every section inside the file: off <= size && len <= size - off
     mov     r15, r14                    ; .mc_in bound = file size
     lea     rax, [rel me_range]
+    test    qword [rdi + HDR_OFF_LAYERS], 63    ; the walk above is from a multiple of 64
+    jnz     .mc_ret
+    test    qword [rdi + HDR_LAYER_STRIDE], 63
+    jnz     .mc_ret
     xor     esi, esi
     mov     rdx, [rdi + HDR_OFF_LAYERS]
     call    .mc_in                      ; rcx = size - off_layers

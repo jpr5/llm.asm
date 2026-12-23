@@ -196,6 +196,12 @@ class ModelCheckTests(unittest.TestCase):
             struct.pack_into("<I", data, table + index * 4, value)
         return edit
 
+    def test_misaligned_layers_rejected(self):
+        off_layers = get(self.base[2], *HDR["off_layers"])
+        stride = get(self.base[2], *HDR["layer_stride"])
+        self.refused(MSG_RANGE, self.header("off_layers", off_layers - 1))
+        self.refused(MSG_RANGE, self.header("layer_stride", stride + 1))
+
     def test_valid_files_load(self):
         for version in (1, 2):
             with self.subTest(version=version):

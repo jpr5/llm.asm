@@ -1399,8 +1399,11 @@ model_check:
         // every section inside the file
         cmp     x1, x14
         b.hi    .Lmc_range
-        mul     x1, x1, x12                     // n_layers * layer_stride (<= 255 * size)
         ldr     x0, [x15, #HDR_OFF_LAYERS]
+        orr     x17, x0, x1                     // the walk above is from a multiple of 64
+        tst     x17, #63
+        b.ne    .Lmc_range
+        mul     x1, x1, x12                     // n_layers * layer_stride (<= 255 * size)
         MC_IN_FILE x0, x1
         ldr     w1, [x15, #HDR_VOCAB_SIZE]
         mul     x1, x1, x8                      // vocab * row_stride(dim)

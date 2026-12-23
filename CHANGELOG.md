@@ -5,6 +5,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 ## Next
 
 **Changed**
+- The no-OS x86-64 image keeps one copy of the model in memory.  Qwen3-4B runs in 4.3 GB, and Qwen3-8B in 8 GB, so a 16 GB machine is enough for it ([sizes](docs/DISTRIBUTION.md)).
 - On Azure, `tie verify` now fails when the launch measurement isn't one you gave or one TIE has seen there.  It used to pass with a warning, though without that check nothing shows that Azure's own vTPM made the evidence.  The line gives the value and the option to pin it ([docs](docs/ATTESTATION.md#azures-launch-measurements)).
 - On Google Cloud's Intel TDX, `tie verify` now fails when you give `--rtmr` without `--tdx-measurement`.  On their own, RTMR values can be put there by anyone's firmware.  The line gives the value to add ([docs](docs/ATTESTATION.md#what-an-unknown-launch-measurement-leaves-open)).
 
@@ -16,6 +17,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 **Fixed**
 - On Azure, a second check within about two seconds of the first could get the earlier report, which `tie verify` refuses.  The server now waits for a fresh one.
 - The GPU engine refuses a model file that was cut short, instead of reading past its end.
+- When a model doesn't fit in memory, the no-OS x86-64 image says how much it needs and how much there is.
 - On Google's C3 the no-OS image's clock ran too fast, so timeouts came early.
 - When the no-OS x86-64 image can't start on Google Cloud, it stays up for a minute so you can read why in the serial log.
 

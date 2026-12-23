@@ -90,7 +90,11 @@ plat_main:
         ADRL    x9, g_load
         ldr     x0, [x9, #LOAD_MEM]
         bl      kputu
-        KPUTS   " bytes\n"
+        KPUTS   " bytes (at most "               // (while the load step ran)
+        ADRL    x9, g_load
+        ldr     x0, [x9, #LOAD_PEAK]
+        bl      kputu
+        KPUTS   ")\n"
         bl      prot_note
         ADRL    x19, g_cfg
 .ifdef BM_SELFTEST

@@ -197,7 +197,7 @@ firmware treats the image as relocatable.
   only the latest block. `plat_alloc_low` takes from below 4 GiB.
 - A model of 4 GiB or more is stored in parts and read as one file
   (`platform/parts.asm`, [BAREMETAL.md](BAREMETAL.md#models-of-4-gib-and-more)):
-  Qwen3-8B Q4_K_M ran on r7i.xlarge; m7i.xlarge's 16 GiB were not enough.
+  Qwen3-8B Q4_K_M ran on m7i.xlarge.
 - The model file (whole, or the parts an engine's load step asks for) goes
   above 4 GiB when the machine has a free range there of at least 2.5 times
   its size, so that the rest of the range still holds what the engine asks
@@ -729,11 +729,9 @@ those of the Linux server in exact mode on an e2-standard-8: a 48-token answer,
 the same streamed, prompts of 15, 513, 1,025 and 2,000 tokens, and one sampled
 with a seed.
 
-- **7 GB is too little for this model:** on a c4-standard-2 the start ends
-  with `error: failed to load .asmbin model` and `engine_init failed` (under
-  QEMU with 7 GiB: `error: not enough memory for the model`). The file (2.5 GB)
-  and the engine's 4.9 GB beside it need an 8 GB machine
-  ([DISTRIBUTION.md](DISTRIBUTION.md#instance-sizes)).
+- **7 GB machines:** the image these runs used held the file beside the engine's
+  own copy and did not start on a c4-standard-2. It now holds 4,259 MiB for this
+  model ([DISTRIBUTION.md](DISTRIBUTION.md#instance-sizes)); not run there since.
 - **A failed start on Google Cloud:** Compute Engine gives no serial output
   of a machine that has stopped, so the image says why and powers off a
   minute later there (seen on the c4-standard-2).
@@ -764,12 +762,23 @@ What is built (`engine/linux_abi.asm` 706 lines, `engine/asmllm.asm`
   before the compare (no lost wake-up); `sched_setaffinity` answers 0;
   `/sys` and cgroup paths answer `-ENOENT`, after which the engine uses
   the cores it is given (`threads=`, or every core).
-- The model file is read whole (`LOAD_WHOLE`, the payload in
-  `/v1/internal/boot`, nothing in `loaded`), registered under its `model=`
-  name (compared without case: FAT names come in capitals), and the
-  engine's `mmap` of it is the payload itself.
-- `asmllm.asm` is `asmllm.s` without the ARM loader path: `engine_load`
-  returns `LOAD_WHOLE`, `engine_init` starts the guest with
+- A GGUF file goes through the load step, as on ARM: `engine_load`, while the
+  firmware still runs, starts the engine's own loader (`model_load`,
+  `shared/gguf.asm`) on the platform's `ENV_READ`, `ENV_ALLOC` and
+  `ENV_FREE`. It reads each tensor once, through a 16 MiB window, into the
+  engine's image; the file is never in memory as a whole. The engine then
+  starts and its `model_init` takes the image. The Linux engine runs the same
+  loader on `pread` and `mmap`. The loader uses AVX2, so the platform turns
+  the AVX state on before it (`cpu_vec_on`); it needs no system call.
+- An `.asmbin` file is the image already: `LOAD_WHOLE`, the payload in
+  `/v1/internal/boot`, registered under its `model=` name (compared without
+  case: FAT names come in capitals), and the engine's `mmap` of it is the
+  payload itself.
+- `asmllm.asm` is `asmllm.s` without the choice of kernels before the load
+  (the x86 image has one layout; `model_init` arranges Q4_K rows for the
+  kernels in place): `engine_load` reads the mode from the `engine=` words by
+  the engine's own rule (`mode_settle`), since exact mode keeps Q6_K rows
+  beside the Q8_0 ones, and `engine_init` starts the guest with
   `asm-llm -m NAME [-t N] [-c N] --worker [--slots N] [engine= words]` and
   runs it until READY. The x86 engine's slots (the default AVX2 build,
   Qwen3 with Q8_0 weights; one slot otherwise) run requests together as on
@@ -801,11 +810,13 @@ What is built (`engine/linux_abi.asm` 706 lines, `engine/asmllm.asm`
   Q4_K_M file; `make test-baremetal-gguf-x86` the Qwen3 image on GGUF files
   (Q4_K_M types, untied, F32). The stock Qwen3-4B and Qwen3.5-4B Q4_K_M files
   answered chat requests through the image under TCG.
-- The firmware reads the whole file (`LOAD_WHOLE`) and the engine keeps it
-  beside the weights it lays out: the 4B Q4_K_M images hold about 6 GiB
-  ([DISTRIBUTION.md](DISTRIBUTION.md#instance-sizes)). Not yet: a load step
-  like ARM's (reading the file into the kernels' layouts); the big model
-  through the image; ring 3.
+- Memory: the image and what the engine allocates
+  ([DISTRIBUTION.md](DISTRIBUTION.md#instance-sizes),
+  [BAREMETAL.md](BAREMETAL.md#models-of-4-gib-and-more)). The image is larger
+  than the file's matrices: a Q6_K matrix is there as Q8_0 rows for prompts
+  and, in exact mode, as the file's rows for generating, and a layer has room
+  for Q8_0 rows where another layer's matrix of the same kind needs them.
+  Not yet: ring 3.
 
 The plan, as written before the work:
 
@@ -813,7 +824,8 @@ What the x86 engine (`01-qwen3-inference/main.asm` and `shared/*.asm`)
 needs from an operating system: argv, the `syscall` instruction for 17
 Linux system calls (`read`, `write`, `close`, `fstat`, `openat`, `mmap`,
 `munmap`, `madvise`, `clone`, `futex`, `sched_yield`, `sched_getaffinity`,
-`sched_setaffinity`, `clock_gettime`, `ppoll`, `exit`, `exit_group`), a
+`sched_setaffinity`, `clock_gettime`, `ppoll`, `exit`, `exit_group`; on
+Linux also `pread64` and `fadvise64`, to load a GGUF file), a
 thread pool built on `clone` + `futex` (`shared/threads.asm`, which also
 reads `/sys/devices/system/cpu` and the cgroup files to place threads), and
 in `--worker` mode the framed protocol on fd 0 / 1 that the Go server
@@ -854,7 +866,7 @@ run as a guest, with a system call layer.
   and converts at load. Phase 4 starts with `LOAD_WHOLE` (the file once in
   memory, in its 2 MiB-aligned allocation; the engine's own conversions,
   e.g. GGUF Q4_K to its layout, as on Linux); a load step like ARM's is
-  later work if memory or boot time call for it.
+  later work if memory or boot time call for it (done since: above).
 - Running at ring 3 (user pages, a TSS, `sysret`) would isolate the engine
   from the platform; it costs page-table work and buys nothing the ARM image
   has. Ring 0 first.

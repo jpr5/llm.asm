@@ -236,6 +236,10 @@ boot_json:
         bl      ob_s
         ldr     x0, [x25, #LOAD_MEM]
         bl      ob_u
+        ADRL    x0, s_j_peak
+        bl      ob_s
+        ldr     x0, [x25, #LOAD_PEAK]
+        bl      ob_u
         ADRL    x0, s_j_pt
         bl      ob_s
         ldr     x0, [x24, #MEM_PT * 8]
@@ -297,6 +301,7 @@ s_j_readms:     .asciz ",\"model_read_ms\":"
 s_j_loadms:     .asciz ",\"model_load_ms\":"
 s_j_mem:        .asciz ",\"memory_bytes\":{\"payload\":"
 s_j_loaded:     .asciz ",\"loaded\":"
+s_j_peak:       .asciz ",\"loaded_peak\":"
 s_j_pt:         .asciz ",\"page_tables\":"
 s_j_engine:     .asciz ",\"engine\":"
 s_j_used:       .asciz ",\"in_use_besides_payload\":"

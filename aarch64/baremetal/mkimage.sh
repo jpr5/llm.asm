@@ -60,7 +60,12 @@ mib=$(( (bytes + (bytes >> 6)) / 1048576 + 8 ))
 # beside the output: /tmp is often a small tmpfs and the partition is as large as the model
 part=$(mktemp "$out.part.XXXXXX")
 truncate -s "${mib}M" "$part"
-mkfs.fat -F 32 -n LLMASM "$part" >/dev/null
+# Clusters as large as FAT32 allows (it needs 65,525 of them): the loader goes
+# back in the model file for tensors out of order, and the firmware then walks
+# the file's cluster chain from its start.
+cl=1
+while [ "$cl" -lt 128 ] && [ $((mib * 1024 / cl)) -ge 70000 ]; do cl=$((cl * 2)); done
+mkfs.fat -F 32 -s "$cl" -n LLMASM "$part" >/dev/null
 mmd -i "$part" ::/EFI ::/EFI/BOOT
 mcopy -i "$part" "$efi" "::/EFI/BOOT/${BOOT_NAME:-BOOTAA64.EFI}"
 mcopy -i "$part" "$cfg" ::/LLM.CFG

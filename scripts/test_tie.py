@@ -113,7 +113,7 @@ def main():
         o.truncate(tie.FAT32_MAX + 4096)
     try:
         rep, _ = tie.check(big, for_raw=True, quiet=True)
-        ok(any("in 2 parts" in n and "9 GiB of memory on ARM64, 17 GiB on x86-64" in n for n in rep["notes"]),
+        ok(any("in 2 parts" in n and "about 9 GiB of memory" in n for n in rep["notes"]),
            "a file of 4 GiB or more goes on the bare-metal disk in parts, with the memory it needs: %s" % rep["notes"])
         rep, _ = tie.check(big, quiet=True)
         ok(not any("parts" in n for n in rep["notes"]), "... and nothing of it for the containers")

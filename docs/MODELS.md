@@ -504,7 +504,7 @@ The keys, the tensor names, the known chat templates, the tokenizer tables, the 
 
 The files the two engines accept and refuse are the same: `attn_q` with `attn_k` and `ffn_gate` with `ffn_up` must agree in each layer, a Q4_K embedding is refused unless the file has its own `output.weight` (then both engines make it Q8_0: Mistral's Q4_K_M file, Qwen's Qwen3-14B and 32B Q4_K_M files). In exact mode the two engines give the same bytes for every Qwen3, Qwen3.5, Llama and Qwen2 file, GGUF or `.asmbin`.
 
-Load: the file is mapped, the image built in anonymous memory, the mapping dropped. The pages of each tensor are given back (`madvise`) once it is in the image, so the peak resident size is about the image's, the size of the `.asmbin`, not the image's and the file's. The tokenizer tables are built with 8 MB of hash table and a pointer per token, given back after the load. The decoders are scalar code but for the Q8_0 quantizer (SSE2); measured on a shared 2-vCPU x86-64 host, one run each of `-p Hi -n 1 -t 1` (load and one short prompt), user + system CPU seconds and peak resident size:
+Load: the file is read tensor by tensor, each converted into the image, which is built in anonymous memory; at most 16 MiB of the file are mapped at a time, so the peak resident size is about the image's, the size of the `.asmbin`, not the image's and the file's. The tokenizer tables are built with 8 MB of hash table and a pointer per token, given back after the load. The decoders are scalar code but for the Q8_0 quantizer (SSE2); measured on a shared 2-vCPU x86-64 host, one run each of `-p Hi -n 1 -t 1` (load and one short prompt), user + system CPU seconds and peak resident size:
 
 | File | CPU s | Peak RSS, kB |
 |---|---:|---:|

@@ -248,6 +248,7 @@ CPU_NEED_ECX equ 0x38001000             ; FMA(12) | OSXSAVE(27) | AVX(28) | F16C
 section .text
 
 global _start
+global mode_pick, mode_settle, cpu_has_isa
 %if ARCH_GG
 global g_chat_pos
 global g_q6mode
@@ -296,34 +297,9 @@ _start:
 .env_done:
 %endif
 
-    ; Require the build's instruction sets with YMM state enabled by the OS
-    ;   default: AVX2 + FMA + F16C      AVX1=1: AVX + SSSE3 + SSE4.1
-    xor     eax, eax
-    cpuid
-%if AVX1
-    test    eax, eax                    ; leaf 1 needed
+    call    cpu_has_isa                 ; the build's instruction sets
+    test    eax, eax
     jz      .err_cpu
-%else
-    cmp     eax, 7                      ; leaf 7 needed for AVX2
-    jb      .err_cpu
-%endif
-    mov     eax, 1
-    cpuid
-    and     ecx, CPU_NEED_ECX
-    cmp     ecx, CPU_NEED_ECX
-    jne     .err_cpu
-    xor     ecx, ecx
-    xgetbv                              ; XCR0: SSE(1) | AVX(2) state
-    and     eax, 6
-    cmp     eax, 6
-    jne     .err_cpu
-%if AVX1 == 0
-    mov     eax, 7
-    xor     ecx, ecx
-    cpuid
-    test    ebx, 0x20                   ; AVX2(5)
-    jz      .err_cpu
-%endif
 
     ; Initialize default CLI options
     mov     dword [rel opt_fast], FAST_DEFAULT
@@ -636,9 +612,8 @@ _start:
     call    str_eq
     test    eax, eax
     jz      .chk_fastp
-    mov     dword [rel opt_fast], 1
-    mov     dword [rel g_q6mode], 0
-    mov     dword [rel opt_exq6], 0
+    mov     edi, 1
+    call    mode_pick
     jmp     .arg_next
 .chk_fastp:
     mov     rdi, r14
@@ -646,9 +621,8 @@ _start:
     call    str_eq
     test    eax, eax
     jz      .chk_fastn
-    mov     dword [rel opt_fast], 2
-    mov     dword [rel g_q6mode], 0
-    mov     dword [rel opt_exq6], 0
+    mov     edi, 2
+    call    mode_pick
     jmp     .arg_next
 .chk_fastn:
     ; --fast-native: --fast-prompt, and generating reads Q6_K matrices (and
@@ -658,13 +632,12 @@ _start:
     call    str_eq
     test    eax, eax
     jz      .chk_exact
-    mov     dword [rel opt_fast], 2
-    mov     dword [rel g_q6mode], 1
-    mov     dword [rel opt_exq6], 0
+    mov     edi, 3
+    call    mode_pick
     jmp     .arg_next
 .chk_exact:
     ; --exact (the default) and its old name --exact-q6: exact mode, settled
-    ; after the options (.args_done)
+    ; after the options (mode_settle)
     mov     rdi, r14
     lea     rsi, [rel flg_exact]
     call    str_eq
@@ -676,9 +649,8 @@ _start:
     test    eax, eax
     jz      .chk_noq4kb
 .exact:
-    mov     dword [rel opt_fast], 0
-    mov     dword [rel g_q6mode], 0
-    mov     dword [rel opt_exq6], 0
+    xor     edi, edi
+    call    mode_pick
     jmp     .arg_next
 .chk_noq4kb:
     ; --kv f16 | f32: the KV cache in 16-bit or 32-bit floats; without it,
@@ -938,29 +910,7 @@ _start:
     jmp     .arg_lp
 
 .args_done:
-    ; Exact mode (docs/EXACT.md): generating reads a GGUF file's Q6_K matrices
-    ; (and the q|k|v groups whose v is Q6_K) as the file's rows, with the
-    ; contract's Q6_K order; prompts read the Q8_0 rows the loader also keeps.
-    ; That is --fast-native's arithmetic with Q4_K prompt chunks off
-    ; (--no-q4k-batch) and a 32-bit KV cache unless --kv says otherwise:
-    ; every matmul then has exact mode's order. The bare-metal image runs this
-    ; build. Builds without the Q6_K rows (transformer.asm g_q6_able 0) keep
-    ; the widened Q8_0 rows: the Qwen3.5 build, whose files keep them on every
-    ; build (docs/EXACT.md), and the AVX1=1 and FAST_Q8=0 builds, which are
-    ; outside exact mode's definition (no fused multiply-add, or 32-bit
-    ; activations) and read no Q4_K files.
-    cmp     dword [rel opt_fast], 0
-    jne     .mode_set
-    cmp     dword [rel g_q6_able], 0
-    je      .mode_set
-    mov     dword [rel opt_fast], 2
-    mov     dword [rel g_q6mode], 1
-    mov     dword [rel opt_exq6], 1
-    mov     dword [rel g_q4kf_off], 1
-    cmp     dword [rel opt_kv], 0
-    jne     .mode_set
-    mov     dword [rel opt_kv], 1
-.mode_set:
+    call    mode_settle
     mov     rdi, [rel opt_ptest]
     test    rdi, rdi
     jz      .no_ptest
@@ -1340,6 +1290,9 @@ _start:
 
 .err_model:
     mov     edi, 2
+    lea     rsi, [rel msg_err_mem]
+    cmp     rax, -4                     ; no room for the KV cache and buffers
+    je      .err_model_msg
     lea     rsi, [rel msg_err_model]
     cmp     rax, -5                     ; unsupported shape: model_check's own line
     jne     .err_model_msg
@@ -1416,6 +1369,90 @@ _start:
     call    write_cstr
     mov     edi, 1
     call    sys_exit_group
+
+; cpu_has_isa() -> eax = 1: the CPU has the build's instruction sets, with YMM
+; state enabled by the OS (or, on the no-OS image, by the platform); else 0
+;   default: AVX2 + FMA + F16C      AVX1=1: AVX + SSSE3 + SSE4.1
+cpu_has_isa:
+    push    rbx
+    xor     eax, eax
+    cpuid
+%if AVX1
+    test    eax, eax                    ; leaf 1 needed
+    jz      .no
+%else
+    cmp     eax, 7                      ; leaf 7 needed for AVX2
+    jb      .no
+%endif
+    mov     eax, 1
+    cpuid
+    and     ecx, CPU_NEED_ECX
+    cmp     ecx, CPU_NEED_ECX
+    jne     .no
+    xor     ecx, ecx
+    xgetbv                              ; XCR0: SSE(1) | AVX(2) state
+    and     eax, 6
+    cmp     eax, 6
+    jne     .no
+%if AVX1 == 0
+    mov     eax, 7
+    xor     ecx, ecx
+    cpuid
+    test    ebx, 0x20                   ; AVX2(5)
+    jz      .no
+%endif
+    mov     eax, 1
+    pop     rbx
+    ret
+.no:
+    xor     eax, eax
+    pop     rbx
+    ret
+
+; mode_pick(edi = 0 --exact, 1 --fast, 2 --fast-prompt, 3 --fast-native): the
+; mode options, the last one counts. Clobbers rax, rdi.
+mode_pick:
+    xor     eax, eax
+    cmp     edi, 3
+    sete    al
+    mov     [rel g_q6mode], eax
+    sub     edi, eax                    ; --fast-native: --fast-prompt's arithmetic
+    mov     [rel opt_fast], edi
+    mov     dword [rel opt_exq6], 0
+    ret
+
+; mode_settle() -> eax = 1: Q6_K matrices keep the file's rows in this mode.
+; After the options, before the model is read; the no-OS image's engine_load
+; calls it too, before this program starts (as aarch64/main.s).
+mode_settle:
+    ; Exact mode (docs/EXACT.md): generating reads a GGUF file's Q6_K matrices
+    ; (and the q|k|v groups whose v is Q6_K) as the file's rows, with the
+    ; contract's Q6_K order; prompts read the Q8_0 rows the loader also keeps.
+    ; That is --fast-native's arithmetic with Q4_K prompt chunks off
+    ; (--no-q4k-batch) and a 32-bit KV cache unless --kv says otherwise:
+    ; every matmul then has exact mode's order. The bare-metal image runs this
+    ; build. Builds without the Q6_K rows (transformer.asm g_q6_able 0) keep
+    ; the widened Q8_0 rows: the Qwen3.5 build, whose files keep them on every
+    ; build (docs/EXACT.md), and the AVX1=1 and FAST_Q8=0 builds, which are
+    ; outside exact mode's definition (no fused multiply-add, or 32-bit
+    ; activations) and read no Q4_K files.
+    cmp     dword [rel opt_fast], 0
+    jne     .set
+    cmp     dword [rel g_q6_able], 0
+    je      .set
+    mov     dword [rel opt_fast], 2
+    mov     dword [rel g_q6mode], 1
+    mov     dword [rel opt_exq6], 1
+    mov     dword [rel g_q4kf_off], 1
+    cmp     dword [rel opt_kv], 0
+    jne     .set
+    mov     dword [rel opt_kv], 1
+.set:
+    xor     eax, eax
+    cmp     dword [rel opt_fast], 0
+    setne   al
+    and     eax, [rel g_q6mode]
+    ret
 
 ; ============================================================================
 ; Worker mode (--worker). Entered from _start after model_init + tp_init with
@@ -6136,6 +6173,7 @@ msg_err_option: db "error: unknown option: ", 0
 msg_err_operand: db "error: unexpected argument: ", 0
 msg_err_missing_value: db "error: missing value for ", 0
 msg_err_model:  db "error: failed to load .asmbin model", 10, 0
+msg_err_mem:    db "error: not enough memory for the model", 10, 0
 msg_err_prompt: db "error: empty prompt", 10, 0
 msg_err_line: db "error: chat line too long (>65535 bytes) or contains NUL", 10, 0
 msg_err_prompt_long: db "error: prompt too long: its tokens do not fit in the context or the prompt buffer (the larger of 8192 and -c)", 10, 0

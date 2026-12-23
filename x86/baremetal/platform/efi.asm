@@ -770,22 +770,20 @@ efi_alloc_high:
     pop     r12
     ret
 
-; efi_load_alloc(rdi = bytes, rsi = flags, unused) -> rax = memory or 0. Not
-; zeroed. Above 4 GiB where there is room (efi_alloc_high), else anywhere.
+; efi_load_alloc(rdi = bytes, rsi = flags) -> rax = memory or 0, zeroed with
+; LOAD_ALLOC_ZERO. Above 4 GiB where there is room (efi_alloc_high), else
+; anywhere.
 efi_load_alloc:
     push    rbx
-    sub     rsp, 48
+    push    r12
+    sub     rsp, 56
+    mov     r12, rsi
     lea     rbx, [rdi + 0xFFF]
     shr     rbx, 12                     ; pages
     mov     rdi, rbx
     call    efi_alloc_high
     test    rax, rax
-    jz      .any
-    mov     rcx, rbx
-    shl     rcx, 12
-    add     [rel g_load + LOAD_MEM], rcx
-    jmp     .r
-.any:
+    jnz     .got
     xor     ecx, ecx                    ; AllocateAnyPages
     mov     edx, 2                      ; EfiLoaderData
     mov     r8, rbx
@@ -795,13 +793,32 @@ efi_load_alloc:
     call    [rax + BS_ALLOC_PAGES]
     test    rax, rax
     js      .no
-    shl     rbx, 12
-    add     [rel g_load + LOAD_MEM], rbx
     mov     rax, [rsp + 40]
+.got:
+    shl     rbx, 12
+    mov     rcx, [rel g_load + LOAD_MEM]
+    add     rcx, rbx
+    mov     [rel g_load + LOAD_MEM], rcx
+    cmp     rcx, [rel g_load + LOAD_PEAK]
+    jbe     .zero
+    mov     [rel g_load + LOAD_PEAK], rcx
+.zero:
+    test    r12d, LOAD_ALLOC_ZERO
+    jz      .r
+    mov     r12, rax
+    mov     rdi, rax
+    mov     rcx, rbx
+    shr     rcx, 3
+    xor     eax, eax
+    rep     stosq
+    mov     rax, r12
     jmp     .r
 .no:
+    shl     rbx, 12
+    mov     [rel g_load + LOAD_WANT], rbx
     xor     eax, eax
-.r: add     rsp, 48
+.r: add     rsp, 56
+    pop     r12
     pop     rbx
     ret
 

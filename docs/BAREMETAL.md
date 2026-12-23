@@ -340,7 +340,8 @@ token like the rest of `/v1/`:
 | `model_read_ms`, `model_read_bytes_per_s` | time inside the firmware's read calls, and the rate that gives |
 | `model_load_ms` | the whole load step: the reads plus what the engine did with the bytes |
 | `memory_bytes.loaded` | what the engine's load step allocated and kept: the weights in their kernel layouts, tokenizer, norm vectors. About the file size (the interleaved Q4_K layout is 2.8% larger than the file's matrices) |
-| `memory_bytes.payload` | the model file in memory as it is on disk: 0 unless the engine left the file to the platform |
+| `memory_bytes.loaded_peak` | the most the load step held at one time, its scratch included |
+| `memory_bytes.payload` | the model file in memory as it is on disk: 0 unless the engine left the file to the platform (on x86-64 an `.asmbin` file, which is used where it is) |
 | `memory_bytes.engine` | allocated while the engine started: KV cache and activations (context length times 224 KiB per slot for Qwen3-0.6B), thread stacks |
 | `memory_bytes.page_tables`, `in_use_besides_payload`, `free` | the image's own allocator: page tables, everything handed out (engine included), and what is left. `payload` and `loaded` are in neither |
 | `model_check`, `model_check_ms`, `model_check_reread_bytes` | the [model check](#the-model-check): `verified`, `unverified` (no check file), `off` (`verify=0`), or `none` (no model file); the time it took (hashing and the blocks read again), and the bytes it read again after the load step |
@@ -429,33 +430,34 @@ their contents. Only the number after the last part is looked for: a stray
 `MODEL.BIN.7` beside three parts goes unseen, and unread.
 
 Memory: `raw-image.sh` and `scripts/tie check --raw` print an estimate from
-the file's size, 1.5 times the file and 2 GiB on ARM64, 3 times and 4 GiB on
-x86-64, which keeps the file beside the weights it lays out. It comes from the
-model below; a Q8_0 file takes less.
+the file's size, 1.5 times the file and 2 GiB. It comes from the model below; a
+Q8_0 file takes less.
 
-**On EC2** (Dec 22, 2026, us-west-2, private AMIs):
+**On EC2** (us-west-2, private AMIs; ARM64 on Dec 22, 2026, x86-64 on Dec 23):
 Qwen's own Qwen3-8B Q4_K_M GGUF, 5,027,783,488 bytes, in two parts, with
 `engine=--exact`, on EC2's UEFI firmware (on Graviton it calls itself "built at
 09:00:00 on Nov  1 2018").
 
-| | m7g.large (Graviton3, 2 vCPU, 8 GiB) | r7i.xlarge (Xeon, 4 vCPU, 32 GiB) |
+| | m7g.large (Graviton3, 2 vCPU, 8 GiB) | m7i.xlarge (Xeon, 4 vCPU, 16 GiB) |
 |---|---|---|
 | `/v1/internal/boot` | `model_parts` 2, `model_check` `verified` | the same |
-| memory in use after the first answer | 7,801 MiB, 142 MiB free | 13,728 MiB |
-| model check | 0.80 s | 0.53 s |
-| first boot of a new instance: listening after the image's entry | 287 s | 243 s |
-| the read of the model in it, from a volume minutes old | 277 s, 22 MB/s | 229 s, 22 MB/s |
-| after a reboot (the volume read once) | 53.1 s, at 138 MB/s | 50.5 s, at 136 MB/s |
-| two chat requests, temperature 0 (48 tokens) and 0.8 with a seed (11 tokens) | text and token fingerprints of the Linux binary on Graviton3 | the same |
+| memory in use after the first answers | 7,801 MiB, 142 MiB free | 7,962 MiB, 8,047 MiB free; at most 7,297 MiB during the load step |
+| model check | 0.80 s | 0.56 s |
+| first boot of a new instance: listening after the image's entry | 287 s | 186 s |
+| the read of the model in it, from a volume minutes old | 277 s, 22 MB/s | 174 s, 29 MB/s |
+| after a reboot (the volume read once) | 53.1 s, at 138 MB/s | 40.2 s, at 182 MB/s |
+| chat requests, temperature 0 and sampled with a seed: two on ARM64, five on x86-64 | text and token fingerprints of the Linux binary on Graviton3 | text and receipts of the Linux server on x86-64 |
 
 - The receipts of both machines name the whole file's SHA-256 and differ from
   the Linux server's only in `created` and, where the request gave none, the
-  seed. `tie replay` of the ARM64 machine's two answers on the x86-64 one:
-  `MATCH`.
-- **m7i.xlarge (16 GiB) is too small** for this model on x86-64: the parts
-  load and pass the check, then `error: not enough memory for the model`,
-  exit status 2, with 11,215 MiB free beside the file.
-- m7g.large has next to nothing to spare: take 16 GiB (r7g.large).
+  seed. `tie replay` of the ARM64 machine's two answers on an x86-64 one (the
+  image of Dec 22): `MATCH`.
+- m7g.large has next to nothing to spare: take 16 GiB (r7g.large). On x86-64
+  the model does not fit in 8 GiB.
+- The x86-64 image says what is missing when a model does not fit: `error: not
+  enough memory for the model`, then `memory: at least N MiB needed, N MiB
+  there; no room for N MiB in one piece`. The weights are one allocation, and
+  the memory below and above 4 GiB are two pieces.
 - A spare copy of the ARM64 disk with one byte changed in the middle of
   `MODEL.BIN.2`, on m7g.large: `error: MODEL.BIN.2 is damaged or not in its
   place: the block at offset 4611047424 of the model does not match
@@ -483,7 +485,7 @@ size.** A volume made from a snapshot fetches each block from S3 when it is
 first read, so an instance just launched from an AMI took 4 to 9 minutes to
 read 5 GB of model (about 10 to 22 MB/s), with the console at `loading ...`
 until then. That is not a hang: give health checks and scripts longer than
-that. The CPU images took about 50 s from the same volume after a reboot.
+that. The CPU images took 40 to 53 s from the same volume after a reboot.
 
 Under QEMU, on synthetic models:
 
@@ -642,7 +644,7 @@ functions in `env` exist at this point: no `plat_*` service except
 | `ENV_NAME`, `ENV_THREADS`, `ENV_CTX`, `ENV_OPTIONS` | as for `engine_init` |
 | `ENV_FILE_SIZE` | bytes of the `model=` file (0 if the file is absent) |
 | `ENV_READ` | `read(offset, length, destination) -> 0 or nonzero`: any byte range of the file, in any order |
-| `ENV_ALLOC` | `alloc(bytes, flags) -> memory or 0`: page aligned, not zeroed, the engine's for good |
+| `ENV_ALLOC` | `alloc(bytes, flags) -> memory or 0`: page aligned, not zeroed (x86-64: zeroed with flag 2), the engine's for good |
 | `ENV_FREE` | `free(block, bytes)`: give an `alloc` back |
 | `ENV_ERRMSG` | out: one line of text for a negative result, or 0 |
 
@@ -1504,9 +1506,11 @@ model:
   and start it is steady (listening after 4.1 to 4.5 s, 10.3 s for the 1.7B
   file). A fresh launch reads a volume just made from a snapshot. Whether
   the loader's many positioned reads make that first read slower than one
-  read of the whole file is not known. Reading in fewer, larger sequential
-  pieces without keeping the file is possible in the loader and has not
-  been tried.
+  read of the whole file is not known. From a volume read before they cost
+  what the firmware's walk along the file's cluster chain costs, from its
+  start each time the loader goes back: Qwen3-4B Q4_K_M on m7i.large read at
+  105 MB/s with 4 KiB clusters and at 152 MB/s with the 32 KiB ones
+  `mkimage.sh` now makes (one boot each; the whole file in one read: 140).
 - The Q4_K_M file takes 141 MiB more in memory than on disk: its Q6_K
   tensors become 8-bit at load ([MODELS.md](MODELS.md#q4_k_m-files)), about
   2.3 s of the load step on one core.

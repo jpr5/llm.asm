@@ -3238,6 +3238,7 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-baremetal-c
 #   make test-baremetal-server-x86           its HTTP answers against the Go front end + build/asm-llm
 #   make test-baremetal-models-x86           Q4_K and Q4_0 models, console bytes
 #   make test-baremetal-gguf-x86             GGUF files (Q4_K_M types), console bytes
+#   make test-baremetal-load-x86            the load step: memory, refused files
 #   make test-baremetal-q35-x86              the Qwen3.5 image against build/asm-llm-qwen35
 #   make test-baremetal-power-x86            the stop request: power button over QMP, HTTP routes
 #   make test-baremetal-md-x86               TIE_TOKEN from stand-in metadata services
@@ -3540,16 +3541,29 @@ test-hyperv-cvm-x86: $(BMX_BUILD)/hv_mock_cvm
 # Linux binary (Qwen3.5 needs the engine's QWEN35 build: test-baremetal-q35-x86). The Q4
 # kernels run at about 4 s per token under TCG, hence the long timeout per boot.
 BMX_MORE_MODELS ?= $(WORKER_MODELS)/synth-q1-q4k.asmbin $(WORKER_MODELS)/synth-q2-q40.asmbin
-# The model check, as test-baremetal-verify-a64 (the x86 image reads the whole
-# file in order: the first block that differs is the one named)
+# The load step (engine_load on a GGUF file: the tensors through the firmware's reads into
+# the engine's image), as test-baremetal-load-a64: each mode gives the Linux binary's bytes,
+# the file is never in memory beside the image; the files the engine refuses, with their lines
+BMX_LOAD_MODELS ?= $(GGUF_DIR)/synth-g4-mix.gguf $(GGUF_DIR)/synth-u3-q6k.gguf $(GGUF_DIR)/synth-g12-all.gguf
+.PHONY: test-baremetal-load-x86
+test-baremetal-load-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(GGUF_DIR)/gguf.json
+	$(PYTHON) $(BM_TEST_PY) load $(BMX_TEST_ENG) $(foreach m,$(BMX_LOAD_MODELS),--model $(m)) \
+		--smp 2 --timeout 1200 --bad $(GGUF_DIR)/gguf.json
+
+# The model check, as test-baremetal-verify-a64 (the x86 image reads an .asmbin file
+# whole, in order: the first block that differs is the one named), and again on a GGUF
+# file, which the load step reads tensor by tensor
+BMX_STREAMED ?= $(GGUF_DIR)/synth-g4-mix.gguf
 test-baremetal-verify-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(BUILD)/tie-crc $(GGUF_DIR)/gguf.json $(WORKER_DEP)
 	TIE_CRC=$(BUILD)/tie-crc $(PYTHON) scripts/test_tiecrc.py
 	$(PYTHON) $(BM_TEST_PY) verify $(BMX_TEST_ENG) $(foreach m,$(BM_VERIFY_MODELS),--model $(m)) \
 		--smp 2 --timeout 1200 --tie-crc $(BUILD)/tie-crc
+	$(PYTHON) $(BM_TEST_PY) verify $(BMX_TEST_ENG) --model $(BMX_STREAMED) --smp 2 --timeout 1200 --tie-crc $(BUILD)/tie-crc
 
 test-baremetal-parts-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(BUILD)/tie-crc $(GGUF_DIR)/gguf.json $(WORKER_DEP)
 	$(PYTHON) $(BM_TEST_PY) parts $(BMX_TEST_ENG) $(foreach m,$(BM_PARTS_MODELS),--model $(m)) \
 		--smp 2 --timeout 1200 --tie-crc $(BUILD)/tie-crc
+	$(PYTHON) $(BM_TEST_PY) parts $(BMX_TEST_ENG) --model $(BMX_STREAMED) --smp 2 --timeout 1200 --tie-crc $(BUILD)/tie-crc
 
 test-baremetal-bigfile-x86: $(BMX_BUILD)/asmllm/BOOTX64.EFI $(TARGET) $(BUILD)/tie-crc $(WORKER_DEP)
 	$(PYTHON) $(BM_TEST_PY) bigfile $(BMX_TEST_ENG) --model $(firstword $(BM_PARTS_MODELS)) \

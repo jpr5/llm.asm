@@ -296,15 +296,13 @@ gpu_gate() {
 }
 
 # ram_note BYTES: the memory a machine needs for a raw image with a model of
-# that many bytes, by RAW_ARCH: arm64 1.5 times the file and 2 GiB, amd64 3
-# times and 4 GiB (the file stays in memory beside the weights laid out, and
-# they need large blocks). From Qwen3-8B Q4_K_M in exact mode, 5.03 GB: 7.6
-# GiB in use on arm64, 13.4 on amd64, where 16 GiB were not enough
+# that many bytes, 1.5 times the file and 2 GiB on both architectures: the
+# weights are in memory once, as the kernels read them. From Qwen3-8B Q4_K_M
+# in exact mode, 5.03 GB: 7.6 GiB in use on arm64, 7.8 on amd64
 # (docs/BAREMETAL.md, "Models of 4 GiB and more"). A Q8_0 file takes less.
 # An estimate: the row's measured figure belongs in raw-sizes.tsv.
 ram_note() {
-	case ${RAW_ARCH:-arm64} in amd64) _f=30 _b=4 ;; *) _f=15 _b=2 ;; esac
-	_g=$(( ($1 / 10 * _f + 1073741823) / 1073741824 + _b ))
+	_g=$(( ($1 / 10 * 15 + 1073741823) / 1073741824 + 2 ))
 	echo "the machine needs about $_g GiB of memory ($RAW_ARCH; an estimate from the file's size)"
 }
 

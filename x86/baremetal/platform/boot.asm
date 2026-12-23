@@ -214,6 +214,10 @@ boot_json:
     call    ob_s
     mov     rdi, [r12 + LOAD_MEM]
     call    ob_u
+    lea     rdi, [rel s_j_peak]
+    call    ob_s
+    mov     rdi, [r12 + LOAD_PEAK]
+    call    ob_u
     lea     rdi, [rel s_j_pt]
     call    ob_s
     mov     rdi, [r13 + MEM_PT * 8]
@@ -276,6 +280,7 @@ s_j_readms:     db `,"model_read_ms":`, 0
 s_j_loadms:     db `,"model_load_ms":`, 0
 s_j_mem:        db `,"memory_bytes":{"payload":`, 0
 s_j_loaded:     db `,"loaded":`, 0
+s_j_peak:       db `,"loaded_peak":`, 0
 s_j_pt:         db `,"page_tables":`, 0
 s_j_engine:     db `,"engine":`, 0
 s_j_used:       db `,"in_use_besides_payload":`, 0

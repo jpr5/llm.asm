@@ -84,6 +84,7 @@ extern sys_close
 extern sys_fstat
 extern sys_mmap_file
 extern gguf_load
+extern ld_view
 %endif
 extern sys_mmap_anon
 extern sys_munmap
@@ -230,7 +231,7 @@ extern g_gg_lmq6
 extern g_gg_qkvmix
 extern g_gg_mixa
 extern g_gg_mixr
-extern g_gg_cstride
+extern g_gg_ctab
 extern g_gg_cdelta
 extern g_gg_coff
 extern g_q4mw
@@ -266,6 +267,9 @@ g_q6_able:      dd Q6_ON                ; 1: this build reads Q6_K rows natively
 section .text
 global g_model_err
 global model_init
+%ifndef BARE_METAL
+global model_load
+%endif
 global model_free
 global transformer_forward
 %ifdef QWEN35
@@ -430,8 +434,8 @@ global gqa_attn_range
 %if Q6_ON
     ; --fast-native: the layer's copies, in the region after the image's
     ; other bytes (gguf.asm gg_copy_layout), so the layers keep main's layout
-    mov     rcx, rax
-    imul    rcx, [rel g_gg_cstride]
+    lea     rcx, [rel g_gg_ctab]
+    mov     rcx, [rcx + rax*8]
     add     rcx, [rel g_gg_cdelta]
     add     rcx, [rbx + CTX_LAYERS_PTR]
     mov     rdx, rcx
@@ -549,6 +553,8 @@ model_init:
     mov     r12, rdx                    ; max_seq_override
 %else
     mov     r12, rsi                    ; max_seq_override
+    cmp     qword [rel g_ld_img], 0     ; an image made before this program started (the
+    jne     .loaded                     ; no-OS image: engine_load)
 %if ARCH_GG
     push    rdi
     call    arch_reset                  ; Qwen3 until gguf_load says otherwise
@@ -577,58 +583,58 @@ model_init:
     mov     rsi, r13
     call    sys_mmap_file
     mov     r15, rax                    ; mmap_base
+    test    r15, r15
+    js      .err_mmap
 
+    ; A GGUF file: the .asmbin image of the same model, built in memory
+    ; (gguf.asm) from the open file, instead of the mapping
+    cmp     r14, 4
+    jb      .asmbin
+    cmp     dword [r15], GGUF_MAGIC
+    jne     .asmbin
+    mov     rdi, r15
+    mov     rsi, r14
+    call    sys_munmap
+    mov     [rel ld_linux_fd], r13
+    call    ld_q6
+    mov     edx, eax
+    lea     rax, [rel ld_linux_view]
+    mov     [rel ld_view], rax
+    lea     rdi, [rel ld_linux_ops]
+    mov     rsi, r14
+    call    model_load
+    mov     [rsp], rax
+    mov     rdi, r13
+    call    sys_close
+    mov     rax, [rsp]
+    test    rax, rax
+    jnz     .ret
+    jmp     .loaded
+.asmbin:
     ; Close fd (mmap keeps mapping alive)
     mov     rdi, r13
     call    sys_close
-
-    test    r15, r15
-    js      .err_mmap
 
 %ifdef QWEN35
     mov     dword [rel q35_moe_e], 0    ; an .asmbin: a dense FFN, Hugging Face's
     mov     dword [rel q35_moe_nosh], 0 ; head order (gguf_load sets them for a GGUF file)
     mov     dword [rel q35_tiled], 0
 %endif
-    ; A GGUF file: the .asmbin image of the same model, built in memory
-    ; (gguf.asm), takes the mapped file's place from here on
-    cmp     r14, 4
-    jb      .not_gguf
-    cmp     dword [r15], GGUF_MAGIC
-    jne     .not_gguf
-%if Q6_ON
-    xor     eax, eax                    ; --fast-native: Q6_K matrices as the file's rows
-    cmp     dword [rel g_q8fast], 0
-    setne   al
-    and     eax, [rel g_q6mode]
-    mov     [rel g_gg_q6], eax
-%endif
-    mov     rdi, r15
-    mov     rsi, r14
-    mov     edx, 1                      ; its pages may be dropped as tensors are converted
-    call    gguf_load                   ; -> rax image or 0, rdx size or error line
-    mov     [rsp], rax
-    mov     [rsp + 8], rdx
-    mov     rdi, r15
-    mov     rsi, r14
-    call    sys_munmap
-    mov     r15, [rsp]
-    mov     r14, [rsp + 8]
+    jmp     .have_image
+.loaded:                                ; model_load's image, laid out for this mode
+    mov     r15, [rel g_ld_img]
+    mov     r14, [rel g_ld_imgsz]
+    mov     qword [rel g_ld_img], 0
 %if ARCH_GG
-    xor     eax, eax
-    test    r15, r15
-    setnz   al
-    mov     [rel mi_anon], eax          ; the image is ours (anonymous memory)
+    mov     dword [rel mi_anon], 1      ; the image is ours
 %endif
-    test    r15, r15
-    jnz     .not_gguf
-    mov     rax, -3                     ; not GGUF version 3: as a bad header
-    test    r14, r14
-    jz      .ret
-    mov     [rel g_model_err], r14
-    mov     rax, -5
-    jmp     .ret
-.not_gguf:
+%if Q6_ON
+    call    ld_q6
+    cmp     eax, [rel g_gg_q6]
+    lea     rax, [rel me_layout]
+    jne     .err_shape
+%endif
+.have_image:
 %endif
 
     ; The whole fixed header must be there before any field is read
@@ -1486,6 +1492,8 @@ model_init:
 %endif
 %ifndef BARE_METAL
 .err_mmap:
+    mov     rdi, r13
+    call    sys_close
     mov     rax, -2
     jmp     .ret
 .err_close:
@@ -1503,6 +1511,174 @@ model_init:
     pop     rbp
     pop     rbx
     ret
+
+%ifndef BARE_METAL
+; ----------------------------------------------------------------------------
+; int64 model_load(rdi = read, alloc, free (LD_OPS_*), rsi = the file's size,
+; edx = 1: Q6_K matrices keep the file's rows, ld_q6): a GGUF file made into
+; the engine's image (gguf.asm), which the next model_init takes. -> 0, -3
+; (not GGUF version 3: a bad header), or -5 with a line in g_model_err. No
+; system call: the no-OS image runs it before the engine starts, on the
+; firmware's file reader (aarch64/loader.s model_load).
+; ----------------------------------------------------------------------------
+model_load:
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    mov     rbx, rdi
+    mov     r12, rsi
+%if Q6_ON
+    mov     [rel g_gg_q6], edx
+%endif
+%if ARCH_GG
+    call    arch_reset
+%endif
+    mov     rdi, rbx
+    mov     rsi, r12
+    call    gguf_load                   ; -> rax image or 0, rdx size or error line
+    test    rax, rax
+    jz      .err
+    mov     [rel g_ld_img], rax
+    mov     [rel g_ld_imgsz], rdx
+    xor     eax, eax
+    jmp     .ret
+.err:
+    mov     rax, -3
+    test    rdx, rdx
+    jz      .ret
+    mov     [rel g_model_err], rdx
+    mov     rax, -5
+.ret:
+    add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
+
+; ld_q6() -> eax = 1: this run's mode reads Q6_K matrices as the file's rows
+; (exact mode, --fast-native: main.asm mode_settle, matmul_isa_init)
+ld_q6:
+    xor     eax, eax
+%if Q6_ON
+    cmp     dword [rel g_q8fast], 0
+    setne   al
+    and     eax, [rel g_q6mode]
+%endif
+    ret
+
+; The loader's three functions on Linux: the open file ld_linux_fd (pread
+; until all of it is there), memory from mmap. Huge pages for the weights
+; (madvise, the default policy of most distributions): decode reads all of
+; the image per token, and with 4 KB pages the walks of a virtual machine's
+; two page tables cost it (m7a, one core: a read stream 24.5 GB/s with 4 KB
+; pages, 31.6 with 2 MB). Advice only: refused or ignored, the image is the
+; same.
+ld_linux_read:
+    push    rbx
+    push    r12
+    push    r13
+    mov     rbx, rdi                    ; offset
+    mov     r12, rsi                    ; left
+    mov     r13, rdx
+.lp:
+    xor     eax, eax
+    test    r12, r12
+    jz      .ret
+    mov     rdi, [rel ld_linux_fd]
+    mov     rsi, r13
+    mov     rdx, r12
+    mov     r10, rbx
+    mov     eax, SYS_pread64
+    syscall
+    test    rax, rax
+    jle     .fail                       ; error, or the file ends early
+    add     rbx, rax
+    add     r13, rax
+    sub     r12, rax
+    jmp     .lp
+.fail:
+    mov     rax, -1
+.ret:
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+; ld_linux_view(rdi = offset, rsi = bytes) -> rax = the file's bytes there,
+; until the next call (0 bytes: the last ones go), or 0. The page cache's own
+; pages: a read would copy them. The disk starts on all of them now (fadvise),
+; while the first are converted.
+ld_linux_view:
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    mov     rbx, rdi
+    mov     r12, rsi
+    mov     rdi, [rel ld_linux_vat]
+    test    rdi, rdi
+    jz      .map
+    mov     rsi, [rel ld_linux_vlen]
+    call    sys_munmap
+    mov     qword [rel ld_linux_vat], 0
+.map:
+    xor     eax, eax
+    test    r12, r12
+    jz      .ret
+    mov     r9, rbx
+    and     r9, -4096
+    and     ebx, 4095
+    lea     rsi, [rbx + r12]
+    mov     [rel ld_linux_vlen], rsi
+    xor     edi, edi
+    mov     edx, PROT_READ
+    mov     r10d, MAP_PRIVATE
+    mov     r8, [rel ld_linux_fd]
+    mov     eax, SYS_mmap
+    syscall
+    cmp     rax, -4096
+    ja      .none
+    mov     [rel ld_linux_vat], rax
+    add     rbx, rax
+    mov     rdi, r8
+    mov     rsi, r9
+    mov     rdx, [rel ld_linux_vlen]
+    mov     r10d, POSIX_FADV_WILLNEED   ; (advice: its answer does not matter)
+    mov     eax, SYS_fadvise64
+    syscall
+    mov     rax, rbx
+    jmp     .ret
+.none:
+    xor     eax, eax
+.ret:
+    add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
+ld_linux_alloc:
+    push    rbx
+    push    r12
+    push    r13
+    mov     rbx, rdi
+    mov     r12, rsi
+    call    sys_mmap_anon               ; (zeros)
+    cmp     rax, -4096
+    ja      .none
+    test    r12d, LD_ALLOC_HUGE
+    jz      .ret
+    mov     r13, rax
+    mov     rdi, rax
+    mov     rsi, rbx
+    mov     edx, MADV_HUGEPAGE
+    mov     eax, SYS_madvise
+    syscall
+    mov     rax, r13
+    jmp     .ret
+.none:
+    xor     eax, eax
+.ret:
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+%endif
 
 %if Q4_ON && ARCH_GG
 %ifndef QWEN35
@@ -10457,6 +10633,13 @@ mc_tok_default: dd TOK_ENDOFTEXT, TOK_IM_START, TOK_IM_END, TOK_THINK_START, TOK
 %endif
 %endif
 
+%ifndef BARE_METAL
+section .rodata
+me_layout: db "error: the model was loaded for another mode than the one selected", 10, 0
+align 8
+ld_linux_ops: dq ld_linux_read, ld_linux_alloc, sys_munmap ; LD_OPS_*
+%endif
+
 section .bss
 alignb 8
 g_att_lo:  resq 1                       ; ga_attend: the first position attended (0: from the
@@ -10468,6 +10651,13 @@ alignb 64
 g_ctx: resb CTX_GA_SIZE                ; the struct, then its attention state
 alignb 8
 g_model_err: resq 1                    ; message of the last model_init -5
+%ifndef BARE_METAL
+g_ld_img: resq 1                       ; model_load's image until model_init takes it, and its size
+g_ld_imgsz: resq 1
+ld_linux_fd: resq 1
+ld_linux_vat: resq 1                    ; ld_linux_view's mapping, or 0, and its size
+ld_linux_vlen: resq 1
+%endif
 %if SSE2 == 0
 ga_pair: resq 1                        ; gqa_attn_range items are pairs of heads
 %endif

@@ -1424,7 +1424,7 @@ loads over 1 GB) went from 24.5 GB/s with 4 KB pages to 31.6 GB/s with 2 MB
 pages. The engine gained less, 1 to 3% at one thread and up to 13% at 2 to 4
 threads on Granite 4.0-H micro, because its kernels already prefetch; the
 m7i gained 0 to 1%. With the policy `never` the advice is ignored; the
-bare-metal image's Linux ABI layer answers it with 0.
+bare-metal image maps all memory in 2 MB pages.
 
 Tests: `make test-q8b` (the 1-token Q8_0 rows against the reference);
 exact-mode logits of real files unchanged (docs/BENCHMARKS.md).

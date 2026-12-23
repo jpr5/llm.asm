@@ -423,8 +423,10 @@ plat_alloc:
     pop rcx
     ret
 
-; plat_alloc_low(rdi = bytes) -> rax: zeroed, below 2 GiB (MAP_32BIT: the
-; model engine blob's tables are 32-bit absolute)
+; plat_alloc_low(rdi = bytes) -> rax: zeroed, below 2 GiB (the model engine
+; blob's tables are 32-bit absolute). MAP_32BIT looks in the second GiB only,
+; which the hugepage fills when its physical address is 1 GiB (loader.asm
+; moves it to VA == PA): thp_alloc then tries the addresses below it
 plat_alloc_low:
     push rsi
     mov esi,MAP_32BIT
@@ -454,7 +456,21 @@ thp_alloc:
     xor r9d,r9d
     SYS SYS_MMAP
     cmp rax,-4095
-    jae .fail
+    jb .got
+    test r10d,MAP_32BIT
+    jz .fail
+    and r10d,~MAP_32BIT
+    or r10d,MAP_NOREPLACE
+    mov edi,0x10000000
+.low:
+    SYS SYS_MMAP                        ; at rdi, or an error if it is taken
+    cmp rax,-4095
+    jb .got
+    add edi,0x1000000
+    cmp edi,0x40000000
+    jb .low
+    jmp .fail
+.got:
     add rax,0x1FFFFF
     and rax,-0x200000
     push rax

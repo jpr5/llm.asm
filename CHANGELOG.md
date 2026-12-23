@@ -2,6 +2,10 @@
 
 What changed for people running TIE, newest first.  Downloads and image ids for each version: [releases](https://github.com/jpr5/llm.asm/releases).
 
+## Unreleased
+
+- `scripts/eval_quant.py` no longer mixes up two models with the same file name, and skips a text too short to score.  Both it and `scripts/make_imatrix.py` stop instead of writing a file from bad numbers or from no text.
+
 ## v0.8.5 (December 23, 2026)
 
 **Upgrade `tie verify` and `tie-attest` first, then check your servers again.**  Up to v0.8.4 it could pass without holding a server to everything you asked for, above all with the no-OS image on Azure.  After you check out v0.8.5, run `make tie-attest` again: `tie verify` won't use one from another release.  It's the tool that changed: your servers and images stay as they are, and evidence you saved can be checked again.

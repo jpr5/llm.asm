@@ -478,23 +478,23 @@ After a new version: `answers.py record` with one engine, `answers.py run --add`
 
 | family | CPU | NVIDIA | AMD | Apple GPU | references | model: engines that gave answers; or what to record |
 | --- | --- | --- | --- | --- | --- | --- |
-| Qwen3 | yes | yes | not in 0.2 yet | yes | covered | qwen3-0.6b-q4_k_m: arm64, nvidia, x86-64; qwen3-0.6b-q8_0: arm64, nvidia, x86-64; qwen3-4b-q4_k_m: arm64, nvidia, x86-64 |
-| Qwen3.5 | yes | yes | no | yes | covered | qwen3.5-0.8b-q4_k_m: arm64, nvidia, x86-64; qwen3.5-4b-q4_k_m: arm64, nvidia, x86-64 |
-| Qwen3-Embedding | yes | yes | no | no | covered | qwen3-embedding-0.6b-q8_0: arm64, nvidia, x86-64 |
-| Qwen3-Reranker | yes | yes | no | no | covered | qwen3-reranker-0.6b-q8_0: arm64, nvidia, x86-64 |
-| Llama 3.x | yes | yes | no | no | covered | llama-3.2-1b-instruct-q4_k_m: nvidia, x86-64; llama-3.2-1b-instruct-q8_0: arm64, nvidia, x86-64; llama-3.2-3b-instruct-q4_k_m: arm64, nvidia, x86-64 |
-| Qwen2.5 | yes | yes (0.5B: the Q8_0 file) | no | no | covered | qwen2.5-0.5b-instruct-q8_0: arm64, nvidia, x86-64; qwen2.5-3b-instruct-q4_k_m: arm64, nvidia, x86-64 |
-| Mistral v0.3 | yes | yes | no | no | covered | mistral-7b-instruct-v0.3-q4_k_m: arm64, nvidia, x86-64 |
-| Phi-4-mini | yes | yes | no | no | covered | phi-4-mini-instruct-q4_k_m: arm64, nvidia, x86-64 |
-| Granite 3.x | yes | yes | no | no | covered | granite-3.1-2b-instruct-q4_k_m: arm64, nvidia, x86-64 |
-| Granite 4.1, 4.2 | yes | yes | no | no | covered | granite-4.1-3b-q4_k_m: arm64, nvidia, x86-64; granite-4.1-8b-q4_k_m: arm64, nvidia, x86-64; granite-4.2-3b-q4_k_m: arm64, nvidia, x86-64 |
+| Qwen3 | yes | yes | not in 0.2 yet | yes | covered | qwen3-0.6b-q4_k_m: arm64, x86-64; qwen3-0.6b-q8_0: arm64, x86-64; qwen3-4b-q4_k_m: arm64, nvidia, x86-64 |
+| Qwen3.5 | yes | yes | no | yes | covered | qwen3.5-0.8b-q4_k_m: arm64, x86-64; qwen3.5-4b-q4_k_m: arm64, nvidia, x86-64 |
+| Qwen3-Embedding | yes | yes | no | no | covered | qwen3-embedding-0.6b-q8_0: arm64, x86-64 |
+| Qwen3-Reranker | yes | yes | no | no | covered | qwen3-reranker-0.6b-q8_0: arm64, x86-64 |
+| Llama 3.x | yes | yes | no | no | covered | llama-3.2-1b-instruct-q4_k_m: arm64, x86-64; llama-3.2-1b-instruct-q8_0: arm64, x86-64; llama-3.2-3b-instruct-q4_k_m: arm64, x86-64 |
+| Qwen2.5 | yes | yes (0.5B: the Q8_0 file) | no | no | covered | qwen2.5-0.5b-instruct-q8_0: arm64, x86-64; qwen2.5-3b-instruct-q4_k_m: arm64, x86-64 |
+| Mistral v0.3 | yes | yes | no | no | covered | mistral-7b-instruct-v0.3-q4_k_m: arm64, x86-64 |
+| Phi-4-mini | yes | yes | no | no | covered | phi-4-mini-instruct-q4_k_m: arm64, x86-64 |
+| Granite 3.x | yes | yes | no | no | covered | granite-3.1-2b-instruct-q4_k_m: arm64, x86-64 |
+| Granite 4.1, 4.2 | yes | yes | no | no | covered | granite-4.1-3b-q4_k_m: arm64, x86-64; granite-4.1-8b-q4_k_m: arm64, x86-64; granite-4.2-3b-q4_k_m: arm64, x86-64 |
 | Granite 4.0-H | yes | no | no | no | covered | granite-4.0-h-350m-q4_k_m: arm64, x86-64; granite-4.0-h-350m-q8_0: arm64, x86-64; granite-4.0-h-micro-q4_k_m: arm64, x86-64; granite-4.0-h-micro-q8_0: arm64, x86-64 |
-| SmolLM2 | yes | 1.7B; not 135M, 360M | no | no | covered | smollm2-1.7b-instruct-q4_k_m: nvidia, x86-64; smollm2-135m-instruct-q8_0: arm64, x86-64 |
+| SmolLM2 | yes | 1.7B; not 135M, 360M | no | no | covered | smollm2-1.7b-instruct-q4_k_m: arm64, x86-64; smollm2-135m-instruct-q8_0: arm64, x86-64 |
 | Gemma 4 E2B, E4B, 12B, 31B | yes | no | no | no | covered | gemma-4-12b-it-q4_k_m: arm64, x86-64; gemma-4-e2b-it-q4_k_m: arm64, x86-64 |
 | Nemotron 3 Nano 4B | yes | no | no | no | covered | nemotron-3-nano-4b-q4_k_m: arm64, x86-64 |
 | Kev decision models | yes | no | no | no | covered | kev-0.8b-q8_0: arm64, x86-64 |
-| Qwen3-30B-A3B | yes | on the A10G, L4 and L40S; others refuse to start | no | no | covered | qwen3-30b-a3b-q4_k_m: arm64, nvidia, x86-64 |
-| Qwen3.5 and Qwen3.6 MoE | yes | on the A10G, L4 and L40S; others refuse to start | no | yes | covered | qwen3.5-35b-a3b-q4_k_m: nvidia, x86-64; qwen3.6-35b-a3b-ud-q4_k_m: arm64, x86-64 |
+| Qwen3-30B-A3B | yes | on the A10G, L4 and L40S; others refuse to start | no | no | covered | qwen3-30b-a3b-q4_k_m: arm64, x86-64 |
+| Qwen3.5 and Qwen3.6 MoE | yes | on the A10G, L4 and L40S; others refuse to start | no | yes | covered | qwen3.5-35b-a3b-q4_k_m: arm64, nvidia, x86-64; qwen3.6-35b-a3b-ud-q4_k_m: arm64, x86-64 |
 | Qwen3-Next | yes | no | no | no | covered | qwen3-next-80b-a3b-instruct-q4_k_m: arm64, x86-64 |
 | Qwen4 | yes | refuses to start | no | yes | covered | qwen4-35b-a3b-ud-q4_k_m: arm64, x86-64 |
 | gpt-oss | yes | no | no | no | covered | gpt-oss-20b-mxfp4: arm64, x86-64 |
@@ -505,7 +505,7 @@ What the table does not say:
 
 - **NVIDIA.** The dense rows other than Qwen3.5's take attention heads of 128 or 64 values and rows of a multiple of 128 values, so SmolLM2-135M and 360M do not start there. The mixtures of experts start in exact mode on the GPUs their logits were compared on, the A10G, the L4 and the L40S, with Qwen3-30B-A3B and Qwen3.5-35B-A3B (Qwen3.6's file has not run there); others refuse it. Qwen4 has no exact rows: the engine refuses to start in exact mode, "no kernel for an op". Blackwell refuses exact mode for every model ([GPU-OPS.md](GPU-OPS.md#the-sm120-build-blackwell)).
 - **AMD.** The Radeon PRO V710 ran Qwen3 Q4_K_M in exact mode with 0.1, and gave the CPU's bytes. Its kernels for 0.2 have run only in an emulator, where they pass, and not on a card. Until they have, the engine refuses exact mode there and says so; fast mode is not affected. The same holds for the AMD kernels no card has run at all (RDNA2, RDNA4).
-- **The cards 0.2 has run on**, and what was compared: [GPU-OPS.md](GPU-OPS.md#tie-exact02-on-the-cards).
+- **The cards 0.2 has run on**, and what was compared: [GPU-OPS.md](GPU-OPS.md#tie-exact02-on-the-cards). The table lists an engine only for answers it gave with 0.2. The other files NVIDIA has exact mode for ran there with 0.1 and gave its answers, which are the same bytes as 0.2's.
 - **Equal logits.** The smaller token id wins (`argmax` above). On NVIDIA, releases before 0.8.4 can take the larger of two that are a multiple of 65,536 apart. No request here is known to have such a tie, so they do not test it.
 - **Real files compared in other ways.** For larger models [VERIFICATION.md](VERIFICATION.md) has hashes of logits and text that ARM64 and x86-64 machines gave alike. They are evidence that the arithmetic agrees, but not in this form.
 

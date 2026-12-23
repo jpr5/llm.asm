@@ -1,6 +1,6 @@
 {
  "family": "granite4h",
- "arithmetic": "tie-exact/0.1",
+ "arithmetic": "tie-exact/0.2",
  "model": {
   "repo": "ibm-granite/granite-4.0-h-350m-GGUF",
   "revision": "ddc201ef6faff3b04a26f28055fe61cba9a8f9e7",
@@ -64,27 +64,19 @@
  "engines": [
   {
    "kind": "arm64",
-   "where": "Apple M5 Max, Linux container: arm64 · Apple (0x61/0x000) · dotprod i8mm bf16 · kernels il8mmla + q4il (features)",
-   "commit": "3d8eee1a",
-   "date": "2026-12-22",
+   "where": "GitHub Actions: arm64 · Arm (0x41/0xd49) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4r1 (features)",
+   "commit": "7544828b",
+   "date": "2026-12-23",
    "compared": "tokens",
    "answers": ["capital", "turns", "code", "sampled", "long"]
   },
   {
    "kind": "x86-64",
-   "where": "Apple M5 Max, Linux container under Rosetta 2, prompts one token at a time: x86-64 · Intel (fam 6 model 44) · avx2 · kernel avx2 (forced)",
-   "commit": "3d8eee1a",
-   "date": "2026-12-22",
+   "where": "GitHub Actions: x86-64 · Intel (fam 6 model 106) · avx2 avx512 avx512vnni · kernel vnni (features)",
+   "commit": "7544828b",
+   "date": "2026-12-23",
    "compared": "tokens",
    "answers": ["capital", "turns", "code", "sampled", "long"]
-  },
-  {
-   "kind": "x86-64",
-   "where": "AWS m7i.2xlarge: x86-64 · Intel (fam 6 model 143) · avx2 avx512 avx512vnni amx · kernel amx-vnni (features)",
-   "commit": "3d8eee1a",
-   "date": "2026-12-22",
-   "compared": "tokens",
-   "answers": ["capital", "turns", "code", "long"]
   }
  ]
 }

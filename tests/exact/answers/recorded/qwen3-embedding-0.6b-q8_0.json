@@ -1,6 +1,6 @@
 {
  "family": "qwen3-embedding",
- "arithmetic": "tie-exact/0.1",
+ "arithmetic": "tie-exact/0.2",
  "model": {
   "repo": "Qwen/Qwen3-Embedding-0.6B-GGUF",
   "revision": "370f27d7550e0def9b39c1f16d3fbaa13aa67728",
@@ -49,56 +49,16 @@
  "engines": [
   {
    "kind": "arm64",
-   "where": "Apple M5 Max, Linux container: arm64 · Apple (0x61/0x000) · dotprod i8mm bf16 · kernels il8mmla + q4il (features)",
-   "commit": "3166021b",
-   "date": "2026-12-22",
-   "compared": "numbers",
-   "answers": ["two", "dims", "long"]
-  },
-  {
-   "kind": "x86-64",
-   "where": "Apple M5 Max, Linux container under Rosetta 2, prompts one token at a time: x86-64 · Intel (fam 6 model 44) · avx2 · kernel avx2 (forced)",
-   "commit": "3166021b",
-   "date": "2026-12-22",
-   "compared": "numbers",
-   "answers": ["two", "dims", "long"]
-  },
-  {
-   "kind": "x86-64",
-   "where": "AWS g5.2xlarge: x86-64 · AMD (fam 23 model 49) · avx2",
-   "commit": "c75a6f59 with branch gpu-serve's changes",
-   "date": "2026-12-22",
-   "compared": "numbers",
-   "answers": ["two", "dims", "long"]
-  },
-  {
-   "kind": "nvidia",
-   "where": "AWS g5.2xlarge: A10G, driver 610.43.02, tie-gpu, kernels sm86",
-   "commit": "c75a6f59 with branch gpu-serve's changes",
-   "date": "2026-12-22",
-   "compared": "numbers",
-   "answers": ["two", "dims", "long"]
-  },
-  {
-   "kind": "x86-64",
-   "where": "AWS m7i.2xlarge: x86-64 · Intel (fam 6 model 143) · avx2 avx512 avx512vnni amx · kernel amx-vnni (features)",
-   "commit": "3d8eee1a",
-   "date": "2026-12-22",
-   "compared": "numbers",
-   "answers": ["two", "dims", "long"]
-  },
-  {
-   "kind": "nvidia",
-   "where": "AWS g6.xlarge: L4, driver 610.43.02, tie-gpu, kernels sm86",
-   "commit": "6cda5658ae5c4a8f743f829e8cd19d5c14dc0e26",
+   "where": "GitHub Actions: arm64 · Arm (0x41/0xd49) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4r1 (features)",
+   "commit": "7544828b",
    "date": "2026-12-23",
    "compared": "numbers",
    "answers": ["two", "dims", "long"]
   },
   {
-   "kind": "nvidia",
-   "where": "AWS g6e.xlarge: L40S, driver 610.43.02, tie-gpu, kernels sm86",
-   "commit": "6cda5658ae5c4a8f743f829e8cd19d5c14dc0e26",
+   "kind": "x86-64",
+   "where": "GitHub Actions: x86-64 · AMD (fam 25 model 17) · avx2 avx512 avx512vnni · kernel vnni-avx2 (features)",
+   "commit": "7544828b",
    "date": "2026-12-23",
    "compared": "numbers",
    "answers": ["two", "dims", "long"]

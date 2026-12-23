@@ -1,6 +1,6 @@
 {
  "family": "smollm2",
- "arithmetic": "tie-exact/0.1",
+ "arithmetic": "tie-exact/0.2",
  "model": {
   "repo": "bartowski/SmolLM2-1.7B-Instruct-GGUF",
   "revision": "1f03464768bfcc0319fc50da8ff5fb20b6417ba2",
@@ -63,25 +63,17 @@
  },
  "engines": [
   {
+   "kind": "arm64",
+   "where": "GitHub Actions: arm64 · Arm (0x41/0xd49) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4r1 (features)",
+   "commit": "7544828b",
+   "date": "2026-12-23",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
    "kind": "x86-64",
-   "where": "AWS r7i.2xlarge: x86-64 · Intel (fam 6 model 143) · avx2 avx512 avx512vnni amx · kernel amx-vnni (features)",
-   "commit": "cf77be41",
-   "date": "2026-12-23",
-   "compared": "tokens",
-   "answers": ["capital", "turns", "code", "sampled", "long"]
-  },
-  {
-   "kind": "nvidia",
-   "where": "AWS g6.xlarge: L4, driver 610.43.02, tie-gpu, kernels sm86",
-   "commit": "eeaca715",
-   "date": "2026-12-23",
-   "compared": "tokens",
-   "answers": ["capital", "turns", "code", "sampled", "long"]
-  },
-  {
-   "kind": "nvidia",
-   "where": "AWS g6e.2xlarge: L40S, driver 610.43.02, tie-gpu, kernels sm86",
-   "commit": "eeaca715",
+   "where": "GitHub Actions: x86-64 · AMD (fam 25 model 17) · avx2 avx512 avx512vnni · kernel vnni-avx2 (features)",
+   "commit": "7544828b",
    "date": "2026-12-23",
    "compared": "tokens",
    "answers": ["capital", "turns", "code", "sampled", "long"]

@@ -1,6 +1,6 @@
 {
  "family": "mistral",
- "arithmetic": "tie-exact/0.1",
+ "arithmetic": "tie-exact/0.2",
  "model": {
   "repo": "bartowski/Mistral-7B-Instruct-v0.3-GGUF",
   "revision": "61fd4167fff3ab01ee1cfe0da183fa27a944db48",
@@ -63,41 +63,17 @@
  },
  "engines": [
   {
-   "kind": "nvidia",
-   "where": "AWS g5.2xlarge: A10G, driver 610.43.02, tie-gpu, kernels sm86",
-   "commit": "c75a6f59 with branch gpu-serve's changes",
-   "date": "2026-12-22",
-   "compared": "text",
-   "answers": ["capital", "turns", "code", "sampled", "long"]
-  },
-  {
    "kind": "arm64",
-   "where": "AWS m8g.2xlarge: arm64 · Neoverse V2 (0x41/0xd4f) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4il (features)",
-   "commit": "3d8eee1a",
-   "date": "2026-12-22",
-   "compared": "tokens",
-   "answers": ["capital", "turns", "code", "sampled", "long"]
-  },
-  {
-   "kind": "x86-64",
-   "where": "AWS m7i.2xlarge: x86-64 · Intel (fam 6 model 143) · avx2 avx512 avx512vnni amx · kernel amx-vnni (features)",
-   "commit": "3d8eee1a",
-   "date": "2026-12-22",
-   "compared": "tokens",
-   "answers": ["capital", "turns", "code", "sampled", "long"]
-  },
-  {
-   "kind": "nvidia",
-   "where": "AWS g6.xlarge: L4, driver 610.43.02, tie-gpu, kernels sm86",
-   "commit": "6cda5658ae5c4a8f743f829e8cd19d5c14dc0e26",
+   "where": "GitHub Actions: arm64 · Arm (0x41/0xd49) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4r1 (features)",
+   "commit": "7544828b",
    "date": "2026-12-23",
    "compared": "tokens",
    "answers": ["capital", "turns", "code", "sampled", "long"]
   },
   {
-   "kind": "nvidia",
-   "where": "AWS g6e.xlarge: L40S, driver 610.43.02, tie-gpu, kernels sm86",
-   "commit": "6cda5658ae5c4a8f743f829e8cd19d5c14dc0e26",
+   "kind": "x86-64",
+   "where": "GitHub Actions: x86-64 · AMD (fam 26 model 2) · avx2 avx512 avx512vnni · kernel vnni-avx2 (features)",
+   "commit": "7544828b",
    "date": "2026-12-23",
    "compared": "tokens",
    "answers": ["capital", "turns", "code", "sampled", "long"]

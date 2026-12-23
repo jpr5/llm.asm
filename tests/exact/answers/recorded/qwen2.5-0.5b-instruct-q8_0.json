@@ -1,6 +1,6 @@
 {
  "family": "qwen2",
- "arithmetic": "tie-exact/0.1",
+ "arithmetic": "tie-exact/0.2",
  "model": {
   "repo": "Qwen/Qwen2.5-0.5B-Instruct-GGUF",
   "revision": "9217f5db79a29953eb74d5343926648285ec7e67",
@@ -64,48 +64,16 @@
  "engines": [
   {
    "kind": "arm64",
-   "where": "Apple M5 Max, Linux container: arm64 · Apple (0x61/0x000) · dotprod i8mm bf16 · kernels il8mmla + q4il (features)",
-   "commit": "3166021b",
-   "date": "2026-12-22",
-   "compared": "tokens",
-   "answers": ["capital", "turns", "code", "sampled", "long"]
-  },
-  {
-   "kind": "x86-64",
-   "where": "Apple M5 Max, Linux container under Rosetta 2, prompts one token at a time: x86-64 · Intel (fam 6 model 44) · avx2 · kernel avx2 (forced)",
-   "commit": "3166021b",
-   "date": "2026-12-22",
-   "compared": "tokens",
-   "answers": ["capital", "turns", "code", "sampled", "long"]
-  },
-  {
-   "kind": "x86-64",
-   "where": "AWS m7i.2xlarge: x86-64 · Intel (fam 6 model 143) · avx2 avx512 avx512vnni amx · kernel amx-vnni (features)",
-   "commit": "3d8eee1a",
-   "date": "2026-12-22",
-   "compared": "tokens",
-   "answers": ["capital", "turns", "code", "sampled", "long"]
-  },
-  {
-   "kind": "nvidia",
-   "where": "AWS g5.xlarge: A10G, driver 610.43.02, tie-gpu, kernels sm86",
-   "commit": "4680e17f",
-   "date": "2026-12-23",
-   "compared": "text",
-   "answers": ["capital", "turns", "code", "sampled", "long"]
-  },
-  {
-   "kind": "nvidia",
-   "where": "AWS g6.xlarge: L4, driver 610.43.02, tie-gpu, kernels sm86",
-   "commit": "eeaca715",
+   "where": "GitHub Actions: arm64 · Arm (0x41/0xd49) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4r1 (features)",
+   "commit": "7544828b",
    "date": "2026-12-23",
    "compared": "tokens",
    "answers": ["capital", "turns", "code", "sampled", "long"]
   },
   {
-   "kind": "nvidia",
-   "where": "AWS g6e.2xlarge: L40S, driver 610.43.02, tie-gpu, kernels sm86",
-   "commit": "eeaca715",
+   "kind": "x86-64",
+   "where": "GitHub Actions: x86-64 · AMD (fam 25 model 17) · avx2 avx512 avx512vnni · kernel vnni-avx2 (features)",
+   "commit": "7544828b",
    "date": "2026-12-23",
    "compared": "tokens",
    "answers": ["capital", "turns", "code", "sampled", "long"]

@@ -1,6 +1,6 @@
 {
  "family": "qwen4",
- "arithmetic": "tie-exact/0.1",
+ "arithmetic": "tie-exact/0.2",
  "model": {
   "repo": "unsloth/Qwen4-35B-A3B-GGUF",
   "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
@@ -69,17 +69,17 @@
  "engines": [
   {
    "kind": "arm64",
-   "where": "AWS r8g.2xlarge: arm64 · Neoverse V2 (0x41/0xd4f) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4il (table)",
-   "commit": "b7ef6a82",
-   "date": "2026-12-22",
+   "where": "GitHub Actions: arm64 · Neoverse V3 (0x41/0xd84) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4il (table)",
+   "commit": "7544828b",
+   "date": "2026-12-23",
    "compared": "tokens",
    "answers": ["capital", "turns", "code", "sampled", "long"]
   },
   {
    "kind": "x86-64",
-   "where": "AWS r7i.2xlarge: x86-64 · Intel (fam 6 model 143) · avx2 avx512 avx512vnni amx · kernel amx-vnni (features)",
-   "commit": "b7ef6a82",
-   "date": "2026-12-22",
+   "where": "GitHub Actions: x86-64 · AMD (fam 25 model 17) · avx2 avx512 avx512vnni · kernel vnni-avx2 (features)",
+   "commit": "5c6728e7",
+   "date": "2026-12-23",
    "compared": "tokens",
    "answers": ["capital", "turns", "code", "sampled", "long"]
   }

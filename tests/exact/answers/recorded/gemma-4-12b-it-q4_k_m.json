@@ -1,6 +1,6 @@
 {
  "family": "gemma4",
- "arithmetic": "tie-exact/0.1",
+ "arithmetic": "tie-exact/0.2",
  "model": {
   "repo": "unsloth/gemma-4-12b-it-GGUF",
   "revision": "fc034cfff751157913579611efad8462ac1be606",
@@ -64,17 +64,17 @@
  "engines": [
   {
    "kind": "arm64",
-   "where": "AWS m8g.2xlarge: arm64 · Neoverse V2 (0x41/0xd4f) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4il (features)",
-   "commit": "3d8eee1a",
-   "date": "2026-12-22",
+   "where": "GitHub Actions: arm64 · Arm (0x41/0xd49) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4r1 (features)",
+   "commit": "7544828b",
+   "date": "2026-12-23",
    "compared": "tokens",
    "answers": ["capital", "turns", "code", "sampled", "long"]
   },
   {
    "kind": "x86-64",
-   "where": "AWS m7i.2xlarge: x86-64 · Intel (fam 6 model 143) · avx2 avx512 avx512vnni amx · kernel amx-vnni (features)",
-   "commit": "3d8eee1a",
-   "date": "2026-12-22",
+   "where": "GitHub Actions: x86-64 · Intel (fam 6 model 106) · avx2 avx512 avx512vnni · kernel vnni (features)",
+   "commit": "7544828b",
+   "date": "2026-12-23",
    "compared": "tokens",
    "answers": ["capital", "turns", "code", "sampled", "long"]
   }

@@ -1,6 +1,6 @@
 {
  "family": "qwen3next",
- "arithmetic": "tie-exact/0.1",
+ "arithmetic": "tie-exact/0.2",
  "model": {
   "repo": "unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF",
   "revision": "6688872b7a4e5eb8a121ceea08009530a024ba1d",
@@ -63,17 +63,17 @@
  },
  "engines": [
   {
-   "kind": "arm64",
-   "where": "AWS r8g.4xlarge: arm64 · Neoverse V2 (0x41/0xd4f) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4il (features)",
-   "commit": "6926f0c4",
+   "kind": "x86-64",
+   "where": "GitHub Actions: x86-64 · AMD (fam 26 model 2) · avx2 avx512 avx512vnni · kernel vnni-avx2 (features)",
+   "commit": "5c6728e7",
    "date": "2026-12-23",
    "compared": "tokens",
    "answers": ["capital", "turns", "code", "sampled", "long"]
   },
   {
-   "kind": "x86-64",
-   "where": "AWS r7i.4xlarge: x86-64 · Intel (fam 6 model 143) · avx2 avx512 avx512vnni amx · kernel amx-vnni (features)",
-   "commit": "6926f0c4",
+   "kind": "arm64",
+   "where": "GitHub Actions: arm64 · Arm (0x41/0xd49) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4r1 (features)",
+   "commit": "5c6728e7",
    "date": "2026-12-23",
    "compared": "tokens",
    "answers": ["capital", "turns", "code", "sampled", "long"]

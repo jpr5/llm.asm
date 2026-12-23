@@ -1,6 +1,6 @@
 {
  "family": "gemma4moe",
- "arithmetic": "tie-exact/0.1",
+ "arithmetic": "tie-exact/0.2",
  "model": {
   "repo": "ggml-org/gemma-4-26B-A4B-it-GGUF",
   "revision": "1ca99aae748b4b01f609fa51eb23682ee5f00b85",
@@ -63,18 +63,18 @@
  },
  "engines": [
   {
-   "kind": "arm64",
-   "where": "AWS r8g.2xlarge: arm64 · Neoverse V2 (0x41/0xd4f) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4il (features)",
-   "commit": "b7ef6a82",
-   "date": "2026-12-22",
+   "kind": "x86-64",
+   "where": "GitHub Actions: x86-64 · Intel (fam 6 model 173) · avx2 avx512 avx512vnni amx · kernel amx-vnni (features)",
+   "commit": "7544828b",
+   "date": "2026-12-23",
    "compared": "tokens",
    "answers": ["capital", "turns", "code", "sampled", "long"]
   },
   {
-   "kind": "x86-64",
-   "where": "AWS r7i.2xlarge: x86-64 · Intel (fam 6 model 143) · avx2 avx512 avx512vnni amx · kernel amx-vnni (features)",
-   "commit": "b7ef6a82",
-   "date": "2026-12-22",
+   "kind": "arm64",
+   "where": "GitHub Actions: arm64 · Arm (0x41/0xd49) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4r1 (features)",
+   "commit": "5c6728e7",
+   "date": "2026-12-23",
    "compared": "tokens",
    "answers": ["capital", "turns", "code", "sampled", "long"]
   }

@@ -106,6 +106,25 @@ tok_load:
 
 // ---- the loader's functions (loader.s), over tie-metal's mapping ------------
 // ld_read(x0 offset, x1 length, x2 dst) -> 0, or -1 outside the file
+// rope_yarn(x0 = binary64 inverse frequencies, x1 = rotary dims, w2 = theta,
+// w3 = factor, w4 = original context: f32 bits, u32) -> w0 what cos and sin
+// are multiplied by (f32 bits): YaRN in place, by the CPU engine's arch.s
+        .globl rope_yarn
+rope_yarn:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        GADR    x9, g_ctx
+        str     x0, [x9, #CTX_BUF_INV_FREQ]
+        str     x1, [x9, #CTX_ROT_DIM]
+        str     w2, [x9, #CTX_ROPE_THETA]
+        str     w3, [x9, #CTX_YARN_S]
+        str     w4, [x9, #CTX_YARN_OCTX]
+        bl      arch_rope_yarn
+        GADR    x9, g_ctx
+        ldr     w0, [x9, #CTX_ROPE_AF]
+        ldp     x29, x30, [sp], #16
+        ret
+
         .globl ld_read
 ld_read:
         GADR    x9, g_ld

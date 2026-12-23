@@ -816,12 +816,9 @@ args_xnorm:
 // MATMUL from FMT_Q8E rows: kx_mv_* (one token) or kx_mm_* (tiles of XM_TB);
 // OPA_XCV 4 (a Q4_K q / k read as its Q8_0 rows) and a Q5_K matrix (always
 // its Q8_0 rows, flags 8) take the Q8_0 kernel. Qwen3.5's alpha (the MATMUL
-// with A3; FFN_GLU's has none, prog.s) and the beta after it, Q8_0: f32
+// with A3; FFN_GLU's has none, prog.s) and the beta after it, of any type: f32
 // dots (x35_ab), as the CPU engines keep those matrices
 args_xmv:
-        ldr     w9, [x0, #OPA_WT]
-        cmp     w9, #WT_Q8_0
-        b.ne    2f
         ldr     w10, [x0, #OPA_IN]
         add     w10, w10, #1
         adrp    x12, g_abin@PAGE

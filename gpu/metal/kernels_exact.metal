@@ -23,6 +23,11 @@
 #include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
 using namespace metal;
 #include "sf64.h"
+#include "sf32.h"
+
+// Inlined whatever the compiler thinks of it: sf32.h's routines, and the
+// functions with a barrier that lead to them.
+#define INLINE inline __attribute__((always_inline))
 
 #define WT_Q8_0 8
 #define WT_Q4_K 12
@@ -107,7 +112,9 @@ static inline float cexp(float x) {
     p = fma(p, r, 0.5f);
     p = fma(p, r, 1.0f);
     p = fma(p, r, 1.0f);
-    const float y = p * as_type<float>(uint(int(k) + 127) << 23);
+    const float t = as_type<float>(uint(int(k) + 127) << 23), y = p * t;
+    if (y == 0.0f && keep)              // the last few values before -87.3365: just below 2^-126
+        return as_type<float>(sf32_mul(as_type<uint>(p), as_type<uint>(t)));
     return keep ? y : 0.0f;
 }
 
@@ -124,6 +131,34 @@ static inline float tree32(float a, ushort lane) {
     const float w0 = simd_shuffle(w, 0), w1 = simd_shuffle(w, 1);
     const float w2 = simd_shuffle(w, 2), w3 = simd_shuffle(w, 3);
     return (w0 + w1) + (w2 + w3);
+}
+
+// ---- subnormals ------------------------------------------------------------
+// The contract keeps them; the GPU takes a subnormal operand as 0 and gives 0
+// for a subnormal result. A finite step with normal (or zero) operands and a
+// result above 2^-126 is the contract's as it is (an fma keeps a subnormal
+// product inside). A subnormal addend of a larger sum matters too: it decides
+// a rounding tie. So where one can arise, the step is looked at and, if need
+// be, made again in integers (sf32.h).
+#define XMIN 0x1p-126f
+static inline bool xnz(float a) { return (as_type<uint>(a) << 1) != 0u; }
+static inline float xs_fma(float a, float b, float c) { return as_type<float>(sf32_fma(as_type<uint>(a), as_type<uint>(b), as_type<uint>(c))); }
+static inline float xs_mul(float a, float b) { return as_type<float>(sf32_mul(as_type<uint>(a), as_type<uint>(b))); }
+// a softmax weight fl(e r), r = 1 / S at most 1
+static inline float xweight(float e, float r) {
+    const float p = e * r;
+    return (p == 0.0f && xnz(e)) ? xs_mul(e, r) : p;
+}
+// fma(p, v, o) where p may be subnormal: at |result| >= 2^-60 a subnormal
+// product changes nothing (o is a float, far above it)
+static inline float xacc(float p, float v, float o) {
+    const float r = fma(p, v, o);
+    return ((fabs(r) < 0x1p-60f && xnz(p)) || sf32_sub(as_type<uint>(o))) ? xs_fma(p, v, o) : r;
+}
+// a chunk's share fl(w / L)
+static inline float xshare(float w, float L) {
+    const float a = w / L;
+    return (a == 0.0f && xnz(w)) ? as_type<float>(sf32_div(as_type<uint>(w), as_type<uint>(L))) : a;
 }
 
 // Quantize one block of 32 values, one per lane (docs/EXACT.md
@@ -587,7 +622,7 @@ static inline float xscore(threadgroup const float *q, device const float *k, fl
 // thread (head, dim) runs fma over the positions ascending with the
 // weight fl(e_t r) made once per (head, position).
 template <int GQ>
-static inline void ychunk(threadgroup float *s, threadgroup float *ms, thread const float *qr,
+static INLINE void ychunk(threadgroup float *s, threadgroup float *ms, thread const float *qr,
                           device const float *kc, uint t0, uint t1, float scale,
                           uint tid, ushort sg, ushort lane) {
     constexpr uint NTH = GQ * HD, NSG = NTH / 32, PP = 32 / GQ;
@@ -660,15 +695,19 @@ static inline void ychunk(threadgroup float *s, threadgroup float *ms, thread co
 // (< HD) runs the GQ heads' chains of dim d, fma over the positions
 // ascending, each V value read once for the GQ heads
 template <int GQ>
-static inline void ychunk_o(threadgroup float *s, threadgroup const float *ms, device const float *vc,
-                            uint t0, uint t1, uint tid, thread float *o) {
+static INLINE void ychunk_o(threadgroup float *s, threadgroup const float *ms, threadgroup atomic_uint *sn,
+                            device const float *vc, uint t0, uint t1, uint tid, thread float *o) {
     constexpr uint NTH = GQ * HD;
     const uint n = t1 - t0;
     for (uint i = tid; i < GQ * n; i += NTH) {
         const uint kk = i / n, t = i % n;
-        s[kk * ATT_CHUNK + t] = s[kk * ATT_CHUNK + t] * (1.0f / ms[2 * kk + 1]);
+        const float w = xweight(s[kk * ATT_CHUNK + t], 1.0f / ms[2 * kk + 1]);
+        s[kk * ATT_CHUNK + t] = w;
+        if (sf32_sub(as_type<uint>(w))) atomic_store_explicit(&sn[kk], 1u, memory_order_relaxed);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
+    bool lo[GQ];                                        // a sum in the subnormals' range: the chain again
+    for (uint k = 0; k < GQ; k++) lo[k] = atomic_load_explicit(&sn[k], memory_order_relaxed) != 0u;
     for (uint k = 0; k < GQ; k++) o[k] = 0.0f;
     if (tid < HD) {
         device const float *vv = vc + (ulong)t0 * HD + tid;
@@ -677,11 +716,24 @@ static inline void ychunk_o(threadgroup float *s, threadgroup const float *ms, d
             float v[8];
             for (uint u = 0; u < 8; u++) v[u] = vv[(ulong)(t + u) * HD];
             for (uint u = 0; u < 8; u++)
-                for (uint k = 0; k < GQ; k++) o[k] = fma(s[k * ATT_CHUNK + t + u], v[u], o[k]);
+                for (uint k = 0; k < GQ; k++) {
+                    const float p = s[k * ATT_CHUNK + t + u];
+                    o[k] = fma(p, v[u], o[k]);
+                    lo[k] = lo[k] | ((fabs(o[k]) <= XMIN) & (p != 0.0f));
+                }
         }
         for (; t < n; t++) {
             const float v = vv[(ulong)t * HD];
-            for (uint k = 0; k < GQ; k++) o[k] = fma(s[k * ATT_CHUNK + t], v, o[k]);
+            for (uint k = 0; k < GQ; k++) {
+                const float p = s[k * ATT_CHUNK + t];
+                o[k] = fma(p, v, o[k]);
+                lo[k] = lo[k] | ((fabs(o[k]) <= XMIN) & (p != 0.0f));
+            }
+        }
+        for (uint k = 0; k < GQ; k++) {
+            if (!lo[k]) continue;
+            o[k] = 0.0f;
+            for (t = 0; t < n; t++) o[k] = xacc(s[k * ATT_CHUNK + t], vv[(ulong)t * HD], o[k]);
         }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -696,6 +748,7 @@ kernel void kx_attn(device const uchar *W [[buffer(0)]], device uchar *A [[buffe
     threadgroup float s[GQ * ATT_CHUNK];
     threadgroup float ms[2 * GQ];
     threadgroup float mc[GQ * 128], sc[GQ * 128];       // chunks' M and S (64K positions)
+    threadgroup atomic_uint sn[GQ];                     // a head's weights: one is subnormal
     const uint k = tid / HD, d = tid % HD;
     const uint hq = tg.x * GQ + k, b = tg.y, pos = a.sp + b;
     const uint G = a.nh / a.nkv, h = (tg.x * GQ) / G;
@@ -704,6 +757,7 @@ kernel void kx_attn(device const uchar *W [[buffer(0)]], device uchar *A [[buffe
     q[tid] = LDF(a.q)[(ulong)b * a.ldq + hq * HD + d];
     const float scale = 1.0f / sqrt(float(HD));
     const uint nch = pos / ATT_CHUNK + 1;
+    if (d == 0) atomic_store_explicit(&sn[k], 0u, memory_order_relaxed);
     threadgroup_barrier(mem_flags::mem_threadgroup);
     float qr[4 * GQ];                                   // lane's q values: head j, i = lane + 32 m
     for (uint j = 0; j < GQ; j++)
@@ -711,7 +765,7 @@ kernel void kx_attn(device const uchar *W [[buffer(0)]], device uchar *A [[buffe
     float out[GQ];                                      // thread d < HD: dim d of the GQ heads
     if (nch == 1) {
         ychunk<GQ>(s, ms, qr, kc, 0, pos + 1, scale, tid, sg, lane);
-        ychunk_o<GQ>(s, ms, vc, 0, pos + 1, tid, out);
+        ychunk_o<GQ>(s, ms, sn, vc, 0, pos + 1, tid, out);
     } else {
         for (uint j = 0; j < GQ; j++) out[j] = 0.0f;
         for (uint c = 0; c < nch; c++) {
@@ -725,15 +779,15 @@ kernel void kx_attn(device const uchar *W [[buffer(0)]], device uchar *A [[buffe
             for (uint c = 1; c < nch; c++) M = cmax(M, mk[c]);
             float L = 0.0f;
             for (uint c = 0; c < nch; c++) { const float w = cexp(mk[c] - M) * sk2[c]; mk[c] = w; L = L + w; }
-            for (uint c = 0; c < nch; c++) mk[c] = mk[c] / L;
+            for (uint c = 0; c < nch; c++) mk[c] = xshare(mk[c], L);
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint c = 0; c < nch; c++) {
             const uint t0 = c * ATT_CHUNK, t1 = min((c + 1) * ATT_CHUNK, pos + 1);
             ychunk<GQ>(s, ms, qr, kc, t0, t1, scale, tid, sg, lane);
             float o[GQ];
-            ychunk_o<GQ>(s, ms, vc, t0, t1, tid, o);
-            for (uint j = 0; j < GQ; j++) out[j] = fma(mc[j * 128 + c], o[j], out[j]);
+            ychunk_o<GQ>(s, ms, sn, vc, t0, t1, tid, o);
+            for (uint j = 0; j < GQ; j++) out[j] = xacc(mc[j * 128 + c], o[j], out[j]);
         }
     }
     if (tid < HD)                                       // to thread (head, dim), through q
@@ -1398,21 +1452,65 @@ struct X35dArgs {               // DELTA: q, k [B][kd], v [B][vd], alpha, beta [
     uint  ldk, ldv, lda, ldb;
     uint  ldo, sp, flags, pad1; // flags 1: al, be hold dec, beta (x35_dngate)
 };
+// One token of one value column for any finite values, subnormals kept: each
+// step looked at, and made in integers where the hardware's is not safe (ints:
+// q, k or S holds a subnormal: all of them). The plain loops in x35_delta take
+// over where nothing can get that small (below).
+static __attribute__((noinline)) float xdelta(threadgroup const float *q, threadgroup const float *k, thread float *S,
+                                              float v, float dec, float beta, bool ints) {
+    float kv = 0.0f, o = 0.0f;
+    bool lo = ints;
+    if (!ints)
+        for (uint i = 0; i < 128; i++) { kv = fma(k[i], S[i], kv); lo = lo | ((fabs(kv) <= XMIN) & (k[i] != 0.0f) & (S[i] != 0.0f)); }
+    if (lo) { kv = 0.0f; for (uint i = 0; i < 128; i++) kv = xs_fma(k[i], S[i], kv); }
+    const float delta = xs_mul(xs_fma(-1.0f, xs_mul(kv, dec), v), beta);
+    ints = ints || sf32_sub(as_type<uint>(delta)) || sf32_sub(as_type<uint>(dec));
+    lo = ints;
+    for (uint i = 0; i < 128; i++) {
+        const float s = S[i], c = s * dec;
+        float r = fma(k[i], delta, c);
+        const bool p = (k[i] != 0.0f) & (delta != 0.0f), t = (s != 0.0f) & (dec != 0.0f);
+        if (ints || (t && fabs(c) <= XMIN) || ((p || t) && fabs(r) <= XMIN)) {
+            r = xs_fma(k[i], delta, xs_mul(s, dec));
+            lo = lo | sf32_sub(as_type<uint>(r));
+        }
+        S[i] = r;
+        o = fma(q[i], r, o);
+        lo = lo | ((fabs(o) <= XMIN) & (q[i] != 0.0f) & (r != 0.0f));
+    }
+    if (lo) { o = 0.0f; for (uint i = 0; i < 128; i++) o = xs_fma(q[i], S[i], o); }
+    return o;
+}
+// xkey: orders values by magnitude, 0 last; its top byte is the exponent field,
+// or one less. Where the smallest nonzero k (or q) and the smallest nonzero S
+// (or delta) have a product of at least 2^-78, every product of the two is a
+// multiple of 2^-125, and so is its sum with any float it can cancel: no
+// partial sum is subnormal, the hardware's fma is the contract's (xsafe).
+static inline uint xkey(float a) { return (as_type<uint>(a) << 1) - 1u; }
+static inline bool xsafe(uint ka, uint kb) { return (ka >> 24) + (kb >> 24) >= 176u; }
 // the gated delta rule: a threadgroup per value head, thread j its value
 // column S[.][j] (in registers), the rows in order
 kernel void x35_delta(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
                       constant X35dArgs &a [[buffer(2)]], uint h [[threadgroup_position_in_grid]],
                       uint j [[thread_index_in_threadgroup]]) {
     threadgroup float qs[128], ks[128], gb[2];
+    threadgroup atomic_uint mk, sz;                     // the smallest xkey of the row's q and k; the last row (+ 1) with a k of 0
     device float *st = (device float *)(A + a.st) + (ulong)h * 128 * 128 + j;
     float S[128];
-    for (uint i = 0; i < 128; i++) S[i] = (a.sp != 0) ? st[i * 128] : 0.0f;
+    uint mS = 0xFFFFFFFFu;                              // the smallest xkey of S
+    for (uint i = 0; i < 128; i++) { S[i] = (a.sp != 0) ? st[i * 128] : 0.0f; mS = min(mS, xkey(S[i])); }
     const uint kh = h % a.nqk;
+    const bool ex = (a.flags & 1) != 0;
     const float alog = ((device const float *)(W + a.alog))[h], dtb = ((device const float *)(W + a.dtb))[h];
+    if (j == 0) { atomic_store_explicit(&mk, 0xFFFFFFFFu, memory_order_relaxed); atomic_store_explicit(&sz, 0u, memory_order_relaxed); }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint b = 0; b < a.B; b++) {
-        qs[j] = LDF(a.q)[(ulong)b * a.ldq + kh * 128 + j];
-        ks[j] = LDF(a.k)[(ulong)b * a.ldk + kh * 128 + j];
-        if (j == 0 && (a.flags & 1)) {
+        const float qj = LDF(a.q)[(ulong)b * a.ldq + kh * 128 + j], kj = LDF(a.k)[(ulong)b * a.ldk + kh * 128 + j];
+        qs[j] = qj;
+        ks[j] = kj;
+        if (ex) atomic_fetch_min_explicit(&mk, min(xkey(qj), xkey(kj)), memory_order_relaxed);
+        if (ex && !xnz(kj)) atomic_store_explicit(&sz, b + 1, memory_order_relaxed);
+        if (j == 0 && ex) {
             gb[0] = LDF(a.al)[(ulong)b * a.lda + h];
             gb[1] = LDF(a.be)[(ulong)b * a.ldb + h];
         } else if (j == 0) {
@@ -1422,13 +1520,49 @@ kernel void x35_delta(device const uchar *W [[buffer(0)]], device uchar *A [[buf
             gb[1] = 1.0f / (precise::exp(-LDF(a.be)[(ulong)b * a.ldb + h]) + 1.0f);
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        const float dec = gb[0], beta = gb[1];
-        float kv = 0.0f;
+        const float dec = gb[0], beta = gb[1], v = LDF(a.v)[(ulong)b * a.ldv + h * 128 + j];
+        const uint m = atomic_load_explicit(&mk, memory_order_relaxed);
+        float kv = 0.0f, o = 0.0f;
         for (uint i = 0; i < 128; i++) kv = fma(ks[i], S[i], kv);
-        const float delta = (LDF(a.v)[(ulong)b * a.ldv + h * 128 + j] - kv * dec) * beta;
-        float o = 0.0f;
-        for (uint i = 0; i < 128; i++) { S[i] = fma(ks[i], delta, S[i] * dec); o = fma(qs[i], S[i], o); }
+        const float delta = (v - kv * dec) * beta;
+        // kv; k delta; delta: at least 2^-80, or 0 because v and kv are
+        const bool safe = xsafe(m, mS) && xsafe(m, xkey(delta)) && (delta != 0.0f ? fabs(delta) >= 0x1p-80f : !xnz(v) && !xnz(kv));
+        if (ex && !safe) {
+            o = xdelta(qs, ks, S, v, dec, beta, (m >> 24) == 0u || (mS >> 24) == 0u);
+            mS = 0xFFFFFFFFu;
+            for (uint i = 0; i < 128; i++) mS = min(mS, xkey(S[i]));
+        } else if (ex && xnz(dec) && (xkey(dec) >> 24) + (mS >> 24) < 130u) {
+            // S dec can be subnormal, and in real files it is (a head of Qwen3.5-35B-A3B's
+            // layer 0 has a decay of about 1.7e-40 for every token). Tiny as it is, it
+            // decides the sum's rounding ties. +-2^-126 in its place, still below every bit of
+            // k delta, decides them the same way; the sign, and whether it rounds to 0 (at most
+            // 2^-150), come from S times dec 2^64. Where the product is 0 the sum is fl(S dec)
+            const uint db = as_type<uint>(dec);
+            const bool z = !xnz(delta) || atomic_load_explicit(&sz, memory_order_relaxed) == b + 1;
+            const float dn = db < 0x00800000u ? float(db) * 0x1p-85f : as_type<float>(db + 0x20000000u);
+            mS = 0xFFFFFFFFu;
+            for (uint i = 0; i < 128; i++) {
+                const float t = S[i] * dn, u = fabs(t);
+                const float c = u >= 0x1p-62f ? t * 0x1p-64f : copysign(u > 0x1p-86f ? XMIN : 0.0f, t);
+                float r = fma(ks[i], delta, c);
+                if (z && xnz(S[i]) && (ks[i] == 0.0f || !xnz(delta))) r = xs_mul(S[i], dec);
+                S[i] = r;
+                o = fma(qs[i], r, o);
+                mS = min(mS, xkey(r));
+            }
+            if (!xsafe(m, mS)) { o = 0.0f; for (uint i = 0; i < 128; i++) o = xs_fma(qs[i], S[i], o); }
+        } else {
+            mS = 0xFFFFFFFFu;
+            for (uint i = 0; i < 128; i++) {
+                S[i] = fma(ks[i], delta, S[i] * dec);
+                o = fma(qs[i], S[i], o);
+                mS = min(mS, xkey(S[i]));
+            }
+            if (ex && !xsafe(m, mS)) { o = 0.0f; for (uint i = 0; i < 128; i++) o = xs_fma(qs[i], S[i], o); }
+        }
         ((device float *)(A + a.o))[(ulong)b * a.ldo + h * 128 + j] = o;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (j == 0) atomic_store_explicit(&mk, 0xFFFFFFFFu, memory_order_relaxed);
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
     for (uint i = 0; i < 128; i++) st[i * 128] = S[i];
@@ -1607,19 +1741,26 @@ struct PSel {
 };
 // a threadgroup per (head, row), D threads: as kx_attn's contract (scores
 // by the 32-lane tree, softmax_ml, chunks of 512 merged), then the gate
+// No array that a loop indexes by a variable here (acc[i & 31]): beside the
+// integer steps for subnormals the driver (M5 Max, macOS 27.2.1) then gave a few
+// wrong scores from the second chunk on, others in every run, though no two
+// threads share anything without a barrier. As vectors indexed by constants it
+// does not. models_test.py's *-long cases and tests/exact/drv/attn_stress.m look for it.
 template <int D, typename CT>
-static inline void ychunk35(threadgroup float *s, threadgroup float *ms, threadgroup const float *q,
+static INLINE void ychunk35(threadgroup float *s, threadgroup float *ms, threadgroup const float *q,
                             device const CT *kc, uint t0, uint t1, float scale, uint tid, PSel ps) {
     const uint n = t1 - t0;
     for (uint t = tid; t < n; t += D) {
         device const CT *k = kc + (ulong)ps.at(t0 + t) * D;
-        float acc[32];
-        for (int l = 0; l < 32; l++) acc[l] = 0.0f;
-        for (int i = 0; i < D; i++) acc[i & 31] = fma(q[i], float(k[i]), acc[i & 31]);
-        float v[8], w[4];
-        for (int l = 0; l < 8; l++) v[l] = (acc[l] + acc[l + 8]) + (acc[l + 16] + acc[l + 24]);
-        for (int l = 0; l < 4; l++) w[l] = v[l] + v[l + 4];
-        s[t] = ((w[0] + w[1]) + (w[2] + w[3])) * scale;
+        float4 acc[8];                                  // lanes 4 l + 0..3
+        for (int l = 0; l < 8; l++) acc[l] = float4(0.0f);
+        for (int i = 0; i < D; i += 32)
+            for (int l = 0; l < 8; l++) {
+                const int p = i + 4 * l;
+                acc[l] = fma(float4(q[p], q[p + 1], q[p + 2], q[p + 3]), float4(k[p], k[p + 1], k[p + 2], k[p + 3]), acc[l]);
+            }
+        const float4 w = ((acc[0] + acc[2]) + (acc[4] + acc[6])) + ((acc[1] + acc[3]) + (acc[5] + acc[7]));
+        s[t] = ((w.x + w.y) + (w.z + w.w)) * scale;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (tid < 32) {
@@ -1657,6 +1798,26 @@ static inline void ychunk35(threadgroup float *s, threadgroup float *ms, threadg
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 }
+// o of the chunk [t0, t1) of dim tid: fma over the positions ascending, the
+// weight fl(e_t r) made by every thread for itself
+template <int D, typename CT>
+static INLINE float ychunk35_o(threadgroup const float *s, threadgroup const float *ms, device const CT *vc,
+                               uint t0, uint t1, uint tid, PSel ps) {
+    const uint n = t1 - t0;
+    const float r = 1.0f / ms[1];
+    bool lo = false;                                    // a weight or a sum in the subnormals' range: the chain again
+    float o = 0.0f;
+    for (uint t = 0; t < n; t++) {
+        const float e = s[t], p = e * r;
+        o = fma(p, float(vc[(ulong)ps.at(t0 + t) * D + tid]), o);
+        lo = lo | (xnz(e) & ((p == 0.0f) | (fabs(o) <= XMIN)));
+    }
+    if (lo) {
+        o = 0.0f;
+        for (uint t = 0; t < n; t++) o = xacc(xweight(s[t], r), float(vc[(ulong)ps.at(t0 + t) * D + tid]), o);
+    }
+    return o;
+}
 template <int D, typename CT>
 kernel void x35_attn(device const uchar *W [[buffer(0)]], device uchar *A [[buffer(1)]],
                      constant X35aArgs &a [[buffer(2)]], uint2 tg [[threadgroup_position_in_grid]],
@@ -1686,10 +1847,7 @@ kernel void x35_attn(device const uchar *W [[buffer(0)]], device uchar *A [[buff
     float out = 0.0f;
     if (nch == 1) {
         ychunk35<D, CT>(s, ms, q, kc, 0, n, scale, tid, ps);
-        const float r = 1.0f / ms[1];
-        float o = 0.0f;
-        for (uint t = 0; t < n; t++) o = fma(s[t] * r, float(vc[(ulong)ps.at(t) * D + tid]), o);
-        out = o;
+        out = ychunk35_o<D, CT>(s, ms, vc, 0, n, tid, ps);
     } else {
         for (uint c = 0; c < nch; c++) {
             ychunk35<D, CT>(s, ms, q, kc, c * ATT_CHUNK, min((c + 1) * ATT_CHUNK, n), scale, tid, ps);
@@ -1701,16 +1859,14 @@ kernel void x35_attn(device const uchar *W [[buffer(0)]], device uchar *A [[buff
             for (uint c = 1; c < nch; c++) M = cmax(M, mc[c]);
             float L = 0.0f;
             for (uint c = 0; c < nch; c++) { const float w = cexp(mc[c] - M) * sc[c]; mc[c] = w; L = L + w; }
-            for (uint c = 0; c < nch; c++) mc[c] = mc[c] / L;
+            for (uint c = 0; c < nch; c++) mc[c] = xshare(mc[c], L);
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint c = 0; c < nch; c++) {
             const uint t0 = c * ATT_CHUNK, t1 = min((c + 1) * ATT_CHUNK, n);
             ychunk35<D, CT>(s, ms, q, kc, t0, t1, scale, tid, ps);
-            const float r = 1.0f / ms[1];
-            float o = 0.0f;
-            for (uint t = t0; t < t1; t++) o = fma(s[t - t0] * r, float(vc[(ulong)ps.at(t) * D + tid]), o);
-            out = fma(mc[c], o, out);
+            const float o = ychunk35_o<D, CT>(s, ms, vc, t0, t1, tid, ps);
+            out = xacc(mc[c], o, out);
             threadgroup_barrier(mem_flags::mem_threadgroup);
         }
     }

@@ -444,7 +444,7 @@ rs_prep:
         bl      prog_logits
         mov     x19, x0
         LADR    x9, g_ctx
-        ldr     x20, [x9, #CTX_VOCAB_SIZE]
+        ldr     x20, [x9, #CTX_SAMPLE_N]        // the ids there are: a row more has no token
         LDRG    x0, g_probs
         mov     x1, x19
         lsl     x2, x20, #2
@@ -496,7 +496,7 @@ w_sample:
         bl      prog_logits
         LDRG    x1, g_probs
         LADR    x9, g_ctx
-        ldr     x2, [x9, #CTX_VOCAB_SIZE]
+        ldr     x2, [x9, #CTX_SAMPLE_N]
         LADR    x9, g_temp
         ldr     s0, [x9]
         ldr     s1, [x9, #4]
@@ -1108,6 +1108,10 @@ w_score:
         mov     w2, #0
         bl      w_prefill
         add     x28, x28, x26
+        mov     w0, #0                          // recurrent state: the groups go on from here
+        mov     w1, #0
+        bl      prog_snap
+        cbnz    x0, .Ls_nomem
 6:      bl      now_ns
         str     x0, [sp, #120]
         mov     x20, #0                         // mark: a GROUP
@@ -1122,7 +1126,12 @@ w_score:
         cbz     x22, 8f
         bl      w_poll
         cbnz    x0, .Ls_stop
-        MARK    x20, w10, w11
+        cbz     x26, 71f                        // (at position 0 it starts from zeros)
+        cbz     x21, 71f
+        mov     w0, #0
+        mov     w1, #1
+        bl      prog_snap
+71:     MARK    x20, w10, w11
         mov     x0, x11
         mov     w1, w22
         mov     w2, w26
@@ -1144,6 +1153,7 @@ w_score:
         add     x20, x20, #1
         b       9b
 10:     mov     x27, x20                        // the next group's mark
+        str     xzr, [sp, #152]                 // the state after the group's own tokens: not kept yet
         mov     x20, x23                        // then each candidate's other tokens
 11:     cmp     x20, x27
         b.hs    7b
@@ -1160,6 +1170,15 @@ w_score:
         ldr     d8, [x9, x20, lsl #3]
         mov     x9, #1
         str     x9, [sp, #136]                  // j
+        ldr     x9, [sp, #144]
+        cmp     x9, #1
+        b.ls    13f
+        ldr     x1, [sp, #152]                  // kept by the first candidate with more tokens, put
+        mov     x9, #1                          // back for each one after it
+        str     x9, [sp, #152]
+        mov     w0, #1
+        bl      prog_snap
+        cbnz    x0, .Ls_nomem
 13:     ldp     x9, x10, [sp, #136]
         cmp     x9, x10
         b.hs    15f
@@ -1286,6 +1305,11 @@ w_score:
         mov     w0, #9
         bl      w_err
         b       .Ls_ret
+.Ls_nomem:
+        LADR    x1, s_snap
+        mov     w0, #12
+        bl      w_err
+        b       .Ls_ret
 .Ls_e8:
         LADR    x1, s_ctx
         mov     w0, #8
@@ -1303,6 +1327,7 @@ s_point:    .asciz "POINT (hidden vectors) is not supported by tie-metal"
 s_type:     .asciz "unknown frame type"
 s_fix:      .asciz "the request is shorter than its fixed part"
 s_flags:    .asciz "unknown flags"
+s_snap:     .asciz "no memory for the recurrent state"
 s_sflags:   .asciz "SCORE takes only the THINK flag"
 s_sres:     .asciz "reserved field not 0"
 s_unsup:    .asciz "logprobs, logit_bias and response_format are not supported by tie-metal"

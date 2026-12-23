@@ -680,6 +680,58 @@ static void g_deltanet(void)
         }
 }
 
+/* a value with few mantissa bits: products of two are often a rounding tie */
+static float coarse(int bits, int e)
+{
+    float f = 1.0f + (float)rnd_below(1u << bits) * pow2f(-bits);
+    return (rnd_below(2) ? -f : f) * pow2f(e);
+}
+
+/* subnormal operands and results: an accumulator that starts below 2^-126, a
+ * subnormal weight, a decay that makes S dec subnormal (Qwen3.5-35B-A3B's layer
+ * 0 has one of 1.7e-40). A tiny addend decides the rounding of a tie, so a
+ * kernel that flushes it to 0 gives another byte. */
+static void g_subnormal(void)
+{
+    static const uint32_t decs[] = {0x0001D779u, 0x0001D779u, 0x00000001u, 0x007FFFFFu, 0x00800000u, 0x0C000000u,
+                                    0x1A000000u, 0x24000000u, 0x00000000u, 0x3F000000u};
+    char lb[96];
+    seed(1700);
+    for (size_t r = 0; r < sizeof decs / sizeof *decs; r++) {
+        float *S = malloc(128 * 128 * 4), q[128], k[128], v[128], *o = malloc(128 * 129 * 4);
+        for (int i = 0; i < 128 * 128; i++) S[i] = coarse(12, (int)rnd_below(8) - 6);
+        for (int i = 0; i < 128; i++) { q[i] = coarse(12, (int)rnd_below(4) - 6); k[i] = coarse(12, (int)rnd_below(4) - 5); v[i] = coarse(11, (int)rnd_below(4) - 3); }
+        if (r % 3 == 1) for (int i = 0; i < 128 * 128; i++) if (rnd_below(4) == 0) S[i] = ref_f32(rnd_below(2) << 31 | rnd_below(1 + (1u << rnd_below(24))));
+        if (r % 3 == 2) for (int i = 0; i < 128; i += 3) { k[i] = i % 2 ? 0.0f : k[i] * pow2f(-110); q[i] = i % 2 ? q[i] : ref_f32(rnd_below(0x800000u)); }
+        if (r % 4 == 3) for (int i = 0; i < 128; i += 5) v[i] = i % 2 ? 0.0f : v[i] * pow2f(-118);
+        const float dec = ref_f32(decs[r]), beta = r % 2 ? 0.5f : 1.0f;
+        rec_begin(EXC_DN_HEAD);
+        arg(0, rec_add(q, 512)); arg(1, rec_add(k, 512)); arg(2, rec_add(v, 512));
+        arg(3, ref_bits32(dec)); arg(4, ref_bits32(beta));
+        memcpy(o, S, 128 * 128 * 4); memset(o + 128 * 128, 0xA5, 512);
+        rec_out(o, 128 * 129 * 4, 0);
+        ref_dn_head((float *)expbuf, q, k, v, (float *)expbuf + 128 * 128, dec, beta);
+        snprintf(lb, sizeof lb, "dn_head decay 0x%08x #%zu", decs[r], r);
+        rec_end(lb);
+        free(S); free(o);
+    }
+    for (int r = 0; r < 24; r++) {                      /* d += alpha s: one step of an attention's sum */
+        const size_t n = 256;
+        float d[256], x[256];
+        const float alpha = r % 3 == 0 ? ref_f32(1 + rnd_below(0x7FFFFFu)) : r % 3 == 1 ? coarse(12, -(int)rnd_below(30)) : coarse(12, -100 - (int)rnd_below(26));
+        for (size_t i = 0; i < n; i++) {
+            x[i] = coarse(12, (int)rnd_below(8) - 6);
+            d[i] = i % 4 == 0 ? 0.0f : i % 4 == 1 ? ref_f32(rnd_below(2) << 31 | rnd_below(0x800000u)) : coarse(23, i % 4 == 2 ? -110 - (int)rnd_below(16) : -(int)rnd_below(12));
+        }
+        rec_begin(EXC_SAXPY);
+        arg(0, rec_add(x, n * 4)); arg(1, n); arg(2, ref_bits32(alpha));
+        rec_out(d, n * 4, 0);
+        ref_saxpy((float *)expbuf, x, n, alpha);
+        snprintf(lb, sizeof lb, "saxpy alpha %g #%d", alpha, r);
+        rec_end(lb);
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) { fprintf(stderr, "usage: exact_gen <outdir>\n"); return 2; }
@@ -702,6 +754,7 @@ int main(int argc, char **argv)
         snprintf(nm, sizeof nm, "mm_%s", wname(wts[w])); group_begin(nm); g_batch_q(wts[w], q4m); group_end();
         if (wts[w] == REF_Q8_0) { group_begin("mm_q8_0_q4model"); g_batch_q(REF_Q8_0, 2); group_end(); }
     }
+    group_begin("subnormal"); g_subnormal(); group_end();
     fprintf(stderr, "exact_gen: %llu records in %s\n", (unsigned long long)nrec, gdir);
     return 0;
 }

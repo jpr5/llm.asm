@@ -29,6 +29,7 @@ const (
 	uvmRegGPU    = 0x25
 	uvmRegSpace  = 0x19
 	uvmRegChan   = 0x1b
+	uvmUnregChan = 0x1c
 	uvmExtRange  = 0x49
 	uvmMapExt    = 0x21
 	uvmChanRange = 0x4000000
@@ -322,11 +323,11 @@ func (r *rm) object(n int, system, shared bool) (uint32, []byte, error) {
 	class := uint32(0x40)
 	if system {
 		class = 0x3e
-		p32(b, 4, 13)
 		p32(b, 8, 0xc101)
 		p32(b, 24, 0x1a000000)
 		p32(b, 28, 9)
 		if shared {
+			p32(b, 4, 13)       // a notifier: the driver maps it for itself, which a count buffer must not be
 			p32(b, 28, 9|2<<25) // unprotected
 		}
 	} else {
@@ -518,7 +519,12 @@ func (r *rm) close(failed *channel) {
 		}
 	}
 	for _, c := range order {
-		did("the "+c.name+" stopped", func() error { return r.start(c.g, false) })
+		did("the "+c.name+" given back by the memory driver", func() error { // it stops the channel
+			b := r.params(12)
+			p32(b, 0, r.root)
+			p32(b, 4, c.h)
+			return status("uvm unregister channel", ioctl(r.uvm, uvmUnregChan, b), g32(b, 8))
+		})
 		did("the "+c.name+" freed", func() error { return r.free(c.g.h, c.h) })
 	}
 	did("everything else freed", func() error { return r.free(0, r.root) })

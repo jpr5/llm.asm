@@ -30,11 +30,11 @@ type driver struct {
 }
 
 type object struct {
-	class  uint32
-	mem    []byte
-	shared bool
-	engine uint32
-	on     *bool
+	class            uint32
+	mem              []byte
+	shared, notifier bool
+	engine           uint32
+	on               *bool
 }
 
 type mapping struct {
@@ -85,6 +85,8 @@ func (d *driver) ioctl(fd int, req uint32, b []byte) error {
 	case escCardInfo:
 		b[72], b[72+16], b[72+56] = 1, 9, 3
 	case escRegister, uvmInit, uvmMMInit, uvmRegGPU, uvmRegSpace, uvmRegChan, uvmExtRange, escMapDMA:
+	case uvmUnregChan:
+		*d.channel(g32(b, 4)).group.on = false
 	case escAlloc:
 		d.next++
 		p32(b, 8, d.next)
@@ -115,6 +117,7 @@ func (d *driver) alloc(h, parent, class uint32, p []byte) uint32 {
 	case 0x3e, 0x40:
 		o.mem = make([]byte, g64(p, 64))
 		o.shared = class == 0x3e && g32(p, 28)>>25&3 == 2
+		o.notifier = class == 0x3e && g32(p, 4) == 13
 	case 0xc461, 0xc661:
 		o.mem = make([]byte, 1<<16)
 	case 0xa06c:
@@ -163,6 +166,9 @@ func (d *driver) control(h, cmd uint32, p []byte) uint32 {
 		if o := g32(p, 124); o != 0 {
 			if c.counters = d.objects[o].mem; d.objects[o].shared {
 				d.t.Error("the count buffer is in shared memory")
+			}
+			if d.objects[o].notifier { // the driver has it mapped already
+				return 0x40
 			}
 		}
 		if c.counters == nil {
@@ -333,14 +339,18 @@ func TestSupervise(t *testing.T) {
 	} {
 		t.Setenv("GPUCC_PLAY", x.play)
 		r, w, _ := os.Pipe()
-		was := os.Stdout
-		os.Stdout = w
+		was, wasErr := os.Stdout, os.Stderr
+		os.Stdout, os.Stderr = w, w
 		at := time.Now()
 		code := superviseWith(2*time.Second, 2*time.Second, x.kill)
 		took := time.Since(at)
-		os.Stdout = was
+		os.Stdout, os.Stderr = was, wasErr
 		w.Close()
-		out, _ := io.ReadAll(r)
+		r.SetReadDeadline(time.Now().Add(time.Second)) // a child that is left must not hold it
+		out, err := io.ReadAll(r)
+		if err != nil {
+			t.Errorf("%s: the caller's output is still open: %v", x.play, err)
+		}
 		if code != x.code || !strings.Contains(string(out), x.says) || took > 6*time.Second {
 			t.Errorf("%s: code %d after %v, %q", x.play, code, took, out)
 		}

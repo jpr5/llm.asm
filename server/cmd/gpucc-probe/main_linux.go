@@ -175,9 +175,12 @@ func (e *sec) run() error {
 	atomic.StoreUint32(word(e.m, oSecUserd+0x8c), e.put)
 	ring(e.r, e.token)
 	if !until(word(e.m, oSem), e.seq, nil) {
-		return &refusal{e.channel, "the security engine did not answer"}
+		return &refusal{e.channel, fmt.Sprintf("the security engine did not answer in %v (message %d; its queue: read to %d, ends at %d)",
+			patience, e.seq, atomic.LoadUint32(word(e.m, oSecUserd+0x88)), e.put)}
 	}
-	e.wait = time.Since(t)
+	if e.wait = time.Since(t); e.wait > 100*time.Millisecond {
+		fmt.Printf("    the security engine took %v for message %d\n", e.wait, e.seq)
+	}
 	return nil
 }
 
@@ -257,17 +260,28 @@ func (q *queue) fix(s gpucc.Stream, ahead uint32) error {
 
 // give adds to s: encrypt n bytes at src for the CPU, and say so.
 func (q *queue) give(s *gpucc.Stream, src uint64, n int) {
+	s.CopyOut(sharedVA+oOut, src, n, sharedVA+oDone+0x400, sharedVA+oDone+0x500)
+	q.say(s)
+}
+
+func (q *queue) say(s *gpucc.Stream) {
 	q.n++
 	note, done := oNotes+4*int(q.n%64), oDone+4*int(q.n%64)
 	atomic.StoreUint32(word(q.e.m, done), 0)
 	atomic.StoreUint32(word(q.e.m, note), q.n)
-	s.CopyOut(sharedVA+oOut, src, n, sharedVA+oDone+0x400, sharedVA+oDone+0x500)
 	s.CopyShared(sharedVA+uint64(done), sharedVA+uint64(note), 4)
 }
 
-func (q *queue) take(n int) ([]byte, error) {
+func (q *queue) said() error {
 	if !until(word(q.e.m, oDone+4*int(q.n%64)), q.n, nil) {
-		return nil, &refusal{q.channel, "the " + q.name + " did not answer"}
+		return &refusal{q.channel, "the " + q.name + " did not answer"}
+	}
+	return nil
+}
+
+func (q *queue) take(n int) ([]byte, error) {
+	if err := q.said(); err != nil {
+		return nil, err
 	}
 	p, err := q.keys.Open(q.e.m[oOut:oOut+n], q.e.m[oDone+0x400:])
 	if err != nil {
@@ -435,14 +449,21 @@ func (p *probe) open() error {
 	return nil
 }
 
-// first: one copy both ways, then one launch.
+// first: each copy channel says that it runs, then one copy both ways, then
+// one launch.
 func (p *probe) first() error {
-	var s, as gpucc.Stream
-	s.Object(gpucc.ClassCopy)
-	as.Object(gpucc.ClassCopy)
-	if err := p.a.submit(&as); err != nil {
-		return err
+	for _, q := range []*queue{p.a, p.c} {
+		var s gpucc.Stream
+		s.Object(gpucc.ClassCopy)
+		q.say(&s)
+		if err := q.submit(&s); err != nil {
+			return err
+		}
+		if err := q.said(); err != nil {
+			return err
+		}
 	}
+	var s gpucc.Stream
 	got, err := p.c.out(&s, dataVA, 64)
 	if err != nil {
 		return err
@@ -468,12 +489,17 @@ func (p *probe) first() error {
 	s = gpucc.Stream{}
 	s.ComputeSetup(localVA)
 	s.Release(queueVA+oSetup, 1)
-	if err = p.g.submit(&s); err != nil {
+	if err = p.g.add(&s); err != nil {
 		return err
 	}
 	s = gpucc.Stream{}
 	s.Wait(queueVA+oSetup, 1)
-	if _, err = p.c.out(&s, queueVA+oSetup, 32); err != nil {
+	p.c.give(&s, queueVA+oSetup, 32)
+	if err = p.c.submit(&s); err != nil {
+		return err
+	}
+	ring(p.r, p.g.token)
+	if _, err = p.c.take(32); err != nil {
 		return err
 	}
 	full := append(bytes.Clone(page), make([]byte, 0x2000)...)
@@ -850,15 +876,20 @@ func wait(cmd *exec.Cmd) <-chan struct{} {
 }
 
 func superviseWith(quiet, grace time.Duration, kill func(*os.Process)) int {
-	cmd := exec.Command("/proc/self/exe", os.Args[1:]...)
+	self, err := os.Executable()
+	if err != nil {
+		fmt.Println("FAIL", err)
+		return exitFail
+	}
+	cmd := exec.Command(self, os.Args[1:]...)
 	cmd.Env = append(os.Environ(), "GPUCC_CHILD=1")
-	cmd.Stderr = os.Stderr
 	out, w, err := os.Pipe()
 	if err != nil {
 		fmt.Println("FAIL", err)
 		return exitFail
 	}
-	cmd.Stdout = w
+	// Nothing of the caller's: a child stuck in the driver would hold it open.
+	cmd.Stdout, cmd.Stderr = w, w
 	if err := cmd.Start(); err != nil {
 		fmt.Println("FAIL", err)
 		return exitFail
@@ -922,6 +953,7 @@ func main() {
 	flag.IntVar(&o.rotate, "rotate", 3, "how often to rotate the IVs and the keys")
 	flag.StringVar(&o.bell, "bell", "gpu", "who rings for the compute and the answer channel in the fixed schedule: `gpu` or cpu")
 	flag.BoolVar(&o.secKey, "security-key", false, "also rotate the security engine's key, which every user process on the card shares")
+	flag.DurationVar(&patience, "patience", patience, "how long the card may take for one answer")
 	quiet := flag.Duration("quiet", 30*time.Second, "end after the work has said nothing for this long")
 	grace := flag.Duration("grace", 20*time.Second, "how long the driver may take to give the card back")
 	flag.Parse()

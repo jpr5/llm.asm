@@ -121,6 +121,8 @@ def copy_tree(src, dst):
     shutil.copy2(os.path.join(src, "Makefile"), dst)
     for d in ("shared", "aarch64", "tests"):
         shutil.copytree(os.path.join(src, d), os.path.join(dst, d), symlinks=True)
+    os.makedirs(os.path.join(dst, "server"))      # the contract's version (golden_sum.py, the Makefile)
+    shutil.copy2(os.path.join(src, "server", "exact.version"), os.path.join(dst, "server"))
 
 
 def run_suite(tree, arch, groups):

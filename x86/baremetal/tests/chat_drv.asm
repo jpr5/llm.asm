@@ -1,0 +1,156 @@
+; chat_drv.asm -- a Linux program around shared/chat.inc, for server/chat_asm_test.go (make
+; test-chat-x86). Per case on stdin: {u64 bytes that follow, u64 kind, flags, messages, u32 ids[10],
+; the date (16 bytes), per message {u64 role, bytes}, the texts}; on stdout: {u64 chat_render's
+; result (1: segments, 0: too long, -1: refused), segments, bytes that follow} and the segments, or
+; the refusal's line.  Kind + 256: the messages are a reply's tokens {id, bytes}, and what follows
+; is {u32 bytes, bytes} of chat_reply per token.
+bits 64
+default rel
+%include "chat.inc"
+%define IN_MAX (4 << 20)
+global _start
+_start:
+.case:
+    lea     rsi, [in]
+    mov     edx, 8
+    call    read_all
+    jc      .end
+    mov     rdx, [in]
+    lea     rsi, [in]
+    call    read_all
+    jc      .end
+    lea     r12, [in]
+    lea     rbx, [args]
+    mov     rax, [r12]
+    mov     [rbx + CR_KIND], rax
+    mov     rax, [r12 + 8]
+    mov     [rbx + CR_FLAGS], rax
+    mov     rcx, [r12 + 16]
+    mov     [rbx + CR_NMSG], rcx
+    lea     rax, [r12 + 24]
+    mov     [rbx + CR_IDS], rax
+    lea     rax, [r12 + 64]
+    mov     [rbx + CR_DATE], rax
+    lea     rsi, [r12 + 80]             ; {role, bytes}
+    mov     rax, rcx
+    shl     rax, 4
+    lea     rdx, [rsi + rax]            ; the texts
+    lea     rdi, [msgs]
+    mov     [rbx + CR_MSGS], rdi
+.m: test    rcx, rcx
+    jz      .go
+    mov     rax, [rsi]
+    mov     [rdi + CM_ROLE], rax
+    mov     [rdi + CM_TEXT], rdx
+    mov     rax, [rsi + 8]
+    mov     [rdi + CM_LEN], rax
+    add     rdx, rax
+    add     rsi, 16
+    add     rdi, CM_SIZE
+    dec     rcx
+    jmp     .m
+.go:
+    lea     rax, [out]
+    mov     [rbx + CR_OUT], rax
+    add     rax, 1 << 20
+    mov     [rbx + CR_END], rax
+    test    dword [rbx + CR_KIND], 256
+    jnz     .reply
+    mov     rdi, rbx
+    call    chat_render
+    lea     r13, [out]                  ; what to write, its length
+    xor     r14d, r14d
+    test    rax, rax
+    jz      .w
+    js      .why
+    mov     r14, rax
+    sub     r14, r13
+    mov     eax, 1
+    jmp     .w
+.why:
+    mov     r13, [rbx + CR_WHY]
+.l: cmp     byte [r13 + r14], 0
+    je      .w
+    inc     r14
+    jmp     .l
+.w: mov     [head], rax
+    mov     rax, [rbx + CR_SEGS]
+    mov     [head + 8], rax
+    mov     [head + 16], r14
+    lea     rsi, [head]
+    mov     edx, 24
+    call    write_all
+    mov     rsi, r13
+    mov     rdx, r14
+    call    write_all
+    jmp     .case
+.reply:
+    lea     rdi, [filt]
+    mov     eax, [rbx + CR_KIND]
+    and     eax, 255
+    mov     [rdi + CF_KIND], eax
+    mov     eax, [rbx + CR_FLAGS]
+    mov     [rdi + CF_THINK], eax
+    mov     qword [rdi + 8], 0
+    lea     r15, [out]
+    mov     r12, [rbx + CR_MSGS]
+    mov     r14, [rbx + CR_NMSG]
+.tk:
+    mov     ecx, [r12 + CM_ROLE]
+    mov     rsi, [r12 + CM_TEXT]
+    mov     rdx, [r12 + CM_LEN]
+    lea     rdi, [filt]
+    mov     r8, [rbx + CR_IDS]
+    call    chat_reply
+    mov     [r15], edx
+    lea     rdi, [r15 + 4]
+    mov     rcx, rdx
+    rep     movsb
+    mov     r15, rdi
+    add     r12, CM_SIZE
+    dec     r14
+    jnz     .tk
+    lea     r13, [out]
+    mov     r14, r15
+    sub     r14, r13
+    mov     eax, 1
+    jmp     .w
+.end:
+    mov     eax, 60
+    xor     edi, edi
+    syscall
+read_all:                               ; rsi, rdx. CF: the end
+    test    rdx, rdx
+    jz      .r
+    xor     eax, eax
+    xor     edi, edi
+    syscall
+    test    rax, rax
+    jle     .e
+    add     rsi, rax
+    sub     rdx, rax
+    jmp     read_all
+.r: clc
+    ret
+.e: stc
+    ret
+write_all:
+    test    rdx, rdx
+    jz      .r
+    mov     eax, 1
+    mov     edi, 1
+    syscall
+    test    rax, rax
+    jle     .r
+    add     rsi, rax
+    sub     rdx, rax
+    jmp     write_all
+.r: ret
+section .bss
+alignb 16
+args:   resb CR_SIZE
+head:   resq 3
+filt:   resb CF_SIZE
+msgs:   resb CM_SIZE * 4096
+in:     resb IN_MAX
+out:    resb (1 << 20) + 64

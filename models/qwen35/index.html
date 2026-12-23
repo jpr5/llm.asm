@@ -506,7 +506,7 @@ gcloud compute firewall-rules delete tie-8080 --quiet</code></pre><button type="
   <ul class="plain">
     <li>The bare-metal images are of Qwen3.5-4B only. On a GPU: the same model, on NVIDIA&#39;s A10G, L4 and L40S, one request at a time.</li>
     <li>TIE&#39;s own <code>.asmbin</code> holds 4-bit Qwen3.5 as Q4_0 only (<code>export_weights.py --quant q4_0</code>); Q4_K Qwen3.5 runs from a GGUF file.</li>
-    <li>{&quot;Qwen3.5-4B and 9B GGUF files are refused for now&quot;=&gt;&quot;their attention layout isn&#39;t supported yet.&quot;}</li>
+    <li>Qwen3.5-2B and 4B run from their GGUF files. Qwen3.5-9B shares the 4B&#39;s attention layout; its file hasn&#39;t been run yet.</li>
     <li>The context goes up to what a GGUF file says (<code>CTX_LEN</code>, default 2,048). Past 4,096 tokens hasn&#39;t been tested on Qwen3.5.</li>
     <li>The automated tests use small synthetic Qwen3.5 models; the real 2B model was checked against reference output.</li>
   </ul>

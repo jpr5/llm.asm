@@ -226,7 +226,7 @@ against; it holds for one start of the server, so save it after each.
 | check | how |
 |---|---|
 | the SNP report is AMD's | go-sev-guest: VCEK or VLEK signature (ECDSA P-384) over the report, VCEK ← ASK ← ARK or VLEK ← ASVK ← ARK against AMD's certificates embedded in go-sev-guest (the ASK and ARK served with the evidence are not trusted), TCB fields of the certificate against the report; the VCEK or VLEK comes with the evidence (Azure: from the host's THIM endpoint; AWS: from the host with each report; Google Cloud: fetched from AMD's KDS by the server at start), or from AMD's KDS with `--fetch-certs` (a VCEK only) |
-| guest policy | debug off; report from VMPL0 (Azure: the paravisor; AWS, Google Cloud: the guest kernel) |
+| guest policy | debug off, no migration agent (a VM of the host's choice that would get the guest's memory); report from VMPL0 (Azure: the paravisor; AWS, Google Cloud: the guest kernel) |
 | launch measurement | equals one given with `--snp-measurement`. Not given: on Azure it must be [one TIE has seen there](#azures-launch-measurements), or the check fails; on AWS and Google Cloud a warning (there it is the cloud's guest firmware, and on AWS the vCPU count too). Observed December 2026: AWS c6a.large, us-east-2, `7a89ccea…b1dc766`; Google n2d-standard-2, us-central1-a, `f6790085…eec4ea28` on December 8 and `b75f6e56…57bf7` on December 22; the full values are in `server/internal/attest/verify/cloud_test.go` |
 | runtime data (Azure) | SHA-256 equals the first 32 bytes of REPORT_DATA (of the SNP report or [the TD quote](#azure)); its `HCLAkPub` (RSA) is the key that signed the quote; its `user-data` is SHA-256(nonce), so the report was made for this request |
 | the quote (Azure) | TPM_GENERATED, type quote, extraData = SHA-256(nonce), RSASSA-SHA256 signature by the attestation key (crypto/rsa), the PCR values given hash to the quoted digest |
@@ -476,7 +476,7 @@ key ([below](#azure)).
 | the quote's signatures, and its certificates up to Intel's root, which go-tdx-guest embeds | yes | yes |
 | the quoting enclave is Intel's (`MRSIGNER`, `ISVPRODID`) and not a debug one; the platform's key would certify any enclave its owner runs | yes, against the values Intel publishes | also against Intel's current statement |
 | the TDX module is Intel's and not a debug one | yes | also against Intel's current statement |
-| the TD's debug attribute: a TD in debug mode is refused, its host can read its memory | yes | yes |
+| the TD's attributes: a TD in debug mode is refused, its host can read its memory, and so is one that can be migrated, whose memory goes to a service TD the host picks | yes | yes |
 | nonce and measurements in REPORT_DATA | yes | yes |
 | MRTD (`--tdx-measurement`) and the RTMRs (`--rtmr N=HEX`) | when pinned. Not pinned: on Azure MRTD must be [one TIE has seen there](#azures-launch-measurements), on Google Cloud a warning, and a failure if RTMRs are pinned without it; the RTMRs are listed | the same |
 | **TCB status**: are the platform's firmware, the TDX module and the quoting enclave up to date | **no**: the line `TCB status NOT checked` says so, as a warning | yes; anything but `UpToDate` fails, and so does no answer from Intel |

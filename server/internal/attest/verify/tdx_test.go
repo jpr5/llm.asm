@@ -286,6 +286,7 @@ func TestTDXSim(t *testing.T) {
 		want   string
 	}{
 		{"debug TD", func(td *pb.TDQuoteBody, _ *pb.EnclaveReport) { td.TdAttributes[0] |= 1 }, "TD attributes: debugging off"},
+		{"migratable TD", func(td *pb.TDQuoteBody, _ *pb.EnclaveReport) { td.TdAttributes[3] |= 1 << 5 }, "TD attributes: no migration"},
 		{"debug TDX module", func(td *pb.TDQuoteBody, _ *pb.EnclaveReport) { td.SeamAttributes[0] |= 1 }, "TDX module is Intel's"},
 		{"another's TDX module", func(td *pb.TDQuoteBody, _ *pb.EnclaveReport) { td.MrSignerSeam[0] = 1 }, "TDX module is Intel's"},
 		{"debug quoting enclave", func(_ *pb.TDQuoteBody, qe *pb.EnclaveReport) { qe.Attributes[0] |= 2 }, "quoting enclave is Intel's"},

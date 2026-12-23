@@ -199,6 +199,9 @@ func verifyTDQuote(r *Result, p *attest.Platform, exp Expect) []byte {
 	// bits 0-7 of TD ATTRIBUTES (TUD): any of them set makes the TD's memory readable to the host
 	attrs := td.GetTdAttributes()
 	r.add(len(attrs) == 8 && attrs[0] == 0, "TD attributes: debugging off")
+	// bit 29 (MIGRATABLE): the host picks the service TD that gets the TD's
+	// memory, and MRTD does not cover the choice
+	r.add(len(attrs) == 8 && attrs[3]&(1<<5) == 0, "TD attributes: no migration")
 
 	// 2. The boot chain: MRTD and the RTMRs mean something only when pinned.
 	checkLaunch(r, p.Type, hex.EncodeToString(td.GetMrTd()), exp.TDXMeasurements)

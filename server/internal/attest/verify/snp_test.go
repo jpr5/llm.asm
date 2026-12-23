@@ -28,8 +28,9 @@ var snpMeasurement = strings.Repeat("ab", 48)
 
 type fakeSNP struct {
 	signer *test.AmdSigner
-	vlek   bool // sign with the VLEK (AWS)
-	certs  bool // return the certificate table
+	vlek   bool          // sign with the VLEK (AWS)
+	certs  bool          // return the certificate table
+	policy abi.SnpPolicy // besides SMT
 	asked  [][64]byte
 }
 
@@ -40,7 +41,8 @@ func (f *fakeSNP) quote(rd [64]byte) ([]byte, error) {
 		si.SigningKey = abi.VlekReportSigner
 	}
 	r := test.CreateRawReport(&test.TestReportOptions{ReportData: rd[:], SignerInfo: si, Version: 3, FMS: 0x00a00f11})
-	binary.LittleEndian.PutUint64(r[0x08:0x10], abi.SnpPolicyToBytes(abi.SnpPolicy{SMT: true}))
+	f.policy.SMT = true
+	binary.LittleEndian.PutUint64(r[0x08:0x10], abi.SnpPolicyToBytes(f.policy))
 	m, _ := hex.DecodeString(snpMeasurement)
 	copy(r[0x90:0xC0], m)
 	rep := r[:abi.ReportSize]
@@ -183,6 +185,12 @@ func TestSNPSim(t *testing.T) {
 		e := expect()
 		e.SNPMeasurements = []string{strings.Repeat("cd", 48)}
 		mustFail(t, Verify(ev, e), "launch measurement")
+	})
+	t.Run("guest policy", func(t *testing.T) { // the launch measurement is right all the same
+		for want, p := range map[string]abi.SnpPolicy{"debugging off": {Debug: true}, "no migration agent": {MigrateMA: true}} {
+			ev2, _ := open(&fakeSNP{signer: signer, certs: true, policy: p}, "weights").Evidence(nonce, nil)
+			onlyFail(t, Verify(ev2, expect()), "guest policy: "+want)
+		}
 	})
 	t.Run("terminator key", func(t *testing.T) {
 		e := expect()

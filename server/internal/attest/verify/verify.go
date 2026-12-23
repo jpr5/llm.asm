@@ -397,8 +397,7 @@ func verifyAzureSNP(r *Result, ev *attest.Evidence, hcl *attest.HCLReport, exp E
 	}
 	err = snpverify.SnpAttestation(&spb.Attestation{Report: rep, CertificateChain: chain}, snpOptions(exp))
 	r.add(err == nil, "SEV-SNP report signed by the chip's VCEK, chained to AMD's root%s", errSuffix(err))
-	pol, err := abi.ParseSnpPolicy(rep.GetPolicy())
-	r.add(err == nil && !pol.Debug, "guest policy: debugging off")
+	checkSNPPolicy(r, rep.GetPolicy())
 	r.add(rep.GetVmpl() == 0, "report from VMPL0 (the paravisor), VMPL %d", rep.GetVmpl())
 	checkLaunch(r, ev.Platform.Type, hex.EncodeToString(rep.GetMeasurement()), exp.SNPMeasurements)
 	return rep.GetReportData()

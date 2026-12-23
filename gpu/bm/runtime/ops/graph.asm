@@ -1195,6 +1195,16 @@ ops_end:
     call ops_settle
     test rax,rax
     jnz .ret
+    mov edi,[rel ops_watch]             ; (prog.asm do_op: TIE_XSTOP's op)
+    cmp edi,NO_ACT
+    je .end
+    mov dword [rel ops_watch],NO_ACT
+    call act_ptr
+    test rax,rax
+    jz .end
+    mov eax,[rax+AC_F32]
+    mov [rel ops_kept],eax
+.end:
     call enc_end
 .ret:
     add rsp,8
@@ -1203,6 +1213,13 @@ ops_end:
 ; ops_run(rdi = graph) -> eax 1 done | 0 timeout
 ops_run:
     jmp enc_run
+
+section .data
+align 4
+global ops_watch, ops_kept
+ops_watch:  dd NO_ACT                   ; an activation: at its graph's end, whether its
+ops_kept:   dd 0                        ; f32 values were written, or another form alone
+section .text
 
 ops_flush:
     jmp enc_flush

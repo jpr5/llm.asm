@@ -13,8 +13,9 @@ null; one 1 GiB hugepage and root). Per case the engine alone, then the Go serve
             78: memory that another program holds may come free, so the server goes on trying
   other     any other failure (a model file that is not there): another status, and the server goes on trying
   full      an answer ends when the context is full, whatever max_tokens says (finish_reason length, as with the CPU
-            engine: context - prompt + 1 tokens); a prompt longer than the context is a 400. --cpu ENGINE: the same
-            requests to the CPU engine, the same counts
+            engine: context - prompt + 1 tokens), max_tokens above the context included, whole and streamed; a prompt
+            longer than the context is a 400, and max_tokens above 8,192. --cpu ENGINE: the same requests to the CPU
+            engine, the same counts
 
 The models are small ones with random weights, written here: 96-wide heads, a file cut short, an architecture
 without a graph program, tensor types the kernels do not read; with --moe a mixture of experts asked for exact mode.
@@ -159,24 +160,43 @@ def main():
                         break
                     except (urllib.error.URLError, OSError):
                         time.sleep(0.1)
-                for text, n in asks:
-                    body = json.dumps(dict(messages=[dict(role="user", content=text)], max_tokens=n, temperature=0)).encode()
+                for text, n, stream in asks:
+                    body = dict(messages=[dict(role="user", content=text)], max_tokens=n, temperature=0)
+                    if stream:
+                        body.update(stream=True, stream_options=dict(include_usage=True))
+                    body = json.dumps(body).encode()
                     r = urllib.request.Request("http://127.0.0.1:%d/v1/chat/completions" % port, body, {"Content-Type": "application/json"})
                     try:
-                        d = json.loads(urllib.request.urlopen(r, timeout=60).read())
-                        out.append((d["usage"]["prompt_tokens"], d["usage"]["completion_tokens"], d["choices"][0]["finish_reason"]))
+                        t = urllib.request.urlopen(r, timeout=60).read()
+                        if stream:                      # the last event with a choice, the one with the usage, [DONE]
+                            ev = [x[6:] for x in t.decode().split("\n") if x.startswith("data: ")]
+                            js = [json.loads(x) for x in ev[:-1]]
+                            if "error" in js[-1]:       # (the stream had begun: no status any more)
+                                out.append(("stream", js[-1]["error"]["code"]))
+                                continue
+                            u = [x["usage"] for x in js if x.get("usage")][-1]
+                            why = [x["choices"][0]["finish_reason"] for x in js if x.get("choices")][-1] if ev[-1] == "[DONE]" else "cut off"
+                        else:
+                            d = json.loads(t)
+                            u, why = d["usage"], d["choices"][0]["finish_reason"]
+                        out.append((u["prompt_tokens"], u["completion_tokens"], why))
                     except urllib.error.HTTPError as e:
                         out.append((e.code, json.loads(e.read())["error"]["code"]))
             finally:
                 p.terminate()
                 p.wait(30)
             return out
-        asks = [("Hi", 512), ("Hi", 5), ("Hi there", 512), ("abc " * 400, 5)]
-        got = usage(a.gpu, "--fast", asks)
-        n, m = got[0][0], got[2][0]
-        check("a full context ends the answer", got == [(n, 513 - n, "length"), (n, 5, "length"), (m, 513 - m, "length"), (400, "context_length_exceeded")], str(got))
-        if a.cpu:
-            check("the CPU engine: the same", usage(a.cpu, "--fast-prompt", asks) == got, str(got))
+        asks = [("Hi", 512, False), ("Hi", 5, False), ("Hi there", 8192, False), ("Hi there", 8192, True), ("Hi", 5, True),
+                ("Hi", 8193, False), ("abc " * 400, 5, False), ("abc " * 400, 8192, True)]
+        for args in ("--fast", "--exact"):
+            got = usage(a.gpu, args, asks)
+            n, m = got[0][0], got[2][0]
+            check("a full context ends the answer, %s" % args[2:], got == [
+                (n, 513 - n, "length"), (n, 5, "length"), (m, 513 - m, "length"), (m, 513 - m, "length"), (n, 5, "length"),
+                (400, "invalid_value"), (400, "context_length_exceeded"), ("stream", "context_length_exceeded")], str(got))
+            if a.cpu:
+                cpu = usage(a.cpu, args, asks)
+                check("the CPU engine, %s: the same" % args[2:], cpu == got, str(cpu))
     print("refuse_test: %s" % ("%d FAILED" % bad if bad else "ok"))
     return 1 if bad else 0
 

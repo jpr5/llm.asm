@@ -2,6 +2,11 @@
 
 What changed for people running TIE, newest first.  Downloads and image ids for each version: [releases](https://github.com/jpr5/llm.asm/releases).
 
+## Unreleased
+
+**Fixed**
+- On NVIDIA GPUs, `max_tokens` may be larger than the context, as on the CPU: the answer ends when the context is full.  It got a 400.
+
 ## v0.8.5 (December 23, 2026)
 
 **Upgrade `tie verify` and `tie-attest` first, then check your servers again.**  Up to v0.8.4 it could pass without holding a server to everything you asked for, above all with the no-OS image on Azure.  After you check out v0.8.5, run `make tie-attest` again: `tie verify` won't use one from another release.  It's the tool that changed: your servers and images stay as they are, and evidence you saved can be checked again.

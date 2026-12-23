@@ -34,6 +34,7 @@ REQUESTS = [
                           "temperature": 1e-5, "seed": 2 ** 53 + 1}),
     ("one token", {"messages": [U("Hi")], "max_tokens": 1, "seed": 0}),
 ]
+FULL = ("max_tokens past the context", {"messages": [U("Hi")], "max_tokens": 8192, "seed": 2})
 LONG = ("1,200 digits", {"messages": [U("1234567890" * 120)], "max_tokens": 2, "seed": 1})  # its ids come in more than one PROMPT frame
 
 
@@ -115,7 +116,7 @@ def main():
             try:
                 with urllib.request.urlopen(gpu.url + "/v1/models") as r:
                     ctx = int(re.search(r'"(?:context_length|max_model_len)":(\d+)', r.read().decode()).group(1))
-                for what, q in REQUESTS + ([LONG] if ctx == 2048 else []):
+                for what, q in REQUESTS + ([LONG] if ctx == 2048 else []) + ([FULL] if ctx <= 512 or not a.same else []):
                     body = json.dumps(dict(q, receipt=True)).encode()
                     (cs, ct), (gs, gt) = cpu.post(body), gpu.post(body)
                     c, g = receipt(ct), receipt(gt)

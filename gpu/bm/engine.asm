@@ -861,10 +861,9 @@ engine_info:
 .n: mov [rdi+EI_NAME],rax
     mov rax,[rel g_ctx]
     mov [rdi+EI_CTX],rax
-    mov rcx,MAX_GEN
-    cmp rax,rcx
-    cmova rax,rcx
-    mov [rdi+EI_MAX_TOKENS],rax
+    ; the largest max_tokens: the CPU engines' (MAX_GEN_TOKENS), also where the
+    ; context is shorter: the answer ends when that is full (gen_begin)
+    mov qword [rdi+EI_MAX_TOKENS],MAX_GEN
     mov qword [rdi+EI_THREADS],1
     mov qword [rdi+EI_SLOTS],1
     mov rcx,[rel g_fe]

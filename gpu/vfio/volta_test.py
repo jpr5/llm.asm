@@ -92,7 +92,7 @@ def main():
         rng = np.random.default_rng
         no_kernel, no_exact, no_volta = "no kernel for one of its operations", "exact mode was asked for", "on a Volta GPU"
         cases = [("Qwen2 (biases)", save("q2.gguf", gen_fam_gguf.build(rng(7), arch="qwen2", heads=4, kv_heads=2, bias=True)), no_kernel, no_exact),
-                 ("Llama, 64-wide heads", save("h64.gguf", gen_fam_gguf.build(rng(7), arch="llama", heads=8, kv_heads=2, hd=64)), "128 values wide", "128 values wide"),
+                 ("Llama, 64-wide heads", save("h64.gguf", gen_fam_gguf.build(rng(7), arch="llama", heads=8, kv_heads=2, hd=64)), "attention heads", "attention heads"),
                  ("Llama", save("ll.gguf", gen_fam_gguf.build(rng(7), arch="llama", heads=4, kv_heads=1)), None, no_exact),
                  ("Granite", save("gr.gguf", gen_fam_gguf.build(rng(7), arch="granite", heads=4, kv_heads=1)), no_kernel, no_exact),
                  ("Phi-4-mini", save("phi3.gguf", gen_fam_gguf.build_phi3(rng(7))), no_volta, no_exact),

@@ -11,7 +11,7 @@ from the environment or from `scripts/dist/config.local.sh`, which git
 ignores. The examples below write `OWNER`, `PROJECT` and so on for them;
 the values chosen are under [Decisions](#decisions-for-the-owner).
 
-Two forms ship:
+Three forms ship:
 
 - **Container images**: the engine behind the Go server (`server`), or the
   engine alone (`eval`), with the weights inside. One image per model row
@@ -22,12 +22,14 @@ Two forms ship:
   NVIDIA GPU engine ([GPU images](#gpu-images)). The release workflow attaches it, gzipped and
   signed, to the GitHub release of the tag; the AMI, the Azure gallery image
   and the Google Compute Engine image are made from it.
+- **A Mac program**: TIE on the Apple GPU, without a model
+  ([the Mac download](#the-mac-download)).
 
 Contents: [Settings](#settings) · [Model matrix](#model-matrix) ·
 [Registries](#registries-one-canonical-two-mirrors) · [Tags](#tags) ·
 [Signing](#signing-and-attestations) · [Verifying](#what-a-user-runs-to-verify) ·
 [Per cloud](#using-the-containers-on-each-cloud) · [Raw image](#the-raw-image) ·
-[Licences](#licences-of-what-is-shipped) · [Secrets and size](#what-is-in-an-image-and-what-is-not) ·
+[Mac download](#the-mac-download) · [Licences](#licences-of-what-is-shipped) · [Secrets and size](#what-is-in-an-image-and-what-is-not) ·
 [The bearer token](#the-bearer-token) · [Scripts](#scripts) ·
 [Azure and Google Cloud](#azure-and-google-cloud-in-the-release) ·
 [Before the tag](#before-the-tag) ·
@@ -1209,6 +1211,38 @@ command does for every release, v0.8.4 (started by hand) included:
 
 `verify.sh` is for the release workflow's own images: these have no model
 attestation.
+
+## The Mac download
+
+The release carries TIE for Apple GPUs as a program for Terminal
+([METAL.md](METAL.md#the-download)):
+
+    PROJECT-vVERSION-macos-arm64.tar.gz                the programs, licences, BUILD.JSON
+    PROJECT-vVERSION-macos-arm64.tar.gz.sha256
+    PROJECT-vVERSION-macos-arm64.tar.gz.sigstore.json  cosign bundle
+
+The workflow's `mac` job makes it on GitHub's `macos-26` runner:
+`scripts/dist/mac.sh` (`STEPS=build`), then `scripts/metal/test-package.sh`, on a tag
+also `sign`, `verify.sh --raw` and `upload`. `publish` waits for it. The runner's
+GPU is a virtual one that can't run the kernels, so there the test ends at the
+refusal: no answer from a GPU is checked in the workflow. Before a release, run
+the test with a model on a Mac with an M5.
+
+### Without an Apple signature
+
+The programs are not signed with an Apple Developer ID, so a copy downloaded with
+a browser is stopped ([METAL.md](METAL.md#use-curl-not-the-browser)); the documented
+way is `curl`. A signature that a browser download passes takes:
+
+1. Membership in the Apple Developer Program, US$99 a year.
+2. A "Developer ID Application" certificate, and its key as secrets of this repository.
+3. In the `mac` job: `codesign --options runtime --timestamp` of `tie-metal` and
+   `server`, then `xcrun notarytool submit` of a zip of them.
+
+Apple's approval can't be attached to a bare program or a `.tar.gz`, only to a
+`.pkg`, `.dmg` or app: a Mac asks Apple for it at the first start and needs the
+network then. None of this was tried; `tie-metal` was not run with the hardened
+runtime.
 
 ## Licences of what is shipped
 

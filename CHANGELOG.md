@@ -12,6 +12,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 **Added**
 - Receipts on NVIDIA GPUs, in the container and with no operating system.  They're the CPU's receipts byte for byte, so one made on either replays on the other.  The no-OS image has to be a new one ([docs](docs/RECEIPTS.md)).
 - Attestation and signed receipts on Azure's Intel TDX machines, run on DC2es_v6 and DC4es_v6.  You need a new server image and the new `tie verify` ([docs](docs/ATTESTATION.md#azure)).
+- A download for Macs with Apple silicon, on the Mac's own GPU: no Xcode, macOS 26 or newer.  We've run it on an M5; tell us how it does on older chips ([docs](docs/METAL.md#the-download)).
 - The no-OS x86-64 image runs on Google Cloud's C3, C4, N4 and C4D, beside N2 ([docs](docs/BAREMETAL-X86.md)).
 
 **Fixed**

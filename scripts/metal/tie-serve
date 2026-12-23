@@ -21,7 +21,7 @@ names() {
 v=$(sw_vers -productVersion)
 [ "${v%%.*}" -ge 26 ] || fail "this needs macOS 26 or newer (this Mac has $v)"
 
-m=${MODEL_PATH:-}
+m=${MODEL_PATH:-} n=
 case "${1:-}" in
 "" | -*) ;;
 *.gguf) m=$1; shift ;;
@@ -30,7 +30,7 @@ case "${1:-}" in
     [ -n "$l" ] || { echo "tie-serve: no model named $1." >&2; names; exit 1; }
     f() { printf '%s\n' "$l" | cut -f "$1"; }
     mkdir -p "$d/model"
-    m="$d/model/$(f 2)"
+    m="$d/model/$(f 2)" n=$1
     MODEL_SHA256=$(f 3) MODEL_SIZE=$(f 4) MODEL_URL=$(f 5)
     export MODEL_SHA256 MODEL_SIZE MODEL_URL
     [ -f "$m" ] || echo "tie-serve: downloading $1 into $d/model (once)" >&2
@@ -45,7 +45,7 @@ p=${TIE_PLE:-}
 [ -n "$p" ] || [ ! -f "$d/model/ple.path" ] || p=$(cat "$d/model/ple.path")
 [ -z "$p" ] || [ -f "$p" ] || fail "$p: no such file (a drive not attached?)"
 [ -z "$p" ] || export TIE_PLE="$p"
-export ENGINE_PATH="$d/bin/tie-metal" MODEL_PATH="$m"
+export ENGINE_PATH="$d/bin/tie-metal" MODEL_PATH="$m" MODEL_NAME="${MODEL_NAME:-${n:-$(basename "$m" .gguf)}}"
 export SLOTS="${SLOTS:-1}" WORKERS="${WORKERS:-1}" LISTEN="${LISTEN:-127.0.0.1:8080}"
 export CTX_LEN="${CTX_LEN:-auto}"
 export BUILD_MANIFEST="${BUILD_MANIFEST:-$d/licenses/BUILD.JSON}"

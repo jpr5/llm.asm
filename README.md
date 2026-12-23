@@ -101,6 +101,17 @@ V=$(basename "$(curl -sLo /dev/null -w '%{url_effective}' https://github.com/jpr
 docker run --rm --gpus all -p 8080:8080 ghcr.io/jpr5/tie:gpu-qwen3-4b-q4_k_m-$V      # or gpu-qwen3.5-4b-q4_k_m-$V
 ```
 
+On a Mac with Apple silicon, on its GPU, with macOS 26 or newer (tried on an M5):
+
+```bash
+V=$(basename "$(curl -sLo /dev/null -w '%{url_effective}' https://github.com/jpr5/llm.asm/releases/latest)")
+F=tie-$V-macos-arm64
+curl -fL --remote-name-all https://github.com/jpr5/llm.asm/releases/download/$V/$F.tar.gz{,.sha256}
+shasum -a 256 -c $F.tar.gz.sha256 && tar xzf $F.tar.gz && $F/bin/tie-serve qwen3-4b-q4_k_m
+```
+
+It downloads the model (2.5 GB) the first time.  Use `curl`, not the browser: macOS stops programs a browser downloaded when Apple hasn't approved them.  More: [docs/METAL.md](docs/METAL.md#the-download).
+
 **Exact mode:** the images pick the fastest mode for the chip, whose answers can differ from exact mode's in the last digits.  Set `TIE_EXACT=1` for exact mode.
 
 ### With no operating system, on AWS
@@ -123,7 +134,7 @@ Azure, Google Cloud, other regions, and checking an image's signature: [docs/DIS
 |---|---|
 | **NVIDIA GPU**, no operating system | Qwen3-4B and Qwen3.5-4B on A10G, L4 and L40S, on AWS and Google Cloud: [gpu/README.md](gpu/README.md#ready-made-images) |
 | **NVIDIA GPU**, in a container | Ready-made for Qwen3-4B and Qwen3.5-4B ([above](#quick-start)), on Kubernetes too.  Other models with `tie build`: [gpu/README.md](gpu/README.md#the-gpu-container) |
-| **Apple GPU** | `make metal-macos`: [docs/METAL.md](docs/METAL.md) |
+| **Apple GPU** | A program for your Mac ([above](#quick-start)), or `make metal-macos` from source: [docs/METAL.md](docs/METAL.md) |
 | **Kubernetes** | `helm install tie oci://ghcr.io/jpr5/charts/tie --set model=qwen3-0.6b-q8_0`: [docs/kubernetes.md](docs/kubernetes.md) |
 | **Your own fine-tuned model** | `scripts/tie build` makes the same images we ship: [docs/build-your-own.md](docs/build-your-own.md) |
 
@@ -148,7 +159,6 @@ On most CPUs and models it's ahead of llama.cpp: 4% to 22% at writing text on Gr
 
 - **NVIDIA Blackwell**
 - **Attestation on GPUs**
-- **A ready-made Mac download** for Apple GPUs
 
 Need something that isn't here?  [Ask for it](https://github.com/jpr5/llm.asm/issues/new).
 

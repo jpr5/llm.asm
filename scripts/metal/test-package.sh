@@ -77,7 +77,7 @@ start() {   # start [NAME=VALUE ...]: tie-serve on MODEL, until it answers
 start
 A=$(curl -sf -m 300 "http://127.0.0.1:$PORT/v1/chat/completions" -H 'Content-Type: application/json' \
     -d '{"messages":[{"role":"user","content":"What is the capital of France?"}],"max_tokens":200}')
-case $A in *Paris*) ok "an answer in fast mode" ;; *) echo "$A"; fail "the answer has no Paris" ;; esac
+case $A in *Paris*"\"model\":\"$(basename "$MODEL" .gguf)\""*) ok "an answer in fast mode, under the model's name" ;; *) echo "$A"; fail "the answer" ;; esac
 stop
 start TIE_EXACT=1
 python3 "$R/tests/exact/answers.py" run --url "http://127.0.0.1:$PORT" --model "$NAME" || fail "reference answers"

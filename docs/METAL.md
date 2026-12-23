@@ -1,8 +1,8 @@
 # Apple GPU (Metal)
 
-TIE on the GPU of Apple M-series Macs, as a native macOS program. It is
-built from source (`make metal-macos`, [Packaging](#packaging)); there is no
-ready-made download yet.
+TIE on the GPU of Apple M-series Macs, as a native macOS program: a
+[download](#the-download) with each release, or built from source
+(`make metal-macos`, [Packaging](#packaging)).
 
 | Family | Fast mode | Exact mode (the CPU engines' bytes) |
 |---|---|---|
@@ -14,6 +14,63 @@ ready-made download yet.
 Qwen3's mixture of experts (Qwen3-30B-A3B) and the other families do not run
 on Metal yet. Everything here marked measured was run on an M5 Max (40-core
 GPU, 128 GB), macOS 27.2.1, Xcode 27.3.
+
+## The download
+
+In Terminal, in any folder:
+
+```bash
+V=$(basename "$(curl -sLo /dev/null -w '%{url_effective}' https://github.com/jpr5/llm.asm/releases/latest)")
+F=tie-$V-macos-arm64
+curl -fL --remote-name-all https://github.com/jpr5/llm.asm/releases/download/$V/$F.tar.gz{,.sha256}
+shasum -a 256 -c $F.tar.gz.sha256 && tar xzf $F.tar.gz && $F/bin/tie-serve qwen3-4b-q4_k_m
+```
+
+That finds the newest release, downloads it (4 MB), checks it, and starts the server on
+`http://127.0.0.1:8080`. The first start downloads the model (2.5 GB) into the
+folder and checks it; later starts use that file. Ctrl-C stops the server. In a
+second window:
+
+```bash
+curl -s localhost:8080/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"messages":[{"role":"user","content":"What is 2+2?"}],"max_tokens":32}'
+```
+
+- **Models by name:** `qwen3-4b-q4_k_m` and `qwen3.5-4b-q4_k_m`. `tie-serve` alone
+  lists them. **Your own file:** `tie-serve MODEL.gguf`, of a family in the table above.
+- **Another port:** `LISTEN=127.0.0.1:9000` before the command. **Exact mode:**
+  `TIE_EXACT=1`. Everything else is the server's own ([settings](../server/README.md)).
+- **To remove it,** delete the folder. Nothing is installed and nothing outside it
+  is written.
+- **The signature** (cosign, as for every release file): download
+  `$F.tar.gz.sigstore.json` too, then [verify it](DISTRIBUTION.md#what-a-user-runs-to-verify).
+
+### Which Macs
+
+| | |
+|---|---|
+| macOS | 26 or newer. The GPU programs use the Metal 4.0 language, which came with it. macOS 15 refuses them, and `tie-serve` says so |
+| M5 | run: M5 Max, macOS 27.2.1 |
+| M1 to M4 | not run by us. 92 of the 114 GPU programs compile for the M1 and M3 with Apple's compiler. The other 22 multiply matrices with Metal's tensors, and that compiler can't build those for any chip, the M5 included. [Apple](https://developer.apple.com/metal/capabilities/) lists Metal 4 for every M chip |
+| Intel | no |
+| a virtual Mac | no: Apple's virtual GPU has no tensors (seen on GitHub's runners, macOS 26 and 27) |
+
+Where the GPU can't run them, the server stops and its last line says "this Mac's
+GPU cannot run the kernels".
+
+### Use curl, not the browser
+
+macOS marks what a browser downloads, and stops marked programs that Apple has not
+approved. TIE has no Apple signature, so:
+
+| the archive came | what happens |
+|---|---|
+| with `curl` | it has no mark, and TIE runs |
+| with a browser | it is marked. Finder and `tar` both pass the mark on to the programs, and macOS stops `tie-metal` with a warning |
+
+So use the commands above. What shows that the file is ours is the checksum and
+the cosign signature, not the missing mark. Seen on macOS 27.2.1; Finder's part
+on macOS 26.7.3.
 
 ## Form
 
@@ -681,17 +738,24 @@ load above 100, the decode about 11 tok/s).
 |---|---|
 | `bin/tie-metal` | the engine (`scripts/metal/build.sh`) |
 | `bin/server` | TIE's Go server, `GOOS=darwin GOARCH=arm64`, the images' flags (`-trimpath -ldflags="-s -w"`, no cgo) |
-| `bin/tie-serve` | runs the server on the engine: `tie-serve [MODEL.gguf] [server flags]`, `127.0.0.1:8080` unless `LISTEN` says otherwise, `SLOTS=1`, `WORKERS=1` |
+| `bin/tie-serve` | runs the server on the engine: `tie-serve [MODEL.gguf or NAME] [server flags]`, `127.0.0.1:8080` unless `LISTEN` says otherwise, `SLOTS=1`, `WORKERS=1` |
+| `models.tsv` | the models `tie-serve` downloads by name (`ROWS`), from `scripts/dist/pins`: file, sha256, size, URL. The server downloads and checks them (`MODEL_URL`) |
 | `model/` | the model and its check file `.crc` (`tie-crc`), when `MODEL` is given; `PLE`'s table in `model/ple/`; with `LINK=1` neither is copied: `model/model.path` and `model/ple.path` hold their absolute paths |
-| `licenses/` | `LICENSE`, the repository's `licenses/`, `BUILD.JSON` (commit and each file's sha256, served at `/v1/build`) |
+| `licenses/` | TIE's licence and Go's, `NOTICE.TXT`, `BUILD.JSON` (version, commit and each file's sha256, served at `/v1/build`); with a model, the repository's `licenses/` too |
 
 The binaries carry only their linkers' ad-hoc signatures (`codesign -dv`:
 `adhoc,linker-signed`); nothing is installed, no launchd job is written,
-nothing outside the directory is touched. Checked Dec 18 with Qwen3-0.6B
-Q4_K_M: `/v1/chat/completions` from `tie-serve`, fast mode by default
-(the server's arm64 choice) and exact with `TIE_EXACT=1`. A browser
-download would need a Developer ID signature and notarization for
-Gatekeeper; that is a release step, not done here.
+nothing outside the directory is touched. `build.sh` names macOS 26.0 as the
+oldest system (`MACOS_MIN`); left out, the tools name the version of the Mac that
+builds. The kernels give the same bytes either way (Qwen3-0.6B and Qwen3.5-2B
+Q4_K_M, both modes).
+
+`scripts/dist/mac.sh` makes the release's download with it, and
+`scripts/metal/test-package.sh PACKAGE.tar.gz [MODEL.gguf NAME]` tries a package as
+a user has it: every file against `BUILD.JSON`, what it says when it refuses, and
+with a model an answer in fast mode and exact mode's
+[reference answers](EXACT.md#reference-answers). Run on the M5 Max on December 23,
+2026: Qwen3-0.6B, Qwen3-4B and Qwen3.5-4B Q4_K_M gave all five.
 
 `tie-serve` passes the PLE table to the engine as `TIE_PLE` (its own
 `TIE_PLE`, else `model/ple/`, else `model/ple.path`), says so and stops when

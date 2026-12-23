@@ -694,6 +694,21 @@ class Page
     ]
     [
       {
+        'id' => 'docker-gpu', 'title' => 'Docker, NVIDIA GPU', 'status' => g['docker_status'] || 'untested',
+        'text' => "#{label} in a container, on a Linux host with an A10G, L4 or L40S, NVIDIA's driver and its container toolkit. `API_KEY` turns on the bearer token.",
+        'code' => "V=$(basename \"$(curl -sLo /dev/null -w '%{url_effective}' #{r['release_url']}/latest)\")   # newest release\n" \
+                  "TOKEN=$(openssl rand -hex 24)\n" \
+                  "docker run -d --name tie --gpus all -p 8080:8080 -e API_KEY=$TOKEN #{r['registry']}:gpu-#{row}-$V\n" \
+                  "until curl -fs localhost:8080/readyz >/dev/null; do sleep 2; done   # the model loads first",
+        'gotchas' => [
+          "It starts in fast mode. Add `-e TIE_EXACT=1` for exact mode: the answers are then the CPU images', byte for byte.",
+          "One request at a time; the rest wait in a queue. `response_format` is for the CPU images.",
+          "It runs as an ordinary user and has no CUDA in it. The host's driver runs the card.",
+          "Plain HTTP. Keep it on a private network or behind a TLS-terminating load balancer, or give it `TLS_CERT` and `TLS_KEY`."
+        ],
+        'teardown' => 'docker rm -f tie'
+      },
+      {
         'id' => 'aws-gpu', 'title' => 'AWS, NVIDIA GPU',
         'text' => "#{label} on an NVIDIA GPU, as a public AMI with no operating system, in us-west-2. There are two: one for the A10G (g5), one for the L4 and L40S (g6 and g6e). The command finds the newest release by name, among AMIs owned by our release account only. The token goes in the user data as `TIE_TOKEN`; launched without one, the image refuses every `/v1/` request.",
         'arch' => [
@@ -794,7 +809,7 @@ class Page
   # "Stand it up": one tab per platform, in this order; a recipe goes under
   # its `platform:` if it names one, else by id, else "Your own server".
   PLATFORMS = [%w[docker Docker], %w[k8s Kubernetes], %w[aws AWS], %w[azure Azure], ['gcp', 'Google Cloud'], ['server', 'Your own server']].freeze
-  PLATFORM_OF = { 'docker' => 'docker', 'docker-file' => 'docker', 'kubernetes' => 'k8s', 'aws-ec2' => 'aws', 'aws-ami' => 'aws',
+  PLATFORM_OF = { 'docker' => 'docker', 'docker-file' => 'docker', 'docker-gpu' => 'docker', 'kubernetes' => 'k8s', 'aws-ec2' => 'aws', 'aws-ami' => 'aws',
                   'aws-import' => 'aws', 'aci' => 'azure', 'azure-vm' => 'azure', 'azure-bm' => 'azure',
                   'azure-public' => 'azure', 'gcp-vm' => 'gcp', 'gcp-bm' => 'gcp', 'gcp-public' => 'gcp',
                   'aws-gpu' => 'aws', 'gcp-gpu' => 'gcp' }.freeze

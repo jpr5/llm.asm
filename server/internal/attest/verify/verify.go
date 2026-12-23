@@ -304,6 +304,7 @@ func verifyMachine(ev *attest.Evidence, exp Expect) *Result {
 		r.add(err == nil && bytes.Equal(base, make([]byte, sha256.Size)), "measurements start from zero")
 		r.add(attest.CheckBareMetalEventNames(ev.Events) == nil, "events: %s", eventNames(ev.Events))
 	} else {
+		r.add(ev.PCR >= 8 && ev.PCR <= 15, "PCR %d is one software cannot reset", ev.PCR)
 		r.add(err == nil && len(base) == sha256.Size, "PCR %d base value given", ev.PCR)
 		r.add(attest.CheckEventNames(ev.Events) == nil, "events: %s", eventNames(ev.Events))
 	}

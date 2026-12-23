@@ -281,7 +281,8 @@ bare-metal image's own HTTP and TCP code, or the container's Go server.
 What this page says of those holds for them. A GPU adds:
 
 - **NVIDIA's firmware is trusted.** The card runs NVIDIA's GSP firmware,
-  signed by NVIDIA and closed. It is downloaded from NVIDIA, checked
+  signed by NVIDIA and closed. For the forms that drive the card
+  themselves (the bare-metal image and the VFIO container) it is downloaded from NVIDIA, checked
   against pinned sizes and sha256 sums when the image is built, and
   checked again (length and CRC32) before it is loaded
   ([gpu/README.md](../gpu/README.md#nvidias-firmware)). Nobody outside
@@ -289,13 +290,17 @@ What this page says of those holds for them. A GPU adds:
 - **The card can reach the machine's memory.** A GPU reads and writes
   memory by itself, and on cloud machines without an IOMMU nothing
   confines it. In the bare-metal image that is no new boundary: there is
-  one address space already. In the container it is one: on such a host
+  one address space already. The container on NVIDIA's own driver leaves
+  the card to that driver, as any GPU container does: it runs as an
+  ordinary user with no capability, and the host's driver is part of what
+  you trust ([gpu/README.md](../gpu/README.md#the-gpu-container)). The VFIO
+  container drives the card itself: on a host without an IOMMU
   the worker refuses to start unless `TIE_GPU_FULL_HOST_ACCESS=1` is set,
   and a container given that is as trusted as root on the host. Use it
   only on a VM dedicated to TIE
-  ([gpu/README.md](../gpu/README.md#the-gpu-container-platform-linux-vfio)).
+  ([gpu/README.md](../gpu/README.md#the-gpu-container-without-nvidias-driver-platform-linux-vfio)).
 - **A model over 4,000 MiB** is stored in two parts on the bare-metal
-  disk, and the model check covers the first part only. In the container
+  disk, and the model check covers the first part only. In a container
   the file is one, and all of it is checked.
 - **No attestation and no receipts yet.** Attestation covers the CPU
   forms. A GPU engine refuses a request for a receipt.

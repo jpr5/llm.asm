@@ -300,7 +300,7 @@ invariance). Its frequency, first source that answers (`clock=` picks one):
 
 | source | how |
 |---|---|
-| `cpuid` | CPUID leaf 0x15: crystal Hz times the TSC / crystal ratio, when the crystal frequency is filled in (Intel since Skylake, bare metal; VMs mostly leave it 0) |
+| `cpuid` | CPUID leaf 0x15: crystal Hz times the TSC / crystal ratio, when the crystal frequency is filled in (Intel since Skylake, bare metal; most VMs leave it 0, Google Cloud's C3 and C4 fill it in) |
 | `hv` | CPUID leaf 0x40000010 (TSC kHz; VMware's interface, which KVM and QEMU can offer), or the Hyper-V TSC frequency MSR 0x40000022 when Hyper-V's leaf 0x40000003 allows it |
 | `hpet` | measured against the HPET main counter (ACPI HPET table) |
 | `pmtimer` | measured against the ACPI PM timer (FADT; 3.579545 MHz, 24 or 32 bits; skipped on hardware-reduced ACPI) |
@@ -315,16 +315,25 @@ emulator's core thread is sometimes not scheduled for over 50 ms, longer
 than the PIT's 55 ms wrap, which gave PIT figures of 2.5 to 4.3 times the
 true one before that rule. One reference is measured even when `cpuid` or `hv`
 answers, as a cross-check (the first of HPET, PM timer, PIT); `trace=1`
-measures all three. `plat_clock_ns` is `(TSC - TSC at entry) * mult >> 32`
+measures all three. When that reference and the firmware's `Stall()` agree
+within 1/64 (1.6%) and the figure of `cpuid` or `hv` is further than that from
+them, the reference is used and the boot line says so (`clock_pick.asm`,
+`make test-clock-x86`). Google Cloud's C3 needs it: leaf 0x15 says 1900000 kHz
+there and the TSC runs at 2700000:
+
+    clock: TSC 2700046 kHz from pmtimer (not cpuid: two measurements contradict it); sources kHz: cpuid 1900000 pmtimer 2700046 pit 2699979 stall 2700756
+
+One measurement alone does not overrule the figure (an emulator's can be held
+up, below), and `clock=` always decides. `plat_clock_ns` is `(TSC - TSC at entry) * mult >> 32`
 with a 128-bit product.
 
 Under TCG the guest's TSC is the host's counter while the HPET and PM timer
 follow the host's clock, and in this sandbox (itself a VM) the two
 sometimes disagree for a whole 10 ms window: in two of the five boots with
 `trace=1` after that rule, one of the three references read 2.1 and 2.4
-times too high (the log above is one of them). On real hardware and under KVM that does not happen to
-the same degree; it has not been checked there. Which source the clouds
-give is not known yet: [What needs real hardware](#what-needs-real-hardware).
+times too high (the log above is one of them). On the clouds' machines the
+references agree within 0.04%; what each gives is in
+[What needs real hardware](#what-needs-real-hardware).
 
 ### The echo engine (`engine/echo.asm`)
 
@@ -1030,8 +1039,8 @@ cost given.
    engine from the platform; it can be added under the same system call
    layer.
 4. **Clock:** trust CPUID leaf 0x15 or the hypervisor's figure (leaf
-   0x40000010, the Hyper-V frequency MSR) when present, with one reference
-   measured as a cross-check; measure (HPET, then PM timer, then PIT; 30 ms)
+   0x40000010, the Hyper-V frequency MSR) when present, unless two
+   measurements agree against it; measure (HPET, then PM timer, then PIT; 30 ms)
    only without them. `clock=` names a source; always measuring is a change
    to `clock_init`'s order.
 5. **The PE header in `link.ld`**, not in an assembly file: x86-64 `ld`

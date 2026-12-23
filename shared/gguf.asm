@@ -3427,6 +3427,13 @@ gg_tensor:
     je      .matrix
     cmp     rax, rsi
     jne     .type
+    cmp     esi, GT_F16                 ; F16 (qwen4exp's ple_conv1d): 2 bytes a weight
+    jne     .mx
+    lea     r9, [r13*2]
+    mov     r8, r9
+    imul    r8, r14
+    jmp     .shape
+.mx:
     cmp     esi, GT_MXFP4               ; MXFP4 (gpt-oss's experts): 17 bytes per 32
     jne     .f32
     test    r13d, 31
@@ -6316,30 +6323,15 @@ gg_e_pconv:
     sub     rsp, 8
     mov     ebx, edi
     mov     ebp, esi
-    call    gg_rec
     cmp     byte [rel gg_dry], 0
     je      .write
-    cmp     qword [rax + TN_SEEN], 3
-    jne     .bad
-    cmp     qword [rax + TN_TYPE], GT_F16
-    jne     .bad
-    cmp     qword [rax + TN_D0], 4
-    jne     .bad
-    cmp     [rax + TN_D1], rbp
-    jne     .bad
-    mov     rcx, [rax + TN_OFF]
-    add     rcx, [rel gg_data]
-    jc      .range
-    mov     rdx, [rel ld_size]
-    cmp     rcx, rdx
-    ja      .range
-    sub     rdx, rcx
-    lea     r8, [rbp*8]
-    cmp     r8, rdx
-    ja      .range
-    mov     [rax + TN_AT], rcx
+    mov     esi, GT_F16
+    mov     edx, 4
+    mov     ecx, ebp
+    call    gg_tensor
     jmp     .adv
 .write:
+    call    gg_rec
     mov     rdi, rax
     lea     rsi, [rbp*8]
     call    gg_copy
@@ -6350,8 +6342,6 @@ gg_e_pconv:
     pop     rbp
     pop     rbx
     ret
-.bad:
-    FAIL    gg_e_q4conv
 .range:
     FAIL    gg_e_range
 %endif
@@ -10492,7 +10482,6 @@ gg_e_moe:       db "error: unsupported mixture of experts (needs 1 to 512 expert
 gg_e_fambuild:  db "error: this is a Llama 3 or Qwen2 GGUF file; use the default build (make inference)", 10, 0
 gg_e_q4keys:    db "error: Qwen4 GGUF file without its hyper-connection, indexer or PLE keys", 10, 0
 gg_e_q4shape:   db "error: unsupported Qwen4 shape (needs 2 to 8 hyper-connection streams, a low rank in blocks of 32 up to 4096, 1 to 16 indexer heads of 32 to 256 in blocks of 32, one compress ratio above 1 that divides top_k, n-grams of 2 to 8 with at most 32 PLE heads, PLE conv kernel 4, one PLE layer that is a DeltaNet layer)", 10, 0
-gg_e_q4conv:    db "error: GGUF tensor ple_conv1d.weight is not F16", 10, 0
 %endif
 
 ; ============================================================================

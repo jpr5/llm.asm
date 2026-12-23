@@ -10,6 +10,7 @@
 %define SYS_fstat           5
 %define SYS_mmap            9
 %define SYS_munmap          11
+%define SYS_pread64         17
 %define SYS_madvise         28
 %define SYS_sched_yield     24
 %define SYS_clone           56
@@ -21,6 +22,13 @@
 %define SYS_exit_group      231
 %define SYS_openat          257
 
+; --- the loader's platform (gguf.asm ld_*; as aarch64/constants.inc) ---
+%define LD_OPS_READ         0           ; int64 read(rdi offset, rsi length, rdx dst): 0, or nonzero
+%define LD_OPS_ALLOC        8           ; void *alloc(rdi bytes, rsi LD_ALLOC_* flags): memory or 0
+%define LD_OPS_FREE         16          ; void free(rdi block, rsi bytes)
+%define LD_ALLOC_HUGE       1           ; the weights: huge pages welcome
+%define LD_ALLOC_ZERO       2           ; filled with zeros
+
 ; --- Linux file / mmap / clone / futex constants ---
 %define AT_FDCWD            -100
 %define O_RDONLY            0
@@ -31,6 +39,7 @@
 %define MAP_PRIVATE         2
 %define MAP_PRIV_ANON       0x22        ; MAP_PRIVATE | MAP_ANONYMOUS
 %define MADV_DONTNEED       4
+%define MADV_HUGEPAGE       14
 %define CLOCK_MONOTONIC     1
 
 ; CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM.

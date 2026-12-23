@@ -41,7 +41,7 @@ extern arch_reset, g_tok_tpl, g_tpl_seq, g_tpl_force
 %define FE_NAME fe_base
 %endif
 global FE_NAME
-global g_ctx, sys_mmap_anon, sys_munmap, sys_write_all, str_len
+global g_ctx, sys_write_all, str_len
 
 section .text
 ; ---------------------------------------------------------------------------
@@ -57,9 +57,9 @@ fe_init:
 %if ARCH_GG
     call arch_reset
 %endif
-    mov rdi,r12
+    mov [rel gguf],r12
+    lea rdi,[rel gguf_ops]
     mov rsi,r13
-    xor edx,edx
     call gguf_load
     test rax,rax
     jnz .image
@@ -148,6 +148,26 @@ fe_init:
     pop r13
     pop r12
     pop rbx
+    ret
+
+; gguf_load's reader (LD_OPS_*): the file is in memory. Nothing is given back
+; (plat_alloc has no way to)
+gguf_alloc:
+    sub rsp,8
+    call plat_alloc
+    add rsp,8
+    test rax,rax
+    jnz .r
+    mov byte [rel no_mem],1
+.r: ret
+gguf_read:
+    add rdi,[rel gguf]
+    mov rcx,rsi
+    mov rsi,rdi
+    mov rdi,rdx
+    rep movsb
+    xor eax,eax
+gguf_free:
     ret
 
 ; fe_encode: tok_encode_bpe's arguments and result (TOK_TOO_LONG is -1)
@@ -1005,18 +1025,6 @@ fe_chat:
 ; ---------------------------------------------------------------------------
 ; What the shared objects call: memory from the platform, never given back
 ; ---------------------------------------------------------------------------
-sys_mmap_anon:
-    sub rsp,8
-    call plat_alloc
-    add rsp,8
-    test rax,rax
-    jnz .r
-    mov byte [rel no_mem],1
-    mov rax,-12
-.r: ret
-sys_munmap:
-    xor eax,eax
-    ret
 sys_write_all:                          ; tok_write_stdout: not called here
     xor eax,eax
     ret
@@ -1071,6 +1079,7 @@ s_mem:          db "error: not enough memory for the tokenizer", 10, 0
 
 section .data
 align 8
+gguf_ops:       dq gguf_read, gguf_alloc, gguf_free
 FE_NAME:
     dq fe_init, fe_encode, fe_piece, fe_user, fe_chat, fe_ready, info
 align 4
@@ -1086,6 +1095,7 @@ alignb 64
 g_ctx:          resb CTX_SIZE + 128
 info:           resb FI_SIZE
 alignb 8
+gguf:           resq 1                  ; the file (gguf_read)
 ready:          resb 48                 ; fe_ready's: kind, ids
 buf:            resq 1                  ; the piece of text being collected
 no_mem:         resb 1                  ; an allocation failed

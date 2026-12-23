@@ -1,12 +1,22 @@
 ; ============================================================================
 ; gguf.asm -- GGUF files (container version 3) for the x86-64 engine.
 ;
-; model_init maps the file it is given; when the file starts with "GGUF" it
-; calls gguf_load, which builds the .asmbin of the same model in anonymous
-; memory, byte for byte the file `scripts/gguf_to_asmbin.py --widen` writes,
-; and model_init carries on with that image as if it were the mapped file.
-; Everything after this point (checks, pointers, kernels) is the .asmbin path.
+; A file that starts with "GGUF" goes to gguf_load (transformer.asm
+; model_load), which builds the .asmbin of the same model in memory, byte for
+; byte the file `scripts/gguf_to_asmbin.py --widen` writes, and model_init
+; carries on with that image as if it were a mapped .asmbin file. Everything
+; after this point (checks, pointers, kernels) is the .asmbin path.
 ;
+; The file comes through three functions of whoever starts the load -- read a
+; byte range, allocate, free (LD_OPS_* in constants.inc, the interface of
+; aarch64/loader.s) -- and is never in memory as a whole: its metadata and
+; tensor table are held until the image is made; a tensor's rows come through
+; a window of GG_WIN bytes and are written in the image as they come, vectors
+; straight to their place. Each tensor is read once. Nothing here makes a
+; system call: the no-OS image runs this before it leaves the firmware
+; (engine_load, x86/baremetal/engine/asmllm.asm).
+;
+;   ld_*, gg_src  the file and the window
 ;   gg_parse    header (another version than 3 is "not a model file"),
 ;               metadata key / value table, tensor table: the keys, checks,
 ;               known chat templates and messages of aarch64/gguf.s
@@ -59,8 +69,6 @@ default rel
 
 %include "constants.inc"
 
-extern sys_mmap_anon
-extern sys_munmap
 %if ARCH_GG
 extern arch_tpls
 extern g_arch_flags
@@ -159,9 +167,8 @@ global g_q4cr
 %endif
 
 %define GG_MAX_STR      0x100000        ; longest string taken from the file
-%define GG_SYS_MADVISE  28              ; Linux x86-64 (gg_unmap)
-%define GG_MADV_HUGEPAGE 14             ; the image (gguf_load)
-%define GG_MADV_DONTNEED 4
+%define GG_META         0x800000        ; bytes read for the metadata at first (gg_need asks for more)
+%define GG_WIN          0x1000000       ; the window tensors are read through (gg_src)
 %define GG_HASH_BITS    21              ; token text -> id (working memory)
 %define GG_MAX_VOCAB    (1 << 20)       ; the hash stays half empty
 %define GG_MAX_MERGES   ((MODEL_HT_MASK + 1) / 8 * 7) ; Llama 3: 280,147 merges, 53%; gpt-oss: 446,189, 85%
@@ -192,17 +199,19 @@ global g_q4cr
 %define TN_D0           16
 %define TN_D1           24
 %define TN_SEEN         32              ; 1 + number of dimensions
-%define TN_PTR          40              ; address of the data (set by gg_tensor)
+%define TN_AT           40              ; offset of the data in the file (set by gg_tensor)
 %define TN_SRS          48              ; bytes of a row in the file (set by gg_tensor)
 %ifdef QWEN35
 %define TN_D2           56              ; third dimension (qwen35moe's stacked experts), 0: none
-%define TN_SIZE         64
 %define TN_PER_LAYER    52
 %else
 %define TN_D2           56              ; third dimension (gemma4 26B-A4B's stacked experts), 0: none
-%define TN_SIZE         64
 %define TN_PER_LAYER    51
 %endif
+%define TN_BYTES        64              ; bytes of the data (set by gg_tensor)
+%define TN_DUP          72              ; image offset of a second copy of its rows, 0: none (gg_e_dup),
+%define TN_DUPT         80              ; and that copy's engine type
+%define TN_SIZE         88
 %ifdef QWEN35
 %define GG_D2           1               ; stacked matrices (TN_D2): qwen35moe, gemma4 26B-A4B
 %else
@@ -415,14 +424,11 @@ global g_q4cr
 section .text
 
 ; ----------------------------------------------------------------------------
-; gguf_load(rdi = mapped file, rsi = its size, edx = 1: a private read-only
-; Linux file mapping whose pages may be dropped (madvise) once their matrix is
-; converted, 0: leave it)
-;   -> rax = the .asmbin image (anonymous memory, rdx = its size), or
+; gguf_load(rdi = read, alloc, free (LD_OPS_*), rsi = the file's size)
+;   -> rax = the .asmbin image (alloc's memory, rdx = its size), or
 ;      rax = 0 and rdx = an "error: ...\n" line, or rax = 0 and rdx = 0:
 ;      not GGUF version 3 (the caller's "bad header").
-; The caller unmaps the file in every case and frees the image as it frees
-; a mapped file (munmap of base, size).
+; The image is the caller's to free; everything else is given back.
 ; ----------------------------------------------------------------------------
 gguf_load:
     push    rbx
@@ -432,10 +438,20 @@ gguf_load:
     push    r14
     push    r15
     sub     rsp, 8
-    mov     r12, rdi
-    mov     r13, rsi
-    mov     r14d, edx
-    lea     rdi, [rel gg_zero_start]
+    mov     rax, [rdi + LD_OPS_READ]
+    mov     [rel ld_op_read], rax
+    mov     rax, [rdi + LD_OPS_ALLOC]
+    mov     [rel ld_op_alloc], rax
+    mov     rax, [rdi + LD_OPS_FREE]
+    mov     [rel ld_op_free], rax
+    mov     [rel ld_size], rsi
+    mov     [rel gg_sp], rsp
+    xor     eax, eax
+    mov     [rel gg_base], rax
+    mov     [rel gg_mlen], rax
+    mov     ebx, GG_META
+.meta:                                  ; rbx = bytes of the file's start to hold (gg_need
+    lea     rdi, [rel gg_zero_start]    ; comes back here for more of them)
     mov     ecx, (gg_zero_end - gg_zero_start) / 8
     xor     eax, eax
     rep     stosq
@@ -448,13 +464,32 @@ gguf_load:
     mov     qword [rel pt_nomarks], 0   ; (and Qwen3.5's pre-tokenizer)
     mov     qword [rel g_q4_on], 0      ; no Qwen4 model until the file is one (gg_walk_q4)
 %endif
-    mov     [rel gg_base], r12
-    mov     [rel gg_fsize], r13
-    mov     [rel gg_drop], r14
-    lea     rax, [r12 + r13]
+    mov     rax, [rel ld_size]
+    cmp     rbx, rax
+    cmova   rbx, rax
+    mov     rdi, rbx
+    xor     esi, esi
+    call    gg_alloc
+    mov     rbp, rax
+    mov     r14, [rel gg_base]          ; what is there already
+    mov     r15, [rel gg_mlen]
+    mov     rdi, rbp
+    mov     rsi, r14
+    mov     rcx, r15
+    rep     movsb
+    mov     [rel gg_base], rbp
+    mov     [rel gg_mlen], rbx
+    mov     rdi, r14
+    mov     rsi, r15
+    call    ld_free
+    mov     rdi, r15
+    mov     rsi, rbx
+    sub     rsi, r15
+    lea     rdx, [rbp + r15]
+    call    gg_read
+    mov     [rel gg_pos], rbp
+    lea     rax, [rbp + rbx]
     mov     [rel gg_end], rax
-    mov     [rel gg_pos], r12
-    mov     [rel gg_sp], rsp
     mov     qword [rel gg_align], 32
 
     call    gg_parse
@@ -485,25 +520,21 @@ gguf_load:
     imul    rax, [rel g_gg_cstride]
     add     rdi, rax
     mov     [rel gg_imgsz], rdi
+    mov     esi, LD_ALLOC_HUGE | LD_ALLOC_ZERO
     call    gg_alloc
     mov     [rel gg_img], rax
-    ; transparent huge pages for the image (madvise, the default policy of
-    ; most distributions): decode reads all of it per token, and with 4 KB
-    ; pages the walks of a virtual machine's two page tables cost it (m7a,
-    ; one core: a read stream 24.5 GB/s with 4 KB pages, 31.6 with 2 MB).
-    ; Advice only: refused or ignored, the image is the same.
 %ifndef GG_TOK_ONLY
-    mov     rdi, rax
-    mov     rsi, [rel gg_imgsz]
-    mov     edx, GG_MADV_HUGEPAGE
-    mov     eax, GG_SYS_MADVISE
-    syscall
+    mov     edi, GG_WIN
+    xor     esi, esi
+    call    gg_alloc
+    mov     [rel gg_win], rax
 %endif
     mov     rdi, [rel gg_hdr + GH_VOCAB]
     mov     edi, edi
     shl     rdi, 3                      ; a pointer per token
     add     rdi, 4 << GG_HASH_BITS
     mov     [rel gg_tmpsz], rdi
+    mov     esi, LD_ALLOC_ZERO
     call    gg_alloc
     mov     [rel gg_tmp], rax
     mov     [rel gg_hash], rax
@@ -529,9 +560,7 @@ gguf_load:
     imul    ecx, GG_DESC / 8
     rep     movsq
 .no_table:
-    mov     rdi, [rel gg_tmp]
-    mov     rsi, [rel gg_tmpsz]
-    call    sys_munmap
+    call    gg_release
 %if ARCH_GG
     call    gg_publish
 %endif
@@ -542,14 +571,19 @@ gguf_load:
 .hdr_only:                              ; the header alone: model_init refuses it with its line
     mov     edi, 4096
     mov     [rel gg_imgsz], rdi
+    mov     esi, LD_ALLOC_ZERO
     call    gg_alloc
+    mov     [rel gg_img], rax
     mov     rdi, rax
     lea     rsi, [rel gg_hdr]
     mov     ecx, 256 / 8
     rep     movsq
+    call    gg_release
+    mov     rax, [rel gg_img]
     mov     edx, 4096
     jmp     .ret
 .not_v3:
+    call    gg_release
     xor     eax, eax
     xor     edx, edx
 .ret:
@@ -566,35 +600,132 @@ gguf_load:
 gg_fail:
     mov     rsp, [rel gg_sp]
     mov     [rel gg_err], rax
-    mov     rdi, [rel gg_tmp]
-    test    rdi, rdi
-    jz      .no_tmp
-    mov     rsi, [rel gg_tmpsz]
-    call    sys_munmap
-.no_tmp:
+    call    gg_release
     mov     rdi, [rel gg_img]
-    test    rdi, rdi
-    jz      .no_img
     mov     rsi, [rel gg_imgsz]
-    call    sys_munmap
-.no_img:
+    call    ld_free
     xor     eax, eax
     mov     rdx, [rel gg_err]
     jmp     gguf_load.ret
 
-; gg_alloc(rdi = bytes) -> rax = zeroed memory, or fails
+; gg_release(): what gguf_load took besides the image
+gg_release:
+    mov     rdi, [rel gg_tmp]
+    mov     rsi, [rel gg_tmpsz]
+    call    ld_free
+    mov     rdi, [rel gg_win]
+    mov     esi, GG_WIN
+    call    ld_free
+    mov     rdi, [rel gg_base]
+    mov     rsi, [rel gg_mlen]
+    jmp     ld_free
+
+; gg_alloc(rdi = bytes, esi = LD_ALLOC_* flags) -> rax = memory, or fails
 gg_alloc:
-    call    sys_mmap_anon
-    cmp     rax, -4096
-    ja      .mem
+    lea     rax, [rel ld_op_alloc]
+    call    ld_call
+    test    rax, rax
+    jz      .mem
     ret
 .mem:
     FAIL    gg_e_mem
 
+; ld_free(rdi = block or 0, rsi = bytes)
+ld_free:
+    lea     rax, [rel ld_op_free]
+    test    rdi, rdi
+    jnz     ld_call
+    ret
+
+; ld_call(rax = address of an ld_op_*): that function, on an aligned stack
+ld_call:
+    push    rbp
+    mov     rbp, rsp
+    and     rsp, -16
+    call    [rax]
+    leave
+    ret
+
 ; ----------------------------------------------------------------------------
-; The cursor (gg_pos, an address in the mapped file). All fail with gg_e_meta
-; when the file ends first.
-;   gg_need(rdi = n) -> rax = address of the n bytes at the cursor
+; ld_read(rdi = offset, rsi = length, rdx = destination) -> rax = 0, or
+; nonzero: outside the file, or the platform's read failed (aarch64/loader.s).
+; gg_read: the same, or fails with a line.
+; ----------------------------------------------------------------------------
+ld_read:
+    mov     rcx, [rel ld_size]
+    cmp     rdi, rcx
+    ja      .out
+    sub     rcx, rdi
+    cmp     rsi, rcx
+    ja      .out
+    lea     rax, [rel ld_op_read]
+    test    rsi, rsi
+    jnz     ld_call
+    xor     eax, eax
+    ret
+.out:
+    mov     rax, -1
+    ret
+gg_read:
+    call    ld_read
+    test    rax, rax
+    jnz     .fail
+    ret
+.fail:
+    FAIL    gg_e_read
+
+; ----------------------------------------------------------------------------
+; gg_src(rdi = tensor record's address, rsi = offset in its data, rdx = bytes,
+; at most GG_WIN) -> rax = those bytes, until the next gg_src. What is not in
+; the window is read into it, with as much of the tensor after it as fits.
+; gg_copy(rdi = tensor record's address, rsi = bytes): the first bytes of its
+; data straight to the image's gg_wpos.
+; Both keep rbx, rbp, r12-r15.
+; ----------------------------------------------------------------------------
+gg_src:
+    push    rbx
+    push    r12
+    sub     rsp, 8
+    mov     rbx, [rdi + TN_AT]
+    add     rbx, rsi                    ; offset in the file
+    mov     rax, rbx
+    sub     rax, [rel gg_wat]
+    jb      .read
+    lea     rcx, [rax + rdx]
+    cmp     rcx, [rel gg_wlen]
+    ja      .read
+.have:
+    add     rax, [rel gg_win]
+    add     rsp, 8
+    pop     r12
+    pop     rbx
+    ret
+.read:
+    mov     r12, [rdi + TN_BYTES]
+    sub     r12, rsi                    ; to the tensor's end
+    mov     eax, GG_WIN
+    cmp     r12, rax
+    cmova   r12, rax
+    mov     qword [rel gg_wlen], 0
+    mov     rdi, rbx
+    mov     rsi, r12
+    mov     rdx, [rel gg_win]
+    call    gg_read
+    mov     [rel gg_wat], rbx
+    mov     [rel gg_wlen], r12
+    xor     eax, eax
+    jmp     .have
+gg_copy:
+    mov     rdi, [rdi + TN_AT]
+    mov     rdx, [rel gg_img]
+    add     rdx, [rel gg_wpos]
+    jmp     gg_read
+
+; ----------------------------------------------------------------------------
+; The cursor (gg_pos, an address in the metadata at gg_base). All fail with
+; gg_e_meta when the file ends first.
+;   gg_need(rdi = n) -> rax = address of the n bytes at the cursor. Bytes the
+;   file has past those held: gguf_load starts again with more of them
 ;   gg_adv(rdi = n)  moves on;  gg_u32 / gg_u64 -> rax
 ;   gg_str -> rax = bytes, rdx = length (at most GG_MAX_STR)
 ; Clobber rax, rcx, rdx, rdi.
@@ -604,8 +735,21 @@ gg_need:
     mov     rcx, [rel gg_end]
     sub     rcx, rax
     cmp     rdi, rcx
-    ja      gg_fail_meta
+    ja      .more
     ret
+.more:
+    sub     rax, [rel gg_base]
+    mov     rcx, [rel ld_size]
+    sub     rcx, rax
+    cmp     rdi, rcx
+    ja      gg_fail_meta
+    lea     rbx, [rax + rdi]
+    mov     rax, [rel gg_mlen]
+    add     rax, rax
+    cmp     rbx, rax
+    cmovb   rbx, rax
+    mov     rsp, [rel gg_sp]
+    jmp     gguf_load.meta
 gg_adv:
     call    gg_need
     add     [rel gg_pos], rdi
@@ -3196,7 +3340,7 @@ gg_tname:
 ; gg_tensor(edi = record, esi = type wanted (-1: a matrix of any type the
 ; loader converts), rdx = first dimension (weights per row), rcx = second
 ; (rows; 0: a vector)) -> rax = address of the tensor's data; the record's
-; TN_PTR and TN_SRS (bytes of a row in the file) are set. Fails with a line
+; TN_AT, TN_BYTES and TN_SRS (bytes of a row in the file) are set. Fails with a line
 ; naming the tensor if it is missing, of another type or shape, or not inside
 ; the file. The order and lines of aarch64/gguf.s gg_tensor.
 ; ----------------------------------------------------------------------------
@@ -3294,14 +3438,14 @@ gg_tensor:
     mov     rax, [r12 + TN_OFF]
     add     rax, [rel gg_data]
     jc      .range
-    mov     rcx, [rel gg_fsize]
+    mov     rcx, [rel ld_size]
     cmp     rax, rcx
     ja      .range
     sub     rcx, rax
     cmp     r8, rcx
     ja      .range
-    add     rax, [rel gg_base]
-    mov     [r12 + TN_PTR], rax
+    mov     [r12 + TN_AT], rax
+    mov     [r12 + TN_BYTES], r8
     mov     [r12 + TN_SRS], r9
     pop     r14
     pop     r13
@@ -3806,17 +3950,15 @@ gg_gh_f32:
 .write:
     mov     edi, ebx
     call    gg_rec
-    mov     rsi, [rax + TN_PTR]
-    mov     rdi, [rel gg_img]
-    add     rdi, [rel gg_wpos]
-    mov     ecx, ebp
+    mov     rdi, rax
+    mov     esi, ebp
     mov     eax, r12d
     test    eax, eax
     jz      .w1
-    imul    rcx, rax
+    imul    rsi, rax
 .w1:
-    shl     rcx, 2
-    rep     movsb
+    shl     rsi, 2
+    call    gg_copy
 .adv:
     mov     eax, ebp
     test    r12d, r12d
@@ -3847,7 +3989,11 @@ gg_gh_conv:
     jmp     .adv
 .write:
     call    gg_rec
-    mov     rsi, [rax + TN_PTR]
+    mov     rdi, rax
+    xor     esi, esi
+    mov     rdx, [rax + TN_BYTES]
+    call    gg_src
+    mov     rsi, rax
     mov     rdi, [rel gg_img]
     add     rdi, [rel gg_wpos]
     xor     ecx, ecx                    ; channel
@@ -4746,6 +4892,9 @@ gg_walk:
     mov     eax, [rbx + GH_HEADS]
     imul    eax, [rbx + GH_HEAD_DIM]
     mov     [rsp], eax                  ; q_dim
+    mov     ecx, GQ_QKV
+    call    gg_e_q6reg
+    call    gg_e_qkvmix
     PAD64
     REC     K_Q
     mov     esi, [rsp]
@@ -4771,9 +4920,8 @@ gg_walk:
     call    gg_e_lmat
     PLFLUSH
     PAD64
-    mov     ecx, GQ_QKV
+    mov     ecx, GQ_O
     call    gg_e_q6reg
-    call    gg_e_qkvmix
     REC     K_O
     mov     esi, r14d
     mov     edx, [rsp]
@@ -4781,10 +4929,10 @@ gg_walk:
     call    gg_e_lmat
     PLFLUSH
     PAD64
-    mov     ecx, GQ_O
-    call    gg_e_q6reg
 .gh_attn_done:
     NM_DRY  1
+    mov     ecx, GQ_GU
+    call    gg_e_q6reg
     REC     K_GATE
     mov     esi, r15d
     mov     edx, r14d
@@ -4805,7 +4953,7 @@ gg_walk:
     PLFLUSH
     PAD64
     NM_DRY  1
-    mov     ecx, GQ_GU
+    mov     ecx, GQ_DOWN
     call    gg_e_q6reg
     REC     K_DOWN
     mov     esi, r14d
@@ -4814,8 +4962,6 @@ gg_walk:
     call    gg_e_lmat
     PLFLUSH
     PAD64
-    mov     ecx, GQ_DOWN
-    call    gg_e_q6reg
     NM_DRY_END
 %if ARCH_GG
     cmp     qword [rel gg_arch], GA_GRANITEH ; granitehybrid: a Mamba-2 layer's own
@@ -5258,6 +5404,21 @@ gg_gm_layer:
     GM_ET   1, K_O
     GM_ET   2, K_GATE, K_UP
     GM_ET   3, K_DOWN
+    ; --fast-native's copies (gg_prescan): GM_WT bytes 4 (q|k Q4_K + v Q6_K)
+    ; and 5 (ffn_down Q6_K) say where the layer has them
+    mov     edi, ebp
+    call    gg_layer_mix
+    mov     rax, [rel gg_gm_cur]
+    test    edx, edx
+    setnz   byte [rax + GM_WT + 4]
+    mov     edi, ebp
+    call    gg_layer_q6
+    and     edx, GQ_DOWN
+    mov     rax, [rel gg_gm_cur]
+    setnz   byte [rax + GM_WT + 5]
+    call    gg_e_qkvmix
+    mov     ecx, GQ_DOWN
+    call    gg_e_q6reg
     GM_AT   GM_WQ                       ; q | k | v: one matmul, no gap between them
     mov     eax, [rbx + GH_HEADS]
     imul    eax, [rel gg_gm_hd]
@@ -5321,21 +5482,6 @@ gg_gm_layer:
     GM_MAT  K_PPROJ, r14d, [rel gg_gm + 9*8], 6
     PAD64
 .m_ple:
-    ; --fast-native's copies (gg_prescan): GM_WT bytes 4 (q|k Q4_K + v Q6_K)
-    ; and 5 (ffn_down Q6_K) say where the layer has them
-    mov     edi, ebp
-    call    gg_layer_mix
-    mov     rax, [rel gg_gm_cur]
-    test    edx, edx
-    setnz   byte [rax + GM_WT + 4]
-    mov     edi, ebp
-    call    gg_layer_q6
-    and     edx, GQ_DOWN
-    mov     rax, [rel gg_gm_cur]
-    setnz   byte [rax + GM_WT + 5]
-    call    gg_e_qkvmix
-    mov     ecx, GQ_DOWN
-    call    gg_e_q6reg
     pop     r15
     pop     r12
     ret
@@ -5596,7 +5742,7 @@ gg_e_mx:
 .write:
     mov     edi, ebx
     call    gg_rec
-    mov     rsi, [rax + TN_PTR]
+    mov     rbx, rax
     mov     rdi, [rel gg_img]
     add     rdi, [rel gg_wpos]
     mov     r13d, ebp                   ; rows
@@ -5604,7 +5750,16 @@ gg_e_mx:
     shr     r14d, 5                     ; blocks per row
 .row:
     test    r13d, r13d
-    jz      .rows_done
+    jz      .adv
+    push    rdi
+    mov     rdi, rbx
+    mov     esi, ebp
+    sub     esi, r13d
+    mov     rdx, [rbx + TN_SRS]
+    imul    rsi, rdx
+    call    gg_src
+    mov     rsi, rax
+    pop     rdi
     mov     r8, r12
     shr     r8, 1
     add     r8, rdi                     ; the row's scale bytes
@@ -5622,9 +5777,6 @@ gg_e_mx:
     mov     rdi, r8
     dec     r13d
     jmp     .row
-.rows_done:
-    mov     edi, ebx
-    call    gg_unmap
 .adv:
     mov     eax, r12d
     shr     eax, 1
@@ -5845,10 +5997,6 @@ gg_walk35:
     call    gg_run
     mov     esi, [rbx + GH_HEAD_DIM]    ; gate rows: blocks 1, 3, 5, ...
     call    gg_e_qhalf
-    cmp     byte [rel gg_dry], 0
-    jne     .q_done
-    REC     K_Q
-    call    gg_unmap
     jmp     .q_done
 .q3m_proj:                              ; (each run in its tensor's weight type)
     REC     K_Q
@@ -6189,22 +6337,19 @@ gg_e_pconv:
     mov     rcx, [rax + TN_OFF]
     add     rcx, [rel gg_data]
     jc      .range
-    mov     rdx, [rel gg_fsize]
+    mov     rdx, [rel ld_size]
     cmp     rcx, rdx
     ja      .range
     sub     rdx, rcx
     lea     r8, [rbp*8]
     cmp     r8, rdx
     ja      .range
-    add     rcx, [rel gg_base]
-    mov     [rax + TN_PTR], rcx
+    mov     [rax + TN_AT], rcx
     jmp     .adv
 .write:
-    mov     rsi, [rax + TN_PTR]
-    mov     rdi, [rel gg_img]
-    add     rdi, [rel gg_wpos]
-    lea     rcx, [rbp*8]
-    rep     movsb
+    mov     rdi, rax
+    lea     rsi, [rbp*8]
+    call    gg_copy
 .adv:
     lea     rax, [rbp*8]
     add     [rel gg_wpos], rax
@@ -6358,14 +6503,17 @@ gg_q6r:
     mov     [r10 + r9*8], rax
     ret
 
-; gg_e_q6reg(ecx = GQ_* group), in gg_walk (ebp = layer, r12d = its first
-; record, rbx = gg_hdr, r14d = dim, r15d = hidden): a group of g_gg_q6grp
+; gg_e_q6reg(ecx = GQ_* group), in gg_walk before the group's matrices (ebp =
+; layer, r12d = its first record, rbx = gg_hdr, r14d = dim, r15d = hidden;
+; gg_e_dup: they are written with the group): a group of g_gg_q6grp
 ; (fast mode, Q6_K in some layer) is followed by its Q6_K copy, gg_q6r bytes
 ; in every layer: in a layer where the group is Q6_K its tensors' rows as the
 ; file has them, one after the other (the rows of its matmul in order), the
 ; place untouched elsewhere. Generating reads the copy, prompt chunks the
 ; Q8_0 rows before it.
 gg_e_q6reg:
+    cmp     byte [rel gg_dry], 0
+    jne     .ret
     test    [rel g_gg_q6grp], ecx
     jz      .ret
     push    r13
@@ -6451,10 +6599,16 @@ gg_e_q6reg:
     ret
 .one:
     mov     ecx, ET_Q6K
-    mov     r8d, 1
-    jmp     gg_e_mat
+%if GH_ON
+    cmp     qword [rel gg_nemo], 0      ; nemotron_h: gate's tensor again in the up
+    je      gg_e_dup                    ; place, whose own rows are not written (NM_DRY)
+    lea     eax, [r12 + K_UP]
+    cmp     edi, eax
+    je      gg_e_mat
+%endif
+    jmp     gg_e_dup
 
-; gg_e_qkvmix, in gg_walk after the q|k|v group (ebp = layer, r12d = its
+; gg_e_qkvmix, in gg_walk before the q|k|v group (ebp = layer, r12d = its
 ; first record, rbx = gg_hdr, r14d = dim): with g_gg_qkvmix (--fast-native,
 ; some layer whose attn_q and attn_k are Q4_K and attn_v Q6_K) every layer
 ; has g_gg_mixr bytes in the copy region (gg_copy_layout): in such a layer
@@ -6463,6 +6617,8 @@ gg_e_q6reg:
 ; Generating reads them (matmul_q6k.inc q6m_range), prompts the group's
 ; Q8_0 rows.
 gg_e_qkvmix:
+    cmp     byte [rel gg_dry], 0
+    jne     .ret
     cmp     dword [rel g_gg_qkvmix], 0
     je      .ret
     push    r13
@@ -6489,14 +6645,12 @@ gg_e_qkvmix:
     mov     esi, [rsp + 16]
     mov     edx, r14d
     mov     ecx, ET_Q4K
-    mov     r8d, 1
-    call    gg_e_mat
+    call    gg_e_dup
     lea     edi, [r12 + K_K]
     mov     esi, [rsp + 20]
     mov     edx, r14d
     mov     ecx, ET_Q4K
-    mov     r8d, 1
-    call    gg_e_mat
+    call    gg_e_dup
     mov     rax, [rsp + 8]
     add     rax, [rel g_gg_mixa]
     mov     [rel gg_wpos], rax
@@ -6504,8 +6658,7 @@ gg_e_qkvmix:
     mov     esi, [rsp + 20]
     mov     edx, r14d
     mov     ecx, ET_Q6K
-    mov     r8d, 1
-    call    gg_e_mat
+    call    gg_e_dup
 .skip:
     add     rsp, 16
     mov     [rel gg_wpos], r13
@@ -6585,11 +6738,9 @@ gg_e_vec:
     jmp     .adv
 .write:
     call    gg_rec
-    mov     rsi, [rax + TN_PTR]
-    mov     rdi, [rel gg_img]
-    add     rdi, [rel gg_wpos]
-    lea     rcx, [rbp*4]
-    rep     movsb
+    mov     rdi, rax
+    lea     rsi, [rbp*4]
+    call    gg_copy
 .adv:
     lea     rax, [rbp*4]
     add     [rel gg_wpos], rax
@@ -6617,13 +6768,11 @@ gg_e_f32m:
 .write:
     mov     edi, ebx
     call    gg_rec
-    mov     rsi, [rax + TN_PTR]
-    mov     rdi, [rel gg_img]
-    add     rdi, [rel gg_wpos]
-    mov     ecx, ebp
-    imul    rcx, r12
-    shl     rcx, 2
-    rep     movsb
+    mov     rdi, rax
+    mov     esi, ebp
+    imul    rsi, r12
+    shl     rsi, 2
+    call    gg_copy
 .adv:
     mov     eax, ebp
     imul    rax, r12
@@ -6768,30 +6917,10 @@ gg_e_mat:
     mov     ecx, r12d
     mov     r8d, r13d
     call    gg_rows
-    mov     edi, ebx
-    call    gg_unmap
 .adv:
-    mov     eax, r12d                   ; bytes of an engine row: K or K / 2, then K / 16
-    cmp     r13d, ET_Q6K
-    je      .q6
-    cmp     r13d, ET_Q5
-    je      .q5
-    test    r13d, r13d
-    jz      .q8
-    shr     eax, 1
-.q8:
-    mov     ecx, r12d
-    shr     ecx, 4
-    add     eax, ecx
-    jmp     .rows
-.q6:
-    shr     eax, 8                      ; Q6_K: K / 256 blocks of 210 bytes
-    imul    eax, eax, 210
-    jmp     .rows
-.q5:
-    shr     eax, 5                      ; Q5_0: K / 32 blocks of 22 bytes
-    imul    eax, eax, 22
-.rows:
+    mov     edx, r12d
+    mov     ecx, r13d
+    call    gg_rowb
     imul    rax, rbp
     add     [rel gg_wpos], rax
     pop     r14
@@ -6801,35 +6930,50 @@ gg_e_mat:
     pop     rbx
     ret
 
-; gg_unmap(edi = record): with gg_drop, the whole pages of a converted matrix's
-; data are dropped from the process (madvise MADV_DONTNEED on a private
-; read-only file mapping: a page read again comes back from the file, so
-; tensors that share pages, in a file made so, still read right). The peak
-; resident size of a load is then about the image's, not the image's and the
-; file's. The one system call of this file, made only when the caller asks.
-gg_unmap:
-    cmp     byte [rel gg_drop], 0
-    je      .ret
+; gg_rowb(edx = K, ecx = engine type) -> rax = bytes of an engine row. Leaf;
+; clobbers rdx.
+gg_rowb:
+    mov     eax, edx
+    cmp     ecx, ET_Q6K
+    je      .q6
+    cmp     ecx, ET_Q5
+    je      .q5
+    test    ecx, ecx
+    jz      .q8
+    shr     eax, 1
+.q8:
+    shr     edx, 4                      ; K or K / 2, then K / 16
+    add     eax, edx
+    ret
+.q6:
+    shr     eax, 8                      ; Q6_K: K / 256 blocks of 210 bytes
+    imul    eax, eax, 210
+    ret
+.q5:
+    shr     eax, 5                      ; Q5_0: K / 32 blocks of 22 bytes
+    imul    eax, eax, 22
+    ret
+
+; gg_e_dup(edi = record, esi = rows, edx = K, ecx = engine type), pass 2,
+; before the tensor's own gg_e_mat: gg_rows writes its rows a second time, in
+; that type, at gg_wpos (one read of the file for both); gg_wpos moves on
+gg_e_dup:
+    push    rbx
+    push    r12
+    mov     ebx, esi
+    mov     r12d, edx
+    push    rcx
     call    gg_rec
-    mov     rdi, [rax + TN_PTR]
-    mov     rsi, [rax + TN_SRS]
-    imul    rsi, [rax + TN_D1]
-%if GG_D2
-    cmp     qword [rax + TN_SEEN], 4    ; a stack of matrices: all of them
-    jne     .nd2
-    imul    rsi, [rax + TN_D2]
-.nd2:
-%endif
-    add     rsi, rdi                    ; end
-    add     rdi, 4095
-    and     rdi, -4096
-    and     rsi, -4096
-    sub     rsi, rdi
-    jbe     .ret
-    mov     edx, GG_MADV_DONTNEED
-    mov     eax, GG_SYS_MADVISE
-    syscall
-.ret:
+    pop     rcx
+    mov     rdx, [rel gg_wpos]
+    mov     [rax + TN_DUP], rdx
+    mov     [rax + TN_DUPT], rcx
+    mov     edx, r12d
+    call    gg_rowb
+    imul    rax, rbx
+    add     [rel gg_wpos], rax
+    pop     r12
+    pop     rbx
     ret
 
 ; gg_e_qhalf(esi = 0 for the q rows, head_dim for the gate rows) of attn_q (Qwen3.5,
@@ -6901,7 +7045,11 @@ gg_e_conv:
     jmp     .adv
 .write:
     call    gg_rec
-    mov     rsi, [rax + TN_PTR]
+    mov     rdi, rax
+    xor     esi, esi
+    mov     rdx, [rax + TN_BYTES]
+    call    gg_src
+    mov     rsi, rax
     mov     rdi, [rel gg_img]
     add     rdi, [rel gg_wpos]
     xor     ecx, ecx                    ; channel
@@ -6949,19 +7097,22 @@ gg_e_fmat:
     jmp     .adv
 .write:
     call    gg_rec
-    mov     r13, [rax + TN_PTR]
+    mov     rbx, rax
+    xor     r13d, r13d                  ; offset in the tensor
     mov     r14, [rel gg_img]
     add     r14, [rel gg_wpos]
 .row:
     test    ebp, ebp
     jz      .done
-    mov     edi, ebx
-    call    gg_rec
+    mov     rdi, rbx
     mov     rsi, r13
+    mov     rdx, [rbx + TN_SRS]
+    add     r13, rdx
+    call    gg_src
+    mov     rsi, rax
     mov     rdi, r14
     mov     edx, r12d
-    mov     ecx, [rax + TN_TYPE]
-    add     r13, [rax + TN_SRS]
+    mov     ecx, [rbx + TN_TYPE]
     call    gg_frow
     lea     r14, [r14 + r12*4]
     dec     ebp
@@ -7040,10 +7191,13 @@ gg_e_baf:
     imul    ecx, r14d
     add     eax, ecx                    ; its row in the file
 .row_got:
+    mov     rdi, [rsp + 8]
+    mov     rdx, [rdi + TN_SRS]
+    imul    rax, rdx
+    mov     rsi, rax
+    call    gg_src
+    mov     rsi, rax
     mov     r8, [rsp + 8]
-    imul    rax, [r8 + TN_SRS]
-    mov     rsi, [r8 + TN_PTR]
-    add     rsi, rax
     mov     rdi, r12
     mov     edx, r13d
     mov     ecx, [r8 + TN_TYPE]
@@ -7081,17 +7235,22 @@ gg_e_fvec:
     call    gg_tensor
     mov     edi, ebx                    ; (gg_tensor checked no bytes for a vector)
     call    gg_rec
-    mov     rcx, [rax + TN_PTR]
-    sub     rcx, [rel gg_base]
-    add     rcx, [rax + TN_SRS]
-    cmp     rcx, [rel gg_fsize]
+    mov     rcx, [rax + TN_SRS]
+    mov     [rax + TN_BYTES], rcx
+    add     rcx, [rax + TN_AT]
+    cmp     rcx, [rel ld_size]
     ja      .range
     jmp     .adv
 .write:
     mov     edi, ebx
     call    gg_rec
-    mov     rsi, [rax + TN_PTR]
-    mov     ecx, [rax + TN_TYPE]
+    mov     rbx, rax
+    mov     rdi, rax
+    xor     esi, esi
+    mov     rdx, [rax + TN_BYTES]
+    call    gg_src
+    mov     rsi, rax
+    mov     ecx, [rbx + TN_TYPE]
     mov     rdi, [rel gg_img]
     add     rdi, [rel gg_wpos]
     mov     edx, ebp
@@ -7197,11 +7356,6 @@ gg_e_ssmin:
     inc     r12d
     jmp     .part
 .done:
-    cmp     byte [rel gg_dry], 0
-    jne     .ret
-    mov     edi, ebx
-    call    gg_unmap
-.ret:
     add     rsp, 40
     pop     r15
     pop     r14
@@ -7214,7 +7368,9 @@ gg_e_ssmin:
 
 ; ----------------------------------------------------------------------------
 ; gg_rows(edi = record, esi = first row, edx = rows, ecx = K, r8d = engine
-; type): engine rows of a checked tensor at the image's gg_wpos
+; type): engine rows of a checked tensor at the image's gg_wpos, and at its
+; second place (gg_e_dup) if it has one
+; rbx = the record, r14 = offset in the tensor, r15 = bytes of a file row
 ; ----------------------------------------------------------------------------
 gg_rows:
     push    rbx
@@ -7223,56 +7379,66 @@ gg_rows:
     push    r13
     push    r14
     push    r15
-    sub     rsp, 8
-    mov     ebp, edx                    ; rows
-    mov     r12d, ecx                   ; K
+    sub     rsp, 40                     ; +0 destination, +8 bytes of its row, +16 second
+    mov     ebp, edx                    ; rows    ; destination or 0, +24 bytes of its row,
+    mov     r12d, ecx                   ; K       ; +32 the file row
     mov     r13d, r8d                   ; engine type
     call    gg_rec
-    mov     r15, [rax + TN_TYPE]
-    mov     rbx, [rax + TN_SRS]
-    mov     r14, [rax + TN_PTR]
-    mov     eax, esi
-    imul    rax, rbx
-    add     r14, rax                    ; first row in the file
+    mov     rbx, rax
+    mov     r15, [rbx + TN_SRS]
+    mov     r14d, esi
+    mov     edx, r12d
+    mov     ecx, r13d
+    call    gg_rowb
+    mov     [rsp + 8], rax
     mov     rax, [rel gg_img]
     add     rax, [rel gg_wpos]
-    mov     [rsp], rax                  ; destination
+    mov     [rsp], rax
+    mov     qword [rsp + 16], 0
+    cmp     qword [rbx + TN_DUP], 0
+    je      .one
+    mov     edx, r12d
+    mov     ecx, [rbx + TN_DUPT]
+    call    gg_rowb
+    mov     [rsp + 24], rax
+    imul    rax, r14
+    add     rax, [rbx + TN_DUP]
+    add     rax, [rel gg_img]
+    mov     [rsp + 16], rax
+.one:
+    imul    r14, r15
 .lp:
     test    ebp, ebp
     jz      .done
+    mov     rdi, rbx
     mov     rsi, r14
+    mov     rdx, r15
+    call    gg_src
+    mov     [rsp + 32], rax
+    mov     rsi, rax
     mov     rdi, [rsp]
     mov     edx, r12d
-    mov     ecx, r15d
+    mov     ecx, [rbx + TN_TYPE]
     mov     r8d, r13d
     call    gg_row
-    add     r14, rbx
-    mov     eax, r12d
-    cmp     r13d, ET_Q6K
-    je      .q6
-    cmp     r13d, ET_Q5
-    je      .q5
-    test    r13d, r13d
-    jz      .q8
-    shr     eax, 1
-.q8:
-    mov     ecx, r12d
-    shr     ecx, 4
-    add     eax, ecx
-    jmp     .adv
-.q6:
-    shr     eax, 8
-    imul    eax, eax, 210
-    jmp     .adv
-.q5:
-    shr     eax, 5
-    imul    eax, eax, 22
-.adv:
+    mov     rax, [rsp + 8]
     add     [rsp], rax
+    mov     rdi, [rsp + 16]
+    test    rdi, rdi
+    jz      .next
+    mov     rsi, [rsp + 32]
+    mov     edx, r12d
+    mov     ecx, [rbx + TN_TYPE]
+    mov     r8d, [rbx + TN_DUPT]
+    call    gg_row
+    mov     rax, [rsp + 24]
+    add     [rsp + 16], rax
+.next:
+    add     r14, r15
     dec     ebp
     jmp     .lp
 .done:
-    add     rsp, 8
+    add     rsp, 40
     pop     r15
     pop     r14
     pop     r13
@@ -10660,6 +10826,7 @@ gg_m_type:      db " has type ", 0
 gg_m_type2:     db ", which is not supported", 10, 0
 gg_e_meta:      db "error: GGUF metadata is malformed, or the file ends inside it", 10, 0
 gg_e_mem:       db "error: not enough memory for the model", 10, 0
+gg_e_read:      db "error: cannot read the model file", 10, 0
 gg_e_range:     db "error: a tensor in the model header lies outside the file", 10, 0
 gg_e_untied:    db "error: model stores an untied lm_head (output.weight), which is not supported", 10, 0
 gg_e_arch:      db "error: not a Qwen3 or Qwen3.5 GGUF file (general.architecture is not qwen3 or qwen35)", 10, 0
@@ -10725,16 +10892,22 @@ gg_dbuf:        resw MODEL_MAX_K / 256  ; their super-blocks' d
 gg_msg:         resb 256
 gg_name:        resb 64
 alignb 8
+; the load's own state (gguf_load)
+ld_op_read:     resq 1                  ; LD_OPS_*
+ld_op_alloc:    resq 1
+ld_op_free:     resq 1
+ld_size:        resq 1                  ; the file's size
+gg_sp:          resq 1                  ; stack pointer gg_fail unwinds to
+gg_base:        resq 1                  ; the first bytes of the file, and how many
+gg_mlen:        resq 1
+
 gg_zero_start:                          ; zeroed by gguf_load
 gg_hdr:         resb 256                ; the .asmbin header being built
 gg_tab:         resb MODEL_MAX_LAYERS * GG_DESC ; Qwen3.5 layer table
-gg_base:        resq 1                  ; the mapped file
-gg_end:         resq 1
-gg_fsize:       resq 1
+gg_end:         resq 1                  ; end of the bytes at gg_base
 gg_pos:         resq 1                  ; cursor
 gg_data:        resq 1                  ; file offset of the tensor data
 gg_align:       resq 1
-gg_sp:          resq 1                  ; stack pointer gg_fail unwinds to
 gg_err:         resq 1
 gg_have:        resq 1                  ; bit i: key i of gg_keys was seen
 gg_kidx:        resq 1
@@ -10853,7 +11026,9 @@ gg_hash:        resq 1
 gg_ptrs:        resq 1
 gg_mbp:         resq 1
 gg_dry:         resq 1
-gg_drop:        resq 1                  ; the file's pages may be dropped (gguf_load)
+gg_win:         resq 1                  ; the window (gg_src), what it holds: offset in the
+gg_wat:         resq 1                  ; file, bytes
+gg_wlen:        resq 1
 gg_tens:        resb TN_COUNT * TN_SIZE
 gg_zero_end:
 

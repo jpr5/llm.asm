@@ -65,6 +65,10 @@ func run(prog string, args []string) error {
 			defer pprof.StopCPUProfile()
 		}
 	}
+	if n, _ := strconv.ParseUint(os.Getenv("TIE_CC_KEYS"), 10, 64); n > 0 { // new keys after so many bytes
+		c.KeysAfter(n)
+		defer func() { fmt.Fprintf(os.Stderr, "gpucc-engine: new keys %d times\n", c.NewKeys()) }()
+	}
 	clock := &timed{g: c}
 	ended, err := c.Run(clock, cmd)
 	fmt.Fprintf(os.Stderr, "gpucc-engine: %s\n", c)

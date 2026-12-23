@@ -43,6 +43,8 @@ type Card struct {
 	lock int
 	next uint64
 
+	changed int // how often the keys have
+
 	s      gpucc.Stream // copies in: encrypted, not started
 	at     int          // the half they are in
 	used   int          // of it
@@ -135,6 +137,13 @@ func (c *Card) Close() {
 
 // SMs is the number of the GPU's shader units, 0 if the driver does not say.
 func (c *Card) SMs() uint32 { return c.p.r.sms() }
+
+// KeysAfter has the copy channels change their keys after n bytes in place of
+// the driver's limit, some 370 GB: a test's.
+func (c *Card) KeysAfter(n uint64) { c.p.limit = n / 16 }
+
+// NewKeys is how often they have changed.
+func (c *Card) NewKeys() int { return c.changed }
 
 // Free is how much of the GPU's memory a model may take.
 func (c *Card) Free() uint64 { return c.p.r.room() }
@@ -469,6 +478,7 @@ func (c *Card) rotate() error {
 			}
 			q.keys = k
 		}
+		c.changed++
 		return nil
 	}
 	if inA {

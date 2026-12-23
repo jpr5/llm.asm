@@ -174,7 +174,7 @@ class Checkpoint:
         elif os.path.isfile(index):
             try:
                 with open(index, "r") as f:
-                    weight_map = json.load(f)["weight_map"]
+                    weight_map = loads_unique(f.read(), index)["weight_map"]
             except (ValueError, KeyError, TypeError):
                 raise ExportError(f"{index}: not a JSON object with a weight_map")
             if not isinstance(weight_map, dict):
@@ -201,7 +201,7 @@ class Checkpoint:
                 if hdr_len > size - 8:
                     raise ExportError(f"{path}: safetensors header runs past the end of the file")
                 try:
-                    hdr = json.loads(f.read(hdr_len))
+                    hdr = loads_unique(f.read(hdr_len), path)
                 except ValueError:
                     hdr = None
             if not isinstance(hdr, dict):
@@ -313,11 +313,34 @@ def is_plain_file_name(name) -> bool:
             and name == os.path.basename(name))
 
 
+def loads_unique(text, path: str):
+    """json.loads for a safetensors header or index, refusing a name given
+    twice in one object. JSON text can repeat a name and readers differ on
+    which value they keep (json.loads the last one, without a word), so the
+    same file would be one checkpoint here and another elsewhere."""
+    class Obj(list):  # an object as its (name, value) pairs, told apart from an array
+        pass
+
+    def build(v, parent):
+        if type(v) is Obj:
+            d = {}
+            for k, x in v:
+                if k in d:
+                    raise ExportError(f"{path}: the name {json.dumps(k)} is given twice"
+                                      + (f" in {json.dumps(parent)}" if parent is not None else ""))
+                d[k] = build(x, k)
+            return d
+        if type(v) is list:
+            return [build(x, parent) for x in v]
+        return v
+    return build(json.loads(text, object_pairs_hook=Obj), None)
+
+
 def load_safetensors_header(path: str):
     """Header and data offset of one safetensors file (used by scripts/verify_export_qwen35.py)."""
     with open(path, "rb") as f:
         hdr_len = struct.unpack("<Q", f.read(8))[0]
-        hdr = json.loads(f.read(hdr_len))
+        hdr = loads_unique(f.read(hdr_len), path)
     data_offset = 8 + hdr_len
     return hdr, data_offset
 

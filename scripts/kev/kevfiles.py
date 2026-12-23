@@ -289,12 +289,30 @@ def read_head(path):
 # ----------------------------------------------------------------------------
 # safetensors (JSON header + raw data; nothing executable)
 # ----------------------------------------------------------------------------
+def _loads_unique(text, path):
+    """json.loads that refuses a name given twice in one object (json.loads
+    alone keeps the last value; another reader may keep the first)."""
+    class Obj(list):  # an object as its (name, value) pairs, told apart from an array
+        pass
+
+    def build(v):
+        if type(v) is Obj:
+            d = {}
+            for k, x in v:
+                if k in d:
+                    raise ValueError(f"{path}: the name {json.dumps(k)} is given twice")
+                d[k] = build(x)
+            return d
+        return [build(x) for x in v] if type(v) is list else v
+    return build(json.loads(text, object_pairs_hook=Obj))
+
+
 def st_header(path):
     with open(path, "rb") as f:
         n = struct.unpack("<Q", f.read(8))[0]
         if n > os.path.getsize(path) - 8:
             raise ValueError(f"{path}: safetensors header runs past the end of the file")
-        return json.loads(f.read(n)), 8 + n
+        return _loads_unique(f.read(n), path), 8 + n
 
 
 def st_read(path, hdr, base, name):

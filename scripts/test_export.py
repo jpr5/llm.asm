@@ -23,7 +23,9 @@ test_export.py -- scripts/export_weights.py on fabricated checkpoints
   6. refused with exit 2: num_attention_heads 0; an index that names a shard
      outside the checkpoint directory (../, a subdirectory, an absolute
      path); a tensor whose data offsets are reversed, negative or past the
-     end of its shard; a shard cut short
+     end of its shard; a shard cut short; a JSON name given twice in one
+     object (a tensor name or a tensor's dtype in a safetensors header, a
+     tensor name in the index's weight_map)
   7. Q4 (.asmbin v4: the v2 header with the projection mask at offset 120;
      --q4-version 3 for the earlier header): --quant q4_0 / q4_k, --embed-quant
      q4_0, --q8-keep, --q4-search none and --imatrix on a shape whose rows
@@ -279,25 +281,28 @@ def edit_json(path, fn):
 
 
 def edit_st_header(path, fn):
-    """Rewrite a safetensors header (data offsets are relative to its end)."""
+    """Rewrite a safetensors header (data offsets are relative to its end).
+    fn changes the header in place, or returns its JSON text (to write what
+    json.dumps cannot, such as a name given twice)."""
     with open(path, "rb") as f:
         n = struct.unpack("<Q", f.read(8))[0]
         hdr, data = json.loads(f.read(n)), f.read()
-    fn(hdr)
-    hb = json.dumps(hdr, separators=(",", ":")).encode()
+    text = fn(hdr)
+    hb = (text if isinstance(text, str) else json.dumps(hdr, separators=(",", ":"))).encode()
     with open(path, "wb") as f:
         f.write(struct.pack("<Q", len(hb)) + hb + data)
 
 
 def refused(name, d, out, expect):
-    """Export of d must fail with exit 2 and `expect` in the message, and
-    leave neither an output file nor a temporary file."""
+    """Export of d must fail with exit 2 and `expect` (one text or several) in
+    the message, and leave neither an output file nor a temporary file."""
     out_dir = os.path.dirname(out)
     before = sorted(os.listdir(out_dir))
     r = export(EXPORT, d, out)
     msg = r.stderr.decode()
     check(f"{name}: refused (exit 2, message, no output)",
-          r.returncode == 2 and expect in msg and "Traceback" not in msg
+          r.returncode == 2 and all(e in msg for e in ([expect] if isinstance(expect, str) else expect))
+          and "Traceback" not in msg
           and sorted(os.listdir(out_dir)) == before, f"rc={r.returncode} {msg[-300:]}")
 
 
@@ -432,6 +437,49 @@ def main():
     refused("shard cut short by one byte", d, o, "past the end")
     os.truncate(shard, 4)
     refused("shard cut inside its header", d, o, "header runs past the end")
+
+    # A name given twice in one JSON object. Readers differ on which value
+    # they keep (Python's json the last one), so one file would be two
+    # checkpoints: refused, with the file and the name. In each case the last
+    # value is a valid one, the one json.loads alone would export.
+    compact = dict(separators=(",", ":"))
+    st = os.path.join(d, "model.safetensors")
+
+    def tensor_twice(h):
+        other = next(m for n, m in h.items() if n not in (norm, "__metadata__")
+                     and (m["dtype"], m["shape"]) == (h[norm]["dtype"], h[norm]["shape"]))
+        return json.dumps(h, **compact)[:-1] + "," + json.dumps(norm) + ":" + json.dumps(other, **compact) + "}"
+
+    def dtype_twice(h):
+        entry = json.dumps(norm) + ":" + json.dumps(h[norm], **compact)
+        return json.dumps(h, **compact).replace(entry, entry.replace("{", '{"dtype":"F64",', 1))
+
+    make(d, "--shape", "tiny")
+    edit_st_header(st, tensor_twice)
+    refused("tensor name twice in a safetensors header", d, o, (st, f"{json.dumps(norm)} is given twice"))
+    make(d, "--shape", "tiny")
+    edit_st_header(st, dtype_twice)
+    refused("dtype twice in one tensor of a safetensors header", d, o,
+            (st, f'"dtype" is given twice in {json.dumps(norm)}'))
+    r = run([sys.executable, "-c", "import sys, export_weights as e\n"
+             "try:\n    e.load_safetensors_header(sys.argv[1])\n"
+             "except e.ExportError as x:\n    sys.exit(str(x))", st], cwd=HERE)
+    msg = r.stderr.decode()
+    check("load_safetensors_header: dtype twice in one tensor refused (ExportError, message)",
+          r.returncode == 1 and st in msg and f'"dtype" is given twice in {json.dumps(norm)}' in msg
+          and "Traceback" not in msg, f"rc={r.returncode} {msg[-300:]}")
+    make(d, "--shape", "tiny", "--shards", "2")
+    index = os.path.join(d, "model.safetensors.index.json")
+    with open(index) as f:
+        text = f.read()
+    wm = json.loads(text)["weight_map"]
+    name, shard = next(iter(wm.items()))
+    elsewhere = next(s for s in wm.values() if s != shard)
+    at = text.index("{", text.index('"weight_map"')) + 1
+    with open(index, "w") as f:
+        f.write(text[:at] + json.dumps(name) + ":" + json.dumps(elsewhere) + "," + text[at:])
+    refused("tensor name twice in the index's weight_map", d, o,
+            (index, f'{json.dumps(name)} is given twice in "weight_map"'))
 
     s4a, s4b = os.path.join(w, "s4-single"), os.path.join(w, "s4-sharded")
     make(s4a, "--shape", "s4")

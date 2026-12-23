@@ -11,7 +11,8 @@ head. python3 + numpy; no torch, no engine.
   2. the head file: header fields, tensors, size; ref_kev.read_sidecar.
   3. refusals of the exporter: DoRA, a per-module rank, an adapter matrix
      for an unknown module, for a missing base tensor, of the wrong shape,
-     a head with trained delimiter rows, a head of another width.
+     an adapter tensor name given twice in the safetensors header, a head
+     with trained delimiter rows, a head of another width.
   4. kevfiles.read_head: the fabricated head.pt reads back; hostile or
      malformed files are refused (other globals, other opcodes, a storage
      outside the archive, wrong sizes, a tensor that is not contiguous).
@@ -254,7 +255,7 @@ def main():
         check("head file: tensors read back", all(np.array_equal(sc[k], head[k]) for k in head) and sc["ids"] == ids)
 
     # ---- 3. refusals ----
-    def refused(name, expect, edit_cfg=None, tensors=None, head_kw=None, head_arr=None):
+    def refused(name, expect, edit_cfg=None, tensors=None, head_kw=None, head_arr=None, edit_st=None):
         k2 = os.path.join(w, "kev-bad")
         shutil.rmtree(k2, ignore_errors=True)
         shutil.copytree(kev, k2)
@@ -265,6 +266,8 @@ def main():
                 json.dump(c, f)
         if tensors is not None:
             write_st(os.path.join(k2, "adapter_model.safetensors"), tensors)
+        if edit_st:
+            edit_st(os.path.join(k2, "adapter_model.safetensors"))
         if head_kw is not None or head_arr is not None:
             h2 = head_arr or head
             write_head(os.path.join(k2, "head.pt"), h2, head_pickle(h2, **(head_kw or {})))
@@ -289,6 +292,16 @@ def main():
     wrong = list(lora)
     wrong[1] = (wrong[1][0], "F32", wrong[1][2][:-1])
     refused("an adapter matrix of the wrong shape", "do not match", tensors=wrong)
+
+    def name_twice(path):  # the last value is a valid one: the entry of another matrix of the same shape
+        with open(path, "rb") as f:
+            n = struct.unpack("<Q", f.read(8))[0]
+            h, data = json.loads(f.read(n)), f.read()
+        other = next(m for k, m in h.items() if k != lora[0][0] and m["shape"] == h[lora[0][0]]["shape"])
+        hb = (json.dumps(h)[:-1] + ", " + json.dumps(lora[0][0]) + ": " + json.dumps(other) + "}").encode()
+        with open(path, "wb") as f:
+            f.write(struct.pack("<Q", len(hb)) + hb + data)
+    refused("an adapter tensor name given twice", f"{json.dumps(lora[0][0])} is given twice", edit_st=name_twice)
     refused("a head with trained delimiter rows", "trained delimiter embeddings", head_kw={"special": True})
     h2 = {k: (v[:, :dim - 32] if v.ndim == 2 else v) for k, v in head.items()}
     refused("a head of another width", "the model has dim", head_arr=h2)

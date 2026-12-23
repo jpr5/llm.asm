@@ -539,6 +539,7 @@ if command -v mkfs.fat >/dev/null && command -v mcopy >/dev/null && command -v s
 	check "publish-aws: private: account setting not read" calls_lack "image-block-public-access"
 
 	# --- raw-image.sh ----------------------------------------------------------
+	export RAW_TOOLS=host                   # (make is a stub: no assembler needed)
 	RAWW="$T/raw-weights.asmbin"
 	head -c 5000 /dev/urandom > "$RAWW"
 	RAWD="$WORK/raw"
@@ -553,6 +554,9 @@ if command -v mkfs.fat >/dev/null && command -v mcopy >/dev/null && command -v s
 	check "raw-image --dry-run: LLM.CFG without a token" out_has "LLM.CFG gets no token"
 	check "raw-image --dry-run: shows the gzip" out_has "gzip -9 -n"
 
+	reset; ri RAW_TOOLS=tie-raw-tools STEPS=build
+	check "raw-image, a host without the tools: make runs in the container" calls_re "docker run --rm --user .* tie-raw-tools make -C .* baremetal-a64"
+	check "raw-image, a host without the tools: not on the host" [ "$(grep -c "^make .*baremetal-a64" "$STUB/calls")" = 0 ]
 	# a model in parts, as one of 4 GiB or more is stored (PART_BYTES: small ones)
 	head -c 200000 /dev/urandom > "$T/parts.asmbin"
 	reset; runs env WEIGHTS="$T/parts.asmbin" PART_BYTES=65536 STEPS=build sh "$D/raw-image.sh" "$ROW"

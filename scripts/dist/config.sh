@@ -295,15 +295,48 @@ gpu_gate() {
 	sh "$REPO/scripts/gpu/firmware.sh" check "$1@@1048576" || die "$1: NVIDIA's firmware, licence or README is missing or changed"
 }
 
-# ram_note BYTES: the memory a machine needs for a raw image with a model of
-# that many bytes, 1.5 times the file and 2 GiB on both architectures: the
-# weights are in memory once, as the kernels read them. From Qwen3-8B Q4_K_M
-# in exact mode, 5.03 GB: 7.6 GiB in use on arm64, 7.8 on amd64
-# (docs/BAREMETAL.md, "Models of 4 GiB and more"). A Q8_0 file takes less.
-# An estimate: the row's measured figure belongs in raw-sizes.tsv.
+# raw_tools: is what makes a raw image of RAW_ARCH here? If not, RAW_TOOLS is the
+# container image that has it (raw-tools.Dockerfile, built when first needed):
+# Docker, which scripts/tie build needs anyway, is then enough, also on a Mac.
+# RAW_TOOLS=host: use this host's, whatever is missing.
+raw_tools() {
+	: "${RAW_TOOLS:=}"
+	[ -z "$RAW_TOOLS" ] || return 0
+	case $RAW_ARCH-$(uname -s)-$(uname -m) in
+	arm64-Linux-aarch64) _need="as ld objcopy" ;;
+	arm64-*) _need=aarch64-linux-gnu-as ;;
+	amd64-Linux-x86_64) _need="nasm ld objcopy" ;;
+	*) _need="nasm x86_64-linux-gnu-ld" ;;
+	esac
+	_miss=
+	for _t in make $_need mkfs.fat mmd mcopy sgdisk truncate; do command -v "$_t" >/dev/null 2>&1 || _miss="$_miss $_t"; done
+	stat -c %s / >/dev/null 2>&1 || _miss="$_miss GNU-stat"
+	RAW_TOOLS=host
+	[ -n "$_miss" ] || return 0
+	if [ -n "$DRY_RUN" ]; then say "# not installed here:$_miss (a container would have them)"; return 0; fi
+	command -v docker >/dev/null 2>&1 || die "not installed here:$_miss (binutils for $RAW_ARCH, nasm, mtools, dosfstools, gdisk, or Docker)"
+	RAW_TOOLS=tie-raw-tools
+	say "# not installed here:$_miss: the boot file and the disk are made in a container ($RAW_TOOLS)"
+	run docker buildx build --quiet --load -t "$RAW_TOOLS" -f "$DIST/raw-tools.Dockerfile" "$DIST/pins"
+}
+
+# in_tools CMD...: run it on this host, or in raw_tools' container with the
+# repository, the model's directory and the output directory at their own paths
+in_tools() {
+	if [ "$RAW_TOOLS" = host ]; then run "$@"; return; fi
+	run docker run --rm --user "$(id -u):$(id -g)" -v "$REPO:$REPO" -v "$OUT:$OUT" -v "$(cd "$(dirname "$WEIGHTS")" && pwd):/weights:ro" \
+		-w "$REPO" "$RAW_TOOLS" "$@"
+}
+
+# ram_note FILE: the memory a machine needs for a raw image with that model:
+# from a GGUF file's header (raw_memory in scripts/tie, which knows how each
+# family is laid out in memory); for another file, 1.5 times its size and
+# 2 GiB. An estimate: the row's measured figure belongs in raw-sizes.tsv.
 ram_note() {
-	_g=$(( ($1 / 10 * 15 + 1073741823) / 1073741824 + 2 ))
-	echo "the machine needs about $_g GiB of memory ($RAW_ARCH; an estimate from the file's size)"
+	if _g=$(python3 "$REPO/scripts/tie" raw-memory "$1" "$RAW_ARCH" 2>/dev/null); then _from="the file's header"; else
+		_g=$(( ($(wc -c < "$1") / 10 * 15 + 1073741823) / 1073741824 + 2 )) _from="the file's size"
+	fi
+	echo "the machine needs about $_g GiB of memory ($RAW_ARCH; an estimate from $_from)"
 }
 
 # raw_size CLOUD: SIZE, the instance type of CLOUD (aws, azure, gcp) a raw

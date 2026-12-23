@@ -98,7 +98,7 @@ exists even if the platform's own console does not come up.
 | `prompt` | | console mode: answer this prompt once, then exit |
 | `engine` | | passed to the engine untouched (asmllm: extra CLI words, e.g. `--kernel il16sdot`, or `--no-pretok`: the image cuts prompt text with the reference tokenizer's pre-tokenizer by default, as the Linux binaries do, [MODELS.md](MODELS.md#tokenizer)) |
 | `ip`, `gw` | DHCP | static `a.b.c.d/len` and gateway |
-| `onexit` | `poweroff` | `poweroff`, `reboot` or `halt` when the engine exits or faults |
+| `onexit` | `poweroff` | `poweroff`, `reboot` or `halt` when the engine exits or faults. On Google Cloud (OEM id in the FADT) a power-off after a failed start or a fault waits 60 s first: Compute Engine gives no serial output of a machine that has stopped |
 | `power` | from the ACPI tables | stop signal source: `off`, `ged:ADDR` or `pl061:ADDR,PIN[,SLEEPPIN]` (see [Stop and reboot requests](#stop-and-reboot-requests)) |
 | `sleep_button` | `off` | what the sleep button does: `off` (power off), `reboot` or `ignore` |
 | `stop_ms` | 2000 | how long a request in flight may keep running after a stop request |

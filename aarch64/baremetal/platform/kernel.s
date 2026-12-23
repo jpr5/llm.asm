@@ -527,6 +527,10 @@ psci_call:
 
 // plat_exit(x0 = code): print the exit line, then power off, reboot or halt
 // (LLM.CFG onexit=, default poweroff). Does not return.
+// Google Cloud gives no serial output of a machine that has stopped, so there
+// a power-off with a code other than 0 (a start that failed, a fault) waits
+// FAIL_HOLD_S for the reason to be read.
+        .equ    FAIL_HOLD_S,    60
         .type plat_exit, %function
 plat_exit:
         mov     x19, x0
@@ -545,7 +549,21 @@ plat_exit:
         ldr     x0, =0x84000009                 // SYSTEM_RESET
         bl      psci_call
         b       3f
-2:      ldr     x0, =0x84000008                 // SYSTEM_OFF
+2:      cbz     x19, 5f
+        bl      acpi_google
+        cbz     x0, 5f
+        KPUTS   "powering off in "
+        mov     x0, #FAIL_HOLD_S
+        bl      kputu
+        KPUTS   " s: Google Cloud drops this log when the machine stops\n"
+        bl      plat_clock_ns
+        ldr     x20, =FAIL_HOLD_S * 1000000000
+        add     x20, x20, x0
+4:      yield
+        bl      plat_clock_ns
+        cmp     x0, x20
+        b.lo    4b
+5:      ldr     x0, =0x84000008                 // SYSTEM_OFF
         bl      psci_call
 3:      wfi
         b       3b

@@ -1888,11 +1888,41 @@ def cmd_power_x86(args):
     return fails
 
 
+def failed_start(args):
+    """A start that fails (a check file that is not one) powers off with exit code 2; on
+    Google's machines only after a minute, since their log goes with the machine."""
+    fails = 0
+    tmp = tempfile.mkdtemp(prefix="bm-fail-")
+    try:
+        model, crc = os.path.join(tmp, "m.bin"), os.path.join(tmp, "m.crc")
+        for f, n in ((model, 200000), (crc, 64)):
+            with open(f, "wb") as g:
+                g.write(os.urandom(n))
+        for name, mach in (("failed start", "virt"), ("failed start, Google's ACPI OEM id", "virt,x-oem-id=Google")):
+            m = Machine(args, "mode=console\nmodel=model.bin\nprompt=hello\n", 1, model, mach, crc=crc)
+            try:
+                m.wait_for(b"[exit 2]")
+                m.asked = time.time()
+                t = m.off_within(120)
+                said = b"powering off in 60 s" in m.serial()
+                ok = t is not None and (said and t > 50 if "Google" in mach else not said and t < 20)
+                print("%s %s: off %s s after [exit 2]%s" % ("ok  " if ok else "FAIL", name, "-" if t is None else "%.0f" % t,
+                                                            ", says so" if said else ""))
+                if not ok:
+                    print(m.serial().decode("latin1")[-1500:])
+                fails += not ok
+            finally:
+                m.close()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return fails
+
+
 def cmd_power(args):
     """--efi is the echo image; --model-efi with --model adds the cut of a real answer."""
     if args.arch == "x86":
         return cmd_power_x86(args)
-    fails = 0
+    fails = failed_start(args)
     base = "mode=server\nport=8080\nmodel=LLM.CFG\n" + NET
     for mach in POWER_MACHINES:
         port = free_port()

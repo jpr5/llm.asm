@@ -111,7 +111,7 @@ numbers:
 how: [terms, threads, context, tiers]
 licence:
   - gpt-oss is Apache-2.0 (OpenAI), with OpenAI's gpt-oss usage policy. The GGUF file is ggml-org's conversion, under the same terms.
-  - TIE itself is MIT. The server image carries none of the weights: it downloads ggml-org's file, unmodified, and its `/licenses` hold the Apache-2.0 text and a notice with OpenAI's usage policy.
+  - "TIE itself is MIT. The server image carries none of the weights: it downloads ggml-org's file, unmodified, and its `/licenses` hold the Apache-2.0 text and a notice with OpenAI's usage policy."
 limits:
   - "Output checked on an Apple M5 Max (ARM64, in a Linux container), on AWS (Graviton4, Sapphire Rapids) and on GitHub's x86-64 and ARM64 runners (generated files)."
   - "One request at a time: no batched requests or prompt sharing with this model."

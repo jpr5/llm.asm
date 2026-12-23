@@ -67,6 +67,7 @@ class Page
 
   # Inline markup in the YAML: `code` and [text](url), nothing else.
   def md(s)
+    raise "not text, quote it in the YAML (a colon made it a key): #{s.inspect}" if s.is_a?(Hash) || s.is_a?(Array)
     t = h(s)
     t = t.gsub(/`([^`]+)`/) { "<code>#{$1}</code>" }
     t.gsub(/\[([^\]]+)\]\(([^)\s]+)\)/) { %(<a href="#{$2}">#{$1}</a>) }

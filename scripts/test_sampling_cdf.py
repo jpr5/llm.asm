@@ -54,11 +54,11 @@ class SamplingCDFTests(unittest.TestCase):
             fn.restype = ctypes.c_uint64
             cls.builds[name] = fn
 
-    def sample(self, fn, logits, numerator, top_k=0, top_p=1.0):
+    def sample(self, fn, logits, numerator, top_k=0, top_p=1.0, temp=1.0):
         values = (ctypes.c_float * len(logits))(*logits)
         probs = (ctypes.c_float * len(logits))()
         state = ctypes.c_uint64(seed_for_fraction(numerator))
-        selected = fn(values, probs, len(logits), 1.0, top_p, ctypes.byref(state), top_k)
+        selected = fn(values, probs, len(logits), temp, top_p, ctypes.byref(state), top_k)
         return selected, list(probs)
 
     def test_zero_draw_cannot_select_a_zero_probability(self):
@@ -96,6 +96,22 @@ class SamplingCDFTests(unittest.TestCase):
                     self.assertEqual(self.sample(fn, [0, 0], 1 << 23, top_p=0.5)[0], 0)
                 finally:
                     self.exact[name].value = 0
+
+    def test_a_tiny_temperature_is_greedy(self):
+        cases = [1, 5, 0, -1], [1, 0, -1, -2], [-1, 0, 5, 1, 0, -2], [2, 5, 5, -1], [-3, -2, -9], [0, -4], [float("-inf"), 3, 0]
+        cases += ([i % 7 - 9 for i in range(70)] + [0] * 5,)
+        for name, fn in self.builds.items():
+            for logits in cases:
+                for temp in (1e-37, 1e-38, 1e-39, 1e-45):
+                    for numerator in (0, 1 << 23, (1 << 24) - 1):
+                        for top_p in (1.0, 0.9):
+                            with self.subTest(build=name, logits=logits, temp=temp, numerator=numerator, top_p=top_p):
+                                selected, probs = self.sample(fn, logits, numerator, top_p=top_p, temp=temp)
+                                top = max(logits)
+                                self.assertEqual(logits[selected], top)
+                                if temp < 1e-38 or abs(top) / temp > 3.5e38:    # else a tie is drawn from
+                                    self.assertEqual(selected, logits.index(top))
+                                    self.assertEqual([i for i, p in enumerate(probs) if p != 0], [selected])
 
     def test_draws_inside_equal_probability_intervals_are_unchanged(self):
         for name, fn in self.builds.items():

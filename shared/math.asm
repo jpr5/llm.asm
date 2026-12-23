@@ -1483,6 +1483,7 @@ sample_top_p:
     ; Scale logits[i] / temp -> probs[i]
     vmovss  xmm2, [rel f_one]
     vdivss  xmm2, xmm2, xmm0            ; inv_temp
+    vmovss  [rsp + 20], xmm2
 %if SSE2
     shufps  xmm2, xmm2, 0
     xor     eax, eax
@@ -1521,6 +1522,30 @@ sample_top_p:
     mov     rdi, r13
     mov     rsi, r14
     call    softmax_avx2
+
+    ; A temperature so small that the largest logit / temp is not finite: the
+    ; softmax's sum is 0 and every p NaN, or 1 / temp is infinite. The greedy
+    ; token then has all the probability (not in exact mode: tie-exact/0.1).
+    cmp     dword [rel draw_01], 0
+    jne     .scaled
+    vmovss  xmm0, [r13]
+    vucomiss xmm0, xmm0
+    jp      .greedy
+    mov     eax, [rsp + 20]
+    cmp     eax, 0x7F800000
+    jb      .scaled
+.greedy:
+    mov     rdi, r12
+    mov     rsi, r14
+    call    argmax_f32
+    xor     ecx, ecx
+.greedy_lp:
+    mov     dword [r13 + rcx*4], 0
+    inc     rcx
+    cmp     rcx, r14
+    jb      .greedy_lp
+    mov     dword [r13 + rax*4], 0x3F800000
+.scaled:
 
     ; Optional top-k: keep tokens with p >= k-th largest (ties may keep a few extra)
     mov     r9, [rsp + 8]

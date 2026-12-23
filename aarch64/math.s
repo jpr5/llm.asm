@@ -1241,6 +1241,7 @@ sample_top_p:
 
         fmov    s2, #1.0
         fdiv    s2, s2, s0                      // inv_temp
+        str     s2, [sp, #8]
         mov     x9, #0
 1:
         add     x10, x9, #8
@@ -1266,6 +1267,34 @@ sample_top_p:
         mov     x0, x20
         mov     x1, x21
         bl      softmax_avx2
+
+        // A temperature so small that the largest logit / temp is not finite:
+        // the softmax's sum is 0 and every p NaN, or 1 / temp is infinite. The
+        // greedy token then has all the probability (not in exact mode:
+        // tie-exact/0.1).
+        adrp    x9, draw_01
+        ldr     w9, [x9, :lo12:draw_01]
+        cbnz    w9, 33f
+        ldr     s0, [x20]
+        fcmp    s0, s0
+        b.vs    31f
+        ldr     w9, [sp, #8]
+        mov     w10, #0x7F800000
+        cmp     w9, w10
+        b.lo    33f
+31:
+        mov     x0, x19
+        mov     x1, x21
+        bl      argmax_f32
+        mov     x9, #0
+32:
+        str     wzr, [x20, x9, lsl #2]
+        add     x9, x9, #1
+        cmp     x9, x21
+        b.lo    32b
+        fmov    s0, #1.0
+        str     s0, [x20, x0, lsl #2]
+33:
 
         // xorshift64* -> uniform u in [0, 1)
         ldr     x9, [x22]

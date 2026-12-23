@@ -23,7 +23,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 
 ## v0.8.4 (December 23, 2026)
 
-**Upgrade `tie verify` first.**  From v0.6.2 to v0.8.3 it could pass without checking some of the values you gave it: `--pcr`, and on AWS and Google Cloud `--efi`, `--image-digest` and `--config`.  Now every value is checked, or the command fails and says why.
+**Upgrade `tie verify` first.**  From v0.6.2 to v0.8.3 it could pass without checking some of the values you gave it: `--pcr`, and on AWS and Google Cloud `--efi`, `--image-digest` and `--config`.  Now those are checked, or the command fails and says why.
 
 **Added**
 - Receipts: add `"receipt": true` to an exact-mode request, run it again later with `tie replay`, and get the same bytes.  On a machine that attests, the server signs them, and `tie verify --receipt` checks one offline ([docs](docs/RECEIPTS.md)).

@@ -13,6 +13,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - Exact mode for Qwen3-30B-A3B and Qwen3.5-35B-A3B on NVIDIA's A10G and L4, with the CPU's bytes.  Other GPUs refuse it ([docs](gpu/README.md#what-the-images-serve)).
 - Receipts on NVIDIA GPUs, in the container and with no operating system.  They're the CPU's receipts byte for byte, so one made on either replays on the other.  The no-OS image has to be a new one ([docs](docs/RECEIPTS.md)).
 - Exact mode on the L4 and L40S for every other model file that has it on the A10G, checked against the reference answers ([what was checked](gpu/README.md#what-the-images-serve)).
+- The GPU container runs on a Tesla V100 with NVIDIA's 580 driver: Qwen3 Q4_K_M in fast and exact mode, Llama 3 in fast mode.  It picks the card's kernels itself, and `tie build` says whether your file runs there ([docs](gpu/README.md)).
 - Attestation and signed receipts on Azure's Intel TDX machines, run on DC2es_v6 and DC4es_v6.  You need a new server image and the new `tie verify` ([docs](docs/ATTESTATION.md#azure)).
 - Qwen4-35B-A3B on NVIDIA GPUs with 24 GB, in the container and in fast mode, from Unsloth's UD-IQ4_XS file ([docs](docs/QWEN4.md#on-an-nvidia-gpu)).
 - A download for Macs with Apple silicon, on the Mac's own GPU: no Xcode, macOS 26 or newer.  We've run it on an M5; tell us how it does on older chips ([docs](docs/METAL.md#the-download)).

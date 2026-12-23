@@ -69,12 +69,14 @@
 
 ; XI2F d, s, T: float(s) (RN) for any int32 s. sass_sm70.inc's S_I2F_S32 is
 ; the magic-float add, exact for |s| <= 2^22 only (every other I2F of the
-; exact kernels: codes, scales, block totals); XDIV's mantissas and
-; remainders and XSQRT's residue take this: s = 65536 hi + lo (lo = s & 0xffff,
+; exact kernels: codes, scales, totals of codes alone); XDIV's mantissas and
+; remainders, XSQRT's residue and k_x_mv_q6k's block totals (XG8_I2F: scale x
+; codes, up to 2^24) take this: s = 65536 hi + lo (lo = s & 0xffff,
 ; hi the sign-extended top half), both exact by the magic add, 65536 hi exact
 ; by one FMUL, then one FADD fl(65536 hi + lo): the one rounding of I2F (the
 ; instructions upstream's Volta kernels use; FFMA with an immediate they do not).
 %define XI2F(d, s, t) XI2F70 d, s, t
+%define XG8_I2F(d, s, t, c) XI2F70 d, s, t
 %macro XI2F70 3
     S_SHF_R_U32_I       %3, %2, 16, CTRL_ALU(6)                ; top half
     S_LOP3_I            %1, %2, 0xffff, LOP3_AND, CTRL_ALU(6)  ; lo

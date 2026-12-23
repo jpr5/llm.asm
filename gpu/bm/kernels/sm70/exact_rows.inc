@@ -5,10 +5,8 @@
 ; GEMMs (k_x_mm_*) have no IMMA here (exact_ext.inc XG_MMAS: 6 KB of shared
 ; memory, 248 registers); no K-tile attention (k_x_attn_t: 49 KB of shared
 ; memory and the sm86 carveout): k_x_attn takes every chunk.
-; EROW (TIE_EXACT=1): on a V100 (Dec 19) the prompt logits are the CPU
-; engine's exact bytes (synth-g4-mix: 1, 3, 5:4 and 9 tokens; Qwen3-4B
-; Q4_K_M: 1 and 3 tokens and the standard prompt) and Qwen3-4B's 32 greedy
-; tokens the CPU's.
+; EROW (TIE_EXACT=1): checked on a V100 against the CPU engine's exact bytes,
+; prompts and generated tokens (docs/GPU-OPS.md).
 ; ============================================================================
 EROW OP_EMBED,  WT_Q6_K, LP, ANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, p_x_k256, 0, k_x_embed_q6k, 72, 0x400, 256, 1, a_x_embed, 0, 0, 0
 EROW OP_EMBED,  WT_Q4_K, LP, ANY, FAM_QWEN3, 0, FMT_F32, PC_ANY, p_x_k256, 0, k_x_embed_q4k, 72, 0x400, 256, 1, a_x_embed, 0, 0, 0

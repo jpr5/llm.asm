@@ -375,7 +375,8 @@ with `TIE_EXACT=1` the CPU server's answers, 5 of 5 each.  The published v0.8.4
 images did the same on an L4 (g6.xlarge) and an L40S (g6e.xlarge), and their
 receipts name the reference answers' tokens.  Not run: a host
 with more than one GPU, another driver version (`nvrm.o` has the
-structures of the 580, 595 and 610 series), MIG.  An A100, H100 or T4
+structures of the 580, 595 and 610 series; with 620.70.10 Qwen3-4B gave the
+CPU server's answers too, 8 of 8), MIG.  An A100, H100 or T4
 is not supported: the engine says so and does not start.
 
 **Tesla V100.** The same image has a second set of kernels, for NVIDIA's Volta
@@ -390,11 +391,21 @@ V100 runs is less than what an A10G runs:
 | Llama 3.x, Mistral Q4_K_M | fast mode |
 | anything else (Qwen3.5, Qwen2.5, Granite, Phi-4-mini, Q8_0 files, mixtures of experts), or exact mode for Llama | the container stops and says why |
 
-`tie build` prints which of these your file is.  This container has not run on
-a V100 yet.  What has: the same kernels, as `tieops`, on December 19, 2026
-([docs/GPU-OPS.md](../docs/GPU-OPS.md)).  Without a card, `make test-gpu-volta`
-starts the container's own program as on a V100, checks the refusals, and runs
-its launches on an emulator against the CPU engine.
+`tie build` prints which of these your file is.
+
+Run on December 23, 2026 on a Tesla V100-SXM2-16GB (Google Cloud), NVIDIA's
+driver 580.196.07, Docker 29.1.3, container toolkit 1.20.3, with `--gpus all`
+and with the three nodes by name: Qwen3-4B, Qwen3-8B (context 32,768 in fast
+mode; in exact mode 32,768 and 16,384) and Llama-3.2-3B, ready 3 to 4 s after
+the start, and seven refusals.  In exact mode Qwen3-8B gave the CPU server's
+answers, 8 of 8, and Qwen3-4B 7 of 8.  The eighth showed a fault in one kernel,
+now fixed: with the fix, `tieops` on the same card gave the CPU's tokens in six
+answers of 160 to 400 tokens.  The container itself has not run on a V100 since
+the fix.  Not run: Mistral, a 32 GB card, a V100 on PCIe.
+
+Without a card, `make test-gpu-volta` starts the container's own program as on
+a V100, checks the refusals, and runs its launches on an emulator against the
+CPU engine.  `make test-gpu-sm70` checks the exact kernels' values.
 
 ## The GPU container without NVIDIA's driver (platform linux-vfio)
 

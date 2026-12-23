@@ -7,7 +7,9 @@
 #   xemu/mioscan.py  no SHFL or memory op reading a fixed-latency result
 #                    fewer than 6 cycles after its instruction
 # (XEMU_ARCH=sm70: the Volta macros); then the pack's prompt GEMM against
-# upstream's on the emulator (gpu/bm/kernels/sm70/tests/test_gemm.py).
+# upstream's on the emulator (gpu/bm/kernels/sm70/tests/test_gemm.py), and its
+# exact-mode kernels against the contract's reference, byte for byte
+# (tests/test_exact.py; needs cc).
 # PYTHON (default python3) needs numpy.
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
@@ -25,4 +27,5 @@ for s in sbscan mioscan; do
 done
 "$py" "$top/gpu/bm/kernels/sm70/tests/test_gemm.py" "$o/ops_pack.o" \
 	"$top/build/gpu/ops_sm70-src/00-engine/kernels/sm70/dense/build/kernels_sm70.o" || rc=1
+"$py" "$top/gpu/bm/kernels/sm70/tests/test_exact.py" "$o/ops_pack.o" || rc=1
 exit $rc

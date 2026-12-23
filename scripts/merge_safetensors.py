@@ -9,7 +9,12 @@ larger ship as several shards, so merge them first:
 Tensors are copied byte-for-byte in chunks (low RAM); the header is rebuilt with
 fresh data offsets. On success, the output file is replaced atomically. An
 output symlink is followed to its target.
+
+Each shard is opened once: the header that is checked and the bytes that are
+copied come from the same open file, whatever happens to its path meanwhile.
+A shard that was written to or replaced during the merge fails the merge.
 """
+from contextlib import ExitStack
 from itertools import groupby
 import json
 import math
@@ -31,7 +36,17 @@ ELEMENT_BYTES = {
 }
 
 
+def fingerprint(st):
+    """What identifies a file and changes when it is written to."""
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
 def main() -> int:
+    with ExitStack() as opened:
+        return merge(opened)
+
+
+def merge(opened) -> int:
     if len(sys.argv) < 3:
         print(__doc__, file=sys.stderr)
         return 2
@@ -61,24 +76,28 @@ def main() -> int:
     out_dir = Path(parent or ".").resolve(strict=True)
     target = os.path.join(out_dir, name)
 
-    tensors = []  # (name, meta, shard_path, shard_data_base)
+    tensors = []  # (name, meta, shard file, shard_data_base)
     tensor_sources = {}
     layouts = {}  # shard path -> (payload size, tensor ranges)
+    sources = []  # (shard path, open file, fingerprint when opened)
     for path in shards:
-        with open(path, "rb") as f:
-            size = os.fstat(f.fileno()).st_size
-            prefix = f.read(8)
-            n = int.from_bytes(prefix, "little")
-            if len(prefix) != 8 or n > size - 8:
-                print(f"truncated shard header in {path!r}", file=sys.stderr)
-                return 2
-            # Keep duplicate names visible and distinguish objects from JSON arrays.
-            try:
-                header = json.loads(f.read(n), object_pairs_hook=tuple)
-            except ValueError as exc:
-                print(f"invalid shard header in {path!r}: {exc}", file=sys.stderr)
-                return 2
-            layouts[path] = (size - (8 + n), [])
+        # A path is not a file: keep this one open until its bytes are copied.
+        f = opened.enter_context(open(path, "rb"))
+        before = os.fstat(f.fileno())
+        sources.append((path, f, fingerprint(before)))
+        size = before.st_size
+        prefix = f.read(8)
+        n = int.from_bytes(prefix, "little")
+        if len(prefix) != 8 or n > size - 8:
+            print(f"truncated shard header in {path!r}", file=sys.stderr)
+            return 2
+        # Keep duplicate names visible and distinguish objects from JSON arrays.
+        try:
+            header = json.loads(f.read(n), object_pairs_hook=tuple)
+        except ValueError as exc:
+            print(f"invalid shard header in {path!r}: {exc}", file=sys.stderr)
+            return 2
+        layouts[path] = (size - (8 + n), [])
         if not isinstance(header, tuple):
             print(f"expected a header object in {path!r}", file=sys.stderr)
             return 2
@@ -99,10 +118,11 @@ def main() -> int:
                         return 2
                     fields[field] = value
                 tensor_sources[name] = path
-                tensors.append((name, fields, path, 8 + n))
+                tensors.append((name, fields, f, 8 + n))
 
     out_header, off = {}, 0
-    for name, meta, path, _ in tensors:
+    for name, meta, f, _ in tensors:
+        path = f.name
         offsets = meta.get("data_offsets")
         if not (isinstance(offsets, list) and len(offsets) == 2
                 and all(type(v) is int for v in offsets) and 0 <= offsets[0] <= offsets[1]):
@@ -155,22 +175,33 @@ def main() -> int:
             out.write(struct.pack("<Q", len(hb)))
             out.write(hb)
             buf = memoryview(bytearray(min(off, CHUNK)))
-            for path, group in groupby(tensors, key=lambda entry: entry[2]):
-                with open(path, "rb") as f:
-                    for _, meta, _, base in group:
-                        start, end = meta["data_offsets"]
-                        f.seek(base + start)
-                        left = end - start
-                        while left:
-                            count = f.readinto(buf[:left])
-                            if not count:
-                                raise EOFError(f"truncated shard: {path}")
-                            out.write(buf[:count])
-                            left -= count
+            for f, group in groupby(tensors, key=lambda entry: entry[2]):
+                for _, meta, _, base in group:
+                    start, end = meta["data_offsets"]
+                    f.seek(base + start)
+                    left = end - start
+                    while left:
+                        count = f.readinto(buf[:left])
+                        if not count:
+                            print(f"shard changed during merge: {f.name!r} (truncated)",
+                                  file=sys.stderr)
+                            return 2
+                        out.write(buf[:count])
+                        left -= count
             if existing is not None:
                 os.chmod(tmp_path, existing.st_mode & 0o777)
             out.flush()
             os.fsync(out.fileno())
+        # Two stats per shard, no second pass over the data. The open file must be
+        # as it was when its header was read, and the path must still name it.
+        for path, f, before in sources:
+            try:
+                same = fingerprint(os.fstat(f.fileno())) == before == fingerprint(os.stat(path))
+            except OSError:
+                same = False
+            if not same:
+                print(f"shard changed during merge: {path!r}", file=sys.stderr)
+                return 2
         os.replace(tmp_path, target)
     print(f"merged {len(tensors)} tensors, {off} bytes -> {out_path}")
     return 0

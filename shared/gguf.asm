@@ -284,8 +284,7 @@ mr_k_%1_%[mr_i]_e:
 %endif
 %endmacro
 ; gg_families: a name, its length, GA_* (0: not in this build of the engine), the
-; variant's word and its value, 1 for a mixture of experts, the required keys,
-; the key before the family's own nine
+; variant's word and its value, 1 for a mixture of experts, the required keys
 %define FAM_NAME        0
 %define FAM_LEN         8
 %define FAM_GA          16
@@ -293,12 +292,11 @@ mr_k_%1_%[mr_i]_e:
 %define FAM_VAL         32
 %define FAM_MOE         40
 %define FAM_NEED        48
-%define FAM_KEYS        56
-%define FAM_SIZE        64
-%macro MR_FAMILY 7
+%define FAM_SIZE        56
+%macro MR_FAMILY 6
 %if MR_PASS == MR_NUM
 %assign GA_%1 %2
-%elif (%7) & MR_BUILD
+%elif (%6) & MR_BUILD
 %if MR_PASS == MR_FAMTEXT
 mr_f_%1: db %3
 mr_f_%1_e:
@@ -327,7 +325,7 @@ mr_f_%1_e:
 %else
     dq      0, 0, 0
 %endif
-    dq      %5, %6
+    dq      %5
 %endif
 %endif
 %endmacro
@@ -2230,27 +2228,6 @@ gg_parse:
     and     rdx, rax                    ; required and not seen
     jz      .req_ok
     bsf     rax, rdx                    ; the first one missing
-%ifdef QWEN35
-    cmp     qword [rel gg_moe], 0       ; qwen35moe: every name under its prefix
-    je      .req_nmoe
-    lea     ecx, [rax - KEY_Q35_FIRST]
-    cmp     ecx, 7
-    jae     .req_moe19
-    add     eax, KEY_MOE - KEY_Q35_FIRST
-    jmp     gg_fail_key
-.req_moe19:
-    lea     ecx, [rax - 1]
-    cmp     ecx, 9
-    jae     gg_fail_key
-    add     eax, KEY_MOE + 7 - 1
-    jmp     gg_fail_key
-.req_nmoe:
-%endif
-    lea     ecx, [rax - 1]              ; one of the nine: its name under the file's prefix
-    cmp     ecx, 9
-    jae     gg_fail_key
-    mov     rcx, [rel gg_fam]
-    add     eax, [rcx + FAM_KEYS]
     jmp     gg_fail_key
 .req_ok:
     mov     rax, [rel gg_pfx]           ; no key under another architecture's prefix
@@ -2604,7 +2581,7 @@ gg_alias9:
 
 ; gg_alias_q3m(rdi = name, rsi = length) -> rax, rdx: a qwen3moe.* name as the same
 ; key under qwen35moe. (a copy in gg_name, names up to 63 bytes), else the name as it
-; is. gg_unalias_q3m: a qwen35moe.* name under qwen3moe. (the name of a missing key).
+; is.
 ; Leaf; clobbers rcx, r8-r11.
 gg_alias_q3m:
     lea     r10, [rel gg_s_qwen3moe]
@@ -2618,11 +2595,6 @@ gg_alias_q4:                            ; (qwen4exp.* as qwen35moe.*: the same w
     mov     ecx, 8
     mov     r9d, 9
     jmp     gg_alias_pf
-gg_unalias_q3m:
-    lea     r10, [rel gg_s_qwen35moe]
-    lea     r11, [rel gg_s_qwen3moe]
-    mov     ecx, 9
-    mov     r9d, 8
 gg_alias_pf:
     push    rbx
     mov     rax, rdi
@@ -3111,30 +3083,34 @@ gg_fail_key:
     add     rcx, rax
     push    qword [rcx + 8]
     push    qword [rcx]
-%ifdef QWEN35
-    cmp     qword [rel gg_next], 0      ; qwen3next: the name under its own prefix
-    je      .named
-    mov     rdi, [rsp]
-    mov     rsi, [rsp + 8]
-    lea     rdx, [rel gg_s_qwen35moe]
-    lea     rcx, [rel gg_s_qwen3next]
-    call    gg_alias9
-    mov     [rsp], rax
-.named:
-    cmp     qword [rel gg_q3m], 0       ; qwen3moe: the name under its own prefix
-    je      .named3
-    mov     rdi, [rsp]
-    mov     rsi, [rsp + 8]
-    call    gg_unalias_q3m
-    mov     [rsp], rax
-    mov     [rsp + 8], rdx
-.named3:
-%endif
     call    gg_mb_start
     lea     rsi, [rel gg_m_key1]
     call    gg_mb_cstr
     pop     rsi
     pop     rdx
+    mov     rcx, [rel gg_fam]           ; a key of the family: under the file's own prefix
+    test    rcx, rcx
+    jz      .name
+    mov     eax, [rsi]
+    cmp     eax, "gene"                 ; (general.*, tokenizer.*: as they are)
+    je      .name
+    cmp     eax, "toke"
+    je      .name
+.dot:
+    cmp     byte [rsi], '.'
+    je      .prefix
+    inc     rsi
+    dec     rdx
+    jmp     .dot
+.prefix:
+    push    rsi
+    push    rdx
+    mov     rsi, [rcx + FAM_NAME]
+    mov     rdx, [rcx + FAM_LEN]
+    call    gg_mb_mem
+    pop     rdx
+    pop     rsi
+.name:
     call    gg_mb_mem
     lea     rsi, [rel gg_m_key2]
     call    gg_mb_cstr

@@ -163,7 +163,7 @@ mr_k9_\id:
         .endif
 .endm
 // gg_families: a name, its length, GA_*, the variant's word in g_gg (0: none) and its
-// value, 1 for a mixture of experts, the required keys, the key before the family's own nine
+// value, 1 for a mixture of experts, the required keys
         .equ    FAM_NAME,       0
         .equ    FAM_LEN,        8
         .equ    FAM_GA,         16
@@ -171,8 +171,7 @@ mr_k9_\id:
         .equ    FAM_VAL,        32
         .equ    FAM_MOE,        40
         .equ    FAM_NEED,       48
-        .equ    FAM_KEYS,       56
-        .equ    FAM_SIZE,       64
+        .equ    FAM_SIZE,       56
         .equ    FAMV_PLAIN,     0               // the variants: word, value, experts
         .equ    FAMV_MOE,       1
         .equ    FAMV_NEXT,      2
@@ -180,7 +179,7 @@ mr_k9_\id:
         .equ    FAMV_Q4X,       4
         .equ    FAMV_NEMO1,     5
         .equ    FAMV_NEMO2,     6
-.macro  MR_FAMILY id, ga, text, variant, need, keys, build
+.macro  MR_FAMILY id, ga, text, variant, need, build
         .if     MR_PASS == MR_NUM
         .equ    GA_\id, \ga
         .elseif MR_PASS == MR_FAMTEXT
@@ -204,7 +203,7 @@ mr_fe_\id:
         .else
         .quad   0, 0, 0
         .endif
-        .quad   \need, \keys
+        .quad   \need
         .endif
 .endm
 .macro  MR_TPL set, hash, build
@@ -745,20 +744,13 @@ gg_alias9:
         ret
 
 // gg_alias_q3m(x0 name, x1 length) -> x0, x1: a qwen3moe.* name as the same key under
-// qwen35moe. (a copy in gg_name, names up to 63 bytes), else the name as it is. gg_unalias_q3m:
-// a qwen35moe.* name under qwen3moe. (the name of a missing key). Leaf; clobbers x9-x15.
+// qwen35moe. (a copy in gg_name, names up to 63 bytes), else the name as it is. Leaf;
+// clobbers x9-x15.
 gg_alias_q3m:
         ADDR    x12, gg_s_qwen3moe
         ADDR    x13, gg_s_qwen35moe
         mov     x14, #8                         // the prefix's length, then the other's
         mov     x15, #9
-        b       1f
-gg_unalias_q3m:
-        ADDR    x12, gg_s_qwen35moe
-        ADDR    x13, gg_s_qwen3moe
-        mov     x14, #9
-        mov     x15, #8
-1:
         add     x9, x14, #1
         cmp     x1, x9
         b.lo    9f
@@ -2174,26 +2166,6 @@ gg_parse:
         b.eq    16f
         rbit    x10, x10                        // the first one missing
         clz     x0, x10
-        ldr     x10, [x20, #GG_MOE]             // qwen35moe: every name under its prefix
-        cbz     x10, 152f
-        sub     x9, x0, #KEY_Q35_FIRST
-        cmp     x9, #7
-        mov     x9, #(KEY_MOE - KEY_Q35_FIRST)
-        b.lo    151f
-        mov     x9, #(KEY_MOE + 7 - 1)
-        sub     x10, x0, #1
-        cmp     x10, #9
-        b.lo    151f
-        b       15f
-152:
-        sub     x9, x0, #1
-        cmp     x9, #9
-        b.hs    15f
-        ldr     x9, [x20, #GG_FAM]              // one of the nine: its name under the file's prefix
-        ldr     x9, [x9, #FAM_KEYS]
-151:
-        add     x0, x0, x9
-15:
         b       gg_fail_key
 16:
         ldr     x10, [x20, #GG_PFX]             // no key under another architecture's prefix
@@ -2958,22 +2930,39 @@ gg_fail_key:
         ldr     x19, [x9, x0, lsl #3]
         mov     x0, x19
         bl      gg_strlen
-        mov     x1, x0
-        mov     x0, x19
-        ADDR    x9, g_gg                        // qwen3next: the name under its own prefix
-        ldr     x9, [x9, #GG_NEXT]
-        cbz     x9, 1f
-        ADDR    x2, gg_s_qwen35moe
-        ADDR    x3, gg_s_qwen3next
-        bl      gg_alias9
+        mov     x2, x0
+        mov     x1, x19
+        ADDR    x9, g_gg                        // a key of the family: under the file's own prefix
+        ldr     x9, [x9, #GG_FAM]
+        cbz     x9, 5f
+        ldr     w10, [x1]
+        movz    w11, #0x6567                    // "gene", "toke": general.*, tokenizer.*, as they are
+        movk    w11, #0x656E, lsl #16
+        cmp     w10, w11
+        b.eq    5f
+        movz    w11, #0x6F74
+        movk    w11, #0x656B, lsl #16
+        cmp     w10, w11
+        b.eq    5f
+        ldp     x10, x11, [x9, #FAM_NAME]
+        ADDR    x12, gg_name
+        mov     x13, x12
 1:
-        ADDR    x9, g_gg                        // qwen3moe: the name under its own prefix
-        ldr     x9, [x9, #GG_Q3M]
-        cbz     x9, 2f
-        bl      gg_unalias_q3m
+        ldrb    w14, [x10], #1
+        strb    w14, [x13], #1
+        subs    x11, x11, #1
+        b.ne    1b
 2:
-        mov     x2, x1
-        mov     x1, x0
+        ldrb    w14, [x1], #1
+        cmp     w14, #'.'
+        b.ne    2b
+3:
+        strb    w14, [x13], #1
+        ldrb    w14, [x1], #1
+        cbnz    w14, 3b
+        mov     x1, x12
+        sub     x2, x13, x12
+5:
         ADDR    x0, gg_m_key1
         ADDR    x3, gg_m_key2
         bl      gg_msg

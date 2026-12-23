@@ -240,26 +240,25 @@ MR_NOTE and the five ssm keys
 MR_SET NEED_GRANITEH, NEED_GRANITE | (0x1F << KEY_Q35_FIRST)
 MR_NOTE no scales, and no rope.freq_base: its attention has no RoPE
 MR_SET NEED_NEMOTRON, (NEED_LLAMA | (0x1F << KEY_Q35_FIRST)) & ~(1 << 9)
-MR_NOTE id, number (GA_*), general.architecture, variant of it (PLAIN: none), required keys, the key number
-MR_NOTE before its own nine, x86 build
-MR_FAMILY QWEN3,     1, "qwen3",          PLAIN, NEED_QWEN3,    KEY_QWEN3,   3
-MR_FAMILY QWEN35,    2, "qwen35",         PLAIN, NEED_QWEN35,   KEY_ALIAS,   3
-MR_FAMILY QWEN35MOE, 2, "qwen35moe",      MOE,   NEED_MOE,      KEY_MOE9,    2
+MR_NOTE id, number (GA_*), general.architecture, variant of it (PLAIN: none), required keys, x86 build
+MR_FAMILY QWEN3,     1, "qwen3",          PLAIN, NEED_QWEN3, 3
+MR_FAMILY QWEN35,    2, "qwen35",         PLAIN, NEED_QWEN35, 3
+MR_FAMILY QWEN35MOE, 2, "qwen35moe",      MOE,   NEED_MOE, 2
 MR_NOTE read as qwen35moe files: qwen3next (Hugging Face head order, no think block), qwen3moe (attention in
 MR_NOTE every layer, no shared expert), qwen4exp (hyper-connections, an indexer, per-layer embeddings)
-MR_FAMILY QWEN3NEXT, 2, "qwen3next",      NEXT,  NEED_MOE,      KEY_MOE9,    2
-MR_FAMILY QWEN3MOE,  2, "qwen3moe",       Q3M,   NEED_QWEN3MOE, KEY_MOE9,    2
-MR_FAMILY QWEN4EXP,  2, "qwen4exp",       Q4X,   NEED_MOE,      KEY_MOE9,    2
-MR_FAMILY LLAMA,     3, "llama",          PLAIN, NEED_LLAMA,    KEY_LLAMA,   3
-MR_FAMILY QWEN2,     4, "qwen2",          PLAIN, NEED_LLAMA,    KEY_QWEN2,   3
-MR_FAMILY GRANITE,   5, "granite",        PLAIN, NEED_GRANITE,  KEY_GRANITE, 3
-MR_FAMILY PHI3,      6, "phi3",           PLAIN, NEED_LLAMA,    KEY_PHI3,    3
-MR_FAMILY GEMMA4,    7, "gemma4",         PLAIN, NEED_LLAMA,    KEY_GEMMA,   1
-MR_FAMILY GPTOSS,    8, "gpt-oss",        PLAIN, NEED_LLAMA,    KEY_GO,      1
-MR_FAMILY GRANITEH,  9, "granitehybrid",  PLAIN, NEED_GRANITEH, KEY_GH9,     1
+MR_FAMILY QWEN3NEXT, 2, "qwen3next",      NEXT,  NEED_MOE, 2
+MR_FAMILY QWEN3MOE,  2, "qwen3moe",       Q3M,   NEED_QWEN3MOE, 2
+MR_FAMILY QWEN4EXP,  2, "qwen4exp",       Q4X,   NEED_MOE, 2
+MR_FAMILY LLAMA,     3, "llama",          PLAIN, NEED_LLAMA, 3
+MR_FAMILY QWEN2,     4, "qwen2",          PLAIN, NEED_LLAMA, 3
+MR_FAMILY GRANITE,   5, "granite",        PLAIN, NEED_GRANITE, 3
+MR_FAMILY PHI3,      6, "phi3",           PLAIN, NEED_LLAMA, 3
+MR_FAMILY GEMMA4,    7, "gemma4",         PLAIN, NEED_LLAMA, 1
+MR_FAMILY GPTOSS,    8, "gpt-oss",        PLAIN, NEED_LLAMA, 1
+MR_FAMILY GRANITEH,  9, "granitehybrid",  PLAIN, NEED_GRANITEH, 1
 MR_NOTE read as granitehybrid files: one block a layer, nemotron_h_moe with experts in the FFN blocks
-MR_FAMILY NEMOTRON,  9, "nemotron_h",     NEMO1, NEED_NEMOTRON, KEY_GH9,     1
-MR_FAMILY NEMOMOE,   9, "nemotron_h_moe", NEMO2, NEED_NEMOTRON, KEY_GH9,     1
+MR_FAMILY NEMOTRON,  9, "nemotron_h",     NEMO1, NEED_NEMOTRON, 1
+MR_FAMILY NEMOMOE,   9, "nemotron_h_moe", NEMO2, NEED_NEMOTRON, 1
 
 MR_NOTE ---- chat templates the built-in one stands for: set, FNV-1a (64 bit) of the text, build ----
 MR_NOTE Qwen3: Qwen/Qwen3-0.6B-GGUF (4100 bytes), Unsloth (4761), Unsloth Qwen3-0.6B (4905)

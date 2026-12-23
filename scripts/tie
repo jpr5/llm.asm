@@ -56,6 +56,15 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
       (docs/ATTESTATION.md).
       Runs tie-attest (TIE_ATTEST_BIN, PATH, build/tie-attest, or go run)
 
+  scripts/tie replay RECEIPT REQUEST (--url URL [--token T]
+                      | --engine ASM-LLM --model FILE [--server SERVER])
+      run a request again with its receipt's settings and say match or no
+      match, naming the first field that differs (docs/RECEIPTS.md). RECEIPT:
+      the receipt, or the whole answer that carried it; REQUEST: the request
+      body as it was sent. --engine starts the server here (Linux) on a local
+      port, in exact mode, and stops it afterwards.
+      Exit status: 0 match, 1 no match, 2 the replay could not be run
+
 Needs python3 (standard library); docker with buildx for build; jinja2 only
 to test an unknown chat template. Settings of the release scripts (PROJECT,
 OWNER, VERSION, COPYRIGHT_NOTICE, ...) are read from the environment as
@@ -68,11 +77,13 @@ import os
 import re
 import shlex
 import shutil
+import socket
 import struct
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1548,6 +1559,129 @@ def verify(a):
     return 0 if ok else 1
 
 
+# ---------------------------------------------------------------- replay
+RECEIPT_SPEC = "replay-receipt/0"
+# compared in this order; the names of the model and the context length may
+# differ between two servers that give the same answer, so they are not here
+RECEIPT_FIELDS = ["spec", "arithmetic", "mode", "engine.name", "engine.version", "engine.commit", "model.sha256",
+                  "model.ple_sha256", "settings.temperature", "settings.top_p", "settings.seed", "settings.max_tokens",
+                  "settings.thinking", "settings.reasoning_effort", "settings.prompt_date",
+                  "settings.kv", "prompt.tokens", "prompt.sha256",
+                  "output.tokens", "output.sha256", "output.finish_reason"]
+RECEIPT_WHY = {
+    "arithmetic": "exact mode's arithmetic is defined differently there: replay on the release that made the receipt",
+    "engine": "replay on the release that made the receipt",
+    "model": "not the model file the receipt was made with",
+    "prompt": "the model read other tokens: another chat template",
+    "settings.kv": "start the server with ENGINE_ARGS=--kv and the receipt's value",
+}
+
+
+def field(d, path):
+    for k in path.split("."):
+        d = d.get(k) if isinstance(d, dict) else None
+    return d
+
+
+def load_receipt(path):
+    d = json.load(sys.stdin if path == "-" else open(path, encoding="utf-8"))
+    if isinstance(d, dict) and "spec" not in d and isinstance(d.get("receipt"), dict):
+        d = d["receipt"]
+    if not isinstance(d, dict) or "spec" not in d:
+        raise Refused("%s holds no receipt" % path)
+    if d["spec"] != RECEIPT_SPEC:
+        raise Refused("%s: receipt format %r; this tool reads %r" % (path, d["spec"], RECEIPT_SPEC))
+    for f in RECEIPT_FIELDS:
+        if f not in ("model.ple_sha256", "settings.reasoning_effort", "settings.prompt_date") and field(d, f) is None:
+            raise Refused("%s: the receipt has no %s" % (path, f))
+    return d
+
+
+def replay_body(raw, rec):
+    """The request again, with every setting as the receipt has it."""
+    body = json.loads(raw)
+    for k in ("model", "max_completion_tokens", "chat_template_kwargs", "stream", "stream_options", "logprobs",
+              "top_logprobs", "reasoning_effort"):
+        body.pop(k, None)
+    s = rec["settings"]
+    body.update(temperature=s["temperature"], top_p=s["top_p"], seed=s["seed"], max_tokens=s["max_tokens"],
+                think=s["thinking"], receipt=True)
+    for k in ("reasoning_effort", "prompt_date"):
+        if k in s:
+            body[k] = s[k]
+    return body
+
+
+def local_server(a):
+    """The Go server with the given engine and model on a free local port."""
+    server = a.server or os.path.join(REPO, "build", "server", "server")
+    for f in (server, a.engine, a.model):
+        if not os.path.exists(f):
+            raise Refused("%s not found (make server; make)" % f)
+    with socket.socket() as k:
+        k.bind(("127.0.0.1", 0))
+        addr = "127.0.0.1:%d" % k.getsockname()[1]
+    env = {k: v for k, v in os.environ.items() if k not in ("API_KEY", "API_KEY_FILE", "ENGINE_ARGS")}
+    p = subprocess.Popen([server, "-listen", addr, "-engine", a.engine, "-model", a.model, "-exact",
+                          "-engine-args", "--exact --kv " + a.kv], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    url = "http://" + addr
+    while p.poll() is None:
+        try:
+            urllib.request.urlopen(url + "/readyz", timeout=5).close()
+            return p, url
+        except OSError:
+            time.sleep(0.1)
+    raise Refused("the server stopped: " + p.stderr.read().decode("utf-8", "replace").strip()[-600:])
+
+
+def replay(a):
+    rec = load_receipt(a.receipt)
+    raw = open(a.request, "rb").read()
+    got = hashlib.sha256(raw).hexdigest()
+    if got != field(rec, "input.sha256"):
+        say("NO MATCH: input.sha256: the receipt has %s, %s has %s" % (field(rec, "input.sha256"), a.request, got))
+        say("  not the request the receipt was made for (it must be the body as sent, byte for byte)")
+        return 1
+    proc = None
+    try:
+        url = a.url
+        if not url:
+            if not (a.engine and a.model):
+                raise Refused("replay needs --url, or --engine and --model")
+            a.kv = rec["settings"]["kv"]
+            proc, url = local_server(a)
+        try:
+            ans = http_json(url.rstrip("/") + "/v1/chat/completions", a.token, replay_body(raw, rec), timeout=3600)
+        except urllib.error.HTTPError as e:
+            raise Refused("the server refused the replay (%d): %s" % (e.code, e.read().decode("utf-8", "replace").strip()))
+        except OSError as e:
+            raise Refused("%s: %s" % (url, e))
+    finally:
+        if proc:
+            proc.terminate()
+            proc.communicate()
+    new = ans.get("receipt")
+    if not isinstance(new, dict):
+        raise Refused("the server's answer has no receipt (a release from before receipts?)")
+    if a.save:
+        with open(a.save, "w") as f:
+            json.dump(new, f, separators=(",", ":"))
+    for f in RECEIPT_FIELDS:
+        want, have = field(rec, f), field(new, f)
+        if want != have:
+            say("NO MATCH: %s: the receipt has %s, the replay %s" % (f, json.dumps(want), json.dumps(have)))
+            why = RECEIPT_WHY.get(f) or RECEIPT_WHY.get(f.split(".")[0])
+            if why:
+                say("  " + why)
+            if not f.startswith("output."):
+                say("  the output tokens are " + ("the same" if rec["output"] == new["output"] else "different"))
+            return 1
+    say("MATCH: %d output tokens, sha256 %s" % (rec["output"]["tokens"], rec["output"]["sha256"]))
+    if "unknown" in (rec["engine"]["version"], rec["engine"]["commit"]):
+        say("  note: the server does not know its version or commit, so the engines were not compared in full")
+    return 0
+
+
 # ------------------------------------------------------------------ main
 def main(argv):
     ap = argparse.ArgumentParser(prog="tie", description=__doc__.split("\n")[0])
@@ -1597,6 +1731,15 @@ def main(argv):
     v.add_argument("--snp-measurement", action="append", help="with --attest: an accepted SEV-SNP launch measurement")
     v.add_argument("--allow-no-platform", action="store_true", help=argparse.SUPPRESS)
     v.add_argument("--save", metavar="DIR", help="with --attest: keep the evidence and nonce")
+    rp = sub.add_parser("replay", help="run a request again from its receipt and compare")
+    rp.add_argument("receipt", help="the receipt, or the answer that carried it (- : stdin)")
+    rp.add_argument("request", help="the request body as sent")
+    rp.add_argument("--url")
+    rp.add_argument("--token", default=os.environ.get("TIE_TOKEN"))
+    rp.add_argument("--engine", help="an asm-llm binary: start the server here with it")
+    rp.add_argument("--model", help="with --engine: the model file")
+    rp.add_argument("--server", help="with --engine: the server binary (default: build/server/server)")
+    rp.add_argument("--save", metavar="FILE", help="write the replay's own receipt")
     ch = sub.add_parser("chip", help="the engine's cpu line; --bench: kernel timings as a GitHub issue body")
     ch.add_argument("--bench", action="store_true")
     ch.add_argument("-m", "--model", help="GGUF or .asmbin (default: Qwen3-1.7B Q4_K_M, downloaded)")
@@ -1607,6 +1750,8 @@ def main(argv):
     ch.add_argument("--cpus", type=int, help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
     try:
+        if a.cmd == "replay":
+            return replay(a)
         if a.cmd == "chip":
             return chip(a)
         if a.cmd == "check":

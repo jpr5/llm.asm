@@ -2011,6 +2011,15 @@ test-spec-x86: $(TARGET) $(WORKER_DEP)
 	$(call spec_run,$(TARGET),"" $(if $(shell grep -m1 -o avx512_vnni /proc/cpuinfo 2>/dev/null),--fast),$(X86_RUN))
 
 # Same tests against the x86 engine (build/asm-llm; x86_64 host).
+# Replay receipts (docs/RECEIPTS.md): the server and an engine end to end, scripts/tie replay
+.PHONY: test-receipt-x86 test-receipt-a64
+test-receipt-x86: $(TARGET) $(BUILD)/server/server $(GGUF_DIR)/gguf.json
+	$(PYTHON) scripts/test_receipt.py --server $(BUILD)/server/server --bin $(TARGET) --run "$(X86_RUN)" \
+		--model $(GGUF_DIR)/synth-g5-q5km.gguf
+test-receipt-a64: $(A64_DUAL_TARGET) $(BUILD)/server/server $(GGUF_DIR)/gguf.json
+	$(PYTHON) scripts/test_receipt.py --server $(BUILD)/server/server --bin $(A64_DUAL_TARGET) --run "$(A64_RUN)" \
+		--model $(GGUF_DIR)/synth-g5-q5km.gguf
+
 test-worker-x86: $(TARGET) $(WORKER_DEP)
 	@test "$(HOST_ARCH)" = x86_64 || { echo "$@ tests the x86 binary: x86_64 host only"; exit 1; }
 	$(PYTHON) $(A64_DIR)/tests/worker_test.py --bin $(TARGET) --models $(WORKER_MODELS) \

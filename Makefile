@@ -2896,6 +2896,22 @@ test-gguf-real-a64: $(A64_EXACT_TARGET) $(A64_FAST_TARGET) $(A64_DUAL_TARGET)
 test-tie: $(TARGET) $(GGUF_DIR)/gguf.json
 	$(PYTHON) scripts/test_tie.py --dir $(GGUF_DIR) --bin $(TARGET)
 
+# Both CPU loaders on files with one fault (scripts/test_gguf_faults.py): the same line, or the
+# same answer and logits. Small generated files of every family; needs both architectures'
+# engines, one of them through qemu-user.
+FAULT_DIR := $(BUILD)/faults
+FAULT_FILES ?= $(GGUF_DIR)/synth-g4-mix.gguf $(GGUF_DIR)/synth-u1-untied.gguf $(GGUF_DIR)/synth-gr1.gguf $(GGUF_DIR)/synth-sm1.gguf \
+	$(GGUF_DIR)/synth-y1-yarn.gguf $(GGUF_DIR)/synth-q3-q4km.gguf $(MOE_DIR)/synth-m2-q4km.gguf $(MOE_DIR)/synth-n1.gguf \
+	$(MOE_DIR)/synth-q2-q4km.gguf $(FAULT_DIR)/qwen4/synth-q3-udq4km.gguf
+.PHONY: test-gguf-faults
+test-gguf-faults: $(TARGET) $(Q35_TARGET) $(A64_EXACT_TARGET) $(GGUF_DIR)/gguf.json $(MOE_DIR)/moe.json
+	for t in gemma gptoss granite nemotron; do $(PYTHON) $(A64_DIR)/tests/$${t}_test.py --out $(FAULT_DIR)/$$t --only none || exit 1; done
+	$(PYTHON) $(A64_DIR)/tests/phi3_test.py --out $(FAULT_DIR)/phi3 --bin none=true > /dev/null 2>&1 || true
+	$(PYTHON) $(A64_DIR)/tests/gen_qwen4_gguf.py --out $(FAULT_DIR)/qwen4
+	$(PYTHON) scripts/test_gguf_faults.py --a64 $(A64_EXACT_TARGET) --a64-run "$(A64_RUN)" --x86 $(TARGET) --x86-35 $(Q35_TARGET) \
+		--x86-run "$(X86_RUN)" $(FAULT_DIR)/gemma/synth-*.gguf $(FAULT_DIR)/gptoss/synth-*.gguf $(FAULT_DIR)/granite/synth-*.gguf \
+		$(FAULT_DIR)/nemotron/synth-*.gguf $(FAULT_DIR)/phi3/synth-*.gguf $(FAULT_FILES)
+
 .PHONY: test-gguf-x86 test-gguf-real-x86
 $(TARGET)-dbg: $(P1_OBJS)
 	$(LD) $(filter-out -s,$(LDFLAGS)) $(P1_OBJS) -o $@

@@ -94,6 +94,15 @@ func TestPromptModeMetric(t *testing.T) {
 	if !strings.Contains(b.String(), "asmllm_prompt_mode{mode=\"fast-prompt\"} 1\n") {
 		t.Fatalf("no prompt mode line:\n%s", b.String())
 	}
+	if strings.Contains(b.String(), "asmllm_exact_arithmetic") {
+		t.Fatal("an exact arithmetic version outside exact mode")
+	}
+	m.PromptMode = "exact"
+	b.Reset()
+	m.Write(&b)
+	if !strings.Contains(b.String(), "asmllm_exact_arithmetic{version=\""+arithmeticVersion()+"\"} 1\n") {
+		t.Fatalf("no exact arithmetic line:\n%s", b.String())
+	}
 }
 
 func writeAsmbin(t *testing.T, version uint32, stride uint64) string {

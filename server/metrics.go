@@ -176,6 +176,9 @@ func (m *Metrics) Write(w io.Writer) {
 	if m.PromptMode != "" {
 		fmt.Fprintf(w, "# HELP asmllm_prompt_mode The engine's arithmetic: exact, fast, fast-prompt (fast kernels while reading a prompt) or fast-native (fast-prompt, and generating reads Q6_K rows as the file has them).\n# TYPE asmllm_prompt_mode gauge\nasmllm_prompt_mode{mode=%q} 1\n", m.PromptMode)
 	}
+	if m.PromptMode == "exact" { // so that answers of another version are not compared (tests/exact/answers.py)
+		fmt.Fprintf(w, "# HELP asmllm_exact_arithmetic The version of exact mode's arithmetic (docs/EXACT.md).\n# TYPE asmllm_exact_arithmetic gauge\nasmllm_exact_arithmetic{version=%q} 1\n", arithmeticVersion())
+	}
 	if m.ModelCheck != "" {
 		fmt.Fprintf(w, "# HELP asmllm_model_check The model file at start: verified (it matched its check file), unverified (no check file) or off (TIE_VERIFY=0).\n# TYPE asmllm_model_check gauge\nasmllm_model_check{state=%q} 1\n", m.ModelCheck)
 	}

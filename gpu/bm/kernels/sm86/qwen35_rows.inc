@@ -84,20 +84,10 @@ ROW OP_FFN_GLU, WT_Q4_K, LG, MANY, F35, FMT_Q8XS, FMT_Q8XS, PC_ANY, p_glu_kq, 0,
 ROW OP_FFN_GLU, WT_Q5_K, LG, MANY, F35, FMT_Q8XS, FMT_Q8XS, PC_ANY, p_glu_kq, 0, q35_k_gemm_kq5g_imma_64x128, 128, 0x7C00, 256, 1, q_glu_kq, 0, 17, 8192
 ROW OP_FFN_GLU, WT_Q6_K, LG, MANY, F35, FMT_Q8XS, FMT_Q8XS, PC_ANY, p_glu_kq, 0, q35_k_gemm_kq6g_imma_64x128, 128, 0x7C00, 256, 1, q_glu_kq, 0, 17, 8192
 ; ... other chunks (two GEMVs, f32 SwiGLU)
-; SM120: dense Qwen3.5 does not start in fast mode: its first run on a card
-; (Dec 22, 2026) gave wrong logits (OP_NORM above, fixed since, not run on a
-; card yet). -DSM120_DENSE35 (SM120_DENSE35=1 ops_sm120.sh) builds the rows in
-%ifdef SASS_SM120
-%ifndef SM120_DENSE35
-%define NO_DENSE35
-%endif
-%endif
-%ifndef NO_DENSE35
 %ifdef SASS_SM120
 ROW OP_FFN_GLU, WT_Q4_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_glu_hmma120, 0, q35_k_gemm_q4k_hmma_sm86, 122, 0x4000, 128, 1, q_glu_hmma120, 0, 17, 4096
 %endif
 ROW OP_FFN_GLU, WT_Q4_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, 0, 0, q35_k_gemv_q4k_1w, 48, 0x400, 128, 1, q_glu_small, 0, 9, 4096
-%endif
 ; the shared expert's gate | up on Q8_0 copies: one token (K 2048, the Q8_1
 ; row), a chunk of 16 or more (IMMA GEMMs), other rows (two GEMVs)
 ROW OP_FFN_GLU, WT_Q8_0, LQ, ONE, F35, FMT_Q8_1, FMT_F32, PC_ANY, p_sgu1, 0, q35_k_shared_gu_q8_dp4a, 48, 0x400, 128, 1, q_sgu1, 0, 9, 4096

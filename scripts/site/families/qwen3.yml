@@ -509,7 +509,7 @@ limits:
   - "On a GPU: the ready-made images are of Qwen3-4B (4-bit), for NVIDIA's A10G, L4 and L40S.  Other sizes, the embedding model and the reranker build with `tie build --gpu`.  One request at a time."
   - "The default context is 2,048 tokens. Raise it with `CTX_LEN`: up to 4,096 in the released images, up to 40,960 from a GGUF file. A prompt can fill the context. A GGUF file that asks for YaRN (Unsloth's 128K files) goes to 131,072 tokens, and the engine lowers the context to what the memory holds of its KV cache (`CTX_LEN=auto`: as much as fits)."
   - "The bare-metal image has no TLS and handles 8 connections at a time: keep it on a private network or behind a load balancer."
-  - "The x86-64 bare-metal image runs on AWS (Intel c7i, AMD c7a), Azure's v7 sizes (Intel and AMD) and Google Cloud's N2; the 0.6.1 release's file has run on all three. Next: Google's C3 and later machine types, with the gVNIC driver it already carries."
+  - "The x86-64 bare-metal image runs on AWS (Intel c7i, AMD c7a), Azure's v7 sizes (Intel and AMD) and Google Cloud's N2, C3, C4, N4 and C4D."
   - "Qwen3-8B, 14B and 32B: run from Qwen's GGUF files with the engine; through the server, only 8B Q4_K_M has run so far (arm64, in Docker: [Drafting](#drafting)). On x86, 32B has run from the Q4_K_M file only. Loading reads the whole file: about 65 s for 8B and 265 s for 32B from an AWS instance's disk, 2 to 7 s once it is in the page cache."
   - "Embeddings and reranking: a request whose inputs together are longer than the context fails with 400 `context_length_exceeded`; send fewer or shorter inputs per request."
 docs:

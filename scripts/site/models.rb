@@ -512,7 +512,7 @@ class Page
       ],
       'gotchas' => [
         "To pin a release, use `--image` with its name instead of the family: `#{"tie-#{row}-v0.7.0-arm64".tr('._', '--')}` (dots and underscores become hyphens). Each image's description carries the sha256 of the release's raw image.",
-        "C4A boots from Hyperdisk, which needs a disk of at least 4 GB; the image is 1 GB, hence `--boot-disk-size 10GB`. Secure Boot must be off: the image is not signed. The x86-64 image is for machine types whose card is virtio-net (N1, N2, N2D, E2, C2). Next: C3 and later, with the gVNIC driver it already carries.",
+        "C4A boots from Hyperdisk, which needs a disk of at least 4 GB; the image is 1 GB, hence `--boot-disk-size 10GB`. Secure Boot must be off: the image is not signed. On x86-64, Qwen3-4B's image has run on N2, C3, C4, N4 and C4D.  On all but N2, add `--network-interface nic-type=GVNIC`.  C4, N4 and C4D boot from Hyperdisk too: put `--boot-disk-size 10GB --boot-disk-type hyperdisk-balanced` in place of `--boot-disk-type pd-balanced`.  The 4B images need a machine with 8 GB of memory.",
         "An organization policy that forbids external IPs (`constraints/compute.vmExternalIpAccess`) refuses the `create`. Then add `no-address` to the network interface (`--network-interface nic-type=GVNIC,no-address`), set the firewall rule's source to `35.235.240.0/20`, and reach it through an IAP tunnel: `gcloud compute start-iap-tunnel tie 8080 --local-host-port=localhost:8080 --zone us-central1-a`, with `HOST=localhost`.",
         "The firewall rule lets only your current address reach 8080. The image has no TLS: keep it private, or behind a load balancer that terminates TLS.",
         "Metadata is readable by anyone with read access to the instance. There is no SSH and no shell."
@@ -645,7 +645,7 @@ class Page
     out << gcp_public_recipe(row, b) if pub
     out << {
       'id' => 'gcp-bm', 'title' => pub ? 'Google Cloud, bare-metal image built yourself' : 'Google Cloud, bare-metal image',
-      'text' => (pub ? "For an older release, or an image made in your own project from the signed raw file: " : '') + "The repo's Google Cloud scripts pack the raw image for Compute Engine and boot it: Arm64 on an Axion (C4A) instance, or x86-64 with `ARCH=x86_64` on an N2 or E2 instance (virtio-net). The token goes in the `user-data` metadata key as `TIE_TOKEN=...`.",
+      'text' => (pub ? "For an older release, or an image made in your own project from the signed raw file: " : '') + "The repo's Google Cloud scripts pack the raw image for Compute Engine and boot it: Arm64 on an Axion (C4A) instance, or x86-64 with `ARCH=x86_64` on an N2, C3, C4, N4 or C4D instance. The token goes in the `user-data` metadata key as `TIE_TOKEN=...`.",
       'arch' => [
         { 'id' => 'arm64', 'tab' => 'arm64', 'status' => 'untested',
           'label' => 'Arm64, on a c4a-standard-4 (Axion):', 'code' => gcp_code.call('arm64', '', 'c4a-standard-4') },
@@ -654,7 +654,7 @@ class Page
       ],
       'gotchas' => [
         "The Arm64 image has booted on a C4A instance from our own build, with the token read from the metadata in 1 ms. This released file has not been run there.",
-        "x86-64: #{b['gcp_x86_note'] || "these commands haven't been run on Google Cloud yet."} It is for machine types whose card is virtio-net (N1, N2, N2D, E2, C2). Next: C3 and later, with the gVNIC driver it already carries.",
+        "x86-64: #{b['gcp_x86_note'] || "these commands haven't been run on Google Cloud yet."} Qwen3-4B's image has run on N2, C3, C4, N4 and C4D, and the scripts pick the boot disk each one takes: Hyperdisk on C4, N4 and C4D.  The 4B images need a machine with 8 GB of memory.",
         "`3-launch.sh` gives the instance no external address; the test script reaches it through an IAP tunnel.",
         "Metadata is readable by anyone with read access to the instance."
       ],

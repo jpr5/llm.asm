@@ -8543,6 +8543,8 @@ gg_templates35:
         .quad   0x77679534b83745d6              // Qwen3.6 (Unsloth's Qwen3.6-35B-A3B files, 8057 bytes):
                                                 // thinking on unless enable_thinking is false, a developer
                                                 // role, two leading system messages merged
+        .quad   0x6092d7fdd32bf5d5              // Qwen3.5 as Unsloth's Qwen3.5-35B-A3B files carry it
+                                                // (7817 bytes): thinking on unless enable_thinking is false
         .quad   0
         .balign 4
 // token ids the engine has built in, and the text each must have

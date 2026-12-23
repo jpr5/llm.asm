@@ -259,7 +259,7 @@ mounted.
 - Qwen4 needs its PLE table, a second file: container only (`tie build ...
   --ple FILE`).  Use Unsloth's UD-IQ4_XS, which fits a 24 GB card; UD-Q4_K_M
   has experts in types the GPU engine has no kernel for, and does not start.
-  The context is 2,048 tokens, prompt and `max_tokens` together.
+  The context is 2,048 tokens.
 
 A prompt has the CPU engine's token ids: the front end is the CPU engine's
 tokenizer and chat template code, and the container's Go server renders a
@@ -394,14 +394,14 @@ V100 runs is less than what an A10G runs:
 `tie build` prints which of these your file is.
 
 Run on December 23, 2026 on a Tesla V100-SXM2-16GB (Google Cloud), NVIDIA's
-driver 580.196.07, Docker 29.1.3, container toolkit 1.20.3, with `--gpus all`
-and with the three nodes by name: Qwen3-4B, Qwen3-8B (context 32,768 in fast
-mode; in exact mode 32,768 and 16,384) and Llama-3.2-3B, ready 3 to 4 s after
-the start, and seven refusals.  In exact mode Qwen3-8B gave the CPU server's
-answers, 8 of 8, and Qwen3-4B 7 of 8.  The eighth showed a fault in one kernel,
-now fixed: with the fix, `tieops` on the same card gave the CPU's tokens in six
-answers of 160 to 400 tokens.  The container itself has not run on a V100 since
-the fix.  Not run: Mistral, a 32 GB card, a V100 on PCIe.
+driver 580.196.07, Docker 29.1.3, container toolkit 1.20.3, with `--gpus all`,
+read-only and without capabilities, ready 3 to 4 s after the start.  In exact
+mode every answer was the CPU server's: Qwen3-4B 12 of 12 in each of two starts,
+Qwen3-8B 10 of 10, with prompts of up to 1,670 tokens and answers of up to 400.
+A receipt from the V100 replayed on the CPU server image of the same version.
+Qwen3-4B, Qwen3-8B and Llama-3.2-3B ran in fast mode.  The context is 32,768
+tokens, for Qwen3-8B in exact mode 16,384.  Not run: Mistral, a 32 GB card, a
+V100 on PCIe.
 
 Without a card, `make test-gpu-volta` starts the container's own program as on
 a V100, checks the refusals, and runs its launches on an emulator against the
@@ -469,9 +469,9 @@ no-OS image:
   but CANCEL during a request) end the worker with status 5, as the CPU
   engines do. One request at a time (READY says one slot); every request
   starts from an empty cache.
-- `-c N` below the model's context caps it; prompt plus `max_tokens` must
-  fit the context (the engine reserves the answer's room), else ERROR 8
-  (the server's 400 `context_length_exceeded`).
+- `-c N` below the model's context caps it.  A prompt longer than the context
+  is ERROR 8 (the server's 400 `context_length_exceeded`); an answer ends when
+  the context is full, as the CPU engine's does.
 - Refused, never ignored, each with ERROR 5 and its reason, which the
   server answers as 400 "engine rejected the request: ... is not supported
   by the GPU engine": `logprobs` / `top_logprobs`, `logit_bias`,

@@ -9,6 +9,8 @@ Checks:
   - files the engine refuses are refused here too, each with its reason
     (architecture, version, template, special-token ids, K-type rows);
   - a Q4_0 tensor is refused with the requantize advice;
+  - for the GPU images, each tensor's type is held to what its program and
+    NVIDIA's kernels read, and the refusal names the tensor;
   - a template that is not known but renders as a known one in every test
     case is replaced by the known text (--write), and the engine loads the
     rewritten file and gives the original file's output byte for byte
@@ -128,9 +130,31 @@ def main():
     good, msg = refused(q40, "llama-quantize model-f16.gguf model-Q4_K_M.gguf Q4_K_M")
     ok(good, "a Q4_0 tensor is refused with the requantize advice")
     iq = os.path.join(t, "iq.gguf")
-    with_type(g1, iq, "blk.0.ffn_up.weight", 23)
-    good, msg = refused(iq, "has type IQ4_XS, which is not supported")
-    ok(good, "an IQ4_XS tensor is refused, naming the tensor")
+    with_type(g1, iq, "blk.0.ffn_up.weight", 18)
+    good, msg = refused(iq, "has type IQ3_XXS, which is not supported")
+    ok(good, "an IQ3_XXS tensor is refused, naming the tensor")
+
+    fam = os.path.join(tie.REPO, "gpu", "bm", "runtime", "ops", "families")
+    if os.path.isdir(fam):
+        decl = {f: sum(line.startswith(("tensor ", "ltensor ")) for line in open(os.path.join(fam, f)))
+                for prog, _ in tie.GPU_ENGINES.values() for f in prog.split(", ")}
+        ok(all(len(tie.program_types(f)) == n for f, n in decl.items()), "every tensor line of %d graph programs is read" % len(decl))
+        moe = {"token_embd.weight": "Q5_K", "output.weight": "Q6_K", "blk.0.ffn_gate_exps.weight": "Q4_K",
+               "blk.0.ffn_up_exps.weight": "Q4_K", "blk.0.ffn_down_exps.weight": "Q6_K"}
+        xs = {"blk.0.ffn_gate_exps.weight": "IQ4_XS", "blk.0.ffn_up_exps.weight": "IQ4_XS", "blk.0.ffn_down_exps.weight": "Q5_K"}
+        for arch, change, needle in (
+                ("qwen4exp", {}, None), ("qwen4exp", xs, None), ("qwen3moe", {}, None),
+                ("qwen4exp", {"output.weight": "Q8_0"}, "output.weight has type Q8_0"),
+                ("qwen4exp", {"token_embd.weight": "IQ4_NL"}, "token_embd.weight has type IQ4_NL"),
+                ("qwen4exp", {"blk.0.ffn_up_exps.weight": "IQ4_XS"}, "layer 0's experts have types Q4_K, IQ4_XS, Q6_K"),
+                ("qwen4exp", dict(xs, **{"blk.0.ffn_down_exps.weight": "Q6_K"}), "layer 0's experts"),
+                ("qwen4exp", {"blk.0.ffn_gate_shexp.weight": "Q8_0", "blk.0.ffn_up_shexp.weight": "Q4_K"}, "layer 0's shared expert"),
+                ("qwen3moe", xs, "blk.0.ffn_gate_exps.weight has type IQ4_XS"),
+                ("qwen3moe", {"blk.1.ffn_gate_exps.weight": "Q8_0"}, None),     # a next-token layer: not read
+                ("phi3", {"token_embd.weight": "Q5_K"}, "token_embd.weight has type Q5_K")):
+            have = dict({"token_embd.weight": "Q4_K"} if arch == "phi3" else moe, **change)
+            why = tie.gpu_tensors(dict(architecture=arch, layers=2, next_layers=1, tensor_type=have), tie.GPU_ENGINES[arch][0])
+            ok(why is None if needle is None else needle in (why or ""), "GPU, %s with %s: %s" % (arch, change or "its usual types", why))
 
     big = os.path.join(t, "big.gguf")
     with open(big, "wb") as o, open(g1, "rb") as i:

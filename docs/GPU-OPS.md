@@ -358,8 +358,29 @@ IQ4_XS kernels alone. The flash attention is not in these checks.
 
 On an A10G: [QWEN4.md](QWEN4.md#on-an-nvidia-gpu).
 
-Not yet: gates and ups in other types (UD-Q4_K_M has Q5_K ones), an IQ4_NL
-embedding (UD-Q4_K_S), the indexer's keys and selection past 2,050 positions,
+Where fast mode rounds, beside the CPU engine:
+
+| step | GPU, a chunk of 16 or more | GPU, one token | CPU, fast and exact |
+|---|---|---|---|
+| matrix inputs | int8, a scale per 32 | the same | the same |
+| `hc_*_down_inject` | f32 | int8 | int8 |
+| PLE key and value | f32 | f32 | int8 |
+| router | fp16 | f32 | int8 |
+| experts | fp16 | f32 | int8 |
+| weights not Q8_0 or Q4_K | as in the file | as in the file | requantized to Q8_0 rows |
+| K and V | fp16 | fp16 | f32 |
+
+So the GPU rounds more than the CPU only in K and V, and that is the smallest of them. On a
+34-token prompt, each alone against the float32 run (error of the logits,
+standard deviation; the logits' own is 2.2): int8 inputs 0.73, the CPU's router
+0.53, its weights 0.48, its experts 0.36, the GPU's fp16 experts 0.08, fp16
+router 0.015, fp16 K and V 0.001. Nearly all of it is the expert choice: with the float32
+run's experts, all the GPU's roundings together leave 0.14. The A10G's own
+outputs, op by op at that prompt (`tieops probe`), are as far from the float32
+run as the same roundings simulated in NumPy (median ratio 1.00).
+
+Not yet: gates and ups in other types (UD-Q4_K_M has Q5_K ones), a Q8_0 output
+matrix (UD-Q4_K_M), an IQ4_NL embedding (UD-Q4_K_S), the indexer's keys and selection past 2,050 positions,
 exact mode.
 
 ## Weights and activations

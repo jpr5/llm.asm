@@ -38,6 +38,8 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - The GPU engine reads a model file larger than the machine's memory.  It said "cannot read the model file", on a g5.xlarge with either mixture of experts.
 - On Azure, a second check within about two seconds of the first could get the earlier report, which `tie verify` refuses.  The server now waits for a fresh one.
 - The GPU engine refuses a model file that was cut short, instead of reading past its end.
+- On NVIDIA GPUs an answer ends when the context is full, as on the CPU.  A request whose prompt and `max_tokens` together were longer than the context got a 400.
+- `tie build` and `tie check` take files with IQ4_XS tensors, and `tie build --gpu` refuses a file the GPU engine doesn't read before building anything, naming the tensor.
 - When a model doesn't fit in memory, the no-OS x86-64 image says how much it needs and how much there is.
 - On Google's C3 the no-OS image's clock ran too fast, so timeouts came early.
 - When the no-OS x86-64 image can't start on Google Cloud, it stays up for a minute so you can read why in the serial log.

@@ -14,6 +14,16 @@
 ;                                   tokens after them, R runs, times
 ;                                   (stderr)
 ;   tieops MODEL.gguf encode FILE   FILE's bytes through the tokenizer: IDS
+;   tieops MODEL.gguf score FILE LEN FIRST STEP [FIRST STEP ..]
+;                                   FILE's ids as sequences of LEN, each from
+;                                   an empty context: a prompt call of FIRST
+;                                   ids, then calls of STEP (1: decode steps);
+;                                   the logits after every call to
+;                                   TIE_DUMP_LOGITS (scripts/quality)
+;   tieops MODEL.gguf probe FILE OPS    FILE's ids as a prompt, stopped after
+;                                   op call N for each pair N F in the file
+;                                   OPS: F floats of its output to
+;                                   TIE_DUMP_LOGITS
 ;   tieops MODEL.gguf lbench PP TG R  the same, the TG steps from an empty
 ;                                   context on the ids (llama-bench's and
 ;                                   upstream qwen35 --bench's measure)
@@ -366,6 +376,10 @@ _start:
     je bench
     cmp dword [rax],'enco'
     je encode
+    cmp dword [rax],'scor'
+    je score
+    cmp dword [rax],'prob'
+    je probe
     cmp dword [rax],'lben'
     jne .ids
     mov byte [rel lbench],1             ; llama-bench's: the steps from an empty context
@@ -573,11 +587,10 @@ dump_logits:
     pop rbx
     ret
 
-ids:
-    cmp qword [rel argc],5
-    jb usage
-    mov rax,[rel argv]
-    mov rdi,[rax+24]
+; read_ids(rdi = path, r9 = out, u32 x MAX_IDS) -> rbx = count: a file's decimal
+; numbers, any separators
+read_ids:
+    push r9
     call sys_openat_ro
     test rax,rax
     js usage
@@ -591,7 +604,7 @@ ids:
     call sys_mmap_file
     test rax,rax
     js usage
-    ; decimal numbers, any separators
+    pop r9
     mov rsi,rax
     lea r8,[rax+r13]
     xor ebx,ebx                         ; count
@@ -617,12 +630,166 @@ ids:
     inc rsi
     jmp .d
 .put:
-    lea rax,[rel idbuf]
-    mov [rax+rbx*4],ecx
+    mov [r9+rbx*4],ecx
     inc ebx
     cmp ebx,MAX_IDS
     jb .num
 .parsed:
+    ret
+
+; score FILE LEN FIRST STEP [FIRST STEP ..]: FILE's ids as sequences of LEN,
+; each from an empty context: FIRST ids in one prompt call, then calls of STEP
+; ids (1: decode steps) to the sequence's end; the logits after every call
+; appended to TIE_DUMP_LOGITS
+score:
+    cmp qword [rel argc],7
+    jb usage
+    cmp qword [rel dump_path],0
+    je usage
+    mov rax,[rel argv]
+    mov rdi,[rax+24]
+    lea r9,[rel idbuf]
+    call read_ids
+    mov [rel nids],rbx
+    mov rax,[rel argv]
+    mov rdi,[rax+32]
+    call parse_u64
+    mov [rel sc_len],rax
+    test rax,rax
+    jz usage
+    mov byte [rel dump_steps],1         ; one file for every dump
+    mov ebp,5                           ; argv: FIRST
+.spec:
+    lea rax,[rbp+1]
+    cmp rax,[rel argc]
+    jae .out
+    mov rax,[rel argv]
+    mov rdi,[rax+rbp*8]
+    push rbp
+    call parse_u64
+    pop rbp
+    mov [rel sc_first],rax
+    mov rax,[rel argv]
+    mov rdi,[rax+rbp*8+8]
+    push rbp
+    call parse_u64
+    pop rbp
+    mov [rel sc_step],rax
+    test rax,rax
+    jz usage
+    cmp qword [rel sc_first],0
+    je usage
+    xor r12d,r12d                       ; the sequence's first id
+.seq:
+    mov rax,r12
+    add rax,[rel sc_len]
+    cmp rax,[rel nids]
+    ja .next
+    call [rel ops+LO_RESET]
+    xor r13d,r13d                       ; ids read
+    mov r14,[rel sc_first]
+.call:
+    mov rax,[rel sc_len]
+    sub rax,r13
+    jz .seq_done
+    cmp r14,rax
+    cmova r14,rax
+    lea rdi,[rel idbuf]
+    lea rcx,[r12+r13]
+    lea rdi,[rdi+rcx*4]
+    mov rsi,r14
+    push rbp
+    push r12
+    push r13
+    push r14
+    call [rel ops+LO_PREFILL]
+    call dump_logits
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    add r13,r14
+    mov r14,[rel sc_step]
+    jmp .call
+.seq_done:
+    add r12,[rel sc_len]
+    jmp .seq
+.next:
+    add ebp,2
+    jmp .spec
+.out:
+    xor edi,edi
+    call sys_exit_group
+
+; probe FILE OPS: FILE's ids as one prompt, once for each pair N F in the file
+; OPS (the N-th op call the prompt's graph makes, as TIE_XSTOP counts): the
+; first F floats of its output appended to TIE_DUMP_LOGITS
+extern g_xcount
+probe:
+    cmp qword [rel argc],5
+    jb usage
+    cmp qword [rel dump_path],0
+    je usage
+    mov rax,[rel argv]
+    mov rdi,[rax+32]
+    lea r9,[rel genbuf]
+    call read_ids
+    shr rbx,1
+    mov [rel sc_len],rbx
+    jz usage
+    xor eax,eax                         ; the dumps' buffer: the longest
+    xor edi,edi
+    lea rdx,[rel genbuf]
+.max:
+    mov ecx,[rdx+rax*8+4]
+    cmp rdi,rcx
+    cmovb rdi,rcx
+    inc rax
+    cmp rax,rbx
+    jb .max
+    shl rdi,2
+    add rdi,4095
+    and rdi,-4096
+    mov esi,1 | 2 | 8                   ; system memory, CPU-mapped
+    call gpu_alloc
+    test rax,rax
+    jz usage
+    mov [rel dump_buf],rax
+    mov rax,[rel argv]
+    mov rdi,[rax+24]
+    lea r9,[rel idbuf]
+    call read_ids
+    mov [rel nids],rbx
+    mov byte [rel dump_steps],1         ; one file for every dump
+    xor r12d,r12d
+.l: cmp r12,[rel sc_len]
+    jae score.out
+    lea rax,[rel genbuf]
+    mov ecx,[rax+r12*8+4]
+    mov [rel g_xn],ecx
+    mov eax,[rax+r12*8]
+    mov [rel g_xstop],eax
+    mov dword [rel g_xcount],0
+    push r12
+    sub rsp,8
+    call [rel ops+LO_RESET]
+    lea rdi,[rel idbuf]
+    mov rsi,[rel nids]
+    call [rel ops+LO_PREFILL]
+    mov dword [rel g_xstop],0           ; (the dump records an op of its own)
+    call dump_logits
+    add rsp,8
+    pop r12
+    inc r12
+    jmp .l
+
+ids:
+    cmp qword [rel argc],5
+    jb usage
+    mov rax,[rel argv]
+    mov rdi,[rax+24]
+    lea r9,[rel idbuf]
+    call read_ids
     mov [rel nids],rbx
     mov rax,[rel argv]
     mov rdi,[rax+32]
@@ -1017,6 +1184,9 @@ s_btg:       db "; decode ", 0
 
 section .bss
 dump_path:      resq 1
+sc_len:         resq 1
+sc_first:       resq 1
+sc_step:        resq 1
 dump_buf:       resq 1
 dump_steps:     resb 8                  ; TIE_DUMP_STEPS: 1, 2 once the file is open
 embed_on:       resb 8

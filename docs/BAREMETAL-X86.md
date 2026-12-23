@@ -729,11 +729,9 @@ those of the Linux server in exact mode on an e2-standard-8: a 48-token answer,
 the same streamed, prompts of 15, 513, 1,025 and 2,000 tokens, and one sampled
 with a seed.
 
-- **7 GB is too little for this model:** on a c4-standard-2 the start ends
-  with `error: failed to load .asmbin model` and `engine_init failed` (under
-  QEMU with 7 GiB: `error: not enough memory for the model`). The file (2.5 GB)
-  and the engine's 4.9 GB beside it need an 8 GB machine
-  ([DISTRIBUTION.md](DISTRIBUTION.md#instance-sizes)).
+- **7 GB machines:** the image these runs used held the file beside the engine's
+  own copy and did not start on a c4-standard-2. It now holds 4,259 MiB for this
+  model ([DISTRIBUTION.md](DISTRIBUTION.md#instance-sizes)); not run there since.
 - **A failed start on Google Cloud:** Compute Engine gives no serial output
   of a machine that has stopped, so the image says why and powers off a
   minute later there (seen on the c4-standard-2).

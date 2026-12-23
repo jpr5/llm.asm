@@ -139,7 +139,8 @@ default rel
 %define LOAD_FAILED     32              ; 1: engine_load returned an error; 2: the model check failed
 %define LOAD_FAILED_CHECK 2
 %define LOAD_PEAK       40              ; the most LOAD_MEM was during the load step
-%define LOAD_SIZE       48
+%define LOAD_WANT       48              ; the last allocation there was no room for, or 0
+%define LOAD_SIZE       56
 %define PARTS_MAX       99              ; files a model may be stored in (parts.asm)
 
 ; --- engine interface (docs/BAREMETAL.md, "Engine interface") ---

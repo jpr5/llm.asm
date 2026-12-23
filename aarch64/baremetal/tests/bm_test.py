@@ -418,9 +418,9 @@ def cmd_load(args):
     if args.models_only:
         return fails
 
-    def refused(name, model, extra, want_line, want_exit, whole):
+    def refused(name, model, extra, want_line, want_exit, whole, mem=None):
         cfg = "mode=console\nmodel=model.bin\nthreads=1\nprompt=hello\nmax_tokens=4\n" + extra
-        m = Machine(args, cfg, 1, model)
+        m = Machine(argparse.Namespace(**{**vars(args), "mem": mem or args.mem}), cfg, 1, model)
         try:
             s = m.wait_exit()
         finally:
@@ -463,6 +463,21 @@ def cmd_load(args):
                     continue
                 fails += refused("%s: %s" % (name, line), os.path.join(os.path.dirname(args.bad), name), "",
                                  line.encode() + b"\nengine_load failed\n", b"[exit 2]", False)
+        # too little memory for the weights, then for the KV cache of a context that is asked for
+        gguf = [m for m in args.model if m.endswith(".gguf")]
+        if x86 and gguf:
+            short = b"error: not enough memory for the model\nmemory: at least "
+            fails += refused("no room for the weights: said, with the figures", gguf[0], "", short, b"engine_load failed",
+                             False, "160M")
+            with open(gguf[0], "rb") as f:
+                data = bytearray(f.read())
+            at = data.index(b"qwen3.context_length") + len(b"qwen3.context_length") + 4
+            data[at:at + 4] = (1 << 20).to_bytes(4, "little")
+            long = os.path.join(tmp, "long.gguf")
+            with open(long, "wb") as g:
+                g.write(data)
+            fails += refused("no room for the KV cache: said, with the figures", long, "ctx=1000000\n", short,
+                             b"engine_init failed", False, "256M")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     # a kernel name the engine does not know: the load step leaves the file to the engine,

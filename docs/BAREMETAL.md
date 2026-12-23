@@ -454,6 +454,10 @@ Qwen's own Qwen3-8B Q4_K_M GGUF, 5,027,783,488 bytes, in two parts, with
   image of Dec 22): `MATCH`.
 - m7g.large has next to nothing to spare: take 16 GiB (r7g.large). On x86-64
   the model does not fit in 8 GiB.
+- The x86-64 image says what is missing when a model does not fit: `error: not
+  enough memory for the model`, then `memory: at least N MiB needed, N MiB
+  there; no room for N MiB in one piece`. The weights are one allocation, and
+  the memory below and above 4 GiB are two pieces.
 - A spare copy of the ARM64 disk with one byte changed in the middle of
   `MODEL.BIN.2`, on m7g.large: `error: MODEL.BIN.2 is damaged or not in its
   place: the block at offset 4611047424 of the model does not match

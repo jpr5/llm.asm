@@ -32,7 +32,7 @@ extern cvm_probe_late
 
 section .text
 global kernel_main, plat_alloc, plat_alloc_low, plat_free, plat_mem_total, plat_exit, plat_fatal
-global cpu_regs_init, cpu_vec_on, g_gdt_ptr, g_idt_ptr, g_mem_used, tss_load
+global cpu_regs_init, cpu_vec_on, g_gdt_ptr, g_idt_ptr, g_mem_used, g_mem_want, tss_load
 
 ; ----------------------------------------------------------------------------
 ; kernel_main: entered from efi_entry right after ExitBootServices, still on
@@ -458,7 +458,8 @@ alloc_below:
 .nx:
     add     rcx, REG_SIZE
     dec     rdx
-    jmp     .r
+    jnz     .r
+    mov     [rel g_mem_want], rbx       ; no room
 .got:
     mov     dword [rel g_mem_lock], 0
     test    r13, r13
@@ -685,4 +686,5 @@ g_mem_lock:     resq 1
 g_nregions:     resq 1
 g_mem_total:    resq 1
 g_mem_used:     resq 1                  ; bytes handed out and not given back
+g_mem_want:     resq 1                  ; the last allocation there was no room for, or 0
 g_regions:      resb MAX_REGIONS * REG_SIZE

@@ -814,6 +814,8 @@ efi_load_alloc:
     mov     rax, r12
     jmp     .r
 .no:
+    shl     rbx, 12
+    mov     [rel g_load + LOAD_WANT], rbx
     xor     eax, eax
 .r: add     rsp, 56
     pop     r12

@@ -15,6 +15,7 @@
 extern tcp_cap_note
 extern net_start, http_serve, md_token, g_power_console, power_poll, power_expired
 extern kputs, kputu, kputx, kwrite, kputc, con_readline, plat_exit, plat_ncpus, plat_mem_total
+extern g_mem_used, g_mem_want
 extern boot_mark, boot_mem_mark, boot_print, k_strlen, k_atou
 extern engine_init, engine_info, engine_generate
 %ifdef ENGINE_LATE
@@ -105,6 +106,35 @@ prot_gate:
     mov     edi, 3
     jmp     plat_exit
 
+; mem_note(rdi = the allocation there was no room for, or 0): after a failed
+; start, what was missing. The weights are one allocation, and memory below and
+; above 4 GiB are two pieces.
+mem_note:
+    test    rdi, rdi
+    jz      .r
+    push    rbx
+    mov     rbx, rdi
+    KPUTS   "memory: at least "
+    mov     rdi, [rel g_mem_used]
+    add     rdi, rbx
+    call    .mib
+    KPUTS   " MiB needed, "
+    call    plat_mem_total
+    mov     rdi, rax
+    call    .mib
+    KPUTS   " MiB there; no room for "
+    lea     rdi, [rbx + 0xFFFFF]
+    shr     rdi, 20
+    call    kputu
+    KPUTS   ` MiB in one piece\n`
+    pop     rbx
+.r: ret
+.mib:                                   ; with the model's
+    add     rdi, [rel g_payload_len]
+    add     rdi, [rel g_load + LOAD_MEM]
+    shr     rdi, 20
+    jmp     kputu
+
 plat_main:
     push    rbx
     push    r12
@@ -163,6 +193,8 @@ plat_main:
     KPUTS   `model check failed\n`
     jmp     .lfx
 .lfe:
+    mov     rdi, [rel g_load + LOAD_WANT]
+    call    mem_note
     KPUTS   `engine_load failed\n`
 .lfx:
     mov     edi, 2
@@ -193,6 +225,8 @@ plat_main:
     call    boot_mark
     test    r14, r14
     jz      .info
+    mov     rdi, [rel g_mem_want]
+    call    mem_note
     KPUTS   `engine_init failed\n`
     mov     edi, 2
     call    plat_exit

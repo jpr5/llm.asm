@@ -1290,6 +1290,9 @@ _start:
 
 .err_model:
     mov     edi, 2
+    lea     rsi, [rel msg_err_mem]
+    cmp     rax, -4                     ; no room for the KV cache and buffers
+    je      .err_model_msg
     lea     rsi, [rel msg_err_model]
     cmp     rax, -5                     ; unsupported shape: model_check's own line
     jne     .err_model_msg
@@ -6170,6 +6173,7 @@ msg_err_option: db "error: unknown option: ", 0
 msg_err_operand: db "error: unexpected argument: ", 0
 msg_err_missing_value: db "error: missing value for ", 0
 msg_err_model:  db "error: failed to load .asmbin model", 10, 0
+msg_err_mem:    db "error: not enough memory for the model", 10, 0
 msg_err_prompt: db "error: empty prompt", 10, 0
 msg_err_line: db "error: chat line too long (>65535 bytes) or contains NUL", 10, 0
 msg_err_prompt_long: db "error: prompt too long: its tokens do not fit in the context or the prompt buffer (the larger of 8192 and -c)", 10, 0

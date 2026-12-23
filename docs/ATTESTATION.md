@@ -398,7 +398,7 @@ Confidential VMs are x86-64 only on all three clouds.
 | Azure | TDX: DCesv6/ECesv6 | yes: the paravisor hosts it and the TD quote names its attestation key | `azure-tdx`: vTPM quote + HCL report + TD quote | **built and run** (DC4es_v6 and DC2es_v6, westus; [below](#azure)); ECesv6 not tried |
 | Google | TDX: C3 and C4 Confidential VMs | no | `tdx`: TD quote with the measurements in REPORT_DATA | **built and run** (c3-standard-4, us-central1-a; [Intel TDX](#intel-tdx)); C4 not tried |
 | AWS | none: Graviton, not a confidential VM | no: NitroTPM is the Nitro hypervisor's | `nitrotpm`: a document signed by AWS over the PCRs and the nonce | **built and run** (c7g.large, us-east-2; [below](#aws-graviton-nitrotpm)) |
-| Google | SEV without SNP, with an RTX PRO 6000: g4-standard-48 | no: Google's virtual TPM | `google-vtpm`: vTPM quote with Google's certificate, the boot log, the GPU's report | built, tested in software; its parts seen on such a VM ([below](#google-cloud-with-an-nvidia-gpu)) |
+| Google | SEV without SNP, with an RTX PRO 6000: g4-standard-48 | no: Google's virtual TPM | `google-vtpm`: vTPM quote with Google's certificate, the boot log, the GPU's report | verified, with a signed receipt ([below](#google-cloud-with-an-nvidia-gpu)) |
 
 Why the report and not the vTPM on AWS and Google: a quote from a vTPM the
 hypervisor runs is signed by a key the cloud controls; Google's AK
@@ -701,7 +701,7 @@ instance (`module_id`, shown by the verifier); compare it with the one you start
 
 Platform `google-vtpm`, for a g4-standard-48 Confidential VM: an RTX PRO 6000 in
 confidential mode, on a machine whose memory AMD SEV encrypts. SEV, unlike SEV-SNP, signs nothing.
-**Tested in software only, not yet run on such a VM as a whole** ([Tested](#tested)).
+**Run on such a VM on December 23, 2026: the evidence and a signed receipt verified on another machine** ([Tested](#tested)).
 
 **The claim: Google says that this VM booted this, and NVIDIA says that this GPU is genuine.**
 No CPU vendor signs, so it does not protect against Google. It has the rank of
@@ -738,6 +738,9 @@ docker run … -e TIE_ATTEST=1 -e ATTEST_PLATFORM=google-vtpm \
   --device /dev/nvidiactl --device /dev/nvidia0 \
   -v /sys/kernel/security/tpm0:/sys/kernel/security/tpm0:ro --group-add 0
 ```
+
+On Google's Ubuntu 24.04 image the TPM is root's alone (mode 0600, no group), and the server then says "permission
+denied". Give it to a group first: `sudo chgrp docker /dev/tpmrm0 && sudo chmod 660 /dev/tpmrm0`, after every start of the VM.
 
 At start it measures, makes Google's key in the TPM from the template that Google keeps there, gets the
 certificates above it from the address in the certificate (Google's storage, plain HTTP; nothing is taken on
@@ -1198,7 +1201,19 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   production, no GPU report or one for another nonce, each pin; each fails, on its own line. `TestGoogleRoot`
   chains a certificate that Google gave a VM of its own to the pinned root (samples:
   `testdata/GOOGLE-SAMPLES.md`). The call for the GPU's report runs against a made-up driver, its structures compared
-  with NVIDIA's headers. **Not run**: the whole on a G4 VM.
+  with NVIDIA's headers.
+- `google-vtpm` on a g4-standard-48 Confidential VM (AMD SEV, Spot), us-east5-a, Ubuntu 24.04 (kernel
+  7.0.0-1022-gcp), driver 595.112.07, December 23, 2026, 10:12 to 10:16 am Pacific. The server ran as an ordinary user,
+  with TLS, on the CPU, with a made-up model of 40 MB. Evidence takes 0.17 s, the GPU's signature included. `tie-attest`
+  on a Mac passed all checks: Google's chain, the quote, the boot log (AMD SEV), the GPU's report, the TLS key; again
+  with PCR 4, 7, 8 and 9 pinned, again from the saved files, and once more after a restart of the server. A receipt signed in
+  exact mode verified against that evidence. Refused, each on a line of its own: the platform not named, no boot log,
+  no GPU report, another nonce, another PCR 4, and one byte changed in the quote, its signature, the GPU's
+  report, its certificates, or Google's. The server does not start without the boot log. One bit
+  changed in the boot log, at every fifth byte (10,094 places): 410 refused; the others are bytes that the verifier does not use, or
+  the entry on Secure Boot or on the command line, and then it no longer shows that entry. It never showed a false one.
+  Secure Boot was off, as on every stock image. The evidence is not in the repository, as Google's certificate in it names our
+  project and VM; its boot log is (`testdata/google-g4-ubuntu.eventlog`, checked by `TestGoogleG4Log`).
 - Not tested: `scripts/tie build FILE.gguf --attest` for a model of your
   own (the row builds above ran); Intel TDX on C4 and ECesv6, on other sizes,
   zones and regions, on a host that is not up to date, and with a kernel update between

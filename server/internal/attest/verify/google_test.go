@@ -400,3 +400,36 @@ func TestGoogleRoot(t *testing.T) {
 		t.Errorf("another root: %v", err)
 	}
 }
+
+// TestGoogleG4Log: the boot log of a real G4 (g4-standard-48, AMD SEV, Ubuntu's
+// stock image, December 23, 2026) replays to the PCRs that its TPM signed.
+func TestGoogleG4Log(t *testing.T) {
+	log, err := attest.ParseEventLog(sampleFile(t, "google-g4-ubuntu.eventlog"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for pcr, want := range map[uint32]string{
+		0:  "a0b5ff3383a1116bd7dc6df177c0c2d433b9ee1813ea958fa5d166a202cb2a85",
+		1:  "8243a5a051ebed4698215b8cd1a45d6c4e9d0742615ff47c1c564d83a74b32af",
+		2:  "3d458cfe55cc03ea1f443f1562beec8df51c75e14a9fcf9a7234a13f198e7969",
+		4:  "5b65d2d390d40a5dffb29675a90939615b25aaf164a8b493743242e6f5e84389",
+		5:  "9375bb181a553f553bb5e02180e03c887c36afd9c3b25e9bb279195d43244a97",
+		7:  "353ed445dac520bb6bffeb9f232943c00d9d3b5536a50f1958e5583956cefc76",
+		8:  "9d507ef0474d56193071b47d5b111006b65dc97267c88b7452468a69ff12c751",
+		9:  "ff97c27136abfdaa59068ef9a113307a393ef7df07de2c0ea5b5c5bf260e45e2",
+		14: "306f9d8b94f17d93dc6e7cf8f5c79d652eb4c6c4d13de2dddc24af416e13ecaf",
+	} {
+		if got := hex.EncodeToString(attest.ReplayLog(log, pcr)); got != want {
+			t.Errorf("PCR %d replays to %s, the TPM signed %s", pcr, got, want)
+		}
+	}
+	if kind, err := attest.GoogleMemoryEncryption(log); err != nil || kind != "AMD SEV" {
+		t.Errorf("memory encryption: %q, %v", kind, err)
+	}
+	if on, found := attest.SecureBoot(log); on || !found {
+		t.Errorf("Secure Boot: on %v, found %v", on, found)
+	}
+	if got := attest.KernelCommandLine(log); !strings.HasPrefix(got, "/vmlinuz-7.0.0-1022-gcp root=") {
+		t.Errorf("command line: %q", got)
+	}
+}

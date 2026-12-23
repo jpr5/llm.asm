@@ -19,3 +19,7 @@ repository has no `NOTICE` file. The samples are used by the tests only; the
 root certificate is built into `tie-attest`, and only its SHA-256 counts
 (`GoogleRootSHA256`). The names of a project and a VM in the certificates are
 those of a test of Google's.
+
+`google-g4-ubuntu.eventlog` is ours: the boot log of a g4-standard-48 Confidential VM with Ubuntu's stock
+image, December 23, 2026. It is the log alone. The rest of that evidence names our project and VM in Google's
+certificate, and is not here.

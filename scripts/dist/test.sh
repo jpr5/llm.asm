@@ -23,6 +23,8 @@
 #   smoke.sh       what is asked of each kind of row, and the retries
 #   images.sh      the site's image list from a stand-in tag list
 #   site-images.sh the list committed to a local stand-in of gh-pages
+#   check-release.sh  the description and topics on GitHub against
+#                  repository.json, and the changelog entry of a tag
 # The scripts run from a copy in a repository of its own under $TMPDIR, so
 # build/ of this tree is not touched. publish-aws.sh and raw-image.sh need
 # mtools, dosfstools and gdisk for a small raw image; without them those
@@ -218,6 +220,7 @@ cat > "$T/bin/gh" <<'EOF'
 #!/bin/sh
 echo "gh $*" >> "$STUB/calls"
 case "$1 $2" in
+"api repos/"*) [ -f "$STUB/gh.repo" ] || { echo "HTTP 503" >&2; exit 1; }; cat "$STUB/gh.repo" ;;
 "release view") [ -f "$STUB/gh.release" ] || { echo "release not found" >&2; exit 1; }; cat "$STUB/gh.release" ;;
 esac
 exit 0
@@ -1295,6 +1298,51 @@ check "prune-gcp: a pending image is left alone" calls_lack "delete tie-qwen3-0-
 check "prune-gcp: another name is left alone" out_has "left alone, name not ...-vX-Y-Z-ARCH: tie-hand-made"
 runs env KEEP=2 VERSION=0.3.0 GCP_PROJECT=p sh "$D/prune-gcp.sh"
 check "prune-gcp: the release being published is kept" out_has "keep tie-qwen3-0-6b-q8-0-v0-3-0-arm64 (the release being published)"
+
+# --- check-release.sh -------------------------------------------------------
+# live PYTHON: what GitHub answers, repository.json after a change to d
+live() {
+	python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+exec(sys.argv[2])
+json.dump({"description": d["description"], "topics": d["topics"]}, sys.stdout)' "$D/repository.json" "$1" > "$STUB/gh.repo"
+}
+cr() { runs env GH_REPO=o/r sh "$D/check-release.sh" "$@"; }
+printf '# Changelog\n\n## v0.6.0 (December 24, 2026)\n\n## v0.5.10 (December 24, 2026)\n\n- Ten.\n\n## v0.5.0\n\n- No date.\n' > "$R/CHANGELOG.md"
+reset; live 'd["topics"].reverse()'
+cr
+check "check-release: the same description and topics, in another order" rc_is 0
+cr v0.5.10
+check "check-release: a tag with an entry" rc_is 0
+cr v0.5.1
+check "check-release: a tag with no entry stops (0.5.10 is not 0.5.1)" rc_is 1
+check "check-release: and says what is missing" out_has 'no entry for v0.5.1: a line "## v0.5.1 (Month D, YYYY)"'
+cr v0.6.0
+check "check-release: an entry with nothing under it stops" rc_is 1
+cr v0.5.0
+check "check-release: an entry without a date stops" rc_is 1
+live 'd["description"] = "It'"'"'s CPU only"'
+cr
+check "check-release: another description stops" rc_is 1
+check "check-release: with the command that sets it" out_has "gh repo edit o/r --description 'TIE, "
+check "check-release: and leaves the topics alone" sh -c "! grep -q -- '-topic' '$T/out'"
+live 'd["topics"] = d["topics"][2:] + ["old-one"]'
+cr v0.5.1
+check "check-release: other topics stop" rc_is 1
+check "check-release: with the topics to add and to remove" out_has "gh repo edit o/r --add-topic [a-z0-9-]*,[a-z0-9-]* --remove-topic old-one$"
+check "check-release: both problems in one run" out_has "no entry for v0.5.1"
+check "check-release: changes nothing on GitHub" calls_lack "repo edit"
+rm "$STUB/gh.repo"
+cr
+check "check-release: no answer from GitHub stops" rc_is 1
+check "check-release: and is not taken for a difference" sh -c "! grep -q 'repo edit' '$T/out'"
+live 'pass'
+cp "$D/repository.json" "$T/repository.json"
+python3 -c 'import json, sys; json.dump({"description": "x" * 351, "topics": ["llm"]}, open(sys.argv[1], "w"))' "$D/repository.json"
+cr
+check "check-release: a description over 350 characters stops" out_has "at most 350 characters, this one has 351"
+cp "$T/repository.json" "$D/repository.json"
 
 echo "test.sh: $PASS passed, $FAILED failed"
 [ "$FAILED" -eq 0 ]

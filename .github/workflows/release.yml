@@ -76,6 +76,11 @@ name: Release images
 # (docs/DISTRIBUTION.md, "GPU containers"). Publish waits for it: the README
 # and the site run that tag with the newest release's number.
 #
+# Before anything is built, the plan job stops a tag whose version has no
+# entry in CHANGELOG.md, or while the repository's description and topics on
+# GitHub are not those of scripts/dist/repository.json
+# (scripts/dist/check-release.sh; docs/DISTRIBUTION.md, "Before the tag").
+#
 # A fork has none of the variables, so every job is skipped there.
 # The actions are pinned to commit ids; the comment beside each is its tag.
 
@@ -147,6 +152,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: No built binaries or large files in the tree
         run: sh scripts/check_tree.sh
+      # On a tag it stops the release; on a branch it is a warning
+      - name: Description and topics on GitHub, and the changelog entry
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            sh scripts/dist/check-release.sh "$GITHUB_REF_NAME" ||
+              { echo "::error::not ready to release: see this step's log (docs/DISTRIBUTION.md, \"Before the tag\")"; exit 1; }
+          else
+            sh scripts/dist/check-release.sh || echo "::warning::a release would stop here: see this step's log"
+          fi
       - name: Rows and kinds to build
         id: matrix
         env:

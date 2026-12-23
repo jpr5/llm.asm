@@ -846,6 +846,7 @@ asmllm_spec_accepted_total 39</code></pre>
 
   <h2 id="limits">Limits</h2>
   <ul class="plain">
+    <li>On a Mac with Apple silicon, <a href="/developers/#mac">the Mac download</a> runs Qwen3-4B (4-bit) on the Mac&#39;s own GPU, by name: <code>tie-serve qwen3-4b-q4_k_m</code>.  macOS 26 or newer; tested on an M5 Max so far.</li>
     <li>On a GPU: the ready-made images are of Qwen3-4B (4-bit), for NVIDIA&#39;s A10G, L4 and L40S.  Other sizes, the embedding model and the reranker build with <code>tie build --gpu</code>.  One request at a time.</li>
     <li>The default context is 2,048 tokens. Raise it with <code>CTX_LEN</code>: up to 4,096 in the released images, up to 40,960 from a GGUF file. A prompt can fill the context. A GGUF file that asks for YaRN (Unsloth&#39;s 128K files) goes to 131,072 tokens, and the engine lowers the context to what the memory holds of its KV cache (<code>CTX_LEN=auto</code>: as much as fits).</li>
     <li>The bare-metal image has no TLS and handles 8 connections at a time: keep it on a private network or behind a load balancer.</li>

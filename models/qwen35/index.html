@@ -519,6 +519,7 @@ gcloud compute firewall-rules delete tie-8080 --quiet</code></pre><button type="
 
   <h2 id="limits">Limits</h2>
   <ul class="plain">
+    <li>On a Mac with Apple silicon, <a href="/developers/#mac">the Mac download</a> runs Qwen3.5-4B (4-bit) on the Mac&#39;s own GPU, by name: <code>tie-serve qwen3.5-4b-q4_k_m</code>.  macOS 26 or newer; tested on an M5 Max so far.</li>
     <li>The bare-metal images are of Qwen3.5-4B only, for CPUs and for NVIDIA&#39;s A10G, L4 and L40S.  Other sizes build for a GPU with <code>tie build --gpu</code>.  On a GPU, one request at a time.</li>
     <li>TIE&#39;s own <code>.asmbin</code> holds 4-bit Qwen3.5 as Q4_0 only (<code>export_weights.py --quant q4_0</code>); Q4_K Qwen3.5 runs from a GGUF file.</li>
     <li>Qwen3.5-2B and 4B run from their GGUF files. Qwen3.5-9B shares the 4B&#39;s attention layout; its file hasn&#39;t been run yet.</li>

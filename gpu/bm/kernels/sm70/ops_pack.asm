@@ -138,6 +138,7 @@ pack_images:
 pack_images_end:
 
 pack_name:      db "sm70", 0
+s_not_ran:      db "exact mode was asked for (--exact, or TIE_EXACT=1), and this version's has not been checked on this kind of GPU", 10, 0
 align 4
 ; the GPU's SMs for the runtime (OC_SMS; the sm86 nvrm.o asks GSP-RM, the
 ; Volta one does not): a V100's 80; the container's engine writes the
@@ -1052,4 +1053,19 @@ pack_derive:
 %define X_NO_Q35
 %define X_QMD_VERSION 0x22                ; QMD v02_02 (encoders/qmd3.asm QMD_V02)
 %include "exact_args.inc"
+; exact mode embeds first: not on a V100 before tie-exact/0.2's rows have run on
+; one (ops_why has the reason), but under TIE_EXACT=t and in a build with
+; -DSM70_EXACT, for a test on a card or an emulator
+extern ops_why
+p_x_ran:
+%ifndef SM70_EXACT
+    test dword [rel ops_mode],PM_XTEST
+    jnz p_x_k256
+    lea rax,[rel s_not_ran]
+    mov [rel ops_why],rax
+    xor eax,eax
+    ret
+%else
+    jmp p_x_k256
+%endif
 %include "exact_code.inc"

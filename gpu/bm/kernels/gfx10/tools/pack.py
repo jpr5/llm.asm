@@ -19,9 +19,9 @@ G11 = os.path.join(os.path.dirname(G10), "gfx11")
 TABLE = """pack_table:
 ; a whole activation row to another buffer (OPA_AUX = 1: tieops' logits dump)
 GROW OP_LAST_ROW, WT_NONE, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, p_dump, 0, k_copy_kd, 0, 0, 256, 1, a_dump, 0, 0, 0
-GROW OP_EMBED,  WT_Q8_0, LP, ANY, Q3, 0, FMT_F32, PC_ANY, p_k32, 0, k_embed_kd, 0, 0, 256, 1, a_embed, 0, 0, 0
-GROW OP_EMBED,  WT_Q4_K, LP, ANY, Q3, 0, FMT_F32, PC_ANY, p_k256, 0, k_embed_kd, 0, 0, 256, 1, a_embed, 0, 0, 0
-GROW OP_EMBED,  WT_Q6_K, LP, ANY, Q3, 0, FMT_F32, PC_ANY, p_k256, 0, k_embed_kd, 0, 0, 256, 1, a_embed, 0, 0, 0
+GROW OP_EMBED,  WT_Q8_0, LP, ANY, Q3, 0, FMT_F32, PC_ANY, p_ran32, 0, k_embed_kd, 0, 0, 256, 1, a_embed, 0, 0, 0
+GROW OP_EMBED,  WT_Q4_K, LP, ANY, Q3, 0, FMT_F32, PC_ANY, p_ran256, 0, k_embed_kd, 0, 0, 256, 1, a_embed, 0, 0, 0
+GROW OP_EMBED,  WT_Q6_K, LP, ANY, Q3, 0, FMT_F32, PC_ANY, p_ran256, 0, k_embed_kd, 0, 0, 256, 1, a_embed, 0, 0, 0
 ; fast mode's element steps (gfx11's k_elt_f.inc on gfx10)
 FROW OP_NORM,   WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32, PC_ANY, p_normf, 0, k_normf_kd, 0, 32, 256, 1, a_norm, 0, 0, 0
 FROW OP_NORM,   WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_normf, 0, k_normf_kd, 0, 32, 256, 1, a_norm_q, 0, 0, 0

@@ -97,17 +97,18 @@ def main():
                  ("Granite", save("gr.gguf", gen_fam_gguf.build(rng(7), arch="granite", heads=4, kv_heads=1)), no_kernel, no_exact),
                  ("Phi-4-mini", save("phi3.gguf", gen_fam_gguf.build_phi3(rng(7))), no_volta, no_exact),
                  ("Qwen3.5", save("q35.gguf", gen_fam_gguf.build_q35(rng(7))), no_kernel, no_exact)]
-        for name, path, fast, exact in cases:
+        cases = [c + (GPU,) for c in cases] + [("Qwen3, the shipped engine", good, None, "not been checked on this kind of GPU", GPU + "-shipped")]
+        for name, path, fast, exact, gpu in cases:
             for mode, why in (("--fast", fast), ("--exact", exact)):
                 if why is None:
                     continue
                 what = "%s, %s mode" % (name, mode[2:])
-                r = subprocess.run([GPU, "-m", path, "-c", "auto", "-t", "1", mode, "--worker"], cwd=td, stdin=subprocess.DEVNULL,
+                r = subprocess.run([gpu, "-m", path, "-c", "auto", "-t", "1", mode, "--worker"], cwd=td, stdin=subprocess.DEVNULL,
                                    capture_output=True, text=True, errors="replace", timeout=120)
                 last = r.stderr.rstrip("\n").split("\n")[-1]
                 check("%s: does not start" % what, r.returncode == REFUSED and why in last, "%d: %s" % (r.returncode, last))
                 if a.server:
-                    env = dict(os.environ, LISTEN="127.0.0.1:0", MODEL_PATH=path, ENGINE_PATH=GPU, ENGINE_ARGS=mode, CTX_LEN="auto", SLOTS="1", WORKERS="1")
+                    env = dict(os.environ, LISTEN="127.0.0.1:0", MODEL_PATH=path, ENGINE_PATH=gpu, ENGINE_ARGS=mode, CTX_LEN="auto", SLOTS="1", WORKERS="1")
                     r = subprocess.run([a.server], env=env, cwd=td, capture_output=True, text=True, errors="replace", timeout=120)
                     end = r.stderr.rstrip("\n").split("\n")[-1]
                     check("%s: the server stops" % what, r.returncode == 1 and why in end and "restarting" not in r.stderr, "%d" % r.returncode)

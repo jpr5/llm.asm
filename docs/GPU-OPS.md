@@ -630,6 +630,10 @@ Greedy tokens alone are a weak check: before `XG8_I2F` every generated step's
 logits were wrong, and three of those six answers were the CPU's all the same. `TIE_DUMP_STEPS` is not usable on sm70 past
 position 64: from there the dump changes the run (without it the run is right).
 
+All that was tie-exact/0.1. 0.2's rows have run on the emulator only, so exact
+mode is refused on a V100, with the reason (`p_x_ran`), but under `TIE_EXACT=t`
+and in a build with `SM70_EXACT=1`, which a test on a card needs.
+
 The pack's attention kernels read heads of 128 values and no q, k, v biases:
 `p_rope_plain` refuses a model with others, so Qwen2 files and 64-wide heads
 find no row and do not start. The same objects also link as a blob (`build/gpu/ops_sm70/tops.blob`),
@@ -778,7 +782,9 @@ kernels are written in NASM: nothing from LLVM or C is in the build.
 
 The rows are `PM_FAST | PM_EXACT` (`GROW`): on the V710 through TIE's own driver
 they gave the CPU engine's exact logits byte for byte ("On the GPU"
-below), so `TIE_EXACT=1` takes them, as sm86's after their promotion. Fast mode differs from exact only in the KV
+below) with tie-exact/0.1. 0.2's have run on the emulator only, so the embedding
+rows' predicate (`p_ran32`, `p_ran256`) refuses exact mode with a reason, but
+under `TIE_EXACT=t` and in a build with `GFX_EXACT=1` (gfx10 and gfx12 too). Fast mode differs from exact only in the KV
 cache (fp16) and in the prompt rows: exact mode's prompts read the Q8_0
 rows `pack_derive_alt` made (Q6_K matrices; Q4_K q/k beside a Q6_K v),
 fast mode the file's, with the one fast-only row (`FROW`): the Q6_K

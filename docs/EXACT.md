@@ -476,7 +476,7 @@ After a new version: `answers.py record` with one engine, `answers.py run --add`
 
 | family | CPU | NVIDIA | AMD | Apple GPU | references | model: engines that gave answers; or what to record |
 | --- | --- | --- | --- | --- | --- | --- |
-| Qwen3 | yes | yes | yes (V710) | yes | covered | qwen3-0.6b-q4_k_m: arm64, nvidia, x86-64; qwen3-0.6b-q8_0: arm64, nvidia, x86-64; qwen3-4b-q4_k_m: arm64, nvidia, x86-64 |
+| Qwen3 | yes | yes | not in 0.2 yet | yes | covered | qwen3-0.6b-q4_k_m: arm64, nvidia, x86-64; qwen3-0.6b-q8_0: arm64, nvidia, x86-64; qwen3-4b-q4_k_m: arm64, nvidia, x86-64 |
 | Qwen3.5 | yes | yes | no | yes | covered | qwen3.5-0.8b-q4_k_m: arm64, nvidia, x86-64; qwen3.5-4b-q4_k_m: arm64, nvidia, x86-64 |
 | Qwen3-Embedding | yes | yes | no | no | covered | qwen3-embedding-0.6b-q8_0: arm64, nvidia, x86-64 |
 | Qwen3-Reranker | yes | yes | no | no | covered | qwen3-reranker-0.6b-q8_0: arm64, nvidia, x86-64 |
@@ -502,6 +502,7 @@ After a new version: `answers.py record` with one engine, `answers.py run --add`
 What the table does not say:
 
 - **NVIDIA.** The dense rows other than Qwen3.5's take attention heads of 128 or 64 values and rows of a multiple of 128 values, so SmolLM2-135M and 360M do not start there. The mixtures of experts start in exact mode on the GPUs their logits were compared on, the A10G, the L4 and the L40S, with Qwen3-30B-A3B and Qwen3.5-35B-A3B (Qwen3.6's file has not run there); others refuse it. Qwen4 has no exact rows: the engine refuses to start in exact mode, "no kernel for an op". Blackwell refuses exact mode for every model ([GPU-OPS.md](GPU-OPS.md#the-sm120-build-blackwell)).
+- **Tesla V100 and AMD Radeon PRO V710.** Both ran Qwen3 Q4_K_M in exact mode with 0.1, and gave the CPU's bytes. Their kernels for 0.2 have run only in an emulator, where they pass, and not on a card. Until they have, the engine refuses exact mode there and says so; fast mode is not affected. The same holds for the AMD kernels no card has run at all (RDNA2, RDNA4).
 - **Equal logits.** The smaller token id wins (`argmax` above). On NVIDIA, releases before 0.8.4 can take the larger of two that are a multiple of 65,536 apart. No request here is known to have such a tie, so they do not test it.
 - **Real files compared in other ways.** For larger models [VERIFICATION.md](VERIFICATION.md) has hashes of logits and text that ARM64 and x86-64 machines gave alike. They are evidence that the arithmetic agrees, but not in this form.
 

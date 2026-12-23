@@ -11,7 +11,7 @@ default rel
 
 %include "ops.inc"
 
-extern ops_qmd, enc_kernel_va, enc_slot, ops_ctx, ops_mode, ops_many, t_find, fam_alloc
+extern ops_why, ops_qmd, enc_kernel_va, enc_slot, ops_ctx, ops_mode, ops_many, t_find, fam_alloc
 
 global pack_table, pack_table_end, pack_layouts, pack_layouts_end
 global pack_images, pack_images_end, pack_name, pack_bpad
@@ -64,9 +64,9 @@ align 8
 pack_table:
 ; a whole activation row to another buffer (OPA_AUX = 1: tieops' logits dump)
 GROW OP_LAST_ROW, WT_NONE, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, p_dump, 0, k_copy_kd, 0, 0, 256, 1, a_dump, 0, 0, 0
-GROW OP_EMBED,  WT_Q8_0, LP, ANY, Q3, 0, FMT_F32, PC_ANY, p_k32, 0, k_embed_kd, 0, 0, 256, 1, a_embed, 0, 0, 0
-GROW OP_EMBED,  WT_Q4_K, LP, ANY, Q3, 0, FMT_F32, PC_ANY, p_k256, 0, k_embed_kd, 0, 0, 256, 1, a_embed, 0, 0, 0
-GROW OP_EMBED,  WT_Q6_K, LP, ANY, Q3, 0, FMT_F32, PC_ANY, p_k256, 0, k_embed_kd, 0, 0, 256, 1, a_embed, 0, 0, 0
+GROW OP_EMBED,  WT_Q8_0, LP, ANY, Q3, 0, FMT_F32, PC_ANY, p_ran32, 0, k_embed_kd, 0, 0, 256, 1, a_embed, 0, 0, 0
+GROW OP_EMBED,  WT_Q4_K, LP, ANY, Q3, 0, FMT_F32, PC_ANY, p_ran256, 0, k_embed_kd, 0, 0, 256, 1, a_embed, 0, 0, 0
+GROW OP_EMBED,  WT_Q6_K, LP, ANY, Q3, 0, FMT_F32, PC_ANY, p_ran256, 0, k_embed_kd, 0, 0, 256, 1, a_embed, 0, 0, 0
 ; fast mode's element steps (gfx11's k_elt_f.inc on gfx10)
 FROW OP_NORM,   WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32, PC_ANY, p_normf, 0, k_normf_kd, 0, 32, 256, 1, a_norm, 0, 0, 0
 FROW OP_NORM,   WT_NONE, LA, ANY, Q3, FMT_F32, FMT_F32|FMT_Q8E, PC_ANY, p_normf, 0, k_normf_kd, 0, 32, 256, 1, a_norm_q, 0, 0, 0
@@ -129,6 +129,7 @@ pack_images:
 pack_images_end:
 
 pack_name:      db "gfx12", 0
+s_not_ran:      db "exact mode was asked for (--exact, or TIE_EXACT=1), and this version's has not been checked on this kind of GPU", 10, 0
 align 4
 pack_hold_ops:  dd (1 << OP_NORM) | (1 << OP_SWIGLU)
 
@@ -673,6 +674,32 @@ p_dump:
     cmp dword [rdi+OPA_AUX],1
     sete al
     ret
+; Exact mode's bytes under 2^-64 changed with tie-exact/0.2, and those kernels
+; have run on the emulator only: every program embeds first, so exact mode is
+; refused there (ops_why has the reason). TIE_EXACT=t takes the rows all the
+; same, and so does a build with -DGFX_EXACT, for a test on a card
+p_ran32:
+    call x_ran_here
+    jnz p_k32
+    ret
+p_ran256:
+    call x_ran_here
+    jnz p_k256
+    ret
+x_ran_here:                             ; ZF clear: go on; else eax 0
+%ifndef GFX_EXACT
+    test dword [rel ops_mode],PM_EXACT
+    jz .ok
+    test dword [rel ops_mode],PM_XTEST
+    jnz .ok
+    lea rax,[rel s_not_ran]
+    mov [rel ops_why],rax
+    xor eax,eax
+    ret
+.ok:
+%endif
+    or eax,1
+    ret
 p_k32:
     xor eax,eax
     test dword [rdi+OPA_K],31
@@ -792,7 +819,7 @@ p_att:
     cmp ecx,128
     jne .r
 .rot:
-    test dword [rdi+ATA_FLAGS],ATF_BIAS | ATF_QGATE | ATF_GATE
+    test dword [rdi+ATA_FLAGS],ATF_BIAS | ATF_QGATE | ATF_GATE | ATF_PAIRS
     jnz .r
     mov ecx,[rdi+ATA_NKV]
     test ecx,ecx

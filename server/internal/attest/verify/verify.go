@@ -83,6 +83,8 @@ type Expect struct {
 	roots map[string][]*trust.AMDRootCerts
 	// nitroRoots replaces AWS's Nitro root (tests).
 	nitroRoots *x509.CertPool
+	// nvidiaRoots replaces NVIDIA's device root (tests).
+	nvidiaRoots *x509.CertPool
 }
 
 // fresh is what a report over the nonce is.
@@ -200,6 +202,13 @@ func pemBlocks(s string) []*x509.Certificate {
 // Verify checks evidence against exp. Every check is listed in the result;
 // OK() is false if any failed.
 func Verify(ev *attest.Evidence, exp Expect) *Result {
+	r := verifyMachine(ev, exp)
+	verifyGPU(r, ev, exp)
+	return r
+}
+
+// verifyMachine: all but the GPU report.
+func verifyMachine(ev *attest.Evidence, exp Expect) *Result {
 	r := &Result{}
 	if !r.add(ev.Schema == attest.Schema, "schema %s", ev.Schema) {
 		return r

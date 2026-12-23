@@ -5,10 +5,13 @@
 //	tie-attest verify --url URL [--token T] [--manifest BUILD.JSON] [--insecure-tls] [--save DIR] [expectations]
 //	tie-attest offline --evidence FILE --nonce HEX [--tls-key HEX] [--at TIME] [expectations]
 //	tie-attest receipt --receipt FILE --evidence DIR [--request FILE] [--at DATE] [expectations]
+//	tie-attest gpu --report FILE [--nonce HEX] [--at TIME] [--json]
 //
 // receipt checks a signed receipt, or the whole answer that carried it,
 // against evidence saved from the server start that made it (verify --save
 // DIR, or the evidence file itself), offline.
+//
+// gpu checks a report signed by an NVIDIA GPU, on its own (gpu.go).
 //
 // Over https the server's measured TLS key must be the key of the
 // connection the evidence came over. Expectations: --engine-sha256 H,
@@ -127,7 +130,7 @@ func (c *common) expect(nonce []byte) (verify.Expect, error) {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: tie-attest verify --url URL [options] | tie-attest offline --evidence FILE --nonce HEX [options] | "+
-		"tie-attest receipt --receipt FILE --evidence DIR [options]")
+		"tie-attest receipt --receipt FILE --evidence DIR [options] | tie-attest gpu --report FILE [--nonce HEX]")
 	os.Exit(2)
 }
 
@@ -144,6 +147,8 @@ func main() {
 		ok, err = cmdOffline(os.Args[2:])
 	case "receipt":
 		ok, err = cmdReceipt(os.Args[2:])
+	case "gpu":
+		ok, err = cmdGPU(os.Args[2:])
 	default:
 		usage()
 	}

@@ -203,6 +203,12 @@ func TestTDXSim(t *testing.T) {
 		hasCheck(t, r, "warn", "MRTD) "+tdxMRTD+" not pinned")
 		hasCheck(t, r, "info", "RTMR2 "+tdxRTMR+" not pinned")
 	})
+	t.Run("RTMRs pinned without MRTD", func(t *testing.T) {
+		e := exp
+		e.TDXMeasurements = nil // the RTMR's value is right
+		onlyFail(t, Verify(ev, e), "RTMRs pinned without the launch measurement (MRTD)")
+		onlyFail(t, Verify(ev, e), "--tdx-measurement "+tdxMRTD)
+	})
 	// each is wrong in one way only and must fail on exactly that
 	with := func(change func(*Expect)) Expect {
 		e := exp

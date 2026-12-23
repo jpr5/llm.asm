@@ -28,7 +28,7 @@ type tdxFlags struct {
 
 func (t *tdxFlags) flags(fs *flag.FlagSet) {
 	fs.Var(&t.mrtds, "tdx-measurement", "accepted Intel TDX launch measurement (MRTD), hex (repeatable); without it only the ones TIE has seen pass on Azure, elsewhere a warning")
-	fs.Var(&t.rtmrs, "rtmr", "Intel TDX: pinned RTMR value N=HEX (repeatable)")
+	fs.Var(&t.rtmrs, "rtmr", "Intel TDX: pinned RTMR value N=HEX (repeatable); on Google Cloud it needs --tdx-measurement too")
 	fs.StringVar(&t.collateral, "collateral", "", "Intel TDX: collateral that verify --fetch-certs --save kept (default: "+collateralFile+" beside saved evidence)")
 }
 

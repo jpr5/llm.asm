@@ -246,7 +246,8 @@ cannot show fails the check, with a line that says why. `--pcr` needs a TPM
 quote that covers the PCR (Azure: 0-7 and the measurement PCR; `sev-snp` has
 none); `--efi`, `--image-digest` and `--config` need evidence from the
 [bare-metal image](#the-bare-metal-image); `--snp-measurement` needs an SEV-SNP
-report; `--tdx-measurement` and `--rtmr` need a TD quote (`tdx`, `azure-tdx`).
+report; `--tdx-measurement` and `--rtmr` need a TD quote (`tdx`, `azure-tdx`), and
+on `tdx` `--rtmr` needs [`--tdx-measurement`](#what-an-unknown-launch-measurement-leaves-open) beside it.
 
 ### Azure's launch measurements
 
@@ -285,11 +286,17 @@ or Intel over what that firmware says. What that is worth to them:
 | platform | what they can fake | what pinning the launch measurement adds |
 |---|---|---|
 | `azure-sev-snp`, `azure-tdx` | everything the vTPM says: the runtime data names a key of theirs, which signs any PCR values, those you pinned with `--pcr` included, and any measurements | the vTPM is Azure's: PCRs 0-7 are what booted, and PCR 15 can't be set back |
-| `tdx` (Google Cloud) | any measurements (engine, server, manifest, model, TLS and receipt key): REPORT_DATA is what the VM's software asks for. And any RTMRs, those you pinned with `--rtmr` included: they start at zero, and their firmware can extend them just as Google's would. **`--rtmr` proves nothing without `--tdx-measurement`** | with the RTMRs pinned too, they are what booted |
+| `tdx` (Google Cloud) | any measurements (engine, server, manifest, model, TLS and receipt key): REPORT_DATA is what the VM's software asks for. And any RTMRs, those you pinned with `--rtmr` included: they start at zero, and their firmware can extend them just as Google's would. So `--rtmr` without `--tdx-measurement` fails | with the RTMRs pinned too, they are what booted |
 | `sev-snp` (AWS, Google Cloud) | any measurements, for the same reason. There is no boot chain to fake: the evidence has none | the cloud's firmware started the VM. That firmware boots any disk, and nothing records which, so root in another VM on the same cloud can still fake the measurements |
 
-On `tdx` and `sev-snp` the verifier only warns about a launch measurement that is
-not pinned. What holds without it: a genuine chip signed for your nonce, debugging
+On `tdx`, live and with `--receipt`, RTMRs pinned without MRTD fail the check, and the
+line gives the MRTD and the option to pin it. Read it on a VM of your own on Google
+Cloud, not on the server you are checking. On `azure-tdx` a pinned RTMR needs no
+`--tdx-measurement` beside it: there MRTD is checked anyway, and one on the list is a
+paravisor TIE saw on Azure, so the RTMRs under it are what that paravisor left in them
+(zeros so far; the PCRs are the ones worth pinning).
+
+With nothing pinned, `tdx` and `sev-snp` pass with a warning. What holds without it: a genuine chip signed for your nonce, debugging
 is off, and the measurements and the TLS key are what the VM that asked put there.
 
 The pin is not the whole answer on any of them: root in a genuine VM can also
@@ -471,7 +478,7 @@ key ([below](#azure)).
 | the TDX module is Intel's and not a debug one | yes | also against Intel's current statement |
 | the TD's debug attribute: a TD in debug mode is refused, its host can read its memory | yes | yes |
 | nonce and measurements in REPORT_DATA | yes | yes |
-| MRTD (`--tdx-measurement`) and the RTMRs (`--rtmr N=HEX`) | when pinned. Not pinned: on Azure MRTD must be [one TIE has seen there](#azures-launch-measurements), on Google Cloud a warning; the RTMRs are listed | the same |
+| MRTD (`--tdx-measurement`) and the RTMRs (`--rtmr N=HEX`) | when pinned. Not pinned: on Azure MRTD must be [one TIE has seen there](#azures-launch-measurements), on Google Cloud a warning, and a failure if RTMRs are pinned without it; the RTMRs are listed | the same |
 | **TCB status**: are the platform's firmware, the TDX module and the quoting enclave up to date | **no**: the line `TCB status NOT checked` says so, as a warning | yes; anything but `UpToDate` fails, and so does no answer from Intel |
 | **revocation** of the platform's certificates | **no**, the same warning | yes, against Intel's lists |
 
@@ -487,7 +494,7 @@ older answer that still checks out could hide a newer one.
 
 ```bash
 scripts/tie verify --attest https://HOST:8443 --token "$TOKEN" --manifest BUILD.JSON \
-    --insecure-tls --fetch-certs --save DIR [--tdx-measurement HEX] [--rtmr N=HEX]
+    --insecure-tls --fetch-certs --save DIR [--tdx-measurement HEX [--rtmr N=HEX]]
 ```
 
 On Google Cloud, unlike `sev-snp`, the hardware records the boot chain: Google measures the
@@ -806,6 +813,10 @@ server, through the VM's vTPM, with no hashing or signing code of its own
   recorded there, container and bare metal, AMD and Intel, live and with a
   receipt: pinned right, pinned wrong, not pinned and on the list, not pinned and
   not on it. AWS's and Google Cloud's recordings still pass with the warning.
+- RTMRs pinned without MRTD (`TestCloudTDX`), on the evidence recorded on Google
+  Cloud, live and with a receipt: right or wrong values fail; with MRTD pinned
+  too, or no RTMR pinned, it passes. On Azure's a right RTMR passes with an MRTD on
+  the list and a wrong one fails.
 - The `sev-snp` path (`go test -tags attest ./internal/...`), against
   go-sev-guest's test-only AMD signer (its own ARK, ASK, ASVK, VCEK and
   VLEK as roots), with `attest.OpenSNP` asking a fake guest for reports:

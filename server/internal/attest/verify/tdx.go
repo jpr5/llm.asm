@@ -202,6 +202,11 @@ func verifyTDQuote(r *Result, p *attest.Platform, exp Expect) []byte {
 
 	// 2. The boot chain: MRTD and the RTMRs mean something only when pinned.
 	checkLaunch(r, p.Type, hex.EncodeToString(td.GetMrTd()), exp.TDXMeasurements)
+	if p.Type == attest.PlatformTDX && len(exp.RTMRs) > 0 && len(exp.TDXMeasurements) == 0 {
+		// on azure-tdx MRTD is always checked, by a pin or by SeenOnAzure
+		r.add(false, "RTMRs pinned without the launch measurement (MRTD): firmware of somebody else's can put any values in them, so they count only together with it. "+
+			"Once you trust it: --tdx-measurement %x", td.GetMrTd())
+	}
 	rtmrs := td.GetRtmrs()
 	for i, v := range rtmrs {
 		if _, ok := exp.RTMRs[i]; !ok {
@@ -254,6 +259,8 @@ type tdxPins struct {
 	// a TDX guest. Empty: as SNPMeasurements.
 	TDXMeasurements []string
 	// RTMRs: pinned values of a TDX guest's runtime registers (index -> hex).
+	// On platform tdx they need TDXMeasurements too: the firmware that MRTD
+	// measures is what fills them.
 	RTMRs map[int]string
 	// TDXCollateral: Intel's collateral for the quote's platform. nil: the
 	// TCB status and revocation are not checked, and a warning says so.

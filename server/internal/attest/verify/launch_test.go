@@ -74,6 +74,13 @@ func TestAzureLaunchMeasurement(t *testing.T) {
 				fails(r)
 				hasCheck(t, r, "ok", c.value+" is an accepted one")
 				fails(check(other), "is an accepted one") // on the list, but not what the client asked for
+				if c.name == "azure-tdx" {                // a pinned RTMR counts with a listed MRTD, since that is checked
+					for rtmr, want := range map[string][]string{strings.Repeat("00", 48): nil, other: {"RTMR2 equals"}} {
+						e := Expect{Nonce: nonce, Now: c.at}
+						e.RTMRs = map[int]string{2: rtmr}
+						fails(Verify(ev, e), want...)
+					}
+				}
 
 				SeenOnAzure = nil
 				fails(check(""), c.option+c.value) // the line gives the option to pin it

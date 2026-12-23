@@ -62,6 +62,43 @@ func TestCloudTDX(t *testing.T) {
 		}
 		hasCheck(t, r, "warn", "TCB status NOT checked")
 	})
+	t.Run("pins", func(t *testing.T) { // live and with a receipt
+		answer := read("answer.json")
+		for _, c := range []struct {
+			what  string
+			mrtd  []string
+			rtmrs map[int]string
+			fails []string
+		}{
+			{"both", exp.TDXMeasurements, exp.RTMRs, nil},
+			{"MRTD alone", exp.TDXMeasurements, nil, nil},
+			{"nothing", nil, nil, nil}, // a warning
+			{"RTMRs alone, all right", nil, exp.RTMRs, []string{"RTMRs pinned without the launch measurement (MRTD)"}},
+			{"one RTMR alone, right", nil, map[int]string{2: gcpRTMR2}, []string{"--tdx-measurement " + gcpMRTD}},
+			{"one RTMR alone, wrong", nil, map[int]string{2: gcpRTMR0}, []string{"RTMRs pinned without", "RTMR2 equals"}},
+		} {
+			for how, check := range map[string]func(Expect) *Result{
+				"live":    func(e Expect) *Result { return Verify(first, e) },
+				"receipt": func(e Expect) *Result { return VerifyReceipt(answer, nil, first, e) },
+			} {
+				e := live
+				if how == "receipt" {
+					e = exp
+				}
+				e.TDXMeasurements, e.RTMRs = c.mrtd, c.rtmrs
+				got := failedChecks(check(e))
+				if len(got) != len(c.fails) {
+					t.Errorf("%s, %s: want %q, failed: %q", c.what, how, c.fails, got)
+					continue
+				}
+				for i, w := range c.fails {
+					if !strings.Contains(got[i], w) {
+						t.Errorf("%s, %s: want %q, failed: %q", c.what, how, c.fails, got)
+					}
+				}
+			}
+		}
+	})
 	t.Run("another nonce", func(t *testing.T) {
 		e := live
 		e.Nonce = make([]byte, 32)

@@ -1830,7 +1830,9 @@ def main(argv):
     v.add_argument("--tdx-measurement", action="append",
                    help="with --attest or --receipt: an accepted Intel TDX launch measurement (MRTD). "
                         "Without it, on Azure only the ones TIE has seen there pass; on Google Cloud a warning")
-    v.add_argument("--rtmr", action="append", metavar="N=HEX", help="with --attest or --receipt: an Intel TDX RTMR's value")
+    v.add_argument("--rtmr", action="append", metavar="N=HEX",
+                   help="with --attest or --receipt: an Intel TDX RTMR's value. On Google Cloud only together with --tdx-measurement: "
+                        "without it the RTMRs can hold anything, and the check fails")
     v.add_argument("--fetch-certs", action="store_true",
                    help="with --attest or --receipt: fetch what the evidence lacks from the CPU vendor (AMD: the chip's "
                         "certificate; Intel TDX: the collateral that gives the TCB status)")

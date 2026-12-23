@@ -30,6 +30,7 @@ func TestPinsNeverIgnored(t *testing.T) {
 	fake := newFakeTDX()
 	tdx := Expect{Now: tdxDay}
 	tdx.tdxRoots = fake.expect().tdxRoots
+	tdx.TDXMeasurements = []string{tdxMRTD} // an RTMR counts only with it (TestCloudTDX)
 	recording := func(name string) func(*testing.T) (*attest.Evidence, []byte) {
 		return func(t *testing.T) (*attest.Evidence, []byte) { return load(t, name) }
 	}

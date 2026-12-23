@@ -686,7 +686,8 @@ class Page
     fam = "tie-#{row}-amd64-nvidia-ad10x".tr('._', '--')
     same = [
       "One request at a time; the rest wait in a queue. Chat only: `response_format`, `/v1/decide`, `/v1/embeddings` and `/v1/rerank` are for the CPU images.",
-      "It runs in fast mode: the same request gives the same answer each time, but a long answer can differ from the CPU images' exact mode.",
+      "It starts in fast mode: the same request gives the same answer each time, but a long answer can differ from the CPU images' exact mode. For exact mode, from v0.8.3 on, add a line `TIE_EXACT=1` to `ud.txt`: the answers are then the CPU images', byte for byte.",
+      g['exact_note'] || abort("#{row}: the GPU recipes need exact_note"),
       "The image carries NVIDIA's signed GPU firmware, unmodified, under NVIDIA's licence (on the image as `/NVIDIA/LICENSE.txt`). There is no NVIDIA driver and no CUDA.",
       "The image has no TLS: keep it private, or behind a load balancer that terminates TLS. There is no SSH and no shell."
     ]
@@ -722,7 +723,8 @@ class Page
         'gotchas' => [
           "Your project needs GPU quota: `GPUS_ALL_REGIONS` and `NVIDIA_L4_GPUS`, 1 each.",
           "L4 machines are often sold out in a zone. On `ZONE_RESOURCE_POOL_EXHAUSTED`, or \"does not have enough resources available\", try another zone.",
-          "We booted this image on a g2-standard-4 with no external address, through an IAP tunnel; it was ready in about 30 seconds. The command here uses an external address instead."
+          "We booted this image on a g2-standard-4 with no external address, through an IAP tunnel; it was ready in about 30 seconds. The command here uses an external address instead.",
+          "Exact mode is checked on AWS, on the A10G, L4 and L40S. We have not run it on Google Cloud, where the image is the same."
         ] + same,
         'teardown' => "gcloud compute instances delete tie --zone us-central1-a --quiet\n" \
                       'gcloud compute firewall-rules delete tie-8080 --quiet'

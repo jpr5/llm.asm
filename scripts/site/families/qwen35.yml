@@ -78,6 +78,7 @@ gpu:
   label: Qwen3.5-4B (4-bit)
   g5_status: tested   # both as printed, v0.8.2, Dec 22
   g6_status: tested
+  exact_note: "Exact mode is slower: on an A10G it reads 512 tokens in 0.18 s (0.08 in fast mode) and writes 128 in 1.7 s (0.9). It also needs about the size of the weights again in GPU memory, so the longest context can be shorter."
 container:
   image: server-qwen3.5-2b-q8_0
   image_size: about 2 GB

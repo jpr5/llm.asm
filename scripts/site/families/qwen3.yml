@@ -151,6 +151,7 @@ gpu:
   label: Qwen3-4B (4-bit)
   g5_status: tested   # as printed, v0.8.2, Dec 22
   g6_status: tested
+  exact_note: "Exact mode is slower, most of all on long prompts. On an A10G it reads 512 tokens in 0.17 s (0.07 in fast mode) and 4,096 in 5.0 s (0.8)."
 container:
   image: server-qwen3-0.6b-q8_0
   image_size: the model plus a few MB

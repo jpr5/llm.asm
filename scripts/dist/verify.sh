@@ -75,13 +75,21 @@ TMPD=$(mktemp -d "${TMPDIR:-/tmp}/verify.XXXXXX")
 trap 'rm -rf "${TMPD:?}"' EXIT
 
 # not_yet FILE: does cosign's error output say only that nothing is there
-# (yet)? Messages of cosign 2.x (pkg/cosign/verify.go): "no signatures found"
-# for no .sig manifest; "no matching attestations: " with no reason after it
-# for no .att manifest (with a reason it is one that did not verify);
-# "image tag not found" for a digest the registry does not know.
+# (yet)? cosign 3 finds a signature or attestation of its own format as a
+# referrer of the image and one of cosign 2's by its tag (.sig, .att):
+#   "no signatures found"                 neither
+#   "no matching attestations: "          neither, with no reason after it (with
+#                                         a reason it is one that did not verify)
+#   "none of the attestations matched the predicate type: T, found: S", S only
+#   cosign's own type for a signature     the signature is there and verified,
+#                                         the attestation is not there
+#   "no matching signatures exist"        the other way round
+#   "image tag not found"                 the registry does not know the digest
+SIGNED=https://sigstore.dev/cosign/sign/v1
 not_yet() {
-	grep -q 'no signatures found' "$1" && return 0
+	grep -q 'no signatures found\|no matching signatures exist' "$1" && return 0
 	grep -q 'no matching attestations: *$' "$1" && return 0
+	grep -q "none of the attestations matched the predicate type: .*, found: $SIGNED\(,$SIGNED\)*\$" "$1" && return 0
 	grep -q 'image tag not found\|MANIFEST_UNKNOWN' "$1" && return 0
 	grep -qi 'status code 5[0-9][0-9]\|status code 429\|TOOMANYREQUESTS\|i/o timeout\|TLS handshake timeout\|connection reset by peer' "$1" && return 0
 	return 1

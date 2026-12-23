@@ -38,9 +38,9 @@ else
 		die "keyless signing needs the OIDC token of a GitHub Actions run (permissions: id-token: write); set COSIGN_KEY for a key, or KEYLESS_INTERACTIVE=1"
 	fi
 fi
-# shellcheck disable=SC2086
-run cosign sign --yes $KEYARGS $REFS
 for R in $REFS; do
 	# shellcheck disable=SC2086
-	run cosign attest --yes $KEYARGS --type "$ATTEST_TYPE" --predicate "$PRED" "$R"
+	retry cosign sign --yes $KEYARGS "$R"
+	# shellcheck disable=SC2086
+	retry cosign attest --yes $KEYARGS --type "$ATTEST_TYPE" --predicate "$PRED" "$R"
 done

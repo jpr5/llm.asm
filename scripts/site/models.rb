@@ -16,7 +16,7 @@ require 'fileutils'
 
 DATA = File.join(__dir__, 'families')
 # Sigstore's own cosign image, for checking our images with Docker alone.
-COSIGN_IMAGE = 'ghcr.io/sigstore/cosign/cosign:v3.1.6'
+COSIGN_IMAGE = 'ghcr.io/sigstore/cosign/cosign:v3.1.7'
 # The Helm chart's per-model presets (memory, download), for the Kubernetes recipe.
 CHART_VALUES = File.expand_path('../../deploy/helm/tie/values.yaml', __dir__)
 CHART_PRESETS = YAML.load_file(CHART_VALUES)['presets']

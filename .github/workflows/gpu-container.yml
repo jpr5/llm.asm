@@ -120,8 +120,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - name: cosign (pinned by its sha256)
         if: inputs.push && github.ref_type == 'tag'
+        run: sh scripts/ci/cosign.sh
 
       - name: Log in to ghcr.io
         if: inputs.push && github.ref_type == 'tag'
@@ -199,7 +200,7 @@ jobs:
             docker push "$REF"
             DIGEST=$(docker image inspect --format '{{join .RepoDigests "\n"}}' "$REF" | grep "^ghcr.io/$OWNER/$IMAGE_NAME@" | head -1)
           fi
-          [ "$SIGNED" = true ] || cosign sign --yes "$DIGEST"
+          [ "$SIGNED" = true ] || sh scripts/ci/retry.sh cosign sign --yes "$DIGEST"
           cosign verify "$DIGEST" --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             --certificate-identity "$SOURCE_URL/.github/workflows/gpu-container.yml@$GITHUB_REF" > /dev/null
           echo "### $REF"$'\n'"$DIGEST" >> "$GITHUB_STEP_SUMMARY"

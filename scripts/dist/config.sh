@@ -43,6 +43,11 @@ q() {
 run() {
 	if [ -n "$DRY_RUN" ]; then printf '+ %s\n' "$(q "$@")"; else "$@"; fi
 }
+# retry CMD...: run it again when it fails (scripts/ci/retry.sh): for a
+# transfer or a registry call that may safely run twice
+retry() {
+	if [ -n "$DRY_RUN" ]; then run "$@"; else sh "$REPO/scripts/ci/retry.sh" "$@"; fi
+}
 # have TOOL: is it on the PATH (under --dry-run a missing tool is only reported)
 need_tool() {
 	command -v "$1" >/dev/null 2>&1 && return 0

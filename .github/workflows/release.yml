@@ -310,7 +310,8 @@ jobs:
       - name: Registry on this runner (dry run)
         if: needs.plan.outputs.dry == 'true'
         run: docker run -d --name registry -p 127.0.0.1:80:5000 registry:2
-      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - name: cosign (pinned by its sha256)
+        run: sh scripts/ci/cosign.sh
       - uses: imjasonh/setup-crane@31b88efe9de28ae0ffa220711af4b60be9435f6e # v0.4
 
       - name: Log in to ghcr.io
@@ -646,8 +647,12 @@ jobs:
     env:
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
-      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - name: cosign (pinned by its sha256)
+        run: sh scripts/ci/cosign.sh
       - uses: imjasonh/setup-crane@31b88efe9de28ae0ffa220711af4b60be9435f6e # v0.4
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -695,7 +700,7 @@ jobs:
             REFS="$REFS $M@$DIGEST"
           done
           # shellcheck disable=SC2086
-          cosign sign --yes $REFS
+          sh scripts/ci/retry.sh cosign sign --yes $REFS
           for R in $REFS; do
             t0=$(date +%s)
             until cosign verify "$R" --certificate-identity-regexp "$IDENT" \
@@ -832,8 +837,9 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
           df -h /
 
-      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - name: cosign (pinned by its sha256)
         if: github.ref_type == 'tag'
+        run: sh scripts/ci/cosign.sh
 
       # tie-crc writes MODEL.CRC at memory speed; without Go raw-image.sh
       # falls back to scripts/tiecrc.py at about 10 MB/s
@@ -973,8 +979,9 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
           df -h /
 
-      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - name: cosign (pinned by its sha256)
         if: github.ref_type == 'tag'
+        run: sh scripts/ci/cosign.sh
 
       # tie-crc writes MODEL.CRC at memory speed (scripts/gpu/image.sh)
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
@@ -1086,8 +1093,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false   # only the upload step gets a token
-      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - name: cosign (pinned by its sha256)
         if: github.ref_type == 'tag'
+        run: sh scripts/ci/cosign.sh
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: server/go.mod
@@ -1376,7 +1384,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - name: cosign (pinned by its sha256)
+        run: sh scripts/ci/cosign.sh
       - name: Tools (mtools reads LLM.CFG)
         run: sudo sh scripts/ci/apt-update.sh && sudo apt-get install -y --no-install-recommends mtools
       - name: The raw image from the draft release
@@ -1429,7 +1438,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - name: cosign (pinned by its sha256)
+        run: sh scripts/ci/cosign.sh
       - name: Tools (mtools reads LLM.CFG)
         run: sudo sh scripts/ci/apt-update.sh && sudo apt-get install -y --no-install-recommends mtools
       - name: The raw image from the draft release
@@ -1672,7 +1682,8 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - name: cosign (pinned by its sha256)
+        run: sh scripts/ci/cosign.sh
       - name: Log in
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -1705,7 +1716,7 @@ jobs:
           done
           DIGEST=$(sed -n 's/^Digest: *//p' build/chart/push.log)
           case "$DIGEST" in sha256:*) ;; *) echo "::error::no digest from helm push"; exit 1 ;; esac
-          cosign sign --yes "$REGISTRY/$OWNER/charts/tie@$DIGEST"
+          sh scripts/ci/retry.sh cosign sign --yes "$REGISTRY/$OWNER/charts/tie@$DIGEST"
           {
             echo "### Helm chart $VERSION"
             echo "helm install tie oci://$REGISTRY/$OWNER/charts/tie --version $VERSION"

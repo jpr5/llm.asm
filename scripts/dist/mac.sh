@@ -34,9 +34,9 @@ step_sign() {
 	need_tool cosign
 	[ -n "$DRY_RUN" ] || [ -f "$TGZ" ] || die "no $TGZ: run the build step first"
 	if [ -n "${COSIGN_KEY:-}" ]; then
-		run cosign sign-blob --yes --key "$COSIGN_KEY" --bundle "$TGZ.sigstore.json" "$TGZ"
+		retry cosign sign-blob --yes --key "$COSIGN_KEY" --bundle "$TGZ.sigstore.json" "$TGZ"
 	elif [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -n "${KEYLESS_INTERACTIVE:-}" ] || [ -n "$DRY_RUN" ]; then
-		run cosign sign-blob --yes --bundle "$TGZ.sigstore.json" "$TGZ"
+		retry cosign sign-blob --yes --bundle "$TGZ.sigstore.json" "$TGZ"
 	else
 		die "keyless signing needs the OIDC token of a GitHub Actions run; set COSIGN_KEY, or KEYLESS_INTERACTIVE=1"
 	fi

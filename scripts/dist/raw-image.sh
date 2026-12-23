@@ -193,10 +193,10 @@ step_sign() {
 	_files=$IMG
 	if [ -n "$DRY_RUN" ] || [ -f "$GZ" ]; then _files="$IMG $GZ"; fi
 	if [ -n "${COSIGN_KEY:-}" ]; then
-		for _f in $_files; do run cosign sign-blob --yes --key "$COSIGN_KEY" --bundle "$_f.sigstore.json" "$_f"; done
+		for _f in $_files; do retry cosign sign-blob --yes --key "$COSIGN_KEY" --bundle "$_f.sigstore.json" "$_f"; done
 	elif [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -n "${KEYLESS_INTERACTIVE:-}" ] || [ -n "$DRY_RUN" ]; then
 		[ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}${KEYLESS_INTERACTIVE:-}" ] || say "# keyless: outside GitHub Actions this would be refused (COSIGN_KEY, or KEYLESS_INTERACTIVE=1)"
-		for _f in $_files; do run cosign sign-blob --yes --bundle "$_f.sigstore.json" "$_f"; done
+		for _f in $_files; do retry cosign sign-blob --yes --bundle "$_f.sigstore.json" "$_f"; done
 	else
 		die "keyless signing needs the OIDC token of a GitHub Actions run; set COSIGN_KEY, or KEYLESS_INTERACTIVE=1"
 	fi

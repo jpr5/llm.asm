@@ -48,6 +48,7 @@ rm -f "$R/scripts/dist/config.local.sh"
 cp -R "$SRC/licenses" "$R/licenses"
 cp "$SRC/aarch64/baremetal/mkimage.sh" "$R/aarch64/baremetal/"
 cp "$SRC/scripts/tiecrc.py" "$R/scripts/"
+cp -R "$SRC/scripts/ci" "$R/scripts/ci"
 # scripts/gpu/firmware.sh with a stand-in pin set (two small files in place
 # of NVIDIA's firmware and licence, already "fetched" into build/), so the
 # GPU image checks run without NVIDIA's package
@@ -263,6 +264,16 @@ NOATT='no matching attestations: '
 HARDSIG='no matching signatures: none of the expected identities matched what was in the certificate, got subjects [https://github.com/other/repo/.github/workflows/x.yml@refs/heads/main] with issuer https://token.actions.githubusercontent.com'
 HARDATT='no matching attestations: none of the expected identities matched what was in the certificate'
 
+# --- cosign: one version everywhere, by its sha256 --------------------------
+cv=$(sed -n 's/^VERSION=//p' "$SRC/scripts/ci/cosign.sh")
+pin() { sed -n "s/^$cv $1 //p" "$SRC/scripts/ci/cosign.sh"; }
+: > "$T/out"
+check "cosign: the import image has the workflows' version" grep -qx "ARG COSIGN_VERSION=$cv" "$SRC/docker/import/Dockerfile"
+check "cosign: and its sha256, amd64" grep -qx "ARG COSIGN_SHA256_AMD64=$(pin linux-amd64)" "$SRC/docker/import/Dockerfile"
+check "cosign: and its sha256, arm64" grep -qx "ARG COSIGN_SHA256_ARM64=$(pin linux-arm64)" "$SRC/docker/import/Dockerfile"
+check "cosign: the site names it too" grep -q "/cosign:v$cv'" "$SRC/scripts/site/models.rb"
+check "cosign: no workflow installs another" sh -c "! grep -rq 'uses: .*cosign' '$SRC/.github/workflows'"
+
 # --- verify.sh -------------------------------------------------------------
 reset; F=cosign.verify seq_file "$NOSIG" "$NOSIG" ok; F=cosign.att seq_file ok
 runs env VERIFY_WAIT=180 sh "$D/verify.sh" "$REF"
@@ -297,6 +308,20 @@ reset; F=cosign.verify seq_file ok; F=cosign.att seq_file 'none of the attestati
 runs env VERIFY_WAIT=180 sh "$D/verify.sh" "$REF"
 check "verify: another predicate type fails at once" rc_not0
 check "verify: no wait for another predicate type" [ -z "$(sleeps)" ]
+
+# cosign 3: a referrer is there, the other one is not yet
+SIGTYPE=https://sigstore.dev/cosign/sign/v1
+NOTYPE='none of the attestations matched the predicate type: https://github.com/jpr5/llm.asm/attestations/model/v1, found: '
+reset; F=cosign.verify seq_file ok; F=cosign.att seq_file "$NOTYPE$SIGTYPE" "$NOTYPE$SIGTYPE,$SIGTYPE" ok
+runs env VERIFY_WAIT=180 sh "$D/verify.sh" "$REF"
+check "verify: the signature is there, the attestation late (cosign 3): found" rc_is 0
+check "verify: waited for it" [ "$(sleeps)" = "5 10" ]
+reset; F=cosign.verify seq_file ok; F=cosign.att seq_file "$NOTYPE$SIGTYPE,https://slsa.dev/provenance/v1"
+runs env VERIFY_WAIT=180 sh "$D/verify.sh" "$REF"
+check "verify: a signature and another predicate type fails at once" sh -c "[ $_rc -ne 0 ] && [ ! -f '$STUB/sleeps' ]"
+reset; F=cosign.verify seq_file 'no matching signatures exist' ok; F=cosign.att seq_file ok
+runs env VERIFY_WAIT=180 sh "$D/verify.sh" "$REF"
+check "verify: the attestation is there, the signature late (cosign 3): found" rc_is 0
 
 reset; F=cosign.verify seq_file 'GET https://public.ecr.aws/v2/alias/tie/manifests/sha256-45c7646a.sig: unexpected status code 503 Service Unavailable' ok; F=cosign.att seq_file ok
 runs env VERIFY_WAIT=30 sh "$D/verify.sh" "$REF"

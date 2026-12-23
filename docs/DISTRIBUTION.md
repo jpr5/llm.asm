@@ -346,6 +346,15 @@ the public transparency log, and there is no key to keep. A user verifies
 signer's identity is the repository path, so renaming or moving the
 repository changes what users must type, and the log entry is public.
 
+Every workflow takes cosign from `scripts/ci/cosign.sh`: one version, by
+its sha256 for each platform. `signing.yml` tries it without a release, when
+that version or the signing scripts change: it checks the signatures of the
+releases that are out, signs an image and a file of its own, and checks them
+as below with this version and with the oldest ones allowed below. Its
+signatures name `signing.yml`, so no check of a release takes them. Releases
+up to 0.8.6 were signed with cosign 2.5.2, in its older format; the commands
+below take both formats.
+
 **A key instead.** `COSIGN_KEY` (a file or a KMS URI) makes `sign.sh` and
 `raw-image.sh` sign with it; users verify with `COSIGN_PUBKEY`. This works
 from a workstation and survives a repository move, and somebody must hold,
@@ -420,19 +429,23 @@ repeats a check, after 5, 10, 20 and then every 30 seconds, until that much
 time was spent waiting, but only while cosign reports that nothing is there
 yet:
 
-| cosign 2.x says | means | `verify.sh` |
+| cosign says | means | `verify.sh` |
 |---|---|---|
-| `no signatures found` | no `.sig` manifest for the digest | waits |
-| `no matching attestations: ` with nothing after it | no `.att` manifest (cosign reads a missing one as an empty list) | waits |
+| `no signatures found` | no signature for the digest | waits |
+| `no matching attestations: ` with nothing after it | no attestation (cosign reads a missing one as an empty list) | waits |
+| `none of the attestations matched the predicate type: ..., found: https://sigstore.dev/cosign/sign/v1` | the signature is there and verified, the attestation is not there | waits |
+| `no matching signatures exist` | the attestation is there and verified, the signature is not there | waits |
 | `image tag not found`, `MANIFEST_UNKNOWN` | the registry does not know the digest | waits |
 | HTTP 429 or 5xx, a timeout, a reset connection | the registry is busy | waits |
 | `no matching signatures: ...` | a signature is there and does not verify (another signer, a bad signature) | fails at once |
-| `no matching attestations: <reason>` | an attestation is there and does not verify | fails at once |
-| `none of the attestations matched the predicate type` | attestations of another type only | fails at once |
+| `no matching attestations: <reason>` | what is there does not verify | fails at once |
+| `none of the attestations matched the predicate type`, any other type found | attestations of another type only | fails at once |
 | anything else | | fails at once |
 
-The messages were read in cosign's source (v2.5.2, the version
-`cosign-installer` v3 installs by default), not observed from a registry.
+cosign 3 keeps a signature and an attestation as referrers of the image: on a
+registry without the referrers API (ghcr.io) in an index under the tag
+`sha256-DIGEST`. `signing.yml` sees these messages from both kinds of
+registry.
 
 ### Running a failed release job again
 
@@ -1047,7 +1060,7 @@ To check the import image before running it, with Docker alone (Sigstore's
 own cosign image):
 
 ```bash
-docker run --rm ghcr.io/sigstore/cosign/cosign:v3.1.6 verify ghcr.io/jpr5/tie:import-$V \
+docker run --rm ghcr.io/sigstore/cosign/cosign:v3.1.7 verify ghcr.io/jpr5/tie:import-$V \
   --certificate-identity-regexp '^https://github\.com/jpr5/llm\.asm/\.github/workflows/release\.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```

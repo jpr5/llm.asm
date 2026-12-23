@@ -1,0 +1,249 @@
+name: Signing
+
+# What the release workflow does with cosign, tried without a release:
+#   old    signatures of the releases that are out, containers, charts and
+#          downloads, checked with the cosign the workflows use
+#          (scripts/ci/cosign.sh)
+#   new    a file and an image signed with it by the release's own scripts
+#          (sign.sh), on a registry with the OCI referrers API and one without
+#          (ECR Public has it, ghcr.io has not), and checked as the docs say
+#          with it and with the oldest versions the docs allow; then what must
+#          be refused
+# Runs when the pinned cosign or the signing scripts change, or by hand.
+#
+# The signatures of `new` are keyless, as a release's: they name this file and
+# the branch, never release.yml at a tag, so nobody's check of a release takes
+# them. Each run leaves a few entries in Sigstore's public log. The images stay
+# on the runner.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["**"]
+    paths:
+      - .github/workflows/signing.yml
+      - scripts/ci/cosign.sh
+      - scripts/dist/sign.sh
+      - scripts/dist/verify.sh
+
+concurrency:
+  group: signing-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PROJECT: ${{ vars.DIST_PROJECT }}
+  OWNER: ${{ vars.DIST_OWNER }}
+  IMAGE_NAME: ${{ vars.DIST_IMAGE_NAME || vars.DIST_PROJECT }}
+  SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
+  ISSUER: https://token.actions.githubusercontent.com
+
+jobs:
+  old:
+    name: signatures of the releases
+    if: vars.DIST_PROJECT != '' && vars.DIST_OWNER != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      MIRRORS: ${{ vars.DIST_MIRRORS }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: cosign (pinned by its sha256)
+        run: sh scripts/ci/cosign.sh
+      - uses: imjasonh/setup-crane@31b88efe9de28ae0ffa220711af4b60be9435f6e # v0.4
+      # one server image and the import image of every version, with the model
+      # attestation where the image has one, each by the exact tag
+      - name: Containers
+        run: |
+          REPO="ghcr.io/$OWNER/$IMAGE_NAME"; W="$SOURCE_URL/.github/workflows"
+          crane ls "$REPO" | grep -E '^(server-qwen3-0\.6b-q8_0|import|gpu-.*)-v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V > tags
+          grep -c '^server-' tags
+          BAD=0 N=0
+          while read -r TAG; do
+            V=v${TAG##*-v}
+            case $TAG in
+              gpu-*) ID="$W/gpu-container.yml@refs/tags/$V" REFS="$REPO" ;;
+              *) ID="$W/release.yml@refs/tags/$V" REFS="$REPO $MIRRORS" ;;
+            esac
+            for R in $REFS; do
+              # a version from before the mirror, or before the tag was made, is not there
+              D=$(sh scripts/ci/tag-digest.sh "$R:$TAG") || { BAD=$((BAD + 1)); continue; }
+              [ -n "$D" ] || { echo "$R:$TAG: not there"; continue; }
+              set -- --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" "$R@$D"
+              OK=ok
+              sh scripts/ci/retry.sh cosign verify "$@" > /dev/null 2> err || { OK="NOT VERIFIED"; tail -5 err; }
+              case $TAG in server-*)
+                sh scripts/ci/retry.sh cosign verify-attestation --type "$SOURCE_URL/attestations/model/v1" "$@" > /dev/null 2> err ||
+                  { OK="ATTESTATION NOT VERIFIED"; tail -5 err; } ;;
+              esac
+              echo "$R:$TAG: $OK"
+              N=$((N + 1)); [ "$OK" = ok ] || BAD=$((BAD + 1))
+            done
+          done < tags
+          echo "### $N container references checked with $(cosign version 2>&1 | sed -n 's/^GitVersion: *//p'), $BAD bad" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$BAD" = 0 ] && [ "$N" -gt 0 ]
+      - name: Helm charts
+        run: |
+          C="ghcr.io/$OWNER/charts/tie" N=0
+          for V in $(crane ls "$C" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V); do
+            sh scripts/ci/retry.sh cosign verify "$C:$V" --certificate-oidc-issuer "$ISSUER" \
+              --certificate-identity "$SOURCE_URL/.github/workflows/release.yml@refs/tags/v$V" > /dev/null
+            echo "$C:$V: ok"; N=$((N + 1))
+          done
+          echo "### $N charts" >> "$GITHUB_STEP_SUMMARY"
+          [ "$N" -gt 0 ]
+      # the command of docs/METAL.md and docs/DISTRIBUTION.md, on the Mac
+      # download of the newest release and on a raw image of the oldest
+      # release that has a signed one and of the newest
+      - name: Downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq '.[] | select(.draft | not) | .tag_name as $t | .assets[] | [$t, .name] | @tsv' | sort -V > "$RUNNER_TEMP/assets"
+          cd "$RUNNER_TEMP"
+          awk -F '\t' '$2 ~ /-macos-arm64\.tar\.gz$/' assets | tail -1 > pick
+          awk -F '\t' '$2 ~ /qwen3-0\.6b-q8_0-v.*-arm64\.img\.gz\.sigstore\.json$/ { sub(/\.sigstore\.json$/, "", $2); print $1 "\t" $2 }' assets | sed -n '1p;$p' >> pick
+          [ "$(wc -l < pick)" = 3 ]
+          while IFS="$(printf '\t')" read -r V F; do
+            sh "$GITHUB_WORKSPACE/scripts/ci/retry.sh" gh release download "$V" --clobber -p "$F" -p "$F.sigstore.json" -p "$F.sha256"
+            sha256sum -c "$F.sha256"
+            jq -r 'if .mediaType then .mediaType else "cosign 2 bundle" end' "$F.sigstore.json"
+            cosign verify-blob "$F" --bundle "$F.sigstore.json" --certificate-oidc-issuer "$ISSUER" \
+              --certificate-identity "$SOURCE_URL/.github/workflows/release.yml@refs/tags/$V"
+            # and a changed file is refused
+            printf x >> "$F"
+            ! cosign verify-blob "$F" --bundle "$F.sigstore.json" --certificate-oidc-issuer "$ISSUER" \
+              --certificate-identity "$SOURCE_URL/.github/workflows/release.yml@refs/tags/$V" 2> err || { echo "::error::a changed $F passes"; exit 1; }
+            tail -1 err; rm -f "$F"
+            echo "- $F: verified" >> "$GITHUB_STEP_SUMMARY"
+          done < pick
+
+  new:
+    name: sign and verify
+    if: vars.DIST_PROJECT != '' && vars.DIST_OWNER != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write      # keyless signing, as this workflow
+    env:
+      ROW: qwen3-0.6b-q8_0
+      VERSION: 0.0.0
+      REGISTRY: 127.0.0.1                       # no referrers API, as ghcr.io
+      MIRROR: zot.localhost/mirror/signing      # with it, as ECR Public
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: cosign (pinned by its sha256), and the oldest versions the docs allow
+        run: |
+          sh scripts/ci/cosign.sh
+          sh scripts/ci/cosign.sh 3.1.3
+          sh scripts/ci/cosign.sh 2.6.5
+      - uses: imjasonh/setup-crane@31b88efe9de28ae0ffa220711af4b60be9435f6e # v0.4
+      - name: Two registries on this runner, an image in both
+        run: |
+          echo "127.0.0.2 zot.localhost" | sudo tee -a /etc/hosts
+          docker run -d --name registry -p 127.0.0.1:80:5000 \
+            registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+          docker run -d --name zot -p 127.0.0.2:80:5000 \
+            ghcr.io/project-zot/zot-minimal-linux-amd64:v2.1.24@sha256:d471b023e81a1654d0c8bc85034d6424a50186af06aeb4f3ea75b69cb75d6568
+          for H in 127.0.0.1 zot.localhost; do
+            curl -fsS --retry 10 --retry-delay 2 --retry-all-errors "http://$H/v2/" > /dev/null
+          done
+          for A in one two; do
+            echo "$GITHUB_RUN_ID $A" > file; tar cf layer.tar file
+            crane append --oci-empty-base -f layer.tar -t "$REGISTRY/$OWNER/$IMAGE_NAME:$A"
+          done
+          D=$(crane digest "$REGISTRY/$OWNER/$IMAGE_NAME:one")
+          BARE=$(crane digest "$REGISTRY/$OWNER/$IMAGE_NAME:two")
+          crane copy "$REGISTRY/$OWNER/$IMAGE_NAME@$D" "$MIRROR:one"
+          crane copy "$REGISTRY/$OWNER/$IMAGE_NAME@$BARE" "$MIRROR:two"
+          mkdir -p "build/dist/$ROW"
+          printf '{"row": "%s", "model": {"sha256": "made up"}}\n' "$ROW" > "build/dist/$ROW/server.model.json"
+          {
+            echo "DIGEST=$D"
+            echo "BARE=$BARE"
+            echo "IDENT=$SOURCE_URL/.github/workflows/signing.yml@$GITHUB_REF"
+          } >> "$GITHUB_ENV"
+      - name: Sign and attest (sign.sh)
+        run: MIRRORS=$MIRROR sh scripts/dist/sign.sh "$ROW" server
+      - name: Verify what a user would verify (verify.sh)
+        run: |
+          CERT_IDENTITY_REGEXP="^$(printf '%s' "$IDENT" | sed 's/[.]/\\./g')\$"
+          export CERT_IDENTITY_REGEXP
+          for R in "$REGISTRY/$OWNER/$IMAGE_NAME" "$MIRROR"; do
+            sh scripts/dist/verify.sh "$R@$DIGEST" | tee out
+            grep -q '"row": "qwen3-0.6b-q8_0"' out
+          done
+      - name: The docs' commands, with each version of cosign they allow
+        run: |
+          printf 'a download\n' > dl.tar.gz
+          cosign sign-blob --yes --bundle dl.tar.gz.sigstore.json dl.tar.gz
+          jq -r .mediaType dl.tar.gz.sigstore.json
+          set -- --certificate-identity "$IDENT" --certificate-oidc-issuer "$ISSUER"
+          for C in cosign cosign-3.1.3 cosign-2.6.5; do
+            "$C" verify-blob dl.tar.gz --bundle dl.tar.gz.sigstore.json "$@"
+            for R in "$REGISTRY/$OWNER/$IMAGE_NAME" "$MIRROR"; do
+              "$C" verify "$R@$DIGEST" "$@" > /dev/null
+              "$C" verify-attestation "$R@$DIGEST" --type "$SOURCE_URL/attestations/model/v1" "$@" > /dev/null
+            done
+            echo "- $C: the file, the image and its attestation verify" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+      - name: What must be refused
+        run: |
+          # refuse WHAT CMD...: CMD fails, and its last words are shown
+          refuse() {
+            what=$1; shift
+            if "$@" > out 2> err; then echo "::error::accepted: $what"; exit 1; fi
+            echo "refused, $what: $(grep -v '^$' err | tail -1 | cut -c 1-300)"
+          }
+          O="--certificate-oidc-issuer $ISSUER"
+          REL="$SOURCE_URL/.github/workflows/release.yml@refs/tags/v0.8.6"
+          cp dl.tar.gz changed.tar.gz; printf x >> changed.tar.gz
+          for C in cosign cosign-3.1.3 cosign-2.6.5; do
+            # shellcheck disable=SC2086
+            {
+              refuse "$C, a changed file" "$C" verify-blob changed.tar.gz --bundle dl.tar.gz.sigstore.json --certificate-identity "$IDENT" $O
+              refuse "$C, a file as the release's" "$C" verify-blob dl.tar.gz --bundle dl.tar.gz.sigstore.json --certificate-identity "$REL" $O
+              for R in "$REGISTRY/$OWNER/$IMAGE_NAME" "$MIRROR"; do
+                refuse "$C, an image as the release's" "$C" verify "$R@$DIGEST" --certificate-identity "$REL" $O
+                refuse "$C, an image nobody signed" "$C" verify "$R@$BARE" --certificate-identity "$IDENT" $O
+                refuse "$C, an attestation of another type" "$C" verify-attestation "$R@$DIGEST" --type https://example.invalid/other --certificate-identity "$IDENT" $O
+              done
+            }
+          done
+          # gpu-container.yml also asks for the commit
+          for R in "$REGISTRY/$OWNER/$IMAGE_NAME" "$MIRROR"; do
+            # shellcheck disable=SC2086
+            {
+              cosign verify "$R@$DIGEST" --certificate-identity "$IDENT" $O --certificate-github-workflow-sha "$GITHUB_SHA" > /dev/null
+              refuse "another commit" cosign verify "$R@$DIGEST" --certificate-identity "$IDENT" $O --certificate-github-workflow-sha 0000000000000000000000000000000000000000
+            }
+          done
+      # verify.sh waits for a signature or attestation that is not there yet
+      # and fails at once on one that is there and does not verify
+      - name: What verify.sh waits for
+        run: |
+          CERT_IDENTITY_REGEXP="^$(printf '%s' "$IDENT" | sed 's/[.]/\\./g')\$"
+          for R in "$REGISTRY/$OWNER/$IMAGE_NAME" "$MIRROR"; do
+            # nothing signed: waits; the signature comes: waits for the attestation
+            for STEP in signature attestation; do
+              [ "$STEP" = signature ] || cosign sign --yes "$R@$BARE"
+              ! CERT_IDENTITY_REGEXP="$CERT_IDENTITY_REGEXP" VERIFY_WAIT=3 VERIFY_BACKOFF=1 sh scripts/dist/verify.sh "$R@$BARE" > out 2>&1 || { cat out; exit 1; }
+              cat out
+              grep -q "still not there after waiting 3 s" out || { echo "::error::$R: did not wait for the $STEP"; exit 1; }
+            done
+            # another signer: at once
+            ! CERT_IDENTITY_REGEXP='^https://example\.invalid/x$' VERIFY_WAIT=3 VERIFY_BACKOFF=1 sh scripts/dist/verify.sh "$R@$DIGEST" > out 2>&1 || { cat out; exit 1; }
+            cat out
+            ! grep -q "not there yet" out || { echo "::error::$R: waits for a signature that does not verify"; exit 1; }
+          done
+      - name: Stop
+        if: always()
+        run: docker rm -f registry zot > /dev/null 2>&1 || true

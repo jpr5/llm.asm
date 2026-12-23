@@ -649,6 +649,8 @@ pack_derive_alt:
     je .yes
     cmp dword [rbx+TR_TYPE],WT_Q4_K
     jne .r
+    cmp dword [rbx+TR_ONLY2],0          ; a group of mixed types (prog.asm mark_groups)
+    jne .yes
     ; "....attn_q.weight" / "....attn_k.weight": is attn_v Q6_K?
     mov r12d,[rbx+TR_NLEN]
     cmp r12d,14

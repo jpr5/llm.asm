@@ -118,6 +118,7 @@ default rel
 %define K_ROPE          9
 
 %define MAX_KV          1024
+%define MG_NAME         128             ; mark_groups: a tensor name
 %define MAX_T           4096
 %define MAX_SC          128
 %define MAX_ACT         64
@@ -203,6 +204,7 @@ ops_entry:
     call plan_tensors
     test rax,rax
     jnz .bad_tensor
+    call mark_groups
     call size_context
     call alloc_runtime
     test rax,rax
@@ -645,6 +647,7 @@ gguf_index:
     mov dword [r14+TR_STRIDE],0         ; placed by plan_tensors (a probe may have run)
     mov dword [r14+TR_LAY],0
     mov qword [r14+TR_VA2],0
+    mov dword [r14+TR_ONLY2],0
     mov dword [r14+TR_PERM],0           ; the file's row order (plan_perm)
     ; file row stride
     mov edi,[r14+TR_TYPE]
@@ -2082,6 +2085,103 @@ layout_of:
     xor eax,eax
 .r: ret
 
+; mark_groups: exact mode of the dense families reads a layer's q, k and v, and
+; its gate and up, as the CPU engines' loaders keep them (docs/EXACT.md, "Which
+; Q6_K matrices"): the file's rows where a group has one type, or v is Q6_K
+; beside Q4_K q and k; else the Q8_0 rows of each, in every call (TR_ONLY2)
+mark_groups:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jz .r
+    cmp dword [rel ops_ctx+OC_FAM],FAM_QWEN3
+    jne .r
+    xor ebx,ebx
+.l: cmp rbx,[rel g_nt]
+    jae .r
+    imul r12,rbx,TR_SIZE
+    lea rax,[rel t_rec]
+    add r12,rax
+    inc rbx
+    mov ebp,[r12+TR_NLEN]
+    cmp ebp,16
+    jb .l
+    cmp ebp,MG_NAME
+    ja .l
+    mov rsi,[r12+TR_NAME]
+    cmp dword [rsi],'blk.'
+    jne .l
+    lea rdi,[rel g_mgname]
+    mov ecx,ebp
+    rep movsb
+    lea r14,[rel g_mgname]
+    add r14,rbp                         ; past the name
+    mov rax,'q.weight'
+    cmp [r14-8],rax
+    je .qkv
+    mov rax,'e.weight'
+    cmp [r14-8],rax
+    jne .l
+    mov rax,'ffn_gate'
+    cmp [r14-15],rax
+    jne .l
+    ; gate and up: "ffn_up.weight" is two bytes shorter
+    mov dword [r14-11],'up.w'
+    mov dword [r14-7],'eigh'
+    mov byte [r14-3],'t'
+    lea rdi,[rel g_mgname]
+    lea esi,[rbp-2]
+    call t_find
+    test rax,rax
+    jz .l
+    mov ecx,[r12+TR_TYPE]
+    cmp ecx,[rax+TR_TYPE]
+    je .l
+    mov dword [r12+TR_ONLY2],1
+    mov dword [rax+TR_ONLY2],1
+    jmp .l
+.qkv:
+    mov rax,'n_q.weig'
+    cmp [r14-10],rax
+    jne .l
+    mov byte [r14-8],'k'
+    lea rdi,[rel g_mgname]
+    mov esi,ebp
+    call t_find
+    test rax,rax
+    jz .l
+    mov r13,rax
+    mov byte [r14-8],'v'
+    lea rdi,[rel g_mgname]
+    mov esi,ebp
+    call t_find
+    test rax,rax
+    jz .l
+    mov ecx,[r12+TR_TYPE]
+    mov edx,[rax+TR_TYPE]
+    cmp ecx,[r13+TR_TYPE]
+    jne .mix
+    cmp ecx,edx
+    je .l
+    cmp ecx,WT_Q4_K
+    jne .mix
+    cmp edx,WT_Q6_K
+    je .l
+.mix:
+    mov dword [r12+TR_ONLY2],1
+    mov dword [r13+TR_ONLY2],1
+    mov dword [rax+TR_ONLY2],1
+    jmp .l
+.r: pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
 ; size_context: positions for the KV cache. A host's context (bm_env
 ; QE_MAX_SEQ: asm-llm-ops --max-seq) bounded by the program's cap, as asked;
 ; else the program's cap rounded down to a power of two, halved until
@@ -3091,6 +3191,9 @@ rope_static:
     dec rcx
     jnz .div
 .nodiv:
+    call rope_yarn
+    test rax,rax
+    jnz .oom
     mov r12,[rel g_rope_dims]
     shl r12,1                           ; bytes per position (dims/2 x 4)
     mov r13,r12
@@ -3199,6 +3302,63 @@ rope_static:
     pop r14
     pop r13
     pop r12
+    pop rbx
+    ret
+
+; rope_yarn() -> rax 0 | -1: a qwen3 file's YaRN scaling (rope.scaling: type
+; yarn, a factor above 1, the original context), as the CPU engine applies it:
+; the frequencies in inv_freq, and g_rope_af. Another type, or yarn without
+; the two, is refused as there
+%include "../../../../shared/yarn.inc"
+rope_yarn:
+    push rbx
+    mov rax,[rel g_arch]
+    cmp dword [rax],'qwen'
+    jne .no
+    cmp word [rax+4],'3'                ; (and its NUL)
+    jne .no
+    lea rdi,[rel k_ystype]
+    call kv_find
+    test rax,rax
+    jz .no
+    cmp edx,8
+    jne .bad
+    cmp qword [rax],4
+    jne .bad
+    cmp dword [rax+8],'none'
+    je .no
+    cmp dword [rax+8],'yarn'
+    jne .bad
+    lea rdi,[rel k_ysfac]
+    call meta_value
+    jc .bad
+    cmp eax,0x3f800000
+    jbe .bad
+    cmp eax,0x7f800000
+    jae .bad
+    mov ebx,eax
+    lea rdi,[rel k_ysctx]
+    call meta_value
+    jc .bad
+    mov eax,eax
+    test rax,rax
+    jz .bad
+    vcvtsi2sd xmm9,xmm9,rax
+    vmovd xmm0,ebx
+    vcvtss2sd xmm8,xmm8,xmm0
+    vcvtss2sd xmm10,xmm10,[rel g_rope_theta]
+    lea rdi,[rel inv_freq]
+    mov r8,[rel g_rope_rot]
+    ROPE_YARN .no
+    vmovd [rel g_rope_af],xmm3
+.no:
+    xor eax,eax
+    pop rbx
+    ret
+.bad:
+    lea rdi,[rel s_yarn]
+    call say
+    mov rax,-1
     pop rbx
     ret
 
@@ -3547,6 +3707,8 @@ wsel:
     jz .r
     cmp edx,WT_Q5_K                     ; read as Q8_0 rows alone (decode too)
     je .alt
+    cmp dword [rdi+TR_ONLY2],0          ; and so are q, k and v, or gate and up, of
+    jne .alt                            ; types the CPU engines do not mix
     cmp dword [rel g_arch_buf],'phi3'   ; the CPU engines' loader keeps no Q6_K
     je .alt                             ; rows of a phi3 file (gg_layer_q6)
     cmp dword [rel ops_ctx+OC_FAM],FAM_QWEN35   ; the GGUF's blocks: the made
@@ -4576,6 +4738,12 @@ s_timeout:      db "ops: GPU timeout", 10, 0
 s_noname:       db "model", 0
 k_arch:         db "general.architecture", 0
 k_name:         db "general.name", 0
+k_ystype:       db "@rope.scaling.type", 0
+k_ysfac:        db "@rope.scaling.factor", 0
+k_ysctx:        db "@rope.scaling.original_context_length", 0
+s_yarn:         db "ops: the file's RoPE scaling is not supported (YaRN with a factor above 1 and an original context is)", 10, 0
+align 8
+    YARN_CONST
 k_im_start:     db "<|im_start|>", 0
 k_im_end:       db "<|im_end|>", 0
 k_think:        db "<think>", 0
@@ -4633,6 +4801,8 @@ rope_host:      resd MAX_CHUNK * 256
 g_name_buf:     resb 256
 g_key_buf:      resb 256
 g_arch_buf:     resb 64
+alignb 8
+g_mgname:       resb MG_NAME            ; mark_groups' other names
 alignb 8
 ops_why:        resq 1                  ; no_row_why's: the pack's own reason, or 0
 g_name:         resb 64

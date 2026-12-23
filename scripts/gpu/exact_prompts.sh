@@ -31,7 +31,8 @@
 #          compared (default 2048); TIE_MAX_SEQ default 64
 #   --cosim-gfx10, --cosim-gfx12  --cosim with the gfx10 (gfx12) tieops
 #          (scripts/gpu/ops_gfx10.sh, ops_gfx12.sh) and that pack's image
-#          (gpu/bm/kernels/gfx10/tests/hw/cosim.py, gfx12's)
+#          (gpu/bm/kernels/gfx10/tests/hw/cosim.py, gfx12's);
+#          TIE_EXACT default t with all three
 # A line per case (md5 of the logits compared, SAME or DIFF); exit 1 if any
 # case differs or fails. Needs python3 with numpy.
 set -u
@@ -43,6 +44,8 @@ case ${1:-} in
 --cosim-gfx10) cosim=1; cosim_pack=gfx10; shift ;;
 --cosim-gfx12) cosim=1; cosim_pack=gfx12; shift ;;
 esac
+# (these packs refuse TIE_EXACT=1 until this version of exact mode has run on a card)
+[ $cosim = 0 ] || : "${TIE_EXACT:=t}"
 [ $# -ge 4 ] || { echo "usage: exact_prompts.sh [--emu | --cosim] TIEOPS CPU MODEL CASE..." >&2; exit 2; }
 top=$(cd "$(dirname "$0")/../.." && pwd)
 cosim_py=$top/gpu/bm/kernels/${cosim_pack:-gfx11}/tests/hw/cosim.py

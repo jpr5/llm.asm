@@ -169,6 +169,18 @@ jobs:
           sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
       - run: make test-exact-gpu-prompts-q35
 
+  prompts-groups:
+    name: YaRN scaling, and layers of mixed types, exact logits on the SASS emulator against the CPU engine's
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils gcc make python3-numpy
+      - run: make test-exact-gpu-prompts-groups
+
   prompts-phi3:
     name: Phi-4-mini's exact prompt and decode logits on the SASS emulator against the CPU engine's
     runs-on: ubuntu-latest

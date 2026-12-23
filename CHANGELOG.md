@@ -14,6 +14,10 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - On a Tesla V100, exact mode doesn't start for now, and the engine says why: this version of it hasn't run on such a card yet.  Fast mode is unchanged.  To keep exact mode there, stay on v0.8.6.
 - Images, downloads and the Helm chart are signed with cosign 3, in its new format.  Check them with cosign 3.1.3 or newer, or with 2.6.5 or newer of the 2.x line.  An older one may not find or read them.  Signatures of earlier releases stay as they are, and the same commands check them ([docs](docs/DISTRIBUTION.md#what-a-user-runs-to-verify)).
 
+**Fixed**
+- On NVIDIA GPUs, Qwen3's 128K files ran without their RoPE scaling (YaRN), so answers weren't the CPU's.  Both modes apply it now.
+- On NVIDIA GPUs, exact mode's bytes weren't the CPU's for a file that mixes types inside a layer in an unusual way, such as Q8_0 `attn_v` beside Q4_K `attn_q` and `attn_k`.  The usual Q4_K_M, Q6_K and Q8_0 files were right.
+
 ## v0.8.6 (December 23, 2026)
 
 **A bug-fix release.  Upgrade and ask again if you use `/v1/decide` on an ARM CPU with a Q8_0 file of Granite 4.0-H or Nemotron 3.**

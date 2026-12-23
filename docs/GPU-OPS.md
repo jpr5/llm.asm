@@ -303,6 +303,9 @@ sets it), and refuses a prompt that does not fit.
 `make test-gpu-contexts` records the graphs of every family's small file at
 contexts from 512 to 262,144, without a GPU: a context without a kernel fails.
 
+`make test-exact-gpu-prompts-groups` runs a file with YaRN scaling (`prog.asm`
+`rope_yarn`, the CPU engine's `shared/yarn.inc`) and one whose layers mix types
+(`mark_groups`: q, k and v, or gate and up, that the CPU engines read as Q8_0 rows).
 `make test-exact-gpu-prompts-q3moe` and `-q35moe` run whole prompts of small
 files of these types (`gen_fam_gguf.py`'s `synth-q3moe-g4.gguf`,
 `synth-q35moe-g4.gguf`) on the emulator against the CPU engine, a decode step

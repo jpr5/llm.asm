@@ -28,6 +28,8 @@ Qwen3.5's small ssm_alpha and ssm_beta run as floats of the file's values, in pr
 
 **Releases up to 0.8.4 give wrong `/v1/decide` scores for models that keep a state beside the KV cache**, for every question after the first and for every option after one of several tokens: the state was not put back to where they start, so they continued from the text before. Granite 4.0-H and Nemotron 3 on x86-64 (from 0.7.0), Qwen4 on x86-64 and ARM64 (from 0.8.0), Qwen3.5 and Qwen4 on Metal (from 0.8.0). On ARM64, drafts for a Qwen4 model (`--draft`) had the same fault after a wrong one: its text could differ from the text without drafts. The `ask-*` cases of the golden suite hold the engines to it.
 
+**Releases up to 0.8.6 break this definition on NVIDIA and AMD GPUs for two kinds of Qwen3-shaped files.** With YaRN scaling (Qwen3's 128K files) they left the scaling out, in fast mode too. And where a layer's q, k and v, or its gate and up, are of types this table does not pair (a Q8_0 v beside Q4_K q and k), they read the file's rows and not the Q8_0 ones. The usual Q4_K_M, Q6_K and Q8_0 files have no such layers.
+
 Outside exact mode's definition: the x86 `AVX1=1` and `SSE2=1` builds have no fused multiply-add and `FAST_Q8=0` keeps activations in 32-bit floats: none of them gives exact mode's bytes for any file (Qwen3-0.6B Q8_0: `54aa60f3` for `AVX1=1` and `d6fe4c60` for `FAST_Q8=0` against `41844d28`), and none reads Q4_K files. The arm64 one-mode fast build (`A64_EXACT=0`) has no exact mode.
 
 ## Version

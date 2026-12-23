@@ -28,6 +28,9 @@
 # on, the GEMMs by expert.
 # q35moe: synth-q35moe-g4.gguf (Qwen3.5-35B-A3B's types: Q8_0 projections and a
 # shared expert, Q5_K and Q6_K down rows), the same prompts.
+# groups: two whole-model cases of the golden suite (tests/exact/models_test.py):
+# yarn.gguf (YaRN scaling) and load-groups.gguf (q, k and v of mixed types, which
+# exact mode reads as Q8_0 rows); needs cc too.
 # CPU_ENGINE: the CPU engine (default build/asm-llm, make inference; q35, q3moe, q35moe:
 # build/asm-llm-qwen35, make inference MODEL_ARCH=qwen35);
 # GGUF_DIR: where gen_gguf.py's files are (default build/gguf, written if
@@ -53,13 +56,18 @@ phi3)
 h64)
 	out=$out-h64; cpu=${CPU_ENGINE:-$top/build/asm-llm}
 	model="$out/synth-ll-h64.gguf $out/synth-gr-h64.gguf $out/synth-q2-h64.gguf" ;;
+groups)
+	out=$out-groups; cpu=${CPU_ENGINE:-$top/build/asm-llm}; model=$out/yarn.gguf ;;
 *)
 	cpu=${CPU_ENGINE:-$top/build/asm-llm}
 	model=$gg/synth-g4-mix.gguf; cases="1 3 5:4 9" ;;
 esac
 mkdir -p "$out"
 [ -x "$cpu" ] || { echo "test_exact_prompts: no CPU engine at $cpu (make inference)"; exit 1; }
-if [ -n "${1:-}" ]; then
+if [ "${1:-}" = groups ]; then
+	mkdir -p "$out/lib"
+	for m in yarn load-groups; do python3 "$top/tests/exact/models_test.py" --lib-dir "$out/lib" --save "$out" --only $m; done > "$out/gguf.log"
+elif [ -n "${1:-}" ]; then
 	for m in $model; do python3 "$top/tests/exact/gpu/gen_fam_gguf.py" --out "$out" --only "${m##*/}"; done > "$out/gguf.log"
 elif [ ! -f "$model" ]; then
 	python3 "$top/aarch64/tests/gen_gguf.py" --out "$gg" > "$out/gguf.log"
@@ -75,6 +83,12 @@ if [ "${1:-}" = h64 ]; then
 	prompts "$out/synth-gr-h64.gguf" "$out/ids3+2" "$out/ids9" || rc=1
 	export EMU_LOGITS=256               # (a Q8_0 head: 4 rows a CTA)
 	prompts "$out/synth-q2-h64.gguf" 3+2 9 || rc=1
+	[ $rc = 0 ]
+elif [ "${1:-}" = groups ]; then
+	rc=0
+	export EMU_LOGITS=256
+	prompts "$out/yarn.gguf" "$out/yarn.ids" || rc=1
+	prompts "$out/load-groups.gguf" 1 3+1 9 || rc=1
 	[ $rc = 0 ]
 else
 	prompts "$model" $cases

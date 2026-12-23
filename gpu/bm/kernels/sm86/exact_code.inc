@@ -20,6 +20,8 @@ pack_code_start:
 %include "exact_tail.inc"
 %include "exact_moe.inc"
 %ifndef X_NO_Q35                        ; (a pack without exact_q35_rows.inc)
+%include "exact_gemmg.inc"
+%include "exact_gemvg.inc"
 %include "exact_q35.inc"
 %include "exact_attn35b.inc"
 %endif

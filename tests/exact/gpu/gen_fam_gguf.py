@@ -32,6 +32,13 @@ CPU engine:
                       and 2 value heads) in 0 and 2, gated attention (4 heads of 256 on 1 KV
                       head) in 1; attn_qkv and ssm_out Q5_K, ssm_alpha and ssm_beta Q8_0,
                       ffn_down Q6_K (Q4_K in 2), attn_v and the tied embedding Q6_K
+  synth-q3moe-g4.gguf  qwen3moe (Qwen's Qwen3-30B-A3B Q4_K_M types): dim 512, 2 layers, 8 heads of 128 on 1 KV
+                      head, 8 experts of 256, 3 a token; the experts' down rows Q6_K in 0, Q4_K in 1,
+                      attn_v Q6_K in 0, a Q4_K embedding, an untied Q6_K output.weight
+  synth-q35moe-g4.gguf  qwen35moe (Unsloth's Qwen3.5-35B-A3B Q4_K_M types): dim 512, 2 layers, Gated DeltaNet (1
+                      key and 2 value heads) in 0, gated attention (8 heads of 256 on 1 KV head) in 1;
+                      16 experts of 256, 4 a token: gate and up Q4_K, down Q5_K (Q6_K in 1); the shared
+                      expert, every projection and the embedding Q8_0, an untied Q6_K output.weight
 
 The others: head dim 128 (h64: 64), FFN 512, 3 layers, attn_q, attn_k, attn_output, ffn_gate, ffn_up Q4_K; attn_v
 and ffn_down Q6_K in layers 0 and 2, Q4_K in layer 1; the Qwen vocabulary
@@ -229,6 +236,23 @@ def build_q35(rng):
     return head + b"\0" * (-len(head) % 32) + bytes(data)
 
 
+def build_moe(rng, q3m):
+    """aarch64/tests/gen_moe_gguf.py's files in the shapes the op runtime's rows take."""
+    import gen_moe_gguf as gm
+    tpl = open(os.path.join(g.HERE, "qwen3_chat_template.jinja" if q3m else "qwen36_chat_template.jinja"), "rb").read()
+    types = {"ffn_gate_exps.weight": g.T_Q4_K, "ffn_up_exps.weight": g.T_Q4_K, "token_embd.weight": g.T_Q4_K}
+    if q3m:
+        types.update({"attn_q.weight": g.T_Q4_K, "attn_k.weight": g.T_Q4_K, "attn_v.weight": g.T_Q4_K,
+                      "attn_output.weight": g.T_Q4_K, "ffn_down_exps.weight": g.T_Q4_K,
+                      "blk.0.ffn_down_exps.weight": g.T_Q6_K, "blk.0.attn_v.weight": g.T_Q6_K})
+        return gm.build(rng, tpl, q3m=True, dim=512, layers=2, heads=8, kv_heads=1, head_dim=128, E=8, used=3,
+                        F=256, head=g.T_Q6_K, mtypes=types)
+    del types["token_embd.weight"]                      # (Q8_0)
+    types.update({"ffn_down_exps.weight": g.T_Q5_K, "blk.1.ffn_down_exps.weight": g.T_Q6_K})
+    return gm.build(rng, tpl, dim=512, layers=2, heads=8, kv_heads=1, head_dim=256, rot=64, hk=1, hv=2, E=16, used=4,
+                    F=256, Fs=256, interval=2, head=g.T_Q6_K, mtypes=types)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
@@ -248,7 +272,9 @@ def main():
         blob = build(np.random.default_rng(a.seed + len(name)), **kw)
         open(os.path.join(a.out, name), "wb").write(blob)
         print("%s: %d bytes" % (name, len(blob)))
-    for name, make in (("synth-phi3-g4.gguf", build_phi3), ("synth-q35-g4.gguf", build_q35)):
+    for name, make in (("synth-phi3-g4.gguf", build_phi3), ("synth-q35-g4.gguf", build_q35),
+                       ("synth-q3moe-g4.gguf", lambda r: build_moe(r, True)),
+                       ("synth-q35moe-g4.gguf", lambda r: build_moe(r, False))):
         if a.only not in (None, name):
             continue
         blob = make(np.random.default_rng(a.seed + len(name)))

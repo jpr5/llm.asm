@@ -10,14 +10,16 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - On Google Cloud's Intel TDX, `tie verify` now fails when you give `--rtmr` without `--tdx-measurement`.  On their own, RTMR values can be put there by anyone's firmware.  The line gives the value to add ([docs](docs/ATTESTATION.md#what-an-unknown-launch-measurement-leaves-open)).
 
 **Added**
+- Exact mode for Qwen3-30B-A3B and Qwen3.5-35B-A3B on NVIDIA's A10G and L4, with the CPU's bytes.  Other GPUs refuse it ([docs](gpu/README.md#what-the-images-serve)).
 - Receipts on NVIDIA GPUs, in the container and with no operating system.  They're the CPU's receipts byte for byte, so one made on either replays on the other.  The no-OS image has to be a new one ([docs](docs/RECEIPTS.md)).
-- Exact mode on the L4 and L40S for every model file that has it on the A10G, checked against the reference answers ([what was checked](gpu/README.md#what-the-images-serve)).
+- Exact mode on the L4 and L40S for every other model file that has it on the A10G, checked against the reference answers ([what was checked](gpu/README.md#what-the-images-serve)).
 - Attestation and signed receipts on Azure's Intel TDX machines, run on DC2es_v6 and DC4es_v6.  You need a new server image and the new `tie verify` ([docs](docs/ATTESTATION.md#azure)).
 - Qwen4-35B-A3B on NVIDIA GPUs with 24 GB, in the container and in fast mode, from Unsloth's UD-IQ4_XS file ([docs](docs/QWEN4.md#on-an-nvidia-gpu)).
 - The no-OS x86-64 image runs on Google Cloud's C3, C4, N4 and C4D, beside N2 ([docs](docs/BAREMETAL-X86.md)).
 - Small models on NVIDIA GPUs, in fast and exact mode: Llama-3.2-1B, Granite 3.1-2B, 4.1-3B and 4.2-3B, SmolLM2-1.7B, and Qwen2.5-0.5B from its Q8_0 file ([what was checked](gpu/README.md#what-the-images-serve)).
 
 **Fixed**
+- The GPU engine reads a model file larger than the machine's memory.  It said "cannot read the model file", on a g5.xlarge with either mixture of experts.
 - On Azure, a second check within about two seconds of the first could get the earlier report, which `tie verify` refuses.  The server now waits for a fresh one.
 - The GPU engine refuses a model file that was cut short, instead of reading past its end.
 - When a model doesn't fit in memory, the no-OS x86-64 image says how much it needs and how much there is.

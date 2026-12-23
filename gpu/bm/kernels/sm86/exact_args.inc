@@ -312,9 +312,32 @@ a_x_attn:
     shl eax,5+16
     or eax,X_QMD_VERSION
     mov [rcx+18*4],eax                  ; block = 32 group
+    mov dword [rdi+0x1b4],0
     mov eax,[rsi+ATA_NKV]
     mov r8d,[rsi+OPA_ROWS]
     GRID eax,r8w,1
+%ifndef X_NO_Q35                        ; Qwen3.5's state block (exact_moe_args.inc)
+    cmp dword [rdx+OC_FAM],FAM_QWEN35
+    jne .r
+    push rcx
+    mov ecx,0x180
+    call q3_state
+    pop rcx
+.r:
+%endif
+    ret
+
+; the kernels of groups of 4: x_att_groups(rdi = their bank, rsi = OPA) -> eax
+; CTAs in x: a group of 8 as two on one KV head (keeps rcx, rdx)
+x_att_groups:
+    mov eax,[rsi+ATA_NKV]
+    shl eax,2
+    cmp eax,[rsi+ATA_NH]
+    je .g
+    shr dword [rdi+0x190],1
+    mov dword [rdi+0x1b4],1
+.g: mov eax,[rsi+ATA_NH]
+    shr eax,2
     ret
 
 a_x_attn_b:                             ; 8 tokens a CTA, a warp a token
@@ -325,7 +348,7 @@ a_x_attn_b:                             ; 8 tokens a CTA, a warp a token
     shr eax,3
     mov r8d,eax
     mov dword [rcx+18*4],(256 << 16) | X_QMD_VERSION
-    mov eax,[rsi+ATA_NKV]
+    call x_att_groups
     GRID eax,r8w,1
     ret
 
@@ -340,7 +363,10 @@ a_x_attn_c:
     add eax,512 * 512 - 1
     shr eax,18
     mov [rdi+0x1b0],eax                 ; chunks of the cache
-    mov ebx,[rsi+ATA_NKV]
+    mov r8d,eax
+    call x_att_groups
+    mov ebx,eax
+    mov eax,r8d
     mov dword [rcx+18*4],(128 << 16) | X_QMD_VERSION
     GRID ebx,ax,1
     imul eax,ebx
@@ -507,22 +533,43 @@ p_x_att_t:                              ; p_x_att, and a group of 4 or more
     xor eax,eax
     ret
 
-p_x_att_b:                              ; p_x_att, a group of 4, at most 65,536
-    mov eax,[rdi+ATA_NKV]               ; positions (the kernel's chunk records)
+; x_group48(rdi = OPA) -> eax 1: a group of 4, or one of 8 in a file with experts
+; (a dense file's group of 8 keeps the kernels it has run on a GPU with)
+x_group48:
+    mov eax,[rdi+ATA_NKV]
+    test eax,eax
+    jz .r
     shl eax,2
     cmp eax,[rdi+ATA_NH]
-    jne .no
+    je .y
+    add eax,eax
+    cmp eax,[rdi+ATA_NH]
+    jne .n
+%ifndef X_NO_Q35
+    cmp dword [rel g_arch_buf+4],'3moe' ; "qwen3moe", "qwen35moe"
+    je .y
+    cmp dword [rel g_arch_buf+4],'35mo'
+    je .y
+%endif
+.n: xor eax,eax
+    ret
+.y: mov eax,1
+.r: ret
+
+p_x_att_b:                              ; p_x_att, a group of 4 or 8, at most 65,536
+    call x_group48                      ; positions (the kernel's chunk records)
+    test eax,eax
+    jz .no
     cmp dword [rdi+ATA_KVSTRIDE],65536 * 512
     jbe p_x_att
 .no:
     xor eax,eax
     ret
 
-p_x_att_c:                              ; p_x_att, a group of 4, a cache of whole
-    mov eax,[rdi+ATA_NKV]               ; tiles of 32 positions, at most 128 chunks,
-    shl eax,2                           ; whose outputs fit FMT_Q8E's rows
-    cmp eax,[rdi+ATA_NH]
-    jne .no
+p_x_att_c:                              ; p_x_att, a group of 4 or 8, a cache of whole
+    call x_group48                      ; tiles of 32 positions, at most 128 chunks,
+    test eax,eax                        ; whose outputs fit FMT_Q8E's rows
+    jz .no
     mov eax,[rdi+ATA_KVSTRIDE]
     test eax,32 * 512 - 1
     jnz .no
@@ -530,8 +577,8 @@ p_x_att_c:                              ; p_x_att, a group of 4, a cache of whol
     shr eax,18
     cmp eax,128
     ja .no
-    imul eax,[rdi+ATA_NKV]
-    imul eax,eax,2048 + 32
+    imul eax,[rdi+ATA_NH]
+    imul eax,eax,(2048 + 32) / 4
     cmp eax,[rel x_q8e_n]
     jbe p_x_att
 .no:

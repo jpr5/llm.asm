@@ -149,6 +149,7 @@ global fam_alloc, fam_dma, fam_submit, fam_wait, fam_qmd
 extern gpu_sm_count
 global logits_va, vocab, g_env
 global ops_ple_base, ops_ple_size, ops_run_ids
+global g_arch_buf, ops_why
 global temperature, ops_vocab, prog_gguf_meta, kv_find_typed, t_find, t_has_type, ops_dump_logits
 
 section .text.entry
@@ -302,6 +303,7 @@ ops_entry:
     pop rbx
     ret
 
+; (ops_why: a line a pack's predicate leaves when it refuses a call it has rows for)
 ; no_row_why() -> rax: why a graph could not be recorded, or 0 when it is not
 ; for want of a pack row (ops_err's low byte 2, 3: no row for a call, none for
 ; a form its input needs)
@@ -329,6 +331,9 @@ no_row_why:
     cmp dword [rel g_opa+ATA_HDIM],128
     jne .r
 .mode:
+    mov rax,[rel ops_why]               ; the pack's own reason
+    test rax,rax
+    jnz .r
     lea rax,[rel s_no_exact]
     test dword [rel ops_mode],PM_EXACT
     jnz .r
@@ -4519,6 +4524,8 @@ rope_host:      resd MAX_CHUNK * 256
 g_name_buf:     resb 256
 g_key_buf:      resb 256
 g_arch_buf:     resb 64
+alignb 8
+ops_why:        resq 1                  ; no_row_why's: the pack's own reason, or 0
 g_name:         resb 64
 alignb 8
 g_env:          resq 1

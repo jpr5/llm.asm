@@ -16,11 +16,11 @@ against the CPU engine on a small file.
   --head-ctas N       the same for the launch before each argmax (the LM
                       head) alone
   --ids FILE          the prompt's ids: a vocabulary's rows made at load
-                      (k_x_cv_*kg on more than 65535 rows: the embedding, a
+                      (k_x_cv_*kg, k_x_ip_q80 on more than 65535 rows: the embedding, a
                       CTA a row and super-block) for these ids and the rows
                       the head's CTAs read alone (16 a CTA of Q4_K, 4 of
                       Q8_0); named on a line of its own
-  --made FILE         rows made at load (k_x_cv_*kg) kept from one replay to
+  --made FILE         rows made at load (k_x_cv_*kg, k_x_ip_q80) kept from one replay to
                       the next, by kernel and source bytes: each different row
                       is run once
   --audit             the scoreboard / latency audit on the pack's kernels
@@ -225,13 +225,17 @@ def main():
             grid = (q[12], q[13] & 0xffff, q[14] & 0xffff)
             rows = range(grid[0])
             cv = name.startswith("k_x_cv_") and name.endswith("kg")
-            if ids is not None and cv and grid[0] > 65535:
+            ip = name == "k_x_ip_q80"       # (made where they are)
+            if ids is not None and (cv or ip) and grid[0] > 65535:
                 rows = sorted(ids | set(range((16 if name == "k_x_cv_q4kg" else 4) * head_ctas)))
                 print("replay: (launch %d %s: the ids' and the head's %d of %d rows)" % (nl + 1, name, len(rows), grid[0]),
                       flush=True)
             keys = {}
-            if cv and madef:                # rows an earlier replay made: their bytes
+            if (cv or ip) and madef:        # rows an earlier replay made: their bytes
                 d, w, _, ws, ds = struct.unpack_from("<QQIII", cb, 0x160)
+                if ip:
+                    d, _, ws = struct.unpack_from("<QII", cb, 0x160)
+                    w, ds = d, ws
                 for x in rows:
                     key = (name, ds, bytes(mem.get(w + x * ws, np.uint8, ws)))
                     if key in made:

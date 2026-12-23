@@ -1,5 +1,5 @@
 #!/bin/sh
-# test_exact_prompts.sh [q35 | phi3 | h64] -- exact mode's prompt logits from the op runtime's
+# test_exact_prompts.sh [q35 | phi3 | h64 | q3moe | q35moe] -- exact mode's prompt logits from the op runtime's
 # sm86 rows equal the CPU engine's, without a GPU: tieops (scripts/gpu/ops.sh)
 # linked against the tracing NVRM with TRACE_DATA=1, each prompt's launches
 # replayed on the SASS emulator (scripts/gpu/exact_prompts.sh --emu), on
@@ -23,7 +23,12 @@
 # tokens, synth-gr-h64.gguf (granite, one query head a KV head) and
 # synth-q2-h64.gguf (Qwen2.5-0.5B's Q8_0 file: three a KV head, biases, rows
 # of 384 values) with two.
-# CPU_ENGINE: the CPU engine (default build/asm-llm, make inference; q35:
+# q3moe: synth-q3moe-g4.gguf (Qwen3-30B-A3B's types: experts, Q4_K and Q6_K
+# down rows): one token, a decode step, a one-token tail and, from 16 tokens
+# on, the GEMMs by expert.
+# q35moe: synth-q35moe-g4.gguf (Qwen3.5-35B-A3B's types: Q8_0 projections and a
+# shared expert, Q5_K and Q6_K down rows), the same prompts.
+# CPU_ENGINE: the CPU engine (default build/asm-llm, make inference; q35, q3moe, q35moe:
 # build/asm-llm-qwen35, make inference MODEL_ARCH=qwen35);
 # GGUF_DIR: where gen_gguf.py's files are (default build/gguf, written if
 # missing). x86-64 Linux (the traced tieops is an x86-64 program); needs
@@ -36,6 +41,12 @@ case ${1:-} in
 q35)
 	out=$out-q35; cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}
 	model=$out/synth-q35-g4.gguf; cases="1 3+1 5:4 9"; export EMU_LOGITS=256 ;;
+q3moe)
+	out=$out-q3moe; cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}
+	model=$out/synth-q3moe-g4.gguf; cases="1 3+1 5:4 20"; export TIE_EXACT=${TIE_EXACT:-t} ;;
+q35moe)
+	out=$out-q35moe; cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}
+	model=$out/synth-q35moe-g4.gguf; cases="1 3+1 5:4 20"; export TIE_EXACT=${TIE_EXACT:-t} ;;
 phi3)
 	out=$out-phi3; cpu=${CPU_ENGINE:-$top/build/asm-llm}
 	model=$out/synth-phi3-g4.gguf; cases="$out/ids3+1 $out/ids9" ;;

@@ -70,6 +70,7 @@
 %define SYS_SYSINFO     99
 %define SYS_PPOLL       271
 %define MAP_PRIVATE     0x02
+%define MAP_NORESERVE   0x4000
 %define MAP_POPULATE    0x8000
 %define PROT_READ       1
 %define PROT_WRITE      2
@@ -415,11 +416,13 @@ load_model:
     ; LOAD_WHOLE: mapped whole, read in ahead where the host's memory holds it.
     ; Read-only at first: a writable private mapping read in ahead would be a
     ; copy of the file in anonymous memory (a mixture of experts' file is
-    ; larger than a g5.xlarge's memory; its pages stay the page cache's)
+    ; larger than a g5.xlarge's memory; its pages stay the page cache's). Not
+    ; reserved: the kernel would count the whole file against its memory when it
+    ; becomes writable, and refuse one that is larger
     lea rdi,[rel g_sysinfo]
     mov eax,SYS_SYSINFO
     syscall
-    mov r10d,MAP_PRIVATE
+    mov r10d,MAP_PRIVATE | MAP_NORESERVE
     test rax,rax
     jnz .map
     mov eax,[rel g_sysinfo+104]         ; mem_unit

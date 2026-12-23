@@ -5,6 +5,8 @@
 ; (x35_derive, from pack_derive_alt)
 ; ============================================================================
 
+%define X35_ABM         64              ; (ssm_alpha, ssm_beta: below)
+
 ; x35_derive(rbx = tensor record) -> eax layout (0: none), rdx bytes, ecx
 ; stride: a matrix of a file without experts. Q4_K: the dense pack's rows
 ; (LAY_Q4ROWS: the certified GEMMs' and GEMVs'); Q6_K and Q5_K: Q8_0 rows
@@ -54,6 +56,86 @@ x35_derive:
     xor eax,eax
     ret
 
+; x35_inplace(rdi = tensor record) -> eax layout (0: none), rdx bytes of scratch, ecx
+; 1: a Q8_0 matrix of a file with experts as the exact Q8_0 rows, the same bytes,
+; made where it is (k_x_ip_q80); not ssm_alpha and ssm_beta (k_x_dot_q8g)
+x35_inplace:
+    xor eax,eax
+    cmp dword [rdi+TR_TYPE],WT_Q8_0
+    jne .r
+    mov rcx,[rdi+TR_NE0]
+    test ecx,ecx
+    jz .r
+    test ecx,255
+    jnz .r
+    cmp rcx,8192
+    ja .r
+    cmp qword [rdi+TR_NE1],X35_ABM
+    jbe .r
+    push rdi
+    push rsi
+    sub rsp,8
+    lea rdi,[rel moe_name]
+    mov esi,moe_name_n
+    call t_find
+    add rsp,8
+    pop rsi
+    pop rdi
+    test rax,rax
+    jz .r
+    mov edx,256                         ; (no scratch: shared memory)
+    mov ecx,1
+    mov eax,LAY_Q8ROWS
+.r: ret
+
+p_x35_ip:                               ; in place: the matrix is its own source
+    xor eax,eax
+    mov rcx,[rdi+OPA_W]
+    cmp rcx,[rdi+OPA_W1]
+    jne .r
+    cmp dword [rdi+OPA_K],8192
+    ja .r
+    test dword [rdi+OPA_K],255
+    setz al
+.r: ret
+
+a_x35_ip:
+    mov rax,[rsi+OPA_W]
+    mov [rdi+0x160],rax
+    mov eax,[rsi+OPA_K]
+    mov [rdi+0x168],eax
+    mov eax,[rsi+OPA_WSTRIDE]
+    mov [rdi+0x16c],eax
+    mov eax,[rsi+OPA_M]
+    QG rcx, eax, 1, 1
+    ret
+
+; ---- the shared expert's gate over its output and the routed sum
+p_x35_ga:
+    xor eax,eax
+    cmp dword [rdi+OPA_A3],NO_ACT
+    je .r
+    test dword [rdi+OPA_K],255
+    setz al
+.r: ret
+
+a_x35_ga:
+    mov rax,[rsi+OPA_W]
+    mov [rdi+0x160],rax
+    mov rax,[rsi+OPA_IN2_VA]
+    mov [rdi+0x168],rax
+    mov rax,[rsi+OPA_IN_VA]
+    mov [rdi+0x170],rax
+    mov rax,[rsi+OPA_A3_VA]
+    mov [rdi+0x178],rax
+    mov rax,[rsi+OPA_OUT_VA]
+    mov [rdi+0x180],rax
+    mov eax,[rsi+OPA_K]
+    mov [rdi+0x188],eax
+    mov eax,[rsi+OPA_ROWS]
+    QG rcx, eax, 1, 1
+    ret
+
 ; the load-time rows: grid (rows, K / 256)
 a_x35_cv:
     call a_x_cv
@@ -67,7 +149,6 @@ a_x35_cv:
 ; in the contract, whatever the file's type; every other matrix is an integer
 ; product. Q8_0 alone has a row for the first (p_x35_dot), and the integer
 ; rows refuse a matrix that small (p_x35_mv, p_xwv): no wrong bytes
-%define X35_ABM         64
 p_x35_mv:
     xor eax,eax
     cmp dword [rdi+OPA_M],X35_ABM
@@ -317,9 +398,15 @@ p_x35_att_t:                            ; the tile: a group of 4
     xor eax,eax
     ret
 
-p_x35_att_b:                            ; the tile's groups, at most 65,536 positions
+p_x35_att_48:                           ; groups of 4, or of 8 as two of them
+    call x_group48
+    test eax,eax
+    jnz p_x35_att_any
+    ret
+
+p_x35_att_b:                            ; at most 65,536 positions
     cmp dword [rdi+ATA_KVSTRIDE],65536 * 1024
-    jbe p_x35_att_t
+    jbe p_x35_att_48
     xor eax,eax
     ret
 
@@ -331,15 +418,20 @@ p_x35_att_c:                            ; a cache of whole tiles of 32 positions
     shr eax,19
     cmp eax,128
     ja .no
-    imul eax,[rdi+ATA_NKV]
-    imul eax,eax,4096 + 32
+    imul eax,[rdi+ATA_NH]
+    imul eax,eax,(4096 + 32) / 4
     cmp eax,[rel x_q8e_n]
-    jbe p_x35_att_t
+    jbe p_x35_att_48
 .no:
     xor eax,eax
     ret
 
 p_x35_att:                              ; heads of 256, a group of 4 at most
+    mov r8d,4
+    jmp p_x35_att_n
+p_x35_att_any:                          ; (x_group48's: 4 or 8)
+    mov r8d,8
+p_x35_att_n:
     xor eax,eax
     cmp dword [rdi+ATA_HDIM],256
     jne .r
@@ -359,8 +451,8 @@ p_x35_att:                              ; heads of 256, a group of 4 at most
     test ecx,ecx
     jnz .no
     dec eax
-    cmp eax,3
-    ja .no
+    cmp eax,r8d
+    jae .no
     mov eax,1
     ret
 .no:
@@ -383,12 +475,13 @@ a_x35_attn_b:                           ; 4 tokens a CTA, a warp a token
     push rcx
     call a_x35_attn
     pop rcx
+    mov dword [rcx+18*4],(128 << 16) | X_QMD_VERSION   ; (a_x_attn's: 32 a group)
     mov eax,[rsi+OPA_ROWS]
     mov [rdi+0x19c],eax
     add eax,3
     shr eax,2
     mov r8d,eax
-    mov eax,[rsi+ATA_NKV]
+    call x_att_groups
     GRID eax,r8w,1
     ret
 
@@ -396,13 +489,17 @@ a_x35_attn_c:                           ; as a_x_attn_c
     push rcx
     call a_x35_attn
     pop rcx
+    mov dword [rcx+18*4],(128 << 16) | X_QMD_VERSION
     push rbx
     push r12
     mov eax,[rsi+ATA_KVSTRIDE]
     add eax,512 * 1024 - 1
     shr eax,19
     mov [rdi+0x1b0],eax                 ; chunks of the cache
-    mov ebx,[rsi+ATA_NKV]
+    mov r8d,eax
+    call x_att_groups
+    mov ebx,eax
+    mov eax,r8d
     GRID ebx,ax,1
     imul eax,ebx
     shl rax,12
@@ -430,7 +527,8 @@ a_x35_attn_c:                           ; as a_x_attn_c
 ; ---- gate, up, silu(gate) up as FMT_Q8E: gate | up into the scratch A3
 p_x35_glu1:
     xor eax,eax
-    cmp dword [rdi+OPA_WT1],WT_Q4_K
+    mov ecx,[rdi+OPA_WT]                ; (both of the row's type)
+    cmp [rdi+OPA_WT1],ecx
     jne .r
     mov ecx,[rdi+OPA_M]
     cmp ecx,[rdi+OPA_M1]
@@ -468,7 +566,7 @@ x35_glu_bank:
     mov dword [rdi+0x194],0
     ret
 
-%macro X35_GLU 4                        ; writer, kernel, registers, 1: a chunk
+%macro X35_GLU 5                        ; writer, kernel, registers, 1: a chunk, log2 a CTA's rows (0: one token's)
 %1:
     push rbx
     push r12
@@ -508,14 +606,16 @@ x35_glu_bank:
 %else
     mov dword [rdi+0x198],32
     mov eax,[rbx+OPA_M]
-    add eax,15
-    shr eax,4
+    add eax,(1 << %5) - 1
+    shr eax,%5
     QG rcx, eax, 1, 1
 %endif
     ret
 %endmacro
-X35_GLU a_x35_glu1, k_x_mv_q4k, 72, 0
-X35_GLU a_x35_glub, k_x_mm_q4k, 216, 1
+X35_GLU a_x35_glu1, k_x_mv_q4k, 72, 0, 4
+X35_GLU a_x35_glub, k_x_mm_q4k, 216, 1, 0
+X35_GLU a_x35_glu1q8, k_x_mv_q80, 48, 0, 2
+X35_GLU a_x35_glubq8, k_x_mm_q80, 200, 1, 0
 
 ; the last launch of either: k_x_swiglu (the writers' frame)
 x35_glu_mul:

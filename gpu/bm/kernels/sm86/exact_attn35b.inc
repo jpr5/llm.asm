@@ -129,7 +129,9 @@ k_x_attn35_b:
     S_IMAD_I            R23, R31, 16, R23, CTRL_ALU(6)
     S_IADD3_I           R23, R23, XB5_TILE, RZ, CTRL_ALU(1)
     ; the K and V heads, the output row, q (row b, head 4 kv + query)
-    S_IMAD_R            R41, R2, R34, RZ, CTRL_ALU(1)
+    S_MOV_C0            R41, 0x1b4, CTRL_ALU(6)
+    S_LOP3_R            R41, R2, R41, XB_ANDN, CTRL_ALU(6)     ; the KV head times CTAs a head
+    S_IMAD_R            R41, R41, R34, RZ, CTRL_ALU(1)
     S_MOV_C0            R10, 0x170, CTRL_ALU(1)
     S_MOV_C0            R11, 0x174, CTRL_ALU(1)
     S_MOV_C0            R12, 0x178, CTRL_ALU(1)
@@ -471,7 +473,9 @@ k_x_attn35_c:
     S_MOV_C0            R104, 0x168, CTRL_ALU(1)
     S_MOV_C0            R105, 0x16c, CTRL_ALU(1)
     S_IMAD_I            R44, R2, 1024, R0, CTRL_ALU(6)
-    S_IMAD_R            R41, R2, R34, RZ, CTRL_ALU(1)
+    S_MOV_C0            R41, 0x1b4, CTRL_ALU(6)
+    S_LOP3_R            R41, R2, R41, XB_ANDN, CTRL_ALU(6)     ; the KV head times CTAs a head
+    S_IMAD_R            R41, R41, R34, RZ, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R104, R44, 4, R104, CTRL_ALU(5)
     S_IMAD_WIDE_U32_I   R10, R41, 1, R10, CTRL_ALU(2)          ; K head
     S_IMAD_WIDE_U32_I   R12, R41, 1, R12, CTRL_ALU(4)          ; V head

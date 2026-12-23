@@ -10,17 +10,26 @@
 %define XM_MAXF         2048
 %define XM_CODES        (MOE_SLOTS * XM_MAXF)
 %define XM_SCALES       (MOE_SLOTS * (XM_MAXF / 32) * 4)
+; the lists by expert (k_x_bucket): counts, {slot, token} [E][MAX_CHUNK]; the
+; Q8_0 rows of a Q6_K matrix, or of as many of its experts at a time as fit
+%define XM_LISTS        (MOE_MAX_E * 4 + MOE_MAX_E * MAX_CHUNK * 8)
+%define XM_CV           (64 << 20)
+; the router's logits (k_x_rdots)
+%define XM_LOGITS       (MAX_CHUNK * MOE_MAX_E * 4)
+; a chunk from here on reads its matrices with the GEMMs (below: the GEMVs)
+%define XM_GEMM_ROWS    16
 
 ; x_moe_alloc() -> rax 0 | -1: the scratch, for a file with experts
 x_moe_alloc:
     sub rsp,8
     mov qword [rel xm_q8],0
+    mov qword [rel xm_cv],0
     lea rdi,[rel moe_name]
     mov esi,moe_name_n
     call t_find
     test rax,rax
     jz .ok
-    mov edi,XM_CODES + 2 * XM_SCALES
+    mov edi,XM_CODES + 2 * XM_SCALES + XM_LISTS + XM_LOGITS + XM_CV
     xor esi,esi
     call fam_alloc
     test rax,rax
@@ -30,6 +39,14 @@ x_moe_alloc:
     mov [rel xm_xs],rax
     add rax,XM_SCALES
     mov [rel xm_xsum],rax
+    add rax,XM_SCALES
+    mov [rel xm_cnt],rax
+    add rax,MOE_MAX_E * 4
+    mov [rel xm_list],rax
+    add rax,MOE_MAX_E * MAX_CHUNK * 8
+    mov [rel xm_logits],rax
+    add rax,XM_LOGITS
+    mov [rel xm_cv],rax
 .ok:
     xor eax,eax
     add rsp,8
@@ -39,8 +56,8 @@ x_moe_alloc:
     add rsp,8
     ret
 
-; ---- the warp-per-row GEMVs on the file's Q4_K rows and on a Q6_K file's
-; rows as their Q8_0 rows (k_x_wv_q4kg, k_x_wv_q6w), one matrix
+; ---- the GEMVs on the file's Q4_K rows and on a Q6_K file's rows as their
+; Q8_0 rows (k_x_gv_q4kg, k_x_gv_q6kg), one matrix
 p_xwv:
     xor eax,eax
     cmp dword [rdi+OPA_M1],0
@@ -67,11 +84,120 @@ a_xwv:
     mov dword [rdi+0x1ac],0
     mov dword [rdi+0x1b0],0
     mov dword [rdi+0x1b4],0
+    mov dword [rdi+0x1b8],0
     mov eax,[rsi+OPA_M]
-    add eax,3
-    shr eax,2
+    add eax,15
+    shr eax,4
     mov r8d,[rsi+OPA_ROWS]
     GRID eax,1,r8w
+    ret
+
+; ---- a chunk's GEMMs on the file's rows (k_x_gm_q4kg), one matrix, no list
+p_xgm:
+    call p_xwv
+    test eax,eax
+    jz .r
+    xor eax,eax
+    cmp dword [rdi+OPA_ROWS],XM_GEMM_ROWS
+    jb .r
+    test dword [rdi+OPA_M],63
+    setz al
+.r: ret
+
+a_xgm:
+    call x_mm_common
+    mov eax,[rsi+OPA_LDY]
+    test eax,eax
+    jnz .ld
+    mov eax,[rsi+OPA_M]
+.ld:
+    mov [rdi+0x198],eax
+    mov eax,[rsi+OPA_ROWS]
+    mov [rdi+0x19c],eax
+    XLDB
+    mov [rdi+0x1a0],eax
+    mov eax,[rsi+OPA_M]
+    shr eax,6
+    mov r8d,eax
+    mov eax,[rsi+OPA_ROWS]
+    add eax,31
+    shr eax,5
+    GRID eax,r8w,1
+    ret
+
+; ---- and on a Q6_K or Q5_K matrix: its Q8_0 rows made first (k_x_cvf_q6kg,
+; k_x_cvf_q5kg), then k_x_gm_q80
+p_xgm6:
+    call p_xgm
+    test eax,eax
+    jz .r
+    xor eax,eax
+    cmp qword [rel xm_cv],0
+    je .r
+    push rdx
+    mov eax,[rdi+OPA_K]
+    call x_q8_stride
+    mov edx,[rdi+OPA_M]
+    imul rax,rdx
+    pop rdx
+    cmp rax,XM_CV
+    mov eax,0
+    setbe al
+.r: ret
+
+; x_q8_stride(eax = K) -> rax: a Q8_0 row's bytes (K codes, K / 32 fp16), 16-aligned
+x_q8_stride:
+    push rcx
+    mov ecx,eax
+    shr ecx,4
+    lea eax,[rax+rcx+15]
+    and eax,-16
+    pop rcx
+    ret
+
+; x_cvq(rdi = the bank, r10 = the file's rows, r9d = rows, eax = K, r11d = their
+; stride; rcx = QMD): k_x_cvf_q6kg or k_x_cvf_q5kg into xm_cv
+x_cvq:
+    mov [rdi+0x168],r10
+    mov r10,[rel xm_cv]
+    mov [rdi+0x160],r10
+    mov [rdi+0x170],eax
+    mov [rdi+0x174],r11d
+    call x_q8_stride
+    mov [rdi+0x178],eax
+    mov [rdi+0x17c],r9d
+    lea r10d,[r9+15]
+    shr r10d,4
+    QG rcx, r10d, 1, 1
+    ret
+
+q_xgm6:
+    push rbx
+    push r12
+    sub rsp,8
+    mov rbx,rsi
+    mov r12,rdx
+    mov r10,[rbx+OPA_W]
+    mov r9d,[rbx+OPA_M]
+    mov eax,[rbx+OPA_K]
+    mov r11d,[rbx+OPA_WSTRIDE]
+    call x_cvq
+    QNEW k_x_gm_q80, 248, 0x400, 128, 0, 0
+    test rax,rax
+    jz .r
+    mov rcx,rax
+    lea rdi,[rax+256]
+    mov rsi,rbx
+    mov rdx,r12
+    call a_xgm
+    mov rax,[rel xm_cv]
+    mov [rdi+0x168],rax
+    mov eax,[rbx+OPA_K]
+    call x_q8_stride
+    mov [rdi+0x190],eax
+.r: add rsp,8
+    pop r12
+    pop rbx
     ret
 
 ; ---- a chunk's last row only (NRF_LAST, a head after a chunk): the norm of
@@ -127,8 +253,63 @@ a_x_argmax35:                           ; (k_argmax_p2, the second slot, writes 
     add qword [rcx+QSLOT+256+0x168],4
     ret
 
-; ---- moe_route: k_x_route (E <= 256, used <= 32, K a multiple of 32)
+; x_moe_ran() -> eax 1: exact mode of this file's architecture has given the CPU
+; engine's logits, generated tokens' included, on this GPU (x_ran), or the harness
+; asks for rows under test (TIE_EXACT=t). Else 0, and why in ops_why
+extern g_arch_buf, ops_why
+x_moe_ran:
+    push rdi
+    push rbx
+    mov eax,1
+    test dword [rel ops_mode],PM_XTEST
+    jnz .r
+    call kh_sm89
+    mov edx,eax                         ; 1: Ada
+    lea rbx,[rel x_ran]
+.l: cmp dword [rbx],0
+    je .no
+    mov ecx,[rel g_arch_buf+4]          ; "qwen3moe", "qwen35moe": the 5th .. 8th bytes
+    cmp ecx,[rbx]
+    jne .n
+    cmp edx,[rbx+4]
+    jne .n
+    mov ecx,[rel ops_ctx+OC_SMS]
+    cmp ecx,[rbx+8]
+    jne .n
+    mov eax,1
+    jmp .r
+.n: add rbx,12
+    jmp .l
+.no:
+    lea rax,[rel x_not_ran]
+    mov [rel ops_why],rax
+    xor eax,eax
+.r: pop rbx
+    pop rdi
+    ret
+
+section .data
+align 4
+; architecture (its 5th to 8th bytes), 1: Ada, SMs (A10G 80, L4 58, L40S 142: family.asm)
+x_ran:
+    dd '3moe', 1, 58                    ; Qwen3-30B-A3B
+    dd '3moe', 0, 80
+    dd '35mo', 1, 58                    ; Qwen3.5-35B-A3B
+    dd '35mo', 0, 80
+    dd 0
+x_not_ran:      db "exact mode was asked for (--exact, or TIE_EXACT=1), and this model has not been checked in it on this GPU", 10, 0
+section .text
+
+; ---- moe_route: k_x_rdots, k_x_route (E <= 256, used <= 32). Every file with
+; experts needs it, so it is where a GPU no such file has run on is refused
 p_xmr:
+    push rdx
+    call x_moe_ran
+    pop rdx
+    test eax,eax
+    jnz .any
+    ret
+.any:
     xor eax,eax
     cmp dword [rdi+OPA_M],256
     ja .r
@@ -139,33 +320,56 @@ p_xmr:
     ja .r
     cmp ecx,[rdi+OPA_M]
     ja .r
-    test dword [rdi+OPA_K],31
+    test dword [rdi+OPA_M],7
+    jnz .r
+    test dword [rdi+OPA_K],255
     setz al
 .r: ret
 
 a_xmr:
-    mov rax,[rsi+OPA_OUT_VA]
+    push rbx
+    mov rbx,rsi
+    mov rax,[rel xm_logits]
     mov [rdi+0x160],rax
-    mov rax,[rsi+OPA_W]
+    mov rax,[rbx+OPA_W]
     mov [rdi+0x168],rax
-    mov rax,[rsi+OPA_IN_VA]
+    mov rax,[rbx+OPA_IN_VA]
     mov [rdi+0x170],rax
-    mov eax,[rsi+OPA_M]
+    mov eax,[rbx+OPA_M]
     mov [rdi+0x178],eax
-    mov eax,[rsi+OPA_K]
+    mov eax,[rbx+OPA_K]
     mov [rdi+0x17c],eax
     mov [rdi+0x184],eax                 ; the rows K apart
-    mov eax,[rsi+MOA_USED]
+    mov eax,[rbx+OPA_ROWS]
+    mov [rdi+0x180],eax
+    add eax,3
+    shr eax,2
+    mov edx,[rbx+OPA_M]
+    shr edx,3
+    QG rcx, edx, eax, 1
+    QNEW k_x_route, 112, 0x400, 32, 0, 0
+    test rax,rax
+    jz .r
+    mov rcx,rax
+    lea rdi,[rax+256]
+    mov rax,[rbx+OPA_OUT_VA]
+    mov [rdi+0x160],rax
+    mov rax,[rel xm_logits]
+    mov [rdi+0x168],rax
+    mov eax,[rbx+OPA_M]
+    mov [rdi+0x178],eax
+    mov eax,[rbx+MOA_USED]
     mov [rdi+0x180],eax
     add eax,eax
     mov [rdi+0x188],eax
-    mov eax,[rsi+OPA_ROWS]
-    GRID eax,1,1
+    mov eax,[rbx+OPA_ROWS]
+    QG rcx, eax, 1, 1
+.r: pop rbx
     ret
 
 ; ---- moe_glu: the experts' gate and up rows (Q4_K) for each (token, route)
 ; into A4 as [B used][gate | up], h = silu(gate) up into the experts'
-; FMT_Q8E rows, their down rows (Q4_K or Q6_K) into A4 as [B used][K], then
+; FMT_Q8E rows, their down rows (Q4_K, Q5_K or Q6_K) into A4 as [B used][K], then
 ; the sum in ascending expert id (k_x_moe_sum) into OUT
 p_xmg:
     xor eax,eax
@@ -173,6 +377,8 @@ p_xmg:
     jne .r
     mov ecx,[rdi+OPA_WT2]
     cmp ecx,WT_Q4_K
+    je .t
+    cmp ecx,WT_Q5_K
     je .t
     cmp ecx,WT_Q6_K
     jne .r
@@ -222,70 +428,38 @@ x_mg:
     mov esi,[rbx+OPA_M]
     call moe_row_bytes
     mov [rsp+8],eax                     ; down row bytes
-    ; 1. gate: A4[n][0 .. M) = gate_e . x_b
+    ; 1, 2. gate, up: A4[n][0 .. 2M) = {gate_e, up_e} . x_b, one launch
     mov rdi,r13
     mov rax,[rbx+OPA_W]
     call .gu
-    mov ecx,[rbx+OPA_M]
-    add ecx,3
-    shr ecx,2
-    mov edx,[rbx+MOA_USED]
-    mov r8d,[rbx+OPA_ROWS]
-    mov rax,r14
-    QG rax, ecx, edx, r8d
-    ; 2. up: A4[n][M .. 2M)
-    QNEW k_x_wv_q4kg, 112, 0x400, 128, 0, 0
-    test rax,rax
-    jz .r
-    mov r15,rax
-    lea rdi,[rax+256]
     mov rax,[rbx+OPA_W1]
-    call .gu
-    mov eax,[rbx+OPA_M]
-    shl rax,2
-    add [rdi+0x160],rax
+    mov [rdi+0x1c0],rax
     mov ecx,[rbx+OPA_M]
-    add ecx,3
-    shr ecx,2
+    mov [rdi+0x1b8],ecx
+    add ecx,ecx
+    mov [rdi+0x188],ecx
+    add ecx,15
+    shr ecx,4
     mov edx,[rbx+MOA_USED]
     mov r8d,[rbx+OPA_ROWS]
-    QG r15, ecx, edx, r8d
-    ; 3. h = silu(gate) up, quantized (k_x_swiglu on the B used rows)
-    QNEW k_x_swiglu, 64, 0x400, 256, 0, 0
+    QG r14, ecx, edx, r8d
+    ; 3. h = silu(gate) up, quantized
+    mov eax,[rsp]
+    call x_mg_glu
     test rax,rax
     jz .r
-    mov r15,rax
-    lea rdi,[rax+256]
-    mov rax,[rbx+OPA_A3_VA+8]
-    mov [rdi+0x160],rax
-    mov rax,[rel xm_q8]
-    mov [rdi+0x168],rax
-    mov rax,[rel xm_xs]
-    mov [rdi+0x170],rax
-    mov rax,[rel xm_xsum]
-    mov [rdi+0x178],rax
-    mov eax,[rbx+OPA_M]
-    mov [rdi+0x180],eax
-    mov [rdi+0x190],eax                 ; up M floats after gate
-    add eax,eax
-    mov [rdi+0x184],eax                 ; rows 2M apart
-    mov qword [rdi+0x188],0
-    mov eax,[rsp]
-    mov [rdi+0x194],eax
-    mov ecx,[rbx+OPA_M]
-    shr ecx,5
-    add ecx,7
-    shr ecx,3
-    mov edx,[rbx+OPA_ROWS]
-    imul edx,[rbx+MOA_USED]
-    QG r15, ecx, edx, 1
     ; 4. down: A4[n][0 .. K) = down_e . h_n
     cmp dword [rbx+OPA_WT2],WT_Q6_K
     je .d6
-    QNEW k_x_wv_q4kg, 112, 0x400, 128, 0, 0
+    cmp dword [rbx+OPA_WT2],WT_Q5_K
+    je .d5
+    QNEW k_x_gv_q4kg, 104, 0x400, 128, 0, 0
+    jmp .dn
+.d5:
+    QNEW k_x_gv_q5kg, 136, 0x400, 128, 0, 0
     jmp .dn
 .d6:
-    QNEW k_x_wv_q6w, 112, 0x400, 128, 0, 0
+    QNEW k_x_gv_q6kg, 136, 0x400, 128, 0, 0
 .dn:
     test rax,rax
     jz .r
@@ -319,38 +493,15 @@ x_mg:
     mov [rdi+0x1a8],eax
     mov dword [rdi+0x1b0],1             ; the input row is the route's
     mov dword [rdi+0x1b4],1
+    mov dword [rdi+0x1b8],0
     mov ecx,[rbx+OPA_K]
-    add ecx,3
-    shr ecx,2
+    add ecx,15
+    shr ecx,4
     mov edx,[rbx+MOA_USED]
     mov r8d,[rbx+OPA_ROWS]
     QG r15, ecx, edx, r8d
     ; 5. OUT (+)= the routes' sum in ascending expert id
-    QNEW k_x_moe_sum, 48, 0x400, 256, 0, 0   ; (R38:R39 used: two more stay free)
-    test rax,rax
-    jz .r
-    mov r15,rax
-    lea rdi,[rax+256]
-    mov rax,[rbx+OPA_OUT_VA]
-    mov [rdi+0x160],rax
-    mov rax,[rbx+OPA_A3_VA+8]
-    mov [rdi+0x168],rax
-    mov rax,[rbx+OPA_IN2_VA]
-    mov [rdi+0x170],rax
-    mov eax,[rbx+OPA_K]
-    mov [rdi+0x178],eax
-    mov [rdi+0x184],eax
-    mov [rdi+0x188],eax
-    mov eax,[rbx+MOA_USED]
-    mov [rdi+0x17c],eax
-    mov eax,[rbx+OPA_ADD]
-    and eax,1
-    mov [rdi+0x180],eax
-    mov ecx,[rbx+OPA_K]
-    add ecx,255
-    shr ecx,8
-    mov edx,[rbx+OPA_ROWS]
-    QG r15, ecx, edx, 1
+    call x_mg_sum
 .r: add rsp,24
     pop rbp
     pop r15
@@ -393,8 +544,340 @@ x_mg:
     mov dword [rdi+0x1b4],1
     ret
 
+; x_mg_glu(rbx = OPA, eax = h's ldb) -> rax the launch or 0 (clobbers r15, rbp):
+; h = silu(gate) up, quantized (k_x_swiglu on the B used rows of A4)
+x_mg_glu:
+    mov ebp,eax
+    sub rsp,8
+    QNEW k_x_swiglu, 64, 0x400, 256, 0, 0
+    test rax,rax
+    jz .r
+    mov r15,rax
+    lea rdi,[rax+256]
+    mov rax,[rbx+OPA_A3_VA+8]
+    mov [rdi+0x160],rax
+    mov rax,[rel xm_q8]
+    mov [rdi+0x168],rax
+    mov rax,[rel xm_xs]
+    mov [rdi+0x170],rax
+    mov rax,[rel xm_xsum]
+    mov [rdi+0x178],rax
+    mov eax,[rbx+OPA_M]
+    mov [rdi+0x180],eax
+    mov [rdi+0x190],eax                 ; up M floats after gate
+    add eax,eax
+    mov [rdi+0x184],eax                 ; rows 2M apart
+    mov qword [rdi+0x188],0
+    mov eax,ebp
+    mov [rdi+0x194],eax
+    mov ecx,[rbx+OPA_M]
+    shr ecx,5
+    add ecx,7
+    shr ecx,3
+    mov edx,[rbx+OPA_ROWS]
+    imul edx,[rbx+MOA_USED]
+    QG r15, ecx, edx, 1
+    mov rax,r15
+.r: add rsp,8
+    ret
+
+; x_mg_sum(rbx = OPA) (clobbers r15): OUT (+)= the routes' sum in ascending
+; expert id
+x_mg_sum:
+    sub rsp,8
+    QNEW k_x_moe_sum, 56, 0x400, 256, 0, 0
+    test rax,rax
+    jz .r
+    mov r15,rax
+    lea rdi,[rax+256]
+    mov rax,[rbx+OPA_OUT_VA]
+    mov [rdi+0x160],rax
+    mov rax,[rbx+OPA_A3_VA+8]
+    mov [rdi+0x168],rax
+    mov rax,[rbx+OPA_IN2_VA]
+    mov [rdi+0x170],rax
+    mov eax,[rbx+OPA_K]
+    mov [rdi+0x178],eax
+    mov [rdi+0x184],eax
+    mov [rdi+0x188],eax
+    mov eax,[rbx+MOA_USED]
+    mov [rdi+0x17c],eax
+    mov eax,[rbx+OPA_ADD]
+    and eax,1
+    mov [rdi+0x180],eax
+    mov ecx,[rbx+OPA_K]
+    add ecx,255
+    shr ecx,8
+    mov edx,[rbx+OPA_ROWS]
+    QG r15, ecx, edx, 1
+.r: add rsp,8
+    ret
+
+; ---- moe_glu of a chunk: the lists by expert, then an expert's rows once for
+; its tokens (k_x_gm_*): gate and up into A4, h, the down rows (Q5_K and
+; Q6_K ones as Q8_0 rows, XM_CV's worth of experts at a time: from as many routes on
+; as there are experts, whose rows are all made), the sum
+p_xmg_grp:
+    call p_xmg
+    test eax,eax
+    jz .r
+    xor eax,eax
+    cmp dword [rdi+OPA_ROWS],XM_GEMM_ROWS
+    jb .r
+    mov ecx,[rdi+OPA_M]
+    or ecx,[rdi+OPA_K]
+    test ecx,63
+    jnz .r
+    mov ecx,[rdi+MOA_NEXP]
+    test ecx,ecx
+    jz .r
+    cmp ecx,MOE_MAX_E
+    ja .r
+    cmp dword [rdi+OPA_WT2],WT_Q4_K
+    je .y
+    mov eax,[rdi+OPA_ROWS]
+    imul eax,[rdi+MOA_USED]
+    cmp eax,ecx
+    jb .no
+    push rdx
+    mov eax,[rdi+OPA_M]                 ; an expert's Q8_0 rows fit
+    call x_q8_stride
+    mov edx,[rdi+OPA_K]
+    imul rax,rdx
+    pop rdx
+    cmp rax,XM_CV
+    ja .no
+.y: mov eax,1
+    ret
+.no:
+    xor eax,eax
+.r: ret
+
+x_mg_grp:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    push rbp
+    sub rsp,40
+    mov rbx,rsi
+    mov r12,rdx
+    ; 1. the lists
+    mov rax,[rel xm_cnt]
+    mov [rdi+0x160],rax
+    mov rax,[rel xm_list]
+    mov [rdi+0x168],rax
+    mov rax,[rbx+OPA_IN2_VA]
+    mov [rdi+0x170],rax
+    mov eax,[rbx+OPA_ROWS]
+    mov [rdi+0x178],eax
+    mov eax,[rbx+MOA_USED]
+    mov [rdi+0x17c],eax
+    mov eax,[rbx+MOA_NEXP]
+    mov [rdi+0x180],eax
+    mov dword [rdi+0x184],MAX_CHUNK
+    add eax,3
+    shr eax,2
+    QG rcx, eax, 1, 1
+    ; 2. gate, up: A4[n][0 .. M), [M .. 2M)
+    mov rax,[rbx+OPA_W]
+    xor ecx,ecx
+    call .gu
+    test rax,rax
+    jz .r
+    mov rax,[rbx+OPA_W1]
+    mov ecx,[rbx+OPA_M]
+    call .gu
+    test rax,rax
+    jz .r
+    ; 3. h
+    mov eax,[rbx+OPA_ROWS]
+    imul eax,[rbx+MOA_USED]
+    XLDB
+    mov [rsp],eax                       ; h's ldb
+    call x_mg_glu
+    test rax,rax
+    jz .r
+    ; 4. down: A4[n][0 .. K)
+    mov edi,[rbx+OPA_WT2]
+    mov esi,[rbx+OPA_M]
+    call moe_row_bytes
+    mov [rsp+4],eax                     ; the file's row bytes
+    mov [rsp+8],eax                     ; the rows' the GEMM reads
+    mov eax,[rbx+MOA_NEXP]
+    mov [rsp+12],eax                    ; experts a pass
+    mov dword [rsp+16],0                ; the pass's first
+    cmp dword [rbx+OPA_WT2],WT_Q4_K
+    je .pass
+    mov eax,[rbx+OPA_M]
+    call x_q8_stride
+    mov [rsp+8],eax
+    mov ecx,[rbx+OPA_K]
+    imul rcx,rax
+    mov eax,XM_CV
+    xor edx,edx
+    div rcx
+    cmp eax,[rsp+12]
+    jae .pass
+    mov [rsp+12],eax
+.pass:
+    mov eax,[rbx+MOA_NEXP]
+    sub eax,[rsp+16]
+    jbe .sum
+    cmp eax,[rsp+12]
+    jbe .n
+    mov eax,[rsp+12]
+.n: mov [rsp+20],eax                    ; the pass's experts
+    cmp dword [rbx+OPA_WT2],WT_Q4_K
+    je .q4
+    cmp dword [rbx+OPA_WT2],WT_Q5_K
+    je .cv5
+    QNEW k_x_cvf_q6kg, 136, 0x400, 128, 0, 0
+    jmp .cvq
+.cv5:
+    QNEW k_x_cvf_q5kg, 136, 0x400, 128, 0, 0
+.cvq:
+    test rax,rax
+    jz .r
+    mov rcx,rax
+    lea rdi,[rax+256]
+    mov r9d,[rsp+20]
+    imul r9d,[rbx+OPA_K]                ; rows
+    mov r11d,[rsp+4]
+    mov eax,[rsp+16]
+    imul eax,[rbx+OPA_K]
+    imul rax,r11
+    add rax,[rbx+OPA_W2]
+    mov r10,rax
+    mov eax,[rbx+OPA_M]
+    call x_cvq
+    QNEW k_x_gm_q80, 248, 0x400, 128, 0, 0
+    test rax,rax
+    jz .r
+    mov r15,rax
+    mov rax,[rel xm_cv]
+    jmp .dn
+.q4:
+    QNEW k_x_gm_q4kg, 248, 0x400, 128, 0, 0
+    test rax,rax
+    jz .r
+    mov r15,rax
+    mov rax,[rbx+OPA_W2]
+.dn:
+    lea rdi,[r15+256]
+    mov [rdi+0x168],rax
+    mov rax,[rbx+OPA_A3_VA+8]
+    mov [rdi+0x160],rax
+    mov rax,[rel xm_q8]
+    mov [rdi+0x170],rax
+    mov rax,[rel xm_xs]
+    mov [rdi+0x178],rax
+    mov rax,[rel xm_xsum]
+    mov [rdi+0x180],rax
+    mov eax,[rbx+OPA_K]
+    mov [rdi+0x188],eax                 ; rows: K
+    mov [rdi+0x198],eax                 ; Y rows K apart
+    mov ecx,[rsp+8]
+    mov [rdi+0x190],ecx
+    imul eax,ecx
+    mov [rdi+0x1c0],eax                 ; an expert's K rows
+    mov eax,[rbx+OPA_M]
+    mov [rdi+0x18c],eax                 ; of M
+    mov eax,[rsp]
+    mov [rdi+0x1a0],eax
+    mov eax,[rsp+16]                    ; the pass's lists
+    mov ecx,eax
+    shl rcx,2
+    add rcx,[rel xm_cnt]
+    mov [rdi+0x1b0],rcx
+    imul rax,rax,MAX_CHUNK * 8
+    add rax,[rel xm_list]
+    mov [rdi+0x1a8],rax
+    mov dword [rdi+0x1b8],MAX_CHUNK
+    mov dword [rdi+0x1bc],0             ; the input row is the slot's
+    mov ecx,[rbx+OPA_ROWS]
+    add ecx,31
+    shr ecx,5
+    mov edx,[rbx+OPA_K]
+    shr edx,6
+    mov r8d,[rsp+20]
+    QG r15, ecx, edx, r8d
+    mov eax,[rsp+20]
+    add [rsp+16],eax
+    jmp .pass
+    ; 5. the sum
+.sum:
+    call x_mg_sum
+.r: add rsp,40
+    pop rbp
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+; .gu(rax = the matrix, ecx = its place in a slot of A4) -> rax the launch or 0
+.gu:
+    push rax
+    push rcx
+    sub rsp,8
+    QNEW k_x_gm_q4kg, 248, 0x400, 128, 0, 0
+    add rsp,8
+    pop rcx
+    pop rdx
+    test rax,rax
+    jz .gr
+    lea rdi,[rax+256]
+    mov [rdi+0x168],rdx
+    shl rcx,2
+    add rcx,[rbx+OPA_A3_VA+8]
+    mov [rdi+0x160],rcx
+    mov rdx,[r12+OC_Q8E]
+    mov [rdi+0x170],rdx
+    mov rdx,[r12+OC_Q8E_XS]
+    mov [rdi+0x178],rdx
+    mov rdx,[r12+OC_Q8E_XSUM]
+    mov [rdi+0x180],rdx
+    mov ecx,[rbx+OPA_M]
+    mov [rdi+0x188],ecx
+    lea edx,[rcx*2]
+    mov [rdi+0x198],edx                 ; slots 2M apart
+    mov r15,rax
+    mov edi,WT_Q4_K
+    mov esi,[rbx+OPA_K]
+    mov [r15+256+0x18c],esi
+    call moe_row_bytes
+    lea rdi,[r15+256]
+    mov [rdi+0x190],eax
+    imul eax,[rbx+OPA_M]
+    mov [rdi+0x1c0],eax                 ; an expert's M rows
+    mov eax,[rbx+OPA_ROWS]
+    XLDB
+    mov [rdi+0x1a0],eax
+    mov rax,[rel xm_list]
+    mov [rdi+0x1a8],rax
+    mov rax,[rel xm_cnt]
+    mov [rdi+0x1b0],rax
+    mov dword [rdi+0x1b8],MAX_CHUNK
+    mov dword [rdi+0x1bc],1             ; the input row is the token's
+    mov ecx,[rbx+OPA_ROWS]
+    add ecx,31
+    shr ecx,5
+    mov edx,[rbx+OPA_M]
+    shr edx,6
+    mov r8d,[rbx+MOA_NEXP]
+    QG r15, ecx, edx, r8d
+    mov rax,r15
+.gr:
+    ret
+
 section .bss
 xm_q8:          resq 1
 xm_xs:          resq 1
 xm_xsum:        resq 1
+xm_cnt:         resq 1
+xm_list:        resq 1
+xm_logits:      resq 1
+xm_cv:          resq 1
 section .text

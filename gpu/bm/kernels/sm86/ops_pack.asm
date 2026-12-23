@@ -1444,6 +1444,7 @@ pack_derive:
     jne .none
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
     jz q35_derive                       ; (its copies are the fast rows')
+    jmp x35_inplace                     ; exact mode's Q8_0 rows of a file with experts
 .none:
     xor eax,eax
     ret

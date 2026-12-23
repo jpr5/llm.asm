@@ -32,7 +32,7 @@ class SamplingCDFTests(unittest.TestCase):
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.temp.cleanup)
-        cls.builds, cls.exact = {}, {}
+        cls.builds = {}
         root = Path(cls.temp.name)
         wrapper = root / "binding.asm"
         wrapper.write_text("bits 64\nsection .text\nglobal sample\nextern sample_top_p\n"
@@ -46,9 +46,7 @@ class SamplingCDFTests(unittest.TestCase):
                             str(ROOT / "shared/math.asm"), "-o", str(obj)], check=True)
             subprocess.run(["ld", "-shared", "-Bsymbolic", "-z", "noexecstack", str(root / "binding.o"),
                             str(obj), "-o", str(lib)], check=True)
-            lib = ctypes.CDLL(str(lib))
-            cls.exact[name] = ctypes.c_uint32.in_dll(lib, "exact_01")
-            fn = lib.sample
+            fn = ctypes.CDLL(str(lib)).sample
             fn.argtypes = [ctypes.POINTER(ctypes.c_float), ctypes.POINTER(ctypes.c_float), ctypes.c_uint64,
                            ctypes.c_float, ctypes.c_float, ctypes.POINTER(ctypes.c_uint64), ctypes.c_uint64]
             fn.restype = ctypes.c_uint64
@@ -69,13 +67,17 @@ class SamplingCDFTests(unittest.TestCase):
                     self.assertEqual(selected, 1)
                     self.assertEqual(probs[0], 0)
 
-    def test_exact_cdf_boundary_belongs_to_the_next_interval(self):
+    def test_a_draw_equal_to_a_running_sum_keeps_its_token(self):
+        # Not upstream's rule (#338: the next token). Receipts with sampled answers depend on this one:
+        # with top_p 1 a draw equals a running sum too often to change it (docs/EXACT.md, "Corrections to 0.1").
         for name, fn in self.builds.items():
-            for top_p in (1.0, 0.5):
-                with self.subTest(build=name, top_p=top_p):
-                    selected, probs = self.sample(fn, [0, 0], 1 << 23, top_p=top_p)
-                    self.assertEqual(probs, [0.5, 0.5])
-                    self.assertEqual(selected, 1)
+            for count in (2, 4, 8, 64):
+                for index in range(count - 1):
+                    for top_p in (1.0, 0.5):
+                        with self.subTest(build=name, count=count, index=index, top_p=top_p):
+                            selected, probs = self.sample(fn, [0] * count, (index + 1) * ((1 << 24) // count), top_p=top_p)
+                            self.assertEqual(probs, [1 / count] * count)
+                            self.assertEqual(selected, index)
 
     def test_rounding_fallback_stays_in_the_nonzero_support(self):
         for name, fn in self.builds.items():
@@ -84,18 +86,6 @@ class SamplingCDFTests(unittest.TestCase):
                     selected, probs = self.sample(fn, [0] * count + [-1000] * 3, (1 << 24) - 1)
                     self.assertLess(selected, count)
                     self.assertGreater(probs[selected], 0)
-
-    def test_exact_mode_keeps_the_first_contracts_draw(self):
-        for name, fn in self.builds.items():
-            with self.subTest(build=name):
-                self.exact[name].value = 1      # tie-exact/0.1 (docs/EXACT.md, "LM head, argmax, sampling")
-                try:
-                    self.assertEqual(self.sample(fn, [-1000, 0, -1000], 0)[0], 0)
-                    self.assertEqual(self.sample(fn, [0] * 12 + [-1000] * 3, (1 << 24) - 1)[0], 14)
-                    self.assertEqual(self.sample(fn, [0, 0], 1 << 23)[0], 0)
-                    self.assertEqual(self.sample(fn, [0, 0], 1 << 23, top_p=0.5)[0], 0)
-                finally:
-                    self.exact[name].value = 0
 
     def test_a_tiny_temperature_is_greedy(self):
         cases = [1, 5, 0, -1], [1, 0, -1, -2], [-1, 0, 5, 1, 0, -2], [2, 5, 5, -1], [-3, -2, -9], [0, -4], [float("-inf"), 3, 0]

@@ -73,7 +73,6 @@
         .global vec_add_avx2
         .global argmax_f32
         .global sample_top_p
-        .global exact_01
 
 // ----------------------------------------------------------------------------
 // (v0,v1) = fast_expf_avx2(v0,v1)            [8 x f32, lo = lanes 0..3]
@@ -310,16 +309,13 @@ log_f64:
 // d0 = exp_f64(d0 = x)
 // Range reduction + degree-10 Taylor polynomial in FP64, over its whole range
 // as shared/math.asm has it: +inf above 709.78, 0 below -745.13, subnormal
-// results rounded once. Exact mode (exact_01) keeps tie-exact/0.1's bytes.
+// results rounded once.
 // Clobbers ONLY x9, x10, v0-v3.
 // ----------------------------------------------------------------------------
         .type exp_f64, %function
 exp_f64:
         adrp    x9, .Ld
         add     x9, x9, :lo12:.Ld
-        adrp    x10, exact_01
-        ldr     w10, [x10, :lo12:exact_01]
-        cbnz    w10, 2f
         ldp     d1, d2, [x9, #272]
         fcmp    d0, d1
         b.gt    6f                              // (NaN: neither; it stays one)
@@ -359,14 +355,10 @@ exp_f64:
         fmadd   d3, d3, d0, d2
         fmadd   d3, d3, d0, d2
 
-        adrp    x9, exact_01
-        ldr     w9, [x9, :lo12:exact_01]
-        cbnz    w9, 3f
         cmn     x10, #1022
         b.lt    4f
         cmp     x10, #1023
         b.gt    5f
-3:
         add     x10, x10, #1023
         lsl     x10, x10, #52
         fmov    d2, x10                         // 2^k
@@ -1263,9 +1255,9 @@ argmax_f32:
 // x0 = logits, x1 = probs, x2 = vocab, s0 = temp, s1 = topp, x3 = &rng
 // Scales logits by 1/temp into probs, runs softmax_avx2, then samples with
 // xorshift64* either from the full CDF (1 - topp <= 1e-5) or from the
-// min-p-filtered CDF (keep p >= max_p * 1.0 * (1 - topp)). Returns token ID.
-// A token whose probability is 0 is never picked, except in exact mode
-// (exact_01 = 1), which keeps tie-exact/0.1's draw (as shared/math.asm).
+// min-p-filtered CDF (keep p >= max_p * 1.0 * (1 - topp)). Returns token ID: of
+// the tokens whose probability is not 0, the first whose running sum is >= u,
+// else the last (not "> u": see shared/math.asm).
 // ----------------------------------------------------------------------------
         .type sample_top_p, %function
 sample_top_p:
@@ -1311,11 +1303,7 @@ sample_top_p:
 
         // A temperature so small that the largest logit / temp is not finite:
         // the softmax's sum is 0 and every p NaN, or 1 / temp is infinite. The
-        // greedy token then has all the probability (not in exact mode:
-        // tie-exact/0.1).
-        adrp    x9, exact_01
-        ldr     w9, [x9, :lo12:exact_01]
-        cbnz    w9, 33f
+        // greedy token then has all the probability.
         ldr     s0, [x20]
         fcmp    s0, s0
         b.vs    31f
@@ -1355,8 +1343,6 @@ sample_top_p:
         ldr     s1, [x11, #36]                  // 2^-24
         fmul    s0, s0, s1                      // u
 
-        adrp    x12, exact_01
-        ldr     w12, [x12, :lo12:exact_01]
         fmov    s5, #1.0
         fsub    s5, s5, s8                      // 1 - topp
         ldr     s1, [x11, #40]                  // 1e-5
@@ -1404,9 +1390,7 @@ sample_top_p:
         mov     x10, x0
         fadd    s6, s6, s7
         fcmp    s6, s0
-        b.gt    30f                             // u is in [0, kept sum): half-open intervals
-        b.ne    16f
-        cbnz    w12, 30f
+        b.ge    30f
 16:
         add     x0, x0, #1
         b       15b
@@ -1422,15 +1406,9 @@ sample_top_p:
         cmp     x0, x21
         b.hs    22f
         ldr     s7, [x20, x0, lsl #2]
-        cbnz    w12, 25f
         fcmp    s7, #0.0
-        b.le    23f
+        b.le    23f                             // a probability of 0 is never picked
         mov     x10, x0
-        fadd    s6, s6, s7
-        fcmp    s6, s0
-        b.gt    30f
-        b       23f
-25:
         fadd    s6, s6, s7
         fcmp    s6, s0
         b.ge    30f
@@ -1438,11 +1416,7 @@ sample_top_p:
         add     x0, x0, #1
         b       21b
 22:
-        cbnz    w12, 24f
         mov     x0, x10
-        b       30f
-24:
-        sub     x0, x21, #1
 30:
         ldr     d8, [sp], #16
         ldp     x21, x22, [sp, #32]
@@ -1450,11 +1424,6 @@ sample_top_p:
         ldp     x29, x30, [sp], #48
         ret
         .size sample_top_p, . - sample_top_p
-
-        .bss
-        .balign 4
-exact_01:       .skip 4                         // 1: exact mode (sample_top_p, exp_f64)
-        .text
 
 // ============================================================================
 // Constants: exact bit patterns copied from the x86 object (shared/math.asm).

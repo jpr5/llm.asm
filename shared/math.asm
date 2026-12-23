@@ -99,7 +99,6 @@ global ssm_scan_head
 %endif
 global argmax_f32
 global sample_top_p
-global exact_01
 
 ; ----------------------------------------------------------------------------
 ; ymm0 = fast_expf_avx2(ymm0)
@@ -360,18 +359,14 @@ log_f64:
 ; xmm0 = exp_f64(xmm0 = x)
 ; Range reduction + degree-10 Taylor polynomial in FP64 (~1e-13 rel err).
 ; Over its whole range, as upstream has it (#400): +inf above 709.78, 0 below
-; -745.13, subnormal results rounded once; before, 2^k's exponent field
-; wrapped there. Exact mode (exact_01) keeps tie-exact/0.1's bytes.
+; -745.13, subnormal results rounded once.
 ; ----------------------------------------------------------------------------
 exp_f64:
-    cmp     dword [rel exact_01], 0
-    jne     .in_range
     vucomisd xmm0, [rel d_exp_upper]
     ja      .overflow                   ; (NaN: neither; it stays one)
     vmovsd  xmm1, [rel d_exp_lower]
     vucomisd xmm1, xmm0
     ja      .underflow
-.in_range:
     vmulsd  xmm1, xmm0, [rel d_log2e]
 %if SSE2
     cvtsd2si rax, xmm1                  ; k = round-to-nearest-even
@@ -399,8 +394,6 @@ exp_f64:
     VFMADD213SD xmm3, xmm0, [rel d_one]
     VFMADD213SD xmm3, xmm0, [rel d_one]
 
-    cmp     dword [rel exact_01], 0
-    jne     .scale
     cmp     rax, -1022
     jl      .subnormal
     cmp     rax, 1023
@@ -1499,10 +1492,10 @@ argmax_f32:
 ; r9 = top_k (0 or >= vocab disables top-k)
 ; Scales logits by 1/temp into probs, runs softmax_avx2, optionally keeps the
 ; top-k tokens, then applies optional top-p and samples with xorshift64*.
-; Returns sampled token ID. A token whose probability is 0 is never picked, as
-; upstream has it (#338), except in exact mode (exact_01 = 1): tie-exact/0.1's
-; draw takes the first running sum >= u, else the last id, and its answers
-; have to come out again.
+; Returns sampled token ID: of the tokens whose probability is not 0, the first
+; whose running sum is >= u, else the last. (Not "> u", as upstream's #338 has it:
+; a u equal to a running sum would give another token than up to v0.8.5, and
+; receipts with a sampled answer would not replay. docs/EXACT.md)
 ; ----------------------------------------------------------------------------
 sample_top_p:
     push    rbx
@@ -1563,9 +1556,7 @@ sample_top_p:
 
     ; A temperature so small that the largest logit / temp is not finite: the
     ; softmax's sum is 0 and every p NaN, or 1 / temp is infinite. The greedy
-    ; token then has all the probability (not in exact mode: tie-exact/0.1).
-    cmp     dword [rel exact_01], 0
-    jne     .scaled
+    ; token then has all the probability.
     vmovss  xmm0, [r13]
     vucomiss xmm0, xmm0
     jp      .greedy
@@ -1735,10 +1726,7 @@ sample_top_p:
     mov     rdx, rax
     vaddss  xmm6, xmm6, xmm7
     vucomiss xmm6, xmm0
-    ja      .ret_rax                    ; u is in [0, kept sum): half-open intervals
-    jb      .cf_next
-    cmp     dword [rel exact_01], 0
-    jne     .ret_rax
+    jae     .ret_rax
 .cf_next:
     inc     rax
     jmp     .cdf_filt
@@ -1748,35 +1736,24 @@ sample_top_p:
 
 .full_cdf:
     vxorps  xmm6, xmm6, xmm6
-    xor     eax, eax
-    cmp     dword [rel exact_01], 0
-    jne     .cdf_01
     vxorps  xmm5, xmm5, xmm5
+    xor     eax, eax
     xor     edx, edx                    ; last token with a positive probability
 .cdf_lp:
     cmp     rax, r14
-    jae     .ret_last
+    jae     .ret_end
     vmovss  xmm7, [r13 + rax*4]
     vucomiss xmm7, xmm5
-    jbe     .cdf_next
+    jbe     .cdf_next                   ; a probability of 0 is never picked
     mov     rdx, rax
     vaddss  xmm6, xmm6, xmm7
     vucomiss xmm6, xmm0
-    ja      .ret_rax
+    jae     .ret_rax
 .cdf_next:
     inc     rax
     jmp     .cdf_lp
-
-.cdf_01:
-    cmp     rax, r14
-    jae     .ret_end
-    vaddss  xmm6, xmm6, [r13 + rax*4]
-    vucomiss xmm6, xmm0
-    jae     .ret_rax
-    inc     rax
-    jmp     .cdf_01
 .ret_end:
-    lea     rax, [r14 - 1]
+    mov     rax, rdx
 .ret_rax:
     add     rsp, 40
     pop     r14
@@ -1784,10 +1761,6 @@ sample_top_p:
     pop     r12
     pop     rbx
     ret
-
-section .bss
-alignb 4
-exact_01:    resd 1                       ; 1: exact mode (sample_top_p, exp_f64)
 
 section .rodata
 align 32

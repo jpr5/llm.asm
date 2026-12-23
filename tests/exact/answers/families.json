@@ -16,7 +16,7 @@
  {"family": "kev", "title": "Kev decision models", "cpu": "yes", "nvidia": "no", "amd": "no", "metal": "no"},
  {"family": "qwen3moe", "title": "Qwen3-30B-A3B", "cpu": "yes", "nvidia": "refuses to start", "amd": "no", "metal": "no"},
  {"family": "qwen35moe", "title": "Qwen3.5 and Qwen3.6 MoE", "cpu": "yes", "nvidia": "refuses to start", "amd": "no", "metal": "yes"},
- {"family": "qwen3next", "title": "Qwen3-Next", "cpu": "yes", "nvidia": "no", "amd": "no", "metal": "no", "next": "unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF Q4_K_M, on a 128 GB machine of each CPU type (r8g.4xlarge and r7i.4xlarge: $2.00 an hour together, on demand in us-west-2, December 2026)"},
+ {"family": "qwen3next", "title": "Qwen3-Next", "cpu": "yes", "nvidia": "no", "amd": "no", "metal": "no"},
  {"family": "qwen4", "title": "Qwen4", "cpu": "yes", "nvidia": "refuses to start", "amd": "no", "metal": "yes"},
  {"family": "gptoss", "title": "gpt-oss", "cpu": "yes", "nvidia": "no", "amd": "no", "metal": "no"},
  {"family": "gemma4moe", "title": "Gemma 4 26B-A4B", "cpu": "yes", "nvidia": "no", "amd": "no", "metal": "no"},

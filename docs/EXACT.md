@@ -298,7 +298,7 @@ After a new version: `answers.py record` with one engine, `answers.py run --add`
 | Kev decision models | yes | no | no | no | covered | kev-0.8b-q8_0: arm64, x86-64 |
 | Qwen3-30B-A3B | yes | refuses to start | no | no | covered | qwen3-30b-a3b-q4_k_m: arm64, x86-64 |
 | Qwen3.5 and Qwen3.6 MoE | yes | refuses to start | no | yes | covered | qwen3.6-35b-a3b-ud-q4_k_m: arm64, x86-64 |
-| Qwen3-Next | yes | no | no | no | missing | unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF Q4_K_M, on a 128 GB machine of each CPU type (r8g.4xlarge and r7i.4xlarge: $2.00 an hour together, on demand in us-west-2, December 2026) |
+| Qwen3-Next | yes | no | no | no | covered | qwen3-next-80b-a3b-instruct-q4_k_m: arm64, x86-64 |
 | Qwen4 | yes | refuses to start | no | yes | covered | qwen4-35b-a3b-ud-q4_k_m: arm64, x86-64 |
 | gpt-oss | yes | no | no | no | covered | gpt-oss-20b-mxfp4: arm64, x86-64 |
 | Gemma 4 26B-A4B | yes | no | no | no | covered | gemma-4-26b-a4b-it-q8_0: arm64, x86-64 |
@@ -307,7 +307,7 @@ After a new version: `answers.py record` with one engine, `answers.py run --add`
 What the table does not say:
 
 - **NVIDIA.** The dense rows other than Qwen3.5's take attention heads of 128 values, so the smallest model of some families does not start in exact mode there, and those families have a second, larger file. The mixtures of experts and Qwen4 have no exact rows in use (Qwen3-30B-A3B's are under test): the engine refuses to start in exact mode, "no kernel for an op". Blackwell refuses exact mode for every model ([GPU-OPS.md](GPU-OPS.md#the-sm120-build-blackwell)).
-- **Equal logits.** The smaller token id wins (`argmax` above). On NVIDIA, exact mode's argmax can take the larger of two that are a multiple of 65,536 apart. No request here is known to have such a tie, so they do not test it.
+- **Equal logits.** The smaller token id wins (`argmax` above). On NVIDIA, releases before 0.8.4 can take the larger of two that are a multiple of 65,536 apart. No request here is known to have such a tie, so they do not test it.
 - **Real files compared in other ways.** For larger models [VERIFICATION.md](VERIFICATION.md) has hashes of logits and text that ARM64 and x86-64 machines gave alike. They are evidence that the arithmetic agrees, but not in this form.
 
 ## Certification

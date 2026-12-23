@@ -1,0 +1,82 @@
+{
+ "family": "qwen3next",
+ "arithmetic": "tie-exact/0.1",
+ "model": {
+  "repo": "unsloth/Qwen3-Next-80B-A3B-Instruct-GGUF",
+  "revision": "6688872b7a4e5eb8a121ceea08009530a024ba1d",
+  "file": "Qwen3-Next-80B-A3B-Instruct-Q4_K_M.gguf",
+  "bytes": 48506100512,
+  "sha256": "f73551b55e3796526c37772c96227151fa11af328802b8f9865d635104e280fd"
+ },
+ "requests": "chat",
+ "answers": {
+  "capital": {
+   "prompt_tokens": 20,
+   "output_tokens": 7,
+   "finish_reason": "stop",
+   "text": "The capital of France is Paris.",
+   "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
+   "prompt_sha256": "923d415a674f4122bda92edbce38f5d266565902bf491fc8f05e1c45efe1e291",
+   "logprobs_sha256": "9426b71a0cab7938c66307d4357f45616d4c719735144174e29f5fb5671e83c6",
+   "output": [785, 6722, 315, 9625, 374, 12095, 13]
+  },
+  "turns": {
+   "prompt_tokens": 54,
+   "output_tokens": 3,
+   "finish_reason": "stop",
+   "text": "13.",
+   "text_sha256": "352e15aaca7dcf8dec5093dacd9256df4d66ba8677558e1cbba32c709cadeece",
+   "prompt_sha256": "938d63bcb38f23dedfd79c4adb0194e502dde1467a5b5decdb53ad7fbd8aa61b",
+   "logprobs_sha256": "33518480c1c7a60fa7a398e742a054a25ae9ff5619701b6983c6545595b6276c",
+   "output": [16, 18, 13]
+  },
+  "code": {
+   "prompt_tokens": 23,
+   "output_tokens": 15,
+   "finish_reason": "stop",
+   "text": "```python\ndef f(x):\n    return x + 1\n```",
+   "text_sha256": "4a2cbc7458ae29d1ed464fb34428e03694a14854e2274c7f73f839e05348da24",
+   "prompt_sha256": "afe7e66d871f972bb11a55ac0318c701aef3dd6556dd0574a58c6a01e33dadda",
+   "logprobs_sha256": "57f383cf745a71ad43bf3ebe4c016af611ed2cdbdf3ff9cc58c620caf14adbf7",
+   "output": [73594, 12669, 198, 750, 282, 2075, 982, 262, 470, 856, 488, 220, 16, 198, 73594]
+  },
+  "sampled": {
+   "prompt_tokens": 25,
+   "output_tokens": 48,
+   "finish_reason": "length",
+   "text": "A lonely hermit crab named Clive traded his old shell for a tiny porcelain cup at a seaside café, mistaking it for a cozy new home.  \nThe barista, charmed by his determination, started serving him daily capp",
+   "text_sha256": "3a1a9967de8d6eef6ab280feb53ca4cec8a35f66736dd682ac4759ab88f53d83",
+   "prompt_sha256": "9016cb35b3c919b2c0abbb4b103a4093399c381743156821aad586961738c8d0",
+   "logprobs_sha256": "946e04a6fe349dab1914230de19ea339692923f8c7c405f185e54d2421539307",
+   "output": [32, 39566, 1059, 1763, 59412, 6941, 2435, 533, 30107, 806, 2310, 12528, 369, 264, 13673, 77642, 10525, 518, 264, 92776, 51950, 11, 8600, 1765, 432, 369, 264, 42435, 501, 2114, 13, 2303, 785, 3619, 9087, 11, 1161, 2061, 553, 806, 25248, 11, 3855, 13480, 1435, 7298, 272, 676]
+  },
+  "long": {
+   "prompt_tokens": 1666,
+   "output_tokens": 24,
+   "finish_reason": "length",
+   "text": "The section that mentions **62 hours** is:\n\n**Section 20**: the pump at station 10",
+   "text_sha256": "04f0b54aacda797212904b08d9a663107592ab7aa6f55b3fdd599dcfa5dd76b5",
+   "prompt_sha256": "53fd58275e6422db50e3157a0171ddab019d82e78a76f0d6b2ed465f2373b692",
+   "logprobs_sha256": "b2fbd7cb457eeb6aa11fb7cbf6a2484bdb34c9a6a3c5d030cf4d9cdf32e54b22",
+   "output": [785, 3772, 429, 33845, 3070, 21, 17, 4115, 334, 374, 1447, 334, 9620, 220, 17, 15, 95518, 279, 13834, 518, 8056, 220, 16, 15]
+  }
+ },
+ "engines": [
+  {
+   "kind": "arm64",
+   "where": "AWS r8g.4xlarge: arm64 · Neoverse V2 (0x41/0xd4f) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4il (features)",
+   "commit": "6926f0c4",
+   "date": "2026-12-23",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "x86-64",
+   "where": "AWS r7i.4xlarge: x86-64 · Intel (fam 6 model 143) · avx2 avx512 avx512vnni amx · kernel amx-vnni (features)",
+   "commit": "6926f0c4",
+   "date": "2026-12-23",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  }
+ ]
+}

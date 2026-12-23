@@ -130,6 +130,11 @@
 0.1 qwen3-embedding-0.6b-q8_0 two agreed a3facf3d7490ebdc7cc48c2c6796a3d730e735f04392392f95bf895de0b034f9
 0.1 qwen3-embedding-0.6b-q8_0 dims agreed e9a2ad649023dd0b46ea11e3016a885df5b6b45fa70f77bc27d2af23b1457113
 0.1 qwen3-embedding-0.6b-q8_0 long agreed 67d9654f31edca0a1d8f2eb661553200b9ffc192b65e1e8aa9f70e56fe710ac0
+0.1 qwen3-next-80b-a3b-instruct-q4_k_m capital agreed 3acac32ca887b0e3716df8c2e545180d05936c1faf1b3622014d573afc96334c
+0.1 qwen3-next-80b-a3b-instruct-q4_k_m turns agreed 36c1cf66596c36e2f0c7805dfb6122cea7ba7fa7fd953c010dedae135cc0dc39
+0.1 qwen3-next-80b-a3b-instruct-q4_k_m code agreed e4ce8269890ca2d3c0c335d1e01a7732f65459fda4833d6eb43a330886106554
+0.1 qwen3-next-80b-a3b-instruct-q4_k_m sampled agreed e71f41eeab35bd89569f14c53ab2881c1270db0bd481cc1cbdd6375a9c1c7c72
+0.1 qwen3-next-80b-a3b-instruct-q4_k_m long agreed 0b2b4fc4de3142a0429479c243e0e51049688b5ff3c6a2aa03a960e4af09fa35
 0.1 qwen3-reranker-0.6b-q8_0 three agreed 8980a73bbc621fbf7486b6bcdc6a557a80c71319a589335d1bce9145bfc4d730
 0.1 qwen3-reranker-0.6b-q8_0 long agreed 3bffd1498bd8448f381626a0004b51bb719e5a44feddd2b6d2364ff7786426a0
 0.1 qwen3.5-0.8b-q4_k_m capital agreed 80c03c81987350f137a2802fd1dc4f9dc0b560551e9226b70f08b97b207f0796

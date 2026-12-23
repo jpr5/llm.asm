@@ -44,6 +44,9 @@ def act_values(r, n, scale=1.0):
         x[64:96] = (r.standard_normal(32) * 1e-39).astype(np.float32)   # denormals
         x[96] = np.float32(-0.0)
         x[100] = np.float32(3e38)
+    if n >= 256:                                             # largest values 2^-64, the float below it, and less
+        x[128:160], x[160:192] = np.float32(2.0 ** -64), np.nextafter(np.float32(2.0 ** -64), np.float32(0))
+        x[192:224] = (r.standard_normal(32) * 2.0 ** -68).astype(np.float32)
     return x
 
 
@@ -814,15 +817,16 @@ def swigluf():
 @test
 def argmax():
     cases = []
-    for seed, n in enumerate([151936, 1000, 33]):
+    for seed, (n, bad) in enumerate([(151936, {}), (1000, {}), (33, {}), (151936, {90001: np.nan}), (1000, {999: -np.inf}), (33, {0: np.inf, 32: np.nan})]):
         r = rng(600 + seed)
         x = (r.standard_normal(n) * 3).astype(np.float32)
         if n > 1000:
             x[[777, 12345, 99999]] = x.max() + 1        # ties: the first wins
-            x[5] = np.float32(np.nan)
-        want = ref.argmax(np.nan_to_num(x, nan=-np.inf))
+        want = 0xffffffff if bad else ref.argmax(x)          # not finite: no token (docs/EXACT.md)
+        for i, v in bad.items():
+            x[i] = np.float32(v)
         slice_ = ((n + 511) // 512 + 31) & ~31
-        c = kcase.Case("argmax_%d" % n)
+        c = kcase.Case("argmax_%d%s" % (n, "_bad" if bad else ""))
         c.buf("x", x).buf("scratch", nbytes=4096).buf("tok", nbytes=4, expect=np.array([want], dtype=np.uint32))
         c.launch("k_argmax1_kd", (64, 1, 1), 256).arg("buf", "x").arg("buf", "scratch").arg("u32", n).arg("u32", slice_)
         c.launch("k_argmax2_kd", (1, 1, 1), 32).arg("buf", "scratch").arg("buf", "tok").arg("u32", 512)

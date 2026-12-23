@@ -51,7 +51,7 @@
 
 ; XEXP y, x, t0, t1, sC6, sK: docs/EXACT.md's exp (fast_expf). y must not
 ; be x. sC6 holds c6 (XEXP_INIT); sK: an SGPR for the keep mask.
-%define EXP_LO          0xC2AEAC50      ; -87.3365447504
+%define EXP_LO          0xC2317217      ; -44.3614159: the first float from ln(2^-64) up
 %define EXP_HI          0x42B0C0A5      ; 88.3762626647949
 %define EXP_LOG2E       0x3FB8AA3B
 %define EXP_LN2_HI      0x3F318000      ; 0.693359375
@@ -145,6 +145,7 @@
     v_cndmask_b32       %1, %3, %1
 %endmacro
 
+%define F_2M64          0x1F800000      ; 2^-64
 ; XQBLOCK x, lane, sQ, sXS, sXSUM, v0..v9 (ten temporaries), sT, sLo, sHi,
 ; sM127, s127, sM: a 32-block of x (lane l: value l) to FMT_Q8E: codes
 ; stored at the pair sQ + lane, xs and xsum at sXS and sXSUM (lane 0).
@@ -155,9 +156,11 @@
     v_readlane_b32      %21, %7, k(0)                       ; m
     v_mov_b32           %7, %21
     v_mul_f32           %8, lit(0x3C010204), %7             ; xs = fl(m fl(1/127))
+    v_cmp_gt_f32_e64    VCC, lit(F_2M64), %7                ; m < 2^-64: xs 0, codes 0 (docs/EXACT.md, "Too small")
+    v_cndmask_b32_e64   %8, %8, k(0), VCC
     v_mov_b32           %9, lit(0x42fe0000)                 ; 127
     XDIV                %10, %9, %7, %11, %12, %13, %14
-    v_cmp_lt_f32_e64    VCC, k(0), %7                       ; m > 0 (false for NaN)
+    v_cmp_le_f32_e64    VCC, lit(F_2M64), %7                ; (false for NaN)
     v_cndmask_b32       %10, k(0), %10                      ; inv
     v_mul_f32           %11, %1, %10                        ; fl(x inv)
     XCODE               %12, %11, %19, %20

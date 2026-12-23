@@ -54,7 +54,7 @@ def rint32(x):
 
 
 # docs/EXACT.md "exp (fast_expf)"
-EXP_LO = f32(-87.3365447504)
+EXP_LO = np.uint32(0xC2317217).view(np.float32)      # the first float from ln(2^-64) up
 EXP_HI = f32(88.3762626647949)
 LOG2E = f32(1.4426950408889634)
 LN2_HI = f32(0.693359375)

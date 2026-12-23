@@ -1,7 +1,7 @@
 ; ============================================================================
 ; k_argmax1, k_argmax2: the first index of the largest value
-; (docs/EXACT.md "LM head, argmax": its result for inputs without NaN; a
-; NaN never wins here). Pass 1: each wave scans a slice (lane l: elements
+; (docs/EXACT.md "LM head, argmax"), or 0xffffffff when one is infinite or a
+; NaN ("Results that are not finite"): it counts as +inf at that index. Pass 1: each wave scans a slice (lane l: elements
 ; l, l + 32, .. of it, strictly greater replaces), then the lanes merge
 ; (greater, or equal with a smaller index, replaces): one (value, index)
 ; per wave to the scratch. Pass 2: one wave merges the waves' pairs the
@@ -65,13 +65,16 @@ KD k_argmax1_kd, k_argmax1, 24, 0, 16, RSRC2_X
     v_lshlrev_b32       v(5), k(2), v(4)
     global_load_b32     v(6), v(5), s(4)
     s_waitcnt           WAIT_VM0
+    v_cmp_class_f32_e64 s(21), v(6), lit(0x207)         ; NaN, -inf, +inf
+    v_cndmask_b32_e64   v(6), v(6), lit(0x7f800000), s(21)
+    v_cndmask_b32_e64   v(10), v(4), km(1), s(21)
     v_cmp_gt_f32_e64    s(17), v(6), v(2)       ; strictly greater
     v_cmp_eq_f32_e64    VCC, v(6), v(2)         ; or the first -inf (no index yet)
     v_cmp_eq_u32_e64    s(18), km(1), v(3)
     s_and_b32           VCC, VCC, s(18)
     s_or_b32            s(17), s(17), VCC
     v_cndmask_b32_e64   v(2), v(2), v(6), s(17)
-    v_cndmask_b32_e64   v(3), v(3), v(4), s(17)
+    v_cndmask_b32_e64   v(3), v(3), v(10), s(17)
     v_add_nc_u32        v(4), k(32), v(4)
     s_branch            .scan
 .merge:

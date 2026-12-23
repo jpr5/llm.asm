@@ -1,7 +1,7 @@
 ; ============================================================================
 ; k_quant: f32 activation rows -> FMT_Q8E (docs/EXACT.md "Activations"):
 ; per 32 values the max tree, xs = fl(m fl(1/127)), inv = fl(127 / m) (0
-; when m is 0 or NaN), codes clamp(cvt(fl(x inv)), -127, 127), xsum =
+; when m is NaN, xs and it 0 when m < 2^-64), codes clamp(cvt(fl(x inv)), -127, 127), xsum =
 ; fl(float(sum of codes) xs). A wave per 32-block (lane l: its value l),
 ; eight a workgroup.
 ;   grid (ceil(K / 256), rows), block 256

@@ -1600,12 +1600,20 @@ sample_top_p:
     inc     rcx
     jmp     .tk_max
 .tk_bs:
-    vxorps  xmm4, xmm4, xmm4            ; lo = 0
-    vmovss  [rsp + 16], xmm3            ; hi = max_p
-    mov     edx, 24
+    ; Nonnegative FP32 bit patterns are ordered like their values.
+    ; Search this finite set exactly: arithmetic midpoint bisection
+    ; loses small tails when max_p / kth_p exceeds 2^24.
+    xor     r8d, r8d                   ; lo = bits(0)
+    vmovd   r10d, xmm3
+    inc     r10d                       ; hi = bits(nextafter(max_p, +inf))
 .tk_iter:
-    vaddss  xmm5, xmm4, [rsp + 16]
-    vmulss  xmm5, xmm5, [rel f_half]
+    mov     edx, r10d
+    sub     edx, r8d
+    cmp     edx, 1
+    jbe     .tk_done
+    shr     edx, 1
+    add     edx, r8d
+    vmovd   xmm5, edx
     xor     ecx, ecx
     xor     eax, eax                    ; count
 .tk_cnt:
@@ -1620,13 +1628,13 @@ sample_top_p:
 .tk_dec:
     cmp     rax, r9
     jb      .tk_lower                   ; too few kept, mid is too high
-    vmovss  xmm4, xmm5                  ; lo = mid
-    jmp     .tk_next
+    mov     r8d, edx                    ; lo = mid
+    jmp     .tk_iter
 .tk_lower:
-    vmovss  [rsp + 16], xmm5            ; hi = mid
-.tk_next:
-    dec     edx
-    jnz     .tk_iter
+    mov     r10d, edx                   ; hi = mid
+    jmp     .tk_iter
+.tk_done:
+    vmovd   xmm4, r8d
     ; zero p < lo, then renormalize
     vxorps  xmm6, xmm6, xmm6            ; kept sum
     xor     ecx, ecx

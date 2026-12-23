@@ -717,8 +717,23 @@ request, or for a server that measured something else, fails. That the server as
 the GPU in its own machine, and not one elsewhere, rests on the measured server.
 
 Tested with NVIDIA's published samples (an H100, a Blackwell GB100, and a switch,
-which is refused) and with a made-up GPU inside recorded evidence. Firmware that
-writes NVIDIA's newer opaque data format is refused.
+which is refused), with a made-up GPU inside recorded evidence, and on a real card:
+
+- An RTX PRO 6000 Blackwell in confidential mode, on Google Cloud's
+  g4-standard-48 Confidential VM (AMD SEV), us-east5-a, driver 595.112.07,
+  December 23, 2026. A test program asked the GPU through NVIDIA's kernel driver,
+  with no NVIDIA library, and put the report into evidence quoted by the VM's
+  vTPM: every check on both passed, and with another nonce they failed. Google's
+  [go-nvattest-tools](https://github.com/google/go-nvattest-tools), which does
+  compare the measurements with NVIDIA's values and asks about revocation, passed
+  the same card. Recording: `testdata/google-g4-gpu.json`, the GPU's report alone.
+- That VM's evidence is signed by Google's vTPM key, not by AMD: with SEV, unlike
+  SEV-SNP, there is no report from the CPU. `tie-attest` has no platform for it,
+  so it warns that nothing ties the machine to confidential hardware.
+- Developer mode was off there, by the driver's word. No field of the report is
+  known to say so.
+- TIE's GPU engine does not run on a card in confidential mode
+  ([GPU-OPS.md](GPU-OPS.md#confidential-mode)).
 
 ## Limits and unknowns
 

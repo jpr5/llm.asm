@@ -596,6 +596,23 @@ The wrong outputs in the table are Qwen3.5-4B's; a Qwen3-4B run had one earlier
 that day. The hangs are not particular to this pack; the cause of either is not
 known. Run one process on the GPU.
 
+#### Confidential mode
+
+`tieops` does not start on a card in confidential mode. Tried on an RTX PRO 6000
+Blackwell in a Google Cloud Confidential VM (driver 595.112.07), Dec 23, 2026:
+
+| what was tried | where it stopped |
+|---|---|
+| `tieops` as it is | `gpu_init` step 10: mapping the 3 MiB of GPU memory with the work queues to the CPU, status 0x56 (not supported). The driver logs "BAR1 mapping to CPR vidmem not supported" |
+| work queues in system memory, asked for as unprotected | the compute channel and compute class are given; the copy engine's class is not, status 0x40 (invalid state) |
+| the same with the copy channel asked for as a confidential one | the copy channel is not given, status 0x1 |
+| the same with no copy channel | everything is given, but the first submission to the compute channel never completes, and the GPU has to be reset |
+
+The last three are changed builds, not run on a card without confidential mode.
+By the comments in NVIDIA's kernel driver, the hardware keeps the work queues of
+every channel but the security engine's in protected GPU memory in this mode, and
+what crosses to it is encrypted.
+
 Off a GPU: `tests/exact/gpu/audit_sm120.py` (upstream's SM120 latency and
 scoreboard checks on the pack's kernels; needs nvdisasm) and
 `scripts/gpu/trace/link120.sh` with `cmp.py` (launch streams against sm86's).

@@ -1,10 +1,9 @@
 # Our own work on a GPU in confidential mode
 
-A design, and the smallest proof of it, run on a card on December 23, 2026: one
-encrypted copy in and out, then one kernel of ours with the right result. **No TIE
-server does this yet.** The rotation of IVs and keys, the fixed schedule for a token and
-the clean end after a refused message are built since, and so far tested only
-against a model of the card in software. They are marked "not run on a card" below.
+A design, and a proof of it, run on a card on December 23, 2026: encrypted copies in and
+out, a kernel of ours with the right result, new keys while it works, and a fixed
+schedule that takes about 0.02 ms a token. **No TIE server does this yet**, and the card
+sometimes hangs when a new session follows a long one ([below](#the-proof)).
 
 In confidential mode an NVIDIA GPU's memory is closed to the CPU, and the GPU
 reads its work only from that memory. So `tieops`, which writes queues and
@@ -68,7 +67,7 @@ then copies a counter the CPU left in shared memory to where the CPU watches.
   192 bits count.
 - **IV rotation**: at half of a channel's 2^32 messages, wait until it is idle and
   ask the driver for the next channel count (C56F010C). At 500 tokens a second
-  that is every 50 days. Built, not run on a card.
+  that is every 50 days.
 - **Key rotation** on Blackwell is **the client's job**. The driver neither watches
   the counts nor gives notice there: its timer and its trigger exist for Hopper
   only (read in 595.91.07). So for each channel:
@@ -84,12 +83,15 @@ then copies a counter the CPU left in shared memory to where the CPU watches.
      ordinary user), and GET_KMB returns them. The IVs start again from zero. The old
      keys open nothing any more.
 
-  Built, not run on a card. On Hopper (H100) the driver does watch: it gives notice in the
-  channel's third notifier, and the client has to stop and report itself idle
-  (2080111A). That path is not built.
+  Forced on the card: 50 key changes for both channels and 100 new IVs in one run, with right
+  answers after each and an old key that opens nothing. The buffer must be ordinary memory:
+  the driver refuses one allocated as a notifier. On Hopper (H100) the driver does
+  watch: it gives notice in the channel's third notifier, and the client has to stop
+  and report itself idle (2080111A). That path is not built.
 - **The security engine's key** is one for all user processes on the card, and NVIDIA's own
   memory manager leaves it unrotated. After the start we send nothing through that
-  engine, so it stays far below the limit.
+  engine, so it stays far below the limit. Changing it works on the card
+  (`-security-key`), but every other user process there would have to take the new one.
 - **We write no cryptography.** Go's crypto/aes, crypto/cipher, crypto/hmac and
   crypto/sha256 do it, in the server.
 
@@ -134,11 +136,12 @@ give that mapping, the CPU rings all three.
 
 That is NVIDIA's own fast path (its WLC and LCIC channel pair) with the token in
 place of a pushbuffer: one encryption, one decryption, no signature, no use of the
-security engine, 0.2 us of a CPU's time (measured). **It is built
-(`gpucc.Turn`) and not run on a card**, so there is no time for it yet. The simple way,
-every submission through the security engine, adds about 1.2 ms a token (below): a
-model that makes 200 tokens a second would make about 160. A prompt's launches are
-recorded per chunk today and would cross as one batch of up to 2 MiB.
+security engine, 0.2 us of a CPU's time (`gpucc.Turn`). Measured on the card, a whole turn
+with a small kernel in it takes **0.02 ms**; the simple way, every submission through the
+security engine, takes 1 to 1.2 ms ([below](#what-a-session-costs)). A model that makes 200
+tokens a second would lose nearly a fifth of them the simple way, and less than one in a hundred
+with the fixed schedule. A prompt's launches are recorded per chunk today and would
+cross as one batch of up to 2 MiB.
 
 ## Who is at the other end
 
@@ -210,14 +213,14 @@ What each platform shows today:
 | `azure-sev-snp` | H100, NCC40ads_H100_v5 | PCRs 0-7 and 15 | kernel and initrd only if the image starts them as one signed file, which [Canonical says](https://discourse.ubuntu.com/t/ubuntu-22-04-kernel-update-impact-on-azure-cvms/48245) of its images for these VMs and we have not checked; an added command line no | no | PCRs 8-14 in the quote (`QuotedPCRs`) and in the verifier, and the sealed disk |
 | `azure-tdx` | none we know of | the same | the same | no | the same |
 | `sev-snp` (AWS, Google) | none | the firmware's launch measurement | no | no | there is no register to put it in |
-| none yet: Google G4 (AMD SEV without SNP) | RTX PRO 6000, g4-standard-48 | TIE has no platform for it | Google's virtual TPM has the PCRs, signed by Google, not by AMD | no | a new platform with a weaker promise: "Google says so" |
+| none yet: Google G4 (AMD SEV without SNP) | RTX PRO 6000, g4-standard-48 | TIE has no platform for it | Google's virtual TPM has them (PCRs 4, 8, 9), signed by Google, not by AMD | no | [the platform](#the-platform-for-googles-g4), and the sealed disk |
 | `nitrotpm` (AWS Graviton) | none | PCRs, 4, 7 and 12 to pin | only as one signed file | no | |
 | our bare-metal image | none: it has no NVIDIA driver | the whole image in PCR 4 | yes, there is no Linux | does not apply | |
 
-So the first machine on which the whole chain can hold is Google's a3-highgpu-1g, then
-Azure's NCC40ads_H100_v5. Both have an H100, on which none of this has run and for which TIE
-has no kernels. The card we have used (G4) is right for building it, but not for the full
-claim.
+**We build for the G4 first**, with the weaker claim, as for AWS Graviton: Google vouches for
+the VM. The full chain, with Intel or AMD vouching, would need Google's
+a3-highgpu-1g or Azure's NCC40ads_H100_v5. Both have an H100, on which none of this has run
+and for which TIE has no kernels. That stays on paper.
 
 The columns for PCRs and RTMRs follow [GRUB's manual](https://www.gnu.org/software/grub/manual/html_node/Measured-Boot.html),
 the [Linux TPM registry](https://uapi-group.org/specifications/specs/uapi.7) and
@@ -225,14 +228,77 @@ the [Linux TPM registry](https://uapi-group.org/specifications/specs/uapi.7) and
 and for `tdx` our own reading of an event log ([ATTESTATION.md](ATTESTATION.md)). That a UKI
 lands in RTMR1 is UEFI's rule for PCR 4, not something we have seen.
 
+## The platform for Google's G4
+
+A design; not built. The name says who vouches: `google-vtpm`.
+
+**The claim: Google says that this VM booted this, and NVIDIA says that this GPU is genuine.**
+The VM's memory is encrypted with AMD SEV, but AMD signs nothing, so that too is Google's word.
+It catches a wrong or changed model, engine, server or driver, and anything between client
+and server. It does not protect against Google. Same rank as `nitrotpm`.
+
+```
+Google's EK/AK root ─► intermediate ─► certificate of the VM's attestation key
+                                          │ signs (ECDSA P-256)
+                                          ▼
+TPM quote  (SHA-256(nonce); PCRs 0-15)
+   ├─ PCR 4, 7, 14: boot loader, Secure Boot, added keys
+   ├─ PCR 8, 9: GRUB's commands, the kernel, its command line with the disk's root hash
+   └─ PCR 15 = base ⊕ engine ⊕ server ⊕ manifest ⊕ model ⊕ tls ⊕ receipt
+                                          │ replayed, hashed with the nonce
+                                          ▼
+GPU report  (NVIDIA's root; confidential mode on, developer mode off)
+```
+
+- **Server.** The quote and the events in PCR 15 are the Azure path's code. New is where the key
+  comes from: Google keeps its certificate in the TPM at 0x01c10002 and the key's template at
+  0x01c10003 ([Google's list](https://docs.cloud.google.com/confidential-computing/confidential-vm/docs/vtpm-nv-storage)).
+  Both were there on our G4.
+- **Verifier.** Google's root built in, the chain, the quote, the replay, the GPU's report over the
+  same nonce. It refuses unless asked for by name (`--attest-platform google-vtpm`), and then
+  opens with a warning that says whose word it is. A GPU report that is missing or bad fails.
+- **Pins.** `--pcr` for 4, 7, 8, 9 and 14. Without a pin for 8 and 9 the driver is not covered,
+  and the output has to say so.
+- **Privacy.** The certificate names the Google Cloud project and the VM in clear text. Google's
+  signature covers it, so it cannot be cut out. Whoever gets the evidence can read it.
+
+What our G4 showed, with Ubuntu's stock image and driver package:
+
+| | on December 23, 2026 | must be |
+|---|---|---|
+| PCRs 4, 7, 8, 9, 10, 14 | filled | |
+| PCRs 11, 12, 15 | zero | 15 is TIE's |
+| Secure Boot | off: a Google VM has it only if asked for | on (`--shielded-secure-boot`) |
+| lockdown | none | integrity |
+| unsigned modules | allowed | refused |
+| `nvidia.ko` | signed by Canonical | the same, and under the disk's root hash |
+| initrd | the kernel is started without one first | a measured one, to open the sealed disk |
+
+Not checked: how Google publishes its root's fingerprint, and what the certificate says about
+SEV. Google writes the technology into the boot log, which the verifier would have to read.
+
 ## What a session costs
 
 | when | what | time |
 |---|---|---|
 | start | opening the driver, memory, three channels and their keys | 1.9 s, most of it the driver's |
 | start | the model: encrypted by the CPU, 3.4 GB/s on one core; decrypted by one copy engine, 3.2 to 3.7 GB/s in pieces of 4 MiB, each piece's launch not counted | about 2 s for a 5 GB file if both run at once (an estimate) |
-| a token, the simple way | two launches through the security engine, one answer out | 1.2 ms |
-| a token, the fixed schedule | two messages of 32 bytes | built, not measured |
+| now and then | new keys for both copy channels | 5 to 14 ms, once in 389 GB |
+| now and then | a new IV | 2 to 3 ms, once in 2^31 messages |
+
+One token: 32 bytes in, a kernel of 256 threads, 32 bytes out, every answer checked.
+
+| way | tokens | median | 99% within | worst |
+|---|---|---|---|---|
+| fixed schedule, the GPU rings | 3 x 20,000 | 18.3, 18.5, 20.3 us | 24.5 to 26.6 us | 2.14 ms |
+| the same after new keys | 3 x 20,000 | 18.3, 18.7, 19.2 us | 22.0 to 24.3 us | 0.10 ms |
+| the same, longer | 200,000 and 200,000 | 19.3 and 18.9 us | 25.8 and 23.5 us | 2.13 and 0.11 ms |
+| fixed schedule, the CPU rings | 16 x 20,000 | 25.1 to 29.4 us | 32 to 47 us | 2.21 ms |
+| simple way, one push | 3 x 2,000 | 0.98 ms | 0.99 to 1.03 ms | 1.59 ms |
+| simple way, two pushes | 3 x 2,000 | 1.23 ms | 1.32 to 2.09 ms | 3.96 ms |
+
+The worst case of the fixed schedule is near 2.14 ms in every run before the first key change and gone after it;
+we have not looked for the reason.
 
 The security engine is only for small things: 0.17 GB/s, and 0.58 ms for one
 decryption of 64 bytes.
@@ -263,23 +329,33 @@ user:
 | one bit of a tag changed, to the security engine | refused (Xid 60) |
 | the same, to the copy engine | refused (Xid 71) |
 
-After a refused message the program did not exit and the driver kept logging
-errors; after the first, `nvidia-smi` hung too. A reset of the VM cleared it. So a host
-that changes bytes can stop the service, which it can do anyway, but the server must
-treat a refused message as the end of the card's session.
+The second run, the same day in us-central1-b, 8:21 to 8:54 am Pacific, had the count buffer, the
+rotations and the fixed schedule: about 1.4 million tokens, all right.
 
-The program now works in a child process, with a parent that only watches. On a refused
-message the child says which channel ended and what the driver's notifier holds, stops
-its channels and frees them, each step timed. If it stays stuck in the driver, the parent
-stops waiting after 20 seconds, prints the last step and whether the card needs a reset, and
-ends. Exit codes: 0 all right, 1 a failure, 3 the card's session is lost. Whether stopping the
-channels first spares the reset is **not known until it runs on a card**.
+**A refused message ends the card's session, and nothing we tried saves it.** The driver
+stays in its error handling, whether the program first resets the channel or only stops it. A
+normal run after it does not start. The VM needs a reset, about 50 seconds until the card is ready
+again. A host that changes bytes can so stop the service, which it can do anyway.
+
+The program itself always ends. It works in a child process, with a parent that only watches,
+says which channel ended and what the driver's notifier holds, and stops waiting for the
+driver after 20 seconds: 27 to 31 seconds in all. Exit codes: 0 all right, 1 a failure, 3 the
+card's session is lost. The child stays in the driver, using a CPU, until the reset. It holds
+nothing of the caller's open; the first version did, and a caller that read its output waited.
+
+**Open: the card sometimes hangs at the start of a session.** In 6 of 77 starts the security
+engine stopped answering within the first few messages, once before we had sent any, inside
+NVIDIA's own setup. All 6 were among the 26 starts that followed a long run (20,000
+tokens or more, with key changes); none among the 41 after a short one or the 10 first
+after a boot. It happened with the GPU and with the CPU ringing. 25 seconds of patience
+did not help, nor did giving the channels back in NVIDIA's order. The driver logs no
+error of its own before it. We do not know the cause. Until then: one session per boot, which is how a server
+works anyway, and a restart of the server means a reset of the VM.
 
 ## Before this is more than a proof
 
-1. Run on a card what is built: the count buffer, IV and key rotation, the fixed
-   schedule with its time per token, the end after a refused message.
-2. The sealed disk and the evidence for it, above.
+1. The hang at the start of a session after a long one.
+2. The platform for Google's G4, the sealed disk and the evidence for it, above.
 3. The block shared by the worker and the server, and `tieops` on protected memory:
    its launch slots and code are written through the window today.
 4. Loading a model through the copy engine.

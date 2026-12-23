@@ -437,8 +437,9 @@ _start:
     je ids
     jmp usage
 
-; wait_timed(rdi = u64 pointer, rsi = target) -> eax 1, or 0 after 30 s (nvrm's
-; gpu_wait_u64 spins without end; a faulted launch would hang the program)
+; wait_timed(rdi = u64 pointer, rsi = target) -> eax 1. After 30 s the program
+; ends, exit 5, as the container's (family.asm nv_wait): a faulted launch never
+; answers, and nvrm's gpu_wait_u64 spins without end
 wait_timed:
     push rbx
     push r12
@@ -464,12 +465,15 @@ wait_timed:
 %ifdef SASS_SM120
     call stuck_report
 %endif
-    xor eax,eax
-    jmp .r
+    lea rsi,[rel s_silent]              ; ids written after it would be wrong ones
+    mov edi,2
+    call write_cstr
+    mov edi,5
+    call sys_exit_group
 .ok:
     lfence
     mov eax,1
-.r: pop r13
+    pop r13
     pop r12
     pop rbx
     ret
@@ -1370,6 +1374,7 @@ s_stuck_want: db ", waited for ", 0
 s_stuck_yes: db "; the doorbell again: answered", 10, 0
 s_stuck_no:  db "; the doorbell again: no answer", 10, 0
 %endif
+s_silent:    db "tieops: no answer from the GPU in 30 s", 10, 0
 s_probe_op:  db "tieops: probe: op ", 0
 s_not_kept:  db ": not kept in float32", 10, 0
 s_no_such:   db ": the prompt has fewer", 10, 0

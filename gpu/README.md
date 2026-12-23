@@ -423,11 +423,15 @@ V100 on PCIe.
 Blackwell GPUs, and takes them when the driver says that the card is one.  They
 run in fast mode only: with `TIE_EXACT=1` the container stops and says so.
 Q4_K_M files of Qwen3, Qwen3.5 and Qwen3.5-35B-A3B start; what else the kernels
-can't run stops with the reason.  Give the card to one container: with a second
-program on it, runs sometimes hang ([why](../docs/GPU-OPS.md#the-sm120-build-blackwell)).
-The kernels have run on an RTX PRO 4500 Blackwell from the command line; the
-container has not run on a Blackwell card yet.  `make test-gpu-blackwell`
-checks its start and its launches without one.
+can't run stops with the reason.  Give the card to one container
+([why](../docs/GPU-OPS.md#the-sm120-build-blackwell)).
+
+Run on December 23, 2026 on an RTX PRO 4500 Blackwell (AWS g7.2xlarge), NVIDIA's
+driver 610.43.02, with the three device nodes by name, read-only and without
+capabilities: Qwen3-4B, ready 4 s after the start, answered three requests in
+fast mode, and with `TIE_EXACT=1` it stopped with the reason.  Not run: an RTX PRO
+6000, Qwen3.5 in the container, `--gpus all`, another driver.  `make
+test-gpu-blackwell` checks its start and its launches without a card.
 
 Without a card, `make test-gpu-volta` starts the container's own program as on
 a V100, checks the refusals, and runs its launches on an emulator against the

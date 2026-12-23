@@ -672,8 +672,8 @@ Ampere's compute class: it unmaps and closes what that one opened, and starts
 the SM120 `nvrm.o` (symbols `v120_*`). `make test-gpu-blackwell` checks that
 path without a card (`gpu/vfio/blackwell_test.py`): the program linked against
 the tracing NVRM (`trace/link.sh gpu120`), its launches against `tieops`', the
-refusals, and that the other cards' `nvrm.o` is upstream's code unchanged. The
-container has not run on a Blackwell card yet. What differs from sm86:
+refusals, and that the other cards' `nvrm.o` is upstream's code unchanged. What
+differs from sm86:
 
 - Launch descriptors are QMD v05, written beside each v03 slot
   (`encoders/qmd3.asm` `qmd_to_v5`), so a launch slot is 2,048 bytes (`QSLOT`).
@@ -688,7 +688,6 @@ container has not run on a Blackwell card yet. What differs from sm86:
   tree's copy of `nvrm.asm`, and stops the build if upstream's lines are not the
   ones it knows. `NVRM120_DOORBELL=bar0` builds upstream's code as it is, and
   `=read` the BAR0 doorbell after a read through BAR1, for comparisons on a card.
-  The build has not run on a card with either.
 
 | model (Q4_K_M) | fast mode | exact mode |
 |---|---|---|
@@ -713,8 +712,9 @@ Fast Qwen3.5-4B, on Dec 22: its logits against the CPU engine's exact ones
 correlate at 0.9996 to 0.9998 with the same top token for six prompts (1 to 832
 tokens), 64 greedy tokens gave exact mode's text, and 20 of 20 starts finished.
 
-Exact mode is built but refuses; `SM120_EXACT=1` builds its rows in. With the
-GPU to itself, on Dec 22, Qwen3-4B's and Qwen3.5-4B's logits were the CPU
+Exact mode is built but refuses; `SM120_EXACT=1` builds its rows in. What
+follows ran with tie-exact/0.1's kernels; 0.2's have not run on a Blackwell card.
+With the GPU to itself, on Dec 22, Qwen3-4B's and Qwen3.5-4B's logits were the CPU
 engine's bytes for prompts of 1, 9, 513 and 832 tokens and for 600 read one at a
 time, and 64 greedy tokens gave the same text. With a second process on the
 GPU, runs hang and some give wrong logits, with no Xid in the kernel log:
@@ -727,27 +727,37 @@ GPU, runs hang and some give wrong logits, with no Xid in the kernel log:
 | upstream's own SM120 engine, fast mode | 60 | 3 of 120 | 0 of 120 |
 
 The wrong outputs in the table are Qwen3.5-4B's; a Qwen3-4B run had one earlier
-that day. These runs had upstream's BAR0 doorbell. The hangs are not particular
-to this pack; the cause of either is not known. Run one process on the GPU.
+that day. These runs had upstream's doorbell, through BAR0.
 
-What could explain them, and the test for each
-(`tests/exact/gpu/share_test.py --keep-going`, two exact models, 600 tokens;
-`tieops` writes where the queue stood when a launch does not answer for 30 s,
-and rings once more):
+On December 23 the same two exact models ran side by side again, 600 tokens
+each, with the doorbell in three forms (`NVRM120_DOORBELL`; the same card and
+driver, one machine):
 
-| suspect | why | test |
+| doorbell | runs | bad runs |
 |---|---|---|
-| the BAR0 doorbell passes writes still on their way through BAR1 | queue entries, the end pointer, launch descriptors and Qwen3.5's per-run angle table all go through BAR1; from Hopper on NVIDIA's driver rings through BAR1, or flushes it first | `NVRM120_DOORBELL=bar0` against `bar1` and `read`; after a hang, whether a second ring gets the answer |
-| instruction or constant caches keep another program's lines | both programs use the same GPU addresses, and a persistent graph's runs invalidate global data only | invalidate every cache on every run; give one program other addresses |
-| a switch in the middle of a launch chain | two channels take turns; the driver's default is to switch when idle | a longer time slice |
-| an old launch descriptor in the scheduler's cache | the tail's descriptor is written again for each run | the launch action that invalidates and copies first |
-| the other program's start or exit | its mappings change while this one runs | load both, then only decode |
-| the driver | one version tried, 610.43.02 | another version |
-| stale L1 lines | kernels read what others wrote | unlikely: see the third row above |
+| `bar0`: through BAR0, upstream's | 131 | 9 |
+| `bar1`: through BAR1, what the build uses | 202 | 0 |
+| `read`: through BAR0, after a read through BAR1 | 101 | 0 |
 
-Two causes the source rules out. The GPU reads a queue entry's pushbuffer ahead
-of a wait before it, but here each pushbuffer is whole before its entry is
-written. And no kernel uses shader local memory, whose size is fixed.
+In the `bar0` runs at least 12 launches or copies stalled.  11 of them were looked
+at while they waited: six on the copy queue while a model loaded, five on the
+compute queue between tokens. Each time the end pointer in GPU memory was the
+one written, one piece of work was missing, and its doorbell rung once more
+brought the answer. (A watcher rang for the six, and one of those runs then
+ended right, so 9 is a low count.) The four of the nine bad
+runs with wrong tokens were such stalls too: `tieops` gave up on the step after
+30 s and wrote on. It ends with status 5 now. Whether the wrong outputs of
+December 22 were the same is not known, and neither is whether the doorbell came
+before the pointer or was lost. The queue entries, the pointer and the launch
+descriptors reach the GPU through BAR1; from Hopper on NVIDIA's driver and its
+clients ring through BAR1 too, or flush it first.
+
+Not run: two programs in fast mode or two containers with the BAR1 doorbell,
+other prompt lengths, another card or driver. Give the card to one program.
+
+`tests/exact/gpu/share_test.py --keep-going` is the test. On an SM120 build
+`tieops` says where its compute queue stood when nothing came for 30 s, and
+whether a second ring helped; a copy that never ends has no such limit.
 
 #### Confidential mode
 
@@ -2312,8 +2322,8 @@ eight tokens after them. At 4,096 tokens attention is still 53% of Qwen3-4B's pr
 
 ### Two programs on one card
 
-On Blackwell a second program on the GPU makes runs hang or, rarely, go wrong
-("The SM120 build", above).  The A10G, the L4 and the L40S don't show it:
+On Blackwell a second program on the GPU made runs hang with upstream's doorbell,
+and none of 202 with the one the build has now ("The SM120 build", above).  The A10G, the L4 and the L40S don't show it:
 
 | card | runs side by side | hung | not the CPU engine's bytes |
 |---|---|---|---|

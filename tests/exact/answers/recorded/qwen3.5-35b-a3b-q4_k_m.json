@@ -1,0 +1,82 @@
+{
+ "family": "qwen35moe",
+ "arithmetic": "tie-exact/0.1",
+ "model": {
+  "repo": "unsloth/Qwen3.5-35B-A3B-GGUF",
+  "revision": "bc014a17be43adabd7066b7a86075ff935c6a4e2",
+  "file": "Qwen3.5-35B-A3B-Q4_K_M.gguf",
+  "bytes": 22016023168,
+  "sha256": "3b46d1066bc91cc2d613e3bc22ce691dd77e6f0d33c9060690d24ce6de494375"
+ },
+ "requests": "chat",
+ "answers": {
+  "capital": {
+   "prompt_tokens": 24,
+   "output_tokens": 7,
+   "finish_reason": "stop",
+   "text": "The capital of France is Paris.",
+   "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
+   "prompt_sha256": "435594adc3f704227aba5d9c10f475fef5fc84eba7eec057cf0f865ca56e5f4b",
+   "logprobs_sha256": "54d04fc7fb6a9b4fe3f548f45b3a23e4418d597b60c85da605eb6e67b372c666",
+   "output": [760, 6511, 314, 9338, 369, 11751, 13]
+  },
+  "turns": {
+   "prompt_tokens": 58,
+   "output_tokens": 3,
+   "finish_reason": "stop",
+   "text": "13.",
+   "text_sha256": "352e15aaca7dcf8dec5093dacd9256df4d66ba8677558e1cbba32c709cadeece",
+   "prompt_sha256": "dc6361e5f989648e087e2b20cf7df2cec96e99b9ae6d606cb1ef81ef94df468f",
+   "logprobs_sha256": "b6082dc6d278b5b6230ccfd7d76a5c5f2e1bc58599a979e8c5ab57eecaf7af37",
+   "output": [16, 18, 13]
+  },
+  "code": {
+   "prompt_tokens": 29,
+   "output_tokens": 16,
+   "finish_reason": "stop",
+   "text": "```python\ndef f(x):\n    return x + 1\n```",
+   "text_sha256": "4a2cbc7458ae29d1ed464fb34428e03694a14854e2274c7f73f839e05348da24",
+   "prompt_sha256": "8ba2fcc2d818be1f736878269ca780711699c7d5c46aa684a2a7da168930b4de",
+   "logprobs_sha256": "6587987371dc0d2239cd096a50161cde2387c803c73bf3bb2258c37451eaa82c",
+   "output": [71093, 12305, 198, 727, 281, 2007, 1590, 198, 262, 460, 830, 478, 220, 16, 198, 71093]
+  },
+  "sampled": {
+   "prompt_tokens": 29,
+   "output_tokens": 48,
+   "finish_reason": "length",
+   "text": "The nervous crab finally shuffled into the café, hoping the barista wouldn't notice his claws were still shaking. When he ordered a cup of warm water with a side of seaweed, the staff simply smiled and placed a tiny, empty chair",
+   "text_sha256": "e3f9d60b4ca0d7ece880060aaf797847b8f2a83210b145a27119293e8b522d0b",
+   "prompt_sha256": "bf40cd5f88876e5555d9e2542e7b2a86b7555da5229a957e2b23be03500b6760",
+   "logprobs_sha256": "6baf72edf3ebde49ca7ad16588ec5b3fd327874a7439a6072f36a05635384644",
+   "output": [760, 21896, 57406, 5326, 71743, 1083, 279, 50203, 11, 15193, 279, 3498, 8814, 8012, 914, 5125, 780, 65173, 998, 1990, 36490, 13, 3095, 551, 11128, 264, 10212, 314, 7948, 2919, 440, 264, 3008, 314, 63993, 11708, 11, 279, 5395, 4777, 29547, 321, 8826, 264, 13280, 11, 4147, 10183]
+  },
+  "long": {
+   "prompt_tokens": 1671,
+   "output_tokens": 24,
+   "finish_reason": "length",
+   "text": "Based on the text provided, **Section 33** mentions 62 hours.\n\nHere is the specific entry",
+   "text_sha256": "d0a85290f2fd9a5a0f7b6d04a20fd6c62e6ebfa915d6e914d63f8ad4060a3932",
+   "prompt_sha256": "892ae06666cd4b71adec0288d12b98d3b35bbe472868238b0e873f0eaa8ed238",
+   "logprobs_sha256": "ca25bc87a2a0511b95db2d4bd723f1d822e349977473d26266761f8d30bcfdc7",
+   "output": [27775, 383, 279, 1414, 3766, 11, 2972, 9333, 220, 18, 18, 332, 32726, 220, 21, 17, 3979, 13, 271, 8160, 369, 279, 3050, 4202]
+  }
+ },
+ "engines": [
+  {
+   "kind": "x86-64",
+   "where": "AWS r7i.2xlarge: x86-64 · Intel (fam 6 model 143) · avx2 avx512 avx512vnni amx · kernel amx-vnni (features)",
+   "commit": "cf77be41",
+   "date": "2026-12-23",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "nvidia",
+   "where": "AWS g6e.2xlarge: L40S, driver 610.43.02, tie-gpu, kernels sm86",
+   "commit": "eeaca715 with branch gpu-ada2's context limit",
+   "date": "2026-12-23",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  }
+ ]
+}

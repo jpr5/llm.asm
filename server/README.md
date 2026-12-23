@@ -542,7 +542,7 @@ it exits; `/readyz` fails while it is down and requests get 503.  The one
 exception: exit status 78 before it is ready says that this engine cannot run
 this model here, and no restart would change that.  The server then stops with
 status 1, and its last log line has the engine's reason.  Only the GPU engine
-has that status (exact mode for a mixture of experts, attention heads it has
+has that status (exact mode for Qwen4, attention heads it has
 no kernels for: [gpu/README.md](../gpu/README.md#what-the-images-serve)).  The
 CPU engines exit with 2 whenever a model does not load, also for lack of
 memory, and are restarted.  On SIGTERM or

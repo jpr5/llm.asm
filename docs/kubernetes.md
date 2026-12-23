@@ -105,9 +105,9 @@ started again, and the pod stays unready.  For a slower disk set
 `ENGINE_STARTUP_TIMEOUT` in `env`: it is used as given (the chart sets 15
 minutes for two models).
 
-A model that the GPU engine cannot run (exact mode for a mixture of experts
-on an L40S, say) ends the server with status 1, so the pod shows `CrashLoopBackOff`; the
-last line of `kubectl logs --previous` says why.
+A model that the GPU engine cannot run (exact mode for Qwen4, say) ends the
+server with status 1, so the pod shows `CrashLoopBackOff`; the last line of
+`kubectl logs --previous` says why.
 
 ## Security
 

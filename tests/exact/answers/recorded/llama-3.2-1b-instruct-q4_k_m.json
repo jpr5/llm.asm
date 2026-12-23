@@ -1,0 +1,90 @@
+{
+ "family": "llama",
+ "arithmetic": "tie-exact/0.1",
+ "model": {
+  "repo": "unsloth/Llama-3.2-1B-Instruct-GGUF",
+  "revision": "b69aef112e9f895e6f98d7ae0949f72ff09aa401",
+  "file": "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+  "bytes": 807694368,
+  "sha256": "3f5a22426976ab26cfe84dba63c1d08391717abb1af893e10f1b2968d862dcc1"
+ },
+ "requests": "chat",
+ "answers": {
+  "capital": {
+   "prompt_tokens": 47,
+   "output_tokens": 7,
+   "finish_reason": "stop",
+   "text": "The capital of France is Paris.",
+   "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
+   "prompt_sha256": "2f67e78f238651c5602e40361c2635629e54aae4f6677a89e0306f2df185763c",
+   "logprobs_sha256": "8be51c20ddebf5b773e8fb5da158a29dd8d5601ab18e32e0cad1d37602c76f16",
+   "output": [791, 6864, 315, 9822, 374, 12366, 13]
+  },
+  "turns": {
+   "prompt_tokens": 74,
+   "output_tokens": 2,
+   "finish_reason": "stop",
+   "text": "23.",
+   "text_sha256": "bc4334f31265f7c5b10c9bc45f4defa7d35e0417c4c2b388c9f6809f3dafd143",
+   "prompt_sha256": "0fc12aa527e5f00ec084056a86467a14261d67e01fc417b11850bb5632878314",
+   "logprobs_sha256": "359acb6c42614d570542f7611675ae6429d2f10d6e875f63760e0189f3afd2d4",
+   "output": [1419, 13]
+  },
+  "code": {
+   "prompt_tokens": 50,
+   "output_tokens": 40,
+   "finish_reason": "length",
+   "text": "Here's a simple Python function that adds 1 to the input value `x`:\n\n```python\ndef f(x):\n    \"\"\"\n    Adds 1 to the input value x.\n\n    Args:\n",
+   "text_sha256": "93b32d2b1e394b7e334ad76cabf303e25d49948087233c21ddf82626d040de0a",
+   "prompt_sha256": "a9d124e8f12a82ae987236ba10fb8d39ccd5a096f34156fcdfae61fc3e2da04a",
+   "logprobs_sha256": "055bb260aa872a34976f443a81ee12a40840cfdf7db54026239b89659500f9d1",
+   "output": [8586, 596, 264, 4382, 13325, 734, 430, 11621, 220, 16, 311, 279, 1988, 907, 1595, 87, 63, 1473, 74694, 12958, 198, 755, 282, 2120, 997, 262, 3270, 262, 25483, 220, 16, 311, 279, 1988, 907, 865, 382, 262, 18161, 512]
+  },
+  "sampled": {
+   "prompt_tokens": 52,
+   "output_tokens": 48,
+   "finish_reason": "length",
+   "text": "As the sun set over the bustling city, a curious crab named Charlie scuttled into a quaint café, where the aroma of freshly brewed coffee and baked pastries drew him in like a magnet. Over a steaming cup of latte",
+   "text_sha256": "d01f3a4f2e11be8f84df5aa3bcfe9aafaaf5a67142c8e5860cc457584a4a7e01",
+   "prompt_sha256": "6d64d80492eb6ec94c7e7515b1ebeee9d9c42c59d940139d8645a389cdb65eec",
+   "logprobs_sha256": "1ee9ca7e3b7387027fb2c89e8489c477874622a0810bbc0c4890a4b50968ae63",
+   "output": [2170, 279, 7160, 743, 927, 279, 90256, 3363, 11, 264, 22999, 60512, 7086, 25972, 1156, 21493, 839, 1139, 264, 88608, 53050, 11, 1405, 279, 55279, 315, 50999, 89195, 11033, 323, 41778, 3347, 4108, 24465, 1461, 304, 1093, 264, 33297, 13, 6193, 264, 4179, 6605, 10747, 315, 6987, 668]
+  },
+  "long": {
+   "prompt_tokens": 1482,
+   "output_tokens": 24,
+   "finish_reason": "length",
+   "text": "To find the section that mentions 62 hours, we need to analyze the given data.\n\nThe pump at station 10",
+   "text_sha256": "2c6363635e6477e6eafecb4f1b2b1f26e4ec4e268a3733236fb0c62fe8ee0699",
+   "prompt_sha256": "9af6986daec1e2998f7e4cd715ed05d32a20e73668cd1a48ee66f94fee1278ca",
+   "logprobs_sha256": "715d2baf3147bb0b28dc4ca66e8bd03f9d40b186a2ad67ae94deeb7932b4be81",
+   "output": [1271, 1505, 279, 3857, 430, 34945, 220, 5538, 4207, 11, 584, 1205, 311, 24564, 279, 2728, 828, 382, 791, 14155, 520, 8216, 220, 605]
+  }
+ },
+ "engines": [
+  {
+   "kind": "x86-64",
+   "where": "AWS r7i.2xlarge: x86-64 · Intel (fam 6 model 143) · avx2 avx512 avx512vnni amx · kernel amx-vnni (features)",
+   "commit": "cf77be41",
+   "date": "2026-12-23",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "nvidia",
+   "where": "AWS g6.xlarge: L4, driver 610.43.02, tie-gpu, kernels sm86",
+   "commit": "eeaca715",
+   "date": "2026-12-23",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "nvidia",
+   "where": "AWS g6e.2xlarge: L40S, driver 610.43.02, tie-gpu, kernels sm86",
+   "commit": "eeaca715",
+   "date": "2026-12-23",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  }
+ ]
+}

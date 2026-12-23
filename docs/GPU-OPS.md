@@ -249,8 +249,15 @@ models on both GPUs:
 - five conversations through the Go server and `tie-gpu`, twice: the same
   answers.
 
+On an L40S (g6e.2xlarge, the same day and driver), against the same engine,
+both models: every logit at each of 104 generated tokens after a 930-id prompt,
+past position 1,024, and at each of up to 104 after a 40-id one
+(`tests/exact/gpu/gen_test.py`); the reference answers, 5 of 5.  The merged
+code again on an L4: 24 tokens after both prompts, and the five conversations.
+
 `tieops MODEL lbench 512 128 3`, tok/s, the median of three with `TIE_PROF`
-recording; fast mode's from the table above:
+recording; fast mode's from the table above, the L40S's all from its own run
+without `TIE_PROF`:
 
 | GPU | model | exact pp512 | fast pp512 | exact tg128 | fast tg128 |
 |---|---|---|---|---|---|
@@ -258,17 +265,43 @@ recording; fast mode's from the table above:
 | A10G | Qwen3.5-35B-A3B | 1,807 | 4,580 | 75.8 | 135.9 |
 | L4 | Qwen3-30B-A3B | 1,582 | 3,050 | 80.0 | 101.2 |
 | L4 | Qwen3.5-35B-A3B | 1,311 | 2,958 | 56.5 | 78.7 |
+| L40S | Qwen3-30B-A3B | 5,137 | 8,176 | 152.4 | 239.6 |
+| L40S | Qwen3.5-35B-A3B | 3,892 | 7,528 | 114.2 | 192.1 |
 
 Most of a written token is the GEMVs (Qwen3-30B-A3B on the L4: 76% of 12 ms),
 which read the same rows as fast mode's and do more arithmetic for each.
 
 Exact mode of these two families is for the GPUs it has run on: `x_ran`
 (`exact_moe_args.inc`) lists architecture, Ada or not, and SM count (L4 58,
-A10G 80). On any other GPU, an L40S among them, `TIE_EXACT=1` does not start,
+A10G 80, L40S 142). On any other GPU `TIE_EXACT=1` does not start,
 with a line that says why; `TIE_EXACT=t` runs it for a check there, and an
 entry follows only from one. The list goes by the file's architecture: another
 file of these families (Qwen3.6-35B-A3B is a `qwen35moe`) starts if the pack
 has rows for its tensor types.
+
+The context.  A `qwen35moe` file has eight query heads to a KV head of 256, and
+of the exact attention kernels only `k_x_attn35_b` and `k_x_attn35_c` read
+groups of 8: up to 65,024 positions, in caches of whole tiles of 32.  An L40S
+has room for more, so `pack_ctx_max` ends exact mode's context at 32,768, the
+longest cache compared with the CPU engine, and the engine says so at its start
+(`ops: context 32768, the most this model runs with in this mode on this GPU`).
+The kernels read a cache differently by its length, so on the L40S prompts of
+made-up ids were compared at several contexts, all the prompt's last logits and
+eight tokens, the CPU engine's bytes each time:
+
+| model | prompt | contexts |
+|---|---|---|
+| Qwen3.5-35B-A3B | 6,000 | 8,192, 32,768 |
+| Qwen3.5-35B-A3B | 31,000 | 31,488, 32,768 |
+| Qwen3.5-4B | 1,500 | 8,192, 65,536 |
+| Qwen3.5-4B | 3,000, 6,000 | 8,192, 32,768, 65,536, 131,072, 262,144 |
+| Qwen3-4B | 6,000 | 8,192, 32,768, 40,960 |
+
+`gen_test.py --prompt N --contexts C,...` is that check with every step's logits.
+`tieops` sizes a context as if 21 GiB were free, whatever the card (`TIE_MAX_SEQ`
+sets it), and refuses a prompt that does not fit.
+`make test-gpu-contexts` records the graphs of every family's small file at
+contexts from 512 to 262,144, without a GPU: a context without a kernel fails.
 
 `make test-exact-gpu-prompts-q3moe` and `-q35moe` run whole prompts of small
 files of these types (`gen_fam_gguf.py`'s `synth-q3moe-g4.gguf`,
@@ -2227,8 +2260,9 @@ python3 tests/exact/gpu/share_test.py --tieops build/gpu/ops/tieops --cpu build/
 ```
 
 Both models have to fit: at the contexts `tieops` picks by itself these two
-need 22.6 GiB together, an L4 has 22.5, and the second one stops at its start with "no kernel for
-an op" (the message of a failed allocation too).  The test sets 2,048 tokens.
+need 22.6 GiB together, an L4 has 22.5, and the second one stops at its start
+with `ops: out of GPU memory` and the sizes.  The test sets 2,048 tokens.  The
+container's engine sizes its context by what is free when it starts.
 Fast mode and the container were not run in pairs on the L4 or the L40S.
 
 ### What every exact row keeps
@@ -2606,7 +2640,7 @@ for the CPU's bytes in the same session. Then:
   in exact mode without the Q5_K copy beside them.
 - Mixtures of experts: fast and exact mode are in (above); left:
   Qwen3-30B-A3B's fast decode on the L4 (2% under llama.cpp with flash
-  attention), exact mode on GPUs other than the L4 and the A10G, the exact
+  attention), exact mode on GPUs other than the A10G, the L4 and the L40S, the exact
   GEMVs' speed (`k_x_mv_q80`, 44% of the 35B's token on the L4).
 - Exact attention for the dense files with 8 query heads to a KV head
   (Qwen2.5-3B, Qwen3-32B) on the mixtures' faster kernels: after a run on a GPU.

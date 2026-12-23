@@ -203,9 +203,9 @@ Qwen4-35B-A3B is not run through either.
   The request gets a 500, and the server starts the engine again.  A no-OS
   image still ends that answer early instead.
 - Mixtures of experts and Qwen4 run in fast mode only.
-- A model the engine cannot run in the mode asked for stops the container: exit
-  status 1, and the last line of `docker logs` says why.  Any other failure
-  still restarts the engine.
+- A model the engine cannot run in the mode asked for, or a model file that is
+  cut short, stops the container: exit status 1, and the last line of `docker
+  logs` says why.  Any other failure still restarts the engine.
 - Qwen4 needs its PLE table, a second file: container only (`tie build ...
   --ple FILE`).  It is not proven here: none of the Qwen4 files looked at both
   has only tensor types the GPU engine reads and leaves room on a 24 GB card.

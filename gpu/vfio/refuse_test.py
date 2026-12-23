@@ -10,8 +10,8 @@ null; one 1 GiB hugepage and root). Per case the engine alone, then the Go serve
             alone, beside ENGINE_ARGS=--exact, and for the engine by itself; beside --fast it is a stop
   other     any other failure (a model file that is not there): another status, and the server goes on trying
 
-The models are small ones with random weights, written here: 64-wide heads, an architecture without a graph
-program, tensor types the kernels do not read; with --moe a mixture of experts asked for exact mode.
+The models are small ones with random weights, written here: 64-wide heads, a file cut short, an architecture
+without a graph program, tensor types the kernels do not read; with --moe a mixture of experts asked for exact mode.
 """
 import argparse
 import os
@@ -56,6 +56,12 @@ def main():
             f.write(b.replace(b"llama", b"lxama"))
         cases = [("64-wide heads, fast", h64, "--fast", "128 values wide"), ("64-wide heads, exact", h64, "--exact", "128 values wide"),
                  ("an unknown architecture", arch, "--fast", "could not be read")]
+        for what, n in (("in its last tensor", len(b) - 4096), ("half way", len(b) // 2)):
+            for mode in ("--fast", "--exact"):
+                p = os.path.join(td, "cut%d.gguf" % n)
+                with open(p, "wb") as f:
+                    f.write(b[:n])
+                cases.append(("a file cut short %s, %s" % (what, mode[2:]), p, mode, "cut short"))
         if a.moe:
             cases.append(("experts, exact", a.moe, "--exact", "exact mode was asked for"))
         for name, path, mode, why in cases:

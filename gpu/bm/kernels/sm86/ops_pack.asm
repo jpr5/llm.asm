@@ -1413,7 +1413,9 @@ pack_tail_batch:
 
 ; pack_ctx_max() -> rax: the positions its rows serve at most (0: any): with
 ; an indexer (Qwen4), those where every cell is attended (p_qsa), top_k +
-; kpool - 1
+; kpool - 1; in exact mode a qwen35moe file, whose groups of 8 query heads only
+; k_x_attn35_b and k_x_attn35_c read: the largest context whose logits were
+; compared with the CPU engine's (p_x35_att_c has room for 127 chunks of 512)
 extern prog_gguf_meta
 pack_ctx_max:
     lea rdi,[rel k_qsa_top]
@@ -1424,7 +1426,12 @@ pack_ctx_max:
     ret
 .any:
     xor eax,eax
-    ret
+    test dword [rel ops_mode],PM_EXACT | PM_XTEST
+    jz .r
+    cmp dword [rel g_arch_buf+4],'35mo'
+    jne .r
+    mov eax,32768
+.r: ret
 k_qsa_top:  db "@attention.indexer.top_k", 0
 
 ; pack_forms(edi = family) -> eax: the scratch forms its rows read; the

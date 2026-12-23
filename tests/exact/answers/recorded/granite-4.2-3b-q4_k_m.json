@@ -85,6 +85,22 @@
    "date": "2026-12-23",
    "compared": "text",
    "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "nvidia",
+   "where": "AWS g6.xlarge: L4, driver 610.43.02, tie-gpu, kernels sm86",
+   "commit": "eeaca715",
+   "date": "2026-12-23",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "nvidia",
+   "where": "AWS g6e.2xlarge: L40S, driver 610.43.02, tie-gpu, kernels sm86",
+   "commit": "eeaca715",
+   "date": "2026-12-23",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
   }
  ]
 }

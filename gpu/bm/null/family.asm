@@ -107,10 +107,22 @@ assign_test:
     pop rbx
     ret
 %endif
-; (bytes, flags) -> host memory, zeroed
+; (bytes, flags) -> host memory, zeroed; 0 when "device memory" (flags bit 0
+; clear) comes to more than null_vram
 null_alloc:
     sub rsp,8
-    call plat_alloc
+    test esi,1
+    jnz .a
+    mov rax,[rel null_taken]
+    add rax,rdi
+    cmp rax,[rel null_vram]
+    ja .no
+    mov [rel null_taken],rax
+.a: call plat_alloc
+    add rsp,8
+    ret
+.no:
+    xor eax,eax
     add rsp,8
     ret
 ; (dst, src, bytes) -> 1
@@ -130,8 +142,17 @@ null_sm_count:                          ; no GPU: unknown
     xor eax,eax
     ret
 null_vram_free:
-    mov rax,NULL_VRAM_BYTES
+    mov rax,[rel null_vram]
     ret
+
+section .data
+align 8
+; its size after a mark: a test writes another one into a copy of the program
+; (gpu/vfio/refuse_test.py)
+k_vram_mark:    db "NULLVRAM"
+null_vram:      dq NULL_VRAM_BYTES
+section .bss
+null_taken:     resq 1
 
 section .rodata
 align 8

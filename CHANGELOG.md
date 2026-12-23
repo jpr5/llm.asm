@@ -23,7 +23,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - On Google Cloud's Intel TDX, `tie verify` now fails when you give `--rtmr` without `--tdx-measurement`.  On their own, RTMR values can be put there by anyone's firmware.  The line gives the value to add ([docs](docs/ATTESTATION.md#what-an-unknown-launch-measurement-leaves-open)).
 
 **Added**
-- Exact mode for Qwen3-30B-A3B and Qwen3.5-35B-A3B on NVIDIA's A10G and L4, with the CPU's bytes.  Other GPUs refuse it ([docs](gpu/README.md#what-the-images-serve)).
+- Exact mode for Qwen3-30B-A3B and Qwen3.5-35B-A3B on NVIDIA's A10G, L4 and L40S, with the CPU's bytes.  Other GPUs refuse it ([docs](gpu/README.md#what-the-images-serve)).
 - `tie verify --server-sha256` and `--engine-sha256` hold a server to the programs you built.
 - Receipts on NVIDIA GPUs, in the container and with no operating system.  They're the CPU's receipts byte for byte, so one made on either replays on the other.  The no-OS image has to be a new one ([docs](docs/RECEIPTS.md)).
 - Exact mode on the L4 and L40S for every other model file that has it on the A10G, checked against the reference answers ([what was checked](gpu/README.md#what-the-images-serve)).
@@ -42,6 +42,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - The GPU engine refuses a model file that was cut short, instead of reading past its end.
 - On NVIDIA GPUs an answer ends when the context is full, as on the CPU.  A request whose prompt and `max_tokens` together were longer than the context got a 400.
 - `tie build` and `tie check` take files with IQ4_XS tensors, and `tie build --gpu` refuses a file the GPU engine doesn't read before building anything, naming the tensor.
+- When the GPU is out of memory, the engine says so and how much was missing.  It could say "no kernel for an op".
 - When a model doesn't fit in memory, the no-OS x86-64 image says how much it needs and how much there is.
 - On Google's C3 the no-OS image's clock ran too fast, so timeouts came early.
 - When the no-OS x86-64 image can't start on Google Cloud, it stays up for a minute so you can read why in the serial log.

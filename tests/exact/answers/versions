@@ -67,6 +67,11 @@
 0.1 kev-0.8b-q8_0 three agreed f0445ad895a726010138a992d4a6d4e075d28cb16e10de646c755926bc3ad86f
 0.1 kev-0.8b-q8_0 object agreed c0e00967bffa6fd2b723de30cb9180855dfa7030a165536a7d511d2a3b30e5b0
 0.1 kev-0.8b-q8_0 long agreed 6b67fd1993a9bad37e9de047ba3b0b1d4bc3c58c39b6b4224b25f9168d301ffc
+0.1 llama-3.2-1b-instruct-q4_k_m capital agreed 79855e5f22d888f1170d78fb0a74db62cedf3cbf8a355b11c654a93fbaffb9aa
+0.1 llama-3.2-1b-instruct-q4_k_m turns agreed b0514f5e1a31cd09b1244acc29d665e55ed363b315352451fb130f2757447134
+0.1 llama-3.2-1b-instruct-q4_k_m code agreed dccb46c60539ef7a3b269fbcedc61d28986b28ecbc4ca4379b72227666c802ff
+0.1 llama-3.2-1b-instruct-q4_k_m sampled agreed 12cf6868919275432ceaf511b3eee261a78558826f2ba8d10d3dbf57c94a9f62
+0.1 llama-3.2-1b-instruct-q4_k_m long agreed d321379be390e2e79dfdaa8f033c6a64767d31ac839f3b2e72f0eac2a042fc6e
 0.1 llama-3.2-1b-instruct-q8_0 capital agreed ba3f22aa47ff048a34fe53af8de08573ee3d01931781004485e773b0f7c1c7df
 0.1 llama-3.2-1b-instruct-q8_0 turns agreed 4a4d858919b95029ca530aa4d2e0f114ecd63aadf7d9c5bf973107d9f2c2ac89
 0.1 llama-3.2-1b-instruct-q8_0 code agreed 195f3d9f499f2a288a1518157bd10d2717025fee91869ce546ebe913b913694c
@@ -142,6 +147,11 @@
 0.1 qwen3.5-0.8b-q4_k_m code agreed f5eccfe9533891cbc15ffb2af5a59ce1de7ebae76eae8daf2057ec600432949b
 0.1 qwen3.5-0.8b-q4_k_m sampled agreed f9a2fd69d144429b5b0018dea5311ada66666dab7771e716bdf8cd3c170e99d1
 0.1 qwen3.5-0.8b-q4_k_m long agreed 2d446beb7363e14e23c6d96eb0fc28dea90fcd5f6cc1382793cac0e56d4277c1
+0.1 qwen3.5-35b-a3b-q4_k_m capital agreed d94949ebe65342c25a707b08083753ac013fba67e9c28e1635a485a8cdb5f298
+0.1 qwen3.5-35b-a3b-q4_k_m turns agreed 74aec9273277c8e5b03d6bedfaf9e6521187a414f6f02f7995227df4e198ad35
+0.1 qwen3.5-35b-a3b-q4_k_m code agreed e63e621721f5e57dff16977183dc2aeda2f57ea20ce657f82acbf61965861b70
+0.1 qwen3.5-35b-a3b-q4_k_m sampled agreed 51a16f2a2a55d54cf08f4953e4207c5d32cb5475808fab8c2070a8ccb1df2da6
+0.1 qwen3.5-35b-a3b-q4_k_m long agreed c35a26256cecc3b79942566fcce589ad8fd502867236b44a58c9edf876ae4c09
 0.1 qwen3.5-4b-q4_k_m capital agreed 62b680c72c3de246651d35f9e00824161fdd0db5fb60a5a236c3d667e61a6881
 0.1 qwen3.5-4b-q4_k_m turns agreed 52080d988113f4b7984824add04bc5f0d9976de280bb7cb17bf2e3feed440d88
 0.1 qwen3.5-4b-q4_k_m code agreed ff8b7fa20ddbe08f3055c0b68eb2c7f4e760332e9e06f57777de25863371b5f1
@@ -157,6 +167,11 @@
 0.1 qwen4-35b-a3b-ud-q4_k_m code agreed 5c14db194e4f384ba051e162fe71ce8b7a370fae3b8e261c5e119dffe166b77b
 0.1 qwen4-35b-a3b-ud-q4_k_m sampled agreed ce42ae46f7ddf2f43de68f5b2a990abb4f5cb8e30412dbd308ea8acf29b73de6
 0.1 qwen4-35b-a3b-ud-q4_k_m long agreed 57b211ac8b111f3f02fe7ca77a1b239c31ecb6036a467455ae849daba5236d8b
+0.1 smollm2-1.7b-instruct-q4_k_m capital agreed 40ead49cb82b29445fbba7f719aa09f345bc7c1b6efc99295538367777e2d4e7
+0.1 smollm2-1.7b-instruct-q4_k_m turns agreed 4d798a3491f775114fc292ecefd07adacc33540a9a739eed9b253cda286c0a7b
+0.1 smollm2-1.7b-instruct-q4_k_m code agreed d228f236e4e31c98a803add49b6df639214d296060aad6e6151be0206768b2fb
+0.1 smollm2-1.7b-instruct-q4_k_m sampled agreed 995da35726724e2462ab94c4b253b5febb45c6acaedf62f0efd27b430641b422
+0.1 smollm2-1.7b-instruct-q4_k_m long agreed 713324704804ce5db1385bcad7512657d86ccce6e5426d23ed6f4f058af42e92
 0.1 smollm2-135m-instruct-q8_0 capital agreed d66df37cb461682a0e67bc595fd54edc6f03430c7bcc29e6a640f817882a5b1f
 0.1 smollm2-135m-instruct-q8_0 turns agreed cc68badfc966464b180c6fa695e3cdb4c0b612869b04c45ef4edfc1cc48197b4
 0.1 smollm2-135m-instruct-q8_0 code agreed 32780cbd80c017549209443ee3f9ee7525031c9e90eeda024ee1d4de5081fa49

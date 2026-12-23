@@ -294,8 +294,10 @@ align 4
 x_ran:
     dd '3moe', 1, 58                    ; Qwen3-30B-A3B
     dd '3moe', 0, 80
+    dd '3moe', 1, 142
     dd '35mo', 1, 58                    ; Qwen3.5-35B-A3B
     dd '35mo', 0, 80
+    dd '35mo', 1, 142
     dd 0
 x_not_ran:      db "exact mode was asked for (--exact, or TIE_EXACT=1), and this model has not been checked in it on this GPU", 10, 0
 section .text

@@ -67,6 +67,7 @@ default rel
 %define LO_HEAD         32
 %define LO_STEP         40
 %define LO_INFO         56
+%define LI_CTX_MAX      24
 %define MAX_IDS         65536
 %define PROF_BYTES      (64 << 20)      ; TIE_PROF's buffer: the encoder's per-slot
 %define PROF_META       (6144 * 8)      ; table (qmd3.asm PROF_META), then records
@@ -795,6 +796,8 @@ ids:
     mov rdi,[rax+32]
     call parse_u64
     mov [rel ngen],rax
+    lea rdi,[rbx+rax]
+    call check_fit
     call [rel ops+LO_RESET]
     call sys_clock_ns
     mov r14,rax
@@ -938,6 +941,14 @@ bench:
     mov [rel ngen],rax
     mov qword [rel nrep],1
 .fill:
+    mov rdi,[rel ngen]
+    cmp byte [rel lbench],0
+    jne .fit
+    add rdi,[rel nids]
+.fit:
+    call check_fit
+    mov rdi,[rel nids]
+    call check_fit
     ; ids: a spread of ordinary tokens
     xor ecx,ecx
 .f: cmp rcx,[rel nids]
@@ -1143,6 +1154,19 @@ emit:
 usage:
     lea rsi,[rel s_usage]
     jmp die
+; check_fit(rdi = the prompt's and the written tokens): ends the run when the
+; context has no room for them (nothing below checks it)
+check_fit:
+    push rdi
+    lea rdi,[rel info]
+    call [rel ops+LO_INFO]
+    pop rdi
+    dec rdi                             ; (the last token written is not read)
+    cmp rdi,[rel info+LI_CTX_MAX]
+    jle .r
+    lea rsi,[rel s_no_fit]
+    jmp die
+.r: ret
 no_model:
     lea rsi,[rel s_no_model]
     jmp die
@@ -1158,6 +1182,7 @@ die:
     call sys_exit_group
 
 section .rodata
+s_no_fit:    db "tieops: the prompt and the tokens to write do not fit the context (TIE_MAX_SEQ=N sets it)", 10, 0
 s_usage:     db "usage: tieops MODEL.gguf ids FILE N | encode FILE | bench|lbench PP TG [R]", 10, 0
 s_no_model:  db "tieops: cannot map the model", 10, 0
 s_no_gpu:    db "tieops: gpu_init failed", 10, 0
@@ -1205,6 +1230,7 @@ t_pf:       resq 1
 t_dec:      resq 1
 ebyte:      resb 8
 nullfam:    resb 8
+info:       resb 256
 lbench:     resb 8
 alignb 16
 idbuf:      resd MAX_IDS

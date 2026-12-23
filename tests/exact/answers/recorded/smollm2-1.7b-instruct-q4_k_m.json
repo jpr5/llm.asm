@@ -1,0 +1,90 @@
+{
+ "family": "smollm2",
+ "arithmetic": "tie-exact/0.1",
+ "model": {
+  "repo": "bartowski/SmolLM2-1.7B-Instruct-GGUF",
+  "revision": "1f03464768bfcc0319fc50da8ff5fb20b6417ba2",
+  "file": "SmolLM2-1.7B-Instruct-Q4_K_M.gguf",
+  "bytes": 1055609824,
+  "sha256": "77665ea4815999596525c636fbeb56ba8b080b46ae85efef4f0d986a139834d7"
+ },
+ "requests": "chat",
+ "answers": {
+  "capital": {
+   "prompt_tokens": 42,
+   "output_tokens": 7,
+   "finish_reason": "stop",
+   "text": "The capital of France is Paris.",
+   "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
+   "prompt_sha256": "a71937f7e32bc3970e2392f82c14571eb85900d80c2e6474882f2899517e6afb",
+   "logprobs_sha256": "e108946ba9bdb241d5c4dde28a40fec6bf34f12ce1e8b1501b5b68c94fee8a03",
+   "output": [504, 3575, 282, 4649, 314, 7042, 30]
+  },
+  "turns": {
+   "prompt_tokens": 58,
+   "output_tokens": 3,
+   "finish_reason": "stop",
+   "text": "13.",
+   "text_sha256": "352e15aaca7dcf8dec5093dacd9256df4d66ba8677558e1cbba32c709cadeece",
+   "prompt_sha256": "1741a1f075b60ba6fd13673f76e7a7a05677daa22c00ea1ab1c81149b00151ad",
+   "logprobs_sha256": "7c7fe09114b3a50d516aa8dcf4f6c685c9dc4f976b7a003ec5d5286b52fdc9d3",
+   "output": [33, 35, 30]
+  },
+  "code": {
+   "prompt_tokens": 49,
+   "output_tokens": 16,
+   "finish_reason": "stop",
+   "text": "```python\ndef f(x):\n    return x + 1\n```",
+   "text_sha256": "4a2cbc7458ae29d1ed464fb34428e03694a14854e2274c7f73f839e05348da24",
+   "prompt_sha256": "dd87b3f839ffbba3d52b993bb63b0a91efb8394facd391c14a5af34c55faf51c",
+   "logprobs_sha256": "e82029c1c68cc9649d3a9de33a9c485fde2b6226e9b88fb4d75c7701a8005cf1",
+   "output": [3725, 5367, 198, 1604, 275, 24, 104, 727, 472, 1003, 1792, 1232, 216, 33, 198, 3725]
+  },
+  "sampled": {
+   "prompt_tokens": 47,
+   "output_tokens": 48,
+   "finish_reason": "length",
+   "text": "Once upon a time, in a bustling café, a crab named Crabby stumbled upon a secret menu that only revealed itself to those who ordered the \"Sea Biscuit\". Intrigued, Crabby decided to try the dish, and in doing",
+   "text_sha256": "68dc6fbda16b5ce9c9c212c8b47aaef1b4225a7060df3a944c018e89fc52e107",
+   "prompt_sha256": "24ced757125b664e952cf0fe1e592ab89870833b4efeef8b442fa839fd0cf4bc",
+   "logprobs_sha256": "378862fb6e7a46433f5f8902023e298c5ca49faf623d38163f893937189c13de",
+   "output": [6403, 1980, 253, 655, 28, 281, 253, 14055, 37366, 28, 253, 24541, 3365, 44656, 1717, 15979, 1980, 253, 4911, 10592, 338, 805, 6405, 2581, 288, 967, 617, 8885, 260, 476, 32135, 389, 2639, 4637, 2227, 37830, 28, 44656, 1717, 4041, 288, 1576, 260, 8626, 28, 284, 281, 2567]
+  },
+  "long": {
+   "prompt_tokens": 1690,
+   "output_tokens": 10,
+   "finish_reason": "stop",
+   "text": "Section 60 mentions 62 hours.",
+   "text_sha256": "e189eda584f52e9321caa888cf03a71f6317af12124c6e3a4c2edc324313134b",
+   "prompt_sha256": "3eab11c013a3b69652cf556866d67f1acad4be43a332fb20dca8c9687203bd97",
+   "logprobs_sha256": "e836bba518ffc322307da184007721d9bce48527665128f237dda469091f8d95",
+   "output": [3522, 216, 38, 32, 16875, 216, 38, 34, 2737, 30]
+  }
+ },
+ "engines": [
+  {
+   "kind": "x86-64",
+   "where": "AWS r7i.2xlarge: x86-64 · Intel (fam 6 model 143) · avx2 avx512 avx512vnni amx · kernel amx-vnni (features)",
+   "commit": "cf77be41",
+   "date": "2026-12-23",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "nvidia",
+   "where": "AWS g6.xlarge: L4, driver 610.43.02, tie-gpu, kernels sm86",
+   "commit": "eeaca715",
+   "date": "2026-12-23",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "nvidia",
+   "where": "AWS g6e.2xlarge: L40S, driver 610.43.02, tie-gpu, kernels sm86",
+   "commit": "eeaca715",
+   "date": "2026-12-23",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  }
+ ]
+}

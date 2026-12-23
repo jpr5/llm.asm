@@ -199,7 +199,7 @@ ARM64 and x86-64 CPUs gave.
 | Qwen3-Embedding-0.6B (Q8_0) | the same vectors, 3 of 3 | close, not the same bytes |
 | Qwen3-Reranker-0.6B (Q8_0) | the same scores, 2 of 2 | close, not the same bytes |
 | Mistral-7B v0.3 (Q4_K_M) | the same answers, 5 of 5 | sensible answers, 2 of 5 different |
-| Qwen3-30B-A3B, Qwen3.5-35B-A3B (Q4_K_M) | the same answers, 5 of 5, also on an L4 | `tieops`' token ids for one prompt; answers all five |
+| Qwen3-30B-A3B, Qwen3.5-35B-A3B (Q4_K_M) | the same answers, 5 of 5, also on an L4 and an L40S | `tieops`' token ids for one prompt; answers all five |
 | Qwen4-35B-A3B (Unsloth's UD-IQ4_XS and its table), in the container | does not start | sensible answers, 4 of 8 different; the same choice in 40 of 40 `/v1/decide` questions ([more](../docs/QWEN4.md#on-an-nvidia-gpu)) |
 
 Text can agree where the numbers do not, so exact mode's logits were compared
@@ -210,12 +210,16 @@ SmolLM2-1.7B over 200 each, and Granite-3.1-2B over 130; Qwen3-30B-A3B and
 Qwen3.5-35B-A3B over 24, and over 16 after a prompt of 1,016 tokens, on the A10G
 and on an L4.  All the same bytes as the CPU engine's.
 
-On an L4 and an L40S (December 23, 2026) exact mode was run against the
-[reference answers](../docs/EXACT.md#reference-answers), token by token: the
-files above that have it, and Qwen3-0.6B (Q4_K_M, Q8_0) and Qwen3.5-0.8B
-(Q4_K_M), but not the mixtures of experts.  All 12 files gave every answer on
-both cards.  In fast mode only Qwen3-4B and Qwen3.5-4B were asked there, one
-question each.
+On an L4 and an L40S (December 23, 2026) every file above that has exact mode
+was run in it against the [reference answers](../docs/EXACT.md#reference-answers),
+and Qwen3-0.6B (Q4_K_M, Q8_0) and Qwen3.5-0.8B (Q4_K_M) too: every answer the
+same on both cards.  For the two mixtures the L4's were compared with a CPU
+server's.  Logits at every generated token, on both cards: Llama-3.2-1B,
+Granite-3.1-2B, 4.1-3B and 4.2-3B, SmolLM2-1.7B, Qwen2.5-0.5B and Qwen3-4B over
+48, after a short prompt and after one of about 900 tokens, and the mixtures
+over 24 (`tests/exact/gpu/gen_test.py`): the CPU engine's bytes.  Fast mode
+there: one or two questions to each of these files, to Qwen3.5-4B and, on the
+L40S, to the mixtures; sensible answers.
 
 `docker run --gpus all` with the image `tie build` makes: Qwen2.5-3B,
 Llama-3.2-3B, Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B, exact mode, the same
@@ -248,8 +252,10 @@ mounted.
 - When the GPU stops answering for 30 seconds, the container's engine ends.
   The request gets a 500, and the server starts the engine again.  A no-OS
   image still ends that answer early instead.
-- Mixtures of experts run in exact mode on the A10G and the L4, the GPUs their
-  logits were compared on.  Any other GPU refuses it, an L40S too.
+- Mixtures of experts run in exact mode on the A10G, the L4 and the L40S, the
+  GPUs their logits were compared on.  Any other GPU refuses it.  Qwen3.5-35B-A3B
+  then has a context of at most 32,768 tokens, and says so when it starts; a
+  24 GB card has room for 8,192.
 - A mixture of experts' file may be larger than the machine's memory: a
   g5.xlarge (16 GB) serves both.
 - Qwen4 runs in fast mode only.
@@ -278,10 +284,11 @@ python3 gpu/vfio/front_test.py --server build/server --cpu build/asm-llm --cpu35
 
 `gpu/vfio/refuse_test.py --server build/server --gpu build/gpu/vfio/null/tie-gpu`
 checks the refusals the same way: the engine's status (78) and reason, and that
-the server stops with it.
+the server stops with it; and a GPU with too little memory left, which is no
+refusal: the engine says how much was missing, and the server tries again.
 
 Exact mode: the dense families, the embedding model, the reranker, and on the
-A10G and the L4 the mixtures of experts (`qwen3moe`, `qwen35moe`).  Qwen4 has no
+A10G, the L4 and the L40S the mixtures of experts (`qwen3moe`, `qwen35moe`).  Qwen4 has no
 exact rows yet.  Asked for exact mode where it has none, the engine does not
 start and the console says so.
 

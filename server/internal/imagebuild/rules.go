@@ -15,7 +15,7 @@ import (
 // archBuild: the architectures the engines read (docs/MODELS.md), and the engine build
 // each needs on x86-64 (the ARM64 engine is one binary for all).
 var archBuild = map[string]string{"qwen3": "qwen3", "llama": "qwen3", "qwen2": "qwen3", "granite": "qwen3", "phi3": "qwen3",
-	"gemma4": "qwen3", "muse-glimmer": "qwen3", "gpt-oss": "qwen3", "granitehybrid": "qwen3", "nemotron_h": "qwen3",
+	"gemma4": "qwen3", "muse-glimmer": "qwen3", "gpt-oss": "qwen3", "inkling2_loop": "qwen3", "granitehybrid": "qwen3", "nemotron_h": "qwen3",
 	"nemotron_h_moe": "qwen3", "qwen35": "qwen35", "qwen35moe": "qwen35", "qwen3next": "qwen35",
 	"qwen3moe": "qwen35", "qwen4exp": "qwen35"}
 
@@ -32,7 +32,7 @@ var typeNames = map[uint32]string{0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 6: "
 	11: "Q3_K", 12: "Q4_K", 13: "Q5_K", 14: "Q6_K", 15: "Q8_K", 16: "IQ2_XXS", 17: "IQ2_XS",
 	18: "IQ3_XXS", 19: "IQ1_S", 20: "IQ4_NL", 21: "IQ3_S", 22: "IQ2_S", 23: "IQ4_XS", 24: "I8",
 	25: "I16", 26: "I32", 27: "I64", 28: "F64", 29: "IQ1_M", 30: "BF16", 34: "TQ1_0", 35: "TQ2_0",
-	39: "MXFP4"}
+	39: "MXFP4", 40: "NVFP4"}
 
 func typeName(t uint32) string {
 	if n, ok := typeNames[t]; ok {
@@ -46,6 +46,8 @@ var (
 	kTypes      = []string{"Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K", "IQ4_XS", "IQ3_S"}
 	// MXFP4: only gpt-oss's expert stacks, kept as they are (docs/MODELS.md, gpt-oss)
 	mxfp4Names = regexp.MustCompile(`^blk\.\d+\.ffn_(gate|up|down)_exps\.weight$`)
+	// NVFP4: only Inkling 2's, the same (docs/MODELS.md, Inkling 2)
+	nvfp4Names = regexp.MustCompile(`^blk\.\d+\.ffn_(gate_up|down)_exps\.weight$`)
 )
 
 // fileTypes: llama.cpp's general.file_type numbers, for the quant name of a file.
@@ -115,13 +117,14 @@ var templateRules = []templateRule{
 	{12, "<|turn>", "<turn|>"},
 	{13, "<|start|>", "<|channel|>"},
 	{21, "<|start|>", "assistant to=self<|message|>"},
+	{22, "<|content_model_end_sampling|>", "Thinking effort level: "},
 }
 
 // templatePrograms: the chat templates the bare-metal CPU images render (CT_KIND in
 // shared/chat_rules.inc).
 var templatePrograms = map[int]string{0: "qwen3", 1: "llama-3", 2: "llama-3", 3: "deepseek-r1", 4: "deepseek-r1", 5: "qwen2.5",
 	6: "chatml", 7: "mistral", 8: "smollm2", 9: "granite-3", 10: "phi-4-mini", 11: "gemma-4", 12: "gemma-4", 13: "gpt-oss",
-	14: "granite-4", 15: "granite-4", 16: "granite-4", 17: "nemotron-3", 18: "qwen4", 19: "qwen3", 20: "qwen3", 21: "muse-glimmer"}
+	14: "granite-4", 15: "granite-4", 16: "granite-4", 17: "nemotron-3", 18: "qwen4", 19: "qwen3", 20: "qwen3", 21: "muse-glimmer", 22: "inkling-2"}
 
 // The texts of the known templates of Qwen3 and Qwen3.5: a file whose own is another
 // text that renders the same gets one of them (aarch64/tests).

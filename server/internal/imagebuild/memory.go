@@ -12,7 +12,7 @@ import (
 
 // rawRow: bytes per weight of the rows the kernels read; a type that is not kept
 // becomes Q8_0.
-var rawRow = map[string]float64{"Q8_0": 34.0 / 32, "Q4_K": 18.0 / 32, "MXFP4": 17.0 / 32, "Q6_K": 210.0 / 256}
+var rawRow = map[string]float64{"Q8_0": 34.0 / 32, "Q4_K": 18.0 / 32, "MXFP4": 17.0 / 32, "NVFP4": 36.0 / 64, "Q6_K": 210.0 / 256}
 
 var rawGroup = map[string]string{"attn_q": "qkv", "attn_k": "qkv", "attn_v": "qkv", "attn_qkv": "qkv", "ffn_gate": "gu", "ffn_up": "gu",
 	"ffn_gate_exps": "xgu", "ffn_up_exps": "xgu"}
@@ -34,10 +34,11 @@ type groupRow struct {
 
 // rawMemory is the bytes in use on a bare-metal machine ("arm64" or "amd64") once it
 // serves a GGUF file, in exact mode with 2048 tokens of context: heads and the rest
-// are the file's keys. TestRawMemory holds it against what was measured.
-func rawMemory(arch string, heads, kvHeads, headDim, dim int64, tensors []Tensor, machine string) int64 {
+// are the file's keys, loop those of Inkling 2's (start, end, count: a cache for every
+// pass; nil for the others). TestRawMemory holds it against what was measured.
+func rawMemory(arch string, heads, kvHeads, headDim, dim int64, loop []int64, tensors []Tensor, machine string) int64 {
 	q35 := archBuild[arch] == "qwen35"
-	keepsQ6 := !slices.Contains([]string{"phi3", "gemma4", "muse-glimmer", "gpt-oss"}, arch) && !q35 // Q6_K rows beside the Q8_0 ones
+	keepsQ6 := !slices.Contains([]string{"phi3", "gemma4", "muse-glimmer", "gpt-oss", "inkling2_loop"}, arch) && !q35 // Q6_K rows beside the Q8_0 ones
 	nemotron := strings.HasPrefix(arch, "nemotron_h")
 	byLayer, top := map[uint64][]layerPart{}, 0.0
 	for _, t := range tensors {
@@ -119,7 +120,7 @@ func rawMemory(arch string, heads, kvHeads, headDim, dim int64, tensors []Tensor
 				copied += float64(t.n * row)
 			}
 			kind := "Q8_0"
-			if one == "Q4_K" || one == "MXFP4" {
+			if one == "Q4_K" || one == "MXFP4" || one == "NVFP4" {
 				kind = one
 			}
 			rows[g] = append(rows[g], groupRow{sum, kind})
@@ -135,7 +136,7 @@ func rawMemory(arch string, heads, kvHeads, headDim, dim int64, tensors []Tensor
 			allQ8 = allQ8 && r.kind == "Q8_0"
 		}
 	}
-	if machine == "amd64" && !q35 { // every layer has the same places: the largest of each, Q4_K if they all are
+	if machine == "amd64" && !q35 && arch != "inkling2_loop" { // every layer has the same places: the largest of each, Q4_K if they all are
 		for g, per := range rows {
 			kind, most := per[0].kind, 0.0
 			for _, r := range per {
@@ -177,11 +178,15 @@ func rawMemory(arch string, heads, kvHeads, headDim, dim int64, tensors []Tensor
 	if headDim == 0 {
 		headDim = floorDiv(dim, max(heads, 1))
 	}
-	cache := float64(len(layers)) * 2 * float64(kvHeads) * float64(headDim) * 4 * rawCtx
+	visits := float64(len(layers))
+	if loop != nil {
+		visits += (float64(loop[1]) - float64(loop[0])) * (float64(loop[2]) - 1)
+	}
+	cache := visits * 2 * float64(kvHeads) * float64(headDim) * 4 * rawCtx
 	// KV caches: four slots, or on ARM four sequences of a prompt chunk; one where neither is there
 	batched := slices.Contains([]string{"qwen3", "llama", "qwen2", "granite", "phi3"}, arch) && allQ8
 	slots, fixed := 4.0, 330e6
-	if q35 || arch == "gemma4" || arch == "muse-glimmer" || arch == "gpt-oss" || machine == "amd64" && !batched {
+	if q35 || arch == "gemma4" || arch == "muse-glimmer" || arch == "gpt-oss" || arch == "inkling2_loop" || machine == "amd64" && !batched {
 		slots = 1
 	}
 	if machine == "amd64" {
@@ -206,5 +211,18 @@ func (g *GGUF) RawGiB(machine string) (int64, error) {
 			return 0, err
 		}
 	}
-	return (rawMemory(arch, n[0], n[1], n[2], n[3], g.Tensors, machine) + 384<<20 + 1<<30 - 1) >> 30, nil
+	var loop []int64
+	if arch == "inkling2_loop" {
+		for i, k := range []string{"loop.start", "loop.end", "loop.count"} {
+			v, err := g.num(arch + "." + k)
+			if err != nil {
+				return 0, err
+			}
+			if i == 2 && g.get(arch+"."+k) == nil {
+				v = 1
+			}
+			loop = append(loop, v)
+		}
+	}
+	return (rawMemory(arch, n[0], n[1], n[2], n[3], loop, g.Tensors, machine) + 384<<20 + 1<<30 - 1) >> 30, nil
 }

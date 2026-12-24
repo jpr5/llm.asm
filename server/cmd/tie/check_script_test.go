@@ -162,6 +162,9 @@ func TestCheckAsTheScript(t *testing.T) {
 	equivalent := strings.Replace(jinja(t, "qwen3_chat_template.jinja"), "{%- for message in messages %}", "{#- the same -#}\n{%- for message in messages %}", 1)
 	other := strings.Replace(jinja(t, "qwen3_chat_template.jinja"), `<|im_start|>assistant\n`, `<|im_start|>bot\n`, -1)
 	q35 := smallModel("qwen35", jinja(t, "qwen35_chat_template.jinja"), few, kinds).set("qwen35.full_attention_interval", 4, uint32(4))
+	inkling := smallModel("inkling2_loop", jinja(t, "inkling_chat_template.jinja"), few, kinds).tensor("blk.1.ffn_gate_up_exps.weight", 40, 256, 512, 2).
+		set("inkling2_loop.attention.key_length", 4, uint32(4096)).set("inkling2_loop.loop.start", 4, uint32(0)).
+		set("inkling2_loop.loop.end", 4, uint32(2)).set("inkling2_loop.loop.count", 4, uint32(60))
 	for _, c := range []struct {
 		what string
 		file *ggufFile
@@ -191,6 +194,8 @@ func TestCheckAsTheScript(t *testing.T) {
 		{"a vector", llama.tensor("output_norm.weight", 8, 256), 2, "vector output_norm.weight has type Q8_0 (F32 expected)", nil},
 		{"MXFP4", llama.tensor("blk.0.ffn_up_exps.weight", 39, 256, 256, 2), 2, "has type MXFP4", nil},
 		{"MXFP4 of gpt-oss", smallModel("gpt-oss", "<|start|><|channel|>", few, kinds).tensor("blk.0.ffn_up_exps.weight", 39, 256, 256, 2), 0, "MXFP4 1", nil},
+		{"Inkling 2, with a cache for every pass", inkling, 0, "template inkling-2", nil},
+		{"NVFP4 of another", llama.tensor("blk.0.ffn_down_exps.weight", 40, 256, 256, 2), 2, "has type NVFP4", nil},
 		{"many problems", llama.tensor("a", 18, 256, 256).tensor("b", 19, 256, 256).set("tokenizer.chat_template", 8, nil), 2, "tensor b has type IQ1_S", nil},
 		{"no quant's number", llama.set("general.file_type", 4, uint32(99)), 0, "", nil},
 		{"no quant", llama.set("general.file_type", 4, nil), 0, "", nil},

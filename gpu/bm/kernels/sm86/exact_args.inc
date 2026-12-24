@@ -330,23 +330,38 @@ a_x_attn:
     ret
 
 ; the kernels of groups of 4: x_att_groups(rdi = their bank, rsi = OPA) -> eax
-; CTAs in x: a group of 8 as two on one KV head, of 16 as four (keeps rcx, rdx)
+; CTAs in x: a group of 8 (k_x_attn35_*: of 6 and 7 too) as two on one KV head,
+; which take 8 less the group's heads twice; of 16 as four (keeps rcx, rdx)
 x_att_groups:
-    mov eax,[rsi+ATA_NKV]
-    shl eax,2
+    push rcx
+    mov ecx,[rsi+ATA_NKV]
+    mov eax,ecx
+    shl eax,4
     cmp eax,[rsi+ATA_NH]
-    je .g
-    add eax,eax
-    cmp eax,[rsi+ATA_NH]
-    je .g8
+    jne .g8
     shr dword [rdi+0x190],2
     mov dword [rdi+0x1b4],3
+    shl ecx,2
     jmp .g
 .g8:
+    lea eax,[rcx*4]
+    sub eax,[rsi+ATA_NH]
+    jz .g
     shr dword [rdi+0x190],1
-    mov dword [rdi+0x1b4],1
-.g: mov eax,[rsi+ATA_NH]
-    shr eax,2
+    lea eax,[rax+rcx*4]                 ; nkv (8 - group)
+    add ecx,ecx
+    push rdx
+    push rcx
+    shr ecx,1
+    xor edx,edx
+    div ecx
+    pop rcx
+    pop rdx
+    shl eax,16
+    or eax,1
+    mov [rdi+0x1b4],eax
+.g: mov eax,ecx
+    pop rcx
     ret
 
 a_x_attn_b:                             ; 8 tokens a CTA, a warp a token

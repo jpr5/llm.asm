@@ -48,7 +48,8 @@
 ; memory that the CPU caches, as the container does (family.asm: the model's
 ; upload takes seconds, not most of a minute); TIE_EXACT=1 records in exact
 ; mode (PM_EXACT pack rows only: an op without one stops the run);
-; TIE_EXACT=t also takes the exact rows under test (PM_XTEST); TIE_PROF=PATH
+; TIE_EXACT=t also takes the exact rows under test (PM_XTEST), TIE_FAST=t the
+; fast ones (PM_FTEST); TIE_PROF=PATH
 ; times every launch on the GPU and writes the records to PATH at the end
 ; (scripts/gpu/prof.py reads them). TIE_PLE=PATH: a second GGUF mapped beside
 ; the model (Qwen4's PLE table, llama.cpp's --ple), read in host memory.

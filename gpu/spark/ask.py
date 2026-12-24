@@ -126,9 +126,10 @@ def judge(questions, lines):
         else:
             say(head + "right" + ("" if k >= len(questions) else ', "%s"' % " ".join(q["text"].split())[:60]))
         speed.append((int(n), int(us), int(steps), int(step_us)))
+    say("")
+    say("chip", re.search(r"^chip: (.*)", text, re.M).group(1))
     speed = speed[len(questions):]                      # the second time round
     n, us = max(s[:2] for s in speed)
-    say("")
     say("speed", "exact mode, first run: a prompt of %d tokens at %.0f tokens/s, answers at %.1f tokens/s" % (
         n, n * 1e6 / max(us, 1), sum(s[2] for s in speed) * 1e6 / max(sum(s[3] for s in speed), 1)))
     m = re.search(r"^model: ready in (\d+) ms", text, re.M), re.search(r"^memory: (\d+) MiB", text, re.M)

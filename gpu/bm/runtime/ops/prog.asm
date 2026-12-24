@@ -209,6 +209,10 @@ ops_entry:
     call plan_tensors
     test rax,rax
     jnz .bad_tensor
+    call q35_untried
+    lea rdi,[rel s_q35_untried]
+    test eax,eax
+    jnz .file
     call mark_groups
     call size_context
     call alloc_runtime
@@ -398,6 +402,9 @@ ops_probe:
     call plan_tensors
     test rax,rax
     jnz .no
+    call q35_untried                    ; F32 ssm_alpha in a file of a kind that has run: as
+    cmp eax,2                           ; before, the host's other engine
+    je .no
     xor eax,eax
     jmp .r
 .no:
@@ -406,6 +413,86 @@ ops_probe:
 .bad:
     mov rax,-1
 .r: pop rbx
+    ret
+
+; q35_untried() -> eax: 1 a Qwen3.5 file of a kind that no card has run in the mode
+; asked for, and no test (TIE_FAST=t, TIE_EXACT=t): an MTP block (Ornith, Qwen3.8), or a
+; number of query heads a KV head that is no power of two (the 27B files); in exact mode
+; also more than four, a number of value heads that is no power of two, or ssm_alpha
+; not Q8_0. 2: F32 ssm_alpha alone, in fast mode. 0: none of these. When a card has run
+; them, this goes, and tie's q35_untried with it
+q35_untried:
+    push rbx
+    push r12
+    sub rsp,8
+    xor ebx,ebx
+    test dword [rel ops_mode],PM_FTEST | PM_XTEST
+    jnz .r
+    mov rcx,[rel g_arch]
+    mov rax,'qwen35mo'
+    cmp [rcx],rax
+    je .q
+    cmp dword [rcx],'qwen'
+    jne .r
+    cmp word [rcx+4],'35'
+    jne .r
+    cmp byte [rcx+6],0
+    jne .r
+.q: lea rdi,[rel s_k_nextn]
+    call meta_value
+    jc .nomtp
+    test eax,eax
+    jnz .yes
+.nomtp:
+    lea rdi,[rel s_k_nkv]
+    call meta_value
+    jc .r
+    mov r12d,eax
+    test eax,eax
+    jz .r
+    lea rdi,[rel s_k_nh]
+    call meta_value
+    jc .r
+    xor edx,edx
+    div r12d
+    mov r12d,eax
+    lea ecx,[rax-1]
+    test ecx,eax
+    jnz .yes
+    lea rdi,[rel s_alpha]               ; (the first layer is a DeltaNet one)
+    mov esi,s_alpha_n
+    call t_find
+    mov ecx,WT_Q8_0
+    test rax,rax
+    jz .t
+    mov ecx,[rax+TR_TYPE]
+.t: test dword [rel ops_mode],PM_EXACT
+    jnz .exact
+    cmp ecx,WT_F32
+    jne .r
+    mov ebx,2
+    jmp .r
+.exact:
+    cmp ecx,WT_Q8_0
+    jne .yes
+    mov rax,[rel g_arch]                ; (a mixture's groups of 8 have run)
+    cmp byte [rax+6],0
+    jne .hv
+    cmp r12d,4
+    ja .yes
+.hv:
+    lea rdi,[rel s_k_hv]
+    call meta_value
+    jc .r
+    lea ecx,[rax-1]
+    test ecx,eax
+    jz .r
+.yes:
+    mov ebx,1
+.r: mov eax,ebx
+    add rsp,8
+    pop r12
+    pop rbx
     ret
 
 ; ops_gguf_arch() -> rax = the GGUF's general.architecture (NUL-terminated;
@@ -5277,6 +5364,14 @@ s_no_tensor:    db "a tensor is missing or of a type the GPU's kernels do not re
 s_no_heads:     db "the GPU's kernels have none for its attention heads (how wide they are, or how many share a key and value head)", 10, 0
 s_no_exact:     db "exact mode was asked for (--exact, or TIE_EXACT=1), and the GPU has none for this model", 10, 0
 s_untested:     db "no card has run this model's GPU kernels yet, so they are switched off (the CPU engines run it)", 10, 0
+s_q35_untried:  db "ops: a Qwen3.5 file of this kind (an MTP block, 6 query heads a KV head, or F32 ssm_alpha) has not run on a card yet, so it does not start "
+                db "(for a test on one: TIE_FAST=t, exact mode TIE_EXACT=t; the CPU engines run it)", 10, 0
+s_k_nextn:      db "@nextn_predict_layers", 0
+s_k_nh:         db "@attention.head_count", 0
+s_k_nkv:        db "@attention.head_count_kv", 0
+s_k_hv:         db "@ssm.time_step_rank", 0
+s_alpha:        db "blk.0.ssm_alpha.weight"
+s_alpha_n:      equ $ - s_alpha
 s_no_row:       db "the GPU has no kernel for one of its operations (above)", 10, 0
 s_timeout:      db "ops: GPU timeout", 10, 0
 s_noname:       db "model", 0

@@ -30,6 +30,11 @@ Where memory is, is the client's business: `mem_new`, `mem_put`, `mem_stage`,
 reads.  A card with its own memory would need those functions once more, with a
 staging buffer and the copy engine; they are not written.
 
+When it starts, it names the chip, by the driver's architecture and implementation
+number and not by the shader model, and says whether its kernels ever ran right on
+that chip: [gpu/chips.tsv](../chips.tsv) is the record, one row for each kernel set,
+family and chip.  A chip without a row is told and used all the same.
+
 ## Tests, without a GPU
 
 `make test-arm64-engine`: the program runs (natively or under qemu-aarch64)

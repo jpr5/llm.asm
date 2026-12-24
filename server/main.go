@@ -77,6 +77,9 @@ type Config struct {
 	AttestEventLog     string // google-vtpm: the firmware's boot log
 	AttestTSM          string // configfs-tsm report entry for tdx, "" = make them
 	AttestPCR          int    // PCR the measurements are extended into (8..15)
+	AttestOpen         bool   // GET /v1/attestation without the token
+	AttestMachineFile  string // the secret that the machine was started with (attest.MachineBinding)
+	AttestMachine      []byte // what is in it, read by startAttestation
 }
 
 func env(name, def string) string {
@@ -154,6 +157,8 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	str(&c.AttestPlatform, "attest-platform", "ATTEST_PLATFORM", "auto", "-attest evidence: auto (on arm64 nitrotpm; on x86-64 tdx or sev-snp when the guest gives such reports, else azure), azure (the vTPM of an Azure confidential VM, AMD or Intel), sev-snp (SNP reports from /dev/sev-guest: AWS, Google Cloud), tdx (Intel TDX quotes from configfs-tsm: Google Cloud), nitrotpm (an AWS instance's NitroTPM: signed by AWS, not a confidential VM), google-vtpm (a Google Cloud VM with an NVIDIA GPU in confidential mode: Google says that this VM booted this, and NVIDIA says that this GPU is genuine; never chosen by auto. PRIVACY: Google's certificate names the project and the VM in clear text, to everyone who gets the evidence)")
 	str(&c.AttestEventLog, "attest-event-log", "ATTEST_EVENT_LOG", "/sys/kernel/security/tpm0/binary_bios_measurements", "google-vtpm: the firmware's boot log")
 	str(&c.AttestTSM, "attest-tsm", "ATTEST_TSM", "", "tdx: directory of one configfs-tsm report entry made beforehand and mounted here (a container); default: the server makes entries in /sys/kernel/config/tsm/report")
+	fs.BoolVar(&c.AttestOpen, "attest-open", envTrue("ATTEST_OPEN"), "GET /v1/attestation needs no token, so that a client can check the server before it sends one. Whoever reaches the port then sees the evidence: the build manifest, the digests, the machine's id on Azure, the project on google-vtpm (env ATTEST_OPEN=1)")
+	str(&c.AttestMachineFile, "attest-machine-secret-file", "ATTEST_MACHINE_SECRET_FILE", "", "file with a secret of 64 hex digits that whoever started this machine keeps: it is measured together with the TLS key, so that they can tell this machine from another (needs -attest and -tls-cert)")
 	// not through str: the usage text shows a default, and the token must not appear there
 	c.APIKey = os.Getenv("API_KEY")
 	fs.Func("api-key", "bearer token: require 'Authorization: Bearer <token>' except on /healthz and /readyz (env API_KEY)", func(v string) error {
@@ -272,6 +277,10 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 		return c, false, errors.New("attest-platform must be auto, azure, sev-snp, tdx, nitrotpm or google-vtpm")
 	case c.AttestPCR < 8 || c.AttestPCR > 15:
 		return c, false, errors.New("attest-pcr must be 8..15")
+	case (c.AttestOpen || c.AttestMachineFile != "") && !c.Attest:
+		return c, false, errors.New("attest-open and attest-machine-secret-file need -attest")
+	case c.AttestMachineFile != "" && c.TLSCert == "":
+		return c, false, errors.New("attest-machine-secret-file needs tls-cert: it is measured with the TLS key")
 	}
 	if c.APIKeyFile != "" {
 		key, err := readAPIKey(c.APIKeyFile)

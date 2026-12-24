@@ -35,7 +35,9 @@
 ; ============================================================================
 ; A group of 8 or 16 runs as two or four of 4 on the same KV head: c0[0x1b4] = 1
 ; or 3 (0: a group of 4), ctaid.x counts them, and c0[0x190] is the KV head
-; stride over their number
+; stride over their number. exact_attn35b.inc takes groups of 6 and 7 so too: the
+; second four are the group's last, and bits 16 up of c0[0x1b4] how many of them
+; the first had as well
 %define XB_ANDN 0x30                    ; LOP3: a & ~b
 %define XB_TILE     0x10000
 %define XB_REC      0x14000

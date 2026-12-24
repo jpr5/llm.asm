@@ -3,8 +3,8 @@
 A DGX Spark (GB10) has an ARM64 CPU and a Blackwell GPU that share one memory.
 The kernels are the ones the RTX 50 series runs (`sm_120`); the side that
 starts them is new: ARM64 on Linux, straight to NVIDIA's kernel driver, without
-CUDA.  Steps 1 and 2 ran on one Spark on December 23, 2026 (driver 580.196.07):
-every number right.  Step 3 has not run on one yet.
+CUDA.  Steps 1 to 3 ran on one Spark on December 23, 2026 (driver 580.196.07):
+every number right.  Step 4 has not run on one yet.
 
 Each step is a program for the owner of a Spark: no root, nothing installed,
 no setting changed, a summary without private data, the log in

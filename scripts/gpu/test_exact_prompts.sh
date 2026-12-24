@@ -1,5 +1,5 @@
 #!/bin/sh
-# test_exact_prompts.sh [q35 | phi3 | h64 | gemma | q3moe | q35moe | gptoss | mamba | nmoe] -- exact mode's prompt logits from the op runtime's
+# test_exact_prompts.sh [q35 | q35-27b | phi3 | h64 | gemma | q3moe | q35moe | gptoss | mamba | nmoe] -- exact mode's prompt logits from the op runtime's
 # sm86 rows equal the CPU engine's, without a GPU: tieops (scripts/gpu/ops.sh)
 # linked against the tracing NVRM with TRACE_DATA=1, each prompt's launches
 # replayed on the SASS emulator (scripts/gpu/exact_prompts.sh --emu), on
@@ -15,6 +15,9 @@
 # of Unsloth's Qwen3.5-4B Q4_K_M: Q5_K qkv and ssm_out, Q8_0 alpha and beta),
 # with a decode step after the three tokens. Its LM head's CTAs are 4 rows,
 # not 8: the first 256 logits.
+# q35-27b: synth-q35-27b.gguf (Qwen3.8-27B's shape: 6 query heads a KV head, a
+# number of value heads that is no power of two, F32 and Q4_K alpha and beta, an
+# untied head, an MTP block), and 20 tokens.
 # phi3: synth-phi3-g4.gguf (Phi-4-mini's types: Q5_K attn_qkv, Q6_K ffn_down),
 # with a decode step: the CPU engines keep a phi3 file's Q6_K matrices as Q8_0
 # rows alone, so a generated token reads those too.
@@ -46,7 +49,7 @@
 # groups: two whole-model cases of the golden suite (tests/exact/models_test.py):
 # yarn.gguf (YaRN scaling) and load-groups.gguf (q, k and v of mixed types, which
 # exact mode reads as Q8_0 rows); needs cc too.
-# CPU_ENGINE: the CPU engine (default build/asm-llm, make inference; q35, q3moe, q35moe:
+# CPU_ENGINE: the CPU engine (default build/asm-llm, make inference; q35, q35-27b, q3moe, q35moe:
 # build/asm-llm-qwen35, make inference MODEL_ARCH=qwen35);
 # GGUF_DIR: where gen_gguf.py's files are (default build/gguf, written if
 # missing). x86-64 Linux (the traced tieops is an x86-64 program); needs
@@ -59,6 +62,9 @@ case ${1:-} in
 q35)
 	out=$out-q35; cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}
 	model=$out/synth-q35-g4.gguf; cases="1 3+1 5:4 9"; export EMU_LOGITS=256 ;;
+q35-27b)
+	out=$out-q35-27b; cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}
+	model=$out/synth-q35-27b.gguf; cases="1 3+1 5:4 20"; export TIE_EXACT=${TIE_EXACT:-t} EMU_LOGITS=256 ;;    # (rows under test)
 q3moe)
 	out=$out-q3moe; cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}
 	model=$out/synth-q3moe-g4.gguf; cases="1 3+1 5:4 20"; export TIE_EXACT=${TIE_EXACT:-t} ;;

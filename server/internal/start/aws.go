@@ -211,7 +211,9 @@ func (w aws) Address(ctx context.Context, r *Runner, s *Server) (string, error) 
 	}
 	for _, i := range m {
 		if i.PublicIPAddress != "" {
-			s.Machine = i.InstanceID
+			if s.Kind == GPU { // AWS's document names it, and AMD's report doesn't
+				s.Machine = i.InstanceID
+			}
 			return i.PublicIPAddress, nil
 		}
 	}

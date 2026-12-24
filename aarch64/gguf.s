@@ -63,6 +63,8 @@
         .equ    MR_TPL_qwen3,   6               // the hashes of a template set
         .equ    MR_TPL_qwen35,  7
         .equ    MR_TPL_qwen4,   8
+        .equ    MR_TPL_qwen35k, 14
+        .equ    MR_TPL_qwen35e, 15
         .equ    MR_FAMTEXT,     12              // the names of the families, and gg_families (FAM_*)
         .equ    MR_FAMTAB,      13
         // (the programs, MR_PROG: 100 and up, numbered in the first pass)
@@ -1570,6 +1572,8 @@ gg_parse:
         b       .Lkv
 7:
         str     x27, [x20, #GG_KIDX]
+        cmp     x27, #KEY_Q35_NEXTN
+        b.eq    .Lkv_nextn
         cmp     x27, #KEY_Q4X
         b.hs    .Lkv_q4
         cmp     x27, #KEY_GHX
@@ -2216,6 +2220,17 @@ gg_parse:
         bl      gg_adv
         add     x25, x25, #1
         b       4b
+.Lkv_nextn:                                     // qwen35.nextn_predict_layers: the place of
+        ldr     x10, [x20, #GG_PFX]             // qwen35moe's
+        orr     x10, x10, #2
+        str     x10, [x20, #GG_PFX]
+        bl      gg_u32                          // value type
+        cmp     x0, #4
+        b.ne    .Lkv_type
+        bl      gg_u32
+        ADDR    x9, g_q4k
+        str     x0, [x9, #(Q4K_NEXTN * 8)]
+        b       .Lkv
 .Lkv_moe:                                       // expert_count, expert_used_count, expert_feed_forward_length,
         ldr     x10, [x20, #GG_PFX]             // expert_shared_feed_forward_length (UINT32)
         orr     x10, x10, x9
@@ -2465,8 +2480,22 @@ gg_parse:
         b       gg_fail_key
 .Lkv_done:
         ldr     x9, [x20, #GG_Q4X]              // qwen4exp: its own keys, the shape qwen4.inc runs
-        cbz     x9, 1f
+        cbz     x9, 11f
         bl      gg_q4_check
+        b       1f
+11:
+        ADDR    x10, g_q4k                      // the MTP blocks of a qwen35 or qwen35moe file: not
+        ldr     x12, [x10, #(Q4K_NEXTN * 8)]    // run, GG_BLOCKS is the trunk
+        cbz     x12, 1f
+        ldr     x13, [x20, #GG_BLOCKS]
+        subs    x13, x13, x12
+        str     x13, [x20, #GG_BLOCKS]
+        b.hi    1f
+        mov     x0, #KEY_Q35_NEXTN
+        ldr     x9, [x20, #GG_MOE]
+        cbz     x9, gg_fail_key
+        mov     x0, #KEY_Q4X_10
+        b       gg_fail_key
 1:
         ldr     x9, [x20, #GG_NEXT]             // qwen3next without full_attention_interval
         cbz     x9, 1f                          // (Unsloth's Instruct files): 4, as llama.cpp takes it
@@ -2632,10 +2661,29 @@ gg_parse:
         ldr     x0, [x20, #GG_TPLH]
 141:
         ldr     x10, [x9], #8
-        cbz     x10, 142f
+        cbz     x10, 147f
         cmp     x10, x0
         b.ne    141b
         b       143f
+147:                                            // Qwen3.5's again, for templates that write
+        cmp     x11, #2                         // more: HDR_FLAG2_KEEP_THINK, then with
+        b.ne    142f                            // HDR_FLAG2_EFFORT (the second list is right
+        ldr     x10, [x20, #GG_Q3M]             // after the first)
+        cbnz    x10, 142f
+        ADDR    x9, gg_templates35k
+        mov     w12, #HDR_FLAG2_KEEP_THINK
+148:
+        ldr     x10, [x9], #8
+        cbz     x10, 149f
+        cmp     x10, x0
+        b.ne    148b
+        ADDR    x9, g_tplf2
+        str     w12, [x9]
+        b       143f
+149:
+        tbnz    w12, #6, 142f
+        orr     w12, w12, #HDR_FLAG2_EFFORT
+        b       148b
 142:
         FAIL    gg_e_template
 143:
@@ -3008,6 +3056,9 @@ gg_parse:
         cbz     x10, 1f
         orr     w9, w9, #HDR_FLAG2_NO_THINK
 1:
+        ADDR    x10, g_tplf2                    // a template that writes more
+        ldr     w10, [x10]
+        orr     w9, w9, w10
         ldr     x10, [x20, #GG_Q3M]             // qwen3moe: no output gate; Qwen3's template
         cbz     x10, 1f                         // (--think appends nothing)
         mov     w9, #(HDR_FLAG2_NORMS_1PW_BAKED | HDR_FLAG2_THINK_Q3)
@@ -3368,14 +3419,8 @@ gg_classify:
         mov     x3, #13
         bl      gg_eq
         cbz     x0, 1f
-        mov     x9, #TN_OUT                     // an untied LM head: not in a Qwen3.5 file
-        ADDR    x10, g_gg                       // (qwen35moe files have one)
-        ldr     x11, [x10, #GG_MOE]
-        cbnz    x11, 8f
-        ldr     x10, [x10, #GG_ARCH]
-        cmp     x10, #2
-        b.ne    8f
-        FAIL    gg_e_untied
+        mov     x9, #TN_OUT                     // an untied LM head
+        b       8f
 1:
         mov     x0, x19
         mov     x1, x20
@@ -4319,10 +4364,8 @@ gg_plan:
         ldr     x9, [x20, #GG_ARCH]
         cmp     x9, #GA_LLAMA
         b.hs    .Lgp_family
-        cmp     x9, #1                          // qwen3: output.weight, when the file has one
-        b.eq    .Lgp_out
-        ldr     x9, [x20, #GG_MOE]              // qwen35moe: its untied head
-        cbnz    x9, .Lgp_out
+        cmp     x9, #2                          // qwen3, qwen35: output.weight, when the file has one
+        b.ls    .Lgp_out
 .Lgp_done:
         add     sp, sp, #PL_SIZE
         b       gg_ok
@@ -7889,7 +7932,6 @@ gg_e_q4keys:    .asciz  "error: Qwen4 GGUF file without its hyper-connection, in
 gg_e_q4shape:   .asciz  "error: unsupported Qwen4 shape (needs 2 to 8 hyper-connection streams, a low rank in blocks of 32 up to 4096, 1 to 16 indexer heads of 32 to 256 in blocks of 32, one compress ratio above 1 that divides top_k, n-grams of 2 to 8 with at most 32 PLE heads, PLE conv kernel 4, one PLE layer that is a DeltaNet layer)\n"
 gg_e_read:      .asciz  "error: cannot read the model file\n"
 gg_e_mem:       .asciz  "error: not enough memory for the model\n"
-gg_e_untied:    .asciz  "error: model stores an untied lm_head (output.weight), which is not supported\n"
 gg_e_arch:      .asciz  "error: not a Qwen3 or Qwen3.5 GGUF file (general.architecture is not qwen3 or qwen35)\n"
 gg_e_tokmodel:  .asciz  "error: GGUF tokenizer is neither byte-level BPE nor SentencePiece (tokenizer.ggml.model is not gpt2 or llama)\n"
 gg_e_gmple:     .asciz  "error: Gemma 4 per-layer embeddings of a width the engine does not run (whole blocks of 32)\n"
@@ -7978,6 +8020,11 @@ gg_templates:
 gg_templates35:
         MR_READ MR_TPL_qwen35
         .quad   0
+gg_templates35k:                                // HDR_FLAG2_KEEP_THINK, then with HDR_FLAG2_EFFORT
+        MR_READ MR_TPL_qwen35k
+        .quad   0
+        MR_READ MR_TPL_qwen35e
+        .quad   0
         .balign 4
 // token ids the engine has built in, and the text each must have
 gg_specials:
@@ -8014,6 +8061,7 @@ gg_specials:
         .balign 8
 g_gg_q6:        .skip   8                       // 1: Q6_K matrices keep their rows (main.s mode_settle)
 g_gg_embq6:     .skip   8                       // ... the tied embedding / LM head is Q6_K rows
+g_tplf2:        .skip   8                       // HDR_FLAG2_* of the chat template
 g_gg_lmq6:      .skip   8                       // ... the untied LM head is Q6_K rows
 g_gg_q6any:     .skip   8                       // ... some matrix has them (tfb_setup)
         .balign 16

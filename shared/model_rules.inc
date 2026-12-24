@@ -233,6 +233,8 @@ MR_KEY Q4X_13,       "qwen35moe.ple.head_offsets", 2
 MR_KEY Q4X_14,       "qwen35moe.ple.head_vocab_sizes", 2
 MR_KEY Q4X_15,       "qwen35moe.attention.compress_ratios", 2
 MR_KEY Q4X_16,       "qwen35moe.attention.recurrent_layers", 2
+MR_NOTE the MTP blocks after the layers of a qwen35 or qwen35moe (KEY_Q4X_10) file: not run
+MR_KEY Q35_NEXTN,    "qwen35.nextn_predict_layers", 2
 
 MR_NOTE ---- families ----
 MR_NOTE Sets of required keys, a bit per key number up to 63: 0 to 14 are general.architecture, the nine of the
@@ -281,8 +283,18 @@ MR_TPL qwen3,  0x2bfdb7aa9754484e, 3
 MR_NOTE Qwen3.5: Unsloth (7816 bytes). Qwen3.6-35B-A3B (8057) and Qwen3.5-35B-A3B (7817), Unsloth: thinking on
 MR_NOTE unless enable_thinking is false, Qwen3.6 with a developer role and two leading system messages merged
 MR_TPL qwen35, 0xec78de75eacfb478, 3
+MR_NOTE The two after them are Qwen's own of Qwen3.6-27B (7764 bytes) and ggml-org's (7816). They differ in an
+MR_NOTE empty system message and a conversation without a user
 MR_TPL qwen35, 0x77679534b83745d6, 2
 MR_TPL qwen35, 0x6092d7fdd32bf5d5, 2
+MR_TPL qwen35, 0x8ae3a8bc6e68f114, 2
+MR_TPL qwen35, 0x6094bb4472289b56, 2
+MR_NOTE Earlier answers keep their think block (HDR_FLAG2_KEEP_THINK): Ornith-1.5-9B and 35B-A3B (7828 bytes)
+MR_TPL qwen35k, 0x573de85860c6a8ca, 2
+MR_NOTE and with thinking on the system turn starts with the reasoning effort (HDR_FLAG2_EFFORT too): Unsloth
+MR_NOTE Qwen3.8-27B (9993 bytes) and the one of Qwen (8952)
+MR_TPL qwen35e, 0xc802de29cc4a52cd, 2
+MR_TPL qwen35e, 0x8b6b0871c5db260b, 2
 MR_NOTE Qwen4-35B-A3B, Unsloth: 11373 bytes, and 11670 with the prefilled think tag outside the generation mask
 MR_TPL qwen4,  0xae90f9368635a80a, 2
 MR_TPL qwen4,  0xd24d67eb409a8198, 2

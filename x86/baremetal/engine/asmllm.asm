@@ -308,6 +308,11 @@ engine_init:
     cmp     eax, 2
     mov     edx, CRF_NOBLOCK
     cmove   ecx, edx
+    cmp     eax, 3                      ; 3 and 4: the programs 19 and 20 (chat_rules.inc)
+    jb      .crf
+    add     eax, 16
+    mov     [rel g_kind], rax
+.crf:
     mov     [rel g_crf], rcx
 .ok:
     xor     eax, eax

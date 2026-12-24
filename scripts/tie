@@ -327,9 +327,9 @@ def engine_templates():
     """FNV-1a hashes of the chat templates the engines accept, by family, from
     the rules both loaders are assembled from (shared/model_rules.inc)."""
     text = open(os.path.join(REPO, "shared", "model_rules.inc")).read()
-    fam = {"qwen3": [], "qwen35": []}
+    fam = {"qwen3": [], "qwen35": []}           # (qwen35k and qwen35e are Qwen3.5's too: what they write more is there)
     for f, h in re.findall(r"^MR_TPL\s+(\w+),\s*0x([0-9a-fA-F]+)", text, re.M):
-        fam.setdefault(f, []).append(int(h, 16))
+        fam.setdefault({"qwen35k": "qwen35", "qwen35e": "qwen35"}.get(f, f), []).append(int(h, 16))
     if not fam["qwen3"] or not fam["qwen35"]:
         raise SystemExit("tie: no chat templates in shared/model_rules.inc")
     return fam
@@ -423,7 +423,16 @@ def render_all(template):
 
     def raise_exception(msg):
         raise ValueError(msg)
-    env = ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True, extensions=[jinja2.ext.loopcontrols])
+
+    class Generation(jinja2.ext.Extension):
+        """{% generation %} ... {% endgeneration %}: Hugging Face marks the
+        assistant's tokens with it for training; the text is what is inside."""
+        tags = {"generation"}
+
+        def parse(self, parser):
+            next(parser.stream)
+            return parser.parse_statements(["name:endgeneration"], drop_needle=True)
+    env = ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True, extensions=[jinja2.ext.loopcontrols, Generation])
     env.filters["tojson"] = lambda x, **kw: json.dumps(x, ensure_ascii=False, **{k: v for k, v in kw.items() if k == "indent"})
     env.globals["raise_exception"] = raise_exception
     env.globals["strftime_now"] = lambda fmt: "01 Jan 2026"
@@ -464,10 +473,13 @@ def check(path, template_as=None, for_raw=False, quiet=False):
     if arch not in ARCH_BUILD:
         raise Refused("general.architecture is %r: the engines read %s" % (arch, ", ".join(sorted(ARCH_BUILD))))
     p = arch + "."
-    for k in ("block_count", "embedding_length", "attention.head_count"):
+    for k in ("block_count", "embedding_length", "attention.head_count") + (
+            ("full_attention_interval",) if arch in ("qwen35", "qwen35moe") else ()):
         if p + k not in g.kv:
             problems.append("no %s%s in the file" % (p, k))
     dim, nl = g.kv.get(p + "embedding_length", 0), g.kv.get(p + "block_count", 0)
+    mtp = g.kv.get(p + "nextn_predict_layers") or 0     # the MTP blocks after the layers: not run
+    nl -= mtp
     ff = g.kv.get(p + "feed_forward_length", 0)
     nh, nkv = g.kv.get(p + "attention.head_count", 0), g.kv.get(p + "attention.head_count_kv", 0)
     if isinstance(ff, list):
@@ -512,7 +524,7 @@ def check(path, template_as=None, for_raw=False, quiet=False):
     if q4_0:
         problems.append("%d tensors are Q4_0 (%s, ...). %s" % (len(q4_0), q4_0[0], Q4_0_HELP))
     report["tensor_types"] = dict(sorted(types.items()))
-    report["next_layers"] = g.kv.get(p + "nextn_predict_layers") or 0
+    report["next_layers"] = mtp
     report["tensor_type"] = {name: TYPE_NAMES.get(t, "type %d" % t) for name, (_, t, _) in g.tensors.items()}
     ft = g.kv.get("general.file_type")
     report["quant"] = FILE_TYPES.get(ft) or max((k for k in types if k not in ("F32",)), key=lambda k: types[k], default="f32").lower()
@@ -929,7 +941,7 @@ def gpu_tensors(report, prog):
     of experts the narrower ones NVIDIA's kernels have (gpu/bm/kernels/sm86:
     p_mg, p_mg6, p_glu_apart, q35_derive)."""
     arch, have = report["architecture"], report["tensor_type"]
-    layers = range(report["layers"] - report["next_layers"])
+    layers = range(report["layers"])
     for pat, _, types in program_types(prog):
         for name in ([pat % l for l in layers] if "%d" in pat else [pat]):
             if name in have and have[name] not in types:

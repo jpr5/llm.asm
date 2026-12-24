@@ -153,7 +153,7 @@ def main():
                 ("qwen3moe", {"blk.1.ffn_gate_exps.weight": "Q8_0"}, None),     # a next-token layer: not read
                 ("phi3", {"token_embd.weight": "Q5_K"}, "token_embd.weight has type Q5_K")):
             have = dict({"token_embd.weight": "Q4_K"} if arch == "phi3" else moe, **change)
-            why = tie.gpu_tensors(dict(architecture=arch, layers=2, next_layers=1, tensor_type=have), tie.GPU_ENGINES[arch][0])
+            why = tie.gpu_tensors(dict(architecture=arch, layers=1, next_layers=1, tensor_type=have), tie.GPU_ENGINES[arch][0])
             ok(why is None if needle is None else needle in (why or ""), "GPU, %s with %s: %s" % (arch, change or "its usual types", why))
 
     big = os.path.join(t, "big.gguf")

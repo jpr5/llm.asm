@@ -64,7 +64,7 @@ numpy forward pass that reads output.weight itself.
 Matrix rows longer than 16384 values: synth-w1-wide.gguf (hidden 18944 as
 Qwen2.5-7B, n_heads * head_dim 17408; ffn_down Q4_K, attn_output Q6_K) and
 synth-w2-wide-untied.gguf (hidden 25600 as Qwen3-32B, ffn_down Q6_K, an untied
-head). bad35-untied.gguf: a Qwen3.5 file with output.weight (refused).
+head). synth-q8-head.gguf, -q9-27b, -q10-9b: Qwen3.5 files with output.weight and an MTP block.
 
 DIR/gguf.json lists them. The container is written by this script (python3 +
 numpy), in the layout of GGUF version 3: header, key / value table, tensor
@@ -334,10 +334,11 @@ def build(rng, template, version=3, arch=b"qwen3", drop_key=None, key_as_string=
 
 def build35(rng, template, drop_key=None, extra_key=None, drop_tensor=None, no_gate_rows=False, drop_token=None,
             interval=2, ab=T_Q8_0, shape=(64, 96, 4, 2, 1, 32), lin_heads=2, rot=16, vocab=None, mtypes=None,
-            extra_tensor=None):
+            head=None, mtp=0, key_heads=None):
     """A Qwen3.5-shaped file: layer l is full attention with an output gate when l + 1 is a multiple of
-    `interval`, else Gated DeltaNet (lin_heads heads of 128). ab: type of ssm_alpha / ssm_beta; mtypes as
-    in build()."""
+    `interval`, else Gated DeltaNet (lin_heads value heads of 128 on key_heads key heads, as many by
+    default). ab: type of ssm_alpha / ssm_beta; mtypes as in build(). head: an untied output.weight of that
+    type; mtp: that many MTP blocks after the layers (nextn_predict_layers), which the engines don't run."""
     dim, hidden, layers, heads, kv_heads, head_dim = shape
     MAKE[T_Q6_K] = q6k_tensor
     tokens, types, merges = vocab or vocabulary(rng, q35=True)
@@ -346,15 +347,16 @@ def build35(rng, template, drop_key=None, extra_key=None, drop_tensor=None, no_g
     if drop_token:
         i = tokens.index(drop_token)
         tokens[i], types[i] = b"[PAD%d]" % i, 5
-    val, conv = lin_heads * 128, 3 * lin_heads * 128
+    key_heads = key_heads or lin_heads
+    val, conv = lin_heads * 128, (2 * key_heads + lin_heads) * 128
     keys = [("general.architecture", STR, b"qwen35"), ("general.type", STR, b"model"),
-            ("general.name", STR, b"synthetic"), ("qwen35.block_count", U32, layers),
+            ("general.name", STR, b"synthetic"), ("qwen35.block_count", U32, layers + mtp),
             ("qwen35.context_length", U32, 512), ("qwen35.embedding_length", U32, dim),
             ("qwen35.feed_forward_length", U32, hidden), ("qwen35.attention.head_count", U32, heads),
             ("qwen35.attention.head_count_kv", U32, kv_heads), ("qwen35.rope.freq_base", F32, 10000000.0),
             ("qwen35.attention.layer_norm_rms_epsilon", F32, 1e-6), ("qwen35.attention.key_length", U32, head_dim),
             ("qwen35.attention.value_length", U32, head_dim), ("qwen35.ssm.conv_kernel", U32, 4),
-            ("qwen35.ssm.state_size", U32, 128), ("qwen35.ssm.group_count", U32, lin_heads),
+            ("qwen35.ssm.state_size", U32, 128), ("qwen35.ssm.group_count", U32, key_heads),
             ("qwen35.ssm.time_step_rank", U32, lin_heads), ("qwen35.ssm.inner_size", U32, val),
             ("qwen35.full_attention_interval", U32, interval), ("qwen35.rope.dimension_count", U32, rot),
             ("tokenizer.ggml.model", STR, b"gpt2"), ("tokenizer.ggml.pre", STR, b"qwen35"),
@@ -362,14 +364,19 @@ def build35(rng, template, drop_key=None, extra_key=None, drop_tensor=None, no_g
             ("tokenizer.ggml.merges", ARR, (STR, merges)), ("tokenizer.ggml.eos_token_id", U32, 248046),
             ("tokenizer.ggml.padding_token_id", U32, 248055), ("tokenizer.chat_template", STR, template),
             ("general.quantization_version", U32, 2), ("general.file_type", U32, 7)]
+    if mtp:
+        keys.append(("qwen35.nextn_predict_layers", U32, mtp))
     keys = [k for k in keys if k[0] != drop_key]
     if extra_key:
         keys.append(extra_key)
     q, kvd = heads * head_dim, kv_heads * head_dim
     tens = [("output_norm.weight", T_F32, [dim]), ("token_embd.weight", T_Q8_0, [dim, VOCAB35])]
-    for l in range(layers):
+    if head is not None:
+        tens.append(("output.weight", head, [dim, VOCAB35]))
+    for l in range(layers + mtp):
         b = "blk.%d." % l
-        if (l + 1) % max(interval, 1) == 0:
+        full = (l + 1) % max(interval, 1) == 0 or l >= layers
+        if full:
             tens += [(b + "attn_k.weight", T_Q8_0, [dim, kvd]), (b + "attn_k_norm.weight", T_F32, [head_dim]),
                      (b + "attn_norm.weight", T_F32, [dim]), (b + "attn_output.weight", T_Q8_0, [q, dim]),
                      (b + "attn_q.weight", T_Q8_0, [dim, q if no_gate_rows else 2 * q]),
@@ -379,13 +386,14 @@ def build35(rng, template, drop_key=None, extra_key=None, drop_tensor=None, no_g
                      (b + "attn_qkv.weight", T_Q8_0, [dim, conv])]
         tens += [(b + "ffn_down.weight", T_Q8_0, [hidden, dim]), (b + "ffn_gate.weight", T_Q8_0, [dim, hidden]),
                  (b + "ffn_up.weight", T_Q8_0, [dim, hidden]), (b + "post_attention_norm.weight", T_F32, [dim])]
-        if (l + 1) % max(interval, 1) != 0:
+        if l >= layers:
+            tens += [(b + "nextn.eh_proj.weight", T_Q8_0, [2 * dim, dim]), (b + "nextn.enorm.weight", T_F32, [dim]),
+                     (b + "nextn.hnorm.weight", T_F32, [dim]), (b + "nextn.shared_head_norm.weight", T_F32, [dim])]
+        if not full:
             tens += [(b + "ssm_a", T_F32, [lin_heads]), (b + "ssm_alpha.weight", ab, [dim, lin_heads]),
                      (b + "ssm_beta.weight", ab, [dim, lin_heads]), (b + "ssm_conv1d.weight", T_F32, [4, conv]),
                      (b + "ssm_dt.bias", T_F32, [lin_heads]), (b + "ssm_norm.weight", T_F32, [128]),
                      (b + "ssm_out.weight", T_Q8_0, [val, dim])]
-    if extra_tensor:
-        tens.append((extra_tensor, T_Q8_0, [dim, VOCAB35]))
     tens = [t for t in tens if t[0] != drop_tensor]
     data = bytearray()
     infos = b""
@@ -728,6 +736,24 @@ def main():
             build35(np.random.default_rng(a.seed + 4), template35, **dict(big35, **kw)))
         q4k = any(t == T_Q4_K for n, t in kw["mtypes"].items() if n != emb)
         files.setdefault("mixed35", []).append(name) if q4k else files["conv"].append(name)
+    # An untied head and an MTP block, as Qwen3.8-27B and Ornith 1.5 have, with their chat templates:
+    #   q8   both, every matrix Q8_0 ("conv": the .asmbin has the head and no MTP block)
+    #   q9   Qwen3.8-27B's head counts (24 on 4 KV heads, 48 value heads on 16 key heads), layer pattern
+    #        (attention in every fourth) and a Q4_K_M file's types, the head Q6_K
+    #   q10  Ornith-1.5-9B's: 16 on 4, 32 value heads on 16
+    tpl = {f: open(os.path.join(HERE, f + "_chat_template.jinja"), "rb").read() for f in ("qwen38", "ornith15")}
+    q4km = dict({p: T_Q4_K for p in proj35}, **{emb: T_Q4_K, "attn_v.weight": T_Q6_K, "blk.0.ffn_down.weight": T_Q6_K,
+                                                "blk.2.ffn_down.weight": T_Q6_K, "blk.1.attn_qkv.weight": T_Q6_K})
+    for name, f, kind, seed, kw in (
+            ("synth-q8-head.gguf", "qwen38", "conv", 7, dict(head=T_Q8_0, mtp=1)),
+            ("synth-q9-27b.gguf", "qwen38", "mixed35", 8, dict(
+                shape=(256, 512, 4, 24, 4, 256), interval=4, lin_heads=48, key_heads=16, rot=64, ab=T_Q8_0,
+                mtypes=q4km, head=T_Q6_K, mtp=1)),
+            ("synth-q10-9b.gguf", "ornith15", "mixed35", 7, dict(
+                shape=(256, 512, 4, 16, 4, 256), interval=4, lin_heads=32, key_heads=16, rot=64, ab=T_Q4_K,
+                mtypes=q4km, head=T_Q6_K, mtp=1))):
+        open(os.path.join(a.out, name), "wb").write(build35(np.random.default_rng(a.seed + seed), tpl[f], **kw))
+        files.setdefault(kind, []).append(name)
     bad35 = {
         "bad35-template": (dict(template=template), "error: the chat template in the GGUF file is not a known Qwen template"),
         "bad35-nokey": (dict(drop_key="qwen35.block_count"), K + "qwen35.block_count is missing or has an unexpected type"),
@@ -743,8 +769,8 @@ def main():
                          T + "blk.1.attn_q.weight does not have the shape the model's dimensions give"),
         "bad35-token": (dict(drop_token=b"<think>"),
                         "error: GGUF tokenizer: a token the Qwen chat template needs is not in the vocabulary"),
-        "bad35-untied": (dict(extra_tensor="output.weight"),
-                         "error: model stores an untied lm_head (output.weight), which is not supported"),
+        "bad35-mtp": (dict(mtp=1, extra_key=("qwen35.block_count", U32, 1)),
+                      K + "qwen35.nextn_predict_layers is missing or has an unexpected type"),
     }
     for name, (kw, line) in bad35.items():
         tpl = kw.pop("template", template35)

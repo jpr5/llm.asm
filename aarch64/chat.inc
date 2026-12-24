@@ -96,7 +96,7 @@ ct_k_\n:
         CT_ENUM CTB, RAW, TRIM, AFTER, AFTERTRIM, VISIBLE, REASON, THOUGHTS
         .set    ct_n, 0
         CT_ENUM CTC, USER, ASST, SYSTEM, NOTASST, ASST_TEXT, FIRSTSYS, NOTFIRSTSYS, FIRSTSYS_TEXT
-        CT_ENUM CTC, SYS_ID, SYS_TEXT, THINK, NOTHINK, CLOSED, OPENED, TURN, TURNEND
+        CT_ENUM CTC, SYS_ID, SYS_TEXT, THINK, NOTHINK, CLOSED, OPENED, TURN, TURNEND, THINKSYS, THINKSYS_TEXT
         .set    ct_n, 0
         .equ    CTR_PLAIN,      0
         .equ    CTR_GEMMA,      1
@@ -336,7 +336,14 @@ chat_render:
         .hword  .Lw_asstx - .Lct_conds, .Lw_sys - .Lct_conds, .Lw_nsys - .Lct_conds, .Lw_sysx - .Lct_conds
         .hword  .Lw_sysid - .Lct_conds, .Lw_systx - .Lct_conds, .Lw_think - .Lct_conds, .Lw_nothink - .Lct_conds
         .hword  .Lw_closed - .Lct_conds, .Lw_opened - .Lct_conds, .Lw_turn - .Lct_conds, .Lw_turnend - .Lct_conds
+        .hword  .Lw_thsys - .Lct_conds, .Lw_thsysx - .Lct_conds
         .balign 4
+.Lw_thsys:
+        tbz     w1, #0, .Lw_no                  // CRF_THINK
+        b       .Lw_sys
+.Lw_thsysx:
+        tbz     w1, #0, .Lw_no
+        b       .Lw_sysx
 .Lw_user:
         cmp     w0, #CM_USER
         b       .Lw_eq

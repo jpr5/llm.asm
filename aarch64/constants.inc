@@ -107,6 +107,8 @@
 .equ HDR_FLAG2_EXT_QUANT,   4           // DESC_QTYPES gives the weight type of slots 2..5 (else it is 0)
 .equ HDR_FLAG2_NO_THINK,    8           // the chat template opens no think block (GGUF qwen3next)
 .equ HDR_FLAG2_THINK_Q3,    16          // Qwen3's template: --think appends nothing (GGUF qwen3moe)
+.equ HDR_FLAG2_KEEP_THINK,  32          // earlier answers keep their think block (GGUF: Ornith 1.5, Qwen3.8)
+.equ HDR_FLAG2_EFFORT,      64          // and with thinking on the system turn names the effort (GGUF: Qwen3.8)
 // template token ids and sampling limit (0 = the Qwen3 id below / vocab_size)
 .equ HDR_TOK_ENDOFTEXT,     176
 .equ HDR_TOK_IM_START,      180
@@ -366,7 +368,8 @@
 .equ CTX_TOK_ASSISTANT,     552
 .equ CTX_TOK_NL,            560
 .equ CTX_TOK_NL2,           568
-.equ CTX_TPL_THINK_NL,      576         // 1: --think appends "<think>\n" (Qwen3.5), 0: nothing (Qwen3)
+.equ CTX_TPL_THINK_NL,      576         // 1: --think appends "<think>\n" (Qwen3.5), 0: nothing (Qwen3),
+                                        // 2: no think block, 3: 1, HDR_FLAG2_KEEP_THINK, 4: 3, HDR_FLAG2_EFFORT
 .equ CTX_VERSION,           584         // layout: 1, 2 (also a Q4 v3 file), 3 = layer table (Qwen3.5)
 // Q4 (uniform-stride v3): row_stride(K) = (K >> q4) + (K >> scale_shift), q4 = 1 for Q4_0 / Q4_K
 .equ CTX_Q4_LAYERS,         592         // uint32: Q4C_* mask of the Q4 projection groups

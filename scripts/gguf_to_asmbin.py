@@ -45,6 +45,7 @@ version 3 layout of Qwen3.5 holds Q8_0 only; both engines run such a file
 from the GGUF, its Q4_K matrices as Q4_K). rows_for() still gives any tensor's engine rows,
 and dequant() the float weights the engine computes with (scripts/gguf_ref.py).
 """
+import os
 import struct
 import sys
 
@@ -563,10 +564,24 @@ def f32_matrix(g, name, M, K):
     return file_weights(g, name, M, K).astype("<f4").tobytes()
 
 
+def template_flags(kv):
+    """HDR_FLAG2_KEEP_THINK (32) and HDR_FLAG2_EFFORT (64) of a file whose chat template writes them
+    (shared/model_rules.inc: the sets qwen35k and qwen35e)."""
+    h = 0xcbf29ce484222325
+    for c in kv["tokenizer.chat_template"]:
+        h = (h ^ c) * 0x100000001b3 & 0xffffffffffffffff
+    rules = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared", "model_rules.inc")).read()
+    for name, flags in (("qwen35k", 32), ("qwen35e", 32 | 64)):
+        if "MR_TPL %s, 0x%016x," % (name, h) in rules:
+            return flags
+    return 0
+
+
 def convert_q35(g, out_path, widen=False):  # (widen: nothing to widen, every matrix is Q8_0 or refused)
     """Qwen3.5 (general.architecture qwen35) -> .asmbin v3 with a layer table (scripts/ASMBIN_V3.md)."""
     kv = g.kv
     dim, hidden, n_layers = kv["qwen35.embedding_length"], kv["qwen35.feed_forward_length"], kv["qwen35.block_count"]
+    n_layers -= kv.get("qwen35.nextn_predict_layers", 0)        # the MTP blocks: not run
     n_heads, n_kv = kv["qwen35.attention.head_count"], kv["qwen35.attention.head_count_kv"]
     head_dim = kv["qwen35.attention.key_length"]
     interval = kv["qwen35.full_attention_interval"]
@@ -576,8 +591,6 @@ def convert_q35(g, out_path, widen=False):  # (widen: nothing to widen, every ma
         raise SystemExit("unsupported Gated DeltaNet shape")
     conv = 2 * n_lk * lin_d + val
     vocab = len(kv["tokenizer.ggml.tokens"])
-    if "output.weight" in g.tensors:
-        raise SystemExit("untied lm_head")
     qd, kvd = n_heads * head_dim, n_kv * head_dim
     ids = specials(g)
 
@@ -653,6 +666,8 @@ def convert_q35(g, out_path, widen=False):  # (widen: nothing to widen, every ma
             pad64()
             descs.append(struct.pack("<II16Q", 1 if lin else 0, 0, *s))
         off_norm = vec("output_norm.weight", dim)
+        untied = "output.weight" in g.tensors
+        off_lm = q8([("output.weight", vocab, dim, None)]) if untied else 0
         size = pad64()
         f.seek(off_table)
         f.write(b"".join(descs))
@@ -660,10 +675,10 @@ def convert_q35(g, out_path, widen=False):  # (widen: nothing to widen, every ma
         hdr = struct.pack("<4sIIIIIIIIIffIIIIQQQQQQ16s", MAGIC, 3, dim, hidden, n_layers, n_heads, n_kv, head_dim,
                           vocab, min(MAX_SEQ_LEN, kv["qwen35.context_length"]),
                           kv["qwen35.attention.layer_norm_rms_epsilon"], kv["qwen35.rope.freq_base"],
-                          ids[2], ids[0], HT_MASK, 1 | 2 | 4, off_tok, off_embed, off_layers, 0, off_norm, size,
-                          b"\0" * 16)
+                          ids[2], ids[0], HT_MASK, (0 if untied else 1) | 2 | 4, off_tok, off_embed, off_layers, 0, off_norm, size,
+                          struct.pack("<QQ", off_lm, 0))
         hdr += struct.pack("<QQIIIIIIII", off_table, mask, n_lk, lin_h, lin_d, lin_d, conv_k,
-                           kv["qwen35.rope.dimension_count"], 1 | 2, 0)     # output gate, norms hold 1 + w
+                           kv["qwen35.rope.dimension_count"], 1 | 2 | template_flags(kv), 0)   # output gate, norms hold 1 + w
         hdr += struct.pack("<10I", *ids)
         f.write(hdr + b"\0" * (256 - len(hdr)))
     print("wrote %s (%d bytes)" % (out_path, size))

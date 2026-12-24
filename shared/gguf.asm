@@ -194,6 +194,8 @@ global g_q4cr
 %define MR_TPL_qwen3    6               ; the hashes of a template set
 %define MR_TPL_qwen35   7
 %define MR_TPL_qwen4    8
+%define MR_TPL_qwen35k  14
+%define MR_TPL_qwen35e  15
 %define MR_FAMTEXT      12              ; the names of the families, and gg_families (FAM_*)
 %define MR_FAMTAB       13
 %define MR_GROUPS       9               ; the matrices of the programs: a kind's group (gg_group_of),
@@ -1674,6 +1676,8 @@ gg_parse:
     jae     .kv_yarn
 %endif
 %ifdef QWEN35
+    cmp     ebp, KEY_Q35_NEXTN
+    je      .kv_nextn
     cmp     ebp, KEY_Q4X                ; qwen4exp's own keys (under the qwen35moe prefix)
     jae     .kv_q4
     cmp     ebp, KEY_MOE                ; qwen35moe.*: keys 1..9 and 16..22 under its
@@ -1686,6 +1690,14 @@ gg_parse:
     jb      .pfx
     sub     ebp, KEY_Q35_FIRST + 7 - 1
     jmp     .pfx
+.kv_nextn:                              ; qwen35.nextn_predict_layers: the place of qwen35moe's
+    or      qword [rel gg_pfx], 2
+    call    gg_u32                      ; value type
+    cmp     eax, 4
+    jne     .kv_type
+    call    gg_u32
+    mov     [rel g_q4k + Q4K_NEXTN*8], rax
+    jmp     .kv
 .kv_moe:                                ; expert_count, expert_used_count, expert_feed_forward_length,
     or      [rel gg_pfx], rcx           ; expert_shared_feed_forward_length (UINT32)
     call    gg_u32                      ; value type
@@ -2552,7 +2564,19 @@ gg_parse:
     cmp     qword [rel gg_q4x], 0       ; qwen4exp: its own keys, the shape qwen4.inc runs
     je      .q4_ok
     call    gg_q4_check
+    jmp     .next_ok
 .q4_ok:
+    mov     rcx, [rel g_q4k + Q4K_NEXTN*8] ; the MTP blocks of a qwen35 or qwen35moe file: not
+    test    rcx, rcx                    ; run, block_count becomes the trunk's
+    jz      .next_ok
+    sub     [rel gg_val + 1*8], rcx
+    ja      .next_ok
+    mov     eax, KEY_Q35_NEXTN
+    mov     ecx, KEY_Q4X_10
+    cmp     qword [rel gg_moe], 0
+    cmovne  eax, ecx
+    jmp     gg_fail_key
+.next_ok:
     cmp     qword [rel gg_next], 0      ; qwen3next without full_attention_interval
     je      .interval_ok                ; (Unsloth's Instruct files): 4, as llama.cpp takes it
     bt      qword [rel gg_have], KEY_Q35_FIRST + 5
@@ -2736,6 +2760,31 @@ gg_parse:
     jne     .tpl
     jmp     .tensors
 .tpl_bad:
+%ifdef QWEN35
+    cmp     ebx, 2                      ; Qwen3.5's again, for templates that write more:
+    jne     .tpl_none                   ; {hash, HDR_FLAG2_*}
+    mov     rcx, [rel gg_next]
+    or      rcx, [rel gg_q3m]
+    or      rcx, [rel gg_q4x]
+    jnz     .tpl_none
+    lea     rcx, [rel gg_templates35k]
+    mov     edx, HDR_FLAG2_KEEP_THINK
+.tpl_k:
+    mov     r8, [rcx]
+    add     rcx, 8
+    test    r8, r8
+    jz      .tpl_k_end
+    cmp     r8, [rel gg_tplh]
+    jne     .tpl_k
+    mov     [rel gg_tplf2], edx
+    jmp     .tensors
+.tpl_k_end:
+    test    edx, HDR_FLAG2_EFFORT
+    jnz     .tpl_none
+    or      edx, HDR_FLAG2_EFFORT       ; (the second list is right after the first)
+    jmp     .tpl_k
+.tpl_none:
+%endif
     FAIL    gg_e_template
 
     ; ---- tensor table ----
@@ -3531,8 +3580,7 @@ gg_fail_key:
 
 ; ----------------------------------------------------------------------------
 ; gg_classify(rdi = name, rsi = length) -> rax = index of the tensor's record,
-; or -1 for a tensor the engine does not read. "output.weight" fails in a
-; Qwen3.5 file.
+; or -1 for a tensor the engine does not read.
 ; ----------------------------------------------------------------------------
 gg_classify:
     push    rbx
@@ -3563,14 +3611,8 @@ gg_classify:
     call    gg_eq
     test    eax, eax
     jz      .ropef
-    mov     r12d, TN_OUT                ; an untied LM head: not in a Qwen3.5 file
-%ifdef QWEN35
-    cmp     qword [rel gg_moe], 0       ; (qwen35moe files have one)
-    jne     .ret
-%endif
-    cmp     qword [rel gg_arch], 2
-    jne     .ret
-    FAIL    gg_e_untied
+    mov     r12d, TN_OUT                ; an untied LM head
+    jmp     .ret
 .ropef:
     mov     rdi, rbx
     mov     rsi, rbp
@@ -4160,6 +4202,8 @@ gg_header:
     je      .flags2
     or      dword [rbx + GH_FLAGS2], HDR_FLAG2_NO_THINK
 .flags2:
+    mov     eax, [rel gg_tplf2]         ; a template that writes more
+    or      [rbx + GH_FLAGS2], eax
     cmp     qword [rel gg_q3m], 0       ; qwen3moe: no output gate; Qwen3's template
     je      .flags2_q3m                 ; (--think appends nothing)
     mov     dword [rbx + GH_FLAGS2], HDR_FLAG2_NORMS_1PW_BAKED | HDR_FLAG2_THINK_Q3
@@ -5955,7 +5999,7 @@ gg_walk35:
     mov     esi, r14d
     call    gg_e_vec
 .onorm_done:
-    lea     rax, [rel gg_tens]          ; qwen35moe: its untied output.weight as Q8_0 rows
+    lea     rax, [rel gg_tens]          ; an untied output.weight as Q8_0 rows
     cmp     qword [rax + TN_OUT * TN_SIZE + TN_SEEN], 0 ; after the final norm, at off_lm_head
     je      .no_lm                      ; with the tied flag clear (the v3 untied head)
     PAD64
@@ -10025,6 +10069,11 @@ gg_templates35:
 MR_READ MR_TPL_qwen35
     dq 0
 %ifdef QWEN35
+gg_templates35k:                        ; HDR_FLAG2_KEEP_THINK, then with HDR_FLAG2_EFFORT
+MR_READ MR_TPL_qwen35k
+    dq 0
+MR_READ MR_TPL_qwen35e
+    dq 0
 ; qwen4exp: the names of its global tensors (gg_classify, gg_tname): {name, length, record}
 gg_q4names:
     dq gg_n_ohcn, gg_n_ohcn_e - gg_n_ohcn, TN_OHCN
@@ -10151,7 +10200,6 @@ gg_e_meta:      db "error: GGUF metadata is malformed, or the file ends inside i
 gg_e_mem:       db "error: not enough memory for the model", 10, 0
 gg_e_read:      db "error: cannot read the model file", 10, 0
 gg_e_range:     db "error: a tensor in the model header lies outside the file", 10, 0
-gg_e_untied:    db "error: model stores an untied lm_head (output.weight), which is not supported", 10, 0
 gg_e_arch:      db "error: not a Qwen3 or Qwen3.5 GGUF file (general.architecture is not qwen3 or qwen35)", 10, 0
 gg_e_tokmodel:  db "error: GGUF tokenizer is neither byte-level BPE nor SentencePiece (tokenizer.ggml.model is not gpt2 or llama)", 10, 0
 gg_e_gmple:     db "error: Gemma 4 per-layer embeddings of a width the engine does not run (whole blocks of 32)", 10, 0
@@ -10249,6 +10297,7 @@ gg_g_logit:     resd 1
                 resd 1
 gg_p3:          resq 3                  ; phi3: rope.dimension_count, attn_factor (f32 bits), original_context_length; 0: absent
 gg_yarn:        resq 3                  ; qwen3: 1 rope.scaling.type yarn, factor (f32 bits), original_context_length
+gg_tplf2:       resd 2                  ; HDR_FLAG2_* of the chat template
 gg_tplk:        resq 1                  ; the chat template's kind (gg_tpl_sniff), 0: none known
 gg_x_bias:      resq 1                  ; image offsets of the gg_walk_ext items, 0: none
 gg_x_ropeff:    resq 1

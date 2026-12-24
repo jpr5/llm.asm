@@ -14,6 +14,7 @@ CT_NOTE tag, without the opening one, THOUGHTS without Gemma thought channels, t
 CT_NOTE CT_SEP text: the text, but not the first time
 CT_NOTE CT_EACH to CT_NEXT: once per message left. CT_TAKE: this message is done with. CT_AGAIN: from the first one again
 CT_NOTE CT_WHEN condition to CT_END: only if it holds. They do not nest. FIRSTSYS: the message at hand is a system message
+CT_NOTE THINKSYS: that, and thinking is on
 CT_NOTE CT_TURNS: refuse messages that are not user and assistant in turn. CT_DONE: the prompt is complete
 
 CT_TEXT nl
@@ -94,6 +95,11 @@ CT_TEXT qwen4_high
 CT_S "system"
 CT_B 10
 CT_S "Reasoning effort is set to high."
+CT_TEXT effort_xhigh
+CT_S "system"
+CT_B 10
+CT_S "Reasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, "
+CT_S "consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer."
 CT_TEXT end
 
 CT_NOTE ---- 0: Qwen3, and Qwen3.5 with the ids of its READY frame: im_start, im_end, think, end of think, user
@@ -597,4 +603,104 @@ CT_WHEN NOTHINK
 CT_ID 3
 CT_END
 CT_DONE
-CT_KIND 19, "end"
+
+CT_NOTE ---- 19 Qwen3.5 layout whose earlier answers keep their think block (Ornith 1.5), 20 the same with the
+CT_NOTE reasoning effort first when thinking is on (Qwen3.8). READY has no kind for them: its last word is 3, 4 ----
+CT_KIND 19, "qwen3"
+CT_EACH
+CT_ID 0
+CT_WHEN USER
+CT_ID 4
+CT_END
+CT_WHEN ASST
+CT_ID 5
+CT_END
+CT_WHEN SYSTEM
+CT_LIT system
+CT_END
+CT_ID 6
+CT_WHEN ASST
+CT_ID 2
+CT_LIT nl
+CT_BODY REASON
+CT_LIT nl
+CT_ID 3
+CT_LIT nl2
+CT_BODY AFTERTRIM
+CT_END
+CT_WHEN NOTASST
+CT_BODY RAW
+CT_END
+CT_ID 1
+CT_ID 6
+CT_NEXT
+CT_ID 0
+CT_ID 5
+CT_ID 6
+CT_ID 2
+CT_WHEN NOTHINK
+CT_ID 7
+CT_ID 3
+CT_ID 7
+CT_END
+CT_WHEN THINK
+CT_ID 6
+CT_END
+CT_DONE
+CT_KIND 20, "qwen3"
+CT_WHEN THINK
+CT_ID 0
+CT_LIT effort_xhigh
+CT_END
+CT_WHEN THINKSYS_TEXT
+CT_LIT nl2
+CT_BODY TRIM
+CT_END
+CT_WHEN THINKSYS
+CT_TAKE
+CT_END
+CT_WHEN THINK
+CT_ID 1
+CT_ID 6
+CT_END
+CT_EACH
+CT_ID 0
+CT_WHEN USER
+CT_ID 4
+CT_END
+CT_WHEN ASST
+CT_ID 5
+CT_END
+CT_WHEN SYSTEM
+CT_LIT system
+CT_END
+CT_ID 6
+CT_WHEN ASST
+CT_ID 2
+CT_LIT nl
+CT_BODY REASON
+CT_LIT nl
+CT_ID 3
+CT_LIT nl2
+CT_BODY AFTERTRIM
+CT_END
+CT_WHEN NOTASST
+CT_BODY RAW
+CT_END
+CT_ID 1
+CT_ID 6
+CT_NEXT
+CT_ID 0
+CT_ID 5
+CT_ID 6
+CT_ID 2
+CT_WHEN NOTHINK
+CT_ID 7
+CT_ID 3
+CT_ID 7
+CT_END
+CT_WHEN THINK
+CT_ID 6
+CT_END
+CT_DONE
+CT_KIND 21, "end"

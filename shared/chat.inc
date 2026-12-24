@@ -152,7 +152,7 @@ CT_BODIES RAW, TRIM, AFTER, AFTERTRIM, VISIBLE, REASON, THOUGHTS
 %endrep
 %endmacro
 CT_CONDS USER, ASST, SYSTEM, NOTASST, ASST_TEXT, FIRSTSYS, NOTFIRSTSYS, FIRSTSYS_TEXT
-CT_CONDS SYS_ID, SYS_TEXT, THINK, NOTHINK, CLOSED, OPENED, TURN, TURNEND
+CT_CONDS SYS_ID, SYS_TEXT, THINK, NOTHINK, CLOSED, OPENED, TURN, TURNEND, THINKSYS, THINKSYS_TEXT
 %macro CT_WHEN 1
     CT_OP   WHEN, CTC_%1
 %endmacro
@@ -333,7 +333,15 @@ align 4
     dd      .w_user - .conds, .w_asst - .conds, .w_sys - .conds, .w_nasst - .conds, .w_asstx - .conds
     dd      .w_sys - .conds, .w_nsys - .conds, .w_sysx - .conds, .w_sysid - .conds, .w_systx - .conds
     dd      .w_think - .conds, .w_nothink - .conds, .w_closed - .conds, .w_opened - .conds
-    dd      .w_turn - .conds, .w_turnend - .conds
+    dd      .w_turn - .conds, .w_turnend - .conds, .w_thsys - .conds, .w_thsysx - .conds
+.w_thsys:
+    test    esi, CRF_THINK
+    jz      .no
+    jmp     .w_sys
+.w_thsysx:
+    test    esi, CRF_THINK
+    jz      .no
+    jmp     .w_sysx
 .w_user:
     cmp     edx, CM_USER
     je      .op

@@ -374,6 +374,47 @@ tok_build_chat_prompt:
         b       .Lcp_ret
 11:
         // Template ids from g_ctx: the v3 header's, or the Qwen3 ids (model_init)
+        // Qwen3.8 with --think, at the start of a conversation: <|im_start|> "system\n", the
+        // reasoning effort (its template's default), <|im_end|> "\n"
+        ADDR    x12, g_ctx
+        ldr     x9, [x12, #CTX_TPL_THINK_NL]
+        cmp     x9, #4
+        b.ne    16f
+        cbz     x23, 16f
+        ADDR    x9, g_tpl_force
+        ldr     x9, [x9]
+        tbz     x9, #63, 14f
+        ADDR    x9, g_chat_pos
+        ldr     x9, [x9]
+        cmp     x9, #0
+        cset    x9, eq
+14:
+        cbz     x9, 16f
+        str     x0, [sp, #56]                   // the user prompt's byte length
+        ldr     w9, [x12, #CTX_TOK_IM_START]
+        str     w9, [x20]
+        ADDR    x0, tok_eff_sys
+        mov     x1, #(tok_eff_sys_e - tok_eff_sys)
+        add     x2, x20, #4
+        sub     x3, x21, #24                    // room for the rest of the template
+        bl      tok_encode_bpe
+        tbnz    x0, #63, .Lcp_ret               // TOK_TOO_LONG
+        ADDR    x12, g_ctx
+        add     x10, x20, x0, lsl #2
+        ldr     w9, [x12, #CTX_TOK_IM_END]
+        str     w9, [x10, #4]
+        ldr     w9, [x12, #CTX_TOK_NL]
+        str     w9, [x10, #8]
+        add     x0, x0, #3
+        add     x20, x20, x0, lsl #2            // the user turn after it
+        sub     x21, x21, x0
+        ldr     x9, [sp, #56]
+        str     x0, [sp, #56]
+        mov     x0, x9
+        b       17f
+16:
+        str     xzr, [sp, #56]
+17:
         // Prefix: <|im_start|> user \n
         ADDR    x12, g_ctx
         ldr     w9, [x12, #CTX_TOK_IM_START]
@@ -434,7 +475,8 @@ tok_build_chat_prompt:
         str     w11, [x10, #4]
         add     x9, x9, #2
 2:
-        mov     x0, x9
+        ldr     x0, [sp, #56]                   // (the system turn's tokens before)
+        add     x0, x0, x9
 .Lcp_ret:
         ldp     x19, x20, [sp, #16]
         ldp     x21, x22, [sp, #32]
@@ -1270,6 +1312,12 @@ g_bpe_bos:                                      // 1 + the BOS id a --raw BPE pr
 g_tok_pretok:                                   // 1 = pre-tokenize as the reference does (the default;
         .quad   1                               // --no-pretok / --pretok), as shared/tokenizer.asm
         .section .rodata
+tok_eff_sys:                                    // Qwen3.8's system turn with thinking on
+        .ascii  "system\nReasoning effort is set to xhigh. Please think carefully through the task, "
+        .ascii  "validate key assumptions, consider plausible alternatives, and prioritize correctness, "
+        .ascii  "consistency, and clarity in the final answer."
+tok_eff_sys_e:
+        .balign 8
 tok_u8len:                                      // UTF-8 length by the lead byte's top 4 bits
         .byte   1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 3, 4
         .bss

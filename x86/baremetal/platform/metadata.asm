@@ -84,6 +84,10 @@
 
 extern net_rand
 extern g_allow_unprot, tcp_cap_parse
+%ifdef BM_CVM
+extern g_tdx, g_cvm_iso
+global md_allow                         ; tests/nic_attack.c
+%endif
 extern g_cfg, g_nic_name, g_nic_mac, g_nic_mtu, g_net_ip, g_net_mask, g_net_gw, g_net_tx
 extern plat_alloc, plat_clock_ns, net_poll, parse_ip, ip_send, inet_sum, nic_tx
 extern k_streq, k_atou, k_memcpy, k_memset, k_memeq, kputs, kputu, acpi_google
@@ -1582,6 +1586,8 @@ md_b64:
 ; md_allow(rdi = user data, rsi = length): the last line that starts with
 ; TIE_ALLOW_UNPROTECTED_MEMORY= sets g_allow_unprot (main.asm) to 1 if its value,
 ; trailing CR and blanks aside, is "1", else 2; no such line leaves it 0.
+; On a confidential VM the user data is the host's word, and the host must not
+; have the protection off: a "1" is passed over there (LLM.CFG, measured, may say it).
 md_allow:
     push    rbx
     push    rbp
@@ -1631,6 +1637,11 @@ md_allow:
     jne     .set
     cmp     byte [rdx], '1'
     jne     .set
+%ifdef BM_CVM
+    mov     rax, [rel g_tdx]
+    or      rax, [rel g_cvm_iso]
+    jnz     .next
+%endif
     mov     eax, 1
 .set:
     mov     [rel g_allow_unprot], rax

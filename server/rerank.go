@@ -63,19 +63,22 @@ func rerankFrames(instr, query string, docs []string) ([]*ScoreRequest, []int, *
 	var frames []*ScoreRequest
 	var first []int
 	cur := &ScoreRequest{Prefix: prefix}
+	empty := segsCost(prefix)
+	used := empty
 	for i, d := range docs {
-		cur.Groups = append(cur.Groups, group(d))
-		if _, err := cur.Encode(); err != nil {
-			if len(cur.Groups) == 1 {
-				return nil, nil, tooLong(i)
-			}
-			cur.Groups = cur.Groups[:len(cur.Groups)-1]
-			frames = append(frames, cur)
-			cur = &ScoreRequest{Prefix: prefix, Groups: []ScoreGroup{group(d)}}
-			if _, err := cur.Encode(); err != nil {
-				return nil, nil, tooLong(i)
-			}
+		g := group(d)
+		alone, next := empty, used
+		alone.add(g.cost())
+		next.add(g.cost())
+		if !alone.fits() {
+			return nil, nil, tooLong(i)
 		}
+		if !next.fits() {
+			frames = append(frames, cur)
+			cur, next = &ScoreRequest{Prefix: prefix}, alone
+		}
+		used = next
+		cur.Groups = append(cur.Groups, g)
 		if len(cur.Groups) == 1 {
 			first = append(first, i)
 		}

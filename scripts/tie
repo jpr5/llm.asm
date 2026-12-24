@@ -200,6 +200,19 @@ def say(*a):
     print(*a, flush=True)
 
 
+def printable(s):
+    """Text of a server or of somebody's file, for one line on a terminal: nothing in it moves
+    the cursor or starts a line of its own. The same bytes as tie's printable()."""
+    s = str(s)
+    if len(s.encode("utf-8", "replace")) > 4000:
+        s = s.encode("utf-8", "replace")[:4000].decode("utf-8", "ignore") + "\u2026"
+    if s.isprintable():
+        return s
+    named = {"\a": "\\a", "\b": "\\b", "\f": "\\f", "\n": "\\n", "\r": "\\r", "\t": "\\t", "\v": "\\v", "\\": "\\\\"}
+    return "".join(named.get(c) or (c if c.isprintable() else "\\x%02x" % ord(c) if ord(c) < 128 else
+                                    "\\u%04x" % ord(c) if ord(c) < 65536 else "\\U%08x" % ord(c)) for c in s)
+
+
 def sha256_of(path, bufsize=1 << 22):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -1971,7 +1984,7 @@ def verify(a):
     if a.url:
         url = a.url.rstrip("/")
         served = http_json(url + "/v1/build", a.token)
-        result(served.get("schema") == SCHEMA, "GET /v1/build: schema %s" % served.get("schema"))
+        result(served.get("schema") == SCHEMA, "GET /v1/build: schema %s" % printable(served.get("schema")))
         if man:
             result(served == man, "the served manifest equals %s" % a.manifest)
         else:
@@ -2078,7 +2091,7 @@ def corrected(rec, new):
     return ("  this alone does not mean that the receipt or the answer was changed: release %s corrected errors of %s, and an\n"
             "  answer that hit one gives other tokens since then. Replay it on %s to be sure\n"
             "  (docs/EXACT.md, \"Corrections to 0.1\")" % (".".join(map(str, at)), rec["arithmetic"],
-                                                        "the release that made it, %s" % rec["engine"]["version"] if old[0] else "that release or a later one"))
+                                                        "the release that made it, %s" % printable(rec["engine"]["version"]) if old[0] else "that release or a later one"))
 
 
 def field(d, path):
@@ -2105,11 +2118,23 @@ def answer_parts(ans):
 
 
 def load_receipt(path):
-    """The receipt, and what the answer says when the file is the whole answer."""
-    d = json.load(sys.stdin if path == "-" else open(path, encoding="utf-8"))
-    parts = answer_parts(d)
-    if isinstance(d, dict) and "spec" not in d and isinstance(d.get("receipt"), dict):
-        d = d["receipt"]
+    """The receipt, what the answer says when the file is the whole answer, and
+    whether the file is an answer (or a part of one) with nothing in it to compare."""
+    def once(pairs):                    # programs differ on which of two they show
+        seen = set()
+        for k, _ in pairs:
+            if k in seen:
+                raise Refused("%s: %s is there twice" % (path, json.dumps(k)))
+            seen.add(k)
+        return dict(pairs)
+    d = json.load(sys.stdin if path == "-" else open(path, encoding="utf-8"), object_pairs_hook=once)
+    parts, in_answer = answer_parts(d), False
+    if isinstance(d, dict) and "spec" not in d:
+        for k in d:                     # Go's programs read "Choices" as choices, and would show that
+            if k != "choices" and k.casefold() == "choices":
+                raise Refused("%s: the answer is under %s, and not under choices" % (path, json.dumps(k)))
+        if isinstance(d.get("receipt"), dict):
+            d, in_answer = d["receipt"], True
     if not isinstance(d, dict) or "spec" not in d:
         raise Refused("%s holds no receipt" % path)
     if d["spec"] != RECEIPT_SPEC:
@@ -2117,7 +2142,7 @@ def load_receipt(path):
     for f in RECEIPT_FIELDS:
         if f not in RECEIPT_MAY_LACK and field(d, f) is None:
             raise Refused("%s: the receipt has no %s" % (path, f))
-    return d, parts
+    return d, parts, in_answer and not parts
 
 
 def replay_body(raw, rec):
@@ -2149,6 +2174,7 @@ def local_server(a):
         k.bind(("127.0.0.1", 0))
         addr = "127.0.0.1:%d" % k.getsockname()[1]
     env = {k: v for k, v in os.environ.items() if k not in ("API_KEY", "API_KEY_FILE", "ENGINE_ARGS", "PLE_PATH")}
+    env["NO_API_KEY"] = "1"                     # ours alone, on a loopback port, for one request
     p = subprocess.Popen([server, "-listen", addr, "-engine", a.engine, "-model", a.model, "-exact",
                           "-engine-args", "--exact --kv " + a.kv] + (["-ple", a.ple] if a.ple else []), env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     url = "http://" + addr
@@ -2166,11 +2192,11 @@ def replay(a):
         raise Refused("--engine and --server start a server here, --url asks one that runs: give one of them")
     if a.server and not a.engine:
         raise Refused("--server needs --engine")
-    rec, parts = load_receipt(a.receipt)
+    rec, parts, no_words = load_receipt(a.receipt)
     raw = open(a.request, "rb").read()
     got = hashlib.sha256(raw).hexdigest()
     if got != field(rec, "input.sha256"):
-        say("NO MATCH: input.sha256: the receipt has %s, %s has %s" % (field(rec, "input.sha256"), a.request, got))
+        say("NO MATCH: input.sha256: the receipt has %s, %s has %s" % (printable(field(rec, "input.sha256")), a.request, got))
         say("  not the request the receipt was made for (it must be the body as sent, byte for byte)")
         return 1
     # the files at hand: with --url, what the server says of its own proves nothing about them
@@ -2181,7 +2207,7 @@ def replay(a):
             raise Refused("%s not found" % k)
         got = sha256_of(k)
         if got != field(rec, f):
-            say("NO MATCH: %s: the receipt has %s, %s has %s" % (f, field(rec, f) or "none", k, got))
+            say("NO MATCH: %s: the receipt has %s, %s has %s" % (f, printable(field(rec, f) or "none"), k, got))
             say("  not the file the receipt was made with")
             return 1
     proc = None
@@ -2195,7 +2221,7 @@ def replay(a):
         try:
             ans = http_json(url.rstrip("/") + "/v1/chat/completions", a.token, replay_body(raw, rec), timeout=3600)
         except urllib.error.HTTPError as e:
-            raise Refused("the server refused the replay (%d): %s" % (e.code, e.read().decode("utf-8", "replace").strip()))
+            raise Refused("the server refused the replay (%d): %s" % (e.code, printable(e.read().decode("utf-8", "replace").strip())))
         except OSError as e:
             raise Refused("%s: %s" % (url, e))
     finally:
@@ -2229,10 +2255,13 @@ def replay(a):
         have, want = dict(parts), dict(answer_parts(ans))
         f = next((k for k in sorted(set(have) | set(want), key=lambda k: (k != "text", k)) if k not in have or k not in want or have[k] != want[k]),
                  "answer")              # a name that is there twice
+        f = printable(f)
         say("NO MATCH: %s: the replay's tokens are the receipt's, but its %s is not the one in %s" % (f, f, a.receipt))
         say("  the receipt holds the tokens' fingerprint, not the text: the answer was changed after it was made")
         return 1
     say("MATCH: %d output tokens, sha256 %s%s" % (rec["output"]["tokens"], rec["output"]["sha256"], ", and the same text" if parts else ""))
+    if no_words:
+        say("  note: only the tokens were compared: there is no text in %s" % a.receipt)
     asked, s = json.loads(raw), rec["settings"]
     for k, have in (("temperature", s["temperature"]), ("top_p", s["top_p"]), ("seed", s["seed"]), ("max_tokens", s["max_tokens"]),
                     ("max_completion_tokens", s["max_tokens"]), ("think", s["thinking"]), ("prompt_date", s.get("prompt_date"))):

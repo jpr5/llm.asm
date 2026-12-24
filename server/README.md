@@ -13,8 +13,9 @@ worker protocol, specified in [aarch64/DESIGN.md](../aarch64/DESIGN.md),
 make server                     # build/server/server, build/server/server-linux-{arm64,amd64}
 make test-server                # go vet, unit tests, integration test with the A64 engine
 make test-server-x86            # the same with the x86 engine (x86-64 host)
-build/server/server -engine build/a64/asm-llm -model models/qwen3-0.6b-q8_0.asmbin -threads 8
-build/server/server -engine build/asm-llm -model models/qwen3-0.6b-q8_0.asmbin -threads 8   # x86-64
+export NO_API_KEY=1             # for a try on this machine; otherwise API_KEY, see Bearer token
+build/server/server -listen 127.0.0.1:8080 -engine build/a64/asm-llm -model models/qwen3-0.6b-q8_0.asmbin -threads 8
+build/server/server -listen 127.0.0.1:8080 -engine build/asm-llm -model models/qwen3-0.6b-q8_0.asmbin -threads 8   # x86-64
 ```
 
 The engine of the other architecture can run under qemu for testing:
@@ -366,7 +367,7 @@ formulas are computed in this server.
 # base model files from Hugging Face (Qwen/Qwen3.5-0.8B-Base), Kev checkpoint from the Kev 1.0 release (kev-0.8b.tar.gz)
 python3 scripts/export_weights.py --model-dir models/qwen3.5-0.8b-base --kev models/kev-0.8b \
         --out models/kev-0.8b.asmbin          # also writes models/kev-0.8b.asmbin.kev (the head)
-build/server/server -engine build/a64/asm-llm -model models/kev-0.8b.asmbin -kev-head models/kev-0.8b.asmbin.kev \
+NO_API_KEY=1 build/server/server -listen 127.0.0.1:8080 -engine build/a64/asm-llm -model models/kev-0.8b.asmbin -kev-head models/kev-0.8b.asmbin.kev \
         -model-name kev-0.8b -threads 8
 ```
 
@@ -837,6 +838,7 @@ Every flag has an environment variable; the flag wins.
 | `-startup-timeout` | `ENGINE_STARTUP_TIMEOUT` | 2m and the model's bytes at 50 MB/s | time for an engine to load its model (with a Qwen4 model, the PLE table counts too; a draft model's engine has its own); one that takes longer is killed and started again. 22 GB: 9m20s. A value given here is used as it is |
 | `-cancel-timeout` | `ENGINE_CANCEL_TIMEOUT` | 10s | cancel acknowledgement |
 | `-max-body` | `MAX_BODY_BYTES` | 1048576 | request body limit (413) |
+| `-max-connections` | `MAX_CONNECTIONS` | 2048 | open connections; one more takes the place of the one that has waited longest without a request in work |
 | `-max-pending` | `MAX_PENDING` | 0 | requests whose bodies are read and parsed at once, before the queue; more get 503 (0: workers × `SLOTS` + `QUEUE_SIZE`) |
 | `-max-messages` | `MAX_MESSAGES` | 256 | messages per request |
 | `-default-max-tokens` | `DEFAULT_MAX_TOKENS` | 512 | |
@@ -851,6 +853,7 @@ Every flag has an environment variable; the flag wins.
 | `-kev-head` | `KEV_HEAD` | empty | head file of a Kev decision model (`MODEL.asmbin.kev`, written by the exporter's `--kev`); enables `POST /v1/systemone` |
 | `-api-key` | `API_KEY` | empty | bearer token, see [Bearer token](#bearer-token) |
 | `-api-key-file` | `API_KEY_FILE` | empty | file with the token; not together with `-api-key` / `API_KEY` |
+| `-no-api-key` | `NO_API_KEY` | off | run without a token on purpose (`1`). Without this, a token or a client CA the server does not start |
 | `-healthcheck` | | | probe `/readyz` on the listen port (over HTTPS when TLS is on), exit 0 or 1 |
 | | `MODEL_URL` | empty | download the model file to `MODEL_PATH` on first start, see [Model file downloaded at start](#model-file-downloaded-at-start) |
 | | `MODEL_SHA256` | empty | the sha256 the downloaded (or present) file must have; needed with `MODEL_URL` |
@@ -934,9 +937,10 @@ speaks HTTPS on the listen address, and a plain HTTP request gets 400;
 with only one of them it does not start. Only Go's `crypto/tls` is used.
 
 ```bash
+export API_KEY=$(openssl rand -hex 32)
 build/server/server -engine build/a64/asm-llm -model models/qwen3-0.6b-q8_0.asmbin \
     -listen :8443 -tls-cert /etc/asm-llm/tls.crt -tls-key /etc/asm-llm/tls.key
-curl --cacert ca.pem https://HOST:8443/v1/models
+curl --cacert ca.pem -H "Authorization: Bearer $API_KEY" https://HOST:8443/v1/models
 ```
 
 - Protocol: TLS 1.2 or later (1.3 when the client has it), Go's default
@@ -988,7 +992,8 @@ Engine stderr lines are logged as warnings.
 
 ## Bearer token
 
-Off by default. With `API_KEY` (or `-api-key`) set, every request needs
+The server starts only with a token, with `TLS_CLIENT_CA`, or with
+`NO_API_KEY=1`. With `API_KEY` (or `-api-key`) set, every request needs
 `Authorization: Bearer <token>`, except `GET /healthz` and `GET /readyz`;
 `/metrics` and unknown paths need it too. Otherwise the answer is 401 with
 `WWW-Authenticate: Bearer` and the error code `invalid_api_key`, as in the
@@ -1003,7 +1008,13 @@ curl -H "Authorization: Bearer $(cat /run/secrets/asm-llm-key)" localhost:8080/v
 - `API_KEY_FILE` (or `-api-key-file`) names a file whose first line is the
   token. Giving a token and a file is an error at start, as is an empty or
   unreadable file or a token with blanks. The file is read once, at start.
-  A flag is visible in the process list; prefer the variable or the file.
+- `NO_API_KEY=1` (or `-no-api-key`) runs without a token on purpose: everyone
+  who reaches the port can use the server. For a try on your own machine,
+  listen on `127.0.0.1` with it. With a token beside it the server does not
+  start.
+- `API_KEY` or `API_KEY_FILE` given but empty is an error at start: a secret
+  that did not arrive must not open the server.
+- A flag is visible in the process list; prefer the variable or the file.
 - The token is compared in constant time and is never logged.
 - It works over plain HTTP and over TLS. Over plain HTTP the token crosses
   the network in clear text: the server logs one warning at start when a

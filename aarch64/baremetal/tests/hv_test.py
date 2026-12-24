@@ -238,6 +238,9 @@ class Host:
         self.ic = Shutdown(self)
         self.seen = []                  # channel message types from the guest, in order
         self.offers += opt.get("more_offers", [])
+        if "relids" in opt:             # {the usual number: another}
+            for o in self.offers:
+                o["relid"] = opt["relids"].get(o["relid"], o["relid"])
         self.rescinded = set()          # relids taken back, not yet released by the guest
         self.released = []
 
@@ -376,8 +379,8 @@ class Host:
         relids = []
         if conn == 2:                   # shared connection: the interrupt page says which channels
             check(self.int_page is not None, "signal on the shared connection without an interrupt page")
-            bits = int.from_bytes(self.mem.rd(self.int_page + 2048, 64), "little")
-            self.mem.wr(self.int_page + 2048, bytes(64))
+            bits = int.from_bytes(self.mem.rd(self.int_page + 2048, 2048), "little")
+            self.mem.wr(self.int_page + 2048, bytes(2048))
             relids = [r for r in self.channels if bits >> r & 1]
             check(relids, "signal on the shared connection with no channel bit set")
         else:
@@ -499,7 +502,7 @@ class Host:
         self.message(self.offer_msg(o))
 
     def offer_msg(self, o):
-        return struct.pack("<II16s16sQQHH120sHHIBBHI", 1, 0, o["guid"], bytes([o["relid"]]) * 16, 0, 0, 0, 0,
+        return struct.pack("<II16s16sQQHH120sHHIBBHI", 1, 0, o["guid"], bytes([o["relid"] & 0xFF]) * 16, 0, 0, 0, 0,
                            bytes(120), o["sub"], 0, o["relid"], 0, 0, o.get("dedicated", 1), o["conn"])
 
     def gpadl_done(self, handle):
@@ -1016,6 +1019,34 @@ def run_mode(args, name, opt):
         g.close()
 
 
+def run_relid(args, name, opt):
+    """The host gives its channels numbers of its choice. One that has no bit in the
+    interrupt page is not used: with the shared event connection the guest
+    would set a bit in other memory of its own."""
+    try:
+        for relid in (16383, 16384, 0x20000, 0x100000, 0x7FFFFFFF, 0xFFFFFFFF):
+            fits = relid < 2048 * 8
+            for usual, what in ((10, "network"), (3, "shutdown")):
+                o = dict(opt, relids={usual: relid})
+                if not args.tdx:
+                    o["maxver"] = 0x40000       # channels without an interrupt of their own
+                g = Guest(args, o)
+                try:
+                    r = g.probe()[0] if usual == 10 else g.cmd(4)[0]
+                    check((r == 0) == fits and (relid in g.host.channels) == fits,
+                          "%s channel %#x: result %d, channels open %s" % (what, relid, r, sorted(g.host.channels)))
+                    if fits and usual == 10:
+                        check(g.tx(bytes(range(64))) == 0 and len(g.host.nic.tx) == 1, "a frame on channel %d" % relid)
+                    g.cmd(0)
+                finally:
+                    g.close()
+        print("ok   %-7s channel numbers past the interrupt page are not used" % name)
+        return True
+    except Failure as e:
+        print("FAIL %-7s %s" % (name, e))
+        return False
+
+
 CVM_MODES = {
     # two channels of the shutdown type: both opened, the stop comes on the second
     "multi": {"power": 1, "more_offers": [dict(guid=SHUTDOWN_GUID, relid=4, conn=0x2004, sub=0)]},
@@ -1240,6 +1271,7 @@ def main():
     ap.add_argument("--fuzz-iters", type=int, default=4000, help="fuzz mode: inputs written")
     args = ap.parse_args()
     modes = dict(X86_MODES if args.arch == "x86" else MODES)
+    modes["relid"] = {}
     modes["fuzz"] = {"power": 1}
     if args.cvm or args.tdx:
         modes.update(CVM_MODES)
@@ -1248,7 +1280,7 @@ def main():
         modes = {k: dict(v, tdx=1) for k, v in modes.items()}
     ok = True
     for name in args.mode or list(modes):
-        run = run_fuzz if name == "fuzz" else run_cvm if name in CVM_MODES else run_mode
+        run = run_fuzz if name == "fuzz" else run_relid if name == "relid" else run_cvm if name in CVM_MODES else run_mode
         ok &= run(args, name, modes[name])
     sys.exit(0 if ok else 1)
 

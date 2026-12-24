@@ -334,6 +334,50 @@ func segmentSize(s Segment) int {
 	return 8 + len(s.Text)
 }
 
+// frameCost is what groups take of one SCORE or POINT frame's limits. The
+// routes that pack many inputs add it up, one input at a time: encoding the
+// whole frame again for each would take time in the square of their number.
+type frameCost struct{ marks, segs, bytes int }
+
+func (c *frameCost) add(o frameCost) {
+	c.marks, c.segs, c.bytes = c.marks+o.marks, c.segs+o.segs, c.bytes+o.bytes
+}
+
+// fits: a frame of this cost is one that Encode accepts.
+func (c frameCost) fits() bool {
+	return c.marks <= maxMarks && c.segs <= maxSegments && 16+c.bytes <= maxRequestPayload
+}
+
+func segsCost(segs []Segment) frameCost {
+	c := frameCost{segs: len(segs)}
+	for _, s := range segs {
+		c.bytes += segmentSize(s)
+	}
+	return c
+}
+
+var markerCost = frameCost{marks: 1, segs: 1, bytes: segmentSize(Segment{Kind: segGroup})}
+
+func (g ScoreGroup) cost() frameCost {
+	c := markerCost
+	c.add(segsCost(g.Own))
+	for _, cand := range g.Cands {
+		c.add(markerCost)
+		c.add(segsCost(cand))
+	}
+	return c
+}
+
+// pointCost: the cost of one group of a POINT request
+func pointCost(parts [][]Segment) frameCost {
+	c := markerCost
+	for _, p := range parts {
+		c.add(segsCost(p))
+		c.add(markerCost)
+	}
+	return c
+}
+
 // Encode returns the complete SCORE frame: {u32 flags, u32 n_segments, u64
 // 0}, the prefix segments, then per group a GROUP marker, its segments, and
 // per candidate a CAND marker and its segments.

@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"os"
 	"slices"
 	"sort"
 	"strconv"
@@ -37,6 +38,7 @@ type Server struct {
 	build    []byte        // build manifest (-build-manifest); nil: GET /v1/build answers 404
 	pending  chan struct{} // places for requests being read and parsed (admit.go)
 	receipts *receiptFacts // what every receipt says about this server (receipt.go)
+	evidence turns         // whose turn it is for evidence (auth.go)
 	att      *attDevice    // TPM measurements and keys (-attest); nil: GET /v1/attestation answers 404
 }
 
@@ -46,7 +48,7 @@ func NewServer(cfg Config, eng Engine, log *slog.Logger) *Server {
 		slots = p.Slots()
 	}
 	s := &Server{cfg: cfg, eng: eng, queue: NewQueueSlots(cfg.QueueSize, slots), metrics: NewMetrics(), log: log, started: time.Now(),
-		pending: make(chan struct{}, pendingLimit(cfg)), receipts: newReceiptFacts(cfg)}
+		pending: make(chan struct{}, pendingLimit(cfg)), receipts: newReceiptFacts(cfg), evidence: newTurns(evidenceWaiting)}
 	if c, ok := eng.(interface{ Capacity() int }); ok {
 		s.queue.capacity = c.Capacity
 	}
@@ -244,6 +246,7 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t0 := time.Now()
 		sw := &statusWriter{ResponseWriter: w, timeout: s.cfg.WriteTimeout}
+		defer working(r)()
 		info := &logInfo{}
 		r = r.WithContext(context.WithValue(r.Context(), ctxKey{}, info))
 		defer func() {
@@ -845,6 +848,10 @@ func (s *Server) decodeRaw(w http.ResponseWriter, r *http.Request, v any) ([]byt
 				fmt.Sprintf("request body exceeds %d bytes", s.cfg.MaxBodyBytes)})
 			return nil, false
 		}
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			s.fail(w, r, errBodyTooSlow)
+			return nil, false
+		}
 		s.fail(w, r, badRequest("", "invalid_json", "invalid JSON body: %v", err))
 		return nil, false
 	}
@@ -924,9 +931,11 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, e := s.parseChat(&req)
+	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.RequestTimeout)
+	defer cancel()
 	if e == nil && req.Receipt != nil && *req.Receipt {
 		if e = s.receiptMode(); e == nil {
-			p.receipt, e = s.startReceipt(raw, p)
+			p.receipt, e = s.startReceipt(ctx, func() { admitted(r) }, raw, p)
 		}
 	}
 	if e != nil {
@@ -935,8 +944,6 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	info.stream = p.stream
 
-	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.RequestTimeout)
-	defer cancel()
 	release := s.acquire(ctx, w, r, info)
 	if release == nil {
 		return

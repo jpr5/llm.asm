@@ -288,6 +288,16 @@ def main():
             print("FAIL ena %s: %s" % (mode, e))
             sys.stderr.write(r.stderr.decode("latin1")[-1500:])
             fails += 1
+    # a card that makes its completion queues longer than their memory, or of a
+    # length no ring index fits, is not used. 128 is what was asked for on the receive side
+    # and half of the longest one on the other
+    for depth in (0, 3, 33, 100, 129, 4096, 32768, 65535, 128):
+        r = subprocess.run(shlex.split(args.run) + [args.bin, "depth%d" % depth], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        first = [struct.unpack("<II", d) for k, d in records(r.stdout) if k == RESULT][:1]
+        want = 0 if depth == 128 else 1
+        ok = first == [(1, want)]
+        print("%s ena depth%-5d ena_start %s" % ("ok  " if ok else "FAIL", depth, first))
+        fails += not ok
     sys.exit(1 if fails else 0)
 
 

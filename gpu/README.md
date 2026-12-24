@@ -374,11 +374,12 @@ toolkit, one GPU:
 
 ```sh
 V=$(basename "$(curl -sLo /dev/null -w '%{url_effective}' https://github.com/jpr5/llm.asm/releases/latest)")   # newest release
+export API_KEY=$(openssl rand -hex 32)                         # the bearer token; Docker passes nothing if it isn't set
 docker run -d --name tie --gpus all -p 8080:8080 -e API_KEY ghcr.io/jpr5/tie:gpu-qwen3-4b-q4_k_m-$V
 ```
 
-The same command runs on each NVIDIA card of the table.  `API_KEY`, set in your
-shell, is the bearer token.  For another model, build the image:
+The same command runs on each NVIDIA card of the table.  `API_KEY` is the bearer
+token, which every request needs.  For another model, build the image:
 
 `WEIGHTS=MODEL.gguf MODEL_NAME=NAME sh scripts/gpu/container.sh nvidia-linux
 IMAGE` makes it, on x86-64 Linux with nasm, binutils, make, python3 and Docker;

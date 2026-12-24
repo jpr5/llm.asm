@@ -306,6 +306,8 @@ virtio_net_tx:
         ldrh    w11, [x9, #2]
         cmp     w11, w10, uxth
         b.eq    3f
+        cmp     x14, #QSIZE                     // all are free: the device counts too many
+        b.hs    3f
         and     x12, x10, #QSIZE - 1
         add     x12, x9, x12, lsl #3
         ldr     w12, [x12, #4]

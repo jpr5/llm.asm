@@ -315,3 +315,101 @@ func TestAttestOpen(t *testing.T) {
 		}
 	}
 }
+
+// A switch set to neither yes nor no stops the start, too.
+func TestSwitchesAreClear(t *testing.T) {
+	for _, name := range []string{"TIE_EXACT", "TIE_ATTEST", "ATTEST_OPEN", "NO_API_KEY", "DRAFT_ADAPT", "TIE_RECEIPTS"} {
+		t.Setenv(name, "")
+	}
+	for _, name := range []string{"TIE_EXACT", "TIE_ATTEST", "ATTEST_OPEN", "NO_API_KEY", "DRAFT_ADAPT", "TIE_RECEIPTS"} {
+		for _, v := range []string{"y", "enabled", "2", "1;"} {
+			os.Setenv(name, v)
+			if _, _, err := parseConfig(nil, io.Discard); err == nil || !strings.HasPrefix(err.Error(), name+"=") {
+				t.Errorf("%s=%s: %v", name, v, err)
+			}
+		}
+		for _, v := range []string{"", " ", "0", "No", "off"} {
+			os.Setenv(name, v)
+			if _, _, err := parseConfig(nil, io.Discard); err != nil {
+				t.Errorf("%s=%s: %v", name, v, err)
+			}
+		}
+	}
+	os.Setenv("TIE_EXACT", "Yes")
+	if c, _, err := parseConfig(nil, io.Discard); err != nil || !c.Exact {
+		t.Error("TIE_EXACT=Yes: ", err)
+	}
+}
+
+// A protection that is given but empty (a secret that did not arrive) stops the
+// start and says how to go on; it never means "off".
+func TestEmptyProtectionRefused(t *testing.T) {
+	names := map[string]string{"API_KEY": "-api-key", "API_KEY_FILE": "-api-key-file", "TLS_CERT": "-tls-cert",
+		"TLS_KEY": "-tls-key", "TLS_CLIENT_CA": "-tls-client-ca", "ATTEST_MACHINE_SECRET_FILE": "-attest-machine-secret-file"}
+	for _, name := range []string{"API_KEY", "API_KEY_FILE", "TLS_CERT", "TLS_KEY", "TLS_CLIENT_CA", "ATTEST_MACHINE_SECRET_FILE", "NO_API_KEY", "LISTEN"} {
+		t.Setenv(name, "")
+		os.Unsetenv(name)
+	}
+	c, _, err := parseConfig(nil, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// nothing set: no start, on loopback neither, and both ways on are there to copy
+	for _, listen := range []string{c.Listen, "127.0.0.1:8080", "localhost:1"} {
+		c.Listen = listen
+		err := protected(c)
+		if err == nil {
+			t.Fatal("a server open to everyone starts on", listen)
+		}
+		for _, line := range []string{"export API_KEY=$(openssl rand -hex 32)", "export NO_API_KEY=1"} {
+			if !strings.Contains(err.Error(), line) {
+				t.Errorf("the message has no %q: %v", line, err)
+			}
+		}
+	}
+	for _, args := range [][]string{{"-api-key", testKey}, {"-no-api-key"}, {"-tls-cert", "a", "-tls-key", "b", "-tls-client-ca", "c"}} {
+		if c, _, err := parseConfig(args, io.Discard); err != nil || protected(c) != nil {
+			t.Error(args, err, protected(c))
+		}
+	}
+	// TLS alone keeps the token off the wire, not the strangers out
+	if c, _, err := parseConfig([]string{"-tls-cert", "a", "-tls-key", "b"}, io.Discard); err != nil || protected(c) == nil {
+		t.Error("TLS without a token or a client CA starts: ", err)
+	}
+	for name, flag := range names {
+		if _, _, err := parseConfig([]string{flag, ""}, io.Discard); err == nil || !strings.HasPrefix(err.Error(), flag+" is given but empty") {
+			t.Errorf("%s \"\": %v", flag, err)
+		}
+		for _, v := range []string{"", " "} {
+			if v != "" && name != "API_KEY" {
+				continue // a path of blanks is a file that is not there
+			}
+			os.Setenv(name, v)
+			_, _, err := parseConfig(nil, io.Discard)
+			if err == nil || v == "" && !strings.HasPrefix(err.Error(), name+" is given but empty") {
+				t.Errorf("%s=%q: %v", name, v, err)
+			}
+			if v == "" && strings.HasPrefix(name, "API_KEY") != strings.Contains(err.Error(), "NO_API_KEY=1") {
+				t.Errorf("%s: how to go on: %v", name, err)
+			}
+		}
+		os.Unsetenv(name)
+	}
+	// without a token on purpose, also where the variable is always there
+	os.Setenv("API_KEY", "")
+	os.Setenv("NO_API_KEY", "1")
+	if c, _, err := parseConfig(nil, io.Discard); err != nil || c.APIKey != "" || protected(c) != nil {
+		t.Error("NO_API_KEY=1: ", err)
+	}
+	if _, _, err := parseConfig([]string{"-api-key", testKey}, io.Discard); err == nil {
+		t.Error("NO_API_KEY=1 with a token accepted")
+	}
+	os.Setenv("NO_API_KEY", "maybe") // not understood: not a yes
+	if _, _, err := parseConfig(nil, io.Discard); err == nil {
+		t.Error("NO_API_KEY=maybe opened the server")
+	}
+	os.Unsetenv("NO_API_KEY")
+	if c, _, err := parseConfig([]string{"-api-key", testKey}, io.Discard); err != nil || c.APIKey != testKey {
+		t.Error("a flag with a value over an empty variable: ", err)
+	}
+}

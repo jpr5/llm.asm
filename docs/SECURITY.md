@@ -5,7 +5,8 @@ so that the second list does not matter. The image has been externally
 audited for security hardening by an independent security firm; the
 findings and fixes are listed below. It keeps being audited as it
 changes; what the audit has covered so far is in the
-[Audit record](#audit-record).
+[Audit record](#audit-record). Every place where something from outside
+comes in, with the test that attacks it, is in [ATTACK-SURFACE.md](ATTACK-SURFACE.md).
 
 This page is about the bare-metal image and the container on CPUs. What a
 GPU adds is in [GPU images](#gpu-images).
@@ -21,8 +22,15 @@ Assumed of an attacker:
 - control of prompts: lengths, encodings, token ids near the limits, large
   `max_tokens`, many requests at once, clients that read or write slowly.
 
-Trusted: the cloud host and hypervisor (and so the values the network
-card's device side supplies), the cloud's instance metadata service (the
+On a confidential VM (Intel TDX, AMD SEV-SNP) the cloud's host is an
+attacker too: what it supplies there, the network card's queues, VMBus
+messages, ACPI tables, the time and the metadata service's answers, must not
+change the image's memory. It can always stop the machine, and it sees
+what isn't encrypted. Tests: `make test-hyperv-cvm-x86`, `test-hyperv-tdx-x86`,
+`test-gvnic-x86`, `test-nic-attack-x86`.
+
+Trusted everywhere else: the cloud host and hypervisor (and so the values the
+network card's device side supplies), the cloud's instance metadata service (the
 image takes its token from the user data it serves), the boot volume with
 `LLM.CFG`, and the model file's integrity. A model file that is truncated or damaged must be refused
 with an error line; it is not treated as an attacker's input beyond that.
@@ -156,10 +164,18 @@ Bare-metal image (`aarch64/baremetal/platform/`):
 
 Container (`server/`):
 
-- Limits: 10 s for request headers, 60 s for the request, 64 kB of
+- Limits: 10 s for request headers, 60 s for the request, and a body that
+  must keep coming (10 s, then 64 kB a second); 64 kB of
   headers, `MAX_BODY_BYTES` (1 MB) of body, `MAX_MESSAGES`, `QUEUE_SIZE`
   waiting requests (503 beyond), `REQUEST_TIMEOUT` per request,
   `WRITE_TIMEOUT` per write to the client.
+- Connections: `MAX_CONNECTIONS` (2048) open at once. One more takes the
+  place of the one that has waited longest without a request in work, so a client that
+  opens connections and leaves them takes neither the memory nor the last
+  place. Test: `TestConnectionFlood`.
+- Slow work for one client: evidence is made one at a time and four more
+  requests may wait; the first receipt, which reads the whole model file, is waited
+  for by four requests that hold no admission place. More get 503.
 - Admission before decoding: bodies are read and parsed only by
   `MAX_PENDING` requests at once (503 beyond, body unread), and a body's
   nesting, number of objects, values and array elements are checked
@@ -167,6 +183,11 @@ Container (`server/`):
   that would decode into large structures cannot exhaust memory. The Go
   heap gets a soft limit from the container's memory limit unless
   `GOMEMLIMIT` is set. Test: `TestPreAdmissionMemoryBounded`.
+- Settings: `API_KEY`, `API_KEY_FILE`, `TLS_CERT`, `TLS_KEY` or
+  `TLS_CLIENT_CA` given but empty (a secret that did not arrive) stops the start; it
+  never means "without". With no token and no client CA at all the server
+  does not start either, on any address, unless `NO_API_KEY=1` says that
+  this is meant. Test: `TestEmptyProtectionRefused`.
 - Token compared as SHA-256 digests in constant time, never logged; with
   `API_KEY` set everything but `GET /healthz` and `GET /readyz` needs it,
   `/metrics` included. Logs carry method, path, status, sizes and token
@@ -323,8 +344,10 @@ What this page says of those holds for them. A GPU adds:
 - **A model over 4,000 MiB** is stored in parts on the bare-metal disk, and
   the model check covers all of them. In the images up to v0.8.3 it covers
   the first part only.
-- **No attestation yet.** Attestation covers the CPU forms, so a GPU's
-  [receipts](RECEIPTS.md) are unsigned.
+- **Attestation** covers one GPU form, the no-OS GPU image on AWS, with
+  NitroTPM: AWS vouches for the image, and nobody for the card
+  ([ATTESTATION.md](ATTESTATION.md#on-awss-gpu-instances)). The GPU
+  container has none, so its [receipts](RECEIPTS.md) are unsigned.
 
 ## Deploying it
 
@@ -395,3 +418,29 @@ receipts.
 | DHCP answers taken by transaction id alone; any ARP reply for the next hop | `platform/net.s`, `metadata.s` | fixed (`chaddr`, server identifier, outstanding request) |
 | a layer-2 neighbour answering first | image | open: layer-2 attacker only |
 | a model file damaged inside its tokenizer tables loaded, then crashed the engine or hung it at the first prompt | `shared/transformer.asm`, `aarch64/loader.s` | fixed |
+
+Our own second review, begun on December 23, 2026, looks for the same kinds
+of holes in everything that came in after the audit, and in the places the audit
+didn't cover:
+
+| finding | where | status |
+|---|---|---|
+| `API_KEY=` with an empty value (a secret that did not arrive) served everyone; an empty `TLS_CLIENT_CA` asked nobody for a certificate (releases up to v0.8.6) | `server/main.go` | fixed (the server does not start) |
+| a server given no token at all served everyone who reached the port, by default (releases up to v0.8.6) | `server/auth.go` | fixed (it starts only with a token, a client CA or `NO_API_KEY=1`) |
+| `TIE_EXACT=y`, `TIE_ATTEST=enabled` and the like meant no, without a word | `server/promptmode.go` | fixed (neither yes nor no stops the start) |
+| any number of connections, each with its memory, for a client that opens them and sends nothing | `server/connlimit.go` | fixed (`MAX_CONNECTIONS`, the longest waiting one goes) |
+| the first request for a receipt reads the whole model file; requests that waited for that held the admission places of everyone, with no time limit | `server/receipt.go` | fixed |
+| one client could queue any number of requests for evidence, up to seconds each on Azure, and they were worked off after it had gone | `server/attest.go`, `auth.go` | fixed (one at a time, four wait) |
+| bodies sent a byte at a time held all admission places for 60 s | `server/admit.go` | fixed (10 s, then 64 kB a second); a client with the token can still take every place, as every slot |
+| `/v1/embeddings` and `/v1/rerank` encoded a request's whole frame again for each input before it had a place in the queue (0.4 s for 1 MB) | `server/embeddings.go`, `rerank.go` | fixed |
+| a signed `MODEL_URL` was logged with its signature | `server/fetch.go` | fixed |
+| `/v1/rerank` of the images: a document that isn't valid JSON inside (`{"text":"a"x,"b","b",...}`) was counted as one and read as many, up to 270,000 where 2,048 have room, over other connections' memory and beyond (v0.7.2 to v0.8.6; needs the token where one is set). Test: `make test-vec-attack-x86`, `-a64` | `platform/vec.asm`, `vec.s` | fixed (such a body is refused, and the list has a limit of its own) |
+| the same route with `"return_documents": true`: 1 MB of `<` becomes 6 MB in the answer, written into 4 MB (the same versions). Test: the same | `platform/vec.asm`, `vec.s` | fixed (413 `answer_too_large`) |
+| a Hyper-V host that gave a channel a number past the interrupt page had the image set a bit in its own memory, up to 512 MB on. On an Azure confidential VM the host must not be able to change that memory (an image you build; none is published) | `platform/vmbus.asm`, `vmbus.s` | fixed (such a channel is not used) |
+| the image for confidential VMs, on Azure, also looked for PCI network cards, and their drivers write to the addresses that the card names, which there would be the host's word | `platform/nic.asm` | fixed (it asks for Azure's own card only) |
+| the same image, on Azure, took the addresses of a clock, the serial port and PCI's configuration from ACPI tables, and writes there. Whether the host can change those tables on Azure we don't know. Test: `make test-nic-attack-x86` | `platform/acpi.asm` | fixed (not used on any confidential VM; Google Cloud's TDX already had this) |
+| the same image let the user data, the host's word there, turn its memory protection off. Test: the same | `platform/metadata.asm` | fixed (only `LLM.CFG` can, and it's measured) |
+| `tie replay` said MATCH for an answer whose text it hadn't compared: under `Choices`, or given twice, with another text in the one that some programs show | `server/cmd/tie/replay.go`, `scripts/tie` | fixed (such a file is refused, and an answer without a text gets a note) |
+| `scripts/tie replay` and `verify --url` printed a server's or a file's text as it came, so it could rewrite the lines above it on a terminal | `scripts/tie` | fixed (as in `tie`) |
+| three release jobs that sign what they build took Go's build cache from other workflow runs, whose actions are named by tag, not by hash | `.github/workflows/release.yml` | fixed (no cache there, and no checkout but the site's keeps its token) |
+| an ENA card that made a completion queue longer than asked for, or a virtio card that counted more sent frames than there are buffers, had the driver read or write past its memory | `platform/ena.*`, `virtio_net.*` | fixed; these hosts are trusted |

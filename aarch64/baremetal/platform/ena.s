@@ -811,7 +811,9 @@ ena_start:
 // ena_create_cq(w0 = entry size in 32-bit words, x1 = memory, w2 = entries)
 //   -> x0 = completion or 0.  [admin] ena_admin_aq_create_cq_cmd:
 //   +4 cq_caps_1 (bit 5: interrupt mode), +5 cq_caps_2 (entry size in words),
-//   +6 u16 cq_depth, +8 u32 msix_vector, +12 cq_ba
+//   +6 u16 cq_depth, +8 u32 msix_vector, +12 cq_ba.  The answer's +10 is the
+//   depth the card uses: a power of two and no more than asked for, or the ring
+//   would run past its memory.
 ena_create_cq:
         stp     x29, x30, [sp, #-48]!
         mov     x29, sp
@@ -829,7 +831,17 @@ ena_create_cq:
         str     w9, [x0, #8]
         str     x21, [x0, #12]
         bl      ena_cmd_run
-        ldp     x20, x21, [sp, #16]
+        cbz     x0, 2f
+        ldrh    w1, [x0, #10]
+        sub     w9, w1, #1
+        cmp     w9, w22                         // (0 is refused here too)
+        b.hs    1f
+        tst     w9, w1
+        b.eq    2f
+1:      ADRL    x0, s_depth
+        bl      ena_say
+        mov     x0, #0
+2:      ldp     x20, x21, [sp, #16]
         ldr     x22, [sp, #32]
         ldp     x29, x30, [sp], #48
         ret
@@ -1131,6 +1143,7 @@ s_mem:          .asciz "memory BAR (LLQ)"
 s_nobar:        .asciz "FAILED: no register BAR and no bridge window to place it in"
 s_admin_to:     .asciz "FAILED: admin command timed out, device status"
 s_admin_bad:    .asciz "admin command refused, status"
+s_depth:        .asciz  "completion queue refused: the card's depth does not fit what was asked for"
 s_nomem:        .asciz "FAILED: out of memory"
 s_up:           .asciz "up, link assumed up (no link query without events), features"
 s_llq:          .asciz "TX in device memory (LLQ)"

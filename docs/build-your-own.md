@@ -75,7 +75,7 @@ Without `--push`, load and run the server image:
 
 ```bash
 docker load -i build/tie/NAME/NAME-server.oci.tar     # needs Docker's containerd image store
-docker run --rm -p 8080:8080 <the tag it printed>
+docker run --rm -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 <the tag it printed>
 ```
 
 The command with `--raw arm64,amd64` and the stock Llama-3.2-1B-Instruct Q8_0 file as `my-model` ran on an x86-64 and on an ARM64 Ubuntu 24.04 host (both raw images on each, the other architecture's in the container). The amd64 image of the first booted on m7i.large, the arm64 image of the second on m7g.large, with the token in the user data, and answered 11 requests as the server image of the same build did in the raw image's mode (amd64 exact, arm64 `--fast`).
@@ -151,7 +151,7 @@ Exact mode gives the same bytes on every chip and thread count ([VERIFICATION.md
 
 ```bash
 # a running server: its manifest, and its chat answer against the reference
-docker run -d -p 8080:8080 -e TIE_EXACT=1 IMAGE
+docker run -d -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 -e TIE_EXACT=1 IMAGE
 scripts/tie verify --url http://localhost:8080
 # an image: the model file and engine inside it, the label, and the reference re-run with its own engine
 scripts/tie verify --image IMAGE --platform linux/arm64 --rerun

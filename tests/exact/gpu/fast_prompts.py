@@ -4,11 +4,16 @@
 Fast mode's logits of whole prompts and generated tokens against the CPU engine's exact ones, without a GPU: TIEOPS is
 tieops linked against the tracing NVRM with TRACE_DATA=1 (scripts/gpu/trace/link.sh ops), its launches run on the SASS
 emulator (scripts/gpu/xemu/replay.py). IDS: a file with the prompt's ids, read in chunks of CHUNK (default 512). N: so
-many generated tokens after it, each of id 0, the tracing NVRM's answer; the CPU engine reads it as one more prompt
-token. The first R rows of the head (default 64) are run and compared. Fast mode keeps no contract: with the same first
-token, the two agree within T of the logits' spread (default 0.02), or within 8 times what the CPU engine's own --fast is
-off, whichever is more. (Some generated files magnify every rounding: a Q6_K embedding leaves logits that nearly cancel,
-and --fast is 0.02 off there, not 0.001.)
+many generated tokens after it, each of id 0, the tracing NVRM's answer; their logits are the contract's model's
+(ref_steps.py), because a generated token reads other rows than a prompt's (docs/EXACT.md). The first R rows of the
+head (default 64) are run and compared.
+
+Fast mode keeps no contract. A prompt's logits have to be within T of the logits' spread (default 0.005), a generated
+token's within 6 T, or either within 8 times what the CPU engine's own --fast is off, whichever is more; and the GPU's
+first token has to be the exact one's, or one that is no further below it than that. A generated token gets more room
+because the dense kernels for one row read the activations' scales and sums as FP16: on these files, whose Q4_K blocks
+have large minima, that alone moves a matrix's output by 0.01. The files magnify roundings in other ways too: a Q6_K
+embedding leaves logits that nearly cancel, and --fast is 0.02 off there, not 0.001.
 """
 import argparse
 import os
@@ -34,7 +39,7 @@ def main():
     ap.add_argument("model", type=os.path.abspath)
     ap.add_argument("cases", nargs="+")
     ap.add_argument("--rows", type=int, default=64)
-    ap.add_argument("--tol", type=float, default=0.02)
+    ap.add_argument("--tol", type=float, default=0.005)
     a = ap.parse_args()
     bad = 0
     for case in a.cases:
@@ -49,12 +54,17 @@ def main():
             subprocess.run([a.tieops, a.model, "ids", "ids", str(steps + 1)], cwd=d, env=env, check=True, capture_output=True)
             subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "gpu", "xemu", "replay.py"), a.tieops, "trace.bin", "--ids", "ids",
                             "--head-ctas", str(a.rows), "--stop-at-argmax", str(steps + 1), "--logits", "gpu"], cwd=d, check=True, stdout=subprocess.DEVNULL)
+            if steps:
+                subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "ref_steps.py"), a.model, "ids", str(steps), "ref"],
+                               cwd=d, check=True)
             for k in range(steps + 1):
                 g = np.fromfile(os.path.join(d, "gpu" if k == steps else "gpu.%d" % (k + 1)), np.float32)
                 c, f = (cpu(a, d, ids, m) for m in ("--exact", "--fast"))
-                x, y = g[:a.rows], c[:a.rows]
-                e, ef = (float(np.abs(v[:a.rows] - y).max() / (c.max() - c.min())) for v in (x, f))
-                ok = bool(np.isfinite(x).all() and x.any() and e <= max(a.tol, 8 * ef) and x.argmax() == y.argmax())
+                own = c if k == 0 else np.fromfile(os.path.join(d, "ref" if k == steps else "ref.%d" % (k + 1)), np.float32)
+                x, y = g[:a.rows], own[:a.rows]
+                e, ef = (float(np.abs(u[:a.rows] - v[:a.rows]).max() / (c.max() - c.min())) for u, v in ((x, y), (f, c)))
+                lim = max(a.tol if k == 0 else 6 * a.tol, 8 * ef)
+                ok = bool(np.isfinite(x).all() and x.any() and e <= lim and y.max() - y[x.argmax()] <= lim * (c.max() - c.min()))
                 bad += not ok
                 print("%s  %s, fast, %d ids%s, %s: %.2e of the spread (the CPU's --fast %.2e), first token %d, the CPU's %d" % (
                     "ok  " if ok else "FAIL", os.path.basename(a.model), len(ids) - k, " in chunks of " + chunk if chunk else "", "the prompt" if k == 0 else "generated token %d" % k,

@@ -74,8 +74,8 @@ extern hv_hvc, hv_hypercall_page, plat_alloc, plat_clock_ns, k_memcpy, k_memset,
 extern kputs, kputu, kputx, cfg_num, g_cfg
 %ifdef BM_CVM
 ; an isolated guest (cvm.asm): SynIC registers, HvPostMessage and
-; HvSignalEvent through the GHCB page, shared memory at GPA + vTOM
-extern cvm_init, cvm_ghcb_msr, cvm_hvcall, cvm_share, cvm_alias, g_cvm_on, g_cvm_low
+; HvSignalEvent past the paravisor, shared memory at an alias of its own
+extern cvm_init, cvm_msr, cvm_hvcall, cvm_share, cvm_alias, g_cvm_on, g_cvm_low, g_cvm_vtom
 %endif
 
 section .text
@@ -156,7 +156,7 @@ hv_wrmsr:
     push    rsi
     sub     rsp, 8
     mov     edx, 1
-    call    cvm_ghcb_msr
+    call    cvm_msr
     add     rsp, 8
     pop     rsi
     pop     rdi
@@ -182,7 +182,7 @@ hv_rdmsr:
     jz      .native
     xor     esi, esi
     xor     edx, edx
-    jmp     cvm_ghcb_msr
+    jmp     cvm_msr
 .native:
 %endif
     mov     ecx, edi
@@ -287,7 +287,7 @@ hv_post:
     call    k_memcpy
 %ifdef BM_CVM
     cmp     qword [rel g_cvm_on], 0     ; [linux] hv_post_message, through the
-    je      .hvc                        ; GHCB: only the header and this payload
+    je      .hvc                        ; paravisor: only the header and this payload
     mov     edi, HVCALL_POST_MESSAGE    ; (the rest of the page is zeroed there,
     mov     rsi, rbx                    ; nothing older reaches the host)
     lea     rdx, [r13 + 16]
@@ -498,11 +498,11 @@ vmbus_init:
     call    hv_wrmsr
 %ifdef BM_CVM
     cmp     qword [rel g_cvm_on], 0     ; [linux] hyperv_init: with a paravisor
-    je      .osid                       ; the hypervisor is told too (GHCB)
+    je      .osid                       ; the hypervisor is told too
     mov     edi, MSR_GUEST_OS_ID
     mov     rsi, 0x8100000606000000
     mov     edx, 1
-    call    cvm_ghcb_msr
+    call    cvm_msr
 .osid:
 %endif
     mov     edi, MSR_HYPERCALL
@@ -667,6 +667,10 @@ vmbus_init:
     mov     [r14 + 16], rax
     mov     [rbx + HV_CONN], rcx
     mov     rax, [rbx + HV_MON]
+%ifdef BM_CVM
+    and     rax, [rel g_cvm_low]        ; isolated: the GPA with the vTOM bit
+    or      rax, [rel g_cvm_vtom]
+%endif
     mov     [r14 + 24], rax
     add     rax, 4096
     mov     [r14 + 32], rax

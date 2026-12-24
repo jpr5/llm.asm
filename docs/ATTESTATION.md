@@ -612,7 +612,8 @@ scripts/tie verify --attest https://HOST:8443 --token "$TOKEN" --manifest BUILD.
 The runtime data holds the VM's Azure id (`vmUniqueId`) in clear text. The
 verifier doesn't print it, but whoever gets the evidence can read it, and it
 can't be taken out: the hardware's signature covers it. The same goes for
-`azure-sev-snp`.
+`azure-sev-snp`.  The [bare-metal image's](#the-bare-metal-image) evidence has it a second time, in
+the event log.
 
 ## AWS Graviton (NitroTPM)
 
@@ -927,8 +928,8 @@ which is refused), with a made-up GPU inside recorded evidence, and on a real ca
 ## The bare metal image
 
 The x86 confidential VM image (`make baremetal-image-x86-cvm`) attests on Azure
-(DCasv5, AMD SEV-SNP with the paravisor) the same way as the
-server, through the VM's vTPM, with no hashing or signing code of its own
+(DCasv5 with AMD SEV-SNP, DCesv6 with Intel TDX) the same way as the
+server, through the VM's vTPM, which does all the hashing and signing
 (`x86/baremetal/platform/attest.asm`; default images do not contain it). The
 same image attests on [Google Cloud's Intel TDX](#on-google-clouds-intel-tdx)
 too. On Azure:
@@ -936,7 +937,11 @@ too. On Azure:
 - **Measured at boot.** Before it leaves boot services, the image asks the
   firmware (`EFI_TCG2_PROTOCOL.HashLogExtendEvent`) to measure into PCR 15,
   in order: `LLM.CFG`, the build manifest `\LICENSES\BUILD.JSON`, and the
-  model as loaded (the engine then runs on those bytes). Each is an
+  model as loaded. The engine then runs on those bytes: a GGUF file, of which
+  it makes its own image, is read whole into memory first, measured, and given
+  to it from there, so the disk cannot answer one way for the measurement and
+  another for the engine. While it loads, that takes the file's size in memory
+  beside the engine's image. Each is an
   `EV_IPL` event named `tie:config`, `tie:manifest`, `tie:model` whose
   SHA-256 is the file's, extended by the server's rule, so PCR 15 replays
   from zero. A missing file is measured as zero bytes and marked absent.
@@ -952,8 +957,9 @@ too. On Azure:
   of a given configuration and the token is not in measured data.
   The firmware itself measures the image (`BOOTX64.EFI`, its Authenticode
   digest) into PCR 4. The image keeps a copy of the TCG event log.
-- **Cost.** About 7–8 s for a 643 MB model on DC2as_v5 (all three PCR banks
-  are active; limiting the TPM to SHA-256 made no difference under OVMF).
+- **Cost.** About 7–8 s for a 643 MB model on DC2as_v5 and 5.3 s on DC4es_v6 (all
+  three PCR banks are active; limiting the TPM to SHA-256 made no difference under
+  OVMF).
 - **Evidence.** `GET /v1/attestation?nonce=HEX` (behind the token) answers
   the server's `tie.attestation/v1` with `"kind":"baremetal"`, events
   `config`, `manifest`, `model`, PCRs 0–7 and 15 quoted by the vTPM's
@@ -961,11 +967,15 @@ too. On Azure:
   certificate, the manifest and the event log. The nonce is hashed by the
   vTPM (`TPM2_Hash`), giving the server's exact qualifying data and report
   data. The image does not fetch the VCEK; `tie-attest --fetch-certs` gets
-  it from AMD.
+  it from AMD. On Intel TDX the image has the Azure host's quoting enclave sign the
+  TD report in the HCL report, as the server does, and the platform is `azure-tdx`.
+- **How often.** The paravisor makes a new HCL report at most every two seconds.
+  A request that comes sooner waits for it, and requests are answered one at a
+  time, in the order they came. Chats go on meanwhile.
 - **Verifying.** `tie verify --attest URL` with the same options, or `tie-attest verify --url URL --token T --fetch-certs
   --efi BOOTX64.EFI [--manifest BUILD.JSON] [--config LLM.CFG]`: the
   server's checks (AMD chain, HCL report bound to the AK, quote, nonce,
-  manifest and model), plus the event log replayed to PCR 4 and PCR 15,
+  manifest and model; on Intel TDX Intel's chain and the TD quote), plus the event log replayed to PCR 4 and PCR 15,
   which the quote must cover, PCR 15's events equal to the served
   measurements, and everything PCR 4 records as booted equal to the
   Authenticode digest of the `BOOTX64.EFI` given (`--image-digest` takes the
@@ -1028,14 +1038,11 @@ them with the quote:
   whatever the log calls it. Drivers are in the same register, so there is no
   second one to pin.
 - **Asking for it.** `GET /v1/attestation?nonce=HEX`, as on Azure. Google's quoting
-  service took about 0.1 s: the request waits, chats go on, and a second
-  request waits for the first. No quote within 60 seconds is a 500; a request
+  service took about 0.1 s: the request waits, chats go on, and other
+  requests wait their turn, in the order they came. No quote within 60 seconds is a 500; a request
   made while the host still holds an earlier one gets a 503.
 - **Verifying.** As above, without `--fetch-certs` (the quote has its certificates
   in it), or with it for [Intel's word on the platform](#what-the-check-covers).
-- **The model has to be an `.asmbin` file.** The image reads a GGUF file piece by
-  piece and never has it whole, so it measures no model then, and the check fails.
-  This holds on Azure too.
 - **What it does not show** is the same as on Azure: who answered.
 
 ## Tested
@@ -1283,6 +1290,12 @@ them with the quote:
   exactly one check. A plain and a streamed receipt verified, and across a
   container restart old and new told apart on the key alone; the same offline
   with the VM deleted. Not recorded in `testdata`.
+- The bare-metal image on Azure's Intel TDX, Standard_DC4es_v6 and DC2es_v6, westus,
+  December 23, 2026 ([what was seen](BAREMETAL-X86.md#intel-tdx-on-azure)): every check passed, with a
+  GGUF model too, and with one bit of the model changed exactly that one failed.  The
+  same image passed on SEV-SNP, Standard_DC2as_v5.  Recordings: `testdata/azure-tdx-bm*`, checked
+  by `TestCloudAzureTDXBareMetal`, with the VM's id overwritten with zeros as in the
+  server's.
 - The bare-metal checks on the reference TPM (`TestSimBareMetalForged`, in
   `make test-attest`): evidence of the image verifies; evidence of another
   system does not, whatever its event log says.
@@ -1331,7 +1344,7 @@ them with the quote:
 - Not tested: `scripts/tie build FILE.gguf --attest` for a model of your
   own (the row builds above ran); Intel TDX on C4 and ECesv6, on other sizes,
   zones and regions, on a host that is not up to date, and with a kernel update between
-  two pinned checks; the bare-metal image on Azure's Intel TDX; AWS eu-west-1, m6a/r6a and larger sizes
+  two pinned checks; AWS eu-west-1, m6a/r6a and larger sizes
   (other launch measurements); Google zones other than us-central1-a;
   Genoa hosts on AWS and Google Cloud, Turin hosts; a certificate
   signed by a CA (`tie-attest` without `--insecure-tls`); a load balancer

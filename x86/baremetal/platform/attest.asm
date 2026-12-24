@@ -1,6 +1,6 @@
 ; ============================================================================
-; attest.asm -- attestation on an Azure confidential VM (AMD SEV-SNP with a
-; paravisor) and in an Intel TDX guest on Google Cloud. Built only into the
+; attest.asm -- attestation on an Azure confidential VM (AMD SEV-SNP or Intel
+; TDX, with a paravisor) and in an Intel TDX guest on Google Cloud. Built only into the
 ; confidential VM image (BM_CVM, make baremetal-image-x86-cvm); release images
 ; do not have it. On Azure:
 ;
@@ -15,7 +15,8 @@
 ; are the files' SHA-256 and replay from zero gives PCR 15. A file that is
 ; not there is measured as zero bytes (the digest of nothing) and marked
 ; absent. The bytes the engine runs on are the bytes that were hashed: the
-; engine takes the model whole from that buffer (LOAD_WHOLE).
+; engine takes the model from that buffer, whole (LOAD_WHOLE) or, a GGUF file,
+; piece by piece (efi_copy_read).
 ;
 ; After ExitBootServices (the vTPM's CRB interface, our own driver):
 ;   attest_http       GET /v1/attestation?nonce=HEX (16 to 64 bytes): the
@@ -28,9 +29,12 @@
 ; quote qualifyingData = SHA-256(nonce), NV 0x01400002 (report data, defined
 ; here as the container does) = SHA-256(nonce) || 32 zeros, then NV
 ; 0x01400001 (the HCL report, which the paravisor regenerates with that
-; report data when it is read from offset 0).
+; report data when it is read from offset 0, but not within two seconds or so of
+; the last time: an older one is read again, HCL_TRIES times at most).
+; On Intel TDX the HCL report holds a TD report, which nobody else can check: the
+; Azure host's quoting enclave makes it a TD quote (metadata.asm, md_quote_start).
 ;
-; No hashing or signing code here: the firmware and the vTPM do all of it.
+; No hashing or signing code for this: the firmware and the vTPM do all of it.
 ; Everything the vTPM returns is copied out of its response buffer once,
 ; with its size read once and checked, and parsed from the copy.
 ;
@@ -39,8 +43,11 @@
 ; before ExitBootServices. The evidence is a TD quote over
 ; REPORT_DATA = SHA-256(nonce) || M, M = the three digests replayed from zero
 ; by the container path's rule, and the firmware's event log, which says what
-; RTMR1 is made of. The quote takes the host seconds: attest_http says "later"
-; and is called again (http.asm), one request at a time.
+; RTMR1 is made of.
+;
+; What takes the host or the paravisor time does not hold up the server:
+; attest_http says "later" and is called again (http.asm). One request at a time,
+; the others in the order they came (tq_turn).
 ; ============================================================================
 
 %include "bm.inc"
@@ -93,8 +100,21 @@ extern kputs, kputx, kputu, plat_map_mmio, plat_clock_ns, k_strlen
 extern g_ob, ob_s, ob_c, ob_u, ob_json
 extern g_tdx, tdx_extend, tdx_quote_start, tdx_quote_poll
 extern g_tdx_quote, g_tdx_quote_len, g_tdx_log, g_tdx_log_len
-extern sha256_init, sha256_update, sha256_final
+extern sha256_init, sha256_update, sha256_final, k_memeq
+extern md_quote_start, md_quote_poll, g_tcbs
 
+%define HCL_TD          32              ; HCL report: the TD report in it,
+%define HCL_TYPE        1224            ; u32: the hardware report's type,
+%define HCL_RTLEN       1232            ; u32 and
+%define HCL_RT          1236            ; the runtime data (JSON)
+%define HCL_TYPE_TDX    4
+%define HCL_TRIES       8
+%define HCL_WAIT_NS     500000000
+%define AZ_READ         1               ; g_az_step: waits to read the HCL report again
+%define AZ_QUOTE        2               ;            waits for the TD quote
+%define QUOTE_MIN       636             ; a TD quote: header, TD report body, signature length
+%define QUOTE_RD        568             ; REPORT_DATA in version 4
+%define QUOTE_ROOM      0x8000 - 24     ; g_tdx_quote (tdx.asm)
 %define TDX_TIMEOUT_NS  60000000000     ; a quote not there by then is given up
 %define H_START         T_APP + 8       ; http.asm: when a connection was first looked at
 
@@ -1425,7 +1445,8 @@ tpm_say:
 ; attest_http(rdi = request, rsi = header length, rdx = connection) -> eax =
 ; HTTP status: 200 with the evidence at g_ob (ob_reset done by the caller), or
 ; an error with rdx = code, rcx = message (nothing written). 0: not yet, call
-; again with the same request (a TDX guest)
+; again with the same request
+; r13 = request, r14 = its length, r15 = connection
 ; ----------------------------------------------------------------------------
 attest_http:
     push    rbx
@@ -1437,14 +1458,53 @@ attest_http:
     jb      .off
     cmp     qword [rel g_att_fail], 0
     jne     .off
-    cmp     qword [rel g_tdx], 0
-    jne     .tdx
+    mov     r13, rdi
+    mov     r14, rsi
+    mov     r15, rdx
+    mov     rdi, r15
+    call    tq_turn
+    mov     rcx, [rel g_tq_conn]        ; the connection being answered
+    test    rcx, rcx
+    jz      .free
+    mov     rdx, [rcx + H_START]
+    cmp     rdx, [rel g_tq_start]
+    jne     .free                       ; that one is gone, its place another's
+    cmp     rcx, r15
+    je      .on
+    cmp     dword [rcx + T_STATE], TS_OPEN
+    jne     .free
+    test    dword [rcx + T_FLAGS], TF_DEAD | TF_APP_DONE
+    jz      .later
+.free:
+    mov     qword [rel g_tq_conn], 0
+    test    rax, rax
+    jz      .later                      ; somebody asked before
+    mov     rdi, r13
+    mov     rsi, r14
     call    parse_nonce
     test    rax, rax
     jz      .badnonce
-    mov     r12, rax                    ; nonce length
+    mov     [rel g_tq_nonce_len], rax
+    cmp     qword [rel g_tdx], 0
+    jne     .tstart
+    jmp     .astart
+.on:                                    ; this connection's turn goes on
+    cmp     qword [rel g_tdx], 0
+    jne     .tpoll
+    cmp     qword [rel g_az_step], AZ_QUOTE
+    je      .aquote
+    call    plat_clock_ns
+    sub     rax, [rel g_tq_at]
+    cmp     rax, HCL_WAIT_NS
+    jae     .hcl
+.later:
+    xor     eax, eax
+    jmp     .r
+
+    ; ---- Azure ----
+.astart:
     lea     rdi, [rel g_att_nonce]
-    mov     rsi, r12
+    mov     rsi, rax
     call    tpm_hash
     lea     rdi, [rel s_st_hash]
     test    rax, rax
@@ -1488,7 +1548,8 @@ attest_http:
     jnz     .nohcl
     cmp     edx, HCL_MAX
     ja      .nohcl
-    mov     r13d, edx
+    mov     [rel g_az_size], rdx
+    mov     qword [rel g_az_left], HCL_TRIES
     call    tpm_userdata
     test    rax, rax
     jz      .udok
@@ -1496,23 +1557,67 @@ attest_http:
     lea     rdi, [rel s_st_ud]
     call    tpm_say
 .udok:
+.hcl:
+    mov     r12, [rel g_az_size]
     mov     edi, NV_REPORT
     mov     esi, RH_OWNER
     lea     rdx, [rel g_att_hcl]
-    mov     ecx, r13d
+    mov     ecx, r12d
     call    tpm_nv_read
     test    rax, rax
     jz      .hclok
     mov     edi, NV_REPORT
     mov     esi, NV_REPORT
     lea     rdx, [rel g_att_hcl]
-    mov     ecx, r13d
+    mov     ecx, r12d
     call    tpm_nv_read
     lea     rdi, [rel s_st_hcl]
     test    rax, rax
     jnz     .tpmfail
 .hclok:
-    mov     [rel g_att_hcl_len], r13
+    mov     [rel g_att_hcl_len], r12
+    call    hcl_fresh
+    test    rax, rax
+    jnz     .fresh
+    cmp     qword [rel g_az_left], 0    ; it never came: the verifier says so
+    je      .fresh
+    dec     qword [rel g_az_left]
+    mov     qword [rel g_az_step], AZ_READ
+    jmp     .hold
+.fresh:
+    cmp     r12, HCL_RT
+    jb      .nohcl
+    cmp     dword [rel g_att_hcl + HCL_TYPE], HCL_TYPE_TDX
+    jne     .nohcl
+    mov     eax, [rel g_att_hcl + HCL_RTLEN]
+    sub     r12, HCL_RT
+    cmp     rax, r12
+    ja      .noquote
+    lea     rdi, [rel g_att_hcl + HCL_RT] ; the REPORT_DATA to expect
+    mov     rsi, rax
+    lea     rdx, [rel g_az_rd]
+    call    sha_of
+    lea     rdi, [rel g_att_hcl + HCL_TD]
+    call    md_quote_start
+    mov     qword [rel g_az_step], AZ_QUOTE
+.hold:                                  ; this connection keeps the turn
+    mov     [rel g_tq_conn], r15
+    mov     rax, [r15 + H_START]
+    mov     [rel g_tq_start], rax
+    call    plat_clock_ns
+    mov     [rel g_tq_at], rax
+    jmp     .later
+.aquote:
+    lea     rdi, [rel g_tdx_quote]
+    mov     esi, QUOTE_ROOM
+    call    md_quote_poll
+    test    rax, rax
+    jz      .later
+    js      .noquote
+    mov     [rel g_tdx_quote_len], rax
+    call    quote_ok
+    test    rax, rax
+    jz      .noquote
 .nohcl:
     lea     rdi, [rel sel_0_7]
     mov     esi, 8
@@ -1534,9 +1639,10 @@ attest_http:
     jnz     .tpmfail
 
     ; ---- the evidence ----
+    mov     qword [rel g_tq_conn], 0
     OBS     `{"schema":"tie.attestation/v1","kind":"baremetal","nonce":"`
     lea     rdi, [rel g_att_nonce]
-    mov     rsi, r12
+    mov     rsi, [rel g_tq_nonce_len]
     call    ob_hex
     OBS     `","arch":"amd64","pcr":15,"pcr_base":"`
     lea     rdi, [rel g_att_zero]
@@ -1588,7 +1694,17 @@ attest_http:
     OBS     `}`
     cmp     qword [rel g_att_hcl_len], 0
     je      .noplat
+    cmp     dword [rel g_att_hcl + HCL_TYPE], HCL_TYPE_TDX
+    je      .aztdx
     OBS     `,"platform":{"type":"azure-sev-snp","hcl_report":`
+    jmp     .hclrep
+.aztdx:
+    OBS     `,"platform":{"type":"azure-tdx","td_quote":`
+    lea     rdi, [rel g_tdx_quote]
+    mov     rsi, [rel g_tdx_quote_len]
+    call    ob_b64
+    OBS     `,"hcl_report":`
+.hclrep:
     lea     rdi, [rel g_att_hcl]
     mov     rsi, [rel g_att_hcl_len]
     call    ob_b64
@@ -1620,50 +1736,25 @@ attest_http:
     jmp     .r
 
     ; ---- a TDX guest ----
-.tdx:
-    mov     r13, rdi
-    mov     r14, rsi
-    mov     r15, rdx
-    cmp     qword [rel g_tq_conn], 0    ; a quote on its way
-    je      .tstart
-    mov     rcx, [rel g_tq_conn]
-    mov     rax, [rcx + H_START]
-    cmp     rcx, r15
-    jne     .tother
-    cmp     rax, [rel g_tq_start]
-    jne     .tstart                     ; for an earlier connection in this place
+.tpoll:
     call    tdx_quote_poll
     cmp     rax, 1
     je      .tquote
     test    rax, rax
-    jnz     .tfail
+    jnz     .noquote
     call    plat_clock_ns
     sub     rax, [rel g_tq_at]
     mov     rcx, TDX_TIMEOUT_NS
     cmp     rax, rcx
     jb      .later
-.tfail:
+.noquote:
     mov     qword [rel g_tq_conn], 0
     KPUTS   `attest: the host gave no quote for this report\n`
-    jmp     .tdxfailed
-.tother:                                ; another connection's: is it still there?
-    cmp     rax, [rel g_tq_start]
-    jne     .tstart
-    cmp     dword [rcx + T_STATE], TS_OPEN
-    jne     .tstart
-    test    dword [rcx + T_FLAGS], TF_DEAD | TF_APP_DONE
-    jnz     .tstart
-.later:
-    xor     eax, eax
+    mov     eax, 500
+    lea     rdx, [rel s_c_failed]
+    lea     rcx, [rel s_m_noquote]
     jmp     .r
 .tstart:
-    mov     qword [rel g_tq_conn], 0
-    mov     rdi, r13
-    mov     rsi, r14
-    call    parse_nonce
-    test    rax, rax
-    jz      .badnonce
-    mov     [rel g_tq_nonce_len], rax
     lea     rdi, [rel g_att_nonce]      ; REPORT_DATA: SHA-256(nonce) || M
     mov     rsi, rax
     lea     rdx, [rel g_att_ud]
@@ -1696,13 +1787,8 @@ attest_http:
     cmp     rax, 1
     je      .tbusy
     test    rax, rax
-    jnz     .tfail
-    mov     [rel g_tq_conn], r15
-    mov     rax, [r15 + H_START]
-    mov     [rel g_tq_start], rax
-    call    plat_clock_ns
-    mov     [rel g_tq_at], rax
-    jmp     .later
+    jnz     .noquote
+    jmp     .hold
 .tquote:
     mov     qword [rel g_tq_conn], 0
     OBS     `{"schema":"tie.attestation/v1","kind":"baremetal","nonce":"`
@@ -1729,13 +1815,9 @@ attest_http:
     lea     rdx, [rel s_c_failed]
     lea     rcx, [rel s_m_busy]
     jmp     .r
-.tdxfailed:
-    mov     eax, 500
-    lea     rdx, [rel s_c_failed]
-    lea     rcx, [rel s_m_noquote]
-    jmp     .r
 
 .tpmfail:
+    mov     qword [rel g_tq_conn], 0
     call    tpm_say
     mov     eax, 500
     lea     rdx, [rel s_c_failed]
@@ -1755,6 +1837,120 @@ attest_http:
     pop     r13
     pop     r12
     pop     rbx
+    ret
+
+; tq_turn(rdi = connection): it waits for evidence -> rax = 1 if none that has
+; waited longer still does, else 0
+tq_turn:
+    mov     r8, [rdi + H_START]
+    lea     rsi, [rel g_tcbs]
+    lea     rdx, [rel g_tq_want]
+    mov     rax, rdi
+    sub     rax, rsi
+    shr     rax, 7
+%if T_SIZE != 128
+%error "tq_turn divides by T_SIZE"
+%endif
+    mov     [rdx + rax * 8], r8
+    mov     ecx, TCP_MAX_CONN
+.l: mov     rax, [rdx]                  ; when that one was first looked at
+    test    rax, rax
+    jz      .n
+    cmp     rax, r8
+    jae     .n
+    cmp     rax, [rsi + H_START]
+    jne     .gone                       ; another connection's place by now
+    cmp     dword [rsi + T_STATE], TS_OPEN
+    jne     .gone
+    test    dword [rsi + T_FLAGS], TF_DEAD | TF_APP_DONE
+    jnz     .gone
+    xor     eax, eax
+    ret
+.gone:
+    mov     qword [rdx], 0
+.n: add     rdx, 8
+    add     rsi, T_SIZE
+    dec     ecx
+    jnz     .l
+    mov     eax, 1
+    ret
+
+; hcl_fresh() -> rax = 1 if the HCL report's runtime data has "user-data" as
+; written (g_att_ud, hex in either case), or it could not be written, or the
+; report has no such field to look at; 0: an older report
+hcl_fresh:
+    mov     eax, 1
+    cmp     qword [rel g_att_ud_err], 0
+    jne     .r
+    mov     rcx, [rel g_att_hcl_len]
+    sub     rcx, HCL_RT + s_userdata_len + 128
+    jbe     .r
+    lea     rdi, [rel g_att_hcl + HCL_RT]
+    lea     rsi, [rel s_userdata]
+.f: xor     edx, edx                    ; find the field
+.c: mov     r8b, [rsi + rdx]
+    cmp     r8b, [rdi + rdx]
+    jne     .n
+    inc     edx
+    cmp     edx, s_userdata_len
+    jb      .c
+    add     rdi, s_userdata_len
+    lea     rsi, [rel g_att_ud]
+    lea     r9, [rel hexdig]
+    xor     edx, edx
+.d: movzx   r8d, byte [rsi]             ; a byte, two digits
+    mov     r10d, r8d
+    shr     r8d, 4
+    and     r10d, 15
+    mov     r8b, [r9 + r8]
+    mov     r10b, [r9 + r10]
+    mov     r11b, [rdi]
+    or      r11b, 0x20                  ; lower case; digits have the bit
+    cmp     r11b, r8b
+    jne     .old
+    mov     r11b, [rdi + 1]
+    or      r11b, 0x20
+    cmp     r11b, r10b
+    jne     .old
+    inc     rsi
+    add     rdi, 2
+    inc     edx
+    cmp     edx, 64
+    jb      .d
+.r: ret
+.n: inc     rdi
+    dec     rcx
+    jnz     .f
+    ret
+.old:
+    xor     eax, eax
+    ret
+
+; quote_ok() -> rax = 1 if g_tdx_quote is a TD quote over the HCL report's runtime
+; data: version 4 or, 6 bytes longer before the body, 5; REPORT_DATA = g_az_rd
+; and 32 zeros. For the host's mistakes: the verifier checks it all again.
+quote_ok:
+    sub     rsp, 8
+    lea     rdi, [rel g_tdx_quote]
+    mov     rcx, [rel g_tdx_quote_len]
+    movzx   eax, word [rdi]
+    cmp     eax, 4
+    je      .v
+    cmp     eax, 5
+    jne     .no
+    add     rdi, 6
+    sub     rcx, 6
+    jbe     .no
+.v: cmp     rcx, QUOTE_MIN
+    jb      .no
+    add     rdi, QUOTE_RD
+    lea     rsi, [rel g_az_rd]
+    mov     edx, 64
+    call    k_memeq
+    jmp     .r
+.no:
+    xor     eax, eax
+.r: add     rsp, 8
     ret
 
 ; der_len(rdi = DER, rsi = bytes available) -> rax = the first element's
@@ -1815,6 +2011,8 @@ s_st_ud:        db "NV 0x01400002 (report data)", 0
 s_st_hcl:       db "NV_Read 0x01400001 (HCL report)", 0
 s_st_pcr:       db "PCR_Read", 0
 s_st_quote:     db "Quote", 0
+s_userdata:     db '"user-data":"'
+s_userdata_len  equ $ - s_userdata
 s_c_failed:     db "attestation_failed", 0
 s_m_failed:     db "the TPM did not produce evidence", 0
 s_m_noquote:    db "the host gave no quote", 0
@@ -1860,7 +2058,12 @@ g_att_ud:           resb 64
 g_att_zero:         resb 32
 g_att_m:            resb 64
 g_att_sha:          resb SHA_SIZE
-g_tq_conn:          resq 1              ; the connection a quote is on its way for, or 0
+g_tq_want:          resq TCP_MAX_CONN   ; H_START of each place's connection that waits
+g_az_step:          resq 1              ; AZ_*, for g_tq_conn
+g_az_size:          resq 1              ; bytes of the HCL report's index
+g_az_left:          resq 1              ; tries left for a fresh one
+g_az_rd:            resb 64             ; SHA-256(runtime data) and 32 zeros
+g_tq_conn:          resq 1              ; the connection being answered over time, or 0
 g_tq_start:         resq 1              ; its H_START: the place may be another's by now
 g_tq_at:            resq 1
 g_tq_nonce_len:     resq 1

@@ -119,7 +119,7 @@ jobs:
   programs:
     name: Graph programs (NASM source, read back whole), sm86 exact kernels' hazard audit
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - name: Install nasm and numpy

@@ -45,7 +45,7 @@ def main():
         return e.Gpu(image, work, **kw)
     keep = ask.recorded, ask.build, ask.checksum, ask.available
     ask.build, ask.checksum = lambda folder: program, lambda path: model["sha256"]
-    ask.recorded, ask.available = lambda: (size, zeros), lambda: 110.0
+    ask.recorded, ask.available = lambda which=None: (size, zeros), lambda: 110.0
 
     machines = [gpu() for _ in range(7)]
     rc, out, log, left = t.job(program, list(machines), pace, [file], 0)

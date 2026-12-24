@@ -270,7 +270,7 @@ def shape(a, work):
     program, image = build(os.path.join(work, "b"))
     file = os.path.join(work, "4b.gguf")
     trace = tracer(a, work, False)
-    synth_gguf.MODELS["qwen35-4b"] = (qwen35_4b, dict(name="Qwen3.5-4B", dim=2560, ff=9216, heads=16, kv_heads=4, vocab=248320, layers=32), None)
+    synth_gguf.MODELS["qwen35-4b"] = QWEN35_4B
     for name, model_of, runs in (("Qwen3-4B's shape", "qwen3-4b", ((1, 2, 4096), (600, 2, 8192), (30, 1, 32768))),
                                  ("Qwen3.5-4B's shape", "qwen35-4b", ((1, 2, 4096), (600, 2, 8192), (30, 1, 65536)))):
         if a.only and a.only not in name:
@@ -300,6 +300,9 @@ def qwen35_4b(c, layers, mix):
         out.append((name, shape, ty if ty == synth_gguf.F32 else types.get(part, q4)))
     meta.update({"qwen35.ssm.time_step_rank": 32, "qwen35.ssm.inner_size": 4096})
     return (meta, out, *rest)
+
+
+QWEN35_4B = qwen35_4b, dict(name="Qwen3.5-4B", dim=2560, ff=9216, heads=16, kv_heads=4, vocab=248320, layers=32), None
 
 
 def launches(a, work):

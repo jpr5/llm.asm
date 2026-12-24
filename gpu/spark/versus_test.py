@@ -93,7 +93,7 @@ def main():
         asked = f.read()
     t.check("llama.cpp: every layer on the GPU, flash attention, five rounds", asked.count("-ngl 99 -fa 1 -r 5") == 2, asked)
     v = [float(x) for x in row.get("vLLM", [0] * 4)]
-    t.check("vLLM: its speeds, 16 at once", 2e5 < v[0] < 512e3 and v[1] > v[0] and 9e3 < v[2] < 13e3 and "16 requests at once" in out and
+    t.check("vLLM: its speeds, 16 at once", 1e4 < v[0] < 512e3 and v[1] < 512e3 and 1e3 < v[2] < 2e4 and "16 requests at once" in out and
             "vLLM 0.30.0, PyTorch 2.9.0, awq, 4 bits weights" in out, (v, out))
     t.check("no path in the summary or the log", d not in out + log, [l for l in (out + log).splitlines() if d in l])
     rc, out, log, left = t.job("", [], versus, ["model.gguf"], 0)

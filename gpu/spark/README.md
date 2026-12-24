@@ -4,7 +4,8 @@ A DGX Spark (GB10) has an ARM64 CPU and a Blackwell GPU that share one memory.
 The kernels are the ones the RTX 50 series runs (`sm_120`); the side that
 starts them is new: ARM64 on Linux, straight to NVIDIA's kernel driver, without
 CUDA.  Steps 1 to 4 ran on one Spark on December 23, 2026 (driver 580.196.07):
-every number and every token right.  Steps 5 and 6 have not run on one yet.
+every number and every token right (step 4 with Qwen3-4B; Qwen3.5-4B has not
+run there).  Steps 5 and 6 have not run on one yet.
 
 Each step is a program for the owner of a Spark: no root, nothing installed,
 no setting changed, a summary without private data, the log in
@@ -15,7 +16,7 @@ no setting changed, a summary without private data, the log in
 | 1 | `python3 gpu/spark/look.py` | says what the machine has; only reads |
 | 2 | `python3 gpu/spark/hello.py` | runs one kernel and checks 256 numbers, 100 times |
 | 3 | `python3 gpu/spark/steps.py` | plays the GPU's part of a small Qwen3 and a small Qwen3.5 in exact mode, launch by launch, and checks every byte |
-| 4 | `python3 gpu/spark/ask.py FILE` | asks Qwen3-4B four questions, twice, and checks every token against the recorded answers |
+| 4 | `python3 gpu/spark/ask.py FILE` | asks Qwen3-4B or Qwen3.5-4B four questions, twice, and checks every token against the recorded answers |
 | 5 | `python3 gpu/spark/pace.py FILE` | the same model, seven times: how fast with four ways of giving the GPU memory, and what each kernel takes |
 | 6 | `python3 gpu/spark/versus.py FILE ...` | TIE's exact mode, llama.cpp and vLLM one after the other, as the owner has them installed |
 

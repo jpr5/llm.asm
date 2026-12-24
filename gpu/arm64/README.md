@@ -56,5 +56,6 @@ A second prompt in one run finds Qwen3.5's recurrent states zero again.
 `make test-arm64-engine-emu`: two small Qwen3 files from start to end, every
 kernel on the SASS emulator.  All 151,936 scores after the prompt, and after each
 written token where they can be compared, are the CPU engine's bytes, and so are
-the tokens.  About half an hour.  Then a small Qwen3.5: hours, because all its
-248,320 embedding rows are converted there.
+the tokens.  About half an hour.  Then a small Qwen3.5: all 248,320 scores
+after the prompt and after each written token, and the log-probabilities.  Hours,
+because its embedding rows are converted there, too.

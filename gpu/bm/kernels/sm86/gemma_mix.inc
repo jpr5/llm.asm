@@ -20,8 +20,10 @@
 ;   0x1a0 its float rows  0x1a8 its int8 rows (0: none)  0x1b0 xs  0x1b8 xsum
 ;   (0: none)  0x1c0 (n(x) c) wr's rows (0: none, nor the next)  0x1c8 wr  0x1d0
 ;   n(x) we's rows  0x1d8 we  0x1e0 u32 n  0x1e4 f32 eps  0x1e8 f32 fl(1 / n)
-;   0x1ec f32 c  0x1f0 u32 bytes from a block's xs to the next's, 0x1f4 from a row's
-;   0x1f8 u32 rows: the grid's further ones are zeros in the int8 rows
+;   0x1ec f32 c  0x1f0 u32 bytes from a block's xs to the next but one's, 0x1f4 from a
+;   row's, 0x1fc from an even block's to the next's (xsum's the same)  0x1f8 u32 rows: the
+;   grid's further ones are zeros in the int8 rows  0x200 xs once more as [row][block]
+;   f32 (0: none)
 ;   k_x_norm_mix1_120, _168 are k_x_norm_mix1 for rows of 113 to 128 blocks (the 12B's)
 ;   and of 161 to 176 (the 31B's), regs 104 and 128, without the two further outputs
 ; Registers: R0 lane, R1 warp, R12 the warp's first column, R13 row n + that, R14 n,
@@ -343,11 +345,15 @@ align 256
     S_MOV_C0            R8, 0x1a8, CTRL_ALU(1)
     S_MOV_C0            R9, 0x1ac, CTRL_ALU(1)
     S_MOV_C0            R20, 0x1f0, CTRL_ALU(1)
+    S_MOV_C0            R23, 0x1fc, CTRL_ALU(1)
+    S_SHF_R_U32_I       R24, R1, 1, CTRL_ALU(1)
+    S_LOP3_I            R26, R1, 1, LOP3_AND, CTRL_ALU(1)
     S_MOV_C0            R21, 0x1f4, CTRL_ALU(4)
     S_IMAD_WIDE_U32_I   R8, R13, 1, R8, CTRL_ALU(2)
     S_IMAD_R            R22, R15, R21, RZ, CTRL_ALU(6)
-    S_IMAD_R            R22, R1, R20, R22, CTRL_ALU(1)         ; w's first xs
-    S_IMAD_I            R20, R20, 16, RZ, CTRL_ALU(1)
+    S_IMAD_R            R22, R24, R20, R22, CTRL_ALU(6)
+    S_IMAD_R            R22, R26, R23, R22, CTRL_ALU(1)        ; w's first xs
+    S_IMAD_I            R20, R20, 8, RZ, CTRL_ALU(1)
     S_MOV_I             R21, 1, CTRL_ALU(5)
     XMX_EACH            S_STG_E_U8 R8, (512 * _blk), QG(6, _blk), CTRL_RD(2, 1), _prd
     S_MOV_C0            R2, 0x1b8, CTRL_ALU(1)
@@ -385,6 +391,15 @@ align 256
     S_MOV_C0            R10, 0x1b0, CTRL_ALU(1)
     S_MOV_C0            R11, 0x1b4, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R10, R22, 1, R10, CTRL_ALU(6)
+    S_MOV_C0            R26, 0x200, CTRL_ALU(1)
+    S_MOV_C0            R27, 0x204, CTRL_ALU(1)
+    S_IMAD_R            R24, R15, R16, R1, CTRL_ALU(5)
+    S_LOP3_R            R23, R26, R27, LOP3_OR, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R26, R24, 4, R26, CTRL_ALU(5)
+    S_ISETP_U32_I       CMP_EQ, P0, R23, 0, CTRL_YLD(13)
+    S_BRA               %%no_sc, PRED_P0, CTRL_ALU(5)
+    XMX_EACH            S_STG_E R26, (64 * _blk), QG(5, _blk), CTRL_RD(2, 1), _prd
+%%no_sc:
     %assign _k 0
     %rep XNF_P
     %assign _prd XMX_PR(_k)
@@ -408,17 +423,27 @@ align 256
     S_MOV_C0            R6, 0x1b8, CTRL_ALU(1)
     S_MOV_C0            R7, 0x1bc, CTRL_ALU(1)
     S_MOV_C0            R24, 0x1f0, CTRL_ALU(1)
+    S_MOV_C0            R28, 0x1fc, CTRL_ALU(1)
+    S_SHF_R_U32_I       R30, R1, 1, CTRL_ALU(1)
+    S_LOP3_I            R31, R1, 1, LOP3_AND, CTRL_ALU(1)
     S_MOV_C0            R25, 0x1f4, CTRL_ALU(6)
     S_LOP3_R            R27, R6, R7, LOP3_OR, CTRL_ALU(1)
     S_IMAD_R            R26, R15, R25, RZ, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R2, R13, 1, R2, CTRL_ALU(6)
-    S_IMAD_R            R26, R1, R24, R26, CTRL_ALU(1)
-    S_IMAD_I            R24, R24, 16, RZ, CTRL_ALU(6)
+    S_IMAD_R            R26, R30, R24, R26, CTRL_ALU(6)
+    S_IMAD_R            R26, R31, R28, R26, CTRL_ALU(1)
+    S_IMAD_I            R24, R24, 8, RZ, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R4, R26, 1, R4, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R6, R26, 1, R6, CTRL_ALU(1)
     S_MOV_I             R28, 1, CTRL_ALU(1)
     S_MOV_R             R49, R18, CTRL_WAIT(8, 1)              ; (XQ_BLOCK takes R10 .. R23, R32 .. R47)
-    S_MOV_R             R29, R17, CTRL_ALU(6)
+    S_MOV_R             R29, R17, CTRL_ALU(1)
+    S_MOV_I             R53, 64, CTRL_ALU(1)
+    S_MOV_C0            R50, 0x200, CTRL_ALU(1)
+    S_MOV_C0            R51, 0x204, CTRL_ALU(1)
+    S_IMAD_R            R52, R15, R16, R1, CTRL_ALU(5)
+    S_LOP3_R            R31, R50, R51, LOP3_OR, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R50, R52, 4, R50, CTRL_ALU(6)
 %%sl:
     S_ISETP_S32_I       CMP_LE, P0, R49, 0, CTRL_YLD(13)
     S_EXIT              PRED_P0, CTRL_ALU(5)
@@ -431,9 +456,13 @@ align 256
     S_STG_E_U8          R2, 0, R20, CTRL_RD(3, 1)
     S_STG_E             R4, 0, R13, CTRL_RD(3, 1), PRED_P0
     S_STG_E             R6, 0, R21, CTRL_RD(3, 2), PRED_P1
+    S_SEL_R             R48, R31, RZ, P0, CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_NE, P1, R48, 0, CTRL_YLD(13)
+    S_STG_E             R50, 0, R13, CTRL_RD(3, 2), PRED_P1
     S_IMAD_WIDE_U32_I   R2, R28, 512, R2, CTRL_WAIT(8, 1)
     S_IMAD_WIDE_U32_R   R4, R24, R28, R4, CTRL_ALU(1)
     S_IMAD_WIDE_U32_R   R6, R24, R28, R6, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_R   R50, R28, R53, R50, CTRL_ALU(1)
     S_IADD3_I           R29, R29, 2048, RZ, CTRL_ALU(1)
     S_IADD3_I           R49, R49, -16, RZ, CTRL_ALU(6)
     S_BRA               %%sl, PRED_PT, CTRL_ALU(5)

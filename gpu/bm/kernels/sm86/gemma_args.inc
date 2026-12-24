@@ -563,6 +563,22 @@ a_gm_geglu:
 ; ---------------------------------------------------------------------------
 ; The norms between two matrix products in one launch (gemma_mix.inc)
 ; ---------------------------------------------------------------------------
+; a model whose dense matrices are Q4_K or Q6_K (kh_scan: every ffn_down): their tiles read
+; FMT_Q8S, so a chunk's rows are written in it at once
+%macro GM_Q8S 1
+p_gm_%1s:
+    cmp dword [rel kh_glu_off],0
+    jne p_gm_no
+    jmp p_gm_%1
+%endmacro
+GM_Q8S mix1
+GM_Q8S mix2
+GM_Q8S mix_120
+GM_Q8S mix_168
+GM_Q8S mixn1
+GM_Q8S mixn2
+GM_Q8S mixn_120
+GM_Q8S mixn_168
 ; one product's rows in (gm_mix_is), or two; K up to 3072, the 12B's or the 31B's lengths
 ; (serves(norm_mix) asks with K = 0: the program sees to the rest)
 p_gm_mix1:
@@ -655,8 +671,26 @@ a_gm_mix:
     mov eax,[rsi+OPA_ROWS]
     XLDB
     shl eax,2
+    mov [rdi+0x1fc],eax
+    add eax,eax
     mov [rdi+0x1f0],eax
     mov dword [rdi+0x1f4],4
+    ret
+; ... FMT_Q8S's: FMT_Q8's and the steps' {xs, xs, xsum, xsum} of k_q8_sums_batch
+a_gm_mixs:
+    call a_gm_mixb
+    mov rax,[rdx+OC_Q8B_SC]
+    mov [rdi+0x200],rax
+    mov rax,[rdx+OC_Q8B_SS]
+    mov [rdi+0x1b0],rax
+    add rax,8
+    mov [rdi+0x1b8],rax
+    mov eax,[rsi+OPA_ROWS]
+    add eax,127
+    and eax,-128
+    shl eax,4
+    mov [rdi+0x1f0],eax
+    mov dword [rdi+0x1f4],16
     ret
 ; ... FMT_Q8's, with the rows of zeros that the tensor cores' tiles take
 a_gm_mixb:
@@ -665,7 +699,8 @@ a_gm_mixb:
     mov [rdi+0x1a8],rax
     mov rax,[rdx+OC_Q8B_SC]
     mov [rdi+0x1b0],rax
-    mov dword [rdi+0x1f0],4
+    mov dword [rdi+0x1f0],8
+    mov dword [rdi+0x1fc],4
     mov eax,[rsi+OPA_K]
     shr eax,3
     mov [rdi+0x1f4],eax

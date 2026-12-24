@@ -99,6 +99,16 @@ p_kh_whole:
     xor eax,eax
 .r: ret
 
+; p_kh_gemm: Gemma's dense products, split between CTAs or not (a fused pair's rows: p_kh_dn)
+p_kh_gemm:
+    xor eax,eax
+    cmp dword [rel g_arch_buf],'gemm'
+    jne .r
+    mov ecx,[rdi+OPA_IN]
+    cmp ecx,[rel kh_glu_act]
+    jne p_kh
+.r: ret
+
 ; kh_is_whole(rdi = OPA, r11 = the 64 x 128 kernel's table entry) -> eax 1: q_kq,
 ; and q35_kq, launch it as whole tiles
 kh_is_whole:

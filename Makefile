@@ -3716,8 +3716,8 @@ test-gvnic-x86: $(BMX_BUILD)/gvnic_mock $(BMX_BUILD)/gvnic_mock_tdx
 # confidential VM image asks
 $(BMX_BUILD)/virtio_attack: $(BMX_DIR)/tests/nic_attack.c $(BMX_BUILD)/platform/virtio_net.o
 	$(BMX_CC) -O1 -Wall -Wextra -static -DVIRTIO $^ -o $@
-$(BMX_BUILD)/nic_pick: $(BMX_DIR)/tests/nic_attack.c $(BMX_BUILD)/platform-cvm/nic.o $(BMX_BUILD)/platform-cvm/acpi.o
-	$(BMX_CC) -O1 -Wall -Wextra -static $^ -o $@
+$(BMX_BUILD)/nic_pick: $(BMX_DIR)/tests/nic_attack.c $(BMX_BUILD)/platform-cvm/nic.o $(BMX_BUILD)/platform-cvm/acpi.o $(BMX_BUILD)/platform-cvm/metadata.o
+	$(BMX_CC) -O1 -Wall -Wextra -static -no-pie -Wl,-z,muldefs,-z,noexecstack,--unresolved-symbols=ignore-all $^ -o $@
 .PHONY: test-nic-attack-x86
 test-nic-attack-x86: $(BMX_BUILD)/virtio_attack $(BMX_BUILD)/nic_pick
 	$(BMX_MOCK_RUN) $(BMX_BUILD)/virtio_attack
@@ -3727,6 +3727,7 @@ test-nic-attack-x86: $(BMX_BUILD)/virtio_attack $(BMX_BUILD)/nic_pick
 # Linux program around the images' own objects): lists longer than they were counted,
 # answers longer than their buffer, and random ones
 VEC_ATTACK_N ?= 200000
+VEC_ATTACK_SEED ?=
 A64_CC       ?= $(if $(filter aarch64 arm64,$(HOST_ARCH)),cc,aarch64-linux-gnu-gcc)
 VEC_ATTACK_LD = -O1 -Wall -Wextra -static -no-pie -Wl,-z,muldefs,-z,noexecstack,--unresolved-symbols=ignore-all
 vec_attack_objs = $(addprefix $(1)/platform/,$(addsuffix .o,vec api http fmt util))
@@ -3736,9 +3737,9 @@ $(BM_BUILD)/vec_attack: $(BMX_DIR)/tests/vec_attack.c $(call vec_attack_objs,$(B
 	$(A64_CC) $(VEC_ATTACK_LD) $^ -o $@
 .PHONY: test-vec-attack-x86 test-vec-attack-a64
 test-vec-attack-x86: $(BMX_BUILD)/vec_attack
-	$(BMX_MOCK_RUN) $(BMX_BUILD)/vec_attack $(VEC_ATTACK_N)
+	$(BMX_MOCK_RUN) $(BMX_BUILD)/vec_attack $(VEC_ATTACK_N) $(VEC_ATTACK_SEED)
 test-vec-attack-a64: $(BM_BUILD)/vec_attack
-	$(A64_RUN) $(BM_BUILD)/vec_attack $(VEC_ATTACK_N)
+	$(A64_RUN) $(BM_BUILD)/vec_attack $(VEC_ATTACK_N) $(VEC_ATTACK_SEED)
 
 # fmt.asm against the Go server, as test-fmt-a64 (the same cases)
 $(BMX_BUILD)/fmt_drv.o: $(BMX_DIR)/tests/fmt_drv.asm

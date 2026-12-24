@@ -662,6 +662,9 @@ What else it does differently:
   and `az vm restart` did the same and came back running. The token came
   from the user data (`metadata: token from the Azure user data`), `/v1/`
   refused requests without it, and a chat and a streamed chat answered.
+- **`TIE_ALLOW_UNPROTECTED_MEMORY=1`** in the user data is passed over, as the user
+  data may be the host's word. `allow_unprotected_memory=1` in `LLM.CFG`, which is
+  measured, still counts.
 - **ACPI tables that name addresses** to read and write (MCFG, HPET, SPCR) are not
   used, as they may be the host's word. Azure's VMs have none of the first two, and
   the third says COM1, which the image takes anyway.

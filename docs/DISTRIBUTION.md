@@ -1683,7 +1683,10 @@ checks the others.
 7. **Real model files.**  `make test-real-models` with files of each family
    ([TESTING.md](TESTING.md)), on an x86-64 and on an ARM64 machine.  No
    workflow runs these.
-8. **Release notes.**  Written from [RELEASE-NOTES.md](RELEASE-NOTES.md), ready
+8. **Security review.**  `docs/ATTACK-SURFACE.md` is checked in CI.  Before version 1,
+   and before a release with a new listening path or file format, also a full pass over
+   it: what came in since the last one, attacked place by place.
+9. **Release notes.**  Written from [RELEASE-NOTES.md](RELEASE-NOTES.md), ready
    to go into the draft release while the workflow runs.  A draft without them
    is published with GitHub's generated notes.
 

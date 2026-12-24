@@ -262,6 +262,9 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	if fs.NArg() > 0 {
 		return c, false, fmt.Errorf("unexpected arguments: %v", fs.Args())
 	}
+	if err := clearSwitches(); err != nil {
+		return c, false, err
+	}
 	c.MaxBodyBytes = int64(maxBody)
 	if c.ModelName == "" {
 		c.ModelName = modelNameFor(c.ModelPath)

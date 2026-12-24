@@ -1,0 +1,199 @@
+# Attack surface
+
+Every place where something from outside reaches TIE, or where TIE runs or asks something outside, with the test that attacks it.  It's for reviewers: what to attack, what's there against it, and where nothing is tested yet.  What TIE defends against, and what it doesn't, is in [SECURITY.md](SECURITY.md).  The holes found so far are in its [Audit record](SECURITY.md#audit-record).
+
+`scripts/check_attack_surface.py` compares this page with the source in CI.  It fails when a route, setting, source file, client, download or signing job is missing here, when a test named here doesn't exist, or when a line has neither a test nor a reason.  So whoever adds such a place adds its line, and its test, in the same change.  `python3 scripts/check_attack_surface.py --list` prints what the source has.
+
+The check can't tell whether a test is any good.  That takes a full review like the one begun on December 23, 2026: before version 1, and before each release that adds a listening path or a file format.
+
+## Kinds of holes
+
+The **kinds** column says which of these a place can have.  The first eight are the kinds the external audit found.
+
+1. One client keeps the others out: connections, slow readers and writers, places in a queue.
+2. Work or memory spent before the request has a place.
+3. A setting that is missing, empty or misspelt, and so opens something.
+4. A length, count or offset believed as it came.
+5. Text from outside in a log, on a terminal or in a command.
+6. An answer taken from anybody who sends one.
+7. A number that can be guessed.
+8. Memory that is writable and executable, or a stack without a guard.
+9. A damaged or hostile file that loads, and then crashes or hangs something.
+10. A claim (evidence, a receipt, "verified") that says more than was checked.
+
+Who the attacker is depends on the place: a client on the network, the author of a model file, or, on a confidential VM, the cloud's host.
+
+## The Go server
+
+### Routes
+
+All but `/healthz` and `/readyz` need the token, or a client certificate where one is asked for (`TestAPIKey`, `TestTLSClientCert`).  With `ATTEST_OPEN=1` the evidence doesn't need it either.
+
+<!-- checked: server-routes -->
+| route | kinds | what stands in the way | tests |
+|---|---|---|---|
+| `/v1/chat/completions` | 1 2 4 5 | the body's size and shape are checked before it's built; `MAX_PENDING`; the queue | `TestPreAdmissionMemoryBounded` `TestCheckShape` `TestSlowBodies` `TestStalledStreamReaderDoesNotHoldEngine` `FuzzChatBody` |
+| `/v1/decide` | 1 2 4 | the same | `TestDecideValidation` `FuzzDecideBody` |
+| `/v1/systemone` | 1 2 4 | the same | `TestKevValidation` `FuzzSystemOneBody` |
+| `/v1/embeddings` | 1 2 4 | the same; the frame is packed once | `TestFramesPackedOnce` `TestEmbeddingsValidation` `FuzzEmbeddingsBody` |
+| `/v1/rerank` | 1 2 4 | the same | `TestFramesPackedOnce` `TestRerankValidation` `FuzzRerankBody` |
+| `/v1/attestation` | 1 2 6 10 | one at a time, four wait; the nonce's form is checked | `TestEvidenceTurns` `TestAttestOpen` |
+| `/v1/models` `/v1/build` `/metrics` | 5 | the token; no text of a request in them | `TestAPIKey` `TestBuildManifestNeedsToken` |
+| `/healthz` `/readyz` | 1 | say only yes or no | `TestOtherEndpoints` `TestConnectionFlood` |
+| `/` | 5 | 404, with the token only | `TestAPIKey` |
+
+### Settings
+
+Environment variables; most have a flag too.
+
+<!-- checked: server-settings -->
+| setting | kinds | what stands in the way | tests |
+|---|---|---|---|
+| `API_KEY` `API_KEY_FILE` `NO_API_KEY` | 3 | empty or missing stops the start | `TestEmptyProtectionRefused` `TestAPIKeyConfig` |
+| `TLS_CERT` `TLS_KEY` `TLS_CLIENT_CA` `TLS_RELOAD` | 3 | empty, or one without the other, stops the start; a bad new file keeps the old certificate | `TestEmptyProtectionRefused` `TestTLSConfigErrors` `TestTLSReload` |
+| `ATTEST_MACHINE_SECRET_FILE` `ATTEST_OPEN` | 3 10 | only with `TIE_ATTEST=1` | `TestAttestMachineSecret` `TestAttestOpen` |
+| `TIE_ATTEST` `ATTEST_PLATFORM` `ATTEST_PCR` `ATTEST_TPM` `ATTEST_TSM` `ATTEST_EVENT_LOG` | 3 10 | asked for and not there stops the start | `TestAttestNotBuilt` `TestAttestConfig` |
+| `TIE_RECEIPTS` `TIE_EXACT` `TIE_DATE` `ENGINE_DEFAULT_MODE` | 3 10 | a receipt only in exact mode; a switch that is neither yes nor no stops the start | `TestSwitchesAreClear` `TestReceiptOffAndRefused` `TestExactFlagAndEnv` `TestReceiptPromptDate` |
+| `MAX_CONNECTIONS` `MAX_PENDING` `MAX_BODY_BYTES` `MAX_MESSAGES` `QUEUE_SIZE` `RETRY_AFTER` `GOMEMLIMIT` | 1 2 3 | limits by default; none can be switched off, though 0 waiting requests is allowed | `TestConnectionFlood` `TestPendingLimitDefault` `TestQueueFIFOAndLimit` `TestHeapLimit` |
+| `REQUEST_TIMEOUT` `WRITE_TIMEOUT` `SHUTDOWN_TIMEOUT` `ENGINE_STARTUP_TIMEOUT` `ENGINE_CANCEL_TIMEOUT` | 1 | limits by default | `TestTimeout` `TestStalledReaderReleasesEngine` `TestStartupTimeout` |
+| `TIE_VERIFY` | 3 9 | on by default; only a clear no turns it off | `TestVerifyFlag` `TestCheckModels` |
+| `MODEL_PATH` `PLE_PATH` `DRAFT_MODEL_PATH` `KEV_HEAD` `BUILD_MANIFEST` `MODEL_NAME` | 9 | the files are the operator's; what's in them is under [File formats](#file-formats) | `TestCheckModels` `TestCheckPLE` `TestKevHeadFile` `TestBuildManifest` |
+| `ENGINE_PATH` `ENGINE_RUN` `ENGINE_ARGS` | 5 | no shell: a list of arguments | `TestEngineArgvThreads` |
+| `LISTEN` `LOG_FORMAT` `THREADS` `WORKERS` `SLOTS` `CTX_LEN` `DRAFT_K` `DRAFT_ADAPT` `DRAFT_P_MIN` `DEFAULT_MAX_TOKENS` `DEFAULT_TEMPERATURE` `DEFAULT_TOP_P` | 3 | out of range stops the start | `TestConfigEnvAndFlags` |
+
+## The no-OS images
+
+### Routes
+
+On a cloud every `/v1/` route needs the token, and without one they're all refused.
+
+<!-- checked: image-routes -->
+| route | kinds | what stands in the way | tests |
+|---|---|---|---|
+| `/v1/chat/completions` | 1 2 4 5 | one buffer per connection; at most 256 messages; the queue | `aarch64/baremetal/tests/sec_test.py: http` `make test-baremetal-server-x86` `make test-baremetal-sec-a64` |
+| `/v1/embeddings` `/v1/rerank` | 1 2 4 | the list is read as far as it was counted; the answer's length is checked first | `make test-vec-attack-x86` `make test-vec-attack-a64` |
+| `/v1/attestation` | 1 6 10 | one at a time; one waiting place per connection | `make test-baremetal-azure-x86` `make test-baremetal-tdx-x86` |
+| `/v1/models` `/v1/internal/boot` | 5 | the token | `make test-baremetal-echo-x86` |
+| `/v1/internal/poweroff` `/v1/internal/reboot` | 3 | the token, and closed on an image without one | `aarch64/baremetal/tests/sec_test.py: token_empty` `make test-baremetal-power-x86` |
+| `/v1/internal/power` `/v1/internal/power/event` | 1 | the token; two waiting places | `make test-baremetal-power-a64` |
+| `/healthz` `/readyz` | 1 | say only yes or no | `aarch64/baremetal/tests/multi_test.py: health` |
+
+### Settings
+
+From `LLM.CFG` on the boot volume, `TIE_...` from the cloud's user data; the last three are environment variables of the GPU container's engine.
+
+<!-- checked: image-settings -->
+| setting | kinds | what stands in the way | tests |
+|---|---|---|---|
+| `TIE_TOKEN=` `token=` | 3 | empty is no token; without one a cloud instance refuses `/v1/` | `aarch64/baremetal/tests/sec_test.py: token_empty` `make test-baremetal-md-a64` `make test-baremetal-cvm-x86` |
+| `TIE_ALLOW_UNPROTECTED_MEMORY=` `allow_unprotected_memory=` | 3 8 | only a clear `1`, and on a confidential VM not from the user data; said on the console | `make test-baremetal-wx-x86` `make test-baremetal-md-x86` `make test-nic-attack-x86` |
+| `TIE_TCP_PEER_CONNS=` `tcp_peer_conns=` `TIE_ALLOW_UNPROTECTED_TCP=` `allow_unprotected_tcp=` | 1 3 | a value not understood keeps the default limit | `make test-baremetal-net-a64` `make test-baremetal-net-x86` |
+| `metadata=` `metadata_addr=` `ip=` `gw=` | 3 6 | link-local by default | `make test-baremetal-md-x86` |
+| `verify=` `model_sha256=` `model_crc=` `engine_version=` `engine_commit=` | 3 9 10 | a check file of another model stops the boot; no receipts then | `make test-baremetal-verify-x86` `make test-baremetal-receipt-x86` |
+| `engine=` `TIE_EXACT=` | 3 10 | an option the engine doesn't know stops the boot | `make test-baremetal-modes-x86` `make test-baremetal-receipt-a64` |
+| `mode=` `model=` `threads=` `ctx=` `port=` `name=` `prompt=` `onexit=` `max_tokens=` `slots=` `queue=` `trace=` `uart=` `power=` `stop_ms=` `sleep_button=` `gvnic=` `selftest=` | 3 | the boot volume is the owner's, and measured on a confidential VM | `make test-baremetal-boot-x86` `make test-baremetal-measured-x86` |
+| `TIE_GPU=` `TIE_FIRMWARE=` `TIE_GPU_FULL_HOST_ACCESS=` | 3 | full access to the host only when asked for | `gpu/vfio/refuse_test.py` |
+| `TIE_CC_FD=` | 3 | set by the server's own launcher | `TestHandover` |
+
+### Source files
+
+Every file of the platform under the engine, x86 and ARM (`platform/`), and of the GPU container's (`gpu/vfio/`, `gpu/bm/cc/`).  On a confidential VM all that the host supplies counts as hostile.
+
+<!-- checked: image-sources -->
+| file | kinds | what comes in | tests |
+|---|---|---|---|
+| `net` `siphash` | 4 6 7 | Ethernet, ARP, IPv4, DHCP from anybody on the wire | `aarch64/baremetal/tests/sec_test.py: malformed` `aarch64/baremetal/tests/net_test.py: dhcp` `make test-baremetal-net-x86` |
+| `tcp` | 1 4 7 | segments from anybody | `aarch64/baremetal/tests/net_test.py: flood` `aarch64/baremetal/tests/net_test.py: isn` `make test-baremetal-tcp-x86` `make test-baremetal-sec-x86` |
+| `http` | 1 3 4 5 | requests | `aarch64/baremetal/tests/sec_test.py: slowloris` `aarch64/baremetal/tests/sec_test.py: path_log` |
+| `api` `fmt` | 1 2 4 | JSON bodies | `aarch64/baremetal/tests/sec_test.py: fuzz` `make test-baremetal-server-x86` `make test-fmt-x86` |
+| `vec` | 1 2 4 | JSON bodies | `make test-vec-attack-x86` `make test-vec-attack-a64` |
+| `metadata` | 3 4 6 7 | answers of the cloud's metadata service, over the same wire | `make test-baremetal-md-a64` `make test-baremetal-md-x86` |
+| `virtio_net` | 4 | the host's rings | `make test-nic-attack-x86` |
+| `ena` `ena_mmio` | 4 | the host's queues | `make test-ena-a64` `make test-ena-x86` |
+| `gvnic` `gvnic_mmio` | 4 | the host's queues; on Intel TDX they're hostile | `make test-gvnic-a64` `make test-gvnic-x86` |
+| `vmbus` `netvsc` `hv_call` `hv_tdcall` | 4 | channel offers and ring buffers of the Hyper-V host; on a confidential VM they're hostile | `make test-hyperv-a64` `make test-hyperv-cvm-x86` `make test-hyperv-tdx-x86` |
+| `hv_ic` `power` | 1 4 | stop requests of the host | `make test-hyperv-x86` `make test-baremetal-power-x86` |
+| `nic` `acpi` | 4 | which cards and tables are asked at all | `make test-nic-attack-x86` |
+| `pci` `pci_assign` | 4 | configuration space of the host's cards | `make test-baremetal-boot-x86` |
+| `cvm` `cvmprobe` `tdx` | 4 6 8 | the paravisor's and the host's word about memory | `make test-baremetal-cvm-x86` `make test-baremetal-tdx-x86` |
+| `tpm` `attest` `evidence` `nitro` `receipt` | 4 6 10 | the TPM's answers, the firmware's event log, a receipt named by a client | `make test-baremetal-azure-x86` `make test-baremetal-nitro-x86` `TestSimBareMetalForged` `make test-baremetal-receipt-x86` |
+| `verify` `parts` | 4 9 | `MODEL.CRC` and the parts of a model | `make test-baremetal-verify-x86` `make test-baremetal-parts-x86` |
+| `mmu` `kernel` | 8 | none; they set up the protection | `make test-baremetal-wx-a64` `make test-baremetal-wx-x86` |
+| `cfg` `efi` `pe` `boot` `main` `smp` `clock` `clock_pick` `console` | 3 4 | `LLM.CFG`, the firmware's tables and memory map, the CPU list | `make test-baremetal-boot-x86` `make test-clock-x86` |
+| `smmu` `selftest` `sha256` `util` | 4 | nothing directly | `make test-sha256-a64` `make test-baremetal-wx-a64` |
+| `plat` `loader` `family` `worker` | 4 9 | the GPU container: a card's registers, a model file, frames of the server | `gpu/vfio/refuse_test.py` `gpu/vfio/worker_test.py` |
+| `client` `handover` | 4 | messages between the engine and the GPU's secure channel | `TestHandover` `TestRanges` `make test-gpu-cc` |
+
+## File formats
+
+What reads a file that somebody else made.  This table is kept by hand: a new model family, weight format or saved file needs a line here.
+
+<!-- checked: formats -->
+| format | kinds | read by | tests |
+|---|---|---|---|
+| `GGUF` | 4 9 | both CPU engines, for every family | `make test-gguf-faults` `make test-gguf-faults-a64` |
+| `MODEL.CRC` | 4 9 | the server and the images | `TestParseRefusesDamage` `make test-baremetal-verify-a64` |
+| `Kev head` | 4 9 | the server | `FuzzKevHeadFile` |
+| `BUILD.JSON` | 5 10 | the server, which serves it as it is; `tie` | `TestBuildManifest` |
+| `expect.json` | 3 10 | `tie verify`, `tie start` | `TestExpectFile` |
+| `saved evidence` | 4 6 10 | `tie verify`, `tie offline` | `TestAzureForgeries` `TestSimBareMetalForged` `FuzzEventLog` `FuzzParseGPUReport` |
+| `receipt and answer` | 5 10 | `tie replay`, `tie verify --receipt` | `TestReplayComparesTheAnswer` `TestTieVerifyReceipt` |
+| `AMD revocation list` | 6 10 | `tie verify` | `TestAMDRevocation` `TestAMDRevocationKept` |
+| `Intel collateral` | 6 10 | `tie verify` | `TestTDXCollateral` |
+| `NVIDIA reference values` | 6 10 | `tie verify` | `TestRefused` `TestFetch` |
+| `server.json` | 3 5 | `tie list`, `tie stop` | `TestListAndStop` `TestLeavesOthersAlone` |
+
+## Programs that listen, ask or run something
+
+<!-- checked: go-outside -->
+| file | kinds | what it does | tests |
+|---|---|---|---|
+| `server/main.go` `server/tls.go` `server/connlimit.go` | 1 3 | the server's port, and its own health check | `TestConnectionFlood` `TestConnectionLimitKeepsWork` `TestProbeTLS` |
+| `server/engine.go` | 4 5 | runs the engine and reads its frames | `FuzzEngineFrames` `TestSupervisorRestartsCrashedWorker` |
+| `server/fetch.go` | 5 6 9 | downloads the model, and checks its size and sha256 | `TestFetchRefusesWrongHash` `TestFetchURLNotLogged` |
+| `server/attest_google.go` `server/internal/attest/azure.go` | 6 10 | ask the VM's metadata service for evidence, which the client checks | `TestFetchTDQuote` `TestAttestGoogleConfig` |
+| `server/cmd/tie/main.go` | 5 6 10 | asks a server for evidence; no redirects | `TestClientFollowsNoRedirect` `TestPrintable` |
+| `server/cmd/tie/replay.go` | 5 10 | asks a server, or starts one on a loopback port | `TestReplayStartsAServer` `TestReplayHTTPS` |
+| `server/cmd/tie/start.go` `server/internal/start/start.go` | 5 6 10 | run `az`, `gcloud` or `aws` with a list of arguments, no shell; send the token only after the evidence passed | `TestNoShellCharacters` `TestWaitGoesNowhereElse` `TestStartToTheEnd` |
+| `server/internal/start/azure.go` | 6 | asks Azure's public price list | `TestAzurePrice` |
+| `server/internal/nvrim/fetch.go` | 6 10 | asks NVIDIA for reference values and revoked certificates, which are signed | `TestFetch` `TestRefused` |
+| `server/cmd/tie-boot/main_linux.go` `server/cmd/tie-boot/gpu_linux.go` | 3 5 6 | the parked Linux image for GPUs: settings from the metadata service, NVIDIA's tools | `TestParseSettings` `TestServerEnv` `TestDHCP` |
+| `server/cmd/gpucc-engine/main_linux.go` `server/cmd/tie-gpu-cc/main_linux.go` `server/internal/gpucc/card/host.go` `server/internal/gpucc/card/probe.go` | 4 5 | the GPU's secure channel: run the engine, or themselves in a child | `TestChangedMessage` `TestWorkerDies` `TestOneProcess` |
+| `server/cmd/loadgen/main.go` | 5 | the load generator, a test tool | none: it isn't shipped, and asks only the server it's told to |
+
+## Building and publishing
+
+### Downloads
+
+<!-- checked: downloads -->
+| host | kinds | what for, and how it's checked | tests |
+|---|---|---|---|
+| `github.com` `awscli.amazonaws.com` `dl.k8s.io` `get.helm.sh` | 6 | tools, by a sha256 in the script.  The benchmark scripts take llama.cpp by its tag | `scripts/dist/test.sh: cosign` |
+| `huggingface.co` | 6 9 | models, by commit and sha256 (`scripts/dist/pins`) | `scripts/dist/test.sh: sha256` |
+| `git.kernel.org` | 6 | GPU firmware, by commit and sha256 | `make test-gpu-firmware` |
+| `codeload.github.com` | 6 | TIE's own source of one commit, on a test machine | none: the commit's hash is in the address, and the machine is deleted after the test |
+| `api.github.com` | 5 | the list of releases, for the import image | `scripts/dist/test.sh: import` |
+| `checkip.amazonaws.com` | 3 | the runner's own address, so that a test machine lets only it in | none: a wrong answer closes the test machine to the runner, or opens it to one other address |
+| `metadata.google.internal` | 5 | a Google test machine's type | none: a script for test machines |
+
+### Jobs that can write or sign
+
+Their workflows run on tags and by hand, `signing.yml` also when the signing scripts change on a branch of this repository.  None runs for a pull request.  In these jobs the check above also asks for four things: every action is named by its commit, no cache that other runs can write, no token left in the checkout, and nothing of the event inside a script.  In every workflow it asks for `permissions:` at the top.
+
+<!-- checked: signing-jobs -->
+| job | kinds | what it can do | tests |
+|---|---|---|---|
+| `release.yml: image` `release.yml: importer-build` `release.yml: importer` `release.yml: gpu-container` `release.yml: gpu-container-amd` `gpu-container.yml: build` `release.yml: chart` | 3 6 | push to registries, and sign | `make test-dist` |
+| `release.yml: raw` `release.yml: gpu` `release.yml: mac` `release.yml: tie` `release.yml: draft` `release.yml: publish` | 3 6 | write to the release, and sign | `make test-dist` |
+| `release.yml: public` `release.yml: boot` `release.yml: prune` `gpu-amis.yml: boot` `gpu-amis.yml: public` | 3 | make, publish and delete AMIs, with a role for this repository's tags | `make test-dist` |
+| `release.yml: azure` `release.yml: boot-azure` `release.yml: prune-azure` `release.yml: gcp` `release.yml: boot-gcp` `release.yml: prune-gcp` `release.yml: room` | 3 | the same on Azure and Google Cloud | `make test-dist` |
+| `release.yml: site` | 3 | writes one file to `gh-pages` | `make test-dist` |
+| `signing.yml: new` | 6 | signs a test image, with this workflow's name | none: it is a test itself, of the signing tools |
+
+## What no test attacks yet
+
+- **The token on a confidential VM.**  It comes in the user data, so the cloud's host knows it, and can put its own there.  With that it can use the server.  It can't pass off another image or answer as this one ([ATTESTATION.md](ATTESTATION.md)).
+- **The GPU engines** while they serve: what one request leaves in a card's memory for the next one.
+- **The ARM64 engine for NVIDIA's DGX Spark**, which isn't released.
+- **One client with the token** that takes every place in the queue.  There's no limit per client.
+- **Timing**: what a client can learn about others' requests from how long its own take.

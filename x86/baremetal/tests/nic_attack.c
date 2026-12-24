@@ -153,8 +153,26 @@ static void tables(void) {
 }
 void gvnic_json(void) {}
 
+/* the user data is the host's too: it can't have the memory protection off */
+void md_allow(const char *text, u64 n);
+extern u64 g_allow_unprot;
+u64 g_allow_unprot;
+u64 k_memeq(const void *a, const void *b, u64 n) { return !memcmp(a, b, n); }
+static void allow(void) {
+	static const char on[] = "A=1\nTIE_ALLOW_UNPROTECTED_MEMORY=1\n", off[] = "TIE_ALLOW_UNPROTECTED_MEMORY=0\n";
+	for (int vm = 0; vm < 3; vm++) {
+		g_tdx = vm == 1, g_cvm_iso = vm == 2;
+		g_allow_unprot = 0, md_allow(on, sizeof on - 1);
+		CHECK(g_allow_unprot == !vm, "user data: memory protection off, VM %d: %d", vm, (int)g_allow_unprot);
+		g_allow_unprot = 0, md_allow(off, sizeof off - 1);
+		CHECK(g_allow_unprot == 2, "user data: memory protection on, VM %d: %d", vm, (int)g_allow_unprot);
+	}
+	if (!fails) printf("ok   user data: a confidential VM keeps its memory protection\n");
+}
+
 int main(void) {
 	tables();
+	allow();
 	static const struct { u64 tdx, iso; const char *want, *what; } t[] = {
 		{0, 0, "evng", "an ordinary VM"}, {1, 0, "g", "an Intel TDX guest without a paravisor"}, {0, 1, "n", "an Azure confidential VM"}};
 	for (int i = 0; i < 3; i++) {

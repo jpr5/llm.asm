@@ -316,6 +316,31 @@ func TestAttestOpen(t *testing.T) {
 	}
 }
 
+// A switch set to neither yes nor no stops the start, too.
+func TestSwitchesAreClear(t *testing.T) {
+	for _, name := range []string{"TIE_EXACT", "TIE_ATTEST", "ATTEST_OPEN", "NO_API_KEY", "DRAFT_ADAPT", "TIE_RECEIPTS"} {
+		t.Setenv(name, "")
+	}
+	for _, name := range []string{"TIE_EXACT", "TIE_ATTEST", "ATTEST_OPEN", "NO_API_KEY", "DRAFT_ADAPT", "TIE_RECEIPTS"} {
+		for _, v := range []string{"y", "enabled", "2", "1;"} {
+			os.Setenv(name, v)
+			if _, _, err := parseConfig(nil, io.Discard); err == nil || !strings.HasPrefix(err.Error(), name+"=") {
+				t.Errorf("%s=%s: %v", name, v, err)
+			}
+		}
+		for _, v := range []string{"", " ", "0", "No", "off"} {
+			os.Setenv(name, v)
+			if _, _, err := parseConfig(nil, io.Discard); err != nil {
+				t.Errorf("%s=%s: %v", name, v, err)
+			}
+		}
+	}
+	os.Setenv("TIE_EXACT", "Yes")
+	if c, _, err := parseConfig(nil, io.Discard); err != nil || !c.Exact {
+		t.Error("TIE_EXACT=Yes: ", err)
+	}
+}
+
 // A protection that is given but empty (a secret that did not arrive) stops the
 // start and says how to go on; it never means "off".
 func TestEmptyProtectionRefused(t *testing.T) {

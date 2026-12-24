@@ -30,6 +30,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"llm-asm/server/internal/attest"
 	"llm-asm/server/internal/attest/verify"
 	"llm-asm/server/internal/start"
 )
@@ -148,6 +149,7 @@ func accountFlag(fs *flag.FlagSet, p *string) {
 	fs.Var(o, "project", "the same, for google")
 }
 
+// who names the account. Its label and the user's name are the cloud's words.
 func who(s *start.Server) string {
 	w := s.Account
 	if s.Label != "" && s.Label != s.Account {
@@ -156,7 +158,24 @@ func who(s *start.Server) string {
 	if s.User != "" {
 		w += ", signed in as " + s.User
 	}
-	return w
+	return printable(w)
+}
+
+// where fills in the region and what else is empty, for list and stop. Any region of AWS's
+// will do there: a GPU machine can be where there is no confidential VM.
+func where(c start.Cloud, s *start.Server) error {
+	if c.ID() == "aws" && s.Region != "" {
+		return nil
+	}
+	return c.Defaults(s)
+}
+
+// title is the cloud, and on AWS the region: what it says is about that one alone.
+func title(c start.Cloud, s *start.Server) string {
+	if c.ID() == "aws" {
+		return c.Title() + " in " + s.Region
+	}
+	return c.Title()
 }
 
 var notInName = regexp.MustCompile(`[^a-z0-9-]+`)
@@ -324,17 +343,17 @@ func cmdStart(args []string) (bool, error) {
 	}
 	var source string
 	s.Price, source = c.Price(ctx, s)
-	where := s.Region
+	place := s.Region
 	if s.Zone != "" {
-		where = s.Zone
+		place = s.Zone
 	}
-	price := "not known to this program for " + where + "; see the cloud's price list for " + s.Size
+	price := "not known to this program for " + place + "; see the cloud's price list for " + s.Size
 	if s.Price > 0 {
 		price = fmt.Sprintf("about $%.2f an hour (%s)", s.Price, source)
 	}
 	say("To create on %s:", c.Title())
 	say("  account  %s", who(s))
-	say("  where    %s", where)
+	say("  where    %s", place)
 	say("  machine  %s: %s", s.Name, c.Machine(s))
 	say("  runs     %s", s.Image)
 	if s.Kind == start.Container {
@@ -345,13 +364,13 @@ func cmdStart(args []string) (bool, error) {
 	say("  all in   %s", map[string]string{"azure": "a resource group of its own, " + s.Name, "google": "a network of its own, " + s.Name,
 		"aws": "your default network, with the tag " + start.Tag + "=" + s.Name}[id])
 	say("  price    %s, until you run: tie stop %s", price, s.Name)
-	if l := verify.Seen(platform(s), s.Kind != start.Container); len(l) > 0 && !slices.Contains(l, where) && s.SNP == "" && s.TDX == "" {
+	if l := verify.Seen(platform(s), s.Kind != start.Container); len(l) > 0 && !slices.Contains(l, place) && s.SNP == "" && s.TDX == "" {
 		option := "--snp-measurement"
 		if s.Cloud == "google" {
 			option = "--tdx-measurement"
 		}
 		say("\nNOT TESTED in %s.  On %s, TIE has only been tested in %s.  Another region can run other firmware, and the check refuses firmware that TIE has not seen."+
-			"  The machine is then deleted, and costs a few cents.  The check names the firmware's value, and %s accepts it.", where, c.Title(), strings.Join(l, ", "), option)
+			"  The machine is then deleted, and costs a few cents.  The check names the firmware's value, and %s accepts it.", place, c.Title(), strings.Join(l, ", "), option)
 	}
 
 	b := make([]byte, 24)
@@ -494,7 +513,9 @@ func pause(ctx context.Context) {
 // is not known yet: nothing is sent and nothing is believed. Now and then it looks
 // at the console, where a server that can't start says so.
 func waitUp(ctx context.Context, c start.Cloud, s *start.Server) error {
-	cl := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+	cl := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}},
+		// nor does it send this computer anywhere, to a server on it for example
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	end := time.Now().Add(upWithin)
 	last := "no answer"
 	for look := time.Now().Add(lookAfter); time.Now().Before(end); {
@@ -578,6 +599,11 @@ func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (boo
 			}
 		}
 		fmt.Printf("%s: %d checks passed%s\n", what, n, map[bool]string{true: "", false: ", and NOT all"}[ok])
+		// AWS's document names its instance. Another one's proves nothing about ours
+		if ok && s.Kind == start.GPU && !isFrom(evidence, s.Machine) {
+			fmt.Printf("  FAIL the evidence is not from %s, the machine that was started\n", s.Machine)
+			ok = false
+		}
 		return ok, nil
 	}
 	live := []string{"--attest", serverURL(s), "--token", s.Token, "--save", evidence}
@@ -586,11 +612,6 @@ func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (boo
 	}
 	if ok, err := step("The server", live...); err != nil || !ok {
 		return false, err
-	}
-	// AWS's document names its instance. Another one's proves nothing about ours
-	if s.Machine != "" && s.Kind == start.GPU && !strings.Contains(lines.String(), fmt.Sprintf("document from %q", s.Machine)) {
-		fmt.Printf("  FAIL the evidence is not from %s, the machine that was started\n", s.Machine)
-		return false, nil
 	}
 	var pin []byte
 	if s.Kind == start.Container {
@@ -648,7 +669,7 @@ func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (boo
 		return false, err
 	}
 	proved, open := "A genuine AMD confidential VM runs this engine, this server and this model, and gave this answer.",
-		"whoever has root in the VM can fake it, and that is "+c.Admins(s)+"."
+		"whoever has root in the VM can fake it, and that is "+printable(c.Admins(s))+"."
 	const noTLS = "nothing is secret on the way.  There is no TLS, so others between you and it can read the chat, but not change an answer that you check"
 	switch s.Kind {
 	case start.NoOS:
@@ -670,6 +691,18 @@ Delete  tie stop %s   (%s)
 	return true, nil
 }
 
+// isFrom: the NitroTPM document in the evidence, which has been verified, names the
+// instance. What else the evidence says is the server's word.
+func isFrom(evidence, instance string) bool {
+	b, err := os.ReadFile(filepath.Join(evidence, "evidence.json"))
+	var ev attest.Evidence
+	if err != nil || json.Unmarshal(b, &ev) != nil || ev.Platform == nil {
+		return false
+	}
+	_, doc, err := attest.ParseNitroDocument(ev.Platform.Document)
+	return err == nil && instance != "" && doc.ModuleID == instance
+}
+
 // indented is text of the server's, line by line, where it can't pass for ours.
 func indented(s string) string {
 	l := strings.Split(strings.TrimSpace(s), "\n")
@@ -684,6 +717,17 @@ func cost(s *start.Server) string {
 		return "it costs money until then"
 	}
 	return fmt.Sprintf("about $%.2f an hour until then", s.Price)
+}
+
+// stopped keeps that the server is gone, and forgets its token.
+func stopped(s *start.Server) error {
+	s.Stopped, s.Token = time.Now().Truncate(time.Second), ""
+	if dir, err := dirOf(s.Name); err == nil {
+		for _, f := range []string{"curl.conf", "cloud-init.yaml", "user-data.txt"} {
+			os.Remove(filepath.Join(dir, f))
+		}
+	}
+	return save(s)
 }
 
 // remove deletes everything that carries the server's mark and looks again. The error
@@ -707,11 +751,7 @@ func remove(c start.Cloud, s *start.Server) error {
 	var still error
 	for i := 0; i < 5; i++ {
 		if left, still = c.Left(ctx, runner, s); still == nil && len(left) == 0 {
-			s.Stopped, s.Token = time.Now().Truncate(time.Second), ""
-			if dir, e := dirOf(s.Name); e == nil {
-				os.Remove(filepath.Join(dir, "curl.conf"))
-			}
-			return save(s)
+			return stopped(s)
 		}
 		if err != nil {
 			break
@@ -744,11 +784,12 @@ func cmdStop(args []string) (bool, error) {
 		return false, errors.New("which one?  tie list shows them")
 	}
 	s, err := load(name)
+	started := "" // the account it was started in
 	switch {
 	case err == nil && (*cloud != "" && *cloud != s.Cloud || ask.Region != "" && ask.Region != s.Region):
 		return false, fmt.Errorf("%s was started on %s, in %s", name, s.Cloud, s.Region)
 	case err == nil && ask.Account != "":
-		s.Account = ask.Account
+		started, s.Account = s.Account, ask.Account
 	case errors.Is(err, os.ErrNotExist):
 		if *cloud == "" {
 			return false, fmt.Errorf("this computer knows no %s.  If it was started on another one: tie stop %s --cloud CLOUD --account ACCOUNT", name, name)
@@ -762,7 +803,10 @@ func cmdStop(args []string) (bool, error) {
 		return false, err
 	}
 	if s == ask {
-		if err := errors.Join(start.CheckName(name), c.Defaults(s)); err != nil {
+		if err := s.Check(); err != nil {
+			return false, err
+		}
+		if err := where(c, s); err != nil {
 			return false, err
 		}
 	}
@@ -771,15 +815,17 @@ func cmdStop(args []string) (bool, error) {
 	if err := c.SignedIn(ctx, runner, s); err != nil {
 		return false, err
 	}
+	if started != "" && s.Account != started { // there it would be found gone, and run on
+		return false, fmt.Errorf("%s was started in the account %s, not in %s", name, started, who(s))
+	}
 	left, err := c.Left(ctx, runner, s)
 	if err != nil {
 		return false, err
 	}
 	if len(left) == 0 {
-		say("There is nothing of %s on %s, in %s.", name, c.Title(), who(s))
+		say("There is nothing of %s on %s, in %s.", name, title(c, s), who(s))
 		if s.Stopped.IsZero() && s != ask && !*dry {
-			s.Stopped, s.Token = time.Now().Truncate(time.Second), ""
-			return true, save(s)
+			return true, stopped(s)
 		}
 		return true, nil
 	}
@@ -850,7 +896,13 @@ func cmdList(args []string) (bool, error) {
 		}
 		regions := []string{""}
 		if id == "aws" {
-			regions = []string{"us-east-2", "eu-west-1"}
+			// where start goes by itself, and where this computer has gone
+			regions = []string{"us-east-2", "eu-west-1", "us-west-2"}
+			for _, s := range ours {
+				if s.Cloud == "aws" && !slices.Contains(regions, s.Region) {
+					regions = append(regions, s.Region)
+				}
+			}
 		}
 		for _, r := range regions {
 			places = append(places, &start.Server{Cloud: id, Account: account, Region: r})
@@ -884,11 +936,11 @@ func cmdList(args []string) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		if err = c.Defaults(p); err == nil {
+		if err = where(c, p); err == nil {
 			if err = c.SignedIn(ctx, runner, p); err == nil {
 				var fs []start.Found
 				if fs, err = c.List(ctx, runner, p); err == nil {
-					say("%s, %s: %d", c.Title(), who(p), len(fs))
+					say("%s, %s: %d", title(c, p), who(p), len(fs))
 					for _, f := range fs {
 						if n++; n == 1 {
 							fmt.Fprintln(w, "NAME\tCLOUD\tWHERE\tSTATE\tADDRESS\tMODEL\tSTARTED\tPRICE")
@@ -902,14 +954,14 @@ func cmdList(args []string) (bool, error) {
 								}
 							}
 						}
-						fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", f.Name, p.Cloud, f.Region, printable(f.State), printable(f.Address), printable(model), started, price)
+						fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", f.Name, p.Cloud, printable(f.Region), printable(f.State), printable(f.Address), printable(model), started, price)
 					}
 				}
 			}
 		}
 		if err != nil {
 			all = false
-			say("%s: %s", c.Title(), printable(err.Error()))
+			say("%s: %s", title(c, p), printable(err.Error()))
 		}
 	}
 	w.Flush()

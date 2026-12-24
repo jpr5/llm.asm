@@ -21,7 +21,7 @@ func amdRevocation(e *verify.Expect, ev *attest.Evidence, dir string, fetch bool
 	var err error
 	if fetch {
 		if e.AMDRevocation, err = verify.FetchAMDRevocation(ev); err != nil {
-			fmt.Fprintln(os.Stderr, "tie:", err)
+			fmt.Fprintln(os.Stderr, "tie:", printable(err.Error()))
 		}
 		return nil
 	}

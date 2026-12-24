@@ -560,7 +560,7 @@ func cmdVerify(args []string) (bool, error) {
 		// the bare-metal image serves no VCEK: fetched here from AMD, and
 		// saved with the evidence so it can be checked offline
 		if err := verify.FillVCEK(&ev); err != nil {
-			fmt.Fprintln(os.Stderr, "tie:", err)
+			fmt.Fprintln(os.Stderr, "tie:", printable(err.Error()))
 		} else if b, err := json.Marshal(&ev); err == nil {
 			raw = b
 		}

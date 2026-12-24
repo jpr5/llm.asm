@@ -267,7 +267,8 @@ func (g google) Delete(s *Server, left []Item) [][]string {
 		switch i.Kind {
 		case "machine":
 			machine = true
-			out = append(out, g.with(s, "compute", "instances", "delete", s.Name, "--zone="+i.ID, "--delete-disks=all", "--quiet"))
+			// start makes no other disk: one that somebody has attached since is theirs
+			out = append(out, g.with(s, "compute", "instances", "delete", s.Name, "--zone="+i.ID, "--delete-disks=boot", "--quiet"))
 		case "disk":
 			if !machine {
 				out = append(out, g.with(s, "compute", "disks", "delete", s.Name, "--zone="+i.ID, "--quiet"))

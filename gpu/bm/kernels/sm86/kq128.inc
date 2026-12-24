@@ -1184,7 +1184,7 @@
 ; share their bytes (the low nibbles, then the high ones), so a pair's codes are
 ; fetched once, in 64-bit loads from the 8-byte address below them, 24 bytes for
 ; 16, and shifted into place before the pair's first store.  That needs a range
-; that starts at an even step: whole tiles only.
+; that starts at an even step, so stream-K's are rounded down to one.
 ; Registers in place of the sets' R140..R151 and R200..R211: ql in R140..R145 and
 ; R146..R151, qh in R200..R205 (the first four of each once they are in place),
 ; R206 / R207 the d of the two sets, whose scales are in + 20 and + 21 (two each),
@@ -1833,10 +1833,11 @@
 
 ; ---------------------------------------------------------------------------
 ; The stream-K schedule (upstream's KQ_NEXT_RANGE): in R10 = the tile just
-; finished (c - n at the start), R1 ctaid.x, R7 n, R57 S, R58 token tiles;
+; finished (c - n at the start), R1 ctaid.x, R7 n, R57 S, R58 token tiles; %1 1:
+; ranges start and end at even steps (KH6G_CODES);
 ; out R60, R61 the next unit range, or EXIT. Temps R8, R9, R11..R15, P0, P1.
 ; ---------------------------------------------------------------------------
-%macro KH_NEXT_RANGE 0
+%macro KH_NEXT_RANGE 1
     S_MOV_C0            R8, 0x1a4, CTRL_ALU(6)              ; tiles_m
     S_IMAD_R            R9, R8, R58, RZ, CTRL_ALU(6)        ; T
     KH_DIVU             R13, R14, R9, R7, R12               ; R14 = T mod n
@@ -1855,6 +1856,10 @@
     KH_DIVU             R60, R13, R11, R7, R12
     S_IADD3_R           R11, R11, R9, RZ, CTRL_ALU(6)
     KH_DIVU             R61, R13, R11, R7, R12
+%if %1
+    S_LOP3_I            R60, R60, -2, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R61, R61, -2, LOP3_AND, CTRL_ALU(5)
+%endif
     S_IMAD_R            R13, R15, R57, RZ, CTRL_ALU(6)      ; fn S
     S_IADD3_R           R60, R60, R13, RZ, CTRL_ALU(6)
     S_IADD3_R           R61, R61, R13, RZ, CTRL_ALU(6)
@@ -1902,7 +1907,7 @@
     S_BRA               %%tile_lp, PRED_PT, CTRL_ALU(5)
 %%sk:
     S_ISUB_R            R10, R1, R7, CTRL_ALU(6)            ; "finished" tile c - n
-    KH_NEXT_RANGE
+    KH_NEXT_RANGE       ((%1) == 6 && KH_LG)
 
 %%tile_lp:
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
@@ -2023,7 +2028,7 @@
     S_EXIT              PRED_P0, CTRL_ALU(5)                ; whole-tile grid: one tile
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 2)
     S_IMAD_R            R10, R62, R58, R63, CTRL_WAIT(2, 6) ; the tile just finished
-    KH_NEXT_RANGE
+    KH_NEXT_RANGE       ((%1) == 6 && KH_LG)
 %%more:
     S_BAR_SYNC          CTRL_ALU(6)                         ; epilogue SMEM reads done
     S_BRA               %%tile_lp, PRED_PT, CTRL_ALU(5)
@@ -2037,7 +2042,9 @@
 ; started, adds their partials FX[b] (b = c-1, c-2, ...) to Y[t]
 ; ---------------------------------------------------------------------------
 %define KH_FXSH         14                  ; b * 128 * 128 floats
-%macro KH_FIXUP 0
+; %1 1: the ranges are those on even steps. %2 1 (regs 128): a thread asks for its eight
+; passes' rows at once, and adds the same partials in the same order
+%macro KH_FIXUP 2
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
     S_MOV_C0            R7, 0x184, CTRL_ALU(1)              ; n_ctas
@@ -2058,6 +2065,10 @@
     KH_DIVU             R20, R11, R10, R7, R12              ; s0
     S_IADD3_R           R10, R10, R9, RZ, CTRL_ALU(6)
     KH_DIVU             R21, R11, R10, R7, R12              ; s1
+%if %1
+    S_LOP3_I            R20, R20, -2, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R21, R21, -2, LOP3_AND, CTRL_ALU(6)
+%endif
     KH_DIVU             R22, R23, R20, R4, R12              ; t, s0 mod steps
     S_ISETP_U32_I       CMP_EQ, P0, R23, 0, CTRL_YLD(13)    ; c started its first tile
     S_EXIT              PRED_P0, CTRL_ALU(5)
@@ -2069,6 +2080,9 @@
 %%fx_bmin:
     S_IMAD_R            R10, R26, R9, RZ, CTRL_ALU(6)
     KH_DIVU             R27, R11, R10, R7, R12              ; s0 of b
+%if %1
+    S_LOP3_I            R27, R27, -2, LOP3_AND, CTRL_ALU(6)
+%endif
     S_ISETP_U32_R       CMP_GT, P0, R27, R24, CTRL_YLD(13)
     S_IADD3_I           R26, R26, -1, RZ, CTRL_ALU(1), PRED_P0
     S_BRA               %%fx_bmin, PRED_P0, CTRL_ALU(5)
@@ -2088,6 +2102,49 @@
     S_IMAD_WIDE_U32_I   R2, R17, 4, R2, CTRL_ALU(6)
     S_IMAD_I            R19, R14, KH_TM, R15, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R32, R19, 4, R32, CTRL_ALU(6)
+%if %2
+    ; n = the passes whose token is one of the chunk's; rows R40.. (pointers), R56.. Y, R88.. FX
+    S_IADD3_R           R36, R18, R14, RZ, CTRL_ALU(6)      ; token
+    S_ISUB_R            R35, R30, R36, CTRL_ALU(1)
+    S_IMAD_R            R37, R36, R16, RZ, CTRL_ALU(5)
+    S_IADD3_I           R35, R35, 15, RZ, CTRL_ALU(1)
+    S_SHL_I             R16, R16, 4, CTRL_ALU(5)            ; 16 rows of Y
+    S_IMAX_S32_I        R35, R35, 0, CTRL_ALU(6)
+    S_SHF_R_U32_I       R35, R35, 4, CTRL_ALU(6)
+    S_IADD3_I           R27, R1, -1, RZ, CTRL_ALU(1)        ; b = c - 1
+    %assign _p 0
+    %rep 8
+    S_IMAD_I            R38, R16, _p, R37, CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_GT, (1 + _p / 2), R35, _p, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   (40 + 2 * _p), R38, 4, R2, CTRL_YLD(12)
+    S_LDG_E_128         (56 + 4 * _p), (40 + 2 * _p), 0, CTRL_WR(0, 2), (1 + _p / 2)
+    %assign _p (_p + 1)
+    %endrep
+%%fx_add:
+    S_SHL_I             R10, R27, KH_FXSH, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R38, R10, 4, R32, CTRL_ALU(6)
+    %assign _p 0
+    %rep 8
+    S_ISETP_U32_I       CMP_GT, P1, R35, _p, CTRL_YLD(13)
+    S_LDG_E_128         (88 + 4 * _p), R38, (16 * KH_TM * 4 * _p), CTRL_WR(1, 2), PRED_P1
+    %assign _p (_p + 1)
+    %endrep
+    S_NOP               CTRL_WAIT(3, 1)
+    %assign _p 0
+    %rep 32
+    S_FADD_R            (56 + _p), (56 + _p), (88 + _p), CTRL_ALU(1)
+    %assign _p (_p + 1)
+    %endrep
+    S_ISETP_U32_R       CMP_NE, P0, R27, R26, CTRL_YLD(13)
+    S_IADD3_I           R27, R27, -1, RZ, CTRL_ALU(6), PRED_P0
+    S_BRA               %%fx_add, PRED_P0, CTRL_ALU(5)
+    %assign _p 0
+    %rep 8
+    S_ISETP_U32_I       CMP_GT, P1, R35, _p, CTRL_YLD(13)
+    S_STG_E_128         (40 + 2 * _p), 0, (56 + 4 * _p), CTRL_ALU(2), PRED_P1
+    %assign _p (_p + 1)
+    %endrep
+%else
     S_MOV_I             R34, 0, CTRL_ALU(6)                 ; pass
 %%fx_pass:
     S_IMAD_I            R35, R34, 16, R14, CTRL_ALU(6)
@@ -2115,6 +2172,7 @@
     S_IADD3_I           R34, R34, 1, RZ, CTRL_WAIT(4, 6)
     S_ISETP_U32_I       CMP_LT, P1, R34, 8, CTRL_YLD(13)
     S_BRA               %%fx_pass, PRED_P1, CTRL_ALU(5)
+%endif
 %%fx_done:
     S_EXIT              PRED_PT, CTRL_ALU(5)
 %endmacro
@@ -2122,7 +2180,7 @@
 ; ---------------------------------------------------------------------------
 global k_kq4_imma_128, k_kq6_imma_128, k_kq4_glu_128, k_kq6_glu_128, k_kq_fixup_128
 %ifndef SASS_SM120
-global k_kq4g_imma_128, k_kq4g_glu_128, k_kq6g_imma_128
+global k_kq4g_imma_128, k_kq4g_glu_128, k_kq6g_imma_128, k_kq_fixup_128w, k_kq_fixup_128e
 %endif
 %define KH_K            R172
 %define KH_KEND         R173
@@ -2174,5 +2232,15 @@ k_kq6g_imma_128:
 %endif
 align 256
 k_kq_fixup_128:
-    KH_FIXUP
+    KH_FIXUP 0, 0
     S_END_KERNEL
+%ifndef SASS_SM120
+align 256
+k_kq_fixup_128w:                        ; after k_kq4g_imma_128
+    KH_FIXUP 0, 1
+    S_END_KERNEL
+align 256
+k_kq_fixup_128e:                        ; after k_kq6g_imma_128
+    KH_FIXUP 1, 1
+    S_END_KERNEL
+%endif

@@ -3942,11 +3942,12 @@ test-gpu-programs:
 # A model file is hostile, the GPU engines' part (scripts/gpu/test_hostile_files.py), without a GPU: files whose
 # tensors, keys and tables contradict each other.  -files: the GPU containers' engine (and so the no-OS images'), its
 # null family under scripts/guard_run.c, with HOSTILE_SECONDS more of changes at random for each file; x86-64 Linux
-# with nasm.  -nv: the ARM64 engine for NVIDIA's driver, against the model of it (qemu-aarch64 on x86-64).
+# with nasm; HOSTILE_PART=null or trace: half of it (scripts/gpu/hostile.sh).  -nv: the ARM64 engine for NVIDIA's driver, against the model of it (qemu-aarch64 on x86-64).
 .PHONY: test-gpu-hostile-files test-gpu-hostile-nv
 HOSTILE_SECONDS ?= 0
+HOSTILE_PART ?= files
 test-gpu-hostile-files:
-	sh scripts/gpu/hostile.sh files $(HOSTILE_SECONDS) $(FUZZ_FILES_SEED) $(FUZZ_FILES_KEEP)
+	sh scripts/gpu/hostile.sh $(HOSTILE_PART) $(HOSTILE_SECONDS) $(FUZZ_FILES_SEED) $(FUZZ_FILES_KEEP)
 test-gpu-hostile-nv:
 	sh scripts/gpu/hostile.sh nv $(HOSTILE_SECONDS) $(FUZZ_FILES_SEED) $(FUZZ_FILES_KEEP)
 # Every context size from 512 to 262,144 has kernels for its graphs, fast and
@@ -4101,6 +4102,12 @@ test-gpu-gated:
 .PHONY: test-gpu-kq128
 test-gpu-kq128:
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_kq128.py
+# Fast mode's own kernels for Qwen3.5 files (gpu/bm/kernels/sm86/fast35.inc) against upstream's that they
+# replace, bit for bit, and the static pass
+.PHONY: test-gpu-fast35
+test-gpu-fast35:
+	sh scripts/gpu/ops.sh > /dev/null
+	$(PYTHON) tests/exact/gpu/test_fast35.py
 # The Ada rows' prompt attention (gpu/bm/kernels/sm86/attn_kv.inc) on the same
 # emulator: the static pass, then bit for bit against upstream's kernel, with
 # whole and odd groups of heads (needs nasm, python3 with numpy)

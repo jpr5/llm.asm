@@ -49,6 +49,7 @@ pack_code_start:
 %include "exact_gemms.inc"              ; ... and the prompt GEMM with its operands in shared memory
 %include "muse_kernels.inc"             ; Muse Glimmer (muse_rows.inc)
 %include "exact_attn35q.inc"            ; Qwen3.5's prompt attention (exact_q35_rows.inc)
+%include "exact_dot4.inc"               ; ... and its alpha and beta for a prompt
 %include "exact_nmoe.inc"               ; Nemotron's experts (nmoe_rows.inc)
 %else                                   ; new120_rows.inc
 %include "exact_gemvr.inc"

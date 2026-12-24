@@ -5,6 +5,7 @@ package main
 // is left, and can be told to fail at one command.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -211,6 +212,9 @@ func fakeTool() {
 		}
 
 	case is("sts get-caller-identity"): // aws
+		if os.Getenv("AWS_CLI_AUTO_PROMPT") != "off" { // it would ask, and there is no terminal
+			die("Warning: Input is not a terminal (fd=0).")
+		}
 		say(m{"Account": "111122223333", "Arn": "arn:aws:iam::111122223333:user/me"})
 	case is("ec2 describe-images"):
 		tpm, _ := os.ReadFile(filepath.Join(dir, "tpm"))
@@ -229,7 +233,11 @@ func fakeTool() {
 	case is("ec2 describe-instances"):
 		in := []m{}
 		for _, x := range list("ec2") {
-			in = append(in, m{"InstanceId": "i-1", "PublicIpAddress": "192.0.2.9", "State": m{"Name": "running"}, "Tags": []m{{"Key": "tie-start", "Value": x[0]}}})
+			address := "192.0.2.9"
+			if _, err := os.Stat(filepath.Join(dir, "off")); err == nil {
+				address = ""
+			}
+			in = append(in, m{"InstanceId": "i-1", "PublicIpAddress": address, "State": m{"Name": "running"}, "Tags": []m{{"Key": "tie-start", "Value": x[0]}}})
 		}
 		say(m{"Reservations": []m{{"Instances": in}}})
 	case is("ec2 describe-volumes"):
@@ -726,5 +734,67 @@ func TestStartGoesOn(t *testing.T) {
 		w.write("fail", c.fail)
 		_, _, errs := w.run(cmdStart, "", w.own("azure", "--yes", "--account", "Test Sub")...)
 		wants(t, c.fail, errs, c.want, "The server is up")
+	}
+}
+
+// Off and on again, a machine has another address on AWS. tie verify NAME asks for it.
+func TestVerifyFindsTheAddress(t *testing.T) {
+	w := newWorld(t, up)
+	s := w.started("tie-i", w.own("aws")...)
+	t.Setenv("AWS_CLI_AUTO_PROMPT", "on") // what the user has is not what the tool gets
+	there := serverURL
+	serverURL = func(s *start.Server) string {
+		if s.Address != "192.0.2.9" {
+			return "https://127.0.0.1:1"
+		}
+		return there(s)
+	}
+	verify := func(args []string) (bool, error) { return verifyNamed("tie-i", args) }
+	s.Address = "192.0.2.8"
+	save(s)
+	_, _, errs := w.run(verify, "")
+	wants(t, "another address", errs, "No answer from 192.0.2.8", "another address now, 192.0.2.9", "404")
+	if s, err := load("tie-i"); err != nil || s.Address != "192.0.2.9" {
+		t.Errorf("kept: %+v %v", s, err)
+	}
+	// where it answers, nobody is asked
+	w.log()
+	if _, _, errs := w.run(verify, ""); strings.Contains(errs, "No answer") || w.log() != "" {
+		t.Errorf("a server that answers: %s", errs)
+	}
+	s.Address = "192.0.2.8"
+	save(s)
+	w.write("off", "")
+	if ok, _, errs := w.run(verify, ""); ok || !strings.Contains(errs, "no address yet.  It may be turned off") {
+		t.Errorf("turned off: %v %s", ok, errs)
+	}
+	// signed out: it may only be starting
+	w.write("fail", "sts|Unable to locate credentials")
+	if ok, _, errs := w.run(verify, ""); ok || !strings.Contains(errs, "not signed in") || !strings.Contains(errs, "did not come up within") {
+		t.Errorf("signed out: %v %s", ok, errs)
+	}
+}
+
+// Two errors are one line, which the terminal shows as it is.
+func TestErrorsOnOneLine(t *testing.T) {
+	w := newWorld(t, up)
+	w.started("tie-j", w.own("aws")...)
+	w.write("fail", "ec2 wait|slow")
+	if ok, _, errs := w.run(cmdStop, "yes\n", "tie-j"); ok || !strings.Contains(errs, "instance-terminated: slow.  STILL THERE on AWS") {
+		t.Errorf("%v %s", ok, errs)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := runner.Run(ctx, "aws", "ec2", "wait"); err == nil || !strings.HasSuffix(err.Error(), ": interrupted") {
+		t.Errorf("interrupted: %v", err)
+	}
+}
+
+func TestQuotaOnAWS(t *testing.T) {
+	w := newWorld(t, up)
+	w.write("quota", "") // the stand-in says 0
+	ok, _, errs := w.run(cmdStart, "", w.own("aws", "--yes", "--account", accounts["aws"])...)
+	if ok || w.things() != "" || !strings.Contains(errs, "may have 0 vCPUs") || !strings.Contains(errs, "On-Demand Standard") || strings.Contains(w.log(), "create") {
+		t.Errorf("%v %q\n%s", ok, w.things(), errs)
 	}
 }

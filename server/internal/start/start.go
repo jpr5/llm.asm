@@ -180,7 +180,9 @@ type ToolError struct {
 
 func (e *ToolError) Error() string {
 	said := strings.TrimSpace(e.Said)
-	if said == "" {
+	if errors.Is(e.Err, context.Canceled) {
+		said = "interrupted"
+	} else if said == "" {
 		said = e.Err.Error()
 	}
 	return fmt.Sprintf("%s: %s", strings.Join(e.Args[:min(4, len(e.Args))], " "), said)
@@ -203,7 +205,7 @@ func (r *Runner) Run(ctx context.Context, args ...string) ([]byte, error) {
 		return nil, fmt.Errorf("%s: %w", args[0], ErrNoTool)
 	}
 	c := exec.CommandContext(ctx, path, args[1:]...)
-	c.Env = append(append(os.Environ(), "AZURE_CORE_NO_COLOR=1", "AZURE_CORE_ONLY_SHOW_ERRORS=1", "CLOUDSDK_CORE_DISABLE_PROMPTS=1", "AWS_PAGER="), r.Env...)
+	c.Env = append(append(os.Environ(), "AZURE_CORE_NO_COLOR=1", "AZURE_CORE_ONLY_SHOW_ERRORS=1", "CLOUDSDK_CORE_DISABLE_PROMPTS=1", "AWS_PAGER=", "AWS_CLI_AUTO_PROMPT=off"), r.Env...)
 	var out, said bytes.Buffer
 	c.Stdout, c.Stderr = &out, &said
 	c.WaitDelay = 5 * time.Second

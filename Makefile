@@ -3527,7 +3527,7 @@ test-baremetal-tls-x86: tls-sources $(BMX_BUILD)/tls-echo/BOOTX64.EFI $(BMX_BUIL
 		$(BMX_BUILD)/tls-small/BOOTX64.EFI $(TARGET) $(BUILD)/server/server $(WORKER_DEP)
 	$(GO_ENV) CGO_ENABLED=0 GO111MODULE=off $(GO) build -o $(TLS_BUILD)/client $(TLS_DIR)/tests/client.go
 	$(BMX_TLS_TEST) https $(BMX_TLS_ARGS) --go-client $(TLS_BUILD)/client \
-		--small-efi $(BMX_BUILD)/tls-small/BOOTX64.EFI --seconds $(BM_SEC_SECONDS) --seed $(BM_SEC_SEED)
+		--small-efi $(BMX_BUILD)/tls-small/BOOTX64.EFI --model-efi $(BMX_TLS_ENG) --model $(firstword $(BM_TEST_MODELS)) --seconds $(BM_SEC_SECONDS) --seed $(BM_SEC_SEED)
 	$(BMX_TLS_TEST) echo $(BMX_TLS_ARGS) --smp $(BM_TEST_SMP)
 	$(BMX_TLS_TEST) tcp $(BMX_TLS_ARGS)
 	$(BMX_TLS_TEST) sec $(BMX_TLS_ARGS) --seconds $(BM_SEC_SECONDS) --seed $(BM_SEC_SEED)

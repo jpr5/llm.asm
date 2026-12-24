@@ -11,6 +11,9 @@
 #   ATTEST=1       amd64: the image for confidential VMs, PROJECT-ROW-vVERSION-amd64-attest.img
 #                  (make baremetal-x86-cvm), with IMG.expect.json beside it: what
 #                  it has to prove (tie verify --expect, tie start --no-os). Needs go
+#   NOOS_HTTPS=1   with ATTEST=1: that image with HTTPS of its own, on port 8443
+#                  (make baremetal-x86-tls, x86/baremetal/tls); names end in -attest-https.
+#                  In no release yet. Needs an x86-64 Linux host with gcc
 #   STEPS="build" (default), or any of: build pack sign upload
 #   GPU_FAMILY=nvidia-ga10x|nvidia-ad10x   the row's no-OS GPU image of that
 #                  family instead (amd64; the row lists the form gpu-FAMILY):
@@ -64,6 +67,7 @@ row "$1"
 [ -n "${GPU_FAMILY:-}" ] || has_form raw || die "row $ROW has no raw image (forms: $R_FORMS)"
 dist_names; dist_version; cert_identity; gpu_family; raw_arch
 : "${STEPS:=build}"
+[ "$NOOS_HTTPS" = 0 ] || [ "$HTTP_PORT" = 8443 ] || die "NOOS_HTTPS=1: tie start looks for the image at port 8443"
 : "${HTTP_PORT:=8080}"
 : "${EXTRA_CFG:=}"
 OUT=$RAW_DIR
@@ -139,7 +143,12 @@ step_build() {
 		_x=x86_64-linux-gnu-                    # the Makefile's names for a cross build
 		case $(uname -m) in x86_64) set -- ;; *) set -- HOST_ARCH=x86_64 LD=${_x}ld X86_LD=${_x}ld OBJCOPY=${_x}objcopy X86_OBJCOPY=${_x}objcopy BMX_OBJCOPY=${_x}objcopy ;; esac
 		_cvm=; [ "$ATTEST" = 0 ] || _cvm=cvm-
-		in_tools make -C "$REPO" "baremetal-x86${_cvm:+-cvm}" "BMX_ENGINE=$BMX" "$@"
+		_form=${_cvm:+-cvm}
+		if [ "$NOOS_HTTPS" = 1 ]; then
+			_cvm=tls- _form=-tls
+			run make -C "$REPO" tls-sources
+		fi
+		in_tools make -C "$REPO" "baremetal-x86$_form" "BMX_ENGINE=$BMX" "$@"
 		EFI="$REPO/build/x86/bm/$_cvm$BMX/BOOTX64.EFI" BOOT=BOOTX64.EFI
 	fi
 	if [ -n "$DRY_RUN" ]; then

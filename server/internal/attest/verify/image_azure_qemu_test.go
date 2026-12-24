@@ -126,7 +126,7 @@ func TestAzureTDXImage(t *testing.T) {
 
 	// the host: the user data, and the quoting service
 	var mu, tpm sync.Mutex
-	asked := 0
+	asked, userData := 0, "TIE_TOKEN=secret\n"
 	quoted := func(w http.ResponseWriter, quote []byte) {
 		json.NewEncoder(w).Encode(map[string]string{"quote": base64.RawURLEncoding.EncodeToString(quote)})
 	}
@@ -138,7 +138,7 @@ func TestAzureTDXImage(t *testing.T) {
 		}
 		switch r.Method + " " + r.URL.Path {
 		case "GET /metadata/instance/compute/userData":
-			io.WriteString(w, base64.StdEncoding.EncodeToString([]byte("TIE_TOKEN=secret\n")))
+			io.WriteString(w, base64.StdEncoding.EncodeToString([]byte(userData)))
 		case "POST /acc/tdquote":
 			var q struct{ Report string }
 			b, err := io.ReadAll(r.Body)
@@ -203,6 +203,86 @@ func TestAzureTDXImage(t *testing.T) {
 	}
 	h.between(ctx, t, exp)
 	h.fetch(ctx, t, "abcd", 400)
+	if h.key != "" { // TIE_ATTEST_OPEN opens the evidence, and nothing but the evidence
+		ask := func(h *qemuGuest, method, path, auth string) (int, http.Header, []byte) {
+			t.Helper()
+			var body io.Reader
+			if method == "POST" {
+				body = strings.NewReader(`{"messages":[{"role":"user","content":"hello"}]}`)
+			}
+			req := must(http.NewRequestWithContext(ctx, method, h.url+path, body))
+			if auth != "" {
+				req.Header.Set("Authorization", auth)
+			}
+			resp, err := h.client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			b, _ := io.ReadAll(resp.Body)
+			return resp.StatusCode, resp.Header, b
+		}
+		evidence := "/v1/attestation?nonce=" + nonce
+		closed := func(t *testing.T, h *qemuGuest, auths ...string) {
+			t.Helper()
+			for _, auth := range auths {
+				for _, r := range []string{"POST /v1/chat/completions", "POST /v1/completions", "GET /v1/models", "GET /v1/internal/boot", "GET /v1/internal/power",
+					"POST /v1/internal/poweroff", "GET /v1/attestationx", "GET /v1/attestation/", "POST " + evidence} {
+					method, path, _ := strings.Cut(r, " ")
+					if code, _, b := ask(h, method, path, auth); code != 401 {
+						t.Errorf("%s with %q: %d %.200s", r, auth, code, b)
+					}
+				}
+			}
+		}
+		t.Run("evidence without a token, closed", func(t *testing.T) {
+			closed(t, h, "", "Bearer x")
+			if code, _, b := ask(h, "GET", evidence, ""); code != 401 {
+				t.Errorf("%d %.200s", code, b)
+			}
+		})
+		for _, token := range []string{"TIE_TOKEN=secret\n", ""} {
+			t.Run("evidence without a token, open, "+token, func(t *testing.T) {
+				userData = token + "TIE_ATTEST_OPEN=1\n"
+				defer func() { userData = "TIE_TOKEN=secret\n" }()
+				h, cfg := start(t, "metadata=azure\n"+receiptCfg())
+				e := exp
+				e.ConfigSHA256, e.TLSKey = hexSHA(cfg), h.key
+				closed(t, h, "", "Bearer x", "Bearer ")
+				for _, auth := range []string{"Bearer x", "Bearer "} {
+					if code, _, b := ask(h, "GET", evidence, auth); code != 401 {
+						t.Errorf("a wrong token: %d %.200s", code, b)
+					}
+				}
+				good := 0
+				for {
+					code, head, b := ask(h, "GET", evidence, "")
+					if code == 429 && head.Get("Retry-After") == "10" && strings.Contains(string(b), `"code":"rate_limited"`) {
+						break
+					} else if code != 200 {
+						t.Fatalf("%d %.200s", code, b)
+					}
+					if r := verifyBody(t, b, e); !r.OK() {
+						t.Errorf("%q", failedChecks(r))
+					}
+					if good++; good > 12 {
+						t.Fatal("no limit")
+					}
+				}
+				if good < 5 {
+					t.Errorf("only %d at once", good)
+				}
+				if token != "" { // the token isn't counted
+					h.fetch(ctx, t, nonce, 200)
+					h.chat(t)
+				}
+				time.Sleep(11 * time.Second)
+				if code, _, b := ask(h, "GET", evidence, ""); code != 200 {
+					t.Errorf("ten seconds later: %d %.200s", code, b)
+				}
+			})
+		}
+	}
 
 	t.Run("a receipt", func(t *testing.T) {
 		h.receipts(ctx, t, exp, "quote covers the hash of the nonce and the receipt", func() int {

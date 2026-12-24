@@ -42,6 +42,7 @@ type Server struct {
 	Zone    string `json:"zone,omitempty"` // Google
 	Size    string `json:"size"`
 	Kind    string `json:"kind,omitempty"`
+	HTTPS   bool   `json:"https,omitempty"` // of a no-OS image that has it; the container always does
 
 	Model        string `json:"model"`
 	Image        string `json:"image"`
@@ -67,17 +68,21 @@ type Server struct {
 	Stopped time.Time `json:"stopped,omitzero"`
 }
 
+// Encrypted: the server speaks HTTPS, with a key that its evidence names, and gives the
+// evidence without a token. So the token waits until the evidence has passed.
+func (s *Server) Encrypted() bool { return s.Kind == Container || s.HTTPS }
+
 // Port is where the server listens, the only port opened, and only to Allow.
 func (s *Server) Port() int {
-	if s.Kind == Container {
+	if s.Encrypted() {
 		return 8443
 	}
 	return 8080
 }
 
-// URL: https for the container. The no-OS images have no TLS.
+// URL: https where the server has it.
 func (s *Server) URL() string {
-	if s.Kind == Container {
+	if s.Encrypted() {
 		return fmt.Sprintf("https://%s:%d", s.Address, s.Port())
 	}
 	return fmt.Sprintf("http://%s:%d", s.Address, s.Port())
@@ -95,7 +100,11 @@ func (s *Server) UpPath() string {
 func (s *Server) UserData() (string, []byte, error) {
 	switch s.Kind {
 	case NoOS: // exact mode is in the image's measured LLM.CFG
-		return "user-data.txt", []byte("TIE_TOKEN=" + s.Token + "\n"), nil
+		data := "TIE_TOKEN=" + s.Token + "\n"
+		if s.HTTPS {
+			data += "TIE_ATTEST_OPEN=1\n" // as ATTEST_OPEN in the container
+		}
+		return "user-data.txt", []byte(data), nil
 	case GPU:
 		return "user-data.txt", []byte("TIE_TOKEN=" + s.Token + "\nTIE_EXACT=1\n"), nil
 	}

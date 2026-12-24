@@ -678,6 +678,43 @@ func TestStartNoOS(t *testing.T) {
 	}
 }
 
+// An image without an operating system that has HTTPS: its port, no warning, and evidence
+// for whoever asks, so that the token can wait for the check.
+func TestStartNoOSWithHTTPS(t *testing.T) {
+	image := func(config string) string {
+		b, _ := (&verify.ImageExpect{ImageDigest: strings.Repeat("5a", 48), Config: "engine=--exact\n" + config, Manifest: "{}", HTTPS: true}).JSON()
+		return string(b)
+	}
+	for _, cloud := range []string{"azure", "google"} {
+		w := newWorld(t, up)
+		args := []string{cloud, "--no-os", "--dry-run", "--name", "tie-n", "--allow", "203.0.113.5", "--image", "proj/img", "--expect", w.write("e", image("port=8443\n"))}
+		ok, out, errs := w.run(cmdStart, "", args...)
+		if !ok || strings.Contains(errs, "NOT ENCRYPTED") {
+			t.Errorf("%s: %v\n%s", cloud, ok, errs)
+		}
+		wants(t, cloud, errs, "port 8443 (https)")
+		wants(t, cloud, out, "8443", "user-data.txt")
+		s, err := load("tie-n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Address = "203.0.113.9"; s.URL() != "https://203.0.113.9:8443" {
+			t.Error(s.URL())
+		}
+		if _, b, _ := s.UserData(); string(b) != "TIE_TOKEN="+s.Token+"\nTIE_ATTEST_OPEN=1\n" {
+			t.Errorf("%q", b)
+		}
+		os.RemoveAll(filepath.Join(w.home, "tie-n"))
+		if ok, _, errs := w.run(cmdStart, "", append(args, "--plain-http")...); ok || !strings.Contains(errs, "this server has HTTPS") {
+			t.Errorf("%v\n%s", ok, errs)
+		}
+		w.write("e", image("port=8080\n"))
+		if ok, _, errs := w.run(cmdStart, "", args...); ok || !strings.Contains(errs, "port=8443 in its LLM.CFG") {
+			t.Errorf("another port: %v\n%s", ok, errs)
+		}
+	}
+}
+
 // A place whose firmware TIE has not seen is named before the question, not after the check.
 func TestStartSaysUntested(t *testing.T) {
 	e, _ := (&verify.ImageExpect{ImageDigest: strings.Repeat("5a", 48), Config: "engine=--exact\n", Manifest: "{}"}).JSON()

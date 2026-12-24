@@ -54,7 +54,7 @@ extern g_cfg, g_net_ip, g_tcp_port, g_tcbs, g_engine_info, g_boot_ticks, g_power
 extern attest_http
 %endif
 %ifdef BM_TLS
-extern tls_init, tls_new, tls_pump, tls_text
+extern tls_init, tls_new, tls_pump, tls_text, tls_turn, tls_evidence, g_md_open
 %endif
 
 section .text
@@ -123,6 +123,9 @@ http_serve:
     call    power_poll
     test    rax, rax
     jnz     .stop
+%ifdef BM_TLS
+    call    tls_turn                    ; whose handshake goes on in this round
+%endif
     lea     rbx, [rel g_tcbs]
     xor     r12d, r12d
 .conn:
@@ -498,6 +501,33 @@ http_conn:
     call    check_token
     test    rax, rax
     jnz     .models
+%ifdef BM_TLS                           ; evidence for whoever asks (TIE_ATTEST_OPEN=1),
+    cmp     qword [rel g_md_open], 0    ; and nothing else; a token that was sent has to
+    je      .no_token                   ; be right, as in server/auth.go
+    cmp     qword [rsp + HC_AUTH], 0
+    jne     .no_token
+    lea     rdi, [rel g_http_path]
+    lea     rsi, [rel s_p_attest]
+    call    k_streq
+    test    rax, rax
+    jz      .no_token
+    call    is_get
+    test    rax, rax
+    jz      .no_token
+    mov     rdi, rbx
+    call    tls_evidence
+    test    rax, rax
+    jnz     .boot                       ; which asks for the path again
+    call    ob_reset
+    mov     edi, 429
+    lea     rsi, [rel s_t_invalid]
+    lea     rdx, [rel s_c_rate]
+    xor     ecx, ecx
+    lea     r8, [rel s_m_rate]
+    call    http_error
+    jmp     .close
+.no_token:
+%endif
     call    ob_reset
     mov     edi, 401
     lea     rsi, [rel s_t_invalid]
@@ -974,7 +1004,14 @@ http_error:
 .b: cmp     r12d, 503
     jne     .c
     lea     rdx, [rel s_h_retry]
-.c: mov     edi, r12d
+.c:
+%ifdef BM_TLS
+    cmp     r12d, 429
+    jne     .d
+    lea     rdx, [rel s_h_retry10]
+.d:
+%endif
+    mov     edi, r12d
     lea     rsi, [rel s_ct_json]
     call    http_reply
     pop     r12
@@ -1345,6 +1382,12 @@ s_ct_text:      db "text/plain; charset=utf-8", 0
 s_ct_json:      db "application/json", 0
 s_t_invalid:    db "invalid_request_error", 0
 s_c_key:        db "invalid_api_key", 0
+%ifdef BM_TLS
+s_c_rate:       db "rate_limited", 0
+s_m_rate:       db "evidence without a token: too many requests", 0
+s_st_429:       db "Too Many Requests", 0
+s_h_retry10:    db `\r\nRetry-After: 10`, 0
+%endif
 s_m_key:        db "missing or wrong bearer token", 0
 s_c_method:     db "method_not_allowed", 0
 s_m_post:       db "use POST", 0
@@ -1379,6 +1422,9 @@ align 8
 status_tab:
     dq      200, s_st_200, 400, s_st_400, 401, s_st_401, 403, s_st_403, 404, s_st_404
     dq      405, s_st_405, 413, s_st_413, 431, s_st_431, 503, s_st_503
+%ifdef BM_TLS
+    dq      429, s_st_429
+%endif
     dq      0, s_st_500
 
 section .bss

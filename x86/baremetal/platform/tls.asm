@@ -11,7 +11,9 @@
 ; without memory: such a call ends in tls_abort, which goes back to where tls_guard was
 ; called. The connection is reset, and its pool starts over. Nothing else is touched:
 ; the server's settings, which all connections read, are in another pool and don't change.
-; All of it runs on the boot core.
+; All of it runs on the boot core, between two steps of the engine. So one connection's
+; handshake goes on in each round (tls_turn): a signature for each of 32 connections in
+; one round would hold up everybody's answers.
 ; ============================================================================
 
 %include "bm.inc"
@@ -21,10 +23,14 @@
 %define TL_TEXT         16              ; TCP_RX_SIZE bytes: the request, TL_TEXT_LEN of it so far
 %define TL_TEXT_LEN     24
 %define TL_POOL         32
+%define TL_EVIDENCE     40              ; tls_evidence has let its request through
 %define TL_SHIFT        1               ; a record here is half a TCP record
 %define TL_SIZE         64
 %if TL_SIZE << TL_SHIFT != T_SIZE
 %error "tl_of divides by T_SIZE"
+%endif
+%if TL_SIZE != 64 || TCP_MAX_CONN & (TCP_MAX_CONN - 1)
+%error "tls_turn counts connections in 64s, and a power of two of them"
 %endif
 %define TLS_HELLO       1               ; in its handshake
 %define TLS_OPEN        2
@@ -36,6 +42,8 @@
 %define TLS_OUT         8192            ; a handshake's answer: under 2 KB
 %define TLS_MORE        534             ; what a record adds to its text at the most (tls_room)
 %define TLS_LAST        2048            ; of T_TX, kept free for tls_bye and an alert
+%define EVIDENCE_BURST  5
+%define EVIDENCE_NS     10000000000
 %define DIED            -2              ; tls_guard: the call ended in tls_abort
 
 ; lib.rs: struct Step, and what tls_step returns
@@ -64,9 +72,10 @@
 
 extern tls_start, tls_certificate, tls_accept, tls_step, tls_write
 extern plat_alloc, plat_fatal, plat_unix_time, kputs, kputu
-extern k_memcpy, k_memset, tcp_flush, tcp_reset, g_tcbs, g_net_ip
+extern k_memcpy, k_memset, tcp_flush, tcp_reset, g_tcbs, g_net_ip, plat_clock_ns
 
 section .text
+global tls_turn, tls_evidence
 global tls_key, tls_init, g_tls_info, tls_new, tls_pump, tls_text, tls_tx, tls_bye
 global tls_alloc, tls_free, tls_random, tls_time, tls_abort
 
@@ -255,9 +264,11 @@ tls_free:
 
 ; tls_random(rdi = 32 bytes): from RDSEED, or RDRAND if that has nothing for long.
 ; The 64-bit forms: AMD's Zen 5 can give 0 for the shorter ones and call it random.
+; Not 0, nor all ones, nor the same twice: CPUs have given each and called it random.
 ; No other source: without one of them there is no key and no connection.
 tls_random:
     xor     ecx, ecx
+    xor     r8d, r8d                    ; the word before
 .word:
     xor     edx, edx                    ; tries
     cmp     qword [rel g_tls_rdseed], 0
@@ -265,8 +276,11 @@ tls_random:
 .seed:
     rdseed  rax
     jnc     .seed_no
-    test    rax, rax
-    jnz     .have
+    lea     rsi, [rax + 1]
+    cmp     rsi, 1                      ; 0 or all ones
+    jbe     .seed_no
+    cmp     rax, r8
+    jne     .have
 .seed_no:
     pause
     inc     edx
@@ -279,14 +293,18 @@ tls_random:
 .rand:
     rdrand  rax
     jnc     .rand_no
-    test    rax, rax
-    jnz     .have
+    lea     rsi, [rax + 1]
+    cmp     rsi, 1
+    jbe     .rand_no
+    cmp     rax, r8
+    jne     .have
 .rand_no:
     inc     edx
     cmp     edx, 1000
     jb      .rand
     jmp     tls_abort
 .have:
+    mov     r8, rax
     mov     [rdi + rcx * 8], rax
     inc     ecx
     cmp     ecx, 4
@@ -343,6 +361,7 @@ tls_new:
     xor     eax, eax
     mov     [rbx + TL_STATE], rax
     mov     [rbx + TL_TEXT_LEN], rax
+    mov     [rbx + TL_EVIDENCE], rax
     mov     rdi, [rbx + TL_POOL]
     call    pool_use
     lea     rax, [rel tls_accept]
@@ -358,6 +377,74 @@ tls_new:
 .no:
     mov     eax, 1
     pop     rbx
+    ret
+
+; tls_turn(): at the start of a round, the next connection after the last one whose handshake
+; has something to read. None: the last one keeps the turn, and has nothing to do.
+tls_turn:
+    mov     rcx, [rel g_tls_turn]
+    lea     r8, [rel g_tls]
+    lea     r9, [rel g_tcbs]
+    mov     r10d, TCP_MAX_CONN
+.l: inc     ecx
+    and     ecx, TCP_MAX_CONN - 1
+    mov     eax, ecx
+    shl     eax, 6
+    cmp     qword [r8 + rax + TL_STATE], TLS_HELLO
+    jne     .n
+    shl     eax, TL_SHIFT
+    cmp     dword [r9 + rax + T_STATE], TS_OPEN
+    jne     .n
+    cmp     qword [r9 + rax + T_RX_LEN], 0
+    je      .n
+    mov     [rel g_tls_turn], rcx
+    ret
+.n: dec     r10d
+    jnz     .l
+    ret
+
+; tls_evidence(rdi = tcb): a request for evidence without a token -> rax = 1: go on, 0: too
+; many. EVIDENCE_BURST at once, then one every EVIDENCE_NS, for everybody together: each
+; keeps the hardware busy, up to seconds. As evidenceLimit in server/auth.go. A request is
+; counted once, however often http.asm looks at it.
+tls_evidence:
+    push    rbx
+    call    tl_of
+    mov     rbx, rax
+    mov     eax, 1
+    cmp     qword [rbx + TL_EVIDENCE], 0
+    jne     .r
+    call    plat_clock_ns
+    mov     r8, rax                     ; now
+    mov     r9, [rel g_tls_ev_last]
+    mov     r10, EVIDENCE_NS
+    test    r9, r9
+    jnz     .since
+    mov     [rel g_tls_ev_last], r8
+    mov     qword [rel g_tls_ev_left], EVIDENCE_BURST
+    jmp     .take
+.since:
+    sub     rax, r9
+    xor     edx, edx
+    div     r10                         ; as many more as there were intervals
+    test    rax, rax
+    jz      .take
+    mov     rcx, rax
+    imul    rcx, r10
+    add     [rel g_tls_ev_last], rcx
+    add     rax, [rel g_tls_ev_left]
+    mov     ecx, EVIDENCE_BURST
+    cmp     rax, rcx
+    cmova   rax, rcx
+    mov     [rel g_tls_ev_left], rax
+.take:
+    xor     eax, eax
+    cmp     qword [rel g_tls_ev_left], 0
+    je      .r
+    dec     qword [rel g_tls_ev_left]
+    inc     eax
+    mov     [rbx + TL_EVIDENCE], rax
+.r: pop     rbx
     ret
 
 ; tls_pump(rdi = tcb): what TCP has, as far as it goes. -> rax = 1: there may be
@@ -378,6 +465,15 @@ tls_pump:
     je      .over
     cmp     qword [rbx + T_RX_LEN], 0
     je      .idle
+    cmp     rax, TLS_HELLO
+    jne     .mine
+    lea     rcx, [rel g_tls]            ; a handshake waits for its turn
+    mov     rdx, r12
+    sub     rdx, rcx
+    shr     rdx, 6
+    cmp     rdx, [rel g_tls_turn]
+    jne     .idle
+.mine:
     ; room for all that this call can say: a handshake's answer, or an alert
     mov     eax, TCP_TX_SIZE - TLS_OUT
     cmp     [rbx + T_TX_LEN], rax
@@ -589,6 +685,9 @@ section .bss
 alignb 16
 g_tls:          resb TCP_MAX_CONN * TL_SIZE
 g_tls_step:     resb SP_SIZE
+g_tls_turn:     resq 1                  ; tls_turn: a connection's number
+g_tls_ev_last:  resq 1                  ; tls_evidence: when it was last counted up,
+g_tls_ev_left:  resq 1                  ; and how many are left
 g_tls_server:   resq 1
 g_tls_pool:     resq 1                  ; where tls_alloc takes memory from
 g_tls_back:     resq 1                  ; tls_guard's stack, 0 outside

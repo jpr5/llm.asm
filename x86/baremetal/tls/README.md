@@ -26,6 +26,8 @@ It works in the image under QEMU, and the image's evidence names its key.  It ha
 - The key is made at every start, before the image leaves boot services, and stays in memory.  Its public half is measured after the model ([ATTESTATION.md](../../../docs/ATTESTATION.md#the-bare-metal-image)), and `tie verify` compares it with the key of its connection.
 - **Trust the key, not the certificate's name.**  The certificate names the image's own address and `localhost`, and no address that a cloud gives it.
 - Random numbers come from the CPU (RDSEED, or RDRAND).  Without them, or without AES-NI, the image stops and says so.
+- One connection's handshake goes on in each round of the server, between two steps of the engine, so that opening connections doesn't hold up other people's answers.
+- With a line `TIE_ATTEST_OPEN=1` in the user data, `GET /v1/attestation` needs no token, so a client can check the server before it sends one: five at once, then one every ten seconds.  Everything else still needs the token.
 - Each of the 32 connections has 96 kB for TLS and 1.1 MB for its request.  A handshake has 30 seconds, together with the request.
 
 ```bash

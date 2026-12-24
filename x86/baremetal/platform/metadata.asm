@@ -29,6 +29,8 @@
 ; The token is never printed. A line TIE_ALLOW_UNPROTECTED_MEMORY=1 lets the image
 ; serve without memory protection (md_allow, main.asm); TIE_TCP_PEER_CONNS=N
 ; and TIE_ALLOW_UNPROTECTED_TCP=1 set the TCP per-peer cap (md_tcp, tcp.asm).
+; In the image with HTTPS, TIE_ATTEST_OPEN=1 gives the evidence, and nothing else, to
+; whoever asks: a client can check the server before it sends the token (md_open, http.asm).
 ; In the GPU image (ENGINE_LATE, main.asm) TIE_EXACT=1 asks for exact mode, any
 ; other value for fast mode (md_exact).
 ;
@@ -226,6 +228,11 @@ md_token:
     mov     rdi, r15
     mov     rsi, rbp
     call    md_tcp
+%ifdef BM_TLS
+    mov     rdi, r15
+    mov     rsi, rbp
+    call    md_open
+%endif
 %ifdef ENGINE_LATE
     mov     rdi, r15
     mov     rsi, rbp
@@ -1748,6 +1755,25 @@ md_tcp:
     pop     rbx
     ret
 
+%ifdef BM_TLS
+; md_open(rdi = user data, rsi = length): g_md_open = 1 if the last line
+; TIE_ATTEST_OPEN= says 1, and nothing else does it
+md_open:
+    sub     rsp, 8
+    lea     rdx, [rel s_open]
+    mov     ecx, s_open_end - s_open
+    call    md_line
+    test    rax, rax
+    jz      .r
+    cmp     rdx, 1
+    jne     .r
+    cmp     byte [rax], '1'
+    jne     .r
+    mov     qword [rel g_md_open], 1
+.r: add     rsp, 8
+    ret
+%endif
+
 %ifdef ENGINE_LATE
 ; md_exact(rdi = user data, rsi = length): TIE_EXACT= sets g_md_exact: 1 if
 ; its value is "1", else 2; no such line leaves 0
@@ -1891,6 +1917,10 @@ s_tcp_cap:      db "TIE_TCP_PEER_CONNS="
 s_exact:        db "TIE_EXACT="
 %endif
 s_tcp_off:      db "TIE_ALLOW_UNPROTECTED_TCP="
+%ifdef BM_TLS
+s_open:         db "TIE_ATTEST_OPEN="
+s_open_end:
+%endif
 s_http1:        db "HTTP/1."
 s_h_len:        db "content-length:", 0
 s_h_te:         db "transfer-encoding:", 0
@@ -1934,6 +1964,10 @@ global g_md_tcp_cap, g_md_tcp_off
 %ifdef ENGINE_LATE
 global g_md_exact
 g_md_exact:     resq 1                  ; TIE_EXACT (md_exact)
+%endif
+%ifdef BM_TLS
+global g_md_open
+g_md_open:      resq 1                  ; TIE_ATTEST_OPEN (md_open)
 %endif
 g_md_tcp_cap:   resq 1                  ; TIE_TCP_PEER_CONNS (md_tcp)
 g_md_tcp_off:   resq 1                  ; TIE_ALLOW_UNPROTECTED_TCP (md_tcp)

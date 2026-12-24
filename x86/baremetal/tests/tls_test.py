@@ -24,6 +24,8 @@ https is what the others don't ask:
   upload       a request of 1 MB, and one in very small records
   broken       damaged and cut-off records on connections that were good before
   nonsense     changed and cut-off hellos, for --seconds
+  flood        (--model-efi, --model) four streams while others do nothing but handshakes,
+               whole ones and halves: the same text, not much later, and no memory lost
   memory       (--small-efi: an image whose connections get 8 KB instead of 96) a long
                record ends its connection, 100 times, and nothing else
 """
@@ -532,6 +534,61 @@ def memory(args):
         m.close()
 
 
+def flood(args):
+    a = argparse.Namespace(**dict(vars(args), efi=args.model_efi))
+    port = bm_test.free_port()
+    m = bm_test.Machine(a, "mode=server\nport=8080\nmodel=model.bin\nthreads=4\nslots=4\nqueue=8\n", 4, args.model, net_port=port)
+    counts, stop = [0, 0], threading.Event()
+
+    def leave(i):
+        hello = first_hello()
+        while not stop.is_set():
+            try:
+                s = plain_connect(("127.0.0.1", port), timeout=60)
+                if i % 3:
+                    s = wrap(s)
+                else:
+                    s.sendall(hello)
+                    s.recv(1)                   # it has signed for us
+                s.close()
+                counts[i % 3 == 0] += 1
+            except OSError:
+                pass
+
+    def streams():
+        out, t0 = [None] * 4, time.time()
+
+        def one(i):
+            out[i] = multi_test.ask(port, {"messages": [U("go on %d" % i)], "max_tokens": 48, "stream": True})
+        ts = [threading.Thread(target=one, args=(i,)) for i in range(4)]
+        [t.start() for t in ts]
+        [t.join() for t in ts]
+        return out, time.time() - t0
+
+    def memory_used():
+        return json.loads(post(port, "/v1/internal/boot", None, method="GET")[2])["memory_bytes"]
+    try:
+        m.wait_for(b"http: listening")
+        streams()
+        (ref, alone), before = streams(), memory_used()
+        ts = [threading.Thread(target=leave, args=(i,)) for i in range(12)]
+        [t.start() for t in ts]
+        time.sleep(1)
+        got, busy = streams()
+        stop.set()
+        [t.join() for t in ts]
+        check("4 streams while 12 clients do handshakes: the same text", got == ref and all(x[0] == 200 for x in ref))
+        check("and not much later", busy < 3 * alone + 1, "(%.1f s, alone %.1f s; %d handshakes, %d halves)" % (busy, alone, *counts))
+        time.sleep(1)
+        after = memory_used()
+        check("no memory lost", after == before, "" if after == before else "%s, was %s" % (after, before))
+        healthy("flood", port)
+        check("no fault", b"*** " not in m.serial())
+    finally:
+        stop.set()
+        m.close()
+
+
 def https(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("--efi", required=True)
@@ -543,6 +600,8 @@ def https(argv):
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--go-client")
     ap.add_argument("--small-efi")
+    ap.add_argument("--model-efi")
+    ap.add_argument("--model")
     ap.add_argument("cases", nargs="*")
     args = ap.parse_args(argv)
     bm_test.fix_arch_args(args)
@@ -581,6 +640,9 @@ def https(argv):
                 check("-cpu %s: it stops and says why" % cpu, False, str(e)[-600:])
             finally:
                 m.close()
+    if args.model_efi and (not args.cases or "flood" in args.cases):
+        print("-- flood", flush=True)
+        flood(args)
     if args.small_efi and (not args.cases or "memory" in args.cases):
         print("-- memory", flush=True)
         memory(args)

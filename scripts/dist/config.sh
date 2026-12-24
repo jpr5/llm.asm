@@ -286,6 +286,13 @@ raw_arch() {
 	   GPU_SUFFIX="-attest" ;;
 	*) die "ATTEST is 0 or 1" ;;
 	esac
+	# NOOS_HTTPS=1: that image with HTTPS of its own (x86/baremetal/tls), on port 8443. In no release yet
+	case ${NOOS_HTTPS:=0} in
+	0) ;;
+	1) [ "$ATTEST" = 1 ] || die "NOOS_HTTPS=1 is for the raw image with attestation (ATTEST=1): its key is in the evidence"
+	   GPU_SUFFIX="-attest-https"; : "${HTTP_PORT:=8443}" ;;
+	*) die "NOOS_HTTPS is 0 or 1" ;;
+	esac
 }
 
 # gpu_family: GPU_FAMILY (unset: a CPU raw image), the GPU family of a no-OS
@@ -326,6 +333,9 @@ raw_tools() {
 	amd64-Linux-x86_64) _need="nasm ld objcopy" ;;
 	*) _need="nasm x86_64-linux-gnu-ld" ;;
 	esac
+	if [ "${NOOS_HTTPS:-0}" = 1 ]; then     # its C and Rust are compiled here, not in the container
+		command -v gcc >/dev/null 2>&1 && [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] || [ -n "$DRY_RUN" ] || die "NOOS_HTTPS=1 needs an x86-64 Linux host with gcc"
+	fi
 	_miss=
 	for _t in make $_need mkfs.fat mmd mcopy sgdisk truncate; do command -v "$_t" >/dev/null 2>&1 || _miss="$_miss $_t"; done
 	stat -c %s / >/dev/null 2>&1 || _miss="$_miss GNU-stat"

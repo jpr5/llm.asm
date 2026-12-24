@@ -232,7 +232,7 @@ func cmdStart(args []string) (bool, error) {
 	accountFlag(fs, &s.Account)
 	oneVar(fs, &s.Region, "region", "the cloud's region; default: azure westus, google us-central1, aws us-east-2")
 	oneVar(fs, &s.Zone, "zone", "google, and aws with --gpu: the zone")
-	noOS := fs.Bool("no-os", false, "azure, google: the image without an operating system.  Nobody can log in, and there is no TLS")
+	noOS := fs.Bool("no-os", false, "azure, google: the image without an operating system.  Nobody can log in")
 	gpu := oneOf(fs, "gpu", "aws: a machine type with an NVIDIA GPU, for example g6.xlarge, with the image without an operating system")
 	oneVar(fs, &s.Name, "name", "the server's name, tie-...; default: made from the model's")
 	oneVar(fs, &s.Image, "image", "an image of your own instead of a published one, built with scripts/tie build --attest; needs --manifest.  With --no-os or --gpu the cloud's name for it; needs --expect")
@@ -245,7 +245,7 @@ func cmdStart(args []string) (bool, error) {
 	ask := oneOf(fs, "ask", "the question to ask; default: "+question)
 	yes := fs.Bool("yes", false, "don't ask before creating; needs --account")
 	dry := fs.Bool("dry-run", false, "show the commands, ready to paste, and change nothing in the cloud")
-	plain := fs.Bool("plain-http", false, "with --no-os or --gpu: go on although the connection is not encrypted")
+	plain := fs.Bool("plain-http", false, "for an image without HTTPS (--gpu, and --no-os so far): go on although the connection is not encrypted")
 	keep := fs.Bool("keep", false, "leave the machine running when a check fails, to look into it")
 	if err := parse(fs, args); err != nil {
 		return false, err
@@ -267,13 +267,6 @@ func cmdStart(args []string) (bool, error) {
 		s.Kind = start.NoOS
 	case *gpu != "":
 		s.Kind, s.Size = start.GPU, *gpu
-	}
-	switch {
-	case s.Kind != start.Container && !*plain:
-		return false, errors.New("an image without an operating system has no HTTPS yet, so the token and every chat can be read on the way to the server, and whoever reads the token can use the server.  " +
-			"To go on anyway, add --plain-http.  Without --no-os and --gpu the server has HTTPS")
-	case s.Kind == start.Container && *plain:
-		return false, errors.New("--plain-http goes with --no-os or --gpu: this server has HTTPS")
 	}
 	proof, file := manifest, "BUILD.JSON"
 	if s.Kind != start.Container {
@@ -321,6 +314,17 @@ func cmdStart(args []string) (bool, error) {
 		if s.Kind == start.NoOS && !strings.Contains(e.Config, "--exact") {
 			return false, errors.New("this image does not run in exact mode (engine=--exact in its LLM.CFG), so it gives no receipts, and its answers can't be checked")
 		}
+		s.HTTPS = s.Kind == start.NoOS && e.HTTPS
+		if port := fmt.Sprintf("port=%d", s.Port()); s.HTTPS && !slices.Contains(strings.Fields(e.Config), port) {
+			return false, fmt.Errorf("this image doesn't listen where this program looks for it (%s in its LLM.CFG)", port)
+		}
+	}
+	switch {
+	case !s.Encrypted() && !*plain:
+		return false, errors.New("this image without an operating system has no HTTPS, so the token and every chat can be read on the way to the server, and whoever reads the token can use the server.  " +
+			"To go on anyway, add --plain-http.  Without --no-os and --gpu the server has HTTPS")
+	case s.Encrypted() && *plain:
+		return false, errors.New("--plain-http is for a server without HTTPS: this server has HTTPS")
 	}
 	if s.Name == "" {
 		s.Name = newName(s.Model)
@@ -370,8 +374,10 @@ func cmdStart(args []string) (bool, error) {
 	if s.Kind == start.Container {
 		say("  open     port %d (https), only to %s.  No ssh, no login", s.Port(), s.Allow)
 	} else {
-		say("  open     port %d, only to %s.  No login", s.Port(), s.Allow)
-		say("           %s", notEncrypted)
+		say("  open     port %d%s, only to %s.  No login", s.Port(), map[bool]string{true: " (https)"}[s.HTTPS], s.Allow)
+		if !s.HTTPS {
+			say("           %s", notEncrypted)
+		}
 	}
 	say("  all in   %s", map[string]string{"azure": "a resource group of its own, " + s.Name, "google": "a network of its own, " + s.Name,
 		"aws": "your default network, with the tag " + start.Tag + "=" + s.Name}[id])
@@ -626,10 +632,10 @@ func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (boo
 		fmt.Printf("%s: %d checks passed%s\n", what, n, map[bool]string{true: "", false: ", and NOT all"}[ok])
 		return ok, nil
 	}
-	// The container's evidence needs no token, and the token waits until it has passed. A
-	// no-OS image answers nothing without one, and has no TLS
+	// With HTTPS the evidence needs no token, and the token waits until it has passed. A
+	// no-OS image without it answers nothing without the token
 	live := []string{"--attest", serverURL(s), "--save", evidence, "--token"}
-	if s.Kind == start.Container {
+	if s.Encrypted() {
 		live = append(live, "", "--insecure-tls") // its key is in the evidence
 	} else {
 		live = append(live, s.Token)
@@ -640,7 +646,7 @@ func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (boo
 		return false, err
 	}
 	var pin []byte
-	if s.Kind == start.Container {
+	if s.Encrypted() {
 		key, err := os.ReadFile(filepath.Join(evidence, "tls-key.hex"))
 		if err != nil {
 			return false, err
@@ -699,15 +705,18 @@ func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (boo
 			"It is the VM that was started here: only that one was given a secret, and its evidence ties the secret to the key of this connection.  "+
 			"Somebody who can read that machine's settings in the account could pass for it."
 	const noTLS = "nothing is secret on the way.  There is no TLS, so others between you and it can read the chat and the token, and use the server with it.  They can't change an answer that you check"
-	switch s.Kind {
-	case start.NoOS:
+	switch {
+	case s.Kind == start.NoOS:
 		proved = "The confidential VM that was started here is genuine, runs this image, with nothing else in it, and this model, and gave this answer."
 		open = noTLS + "."
-	case start.GPU:
+		if s.HTTPS {
+			open = "what the image itself does with a chat, which its source shows.  The connection ends in the image, with a key that is in its evidence and nowhere else.  How long an answer takes, and about how long it is, can be seen on the way."
+		}
+	case s.Kind == start.GPU:
 		proved = "AWS vouches that this machine started this image, with nothing else in it, and this model, and gave this answer."
 		open = "it is AWS's word and no chip maker's, nobody vouches for the GPU, and " + noTLS + "."
 	}
-	if s.Kind != start.Container {
+	if !s.Encrypted() {
 		fmt.Printf("\n%s.\n", notEncrypted)
 	}
 	fmt.Printf(`
@@ -969,7 +978,7 @@ func cmdList(args []string) (bool, error) {
 						for _, s := range ours {
 							if s.Name == f.Name && s.Cloud == p.Cloud && s.Account == p.Account {
 								model, started = s.Model, s.Created.Local().Format("Jan 2, 3:04 pm")
-								if s.Kind != start.Container {
+								if !s.Encrypted() {
 									open = append(open, s.Name)
 								}
 								if s.Price > 0 {

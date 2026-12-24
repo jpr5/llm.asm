@@ -293,6 +293,10 @@ ops_entry:
 .bad_graph:
     cmp qword [rel g_oom],0             ; (not for want of a kernel)
     jne .oom
+    xor ebx,ebx
+    lea rdi,[rel s_full]
+    cmp byte [rel ops_err],5            ; (nor for a kernel: enc_slot)
+    je .fail
     call no_row_why
     mov rbx,rax
     lea rdi,[rel s_bad_graph]
@@ -5359,6 +5363,7 @@ s_mib:          db " MiB", 0
 s_ctx_top:      db "ops: context ", 0
 s_ctx_top_of:   db ", the most this model runs with in this mode on this GPU", 10, 0
 s_bad_graph:    db "ops: no kernel for an op (ops_err 0x", 0
+s_full:         db "ops: more launches than the engine keeps descriptors for (encoders: MAX_SLOTS, DYN_SLOT0)", 10, 0
 s_bad_end:      db ": OP_* << 8 | cause; 2: no pack row for the call)", 10, 0
 s_no_tensor:    db "a tensor is missing or of a type the GPU's kernels do not read (named above)", 10, 0
 s_no_heads:     db "the GPU's kernels have none for its attention heads (how wide they are, or how many share a key and value head)", 10, 0

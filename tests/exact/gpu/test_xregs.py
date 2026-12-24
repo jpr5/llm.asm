@@ -16,7 +16,7 @@ import xtest
 import xemu
 
 SRC = '%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_attnb.inc"\n%include "exact_cv.inc"\n%include "exact_tail.inc"\n' \
-      '%include "exact_cv5.inc"\n%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_q35.inc"\n%include "exact_attn35b.inc"\n' \
+      '%include "exact_cv5.inc"\n%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_q35.inc"\n%include "exact_attn35b.inc"\n%include "exact_q4.inc"\n' \
       '%include "exact_rope.inc"\n%include "exact_heads.inc"\n%include "heads_fast.inc"\n%include "exact_gemmt.inc"\n%include "exact_gptoss.inc"\n' \
       '%include "gemma_kernels.inc"\n%include "gemma_attn.inc"\n%include "gemma_fast.inc"\n%include "gemma_moe.inc"\n' \
       '%include "exact_mamba.inc"\n%include "exact_nmoe.inc"\n'
@@ -24,14 +24,18 @@ SRC = '%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_
 
 def main():
     k = xtest.kernels(SRC)
-    rows = {}
+    rows, carve = {}, []
     d = os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm86")
     for line in open(os.path.join(d, "exact_rows.inc")).readlines() + open(os.path.join(d, "exact_q35_rows.inc")).readlines() \
+            + open(os.path.join(d, "exact_q4_rows.inc")).readlines() \
             + sum((open(os.path.join(d, x)).readlines() for x in ("heads_rows.inc", "gemma_rows.inc", "gptoss_rows.inc", "mamba_rows.inc", "nmoe_rows.inc")), []):
         if re.match(r"\s*[XBEMT]?ROWF?\s", line):
             f = [x.strip() for x in line.split(";")[0].split(None, 1)[1].split(",")]
             if f[10].startswith(("k_x_", "k_h_", "k_g_")):
                 rows[f[10]] = min(rows.get(f[10], 1 << 16), int(f[11]))
+                # a graph of one token gives a launch 32 KiB of shared memory unless its row names a carveout: more never starts
+                if f[3] != "MANY" and int(f[12], 0) > 0x8000 and f[17] == "0":
+                    carve.append(f[10])
     for path in sorted(glob.glob(os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm86", "*_args.inc"))):
         for line in open(path):
             m = re.match(r"(?:\.?\w+:)?\s*QNEW\s+(k_[xhg]_\w+)\s*,\s*(\d+)", line)
@@ -39,7 +43,9 @@ def main():
                 rows[m[1]] = min(rows.get(m[1], 1 << 16), int(m[2]))
     rows["k_x_argmax_p2"] = 24          # a_argmax's second launch (ops_pack.asm)
     starts = sorted((o, n) for n, o in k.syms.items() if "." not in n)
-    ok = True
+    ok = not carve
+    for name in carve:
+        print("FAIL %-16s more than 32 KiB of shared memory without a carveout" % name)
     for name, count in sorted(rows.items()):
         a = k.syms[name]
         b = min([o for o, n in starts if o > a] + [max(k.code) + 16])

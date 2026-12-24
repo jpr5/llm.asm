@@ -3942,6 +3942,7 @@ test-exact-gpu-audit:
 	$(PYTHON) tests/exact/gpu/test_xregs.py
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_x35.py gate
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_xmoe.py route gate
+	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_x4.py f64
 # Fast mode's gated attention (upstream's Qwen3.5 kernels as the build makes
 # them) on the same emulator, for groups of 1 to 8 query heads a KV head,
 # against binary64 (needs nasm, GNU ld, make, python3 with numpy)
@@ -4111,7 +4112,11 @@ test-gpu-gemma-server:
 	sh scripts/gpu/test_gemma.sh server
 test-gpu-gemma-fast:
 	sh scripts/gpu/test_gemma.sh fast
-
+# (Qwen4-35B-A3B's kind of file: hyper-connections, the n-gram layer, IQ4_XS
+# experts; needs cc too)
+.PHONY: test-exact-gpu-prompts-q4
+test-exact-gpu-prompts-q4: $(Q35_TARGET)
+	sh scripts/gpu/test_exact_prompts.sh q4
 # The same for gpt-oss's shapes (synth-gptoss.gguf, synth-gptoss-e.gguf: MXFP4
 # experts, attention with biases, sinks and a window on every second layer),
 # and its kernels one by one

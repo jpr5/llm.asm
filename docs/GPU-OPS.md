@@ -291,7 +291,7 @@ without `TIE_PROF`:
 Most of a written token is the GEMVs (Qwen3-30B-A3B on the L4: 76% of 12 ms),
 which read the same rows as fast mode's and do more arithmetic for each.
 
-Exact mode of these two families is for the GPUs it has run on: `x_ran`
+Exact mode of these two families, and of Qwen4, is for the GPUs it has run on: `x_ran`
 (`exact_moe_args.inc`) lists architecture, Ada or not, and SM count (L4 58,
 A10G 80, L40S 142). On any other GPU `TIE_EXACT=1` does not start,
 with a line that says why; `TIE_EXACT=t` runs it for a check there, and an
@@ -534,8 +534,77 @@ outputs, op by op at that prompt (`tieops probe`), are as far from the float32
 run as the same roundings simulated in NumPy (median ratio 1.00).
 
 Not yet: gates and ups in other types (UD-Q4_K_M has Q5_K ones), a Q8_0 output
-matrix (UD-Q4_K_M), an IQ4_NL embedding (UD-Q4_K_S), the indexer's keys and selection past 2,050 positions,
-exact mode.
+matrix (UD-Q4_K_M), an IQ4_NL embedding (UD-Q4_K_S), the indexer's keys and selection past 2,050 positions.
+
+#### Qwen4 in exact mode
+
+The rows are `kernels/sm86/exact_q4_rows.inc`, their writers `exact_q4_args.inc`, the
+kernels `exact_q4.inc`: the arithmetic of [EXACT.md](EXACT.md) ("Qwen4") for the tensor
+types of Unsloth's UD-IQ4_XS.  They have run on an L4, so `x_ran` lists that one; on any
+other GPU `TIE_EXACT=1` refuses a Qwen4 file, and `TIE_EXACT=t` runs it for a check.
+
+| op | exact row |
+|---|---|
+| `hc_pre` | `k_x_norm4`: the exact norm, a weight row a stream |
+| `hc_act`, `hc_mix`, `hc_add` | `k_x_hc_act` (SiLU), `k_x_hc_mix`, `k_x_hc_add`: the logistic function in binary64, as the CPU engines compute it |
+| `ple_mix` | `k_x_norm4` for the keys, the streams and the gated value, `k_x_ple_gate` (the dot in 32 lanes), `k_x_ple_conv` and `k_x_ple_hist` |
+| `conv_l2`, `delta`, `gated_norm` | Qwen3.5's exact kernels with a row stride (`k_x_conv4`, `k_x_gate4`, `k_x_gnorm4`); the output gate is a sigmoid |
+| `gate_add` | `k_x_gate_fma`: one fma onto the experts' sum |
+| `matmul` M = 64 n + 4 | the GEMM on the first M - 4 rows, `k_x_mv_q80n` a token on the last 4 |
+| `embed` Q5_K | `k_x_embed_q5kg` |
+| `quant` BF16 | `k_x_cv_bf16`: Q8_0 rows made once, after the upload |
+| `moe_glu` IQ4_XS | `k_x_cvf_iq4xs` makes the Q8_0 rows of the experts a chunk needs in a scratch buffer, as many at a time as fit, and the Q8_0 products read them |
+| the rest | Qwen3.5's exact rows and those of the experts; the n-gram rows' copy and the "every cell" index are fast mode's |
+
+The context ends at `top_k` (2,048), not at `top_k + 3`: one token's attention has a faster
+kernel for caches of whole tiles of 32 positions.  One that `TIE_MAX_SEQ` sets can be any
+length up to that.
+
+On an L4 (Google g2-standard-4, December 24, 2026), UD-IQ4_XS and its table, 2,040 tokens
+of text from this repository's docs, all 248,320 logits after each of 2,605 calls against
+the CPU engine's (the same on x86-64 and ARM64): the same bytes each time.  The calls:
+
+| calls | |
+|---|---|
+| one token at a time | 2,040 |
+| 3 tokens, then 5 at a time | 409 |
+| 16 at a time | 128 |
+| 17, then 100 at a time | 22 |
+| 512 at a time | 4 |
+| 2,039, then one | 2 |
+
+The five recorded requests ([EXACT.md](EXACT.md#reference-answers)) through the server and
+`tie-gpu` gave the recorded texts, and the small file below its prompts' logits at contexts
+of 64 and 50.  Speed, with `lbench` (512 or 1,920 tokens; 128 written), llama.cpp v1.2.0
+with `-ngl 99 -ot per_layer_token_embd=CPU` on the same files:
+
+| tokens/s | prompt of 512 | prompt of 1,920 | writing |
+|---|---|---|---|
+| exact | 850 | 803 | 37.6 |
+| fast | 1,520 | 1,503 | 66.5 |
+| llama.cpp v1.2.0 | 1,555 ± 277 | 2,469 | 64.3 |
+
+TIE's are from the second run on: the first prompt after a start is slower (512 tokens in
+0.89 s and 0.59 s).  Exact mode took at most 20,106 MiB on the card.  A decode step is 1,705
+launches, a chunk of 512 is 2,543.  In a chunk 32% of the time is the experts' Q8_0 products
+and 24% making their rows.  The machine has 16 GB of memory, and the table is 11.5: these
+runs held it there.  Left on the disk, the first 512 tokens took 6 s, while their rows were
+read.
+
+Checked without a GPU:
+
+- `tests/exact/gpu/test_x4.py` runs each new kernel but the embedding's on the SASS
+  emulator against the contract's reference, byte for byte, under the audit (`make
+  test-exact-gpu-audit`).
+- A generated file of those types with its table (`tests/exact/models_test.py`'s
+  `qwen4-ud`: rows of 512, eight query heads on one KV head, 16 experts), whole prompts on
+  the emulator against the CPU engine: one id, three and a decode step, five in chunks of
+  four, 20 in one chunk, 20 in chunks of 16 and a decode step.  The first 512 logits are
+  the CPU engine's bytes each time, also with a scratch buffer that holds five experts'
+  rows.  `make test-exact-gpu-prompts-q4` runs the second and the last.
+- A file with the real one's matrix shapes and types and four layers: every launch of
+  prompts of 1, 15, 16, 512, 600 and 2,040 ids and of three decode steps is recorded, not
+  run.  (It doesn't show how many launches 40 layers take.)
 
 ## Weights and activations
 

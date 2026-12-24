@@ -80,7 +80,7 @@ default rel
 %define LI_CTX_MAX      24
 %define MAX_IDS         65536
 %define PROF_BYTES      (64 << 20)      ; TIE_PROF's buffer: the encoder's per-slot
-%define PROF_META       (6144 * 8)      ; table (qmd3.asm PROF_META), then records
+                                        ; table (enc_prof_meta bytes), then records
 
 extern gpu_init, gpu_alloc, gpu_dma_copy, gpu_submit_compute, gpu_wait_u64
 extern gpu_fill_qmd_base
@@ -417,9 +417,12 @@ _start:
     call sys_mmap_anon
     test rax,rax
     js .noprof
-    extern enc_prof_buf, enc_prof_cap, enc_prof_n
+    extern enc_prof_buf, enc_prof_cap, enc_prof_n, enc_prof_meta
     mov [rel enc_prof_buf],rax
-    mov qword [rel enc_prof_cap],(PROF_BYTES - PROF_META) / 16
+    mov eax,PROF_BYTES
+    sub rax,[rel enc_prof_meta]
+    shr rax,4
+    mov [rel enc_prof_cap],rax
 .noprof:
     call sys_clock_ns
     mov r14,rax
@@ -1278,7 +1281,7 @@ prof_dump:
     mov ebx,eax
     mov edi,ebx
     mov rsi,[rel enc_prof_buf]
-    add rsi,PROF_META
+    add rsi,[rel enc_prof_meta]
     mov rdx,[rel enc_prof_n]
     shl rdx,4
     call sys_write_all

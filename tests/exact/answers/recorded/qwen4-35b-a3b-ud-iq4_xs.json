@@ -1,0 +1,95 @@
+{
+ "family": "qwen4",
+ "arithmetic": "tie-exact/0.2",
+ "model": {
+  "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+  "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+  "file": "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+  "bytes": 20516282464,
+  "sha256": "9ac1d6d207656af457571f7acd06896f0af1a71c40cd14ea1c99d2c1d2bd1832",
+  "ple": {
+   "file": "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf",
+   "bytes": 11520258240,
+   "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+  }
+ },
+ "requests": "chat",
+ "answers": {
+  "capital": {
+   "prompt_tokens": 35,
+   "output_tokens": 7,
+   "finish_reason": "stop",
+   "text": "The capital of France is Paris.",
+   "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
+   "prompt_sha256": "bfa59d12268f67e6e2838fe68734e8547a21afb6fd29cbe4b648d02a94d374f1",
+   "logprobs_sha256": "feeb12ef2213ab53d01695e0134ef5d4bafa7f22e35cb8d4b8da0d66e79e0c02",
+   "output": [760, 6511, 314, 9338, 369, 11751, 13]
+  },
+  "turns": {
+   "prompt_tokens": 71,
+   "output_tokens": 3,
+   "finish_reason": "stop",
+   "text": "13.",
+   "text_sha256": "352e15aaca7dcf8dec5093dacd9256df4d66ba8677558e1cbba32c709cadeece",
+   "prompt_sha256": "57d0f731aa583fa8221e7d3abff57a17495a027a3de8f759ffef5892cf38b2d0",
+   "logprobs_sha256": "7cefdbf5a1b036496ef775102dce6f62a75ad44955d2e7131933d4c304b6246d",
+   "output": [16, 18, 13]
+  },
+  "code": {
+   "prompt_tokens": 40,
+   "output_tokens": 40,
+   "finish_reason": "length",
+   "text": "```python\ndef f(x):\n    return x + 1\n```\n\nThis function takes a single argument `x` and returns the value of `x` incremented by 1. It",
+   "text_sha256": "78a2b0f4b8a33d438c640ea3295d8b542817800a123cb8c8a2a3a2851062d051",
+   "prompt_sha256": "5cc93fe2c97e4594fb252492fe73ec680957ce933f3158f67c205ff94f4e1a3e",
+   "logprobs_sha256": "8ab3d3f86e02f4ccde3f0fcc92e7bb8445c7bb1c731c7293315e50138fc5b0d0",
+   "output": [71093, 12305, 198, 727, 281, 2007, 1590, 198, 262, 460, 830, 478, 220, 16, 198, 71093, 271, 1919, 709, 4829, 264, 3074, 5515, 1510, 87, 63, 321, 4523, 279, 869, 314, 1510, 87, 63, 84791, 539, 220, 16, 13, 1049]
+  },
+  "sampled": {
+   "prompt_tokens": 40,
+   "output_tokens": 48,
+   "finish_reason": "length",
+   "text": "The crab had been lurking in the café's kitchen drain for weeks, growing fond enough of the barista's routine to tap out rhythms on the pipe whenever she worked late. One morning she found a tiny claw-shaped scorch mark on her",
+   "text_sha256": "f22c9331b29a1b0e388bbe749e249c54a393749d48b504f2b8ca8962f3949ffb",
+   "prompt_sha256": "176a1a6d1993264c950c1b9118521bcc91a5d4c62fbaeca4abd5ab47a4602475",
+   "logprobs_sha256": "eafebb156b2eb0f68f3cdee8c72b42dd15fb8bfddb19569825f40cfec03b614e",
+   "output": [760, 57406, 995, 978, 79145, 303, 279, 50203, 579, 9488, 22985, 364, 5381, 11, 7578, 20557, 3213, 314, 279, 3498, 8814, 579, 13618, 310, 14795, 680, 77935, 383, 279, 13254, 14910, 1292, 6237, 3200, 13, 3648, 6353, 1292, 1669, 264, 13280, 54596, 33582, 1100, 20923, 1804, 383, 1024]
+  },
+  "long": {
+   "prompt_tokens": 1682,
+   "output_tokens": 24,
+   "finish_reason": "length",
+   "text": "**Section 20** mentions 62 hours.\n\n> Section 20: the pump at station ",
+   "text_sha256": "f572d558a4301393f7a3298bea953b5bfa7f2d552ffe4237e6544cbb1232b061",
+   "prompt_sha256": "6ff4e3b005b06eeca242c566c36f79956148737a05119c3d495ba92ad5ff7254",
+   "logprobs_sha256": "f5291d8b5f582790c20ea3770f31a191835742d429e0d216e12aa3406877006e",
+   "output": [332, 9333, 220, 17, 15, 332, 32726, 220, 21, 17, 3979, 13, 271, 29, 10790, 220, 17, 15, 25, 279, 13438, 506, 7803, 220]
+  }
+ },
+ "engines": [
+  {
+   "kind": "arm64",
+   "where": "Google c4a-standard-16: arm64 · Neoverse V2 (0x41/0xd4f) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4il (table)",
+   "commit": "1493dc83",
+   "date": "2026-12-24",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "x86-64",
+   "where": "Google t2d-standard-16: x86-64 · AMD (fam 25 model 1) · avx2 · kernel avx2 (features)",
+   "commit": "1493dc83",
+   "date": "2026-12-24",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "nvidia",
+   "where": "Google g2-standard-4: L4, driver 595.112.07, kernels sm86, tie-gpu",
+   "commit": "1493dc83",
+   "date": "2026-12-24",
+   "compared": "text",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  }
+ ]
+}

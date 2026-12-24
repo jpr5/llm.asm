@@ -3,7 +3,7 @@
 A design, and a proof of it, run on a card on December 23, 2026: encrypted copies in and
 out, a kernel of ours with the right result, new keys while it works, and a fixed
 schedule that takes about 0.02 ms a token. **No TIE server does this yet.** The hang that we had at the start
-of some sessions is gone since we changed one thing ([below](#the-proof)).
+of some sessions is gone since we changed one thing ([below](#the-proof)). How somebody else would check it: [step by step](#checking-the-evidence-step-by-step).
 
 In confidential mode an NVIDIA GPU's memory is closed to the CPU, and the GPU
 reads its work only from that memory. So `tieops`, which writes queues and
@@ -498,6 +498,98 @@ new image with new values.
 
 **Recommendation:** keep Linux for the confidential GPU image, and look again when item 1 is done for its own
 reasons. Then item 3 is the question.
+
+## Checking the evidence, step by step
+
+**Not released.** There is no image to download and no service that makes this claim. This is the check that a buyer's
+security person would do, with what each step proves, what it does not, and how much of it has run.
+
+**The whole of it has not run in one go.** Its parts have, on December 23, 2026:
+
+| part | ran on | not yet |
+|---|---|---|
+| the evidence and the check below | a G4, with Ubuntu's stock image and the CPU engine | with our image's values |
+| our image, its PCR 4, 7, 12 and 13 | Google VMs without a GPU; the values read off the serial console | on a G4 |
+| the GPU engine | a G4, in a test program | under the server |
+
+### What you need first
+
+None of it may come from the server that you check:
+
+- **`tie-attest`**, built from source that you have read (`make tie-attest`).
+- **PCR 4 and 7** of the image, from the file beside it (`tie-g4.img.json`). You can build the image yourself instead. PCR 4 is the
+  boot file's hash without its signature, so you need no key of ours; PCR 7 comes from our three certificates. Two builds of ours gave the
+  same PCR 4. Nobody else has built it yet.
+- **The digests of the engine and the server**, from the image's `BUILD.JSON`.
+- **The model file's SHA-256**, from whoever published the model. The image has no model in it and its `BUILD.JSON` names none.
+- **The names of the Google Cloud project and the VM** that you expect to talk to.
+
+### The check
+
+```bash
+tie-attest verify --url https://HOST:8443 --insecure-tls --attest-platform google-vtpm \
+  --pcr 4=HEX --pcr 7=HEX --pcr 12=$(printf '0%.0s' $(seq 64)) --pcr 13=$(printf '0%.0s' $(seq 64)) \
+  --manifest BUILD.JSON --engine-sha256 HEX --server-sha256 HEX --model-sha256 HEX --save DIR
+```
+
+The token comes from `TIE_TOKEN`. **It is sent before the TLS key is checked**, so use one made for the check, or change it when the
+check fails. The command ends with 0 only if no line says `FAIL`. Read the `warn` lines too: they are what the check leaves open.
+
+| step | what it proves | what it does not |
+|---|---|---|
+| 1. The certificate leads to Google's root, and its key signed the quote | A virtual TPM of a Compute Engine VM answered. The line `VM:` names the project and the VM: **compare them with yours** | That nobody at Google made it up. No CPU vendor signs |
+| 2. The quote covers our nonce | The answer was made now, for this request | |
+| 3. The boot log replays to PCR 0 and names AMD SEV | Google's firmware says that the VM's memory is encrypted | That it is. AMD's SEV, without SNP, signs nothing |
+| 4. PCR 4, 7, 12 and 13 are the pinned ones | The VM started our one signed file and nothing beside it: that kernel, that command line, and by the root hash on it that disk, NVIDIA's modules and our programs included | That those programs have no holes. **Without these pins every later step is the VM's own word** |
+| 5. Engine, server, manifest and model are the expected ones | The server measured those files at its start | It measured them itself, so this is as good as step 4. Settings are not measured: context length, the model's name. What the image fixes is on its disk, so step 4 covers it |
+| 6. The TLS key is the one of this connection | The connection ends in that server, not in something between | Anything about a load balancer behind which other servers answer: check each |
+| 7. NVIDIA certified the key of the GPU's report, and the report is for this nonce and these measurements | A genuine NVIDIA GPU signed it now, for a server with this TLS key, model and engine | See the next two sections |
+| 8. The engine's digest is `tie-gpu-cc`'s | The engine cannot run the model on the CPU: without a card that works it gives an error | The GPU does not sign answers. This is what the program does, by its source and its tests |
+
+For one answer, ask for a receipt (`"receipt": true`) and check it against the saved evidence with `tie-attest receipt`
+([RECEIPTS.md](RECEIPTS.md#signed-receipts)). It proves that this server signed this output for this request with this model. The
+GPU has no part in that signature.
+
+### What the GPU's report leaves out
+
+`tie-attest` prints these as warnings each time:
+
+- **The firmware's values are not compared** with those that NVIDIA publishes. Old or changed GPU firmware would pass. Google's
+  [go-nvattest-tools](https://github.com/google/go-nvattest-tools) does compare them, and passed our card.
+- **Revocation is not asked about.** The same tool does, and passed our card.
+- **Confidential mode is not in the report**, as far as we know. NVIDIA's driver says that it is on, for production, with developer
+  mode off, and the server does not start otherwise. With step 4 that driver is the one in the image.
+
+### The relay gap
+
+**The GPU's report does not say which machine the GPU is in.** A VM without one could send the number to be signed to somebody who has a
+genuine GPU, and put the signed report into its own evidence. `tie-attest` cannot tell the difference: such a report passes step 7.
+
+What closes the gap is step 4, not the GPU:
+
+- The programs that the pins cover ask only the driver of their own machine. The image has no login and no shell to change them.
+- The driver opens the card with a signed key exchange, and all that crosses is encrypted with keys from it. The report is
+  asked for inside that session. The engine checks a report of its own, up to NVIDIA's root, before any of the model goes to the card.
+- So something that only passes messages on between the VM and a genuine GPU elsewhere would hold neither the keys nor the text. It could stop them,
+  and see sizes and times.
+
+What stays open:
+
+- **Without the pins the gap is wide open.** The report then says only that somebody has a genuine GPU.
+- **Google** could give false PCR values, and with them any program.
+- That the driver and the engine behave so is read from NVIDIA's source and ours. **We have not tried a false or a distant GPU against them.**
+- We know of nothing in the report that names the VM, so no verifier can close the gap from the GPU's side.
+
+### Try to break it
+
+A check that never fails proves little. On the G4 each of these failed, on a line of its own: the platform not named, no boot log, no GPU
+report, another nonce, another PCR 4, and one byte changed in the quote, its signature, the GPU's report, its certificates or Google's. In
+our tests only, not on the G4: another engine, server or model, a TLS key of another connection, a VM not in production.
+
+### Before you give anybody the evidence
+
+Google's certificate in it names your project and VM in clear text, and cannot be cut out
+([ATTESTATION.md](ATTESTATION.md#google-cloud-with-an-nvidia-gpu)).
 
 ## What a session costs
 

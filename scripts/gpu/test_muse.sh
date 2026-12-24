@@ -33,6 +33,7 @@ server)
 		--front build/gpu/vfio/nvidia-linux/front --gpu build/tie-gpu86 "$out/synth-mu-g16.gguf" || rc=1
 	for x in 70 120; do sh scripts/gpu/trace/link.sh gpu$x build/tie-gpu$x; done
 	for x in l4 l40s a10g; do CARD=$x sh scripts/gpu/trace/link.sh ops build/tieops-$x; done
+	for x in ops:tieops gpu86:tie-gpu86; do TRACE_SMS=64 sh scripts/gpu/trace/link.sh ${x%:*} build/${x#*:}-64sm; done
 	python3 gpu/vfio/muse_gpu_test.py --server build/server/server || rc=1
 	python3 tests/exact/gpu/test_gemma_shapes.py --models muse || rc=1
 	exit $rc ;;

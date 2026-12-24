@@ -8,7 +8,8 @@
 ; gemma_args.inc
 ; ============================================================================
 ; (the rows that keep a window: ROWF .. BROWF, tie_rows.inc)
-; Muse Glimmer reads norm_add, norm_mul, softcap and the embedding too, and ran them on an L4.
+; Muse Glimmer reads norm_add, norm_mul, softcap and the embedding too, and ran them on an A10G, an L4
+; and an L40S.
 ; Every layer of Gemma 4 has norm_add, so its rows refuse the files that have not run
 ; (p_gm_ran): in exact mode 26B-A4B starts on the GPUs of x_ran, and TIE_EXACT=t takes the others;
 ; fast mode is under test (TROW, TIE_FAST=t) until a card has run it right

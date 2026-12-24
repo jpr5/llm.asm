@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """muse_gpu_test.py [--server SERVER]
 
-Which GPUs and which files Muse Glimmer starts with, without a GPU. An L4 has run it, with every matrix in Q4_K, so:
+Which GPUs and which files Muse Glimmer starts with, without a GPU. An A10G, an L4 and an L40S have run it, with every matrix in Q4_K,
+so:
 
-  starts    on an L4, as a user starts it (no TIE_FAST=t, no TIE_EXACT=t), in both modes: tieops linked against the
-            tracing NVRM as that card (CARD=l4 scripts/gpu/trace/link.sh ops, build/tieops-l4)
-  refused   on an A10G and an L40S, whose kernels are the same, on a V100 and a Blackwell card, whose packs have none;
-            and on an L4 a file with matrices of other types. The container's engine (build/tie-gpu86, -gpu70,
-            -gpu120) exits 78 with the reason on its last line, and (--server) the Go server stops with it
+  starts    on these cards, as a user starts it (no TIE_FAST=t, no TIE_EXACT=t), in both modes: tieops linked against
+            the tracing NVRM as each (CARD=l4 scripts/gpu/trace/link.sh ops, build/tieops-l4)
+  refused   on another card, whose kernels are the same (TRACE_SMS=64, build/tieops-64sm: a GPU of 64 SMs), on a V100
+            and a Blackwell card, whose packs have none; and on an L4 a file with matrices of other types. The
+            container's engine (build/tie-gpu86-64sm, -gpu70, -gpu120) exits 78 with the reason on its last line, and
+            (--server) the Go server stops with it
   test      TIE_FAST=t and TIE_EXACT=t start all of these but the V100 and the Blackwell card
 
 make test-gpu-muse-server builds what it needs. Small files with random weights (tests/exact/gpu/gen_fam_gguf.py).
@@ -21,7 +23,7 @@ import tempfile
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 B = os.path.join(ROOT, "build")
 REFUSED = 78
-ALONE = "Muse Glimmer has run on NVIDIA's L4 alone"
+ALONE = "Muse Glimmer has run on NVIDIA's A10G, L4 and L40S alone"
 TYPES = "a type the GPU's kernels do not read"
 # what tieops says of the same: the tensor; no row for rope_kv, whose predicate knows the cards
 OPS_TYPES, OPS_CARD = "a type the pack has no layout for: token_embd.weight", "ops_err 0x00000402"
@@ -48,16 +50,16 @@ def main():
         with open(ids, "w") as f:
             f.write(",".join(str(300 + 29 * i) for i in range(20)))
         for card, model, name, why in (("l4", q4, "Q4_K", None), ("l4", mix, "Q4_K, Q6_K and Q8_0", OPS_TYPES),
-                                       ("a10g", q4, "Q4_K", OPS_CARD), ("l40s", q4, "Q4_K", OPS_CARD)):
+                                       ("a10g", q4, "Q4_K", None), ("l40s", q4, "Q4_K", None), ("64sm", q4, "Q4_K", OPS_CARD)):
             for mode, env in (("fast", dict(TIE_EXACT="0")), ("exact", dict(TIE_EXACT="1")),
                               ("fast, for a test", dict(TIE_EXACT="0", TIE_FAST="t")), ("exact, for a test", dict(TIE_EXACT="t"))):
                 r = subprocess.run([os.path.join(B, "tieops-" + card), model, "ids", ids, "2"], cwd=td, env=dict(base, TIE_MAX_SEQ="1024", **env),
                                    capture_output=True, text=True, errors="replace", timeout=300)
                 last = r.stderr.rstrip("\n").split("\n")[-1]
                 up = r.returncode == 0 and "ops: ready" in r.stderr
-                check("%s on an %s, %s: %s" % (name, card.upper(), mode, "starts" if not why or "test" in mode else "refused"),
+                check("%s on %s, %s: %s" % (name, "a GPU of 64 SMs" if card == "64sm" else "an " + card.upper(), mode, "starts" if not why or "test" in mode else "refused"),
                       up if not why or "test" in mode else not up and why in r.stderr, "%d: %s" % (r.returncode, last[:200]))
-        for prog, card, model, why in (("tie-gpu86", "an A10G", q4, ALONE), ("tie-gpu86", "an A10G with other types", mix, TYPES),
+        for prog, card, model, why in (("tie-gpu86-64sm", "a GPU of 64 SMs", q4, ALONE), ("tie-gpu86", "an A10G with other types", mix, TYPES),
                                        ("tie-gpu70", "a V100", q4, "kernel"), ("tie-gpu120", "a Blackwell card", q4, "")):
             prog = os.path.join(B, prog)
             for mode in ("--fast", "--exact"):

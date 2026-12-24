@@ -3208,12 +3208,11 @@ Checked without a GPU:
 ## Muse Glimmer
 
 `families/muse.asm`, on the dense rows (family id 1): Meta's Muse Glimmer 1.5
-30B, text.  An L4 has run it with Meta's Q4_K file, in both modes, so it starts
-there and with that type of matrix alone.  On any other GPU `p_mu_rope`
-(`muse_args.inc`) refuses it by the list `x_ran`, and types that didn't run stand
-after `test` in the program.  `TIE_FAST=t` and `TIE_EXACT=t` start both for a test.
-What
-differs from Qwen3:
+30B, text.  An A10G, an L4 and an L40S have run it with Meta's Q4_K file, in both
+modes, so it starts there and with that type of matrix alone.  On any other GPU
+`p_mu_rope` (`muse_args.inc`) refuses it by the list `x_ran`, and types that didn't
+run stand after `test` in the program.  `TIE_FAST=t` and `TIE_EXACT=t` start both for
+a test.  What differs from Qwen3:
 
 - Three of four layers slide over a window of 2,048 positions, with RoPE on
   adjacent pairs.  The fourth sees every position and has no RoPE.  The program
@@ -3237,8 +3236,10 @@ and Gemma 4's `gemma_args.inc`.
 | kernels | file | what |
 |---|---|---|
 | `k_x_rope_pn`, `k_g_rope_pn` | `muse_kernels.inc` | the q and k norms, RoPE on adjacent pairs, the KV store; exact and fast |
-| `k_x_sgate`, `k_g_sgate`, `k_g_sgate_q8` | `muse_kernels.inc` | the gate; exact, fast, and a chunk's in fast mode straight into the next product's int8 rows (a `TROW`: no card has run that one) |
+| `k_x_sgate`, `k_g_sgate`, `k_g_sgate_q8` | `muse_kernels.inc` | the gate; exact, fast, and a chunk's in fast mode straight into the next product's int8 rows |
 | `k_x_attn_g128`, `k_x_attn_gd128`, `k_x_attn_gm128`, `k_g_attn_128`, `k_g_attn1_128` | `muse_kernels.inc` | Gemma 4's attention kernels at heads of 128 |
+| `k_x_attn_q128` | `muse_attn.inc` | a prompt's exact attention with four query heads a warp |
+| `k_x_norm_q13` | `muse_norm.inc` | the exact norm that quantizes too, for the model's rows of 6,656 values |
 
 The sliding layers' caches are rings of 4,096 rows ("Shorter caches"); the RoPE and
 attention kernels here mask a row's address.  Memory, computed from the file's sizes
@@ -3248,34 +3249,54 @@ tokens in fast mode and 17.6 GB at 32,768 in exact mode, so it fits a card of 24
 It's for the GPU container.  The no-OS image refuses it: it hasn't the chat
 template.  Nor do the V100's pack and the Blackwell build have the kernels.
 
-On an L4 (Google g2-standard-4, NVIDIA's driver 595.112.07, December 24, 2026),
-with `Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf` (sha256 `ded20b3b`):
+On an A10G, an L4 and an L40S (AWS g5.xlarge, g6.xlarge and g6e.xlarge, NVIDIA's driver
+595.112.07, December 24, 2026), with `Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf` (sha256
+`ded20b3b`):
 
 - Exact mode through the Go server and `tie-gpu`: the five recorded requests
-  ([EXACT.md](EXACT.md#reference-answers)) gave the recorded tokens, all 184, and
-  the longest prompt has 1,599.
-- Exact mode's logits, all 202,048, after five prompts of 1, 40, 700 and 2,600
-  made-up tokens and of 184 tokens of text: the CPU engine's bytes.  So were those
-  of two small files with random weights, after eight prompts of 1 to 600 tokens each.
-- Fast mode's logits after four of these prompts, against exact mode's: the same
-  first choice each time, KL 2.1e-4 to 4.0e-4.  Its answers to three questions were
-  right and ended by themselves.
+  ([EXACT.md](EXACT.md#reference-answers)) gave the recorded tokens, all 184, on each
+  card.  The longest prompt has 1,599.
+- Exact mode's logits, all 202,048, after prompts of 1, 40, 700 and 2,600 made-up
+  tokens and of 184 tokens of text: the CPU engine's bytes on each card.  On the L4 and
+  the L40S after 5,000 tokens too, where the sliding layers' rings have gone round.  So
+  were those of two small files with random weights, after eight prompts of 1 to 600
+  tokens each.
+- Fast mode's logits after these prompts, against exact mode's: the same first choice
+  each time, KL 1.9e-4 to 5.0e-4.  Its answers to three questions were sensible and
+  ended by themselves.
 
 Speed, with `lbench` at a context of 4,096 tokens, llama.cpp v1.2.0 with `-ngl 99
 -fa 1` on the same file:
 
 | tokens/s | prompt of 512 | prompt of 2,048 | writing |
 |---|---|---|---|
-| exact | 400 | 332 | 10.3 |
-| fast | 870 | 889 | 16.6 |
-| llama.cpp v1.2.0 | 837 ± 14 | 830 ± 2 | 15.8 |
+| A10G, exact | 785 | 689 | 25.3 |
+| A10G, fast | 1,335 | 1,300 | 31.7 |
+| A10G, llama.cpp v1.2.0 | 1,322 ± 13 | 1,325 ± 1 | 30.3 |
+| L4, exact | 577 | 502 | 14.2 |
+| L4, fast | 960 | 955 | 16.7 |
+| L4, llama.cpp v1.2.0 | 832 ± 19 | 911 ± 3 | 16.1 |
+| L40S, exact | 2,070 | 1,760 | 39.2 |
+| L40S, fast | 3,570 | 3,440 | 44.4 |
+| L40S, llama.cpp v1.2.0 | 3,458 ± 11 | 3,385 ± 33 | 43.9 |
 
-TIE's are from the second run on.  Nearly all of a written token is the Q4_K GEMVs
-(94% in exact mode, 95% in fast mode).  In exact mode the Q4_K GEMMs are 89% of a
-prompt of 512, and attention is 23% of one of 2,048.
+TIE's are from the second run on.  Most of the time goes to the Q4_K products: 89 to 94%
+of a written token in exact mode, 86 to 88% of an exact prompt of 512.  Attention is 15 to
+18% of an exact prompt of 2,048.  The L4 is held back by its 72 W.
 
-Not run on a card: more than 2,600 tokens, so no sliding layer's ring has gone round
-there, only on the emulator; the image itself under Docker; an A10G or an L40S.
+Exact mode's kernels for this model:
+
+- The Q4_K products are `k_x_gr_q4k` ([Exact GEMVs that read a row in one
+  piece](#exact-gemvs-that-read-a-row-in-one-piece)) and `k_x_gs_q4k` ([Exact prompt
+  matrices through shared memory](#exact-prompt-matrices-through-shared-memory)).
+- `k_x_attn_q128`: a warp is one token with four query heads.  The queries stay in
+  registers and each K and V row comes straight from the cache, eight at a time with the
+  next eight on their way, so a loaded value serves four multiply-adds.
+  `k_x_attn_g128` reads a value of K and one of the query from shared memory for each.
+- `k_x_norm_q13`: sixteen warps hold the whole row in registers from one round of loads.
+  `k_x_norm_q`'s warps each read the whole row for its sum of squares.
+
+Not run on a card: more than 5,000 tokens; the image itself under Docker.
 
 Checked without a GPU:
 

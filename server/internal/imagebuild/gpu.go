@@ -246,7 +246,7 @@ func (s *shape) blackwell() string {
 // only names the cards that a model is kept to, or is "".
 func (s *shape) only() string {
 	if s.arch == "muse-glimmer" {
-		return "Muse Glimmer starts on an L4 alone, the one card that has run it: any other GPU refuses it"
+		return "Muse Glimmer starts on an A10G, an L4 or an L40S, the cards that have run it: any other GPU refuses it"
 	}
 	return ""
 }

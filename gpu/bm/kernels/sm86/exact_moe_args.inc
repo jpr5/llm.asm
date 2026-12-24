@@ -512,6 +512,8 @@ x_ran:
     dd 'oss', 1, 58                     ; gpt-oss-20b, fast mode too (gptoss_args.inc p_go_ran)
     dd 'oss', 0, 80
     dd '-gli', 1, 58                    ; Muse Glimmer 1.5 30B: fast mode too (mu_ran)
+    dd '-gli', 0, 80
+    dd '-gli', 1, 142
     dd 'tron', 1, 58                    ; Nemotron 3 Nano 4B (mamba_args.inc p_nh)
     dd 0
 x_not_ran:      db "exact mode was asked for (--exact, or TIE_EXACT=1), and this model has not been checked in it on this GPU", 10, 0

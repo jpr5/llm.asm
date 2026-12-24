@@ -220,7 +220,7 @@ ARM64 and x86-64 CPUs gave.
 | Qwen4-35B-A3B (Unsloth's UD-IQ4_XS and its table), in the container | does not start; on an L4 the same answers, 5 of 5 | sensible answers, 4 of 8 different; the same choice in 40 of 40 `/v1/decide` questions ([more](../docs/QWEN4.md#on-an-nvidia-gpu)) |
 | Gemma 4 26B-A4B (Unsloth's UD-Q4_K_M) | does not start; on an L4 the same answers, 5 of 5 | does not start |
 | gpt-oss-20b (ggml-org's MXFP4 file), in the container | the same answers, 5 of 5, also on an L4 | sensible answers |
-| Muse Glimmer 1.5 30B (Meta's Q4_K file) | does not start; on an L4 the same answers, 5 of 5 | does not start; on an L4 sensible answers, 3 of 3 ([more](../docs/GPU-OPS.md#muse-glimmer)) |
+| Muse Glimmer 1.5 30B (Meta's Q4_K file), in the container | the same answers, 5 of 5, also on an L4 and an L40S | sensible answers, 3 of 3, also on an L4 and an L40S ([more](../docs/GPU-OPS.md#muse-glimmer)) |
 | Nemotron 3 Nano 4B (NVIDIA's Q4_K_M), on an L4 | the same answers, 5 of 5 | sensible answers |
 
 Text can agree where the numbers do not, so exact mode's logits were compared
@@ -279,11 +279,11 @@ mounted.
   No L40S has run it, so any other GPU refuses it.  It's for the container:
   `scripts/tie build` makes no no-OS image of it
   ([more](../docs/GPU-OPS.md#gpt-oss-on-sm86)).
-- Muse Glimmer 1.5 30B runs on the L4, from Meta's Q4_K file, in both modes.  No
-  A10G or L40S has run it, so any other GPU refuses it, and so does an L4 with a
-  file whose matrices are of other types.  The longest prompt that ran there had
-  2,600 tokens.  It's for the container: `scripts/tie build` makes no no-OS image
-  of it ([more](../docs/GPU-OPS.md#muse-glimmer)).
+- Muse Glimmer 1.5 30B runs on the A10G, the L4 and the L40S, from Meta's Q4_K file,
+  in both modes.  Any other GPU refuses it, and so do these with a file whose
+  matrices are of other types.  The longest prompt that ran there had 5,000 tokens.
+  It's for the container: `scripts/tie build` makes no no-OS image of it
+  ([more](../docs/GPU-OPS.md#muse-glimmer)).
 - The model's rows must be a multiple of 128 values: SmolLM2-135M (576) and
   360M (960) are refused.  Nemotron 3 Nano 4B (3,136) has kernels of its own.
 - Nemotron 3 Nano 4B runs in exact mode on the L4 alone.  Nemotron 3 Nano 30B-A3B,
@@ -338,9 +338,9 @@ the server stops with it; and a GPU with too little memory left, which is no
 refusal: the engine says how much was missing, and the server tries again.
 
 Exact mode: the dense families, the embedding model, the reranker, and on the
-A10G, the L4 and the L40S the mixtures of experts (`qwen3moe`, `qwen35moe`), on the A10G
-and the L4 gpt-oss, on the L4
-Qwen4, Gemma 4 26B-A4B, Nemotron 3 Nano 4B and Muse Glimmer too.  Asked for exact mode where it has none, the engine does not
+A10G, the L4 and the L40S the mixtures of experts (`qwen3moe`, `qwen35moe`) and Muse
+Glimmer, on the A10G and the L4 gpt-oss, on the L4 Qwen4, Gemma 4 26B-A4B and Nemotron 3
+Nano 4B too.  Asked for exact mode where it has none, the engine does not
 start and the console says so.
 
 The model engines prefill it in chunks of up to 512 tokens themselves.

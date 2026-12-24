@@ -61,7 +61,7 @@ def program(reg, layer):
 
 def image(ref):
     """(release, parts) of a server image."""
-    m = re.fullmatch(r"([^/]+)/(.+?):([^:/@]+)(?:@(sha256:[0-9a-f]{64}))?", ref)
+    m = re.fullmatch(r"([^/]+)/([^:@]+):([^:/@]+)(?:@(sha256:[0-9a-f]{64}))?", ref)
     if not m:
         raise Refused("%s: want REGISTRY/NAME:TAG or REGISTRY/NAME:TAG@sha256:..." % ref)
     host, name, tag, digest = m.groups()

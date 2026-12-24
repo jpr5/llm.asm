@@ -312,7 +312,7 @@ check "cosign: no workflow installs another" sh -c "! grep -rq 'uses: .*cosign' 
 
 # --- signed-ref.sh: a tag's digest, if this release signed it -----------------
 SR="env SOURCE_URL=https://github.com/jpr5/llm.asm GITHUB_REF=refs/tags/v0.5.0 RETRIES=1"
-reset; echo sha256:aa > "$STUB/crane.ghcr.io_jpr5_tie_server-x-v0.5.0"
+reset; echo sha256:aa > "$STUB/crane.ghcr.io_jpr5_tie_server-x-v0.5.0"; F=cosign.verify seq_file ok
 runs $SR sh "$D/signed-ref.sh" ghcr.io/jpr5/tie:server-x-v0.5.0
 check "signed-ref: the tag with its digest" grep -qx "ghcr.io/jpr5/tie:server-x-v0.5.0@sha256:aa" "$T/out"
 check "signed-ref: asks for the digest's signature, not the tag's" calls_have "cosign verify ghcr.io/jpr5/tie@sha256:aa "

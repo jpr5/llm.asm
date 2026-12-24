@@ -258,7 +258,7 @@ def main():
     os.makedirs(t2)
     tie.run_engine = lambda arch, engine, model, args, outdir, **kw: (os.symlink(g1, os.path.join(outdir, "raw.logits")), (0, b"", ""))[1]
     try:
-        tie.reference("amd64", a.bin, g1, False, t2)
+        tie.reference("amd64", eng[-1], g1, False, t2)
         ok(False, "a link in place of the logits is not followed")
     except tie.Refused as e:
         ok("no logits" in str(e), "a link in place of the logits is not followed: %s" % e)

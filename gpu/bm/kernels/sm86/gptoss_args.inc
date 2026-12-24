@@ -174,7 +174,10 @@ p_go_ran:
 p_go_route:
     call p_go_ran
     test eax,eax
-    jz .r
+    jnz p_go_route_any
+.r: ret
+; ... whatever the model (gemma_args.inc has a list of its own)
+p_go_route_any:
     xor eax,eax
     mov ecx,[rdi+OPA_M]
     cmp ecx,256

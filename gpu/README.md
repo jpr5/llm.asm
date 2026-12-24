@@ -218,7 +218,8 @@ ARM64 and x86-64 CPUs gave.
 | Mistral-7B v0.3 (Q4_K_M) | the same answers, 5 of 5 | sensible answers, 2 of 5 different |
 | Qwen3-30B-A3B, Qwen3.5-35B-A3B (Q4_K_M) | the same answers, 5 of 5, also on an L4 and an L40S | `tieops`' token ids for one prompt; answers all five |
 | Qwen4-35B-A3B (Unsloth's UD-IQ4_XS and its table), in the container | does not start; on an L4 the same answers, 5 of 5 | sensible answers, 4 of 8 different; the same choice in 40 of 40 `/v1/decide` questions ([more](../docs/QWEN4.md#on-an-nvidia-gpu)) |
-| Gemma 4 26B-A4B (Unsloth's UD-Q4_K_M) | does not start; on an L4 the same answers, 5 of 5 | does not start |
+| Gemma 4 26B-A4B (Unsloth's UD-Q4_K_M) | the same answers, 5 of 5, also on an L4 and an L40S | sensible answers, 1 of 5 different |
+| Gemma 4 31B (Unsloth's Q4_K_M), on an L40S | the same answers, 5 of 5 | the same answers here, 5 of 5 |
 | gpt-oss-20b (ggml-org's MXFP4 file), in the container | the same answers, 5 of 5, also on an L4 | sensible answers |
 | Muse Glimmer 1.5 30B (Meta's Q4_K file) | does not start; on an L4 the same answers, 5 of 5 | does not start; on an L4 sensible answers, 3 of 3 ([more](../docs/GPU-OPS.md#muse-glimmer)) |
 | Nemotron 3 Nano 4B (NVIDIA's Q4_K_M), on an L4 | the same answers, 5 of 5 | sensible answers |
@@ -269,12 +270,11 @@ mounted.
   engine does not start.  For a test on a card, `TIE_FAST=t` starts it in fast mode.
   With that switch, fast mode reads Unsloth's UD-Q4_K_M and UD-Q4_K_XL files of
   Qwen3.8-27B, whose matrices are of many types; exact mode refuses them.
-- Gemma 4 26B-A4B runs on an L4 in exact mode only (`TIE_EXACT=1`), from
-  Unsloth's UD-Q4_K_M file.  Its fast mode gave wrong answers there.  The cause is
-  found and fixed on the emulator, but no card has run the fix, so fast mode is
-  switched off, and `scripts/tie build --gpu` refuses the model.  The 12B and the
-  31B have kernels too.  No card has run those models, so the engine does not start
-  with them ([more](../docs/GPU-OPS.md#gemma-4-12b-31b-26b-a4b)).
+- Of Gemma 4, the engine starts with 26B-A4B and the 31B.  Unsloth's UD-Q4_K_M file of
+  26B-A4B fits a 24 GB card with a context of 32,768 tokens.  Its files with Q5_K, Q6_K or
+  Q8_0 experts are refused.  Use an L40S for the 31B.
+  No card has run the 12B yet, so the engine and `scripts/tie build --gpu` refuse it
+  ([more](../docs/GPU-OPS.md#gemma-4-12b-31b-26b-a4b)).
 - gpt-oss-20b runs on the A10G and the L4, from ggml-org's MXFP4 file, in both modes.
   No L40S has run it, so any other GPU refuses it.  It's for the container:
   `scripts/tie build` makes no no-OS image of it
@@ -302,8 +302,8 @@ mounted.
 - When the GPU stops answering for 30 seconds, the container's engine ends.
   The request gets a 500, and the server starts the engine again.  A no-OS
   image still ends that answer early instead.
-- Mixtures of experts run in exact mode on the A10G, the L4 and the L40S (Qwen4 and
-  Gemma 4 26B-A4B on the L4 alone), the GPUs their logits were compared on.  Any other GPU refuses it.  Qwen3.5-35B-A3B
+- Mixtures of experts run in exact mode on the A10G, the L4 and the L40S (Qwen4 on
+  the L4 alone), and Gemma 4 31B on the L40S, the GPUs their logits were compared on.  Any other GPU refuses it.  Qwen3.5-35B-A3B
   then has a context of at most 32,768 tokens, and says so when it starts; a
   24 GB card has room for 8,192.
 - A mixture of experts' file may be larger than the machine's memory: a
@@ -338,9 +338,9 @@ the server stops with it; and a GPU with too little memory left, which is no
 refusal: the engine says how much was missing, and the server tries again.
 
 Exact mode: the dense families, the embedding model, the reranker, and on the
-A10G, the L4 and the L40S the mixtures of experts (`qwen3moe`, `qwen35moe`), on the A10G
-and the L4 gpt-oss, on the L4
-Qwen4, Gemma 4 26B-A4B, Nemotron 3 Nano 4B and Muse Glimmer too.  Asked for exact mode where it has none, the engine does not
+A10G, the L4 and the L40S the mixtures of experts (`qwen3moe`, `qwen35moe`, Gemma 4
+26B-A4B), on the A10G and the L4 gpt-oss, on the L4
+Qwen4, Nemotron 3 Nano 4B and Muse Glimmer too.  Asked for exact mode where it has none, the engine does not
 start and the console says so.
 
 The model engines prefill it in chunks of up to 512 tokens themselves.

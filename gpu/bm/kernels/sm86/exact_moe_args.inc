@@ -508,7 +508,6 @@ x_ran:
     dd '35mo', 0, 80
     dd '35mo', 1, 142
     dd '4exp', 1, 58                    ; Qwen4-35B-A3B
-    dd 'a4', 1, 58                      ; Gemma 4 26B-A4B (gemma_args.inc p_gm_ran)
     dd 'oss', 1, 58                     ; gpt-oss-20b, fast mode too (gptoss_args.inc p_go_ran)
     dd 'oss', 0, 80
     dd '-gli', 1, 58                    ; Muse Glimmer 1.5 30B: fast mode too (mu_ran)

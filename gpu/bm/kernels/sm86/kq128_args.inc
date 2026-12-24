@@ -101,8 +101,9 @@ p_kh_whole:
 ; kh_is_whole(rdi = OPA, r11 = the 64 x 128 kernel's table entry) -> eax 1: q_kq,
 ; and q35_kq, launch it as whole tiles
 kh_is_whole:
-    ; q_kq's choice: whole tiles from two waves on, or when the last wave is
-    ; 90% full
+    ; q_kq's choice: whole tiles from two waves on, when the last wave is 90%
+    ; full, or when the tiles past the first have fewer steps than there are
+    ; CTAs (kq_ctas)
     push rdx
     mov ecx,[r11+28]
     mov r8d,[rdi+OPA_M]
@@ -130,6 +131,7 @@ kh_is_whole:
     lea eax,[rcx+rcx]
     cmp r8d,eax
     jae .whole
+    mov r9d,ecx
     lea eax,[r8+rcx-1]
     xor edx,edx
     div ecx
@@ -139,6 +141,14 @@ kh_is_whole:
     div ecx
     cmp eax,90
     jae .whole
+    sub r8d,r9d
+    jbe .split
+    mov eax,[rdi+OPA_K]
+    shr eax,6
+    imul eax,r8d
+    cmp eax,r9d
+    jb .whole
+.split:
     pop rdx
     xor eax,eax
 .r: ret

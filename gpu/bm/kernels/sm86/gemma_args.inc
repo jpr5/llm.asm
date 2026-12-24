@@ -18,13 +18,15 @@ p_gm_k32:
     setz al
     ret
 
-; exact mode's: the file has to be one that ran (x_ran), and 26B-A4B is told from
-; its family by its width
-p_gm_few_x:
+; every layer has these, so they say which models start (p_gm_ran)
+p_gm_few_r:
     call p_gm_few
     jmp p_gm_ran
-p_gm_k32_x:
+p_gm_k32_r:
     call p_gm_k32
+; p_gm_ran(rdi = OPA with K = dim, eax = the row's answer) -> eax: 1 when a card has run
+; the model in this mode, exact mode this kind of card (gm_ran: a model is told by its
+; width), or a harness asks (TIE_EXACT=t, TIE_FAST=t). Else 0, and why in ops_why
 p_gm_ran:
     test eax,eax
     jz .r
@@ -32,18 +34,68 @@ p_gm_ran:
     jne .r
     test dword [rel ops_mode],PM_XTEST | PM_FTEST
     jnz .r
-    test dword [rel ops_mode],PM_EXACT
-    jz .fast
     push rdx
-    call x_moe_ran
-    pop rdx
-    test eax,eax
-    jz .r
-    cmp dword [rdi+OPA_K],2816
-    je .r
-    lea rax,[rel x_not_ran]
+    push rsi
+    call kh_sm89
+    mov edx,eax                         ; 1: Ada
+    mov eax,[rdi+OPA_K]
+    lea rsi,[rel gm_ran]
+.l: cmp dword [rsi],0
+    je .no
+    cmp eax,[rsi]
+    jne .n
+    test dword [rel ops_mode],PM_EXACT
+    jz .yes
+    cmp edx,[rsi+4]
+    jne .n
+    mov ecx,[rel ops_ctx+OC_SMS]
+    cmp ecx,[rsi+8]
+    je .yes
+.n: add rsi,12
+    jmp .l
+.yes:
+    mov eax,1
+    jmp .d
+.no:
+    lea rax,[rel gm_fast_not]
+    lea rsi,[rel x_not_ran]
+    test dword [rel ops_mode],PM_EXACT
+    cmovnz rax,rsi
     mov [rel ops_why],rax
     xor eax,eax
+.d: pop rsi
+    pop rdx
+.r: ret
+
+section .data
+align 4
+; width, 1: Ada, SMs (A10G 80, L4 58, L40S 142)
+gm_ran:
+    dd 2816, 1, 58                      ; 26B-A4B
+    dd 2816, 0, 80
+    dd 2816, 1, 142
+    dd 5376, 1, 142                     ; 31B
+    dd 0
+gm_fast_not:    db "fast mode is switched off for this model: no card has run it yet (the CPU engines run it)", 10, 0
+section .text
+
+; gpt-oss's fast rows for Q8_0 matrices of 128 k + 64 values, for this family
+p_gm_q8e:                               ; -> eax 1: Gemma's
+    xor eax,eax
+    cmp dword [rel g_arch_buf],'gemm'
+    sete al
+    ret
+p_gm_k64:
+    call p_gm_q8e
+    test eax,eax
+    jz .r
+    jmp p_h_k64
+.r: ret
+p_gm_few64:
+    call p_gm_q8e
+    test eax,eax
+    jz .r
+    jmp p_go_few
 .r: ret
 .fast:                                  ; (no card has run its fast rows right)
     lea rax,[rel s_untested]
@@ -233,7 +285,7 @@ p_gm_route:
     cmp qword [rdi+MOA_BIAS],0
     jne .r
     test dword [rdi+OPA_K],255
-    jz p_go_route
+    jz p_go_route_any
 .r: ret
 
 a_gm_norm_mul:

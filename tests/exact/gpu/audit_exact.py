@@ -30,8 +30,8 @@ from sm86_macros import ctrl_fields  # noqa: E402
 SRC = ('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n'
        '%include "exact_attn.inc"\n%include "exact_attnb.inc"\n%include "exact_cv.inc"\n%include "exact_cv5.inc"\n%include "exact_rope.inc"\n'
        '%include "exact_scale.inc"\n%include "exact_tail.inc"\n%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_q35.inc"\n%include "exact_attn35b.inc"\n%include "exact_q4.inc"\n'
-       '%include "exact_heads.inc"\n%include "heads_fast.inc"\n%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gptoss.inc"\n'
-       '%include "gemma_kernels.inc"\n%include "gemma_attn.inc"\n%include "gemma_fast.inc"\n%include "gemma_moe.inc"\n%include "muse_kernels.inc"\n'
+       '%include "exact_heads.inc"\n%include "heads_fast.inc"\n%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gemvr.inc"\n%include "exact_gptoss.inc"\n%include "exact_gemms.inc"\n'
+       '%include "gemma_kernels.inc"\n%include "gemma_attn.inc"\n%include "gemma_attnb.inc"\n%include "gemma_fast.inc"\n%include "gemma_moe.inc"\n%include "muse_kernels.inc"\n'
        '%include "exact_mamba.inc"\n%include "exact_nmoe.inc"\n')
 MACROS = emu.MACRO_FILES + [os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm86", "exact_ext.inc"),
                             os.path.join(emu.DENSE, "..", "qwen35-moe", "sass_qwen35_ext.inc")]

@@ -132,7 +132,7 @@ def main():
             whole = {tuple(p): run(save(blob), p) for p in few}
             check("%s: the whole file gives tokens and no warning" % fam, all(t.isdigit() and t != NONE and not s for t, s in whole.values()), repr(whole))
             tied = "output.weight" not in [t[0] for t in tens]
-            token = 700 if tied else BAD
+            token = BAD
             values = () if tied else ((0x7c00, 0, 0), (0xfc00, 1, 1), (0x7e00, -1, 0)) if not a.cosim else ((0x7c00, 0, 0),)
             for value, block, scale in values:
                 p = save(damage(blob, "token_embd.weight", token, block, scale, value))

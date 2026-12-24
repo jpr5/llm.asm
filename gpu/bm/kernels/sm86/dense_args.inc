@@ -265,9 +265,18 @@ a_mv80_c:
 
 ; the prompt GEMMs on the FMT_Q8 rows (.p_gemm_q8's tile choice): 16 x 16
 ; split-K 4 for B <= 32, or M <= 1024 and B <= 192; 64 x 128 for B > 64
-; with (M / 64)(B_pad / 128) >= 40 tiles; 64 x 64 otherwise
+; with (M / 64)(B_pad / 128) >= 40 tiles; 64 x 64 otherwise. They write rows
+; of M: no row for a wider LDY
+g80_m:                                  ; -> ZF: rows of M
+    mov ecx,[rdi+OPA_LDY]
+    test ecx,ecx
+    jz .r
+    cmp ecx,[rdi+OPA_M]
+.r: ret
 p_g80_16:
     xor eax,eax
+    call g80_m
+    jnz .r
     test dword [rdi+OPA_M],15
     jnz .r
     test dword [rdi+OPA_K],127
@@ -283,6 +292,8 @@ p_g80_16:
 .r: ret
 p_g80_128:
     xor eax,eax
+    call g80_m
+    jnz .r
     test dword [rdi+OPA_M],63
     jnz .r
     test dword [rdi+OPA_K],31
@@ -303,6 +314,8 @@ p_g80_128:
 .r: ret
 p_g80_64:
     xor eax,eax
+    call g80_m
+    jnz .r
     test dword [rdi+OPA_M],63
     jnz .r
     test dword [rdi+OPA_K],31

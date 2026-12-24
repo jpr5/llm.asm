@@ -50,8 +50,8 @@ func gpuEngines() map[string]*gpuEngine {
 // Gemma 4's: its global layers' (the sliding-window ones have 256).
 var gpuHeads = map[string][]int64{"llama": {64, 128}, "qwen2": {64, 128}, "granite": {64, 128}, "phi3": {128}, "qwen3": {128}, "gemma4": {512}, "muse-glimmer": {128}}
 
-// gpuUntested: families whose GPU kernels no card has run yet. The engine doesn't start with
-// them, so there is no GPU image either.
+// gpuUntested: families whose fast mode no card has run right yet. The engine doesn't start in
+// it, so there is no GPU image either.
 var gpuUntested = []string{"gemma4"}
 
 // shape is what the GPU checks read of a report.
@@ -153,7 +153,7 @@ func (s *shape) gpuCheck() (string, error) {
 		return "", refuse("the GPU image runs %s GGUFs only; %s runs on the CPU images (server, raw)", strings.Join(l, ", "), s.arch)
 	}
 	if slices.Contains(gpuUntested, s.arch) {
-		return "", refuse("no card has run the GPU kernels for %s yet, so they are switched off: the CPU images run it", s.arch)
+		return "", refuse("the GPU engine's fast mode is switched off for %s, because no card has run it right yet: the CPU images run it", s.arch)
 	}
 	about := fmt.Sprintf("TIE's op runtime (gpu/bm/runtime/ops/families/%s)", e.Programs)
 	q35 := s.arch == "qwen35" || s.arch == "qwen35moe"

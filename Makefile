@@ -4254,6 +4254,14 @@ test-exact-gpu-prompts-q35moe: $(Q35_TARGET)
 .PHONY: test-exact-gpu-prompts-q4
 test-exact-gpu-prompts-q4: $(Q35_TARGET)
 	sh scripts/gpu/test_exact_prompts.sh q4
+# Drafting with Qwen4's own layer (docs/QWEN4.md "Drafting"): every token's
+# logits as without drafts, right and wrong ones, on the same emulator.
+# CASES="5:4+4/2 ..." picks the runs (tests/exact/gpu/test_draft.py)
+.PHONY: test-gpu-draft
+test-gpu-draft:
+	sh scripts/gpu/ops.sh > /dev/null
+	TRACE_DATA=1 sh scripts/gpu/trace/link.sh ops $(CURDIR)/build/tieops-draft
+	$(PYTHON) tests/exact/gpu/test_draft.py build/tieops-draft $(CASES)
 # Gemma 4 (12B, 31B, 26B-A4B) on the NVIDIA GPU engine, no GPU: exact mode's
 # logits as above, prompts and generated tokens (GEMMA=g16, the 12B's grouping of
 # heads, g8, the 31B's, or a4b, 26B-A4B's experts: one alone); its kernels each,

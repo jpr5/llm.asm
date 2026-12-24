@@ -64,6 +64,8 @@
         .equ    OP_SSM_NORM, 34
         .equ    OP_RELU2, 35
         .equ    OP_ADDTO, 36
+        .equ    OP_COPY, 37
+        .equ    OP_HC_CAT, 38
         .equ    OP_COUNT, 40
         .equ    OP_ADD_BIAS, 28
         .equ    OP_SGATE, 30
@@ -384,6 +386,8 @@
         .byte   0
         .byte   1 << 2
         .byte   (1 << 2) | (1 << 3)
+        .byte   1 << 2
+        .byte   1 << 2
         .byte   1 << 2
         .byte   1 << 2
         .byte   1 << 2

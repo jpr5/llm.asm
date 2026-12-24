@@ -100,6 +100,8 @@ activations; W0 (`w`), W1, W2 weights; op parameters in AUX (`ops.inc`
 | 19 | `softcap` | OUT = c tanh(IN / c), by the steps of docs/EXACT.md "Gemma 4" in both modes |
 | 27 | `geglu` | OUT = gelu(IN) * IN2 (M, LDY), the tanh form |
 | 30 | `sgate` | OUT = IN * sigmoid(IN2) (M values a row) |
+| 37 | `copy` | runtime only: K words a row, IN to OUT (a recurrent state kept aside and put back: [drafting](#drafting-on-sm86)) |
+| 38 | `hc_cat` | OUT[b, s] = [IN[b] | IN2[b, s]] for the HC streams s: K values and K values, a row of 2K a stream (Qwen4's draft block) |
 | 28 | `add_bias` | OUT[b, 0..K) (+)= IN[b] + W0 (F32 [K]); with `add=1` the sum in brackets is rounded first |
 
 *Sliding windows.* `attention`'s key `window=E` (`ATA_WINDOW`) is the number
@@ -608,7 +610,7 @@ matrix (UD-Q4_K_M), an IQ4_NL embedding (UD-Q4_K_S), the indexer's keys and sele
 
 The rows are `kernels/sm86/exact_q4_rows.inc`, their writers `exact_q4_args.inc`, the
 kernels `exact_q4.inc`: the arithmetic of [EXACT.md](EXACT.md) ("Qwen4") for the tensor
-types of Unsloth's UD-IQ4_XS.  They have run on an L4, so `x_ran` lists that one; on any
+types of Unsloth's UD-IQ4_XS.  They have run on an L4, an A10G and an L40S, so `x_ran` lists those; on any
 other GPU `TIE_EXACT=1` refuses a Qwen4 file, and `TIE_EXACT=t` runs it for a check.
 
 | op | exact row |
@@ -643,21 +645,34 @@ the CPU engine's (the same on x86-64 and ARM64): the same bytes each time.  The 
 
 The five recorded requests ([EXACT.md](EXACT.md#reference-answers)) through the server and
 `tie-gpu` gave the recorded texts, and the small file below its prompts' logits at contexts
-of 64 and 50.  Speed, with `lbench` (512 or 1,920 tokens; 128 written), llama.cpp v1.2.0
-with `-ngl 99 -ot per_layer_token_embd=CPU` on the same files:
+of 64 and 50.  An A10G, an L4 and an L40S (AWS g5.xlarge, g6.xlarge and g6e.xlarge, driver
+595, December 24, 2026) gave the CPU engine's bytes after the same 2,605 calls too, and the
+recorded texts.  Speed there, with `lbench` (512 or 1,920 tokens; 128 written), tokens/s:
 
-| tokens/s | prompt of 512 | prompt of 1,920 | writing |
-|---|---|---|---|
-| exact | 850 | 803 | 37.6 |
-| fast | 1,520 | 1,503 | 66.5 |
-| llama.cpp v1.2.0 | 1,555 ± 277 | 2,469 | 64.3 |
+| card | mode | prompt of 512 | prompt of 1,920 | writing |
+|---|---|---|---|---|
+| A10G | fast | 2,080 | 2,027 | 107.9 |
+| | exact | 1,241 | 1,172 | 40.4 |
+| | exact, share of fast | 60% | 58% | 37% |
+| L4 | fast | 1,579 | 1,597 | 67.5 |
+| | exact | 1,133 | 1,053 | 51.1 |
+| | exact, share of fast | 72% | 66% | 76% |
+| L40S | fast | 4,764 | 3,296 | 155.2 |
+| | exact | 2,806 | 2,650 | 69.8 |
+| | exact, share of fast | 59% | 80% | 45% |
+
+Fast mode beside llama.cpp v1.2.0 (`-ngl 99 -ot per_layer_token_embd=CPU`) on the same card
+and files: on the L40S llama.cpp read the two prompts at 6,279 ± 339 and 7,722 tokens/s and
+wrote 138.8, on an L4 it read them at 1,555 ± 277 and 2,469 and wrote 64.3.
+
+The L4's exact numbers are with the experts' newer kernels (`x_newe_ran` in
+`exact_moe_args.inc`: `k_x_gr_iq4xs`, `k_x_cvg_iq4xs`, `k_x_gr_q4kg`, `k_x_gs_q4kg`), which
+no other card has run and only the L4 takes.  With the older ones it had 902, 853 and 41.4.
 
 TIE's are from the second run on: the first prompt after a start is slower (512 tokens in
-0.89 s and 0.59 s).  Exact mode took at most 20,106 MiB on the card.  A decode step is 1,705
-launches, a chunk of 512 is 2,543.  In a chunk 32% of the time is the experts' Q8_0 products
-and 24% making their rows.  The machine has 16 GB of memory, and the table is 11.5: these
-runs held it there.  Left on the disk, the first 512 tokens took 6 s, while their rows were
-read.
+0.89 s and 0.59 s on an L4).  Exact mode took at most 20,110 MiB on the card.  The machine
+had 16 GB of memory, and the table is 11.5: these runs held it there.  Left on the disk, the
+first 512 tokens took 6 s, while their rows were read.
 
 Checked without a GPU:
 
@@ -673,6 +688,34 @@ Checked without a GPU:
 - A file with the real one's matrix shapes and types and four layers: every launch of
   prompts of 1, 15, 16, 512, 600 and 2,040 ids and of three decode steps is recorded, not
   run.  (It doesn't show how many launches 40 layers take.)
+
+#### Drafting on sm86
+
+What drafting does and what stays the same: [QWEN4.md](QWEN4.md#drafting).  It is off; `TIE_DRAFT=1`
+turns it on.  It has run on an L4: there two tokens side by side took about 1.4 decode steps, worked out from
+the speeds in both modes, and the draft layer with the whole output matrix 2.7 ms, 1.8 of them that matrix.
+
+- `runtime/ops/draft.inc` (in `prog.asm`, with `OPS_DRAFT`) does it below `lo_step`, whose interface stays
+  the same.  It records the pass over two tokens, the copies back and the draft block, once for each of the
+  two places its streams can be in: a decode step's buffer and the second token's.
+- The draft block is the `if DRAFT` part of `families/qwen4.asm`.  It is recorded with exact mode's rows in
+  both modes.  Its cache is f32.
+- The draft block chooses among the vocabulary's first 98,304 tokens while the text needs no others: at most one of
+  its last 64 tokens was past them, not counting the last 512 ids (turns and the like).  Else it chooses among
+  all.  The output matrix is most of the block's time, and its rows are in the order of how common the tokens
+  are.  The guess can be another one for it, never an answer.
+- The pass over two tokens (`encoders/qmd3_lanes.inc`): the launches of a decode step twice, each token a chain of its
+  own, one launch waiting for the one before, as in any graph.  Both chains are cut before the ops in which
+  the second token reads what the first wrote (`rope_kv`, `conv_l2`, `delta`, `ple_mix`).  A recurrent state is
+  copied aside before the second token goes on with it.  The last launch of
+  each piece releases a semaphore, and the channel waits for both before it starts the next two pieces.
+  The emulator runs one launch at a time, so it can't show a race.  `replay.py` looks for one instead: when a
+  launch touches a word that the piece beside it wrote, it fails.  `test_draft.py` runs the pieces in both
+  orders (`second`: the second token's first), because a read before the other's write shows only in one of them.
+- A pack takes part with `pack_run_keep` and `pack_run_back` (its own history on the host's side),
+  `pack_state_plain`, `pack_draft_alloc` and `pack_lane` (`kernels/sm86/draft_args.inc`).
+- `TIE_DRAFT_MISS=N` makes every Nth guess another token: a test's switch.
+- `TIE_PROF` leaves the lanes' launches out.
 
 ## Weights and activations
 
@@ -744,7 +787,9 @@ source declares:
   eps=eps ...`; a value runs to the next `key=`), `for L in E`, `if E ...
   else ... end`. `B` is the graph's rows, `CHUNK` 1 in a prompt chunk's
   graphs (its forward and the head after it) and 0 in a decode step's,
-  `EXACT` 1 in exact mode.
+  `EXACT` 1 in exact mode, `DRAFT` 1 while a runtime that drafts records
+  the draft block ([below](#drafting-on-sm86)) and 0 everywhere else.  A
+  call's `rows=E` makes it one over E rows, whatever the graph's.
 
 Write `%` with a space after it: NASM reads `%name` as its own.
 
@@ -2749,8 +2794,8 @@ the way, and the four chains of the contract go through the lanes, eight steps a
 contract makes of them, without making them: a block of 32 has at most 16 different
 weights, so the lane works out the new scale and 16 codes and picks each weight's code
 by its four bits.  Qwen4's experts take it for a few tokens.  For a chunk the rows are
-made first, by the same steps in `k_x_cvg_iq4xs` under test, with the next super-block
-on the way, and by `k_x_cvf_iq4xs` otherwise.
+made first, by the same steps in `k_x_cvg_iq4xs`, with the next super-block on the way.
+An L4 has run both, with Qwen4; other cards make the rows with `k_x_cvf_iq4xs`.
 
 The kernels before them give a row eight lanes, or a warp 128 weights at a time, so
 the memory sees many short pieces of many rows.  An L4 (300 GB/s, December 24, 2026)
@@ -2770,8 +2815,8 @@ gpt-oss-20b's LM head at about 250 GB/s on an L4.
 An A10G, an L4 and an L40S have run `k_x_gr_q80`, `_q4k`, `_q6k` and `_mx`, with
 gpt-oss-20b, Qwen3-4B and Qwen3.5-4B, so exact mode takes them there: their rows
 (`newx_rows.inc`) stand ahead of the older ones, with predicates (`p_.._n`) that ask for a
-GPU of `x_new_ran` (`exact_moe_args.inc`).  Other GPUs keep the older kernels, and `_q4kg`
-and `_iq4xs` are under test.
+GPU of `x_new_ran` (`exact_moe_args.inc`).  Other GPUs keep the older kernels.  `_q4kg`
+and `_iq4xs` have run on an L4 alone, which has a list of its own (`x_newe_ran`).
 
 ### Exact prompt matrices through shared memory
 
@@ -2804,7 +2849,8 @@ tokens, and Nemotron 3 Nano 4B, whose matrices take these kernels too, gave its 
 recorded answers there.
 
 The A10G, the L4 and the L40S take them, as the GEMVs above.  `_q4kg` and the experts' choice of
-these kernels (`x_gm_q80`, `x_gm_q4kg`: `PM_NEW` in `tie_rows.inc`) are under test.
+these kernels (`x_gm_q80`, `x_gm_q4kg`) ran on an L4 with Qwen4, and go by a list of their own
+(`x_newe`, `x_newe_ran`).
 
 ### Exact attention for long prompts
 

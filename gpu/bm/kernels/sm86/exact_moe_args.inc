@@ -212,11 +212,11 @@ a_xgs:                                  ; ... in tiles of 64 tokens: k_x_gs_q80
     ret
 
 ; x_gm_q80, x_gm_q4kg -> rax a launch or 0: the GEMM of a list's tokens or all on Q8_0 rows, on
-; the file's Q4_K rows: k_x_gm_*, or exact_gemms.inc's in the modes of PM_NEW; x_gm_tiles
+; the file's Q4_K rows: k_x_gm_*, or exact_gemms.inc's where x_newe says so; x_gm_tiles
 ; (rbx = OPA) -> ecx: their token tiles; a_xgn: a_xgm for either
 x_gm_q80:
     sub rsp,8
-    test dword [rel ops_mode],PM_NEW
+    call x_newe
     jnz .n
     QNEW k_x_gm_q80, 248, 0x400, 128, 0, 0
     jmp .r
@@ -225,7 +225,7 @@ x_gm_q80:
     ret
 x_gm_q4kg:
     sub rsp,8
-    test dword [rel ops_mode],PM_NEW
+    call x_newe
     jnz .n
     QNEW k_x_gm_q4kg, 248, 0x400, 128, 0, 0
     jmp .r
@@ -234,7 +234,7 @@ x_gm_q4kg:
     ret
 x_gm_tiles:
     mov ecx,[rbx+OPA_ROWS]
-    test dword [rel ops_mode],PM_NEW
+    call x_newe
     jnz .n
     add ecx,31
     shr ecx,5
@@ -243,7 +243,7 @@ x_gm_tiles:
     shr ecx,6
     ret
 a_xgn:
-    test dword [rel ops_mode],PM_NEW
+    call x_newe
     jnz a_xgs
     jmp a_xgm
 
@@ -418,7 +418,18 @@ x_ran_here:
     pop rdi
     ret
 
-%ifndef SASS_SM120
+; x_newe() -> ZF clear: this GPU has run the newer kernels for experts' rows as the file has
+; them (x_newe_ran: k_x_gr_iq4xs, k_x_cvg_iq4xs, k_x_gr_q4kg, k_x_gs_q4kg), or rows under
+; test were asked for. Keeps the registers
+%ifdef SASS_SM120
+x_newe:
+    test dword [rel ops_mode],PM_NEW
+    ret
+%else
+x_newe:
+    push rcx
+    lea rcx,[rel x_newe_ran]
+    jmp x_new.in
 ; x_new() -> ZF clear: this GPU has run the kernels for a matrix row in one piece and for a
 ; prompt's tiles in shared memory (x_new_ran: exact_gemvr.inc's k_x_gr_q80, _q6k, _mx,
 ; _q4k, exact_gemms.inc's k_x_gs_q80, _mx, _q4k, and k_x_norm_qf), or rows under test were
@@ -426,6 +437,7 @@ x_ran_here:
 x_new:
     push rcx
     lea rcx,[rel x_new_ran]
+.in:
     push rax
     push rdx
     push r8
@@ -457,7 +469,7 @@ x_new:
     pop rcx
     ret
 
-; P_NEW p: p_n, the predicate p of a row for those GPUs
+; P_NEW p, P_NEWE p: p_n, p_ne, the predicate p of a row for those GPUs
 %macro P_NEW 1
 %1_n:
     call x_new
@@ -465,6 +477,17 @@ x_new:
     xor eax,eax
     ret
 %endmacro
+%macro P_NEWE 1
+%1_ne:
+    call x_newe
+    jnz %1
+    xor eax,eax
+    ret
+%endmacro
+P_NEWE p_xwv
+P_NEWE p_xgm
+P_NEWE p_xmg
+P_NEWE p_x4_mg_gr
 P_NEW p_x_mv
 P_NEW p_x_mm
 P_NEW p_x35_mv
@@ -483,6 +506,7 @@ section .data
 align 4
 ; 1: Ada, SMs, as below
 x_new_ran:      dd 1, 58,  0, 80,  1, 142,  -1
+x_newe_ran:     dd 1, 58,  -1
 ; architecture (its 5th to 8th bytes), 1: Ada, SMs (A10G 80, L4 58, L40S 142: family.asm)
 x_ran:
     dd '3moe', 1, 58                    ; Qwen3-30B-A3B
@@ -492,6 +516,8 @@ x_ran:
     dd '35mo', 0, 80
     dd '35mo', 1, 142
     dd '4exp', 1, 58                    ; Qwen4-35B-A3B
+    dd '4exp', 0, 80
+    dd '4exp', 1, 142
     dd 'oss', 1, 58                     ; gpt-oss-20b, fast mode too (gptoss_args.inc p_go_ran)
     dd 'oss', 0, 80
     dd 'oss', 1, 142
@@ -634,7 +660,7 @@ x_mg:
     imul eax,[rbx+MOA_USED]
     XLDB
     mov [rsp],eax                       ; h's ldb
-    mov edi,[rbx+OPA_WT]
+    mov edi,[rbx+OPA_WT]                ; (Q4_K; Q5_K: draft_args.inc)
     mov esi,[rbx+OPA_K]
     call moe_row_bytes
     mov [rsp+4],eax                     ; gate / up row bytes

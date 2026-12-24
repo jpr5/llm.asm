@@ -22,7 +22,7 @@ default rel
 
 %include "ops.inc"
 
-%define MAX_ACTS        96
+%define MAX_ACTS        192
 %define CBUF_BYTES      768
 
 ; act record
@@ -1340,6 +1340,8 @@ out_slots:
     db 1 << 2           ; SSM_NORM
     db 1 << 2           ; RELU2
     db 1 << 2           ; ADDTO
+    db 1 << 2           ; COPY
+    db 1 << 2           ; HC_CAT
     times OP_COUNT - ($ - out_slots) db 0
 
 section .data

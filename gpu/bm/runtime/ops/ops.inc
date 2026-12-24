@@ -143,6 +143,9 @@
                                 ;  (A0's rows SNA_LDX apart)
 %define OP_RELU2        35      ; A2[B, K] = max(A0, 0)^2
 %define OP_ADDTO        36      ; A2[B, K] += A0[B, K]
+%define OP_COPY         37      ; runtime only: A2[K] = A0[K], 32-bit words (a state kept, or put back)
+%define OP_HC_CAT       38      ; A2[b][s] = [A0[b] | A1[b][s]], HCA_HC streams of K after a row of K
+                                ;  (Qwen4's draft block: the token's embedding beside each stream)
 %define OP_COUNT        40      ; (graph.asm out_slots: ops 0 .. 39)
 %define OP_ADD_BIAS     28      ; A2[B, K] (+)= A0[B, K] + W0 [K] f32 (ADD: the sum is rounded first)
 %define OP_SGATE        30      ; A2 = A0 * sigmoid(A1) (M values a row, the stride of all three)

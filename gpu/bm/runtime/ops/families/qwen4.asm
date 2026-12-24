@@ -5,7 +5,9 @@
 ; attention in the fourth, the PLE n-gram table at the first PLE layer, the
 ; experts as Qwen3.5 MoE's. After llama.cpp's src/models/qwen4exp.cpp. The
 ; PLE table comes in a second GGUF (tie-metal --ple FILE). The nextn (MTP)
-; layer is not run. The full-attention layers attend to the QSA indexer's
+; layer is the draft block ("if DRAFT" below; docs/QWEN4.md "Drafting"), run
+; by a runtime that drafts (sm86) and by nobody else; after vLLM's
+; models/qwen4_exp (Apache-2.0). The full-attention layers attend to the QSA indexer's
 ; top blocks and the incomplete tail (all cells while the context is at most
 ; indexer.top_k tokens).
 ; The macros of runtime/ops/opg.inc write it as the op runtime's program
@@ -65,7 +67,7 @@ scratch max(hdim, max(vd, qd))
 ; activations and states
 u32 kvb     = 2 + 2 * EXACT
 
-context cap=65536 per_pos=nfull*2*kvb*kvd reserve=WTS+1073741824
+context cap=65536 per_pos=nfull*2*kvb*kvd+DRAFT*8*kvd reserve=WTS+1073741824
 
 tensor  emb       "token_embd.weight"  types q8_0 q4_k q5_k q6_k  shape k=dim m=count("tokenizer.ggml.tokens")
 tensor  head      "output.weight" optional  types q8_0 q4_k q5_k q6_k  shape k=dim m=rows(emb)
@@ -110,6 +112,13 @@ ltensor iqp       "blk.%d.indexer.q_proj.weight" optional  types bf16 q8_0 q4_k 
 ltensor ikp       "blk.%d.indexer.k_proj.weight" optional  types bf16 q8_0 q4_k q5_k q6_k  shape k=dim m=ikd
 ltensor iqn       "blk.%d.indexer.q_norm.weight" optional  types f32  shape k=ikd
 ltensor ikn       "blk.%d.indexer.k_norm.weight" optional  types f32  shape k=ikd
+; the draft block's own: [embedding | stream] -> stream, the two norms, its head's mixer
+ltensor ehp       "blk.%d.nextn.eh_proj.weight" optional  types q8_0 q4_k q5_k q6_k  shape k=2 * dim m=dim
+ltensor enw       "blk.%d.nextn.enorm.weight" optional  types f32  shape k=dim
+ltensor hnw       "blk.%d.nextn.hnorm.weight" optional  types f32  shape k=hdim
+ltensor mhn       "blk.%d.nextn.hc_head_norm.weight" optional  types f32  shape k=hdim
+ltensor mhd       "blk.%d.nextn.hc_head_down.weight" optional  types q8_0 q4_k q5_k q6_k  shape k=hdim m=lr
+ltensor mhu       "blk.%d.nextn.hc_head_up.weight" optional  types q8_0 q4_k q5_k q6_k  shape k=lr m=hdim
 
 ; what the kernels and the buffers below take
 check nh > 0 && nkv > 0 && nh % nkv == 0 && hd > 0 && hd <= 256 && dim <= 32768 && qd <= 32768 && \
@@ -120,8 +129,9 @@ check nh > 0 && nkv > 0 && nh % nkv == 0 && hd > 0 && hd <= 256 && dim <= 32768 
       ikd > 0 && ikd <= 256 && itop > 0 && itop <= 65536 && rows(ptab) >= ends(@ple.head_offsets, @ple.head_vocab_sizes)
 
 u32 vocab   = rows(emb)
+u32 dshort  = min(vocab, 98304)   ; DRAFT 2: the draft block chooses among the vocabulary's first rows
 
-act res    hdim rows              ; the hyper-connection streams
+act res    hdim rows              ; the hyper-connection streams (the first: the runtime hands them to the draft block)
 act hn     hdim rows              ; their norms (PLE: its normed gated value)
 act li     lr + hc rows           ; the low rank and the inject (PLE: its gates)
 act lh     lr rows
@@ -155,6 +165,7 @@ act ik     ikd rows               ; its raw keys
 act isc    MAXSEQ / kpool rows    ; a row's block scores
 act isl    itop / kpool + 4 rows  ; a row's kept blocks
 act logits vocab
+act ehi    DRAFT * 2 * hdim + 1 rows ; the draft block's [embedding | stream] rows
 
 state cs   convd * 12 when L < nlayer && (L + 1) % interval != 0 zero
 state ss   vd * 512 when L < nlayer && (L + 1) % interval != 0 zero
@@ -164,9 +175,59 @@ state ptk  16 when has(pkey[L]) zero
 state pch  (pkern - 1) * pn * hdim * 4 when has(pkey[L]) zero
 state ikr  MAXSEQ * ikd * kvb when L < nlayer && has(iqp[L])
 state ikq  MAXSEQ / kpool * ikd * kvb when L < nlayer && has(iqp[L])
+; the draft block's cache: f32 in both modes, as its kernels are exact mode's
+state dkc  kvd * MAXSEQ * 4 when DRAFT && L == nlayer
+state dvc  kvd * MAXSEQ * 4 when DRAFT && L == nlayer
 rope  ra   angles theta=theta dims=rot
 
 graph forward
+  if DRAFT
+    ; res: the streams after the last layer at a position; the token: the next one's.
+    ; CHUNK: its key and value alone (a prompt's rows, a token that was drafted right)
+    for L in nlayer + 1
+      if L == nlayer
+        embed w=emb out=x k=dim
+        norm in=x out=mo weight=enw[L] eps=eps k=dim m=dim
+        hc_pre in=res out=hn w=hnw[L] k=dim hc=hc eps=eps m=hdim   ; (a norm a stream: it guesses better than one over all four)
+        hc_cat in=mo in2=hn out=ehi k=dim m=2 * hdim hc=hc
+        matmul w=ehp[L] in=ehi out=res rows=hc * B
+        hc_pre in=res out=hn w=han[L] k=dim hc=hc eps=eps m=hdim
+        matmul w=hai[L] in=hn out=li
+        hc_act in=li out=lh m=lr hc=hc ldx=lr + hc
+        matmul w=hau[L] in=lh out=hg
+        hc_mix in=hn in2=hg out=x k=dim hc=hc
+        if !CHUNK
+          matmul w=wq[L] in=x out=qkvz
+        end
+        matmul w=wk[L] in=x out=k
+        matmul w=wv[L] in=x out=v
+        rope_kv in=qkvz in2=k a3=v out=q qnorm=q_norm[L] knorm=k_norm[L] kcache=dkc vcache=dvc cos=ra sin=ra nh=nh nkv=nkv hdim=hd rot=rot kvstride=MAXSEQ*hd*4 eps=eps flags=27
+        if !CHUNK
+          attention in=q in2=qkvz a3=asc out=og kcache=dkc vcache=dvc nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*4 flags=26
+          matmul w=wo[L] in=og out=mo
+          hc_add in=mo in2=li out=res k=dim hc=hc col=lr ldx=lr + hc
+          hc_pre in=res out=hn w=hfn[L] k=dim hc=hc eps=eps m=hdim
+          matmul w=hfi[L] in=hn out=li
+          hc_act in=li out=lh m=lr hc=hc ldx=lr + hc
+          matmul w=hfu[L] in=lh out=hg
+          hc_mix in=hn in2=hg out=x k=dim hc=hc
+          moe_route in=x out=rt w=wrouter[L] m=nexp k=dim used=nused flags=1
+          moe_glu in=x in2=rt out=mo a3=eh a4=ed a5=mp w=wge[L] w1=wue[L] w2=wde[L] m=eff k=dim used=nused nexp=nexp
+          ffn_glu w=wgs[L] w1=wus[L] in=x out=sw a3=gu m=sff k=dim
+          matmul w=wds[L] in=sw out=sg
+          gate_add in=sg in2=x out=mo w=wsg[L] k=dim
+          hc_add in=mo in2=li out=res k=dim hc=hc col=lr ldx=lr + hc
+          hc_pre in=res out=hn w=mhn[L] k=dim hc=hc eps=eps m=hdim
+          matmul w=mhd[L] in=hn out=li
+          hc_act in=li out=lh m=lr hc=hc ldx=lr
+          matmul w=mhu[L] in=lh out=hg
+          hc_mix in=hn in2=hg out=x k=dim hc=hc
+          matmul w=head|emb in=x out=logits m=(DRAFT == 2) ? dshort : vocab
+          argmax in=logits a3=gu m=(DRAFT == 2) ? dshort : vocab k=vocab
+        end
+      end
+    end
+  else
   embed w=emb out=x k=dim
   hc_add in=x out=res k=dim hc=hc flags=1
   for L in nlayer
@@ -211,6 +272,7 @@ graph forward
     matmul w=wds[L] in=sw out=sg
     gate_add in=sg in2=x out=mo w=wsg[L] k=dim
     hc_add in=mo in2=li out=res k=dim hc=hc col=lr ldx=lr + hc
+  end
   end
 end
 

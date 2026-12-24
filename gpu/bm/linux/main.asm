@@ -53,6 +53,11 @@
 ; times every launch on the GPU and writes the records to PATH at the end
 ; (scripts/gpu/prof.py reads them). TIE_PLE=PATH: a second GGUF mapped beside
 ; the model (Qwen4's PLE table, llama.cpp's --ple), read in host memory.
+; TIE_DRAFT=1: tokens drafted with the model's own multi-token layer (Qwen4;
+; docs/QWEN4.md "Drafting").
+; TIE_DRAFT_MISS=N: every Nth draft is made another token (a test knob: the
+; answers stay the same). The rounds and the drafts that were right: a line
+; on stderr at the end of ids and lbench
 ; ============================================================================
 bits 64
 default rel
@@ -364,6 +369,32 @@ _start:
     mov [rel gpu_sm_count],eax
     jmp .env
 .maxseq13:
+%ifdef OPS_DRAFT
+    mov rax,'TIE_DRAF'
+    cmp [rsi],rax
+    jne .maxseq14
+    extern ops_draft, ops_draft_miss, dr_rounds, dr_right
+    cmp word [rsi+8],'T='
+    jne .miss
+    cmp word [rsi+10],'1'
+    jne .env
+    mov dword [rel ops_draft],1
+    jmp .env
+.miss:
+    mov rax,'T_MISS='
+    mov rdx,[rsi+8]
+    shl rdx,8
+    shl rax,8
+    cmp rdx,rax
+    jne .env
+    push rcx
+    lea rdi,[rsi+15]
+    call parse_u64
+    pop rcx
+    mov [rel ops_draft_miss],eax
+    jmp .env
+.maxseq14:
+%endif
     mov rax,'TIE_PLE='                  ; TIE_PLE=PATH: the second GGUF (the
     cmp [rsi],rax                       ; PLE table), mapped
     jne .maxseq11
@@ -1279,7 +1310,33 @@ bench:
     call sys_exit_group
 
 ; prof_dump(): TIE_PROF's records (enc_prof_n of 16 bytes) to its path
+%ifdef OPS_DRAFT
+; draft_said(): how many runs of two tokens there were, and how many drafts were right
+draft_said:
+    cmp qword [rel dr_rounds],0
+    je .r
+    mov edi,2
+    lea rsi,[rel s_dr_a]
+    call write_cstr
+    mov rsi,[rel dr_rounds]
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_dr_b]
+    call write_cstr
+    mov rsi,[rel dr_right]
+    mov edi,2
+    call write_u64
+    mov edi,2
+    lea rsi,[rel s_dr_c]
+    call write_cstr
+.r: ret
+%endif
+
 prof_dump:
+%ifdef OPS_DRAFT
+    call draft_said
+%endif
     cmp qword [rel enc_prof_buf],0
     je .r
     push rbx
@@ -1469,6 +1526,11 @@ s_pf:        db "prefill ", 0
 s_tok_in:    db " tokens in ", 0
 s_us_dec:    db " us; decode ", 0
 s_us_nl:     db " us", 10, 0
+%ifdef OPS_DRAFT
+s_dr_a:      db "drafts: ", 0
+s_dr_b:      db " made, ", 0
+s_dr_c:      db " right", 10, 0
+%endif
 s_bpp:       db "bench: prefill ", 0
 s_us:        db " tokens us ", 0
 s_btg:       db "; decode ", 0

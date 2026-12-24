@@ -34,6 +34,7 @@ pack_code_start:
 %include "heads_fast.inc"
 %include "gemma_kernels.inc"            ; Gemma 4 (gemma_rows.inc)
 %include "gemma_attn.inc"
+%include "gemma_attnb.inc"
 %include "gemma_fast.inc"
 %include "gemma_moe.inc"
 %include "exact_gptoss.inc"             ; gpt-oss (gptoss_rows.inc)

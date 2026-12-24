@@ -117,6 +117,27 @@ p_gm_att:
     setnz al
 .r: ret
 
+; the same by k_x_attn_gb*: a cache of 256 x head_dim positions (a record a chunk of 512 of
+; them in a query's output row)
+p_gm_attb_256:
+    mov r8d,256
+    jmp p_gm_attb
+p_gm_attb_512:
+    mov r8d,512
+p_gm_attb:
+    xor eax,eax
+    cmp [rdi+ATA_HDIM],r8d
+    jne .r
+    imul r8d,r8d
+    shl r8d,10
+    cmp [rdi+ATA_KVSTRIDE],r8d
+    ja .r
+    call gm_group
+    xor eax,eax
+    test ecx,ecx
+    setnz al
+.r: ret
+
 ; one token: the group its kernel is made for, and room for the chunks'
 ; outputs and records in FMT_Q8E's rows (nothing reads those between a norm's
 ; readers and the output projection's quant)
@@ -265,6 +286,13 @@ a_gm_attn:
     GRID eax,r8w,1
     pop r12
     pop rbx
+    ret
+
+a_gm_attnb:                             ; the same in warps of four queries
+    push rcx
+    call a_gm_attn
+    pop rcx
+    mov dword [rcx+18*4],(128 << 16) | X_QMD_VERSION
     ret
 
 ; gm_attn_tail(ebx = Q): what both forms take beside a_x_attn's

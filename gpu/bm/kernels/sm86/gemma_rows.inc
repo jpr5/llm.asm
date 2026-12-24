@@ -4,7 +4,7 @@
 ; embedding, and RoPE and attention at heads of 256 and 512, with a window or
 ; without. Its matrix products, norms and quantizers are the dense rows.
 ; Before ops_pack.asm's dense rows: those have no predicate for the embedding.
-; Kernels: gemma_kernels.inc, gemma_attn.inc, gemma_fast.inc; argument writers and predicates:
+; Kernels: gemma_kernels.inc, gemma_attn.inc, gemma_attnb.inc, gemma_fast.inc; argument writers and predicates:
 ; gemma_args.inc
 ; ============================================================================
 ; (the rows that keep a window: ROWF .. BROWF, tie_rows.inc)
@@ -38,7 +38,9 @@ EROWF OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_
 EROWF OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_att1_512_8, 0, k_x_attn_gd512_8, 128, 0xD800, 256, 1, a_gm_attn1, 0, 26, 0, PM_WINDOW
 EROWF OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_att1_512_16, 0, k_x_attn_gd512_16, 128, 0x18000, 512, 1, a_gm_attn1, 0, 26, 0, PM_WINDOW
 ; any rows: 16 (token, query head) pairs of a KV head a CTA
+XROWF OP_ATTENTION, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_attb_256, 0, k_x_attn_gb256, 248, 0x14000, 128, 1, a_gm_attnb, 0, 26, 0, PM_WINDOW
 EROWF OP_ATTENTION, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_att_256, 0, k_x_attn_g256, 128, 0x18000, 512, 1, a_gm_attn, 0, 26, 0, PM_WINDOW
+XROWF OP_ATTENTION, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_attb_512, 0, k_x_attn_gb512, 248, 0x18000, 128, 1, a_gm_attnb, 0, 26, 0, PM_WINDOW
 EROWF OP_ATTENTION, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_att_512, 0, k_x_attn_g512, 128, 0x18000, 512, 1, a_gm_attn, 0, 26, 0, PM_WINDOW
 ; ---- fast (gemma_fast.inc): the FP16 cache
 TROWF OP_ROPE_KV, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_rope_256, 0, k_g_rope_256, 136, 0x400, 32, 1, a_gm_ropef, 0, 0, 0, PM_WINDOW

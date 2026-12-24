@@ -23,7 +23,7 @@ def kern():
     global K
     if K is None:
         K = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_attn.inc"\n%include "exact_cv.inc"\n'
-                          '%include "gemma_kernels.inc"\n%include "gemma_attn.inc"\n%include "exact_moe.inc"\n%include "gemma_moe.inc"\n')
+                          '%include "gemma_kernels.inc"\n%include "exact_attnb.inc"\n%include "gemma_attn.inc"\n%include "gemma_attnb.inc"\n%include "exact_moe.inc"\n%include "gemma_moe.inc"\n')
     return K
 
 
@@ -287,6 +287,43 @@ def t_attn(rng):
     return ok
 
 
+def t_attnb(rng):
+    """the same by k_x_attn_gb*: windows that start inside a tile and a chunk, tokens of one CTA on both sides of a chunk
+    edge, a CTA of fewer tokens, a cache whose rows past the last token are NaN, a ring"""
+    k, ok = kern(), True
+    for hd, nkv, group, Q, B, start, rows, win, ring in [
+            (256, 2, 2, 2, 5, 0, 32, 1024, 0), (256, 1, 1, 1, 16, 130, 192, 50, 0), (256, 2, 1, 1, 21, 505, 544, 100, 0),
+            (256, 1, 1, 1, 7, 1550, 1600, 1024, 0), (512, 1, 16, 16, 2, 40, 64, 0, 0), (512, 2, 8, 8, 3, 510, 544, 0, 0),
+            (512, 1, 4, 4, 5, 77, 96, 33, 0), (256, 1, 2, 2, 8, 300, 128, 64, 1), (512, 2, 4, 4, 8, 1020, 1056, 0, 0),
+            (256, 1, 1, 1, 16, 250, 288, 200, 0)]:
+        nh, T, C = nkv * group, 16 // Q, group // Q
+        qd = (nh + 2 * nkv) * hd
+        x = rng.standard_normal((B, qd)).astype(F)
+        kc, vc = caches(rng, nkv, start + B if ring else rows, hd, start + B)
+        kr, vr = kc, vc
+        if ring:                                               # position p's row: p mod rows
+            kr, vr = np.full((nkv, rows, hd), np.nan, F), np.full((nkv, rows, hd), np.nan, F)
+            for t in range(max(0, start + B - rows), start + B):
+                kr[:, t % rows], vr[:, t % rows] = kc[:, t], vc[:, t]
+        mem = xemu.Memory()
+        O = mem.zeros((B + 1) * nh * hd * 4, 0xA5)
+        p = (xemu.Params().q(0x160, O).q(0x168, mem.put(x)).q(0x170, mem.put(kr)).q(0x178, mem.put(vr))
+             .q(0x180, state(mem, start, B)).d(0x188, qd).d(0x18c, nh * hd).d(0x190, rows * hd * 4).f(0x194, 1.0)
+             .d(0x198, Q).d(0x19c, B).d(0x1a0, T).d(0x1c4, 16 // Q).d(0x1a4, win or 0x7fffffff)
+             .d(0x1a8, rows - 1 if ring else 0xffffffff).d(0x1ac, 16 // C))
+        k.launch("k_x_attn_gb%d" % hd, (nkv * C, (B + T - 1) // T, 1), 128, p.bytes(), mem, shmem=0x14000 if hd == 256 else 0x18000)
+        want = np.zeros((B, nh, hd), F)
+        for b in range(B):
+            n = start + b + 1
+            lo = max(n - win, 0) if win else 0
+            for h in range(nh):
+                want[b, h] = attend(x[b, h * hd:(h + 1) * hd], kc[h // group, lo:n], vc[h // group, lo:n], lo)
+        tag = "attnb hd=%d nkv=%d group=%d/%d B=%d start=%d window=%d%s" % (hd, nkv, group, Q, B, start, win, " ring" if ring else "")
+        ok &= xtest.report(tag, mem.get(O, F, B * nh * hd), want.ravel())
+        ok &= untouched(tag, mem.get(O + B * nh * hd * 4, np.uint8, nh * hd * 4))
+    return ok
+
+
 def t_attn1(rng):
     """one token: a CTA a chunk of 512, then the sum"""
     k, ok = kern(), True
@@ -313,7 +350,7 @@ def t_attn1(rng):
     return ok
 
 
-GROUPS = {"embed": t_embed, "norm": t_norm, "rnorm": t_rnorm, "moesum": t_moesum, "gelu": t_gelu, "softcap": t_softcap, "rope": t_rope, "attn": t_attn, "attn1": t_attn1}
+GROUPS = {"embed": t_embed, "norm": t_norm, "rnorm": t_rnorm, "moesum": t_moesum, "gelu": t_gelu, "softcap": t_softcap, "rope": t_rope, "attn": t_attn, "attnb": t_attnb, "attn1": t_attn1}
 
 
 def main():

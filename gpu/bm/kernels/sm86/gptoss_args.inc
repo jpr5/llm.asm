@@ -83,6 +83,13 @@ a_attn_fused_bw:                        ; r8 = the attention's
     pop rsi
     ret
 
+; a norm that quantizes too, of 128 k + 64 values alone: other models' norms keep theirs
+p_go_norm_q:
+    call p_h_k64
+    test eax,eax
+    jnz p_x_norm_q
+    ret
+
 ; a few tokens' Q8_0 matrix of 128 k + 64 values
 p_go_few:
     xor eax,eax

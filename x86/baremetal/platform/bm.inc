@@ -216,7 +216,8 @@ extern io_out8, io_out16, io_out32, io_in8, io_in16, io_in32
 %define EI_EXACT        64              ; -> the KV cache's number format ("f32") when the engine runs in
                                         ; exact mode and reports a prompt's ids (receipts); else 0
 %define EI_TMPL         72              ; the chat template: 0 Qwen3's (a reranker's prompt needs it), else another
-%define EI_SIZE         80
+%define EI_THINK        80              ; what a think switch can do: 1 on, 2 off, 4 on without it (chat.inc CTH_*)
+%define EI_SIZE         88
 %define GR_NMSG         0
 %define GR_MSGS         8
 %define GR_MAX_TOKENS   16

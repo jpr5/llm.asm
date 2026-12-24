@@ -112,6 +112,7 @@ engine_info:
     mov     [rbx + EI_NAME], rax
     mov     qword [rbx + EI_CTX], BUF_SIZE
     mov     qword [rbx + EI_MAX_TOKENS], 32768
+    mov     qword [rbx + EI_THINK], 3   ; the switch changes nothing
     call    plat_ncpus
     mov     [rbx + EI_THREADS], rax
     mov     rax, [rel g_nslots]

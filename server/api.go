@@ -349,7 +349,7 @@ type chatRequest struct {
 	TopLogprobs         *int64              `json:"top_logprobs"`
 	LogitBias           map[string]*float64 `json:"logit_bias"`
 	ResponseFormat      json.RawMessage     `json:"response_format"`  // structured output (structured.go)
-	Think               *bool               `json:"think"`            // extension: enable Qwen3 thinking
+	Think               *bool               `json:"think"`            // extension: thinking on or off
 	ReasoningEffort     *string             `json:"reasoning_effort"` // gpt-oss: low, medium, high
 	PromptDate          *string             `json:"prompt_date"`      // extension, gpt-oss: the date its prompt carries, YYYY-MM-DD (default today)
 	Receipt             *bool               `json:"receipt"`          // extension: a replay receipt with the answer (receipt.go)
@@ -481,13 +481,6 @@ func parseBias(in map[string]*float64, vocab uint32) ([]TokenBias, *apiError) {
 
 func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	info := s.eng.Info()
-	think := false
-	if req.Think != nil {
-		think = *req.Think
-	}
-	if req.ChatTemplateKwargs != nil && req.ChatTemplateKwargs.EnableThinking != nil {
-		think = *req.ChatTemplateKwargs.EnableThinking
-	}
 	if e := s.checkModel(req.Model); e != nil {
 		return nil, e
 	}
@@ -500,6 +493,20 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	}
 	if e := templateError(info); e != nil {
 		return nil, e
+	}
+	canOn, canOff, think := info.thinking()
+	asked, switchName := req.Think, "think"
+	if req.ChatTemplateKwargs != nil && req.ChatTemplateKwargs.EnableThinking != nil {
+		asked, switchName = req.ChatTemplateKwargs.EnableThinking, "chat_template_kwargs"
+	}
+	if asked != nil {
+		think = *asked
+		if think && !canOn {
+			return nil, badRequest(switchName, "unsupported_parameter", "thinking cannot be turned on for this model")
+		}
+		if !think && !canOff {
+			return nil, badRequest(switchName, "unsupported_parameter", "thinking cannot be turned off for this model")
+		}
 	}
 	if e := messagesError(info, msgs, "messages"); e != nil {
 		return nil, e
@@ -529,7 +536,10 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	if e != nil {
 		return nil, e
 	}
-	if grammar != nil && think {
+	if grammar != nil && asked == nil && canOff {
+		think = false // the reasoning would have to be JSON too
+	}
+	if grammar != nil && asked != nil && think {
 		return nil, badRequest("response_format", "unsupported_parameter",
 			"response_format cannot be combined with thinking (think / enable_thinking)")
 	}
@@ -588,7 +598,10 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		}
 		info.Arch = &a
 	}
-	if req.ReasoningEffort != nil && info.Arch != nil && info.Arch.Kind == tplGptOss {
+	if req.ReasoningEffort != nil && (info.Arch == nil || info.Arch.Kind != tplGptOss && info.Arch.Kind != tplQwen4) {
+		return nil, badRequest("reasoning_effort", "unsupported_parameter", "this model has no reasoning effort")
+	}
+	if req.ReasoningEffort != nil && info.Arch.Kind == tplGptOss {
 		switch e := *req.ReasoningEffort; e {
 		case "low", "medium", "high":
 			a := *info.Arch

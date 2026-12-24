@@ -8,6 +8,8 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - **Keep the release that made your receipts.**  The arithmetic of exact mode has a new version, `tie-exact/0.2`, so a receipt from an earlier release doesn't match on this one.  Replay it on the release that made it ([docs](docs/EXACT.md#version)).
 - **Run `make tie-attest` again** after you check out this release.  `tie verify` won't use one from another release.
 - **Check signatures with cosign 3.1.3 or newer,** or with 2.6.5 or newer of the 2.x line.  Images, downloads and the Helm chart are now signed with cosign 3, in its new format, and an older cosign may not find or read that.  Signatures of earlier releases stay as they are, and the same commands check them ([docs](docs/DISTRIBUTION.md#what-a-user-runs-to-verify)).
+- **Nemotron 3 and Granite 4.2 now think before they answer,** as their own templates have it.  Their replies start with the reasoning, then `</think>` and the answer.  Give `max_tokens` room for it, or send `"think": false` (`--no-think` on the command line) to get direct answers as before ([docs](server/README.md#thinking)).
+- **A switch that a model can't follow is an error now.**  `"think": true` for a model that can't think, `"think": false` for a DeepSeek-R1 distill, and `reasoning_effort` for any model but gpt-oss and Qwen4 get a 400.  Before, the server ignored them.
 - **Ask again if you ran a Qwen3 file with YaRN scaling on an NVIDIA GPU,** such as Unsloth's Qwen3-8B-128K.  The answers were wrong (see Fixed).
 
 **Added**
@@ -18,7 +20,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - A container for AMD's Radeon PRO V710 on Azure (Standard_NV24ads_V710_v5), with Qwen3-4B or Qwen3-8B, in fast and exact mode.  It ran on such a machine.  In exact mode it gave the CPU's answers there, and receipts replayed both ways.  Qwen3-4B's image comes with the release, signed.  Qwen3-8B's you build yourself ([docs](docs/GPU-AMD.md#the-container)).
 - The GPU containers have an SBOM, provenance and a signed attestation of the model inside, as the CPU images do.  They're also at `public.ecr.aws/jpr5/tie`, under the same tags ([which image for which card](gpu/README.md#the-gpu-container)).
 - The Helm chart takes a `strategy` for updates, and has example values for the V710, which haven't run on a cluster yet.
-- NVIDIA's Nemotron 3.5 Lightning 30B-A3B on CPUs, ARM and x86, from ggml-org's Q4_0 GGUF file (18.9 GB).  The experts take about 31 GB of memory on ARM and 20 GB on x86.  It was tested on small generated files of the same layout, and the real file hasn't run yet.  Thinking is off, and tools aren't supported ([docs](docs/MODELS.md#nemotron-3-nano-mamba-2-hybrid-gguf)).
+- NVIDIA's Nemotron 3.5 Lightning 30B-A3B on CPUs, ARM and x86, from ggml-org's Q4_0 GGUF file (18.9 GB).  The experts take about 31 GB of memory on ARM and 20 GB on x86.  It was tested on small generated files of the same layout, and the real file hasn't run yet.  Tools aren't supported ([docs](docs/MODELS.md#nemotron-3-nano-mamba-2-hybrid-gguf)).
 - The CPU engines read Q4_0 matrices in GGUF files, for every model family.
 
 **Changed**
@@ -31,6 +33,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - On Apple GPUs, exact mode gives the CPU's bytes for extremely small numbers too.  It reads prompts slightly more slowly in exchange.
 
 **Fixed**
+- In a conversation with Nemotron 3 or Granite 4.2, spaces and newlines in front of an earlier reply stay in the prompt, as their templates have it.
 - On NVIDIA GPUs, a Qwen3 file with YaRN scaling ran without that scaling, in fast and exact mode, up to v0.8.6.  Its answers were wrong, and its receipts don't replay on a CPU.  Files without YaRN aren't affected, and CPUs always applied it.
 - On NVIDIA GPUs, exact mode didn't give the CPU's answers for a file that mixes weight types inside a layer in an unusual way: `attn_q`, `attn_k` and `attn_v` of different types, or `ffn_gate` and `ffn_up`.  The usual Q4_K_M, Q6_K and Q8_0 files were right, and so was fast mode.
 - The GPU containers carry the license of the Go code in their server, in `/licenses`.  It was missing from v0.8.4 to v0.8.6.

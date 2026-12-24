@@ -192,7 +192,8 @@
 .equ    EI_EXACT,       64              // -> the KV cache's number format ("f32") when the engine runs in
                                         // exact mode and reports a prompt's ids (receipts); else 0
 .equ    EI_TMPL,        72              // the chat template: 0 Qwen3's (a reranker's prompt needs it), else another
-.equ    EI_SIZE,        80
+.equ    EI_THINK,       80              // what a think switch can do: 1 on, 2 off, 4 on without it (chat.inc CTH_*)
+.equ    EI_SIZE,        88
 // struct gen_req, argument of engine_generate and engine_start
 .equ    GR_NMSG,        0
 .equ    GR_MSGS,        8               // -> MSG_SIZE bytes each

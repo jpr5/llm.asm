@@ -40,6 +40,7 @@ _start:
         stp     x22, x9, [x19, #CR_OUT]
         ldr     w9, [x19, #CR_KIND]
         tbnz    w9, #8, .Lreply
+        tbnz    w9, #9, .Lthinks
         mov     x0, x19
         bl      chat_render
         mov     x23, #0                         // what to write: x22, its length
@@ -63,6 +64,12 @@ _start:
         mov     x2, x23
         bl      write_all
         b       .Lcase
+.Lthinks:
+        and     x0, x9, #255
+        ldr     x1, [x19, #CR_FLAGS]
+        bl      chat_thinks
+        mov     x23, #0
+        b       5b
 .Lreply:
         CT_ADDR x24, filt
         and     w9, w9, #255

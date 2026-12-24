@@ -389,6 +389,13 @@ engine_info:
 1:      mov     x0, x12
         str     x9, [x0, #EI_NAME]
         str     x11, [x0, #EI_TMPL]
+        LDG     x0, g_kind
+        LDG     x1, g_crf
+        bl      chat_thinks
+        mov     x30, x13
+        mov     w9, w0
+        mov     x0, x12
+        str     x9, [x0, #EI_THINK]
         ADRL    x10, g_ready                    // READY payload
         ldr     w9, [x10, #8]
         str     x9, [x0, #EI_CTX]

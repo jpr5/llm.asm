@@ -296,7 +296,8 @@ _start:
         STQ     xzr, opt_threads                // 0 = auto: set after parsing
         mov     x10, #2048
         STQ     x10, opt_ctx_len
-        STQ     wzr, opt_think
+        mov     w10, #4                         // as the file's template has it
+        STQ     w10, opt_think                  // (tok_build_chat_prompt)
         STQ     wzr, opt_raw
         STQ     wzr, opt_chat
         STQ     wzr, opt_has_prompt
@@ -369,9 +370,13 @@ _start:
         STQ     x0, opt_ctx_len
         b       .Larg_next
 .Lchk_think:
-        FLAG    flg_think, .Lchk_raw
+        FLAG    flg_think, .Lchk_nothink
         mov     w10, #1
         STQ     w10, opt_think
+        b       .Larg_next
+.Lchk_nothink:
+        FLAG    flg_nothink, .Lchk_raw
+        STQ     wzr, opt_think
         b       .Larg_next
 .Lchk_raw:
         FLAG    flg_raw, .Lchk_tokens
@@ -2596,7 +2601,7 @@ go_emit:
         b.eq    2f
         LDQ     w11, opt_think
         mov     x12, #3
-        cbz     w11, 2f
+        tbz     w11, #0, 2f
         mov     x0, #1                          // --think: an analysis message, framed
         ADDR    x1, go_think_open
         mov     x2, #8
@@ -6260,6 +6265,7 @@ flg_n:          .asciz "-n"
 flg_t:          .asciz "-t"
 flg_c:          .asciz "-c"
 flg_think:      .asciz "--think"
+flg_nothink:    .asciz "--no-think"
 flg_raw:        .asciz "--raw"
 flg_tokens:     .asciz "--tokens"
 flg_temp:       .asciz "--temp"
@@ -6395,7 +6401,8 @@ msg_usage:
         .ascii "  -c <ctx_len>         Max context / KV cache length (default: 2048; auto: the model's),\n"
         .ascii "                       lowered to what the memory available holds of the KV cache\n"
         .ascii "  --chat               Interactive multi-turn chat (preserves KV-cache)\n"
-        .ascii "  --think              Enable Qwen3 <think> reasoning mode\n"
+        .ascii "  --think, --no-think  Reason first, or answer directly (default: directly; Granite 4.2\n"
+        .ascii "                       and Nemotron reason, as their templates have it)\n"
         .ascii "  --raw                Do not wrap prompt in Qwen3 chat template\n"
         .ascii "  --tokens <csv>       Pass exact comma-separated token IDs\n"
         .ascii "  --temp <float>       Temperature (0.0 = greedy, default: 0.0)\n"

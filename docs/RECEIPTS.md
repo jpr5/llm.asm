@@ -139,7 +139,7 @@ The receipt, the request body byte for byte as it was sent, and the model file. 
 | `prompt` | fingerprint and count of the token ids the model read: the chat template's tokens and yours |
 | `settings.temperature`, `top_p` | the 32-bit floats the engine used, in the fewest digits that give them back |
 | `settings.seed` | the seed used: yours, or the one the server picked when the request had none (1 to 2^53 - 1, so every JSON reader keeps it exactly) |
-| `settings.max_tokens`, `thinking`, `context` | as used, defaults filled in; `context` is the server's context length |
+| `settings.max_tokens`, `thinking`, `context` | as used, defaults filled in (`thinking` is true for a model that thinks by default); `context` is the server's context length |
 | `settings.kv` | the KV cache's number format (`--kv`): `f32` unless the server was started otherwise |
 | `settings.reasoning_effort` | only for models whose template has one (gpt-oss, Qwen4) |
 | `settings.prompt_date` | only for models whose template writes today's date into the prompt (gpt-oss), `YYYY-MM-DD`. A request can set it with `"prompt_date"`, which is how `tie replay` gets the same prompt on another day |

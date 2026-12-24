@@ -363,6 +363,10 @@ engine_info:
 .named:
     mov     [rbx + EI_NAME], rax
     mov     [rbx + EI_TMPL], rdi
+    mov     rdi, [rel g_kind]
+    mov     esi, [rel g_crf]
+    call    chat_thinks
+    mov     [rbx + EI_THINK], rax
     mov     rdi, rbx
     pop     rbx
     mov     eax, [rel g_ready + 8]      ; READY payload: max_seq, max_gen, pool threads

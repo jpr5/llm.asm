@@ -78,11 +78,13 @@ func BuildPrompt(msgs []Message, think bool) []Segment {
 // text for the engine to encode. For one user message this gives the tokens
 // of the CLI's `asm-llm -p TEXT`, with and without --think.
 //
-// A Llama 3.x / Qwen2 GGUF file has a template of its own (archtmpl.go); it
-// has no thinking switch (DeepSeek-R1 distills always think).
+// A Llama 3.x / Qwen2 GGUF file has a template of its own (archtmpl.go);
+// ReadyInfo.thinking says which of them have a thinking switch.
 func BuildPromptFor(info ReadyInfo, msgs []Message, think bool) []Segment {
 	if info.Arch != nil {
-		return info.Arch.Prompt(msgs)
+		a := *info.Arch
+		a.Think = think
+		return a.Prompt(msgs)
 	}
 	if info.Tmpl == nil {
 		return BuildPrompt(msgs, think)

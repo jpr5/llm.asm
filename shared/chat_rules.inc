@@ -9,7 +9,7 @@ CT_NOTE CT_ID n: the special token n of READY. It ends the piece of text before 
 CT_NOTE CT_LIT text, CT_ROLE, CT_BODY how: text into the piece. CT_CUT ends the piece: a piece is one TEXT segment
 CT_NOTE CT_ROLE GEMMA: the role, model for an assistant. CT_DATE: today, YYYY-MM-DD
 CT_NOTE CT_BODY: the text of the message. RAW as it is, TRIM without white space at its ends, AFTER what follows its
-CT_NOTE last end-of-think tag, AFTERTRIM that, trimmed, VISIBLE that without leading newlines, REASON what is before the
+CT_NOTE last end-of-think tag, AFTERTRIM that, trimmed, AFTEREND that without white space at its end, VISIBLE that without leading newlines, REASON what is before the
 CT_NOTE tag, without the opening one, THOUGHTS without Gemma thought channels, trimmed
 CT_NOTE CT_SEP text: the text, but not the first time
 CT_NOTE CT_EACH to CT_NEXT: once per message left. CT_TAKE: this message is done with. CT_AGAIN: from the first one again
@@ -498,8 +498,8 @@ CT_LIT assistant
 CT_ID 1
 CT_DONE
 
-CT_NOTE ---- 16 Granite 4.2: ChatML with a system turn, a closed think block before every answer. 17 Nemotron 3: the
-CT_NOTE same after a BOS ----
+CT_NOTE ---- 16 Granite 4.2, Nemotron 3.5: ChatML with a system turn, a closed think block before every earlier answer,
+CT_NOTE an open one for the reply when thinking is on. 17 Nemotron 3: the same after a BOS ----
 CT_KIND 16, "granite-4"
 CT_ID 0
 CT_LIT system_nl
@@ -517,7 +517,7 @@ CT_CUT
 CT_WHEN ASST
 CT_ID 2
 CT_ID 3
-CT_BODY AFTERTRIM
+CT_BODY AFTEREND
 CT_END
 CT_WHEN NOTASST
 CT_BODY RAW
@@ -528,7 +528,12 @@ CT_NEXT
 CT_ID 0
 CT_LIT assistant_nl
 CT_ID 2
+CT_WHEN THINK
+CT_LIT nl
+CT_END
+CT_WHEN NOTHINK
 CT_ID 3
+CT_END
 CT_DONE
 CT_KIND 17, "nemotron-3"
 CT_ID 0
@@ -548,7 +553,7 @@ CT_CUT
 CT_WHEN ASST
 CT_ID 3
 CT_ID 4
-CT_BODY AFTERTRIM
+CT_BODY AFTEREND
 CT_END
 CT_WHEN NOTASST
 CT_BODY RAW
@@ -559,7 +564,12 @@ CT_NEXT
 CT_ID 1
 CT_LIT assistant_nl
 CT_ID 3
+CT_WHEN THINK
+CT_LIT nl
+CT_END
+CT_WHEN NOTHINK
 CT_ID 4
+CT_END
 CT_DONE
 
 CT_NOTE ---- 18 Qwen4: the reasoning effort off, or high with thinking ----

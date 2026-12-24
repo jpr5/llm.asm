@@ -2672,28 +2672,31 @@ The L4 figures of the two 3B files and granite in this table are from before
 the L4's present prompt kernels (`kq128.inc`).
 
 <a id="l4-prompts"></a>
-The 7B and 8B files on an L4 (g6.xlarge, Wed Dec 23, 2026, session
+The 7B and 8B files on an L4 (g6.xlarge, Wed Dec 23, 2026, session 3 of
 tie-l4prompts; NVIDIA 595.112.07 for both programs; llama.cpp v1.2.0,
-7b923e60, built with CUDA 13.5), fast mode, tok/s:
+7b923e60, built with CUDA 13.5, flash attention on, its faster setting there),
+fast mode, prompts of 512 and of 2,048 tokens, tok/s:
 
-| file (Q4_K_M) | TIE pp512 | llama.cpp pp512 | | TIE tg128 | llama.cpp tg128 |
-|---|---|---|---|---|---|
-| Mistral-7B-Instruct-v0.3 | 2,892 | 2,959 | 0.98x | 57.3 | 54.9 |
-| Llama-3.1-8B-Instruct | 2,868 | 2,931 | 0.98x | 53.4 | 51.1 |
-| Qwen2.5-7B-Instruct | 3,224 | 3,249 | 0.99x | 54.0 | 54.0 |
+| file (Q4_K_M) | TIE pp512 | llama.cpp pp512 | | TIE pp2048 | llama.cpp pp2048 | |
+|---|---|---|---|---|---|---|
+| Mistral-7B-Instruct-v0.3 | 3,122 | 3,144 | 0.99x | 2,864 | 3,000 | 0.95x |
+| Llama-3.1-8B-Instruct | 2,986 | 3,016 | 0.99x | 2,844 | 2,970 | 0.96x |
+| Qwen2.5-7B-Instruct | 3,300 | 3,328 | 0.99x | 3,101 | 3,259 | 0.95x |
 
-llama.cpp runs with flash attention, its faster setting there; without it, it
-reads the same prompts at 2,781, 2,722 and 3,012 tok/s (on a cooler card).
 The card holds its 72 W cap by lowering the clock, and reads more slowly as it
-warms.  So the prompts are read on a warm card (77 C), four runs of each
-program in an order that gives both the same share of the warming, each run
-the mean of the last 27 of 40 prompts.  Decode: `tieops lbench 512 128 3` and
-`llama-bench -p 512 -n 128 -r 3`.
+warms.  So the programs take turns in an order that gives both the same share
+of the warming: four runs each of 512 tokens, two of 2,048, a run the mean of
+the last two thirds of 30 or 12 prompts.
 
-What holds the prompt back is energy, not cycles.  Mistral-7B's 512 tokens take
-TIE 202 million cycles and 12.7 J, llama.cpp 202 million and 12.3 J.  Each
-kernel loop was also run with one kind of instruction taken out: fetching from
-memory is about 3 J of a prompt, writing to shared memory about 1.5 J.
+Decode after 512 tokens (`tieops lbench 512 128 3`, `llama-bench -p 512 -n 128
+-r 3`, the same day, driver and builds of llama.cpp): 57.3 against 54.9, 53.4
+against 51.1 and 54.0 against 54.0 tok/s.
+
+What holds the 512-token prompt back is energy, not cycles.  Mistral-7B's take
+TIE 202 million cycles and 11.9 J, llama.cpp 205 million and 11.6 J.  Fetching
+from memory is about 3 J of a prompt, writing to shared memory about 1.5 J.
+Marking the fetches not to fill the L1 cache, or to leave it first, costs 5%
+and 2%.
 
 Phi-4-mini-instruct Q4_K_M (session gpu2; llama.cpp's numbers from session
 gpu3, the same release): exact, the standard chat prompt's logits `89ad9012`

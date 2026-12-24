@@ -113,6 +113,9 @@ func TestTieOptionsNeverDropped(t *testing.T) {
 	model := filepath.Join(t.TempDir(), "model")
 	os.WriteFile(model, []byte("not the model"), 0o644)
 	rec := []string{"--receipt", testdata + "aws-snp-receipt-answer.json", "--evidence", testdata + "aws-snp-receipt-evidence.json"}
+	nitro := []string{"--receipt", testdata + "nitrotpm-bm-capital-answer.json", "--evidence", testdata + "nitrotpm-bm-capital-evidence.json",
+		"--request", testdata + "nitrotpm-bm-capital-request.json", "--manifest", testdata + "nitrotpm-bm-BUILD.JSON", "--attest-platform", "nitrotpm"}
+	nitro = nitro[:len(nitro):len(nitro)]
 	for _, c := range []struct {
 		args []string
 		code int
@@ -130,6 +133,12 @@ func TestTieOptionsNeverDropped(t *testing.T) {
 		{append(rec, "--at", "2026-12-23", "--ple", model), 1, "FAIL measured PLE table (there is none) is the expected one"},
 		{append(rec, "--at", "2026-12-23", "--draft-sha256", strings.Repeat("5a", 32)), 1, "FAIL measured draft model (there is none)"},
 		{append(rec, "--at", "2026-12-23", "--kev-sha256", strings.Repeat("5a", 32)), 1, "FAIL measured Kev head (there is none)"},
+		{append(nitro, "--image-digest", "b084e3506fbeace36311f2205069a4f1f1388bf1606fc57ca616252d7e44764c58af285c7dfafeb7246085d6ca4e62a3",
+			"--config", testdata+"nitrotpm-bm-LLM.CFG"), 0, "\nverified\n"},
+		{append(nitro, "--image-digest", strings.Repeat("5a", 48)), 1, "FAIL boot image is the expected"},
+		{append(nitro, "--config", testdata+"gcp-bm-LLM.CFG"), 1, "FAIL measured LLM.CFG is the expected one"},
+		{append(nitro, "--efi", model), 2, model},
+		{append(nitro[:2:2], "--evidence", testdata+"nitrotpm-bm-evidence.json", "--attest-platform", "nitrotpm", "--at", "2026-12-23"), 1, "made for a nonce alone"},
 		{append(rec, "--save", "x"), 2, "--save needs --attest URL"},
 		{append(rec, "--insecure-tls"), 2, "--insecure-tls needs --attest URL"},
 		{append(rec, "--attest", "http://x"), 2, "--evidence needs --receipt FILE"},

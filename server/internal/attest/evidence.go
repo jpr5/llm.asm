@@ -45,18 +45,22 @@ var (
 // left boot services (EV_IPL events "tie:config", "tie:manifest",
 // "tie:model", each the SHA-256 of the file), the image itself is in PCR 4
 // (its Authenticode digest, measured by the firmware), and the TCG event
-// log comes with the evidence.
+// log comes with the evidence. On AWS (nitro.asm) the same with NitroTPM.
 const KindBareMetal = "baremetal"
 
 // BareMetalEvents are the bare-metal image's measurements, in order.
 var BareMetalEvents = []string{"config", "manifest", "model"}
 
-// CheckBareMetalEventNames: exactly BareMetalEvents, in order.
-func CheckBareMetalEventNames(events []Event) error {
-	if len(events) != len(BareMetalEvents) {
-		return fmt.Errorf("%d events, want %d", len(events), len(BareMetalEvents))
+// GPUImageEvents are those of the no-OS GPU image on AWS (nitro.asm): the GPU's
+// firmware, which the image loads, too.
+var GPUImageEvents = []string{"config", "manifest", "model", "firmware"}
+
+// CheckEventsAre: exactly these events, in order.
+func CheckEventsAre(events []Event, names []string) error {
+	if len(events) != len(names) {
+		return fmt.Errorf("%d events, want %d", len(events), len(names))
 	}
-	for i, n := range BareMetalEvents {
+	for i, n := range names {
 		if events[i].Name != n {
 			return fmt.Errorf("event %d is %q, want %q", i, events[i].Name, n)
 		}

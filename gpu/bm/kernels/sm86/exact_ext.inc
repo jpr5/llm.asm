@@ -15,6 +15,16 @@
 %endif
 %endmacro
 
+%ifnmacro S_PRMT_R
+; S_PRMT_R Rd, Ra, Rsel, Rc, ctrl [, pred]  (PRMT Rd, Ra, Rsel, Rc: byte i of Rd is
+; the byte of {Rc, Ra} that bits 0 .. 2 of Rsel's nibble i name, or, with the nibble's
+; bit 3, that byte's sign in every bit; i 0 .. 3, the rest of Rsel unread)
+%macro S_PRMT_R 5-6 PRED_PT
+    dq (0x0216 | (((%6) & 15) << 12) | (((%1) & 255) << 16) | (((%2) & 255) << 24) | (((%3) & 255) << 32))
+    dq (0x0000000000000000 | ((%4) & 255) | (%5))
+%endmacro
+%endif
+
 %ifnmacro S_SHF_L_U32_R
 ; S_SHF_L_U32_R Rd, Ra_lo, Rb_shift, Rc_hi, ctrl [, pred]  (SHF.L.U32 Rd, Ra, Rb, Rc:
 ; Rd = Ra << Rb, the shift 0..31)

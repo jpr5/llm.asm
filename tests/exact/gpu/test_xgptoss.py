@@ -1,26 +1,23 @@
 #!/usr/bin/env python3
 """test_xgptoss.py -- exact mode's kernels for gpt-oss (gpu/bm/kernels/sm86/
 exact_gptoss.inc) on the SASS emulator against the contract's reference, byte
-for byte: the GEMM on MXFP4 rows of 64 k values, with and without a list, the
+for byte: the GEMM and the GEMV on MXFP4 rows of 64 k values, with and without a list, the
 experts' activation, the sum with the experts' biases, the router's
 dots with a bias, a row plus a bias.
 
-  test_xgptoss.py [gemm] [act] [sum] [rdots] [bias]"""
+  test_xgptoss.py [gemm] [gemv] [act] [sum] [rdots] [bias]"""
 import sys
 
 import numpy as np
 
 import xtest
 import xemu
-from test_xk64 import Case, run_gemm
+from test_xk64 import Case, run_gemm, run_gemv, GEMV_CASES
 from test_xmoe import quant_rows
 
 SRC = ('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_cv.inc"\n%include "exact_cv5.inc"\n'
-       '%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemmt.inc"\n%include "exact_gptoss.inc"\n')
+       '%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gptoss.inc"\n')
 REF_MXFP4 = 5
-# a nibble of the device's rows: the sign, then r (exact_gptoss.inc): the file's magnitudes 8 and 12 (halves) are r 5 and 7
-NIB = np.array([0, 1, 2, 3, 4, 6, 5, 7], np.uint8)
-
 
 def mx_rows(rng, n, Kd):
     """n rows of random MXFP4 blocks as the engines keep them, {codes, scale bytes}, and as cv_mxfp4 lays them out"""
@@ -30,8 +27,8 @@ def mx_rows(rng, n, Kd):
     e[n // 2, 1::3] = rng.integers(0, 4, len(e[0, 1::3]))       # subnormal scales
     b = c.reshape(n, -1, 2, 16)
     ref = np.concatenate([(b[:, :, 0] | b[:, :, 1] << 4).reshape(n, -1), e], 1)
-    d = (NIB[c & 7] | c & 8).reshape(n, -1, 2, 32)
-    dev = np.concatenate([(d[:, :, 0] | d[:, :, 1] << 4).reshape(n, -1), e], 1)
+    d = c.reshape(n, -1, 2, 4, 8).transpose(0, 1, 3, 2, 4).reshape(n, -1, 2)     # 8 weights of a block, 8 of the next
+    dev = np.concatenate([d[:, :, 0] | d[:, :, 1] << 4, e], 1)
     return np.ascontiguousarray(ref), np.ascontiguousarray(np.pad(dev, ((0, 0), (0, -dev.shape[1] % 16))))
 
 
@@ -41,6 +38,13 @@ def t_gemm(K, L, rng):
             (64, 128, 5, 1, 1, 0, 0), (64, 192, 3, 1, 1, 0, 1), (128, 448, 34, 1, 1, 0, 0), (64, 576, 9, 5, 4, 0, 0),
             (64, 320, 11, 3, 2, 1, 0), (64, 2880, 1, 2, 1, 0, 0)]:
         ok &= run_gemm(K, Case(L, rng, M, Kd, B, E, used, xmode, mx_rows, REF_MXFP4), "k_x_gt_mx", "gemm mx", add)
+    return ok
+
+
+def t_gemv(K, L, rng):
+    ok = True
+    for M, Kd, B, E, used, xmode, add in GEMV_CASES:
+        ok &= run_gemv(K, Case(L, rng, M, Kd, B, E, used, xmode, mx_rows, REF_MXFP4), "k_x_gv_mx", "gemv mx", add)
     return ok
 
 
@@ -123,7 +127,7 @@ def t_bias(K, L, rng):
     return ok
 
 
-GROUPS = {"gemm": t_gemm, "act": t_act, "sum": t_sum, "rdots": t_rdots, "bias": t_bias}
+GROUPS = {"gemm": t_gemm, "gemv": t_gemv, "act": t_act, "sum": t_sum, "rdots": t_rdots, "bias": t_bias}
 
 
 def main():

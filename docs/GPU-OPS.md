@@ -353,16 +353,18 @@ MXFP4 and Q8_0 experts, SwiGLU and gpt-oss's activation, and the sum in
 ascending expert id.
 
 The experts stay in 4 bits. `cv_mxfp4` (`gptoss_args.inc`) lays an MXFP4 row out
-as the pack's Q4_K rows: 32 bytes per 64 weights, then the scale bytes. It
-renames the magnitudes so that a kernel gets a value with a shift and a
-subtraction (`exact_gptoss.inc`). An expert's rows are read once for all of its
-tokens, at every number of tokens, one included.
+so that a kernel gets 8 weights of a block of 32 from one word: 32 bytes per 64
+weights, then the scale bytes. Two `PRMT`s look a word's nibbles up, four at a
+time, in two tables of eight (`exact_gptoss.inc` `XGO_NIB4`).
 
 A row of 2,880 values has two blocks of 32 past the last whole four, which the
 contract adds up apart. `k_x_gt_mx` (MXFP4) and `k_x_gt_q80` do
-(`exact_gemmt.inc`); `k_x_mv_q80` did already.
+(`exact_gemmt.inc`). They work 32 tokens at a time, so a few tokens, and the one
+of a decode step, take GEMVs with eight lanes a row (`exact_gemvt.inc`:
+`k_x_gv_mx`, `k_x_gv_q80`): each of a token's experts by itself, without the lists,
+gate and up in one launch (`x_ml_few`).
 
-In fast mode the experts and one token's Q8_0 matrices run on the exact rows'
+In fast mode the experts and a few tokens' Q8_0 matrices run on the exact rows'
 kernels. Attention has kernels of its own for the window and the sinks
 (`heads_fast.inc` `k_h_attn_w`, `k_h_attn_1bw`), on the FP16 cache.
 

@@ -6,46 +6,102 @@
 ; with a bias, rows of a multiple of 32; and a row plus a bias.
 ;
 ; An MXFP4 row in device memory (gptoss_args.inc cv_mxfp4): 32 bytes per 64
-; weights, byte j the nibbles of weights j (low) and 32 + j (high), as the
-; Q4_K rows' (exact_gemm.inc); then a scale byte e per 32 weights. A nibble is
-; the sign (bit 3) and r (bits 0 .. 2), r's magnitude V in halves of the
-; format's: 0 1 2 3 4 8 6 12, so that V = r, or 2 r - 2 where bits 0 and 2 are
-; both set. The scale of V is 2^(e - 128).
+; weights, 8 for each l = 0 .. 3: a word of the first 32-block's weights 8 l ..
+; 8 l + 7, weight i in bits 4 i .. 4 i + 3 as in the file, and one of the second's;
+; then a scale byte e per 32 weights. A nibble is the sign (bit 3) and the index of
+; the magnitude in halves of the format's: 0 1 2 3 4 6 8 12. Their scale is
+; 2^(e - 128).
 ; ============================================================================
 
-; XGO_CODES n, high: the eight words of nibbles at n (low or high ones) as
-; int8 at R32 .. R39. Temps R132 .. R139, R160 .. R167, R176 .. R183, R216 .. R231
-%macro XGO_EACH 1+                      ; one line for each word, _ea its number
+; A word's nibbles become bytes by two PRMTs, each a table of eight: one has 0x8c + V
+; for the nibbles without a sign and, since every entry has its top bit set, 0xff for
+; those with one; the other, with bit 3 turned over, 0x8c - V and 0xff the other way
+; round. Their AND is 0x8c + v, and v = ((that ^ 0x80) + 0x74) ^ 0x80, no byte of the
+; sum carrying into the next.
+; XGO_TABLES: R76, R77 the first table, R34, R35 the second
+%macro XGO_TABLES 0
+    S_MOV_I             R76, 0x8f8e8d8c, CTRL_ALU(1)
+    S_MOV_I             R77, 0x98949290, CTRL_ALU(1)
+    S_MOV_I             R34, 0x898a8b8c, CTRL_ALU(1)
+    S_MOV_I             R35, 0x80848688, CTRL_ALU(1)
+%endmacro
+; XGO_NIB4 d, a, b, t: the words a and b (registers) as int8 at R[d] .. d + 1 (a) and
+; d + 2 .. d + 3 (b); t .. t + 9 temps. Its results: 6 cycles after it
+%macro XGO_NIB4 4
+    S_LOP3_I            (%4 + 0), %2, 0x88888888, LOP3_XOR, CTRL_ALU(1)
+    S_LOP3_I            (%4 + 1), %3, 0x88888888, LOP3_XOR, CTRL_ALU(1)
+    S_SHF_R_U32_I       (%4 + 2), %2, 16, CTRL_ALU(1)
+    S_SHF_R_U32_I       (%4 + 3), %3, 16, CTRL_ALU(1)
+    S_PRMT_R            (%1 + 0), R76, %2, R77, CTRL_ALU(1)
+    S_PRMT_R            (%1 + 2), R76, %3, R77, CTRL_ALU(1)
+    S_SHF_R_U32_I       (%4 + 4), (%4 + 0), 16, CTRL_ALU(1)
+    S_SHF_R_U32_I       (%4 + 5), (%4 + 1), 16, CTRL_ALU(1)
+    S_PRMT_R            (%1 + 1), R76, (%4 + 2), R77, CTRL_ALU(1)
+    S_PRMT_R            (%1 + 3), R76, (%4 + 3), R77, CTRL_ALU(1)
+    S_PRMT_R            (%4 + 6), R34, (%4 + 0), R35, CTRL_ALU(1)
+    S_PRMT_R            (%4 + 8), R34, (%4 + 1), R35, CTRL_ALU(1)
+    S_PRMT_R            (%4 + 7), R34, (%4 + 4), R35, CTRL_ALU(1)
+    S_PRMT_R            (%4 + 9), R34, (%4 + 5), R35, CTRL_ALU(3)
+    %assign _i 0
+    %rep 4
+    S_LOP3_3I           (%1 + (_i >> 1) + 2 * (_i & 1)), (%1 + (_i >> 1) + 2 * (_i & 1)), 0x80808080, (%4 + 6 + (_i >> 1) + 2 * (_i & 1)), 0x6c, CTRL_ALU((1 + 2 * (_i / 3)))
+    %assign _i (_i + 1)
+    %endrep
+    %assign _i 0
+    %rep 4
+    S_IADD3_I           (%1 + (_i >> 1) + 2 * (_i & 1)), (%1 + (_i >> 1) + 2 * (_i & 1)), 0x74747474, RZ, CTRL_ALU((1 + 2 * (_i / 3)))
+    %assign _i (_i + 1)
+    %endrep
+    %assign _i 0
+    %rep 4
+    S_LOP3_I            (%1 + (_i >> 1) + 2 * (_i & 1)), (%1 + (_i >> 1) + 2 * (_i & 1)), 0x80808080, LOP3_XOR, CTRL_ALU((1 + 2 * (_i / 3)))
+    %assign _i (_i + 1)
+    %endrep
+%endmacro
+
+; XGO_CODES n, block: the four rows' 8 weights of the 64-group's first or second
+; 32-block (rows 0 .. 3: the words n, n + 1, n + 4, n + 5, the second block's 2
+; after them) as int8 at R32 .. R39, in the order of the Q4_K kernels' (weights 0
+; .. 3 of rows 0, 1, weights 4 .. 7 of them, rows 2, 3). Temps R132 .. R139, R160 ..
+; R167, R216 .. R219; tables R224, R225, R230, R231 (XGO_GTABLES)
+%macro XGO_EACH 1+                      ; one line for each row's word, _ea its number
                                         ; (undefined after: a caller's line keeps the name)
     %assign _ea 0
-    %rep 8
+    %rep 4
     %1
     %assign _ea (_ea + 1)
     %endrep
     %undef _ea
 %endmacro
+%macro XGO_GTABLES 0
+    S_MOV_I             224, 0x8f8e8d8c, CTRL_ALU(1)
+    S_MOV_I             225, 0x98949290, CTRL_ALU(1)
+    S_MOV_I             230, 0x898a8b8c, CTRL_ALU(1)
+    S_MOV_I             231, 0x80848688, CTRL_ALU(1)
+%endmacro
 %macro XGO_CODES 2
-    %if %2
-    XGO_EACH S_SHF_R_U32_I (32 + _ea), (%1 + _ea), 4, CTRL_ALU(1)
-    %assign _n 32
-    %else
-    %assign _n %1
-    %endif
-    XGO_EACH S_SHF_R_U32_I (160 + _ea), (_n + _ea), 3, CTRL_ALU(1)
-    XGO_EACH S_LOP3_I   (132 + _ea), (_n + _ea), 0x07070707, LOP3_AND, CTRL_ALU(1)          ; r
-    XGO_EACH S_LOP3_I   (160 + _ea), (160 + _ea), 0x01010101, LOP3_AND, CTRL_ALU(1)         ; sign
-    XGO_EACH S_SHF_R_U32_I (176 + _ea), (132 + _ea), 2, CTRL_ALU(1)
-    XGO_EACH S_SHL_I    (216 + _ea), (132 + _ea), 1, CTRL_ALU(1)                            ; 2 r
-    XGO_EACH S_LOP3_3I  (176 + _ea), (132 + _ea), 0x01010101, (176 + _ea), 0x80, CTRL_ALU(1) ; both bits
-    XGO_EACH S_IMAD_I   (224 + _ea), (176 + _ea), 15, RZ, CTRL_ALU(1)
-    XGO_EACH S_LOP3_3R  (132 + _ea), (224 + _ea), (216 + _ea), (132 + _ea), 0xca, CTRL_ALU(1) ; 2 r or r
-    XGO_EACH S_IMAD_I   (216 + _ea), (160 + _ea), 15, RZ, CTRL_ALU(1)
-    XGO_EACH S_IMAD_I   (132 + _ea), (176 + _ea), 0xfffffffe, (132 + _ea), CTRL_ALU(1)       ; V
-    ; a byte's -V = ((V ^ 15) - 15 + 128) ^ 128, no borrow between bytes
-    XGO_EACH S_LOP3_R   (132 + _ea), (132 + _ea), (216 + _ea), LOP3_XOR, CTRL_ALU(1)
-    XGO_EACH S_IMAD_I   (132 + _ea), (160 + _ea), 0xfffffff1, (132 + _ea), CTRL_ALU(1)
-    XGO_EACH S_IADD3_I  (132 + _ea), (132 + _ea), 0x80808080, RZ, CTRL_ALU(1)
-    XGO_EACH S_LOP3_I   (32 + _ea), (132 + _ea), 0x80808080, LOP3_XOR, CTRL_ALU(1)
+    XGO_EACH S_LOP3_I   (160 + _ea), (%1 + _ea + 2 * (_ea >> 1) + 2 * %2), 0x88888888, LOP3_XOR, CTRL_ALU(1)
+    XGO_EACH S_SHF_R_U32_I (164 + _ea), (%1 + _ea + 2 * (_ea >> 1) + 2 * %2), 16, CTRL_ALU(1)
+    XGO_EACH S_PRMT_R   (32 + _ea + 2 * (_ea >> 1)), 224, (%1 + _ea + 2 * (_ea >> 1) + 2 * %2), 225, CTRL_ALU(1)
+    XGO_EACH S_SHF_R_U32_I (216 + _ea), (160 + _ea), 16, CTRL_ALU(1)
+    XGO_EACH S_PRMT_R   (34 + _ea + 2 * (_ea >> 1)), 224, (164 + _ea), 225, CTRL_ALU(1)
+    XGO_EACH S_PRMT_R   (132 + _ea + 2 * (_ea >> 1)), 230, (160 + _ea), 231, CTRL_ALU(1)
+    XGO_EACH S_PRMT_R   (134 + _ea + 2 * (_ea >> 1)), 230, (216 + _ea), 231, CTRL_ALU(1)
+    %assign _w 0
+    %rep 8
+    S_LOP3_3I           (32 + _w), (32 + _w), 0x80808080, (132 + _w), 0x6c, CTRL_ALU(1)
+    %assign _w (_w + 1)
+    %endrep
+    %assign _w 0
+    %rep 8
+    S_IADD3_I           (32 + _w), (32 + _w), 0x74747474, RZ, CTRL_ALU(1)
+    %assign _w (_w + 1)
+    %endrep
+    %assign _w 0
+    %rep 8
+    S_LOP3_I            (32 + _w), (32 + _w), 0x80808080, LOP3_XOR, CTRL_ALU(1)
+    %assign _w (_w + 1)
+    %endrep
 %endmacro
 
 ; XGO_WS w, p: R60 + r = 2^(e - 128), e byte p of word w + r: exponent field
@@ -93,8 +149,9 @@
     %endif
 %endmacro
 
-; the GEMM (exact_gemmt.inc) on these rows
+; the GEMM (exact_gemmt.inc) and the GEMV (exact_gemvt.inc) on these rows
 XGTM k_x_gt_mx, 1
+XGVT k_x_gv_mx, 1
 
 ; ----------------------------------------------------------------------------
 ; k_x_go_act: h = act(gate + bg_e, up + bu_e) for each route's rows, quantized

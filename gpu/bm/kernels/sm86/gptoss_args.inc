@@ -5,11 +5,12 @@
 
 ; cv_mxfp4(rdi = dst row, rsi = src row, rdx = cols, a multiple of 64): the
 ; file's blocks of 32 weights {scale byte, 16 bytes: weight j low, 16 + j
-; high} into 32 bytes per 64 weights {weight j low, 32 + j high}, then the
-; scale bytes; a nibble's magnitude bits renamed as the kernels read them
+; high} into 32 bytes per 64 weights {for l = 0 .. 3: weights 8 l .. 8 l + 7 of
+; the first block, of the second}, then the scale bytes (exact_gptoss.inc)
 cv_mxfp4:
-    movdqu xmm5,[rel go_nib]
     movdqa xmm6,[rel go_low]
+    pcmpeqw xmm7,xmm7
+    psrlw xmm7,8                        ; the low byte of each word
     mov r8,rdx
     shr r8,1
     add r8,rdi                          ; the scale bytes
@@ -19,39 +20,42 @@ cv_mxfp4:
     mov [r8],al
     mov al,[rsi+17]
     mov [r8+1],al
-    movdqu xmm0,[rsi+1]                 ; weights 0 .. 31
-    movdqu xmm1,[rsi+18]                ; 32 .. 63
-    movdqa xmm2,xmm0
-    psrlw xmm2,4
-    movdqa xmm3,xmm1
-    psrlw xmm3,4
-    pand xmm0,xmm6
-    pand xmm1,xmm6
-    pand xmm2,xmm6
-    pand xmm3,xmm6
-    movdqa xmm4,xmm5
-    pshufb xmm4,xmm0                    ; 0 .. 15
-    movdqa xmm0,xmm5
-    pshufb xmm0,xmm1                    ; 32 .. 47
-    psllw xmm0,4
-    por xmm4,xmm0
+    movdqu xmm0,[rsi+1]
+    movdqu xmm2,[rsi+18]
+    call .pack                          ; xmm0 = the block's weights in order, two a byte
+    movdqa xmm4,xmm0
+    movdqa xmm0,xmm2
+    call .pack
+    movdqa xmm5,xmm4
+    punpckldq xmm4,xmm0
+    punpckhdq xmm5,xmm0
     movdqu [rdi],xmm4
-    movdqa xmm4,xmm5
-    pshufb xmm4,xmm2                    ; 16 .. 31
-    movdqa xmm0,xmm5
-    pshufb xmm0,xmm3                    ; 48 .. 63
-    psllw xmm0,4
-    por xmm4,xmm0
-    movdqu [rdi+16],xmm4
+    movdqu [rdi+16],xmm5
     add rsi,34
     add rdi,32
     add r8,2
     dec rcx
     jnz .g
     ret
+; .pack(xmm0 = 16 bytes: weight j low, 16 + j high) -> xmm0 = weight i in bits 4 i ..
+; 4 i + 3 (xmm1, xmm3 used)
+.pack:
+    movdqa xmm1,xmm0
+    psrlw xmm1,4
+    pand xmm0,xmm6                      ; weights 0 .. 15, a byte each
+    pand xmm1,xmm6                      ; 16 .. 31
+    movdqa xmm3,xmm0
+    psrlw xmm3,4
+    por xmm0,xmm3
+    pand xmm0,xmm7
+    movdqa xmm3,xmm1
+    psrlw xmm3,4
+    por xmm1,xmm3
+    pand xmm1,xmm7
+    packuswb xmm0,xmm1
+    ret
 section .rodata
 align 16
-go_nib:         db 0, 1, 2, 3, 4, 6, 5, 7, 8, 9, 10, 11, 12, 14, 13, 15
 go_low:         times 16 db 15
 section .text
 

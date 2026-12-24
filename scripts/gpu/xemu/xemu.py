@@ -413,7 +413,7 @@ class Cta:
         if n in ("S_SEL_R", "S_FSEL_R"):
             return [(a[1], 1)], [(a[2], 1), (a[3], 1)], None, a[4]
         if n in ("S_IADD3_R", "S_IMAD_R", "S_IDP4A_S8", "S_FFMA_R", "S_FFMA_NEGA_R", "S_FFMA_NEGC_R",
-                 "S_LOP3_3R", "S_I2IP_S8_S32_SAT"):
+                 "S_LOP3_3R", "S_I2IP_S8_S32_SAT", "S_PRMT_R"):
             return [(a[1], 1)], [(a[2], 1), (a[3], 1), (a[4], 1)], None, None
         if n == "S_SHF_L_U32_R":
             return [(a[1], 1)], [(a[2], 1), (a[3], 1)], None, None
@@ -759,6 +759,16 @@ class Cta:
             if s & 8:
                 byte = np.where(byte & np.uint64(0x80), np.uint64(0xFF), np.uint64(0))
             res |= byte << np.uint64(8 * i)
+        self.setr(w, a[1], res.astype(U32), g)
+
+    def xS_PRMT_R(self, w, a, g):
+        x = self.R(w, a[2]).astype(np.uint64) | (self.R(w, a[4]).astype(np.uint64) << np.uint64(32))
+        sel, res = self.R(w, a[3]).astype(np.uint64), np.zeros(WARP, np.uint64)
+        for i in range(4):
+            s = (sel >> np.uint64(4 * i)) & np.uint64(15)
+            byte = (x >> ((s & np.uint64(7)) * np.uint64(8))) & np.uint64(0xFF)
+            fill = np.where(byte & np.uint64(0x80), np.uint64(0xFF), np.uint64(0))
+            res |= np.where(s & np.uint64(8), fill, byte) << np.uint64(8 * i)
         self.setr(w, a[1], res.astype(U32), g)
 
     def xS_IDP4A_S8(self, w, a, g):

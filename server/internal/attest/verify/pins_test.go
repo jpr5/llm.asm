@@ -26,6 +26,9 @@ func TestPinsNeverIgnored(t *testing.T) {
 		{"engine-sha256", func(e *Expect, v string) { e.EngineSHA256 = v }},
 		{"server-sha256", func(e *Expect, v string) { e.ServerSHA256 = v }},
 		{"model-sha256", func(e *Expect, v string) { e.ModelSHA256 = v }},
+		{"ple-sha256", func(e *Expect, v string) { e.FileSHA256 = map[string]string{"ple": v} }},
+		{"draft-sha256", func(e *Expect, v string) { e.FileSHA256 = map[string]string{"draft": v} }},
+		{"kev-sha256", func(e *Expect, v string) { e.FileSHA256 = map[string]string{"kev": v} }},
 		{"tls-key", func(e *Expect, v string) { e.TLSKey = v }},
 	}
 	fake := newFakeTDX()

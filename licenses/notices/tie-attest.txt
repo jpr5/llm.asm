@@ -1,0 +1,54 @@
+tie-attest, TIE's verifier (server/cmd/tie-attest), is built from source
+(make tie-attest); no image and no download carries it. Besides TIE's own code
+and the Go standard library it links these modules. None has a NOTICE file.
+
+  Apache-2.0 (the text in Apache-2.0.txt):
+    github.com/google/go-tpm                Copyright (c) 2018, Google LLC
+    github.com/google/go-sev-guest          Copyright 2022 Google LLC
+    github.com/google/go-configfs-tsm       Copyright 2023 Google LLC
+    github.com/google/go-tdx-guest          Google LLC
+    github.com/google/logger                Copyright 2016 Google Inc.
+    github.com/russellhaering/goxmldsig     Russell Haering and contributors
+    github.com/jonboulle/clockwork          Jonathan Boulle and contributors
+    github.com/spf13/afero                  Steve Francia and contributors
+
+  BSD-3-Clause (the text in BSD-3-Clause-Go.txt):
+    golang.org/x/crypto, x/sys, x/text      Copyright 2009 The Go Authors
+    google.golang.org/protobuf              Copyright (c) 2018 The Go Authors
+    github.com/google/uuid                  Copyright (c) 2009,2014 Google Inc.
+
+  MIT (the text in MIT-llm.asm.txt):
+    github.com/fxamacker/cbor               Copyright (c) 2019-present Faye Amacker
+    github.com/x448/float16                 Copyright (c) 2019 Montgomery Edwards448 and Faye Amacker
+    go.uber.org/multierr                    Copyright (c) 2017-2021 Uber Technologies, Inc.
+    github.com/foxboron/go-uefi             Copyright (c) 2020 Morten Linderud
+
+  MPL-2.0 (https://www.mozilla.org/MPL/2.0/):
+    github.com/veraison/go-cose             unchanged; its source is at that address
+
+  BSD-2-Clause (the text below):
+    github.com/beevik/etree                 Copyright 2015-2024 Brett Vickers. All rights reserved.
+    github.com/pkg/errors                   Copyright (c) 2015, Dave Cheney. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+   1. Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+
+   2. Redistributions in binary form must reproduce the above copyright
+      notice, this list of conditions and the following disclaimer in the
+      documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY COPYRIGHT HOLDER ``AS IS'' AND ANY
+EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL COPYRIGHT HOLDER OR
+CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
+OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

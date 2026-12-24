@@ -1388,6 +1388,7 @@ line, none of which is fixed yet.
 | ARM64 engine, bare-metal platform, server | MIT | `COPYRIGHT_NOTICE`, to be decided | - |
 | Go runtime and standard library in `/server` | BSD-3-Clause | "Copyright 2009 The Go Authors." | `LICENSE` of the Go distribution |
 | go-tpm, go-sev-guest, go-configfs-tsm, google/logger (Apache-2.0); google/uuid, golang.org/x/sys, x/crypto, google.golang.org/protobuf (BSD-3-Clause); go.uber.org/multierr (MIT) in `/server`, images built with `--attest` only | Apache-2.0; BSD-3-Clause; MIT | "Copyright (c) 2018, Google LLC"; "Copyright 2022 Google LLC"; "Copyright 2023 Google LLC"; "Copyright 2016 Google Inc."; "Copyright (c) 2009,2014 Google Inc."; "Copyright 2009 The Go Authors."; "Copyright (c) 2017-2021 Uber Technologies, Inc." | `LICENSE` of each module |
+| goxmldsig, clockwork (Apache-2.0); etree (BSD-2-Clause) and the other modules in `tie-attest`, which is built from source and in no image | Apache-2.0; BSD-2-Clause; others | [`licenses/notices/tie-attest.txt`](../licenses/notices/tie-attest.txt) | `LICENSE` of each module |
 | Qwen3-0.6B, 1.7B, 4B | Apache-2.0 | "Copyright 2024 Alibaba Cloud"; no NOTICE file | `LICENSE` of each Hugging Face repository |
 | Qwen3.5-2B, Qwen3.5-0.8B-Base, Qwen3.5-4B-Base | Apache-2.0 | "Copyright 2026 Alibaba Cloud"; no NOTICE file | `LICENSE` of each Hugging Face repository |
 | Unsloth GGUF conversions | card: `license: apache-2.0`, linking to Qwen's LICENSE | none stated | the cards of `unsloth/Qwen3-1.7B-GGUF` and `unsloth/Qwen3.5-2B-GGUF` |

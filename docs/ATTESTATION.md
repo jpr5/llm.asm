@@ -237,7 +237,7 @@ against; it holds for one start of the server, so save it after each.
 | REPORT_DATA (`sev-snp`) | the first 32 bytes are SHA-256(nonce), so the report was made for this request; the last 32 are the events replayed from zero |
 | the measurements | the events, replayed from the recorded base value (Azure) or from zero (`sev-snp`, where a base other than zero fails), give the quoted PCR 15 or REPORT_DATA's measurement value; the PCR is one of 8 to 15, which software cannot reset; names in the fixed order |
 | the TLS key | over https: the `tls` event equals SHA-256 of the SubjectPublicKeyInfo of the certificate this connection was made with (every connection of the run must present the same key); over plain HTTP, a warning that nothing ties the connection to the server |
-| what runs | the measured manifest is byte for byte the one given (`--manifest`; default the served one, which checks only consistency, and a warning says so); the measured model sha256 is the manifest's, and with a manifest that names no model (an image that fetches it at start) `--model-sha256` is needed, or the check fails; the measured engine is the one the manifest's reference answer was recorded with, if that is an engine for this machine: a confidential VM is x86-64 whatever `arch` in the evidence says, and on `nitrotpm` `arch` is only the server's word; a warning says when the engine was not compared; `--engine-sha256`, `--server-sha256`, `--model-sha256`, `--pcr N=HEX` pin more |
+| what runs | the measured manifest is byte for byte the one given (`--manifest`; default the served one, which checks only consistency, and a warning says so); the measured model sha256 is the manifest's, and with a manifest that names no model (an image that fetches it at start) `--model-sha256` is needed, or the check fails; the same for a Qwen4 model's second file, the PLE table, with `--ple-sha256`; `scripts/tie verify` also takes the files themselves (`--model FILE`, `--ple FILE`); a draft model and a Kev head are compared only when given (`--draft-sha256`, `--kev-sha256`), and a warning says so otherwise; the measured engine is the one the manifest's reference answer was recorded with, if that is an engine for this machine: a confidential VM is x86-64 whatever `arch` in the evidence says, and on `nitrotpm` `arch` is only the server's word; a warning says when the engine was not compared; `--engine-sha256`, `--server-sha256`, `--model-sha256`, `--pcr N=HEX` pin more |
 
 Informational lines: the Azure AK certificate's issuer (Azure's vTPM CA;
 the chain to Microsoft's root is not checked), the VM configuration the
@@ -402,6 +402,8 @@ The verifier uses:
 | [go-tdx-guest](https://github.com/google/go-tdx-guest) `abi`, `verify` (Google, Apache-2.0) | verifier only: parsing the TD quote, checking its signatures and certificates against Intel's root embedded in it, and Intel's collateral. Its latest tag (v0.3.1, 2024) lacks fixes to the TCB check, so a commit of December 21, 2026 is pinned. It brings go-cose (MPL-2.0), cbor and float16 (MIT) for a quote format TIE does not use |
 | [go-configfs-tsm](https://github.com/google/go-configfs-tsm) `report` (Google, Apache-2.0) | the server's requests for TD quotes |
 | [fxamacker/cbor](https://github.com/fxamacker/cbor) (MIT) | reading and writing CBOR for `nitrotpm`, on both sides; the document's signature is checked with crypto/ecdsa and crypto/sha512, its certificates with crypto/x509 |
+| [goxmldsig](https://github.com/russellhaering/goxmldsig) v1.6.1 (Apache-2.0), [etree](https://github.com/beevik/etree) v1.8.1 (BSD-2-Clause) | verifier only: NVIDIA's reference files are signed XML. etree reads it and goxmldsig puts it into canonical form. Neither decides whether a signature is good: crypto/ecdsa does, over one fixed form of signature, and the values are then read from the bytes that were hashed, not from the file. Both are the versions after their last published advisories (goxmldsig's signature bypass, CVE-2026-33487, among them) |
+| golang.org/x/crypto `ocsp` (BSD-3-Clause) | verifier only: NVIDIA's revocation answers |
 | [go-tpm-tools](https://github.com/google/go-tpm-tools) `simulator` (tests only) | the TCG reference TPM (Microsoft's ms-tpm-20-ref, C, cgo) for `make test-attest` |
 | go-sev-guest `testing` (tests only) | a test-only AMD signer (ARK, ASK, ASVK, VCEK, VLEK) that signs SNP reports for any REPORT_DATA |
 
@@ -819,11 +821,23 @@ PEM), or the list NVIDIA's own tools write.
 | the report is for this nonce | the request in the signed bytes carries it |
 | the firmware | the report's firmware digest is one the key's certificate names |
 
-What it does **not** show, and says in its output:
+**With what NVIDIA publishes**, three more checks. `--fetch-certs` gets it from
+NVIDIA, for `tie-attest gpu`, `verify` and `offline` alike (and `tie verify`). Without it nothing goes over the
+network, and two warnings say what was not compared.
 
-- That the measurements are good. They are printed, not compared with the values
-  NVIDIA publishes, so tampered or outdated GPU firmware would pass.
-- That the certificates are still valid with NVIDIA (revocation).
+| check | how |
+|---|---|
+| the firmware is NVIDIA's, and not an old one | NVIDIA publishes a file of reference values for each driver and each VBIOS. Both have to be there, name this driver, VBIOS and chip, and be signed by NVIDIA (ECDSA P-384 over the canonical XML; the root is built in). Every value that they give has to be the report's. They do not give all: on our RTX PRO 6000 41 of 64 |
+| its security version | where the files ask for a least one, the report's is not below it |
+| nothing is revoked | NVIDIA's signed answer (OCSP) for each certificate of the GPU and of the two files. Not for the roots, and not for the certificate that the GPU makes for its signing key at each start, which NVIDIA does not know |
+
+NVIDIA's answers on revocation hold for a day. `verify --save DIR` keeps all of it in `nvidia.json` beside the
+evidence, `tie-attest gpu --fetch-certs --save FILE` in a file of its own. So one machine with a network can get it, and another
+without can check: with `--nvidia-collateral FILE`, or with the file beside saved evidence, and after that day with `--at`.
+NVIDIA sees which driver and VBIOS you ask about, and the serial numbers of the GPU's certificates.
+
+What the check does **not** show, and says in its output:
+
 - That confidential mode is on.
 - Which machine the GPU is in, or that it computed any answer.
 
@@ -851,6 +865,10 @@ which is refused), with a made-up GPU inside recorded evidence, and on a real ca
   known to say so.
 - The engine for a card in confidential mode is in no release yet, so a released server answers there from the
   CPU. The engine ran on December 23, 2026 ([GPU-CC.md](GPU-CC.md#the-engine-on-a-card)).
+
+- The three checks with NVIDIA's files: in software with files, certificates and answers of the test's own, one change at a
+  time (`server/internal/nvrim`), and on a driver file that NVIDIA signed. Live on December 23, 2026: that card's recorded report, and
+  the evidence that our system image gave on a G4 the same day, passed.
 
 ## Limits and unknowns
 

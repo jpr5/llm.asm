@@ -11,6 +11,14 @@
 bits 64
 default rel
 
+; An image that attests: the confidential VM image (attest.asm), or with NitroTPM on
+; AWS (nitro.asm)
+%ifdef BM_CVM
+%define BM_ATTEST
+%elifdef BM_NITRO
+%define BM_ATTEST
+%endif
+
 ; KPUTS "text": print a literal on the console (after ExitBootServices).
 ; Clobbers what kputs clobbers (caller-saved registers).
 %macro  KPUTS 1+

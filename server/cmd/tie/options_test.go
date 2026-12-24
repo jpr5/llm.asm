@@ -124,6 +124,9 @@ func TestTieOptionsNeverDropped(t *testing.T) {
 	model := filepath.Join(t.TempDir(), "model")
 	os.WriteFile(model, []byte("not the model"), 0o644)
 	rec := []string{"--receipt", testdata + "aws-snp-receipt-answer.json", "--evidence", testdata + "aws-snp-receipt-evidence.json"}
+	nitro := []string{"--receipt", testdata + "nitrotpm-bm-capital-answer.json", "--evidence", testdata + "nitrotpm-bm-capital-evidence.json",
+		"--request", testdata + "nitrotpm-bm-capital-request.json", "--manifest", testdata + "nitrotpm-bm-BUILD.JSON", "--attest-platform", "nitrotpm"}
+	nitro = nitro[:len(nitro):len(nitro)]
 	for _, c := range []struct {
 		args []string
 		code int
@@ -141,6 +144,12 @@ func TestTieOptionsNeverDropped(t *testing.T) {
 		{append(rec, "--at", "2026-12-23", "--ple", model), 1, "FAIL measured PLE table (there is none) is the expected one"},
 		{append(rec, "--at", "2026-12-23", "--draft-sha256", strings.Repeat("5a", 32)), 1, "FAIL measured draft model (there is none)"},
 		{append(rec, "--at", "2026-12-23", "--kev-sha256", strings.Repeat("5a", 32)), 1, "FAIL measured Kev head (there is none)"},
+		{append(nitro, "--image-digest", "b084e3506fbeace36311f2205069a4f1f1388bf1606fc57ca616252d7e44764c58af285c7dfafeb7246085d6ca4e62a3",
+			"--config", testdata+"nitrotpm-bm-LLM.CFG"), 0, "\nverified\n"},
+		{append(nitro, "--image-digest", strings.Repeat("5a", 48)), 1, "FAIL boot image is the expected"},
+		{append(nitro, "--config", testdata+"gcp-bm-LLM.CFG"), 1, "FAIL measured LLM.CFG is the expected one"},
+		{append(nitro, "--efi", model), 2, model},
+		{append(nitro[:2:2], "--evidence", testdata+"nitrotpm-bm-evidence.json", "--attest-platform", "nitrotpm", "--at", "2026-12-23"), 1, "made for a nonce alone"},
 		{append(rec, "--save", "x"), 2, "--save needs --attest URL"},
 		{append(rec, "--insecure-tls"), 2, "--insecure-tls needs --attest URL"},
 		{append(rec, "--attest", "http://x"), 2, "--evidence needs --receipt FILE"},
@@ -276,5 +285,85 @@ func TestPrintable(t *testing.T) {
 	}
 	if s := `an "ordinary" line, with … and é`; printable(s) != s {
 		t.Errorf("%q", printable(s))
+	}
+}
+
+// --expect stands for three options: each is compared, and nothing is given twice.
+func TestExpectFile(t *testing.T) {
+	read := func(name string) string {
+		b, err := os.ReadFile(testdata + "nitrotpm-bm-" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	right := verify.ImageExpect{ImageDigest: "b084e3506fbeace36311f2205069a4f1f1388bf1606fc57ca616252d7e44764c58af285c7dfafeb7246085d6ca4e62a3",
+		Config: read("LLM.CFG"), Manifest: read("BUILD.JSON")}
+	file := func(change func(*verify.ImageExpect), from, to string) []string {
+		x := right
+		if change != nil {
+			change(&x)
+		}
+		b, err := x.JSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := filepath.Join(t.TempDir(), "expect.json")
+		if err := os.WriteFile(name, []byte(strings.Replace(string(b), from, to, 1)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return []string{"--expect", name}
+	}
+	good := file(nil, "", "")
+	good = good[:2:2]
+	commands := map[string][]string{
+		"tie": {os.Args[0], "offline", "--evidence", testdata + "nitrotpm-bm-evidence.json", "--nonce", nonceOf(t, "nitrotpm-bm"), "--attest-platform", "nitrotpm"},
+		"tie, a receipt": {os.Args[0], "verify", "--receipt", testdata + "nitrotpm-bm-capital-answer.json", "--evidence", testdata + "nitrotpm-bm-capital-evidence.json",
+			"--attest-platform", "nitrotpm"},
+	}
+	if python, err := exec.LookPath("python3"); err == nil {
+		commands["scripts/tie"] = append([]string{python, "../../../scripts/tie"}, commands["tie, a receipt"][1:]...)
+	}
+	for name, cmd := range commands {
+		for _, c := range []struct {
+			args []string
+			code int
+			want string
+		}{
+			{good, 0, "\nverified\n"},
+			{good, 0, "ok   boot image is the expected"},
+			{good, 0, "ok   measured LLM.CFG is the expected one"},
+			{file(func(x *verify.ImageExpect) { x.ImageDigest = strings.Repeat("5a", 48) }, "", ""), 1, "FAIL boot image is the expected"},
+			{file(func(x *verify.ImageExpect) { x.Config += "name=other\n" }, "", ""), 1, "FAIL measured LLM.CFG is the expected one"},
+			{file(func(x *verify.ImageExpect) { x.Manifest += "\n" }, "", ""), 1, "FAIL "},
+			{append(good, "--config", testdata+"nitrotpm-bm-LLM.CFG"), 2, "give --expect or --config, one of them"},
+			{append(good, "--manifest", testdata+"nitrotpm-bm-BUILD.JSON"), 2, "give --expect or --manifest, one of them"},
+			{append(good, "--image-digest", right.ImageDigest), 2, "give --expect or --image-digest, one of them"},
+			{append(good, "--efi", testdata+"nitrotpm-bm-LLM.CFG"), 2, "give --expect or --efi, one of them"},
+			{file(func(x *verify.ImageExpect) { x.Manifest = "" }, "", ""), 2, "config and manifest are both needed"},
+			{file(func(x *verify.ImageExpect) { x.Config = "" }, "", ""), 2, "config and manifest are both needed"},
+			{file(func(x *verify.ImageExpect) { x.ImageDigest = strings.Repeat("5a", 32) }, "", ""), 2, "no SHA-384"},
+			{file(func(x *verify.ImageExpect) { x.Config += "token=x\n" }, "", ""), 2, "sets token="},
+			{file(nil, "image_digest_sha384", "image_digest"), 2, "unknown field"},
+			{file(nil, "}\n", "}{}\n"), 2, "something follows"},
+			{[]string{"--expect", testdata + "none"}, 2, "no such file"},
+			{[]string{"--expect", ""}, 2, "empty"},
+		} {
+			if code, out := runWith(t, cmd[0], append(cmd[1:len(cmd):len(cmd)], c.args...)...); code != c.code || !strings.Contains(out, c.want) {
+				t.Errorf("%s %q: exit %d, want %d and %q:\n%s", name, c.args, code, c.code, c.want, out)
+			}
+		}
+	}
+	model := testdata + "nitrotpm-bm-BUILD.JSON"
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"expect", "--efi", model}, "needs --efi, --config and --manifest"},
+		{[]string{"expect", "--efi", model, "--config", model, "--manifest", model}, model},
+	} {
+		if code, out := runWith(t, os.Args[0], c.args...); code != 2 || !strings.Contains(out, c.want) {
+			t.Errorf("%q: exit %d, want 2 and %q:\n%s", c.args, code, c.want, out)
+		}
 	}
 }

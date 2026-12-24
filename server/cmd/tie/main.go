@@ -144,7 +144,7 @@ type common struct {
 	modelFile, pleFile    string
 	snp, pcrs, platforms  list
 	efis, images          list
-	config                string
+	config, expectFile    string
 	noPlatform, fetch     bool
 	jsonOut               bool
 	nvidia                string
@@ -170,6 +170,7 @@ func (c *common) flags(fs *flag.FlagSet) {
 	fs.Var(&c.efis, "efi", "bare metal: the BOOTX64.EFI expected in PCR 4 or, on Google Cloud's TDX, RTMR1 (repeatable)")
 	fs.Var(&c.images, "image-digest", "bare metal: accepted Authenticode digest of BOOTX64.EFI, hex: SHA-256 (PCR 4) or SHA-384 (RTMR1) (repeatable)")
 	oneVar(fs, &c.config, "config", "bare metal: the expected LLM.CFG")
+	oneVar(fs, &c.expectFile, "expect", "bare metal: the boot image, the LLM.CFG and the build manifest expected, in one file (tie expect writes it), in place of --efi, --image-digest, --config and --manifest")
 	nvidiaFlag(fs, &c.nvidia)
 	c.tdx.flags(fs)
 }
@@ -200,6 +201,36 @@ func (c *common) expect(nonce []byte) (verify.Expect, error) {
 		}
 		e.Manifest = b
 	}
+	config := func(name string, b []byte) error {
+		if err := verify.CheckBareMetalConfig(b); err != nil {
+			return fmt.Errorf("--%s: %v", name, err)
+		}
+		s := sha256.Sum256(b)
+		e.ConfigSHA256 = hex.EncodeToString(s[:])
+		return nil
+	}
+	if c.expectFile != "" {
+		for _, o := range []struct {
+			name string
+			set  bool
+		}{{"efi", len(c.efis) > 0}, {"image-digest", len(c.images) > 0}, {"config", c.config != ""}, {"manifest", c.manifest != ""}} {
+			if o.set {
+				return e, fmt.Errorf("give --expect or --%s, one of them: the file has that in it", o.name)
+			}
+		}
+		b, err := os.ReadFile(c.expectFile)
+		if err != nil {
+			return e, err
+		}
+		x, err := verify.ParseImageExpect(b)
+		if err != nil {
+			return e, fmt.Errorf("--expect %s: %v", c.expectFile, err)
+		}
+		e.ImageDigests, e.Manifest = []string{x.ImageDigest}, []byte(x.Manifest)
+		if err := config("expect", []byte(x.Config)); err != nil {
+			return e, err
+		}
+	}
 	for _, p := range c.platforms {
 		if !slices.Contains(attest.Platforms, p) {
 			return e, fmt.Errorf("--attest-platform %q: one of %s", p, strings.Join(attest.Platforms, ", "))
@@ -223,17 +254,46 @@ func (c *common) expect(nonce []byte) (verify.Expect, error) {
 		if err != nil {
 			return e, err
 		}
-		if err := verify.CheckBareMetalConfig(b); err != nil {
-			return e, fmt.Errorf("--config %s: %v", c.config, err)
+		if err := config("config", b); err != nil {
+			return e, err
 		}
-		s := sha256.Sum256(b)
-		e.ConfigSHA256 = hex.EncodeToString(s[:])
 	}
 	var err error
 	if e.PCRs, err = pins("pcr", c.pcrs); err != nil {
 		return e, err
 	}
 	return e, nil
+}
+
+// cmdExpect prints the file that --expect takes (scripts/gpu/image.sh keeps it beside the image).
+func cmdExpect(args []string) (bool, error) {
+	fs := flag.NewFlagSet("expect", flag.ExitOnError)
+	efi := oneOf(fs, "efi", "the image's BOOTX64.EFI")
+	config := oneOf(fs, "config", "its LLM.CFG")
+	manifest := oneOf(fs, "manifest", "its BUILD.JSON")
+	if err := parse(fs, args); err != nil {
+		return false, err
+	}
+	if *efi == "" || *config == "" || *manifest == "" {
+		return false, errors.New("expect needs --efi, --config and --manifest: the files that are in the image")
+	}
+	cb, err := os.ReadFile(*config)
+	if err != nil {
+		return false, err
+	}
+	mb, err := os.ReadFile(*manifest)
+	if err != nil {
+		return false, err
+	}
+	e, err := verify.NewImageExpect(*efi, cb, mb)
+	if err != nil {
+		return false, err
+	}
+	b, err := e.JSON()
+	if err == nil {
+		_, err = os.Stdout.Write(b)
+	}
+	return err == nil, err
 }
 
 func fileSHA256(name string) (string, error) {
@@ -264,6 +324,7 @@ func usage() {
 
   tie verify --attest URL           check any TIE server
   tie verify --receipt FILE --evidence DIR    check a saved answer, without a network
+  tie expect --efi FILE --config FILE --manifest FILE    what a no-OS image has to prove, for --expect
   tie offline, tie gpu              check saved evidence, or a GPU's report, on its own
 
 start and stop take --dry-run: they show the commands and change nothing in the cloud.
@@ -296,6 +357,8 @@ func main() {
 		}
 	case "offline":
 		ok, err = cmdOffline(os.Args[2:])
+	case "expect":
+		ok, err = cmdExpect(os.Args[2:])
 	case "gpu":
 		ok, err = cmdGPU(os.Args[2:])
 	default:

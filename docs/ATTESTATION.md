@@ -424,6 +424,7 @@ Confidential VMs are x86-64 only on all three clouds.
 | Azure | TDX: DCesv6/ECesv6 | yes: the paravisor hosts it and the TD quote names its attestation key | `azure-tdx`: vTPM quote + HCL report + TD quote | **built and run** (DC4es_v6 and DC2es_v6, westus; [below](#azure)); ECesv6 not tried |
 | Google | TDX: C3 and C4 Confidential VMs | no | `tdx`: TD quote with the measurements in REPORT_DATA | **built and run** (c3-standard-4, us-central1-a; [Intel TDX](#intel-tdx)); C4 not tried |
 | AWS | none: Graviton, not a confidential VM | no: NitroTPM is the Nitro hypervisor's | `nitrotpm`: a document signed by AWS over the PCRs and the nonce | **built and run** (c7g.large, us-east-2; [below](#aws-graviton-nitrotpm)) |
+| AWS | none: g5, g6 and g6e with an NVIDIA GPU, not confidential VMs | no: NitroTPM | `nitrotpm`, from the no-OS GPU image | built and run (g6.xlarge, us-west-2; [below](#on-awss-gpu-instances)); g5 and g6e not tried |
 | Google | SEV without SNP, with an RTX PRO 6000: g4-standard-48 | no: Google's virtual TPM | `google-vtpm`: vTPM quote with Google's certificate, the boot log, the GPU's report | verified, with a signed receipt ([below](#google-cloud-with-an-nvidia-gpu)) |
 
 Why the report and not the vTPM on AWS and Google: a quote from a vTPM the
@@ -1024,7 +1025,7 @@ B = SHA-256( "TIE receipt v1" 0x00 | SHA-256(nonce) | SHA-256(receipt) )
 ```
 
 - **Where B goes.** In the place of SHA-256(nonce): on Azure into the vTPM's quote, on
-  Google Cloud's TDX into the first half of REPORT_DATA. On Azure the HCL report's user data
+  Google Cloud's TDX into the first half of REPORT_DATA, on AWS into the document's nonce. On Azure the HCL report's user data
   stays SHA-256(nonce). The evidence says `"receipt":"HEX"` behind the nonce.
 - **Only for its own.** The image keeps the SHA-256 of the last 1,024 receipts it
   wrote since it started, and asks the hardware for nothing else: any other is a 404,
@@ -1037,6 +1038,55 @@ B = SHA-256( "TIE receipt v1" 0x00 | SHA-256(nonce) | SHA-256(receipt) )
 - **It gives no secrecy.** The answer still travels in clear text.
 
 How to use it: [RECEIPTS.md](RECEIPTS.md#receipts-of-the-no-os-image).
+
+### On AWS's GPU instances
+
+The no-OS GPU image ([gpu/README.md](../gpu/README.md#the-bare-metal-gpu-image-bm_gpu)) attests with NitroTPM on EC2's g5
+(A10G), g6 (L4) and g6e (L40S).  It ran on a g6.xlarge ([Tested](#tested)); not yet on the A10G and the L40S.  Only our own code and
+NVIDIA's firmware start there: no operating system and no NVIDIA driver (`x86/baremetal/platform/nitro.asm`).
+
+**What it shows.**  AWS vouches that the instance started this image, with this model, these settings and this GPU firmware.  With a receipt, that it gave
+this answer to this request.
+
+**What it does not show:**
+
+- **Nothing about the GPU.**  These cards have no confidential mode on AWS and sign nothing.  Nobody vouches that the card is genuine.
+- **Nothing is hidden from AWS.**  The instance's memory and the GPU's are not encrypted against it.
+- **Nothing is secret on the way.**  The image has no TLS, so anybody between you and it can read the chat.  Changing an answer shows, with a
+  receipt.
+- The user data and its token are not measured, as [above](#the-bare-metal-image).  A `token=` in `LLM.CFG` is, so somebody who has your evidence
+  could try out a weak one.  Give the token in the user data.
+
+It is the weaker claim of [NitroTPM](#aws-graviton-nitrotpm), so `tie verify` takes it only with `--attest-platform nitrotpm`.
+
+| in the document | what it is | the check |
+|---|---|---|
+| PCR 4 | the programs that the firmware started, by Authenticode SHA-384 | the event log replays to it, and everything that ran is the `BOOTX64.EFI` given (`--efi`, or `--image-digest` with the SHA-384) |
+| PCR 15 | `LLM.CFG`, the build manifest, the model and `GSP.DAT`, in this order, from zero | the events served replay to it; the manifest, the model and the GPU firmware are compared with `--manifest`, the settings with `--config` |
+| PCR 2 | drivers that the firmware loaded before the image | shown; pin it with `--pcr 2=HEX` |
+| nonce | SHA-256(nonce), or B [for a receipt](#evidence-for-a-receipt) | compared; never your own bytes |
+
+- **Measured from memory.**  The image hashes the bytes that it then uses.  PCR 15 becomes SHA-384(PCR || SHA-384(the file's SHA-256)), the
+  rule of the [server](#aws-graviton-nitrotpm).
+- **The AMI needs a TPM**: `register-image` with `--tpm-support v2.0`.  It can't be added to an AMI that exists.  Without it, and
+  outside AWS, the image measures nothing, and `/v1/attestation` is a 404.
+- **Receipts need exact mode**: `TIE_EXACT=1` in the user data.
+- **A request for evidence holds up the others** while NitroTPM answers, 0.08 s on the g6.xlarge.
+- **The document names your instance** (`module_id`), and AWS's signature covers that.  Whoever gets the evidence can read it.
+
+```bash
+scripts/tie verify --attest http://HOST:8080 --token "$TOKEN" --attest-platform nitrotpm \
+    --efi BOOTX64.EFI --config LLM.CFG --manifest BUILD.JSON [--receipt answer.json --request request.json]
+```
+
+**One file instead of three.**  A build writes `IMAGE.img.expect.json` beside the image: the boot file's Authenticode SHA-384, `LLM.CFG` and
+`BUILD.JSON`.  `--expect IMAGE.img.expect.json` compares all three, just as `--efi`, `--config` and `--manifest` do, and can't be given together with them.
+Take the file from whoever built the image, not from the server you check.  `tie expect --efi BOOTX64.EFI --config LLM.CFG --manifest BUILD.JSON`
+prints one for the files of an image.  There is none for an image with its token in `LLM.CFG`.
+
+**Tested** with `make test-baremetal-nitro-x86`: the platform of the GPU image with a test engine in place of the GPU's, a software TPM that answers
+AWS's command, and a test root in place of AWS's.  Evidence and receipts pass.  A changed image, model, GPU firmware or `LLM.CFG` starts and
+serves, and fails exactly its own check.  What ran on AWS is [below](#tested).
 
 ### On Google Cloud's Intel TDX
 
@@ -1114,6 +1164,12 @@ them with the quote:
   and event log that Google publishes with go-tdx-guest. `make
   test-baremetal-tdx-x86` boots the image under QEMU with stand-ins and holds what
   it serves to the same checks.
+- The no-OS GPU image on a g6.xlarge (L4) with NitroTPM, us-west-2, December 23, 2026
+  (`TestCloudNitroTPMBareMetal`, recordings `testdata/nitrotpm-bm*`): Qwen3-0.6B Q4_K_M in exact mode, serving
+  17 seconds after the instance was asked for. `tie verify` on a Mac passed with the boot file, `LLM.CFG`, the manifest, the
+  model and the GPU firmware given. Five answers were the ones recorded from the CPU engine, and each receipt got
+  evidence that passed. Refused: another boot file, another model, no `--attest-platform`, no token, and from the saved
+  files a changed answer, another request, and evidence for a nonce alone. A changed image was not started on AWS.
 - The bare-metal image on a c3-standard-4 with Intel TDX, us-central1-a, December 23,
   2026 (`TestCloudTDXBareMetal`, recordings `testdata/gcp-bm*`): every check passed,
   Intel's collateral included. One bit of the model changed, one line of `LLM.CFG`, and

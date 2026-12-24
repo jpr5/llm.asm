@@ -333,7 +333,7 @@ func verifyMachine(ev *attest.Evidence, exp Expect) *Result {
 		// measured by the firmware into a PCR that is zero at boot: no
 		// base to take on trust
 		r.add(err == nil && bytes.Equal(base, make([]byte, sha256.Size)), "measurements start from zero")
-		r.add(attest.CheckBareMetalEventNames(ev.Events) == nil, "events: %s", eventNames(ev.Events))
+		r.add(attest.CheckEventsAre(ev.Events, attest.BareMetalEvents) == nil, "events: %s", eventNames(ev.Events))
 	} else {
 		r.add(ev.PCR >= 8 && ev.PCR <= 15, "PCR %d is one software cannot reset", ev.PCR)
 		r.add(err == nil && len(base) == sha256.Size, "PCR %d base value given", ev.PCR)
@@ -532,8 +532,12 @@ func errSuffix(err error) string {
 
 func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 	events := map[string]attest.Event{}
+	nothing := sha256.Sum256(nil)
 	for _, e := range ev.Events {
 		events[e.Name] = e
+		if e.Absent && !strings.EqualFold(e.SHA256, hex.EncodeToString(nothing[:])) {
+			r.add(false, "measured %s is said to be absent, but %s is the SHA-256 of something", e.Name, short(e.SHA256)) // nobody signs the word
+		}
 	}
 	man, src := exp.Manifest, "the given manifest"
 	if man == nil {
@@ -557,6 +561,11 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 					SHA256 string `json:"sha256"`
 				} `json:"ple"`
 			} `json:"model"`
+			GPU struct {
+				Firmware struct {
+					SHA256 string `json:"sha256"`
+				} `json:"firmware"`
+			} `json:"gpu"`
 			Reference struct {
 				Platform     string `json:"platform"`
 				EngineSHA256 string `json:"engine_sha256"`
@@ -573,6 +582,11 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 				r.add(has && ple.SHA256 == m.Model.PLE.SHA256, "measured PLE table %s is the manifest's %s", orNone(ple.SHA256), short(m.Model.PLE.SHA256))
 			} else if has && exp.FileSHA256["ple"] == "" {
 				r.add(false, "the build manifest names no PLE table: the measured one, %s, is compared with nothing (--ple-sha256)", ple.SHA256)
+			}
+			if fw, has := events["firmware"]; has && m.GPU.Firmware.SHA256 != "" {
+				r.add(fw.SHA256 == m.GPU.Firmware.SHA256, "measured GPU firmware %s is the manifest's %s", short(fw.SHA256), short(m.GPU.Firmware.SHA256))
+			} else if has && !fw.Absent {
+				r.add(false, "the build manifest names no GPU firmware: the measured one, %s, is compared with nothing", fw.SHA256)
 			}
 			if ev.Kind != attest.KindBareMetal && exp.EngineSHA256 == "" {
 				if arch, sure := machine(ev); m.Reference.EngineSHA256 == "" {
@@ -600,6 +614,9 @@ func verifyExpectations(r *Result, ev *attest.Evidence, exp Expect) {
 		} else if has && (f.name != "ple" || man == nil) {
 			r.note("warn", "measured %s %s NOT compared with anything (--%s-sha256)", f.what, short(e.SHA256), f.name)
 		}
+	}
+	if fw, has := events["firmware"]; has && !fw.Absent && man == nil {
+		r.note("warn", "measured GPU firmware %s NOT compared with anything (--manifest)", short(fw.SHA256))
 	}
 	if exp.EngineSHA256 != "" {
 		r.add(strings.EqualFold(events["engine"].SHA256, exp.EngineSHA256), "measured engine is the expected one")

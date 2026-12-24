@@ -3723,6 +3723,23 @@ test-nic-attack-x86: $(BMX_BUILD)/virtio_attack $(BMX_BUILD)/nic_pick
 	$(BMX_MOCK_RUN) $(BMX_BUILD)/virtio_attack
 	$(BMX_MOCK_RUN) $(BMX_BUILD)/nic_pick
 
+# Hostile bodies for /v1/embeddings and /v1/rerank (x86/baremetal/tests/vec_attack.c, a
+# Linux program around the images' own objects): lists longer than they were counted,
+# answers longer than their buffer, and random ones
+VEC_ATTACK_N ?= 200000
+A64_CC       ?= $(if $(filter aarch64 arm64,$(HOST_ARCH)),cc,aarch64-linux-gnu-gcc)
+VEC_ATTACK_LD = -O1 -Wall -Wextra -static -no-pie -Wl,-z,muldefs,-z,noexecstack,--unresolved-symbols=ignore-all
+vec_attack_objs = $(addprefix $(1)/platform/,$(addsuffix .o,vec api http fmt util))
+$(BMX_BUILD)/vec_attack: $(BMX_DIR)/tests/vec_attack.c $(call vec_attack_objs,$(BMX_BUILD))
+	$(BMX_CC) $(VEC_ATTACK_LD) $^ -o $@
+$(BM_BUILD)/vec_attack: $(BMX_DIR)/tests/vec_attack.c $(call vec_attack_objs,$(BM_BUILD))
+	$(A64_CC) $(VEC_ATTACK_LD) $^ -o $@
+.PHONY: test-vec-attack-x86 test-vec-attack-a64
+test-vec-attack-x86: $(BMX_BUILD)/vec_attack
+	$(BMX_MOCK_RUN) $(BMX_BUILD)/vec_attack $(VEC_ATTACK_N)
+test-vec-attack-a64: $(BM_BUILD)/vec_attack
+	$(A64_RUN) $(BM_BUILD)/vec_attack $(VEC_ATTACK_N)
+
 # fmt.asm against the Go server, as test-fmt-a64 (the same cases)
 $(BMX_BUILD)/fmt_drv.o: $(BMX_DIR)/tests/fmt_drv.asm
 	@mkdir -p $(dir $@)

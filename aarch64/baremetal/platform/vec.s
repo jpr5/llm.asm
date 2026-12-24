@@ -655,7 +655,9 @@ emb_inputs:
         bl      m_n
         MS      " items; at most 2048"
         b       .Lei_fail
-5:      WS
+5:      cmp     x25, #VIN_MAX                   // what was counted is not what is read: malformed
+        b.hs    .Lei_json
+        WS
         ldrb    w9, [x26]
         cmp     w9, #'"'
         b.ne    6f
@@ -677,6 +679,10 @@ emb_inputs:
         ldrb    w9, [x26], #1
         cmp     w9, #','
         b.eq    5b
+        cmp     w9, #']'                        // the list ends where js_raw found its end
+        b.ne    .Lei_json
+        cmp     x26, x27
+        b.ne    .Lei_json
         b       .Lei_done
 .Lei_elem:
         mov     x0, x25
@@ -891,8 +897,13 @@ rr_docs:
 3:      cmp     w9, #'{'
         b.ne    .Lrd_shape
         bl      doc_text                        // x0 = text or 0, x1 = length
-        cbz     x0, .Lrd_shape
-5:      cbz     x1, .Lrd_empty
+        cbnz    x0, 5f
+        cmn     x1, #1
+        b.eq    .Lrd_badjson
+        b       .Lrd_shape
+5:      cmp     x25, #DOC_MAX                   // what was counted is not what is read: malformed
+        b.hs    .Lrd_badjson
+        cbz     x1, .Lrd_empty
         stp     x0, x1, [x24]
         str     xzr, [x24, #16]
         add     x24, x24, #VIN_SZ
@@ -901,6 +912,10 @@ rr_docs:
         ldrb    w9, [x26], #1
         cmp     w9, #','
         b.eq    2b
+        cmp     w9, #']'                        // the list ends where js_raw found its end
+        b.ne    .Lrd_badjson
+        cmp     x26, x27
+        b.ne    .Lrd_badjson
         str     x25, [x22, #V_N]
         mov     x0, #0
         b       .Lrd_ret
@@ -944,7 +959,9 @@ rr_docs:
         ret
 
 // doc_text: the cursor on '{' -> x0 = the string of its last "text" key (0
-// if none, null, or not a string), x1 = its length; the cursor past '}'
+// if none, null, or not a string), x1 = its length; the cursor past '}'.
+// x0 = 0, x1 = -1: malformed (js_raw, which has passed over it, looks at
+// quotes and brackets only)
 doc_text:
         stp     x29, x30, [sp, #-48]!
         mov     x29, sp
@@ -959,14 +976,19 @@ doc_text:
         b.eq    8f
 1:      WS
         bl      js_str
-        cbz     x0, 9f
+        cbz     x0, .Ldt_mal
         mov     x20, x0
         mov     x21, x1
         WS
-        ldrb    w9, [x26], #1                   // ':'
+        cmp     x26, x27
+        b.hs    .Ldt_mal
+        ldrb    w9, [x26], #1
+        cmp     w9, #':'
+        b.ne    .Ldt_mal
         WS
         KEY     "text", 3f
         bl      js_skip
+        cbnz    x0, .Ldt_mal
         b       5f
 3:      bl      js_null
         cbz     x0, 4f
@@ -978,16 +1000,25 @@ doc_text:
         cmp     w9, #'"'
         b.ne    7f                              // not a string: the whole object fails
         bl      js_str
+        cbz     x0, .Ldt_mal
         cmn     x22, #1
         b.eq    5f
         mov     x22, x0
         mov     x23, x1
 5:      WS
+        cmp     x26, x27
+        b.hs    .Ldt_mal
         ldrb    w9, [x26], #1
         cmp     w9, #','
         b.eq    1b
+        cmp     w9, #'}'
+        b.eq    9f
+.Ldt_mal:
+        mov     x22, #0
+        mov     x23, #-1
         b       9f
 7:      bl      js_skip
+        cbnz    x0, .Ldt_mal
         mov     x22, #-1                        // poisoned
         b       5b
 8:      add     x26, x26, #1
@@ -1774,6 +1805,14 @@ vec_finalize:
         mov     x10, #VIN_SZ
         madd    x9, x27, x10, x9
         ldp     x0, x1, [x9]
+        bl      json_room                       // as a JSON string it can be six times as long
+        LDG     x10, g_ob
+        LDG     x11, g_resp
+        add     x9, x9, x10
+        sub     x9, x9, x11
+        ldr     x10, =OUT_LIMIT
+        cmp     x9, x10
+        b.hi    .Lvf_big
         bl      ob_json
         mov     w0, #'}'
         bl      ob_c
@@ -1789,6 +1828,12 @@ vec_finalize:
         mov     x2, #0
         bl      http_reply
         b       .Lvf_ret
+.Lvf_big:
+        mov     w0, #413
+        ADRL    x1, s_t_invalid
+        ADRL    x2, s_too_large
+        mov     x3, #0
+        ADRL    x4, s_m_too_large
 .Lvf_fail_regs:
         bl      vec_fail
 .Lvf_ret:
@@ -1800,6 +1845,38 @@ vec_finalize:
         ldp     x29, x30, [sp], #112
         ret
         .size vec_finalize, . - vec_finalize
+
+// json_room(x0 = bytes, x1 = length) -> x9 = at least the bytes that ob_json
+// makes of them (six for a control character and < > &, two for a quote, a
+// backslash and each byte of U+2028). Leaf; x0, x1 as they were; x10-x12.
+json_room:
+        mov     x9, #2
+        mov     x10, #0
+1:      cmp     x10, x1
+        b.hs    9f
+        ldrb    w11, [x0, x10]
+        add     x10, x10, #1
+        mov     x12, #6
+        cmp     w11, #0x20
+        b.lo    2f
+        cmp     w11, #'&'
+        b.eq    2f
+        cmp     w11, #'<'
+        b.eq    2f
+        cmp     w11, #'>'
+        b.eq    2f
+        mov     x12, #2
+        cmp     w11, #'"'
+        b.eq    2f
+        cmp     w11, #'\\'
+        b.eq    2f
+        mov     x12, #4
+        cmp     w11, #0xE2
+        b.eq    2f
+        mov     x12, #1
+2:      add     x9, x9, x12
+        b       1b
+9:      ret
 
 // model_json: the served model's name as a JSON string, at g_ob
 model_json:

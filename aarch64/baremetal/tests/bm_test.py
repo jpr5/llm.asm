@@ -1207,10 +1207,15 @@ VEC_REQUESTS = [
     ("/v1/rerank", "top_n 0", {"query": "q", "documents": ["a"], "top_n": 0}),
     ("/v1/rerank", "1025 documents", {"query": "q", "documents": ["a"] * 1025}),
     ("/v1/rerank", "another model", {"query": "q", "documents": ["a"], "model": "nope"}),
+    # malformed inside a document (tests/vec_attack.c has them long)
+    ("/v1/rerank", "a letter after a document's text", '{"query":"q","documents":[{"text":"a"x,"b","b"}]}'),
+    ("/v1/rerank", "a bad escape in a document", '{"query":"q","documents":[{"text":"a","\\q,"b","b"}]}'),
+    ("/v1/embeddings", "a letter after an input", '{"input":["a"x,"b"]}'),
 ]
 # messages that differ by design: the image's own text for an unknown model,
 # and Go's decoder's text for a value of the wrong type
-VEC_OWN_MESSAGE = ("another model", "documents not a list")
+VEC_OWN_MESSAGE = ("another model", "documents not a list", "a letter after a document's text", "a bad escape in a document",
+                   "a letter after an input")
 # more than one engine frame: 600 inputs (512 a frame) and 300 documents (292 a frame)
 VEC_SPLIT = [
     ("/v1/embeddings", "600 inputs (two frames)", {"input": [[i % 50 + 1] for i in range(600)]}),

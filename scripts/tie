@@ -791,7 +791,7 @@ def run_engine(arch, engine, model, args, outdir, timeout=3600):
     """The engine in a plain Debian container: the Linux binary is static, the
     container only gives it a Linux kernel on any host (macOS included)."""
     model = os.path.abspath(model)
-    argv = ["run", "--rm", "--platform", "linux/" + arch, "--network", "none",
+    argv = ["run", "--rm", "--platform", "linux/" + arch, "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "-v", os.path.dirname(os.path.abspath(engine)) + ":/e:ro",
             "-v", os.path.dirname(model) + ":/m:ro", "-v", os.path.abspath(outdir) + ":/o"]
     if hasattr(os, "getuid"):
@@ -813,6 +813,9 @@ def reference(arch, engine, model, chat, work):
     rc, so, se = run_engine(arch, engine, model, raw_args, out)
     if rc:
         raise Refused("the engine refused the model (exit %d):\n%s" % (rc, se.strip()[-1200:]))
+    logits = os.path.join(out, "raw.logits")
+    if os.path.islink(logits) or not os.path.isfile(logits):    # a link that the engine left would lead to a file of this computer
+        raise Refused("the engine wrote no logits")
     m = re.search(r"GEN_TOKENS:([0-9,]*)", se)          # --print-tokens writes to stderr
     pm = re.search(r"PROMPT_TOKENS:([0-9,]*)", se)
     ref = {"mode": "exact", "platform": "linux/" + arch, "engine_sha256": sha256_of(engine),
@@ -820,7 +823,7 @@ def reference(arch, engine, model, chat, work):
                    "prompt_tokens": [int(x) for x in pm.group(1).split(",") if x] if pm else None,
                    "tokens": [int(x) for x in m.group(1).split(",") if x] if m else None,
                    "text": so.decode("utf-8", "replace"), "stdout_sha256": hashlib.sha256(so).hexdigest(),
-                   "logits_md5": md5_of(os.path.join(out, "raw.logits"))}}
+                   "logits_md5": md5_of(logits)}}
     if chat:
         chat_args = ["-p", REF_CHAT_PROMPT, "-n", str(REF_TOKENS), "--exact"]
         rc, so, se = run_engine(arch, engine, model, chat_args, out)
@@ -1305,8 +1308,15 @@ def build_row(a):
     return 0
 
 
+def shown(s):
+    """An address as it may be printed, and written into an image that others get: without a login and without what
+    follows a question mark, which can be a signature that opens the file.  Any other text is as it was."""
+    m = re.match(r"(https?://)([^/?#]*)([^?#]*)", s)
+    return m.group(1) + m.group(2).rsplit("@", 1)[-1] + m.group(3) if m else s
+
+
 def fetch_url(url, sha, dest, log=say):
-    log("# downloading %s" % url)
+    log("# downloading %s" % shown(url))
     tmp = dest + ".part"
     h = hashlib.sha256()
     req = urllib.request.Request(url, headers={"User-Agent": "tie-build"})
@@ -1319,7 +1329,7 @@ def fetch_url(url, sha, dest, log=say):
             f.write(b)
     if h.hexdigest() != sha:
         os.unlink(tmp)
-        raise Refused("%s: sha256 %s, expected %s" % (url, h.hexdigest(), sha))
+        raise Refused("%s: sha256 %s, expected %s" % (shown(url), h.hexdigest(), sha))
     os.replace(tmp, dest)
     return dest
 
@@ -1440,8 +1450,8 @@ def build_user(a):
             engines[refarch] = engine_binary(refarch, row["arch"], work)
         say("# reference answer, exact mode, linux/%s" % refarch)
         ref = reference(refarch, engines[refarch], weights, True, work)
-    extra = {"input": {"file": os.path.basename(a.model), "sha256": in_sha},
-             "build": {"command": "scripts/tie build " + " ".join(sys.argv[2:]), "platforms": platforms,
+    extra = {"input": {"file": os.path.basename(shown(a.model)), "sha256": in_sha},
+             "build": {"command": "scripts/tie build " + " ".join(map(shown, sys.argv[2:])), "platforms": platforms,
                        "raw": raws, "gpu": fams, "llama_cpp": a.llama_cpp or ""}}
     m = manifest(row, weights, report, ref, extra)
     m["engine"]["version"] = env["VERSION"]

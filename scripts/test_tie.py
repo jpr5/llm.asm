@@ -249,6 +249,21 @@ def main():
         good, msg = refused(f_ot, "does not fit", template_as="qwen35")
         ok(good, "--template-as of another family is refused")
 
+    # an address can hold a login, or a signature that opens the file: BUILD.JSON has neither
+    for s, want in (("https://b.example/a/m.gguf?X-Amz-Signature=x", "https://b.example/a/m.gguf"), ("http://me:p@w@b.example/m.gguf#y", "http://b.example/m.gguf"),
+                    ("https://b.example/a@b/m.gguf", "https://b.example/a@b/m.gguf"), ("/what?.gguf", "/what?.gguf")):
+        ok(tie.shown(s) == want, "shown(%s)" % s)
+    # an engine that leaves a link where its logits should be
+    t2, was = os.path.join(t, "ref"), tie.run_engine
+    os.makedirs(t2)
+    tie.run_engine = lambda arch, engine, model, args, outdir, **kw: (os.symlink(g1, os.path.join(outdir, "raw.logits")), (0, b"", ""))[1]
+    try:
+        tie.reference("amd64", a.bin, g1, False, t2)
+        ok(False, "a link in place of the logits is not followed")
+    except tie.Refused as e:
+        ok("no logits" in str(e), "a link in place of the logits is not followed: %s" % e)
+    tie.run_engine = was
+
     print()
     print("%d failed" % len(FAILS))
     return 1 if FAILS else 0

@@ -25,7 +25,11 @@ func cmdBuild(args []string) (bool, error) {
 			"exact mode, and put beside the engine and the server of this release. Nothing is uploaded unless you --push.")
 		fs.PrintDefaults()
 	}
-	b := &imagebuild.Build{Command: "tie build " + strings.Join(args, " "), Say: func(f string, a ...any) { fmt.Printf(f+"\n", a...) }}
+	said := make([]string, len(args)) // BUILD.JSON has the command, and everybody who has the image has that
+	for i, a := range args {
+		said[i] = imagebuild.Shown(a)
+	}
+	b := &imagebuild.Build{Command: "tie build " + strings.Join(said, " "), Say: func(f string, a ...any) { fmt.Printf(f+"\n", a...) }}
 	oneVar(fs, &b.Name, "name", "the model's name, in lower case: it names the image tags and files")
 	oneVar(fs, &b.Base, "base", "the Hugging Face repository (and commit) of the base model, REPO[@COMMIT]")
 	oneVar(fs, &b.License, "license", "the licence text of the weights: it goes into the image")

@@ -2438,8 +2438,23 @@ read weights at these rates while a model wrote:
 | `k_mv_q4k_c4` | fast | Muse Glimmer 30B Q4_K_S | about 260 |
 
 `k_mv_q4k_c4` reads long pieces of a row, as the new ones do.  No card has run the new
-ones yet: their rows (`gemvr_rows.inc`) are `XROW`s ahead of the others, which
+ones yet: their rows (`newx_rows.inc`) are `XROW`s ahead of the others, which
 `TIE_EXACT=1` keeps.
+
+### Exact prompt matrices through shared memory
+
+`exact_gemms.inc` has the exact prompt GEMMs of every family in tiles of 64 rows by 64
+tokens (`k_x_gs_q80`, `_q4k`, `_q4kg`, `_mx`), with the bytes of `k_x_mm_*`, `k_x_gm_*`
+and `k_x_gt_*`.  A workgroup fills an SM.  Its eight warps each load and unpack a share
+of a chunk of 256 weights into one half of shared memory while they compute on the
+other, so a weight is loaded and unpacked once for 64 tokens and no warp waits for
+global memory.  Q4_K's second chains, the ones with the block minimums, run in a second
+pass over the headers alone.
+
+In a model of one SM that gives the L4's measured times for the old kernels, 64 rows by
+64 tokens at K = 2,560 take 36,500 cycles on Q4_K rows, against 165,000 for the two
+tiles of 32 tokens of `k_x_mm_q4k`.  No card has run them: `newx_rows.inc` again, and
+`PM_NEW` in `tie_rows.inc` for the experts' (`x_gm_q80`, `x_gm_q4kg`).
 
 ### Exact attention for long prompts
 

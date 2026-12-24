@@ -64,6 +64,10 @@
     FROW_ %{1:19}, (PM_BOTH | %20)
 %endmacro
 
+; the modes that take a kernel no card has run where an argument writer chooses it, as XROW's
+; rows do
+%define PM_NEW      PM_XTEST
+
 ; the GEMVs on rows of 64 k values (exact_gemvr.inc) and their registers
 %define XGV_Q80     k_x_gr_q80
 %define XGV_MX      k_x_gr_mx

@@ -19,7 +19,8 @@ sys.path.insert(0, os.path.join(xtest.ROOT, "scripts"))
 import gguf_to_asmbin as g2a  # noqa: E402
 
 SRC = ('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_cv.inc"\n%include "exact_cv5.inc"\n'
-       '%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_gemvr.inc"\n%include "exact_q35.inc"\n')
+       '%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_gemvr.inc"\n%include "exact_q35.inc"\n'
+       '%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gptoss.inc"\n%include "exact_gemms.inc"\n')
 
 
 def quant_rows(L, X):
@@ -210,12 +211,17 @@ def t_gemm(K, L, rng):
             cnt, tab = lists(c, B)
             p.q(0x1a8, mem.put(tab)).q(0x1b0, mem.put(cnt)).d(0x1b8, B).d(0x1bc, 1 - xmode).d(0x1c0, M * rs)
         K.launch("k_x_gm_q4kg" if typ == "q4" else "k_x_gm_q80", ((B + 31) // 32, M // 64, E), 128, p.bytes(), mem)
-        got = mem.get(Y, np.float32, B * used * ldy).reshape(B * used, ldy)
-        ok &= xtest.report("gemm %s M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d" % (typ, M, Kd, B, E, used, xmode, add),
-                           got[:, :M].ravel(), c.want(add).ravel())
-        if not (got[:, M:] == 7.5).all():
-            print("FAIL gemm: wrote past a row")
-            ok = False
+        for gs in range(2):                             # 1: k_x_gs_*, exact_gemms.inc
+            if gs:
+                Y = mem.put(y)
+                p.q(0x160, Y)
+                K.launch("k_x_gs_q4kg" if typ == "q4" else "k_x_gs_q80", ((B + 63) // 64, M // 64, E), 256, p.bytes(), mem, shmem=0x12000)
+            got = mem.get(Y, np.float32, B * used * ldy).reshape(B * used, ldy)
+            ok &= xtest.report("gemm%s %s M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d" % ("s" * gs, typ, M, Kd, B, E, used, xmode, add),
+                               got[:, :M].ravel(), c.want(add).ravel())
+            if not (got[:, M:] == 7.5).all():
+                print("FAIL gemm: wrote past a row")
+                ok = False
     return ok
 
 

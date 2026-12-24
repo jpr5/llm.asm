@@ -2,7 +2,8 @@
 ; kernels/sm86/exact_gemms.inc - the exact prompt GEMM on rows of 64 k values
 ; with its operands in shared memory: exact_gemmt.inc's outputs (the same steps
 ; and chains, so the same bytes; its constant bank), on MXFP4 or Q8_0 rows, for the
-; tokens of a list or all.
+; tokens of a list or all; and exact_gemm.inc's on Q4_K rows, the pack's and the file's
+; (rows of 256 k values), whose G chains run in a second pass laid out the same way.
 ;
 ; There, each warp reads its operands from global memory a step ahead, and waits: on
 ; an L4 a 32-token tile took 98,000 cycles for 58,000 with their shortest latency, and
@@ -46,7 +47,7 @@
     %undef _ew
 %endmacro
 
-; XGS_LOAD mx, left: each lane's share of the chunk at the pointers, of whose 64-groups
+; XGS_LOAD fm, left: each lane's share of the chunk at the pointers, of whose 64-groups
 ; `left` (a register, signed) are the row's
 %macro XGS_LOAD 2
     S_ISETP_S32_R       CMP_LT, P0, 152, %2, CTRL_ALU(1)      ; my weights' group
@@ -58,11 +59,11 @@
     %if %1 == 0
     S_LDG_E_128         184, R8, 32, CTRL_WR(2, 1), PRED_P0
     S_LDG_E_128         188, R10, 32, CTRL_WR(2, 1), PRED_P0
-    %endif
-    %if %1
+    S_LDG_E             156, R12, 0, CTRL_WR(2, 1), PRED_P1    ; two fp16
+    %elif %1 == 1
     S_LDG_E_U16         156, R12, 0, CTRL_WR(2, 1), PRED_P1    ; two scale bytes
     %else
-    S_LDG_E             156, R12, 0, CTRL_WR(2, 1), PRED_P1    ; two fp16
+    S_LDG_E_128         184, R12, 0, CTRL_WR(2, 1), PRED_P1    ; the super-block's header
     %endif
     S_LDG_E             158, R18, 0, CTRL_WR(2, 1), PRED_P1
     S_LDG_E             159, R20, 0, CTRL_WR(2, 1), PRED_P1
@@ -74,23 +75,60 @@
     %endrep
 %endmacro
 
-; XGS_PUT mx, half: what XGS_LOAD brought, into that half; the pointers to the next chunk
+; XGS_Q4SC header, m: R60, R61 = fl(float(sc) d) of blocks 2 q, 2 q + 1 from a Q4_K header at
+; `header`, or (1) fl(float(m) dmin): get_scale_min_k4, as exact_gemmg.inc's. R170, R171
+; PRMT's selectors of their bytes. P0; temps R40 .. R47 (R48 .. when m, by XGS_MM)
+%macro XGS_Q4SC 2
+    S_SHF_R_U32_I       40, (%1 + 1 + %2), 2, CTRL_ALU(1)
+    S_SHF_R_U32_I       41, (%1 + 3), 4, CTRL_ALU(1)
+    S_LOP3_I            42, (%1 + 1 + %2), 0x3f3f3f3f, LOP3_AND, CTRL_ALU(1)     ; blocks 0 .. 3
+    S_ISETP_U32_I       CMP_GE, P0, 153, 2, CTRL_ALU(4)
+    %if %2
+    S_LOP3_I            41, 41, 0x0f0f0f0f, LOP3_AND, CTRL_ALU(6)
+    %else
+    S_LOP3_I            41, (%1 + 3), 0x0f0f0f0f, LOP3_AND, CTRL_ALU(6)
+    %endif
+    S_LOP3_3I           40, 40, 0x30303030, 41, 0xea, CTRL_YLD(12)               ; blocks 4 .. 7
+    S_SEL_R             40, 40, 42, P0, CTRL_ALU(6)
+    S_PRMT_R            41, 40, 171, RZ, CTRL_ALU(1)
+    S_PRMT_R            40, 40, 170, RZ, CTRL_ALU(1)
+    %if %2
+    S_F16_TO_F32_H1     42, %1, CTRL_ALU(5)
+    %else
+    S_F16_TO_F32_H0     42, %1, CTRL_ALU(5)
+    %endif
+    S_I2F_S32           41, 41, CTRL_ALU(1)
+    S_I2F_S32           40, 40, CTRL_ALU(5)
+    S_FMUL_R            61, 41, 42, CTRL_ALU(1)
+    S_FMUL_R            60, 40, 42, CTRL_ALU(1)
+%endmacro
+
+; XGS_PUT fm, half: what XGS_LOAD brought, into that half; the pointers to the next chunk
 %macro XGS_PUT 2
     S_NOP               CTRL_WAIT(4, 6)
-    %if %1
-    S_IMAD_WIDE_U32_I   R8, R1, 128, R8, CTRL_ALU(1)
-    S_IMAD_WIDE_U32_I   R10, R1, 128, R10, CTRL_ALU(1)
-    S_IMAD_WIDE_U32_I   R12, R1, 8, R12, CTRL_ALU(1)
-    %else
-    S_IMAD_WIDE_U32_I   R8, R1, 256, R8, CTRL_ALU(1)
-    S_IMAD_WIDE_U32_I   R10, R1, 256, R10, CTRL_ALU(1)
-    S_IMAD_WIDE_U32_I   R12, R1, 16, R12, CTRL_ALU(1)
+    ; (a chunk's weights and scales in a row)
+    %assign _aw (256 >> (%1 > 0))
+    %assign _as (16 >> (%1 & 1))
+    %if %1 == 3
+    %assign _aw 144
+    %assign _as 144
     %endif
+    S_IMAD_WIDE_U32_I   R8, R1, _aw, R8, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R10, R1, _aw, R10, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R12, R1, _as, R12, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R14, R1, 256, R14, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R16, R1, 256, R16, CTRL_ALU(1)
     S_IMAD_WIDE_U32_R   R18, R30, R1, R18, CTRL_ALU(1)
     S_IMAD_WIDE_U32_R   R20, R30, R1, R20, CTRL_ALU(1)
-    %if %1
+    %if %1 >= 2
+    ; a byte is weight i of block 2 q, low, and of 2 q + 1, high; words 0, 1 are t's (rows r:
+    ; R176 .., r + 8: R180 ..), 2, 3 t + 1's
+    XGS_Q4SC            184, 0
+    XGS_E8 S_SHF_R_U32_I (32 + _ew), (176 + _ew), 4, CTRL_ALU(1)
+    XGS_E8 S_LOP3_I     (208 + 8 * ((_ew >> 1) & 1) + (_ew >> 2) + 2 * (_ew & 1)), (176 + _ew), 0x0f0f0f0f, LOP3_AND, CTRL_ALU(1)
+    XGS_E8 S_LOP3_I     (212 + 8 * ((_ew >> 1) & 1) + (_ew >> 2) + 2 * (_ew & 1)), (32 + _ew), 0x0f0f0f0f, LOP3_AND, CTRL_ALU(1)
+    S_NOP               CTRL_ALU(3)
+    %elif %1 == 1
     ; a word is 8 weights of a row and block: of row r (R176 ..), of row r + 8 (R180 ..):
     ; (block, t), (block + 1, t), (block, t + 1), (block + 1, t + 1). XGO_CODES' steps
     XGS_E8 S_LOP3_I     (32 + _ew), (176 + _ew), 0x88888888, LOP3_XOR, CTRL_ALU(1)
@@ -207,7 +245,69 @@
     %endrep
 %endmacro
 
-; XGSM name, mx (1: MXFP4 rows, 0: Q8_0)
+; XGS_MINS half: a warp's G chains (R80 .. R143: G[p & 3][o]) over the four super-blocks in that
+; half; R31 those left in the row, .mins_done when none are
+%macro XGS_MINS 1
+    %assign _sb 0
+    %rep 4
+    XGS_E8 S_LDS_128    (176 + 4 * _ew), R27, ((%1) * 0x4000 + 2048 * _sb + 256 * _ew), CTRL_WR(0, 1)
+    XGS_E8 S_LDS_128    (32 + 4 * _ew), R29, ((%1) * 0x4000 + 0x2000 + 2048 * _sb + 256 * _ew), CTRL_WR(0, 1)
+    S_IADD3_I           R31, R31, -1, RZ, CTRL_ALU(1)
+    S_NOP               CTRL_WAIT(1, 1)
+    %assign _p 0
+    %rep 8
+    %assign _o 0
+    %rep 16                             ; o = 8 mt + 4 nt + i
+    S_FFMA_R            (80 + 16 * (_p & 3) + _o), (176 + 4 * _p + 2 * (_o >> 3) + ((_o >> 1) & 1)), (32 + 4 * _p + 2 * ((_o >> 2) & 1) + (_o & 1)), (80 + 16 * (_p & 3) + _o), CTRL_ALU(1)
+    %assign _o (_o + 1)
+    %endrep
+    %assign _p (_p + 1)
+    %endrep
+    S_ISETP_S32_I       CMP_LE, P5, R31, 0, CTRL_YLD(13)
+    S_BRA               .mins_done, PRED_P5, CTRL_ALU(5)
+    %assign _sb (_sb + 1)
+    %endrep
+%endmacro
+; XGS_MLOAD fm, left: each lane's share of four super-blocks: headers R208 .., xsums R224 ..
+%macro XGS_MLOAD 2
+    %assign _j 0
+    %rep 4
+    S_ISETP_S32_I       CMP_GT, (P0 + _j), %2, _j, CTRL_ALU(1)
+    %assign _j (_j + 1)
+    %endrep
+    S_NOP               CTRL_YLD(12)
+    %assign _j 0
+    %rep 4
+    S_LDG_E_128         (208 + 4 * _j), 144, ((16 + 128 * (%1 & 1)) * _j), CTRL_WR(2, 1), (P0 + _j)
+    S_LDG_E             (224 + 2 * _j), (8 + 4 * _j), 0, CTRL_WR(2, 1), (P0 + _j)
+    S_LDG_E             (225 + 2 * _j), (10 + 4 * _j), 0, CTRL_WR(2, (1 + _j / 3)), (P0 + _j)
+    %assign _j (_j + 1)
+    %endrep
+%endmacro
+; XGS_MPUT fm, half: into shared memory: fl(m dmin) [32 blocks][wm][g] f32 of rows g + 8 r, xsum at
+; 0x2000 [32 blocks][wn][t]
+%macro XGS_MPUT 2
+    S_NOP               CTRL_WAIT(4, 1)
+    S_IMAD_WIDE_U32_I   144, R1, (64 + 512 * (%1 & 1)), 144, CTRL_ALU(1)
+    %assign _j 8
+    %rep 8
+    S_IMAD_WIDE_U32_R   _j, 146, R1, _j, CTRL_ALU(1)
+    %assign _j (_j + 2)
+    %endrep
+    %assign _sb 0
+    %rep 4
+    XGS_Q4SC            (208 + 4 * _sb), 1
+    S_NOP               CTRL_ALU(4)
+    S_STS               147, ((%2) * 0x4000 + 2048 * _sb), 60, CTRL_RD(3, 1)
+    S_STS               147, ((%2) * 0x4000 + 2048 * _sb + 256), 61, CTRL_RD(3, 1)
+    S_STS               148, ((%2) * 0x4000 + 2048 * _sb), (224 + 2 * _sb), CTRL_RD(3, 1)
+    S_STS               148, ((%2) * 0x4000 + 2048 * _sb + 256), (225 + 2 * _sb), CTRL_RD(3, 2)
+    S_NOP               CTRL_WAIT(8, 1)
+    %assign _sb (_sb + 1)
+    %endrep
+%endmacro
+
+; XGSM name, fm (0: Q8_0 rows, 1: MXFP4, 2: the pack's Q4_K, 3: the file's)
 %macro XGSM 2
 align 256
 %1:
@@ -300,7 +400,10 @@ align 256
     S_IMAD_I            207, R42, 64, RZ, CTRL_ALU(4)
     S_IADD3_R           202, 202, 200, RZ, CTRL_ALU(6)
     S_IADD3_R           202, 202, 207, RZ, CTRL_ALU(1)      ; the row
-    %if %2
+    %if %2 == 3
+    S_IMAD_I            R62, 152, 32, RZ, CTRL_ALU(6)
+    S_IADD3_I           R62, R62, 16, RZ, CTRL_ALU(5)          ; (after the header)
+    %elif %2
     S_IMAD_I            R62, 152, 32, RZ, CTRL_ALU(5)
     %else
     S_IMAD_I            R62, 152, 64, RZ, CTRL_ALU(5)
@@ -319,7 +422,15 @@ align 256
     S_SHF_R_U32_I       200, R40, 2, CTRL_ALU(1)
     S_LOP3_I            153, R40, 3, LOP3_AND, CTRL_ALU(5)     ; q (kept)
     S_IADD3_R           201, 200, 207, RZ, CTRL_ALU(1)
-    %if %2
+    %if %2 >= 2
+    S_SHF_R_U32_I       202, R44, 3, CTRL_ALU(5)
+    S_IMAD_WIDE_U32_R   R12, 201, R45, R56, CTRL_ALU(1)
+    %if %2 == 2
+    S_IMAD_I            202, 202, 5, RZ, CTRL_ALU(6)           ; the headers: 160 K / 256
+    %else
+    S_MOV_I             202, 0, CTRL_ALU(6)
+    %endif
+    %elif %2
     S_SHF_R_U32_I       203, R44, 1, CTRL_ALU(5)              ; (the bytes, then the fp16 scales)
     S_IMAD_WIDE_U32_R   R12, 201, R45, R56, CTRL_ALU(1)
     S_IMAD_I            202, 153, 2, 203, CTRL_ALU(6)
@@ -365,6 +476,11 @@ align 256
     S_IADD3_R           203, 201, R46, RZ, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R20, 203, 4, R60, CTRL_ALU(1)
     S_IMAD_I            R30, R46, 32, RZ, CTRL_ALU(1)          ; a chunk's
+    %if %2 >= 2                         ; for the G chains: the headers' and xsum's first
+    S_MOV_R             144, R12, CTRL_ALU(1)
+    S_MOV_R             145, R13, CTRL_ALU(1)
+    S_MOV_R             149, 201, CTRL_ALU(1)
+    %endif
     ; ... to [2 q][entry >> 4][t'] + 4 (2 (entry >> 3 & 1) + (entry & 1)), t' = (entry >> 1) & 3
     S_SHF_R_U32_I       201, 200, 4, CTRL_ALU(1)
     S_SHF_R_U32_I       203, 202, 3, CTRL_ALU(1)
@@ -392,7 +508,12 @@ align 256
     S_IADD3_I           R28, R28, XGS_B, RZ, CTRL_ALU(1)
     S_IADD3_I           R29, R29, XGS_XS, RZ, CTRL_ALU(1)
     S_SHF_R_U32_I       R31, R44, 6, CTRL_ALU(1)               ; 64-groups left
-    %if %2
+    %if %2 >= 2
+    S_LOP3_I            170, 153, 1, LOP3_AND, CTRL_ALU(6)
+    S_IMAD_I            170, 170, 2, RZ, CTRL_ALU(6)
+    S_IADD3_I           171, 170, 0x4441, RZ, CTRL_ALU(1)
+    S_IADD3_I           170, 170, 0x4440, RZ, CTRL_ALU(1)
+    %elif %2
     S_MOV_I             228, XGO_T0, CTRL_ALU(1)
     S_MOV_I             229, XGO_T1, CTRL_ALU(1)
     S_MOV_I             230, XGO_T2, CTRL_ALU(1)
@@ -405,11 +526,13 @@ align 256
     S_MOV_I             _r, 0, CTRL_ALU(1)
     %assign _r (_r + 1)
     %endrep
+    %if %2 < 2
     %assign _r 136
     %rep 16
     S_MOV_I             _r, 0, CTRL_ALU(1)
     %assign _r (_r + 1)
     %endrep
+    %endif
     XGS_LOAD            %2, R31
     XGS_PUT             %2, 0
     S_IADD3_I           160, R31, -4, RZ, CTRL_ALU(6)
@@ -438,6 +561,7 @@ align 256
     %endif
     %assign _h (_h + 1)
     %endrep
+    %if %2 < 2
     ; ---- one to three groups: a whole four of blocks, then the two past the last one
 .part1:
     S_IADD3_I           R26, R26, XGS_HALF, RZ, CTRL_ALU(1)
@@ -457,7 +581,12 @@ align 256
     S_BRA               .fold, PRED_P5, CTRL_ALU(5)
 .two:
     XGS_STEPS           0, 2, 0, R26, 136
+    %else
+.part0:
+.part1:                                 ; (K is a multiple of 256)
+    %endif
 .fold:
+    %if %2 < 2
     S_EXIT              PRED_P6, CTRL_ALU(5)
     XG_FOLD                                                    ; F -> R64 .. R79
     S_NOP               CTRL_ALU(5)
@@ -466,6 +595,88 @@ align 256
     S_FADD_R            (64 + _o), (64 + _o), (136 + _o), CTRL_ALU(1)
     %assign _o (_o + 1)
     %endrep
+    %else
+    XG_FOLD
+    ; ---- G_r = fma(fl(m dmin), xsum, G_r) in a second pass, 32 blocks a chunk, as above: a half of
+    ; shared memory is 0x4000 now. R144:R145 the lane's header, R8:R9 .. R22:R23 its xsums of eight
+    ; blocks (2 q, 2 q + 1 of four super-blocks), R146 a chunk's, R147 R148 where its share goes
+    S_MOV_C0            R40, 0x180, CTRL_ALU(1)
+    S_MOV_C0            R41, 0x184, CTRL_ALU(1)
+    S_MOV_C0            R46, 0x1a0, CTRL_ALU(1)
+    S_MOV_C0            R44, 0x18c, CTRL_ALU(1)
+    S_IADD3_I           147, R23, -XGS_WS, RZ, CTRL_WAIT(8, 1)
+    S_IADD3_I           148, R25, (0x2000 - XGS_XS), RZ, CTRL_ALU(1)
+    S_IADD3_I           R27, R27, -XGS_WS, RZ, CTRL_ALU(1)
+    S_IADD3_I           R29, R29, -XGS_XS, RZ, CTRL_ALU(2)
+    S_SHF_R_U32_I       R31, R44, 8, CTRL_ALU(1)               ; super-blocks
+    S_IMAD_I            R42, R46, 4, RZ, CTRL_ALU(1)
+    S_IMAD_I            R43, R46, 32, RZ, CTRL_ALU(1)
+    S_IMAD_I            146, R46, 128, RZ, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R8, 149, 4, R40, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_R   R10, R42, R1, R8, CTRL_ALU(1)
+    %assign _j 1
+    %rep 3
+    S_IMAD_I            (44 + _j), R43, _j, RZ, CTRL_ALU((1 + 5 * (_j / 3)))
+    %assign _j (_j + 1)
+    %endrep
+    %assign _j 1
+    %rep 3
+    S_IMAD_WIDE_U32_R   (8 + 4 * _j), (44 + _j), R1, R8, CTRL_ALU(2)
+    S_IMAD_WIDE_U32_R   (10 + 4 * _j), (44 + _j), R1, R10, CTRL_ALU(2)
+    %assign _j (_j + 1)
+    %endrep
+    %assign _r 80
+    %rep 64
+    S_MOV_I             _r, 0, CTRL_ALU(1)
+    %assign _r (_r + 1)
+    %endrep
+    S_BAR_SYNC          CTRL_ALU(6)                            ; the others are done with the last half
+    XGS_MLOAD           %2, R31
+    XGS_MPUT            %2, 0
+    S_IADD3_I           160, R31, -4, RZ, CTRL_ALU(6)
+    XGS_MLOAD           %2, 160
+    S_BAR_SYNC          CTRL_ALU(6)
+    %assign _h 0
+    %rep 2
+.mins %+ _h:
+    S_ISETP_S32_I       CMP_LE, P5, R31, 4, CTRL_ALU(1)        ; no chunk after this one
+    S_IADD3_I           160, R31, -8, RZ, CTRL_YLD(12)
+    S_BRA               .mlast %+ _h, PRED_P5, CTRL_ALU(5)
+    XGS_MPUT            %2, (1 - _h)
+    XGS_MLOAD           %2, 160
+.mlast %+ _h:
+    S_BRA               .mwork %+ _h, PRED_NP6, CTRL_ALU(5)
+    S_IADD3_I           R31, R31, -4, RZ, CTRL_ALU(6)
+    S_ISETP_S32_I       CMP_LE, P5, R31, 0, CTRL_YLD(13)
+    S_EXIT              PRED_P5, CTRL_ALU(5)
+    S_BRA               .mnext %+ _h, PRED_PT, CTRL_ALU(5)
+.mwork %+ _h:
+    XGS_MINS            _h
+.mnext %+ _h:
+    S_BAR_SYNC          CTRL_ALU(6)
+    %if _h
+    S_BRA               .mins0, PRED_PT, CTRL_ALU(5)
+    %endif
+    %assign _h (_h + 1)
+    %endrep
+.mins_done:
+    %assign _o 0
+    %rep 16
+    S_FADD_R            (80 + _o), (80 + _o), (96 + _o), CTRL_ALU(1)
+    S_FADD_R            (112 + _o), (112 + _o), (128 + _o), CTRL_ALU(1)
+    %assign _o (_o + 1)
+    %endrep
+    %assign _o 0
+    %rep 16
+    S_FADD_R            (80 + _o), (80 + _o), (112 + _o), CTRL_ALU(1)
+    %assign _o (_o + 1)
+    %endrep
+    %assign _o 0
+    %rep 16
+    S_FSUB_R            (64 + _o), (64 + _o), (80 + _o), CTRL_ALU(1)
+    %assign _o (_o + 1)
+    %endrep
+    %endif
     ; ---- the lane's 16 outputs: four tokens, rows g + 8 r of the warp's 32
     S_S2R               R42, SR_CTAID_Y, CTRL_WR(0, 1)
     S_MOV_C0            R43, 0x198, CTRL_ALU(1)                ; ldy
@@ -515,3 +726,5 @@ align 256
 
 XGSM k_x_gs_mx, 1
 XGSM k_x_gs_q80, 0
+XGSM k_x_gs_q4k, 2
+XGSM k_x_gs_q4kg, 3

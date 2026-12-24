@@ -196,7 +196,7 @@ func testNitroImage(t *testing.T, path string, gpu bool) {
 		r := verifyBody(t, body, exp)
 		wantNone(t, r)
 		for _, line := range []string{"it holds SHA-256(nonce)", "measurements start from zero", "events: " + events, "events replay to the signed PCR 15",
-			"event log replays to the signed PCR 4", "boot image is the expected BOOTX64.EFI (Authenticode sha384", "measured LLM.CFG is the expected one",
+			"event log replays to the signed PCR 4", "boot image is the expected BOOT" + map[bool]string{true: "AA64", false: "X64"}[os.Getenv("TIE_ARCH") == "arm64"] + ".EFI (Authenticode sha384", "measured LLM.CFG is the expected one",
 			"measured model"} {
 			hasCheck(t, r, "ok", line)
 		}

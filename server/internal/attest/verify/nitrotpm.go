@@ -251,7 +251,7 @@ func verifyNitroBoot(r *Result, ev *attest.Evidence, doc *attest.NitroDocument, 
 		}
 	}
 	r.add(bytes.Equal(pcr4, doc.PCRs[4]), "event log replays to the signed PCR 4")
-	checkBooted(r, "PCR 4", "sha384", booted(log, crypto.SHA384), exp)
+	checkBooted(r, ev, "PCR 4", "sha384", booted(log, crypto.SHA384), exp)
 	checkDrivers(r, attest.PlatformNitroTPM, hex.EncodeToString(doc.PCRs[2]), true, exp)
 	checkConfig(r, ev, exp)
 }

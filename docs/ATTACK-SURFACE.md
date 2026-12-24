@@ -117,7 +117,7 @@ Every file of the platform under the engine, x86 and ARM (`platform/`), and of t
 | `nic` `acpi` | 4 | which cards and tables are asked at all | `make test-nic-attack-x86` |
 | `pci` `pci_assign` | 4 | configuration space of the host's cards | `make test-baremetal-boot-x86` |
 | `cvm` `cvmprobe` `tdx` | 4 6 8 | the paravisor's and the host's word about memory | `make test-baremetal-cvm-x86` `make test-baremetal-tdx-x86` |
-| `tpm` `attest` `evidence` `nitro` `receipt` | 4 6 10 | the TPM's answers, the firmware's event log, a receipt named by a client | `make test-baremetal-azure-x86` `make test-baremetal-nitro-x86` `TestSimBareMetalForged` `make test-baremetal-receipt-x86` |
+| `tpm` `attest` `evidence` `nitro` `receipt` | 4 6 10 | the TPM's answers, the firmware's event log, a receipt named by a client | `make test-baremetal-azure-x86` `make test-baremetal-nitro-x86` `make test-baremetal-nitro-a64` `TestSimBareMetalForged` `make test-baremetal-receipt-x86` |
 | `verify` `parts` | 4 9 | `MODEL.CRC` and the parts of a model | `make test-baremetal-verify-x86` `make test-baremetal-parts-x86` |
 | `mmu` `kernel` | 8 | none; they set up the protection | `make test-baremetal-wx-a64` `make test-baremetal-wx-x86` |
 | `cfg` `efi` `pe` `boot` `main` `smp` `clock` `clock_pick` `console` | 3 4 | `LLM.CFG`, the firmware's tables and memory map, the CPU list | `make test-baremetal-boot-x86` `make test-clock-x86` |

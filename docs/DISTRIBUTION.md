@@ -1086,7 +1086,8 @@ AMI=$(docker run --rm -v ~/.aws:/root/.aws:ro -e AWS_PROFILE \
 4. `coldsnap upload --wait` (EBS direct APIs) makes the snapshot: no S3
    bucket, no `vmimport` role;
 5. `aws ec2 register-image` with the settings of `publish-aws.sh` (arm64,
-   UEFI, ENA, HVM, `--imds-support v2.0`, `/dev/xvda`, gp3, delete on
+   UEFI, ENA, HVM, `--imds-support v2.0`, `--tpm-support v2.0` (NitroTPM, for
+   [evidence](ATTESTATION.md#on-awss-cpu-instances)), `/dev/xvda`, gp3, delete on
    termination), the raw image's sha256 in the description; tags the
    snapshot and the AMI (`tie:version`, `tie:row`, `tie:sha256`);
 6. prints the AMI id on stdout, and on stderr a launch command and the two
@@ -1147,7 +1148,7 @@ T=$(aws ec2 import-snapshot --disk-container "Format=RAW,UserBucket={S3Bucket=BU
 aws ec2 describe-import-snapshot-tasks --import-task-ids $T \
   --query 'ImportSnapshotTasks[0].SnapshotTaskDetail.[Status,SnapshotId]' --output text   # until completed
 aws ec2 register-image --name tie-qwen3-0.6b-q8_0-$V-arm64 --architecture arm64 --boot-mode uefi \
-  --ena-support --virtualization-type hvm --imds-support v2.0 --root-device-name /dev/xvda \
+  --ena-support --virtualization-type hvm --imds-support v2.0 --tpm-support v2.0 --root-device-name /dev/xvda \
   --block-device-mappings "DeviceName=/dev/xvda,Ebs={SnapshotId=snap-...,VolumeType=gp3,DeleteOnTermination=true}"
 aws s3 rm s3://BUCKET/$F
 ```

@@ -61,7 +61,8 @@ x_exps_n    equ $ - x_exps
 ; x_lists() -> eax 1: the file has experts that moe_lists_args.inc reads in fast mode
 ; too, for which the exact rows' form and scratch are made: MXFP4, Q4_0, Q8_0, Q5_0 or
 ; Q5_1 ones (Qwen's Q4_K mixtures, whose down matrices may be Q5_K or Q6_K, have rows of
-; their own); or rows of 128 k + 64 values (Nemotron 3 Nano 4B), whose fast rows read that form
+; their own); or Mamba-2 mixers (x_mamba) or rows of 128 k + 64 values, whose fast rows read
+; that form
 x_lists:
     call x_experts
     test rax,rax
@@ -81,6 +82,9 @@ x_lists:
 .y: inc eax
     ret
 .odd:
+    call x_mamba
+    test eax,eax
+    jnz .r
     lea rdi,[rel x_emb]
     mov esi,x_emb_n
     sub rsp,8
@@ -92,6 +96,19 @@ x_lists:
     and ecx,127
     xor eax,eax
     cmp ecx,64
+    sete al
+.r: ret
+; x_mamba() -> eax 1: a nemotron_h, nemotron_h_moe or granitehybrid file. Keeps the others
+x_mamba:
+    xor eax,eax
+    cmp dword [rel g_arch_buf],'nemo'
+    jne .g
+    cmp dword [rel g_arch_buf+4],'tron'
+    jmp .is
+.g: cmp dword [rel g_arch_buf],'gran'
+    jne .r
+    cmp dword [rel g_arch_buf+4],'iteh'
+.is:
     sete al
 .r: ret
 x_emb:      db "token_embd.weight"

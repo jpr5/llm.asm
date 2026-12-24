@@ -1901,7 +1901,8 @@ x86 references are recorded on x86 as for Q8; nothing is recorded on ARM.
 - `make test-q4-plant-a64`: a planted bug in the exact Q4_K kernel fails the
   golden kernel group and the exact e2e case of a Q4_K model only; one in
   the `q4il` kernel and one in the Q4_K repack fail the fast Q4 kernel test
-  and the e2e run for `q4il` only.
+  and the e2e run for `q4il` only, forced and as the table's choice. That
+  choice is a Neoverse V2's (`--midr`), so the machine's own chip doesn't matter.
 - `make test-export`: Q4 exporter options, header fields, refusals, round
   trip through the reference decoders, byte identity with the `kg/q4`
   exporter, and both engines on the exported files.

@@ -2353,7 +2353,8 @@ from the file to the logits, where the argmax finds it.  Fast mode's make activa
 of Q4_K and Q6_K tensors, the L4, the V100 and the V710 gave an answer and no error.
 So fast mode looks at the file's values while it uploads them
 (`gpu/bm/runtime/ops/finite.inc`): the scales of each Q4_K, Q5_K, Q6_K, Q8_0, IQ4_NL
-and IQ4_XS block, and every F32, F16 and BF16 value, of the tensors the model reads.
+and IQ4_XS block, an MXFP4 block's scale byte (0xff is that format's NaN), and every F32,
+F16 and BF16 value, of the tensors the model reads.
 
 - A damaged row of the token embedding: a request that reads that token ends with
   `output_not_finite`, and the others are answered.

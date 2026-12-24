@@ -67,6 +67,8 @@ fin_row:
     je .f16
     cmp edi,WT_BF16
     je .bf16
+    cmp edi,WT_MXFP4
+    je .mx
     lea r8,[rel fin_blocks]
 .t: mov eax,[r8]
     cmp eax,-1
@@ -117,6 +119,18 @@ fin_row:
     test edx,0x80008000
     setz al
     ret
+.mx:                                    ; MXFP4: a scale byte, then 32 weights; 0xff is the format's NaN
+    mov rcx,rdx
+    mov r10,rsi
+    shr rcx,5
+    jz .yes
+.mxl:
+    cmp byte [r10],0xff
+    je .no
+    add r10,17
+    dec rcx
+    jnz .mxl
+    jmp .yes
 .f16:
     movdqa xmm2,[rel fin_x16]
     jmp .w

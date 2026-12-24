@@ -1,0 +1,74 @@
+{
+ "family": "gemma4",
+ "arithmetic": "tie-exact/0.2",
+ "model": {
+  "repo": "unsloth/gemma-4-31B-it-GGUF",
+  "revision": "c1ac76e99d5513b141e8adde7288b85c3f9c32ec",
+  "file": "gemma-4-31B-it-Q4_K_M.gguf",
+  "bytes": 18323733440,
+  "sha256": "38bd64c852c4b460434cc7162fa9bdcf242faf86502581a754cb72956bb17f84"
+ },
+ "requests": "chat",
+ "answers": {
+  "capital": {
+   "prompt_tokens": 25,
+   "output_tokens": 7,
+   "finish_reason": "stop",
+   "text": "The capital of France is Paris.",
+   "text_sha256": "a1b7eb2ee7a6aded8dda4e6cf30826f5afffb28a5597ee9389e91eb326d4e319",
+   "prompt_sha256": "6e3fa72d79fe8519451df5ec4f31fa6c89fe30371ac51f90c362e44d6659055e",
+   "logprobs_sha256": "a702e803bd5bcf0aecb663dc3b466d8aaa5d3cba58e8866ebc17cb53f1d70822",
+   "output": [818, 5279, 529, 7001, 563, 9079, 236761]
+  },
+  "turns": {
+   "prompt_tokens": 61,
+   "output_tokens": 3,
+   "finish_reason": "stop",
+   "text": "13.",
+   "text_sha256": "352e15aaca7dcf8dec5093dacd9256df4d66ba8677558e1cbba32c709cadeece",
+   "prompt_sha256": "7eba95c2ea2425ea468cc38e677743b30ef36f4eaf543fa42a3f9f8f218afec3",
+   "logprobs_sha256": "04f220e0da7a2dea9836e81e6f9f355139509f3fcfb36d44c87e94487c7f1a13",
+   "output": [236770, 236800, 236761]
+  },
+  "code": {
+   "prompt_tokens": 31,
+   "output_tokens": 17,
+   "finish_reason": "stop",
+   "text": "```python\ndef f(x):\n    return x + 1\n```",
+   "text_sha256": "4a2cbc7458ae29d1ed464fb34428e03694a14854e2274c7f73f839e05348da24",
+   "prompt_sha256": "1a70139ea9ee774f82f16676718e85204d45c6f5128b71630ddb93b3ab9ecd9d",
+   "logprobs_sha256": "26c131ed699e9a27c9bd5850c481a53d38442c1f1cee852729aaaa814666b879",
+   "output": [2717, 6719, 107, 2063, 517, 236769, 236781, 1473, 107, 140, 2060, 1123, 900, 236743, 236770, 107, 2717]
+  },
+  "sampled": {
+   "prompt_tokens": 29,
+   "output_tokens": 40,
+   "finish_reason": "stop",
+   "text": "Barnaby the crab scuttled into the seaside café, hoping to find a crumb of cake. He ended up as the star attraction, charging tourists one shiny pebble for a tiny high-five.",
+   "text_sha256": "00af045bd480b5f292f650ad8a8546899164b45fb6fd8f846573114e7a403d29",
+   "prompt_sha256": "9b24a302eaafa1dfb2adbb8dbe1a02e78bd9212c7b42b743cb50e7d5a8b7af76",
+   "logprobs_sha256": "e037c9815df6a35aec50006abb52015f94a7e12649bafa129a5394efb2f311f2",
+   "output": [93429, 5316, 506, 43695, 1060, 7775, 991, 1131, 506, 77707, 33443, 236764, 18430, 531, 1586, 496, 134480, 529, 12580, 236761, 1293, 10714, 872, 618, 506, 4381, 29433, 236764, 19416, 26342, 886, 34954, 93927, 573, 496, 16383, 1494, 236772, 21716, 236761]
+  },
+  "long": {
+   "prompt_tokens": 1672,
+   "output_tokens": 10,
+   "finish_reason": "stop",
+   "text": "Section 20 mentions 62 hours.",
+   "text_sha256": "deb104028eed030dcad3cea2d74923ecae3a6a1c2c8dbb3798ca00b677da52b0",
+   "prompt_sha256": "ff70085116b69afc52a87de36c496600d4dd77691bce2efa6642685d7ee63330",
+   "logprobs_sha256": "c0d5f0ab8f0031982d7d9f8cefb36038f8ff28f28e6042453a0def744c7378ab",
+   "output": [11827, 236743, 236778, 236771, 42298, 236743, 236825, 236778, 3885, 236761]
+  }
+ },
+ "engines": [
+  {
+   "kind": "arm64",
+   "where": "Google Axion (Neoverse V2), 16 cores: arm64 · Neoverse V2 (0x41/0xd4f) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4il (features)",
+   "commit": "538d06be",
+   "date": "2026-12-23",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  }
+ ]
+}

@@ -55,6 +55,10 @@ ROW OP_MATMUL, WT_Q6_K, LG, ONE, F35, FMT_Q8_1, FMT_F32, PC_ANY, p_k256, 0, q35_
 ROW OP_MATMUL, WT_Q4_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_ab_kq, OP_MATMUL, q35_k_gemm_kq4g_imma_64x128, 128, 0x7C00, 256, 1, q_ab_kq, 0, 17, 8192
 ROW OP_MATMUL, WT_Q5_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_ab_kq, OP_MATMUL, q35_k_gemm_kq5g_imma_64x128, 128, 0x7C00, 256, 1, q_ab_kq, 0, 17, 8192
 ROW OP_MATMUL, WT_Q6_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_ab_kq, OP_MATMUL, q35_k_gemm_kq6g_imma_64x128, 128, 0x7C00, 256, 1, q_ab_kq, 0, 17, 8192
+%ifndef SASS_SM120
+; Ada: what those launch as whole tiles, on tiles of 128 rows (kq128.inc): the same bytes
+ROW OP_MATMUL, WT_Q4_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kg_whole, 0, k_kq4g_imma_128, 232, 0xD000, 256, 1, q_kg_whole, 0, 17, 8192
+%endif
 ROW OP_MATMUL, WT_Q4_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kq, 0, q35_k_gemm_kq4g_imma_64x128, 128, 0x7C00, 256, 1, q35_kq, 0, 17, 8192
 ROW OP_MATMUL, WT_Q5_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kq, 0, q35_k_gemm_kq5g_imma_64x128, 128, 0x7C00, 256, 1, q35_kq, 0, 17, 8192
 ROW OP_MATMUL, WT_Q6_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kq, 0, q35_k_gemm_kq6g_imma_64x128, 128, 0x7C00, 256, 1, q35_kq, 0, 17, 8192
@@ -88,6 +92,10 @@ ROW OP_MATMUL, WT_Q6_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_ldy_rows, 0, 
 ROW OP_FFN_GLU, WT_Q4_K, LG, ONE, F35, FMT_Q8_1, FMT_F32|FMT_Q8_1, PC_ANY, p_glu1, 0, q35_k_mv_q4kg, 96, 0x400, 128, 2, q_glu1, 0, 9, 4096
 ROW OP_FFN_GLU, WT_Q5_K, LG, ONE, F35, FMT_Q8_1, FMT_F32|FMT_Q8_1, PC_ANY, p_glu1, 0, q35_k_mv_q5kg, 96, 0x400, 128, 2, q_glu1, 0, 9, 4096
 ; ... a chunk of 16 or more (one GEMM over both, then the quantizing SwiGLU)
+%ifndef SASS_SM120
+; Ada: gate|up with its SwiGLU in the epilogue, then the down GEMM (two launches)
+ROW OP_FFN_GLU, WT_Q4_K, LG, MANY, F35, FMT_Q8XS, FMT_F32, PC_ANY, p_kg_glu, OP_MATMUL, k_kq4g_glu_128, 232, 0xD000, 256, 1, q_kg_glu, 0, 17, 8192
+%endif
 ROW OP_FFN_GLU, WT_Q4_K, LG, MANY, F35, FMT_Q8XS, FMT_Q8XS, PC_ANY, p_glu_kq, 0, q35_k_gemm_kq4g_imma_64x128, 128, 0x7C00, 256, 1, q_glu_kq, 0, 17, 8192
 ROW OP_FFN_GLU, WT_Q5_K, LG, MANY, F35, FMT_Q8XS, FMT_Q8XS, PC_ANY, p_glu_kq, 0, q35_k_gemm_kq5g_imma_64x128, 128, 0x7C00, 256, 1, q_glu_kq, 0, 17, 8192
 ROW OP_FFN_GLU, WT_Q6_K, LG, MANY, F35, FMT_Q8XS, FMT_Q8XS, PC_ANY, p_glu_kq, 0, q35_k_gemm_kq6g_imma_64x128, 128, 0x7C00, 256, 1, q_glu_kq, 0, 17, 8192
@@ -133,7 +141,7 @@ ROW OP_GATE_ADD, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_ga, 0, k_gat
 ; Gated DeltaNet
 ROW OP_CONV_L2, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, 0, 0, q35_k_conv4_l2_fused, 48, 0x400, 128, 1, q_conv, 0, 9, 4096
 ROW OP_DELTA, WT_F32, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_delta_pf, 0, q35_k_delta_gates_precompute, 32, 0x400, 128, 2, q_delta_pf, 0, 9, 4096
-TROW OP_DELTA, WT_F32, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_delta_pfh, 0, k_x_gate35, 104, 0x400, 32, 2, q_delta_pfh, 0, 0, 0
+ROW OP_DELTA, WT_F32, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_delta_pfh, 0, k_x_gate35, 104, 0x400, 32, 2, q_delta_pfh, 0, 0, 0
 ROW OP_DELTA, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_delta_hk, 0, q35_k_delta128_fast, 48, 0x400, 128, 1, q_delta, 0, 9, 4096
 ROW OP_GATED_NORM, WT_F32, LG, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, 0, 0, q35_k_rmsnorm_swiglu_heads, 32, 0x400, 128, 1, q_gnorm, 0, 9, 4096
 ; Qwen3 attention (qwen3moe, moe_args.inc): the multi-arch engine's kernels on
@@ -143,6 +151,10 @@ ROW OP_ROPE_KV, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_q3_plain, 0,
 ROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_q3_plain, 0, ma_k_causal_gqa_batch_f16_outf32, 64, 0x4000, 256, 1, q_q3_attn, s_q3_attn, 0, 0
 ; gated attention (FP16 KV)
 ROW OP_ROPE_KV, WT_NONE, LA, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_qgate, 0, q35_k_qk_norm_rope_kv_half, 40, 0x400, 128, 1, q_rope, 0, 9, 4096
+%ifndef SASS_SM120
+; Ada, more than 32 tokens: four tiles of 16 tokens share the keys and values (flash4w.inc): the same bytes
+TROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_flash4, 0, k_flash256_half_4w, 232, 0x6800, 128, 1, q_flash4, 0, 17, 12288
+%endif
 ROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_flash, 0, q35_k_flash256_half, 224, 2048, 32, 1, q_flash, 0, 9, 12288
 ROW OP_ATTENTION, WT_NONE, LA, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_attn_pf, 0, q35_k_attn_gate_256_prefill_half, 128, 0x400, 128, 1, q_attn_pf, 0, 9, 12288
 ROW OP_ATTENTION, WT_NONE, LA, ANYB, F35, FMT_F32, FMT_F32, PC_ANY, p_stripes, 0, q35_k_attn_gate_256_stripes, 56, 0x400, 128, 2, q_stripes, 0, 9, 4096

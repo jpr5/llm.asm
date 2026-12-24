@@ -60,8 +60,8 @@ if [ -z "$prog" ]; then
 fi
 [ -x "$prog" ] || die "no program $prog (scripts/gpu/vfio.sh $fam)"
 # the Go toolchain of the CPU images (Dockerfile), so /server is their binary
-gover=$(sed -n 's/^ARG GO_VERSION=//p' "$top/Dockerfile")
-[ -n "$gover" ] || die "no GO_VERSION in $top/Dockerfile"
+goimage=$(sed -n 's/^ARG GO_IMAGE=//p' "$top/Dockerfile")
+[ -n "$goimage" ] || die "no GO_IMAGE in $top/Dockerfile"
 ctx=$top/build/gpu/container/$fam
 rm -rf "$ctx"
 mkdir -p "$ctx/model" "$ctx/licenses"
@@ -112,9 +112,9 @@ fi
 runlabel=
 [ -z "${RUN_URL:-}" ] || runlabel="LABEL io.github.jpr5.tie.build.run=\"$RUN_URL\""
 cat > "$ctx/Dockerfile" <<EOF
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # the front end: the Dockerfile's frontend stage (ATTEST=0), the same source
-FROM --platform=\$BUILDPLATFORM golang:$gover-bookworm AS frontend
+FROM --platform=\$BUILDPLATFORM $goimage AS frontend
 ARG TARGETOS
 ARG TARGETARCH
 ENV GOTOOLCHAIN=local CGO_ENABLED=0
@@ -123,7 +123,7 @@ COPY server/ /src/server/
 RUN GOOS="\$TARGETOS" GOARCH="\$TARGETARCH" go build -trimpath -tags "" -ldflags="-s -w" -o /out/server .
 
 # the model's check file, as the Dockerfile's modelcheck stage writes it
-FROM --platform=\$BUILDPLATFORM golang:$gover-bookworm AS modelcheck
+FROM --platform=\$BUILDPLATFORM $goimage AS modelcheck
 ENV GOTOOLCHAIN=local CGO_ENABLED=0
 WORKDIR /src/server
 COPY server/go.mod server/go.sum /src/server/

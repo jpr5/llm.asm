@@ -98,7 +98,14 @@ type headerReader struct {
 
 var errEnds = errors.New("the file ends inside its header")
 
+// headerMost: the largest vocabularies make headers of some 30 MB. The file can be sparse,
+// so its size alone is no limit to what is read into memory.
+const headerMost = 1 << 30
+
 func (h *headerReader) bytes(n int64) ([]byte, error) {
+	if n > headerMost-h.pos && n <= h.size-h.pos {
+		return nil, refuse("a header of more than %d MiB: not a model file", headerMost>>20)
+	}
 	if n > h.size-h.pos {
 		return nil, refuse("%v", errEnds)
 	}
@@ -254,7 +261,7 @@ func ReadGGUF(path string) (*GGUF, error) {
 		if err != nil {
 			return nil, err
 		}
-		if nd > 4 {
+		if nd < 1 || nd > 4 {
 			return nil, refuse("tensor %s has %d dimensions", t.Name, nd)
 		}
 		for range nd {
@@ -281,9 +288,9 @@ func ReadGGUF(path string) (*GGUF, error) {
 	g.tiEnd = h.pos
 	g.align = 32
 	if a, ok := g.kv["general.alignment"]; ok {
-		n, ok := a.v.(int64)
-		if !ok || n <= 0 {
-			return nil, refuse("general.alignment is %s", repr(a.v))
+		n, _ := a.v.(int64)
+		if a.kind != 4 || n <= 0 || n&(n-1) != 0 {
+			return nil, refuse("general.alignment is %s: not a power of two below 2^32", repr(a.v))
 		}
 		g.align = n
 	}

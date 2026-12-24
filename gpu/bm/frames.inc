@@ -624,7 +624,14 @@ frame_step:
 .gone:
     lea rdi,[rel s_no_vec]
     call kputs
+    mov dword [rel g_fstat],GEN_FAILED
 .cancelled:
+    cmp byte [rel g_cancel],0
+    jne .ended
+    call graph_failed                   ; not the client's doing: an error
+    jz .ended
+    mov dword [rel g_fstat],GEN_FAILED
+.ended:
     mov ecx,PWS_CANCELLED
     mov eax,GS_CANCELLED
 .fin:
@@ -669,8 +676,7 @@ result:
 ; run_group(): the g_glen ids of g_run from an empty cache; CF: cancelled
 run_group:
     sub rsp,8
-    mov rax,[rel g_ops+LO_RESET]
-    call call_es
+    call cache_reset
     mov rdi,[rel g_run]
     mov esi,[rel g_glen]
     call run_ids
@@ -678,7 +684,8 @@ run_group:
     ret
 
 ; run_ids(rdi = ids, rsi = count): prefilled after what the cache holds, in
-; calls of g_chunk ids at most; CF set when the request was cancelled
+; calls of g_chunk ids at most; CF set when the request was cancelled or a
+; graph could not be made or run (graph_failed)
 run_ids:
     push rbx
     push r12
@@ -700,6 +707,8 @@ run_ids:
     mov rsi,r13
     mov rax,[rel g_ops+LO_PREFILL]
     call call_es
+    call graph_failed
+    jnz .cancelled
     lea rbx,[rbx+r13*4]
     sub r12,r13
     jmp .l
@@ -713,7 +722,8 @@ run_ids:
     pop rbx
     ret
 
-; fetch_logits(): the last position's, out of VRAM into g_lhost
+; fetch_logits(): the last position's, out of VRAM into g_lhost; graph_failed
+; says when they did not come
 fetch_logits:
     sub rsp,8
     mov rax,[rel g_blob]
@@ -726,15 +736,20 @@ fetch_logits:
     lea rax,[rel GPU_FAMILY]
     mov rax,[rax+GF_DMA_COPY]
     call call_es
+    test eax,eax
+    setz [rel g_lost]
     add rsp,8
     ret
 
 ; score_prep(), score_lp(edi = id) -> xmm0: main.asm's rs_prep and rs_lp.
 ; ln p(t) = (logit[t] - the largest) + ln of the largest's probability, over
 ; the ids the engine can generate
-score_prep:                             ; CF set: a logit is not finite
+score_prep:                             ; CF set: a logit is not finite, or graph_failed
     push rbx
     call fetch_logits
+    call graph_failed
+    stc
+    jnz .r
     mov rcx,[rel g_fe]
     mov rcx,[rcx+FE_DATA]
     mov ebx,[rcx+FI_LIMIT]

@@ -1650,6 +1650,11 @@ test-tie-chip: $(A64_DUAL_TARGET) $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET)) 
 # Planted bug in one selectable kernel (il16sdot: one sdot reads the wrong
 # activation half). test-rt-kernels-a64 and test-rt-e2e-a64 must fail for
 # il16sdot and pass for the other kernels; the target fails if they do not.
+# The run without --kernel takes a fixed chip's row (--midr), not the row of
+# the machine the test happens to run on: Neoverse N1's (il4sdot) here,
+# Neoverse V2's (q4il at every thread count) in test-q4-plant-a64.
+PLANT_MIDR_IL4  := 0x413fd0c1
+PLANT_MIDR_Q4IL := 0x410fd4f1
 RT_PLANT_OLD := sdot    v26.4s, v6.16b, v1.16b
 RT_PLANT_NEW := sdot    v26.4s, v6.16b, v0.16b
 test-rt-plant-a64: $(A64_BUILD)/kt_a64.o $(A64_COMMON_OBJS) $(A64_KT) $(A64_VDIR)/kt_a64-v2 \
@@ -1672,7 +1677,7 @@ test-rt-plant-a64: $(A64_BUILD)/kt_a64.o $(A64_COMMON_OBJS) $(A64_KT) $(A64_VDIR
 		then r=pass; else r=fail; fi; echo "   kernel test rt-$$k: $$r"; \
 		if [ $$k = il16sdot ]; then [ $$r = fail ]; else [ $$r = pass ]; fi; done; \
 	echo "== planted: e2e (must FAIL for --kernel il16sdot only)"; \
-	if $(PYTHON) $(RT_SEL_PY) e2e --rt $$d/asm-llm --v19 $(A64_VDIR)/asm-llm-v19 --rt-args="--no-q4k-batch" --kernels "$(RT_KERNELS)" \
+	if $(PYTHON) $(RT_SEL_PY) e2e --rt $$d/asm-llm --v19 $(A64_VDIR)/asm-llm-v19 --rt-args="--no-q4k-batch --midr $(PLANT_MIDR_IL4)" --kernels "$(RT_KERNELS)" \
 		--run "$(A64_RUN)" --golden $(GOLDEN_E2E) --filter '$(if $(E2E),$(E2E),^tdet-)' --timeout $(E2E_TIMEOUT) \
 		$(if $(E2E_JOBS),-j $(E2E_JOBS)) > $$d/e2e.log 2>&1; then echo "   e2e passed (wrong)"; exit 1; fi; \
 	grep '^PASS\|^FAIL' $$d/e2e.log | sed 's/^/   /'; \
@@ -1782,7 +1787,8 @@ test-q4-a64: test-q4-kernels-a64 test-q4-e2e-a64 test-q4-rss-a64 test-q4-v4-a64 
 #               the exact e2e run for a Q4_K model only
 #   q4il        q4il kernel: one code vector meets the wrong activations: the
 #               fast Q4 kernel test must fail for rt-q4il only, the e2e run
-#               for --q4-kernel q4il and without the option, not for q4r1
+#               for --q4-kernel q4il and for the choice on a Neoverse V2
+#               (--midr: q4il, on whatever chip this runs), not for q4r1
 #   q4k-repack  Q4_K repack takes a min's high bits from the wrong place: as
 #               q4il, visible only through Q4_K matrices
 Q4_PLANT_X_OLD  := fsub    s16, s16, s17
@@ -1842,8 +1848,8 @@ test-q4-plant-a64: $(A64_BUILD)/kt_a64.o $(A64_COMMON_OBJS) $(A64_KT) $(A64_TEST
 			--a64-run "$(A64_RUN)" --golden $(GOLDEN) > $$d/kt-$$k.log 2>&1; then r=pass; else r=fail; fi; \
 		echo "   fast Q4 kernel test rt-$$k: $$r"; \
 		if [ $$k = q4il ]; then [ $$r = fail ]; else [ $$r = pass ]; fi; done; \
-	echo "== planted: $$b, e2e (must FAIL for --q4-kernel q4il and for the default, which is q4il)"; \
-	if $(PYTHON) $(RT_SEL_PY) e2e --rt $$d/asm-llm --v19 $(A64_VDIR)/asm-llm-v19 --rt-args="--no-q4k-batch" --kernels "q4:q4r1 q4:q4il" \
+	echo "== planted: $$b, e2e (must FAIL for --q4-kernel q4il and for the choice on a Neoverse V2, q4il)"; \
+	if $(PYTHON) $(RT_SEL_PY) e2e --rt $$d/asm-llm --v19 $(A64_VDIR)/asm-llm-v19 --rt-args="--no-q4k-batch --midr $(PLANT_MIDR_Q4IL)" --kernels "q4:q4r1 q4:q4il" \
 		--run "$(A64_RUN)" --golden $(GOLDEN_E2E) --filter "$$kf" --timeout $(E2E_TIMEOUT) \
 		$(if $(E2E_JOBS),-j $(E2E_JOBS)) > $$d/e2e.log 2>&1; then echo "   e2e passed (wrong)"; exit 1; fi; \
 	grep '^PASS\|^FAIL' $$d/e2e.log | sed 's/^/   /'; \
@@ -2998,6 +3004,40 @@ test-gguf-faults-a64: gguf-faults-files
 	$(PYTHON) scripts/test_gguf_faults.py --a64 $(A64_EXACT_TARGET) --a64-run "$(A64_RUN)" --jobs $(FAULT_JOBS) \
 		--with $(FAULT_JSON) $(FAULT_ALL)
 
+# A model file is hostile.  test-hostile-files: the changes to small generated files that once made an engine crash
+# or hang (tests/hostile), on this machine's engines, with a guard behind every block of memory (scripts/guard_run.c).
+# fuzz-files: those, then changes at random to GGUF and .asmbin files of every family, for FUZZ_FILES_SECONDS; what
+# fails is kept in $(FUZZ_FILES_KEEP), and belongs in tests/hostile with the fix.  Native: x86-64 or ARM64 Linux.
+.PHONY: test-hostile-files fuzz-files hostile-asmbin
+GUARD_RUN := $(BUILD)/guard_run
+FUZZ_FILES_SECONDS ?= 600
+FUZZ_FILES_SEED ?= 1
+FUZZ_FILES_JOBS ?= $(FAULT_JOBS)
+FUZZ_FILES_KEEP ?= $(BUILD)/fuzz-files
+HOSTILE_BINS = $(if $(filter x86_64,$(HOST_ARCH)),--x86 $(TARGET) --x86-35 $(Q35_TARGET),--a64 $(A64_DUAL_TARGET))
+HOSTILE_DEPS := $(GUARD_RUN) $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET) $(Q35_TARGET),$(A64_DUAL_TARGET))
+$(GUARD_RUN): scripts/guard_run.c
+	mkdir -p $(BUILD)
+	$(CC) -O2 -o $@ $<
+hostile-asmbin:
+	$(PYTHON) $(A64_DIR)/tests/gen_synth_model.py --out $(BUILD)/asmbin --shapes s1,s2 --q4 q0-q40e,q1-mixk,q2-mix0
+	$(PYTHON) $(A64_DIR)/tests/gen_synth_model.py --out $(BUILD)/asmbin35 --arch qwen35 --shapes q2,q3
+
+test-hostile-files: $(HOSTILE_DEPS)
+	$(PYTHON) $(A64_DIR)/tests/gemma_test.py --out $(FAULT_DIR)/gemma --only none
+	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --replay tests/hostile $(FAULT_DIR)/gemma/synth-*.gguf
+
+fuzz-files: $(HOSTILE_DEPS) gguf-faults-files hostile-asmbin
+	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --replay tests/hostile $(FAULT_DIR)/gemma/synth-*.gguf
+	$(PYTHON) scripts/fuzz_gguf.py $(HOSTILE_BINS) --guard $(GUARD_RUN) --seconds $(FUZZ_FILES_SECONDS) --seed $(FUZZ_FILES_SEED) \
+		--jobs $(FUZZ_FILES_JOBS) --keep $(FUZZ_FILES_KEEP) $(FAULT_ALL)
+	$(PYTHON) scripts/fuzz_asmbin.py --bin $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET),$(A64_DUAL_TARGET)) --guard $(GUARD_RUN) \
+		--seconds $$(($(FUZZ_FILES_SECONDS) / 4)) --seed $(FUZZ_FILES_SEED) --jobs $(FUZZ_FILES_JOBS) --keep $(FUZZ_FILES_KEEP) \
+		$(BUILD)/asmbin/synth-*.asmbin
+	$(PYTHON) scripts/fuzz_asmbin.py --bin $(if $(filter x86_64,$(HOST_ARCH)),$(Q35_TARGET),$(A64_DUAL_TARGET)) --guard $(GUARD_RUN) \
+		--seconds $$(($(FUZZ_FILES_SECONDS) / 4)) --seed $(FUZZ_FILES_SEED) --jobs $(FUZZ_FILES_JOBS) --keep $(FUZZ_FILES_KEEP) \
+		$(BUILD)/asmbin35/synth-*.asmbin
+
 .PHONY: test-gguf-x86 test-gguf-real-x86
 $(TARGET)-dbg: $(P1_OBJS)
 	$(LD) $(filter-out -s,$(LDFLAGS)) $(P1_OBJS) -o $@
@@ -3899,11 +3939,23 @@ test-gpu-programs:
 	sh gpu/bm/runtime/ops/tests/test_programs.sh
 	$(PYTHON) tests/exact/gpu/test_kqctas.py
 	$(PYTHON) tests/exact/gpu/test_kqwhole.py
+# A model file is hostile, the GPU engines' part (scripts/gpu/test_hostile_files.py), without a GPU: files whose
+# tensors, keys and tables contradict each other.  -files: the GPU containers' engine (and so the no-OS images'), its
+# null family under scripts/guard_run.c, with HOSTILE_SECONDS more of changes at random for each file; x86-64 Linux
+# with nasm.  -nv: the ARM64 engine for NVIDIA's driver, against the model of it (qemu-aarch64 on x86-64).
+.PHONY: test-gpu-hostile-files test-gpu-hostile-nv
+HOSTILE_SECONDS ?= 0
+test-gpu-hostile-files:
+	sh scripts/gpu/hostile.sh files $(HOSTILE_SECONDS) $(FUZZ_FILES_SEED) $(FUZZ_FILES_KEEP)
+test-gpu-hostile-nv:
+	sh scripts/gpu/hostile.sh nv $(HOSTILE_SECONDS) $(FUZZ_FILES_SEED) $(FUZZ_FILES_KEEP)
 # Every context size from 512 to 262,144 has kernels for its graphs, fast and
-# exact, or the engine takes a smaller one and says so (no GPU)
+# exact, or the engine takes a smaller one and says so; and the headers of real
+# files fit their graph programs (no GPU)
 test-gpu-contexts:
 	sh scripts/gpu/ops.sh
 	$(PYTHON) tests/exact/gpu/test_contexts.py
+	$(PYTHON) tests/exact/gpu/test_real_files.py
 # The Blackwell engine on a card in confidential mode, which the Go server
 # owns (docs/GPU-CC.md), against the model of such a card: before every launch
 # its protected memory is what today's engine would have written, byte for
@@ -3968,6 +4020,12 @@ test-spark-versus:
 	$(PYTHON) -B gpu/spark/versus_test.py
 test-arm64-engine-emu: build/asm-llm build/asm-llm-qwen35
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py whole --cpu build/asm-llm
+# A request whose graph the GPU has no kernel for, or never finishes, ends in an
+# error, in the GPU container and the no-OS GPU image, without a GPU: the null
+# family with a fault in it, and under QEMU (test-gpu-receipt's tools, no root).
+.PHONY: test-gpu-fail
+test-gpu-fail:
+	sh scripts/gpu/test_fail.sh --image
 # Replay receipts of the GPU container and the no-OS GPU image without a GPU
 # (docs/RECEIPTS.md): the null family against the CPU engine, and under QEMU.
 # Needs root and a 1 GiB hugepage.
@@ -4196,12 +4254,37 @@ test-exact-gpu-prompts-q4: $(Q35_TARGET)
 	sh scripts/gpu/test_exact_prompts.sh q4
 # Drafting with Qwen4's own layer (docs/QWEN4.md "Drafting"): every token's
 # logits as without drafts, right and wrong ones, on the same emulator.
-# CASES="5:4+4/2,lanes ..." picks the runs (tests/exact/gpu/test_draft.py)
+# CASES="5:4+4/2 ..." picks the runs (tests/exact/gpu/test_draft.py)
 .PHONY: test-gpu-draft
 test-gpu-draft:
 	sh scripts/gpu/ops.sh > /dev/null
 	TRACE_DATA=1 sh scripts/gpu/trace/link.sh ops $(CURDIR)/build/tieops-draft
 	$(PYTHON) tests/exact/gpu/test_draft.py build/tieops-draft $(CASES)
+# Gemma 4 (12B, 31B, 26B-A4B) on the NVIDIA GPU engine, no GPU: exact mode's
+# logits as above, prompts and generated tokens (GEMMA=g16, the 12B's grouping of
+# heads, g8, the 31B's, or a4b, 26B-A4B's experts: one alone); its kernels each,
+# and the load-time rows of Q5_0, Q5_1 and an expert's K-quants; the Go server's
+# engine: ids, launches, refusals, the real models' shapes; fast mode's logits
+# near the CPU's (GEMMA: g16)
+.PHONY: test-exact-gpu-prompts-gemma test-gpu-gemma-kernels test-gpu-gemma-server test-gpu-gemma-fast
+test-exact-gpu-prompts-gemma: $(TARGET)
+	sh scripts/gpu/test_exact_prompts.sh gemma
+test-gpu-gemma-kernels:
+	sh scripts/gpu/test_gemma.sh kernels
+test-gpu-gemma-server:
+	sh scripts/gpu/test_gemma.sh server
+test-gpu-gemma-fast:
+	sh scripts/gpu/test_gemma.sh fast
+# The same for Muse Glimmer (MUSE=g16 or mix: one of the two files alone)
+.PHONY: test-exact-gpu-prompts-muse test-gpu-muse-kernels test-gpu-muse-server test-gpu-muse-fast
+test-exact-gpu-prompts-muse: $(TARGET)
+	sh scripts/gpu/test_exact_prompts.sh muse
+test-gpu-muse-kernels:
+	sh scripts/gpu/test_muse.sh kernels
+test-gpu-muse-server:
+	sh scripts/gpu/test_muse.sh server
+test-gpu-muse-fast:
+	sh scripts/gpu/test_muse.sh fast
 # The same for gpt-oss's shapes (synth-gptoss.gguf, synth-gptoss-e.gguf: MXFP4
 # experts, attention with biases, sinks and a window on every second layer),
 # and its kernels one by one
@@ -4209,6 +4292,32 @@ test-gpu-draft:
 test-exact-gpu-prompts-gptoss: $(TARGET)
 	$(PYTHON) tests/exact/gpu/test_xgptoss.py
 	sh scripts/gpu/test_exact_prompts.sh gptoss
+# Its fast mode's logits, close to the CPU engine's exact ones
+.PHONY: test-gpu-prompts-gptoss
+test-gpu-prompts-gptoss: $(TARGET)
+	sh scripts/gpu/test_fast_prompts.sh
+
+# The same for the hybrids with Mamba-2 mixers: Nemotron 3 Nano 4B's and
+# Granite 4.0-H's shapes (mamba), and Nemotron 3.5 Lightning's and Nemotron 3
+# Nano 30B-A3B's with experts (nmoe)
+#   make test-exact-gpu-prompts-mamba
+#   make test-exact-gpu-prompts-nmoe
+.PHONY: test-exact-gpu-prompts-mamba test-exact-gpu-prompts-nmoe
+test-exact-gpu-prompts-mamba: $(TARGET)
+	$(PYTHON) tests/exact/gpu/test_xmamba.py
+	sh scripts/gpu/test_exact_prompts.sh mamba
+test-exact-gpu-prompts-nmoe: $(TARGET)
+	$(PYTHON) tests/exact/gpu/test_xnmoe.py
+	sh scripts/gpu/test_exact_prompts.sh nmoe
+# Their fast mode's logits, close to the CPU engine's exact ones
+.PHONY: test-gpu-prompts-mamba test-gpu-prompts-nmoe
+test-gpu-prompts-mamba test-gpu-prompts-nmoe: $(TARGET)
+	sh scripts/gpu/test_fast_prompts.sh $(@:test-gpu-prompts-%=%)
+# The same files on the container's engine: it starts with them, and their prompts have the CPU engine's ids;
+# without a switch for tests, only those that a card has run start
+.PHONY: test-gpu-mamba-server
+test-gpu-mamba-server:
+	sh scripts/gpu/test_mamba_server.sh
 # Prompts whose last chunk is one token (512 k + 1 tokens, or any chunk
 # size), Qwen3 and Qwen3.5, fast and exact, as on a GA10x and as on an Ada
 # GPU: tieops on the tracing NVRM; no kernel reads the fused gate|up's int8

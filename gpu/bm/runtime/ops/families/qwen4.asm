@@ -66,58 +66,67 @@ scratch max(hdim, max(vd, qd))
 ; "Attention"), beside the weights (and the PLE table) and the engine's
 ; activations and states
 u32 kvb     = 2 + 2 * EXACT
+
 context cap=65536 per_pos=nfull*2*kvb*kvd+DRAFT*8*kvd reserve=WTS+1073741824
 
-tensor  emb       "token_embd.weight"  types q8_0 q4_k q5_k q6_k
-tensor  head      "output.weight" optional  types q8_0 q4_k q5_k q6_k
-tensor  ohn       "output_hc_norm.weight"  types f32
-tensor  ohd       "output_hc_down.weight"  types q8_0 q4_k q5_k q6_k
-tensor  ohu       "output_hc_up.weight"  types q8_0 q4_k q5_k q6_k
-tensor  ptab      "per_layer_token_embd.weight"  types iq4_nl
-ltensor han       "blk.%d.hc_attn_norm.weight"  types f32
-ltensor hai       "blk.%d.hc_attn_down_inject.weight"  types q8_0 q4_k q5_k q6_k
-ltensor hau       "blk.%d.hc_attn_up.weight"  types q8_0 q4_k q5_k q6_k
-ltensor hfn       "blk.%d.hc_ffn_norm.weight"  types f32
-ltensor hfi       "blk.%d.hc_ffn_down_inject.weight"  types q8_0 q4_k q5_k q6_k
-ltensor hfu       "blk.%d.hc_ffn_up.weight"  types q8_0 q4_k q5_k q6_k
-ltensor wqkvz     "blk.%d.attn_qkv_gate.weight" optional  types q8_0 q4_k q5_k q6_k
-ltensor wba       "blk.%d.ssm_beta_alpha.weight" optional  types q8_0 q4_k q5_k q6_k
-ltensor conv      "blk.%d.ssm_conv1d.weight" optional  types f32
-ltensor ssm_a     "blk.%d.ssm_a" optional  types f32
-ltensor dt_bias   "blk.%d.ssm_dt.bias" optional  types f32
-ltensor ssm_norm  "blk.%d.ssm_norm.weight" optional  types f32
-ltensor ssm_out   "blk.%d.ssm_out.weight" optional  types q8_0 q4_k q5_k q6_k
-ltensor wq        "blk.%d.attn_q.weight" optional  types q8_0 q4_k q5_k q6_k
-ltensor wk        "blk.%d.attn_k.weight" optional  types q8_0 q4_k q5_k q6_k
-ltensor wv        "blk.%d.attn_v.weight" optional  types q8_0 q4_k q5_k q6_k
-ltensor q_norm    "blk.%d.attn_q_norm.weight" optional  types f32
-ltensor k_norm    "blk.%d.attn_k_norm.weight" optional  types f32
-ltensor wo        "blk.%d.attn_output.weight" optional  types q8_0 q4_k q5_k q6_k
-ltensor wrouter   "blk.%d.ffn_gate_inp.weight"  types f32
-ltensor wge       "blk.%d.ffn_gate_exps.weight"  types q8_0 q4_k q5_k q6_k iq4_xs
-ltensor wue       "blk.%d.ffn_up_exps.weight"  types q8_0 q4_k q5_k q6_k iq4_xs
-ltensor wde       "blk.%d.ffn_down_exps.weight"  types q8_0 q4_k q5_k q6_k
-ltensor wgs       "blk.%d.ffn_gate_shexp.weight"  types q8_0 q4_k q5_k q6_k
-ltensor wus       "blk.%d.ffn_up_shexp.weight"  types q8_0 q4_k q5_k q6_k
-ltensor wds       "blk.%d.ffn_down_shexp.weight"  types q8_0 q4_k q5_k q6_k
-ltensor wsg       "blk.%d.ffn_gate_inp_shexp.weight"  types f32
-ltensor pkey      "blk.%d.ple_key.weight" optional  types bf16 q8_0 q4_k q5_k q6_k
-ltensor pval      "blk.%d.ple_value.weight" optional  types bf16 q8_0 q4_k q5_k q6_k
-ltensor pnk       "blk.%d.ple_norm_key.weight" optional  types f32
-ltensor pnq       "blk.%d.ple_norm_query.weight" optional  types f32
-ltensor pnc       "blk.%d.ple_norm_conv.weight" optional  types f32
-ltensor pconv     "blk.%d.ple_conv1d.weight" optional  types f16
-ltensor iqp       "blk.%d.indexer.q_proj.weight" optional  types bf16 q8_0 q4_k q5_k q6_k
-ltensor ikp       "blk.%d.indexer.k_proj.weight" optional  types bf16 q8_0 q4_k q5_k q6_k
-ltensor iqn       "blk.%d.indexer.q_norm.weight" optional  types f32
-ltensor ikn       "blk.%d.indexer.k_norm.weight" optional  types f32
+tensor  emb       "token_embd.weight"  types q8_0 q4_k q5_k q6_k  shape k=dim m=count("tokenizer.ggml.tokens")
+tensor  head      "output.weight" optional  types q8_0 q4_k q5_k q6_k  shape k=dim m=rows(emb)
+tensor  ohn       "output_hc_norm.weight"  types f32  shape k=hdim
+tensor  ohd       "output_hc_down.weight"  types q8_0 q4_k q5_k q6_k  shape k=hdim m=lr
+tensor  ohu       "output_hc_up.weight"  types q8_0 q4_k q5_k q6_k  shape k=lr m=hdim
+tensor  ptab      "per_layer_token_embd.weight"  types iq4_nl  shape k=pd m=rows(ptab)
+ltensor han       "blk.%d.hc_attn_norm.weight"  types f32  shape k=hdim
+ltensor hai       "blk.%d.hc_attn_down_inject.weight"  types q8_0 q4_k q5_k q6_k  shape k=hdim m=lr + hc
+ltensor hau       "blk.%d.hc_attn_up.weight"  types q8_0 q4_k q5_k q6_k  shape k=lr m=hdim
+ltensor hfn       "blk.%d.hc_ffn_norm.weight"  types f32  shape k=hdim
+ltensor hfi       "blk.%d.hc_ffn_down_inject.weight"  types q8_0 q4_k q5_k q6_k  shape k=hdim m=lr + hc
+ltensor hfu       "blk.%d.hc_ffn_up.weight"  types q8_0 q4_k q5_k q6_k  shape k=lr m=hdim
+ltensor wqkvz     "blk.%d.attn_qkv_gate.weight" optional  types q8_0 q4_k q5_k q6_k  shape k=dim m=convd + vd
+ltensor wba       "blk.%d.ssm_beta_alpha.weight" optional  types q8_0 q4_k q5_k q6_k  shape k=dim m=2 * hv
+ltensor conv      "blk.%d.ssm_conv1d.weight" optional  types f32  shape k=4 m=convd
+ltensor ssm_a     "blk.%d.ssm_a" optional  types f32  shape k=hv
+ltensor dt_bias   "blk.%d.ssm_dt.bias" optional  types f32  shape k=hv
+ltensor ssm_norm  "blk.%d.ssm_norm.weight" optional  types f32  shape k=128
+ltensor ssm_out   "blk.%d.ssm_out.weight" optional  types q8_0 q4_k q5_k q6_k  shape k=vd m=dim
+ltensor wq        "blk.%d.attn_q.weight" optional  types q8_0 q4_k q5_k q6_k  shape k=dim m=2 * qd
+ltensor wk        "blk.%d.attn_k.weight" optional  types q8_0 q4_k q5_k q6_k  shape k=dim m=kvd
+ltensor wv        "blk.%d.attn_v.weight" optional  types q8_0 q4_k q5_k q6_k  shape k=dim m=kvd
+ltensor q_norm    "blk.%d.attn_q_norm.weight" optional  types f32  shape k=hd
+ltensor k_norm    "blk.%d.attn_k_norm.weight" optional  types f32  shape k=hd
+ltensor wo        "blk.%d.attn_output.weight" optional  types q8_0 q4_k q5_k q6_k  shape k=qd m=dim
+ltensor wrouter   "blk.%d.ffn_gate_inp.weight"  types f32  shape k=dim m=nexp
+ltensor wge       "blk.%d.ffn_gate_exps.weight"  types q8_0 q4_k q5_k q6_k iq4_xs  shape k=dim m=nexp * eff
+ltensor wue       "blk.%d.ffn_up_exps.weight"  types q8_0 q4_k q5_k q6_k iq4_xs  shape k=dim m=nexp * eff
+ltensor wde       "blk.%d.ffn_down_exps.weight"  types q8_0 q4_k q5_k q6_k  shape k=eff m=nexp * dim
+ltensor wgs       "blk.%d.ffn_gate_shexp.weight"  types q8_0 q4_k q5_k q6_k  shape k=dim m=sff
+ltensor wus       "blk.%d.ffn_up_shexp.weight"  types q8_0 q4_k q5_k q6_k  shape k=dim m=sff
+ltensor wds       "blk.%d.ffn_down_shexp.weight"  types q8_0 q4_k q5_k q6_k  shape k=sff m=dim
+ltensor wsg       "blk.%d.ffn_gate_inp_shexp.weight"  types f32  shape k=dim
+ltensor pkey      "blk.%d.ple_key.weight" optional  types bf16 q8_0 q4_k q5_k q6_k  shape k=dim m=hdim
+ltensor pval      "blk.%d.ple_value.weight" optional  types bf16 q8_0 q4_k q5_k q6_k  shape k=dim m=dim
+ltensor pnk       "blk.%d.ple_norm_key.weight" optional  types f32  shape k=hdim
+ltensor pnq       "blk.%d.ple_norm_query.weight" optional  types f32  shape k=hdim
+ltensor pnc       "blk.%d.ple_norm_conv.weight" optional  types f32  shape k=hdim
+ltensor pconv     "blk.%d.ple_conv1d.weight" optional  types f16  shape k=pkern m=hdim
+ltensor iqp       "blk.%d.indexer.q_proj.weight" optional  types bf16 q8_0 q4_k q5_k q6_k  shape k=dim m=nih * ikd
+ltensor ikp       "blk.%d.indexer.k_proj.weight" optional  types bf16 q8_0 q4_k q5_k q6_k  shape k=dim m=ikd
+ltensor iqn       "blk.%d.indexer.q_norm.weight" optional  types f32  shape k=ikd
+ltensor ikn       "blk.%d.indexer.k_norm.weight" optional  types f32  shape k=ikd
 ; the draft block's own: [embedding | stream] -> stream, the two norms, its head's mixer
-ltensor ehp       "blk.%d.nextn.eh_proj.weight" optional  types q8_0 q4_k q5_k q6_k
-ltensor enw       "blk.%d.nextn.enorm.weight" optional  types f32
-ltensor hnw       "blk.%d.nextn.hnorm.weight" optional  types f32
-ltensor mhn       "blk.%d.nextn.hc_head_norm.weight" optional  types f32
-ltensor mhd       "blk.%d.nextn.hc_head_down.weight" optional  types q8_0 q4_k q5_k q6_k
-ltensor mhu       "blk.%d.nextn.hc_head_up.weight" optional  types q8_0 q4_k q5_k q6_k
+ltensor ehp       "blk.%d.nextn.eh_proj.weight" optional  types q8_0 q4_k q5_k q6_k  shape k=2 * dim m=dim
+ltensor enw       "blk.%d.nextn.enorm.weight" optional  types f32  shape k=dim
+ltensor hnw       "blk.%d.nextn.hnorm.weight" optional  types f32  shape k=hdim
+ltensor mhn       "blk.%d.nextn.hc_head_norm.weight" optional  types f32  shape k=hdim
+ltensor mhd       "blk.%d.nextn.hc_head_down.weight" optional  types q8_0 q4_k q5_k q6_k  shape k=hdim m=lr
+ltensor mhu       "blk.%d.nextn.hc_head_up.weight" optional  types q8_0 q4_k q5_k q6_k  shape k=lr m=hdim
+
+; what the kernels and the buffers below take
+check nh > 0 && nkv > 0 && nh % nkv == 0 && hd > 0 && hd <= 256 && dim <= 32768 && qd <= 32768 && \
+      rot > 0 && rot <= hd && rot % 2 == 0 && interval > 0 && hk > 0 && hv % hk == 0 && hv > 0 && \
+      hv <= 64 && nused > 0 && nused <= 16 && nused <= nexp && nexp <= 512 && eff > 0 && \
+      eff <= 32768 && sff > 0 && sff <= 65536 && hc >= 2 && hc <= 8 && lr > 0 && lr <= 4096 && \
+      pn >= 2 && pn <= 8 && pper > 0 && (pn - 1) * pper <= 32 && pkern == 4 && nih > 0 && nih <= 16 && \
+      ikd > 0 && ikd <= 256 && itop > 0 && rows(ptab) >= ends(@ple.head_offsets, @ple.head_vocab_sizes)
 
 u32 vocab   = rows(emb)
 

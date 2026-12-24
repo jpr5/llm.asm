@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""test_xnmoe.py -- Nemotron's routed experts in exact mode (gpu/bm/kernels/
+sm86/exact_nmoe.inc) on the emulator against the contract's reference, byte
+for byte: the sigmoid router with a choice bias (tests/exact/ref/model.py
+Hybrid.experts) and relu(up)^2 quantized; and the list GEMM on Q4_0 rows (exact_gemmt.inc
+k_x_gt_q40), the experts' in Nemotron 3.5 Lightning's Q4_0 file.
+test_xnmoe.py [GROUP ...]  (default: all)"""
+import ctypes
+import sys
+
+import numpy as np
+
+import xtest
+import xemu
+from test_x35 import noise
+from test_xk64 import Case, run_gemm
+from test_xmoe import quant_rows
+
+F = np.float32
+MODS = "exact_kernels exact_gemm exact_attn exact_cv exact_cv5 exact_moe exact_q35 exact_gemmg exact_gemvg exact_gemmt exact_gemvt exact_gptoss exact_nmoe"
+REF_Q4_0 = 1
+
+
+def sig(L, v):
+    s = F(1.0 / (L.ref_exp(-float(v)) + 1.0))
+    return F(0) if s < F(2.0 ** -64) else s
+
+
+def t_route(K, L, rng):
+    ok = True
+    for E, used, B, norm, scale in ((128, 6, 3, 1, 2.5), (8, 4, 2, 1, 2.5), (256, 16, 1, 0, 1.0), (40, 32, 1, 1, 0.75), (128, 6, 2, 1, 2.5)):
+        l, b = (rng.standard_normal((B, E)) * 4).astype(F), (rng.standard_normal(E) * 0.1).astype(F)
+        if E == 128:
+            l[0, 10:20], b[10:20] = 1.5, 0.05                   # equal scores, some past the last route
+            l[1, :12] = [0, -0.0, 40, -40, 44.5, -44.36, -44.4, 800, -800, np.nan, np.inf, -np.inf]
+            b[:12] = [0, -0.0, 0, 0, 0, 0, 0, -0.5, 0, 0, 0, 0]
+        if E == 8:
+            l[1] = -30 - np.arange(8)                           # S below 2^-14
+            b[:] = 0
+        if B == 2 and E == 128:
+            l[0], b[:] = -100, 0                                # every p 0
+        want = np.zeros((B, 2, used), np.uint32)
+        with np.errstate(all="ignore"):
+            for r in range(B):
+                p = np.array([sig(L, v) for v in l[r]], F)
+                key = p + b
+                key = np.where(np.isnan(key), F(-np.inf), key) + F(0)
+                sel = np.lexsort((np.arange(E), -key))[:used]
+                w, total = p[sel], F(0)
+                for v in w:
+                    total = total + v
+                if norm:
+                    w = w / max(total, F(2.0 ** -14))
+                want[r, 0], want[r, 1] = sel, (w * F(scale)).astype(F).view(np.uint32)
+        mem = xemu.Memory()
+        O = mem.zeros(8 * B * used, 0xA5)
+        p = (xemu.Params().q(0x160, O).q(0x168, mem.put(l)).d(0x178, E).d(0x180, used).d(0x188, 2 * used)
+             .q(0x190, mem.put(b)).d(0x198, int(np.array(scale, F).view(np.uint32))).d(0x19c, norm))
+        K.launch("k_x_nm_route", (B, 1, 1), 32, p.bytes(), mem)
+        got = mem.get(O, np.uint32, 2 * B * used).reshape(B, 2, used)
+        tag = "route E=%d used=%d B=%d" % (E, used, B)
+        ok &= xtest.report(tag + " ids", got[:, 0].ravel().astype(F), want[:, 0].ravel().astype(F))
+        ok &= xtest.report(tag + " weights", got[:, 1].ravel().view(F), want[:, 1].ravel().view(F))
+    return ok
+
+
+def t_act(K, L, rng):
+    ok = True
+    for M, B, used in ((64, 3, 3), (1856, 1, 6), (320, 2, 4)):
+        n = B * used
+        u = (rng.standard_normal((n, M)) * np.exp2(rng.integers(-4, 6, (n, 1)))).astype(F)
+        u[0, :5] = [0, -0.0, -1, 1e-30, 1e10]
+        u[1, :32] = -1
+        m = np.where(u > 0, u, F(0))
+        q, s, x = quant_rows(L, m * m)
+        ldb = (n + 31) // 32 * 32
+        mem = xemu.Memory()
+        Q, S, X = mem.zeros(n * M, 0xA5), mem.zeros(4 * ldb * M // 32, 0xA5), mem.zeros(4 * ldb * M // 32, 0xA5)
+        p = (xemu.Params().q(0x160, mem.put(u)).q(0x168, Q).q(0x170, S).q(0x178, X).d(0x180, M).d(0x194, ldb).d(0x1b0, used))
+        K.launch("k_x_nm_act", ((M + 255) // 256, used, B), 256, p.bytes(), mem)
+        tag = "act F=%d B=%d used=%d" % (M, B, used)
+        ok &= xtest.report(tag + " codes", mem.get(Q, np.int8, n * M).astype(F), q.ravel().astype(F))
+        ok &= xtest.report(tag + " xs", mem.get(S, F, ldb * M // 32).reshape(-1, ldb)[:, :n].T.ravel(), s.ravel())
+        ok &= xtest.report(tag + " xsum", mem.get(X, F, ldb * M // 32).reshape(-1, ldb)[:, :n].T.ravel(), x.ravel())
+    return ok
+
+
+def q40_rows(rng, n, Kd):
+    """n random Q4_0 rows, codes then fp16 scales, and with the device's padding to 16 bytes."""
+    d = (rng.random((n, Kd // 32)) * 0.02).astype(np.float16)
+    d[0, :3] = [0, 6e-8, -0.01]
+    r = np.concatenate([rng.integers(0, 256, (n, Kd // 2), dtype=np.uint8), d.view(np.uint8).reshape(n, -1)], 1)
+    return np.ascontiguousarray(r), np.ascontiguousarray(np.pad(r, ((0, 0), (0, -r.shape[1] % 16))))
+
+
+def t_gemm(K, L, rng):
+    ok = True
+    for M, Kd, B, E, used, xmode, add in ((64, 128, 5, 1, 1, 0, 0), (64, 192, 3, 1, 1, 0, 1), (128, 448, 34, 1, 1, 0, 0), (64, 576, 9, 5, 4, 0, 0),
+                                          (64, 320, 11, 3, 2, 1, 0), (64, 2688, 1, 2, 1, 0, 0), (64, 1856, 2, 2, 1, 1, 0)):
+        ok &= run_gemm(K, Case(L, rng, M, Kd, B, E, used, xmode, q40_rows, REF_Q4_0), "k_x_gt_q40", "gemm q40", add)
+    return ok
+
+
+def t_rdots(K, L, rng):
+    ok = True
+    for E, Kd, B in ((8, 96, 3), (128, 2688, 1), (16, 288, 6)):
+        W, X = noise(rng, (E, Kd), -3, 4), noise(rng, (B, Kd), -3, 4)
+        want = [L.ref_dot_f32(xtest.ptr(W[e]), xtest.ptr(X[b]), Kd) for b in range(B) for e in range(E)]
+        mem = xemu.Memory()
+        Y = mem.zeros(4 * B * E, 0xA5)
+        p = (xemu.Params().q(0x160, Y).q(0x168, mem.put(W)).q(0x170, mem.put(X)).d(0x178, E).d(0x17c, Kd).d(0x180, B).d(0x184, Kd))
+        K.launch("k_x_nm_rdots", (E // 8, (B + 3) // 4, 1), 128, p.bytes(), mem)
+        ok &= xtest.report("rdots E=%d K=%d B=%d" % (E, Kd, B), mem.get(Y, F, B * E), np.array(want, F))
+    return ok
+
+
+GROUPS = {"gemm": t_gemm, "rdots": t_rdots, "route": t_route, "act": t_act}
+F64 = ("route",)                                       # binary64 kernels (xemu alone runs them)
+
+
+def main(names=()):
+    K, L = xtest.kernels("".join('%%include "%s.inc"\n' % m for m in MODS.split())), xtest.ref()
+    L.ref_exp.restype, L.ref_exp.argtypes = ctypes.c_double, [ctypes.c_double]
+    ok = True
+    for n in names or GROUPS:
+        ok &= bool(GROUPS[n](K, L, np.random.default_rng(42)))
+    print("xnmoe:", "ok" if ok else "FAIL")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

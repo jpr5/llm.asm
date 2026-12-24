@@ -220,6 +220,11 @@ pack_table:
         .word   32, 0x400, 32, 1
         .quad   a_x35_dot, 0, p_x35_dot
         .word   0, 0x1, 0x3, 2, 0, 0
+        .word   3, 0xc, 0x1, 0x1, 0x6, 0
+        .quad   KO_k_x_dot_q4kg
+        .word   48, 0x400, 32, 1
+        .quad   a_x35_dot, 0, p_x35_dot
+        .word   0, 0x1, 0x3, 2, 0, 0
         .word   13, 0xc, 0x40, 0x40, 0x6, 0
         .quad   KO_k_x_mv_q4k
         .word   72, 0x400, 128, 1
@@ -329,5 +334,5 @@ pack_layouts:
         .word   8, 32, 34, 34, 16, 0
         .quad   cv_q8
 pack_layouts_end:
-pack_hold_ops:  .word 0x2064
+pack_hold_ops:  .word 0x48002064
         .section .note.GNU-stack, "", %progbits

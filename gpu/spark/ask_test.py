@@ -82,17 +82,25 @@ def main():
     tokens = [x for q in questions * ask.ROUNDS for x in q["want"]]
     free = ask.available
 
-    def job(machines, q=zeros, facts=size, busy=0, gib=110.0):
+    def job(machines, q=zeros, facts=size, busy=0, gib=110.0, more=()):
         ask.recorded, ask.available = lambda which=None: (facts, q), lambda: gib
-        return t.job(program, machines, ask, [file], busy)
+        return t.job(program, machines, ask, [file, *more], busy)
 
-    rc, out, log, left = job([gpu(tokens)])
+    m = gpu(tokens)
+    rc, out, log, left = job([m])
     print(out)
+    big = lambda m: {k for k, n in m.how.items() if n > 1 << 30}
+    t.check("its memory: pages of 2 MiB, in the GPU's L2 cache", big(m) == {(True, True)} and "GiB taken, in the GPU's L2 cache" in out, (m.how, out))
+    t.check("but not what the two sides wait for", m.how.get((False, False), 0) >= 0x40000, m.how)
     t.check("every token right, twice", rc == 0 and out.count(": right") == 8 and "RIGHT: every token" in out and "Paris" in out and
             "tokens/s" in out and "GiB taken" in out and not left, out)
     t.check("no path in the summary", d not in out + log and "[" not in out, out)
     rc, out, log, left = job([gpu(tokens)], real)
     t.check("the right tokens by other probabilities: said", rc == 1 and "THE RIGHT TOKENS, but other" in out and out.count("other probabilities than") == 8, out)
+    for what, kw, more, want in (("--how 0", {}, ["--how", "0"], (False, False)), ("a GPU whose cache the CPU doesn't look into", {"coherent": 0}, [], (True, False))):
+        m = gpu(tokens, **kw)
+        rc, out, log, left = job([m], more=more)
+        t.check(what + ": the same answers without the GPU's L2 cache", rc == 0 and not m.wrong and big(m) == {want} and "taken, not in the GPU's L2 cache" in out, (m.how, out))
     other = list(tokens)
     other[9] = 77
     rc, out, log, left = job([gpu(other)])

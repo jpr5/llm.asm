@@ -96,7 +96,8 @@ func (e *chipEngine) command(model string, args ...string) (int, []byte, string,
 			a = append(a, "-m", model)
 		}
 	} else {
-		a = []string{e.runner.Tool(), "run", "--rm", "--platform", "linux/" + e.runner.Arch(), "--network", "none", "-v", filepath.Dir(e.path) + ":/e:ro"}
+		_, c := e.runner.Container(e.runner.Arch())
+		a = append(append([]string{e.runner.Tool()}, c...), "-v", filepath.Dir(e.path)+":/e:ro")
 		if model != "" {
 			m, err := filepath.Abs(model)
 			if err != nil {

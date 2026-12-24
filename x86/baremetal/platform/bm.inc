@@ -279,6 +279,7 @@ extern io_out8, io_out16, io_out32, io_in8, io_in16, io_in32
 %define GEN_TOO_LONG    2
 %define GEN_BAD_SCHEMA  4               ; the schema of GR_GKIND 2 is refused (GR_ERRMSG says why)
 %define GEN_NOT_FINITE  5               ; an infinity or a NaN in the model's output (docs/EXACT.md)
+%define GEN_FAILED      6               ; the GPU could not compute it: no kernel for a graph, or a time-out
 %define START_AGAIN     3               ; engine_start: not now, call again after engine_step
 %define MAX_SLOTS       16
 

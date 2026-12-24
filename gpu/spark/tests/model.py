@@ -66,12 +66,13 @@ class Model:
     UVM = {0x30000001: 16, 0x4B: 8, 0x25: 40, 0x19: 32, 0x1B: 56, 0x49: 24, 0x21: 9264}
 
     def __init__(self, kernels, params=368, sm=0xA04, free_kib=60 << 20, dma_map=0, refuse=None, code=None, spoil=None,
-                 runs=None, tpcs=24, no_images=False, mem=256 << 20, get=False, chip=(0x1B0, 0xB), no_huge=False):
+                 runs=None, tpcs=24, no_images=False, mem=256 << 20, get=False, chip=(0x1B0, 0xB), no_huge=False, coherent=1):
         self.kernels, self.params, self.sm, self.free_kib = kernels, params, sm, free_kib
         self.dma_map, self.refuse = dma_map, refuse or {}
         self.code = code if code is not None else (sm & 0xF00) >> 4 | sm & 0xF
         self.spoil, self.runs, self.tpcs = spoil, runs, tpcs
         self.no_images, self.no_huge = no_images, no_huge
+        self.coherent = coherent        # do the CPU's accesses look into the GPU's L2 cache?
         self.how = {}                   # (pages of 2 MiB, in the GPU's L2) -> bytes given out so
         self.clock = 1000               # the GPU's, in ns: a microsecond a launch
         self.chip = chip                # architecture, implementation: a GB20B
@@ -269,6 +270,8 @@ class Model:
                 raise Wrong("memory of %d bytes" % size)
             if huge and self.no_huge:
                 return 0x51                             # NV_ERR_NO_MEMORY
+            if l2 and not self.coherent:
+                raise Wrong("memory in the L2 cache of a GPU that isn't coherent: the CPU would read old bytes")
             self.how[huge, l2] = self.how.get((huge, l2), 0) + size
             o = {"size": size, "at": self.mem.take(size)}
         elif cls == 0xC56F:
@@ -314,6 +317,10 @@ class Model:
             self.obj(h, 0x2080)
             self.same("MC_GET_ARCH_INFO", p, bytes(16))
             struct.pack_into("<III", p, 0, *self.chip, 0xA1)
+        elif cmd == 0x20801303:
+            self.obj(h, 0x2080)
+            self.same("FB_GET_INFO_V2", p, pack(1028, _0=(U32, 1), _4=(U32, 0x3A)))
+            struct.pack_into(U32, p, 8, self.coherent)
         elif cmd == 0x2080014A:
             self.obj(h, 0x2080)
             self.same("GET_GID_INFO", p, pack(268, _4=(U32, 2), _8=(U32, 16)))
@@ -635,11 +642,18 @@ def run(cmd, model, timeout=60, **kw):
             os.dup2(v, k)
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, preexec_fn=child, close_fds=False, **kw)
     os.close(a[1]), os.close(b[0])
-    for t in (lambda: model.serve(a[0], b[1]), model.watch):
-        threading.Thread(target=t, daemon=True).start()
+    threads = [threading.Thread(target=t, daemon=True) for t in (lambda: model.serve(a[0], b[1]), model.watch)]
+    for t in threads:
+        t.start()
     try:
         out = p.communicate(timeout=timeout)[0].decode()
     finally:
         p.kill()
+        p.wait()
+        p.stdout.close()
         model.stop = True
+        for t in threads:                       # (the program is gone: serve reads its pipe's end)
+            t.join(10)
+        if not threads[0].is_alive():
+            os.close(a[0]), os.close(b[1])
     return p.returncode, out

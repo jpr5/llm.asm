@@ -20,6 +20,9 @@
 //   mem_new(x0 = bytes)                       -> x0 = address or 0, w1 = handle
 //   mem_at(x0 = bytes, x1 = address on 2 MiB) -> the same, at that address
 //   g_mem_how                                 how mem_new asks from then on: HOW_* bits (spark.inc)
+//   g_coherent                                1: the CPU's accesses look into the GPU's L2 cache, so buffers may be
+//                                             in it.  Otherwise mem_new leaves HOW_L2 out: the driver would take it
+//                                             without a word, and the CPU would read old bytes
 //   mem_put(x0 = to, x1 = from, x2 = bytes)   what the GPU will read
 //   mem_stage(x0 = to, x1 = a row's bytes, x2 = rows) -> x0 = where the CPU
 //           writes them, x1 = how many rows fit there
@@ -37,7 +40,7 @@
 
         .bss
         .balign 16
-        .globl  g_err, g_sass, g_sm, g_sms, g_taken, g_chip, g_mem_how, g_huge
+        .globl  g_err, g_sass, g_sm, g_sms, g_taken, g_chip, g_mem_how, g_huge, g_coherent
 g_uuid:         .skip   16              // never printed
 g_va:           .skip   8               // the next free address
 g_door:         .skip   8               // the doorbell's page
@@ -76,6 +79,7 @@ g_sms:          .skip   4               // cores
 g_chip:         .skip   8               // architecture, implementation (0, 0: the driver didn't say)
 g_dmamap_said:  .skip   4
 g_mem_how:      .skip   4
+g_coherent:     .skip   4
         .balign 16
 g_cards:        .skip   72 * 64
 g_mapext:       .skip   9264
@@ -305,6 +309,10 @@ mem_at:
         mov     w22, #13                        // it for itself too.  A large one is not, unless that is refused
         csel    w22, wzr, w22, hs
         ldg     w23, g_mem_how
+        ldg     w9, g_coherent
+        cmp     w9, #1
+        and     w10, w23, #~HOW_L2
+        csel    w23, w10, w23, ne
         lsr     x9, x0, #21                     // pages of 2 MiB: for buffers that have one
         cmp     x9, #0
         and     w10, w23, #~HOW_HUGE
@@ -695,7 +703,22 @@ gpu_open:
         la      x9, g_p
         ldr     x9, [x9]
         stg     x9, g_chip
-4:      step    "an address space"
+4:      la      x0, g_mapext                    // FB_GET_INFO_V2, its COHERENCE_INFO: a count, a list of 128 {index, value}
+        mov     x1, #1028
+        bl      zero
+        la      x2, g_mapext
+        mov     w9, #1
+        mov     w10, #0x3a
+        stp     w9, w10, [x2]
+        ldg     w0, g_subdev
+        mov32   w1, 0x20801303
+        mov     w3, #1028
+        bl      rm_ask
+        cbnz    w0, 5f                          // no answer: not coherent, as far as we know
+        la      x9, g_mapext
+        ldr     w9, [x9, #8]
+        stg     w9, g_coherent
+5:      step    "an address space"
         bl      params
         mov     w9, #0x48                       // the memory half manages it, page faults allowed
         str     w9, [x0, #4]

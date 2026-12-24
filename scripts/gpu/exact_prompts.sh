@@ -13,7 +13,9 @@
 #          back from the tracing NVRM, which runs nothing); the CPU engine
 #          reads the prompt with as many ids 0 at its end, so the file must
 #          be one whose prompts and generated tokens read the same rows
-#          (docs/EXACT.md: no Q6_K matrix but the LM head, or phi3, qwen35)
+#          (docs/EXACT.md: no Q6_K matrix but the LM head, or phi3, qwen35);
+#          STEPS_REF=1: the generated tokens' logits are the contract's own model's
+#          instead (tests/exact/gpu/ref_steps.py), for a file with both kinds
 #   CPU    the CPU engine (asm-llm): --tokens IDS -n 1 --exact --dump-logits
 #   TIEOPS tieops (scripts/gpu/ops.sh) on a GPU box: TIE_EXACT (default 1)
 #          and TIE_DUMP_LOGITS, every logit compared
@@ -96,6 +98,12 @@ for c in "$@"; do
 	# (the CPU engine's context is 2048 positions unless -c says more)
 	ctx=2048; [ "$len" -gt 2000 ] && ctx=$((len + 64))
 	k=0
+	if [ -n "${STEPS_REF:-}" ] && [ $step != 0 ]; then
+		python3 "$top/tests/exact/gpu/ref_steps.py" "$model" "$d/ids" $step "$d/cpu.f32" > "$d/cpu.out" 2> "$d/cpu.err" && k=1
+		"$cpu" -m "$model" -c $ctx --tokens "$(cat "$d/ids")" -n 1 --exact --dump-logits "$d/cpu.f32.1" -t 4 >> "$d/cpu.out" 2>> "$d/cpu.err" &&
+			[ $k = 1 ] && k=$((step + 1)) || k=0
+		[ $k != 0 ] || { echo "exact_prompts: $c: no reference"; tail -3 "$d/cpu.err"; rc=1; continue; }
+	fi
 	while [ $k -le $step ]; do
 		out=$d/cpu.f32.$((k + 1)); [ $k = $step ] && out=$d/cpu.f32
 		"$cpu" -m "$model" ${ple:+--ple "$ple"} -c $ctx --tokens "$(cat "$d/ids")" -n 1 --exact --dump-logits "$out" -t 4 > "$d/cpu.out" 2> "$d/cpu.err" || break

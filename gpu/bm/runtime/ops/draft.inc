@@ -298,9 +298,23 @@ dr_note_state:
     lea rcx,[rel g_st_va]
     sub rdx,[rcx+rdi*8]
     mov [r8+8],rdx
-    lea rcx,[rel g_st_stride]
-    mov rcx,[rcx+rdi*8]
-    mov [r8+16],rcx
+    imul ecx,edi,MAX_LAYERS             ; its bytes: up to the next layer's part
+    mov edx,[rel g_L]
+    add ecx,edx
+    lea r9,[rel g_st_off]
+    mov r10,[r9+rcx*8]
+.x: inc ecx
+    inc edx
+    lea r11,[rel g_st_bytes]
+    lea r11,[r11+rdi*8]
+    cmp edx,[rel g_nlayers]
+    jae .z
+    lea r11,[r9+rcx*8]
+    cmp qword [r11],-1
+    je .x
+.z: mov r11,[r11]
+    sub r11,r10
+    mov [r8+16],r11
     inc dword [rel dr_n]
 .r: pop rdx
     pop rcx

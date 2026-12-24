@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/md5"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -72,11 +73,47 @@ func NewRunner() (*Runner, error) {
 	return nil, ErrNoRunner
 }
 
+// outputMost is far more than an engine writes for a few words. The engine, or the model
+// file it reads, can be a stranger's: without a limit it could fill this machine's memory.
+const outputMost = 16 << 20
+
+// limited keeps what a program writes, and stops the program when that is too much.
+type limited struct {
+	b    bytes.Buffer // not embedded: its ReadFrom would go round Write
+	stop func()
+	over bool
+}
+
+func (l *limited) Write(p []byte) (int, error) {
+	if l.b.Len()+len(p) > outputMost {
+		l.over = true
+		l.stop()
+		return 0, io.ErrShortWrite
+	}
+	return l.b.Write(p)
+}
+
+// Container begins the command line of a container that runs an engine, without a network
+// and without rights, and gives the name to stop it by.
+func (r *Runner) Container(arch string) (name string, args []string) {
+	var b [8]byte
+	rand.Read(b[:])
+	name = "tie-" + hex.EncodeToString(b[:])
+	args = []string{"run", "--rm", "--name", name, "--platform", "linux/" + arch, "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"}
+	if strings.HasPrefix(filepath.Base(r.tool), "podman") {
+		args = append(args, "--security-opt", "label=disable") // its root is this user
+	} else if runtime.GOOS != "windows" {
+		args = append(args, "-u", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()))
+	}
+	return name, args
+}
+
 // run gives the exit status and what the engine wrote. dir holds the engine as
 // asm-llm; out is where "/o/" in an argument leads.
 func (r *Runner) run(arch, dir, model, out string, args []string) (int, []byte, string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 	defer cancel()
+	name := ""
 	var c *exec.Cmd
 	if r.tool == "" {
 		if arch != r.arch {
@@ -92,30 +129,35 @@ func (r *Runner) run(arch, dir, model, out string, args []string) (int, []byte, 
 		c = exec.CommandContext(ctx, filepath.Join(dir, "asm-llm"), a...)
 		c.Env, c.Dir = []string{}, out // nothing of this user's for a program that reads a stranger's file
 	} else {
-		a := []string{"run", "--rm", "--platform", "linux/" + arch, "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"}
+		var a []string
+		name, a = r.Container(arch)
 		for _, m := range [][2]string{{dir, "/e:ro"}, {filepath.Dir(model), "/m:ro"}, {out, "/o"}} {
 			if strings.ContainsAny(m[0], ":,") {
 				return 0, nil, "", fmt.Errorf("%s: a container can't be given a folder with a colon or a comma in its name", m[0])
 			}
 			a = append(a, "-v", m[0]+":"+m[1])
 		}
-		if strings.HasPrefix(filepath.Base(r.tool), "podman") {
-			a = append(a, "--security-opt", "label=disable") // its root is this user
-		} else if runtime.GOOS != "windows" {
-			a = append(a, "-u", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()))
-		}
 		c = exec.CommandContext(ctx, r.tool, append(append(a, r.Image(), "/e/asm-llm", "-m", "/m/"+filepath.Base(model)), args...)...)
 	}
-	var stdout, stderr bytes.Buffer
+	stdout, stderr := limited{stop: cancel}, limited{stop: cancel}
 	c.Stdout, c.Stderr = &stdout, &stderr
+	c.WaitDelay = 10 * time.Second
 	err := c.Run()
 	if ctx.Err() != nil {
+		if name != "" { // what was stopped is docker's client: the container runs on without it
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			exec.CommandContext(ctx, r.tool, "rm", "-f", name).Run()
+		}
+		if stdout.over || stderr.over {
+			return 0, nil, "", refuse("the engine wrote more than %d MiB, and was stopped", outputMost>>20)
+		}
 		return 0, nil, "", errors.New("the engine was still at it after an hour")
 	}
 	if err != nil && !errors.As(err, new(*exec.ExitError)) {
 		return 0, nil, "", err
 	}
-	return c.ProcessState.ExitCode(), stdout.Bytes(), decode(stderr.Bytes()), nil
+	return c.ProcessState.ExitCode(), stdout.b.Bytes(), decode(stderr.b.Bytes()), nil
 }
 
 // lines is the end of what a program wrote, with nothing in it for the terminal to obey.
@@ -165,7 +207,12 @@ func (r *Runner) reference(arch, dir, engineSHA, model string, withChat bool) (*
 	if rc != 0 {
 		return nil, (&Refused{[]string{fmt.Sprintf("the engine refused the model (exit %d):", rc)}}).add(se, 1200)
 	}
-	f, err := os.Open(filepath.Join(out, "raw.logits"))
+	// a link that the engine left there would lead to a file of this computer
+	logits := filepath.Join(out, "raw.logits")
+	if st, err := os.Lstat(logits); err != nil || !st.Mode().IsRegular() {
+		return nil, refuse("the engine wrote no logits")
+	}
+	f, err := os.Open(logits)
 	if err != nil {
 		return nil, err
 	}

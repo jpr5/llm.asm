@@ -618,7 +618,7 @@ x35_glu_bank:
     mov dword [rdi+0x194],0
     ret
 
-%macro X35_GLU 5                        ; writer, kernel, registers, 1: a chunk, log2 a CTA's rows (0: one token's)
+%macro X35_GLU 5                        ; writer, kernel, registers, 1: a chunk (2: exact_gemms.inc's), log2 a CTA's rows (0: one token's)
 %1:
     push rbx
     push r12
@@ -628,7 +628,11 @@ x35_glu_bank:
     mov rax,[rbx+OPA_W]
     xor r8d,r8d
     call .one
+%if %4 == 2
+    QNEW %2, %3, 0x12000, 256, 26, 0
+%else
     QNEW %2, %3, 0x400, 128, 0, 0
+%endif
     test rax,rax
     jz .r
     mov rcx,rax
@@ -653,7 +657,12 @@ x35_glu_bank:
     mov [rdi+0x19c],eax
     XLDB
     mov [rdi+0x1a0],eax
+%if %4 == 2
+    add eax,32
+    shr eax,6
+%else
     shr eax,5
+%endif
     QG rcx, eax, r8d, 1
 %else
     mov dword [rdi+0x198],32
@@ -667,6 +676,10 @@ x35_glu_bank:
 X35_GLU a_x35_glu1, k_x_mv_q4k, 72, 0, 4
 X35_GLU a_x35_glub, k_x_mm_q4k, 216, 1, 0
 X35_GLU a_x35_glu1q8, k_x_mv_q80, 48, 0, 2
+X35_GLU a_x35_glu1r, k_x_gr_q4k, 96, 0, 4
+X35_GLU a_x35_glu1q8r, k_x_gr_q80, 88, 0, 4
+X35_GLU a_x35_glubs, k_x_gs_q4k, 240, 2, 0
+X35_GLU a_x35_glubq8s, k_x_gs_q80, 240, 2, 0
 X35_GLU a_x35_glubq8, k_x_mm_q80, 200, 1, 0
 
 ; the last launch of either: k_x_swiglu (the writers' frame)

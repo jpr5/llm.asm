@@ -126,6 +126,8 @@
 ; the GEMM (exact_gemmt.inc) and the GEMV (exact_gemvt.inc) on these rows
 XGTM k_x_gt_mx, 1
 XGVT k_x_gv_mx, 1
+XGVR k_x_gr_mx, 1, 2
+XGVR k_x_gr_mxs, 1, 3
 
 ; ----------------------------------------------------------------------------
 ; k_x_go_act: h = act(gate + bg_e, up + bu_e) for each route's rows, quantized

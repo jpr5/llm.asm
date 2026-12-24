@@ -112,8 +112,9 @@ of 512 end where they do without a window, so a row's first one may be short
 runtime checks it (`graph.asm`, `feat_ok`), no predicate has to. The rows with
 it are written with `ROWF`, `TROWF`, `EROWF`, `XROWF` or `BROWF` (`tie_rows.inc`). The
 sm86 pack has them for heads of 64 in exact mode, under test
-(`k_x_attn_w_h64`, `k_x_attn_tw_h64`). They take sinks too (`sink=`,
-`ATA_SINK`, `PM_SINK`): one f32 a query head, a score without a value.
+(`k_x_attn_w_h64`, `k_x_attn_tw_h64`, and for groups of 4 and 8 `k_x_attn_bw_h64`,
+a prompt's, and `k_x_attn_cw_h64` with `k_x_attn_mw_h64`, one token's). They take sinks too (`sink=`, `ATA_SINK`, `PM_SINK`): one
+f32 a query head, a score without a value.
 
 A pack may serve a pair of consecutive calls with one kernel (`PE_FUSE`: the
 row names the second op, its predicate sees both): the dense decode's
@@ -366,11 +367,16 @@ so that two `PRMT`s, each with a table of eight, and one `LOP3` give four of the
 int8 (`exact_gptoss.inc`, above `XGO_TABLES`).
 
 A row of 2,880 values has two blocks of 32 past the last whole four, which the
-contract adds up apart. `k_x_gt_mx` (MXFP4) and `k_x_gt_q80` do
-(`exact_gemmt.inc`). They work 32 tokens at a time, so a few tokens, and the one
-of a decode step, take GEMVs with eight lanes a row (`exact_gemvt.inc`:
-`k_x_gv_mx`, `k_x_gv_q80`): each of a token's experts by itself, without the lists,
-gate and up in one launch (`x_ml_few`).
+contract adds up apart. A prompt's matrices take `k_x_gs_mx` (MXFP4) and
+`k_x_gs_q80` (`exact_gemms.inc`): 64 rows by 64 tokens in one workgroup, whose
+eight warps each load and unpack a share of the operands into shared memory, a
+chunk of 256 weights ahead of the products.  In their predecessors, `k_x_gt_*`
+(`exact_gemmt.inc`), each warp read its own operands one step ahead.  On an L4
+those took about 98,000 cycles for two tiles of 32 tokens, most of them spent
+waiting for memory.  A few tokens, and the one of a decode step, take GEMVs
+(`exact_gemvr.inc`, below: `k_x_gr_mx`, `k_x_gr_q80`; `XGV_MX` and `XGV_Q80` in
+`tie_rows.inc` choose the experts'): each of a token's experts by itself, without
+the lists, gate and up in one launch (`x_ml_few`).
 
 The norms write the matrices' int8 form too, in one launch: `k_x_norm_qf` gives the
 bytes of `k_x_norm_q` for rows of up to 3,072 values.  Its sixteen warps hold the
@@ -2626,6 +2632,46 @@ A10G time, the rest of the chunk less. On the A10G neither is held back
 llama.cpp's 4,198). So TIE's GEMMs spend more energy per chunk than
 llama.cpp's MMQ ([the 7B and 8B files](#l4-prompts)).
 
+### Exact GEMVs that read a row in one piece
+
+`exact_gemvr.inc` has the exact GEMVs of one token for the pack's Q8_0, Q4_K and Q6_K
+rows, the file's Q4_K rows and MXFP4 rows (`k_x_gr_q80`, `_q4k`, `_q6k`, `_q4kg`,
+`_mx`), with the bytes of those before them.  A warp has four rows, one after another.
+It asks for 1,024 weights of a row at once, a 32-block a lane, with the next 1,024 on
+the way, and the four chains of the contract go through the lanes, eight steps a chunk.
+
+The kernels before them give a row eight lanes, or a warp 128 weights at a time, so
+the memory sees many short pieces of many rows.  An L4 (300 GB/s, December 24, 2026)
+read weights at these rates while a model wrote:
+
+| kernel | mode | file | GB/s |
+|---|---|---|---|
+| `k_x_mv_q4k` | exact | Muse Glimmer 30B Q4_K_S | about 166 |
+| `k_x_mv_q80` | exact | Nemotron 3 Nano 4B's LM head | 204 |
+| `k_x_gv_q80` | exact | gpt-oss-20b's LM head | 234 |
+| `k_x_gv_mx` | exact | gpt-oss-20b's experts | 217 |
+| `k_mv_q4k_c4` | fast | Muse Glimmer 30B Q4_K_S | about 260 |
+
+`k_mv_q4k_c4` reads long pieces of a row, as the new ones do.  No card has run the new
+ones yet: their rows (`newx_rows.inc`) are `XROW`s ahead of the others, which
+`TIE_EXACT=1` keeps.
+
+### Exact prompt matrices through shared memory
+
+`exact_gemms.inc` has the exact prompt GEMMs of every family in tiles of 64 rows by 64
+tokens (`k_x_gs_q80`, `_q4k`, `_q4kg`, `_mx`), with the bytes of `k_x_mm_*`, `k_x_gm_*`
+and `k_x_gt_*`.  A workgroup fills an SM.  Its eight warps each load and unpack a share
+of a chunk of 256 weights into one half of shared memory while they compute on the
+other, so a weight is loaded and unpacked once for 64 tokens and no warp waits for
+global memory.  Q4_K's second chains, the ones with the block minimums, run in a second
+pass over the headers alone.
+
+A model of one SM, fitted to the old kernels' times on an L4, gives for 64 rows by 64
+tokens, against two tiles of 32 tokens before: MXFP4 and Q8_0 rows at K = 2,880 31,000
+cycles against 98,000, Q4_K rows at K = 2,560 33,000 against about 70,000.
+No card has run them: `newx_rows.inc` again, and
+`PM_NEW` in `tie_rows.inc` for the experts' (`x_gm_q80`, `x_gm_q4kg`).
+
 ### Exact attention for long prompts
 
 Groups of 4 query heads (Qwen3-4B and 8B; Qwen3.5's heads of 256 with their
@@ -2640,10 +2686,15 @@ which thread holds what:
   fmas; the queries stay in registers (heads of 256: in shared memory). The
   tree's last three steps go across the threads, each halving the rows a
   thread holds. Past one chunk the scores are still computed twice.
+  `k_x_attn_bw_h64` is the same with a window and sinks: a CTA's tiles go from
+  its first token's first position to its last token's last, and each token
+  takes the positions of its own window from them. Its tiles take turns in two
+  places, the next one's rows on the way while the warps read this one.
 - One token (`k_x_attn_c`, `k_x_attn35_c`, then `k_x_attn_m`,
   `k_x_attn35_m`): a CTA a chunk of 512 positions, then a launch that merges
   the chunks in order. Their outputs lie in `FMT_Q8E`'s int8 rows, which
-  nothing reads at that point: no more device memory.
+  nothing reads at that point: no more device memory. `k_x_attn_cw_h64` and
+  `k_x_attn_mw_h64` are the same with a window and sinks.
 
 A10G (g5.xlarge), December 22, 2026, session tie-xattn-gpu1, Q4_K_M files,
 exact mode, main ee41af20 / these kernels:

@@ -2534,8 +2534,9 @@ the way, and the four chains of the contract go through the lanes, eight steps a
 `k_x_gr_iq4xs` reads a file's IQ4_XS rows with the bytes of the Q8_0 rows that the
 contract makes of them, without making them: a block of 32 has at most 16 different
 weights, so the lane works out the new scale and 16 codes and picks each weight's code
-by its four bits.  Qwen4's experts take it for a few tokens; for a chunk the rows are
-still made first.
+by its four bits.  Qwen4's experts take it for a few tokens.  For a chunk the rows are
+made first, by the same steps in `k_x_cvg_iq4xs` under test, with the next super-block
+on the way, and by `k_x_cvf_iq4xs` otherwise.
 
 The kernels before them give a row eight lanes, or a warp 128 weights at a time, so
 the memory sees many short pieces of many rows.  An L4 (300 GB/s, December 24, 2026)

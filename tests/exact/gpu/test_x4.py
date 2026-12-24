@@ -258,8 +258,10 @@ def t_cv(rng):
     mem = xemu.Memory()
     D = mem.zeros(E * M * ds, 0xA5)
     p = xemu.Params().q(0x160, D).q(0x168, mem.put(g)).d(0x170, n).d(0x174, fs).d(0x178, ds).d(0x17c, E * M).d(0x180, M * fs)
-    k.launch("k_x_cvf_iq4xs", ((E * M + 15) // 16, 1, 1), 128, p.bytes(), mem)
-    ok &= xtest.report("IQ4_XS rows", mem.get(D, np.uint8, E * M * ds).view(F), c(want).view(F).reshape(-1))
+    for name in ("k_x_cvf_iq4xs", "k_x_cvg_iq4xs"):
+        mem.write(D, bytes([0xA5]) * (E * M * ds))
+        k.launch(name, ((E * M + 15) // 16, 1, 1), 128, p.bytes(), mem)
+        ok &= xtest.report("IQ4_XS rows, " + name, mem.get(D, np.uint8, E * M * ds).view(F), c(want).view(F).reshape(-1))
 
     # the rows of the experts that two tokens' routes name
     B, used, LS = 2, 3, 64
@@ -276,9 +278,12 @@ def t_cv(rng):
     D = mem.zeros(B * used * M * ds, 0xA5)
     p = (xemu.Params().q(0x160, D).q(0x168, mem.put(g)).d(0x170, n).d(0x174, fs).d(0x178, ds).d(0x17c, M).d(0x180, M * fs)
          .d(0x184, LS).q(0x188, LST))
-    k.launch("k_x_cvf_iq4xs", ((M + 15) // 16, B * used, 1), 128, p.bytes(), mem)
     ww = np.concatenate([want.reshape(E, M, ds)[e] for e in ids.reshape(-1)])
-    return xtest.report("the routes' experts' rows", mem.get(D, np.uint8, B * used * M * ds).view(F), c(ww).view(F).reshape(-1)) and ok
+    for name in ("k_x_cvf_iq4xs", "k_x_cvg_iq4xs"):
+        mem.write(D, bytes([0xA5]) * (B * used * M * ds))
+        k.launch(name, ((M + 15) // 16, B * used, 1), 128, p.bytes(), mem)
+        ok &= xtest.report("the routes' experts' rows, " + name, mem.get(D, np.uint8, B * used * M * ds).view(F), c(ww).view(F).reshape(-1))
+    return ok
 
 
 def t_gr(rng):

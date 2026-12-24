@@ -41,6 +41,9 @@ for byte, and so must those whose NAME starts with "fastn" (--fast-native).
   chat    -p TEXT: the ids of the file's template rendered by jinja2 (the
           system message with the date TIE_DATE gives)
   tok     --raw texts: the reference tokenizer's ids
+  reply   what the command line writes of a reply, with and without --think: a
+          file whose layers add nothing and whose output matrix makes each token
+          name the next one writes a message to "self", then two to the user
   refuse  broken muse-glimmer files, each refused with its one line (exit 2)
 
 --vocab-from REAL.gguf (a muse-glimmer GGUF file, or only its first
@@ -99,8 +102,9 @@ def vocabulary(rng):
 # ---------------------------------------------------------------- files
 def build(rng, vocab, dim=128, hidden=256, layers=8, heads=4, kvh=2, hd=32, window=5, ctx=4096, types=None,
           small=(), cap=20.0, swa_base=True, drop_key=None, drop_tensor=None, extra_keys=(), pattern=None, pre=b"inkling2",
-          template=TEMPLATE, model=b"gpt2"):
+          template=TEMPLATE, model=b"gpt2", chain=None):
     """A muse-glimmer GGUF file in bytes. types: {tensor kind: GGUF type} for the matrices (default Q8_0).
+    chain: {token: the next one}: the layers add nothing, and a token's own embedding is the next one's output row.
     small: the kinds of Q8_0 matrices with small weights.  swa_base: Meta's files name the sliding layers' RoPE base and rope.dimension_count, others do not."""
     types = types or {}
     tokens, ttypes, merges = vocab
@@ -154,6 +158,16 @@ def build(rng, vocab, dim=128, hidden=256, layers=8, heads=4, kvh=2, hd=32, wind
         mat(b + "ffn_gate.weight", "gate", hidden, dim)
         mat(b + "ffn_up.weight", "up", hidden, dim)
         mat(b + "ffn_down.weight", "down", dim, hidden)
+    if chain:
+        emb = np.frombuffer(tens[0][3], np.uint8).reshape(nv, dim // 32, 34)
+        rows = emb[..., 2:].view(np.int8) * emb[..., :2].copy().view(np.float16).astype(np.float32)
+        out = np.zeros_like(rows)
+        for t, n in chain.items():
+            out[n] += rows[t]
+        d = (np.abs(out).max(-1, keepdims=True) / 127).astype(np.float16)
+        q = np.rint(out / np.where(d > 0, d, 1).astype(np.float32)).clip(-127, 127).astype(np.int8)
+        tens[1] = tens[1][:3] + (np.concatenate([d.view(np.uint8), q.view(np.uint8)], axis=2).tobytes(),)
+        tens = [t[:3] + (bytes(len(t[3])),) if t[0].endswith(("post_attention_norm.weight", "post_ffw_norm.weight")) else t for t in tens]
     tens = [t for t in tens if t[0] != drop_tensor]
     data, infos = bytearray(), b""
     for name, t, dims, blob in tens:
@@ -314,6 +328,17 @@ def main():
                     got = gm.print_tokens(eng, files[key], text, raw=False)
                     turns = got.count(tok.id["<|start|>"])
                     check(got == exp and turns == 3, "chat %s %s %r: %d ids" % (key, name, text, len(got)))
+    if want("reply"):
+        ids = {t: i for i, t in enumerate(vocab[0])}
+        for name, eng in bins:
+            last = gm.print_tokens(eng, files["mu"], "x", raw=False)[-1]
+            loop = [ids[t] for t in (b"<|message|>", b"X", b"<|eom|>", b"<|start|>", b"z")]
+            seq = [last] + [ids[bytes([c])] for c in b"to=self"] + loop + loop[:1]
+            path = os.path.join(a.out, "reply.gguf")
+            open(path, "wb").write(build(np.random.default_rng(4), vocab, layers=4, chain=dict(zip(seq, seq[1:]))))
+            for flags, exp in (([], b"X\n\nX\n"), (["--think"], b"<think>\nX\n</think>\n\nX\n\nX\n")):
+                rc, so, _ = gm.run(eng + ["-m", path, "-p", "x", "-n", "19"] + flags)
+                check(rc == 0 and so == exp, "reply %s %s: %r" % (name, " ".join(flags), so))
     if want("logits"):
         for key in ("mu", "mu-k", "mu-m"):
             g = G(files[key])

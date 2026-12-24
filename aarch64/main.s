@@ -2691,9 +2691,9 @@ go_emit:
         b.eq    4f
         mov     x12, #1
         STQ     x12, go_fin
-        LDQ     x9, go_shown
+        LDQ     x10, go_shown                   // (STQ's own register is x9)
         STQ     x12, go_shown
-        cbz     x9, .Lge_ret
+        cbz     x10, .Lge_ret
         mov     x0, #1                          // a blank line
         ADDR    x1, go_think_close
         add     x1, x1, #9

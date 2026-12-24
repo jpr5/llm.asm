@@ -17,6 +17,7 @@ Which Q6_K matrices keep the file's rows is the loader's choice, the one `--fast
 | dense (Qwen3, Llama, Qwen2, Mistral, Granite, SmolLM2) | q, k, v (all three Q6_K, or v Q6_K beside Q4_K q and k), attn_output, gate and up (both Q6_K), ffn_down, the LM head | the rest |
 | Mamba-2 hybrids (Granite 4.0-H, Nemotron 3) | the same in their attention and FFN blocks, a shared expert's included; the LM head | the Mamba-2 mixer (ssm_in, ssm_out), the experts |
 | Phi-4-mini | the LM head | every other |
+| Muse Glimmer | ffn_down, the LM head | the rest |
 | Gemma 4 | v beside Q4_K q and k in sliding-window layers with their own KV rows, ffn_down, a tied embedding as the LM head | the rest |
 | Qwen3.5, the Qwen mixtures of experts, Qwen4, gpt-oss | none | all |
 
@@ -299,6 +300,21 @@ and at the end `logits = W_head N(x)`. Phi-4-mini's `attn_qkv` and `ffn_up` hold
 3. `y_e = W_down,e (gelu(W_gate,e h) * (W_up,e h))`, `h` = `x` through the experts' own norm; `E` = the sum over the chosen in RANK order of `fl(fl(y_e * ds_e) * w_e)`, the first taken as it is, each product rounded.
 4. The FFN's output before its last norm is `fl(N(D) + N(E))`.
 
+**Muse Glimmer** (`model.py`: `Muse`; the same two files as Gemma 4): Gemma 4's two kinds of layer, with one head width and one count of KV heads, and
+
+    x = N(the embedding row)                               weights 1
+    h = N(x);  q, k, v, g = W_q h, W_k h, W_v h, W_g h
+    each head of q and of k through its RMSNorm;  v as it is
+    RoPE on q and k in the sliding-window layers, none in the full ones;  attention with scale = fl(1 / fl(sqrt(head size)))
+    a = the heads' outputs, each value times the sigmoid of g's
+    x = x + N'(W_o a)
+    h = N(x);  x = x + N'(W_down (silu(W_gate h) * (W_up h)))
+    logits = softcap(fl(z * logit_scale)),  z = W_head N(x)
+
+- `N` has the file's epsilon, `N'` 1e-8. RoPE turns the pairs `(2i, 2i + 1)`, as Llama's.
+- The sigmoid's product is Qwen3.5's attention gate below: `e = exp(-|g|)`, `num = (sign bit of g) ? e : 1`, `a = fl(fl(num * a) / fl(e + 1))`.
+- `W_q`, `W_k`, `W_v` and `W_g` are one matrix: Q4_K rows when all four are Q4_K, else Q8_0 rows.
+
 **gpt-oss** (`model.py`: `GptOss`; x86 `shared/gptoss.inc`, arm64 `aarch64/gptoss.inc`): the dense layer's attention with biases on `q`, `k`, `v` and on `W_o`'s output, and with an attention sink; even layers (from 0) slide over the file's window as Gemma's do, odd ones attend to all.
 
 - *Sink.* A head's sink `a` is a score without a value. With one chunk: `o_i = fl(c * o_i)`, `c = fl(S / fl(S + exp(fl(a - M))))` from the chunk's `M` and `S`. With several, `L` of the merge ends with `L = fl(L + exp(fl(a - M)))`.
@@ -491,6 +507,7 @@ After a new version: `answers.py record` with one engine, `answers.py run --add`
 | Granite 4.0-H | yes | no | no | no | covered | granite-4.0-h-350m-q4_k_m: arm64, x86-64; granite-4.0-h-350m-q8_0: arm64, x86-64; granite-4.0-h-micro-q4_k_m: arm64, x86-64; granite-4.0-h-micro-q8_0: arm64, x86-64 |
 | SmolLM2 | yes | 1.7B; not 135M, 360M | no | no | covered | smollm2-1.7b-instruct-q4_k_m: arm64, x86-64; smollm2-135m-instruct-q8_0: arm64, x86-64 |
 | Gemma 4 E2B, E4B, 12B, 31B | yes | no | no | no | covered | gemma-4-12b-it-q4_k_m: arm64, x86-64; gemma-4-e2b-it-q4_k_m: arm64, x86-64 |
+| Muse Glimmer 1.5 30B | yes | no | no | no | covered | muse-glimmer-1.5-30b-q4_k: arm64, x86-64 |
 | Nemotron 3 Nano 4B | yes | no | no | no | covered | nemotron-3-nano-4b-q4_k_m: arm64, x86-64 |
 | Kev decision models | yes | no | no | no | covered | kev-0.8b-q8_0: arm64, x86-64 |
 | Qwen3-30B-A3B | yes | on the A10G, L4 and L40S; others refuse to start | no | no | covered | qwen3-30b-a3b-q4_k_m: arm64, x86-64 |

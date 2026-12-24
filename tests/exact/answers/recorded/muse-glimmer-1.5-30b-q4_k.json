@@ -1,0 +1,82 @@
+{
+ "family": "muse",
+ "arithmetic": "tie-exact/0.2",
+ "model": {
+  "repo": "meta-models/Muse-Glimmer-1.5-30B-GGUF",
+  "revision": "916bf4e6737f6e99751310a7d4c569f21da516aa",
+  "file": "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+  "bytes": 15686273440,
+  "sha256": "ded20b3bb3e98b9872a53e6e4c59b4b2e4c77d793c9559ac5c534d415addeb91"
+ },
+ "requests": "chat-dated",
+ "answers": {
+  "capital": {
+   "prompt_tokens": 164,
+   "output_tokens": 48,
+   "finish_reason": "length",
+   "text": "",
+   "text_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "prompt_sha256": "156bb7c3b5f50f2b54e0cab78b451b291ebc42e72b99a9f6a7011eb46ac4134b",
+   "logprobs_sha256": "f49cf6f1474f070deae354ec9746934f009d0bf04f43cbe11eddf81335cbf254",
+   "output": [328, 19669, 200023, 2991, 1657, 328, 3168, 38, 2473, 373, 290, 7963, 323, 11698, 43, 10505, 310, 1085, 17705, 1574, 2991, 1657, 328, 12017, 310, 1085, 17705, 26, 97147, 38, 392, 954, 7963, 323, 11698, 373, 13796, 68695, 57051, 1085, 17705, 1574, 2262, 373, 1609, 1444, 38987, 43]
+  },
+  "turns": {
+   "prompt_tokens": 191,
+   "output_tokens": 24,
+   "finish_reason": "length",
+   "text": "",
+   "text_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "prompt_sha256": "d7273a5497c751ff995f4c2bcc0404a060457dd02121cc4e6c112c892b4e8407",
+   "logprobs_sha256": "ef3835717174f69f2be60d8981c21f5690fdb4c93249f3ca43d87b0cbc060152",
+   "output": [328, 19669, 200023, 920, 262, 7186, 4195, 220, 580, 1574, 107177, 38, 220, 825, 1574, 2152, 38, 2237, 290, 3321, 1085, 43, 11680, 220]
+  },
+  "code": {
+   "prompt_tokens": 167,
+   "output_tokens": 40,
+   "finish_reason": "length",
+   "text": "",
+   "text_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "prompt_sha256": "f2b4a576b4f5e079ea2b87db24ad7e4349dc4a259e22ffbb93748e46e8711d74",
+   "logprobs_sha256": "9f73fde3f21d4001d74e2e52394be1f32baba39ca5b30a4b931b0271f5b2aea0",
+   "output": [328, 19669, 200023, 10064, 262, 13940, 1023, 511, 22185, 220, 29, 328, 831, 1574, 1251, 288, 2595, 19799, 2991, 1657, 328, 12017, 43, 97147, 1910, 4706, 1023, 1574, 1251, 288, 2595, 1960, 277, 677, 831, 584, 220, 29, 368, 57051]
+  },
+  "sampled": {
+   "prompt_tokens": 169,
+   "output_tokens": 48,
+   "finish_reason": "length",
+   "text": "",
+   "text_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "prompt_sha256": "5e96fb285b933056283bfe5e274b98a98814a2044a148b7158620787e87518f2",
+   "logprobs_sha256": "8f9abbebe5cafdf728d229ccc34c8b000fe1a96a6298c03b6f383755d8569a19",
+   "output": [328, 19669, 200023, 2991, 1657, 328, 12017, 26, 5018, 38, 392, 105161, 768, 262, 1472, 1396, 90340, 8428, 1509, 262, 101057, 9522, 112, 222, 341, 262, 49652, 68695, 2991, 1657, 328, 10676, 262, 1472, 1396, 90340, 8428, 1509, 262, 101057, 341, 262, 49652, 1574, 180574, 5091, 26, 10255]
+  },
+  "long": {
+   "prompt_tokens": 1599,
+   "output_tokens": 24,
+   "finish_reason": "length",
+   "text": "",
+   "text_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "prompt_sha256": "bdf0cb42c90c4b8ee1323c10f31316233574a5a357164f7f564b652172373479",
+   "logprobs_sha256": "39cab51f1649c695f7a757beefbd072e34b1e85425d492d5226a357f459fff05",
+   "output": [328, 19669, 200023, 12747, 220, 29, 38, 290, 19137, 552, 12003, 220, 35, 21878, 393, 220, 33, 5551, 24, 341, 1492, 34548, 17656, 220]
+  }
+ },
+ "engines": [
+  {
+   "kind": "x86-64",
+   "where": "Google Cloud build machine: x86-64 · AMD (fam 25 model 1) · avx2 · kernel avx2 (features)",
+   "commit": "917b1f5d",
+   "date": "2026-12-23",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "arm64",
+   "where": "Google Cloud build machine: arm64 · Neoverse V2 (0x41/0xd4f) · dotprod i8mm bf16 sve sve2 · kernels il8mmla + q4il (features)",
+   "commit": "917b1f5d",
+   "date": "2026-12-23",
+   "compared": "tokens",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
+  }
+ ]
+}

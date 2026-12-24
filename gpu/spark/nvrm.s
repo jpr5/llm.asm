@@ -36,7 +36,7 @@
 
         .bss
         .balign 16
-        .globl  g_err, g_sass, g_sm, g_sms, g_taken
+        .globl  g_err, g_sass, g_sm, g_sms, g_taken, g_chip
 g_uuid:         .skip   16              // never printed
 g_va:           .skip   8               // the next free address
 g_door:         .skip   8               // the doorbell's page
@@ -70,6 +70,8 @@ g_inst:         .skip   4
 g_sm:           .skip   4               // the shader model, as the driver gives it
 g_sass:         .skip   4               // the same as a launch descriptor wants it (or what the caller set)
 g_sms:          .skip   4               // cores
+        .balign 8
+g_chip:         .skip   8               // architecture, implementation (0, 0: the driver didn't say)
 g_dmamap_said:  .skip   4
         .balign 16
 g_cards:        .skip   72 * 64
@@ -652,7 +654,17 @@ gpu_open:
         orr     w11, w12, w11, lsr #4
         stg     w11, g_sass
 
-3:      step    "an address space"
+3:      bl      params                          // MC_GET_ARCH_INFO: the chip.  Good to know, no reason to stop
+        mov     x2, x0
+        ldg     w0, g_subdev
+        mov32   w1, 0x20801701
+        mov     w3, #16
+        bl      rm_ask
+        cbnz    w0, 4f
+        la      x9, g_p
+        ldr     x9, [x9]
+        stg     x9, g_chip
+4:      step    "an address space"
         bl      params
         mov     w9, #0x48                       // the memory half manages it, page faults allowed
         str     w9, [x0, #4]

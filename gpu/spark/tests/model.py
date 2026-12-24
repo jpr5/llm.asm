@@ -60,12 +60,13 @@ class Model:
     UVM = {0x30000001: 16, 0x4B: 8, 0x25: 40, 0x19: 32, 0x1B: 56, 0x49: 24, 0x21: 9264}
 
     def __init__(self, kernels, params=368, sm=0xA04, free_kib=60 << 20, dma_map=0, refuse=None, code=None, spoil=None,
-                 runs=None, tpcs=24, no_images=False, mem=256 << 20, get=False):
+                 runs=None, tpcs=24, no_images=False, mem=256 << 20, get=False, chip=(0x1B0, 0xB)):
         self.kernels, self.params, self.sm, self.free_kib = kernels, params, sm, free_kib
         self.dma_map, self.refuse = dma_map, refuse or {}
         self.code = code if code is not None else (sm & 0xF00) >> 4 | sm & 0xF
         self.spoil, self.runs, self.tpcs = spoil, runs, tpcs
         self.no_images = no_images
+        self.chip = chip                # architecture, implementation: a GB20B
         self.get = get                  # does the GPU write its read pointer back?  The Spark did not while a program ran
         self.mem = Memory(mem)
         self.files, self.nfile = {}, 1000
@@ -294,6 +295,10 @@ class Model:
             for i in range(0, len(b[2]), 8):
                 k = struct.unpack_from(U32, b[2], i)[0]
                 struct.pack_into(U32, b[2], i + 4, {0x0C: self.sm, 0x09: self.tpcs, 0x20: 2}[k])
+        elif cmd == 0x20801701:
+            self.obj(h, 0x2080)
+            self.same("MC_GET_ARCH_INFO", p, bytes(16))
+            struct.pack_into("<III", p, 0, *self.chip, 0xA1)
         elif cmd == 0x2080014A:
             self.obj(h, 0x2080)
             self.same("GET_GID_INFO", p, pack(268, _4=(U32, 2), _8=(U32, 16)))

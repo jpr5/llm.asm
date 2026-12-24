@@ -8,7 +8,7 @@ The file is ask.py's (it names the link, the size and the SHA-256); nothing is
 downloaded.  The engine is built as for ask.py, then started seven times, one
 after the other: five times for speed, with its memory given to the GPU in four
 ways (the first one once more at the end), and twice with a clock on every
-launch.  Each run reads two of ask.py's questions twice and must write the
+launch: the first way and the fastest of the others.  Each run reads two of ask.py's questions twice and must write the
 recorded tokens, with the recorded probabilities.  The first run that does not
 end well, or writes anything else, ends the job.
 
@@ -185,9 +185,9 @@ def runs(engine, path, prompts, profile, questions, clocks):
         m = re.search(r"^memory: (\d+) MiB, in pages of 2 MiB: (\d+)", text, re.M)
         say("  a prompt of %d tokens at %.0f tokens/s; answers at %.1f tokens/s, after the long prompt at %.1f" % (b[0], *speed))
         say("  %s of %s MiB in pages of 2 MiB; %s" % (m.group(2), m.group(1), seen))
-        if best is None or speed[0] * speed[1] > best[0]:
+        if how and (best is None or speed[0] * speed[1] > best[0]):
             best = speed[0] * speed[1], how, words
-    for how, words in [HOW[0]] + ([best[1:]] if best[1] else []):
+    for how, words in (HOW[0], best[1:]):         # as in job 4, and the fastest of the other ways
         say("")
         say("with a clock on every launch: " + words)
         status, got, text, seen = go(how, profile)

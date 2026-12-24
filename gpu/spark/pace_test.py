@@ -61,8 +61,7 @@ def main():
     t.check("the launches are the same in every run", all(
         [(l["at"], l["grid"]) for l in m.list if l["at"] != last][-3000:] == [(l["at"], l["grid"]) for l in machines[0].list if l["at"] != last][-3000:]
         for m in machines), [len(m.list) for m in machines])
-    t.check("the profile: a microsecond a launch, as the model's clock has it", out.count("next to nothing: 1.00 us") == (2 if best != how[0] or
-            "with a clock on every launch: the same" in out else 1) and re.search(r"a token written: 0\.\d+ ms on the GPU in (\d+) launches", out), out)
+    t.check("the profile: a microsecond a launch, as the model's clock has it", out.count("next to nothing: 1.00 us") == 2 and best != how[0] and re.search(r"a token written: 0\.\d+ ms on the GPU in (\d+) launches", out), out)
     t.check("a launch without a time: counted in the log", re.search(r"136 graphs, \d+ bytes, 1 launches without a time: k_x", log) and
             "136 graphs" in log and ", 0 launches without a time" in log, [l for l in log.splitlines() if "graphs" in l])
     t.check("no path in the summary", d not in out + log, out)

@@ -334,8 +334,8 @@ the server stops with it; and a GPU with too little memory left, which is no
 refusal: the engine says how much was missing, and the server tries again.
 
 Exact mode: the dense families, the embedding model, the reranker, and on the
-A10G, the L4 and the L40S the mixtures of experts (`qwen3moe`, `qwen35moe`), on the L4
-Qwen4, Gemma 4 26B-A4B, Nemotron 3 Nano 4B and Muse Glimmer too.  Asked for exact mode where it has none, the engine does not
+A10G, the L4 and the L40S the mixtures of experts (`qwen3moe`, `qwen35moe`) and Muse
+Glimmer, on the L4 Qwen4, Gemma 4 26B-A4B and Nemotron 3 Nano 4B too.  Asked for exact mode where it has none, the engine does not
 start and the console says so.
 
 The model engines prefill it in chunks of up to 512 tokens themselves.

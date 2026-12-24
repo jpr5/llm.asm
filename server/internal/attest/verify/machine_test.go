@@ -36,6 +36,11 @@ func TestMachineID(t *testing.T) {
 		}
 		hasCheck(t, Verify(ev, Expect{Nonce: nonce}), "warn", "NOT checked whose machine this is")
 	}
+	// where the checks ended before the machine's name was read, it isn't said to have none
+	r := &Result{}
+	r.add(false, "something before it")
+	checkMachine(r, &attest.Evidence{}, Expect{MachineID: "i-0"})
+	hasCheck(t, r, "FAIL", "not looked at, since a check above failed")
 	for _, name := range []string{"aws-snp", "gcp-snp"} {
 		ev, nonce := load(t, name)
 		mustFail(t, Verify(ev, Expect{Nonce: nonce, Now: recorded, MachineID: "i-0"}), "nothing signed in it names one")

@@ -67,6 +67,7 @@
         .equ    OP_ADDTO, 36
         .equ    OP_COUNT, 40
         .equ    OP_ADD_BIAS, 28
+        .equ    OP_SGATE, 30
         .equ    OP_QSA_INDEX, 26
         .equ    OPA_OP, 0
         .equ    OPA_WT, 4
@@ -380,7 +381,8 @@
         .byte   1 << 2
         .byte   1 << 2
         .byte   1 << 2
-        .byte   0, 0
+        .byte   1 << 2
+        .byte   0
         .byte   1 << 2
         .byte   (1 << 2) | (1 << 3)
         .byte   1 << 2

@@ -388,6 +388,42 @@ jobs:
       - run: make test-gpu-gemma-server
       - run: make test-gpu-gemma-kernels
 
+  prompts-muse:
+    name: Muse Glimmer's exact prompt and decode logits on the SASS emulator against the CPU engine's (${{ matrix.file }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        file: [g16, mix]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils gcc make python3-numpy
+      - run: make test-exact-gpu-prompts-muse
+        env:
+          MUSE: ${{ matrix.file }}
+
+  muse:
+    name: Muse Glimmer on the GPU engine without a GPU (kernels' hazards and values, the Go server's engine, fast logits)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils gcc make python3-numpy
+      - run: make test-gpu-muse-server
+      - run: make test-gpu-muse-kernels
+      - run: make test-gpu-muse-fast
+
   fast-gemma:
     name: Gemma 4's fast mode, prompt and decode logits on the SASS emulator close to the CPU engine's (the ${{ matrix.model }}'s shapes)
     runs-on: ubuntu-latest

@@ -34,6 +34,7 @@ make -s -C "$dense" build/kernels_sm86.o build/gguf_loader.o build/tokenizer_ggu
 python3 "$top/scripts/gpu/kv_group.py" "$q35"
 make -s -C "$q35" build/kernels.o
 python3 "$top/scripts/gpu/kq_macros.py" "$dense" "$out/kq_macros.inc"
+python3 "$top/scripts/gpu/flash_tiles.py" "$q35" "$out/flash4w.inc"
 ma=$src/00-engine/kernels/sm86/multi-arch
 make -s -C "$ma" build/kernels_sm86.o build/kernels_moe.o
 python3 "$top/scripts/gpu/fmnmx_stalls.py" "$dense/build/kernels_sm86.o" "$q35/build/kernels.o" \

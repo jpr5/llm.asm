@@ -48,7 +48,7 @@ func gpuEngines() map[string]*gpuEngine {
 
 // gpuHeads: the widths of attention head that the dense families' kernels read.
 // Gemma 4's: its global layers' (the sliding-window ones have 256).
-var gpuHeads = map[string][]int64{"llama": {64, 128}, "qwen2": {64, 128}, "granite": {64, 128}, "phi3": {128}, "qwen3": {128}, "gemma4": {512}}
+var gpuHeads = map[string][]int64{"llama": {64, 128}, "qwen2": {64, 128}, "granite": {64, 128}, "phi3": {128}, "qwen3": {128}, "gemma4": {512}, "muse-glimmer": {128}}
 
 // gpuUntested: families whose fast mode no card has run right yet. The engine doesn't start in
 // it, so there is no GPU image either.
@@ -238,6 +238,14 @@ func (s *shape) blackwell() string {
 	return "fast and exact mode"
 }
 
+// only names the cards that a model is kept to, or is "".
+func (s *shape) only() string {
+	if s.arch == "muse-glimmer" {
+		return "Muse Glimmer starts on an L4 alone, the one card that has run it: any other GPU refuses it"
+	}
+	return ""
+}
+
 // gpuContainer writes the image's archive and gives its line for the summary.
 func (b *Build) gpuContainer(out, weights, sha string, size int64, side *modelcrc.Sidecar, m *Object, engine string, s *shape, parts *Parts, when time.Time) (string, error) {
 	const platform = "linux/amd64"
@@ -329,5 +337,8 @@ func (b *Build) gpuContainer(out, weights, sha string, size int64, side *modelcr
 	}
 	b.Say("# on a V100 (NVIDIA's driver 580): %s", s.volta())
 	b.Say("# on an RTX PRO 6000 Blackwell: %s", s.blackwell())
+	if s.only() != "" {
+		b.Say("# %s", s.only())
+	}
 	return fmt.Sprintf("  GPU container (%s): %s (docker load -i; tag %s)", GPULinux, file, ref), nil
 }

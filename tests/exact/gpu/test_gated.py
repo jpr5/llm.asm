@@ -3,7 +3,9 @@
 (upstream's Qwen3.5 kernels as scripts/gpu/ops.sh builds them, with
 kv_group.py's KV head) on the emulator, for groups of 1 to 8 query heads a KV
 head, 6 (Qwen3.8-27B) and 7 among them, against a binary64 reference within
-FP16's error; nothing written past the chunk's rows.  Run ops.sh first."""
+FP16's error; nothing written past the chunk's rows.  And Ada's prompt kernel, whose
+warps share their tiles (scripts/gpu/flash_tiles.py): the same bytes as the other's.
+Run ops.sh first."""
 import os
 import sys
 
@@ -14,6 +16,7 @@ import xemu
 import elfimg
 
 F = np.float32
+BUILD = os.path.join(xtest.ROOT, "build/gpu/ops")
 OBJ = os.path.join(xtest.ROOT, "build/gpu/ops-src/00-engine/kernels/sm86/qwen35-moe/build/kernels.o")
 
 
@@ -63,6 +66,42 @@ def run(k, rng, kind, hd, nkv, group, start, B):
     return ok
 
 
+class Quiet:
+    """the emulator's MUFU without its noise of up to 2 ulp: two kernels then read the same values"""
+    def integers(self, lo, hi, n):
+        return np.zeros(n, np.int64)
+
+
+def tiles(k, k4, rng, nkv, group, start, B):
+    """k_flash256_half_4w (q_flash4) = k_flash256_half (q_flash), bit for bit"""
+    nh, hd, seq = nkv * group, 256, start + B + 16
+    q, qg = rng.standard_normal((B, nh, hd)).astype(F), rng.standard_normal((B, nh, 2, hd)).astype(F)
+    kc, vc = (rng.standard_normal((seq, nkv, hd)).astype(np.float16) for _ in range(2))
+    kc[start + B:], vc[start + B:] = np.nan, np.nan
+    out = []
+    noisy = xemu.Cta.xS_MUFU
+
+    def quiet(self, w, a, g):
+        r, self.rng = self.rng, Quiet()
+        noisy(self, w, a, g)
+        self.rng = r
+    xemu.Cta.xS_MUFU = quiet
+    for kk, name, grid, block, shared in ((k, "k_flash256_half", (nh, B // 16, 4), 32, 2048),
+                                          (k4, "k_flash256_half_4w", (nh, (B + 63) // 64, 4), 128, 0x6800)):
+        mem = xemu.Memory()
+        O = mem.zeros((B + 1) * nh * hd * 4, 0xA5)
+        p = (xemu.Params().q(0x160, mem.put(q)).q(0x168, mem.put(kc)).q(0x170, mem.put(vc)).q(0x178, mem.put(qg)).q(0x180, O)
+             .d(0x190, nh).d(0x194, nkv).d(0x198, (65536 + group - 1) // group).f(0x19c, float(hd ** -0.5))
+             .d(0x1a0, B).d(0x1a4, nh * hd).d(0x1a8, nkv * hd).d(0x1ac, start))
+        kk.launch(name, grid, block, p.bytes(), mem, shmem=shared)
+        out.append(mem.get(O, np.uint8, (B + 1) * nh * hd * 4))
+    xemu.Cta.xS_MUFU = noisy
+    ok = bool((out[0] == out[1]).all() and np.isfinite(out[1][:-nh * hd * 4].view(F)).all() and (out[1][-nh * hd * 4:] == 0xA5).all())
+    print("%s shared tiles, nkv=%d group=%d start=%d B=%d: %s" % ("PASS" if ok else "FAIL", nkv, group, start, B,
+                                                                  "the same bytes" if ok else "%d bytes differ" % (out[0] != out[1]).sum()))
+    return ok
+
+
 CASES = [("flash", 256, 2, 6, 16, 16), ("flash", 256, 1, 4, 0, 32), ("flash", 256, 3, 7, 0, 16),
          ("prefill", 256, 2, 6, 7, 18), ("prefill", 256, 1, 8, 0, 17), ("vec", 256, 4, 6, 9, 3), ("vec", 256, 2, 1, 0, 1),
          ("vec", 256, 2, 5, 40, 1), ("vec", 128, 2, 6, 21, 2), ("stripes", 256, 2, 6, 515, 1), ("stripes", 256, 1, 4, 512, 2)]
@@ -72,6 +111,8 @@ def main():
     data, syms = elfimg.load(OBJ)
     k = xemu.Kernels(data, syms)
     ok = all([run(k, np.random.default_rng(100 + i), *c) for i, c in enumerate(CASES)])
+    k4 = xemu.Kernels(*xemu.assemble('%ifndef F32_ZERO\n%define F32_ZERO 0\n%endif\n%include "exact_ext.inc"\n' + open(os.path.join(BUILD, "flash4w.inc")).read()))
+    ok = all([tiles(k, k4, np.random.default_rng(200 + i), *c) for i, c in enumerate([(1, 6, 0, 64), (2, 6, 48, 80), (1, 7, 16, 16), (1, 1, 0, 144)])]) and ok
     print("gated: %s" % ("ok" if ok else "FAILED"))
     return 0 if ok else 1
 

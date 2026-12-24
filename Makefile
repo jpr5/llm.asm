@@ -1650,6 +1650,11 @@ test-tie-chip: $(A64_DUAL_TARGET) $(if $(filter x86_64,$(HOST_ARCH)),$(TARGET)) 
 # Planted bug in one selectable kernel (il16sdot: one sdot reads the wrong
 # activation half). test-rt-kernels-a64 and test-rt-e2e-a64 must fail for
 # il16sdot and pass for the other kernels; the target fails if they do not.
+# The run without --kernel takes a fixed chip's row (--midr), not the row of
+# the machine the test happens to run on: Neoverse N1's (il4sdot) here,
+# Neoverse V2's (q4il at every thread count) in test-q4-plant-a64.
+PLANT_MIDR_IL4  := 0x413fd0c1
+PLANT_MIDR_Q4IL := 0x410fd4f1
 RT_PLANT_OLD := sdot    v26.4s, v6.16b, v1.16b
 RT_PLANT_NEW := sdot    v26.4s, v6.16b, v0.16b
 test-rt-plant-a64: $(A64_BUILD)/kt_a64.o $(A64_COMMON_OBJS) $(A64_KT) $(A64_VDIR)/kt_a64-v2 \
@@ -1672,7 +1677,7 @@ test-rt-plant-a64: $(A64_BUILD)/kt_a64.o $(A64_COMMON_OBJS) $(A64_KT) $(A64_VDIR
 		then r=pass; else r=fail; fi; echo "   kernel test rt-$$k: $$r"; \
 		if [ $$k = il16sdot ]; then [ $$r = fail ]; else [ $$r = pass ]; fi; done; \
 	echo "== planted: e2e (must FAIL for --kernel il16sdot only)"; \
-	if $(PYTHON) $(RT_SEL_PY) e2e --rt $$d/asm-llm --v19 $(A64_VDIR)/asm-llm-v19 --rt-args="--no-q4k-batch" --kernels "$(RT_KERNELS)" \
+	if $(PYTHON) $(RT_SEL_PY) e2e --rt $$d/asm-llm --v19 $(A64_VDIR)/asm-llm-v19 --rt-args="--no-q4k-batch --midr $(PLANT_MIDR_IL4)" --kernels "$(RT_KERNELS)" \
 		--run "$(A64_RUN)" --golden $(GOLDEN_E2E) --filter '$(if $(E2E),$(E2E),^tdet-)' --timeout $(E2E_TIMEOUT) \
 		$(if $(E2E_JOBS),-j $(E2E_JOBS)) > $$d/e2e.log 2>&1; then echo "   e2e passed (wrong)"; exit 1; fi; \
 	grep '^PASS\|^FAIL' $$d/e2e.log | sed 's/^/   /'; \
@@ -1782,7 +1787,8 @@ test-q4-a64: test-q4-kernels-a64 test-q4-e2e-a64 test-q4-rss-a64 test-q4-v4-a64 
 #               the exact e2e run for a Q4_K model only
 #   q4il        q4il kernel: one code vector meets the wrong activations: the
 #               fast Q4 kernel test must fail for rt-q4il only, the e2e run
-#               for --q4-kernel q4il and without the option, not for q4r1
+#               for --q4-kernel q4il and for the choice on a Neoverse V2
+#               (--midr: q4il, on whatever chip this runs), not for q4r1
 #   q4k-repack  Q4_K repack takes a min's high bits from the wrong place: as
 #               q4il, visible only through Q4_K matrices
 Q4_PLANT_X_OLD  := fsub    s16, s16, s17
@@ -1842,8 +1848,8 @@ test-q4-plant-a64: $(A64_BUILD)/kt_a64.o $(A64_COMMON_OBJS) $(A64_KT) $(A64_TEST
 			--a64-run "$(A64_RUN)" --golden $(GOLDEN) > $$d/kt-$$k.log 2>&1; then r=pass; else r=fail; fi; \
 		echo "   fast Q4 kernel test rt-$$k: $$r"; \
 		if [ $$k = q4il ]; then [ $$r = fail ]; else [ $$r = pass ]; fi; done; \
-	echo "== planted: $$b, e2e (must FAIL for --q4-kernel q4il and for the default, which is q4il)"; \
-	if $(PYTHON) $(RT_SEL_PY) e2e --rt $$d/asm-llm --v19 $(A64_VDIR)/asm-llm-v19 --rt-args="--no-q4k-batch" --kernels "q4:q4r1 q4:q4il" \
+	echo "== planted: $$b, e2e (must FAIL for --q4-kernel q4il and for the choice on a Neoverse V2, q4il)"; \
+	if $(PYTHON) $(RT_SEL_PY) e2e --rt $$d/asm-llm --v19 $(A64_VDIR)/asm-llm-v19 --rt-args="--no-q4k-batch --midr $(PLANT_MIDR_Q4IL)" --kernels "q4:q4r1 q4:q4il" \
 		--run "$(A64_RUN)" --golden $(GOLDEN_E2E) --filter "$$kf" --timeout $(E2E_TIMEOUT) \
 		$(if $(E2E_JOBS),-j $(E2E_JOBS)) > $$d/e2e.log 2>&1; then echo "   e2e passed (wrong)"; exit 1; fi; \
 	grep '^PASS\|^FAIL' $$d/e2e.log | sed 's/^/   /'; \
@@ -4241,6 +4247,11 @@ test-exact-gpu-prompts-q3moe: $(Q35_TARGET)
 .PHONY: test-exact-gpu-prompts-q35moe
 test-exact-gpu-prompts-q35moe: $(Q35_TARGET)
 	sh scripts/gpu/test_exact_prompts.sh q35moe
+# (Qwen4-35B-A3B's kind of file: hyper-connections, the n-gram layer, IQ4_XS
+# experts; needs cc too)
+.PHONY: test-exact-gpu-prompts-q4
+test-exact-gpu-prompts-q4: $(Q35_TARGET)
+	sh scripts/gpu/test_exact_prompts.sh q4
 # Gemma 4 (12B, 31B, 26B-A4B) on the NVIDIA GPU engine, no GPU: exact mode's
 # logits as above, prompts and generated tokens (GEMMA=g16, the 12B's grouping of
 # heads, g8, the 31B's, or a4b, 26B-A4B's experts: one alone); its kernels each,
@@ -4256,11 +4267,16 @@ test-gpu-gemma-server:
 	sh scripts/gpu/test_gemma.sh server
 test-gpu-gemma-fast:
 	sh scripts/gpu/test_gemma.sh fast
-# (Qwen4-35B-A3B's kind of file: hyper-connections, the n-gram layer, IQ4_XS
-# experts; needs cc too)
-.PHONY: test-exact-gpu-prompts-q4
-test-exact-gpu-prompts-q4: $(Q35_TARGET)
-	sh scripts/gpu/test_exact_prompts.sh q4
+# The same for Muse Glimmer (MUSE=g16 or mix: one of the two files alone)
+.PHONY: test-exact-gpu-prompts-muse test-gpu-muse-kernels test-gpu-muse-server test-gpu-muse-fast
+test-exact-gpu-prompts-muse: $(TARGET)
+	sh scripts/gpu/test_exact_prompts.sh muse
+test-gpu-muse-kernels:
+	sh scripts/gpu/test_muse.sh kernels
+test-gpu-muse-server:
+	sh scripts/gpu/test_muse.sh server
+test-gpu-muse-fast:
+	sh scripts/gpu/test_muse.sh fast
 # The same for gpt-oss's shapes (synth-gptoss.gguf, synth-gptoss-e.gguf: MXFP4
 # experts, attention with biases, sinks and a window on every second layer),
 # and its kernels one by one

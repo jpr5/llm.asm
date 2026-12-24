@@ -76,6 +76,10 @@ def cases(g):
         if what.decode() != g.arch:
             yield "the architecture %r" % what, [["raw", "general.architecture", S(what)]], None
     yield "fewer tokens than the embedding has rows", [["short", "tokenizer.ggml.tokens", len(g.tokens) - 1], ["short", "tokenizer.ggml.token_type", len(g.tokens) - 1]], True
+    for k in ("embedding_length", "feed_forward_length", "expert_feed_forward_length"):    # tensors that fit the keys, in rows
+        for n in (32, 96):                                                                 # that no 64 divides
+            if any(x == a + k and v[:4] == b"\4\0\0\0" for x, v in g.kv):
+                yield "%s = %d, the tensors too" % (k, n), [["num", a + k, n], ["fit"], ["again"]], None
     yield "a context of 0", [["num", a + "context_length", 0]], None
     if g.arch == "qwen4exp":
         voc = next(v for k, v in g.kv if k == a + "ple.head_vocab_sizes")

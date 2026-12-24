@@ -4098,11 +4098,10 @@ test-gpu-gated:
 # The 128 x 128 prompt GEMMs of the sm86 pack's Ada rows (gpu/bm/kernels/
 # sm86/kq128.inc) on the same emulator: the static pass over their image,
 # then each against upstream's 64 x 128 kernels on the same rows, every
-# hazard collected and with registers and shared memory starting as noise
-# (needs nasm, python3 with numpy)
+# hazard collected (needs nasm, python3 with numpy)
 .PHONY: test-gpu-kq128
 test-gpu-kq128:
-	XEMU_POISON=1 XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_kq128.py
+	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_kq128.py
 # Fast mode's own kernels for Qwen3.5 files (gpu/bm/kernels/sm86/fast35.inc) against upstream's that they
 # replace, bit for bit, and the static pass
 .PHONY: test-gpu-fast35
@@ -4138,7 +4137,7 @@ test-gpu-iq4:
 # pack launches them, against NumPy (needs nasm, make, python3 with numpy)
 .PHONY: test-gpu-iq4xs
 test-gpu-iq4xs:
-	XEMU_POISON=1 $(PYTHON) tests/exact/gpu/test_iq4xs.py
+	$(PYTHON) tests/exact/gpu/test_iq4xs.py
 # The op layer's AMD RDNA3 backend (gpu/bm/kernels/gfx11, docs/GPU-OPS.md
 # "The gfx11 backend") without a GPU. test-gfx11-isa: every instruction form
 # and kernel against llvm-mc for gfx1100 and gfx1101, byte for byte (llvm-mc

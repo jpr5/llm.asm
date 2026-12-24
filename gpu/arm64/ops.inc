@@ -67,7 +67,9 @@
         .equ    OP_ADDTO, 36
         .equ    OP_COPY, 37
         .equ    OP_HC_CAT, 38
-        .equ    OP_COUNT, 40
+        .equ    OP_NORM_MIX, 39
+        .equ    OP_LANE, 40
+        .equ    OP_COUNT, 48
         .equ    OP_ADD_BIAS, 28
         .equ    OP_SGATE, 30
         .equ    OP_QSA_INDEX, 26
@@ -96,7 +98,8 @@
         .equ    OPA_W2, 288
         .equ    OPA_WT2, 296
         .equ    OPA_ROWS, 300
-        .equ    OPA_SIZE, 304
+        .equ    OPA_LANE, 304
+        .equ    OPA_SIZE, 320
         .equ    OPA_NACT, 8
         .equ    NO_ACT, 0xffffffff
         .equ    ATA_QNORM, (OPA_AUX + 0)
@@ -124,6 +127,13 @@
         .equ    NRF_LAST, 1
         .equ    NAA_SCALE, (OPA_AUX + 16)
         .equ    NMA_C, (OPA_AUX + 16)
+        .equ    NXA_C, (OPA_AUX + 12)
+        .equ    NXA_S, (OPA_AUX + 16)
+        .equ    NXA_W1, (OPA_AUX + 24)
+        .equ    NXA_W2, (OPA_AUX + 32)
+        .equ    NXA_WF, (OPA_AUX + 40)
+        .equ    NXA_WR, (OPA_AUX + 48)
+        .equ    NXA_WE, (OPA_AUX + 56)
         .equ    ATF_QKNORM, 1
         .equ    ATF_F16KV, 2
         .equ    ATF_BIAS, 4
@@ -398,5 +408,6 @@
         .byte   1 << 2
         .byte   1 << 2
         .byte   1 << 2
+        .byte   (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5)
         .skip   OP_COUNT - (. - out_slots)      // (graph.asm's times: the numbers no op has yet)
 .endm

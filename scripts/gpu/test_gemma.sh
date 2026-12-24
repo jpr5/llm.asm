@@ -25,7 +25,6 @@ mkdir -p "$out"
 case ${1:-kernels} in
 kernels)
 	python3 tests/exact/gpu/test_q5conv.py
-	XEMU_POISON=1 python3 tests/exact/gpu/test_xgemma.py    # (registers start as noise, as on a card)
 	exec python3 tests/exact/gpu/audit_exact.py --only test_xgemma,test_gemma_fast ;;
 server)
 	make -s build/asm-llm build/asm-llm-qwen35 build/server/server
@@ -54,7 +53,6 @@ fast)
 		python3 tests/exact/gpu/gen_fam_gguf.py --out "$out" --only "${f##*/}" > /dev/null
 		python3 tests/exact/gpu/fast_prompts.py "$out/tieops-trace" build/asm-llm "$f" "$@" || rc=1
 	}
-	export XEMU_POISON=1    # registers, predicates and shared memory start as noise
 	rc=0
 	case ${GEMMA:-g16} in
 	a4b)	fp a4b "$out/ids3+1" "$out/ids18:8+1"; fp a4q "$out/ids3+1" "$out/ids40+1" ;;

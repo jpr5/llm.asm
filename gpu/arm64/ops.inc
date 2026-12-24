@@ -51,6 +51,8 @@
         .equ    OP_PLE_ROWS, 24
         .equ    OP_PLE_MIX, 25
         .equ    OP_SCALE, 17
+        .equ    OP_COPY, 18
+        .equ    OP_HC_CAT, 27
         .equ    OP_COUNT, 29
         .equ    OP_ADD_BIAS, 28
         .equ    OP_QSA_INDEX, 26
@@ -334,7 +336,8 @@
         .byte   (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5)
         .byte   1 << 2
         .byte   1 << 2
-        .byte   0, 0
+        .byte   1 << 2
+        .byte   0
         .byte   1 << 2
         .byte   1 << 2
         .byte   1 << 2
@@ -342,6 +345,6 @@
         .byte   1 << 2
         .byte   (1 << 2) | (1 << 4) | (1 << 5)
         .byte   (1 << 2) | (1 << 3)
-        .byte   0
+        .byte   1 << 2
         .byte   1 << 2
 .endm

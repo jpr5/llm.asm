@@ -121,6 +121,9 @@
                                 ;  from A0 (keys) and A3 per stream (PMA_*); W0 W1
                                 ;  W2 the key, query and conv norms; A4 A5 scratch
 %define OP_SCALE        17      ; A2[B, K] = A0[B, K] * SCA_C (each value fl(x c))
+%define OP_COPY         18      ; runtime only: A2[K] = A0[K], 32-bit words (a state kept, or put back)
+%define OP_HC_CAT       27      ; A2[b][s] = [A0[b] | A1[b][s]], HCA_HC streams of K after a row of K
+                                ;  (Qwen4's draft block: the token's embedding beside each stream)
 %define OP_COUNT        29      ; (graph.asm out_slots: ops 0 .. 28)
 %define OP_ADD_BIAS     28      ; A2[B, K] (+)= A0[B, K] + W0 [K] f32 (ADD: the sum is rounded first)
 %define OP_QSA_INDEX    26      ; Qwen4's QSA indexer: A0 (queries, nh x hd) normed by W0

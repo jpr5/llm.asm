@@ -22,7 +22,7 @@ default rel
 
 %include "ops.inc"
 
-%define MAX_ACTS        96
+%define MAX_ACTS        192
 %define CBUF_BYTES      768
 
 ; act record
@@ -1293,7 +1293,8 @@ out_slots:
     db (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5)    ; MOE_GLU: out, scratch A3 .. A5
     db 1 << 2           ; GATE_ADD
     db 1 << 2           ; SCALE
-    db 0, 0             ; -
+    db 1 << 2           ; COPY
+    db 0                ; -
     db 1 << 2           ; HC_PRE
     db 1 << 2           ; HC_ACT
     db 1 << 2           ; HC_MIX
@@ -1301,7 +1302,7 @@ out_slots:
     db 1 << 2           ; PLE_ROWS
     db (1 << 2) | (1 << 4) | (1 << 5)   ; PLE_MIX: the streams; A4, A5 its scratch
     db (1 << 2) | (1 << 3)  ; QSA_INDEX: the kept blocks; A3 the scores
-    db 0                ; -
+    db 1 << 2           ; HC_CAT
     db 1 << 2           ; ADD_BIAS
 
 section .data

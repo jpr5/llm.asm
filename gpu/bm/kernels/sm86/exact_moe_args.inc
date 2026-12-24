@@ -466,7 +466,7 @@ x_mg:
     imul eax,[rbx+MOA_USED]
     XLDB
     mov [rsp],eax                       ; h's ldb
-    mov edi,WT_Q4_K
+    mov edi,[rbx+OPA_WT]                ; (Q4_K; Q5_K: draft_args.inc)
     mov esi,[rbx+OPA_K]
     call moe_row_bytes
     mov [rsp+4],eax                     ; gate / up row bytes

@@ -169,6 +169,9 @@ ROW OP_LAST_ROW, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_
 %include "exact_q4_rows.inc"
 %include "exact_q35_rows.inc"
 %include "dense_rows.inc"
+%ifdef OPS_DRAFT
+%include "draft_rows.inc"
+%endif
 pack_table_end:
 
 ; ---------------------------------------------------------------------------
@@ -1540,6 +1543,9 @@ pack_derive:
 %include "exact_moe_args.inc"
 %include "exact_q35_args.inc"
 %include "exact_q4_args.inc"
+%ifdef OPS_DRAFT
+%include "draft_args.inc"
+%endif
 %include "dense_args.inc"
 %ifndef SASS_SM120
 %include "heads_args.inc"

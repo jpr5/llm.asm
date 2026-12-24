@@ -123,7 +123,7 @@ default rel
 %define MAX_T           4096
 %define MAX_SC          128
 %define MAX_ACT         64
-%define MAX_ST          8
+%define MAX_ST          16
 %define MAX_RO          4
 %define MAX_LAYERS      128
 %define MAX_TDECL       64              ; tensor declarations tensor_rec remembers
@@ -213,6 +213,9 @@ ops_entry:
     test rax,rax
     jnz .bad_tensor
     call mark_groups
+%ifdef OPS_DRAFT
+    call dr_ask
+%endif
     call size_context
     call alloc_runtime
     test rax,rax
@@ -223,6 +226,11 @@ ops_entry:
     call alloc_buffers
     test rax,rax
     jnz .oom
+%ifdef OPS_DRAFT
+    call dr_alloc
+    test rax,rax
+    jnz .oom
+%endif
     call derive_weights
     test rax,rax
     jnz .bad_graph
@@ -232,6 +240,13 @@ ops_entry:
     call record_decode
     test rax,rax
     jnz .bad_graph
+%ifdef OPS_DRAFT
+    cmp dword [rel dr_on],0
+    je .no_draft
+    lea rdi,[rel s_dr_on]
+    call say
+.no_draft:
+%endif
     call ops_flush
     call lo_reset
     ; llm_ops
@@ -1321,6 +1336,7 @@ prog_str:
 %define E_MAXSEQ 12
 %define E_EXACT  13
 %define E_CHUNK  14
+%define E_DRAFT  15
 
 ; eval(edi = expression id) -> rax; ops_err 9 on an absent key
 eval:
@@ -1380,6 +1396,8 @@ eval:
     je .exact
     cmp eax,E_CHUNK
     je .chunk
+    cmp eax,E_DRAFT
+    je .draft
     cmp eax,0x1d
     je .not
     cmp eax,0x1e
@@ -1584,6 +1602,10 @@ eval:
     xor eax,eax
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
     setnz al
+    PUSHV rax
+    jmp .l
+.draft:                                 ; 1 while the draft block is recorded (draft.inc)
+    mov eax,[rel g_draft]
     PUSHV rax
     jmp .l
 .chunk:                                 ; 1 while a prompt chunk's graph is recorded
@@ -4202,6 +4224,13 @@ do_op:
     lea rdx,[rel g_st_va]
     add rax,[rdx+rdi*8]
     mov [r12+r15],rax
+%ifdef OPS_DRAFT
+    cmp dword [rel dr_noting],0
+    je .fn
+    cmp dword [r12+OPA_OP],OP_PLE_ROWS  ; (the host keeps that one's: pack_run_keep)
+    je .fn
+    call dr_note_state
+%endif
     jmp .fn
 .rope:
     mov ecx,edi
@@ -4580,6 +4609,11 @@ record_decode:
     test rax,rax
     jnz .r
     call ops_end
+%ifdef OPS_DRAFT
+    test rax,rax
+    jnz .r
+    call dr_record
+%endif
 .r: pop rbx
     ret
 
@@ -4654,6 +4688,9 @@ run_decode:
     call gpu_timeout
 .done:
     inc dword [rel g_pos]
+%ifdef OPS_DRAFT
+    call dr_one
+%endif
 .out:
     call fin_out
     call out_token
@@ -4689,6 +4726,9 @@ lo_reset:
     push r12
     mov dword [rel g_pos],0
     call fin_reset
+%ifdef OPS_DRAFT
+    call dr_reset
+%endif
     ; per-layer state back to zeros (the recurrent ones; KV is overwritten)
     mov r12,[rel g_prog]
     xor ebx,ebx
@@ -4763,6 +4803,12 @@ lo_prefill:
     mov r12,rdi
     mov r13,rsi
     mov [rel g_pf_n],rsi                ; the call's tokens
+%ifdef OPS_DRAFT
+    test rsi,rsi
+    jz .chunk
+    mov edi,[r12]
+    call dr_enter
+%endif
 .chunk:
     test r13,r13
     jz .done
@@ -4798,6 +4844,12 @@ lo_prefill:
     mov edi,[r12]
     mov esi,r15d
     call run_decode
+%ifdef OPS_DRAFT
+    cmp r13,r14
+    je .next
+    mov edi,[r12+4]                     ; the draft block reads it with the token after it
+    call dr_enter
+%endif
     jmp .next
 .batch:
     mov rsi,r12
@@ -4859,6 +4911,14 @@ lo_prefill:
     jnz .ok
     call gpu_timeout
 .ok:
+%ifdef OPS_DRAFT
+    lea rdi,[r12+4]
+    mov esi,r14d
+    xor edx,edx
+    cmp r13,r14
+    setne dl
+    call dr_chunk
+%endif
     add [rel g_pos],r14d
 .next:
     lea r12,[r12+r14*4]
@@ -4889,8 +4949,21 @@ lo_step:
     mov eax,[rel g_pos]
     cmp rax,[rel g_max_seq]
     jae .full
+%ifdef OPS_DRAFT
+    cmp dword [rel dr_on],0
+    je .one
+    push rdi
+    call dr_step
+    pop rdi
+    test edx,edx
+    jnz .r
+.one:
+%endif
     mov esi,1
     jmp run_decode
+%ifdef OPS_DRAFT
+.r: ret
+%endif
 .full:
     mov eax,[rel tok_im_end]
     ret
@@ -4899,6 +4972,11 @@ lo_commit:
     mov eax,[rel g_pos]
     cmp rax,[rel g_max_seq]
     jae .r
+%ifdef OPS_DRAFT
+    push rdi
+    call dr_enter
+    pop rdi
+%endif
     xor esi,esi
     jmp run_decode
 .r: ret
@@ -5042,6 +5120,10 @@ ops_dump_logits:
 ops_vocab:
     mov rax,[rel vocab]
     ret
+
+%ifdef OPS_DRAFT
+%include "draft.inc"
+%endif
 
 section .rodata
 s_hello:        db "ops: ", 0
@@ -5221,6 +5303,7 @@ g_nviews:       resd 1
 g_nacts_base:   resd 1                  ; the program's handles and their rh's
 g_mode:         resd 1                  ; acts_mode's
 g_chunk:        resd 1                  ; CHUNK
+g_draft:        resd 1                  ; DRAFT
 g_rope_theta:   resd 1
 g_ftmp:         resd 1
 g_stage_zero:   resb 1

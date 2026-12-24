@@ -34,5 +34,8 @@ pack_code_start:
 %endif
 %include "moe_kernels.inc"
 %include "qwen4_kernels.inc"
+%ifdef OPS_DRAFT
+%include "draft_kernels.inc"
+%endif
 align 256
 pack_code_end:

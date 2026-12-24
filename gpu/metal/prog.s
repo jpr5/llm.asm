@@ -227,6 +227,8 @@ eval:
         b.eq    .Lexact
         cmp     w0, #14
         b.eq    .Lchunk
+        cmp     w0, #15
+        b.eq    .Ldraft
         cmp     w0, #0x1d
         b.eq    .Lnot
         cmp     w0, #0x1e
@@ -424,6 +426,9 @@ eval:
         b       .Lpush
 .Lchunk:                                        // CHUNK: 1 in a prompt's graphs
         LDRG    x0, g_chunk
+        b       .Lpush
+.Ldraft:                                        // DRAFT: this engine drafts nothing
+        mov     x0, #0
         b       .Lpush
 .Lnot:
         sub     x21, x21, #1

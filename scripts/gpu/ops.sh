@@ -50,13 +50,14 @@ nasm -Werror -f elf64 -I"$sh_/" -DBARE_METAL -o "$out/tokenizer_bm.o" "$sh_/toke
 ops=$top/gpu/bm/runtime/ops
 inc="-I$out/ -I$ops/ -I$top/gpu/bm/kernels/sm86/ -I$dense/ -I$q35/ -I$sh_/"
 nasm -Werror -f elf64 $inc -o "$out/graph.o" "$ops/graph.asm"
-nasm -Werror -f elf64 $inc -o "$out/prog.o" "$ops/prog.asm"
+# (OPS_DRAFT: drafting with the model's own layer, runtime/ops/draft.inc)
+nasm -Werror -f elf64 -DOPS_DRAFT $inc -o "$out/prog.o" "$ops/prog.asm"
 nasm -f elf64 $inc -o "$out/tok.o" "$ops/tok.asm"
-nasm -Werror -f elf64 $inc -o "$out/qmd3.o" "$ops/encoders/qmd3.asm"
-nasm -Werror -f elf64 $inc -o "$out/ops_pack.o" "$top/gpu/bm/kernels/sm86/ops_pack.asm"
+nasm -Werror -f elf64 -DOPS_DRAFT $inc -o "$out/qmd3.o" "$ops/encoders/qmd3.asm"
+nasm -Werror -f elf64 -DOPS_DRAFT $inc -o "$out/ops_pack.o" "$top/gpu/bm/kernels/sm86/ops_pack.asm"
 nasm -Werror -f elf64 -I"$ops/" -I"$ops/families/" -o "$out/programs.o" "$ops/families/programs.asm"
 nasm -Werror -f elf64 $inc -o "$out/blob_shim.o" "$top/gpu/bm/blob_shim.asm"
-nasm -Werror -f elf64 $inc -o "$out/linux_main.o" "$top/gpu/bm/linux/main.asm"
+nasm -Werror -f elf64 -DOPS_DRAFT $inc -o "$out/linux_main.o" "$top/gpu/bm/linux/main.asm"
 model="$out/prog.o $out/graph.o $out/qmd3.o $out/ops_pack.o $out/tok.o $out/programs.o \
 	$d/kernels_sm86.o $out/q35_kernels.o $out/ma_kernels.o $out/ma_moe.o $d/gguf_loader.o $d/tokenizer_gguf.o $d/pretok.o $d/math.o"
 

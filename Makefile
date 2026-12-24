@@ -3755,6 +3755,11 @@ gpu-cc-image:
 	sh scripts/gpu/cc-image.sh $(or $(CC_STEPS),build sign pack)
 test-gpu-cc-image: $(TARGET) $(SYNTH_DIR)/models.json
 	sh scripts/gpu/test_cc_image.sh $(TARGET) $(SYNTH_DIR)/synth-q2-q40.asmbin $(CC_CASES)
+# What a DGX Spark tells about itself (gpu/spark/look.py: reads only), on a
+# made-up one: the summary, and nothing private in it (needs python3)
+.PHONY: test-spark-look
+test-spark-look:
+	$(PYTHON) -B gpu/spark/look_test.py
 # Replay receipts of the GPU container and the no-OS GPU image without a GPU
 # (docs/RECEIPTS.md): the null family against the CPU engine, and under QEMU.
 # Needs root and a 1 GiB hugepage.

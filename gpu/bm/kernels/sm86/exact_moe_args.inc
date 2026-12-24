@@ -592,6 +592,11 @@ x_mg_sum:
     jz .r
     mov r15,rax
     lea rdi,[rax+256]
+    call x_mg_sum_c0
+.r: add rsp,8
+    ret
+; x_mg_sum_c0(rbx = OPA, r15 = the launch, rdi = its bank)
+x_mg_sum_c0:
     mov rax,[rbx+OPA_OUT_VA]
     mov [rdi+0x160],rax
     mov rax,[rbx+OPA_A3_VA+8]
@@ -612,7 +617,6 @@ x_mg_sum:
     shr ecx,8
     mov edx,[rbx+OPA_ROWS]
     QG r15, ecx, edx, 1
-.r: add rsp,8
     ret
 
 ; ---- moe_glu of a chunk: the lists by expert, then an expert's rows once for
@@ -655,17 +659,8 @@ p_xmg_grp:
     xor eax,eax
 .r: ret
 
-x_mg_grp:
-    push rbx
-    push r12
-    push r13
-    push r14
-    push r15
-    push rbp
-    sub rsp,40
-    mov rbx,rsi
-    mov r12,rdx
-    ; 1. the lists
+; x_mg_lists(rbx = OPA, rdi = k_x_bucket's bank, rcx = its QMD)
+x_mg_lists:
     mov rax,[rel xm_cnt]
     mov [rdi+0x160],rax
     mov rax,[rel xm_list]
@@ -682,6 +677,20 @@ x_mg_grp:
     add eax,3
     shr eax,2
     QG rcx, eax, 1, 1
+    ret
+
+x_mg_grp:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    push rbp
+    sub rsp,40
+    mov rbx,rsi
+    mov r12,rdx
+    ; 1. the lists
+    call x_mg_lists
     ; 2. gate, up: A4[n][0 .. M), [M .. 2M)
     mov rax,[rbx+OPA_W]
     xor ecx,ecx

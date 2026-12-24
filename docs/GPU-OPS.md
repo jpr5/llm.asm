@@ -85,7 +85,7 @@ activations; W0 (`w`), W1, W2 weights; op parameters in AUX (`ops.inc`
 | 2 | `norm` | OUT = rmsnorm(IN) * weight (eps); flag 1: only the last of the B rows |
 | 3 | `matmul` | OUT[b, 0..M) (+)= IN[b] W0^T (ADD), row stride LDY. Stacked: W1, W2 (rows M1, ..) continue W0's output columns (q|k|v) |
 | 4 | `rope_kv` | per-head q/k RMS norm (flag 1), RoPE on `rot` dims (static cos/sin tables or per-run angles), K and V stored to the layer's cache (flag 2: FP16), q written out (flag 8: q and its gate interleaved per head) |
-| 5 | `attention` | causal GQA of q over the cache up to each row's position; flag 16: OUT *= sigmoid(gate); `window` (0: none): a sliding window, below |
+| 5 | `attention` | causal GQA of q over the cache up to each row's position; flag 16: OUT *= sigmoid(gate); `window` (0: none): a sliding window, below; `sink`: gpt-oss's attention sinks, below |
 | 6 | `swiglu` | OUT = silu(IN) * IN2 (M, LDY) |
 | 7 | `argmax` | state.out_token = argmax of IN[0..M) |
 | 8 | `last_row` | OUT = IN[B-1] (in a head: the forward's rows) |
@@ -94,6 +94,7 @@ activations; W0 (`w`), W1, W2 weights; op parameters in AUX (`ops.inc`
 | 11 | `delta` | the gated delta rule over the recurrent state: q, k, v, alpha (A4), beta (A5); W0 A_log, W1 dt bias |
 | 12 | `gated_norm` | OUT = rmsnorm per head(IN) * W0 * silu(IN2) |
 | 13 | `ffn_glu` | OUT = silu(IN W0^T) * (IN W1^T); A3 a scratch of 2M per row |
+| 28 | `add_bias` | OUT[b, 0..K) (+)= IN[b] + W0 (F32 [K]); with `add=1` the sum in brackets is rounded first |
 
 *Sliding windows.* `attention`'s key `window=E` (`ATA_WINDOW`) is the number
 of positions a row sees, its own among them: the row at position p attends to
@@ -105,7 +106,8 @@ of 512 end where they do without a window, so a row's first one may be short
 runtime checks it (`graph.asm`, `feat_ok`), no predicate has to. The rows with
 it are written with `ROWF`, `EROWF`, `XROWF` or `BROWF` (`tie_rows.inc`). The
 sm86 pack has them for heads of 64 in exact mode, under test
-(`k_x_attn_w_h64`, `k_x_attn_tw_h64`).
+(`k_x_attn_w_h64`, `k_x_attn_tw_h64`). They take sinks too (`sink=`,
+`ATA_SINK`, `PM_SINK`): one f32 a query head, a score without a value.
 
 A pack may serve a pair of consecutive calls with one kernel (`PE_FUSE`: the
 row names the second op, its predicate sees both): the dense decode's
@@ -333,6 +335,34 @@ and `qwen4.opb`;
 stacked matmul into a `qkv` row (as `qwen3.asm`), keeps the KV cache in
 `2 + 2 * EXACT` bytes, and gives `moe_glu` A4 (the experts' outputs, by
 slot) and `nexp`; without A5 Metal's `moe_glu` keeps its per-row form.
+
+### gpt-oss on sm86 (exact mode, under test)
+
+`gptoss.asm` runs gpt-oss (docs/EXACT.md "gpt-oss"). What it adds to the ops:
+`attention`'s window and sinks; `moe_route bias=`, a bias on the router's
+logits; `moe_glu bg= bu= bd=`, biases on the experts' gate, up and down rows and
+the model's own activation in SwiGLU's place (rows with `PM_OAI`); and
+`add_bias`, for the bias on the attention's output. `prog.asm` `rope_yarn.go` is
+its YaRN, as `shared/gptoss.inc` `go_setup` has it.
+
+The experts stay in 4 bits. `cv_mxfp4` (`gptoss_args.inc`) lays an MXFP4 row out
+as the pack's Q4_K rows: 32 bytes per 64 weights, then the scale bytes. It
+renames the magnitudes so that a kernel gets a value with a shift and a
+subtraction (`exact_gptoss.inc`). An expert's rows are read once for all of its
+tokens, at every number of tokens, one included.
+
+A row of 2,880 values has two blocks of 32 past the last whole four, which the
+contract adds up apart. `k_x_gt_mx` (MXFP4) and `k_x_gt_q80` do
+(`exact_gemmt.inc`); `k_x_mv_q80` did already.
+
+No card has run it. The rows are `XROW`s, so `TIE_EXACT=1` refuses the model,
+and there are no fast rows: `requires EXACT` keeps the program from a fast host.
+`make test-exact-gpu-prompts-gptoss` checks the kernels one by one
+(`test_xgptoss.py`), then whole prompts and generated tokens of two small files
+against the CPU engine. Those prompts are at most 20 tokens. One of 520, which
+crosses a chunk of 512 positions, was run once by hand (December 23, 2026,
+`synth-gptoss-e.gguf`) and gave the CPU's logits too; the test for that edge is
+the kernels' (`test_xattn.py attnw_h64`).
 
 ### Qwen4 on sm86 (ops 20-26, fast mode)
 

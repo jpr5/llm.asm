@@ -97,12 +97,9 @@ pack_forms_alloc:
     jz .oom
     mov [rbx+OC_Q8E_XSUM],rax
 %ifndef X_NO_Q35                        ; (exact_moe_args.inc)
-    cmp dword [rel ops_ctx+OC_FAM],FAM_QWEN35
-    jne .xdone
     call x_moe_alloc                    ; a file with experts: their h rows
     test rax,rax
     jnz .oom
-.xdone:
 %endif
     xor eax,eax
     pop r12

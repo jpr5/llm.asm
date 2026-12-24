@@ -25,9 +25,9 @@ EROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_a
 EROW OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att_t, 0, k_x_attn_t_h64, 136, 0xC200, 128, 1, a_x_attn, 0, 26, 0
 EROW OP_ATTENTION, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att_c, 0, k_x_attn_c_h64, 248, 0x2400, 128, 1, a_h_attn_c, 0, 0, 0
 EROW OP_ATTENTION, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att, 0, k_x_attn_h64, 128, 0x8000, 128, 1, a_x_attn, 0, 0, 0
-; a sliding window (exact_attn.inc's _w): a token a CTA; under test until a card has run them
-XROWF OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att_t, 0, k_x_attn_tw_h64, 136, 0xC200, 128, 1, a_x_attn_w, 0, 26, 0, PM_WINDOW
-XROWF OP_ATTENTION, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att, 0, k_x_attn_w_h64, 128, 0x8000, 128, 1, a_x_attn_w, 0, 0, 0, PM_WINDOW
+; a sliding window, sinks (exact_attn.inc's _w): a token a CTA; under test until a card has run them
+XROWF OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att_t, 0, k_x_attn_tw_h64, 136, 0xC200, 128, 1, a_x_attn_w, 0, 26, 0, PM_WINDOW | PM_SINK
+XROWF OP_ATTENTION, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att, 0, k_x_attn_w_h64, 128, 0x8000, 128, 1, a_x_attn_w, 0, 0, 0, PM_WINDOW | PM_SINK
 ; ---- Q8_0 rows of 128 k values, k odd (fast mode's prompt GEMMs take them as
 ; they are, with their own form of the norm's rows)
 ROW OP_NORM, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_Q8, PC_ANY, p_h_k128, 0, k_h_quant_q8, 48, 0x400, 256, 1, a_norm_q8b, s_gx_bpad, 0, 0

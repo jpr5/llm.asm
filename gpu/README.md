@@ -259,6 +259,9 @@ mounted.
   --gpu` takes them.  They have not run on a card yet
   ([what was checked without one](../docs/GPU-OPS.md#gemma-4-12b-31b)).  E2B, E4B
   and 26B-A4B are refused.
+- Muse Glimmer 1.5 30B has kernels for the same three GPUs, in the container, and
+  hasn't run on a card yet either ([more](../docs/GPU-OPS.md#muse-glimmer)).  The
+  no-OS image refuses it.
 - The model's rows must be a multiple of 128 values: SmolLM2-135M (576) and
   360M (960) are refused.
 - Qwen2.5-0.5B runs from its Q8_0 file.  Its 4-bit files have Q5_0 tensors,

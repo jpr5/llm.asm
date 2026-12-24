@@ -28,6 +28,9 @@ for byte, and so must those whose NAME starts with "fastn" (--fast-native).
                      embedding and output.weight too
   synth-mu-m.gguf    the same shape, a mix: attn_v and ffn_down Q6_K,
                      output.weight Q6_K, the embedding Q8_0, the rest Q4_K
+  synth-mu-f.gguf    a layer of each kind, dim 256, 8 heads, ffn_down and
+                     output.weight Q6_K, the rest Q4_K: small, for
+                     scripts/test_gguf_faults.py's many loads
 
   logits  --dump-all-logits of a prompt of 24 tokens (and one of --long,
           default 700, past the window and one attention chunk of 512
@@ -102,8 +105,9 @@ def vocabulary(rng):
 # ---------------------------------------------------------------- files
 def build(rng, vocab, dim=128, hidden=256, layers=8, heads=4, kvh=2, hd=32, window=5, ctx=4096, types=None,
           small=(), cap=20.0, swa_base=True, drop_key=None, drop_tensor=None, extra_keys=(), pattern=None, pre=b"inkling2",
-          template=TEMPLATE, model=b"gpt2", chain=None):
+          template=TEMPLATE, model=b"gpt2", chain=None, blank=False):
     """A muse-glimmer GGUF file in bytes. types: {tensor kind: GGUF type} for the matrices (default Q8_0).
+    blank: the matrices are zeros and not made: (the file up to its tensors, [(offset, bytes)] of the vectors, the file's size).
     chain: {token: the next one}: the layers add nothing, and a token's own embedding is the next one's output row.
     small: the kinds of Q8_0 matrices with small weights.  swa_base: Meta's files name the sliding layers' RoPE base and rope.dimension_count, others do not."""
     types = types or {}
@@ -133,7 +137,10 @@ def build(rng, vocab, dim=128, hidden=256, layers=8, heads=4, kvh=2, hd=32, wind
     tens = []
 
     def mat(name, kind, M, K):
-        t = types.get(kind, T_Q8_0)
+        t = types.get(name, types.get(kind, T_Q8_0))
+        if blank:
+            tens.append((name, t, (K, M), range(M * {T_Q8_0: K // 32 * 34, T_Q4_K: K // 256 * 144, T_Q6_K: K // 256 * 210}[t])))
+            return
         tens.append((name, t, (K, M), (q8_small if kind in small else mk[t])(rng, M, K)))
 
     def vec(name, n, lo=0.6, hi=1.4):
@@ -169,14 +176,21 @@ def build(rng, vocab, dim=128, hidden=256, layers=8, heads=4, kvh=2, hd=32, wind
         tens[1] = tens[1][:3] + (np.concatenate([d.view(np.uint8), q.view(np.uint8)], axis=2).tobytes(),)
         tens = [t[:3] + (bytes(len(t[3])),) if t[0].endswith(("post_attention_norm.weight", "post_ffw_norm.weight")) else t for t in tens]
     tens = [t for t in tens if t[0] != drop_tensor]
-    data, infos = bytearray(), b""
+    data, infos, at, vecs = bytearray(), b"", 0, []
     for name, t, dims, blob in tens:
-        data += b"\0" * (-len(data) % 32)
+        at += -at % 32
         infos += s(name.encode()) + struct.pack("<I", len(dims)) + struct.pack("<%dQ" % len(dims), *dims)
-        infos += struct.pack("<IQ", t, len(data))
-        data += blob
+        infos += struct.pack("<IQ", t, at)
+        if blank:
+            vecs += [(at, blob)] if isinstance(blob, bytes) else []
+        else:
+            data += b"\0" * (at - len(data)) + blob
+        at += len(blob)
     head = b"GGUF" + struct.pack("<IQQ", 3, len(tens), len(keys)) + b"".join(kv(*k) for k in keys) + infos
-    return head + b"\0" * (-len(head) % 32) + bytes(data)
+    head += b"\0" * (-len(head) % 32)
+    if blank:
+        return head, [(len(head) + o, v) for o, v in vecs], len(head) + at
+    return head + bytes(data)
 
 
 # ---------------------------------------------------------------- reference
@@ -286,7 +300,8 @@ def main():
     q4 = {k: T_Q4_K for k in ("emb", "lm", "q", "k", "v", "agate", "o", "gate", "up", "down")}
     big = dict(dim=512, hidden=768, heads=32, window=40, layers=4)
     shapes = {"mu": (vocab, dict(small=("o", "down"), cap=0.25)), "mu-k": (vocab, dict(big, types=q4, swa_base=False)),
-              "mu-m": (vocab, dict(big, types=dict(q4, v=T_Q6_K, down=T_Q6_K, lm=T_Q6_K, emb=T_Q8_0)))}
+              "mu-m": (vocab, dict(big, types=dict(q4, v=T_Q6_K, down=T_Q6_K, lm=T_Q6_K, emb=T_Q8_0))),
+              "mu-f": (vocab, dict(dim=256, hidden=256, heads=8, layers=2, pattern=[True, False], types=dict(q4, down=T_Q6_K, lm=T_Q6_K)))}
     if a.vocab_from:
         shapes["mu-v"] = (go.real_vocabulary(a.vocab_from), dict(layers=4))
     files = {}

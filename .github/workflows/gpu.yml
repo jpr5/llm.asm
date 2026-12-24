@@ -302,15 +302,20 @@ jobs:
           MUSE: ${{ matrix.file }}
 
   muse:
-    name: Muse Glimmer on the GPU engine without a GPU (kernels' hazards and values, fast logits)
+    name: Muse Glimmer on the GPU engine without a GPU (kernels' hazards and values, the Go server's engine, fast logits)
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
       - name: Install toolchain
         run: |
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm binutils gcc make python3-numpy
+      - run: make test-gpu-muse-server
       - run: make test-gpu-muse-kernels
       - run: make test-gpu-muse-fast
 

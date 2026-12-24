@@ -157,11 +157,11 @@ GPU_ENGINES = {"qwen3": ("qwen3.asm, qwen3e.asm", GPU_DENSE), "qwen2": ("qwen2.a
                "phi3": ("phi3.asm", {"F32", "Q4_K", "Q5_K", "Q6_K"}), "qwen35": ("qwen35.asm", Q35_TYPES),
                "qwen35moe": ("qwen35moe.asm", Q35_TYPES), "qwen3moe": ("qwen3moe.asm", GPU_MOE),
                "qwen4exp": ("qwen4.asm", GPU_MOE | {"F16", "BF16", "IQ4_NL", "IQ4_XS"}),
-               "gemma4": ("gemma4.asm", GPU_MOE)}
+               "gemma4": ("gemma4.asm", GPU_MOE), "muse-glimmer": ("muse.asm", GPU_MOE)}
 # the widths of attention head the dense families' kernels read (gpu/README.md);
 # Gemma 4's: its global layers' (the sliding-window ones have 256)
 GPU_HEADS = {"llama": (64, 128), "qwen2": (64, 128), "granite": (64, 128), "phi3": (128,), "qwen3": (128,),
-             "gemma4": (512,)}
+             "gemma4": (512,), "muse-glimmer": (128,)}
 FAT32_MAX = 1 << 32
 # a model over that goes on a bare-metal disk in parts of 4000 MiB (MODEL.BIN,
 # MODEL.BIN.2 ..; aarch64/baremetal/mkimage.sh, platform/parts), 99 at most
@@ -971,6 +971,8 @@ def gpu_check(report, disk=True, fams=()):
                       % (", ".join(sorted(GPU_ENGINES)), arch))
     if GPU_BLACKWELL in fams and gpu_blackwell(report) not in (BLACKWELL_FAST, BLACKWELL_BOTH):
         raise Refused("the Blackwell image runs Q4_K_M files of Qwen3 and Qwen3.5 only (gpu/README.md)")
+    if disk and arch == "muse-glimmer":
+        raise Refused("the no-OS GPU image does not write Muse Glimmer's chat template: --form container does")
     prog, types = GPU_ENGINES[arch]
     engine = "TIE's op runtime (gpu/bm/runtime/ops/families/%s)" % prog
     if arch in ("qwen35", "qwen35moe"):

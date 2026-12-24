@@ -12,7 +12,8 @@ recorder between them (this file, as the server's ENGINE_RUN) keeps the frames i
   ids     every recorded frame, sent to both workers with PROMPT set: the same token ids (a SCORE's or
           a POINT's segments as one GENERATE)
   api     FRONT (build/gpu/vfio/FAMILY/front, gpu/bm/linux/front.asm: the no-OS image's conversations, gpu/bm/front.asm fe_chat) gives
-          the ids of the frame the server made of the same messages; what the server refuses, it refuses
+          the ids of the frame the server made of the same messages; what the server refuses, it refuses.
+          Muse Glimmer's template it does not have: it refuses every conversation
 
 --gpu is a tie-gpu of any family: scripts/gpu/vfio.sh null builds one that needs no GPU, only one 1 GiB
 hugepage and root. Without it: api alone. The models may be small ones with random weights: a prompt's
@@ -251,6 +252,10 @@ def main():
                 continue
             total += len(x)
             n_ids += 1
+            if kind == "muse-glimmer":
+                if n >= 0:
+                    check("%s: api %s refused" % (name, what), False, "front %d" % n)
+                continue
             if api != x:
                 check("%s: api %s" % (name, what), False, "CPU %s, front %s" % (x, api if n >= 0 else n))
         check("%s (%s): %d conversations, %d ids, the CPU engine's%s" % (

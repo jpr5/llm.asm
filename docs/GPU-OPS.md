@@ -94,6 +94,7 @@ activations; W0 (`w`), W1, W2 weights; op parameters in AUX (`ops.inc`
 | 11 | `delta` | the gated delta rule over the recurrent state: q, k, v, alpha (A4), beta (A5); W0 A_log, W1 dt bias |
 | 12 | `gated_norm` | OUT = rmsnorm per head(IN) * W0 * silu(IN2) |
 | 13 | `ffn_glu` | OUT = silu(IN W0^T) * (IN W1^T); A3 a scratch of 2M per row |
+| 29 | `sgate` | OUT = IN * sigmoid(IN2) (M values a row) |
 | 28 | `add_bias` | OUT[b, 0..K) (+)= IN[b] + W0 (F32 [K]); with `add=1` the sum in brackets is rounded first |
 
 *Sliding windows.* `attention`'s key `window=E` (`ATA_WINDOW`) is the number
@@ -2675,6 +2676,56 @@ Checked without a GPU:
   the CPU engine's and its launches are tieops'.  What it cannot serve is
   refused.  Files with the real models' shapes have a kernel for every
   operation, in both modes.
+
+## Muse Glimmer
+
+`families/muse.asm`, on the dense rows (family id 1): Meta's Muse Glimmer 1.5
+30B, text.  No card has run it yet, so its exact rows are under test:
+`TIE_EXACT=1` refuses the model, `TIE_EXACT=t` takes it.  What differs from Qwen3:
+
+- Three of four layers slide over a window of 2,048 positions, with RoPE on
+  adjacent pairs.  The fourth sees every position and has no RoPE.  The program
+  reads which is which from the file: `meta()` of a BOOL array of at most 64
+  entries is its bits, entry `i` as bit `i`.
+- A layer without RoPE reads a table with `rot=0`: every cos 1 and every sin 0.
+  The embedding's norm, which has no weights, takes a row of ones from the same
+  table (`norm`'s `ones=` in place of `weight=`).
+- 16 query heads read one KV head of 128 values.
+- Before the output projection the attention's output is multiplied by the
+  sigmoid of a gate made from the layer's input (`sgate`).
+- The norms after attention and feed-forward (`norm_add`) have an epsilon of
+  their own.  The output matrix isn't the embedding, and the logits are scaled,
+  then capped (`scale`, `softcap`).
+- `q`, `k`, `v` and the gate are one matrix to the CPU engines: exact mode reads
+  the file's Q4_K rows where all four are Q4_K, else the Q8_0 rows of each
+  (`prog.asm`, `mark_muse`).
+
+Its rows are in `kernels/sm86/muse_rows.inc`, their writers in `muse_args.inc`
+and Gemma 4's `gemma_args.inc`.
+
+| kernels | file | what |
+|---|---|---|
+| `k_x_rope_pn`, `k_g_rope_pn` | `muse_kernels.inc` | the q and k norms, RoPE on adjacent pairs, the KV store; exact and fast |
+| `k_x_sgate`, `k_g_sgate` | `muse_kernels.inc` | the gate; exact and fast |
+| `k_x_attn_g128`, `k_x_attn_gd128`, `k_x_attn_gm128`, `k_g_attn_128`, `k_g_attn1_128` | `muse_kernels.inc` | Gemma 4's attention kernels at heads of 128 |
+
+Memory, computed from the file's sizes and the program's reserve: Meta's 4-bit
+file and its cache take 16.7 GB at 4,096 tokens in fast mode and 20 GB at 32,768
+in exact mode, so it fits a card of 24 GB.
+
+The GPU container serves it.  The no-OS image doesn't: it hasn't the chat
+template.  Nor do the V100's pack and the Blackwell build have the kernels.
+
+Checked without a GPU:
+
+- `make test-gpu-muse-kernels`: the exact kernels against the reference, byte for
+  byte, the fast ones against binary64, with every hazard collected.
+- `make test-exact-gpu-prompts-muse`: exact mode's logits of whole prompts and of
+  generated tokens on the SASS emulator, on small files with a window of 6.
+- `make test-gpu-muse-fast`: fast mode's logits near the CPU engine's.
+- `make test-gpu-muse-server`: the engine behind the Go server gives the CPU
+  engine's prompt ids, and files with the real model's shapes have a kernel for
+  every operation, in both modes.
 
 ## The dense families after Qwen3 (roadmap item 9)
 

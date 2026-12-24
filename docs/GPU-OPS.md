@@ -693,8 +693,9 @@ differs from sm86:
 |---|---|---|
 | Qwen3-4B | runs | runs |
 | Qwen3.5-4B | runs | runs |
-| other dense Qwen3, Qwen3.5 | starts (the 4B's rows; not run on a card) | starts; run: Qwen3-0.6B, Qwen3.5-0.8B |
+| other dense Qwen3, Qwen3.5 but 27B | starts (the 4B's rows; not run on a card) | starts; run: Qwen3-0.6B, Qwen3.5-0.8B |
 | Llama, Qwen2.5, Granite, Phi-4-mini | what the rows serve starts; not run on a card | does not start: not run on a card |
+| Qwen3.5-27B, Qwen3.6-27B | does not start: 6 query heads a KV head | does not start |
 | Qwen3.5-35B-A3B | runs | does not start |
 | Qwen3-30B-A3B | does not start: its kernels are SM86 code | does not start |
 

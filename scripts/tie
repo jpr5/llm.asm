@@ -987,6 +987,9 @@ def gpu_check(report, disk=True, fams=()):
         if dim % 128:
             raise Refused("the GPU kernels read rows of a multiple of 128 values, this model's have %d: "
                           "the CPU images run it" % dim)
+    if arch in ("qwen35", "qwen35moe") and report.get("kv_heads") and report["heads"] // report["kv_heads"] not in (1, 2, 4, 8):
+        raise Refused("the GPU kernels for %s read 1, 2, 4 or 8 query heads a KV head, this model has %d to %d"
+                      % (arch, report["heads"], report["kv_heads"]))
     if disk and report["bytes"] > GPU_MAX:
         raise Refused("the file is %d bytes: the GPU image holds a model of at most %d bytes (99 FAT32 files)"
                       % (report["bytes"], GPU_MAX))

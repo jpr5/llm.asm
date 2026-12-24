@@ -3869,7 +3869,9 @@ test-gpu-attnkv:
 # kernels, the pack's own), without a GPU: no FMAX / FMIN reads a register
 # less than 5 cycles after the immediate MOV that wrote it, on any path. At 4
 # a GA102 read the old value (the PLE gate's 1e-6 clamp: Qwen4's logits
-# differed between fresh runs). Needs nasm, make, awk, python3
+# differed between fresh runs). And nothing reads a FMAX / FMIN result less
+# than 6 cycles after it: scripts/gpu/fmnmx_stalls.py adds the cycle to
+# upstream's kernels at the build. Needs nasm, make, awk, python3
 .PHONY: test-gpu-fmnmx-imm
 test-gpu-fmnmx-imm:
 	$(PYTHON) tests/exact/gpu/test_fmnmx_imm.py

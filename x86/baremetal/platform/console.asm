@@ -123,7 +123,7 @@ uart_wr:
     cmp     ecx, UART_IO
     jne     .m
     add     edx, esi
-    out     dx, al
+    OUTB
     ret
 .m: cmp     ecx, UART_MMIO8
     jne     .w
@@ -139,7 +139,7 @@ uart_rd:
     cmp     ecx, UART_IO
     jne     .m
     add     edx, esi
-    in      al, dx
+    INB
     ret
 .m: cmp     ecx, UART_MMIO8
     jne     .w

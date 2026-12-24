@@ -1,7 +1,8 @@
 ; ============================================================================
 ; attest.asm -- attestation on an Azure confidential VM (AMD SEV-SNP with a
-; paravisor). Built only into the confidential VM image (BM_CVM, make
-; baremetal-image-x86-cvm); release images do not have it.
+; paravisor) and in an Intel TDX guest on Google Cloud. Built only into the
+; confidential VM image (BM_CVM, make baremetal-image-x86-cvm); release images
+; do not have it. On Azure:
 ;
 ; Before ExitBootServices (EFI_TCG2_PROTOCOL, the firmware's):
 ;   attest_efi_cfg    LLM.CFG as read, before cfg_parse changes it
@@ -32,6 +33,14 @@
 ; No hashing or signing code here: the firmware and the vTPM do all of it.
 ; Everything the vTPM returns is copied out of its response buffer once,
 ; with its size read once and checked, and parsed from the copy.
+;
+; In a TDX guest (tdx.asm) there is no vTPM of the guest's own. The same three
+; files are hashed here (sha256.asm) and extend RTMR3 in the same order, also
+; before ExitBootServices. The evidence is a TD quote over
+; REPORT_DATA = SHA-256(nonce) || M, M = the three digests replayed from zero
+; by the container path's rule, and the firmware's event log, which says what
+; RTMR1 is made of. The quote takes the host seconds: attest_http says "later"
+; and is called again (http.asm), one request at a time.
 ; ============================================================================
 
 %include "bm.inc"
@@ -49,7 +58,7 @@
 %define ATT_PCR         15
 %define EV_IPL          0x0D
 %define BUILD_MAX       1048576         ; a build manifest is a few KiB
-%define LOG_MAX         0x400000        ; event log copy, at most
+%define LOG_MAX         0x100000        ; event log copy, at most (the answer has 4 MiB)
 
 %define CRB_BASE        0xFED40000
 %define CRB_LOC_STATE   0x00
@@ -82,6 +91,12 @@ extern efi_puts, efi_puthex, efi_putu, efi_open, g_efi_systab, g_payload, g_payl
 extern g_tsc_stall_hz, g_cfg, g_map_top
 extern kputs, kputx, kputu, plat_map_mmio, plat_clock_ns, k_strlen
 extern g_ob, ob_s, ob_c, ob_u, ob_json
+extern g_tdx, tdx_extend, tdx_quote_start, tdx_quote_poll
+extern g_tdx_quote, g_tdx_quote_len, g_tdx_log, g_tdx_log_len
+extern sha256_init, sha256_update, sha256_final
+
+%define TDX_TIMEOUT_NS  60000000000     ; a quote not there by then is given up
+%define H_START         T_APP + 8       ; http.asm: when a connection was first looked at
 
 ; EPUTS "text": a literal on the firmware console
 %macro  EPUTS 1+
@@ -124,6 +139,9 @@ global attest_efi_cfg, attest_efi_files, attest_http
 ; tcg2_locate() -> rax = EFI_TCG2_PROTOCOL, or 0 (said once)
 tcg2_locate:
     sub     rsp, 40
+    mov     rax, [rel g_tdx]            ; a TDX guest: RTMR3, no protocol asked
+    test    rax, rax
+    jnz     .r
     mov     rax, [rel g_tcg2]
     cmp     qword [rel g_att_tried], 0
     jne     .r
@@ -146,6 +164,8 @@ tcg2_locate:
 ; measure(rdi = bytes, rsi = length, rdx = EFI_TCG2_EVENT): one
 ; HashLogExtendEvent into PCR 15; a failure is said and remembered
 measure:
+    cmp     qword [rel g_tdx], 0
+    jne     measure_tdx
     sub     rsp, 56
     mov     rax, [rel g_tcg2]
     mov     rcx, rax
@@ -166,6 +186,43 @@ measure:
     EPUTS   `\n`
     mov     qword [rel g_att_fail], 1
 .r: add     rsp, 56
+    ret
+
+; the same in a TDX guest: SHA-256 of the bytes, kept as the next of g_att_dig
+; (config, manifest, model), into RTMR3
+measure_tdx:
+    push    rbx
+    push    r12
+    push    r13
+    mov     r12, rdi
+    mov     r13, rsi
+    mov     rbx, [rel g_att_ndig]
+    cmp     rbx, 3
+    jae     .fail
+    shl     rbx, 5
+    lea     rax, [rel g_att_dig]
+    add     rbx, rax
+    lea     rdi, [rel g_att_sha]
+    call    sha256_init
+    lea     rdi, [rel g_att_sha]
+    mov     rsi, r12
+    mov     rdx, r13
+    call    sha256_update
+    lea     rdi, [rel g_att_sha]
+    mov     rsi, rbx
+    call    sha256_final
+    mov     rdi, rbx
+    call    tdx_extend
+    test    rax, rax
+    jnz     .fail
+    inc     qword [rel g_att_ndig]
+    jmp     .r
+.fail:
+    EPUTS   `attest: RTMR3 could not be extended\n`
+    mov     qword [rel g_att_fail], 1
+.r: pop     r13
+    pop     r12
+    pop     rbx
     ret
 
 ; attest_efi_cfg(rdi = LLM.CFG bytes, rsi = length)
@@ -294,8 +351,14 @@ attest_efi_files:
     or      rax, rdx
     sub     rax, r15
     mov     r15, rax
+    cmp     qword [rel g_tdx], 0        ; a TDX guest: tdx_log_copy, later
+    jne     .tdx
     call    log_copy
     EPUTS   "attest: PCR 15: config, manifest"
+    jmp     .said
+.tdx:
+    EPUTS   "attest: RTMR3: config, manifest"
+.said:
     cmp     qword [rel g_att_build_absent], 0
     je      .s1
     EPUTS   " (absent)"
@@ -314,6 +377,11 @@ attest_efi_files:
 .s2:
     mov     rdi, rax
     call    efi_putu
+    cmp     qword [rel g_tdx], 0
+    je      .s3
+    EPUTS   ` ms\n`
+    jmp     .done
+.s3:
     EPUTS   " ms; event log "
     mov     rdi, [rel g_att_log_events]
     call    efi_putu
@@ -1200,6 +1268,58 @@ ob_pcr:
     pop     rbx
     ret
 
+; ob_events(): ","events":[...]
+ob_events:
+    sub     rsp, 8
+    OBS     `","events":[`
+    lea     rdi, [rel s_n_config]
+    lea     rsi, [rel s_p_config]
+    xor     edx, edx
+    mov     rcx, [rel g_att_cfg_absent]
+    call    ob_event
+    OBS     `,`
+    lea     rdi, [rel s_n_manifest]
+    lea     rsi, [rel s_p_manifest]
+    mov     edx, 1
+    mov     rcx, [rel g_att_build_absent]
+    call    ob_event
+    OBS     `,`
+    lea     rdi, [rel s_n_model]
+    mov     rsi, [rel g_cfg + CFG_MODEL]
+    test    rsi, rsi
+    jnz     .mp
+    lea     rsi, [rel s_empty]
+.mp:
+    mov     edx, 2
+    mov     rcx, [rel g_att_model_absent]
+    call    ob_event
+    OBS     `]`
+    add     rsp, 8
+    ret
+
+; sha_of(rdi = bytes, rsi = length, rdx = 32 bytes for the SHA-256, which may be
+; the bytes themselves)
+sha_of:
+    push    rbx
+    push    r12
+    push    r13
+    mov     rbx, rdi
+    mov     r12, rsi
+    mov     r13, rdx
+    lea     rdi, [rel g_att_sha]
+    call    sha256_init
+    lea     rdi, [rel g_att_sha]
+    mov     rsi, rbx
+    mov     rdx, r12
+    call    sha256_update
+    lea     rdi, [rel g_att_sha]
+    mov     rsi, r13
+    call    sha256_final
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
 ; parse_nonce(rdi = request, rsi = header length) -> rax = nonce bytes in
 ; g_att_nonce (16 to 64), or 0: "nonce=HEX" in the request line's query
 parse_nonce:
@@ -1302,9 +1422,10 @@ tpm_say:
     ret
 
 ; ----------------------------------------------------------------------------
-; attest_http(rdi = request, rsi = header length) -> eax = HTTP status: 200
-; with the evidence at g_ob (ob_reset done by the caller), or an error with
-; rdx = code, rcx = message (nothing written)
+; attest_http(rdi = request, rsi = header length, rdx = connection) -> eax =
+; HTTP status: 200 with the evidence at g_ob (ob_reset done by the caller), or
+; an error with rdx = code, rcx = message (nothing written). 0: not yet, call
+; again with the same request (a TDX guest)
 ; ----------------------------------------------------------------------------
 attest_http:
     push    rbx
@@ -1316,6 +1437,8 @@ attest_http:
     jb      .off
     cmp     qword [rel g_att_fail], 0
     jne     .off
+    cmp     qword [rel g_tdx], 0
+    jne     .tdx
     call    parse_nonce
     test    rax, rax
     jz      .badnonce
@@ -1419,29 +1542,8 @@ attest_http:
     lea     rdi, [rel g_att_zero]
     mov     esi, 32
     call    ob_hex
-    OBS     `","events":[`
-    lea     rdi, [rel s_n_config]
-    lea     rsi, [rel s_p_config]
-    xor     edx, edx
-    mov     rcx, [rel g_att_cfg_absent]
-    call    ob_event
-    OBS     `,`
-    lea     rdi, [rel s_n_manifest]
-    lea     rsi, [rel s_p_manifest]
-    mov     edx, 1
-    mov     rcx, [rel g_att_build_absent]
-    call    ob_event
-    OBS     `,`
-    lea     rdi, [rel s_n_model]
-    mov     rsi, [rel g_cfg + CFG_MODEL]
-    test    rsi, rsi
-    jnz     .mp
-    lea     rsi, [rel s_empty]
-.mp:
-    mov     edx, 2
-    mov     rcx, [rel g_att_model_absent]
-    call    ob_event
-    OBS     `],"pcrs":{`
+    call    ob_events
+    OBS     `,"pcrs":{`
     xor     ebx, ebx
 .p: mov     edi, ebx
     mov     rsi, rbx
@@ -1515,6 +1617,122 @@ attest_http:
     call    ob_b64
     OBS     `}\n`
     mov     eax, 200
+    jmp     .r
+
+    ; ---- a TDX guest ----
+.tdx:
+    mov     r13, rdi
+    mov     r14, rsi
+    mov     r15, rdx
+    cmp     qword [rel g_tq_conn], 0    ; a quote on its way
+    je      .tstart
+    mov     rcx, [rel g_tq_conn]
+    mov     rax, [rcx + H_START]
+    cmp     rcx, r15
+    jne     .tother
+    cmp     rax, [rel g_tq_start]
+    jne     .tstart                     ; for an earlier connection in this place
+    call    tdx_quote_poll
+    cmp     rax, 1
+    je      .tquote
+    test    rax, rax
+    jnz     .tfail
+    call    plat_clock_ns
+    sub     rax, [rel g_tq_at]
+    mov     rcx, TDX_TIMEOUT_NS
+    cmp     rax, rcx
+    jb      .later
+.tfail:
+    mov     qword [rel g_tq_conn], 0
+    KPUTS   `attest: the host gave no quote for this report\n`
+    jmp     .tdxfailed
+.tother:                                ; another connection's: is it still there?
+    cmp     rax, [rel g_tq_start]
+    jne     .tstart
+    cmp     dword [rcx + T_STATE], TS_OPEN
+    jne     .tstart
+    test    dword [rcx + T_FLAGS], TF_DEAD | TF_APP_DONE
+    jnz     .tstart
+.later:
+    xor     eax, eax
+    jmp     .r
+.tstart:
+    mov     qword [rel g_tq_conn], 0
+    mov     rdi, r13
+    mov     rsi, r14
+    call    parse_nonce
+    test    rax, rax
+    jz      .badnonce
+    mov     [rel g_tq_nonce_len], rax
+    lea     rdi, [rel g_att_nonce]      ; REPORT_DATA: SHA-256(nonce) || M
+    mov     rsi, rax
+    lea     rdx, [rel g_att_ud]
+    call    sha_of
+    lea     rbx, [rel g_att_m]
+    pxor    xmm0, xmm0
+    movdqu  [rbx], xmm0
+    movdqu  [rbx + 16], xmm0
+    xor     r12d, r12d
+.m: mov     rcx, r12                    ; M = SHA-256(M || digest)
+    shl     rcx, 5
+    lea     rax, [rel g_att_dig]
+    movdqu  xmm0, [rax + rcx]
+    movdqu  xmm1, [rax + rcx + 16]
+    movdqu  [rbx + 32], xmm0
+    movdqu  [rbx + 48], xmm1
+    mov     rdi, rbx
+    mov     esi, 64
+    mov     rdx, rbx
+    call    sha_of
+    inc     r12
+    cmp     r12, 3
+    jb      .m
+    movdqu  xmm0, [rbx]
+    movdqu  xmm1, [rbx + 16]
+    movdqu  [rel g_att_ud + 32], xmm0
+    movdqu  [rel g_att_ud + 48], xmm1
+    lea     rdi, [rel g_att_ud]
+    call    tdx_quote_start
+    cmp     rax, 1
+    je      .tbusy
+    test    rax, rax
+    jnz     .tfail
+    mov     [rel g_tq_conn], r15
+    mov     rax, [r15 + H_START]
+    mov     [rel g_tq_start], rax
+    call    plat_clock_ns
+    mov     [rel g_tq_at], rax
+    jmp     .later
+.tquote:
+    mov     qword [rel g_tq_conn], 0
+    OBS     `{"schema":"tie.attestation/v1","kind":"baremetal","nonce":"`
+    lea     rdi, [rel g_att_nonce]
+    mov     rsi, [rel g_tq_nonce_len]
+    call    ob_hex
+    OBS     `","arch":"amd64","pcr_base":"`
+    lea     rdi, [rel g_att_zero]
+    mov     esi, 32
+    call    ob_hex
+    call    ob_events
+    OBS     `,"platform":{"type":"tdx","td_quote":`
+    lea     rdi, [rel g_tdx_quote]
+    mov     rsi, [rel g_tdx_quote_len]
+    call    ob_b64
+    OBS     `}`
+    mov     rax, [rel g_tdx_log]
+    mov     [rel g_att_log], rax
+    mov     rax, [rel g_tdx_log_len]
+    mov     [rel g_att_log_len], rax
+    jmp     .noplat
+.tbusy:
+    mov     eax, 503
+    lea     rdx, [rel s_c_failed]
+    lea     rcx, [rel s_m_busy]
+    jmp     .r
+.tdxfailed:
+    mov     eax, 500
+    lea     rdx, [rel s_c_failed]
+    lea     rcx, [rel s_m_noquote]
     jmp     .r
 
 .tpmfail:
@@ -1599,6 +1817,8 @@ s_st_pcr:       db "PCR_Read", 0
 s_st_quote:     db "Quote", 0
 s_c_failed:     db "attestation_failed", 0
 s_m_failed:     db "the TPM did not produce evidence", 0
+s_m_noquote:    db "the host gave no quote", 0
+s_m_busy:       db "the host has not finished an earlier quote", 0
 s_c_nonce:      db "invalid_nonce", 0
 s_m_nonce:      db "nonce must be 16 to 64 bytes in hex", 0
 s_c_notfound:   db "not_found", 0
@@ -1638,6 +1858,12 @@ g_att_sig_len:      resq 1
 g_att_nonce:        resb 64
 g_att_ud:           resb 64
 g_att_zero:         resb 32
+g_att_m:            resb 64
+g_att_sha:          resb SHA_SIZE
+g_tq_conn:          resq 1              ; the connection a quote is on its way for, or 0
+g_tq_start:         resq 1              ; its H_START: the place may be another's by now
+g_tq_at:            resq 1
+g_tq_nonce_len:     resq 1
 g_att_pcrs:         resb 9 * 32
 alignb 16
 g_att_cmd:          resb TPM_BUF

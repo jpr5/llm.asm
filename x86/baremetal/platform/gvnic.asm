@@ -24,8 +24,8 @@
 ; Registers: rbx = g_gv in everything below that is not a NIC entry; values
 ; that live across a call are in rbx, rbp, r12-r15 or on the stack. All
 ; device access goes through gv_rd32 / gv_wr32 / gv_wr16 (gvnic_mmio.asm),
-; so that a device model can stand in for the card, as gvnic_mock.s does for
-; gvnic.s (aarch64/baremetal/tests/gvnic_test.py); there is none for x86 yet.
+; so that a device model can stand in for the card (x86/baremetal/tests/
+; gvnic_mock.c, checked by aarch64/baremetal/tests/gvnic_test.py).
 ; ============================================================================
 
 %include "bm.inc"
@@ -149,6 +149,22 @@ extern gv_rd32, gv_wr32, gv_wr16
 extern pci_find, pci_bdf, pci_bar, pci_bar_size, pci_enable, pci_write16, pci_assign_bars
 extern acpi_find, plat_alloc, plat_clock_ns, plat_map_mmio, k_memcpy, k_memset
 extern kputs, kputx, kputu, kputc, g_nic_trace, g_nic_mtu, g_cfg, ob_s, ob_u
+
+; In a TDX guest the card can only reach memory made shared (tdx.asm), which
+; the image uses at another address than the card: DEV_ADDR reg turns the first
+; into the second. Everything the card writes is read from there once and
+; checked, or, a frame, copied out first (nic.asm).
+%ifdef BM_CVM
+extern tdx_dma_alloc, g_dma_low
+%define DMA_ALLOC       tdx_dma_alloc
+%macro  DEV_ADDR 1
+    and     %1, [rel g_dma_low]
+%endmacro
+%else
+%define DMA_ALLOC       plat_alloc
+%macro  DEV_ADDR 1
+%endmacro
+%endif
 
 section .text
 global gvnic_probe, gvnic_start, gvnic_tx, gvnic_rx, gvnic_retry, gvnic_json, gvnic_mac, g_gv
@@ -297,6 +313,7 @@ gv_admin_enable:
     xor     esi, esi
     mov     edx, 4096
     call    k_memset
+    DEV_ADDR r12
     mov     edi, R_ADMIN_PFN
     mov     rsi, r12
     shr     rsi, 12
@@ -420,6 +437,7 @@ gv_describe:
     call    gv_cmd_new
     mov     dword [rax], OP_DESCRIBE << 24
     mov     rcx, r12
+    DEV_ADDR rcx
     bswap   rcx
     mov     [rax + 8], rcx
     mov     dword [rax + 16], 1 << 24
@@ -536,7 +554,7 @@ gv_describe:
 
 ; gv_alloc() -> 0 / 1: everything sized by the descriptor, for either format
 %macro  GALLOC 1                        ; rdi = bytes -> field %1
-    call    plat_alloc
+    call    DMA_ALLOC
     test    rax, rax
     jz      .nomem
     mov     [rbx + %1], rax
@@ -605,6 +623,7 @@ gv_register:
     mov     r13, rdx
     shr     r13, 12                     ; pages
     mov     r14, [rbx + G_SCRATCH]
+    DEV_ADDR rsi
     xor     ecx, ecx
 .1: mov     rax, rsi
     bswap   rax
@@ -622,6 +641,7 @@ gv_register:
     bswap   ecx
     mov     [rax + 12], ecx
     mov     rcx, r14
+    DEV_ADDR rcx
     bswap   rcx
     mov     [rax + 16], rcx
     mov     rcx, 4096
@@ -700,6 +720,8 @@ gv_up:
     je      .2
     mov     rcx, [rbx + G_TX_BUFS]
     mov     rdx, [rbx + G_RX_BUFS]
+    DEV_ADDR rcx
+    DEV_ADDR rdx
 .2: mov     [rbx + G_TX_QBASE], rcx
     mov     [rbx + G_RX_QBASE], rdx
     test    r12, MODE_DQO
@@ -722,9 +744,11 @@ gv_up:
     call    gv_cmd_new
     mov     dword [rax], OP_CONFIGURE << 24
     mov     rcx, [rbx + G_EVENTS]
+    DEV_ADDR rcx
     bswap   rcx
     mov     [rax + 8], rcx
     mov     rcx, [rbx + G_IRQS]
+    DEV_ADDR rcx
     bswap   rcx
     mov     [rax + 16], rcx
     mov     ecx, [rbx + G_NEVENTS]
@@ -779,9 +803,11 @@ gv_up:
     call    gv_cmd_new
     mov     dword [rax], OP_CREATE_TX << 24
     mov     rcx, [rbx + G_TX_RES]
+    DEV_ADDR rcx
     bswap   rcx
     mov     [rax + 16], rcx
     mov     rcx, [rbx + G_TX_DESC]
+    DEV_ADDR rcx
     bswap   rcx
     mov     [rax + 24], rcx
     mov     ecx, RAW_QPL_ID
@@ -798,6 +824,7 @@ gv_up:
     test    r12, MODE_DQO
     jz      .72
     mov     rdx, [rbx + G_TX_CMPL]
+    DEV_ADDR rdx
     bswap   rdx
     mov     [rax + 40], rdx
     mov     [rax + 50], cx
@@ -829,12 +856,15 @@ gv_up:
     mov     dword [rax], OP_CREATE_RX << 24
     mov     dword [rax + 20], RX_NTFY << 24
     mov     rcx, [rbx + G_RX_RES]
+    DEV_ADDR rcx
     bswap   rcx
     mov     [rax + 24], rcx
     mov     rcx, [rbx + G_RX_CMPL]
+    DEV_ADDR rcx
     bswap   rcx
     mov     [rax + 32], rcx
     mov     rcx, [rbx + G_RX_DESC]
+    DEV_ADDR rcx
     bswap   rcx
     mov     [rax + 40], rcx
     mov     ecx, RAW_QPL_ID
@@ -1678,12 +1708,12 @@ gvnic_start:
     inc     r13
     mov     [rbx + G_FORCE], r13
 .2: mov     edi, 4096
-    call    plat_alloc
+    call    DMA_ALLOC
     test    rax, rax
     jz      .nomem
     mov     [rbx + G_ADMIN], rax
     mov     edi, 4096
-    call    plat_alloc
+    call    DMA_ALLOC
     test    rax, rax
     jz      .nomem
     mov     [rbx + G_SCRATCH], rax
@@ -1793,14 +1823,23 @@ gv_msix:
     SAY     "the BAR of the MSI-X table is not assigned; MSI-X left off. Table word", r15
     jmp     .9
 .3: add     r15, rax
+%ifdef BM_CVM
+    mov     rdi, r15                    ; (elsewhere it is in the map already)
+    mov     rsi, r14
+    shl     rsi, 4
+    call    plat_map_mmio
+    test    rax, rax
+    jnz     .9
+%endif
     mov     rax, r13
     sub     rax, r12
     mov     [rsp + 8], rax              ; the capability's offset
     mov     edi, 4096
-    call    plat_alloc
+    call    DMA_ALLOC
     mov     rbp, rax
     test    rax, rax
     jz      .9
+    DEV_ADDR rbp
     SAY     "MSI-X messages go to a spare page at", rbp
     xor     r13d, r13d
 .6: mov     rdi, r13                    ; [PCI] entry: address low, high, data, control

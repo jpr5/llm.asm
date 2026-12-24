@@ -3311,6 +3311,8 @@ test-baremetal-a64: test-ena-a64 test-gvnic-a64 test-hyperv-a64 test-chat-a64 te
 #   make test-clock-x86                      which figure for the TSC's frequency is used
 #   make test-baremetal-multi-x86            requests at once in the engine's slots, queue, slow readers
 #   make test-baremetal-cvm-x86              the confidential VM image: token= in LLM.CFG refused
+#   make test-baremetal-tdx-x86              its Intel TDX paths, a stand-in for the TDX module (test image)
+#   make test-gvnic-x86                      gVNIC driver against a device model, also with shared memory
 #   make test-hyperv-x86                     VMBus, netvsc, shutdown channel against a host model; fuzz pass
 #   make test-hyperv-cvm-x86                 the same with the confidential VM image's objects
 BMX_DIR      := x86/baremetal
@@ -3319,14 +3321,15 @@ BMX_ENGINE   ?= echo
 BMX_PLAT_SRC := efi cfg util acpi console kernel mmu clock clock_pick smp boot main pci pci_assign nic ena ena_mmio gvnic gvnic_mmio virtio_net hv_call vmbus netvsc hv_ic net tcp http api vec fmt metadata power siphash verify parts sha256 receipt
 BMX_PLAT_OBJS := $(foreach o,$(BMX_PLAT_SRC),$(BMX_BUILD)/platform/$(o).o)
 $(BMX_BUILD)/platform/fmt.o: $(BMX_DIR)/platform/pow10.inc
-$(foreach d,platform platform-st platform-probe platform-cvm,$(BMX_BUILD)/$(d)/receipt.o): server/exact.version
-$(foreach d,platform platform-st platform-probe platform-cvm,$(BMX_BUILD)/$(d)/clock.o $(BMX_BUILD)/$(d)/clock_pick.o): $(BMX_DIR)/platform/clock_src.inc
+$(foreach d,platform platform-st platform-probe platform-cvm platform-tdxsim,$(BMX_BUILD)/$(d)/receipt.o): server/exact.version
+$(foreach d,platform platform-st platform-probe platform-cvm platform-tdxsim,$(BMX_BUILD)/$(d)/clock.o $(BMX_BUILD)/$(d)/clock_pick.o): $(BMX_DIR)/platform/clock_src.inc
 BMX_ENG_echo := $(BMX_BUILD)/engine/echo.o
 BMX_ENG_asmllm := $(BMX_BUILD)/engine/linux_abi.o $(BMX_BUILD)/engine/asmllm.o $(P1_OBJS)
 # the Qwen3.5 build of the engine (-DQWEN35=1, build/q35): Qwen3.5 .asmbin v3 and qwen35 GGUF files
 BMX_ENG_asmllm-qwen35 := $(BMX_BUILD)/engine/linux_abi.o $(BMX_BUILD)/engine/asmllm.o $(Q35_OBJS)
 BMX_EFI      := $(BMX_BUILD)/$(BMX_ENGINE)/BOOTX64.EFI
 BMX_NASM     := $(NASM) -f elf64 -I$(BMX_DIR)/platform/ -I$(SHARED_DIR)/ -DTIE_EXACT_VERSION='"$(EXACT_VERSION)"'
+BMX_CC       ?= $(if $(filter x86_64,$(HOST_ARCH)),cc,x86_64-linux-gnu-gcc)
 X86_LD       ?= $(if $(filter x86_64,$(HOST_ARCH)),ld,x86_64-linux-gnu-ld)
 # how to run the x86-64 Linux test programs (an emulator on another host)
 BMX_MOCK_RUN ?= $(if $(filter x86_64,$(HOST_ARCH)),,qemu-x86_64)
@@ -3340,7 +3343,7 @@ BMX_TEST_PY  := $(BMX_DIR)/tests/boot_test.py
 .PHONY: baremetal-x86 baremetal-image-x86 baremetal-run-x86 test-baremetal-boot-x86 \
         test-baremetal-echo-x86 test-baremetal-tcp-x86 test-baremetal-sec-x86 \
         test-baremetal-console-x86 test-baremetal-server-x86 test-baremetal-models-x86 \
-        test-baremetal-power-x86 test-baremetal-md-x86 test-ena-x86 test-fmt-x86 test-baremetal-wx-x86 test-baremetal-net-x86 \
+        test-baremetal-power-x86 test-baremetal-md-x86 test-ena-x86 test-gvnic-x86 test-fmt-x86 test-baremetal-wx-x86 test-baremetal-net-x86 \
         test-baremetal-multi-x86 test-baremetal-cvm-x86 test-hyperv-x86 test-hyperv-cvm-x86
 baremetal-x86: $(BMX_EFI)
 
@@ -3399,13 +3402,14 @@ $(BMX_BUILD)/probe/BOOTX64.EFI: $(BMX_BUILD)/probe/image.elf
 baremetal-image-x86-probe: $(BMX_BUILD)/probe/BOOTX64.EFI
 	BOOT_NAME=BOOTX64.EFI sh $(BM_DIR)/mkimage.sh $(BMX_BUILD)/probe/disk.img $< $(BMX_CFG)
 
-# The Azure confidential VM image: the platform assembled with BM_CVM (cvm.asm:
-# VMBus through the GHCB page and host-visible memory under an SEV-SNP
-# paravisor; attest.asm: measured boot into PCR 15 and GET /v1/attestation
-# through the vTPM). Release images are built without it.
+# The confidential VM image: the platform assembled with BM_CVM. On Azure's
+# SEV-SNP (cvm.asm): VMBus through the GHCB page and host-visible memory under a
+# paravisor. On Google Cloud's Intel TDX (tdx.asm): the host asked for by TDCALL.
+# attest.asm: measured boot and GET /v1/attestation on both. Release images are
+# built without it.
 #   [LICENSES_DIR=dir] make baremetal-image-x86-cvm [BMX_ENGINE=echo|asmllm] [BMX_CFG=file] [MODEL=file]
 #     -> $(BMX_BUILD)/cvm-$(BMX_ENGINE)/disk.img (LICENSES_DIR/BUILD.JSON: the measured manifest)
-BMX_CVM_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvm attest,$(BMX_BUILD)/platform-cvm/$(o).o)
+BMX_CVM_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvm attest tdx,$(BMX_BUILD)/platform-cvm/$(o).o)
 $(BMX_BUILD)/platform-cvm/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
 	@mkdir -p $(dir $@)
 	$(BMX_NASM) -DBM_CVM $< -o $@
@@ -3423,6 +3427,29 @@ $(foreach t,echo asmllm,$(eval $(call BMX_CVM_RULES,$(t))))
 baremetal-image-x86-cvm: $(BMX_BUILD)/cvm-$(BMX_ENGINE)/BOOTX64.EFI
 	BOOT_NAME=BOOTX64.EFI sh $(BM_DIR)/mkimage.sh $(BMX_BUILD)/cvm-$(BMX_ENGINE)/disk.img $< $(BMX_CFG) \
 		$(if $(filter echo,$(BMX_ENGINE)),,"$(MODEL)" MODEL.BIN)
+
+# The TDX paths of that image under QEMU: BM_TDXSIM puts x86/baremetal/tests/
+# tdx_sim.asm in the place of the TDX module, the host and the firmware, and a Go
+# test plays the quoting service and checks the evidence (server/internal/attest/
+# verify/image_qemu_test.go). Never shipped, and not TDX.
+BMX_TDXSIM_OBJS := $(foreach o,$(BMX_PLAT_SRC) cvm attest tdx,$(BMX_BUILD)/platform-tdxsim/$(o).o) $(BMX_BUILD)/platform-tdxsim/tdx_sim.o
+$(BMX_BUILD)/platform-tdxsim/%.o: $(BMX_DIR)/platform/%.asm $(BMX_DIR)/platform/bm.inc $(BMX_DIR)/platform/hv.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) -DBM_CVM -DBM_TDXSIM $< -o $@
+$(BMX_BUILD)/platform-tdxsim/tdx_sim.o: $(BMX_DIR)/tests/tdx_sim.asm $(BMX_DIR)/platform/bm.inc
+	@mkdir -p $(dir $@)
+	$(BMX_NASM) $< -o $@
+$(BMX_BUILD)/tdxsim/image.elf: $(BMX_TDXSIM_OBJS) $(BMX_ENG_echo) $(BMX_DIR)/platform/link.ld
+	@mkdir -p $(dir $@)
+	$(X86_LD) -pie --no-dynamic-linker --no-warn-rwx-segments -z text -z norelro -z noexecstack \
+		-T $(BMX_DIR)/platform/link.ld $(BMX_TDXSIM_OBJS) $(BMX_ENG_echo) -o $@
+$(BMX_BUILD)/tdxsim/BOOTX64.EFI: $(BMX_BUILD)/tdxsim/image.elf
+	$(X86_OBJCOPY) -O binary $< $@
+	truncate -s %4096 $@
+.PHONY: test-baremetal-tdx-x86
+test-baremetal-tdx-x86: $(BMX_BUILD)/tdxsim/BOOTX64.EFI
+	cd server && TIE_TDX_IMAGE=$(abspath $<) TIE_FW=$(BMX_FW) TIE_QEMU="$(BMX_QEMU)" TIE_MKIMAGE=$(abspath $(BM_DIR)/mkimage.sh) \
+		$(GO) test -count=1 -v -timeout 20m -run '^TestTDXImage$$' ./internal/attest/verify
 
 # No locked instruction of the x86 engine or images may straddle a cache line
 # (scripts/check_split_locks.py says why). x86-64 host.
@@ -3568,6 +3595,18 @@ $(BMX_BUILD)/ena_mock: $(BMX_BUILD)/ena_mock.o $(BMX_BUILD)/platform/ena.o $(BMX
 	$(X86_LD) -static $^ -o $@
 test-ena-x86: $(BMX_BUILD)/ena_mock
 	$(PYTHON) $(BM_DIR)/tests/ena_test.py --bin $(BMX_BUILD)/ena_mock --run "$(BMX_MOCK_RUN)"
+
+# gVNIC driver against a device model (x86/baremetal/tests/gvnic_mock.c, a Linux
+# program), no hardware: the ARM driver's checks (gvnic_test.py). Then the
+# confidential VM image's object as in an Intel TDX guest, where the card and the
+# image know the shared memory by different addresses.
+$(BMX_BUILD)/gvnic_mock: $(BMX_DIR)/tests/gvnic_mock.c $(BMX_BUILD)/platform/gvnic.o $(BMX_BUILD)/platform/util.o
+	$(BMX_CC) -O1 -Wall -Wextra -static $^ -o $@
+$(BMX_BUILD)/gvnic_mock_tdx: $(BMX_DIR)/tests/gvnic_mock.c $(BMX_BUILD)/platform-cvm/gvnic.o $(BMX_BUILD)/platform-cvm/util.o
+	$(BMX_CC) -O1 -Wall -Wextra -DTDX -static $^ -o $@
+test-gvnic-x86: $(BMX_BUILD)/gvnic_mock $(BMX_BUILD)/gvnic_mock_tdx
+	$(PYTHON) $(BM_DIR)/tests/gvnic_test.py --arch x86 --bin $(BMX_BUILD)/gvnic_mock --run "$(BMX_MOCK_RUN)"
+	$(PYTHON) $(BM_DIR)/tests/gvnic_test.py --arch x86 --bin $(BMX_BUILD)/gvnic_mock_tdx --run "$(BMX_MOCK_RUN)"
 
 # fmt.asm against the Go server, as test-fmt-a64 (the same cases)
 $(BMX_BUILD)/fmt_drv.o: $(BMX_DIR)/tests/fmt_drv.asm

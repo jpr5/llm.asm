@@ -1,7 +1,7 @@
 package verify
 
 // Evidence from the bare-metal image on Google Cloud's Intel TDX (kind
-// "baremetal", platform "tdx"; x86/baremetal/platform/tdx_attest.asm). There
+// "baremetal", platform "tdx"; x86/baremetal/platform/attest.asm, tdx.asm). There
 // is no vTPM to trust, and no TPM quote. What the TD quote says of the boot:
 //
 //	MRTD    Google's guest firmware, which has to be a known one (checkLaunch):

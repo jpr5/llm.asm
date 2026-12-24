@@ -78,6 +78,7 @@ extern k_atou, g_hv_on
 
 section .text
 global _start
+global io_in16, io_out16                ; (the confidential VM image's power.asm)
 global hv_hvc, hv_hypercall_page, acpi_find, plat_alloc, plat_clock_ns, plat_exit
 global cfg_num, con_getc, kputs, kputx, kputu, ob_s, ob_u, g_cfg
 ; what cvm.asm takes from the platform (the BM_CVM objects; never used here)
@@ -217,6 +218,10 @@ acpi_find:
     jne     .r
     lea     rax, [rel m_fadt]
 .r: ret
+; no port is used here: Hyper-V has the stop signal
+io_in16:
+io_out16:
+    ud2
 ; plat_exit: report what onexit= asks for (1 poweroff, 2 anything else), then stop
 plat_exit:
     and     rsp, -16

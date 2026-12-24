@@ -1,0 +1,406 @@
+package verify
+
+// The no-OS image's Intel TDX paths, run under QEMU (make test-baremetal-tdx-x86).
+// NOT A TDX MACHINE: x86/baremetal/tests/tdx_sim.asm, linked into a test image,
+// stands in for the TDX module, the host and the firmware. This test is the
+// other end of it: it keeps RTMR3 from the extends the image asks for, signs
+// quotes with the test signer (tdx_test.go), and checks what the image serves
+// with the verifier users run.
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	pb "github.com/google/go-tdx-guest/proto/tdx"
+	"llm-asm/server/internal/attest"
+)
+
+const ( // tdx_sim.asm's SF_*
+	sfLogElsewhere = 1 << iota
+	sfMailboxElsewhere
+	sfLA57
+	sfVEMemory
+	sfCoresDeaf
+	sfNoShare
+	sfVEIO
+	sfVEPrivate
+)
+
+// tdxHost is QEMU with the image in it, and the TDX module's and the host's part.
+type tdxHost struct {
+	t      *testing.T
+	f      *fakeTDX
+	log    []LogEvent
+	url    string
+	serial string
+	cmd    *exec.Cmd
+	com    net.Conn
+	exited chan struct{}
+
+	mu     sync.Mutex
+	rtmr3  []byte
+	report []byte // the last TD report
+	asked  int
+	answer func(quote []byte) (status uint64, size uint32, data []byte, wait time.Duration)
+}
+
+func bootTDX(t *testing.T, f *fakeTDX, flags uint32, cfg string, smp int) *tdxHost {
+	t.Helper()
+	image := os.Getenv("TIE_TDX_IMAGE")
+	dir := t.TempDir()
+	h := &tdxHost{t: t, f: f, log: bootedOnTDX(must(os.ReadFile(image))), serial: filepath.Join(dir, "serial"), rtmr3: make([]byte, 48), exited: make(chan struct{})}
+	// what boots counts by its Authenticode digest
+	digests := must(ImageDigestsFile(image))
+	h.log[slices.IndexFunc(h.log, func(e LogEvent) bool { return e.Type == evEFIBootSvcsApp })].Digest = must(hex.DecodeString(digests[1]))
+	log := ccel(h.log)
+	late := uint32(len(log) - len(ccel(h.log[:len(h.log)-2]))) // written at ExitBootServices
+	lic := filepath.Join(dir, "LICENSES")
+	write := func(name string, b []byte) string {
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return name
+	}
+	write(filepath.Join(lic, "SIM.LOG"), append(binary.LittleEndian.AppendUint32(binary.LittleEndian.AppendUint32(nil, flags), late), log...))
+	write(filepath.Join(lic, "BUILD.JSON"), []byte(snpManifest()))
+	disk := filepath.Join(dir, "disk.img")
+	mk := exec.Command("sh", os.Getenv("TIE_MKIMAGE"), disk, image, write(filepath.Join(dir, "llm.cfg"), []byte(cfg)), write(filepath.Join(dir, "m"), []byte("weights")), "MODEL.BIN")
+	mk.Env = append(os.Environ(), "BOOT_NAME=BOOTX64.EFI", "LICENSES_DIR="+lic)
+	if out, err := mk.CombinedOutput(); err != nil {
+		t.Fatalf("mkimage: %v\n%s", err, out)
+	}
+	fw := os.Getenv("TIE_FW")
+	vars := write(filepath.Join(dir, "vars.fd"), must(os.ReadFile(strings.Replace(fw, "CODE", "VARS", 1))))
+	sock := filepath.Join(dir, "com2")
+	l := must(net.Listen("unix", sock))
+	defer l.Close()
+	free := must(net.Listen("tcp", "127.0.0.1:0"))
+	port := free.Addr().(*net.TCPAddr).Port
+	free.Close()
+	h.url = fmt.Sprintf("http://127.0.0.1:%d", port)
+	q := strings.Fields(os.Getenv("TIE_QEMU"))
+	h.cmd = exec.Command(q[0], append(q[1:], "-M", "q35", "-cpu", "max", "-smp", fmt.Sprint(smp), "-m", "1G",
+		"-drive", "if=pflash,format=raw,readonly=on,file="+fw, "-drive", "if=pflash,format=raw,file="+vars,
+		"-drive", "if=none,format=raw,id=d0,file="+disk, "-device", "nvme,drive=d0,serial=bm0,bootindex=0",
+		"-netdev", fmt.Sprintf("user,id=n0,hostfwd=tcp:127.0.0.1:%d-10.0.2.15:8080", port), "-device", "virtio-net-pci,disable-modern=on,netdev=n0",
+		"-serial", "file:"+h.serial, "-serial", "unix:"+sock, "-display", "none", "-monitor", "none", "-no-reboot")...)
+	if err := h.cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { h.cmd.Wait(); close(h.exited) }()
+	t.Cleanup(func() {
+		h.cmd.Process.Kill()
+		<-h.exited
+		h.com.Close()
+		if t.Failed() {
+			t.Logf("console:\n%s", h.text())
+		}
+	})
+	l.(*net.UnixListener).SetDeadline(time.Now().Add(30 * time.Second))
+	h.com = must(l.Accept())
+	go h.serve()
+	return h
+}
+
+func (h *tdxHost) text() string {
+	b, _ := os.ReadFile(h.serial)
+	return strings.ReplaceAll(string(b), "\r", "")
+}
+
+// serve is the TDX module's registers and the host's quoting service.
+func (h *tdxHost) serve() {
+	r := bufio.NewReader(h.com)
+	for {
+		c, err := r.ReadByte()
+		if err != nil {
+			return
+		}
+		size := map[byte]int{0xFE: 48, 0xFF: 1024}[c]
+		if size == 0 {
+			continue // the firmware's console is on this port too
+		}
+		b := make([]byte, size)
+		if _, err := io.ReadFull(r, b); err != nil {
+			return
+		}
+		h.mu.Lock()
+		if c == 0xFE {
+			h.rtmr3 = extendRTMR(h.rtmr3, b)
+			h.mu.Unlock()
+			continue
+		}
+		h.report, h.asked = b, h.asked+1
+		quote := must(h.sign().quote([64]byte(b[128:192])))
+		answer := h.answer
+		h.mu.Unlock()
+		status, length, data, wait := uint64(0), uint32(len(quote)), quote, time.Second
+		if answer != nil {
+			status, length, data, wait = answer(quote)
+		}
+		if room := 0x8000 - 24; int(length) > len(data) { // what it names, or all there is room for
+			data = append(slices.Clone(data), make([]byte, min(int(length), room)-len(data))...)
+		}
+		time.AfterFunc(wait, func() {
+			out := binary.LittleEndian.AppendUint64(binary.LittleEndian.AppendUint32(nil, length), status)
+			h.com.Write(append(out, data...))
+		})
+	}
+}
+
+func (h *tdxHost) sign() *fakeTDX {
+	f := *h.f
+	rtmr3 := slices.Clone(h.rtmr3)
+	f.mutate = func(td *pb.TDQuoteBody, _ *pb.EnclaveReport) {
+		td.MrTd = must(hex.DecodeString(gcpMRTD))
+		for i := range 3 {
+			td.Rtmrs[i] = ReplayRTMR(h.log, uint32(i))
+		}
+		td.Rtmrs[3] = rtmr3
+	}
+	return &f
+}
+
+func (h *tdxHost) host(answer func([]byte) (uint64, uint32, []byte, time.Duration)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.answer = answer
+}
+
+// says waits for a line on the console.
+func (h *tdxHost) says(want string) {
+	h.t.Helper()
+	for end := time.Now().Add(3 * time.Minute); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		if strings.Contains(h.text(), want) {
+			return
+		}
+		select {
+		case <-h.exited:
+			if !strings.Contains(h.text(), want) {
+				h.t.Fatalf("stopped without saying %q", want)
+			}
+			return
+		default:
+		}
+	}
+	h.t.Fatalf("does not say %q", want)
+}
+
+func (h *tdxHost) get(ctx context.Context, nonce string) (int, []byte, error) {
+	req := must(http.NewRequestWithContext(ctx, "GET", h.url+"/v1/attestation?nonce="+nonce, nil))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, b, err
+}
+
+func TestTDXImage(t *testing.T) {
+	image := os.Getenv("TIE_TDX_IMAGE")
+	if image == "" {
+		t.Skip("make test-baremetal-tdx-x86 runs it")
+	}
+	const cfg = "mode=server\nmodel=MODEL.BIN\nport=8080\nip=10.0.2.15/24\ngw=10.0.2.2\n"
+	f := newFakeTDX()
+	exp := f.expect()
+	exp.TLSKey, exp.RTMRs, exp.TDXMeasurements = "", nil, nil
+	exp.ImageDigests, exp.ConfigSHA256 = must(ImageDigestsFile(image)), hexSHA(cfg)
+	nonce := hex.EncodeToString(exp.Nonce)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+
+	check := func(t *testing.T, body []byte, exp Expect) *Result {
+		t.Helper()
+		var ev attest.Evidence
+		if err := json.Unmarshal(body, &ev); err != nil {
+			t.Fatalf("%v: %.300s", err, body)
+		}
+		return Verify(&ev, exp)
+	}
+	fetch := func(t *testing.T, h *tdxHost, nonce string, status int) []byte {
+		t.Helper()
+		code, body, err := h.get(ctx, nonce)
+		if err != nil || code != status {
+			t.Fatalf("%d, %v: %.300s", code, err, body)
+		}
+		return body
+	}
+
+	t.Run("evidence", func(t *testing.T) {
+		h := bootTDX(t, f, 0, cfg, 4)
+		h.says("http: listening on")
+		for _, s := range []string{"sim: #VE of CPUID and HLT ok", "sim: device registers ok", "tdx: Intel TDX guest, 48 address bits, 4-level paging, attributes 0x0000000010000000", "cpu: 4 of 4 cores started",
+			"tdx: firmware event log: "} {
+			if !strings.Contains(h.text(), s) {
+				t.Errorf("does not say %q", s)
+			}
+		}
+		r := check(t, fetch(t, h, nonce, 200), exp)
+		if !r.OK() {
+			t.Fatalf("%q", failedChecks(r))
+		}
+		hasCheck(t, r, "ok", "boot image is the expected BOOTX64.EFI")
+		if r.ModelSHA256 != hexSHA("weights") {
+			t.Errorf("model %s", r.ModelSHA256)
+		}
+		fetch(t, h, "abcd", 400)
+
+		// chats go on while the host takes its time
+		h.host(func(q []byte) (uint64, uint32, []byte, time.Duration) { return 0, uint32(len(q)), q, 8 * time.Second })
+		var wg sync.WaitGroup
+		for i := range 3 { // and one request waits for the other
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				e := exp
+				e.Nonce = bytes.Repeat([]byte{byte('a' + i)}, 32)
+				code, body, err := h.get(ctx, hex.EncodeToString(e.Nonce))
+				if err != nil || code != 200 {
+					t.Errorf("%d, %v: %.300s", code, err, body)
+				} else if r := check(t, body, e); !r.OK() {
+					t.Errorf("%q", failedChecks(r))
+				}
+			}()
+		}
+		for range 10 {
+			start := time.Now()
+			resp, err := http.Post(h.url+"/v1/chat/completions", "application/json", strings.NewReader(`{"messages":[{"role":"user","content":"hello"}]}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if d := time.Since(start); resp.StatusCode != 200 || !strings.Contains(string(body), "HELLO") || d > 5*time.Second {
+				t.Errorf("chat: %d after %v: %.300s", resp.StatusCode, d, body)
+			}
+		}
+		wg.Wait()
+
+		// somebody who gave up does not hold up the next one for good
+		h.host(func(q []byte) (uint64, uint32, []byte, time.Duration) { return 0, uint32(len(q)), q, 3 * time.Second })
+		short, stop := context.WithTimeout(ctx, time.Second)
+		if _, _, err := h.get(short, nonce); err == nil {
+			t.Error("answered at once")
+		}
+		stop()
+		h.host(nil)
+		for end := time.Now().Add(30 * time.Second); ; time.Sleep(500 * time.Millisecond) {
+			code, body, err := h.get(ctx, nonce)
+			if err == nil && code == 200 {
+				if r := check(t, body, exp); !r.OK() {
+					t.Errorf("%q", failedChecks(r))
+				}
+				break
+			}
+			if err != nil || code != 503 || time.Now().After(end) {
+				t.Fatalf("%d, %v: %.300s", code, err, body)
+			}
+		}
+
+		// a host that answers with something else
+		old := must(h.sign().quote([64]byte{1}))
+		for name, answer := range map[string]func([]byte) (uint64, uint32, []byte, time.Duration){
+			"an error":               func(q []byte) (uint64, uint32, []byte, time.Duration) { return 1 << 63, 0, nil, 0 },
+			"a quote for other data": func(q []byte) (uint64, uint32, []byte, time.Duration) { return 0, uint32(len(old)), old, 0 },
+			"a length past the end":  func(q []byte) (uint64, uint32, []byte, time.Duration) { return 0, 0x7FF0, q[:4000], 0 },
+			"the largest length":     func(q []byte) (uint64, uint32, []byte, time.Duration) { return 0, 0xFFFFFFFF, q[:4000], 0 },
+			"a few bytes":            func(q []byte) (uint64, uint32, []byte, time.Duration) { return 0, 100, q[:100], 0 },
+			"another version": func(q []byte) (uint64, uint32, []byte, time.Duration) {
+				q = slices.Clone(q)
+				q[0] = 5
+				return 0, uint32(len(q)), q, 0
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				h.host(answer)
+				if body := fetch(t, h, nonce, 500); !strings.Contains(string(body), "the host gave no quote") {
+					t.Errorf("%s", body)
+				}
+			})
+		}
+		t.Run("nothing for a minute", func(t *testing.T) {
+			h.host(func(q []byte) (uint64, uint32, []byte, time.Duration) { return 0, uint32(len(q)), q, 70 * time.Second })
+			start := time.Now()
+			fetch(t, h, nonce, 500)
+			if d := time.Since(start); d < 55*time.Second {
+				t.Errorf("given up after %v", d)
+			}
+			fetch(t, h, nonce, 503) // the host still has the buffer
+			time.Sleep(time.Until(start.Add(75 * time.Second)))
+		})
+		h.host(nil)
+		if r := check(t, fetch(t, h, nonce, 200), exp); !r.OK() {
+			t.Errorf("after that: %q", failedChecks(r))
+		}
+	})
+	t.Run("token in LLM.CFG", func(t *testing.T) {
+		h := bootTDX(t, f, 0, cfg+"token=x\n", 1)
+		h.says("error: token= in LLM.CFG")
+	})
+	t.Run("5-level paging", func(t *testing.T) {
+		h := bootTDX(t, f, sfLA57, cfg, 3) // the boot core alone: the others wait in 4-level paging
+		h.says("sim: 5-level paging")
+		h.says("48 address bits, 5-level paging")
+		h.says("cpu: other cores found in 5-level paging: 0\ncpu: 3 of 3 cores started")
+		h.says("http: listening on")
+		if r := check(t, fetch(t, h, nonce, 200), exp); !r.OK() {
+			t.Errorf("%q", failedChecks(r))
+		}
+	})
+	t.Run("a log outside the firmware's memory", func(t *testing.T) {
+		h := bootTDX(t, f, sfLogElsewhere, cfg, 1)
+		h.says("tdx: the CCEL table points outside the firmware's memory: not read")
+		h.says("http: listening on")
+		onlyFail(t, check(t, fetch(t, h, nonce, 200), exp), "event log parses")
+	})
+	t.Run("a mailbox outside the firmware's memory", func(t *testing.T) {
+		h := bootTDX(t, f, sfMailboxElsewhere, cfg, 2)
+		h.says("cpu: the wakeup mailbox lies outside the firmware's memory: not used")
+		h.says("cpu: 1 of 2 cores started")
+		h.says("http: listening on")
+	})
+	t.Run("cores that do not come", func(t *testing.T) {
+		h := bootTDX(t, f, sfCoresDeaf, cfg, 3)
+		h.says("cpu: 1 of 3 cores started")
+		h.says("http: listening on")
+	})
+	t.Run("no shared memory", func(t *testing.T) {
+		h := bootTDX(t, f, sfNoShare, cfg, 1)
+		h.says("http: listening on")
+		fetch(t, h, nonce, 500)
+		if !strings.Contains(h.text(), "tdx: the host did not share the memory asked for") {
+			t.Error("does not say why")
+		}
+	})
+	for flag, reason := range map[uint32]string{sfVEMemory: "vector 20 error 0000000000000030", sfVEIO: "vector 20 error 000000000000001e",
+		sfVEPrivate: "sim: device registers ok\n\n*** exception: vector 20 error 0000000000000030"} {
+		t.Run(fmt.Sprintf("#VE %d", flag), func(t *testing.T) {
+			h := bootTDX(t, f, flag, cfg, 1)
+			h.says(reason)
+			h.says("[exit 70]")
+			if strings.Contains(h.text(), "http: listening") {
+				t.Error("went on")
+			}
+		})
+	}
+}

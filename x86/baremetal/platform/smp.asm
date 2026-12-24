@@ -41,6 +41,14 @@ section .text
 global cpu_discover, cpu_init, plat_ncpus, plat_cpu_start, plat_cpu_park, plat_cpu_self
 global plat_event_seq, plat_event_wait, plat_event_wake, plat_parallel_for
 global g_cpus, g_ncpus, g_tramp_page, g_x2apic, g_gs_ok
+%ifdef BM_CVM
+extern g_tdx, tdx_wake_cores
+global ap_entry64.mine, ap_entry64.lost, g_cpus_up
+%ifdef BM_TDXSIM
+extern tdx_sim_park
+global tramp_start
+%endif
+%endif
 
 ; cpu_self_id() -> eax = this core's (x2)APIC id from CPUID. Clobbers rbx, rcx, rdx.
 cpu_self_id:
@@ -180,6 +188,13 @@ cpu_init:
     mov     ecx, MSR_GS_BASE
     wrmsr
     mov     qword [rel g_gs_ok], 1
+%ifdef BM_CVM
+    cmp     qword [rel g_tdx], 0        ; a TDX guest: the local APIC is not touched
+    je      .apic
+    KPUTS   `cpu: the other cores wait in the firmware's mailbox loop\n`
+    jmp     .up
+.apic:
+%endif
 
     ; local APIC: base and mode
     mov     ecx, MSR_APIC_BASE
@@ -250,6 +265,9 @@ cpu_init:
     mov     rdi, [r12 + CPU_APIC_ID]
     call    kputu
     KPUTS   `\n`
+%ifdef BM_CVM
+.up:
+%endif
     mov     qword [rel g_cpus_up], 1
     cmp     qword [rel g_ncpus], 1
     jbe     .ret
@@ -308,6 +326,11 @@ cpu_wake_all:
     mov     r13, [rel g_ncpus]
     call    plat_clock_ns
     mov     r15, rax                    ; start
+%ifdef BM_CVM
+    mov     ebx, 1
+    cmp     qword [rel g_tdx], 0
+    jne     .stacks
+%endif
     mov     rdi, [rel g_tramp_page]
     lea     rsi, [rel tramp_start]
     mov     edx, tramp_end - tramp_start
@@ -352,6 +375,16 @@ cpu_wake_all:
     inc     ebx
     jmp     .stacks
 .init:
+%ifdef BM_CVM
+    cmp     qword [rel g_tdx], 0
+    je      .ipis
+%ifdef BM_TDXSIM
+    call    tdx_sim_park
+%endif
+    call    tdx_wake_cores
+    jmp     .waited
+.ipis:
+%endif
     mov     ebx, 1
 .init_l:
     cmp     rbx, r13

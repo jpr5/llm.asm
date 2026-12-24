@@ -66,6 +66,10 @@ section .text
 global mmu_init, plat_map_mmio, plat_map_wc, g_pml4, g_map_top, g_nx
 global plat_stack_alloc, plat_stack_free, plat_in_stack_arena, pt_set, mmu_fw_exec
 global g_arena, g_arena_end
+%ifdef BM_CVM
+extern g_tdx, tdx_map_mmio
+global g_pml5
+%endif
 
 ; mmu_init() -> rax = 0 (own tables in CR3), or 1 (the firmware's kept)
 mmu_init:
@@ -97,6 +101,10 @@ mmu_init:
     mov     [rel g_nx], rax
     mov     ecx, MSR_EFER
     rdmsr
+%ifdef BM_CVM
+    test    eax, 1 << 11                ; on already: not written (a TDX guest may not)
+    jnz     .nonx
+%endif
     or      eax, 1 << 11
     wrmsr
 .nonx:
@@ -283,6 +291,21 @@ mmu_init:
     test    rax, rax
     jnz     .keep
 .cr3:
+%ifdef BM_CVM
+    cmp     qword [rel g_tdx], 0        ; a TDX guest: the firmware may have left this
+    je      .lvl4                       ; core or the others in 5-level paging, which
+    mov     edi, 4096                   ; cannot be left from here: one more table on top
+    call    plat_alloc_low
+    test    rax, rax
+    jz      .keep
+    lea     rcx, [rbx + (PTE_P | PTE_RW)]
+    mov     [rax], rcx
+    mov     [rel g_pml5], rax
+    mov     rcx, cr4
+    bt      rcx, 12                     ; LA57
+    cmovc   rbx, rax
+.lvl4:
+%endif
     mov     cr3, rbx
     mov     qword [rel g_mmu_live], 1
     xor     eax, eax
@@ -313,6 +336,10 @@ mmu_init:
 ; Called on the boot core before the engine runs.
 ; ----------------------------------------------------------------------------
 plat_map_mmio:
+%ifdef BM_CVM
+    cmp     qword [rel g_tdx], 0
+    jne     tdx_map_mmio                ; a TDX guest: at an address of their own (tdx.asm)
+%endif
     push    rbx
     push    r12
     push    r13
@@ -875,6 +902,9 @@ pt_leaf:
 section .bss
 alignb 8
 g_pml4:         resq 1
+%ifdef BM_CVM
+g_pml5:         resq 1                  ; the table above g_pml4, for a core in 5-level paging
+%endif
 g_map_top:      resq 1                  ; end of the identity map
 g_nx:           resq 1                  ; 1 << 63 if the CPU has NX, else 0
 g_mmu_live:     resq 1                  ; 1: these tables are in CR3

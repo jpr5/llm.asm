@@ -64,7 +64,10 @@ extern cvm_probe_efi
 %endif
 %ifdef BM_CVM
 global efi_puthex, efi_putu
-extern attest_efi_cfg, attest_efi_files
+extern attest_efi_cfg, attest_efi_files, tdx_detect
+%ifdef BM_TDXSIM
+extern tdx_sim_efi, tdx_sim_acpi
+%endif
 %endif
 
 efi_entry:
@@ -105,6 +108,9 @@ efi_entry:
     mov     [rel g_boot_t0], rax
     mov     rbx, [rel g_efi_systab]
     mov     r12, [rbx + ST_BOOT]
+%ifdef BM_CVM
+    call    tdx_detect                  ; before anything that differs in a TDX guest
+%endif
 
     lea     rdi, [rel s_banner]
     call    efi_puts
@@ -136,6 +142,9 @@ efi_entry:
     test    rax, rax
     js      .no_volume
 
+%ifdef BM_TDXSIM
+    call    tdx_sim_efi
+%endif
     ; ---- configuration file (optional) ----
     lea     rdi, [rel s_cfg_name]
     call    efi_open
@@ -178,6 +187,9 @@ efi_entry:
     call    efi_config_table
 .rsdp:
     mov     [rel g_rsdp], rax
+%ifdef BM_TDXSIM
+    call    tdx_sim_acpi
+%endif
     call    cpu_discover                ; core count, for the engine's load step
 
     ; ---- payload file: the engine's load step reads what it needs through

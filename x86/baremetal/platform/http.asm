@@ -529,9 +529,12 @@ http_conn:
     call    ob_reset
     mov     rdi, r12
     mov     rsi, r14
+    mov     rdx, rbx
     call    attest_http                 ; eax = status; else rdx = code, rcx = message
     cmp     eax, 200
     je      .json200
+    test    eax, eax                    ; not yet: the next pass of the loop asks again
+    jz      .ret
     mov     ebp, eax
     mov     [rsp + HC_TMP], rcx
     mov     r15, rdx

@@ -40,6 +40,9 @@
 
 extern acpi_find, g_cfg, kputs, kputu, k_streq, g_boot_t0, g_epoch_base, g_epoch_tsc
 extern clock_pick
+%ifdef BM_CVM
+extern g_tdx
+%endif
 
 section .text
 global clock_init, plat_clock_ns, plat_unix_time, clock_delay_us, clock_ms
@@ -83,6 +86,10 @@ clock_init:
     div     rcx
     mov     [rel g_khz + 8 * SRC_CPUID], rax
 .hv:
+%ifdef BM_CVM
+    cmp     qword [rel g_tdx], 0        ; a TDX guest: the TDX module answers leaf 0x15,
+    jne     .stall                      ; every other clock is the host's word
+%endif
     mov     eax, 1
     cpuid
     test    ecx, 1 << 31                ; running under a hypervisor

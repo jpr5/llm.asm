@@ -419,7 +419,8 @@ x_ran_here:
     ret
 
 ; x_newe() -> ZF clear: this GPU has run the newer kernels for experts' rows as the file has
-; them (x_newe_ran: k_x_gr_iq4xs, k_x_cvg_iq4xs, k_x_gr_q4kg, k_x_gs_q4kg), or rows under
+; them (k_x_gr_iq4xs, k_x_cvg_iq4xs, k_x_gr_q4kg, k_x_gs_q4kg), with this kind of model
+; (x_newe_q4: Qwen4) or on a card that takes them for every one (x_newe_ran), or rows under
 ; test were asked for. Keeps the registers
 %ifdef SASS_SM120
 x_newe:
@@ -428,6 +429,9 @@ x_newe:
 %else
 x_newe:
     push rcx
+    lea rcx,[rel x_newe_q4]
+    cmp dword [rel g_arch_buf+4],'4exp'
+    je x_new.in
     lea rcx,[rel x_newe_ran]
     jmp x_new.in
 ; x_new() -> ZF clear: this GPU has run the kernels for a matrix row in one piece and for a
@@ -506,7 +510,8 @@ section .data
 align 4
 ; 1: Ada, SMs, as below
 x_new_ran:      dd 1, 58,  0, 80,  1, 142,  -1
-x_newe_ran:     dd 1, 58,  1, 142,  -1
+x_newe_ran:     dd 1, 58,  -1
+x_newe_q4:      dd 1, 58,  1, 142,  -1
 ; architecture (its 5th to 8th bytes), 1: Ada, SMs (A10G 80, L4 58, L40S 142: family.asm)
 x_ran:
     dd '3moe', 1, 58                    ; Qwen3-30B-A3B

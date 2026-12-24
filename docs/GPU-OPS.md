@@ -679,7 +679,7 @@ the L4's in fast mode are from before that.  How far fast mode is from exact mod
 L40S, KL after the same 2,040 tokens: 0.218 a token at a time, 0.090 in chunks of 64 (32
 places), 0.056 in chunks of 512 (4 places).
 
-The L4's and the L40S's exact numbers are with the experts' newer kernels (`x_newe_ran` in
+The L4's and the L40S's exact numbers are with the experts' newer kernels (`x_newe_q4` in
 `exact_moe_args.inc`: `k_x_gr_iq4xs`, `k_x_cvg_iq4xs`, `k_x_gr_q4kg`, `k_x_gs_q4kg`), which
 gave the CPU engine's bytes there after the same calls, and the recorded texts.  The A10G
 hasn't run them and takes the older ones.
@@ -2831,7 +2831,8 @@ An A10G, an L4 and an L40S have run `k_x_gr_q80`, `_q4k`, `_q6k` and `_mx`, with
 gpt-oss-20b, Qwen3-4B and Qwen3.5-4B, so exact mode takes them there: their rows
 (`newx_rows.inc`) stand ahead of the older ones, with predicates (`p_.._n`) that ask for a
 GPU of `x_new_ran` (`exact_moe_args.inc`).  Other GPUs keep the older kernels.  `_q4kg`
-and `_iq4xs` have run on an L4 and an L40S, which have a list of their own (`x_newe_ran`).
+and `_iq4xs` have lists of their own: an L4 takes them for every model (`x_newe_ran`), an
+L40S for Qwen4, the one it has run with them (`x_newe_q4`).
 
 ### Exact prompt matrices through shared memory
 
@@ -2865,7 +2866,7 @@ recorded answers there.
 
 The A10G, the L4 and the L40S take them, as the GEMVs above.  `_q4kg` and the experts' choice of
 these kernels (`x_gm_q80`, `x_gm_q4kg`) ran on an L4 and an L40S with Qwen4, and go by a list of their own
-(`x_newe`, `x_newe_ran`).
+(`x_newe`: `x_newe_ran`, `x_newe_q4`).
 
 ### Exact attention for long prompts
 

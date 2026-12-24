@@ -254,14 +254,15 @@ mounted.
 - Attention heads are 128 values wide, or, in Llama, Qwen2.5, Granite and
   SmolLM2 files, 64, with up to eight query heads a key and value head.  Other
   widths do not start, and `scripts/tie build --gpu` refuses them.
-- The 27B files of Qwen3.5, Qwen3.6 and Qwen3.8 (6 query heads a key and value
-  head) and files with an MTP block, such as Ornith 1.5's, have not run on a
-  card yet, so the engine does not start with them.  For a test on a card,
-  `TIE_FAST=t` starts it in fast mode.  Fast mode then needs 24 GB for a 27B
-  Q4_K_M file; exact mode makes its own rows of the weights beside the file's,
-  35 GB together.  With the same switch, fast mode reads Unsloth's UD-Q4_K_M and
-  UD-Q4_K_XL files of Qwen3.8-27B, whose matrices are of many types; exact mode
-  refuses them.
+- Qwen3.8-27B runs in fast mode on the L4, whose 24 GB hold LM Studio's
+  Q4_K_M file, 16.8 GB ([results](../docs/GPU-OPS.md#qwen38-27b)).  Files of the
+  same shape start there too: Qwen3.5-27B and Qwen3.6-27B, which weren't tried.
+  Other cards, exact mode, files whose `ssm_alpha` is F32 and other files with an
+  MTP block, such as Ornith 1.5's, have not run, so the engine does not start.
+  For a test on a card, `TIE_FAST=t` starts it in fast mode.  Exact mode makes
+  its own rows of the weights beside the file's, 35 GB together.
+  With the same switch, fast mode reads Unsloth's UD-Q4_K_M and UD-Q4_K_XL files of
+  Qwen3.8-27B, whose matrices are of many types; exact mode refuses them.
 - The model's rows must be a multiple of 128 values: SmolLM2-135M (576) and
   360M (960) are refused.
 - Qwen2.5-0.5B runs from its Q8_0 file.  Its 4-bit files have Q5_0 tensors,

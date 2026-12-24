@@ -2347,10 +2347,13 @@ rewrites that in the build tree as a multiplication by the group's reciprocal,
 and `make test-gpu-gated` runs the five kernels on the emulator for groups of 1
 to 8.  A chunk's gates come from `k_x_gate35` when the value heads are no power
 of two.  `make test-exact-gpu-prompts-q35-27b` compares a small file of this
-shape, `synth-q35-27b.gguf`, with the CPU engine.  No 27B file has run on a card, nor one with an MTP block, so
-the engine starts with neither (`q35_untried` in `runtime/ops/prog.asm`), and
-`scripts/tie build --gpu` refuses them.  For a test, `TIE_FAST=t` starts fast mode
-(tieops, tie-gpu) and `TIE_EXACT=t` exact mode (tieops).  F32 `ssm_alpha` and
+shape, `synth-q35-27b.gguf`, with the CPU engine.  The engine starts with a 27B
+file in fast mode on an L4, where one has run, and only if its `ssm_alpha` is
+quantized (`q35_untried` and `q35_ran` in `runtime/ops/prog.asm`).  It refuses
+such files on other cards and in exact mode, and other files with an MTP block
+everywhere, and `scripts/tie build --gpu` refuses what no card starts with.  For a
+test, `TIE_FAST=t` starts fast mode (tieops, tie-gpu) and `TIE_EXACT=t` exact mode
+(tieops).  F32 `ssm_alpha` and
 `ssm_beta` run by `TROW`s and `XROW`s, rows that only these switches take; without
 them a file of another shape goes to upstream's Qwen3.5 engine, as before.
 
@@ -2372,6 +2375,32 @@ for them):
 reference decoder.  Whole prompts of `synth-q35-ud.gguf`, a small file with these
 types and the 27B's shape, are on the emulator as close to the CPU engine's as the
 plain file's.
+
+<a id="qwen38-27b"></a>
+Qwen3.8-27B on an L4 (g2-standard-4, Thu Dec 24, 2026, session q38-card; NVIDIA
+595.112.07), LM Studio's Q4_K_M file, sha256 `e00082f7`, 16,810,714,336 bytes,
+fast mode.  Its logits against the CPU engine's exact ones, over the whole
+vocabulary:
+
+| after | KL divergence | correlation | largest difference | most likely token |
+|---|---|---|---|---|
+| a prompt of 1,536 tokens | 7.0e-6 | 0.99983 | 0.22 | the same |
+| a prompt of 1,520 tokens | 1.1e-3 | 0.99979 | 0.28 | the same |
+| 8 tokens written after it | 1.6e-4 | | 0.38 | the same |
+| 16 tokens written after it | 7.4e-6 | | 0.20 | the same |
+
+Five requests through the server, one of them sampled, one a conversation and
+one a long prompt, gave the text of the CPU engine's exact mode.  tok/s, against
+llama.cpp v1.2.0 with flash attention off / on (`tieops lbench`, `llama-bench`):
+
+| | TIE | llama.cpp (fa 0 / 1) |
+|---|---|---|
+| 512-token prompt | 710 | 828 / 631 |
+| 4,096-token prompt | 651 | 796 / 829 |
+| 128 tokens written | 14.8 | 14.9 / 14.9 |
+
+Of a 512-token chunk of the long prompt, the matrix products take 75%, the
+attention 9% and the delta rule 9%.
 
 On hardware (December 22, 2026, sessions tie-q35exact-gpu1 to gpu4; Unsloth's
 Qwen3.5-4B Q4_K_M, sha256 `00fe7986`; NVIDIA's driver 610.43.02) every run
@@ -2903,6 +2932,12 @@ TIE 202 million cycles and 11.9 J, llama.cpp 205 million and 11.6 J.  Fetching
 from memory is about 3 J of a prompt, writing to shared memory about 1.5 J.
 Marking the fetches not to fill the L1 cache, or to leave it first, costs 5%
 and 2%.
+
+On the L4 and L40S, a chunk of more than 32 tokens runs attention kernels that
+fetch the next keys and values while they compute (`attn_kv.inc`).  On an L4 they
+gave the logits of the kernels the A10G runs, bit for bit: Qwen3-8B Q4_K_M after
+700 tokens, and a small made-up file with the attention of Qwen3-30B-A3B.  That
+model itself has not been timed with them, and neither has the L40S.
 
 Phi-4-mini-instruct Q4_K_M (session gpu2; llama.cpp's numbers from session
 gpu3, the same release): exact, the standard chat prompt's logits `89ad9012`

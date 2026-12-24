@@ -406,7 +406,11 @@ line:
         cbnz    w23, 3f
         mov     w21, w0
         b       4f
-3:      mov     w9, #IDS_MAX
+3:      la      x9, g_m                         // an id that the model has no row for: the GPU would read
+        ldr     x9, [x9, #M_VOCAB]              // past its embedding
+        cmp     x0, x9
+        b.hs    no_ids
+        mov     w9, #IDS_MAX
         cmp     w20, w9
         b.hs    no_ids
         str     w0, [x22, w20, uxtw #2]
@@ -458,6 +462,6 @@ no_scores:
         .section .rodata
 s_types:        .ascii  "tokenizer.ggml.token_type"
 s_types_end:
-s_ids:          .asciz  "the file of prompts: a line for each, how many tokens to write and then the prompt's ids"
+s_ids:          .asciz  "the file of prompts: a line for each, how many tokens to write and then the prompt's ids, each one of the model's"
 s_scores:       .asciz  "the scores can't be written"
         .section .note.GNU-stack, "", %progbits

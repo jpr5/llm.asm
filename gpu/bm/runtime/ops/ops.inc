@@ -33,6 +33,7 @@
 ; ---------------------------------------------------------------------------
 %define WT_F32          0
 %define WT_F16          1
+%define WT_Q4_0         2
 %define WT_Q5_0         6               ; (files only: its device rows are Q8_0's, PL_AS)
 %define WT_Q5_1         7               ; (the same)
 %define WT_Q8_0         8
@@ -130,7 +131,19 @@
 %define OP_SOFTCAP      19      ; A2[B, K] = c tanh(A0 / c), c = SCA_C
 %define OP_NORM_MUL     29      ; A2[B, K] = rmsnorm(A0) * NMA_C * NRA_W (0: no weights)
 %define OP_GEGLU        27      ; A2 = gelu(A0) * A1 (M, LDY; gelu's tanh form)
-%define OP_COUNT        31      ; (graph.asm out_slots: ops 0 .. 30)
+; Mamba-2 (docs/EXACT.md "Mamba-2")
+%define OP_CONV_SSM     32      ; A2[B, M] = silu(causal conv4 of A0's M columns from CSA_COL
+                                ;  (rows CSA_LDX apart; W0 the taps [M][4], the layer's last
+                                ;  three rows before) + W1 [M])
+%define OP_SSM_SCAN     33      ; A2[B, SSA_H SSA_P] = the state-space heads over A0 = [X | B | C]
+                                ;  rows (M values), their steps from A1's columns SSA_COL .. (rows
+                                ;  SSA_LDZ apart); W0 A [H], W1 the steps' bias [H], W2 D [H];
+                                ;  A3 a scratch of 2 H a row (SSA_*)
+%define OP_SSM_NORM     34      ; A2[B, M] = rmsnorm per group of SNA_HDIM (silu(A0) * A1) * SNA_W
+                                ;  (A0's rows SNA_LDX apart)
+%define OP_RELU2        35      ; A2[B, K] = max(A0, 0)^2
+%define OP_ADDTO        36      ; A2[B, K] += A0[B, K]
+%define OP_COUNT        40      ; (graph.asm out_slots: ops 0 .. 39)
 %define OP_ADD_BIAS     28      ; A2[B, K] (+)= A0[B, K] + W0 [K] f32 (ADD: the sum is rounded first)
 %define OP_SGATE        30      ; A2 = A0 * sigmoid(A1) (M values a row, the stride of all three)
 %define OP_QSA_INDEX    26      ; Qwen4's QSA indexer: A0 (queries, nh x hd) normed by W0
@@ -233,6 +246,23 @@
 %define DTA_DV          (OPA_AUX + 20)
 ; OP_SCALE: A0 in, A2 out, K values a row
 %define SCA_C           (OPA_AUX + 0)   ; f32 the factor
+; OP_CONV_SSM
+%define CSA_STATE       (OPA_AUX + 0)   ; the layer's last three input rows [3][M] VA
+%define CSA_LDX         (OPA_AUX + 8)   ; u32 A0's row stride in floats (0: M)
+%define CSA_COL         (OPA_AUX + 12)  ; u32 its first column
+; OP_SSM_SCAN
+%define SSA_STATE       (OPA_AUX + 0)   ; the layer's state VA: SSA_H heads of ceil(P / 32) x N x 32
+%define SSA_H           (OPA_AUX + 8)   ; u32 heads
+%define SSA_P           (OPA_AUX + 12)  ; u32 channels a head
+%define SSA_N           (OPA_AUX + 16)  ; u32 states a channel
+%define SSA_G           (OPA_AUX + 20)  ; u32 groups (B and C rows of N a group)
+%define SSA_LDZ         (OPA_AUX + 24)  ; u32 A1's row stride in floats
+%define SSA_COL         (OPA_AUX + 28)  ; u32 its first step column
+; OP_SSM_NORM
+%define SNA_W           (OPA_AUX + 0)   ; the norm's weights [M] VA
+%define SNA_EPS         (OPA_AUX + 8)   ; f32
+%define SNA_HDIM        (OPA_AUX + 12)  ; u32 a group's values
+%define SNA_LDX         (OPA_AUX + 16)  ; u32 A0's row stride in floats (0: M)
 ; OP_GATED_NORM: A0 in, A1 z, A2 out, W0 weights [head dim]
 %define GNA_EPS         (OPA_AUX + 8)
 %define GNA_HDIM        (OPA_AUX + 12)
@@ -379,7 +409,8 @@
 %define TR_LAY2         72              ; u32
 %define TR_STRIDE2      76              ; u32
 %define TR_PERM         80              ; u32 the device rows' order (the program's
-                                        ;   perm: 0 the file's, 1 pairs, 2 partial)
+                                        ;   perm: 0 the file's, 1 pairs, 2 partial;
+                                        ;   3 pad: the file's TR_PROWS rows, then zeros)
 %define TR_PHD          84              ; u32 its group of rows (the head dim)
 %define TR_PROT         88              ; u32 partial: the rotary dims
 %define TR_PROWS        92              ; u32 partial: the rows it applies to

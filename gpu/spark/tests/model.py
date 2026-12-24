@@ -635,11 +635,18 @@ def run(cmd, model, timeout=60, **kw):
             os.dup2(v, k)
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, preexec_fn=child, close_fds=False, **kw)
     os.close(a[1]), os.close(b[0])
-    for t in (lambda: model.serve(a[0], b[1]), model.watch):
-        threading.Thread(target=t, daemon=True).start()
+    threads = [threading.Thread(target=t, daemon=True) for t in (lambda: model.serve(a[0], b[1]), model.watch)]
+    for t in threads:
+        t.start()
     try:
         out = p.communicate(timeout=timeout)[0].decode()
     finally:
         p.kill()
+        p.wait()
+        p.stdout.close()
         model.stop = True
+        for t in threads:                       # (the program is gone: serve reads its pipe's end)
+            t.join(10)
+        if not threads[0].is_alive():
+            os.close(a[0]), os.close(b[1])
     return p.returncode, out

@@ -26,7 +26,7 @@
 section .rodata
 ; type, bytes per block, where its FP16 scales are, how many (1 or 2)
 fin_blocks:     dd WT_Q4_K, 144, 0, 2,  WT_Q5_K, 176, 0, 2,  WT_Q6_K, 210, 208, 1
-                dd WT_Q5_0, 22, 0, 1,  WT_Q5_1, 24, 0, 2
+                dd WT_Q4_0, 18, 0, 1,  WT_Q5_0, 22, 0, 1,  WT_Q5_1, 24, 0, 2
                 dd WT_Q8_0, 34, 0, 1,  WT_IQ4_NL, 18, 0, 1,  WT_IQ4_XS, 136, 0, 1
                 dd WT_Q3_K, 110, 108, 1,  WT_IQ3_S, 110, 0, 1,  -1, 0, 0, 0
 align 16
@@ -69,6 +69,8 @@ fin_row:
     je .f16
     cmp edi,WT_BF16
     je .bf16
+    cmp edi,WT_MXFP4
+    je .mx
     lea r8,[rel fin_blocks]
 .t: mov eax,[r8]
     cmp eax,-1
@@ -81,7 +83,7 @@ fin_row:
     mov rcx,rdx                         ; blocks: of 256 values, or of 32
     shr rcx,8
     cmp edi,WT_Q8_0
-    jbe .b32                            ; (Q5_0, Q5_1, Q8_0)
+    jbe .b32                            ; (Q4_0, Q5_0, Q5_1, Q8_0)
     cmp edi,WT_IQ4_NL
     jne .nb
 .b32:
@@ -119,6 +121,18 @@ fin_row:
     test edx,0x80008000
     setz al
     ret
+.mx:                                    ; MXFP4: a scale byte, then 32 weights; 0xff is the format's NaN
+    mov rcx,rdx
+    mov r10,rsi
+    shr rcx,5
+    jz .yes
+.mxl:
+    cmp byte [r10],0xff
+    je .no
+    add r10,17
+    dec rcx
+    jnz .mxl
+    jmp .yes
 .f16:
     movdqa xmm2,[rel fin_x16]
     jmp .w
@@ -198,12 +212,13 @@ fin_up:
     push rax
     mov edi,[rbx+TR_SRCT]               ; the row's type in the file
     test edi,edi
-    jnz .t
-    mov edi,[rbx+TR_FTYPE]              ; (TR_TYPE is another there, too)
+    jnz .ty
+    mov edi,[rbx+TR_FTYPE]
     and edi,~WT_EXPERTS
-    jnz .t
+    jnz .ty
     mov edi,[rbx+TR_TYPE]
-.t: mov rdx,[rbx+TR_NE0]
+.ty:
+    mov rdx,[rbx+TR_NE0]
     call fin_row
     test eax,eax
     pop rax

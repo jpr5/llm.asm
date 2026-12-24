@@ -647,6 +647,8 @@ fe_chat:
     je .granite
     cmp eax,16
     je .chatml16
+    cmp eax,17
+    je .chatml17
     sub eax,11                          ; 11, 12
     cmp eax,1
     jbe .gemma
@@ -1006,9 +1008,24 @@ fe_chat:
     TXT t_asst_nl
     jmp .done
 
-; ---- 16 ChatML with an empty system turn, <think></think> before an answer
-.chatml16:
+; ---- 16 ChatML with an empty system turn, <think></think> before an answer;
+; 17 (Nemotron 3) the same after the BOS, its first id
+%macro ID16 1
+    mov edi,[rel c16+4*%1]
+    call o_id
+%endmacro
+.chatml17:
     ID 0
+    lea rsi,[rel ready+8]
+    jmp .c16_ids
+.chatml16:
+    lea rsi,[rel ready+4]
+.c16_ids:
+    mov rax,[rsi]
+    mov [rel c16],rax
+    mov rax,[rsi+8]
+    mov [rel c16+8],rax
+    ID16 0
     LIT t_system
     LIT t_nl
     test r12,r12
@@ -1020,38 +1037,38 @@ fe_chat:
     dec r12
 .c16_s:
     call b_end
-    ID 1
+    ID16 1
     TXT t_nl
     test r12,r12
     jz .c16_gen
 .c16_msg:
-    ID 0
+    ID16 0
     LIT rolename
     TXT t_nl
     CONTENT
     cmp qword [rbx+MSG_ROLE],ROLE_USER
     jbe .c16_t
-    ID 2
-    ID 3
+    ID16 2
+    ID16 3
     CONTENT
     call after_think
     call trim_end                       ; (white space in front stays)
 .c16_t:
     call b_add
     call b_end
-    ID 1
+    ID16 1
     TXT t_nl
     NEXT .c16_msg
 .c16_gen:
-    ID 0
+    ID16 0
     TXT t_asst_nl
-    ID 2
+    ID16 2
     test ebp,ebp
     jz .c16_off
     TXT t_nl
     jmp .done
 .c16_off:
-    ID 3
+    ID16 3
     jmp .done
 
 ; ---- 7 Mistral v0.3: SentencePiece, a space in front of every piece
@@ -1286,9 +1303,12 @@ STR t_thought_nl, "thought", 10
 STR t_granite3, "Knowledge Cutoff Date: April 2024. You are Granite, developed by IBM. You are a helpful AI assistant."
 STR t_granite4, "You are a helpful assistant. Please ensure responses are professional, accurate, and safe."
 ; FI_THINK by the chat template's kind (server/archtmpl.go thinking, shared/chat.inc
-; chat_thinks): 1 on, 2 off, 4 on without the switch; 8 levels of effort, 16 it always reasons
-; (19 and 20 are the Qwen3.5 build's; 21 Muse Glimmer)
-think_kinds:    db 3, 2, 2, 5, 5, 2, 2, 2, 2, 2, 2, 2, 2, 27, 2, 2, 7, 7, 3, 0, 0, 27
+; chat_thinks): 1 on, 2 off, 4 on without the switch; 8 levels of effort, 16 it always reasons.
+; One for every kind that arch.asm knows (22, Inkling 2, is the last), rendered here or not
+think_kinds:    db 3, 2, 2, 5, 5, 2, 2, 2, 2, 2, 2, 2, 2, 27, 2, 2, 7, 7, 3, 3, 3, 27, 11
+%if $ - think_kinds != 23
+%error "think_kinds: an entry for each kind"
+%endif
 s_no_tpl:       db "this image does not render the model's chat template", 0
 s_mi_roles:     db "this model's chat template takes only user and assistant messages", 0
 s_mi_turns:     db "this model's chat template needs user and assistant messages in turn, from a user message", 0
@@ -1317,6 +1337,7 @@ info:           resb FI_SIZE
 alignb 8
 gguf:           resq 1                  ; the file (gguf_read)
 ready:          resb 48                 ; fe_ready's: kind, ids
+c16:            resd 4                  ; templates 16 and 17: im_start, im_end, think, /think
 buf:            resq 1                  ; the piece of text being collected
 no_mem:         resb 1                  ; an allocation failed
 alignb 8

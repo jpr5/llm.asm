@@ -2,21 +2,24 @@
 ; kernels/sm86/moe_lists_args.inc - OP_MOE_GLU by lists of tokens, for every
 ; family whose experts are not Qwen's Q4_K ones: a launch makes each expert's list
 ; of tokens (k_x_bucket), then an expert's rows are read once for all of its
-; tokens, at any number of tokens, one included. The family's choices are fields of
+; tokens. The family's choices are fields of
 ; the call (runtime/ops/ops.inc):
-;   weights    a matrix's type picks its GEMM (.kind: MXFP4, Q8_0, Q4_K in the file's
-;              blocks); gate and up alike
+;   weights    a matrix's type picks its GEMM (.kind: MXFP4, Q4_0, Q8_0, Q4_K in the
+;              file's blocks); gate and up alike
 ;   gate, up   W0 and W1; or W0 alone, each expert's M gate rows then its M up rows
 ;              (MOF_FUSED); or W0 alone, up without a gate
 ;   activation MOA_ACT (.act): each kernel takes k_x_go_act's bank and grid
 ;   the sum    ascending expert id by fma, with biases or not; or rank order, with a
 ;              scale an expert or not (gemma_moe.inc)
+; A few tokens take an eight-lane GEMV for each of their routes instead (x_ml_few)
 ; Steps and arithmetic: docs/EXACT.md; the kernels: exact_gemmt.inc,
-; exact_gptoss.inc, exact_moe.inc
+; exact_gemvt.inc, exact_gptoss.inc, exact_nmoe.inc, exact_moe.inc
 ; ============================================================================
 
 ; ml_stride(eax = K, r8d = weight type) -> eax: a device row's bytes (pack_layouts)
 ml_stride:
+    cmp r8d,WT_Q4_0
+    je .q40
     cmp r8d,WT_Q4_K
     jne .mx
     shr eax,8
@@ -29,6 +32,15 @@ ml_stride:
     mov ecx,eax
     shr eax,1
     shr ecx,5
+    lea eax,[rax+rcx+15]
+    and eax,-16
+    pop rcx
+    ret
+.q40:                                   ; nibbles, K / 32 fp16
+    push rcx
+    mov ecx,eax
+    shr eax,1
+    shr ecx,4
     lea eax,[rax+rcx+15]
     and eax,-16
     pop rcx
@@ -48,6 +60,8 @@ ml_slot:
 p_ml_glu:
     call ml_slot
     mov ecx,[rdi+OPA_M]
+    cmp dword [rdi+MOA_ACT],MOA_ACT_RELU2
+    je .relu2
     cmp dword [rdi+MOA_SUM],1
     ja .no
     je .sum
@@ -68,6 +82,16 @@ p_ml_glu:
     je .no
     cmp qword [rdi+MOA_BU],0
     je .no
+    jmp .types
+.relu2:                                 ; up alone, without a bias on it
+    cmp eax,ecx
+    jne .no
+    cmp qword [rdi+MOA_BU],0
+    jne .no
+    cmp dword [rdi+MOA_SUM],0           ; ascending ids alone, no scales
+    jne .no
+    cmp qword [rdi+MOA_DS],0
+    jne .no
 .types:
     mov eax,[rdi+OPA_WT2]
     call .type
@@ -118,6 +142,8 @@ p_ml_glu:
 .type:                                  ; ZF: a type of 32 k values
     cmp eax,WT_MXFP4
     je .tr
+    cmp eax,WT_Q4_0
+    je .tr
     cmp eax,WT_Q8_0
 .tr: ret
 .no:
@@ -134,14 +160,9 @@ x_ml_glu:
     sub rsp,8
     mov rbx,rsi
     mov r12,rdx
+    xor r14d,r14d
     call x_mg_lists
-    mov rdi,rbx
-    call ml_slot
-    mov r13d,eax                        ; a slot's floats
-    mov ebp,[rbx+OPA_ROWS]
-    imul ebp,[rbx+MOA_USED]
-    add ebp,31
-    and ebp,-32                         ; h's ldb
+    call .slot
     ; gate and up: A4[n][0 .. M), [M .. 2M); one launch of 2M rows when fused
     mov rax,[rbx+OPA_W]
     xor ecx,ecx
@@ -164,7 +185,9 @@ x_ml_glu:
 .act:
     cmp dword [rbx+MOA_ACT],MOA_ACT_OAI
     je .oai
-    ja .gelu
+    cmp dword [rbx+MOA_ACT],MOA_ACT_GELU
+    je .gelu
+    ja .relu2
     mov eax,ebp
     call x_mg_glu                       ; silu(gate) up (its own bank: k_x_swiglu)
     jmp .acted
@@ -175,8 +198,12 @@ x_ml_glu:
     test rax,rax
     jz .r
     jmp .down
+.relu2:
+    QNEW k_x_nm_act, 64, 0x400, 256, 0, 0
+    jmp .bank
 .oai:
     QNEW k_x_go_act, 64, 0x400, 256, 0, 0
+.bank:
     test rax,rax
     jz .r
     mov r15,rax
@@ -206,6 +233,8 @@ x_ml_glu:
     mov r8d,[rbx+OPA_ROWS]
     QG r15, ecx, edx, r8d
 .down:                                  ; A4[n][0 .. K)
+    test r14d,r14d
+    jnz .down1
     mov rax,[rbx+OPA_W2]
     xor ecx,ecx
     mov esi,[rbx+OPA_K]                 ; rows
@@ -225,6 +254,7 @@ x_ml_glu:
     mov [rdi+0x1a0],ebp
     mov dword [rdi+0x1bc],0             ; the input row is the slot's
     ; the sum: in ascending expert id, or by rank
+.sum:
     cmp dword [rbx+MOA_SUM],0
     jne .rank
     cmp qword [rbx+MOA_BD],0
@@ -257,6 +287,80 @@ x_ml_glu:
     pop r13
     pop r12
     pop rbx
+    ret
+; .slot: r13d = a slot's floats, ebp = h's ldb
+.slot:
+    mov rdi,rbx
+    call ml_slot
+    mov r13d,eax
+    mov ebp,[rbx+OPA_ROWS]
+    imul ebp,[rbx+MOA_USED]
+    add ebp,31
+    and ebp,-32
+    ret
+; a few tokens' down rows: h's rows, a slot each
+.down1:
+    call .gv
+    test rax,rax
+    jz .r
+    mov rax,[rbx+OPA_W2]
+    mov [rdi+0x168],rax
+    mov rax,[rel xm_q8]
+    mov [rdi+0x170],rax
+    mov rax,[rel xm_xs]
+    mov [rdi+0x178],rax
+    mov eax,[rbx+OPA_K]
+    mov [rdi+0x188],eax                 ; rows
+    mov [rdi+0x19c],eax                 ; slots K apart
+    mov eax,[rbx+OPA_M]
+    mov [rdi+0x18c],eax                 ; of M
+    mov r8d,[rbx+OPA_WT]
+    call ml_stride
+    mov [rdi+0x190],eax
+    imul eax,[rbx+OPA_K]
+    mov [rdi+0x1ac],eax                 ; an expert's bytes
+    mov [rdi+0x198],ebp
+    mov dword [rdi+0x1b0],1             ; the input row is the slot's
+    mov qword [rdi+0x1b8],0
+    mov ecx,[rbx+OPA_K]
+    call .gvgrid
+    jmp .sum
+; .gv -> rax a launch of the weights' GEMV or 0 (r15 too), rdi its bank
+.gv:
+    sub rsp,8
+    cmp dword [rbx+OPA_WT],WT_MXFP4
+    je .gvmx
+    QNEW k_x_gv_q80, 88, 0x400, 128, 0, 0
+    jmp .gvt
+.gvmx:
+    QNEW k_x_gv_mx, 88, 0x400, 128, 0, 0
+.gvt:
+    add rsp,8
+    mov r15,rax
+    lea rdi,[rax+256]
+; .gvbank(rdi): what both launches share: Y, the routes
+.gvbank:
+    push rax
+    test r15,r15
+    jz .gvr
+    mov rax,[rbx+OPA_A3_VA+8]
+    mov [rdi+0x160],rax
+    mov dword [rdi+0x194],0
+    mov rax,[rbx+OPA_IN2_VA]
+    mov [rdi+0x1a0],rax
+    mov eax,[rbx+MOA_USED]
+    mov [rdi+0x1a8],eax
+    mov dword [rdi+0x1b4],1
+.gvr:
+    pop rax
+    ret
+; .gvgrid(ecx = rows, r15 = the launch)
+.gvgrid:
+    add ecx,15
+    shr ecx,4
+    mov edx,[rbx+MOA_USED]
+    mov r8d,[rbx+OPA_ROWS]
+    QG r15, ecx, edx, r8d
     ret
 ; .gu(rax = the matrix, ecx = its place in a slot of A4, esi = an expert's rows) ->
 ; rax the launch or 0: the tokens' FMT_Q8E rows in
@@ -294,7 +398,12 @@ x_ml_glu:
     je .mx
     cmp r8d,WT_Q4_K
     je .q4
+    cmp r8d,WT_Q4_0
+    je .q40
     QNEW k_x_gt_q80, 248, 0x400, 128, 0, 0
+    jmp .kind
+.q40:
+    QNEW k_x_gt_q40, 248, 0x400, 128, 0, 0
     jmp .kind
 .q4:
     QNEW k_x_gm_q4kg, 248, 0x400, 128, 0, 0
@@ -336,3 +445,67 @@ x_ml_glu:
     QG r15, ecx, esi, r8d
     mov rax,r15
     ret
+
+; ---- a few tokens (one while generating): an eight-lane GEMV for each (token,
+; route) in the lists' place, gate and up in one launch; then as above
+p_ml_few:
+    call p_ml_glu
+    test eax,eax
+    jz .r
+    xor eax,eax
+    mov ecx,[rdi+OPA_WT]                ; (one kernel for up and down)
+    cmp ecx,[rdi+OPA_WT2]
+    jne .r
+    cmp dword [rdi+OPA_ROWS],XM_GEMM_ROWS
+    setb al
+.r: ret
+
+x_ml_few:                               ; (rdi, rcx: the first launch's bank and QMD)
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    push rbp
+    sub rsp,8
+    mov rbx,rsi
+    mov r12,rdx
+    mov r14d,1
+    mov r15,rcx
+    push rdi
+    call x_ml_glu.slot
+    pop rdi
+    call x_ml_glu.gvbank
+    mov rax,[rbx+OPA_W]
+    mov [rdi+0x168],rax
+    mov rax,[r12+OC_Q8E]
+    mov [rdi+0x170],rax
+    mov rax,[r12+OC_Q8E_XS]
+    mov [rdi+0x178],rax
+    mov [rdi+0x188],r13d                ; gate's rows and up's
+    mov [rdi+0x19c],r13d                ; slots apart
+    mov eax,[rbx+OPA_K]
+    mov [rdi+0x18c],eax
+    mov r8d,[rbx+OPA_WT]
+    call ml_stride
+    mov [rdi+0x190],eax
+    mov dword [rdi+0x1b8],0
+    mov rcx,[rbx+OPA_W1]
+    test rcx,rcx
+    jz .one
+    mov [rdi+0x1c0],rcx                 ; up's from row M on
+    mov ecx,[rbx+OPA_M]
+    mov [rdi+0x1b8],ecx
+    imul eax,ecx
+    jmp .st
+.one:
+    imul eax,r13d
+.st:
+    mov [rdi+0x1ac],eax                 ; an expert's bytes
+    mov eax,[rbx+OPA_ROWS]
+    XLDB
+    mov [rdi+0x198],eax
+    mov dword [rdi+0x1b0],0             ; the input row is the token's
+    mov ecx,r13d
+    call x_ml_glu.gvgrid
+    jmp x_ml_glu.act

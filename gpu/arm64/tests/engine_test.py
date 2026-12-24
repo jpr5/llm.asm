@@ -342,6 +342,11 @@ def launches(a, work):
         check("%s: the chip is named, and whether it is proven" % name, said, o[:1500])
         check("%s, two prompts in one run: the same launches twice" % name, rc == 0 and not gpu.wrong and talk[:len(talk) // 2] == talk[len(talk) // 2:] and
               out.count(", tokens 0 0 0") == 2, (rc, gpu.wrong, len(talk), out[-500:]))
+        # an id past the embedding's last row, and one whose low half is an id: refused, nothing launched for it
+        for bad in (1 << 18, (1 << 32) + 5):
+            wrong = Gpu(image)
+            rc, out, _ = engine(program, wrong, file, [5, bad], 1, 512, work)
+            check("%s: a prompt with the id %d is refused" % (name, bad), rc == 1 and "each one of the model's" in out and "answer 1" not in out, (rc, out[-500:]))
         if clean:
             check("%s: the second prompt finds its recurrent states zero" % name, clean.found == [True] * 8, clean.found)
 

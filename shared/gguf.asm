@@ -9935,15 +9935,15 @@ gg_walk_ext:
     push    r12
     push    r13
     push    r14
+    lea     rbx, [rel gg_hdr]
+%ifdef GG_TOK_ONLY
+    jmp     .whole
+%endif
 %if GH_ON
     cmp     qword [rel gg_nemo], 2      ; nemotron_h_moe: the experts (gg_nme_ext)
     jne     .no_nme
     call    gg_nme_ext
 .no_nme:
-%endif
-    lea     rbx, [rel gg_hdr]
-%ifdef GG_TOK_ONLY
-    jmp     .whole
 %endif
     mov     r13d, [rbx + GH_HEADS]
     imul    r13d, [rbx + GH_HEAD_DIM]   ; q_dim

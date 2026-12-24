@@ -1215,7 +1215,8 @@ nv_setup:
         str     x0, [x9, x21, lsl #3]
         add     x21, x21, #1
         b       8b
-81:     bl      place_all
+81:     bl      check_file
+        bl      place_all
         ldr     w9, [x19, #PH_LAY]              // (the file's blocks: its rows made at load are all alike)
         cmp     w9, #LAY_GGUF
         b.eq    82f

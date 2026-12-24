@@ -11,7 +11,7 @@
 ; the QMD's 256 and its constant bank 0's first 768: each launch along the
 ; DEP0 chain from SEND_PCAS_A). The kernels do not run: a trace is the
 ; launch stream, which scripts/gpu/trace/cmp.py compares between engines.
-; gpu_sm_count reads SM_COUNT, 80 (the A10G's) unless link.sh says otherwise. Assembled with -DTRACE_DATA (link.sh
+; gpu_sm_count reads 80 (the A10G's), or TRACE_SMS. Assembled with -DTRACE_DATA (link.sh
 ; with TRACE_DATA=1), a D record is followed by the bytes it copied and an
 ; H record by the allocation's bytes, each padded to 8: what scripts/gpu/
 ; xemu/replay.py needs to run the launches on the emulator.
@@ -19,8 +19,8 @@ bits 64
 default rel
 global gpu_init, gpu_alloc, gpu_submit_compute, gpu_submit_copy, gpu_wait_u64, gpu_dma_copy
 %define ARENA 0x4000000000
-%ifndef SM_COUNT
-%define SM_COUNT 80
+%ifndef TRACE_SMS
+%define TRACE_SMS 80
 %endif
 %define ARENA_BYTES (64 << 30)
 section .text
@@ -51,7 +51,7 @@ gpu_init:
     mov [rel tfd],eax
 %ifndef NO_SM_COUNT                    ; (upstream's Volta engine has none: link.sh dense70)
     extern gpu_sm_count
-    mov dword [rel gpu_sm_count],SM_COUNT
+    mov dword [rel gpu_sm_count],TRACE_SMS
 %endif
     xor eax,eax
     pop rbx

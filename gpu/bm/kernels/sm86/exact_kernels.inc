@@ -246,9 +246,8 @@ k_x_norm:
 ;   grid (rows), block 32 W, regs 72; c0[0x160 .. 0x188] as k_x_norm's;
 ;   c0[0x190] codes  [0x198] xs  [0x1a0] xsum  [0x1a8] u32 ldb  [0x1ac] u32 W
 ; ----------------------------------------------------------------------------
-align 256
-k_x_norm_q:
-    X_ENTRY
+; (the steps are a macro: k_x_norm_qf, exact_gptoss.inc, falls back to them)
+%macro XNORM_Q 0
     XNORM_INV 1
     S_MOV_R             R48, R22, CTRL_ALU(1)                  ; inv
     S_MOV_C0            R50, 0x190, CTRL_ALU(1)
@@ -276,9 +275,9 @@ k_x_norm_q:
     S_IMAD_I            R60, R59, 128, RZ, CTRL_ALU(1)         ; 128 W
     S_IMAD_I            R62, R59, 32, RZ, CTRL_ALU(4)          ; 32 W
     S_IMAD_I            R56, R56, 4, RZ, CTRL_ALU(6)           ; W ldb 4
-.yq_lp:
+%%yq_lp:
     S_ISETP_U32_R       CMP_GE, P1, R30, R61, CTRL_YLD(13)
-    S_BRA               .yq_done, PRED_P1, CTRL_ALU(5)
+    S_BRA               %%yq_done, PRED_P1, CTRL_ALU(5)
     S_LDG_E             R10, R4, 0, CTRL_WR(0, 1)
     S_LDG_E             R11, R6, 0, CTRL_WR(0, 2)
     S_IMAD_WIDE_U32_R   R4, R60, R31, R4, CTRL_WAIT(1, 6)
@@ -295,9 +294,15 @@ k_x_norm_q:
     S_IMAD_WIDE_U32_R   R52, R56, R31, R52, CTRL_ALU(1)
     S_IMAD_WIDE_U32_R   R54, R56, R31, R54, CTRL_ALU(1)
     S_IADD3_R           R30, R30, R59, RZ, CTRL_ALU(6)
-    S_BRA               .yq_lp, PRED_PT, CTRL_ALU(5)
-.yq_done:
+    S_BRA               %%yq_lp, PRED_PT, CTRL_ALU(5)
+%%yq_done:
     S_EXIT              PRED_PT, CTRL_ALU(5)
+%endmacro
+
+align 256
+k_x_norm_q:
+    X_ENTRY
+    XNORM_Q
     S_END_KERNEL
 
 

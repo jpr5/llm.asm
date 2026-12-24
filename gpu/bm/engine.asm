@@ -381,6 +381,7 @@ engine_init:
     call call_es                        ; does a graph program serve the GGUF?
     test rax,rax
     jz .loaded
+    js .not_read                        ; -1: not a file this reads: for no engine
     cmp byte [rel g_exact],0            ; upstream's engine has no exact mode
     jne .no_exact
     ; none: upstream's Qwen3.5 engine in the same memory, from zero (for a
@@ -564,6 +565,9 @@ engine_init:
     cmovne rbx,rax
     jmp .refuse
 %endif
+.not_read:
+    lea rbx,[rel s_not_read]
+    jmp .refuse
 .no_program:
     lea rbx,[rel s_no_program]
 .refuse:
@@ -1326,6 +1330,7 @@ s_bad_frame:    db "the engine refused the request", 0
 s_no_front:     db "gpu engine: not starting: the model file could not be read: ", 0
 s_no_front2:    db " (as a Qwen3.5 file: ", 0
 s_no_front3:    db ")", 10, 0
+s_not_read:     db "the GPU engine does not read this GGUF file: its header is damaged", 10, 0
 s_no_program:   db "no graph program serves this model: a tensor it needs is missing (Qwen4: its PLE table, the second file), or of a type the GPU's kernels do not read", 10, 0
 %ifdef BLOB70_FILE
 s_no_volta:     db "no graph program serves this model on a Volta GPU (Tesla V100): its kernels read Q4_K and Q6_K matrices and no others: a Q4_K_M file of Qwen3, or of Llama or Mistral in fast mode", 10, 0

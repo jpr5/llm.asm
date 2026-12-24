@@ -140,7 +140,7 @@ def vocabulary(rng):
 
 
 def build(rng, vocab, moe=False, dim=96, hidden=256, pattern=PATTERN, heads=4, kvh=2, hd=32, H=6, N=16, G=2,
-          conv=4, template=TPL, pre=b"pixtral", types=None, untied=True, hidden_of=None, extra=(), gated=False,
+          conv=4, template=TPL, pre=b"pixtral", types=None, untied=True, hidden_of=None, extra=(), drop=(), gated=False,
           E=8, K=4, F=32, Fsh=64, P=32):
     """A nemotron_h (or nemotron_h_moe) GGUF file in bytes."""
     types = types or {}
@@ -173,7 +173,7 @@ def build(rng, vocab, moe=False, dim=96, hidden=256, pattern=PATTERN, heads=4, k
              ("tokenizer.chat_template", STR, template), ("general.quantization_version", U32, 2)]
     for k in extra:
         keys = [x for x in keys if x[0] != k[0]] + [k]
-    blobs = [kv(*k) for k in keys]
+    blobs = [kv(*k) for k in keys if k[0] not in drop]
     blobs.append(arr(a + ".feed_forward_length", U32, [F if moe and f else f for f in ffl]))
     blobs.append(arr(a + ".attention.head_count_kv", U32, [kvh if c == "A" else 0 for c in pattern]))
 

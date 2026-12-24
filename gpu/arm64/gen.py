@@ -55,7 +55,8 @@ def ops_inc():
         t = f.read()
     rows = re.match(r"(?:\s*db [^;\n]*(?:;.*)?\n(?:\s*;.*\n)*)+", t[t.index("\nout_slots:\n") + 12:]).group(0)
     o += [".macro  OUT_SLOTS                               // bit n: the op writes slot n (0 IN, 1 IN2, 2 OUT, 3 .. A3 ..)"]
-    o += ["        .byte   " + m for m in re.findall(r"^\s*db ([^;\n]*?)\s*(?:;.*)?$", rows, re.M)] + [".endm"]
+    o += ["        .byte   " + m for m in re.findall(r"^\s*db ([^;\n]*?)\s*(?:;.*)?$", rows, re.M)]
+    o += ["        .skip   OP_COUNT - (. - out_slots)      // (graph.asm's times: the numbers no op has yet)", ".endm"]
     return "\n".join(o) + "\n"
 
 

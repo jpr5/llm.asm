@@ -27,11 +27,17 @@
 ;                           E, over the file's metadata, is not 0: picked
 ;                           before a program of the same arch listed after it)
 ;   u32 NAME = E            f32 NAME = E            (scalars, in order)
-;   tensor NAME "gguf name" [optional] [types T...]
-;   ltensor NAME "blk.%d.name" [optional] [types T...]   (per layer)
+;   check E                 (the file is refused unless E, over the scalars, is
+;                           not 0: what the program's kernels and buffers take)
+;   tensor NAME "gguf name" [optional] [types T...] shape k=E [m=E]
+;   ltensor NAME "blk.%d.name" [optional] [types T...] shape k=E [m=E]
+;                           (per layer. shape: the weights of a row and the
+;                           rows, 1 when not given, that the model's keys give;
+;                           a file with another shape is refused before any of
+;                           it is read. Every tensor has one)
 ;                           (types: the GGUF types the program and its pack
-;                           rows serve, f32 f16 bf16 q8_0 q4_k q5_k q6_k iq4_nl iq4_xs
-;                           mxfp4, and in a weights gguf program q3_k iq3_s, which
+;                           rows serve, f32 f16 bf16 q4_0 q5_0 q5_1 q8_0 q4_k q5_k q6_k iq4_nl
+;                           iq4_xs mxfp4, and in a weights gguf program q3_k iq3_s, which
 ;                           its rows read as Q6_K (recode.inc);
 ;                           none: any; another type: the file is not served.
 ;                           T... test T...: those after test have only rows that no
@@ -49,7 +55,8 @@
 ;                               ffn_glu moe_route moe_glu gate_add hc_pre
 ;                               hc_act hc_mix hc_add ple_rows ple_mix scale
 ;                               qsa_index norm_add norm_mul softcap geglu
-;                               add_bias sgate;
+;                               add_bias sgate conv_ssm ssm_scan ssm_norm relu2
+;                               addto;
 ;                               the keys below)
 ;
 ;   attention's window=E: a sliding window, the positions a row sees, its
@@ -61,6 +68,11 @@
 ; 0 in a decode step's), EXACT (1 in exact mode, else 0), meta(@key) / meta_or(@key, E) and
 ; metaf / metaf_or for f32 values ('@' is "<general.architecture>."; a BOOL
 ; array of at most 64 entries is its bits, entry i as bit i),
+; count(key) (the entries of an array of the metadata; a key that is not the
+; architecture's in quotes: count("tokenizer.ggml.tokens")), ends(key, key) (the
+; largest sum of two such arrays' entries of one index; 2^63 when an entry of
+; the second is 0 or the arrays are not of one length),
+; metamax(@key) / metasum(@key) (a per-layer key's largest value and its sum),
 ; has(T), rows(T), cols(T), f32(E), u32(E),
 ; sqrt(E), min/max(E, E), fdiv64(A, B, C) (f32: A / (B C) in binary64,
 ; rounded once), ring(W) (the rows a cache needs that is read through a sliding
@@ -301,6 +313,34 @@ OPG_HCKEYS hc_add
 %define OPG_KK_ple_mix_n        1
 %define OPG_KO_ple_mix_kern     76
 %define OPG_KK_ple_mix_kern     1
+%define OPG_KO_conv_ssm_state   48
+%define OPG_KK_conv_ssm_state   8
+%define OPG_KO_conv_ssm_ldx     56
+%define OPG_KK_conv_ssm_ldx     1
+%define OPG_KO_conv_ssm_col     60
+%define OPG_KK_conv_ssm_col     1
+%define OPG_KO_ssm_scan_state   48
+%define OPG_KK_ssm_scan_state   8
+%define OPG_KO_ssm_scan_nh      56
+%define OPG_KK_ssm_scan_nh      1
+%define OPG_KO_ssm_scan_hdim    60
+%define OPG_KK_ssm_scan_hdim    1
+%define OPG_KO_ssm_scan_n       64
+%define OPG_KK_ssm_scan_n       1
+%define OPG_KO_ssm_scan_groups  68
+%define OPG_KK_ssm_scan_groups  1
+%define OPG_KO_ssm_scan_ldz     72
+%define OPG_KK_ssm_scan_ldz     1
+%define OPG_KO_ssm_scan_col     76
+%define OPG_KK_ssm_scan_col     1
+%define OPG_KO_ssm_norm_weight  48
+%define OPG_KK_ssm_norm_weight  6
+%define OPG_KO_ssm_norm_eps     56
+%define OPG_KK_ssm_norm_eps     2
+%define OPG_KO_ssm_norm_hdim    60
+%define OPG_KK_ssm_norm_hdim    1
+%define OPG_KO_ssm_norm_ldx     64
+%define OPG_KK_ssm_norm_ldx     1
 %define OPG_KO_qsa_index_raw    48
 %define OPG_KK_qsa_index_raw    8
 %define OPG_KO_qsa_index_pool   56
@@ -323,6 +363,7 @@ OPG_HCKEYS hc_add
 ; GGUF tensor types (types T...)
 %define OPG_GT_f32      0
 %define OPG_GT_f16      1
+%define OPG_GT_q4_0     2
 %define OPG_GT_q5_0     6
 %define OPG_GT_q5_1     7
 %define OPG_GT_q8_0     8
@@ -339,10 +380,11 @@ OPG_HCKEYS hc_add
 ; expression byte codes (the runtime's evaluator)
 ; END 0, U32 1 (+ dword), F32 2 (+ dword), META 3 (+ string), META_OR 4
 ; (+ string; the default below it), SCALAR 5, LAYER 6, ROWS 7, COLS 8, HAS 9
-; (+ tensor reference), BROWS 10, WTS 11, MAXSEQ 12, EXACT 13, CHUNK 14; ADD 0x10 SUB
+; (+ tensor reference), BROWS 10, WTS 11, MAXSEQ 12, EXACT 13, CHUNK 14, COUNT 15 (+ string); ADD 0x10 SUB
 ; MUL DIV MOD EQ NE LT LE GT GE LAND LOR NOT SEL MIN MAX(0x20) SHL SHR(0x22) RING(0x23);
+; ENDS 0x26 (+ string, string);
 ; FADD 0x30 FSUB FMUL FDIV U2F F2U FSQRT FLT FGT(0x38) FDIV64(0x39: c b a ->
-; (float)(a / (b c)) in binary64, rounded once)
+; (float)(a / (b c)) in binary64, rounded once); METAMAX 0x24 METASUM 0x25 (+ string)
 
 %define OPG_ISD(c) ((c) >= '0' && (c) <= '9')
 %define OPG_ISW(c) (((c) >= 'a' && (c) <= 'z') || ((c) >= 'A' && (c) <= 'Z') || OPG_ISD(c) || (c) == '_')
@@ -825,7 +867,7 @@ OPG_HCKEYS hc_add
  %if OPG_RX >= OPG_END_
   OPG_ERR 'a key expected'
   %define OPG_SV 'none'
- %elif OPG_TT_%[OPG_RX] != 3 && OPG_TT_%[OPG_RX] != 4
+ %elif OPG_TT_%[OPG_RX] < 3 || OPG_TT_%[OPG_RX] > 5
   OPG_ERR 'a key expected'
   %define OPG_SV 'none'
  %else
@@ -861,6 +903,14 @@ OPG_HCKEYS hc_add
   OPG_XMETA 0
  %elifidn OPG_W, metaf
   OPG_XMETA 1
+ %elifidn OPG_W, count
+  OPG_XMETA 0, 15
+ %elifidn OPG_W, ends
+  OPG_XENDS
+ %elifidn OPG_W, metamax
+  OPG_XMETA 0, 0x24
+ %elifidn OPG_W, metasum
+  OPG_XMETA 0, 0x25
  %elifidn OPG_W, meta_or
   OPG_XFUN 1
  %elifidn OPG_W, metaf_or
@@ -895,15 +945,30 @@ OPG_HCKEYS hc_add
  %endif
 %endmacro
 
-%macro OPG_XMETA 1                      ; meta(@key) (%1: metaf)
+%macro OPG_XMETA 1-2 3                  ; meta(@key) (%1: metaf); count, metamax, metasum(key) (%2: the byte code)
  OPG_NEEDP OPG_X + 1, '(', 'expected ('
  OPG_XKEY OPG_X + 2
  OPG_NEEDP OPG_X + 3, ')', 'expected )'
  %assign OPG_X OPG_X + 3
  OPG_INTERN
- OPG_EB 3
+ OPG_EB %2
  OPG_EI OPG_SID
  OPG_VPUSH %1
+%endmacro
+
+%macro OPG_XENDS 0                      ; ends(key, key)
+ OPG_NEEDP OPG_X + 1, '(', 'expected ('
+ OPG_NEEDP OPG_X + 3, ',', 'expected ,'
+ OPG_NEEDP OPG_X + 5, ')', 'expected )'
+ OPG_EB 0x26
+ OPG_XKEY OPG_X + 2
+ OPG_INTERN
+ OPG_EI OPG_SID
+ OPG_XKEY OPG_X + 4
+ OPG_INTERN
+ OPG_EI OPG_SID
+ %assign OPG_X OPG_X + 5
+ OPG_VPUSH 0
 %endmacro
 
 %macro OPG_XTENS 1                      ; has / rows / cols (tensor)
@@ -1224,6 +1289,8 @@ OPG_HCKEYS hc_add
  %assign OPG_RXN 0
  %assign OPG_TXN 0
  %assign OPG_REQ -1
+ %assign OPG_CHK -1
+ %assign OPG_SHN 0
  %assign OPG_CTXL -1
  %assign OPG_TSN 0
  %assign OPG_ARC 0
@@ -1309,6 +1376,7 @@ OPG_HCKEYS hc_add
   %xdefine OPG_SV OPG_TV_2
  %endif
  OPG_INTERN
+ OPG_SHAPE %1
  %assign OPG_TEN_%[OPG_TEC] OPG_SID
  %assign OPG_TEL_%[OPG_TEC] %1
  %assign OPG_TEO_%[OPG_TEC] 0
@@ -1349,9 +1417,10 @@ OPG_HCKEYS hc_add
   %endrep
  %endif
  ; perm pairs hd=E | perm partial hd=E rot=E rows=E: the rows' order on the
- ; device (OPG_TXK_i 1 / 2, its expressions; prog.asm plan_perm). perm experts
- ; (3): a stack of experts, for which a pack may have layouts of its own
- ; (WT_EXPERTS; prog.asm place)
+  ; device (OPG_TXK_i 1 / 2, its expressions; prog.asm plan_perm). perm experts
+  ; (3): a stack of experts, for which a pack may have layouts of its own
+  ; (WT_EXPERTS; prog.asm place). perm pad to=E: rows of zeros up to a multiple
+  ; of E (4; plan_pad)
  %assign OPG_TXK_%[OPG_TEC] 0
  %assign OPG_TXA_%[OPG_TEC] 0xffffffff
  %assign OPG_TXB_%[OPG_TEC] 0xffffffff
@@ -1370,13 +1439,22 @@ OPG_HCKEYS hc_add
     %if OPG_R
      %assign OPG_TXK_%[OPG_TEC] 3
     %else
-     OPG_ERR 'perm pairs|partial key=E...|experts'
+     OPG_ISKW OPG_K + 1, pad
+     %if OPG_R
+      %assign OPG_TXK_%[OPG_TEC] 4
+     %else
+      OPG_ERR 'perm pairs|partial|pad key=E...|experts'
+     %endif
     %endif
    %endif
   %endif
   %if OPG_TXK_%[OPG_TEC] != 3
    OPG_KVP OPG_K + 2
-   OPG_KVEXPR hd, 0
+   %if OPG_TXK_%[OPG_TEC] == 4
+    OPG_KVEXPR to, 0
+   %else
+    OPG_KVEXPR hd, 0
+   %endif
    %assign OPG_TXA_%[OPG_TEC] OPG_EID
   %endif
   %if OPG_TXK_%[OPG_TEC] == 2
@@ -1394,6 +1472,36 @@ OPG_HCKEYS hc_add
  %endif
  OPG_LAST OPG_K
  %assign OPG_TEC OPG_TEC + 1
+%endmacro
+
+%macro OPG_SHAPE 1                      ; a tensor's shape k=E [m=E], the end of its statement, which it takes
+ %assign OPG_SHSID OPG_SID              ; off: OPG_SHK_i, OPG_SHM_i, its expressions (none: -1). %1: L allowed
+ %assign OPG_SHK_%[OPG_TEC] 0xffffffff
+ %assign OPG_SHM_%[OPG_TEC] 0xffffffff
+ %assign OPG_SHX 0
+ %assign OPG_Q 3
+ %rep OPG_TN
+  OPG_ISKW OPG_Q, shape
+  %if OPG_R
+   %assign OPG_SHX OPG_Q
+   %exitrep
+  %endif
+  %assign OPG_Q OPG_Q + 1
+ %endrep
+ %if OPG_SHX
+  OPG_KVP OPG_SHX + 1
+  OPG_KVEXPR k, %1
+  %assign OPG_SHK_%[OPG_TEC] OPG_EID
+  OPG_KVHAS m
+  %if OPG_KVI
+   OPG_KVEXPR m, %1
+   %assign OPG_SHM_%[OPG_TEC] OPG_EID
+  %endif
+  %assign OPG_SHN OPG_SHN + 1
+  %assign OPG_TN OPG_SHX - 1
+  %assign OPG_END_ OPG_SHX
+ %endif
+ %assign OPG_SID OPG_SHSID
 %endmacro
 
 %macro OPG_KVHAS 1                      ; OPG_KVI = the index of key %1 among OPG_KVK_i (0: absent)
@@ -1829,19 +1937,24 @@ OPG_HCKEYS hc_add
  ; the extensions (only when a program has one; the header's dword at 148
  ; is 0 otherwise): a count of offsets, then the RoPE tables' extras (rot,
  ; freqs, factor) and the tensors' row orders (kind, hd, rot, rows); a count
- ; of 3: then the requirement's expression; of 4: that or -1, then the
- ; context's cache expression; of 5: each of them or -1, then the tensors'
- ; types under test (masks, as TM's)
+ ; of 3: then the requirement's expression; of 7: that (-1: none), the
+ ; tensors' types under test (masks, as TM's; 0: none), the context's cache
+ ; expression (-1: none), the check's (-1: none) and the tensors' shapes
+ ; (weights per row, rows or -1)
  %assign OPG_OEXT 0
  %assign OPG_ORX 0
  %assign OPG_OTX 0
  %assign OPG_OTT 0
- %if OPG_RXN || OPG_TXN || OPG_REQ >= 0 || OPG_CTXL >= 0 || OPG_TSN
-  %if OPG_TSN
-   OPG_SEC EXT, 24
-   OPG_SEC TT, 4 * OPG_TEC
-  %elif OPG_CTXL >= 0
-   OPG_SEC EXT, 20
+ %assign OPG_OSH 0
+ %if OPG_SHN != OPG_TEC
+  OPG_ERR 'a tensor without shape k=E'
+ %endif
+ %if OPG_RXN || OPG_TXN || OPG_REQ >= 0 || OPG_SHN || OPG_CHK >= 0 || OPG_CTXL >= 0
+  %if OPG_SHN || OPG_CHK >= 0 || OPG_CTXL >= 0
+   OPG_SEC EXT, 32
+   %if OPG_TSN
+    OPG_SEC TT, 4 * OPG_TEC
+   %endif
   %else
    OPG_SEC EXT, 12 + 4 * (OPG_REQ >= 0)
   %endif
@@ -1850,6 +1963,9 @@ OPG_HCKEYS hc_add
   %endif
   %if OPG_TXN
    OPG_SEC TX, 16 * OPG_TEC
+  %endif
+  %if OPG_SHN
+   OPG_SEC SH, 8 * OPG_TEC
   %endif
  %endif
  OPG_SEC GF, OPG_GL1
@@ -1912,14 +2028,13 @@ OPG_HCKEYS hc_add
  OPG_ROWS OPG_TEC, OPG_TEM
  %if OPG_OEXT
   OPG_PADTO OPG_OEXT
-  %if OPG_TSN
-   dd 5, OPG_ORX, OPG_OTX, OPG_REQ & 0xffffffff, OPG_CTXL & 0xffffffff, OPG_OTT
-   %assign OPG_EMT OPG_EMT + 24
-   OPG_PADTO OPG_OTT
-   OPG_ROWS OPG_TEC, OPG_TET
-  %elif OPG_CTXL >= 0
-   dd 4, OPG_ORX, OPG_OTX, OPG_REQ & 0xffffffff, OPG_CTXL
-   %assign OPG_EMT OPG_EMT + 20
+  %if OPG_SHN || OPG_CHK >= 0 || OPG_CTXL >= 0
+   dd 7, OPG_ORX, OPG_OTX, OPG_REQ & 0xffffffff, OPG_OTT, OPG_CTXL & 0xffffffff, OPG_CHK & 0xffffffff, OPG_OSH
+   %assign OPG_EMT OPG_EMT + 32
+   %if OPG_TSN
+    OPG_PADTO OPG_OTT
+    OPG_ROWS OPG_TEC, OPG_TET
+   %endif
   %elif OPG_REQ >= 0
    dd 3, OPG_ORX, OPG_OTX, OPG_REQ
    %assign OPG_EMT OPG_EMT + 16
@@ -1939,6 +2054,10 @@ OPG_HCKEYS hc_add
     %assign OPG_K OPG_K + 1
    %endrep
    %assign OPG_EMT OPG_EMT + 16 * OPG_TEC
+  %endif
+  %if OPG_OSH
+   OPG_PADTO OPG_OSH
+   OPG_ROWS OPG_TEC, OPG_SHK, OPG_SHM
   %endif
  %endif
  OPG_PADTO OPG_OGF
@@ -1985,6 +2104,7 @@ OPG_HCKEYS hc_add
  %unmacro scratch 1+
  %unmacro context 1+
  %unmacro requires 1+
+ %unmacro check 1+
  %unmacro u32 1+
  %unmacro f32 1+
  %unmacro tensor 1+
@@ -2021,6 +2141,11 @@ OPG_HCKEYS hc_add
  %unmacro ple_mix 1+
  %unmacro scale 1+
  %unmacro qsa_index 1+
+ %unmacro conv_ssm 1+
+ %unmacro ssm_scan 1+
+ %unmacro ssm_norm 1+
+ %unmacro relu2 1+
+ %unmacro addto 1+
  %unmacro norm_add 1+
  %unmacro norm_mul 1+
  %unmacro softcap 1+
@@ -2092,6 +2217,15 @@ OPG_HCKEYS hc_add
  OPG_OUTSIDE
  OPG_EXPR 1, OPG_TN + 1, 0
  %assign OPG_REQ OPG_EID
+%endmacro
+%macro check 1+
+ OPG_STMT %1
+ OPG_OUTSIDE
+ %if OPG_CHK >= 0
+  OPG_ERR 'a second check'
+ %endif
+ OPG_EXPR 1, OPG_TN + 1, 0
+ %assign OPG_CHK OPG_EID
 %endmacro
 %macro u32 1+
  OPG_STMT %1
@@ -2260,5 +2394,25 @@ OPG_HCKEYS hc_add
 %macro qsa_index 1+
  OPG_STMT %1
  OPG_OP qsa_index, 26
+%endmacro
+%macro conv_ssm 1+
+ OPG_STMT %1
+ OPG_OP conv_ssm, 32
+%endmacro
+%macro ssm_scan 1+
+ OPG_STMT %1
+ OPG_OP ssm_scan, 33
+%endmacro
+%macro ssm_norm 1+
+ OPG_STMT %1
+ OPG_OP ssm_norm, 34
+%endmacro
+%macro addto 1+
+ OPG_STMT %1
+ OPG_OP addto, 36
+%endmacro
+%macro relu2 1+
+ OPG_STMT %1
+ OPG_OP relu2, 35
 %endmacro
 %endif ; OPG_INC_STMTS

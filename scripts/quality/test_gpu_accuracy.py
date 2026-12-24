@@ -136,9 +136,10 @@ def bos():
     check(k(model=b"gpt2", pre=b"tekken", bos_token_id=1)[0] is True, "tekken without the key: BOS")
 
 
-rule()
-verdicts()
-bos()
-whole_run()
-print("test_gpu_accuracy: " + ("%d failures" % bad if bad else "ok"))
-sys.exit(1 if bad else 0)
+if __name__ == "__main__":      # (gpu_accuracy.py's worker processes may import this file again)
+    rule()
+    verdicts()
+    bos()
+    whole_run()
+    print("test_gpu_accuracy: " + ("%d failures" % bad if bad else "ok"))
+    sys.exit(1 if bad else 0)

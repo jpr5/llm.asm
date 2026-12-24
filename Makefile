@@ -3807,6 +3807,7 @@ test-gpu-programs:
 test-gpu-contexts:
 	sh scripts/gpu/ops.sh
 	$(PYTHON) tests/exact/gpu/test_contexts.py
+	$(PYTHON) tests/exact/gpu/test_real_files.py
 # The Blackwell engine on a card in confidential mode, which the Go server
 # owns (docs/GPU-CC.md), against the model of such a card: before every launch
 # its protected memory is what today's engine would have written, byte for

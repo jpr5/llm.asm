@@ -50,7 +50,7 @@ CPU engine:
   synth-nl-g4.gguf    nemotron_h_moe (Nemotron 3.5 Lightning 30B-A3B's Q4_0 file): dim 384, a mixer and an attention
                       layer (16 heads of 128 on 1 KV head), each with 16 experts of 192 (6 used) and a shared one of 384;
                       Q4_0 experts, the rest Q8_0
-  synth-nl-g5.gguf    the same with Nemotron 3 Nano 30B-A3B's Q4_K_M types (Q5_0 and Q8_0)
+  synth-nl-g5.gguf    the same with Nemotron 3 Nano 30B-A3B's Q4_K_M types (Q5_0, Q5_1, Q8_0, Q4_K)
   synth-gh-g4.gguf    granitehybrid (IBM's Granite 4.0-H micro Q4_K_M): dim 256, 4 layers, Mamba-2 (8 heads of 64, state
                       128, one group) but for layer 2, attention (4 heads of 64 on 1 KV head); FFN 512; ssm_out and
                       the tied embedding Q6_K, the rest Q4_K
@@ -291,9 +291,10 @@ def build_nemotron(rng):
 
 def build_nemotron_moe(rng, q40):
     """The same in the shapes of the 30B-A3Bs: q40: Nemotron 3.5 Lightning's Q4_0 file (Q4_0 experts, every other
-    matrix Q8_0), else 3 Nano's Q4_K_M (Q5_0 rows of dim values, Q8_0 the others). The real files have no expert_gating_func."""
+    matrix Q8_0), else Unsloth's 3 Nano Q4_K_M (Q5_0 rows of dim values but for the shared expert's Q5_1,
+    Q4_K and Q8_0 the others). The real files have no expert_gating_func."""
     import nemotron_test as nm
-    t = dict.fromkeys(("emb", "out", "in", "out_proj", "q", "k", "v", "o", "up_sh", "down_sh"), g.T_Q8_0) if q40 else {}
+    t = dict.fromkeys(("emb", "out", "in", "out_proj", "q", "k", "v", "o", "up_sh", "down_sh"), g.T_Q8_0) if q40 else dict(up_sh=nm.T_Q5_1, o=g.T_Q4_K, out_proj=g.T_Q4_K)
     return nm.build(rng, nm.vocabulary(rng), moe=True, dim=384, pattern="MFAF", heads=16, kvh=1, hd=128, H=8, P=64, N=128, G=8, E=16, K=6,
                     F=192, Fsh=384, drop=("nemotron_h_moe.expert_gating_func",), types=dict(t, up_exps=g.T_Q4_0, down_exps=g.T_Q4_0) if q40 else t)
 

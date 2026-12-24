@@ -411,6 +411,8 @@ steps and decays (softplus, exp) are computed in binary64 first
 llama.cpp's Q4_K_M files have Q5_0 there. The pack stores Q5_0 as Q8_0 rows,
 which loses nothing: the codes minus 16 and the file's own scales
 (`q5_conv.inc`; `PL_AS` says that a layout's device rows are of another type).
+Unsloth's 30B-A3B file has a Q5_1 matrix in each layer with experts; it becomes
+Q8_0 rows by the float route, as on the CPU.
 `ssm_in` has a number of rows that is no multiple of 64, the GEMMs' tile, so the
 program pads it with rows of zeros (`perm pad to=64`).
 
@@ -430,7 +432,10 @@ models in neither mode, and `tie build` has no GPU form for them. `make test-exa
 `test-exact-gpu-prompts-nmoe` check the kernels one by one (`test_xmamba.py`,
 `test_xnmoe.py`), then prompts of up to 20 tokens on five small files against the
 CPU engine. `make test-gpu-prompts-mamba` and `test-gpu-prompts-nmoe` hold fast
-mode's logits close to the CPU's.
+mode's logits close to the CPU's. `test_real_files.py`, a part of `make
+test-gpu-contexts`, records the graphs of the files people download from their
+headers alone, both modes: NVIDIA's 4B, 3.5 Lightning in Q4_0 and Q8_0, a 3 Nano
+30B-A3B and three of IBM's Granite 4.0-H.
 
 ### Qwen4 on sm86 (ops 20-26, fast mode)
 

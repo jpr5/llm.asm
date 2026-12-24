@@ -340,10 +340,17 @@ slot) and `nexp`; without A5 Metal's `moe_glu` keeps its per-row form.
 
 `gptoss.asm` runs gpt-oss (docs/EXACT.md "gpt-oss"). What it adds to the ops:
 `attention`'s window and sinks; `moe_route bias=`, a bias on the router's
-logits; `moe_glu bg= bu= bd=`, biases on the experts' gate, up and down rows and
-the model's own activation in SwiGLU's place (rows with `PM_OAI`); and
+logits; `moe_glu bg= bu= bd=`, biases on the experts' gate, up and down rows,
+and `act=1`, the model's own activation in SwiGLU's place; and
 `add_bias`, for the bias on the attention's output. `prog.asm` `rope_yarn.go` is
 its YaRN, as `shared/gptoss.inc` `go_setup` has it.
+
+`moe_glu` runs on lists of tokens (`moe_lists_args.inc`), which other families
+can use too: the weights' type, a gate or none, gate and up in one tensor, the
+activation and the form of the sum are fields of the call (`ops.inc` `MOA_*`),
+and a row that takes any of them has `PM_MOEX`. Today there are kernels for
+MXFP4 and Q8_0 experts, SwiGLU and gpt-oss's activation, and the sum in
+ascending expert id.
 
 The experts stay in 4 bits. `cv_mxfp4` (`gptoss_args.inc`) lays an MXFP4 row out
 as the pack's Q4_K rows: 32 bytes per 64 weights, then the scale bytes. It
@@ -358,7 +365,7 @@ contract adds up apart. `k_x_gt_mx` (MXFP4) and `k_x_gt_q80` do
 No card has run it. The rows are `XROW`s, so `TIE_EXACT=1` refuses the model,
 and there are no fast rows: `requires EXACT` keeps the program from a fast host.
 `make test-exact-gpu-prompts-gptoss` checks the kernels one by one
-(`test_xgptoss.py`), then whole prompts and generated tokens of two small files
+(`test_xgptoss.py`), then whole prompts and generated tokens of three small files
 against the CPU engine. Those prompts are at most 20 tokens. One of 520, which
 crosses a chunk of 512 positions, was run once by hand (December 23, 2026,
 `synth-gptoss-e.gguf`) and gave the CPU's logits too; the test for that edge is

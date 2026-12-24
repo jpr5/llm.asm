@@ -227,12 +227,23 @@
                                         ;  [B, MOA_USED * K]) and A5 (the expert map) a
                                         ;  backend may group a prompt's rows by expert
 %define MOA_BIAS        (OPA_AUX + 16)  ; u64 OP_MOE_ROUTE: the router's bias (f32 [M]), 0: none
-; OP_MOE_GLU as gpt-oss's, when MOA_BG is not 0 (then all three are; f32, expert-major):
-;  h_j = act(gate . A0 + bg_e, up . A0 + bu_e), act(g, u) = X sigmoid(1.702 X) (Y + 1),
-;  X = min(g, 7), Y = u held to -7 .. 7; y_j = down . h_j + bd_e. Rows with PM_OAI alone
-%define MOA_BG          (OPA_AUX + 16)
-%define MOA_BU          (OPA_AUX + 24)
+; OP_MOE_GLU's further choices (rows with PM_MOEX alone take a call that makes one):
+%define MOA_BG          (OPA_AUX + 16)  ; u64 biases of gate, up and down (f32, expert-major),
+%define MOA_BU          (OPA_AUX + 24)  ;  0: none
 %define MOA_BD          (OPA_AUX + 32)
+%define MOA_ACT         (OPA_AUX + 40)  ; u32 h of g = gate . x + bg, u = up . x + bu:
+%define MOA_ACT_SILU    0               ;  silu(g) u
+%define MOA_ACT_OAI     1               ;  gpt-oss's: X sigmoid(1.702 X) (Y + 1), X = min(g, 7),
+                                        ;  Y = u held to -7 .. 7
+%define MOA_ACT_GELU    2               ;  gelu(g) u
+%define MOA_ACT_RELU2   3               ;  relu(u)^2, no gate
+%define MOA_SCALE       (OPA_AUX + 44)  ; f32 (OP_MOE_ROUTE) a factor on the weights
+%define MOA_DS          (OPA_AUX + 48)  ; u64 a scale an expert on its output (f32 [experts]), 0: none
+%define MOA_SUM         (OPA_AUX + 56)  ; u32 0: ascending expert id by fma; 1: rank order, each product
+                                        ;  rounded, the first term as it is
+%define MOF_SIGMOID     2               ; MOA_FLAGS, OP_MOE_ROUTE: sigmoid scores, the bias in the choice alone
+%define MOF_FUSED       4               ; MOA_FLAGS, OP_MOE_GLU: W0 has each expert's M gate rows, then its M
+                                        ;  up rows; W1 is none. Without it and without W1: up alone, no gate
 %define GNA_FLAGS       (OPA_AUX + 16)  ; u32 OP_GATED_NORM 1: sigmoid(A1), not silu (Qwen4)
 %define GNA_LDZ         (OPA_AUX + 20)  ; u32 A1's row stride in floats (0: M)
 ; OP_HC_PRE .. OP_HC_ADD
@@ -306,7 +317,7 @@
 ; Never set in ops_mode
 %define PM_WINDOW       0x100           ; ATTENTION with ATA_WINDOW
 %define PM_SINK         0x200           ; ATTENTION with ATA_SINK
-%define PM_OAI          0x400           ; MOE_ROUTE with MOA_BIAS, MOE_GLU with MOA_BG
+%define PM_MOEX         0x400           ; MOE_ROUTE, MOE_GLU with a bias, or a choice past Qwen's (MOA_*)
 
 %define PB_ANY          3
 %define PB_ONE          1       ; B == 1 (decode)

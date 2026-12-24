@@ -456,6 +456,8 @@ x_ml_few:                               ; (rdi, rcx: the first launch's bank and
     mov [rdi+0x170],rax
     mov rax,[r12+OC_Q8E_XS]
     mov [rdi+0x178],rax
+    mov rax,[r12+OC_Q8E_XSUM]           ; (Q4_K's)
+    mov [rdi+0x180],rax
     mov [rdi+0x188],r13d                ; gate's rows and up's
     mov [rdi+0x19c],r13d                ; slots apart
     mov eax,[rbx+OPA_K]

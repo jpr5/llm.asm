@@ -191,7 +191,7 @@ func TestAdmissionBusy(t *testing.T) {
 		pw2.Write([]byte(`{"messages":`))
 	}
 	// both have their places before anybody else asks, or one of them is the one that finds none
-	for i := 0; len(s.pending) < 2 && i < 500; i++ {
+	for i := 0; s.pending.len() < 2 && i < 500; i++ {
 		time.Sleep(10 * time.Millisecond)
 	}
 	deadline := time.Now().Add(5 * time.Second)

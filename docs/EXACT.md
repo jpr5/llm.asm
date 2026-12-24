@@ -490,7 +490,7 @@ After a new version: `answers.py record` with one engine, `answers.py run --add`
 | Granite 4.1, 4.2 | yes | yes | no | no | covered | granite-4.1-3b-q4_k_m: arm64, x86-64; granite-4.1-8b-q4_k_m: arm64, x86-64; granite-4.2-3b-q4_k_m: arm64, x86-64 |
 | Granite 4.0-H | yes | no | no | no | covered | granite-4.0-h-350m-q4_k_m: arm64, x86-64; granite-4.0-h-350m-q8_0: arm64, x86-64; granite-4.0-h-micro-q4_k_m: arm64, x86-64; granite-4.0-h-micro-q8_0: arm64, x86-64 |
 | SmolLM2 | yes | 1.7B; not 135M, 360M | no | no | covered | smollm2-1.7b-instruct-q4_k_m: arm64, x86-64; smollm2-135m-instruct-q8_0: arm64, x86-64 |
-| Gemma 4 E2B, E4B, 12B, 31B | yes | no | no | no | covered | gemma-4-12b-it-q4_k_m: arm64, x86-64; gemma-4-e2b-it-q4_k_m: arm64, x86-64 |
+| Gemma 4 E2B, E4B, 12B, 31B | yes | no | no | no | covered | gemma-4-12b-it-q4_k_m: arm64, x86-64; gemma-4-31b-it-q4_k_m: arm64; gemma-4-e2b-it-q4_k_m: arm64, x86-64 |
 | Nemotron 3 Nano 4B | yes | no | no | no | covered | nemotron-3-nano-4b-q4_k_m: arm64, x86-64 |
 | Kev decision models | yes | no | no | no | covered | kev-0.8b-q8_0: arm64, x86-64 |
 | Qwen3-30B-A3B | yes | on the A10G, L4 and L40S; others refuse to start | no | no | covered | qwen3-30b-a3b-q4_k_m: arm64, x86-64 |
@@ -498,7 +498,7 @@ After a new version: `answers.py record` with one engine, `answers.py run --add`
 | Qwen3-Next | yes | no | no | no | covered | qwen3-next-80b-a3b-instruct-q4_k_m: arm64, x86-64 |
 | Qwen4 | yes | refuses to start | no | yes | covered | qwen4-35b-a3b-ud-q4_k_m: arm64, x86-64 |
 | gpt-oss | yes | no | no | no | covered | gpt-oss-20b-mxfp4: arm64, x86-64 |
-| Gemma 4 26B-A4B | yes | no | no | no | covered | gemma-4-26b-a4b-it-q8_0: arm64, x86-64 |
+| Gemma 4 26B-A4B | yes | no | no | no | covered | gemma-4-26b-a4b-it-q8_0: arm64, x86-64; gemma-4-26b-a4b-it-ud-q4_k_m: arm64, x86-64 |
 | Nemotron 3 Nano 30B-A3B | yes | no | no | no | covered | nemotron-3-nano-30b-a3b-q4_k_m: arm64, x86-64 |
 
 What the table does not say:

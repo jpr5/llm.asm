@@ -2723,6 +2723,11 @@ an assumed Q4_K_M mix of types.  It asked for this much:
 | 12B | 8.7 GiB | 9.2 GiB | 11.3 GiB | 12.2 GiB |
 | 31B | 22.4 GiB | 24.6 GiB | 30.0 GiB | 34.5 GiB |
 | 26B-A4B | 18.0 GiB | 18.6 GiB | 18.6 GiB | 19.8 GiB |
+| 26B-A4B, Unsloth's UD-Q4_K_M file | 18.7 GiB | 19.4 GiB | 19.2 GiB | 20.4 GiB |
+
+The last row is the real file.  Its attention, dense feed-forward and embedding
+are Q8_0, the experts' gate and up Q4_K, their down matrices Q5_1.  26B-A4B fits
+a 24 GB card.
 
 The 31B's weights take 20.2 GiB in the form the kernels read.  With the caches
 and buffers that is about all a 24 GB card has, even at 4,096 tokens, so plan on

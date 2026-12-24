@@ -4786,6 +4786,8 @@ wsel:
     mov r8d,[rdi+TR_LAY]
     cmp qword [rdi+TR_VA2],0
     je .r
+    cmp edx,WT_BF16                     ; read as Q8_0 rows alone, in fast mode too
+    je .alt
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
     jz .r
     cmp edx,WT_Q5_K                     ; read as Q8_0 rows alone (decode too)

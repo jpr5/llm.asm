@@ -701,7 +701,7 @@ pack_derive_alt:
     mov rbx,rdi
     xor eax,eax
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
-    jz .r
+    jz .fast
     cmp esi,FAM_QWEN35
     je .q35
     cmp esi,FAM_QWEN3
@@ -770,6 +770,20 @@ pack_derive_alt:
 .r: pop r12
     pop rbx
     ret
+.fast:                                  ; fast mode: Qwen4's BF16 matrices as Q8_0 rows
+%ifndef X_NO_Q35
+%ifndef SASS_SM120
+    cmp esi,FAM_QWEN35
+    jne .r
+    cmp dword [rbx+TR_TYPE],WT_BF16
+    jne .r
+    call x35_derive
+    test eax,eax
+    jz .r
+    mov eax,LAY_Q8PLANAR                ; (the same rows)
+%endif
+%endif
+    jmp .r
 .q35:
 %ifdef X_NO_Q35                         ; a pack without exact_q35_rows.inc
     jmp .r

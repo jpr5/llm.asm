@@ -345,6 +345,11 @@ x_ml_glu:
     QNEW k_x_gv_q80, 88, 0x400, 128, 0, 0
     jmp .gvt
 .gvmx:
+    cmp dword [rel ops_ctx+OC_SMS],XGV_MANY
+    jb .gvm2
+    QNEW k_x_gr_mxs, 104, 0x400, 128, 0, 0
+    jmp .gvt
+.gvm2:
     QNEW XGV_MX, XGV_REGS, 0x400, 128, 0, 0
 .gvt:
     add rsp,8
@@ -493,6 +498,12 @@ p_ml_few:
     cmp dword [rdi+OPA_ROWS],XM_GEMM_ROWS
     setb al
 .r: ret
+
+p_ml_few_w:                             ; ... on a GPU of XGV_MANY SMs, which gives each less of its memory:
+    cmp dword [rel ops_ctx+OC_SMS],XGV_MANY ; three pieces of a row on the way (an L40S: 3 to 4 us of 29 to 53)
+    jae p_ml_few
+    xor eax,eax
+    ret
 
 x_ml_few:                               ; (rdi, rcx: the first launch's bank and QMD)
     push rbx

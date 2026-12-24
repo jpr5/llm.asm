@@ -92,6 +92,12 @@ a_h_attn_w:
     mov rax,[rsi+ATA_SINK]
     mov [rdi+0x1a8],rax
     ret
+%define HF_SPLIT_BYTES  0x84200
+%define HF_SPLIT_CTAS   16
+%define HF_SPLIT_HEADS  128
+%ifndef HF_SPLIT_MIN
+%define HF_SPLIT_MIN    256
+%endif
 a_attn_fused_bw:                        ; r8 = the attention's
     push r8
     call a_attn_fused_bias
@@ -102,8 +108,104 @@ a_attn_fused_bw:                        ; r8 = the attention's
     mov [rdi+0x1f0],eax
     mov rax,[rsi+ATA_SINK]
     mov [rdi+0x1f8],rax
+    call go_split
+    mov [rdi+0x200],rax
+    mov [rdi+0x208],r8d
+    push rdx
+    mov eax,[rel ops_ctx+OC_SMS]        ; the CTAs a KV head has then: a CTA an SM, 16 at most
+    xor edx,edx
+    div dword [rsi+ATA_NKV]
+    cmp eax,HF_SPLIT_CTAS
+    jbe .s
+    mov eax,HF_SPLIT_CTAS
+.s: cmp eax,1
+    adc eax,0
+    mov [rdi+0x20c],eax
+    mov r8d,eax
+    add eax,65535
+    xor edx,edx
+    div r8d
+    mov [rdi+0x210],eax
+    pop rdx
+    imul r8d,[rsi+ATA_NKV]
+    mov [rdi+0x214],r8d
+    mov rax,[rdx+OC_Q8E]
+    mov [rdi+0x220],rax
+    mov rax,[rdx+OC_Q8E_XS]
+    mov [rdi+0x228],rax
+    mov rax,[rdx+OC_Q8E_XSUM]
+    mov [rdi+0x230],rax
+    mov eax,[rsi+ATA_NH]
+    mov [rdi+0x218],eax
+    cmp dword [rdi+0x208],-1            ; (never)
+    je .g
+    cmp eax,r8d
+    cmovb eax,r8d
+.g: GRID eax,1,1
     pop rsi
     ret
+
+p_go_pair:                              ; ... which writes FMT_Q8E too
+    call p_h_pair_b
+    test eax,eax
+    jz .r
+    xor eax,eax
+    cmp qword [rel ops_ctx+OC_Q8E],0
+    setne al
+.r: ret
+
+; a token's Q8_0 matrix whose input is there as FMT_Q8E already (k_h_attn_1bw's output)
+extern g_own_q8e
+p_go_there:
+    xor eax,eax
+    mov ecx,[rdi+OPA_IN]
+    cmp ecx,[rel g_own_q8e]
+    je p_gr_n
+    ret
+
+; go_split(rsi = the attention's OPA) -> rax the memory where a KV head's CTAs join their sums, r8d
+; the positions from which on they share them out (k_h_attn_1bw's HF_SPLIT): none for a head alone
+; in its group, for more heads than the memory has places, or without the memory
+extern zero_dev
+go_split:
+    mov r8d,-1
+    mov eax,[rsi+ATA_NH]
+    cmp eax,HF_SPLIT_HEADS
+    ja .no
+    cmp eax,[rsi+ATA_NKV]
+    je .no
+    mov rax,[rel go_split_va]
+    test rax,rax
+    jnz .r
+    push rdi
+    push rsi
+    push rdx
+    push rcx
+    sub rsp,8
+    mov edi,HF_SPLIT_BYTES
+    xor esi,esi
+    call fam_alloc
+    test rax,rax
+    jz .a
+    mov [rel go_split_va],rax
+    mov rdi,rax
+    mov edx,HF_SPLIT_BYTES
+    call zero_dev                       ; the arrivals: 0 between launches
+.a: add rsp,8
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    mov rax,[rel go_split_va]
+    mov r8d,-1
+    test rax,rax
+    jz .no
+.r: mov r8d,HF_SPLIT_MIN
+.no: ret
+section .data
+align 8
+go_split_va:    dq 0
+section .text
 
 ; a norm that quantizes too, of 128 k + 64 values alone: other models' norms keep theirs
 p_go_norm_q:

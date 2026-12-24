@@ -678,7 +678,7 @@ class Cta:
             return [(a[1], 1)], [(a[2], 2)], None, None
         if n == "S_F2F_F64_F32":
             return [(a[1], 2)], [(a[2], 1)], None, None
-        if n == "S_ATOMG_E_INC_STRONG_GPU":
+        if n.startswith("S_ATOMG"):
             return [(a[1], 1)], [(a[2], 2), (a[3], 1)], None, None
         return [], [], None, None
 
@@ -1215,6 +1215,8 @@ class Cta:
             self.mem.write(va, struct.pack("<I", new))
             if not _rz(a[1]):
                 w.r[a[1], lane] = old
+
+    xS_ATOMG_INC_GPU = xS_ATOMG_E_INC_STRONG_GPU
 
     # The tensor core's fragments, for lane 4 q + t of each CTA (q 0..7, t 0..3):
     # C and D hold rows q and q + 8, columns 2 t and 2 t + 1.

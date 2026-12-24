@@ -154,7 +154,7 @@ extern tok_init, tok_encode, tok_piece, tok_special
 extern init_rope_freqs, compute_rope_cs, log_f64
 
 global ops_entry, ops_probe, ops_gguf_arch
-global fam_alloc, fam_dma, fam_submit, fam_wait, fam_qmd
+global fam_alloc, fam_dma, fam_submit, fam_wait, fam_qmd, zero_dev
 global fam_send, g_fam_send, g_fam_back ; (a host that does not own the GPU)
 extern gpu_sm_count
 global logits_va, vocab, g_env

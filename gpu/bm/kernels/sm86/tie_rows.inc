@@ -80,3 +80,4 @@
 %define XGV_Q80     k_x_gr_q80
 %define XGV_MX      k_x_gr_mx
 %define XGV_REGS    88
+%define XGV_MANY    120             ; SMs from which on k_x_gr_mxs (three pieces on the way, 104) is faster

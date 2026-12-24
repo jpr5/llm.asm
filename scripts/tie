@@ -1831,7 +1831,7 @@ def http_json(url, token=None, body=None, timeout=600):
         return json.loads(r.read())
 
 
-TIE_CHECKS = "8"         # const checks in server/cmd/tie/main.go
+TIE_CHECKS = "9"         # const checks in server/cmd/tie/main.go
 
 
 def tie_attest():
@@ -1898,6 +1898,10 @@ def verify_attest(a):
             args += ["--%s-sha256" % k, getattr(a, k + "_sha256")]
     if a.fetch_certs:
         args += ["--fetch-certs"]
+    if a.machine_id:
+        args += ["--machine-id", a.machine_id]
+    if a.machine_secret:
+        args += ["--machine-secret", os.path.abspath(a.machine_secret)]
     if a.nvidia_collateral:
         args += ["--nvidia-collateral", os.path.abspath(a.nvidia_collateral)]
     for p in a.attest_platform or []:
@@ -1915,10 +1919,10 @@ def verify_attest(a):
 # not be checked, so it is refused.
 VERIFY_USES = {
     "attest": ("manifest", "token", "insecure_tls", "snp_measurement", "tdx_measurement", "rtmr", "fetch_certs", "nvidia_collateral", "attest_platform",
-               "pcr", "engine_sha256", "server_sha256", "model_sha256", "ple", "ple_sha256", "draft_sha256", "kev_sha256", "efi", "image_digest", "config", "expect", "allow_no_platform", "save"),
+               "pcr", "engine_sha256", "server_sha256", "model_sha256", "ple", "ple_sha256", "draft_sha256", "kev_sha256", "efi", "image_digest", "config", "expect", "machine_id", "machine_secret", "allow_no_platform", "save"),
     "receipt": ("manifest", "token", "snp_measurement", "tdx_measurement", "rtmr", "fetch_certs", "nvidia_collateral", "attest_platform", "pcr",
                 "engine_sha256", "server_sha256", "model_sha256", "ple", "ple_sha256", "draft_sha256", "kev_sha256",
-                "efi", "image_digest", "config", "expect", "allow_no_platform", "evidence", "request", "at"),
+                "efi", "image_digest", "config", "expect", "machine_id", "machine_secret", "allow_no_platform", "evidence", "request", "at"),
     "url": ("manifest", "token"),
     "image": ("manifest", "token", "platform", "rerun"),
     "model": ("manifest", "token"),
@@ -2311,6 +2315,9 @@ def main(argv):
                    help="with --attest or --receipt: fetch what the evidence lacks from the CPU vendor (AMD: the chip's "
                         "certificate and the revocation list; Intel TDX: the collateral that gives the TCB status), and for a GPU's report "
                         "NVIDIA's reference values and revocation answers")
+    v.add_argument("--machine-id", metavar="ID", help="the machine it has to be, as the cloud names it: Azure's vmId, an AWS instance's id (nitrotpm), "
+                   "on Google Cloud (tdx) PROJECTNUMBER/ZONE/INSTANCEID")
+    v.add_argument("--machine-secret", metavar="FILE", help="the secret that the machine was started with (ATTEST_MACHINE_SECRET_FILE), or tie start's server.json")
     v.add_argument("--nvidia-collateral", metavar="FILE",
                    help="with --attest or --receipt, a GPU's report: what --fetch-certs --save kept of NVIDIA's answers (nvidia.json; "
                         "--receipt finds it beside the evidence)")

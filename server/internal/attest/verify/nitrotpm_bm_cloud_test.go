@@ -51,8 +51,11 @@ func TestCloudNitroTPMBareMetal(t *testing.T) {
 	for _, name := range []string{"capital", "sampled"} {
 		answer, request := read(name+"-answer.json"), read(name+"-request.json")
 		ev, nonce := load(t, "nitrotpm-bm-"+name)
+		live := exp
+		live.Nonce = nonce
+		wantNone(t, VerifyReceipt(answer, request, ev, live))
 		e := exp
-		e.Now, e.Nonce = time.Time{}, nonce // years later the document's own time counts
+		e.Now = time.Time{} // years later, and without the nonce, the document's own time counts
 		r := VerifyReceipt(answer, request, ev, e)
 		wantNone(t, r)
 		hasCheck(t, r, "ok", "it holds the hash of the nonce and the receipt")

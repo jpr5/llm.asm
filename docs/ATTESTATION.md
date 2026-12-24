@@ -196,6 +196,9 @@ unattested. Hashing costs about one second per GB of model at start.
 | `-attest-pcr` | `ATTEST_PCR` | 15 | 8..15: PCRs software cannot reset (Azure, `nitrotpm`, `google-vtpm`) |
 | `-attest-event-log` | `ATTEST_EVENT_LOG` | `/sys/kernel/security/tpm0/binary_bios_measurements` | `google-vtpm`: the firmware's boot log |
 
+| `-attest-open` | `ATTEST_OPEN` | off | `1`: `GET /v1/attestation` needs no token ([below](#evidence-without-a-token)) |
+| `-attest-machine-secret-file` | `ATTEST_MACHINE_SECRET_FILE` | none | a file with 64 hex digits that whoever starts the machine makes and keeps: the event `machine` ties them to the TLS key ([Whose machine it is](#whose-machine-it-is)). Needs `TLS_CERT` |
+
 `TIE_RECEIPTS=1`, a setting of old builds, stops the server at start: a
 request asks for its receipt itself ([RECEIPTS.md](RECEIPTS.md#asking-for-one)).
 
@@ -204,6 +207,19 @@ like every `/v1/` route) answers with [the evidence](#the-evidence). Each
 call runs a dozen vTPM commands on Azure, one SNP report request on
 `sev-snp`, one call at a time. Azure's paravisor makes a new report only some
 two seconds after the last one, so a call right after another waits for it.
+
+### Evidence without a token
+
+With `ATTEST_OPEN=1` a client can check the server before it sends the token. Only
+`GET /v1/attestation` is open then, and only for a request that has no `Authorization` at all; everything
+else still answers 401. All such requests together get five at once and then one every ten seconds
+(429, with `Retry-After`), because each keeps the TPM or the secure processor busy. A
+request with the token isn't counted.
+
+**What it shows to anybody who reaches the port:** the build manifest, the digests of what runs, the
+settings `mode` and `arch`, the chip's certificate, which names the one chip, on Azure the VM's id, on `google-vtpm` your
+project and the VM's name. Not the token, no request, no answer. It is off unless you turn it on;
+[`tie start`](START.md) turns it on for its container, whose port is open to one address only.
 
 ## Verifying
 
@@ -220,8 +236,10 @@ a fresh 32-byte nonce, `GET /v1/attestation`, then every check below, one
 line each, exit status 0 only if none failed. Over https it also holds
 the measured TLS key to the key of the connection the evidence came over;
 `--insecure-tls` accepts a certificate no CA signed (self-signed, in a
-VPC), whose key the attestation then vouches for (the token is sent before
-that check). `--save DIR` keeps the evidence, the nonce and the
+VPC), whose key the attestation then vouches for. The evidence is asked for without the token
+first. Only a server that refuses that gets the token before the check, and a warning says so
+([`ATTEST_OPEN=1`](#evidence-without-a-token) avoids it). With a certificate that a CA signed for the
+host, the token goes with the first request. `--save DIR` keeps the evidence, the nonce and the
 connection's TLS key, which `tie offline --evidence FILE --nonce HEX
 [--tls-key HEX]` checks again later, offline. The same directory is what
 `tie verify --receipt FILE --evidence DIR` checks a signed receipt
@@ -237,6 +255,7 @@ against; it holds for one start of the server, so save it after each.
 | REPORT_DATA (`sev-snp`) | the first 32 bytes are SHA-256(nonce), so the report was made for this request; the last 32 are the events replayed from zero |
 | the measurements | the events, replayed from the recorded base value (Azure) or from zero (`sev-snp`, where a base other than zero fails), give the quoted PCR 15 or REPORT_DATA's measurement value; the PCR is one of 8 to 15, which software cannot reset; names in the fixed order |
 | the TLS key | over https: the `tls` event equals SHA-256 of the SubjectPublicKeyInfo of the certificate this connection was made with (every connection of the run must present the same key); over plain HTTP, a warning that nothing ties the connection to the server |
+| whose machine | `--machine-id`, `--machine-secret` ([below](#whose-machine-it-is)); with neither, a warning |
 | what runs | the measured manifest is byte for byte the one given (`--manifest`; default the served one, which checks only consistency, and a warning says so); the measured model sha256 is the manifest's, and with a manifest that names no model (an image that fetches it at start) `--model-sha256` is needed, or the check fails; the same for a Qwen4 model's second file, the PLE table, with `--ple-sha256`; `--model FILE` and `--ple FILE` take the files themselves; a draft model and a Kev head are compared only when given (`--draft-sha256`, `--kev-sha256`), and a warning says so otherwise; the measured engine is the one the manifest's reference answer was recorded with, if that is an engine for this machine: a confidential VM is x86-64 whatever `arch` in the evidence says, and on `nitrotpm` `arch` is only the server's word; a warning says when the engine was not compared; `--engine-sha256`, `--server-sha256`, `--model-sha256`, `--pcr N=HEX` pin more |
 
 Informational lines: the Azure AK certificate's issuer (Azure's vTPM CA;
@@ -257,6 +276,38 @@ on `tdx` `--rtmr` needs [`--tdx-measurement`](#what-an-unknown-launch-measuremen
 `tie verify` takes `--attest`, `--receipt` or both (the receipt against evidence it asks for
 now), and refuses an option that nothing in the command would check.  `scripts/tie verify` takes them too, but
 not with `--url` or `--image`, which are checks of its own. `--model FILE` beside them is the model you expect.
+
+### Whose machine it is
+
+A genuine VM that runs the right programs doesn't have to be yours. Somebody on the network between you and your
+server, with a confidential VM of their own and root in it, can measure the digests that you expect and a TLS key of theirs.
+Every other check then passes. Two options tell the machines apart:
+
+- **`--machine-id ID`**, where the signed part of the evidence names the machine. Take the id from the cloud, with your own login, never from the server.
+
+| platform | the id | where the evidence has it |
+|---|---|---|
+| `azure-sev-snp`, `azure-tdx` | `az vm show --query vmId` | `vmUniqueId` in the runtime data, which REPORT_DATA covers |
+| `tdx` (Google Cloud) | PROJECTNUMBER/ZONE/INSTANCEID, from `gcloud projects describe` and `gcloud compute instances describe` | [MR_OWNER](#what-the-check-covers), signed by Intel |
+| `nitrotpm` | the instance's id | the document's `module_id` up to `-tpm`, signed by AWS |
+
+- **`--machine-secret FILE`**, for the container with TLS, on every platform. AMD's report on AWS and Google Cloud (`sev-snp`) names no
+  machine, so there it is the only way. Whoever starts the machine makes 32 random bytes, gives them to it with the token
+  (`ATTEST_MACHINE_SECRET_FILE`), and keeps them. The server measures, as the event `machine`,
+
+```
+HMAC-SHA256(secret, "tie-start-binding/1" || SHA-256 of the TLS key's SubjectPublicKeyInfo)
+```
+
+The value is in the evidence for anybody to read, and that doesn't help them. In evidence with their own TLS key it is the wrong one, and the right one for that key takes the secret. Evidence of your
+server that they pass on names your server's key, and they don't have that key, so the TLS check fails.
+
+**What is left:** whoever can read the secret can pass for the machine. That is root in it, and whoever may read the machine's user
+data in your cloud account, the cloud included. On Azure `--machine-id` holds against them too.
+
+**An older server** has no such event. With `--machine-secret` the check then fails and says so.
+
+[`tie start`](START.md) gives both options by itself, whichever apply.
 
 ### Azure's launch measurements
 
@@ -601,9 +652,9 @@ A container restart changes none of them.
 **MR_OWNER.** On Google Cloud every TD quote also has a field `MR_OWNER`, filled
 in by Google and covered by Intel's signature: SHA-384 over the VM's instance
 id, project number and zone, as the text
-`{"instanceId":N,"numericalProjectId":N,"zone":"ZONE"}`. The verifier prints it
-and does not check it. If you know the three, you can compute it and see that
-the evidence is from your own VM. It is a digest: the three cannot be read
+`{"instanceId":N,"numericalProjectId":N,"zone":"ZONE"}`. The verifier prints it, and
+`--machine-id PROJECTNUMBER/ZONE/INSTANCEID` compares it, so that you see that
+the evidence is from [your own VM](#whose-machine-it-is). It is a digest: the three cannot be read
 from it, but someone who knows them all can recognise the VM in evidence you
 publish.
 
@@ -653,7 +704,7 @@ tie verify --attest https://HOST:8443 --token "$TOKEN" --manifest BUILD.JSON \
 | PCRs 0-7 | firmware, boot loader, secure boot. After the VM's first reboot PCR 5, which holds the disk's partition table, had another value, as RTMR1 has on Google Cloud: take it after a reboot; 0-4, 6 and 7 stayed the same |
 
 The runtime data holds the VM's Azure id (`vmUniqueId`) in clear text. The
-verifier doesn't print it, but whoever gets the evidence can read it, and it
+verifier prints it only when it compares it (`--machine-id`), but whoever gets the evidence can read it, and it
 can't be taken out: the hardware's signature covers it. The same goes for
 `azure-sev-snp`.  The [bare-metal image's](#the-bare-metal-image) evidence has it a second time, in
 the event log.
@@ -765,7 +816,7 @@ the clock; for saved evidence give it `--at TIME`.
 **What it does not show**, besides the [limits](#limits-and-unknowns) of every
 container: root on the instance can measure what it likes, and so can anyone
 with an AWS account on an instance of their own. The document names the
-instance (`module_id`, shown by the verifier); compare it with the one you started.
+instance (`module_id`, shown by the verifier); `--machine-id` compares it with the one you started.
 
 ## Google Cloud with an NVIDIA GPU
 
@@ -963,8 +1014,11 @@ which is refused), with a made-up GPU inside recorded evidence, and on a real ca
   confidential VM of their own can have any digests and a key of theirs
   covered. Evidence from a third party is worth what you know of the VM. The same
   goes for your own server when others are on the network between you and it: such a VM
-  can answer in its place. A certificate that a CA signed for your host name keeps them out;
-  with `--insecure-tls`, and over plain HTTP, nothing does, and they get the token.
+  can answer in its place, unless you check [whose machine it is](#whose-machine-it-is)
+  or a CA signed the server's certificate for your host name.
+- **No TLS in the no-OS images**: others on the way can read the chat and the token, and with the token
+  use the server. The image answers no request without the token, so it can't be checked first. An answer that you
+  check with its receipt can't be changed, and with `--machine-id` it is your machine's.
 - **AK certificate chain** (Azure's vTPM CA to Microsoft's root): reported,
   not checked.
 - **TPM object slots**: Azure's vTPM has three; the server keeps none
@@ -1097,7 +1151,7 @@ this answer to this request.
 
 - **Nothing about the GPU.**  These cards have no confidential mode on AWS and sign nothing.  Nobody vouches that the card is genuine.
 - **Nothing is hidden from AWS.**  The instance's memory and the GPU's are not encrypted against it.
-- **Nothing is secret on the way.**  The image has no TLS, so anybody between you and it can read the chat.  Changing an answer shows, with a
+- **Nothing is secret on the way.**  The image has no TLS, so anybody between you and it can read the chat and the token, and use the server with it.  Changing an answer shows, with a
   receipt.
 - The user data and its token are not measured, as [above](#the-bare-metal-image).  A `token=` in `LLM.CFG` is, so somebody who has your evidence
   could try out a weak one.  Give the token in the user data.

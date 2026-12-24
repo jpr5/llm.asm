@@ -1985,6 +1985,8 @@ The rows' kernels are checked byte for byte against the contract's reference
 SASS emulator, without a GPU: `tests/exact/gpu/test_xmath.py` (division,
 square root, exp), `test_xrows.py` (quantization, RMSNorm, the GEMVs and
 GEMMs), `test_xmoe.py` (the same on GGUF blocks, and the experts'),
+`test_xk64.py` (Q8_0 rows of 128 k + 64 values, such as gpt-oss's 2,880: `XROW`s,
+no card has run them yet),
 `test_xattn.py` (q/k norm + RoPE + KV store, attention with chunks
 of 512 and the merge, the Q6_K embedding, SwiGLU, the load-time Q8_0 rows),
 each instruction under a scoreboard and latency audit

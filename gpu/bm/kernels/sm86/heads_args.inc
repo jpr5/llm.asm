@@ -158,7 +158,24 @@ p_h_k128:
     sete al
 .r: ret
 
-; k_h_embed_q80: a_x_embed's bank, a CTA more for the last 128 values
+; Q8_0 rows of 128 k + 64 values; p_h_mm64: and 64 k output rows
+p_h_mm64:
+    xor eax,eax
+    test dword [rdi+OPA_M],63
+    jnz p_h_k64.r
+p_h_k64:
+    xor eax,eax
+    cmp dword [rdi+OPA_M1],0
+    jne .r
+    mov ecx,[rdi+OPA_K]
+    cmp ecx,128
+    jb .r
+    and ecx,127
+    cmp ecx,64
+    sete al
+.r: ret
+
+; k_h_embed_q80: a_x_embed's bank, a CTA more for the values past the last 256
 a_h_embed:
     call a_x_embed
     inc dword [rcx+12*4]

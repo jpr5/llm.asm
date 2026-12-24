@@ -27,6 +27,7 @@ pack_code_start:
 %endif
 %ifndef SASS_SM120                      ; heads of 64 (heads_rows.inc)
 %include "exact_heads.inc"
+%include "exact_gemmt.inc"             ; Q8_0 rows of 128 k + 64 values
 %include "heads_fast.inc"
 %endif
 %include "moe_kernels.inc"

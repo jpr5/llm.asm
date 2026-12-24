@@ -9,6 +9,7 @@ name: Models
 
 on:
   push:
+    branches: [main]
   pull_request:
   schedule:
     - cron: "41 11 * * *"   # 03:41 Pacific standard time

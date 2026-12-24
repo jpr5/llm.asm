@@ -95,8 +95,9 @@ p_kh_whole:
     pop rdx
     test r11,r11
     jz .r
-    ; q_kq's choice: whole tiles from two waves on, or when the last wave is
-    ; 90% full
+    ; q_kq's choice: whole tiles from two waves on, when the last wave is 90%
+    ; full, or when the tiles past the first have fewer steps than there are
+    ; CTAs (kq_ctas)
     push rdx
     mov ecx,[r11+28]
     mov r8d,[rdi+OPA_M]
@@ -124,6 +125,7 @@ p_kh_whole:
     lea eax,[rcx+rcx]
     cmp r8d,eax
     jae .whole
+    mov r9d,ecx
     lea eax,[r8+rcx-1]
     xor edx,edx
     div ecx
@@ -133,6 +135,14 @@ p_kh_whole:
     div ecx
     cmp eax,90
     jae .whole
+    sub r8d,r9d
+    jbe .split
+    mov eax,[rdi+OPA_K]
+    shr eax,6
+    imul eax,r8d
+    cmp eax,r9d
+    jb .whole
+.split:
     pop rdx
     xor eax,eax
 .r: ret

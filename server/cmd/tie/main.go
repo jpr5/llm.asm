@@ -331,7 +331,7 @@ func cmdVersion() error {
 		if kind == start.Container {
 			kind = "container"
 		}
-		fmt.Printf("  %s, %s %s %s: %s\n", i.Model, kind, i.Cloud, i.Family, i.Image)
+		fmt.Printf("  %s: %s\n", strings.Join(strings.Fields(i.Model+" "+kind+" "+i.Cloud+" "+i.Family), " "), i.Image)
 	}
 	return err
 }

@@ -3724,6 +3724,7 @@ test-gpu-separation:
 test-gpu-programs:
 	sh gpu/bm/runtime/ops/tests/test_programs.sh
 	$(PYTHON) tests/exact/gpu/test_kqctas.py
+	$(PYTHON) tests/exact/gpu/test_kqwhole.py
 # Every context size from 512 to 262,144 has kernels for its graphs, fast and
 # exact, or the engine takes a smaller one and says so (no GPU)
 test-gpu-contexts:

@@ -60,6 +60,7 @@ u32 nih     = meta(@attention.indexer.head_count)
 u32 ikd     = meta(@attention.indexer.key_length)
 u32 itop    = meta(@attention.indexer.top_k)
 u32 kpool   = 4                   ; attention.compress_ratios (an array): 4 in every QSA layer
+u32 dense   = itop + kpool - 1    ; as many positions are all attended: a context of no more needs no indexer
 scratch max(hdim, max(vd, qd))
 
 ; KV in the full-attention layers (FP16, or f32 in exact mode: docs/EXACT.md
@@ -253,11 +254,17 @@ graph forward
       matmul w=wq[L] in=x out=qkvz
       matmul w=wk[L] in=x out=k
       matmul w=wv[L] in=x out=v
+      if MAXSEQ > dense
       matmul w=iqp[L] in=x out=iq
       matmul w=ikp[L] in=x out=ik
       qsa_index in=iq in2=ik out=isl a3=isc w=iqn[L] w1=ikn[L] raw=ikr pool=ikq nh=nih hd=ikd top=itop kpool=kpool eps=eps rot=rot theta=theta m=itop / kpool + 4
+      end
       rope_kv in=qkvz in2=k a3=v out=q qnorm=q_norm[L] knorm=k_norm[L] kcache=kc vcache=vc cos=ra sin=ra nh=nh nkv=nkv hdim=hd rot=rot kvstride=MAXSEQ*hd*kvb eps=eps flags=27
+      if MAXSEQ > dense
       attention in=q in2=qkvz a3=asc a4=isl out=og kcache=kc vcache=vc nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb flags=26 kpool=kpool
+      else
+      attention in=q in2=qkvz a3=asc out=og kcache=kc vcache=vc nh=nh nkv=nkv hdim=hd kvstride=MAXSEQ*hd*kvb flags=26
+      end
       matmul w=wo[L] in=og out=mo
     end
     hc_add in=mo in2=li out=res k=dim hc=hc col=lr ldx=lr + hc

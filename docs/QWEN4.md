@@ -124,7 +124,7 @@ So this model turns small roundings into larger differences than others do, in e
 
 Qwen4's files have a small extra layer that guesses the token after the next one (`blk.40`, `nextn_predict_layers` 1; the MTP block, for multi-token prediction).  The NVIDIA engine can use it to run two tokens in one pass.  A right guess saves a step.  A wrong one costs some time and nothing else.
 
-**It is off** unless you ask for it, and has run on an L4 only.  `TIE_DRAFT=1` turns it on, for `tieops` and in the GPU container.  A file without the block, or with one whose types have no kernel, runs as before, and a line says so.  The A10G, L4 and L40S kernels have it.  Blackwell, AMD, Metal and the CPU engines don't.
+**It is off** unless you ask for it, and has run on an L4 only.  `TIE_DRAFT=1` turns it on, for `tieops` and in the GPU container (there also `true`, `yes` or `on`; a value that is neither yes nor no stops the start).  A file without the block, or with one whose types have no kernel, runs as before, and a line says so.  The A10G, L4 and L40S kernels have it.  Blackwell, AMD, Metal and the CPU engines don't.
 
 **The answers don't change.**  The engine still takes one token and gives the scores for the next.  With drafting it computes the scores after the guess in the same pass.  When the server's next token is the one guessed, they are the answer.  When it isn't, they are thrown away, and the token runs as always.  So it makes no difference to a token or its probability whether the server takes the best token or draws one, and a receipt doesn't mention drafts.
 

@@ -152,6 +152,7 @@ jobs:
           make test-gpu-contexts
       # Fast mode's gated attention, for 1 to 8 query heads a KV head
       - run: make test-gpu-gated
+      - run: make test-gpu-fast35
 
   hostile:
     name: Model files that contradict themselves, ${{ matrix.what }} (no GPU)

@@ -18,6 +18,10 @@ EROW OP_MATMUL, WT_Q4_K, LQ4, MANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_x35_mm, 0, 
 EROW OP_MATMUL, WT_Q8_0, LQ8, MANY, F35, FMT_Q8E, FMT_F32, PC_ANY, p_x35_mm, 0, k_x_mm_q80, 200, 0x400, 128, 1, a_x_mm, 0, 0, 0
 EROW OP_MATMUL, WT_Q8_0, LG, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x35_dot, 0, k_x_dot_q8g, 32, 0x400, 32, 1, a_x35_dot, 0, 0, 0
 XROW OP_MATMUL, WT_F32, LG, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x35_dot, 0, k_x_dot_f32g, 32, 0x400, 32, 1, a_x35_dot, 0, 0, 0
+%ifndef SASS_SM120
+; a chunk of four tokens or more: four rows by four tokens a warp (exact_dot4.inc)
+XROW OP_MATMUL, WT_Q4_K, LG, MANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x35_dot4, 0, k_x_dot_q4kg_4, 144, 0x400, 128, 1, a_x35_dot4, 0, 0, 0
+%endif
 EROW OP_MATMUL, WT_Q4_K, LG, ANY, F35, FMT_F32, FMT_F32, PC_ANY, p_x35_dot, 0, k_x_dot_q4kg, 48, 0x400, 32, 1, a_x35_dot, 0, 0, 0
 EROW OP_FFN_GLU, WT_Q4_K, LQ4, ONE, F35, FMT_Q8E, FMT_Q8E, PC_ANY, p_x35_glu1, 0, k_x_mv_q4k, 72, 0x400, 128, 1, a_x35_glu1, 0, 0, 0
 EROW OP_FFN_GLU, WT_Q4_K, LQ4, MANY, F35, FMT_Q8E, FMT_Q8E, PC_ANY, p_x35_glub, 0, k_x_mm_q4k, 216, 0x400, 128, 1, a_x35_glub, 0, 0, 0

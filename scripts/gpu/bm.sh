@@ -94,9 +94,8 @@ sym() { # ELF BASE_SYMBOL SYMBOL: offset of a symbol of a blob from its base
 	echo $(( 0x$_a - 0x$_b ))
 }
 if [ "$dir" = cc ]; then
-	# Blackwell's kernels, the exact rows with them: the program that owns the
-	# card lets no second process on it, for which they are refused elsewhere
-	SM120_EXACT=1 sh "$top/scripts/gpu/ops_sm120.sh" > "$out/ops.log"
+	# Blackwell's kernels
+	sh "$top/scripts/gpu/ops_sm120.sh" > "$out/ops.log"
 	ops=$top/build/gpu/ops_sm120
 else
 	o=ops

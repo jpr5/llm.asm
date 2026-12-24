@@ -960,7 +960,7 @@ def gpu_check(report, disk=True, fams=()):
     if arch not in GPU_ENGINES:
         raise Refused("the GPU image runs %s GGUFs only; %s runs on the CPU images (server, raw)"
                       % (", ".join(sorted(GPU_ENGINES)), arch))
-    if GPU_BLACKWELL in fams and gpu_blackwell(report) != BLACKWELL_FAST:
+    if GPU_BLACKWELL in fams and gpu_blackwell(report) not in (BLACKWELL_FAST, BLACKWELL_BOTH):
         raise Refused("the Blackwell image runs Q4_K_M files of Qwen3 and Qwen3.5 only (gpu/README.md)")
     prog, types = GPU_ENGINES[arch]
     engine = "TIE's op runtime (gpu/bm/runtime/ops/families/%s)" % prog
@@ -1003,7 +1003,7 @@ def gpu_volta(report):
     return "fast and exact mode" if arch == "qwen3" else "fast mode only"
 
 
-BLACKWELL_FAST = "fast mode only"
+BLACKWELL_FAST, BLACKWELL_BOTH = "fast mode only", "fast and exact mode"
 
 
 def gpu_blackwell(report):
@@ -1011,7 +1011,7 @@ def gpu_blackwell(report):
     which leaves some out)."""
     if report["architecture"] not in ("qwen3", "qwen35", "qwen35moe") or set(report["tensor_types"]) - {"F32", "Q4_K", "Q6_K"}:
         return "not tried (Q4_K_M files of Qwen3 and Qwen3.5 are)"
-    return BLACKWELL_FAST
+    return BLACKWELL_FAST if report["architecture"] == "qwen35moe" else BLACKWELL_BOTH
 
 
 def gpu_v710(report, g):

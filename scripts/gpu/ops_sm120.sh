@@ -15,7 +15,6 @@
 # Needs nasm, GNU ld / objcopy, python3, make.
 # nvrm.asm's doorbell is changed in the staging tree (scripts/gpu/nvrm_sm120.py).
 # NVRM120_DOORBELL=read or bar0: its other forms, for a test on a card
-# SM120_EXACT=1: with the exact rows certified (tie_rows.inc), for a test on a card
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
 out=$top/build/gpu/ops_sm120
@@ -50,7 +49,7 @@ nasm -Werror -f elf64 $inc -o "$out/graph.o" "$ops/graph.asm"
 nasm -Werror -f elf64 $inc -o "$out/prog.o" "$ops/prog.asm"
 nasm -f elf64 $inc -o "$out/tok.o" "$ops/tok.asm"
 nasm -Werror -f elf64 -DSASS_SM120 $inc -o "$out/qmd3.o" "$ops/encoders/qmd3.asm"
-nasm -Werror -f elf64 -DSASS_SM120 ${SM120_EXACT:+-DSM120_EXACT} $inc -o "$out/ops_pack.o" "$top/gpu/bm/kernels/sm86/ops_pack.asm"
+nasm -Werror -f elf64 -DSASS_SM120 $inc -o "$out/ops_pack.o" "$top/gpu/bm/kernels/sm86/ops_pack.asm"
 nasm -Werror -f elf64 -o "$out/sm120_absent.o" "$top/gpu/bm/kernels/sm86/sm120_absent.asm"
 nasm -Werror -f elf64 -I"$ops/" -I"$ops/families/" -o "$out/programs.o" "$ops/families/programs.asm"
 nasm -Werror -f elf64 $inc -o "$out/blob_shim.o" "$top/gpu/bm/blob_shim.asm"

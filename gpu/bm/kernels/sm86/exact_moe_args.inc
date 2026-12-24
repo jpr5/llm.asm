@@ -468,7 +468,12 @@ p_xmg:
     setne al
 .r: ret
 
+x_mgr:                                  ; the same with exact_gemvr.inc's Q4_K kernel
+    stc
+    jmp x_mg.e
 x_mg:
+    clc
+.e: setc byte [rel xm_gr]
     push rbx
     push r12
     push r13
@@ -518,7 +523,12 @@ x_mg:
     je .d6
     cmp dword [rbx+OPA_WT2],WT_Q5_K
     je .d5
+    cmp byte [rel xm_gr],0
+    jne .d4r
     QNEW k_x_gv_q4kg, 104, 0x400, 128, 0, 0
+    jmp .dn
+.d4r:
+    QNEW k_x_gr_q4kg, 96, 0x400, 128, 0, 0
     jmp .dn
 .d5:
     QNEW k_x_gv_q5kg, 136, 0x400, 128, 0, 0
@@ -948,6 +958,7 @@ x_mg_grp:
 
 section .bss
 xm_q8:          resq 1
+xm_gr:          resq 1                  ; x_mgr's
 xm_xs:          resq 1
 xm_xsum:        resq 1
 xm_cnt:         resq 1

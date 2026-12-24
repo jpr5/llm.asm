@@ -367,13 +367,9 @@ chunk of 256 weights ahead of the products.  In their predecessors, `k_x_gt_*`
 (`exact_gemmt.inc`), each warp read its own operands one step ahead.  On an L4
 those took about 98,000 cycles for two tiles of 32 tokens, most of them spent
 waiting for memory.  A few tokens, and the one of a decode step, take GEMVs
-(`exact_gemvr.inc`: `k_x_gr_mx`, `k_x_gr_q80`): each of a token's experts by itself,
-without the lists, gate and up in one launch (`x_ml_few`).  A warp has four rows, one
-after another, and asks for 1,024 weights of a row at once, with the next 1,024 on the
-way.  The GEMVs before them (`exact_gemvt.inc`: `k_x_gv_mx`, `k_x_gv_q80`) gave a row
-eight lanes, so a warp's loads were four pieces of 128 or 256 bytes, each from another
-row; they read 217 and 234 GB/s on an L4, and stay until a card has timed both
-(`XGV_Q80`, `XGV_MX` in `tie_rows.inc` choose).
+(`exact_gemvr.inc`, below: `k_x_gr_mx`, `k_x_gr_q80`; `XGV_MX` and `XGV_Q80` in
+`tie_rows.inc` choose the experts'): each of a token's experts by itself, without
+the lists, gate and up in one launch (`x_ml_few`).
 
 The norms write the matrices' int8 form too, in one launch: `k_x_norm_qf` gives the
 bytes of `k_x_norm_q` for rows of up to 3,072 values.  Its sixteen warps hold the
@@ -2420,6 +2416,30 @@ A10G time, the rest of the chunk less. On the A10G neither is held back
 (1,695 to 1,710 MHz throughout, TIE 116 ms a chunk every run, 4,410 tok/s against
 llama.cpp's 4,198). So TIE's GEMMs spend more energy per chunk than
 llama.cpp's MMQ ([the 7B and 8B files](#l4-prompts)).
+
+### Exact GEMVs that read a row in one piece
+
+`exact_gemvr.inc` has the exact GEMVs of one token for the pack's Q8_0, Q4_K and Q6_K
+rows, the file's Q4_K rows and MXFP4 rows (`k_x_gr_q80`, `_q4k`, `_q6k`, `_q4kg`,
+`_mx`), with the bytes of those before them.  A warp has four rows, one after another.
+It asks for 1,024 weights of a row at once, a 32-block a lane, with the next 1,024 on
+the way, and the four chains of the contract go through the lanes, eight steps a chunk.
+
+The kernels before them give a row eight lanes, or a warp 128 weights at a time, so
+the memory sees many short pieces of many rows.  An L4 (300 GB/s, December 24, 2026)
+read weights at these rates while a model wrote:
+
+| kernel | mode | file | GB/s |
+|---|---|---|---|
+| `k_x_mv_q4k` | exact | Muse Glimmer 30B Q4_K_S | about 166 |
+| `k_x_mv_q80` | exact | Nemotron 3 Nano 4B's LM head | 204 |
+| `k_x_gv_q80` | exact | gpt-oss-20b's LM head | 234 |
+| `k_x_gv_mx` | exact | gpt-oss-20b's experts | 217 |
+| `k_mv_q4k_c4` | fast | Muse Glimmer 30B Q4_K_S | about 260 |
+
+`k_mv_q4k_c4` reads long pieces of a row, as the new ones do.  No card has run the new
+ones yet: their rows (`gemvr_rows.inc`) are `XROW`s ahead of the others, which
+`TIE_EXACT=1` keeps.
 
 ### Exact attention for long prompts
 

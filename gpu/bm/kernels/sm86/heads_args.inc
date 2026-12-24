@@ -210,6 +210,17 @@ p_h_gs:
 
 ; ... of up to 7 tokens: the eight-lane GEMV (a prompt's GEMMs work 32 tokens at a time)
 ; (p_h_gv: of 64 k values, any k from 2 on)
+; exact_gemvr.inc's Q8_0 rows: whole 32-blocks; p_gr_few: fewer than eight tokens
+p_gr_few:
+    cmp dword [rdi+OPA_ROWS],1
+    ja p_h_gv
+p_gr:
+    xor eax,eax
+    cmp dword [rdi+OPA_M1],0
+    jne .r
+    test dword [rdi+OPA_K],31
+    setz al
+.r: ret
 p_h_gv64:
     xor eax,eax
     cmp dword [rdi+OPA_ROWS],8

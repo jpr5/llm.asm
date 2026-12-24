@@ -16,7 +16,8 @@ K = None
 def kern():
     global K
     if K is None:
-        K = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n')
+        K = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_cv.inc"\n%include "exact_cv5.inc"\n'
+                          '%include "exact_moe.inc"\n%include "exact_gemvg.inc"\n%include "exact_gemvr.inc"\n')
     return K
 
 
@@ -169,12 +170,15 @@ def t_gemv(rng):
             y0 = (rng.standard_normal(M)).astype(np.float32)
             Y = mem.put(y0) if add else mem.zeros(4 * M, 0xA5)
             p = (xemu.Params().q(0x160, Y).q(0x168, W).q(0x170, Xq).q(0x178, Xs).q(0x180, Xu)
-                 .d(0x188, M).d(0x18c, K_).d(0x190, dev.shape[1]).d(0x194, add).d(0x198, ldb))
-            rows = 4 if typ == "q80" else 16          # one warp a row; eight lanes a row
-            k.launch(kname, ((M + rows - 1) // rows, 1, 1), 128, p.bytes(), mem)
-            got = mem.get(Y, np.float32, M)
+                 .d(0x188, M).d(0x18c, K_).d(0x190, dev.shape[1]).d(0x194, add).d(0x198, ldb).d(0x19c, M).d(0x1a8, 1))
             w = (y0 + want).astype(np.float32) if add else want
-            ok &= xtest.report("gemv %s K=%d M=%d%s" % (typ, K_, M, " add" if add else ""), got, w)
+            # (k_x_mv_*: one warp a row, eight lanes a row; k_x_gr_*: exact_gemvr.inc's, four rows a warp in turn)
+            for kn, rows in [(kname, 4 if typ == "q80" else 16)] + [("k_x_gr_" + typ, 16)]:
+                if add:
+                    Y = mem.put(y0)
+                p.q(0x160, Y)
+                k.launch(kn, ((M + rows - 1) // rows, 1, 1), 128, p.bytes(), mem)
+                ok &= xtest.report("%s K=%d M=%d%s" % (kn, K_, M, " add" if add else ""), mem.get(Y, np.float32, M), w)
     return ok
 
 

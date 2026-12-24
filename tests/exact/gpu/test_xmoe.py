@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.join(xtest.ROOT, "scripts"))
 import gguf_to_asmbin as g2a  # noqa: E402
 
 SRC = ('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_cv.inc"\n%include "exact_cv5.inc"\n'
-       '%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_q35.inc"\n')
+       '%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_gemvr.inc"\n%include "exact_q35.inc"\n')
 
 
 def quant_rows(L, X):
@@ -125,9 +125,12 @@ def t_gemv(K, L, rng):
         p = (xemu.Params().q(0x160, Y).q(0x168, W).q(0x170, Xq).q(0x178, Xs).q(0x180, Xu).d(0x188, M)
              .d(0x18c, Kd).d(0x190, rs).d(0x194, add).d(0x198, c.ldb).d(0x19c, M).q(0x1a0, R).d(0x1a8, used)
              .d(0x1ac, M * rs).d(0x1b0, xmode).d(0x1b4, int(E > 1)))
-        K.launch("k_x_gv_%skg" % typ, ((M + 15) // 16, used, B), 128, p.bytes(), mem)
-        ok &= xtest.report("gemv %s M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d" % (typ, M, Kd, B, E, used, xmode, add),
-                           mem.get(Y, np.float32, B * used * M), want)
+        for kn in ["k_x_gv_%skg" % typ] + (["k_x_gr_q4kg"] if typ == "q4" else []):
+            Y = mem.put(c.y0)
+            p.q(0x160, Y)
+            K.launch(kn, ((M + 15) // 16, used, B), 128, p.bytes(), mem)
+            ok &= xtest.report("%s M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d" % (kn, M, Kd, B, E, used, xmode, add),
+                               mem.get(Y, np.float32, B * used * M), want)
     return ok
 
 
@@ -144,9 +147,10 @@ def t_pair(K, L, rng):
         p = (xemu.Params().q(0x160, Y).q(0x168, W).q(0x170, Xq).q(0x178, Xs).q(0x180, Xu).d(0x188, 2 * M)
              .d(0x18c, Kd).d(0x190, rs).d(0x194, 0).d(0x198, c.ldb).d(0x19c, 2 * M).q(0x1a0, R).d(0x1a8, used)
              .d(0x1ac, M * rs).d(0x1b0, 0).d(0x1b4, 1).d(0x1b8, M).q(0x1c0, V))
-        K.launch("k_x_gv_q4kg", ((2 * M + 15) // 16, used, B), 128, p.bytes(), mem)
-        ok &= xtest.report("gate|up M=%d K=%d B=%d E=%d used=%d" % (M, Kd, B, E, used), mem.get(Y, np.float32, B * used * 2 * M),
-                           np.concatenate([c.want(0), d.want(0)], 1).ravel())
+        for kn in ("k_x_gv_q4kg", "k_x_gr_q4kg"):
+            K.launch(kn, ((2 * M + 15) // 16, used, B), 128, p.bytes(), mem)
+            ok &= xtest.report("%s gate|up M=%d K=%d B=%d E=%d used=%d" % (kn, M, Kd, B, E, used), mem.get(Y, np.float32, B * used * 2 * M),
+                               np.concatenate([c.want(0), d.want(0)], 1).ravel())
     return ok
 
 

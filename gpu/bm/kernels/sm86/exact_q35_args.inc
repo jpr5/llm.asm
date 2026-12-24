@@ -615,6 +615,8 @@ x35_glu_bank:
 X35_GLU a_x35_glu1, k_x_mv_q4k, 72, 0, 4
 X35_GLU a_x35_glub, k_x_mm_q4k, 216, 1, 0
 X35_GLU a_x35_glu1q8, k_x_mv_q80, 48, 0, 2
+X35_GLU a_x35_glu1r, k_x_gr_q4k, 96, 0, 4
+X35_GLU a_x35_glu1q8r, k_x_gr_q80, 88, 0, 4
 X35_GLU a_x35_glubq8, k_x_mm_q80, 200, 1, 0
 
 ; the last launch of either: k_x_swiglu (the writers' frame)

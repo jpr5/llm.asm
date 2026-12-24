@@ -668,13 +668,15 @@ func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (boo
 	if err := os.WriteFile(conf, []byte(text), 0o600); err != nil {
 		return false, err
 	}
-	proved, open := "A genuine AMD confidential VM runs this engine, this server and this model, and gave this answer.",
-		"whoever has root in the VM can fake it, and that is "+printable(c.Admins(s))+"."
-	const noTLS = "nothing is secret on the way.  There is no TLS, so others between you and it can read the chat, but not change an answer that you check"
+	proved, open := "A genuine AMD confidential VM signed this answer, and says that it runs this engine, this server and this model.",
+		"whoever has root in a VM can make it say so.  In yours that is "+printable(c.Admins(s))+".  "+
+			"And nothing here shows that the VM is yours: somebody on the network between you and it, with a confidential VM of their own, could have answered in its place, and would have your token."
+	const noTLS = "nothing is secret on the way.  There is no TLS, so others between you and it can read the chat and the token, and use the server with it.  They can't change an answer that you check"
+	const whose = ".  Nor does it show that the machine is yours: another one with the same image proves the same"
 	switch s.Kind {
 	case start.NoOS:
 		proved = "A genuine confidential VM runs this image, with nothing else in it, and this model, and gave this answer."
-		open = noTLS + "."
+		open = noTLS + whose + "."
 	case start.GPU:
 		proved = "AWS vouches that this machine started this image, with nothing else in it, and this model, and gave this answer."
 		open = "it is AWS's word and no chip maker's, nobody vouches for the GPU, and " + noTLS + "."

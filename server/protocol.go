@@ -83,6 +83,7 @@ const (
 	errNoMem     = 12
 	errSchema    = 14 // the grammar block's schema is refused; Msg says why
 	errNotFinite = 15 // a logit or a hidden vector is infinite or NaN; tokens may have come before it
+	errFailed    = 16 // the GPU could not compute it: no kernel for it, or no end; tokens may have come before it
 
 	// Grammar kinds of a GENERATE's grammar block, and the longest schema.
 	grammarJSONObject = 1

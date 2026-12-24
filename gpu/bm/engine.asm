@@ -158,10 +158,12 @@ extern cc_send, cc_back, cc_arm, cc_turn ; op runtime alone, whose calls these a
 %define BT_IMEND        64
 %define BT_PLE          72
 %define BT_PLE_SIZE     80
+%define BT_FAILED       88              ; a u32: not 0 when a graph could not be made or run
 %define BH_NRELOC       32
 %define BH_BASE         40
 %define BH_SIZE         64
 
+%define TOK_FAILED      -2              ; g_tok: there is none (graph_failed)
 %define ES_STACK        (16 << 20)      ; the engine's own stack
 %define MAX_GEN         8192
 %define PM_EXACT        2               ; ops_mode (gpu/bm/runtime/ops/ops.inc)
@@ -1115,11 +1117,13 @@ gen_begin:
     mov [rel g_max],rax
     call plat_clock_ns
     mov r14,rax
-    mov rax,[rel g_ops+LO_RESET]
-    call call_es
+    call cache_reset
     mov rdi,[rel g_ids]
     mov rsi,[rel g_n]
     call run_ids                        ; (cancelled: engine_step ends it)
+    call graph_failed
+    mov eax,TOK_FAILED
+    jnz .tok
     mov rax,[rel g_ops+LO_HEAD]
     call call_es
     cmp byte [rel g_sample],0
@@ -1166,6 +1170,8 @@ engine_step:
     mov r13d,[rel g_tok]
     cmp r13d,-1                         ; the logits were not finite: no token
     je .not_finite
+    cmp r13d,TOK_FAILED
+    je .failed
     mov r12d,GS_STOP
     mov rax,[rel g_fe]
     mov rcx,[rax+FE_DATA]
@@ -1211,6 +1217,15 @@ engine_step:
     mov edi,r13d
     mov rax,[rel g_ops+LO_STEP]
     call call_es
+    push rax
+    push rax
+    call graph_failed
+    pop rax
+    pop rax
+    jz .drawn
+    mov eax,TOK_FAILED
+    jmp .step_tok
+.drawn:
     cmp byte [rel g_sample],0
     je .step_tok
     call sample_tok
@@ -1225,6 +1240,11 @@ engine_step:
     mov r12d,GS_CANCELLED
     call .end
     mov dword [rbx+GR_STATUS],GEN_NOT_FINITE
+    jmp .idle
+.failed:
+    mov r12d,GS_CANCELLED
+    call .end
+    mov dword [rbx+GR_STATUS],GEN_FAILED
     jmp .idle
 .finish:
     call .end
@@ -1251,13 +1271,35 @@ engine_step:
     pop rbx
     jmp frame_step
 
+; cache_reset(): an empty cache, for a prompt
+cache_reset:
+    mov byte [rel g_lost],0
+    mov rax,[rel g_ops+LO_RESET]
+    jmp call_es
+
+; graph_failed() -> ZF clear when a graph could not be made or run, or the
+; logits not be read, since cache_reset: whatever stands where the token and
+; the logits go is no result (upstream's engine does not say it of its graphs)
+graph_failed:
+    cmp byte [rel g_lost],0
+    jne .r
+    mov rax,[rel g_bt]
+    mov rax,[rax+BT_FAILED]
+    test rax,rax
+    jz .r
+    add rax,[rel g_blob]
+    cmp dword [rax],0
+.r: ret
+
 ; sample_tok() -> eax: the next token drawn from the logits of the last
 ; position, copied out of VRAM, with TIE's CPU engine's sampler and this
 ; request's temperature, top-p and generator state; -1 when a logit is not
-; finite, as the kernels' argmax says it (docs/EXACT.md)
+; finite, as the kernels' argmax says it (docs/EXACT.md); TOK_FAILED
 sample_tok:
     sub rsp,8
     call fetch_logits
+    call graph_failed
+    jnz .lost
     mov rdi,[rel g_lhost]
     mov rsi,[rel g_probs]
     mov rdx,[rel g_fe]                  ; over the ids the engine can generate
@@ -1274,6 +1316,10 @@ sample_tok:
     ret
 .bad:
     mov eax,-1
+    add rsp,8
+    ret
+.lost:
+    mov eax,TOK_FAILED
     add rsp,8
     ret
 
@@ -1355,7 +1401,7 @@ blob120:        incbin BLOB120_FILE
 align 8
 %macro BT_OPS 1                         ; (BT_* order)
     dq %1_TEXT_END, %1_LOGITS, %1_VOCAB, %1_TEMP, %1_SMS
-    dq %1_PROBE, %1_MODE, %1_DUMP, %1_IMEND, %1_PLE, %1_PLE_SIZE
+    dq %1_PROBE, %1_MODE, %1_DUMP, %1_IMEND, %1_PLE, %1_PLE_SIZE, %1_FAILED
 %endmacro
 bt_ops:         BT_OPS BLOB
 %ifdef BLOB70_FILE
@@ -1364,7 +1410,7 @@ bt_ops120:      BT_OPS BLOB120
 %endif
 %ifdef BLOB2_FILE
 bt_q35:         dq BLOB2_TEXT_END, BLOB2_LOGITS, BLOB2_VOCAB, BLOB2_TEMP, BLOB2_SMS
-                dq 0, 0, 0, 0, 0, 0
+                dq 0, 0, 0, 0, 0, 0, 0
 %endif
 
 section .bss
@@ -1394,6 +1440,7 @@ g_probs:        resq 1
 g_rng:          resq 1
 g_temp:         resd 1
 g_topp:         resd 1
+g_lost:         resq 1                  ; 1: the logits did not come out of VRAM (fetch_logits)
 g_bt:           resq 1                  ; the loaded blob's offsets (BT_*)
 g_blob_mem:     resq 1                  ; the model engine's allocation
 g_tok:          resd 1

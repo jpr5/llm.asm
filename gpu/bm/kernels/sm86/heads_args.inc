@@ -110,6 +110,13 @@ p_h_att_b:
     xor eax,eax
 .r: ret
 
+p_h_att_o:                              ; any number of heads, at most 72 chunks (k_x_attn_o_h64)
+    call p_h_att
+    cmp dword [rdi+ATA_KVSTRIDE],72 * 512 * HD_W * 4
+    jbe .r
+    xor eax,eax
+.r: ret
+
 p_h_att_bw:                             ; the same with a window or sinks: groups of 8 too
     call p_h_att
     test eax,eax

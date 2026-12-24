@@ -17,11 +17,12 @@ x_forms:
     mov eax,FMT_Q8E
     ret
 
-extern fam_alloc, g_max_seq
+extern fam_alloc, zero_dev, g_max_seq
 section .data
 align 8
 x_kept:         dq 0                    ; k_x_attn_bk's memory, and its bytes for a SM
 x_kept_sm:      dd 0
+x_kept_z:       db 0                    ; its words are zeros
 section .text
 ; pack_forms_alloc(edi = family, rsi = max K) -> rax 0 | -1: the GGUF-block
 ; IMMA GEMMs' forms (upstream qwen35's sizes) and their stream-K tiles
@@ -127,7 +128,7 @@ pack_forms_alloc:
     mov [rel x_kept_sm],ecx
     imul rcx,rax
     jz .none
-    lea rdi,[rcx+4096]                  ; (XB_CHECK's marks)
+    lea rdi,[rcx+4096]                  ; a word a place
     xor esi,esi
     call fam_alloc
     mov [rel x_kept],rax
@@ -391,17 +392,57 @@ x_att_groups:
     pop rcx
     ret
 
-a_x_attn_bk:                            ; the same, its chunks' outputs kept in x_kept
+a_x_attn_o:                             ; 32 tokens of a query head a CTA, a warp 4 of them
+    call a_x_attn
+    mov eax,[rsi+OPA_ROWS]
+    mov [rdi+0x19c],eax
+    add eax,31
+    shr eax,5
+    mov r8d,eax
+    mov dword [rcx+18*4],(256 << 16) | X_QMD_VERSION
+    push rdx
+    mov eax,65535
+    xor edx,edx
+    div dword [rdi+0x198]
+    inc eax                             ; ceil(65536 / group)
+    pop rdx
+    mov [rdi+0x1b4],eax
+    mov eax,[rsi+ATA_NH]
+    GRID eax,r8w,1
+    jmp x_keep
+a_x_attn_bk:                            ; a_x_attn_b, its chunks' outputs kept in x_kept
     call a_x_attn_b
-x_keep:
+x_keep:                                 ; the memory, and after it a word a place: 0 before the first launch
     mov rax,[rel x_kept]
+    test rax,rax
+    jz .none
     mov [rdi+0x1d0],rax
-    neg rax                             ; CF: there is some
-    mov eax,[rel x_kept_sm]
-    mov [rdi+0x1d8],eax
-    sbb eax,eax
-    and eax,[rel ops_ctx+OC_SMS]
-    mov [rdi+0x1dc],eax
+    mov r8d,[rel x_kept_sm]
+    mov [rdi+0x1d8],r8d
+    mov r9d,[rel ops_ctx+OC_SMS]
+    mov [rdi+0x1dc],r9d
+    cmp byte [rel x_kept_z],0
+    jne .r
+    mov byte [rel x_kept_z],1
+    push rdi
+    push rsi
+    push rdx
+    push rcx
+    sub rsp,8
+    imul r8,r9
+    lea rdi,[rax+r8]
+    mov edx,4096
+    call zero_dev
+    add rsp,8
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+.r: ret
+.none:                                  ; two passes
+    mov [rdi+0x1d0],rax
+    mov dword [rdi+0x1d8],0
+    mov dword [rdi+0x1dc],0
     ret
 a_x_attn_b:                             ; 8 tokens a CTA, a warp a token
     call a_x_attn
@@ -641,6 +682,12 @@ x_group48:
     ret
 .y: mov eax,1
 .r: ret
+
+p_x_att_o:                              ; p_x_att, at most 80 chunks: an output row holds the records of
+    cmp dword [rdi+ATA_KVSTRIDE],80 * 512 * 512 ; 16 past the shared 64 (k_x_attn_o)
+    jbe p_x_att
+    xor eax,eax
+    ret
 
 p_x_att_b:                              ; p_x_att, a group of 4 or 8, at most 65,536
     call x_group48                      ; positions (the kernel's chunk records)

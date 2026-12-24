@@ -48,8 +48,8 @@ start for the small model, and the repository's SASS emulator computes the
 bytes, with the prompt's scores compared with the CPU engine's.
 
 A tape holds the kernels' bytes.  When a kernel changes, `make test-spark-steps`
-stops and names it; `python3 gpu/spark/tape.py qwen3` (or `qwen35`, `qwen3-new`,
-`qwen35-new`: with the kernels under test) makes the
+stops and names it; `python3 gpu/spark/tape.py qwen3` (or `qwen35`, or
+`qwen3-new`: with the kernels under test) makes the
 tape again (x86-64 Linux with NASM, half an hour or more).  The new bytes are
 proven on a Spark when step 3 has run there once more:
 `python3 gpu/arm64/gen.py --check` says which are not.

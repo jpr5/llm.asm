@@ -3,20 +3,22 @@
 small model in exact mode, launch by launch, with the right bytes after each.
 steps.py plays one on a DGX Spark.
 
-    python3 gpu/spark/tape.py [--cpu ENGINE] qwen3|qwen35|qwen3-new|qwen35-new     (half an hour)
+    python3 gpu/spark/tape.py [--cpu ENGINE] qwen3|qwen35|qwen3-new     (half an hour)
     python3 gpu/spark/tape.py --check      are the tapes' kernels today's?
 
 The model is made here: Qwen3's (Qwen3.5's) graph in a Q4_K_M file's types,
 with weights that pack well: each type's blocks are 64 random ones in random
-order.  -new: with the kernels under test (new120_rows.inc), and qwen3-new is a
-wider model, whose rows take those through all their loops.  The Blackwell build of the x86-64
+order; Qwen3's is wide enough to take the matrices' kernels through all their loops.
+qwen3-new: with the kernels under test (new120_rows.inc: attention that reads a prompt's
+keys once), and a last prompt longer than one of its chunks, for a small model of one
+layer.  The Blackwell build of the x86-64
 engine (scripts/gpu/ops_sm120.sh) and the sm_86 one (ops.sh) run it against
 the tracing driver (scripts/gpu/trace), which records what they would start:
 the same launches, with the same arguments, or this stops.  The sm_86 kernels
 then run on the repository's emulator (scripts/gpu/xemu), whose arithmetic is
 IEEE's, and what they write is what the Spark's GPU has to write: the kernels'
 source is one.  --cpu: the scores are compared with the CPU engine's too
-(build/asm-llm, or build/asm-llm-qwen35 for qwen35 and qwen35-new).
+(build/asm-llm, or build/asm-llm-qwen35 for qwen35).
 
 A tape, after xz (little-endian; every record starts on 8 bytes):
   "TIETAPE1", records, the memory's address and size, launches, 0, 0, 0  8 x 8
@@ -110,7 +112,8 @@ def model(name, path, other=()):
                                        "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight")}
         types.update({"token_embd.weight": g.T_Q6_K, "blk.0.attn_v.weight": g.T_Q6_K, "blk.0.ffn_down.weight": g.T_Q6_K})
         types.update(other)                     # (of the parts that fit a name, the last counts)
-        blob, _ = g.build(Coarse(3), tpl, shape=(512, 1280, 2, 4, 1, 128) if name == "qwen3-new" else (256, 256, 2, 4, 1, 128), mtypes=types)
+        shape = {"qwen3-long": (256, 256, 1, 4, 1, 128)}.get(name, (512, 1280, 2, 4, 1, 128))
+        blob, _ = g.build(Coarse(3), tpl, shape=shape, mtypes=types)
     else:
         blob = fam.build_q35(Coarse(3))
     g.MAKE.update(keep[0])
@@ -388,10 +391,10 @@ def main():
     if sys.argv[1:] == ["--check"]:
         return check()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("name", choices=("qwen3", "qwen35", "qwen3-new", "qwen35-new"))
+    ap.add_argument("name", choices=("qwen3", "qwen35", "qwen3-new"))
     ap.add_argument("--cpu", type=os.path.abspath)
     ap.add_argument("--out", default=os.path.join(HERE, "tapes"))
-    ap.add_argument("--prompts", default="1,33")
+    ap.add_argument("--prompts", help="1,33; and for qwen3-new 520")
     a = ap.parse_args()
     work = tempfile.mkdtemp(prefix="tape-")
     atexit.register(shutil.rmtree, work, True)
@@ -401,11 +404,13 @@ def main():
         if not os.path.exists(os.path.join(ROOT, "build", "gpu", {"86": "ops", "120": "ops_sm120"}[v], "tieops")):
             subprocess.run(["sh", os.path.join(ROOT, "scripts", "gpu", build)], check=True, stdout=subprocess.DEVNULL)
         subprocess.run(["sh", os.path.join(ROOT, "scripts", "gpu", "trace", link), "ops", engine[v]], check=True,
-                       env=dict(os.environ, TRACE_DATA="1"), stdout=subprocess.DEVNULL)
+                       env=dict(os.environ, TRACE_DATA="1", TRACE_SMS="80" if v == "86" else "48"), stdout=subprocess.DEVNULL)
     file = os.path.join(work, a.name + ".gguf")
     print("%s: a file of %d bytes" % (a.name, model(a.name, file)))
     tape, bad = Tape(), 0
-    for n in map(int, a.prompts.split(",")):
+    for n in map(int, (a.prompts or ("1,33,520" if a.name == "qwen3-new" else "1,33")).split(",")):
+        if n > 512 and a.name == "qwen3-new":
+            print("a smaller file, of %d bytes" % model("qwen3-long", file))
         ids = [(i * 79 + 13) % 1000 for i in range(n)]
         print("a prompt of %d, then a token" % n)
         t = {v: traced(engine[v], file, work, ids, 2, new=a.name.endswith("-new")) for v in engine}

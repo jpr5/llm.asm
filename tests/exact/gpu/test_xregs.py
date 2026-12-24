@@ -15,7 +15,7 @@ import sys
 import xtest
 import xemu
 
-SRC = '%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_attnb.inc"\n%include "exact_cv.inc"\n%include "exact_tail.inc"\n' \
+SRC = '%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_attnb.inc"\n%include "exact_attnp.inc"\n%include "exact_cv.inc"\n%include "exact_tail.inc"\n' \
       '%include "exact_cv5.inc"\n%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_q35.inc"\n%include "exact_attn35b.inc"\n%include "exact_q4.inc"\n' \
       '%include "exact_rope.inc"\n%include "exact_heads.inc"\n%include "heads_fast.inc"\n%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gemvr.inc"\n%include "exact_gptoss.inc"\n%include "exact_gemms.inc"\n' \
       '%include "gemma_kernels.inc"\n%include "gemma_attn.inc"\n%include "gemma_attnb.inc"\n%include "gemma_fast.inc"\n%include "gemma_moe.inc"\n%include "muse_kernels.inc"\n' \
@@ -28,7 +28,7 @@ def main():
     d = os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm86")
     for line in open(os.path.join(d, "exact_rows.inc")).readlines() + open(os.path.join(d, "exact_q35_rows.inc")).readlines() \
             + open(os.path.join(d, "exact_q4_rows.inc")).readlines() \
-            + sum((open(os.path.join(d, x)).readlines() for x in ("heads_rows.inc", "gemma_rows.inc", "gptoss_rows.inc", "newx_rows.inc", "nemotron_rows.inc", "mamba_rows.inc", "nmoe_rows.inc", "muse_rows.inc")), []):
+            + sum((open(os.path.join(d, x)).readlines() for x in ("heads_rows.inc", "gemma_rows.inc", "gptoss_rows.inc", "newx_rows.inc", "new120_rows.inc", "nemotron_rows.inc", "mamba_rows.inc", "nmoe_rows.inc", "muse_rows.inc")), []):
         if re.match(r"\s*[XBEMT]?ROWF?\s", line):
             f = [x.strip() for x in line.split(";")[0].split(None, 1)[1].split(",")]
             if f[10].startswith(("k_x_", "k_h_", "k_g_")):

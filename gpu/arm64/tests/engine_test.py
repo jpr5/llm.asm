@@ -249,7 +249,7 @@ def tracer(a, work, data):
     if not os.path.exists(os.path.join(ROOT, "build", "gpu", "ops_sm120", "tieops")):
         subprocess.run(["sh", os.path.join(ROOT, "scripts", "gpu", "ops_sm120.sh")], check=True, stdout=subprocess.DEVNULL)
     subprocess.run(["sh", os.path.join(ROOT, "scripts", "gpu", "trace", "link120.sh"), "ops", exe], check=True,
-                   env=dict(os.environ, **{"TRACE_DATA": "1"} if data else {}), stdout=subprocess.DEVNULL)
+                   env=dict(os.environ, TRACE_SMS="48", **{"TRACE_DATA": "1"} if data else {}), stdout=subprocess.DEVNULL)
     return exe
 
 
@@ -263,7 +263,7 @@ def one(name, program, image, trace, file, n, steps, context, work, kind, new=Fa
     gpu = Gpu(image)
     rc, out, _ = engine(program, gpu, file, ids, steps, context, work, more=("-", "11") if new else ())
     here = {kernel_names()[l["at"]] for l in gpu.list}
-    if rc == 0 and new != any(k.startswith(("k_x_gr_", "k_x_gs_")) for k in here):
+    if rc == 0 and ("k_x_attn_p" in here) != (new and any(k == "k_x_attn_p" for k in (t.kernel(x[1])[3] for x in t.steps if x[0] == "L"))):
         return check("%s, %d tokens read: %s kernels under test" % (name, n, "the" if new else "no"), False, sorted(here))
     r = same(t, gpu) if rc == 0 and not gpu.wrong else (gpu.wrong, out)
     ok = isinstance(r, tuple) and isinstance(r[0], int)
@@ -354,8 +354,53 @@ def launches(a, work):
             wrong = Gpu(image)
             rc, out, _ = engine(program, wrong, file, [5, bad], 1, 512, work)
             check("%s: a prompt with the id %d is refused" % (name, bad), rc == 1 and "each one of the model's" in out and "answer 1" not in out, (rc, out[-500:]))
+        # with a clock on every launch, 500 that do next to nothing go first: what they read and write is computed
+        # for some of them (the model's memory refuses an address that nothing is mapped at, as the GPU does)
+        small, gpu = Copies(), Gpu(image)
+        gpu.work = small.work
+        rc, out, _ = engine(program, gpu, file, [5], 1, 4096, work, more=("-", "3", os.path.join(work, "profile")))
+        check("%s: the clocked run's first launches copy 256 numbers, and nothing else is touched" % name,
+              rc == 0 and not gpu.wrong and small.seen == 500 and small.right == 3, (rc, gpu.wrong, small.seen, small.right, out[-500:]))
         if clean:
             check("%s: the second prompt finds its recurrent states zero" % name, clean.found == [True] * 8, clean.found)
+
+
+class Copies:
+    """nv_floor's launches: the first, the second and the last on the SASS emulator"""
+
+    def __init__(self):
+        import xemu
+        import xtest
+
+        class Mem(xemu.Memory):                         # the model's, which refuses an address that nothing is mapped at
+            def __init__(self, m):
+                self.m = m
+
+            def read(self, va, n):
+                return bytes(self.m.rd(va, n))
+
+            def write(self, va, data):
+                self.m.wr(va, data)
+        self.memory = Mem
+        self.names, self.seen, self.right = kernel_names(), 0, 0
+        self.k = xtest.kernels('%include "exact_kernels.inc"\n%include "exact_tail.inc"\n')
+
+    def work(self, m, l):
+        name = self.names[l["at"]]
+        if name not in ("k_x_last", "k_x_copy") or self.seen == 500:
+            return
+        self.seen += 1
+        if self.seen not in (1, 2, 500):
+            return
+
+        to, at = struct.unpack_from("<QQ", l["const"], 0x160)
+        want = struct.pack("<256f", *(self.seen + i / 4 for i in range(256)))
+        m.wr(at, want)
+        try:
+            self.k.launch(name, l["grid"], l["block"][0], bytes(l["const"][0x160:0x300]), self.memory(m), shmem=0x400, audit=False)
+        except RuntimeError as e:
+            raise Wrong("launch %d: %s" % (m.launches, e))
+        self.right += bytes(m.rd(to, 1024)) == want
 
 
 class Recurrent:
@@ -400,9 +445,15 @@ def emulator():
     seg = [struct.unpack_from("<IIQQQQQQ", elf, off + i * size) for i in range(num)]
     images = {}
 
-    class Mem:
+    class Mem(xemu.Memory):                         # the model's, which refuses an address that nothing is mapped at
         def __init__(self, m):
-            self.read, self.write = m.rd, m.wr
+            self.m = m
+
+        def read(self, va, n):
+            return bytes(self.m.rd(va, n))
+
+        def write(self, va, data):
+            self.m.wr(va, data)
 
     def work(m, l):
         name = l["name"] = name_at[l["at"]]

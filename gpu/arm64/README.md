@@ -34,9 +34,8 @@ staging buffer and the copy engine; they are not written.
 
 It asks for memory in pages of 2 MiB that the GPU's L2 cache holds.  HOW says
 otherwise (`HOW_*` in `gpu/spark/spark.inc`): 0 is pages of 64 KiB, not in that
-cache.  8 more, so 11, takes the kernels under test: exact GEMVs that read a row in
-one piece and prompt GEMMs through shared memory (`new120_rows.inc`), which no
-Blackwell card has run.  Why the cache does no harm: [gpu/spark](../spark/README.md#memory).
+cache.  8 more, so 11, takes the kernels under test: for Qwen3 a prompt attention that
+reads the keys once (`new120_rows.inc`).  No Blackwell card has run it.  Why the cache does no harm: [gpu/spark](../spark/README.md#memory).
 PROFILE is a file that gets every launch's kernel, grid and time, by the GPU's own
 clock, and each run's submission and end by the CPU's; `gpu/spark/pace.py` makes a
 table of it.  Without PROFILE no launch differs from the x86-64 engine's.

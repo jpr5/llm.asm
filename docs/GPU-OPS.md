@@ -999,8 +999,10 @@ differs from sm86:
   another width takes the norm and the quantizer as two launches.
 - Exact kernels start with an L1 invalidate (`X_ENTRY`).
 - `k_x_gr_*` and `k_x_gs_*` ([below](#exact-gemvs-that-read-a-row-in-one-piece)) serve
-  the dense Qwen3 and Qwen3.5 rows here too, under test (`new120_rows.inc`): no
-  Blackwell card has run them.  `audit_exact.py --int-lat 5` checks their timing
+  the dense Qwen3 and Qwen3.5 rows here too (`new120_rows.inc`): on a DGX Spark, whose GPU
+  has run them, and elsewhere only under test.  `k_x_attn_p`, the prompt attention that
+  reads the keys once ([below](#exact-attention-for-long-prompts)), is under test everywhere.
+  `audit_exact.py --int-lat 5` checks their timing
   against SM120's longer integer latency.
 - The doorbell page is class C661's, mapped through BAR1, as NVIDIA's own
   clients map it from Hopper on. `scripts/gpu/nvrm_sm120.py` changes the build
@@ -2870,6 +2872,12 @@ which thread holds what:
   its first token's first position to its last token's last, and each token
   takes the positions of its own window from them. Its tiles take turns in two
   places, the next one's rows on the way while the warps read this one.
+- `k_x_attn_p` (`exact_attnp.inc`) is `k_x_attn_b` for prompts of more than one chunk,
+  under test: no card has run it. It reads the keys once. Each chunk's outputs, `M_c` and
+  `S_c` go to GPU memory (`OC_XATT`, up to 256 MiB, taken only with the kernels under
+  test), and the merge comes after the last chunk. Its tiles take turns as
+  `k_x_attn_bw_h64`'s do, and the first tile of the values, and of the next chunk's keys, is
+  on its way as well before the warps need it. It takes a context that is a multiple of 32.
 - One token (`k_x_attn_c`, `k_x_attn35_c`, then `k_x_attn_m`,
   `k_x_attn35_m`): a CTA a chunk of 512 positions, then a launch that merges
   the chunks in order. Their outputs lie in `FMT_Q8E`'s int8 rows, which

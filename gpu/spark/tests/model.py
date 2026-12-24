@@ -615,7 +615,7 @@ class Player:
                                       "block": (q[18] >> 16, q[19] & 0xFFFF, q[19] >> 16)})
         if other:
             raise Wrong("; ".join(other[n] for n in sorted(other)) + ".  A kernel has changed since the tape was made (or was cut).  To make it again: "
-                        "python3 gpu/spark/tape.py qwen3, qwen35, qwen3-new or qwen35-new (x86-64 Linux, half an hour or more).  What a chip ran right with the old bytes "
+                        "python3 gpu/spark/tape.py qwen3, qwen35 or qwen3-new (x86-64 Linux, half an hour or more).  What a chip ran right with the old bytes "
                         "proves nothing for the new ones: python3 gpu/arm64/gen.py --check says what gpu/chips.tsv still proves")
         for pc, c in code.items():
             self.kernels.append({"code": c, "now": self.now, "run": self.run})

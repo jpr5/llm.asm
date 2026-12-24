@@ -724,7 +724,11 @@ a_last_row:
     add eax,255
     shr eax,8
     GRID eax,1,1
-    ret
+    cmp dword [rdx+OC_FAM],FAM_QWEN35   ; its state block holds the dense kernels' (B at +16)
+    jne .r
+    mov ecx,0x170
+    jmp q3_state
+.r: ret
 
 ; ---------------------------------------------------------------------------
 ; Shapes: (rdi = QMD in the chain, rsi = OPA, edx = B, rcx = OPS context),

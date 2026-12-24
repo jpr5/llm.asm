@@ -38,7 +38,7 @@ QWEN4 = ("a_x4_", "q4_")                # the writers of Qwen4's rows (exact_q4_
 PROGRAMS = ["qwen3", "qwen35"]
 CHIP_FAMILIES = ["qwen3", "qwen35"]        # the bits of chips.s
 PM_EXACT, PM_XTEST, ROW = 2, 4, 96
-UNDER_TEST = ("k_x_gr_", "k_x_gs_")       # kernels whose rows are taken along though they are only under test (new120_rows.inc)
+UNDER_TEST = ("k_x_attn_p",)       # kernels whose rows are taken along though they are only under test (new120_rows.inc)
 
 
 def ops_inc():
@@ -124,6 +124,8 @@ def pack():
         f = struct.unpack_from("<6IQ4IQQQ6I", table, r)
         mode, fam = f[4], f[17]
         kernel, args, shape, pred = (rel.get(r + k) for k in (24, 48, 56, 64))
+        if (pred or "").endswith("_n"):     # for the GPUs that have run the kernel (x_new, exact_moe_args.inc): a Spark's has
+            pred = pred[:-2]
         if not mode & PM_EXACT and not (mode & PM_XTEST and (kernel or "").startswith(UNDER_TEST)) or fam not in FAMILIES or fam == 2 and (args in EXPERTS or args and args.startswith(QWEN4) or kernel in ("k_x_attn_b", "k_x_attn_c")):
             continue
         if kernel not in kernels:

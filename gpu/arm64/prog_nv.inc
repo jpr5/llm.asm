@@ -1105,6 +1105,23 @@ buffers:
         str     x0, [x20, #OC_Q8E_XS]
         ALLOC   x21
         str     x0, [x20, #OC_Q8E_XSUM]
+        LDRG    x9, g_new                       // k_x_attn_p's chunks (new120_rows.inc): a row of the largest K
+        cbz     x9, 72f                         // values, and an eighth more, a token and chunk
+        LADR    x9, g_m
+        ldr     x9, [x9, #M_CTX]
+        str     w9, [x20, #OC_SEQ]
+        add     x9, x9, #511
+        lsr     x9, x9, #9
+        mul     x9, x9, x28
+        ldr     x10, =XATT_MOST
+        cmp     x9, x10
+        csel    x9, x9, x10, ls
+        str     w9, [x20, #OC_XATT_N]
+        mov     x10, #XATT_SLOT
+        mul     x21, x9, x10
+        ALLOC   x21
+        str     x0, [x20, #OC_XATT]
+72:
         ALLOC   #STATE_BYTES
         str     x0, [x20, #OC_STATE]
         add     x0, x0, #S_IDS

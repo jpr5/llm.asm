@@ -425,6 +425,18 @@ x_ran_here:
 x_newe:
     test dword [rel ops_mode],PM_NEW
     ret
+; x_new() on SM120: a DGX Spark's GPU, which has 48 SMs (gpu/arm64 runs it, not this engine: for
+; its traces)
+x_new:
+    test dword [rel ops_mode],PM_XTEST
+    jnz .r
+    push rax
+    xor eax,eax
+    cmp dword [rel ops_ctx+OC_SMS],48
+    sete al
+    test eax,eax
+    pop rax
+.r: ret
 %else
 x_newe:
     push rcx
@@ -469,6 +481,8 @@ x_new:
     pop rcx
     ret
 
+%endif
+
 ; P_NEW p, P_NEWE p: p_n, p_ne, the predicate p of a row for those GPUs
 %macro P_NEW 1
 %1_n:
@@ -484,16 +498,17 @@ x_new:
     xor eax,eax
     ret
 %endmacro
-P_NEWE p_xwv
-P_NEWE p_xgm
-P_NEWE p_xmg
-P_NEWE p_x4_mg_gr
 P_NEW p_x_mv
 P_NEW p_x_mm
 P_NEW p_x35_mv
 P_NEW p_x35_mm
 P_NEW p_x35_glu1
 P_NEW p_x35_glub
+%ifndef SASS_SM120
+P_NEWE p_xwv
+P_NEWE p_xgm
+P_NEWE p_xmg
+P_NEWE p_x4_mg_gr
 P_NEW p_gr_few
 P_NEW p_gr
 P_NEW p_h_gs

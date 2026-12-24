@@ -43,4 +43,7 @@ TROWF OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm
 TROWF OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_gm_attf_512, 0, k_g_attn_512, 128, 0x18000, 256, 1, a_gm_attnf, 0, 26, 0, PM_WINDOW
 ; the gate: a chunk's as the prompt GEMMs' form, else f32 in place
 TROW OP_GEGLU, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_Q8, PC_ANY, p_glu_rows, 0, k_g_geglu_q8, 40, 0x400, 256, 1, a_swiglu_q8b, s_gx_bpad, 0, 0
-TROW OP_GEGLU, WT_NONE, LA, ANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_in_place, 0, k_g_geglu, 24, 0x400, 256, 1, a_gm_geglu, 0, 0, 0
+; (a few tokens' rows of 128 k + 64 values, for k_x_gt_q80; in place, the gates stay LDY
+; apart, which no matrix reads: one token's alone)
+TROW OP_GEGLU, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_Q8E, PC_ANY, p_x_glu, 0, k_x_geglu, 56, 0x400, 256, 1, a_x_swiglu, 0, 0, 0
+TROW OP_GEGLU, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_in_place, 0, k_g_geglu, 24, 0x400, 256, 1, a_gm_geglu, 0, 0, 0

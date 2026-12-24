@@ -2874,8 +2874,9 @@ Checked without a GPU:
   engine's bytes.  A generated token's are the bytes of the contract's model (`ref_steps.py`).  One
   prompt goes on past the ring's end.
 - `make test-gpu-gemma-fast`: fast mode's logits of such a prompt and of a
-  generated token, near the CPU engine's.  The test allows 0.02 of the logits'
-  spread, or 8 times what the CPU's own fast mode is off.
+  generated token, near the exact ones.  The test allows 0.005 of the logits'
+  spread for a prompt and 0.03 for a generated token, or 8 times what the CPU's
+  own fast mode is off.
 - `make test-gpu-gemma-server`: behind the Go server, the engine's prompt ids are
   the CPU engine's and its launches are tieops'.  What it cannot serve is
   refused, and so are these models without `TIE_FAST=t`.  Files with the real models' shapes have a kernel for every

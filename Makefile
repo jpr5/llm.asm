@@ -3845,6 +3845,11 @@ test-gpu-iq4xs:
 # kernel cases through the runner and the PM4 encoder on fakeamd.o (whose
 # GPU runs nothing: the runner's own verdicts fail), replayed on the
 # emulator against the expected bytes (needs GNU ld for x86-64 as well).
+# test-gfx-hazards: the gfx11 and gfx10 kernels through LLVM's hazard
+# recognizer, which must add no wait (LLVM 20 or newer; LLVM_BIN= its folder).
+.PHONY: test-gfx-hazards
+test-gfx-hazards:
+	$(PYTHON) gpu/bm/kernels/gfx11/tests/hazards.py gfx11 gfx10
 .PHONY: test-gfx11-isa test-gfx11-kernels test-gfx11-programs
 test-gfx11-isa:
 	$(PYTHON) gpu/bm/kernels/gfx11/tests/isa_check.py

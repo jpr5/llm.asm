@@ -143,16 +143,20 @@ jobs:
           make test-gpu-contexts
 
   finite:
-    name: A damaged model file in fast mode (no GPU)
+    name: A damaged model file in fast mode, ${{ matrix.pack }} (no GPU)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        pack: [sm86, sm120, sm70]
     steps:
       - uses: actions/checkout@v7
       - name: Install toolchain
         run: |
           sudo sh scripts/ci/apt-update.sh
           sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy
-      - run: make test-gpu-finite
+      - run: make test-gpu-finite FINITE_OPTS=${{ matrix.pack }}
 
   confidential:
     name: The engine on a card in confidential mode (a model of the card, no GPU)

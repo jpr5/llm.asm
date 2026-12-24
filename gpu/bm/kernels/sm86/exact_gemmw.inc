@@ -488,7 +488,7 @@ align 256
     S_LOP3_I            R0, R40, 31, LOP3_AND, CTRL_ALU(1)     ; lane
     S_SHF_R_U32_I       R54, R40, 5, CTRL_ALU(1)               ; warp
     S_SHF_R_U32_I       248, R44, 6, CTRL_ALU(1)               ; the row's groups
-    S_LOP3_R            R62, R50, R51, LOP3_OR, CTRL_ALU(2)
+    S_LOP3_R            R62, R50, R51, LOP3_OR, CTRL_ALU(3)
     S_SHF_R_U32_I       R2, R0, 2, CTRL_ALU(1)                 ; g
     S_LOP3_I            R3, R0, 3, LOP3_AND, CTRL_ALU(1)       ; t
     S_LOP3_I            237, R54, 3, LOP3_AND, CTRL_ALU(1)     ; wm

@@ -804,7 +804,7 @@ k_x_tiles:
     %assign _d 1
     %rep 5
     S_LOP3_I            R9, R0, _d, LOP3_AND, CTRL_ALU(1)
-    S_SHFL_BFLY         R10, R48, _d, CTRL_WR(0, 4)
+    S_SHFL_BFLY         R10, R48, _d, CTRL_WR(0, 5)
     S_ISETP_U32_I       CMP_NE, P0, R9, 0, CTRL_YLD(13)
     S_NOP               CTRL_WAIT(1, 1)
     S_IADD3_R           R8, R8, R10, RZ, CTRL_ALU(1), PRED_P0
@@ -851,7 +851,7 @@ k_x_tiles:
     S_SEL_R             R10, R10, RZ, P1, CTRL_ALU(6)
     S_ISETP_U32_I       CMP_NE, P0, R10, 0, CTRL_YLD(13)
     S_STG_E             R12, 0, R11, CTRL_RD(1, 2), PRED_P0
-    S_IADD3_I           R9, R9, 32, RZ, CTRL_ALU(6)
+    S_IADD3_I           R9, R9, 32, RZ, CTRL_WAIT(2, 6)
     S_BRA               .fill, PRED_P2, CTRL_ALU(5)
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL

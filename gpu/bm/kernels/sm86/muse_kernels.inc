@@ -219,40 +219,20 @@ k_x_sgate:
     S_END_KERNEL
 
 ; ----------------------------------------------------------------------------
-; k_g_sgate: fast mode's gate, in place: x sigmoid(g). grid = (ceil(K / 256),
-; B), block 256, regs 24; c0[0x160] x rows, in and out  [0x168] g rows  [0x170]
-; u32 K  [0x174] u32 both rows' stride (floats)
+; k_g_sgate, k_g_sgate_q8: fast mode's gate, y = x sigmoid(g): in place, and a
+; chunk's as the output projection's FMT_Q8 rows. Gemma 4's kernels for its
+; gate (gemma_fast.inc) with another function; their banks
 ; ----------------------------------------------------------------------------
-align 256
-k_g_sgate:
-    S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
-    S_S2R               R1, SR_CTAID_X, CTRL_WR(0, 1)
-    S_MOV_C0            R4, 0x160, CTRL_ALU(1)
-    S_MOV_C0            R5, 0x164, CTRL_ALU(1)
-    S_MOV_C0            R6, 0x168, CTRL_ALU(1)
-    S_MOV_C0            R7, 0x16c, CTRL_ALU(1)
-    S_MOV_C0            R8, 0x170, CTRL_ALU(1)
-    S_MOV_C0            R9, 0x174, CTRL_ALU(1)
-    S_S2R               R3, SR_CTAID_Y, CTRL_WR(0, 2)
-    S_NOP               CTRL_ALU(3)
-    S_NOP               CTRL_WAIT(1, 2)
-    S_IMAD_I            R2, R1, 256, R0, CTRL_ALU(6)
-    S_ISETP_U32_R       CMP_GE, P0, R2, R8, CTRL_YLD(13)
-    S_EXIT              PRED_P0, CTRL_ALU(5)
-    S_IMAD_R            R2, R3, R9, R2, CTRL_ALU(6)
-    S_IMAD_WIDE_U32_I   R4, R2, 4, R4, CTRL_ALU(1)
-    S_IMAD_WIDE_U32_I   R6, R2, 4, R6, CTRL_ALU(6)
-    S_LDG_E             R10, R4, 0, CTRL_WR(1, 1)
-    S_LDG_E             R11, R6, 0, CTRL_WR(1, 2)
-    S_NOP               CTRL_ALU(1)
-    S_NOP               CTRL_WAIT(2, 2)
-    S_FMUL_I            R12, R11, (HF_LOG2E | 0x80000000), CTRL_ALU(6)
-    S_MUFU              MUFU_EX2, R12, R12, CTRL_WR(0, 2)
+; GF_SIG y, x, g, temp
+%macro GF_SIG 4
+    S_FMUL_I            %4, %3, (HF_LOG2E | 0x80000000), CTRL_ALU(6)
+    S_MUFU              MUFU_EX2, %4, %4, CTRL_WR(0, 2)
     S_NOP               CTRL_ALU(4)
-    S_FADD_I            R12, R12, 0x3f800000, CTRL_WAIT(1, 6)
-    S_MUFU              MUFU_RCP, R12, R12, CTRL_WR(0, 2)
+    S_FADD_I            %4, %4, 0x3f800000, CTRL_WAIT(1, 6)
+    S_MUFU              MUFU_RCP, %4, %4, CTRL_WR(0, 2)
     S_NOP               CTRL_ALU(1)
-    S_FMUL_R            R12, R10, R12, CTRL_WAIT(1, 6)
-    S_STG_E             R4, 0, R12, CTRL_ALU(1)
-    S_EXIT              PRED_PT, CTRL_ALU(5)
-    S_END_KERNEL
+    S_FMUL_R            %1, %2, %4, CTRL_WAIT(1, 6)
+%endmacro
+
+GF_GLU k_g_sgate, GF_SIG
+GF_GLUQ8 k_g_sgate_q8, GF_SIG, 1

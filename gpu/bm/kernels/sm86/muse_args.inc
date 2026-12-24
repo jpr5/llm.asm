@@ -60,4 +60,19 @@ a_x_sgate:                              ; k_x_geglu's bank; the gate's rows
     mov [rdi+0x198],eax
     ret
 
+p_mu_gate_q8:                           ; rows of M, one behind the other
+    mov eax,1
+    mov ecx,[rdi+OPA_LDY]
+    test ecx,ecx                        ; (0: M)
+    jz .r
+    cmp ecx,[rdi+OPA_M]
+    sete al
+.r: ret
+
+a_mu_gate_q8:
+    call a_swiglu_q8b
+    mov rax,[rsi+OPA_IN2_VA]
+    mov [rdi+0x188],rax
+    ret
+
 a_mu_sgate equ a_gm_geglu               ; (its bank: gate rows, up rows, M, the stride)

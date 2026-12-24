@@ -167,6 +167,7 @@ def t_fast(rng):
         k.launch("k_g_sgate", ((M + 255) // 256, B, 1), 256, xemu.Params().q(0x160, X).q(0x168, mem.put(z)).d(0x170, M).d(0x174, M).bytes(), mem)
         ok &= f.close("sgate K=%d B=%d" % (M, B), mem.get(X, F, B * M), x / (1 + np.exp(-z.astype(np.float64))), 1e-5)
         ok &= bool((mem.get(X + 4 * B * M, F, 64) == 9).all())
+    ok &= f.glu_q8(k, rng, "sgate", "k_g_sgate_q8", lambda x, z: x / (1 + np.exp(-z.astype(np.float64))), 1)
     for nkv, group, B, start, rows, win, ring in [(2, 16, 5, 70, 96, 20, 0), (1, 16, 33, 100, 160, 64, 0), (1, 4, 34, 0, 64, 0, 0),
                                                   (1, 16, 9, 200, 128, 33, 1), (3, 2, 3, 40, 64, 0, 0), (2, 1, 2, 5, 32, 0, 0)]:
         Q, nh = min(group, 4), nkv * group

@@ -2801,7 +2801,7 @@ and Gemma 4's `gemma_args.inc`.
 | kernels | file | what |
 |---|---|---|
 | `k_x_rope_pn`, `k_g_rope_pn` | `muse_kernels.inc` | the q and k norms, RoPE on adjacent pairs, the KV store; exact and fast |
-| `k_x_sgate`, `k_g_sgate` | `muse_kernels.inc` | the gate; exact and fast |
+| `k_x_sgate`, `k_g_sgate`, `k_g_sgate_q8` | `muse_kernels.inc` | the gate; exact, fast, and a chunk's in fast mode straight into the next product's int8 rows |
 | `k_x_attn_g128`, `k_x_attn_gd128`, `k_x_attn_gm128`, `k_g_attn_128`, `k_g_attn1_128` | `muse_kernels.inc` | Gemma 4's attention kernels at heads of 128 |
 
 The sliding layers' caches are rings of 4,096 rows ("Shorter caches"); the RoPE and

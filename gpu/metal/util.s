@@ -215,7 +215,11 @@ memeq:
         ret
 
         .section __TEXT,__cstring
+.ifndef NVOPS
 s_err:  .asciz  "tie-metal: "
+.else
+s_err:  .asciz  "tie-nv: "
+.endif
 
         .zerofill __DATA,__bss,g_ob,65536,4
         .zerofill __DATA,__bss,g_obn,8,3

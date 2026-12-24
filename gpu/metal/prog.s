@@ -21,6 +21,10 @@
 // (the kernels take up to three base addresses); the run's rows go to a view
 // of OUT at its first column. RoPE fields carry the rope's theta: the
 // kernels compute the angles, there are no tables.
+//
+// Defined, NVOPS makes this file the runner of the ARM64 engine for NVIDIA GPUs
+// (gpu/arm64): strings, expressions, code, tensors and RoPE tables are the same;
+// calls, set-up and runs are gpu/arm64/prog_nv.inc's.
 // ============================================================================
         .include "metal.inc"
         .include "ops.inc"
@@ -523,6 +527,7 @@ run_code:
         mov     w1, w22
         bl      run_code
         add     x25, x25, #1
+.ifndef NVOPS
         // a prompt: submit every 4 layers, so the GPU starts while the CPU
         // records the rest
         LDRG    x0, g_plan
@@ -537,6 +542,7 @@ run_code:
         cmp     x25, x21
         b.hs    1b
         bl      ops_flush
+.endif
         b       1b
 2:      adrp    x0, g_L@PAGE
         str     x24, [x0, g_L@PAGEOFF]
@@ -567,6 +573,7 @@ run_code:
         ldp     x29, x30, [sp], #80
         ret
 
+.ifndef NVOPS
 // ----------------------------------------------------------------------------
 // do_op(x0 = op instruction): the record from the instruction's fields
 // ----------------------------------------------------------------------------
@@ -1015,6 +1022,8 @@ xcv_flag:
 1:      mov     w0, #0
         ret
 
+.endif
+
 // fmt_name(x0 = name with %d, w1 = layer) -> x0 the name (a buffer), x1 its
 // length; leaf
 fmt_name:
@@ -1055,6 +1064,7 @@ fmt_name:
         mov     x1, x3
         ret
 
+.ifndef NVOPS
 // type_ok(w0 = tensor id, w1 = GGUF type) -> x0 1 when the program serves
 // the type (its list, if any) and the Metal pack has kernels for it; leaf
 type_ok:
@@ -1522,6 +1532,8 @@ prog_setup:
 92:     LADR    x0, s_limits
         bl      die
 
+.endif
+
 // yarn_keys() -> w0 a Qwen3 file's YaRN factor (f32 bits; 0: none), w1 its
 // original context, as the CPU engine takes them; another scaling is refused
 yarn_keys:
@@ -1631,6 +1643,7 @@ xrope_tables:
         ldp     x29, x30, [sp], #80
         ret
 
+.ifndef NVOPS
 // map_file(x0 = path) -> x0 its bytes (read-only mapping)
 map_file:
         stp     x29, x30, [sp, #-32]!
@@ -1888,11 +1901,14 @@ prog_logits:
 prog_arena:
         b       bk_arena_size
 
+.endif
+
 // ----------------------------------------------------------------------------
         .section __TEXT,__const
         .p2align 3
 prog_qwen3:                                     // the shared Qwen3 program
         .incbin "qwen3.opb"
+.ifndef NVOPS
         .p2align 3
 prog_qwen35:                                    // the shared Qwen3.5 program
         .incbin "qwen35.opb"
@@ -1902,6 +1918,7 @@ prog_qwen35moe:                                 // the shared Qwen3.5 MoE progra
         .p2align 3
 prog_qwen4:                                     // the shared Qwen4 program (qwen4exp)
         .incbin "qwen4.opb"
+.endif
 
         .section __TEXT,__cstring
 k_ystype:   .asciz "rope.scaling.type"
@@ -1957,3 +1974,7 @@ s_empty:    .asciz ""
         .zerofill __DATA,__bss,g_opa,OPA_SIZE,4
         .zerofill __DATA,__bss,g_opa2,OPA_SIZE,4
         .zerofill __DATA,__bss,g_namebuf,256,4
+
+.ifdef NVOPS
+        .include "prog_nv.inc"
+.endif

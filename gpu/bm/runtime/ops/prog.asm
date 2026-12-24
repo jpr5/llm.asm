@@ -1682,10 +1682,17 @@ eval:
     call prog_str
     call meta_value
     jc .absent
-    mov rcx,rax
-    shr rcx,32
-    jnz .absent                         ; no number a model has
-    PUSHV rax
+    mov r14,rax
+    shr rax,32
+    jz .meta_ok
+    mov eax,[rbx-4]                     ; past 32 bits: no number a model has, but a BOOL
+    mov rdi,r12                         ; array's bits go there
+    call prog_str
+    call kv_find
+    cmp edx,9
+    jne .absent
+.meta_ok:
+    PUSHV r14
     jmp .l
 .count:                                 ; the entries of an array
     mov eax,[rbx]

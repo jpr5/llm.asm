@@ -11,6 +11,7 @@
 ;   5 IQ4_XS, the file's, as the Q8_0 rows that the contract makes of them (k_x_cvf_iq4xs)
 ;   6 Q5_0, exact_q5r.inc's (32 blocks after 32: low nibbles | sign bits | fp16), K a
 ;     multiple of 32
+;   7 Q4_0, the pack's (cv_q40: a 64-group's nibbles as Q4_K's | fp16), K a multiple of 64
 ;
 ; Lane l has 32-block b = l of each chunk of 32: its total T_b (but for Q8_0 and Q5_0: half
 ; of its block and half of its group's other, and lane l ^ 1 the other halves) and
@@ -18,7 +19,7 @@
 ; fma(float(T_b), S_b, F_r) for b = r, r + 4, ..: the lanes 4 q .. 4 q + 3 do step q,
 ; from what the lanes before them did (Q4_K: and G_r = fma(M_b, xsum_b, G_r), M_b =
 ; fl(m_b dmin)). A block that is none of the chains' has T (M) 0 and scale (xsum) -0:
-; its step leaves F (G) as it is. The K / 32 mod 4 blocks left (Q8_0, MXFP4, Q5_0) are a
+; its step leaves F (G) as it is. The K / 32 mod 4 blocks left (Q8_0, MXFP4, Q5_0, Q4_0) are a
 ; chain of their own from +0, t. Q6_K: l = 8 sb + 4 h + 2 p + e has b = 8 sb + 4 h + p
 ; + 2 e, so that lanes 28, 30, 29, 31 end with F0 .. F3.
 ;   y = fl(fl(fl(F0 + F1) + fl(F2 + F3)) + t), t +0 where no block is left;
@@ -85,6 +86,14 @@
     %else
     S_LDG_E_U8          _gs, R20, 0, _lc
     %endif
+    %elif %1 == 7
+    S_IMAD_I            R20, R6, 2, R10, CTRL_WAIT(16, 1)
+    S_IMAD_WIDE_U32_I   R16, R6, 16, R8, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R18, R6, 32, R12, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_R   R22, R6, R80, R14, CTRL_ALU(3)
+    S_IMAD_WIDE_U32_R   R20, R20, R4, R8, CTRL_ALU(6)
+    S_LDG_E_128         _gw, R16, 0, _lc
+    S_LDG_E_U16         _gs, R20, 0, _lc
     %elif %1 == 6
     S_IMAD_I            R16, R6, 22, R10, CTRL_WAIT(16, 1)     ; 22 (b - l) + 16 l
     S_ISUB_R            R29, R36, R6, CTRL_ALU(1)              ; blocks from this chunk's first
@@ -156,7 +165,7 @@
     S_LDG_E_128         _gh, R20, 0, _lc
     S_LDG_E             _gs, R28, 0, _lc
     %endif
-    %if %1 < 4 || %1 == 6
+    %if %1 < 4 || %1 >= 6
     S_LDG_E_128         _gx, R18, _xo, _lc
     S_LDG_E_128         (_gx + 4), R18, 16, _lc
     S_LDG_E             (_gs + 1), R22, 0, _lc
@@ -469,6 +478,18 @@
     S_LOP3_I            (20 + _k), (20 + _k), 0x0f0f0f0f, LOP3_AND, CTRL_ALU((1 + 2 * (_k / 3)))
     %assign _k (_k + 1)
     %endrep
+    %if %1 == 7                         ; less 8: c + 120 has no carry between bytes, its top bit turned
+    %assign _k 0
+    %rep 8
+    S_IADD3_I           (16 + _k), (16 + _k), 0x78787878, RZ, CTRL_ALU(1)
+    %assign _k (_k + 1)
+    %endrep
+    %assign _k 0
+    %rep 8
+    S_LOP3_I            (16 + _k), (16 + _k), 0x80808080, LOP3_XOR, CTRL_ALU((1 + _k / 7))
+    %assign _k (_k + 1)
+    %endrep
+    %endif
     %if %1 == 4
     %assign _k 0
     %rep 4
@@ -524,6 +545,9 @@
     S_IMAD_I            R24, _gs, 0x800000, R36, CTRL_ALU(6)
     S_IMAX_S32_R        R24, R24, R25, CTRL_ALU(6)
     S_FMUL_R            R41, R24, (_gs + 1), CTRL_ALU(1)
+    %elif %1 == 7
+    S_F16_TO_F32_H0     R41, _gs, CTRL_ALU(6)
+    S_FMUL_R            R41, R41, (_gs + 1), CTRL_ALU(1)
     %elif %1 == 4
     S_F16_TO_F32_H0     R41, (_gs + 2), CTRL_ALU(6)
     S_FMUL_R            R41, R41, (_gs + 3), CTRL_ALU(1)
@@ -574,7 +598,7 @@
 ; XGR_ROW fm: the end of a row: t, the sum, Y, and the next row's start; temps R30 ..
 ; R33, R44, R45
 %macro XGR_ROW 1
-    %if %1 < 2 || %1 == 6
+    %if %1 < 2 || %1 >= 6
     S_MOV_I             R44, 0, CTRL_ALU(1)
     S_BRA               %%fold, PRED_NP1, CTRL_ALU(5)
     ; t over the last one to three blocks: lanes 0, 1, 2 of their four in turn, then
@@ -679,8 +703,8 @@ align 256
     S_ISUB_R            R46, R5, R46, CTRL_ALU(1)
     S_SHF_R_U32_I       R47, R47, 5, CTRL_ALU(1)
     S_MOV_R             R83, R11, CTRL_ALU(1)
-    %if %2 < 2
-    S_SHF_R_U32_I       R10, R25, %2, CTRL_ALU(1)              ; the scales: K (K / 2) into a row
+    %if %2 < 2 || %2 == 7
+    S_SHF_R_U32_I       R10, R25, (%2 != 0), CTRL_ALU(1)       ; the scales: K (K / 2) into a row
     %elif %2 == 6
     S_IMAD_I            R10, R3, -6, RZ, CTRL_ALU(1)           ; (XGR_LOAD)
     S_IADD3_R           R36, R5, R3, RZ, CTRL_ALU(1)
@@ -793,6 +817,7 @@ XGVR k_x_gr_q6k, 4, 2
 %ifndef SASS_SM120                      ; (sm120_absent.inc)
 XGVR k_x_gr_q50, 6, 2, 1
 XGVR k_x_ge_q80, 0, 2, 1
+XGVR k_x_ge_q40, 7, 2, 1
 XGVR k_x_ge_q4k, 2, 2, 1
 XGVR k_x_ge_q6k, 4, 2, 1
 XGVR k_x_gr_q80s, 0, 3

@@ -192,33 +192,37 @@ XGE_ROWS            equ 8
 a_xwv_even:
     call a_xwv
     push rdx
-    mov r9d,[rel ops_ctx+OC_SMS]
-    test r9d,r9d
-    jnz .sms
-    mov r9d,80
-.sms:
-    imul r9d,r9d,XGE_WARPS
-    imul r8d,r9d,XGE_ROWS               ; rows of a full wave
     mov r10d,[rsi+OPA_M]
+    mov r9d,r10d
+    call xge_rows
+    mov [rdi+0x1bc],eax
+    lea r8d,[rax*4]
+    lea eax,[r9+r8-1]
+    xor edx,edx
+    div r8d
+    pop rdx
+    mov r8d,[rsi+OPA_ROWS]
+    GRID eax,1,r8w
+    ret
+; xge_rows(r10d = rows of a launch) -> eax: those of a warp. Clobbers rdx, r8, r10, r11
+xge_rows:
+    mov r11d,[rel ops_ctx+OC_SMS]
+    test r11d,r11d
+    jnz .sms
+    mov r11d,80
+.sms:
+    imul r11d,r11d,XGE_WARPS
+    imul r8d,r11d,XGE_ROWS              ; rows of a full wave
     dec r10d
     mov eax,r10d
     xor edx,edx
     div r8d
     inc eax
-    imul r9d,eax                        ; warps in all the waves
+    imul r11d,eax                       ; warps in all the waves
     mov eax,r10d
     xor edx,edx
-    div r9d
+    div r11d
     inc eax
-    mov [rdi+0x1bc],eax
-    lea r9d,[rax*4]
-    mov eax,r10d
-    xor edx,edx
-    div r9d
-    inc eax
-    pop rdx
-    mov r8d,[rsi+OPA_ROWS]
-    GRID eax,1,r8w
     ret
 
 ; ---- a chunk's GEMMs on the file's rows (k_x_gm_q4kg), one matrix, no list

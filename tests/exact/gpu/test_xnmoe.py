@@ -13,7 +13,7 @@ import numpy as np
 import xtest
 import xemu
 from test_x35 import noise
-from test_xk64 import Case, run_gemm
+from test_xk64 import GEMV_CASES, Case, run_gemm, run_gemv
 from test_xmoe import quant_rows
 
 F = np.float32
@@ -98,6 +98,17 @@ def t_gemm(K, L, rng):
     for M, Kd, B, E, used, xmode, add in ((64, 128, 5, 1, 1, 0, 0), (64, 192, 3, 1, 1, 0, 1), (128, 448, 34, 1, 1, 0, 0), (64, 576, 9, 5, 4, 0, 0),
                                           (64, 320, 11, 3, 2, 1, 0), (64, 2688, 1, 2, 1, 0, 0), (64, 1856, 2, 2, 1, 1, 0)):
         ok &= run_gemm(K, Case(L, rng, M, Kd, B, E, used, xmode, q40_rows, REF_Q4_0), "k_x_gt_q40", "gemm q40", add)
+    for M, Kd, B, E, used, xmode, add in ((64, 128, 5, 1, 1, 0, 0), (64, 192, 3, 1, 1, 0, 1), (128, 448, 34, 1, 1, 0, 0), (64, 256, 66, 1, 1, 0, 0),
+                                          (64, 512, 20, 1, 1, 0, 1), (64, 576, 9, 5, 4, 0, 0), (64, 640, 40, 3, 2, 0, 1), (64, 1856, 2, 2, 1, 1, 0),
+                                          (64, 2688, 17, 2, 1, 0, 0)):
+        ok &= run_gemm(K, Case(L, rng, M, Kd, B, E, used, xmode, q40_rows, REF_Q4_0), "k_x_gs_q40", "gemms q40", add, tile=64, block=256, shmem=0x12000)
+    return ok
+
+
+def t_gemv(K, L, rng):
+    ok = True
+    for M, Kd, B, E, used, xmode, add in GEMV_CASES + [(10, 2688, 1, 2, 2, 0, 0), (7, 1856, 1, 3, 2, 1, 0)]:
+        ok &= run_gemv(K, Case(L, rng, M, Kd, B, E, used, xmode, q40_rows, REF_Q4_0), "k_x_ge_q40", "gemv q40", add, 1 + M % 7)
     return ok
 
 
@@ -114,7 +125,7 @@ def t_rdots(K, L, rng):
     return ok
 
 
-GROUPS = {"gemm": t_gemm, "rdots": t_rdots, "route": t_route, "act": t_act}
+GROUPS = {"gemm": t_gemm, "gemv": t_gemv, "rdots": t_rdots, "route": t_route, "act": t_act}
 F64 = ("route",)                                       # binary64 kernels (xemu alone runs them)
 
 

@@ -337,12 +337,17 @@ x_ml_glu:
     sub rsp,8
     cmp dword [rbx+OPA_WT2],WT_MXFP4
     je .gvmx
+    cmp dword [rbx+OPA_WT2],WT_Q4_0
+    je .gv4
     call x_new
     jz .gvo
     QNEW XGV_Q80, XGV_REGS, 0x400, 128, 0, 0
     jmp .gvt
 .gvo:
     QNEW k_x_gv_q80, 88, 0x400, 128, 0, 0
+    jmp .gvt
+.gv4:
+    QNEW k_x_ge_q40, 88, 0x400, 128, 0, 0
     jmp .gvt
 .gvmx:
     QNEW XGV_MX, XGV_REGS, 0x400, 128, 0, 0
@@ -366,10 +371,27 @@ x_ml_glu:
 .gvr:
     pop rax
     ret
-; .gvgrid(ecx = rows, r15 = the launch)
+; .gvgrid(ecx = rows, r15 = the launch): 16 rows a CTA; k_x_ge_q40's warps take as many as
+; a_xwv_even gives them, over all routes
 .gvgrid:
+    cmp dword [rbx+OPA_WT2],WT_Q4_0
+    jne .gv16
+    mov r9d,ecx
+    mov r10d,ecx
+    imul r10d,[rbx+MOA_USED]
+    imul r10d,[rbx+OPA_ROWS]
+    call xge_rows                       ; -> eax
+    mov [r15+256+0x1bc],eax
+    lea r8d,[rax*4]
+    lea eax,[r9+r8-1]
+    xor edx,edx
+    div r8d
+    mov ecx,eax
+    jmp .gvg
+.gv16:
     add ecx,15
     shr ecx,4
+.gvg:
     mov edx,[rbx+MOA_USED]
     mov r8d,[rbx+OPA_ROWS]
     QG r15, ecx, edx, r8d
@@ -430,8 +452,7 @@ x_ml_glu:
     QNEW k_x_gm_q4kg, 248, 0x400, 128, 0, 0
     jmp .kind
 .q40:
-    mov dword [rel xm_tile],32
-    QNEW k_x_gt_q40, 248, 0x400, 128, 0, 0
+    QNEW k_x_gs_q40, 240, 0x12000, 256, 26, 0
     jmp .kind
 .old:
     mov dword [rel xm_tile],32

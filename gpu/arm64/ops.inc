@@ -268,3 +268,77 @@
         .equ    GK_BATCH, 1
         .equ    FAM_QWEN3, 1
         .equ    FAM_QWEN35, 2
+        .equ    X_PH_FID, 12
+        .equ    X_PH_TOK, 16
+        .equ    X_PH_LAY, 20
+        .equ    X_PH_NSTR, 24
+        .equ    X_PH_STRTAB, 28
+        .equ    X_PH_STRDAT, 32
+        .equ    X_PH_NEXPR, 36
+        .equ    X_PH_EXTAB, 40
+        .equ    X_PH_EXDAT, 44
+        .equ    X_PH_NSC, 48
+        .equ    X_PH_SC, 52
+        .equ    X_PH_NTE, 56
+        .equ    X_PH_TE, 60
+        .equ    X_PH_NTR, 64
+        .equ    X_PH_TR, 68
+        .equ    X_PH_NACT, 72
+        .equ    X_PH_AC, 76
+        .equ    X_PH_NST, 80
+        .equ    X_PH_ST, 84
+        .equ    X_PH_NRO, 88
+        .equ    X_PH_RO, 92
+        .equ    X_PH_NARCH, 96
+        .equ    X_PH_ARCH, 100
+        .equ    X_PH_GF, 104
+        .equ    X_PH_GFLEN, 108
+        .equ    X_PH_GH, 112
+        .equ    X_PH_GHLEN, 116
+        .equ    X_PH_CAP, 120
+        .equ    X_PH_PERPOS, 124
+        .equ    X_PH_RESERVE, 128
+        .equ    X_PH_FLAGS, 132
+        .equ    X_PH_SHORT, 136
+        .equ    X_PH_SCRATCH, 140
+        .equ    X_PH_TMASK, 144
+        .equ    X_PH_EXT, 148
+        .equ    X_K_U32, 1
+        .equ    X_K_F32, 2
+        .equ    X_K_W0, 3
+        .equ    X_K_W1, 4
+        .equ    X_K_W2, 5
+        .equ    X_K_TVA, 6
+        .equ    X_K_ACT, 7
+        .equ    X_K_STATE, 8
+        .equ    X_K_ROPE, 9
+.macro  OUT_SLOTS                               // bit n: the op writes slot n (0 IN, 1 IN2, 2 OUT, 3 .. A3 ..)
+        .byte   0
+        .byte   1 << 2
+        .byte   1 << 2
+        .byte   1 << 2
+        .byte   1 << 2
+        .byte   1 << 2
+        .byte   1 << 2
+        .byte   0
+        .byte   1 << 2
+        .byte   0
+        .byte   (1 << 2) | (1 << 1) | (1 << 3)
+        .byte   (1 << 2) | (1 << 6)
+        .byte   1 << 2
+        .byte   (1 << 2) | (1 << 3)
+        .byte   1 << 2
+        .byte   (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5)
+        .byte   1 << 2
+        .byte   1 << 2
+        .byte   0, 0
+        .byte   1 << 2
+        .byte   1 << 2
+        .byte   1 << 2
+        .byte   1 << 2
+        .byte   1 << 2
+        .byte   (1 << 2) | (1 << 4) | (1 << 5)
+        .byte   (1 << 2) | (1 << 3)
+        .byte   0
+        .byte   1 << 2
+.endm

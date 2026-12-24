@@ -6,12 +6,14 @@ that has some on a real machine; the driver's answers as NVIDIA's source gives
 them for the GB10 (GB20B). Checked: the summary, that nothing private is in it
 or in the log, that nothing under the tree changed, a driver that hangs, one
 that refuses, and a machine without a GPU."""
+import atexit
 import contextlib
 import hashlib
 import io
 import os
 import platform
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -27,6 +29,12 @@ RM = {"step": "", "gpus": 1, "id": [0, 420, -1], "arch": [0, 0x1B0, 0xB, 0xA1], 
       "fb": {"27": 24 << 20, "54": 1, "58": 1}, "bus": {"51": 2}, "cc": [0, 0, 0, 0, 0, 0, 0]}
 ML = {"init": "", "handle": "", "addressing": ["", 2], "programs": [2, "Insufficient Size"], "cc_caps": ["", 0, 0],
       "cert": ["Not Supported", 0], "report": ["Not Supported", 0]}
+
+
+def folder():
+    d = tempfile.mkdtemp()
+    atexit.register(shutil.rmtree, d, True)
+    return d
 
 
 def tree(d, gpu=True):
@@ -73,7 +81,7 @@ def state(d):
 
 def run(d, answers=None):
     """look.py's main on the tree d; answers: what the driver parts say, or None: as they are"""
-    look.LOG, out, logs = [], io.StringIO(), tempfile.mkdtemp()
+    look.LOG, out, logs = [], io.StringIO(), folder()
     keep, argv = look.apart, sys.argv
     sys.argv = ["look.py", "--root", d, "--logs", logs]
     if answers:
@@ -98,7 +106,7 @@ def main():
     look.socket.gethostname = platform.node = lambda: HOST + ".local"
     platform.machine, platform.system = lambda: "aarch64", lambda: "Linux"
     os.environ["USER"] = os.environ["LOGNAME"] = USER
-    d = tempfile.mkdtemp()
+    d = folder()
     tree(d)
     before = state(d)
     rc, out, log = run(d, {"rm": RM, "nvml": ML})
@@ -128,7 +136,7 @@ def main():
     rc, out, _ = run(d)
     look.subprocess.Popen = popen
     check("a driver that hangs: said within the limit", rc == 1 and "no answer in 1 seconds" in out and time.time() - t < 10, out)
-    d = tempfile.mkdtemp()
+    d = folder()
     tree(d, gpu=False)
     rc, out, _ = run(d)
     check("no GPU: said, status 1", rc == 1 and "no NVIDIA GPU" in out and "there is no /dev/nvidiactl" in out, out)

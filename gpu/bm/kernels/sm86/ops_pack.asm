@@ -104,11 +104,13 @@ pack_table:
 ; a whole activation row to another buffer (OPA_AUX = 1: tieops' logits dump)
 BROW OP_LAST_ROW, WT_NONE, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, p_x_dump, 0, k_x_copy, 16, 0x400, 256, 1, a_x_copy, 0, 0, 0
 %ifndef SASS_SM120                      ; (not run on such a card)
+%include "newx_rows.inc"
 %include "heads_rows.inc"
 %include "mamba_rows.inc"
 %include "nmoe_rows.inc"
 %include "gemma_rows.inc"
 %include "gptoss_rows.inc"
+%include "muse_rows.inc"
 %include "nemotron_rows.inc"
 %endif
 ; ---- dense (the Qwen3 engine's kernels): decode, B = 1 ----
@@ -228,7 +230,7 @@ align 4
 ; the ops whose producer the runtime holds until its consumer says which
 ; form it reads (a norm that can also write Q8_1, a chunk's attention or
 ; SwiGLU that can write the GEMM's input form)
-pack_hold_ops:  dd (1 << OP_NORM) | (1 << OP_ATTENTION) | (1 << OP_SWIGLU) | (1 << OP_FFN_GLU) | (1 << OP_GEGLU)
+pack_hold_ops:  dd (1 << OP_NORM) | (1 << OP_ATTENTION) | (1 << OP_SWIGLU) | (1 << OP_FFN_GLU) | (1 << OP_GEGLU) | (1 << OP_SGATE)
 
 section .text
 
@@ -1261,8 +1263,31 @@ q_new:
 ; whole tiles). A Q4_K GEMM adds its minimum term for two steps at a time, and
 ; after a lone first step the other half of the product is shared memory the
 ; CTA never wrote, times 0: NaN when the bytes there read as one. Q6_K has no
-; such term. Keeps every register but eax, ecx, r9 - r11
+; such term. And no split with CTAs that get no step of it: with more tiles than
+; CTAs, the tiles past the whole rounds are split over all of them, and the fixup
+; adds the partial tile of every CTA between a tile's first and last, also of
+; those that wrote none, which is an earlier launch's. Whole tiles then. Keeps
+; every register but eax, ecx, r9 - r11
 kq_ctas:
+    cmp r14d,esi
+    jae .lone
+    test r14d,r14d
+    jz .r
+    push rdx
+    mov eax,esi
+    xor edx,edx
+    div r14d
+    mov eax,[rbx+OPA_K]
+    shr eax,6
+    imul eax,edx                        ; the split tiles' steps
+    test edx,edx
+    pop rdx
+    jz .r
+    cmp eax,r14d
+    jae .r
+    xor r14d,r14d
+    ret
+.lone:
     cmp dword [rbx+OPA_WT],WT_Q4_K
     jne .r
     push rdx
@@ -1565,6 +1590,7 @@ pack_derive:
 %include "mamba_args.inc"
 %include "nmoe_args.inc"
 %include "gptoss_args.inc"
+%include "muse_args.inc"
 %endif
 %include "kq128_args.inc"
 %ifdef SASS_SM120

@@ -117,20 +117,27 @@ def t_gelu(rng):
         k.launch("k_g_geglu", ((M + 255) // 256, B, 1), 256, p.bytes(), mem)
         got = mem.get(X, F, 2 * M * B).reshape(B, -1)
         ok &= close("geglu M=%d B=%d" % (M, B), got[:, :M], gelu(x[:, :M]) * x[:, M:], 1e-5) and bool((got[:, M:] == x[:, M:]).all())
+    return glu_q8(k, rng, "geglu", "k_g_geglu_q8", lambda x, up: gelu(x) * up, 0) and ok
+
+
+def glu_q8(k, rng, tag, kernel, fn, apart):
+    """a chunk's gate as int8 rows: fn(x, other), the other rows behind x's (gate | up) or an activation of their own"""
+    ok = True
     for M, B, pad in [(512, 3, 16), (256, 1, 16)]:
         x = (rng.standard_normal((B, 2 * M)) * 3).astype(F)
         x[0, 32:64] = 0
         mem = xemu.Memory()
         Q, S = mem.zeros(pad * M + 64, 0xA5), mem.zeros(pad * M // 8 + 64, 0xA5)
-        p = xemu.Params().q(0x160, Q).q(0x168, S).q(0x170, mem.put(x)).q(0x178, state(mem, 0, B)).d(0x180, M)
-        k.launch("k_g_geglu_q8", (pad, 1, 1), 256, p.bytes(), mem)
+        p = xemu.Params().q(0x160, Q).q(0x168, S).q(0x178, state(mem, 0, B)).d(0x180, M)
+        p = p.q(0x170, mem.put(np.ascontiguousarray(x[:, :M]))).q(0x188, mem.put(np.ascontiguousarray(x[:, M:]))) if apart else p.q(0x170, mem.put(x))
+        k.launch(kernel, (pad, 1, 1), 256, p.bytes(), mem)
         q = mem.get(Q, np.int8, pad * M).reshape(pad, -1, 32)
         s = mem.get(S, F, pad * M // 32).reshape(pad, -1)
-        y = gelu(x[:, :M]) * x[:, M:]
+        y = fn(x[:, :M], x[:, M:])
         e = np.abs(q[:B] * s[:B, :, None].astype(np.float64) - y.reshape(B, -1, 32)).max(2)
         good = bool((e <= s[:B] * 0.501 + 1e-9).all() and (q[B:] == 0).all() and (s[B:] == 0).all())
         good &= bool((mem.get(Q + pad * M, np.uint8, 64) == 0xA5).all() and (mem.get(S + pad * M // 8, np.uint8, 64) == 0xA5).all())
-        print("%s geglu q8 M=%d B=%d of %d" % ("PASS" if good else "FAIL", M, B, pad))
+        print("%s %s q8 M=%d B=%d of %d" % ("PASS" if good else "FAIL", tag, M, B, pad))
         ok &= good
     return ok
 

@@ -471,7 +471,8 @@ func TestBuildGPU(t *testing.T) {
 	}{
 		{small.set("llama.attention.key_length", 4, uint32(96)), nil, "read attention heads of 64 or 128 values"},
 		{small.set("llama.attention.key_length", 4, uint32(128)).tensor("blk.0.ffn_up.weight", 13, 256, 256), nil, "does not read tensors of type Q5_K"},
-		{smallModel("gemma4", "<|turn><turn|>", []string{"a", "b"}, []int32{1, 1}), nil, "no card has run the GPU kernels for gemma4 yet"},
+		{smallModel("gemma4", "<|turn><turn|>", []string{"a", "b"}, []int32{1, 1}), nil, "fast mode is switched off for gemma4"},
+		{smallModel("gpt-oss", "<|start|><|channel|>", []string{"a", "b"}, []int32{1, 1}), nil, "gpt-oss runs on the CPU images"},
 		{small.set("llama.attention.key_length", 4, uint32(128)), []string{"--ple", model}, "--ple is a Qwen4 model's second file"},
 	} {
 		f := write(t, b.dir, "bad.gguf", string(c.file.bytes()))

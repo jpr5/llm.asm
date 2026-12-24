@@ -14,7 +14,7 @@ from test_xmoe import quant_rows, lists
 
 SRC = ('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_attnb.inc"\n%include "exact_cv.inc"\n'
        '%include "exact_cv5.inc"\n%include "exact_rope.inc"\n%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n'
-       '%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "heads_fast.inc"\n')
+       '%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gemvr.inc"\n%include "heads_fast.inc"\n')
 REF_Q8_0 = 0
 
 
@@ -56,11 +56,11 @@ class Case:
 
 GEMV_CASES = [  # M, K, B, experts, routes a token, an input row a slot, add: K / 64 mod 4 is 0 .. 3
     (17, 512, 1, 1, 1, 0, 1), (9, 2880, 1, 1, 1, 0, 0), (5, 128, 1, 1, 1, 0, 0), (16, 192, 3, 1, 1, 0, 0), (20, 384, 2, 5, 3, 0, 0),
-    (7, 448, 2, 4, 2, 1, 0), (3, 3136, 1, 2, 2, 1, 0)]
+    (7, 448, 2, 4, 2, 1, 0), (3, 3136, 1, 2, 2, 1, 0), (6, 4096, 1, 1, 1, 0, 0)]
 
 
 def run_gemv(K, c, kname, tag, add):
-    """an eight-lane GEMV on Case c; with experts, M counts a gate's rows and an up's"""
+    """a GEMV of 16 rows a CTA on Case c; with experts, M counts a gate's rows and an up's"""
     mem, pair = xemu.Memory(), c.E > 1 and not c.xmode
     M, rs = c.M // 2 if pair else c.M, c.dev.shape[1]
     Y = mem.put(c.y0)
@@ -74,7 +74,7 @@ def run_gemv(K, c, kname, tag, add):
                         mem.get(Y, np.float32, c.B * c.used * c.M), (c.y0 + c.want if add else c.want).ravel())
 
 
-def run_gemm(K, c, kname, tag, add):
+def run_gemm(K, c, kname, tag, add, tile=32, block=128, shmem=0x400):
     """a list-of-tokens GEMM on Case c against the reference, its rows' ends untouched"""
     mem = xemu.Memory()
     ldy = c.M + 8
@@ -85,7 +85,7 @@ def run_gemm(K, c, kname, tag, add):
     if c.E > 1:
         cnt, tab = lists(c, c.B)
         p.q(0x1a8, mem.put(tab)).q(0x1b0, mem.put(cnt)).d(0x1b8, c.B).d(0x1bc, 1 - c.xmode).d(0x1c0, c.M * c.dev.shape[1])
-    K.launch(kname, ((c.B + 31) // 32, c.M // 64, c.E), 128, p.bytes(), mem)
+    K.launch(kname, ((c.B + tile - 1) // tile, c.M // 64, c.E), block, p.bytes(), mem, shmem=shmem)
     got = mem.get(Y, np.float32, c.B * c.used * ldy).reshape(c.B * c.used, ldy)
     ok = xtest.report("%s M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d" % (tag, c.M, c.Kd, c.B, c.E, c.used, c.xmode, add),
                       got[:, :c.M].ravel(), (c.y0 + c.want if add else c.want).ravel())
@@ -116,6 +116,8 @@ def t_gemv(K, L, rng):
                            (c.y0 + c.want if add else c.want).ravel())
     for M, Kd, B, E, used, xmode, add in GEMV_CASES:
         ok &= run_gemv(K, Case(L, rng, M, Kd, B, E, used, xmode), "k_x_gv_q80", "eight lanes, q80", add)
+        for kn in ("k_x_gr_q80", "k_x_gr_q80s"):
+            ok &= run_gemv(K, Case(L, rng, M, Kd, B, E, used, xmode), kn, "rows in turn, " + kn[7:], add)
     return ok
 
 

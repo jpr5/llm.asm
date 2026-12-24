@@ -77,6 +77,14 @@
    "date": "2026-12-24",
    "compared": "tokens",
    "answers": ["capital", "turns", "code", "sampled", "long"]
+  },
+  {
+   "kind": "nvidia",
+   "where": "Google g2-standard-8: L4, driver 595.112.07, kernels sm86, tie-gpu",
+   "commit": "d907711d",
+   "date": "2026-12-24",
+   "compared": "text",
+   "answers": ["capital", "turns", "code", "sampled", "long"]
   }
  ]
 }

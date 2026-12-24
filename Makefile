@@ -4235,6 +4235,11 @@ test-exact-gpu-prompts-q3moe: $(Q35_TARGET)
 .PHONY: test-exact-gpu-prompts-q35moe
 test-exact-gpu-prompts-q35moe: $(Q35_TARGET)
 	sh scripts/gpu/test_exact_prompts.sh q35moe
+# (Qwen4-35B-A3B's kind of file: hyper-connections, the n-gram layer, IQ4_XS
+# experts; needs cc too)
+.PHONY: test-exact-gpu-prompts-q4
+test-exact-gpu-prompts-q4: $(Q35_TARGET)
+	sh scripts/gpu/test_exact_prompts.sh q4
 # Gemma 4 (12B, 31B, 26B-A4B) on the NVIDIA GPU engine, no GPU: exact mode's
 # logits as above, prompts and generated tokens (GEMMA=g16, the 12B's grouping of
 # heads, g8, the 31B's, or a4b, 26B-A4B's experts: one alone); its kernels each,
@@ -4250,11 +4255,16 @@ test-gpu-gemma-server:
 	sh scripts/gpu/test_gemma.sh server
 test-gpu-gemma-fast:
 	sh scripts/gpu/test_gemma.sh fast
-# (Qwen4-35B-A3B's kind of file: hyper-connections, the n-gram layer, IQ4_XS
-# experts; needs cc too)
-.PHONY: test-exact-gpu-prompts-q4
-test-exact-gpu-prompts-q4: $(Q35_TARGET)
-	sh scripts/gpu/test_exact_prompts.sh q4
+# The same for Muse Glimmer (MUSE=g16 or mix: one of the two files alone)
+.PHONY: test-exact-gpu-prompts-muse test-gpu-muse-kernels test-gpu-muse-server test-gpu-muse-fast
+test-exact-gpu-prompts-muse: $(TARGET)
+	sh scripts/gpu/test_exact_prompts.sh muse
+test-gpu-muse-kernels:
+	sh scripts/gpu/test_muse.sh kernels
+test-gpu-muse-server:
+	sh scripts/gpu/test_muse.sh server
+test-gpu-muse-fast:
+	sh scripts/gpu/test_muse.sh fast
 # The same for gpt-oss's shapes (synth-gptoss.gguf, synth-gptoss-e.gguf: MXFP4
 # experts, attention with biases, sinks and a window on every second layer),
 # and its kernels one by one

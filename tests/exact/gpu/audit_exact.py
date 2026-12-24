@@ -7,8 +7,8 @@ sm86_emu.py, #507), the rules upstream's #508 fixed the dense kernels by:
     I2F, IDP4A: 5; other ALU: 4; INT_LAT if given) and every predicate (13
     cycles to a guard or select) against its first reader on every path from
     its producer (fall-through and branch targets), over the whole image
-  dynamic: test_xmath, test_xrows, test_xattn, test_xheads, test_xmoe, test_xk64, test_xgptoss, test_xmamba, test_xnmoe, test_x35 and test_x4's cases, plus k_x_copy, (--only: test_xgemma and
-    test_gemma_fast's too), run on
+  dynamic: test_xmath, test_xrows, test_xattn, test_xheads, test_xmoe, test_xk64, test_xgptoss, test_xmamba, test_xnmoe, test_x35 and test_x4's cases, plus k_x_copy, (--only: test_xgemma,
+    test_gemma_fast and test_xmuse's too), run on
     sm86_emu with every hazard collected (memory-op sources: a scoreboard wait,
     no window), each case still checked byte for byte against the reference
 
@@ -30,8 +30,8 @@ from sm86_macros import ctrl_fields  # noqa: E402
 SRC = ('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n'
        '%include "exact_attn.inc"\n%include "exact_attnb.inc"\n%include "exact_cv.inc"\n%include "exact_cv5.inc"\n%include "exact_rope.inc"\n'
        '%include "exact_scale.inc"\n%include "exact_tail.inc"\n%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_q35.inc"\n%include "exact_attn35b.inc"\n%include "exact_q4.inc"\n'
-       '%include "exact_heads.inc"\n%include "heads_fast.inc"\n%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gptoss.inc"\n'
-       '%include "gemma_kernels.inc"\n%include "gemma_attn.inc"\n%include "gemma_fast.inc"\n%include "gemma_moe.inc"\n'
+       '%include "exact_heads.inc"\n%include "heads_fast.inc"\n%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gemvr.inc"\n%include "exact_gptoss.inc"\n%include "exact_gemms.inc"\n'
+       '%include "gemma_kernels.inc"\n%include "gemma_attn.inc"\n%include "gemma_attnb.inc"\n%include "gemma_fast.inc"\n%include "gemma_moe.inc"\n%include "muse_kernels.inc"\n'
        '%include "exact_mamba.inc"\n%include "exact_nmoe.inc"\n')
 MACROS = emu.MACRO_FILES + [os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm86", "exact_ext.inc"),
                             os.path.join(emu.DENSE, "..", "qwen35-moe", "sass_qwen35_ext.inc")]
@@ -232,9 +232,10 @@ def main():
     import test_xheads
     import test_xgemma
     import test_gemma_fast
-    for mod in (test_xmath, test_xrows, test_xattn, test_xheads, test_xmoe, test_xk64, test_xgptoss, test_xmamba, test_xnmoe, test_x35, test_x4, test_xgemma, test_gemma_fast):
-        if mod.__name__ not in a.only.split(",") if a.only else mod in (test_xgemma, test_gemma_fast):
-            continue                    # (Gemma 4's: scripts/gpu/test_gemma.sh kernels)
+    import test_xmuse
+    for mod in (test_xmath, test_xrows, test_xattn, test_xheads, test_xmoe, test_xk64, test_xgptoss, test_xmamba, test_xnmoe, test_x35, test_x4, test_xgemma, test_gemma_fast, test_xmuse):
+        if mod.__name__ not in a.only.split(",") if a.only else mod in (test_xgemma, test_gemma_fast, test_xmuse):
+            continue                    # (scripts/gpu/test_gemma.sh kernels, test_muse.sh kernels)
         sys.argv = [mod.__file__]
         # (k_x_gate35's, k_x_route's, k_x_gate_add's, k_x_ssm_dt's, k_x_nm_route's and some of Qwen4's binary64 instructions are xemu's alone:
         # XEMU_COLLECT=1 test_x35.py gate, test_xmoe.py route gate, test_xmamba.py dt, test_xnmoe.py route; Qwen4's: test_x4.py f64)

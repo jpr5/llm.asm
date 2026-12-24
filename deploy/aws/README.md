@@ -100,6 +100,9 @@ a step policy on 503 `queue_full` responses (`asmllm_requests_total{code="503"}`
 with `max_tokens`. Behind the ALB keep `QUEUE_SIZE` at its default of 4, so a
 busy task answers 503 at once instead of holding requests
 ([server/README.md](../../server/README.md#queue-size-behind-a-load-balancer-or-on-its-own)).
+Set `TRUSTED_PROXIES` to the VPC's address range, so that clients behind the
+ALB take turns when the queue is full
+([server/README.md](../../server/README.md#clients-take-turns)).
 
 ## Push the image to ECR
 

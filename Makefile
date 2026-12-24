@@ -351,9 +351,18 @@ $(BUILD)/test_jgram.o: $(P1_DIR)/test_jgram.asm | $(BUILD)
 $(TEST_JGRAM): $(BUILD)/test_jgram.o $(BUILD)/jgram.o
 	$(LD) $(LDFLAGS) $^ -o $@
 
+# The compiler's limit on its own steps: a build with few of them, and without
+# the limit on references that ends the one loop known, refuses and goes on.
+JGRAM_STEPS := $(BUILD)/test_jgram_steps
+$(BUILD)/jgram_steps.o: $(SHARED_DIR)/jgram.asm | $(BUILD)
+	$(NASM) $(AFLAGS) -DMAX_STEPS=1000 -DMAX_REFS=0x7FFFFFFF $< -o $@
+$(JGRAM_STEPS): $(BUILD)/test_jgram.o $(BUILD)/jgram_steps.o
+	$(LD) $(LDFLAGS) $^ -o $@
+
 .PHONY: test-jgram-x86 test-jgram
-test-jgram-x86: $(TEST_JGRAM)
+test-jgram-x86: $(TEST_JGRAM) $(JGRAM_STEPS)
 	$(PYTHON) scripts/test_jgram.py --bin $(TEST_JGRAM)
+	$(PYTHON) scripts/test_jgram.py --few-steps --bin $(JGRAM_STEPS)
 
 test-jgram: $(TEST_JGRAM) $(BUILD)/a64/jgram_test
 	$(PYTHON) scripts/test_jgram.py --bin $(TEST_JGRAM) --run "" --bin $(A64_JGRAM_TEST) --run "$(A64_RUN)"
@@ -1708,9 +1717,15 @@ A64_JGRAM_TEST := $(A64_BUILD)/jgram_test
 $(A64_JGRAM_TEST): $(A64_BUILD)/jgram_test.o $(A64_BUILD)/jgram.o
 	$(A64_LD) $(A64_LDFLAGS) $^ -o $@
 
+$(A64_BUILD)/jgram_steps.o: $(A64_DIR)/jgram.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_BUILD)
+	$(A64_AS) $(A64_ASFLAGS) --defsym MAX_STEPS=1000 --defsym MAX_REFS=0x7FFFFFFF $< -o $@
+$(A64_JGRAM_TEST)_steps: $(A64_BUILD)/jgram_test.o $(A64_BUILD)/jgram_steps.o
+	$(A64_LD) $(A64_LDFLAGS) $^ -o $@
+
 .PHONY: test-jgram-a64
-test-jgram-a64: $(A64_JGRAM_TEST)
+test-jgram-a64: $(A64_JGRAM_TEST) $(A64_JGRAM_TEST)_steps
 	$(PYTHON) scripts/test_jgram.py --bin $(A64_JGRAM_TEST) --run "$(A64_RUN)"
+	$(PYTHON) scripts/test_jgram.py --few-steps --bin $(A64_JGRAM_TEST)_steps --run "$(A64_RUN)"
 
 .PHONY: fuzz-jgram-a64
 fuzz-jgram-a64: $(A64_JGRAM_TEST)

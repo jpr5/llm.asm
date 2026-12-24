@@ -84,6 +84,9 @@ func boot(t *testing.T, dir, image, cfg string, smp int, args ...string) *qemuGu
 	disk := filepath.Join(dir, "disk.img")
 	mk := exec.Command("sh", os.Getenv("TIE_MKIMAGE"), disk, image, writeFile(t, filepath.Join(dir, "llm.cfg"), []byte(cfg)), writeFile(t, filepath.Join(dir, "m"), []byte("weights")), "MODEL.BIN")
 	mk.Env = append(os.Environ(), "BOOT_NAME=BOOTX64.EFI", "LICENSES_DIR="+filepath.Join(dir, "LICENSES"))
+	if strings.Contains(cfg, "model_crc=") {
+		mk.Env = append(mk.Env, "MODEL_CRC="+writeFile(t, filepath.Join(dir, "m.crc"), weightsCRC()))
+	}
 	if out, err := mk.CombinedOutput(); err != nil {
 		t.Fatalf("mkimage: %v\n%s", err, out)
 	}
@@ -409,6 +412,17 @@ func TestTDXImage(t *testing.T) {
 		if r := check(t, fetch(t, h, nonce, 200), exp); !r.OK() {
 			t.Errorf("after that: %q", failedChecks(r))
 		}
+	})
+	t.Run("a receipt", func(t *testing.T) {
+		cfg, exp := cfg+receiptCfg(), exp
+		exp.ConfigSHA256 = hexSHA(cfg)
+		h := bootTDX(t, f, 0, cfg, 2)
+		h.says("http: listening on")
+		h.receipts(ctx, t, exp, "REPORT_DATA starts with the hash of the nonce and the receipt", func() int {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			return h.asked
+		})
 	})
 	t.Run("token in LLM.CFG", func(t *testing.T) {
 		h := bootTDX(t, f, 0, cfg+"token=x\n", 1)

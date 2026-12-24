@@ -100,7 +100,7 @@ extern kputs, kputx, kputu, plat_map_mmio, plat_clock_ns, k_strlen
 extern g_ob, ob_s, ob_c, ob_u, ob_json
 extern g_tdx, tdx_extend, tdx_quote_start, tdx_quote_poll
 extern g_tdx_quote, g_tdx_quote_len, g_tdx_log, g_tdx_log_len
-extern sha256_init, sha256_update, sha256_final, k_memeq
+extern sha256_init, sha256_update, sha256_final, k_memeq, rc_known
 extern md_quote_start, md_quote_poll, g_tcbs
 
 %define HCL_TD          32              ; HCL report: the TD report in it,
@@ -1080,7 +1080,7 @@ tpm_pcrs:
     ret
 
 ; tpm_quote() -> rax = response code; TPMS_ATTEST in g_att_quote and
-; TPMT_SIGNATURE in g_att_sig. qualifyingData: g_att_ud's SHA-256(nonce).
+; TPMT_SIGNATURE in g_att_sig. qualifyingData: g_att_qd (att_bind).
 ; PCRs 0-7 and 15, SHA-256; the AK's own scheme.
 tpm_quote:
     mov     edi, 0x8002
@@ -1091,7 +1091,7 @@ tpm_quote:
     call    cb_pw
     mov     edi, 32
     call    cb_u16
-    lea     rdi, [rel g_att_ud]
+    lea     rdi, [rel g_att_qd]
     mov     esi, 32
     call    cb_mem
     mov     edi, 0x0010                 ; TPM_ALG_NULL
@@ -1341,45 +1341,111 @@ sha_of:
     ret
 
 ; parse_nonce(rdi = request, rsi = header length) -> rax = nonce bytes in
-; g_att_nonce (16 to 64), or 0: "nonce=HEX" in the request line's query
+; g_att_nonce (16 to 64), or 0: "nonce=HEX" in the request line's query. The
+; limit of 64 also keeps SHA-256(nonce) apart from what att_bind makes.
 parse_nonce:
+    lea     r10, [rel s_q_nonce]
+    mov     r11d, 6
+    lea     r9, [rel g_att_nonce]
+    call    parse_param
+    cmp     rax, 16
+    jge     .r
+    xor     eax, eax
+.r: ret
+
+; parse_receipt(rdi = request, rsi = header length) -> rax = 0: no "receipt=HEX"
+; in the query; 32: its bytes are in g_att_rec; else: not a SHA-256.
+; g_att_rec_on says so for att_bind and the evidence
+parse_receipt:
+    lea     r10, [rel s_q_receipt]
+    mov     r11d, 8
+    lea     r9, [rel g_att_rec]
+    call    parse_param
+    xor     ecx, ecx
+    cmp     rax, 32
+    sete    cl
+    mov     [rel g_att_rec_on], rcx
+    cmp     rax, -2
+    jne     .r
+    xor     eax, eax
+    ret
+.r: test    rax, rax                    ; "receipt=" and nothing is no SHA-256 either
+    jnz     .q
+    dec     rax
+.q: ret
+
+; att_bind(rdi = SHA-256(nonce), rsi = 32 bytes for what the hardware is to sign):
+; the same 32 bytes, or, for evidence that names a receipt, SHA-256 of
+; "TIE receipt v1", 0, SHA-256(nonce) and the receipt's SHA-256: 79 bytes, more than
+; a nonce can have (server/internal/attest/evidence.go, ReceiptBinding)
+att_bind:
+    movdqu  xmm0, [rdi]
+    movdqu  xmm1, [rdi + 16]
+    cmp     qword [rel g_att_rec_on], 0
+    jne     .rec
+    movdqu  [rsi], xmm0
+    movdqu  [rsi + 16], xmm1
+    ret
+.rec:
+    lea     rdi, [rel g_att_bind]
+    movdqu  [rdi + 15], xmm0
+    movdqu  [rdi + 31], xmm1
+    movdqu  xmm0, [rel g_att_rec]
+    movdqu  xmm1, [rel g_att_rec + 16]
+    movdqu  [rdi + 47], xmm0
+    movdqu  [rdi + 63], xmm1
+    mov     rax, [rel s_bind]
+    mov     [rdi], rax
+    mov     rax, [rel s_bind + 7]
+    mov     [rdi + 7], rax
+    mov     rdx, rsi
+    mov     esi, 79
+    jmp     sha_of
+
+; parse_param(rdi = request, rsi = header length, r10 = "NAME=", r11 = its length, r9 = 64
+; bytes) -> rax = how many bytes NAME=HEX in the request line's query has, now at r9;
+; -1: no whole bytes of hex, or more than 64; -2: no such parameter
+parse_param:
     xor     ecx, ecx
 .q: cmp     rcx, rsi                    ; the '?' of the request line
-    jae     .no
+    jae     .none
     movzx   eax, byte [rdi + rcx]
     cmp     eax, `\r`
-    je      .no
+    je      .none
     cmp     eax, `\n`
-    je      .no
+    je      .none
     inc     rcx
     cmp     eax, '?'
     jne     .q
 .par:                                   ; rcx: start of a parameter
-    lea     rax, [rcx + 6]
+    lea     rax, [rcx + r11]
     cmp     rax, rsi
-    jae     .no
-    cmp     dword [rdi + rcx], 'nonc'
+    jae     .none
+    xor     r8d, r8d
+.n: movzx   eax, byte [r10 + r8]
+    lea     rdx, [rcx + r8]
+    cmp     al, [rdi + rdx]
     jne     .skip
-    cmp     word [rdi + rcx + 4], 'e='
-    jne     .skip
-    add     rcx, 6
+    inc     r8
+    cmp     r8, r11
+    jb      .n
+    add     rcx, r11
     xor     r8d, r8d                    ; bytes
 .h: lea     rax, [rcx + 1]
     cmp     rax, rsi
-    jae     .no
+    jae     .bad
     movzx   eax, byte [rdi + rcx]
     call    .nib
     js      .end
     mov     edx, eax
     movzx   eax, byte [rdi + rcx + 1]
     call    .nib
-    js      .no                         ; an odd digit count
+    js      .bad                        ; an odd digit count
     shl     edx, 4
     or      eax, edx
     cmp     r8, 64
-    jae     .no
-    lea     rdx, [rel g_att_nonce]
-    mov     [rdx + r8], al
+    jae     .bad
+    mov     [r9 + r8], al
     inc     r8
     add     rcx, 2
     jmp     .h
@@ -1388,23 +1454,24 @@ parse_nonce:
     cmp     eax, ' '
     je      .len
     cmp     eax, '&'
-    jne     .no
+    jne     .bad
 .len:
-    cmp     r8, 16
-    jb      .no
     mov     rax, r8
     ret
 .skip:                                  ; to the next '&', or the end
     cmp     rcx, rsi
-    jae     .no
+    jae     .none
     movzx   eax, byte [rdi + rcx]
     inc     rcx
     cmp     eax, '&'
     je      .par
     cmp     eax, ' '
     jne     .skip
-.no:
-    xor     eax, eax
+.none:
+    mov     rax, -2
+    ret
+.bad:
+    mov     rax, -1
     ret
 .nib:                                   ; eax = hex digit -> 0..15, or -1 (SF)
     cmp     eax, '0'
@@ -1440,6 +1507,46 @@ tpm_say:
     call    kputx
     KPUTS   `\n`
     ret
+
+; which_receipt(rdi = request, rsi = header length) -> rax = 0: evidence for the nonce
+; alone, or for a receipt that this image wrote (g_att_rec, g_att_rec_on). Else an
+; HTTP status, rdx = code, rcx = message: the hardware signs for no other receipt
+which_receipt:
+    sub     rsp, 8
+    call    parse_receipt
+    test    rax, rax
+    jz      .r
+    cmp     rax, 32
+    jne     .bad
+    lea     rdi, [rel g_att_rec]
+    call    rc_known
+    test    eax, eax
+    jz      .unknown
+    xor     eax, eax
+.r: add     rsp, 8
+    ret
+.bad:
+    mov     eax, 400
+    lea     rdx, [rel s_c_receipt]
+    lea     rcx, [rel s_m_receipt]
+    jmp     .r
+.unknown:
+    mov     eax, 404
+    lea     rdx, [rel s_c_unknown]
+    lea     rcx, [rel s_m_unknown]
+    jmp     .r
+
+; ob_receipt(): behind the nonce's digits, the receipt's, if there is one
+ob_receipt:
+    cmp     qword [rel g_att_rec_on], 0
+    je      .r
+    sub     rsp, 8
+    OBS     `","receipt":"`
+    lea     rdi, [rel g_att_rec]
+    mov     esi, 32
+    call    ob_hex
+    add     rsp, 8
+.r: ret
 
 ; ----------------------------------------------------------------------------
 ; attest_http(rdi = request, rsi = header length, rdx = connection) -> eax =
@@ -1485,6 +1592,9 @@ attest_http:
     test    rax, rax
     jz      .badnonce
     mov     [rel g_tq_nonce_len], rax
+    call    which_receipt               ; (rdi, rsi: still the request)
+    test    rax, rax
+    jnz     .r
     cmp     qword [rel g_tdx], 0
     jne     .tstart
     jmp     .astart
@@ -1504,11 +1614,14 @@ attest_http:
     ; ---- Azure ----
 .astart:
     lea     rdi, [rel g_att_nonce]
-    mov     rsi, rax
+    mov     rsi, [rel g_tq_nonce_len]
     call    tpm_hash
     lea     rdi, [rel s_st_hash]
     test    rax, rax
     jnz     .tpmfail
+    lea     rdi, [rel g_att_ud]
+    lea     rsi, [rel g_att_qd]
+    call    att_bind
     call    tpm_readpub_ak
     lea     rdi, [rel s_st_ak]
     test    rax, rax
@@ -1644,6 +1757,7 @@ attest_http:
     lea     rdi, [rel g_att_nonce]
     mov     rsi, [rel g_tq_nonce_len]
     call    ob_hex
+    call    ob_receipt
     OBS     `","arch":"amd64","pcr":15,"pcr_base":"`
     lea     rdi, [rel g_att_zero]
     mov     esi, 32
@@ -1755,10 +1869,13 @@ attest_http:
     lea     rcx, [rel s_m_noquote]
     jmp     .r
 .tstart:
-    lea     rdi, [rel g_att_nonce]      ; REPORT_DATA: SHA-256(nonce) || M
-    mov     rsi, rax
+    lea     rdi, [rel g_att_nonce]      ; REPORT_DATA: SHA-256(nonce), or att_bind's || M
+    mov     rsi, [rel g_tq_nonce_len]
     lea     rdx, [rel g_att_ud]
     call    sha_of
+    lea     rdi, [rel g_att_ud]
+    mov     rsi, rdi
+    call    att_bind
     lea     rbx, [rel g_att_m]
     pxor    xmm0, xmm0
     movdqu  [rbx], xmm0
@@ -1795,6 +1912,7 @@ attest_http:
     lea     rdi, [rel g_att_nonce]
     mov     rsi, [rel g_tq_nonce_len]
     call    ob_hex
+    call    ob_receipt
     OBS     `","arch":"amd64","pcr_base":"`
     lea     rdi, [rel g_att_zero]
     mov     esi, 32
@@ -2019,6 +2137,13 @@ s_m_noquote:    db "the host gave no quote", 0
 s_m_busy:       db "the host has not finished an earlier quote", 0
 s_c_nonce:      db "invalid_nonce", 0
 s_m_nonce:      db "nonce must be 16 to 64 bytes in hex", 0
+s_q_nonce:      db "nonce="
+s_q_receipt:    db "receipt="
+s_bind:         db "TIE receipt v1", 0
+s_c_receipt:    db "invalid_receipt", 0
+s_m_receipt:    db "receipt must be the SHA-256 of a receipt, in hex", 0
+s_c_unknown:    db "unknown_receipt", 0
+s_m_unknown:    db "this image has written no such receipt since it started, or more than 1,024 since that one", 0
 s_c_notfound:   db "not_found", 0
 s_m_off:        db "attestation is off: nothing was measured at boot", 0
 
@@ -2055,6 +2180,10 @@ g_att_quote_len:    resq 1
 g_att_sig_len:      resq 1
 g_att_nonce:        resb 64
 g_att_ud:           resb 64
+g_att_qd:           resb 32             ; what the vTPM's quote is asked for with
+g_att_rec:          resb 32             ; the receipt that the evidence is for,
+g_att_rec_on:       resq 1              ; if there is one
+g_att_bind:         resb 80
 g_att_zero:         resb 32
 g_att_m:            resb 64
 g_att_sha:          resb SHA_SIZE

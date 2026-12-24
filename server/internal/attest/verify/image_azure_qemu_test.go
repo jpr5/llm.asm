@@ -175,7 +175,7 @@ func TestAzureTDXImage(t *testing.T) {
 		return m, cfg
 	}
 
-	h, cfg := start(t, "metadata=azure\n")
+	h, cfg := start(t, "metadata=azure\n"+receiptCfg())
 	exp.ConfigSHA256 = hexSHA(cfg)
 	r := verifyBody(t, h.fetch(ctx, t, nonce, 200), exp)
 	if !r.OK() {
@@ -190,6 +190,13 @@ func TestAzureTDXImage(t *testing.T) {
 	}
 	h.fetch(ctx, t, "abcd", 400)
 
+	t.Run("a receipt", func(t *testing.T) {
+		h.receipts(ctx, t, exp, "quote covers the hash of the nonce and the receipt", func() int {
+			mu.Lock()
+			defer mu.Unlock()
+			return asked
+		})
+	})
 	t.Run("in turn", func(t *testing.T) {
 		does(func(w http.ResponseWriter, q []byte) { time.Sleep(3 * time.Second); quoted(w, q) })
 		h.inTurn(ctx, t, exp)

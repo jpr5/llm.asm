@@ -254,9 +254,9 @@ none); `--efi`, `--image-digest` and `--config` need evidence from the
 [bare-metal image](#the-bare-metal-image); `--snp-measurement` needs an SEV-SNP
 report; `--tdx-measurement` and `--rtmr` need a TD quote (`tdx`, `azure-tdx`), and
 on `tdx` `--rtmr` needs [`--tdx-measurement`](#what-an-unknown-launch-measurement-leaves-open) beside it.
-`tie verify` takes `--attest` or `--receipt` alone, not with `--url`, `--image` or
-`--model`, which are checks of their own, and refuses an option that nothing in
-the command would check.
+`tie verify` takes `--attest`, `--receipt` or both (the receipt against evidence it asks for
+now), but not with `--url` or `--image`, which are checks of their own, and refuses an
+option that nothing in the command would check. `--model FILE` beside them is the model you expect.
 
 ### Azure's launch measurements
 
@@ -989,22 +989,18 @@ too. On Azure:
   image would not have started with it. Without `--efi` or `--image-digest` a
   warning says that the image was compared with nothing, and more than one
   program in PCR 4 fails.
-- **What it does not show: who answered.** The evidence shows that a genuine
+- **Who answered: ask with a receipt.** The evidence for a nonce shows that a genuine
   confidential VM runs this image and this model. It does not show that your
-  chats are answered there. The image serves plain HTTP and its receipts are
-  unsigned, so nothing in the evidence belongs to your connection: whoever sits
+  chats are answered there. The image serves plain HTTP, so nothing
+  in that evidence belongs to your connection: whoever sits
   between you and the VM, the cloud's host included, can read and change
   requests and answers, or answer the chats with another model and pass only
   `/v1/attestation` on to the genuine VM. Every check passes then. A TLS
   proxy in front of the image does not change that: its key is not measured.
-  If you need this, run the server in a container with TLS: there the
-  evidence names [the key of the connection](#the-tls-key), and
-  [the key that signs receipts](#the-receipt-key). In exact mode you can also
-  run an answer again yourself (`tie replay`). Planned, not built: a receipt's
-  digest inside the hardware's quote, which shows that an answer came
-  from the attested VM.
-- **Receipts.** The image's [receipts](RECEIPTS.md) are unsigned: it makes
-  no receipt key, and its evidence names none.
+  In exact mode, evidence [for a receipt](#evidence-for-a-receipt) closes that gap: it
+  shows that this VM gave this answer to this request. Anybody on the way can still
+  read both. For secrecy, run the server in a container with TLS: there the
+  evidence names [the key of the connection](#the-tls-key).
 - **Not covered.** The token from the VM's user data (read after boot) and
   anything the host writes later are not measured; nor are the other user
   data lines (`TIE_ALLOW_UNPROTECTED_MEMORY`, `TIE_TCP_PEER_CONNS`,
@@ -1015,6 +1011,32 @@ too. On Azure:
   [as for the server](#azures-launch-measurements).
 - **Running it.** `CVM=1` in the Azure rig (`scripts/baremetal/azure/`,
   [BAREMETAL.md](BAREMETAL.md#azure-scripts-scriptsbaremetalazure)).
+
+### Evidence for a receipt
+
+A container signs its receipts with a key that it measured. The image has no key. The
+hardware signs for the one receipt instead:
+
+```
+GET /v1/attestation?nonce=HEX&receipt=HEX      the SHA-256 of the receipt, from { to }, as it was sent
+
+B = SHA-256( "TIE receipt v1" 0x00 | SHA-256(nonce) | SHA-256(receipt) )
+```
+
+- **Where B goes.** In the place of SHA-256(nonce): on Azure into the vTPM's quote, on
+  Google Cloud's TDX into the first half of REPORT_DATA. On Azure the HCL report's user data
+  stays SHA-256(nonce). The evidence says `"receipt":"HEX"` behind the nonce.
+- **Only for its own.** The image keeps the SHA-256 of the last 1,024 receipts it
+  wrote since it started, and asks the hardware for nothing else: any other is a 404,
+  `unknown_receipt`. So ask while it runs, and before 1,024 more. After that the check
+  works offline from what `--save` kept.
+- **Never one for the other.** A nonce has at most 64 bytes, and B is a hash of 79, so no
+  nonce gives a receipt's B. The image, the server and `tie verify` all refuse a longer nonce, and
+  `tie verify` takes evidence for a receipt only for that receipt.
+- **In turn.** Such a request waits in the same line as every other one for evidence.
+- **It gives no secrecy.** The answer still travels in clear text.
+
+How to use it: [RECEIPTS.md](RECEIPTS.md#receipts-of-the-no-os-image).
 
 ### On Google Cloud's Intel TDX
 
@@ -1043,10 +1065,14 @@ them with the quote:
   made while the host still holds an earlier one gets a 503.
 - **Verifying.** As above, without `--fetch-certs` (the quote has its certificates
   in it), or with it for [Intel's word on the platform](#what-the-check-covers).
-- **What it does not show** is the same as on Azure: who answered.
+- **Who answered**: the same as on Azure. Ask for evidence [for a receipt](#evidence-for-a-receipt).
 
 ## Tested
 
+- Evidence for a receipt, under QEMU only, **not yet on a cloud**: the confidential VM image with the echo engine, on a stand-in
+  for Azure's Intel TDX (`make test-baremetal-azure-x86`) and for Google Cloud's (`make test-baremetal-tdx-x86`). A
+  receipt, streamed or not, with its request and its text; another request, a changed text, evidence for a nonce given
+  for a receipt and the other way round, a receipt the image did not write or has forgotten, nonces of 15, 65 and 79 bytes.
 - `make test-attest` (CI job `attest`): measurement and quote against the
   TCG reference TPM: the round trip; a different model than the
   manifest's; a nonce not ours; no platform report; a forged event or PCR

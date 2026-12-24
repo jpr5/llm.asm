@@ -130,19 +130,22 @@ func TestSimBareMetalForged(t *testing.T) {
 	genuine := append(boot(image), tie(15)...)
 	t.Run("the image itself", func(t *testing.T) { wantOK(t, Verify(make_(t, 15, all, genuine, genuine), exp)) })
 
-	t.Run("for a receipt", func(t *testing.T) { // the quote covers it, the paravisor's report the nonce as ever
-		plain, rec := make_(t, 15, all, genuine, genuine), unsigned(model, "request")
-		h := sha256.Sum256([]byte(rec))
-		quoted, receipt = attest.ReceiptBinding(nonce, h), hex.EncodeToString(h[:])
-		defer func() { quoted, receipt = attest.QualifyingData(nonce), "" }()
-		ev := make_(t, 15, all, genuine, genuine)
-		wantOK(t, VerifyReceipt([]byte(rec), nil, ev, exp))
-		mustFail(t, Verify(ev, exp), "this was made for a receipt too")
+	// the quote covers the receipt, the paravisor's report the nonce as ever
+	var plain, bound *attest.Evidence // one simulator at a time
+	rec := unsigned(model, "request")
+	h := sha256.Sum256([]byte(rec))
+	t.Run("for a nonce", func(t *testing.T) { plain = make_(t, 15, all, genuine, genuine) })
+	quoted, receipt = attest.ReceiptBinding(nonce, h), hex.EncodeToString(h[:])
+	t.Run("for a receipt", func(t *testing.T) {
+		bound = make_(t, 15, all, genuine, genuine)
+		wantOK(t, VerifyReceipt([]byte(rec), nil, bound, exp))
+		mustFail(t, Verify(bound, exp), "this was made for a receipt too")
 		mustFail(t, VerifyReceipt([]byte(rec), nil, plain, exp), "made for a nonce alone")
-		plain.Receipt, ev.Receipt = ev.Receipt, ""
+		plain.Receipt, bound.Receipt = bound.Receipt, ""
 		onlyFail(t, VerifyReceipt([]byte(rec), nil, plain, exp), "quote covers the hash of the nonce and the receipt")
-		onlyFail(t, Verify(ev, exp), "quote covers SHA-256(nonce)")
+		onlyFail(t, Verify(bound, exp), "quote covers SHA-256(nonce)")
 	})
+	quoted, receipt = attest.QualifyingData(nonce), ""
 	t.Run("PCR 4 beside the quote, not in it", func(t *testing.T) {
 		ran := append(boot(linux...), tie(15)...)
 		onlyFail(t, Verify(make_(t, 15, []int{15}, ran, genuine), exp), "quote covers PCR 4 and PCR 15")

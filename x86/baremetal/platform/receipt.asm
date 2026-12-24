@@ -12,6 +12,8 @@
 ;                                       in g_utf: what the client gets, piece by piece
 ;   rc_write(rdi = rc, rsi = created)   "receipt":{...} at g_ob, of the request
 ;                                       in g_gen
+;   rc_known(rdi = sha256 of a receipt) -> eax = 1: it is one of the last RC_KEPT
+;                                       that rc_write wrote (attest.asm; BM_CVM)
 ;
 ; The model's fingerprint is not worked out here: the image's LLM.CFG has it
 ; (model_sha256=) with the CRC of the model check file it was made with
@@ -25,7 +27,12 @@ extern k_streq, k_strlen, ob_s, ob_u, ob_c, ob_json, fmt_g32
 extern sha256_init, sha256_update, sha256_final
 extern g_utf, g_utf_len, g_cfg, g_ob, g_gen, g_engine_info, g_vf_state, g_vf_check
 
+%define RC_KEPT         1024            ; a power of two
+
 section .text
+%ifdef BM_CVM
+global rc_known
+%endif
 global rc_unavailable, rc_begin, rc_prompt, rc_token, rc_text, rc_write, plat_date
 
 rc_unavailable:
@@ -193,6 +200,9 @@ rc_write:
     sub     rsp, 40                     ; a digest
     mov     rbx, rdi
     mov     r12, rsi
+    mov     rax, [g_ob]
+    add     rax, 10                     ; behind "receipt":
+    mov     [rsp + 32], rax
     S       '"receipt":{"spec":"replay-receipt/0","model":{"name":'
     mov     rdi, [g_engine_info + EI_NAME]
     call    zjson
@@ -278,6 +288,23 @@ rc_write:
     mov     edi, '}'
     call    ob_c
     mov     qword [rbx + RC_ON], 0
+%ifdef BM_CVM
+    lea     rdi, [g_rc_sha]             ; the receipt's own sha256, for evidence that names it
+    call    sha256_init
+    lea     rdi, [g_rc_sha]
+    mov     rsi, [rsp + 32]
+    mov     rdx, [g_ob]
+    sub     rdx, rsi
+    call    sha256_update
+    lea     rdi, [g_rc_sha]
+    mov     rsi, [g_rc_count]
+    and     esi, RC_KEPT - 1
+    shl     esi, 5
+    lea     rax, [g_rc_kept]
+    add     rsi, rax
+    call    sha256_final
+    inc     qword [g_rc_count]
+%endif
     add     rsp, 40
     pop     r12
     pop     rbx
@@ -296,6 +323,39 @@ rc_write:
     add     rsp, 8
     mov     [g_ob], rax
     ret
+
+%ifdef BM_CVM
+rc_known:
+    mov     rcx, [g_rc_count]
+    mov     eax, RC_KEPT
+    cmp     rcx, rax
+    cmova   rcx, rax
+    lea     rdx, [g_rc_kept]
+    movdqu  xmm0, [rdi]
+    movdqu  xmm1, [rdi + 16]
+    xor     eax, eax
+.l: test    rcx, rcx
+    jz      .r
+    dec     rcx
+    movdqa  xmm2, [rdx]
+    movdqa  xmm3, [rdx + 16]
+    add     rdx, 32
+    pcmpeqb xmm2, xmm0
+    pcmpeqb xmm3, xmm1
+    pand    xmm2, xmm3
+    pmovmskb r8d, xmm2
+    cmp     r8d, 0xFFFF
+    jne     .l
+    inc     eax
+.r: ret
+
+section .bss
+alignb 16
+g_rc_kept:      resb RC_KEPT * 32       ; the oldest gives way to the newest
+g_rc_count:     resq 1                  ; receipts written since the start
+g_rc_sha:       resb SHA_SIZE
+section .text
+%endif
 
 ; known(rdi = string or 0): as a JSON string, "unknown" when absent
 known:

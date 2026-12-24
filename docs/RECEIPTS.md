@@ -54,7 +54,7 @@ Exit status 2 means the replay could not be run: no server, a server in a fast m
 
 ## Signed receipts
 
-A container that attests ([ATTESTATION.md](ATTESTATION.md): built with `--attest`, run with `TIE_ATTEST=1` on a confidential VM) signs every receipt it gives. At start it makes an Ed25519 key in its own memory and measures it together with the engine, the server and the model, so the evidence for that start names the key. TIE writes the key nowhere, and it is gone when the server stops. There is nothing to switch on, and every other server's receipts are unsigned, as before.
+A container that attests ([ATTESTATION.md](ATTESTATION.md): built with `--attest`, run with `TIE_ATTEST=1` on a confidential VM) signs every receipt it gives. At start it makes an Ed25519 key in its own memory and measures it together with the engine, the server and the model, so the evidence for that start names the key. TIE writes the key nowhere, and it is gone when the server stops. There is nothing to switch on, and every other server's receipts are unsigned, as before.  The no-OS image does it [another way](#receipts-of-the-no-os-image).
 
 Save the evidence once for every start of the server, while it runs. After that the check is offline, and the server can be gone:
 
@@ -76,6 +76,23 @@ scripts/tie verify --receipt answer.json --evidence evidence/ --request request.
 **The evidence can be older or newer than the receipt.** A live check needs a new nonce, because evidence says what was running when it was made. Here the evidence has one job, to tie the key to the measurements, and a key belongs to one start only. Evidence from any moment of that start does it, whoever asked for it.
 
 **AMD's certificates expire**: the one behind AWS's reports after about a year, a chip's own after about seven. For evidence older than that, `--at YYYY-MM-DD` checks them as of the day the evidence was saved. That day is then your word, not something the evidence proves. Evidence from Intel TDX with Intel's collateral beside it (`--fetch-certs --save`) needs it after about a month, when the [collateral](ATTESTATION.md#what-the-check-covers) runs out; without collateral it does not, and a warning says that the TCB status was not checked. `nitrotpm` evidence needs no `--at`: AWS's certificates last hours, and the check goes by the time AWS signed into the document.
+
+### Receipts of the no-OS image
+
+The confidential VM image has no TLS and no key to sign with.  Its receipts are unsigned, but [the hardware can vouch for one](ATTESTATION.md#evidence-for-a-receipt).  Ask while the image runs:
+
+```bash
+curl -s http://HOST:8080/v1/chat/completions -H "Authorization: Bearer $TOKEN" --data-binary @request.json > answer.json
+scripts/tie verify --attest http://HOST:8080 --token "$TOKEN" --receipt answer.json --request request.json \
+    --manifest BUILD.JSON --efi BOOTX64.EFI --config LLM.CFG --fetch-certs --save evidence/
+scripts/tie verify --receipt answer.json --evidence evidence/ --request request.json --manifest BUILD.JSON --efi BOOTX64.EFI --config LLM.CFG
+```
+
+The second line asks for evidence for this one receipt and checks both.  The third checks the same again later, offline.  When it passes, the image you named, running that model on a genuine confidential VM, got exactly this request and gave exactly this text.  Nobody between you and the VM changed either.
+
+They could still read both: this gives no secrecy.  For that you need TLS, so a container.
+
+The image remembers its last 1,024 receipts, until it stops.  Exact mode only (`engine=--exact`), as for every receipt.  It has run under QEMU, not yet on a cloud.
 
 ### What a verified receipt proves
 
@@ -201,7 +218,7 @@ The released ARM64 bare-metal images start in fast mode, so they refuse receipts
 - The server cannot tell a build that is outside exact mode's definition ([EXACT.md](EXACT.md)): the x86 `AVX1=1` and `FAST_Q8=0` builds. Their receipts do not replay on other builds.
 - Chat completions only: `/v1/embeddings`, `/v1/rerank`, `/v1/decide` and `/v1/systemone` have none.
 - On a GPU, `logprobs`, `logit_bias` and `response_format` are refused, with or without a receipt.  A CPU receipt of a request that has one of the last two does not replay there.
-- Only a server that attests signs.  Of the releases, that is the CPU container.  The containers for NVIDIA GPUs and for the V710 don't attest, so their receipts are unsigned.  So are the no-OS images', also on a confidential VM.  On Google's g4-standard-48 the CPU container [attests](ATTESTATION.md#google-cloud-with-an-nvidia-gpu) and signs, but computes on the CPU.  Our image for that machine's GPU signs too, and is [not released](GPU-CC.md#the-server-on-this-engine).
+- Only a server that attests signs.  Of the releases, that is the CPU container.  The containers for NVIDIA GPUs and for the V710 don't attest, so their receipts are unsigned.  So are the no-OS images'; on a confidential VM the hardware [vouches for one](#receipts-of-the-no-os-image) when asked.  On Google's g4-standard-48 the CPU container [attests](ATTESTATION.md#google-cloud-with-an-nvidia-gpu) and signs, but computes on the CPU.  Our image for that machine's GPU signs too, and is [not released](GPU-CC.md#the-server-on-this-engine).
 
 ## Tests
 

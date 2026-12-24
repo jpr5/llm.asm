@@ -183,6 +183,52 @@ a_xgm:
     GRID eax,r8w,1
     ret
 
+a_xgs:                                  ; ... in tiles of 64 tokens: k_x_gs_q80
+    call a_xgm
+    mov r8d,[rsi+OPA_M]
+    shr r8d,6
+    mov eax,[rsi+OPA_ROWS]
+    add eax,63
+    shr eax,6
+    GRID eax,r8w,1
+    ret
+
+; x_gm_q80, x_gm_q4kg -> rax a launch or 0: the GEMM of a list's tokens or all on Q8_0 rows, on
+; the file's Q4_K rows: k_x_gm_*, or exact_gemms.inc's in the modes of PM_NEW; x_gm_tiles
+; (rbx = OPA) -> ecx: their token tiles; a_xgn: a_xgm for either
+x_gm_q80:
+    sub rsp,8
+    test dword [rel ops_mode],PM_NEW
+    jnz .n
+    QNEW k_x_gm_q80, 248, 0x400, 128, 0, 0
+    jmp .r
+.n: QNEW k_x_gs_q80, 240, 0x12000, 256, 26, 0
+.r: add rsp,8
+    ret
+x_gm_q4kg:
+    sub rsp,8
+    test dword [rel ops_mode],PM_NEW
+    jnz .n
+    QNEW k_x_gm_q4kg, 248, 0x400, 128, 0, 0
+    jmp .r
+.n: QNEW k_x_gs_q4kg, 240, 0x12000, 256, 26, 0
+.r: add rsp,8
+    ret
+x_gm_tiles:
+    mov ecx,[rbx+OPA_ROWS]
+    test dword [rel ops_mode],PM_NEW
+    jnz .n
+    add ecx,31
+    shr ecx,5
+    ret
+.n: add ecx,63
+    shr ecx,6
+    ret
+a_xgn:
+    test dword [rel ops_mode],PM_NEW
+    jnz a_xgs
+    jmp a_xgm
+
 ; ---- and on a Q6_K or Q5_K matrix: its Q8_0 rows made first (k_x_cvf_q6kg,
 ; k_x_cvf_q5kg), then k_x_gm_q80
 p_xgm6:
@@ -240,14 +286,14 @@ q_xgm6:
     mov eax,[rbx+OPA_K]
     mov r11d,[rbx+OPA_WSTRIDE]
     call x_cvq
-    QNEW k_x_gm_q80, 248, 0x400, 128, 0, 0
+    call x_gm_q80
     test rax,rax
     jz .r
     mov rcx,rax
     lea rdi,[rax+256]
     mov rsi,rbx
     mov rdx,r12
-    call a_xgm
+    call a_xgn
     mov rax,[rel xm_cv]
     mov [rdi+0x168],rax
     mov eax,[rbx+OPA_K]
@@ -471,7 +517,12 @@ p_xmg:
     setne al
 .r: ret
 
+x_mgr:                                  ; the same with exact_gemvr.inc's Q4_K kernel
+    stc
+    jmp x_mg.e
 x_mg:
+    clc
+.e: setc byte [rel xm_gr]
     push rbx
     push r12
     push r13
@@ -521,7 +572,12 @@ x_mg:
     je .d6
     cmp dword [rbx+OPA_WT2],WT_Q5_K
     je .d5
+    cmp byte [rel xm_gr],0
+    jne .d4r
     QNEW k_x_gv_q4kg, 104, 0x400, 128, 0, 0
+    jmp .dn
+.d4r:
+    QNEW k_x_gr_q4kg, 96, 0x400, 128, 0, 0
     jmp .dn
 .d5:
     QNEW k_x_gv_q5kg, 136, 0x400, 128, 0, 0
@@ -837,14 +893,14 @@ x_mg_grp:
     mov r10,rax
     mov eax,[rbx+OPA_M]
     call x_cvq
-    QNEW k_x_gm_q80, 248, 0x400, 128, 0, 0
+    call x_gm_q80
     test rax,rax
     jz .r
     mov r15,rax
     mov rax,[rel xm_cv]
     jmp .dn
 .q4:
-    QNEW k_x_gm_q4kg, 248, 0x400, 128, 0, 0
+    call x_gm_q4kg
     test rax,rax
     jz .r
     mov r15,rax
@@ -881,9 +937,7 @@ x_mg_grp:
     mov [rdi+0x1a8],rax
     mov dword [rdi+0x1b8],MAX_CHUNK
     mov dword [rdi+0x1bc],0             ; the input row is the slot's
-    mov ecx,[rbx+OPA_ROWS]
-    add ecx,31
-    shr ecx,5
+    call x_gm_tiles
     mov edx,[rbx+OPA_K]
     shr edx,6
     mov r8d,[rsp+20]
@@ -909,7 +963,7 @@ x_mg_grp:
     push rax
     push rcx
     sub rsp,8
-    QNEW k_x_gm_q4kg, 248, 0x400, 128, 0, 0
+    call x_gm_q4kg
     add rsp,8
     pop rcx
     pop rdx
@@ -948,9 +1002,7 @@ x_mg_grp:
     mov [rdi+0x1b0],rax
     mov dword [rdi+0x1b8],MAX_CHUNK
     mov dword [rdi+0x1bc],1             ; the input row is the token's
-    mov ecx,[rbx+OPA_ROWS]
-    add ecx,31
-    shr ecx,5
+    call x_gm_tiles
     mov edx,[rbx+OPA_M]
     shr edx,6
     mov r8d,[rbx+MOA_NEXP]
@@ -961,6 +1013,7 @@ x_mg_grp:
 
 section .bss
 xm_q8:          resq 1
+xm_gr:          resq 1                  ; x_mgr's
 xm_xs:          resq 1
 xm_xsum:        resq 1
 xm_cnt:         resq 1

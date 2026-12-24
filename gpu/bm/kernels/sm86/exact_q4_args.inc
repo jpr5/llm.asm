@@ -494,7 +494,13 @@ x4_gu:
     shr ecx,4
     QG rax, ecx, edx, 1
     ; the products
+    cmp qword [rsp+16],0
+    jne .one
+    call x_gm_q80
+    jmp .made
+.one:
     QNEW k_x_gm_q80, 248, 0x400, 128, 0, 0
+.made:
     test rax,rax
     jz .r
     mov r15,rax
@@ -537,9 +543,7 @@ x4_gu:
     mov ecx,1                           ; (a list of its own: one token)
     cmp qword [rsp+16],0
     jne .t
-    mov ecx,[rbx+OPA_ROWS]
-    add ecx,31
-    shr ecx,5
+    call x_gm_tiles
 .t: mov edx,[rbx+OPA_M]
     shr edx,6
     QG r15, ecx, edx, ebp

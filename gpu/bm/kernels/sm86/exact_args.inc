@@ -357,7 +357,7 @@ x_att_groups:
 
 a_x_attn_b:                             ; 8 tokens a CTA, a warp a token
     call a_x_attn
-    mov eax,[rsi+OPA_ROWS]
+.b: mov eax,[rsi+OPA_ROWS]
     mov [rdi+0x19c],eax
     add eax,7
     shr eax,3

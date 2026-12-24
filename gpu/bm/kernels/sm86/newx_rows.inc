@@ -1,0 +1,24 @@
+; ============================================================================
+; kernels/sm86/newx_rows.inc - exact mode's matrices on the kernels no card has run
+; yet, for every family: exact_gemvr.inc's of one token (and a few) and exact_gemms.inc's
+; of a prompt. Under test (TIE_EXACT=t), ahead of the rows that have run on one, which
+; TIE_EXACT=1 keeps. Experts: x_mgr, x_gm_* (exact_moe_args.inc, PM_NEW), and
+; gptoss_rows.inc's by XGV_Q80 and XGV_MX (tie_rows.inc)
+; ============================================================================
+; ---- one token
+XROW OP_MATMUL, WT_Q8_0, LAY_PACK, ANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_gr_few, 0, k_x_gr_q80, 88, 0x400, 128, 1, a_xwv, 0, 0, 0
+XROW OP_MATMUL, WT_Q8_0, LAY_Q8ROWS, ONE, 0, FMT_Q8E, FMT_F32, PC_ANY, p_gr, 0, k_x_gr_q80, 88, 0x400, 128, 1, a_xwv, 0, 0, 0
+XROW OP_MATMUL, WT_Q4_K, LAY_PACK, ONE, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mv, 0, k_x_gr_q4k, 96, 0x400, 128, 1, a_xwv, 0, 0, 0
+XROW OP_MATMUL, WT_Q4_K, LAY_Q4ROWS, ONE, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x35_mv, 0, k_x_gr_q4k, 96, 0x400, 128, 1, a_xwv, 0, 0, 0
+XROW OP_MATMUL, WT_Q6_K, LAY_PACK, ONE, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mv, 0, k_x_gr_q6k, 96, 0x400, 128, 1, a_xwv, 0, 0, 0
+XROW OP_MATMUL, WT_Q4_K, LAY_GGUF, ANY, FAM_QWEN35, FMT_Q8E, FMT_F32, PC_ANY, p_xwv, 0, k_x_gr_q4kg, 96, 0x400, 128, 1, a_xwv, 0, 0, 0
+XROW OP_FFN_GLU, WT_Q4_K, LAY_Q4ROWS, ONE, FAM_QWEN35, FMT_Q8E, FMT_Q8E, PC_ANY, p_x35_glu1, 0, k_x_gr_q4k, 96, 0x400, 128, 1, a_x35_glu1r, 0, 0, 0
+XROW OP_FFN_GLU, WT_Q8_0, LAY_Q8ROWS, ONE, FAM_QWEN35, FMT_Q8E, FMT_Q8E, PC_ANY, p_x35_glu1, 0, k_x_gr_q80, 88, 0x400, 128, 1, a_x35_glu1q8r, 0, 0, 0
+XROW OP_MOE_GLU, WT_Q4_K, LAY_GGUF, ANY, FAM_QWEN35, FMT_Q8E, FMT_F32, PC_ANY, p_xmg, 0, k_x_gr_q4kg, 96, 0x400, 128, 1, x_mgr, 0, 0, 0
+; ---- a prompt's chunk
+XROW OP_MATMUL, WT_Q4_K, LAY_PACK, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm, 0, k_x_gs_q4k, 240, 0x12000, 256, 1, a_xgs, 0, 26, 0
+XROW OP_MATMUL, WT_Q4_K, LAY_Q4ROWS, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x35_mm, 0, k_x_gs_q4k, 240, 0x12000, 256, 1, a_xgs, 0, 26, 0
+XROW OP_MATMUL, WT_Q8_0, LAY_Q8ROWS, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_h_gs, 0, k_x_gs_q80, 240, 0x12000, 256, 1, a_xgs, 0, 26, 0
+XROW OP_MATMUL, WT_Q4_K, LAY_GGUF, MANY, FAM_QWEN35, FMT_Q8E, FMT_F32, PC_ANY, p_xgm, 0, k_x_gs_q4kg, 240, 0x12000, 256, 1, a_xgs, 0, 26, 0
+XROW OP_FFN_GLU, WT_Q4_K, LAY_Q4ROWS, MANY, FAM_QWEN35, FMT_Q8E, FMT_Q8E, PC_ANY, p_x35_glub, 0, k_x_gs_q4k, 240, 0x12000, 256, 1, a_x35_glubs, 0, 26, 0
+XROW OP_FFN_GLU, WT_Q8_0, LAY_Q8ROWS, MANY, FAM_QWEN35, FMT_Q8E, FMT_Q8E, PC_ANY, p_x35_glub, 0, k_x_gs_q80, 240, 0x12000, 256, 1, a_x35_glubq8s, 0, 26, 0

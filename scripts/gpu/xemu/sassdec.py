@@ -93,6 +93,17 @@ def _pyexpr(e):
     return e
 
 
+def runs(mp):
+    """[(argument bit, word bit, mask)] of a bit map's runs of neighbouring bits"""
+    out = []
+    for i, j in mp:
+        if out and i - out[-1][0] == j - out[-1][1] == out[-1][2]:
+            out[-1][2] += 1
+        else:
+            out.append([i, j, 1])
+    return [(i, j, (1 << n) - 1) for i, j, n in out]
+
+
 class Template:
     """One instruction macro: base words and per-argument bit maps."""
 
@@ -105,6 +116,7 @@ class Template:
         self.exprs = [compile(_pyexpr(l[2:].strip()), mac.name, "eval") for l in dqs]
         self.nargs = mac.nmax
         self.argmaps = {}
+        self.runs = {}
         self.ctrl_arg = None
         self.pred_arg = None
         base = self.words([0] * (self.nargs + 1))
@@ -126,6 +138,7 @@ class Template:
             if len(mp) == 4 and all(j == 12 + i for i, j in mp):
                 self.pred_arg = k
             self.argmaps[k] = mp
+            self.runs[k] = runs(mp)
             for _, j in mp:
                 used |= 1 << j
         self.fixed_mask = ((1 << 128) - 1) ^ used
@@ -144,10 +157,10 @@ class Template:
 
     def extract(self, w):
         args = [None] * (self.nargs + 1)
-        for k, mp in self.argmaps.items():
+        for k, rs in self.runs.items():
             v = 0
-            for i, j in mp:
-                v |= ((w >> j) & 1) << i
+            for i, j, m in rs:
+                v |= (w >> j & m) << i
             args[k] = v
         return args
 
@@ -179,6 +192,7 @@ class MacroTable:
             except Exception as e:
                 self.skipped.append((name, str(e)))
         self.templates.sort(key=lambda t: -t.nfixed)
+        self.by_op = {}             # a word's low 12 bits (the opcode) -> the templates that fit them
 
     def decode(self, w, pc):
         lo, hi = w & M64, w >> 64
@@ -194,7 +208,11 @@ class MacroTable:
             ins.target = pc + 16 + rel
             ins.args = [None, ins.target, ins.pred, ins.ctrl]
             return ins
-        cands = [t for t in self.templates if t.matches(w)]
+        op = lo & 0xfff
+        fit = self.by_op.get(op)
+        if fit is None:
+            fit = self.by_op[op] = [t for t in self.templates if not (op ^ t.fixed) & t.fixed_mask & 0xfff]
+        cands = [t for t in fit if t.matches(w)]
         if not cands:
             ins.name, ins.args, ins.ctrl, ins.pred = "?", None, hi & CTRL_MASK, (lo >> 12) & 15
             return ins

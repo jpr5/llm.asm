@@ -6,7 +6,7 @@
 ; The host's n-gram rows, the copy of the embedding to each stream and the
 ; indexer's "every cell" are fast mode's kernels: copies and a fill. The indexer's
 ; own products run (nothing reads them while every cell is attended:
-; qwen4_args.inc p_qsa). Not run on a card: x_moe_ran refuses the file.
+; qwen4_args.inc p_qsa). The cards: x_ran (exact_moe_args.inc).
 ; ============================================================================
 %define LQ8 LAY_Q8ROWS
 EROW OP_HC_PRE, WT_F32, LG, ANYB, F4, FMT_F32, FMT_F32, PC_ANY, p_x4_hc, 0, k_x_norm4, 56, 0x400, 32, 1, a_x4_hcpre, 0, 0, 0

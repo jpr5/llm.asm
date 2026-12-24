@@ -75,7 +75,7 @@ default rel
 %define DYN_SLOT0       3072            ; dynamic graphs start here
 %else
 ; two graphs of a decode step stay recorded below DYN_SLOT0 (Qwen4-35B-A3B in exact
-; mode: about 1,650 launches each, and 2,543 for a chunk of 512)
+; mode: 1,705 launches each, and 2,543 for a chunk of 512)
 %define MAX_SLOTS       16384
 %define DYN_SLOT0       8192
 %endif

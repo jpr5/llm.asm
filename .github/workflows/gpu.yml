@@ -141,6 +141,8 @@ jobs:
       - run: |
           sudo apt-get install -y --no-install-recommends binutils make
           make test-gpu-contexts
+      # A damaged model file in fast mode
+      - run: make test-gpu-finite
 
   confidential:
     name: The engine on a card in confidential mode (a model of the card, no GPU)
@@ -317,7 +319,7 @@ jobs:
   gfx11:
     name: gfx11 backend (forms against llvm-mc, kernels on the wave32 emulator, tieops and the runner, a one-token exact prompt)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v7
       # llvm for llvm-mc, the ISA check's reference only (Ubuntu 24.04's LLVM
@@ -341,3 +343,6 @@ jobs:
       # CPU engine's logits (gen_gguf.py's files first)
       - run: make test-gfx11-prompts
         timeout-minutes: 10
+      # A damaged model file in fast mode, on the three AMD packs
+      - run: make test-gpu-finite FINITE_OPTS=--amd
+        timeout-minutes: 25

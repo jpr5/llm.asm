@@ -3951,6 +3951,12 @@ test-exact-gpu-prompts-q35moe: $(Q35_TARGET)
 .PHONY: test-gpu-tails
 test-gpu-tails: $(GGUF_DIR)/gguf.json
 	sh scripts/gpu/test_tails.sh
+# Fast mode and a model file with an infinity or a NaN in it: the requests that
+# read it get no token, the others the whole file's (no GPU; FINITE_OPTS=--amd:
+# AMD's packs, on the emulator)
+.PHONY: test-gpu-finite
+test-gpu-finite: $(GGUF_DIR)/gguf.json
+	sh scripts/gpu/test_finite.sh $(FINITE_OPTS)
 # A prompt chunk's matrix products end inside their activation's buffer, on
 # files whose attention rows are wider than their DeltaNet rows (Qwen3.5-27B's
 # shape): the launch streams, no GPU (needs what test-gpu-tails does)

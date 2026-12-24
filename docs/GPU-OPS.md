@@ -2271,11 +2271,26 @@ Of the 30 small files of the dense families it refuses 20: Llama, Granite, Qwen2
 Phi files, F32, BF16, F16, Q2_K, Q3_K and Q5_K matrices, and Qwen3 rows that are no
 multiple of 256.
 
-**Fast mode can miss a number that is not finite.**  With a token whose
-embedding is infinite, in a file of Q4_K and Q6_K tensors, fast mode on the L4,
-the V100 and the V710 gave an answer and no error: the infinity was gone before the
-logits, most likely where a row becomes 8-bit.  Exact mode ends in the error.
-Such a file is damaged.
+**A damaged file in fast mode.**  Exact mode's kernels carry an infinity or a NaN
+from the file to the logits, where the argmax finds it.  Fast mode's make activation rows
+8-bit, and there it is gone: with a token whose embedding is infinite, in a file
+of Q4_K and Q6_K tensors, the L4, the V100 and the V710 gave an answer and no error.
+So fast mode looks at the file's values while it uploads them
+(`gpu/bm/runtime/ops/finite.inc`): the scales of each Q4_K, Q5_K, Q6_K, Q8_0, IQ4_NL
+and IQ4_XS block, and every F32, F16 and BF16 value, of the tensors the model reads.
+
+- A damaged row of the token embedding: a request that reads that token ends with
+  `output_not_finite`, and the others are answered.
+- Any other damaged weight, or an embedding that is the LM head too: every request
+  ends with it.  In a mixture of experts that holds for a damaged expert too, though a
+  request might not have reached it.
+- The console names the first damaged tensor.
+
+No kernel changes, a whole file's launches are the same ones, and the look costs
+2 ms a GiB of Q4_K and 17 ms a GiB of Q8_0 (one CPU core, the rows in its cache).
+Not looked at: the numbers in the file's metadata, Qwen4's second file, and Qwen3.5 files
+that the no-OS image runs on upstream's engine.  `make test-gpu-finite`
+(`FINITE_OPTS=--amd`: AMD's packs, on the emulator) is the test; no card has run it.
 
 ### Exact speed (December 17, 2026)
 

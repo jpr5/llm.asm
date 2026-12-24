@@ -318,16 +318,15 @@ img, out, pcrs, digest, sha = sys.argv[1:]
 m = {"file": os.path.basename(img), "bytes": os.path.getsize(img), "sha256": sha, "arch": "amd64", "boot": "uefi",
      "command_line": open(out + "/cmdline").read(), "boot_file_authenticode_sha256": digest.split()[0],
      "pcrs": json.loads(pcrs),
-     "pcrs_note": "for firmware that keeps the key lists as this build wrote them; compare with the first start on Google",
+     "pcrs_note": "PCR 7 for a machine on Google that was given PK.der, KEK.der, db.der and, as dbx, PK.der again",
      "build": json.load(open(out + "/BUILD.JSON"))}
 with open(img + ".json", "w") as f:
     json.dump(m, f, indent=1)
     f.write("\n")
 PY
-	for k in PK KEK db; do py authority "$OUT/$k.bin" "$KEYS/$k.der"; done
-	py forbidden "$OUT/dbx.bin"
+	for k in PK KEK db; do cp "$KEYS/$k.der" "$OUT/$k.der"; done
 	python3 "$top/scripts/baremetal/gcp/pack.py" "$img" "$OUT/$NAME.tar.gz" >/dev/null
-	say "$img: $(wc -c < "$img" | tr -d ' ') bytes; $NAME.tar.gz and PK.bin, KEK.bin, db.bin, dbx.bin are for gcloud (docs/GPU-CC.md)"
+	say "$img: $(wc -c < "$img" | tr -d ' ') bytes; $NAME.tar.gz and PK.der, KEK.der, db.der are for gcloud (docs/GPU-CC.md)"
 	python3 -c 'import json, sys; p = json.load(open(sys.argv[1]))["pcrs"]; [print("  expect", a, "PCR", n, v) for a in p for n, v in p[a].items()]' "$img.json"
 }
 

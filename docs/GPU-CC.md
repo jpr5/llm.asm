@@ -420,20 +420,21 @@ server.
 | a TLS key nobody else has | made in memory at every start. Its digest is in the evidence |
 | the expected values | PCR 4, 7, 12 and 13, in SHA-256 and SHA-384, beside the image (`NAME.img.json`). Not in `BUILD.JSON`: that file is on the disk that they cover |
 
-**For Google** (not tried):
+**For Google** (tried on December 23, 2026, without a card):
 
 ```bash
 gcloud compute images create NAME --source-uri gs://BUCKET/tie-g4.tar.gz \
   --guest-os-features UEFI_COMPATIBLE,GVNIC,SEV_CAPABLE \
-  --platform-key-file PK.bin --key-exchange-key-file KEK.bin \
-  --signature-database-file db.bin --forbidden-database-file dbx.bin
+  --platform-key-file PK.der --key-exchange-key-file KEK.der \
+  --signature-database-file db.der --forbidden-database-file PK.der
 gcloud compute instances create ... --machine-type g4-standard-48 --confidential-compute-type SEV \
   --shielded-secure-boot --shielded-vtpm --metadata-from-file user-data=FILE
 ```
 
-`dbx.bin` refuses nothing; it is there so that the list that is measured is the one we gave. PCR 4 and 7 were
-computed before the first start and came out the same under QEMU. Google's firmware measures the same things in the
-same order (the boot log of our G4), but whether it keeps our key lists byte for byte shows only at the first start there.
+The keys go in as certificates. Google's page allows raw lists too, but every VM that got one of ours (`.bin`), in place of the
+certificates or as the forbidden list alone, wrote nothing to the console, Ubuntu's own image included; Google ended two of them with a host error. The
+forbidden list needs an entry: without one it is Google's list, which changes, and PCR 7 with it. Ours has the platform key's
+certificate, which signs no boot file.
 Pin 4, 7, 12 and 13: `--pcr 12` and `13` at zero mean that nothing was added beside the file.
 
 **Tested** with `make test-gpu-cc-image` (`scripts/gpu/test_cc_image.py`; also in the bare-metal workflow; the way through Docker has not been tried), under QEMU with
@@ -449,13 +450,17 @@ OVMF, Secure Boot, a software TPM, and a stand-in for Google's metadata service:
   before a server starts.
 - Nobody answers `root` or commands typed on the serial console. One port is open, and three programs run, of which
   only `tie-boot` is root's. No shell, login, SSH, agent, account or setuid file is on the disk.
-- PCR 4, 7, 12 and 13 are what the build said. Two builds from the same files and keys give the same system partition and the same
+- PCR 4, 7, 12 and 13 are what the build said, with the key lists as Google makes them. Two builds from the same files and keys give the same system partition and the same
   PCR 4; the disk files differ, by the time in the signature.
 - The real image stops, says why and opens no port: without a card, without user data, without a token, with Secure Boot off, and
   with words added to the command line through SMBIOS.
 
-**Not tested, because QEMU has none of it:** the card and everything after "NVIDIA's module finds no card"; memory
-encryption; Google's network card (gVNIC), firmware and image import. NVIDIA's daemon and
+**On Google without a card** (n2d-standard-2 Confidential VMs with AMD SEV, December 23, 2026): Google took the image and our keys. The test
+image passed its 14 checks from inside, PCR 4, 7, 12 and 13 were what the build said, the network card (gVNIC) came up, and an answer
+came over HTTPS through Google's IAP tunnel; without the token, 401. The real image stopped with "no NVIDIA card". With one digit of the
+signed file changed Google's firmware refused it: "Security Violation".
+
+**Not tested:** the card and everything after "NVIDIA's module finds no card". NVIDIA's daemon and
 `nvidia-smi` start with the image's files and say that there is no driver. The first test on a G4 is whether this kernel, started
 this way, brings up the card. For the card the image is built with `ENGINE=build/gpu/cc/tie-gpu-cc`; the tests use the CPU engine, as there is no card.
 

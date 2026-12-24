@@ -3,11 +3,6 @@
 only Python.
 
   cpio OUT DIR              DIR as an initrd: names in order, all root's, no times
-  authority OUT CERT.der    a Secure Boot key list (EFI_SIGNATURE_LIST) with
-                            one certificate
-  forbidden OUT             the list of what is refused: one entry, the hash of
-                            the empty file. It refuses nothing. It is there
-                            so that what we give is what is measured
   digest FILE.efi           its Authenticode SHA-256 and SHA-384, which is what
                             firmware measures and what a signature covers
   pcrs FILE.efi KEYS        the PCR 4, 7, 12 and 13 of a machine that starts the
@@ -27,10 +22,10 @@ import sys
 import uuid
 import zlib
 
-# who put a key into the lists: any number will do, but it is measured
-OWNER = uuid.UUID("7f0c2f5e-52f5-4d0f-9a5b-2f7c6c1d54e1").bytes_le
+# who put a key into the lists: Google's own number, which it writes beside each
+# certificate that it is given (December 23, 2026), and which is measured
+OWNER = uuid.UUID("d281fad2-8d88-47a4-9792-5baa47bb1b89").bytes_le
 X509 = uuid.UUID("a5c059a1-94e4-4aa7-87b5-ab155c2bf072").bytes_le
-SHA256 = uuid.UUID("c1c41626-504c-4092-aca9-41f936934328").bytes_le
 GLOBAL = uuid.UUID("8be4df61-93ca-11d2-aa0d-00e098032b8c").bytes_le
 SECURITY = uuid.UUID("d719b2cb-3d3a-4596-a3bc-dad00e67656f").bytes_le
 MODULE_MAGIC = b"~Module signature appended~\n"
@@ -65,17 +60,17 @@ def cpio(out, top):
         entry(0, "TRAILER!!!", 0)
 
 
-def keylist(kind, value):
-    data = OWNER + value
-    return kind + struct.pack("<III", 28 + len(data), 0, len(data)) + data
-
-
 def authority(cert):
-    return keylist(X509, cert)
+    """A Secure Boot key list (EFI_SIGNATURE_LIST) with one certificate, as Google makes it."""
+    data = OWNER + cert
+    return X509 + struct.pack("<III", 28 + len(data), 0, len(data)) + data
 
 
-def forbidden():
-    return keylist(SHA256, hashlib.sha256(b"").digest())
+def variables(keys):
+    """The four lists. dbx, what is refused, has the PK's certificate: no boot file is signed with that
+    key. Left out, it would be Google's list, which changes, and PCR 7 with it."""
+    pk, kek, db = (authority(read(os.path.join(keys, n + ".der"))) for n in ("PK", "KEK", "db"))
+    return {"PK": pk, "KEK": kek, "db": db, "dbx": pk}
 
 
 def digest(pe, alg):
@@ -93,7 +88,7 @@ def digest(pe, alg):
 
 
 def pcrs(pe, keys):
-    pk, kek, db = (read(os.path.join(keys, n + ".der")) for n in ("PK", "KEK", "db"))
+    v, db = variables(keys), read(os.path.join(keys, "db.der"))
     out = {}
     for alg in ("sha256", "sha384"):
         def h(b):
@@ -112,9 +107,9 @@ def pcrs(pe, keys):
         # without asking the firmware again
         out[alg] = {
             "4": replay([h(b"Calling EFI Application from Boot Option"), separator, digest(pe, alg)]),
-            "7": replay([variable(GLOBAL, "SecureBoot", b"\1"), variable(GLOBAL, "PK", authority(pk)),
-                         variable(GLOBAL, "KEK", authority(kek)), variable(SECURITY, "db", authority(db)),
-                         variable(SECURITY, "dbx", forbidden()), separator, variable(SECURITY, "db", OWNER + db)]),
+            "7": replay([variable(GLOBAL, "SecureBoot", b"\1"), variable(GLOBAL, "PK", v["PK"]),
+                         variable(GLOBAL, "KEK", v["KEK"]), variable(SECURITY, "db", v["db"]),
+                         variable(SECURITY, "dbx", v["dbx"]), separator, variable(SECURITY, "db", OWNER + db)]),
             # what the stub would take besides the boot file: words from the
             # machine's SMBIOS, files beside it. Nothing
             "12": replay([]), "13": replay([]),
@@ -154,10 +149,6 @@ def carried(text, name):
 def main(a):
     if len(a) == 3 and a[0] == "cpio":
         cpio(a[1], a[2])
-    elif len(a) == 3 and a[0] == "authority":
-        write(a[1], authority(read(a[2])))
-    elif len(a) == 2 and a[0] == "forbidden":
-        write(a[1], forbidden())
     elif len(a) == 2 and a[0] == "digest":
         pe = read(a[1])
         print(digest(pe, "sha256").hex(), digest(pe, "sha384").hex())

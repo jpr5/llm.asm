@@ -34,7 +34,7 @@ from virt.firmware.efi import devpath
 from virt.firmware.varstore import edk2
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from cc_image import carried, ours  # noqa: E402
+from cc_image import carried, ours, variables  # noqa: E402
 
 logging.disable(logging.CRITICAL)
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -106,9 +106,9 @@ class Machine:
     def variables(self, out, secure, options):
         store = edk2.Edk2VarStore(OVMF + "/OVMF_VARS_4M.fd")
         v = store.get_varlist()
-        if secure:  # what Google is given, byte for byte
-            for name in ("PK", "KEK", "db", "dbx"):
-                v.create(name).data = read(out + "/" + name + ".bin")
+        if secure:  # as Google makes them from the certificates
+            for name, data in variables(out).items():
+                v.create(name).data = data
             v.enable_secureboot()
         if options is not None:
             v.set_boot_entry(0, "test", devpath.DevicePath.filepath("\\EFI\\BOOT\\BOOTX64.EFI"), options.encode("utf-16-le") + b"\0\0")

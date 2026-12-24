@@ -56,6 +56,9 @@ func fakeTool() {
 	if b, err := os.ReadFile(filepath.Join(dir, "fail")); err == nil {
 		at, text, _ := strings.Cut(string(b), "|")
 		if strings.HasPrefix(all, at) {
+			if strings.HasPrefix(text, "once: ") {
+				os.Remove(filepath.Join(dir, "fail"))
+			}
 			die(text)
 		}
 	}
@@ -703,5 +706,19 @@ func TestStartSaysUntested(t *testing.T) {
 		if ok, _, errs := w.run(cmdStart, "", append(w.own("azure", "--dry-run"), args...)...); ok || !strings.Contains(errs, "96 hex digits") {
 			t.Errorf("%q: %v\n%s", args, ok, errs)
 		}
+	}
+}
+
+// Azure can be busy with the machine it has just made. That is no reason to delete it.
+func TestStartGoesOn(t *testing.T) {
+	for _, c := range []struct{ fail, want string }{
+		{"vm boot-diagnostics enable|once: (ConflictingConcurrentWriteNotAllowed) Please retry later.", "done  az vm boot-diagnostics enable"},
+		{"vm create|once: (ConflictingConcurrentWriteNotAllowed) Please retry later.", "done  az vm create"},
+		{"vm boot-diagnostics enable|no rights", "skip  az vm boot-diagnostics enable"},
+	} {
+		w := newWorld(t, up)
+		w.write("fail", c.fail)
+		_, _, errs := w.run(cmdStart, "", w.own("azure", "--yes", "--account", "Test Sub")...)
+		wants(t, c.fail, errs, c.want, "The server is up")
 	}
 }

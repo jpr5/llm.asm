@@ -2276,7 +2276,12 @@ rewrites that in the build tree as a multiplication by the group's reciprocal,
 and `make test-gpu-gated` runs the five kernels on the emulator for groups of 1
 to 8.  A chunk's gates come from `k_x_gate35` when the value heads are no power
 of two.  `make test-exact-gpu-prompts-q35-27b` compares a small file of this
-shape, `synth-q35-27b.gguf`, with the CPU engine.  No 27B file has run on a card.
+shape, `synth-q35-27b.gguf`, with the CPU engine.  No 27B file has run on a card, nor one with an MTP block, so
+the engine starts with neither (`q35_untried` in `runtime/ops/prog.asm`), and
+`scripts/tie build --gpu` refuses them.  For a test, `TIE_FAST=t` starts fast mode
+(tieops, tie-gpu) and `TIE_EXACT=t` exact mode (tieops).  F32 `ssm_alpha` and
+`ssm_beta` run by `TROW`s and `XROW`s, rows that only these switches take; without
+them a file of another shape goes to upstream's Qwen3.5 engine, as before.
 
 On hardware (December 22, 2026, sessions tie-q35exact-gpu1 to gpu4; Unsloth's
 Qwen3.5-4B Q4_K_M, sha256 `00fe7986`; NVIDIA's driver 610.43.02) every run
@@ -2523,7 +2528,8 @@ Fast mode and the container were not run in pairs on the L4 or the L40S.
 ### How it plugs in
 
 - `PE_MODE`: `PM_FAST` 1, `PM_EXACT` 2 (certified exact on the pack's
-  GPUs), `PM_XTEST` 4 (an exact row under test, taken only when a test
+  GPUs), `PM_FTEST` 8 (a fast row that no card has run, `TROW`, taken with `TIE_FAST=t`),
+  `PM_XTEST` 4 (an exact row under test, taken only when a test
   harness sets that bit in `ops_mode`). A row whose kernel already keeps the
   contract (copies, integer-only steps) carries `PM_FAST | PM_EXACT`. Fast
   and exact rows of one op sit in one table; the row order within a mode is

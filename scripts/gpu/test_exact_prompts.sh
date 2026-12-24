@@ -54,7 +54,7 @@ q35)
 	model=$out/synth-q35-g4.gguf; cases="1 3+1 5:4 9"; export EMU_LOGITS=256 ;;
 q35-27b)
 	out=$out-q35-27b; cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}
-	model=$out/synth-q35-27b.gguf; cases="1 3+1 5:4 20"; export EMU_LOGITS=256 ;;
+	model=$out/synth-q35-27b.gguf; cases="1 3+1 5:4 20"; export TIE_EXACT=${TIE_EXACT:-t} EMU_LOGITS=256 ;;    # (rows under test)
 q3moe)
 	out=$out-q3moe; cpu=${CPU_ENGINE:-$top/build/asm-llm-qwen35}
 	model=$out/synth-q3moe-g4.gguf; cases="1 3+1 5:4 20"; export TIE_EXACT=${TIE_EXACT:-t} ;;

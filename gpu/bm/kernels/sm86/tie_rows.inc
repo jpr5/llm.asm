@@ -39,6 +39,11 @@
     dd %10, %3, %4, %5, %18, %19
 %endif
 %endmacro
+; TROW: a fast row that no card has run yet (PM_FTEST: taken with TIE_FAST=t alone, so a
+; model that needs one does not start otherwise). When a card has run it: ROW
+%macro TROW 19
+    FROW_ %{1:19}, PM_FTEST
+%endmacro
 %define LQ8 LAY_Q8ROWS
 ; ROWF, XROWF, EROWF, BROWF: ROW, XROW, EROW, BROW of a kernel that does more than the op
 ; asks of every row (argument 20: the PM_* feature bits, ops.inc)

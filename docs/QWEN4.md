@@ -110,6 +110,16 @@ How close fast mode is, over 4,096 tokens of wikitext-2 in sequences of 512 (sco
 - At single positions every engine can be far off: the largest KL is 2.1 for TIE on the GPU, 1.6 for llama.cpp there, 3.1 for TIE on the CPU, 3.5 for llama.cpp on the CPU.  The model picks 8 of 256 experts per layer and token, and the 8th and 9th are often nearly tied (router logits less than 0.01 apart in 21% of the choices).  The GPU's roundings, put into the float32 run, change the set in 30% of them.
 - At one such position, a chat's first word, float32 gives a word 0.94, the CPU 0.93 and the GPU 0.28 (KL 0.99).  Random noise of 0.1% on each matrix product changes as many expert sets there and moves the KL by up to 0.5, 0.2% by up to 2.6.  With the experts float32 chose, the GPU's roundings leave a KL of 0.0002.
 
+Fast mode against exact mode, a token at a time, on two harder texts (an L4, December 24, 2026).  llama.cpp v1.2.0 ran the same tokens on an ARM CPU, once with its usual kernels and once without its repacked weights:
+
+| | A piece of [EXACT.md](EXACT.md), 2,040 tokens: KL, mean | median | Same first choice | Eight answers of the model with their questions, 1,788 tokens: KL, mean | median | Same first choice |
+|---|---|---|---|---|---|---|
+| exact mode to TIE's fast mode | 0.215 | 0.048 | 82.9% | 0.090 | 0.001 | 93.0% |
+| exact mode to llama.cpp | 0.243 | 0.068 | 81.2% | 0.109 | 0.003 | 92.4% |
+| llama.cpp to its other kernels | 0.171 | 0.053 | 83.7% | | | |
+
+So this model turns small roundings into larger differences than others do, in every engine, and more so on a text it finds hard: the first one, tables run together, costs it 4.1 nats a token.  Use exact mode where answers have to be the same again elsewhere.
+
 ## Drafting
 
 Qwen4's files have a small extra layer that guesses the token after the next one (`blk.40`, `nextn_predict_layers` 1; the MTP block, for multi-token prediction).  The NVIDIA engine can use it to run two tokens in one pass.  A right guess saves a step.  A wrong one costs some time and nothing else.

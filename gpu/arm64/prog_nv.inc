@@ -12,9 +12,20 @@
 //   nv_reset()                             a new conversation
 // What can't be done ends the program with a message (die, die2).
 // ============================================================================
-        .equ    PH_FID, 12
-        .equ    PH_CAP, 120
-        .equ    PH_SCRATCH, 140
+        .equ    PH_FID, X_PH_FID
+        .equ    PH_CAP, X_PH_CAP
+        .equ    PH_SCRATCH, X_PH_SCRATCH
+.macro  AS_X86  names:vararg                    // the runner's own numbers are the x86-64 one's (ops.inc)
+  .irp n, \names
+    .if \n - X_\n
+        .error  "\n is not what gpu/bm/runtime/ops/prog.asm says"
+    .endif
+  .endr
+.endm
+        .equ    X_PH_NAC, X_PH_NACT
+        AS_X86  PH_STRTAB, PH_STRDAT, PH_EXTAB, PH_EXDAT, PH_NSC, PH_SC, PH_NTE, PH_TE, PH_TR, PH_NAC, PH_AC, PH_NST, PH_ST
+        AS_X86  PH_NRO, PH_RO, PH_NARCH, PH_ARCH, PH_GF, PH_GFLEN, PH_GH, PH_GHLEN, PH_TMASK
+        AS_X86  K_U32, K_F32, K_W0, K_W1, K_W2, K_TVA, K_ACT, K_STATE, K_ROPE
 
 // a tensor on the GPU, beside the file's record (TR_*)
         .equ    NT_VA, 0

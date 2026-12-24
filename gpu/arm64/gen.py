@@ -3,7 +3,9 @@
 x86-64 one's sources, so that both have one pack: an ARM64 machine that builds
 the engine needs as, ld and python3, no NASM.  They are checked in:
 
-  ops.inc        the op interface's numbers (gpu/bm/runtime/ops/ops.inc)
+  ops.inc        the op interface's numbers (gpu/bm/runtime/ops/ops.inc), a graph
+                 program's (prog.asm, as X_PH_* and X_K_*: prog_nv.inc compares them
+                 with the runner's) and the slots each op writes (graph.asm)
   rows120.s      the pack's exact-mode rows for sm_120 as the x86-64 build has
                  them (gpu/bm/kernels/sm86/ops_pack.asm, -DSASS_SM120), with
                  the argument writers of pack.s, and where each kernel starts
@@ -41,6 +43,13 @@ def ops_inc():
             if m and m.group(2) and m.group(1) not in seen:
                 seen.add(m.group(1))
                 o.append("        .equ    %s, %s" % (m.group(1), m.group(2)))
+    with open(os.path.join(OPS, "prog.asm")) as f:
+        o += ["        .equ    X_%s, %s" % m for m in re.findall(r"^%define\s+((?:PH|K)_\w+)\s+(\d+)\b", f.read(), re.M)]
+    with open(os.path.join(OPS, "graph.asm")) as f:
+        t = f.read()
+    rows = re.match(r"(?:\s*db [^;\n]*(?:;.*)?\n(?:\s*;.*\n)*)+", t[t.index("\nout_slots:\n") + 12:]).group(0)
+    o += [".macro  OUT_SLOTS                               // bit n: the op writes slot n (0 IN, 1 IN2, 2 OUT, 3 .. A3 ..)"]
+    o += ["        .byte   " + m for m in re.findall(r"^\s*db ([^;\n]*?)\s*(?:;.*)?$", rows, re.M)] + [".endm"]
     return "\n".join(o) + "\n"
 
 

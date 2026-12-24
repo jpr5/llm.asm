@@ -17,8 +17,7 @@
 // Status: 0 done, 1 refused (said where), 3 too little free memory.
 // ============================================================================
         .include "spark.inc"
-        .equ    M_CTX, 64                       // (gpu/metal/metal.inc)
-        .equ    M_FBYTES, 160
+        .include "metal.inc"                    // (gpu/metal: the model's record)
         .equ    TEXT_BYTES, 1 << 20
         .equ    IDS_MAX, 65536
         .equ    N_MAX, 4096

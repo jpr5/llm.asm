@@ -31,6 +31,8 @@ ROWF OP_MOE_GLU, WT_MXFP4, LP, ANY, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_ml_gl
 ROWF OP_MOE_GLU, WT_Q8_0, LP, ANY, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_ml_few, 0, XGV_Q80, XGV_REGS, 0x400, 128, 1, x_ml_few, 0, 0, 0, PM_MOEX
 ROWF OP_MOE_GLU, WT_Q8_0, LP, ANY, FAM_QWEN3, FMT_Q8E, FMT_F32, PC_ANY, p_ml_glu, 0, k_x_bucket, 48, 0x400, 128, 1, x_ml_glu, 0, 0, 0, PM_MOEX
 ROWF OP_ROPE_KV, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32|FMT_PAIR2(FMT_F32|FMT_Q8E), PC_ANY, p_go_pair, OP_ATTENTION, k_h_attn_1bw, 128, 0x8000, 512, 1, a_attn_fused_bw, 0, 0, 0, PM_WINDOW | PM_SINK
+; (the GPUs that have not run that one: go_new_ran)
+ROWF OP_ROPE_KV, WT_NONE, LA, ONE, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_pair_b, OP_ATTENTION, k_h_attn_1bo, 72, 0x1400, 512, 1, a_attn_fused_bo, 0, 0, 0, PM_WINDOW | PM_SINK
 ROWF OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att_2, 0, k_h_attn_w, 128, 0x4000, 64, 1, a_h_attn_w, 0, 26, 0, PM_WINDOW | PM_SINK
 ROWF OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att_4, 0, k_h_attn_w, 128, 0x6000, 128, 1, a_h_attn_w, 0, 26, 0, PM_WINDOW | PM_SINK
 ROWF OP_ATTENTION, WT_NONE, LA, MANY, FAM_QWEN3, FMT_F32, FMT_F32, PC_ANY, p_h_att, 0, k_h_attn_w, 128, 0xA000, 256, 1, a_h_attn_w, 0, 26, 0, PM_WINDOW | PM_SINK

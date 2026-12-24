@@ -52,8 +52,8 @@ grids:
       - name: Qwen3.5-35B-A3B
         cells: {cpu: released, nvidia: released, v100: none, blackwell: fast, v710: none, apple: released}
       - name: Qwen4-35B-A3B
-        cells: {cpu: released, nvidia: fast+progress, v100: none, blackwell: none, v710: none, apple: released}
-        notes: {cpu: from source}
+        cells: {cpu: released, nvidia: fast, v100: none, blackwell: none, v710: none, apple: released}
+        notes: {cpu: from source, nvidia: "exact on the L4 in the next release"}
       - name: Qwen3.8-27B
         cells: {cpu: next, nvidia: progress, v100: none, blackwell: none, v710: none, apple: none}
       - name: Muse Glimmer 1.5 30B
@@ -68,7 +68,7 @@ grids:
         cells: {cpu: released, nvidia: progress, v100: none, blackwell: none, v710: none, apple: none}
       - name: Qwen3-Next, Kev
         cells: {cpu: released, nvidia: none, v100: none, blackwell: none, v710: none, apple: none}
-    after: "NVIDIA DGX Spark: TIE runs on its ARM CPUs today.  Its GPU comes later."
+    after: "NVIDIA DGX Spark: TIE runs on its ARM CPUs today.  Its GPU has run Qwen3-4B in our tests, and we're working on its speed."
 
   - id: ways
     title: Ways to Run It

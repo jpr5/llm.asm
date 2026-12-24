@@ -9,7 +9,7 @@ audit: they are the reference here) on the same rows:
                    reader on every path of the image (audit_exact.py's pass, integer
                    results 6 cycles), stalls, alignment, scoreboard waits
   whole tiles      k_kq4_imma_128 / k_kq6_imma_128 = the 64 x 128 kernel, bit for bit; the
-                   kq4g kernels, on the GGUF's blocks, = the same on the same weights' rows
+                   kq4g and kq6g ones, on the GGUF's blocks, = the same on the same weights' rows
   operand reuse    every mark is on an operand the very next instruction reads again
   stream-K         + k_kq_fixup_128: the same values to rounding, whatever order
                    the CTAs run in, down to ranges of one step
@@ -95,13 +95,24 @@ def rows_q6k(M, K, rng):
     return out, stride
 
 
+def rows_q6kg(M, K, rng):
+    """rows_q6k's weights as the GGUF's blocks: {ql[128], qh[64], scales[16], d}, a row of 210 bytes a block"""
+    nb = K // 256
+    p, _ = rows_q6k(M, K, rng)
+    b = np.zeros((M, nb, 210), np.uint8)
+    b[:, :, :192] = p[:, :192 * nb].reshape(M, nb, 192)
+    b[:, :, 192:208] = p[:, 192 * nb:208 * nb].reshape(M, nb, 16)
+    b[:, :, 208:] = p[:, 208 * nb:210 * nb].reshape(M, nb, 2)
+    return p, b.reshape(M, -1), nb * 210
+
+
 def setup(mem, wt, M, K, B, rng):
     T = (B + 127) // 128 * 128
-    if wt == "q4kg":                                    # two forms of the same weights: W, and the stride, are pairs
+    if wt in ("q4kg", "q6kg"):                                    # two forms of the same weights: W, and the stride, are pairs
         r = rng.bit_generator.state
-        W, G, gs = rows_q4kg(M, K, rng)
+        W, G, gs = (rows_q4kg if wt == "q4kg" else rows_q6kg)(M, K, rng)
         rng.bit_generator.state = r
-        a = setup(mem, "q4k", M, K, B, rng)
+        a = setup(mem, wt[:3], M, K, B, rng)
         mem.write(a[0], W.tobytes())
         return ((a[0], mem.put(G)), (a[1], gs)) + a[2:]
     W, stride = (rows_q4k if wt == "q4k" else rows_q6k)(M, K, rng)
@@ -123,6 +134,7 @@ def order(grid, how):
 
 KERNELS = {"q4k": ("k_gemm_kq4_imma_64x128", "k_kq4_imma_128", "k_kq4_glu_128", 0xD000),
            "q4kg": ("k_gemm_kq4_imma_64x128", "k_kq4g_imma_128", "k_kq4g_glu_128", 0xD000),
+           "q6kg": ("k_gemm_kq6_imma_64x128", "k_kq6g_imma_128", None, 0xD400),
            "q6k": ("k_gemm_kq6_imma_64x128", "k_kq6_imma_128", "k_kq6_glu_128", 0xD400)}
 
 
@@ -221,14 +233,16 @@ def main():
     ref = kernels('%macro S_PAD_256 0\nalign 256\n%endmacro\n%include "kernels_kq_imma_sm86.inc"\n')
     new = kernels('%include "kq128.inc"\n')
     try:
-        for wt in os.environ.get("KQ128_TYPES", "q4k q4kg q6k").split():
+        for wt in os.environ.get("KQ128_TYPES", "q4k q4kg q6k q6kg").split():
             # whole tiles, against the 64 x 128 kernel
-            for M, K, B in [(256, 512, 100), (128, 768, 200)] + [(128, 4096, 257)] * (wt != "q6k"):
+            for M, K, B in [(256, 512, 100), (128, 768, 200)] + [(128, 4096, 257)] * (wt[:3] == "q4k") + [(256, 2560, 60)] * (wt == "q6kg"):
                 mem = xemu.Memory()
                 a = setup(mem, wt, M, K, B, np.random.default_rng(3))
                 want = mem.get(gemm64(ref, mem, wt, M, K, B, *a[:5]), np.float32, B * M)
                 got = gemm128(new, mem, wt, M, K, B, *a[:5], 0, "fwd")
                 ok &= report("%s M=%d K=%d B=%d whole tiles" % (wt, M, K, B), got, want)
+            if wt == "q6kg":                                        # (whole tiles are all it is for)
+                continue
             # stream-K and the fixup
             M, K, B, n = 256, 512, 300, 5
             mem = xemu.Memory()

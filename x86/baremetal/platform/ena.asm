@@ -885,7 +885,9 @@ ena_start:
 ; ena_create_cq(edi = entry size in 32-bit words, rsi = memory, edx = entries)
 ;   -> rax = completion or 0. [admin] ena_admin_aq_create_cq_cmd:
 ;   +4 cq_caps_1 (bit 5: interrupt mode), +5 cq_caps_2 (entry size in words),
-;   +6 u16 cq_depth, +8 u32 msix_vector, +12 cq_ba
+;   +6 u16 cq_depth, +8 u32 msix_vector, +12 cq_ba. The answer's +10 is the
+;   depth the card uses: a power of two and no more than asked for, or the ring
+;   would run past its memory.
 ena_create_cq:
     push    r12
     push    r13
@@ -901,7 +903,19 @@ ena_create_cq:
     mov     [rax + 12], r13
     mov     rdi, rax
     call    ena_cmd_run
-    pop     r14
+    test    rax, rax
+    jz      .r
+    movzx   esi, word [rax + 10]
+    lea     ecx, [rsi - 1]
+    cmp     ecx, r14d                   ; (0 is refused here too)
+    jae     .depth
+    test    ecx, esi
+    jz      .r
+.depth:
+    lea     rdi, [rel s_depth]
+    call    ena_say
+    xor     eax, eax
+.r: pop     r14
     pop     r13
     pop     r12
     ret
@@ -1223,6 +1237,7 @@ s_mem:          db "memory BAR (LLQ)", 0
 s_nobar:        db "FAILED: no register BAR and no bridge window to place it in", 0
 s_admin_to:     db "FAILED: admin command timed out, device status", 0
 s_admin_bad:    db "admin command refused, status", 0
+s_depth:        db "completion queue refused: the card's depth does not fit what was asked for", 0
 s_nomem:        db "FAILED: out of memory", 0
 s_up:           db "up, link assumed up (no link query without events), features", 0
 s_llq:          db "TX in device memory (LLQ)", 0

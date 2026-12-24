@@ -3711,6 +3711,18 @@ test-gvnic-x86: $(BMX_BUILD)/gvnic_mock $(BMX_BUILD)/gvnic_mock_tdx
 	$(PYTHON) $(BM_DIR)/tests/gvnic_test.py --arch x86 --bin $(BMX_BUILD)/gvnic_mock --run "$(BMX_MOCK_RUN)"
 	$(PYTHON) $(BM_DIR)/tests/gvnic_test.py --arch x86 --bin $(BMX_BUILD)/gvnic_mock_tdx --run "$(BMX_MOCK_RUN)"
 
+# The cards a hostile host offers (x86/baremetal/tests/nic_attack.c, a Linux program):
+# virtio-net with a used ring that runs past its buffers, and which drivers a
+# confidential VM image asks
+$(BMX_BUILD)/virtio_attack: $(BMX_DIR)/tests/nic_attack.c $(BMX_BUILD)/platform/virtio_net.o
+	$(BMX_CC) -O1 -Wall -Wextra -static -DVIRTIO $^ -o $@
+$(BMX_BUILD)/nic_pick: $(BMX_DIR)/tests/nic_attack.c $(BMX_BUILD)/platform-cvm/nic.o
+	$(BMX_CC) -O1 -Wall -Wextra -static $^ -o $@
+.PHONY: test-nic-attack-x86
+test-nic-attack-x86: $(BMX_BUILD)/virtio_attack $(BMX_BUILD)/nic_pick
+	$(BMX_MOCK_RUN) $(BMX_BUILD)/virtio_attack
+	$(BMX_MOCK_RUN) $(BMX_BUILD)/nic_pick
+
 # fmt.asm against the Go server, as test-fmt-a64 (the same cases)
 $(BMX_BUILD)/fmt_drv.o: $(BMX_DIR)/tests/fmt_drv.asm
 	@mkdir -p $(dir $@)

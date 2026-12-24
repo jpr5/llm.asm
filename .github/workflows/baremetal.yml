@@ -49,7 +49,7 @@ jobs:
           - { suite: chat,    accel: kvm, targets: test-baremetal-chat-x86 }
           - { suite: verify,  accel: kvm, targets: test-baremetal-verify-x86 test-baremetal-receipt-x86 test-baremetal-parts-x86 }
           - { suite: multi,   accel: tcg, targets: test-baremetal-multi-x86 }
-          - { suite: tdx,     accel: tcg, targets: test-gvnic-x86 test-baremetal-tdx-x86 }
+          - { suite: tdx,     accel: tcg, targets: test-gvnic-x86 test-nic-attack-x86 test-baremetal-tdx-x86 }
           - { suite: azure,   accel: kvm, targets: test-baremetal-azure-x86 test-baremetal-nitro-x86 }
     steps:
       - uses: actions/checkout@v7

@@ -416,3 +416,6 @@ didn't cover:
 | bodies sent a byte at a time held all admission places for 60 s | `server/admit.go` | fixed (10 s, then 64 kB a second); a client with the token can still take every place, as every slot |
 | `/v1/embeddings` and `/v1/rerank` encoded a request's whole frame again for each input before it had a place in the queue (0.4 s for 1 MB) | `server/embeddings.go`, `rerank.go` | fixed |
 | a signed `MODEL_URL` was logged with its signature | `server/fetch.go` | fixed |
+| a Hyper-V host that gave a channel a number past the interrupt page had the image set a bit in its own memory, up to 512 MB on. On an Azure confidential VM the host must not be able to change that memory (an image you build; none is published) | `platform/vmbus.asm`, `vmbus.s` | fixed (such a channel is not used) |
+| the image for confidential VMs, on Azure, also looked for PCI network cards, and their drivers write to the addresses that the card names, which there would be the host's word | `platform/nic.asm` | fixed (it asks for Azure's own card only) |
+| an ENA card that made a completion queue longer than asked for, or a virtio card that counted more sent frames than there are buffers, had the driver read or write past its memory | `platform/ena.*`, `virtio_net.*` | fixed; these hosts are trusted |

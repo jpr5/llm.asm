@@ -94,6 +94,14 @@ def run_gemv(K, c, kname, tag, add, rows=0):
                         mem.get(Y, np.float32, c.B * c.used * c.M), (c.y0 + c.want if add else c.want).ravel())
 
 
+def tiles(K, mem, cnt, longest, places):
+    """k_x_tiles: the words of the lists' tiles, on the device and here"""
+    T = mem.zeros(4 * places + 4, 0xA5)
+    K.launch("k_x_tiles", (1, 1, 1), 32, xemu.Params().q(0x160, mem.put(cnt)).q(0x168, T).d(0x180, len(cnt)).d(0x184, places).d(0x188, (longest + 63) // 64).bytes(), mem)
+    want = [e | t << 9 | int(n) << 16 for e, n in enumerate(cnt) for t in range((int(n) + 63) // 64)]
+    return T, np.array(want + [0xFFFFFFFF] * (places - len(want)) + [0xA5A5A5A5], np.uint32)
+
+
 def run_gemm(K, c, kname, tag, add, tile=32, block=128, shmem=0x400):
     """a list-of-tokens GEMM on Case c against the reference, its rows' ends untouched"""
     mem = xemu.Memory()
@@ -105,7 +113,13 @@ def run_gemm(K, c, kname, tag, add, tile=32, block=128, shmem=0x400):
     if c.E > 1:
         cnt, tab = lists(c, c.B)
         p.q(0x1a8, mem.put(tab)).q(0x1b0, mem.put(cnt)).d(0x1b8, c.B).d(0x1bc, 1 - c.xmode).d(0x1c0, c.M * c.dev.shape[1])
-    K.launch(kname, ((c.B + tile - 1) // tile, c.M // 64, c.E), block, p.bytes(), mem, shmem=shmem)
+    grid = ((c.B + tile - 1) // tile, c.M // 64, c.E)
+    if c.E > 1 and kname.startswith("k_x_gd_"):             # (a CTA a tile of k_x_tiles', two places more)
+        n = int(((cnt + 63) // 64).sum()) + 2
+        T, _ = tiles(K, mem, np.asarray(cnt, np.uint32), c.B, n)
+        p.q(0x1c8, T)
+        grid = (1, c.M // 64, n)
+    K.launch(kname, grid, block, p.bytes(), mem, shmem=shmem)
     got = mem.get(Y, np.float32, c.B * c.used * ldy).reshape(c.B * c.used, ldy)
     ok = xtest.report("%s M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d" % (tag, c.M, c.Kd, c.B, c.E, c.used, c.xmode, add),
                       got[:, :c.M].ravel(), (c.y0 + c.want if add else c.want).ravel())

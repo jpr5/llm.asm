@@ -13,7 +13,7 @@ import numpy as np
 import xtest
 import xemu
 from test_x35 import noise
-from test_xk64 import GEMV_CASES, Case, run_gemm, run_gemv
+from test_xk64 import GEMV_CASES, Case, run_gemm, run_gemv, tiles
 from test_xmoe import quant_rows
 
 F = np.float32
@@ -64,9 +64,22 @@ def t_route(K, L, rng):
     return ok
 
 
+def t_tiles(K, L, rng):
+    ok = True
+    for E, longest, extra in ((1, 1, 0), (3, 64, 1), (32, 65, 0), (33, 512, 40), (128, 512, 7), (128, 2048, 0), (255, 200, 33), (256, 2048, 1)):
+        cnt = rng.integers(0, longest + 1, E).astype(np.uint32) * (rng.random(E) < 0.7)
+        cnt[rng.integers(0, E)] = longest
+        cnt = cnt.astype(np.uint32)
+        mem = xemu.Memory()
+        n = int(((cnt + 63) // 64).sum()) + extra
+        T, want = tiles(K, mem, cnt, longest, n)
+        ok &= xtest.report("tiles E=%d longest=%d places=%d" % (E, longest, n), mem.get(T, np.uint32, n + 1).astype(np.float64), want.astype(np.float64))
+    return ok
+
+
 def t_act(K, L, rng):
     ok = True
-    for M, B, used in ((64, 3, 3), (1856, 1, 6), (320, 2, 4), (2368, 2, 2)):
+    for M, B, used, blk in ((64, 3, 3, 64), (1856, 1, 6, 8), (1856, 1, 3, 64), (320, 2, 4, 64), (320, 2, 4, 8), (2368, 2, 2, 64)):
         n = B * used
         u = (rng.standard_normal((n, M)) * np.exp2(rng.integers(-4, 6, (n, 1)))).astype(F)
         u[0, :5] = [0, -0.0, -1, 1e-30, 1e10]
@@ -76,9 +89,9 @@ def t_act(K, L, rng):
         ldb = (n + 31) // 32 * 32
         mem = xemu.Memory()
         Q, S, X = mem.zeros(n * M, 0xA5), mem.zeros(4 * ldb * M // 32, 0xA5), mem.zeros(4 * ldb * M // 32, 0xA5)
-        p = (xemu.Params().q(0x160, mem.put(u)).q(0x168, Q).q(0x170, S).q(0x178, X).d(0x180, M).d(0x194, ldb).d(0x1b0, used))
-        K.launch("k_x_nm_act", ((M + 2047) // 2048, used, B), 256, p.bytes(), mem)
-        tag = "act F=%d B=%d used=%d" % (M, B, used)
+        p = (xemu.Params().q(0x160, mem.put(u)).q(0x168, Q).q(0x170, S).q(0x178, X).d(0x180, M).d(0x194, ldb).d(0x1b0, used).d(0x1b4, blk))
+        K.launch("k_x_nm_act", ((M // 32 + blk - 1) // blk, used, B), 256, p.bytes(), mem)
+        tag = "act F=%d B=%d used=%d, %d blocks" % (M, B, used, blk)
         ok &= xtest.report(tag + " codes", mem.get(Q, np.int8, n * M).astype(F), q.ravel().astype(F))
         ok &= xtest.report(tag + " xs", mem.get(S, F, ldb * M // 32).reshape(-1, ldb)[:, :n].T.ravel(), s.ravel())
         ok &= xtest.report(tag + " xsum", mem.get(X, F, ldb * M // 32).reshape(-1, ldb)[:, :n].T.ravel(), x.ravel())
@@ -132,7 +145,7 @@ def t_rdots(K, L, rng):
     return ok
 
 
-GROUPS = {"gemm": t_gemm, "gemv": t_gemv, "rdots": t_rdots, "route": t_route, "act": t_act}
+GROUPS = {"gemm": t_gemm, "gemv": t_gemv, "rdots": t_rdots, "route": t_route, "act": t_act, "tiles": t_tiles}
 F64 = ("route",)                                       # binary64 kernels (xemu alone runs them)
 
 

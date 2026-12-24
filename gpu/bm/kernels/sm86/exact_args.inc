@@ -89,24 +89,26 @@ pack_forms_alloc:
     ret
 %endif
 .q8e:
-    ; FMT_Q8E: int8 [MAX_CHUNK][max K], xs and xsum [max K / 32][MAX_CHUNK]
-    mov rdi,r12
-    imul rdi,rdi,MAX_CHUNK
+    ; FMT_Q8E: int8 [OC_MAX_CHUNK][max K], xs and xsum [max K / 32][OC_MAX_CHUNK]
+    mov edi,[rbx+OC_MAX_CHUNK]
+    imul rdi,r12
     mov [rel x_q8e_n],edi
     xor esi,esi
     call fam_alloc
     test rax,rax
     jz .oom
     mov [rbx+OC_Q8E],rax
-    mov rdi,r12
-    imul rdi,rdi,MAX_CHUNK / 8
+    mov edi,[rbx+OC_MAX_CHUNK]
+    shr edi,3
+    imul rdi,r12
     xor esi,esi
     call fam_alloc
     test rax,rax
     jz .oom
     mov [rbx+OC_Q8E_XS],rax
-    mov rdi,r12
-    imul rdi,rdi,MAX_CHUNK / 8
+    mov edi,[rbx+OC_MAX_CHUNK]
+    shr edi,3
+    imul rdi,r12
     xor esi,esi
     call fam_alloc
     test rax,rax

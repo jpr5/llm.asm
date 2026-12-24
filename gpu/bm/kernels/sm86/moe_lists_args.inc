@@ -170,6 +170,27 @@ x_ml_glu:
     xor r14d,r14d
     call x_mg_lists
     call .slot
+    cmp dword [rbx+OPA_WT],WT_Q4_0
+    je .tiles
+    cmp dword [rbx+OPA_WT2],WT_Q4_0
+    jne .up
+.tiles:                                 ; the GEMMs' tiles, for k_x_gd_q40
+    QNEW k_x_tiles, 80, 0x400, 32, 0, 0
+    test rax,rax
+    jz .r
+    mov r15,rax
+    lea rdi,[rax+256]
+    call ml_tiles
+    mov [rdi+0x184],eax
+    mov [rdi+0x188],ecx
+    mov rax,[rel xm_cnt]
+    mov [rdi+0x160],rax
+    mov rax,[rel xm_tiles]
+    mov [rdi+0x168],rax
+    mov eax,[rbx+MOA_NEXP]
+    mov [rdi+0x180],eax
+    QG r15, 1, 1, 1
+.up:
     ; gate and up: A4[n][0 .. M), [M .. 2M); one launch of 2M rows when fused
     mov rax,[rbx+OPA_W]
     xor ecx,ecx
@@ -239,7 +260,11 @@ x_ml_glu:
     shr ecx,8
     cmp dword [rbx+MOA_ACT],MOA_ACT_RELU2
     jne .ag
-    add ecx,7                           ; (k_x_nm_act: 2048 values a CTA)
+    mov dword [rdi+0x1b4],8             ; k_x_nm_act: a few tokens' in 256 values a CTA
+    test r14d,r14d
+    jnz .ag
+    mov dword [rdi+0x1b4],64            ; .. a chunk's in 2048
+    add ecx,7
     shr ecx,3
 .ag:
     mov r8d,[rbx+OPA_ROWS]
@@ -434,6 +459,7 @@ x_ml_glu:
     push r9
     push r8
     mov dword [rel xm_tile],64          ; tokens a tile
+    mov dword [rel xm_placed],0
     cmp r8d,WT_Q4_0
     je .q40
     cmp r8d,WT_Q4_K
@@ -457,6 +483,7 @@ x_ml_glu:
     QNEW k_x_gm_q4kg, 248, 0x400, 128, 0, 0
     jmp .kind
 .q40:
+    mov dword [rel xm_placed],1         ; (a CTA a tile of k_x_tiles')
     QNEW k_x_gd_q40, 254, 0x12000, 256, 26, 0
     jmp .kind
 .old:
@@ -493,7 +520,8 @@ x_ml_glu:
     mov [rdi+0x1a8],rax
     mov rax,[rel xm_cnt]
     mov [rdi+0x1b0],rax
-    mov dword [rdi+0x1b8],MAX_CHUNK
+    mov eax,[rel ops_ctx+OC_MAX_CHUNK]
+    mov [rdi+0x1b8],eax
     mov eax,[rbx+OPA_ROWS]
     mov ecx,[rel xm_tile]
     lea eax,[rax+rcx-1]
@@ -502,8 +530,35 @@ x_ml_glu:
     mov ecx,eax                         ; tiles
     shr esi,6
     mov r8d,[rbx+MOA_NEXP]
+    cmp dword [rel xm_placed],0
+    je .grid
+    mov rax,[rel xm_tiles]
+    mov [rdi+0x1c8],rax
+    call ml_tiles
+    mov r8d,eax
+    mov ecx,1
+.grid:
     QG r15, ecx, esi, r8d
     mov rax,r15
+    ret
+
+; ml_tiles(rbx = OPA) -> eax places for the tiles of 64 tokens that the lists can fill, ecx those
+; of one list: (B used + 63 E) / 64 at most, and no more than all lists could have
+ml_tiles:
+    push rdx
+    mov ecx,[rbx+OPA_ROWS]
+    mov eax,ecx
+    imul eax,[rbx+MOA_USED]
+    imul edx,[rbx+MOA_NEXP],63
+    add eax,edx
+    shr eax,6
+    add ecx,63
+    shr ecx,6
+    mov edx,[rbx+MOA_NEXP]
+    imul edx,ecx
+    cmp eax,edx
+    cmova eax,edx
+    pop rdx
     ret
 
 ; ---- a few tokens (one while generating): a GEMV for each (token,

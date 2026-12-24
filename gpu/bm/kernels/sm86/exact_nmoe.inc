@@ -126,7 +126,8 @@ k_x_nm_route:
 ; k_x_nm_act: h = fl(m m), m = u > 0 ? u : +0, for each route's up rows (no
 ; gate), quantized to FMT_Q8E for the down rows. Warp w takes the 32-blocks w + 8 j, all of
 ; whose values it asks for at once. The bank k_x_go_act's (exact_gptoss.inc).
-;   grid = (ceil(F / 2048), used, B), block 256, regs 64
+;   grid = (ceil(F / 32 / m), used, B), block 256, regs 64; m [0x1b4] blocks a CTA: 64, or
+;   for a few rows 8, one a warp
 ;   c0[0x160] rows [B used][F] f32  [0x168] codes  [0x170] xs  [0x178] xsum
 ;   [0x180] u32 F  [0x194] u32 ldb  [0x1b0] u32 used
 ; ----------------------------------------------------------------------------
@@ -151,10 +152,14 @@ k_x_nm_act:
     S_SHF_R_U32_I       R26, R24, 5, CTRL_WAIT(15, 6)          ; blocks
     S_SHF_R_U32_I       R5, R0, 5, CTRL_ALU(1)
     S_LOP3_I            R4, R0, 31, LOP3_AND, CTRL_ALU(5)      ; lane
-    S_IMAD_I            R5, R1, 64, R5, CTRL_ALU(6)            ; the first block
+    S_MOV_C0            R52, 0x1b4, CTRL_ALU(6)                ; a CTA's
+    S_IMAD_R            R5, R1, R52, R5, CTRL_ALU(6)           ; the first block
     S_IMAD_R            R27, R3, R25, R2, CTRL_ALU(1)          ; n = b used + j
     S_IMAD_I            R28, R5, 32, R4, CTRL_ALU(5)           ; i
-    S_ISUB_R            R26, R26, R5, CTRL_ALU(1)              ; block 8 j is one of mine: 8 j < this
+    S_ISUB_R            R26, R26, R5, CTRL_ALU(6)              ; block 8 j is one of mine: 8 j < this
+    S_ISETP_S32_I       CMP_LE, P0, R26, 0, CTRL_YLD(13)
+    S_EXIT              PRED_P0, CTRL_ALU(5)
+    S_IMIN_U32_R        R26, R26, R52, CTRL_ALU(6)
     S_IMAD_R            R30, R27, R24, R28, CTRL_ALU(1)        ; n F + i
     S_IMAD_R            R31, R5, R29, R27, CTRL_ALU(4)         ; block ldb + n
     S_MOV_I             R52, 1, CTRL_ALU(1)
@@ -197,6 +202,123 @@ k_x_nm_act:
     %endif
     %assign _j (_j + 1)
     %endrep
+    S_EXIT              PRED_PT, CTRL_ALU(5)
+    S_END_KERNEL
+
+; ----------------------------------------------------------------------------
+; k_x_tiles: the tiles of 64 tokens that the experts' lists (k_x_bucket) fill, one after
+; another: u32 expert | tile << 9 | the list's tokens << 16; all ones past the last one.
+; The GEMMs over the lists (exact_gemms.inc's deep ones) have a CTA for each, not for each
+; expert and the longest list it could have.
+;   grid 1, block 32 (a lane the experts l, l + 32, ..), regs 80
+;   c0[0x160] counts u32 [E]  [0x168] the tiles u32  [0x180] u32 E <= 256  [0x184] u32 places
+;   [0x188] u32 tiles of the longest list there could be
+; Registers: R24 + k an expert, R32 + k its tokens, R40 + k its tiles, R48 + k those of the
+; lanes below, R56 + k of all lanes (k its 32)
+; ----------------------------------------------------------------------------
+align 256
+k_x_tiles:
+    X_ENTRY
+    S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
+    S_MOV_C0            R20, 0x180, CTRL_ALU(1)
+    S_MOV_C0            R21, 0x184, CTRL_ALU(1)
+    S_MOV_C0            R22, 0x188, CTRL_ALU(1)
+    S_MOV_C0            R4, 0x160, CTRL_ALU(1)
+    S_MOV_C0            R5, 0x164, CTRL_ALU(1)
+    S_MOV_C0            R8, 0x168, CTRL_ALU(1)
+    S_MOV_C0            R9, 0x16c, CTRL_ALU(6)
+    S_NOP               CTRL_WAIT(1, 6)
+    S_IMAD_WIDE_U32_I   R4, R0, 4, R4, CTRL_ALU(1)
+    XGS_E8 S_IADD3_I    (24 + _ew), R0, (32 * _ew), RZ, CTRL_ALU(1)
+    XGS_E8 S_MOV_I      (32 + _ew), 0, CTRL_ALU(1)
+    XGS_E8 S_MOV_I      (48 + _ew), 0, CTRL_ALU(1)
+    S_NOP               CTRL_ALU(5)
+    %assign _h 0
+    %rep 2
+    %assign _k 0
+    %rep 4
+    S_ISETP_U32_R       CMP_LT, (P0 + _k), (24 + 4 * _h + _k), R20, CTRL_ALU(1)
+    %assign _k (_k + 1)
+    %endrep
+    S_NOP               CTRL_YLD(13)
+    %assign _k 0
+    %rep 4
+    S_LDG_E             (32 + 4 * _h + _k), R4, (128 * (4 * _h + _k)), CTRL_WR(0, (1 + _k / 3)), (P0 + _k)
+    %assign _k (_k + 1)
+    %endrep
+    %assign _h (_h + 1)
+    %endrep
+    S_NOP               CTRL_WAIT(1, 6)
+    XGS_E8 S_IADD3_I    (40 + _ew), (32 + _ew), 63, RZ, CTRL_ALU(1)
+    S_NOP               CTRL_ALU(5)
+    XGS_E8 S_SHF_R_U32_I (40 + _ew), (40 + _ew), 6, CTRL_ALU(1)
+    S_NOP               CTRL_ALU(5)
+    XGS_E8 S_MOV_R      (56 + _ew), (40 + _ew), CTRL_ALU(1)
+    S_NOP               CTRL_ALU(5)
+    ; the scan over the lanes
+    %assign _d 1
+    %rep 5
+    S_LOP3_I            R3, R0, _d, LOP3_AND, CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_NE, P1, R3, 0, CTRL_YLD(13)
+    XGS_E8 S_SHFL_BFLY  (64 + _ew), (56 + _ew), _d, CTRL_WR(1, (1 + _ew / 7))
+    S_NOP               CTRL_WAIT(2, 6)
+    XGS_E8 S_IADD3_R    (56 + _ew), (56 + _ew), (64 + _ew), RZ, CTRL_ALU(1)
+    XGS_E8 S_IADD3_R    (48 + _ew), (48 + _ew), (64 + _ew), RZ, CTRL_ALU(1), PRED_P1
+    S_NOP               CTRL_ALU(6)
+    %assign _d (_d << 1)
+    %endrep
+    ; and over the eights; R2 the tiles in all
+    S_MOV_I             R2, 0, CTRL_ALU(6)
+    %assign _k 0
+    %rep 8
+    S_IADD3_R           (48 + _k), (48 + _k), R2, RZ, CTRL_ALU(1)
+    S_IADD3_R           R2, R2, (56 + _k), RZ, CTRL_ALU(6)
+    %assign _k (_k + 1)
+    %endrep
+    ; a tile's word, less its number << 9; where it goes
+    XGS_E8 S_IMAD_I     (24 + _ew), (32 + _ew), 65536, (24 + _ew), CTRL_ALU(1)
+    XGS_E8 S_IMAD_WIDE_U32_I (56 + 2 * _ew), (48 + _ew), 4, R8, CTRL_ALU(1)
+    S_MOV_I             R1, 1, CTRL_ALU(1)
+    S_MOV_I             R3, 0, CTRL_ALU(6)                     ; the tile
+.t:
+    %assign _h 0
+    %rep 2
+    %assign _k 0
+    %rep 4
+    S_ISETP_U32_R       CMP_LT, (P0 + _k), R3, (40 + 4 * _h + _k), CTRL_ALU(1)
+    %assign _k (_k + 1)
+    %endrep
+    S_NOP               CTRL_YLD(13)
+    %assign _k 0
+    %rep 4
+    S_STG_E             (56 + 2 * (4 * _h + _k)), 0, (24 + 4 * _h + _k), CTRL_RD(2, (1 + _k / 3)), (P0 + _k)
+    %assign _k (_k + 1)
+    %endrep
+    %assign _h (_h + 1)
+    %endrep
+    S_NOP               CTRL_WAIT(4, 1)
+    XGS_E8 S_IADD3_I    (24 + _ew), (24 + _ew), 512, RZ, CTRL_ALU(1)
+    XGS_E8 S_IMAD_WIDE_U32_I (56 + 2 * _ew), R1, 4, (56 + 2 * _ew), CTRL_ALU(1)
+    S_IADD3_I           R3, R3, 1, RZ, CTRL_ALU(6)
+    S_ISETP_U32_R       CMP_LT, P0, R3, R22, CTRL_YLD(13)
+    S_BRA               .t, PRED_P0, CTRL_ALU(5)
+    ; the places left
+    S_MOV_I             R10, 0xffffffff, CTRL_ALU(1)
+    S_MOV_I             R3, 0, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R8, R0, 4, R8, CTRL_ALU(6)
+.f:
+    S_ISETP_U32_R       CMP_GE, P0, R0, R2, CTRL_ALU(1)
+    S_ISETP_U32_R       CMP_LT, P1, R0, R21, CTRL_YLD(13)
+    S_SEL_R             R11, R1, RZ, P0, CTRL_ALU(6)
+    S_SEL_R             R11, R11, RZ, P1, CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_NE, P0, R11, 0, CTRL_YLD(13)
+    S_STG_E             R8, 0, R10, CTRL_RD(2, 2), PRED_P0
+    S_NOP               CTRL_WAIT(4, 1)
+    S_IMAD_WIDE_U32_I   R8, R1, 128, R8, CTRL_ALU(1)
+    S_IADD3_I           R0, R0, 32, RZ, CTRL_ALU(1)
+    S_IADD3_I           R3, R3, 32, RZ, CTRL_ALU(6)
+    S_ISETP_U32_R       CMP_LT, P0, R3, R21, CTRL_YLD(13)
+    S_BRA               .f, PRED_P0, CTRL_ALU(5)
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
 

@@ -10,12 +10,13 @@
 %define XM_MAXF         2048
 %define XM_CODES        (MOE_SLOTS * XM_MAXF)
 %define XM_SCALES       (MOE_SLOTS * (XM_MAXF / 32) * 4)
-; the lists by expert (k_x_bucket): counts, {slot, token} [E][MAX_CHUNK]; the
+; the lists by expert (k_x_bucket): counts, {slot, token} [E][OC_MAX_CHUNK]; the
 ; Q8_0 rows of a Q6_K matrix, or of as many of its experts at a time as fit
-%define XM_LISTS        (MOE_MAX_E * 4 + MOE_MAX_E * MAX_CHUNK * 8)
 %define XM_CV           (64 << 20)
-; the router's logits (k_x_rdots)
+; the router's logits (k_x_rdots), [MAX_CHUNK][E]
 %define XM_LOGITS       (MAX_CHUNK * MOE_MAX_E * 4)
+; the tiles of the lists (k_x_tiles, moe_lists_args.inc ml_tiles): MOE_SLOTS / 64 and an expert's one
+%define XM_TILES        8192
 ; a chunk from here on reads its matrices with the GEMMs (below: the GEMVs)
 %define XM_GEMM_ROWS    16
 
@@ -122,7 +123,9 @@ x_moe_alloc:
     call x_experts
     test rax,rax
     jz .ok
-    mov edi,XM_CODES + 2 * XM_SCALES + XM_LISTS + XM_LOGITS + XM_CV
+    mov edi,[rel ops_ctx+OC_MAX_CHUNK]
+    imul edi,edi,MOE_MAX_E * (8 + 4)    ; the lists, the logits
+    add edi,XM_CODES + 2 * XM_SCALES + MOE_MAX_E * 4 + XM_TILES + XM_CV
     xor esi,esi
     call fam_alloc
     test rax,rax
@@ -136,9 +139,13 @@ x_moe_alloc:
     mov [rel xm_cnt],rax
     add rax,MOE_MAX_E * 4
     mov [rel xm_list],rax
-    add rax,MOE_MAX_E * MAX_CHUNK * 8
+    mov ecx,[rel ops_ctx+OC_MAX_CHUNK]
+    imul ecx,ecx,MOE_MAX_E * 4
+    lea rax,[rax+rcx*2]
     mov [rel xm_logits],rax
-    add rax,XM_LOGITS
+    add rax,rcx
+    mov [rel xm_tiles],rax
+    add rax,XM_TILES
     mov [rel xm_cv],rax
 .ok:
     xor eax,eax
@@ -998,7 +1005,8 @@ x_mg_lists:
     mov [rdi+0x17c],eax
     mov eax,[rbx+MOA_NEXP]
     mov [rdi+0x180],eax
-    mov dword [rdi+0x184],MAX_CHUNK
+    mov r8d,[rel ops_ctx+OC_MAX_CHUNK]
+    mov [rdi+0x184],r8d
     add eax,3
     shr eax,2
     QG rcx, eax, 1, 1
@@ -1212,7 +1220,9 @@ xm_gr:          resq 1                  ; x_mgr's
 xm_xs:          resq 1
 xm_xsum:        resq 1
 xm_cnt:         resq 1
-xm_tile:        resq 1                  ; the lists' GEMM: tokens a tile
+xm_tile:        resd 1                  ; the lists' GEMM: tokens a tile
+xm_placed:      resd 1                  ; .. 1: its CTAs are k_x_tiles' places
+xm_tiles:       resq 1
 xm_list:        resq 1
 xm_logits:      resq 1
 xm_cv:          resq 1

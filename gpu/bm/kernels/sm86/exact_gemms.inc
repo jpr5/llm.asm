@@ -364,7 +364,7 @@
 %endmacro
 
 ; XGSM name, fm (0: Q8_0 rows, 1: MXFP4, 2: the pack's Q4_K, 3: the file's; 4: the pack's Q4_0), deep:
-; the weights two chunks ahead
+; the weights two chunks ahead, and with lists a grid of (1, M / 64, the places of [0x1c8]) (k_x_tiles)
 %macro XGSM 3
 align 256
 %1:
@@ -396,6 +396,23 @@ align 256
     S_MOV_C0            R60, 0x178, CTRL_ALU(1)
     S_MOV_C0            R61, 0x17c, CTRL_ALU(6)
     S_NOP               CTRL_WAIT(15, 1)
+    %if %3
+    ; with lists the CTA's place in k_x_tiles' (exact_nmoe.inc): expert, tile and tokens
+    S_MOV_C0            R54, 0x1c8, CTRL_ALU(1)
+    S_MOV_C0            R55, 0x1cc, CTRL_ALU(1)
+    S_LOP3_R            R62, R50, R51, LOP3_OR, CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_NE, P4, R62, 0, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R54, R43, 4, R54, CTRL_YLD(13)
+    S_LDG_E             R62, R54, 0, CTRL_WR(0, 2), PRED_P4
+    S_NOP               CTRL_WAIT(1, 6)
+    S_ISETP_U32_I       CMP_EQ, P0, R62, 0xffffffff, CTRL_YLD(13)
+    S_EXIT              PRED_P0, CTRL_ALU(5)
+    S_MOV_C0            R55, 0x19c, CTRL_ALU(1)                ; B
+    S_SHF_R_U32_I       R54, R62, 9, CTRL_ALU(5)
+    S_LOP3_I            R43, R62, 511, LOP3_AND, CTRL_ALU(1), PRED_P4
+    S_LOP3_I            R41, R54, 127, LOP3_AND, CTRL_ALU(1), PRED_P4
+    S_SHF_R_U32_I       R55, R62, 16, CTRL_ALU(5), PRED_P4
+    %endif
     S_LOP3_I            R0, R40, 31, LOP3_AND, CTRL_ALU(1)     ; lane
     S_SHF_R_U32_I       R54, R40, 5, CTRL_ALU(1)               ; warp
     S_IMAD_I            R63, R41, 64, RZ, CTRL_ALU(1)          ; the tile's first entry
@@ -406,8 +423,12 @@ align 256
     S_SHF_R_U32_I       173, R54, 1, CTRL_ALU(1)               ; wn
     S_ISETP_U32_I       CMP_NE, P4, R62, 0, CTRL_ALU(1)        ; a list
     S_ISETP_U32_I       CMP_NE, P3, R49, 0, CTRL_ALU(1)
+    %if %3
+    S_NOP               CTRL_YLD(13)
+    %else
     S_IMAD_WIDE_U32_I   R52, R43, 4, R52, CTRL_YLD(13)
     S_LDG_E             R55, R52, 0, CTRL_WR(0, 2), PRED_P4    ; its tokens
+    %endif
     S_IMAD_I            R62, 173, 16, R63, CTRL_WAIT(1, 6)     ; the warp's first entry
     S_ISETP_U32_R       CMP_GE, P0, R63, R55, CTRL_ALU(1)
     S_ISETP_U32_R       CMP_GE, P6, R62, R55, CTRL_YLD(13)     ; P6: a warp without tokens (kept)
@@ -594,8 +615,8 @@ align 256
     %assign _r (_r + 1)
     %endrep
     %endif
-    S_IADD3_I           160, R31, -4, RZ, CTRL_ALU(6)
     %if %3
+    S_IADD3_I           160, R31, -4, RZ, CTRL_ALU(1)
     S_IADD3_I           161, R31, -8, RZ, CTRL_ALU(6)
     XGS_LOADW           %2, R31, 0, 0
     XGS_LOADC           R31
@@ -606,6 +627,7 @@ align 256
     %else
     XGS_LOAD            %2, R31
     XGS_PUT             %2, 0, -1
+    S_IADD3_I           160, R31, -4, RZ, CTRL_ALU(6)
     XGS_LOAD            %2, 160
     %endif
     S_BAR_SYNC          CTRL_ALU(6)

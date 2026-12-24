@@ -3257,12 +3257,26 @@ rows_bytes:
 %endif
 
 ; rows_max(): the tokens a prompt chunk has at most: OC_MAX_CHUNK, which the buffers are made
-; for, and g_chunk_max (TIE_CHUNK=N: at most N). MAX_CHUNK; for Qwen4 in fast mode on the sm86
-; pack BIG_CHUNK: 512 tokens go to nearly all of a layer's 256 experts, whose weights are most
-; of what a chunk reads, and more tokens read them only once too
+; for, and g_chunk_max (TIE_CHUNK=N: at most N). MAX_CHUNK; on the sm86 pack for Qwen4 in fast
+; mode, and for Nemotron's files with experts, BIG_CHUNK: 512 tokens go to nearly all of a layer's
+; 256 (128) experts, whose weights are most of what a chunk reads, and more tokens read them only
+; once too
 rows_max:
     mov eax,MAX_CHUNK
 %ifdef OPS_DRAFT
+    mov rcx,[rel g_arch]
+    mov rdx,'nemotron'
+    cmp [rcx],rdx
+    jne .q4
+    mov rdx,'_h_moe'                    ; (and its 0)
+    shl rdx,16
+    mov rcx,[rcx+8]
+    shl rcx,16
+    cmp rcx,rdx
+    jne .set
+    mov eax,BIG_CHUNK
+    jmp .set
+.q4:
     test dword [rel ops_mode],PM_EXACT | PM_XTEST
     jnz .set
     mov rcx,[rel g_arch]

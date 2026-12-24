@@ -55,10 +55,10 @@ HT_BITS, FIB_MULT = 19, 0x9E3779B97F4A7C15
 HT_SIZE, HT_MASK = 1 << HT_BITS, (1 << HT_BITS) - 1
 MAX_SEQ_LEN = 4096                      # export_weights.py's default
 T_F32, T_F16, T_Q8_0, T_Q2_K, T_Q3_K, T_Q4_K, T_Q5_K, T_Q6_K, T_BF16 = 0, 1, 8, 10, 11, 12, 13, 14, 30
-T_Q5_0, T_Q5_1, T_IQ4_NL, T_IQ4_XS = 6, 7, 20, 23
+T_Q4_0, T_Q5_0, T_Q5_1, T_IQ4_NL, T_IQ4_XS = 2, 6, 7, 20, 23
 # bytes of a block in the file and weights in it
 BLOCK = {T_F32: (4, 1), T_F16: (2, 1), T_BF16: (2, 1), T_Q8_0: (34, 32), T_Q2_K: (84, 256), T_Q3_K: (110, 256),
-         T_Q4_K: (144, 256), T_Q5_K: (176, 256), T_Q6_K: (210, 256), T_Q5_0: (22, 32),
+         T_Q4_K: (144, 256), T_Q5_K: (176, 256), T_Q6_K: (210, 256), T_Q4_0: (18, 32), T_Q5_0: (22, 32),
          T_Q5_1: (24, 32), T_IQ4_NL: (18, 32), T_IQ4_XS: (136, 256)}
 IQ4_VALUES = np.array([-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113], dtype=np.float32)
 SRC_ROW = {t: (lambda K, b=b, n=n: K // n * b) for t, (b, n) in BLOCK.items()}
@@ -189,6 +189,14 @@ def q5_0_ints(blk):
     hi = (qh[..., None] >> np.arange(32, dtype=np.uint32)) & 1
     q = np.concatenate([qs & 15, qs >> 4], axis=2) | (hi << 4)
     return (q.astype(np.int16) - 16).astype(np.int8), d
+
+
+def q4_0_rows(blk):
+    """[n, K/32, 18] GGUF Q4_0 blocks (fp16 d, 16 bytes of codes, low nibbles first; weight d * (c - 8)) ->
+    Q8_0 rows with no arithmetic: q8 = c - 8, the block's own scale."""
+    n, nb, _ = blk.shape
+    v = (np.concatenate([blk[:, :, 2:] & 15, blk[:, :, 2:] >> 4], axis=2).astype(np.int16) - 8).astype(np.int8)
+    return np.concatenate([v.reshape(n, nb * 32).view(np.uint8), blk[:, :, :2].reshape(n, nb * 2)], axis=1)
 
 
 def q5_0_rows(blk):
@@ -359,7 +367,7 @@ def ints_q8_rows(v, dbits):
     return np.concatenate([q8.reshape(n, K).view(np.uint8), sc.view(np.uint8).reshape(n, K // 16)], axis=1)
 
 
-ROWS = {T_Q8_0: q8_rows, T_Q4_K: q4k_rows, T_Q6_K: q6k_rows, T_Q3_K: q3k_rows, T_Q5_0: q5_0_rows}
+ROWS = {T_Q8_0: q8_rows, T_Q4_K: q4k_rows, T_Q6_K: q6k_rows, T_Q3_K: q3k_rows, T_Q4_0: q4_0_rows, T_Q5_0: q5_0_rows}
 
 
 def rows_for(g, name, M, K, r0=0, r1=None, q4k_to_q8=False):
@@ -387,6 +395,8 @@ def file_weights(g, name, M, K, r0=0, r1=None):
     blk = np.asarray(g.m[off:off + (r1 - r0) * rs]).reshape(r1 - r0, rs)
     if t == T_Q8_0:
         return dequant(q8_rows(blk.reshape(r1 - r0, -1, 34)), 0, K)
+    if t == T_Q4_0:
+        return dequant(q4_0_rows(blk.reshape(r1 - r0, -1, 18)), 0, K)
     if t == T_Q5_0:
         return dequant(q5_0_rows(blk.reshape(r1 - r0, -1, 22)), 0, K)
     if t in (T_Q6_K, T_Q3_K):

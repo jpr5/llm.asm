@@ -252,6 +252,7 @@
 .equ MF_GG_Q5_1,            14          //   Q5_1 -> float32 -> Q8_0 rows
 .equ MF_GG_IQ4_NL,          15          //   IQ4_NL -> float32 -> Q8_0 rows
 .equ MF_GG_IQ4_XS,          16          //   IQ4_XS -> float32 -> Q8_0 rows
+.equ MF_GG_Q4_0,            17          //   Q4_0 -> Q8_0 rows: c - 8 and the block's scale (no arithmetic)
 .equ LD_MAX_MATS,           11 * MODEL_MAX_LAYERS + 2 // q|k, v, o, gate|up, down per layer, fast mode's 4 Q6_K copies and q|k + v copy; embedding, untied LM head
 
 // --- Limits ---

@@ -18,6 +18,8 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - A container for AMD's Radeon PRO V710 on Azure (Standard_NV24ads_V710_v5), with Qwen3-4B or Qwen3-8B, in fast and exact mode.  It ran on such a machine.  In exact mode it gave the CPU's answers there, and receipts replayed both ways.  Qwen3-4B's image comes with the release, signed.  Qwen3-8B's you build yourself ([docs](docs/GPU-AMD.md#the-container)).
 - The GPU containers have an SBOM, provenance and a signed attestation of the model inside, as the CPU images do.  They're also at `public.ecr.aws/jpr5/tie`, under the same tags ([which image for which card](gpu/README.md#the-gpu-container)).
 - The Helm chart takes a `strategy` for updates, and has example values for the V710, which haven't run on a cluster yet.
+- NVIDIA's Nemotron 3.5 Lightning 30B-A3B on CPUs, ARM and x86, from ggml-org's Q4_0 GGUF file (18.9 GB).  The experts take about 31 GB of memory on ARM and 20 GB on x86.  It was tested on small generated files of the same layout, and the real file hasn't run yet.  Thinking is off, and tools aren't supported ([docs](docs/MODELS.md#nemotron-3-nano-mamba-2-hybrid-gguf)).
+- The CPU engines read Q4_0 matrices in GGUF files, for every model family.
 
 **Changed**
 - Exact mode treats a number inside the model that is too small to matter as 0, by one rule on every chip ([docs](docs/EXACT.md#too-small)).  Ordinary answers stay as they were: all 175 reference answers, from 36 model files, came out the same as with 0.1.

@@ -60,6 +60,7 @@ CPU engine:
                       with every matrix but the Q6_K embedding Q4_K.  g8 itself magnifies roundings: the CPU
                       engine's --fast is 0.02 of the logits' spread off there.  These two have seeds of their
                       own, with which it's at most 0.003 off
+  synth-gm-g8q.gguf   g8 with every matrix and the embedding Q8_0 (the 31B's Q8_0 file)
   synth-gm-a4b.gguf   gemma4 (26B-A4B): g16's attention on 8 and 2 KV heads; 16 experts of width 192, 8 used, beside a
                       dense feed-forward of 320 (the real 704 and 2112 are no multiples of 256 either); the down
                       matrices, dense and experts': Q5_1 and Q5_1 in layer 0, Q5_0 and Q8_0 in 1, Q8_0 and Q5_0
@@ -385,6 +386,7 @@ def main():
                            [("emb", g.T_Q6_K), ("blk.1.ffn_down.weight", g.T_Q8_0)] + [("blk.%s.weight" % n, g.T_Q6_K) for n in (
                                "0.attn_q", "0.attn_k", "0.attn_v", "0.attn_output", "0.ffn_gate", "0.ffn_up",
                                "2.attn_q", "2.attn_k")]))),
+                       ("synth-gm-g8q.gguf", lambda r: build_gemma(r, 8, dict((k, g.T_Q8_0) for k in ("emb", "q", "k", "v", "o", "gate", "up", "down")))),
                        ("synth-gm-g8a.gguf", lambda r: build_gemma(np.random.default_rng(181), 8, dict(
                            [("emb", g.T_Q4_K), ("blk.1.ffn_down.weight", g.T_Q8_0)] + [("blk.%s.weight" % n, g.T_Q6_K) for n in (
                                "0.attn_q", "0.attn_k", "0.attn_v", "0.attn_output", "0.ffn_gate", "0.ffn_up",

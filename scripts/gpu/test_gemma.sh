@@ -15,7 +15,7 @@
 #            a generated token, on the emulator, near the CPU engine's
 #            (tests/exact/gpu/fast_prompts.py); and the same with chunks of 8,
 #            where the sliding layers' caches (16 rows then) wrap. GEMMA: g16 (the 12B's grouping
-#            of heads, the default), g8 (the 31B's, in two files) or a4b (26B-A4B's experts, in two files)
+#            of heads, the default), g8 (the 31B's, in three files) or a4b (26B-A4B's experts, in two files)
 # x86-64 Linux; needs nasm, GNU ld, make, python3 with numpy, cc; server: go.
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
@@ -56,7 +56,8 @@ fast)
 	rc=0
 	case ${GEMMA:-g16} in
 	a4b)	fp a4b "$out/ids3+1" "$out/ids18:8+1"; fp a4q "$out/ids3+1" "$out/ids40+1" ;;
-	g8)	fp g8a "$out/ids3+1" "$out/ids18:8+1"; fp g8b "$out/ids3+1" "$out/ids9+1" ;;
+	g8)	fp g8a "$out/ids3+1" "$out/ids18:8+1"; fp g8b "$out/ids3+1" "$out/ids9+1"
+		fp g8q "$out/ids3+1" ;;
 	*)	fp "${GEMMA:-g16}" "$out/ids3+1" "$out/ids9+1" "$out/ids18:8+1" ;;
 	esac
 	exit $rc ;;

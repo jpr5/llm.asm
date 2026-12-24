@@ -181,6 +181,9 @@ SEL_CASES = [
     ("0x410fd4f1", 64, "il8mmla"),
     ("0x410fd840", 1, "il8mmla"), ("0x410fd840", 4, "il8mmla"), ("0x410fd840", 5, "il8mmla"),
     ("0x410fd840", 64, "il8mmla"),
+    ("0x410fd490", 1, "il8mmla"), ("0x410fd490", 4, "il8mmla"), ("0x410fd490", 64, "il8mmla"),  # Neoverse N2
+    ("0x6d0fd490", 1, "il8mmla"), ("0x6d0fd490", 64, "il8mmla"),       # Azure Cobalt 100 outside a VM
+    ("0x6d0fd4f0", 4, "r2pf512"),                                       # Microsoft, other part
     ("0x410fd851", 1, "il8mmla"), ("0x410fd851", 10, "il8mmla"), ("0x410fd851", 64, "il8mmla"),  # Cortex-X925
     ("0x410fd871", 1, "il8mmla"), ("0x410fd871", 20, "il8mmla"),       # Cortex-A725 (GB10's cpu0)
     ("0x610f0220", 1, "il16sdot"), ("0x611f0390", 16, "il16sdot"),     # Apple, any part
@@ -247,6 +250,7 @@ def cmd_sel(a):
             (["--midr", "0x410fd841", "-t", "32", "--kernel", "r1none"], "plain", "plain"),
             (["--midr", "0x410fd841", "-t", "32", "--kernel", "il4sdot"], "batched", "batched"),
             (["--midr", "0x410fd841", "-t", "32", "--no-batch-prompt"], "off", "off"),
+            (["--midr", "0x410fd490", "-t", "4"], "batched", "plain"),
             (["--midr", "0x413fd0c1", "-t", "32"], "plain", "plain"),
             (["--midr", "0x0", "-t", "8"], "plain", "plain")]:
         for runner, exp, tag in ((a.run, w8 if i8mm else wo, ""), (a.run_noi8mm, wo, ", no i8mm")):
@@ -298,6 +302,8 @@ def cmd_sel(a):
                                 ("0x410fd4f1", 8, "il16sdot", "q4il"), ("0x410fd4f1", 9, "il8mmla", "q4il"),
                                 ("0x410fd840", 4, "il8mmla", "q4il"), ("0x410fd840", 5, "il8mmla", "q4il"),
                                 ("0x410fd840", 8, "il8mmla", "q4il"), ("0x410fd840", 9, "il8mmla", "q4il"),
+                                ("0x410fd490", 1, "il8mmla", "q4il"), ("0x410fd490", 4, "il8mmla", "q4il"),
+                                ("0x410fd490", 64, "il8mmla", "q4il"), ("0x6d0fd490", 4, "il8mmla", "q4il"),
                                 ("0x410fd851", 10, "il8mmla", "q4il"), ("0x410fd851", 64, "il8mmla", "q4il"),
                                 ("0x410fd871", 20, "il8mmla", "q4il"),
                                 ("0x610f0220", 3, "il16sdot", "q4il"),

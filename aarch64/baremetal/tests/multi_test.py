@@ -270,11 +270,9 @@ def case_gone(args, m, port, slots):
     body = json.dumps({"messages": [U("go on")], "max_tokens": args.n_queue}).encode()
     req = (b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: %d\r\n\r\n" % len(body)) + body
     ref = ask(port, {"messages": [U("hello world")], "max_tokens": args.n})
-    socks = []
-    for i in range(slots + 2):                  # slots running, two waiting
-        s = socket.create_connection(("127.0.0.1", port), timeout=600)
+    socks = [socket.create_connection(("127.0.0.1", port), timeout=600) for _ in range(slots + 2)]
+    for s in socks:                             # slots running, two waiting
         s.sendall(req)
-        socks.append(s)
         time.sleep(0.05)
     time.sleep(0.5)
     socks[0].close()                            # one running, one waiting: gone

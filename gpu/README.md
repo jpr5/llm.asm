@@ -217,7 +217,7 @@ ARM64 and x86-64 CPUs gave.
 | Qwen3-Reranker-0.6B (Q8_0) | the same scores, 2 of 2 | close, not the same bytes |
 | Mistral-7B v0.3 (Q4_K_M) | the same answers, 5 of 5 | sensible answers, 2 of 5 different |
 | Qwen3-30B-A3B, Qwen3.5-35B-A3B (Q4_K_M) | the same answers, 5 of 5, also on an L4 and an L40S | `tieops`' token ids for one prompt; answers all five |
-| Qwen4-35B-A3B (Unsloth's UD-IQ4_XS and its table), in the container | the same answers, 5 of 5, also on an L4 | sensible answers, 4 of 8 different; the same choice in 40 of 40 `/v1/decide` questions ([more](../docs/QWEN4.md#on-an-nvidia-gpu)) |
+| Qwen4-35B-A3B (Unsloth's UD-IQ4_XS and its table), in the container | the same answers, 5 of 5, also on an L4 and an L40S | sensible answers, 4 of 8 different; the same choice in 40 of 40 `/v1/decide` questions ([more](../docs/QWEN4.md#on-an-nvidia-gpu)) |
 | Gemma 4 26B-A4B (Unsloth's UD-Q4_K_M) | does not start; on an L4 the same answers, 5 of 5 | does not start |
 | gpt-oss-20b (ggml-org's MXFP4 file), in the container | the same answers, 5 of 5, also on an L4 | sensible answers |
 | Muse Glimmer 1.5 30B (Meta's Q4_K file) | does not start; on an L4 the same answers, 5 of 5 | does not start; on an L4 sensible answers, 3 of 3 ([more](../docs/GPU-OPS.md#muse-glimmer)) |
@@ -302,7 +302,7 @@ mounted.
 - When the GPU stops answering for 30 seconds, the container's engine ends.
   The request gets a 500, and the server starts the engine again.  A no-OS
   image still ends that answer early instead.
-- Mixtures of experts run in exact mode on the A10G, the L4 and the L40S (Qwen4 on
+- Mixtures of experts run in exact mode on the A10G, the L4 and the L40S (gpt-oss on
   the first two, Gemma 4 26B-A4B on the L4 alone), the GPUs their logits were compared on.  Any other GPU refuses it.  Qwen3.5-35B-A3B
   then has a context of at most 32,768 tokens, and says so when it starts; a
   24 GB card has room for 8,192.
@@ -338,8 +338,8 @@ the server stops with it; and a GPU with too little memory left, which is no
 refusal: the engine says how much was missing, and the server tries again.
 
 Exact mode: the dense families, the embedding model, the reranker, and on the
-A10G, the L4 and the L40S the mixtures of experts (`qwen3moe`, `qwen35moe`), on the A10G
-and the L4 Qwen4 and gpt-oss, on the L4
+A10G, the L4 and the L40S the mixtures of experts (`qwen3moe`, `qwen35moe`, `qwen4exp`), on the A10G
+and the L4 gpt-oss, on the L4
 Gemma 4 26B-A4B, Nemotron 3 Nano 4B and Muse Glimmer too.  Asked for exact mode where it has none, the engine does not
 start and the console says so.
 

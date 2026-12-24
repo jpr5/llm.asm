@@ -15,7 +15,7 @@
 #            a generated token, on the emulator, near the CPU engine's
 #            (tests/exact/gpu/fast_prompts.py); and the same with chunks of 8,
 #            where the sliding layers' caches (16 rows then) wrap. GEMMA: g16 (the 12B's grouping
-#            of heads, the default), g8 (the 31B's) or a4b (26B-A4B's experts)
+#            of heads, the default), g8 (the 31B's, in two files) or a4b (26B-A4B's experts, in two files)
 # x86-64 Linux; needs nasm, GNU ld, make, python3 with numpy, cc; server: go.
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
@@ -44,12 +44,22 @@ fast)
 	make -s build/asm-llm
 	sh scripts/gpu/ops.sh > "$out/ops.log" 2>&1 || { tail -20 "$out/ops.log"; exit 1; }
 	TRACE_DATA=1 sh scripts/gpu/trace/link.sh ops "$out/tieops-trace"
-	m=synth-gm-${GEMMA:-g16}.gguf
-	python3 tests/exact/gpu/gen_fam_gguf.py --out "$out" --only $m > /dev/null
 	seq -s , 300 71 442 > "$out/ids3"
 	seq -s , 300 71 868 > "$out/ids9"
 	seq -s , 300 29 793 > "$out/ids18"
-	exec python3 tests/exact/gpu/fast_prompts.py "$out/tieops-trace" build/asm-llm "$out/$m" "$out/ids3+1" "$out/ids9+1" "$out/ids18:8+1" ;;
+	seq -s , 300 13 807 > "$out/ids40"
+	fp() {
+		f=$out/synth-gm-$1.gguf; shift
+		python3 tests/exact/gpu/gen_fam_gguf.py --out "$out" --only "${f##*/}" > /dev/null
+		python3 tests/exact/gpu/fast_prompts.py "$out/tieops-trace" build/asm-llm "$f" "$@" || rc=1
+	}
+	rc=0
+	case ${GEMMA:-g16} in
+	a4b)	fp a4b "$out/ids3+1" "$out/ids18:8+1"; fp a4q "$out/ids3+1" "$out/ids40+1" ;;
+	g8)	fp g8a "$out/ids3+1" "$out/ids18:8+1"; fp g8b "$out/ids3+1" "$out/ids9+1" ;;
+	*)	fp "${GEMMA:-g16}" "$out/ids3+1" "$out/ids9+1" "$out/ids18:8+1" ;;
+	esac
+	exit $rc ;;
 *)
 	echo "test_gemma.sh: kernels, server or fast" >&2; exit 2 ;;
 esac

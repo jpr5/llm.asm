@@ -573,6 +573,12 @@ p_x4_mg_grp:                            ; p_xmg_grp, as many routes as experts
     movzx eax,al
 .r: ret
 
+p_x4_mg_gr:                             ; p_xmg, fewer routes than experts: k_x_gr_iq4xs
+    call p_x4_mg_grp
+    xor eax,1
+    jz p_x4_mg.r
+    jmp p_xmg
+
 p_x4_mg:                                ; p_xmg, a list a route
     call p_xmg
     test eax,eax

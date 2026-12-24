@@ -8,6 +8,7 @@
 ;   1 MXFP4 (exact_gptoss.inc: 32 bytes a 64-group, then K / 32 scale bytes)
 ;   2 Q4_K, the pack's (nibbles | groups, not read here | headers), 3 the file's
 ;   4 Q6_K, the pack's (ql and qh a super-block | int8 scales | fp16 d)
+;   5 IQ4_XS, the file's, as the Q8_0 rows that the contract makes of them (k_x_cvf_iq4xs)
 ;
 ; Lane l has 32-block b = l of each chunk of 32: its total T_b (but for Q8_0: half
 ; of its block and half of its group's other, and lane l ^ 1 the other halves) and
@@ -29,7 +30,7 @@
 ; second matrix's first row, R40 T, R41 S, R42 .. R45 the chains' (R43 F), R46 their
 ; blocks, R47 chunks left, R80 ldb 4, R81 32 chunks, R82 n, R83 rows left to load;
 ; Q4_K: R34 G, R35 a temp, R36 M, R84 xsum, R85 PRMT's selector of the block's byte,
-; R86:R87 xsum's; Q6_K: R2 qh in a super-block, R34 4 or 16, R35 ql, R36 d in a row;
+; R86:R87 xsum's; IQ4_XS: XGR_IQ4; Q6_K: R2 qh in a super-block, R34 4 or 16, R35 ql, R36 d in a row;
 ; temps R16 .. R23, R28 .. R33; the sets: XGR_REGS. P0 lane 28, P1 a chain t (Q4_K:
 ; the super-block's second four blocks, Q6_K: p), P3 an odd lane
 ; ============================================================================
@@ -38,6 +39,11 @@
     %assign _gw (48 + 12 * (%2) + 12 * ((%2) / 2))
     %assign _gx (_gw + 4)
     %assign _gs (72 + 2 * (%2) + 20 * ((%2) / 2))
+    %elif %1 == 5
+    %assign _gw (48 + 16 * (%2))
+    %assign _gx (_gw + 4)
+    %assign _gh (_gw + 12)
+    %assign _gs (_gw + 14)
     %else
     %assign _gw (48 + 16 * (%2) + 4 * ((%2) / 2))
     %assign _gs (24 + 2 * (%2))
@@ -72,6 +78,21 @@
     %else
     S_LDG_E_U8          _gs, R20, 0, _lc
     %endif
+    %elif %1 == 5
+    S_SHF_R_U32_I       R30, R6, 3, CTRL_WAIT(16, 1)           ; the super-block
+    S_IMAD_I            R16, R6, 16, RZ, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R18, R6, 32, R12, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_R   R22, R6, R80, R14, CTRL_ALU(4)
+    S_IMAD_I            R16, R30, 8, R16, CTRL_ALU(1)          ; 136 sb + 16 (b & 7)
+    S_IMAD_I            R20, R30, 136, RZ, CTRL_ALU(5)
+    S_IMAD_WIDE_U32_R   R16, R16, R4, R8, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_R   R20, R20, R4, R8, CTRL_ALU(6)
+    S_LDG_E_64          _gw, R16, 8, _lc
+    S_LDG_E_64          (_gw + 2), R16, 16, _lc
+    S_LDG_E_64          _gh, R20, 0, _lc
+    S_LDG_E             _gs, R22, 0, _lc
+    S_LDG_E_128         _gx, R18, 0, _lc
+    S_LDG_E_128         (_gx + 4), R18, 16, _lc
     %elif %1 == 4
     S_SHF_R_U32_I       R30, R6, 3, CTRL_WAIT(16, 6)           ; the super-block
     S_IMAD_I            R16, R30, 192, R35, CTRL_ALU(1)
@@ -136,6 +157,181 @@
     S_ISETP_U32_R       CMP_LT, P4, R6, R5, CTRL_YLD(13)
 %endmacro
 
+; XGR_IQ4: XGR_SUM for a 32-block of IQ4_XS, whose weights are fl(dl k[q]), dl = fl(d (sc - 32)).
+; Its Q8_0 row's scale is s = fp16(fl(max |w| / 127)), its codes rint(fl(w fl(1 / s))), at
+; most 127. |k| of the q's under 8, the negative ones, and of the others are two tables of
+; eight bytes, and so are the 16 codes that dl's |w| have: PRMT picks four at a time by
+; the q's as they lie, and with a q's bit 3 it gives the sign of a byte, 0: so each table
+; gives 0 for the other's q's, the second with that bit turned. T = the sum over the second
+; less the sum over the first, times dl's sign. a / 127 by one step of the remainder is the
+; rounded quotient for every a that is not infinite, and so is 1 / s for the 31,743 s (all of
+; them compared, for a first value up to 2 ulp off).
+; R2 R36 the shifts for sc's low and high bits, R84 .. R87 |k|, R88 .. R95 temps, R96 ..
+; R99 the codes, R100 .. R107 the q's half a word each and with bit 3 turned
+%define XQ_A(i)     (100 + (i))
+%macro XQ_MAX 3                         ; d, a, b: the greater of each byte (0 .. 127); R33
+    S_LOP3_I            R33, %3, 0x7f7f7f7f, LOP3_XOR, CTRL_ALU(6)
+    S_IADD3_I           R33, %2, 0x01010101, R33, CTRL_ALU(6)
+    S_PRMT_I            R33, R33, 0xba98, RZ, CTRL_ALU(6)
+    S_LOP3_3R           %1, R33, %2, %3, 0xca, CTRL_ALU(1)
+%endmacro
+%macro XQ_CODES 9                       ; t, eight |k| as floats: R96 + 2 t .. = their codes
+    %assign _i 0
+    %rep 8
+    %rotate 1
+    S_FMUL_I            (88 + _i), R32, %1, CTRL_ALU(1)
+    %assign _i (_i + 1)
+    %endrep
+    %rotate 1
+    %assign _i 0
+    %rep 8
+    S_FMUL_R            (88 + _i), (88 + _i), R31, CTRL_ALU(1)
+    %assign _i (_i + 1)
+    %endrep
+    %assign _i 0
+    %rep 8
+    S_FMIN_R            (88 + _i), (88 + _i), R30, CTRL_ALU(1)
+    %assign _i (_i + 1)
+    %endrep
+    %assign _i 0
+    %rep 8
+    S_FADD_I            (88 + _i), (88 + _i), XF_MAGIC, CTRL_ALU(1)
+    %assign _i (_i + 1)
+    %endrep
+    %assign _i 0
+    %rep 4
+    S_IMAD_I            (88 + 2 * _i), (89 + 2 * _i), 0x100, (88 + 2 * _i), CTRL_ALU(1)
+    %assign _i (_i + 1)
+    %endrep
+    S_NOP               CTRL_ALU(4)
+    S_IMAD_I            R88, R90, 0x10000, R88, CTRL_ALU(1)
+    S_IMAD_I            R92, R94, 0x10000, R92, CTRL_ALU(5)
+    S_IADD3_I           (96 + 2 * (%1)), R88, (-(XF_MAGIC * 0x1010101) & 0xffffffff), RZ, CTRL_ALU(1)
+    S_IADD3_I           (97 + 2 * (%1)), R92, (-(XF_MAGIC * 0x1010101) & 0xffffffff), RZ, CTRL_ALU(1)
+%endmacro
+%macro XGR_IQ4 0
+    ; dl
+    S_SHF_L_U32_R       R16, (_gh + 1), R2, RZ, CTRL_ALU(1)
+    S_SHF_L_U32_R       R17, _gh, R36, RZ, CTRL_ALU(1)
+    S_F16_TO_F32_H0     R32, _gh, CTRL_ALU(4)
+    S_SHF_R_U32_I       R16, R16, 28, CTRL_ALU(1)
+    S_SHF_R_U32_I       R17, R17, 30, CTRL_ALU(6)
+    S_IMAD_I            R16, R17, 16, R16, CTRL_ALU(6)
+    S_IADD3_I           R16, R16, -32, RZ, CTRL_ALU(6)
+    S_I2F_S32           R16, R16, CTRL_ALU(6)
+    S_FMUL_R            R32, R32, R16, CTRL_ALU(5)
+    S_ISETP_S32_I       CMP_LT, P1, R32, 0, CTRL_ALU(1)        ; its sign
+    S_LOP3_I            R32, R32, 0x7fffffff, LOP3_AND, CTRL_ALU(1)
+    ; the q's
+    %assign _k 0
+    %rep 4
+    S_LOP3_I            XQ_A(2 * _k + 1), (_gw + _k), 0x88888888, LOP3_XOR, CTRL_ALU(1)
+    S_MOV_R             XQ_A(2 * _k), (_gw + _k), CTRL_ALU(1)
+    %assign _k (_k + 1)
+    %endrep
+    ; the largest |k|
+    %assign _k 0
+    %rep 4
+    S_PRMT_R            (16 + _k), R84, XQ_A(2 * _k), R85, CTRL_ALU(1)
+    S_PRMT_R            (20 + _k), R86, XQ_A(2 * _k + 1), R87, CTRL_ALU(1)
+    S_SHF_R_U32_I       (88 + _k), XQ_A(2 * _k), 16, CTRL_ALU(1)
+    S_SHF_R_U32_I       (92 + _k), XQ_A(2 * _k + 1), 16, CTRL_ALU(1)
+    %assign _k (_k + 1)
+    %endrep
+    S_NOP               CTRL_ALU(2)
+    %assign _k 0
+    %rep 4
+    S_LOP3_R            (16 + _k), (16 + _k), (20 + _k), LOP3_OR, CTRL_ALU(1)
+    %assign _k (_k + 1)
+    %endrep
+    S_NOP               CTRL_ALU(2)
+    %assign _k 0
+    %rep 4
+    S_PRMT_R            (20 + _k), R84, (88 + _k), R85, CTRL_ALU(1)
+    S_PRMT_R            (24 + _k), R86, (92 + _k), R87, CTRL_ALU(1)
+    %assign _k (_k + 1)
+    %endrep
+    S_NOP               CTRL_ALU(5)
+    %assign _k 0
+    %rep 4
+    S_LOP3_R            (20 + _k), (20 + _k), (24 + _k), LOP3_OR, CTRL_ALU(1)
+    %assign _k (_k + 1)
+    %endrep
+    S_NOP               CTRL_ALU(2)
+    %assign _k 0
+    %rep 4
+    XQ_MAX              (16 + _k), (16 + _k), (20 + _k)
+    %assign _k (_k + 1)
+    %endrep
+    S_NOP               CTRL_ALU(2)
+    XQ_MAX              R16, R16, R17
+    XQ_MAX              R18, R18, R19
+    S_NOP               CTRL_ALU(6)
+    XQ_MAX              R16, R16, R18
+    S_NOP               CTRL_ALU(6)
+    S_SHF_R_U32_I       R17, R16, 16, CTRL_ALU(6)
+    S_NOP               CTRL_ALU(6)
+    XQ_MAX              R16, R16, R17
+    S_NOP               CTRL_ALU(6)
+    S_SHF_R_U32_I       R17, R16, 8, CTRL_ALU(6)
+    XQ_MAX              R16, R16, R17
+    S_NOP               CTRL_ALU(6)
+    S_LOP3_I            R16, R16, 0x7f, LOP3_AND, CTRL_ALU(6)
+    S_I2F_S32           R16, R16, CTRL_ALU(6)
+    ; s, 1 / s
+    S_FMUL_R            R16, R32, R16, CTRL_ALU(1)             ; max |w|
+    S_MOV_I             R17, 0x42fe0000, CTRL_ALU(1)           ; 127
+    S_MOV_I             R18, 0x3c010204, CTRL_ALU(6)           ; fl(1 / 127)
+    S_FMUL_R            R19, R16, R18, CTRL_ALU(6)
+    S_FFMA_NEGA_R       R20, R19, R17, R16, CTRL_ALU(6)
+    S_FFMA_R            R20, R20, R18, R19, CTRL_ALU(1)
+    S_ISETP_U32_I       CMP_LT, P2, R16, 0x7f800000, CTRL_YLD(13)
+    S_FSEL_R            R19, R20, R16, P2, CTRL_ALU(6)         ; (inf / 127)
+    S_F32_TO_F16_PACK   R20, RZ, R19, CTRL_ALU(6)
+    S_F16_TO_F32_H0     R19, R20, CTRL_ALU(1)                  ; s
+    S_IADD3_I           R20, R20, -1, RZ, CTRL_ALU(5)
+    S_MUFU              4, R21, R19, CTRL_WR(3, 2)
+    S_ISETP_U32_I       CMP_LT, P2, R20, 0x7bff, CTRL_ALU(1)   ; neither 0 nor inf
+    S_MOV_I             R22, XF_ONE, CTRL_ALU(1)
+    S_MOV_R             R30, R17, CTRL_WAIT_YLD(8, 13)
+    S_FFMA_NEGA_R       R20, R19, R21, R22, CTRL_ALU(5)
+    S_FFMA_R            R31, R20, R21, R21, CTRL_ALU(5)
+    S_FSEL_R            R31, R31, RZ, P2, CTRL_ALU(5)
+    XQ_CODES            0, 0x42fe0000, 0x42d00000, 0x42a60000, 0x42820000, 0x42440000, 0x420c0000, 0x41b00000, 0x41200000
+    XQ_CODES            1, 0x3f800000, 0x41500000, 0x41c80000, 0x42180000, 0x42540000, 0x428a0000, 0x42b20000, 0x42e20000
+    S_FMUL_R            R41, R19, _gs, CTRL_ALU(5)
+    ; the products: four weights of word _k and the four 16 on
+    %assign _k 0
+    %rep 4
+    S_PRMT_R            R88, R96, XQ_A(2 * _k), R97, CTRL_ALU(1)
+    S_PRMT_R            R89, R98, XQ_A(2 * _k + 1), R99, CTRL_ALU(1)
+    S_PRMT_I            R92, (_gx + _k), 0x5140, (_gx + 4 + _k), CTRL_ALU(1)
+    S_PRMT_I            R93, (_gx + _k), 0x7362, (_gx + 4 + _k), CTRL_ALU(1)
+    S_SHF_R_U32_I       R90, XQ_A(2 * _k), 16, CTRL_ALU(1)
+    S_SHF_R_U32_I       R91, XQ_A(2 * _k + 1), 16, CTRL_ALU(6)
+    S_PRMT_R            R90, R96, R90, R97, CTRL_ALU(1)
+    S_PRMT_R            R91, R98, R91, R99, CTRL_ALU(1)
+    %if _k == 0
+    S_IDP4A_S8          R16, R88, R92, RZ, CTRL_ALU(1)
+    S_IDP4A_S8          R17, R89, R92, RZ, CTRL_ALU(4)
+    S_IDP4A_S8          R18, R90, R93, RZ, CTRL_ALU(1)
+    S_IDP4A_S8          R19, R91, R93, RZ, CTRL_ALU(1)
+    %else
+    S_IDP4A_S8          R16, R88, R92, R16, CTRL_ALU(1)
+    S_IDP4A_S8          R17, R89, R92, R17, CTRL_ALU(4)
+    S_IDP4A_S8          R18, R90, R93, R18, CTRL_ALU(1)
+    S_IDP4A_S8          R19, R91, R93, R19, CTRL_ALU(1)
+    %endif
+    %assign _k (_k + 1)
+    %endrep
+    S_NOP               CTRL_ALU(5)
+    S_IADD3_R           R16, R16, R18, RZ, CTRL_ALU(1)
+    S_IADD3_R           R17, R17, R19, RZ, CTRL_ALU(6)
+    S_ISUB_R            R18, R17, R16, CTRL_ALU(1)
+    S_ISUB_R            R19, R16, R17, CTRL_ALU(6)
+    S_SEL_R             R40, R19, R18, P1, CTRL_ALU(6)
+%endmacro
+
 ; XGR_SUM fm, set: R40 = float(T_b), R41 = S_b of the lane's block (Q4_K: R36 = M_b,
 ; R84 = xsum_b), once the set is there; temps R16 .. R23, R28 .. R33 (MXFP4: R24 too)
 %macro XGR_SUM 2
@@ -153,6 +349,8 @@
     %endrep
     S_FMUL_R            R41, R41, (_gs + 1), CTRL_ALU(1)
     S_IADD3_R           R40, R17, R16, RZ, CTRL_ALU(6)
+    %elif %1 == 5
+    XGR_IQ4
     %else
     %if %1 == 1
     XGO_NIB4            16, (_gw + 0), (_gw + 2), 24
@@ -313,11 +511,11 @@
     S_LDS               R44, R31, 0, CTRL_WR(3, 2)
     S_NOP               CTRL_WAIT(8, 1)
 %%fold:
-    %elif %1 == 4
+    %elif %1 >= 4
     S_MOV_I             R44, 0, CTRL_WAIT(16, 1)
     %endif
     ; lane 28: fl(F0 + F1), lane 30: fl(F2 + F3)
-    %assign _d (1 + %1 / 4)              ; (Q6_K: chain 1 is lane 30's, 2 lane 29's)
+    %assign _d (1 + (%1 == 4))              ; (Q6_K: chain 1 is lane 30's, 2 lane 29's)
     %rep 2
     S_SHFL_BFLY         R42, R43, _d, CTRL_WR(3, 2)
     %if %1 == 2 || %1 == 3
@@ -425,6 +623,16 @@ align 256
     S_MOV_I             R34, 4, CTRL_ALU(1)
     S_MOV_I             R31, 16, CTRL_ALU(6)
     S_SEL_R             R34, R34, R31, P1, CTRL_ALU(1)
+    %elif %2 == 5
+    S_LOP3_I            R31, R3, 7, LOP3_AND, CTRL_ALU(1)
+    S_MOV_I             R84, 0x4153687f, CTRL_ALU(1)           ; |k| of 0 .. 3, 4 .. 7, 8 .. 11, 12 .. 15
+    S_MOV_I             R85, 0x0a162331, CTRL_ALU(1)
+    S_MOV_I             R86, 0x26190d01, CTRL_ALU(1)
+    S_MOV_I             R87, 0x71594535, CTRL_ALU(2)
+    S_IMAD_I            R2, R31, -4, RZ, CTRL_ALU(1)
+    S_IMAD_I            R36, R31, -2, RZ, CTRL_ALU(6)
+    S_IADD3_I           R2, R2, 28, RZ, CTRL_ALU(1)
+    S_IADD3_I           R36, R36, 14, RZ, CTRL_ALU(1)
     %elif %2
     S_IMAD_I            R30, R30, -16, RZ, CTRL_ALU(6)
     S_IADD3_I           R30, R30, 16, RZ, CTRL_ALU(6)
@@ -483,3 +691,4 @@ XGVR k_x_gr_q80s, 0, 3
 XGVR k_x_gr_q4k, 2, 2
 XGVR k_x_gr_q4kg, 3, 2
 XGVR k_x_gr_q6k, 4, 2
+XGVR k_x_gr_iq4xs, 5, 2

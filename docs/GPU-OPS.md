@@ -2531,6 +2531,12 @@ rows, the file's Q4_K rows and MXFP4 rows (`k_x_gr_q80`, `_q4k`, `_q6k`, `_q4kg`
 It asks for 1,024 weights of a row at once, a 32-block a lane, with the next 1,024 on
 the way, and the four chains of the contract go through the lanes, eight steps a chunk.
 
+`k_x_gr_iq4xs` reads a file's IQ4_XS rows with the bytes of the Q8_0 rows that the
+contract makes of them, without making them: a block of 32 has at most 16 different
+weights, so the lane works out the new scale and 16 codes and picks each weight's code
+by its four bits.  Qwen4's experts take it for a few tokens; for a chunk the rows are
+still made first.
+
 The kernels before them give a row eight lanes, or a warp 128 weights at a time, so
 the memory sees many short pieces of many rows.  An L4 (300 GB/s, December 24, 2026)
 read weights at these rates while a model wrote:

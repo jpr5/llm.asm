@@ -40,3 +40,26 @@
 %endif
 %endmacro
 %define LQ8 LAY_Q8ROWS
+; ROWF, XROWF, EROWF, BROWF: ROW, XROW, EROW, BROW of a kernel that does more than the op
+; asks of every row (argument 20: the PM_* feature bits, ops.inc)
+%macro FROW_ 20
+%ifndef SM86ONLY_%[%11]
+    dd %1, %2, %6, %7, %20, %8
+    dq %11
+    dd %12, %13, %14, %15
+    dq %16, %17, %9
+    dd %10, %3, %4, %5, %18, %19
+%endif
+%endmacro
+%macro ROWF 20
+    FROW_ %{1:19}, (PM_FAST | %20)
+%endmacro
+%macro XROWF 20
+    FROW_ %{1:19}, (PM_XTEST | %20)
+%endmacro
+%macro EROWF 20
+    FROW_ %{1:19}, (PM_CERT | %20)
+%endmacro
+%macro BROWF 20
+    FROW_ %{1:19}, (PM_BOTH | %20)
+%endmacro

@@ -924,8 +924,7 @@ engine_info:
     mov [rdi+EI_VOCAB],rax
     mov eax,[rcx+FI_KIND]
     mov [rdi+EI_TMPL],rax
-    lea r8,[rel think_kinds]            ; what a think switch can do with the template
-    movzx eax,byte [r8+rax]
+    mov eax,[rcx+FI_THINK]
     mov [rdi+EI_THINK],rax
     mov eax,[rcx+FI_EOS2]               ; <|endoftext|>, which the embeddings pool
     mov [rdi+EI_EOS],rax
@@ -936,10 +935,6 @@ engine_info:
     cmovne rax,rcx
     mov [rdi+EI_EXACT],rax
     ret
-
-; EI_THINK by the chat template's kind (server/archtmpl.go thinking, shared/chat.inc
-; chat_thinks): 1 on, 2 off, 4 on without the switch, 8 it has levels of effort
-think_kinds: db 3, 2, 2, 5, 5, 2, 2, 2, 2, 2, 2, 2, 2, 11, 2, 2, 7, 7, 3
 
 engine_slots:
     mov eax,1

@@ -25,7 +25,14 @@
 %define ES_BUF          40              ; BUF_SIZE bytes
 %define ES_SIZE         48
 
+extern g_cfg, k_streq
 extern plat_alloc, plat_parallel_for, plat_ncpus, plat_clock_ns, kputs, kputu
+
+%ifdef BM_NITRO
+extern efi_slurp, g_fw, g_fw_len
+section .rodata
+s_fw:           db "GSP.DAT", 0
+%endif
 
 section .text
 global engine_load, engine_init, engine_info, engine_generate
@@ -34,6 +41,17 @@ global engine_slots, engine_start, engine_cancel, engine_step
 ; engine_load(rdi = plat_env) -> LOAD_WHOLE: no model here; a payload file,
 ; if there is one, arrives whole in ENV_PAYLOAD as before.
 engine_load:
+%ifdef BM_NITRO                         ; a test's stand-in for a GPU's firmware
+    sub     rsp, 8
+    lea     rdi, [rel s_fw]
+    call    efi_slurp
+    add     rsp, 8
+    test    rax, rax
+    jle     .r
+    mov     [rel g_fw], rax
+    mov     [rel g_fw_len], rdx
+.r:
+%endif
     mov     eax, LOAD_WHOLE
     ret
 
@@ -117,7 +135,16 @@ engine_info:
     mov     [rbx + EI_THREADS], rax
     mov     rax, [rel g_nslots]
     mov     [rbx + EI_SLOTS], rax
-    pop     rbx
+    mov     rdi, [rel g_cfg + CFG_ENGINE] ; engine=--exact: it gives receipts, as the real one
+    test    rdi, rdi                    ; (of token ids that it makes up)
+    jz      .r
+    lea     rsi, [rel s_exact]
+    call    k_streq
+    test    rax, rax
+    jz      .r
+    lea     rax, [rel s_f32]
+    mov     [rbx + EI_EXACT], rax
+.r: pop     rbx
     ret
 
 ; engine_slots() -> rax = requests at once (slots=, default 4)
@@ -313,6 +340,8 @@ upper_fn:
 .e: ret
 
 section .rodata
+s_exact:        db "--exact", 0
+s_f32:          db "f32", 0
 s_name: db "echo", 0
 
 section .bss

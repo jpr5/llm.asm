@@ -468,6 +468,7 @@ reset
 bp ATTEST=1
 check "build-push ATTEST=1: built" rc_is 0
 check "build-push ATTEST=1: passed to make" calls_have "ATTEST=1"
+check "build-push ATTEST=1: a tag of its own" grep -q "^label org.opencontainers.image.ref.name=server-.*-attest$" "$STUB/labels"
 check "build-push ATTEST=1: label build.attest=1" grep -qx "label io.github.jpr5.tie.build.attest=1" "$STUB/labels"
 check "build-push ATTEST=1: the notice names go-tpm" grep -q "go-tpm" "$WORK/licenses-server/NOTICE.TXT"
 check "build-push ATTEST=1: the notice has NVIDIA's terms" grep -q "from a description of NVIDIA.s open kernel" "$WORK/licenses-server/NOTICE.TXT"
@@ -561,6 +562,7 @@ if command -v mkfs.fat >/dev/null && command -v mcopy >/dev/null && command -v s
 	check "publish-aws: unblocked the blocked region only" [ "$(count disable-image-block-public-access)" = 1 ]
 	check "publish-aws: unblocked us-east-1" calls_have "disable-image-block-public-access --region us-east-1"
 	check "publish-aws: waited until unblocked before the upload" sh -c "grep -n . '$STUB/calls' | awk '/disable-image-block/{d=\$0} /s3 cp/{s=\$0} END{exit !(d && s && (d+0) < (s+0))}'"
+	check "publish-aws: no TPM for the CPU image" sh -c "! grep -q 'register-image.*--tpm-support' '$STUB/calls'"
 	check "publish-aws: registered arm64 UEFI ENA" calls_re "register-image .*--architecture arm64 --boot-mode uefi --ena-support"
 	check "publish-aws: IMDSv2 only" calls_have "--imds-support v2.0"
 	check "publish-aws: description has the sha256" calls_have "raw image sha256 $ISHA"
@@ -928,6 +930,7 @@ CFG
 	check "publish-aws GPU: registered" rc_is 0
 	check "publish-aws GPU: AMI named ROW-vVERSION-amd64-FAMILY" calls_have "--name tie-$GR-v0.5.0-amd64-nvidia-ga10x "
 	check "publish-aws GPU: x86_64 UEFI ENA" calls_re "register-image .*--architecture x86_64 --boot-mode uefi --ena-support"
+	check "publish-aws GPU: with a TPM" calls_re "register-image .*--tpm-support v2.0"
 	check "publish-aws GPU: description names the GPU, NVIDIA's licence and the sha256" calls_re "NVIDIA A10G (g5), with NVIDIA's GSP firmware under NVIDIA's licence, raw image sha256 [0-9a-f]\{64\}"
 	check "publish-aws GPU: uploads the GPU image" calls_have "s3 cp $GI "
 	check "publish-aws GPU: left private" calls_lack "Group=all"

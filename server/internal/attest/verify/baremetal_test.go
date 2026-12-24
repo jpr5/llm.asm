@@ -3,7 +3,7 @@ package verify
 // Evidence recorded from the bare-metal image on real Azure confidential VMs
 // (Standard_DC2as_v5, AMD SEV-SNP, westus; make baremetal-image-x86-cvm
 // BMX_ENGINE=asmllm with Qwen3-0.6B Q8_0 and qwen3-0.6b-BUILD.JSON as
-// \LICENSES\BUILD.JSON), fetched with tie-attest verify --fetch-certs --save
+// \LICENSES\BUILD.JSON), fetched with tie verify --fetch-certs --save
 // (the VCEK from AMD's KDS is in the files). azure-bm: the clean image;
 // azure-bm-tmodel: one bit of the model flipped; azure-bm-tefi: one byte of
 // BOOTX64.EFI's banner changed. qemu-bm: the echo CVM image under QEMU with

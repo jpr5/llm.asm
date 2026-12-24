@@ -333,10 +333,10 @@ func TestThinkTemplate(t *testing.T) {
 func TestThinkSwitch(t *testing.T) {
 	const on, off = `,"think":true`, `,"think":false`
 	kwOn, kwOff := `,"chat_template_kwargs":{"enable_thinking":true}`, `,"chat_template_kwargs":{"enable_thinking":false}`
-	const none = `,"reasoning_effort":"none"`
+	const none, low, qwen38 = `,"reasoning_effort":"none"`, `,"reasoning_effort":"low"`, 1000
 	const js = `,"response_format":{"type":"json_object"}`
 	for _, c := range []struct {
-		kind  uint32 // 0: Qwen3
+		kind  uint32 // 0: Qwen3, 1000: Qwen3.8
 		body  string
 		think bool
 		param string // of the refusal
@@ -349,13 +349,20 @@ func TestThinkSwitch(t *testing.T) {
 		{tplLlama31, "", false, ""}, {tplLlama31, off, false, ""}, {tplLlama31, on, false, "think"}, {tplGemma4, kwOn, false, "chat_template_kwargs"},
 		{tplR1Think, "", true, ""}, {tplR1Think, on, true, ""}, {tplR1Think, js, true, ""}, {tplR1, off, false, "think"},
 		{tplChatMLBos, `,"reasoning_effort":"low"`, false, "reasoning_effort"}, {0, `,"reasoning_effort":"low"`, false, "reasoning_effort"},
+		{qwen38, "", false, ""}, {qwen38, on, true, ""}, {qwen38, kwOff, false, ""}, {qwen38, none, false, ""}, {qwen38, off + none, false, ""},
+		{qwen38, on + none, false, "reasoning_effort"}, {qwen38, off + low, false, "reasoning_effort"}, {qwen38, low, true, ""},
+		{qwen38, on + low, true, ""}, {qwen38, kwOn + `,"reasoning_effort":"medium"`, true, ""}, {qwen38, on + `,"reasoning_effort":"high"`, true, ""},
+		{qwen38, on + `,"reasoning_effort":"xhigh"`, true, ""}, {qwen38, on + `,"reasoning_effort":"off"`, false, "reasoning_effort"},
+		{qwen38, `,"reasoning_effort":""`, false, "reasoning_effort"}, {qwen38, js, false, ""}, {qwen38, low + js, false, "response_format"},
 		{tplGptOss, `,"reasoning_effort":"low"`, false, ""}, {tplGptOss, none, false, "reasoning_effort"},
 		{tplLlama31, `,"reasoning_effort":"medium"`, false, "reasoning_effort"}, {tplLlama31, none, false, ""},
 		{tplChatMLBos, none, false, ""}, {tplChatMLTh, off + none, false, ""}, {tplChatMLTh, kwOn + none, false, "reasoning_effort"},
 		{0, none, false, ""}, {tplR1Think, none, false, "reasoning_effort"}, {tplQwen4, none, false, ""},
 	} {
 		var info ReadyInfo
-		if c.kind == tplQwen4 { // (readyArch has no frame of it)
+		if c.kind == qwen38 {
+			info.Tmpl = &TemplateIDs{ImStart: 1, ImEnd: 2, ThinkStart: 3, ThinkEnd: 4, User: 5, Assistant: 6, NL: 7, NL2: 8, ThinkNL: true, KeepThink: true, SysEffort: true}
+		} else if c.kind == tplQwen4 { // (readyArch has no frame of it)
 			info = archInfo(tplChatMLTh)
 			info.Arch.Kind = tplQwen4
 		} else if c.kind != 0 {
@@ -365,12 +372,29 @@ func TestThinkSwitch(t *testing.T) {
 		if err := json.Unmarshal([]byte(`{"messages":[{"role":"user","content":"a"}]`+c.body+`}`), &req); err != nil {
 			t.Fatal(err)
 		}
-		s := &Server{eng: &fakeEngine{arch: info.Arch}, cfg: Config{DefaultMaxTokens: 16, DefaultTopP: 1, MaxMessages: 8}}
+		s := &Server{eng: &fakeEngine{arch: info.Arch, tmpl: info.Tmpl}, cfg: Config{DefaultMaxTokens: 16, DefaultTopP: 1, MaxMessages: 8}}
 		p, e := s.parseChat(&req)
 		if (e != nil) != (c.param != "") || (e != nil && e.param != c.param) {
 			t.Errorf("kind %d %s: error %+v, want one about %q", c.kind, c.body, e, c.param)
 		} else if e == nil && p.gen.Think != c.think {
 			t.Errorf("kind %d %s: thinking %v", c.kind, c.body, p.gen.Think)
+		} else if e == nil && c.kind == qwen38 {
+			// the system turn names the effort asked for, xhigh without one, and none with thinking off
+			effort, says := "", ""
+			if c.think {
+				effort, says = "xhigh", effortXhigh
+				if req.ReasoningEffort != nil {
+					effort = *req.ReasoningEffort
+					says = effortText[effort]
+				}
+			}
+			var text strings.Builder
+			for _, s := range p.gen.Segments {
+				text.Write(s.Text)
+			}
+			if p.effort != effort || strings.Contains(text.String(), "Reasoning effort") != (says != "") || !strings.Contains(text.String(), says) {
+				t.Errorf("Qwen3.8 %s: effort %q, want %q; prompt %q", c.body, p.effort, effort, text.String())
+			}
 		}
 	}
 }

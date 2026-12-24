@@ -33,10 +33,10 @@ func TestReplayComparesTheAnswer(t *testing.T) {
 	dir := t.TempDir()
 	req := filepath.Join(dir, "request.json")
 	os.WriteFile(req, []byte(request), 0o644)
-	replay := func(a string) (int, string) {
+	replay := func(a string, more ...string) (int, string) {
 		f := filepath.Join(dir, "answer.json")
 		os.WriteFile(f, []byte(a), 0o644)
-		return runWith(t, python, "../../../scripts/tie", "replay", f, req, "--url", ts.URL)
+		return runWith(t, python, append([]string{"../../../scripts/tie", "replay", f, req, "--url", ts.URL}, more...)...)
 	}
 	for _, c := range []struct {
 		what, old, new string
@@ -64,8 +64,33 @@ func TestReplayComparesTheAnswer(t *testing.T) {
 			t.Errorf("%s: exit %d, want %d and %q:\n%s", c.what, code, c.code, c.want, out)
 		}
 	}
-	if code, out := replay(receipt); code != 0 || strings.Contains(out, "same text") || strings.Contains(out, "note:") {
+	if code, out := replay(receipt); code != 0 || strings.Contains(out, "same text") || strings.Count(out, "note:") != 1 || !strings.Contains(out, "is the server's word") {
 		t.Errorf("the receipt alone: exit %d\n%s", code, out)
+	}
+	// the files at hand, and not only the server's word for them
+	model := filepath.Join(dir, "model.gguf")
+	os.WriteFile(model, []byte("weights"), 0o644)
+	m := sha256.Sum256([]byte("weights"))
+	mine := strings.Replace(answer, `"name":"m","sha256":"`+z, `"name":"m","sha256":"`+hex.EncodeToString(m[:]), 1)
+	table := strings.Replace(mine, `"},"engine"`, `","ple_sha256":"`+hex.EncodeToString(m[:])+`"},"engine"`, 1)
+	for _, c := range []struct {
+		what, answer string
+		files        []string
+		code         int
+		want         string
+	}{
+		{"my model", mine, []string{"--model", model}, 0, "and the same text\n"},
+		{"not my model", answer, []string{"--model", model}, 1, "NO MATCH: model.sha256: the receipt has " + z},
+		{"no such file", mine, []string{"--model", model + "x"}, 2, "not found"},
+		{"a table the receipt does not name", mine, []string{"--model", model, "--ple", model}, 1, "NO MATCH: model.ple_sha256: the receipt has none"},
+		{"my model and table", table, []string{"--model", model, "--ple", model}, 0, "and the same text\n"},
+		{"my model, not the table", table, []string{"--model", model}, 0, "this PLE table is the server's word"},
+		{"not my table", table, []string{"--ple", req}, 1, "NO MATCH: model.ple_sha256"},
+	} {
+		served = c.answer
+		if code, out := replay(c.answer, c.files...); code != c.code || !strings.Contains(out, c.want) {
+			t.Errorf("%s: exit %d, want %d and %q:\n%s", c.what, code, c.code, c.want, out)
+		}
 	}
 	// a server that cut the answer short of what was asked, and says so in the receipt
 	short := strings.Replace(answer, `"max_tokens":40`, `"max_tokens":2`, 1)

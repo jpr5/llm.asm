@@ -1,6 +1,6 @@
 [
  {"family": "qwen3", "title": "Qwen3", "cpu": "yes", "nvidia": "yes", "amd": "yes (V710)", "metal": "yes"},
- {"family": "qwen35", "title": "Qwen3.5", "cpu": "yes", "nvidia": "yes", "amd": "no", "metal": "yes"},
+ {"family": "qwen35", "title": "Qwen3.5", "cpu": "yes", "nvidia": "yes (not 27B)", "amd": "no", "metal": "yes"},
  {"family": "qwen3-embedding", "title": "Qwen3-Embedding", "cpu": "yes", "nvidia": "yes", "amd": "no", "metal": "no"},
  {"family": "qwen3-reranker", "title": "Qwen3-Reranker", "cpu": "yes", "nvidia": "yes", "amd": "no", "metal": "no"},
  {"family": "llama", "title": "Llama 3.x", "cpu": "yes", "nvidia": "yes", "amd": "no", "metal": "no"},

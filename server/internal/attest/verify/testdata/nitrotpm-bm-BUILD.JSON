@@ -1,0 +1,83 @@
+{
+ "build": {
+  "command": "scripts/tie build m/Qwen3-0.6B-Q4_K_M.gguf --name qwen3-0.6b-q4_k_m --base Qwen/Qwen3-0.6B --license m/LICENSE --sha256 ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a --platforms  --skip-reference --gpu nvidia-ad10x,nvidia-ga10x --out out",
+  "gpu": [
+   "nvidia-ad10x",
+   "nvidia-ga10x"
+  ],
+  "llama_cpp": "",
+  "platforms": [],
+  "raw": []
+ },
+ "check": {
+  "added_token_list": [],
+  "added_tokens": 26,
+  "architecture": "qwen3",
+  "dim": 1024,
+  "head_dim": 128,
+  "heads": 16,
+  "hidden": 3072,
+  "keys": 32,
+  "kv_heads": 8,
+  "layers": 28,
+  "padding_tokens": 267,
+  "quant": "q4_k_m",
+  "template": {
+   "action": "kept",
+   "bytes": 4905,
+   "fnv1a64": "b54ff7c6019392bd",
+   "kind": 0,
+   "known_as": "qwen3_chat_template_unsloth_b.jinja",
+   "sha256": "5da44855ab7e0641774d5ed0ff0b4f89671d01df7d316e54d06557a962211cb4"
+  },
+  "tensor_types": {
+   "F32": 113,
+   "Q4_K": 168,
+   "Q6_K": 29
+  },
+  "tensors": 310,
+  "vocab": 151936
+ },
+ "engine": {
+  "revision": "31c0c0bbd952db14b5ebee230fa69e2665693649",
+  "source": "https://github.com/jpr5/llm.asm",
+  "version": "0.8.6-100-g31c0c0bb"
+ },
+ "form": "gpu-nvidia-ad10x",
+ "gpu": {
+  "efi_sha256": "5958aee0fcf003a708932bb1057108f21d5dd6314880f52e693a96253b1c9654",
+  "family": "nvidia-ad10x",
+  "firmware": {
+   "bytes": 84277400,
+   "file": "GSP.DAT",
+   "sha256": "00da3fd9b41db8afd661c9dcec2a32a31d3c14b93e6d7112d4fb3f46876525ce",
+   "source": "firmware/gsp_ga10x.bin",
+   "version": "610.43.02"
+  },
+  "model_engine": "TIE's op runtime (gpu/bm/runtime/ops/families/qwen3.asm, qwen3e.asm)",
+  "platform": "TIE x86 bare metal (x86/baremetal/platform)"
+ },
+ "input": {
+  "file": "Qwen3-0.6B-Q4_K_M.gguf",
+  "sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a"
+ },
+ "model": {
+  "arch": "qwen3",
+  "bytes": 396705472,
+  "extra_upstream": "",
+  "file": "qwen3-0.6b-q4_k_m.gguf",
+  "format": "gguf",
+  "kind": "user",
+  "quant": "q4_k_m",
+  "sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
+  "upstream": "Qwen/Qwen3-0.6B",
+  "upstream_revision": ""
+ },
+ "name": "qwen3-0.6b-q4_k_m",
+ "reference": {
+  "skipped": "--skip-reference"
+ },
+ "row": "qwen3-0.6b-q4_k_m",
+ "schema": "tie-build/v1",
+ "verify": "scripts/tie verify (docs/build-your-own.md): the model sha256 must match, and in exact mode (TIE_EXACT=1 for a server) every chip and thread count must give the reference's bytes"
+}

@@ -2,7 +2,7 @@
 
 A static Go binary (standard library only; built with `-tags attest` it
 adds go-tpm for attestation, docs/ATTESTATION.md; the verifier
-`cmd/tie-attest` is a separate binary) that runs `asm-llm --worker` as a
+`cmd/tie` is a separate binary) that runs `asm-llm --worker` as a
 supervised child process and serves an OpenAI-compatible API. Either engine
 works: the AArch64 port or the original x86-64 build; both speak the same
 worker protocol, specified in [aarch64/DESIGN.md](../aarch64/DESIGN.md),
@@ -116,9 +116,12 @@ DeepSeek-R1 distills. Turning it off for a model that never thinks is fine.
 
 `"reasoning_effort": "none"` means thinking off, by the same rule. gpt-oss takes
 `low`, `medium` and `high` (it always reasons, so not `none`), Qwen4 `low`,
-`high`, `xhigh` and `off`. The other models have no levels and answer any
-other value with a 400; use `think` there. `none` together with a switch
-that turns thinking on is a 400 too.
+`high`, `xhigh` and `off`. Qwen3.8 takes `low`, `medium`, `high` and `xhigh`,
+its template's default; a level turns thinking on there, and `high` is another
+name for `xhigh`. The other models have no levels and answer any other value
+with a 400; use `think` there. `none` together with a switch that turns
+thinking on is a 400 too, and so is a level for Qwen3.8 with one that turns it
+off. The no-OS images take `none` alone; Qwen3.8 thinks at `xhigh` there.
 
 ### Prompt construction
 

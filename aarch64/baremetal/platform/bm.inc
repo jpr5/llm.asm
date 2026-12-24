@@ -192,7 +192,8 @@
 .equ    EI_EXACT,       64              // -> the KV cache's number format ("f32") when the engine runs in
                                         // exact mode and reports a prompt's ids (receipts); else 0
 .equ    EI_TMPL,        72              // the chat template: 0 Qwen3's (a reranker's prompt needs it), else another
-.equ    EI_THINK,       80              // what a think switch can do: 1 on, 2 off, 4 on without it (chat.inc CTH_*); 8: levels of effort
+.equ    EI_THINK,       80              // what a think switch can do: 1 on, 2 off, 4 on without it (chat.inc CTH_*); 8: levels of effort, which
+                                        // the image does not offer, 16: and it always reasons
 .equ    EI_SIZE,        88
 // struct gen_req, argument of engine_generate and engine_start
 .equ    GR_NMSG,        0
@@ -240,7 +241,8 @@
 .equ    RC_INPUT,       24              // sha256 of the request body
 .equ    RC_PROMPT,      56              // hash states: the prompt's and the output's ids
 .equ    RC_OUTPUT,      RC_PROMPT + SHA_SIZE
-.equ    RC_SIZE,        RC_OUTPUT + SHA_SIZE
+.equ    RC_TEXT,        RC_OUTPUT + SHA_SIZE    // and the answer's text
+.equ    RC_SIZE,        RC_TEXT + SHA_SIZE
 .equ    VF_ON,          3               // g_vf_state: checking; after vf_end: verified (verify.s)
 .equ    MSG_ROLE,       0               // ROLE_*
 .equ    MSG_TEXT,       8

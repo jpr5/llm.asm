@@ -23,6 +23,8 @@
 #                     on the NVMe-only v6 and v7 sizes; "none" for no features)
 #   RAW_ARCH          arm64 (default) or amd64: which of the row's raw images;
 #                     the image definition is <project>-<row>-<arch> (Arm64 or x64)
+#   ATTEST=1          amd64: the raw image for confidential VMs; the definition's name
+#                     ends in -attest, and IMAGE_FEATURES says so to Azure
 #   IMG               the image file (default: what raw-image.sh built)
 #
 # It reuses the test rig's pieces (scripts/baremetal/azure/): vhd.py makes
@@ -53,6 +55,7 @@ need_var SUBSCRIPTION "the Azure subscription id"
 : "${REPLICAS:=1}"
 : "${PUBLIC_PREFIX:=$(safe "$PROJECT")}"
 : "${PUBLISHER_URI:=$SOURCE_URL}"
+[ "${ATTEST:-0}" = 0 ] || : "${IMAGE_FEATURES:=SecurityType=ConfidentialVMSupported}"
 : "${IMAGE_FEATURES:=DiskControllerTypes=SCSI,NVMe}"
 [ "$IMAGE_FEATURES" != none ] || IMAGE_FEATURES=""
 : "${CREATE_GALLERY:=}"
@@ -65,7 +68,7 @@ if [ "$VISIBILITY" = public ] && [ -n "$CREATE_GALLERY" ]; then
 fi
 need_tool az "the Azure CLI"
 need_tool python3
-DEF="$PROJECT-$ROW-$RAW_ARCH"
+DEF="$PROJECT-$ROW-$RAW_ARCH$GPU_SUFFIX"
 case $DEF in [A-Za-z0-9]*[A-Za-z0-9]) ;; *) die "image definition $DEF must start and end with a letter or digit" ;; esac
 case $DEF in *[!A-Za-z0-9._-]*) die "image definition $DEF: letters, digits, . _ - only" ;; esac
 [ "${#DEF}" -le 80 ] || die "image definition $DEF is longer than 80 characters"
@@ -117,7 +120,7 @@ else
 	say "  - gallery $GALLERY exists (sharing: ${SHARED:-private})"
 fi
 if [ -z "$HAVE_DEF" ]; then
-	say "  - image definition $DEF (publisher $OWNER, offer $PROJECT, sku $ROW-$RAW_ARCH; Linux, V2, $AZ_ARCH, Specialized${IMAGE_FEATURES:+, $IMAGE_FEATURES})"
+	say "  - image definition $DEF (publisher $OWNER, offer $PROJECT, sku $ROW-$RAW_ARCH$GPU_SUFFIX; Linux, V2, $AZ_ARCH, Specialized${IMAGE_FEATURES:+, $IMAGE_FEATURES})"
 else
 	say "  - image definition $DEF exists"
 fi
@@ -161,7 +164,7 @@ if [ -z "$HAVE_GALLERY" ]; then
 fi
 if [ -z "$HAVE_DEF" ]; then
 	set -- sig image-definition create -g "$RG" --gallery-name "$GALLERY" --gallery-image-definition "$DEF" -l "$LOCATION" \
-		--publisher "$OWNER" --offer "$PROJECT" --sku "$ROW-$RAW_ARCH" --os-type Linux --os-state Specialized \
+		--publisher "$OWNER" --offer "$PROJECT" --sku "$ROW-$RAW_ARCH$GPU_SUFFIX" --os-type Linux --os-state Specialized \
 		--hyper-v-generation V2 --architecture "$AZ_ARCH" \
 		--description "$PROJECT, $R_MODEL $R_QUANT, no operating system" -o none
 	[ -n "$IMAGE_FEATURES" ] && set -- "$@" --features "$IMAGE_FEATURES"

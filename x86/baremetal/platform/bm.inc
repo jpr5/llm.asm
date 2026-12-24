@@ -11,6 +11,14 @@
 bits 64
 default rel
 
+; An image that attests: the confidential VM image (attest.asm), or with NitroTPM on
+; AWS (nitro.asm)
+%ifdef BM_CVM
+%define BM_ATTEST
+%elifdef BM_NITRO
+%define BM_ATTEST
+%endif
+
 ; KPUTS "text": print a literal on the console (after ExitBootServices).
 ; Clobbers what kputs clobbers (caller-saved registers).
 %macro  KPUTS 1+
@@ -216,7 +224,8 @@ extern io_out8, io_out16, io_out32, io_in8, io_in16, io_in32
 %define EI_EXACT        64              ; -> the KV cache's number format ("f32") when the engine runs in
                                         ; exact mode and reports a prompt's ids (receipts); else 0
 %define EI_TMPL         72              ; the chat template: 0 Qwen3's (a reranker's prompt needs it), else another
-%define EI_THINK        80              ; what a think switch can do: 1 on, 2 off, 4 on without it (chat.inc CTH_*); 8: levels of effort
+%define EI_THINK        80              ; what a think switch can do: 1 on, 2 off, 4 on without it (chat.inc CTH_*); 8: levels of effort, which
+                                        ; the image does not offer, 16: and it always reasons
 %define EI_SIZE         88
 %define GR_NMSG         0
 %define GR_MSGS         8
@@ -281,7 +290,8 @@ extern io_out8, io_out16, io_out32, io_in8, io_in16, io_in32
 %define RC_INPUT        24              ; sha256 of the request body
 %define RC_PROMPT       56              ; hash states: the prompt's and the output's ids
 %define RC_OUTPUT       (RC_PROMPT + SHA_SIZE)
-%define RC_SIZE         (RC_OUTPUT + SHA_SIZE)
+%define RC_TEXT         (RC_OUTPUT + SHA_SIZE) ; and the answer's text
+%define RC_SIZE         (RC_TEXT + SHA_SIZE)
 %define VF_ON           3               ; g_vf_state: checking; after vf_end: verified (verify.asm)
 
 ; --- local APIC (smp.asm) ---

@@ -22,7 +22,7 @@ HDR = ['version', 'family', 'tokenizer', 'layout',
 OPS = {1: 'embed', 2: 'norm', 3: 'matmul', 4: 'rope_kv', 5: 'attention', 6: 'swiglu',
        7: 'argmax', 8: 'last_row', 10: 'conv_l2', 11: 'delta', 12: 'gated_norm', 13: 'ffn_glu',
        14: 'moe_route', 15: 'moe_glu', 16: 'gate_add', 20: 'hc_pre', 21: 'hc_act', 22: 'hc_mix',
-       23: 'hc_add', 24: 'ple_rows', 25: 'ple_mix', 17: 'scale', 26: 'qsa_index'}
+       23: 'hc_add', 24: 'ple_rows', 25: 'ple_mix', 17: 'scale', 26: 'qsa_index', 28: 'add_bias'}
 # field kinds: 1 u32, 2 f32, 3 W0, 4 W1, 5 W2, 6 tensor, 7 activation, 8 state, 9 RoPE
 COMMON = {8: ('w', 3), 272: ('w1', 4), 288: ('w2', 5), 20: ('m', 1), 24: ('k', 1),
           28: ('add', 1), 44: ('ldy', 1), 32: ('in', 7), 36: ('in2', 7), 40: ('out', 7),
@@ -31,13 +31,15 @@ ATT = {48: ('qnorm', 6), 56: ('knorm', 6), 64: ('kcache', 8), 72: ('vcache', 8),
        80: ('cos', 9), 88: ('sin', 9), 96: ('nh', 1), 100: ('nkv', 1), 104: ('hdim', 1),
        108: ('kvstride', 1), 112: ('scale', 2), 116: ('eps', 2), 120: ('flags', 1),
        124: ('rot', 1), 152: ('maxseq', 1), 128: ('bq', 6), 136: ('bk', 6), 144: ('bv', 6),
-       156: ('kpool', 1)}
+       156: ('kpool', 1), 160: ('window', 1), 168: ('sink', 6)}
 HC = {48: ('hc', 1), 52: ('eps', 2), 56: ('flags', 1)}
 DELTA = {48: ('state', 8), 56: ('nqk', 1), 60: ('nv', 1), 64: ('dk', 1), 68: ('dv', 1)}
 PER_OP = {'norm': {48: ('weight', 6), 56: ('eps', 2), 60: ('flags', 1)},
           'rope_kv': ATT, 'attention': ATT, 'conv_l2': {**DELTA, 72: ('eps', 2), 76: ('ldx', 1)},
           'delta': DELTA, 'gated_norm': {56: ('eps', 2), 60: ('hdim', 1), 64: ('flags', 1), 68: ('ldz', 1)},
-          'moe_route': {48: ('used', 1), 52: ('flags', 1)}, 'moe_glu': {48: ('used', 1), 56: ('nexp', 1)},
+          'moe_route': {48: ('used', 1), 52: ('flags', 1), 64: ('bias', 6), 92: ('scale', 2)},
+          'moe_glu': {48: ('used', 1), 52: ('flags', 1), 56: ('nexp', 1), 64: ('bg', 6), 72: ('bu', 6), 80: ('bd', 6),
+                      88: ('act', 1), 96: ('ds', 6), 104: ('sum', 1)},
           'hc_pre': HC, 'hc_act': {**HC, 64: ('ldx', 1)}, 'hc_mix': HC,
           'hc_add': {**HC, 60: ('col', 1), 64: ('ldx', 1)},
           'ple_rows': {48: ('state', 8), 56: ('n', 1), 60: ('per', 1), 64: ('eos', 1)},
@@ -46,7 +48,7 @@ PER_OP = {'norm': {48: ('weight', 6), 56: ('eps', 2), 60: ('flags', 1)},
           'qsa_index': {48: ('raw', 8), 56: ('pool', 8), 64: ('nh', 1), 68: ('hd', 1), 72: ('top', 1),
                         76: ('kpool', 1), 80: ('eps', 2), 84: ('rot', 1), 88: ('theta', 2)},
           'scale': {48: ('c', 2)}}
-GTYPES = {0: 'f32', 1: 'f16', 8: 'q8_0', 12: 'q4_k', 13: 'q5_k', 14: 'q6_k', 20: 'iq4_nl', 30: 'bf16'}
+GTYPES = {0: 'f32', 1: 'f16', 8: 'q8_0', 12: 'q4_k', 13: 'q5_k', 14: 'q6_k', 20: 'iq4_nl', 23: 'iq4_xs', 30: 'bf16', 31: 'mxfp4'}
 BIN = {0x10: '+', 0x11: '-', 0x12: '*', 0x13: '/', 0x14: '%', 0x15: '==', 0x16: '!=',
        0x17: '<', 0x18: '<=', 0x19: '>', 0x1a: '>=', 0x1b: '&&', 0x1c: '||', 0x21: '<<',
        0x22: '>>', 0x30: '+.', 0x31: '-.', 0x32: '*.', 0x33: '/.', 0x37: '<.', 0x38: '>.'}

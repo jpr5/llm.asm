@@ -350,7 +350,7 @@ type chatRequest struct {
 	LogitBias           map[string]*float64 `json:"logit_bias"`
 	ResponseFormat      json.RawMessage     `json:"response_format"`  // structured output (structured.go)
 	Think               *bool               `json:"think"`            // extension: thinking on or off
-	ReasoningEffort     *string             `json:"reasoning_effort"` // none: thinking off; gpt-oss: low, medium, high
+	ReasoningEffort     *string             `json:"reasoning_effort"` // none: thinking off; gpt-oss: low, medium, high; Qwen3.8 xhigh too
 	PromptDate          *string             `json:"prompt_date"`      // extension, gpt-oss: the date its prompt carries, YYYY-MM-DD (default today)
 	Receipt             *bool               `json:"receipt"`          // extension: a replay receipt with the answer (receipt.go)
 	ChatTemplateKwargs  *struct {
@@ -500,8 +500,12 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		asked, switchName = req.ChatTemplateKwargs.EnableThinking, "chat_template_kwargs"
 	}
 	effortNone := req.ReasoningEffort != nil && *req.ReasoningEffort == "none" && !(info.Arch != nil && info.Arch.Kind == tplGptOss)
-	if effortNone && asked == nil { // "none" is thinking off
+	sysEffort := info.Tmpl != nil && info.Tmpl.SysEffort // Qwen3.8
+	if effortNone && asked == nil {                      // "none" is thinking off
 		asked, switchName = new(bool), "reasoning_effort"
+	} else if sysEffort && req.ReasoningEffort != nil && asked == nil { // and a level is thinking on
+		on := true
+		asked, switchName = &on, "reasoning_effort"
 	}
 	if asked != nil {
 		think = *asked
@@ -605,11 +609,28 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	if effortNone && think {
 		return nil, badRequest("reasoning_effort", "invalid_value", "reasoning_effort none contradicts the think switch")
 	}
-	if req.ReasoningEffort != nil && !effortNone && (info.Arch == nil || info.Arch.Kind != tplGptOss && info.Arch.Kind != tplQwen4) {
+	if req.ReasoningEffort != nil && !effortNone && !sysEffort && (info.Arch == nil || info.Arch.Kind != tplGptOss && info.Arch.Kind != tplQwen4) {
 		if !canOn {
 			return nil, badRequest("reasoning_effort", "unsupported_parameter", "thinking cannot be turned on for this model")
 		}
 		return nil, badRequest("reasoning_effort", "unsupported_parameter", "this model has no levels of reasoning effort: turn thinking on or off with think")
+	}
+	effort := ""
+	if sysEffort { // the effort is in the system turn
+		t := *info.Tmpl
+		t.Effort = "xhigh"
+		if req.ReasoningEffort != nil && !effortNone {
+			t.Effort = *req.ReasoningEffort
+			if _, ok := effortText[t.Effort]; !ok || t.Effort == "" {
+				return nil, badRequest("reasoning_effort", "invalid_value", "reasoning_effort must be xhigh, high, medium, low or none")
+			}
+			if !think {
+				return nil, badRequest("reasoning_effort", "invalid_value", "reasoning_effort %s contradicts the think switch: thinking is off", t.Effort)
+			}
+		}
+		if think {
+			effort, info.Tmpl = t.Effort, &t
+		}
 	}
 	if req.ReasoningEffort != nil && info.Arch != nil && info.Arch.Kind == tplGptOss {
 		switch e := *req.ReasoningEffort; e {
@@ -640,7 +661,7 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		return nil, badRequest("prompt_date", "unsupported_parameter", "this model's prompt carries no date")
 	}
 	p := &parsedChat{
-		date: date,
+		date: date, effort: effort,
 		gen: GenRequest{
 			Segments: BuildPromptFor(info, msgs, think), MaxTokens: uint32(maxTokens),
 			Temperature: float32(temp), TopP: float32(topP), Seed: seed, UseSeed: true,
@@ -957,9 +978,11 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	info.stop = finishReason(done.Stop)
 	s.metrics.Request(http.StatusOK)
+	text := validUTF8(out)
+	p.receipt.text(text)
 	choice := map[string]any{
 		"index":         0,
-		"message":       map[string]any{"role": "assistant", "content": validUTF8(out)},
+		"message":       map[string]any{"role": "assistant", "content": text},
 		"finish_reason": finishReason(done.Stop),
 	}
 	if p.logprobs {
@@ -1088,6 +1111,7 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 			pending = nil
 		}
 		if text := u.push(p.cut(&trim, id, b)); text != "" {
+			p.receipt.text(text)
 			return send(content(text))
 		}
 		return nil
@@ -1141,6 +1165,7 @@ func (s *Server) streamChat(ctx context.Context, w http.ResponseWriter, r *http.
 		return
 	}
 	if text := u.flush(); text != "" || len(entries) > 0 {
+		p.receipt.text(text)
 		_ = send(content(text))
 	}
 	info.stop = finishReason(done.Stop)

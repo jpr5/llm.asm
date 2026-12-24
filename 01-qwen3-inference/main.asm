@@ -168,6 +168,8 @@ extern sys_openat_wr
 extern q35_moe_dump_fd
 %ifndef BARE_METAL
 extern g_q4_on                          ; shared/qwen4.inc: a Qwen4 model
+extern g_tpl_new                        ; tokenizer.asm
+global g_chat_pos
 %endif
 %endif
 %if ARCH_GG
@@ -1848,12 +1850,24 @@ worker_main:
 .seg_force:
     mov     [rel g_tpl_force], rax
 %endif
+%ifdef QWEN35
+    mov     eax, [rbx]                  ; the same for a Qwen3.5 template with a system turn
+    and     eax, WF_RESET
+    test    r14, r14
+    jz      .seg_new
+    xor     eax, eax
+.seg_new:
+    mov     [rel g_tpl_new], eax
+%endif
     xor     ecx, ecx                    ; raw = 0
     mov     r8d, [rbx]
     and     r8d, WF_THINK
     call    tok_build_chat_prompt
 %if ARCH_GG
     mov     qword [rel g_tpl_force], -1
+%endif
+%ifdef QWEN35
+    mov     dword [rel g_tpl_new], 0
 %endif
     mov     edi, WE_PROMPT_LEN          ; TOK_TOO_LONG: a GGUF template gives the
     test    rax, rax                    ; text less room than the 16 above

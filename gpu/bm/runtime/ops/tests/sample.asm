@@ -61,7 +61,7 @@ graph forward
       delta in=q a4=x a5=qh out=q w=nrm[L] w2=nrm[L] state=rs nqk=nh nv=nh dk=128 dv=128
     end
     gated_norm in=q in2=x out=x w=nrm[L] eps=eps hdim=128 m=dim
-    attention in=q out=x a3=qh kcache=kc vcache=kc nh=nh nkv=nh hdim=hd flags=26
+    attention in=q out=x a3=qh kcache=kc vcache=kc nh=nh nkv=nh hdim=hd flags=26 window=(L % 2) ? 0 : 128
     swiglu in=x in2=q out=x m=dim k=dim ldy=2*dim a6=x a7=x
     ffn_glu w=wq[L] w1=wk[L] in=x out=q a3=x m=dim k=dim
   end

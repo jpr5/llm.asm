@@ -550,7 +550,7 @@ After a new version: `answers.py record` with one engine, `answers.py run --add`
 | Qwen4 | yes | on the A10G, L4 and L40S, Unsloth's UD-IQ4_XS; others refuse to start | no | yes | covered | qwen4-35b-a3b-ud-iq4_xs: arm64, nvidia, x86-64; qwen4-35b-a3b-ud-q4_k_m: arm64, x86-64 |
 | gpt-oss | yes | on the A10G, L4 and L40S; others refuse to start | no | no | covered | gpt-oss-20b-mxfp4: arm64, nvidia, x86-64 |
 | Gemma 4 26B-A4B | yes | on the A10G, L4 and L40S; others refuse to start | no | no | covered | gemma-4-26b-a4b-it-q8_0: arm64, x86-64; gemma-4-26b-a4b-it-ud-q4_k_m: arm64, nvidia, x86-64 |
-| Nemotron 3 Nano 30B-A3B | yes | no | no | no | covered | nemotron-3-nano-30b-a3b-q4_k_m: arm64, x86-64 |
+| Nemotron 3 Nano and 3.5 Lightning 30B-A3B | yes | no | no | no | covered | nemotron-3-nano-30b-a3b-q4_k_m: arm64, x86-64; nemotron-3.5-lightning-30b-a3b-q4_0: arm64, x86-64 |
 
 What the table does not say:
 

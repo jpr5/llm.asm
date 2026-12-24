@@ -273,3 +273,5 @@ k_g_sgate:
 %endmacro
 
 GF_GLUQ8 k_g_sgate_q8, GF_SIG, 1
+
+%include "muse_attn.inc"             ; k_x_attn_q128

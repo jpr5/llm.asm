@@ -1317,6 +1317,7 @@ out_slots:
     db (1 << 2) | (1 << 3)  ; QSA_INDEX: the kept blocks; A3 the scores
     db 1 << 2           ; GEGLU
     db 1 << 2           ; ADD_BIAS
+    db 1 << 2           ; NORM_MUL
 
 section .data
 align 4

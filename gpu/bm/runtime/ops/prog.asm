@@ -1967,6 +1967,25 @@ place:
     mov [rbx+TR_VA],rax                 ; an offset until the upload
     jmp .placed
 .pk:
+    call tx_kind                        ; an expert stack (perm experts): the layout
+    cmp eax,3                           ; for its type there, where the pack has one
+    jne .pl
+    mov edi,[rbx+TR_TYPE]
+    or edi,WT_EXPERTS
+    call layout_of
+    test rax,rax
+    jz .pl
+    mov ecx,[rbx+TR_TYPE]
+    mov r8,rax
+    or ecx,WT_EXPERTS
+    mov [rbx+TR_FTYPE],ecx
+    mov eax,[r8+PL_AS]
+    mov [rbx+TR_TYPE],eax
+    cmp eax,WT_Q4_K                     ; its rows are the file's blocks
+    jne .own
+    mov dword [rbx+TR_LAY],LAY_GGUF
+    jmp .own
+.pl:
     mov edi,[rbx+TR_TYPE]
     call layout_of
     test rax,rax
@@ -2013,6 +2032,26 @@ place:
     pop rbx
     ret
 
+; tx_kind(g_pdecl = a tensor's decl) -> eax: its row order's kind, 0: none
+tx_kind:
+    mov rdx,[rel g_prog]
+    mov eax,[rdx+PH_EXT]
+    test eax,eax
+    jz .r
+    cmp dword [rdx+rax],2
+    jb .no
+    mov eax,[rdx+rax+EXT_TX]
+    test eax,eax
+    jz .r
+    mov ecx,[rel g_pdecl]
+    shl ecx,4
+    add eax,ecx
+    mov eax,[rdx+rax]
+.r: ret
+.no:
+    xor eax,eax
+    ret
+
 ; plan_perm(rbx = tensor record, g_pdecl = its decl) -> eax 0 | -1: the
 ; device order of its rows (TR_PERM, TR_PHD, TR_PROT, TR_PROWS) when the
 ; program asks for one (perm, the extensions' row orders) and its hd
@@ -2041,6 +2080,8 @@ plan_perm:
     add eax,ecx
     lea r13,[r12+rax]
     cmp dword [r13],0
+    je .none
+    cmp dword [r13],3                   ; (place's)
     je .none
     mov edi,[r13+4]
     call eval
@@ -5102,7 +5143,7 @@ k_think_end:    db "</think>", 0
 gguf_widths:    db 1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8
 align 4
 ; type, elements per block, bytes per block
-type_blocks:    dd 0, 1, 4,  1, 1, 2,  6, 32, 22,  8, 32, 34,  12, 256, 144,  13, 256, 176
+type_blocks:    dd 0, 1, 4,  1, 1, 2,  6, 32, 22,  7, 32, 24,  8, 32, 34,  12, 256, 144,  13, 256, 176
                 dd 14, 256, 210,  30, 1, 2,  20, 32, 18,  23, 256, 136,  WT_MXFP4, 32, 17,  -1, 0, 0
 
 section .data

@@ -193,6 +193,16 @@ pack_layouts:
 %endif
     dd WT_Q5_0, 32, 22, 34, 16, WT_Q8_0 ; as Q8_0 rows (q5_conv.inc)
     dq cv_q50
+    dd WT_Q5_1, 32, 24, 34, 16, WT_Q8_0 ; (rounded: the float route)
+    dq cv_q51
+%ifndef SASS_SM120
+    dd WT_EXPERTS | WT_Q4_K, 256, 144, 144, 16, WT_Q4_K   ; the file's blocks (k_x_gm_q4kg)
+    dq cv_q4kb
+    dd WT_EXPERTS | WT_Q6_K, 256, 210, 272, 16, WT_Q8_0  ; the others as Q8_0 rows
+    dq cv_q6k80
+    dd WT_EXPERTS | WT_Q5_K, 256, 176, 272, 16, WT_Q8_0
+    dq cv_q5k80
+%endif
 pack_layouts_end:
 
 ; the code images the encoder uploads (start, end): the dense kernels

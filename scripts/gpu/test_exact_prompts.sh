@@ -33,8 +33,8 @@
 # 31B's): one token, generated tokens, a tail, nine tokens, past the window,
 # and 18 in chunks of 8, where the sliding layers' caches (16 rows then) wrap.
 # A generated token reads Q6_K rows there: the contract's own model gives its
-# logits (tests/exact/gpu/ref_steps.py). All of these rows
-# are under test until a card has run them (TIE_EXACT=t). GEMMA: g16 or g8 alone.
+# logits (tests/exact/gpu/ref_steps.py). And synth-gm-a4b.gguf (26B-A4B's experts).
+# All of these rows are under test until a card has run them (TIE_EXACT=t). GEMMA: g16, g8 or a4b alone.
 # gptoss: synth-gptoss.gguf (gpt-oss's shapes: MXFP4 experts, rows of 320 and
 # 192, biases, sinks, a window of 5 on every second layer, YaRN), the same
 # prompts and a chunk past the window with two generated tokens; and
@@ -73,7 +73,7 @@ h64)
 	model="$out/synth-ll-h64.gguf $out/synth-gr-h64.gguf $out/synth-q2-h64.gguf" ;;
 gemma)
 	out=$out-gemma; cpu=${CPU_ENGINE:-$top/build/asm-llm}
-	model="$out/synth-gm-g16.gguf $out/synth-gm-g8.gguf"
+	model="$out/synth-gm-g16.gguf $out/synth-gm-g8.gguf $out/synth-gm-a4b.gguf"
 	[ -z "${GEMMA:-}" ] || model=$out/synth-gm-$GEMMA.gguf ;;
 groups)
 	out=$out-groups; cpu=${CPU_ENGINE:-$top/build/asm-llm}; model=$out/yarn.gguf ;;

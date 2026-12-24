@@ -172,6 +172,24 @@ a_gm_norm_add:
     mov [rdi+0x190],rax
     ret
 
+; a router without a bias on rows of 256 k values: Qwen's kernel
+p_gm_route:
+    xor eax,eax
+    cmp qword [rdi+MOA_BIAS],0
+    jne .r
+    test dword [rdi+OPA_K],255
+    jz p_go_route
+.r: ret
+
+a_gm_norm_mul:
+    call a_x_norm
+    mov eax,[rsi+NMA_C]
+    mov ecx,__float32__(1.0)            ; no c: 1
+    test eax,eax
+    cmovz eax,ecx
+    mov [rdi+0x190],eax
+    ret
+
 a_gm_softcap:
     call a_x_scale
     mov eax,__float32__(1.0)

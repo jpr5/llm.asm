@@ -34,6 +34,7 @@
 %define WT_F32          0
 %define WT_F16          1
 %define WT_Q5_0         6               ; (files only: its device rows are Q8_0's, PL_AS)
+%define WT_Q5_1         7               ; (the same)
 %define WT_Q8_0         8
 %define WT_Q4_K         12
 %define WT_Q5_K         13
@@ -42,6 +43,8 @@
 %define WT_IQ4_NL       20
 %define WT_IQ4_XS       23
 %define WT_MXFP4        39
+%define WT_EXPERTS      0x80            ; pack_layouts only: | a type: its rows in a stack of experts
+                                        ;  (perm experts): Q4_K the file's blocks, others Q8_0 rows
 %define WT_NONE         0xffffffff
 %define WT_ANY          0xfffffffe      ; pack rows only: any weight type
 
@@ -123,8 +126,9 @@
 ; Gemma 4
 %define OP_NORM_ADD     18      ; A2[B, K] = (A2 + rmsnorm(A0) * NRA_W) * NAA_SCALE[0]
 %define OP_SOFTCAP      19      ; A2[B, K] = c tanh(A0 / c), c = SCA_C
+%define OP_NORM_MUL     29      ; A2[B, K] = rmsnorm(A0) * NMA_C * NRA_W (0: no weights)
 %define OP_GEGLU        27      ; A2 = gelu(A0) * A1 (M, LDY; gelu's tanh form)
-%define OP_COUNT        29      ; (graph.asm out_slots: ops 0 .. 28)
+%define OP_COUNT        30      ; (graph.asm out_slots: ops 0 .. 29)
 %define OP_ADD_BIAS     28      ; A2[B, K] (+)= A0[B, K] + W0 [K] f32 (ADD: the sum is rounded first)
 %define OP_QSA_INDEX    26      ; Qwen4's QSA indexer: A0 (queries, nh x hd) normed by W0
                                 ;  and rotated, A1 (raw keys) kept, the blocks of kpool
@@ -194,6 +198,7 @@
 %define NRA_FLAGS       (OPA_AUX + 12)  ; OP_NORM: NRF_*
 %define NRF_LAST        1               ; only the last of the B rows
 %define NAA_SCALE       (OPA_AUX + 16)  ; OP_NORM_ADD: VA of one f32 (0: none, times 1)
+%define NMA_C           (OPA_AUX + 16)  ; OP_NORM_MUL: f32, beside NRA_W and NRA_EPS
 
 %define ATF_QKNORM      1
 %define ATF_F16KV       2

@@ -1,10 +1,10 @@
 #!/bin/sh
-# test_gemma.sh [kernels | server | fast] -- Gemma 4 (12B, 31B) on the NVIDIA GPU
+# test_gemma.sh [kernels | server | fast] -- Gemma 4 (12B, 31B, 26B-A4B) on the NVIDIA GPU
 # engine, without a GPU. Exact mode's whole prompts: test_exact_prompts.sh gemma.
 #   kernels  its sm86 kernels on the SASS emulator, every hazard collected: the
 #            exact ones against the contract's reference, byte for byte
 #            (tests/exact/gpu/test_xgemma.py), the fast ones against binary64
-#            (test_gemma_fast.py)
+#            (test_gemma_fast.py); and q5_conv.inc's load-time rows (test_q5conv.py)
 #   server   the GPU container's engine, tie-gpu of the nvidia-linux family
 #            linked against the tracing NVRM as on an A10G, behind the Go
 #            server: the prompts' ids and the no-OS image's chat are the CPU
@@ -15,7 +15,7 @@
 #            a generated token, on the emulator, near the CPU engine's
 #            (tests/exact/gpu/fast_prompts.py); and the same with chunks of 8,
 #            where the sliding layers' caches (16 rows then) wrap. GEMMA: g16 (the 12B's grouping
-#            of heads, the default) or g8 (the 31B's)
+#            of heads, the default), g8 (the 31B's) or a4b (26B-A4B's experts)
 # x86-64 Linux; needs nasm, GNU ld, make, python3 with numpy, cc; server: go.
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
@@ -24,6 +24,7 @@ out=$top/build/gpu/gemma
 mkdir -p "$out"
 case ${1:-kernels} in
 kernels)
+	python3 tests/exact/gpu/test_q5conv.py
 	exec python3 tests/exact/gpu/audit_exact.py --only test_xgemma,test_gemma_fast ;;
 server)
 	make -s build/asm-llm build/asm-llm-qwen35 build/server/server

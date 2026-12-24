@@ -59,8 +59,9 @@ x_exps:     db ".ffn_down_exps.weight"
 x_exps_n    equ $ - x_exps
 
 ; x_lists() -> eax 1: the file has experts that moe_lists_args.inc reads in fast mode
-; too, for which the exact rows' form and scratch are made: MXFP4 or Q8_0 ones (Qwen's
-; Q4_K mixtures, whose down matrices may be Q5_K or Q6_K, have rows of their own)
+; too, for which the exact rows' form and scratch are made: MXFP4, Q8_0, Q5_0 or Q5_1
+; ones (Qwen's Q4_K mixtures, whose down matrices may be Q5_K or Q6_K, have rows of
+; their own)
 x_lists:
     call x_experts
     test rax,rax
@@ -68,6 +69,10 @@ x_lists:
     mov ecx,[rax+TR_TYPE]
     xor eax,eax
     cmp ecx,WT_MXFP4
+    je .y
+    cmp ecx,WT_Q5_0
+    je .y
+    cmp ecx,WT_Q5_1
     je .y
     cmp ecx,WT_Q8_0
     jne .r
@@ -601,10 +606,18 @@ x_mg:
 
 ; x_mg_glu(rbx = OPA, eax = h's ldb) -> rax the launch or 0 (clobbers r15, rbp):
 ; h = silu(gate) up, quantized (k_x_swiglu on the B used rows of A4)
+%ifndef SASS_SM120
+x_mg_gelu:                              ; the same with gelu(gate)
+    mov ebp,eax
+    sub rsp,8
+    QNEW k_x_geglu, 64, 0x400, 256, 0, 0
+    jmp x_mg_glu.bank
+%endif
 x_mg_glu:
     mov ebp,eax
     sub rsp,8
     QNEW k_x_swiglu, 64, 0x400, 256, 0, 0
+.bank:
     test rax,rax
     jz .r
     mov r15,rax

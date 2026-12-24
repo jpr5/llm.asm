@@ -95,6 +95,7 @@ activations; W0 (`w`), W1, W2 weights; op parameters in AUX (`ops.inc`
 | 12 | `gated_norm` | OUT = rmsnorm per head(IN) * W0 * silu(IN2) |
 | 13 | `ffn_glu` | OUT = silu(IN W0^T) * (IN W1^T); A3 a scratch of 2M per row |
 | 17 | `scale` | OUT = IN * c |
+| 29 | `norm_mul` | OUT = rmsnorm(IN) * c, times `weight` where the call gives one: a norm without weights, or the router's input of Gemma 4 26B-A4B |
 | 18 | `norm_add` | OUT += rmsnorm(IN) * weight (eps), then OUT *= the one value of `scale` where the call gives one: a norm on a sub-layer's output |
 | 19 | `softcap` | OUT = c tanh(IN / c), by the steps of docs/EXACT.md "Gemma 4" in both modes |
 | 27 | `geglu` | OUT = gelu(IN) * IN2 (M, LDY), the tanh form |
@@ -2623,7 +2624,7 @@ same on the two short prompts; on the two long ones (921 and 1,489 tokens)
 was there before this change. `tieq3` and the op layer's first commit
 give the same ids on every prompt.
 
-## Gemma 4 (12B, 31B)
+## Gemma 4 (12B, 31B, 26B-A4B)
 
 `families/gemma4.asm`, on the dense rows (family id 1).  No card has run it
 yet.  What differs from Qwen3:
@@ -2641,10 +2642,23 @@ yet.  What differs from Qwen3:
   (`softcap`).
 - The embedding is the LM head.  A Q4_K one is read as the file's values, times
   sqrt(dim), as the CPU engines do.
+- 26B-A4B has 128 experts beside the dense feed-forward, 8 for a token.  The
+  router reads the residual stream through a norm of its own (`norm_mul`), the
+  experts through another.  `moe_glu` runs them by lists of tokens
+  (`moe_lists_args.inc`), with GELU (`act=2`), gate and up in one tensor
+  (`flags=4`), a scale an expert (`ds=`), and the sum in rank order (`sum=1`:
+  `k_x_moe_sum_r`, `gemma_moe.inc`).  Both outputs are normed, added, and normed
+  again.
 
 Its rows are in `kernels/sm86/gemma_rows.inc`, before the dense ones, with their
 writers in `gemma_args.inc`.  The matrix products, norms and quantizers are the
-dense family's: every width of these two models is a multiple of 256.
+dense family's: the widths of the 12B and the 31B are multiples of 256.  In the
+26B-A4B the dense feed-forward is 2,112 wide and an expert 704, both 128 k + 64.
+No K-quant holds such a row, so a 4-bit file has Q5_0, Q5_1 or Q8_0 there.  The
+host makes Q8_0 rows of them as they load (`q5_conv.inc`), and `k_x_gt_q80` and
+`k_x_mv_q80` read those in both modes.  The experts' gate and up rows stay the
+file's blocks when they are Q4_K (`perm experts`, a tensor's row order in the
+program), and become Q8_0 rows when they are Q5_K or Q6_K.
 
 | kernels | file | what |
 |---|---|---|
@@ -2661,16 +2675,17 @@ The exact rows are `XROW`s: no card has run them, so `TIE_EXACT=1` and `--exact`
 do not start with these models, and `TIE_EXACT=t` takes them for a test.
 
 Not served, and refused at the start: E2B and E4B (per-layer embeddings, shared
-KV layers) and 26B-A4B (experts).  The V100's pack and the Blackwell build have
+KV layers).  The V100's pack and the Blackwell build have
 none of these kernels, so Gemma 4 does not start there either.
 
-Memory: a tieops without a GPU was given files with the two models' shapes and
+Memory: a tieops without a GPU was given files with the models' shapes and
 an assumed Q4_K_M mix of types.  It asked for this much:
 
 | | fast, 4,096 tokens | fast, 32,768 | exact, 4,096 | exact, 32,768 |
 |---|---|---|---|---|
 | 12B | 8.7 GiB | 9.2 GiB | 11.3 GiB | 12.2 GiB |
 | 31B | 22.4 GiB | 24.6 GiB | 30.0 GiB | 34.5 GiB |
+| 26B-A4B | 18.0 GiB | 18.6 GiB | 18.6 GiB | 19.8 GiB |
 
 The 31B's weights take 20.2 GiB in the form the kernels read.  With the caches
 and buffers that is about all a 24 GB card has, even at 4,096 tokens, so plan on
@@ -2704,14 +2719,16 @@ Checked without a GPU:
 
 - `make test-gpu-gemma-kernels`: the exact kernels against the reference
   (`tests/exact/ref`), byte for byte, the fast ones against binary64, with every
-  hazard collected.
+  hazard collected.  And the Q8_0 rows that the host makes as a file loads, against
+  `scripts/gguf_to_asmbin.py`.
 - `make test-exact-gpu-prompts-gemma`: exact mode's logits of whole prompts and of
-  generated tokens on the SASS emulator, on small files with the two models'
-  head groupings and a window of 6.  A prompt's are the CPU engine's bytes.  A
-  generated token's are the bytes of the contract's model (`ref_steps.py`).  One
+  generated tokens on the SASS emulator, on small files with the models' head
+  groupings, a window of 6, and in one of them experts.  A prompt's are the CPU
+  engine's bytes.  A generated token's are the bytes of the contract's model (`ref_steps.py`).  One
   prompt goes on past the ring's end.
 - `make test-gpu-gemma-fast`: fast mode's logits of such a prompt and of a
-  generated token, near the CPU engine's.
+  generated token, near the CPU engine's.  The test allows 0.02 of the logits'
+  spread, or 8 times what the CPU's own fast mode is off.
 - `make test-gpu-gemma-server`: behind the Go server, the engine's prompt ids are
   the CPU engine's and its launches are tieops'.  What it cannot serve is
   refused.  Files with the real models' shapes have a kernel for every

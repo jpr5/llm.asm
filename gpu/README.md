@@ -255,10 +255,10 @@ mounted.
   SmolLM2 files, 64, with up to eight query heads a key and value head.  Gemma 4
   has kernels of its own for its heads of 256 and 512.  Other widths do not
   start, and `tie build --gpu` refuses them.
-- Gemma 4 12B and 31B have kernels for the A10G, L4 and L40S, and `tie build
-  --gpu` takes them.  They have not run on a card yet
-  ([what was checked without one](../docs/GPU-OPS.md#gemma-4-12b-31b)), so exact
-  mode does not start with them.  E2B, E4B and 26B-A4B are refused.
+- Gemma 4 12B, 31B and 26B-A4B have kernels for the A10G, L4 and L40S, and `tie
+  build --gpu` takes them.  They have not run on a card yet
+  ([what was checked without one](../docs/GPU-OPS.md#gemma-4-12b-31b-26b-a4b)),
+  so exact mode does not start with them.  E2B and E4B are refused.
 - The model's rows must be a multiple of 128 values: SmolLM2-135M (576) and
   360M (960) are refused.
 - Qwen2.5-0.5B runs from its Q8_0 file.  Its 4-bit files have Q5_0 tensors,

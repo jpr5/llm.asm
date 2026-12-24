@@ -121,6 +121,86 @@ XNORM_ADD k_x_norm_add, 16              ; a few rows
 XNORM_ADD k_x_norm_add_b, 4             ; a chunk's
 
 ; ----------------------------------------------------------------------------
+; k_x_norm_mul: OP_NORM_MUL: OUT = rmsnorm(IN) with weights 1, times c, times
+; the weight row where the call gives one: ((x inv) c) w, each product rounded
+; (docs/EXACT.md "Gemma 4", Experts, step 1). XNORM_ADD's grid (4 warps a row),
+; arguments and registers; the bank: 0x170 the weights or 0, 0x190 c.
+; ----------------------------------------------------------------------------
+align 256
+k_x_norm_mul:
+    X_ENTRY
+    XNORM_INV 1
+    S_MOV_R             R48, R22, CTRL_ALU(1)                  ; inv
+    S_MOV_C0            R49, 0x190, CTRL_ALU(1)                ; c
+    S_MOV_C0            R52, 0x170, CTRL_ALU(1)
+    S_MOV_C0            R53, 0x174, CTRL_ALU(6)
+    S_LOP3_R            R50, R52, R53, LOP3_OR, CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_NE, P5, R50, 0, CTRL_ALU(1)
+    S_SHF_R_U32_I       R61, R24, 5, CTRL_ALU(1)               ; blocks
+    S_MOV_R             R30, R58, CTRL_ALU(1)                  ; this warp's first
+    S_IMAD_I            R60, R58, 128, RZ, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_R   R4, R60, R31, R4, CTRL_ALU(1)          ; x, w, y: block w
+    S_IMAD_WIDE_U32_R   R6, R60, R31, R6, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_R   R2, R60, R31, R2, CTRL_ALU(6)
+.lp:
+    %assign _k 0
+    %rep 4
+    S_IADD3_I           (44 + _k), R30, (_k * 4), RZ, CTRL_ALU(1)
+    S_MOV_I             (36 + _k), XF_ONE, CTRL_ALU(1)
+    %assign _k (_k + 1)
+    %endrep
+    S_NOP               CTRL_ALU(6)
+    %assign _k 0
+    %rep 4
+    S_ISETP_U32_R       CMP_LT, _k, (44 + _k), R61, CTRL_ALU(1)     ; P0 .. P3: a block of the row
+    %assign _k (_k + 1)
+    %endrep
+    S_NOP               CTRL_YLD(13)
+    S_EXIT              PRED_NP0, CTRL_ALU(5)
+    %assign _k 0
+    %rep 4
+    S_LDG_E             (32 + _k), R4, (512 * _k), CTRL_WR(0, 1), _k
+    %assign _k (_k + 1)
+    %endrep
+    S_BRA               .w1, PRED_NP5, CTRL_ALU(5)
+    %assign _k 0
+    %rep 4
+    S_LDG_E             (36 + _k), R6, (512 * _k), CTRL_WR(0, 1), _k
+    %assign _k (_k + 1)
+    %endrep
+.w1:
+    S_NOP               CTRL_ALU(2)
+    S_NOP               CTRL_WAIT(1, 6)
+    %assign _s 0
+    %rep 3
+    %assign _k 0
+    %rep 4
+    %if _s == 0
+    S_FMUL_R            (32 + _k), (32 + _k), R48, CTRL_ALU(1)      ; fl(x inv)
+    %elif _s == 1
+    S_FMUL_R            (32 + _k), (32 + _k), R49, CTRL_ALU(1)      ; c
+    %else
+    S_FMUL_R            (32 + _k), (32 + _k), (36 + _k), CTRL_ALU(1)
+    %endif
+    %assign _k (_k + 1)
+    %endrep
+    S_NOP               CTRL_ALU(6)
+    %assign _s (_s + 1)
+    %endrep
+    %assign _k 0
+    %rep 4
+    S_STG_E             R2, (512 * _k), (32 + _k), CTRL_RD(1, 1), _k
+    %assign _k (_k + 1)
+    %endrep
+    S_NOP               CTRL_ALU(2)
+    S_IMAD_WIDE_U32_I   R4, R31, 2048, R4, CTRL_WAIT(2, 1)
+    S_IMAD_WIDE_U32_I   R6, R31, 2048, R6, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R2, R31, 2048, R2, CTRL_ALU(1)
+    S_IADD3_I           R30, R30, 16, RZ, CTRL_ALU(6)
+    S_BRA               .lp, PRED_PT, CTRL_ALU(5)
+    S_END_KERNEL
+
+; ----------------------------------------------------------------------------
 ; k_x_geglu: OP_GEGLU for the down projection: y = gelu(gate) * up in the
 ; contract's steps ("Gemma 4", gelu), quantized to FMT_Q8E: k_x_swiglu with
 ; the other gate, its grid and arguments (exact_kernels.inc).

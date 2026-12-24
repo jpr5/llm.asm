@@ -44,7 +44,8 @@
 ;                               argmax last_row conv_l2 delta gated_norm
 ;                               ffn_glu moe_route moe_glu gate_add hc_pre
 ;                               hc_act hc_mix hc_add ple_rows ple_mix scale
-;                               qsa_index norm_add softcap geglu add_bias;
+;                               qsa_index norm_add norm_mul softcap geglu
+;                               add_bias;
 ;                               the keys below)
 ;
 ;   attention's window=E: a sliding window, the positions a row sees, its
@@ -215,6 +216,12 @@ OPG_DELTAKEYS delta
 %define OPG_KK_norm_add_eps     2
 %define OPG_KO_norm_add_scale   64
 %define OPG_KK_norm_add_scale   6
+%define OPG_KO_norm_mul_weight  48
+%define OPG_KK_norm_mul_weight  6
+%define OPG_KO_norm_mul_eps     56
+%define OPG_KK_norm_mul_eps     2
+%define OPG_KO_norm_mul_c       64
+%define OPG_KK_norm_mul_c       2
 %define OPG_KO_gated_norm_eps   56
 %define OPG_KK_gated_norm_eps   2
 %define OPG_KO_gated_norm_hdim  60
@@ -311,6 +318,8 @@ OPG_HCKEYS hc_add
 ; GGUF tensor types (types T...)
 %define OPG_GT_f32      0
 %define OPG_GT_f16      1
+%define OPG_GT_q5_0     6
+%define OPG_GT_q5_1     7
 %define OPG_GT_q8_0     8
 %define OPG_GT_q4_k     12
 %define OPG_GT_q5_k     13
@@ -1325,7 +1334,9 @@ OPG_HCKEYS hc_add
   %endrep
  %endif
  ; perm pairs hd=E | perm partial hd=E rot=E rows=E: the rows' order on the
- ; device (OPG_TXK_i 1 / 2, its expressions; prog.asm plan_perm)
+ ; device (OPG_TXK_i 1 / 2, its expressions; prog.asm plan_perm). perm experts
+ ; (3): a stack of experts, for which a pack may have layouts of its own
+ ; (WT_EXPERTS; prog.asm place)
  %assign OPG_TXK_%[OPG_TEC] 0
  %assign OPG_TXA_%[OPG_TEC] 0xffffffff
  %assign OPG_TXB_%[OPG_TEC] 0xffffffff
@@ -1340,12 +1351,19 @@ OPG_HCKEYS hc_add
    %if OPG_R
     %assign OPG_TXK_%[OPG_TEC] 2
    %else
-    OPG_ERR 'perm pairs|partial key=E...'
+    OPG_ISKW OPG_K + 1, experts
+    %if OPG_R
+     %assign OPG_TXK_%[OPG_TEC] 3
+    %else
+     OPG_ERR 'perm pairs|partial key=E...|experts'
+    %endif
    %endif
   %endif
-  OPG_KVP OPG_K + 2
-  OPG_KVEXPR hd, 0
-  %assign OPG_TXA_%[OPG_TEC] OPG_EID
+  %if OPG_TXK_%[OPG_TEC] != 3
+   OPG_KVP OPG_K + 2
+   OPG_KVEXPR hd, 0
+   %assign OPG_TXA_%[OPG_TEC] OPG_EID
+  %endif
   %if OPG_TXK_%[OPG_TEC] == 2
    OPG_KVEXPR rot, 0
    %assign OPG_TXB_%[OPG_TEC] OPG_EID
@@ -1353,7 +1371,11 @@ OPG_HCKEYS hc_add
    %assign OPG_TXC_%[OPG_TEC] OPG_EID
   %endif
   %assign OPG_TXN OPG_TXN + 1
-  %assign OPG_K OPG_TN + 1
+  %if OPG_TXK_%[OPG_TEC] == 3
+   %assign OPG_K OPG_K + 2
+  %else
+   %assign OPG_K OPG_TN + 1
+  %endif
  %endif
  OPG_LAST OPG_K
  %assign OPG_TEC OPG_TEC + 1
@@ -1975,6 +1997,7 @@ OPG_HCKEYS hc_add
  %unmacro scale 1+
  %unmacro qsa_index 1+
  %unmacro norm_add 1+
+ %unmacro norm_mul 1+
  %unmacro softcap 1+
  %unmacro geglu 1+
  %unmacro add_bias 1+
@@ -2187,6 +2210,10 @@ OPG_HCKEYS hc_add
 %macro norm_add 1+
  OPG_STMT %1
  OPG_OP norm_add, 18
+%endmacro
+%macro norm_mul 1+
+ OPG_STMT %1
+ OPG_OP norm_mul, 29
 %endmacro
 %macro softcap 1+
  OPG_STMT %1

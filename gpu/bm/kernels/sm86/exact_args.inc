@@ -56,6 +56,12 @@ pack_forms_alloc:
     jz .oom
     mov [rbx+OC_Q8X_SS],rax
     mov edi,KQ_FX_BYTES
+%ifndef SASS_SM120
+    mov eax,[rel ops_ctx+OC_SMS]        ; (a tile of 128 x 128 for each SM: q_kg)
+    shl eax,16
+    cmp eax,edi
+    cmova edi,eax
+%endif
     xor esi,esi
     call fam_alloc
     test rax,rax
@@ -531,6 +537,13 @@ p_x_norm_q:                             ; p_x_norm, and 16 rows at most
     jmp p_x_norm
 .r: ret
 
+%ifndef SASS_SM120
+p_x_norm16:                             ; k_x_norm_16: whole 512s
+    xor eax,eax
+    test dword [rdi+OPA_K],511
+    jz p_x_norm
+    ret
+%endif
 p_x_norm:
     xor eax,eax
     test dword [rdi+OPA_K],31

@@ -208,6 +208,29 @@ a_x35_dot:
     GRID eax,r8w,1
     ret
 
+%ifndef SASS_SM120
+p_x35_dot4:
+    xor eax,eax
+    cmp dword [rdi+OPA_ROWS],4
+    jb .r
+    test dword [rdi+OPA_M],3
+    jz p_x35_dot
+.r: ret
+
+a_x35_dot4:
+    call a_x35_dot
+    mov eax,[rsi+OPA_M]
+    mov [rdi+0x188],eax
+    mov r8d,[rsi+OPA_ROWS]
+    mov [rdi+0x18c],r8d
+    add eax,15
+    shr eax,4
+    add r8d,3
+    shr r8d,2
+    GRID eax,r8w,1
+    ret
+%endif
+
 ; ---- the convolution, silu and the q / k norms; then the state after the
 ; chunk, from the same input rows
 p_x35_conv:

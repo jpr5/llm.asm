@@ -66,12 +66,6 @@ def run(k, rng, kind, hd, nkv, group, start, B):
     return ok
 
 
-class Quiet:
-    """the emulator's MUFU without its noise of up to 2 ulp: two kernels then read the same values"""
-    def integers(self, lo, hi, n):
-        return np.zeros(n, np.int64)
-
-
 def tiles(k, k4, rng, nkv, group, start, B):
     """k_flash256_half_4w (q_flash4) = k_flash256_half (q_flash), bit for bit"""
     nh, hd, seq = nkv * group, 256, start + B + 16
@@ -79,13 +73,8 @@ def tiles(k, k4, rng, nkv, group, start, B):
     kc, vc = (rng.standard_normal((seq, nkv, hd)).astype(np.float16) for _ in range(2))
     kc[start + B:], vc[start + B:] = np.nan, np.nan
     out = []
-    noisy = xemu.Cta.xS_MUFU
-
-    def quiet(self, w, a, g):
-        r, self.rng = self.rng, Quiet()
-        noisy(self, w, a, g)
-        self.rng = r
-    xemu.Cta.xS_MUFU = quiet
+    noisy = xemu.Cta.ulps               # MUFU without the emulator's noise of up to 2 ulp: both read the same values
+    xemu.Cta.ulps = lambda self: np.zeros_like(noisy(self))
     for kk, name, grid, block, shared in ((k, "k_flash256_half", (nh, B // 16, 4), 32, 2048),
                                           (k4, "k_flash256_half_4w", (nh, (B + 63) // 64, 4), 128, 0x6800)):
         mem = xemu.Memory()
@@ -95,7 +84,7 @@ def tiles(k, k4, rng, nkv, group, start, B):
              .d(0x1a0, B).d(0x1a4, nh * hd).d(0x1a8, nkv * hd).d(0x1ac, start))
         kk.launch(name, grid, block, p.bytes(), mem, shmem=shared)
         out.append(mem.get(O, np.uint8, (B + 1) * nh * hd * 4))
-    xemu.Cta.xS_MUFU = noisy
+    xemu.Cta.ulps = noisy
     ok = bool((out[0] == out[1]).all() and np.isfinite(out[1][:-nh * hd * 4].view(F)).all() and (out[1][-nh * hd * 4:] == 0xA5).all())
     print("%s shared tiles, nkv=%d group=%d start=%d B=%d: %s" % ("PASS" if ok else "FAIL", nkv, group, start, B,
                                                                   "the same bytes" if ok else "%d bytes differ" % (out[0] != out[1]).sum()))

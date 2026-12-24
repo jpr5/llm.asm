@@ -165,7 +165,7 @@ def gemm128(k, mem, wt, M, K, B, W, stride, Xq, XS, st, n, how):
     if n:
         q = (xemu.Params().q(0x160, Y).q(0x168, FX).q(0x170, st).d(0x178, M).d(0x17c, K // 64)
              .d(0x180, M // 128).d(0x184, n))
-        k.launch("k_kq_fixup_128", (n, 1, 1), 512, q.bytes(), mem, shmem=0x400, ctas=order((n, 1), how))
+        k.launch({"q6kg": "k_kq_fixup_128e", "q4kg": "k_kq_fixup_128w"}.get(wt, "k_kq_fixup_128"), (n, 1, 1), 512, q.bytes(), mem, shmem=0x400, ctas=order((n, 1), how))
     return mem.get(Y, np.float32, B * M)
 
 
@@ -241,8 +241,6 @@ def main():
                 want = mem.get(gemm64(ref, mem, wt, M, K, B, *a[:5]), np.float32, B * M)
                 got = gemm128(new, mem, wt, M, K, B, *a[:5], 0, "fwd")
                 ok &= report("%s M=%d K=%d B=%d whole tiles" % (wt, M, K, B), got, want)
-            if wt == "q6kg":                                        # (whole tiles are all it is for)
-                continue
             # stream-K and the fixup
             M, K, B, n = 256, 512, 300, 5
             mem = xemu.Memory()
@@ -253,13 +251,15 @@ def main():
             ok &= report("%s M=%d K=%d B=%d stream-K %d CTAs" % (wt, M, K, B, n), f, whole, exact=False)
             ok &= report("%s stream-K: CTA order" % wt, r, f)
             # ranges of one, two and three steps (the loop ends in either half)
-            for n in (3, 4, 8):
+            for n in (3, 4) if wt == "q6kg" else (3, 4, 8):         # (the GGUF's Q6_K: two steps or more)
                 M, K, B = 128, 512, 128
                 mem = xemu.Memory()
                 a = setup(mem, wt, M, K, B, np.random.default_rng(6))
                 whole = gemm128(new, mem, wt, M, K, B, *a[:5], 0, "fwd")
                 ok &= report("%s one tile in %d ranges" % (wt, n), gemm128(new, mem, wt, M, K, B, *a[:5], n, "fwd"),
                              whole, exact=False)
+            if wt == "q6kg":                                        # (it has no gate|up)
+                continue
             # gate|up with SwiGLU
             ff, K, B = 128, 512, 100
             mem = xemu.Memory()

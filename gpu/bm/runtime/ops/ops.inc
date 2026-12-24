@@ -40,6 +40,7 @@
 %define WT_BF16         30
 %define WT_IQ4_NL       20
 %define WT_IQ4_XS       23
+%define WT_MXFP4        39
 %define WT_NONE         0xffffffff
 %define WT_ANY          0xfffffffe      ; pack rows only: any weight type
 
@@ -118,7 +119,8 @@
                                 ;  from A0 (keys) and A3 per stream (PMA_*); W0 W1
                                 ;  W2 the key, query and conv norms; A4 A5 scratch
 %define OP_SCALE        17      ; A2[B, K] = A0[B, K] * SCA_C (each value fl(x c))
-%define OP_COUNT        27      ; (graph.asm out_slots: ops 0 .. 26)
+%define OP_COUNT        29      ; (graph.asm out_slots: ops 0 .. 28)
+%define OP_ADD_BIAS     28      ; A2[B, K] (+)= A0[B, K] + W0 [K] f32 (ADD: the sum is rounded first)
 %define OP_QSA_INDEX    26      ; Qwen4's QSA indexer: A0 (queries, nh x hd) normed by W0
                                 ;  and rotated, A1 (raw keys) kept, the blocks of kpool
                                 ;  keys pooled (mean, W1 norm, rotated), each row's top
@@ -177,6 +179,11 @@
 %define ATA_BIAS        (OPA_AUX + 80)  ; q, k, v bias VAs (ATF_BIAS)
 %define ATA_MAXSEQ      (OPA_AUX + 104) ; u32 cache positions
 %define ATA_KPOOL       (OPA_AUX + 108) ; u32 ATTENTION with A4 (Qwen4's QSA selection): its block size
+%define ATA_WINDOW      (OPA_AUX + 112) ; u32 ATTENTION: a sliding window, the positions a row sees,
+                                        ;  its own among them (position p: max(p + 1 - window, 0)
+                                        ;  .. p); 0: all. Rows with PM_WINDOW alone take it
+%define ATA_SINK        (OPA_AUX + 120) ; u64 ATTENTION: a sink a query head (f32 [heads]), a score
+                                        ;  without a value; 0: none. Rows with PM_SINK alone take it
 %define NRA_W           (OPA_AUX + 0)   ; OP_NORM: weights VA
 %define NRA_EPS         (OPA_AUX + 8)   ; OP_NORM: f32 eps
 %define NRA_FLAGS       (OPA_AUX + 12)  ; OP_NORM: NRF_*
@@ -219,6 +226,24 @@
 %define MOA_NEXP        (OPA_AUX + 8)   ; u32 OP_MOE_GLU: experts; with A4 (a scratch
                                         ;  [B, MOA_USED * K]) and A5 (the expert map) a
                                         ;  backend may group a prompt's rows by expert
+%define MOA_BIAS        (OPA_AUX + 16)  ; u64 OP_MOE_ROUTE: the router's bias (f32 [M]), 0: none
+; OP_MOE_GLU's further choices (rows with PM_MOEX alone take a call that makes one):
+%define MOA_BG          (OPA_AUX + 16)  ; u64 biases of gate, up and down (f32, expert-major),
+%define MOA_BU          (OPA_AUX + 24)  ;  0: none
+%define MOA_BD          (OPA_AUX + 32)
+%define MOA_ACT         (OPA_AUX + 40)  ; u32 h of g = gate . x + bg, u = up . x + bu:
+%define MOA_ACT_SILU    0               ;  silu(g) u
+%define MOA_ACT_OAI     1               ;  gpt-oss's: X sigmoid(1.702 X) (Y + 1), X = min(g, 7),
+                                        ;  Y = u held to -7 .. 7
+%define MOA_ACT_GELU    2               ;  gelu(g) u
+%define MOA_ACT_RELU2   3               ;  relu(u)^2, no gate
+%define MOA_SCALE       (OPA_AUX + 44)  ; f32 (OP_MOE_ROUTE) a factor on the weights
+%define MOA_DS          (OPA_AUX + 48)  ; u64 a scale an expert on its output (f32 [experts]), 0: none
+%define MOA_SUM         (OPA_AUX + 56)  ; u32 0: ascending expert id by fma; 1: rank order, each product
+                                        ;  rounded, the first term as it is
+%define MOF_SIGMOID     2               ; MOA_FLAGS, OP_MOE_ROUTE: sigmoid scores, the bias in the choice alone
+%define MOF_FUSED       4               ; MOA_FLAGS, OP_MOE_GLU: W0 has each expert's M gate rows, then its M
+                                        ;  up rows; W1 is none. Without it and without W1: up alone, no gate
 %define GNA_FLAGS       (OPA_AUX + 16)  ; u32 OP_GATED_NORM 1: sigmoid(A1), not silu (Qwen4)
 %define GNA_LDZ         (OPA_AUX + 20)  ; u32 A1's row stride in floats (0: M)
 ; OP_HC_PRE .. OP_HC_ADD
@@ -287,6 +312,12 @@
 %define PM_FAST         1
 %define PM_EXACT        2
 %define PM_XTEST        4
+; ... and what a row can do that a call may ask for (graph.asm feat_ok): a call
+; that asks takes only rows with the bit, one that does not takes any.
+; Never set in ops_mode
+%define PM_WINDOW       0x100           ; ATTENTION with ATA_WINDOW
+%define PM_SINK         0x200           ; ATTENTION with ATA_SINK
+%define PM_MOEX         0x400           ; MOE_ROUTE, MOE_GLU with a bias, or a choice past Qwen's (MOA_*)
 
 %define PB_ANY          3
 %define PB_ONE          1       ; B == 1 (decode)
@@ -336,6 +367,7 @@
 %define TR_PROWS        92              ; u32 partial: the rows it applies to
 %define TR_ONLY2        96              ; u32 1: exact mode reads its Q8_0 rows alone
                                         ; (mark_groups), as if it were a Q8_0 tensor
+%define TR_USED         100             ; u32 1: a tensor the program reads
 %define TR_SIZE         104
 
 %define KQ_FX_BYTES     (256 * 128 * 64 * 4)    ; stream-K partial tiles (<= 256 CTAs)

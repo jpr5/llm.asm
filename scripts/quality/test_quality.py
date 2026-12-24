@@ -57,14 +57,20 @@ def check(ok, what):
         FAILS.append(what)
 
 
-def ref_logits(gguf, ids, kv="f32"):
-    """kv: the KV cache of the build compared with (f16: --fast's default, rows rounded to 16 bits)."""
+def ref_logits(gguf, ids, kv="f32", q6_head=False):
+    """kv: the KV cache of the build compared with (f16: --fast's default, rows rounded to 16 bits). q6_head: exact
+    mode, which reads a Q6_K LM head as the file has it (docs/EXACT.md), where fast mode reads Q8_0 rows made of it."""
     import gguf_ref
     np.seterr(over="ignore")
     ref = gguf_ref.GgufRef(gguf)
     ref.act_quant = gguf_ref.eval_quant.act_q8
     if kv == "f16":
         ref.kv_round = lambda x: x.astype(np.float16).astype(np.float32)
+    ga, g = gguf_ref.ga, ref.g
+    name = "output.weight" if "output.weight" in g.tensors else "token_embd.weight"
+    if q6_head and g.tensors[name][1] == ga.T_Q6_K:
+        K, M = g.tensors[name][0]
+        ref.head = lambda r0, r1: ga.file_weights(g, name, M, K, r0, min(r1, ref.emb_rows))
     return ref.logits([int(t) for t in ids])
 
 
@@ -190,7 +196,7 @@ def test_score(a, tmp):
             want_pos, want = [], []
             for c in range(nch):
                 t = ids[c * ctx:(c + 1) * ctx]
-                lp = Q.log_softmax(ref_logits(gguf, t, kv)[ctx // 2:ctx - 1])
+                lp = Q.log_softmax(ref_logits(gguf, t, kv, mode == "exact")[ctx // 2:ctx - 1])
                 for k in range(per):
                     want_pos.append(c * ctx + ctx // 2 + 1 + k)
                     want.append(float(lp[k, int(t[ctx // 2 + 1 + k])]))

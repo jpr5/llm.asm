@@ -262,6 +262,11 @@
 0.2 mistral-7b-instruct-v0.3-q4_k_m code agreed 8fdc5d9e23ba47dac0531a4468a83c58dc905970a363d48ae9a9398fc2ab6d99
 0.2 mistral-7b-instruct-v0.3-q4_k_m sampled agreed f994431238b6bf405e360b88092901278ec5f32693cb5f163495708eb617e229
 0.2 mistral-7b-instruct-v0.3-q4_k_m long agreed c696f2f7d439ab91451961376be22a1520132dae2306b9ae63760ffc0f79228c
+0.2 muse-glimmer-1.5-30b-q4_k capital agreed 31098dcc5486bc84b287119a10e6f94326cf8ce23f93be0b5c5e508b7b0d27a8
+0.2 muse-glimmer-1.5-30b-q4_k turns agreed b3496cf644822f89b6381ad205fb2ddedb4cda32a6df23bf64459377e4422851
+0.2 muse-glimmer-1.5-30b-q4_k code agreed d6fa481d6f1fedb3f153c2595b2e0defd858932f62175e3fb9b946d2a7b2f563
+0.2 muse-glimmer-1.5-30b-q4_k sampled agreed e5cab6bb8d9acaec13239745f7f77aba39c6a66a99189ffec55a3623a8a7e05c
+0.2 muse-glimmer-1.5-30b-q4_k long agreed 62de2a136bedcc0fa4150511ee5ec9d72f09c3a35e650b40286f05b19eddbcca
 0.2 nemotron-3-nano-30b-a3b-q4_k_m capital agreed eab9e0d09b739adac6fb01512452a04d3900beead2e9747deec31985032bfce0
 0.2 nemotron-3-nano-30b-a3b-q4_k_m turns agreed e6738d8c41e1a9d8ee342e9aeddbbeadadcb0ab448fb9196c9416911126de79c
 0.2 nemotron-3-nano-30b-a3b-q4_k_m code agreed c9af63fb31e195bbbf22d48c1b0300085b7de3b3b5d98df5c636ba4b8a200dd0

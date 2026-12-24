@@ -7,7 +7,9 @@ package verify
 
 import (
 	"bytes"
+	"crypto/x509"
 	"encoding/hex"
+	"time"
 
 	"github.com/google/go-sev-guest/abi"
 	"github.com/google/go-sev-guest/kds"
@@ -64,7 +66,11 @@ func verifySNP(r *Result, ev *attest.Evidence, exp Expect) {
 	err = snpverify.SnpAttestation(&spb.Attestation{Report: rep, CertificateChain: chain}, snpOptions(exp))
 	r.add(err == nil, "SEV-SNP report signed by %s, chained to AMD's root%s", key, errSuffix(err))
 	checkSNPPolicy(r, rep.GetPolicy())
-	noteSNPFirmware(r, rep.GetReportedTcb())
+	signer := chain.VcekCert
+	if info.SigningKey == abi.VlekReportSigner {
+		signer = chain.VlekCert
+	}
+	checkAMD(r, rep, signer, info.SigningKey, exp)
 	r.add(rep.GetVmpl() == 0, "report from VMPL0 (the guest kernel), VMPL %d", rep.GetVmpl())
 	rd := rep.GetReportData()
 	r.add(len(rd) == 64 && bytes.Equal(rd[:32], attest.QualifyingData(exp.Nonce)), "report is %s: REPORT_DATA starts with SHA-256(nonce)", exp.fresh())
@@ -91,6 +97,16 @@ func checkSNPPolicy(r *Result, policy uint64) {
 	r.add(err == nil && !p.MigrateMA, "guest policy: no migration agent")
 }
 
-func noteSNPFirmware(r *Result, tcb uint64) {
-	r.note("warn", "SEV-SNP firmware level NOT judged: the chip reports TCB %016x, and nothing here says if AMD has fixed holes since; nor were AMD's certificates checked for revocation", tcb)
+// checkAMD: what AMD says beside its signature (amd.go).
+func checkAMD(r *Result, rep *spb.Report, signer []byte, key abi.ReportSigner, exp Expect) {
+	now := exp.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	cert, _ := x509.ParseCertificate(signer)
+	line := amdLine(rep, cert, key)
+	if checkAMDLevels(r, rep, cert, line, key) {
+		checkSNPFirmware(r, rep, line, now)
+	}
+	checkAMDRevocation(r, line, key, exp, now)
 }

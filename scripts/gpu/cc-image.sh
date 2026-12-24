@@ -26,7 +26,9 @@
 #                   (default: OUT/keys)
 #   OUT=DIR         default: build/gpu/cc-image
 #   DEBS=DIR        where the packages are kept (default: build/gpu/cc-image-debs)
-#   REVISION=...    the commit, for BUILD.JSON (default: this checkout's)
+#   VERSION=, REVISION=  the release without the v and the commit, for
+#                   BUILD.JSON: receipts name them (default: this checkout's, as
+#                   scripts/tie takes them)
 #   NAME=NAME       default: tie-g4, with -test for the two settings below
 #   GPU=none        for tests: an image that starts without a card. It gives no
 #                   evidence. The setting is in the signed command line
@@ -55,6 +57,11 @@ lock=$here/cc-image.lock
 if [ -z "${REVISION:-}" ]; then
 	REVISION=$(git -C "$top" rev-parse HEAD 2>/dev/null || true)
 	[ -z "$(git -C "$top" status --porcelain --untracked-files=no 2>/dev/null)" ] || REVISION=$REVISION-dirty
+fi
+if [ -z "${VERSION:-}" ]; then
+	VERSION=$(git -C "$top" describe --tags --match 'v[0-9]*' 2>/dev/null || true)
+	VERSION=${VERSION#v}
+	: "${VERSION:=0.0.0-dev}"
 fi
 export SOURCE_DATE_EPOCH=1767225600 LC_ALL=C    # one time in all files: the same input gives the same image
 umask 022
@@ -92,7 +99,7 @@ if [ -n "$miss" ]; then
 	set -- docker run --rm --user "$(id -u):$(id -g)" -v "$top:$top" -v "$OUT:$OUT" -v "$KEYS:$KEYS" -v "$DEBS:$DEBS" \
 		${ENGINE:+-v "$(cd "$(dirname "$ENGINE")" && pwd)/$(basename "$ENGINE"):/in/engine:ro" -e ENGINE=/in/engine} \
 		${MODEL:+-v "$(cd "$(dirname "$MODEL")" && pwd):/in/model:ro" -e "MODEL=/in/model/$(basename "$MODEL")"} \
-		-e CC_IMAGE_INSIDE=1 -e HOME=/tmp -e "OUT=$OUT" -e "KEYS=$KEYS" -e "DEBS=$DEBS" -e "NAME=$NAME" -e "REVISION=$REVISION" -e "GPU=$GPU" -e "SELFTEST=$SELFTEST" -e "SERVER_ENV=$SERVER_ENV" \
+		-e CC_IMAGE_INSIDE=1 -e HOME=/tmp -e "OUT=$OUT" -e "KEYS=$KEYS" -e "DEBS=$DEBS" -e "NAME=$NAME" -e "VERSION=$VERSION" -e "REVISION=$REVISION" -e "GPU=$GPU" -e "SELFTEST=$SELFTEST" -e "SERVER_ENV=$SERVER_ENV" \
 		tie-cc-image-tools sh "$here/cc-image.sh" "$@"
 	exec "$@"
 fi
@@ -229,16 +236,16 @@ do_build() {
 	for f in "$d"/usr/share/doc/*/copyright; do cp "$f" "$r/licenses/packages/$(basename "$(dirname "$f")").txt"; done
 	cp "$top/LICENSE" "$r/licenses/LICENSE.txt"
 	cp "$top/licenses/notices/server-attest.txt" "$top/licenses/notices/nvidia-open.txt" "$r/licenses/"
-	python3 - "$r/licenses/BUILD.JSON" "$tmp/packages" "$REVISION" "$kver" "$drv" "$GPU" "$SELFTEST" "$r" "${MODEL##*.}" <<'PY'
+	python3 - "$r/licenses/BUILD.JSON" "$tmp/packages" "$VERSION" "$REVISION" "$kver" "$drv" "$GPU" "$SELFTEST" "$r" "${MODEL##*.}" <<'PY'
 import hashlib, json, os, sys
-out, packages, rev, kver, drv, gpu, selftest, root, ext = sys.argv[1:]
+out, packages, version, rev, kver, drv, gpu, selftest, root, ext = sys.argv[1:]
 def sha(p):
     h = hashlib.sha256()
     with open(os.path.join(root, p), "rb") as f:
         while b := f.read(1 << 20):
             h.update(b)
     return h.hexdigest()
-m = {"form": "gpu-cc-image", "platform": "linux/amd64", "revision": rev, "kernel": kver, "nvidia_driver": drv,
+m = {"form": "gpu-cc-image", "platform": "linux/amd64", "engine": {"version": version, "revision": rev}, "kernel": kver, "nvidia_driver": drv,
      "server_sha256": sha("server"), "engine_sha256": sha("engine"), "boot_sha256": sha("sbin/tie-boot"),
      "packages": [dict(zip(("name", "version", "sha256"), l.split())) for l in open(packages)]}
 if ext:

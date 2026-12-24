@@ -17,6 +17,7 @@ Which Q6_K matrices keep the file's rows is the loader's choice, the one `--fast
 | dense (Qwen3, Llama, Qwen2, Mistral, Granite, SmolLM2) | q, k, v (all three Q6_K, or v Q6_K beside Q4_K q and k), attn_output, gate and up (both Q6_K), ffn_down, the LM head | the rest |
 | Mamba-2 hybrids (Granite 4.0-H, Nemotron 3) | the same in their attention and FFN blocks, a shared expert's included; the LM head | the Mamba-2 mixer (ssm_in, ssm_out), the experts |
 | Phi-4-mini | the LM head | every other |
+| Muse Glimmer | ffn_down, the LM head | the rest |
 | Gemma 4 | v beside Q4_K q and k in sliding-window layers with their own KV rows, ffn_down, a tied embedding as the LM head | the rest |
 | Qwen3.5, the Qwen mixtures of experts, Qwen4, gpt-oss | none | all |
 
@@ -58,7 +59,7 @@ Records of what the golden suite did not cover before change no arithmetic and t
 
 ### Corrections to 0.1
 
-An error in an engine, where the old answer was wrong and not just another one, is corrected under the version it is in. The goldens and reference answers from before stay as they are, and the records that show the correction are added. What a release corrected is listed here. A receipt from before it that hit the error does not replay on a later release: the output tokens differ, and `tie replay` says that this can be the reason. Such a receipt is no less genuine: it replays on the release that made it. Every other receipt gives the same tokens as before.
+An error in an engine, where the old answer was wrong and not just another one, is corrected under the version it is in. The goldens and reference answers from before stay as they are, and the records that show the correction are added. What a release corrected is listed here. A receipt from before it that hit the error does not replay on a later release: the output tokens differ, and `scripts/tie replay` says that this can be the reason. Such a receipt is no less genuine: it replays on the release that made it. Every other receipt gives the same tokens as before.
 
 | Release | What was wrong | Which receipts from before give other tokens now |
 |---|---|---|
@@ -151,7 +152,7 @@ This is Q8_0's order with `ws_b = d` of the super-block. Prompts read the Q8_0 r
 
 ### Load-time conversions
 
-Exact mode reads several GGUF types as Q8_0 rows made at load; the conversion is part of the contract. Integer route (Q6_K, Q3_K): per 32 weights with `m` the largest integer `|v|`, `q8 = sign(v) * floor((2 |v| 127 + m) / (2m))` and the block scale `fp16(fl(fl(d * m) / 127))`. Float route (F32, F16, BF16, Q5_K, Q2_K, IQ4_NL, IQ4_XS, converted Q4_K): each weight dequantized as llama.cpp does (one rounding per product and per subtraction), then `scale = fp16(fl(max |w| / 127))`, `q8 = rint(fl(w * fl(1 / scale)))` clamped to `-127..127`, zeros for a scale that rounds to zero. `scripts/gguf_to_asmbin.py` is the reference ([MODELS.md](MODELS.md)). Q5_0 and MXFP4 rows run as they are, without a conversion.
+Exact mode reads several GGUF types as Q8_0 rows made at load; the conversion is part of the contract. Integer route (Q6_K, Q3_K): per 32 weights with `m` the largest integer `|v|`, `q8 = sign(v) * floor((2 |v| 127 + m) / (2m))` and the block scale `fp16(fl(fl(d * m) / 127))`. Float route (F32, F16, BF16, Q5_K, Q5_1, Q2_K, IQ4_NL, IQ4_XS, converted Q4_K): each weight dequantized as llama.cpp does (one rounding per product and per subtraction), then `scale = fp16(fl(max |w| / 127))`, `q8 = rint(fl(w * fl(1 / scale)))` clamped to `-127..127`, zeros for a scale that rounds to zero. `scripts/gguf_to_asmbin.py` is the reference ([MODELS.md](MODELS.md)). Q5_0 and MXFP4 rows run as they are, without a conversion, and so do a GGUF file's Q4_0 rows: the Q8_0 row with the codes `c - 8` and the block's own scale gives the bytes of the Q4_0 row above.
 
 Some matrices are one to the engine and have one row format for prompts: `ffn_gate` with `ffn_up`, and, except in the Qwen3.5 layouts (each its own type there), `attn_q`, `attn_k` and `attn_v` of a layer. Where all of such a group are Q4_K they run as Q4_K; otherwise each becomes Q8_0 rows, a Q4_K one among them by the float route. (While generating, the table at the top applies: a Q4_K `q` and `k` beside a Q6_K `v` are then read as Q4_K.)
 
@@ -299,6 +300,21 @@ and at the end `logits = W_head N(x)`. Phi-4-mini's `attn_qkv` and `ffn_up` hold
 3. `y_e = W_down,e (gelu(W_gate,e h) * (W_up,e h))`, `h` = `x` through the experts' own norm; `E` = the sum over the chosen in RANK order of `fl(fl(y_e * ds_e) * w_e)`, the first taken as it is, each product rounded.
 4. The FFN's output before its last norm is `fl(N(D) + N(E))`.
 
+**Muse Glimmer** (`model.py`: `Muse`; the same two files as Gemma 4): Gemma 4's two kinds of layer, with one head width and one count of KV heads, and
+
+    x = N(the embedding row)                               weights 1
+    h = N(x);  q, k, v, g = W_q h, W_k h, W_v h, W_g h
+    each head of q and of k through its RMSNorm;  v as it is
+    RoPE on q and k in the sliding-window layers, none in the full ones;  attention with scale = fl(1 / fl(sqrt(head size)))
+    a = the heads' outputs, each value times the sigmoid of g's
+    x = x + N'(W_o a)
+    h = N(x);  x = x + N'(W_down (silu(W_gate h) * (W_up h)))
+    logits = softcap(fl(z * logit_scale)),  z = W_head N(x)
+
+- `N` has the file's epsilon, `N'` 1e-8. RoPE turns the pairs `(2i, 2i + 1)`, as Llama's.
+- The sigmoid's product is Qwen3.5's attention gate below: `e = exp(-|g|)`, `num = (sign bit of g) ? e : 1`, `a = fl(fl(num * a) / fl(e + 1))`.
+- `W_q`, `W_k`, `W_v` and `W_g` are one matrix: Q4_K rows when all four are Q4_K, else Q8_0 rows.
+
 **gpt-oss** (`model.py`: `GptOss`; x86 `shared/gptoss.inc`, arm64 `aarch64/gptoss.inc`): the dense layer's attention with biases on `q`, `k`, `v` and on `W_o`'s output, and with an attention sink; even layers (from 0) slide over the file's window as Gemma's do, odd ones attend to all.
 
 - *Sink.* A head's sink `a` is a score without a value. With one chunk: `o_i = fl(c * o_i)`, `c = fl(S / fl(S + exp(fl(a - M))))` from the chunk's `M` and `S`. With several, `L` of the merge ends with `L = fl(L + exp(fl(a - M)))`.
@@ -399,7 +415,7 @@ Granite 4.0-H: a layer is a mixer or attention (Granite's scales, no RoPE), then
 3. Their weights `p_e`; with `expert_weights_norm`, `S` = their sum in rank order, at least 2^-14, and `w = fl(p_e / S)`; then `w = fl(w * expert_weights_scale)`.
 4. `y_e = W_down,e relu2(W_up,e h)`; `o = fma(w_e, y_e, o)` from +0 in ascending id, not in rank order; then `o = fma(1, s, o)`.
 
-Q5_0 rows (per 32 weights fp16 `d`, 32 high bits, 16 bytes of low nibbles; weight `d * (q - 16)`) give the bytes of the Q8_0 row with the codes `q - 16` and the same scale.
+Q5_0 rows (per 32 weights fp16 `d`, 32 high bits, 16 bytes of low nibbles; weight `d * (q - 16)`) give the bytes of the Q8_0 row with the codes `q - 16` and the same scale, and Q4_0 rows those of the codes `c - 8`.
 
 `exact_ref.c`: `ref_ssm_dt`, `ref_ssm_head`, `ref_conv4`; `model.py`: `Hybrid`.
 
@@ -479,7 +495,7 @@ After a new version: `answers.py record` with one engine, `answers.py run --add`
 | family | CPU | NVIDIA | AMD | Apple GPU | references | model: engines that gave answers; or what to record |
 | --- | --- | --- | --- | --- | --- | --- |
 | Qwen3 | yes | yes | yes (V710) | yes | covered | qwen3-0.6b-q4_k_m: arm64, x86-64; qwen3-0.6b-q8_0: arm64, x86-64; qwen3-4b-q4_k_m: amd, arm64, nvidia, x86-64 |
-| Qwen3.5 | yes | yes | no | yes | covered | qwen3.5-0.8b-q4_k_m: arm64, x86-64; qwen3.5-4b-q4_k_m: arm64, nvidia, x86-64 |
+| Qwen3.5 | yes | yes (not 27B) | no | yes | covered | qwen3.5-0.8b-q4_k_m: arm64, x86-64; qwen3.5-4b-q4_k_m: arm64, nvidia, x86-64 |
 | Qwen3-Embedding | yes | yes | no | no | covered | qwen3-embedding-0.6b-q8_0: arm64, x86-64 |
 | Qwen3-Reranker | yes | yes | no | no | covered | qwen3-reranker-0.6b-q8_0: arm64, x86-64 |
 | Llama 3.x | yes | yes | no | no | covered | llama-3.2-1b-instruct-q4_k_m: arm64, x86-64; llama-3.2-1b-instruct-q8_0: arm64, x86-64; llama-3.2-3b-instruct-q4_k_m: arm64, x86-64 |
@@ -491,6 +507,7 @@ After a new version: `answers.py record` with one engine, `answers.py run --add`
 | Granite 4.0-H | yes | no | no | no | covered | granite-4.0-h-350m-q4_k_m: arm64, x86-64; granite-4.0-h-350m-q8_0: arm64, x86-64; granite-4.0-h-micro-q4_k_m: arm64, x86-64; granite-4.0-h-micro-q8_0: arm64, x86-64 |
 | SmolLM2 | yes | 1.7B; not 135M, 360M | no | no | covered | smollm2-1.7b-instruct-q4_k_m: arm64, x86-64; smollm2-135m-instruct-q8_0: arm64, x86-64 |
 | Gemma 4 E2B, E4B, 12B, 31B | yes | no | no | no | covered | gemma-4-12b-it-q4_k_m: arm64, x86-64; gemma-4-e2b-it-q4_k_m: arm64, x86-64 |
+| Muse Glimmer 1.5 30B | yes | no | no | no | covered | muse-glimmer-1.5-30b-q4_k: arm64, x86-64 |
 | Nemotron 3 Nano 4B | yes | no | no | no | covered | nemotron-3-nano-4b-q4_k_m: arm64, x86-64 |
 | Kev decision models | yes | no | no | no | covered | kev-0.8b-q8_0: arm64, x86-64 |
 | Qwen3-30B-A3B | yes | on the A10G, L4 and L40S; others refuse to start | no | no | covered | qwen3-30b-a3b-q4_k_m: arm64, x86-64 |

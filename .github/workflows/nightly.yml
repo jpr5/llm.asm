@@ -1,0 +1,81 @@
+name: Nightly
+
+# The suites that are too slow for every batch, on main, and only when main has
+# changed since the last night that was green. By hand they always run.
+#
+# Left out: make test-gguf-faults. It did not finish in 30 minutes on 16 CPUs and has to be
+# split first.
+on:
+  schedule:
+    - cron: "11 10 * * *"   # 02:11 Pacific standard time, before Bare metal and Models
+  workflow_dispatch:
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  changed:
+    name: main has changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.look.outputs.run }}
+    steps:
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=true
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            last=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?branch=main&status=success&per_page=1" \
+              --jq '.workflow_runs[0].head_sha // "none"')
+            echo "last green: $last, main: $GITHUB_SHA"
+            [ "$last" != "$GITHUB_SHA" ] || run=false
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+  suites:
+    name: ${{ matrix.targets }}
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    runs-on: ${{ matrix.on || 'ubuntu-latest' }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { targets: test-arch-parity }
+          - { targets: test-fast-e2e-x86 test-fast-prompt-x86 test-fast-native-x86 }
+          - { targets: test-tie-chip }
+          - { targets: test-gpu-kq128 }
+          - { targets: test-quality test-tp-stress-plant-all, on: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends binutils make python3-numpy python3-jinja2 \
+            ${{ !matrix.on && 'nasm binutils-aarch64-linux-gnu qemu-user' || '' }}
+      - name: Run ${{ matrix.targets }}
+        run: |
+          set +e
+          mkdir -p build/ci-logs
+          for t in ${{ matrix.targets }}; do
+            start=$(date +%s)
+            make -j"$(nproc)" "$t" > "build/ci-logs/$t.log" 2>&1
+            rc=$?
+            echo "$t: rc=$rc, $(( $(date +%s) - start )) s"
+            [ "$rc" = 0 ] || { tail -40 "build/ci-logs/$t.log"; exit "$rc"; }
+          done
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: nightly-${{ strategy.job-index }}
+          path: build/ci-logs/
+          if-no-files-found: ignore

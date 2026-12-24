@@ -387,7 +387,7 @@ func readSettings() (settings, error) {
 
 // tlsKey makes the key of the server's HTTPS, new at every start. Nobody
 // signs for it: its digest is in the evidence, and that is what a client
-// checks (tie-attest). It is not in any image and on no disk.
+// checks (tie). It is not in any image and on no disk.
 func tlsKey() error {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {

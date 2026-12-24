@@ -10,6 +10,6 @@ engine=$1 model=$2; shift 2
 out=build/gpu/cc-image-test plain=build/gpu/cc-image-plain
 export KEYS=$out/keys ENGINE="$engine"
 [ -f "$KEYS/db.key" ] || OUT=$out sh scripts/gpu/cc-image.sh keys
-OUT=$out MODEL="$model" GPU=none SELFTEST=1 sh scripts/gpu/cc-image.sh build sign pack
+OUT=$out MODEL="$model" GPU=none SELFTEST=1 SERVER_ENV=TIE_EXACT=1 sh scripts/gpu/cc-image.sh build sign pack
 OUT=$plain MODEL= sh scripts/gpu/cc-image.sh build sign pack
 "${CC_PYTHON:-/usr/bin/python3}" scripts/gpu/test_cc_image.py "$out" "$plain" "$@"

@@ -50,7 +50,7 @@ extern api_abort_all, job_out, engine_step, power_late, g_reply_job
 extern power_poll, power_json, power_off, power_request, power_expired
 extern g_unprot, g_tcp_cap_off, g_tcp_hdr
 extern g_cfg, g_net_ip, g_tcp_port, g_tcbs, g_engine_info, g_boot_ticks, g_power_cut
-%ifdef BM_CVM
+%ifdef BM_ATTEST
 extern attest_http
 %endif
 
@@ -517,8 +517,8 @@ http_conn:
     call    ob_s
     jmp     .json200
 .boot:
-%ifdef BM_CVM
-    lea     rdi, [rel g_http_path]      ; attest.asm: the confidential VM image only
+%ifdef BM_ATTEST
+    lea     rdi, [rel g_http_path]      ; attest.asm or nitro.asm
     lea     rsi, [rel s_p_attest]
     call    k_streq
     test    rax, rax
@@ -1292,7 +1292,7 @@ s_p_reboot:     db "/v1/internal/reboot", 0
 s_p_power:      db "/v1/internal/power", 0
 s_p_event:      db "/v1/internal/power/event", 0
 s_p_event_end:
-%ifdef BM_CVM
+%ifdef BM_ATTEST
 s_p_attest:     db "/v1/attestation", 0
 s_t_server:     db "server_error", 0
 %endif

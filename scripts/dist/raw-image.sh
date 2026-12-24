@@ -8,6 +8,9 @@
 #   BUILD_MANIFEST=FILE  the build manifest of scripts/tie build: on the FAT
 #                  volume as \LICENSES\BUILD.JSON, its sha256 in .img.json
 #   RAW_ARCH=arm64 (default) or amd64 (x86-64)
+#   ATTEST=1       amd64: the image for confidential VMs, PROJECT-ROW-vVERSION-amd64-attest.img
+#                  (make baremetal-x86-cvm), with IMG.expect.json beside it: what
+#                  it has to prove (tie verify --expect, tie start --no-os). Needs go
 #   STEPS="build" (default), or any of: build pack sign upload
 #   GPU_FAMILY=nvidia-ga10x|nvidia-ad10x   the row's no-OS GPU image of that
 #                  family instead (amd64; the row lists the form gpu-FAMILY):
@@ -92,6 +95,11 @@ step_build() {
 	say "# $(ram_note "$WEIGHTS")"
 	[ "$R_SHIP" = yes ] || say "# note: models.tsv marks this row '$R_SHIP' (docs/DISTRIBUTION.md, model matrix)"
 	case " $EXTRA_CFG" in *" token="*) die "no token= in EXTRA_CFG: use BAKE_TOKEN=yes TOKEN_FILE=file" ;; esac
+	if [ "$ATTEST" = 1 ]; then
+		[ "${BAKE_TOKEN:-}" != yes ] || die "ATTEST=1: LLM.CFG is measured, and the image refuses a token in it (TIE_TOKEN in the user data)"
+		need_var BUILD_MANIFEST "the build manifest, which the image measures (scripts/tie build --row $ROW --form raw --attest)"
+		[ -n "$DRY_RUN" ] || need_tool go "for IMG.expect.json"
+	fi
 
 	CFG="$OUT/LLM.CFG"
 	cfg() {
@@ -130,8 +138,9 @@ step_build() {
 		BMX=asmllm; [ "$R_ARCH" = qwen35 ] && BMX=asmllm-qwen35
 		_x=x86_64-linux-gnu-                    # the Makefile's names for a cross build
 		case $(uname -m) in x86_64) set -- ;; *) set -- HOST_ARCH=x86_64 LD=${_x}ld X86_LD=${_x}ld OBJCOPY=${_x}objcopy X86_OBJCOPY=${_x}objcopy BMX_OBJCOPY=${_x}objcopy ;; esac
-		in_tools make -C "$REPO" baremetal-x86 "BMX_ENGINE=$BMX" "$@"
-		EFI="$REPO/build/x86/bm/$BMX/BOOTX64.EFI" BOOT=BOOTX64.EFI
+		_cvm=; [ "$ATTEST" = 0 ] || _cvm=cvm-
+		in_tools make -C "$REPO" "baremetal-x86${_cvm:+-cvm}" "BMX_ENGINE=$BMX" "$@"
+		EFI="$REPO/build/x86/bm/$_cvm$BMX/BOOTX64.EFI" BOOT=BOOTX64.EFI
 	fi
 	if [ -n "$DRY_RUN" ]; then
 		say "+ $(q sh "$DIST/licenses.sh" "$ROW" raw "$OUT/licenses")"
@@ -156,6 +165,12 @@ step_build() {
 	if [ -n "$DRY_RUN" ]; then
 		say "+ write $IMG.sha256 and $IMG.json"
 		return 0
+	fi
+	rm -f "$IMG.expect.json"
+	if [ "$ATTEST" = 1 ]; then
+		run make -s -C "$REPO" tie
+		"$REPO/build/tie" expect --efi "$EFI" --config "$CFG" --manifest "$OUT/licenses/BUILD.JSON" > "$IMG.expect.json.new"
+		mv "$IMG.expect.json.new" "$IMG.expect.json"
 	fi
 	[ "${BAKE_TOKEN:-}" = yes ] && : > "$CFG"      # the token stays in the image only
 	ISHA=$(sha256_of "$IMG")

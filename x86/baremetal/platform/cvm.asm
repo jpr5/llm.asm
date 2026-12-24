@@ -1,18 +1,20 @@
 ; ============================================================================
 ; cvm.asm -- VMBus in an isolated Hyper-V guest: an Azure confidential VM
-; (AMD SEV-SNP) with a paravisor. Built only into the confidential VM image
-; (make baremetal-image-x86-cvm, BM_CVM); release images do not have it.
+; (AMD SEV-SNP or Intel TDX) with a paravisor. Built only into the
+; confidential VM image (make baremetal-image-x86-cvm, BM_CVM); release images
+; do not have it.
 ;
 ; References: [linux] Documentation/virt/hyperv/coco.rst,
 ; arch/x86/hyperv/ivm.c (hv_ghcb_hypercall, hv_ghcb_msr_read/write,
-; hv_ghcb_negotiate_protocol, hv_mark_gpa_visibility),
+; hv_ghcb_negotiate_protocol, hv_mark_gpa_visibility, hv_tdx_hypercall,
+; hv_tdx_msr_read/write),
 ; arch/x86/kernel/cpu/mshyperv.c (SynIC registers with a paravisor),
 ; drivers/hv/hv.c, connection.c, channel.c; [ghcb] AMD's SEV-ES GHCB
 ; specification (MSR protocol, GHCB layout, VMGEXIT).
 ;
 ; What the guest sees (docs: the CVM experiments on Azure DC2as_v5):
 ;   CPUID 0x40000003 EBX bit 22 isolation; 0x4000000C EAX bit 0 paravisor,
-;   EBX bits 3:0 isolation type (2 SNP), bit 5 shared GPA boundary active,
+;   EBX bits 3:0 isolation type (2 SNP, 3 TDX), bit 5 shared GPA boundary active,
 ;   bits 11:6 its bit number. vTOM = 1 << that.
 ;   The paravisor handles #VC, CPUID, its own emulated devices and ordinary
 ;   hypercalls through the hypercall page. VMBus is the host's, so:
@@ -21,7 +23,8 @@
 ;     HvCallModifySparseGpaPageHostVisibility (rep hypercall 0xDB, through
 ;     the hypercall page) and reached at its GPA + vTOM, a second mapping
 ;     the image adds (cvm_alias). The host is given the GPA without vTOM
-;     (GPADLs), except the monitor pages, which carry it.
+;     (GPADLs), except the monitor pages, which carry it. Where vTOM is no
+;     address a 4-level page table can map, the mapping is at 1 << 46.
 ;   - the SynIC registers (SCONTROL .. SINT15, EOM included) are the
 ;     hypervisor's, reached through the GHCB page with an MSR exit; a SINT
 ;     is also written natively with the proxy bit (bit 20), as Linux does.
@@ -29,6 +32,12 @@
 ;     page (usage 1: a Hyper-V hypercall, its input copied into the page).
 ;   The GHCB page is the paravisor's: its GPA is in MSR 0xC0010130 with the
 ;   vTOM bit set, page aligned.
+; On TDX the image is a guest of the paravisor inside the TD, so nothing of
+; tdx.asm applies: the paravisor takes every #VE, and the TDX module sends each
+; TDCALL to it but one, the request to the host (hv_tdcall). That one goes where
+; the GHCB goes on SNP: SynIC registers as GHCI's MSR requests, HvPostMessage
+; and HvSignalEvent as hypercalls in registers, the message in a page the host
+; can read (g_cvm_post).
 ; No interrupt is taken, as in vmbus.asm. Only the boot core calls in here.
 ; ============================================================================
 
@@ -50,18 +59,61 @@
 %define SVM_EXIT_MSR    0x7C
 %define HVCALL_VISIBILITY 0xDB
 %define VIS_MAX         510             ; GPAs per call: (4096 - 16) / 8
+%define CVM_SNP         2               ; isolation types
+%define CVM_TDX         3
+%define HV_FAST         1 << 16
+%define TDX_RDMSR       31              ; GHCI's sub-functions
+%define TDX_WRMSR       32
+%define ALIAS_TOP       46              ; the highest slot of the shared mapping
 
 ; VMGEXIT: rep vmmcall
 %macro  VMGEXIT 0
     db      0xF3, 0x0F, 0x01, 0xD9
 %endmacro
 
-extern plat_alloc, k_memset, k_memcpy, kputs, kputx, kputu, hv_hvc
+extern plat_alloc, k_memset, k_memcpy, kputs, kputx, kputu, hv_hvc, hv_tdcall
 extern g_pml4, g_map_top, g_nx, g_mmap_buf, g_mmap_size, g_mmap_desc_size
 
 section .text
-global cvm_init, cvm_ghcb_msr, cvm_hvcall, cvm_share, cvm_alias
-global g_cvm_on, g_cvm_vtom, g_cvm_low
+global cvm_detect, cvm_init, cvm_msr, cvm_hvcall, cvm_share, cvm_alias
+global g_cvm_on, g_cvm_vtom, g_cvm_low, g_cvm_iso, g_cvm_cfg, g_cvm_tdx
+
+; cvm_detect(): what the paravisor or the host says of the isolation: g_cvm_iso,
+; g_cvm_cfg, and g_cvm_tdx = 1 for Intel TDX with a paravisor. Called first of
+; all (efi.asm). Nothing here is trusted: a host that lies about it gets an image
+; that stops, or one without evidence.
+cvm_detect:
+    push    rbx
+    mov     eax, 1
+    cpuid
+    bt      ecx, 31                     ; a hypervisor
+    jnc     .r
+    mov     eax, 0x40000000
+    cpuid
+    cmp     eax, 0x4000000C
+    jb      .r
+    cmp     ebx, 'Micr'
+    jne     .r
+    cmp     ecx, 'osof'
+    jne     .r
+    cmp     edx, 't Hv'
+    jne     .r
+    mov     eax, 0x40000003
+    cpuid
+    bt      ebx, 22                     ; HV_ISOLATION
+    jnc     .r
+    mov     eax, 0x4000000C
+    cpuid
+    mov     [rel g_cvm_cfg], eax
+    mov     [rel g_cvm_cfg + 4], ebx
+    mov     qword [rel g_cvm_iso], 1
+    and     ebx, 0xF
+    cmp     ebx, CVM_TDX
+    jne     .r
+    and     eax, 1
+    mov     [rel g_cvm_tdx], rax
+.r: pop     rbx
+    ret
 
 ; ----------------------------------------------------------------------------
 ; cvm_init() -> rax = 1 isolated and ready (g_cvm_on), 0 not an isolated
@@ -75,18 +127,10 @@ cvm_init:
     push    r14
     push    r15
     xor     r15d, r15d
-    mov     eax, 0x40000000
-    cpuid
-    cmp     eax, 0x4000000C
-    jb      .ret
-    mov     eax, 0x40000003
-    cpuid
-    bt      ebx, 22                     ; HV_ISOLATION
-    jnc     .ret
-    mov     eax, 0x4000000C
-    cpuid
-    mov     r12d, eax
-    mov     r13d, ebx
+    cmp     qword [rel g_cvm_iso], 0
+    je      .ret
+    mov     r12d, [rel g_cvm_cfg]
+    mov     r13d, [rel g_cvm_cfg + 4]
     mov     r15, -1
     KPUTS   "cvm: isolation type "
     mov     edi, r13d
@@ -98,8 +142,11 @@ cvm_init:
     call    kputu
     mov     eax, r13d
     and     eax, 0xF
-    cmp     eax, 2                      ; SNP
+    cmp     eax, CVM_SNP
+    je      .kind
+    cmp     eax, CVM_TDX
     jne     .unsup
+.kind:
     test    r12d, 1
     jz      .unsup
     bt      r13d, 5
@@ -107,19 +154,22 @@ cvm_init:
     mov     ecx, r13d
     shr     ecx, 6
     and     ecx, 0x3F
-    cmp     ecx, 39                     ; an own PML4 slot, below the
-    jb      .unsup                      ; non-canonical half (4-level paging)
-    cmp     ecx, 46
+    cmp     ecx, 39                     ; an own PML4 slot
+    jb      .unsup
+    cmp     ecx, 51                     ; a page table entry's highest
     ja      .unsup
     mov     eax, 1
     shl     rax, cl
     mov     [rel g_cvm_vtom], rax
-    mov     r14, rax
+    mov     r14, 1 << ALIAS_TOP         ; below the non-canonical half
+    cmp     rax, r14                    ; (4-level paging)
+    cmovb   r14, rax
+    mov     [rel g_cvm_va], r14
     KPUTS   ", vTOM 0x"
-    mov     rdi, r14
+    mov     rdi, [rel g_cvm_vtom]
     call    kputx
 
-    ; the shared alias: a PDPT in the PML4 slot of vTOM; page directories
+    ; the shared alias: a PDPT in its PML4 slot; page directories
     ; for the identity map's extent now, more as cvm_alias needs them
     mov     rax, r14
     shr     rax, 39
@@ -151,6 +201,9 @@ cvm_init:
     mov     rax, r14
     dec     rax
     mov     [rel g_cvm_low], rax
+
+    cmp     qword [rel g_cvm_tdx], 0
+    jne     .ready
 
     ; the GHCB page, and the protocol version: SEV_INFO through the MSR
     ; protocol, then the page's GPA back in the MSR
@@ -216,6 +269,7 @@ cvm_init:
     KPUTS   ", GHCB protocol "
     mov     rdi, [rel g_cvm_ver]
     call    kputu
+.ready:
     mov     edi, 4096                   ; input page of the visibility call
     call    plat_alloc
     test    rax, rax
@@ -226,7 +280,7 @@ cvm_init:
     KPUTS   `\n`
     jmp     .ret
 .unsup:
-    KPUTS   `: not an SNP guest with a paravisor and vTOM this image runs on\n`
+    KPUTS   `: not an SNP or TDX guest with a paravisor and vTOM this image runs on\n`
     jmp     .ret
 .nomap:
     KPUTS   `: no memory or PML4 slot for the shared mapping\n`
@@ -322,7 +376,7 @@ cvm_slot:
     ret
 
 ; cvm_alias(rdi = GPA below vTOM) -> rax = the address that reaches it
-; host-visible (GPA + vTOM, mapped), or 0
+; host-visible (g_cvm_va + GPA, mapped to vTOM + GPA), or 0
 cvm_alias:
     push    rbx
     mov     rbx, rdi
@@ -332,18 +386,21 @@ cvm_alias:
     mov     rax, cr3
     mov     cr3, rax
     mov     rax, rbx
-    or      rax, [rel g_cvm_vtom]
+    or      rax, [rel g_cvm_va]
 .r: pop     rbx
     ret
 
 ; ----------------------------------------------------------------------------
-; cvm_ghcb_msr(edi = MSR, rsi = value, edx = 1 write / 0 read) -> rax = the
+; cvm_msr(edi = MSR, rsi = value, edx = 1 write / 0 read) -> rax = the
 ; value read (0 after a write or a failed exit). [linux] hv_ghcb_msr_write,
 ; hv_ghcb_hv_call: rcx (and rax, rdx for a write) in the save area,
 ; sw_exit_code SVM_EXIT_MSR, sw_exit_info_1 = write, VMGEXIT; a non-zero
-; low half of sw_exit_info_1 is an error.
+; low half of sw_exit_info_1 is an error. On TDX [linux] hv_tdx_msr_read and
+; hv_tdx_msr_write: the MSR in r12, the value in r13, a value read in r11.
 ; ----------------------------------------------------------------------------
-cvm_ghcb_msr:
+cvm_msr:
+    cmp     qword [rel g_cvm_tdx], 0
+    jne     .tdx
     push    rbx
     push    r12
     push    r13
@@ -392,7 +449,7 @@ cvm_ghcb_msr:
     inc     qword [rel g_cvm_err]
     cmp     qword [rel g_cvm_err], 8    ; the first few only
     ja      .z
-    KPUTS   "cvm: GHCB MSR exit failed, MSR 0x"
+    KPUTS   "cvm: the hypervisor refused MSR 0x"
     mov     edi, r12d
     call    kputx
     KPUTS   `\n`
@@ -403,14 +460,44 @@ cvm_ghcb_msr:
     pop     r12
     pop     rbx
     ret
+.tdx:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    sub     rsp, 8
+    mov     r12d, edi
+    mov     r14d, edx
+    mov     r8d, edi
+    xor     r9d, r9d
+    mov     eax, TDX_WRMSR
+    mov     ecx, TDX_RDMSR
+    test    edx, edx
+    cmovnz  r9, rsi
+    cmovz   eax, ecx
+    mov     esi, eax
+    xor     edi, edi                    ; a request of GHCI's
+    xor     edx, edx
+    xor     ecx, ecx
+    call    hv_tdcall
+    test    rax, rax
+    jnz     .err
+    test    r14d, r14d
+    jnz     .r                          ; (rax is 0)
+    mov     rax, rdx
+    jmp     .r
 
 ; ----------------------------------------------------------------------------
 ; cvm_hvcall(edi = call code, rsi = input, rdx = its bytes) -> rax = the
 ; hypervisor status (16 bits). [linux] hv_ghcb_hypercall: the page zeroed,
 ; the protocol version, usage 1, call code in hypercallinput, input from offset 0, no
-; output page; VMGEXIT; status in hypercalloutput.callstatus.
+; output page; VMGEXIT; status in hypercalloutput.callstatus. On TDX [linux]
+; hv_tdx_hypercall: an input of 8 bytes in a register (a fast call), a longer
+; one in g_cvm_post, whose GPA is given without vTOM; the status in r11.
 ; ----------------------------------------------------------------------------
 cvm_hvcall:
+    cmp     qword [rel g_cvm_tdx], 0
+    jne     .tdx
     push    rbx
     push    r12
     push    r13
@@ -442,12 +529,60 @@ cvm_hvcall:
     mov     dword [rbx + GHCB_USAGE], 0xFFFFFFFF
     mov     qword [rbx + GHCB_VALID], 0
     mov     qword [rbx + GHCB_VALID + 8], 0
-    add     rsp, 8
+.r: add     rsp, 8
     pop     r14
     pop     r13
     pop     r12
     pop     rbx
     ret
+.tdx:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    sub     rsp, 8
+    mov     r12d, edi
+    mov     r13, rsi
+    mov     r14, rdx
+    cmp     r14, 8
+    jne     .page
+    mov     rdx, [r13]
+    or      r12d, HV_FAST
+    jmp     .go
+.page:
+    mov     eax, 0xFFFF                 ; no status of the hypervisor's
+    cmp     r14, 4096
+    ja      .r
+    mov     rbx, [rel g_cvm_post]
+    test    rbx, rbx
+    jnz     .have
+    mov     edi, 4096                   ; (the visibility call needs the
+    call    cvm_share                   ; hypercall page, up after cvm_init)
+    mov     rbx, rax
+    test    rax, rax
+    mov     eax, 0xFFFF
+    jz      .r
+    mov     [rel g_cvm_post], rbx
+.have:
+    mov     rdi, rbx
+    xor     esi, esi
+    mov     edx, 4096
+    call    k_memset
+    mov     rdi, rbx
+    mov     rsi, r13
+    mov     rdx, r14
+    call    k_memcpy
+    mov     rdx, rbx
+    and     rdx, [rel g_cvm_low]
+.go:
+    mov     edi, r12d
+    xor     esi, esi
+    xor     ecx, ecx
+    xor     r8d, r8d
+    xor     r9d, r9d
+    call    hv_tdcall
+    movzx   eax, dx
+    jmp     .r
 
 ; ----------------------------------------------------------------------------
 ; cvm_share(rdi = bytes) -> rax = the shared alias of new memory the host
@@ -524,7 +659,7 @@ cvm_share:
     add     r14, r15
     jmp     .chunk
 .done:
-    or      rbx, [rel g_cvm_vtom]
+    or      rbx, [rel g_cvm_va]
     mov     rdi, rbx
     xor     esi, esi
     mov     rdx, r12
@@ -550,12 +685,17 @@ cvm_share:
 
 section .data
 align 8
-g_cvm_low:      dq -1                   ; GPA mask: vTOM - 1 when isolated
+g_cvm_low:      dq -1                   ; GPA mask: g_cvm_va - 1 when isolated
 
 section .bss
 alignb 8
 g_cvm_on:       resq 1                  ; 1: isolated, the paths here in use
+g_cvm_iso:      resq 1                  ; cvm_detect: an isolated Hyper-V guest,
+g_cvm_cfg:      resd 2                  ; CPUID 0x4000000C's EAX and EBX,
+g_cvm_tdx:      resq 1                  ; Intel TDX with a paravisor
 g_cvm_vtom:     resq 1
+g_cvm_va:       resq 1                  ; the shared alias: vTOM, or below it
+g_cvm_post:     resq 1                  ; TDX: the page of HvPostMessage's input
 g_cvm_ghcb:     resq 1                  ; the GHCB page at its shared alias
 g_cvm_ver:      resq 1                  ; GHCB protocol version
 g_cvm_pdpt:     resq 1                  ; PDPT of the shared alias

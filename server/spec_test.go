@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -106,7 +107,9 @@ func TestIntegrationSpec(t *testing.T) {
 			if stats.Rounds.Load() == 0 {
 				t.Fatalf("draft %s k=%d: no speculative rounds", filepath.Base(dm), k)
 			}
-			if dm == e.model && !c.adapt && stats.Accepted.Load() == 0 {
+			// the x86 engine cannot verify drafts with Qwen3.5's recurrent layers (.asmbin v3), and the server then drafts nothing
+			alone := stats.Drafted.Load() == 0 && strings.Contains(filepath.Base(e.model), "-v3")
+			if dm == e.model && !c.adapt && !alone && stats.Accepted.Load() == 0 {
 				t.Fatalf("draft = target, k=%d: nothing accepted", k)
 			}
 		}

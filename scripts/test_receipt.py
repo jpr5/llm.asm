@@ -3,13 +3,14 @@
 server and a real engine on a small model, against the engine's own CLI.
 
   scripts/test_receipt.py --server build/server/server --bin build/asm-llm --model M.gguf
-                          [--run "qemu-aarch64 -cpu max"] [--long M2.gguf]
+                          [--run "qemu-aarch64 -cpu max"] [--long M2.gguf] [--tie build/tie]
 
 Checks: the prompt and output fingerprints are those of the token ids the CLI
 prints for the same prompt; the streamed receipt is the same; tie replay says
 match for a sampled answer, and names the field for a changed version, seed,
 request and model file; no receipt in a fast mode. --long: a model whose
 context holds over 2000 tokens, so the prompt's ids come in several frames.
+--tie: the compiled tie, which has to say what scripts/tie says in every replay.
 """
 import argparse
 import hashlib
@@ -91,6 +92,7 @@ def main():
         ap.add_argument("--" + k, required=True)
     ap.add_argument("--run", default="")
     ap.add_argument("--long")
+    ap.add_argument("--tie")
     a = ap.parse_args()
     tmp = tempfile.TemporaryDirectory()
     at = lambda n: os.path.join(tmp.name, n)
@@ -100,8 +102,13 @@ def main():
             json.dump(rec, f)
         with open(at("req"), "wb") as f:
             f.write(req)
-        r = subprocess.run([sys.executable, TIE, "replay", at("rec"), at("req"), "--url", url], capture_output=True, text=True)
-        return r.returncode, r.stdout + r.stderr
+        both = []
+        for cmd in [[sys.executable, TIE]] + ([[a.tie]] if a.tie else []):
+            r = subprocess.run(cmd + ["replay", at("rec"), at("req"), "--url", url], capture_output=True, text=True)
+            both.append((r.returncode, r.stdout + r.stderr))
+        if both[0] != both[-1]:
+            ok(False, "the compiled tie says what scripts/tie says: %r, %r" % (both[-1], both[0]))
+        return both[0]
 
     s = Server(a, a.model)
     try:
@@ -110,6 +117,7 @@ def main():
         req = json.dumps(body).encode()
         answer = json.loads(s.post(req)[1])
         rec = answer["receipt"]
+        ok(rec["output"]["text_sha256"] == hashlib.sha256(answer["choices"][0]["message"]["content"].encode()).hexdigest(), "the text's fingerprint")
         again = json.dumps(dict(body, seed=rec["settings"]["seed"], stream=True)).encode()
         ev = [e[6:] for e in s.post(again)[1].decode().split("\n\n") if e]
         st = json.loads(ev[-2])["receipt"]
@@ -123,6 +131,10 @@ def main():
         bad["choices"][0]["message"]["content"] += "."
         rc, out = tie(bad, req, s.url)
         ok(rc == 1 and out.startswith("NO MATCH: text"), "replay of an answer whose text was changed: " + out.splitlines()[0][:70])
+        old = json.loads(json.dumps(answer))
+        del old["receipt"]["output"]["text_sha256"]
+        rc, out = tie(old, req, s.url)
+        ok(rc == 0 and "and the same text" in out.splitlines()[0], "replay of a receipt from before text_sha256: " + out.splitlines()[0][:40])
         rc, out = tie(dict(rec, signature={"alg": "ed25519", "key": "", "value": ""}), req, s.url)
         ok(rc == 0 and out.startswith("MATCH") and "does not check the receipt's signature" in out, "replay of a signed receipt: the same, and says so")
         for path, val in (("arithmetic", "tie-exact/0.9"), ("engine.version", "0.0.1"), ("model.sha256", "0" * 64), ("settings.seed", 7)):
@@ -137,6 +149,7 @@ def main():
         for v, tok, note in (("0.8.5", "0" * 64, True), ("0.8.5", rec["output"]["sha256"], False), ("0.8.6", "0" * 64, False)):
             bad = json.loads(json.dumps(rec))
             bad["engine"]["version"], bad["output"]["sha256"] = v, tok
+            note = note and rec["arithmetic"] == "tie-exact/0.1"    # what was corrected
             rc, out = tie(bad, req, s.url)
             ok(rc == 1 and ("release 0.8.6 corrected errors of tie-exact/0.1" in out) == note and
                ("the output tokens are " + ("different" if tok[:9] == "0" * 9 else "the same")) in out,

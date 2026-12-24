@@ -1,7 +1,7 @@
 package verify
 
 // The no-OS image on Google Cloud's Intel TDX, a c3-standard-4, us-central1-a,
-// December 23, 2026: evidence tie-attest asked for and saved there. gcp-bm: the
+// December 23, 2026: evidence tie asked for and saved there. gcp-bm: the
 // image; -tmodel: one bit of the model flipped (and MODEL.CRC made to match);
 // -tcfg: engine=--fast in LLM.CFG; -tefi: one letter of BOOTX64.EFI changed.
 // All four booted and answered.

@@ -29,12 +29,12 @@ MUTANTS = [
     ("multirow-tail-dropped", 16,
      "        cbz     x26, 51f\n50:\n        SCALE1  \\fp16, 15, 14, \\sr, x25\n"
      "        ldp     q0, q1, [x0], #32\n        ldp     q2, q3, [\\wr], #32\n"
-     "        movi    v4.4s, #0\n        sdot    v4.4s, v0.16b, v2.16b\n"
-     "        sdot    v4.4s, v1.16b, v3.16b\n        scvtf   v4.4s, v4.4s\n",
+     "        movi    v4.4s, #0\n        Q8DOT   v4, v0, v2\n"
+     "        Q8DOT   v4, v1, v3\n        scvtf   v4.4s, v4.4s\n",
      "        b       51f\n50:\n        SCALE1  \\fp16, 15, 14, \\sr, x25\n"
      "        ldp     q0, q1, [x0], #32\n        ldp     q2, q3, [\\wr], #32\n"
-     "        movi    v4.4s, #0\n        sdot    v4.4s, v0.16b, v2.16b\n"
-     "        sdot    v4.4s, v1.16b, v3.16b\n        scvtf   v4.4s, v4.4s\n", True,
+     "        movi    v4.4s, #0\n        Q8DOT   v4, v0, v2\n"
+     "        Q8DOT   v4, v1, v3\n        scvtf   v4.4s, v4.4s\n", True,
      "4-row pass: tail blocks (K % 128) never accumulated"),
     ("v2-scales-read-as-v1", 2,
      "        ldr     d24, [x15, x4]\n        fcvtl   v24.4s, v24.4h\n",
@@ -50,11 +50,6 @@ MUTANTS = [
      "        sub     x25, x25, #16\n",
      "        SCALE4  \\fp16, 26, 24, \\sr, x25         // x25 = copy of the xs ptr\n", True,
      "4-row addp pass: rows 1-3 use the activation scales of later blocks"),
-    ("v1-hi-into-lo", 1,
-     "        fmla    v\\hi\\().4s, v7.4s, v\\s\\().s[\\lane]\n",
-     "        fmla    v\\lo\\().4s, v7.4s, v\\s\\().s[\\lane]\n", False,
-     "x86-order variant: high half accumulated into the low accumulator "
-     "(same sum, different rounding; e2e only bounds logits, V1 identity is a kernel check)"),
 ]
 
 

@@ -8,6 +8,7 @@ package verify
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/sha512"
@@ -134,11 +135,9 @@ func verifyNitroTPM(r *Result, ev *attest.Evidence, exp Expect, accepted bool) {
 	if len(exp.SNPMeasurements) > 0 {
 		r.add(false, "SEV-SNP launch measurement pinned, but nitrotpm evidence is not from a confidential VM")
 	}
-	if len(exp.ImageDigests) > 0 || exp.ConfigSHA256 != "" {
+	bare := ev.Kind == attest.KindBareMetal
+	if !bare && (len(exp.ImageDigests) > 0 || exp.ConfigSHA256 != "") {
 		r.add(false, "boot image or LLM.CFG pinned, but the evidence is not from the bare-metal image")
-	}
-	if !r.add(ev.Kind == "", "evidence of the server") {
-		return
 	}
 
 	// 1. The document: AWS's signature, our nonce.
@@ -171,7 +170,13 @@ func verifyNitroTPM(r *Result, ev *attest.Evidence, exp Expect, accepted bool) {
 	}
 	err = nitroSignature(sign1, leaf)
 	r.add(err == nil, "document signed by that certificate's key (ES384)%s", errSuffix(err))
-	r.add(len(exp.Nonce) > 0 && bytes.Equal(doc.Nonce, exp.Nonce), "document is %s: it holds the nonce", exp.fresh())
+	if bare {
+		// never the client's own bytes: it could send as a nonce what names a receipt
+		signed, what := exp.signed()
+		r.add(bytes.Equal(doc.Nonce, signed), "document is %s: it holds %s", exp.fresh(), what)
+	} else {
+		r.add(len(exp.Nonce) > 0 && bytes.Equal(doc.Nonce, exp.Nonce), "document is %s: it holds the nonce", exp.fresh())
+	}
 
 	// 2. The measurements: the events replayed onto the base give the
 	// signed PCR value, so they were the last things extended into it.
@@ -189,8 +194,14 @@ func verifyNitroTPM(r *Result, ev *attest.Evidence, exp Expect, accepted bool) {
 	}
 	r.PCRValue = value
 	base, err := hex.DecodeString(ev.PCRBase)
-	r.add(err == nil && len(base) == sha512.Size384, "PCR %d base value given", ev.PCR)
-	r.add(attest.CheckEventNames(ev.Events) == nil, "events: %s", eventNames(ev.Events))
+	if bare {
+		r.add(ev.PCR == bareMetalPCR, "the measurement PCR is %d, the image's", bareMetalPCR)
+		r.add(err == nil && bytes.Equal(base, make([]byte, sha512.Size384)), "measurements start from zero")
+		r.add(attest.CheckEventsAre(ev.Events, attest.GPUImageEvents) == nil, "events: %s", eventNames(ev.Events))
+	} else {
+		r.add(err == nil && len(base) == sha512.Size384, "PCR %d base value given", ev.PCR)
+		r.add(attest.CheckEventNames(ev.Events) == nil, "events: %s", eventNames(ev.Events))
+	}
 	replayed, err := attest.NitroReplay(base, ev.Events)
 	r.add(err == nil && bytes.Equal(replayed, value), "events replay to the signed PCR %d value", ev.PCR)
 	for _, e := range ev.Events {
@@ -204,7 +215,9 @@ func verifyNitroTPM(r *Result, ev *attest.Evidence, exp Expect, accepted bool) {
 		v := doc.PCRs[uint32(p)]
 		r.add(v != nil && strings.EqualFold(hex.EncodeToString(v), want), "PCR %d equals the pinned value", p)
 	}
-	if exp.PCRs[4] == "" && exp.PCRs[7] == "" {
+	if bare {
+		verifyNitroBoot(r, ev, doc, exp)
+	} else if exp.PCRs[4] == "" && exp.PCRs[7] == "" {
 		r.note("warn", "operating system not pinned: PCR 4 (what booted) and PCR 7 (secure boot) are as the instance has them (pin with --pcr N=HEX)")
 	}
 	for _, p := range []uint32{4, 7, 12} {
@@ -216,4 +229,24 @@ func verifyNitroTPM(r *Result, ev *attest.Evidence, exp Expect, accepted bool) {
 
 	// 4. What was measured against what the client expects.
 	verifyExpectations(r, ev, exp)
+}
+
+// verifyNitroBoot: what an instance with the no-OS image booted. PCR 4 has the
+// Authenticode SHA-384 of every program that the firmware started, and the event log says
+// what went into it. Nobody signs the log: it counts because it replays to the PCR.
+func verifyNitroBoot(r *Result, ev *attest.Evidence, doc *attest.NitroDocument, exp Expect) {
+	log, err := parseEventLog(ev.EventLog, algSHA384)
+	if !r.add(err == nil && len(log) > 0, "event log parses (%d events)%s", len(log), errSuffix(err)) {
+		return
+	}
+	pcr4 := make([]byte, sha512.Size384)
+	for _, e := range log {
+		if e.PCR == 4 && e.Type != evNoAction && e.Digest != nil {
+			pcr4 = extendRTMR(pcr4, e.Digest) // SHA-384 of both, as a TPM does it
+		}
+	}
+	r.add(bytes.Equal(pcr4, doc.PCRs[4]), "event log replays to the signed PCR 4")
+	checkBooted(r, "PCR 4", "sha384", booted(log, crypto.SHA384), exp)
+	checkDrivers(r, attest.PlatformNitroTPM, hex.EncodeToString(doc.PCRs[2]), true, exp)
+	checkConfig(r, ev, exp)
 }

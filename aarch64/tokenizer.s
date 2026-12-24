@@ -309,7 +309,8 @@ tok_encode_bpe:
 // uint64 tok_build_chat_prompt(const char *prompt, uint32 *out_toks,
 //                              uint64 max_toks, int raw_mode, int think_mode)
 // x0 = prompt, x1 = out_toks, x2 = max_toks, x3 = raw_mode, x4 = think_mode
-// (raw / think tested as full 64-bit values, as x86 `test r15, r15`).
+// (raw / think tested as full 64-bit values, as x86 `test r15, r15`; think 4: as the
+// file's template has it, on for Granite 4.2 and Nemotron, off for the others).
 // x0 = tokens written, or -1 (TOK_TOO_LONG) when the prompt does not fit.
 // ----------------------------------------------------------------------------
         .type tok_build_chat_prompt, %function
@@ -364,6 +365,7 @@ tok_build_chat_prompt:
         mov     x0, x19
         mov     x2, x20
         mov     x3, x21
+        mov     x4, x23
         bl      tok_tpl_chat
         ADDR    x9, g_spm                       // SentencePiece: the reply's first piece
         ldr     x10, [x9, #SPM_ON]              // loses its leading space (as llama.cpp's
@@ -374,6 +376,48 @@ tok_build_chat_prompt:
         b       .Lcp_ret
 11:
         // Template ids from g_ctx: the v3 header's, or the Qwen3 ids (model_init)
+        // Qwen3.8 with --think, at the start of a conversation: <|im_start|> "system\n", the
+        // reasoning effort (its template's default), <|im_end|> "\n"
+        ADDR    x12, g_ctx
+        ldr     x9, [x12, #CTX_TPL_THINK_NL]
+        cmp     x9, #4
+        b.ne    16f
+        tst     x23, #~4                        // (0 or 4: off)
+        b.eq    16f
+        ADDR    x9, g_tpl_force
+        ldr     x9, [x9]
+        tbz     x9, #63, 14f
+        ADDR    x9, g_chat_pos
+        ldr     x9, [x9]
+        cmp     x9, #0
+        cset    x9, eq
+14:
+        cbz     x9, 16f
+        str     x0, [sp, #56]                   // the user prompt's byte length
+        ldr     w9, [x12, #CTX_TOK_IM_START]
+        str     w9, [x20]
+        ADDR    x0, tok_eff_sys
+        mov     x1, #(tok_eff_sys_e - tok_eff_sys)
+        add     x2, x20, #4
+        sub     x3, x21, #24                    // room for the rest of the template
+        bl      tok_encode_bpe
+        tbnz    x0, #63, .Lcp_ret               // TOK_TOO_LONG
+        ADDR    x12, g_ctx
+        add     x10, x20, x0, lsl #2
+        ldr     w9, [x12, #CTX_TOK_IM_END]
+        str     w9, [x10, #4]
+        ldr     w9, [x12, #CTX_TOK_NL]
+        str     w9, [x10, #8]
+        add     x0, x0, #3
+        add     x20, x20, x0, lsl #2            // the user turn after it
+        sub     x21, x21, x0
+        ldr     x9, [sp, #56]
+        str     x0, [sp, #56]
+        mov     x0, x9
+        b       17f
+16:
+        str     xzr, [sp, #56]
+17:
         // Prefix: <|im_start|> user \n
         ADDR    x12, g_ctx
         ldr     w9, [x12, #CTX_TOK_IM_START]
@@ -414,7 +458,8 @@ tok_build_chat_prompt:
         ldr     x11, [x12, #CTX_TPL_THINK_NL]
         cmp     x11, #2
         b.eq    2f
-        cbnz    x23, 3f
+        tst     x23, #~4                        // (0 or 4: off)
+        b.ne    3f
         ldr     w11, [x12, #CTX_TOK_THINK_START]
         str     w11, [x10, #0]
         ldr     w11, [x12, #CTX_TOK_NL2]
@@ -434,7 +479,8 @@ tok_build_chat_prompt:
         str     w11, [x10, #4]
         add     x9, x9, #2
 2:
-        mov     x0, x9
+        ldr     x0, [sp, #56]                   // (the system turn's tokens before)
+        add     x0, x0, x9
 .Lcp_ret:
         ldp     x19, x20, [sp, #16]
         ldp     x21, x22, [sp, #32]
@@ -531,7 +577,7 @@ tok_tpl_chat:
         mov     x29, sp
         stp     x19, x20, [sp, #16]
         stp     x21, x22, [sp, #32]
-        str     x23, [sp, #48]
+        stp     x23, x4, [sp, #48]              // (think_mode)
         mov     x19, x0
         mov     x20, x1
         mov     x21, x2
@@ -568,7 +614,7 @@ tok_tpl_chat:
         mov     x0, x19
         mov     x1, x20
         add     x2, x21, x23, lsl #2
-        bl      tok_encode_bpe
+        bl      tok_user_text
         tbnz    x0, #63, 9f
         add     x23, x23, x0
         mov     x0, #2                          // generation prompt
@@ -576,6 +622,18 @@ tok_tpl_chat:
         sub     x2, x22, x23
         bl      tok_tpl_seq
         tbnz    x0, #63, 9f
+        ldr     x9, [sp, #56]                   // thinking on, Granite 4.2 and Nemotron: the
+        cbz     x9, 3f                          // suffix <|im_end|> \n ... <think> </think> ends
+        ADDR    x9, g_tok_tpl                   // in <think> \n
+        ldr     x9, [x9]
+        sub     x9, x9, #16
+        cmp     x9, #1
+        b.hi    3f
+        add     x9, x21, x23, lsl #2
+        ldr     w10, [x9, #4]                   // (its own second token)
+        add     x9, x9, x0, lsl #2
+        stur    w10, [x9, #-4]
+3:
         add     x0, x23, x0
 9:
 .Ltc_ret:
@@ -646,6 +704,107 @@ tok_tpl_chat:
         add     sp, sp, #64
         b       .Ltc_ret
         .size tok_tpl_chat, . - tok_tpl_chat
+
+// tok_user_text(x0 text, x1 length, x2 out, x3 room) -> x0 n: a user's text for the
+// template: tok_encode_bpe, but Muse Glimmer's (19) writes a space into each "<|",
+// "<image>" and "<video>" of a caller's text, after the "<" (server/archtmpl.go
+// museEsc). The word split ends at that "<", so the text goes in pieces: up to it,
+// then from it on with a space in its place, put back after.
+        .type tok_user_text, %function
+tok_user_text:
+        ADDR    x9, g_tok_tpl
+        ldr     x9, [x9]
+        cmp     x9, #TPL_MUSE
+        b.ne    tok_encode_bpe
+        stp     x29, x30, [sp, #-80]!
+        mov     x29, sp
+        stp     x19, x20, [sp, #16]
+        stp     x21, x22, [sp, #32]
+        stp     x23, x24, [sp, #48]
+        str     x25, [sp, #64]
+        mov     x19, x0                         // the piece
+        add     x20, x0, x1                     // the end
+        mov     x21, x2                         // out
+        mov     x22, x3                         // room
+        mov     x23, #0                         // n
+        mov     x24, #0                         // 1: the piece begins with a "<" to put back
+        mov     x25, x0                         // where the next one is looked for
+1:
+        sub     x9, x20, x25
+        cmp     x9, #2
+        b.lt    5f
+        ldrb    w10, [x25]
+        cmp     w10, #'<'
+        b.ne    3f
+        ldrb    w10, [x25, #1]
+        cmp     w10, #'|'
+        b.eq    4f
+        cmp     x9, #7
+        b.lt    3f
+        ADDR    x11, tok_media
+        mov     x12, #0                         // "<image>", "<video>"
+        mov     x13, #0
+2:
+        ldrb    w10, [x25, x13]
+        ldrb    w14, [x11, x13]
+        cmp     w10, w14
+        b.ne    21f
+        add     x13, x13, #1
+        cmp     x13, #7
+        b.lo    2b
+        b       4f
+21:
+        cbnz    x12, 3f
+        mov     x12, #1
+        add     x11, x11, #7
+        mov     x13, #0
+        b       2b
+3:
+        add     x25, x25, #1
+        b       1b
+4:
+        add     x1, x25, #1
+        bl      7f
+        tbnz    x0, #63, 6f
+        mov     x19, x25
+        mov     w9, #' '
+        strb    w9, [x19]
+        mov     x24, #1
+        add     x25, x25, #1
+        b       1b
+5:
+        mov     x1, x20
+        bl      7f
+        tbnz    x0, #63, 6f
+        mov     x0, x23
+6:
+        ldr     x25, [sp, #64]
+        ldp     x23, x24, [sp, #48]
+        ldp     x21, x22, [sp, #32]
+        ldp     x19, x20, [sp, #16]
+        ldp     x29, x30, [sp], #80
+        ret
+7:                                              // x19 .. x1 -> x0 tok_encode_bpe's
+        str     x30, [sp, #72]
+        sub     x1, x1, x19
+        mov     x0, x19
+        add     x2, x21, x23, lsl #2
+        sub     x3, x22, x23
+        bl      tok_encode_bpe
+        cbz     x24, 8f
+        mov     w9, #'<'
+        strb    w9, [x19]
+8:
+        tbnz    x0, #63, 9f
+        add     x23, x23, x0
+9:
+        ldr     x30, [sp, #72]
+        ret
+        .size tok_user_text, . - tok_user_text
+        .section .rodata
+tok_media:
+        .ascii  "<image><video>"
+        .text
 
 // tpl_date() -> x0 = "YYYY-MM-DD", x1 = 10: the TIE_DATE environment value
 // when main found one of 10 bytes (g_tie_date), else today's date in UTC
@@ -1270,6 +1429,12 @@ g_bpe_bos:                                      // 1 + the BOS id a --raw BPE pr
 g_tok_pretok:                                   // 1 = pre-tokenize as the reference does (the default;
         .quad   1                               // --no-pretok / --pretok), as shared/tokenizer.asm
         .section .rodata
+tok_eff_sys:                                    // Qwen3.8's system turn with thinking on
+        .ascii  "system\nReasoning effort is set to xhigh. Please think carefully through the task, "
+        .ascii  "validate key assumptions, consider plausible alternatives, and prioritize correctness, "
+        .ascii  "consistency, and clarity in the final answer."
+tok_eff_sys_e:
+        .balign 8
 tok_u8len:                                      // UTF-8 length by the lead byte's top 4 bits
         .byte   1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 3, 4
         .bss

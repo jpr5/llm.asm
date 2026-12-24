@@ -13,7 +13,6 @@ package verify
 import (
 	"bytes"
 	"crypto"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
@@ -133,11 +132,12 @@ func FillVCEK(ev *attest.Evidence) error {
 // digests only: the type of an event and its data are the word of whoever serves
 // the log. So a mark is known by the digest of its text, and anything else
 // counts as a program that ran, whatever the log calls it.
-func booted(log []LogEvent) []string {
+func booted(log []LogEvent, alg crypto.Hash) []string {
 	marks := map[string]bool{}
 	for _, m := range bootMarks {
-		d := sha256.Sum256([]byte(m))
-		marks[string(d[:])] = true
+		h := alg.New()
+		io.WriteString(h, m)
+		marks[string(h.Sum(nil))] = true
 	}
 	var out []string
 	for _, e := range log {
@@ -185,11 +185,13 @@ func verifyBareMetal(r *Result, ev *attest.Evidence, quoted []int, exp Expect) {
 		strings.Join(attest.BareMetalEvents, ", tie:"))
 
 	// PCR 4: what the firmware booted
-	checkBooted(r, "PCR 4", "sha256", booted(log), exp)
+	checkBooted(r, "PCR 4", "sha256", booted(log, crypto.SHA256), exp)
 
-	if exp.PCRs[2] == "" {
-		r.note("warn", "PCR 2 not pinned: it holds the drivers the firmware loaded, and one of somebody else's would run before the boot image without showing in PCR 4 (--pcr 2=%s)", ev.PCRs["2"])
+	platform := ""
+	if ev.Platform != nil {
+		platform = ev.Platform.Type
 	}
+	checkDrivers(r, platform, ev.PCRs["2"], slices.Contains(quoted, 2), exp)
 	checkConfig(r, ev, exp)
 }
 

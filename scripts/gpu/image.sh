@@ -15,14 +15,16 @@
 #   \LICENSES\*             LICENSES_DIR (scripts/dist/licenses.sh, BUILD.JSON)
 #   \GSP.DAT, \NVIDIA\*     NVIDIA's GSP firmware and its licence, unmodified
 #                           (scripts/gpu/firmware.sh install)
-# with OUT.img.sha256 and OUT.img.json (what is inside) beside it. The same
+# with OUT.img.sha256 and OUT.img.json (what is inside) beside it, and
+# OUT.img.expect.json, what the image has to prove (tie verify --expect). The same
 # image boots on AWS (ENA), Azure (netvsc) and other clouds' NICs the
 # platform drives; the GPU must be one of FAMILY's.
 #   WEIGHTS=FILE        the model, a GGUF (required); over SPLIT_BYTES
 #                       (4000 MiB; a multiple of 64 KiB) it goes on the
 #                       disk in parts of that length
 #   MODEL_NAME=NAME     name= in LLM.CFG (default: the file's name)
-#   LICENSES_DIR=DIR    licence texts and notice for \LICENSES (optional)
+#   LICENSES_DIR=DIR    licence texts and notice for \LICENSES (optional); no
+#                       OUT.img.expect.json without a BUILD.JSON in it
 #   BUILD_MANIFEST=FILE its sha256 goes into OUT.img.json
 #   GPU_EFI=FILE        a BOOTX64.EFI built already by bm.sh FAMILY
 #   VERSION, REVISION   the release and the commit (scripts/tie sets both);
@@ -30,7 +32,7 @@
 #   HTTP_PORT (8080), EXTRA_CFG="key=value ..." (no token= there)
 #   BAKE_TOKEN=yes TOKEN_FILE=FILE  a private image only: token= in LLM.CFG
 # Needs what bm.sh needs, and mkfs.fat, mtools, sgdisk; go (tie-crc) or
-# python3 (scripts/tiecrc.py) for MODEL.CRC.
+# python3 (scripts/tiecrc.py) for MODEL.CRC; go for OUT.img.expect.json.
 set -eu
 top=$(cd "$(dirname "$0")/../.." && pwd)
 die() { echo "image.sh: $*" >&2; exit 1; }
@@ -100,6 +102,21 @@ sh "$top/scripts/dist/receipt-cfg.sh" "$crc" "$wsha" "${VERSION:-}" "$REVISION" 
 EXTRA_BYTES=$(( $(size "$gsp") + (4 << 20) )) LICENSES_DIR=${LICENSES_DIR:-} BOOT_NAME=BOOTX64.EFI MODEL_CRC=$crc \
 	sh "$top/aarch64/baremetal/mkimage.sh" "$img" "$efi" "$cfg" "$WEIGHTS" MODEL.GGUF > /dev/null
 sh "$top/scripts/gpu/firmware.sh" install "$img@@1M"
+
+# what tie verify --expect compares. A token is no part of it: that image proves nothing
+# anybody else could check.
+rm -f "$img.expect.json"
+if [ "${BAKE_TOKEN:-}" = yes ]; then
+	echo "# no $img.expect.json: LLM.CFG has the token in it"
+elif [ ! -f "${LICENSES_DIR:-}/BUILD.JSON" ]; then
+	echo "# no $img.expect.json: the image has no BUILD.JSON"
+elif ! command -v go >/dev/null 2>&1; then
+	echo "# no $img.expect.json: it needs go (make tie)"
+else
+	make -s -C "$top" tie
+	"$top/build/tie" expect --efi "$efi" --config "$cfg" --manifest "$LICENSES_DIR/BUILD.JSON" > "$tmp/expect"
+	mv "$tmp/expect" "$img.expect.json"
+fi
 
 isha=$(sha "$img")
 printf '%s  %s\n' "$isha" "$(basename "$img")" > "$img.sha256"

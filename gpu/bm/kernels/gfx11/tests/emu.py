@@ -13,6 +13,9 @@ punish silently:
   order; lgkmcnt: LDS in order, scalar loads out of order);
 - a wave reading LDS another wave writes without an s_barrier between
   (waves run in a chosen order between barriers; tests run both orders);
+- a VALU reading the result of a transcendental (v_rcp, v_sqrt, v_exp, ...)
+  with fewer than six VALU between and no s_waitcnt_depctr (gfx11 only:
+  LLVM's VALUTransUseHazard);
 - an access outside the buffers the test allocated.
 
 What it does not model: timing, caches, the hardware's own approximations
@@ -29,6 +32,7 @@ import fp
 import isarec
 
 MASK32 = 0xffffffff
+TRANS = ("v_rcp_", "v_rsq_", "v_sqrt_", "v_exp_", "v_log_")
 
 
 class EmuError(Exception):
@@ -106,9 +110,13 @@ class Wave:
         self.vm_q = []                                # in-order queue of (seq, writes)
         self.lgkm_q = []                              # (seq, kind 'lds'|'smem', writes)
         self.seq = 0
+        self.valu = 0                                 # VALU instructions so far
+        self.trans = {}                               # vgpr -> the transcendental that wrote it
 
 
 class Emu:
+    trans_use = True                                  # gfx11's hazard (gfx10, gfx12: False)
+
     def __init__(self, code, recs, syms, mem=None, perturb=False, order=1):
         self.code = code
         self.recs = recs
@@ -215,6 +223,9 @@ class Emu:
             if g in wv.pend_v:
                 raise EmuError("@%04x %s: v%d read before its load retired (s_waitcnt)" % (
                     self.cur.pc, isarec.render(self.cur), g))
+            if g in wv.trans and wv.valu - wv.trans[g] <= 6 and self.cur.name.startswith("v_"):
+                raise EmuError("@%04x %s: v%d read too soon after the transcendental that wrote it "
+                               "(s_waitcnt_depctr)" % (self.cur.pc, isarec.render(self.cur), g))
         for g in sregs:
             if g in wv.pend_s:
                 raise EmuError("@%04x %s: s%d read before its load retired (s_waitcnt)" % (
@@ -273,6 +284,7 @@ class Emu:
         if n in wv.pend_v:
             raise EmuError("@%04x %s: v%d written while a load into it is in flight" % (
                 self.cur.pc, isarec.render(self.cur), n))
+        wv.trans.pop(n, None)
         wv.v[n] = np.where(mask, np.asarray(val, dtype=np.uint32), wv.v[n])
 
     def swrite(self, wv, n, val):
@@ -331,6 +343,15 @@ class Emu:
             if name.endswith("_dpp"):
                 return self.dpp(wv, r, name[:-4].replace("_e64", ""))
             raise EmuError("@%04x: no emulation of %s" % (r.pc, r.name))
+        if name.startswith("v_"):
+            wv.valu += 1
+            if self.trans_use and name.startswith(TRANS):
+                h(wv, r)
+                n = self.dst(r)
+                wv.trans.update((n + i, wv.valu) for i in range(max(r.items[0].width, 1)))
+                return None
+        elif name.startswith(("global_", "ds_")):
+            wv.trans.clear()                          # these wait for every VALU result
         return h(wv, r)
 
     # ================================================================= SOPP
@@ -341,7 +362,10 @@ class Emu:
         pass
 
     i_s_sleep = i_s_nop
-    i_s_waitcnt_depctr = i_s_nop
+
+    def i_s_waitcnt_depctr(self, wv, r):
+        left = (r.items[0].value >> 12) & 0xf         # va_vdst: VALU results still to come
+        wv.trans = {n: t for n, t in wv.trans.items() if wv.valu - t < left}
 
     # the clock probe's counters (k_clk.inc): no timing here, so a 100 MHz
     # reference that advances one tick an instruction and a shader cycle

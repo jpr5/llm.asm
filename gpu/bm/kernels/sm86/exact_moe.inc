@@ -224,6 +224,8 @@ k_x_embed_q80g:
 ;   grid = (ceil(M / 256), B), block 256, smem 128, regs 56 (used <= 32)
 ;   c0[0x160] OUT  [0x168] D  [0x170] routes  [0x178] u32 M  [0x17c] u32 used
 ;   [0x180] u32 add  [0x184] u32 ldo (floats)  [0x188] u32 ldd (floats)
+; XMSUM name, bias. bias (k_x_moe_sumb, regs 80): fl(y_j + D's bias of the expert)
+; for y_j; [0x190] bias f32 [E][M]
 ; ----------------------------------------------------------------------------
 ; XMS_PREDS base: P1 .. P4 = route base + 0 .. 3 of the round (R15) is one
 %macro XMS_PREDS 1
@@ -240,8 +242,9 @@ k_x_embed_q80g:
     %endrep
     S_NOP               CTRL_YLD(13)
 %endmacro
+%macro XMSUM 2
 align 256
-k_x_moe_sum:
+%1:
     X_ENTRY
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
@@ -334,6 +337,22 @@ k_x_moe_sum:
     %endrep
     S_NOP               CTRL_ALU(2)
     S_NOP               CTRL_WAIT(1, 6)
+    %if %2
+    S_MOV_C0            R52, 0x190, CTRL_ALU(1)
+    S_MOV_C0            R53, 0x194, CTRL_ALU(1)
+    %assign _k 0
+    %rep 4
+    S_IMAD_WIDE_U32_I   (R60 + 2 * _k), (R28 + _k), 4, R4, CTRL_ALU(1)         ; the id
+    %assign _k (_k + 1)
+    %endrep
+    S_NOP               CTRL_ALU(5)
+    %assign _k 0
+    %rep 4
+    S_LDG_E             (R56 + _k), (R60 + 2 * _k), 0, CTRL_WR(1, 1), (P1 + _k)
+    %assign _k (_k + 1)
+    %endrep
+    S_NOP               CTRL_ALU(1)
+    %endif
     %assign _k 0
     %rep 4
     S_IADD3_R           (R32 + _k), (R28 + _k), R21, RZ, CTRL_ALU(1)           ; used + slot
@@ -361,6 +380,35 @@ k_x_moe_sum:
     %assign _k (_k + 1)
     %endrep
     S_NOP               CTRL_ALU(2)
+    %if %2
+    ; the experts' biases of row r, added to y
+    S_NOP               CTRL_WAIT(2, 6)
+    %assign _k 0
+    %rep 4
+    S_IMAD_R            (R56 + _k), (R56 + _k), R20, R25, CTRL_ALU(1)          ; id M + r
+    %assign _k (_k + 1)
+    %endrep
+    S_NOP               CTRL_ALU(5)
+    %assign _k 0
+    %rep 4
+    S_IMAD_WIDE_U32_I   (R60 + 2 * _k), (R56 + _k), 4, R52, CTRL_ALU(1)
+    %assign _k (_k + 1)
+    %endrep
+    S_NOP               CTRL_ALU(5)
+    %assign _k 0
+    %rep 4
+    S_LDG_E             (R56 + _k), (R60 + 2 * _k), 0, CTRL_WR(1, 1), (P1 + _k)
+    %assign _k (_k + 1)
+    %endrep
+    S_NOP               CTRL_ALU(2)
+    S_NOP               CTRL_WAIT(3, 6)
+    %assign _k 0
+    %rep 4
+    S_FADD_R            (R28 + _k), (R28 + _k), (R56 + _k), CTRL_ALU(1)
+    %assign _k (_k + 1)
+    %endrep
+    S_NOP               CTRL_ALU(5)
+    %endif
     S_NOP               CTRL_WAIT(1, 6)
     %assign _k 0
     %rep 4
@@ -377,6 +425,9 @@ k_x_moe_sum:
     S_STG_E             R8, 0, R27, CTRL_ALU(6)
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
+%endmacro
+
+XMSUM k_x_moe_sum, 0
 
 ; ----------------------------------------------------------------------------
 ; moe_route's exact steps (shared/moe.inc moe_route; docs/GPU-OPS.md "Mixture

@@ -17,6 +17,7 @@ from a golden pack.
 """
 import argparse
 import os
+import re
 import shlex
 import struct
 import subprocess
@@ -30,7 +31,7 @@ E_Q4TAB = "error: .asmbin v3 with a uniform layer stride and a 256-byte header: 
 
 Q4_MODEL = "synth-q0-q40e.asmbin"
 Q35_MODEL = "synth-q3-v3.asmbin"
-RUN_ARGS = ["--raw", "--tokens", "9707,17,42", "-n", "4", "-t", "2", "--print-tokens"]
+RUN_ARGS = ["--raw", "--tokens", "300,17,42", "-n", "4", "-t", "2", "--print-tokens"]
 
 fails = 0
 
@@ -46,6 +47,11 @@ def run(cmd, model, timeout):
     p = subprocess.run(cmd + ["-m", model] + RUN_ARGS, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                        stdin=subprocess.DEVNULL, timeout=timeout)
     return p.returncode, p.stdout, p.stderr
+
+
+def said(err):
+    """The token lines on stderr: without the line that names the CPU, and the timings after them."""
+    return re.sub(rb"^cpu: [^\n]*\n", b"", err).split(b"\n[")[0]
 
 
 def expect_error(name, cmd, model, line, timeout):
@@ -100,7 +106,7 @@ def main():
             cmd = xrun + [args.x86]
             rc, out, err = run(cmd, q4, args.timeout)
             check(rc == 0 and out != b"", "x86        %-28s runs" % Q4_MODEL)
-            ref[q4] = (out, err.split(b"\n[")[0])
+            ref[q4] = (out, said(err))
             expect_error("x86", cmd, q35, E_Q35, args.timeout)
             expect_error("x86", cmd, q35_flags, E_Q35, args.timeout)
             expect_error("x86", cmd, q4_stride0, E_Q35, args.timeout)
@@ -110,7 +116,7 @@ def main():
             cmd = xrun + [args.x86_q35]
             rc, out, err = run(cmd, q35, args.timeout)
             check(rc == 0 and out != b"", "x86-q35    %-28s runs" % Q35_MODEL)
-            ref[q35] = (out, err.split(b"\n[")[0])
+            ref[q35] = (out, said(err))
             expect_error("x86-q35", cmd, q4, E_Q4, args.timeout)
             expect_error("x86-q35", cmd, q4_tab, E_Q4, args.timeout)
             expect_error("x86-q35", cmd, q35_stride, E_Q4, args.timeout)
@@ -123,7 +129,7 @@ def main():
                 rc, out, err = run(cmd, model, args.timeout)
                 ok = rc == 0 and out != b""
                 if ok and model in ref and name.endswith("exact"):
-                    ok = (out, err.split(b"\n[")[0]) == ref[model]
+                    ok = (out, said(err)) == ref[model]
                     what = "runs, same bytes as x86"
                 else:
                     what = "runs"

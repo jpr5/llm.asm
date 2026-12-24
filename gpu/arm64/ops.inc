@@ -8,6 +8,7 @@
         .equ    WT_BF16, 30
         .equ    WT_IQ4_NL, 20
         .equ    WT_IQ4_XS, 23
+        .equ    WT_MXFP4, 39
         .equ    WT_NONE, 0xffffffff
         .equ    WT_ANY, 0xfffffffe
         .equ    LAY_PACK, 0
@@ -48,7 +49,8 @@
         .equ    OP_PLE_ROWS, 24
         .equ    OP_PLE_MIX, 25
         .equ    OP_SCALE, 17
-        .equ    OP_COUNT, 27
+        .equ    OP_COUNT, 29
+        .equ    OP_ADD_BIAS, 28
         .equ    OP_QSA_INDEX, 26
         .equ    OPA_OP, 0
         .equ    OPA_WT, 4
@@ -95,6 +97,8 @@
         .equ    ATA_BIAS, (OPA_AUX + 80)
         .equ    ATA_MAXSEQ, (OPA_AUX + 104)
         .equ    ATA_KPOOL, (OPA_AUX + 108)
+        .equ    ATA_WINDOW, (OPA_AUX + 112)
+        .equ    ATA_SINK, (OPA_AUX + 120)
         .equ    NRA_W, (OPA_AUX + 0)
         .equ    NRA_EPS, (OPA_AUX + 8)
         .equ    NRA_FLAGS, (OPA_AUX + 12)
@@ -123,6 +127,20 @@
         .equ    MOA_USED, (OPA_AUX + 0)
         .equ    MOA_FLAGS, (OPA_AUX + 4)
         .equ    MOA_NEXP, (OPA_AUX + 8)
+        .equ    MOA_BIAS, (OPA_AUX + 16)
+        .equ    MOA_BG, (OPA_AUX + 16)
+        .equ    MOA_BU, (OPA_AUX + 24)
+        .equ    MOA_BD, (OPA_AUX + 32)
+        .equ    MOA_ACT, (OPA_AUX + 40)
+        .equ    MOA_ACT_SILU, 0
+        .equ    MOA_ACT_OAI, 1
+        .equ    MOA_ACT_GELU, 2
+        .equ    MOA_ACT_RELU2, 3
+        .equ    MOA_SCALE, (OPA_AUX + 44)
+        .equ    MOA_DS, (OPA_AUX + 48)
+        .equ    MOA_SUM, (OPA_AUX + 56)
+        .equ    MOF_SIGMOID, 2
+        .equ    MOF_FUSED, 4
         .equ    GNA_FLAGS, (OPA_AUX + 16)
         .equ    GNA_LDZ, (OPA_AUX + 20)
         .equ    HCA_HC, (OPA_AUX + 0)
@@ -173,6 +191,9 @@
         .equ    PM_FAST, 1
         .equ    PM_EXACT, 2
         .equ    PM_XTEST, 4
+        .equ    PM_WINDOW, 0x100
+        .equ    PM_SINK, 0x200
+        .equ    PM_MOEX, 0x400
         .equ    PB_ANY, 3
         .equ    PB_ONE, 1
         .equ    PB_MANY, 2
@@ -207,6 +228,7 @@
         .equ    TR_PROT, 88
         .equ    TR_PROWS, 92
         .equ    TR_ONLY2, 96
+        .equ    TR_USED, 100
         .equ    TR_SIZE, 104
         .equ    KQ_FX_BYTES, (256 * 128 * 64 * 4)
         .equ    OC_STATE, 0

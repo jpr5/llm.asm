@@ -1,4 +1,4 @@
-family 7  tokenizer 2  weights gguf  flags 31  short "sample"  2696 bytes
+family 7  tokenizer 2  weights gguf  flags 31  short "sample"  2728 bytes
 arch llama gpt-neox qwen3
 context cap=max(meta_or(@context_length, 4096), 512) per_pos=(s0 * 4) reserve=(WTS + (s4 << 20))
 scratch -
@@ -43,7 +43,7 @@ graph forward
       delta w=t1 w2=t1 in=a1 a4=a0 a5=a3 out=a1 state=st2 nqk=s1 nv=s1 dk=128 dv=128
     end
     gated_norm w=t1 in=a1 in2=a0 out=a0 eps=s2 hdim=128 m=s0
-    attention in=a1 out=a0 a3=a3 kcache=st0 vcache=st0 nh=s1 nkv=s1 hdim=s4 flags=26
+    attention in=a1 out=a0 a3=a3 kcache=st0 vcache=st0 nh=s1 nkv=s1 hdim=s4 flags=26 window=((L % 2) ? 0 : 128)
     swiglu in=a0 in2=a1 out=a0 m=s0 k=s0 ldy=(2 * s0) a6=a0 a7=a0
     ffn_glu w=t2 w1=t3 in=a0 out=a1 a3=a0 m=s0 k=s0
   end

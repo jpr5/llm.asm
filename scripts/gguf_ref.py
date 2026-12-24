@@ -150,7 +150,7 @@ class Q35Ref(ref_asmbin.Model):
         self.moe = arch in ("qwen35moe", "qwen3next", "qwen3moe")
         pfx = arch + "."
         K = lambda k: kv[pfx + k] if not self.q3m or not k.startswith("ssm.") else 0
-        self.dim, self.L = K("embedding_length"), K("block_count")
+        self.dim, self.L = K("embedding_length"), K("block_count") - kv.get(pfx + "nextn_predict_layers", 0)
         self.hid = (0 if self.q3m else K("expert_shared_feed_forward_length")) if self.moe else K("feed_forward_length")
         self.H, self.KV, self.hd = K("attention.head_count"), K("attention.head_count_kv"), K("attention.key_length")
         self.eps, self.theta = np.float32(K("attention.layer_norm_rms_epsilon")), K("rope.freq_base")

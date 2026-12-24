@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""test_xk64.py -- exact mode's kernels on Q8_0 rows of 128 k + 64 values (gpt-oss's 2880, Nemotron
+3 Nano's 3136): the GEMM (gpu/bm/kernels/sm86/exact_gemmt.inc) with and without a list of tokens, one
+token's GEMV and the embedding row, on the SASS emulator against the contract's reference, byte for byte.
+
+  test_xk64.py [gemm] [gemv] [embed]"""
+import sys
+
+import numpy as np
+
+import xtest
+import xemu
+from test_xmoe import quant_rows, lists
+
+SRC = ('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_attnb.inc"\n%include "exact_cv.inc"\n'
+       '%include "exact_cv5.inc"\n%include "exact_rope.inc"\n%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemmt.inc"\n'
+       '%include "heads_fast.inc"\n')
+REF_Q8_0 = 0
+
+
+def q8_rows(rng, n, Kd):
+    """n random Q8_0 rows as the engines keep them, {codes, fp16 scales}, and with the device's padding to 16 bytes"""
+    r = np.concatenate([rng.integers(-128, 128, (n, Kd)).astype(np.int8).view(np.uint8),
+                        (rng.random((n, Kd // 32)) * 0.01).astype(np.float16).view(np.uint8).reshape(n, -1)], 1)
+    return np.ascontiguousarray(r), np.ascontiguousarray(np.pad(r, ((0, 0), (0, -r.shape[1] % 16))))
+
+
+class Case:
+    """Weights of E experts (M rows of K), B tokens, each on `used` experts; xmode 1: an input row a slot, not a token"""
+
+    def __init__(self, L, rng, M, Kd, B, E=1, used=1, xmode=0, rows=q8_rows, ref=REF_Q8_0):
+        self.M, self.Kd, self.B, self.E, self.used, self.xmode = M, Kd, B, E, used, xmode
+        self.nrow = B * used if xmode else B
+        X = (rng.standard_normal((self.nrow, Kd)) * 0.7).astype(np.float32)
+        X[0, 32:64] = 1e-22                                     # a block too small to scale
+        self.q, self.s, self.u = quant_rows(L, X)
+        self.ldb = (self.nrow + 31) // 32 * 32
+        self.ref, self.dev = rows(rng, E * M, Kd)
+        self.ids = np.stack([rng.permutation(E)[:used] for _ in range(B)]).astype(np.uint32)
+        self.y0 = rng.standard_normal((B * used, M)).astype(np.float32)
+        self.want = np.zeros((B * used, M), np.float32)
+        for n in range(B * used):
+            b, j = divmod(n, used)
+            x = n if xmode else b
+            for r in range(M):
+                self.want[n, r] = L.ref_row_dot(ref, xtest.ptr(self.ref[int(self.ids[b, j]) * M + r]), xtest.ptr(self.q[x]),
+                                                xtest.ptr(self.s[x]), xtest.ptr(self.u[x]), Kd)
+
+    def params(self, mem, Y, ldy, add):
+        pad = ((0, 0), (0, self.ldb - self.nrow))
+        xs, xu = (mem.put(np.ascontiguousarray(np.pad(a.T, pad))) for a in (self.s, self.u))
+        return (xemu.Params().q(0x160, Y).q(0x168, mem.put(self.dev)).q(0x170, mem.put(self.q)).q(0x178, xs).q(0x180, xu)
+                .d(0x188, self.M).d(0x18c, self.Kd).d(0x190, self.dev.shape[1]).d(0x194, add).d(0x198, ldy).d(0x19c, self.B)
+                .d(0x1a0, self.ldb))
+
+
+def run_gemm(K, c, kname, tag, add):
+    """a list-of-tokens GEMM on Case c against the reference, its rows' ends untouched"""
+    mem = xemu.Memory()
+    ldy = c.M + 8
+    y = np.full((c.B * c.used, ldy), 7.5, np.float32)
+    y[:, :c.M] = c.y0
+    Y = mem.put(y)
+    p = c.params(mem, Y, ldy, add)
+    if c.E > 1:
+        cnt, tab = lists(c, c.B)
+        p.q(0x1a8, mem.put(tab)).q(0x1b0, mem.put(cnt)).d(0x1b8, c.B).d(0x1bc, 1 - c.xmode).d(0x1c0, c.M * c.dev.shape[1])
+    K.launch(kname, ((c.B + 31) // 32, c.M // 64, c.E), 128, p.bytes(), mem)
+    got = mem.get(Y, np.float32, c.B * c.used * ldy).reshape(c.B * c.used, ldy)
+    ok = xtest.report("%s M=%d K=%d B=%d E=%d used=%d xmode=%d add=%d" % (tag, c.M, c.Kd, c.B, c.E, c.used, c.xmode, add),
+                      got[:, :c.M].ravel(), (c.y0 + c.want if add else c.want).ravel())
+    if not (got[:, c.M:] == 7.5).all():
+        print("FAIL %s: wrote past a row" % tag)
+        ok = False
+    return ok
+
+
+def t_gemm(K, L, rng):
+    ok = True
+    for M, Kd, B, E, used, xmode, add in [
+            (64, 128, 2, 1, 1, 0, 0), (64, 192, 5, 1, 1, 0, 1), (128, 704, 33, 1, 1, 0, 0), (64, 320, 7, 3, 2, 1, 0),
+            (64, 2880, 2, 1, 1, 0, 0), (64, 3136, 3, 1, 1, 0, 1)]:
+        ok &= run_gemm(K, Case(L, rng, M, Kd, B, E, used, xmode), "k_x_gt_q80", "gemm q80", add)
+    return ok
+
+
+def t_gemv(K, L, rng):
+    ok = True
+    for M, Kd, add in [(9, 192, 0), (12, 2880, 0), (7, 3136, 1)]:
+        c = Case(L, rng, M, Kd, 1)
+        mem = xemu.Memory()
+        Y = mem.put(c.y0)
+        p = c.params(mem, Y, 32, add)                           # (a_x_mv: ldb of one row at 0x198)
+        K.launch("k_x_mv_q80", ((M + 3) // 4, 1, 1), 128, p.bytes(), mem)
+        ok &= xtest.report("gemv q80 M=%d K=%d add=%d" % (M, Kd, add), mem.get(Y, np.float32, M),
+                           (c.y0 + c.want if add else c.want).ravel())
+    return ok
+
+
+def t_embed(K, L, rng):
+    ok = True
+    for V, Kd, B in [(5, 192, 2), (4, 2880, 2), (3, 3136, 1)]:
+        ref, dev = q8_rows(rng, V, Kd)
+        ids = rng.integers(0, V, B).astype(np.uint32)
+        sc = np.ascontiguousarray(ref[:, Kd:]).view("<f2").astype(np.float32)
+        want = np.ascontiguousarray(ref[:, :Kd]).view(np.int8).astype(np.float32) * np.repeat(sc, 32, 1)
+        mem = xemu.Memory()
+        Y = mem.zeros(4 * B * Kd + 64, 0xA5)
+        p = (xemu.Params().q(0x160, mem.put(dev)).q(0x168, Y).q(0x170, mem.put(ids)).d(0x178, Kd).d(0x17c, dev.shape[1]).d(0x180, 1))
+        K.launch("k_h_embed_q80", (Kd // 256 + 1, B, 1), 256, p.bytes(), mem)
+        ok &= xtest.report("embed q80 V=%d K=%d B=%d" % (V, Kd, B), mem.get(Y, np.float32, B * Kd), want[ids].ravel())
+        if not (mem.get(Y + 4 * B * Kd, np.uint8, 64) == 0xA5).all():
+            print("FAIL embed: wrote past a row")
+            ok = False
+    return ok
+
+
+GROUPS = {"gemm": t_gemm, "gemv": t_gemv, "embed": t_embed}
+
+
+def main():
+    K, L, ok = xtest.kernels(SRC), xtest.ref(), True
+    for g in sys.argv[1:] or list(GROUPS):
+        ok &= GROUPS[g](K, L, np.random.default_rng(5))
+    print("xk64: %s" % ("ok" if ok else "FAILED"))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

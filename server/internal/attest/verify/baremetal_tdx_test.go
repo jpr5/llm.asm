@@ -8,6 +8,8 @@ package verify
 
 import (
 	"bytes"
+	"crypto"
+	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/binary"
 	"encoding/hex"
@@ -72,6 +74,8 @@ type tdxBoot struct {
 	claim [3]string  // as served and put in REPORT_DATA; zero: files
 	kind  string
 	quote func(*pb.TDQuoteBody)
+
+	receipt string // that the evidence is for
 }
 
 func bmEvents(files [3]string) []attest.Event {
@@ -107,9 +111,16 @@ func (b tdxBoot) evidence(t *testing.T, f *fakeTDX, nonce []byte) *attest.Eviden
 	}
 	events := bmEvents(b.claim)
 	m := must(attest.Replay(make([]byte, 32), events))
-	ev := &attest.Evidence{Schema: attest.Schema, Kind: b.kind, Nonce: hex.EncodeToString(nonce), Arch: "amd64",
+	rd := attest.SNPReportData(nonce, m)
+	var named string
+	if b.receipt != "" {
+		h := sha256.Sum256([]byte(b.receipt))
+		copy(rd[:32], attest.ReceiptBinding(nonce, h))
+		named = hex.EncodeToString(h[:])
+	}
+	ev := &attest.Evidence{Schema: attest.Schema, Receipt: named, Kind: b.kind, Nonce: hex.EncodeToString(nonce), Arch: "amd64",
 		PCRBase: strings.Repeat("00", 32), Events: events, Build: []byte(snpManifest()), EventLog: ccel(b.log),
-		Platform: &attest.Platform{Type: attest.PlatformTDX, TDQuote: must(g.quote(attest.SNPReportData(nonce, m)))}}
+		Platform: &attest.Platform{Type: attest.PlatformTDX, TDQuote: must(g.quote(rd))}}
 	var out attest.Evidence // through JSON, as on the wire
 	if err := json.Unmarshal(must(json.Marshal(ev)), &out); err != nil {
 		t.Fatal(err)
@@ -374,7 +385,7 @@ func FuzzEventLog(f *testing.F) {
 			if err == nil {
 				ReplayRTMR(events, rtmrBoot)
 				ran(events)
-				booted(events)
+				booted(events, crypto.SHA256)
 			}
 		}
 	})

@@ -143,6 +143,8 @@
 %define HDR_FLAG2_EXT_QUANT 4           ; DESC_QTYPES gives the weight type of slots 2..5 (else it is 0)
 %define HDR_FLAG2_NO_THINK 8            ; the chat template opens no think block (GGUF qwen3next)
 %define HDR_FLAG2_THINK_Q3 16           ; Qwen3's template: --think appends nothing (GGUF qwen3moe)
+%define HDR_FLAG2_KEEP_THINK 32         ; earlier answers keep their think block (GGUF: Ornith 1.5, Qwen3.8)
+%define HDR_FLAG2_EFFORT 64             ; and with thinking on the system turn names the effort (GGUF: Qwen3.8)
 ; 172 reserved. Chat-template token ids / sampling limit (all 0 for Qwen3 files -> asm falls back to TOK_* below):
 %define HDR_TOK_ENDOFTEXT   176
 %define HDR_TOK_IM_START    180
@@ -312,6 +314,8 @@
 %define GMF_SH              4           ; reads another layer's KV (no k, v of its own)
 %define GMF_MOE             8           ; experts beside the dense feed-forward
 %define GMF_V               2           ; attn_v present (else v is the raw k projection)
+%define GMF_GATE            16          ; attn_gate rows after v's (Muse Glimmer: g_mu_on)
+%define TPL_MUSE            21          ; Muse Glimmer's chat template (arch.asm arch_tpls)
 ; gpt-oss layers (gptoss.inc g_go_lt, filled by gguf.asm gg_walk_go / gg_publish):
 ; addresses of the layer's tensors, then flags and weight types
 %define GO_AN               0           ; attn_norm [dim]
@@ -510,7 +514,8 @@
 %define CTX_TOK_ASSISTANT   552
 %define CTX_TOK_NL          560
 %define CTX_TOK_NL2         568
-%define CTX_TPL_THINK_NL    576         ; 1: think=1 appends "<think>\n" (Qwen3.5 template); 0: nothing (Qwen3)
+%define CTX_TPL_THINK_NL    576         ; 1: think=1 appends "<think>\n" (Qwen3.5 template); 0: nothing (Qwen3);
+                                        ; 2: no think block; 3: 1, HDR_FLAG2_KEEP_THINK; 4: 3, HDR_FLAG2_EFFORT
 %define CTX_KEY_DIM         584         ; Hk*Dk: the q and k widths of a DeltaNet layer
 %define CTX_LIN_GROUP       592         ; Hv / Hk: value heads per key head (value head h reads key head h / group)
 ; Paged KV-cache geometry (see KV_BLOCK_* below)

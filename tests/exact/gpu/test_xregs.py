@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """test_xregs.py -- every exact row's register count (gpu/bm/kernels/sm86/exact_rows.inc,
-heads_rows.inc with its fast rows) and every launch an exact row adds (exact*_args.inc's QNEW) covers its kernel
+heads_rows.inc with its fast rows, gptoss_rows.inc) and every launch an exact row adds (exact*_args.inc's QNEW) covers its kernel
 with the two top registers free: the highest register a
 kernel names is at most count - 3. An A10G and an L4 stopped warps with "Out
 Of Range Register" (Xid 13) when k_x_mv_q4k (count 64) used R63 and
@@ -17,7 +17,7 @@ import xemu
 
 SRC = '%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_attnb.inc"\n%include "exact_cv.inc"\n%include "exact_tail.inc"\n' \
       '%include "exact_cv5.inc"\n%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_q35.inc"\n%include "exact_attn35b.inc"\n' \
-      '%include "exact_rope.inc"\n%include "exact_heads.inc"\n%include "heads_fast.inc"\n'
+      '%include "exact_rope.inc"\n%include "exact_heads.inc"\n%include "heads_fast.inc"\n%include "exact_gemmt.inc"\n%include "exact_gptoss.inc"\n'
 
 
 def main():
@@ -25,8 +25,8 @@ def main():
     rows = {}
     d = os.path.join(xtest.ROOT, "gpu", "bm", "kernels", "sm86")
     for line in open(os.path.join(d, "exact_rows.inc")).readlines() + open(os.path.join(d, "exact_q35_rows.inc")).readlines() \
-            + open(os.path.join(d, "heads_rows.inc")).readlines():
-        if re.match(r"\s*[XBE]?ROW\s", line):
+            + open(os.path.join(d, "heads_rows.inc")).readlines() + open(os.path.join(d, "gptoss_rows.inc")).readlines():
+        if re.match(r"\s*[XBE]?ROWF?\s", line):
             f = [x.strip() for x in line.split(";")[0].split(None, 1)[1].split(",")]
             if f[10].startswith(("k_x_", "k_h_")):
                 rows[f[10]] = min(rows.get(f[10], 1 << 16), int(f[11]))

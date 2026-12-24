@@ -1164,6 +1164,10 @@ them with the quote:
   and event log that Google publishes with go-tdx-guest. `make
   test-baremetal-tdx-x86` boots the image under QEMU with stand-ins and holds what
   it serves to the same checks.
+- The no-OS image for confidential VMs on Azure, started and checked with [`tie start azure --no-os`](START.md), December 23, 2026: a
+  DC2as_v5 (AMD SEV-SNP) in westus, Unsloth's Qwen3-4B Q4_K_M in exact mode, a GGUF of 2.5 GB in 8 GB of memory.  It served 52 seconds after
+  Azure had made the machine.  Two answers passed with evidence for their receipts, and again offline.  Refused, from the saved files: one
+  changed word, another question, another boot file and other settings.
 - The no-OS GPU image on a g6.xlarge (L4) with NitroTPM, us-west-2, December 23, 2026
   (`TestCloudNitroTPMBareMetal`, recordings `testdata/nitrotpm-bm*`): Qwen3-0.6B Q4_K_M in exact mode, serving
   17 seconds after the instance was asked for. `tie verify` on a Mac passed with the boot file, `LLM.CFG`, the manifest, the

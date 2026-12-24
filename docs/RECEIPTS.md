@@ -92,7 +92,7 @@ The second line asks for evidence for this one receipt and checks both.  The thi
 
 They could still read both: this gives no secrecy.  For that you need TLS, so a container.
 
-The image remembers its last 1,024 receipts, until it stops.  Exact mode only (`engine=--exact`), as for every receipt.  The confidential VM image has done this under QEMU, not yet on a cloud; the GPU image did it on AWS, on a g6.xlarge.
+The image remembers its last 1,024 receipts, until it stops.  Exact mode only (`engine=--exact`), as for every receipt.  The confidential VM image has done this on Azure, on an AMD machine (DC2as_v5); on Intel TDX only under QEMU so far.  The GPU image did it on AWS, on a g6.xlarge.
 
 ### What a verified receipt proves
 

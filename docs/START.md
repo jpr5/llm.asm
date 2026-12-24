@@ -2,7 +2,7 @@
 
 `tie` creates a TIE server on a confidential VM in your own cloud account, checks its proof, asks it a question and checks the signed answer.  It is one program for Mac, Linux and Windows.
 
-**Not released yet.**  No image with attestation is published, so today `start` works only with [an image of your own](#an-image-of-your-own).  What has run: Azure, the container with Qwen3-4B and Qwen3.5-4B, on December 23, 2026.  Google Cloud, AWS and the images without an operating system are written and tested with stand-ins for the clouds' tools, not yet on the clouds.
+**Not released yet.**  No image with attestation is published, so today `start` works only with [an image of your own](#an-image-of-your-own).  What has run, on December 23, 2026: Azure, the container with Qwen3-4B and Qwen3.5-4B, and `--no-os` with Qwen3-4B.  Google Cloud and AWS are written and tested with stand-ins for the clouds' tools, not yet on the clouds.
 
 ```bash
 tie start azure --model qwen3-4b     # or google, or aws

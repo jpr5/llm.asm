@@ -1,4 +1,4 @@
-IQ3_NOTE The 512 rows of four weights of the IQ3_S format, both loaders' table: a row is a halfword, its four
+IQ3_NOTE The 512 rows of four weights of the IQ3_S format, the table of both loaders: a row is a halfword, its four
 IQ3_NOTE values k from the low digit up, each the weight 2 k + 1. From ggml (MIT, licenses/notices/ggml.txt)
 IQ3_ROWS 0x0000, 0x0001, 0x0002, 0x0005, 0x0007, 0x0010, 0x0011, 0x0012
 IQ3_ROWS 0x0014, 0x0016, 0x0020, 0x0021, 0x0025, 0x0033, 0x0040, 0x0042

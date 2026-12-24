@@ -130,6 +130,7 @@ CHATS = [
     [(S, "  Spaced system \n"), (U, "One"), (A, "Two "), (U, "Three")],
     [(U, "What is 2+2?"), (A, "<think>\nadd them\n</think>\n\n4."), (U, "And 3+3?"), (A, " 6 "), (U, MIX)],
     [(U, "a"), (A, ""), (U, "b")],
+    [(U, "a"), (A, "no opening tag \n</think>\n b \n"), (U, "c"), (A, "<think> </think>"), (U, "d")],
     [(U, "x"), (S, "late"), (U, "y")],
     [(S, "s1"), (S, "s2"), (U, "both")],
 ]

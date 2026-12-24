@@ -28,8 +28,9 @@ package main
 //  14 Granite 4.0 <|start_of_role|> <|end_of_role|> <|end_of_text|> (its default system
 //                 message; a newline after each <|end_of_text|>)
 //  15 Granite 4.1 the same, no default system message
-//  16 ChatML      <|im_start|> <|im_end|> <think> </think> (an empty system turn, a
-//                 reply opened by <think></think>: Granite 4.2, thinking off)
+//  16 ChatML      <|im_start|> <|im_end|> <think> </think> (an empty system turn; a reply
+//                 opens with "<think>\n", with thinking off <think></think>: Granite 4.2,
+//                 Nemotron 3.5)
 //  17 ChatML      16 after the BOS <s> (Nemotron 3: add_bos_token)
 //  18 Qwen4       <|im_start|> <|im_end|> <think> </think> (a system turn with the
 //                 reasoning effort, off unless asked; with it off a reply opens with
@@ -128,6 +129,8 @@ type ArchTemplate struct {
 	// high; "" is medium, the template's default); Qwen4's (xhigh, high, low,
 	// off; "" is off)
 	Effort string
+	// Think: the reply opens with an open think block (Granite 4.2, Nemotron)
+	Think bool
 	// Date: the date in gpt-oss's system message (YYYY-MM-DD); empty: today's.
 	Date string
 }
@@ -150,6 +153,25 @@ func (t *ArchTemplate) check(vocab uint32) error {
 		}
 	}
 	return nil
+}
+
+// thinking: what a request's think switch can do with the loaded model: turn
+// thinking on, turn it off, and what holds without the switch. Granite 4.2's
+// and Nemotron's templates think unless told not to. Qwen's do too, but here
+// they answer directly unless asked.
+func (info ReadyInfo) thinking() (on, off, byDefault bool) {
+	if info.Arch == nil {
+		return info.Tmpl == nil || !info.Tmpl.NoThink, true, false
+	}
+	switch info.Arch.Kind {
+	case tplR1, tplR1Think:
+		return true, false, true
+	case tplGptOss, tplQwen4:
+		return true, true, false
+	case tplChatMLTh, tplChatMLBos:
+		return true, true, true
+	}
+	return false, true, false
 }
 
 // EndTexts: the texts of the tokens that end a reply (the engine stops at
@@ -388,8 +410,8 @@ func (t *ArchTemplate) render(b *segBuilder, msgs []Message, openLast bool) {
 				if j := strings.LastIndex(c, "</think>"); j >= 0 {
 					c = c[j+len("</think>"):]
 				}
-				b.tok(th, eth)
-				c = strings.TrimSpace(c)
+				b.tok(th, eth) // the template keeps white space in front of the answer
+				c = strings.TrimRightFunc(c, unicode.IsSpace)
 			}
 			b.text(c)
 			if openLast && i == len(msgs)-1 {
@@ -415,15 +437,12 @@ func (t *ArchTemplate) render(b *segBuilder, msgs []Message, openLast bool) {
 			b.tok(ims)
 			switch role {
 			case "assistant":
-				c, r := m.Content, ""
-				if j := strings.LastIndex(c, "</think>"); j >= 0 {
-					r, c = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(c[:j]), "<think>")), c[j+len("</think>"):]
-				}
+				r, c := splitThink(m.Content)
 				b.text("assistant\n")
 				b.tok(th)
 				b.text(r)
 				b.tok(eth)
-				b.text(strings.TrimSpace(c))
+				b.text(c)
 			case "tool":
 				b.text("tool\n" + m.Content + "\n")
 			default:
@@ -583,14 +602,19 @@ func (t *ArchTemplate) generationPrompt(b *segBuilder) {
 		b.tok(t.IDs[0])
 		b.text("assistant")
 		b.tok(t.IDs[1])
-	case tplChatMLTh:
-		b.tok(t.IDs[0])
+	case tplChatMLTh, tplChatMLBos:
+		id := t.IDs[:]
+		if t.Kind == tplChatMLBos {
+			id = id[1:]
+		}
+		b.tok(id[0])
 		b.text("assistant\n")
-		b.tok(t.IDs[2], t.IDs[3])
-	case tplChatMLBos:
-		b.tok(t.IDs[1])
-		b.text("assistant\n")
-		b.tok(t.IDs[3], t.IDs[4])
+		b.tok(id[2])
+		if t.Think {
+			b.text("\n")
+		} else {
+			b.tok(id[3])
+		}
 	case tplQwen4:
 		b.tok(t.IDs[0])
 		b.text("assistant\n")

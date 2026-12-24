@@ -38,6 +38,7 @@ CPU engine:
   synth-gptoss.gguf    gpt-oss (OpenAI's gpt-oss-20b's types: Q8_0 attention, MXFP4 experts): dim 320, 3 layers, 8 heads
                        of 64 on 1 KV head, a window of 5 on layers 0 and 2, 8 experts of width 192, 4 a token
   synth-gptoss-e.gguf  the same with 32 experts, dim 192, 4 heads, a window of 3, subnormal scales and zero blocks
+  synth-gptoss-q8.gguf  one layer of it with Q8_0 experts
   synth-q35moe-g4.gguf  qwen35moe (Unsloth's Qwen3.5-35B-A3B Q4_K_M types): dim 512, 2 layers, Gated DeltaNet (1
                       key and 2 value heads) in 0, gated attention (8 heads of 256 on 1 KV head) in 1;
                       16 experts of 256, 4 a token: gate and up Q4_K, down Q5_K (Q6_K in 1); the shared
@@ -256,10 +257,18 @@ def build_moe(rng, q3m):
                     F=256, Fs=256, interval=2, head=g.T_Q6_K, mtypes=types)
 
 
-def build_gptoss(rng, edge=False):
+def build_gptoss(rng, edge=False, q8=False):
     """aarch64/tests/gptoss_test.py's files in the shapes the op runtime's rows take: matrices of 64 k values, k odd
     and even, groups of 8 query heads; edge: subnormal scale bytes, blocks of zeros, groups of 4."""
     import gptoss_test as go
+    if q8:                                              # the experts in Q8_0 rows, like the attention's
+        class Q8:                                       # (a type of its own to go.build, written as Q8_0's number)
+            __index__ = staticmethod(lambda: go.T_Q8_0)
+        mx, go.mxfp4_tensor, go.T_MXFP4 = (go.mxfp4_tensor, go.T_MXFP4), lambda r, M, K, edge=False: go.q8_tensor(r, M, K), Q8()
+        try:
+            return go.build(rng, dim=192, heads=4, kvh=2, layers=1, experts=8, used=3, ffn=128, window=3)
+        finally:
+            go.mxfp4_tensor, go.T_MXFP4 = mx
     if edge:
         return go.build(rng, dim=192, heads=4, kvh=1, layers=2, experts=32, used=4, ffn=256, window=3, edge=True)
     return go.build(rng, dim=320, heads=8, kvh=1, layers=3, experts=8, used=4, ffn=192, window=5)
@@ -287,7 +296,8 @@ def main():
     for name, make in (("synth-phi3-g4.gguf", build_phi3), ("synth-q35-g4.gguf", build_q35),
                        ("synth-q3moe-g4.gguf", lambda r: build_moe(r, True)),
                        ("synth-q35moe-g4.gguf", lambda r: build_moe(r, False)),
-                       ("synth-gptoss.gguf", build_gptoss), ("synth-gptoss-e.gguf", lambda r: build_gptoss(r, True))):
+                       ("synth-gptoss.gguf", build_gptoss), ("synth-gptoss-e.gguf", lambda r: build_gptoss(r, True)),
+                       ("synth-gptoss-q8.gguf", lambda r: build_gptoss(r, q8=True))):
         if a.only not in (None, name):
             continue
         blob = make(np.random.default_rng(a.seed + len(name)))

@@ -838,9 +838,19 @@ feat_ok:
     cmp eax,OP_MOE_GLU
     jne .t
 .moe:
+    mov edx,[rdi+MOA_FLAGS]             ; (bit 0 alone: every row's)
+    shr edx,1
+    or edx,[rdi+MOA_ACT]
+    or edx,[rdi+MOA_SUM]
+    jnz .moex
     cmp qword [rdi+MOA_BIAS],0          ; (MOA_BG)
-    je .t
-    or ecx,PM_OAI
+    jne .moex
+    cmp eax,OP_MOE_GLU
+    jne .t
+    cmp qword [rdi+OPA_W1],0            ; no gate
+    jne .t
+.moex:
+    or ecx,PM_MOEX
     jmp .t
 .att:
     cmp dword [rdi+ATA_WINDOW],0

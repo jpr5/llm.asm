@@ -108,6 +108,7 @@ cp "$ops/tops.blob" "$out/tops.blob"
 if [ "$dir" != cc ] && [ "$dir" != amd ]; then
 make -s -C "$bm/qwen35" GPU_ISA=$isa build/bm_qwen35_main.o build/kernels.o build/math.o build/tokenizer.o build/pretok.o
 q=$bm/qwen35/build
+[ "$isa" != sm86 ] || python3 "$top/scripts/gpu/fmnmx_stalls.py" "$q/kernels.o"
 ld -static -nostdlib -q -z noexecstack -T "$top/gpu/bm/q35blob.ld" -o "$out/q35.elf" \
 	"$q/bm_qwen35_main.o" "$q/kernels.o" "$q/math.o" "$q/tokenizer.o" "$q/pretok.o"
 python3 "$bm/m3/m3_blob.py" "$out/q35.elf" "$out/q35.blob"

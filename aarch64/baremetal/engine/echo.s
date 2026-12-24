@@ -93,6 +93,8 @@ engine_info:
         str     x9, [x19, #EI_CTX]
         mov     x9, #32768
         str     x9, [x19, #EI_MAX_TOKENS]
+        mov     x9, #3                          // the switch changes nothing
+        str     x9, [x19, #EI_THINK]
         bl      plat_ncpus
         str     x0, [x19, #EI_THREADS]
         LDG     x9, g_nslots

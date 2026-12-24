@@ -1,0 +1,288 @@
+; ============================================================================
+; kernels/sm86/moe_lists_args.inc - OP_MOE_GLU by lists of tokens, for every
+; family whose experts are not Qwen's Q4_K ones: a launch makes each expert's list
+; of tokens (k_x_bucket), then an expert's rows are read once for all of its
+; tokens, at any number of tokens, one included. The family's choices are fields of
+; the call (runtime/ops/ops.inc):
+;   weights    W0's type picks the GEMM (.kind: MXFP4, Q8_0); all matrices alike
+;   gate, up   W0 and W1; or W0 alone, each expert's M gate rows then its M up rows
+;              (MOF_FUSED); or W0 alone, up without a gate
+;   activation MOA_ACT (.act): each kernel takes k_x_go_act's bank and grid
+;   the sum    ascending expert id by fma, with biases or not
+; Steps and arithmetic: docs/EXACT.md; the kernels: exact_gemmt.inc,
+; exact_gptoss.inc, exact_moe.inc
+; ============================================================================
+
+; ml_stride(eax = K, r8d = weight type) -> eax: a device row's bytes (pack_layouts)
+ml_stride:
+    cmp r8d,WT_MXFP4
+    jne x_q8_stride
+    push rcx
+    mov ecx,eax
+    shr eax,1
+    shr ecx,5
+    lea eax,[rax+rcx+15]
+    and eax,-16
+    pop rcx
+    ret
+
+; ml_slot(rdi = OPA) -> eax: floats of a slot of A4 (gate | up, or up)
+ml_slot:
+    mov eax,[rdi+OPA_M]
+    cmp qword [rdi+OPA_W1],0
+    jne .two
+    test dword [rdi+MOA_FLAGS],MOF_FUSED
+    jz .r
+.two:
+    add eax,eax
+.r: ret
+
+p_ml_glu:
+    call ml_slot
+    mov ecx,[rdi+OPA_M]
+    cmp dword [rdi+MOA_SUM],0           ; (no kernel for another sum yet)
+    jne .no
+    cmp dword [rdi+MOA_ACT],MOA_ACT_OAI
+    ja .no
+    cmp eax,ecx                         ; both take a gate, and gpt-oss's its biases
+    je .no
+    cmp dword [rdi+MOA_ACT],MOA_ACT_OAI
+    jne .types
+    cmp qword [rdi+MOA_BG],0
+    je .no
+    cmp qword [rdi+MOA_BU],0
+    je .no
+.types:
+    mov eax,[rdi+OPA_WT]
+    cmp eax,WT_MXFP4
+    je .t
+    cmp eax,WT_Q8_0
+    jne .no
+.t: cmp [rdi+OPA_WT2],eax
+    jne .no
+    cmp qword [rdi+OPA_W1],0
+    je .shape
+    cmp [rdi+OPA_WT1],eax
+    jne .no
+.shape:
+    mov edx,[rdi+OPA_K]
+    cmp ecx,128
+    jb .no
+    cmp edx,128
+    jb .no
+    or edx,ecx
+    test edx,63
+    jnz .no
+    mov edx,[rdi+MOA_USED]
+    test edx,edx
+    jz .no
+    cmp edx,MOE_MAX_K
+    ja .no
+    mov eax,[rdi+MOA_NEXP]
+    test eax,eax
+    jz .no
+    cmp eax,MOE_MAX_E
+    ja .no
+    cmp dword [rdi+OPA_A3+4],NO_ACT     ; A4
+    je .no
+    cmp qword [rel xm_q8],0
+    je .no
+    imul edx,[rdi+OPA_ROWS]             ; h's rows fit the scratch: codes, scales
+    add edx,31
+    and edx,-32
+    imul rdx,rcx
+    xor eax,eax
+    cmp rdx,XM_CODES
+    setbe al
+    ret
+.no:
+    xor eax,eax
+    ret
+
+x_ml_glu:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    push rbp
+    sub rsp,8
+    mov rbx,rsi
+    mov r12,rdx
+    call x_mg_lists
+    mov rdi,rbx
+    call ml_slot
+    mov r13d,eax                        ; a slot's floats
+    mov ebp,[rbx+OPA_ROWS]
+    imul ebp,[rbx+MOA_USED]
+    add ebp,31
+    and ebp,-32                         ; h's ldb
+    ; gate and up: A4[n][0 .. M), [M .. 2M); one launch of 2M rows when fused
+    mov rax,[rbx+OPA_W]
+    xor ecx,ecx
+    mov esi,[rbx+OPA_M]
+    cmp qword [rbx+OPA_W1],0
+    jne .g
+    mov esi,r13d
+.g: call .gu
+    test rax,rax
+    jz .r
+    mov rax,[rbx+OPA_W1]
+    test rax,rax
+    jz .act
+    mov ecx,[rbx+OPA_M]
+    mov esi,ecx
+    call .gu
+    test rax,rax
+    jz .r
+    ; h: the activation's kernel, every one with the same bank and grid
+.act:
+    cmp dword [rbx+MOA_ACT],MOA_ACT_OAI
+    je .oai
+    mov eax,ebp
+    call x_mg_glu                       ; silu(gate) up (its own bank: k_x_swiglu)
+    test rax,rax
+    jz .r
+    jmp .down
+.oai:
+    QNEW k_x_go_act, 64, 0x400, 256, 0, 0
+    test rax,rax
+    jz .r
+    mov r15,rax
+    lea rdi,[rax+256]
+    mov rax,[rbx+OPA_A3_VA+8]
+    mov [rdi+0x160],rax
+    mov rax,[rel xm_q8]
+    mov [rdi+0x168],rax
+    mov rax,[rel xm_xs]
+    mov [rdi+0x170],rax
+    mov rax,[rel xm_xsum]
+    mov [rdi+0x178],rax
+    mov eax,[rbx+OPA_M]
+    mov [rdi+0x180],eax
+    mov [rdi+0x194],ebp
+    mov rax,[rbx+OPA_IN2_VA]
+    mov [rdi+0x198],rax
+    mov rax,[rbx+MOA_BG]
+    mov [rdi+0x1a0],rax
+    mov rax,[rbx+MOA_BU]
+    mov [rdi+0x1a8],rax
+    mov edx,[rbx+MOA_USED]
+    mov [rdi+0x1b0],edx
+    mov ecx,[rbx+OPA_M]
+    add ecx,255
+    shr ecx,8
+    mov r8d,[rbx+OPA_ROWS]
+    QG r15, ecx, edx, r8d
+.down:                                  ; A4[n][0 .. K)
+    mov rax,[rbx+OPA_W2]
+    xor ecx,ecx
+    mov esi,[rbx+OPA_K]                 ; rows
+    mov r9d,[rbx+OPA_M]                 ; of
+    call .gm
+    test rax,rax
+    jz .r
+    mov rax,[rel xm_q8]
+    mov [rdi+0x170],rax
+    mov rax,[rel xm_xs]
+    mov [rdi+0x178],rax
+    mov rax,[rel xm_xsum]
+    mov [rdi+0x180],rax
+    mov eax,[rbx+OPA_K]
+    mov [rdi+0x198],eax                 ; slots K apart
+    mov [rdi+0x1a0],ebp
+    mov dword [rdi+0x1bc],0             ; the input row is the slot's
+    ; the sum in ascending expert id
+    cmp qword [rbx+MOA_BD],0
+    jne .bias
+    call x_mg_sum
+    jmp .r
+.bias:
+    QNEW k_x_moe_sumb, 80, 0x400, 256, 0, 0
+    test rax,rax
+    jz .r
+    mov r15,rax
+    lea rdi,[rax+256]
+    mov rcx,[rbx+MOA_BD]
+    mov [rdi+0x190],rcx
+    call x_mg_sum_c0
+.r: add rsp,8
+    pop rbp
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+; .gu(rax = the matrix, ecx = its place in a slot of A4, esi = an expert's rows) ->
+; rax the launch or 0: the tokens' FMT_Q8E rows in
+.gu:
+    mov r9d,[rbx+OPA_K]
+    call .gm
+    test rax,rax
+    jz .gr
+    mov rcx,[r12+OC_Q8E]
+    mov [rdi+0x170],rcx
+    mov rcx,[r12+OC_Q8E_XS]
+    mov [rdi+0x178],rcx
+    mov rcx,[r12+OC_Q8E_XSUM]
+    mov [rdi+0x180],rcx
+    mov [rdi+0x198],r13d                ; slots apart
+    push rax
+    mov eax,[rbx+OPA_ROWS]
+    XLDB
+    mov [rdi+0x1a0],eax
+    pop rax
+    mov dword [rdi+0x1bc],1             ; the input row is the token's
+.gr:
+    ret
+; .gm(rax = the matrix, ecx = Y's first float in a slot, esi = an expert's rows, r9d
+; = their length) -> rax the launch or 0, rdi its bank: what gate, up and down share
+.gm:
+    push rax
+    push rcx
+    push rsi
+    push r9
+    sub rsp,8
+    cmp dword [rbx+OPA_WT],WT_MXFP4
+    je .mx
+    QNEW k_x_gt_q80, 248, 0x400, 128, 0, 0
+    jmp .kind
+.mx:
+    QNEW k_x_gt_mx, 248, 0x400, 128, 0, 0
+.kind:
+    add rsp,8
+    pop r9
+    pop rsi
+    pop rcx
+    pop rdx
+    test rax,rax
+    jz .gr
+    mov r15,rax
+    lea rdi,[rax+256]
+    mov [rdi+0x168],rdx
+    shl rcx,2
+    add rcx,[rbx+OPA_A3_VA+8]
+    mov [rdi+0x160],rcx
+    mov [rdi+0x188],esi
+    mov [rdi+0x18c],r9d
+    mov eax,r9d
+    mov r8d,[rbx+OPA_WT]
+    call ml_stride
+    mov [rdi+0x190],eax
+    imul eax,esi
+    mov [rdi+0x1c0],eax                 ; an expert's bytes
+    mov dword [rdi+0x194],0
+    mov rax,[rel xm_list]
+    mov [rdi+0x1a8],rax
+    mov rax,[rel xm_cnt]
+    mov [rdi+0x1b0],rax
+    mov dword [rdi+0x1b8],MAX_CHUNK
+    mov ecx,[rbx+OPA_ROWS]
+    add ecx,31
+    shr ecx,5
+    shr esi,6
+    mov r8d,[rbx+MOA_NEXP]
+    QG r15, ecx, esi, r8d
+    mov rax,r15
+    ret

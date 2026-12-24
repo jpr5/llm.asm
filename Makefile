@@ -355,7 +355,7 @@ $(TEST_JGRAM): $(BUILD)/test_jgram.o $(BUILD)/jgram.o
 test-jgram-x86: $(TEST_JGRAM)
 	$(PYTHON) scripts/test_jgram.py --bin $(TEST_JGRAM)
 
-test-jgram: $(TEST_JGRAM) $(A64_JGRAM_TEST)
+test-jgram: $(TEST_JGRAM) $(BUILD)/a64/jgram_test
 	$(PYTHON) scripts/test_jgram.py --bin $(TEST_JGRAM) --run "" --bin $(A64_JGRAM_TEST) --run "$(A64_RUN)"
 
 # The schema compiler fuzzed against the reference, with time and memory
@@ -439,7 +439,7 @@ $(Q35_BUILD)/%.o: $(SHARED_DIR)/%.asm $(SHARED_DIR)/constants.inc $(SHARED_DIR)/
 
 $(Q35_BUILD)/transformer.o: $(SHARED_DIR)/moe.inc $(SHARED_DIR)/qwen4.inc $(SHARED_DIR)/state.inc
 
-$(BUILD)/gguf.o $(Q35_BUILD)/gguf.o: $(SHARED_DIR)/model_rules.inc
+$(BUILD)/gguf.o $(Q35_BUILD)/gguf.o: $(SHARED_DIR)/model_rules.inc $(SHARED_DIR)/iq3s_grid.inc
 
 $(Q35_BUILD)/main.o: $(P1_DIR)/main.asm $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc | $(Q35_BUILD)
 	$(NASM) $(Q35_AFLAGS) $< -o $@
@@ -737,7 +737,7 @@ $(A64_PSTAMP): FORCE | $(A64_BUILD)
 $(A64_BUILD)/%.o: $(A64_DIR)/%.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_BUILD)
 	$(A64_AS) $(A64_ASFLAGS) $< -o $@
 
-$(A64_BUILD)/gguf.o: $(SHARED_DIR)/model_rules.inc
+$(A64_BUILD)/gguf.o: $(SHARED_DIR)/model_rules.inc $(SHARED_DIR)/iq3s_grid.inc
 $(A64_BUILD)/transformer.o: $(A64_DIR)/moe.inc $(A64_DIR)/gemma.inc $(A64_DIR)/gptoss.inc $(A64_DIR)/qwen4.inc $(A64_DIR)/state.inc
 $(A64_BUILD)/%.o: $(A64_DIR)/tests/%.s $(A64_DIR)/constants.inc $(A64_PSTAMP) | $(A64_BUILD)
 	$(A64_AS) $(A64_ASFLAGS) $< -o $@
@@ -1307,7 +1307,7 @@ TP_SPIN        ?= normal
 TP_ARGS        ?=
 TP_STRESS_OBJS := $(A64_BUILD)/syscalls.o $(A64_BUILD)/math.o $(A64_XDIR)/matmul.o \
                   $(A64_BUILD)/transformer.o $(A64_BUILD)/loader.o $(A64_BUILD)/gguf.o $(A64_BUILD)/pretok.o \
-                  $(A64_BUILD)/arch.o
+                  $(A64_BUILD)/tokenizer.o $(A64_BUILD)/arch.o
 TP_STRESS_BIN  := $(if $(filter tiny,$(TP_SPIN)),$(A64_TINY),$(A64_BUILD))/tp_stress
 TP_RUN_ARGS     = -t $(TP_THREADS) -s $(TP_SECONDS) -i $(TP_ITERS) -m $(TP_MIX) -z $(TP_SIZE) \
                   -p $(TP_PAUSE_US) -P $(TP_PAUSE_EVERY) -r $(TP_REINIT) -S $(TP_SEED) $(TP_ARGS)
@@ -1340,7 +1340,7 @@ $(A64_BUILD)/cpus_probe-fixed: $(A64_BUILD)/cpus_probe.o $(A64_BUILD)/threads_fi
 	$(A64_LD) $(A64_LDFLAGS) $^ -o $@
 
 .PHONY: test-cpus-a64
-test-cpus-a64: $(A64_BUILD)/cpus_probe $(A64_BUILD)/cpus_probe-fixed $(A64_TARGET) $(WORKER_DEP)
+test-cpus-a64: $(A64_BUILD)/cpus_probe $(A64_BUILD)/cpus_probe-fixed $(A64_TARGET) $(BUILD)/synth/models.json
 	$(PYTHON) $(A64_DIR)/tests/cpus_test.py --probe $(A64_BUILD)/cpus_probe \
 		--probe-fixed $(A64_BUILD)/cpus_probe-fixed --bin $(A64_TARGET) \
 		--model $(WORKER_MODELS)/synth-s1-v2.asmbin --run "$(A64_RUN)"
@@ -3195,7 +3195,7 @@ CHAT_FAMILIES := gemma/synth-gm gptoss/synth-go granite/synth-g41 granite/synth-
                  nemotron/synth-nm-k phi3/synth-phi3-k spm/spm-made-rand
 CHAT_MODELS ?= $(CHAT_FAMILIES:%=$(CHAT_DIR)/%.gguf) $(GGUF_DIR)/synth-gr1.gguf $(GGUF_DIR)/synth-sm1.gguf \
                $(GGUF_DIR)/synth-g4-mix.gguf
-CHAT_Q35    ?= $(GGUF_DIR)/synth-q1.gguf $(CHAT_DIR)/moe/synth-n1.gguf $(CHAT_DIR)/moe/synth-q1.gguf
+CHAT_Q35    ?= $(GGUF_DIR)/synth-q1.gguf $(GGUF_DIR)/synth-q8-head.gguf $(CHAT_DIR)/moe/synth-n1.gguf $(CHAT_DIR)/moe/synth-q1.gguf
 $(CHAT_DIR)/stamp: $(addprefix $(A64_DIR)/tests/,gemma_test.py gptoss_test.py granite_test.py nemotron_test.py \
                    phi3_test.py spm_test.py gen_gguf.py gen_moe_gguf.py)
 	for f in gemma gptoss granite nemotron phi3 spm; do mkdir -p $(CHAT_DIR)/$$f; done
@@ -3825,6 +3825,18 @@ gpu-cc-image:
 	sh scripts/gpu/cc-image.sh $(or $(CC_STEPS),build sign pack)
 test-gpu-cc-image: $(TARGET) $(SYNTH_DIR)/models.json
 	sh scripts/gpu/test_cc_image.sh $(TARGET) $(SYNTH_DIR)/synth-q2-q40.asmbin $(CC_CASES)
+# What a DGX Spark tells about itself (gpu/spark/look.py: reads only), on a
+# made-up one: the summary, and nothing private in it (needs python3)
+.PHONY: test-spark-look
+test-spark-look:
+	$(PYTHON) -B gpu/spark/look_test.py
+# One kernel through the ARM64 client of NVIDIA's driver (gpu/spark/hello.py,
+# nvrm.s) against a model of the driver and the GPU; needs python3, aarch64
+# binutils (TOOL=prefix) and, off ARM64, qemu-aarch64; with nasm on x86-64 also
+# that sm120.s is current and the launch descriptor is upstream's
+.PHONY: test-spark-hello
+test-spark-hello:
+	$(PYTHON) -B gpu/spark/hello_test.py
 # Replay receipts of the GPU container and the no-OS GPU image without a GPU
 # (docs/RECEIPTS.md): the null family against the CPU engine, and under QEMU.
 # Needs root and a 1 GiB hugepage.
@@ -3900,7 +3912,9 @@ test-gpu-attnkv:
 # kernels, the pack's own), without a GPU: no FMAX / FMIN reads a register
 # less than 5 cycles after the immediate MOV that wrote it, on any path. At 4
 # a GA102 read the old value (the PLE gate's 1e-6 clamp: Qwen4's logits
-# differed between fresh runs). Needs nasm, make, awk, python3
+# differed between fresh runs). And nothing reads a FMAX / FMIN result less
+# than 6 cycles after it: scripts/gpu/fmnmx_stalls.py adds the cycle to
+# upstream's kernels at the build. Needs nasm, make, awk, python3
 .PHONY: test-gpu-fmnmx-imm
 test-gpu-fmnmx-imm:
 	$(PYTHON) tests/exact/gpu/test_fmnmx_imm.py

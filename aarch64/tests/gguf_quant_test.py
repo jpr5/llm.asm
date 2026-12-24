@@ -26,7 +26,7 @@ import gguf_to_asmbin as ga  # noqa: E402
 
 K, ROWS = 512, 24
 HALVES = {ga.T_Q2_K: (80, 82), ga.T_Q3_K: (108,), ga.T_Q4_K: (0, 2), ga.T_Q5_K: (0, 2), ga.T_Q6_K: (208,),
-          ga.T_Q8_0: (0,), ga.T_Q4_0: (0,), ga.T_Q5_0: (0,), ga.T_Q5_1: (0, 2), ga.T_IQ4_NL: (0,), ga.T_IQ4_XS: (0,)}
+          ga.T_Q8_0: (0,), ga.T_Q4_0: (0,), ga.T_Q5_0: (0,), ga.T_Q5_1: (0, 2), ga.T_IQ4_NL: (0,), ga.T_IQ4_XS: (0,), ga.T_IQ3_S: (0,)}
 
 
 def blocks(rng, t):

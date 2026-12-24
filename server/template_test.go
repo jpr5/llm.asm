@@ -277,3 +277,56 @@ func TestParsers(t *testing.T) {
 		t.Error("protocol 2 accepted")
 	}
 }
+
+// The texts are the two files' own templates rendered with jinja2 (aarch64/tests/
+// ornith15_chat_template.jinja and qwen38_chat_template.jinja).
+func TestKeepThinkTemplates(t *testing.T) {
+	user, next := Message{"user", "What is the capital of France?"}, Message{"user", "And Italy?"}
+	sys := Message{"system", "You are terse."}
+	convs := [][]Message{{user}, {sys, user}, {user, {"assistant", "Paris."}, next},
+		{sys, user, {"assistant", "<think>\nThink.\n</think>\n\nParis."}, next}}
+	ids := TemplateIDs{ImStart: 1, ImEnd: 2, ThinkStart: 3, ThinkEnd: 4, User: 5, Assistant: 6, NL: 7, NL2: 8, ThinkNL: true, KeepThink: true}
+	texts := []string{"", "<|im_start|>", "<|im_end|>", "<think>", "</think>", "user", "assistant", "\n", "\n\n"}
+	for _, c := range []struct {
+		name   string
+		effort bool
+		conv   int
+		think  bool
+		want   string
+	}{
+		{"Ornith 1.5", false, 0, true, "<|im_start|>user\nWhat is the capital of France?<|im_end|>\n<|im_start|>assistant\n<think>\n"},
+		{"Ornith 1.5", false, 0, false, "<|im_start|>user\nWhat is the capital of France?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"},
+		{"Ornith 1.5", false, 1, true, "<|im_start|>system\nYou are terse.<|im_end|>\n<|im_start|>user\nWhat is the capital of France?<|im_end|>\n<|im_start|>assistant\n<think>\n"},
+		{"Ornith 1.5", false, 1, false, "<|im_start|>system\nYou are terse.<|im_end|>\n<|im_start|>user\nWhat is the capital of France?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"},
+		{"Ornith 1.5", false, 2, true, "<|im_start|>user\nWhat is the capital of France?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nParis.<|im_end|>\n<|im_start|>user\nAnd Italy?<|im_end|>\n<|im_start|>assistant\n<think>\n"},
+		{"Ornith 1.5", false, 2, false, "<|im_start|>user\nWhat is the capital of France?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nParis.<|im_end|>\n<|im_start|>user\nAnd Italy?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"},
+		{"Ornith 1.5", false, 3, true, "<|im_start|>system\nYou are terse.<|im_end|>\n<|im_start|>user\nWhat is the capital of France?<|im_end|>\n<|im_start|>assistant\n<think>\nThink.\n</think>\n\nParis.<|im_end|>\n<|im_start|>user\nAnd Italy?<|im_end|>\n<|im_start|>assistant\n<think>\n"},
+		{"Ornith 1.5", false, 3, false, "<|im_start|>system\nYou are terse.<|im_end|>\n<|im_start|>user\nWhat is the capital of France?<|im_end|>\n<|im_start|>assistant\n<think>\nThink.\n</think>\n\nParis.<|im_end|>\n<|im_start|>user\nAnd Italy?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"},
+		{"Qwen3.8", true, 0, true, "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>\n<|im_start|>user\nWhat is the capital of France?<|im_end|>\n<|im_start|>assistant\n<think>\n"},
+		{"Qwen3.8", true, 0, false, "<|im_start|>user\nWhat is the capital of France?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"},
+		{"Qwen3.8", true, 1, true, "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.\n\nYou are terse.<|im_end|>\n<|im_start|>user\nWhat is the capital of France?<|im_end|>\n<|im_start|>assistant\n<think>\n"},
+		{"Qwen3.8", true, 1, false, "<|im_start|>system\nYou are terse.<|im_end|>\n<|im_start|>user\nWhat is the capital of France?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"},
+		{"Qwen3.8", true, 2, true, "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.<|im_end|>\n<|im_start|>user\nWhat is the capital of France?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nParis.<|im_end|>\n<|im_start|>user\nAnd Italy?<|im_end|>\n<|im_start|>assistant\n<think>\n"},
+		{"Qwen3.8", true, 2, false, "<|im_start|>user\nWhat is the capital of France?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\nParis.<|im_end|>\n<|im_start|>user\nAnd Italy?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"},
+		{"Qwen3.8", true, 3, true, "<|im_start|>system\nReasoning effort is set to xhigh. Please think carefully through the task, validate key assumptions, consider plausible alternatives, and prioritize correctness, consistency, and clarity in the final answer.\n\nYou are terse.<|im_end|>\n<|im_start|>user\nWhat is the capital of France?<|im_end|>\n<|im_start|>assistant\n<think>\nThink.\n</think>\n\nParis.<|im_end|>\n<|im_start|>user\nAnd Italy?<|im_end|>\n<|im_start|>assistant\n<think>\n"},
+		{"Qwen3.8", true, 3, false, "<|im_start|>system\nYou are terse.<|im_end|>\n<|im_start|>user\nWhat is the capital of France?<|im_end|>\n<|im_start|>assistant\n<think>\nThink.\n</think>\n\nParis.<|im_end|>\n<|im_start|>user\nAnd Italy?<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"},
+	} {
+		id := ids
+		id.SysEffort = c.effort
+		got := ""
+		for _, s := range buildPrompt(&id, 0, convs[c.conv], c.think) {
+			for _, x := range s.Tokens {
+				got += texts[x]
+			}
+			got += string(s.Text)
+		}
+		if got != c.want {
+			t.Errorf("%s, conversation %d, think %v:\n%q\nwant\n%q", c.name, c.conv, c.think, got, c.want)
+		}
+	}
+	id := ids
+	id.SysEffort, id.Effort = true, "medium"
+	if s := buildPrompt(&id, 0, convs[0], true); len(s) != 3 || s[0].Tokens[1] != 5 {
+		t.Errorf("medium effort: %v", s)
+	}
+}

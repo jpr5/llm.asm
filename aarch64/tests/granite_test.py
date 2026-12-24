@@ -68,11 +68,12 @@ TPL41 = (b"{%- set tools_system_message_prefix = 'You are a helpful assistant wi
          b"{%- for message in messages %}{{- '<|start_of_role|>' + message['role'] + '<|end_of_role|>'"
          b" + message['content'] + '<|end_of_text|>\\n' }}{%- endfor %}"
          b"{%- if add_generation_prompt %}{{- '<|start_of_role|>assistant<|end_of_role|>' }}{%- endif %}")
-# Granite 4.2's: ChatML, an empty system turn, <think></think> with thinking off
-TPL42 = (b"{{- '<|im_start|>system\\n<|im_end|>\\n' }}{%- for message in messages %}"
+# Granite 4.2's, the same path: ChatML, an empty system turn, "<think>\n" or with thinking off <think></think>
+TPL42 = (b"{%- set enable_thinking = enable_thinking if enable_thinking is defined else True %}"
+         b"{{- '<|im_start|>system\\n<|im_end|>\\n' }}{%- for message in messages %}"
          b"{{- '<|im_start|>' + message['role'] + '\\n' + message['content'] + '<|im_end|>\\n' }}"
-         b"{%- endfor %}{%- if add_generation_prompt %}{%- if enable_thinking is defined and enable_thinking %}"
-         b"{{- '<|im_start|>assistant\\n<think>' }}{%- else %}{{- '<|im_start|>assistant\\n<think></think>' }}"
+         b"{%- endfor %}{%- if add_generation_prompt %}{%- if enable_thinking %}"
+         b"{{- '<|im_start|>assistant\\n<think>\\n' }}{%- else %}{{- '<|im_start|>assistant\\n<think></think>' }}"
          b"{%- endif %}{%- endif %}")
 # Texts where dbrx (\p{N}{1,3}, no whole-token rule) and granite-docling (GPT-2's expression,
 # numbers in runs) cut otherwise than the other pre-tokenizers; every substring of each is a token
@@ -307,12 +308,13 @@ def main():
         for tag in ("gh", "g41", "g42"):
             g = ga_files[tag]
             tok = arch_ref.tokenizer(g)
-            for t in ("hello world", "12 cats"):
-                exp = tok.encode(arch_ref.chat_prompt(g, t))
+            for t, flags, think in [("hello world", [], None), ("12 cats", [], None)] + (0 if tag != "g42" else 1) * [
+                    ("12 cats", ["--think"], True), ("12 cats", ["--no-think"], False)]:
+                exp = tok.encode(arch_ref.chat_prompt(g, t, think))
                 for name, eng in bins:
-                    got = ids_of(eng, files[tag], t, raw=False)
+                    got = ids_of(eng + flags, files[tag], t, raw=False)
                     ok = got == exp
-                    print("%s chat %s %s %r%s" % ("ok  " if ok else "FAIL", tag, name, t,
+                    print("%s chat %s %s %r%s" % ("ok  " if ok else "FAIL", tag, name, " ".join([t] + flags),
                                                  "" if ok else ": %s, reference %s" % (got, exp)))
                     fails += not ok
     if want("refuse"):

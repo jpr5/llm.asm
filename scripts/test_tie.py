@@ -112,7 +112,7 @@ def main():
     ok(good, "a template without a program in the bare-metal images is refused for --raw")
     ok(tie.check(os.path.join(d, "synth-sm1.gguf"))[0]["template"]["kind"] == 8, "... and not for the containers")
     tie.template_programs = programs
-    have, want = set(tie.template_programs()), {k for k, _, _ in tie.template_rules()} | {0, 17, 18}
+    have, want = set(tie.template_programs()), {k for k, _, _ in tie.template_rules()} | {0, 17, 18, 19, 20}      # (19, 20: Qwen3.5's by its READY)
     ok(have == want, "the bare-metal images have a program for every template the engines know: %s" % sorted(have ^ want))
 
     a, b = next((a, b) for k, a, b in tie.template_rules() if k == 16)
@@ -156,7 +156,7 @@ def main():
                 ("qwen3moe", {"blk.1.ffn_gate_exps.weight": "Q8_0"}, None),     # a next-token layer: not read
                 ("phi3", {"token_embd.weight": "Q5_K"}, "token_embd.weight has type Q5_K")):
             have = dict({"token_embd.weight": "Q4_K"} if arch == "phi3" else moe, **change)
-            why = tie.gpu_tensors(dict(architecture=arch, layers=2, next_layers=1, tensor_type=have), tie.GPU_ENGINES[arch][0])
+            why = tie.gpu_tensors(dict(architecture=arch, layers=1, next_layers=1, tensor_type=have), tie.GPU_ENGINES[arch][0])
             ok(why is None if needle is None else needle in (why or ""), "GPU, %s with %s: %s" % (arch, change or "its usual types", why))
 
     big = os.path.join(t, "big.gguf")

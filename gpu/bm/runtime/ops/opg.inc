@@ -217,6 +217,16 @@ OPG_DELTAKEYS delta
 %define OPG_KK_moe_glu_bu       6
 %define OPG_KO_moe_glu_bd       80
 %define OPG_KK_moe_glu_bd       6
+%define OPG_KO_moe_glu_flags    52
+%define OPG_KK_moe_glu_flags    1
+%define OPG_KO_moe_glu_act      88
+%define OPG_KK_moe_glu_act      1
+%define OPG_KO_moe_glu_ds       96
+%define OPG_KK_moe_glu_ds       6
+%define OPG_KO_moe_glu_sum      104
+%define OPG_KK_moe_glu_sum      1
+%define OPG_KO_moe_route_scale  92
+%define OPG_KK_moe_route_scale  2
 %define OPG_KO_moe_glu_used     48
 %define OPG_KK_moe_glu_used     1
 %define OPG_KO_moe_glu_nexp     56

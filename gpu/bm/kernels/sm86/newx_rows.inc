@@ -15,6 +15,8 @@ XROW OP_MATMUL, WT_Q4_K, LAY_GGUF, ANY, FAM_QWEN35, FMT_Q8E, FMT_F32, PC_ANY, p_
 XROW OP_FFN_GLU, WT_Q4_K, LAY_Q4ROWS, ONE, FAM_QWEN35, FMT_Q8E, FMT_Q8E, PC_ANY, p_x35_glu1, 0, k_x_gr_q4k, 96, 0x400, 128, 1, a_x35_glu1r, 0, 0, 0
 XROW OP_FFN_GLU, WT_Q8_0, LAY_Q8ROWS, ONE, FAM_QWEN35, FMT_Q8E, FMT_Q8E, PC_ANY, p_x35_glu1, 0, k_x_gr_q80, 88, 0x400, 128, 1, a_x35_glu1q8r, 0, 0, 0
 XROW OP_MOE_GLU, WT_Q4_K, LAY_GGUF, ANY, FAM_QWEN35, FMT_Q8E, FMT_F32, PC_ANY, p_xmg, 0, k_x_gr_q4kg, 96, 0x400, 128, 1, x_mgr, 0, 0, 0
+; (a few tokens' IQ4_XS experts: no Q8_0 rows made first)
+XROW OP_MOE_GLU, WT_IQ4_XS, LAY_GGUF, ANY, FAM_QWEN35, FMT_Q8E, FMT_F32, PC_ANY, p_x4_mg_gr, 0, k_x_gr_iq4xs, 112, 0x400, 128, 1, x_mgr, 0, 0, 0
 ; ---- a prompt's chunk
 XROW OP_MATMUL, WT_Q4_K, LAY_PACK, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x_mm, 0, k_x_gs_q4k, 240, 0x12000, 256, 1, a_xgs, 0, 26, 0
 XROW OP_MATMUL, WT_Q4_K, LAY_Q4ROWS, MANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_x35_mm, 0, k_x_gs_q4k, 240, 0x12000, 256, 1, a_xgs, 0, 26, 0

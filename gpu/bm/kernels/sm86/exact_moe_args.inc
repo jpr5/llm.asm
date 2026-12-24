@@ -517,7 +517,7 @@ p_xmg:
     setne al
 .r: ret
 
-x_mgr:                                  ; the same with exact_gemvr.inc's Q4_K kernel
+x_mgr:                                  ; the same with exact_gemvr.inc's kernels (gate and up: the row's)
     stc
     jmp x_mg.e
 x_mg:
@@ -539,7 +539,7 @@ x_mg:
     imul eax,[rbx+MOA_USED]
     XLDB
     mov [rsp],eax                       ; h's ldb
-    mov edi,WT_Q4_K
+    mov edi,[rbx+OPA_WT]
     mov esi,[rbx+OPA_K]
     call moe_row_bytes
     mov [rsp+4],eax                     ; gate / up row bytes

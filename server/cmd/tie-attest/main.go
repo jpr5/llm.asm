@@ -5,7 +5,7 @@
 //	tie-attest verify --url URL [--token T] [--manifest BUILD.JSON] [--insecure-tls] [--save DIR] [expectations]
 //	tie-attest offline --evidence FILE --nonce HEX [--tls-key HEX] [--at TIME] [expectations]
 //	tie-attest receipt --receipt FILE --evidence DIR [--request FILE] [--at DATE] [expectations]
-//	tie-attest gpu --report FILE [--nonce HEX] [--at TIME] [--json]
+//	tie-attest gpu --report FILE [--nonce HEX] [--at TIME] [--json] [--fetch-certs [--save FILE] | --nvidia-collateral FILE]
 //
 // receipt checks a signed receipt, or the whole answer that carried it,
 // against evidence saved from the server start that made it (verify --save
@@ -20,7 +20,8 @@
 // VMs, so not nitrotpm or google-vtpm), --allow-no-platform, --fetch-certs; for Intel TDX,
 // --tdx-measurement H and --rtmr N=H (repeatable) and --collateral FILE, and
 // --fetch-certs fetches Intel's collateral, without which the TCB status is
-// not checked (a warning says so; tdx.go); for the bare-metal
+// not checked (a warning says so; tdx.go); for a GPU's report, --nvidia-collateral FILE,
+// or --fetch-certs to get it from NVIDIA (nvidia.go); for the bare-metal
 // image, --efi BOOTX64.EFI or --image-digest H (repeatable; PCR 4, on tdx RTMR1) and
 // --config LLM.CFG (one without token=: the image refuses a token in its
 // measured LLM.CFG and reads TIE_TOKEN from the user data). With --fetch-certs and --save, a VCEK fetched from AMD
@@ -136,6 +137,7 @@ type common struct {
 	config                string
 	noPlatform, fetch     bool
 	jsonOut               bool
+	nvidia                string
 	tdx                   tdxFlags
 }
 
@@ -148,11 +150,12 @@ func (c *common) flags(fs *flag.FlagSet) {
 	fs.Var(&c.pcrs, "pcr", "pinned PCR value N=HEX (repeatable; nitrotpm: SHA-384 values)")
 	fs.Var(&c.platforms, "attest-platform", "accept this platform and no other: azure-sev-snp, sev-snp, azure-tdx, tdx, nitrotpm or google-vtpm (repeatable; default: the confidential VMs, so not nitrotpm, which AWS vouches for, or google-vtpm, which Google and NVIDIA do)")
 	fs.BoolVar(&c.noPlatform, "allow-no-platform", false, "accept evidence without a platform report (a TPM simulator; proves nothing about hardware)")
-	fs.BoolVar(&c.fetch, "fetch-certs", false, "fetch a missing VCEK from AMD's key distribution service; Intel TDX: fetch Intel's collateral and check the TCB status and revocation")
+	fs.BoolVar(&c.fetch, "fetch-certs", false, "fetch a missing VCEK from AMD's key distribution service; Intel TDX: fetch Intel's collateral and check the TCB status and revocation; a GPU's report: fetch NVIDIA's reference values and revocation answers")
 	fs.BoolVar(&c.jsonOut, "json", false, "print the checks as JSON")
 	fs.Var(&c.efis, "efi", "bare metal: the BOOTX64.EFI expected in PCR 4 or, on Google Cloud's TDX, RTMR1 (repeatable)")
 	fs.Var(&c.images, "image-digest", "bare metal: accepted Authenticode digest of BOOTX64.EFI, hex: SHA-256 (PCR 4) or SHA-384 (RTMR1) (repeatable)")
 	oneVar(fs, &c.config, "config", "bare metal: the expected LLM.CFG")
+	nvidiaFlag(fs, &c.nvidia)
 	c.tdx.flags(fs)
 }
 
@@ -205,7 +208,7 @@ func (c *common) expect(nonce []byte) (verify.Expect, error) {
 // checks counts up with every release that checks more. scripts/tie asks for it
 // (tie-attest checks) and runs no tie-attest with another number: one left over
 // from an earlier release would pass what this one refuses.
-const checks = 3
+const checks = 4
 
 func usage() {
 	fmt.Fprintln(os.Stderr, "usage: tie-attest verify --url URL [options] | tie-attest offline --evidence FILE --nonce HEX [options] | "+
@@ -374,6 +377,13 @@ func cmdVerify(args []string) (bool, error) {
 	if err := c.tdx.expect(&exp, &ev, "", c.fetch); err != nil {
 		return false, err
 	}
+	nv, err := nvidia(ev.GPU, c.nvidia, "", c.fetch, exp.Now)
+	if err != nil {
+		return false, err
+	}
+	if nv != nil {
+		exp.GPUReference = nv
+	}
 	https := strings.HasPrefix(strings.ToLower(base), "https://")
 	if https {
 		exp.TLSKey = hex.EncodeToString(cl.peer)
@@ -384,7 +394,7 @@ func cmdVerify(args []string) (bool, error) {
 	}
 	show("attestation "+base, res)
 	if *save != "" {
-		if err := saveEvidence(*save, raw, nonce, exp); err != nil {
+		if err := errors.Join(saveEvidence(*save, raw, nonce, exp), saveNVIDIA(*save, nv)); err != nil {
 			return false, fmt.Errorf("--save: %v", err)
 		}
 	}
@@ -464,6 +474,11 @@ func cmdOffline(args []string) (bool, error) {
 	if err := c.tdx.expect(&exp, &ev, filepath.Dir(*evFile), c.fetch); err != nil {
 		return false, err
 	}
+	if nv, err := nvidia(ev.GPU, c.nvidia, filepath.Dir(*evFile), c.fetch, exp.Now); err != nil {
+		return false, err
+	} else if nv != nil {
+		exp.GPUReference = nv
+	}
 	res := verify.Verify(&ev, exp)
 	if exp.TLSKey == "" {
 		res.Checks = append(res.Checks, verify.Check{Status: "warn", What: "TLS key NOT compared: nothing shows which server's connection this came over (--tls-key, from tls-key.hex)"})
@@ -534,6 +549,11 @@ func cmdReceipt(args []string) (bool, error) {
 	}
 	if err := c.tdx.expect(&exp, &ev, filepath.Dir(*evFile), c.fetch); err != nil {
 		return false, err
+	}
+	if nv, err := nvidia(ev.GPU, c.nvidia, filepath.Dir(*evFile), c.fetch, exp.Now); err != nil {
+		return false, err
+	} else if nv != nil {
+		exp.GPUReference = nv
 	}
 	res := verify.VerifyReceipt(rec, request, &ev, exp)
 	show("receipt "+*recFile+", evidence "+*evFile, res)

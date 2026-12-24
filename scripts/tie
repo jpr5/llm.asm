@@ -65,11 +65,13 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
                      [--tdx-measurement HEX]... [--rtmr N=HEX]... [--pcr N=HEX]...
                      [--attest-platform P]... [--engine-sha256 HEX] [--server-sha256 HEX]
                      [--efi BOOTX64.EFI]... [--image-digest HEX]... [--config LLM.CFG]
-                     [--model-sha256 HEX]
+                     [--model-sha256 HEX] [--nvidia-collateral FILE]
       check a server's attestation, signed by the CPU vendor: which engine and model it
       runs and, over https, that its TLS key is the measured one
       (docs/ATTESTATION.md). On Intel TDX --fetch-certs asks Intel whether the
       platform is up to date; without it a warning says that was not checked.
+      For a GPU's report it asks NVIDIA for its reference values and whether a
+      certificate was revoked.
       On Azure a launch measurement that is neither given (--snp-measurement,
       on Intel TDX --tdx-measurement) nor one TIE has seen there fails; the
       line gives the value and the option to pin it. --efi (or --image-digest)
@@ -80,6 +82,7 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
                      [--snp-measurement HEX]... [--at YYYY-MM-DD]
                      [--tdx-measurement HEX]... [--rtmr N=HEX]... [--fetch-certs]
                      [--engine-sha256 HEX] [--server-sha256 HEX] [--model-sha256 HEX]
+                     [--nvidia-collateral FILE]
       check, offline, that a signed receipt was made by an attested server:
       DIR is what verify --attest --save wrote for the same start of that
       server (docs/RECEIPTS.md "Signed receipts"). Runs tie-attest too
@@ -1799,7 +1802,7 @@ def http_json(url, token=None, body=None, timeout=600):
         return json.loads(r.read())
 
 
-TIE_ATTEST_CHECKS = "3"         # const checks in server/cmd/tie-attest/main.go
+TIE_ATTEST_CHECKS = "4"         # const checks in server/cmd/tie-attest/main.go
 
 
 def tie_attest():
@@ -1852,6 +1855,8 @@ def verify_attest(a):
         args += ["--model-sha256", a.model_sha256]
     if a.fetch_certs:
         args += ["--fetch-certs"]
+    if a.nvidia_collateral:
+        args += ["--nvidia-collateral", os.path.abspath(a.nvidia_collateral)]
     for p in a.attest_platform or []:
         args += ["--attest-platform", p]
     for p in a.pcr or []:
@@ -1866,9 +1871,9 @@ def verify_attest(a):
 # What each option of tie verify belongs to. One given for something else would
 # not be checked, so it is refused.
 VERIFY_USES = {
-    "attest": ("manifest", "token", "insecure_tls", "snp_measurement", "tdx_measurement", "rtmr", "fetch_certs", "attest_platform",
+    "attest": ("manifest", "token", "insecure_tls", "snp_measurement", "tdx_measurement", "rtmr", "fetch_certs", "nvidia_collateral", "attest_platform",
                "pcr", "engine_sha256", "server_sha256", "model_sha256", "efi", "image_digest", "config", "allow_no_platform", "save"),
-    "receipt": ("manifest", "token", "snp_measurement", "tdx_measurement", "rtmr", "fetch_certs", "attest_platform", "pcr",
+    "receipt": ("manifest", "token", "snp_measurement", "tdx_measurement", "rtmr", "fetch_certs", "nvidia_collateral", "attest_platform", "pcr",
                 "engine_sha256", "server_sha256", "model_sha256", "allow_no_platform", "evidence", "request", "at"),
     "url": ("manifest", "token"),
     "image": ("manifest", "token", "platform", "rerun"),
@@ -2227,7 +2232,11 @@ def main(argv):
                         "without it the RTMRs can hold anything, and the check fails")
     v.add_argument("--fetch-certs", action="store_true",
                    help="with --attest or --receipt: fetch what the evidence lacks from the CPU vendor (AMD: the chip's "
-                        "certificate; Intel TDX: the collateral that gives the TCB status)")
+                        "certificate; Intel TDX: the collateral that gives the TCB status), and for a GPU's report "
+                        "NVIDIA's reference values and revocation answers")
+    v.add_argument("--nvidia-collateral", metavar="FILE",
+                   help="with --attest or --receipt, a GPU's report: what --fetch-certs --save kept of NVIDIA's answers (nvidia.json; "
+                        "--receipt finds it beside the evidence)")
     v.add_argument("--attest-platform", action="append", metavar="P",
                    help="with --attest or --receipt: accept this platform and no other (azure-sev-snp, sev-snp, azure-tdx, tdx, nitrotpm, google-vtpm; "
                         "repeatable). Default: the confidential VMs, so not nitrotpm, which AWS vouches for, or google-vtpm, which Google and NVIDIA do")

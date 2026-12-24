@@ -73,6 +73,9 @@ type Expect struct {
 	AllowNoPlatform bool
 	// FetchCerts: let go-sev-guest fetch a missing VCEK from AMD's KDS.
 	FetchCerts bool
+	// GPUReference: NVIDIA's reference values and revocation answers for the
+	// GPU's report; nil: not compared, and warnings say so.
+	GPUReference GPUReference
 	// TLSKey: TLSKeyDigest (hex) of the certificate the client's TLS
 	// connection to the server was made with; the measured tls event must
 	// equal it. Empty: the tls event, if any, is reported only.

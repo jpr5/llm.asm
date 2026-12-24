@@ -540,7 +540,7 @@ None of it may come from the server that you check:
 ```bash
 tie-attest verify --url https://HOST:8443 --insecure-tls --attest-platform google-vtpm \
   --pcr 4=HEX --pcr 7=HEX --pcr 12=$(printf '0%.0s' $(seq 64)) --pcr 13=$(printf '0%.0s' $(seq 64)) \
-  --manifest BUILD.JSON --engine-sha256 HEX --server-sha256 HEX --model-sha256 HEX --save DIR
+  --manifest BUILD.JSON --engine-sha256 HEX --server-sha256 HEX --model-sha256 HEX --fetch-certs --save DIR
 ```
 
 The token comes from `TIE_TOKEN`. **It is sent before the TLS key is checked**, so use one made for the check, or change it when the
@@ -574,11 +574,10 @@ That is the strongest check here, as it needs nobody's word. It shows that the a
 
 ### What the GPU's report leaves out
 
-`tie-attest` prints these as warnings each time:
-
-- **The firmware's values are not compared** with those that NVIDIA publishes. Old or changed GPU firmware would pass. Google's
-  [go-nvattest-tools](https://github.com/google/go-nvattest-tools) does compare them, and passed our card.
-- **Revocation is not asked about.** The same tool does, and passed our card.
+- **Whether its firmware is NVIDIA's, and whether a certificate was revoked.** Add `--fetch-certs`: `tie-attest` then gets NVIDIA's
+  signed reference values and its answers on revocation and holds the report against them
+  ([how](ATTESTATION.md#nvidia-gpu-reports)). Without it two warnings say that old or changed firmware would pass. The evidence
+  of our G4 passed with it.
 - **Confidential mode is not in the report**, as far as we know. NVIDIA's driver says that it is on, for production, with developer
   mode off, and the server does not start otherwise. With step 4 that driver is the one in the image.
 
@@ -709,7 +708,6 @@ hang left to explain.
 
 1. What the image needs before it is published ([above](#the-image-for-it)): licences, a place for the signing key, new kernels.
 2. Runs of hours, and key changes that come by themselves.
-3. NVIDIA's reference values and revocation in `tie-attest`.
-4. Sampling: with a temperature the scores of every token, 0.6 MB, cross encrypted, about 2.5 ms a token.
-5. One driver (595) and one card were tried. The channel structure is different from
+3. Sampling: with a temperature the scores of every token, 0.6 MB, cross encrypted, about 2.5 ms a token.
+4. One driver (595) and one card were tried. The channel structure is different from
    driver 610 on; the probe has only the older one. Hopper needs its own key rotation.

@@ -819,11 +819,23 @@ PEM), or the list NVIDIA's own tools write.
 | the report is for this nonce | the request in the signed bytes carries it |
 | the firmware | the report's firmware digest is one the key's certificate names |
 
-What it does **not** show, and says in its output:
+**With what NVIDIA publishes**, three more checks. `--fetch-certs` gets it from
+NVIDIA, for `tie-attest gpu`, `verify` and `offline` alike (and `tie verify`). Without it nothing goes over the
+network, and two warnings say what was not compared.
 
-- That the measurements are good. They are printed, not compared with the values
-  NVIDIA publishes, so tampered or outdated GPU firmware would pass.
-- That the certificates are still valid with NVIDIA (revocation).
+| check | how |
+|---|---|
+| the firmware is NVIDIA's, and not an old one | NVIDIA publishes a file of reference values for each driver and each VBIOS. Both have to be there, name this driver, VBIOS and chip, and be signed by NVIDIA (ECDSA P-384 over the canonical XML; the root is built in). Every value that they give has to be the report's. They do not give all: on our RTX PRO 6000 41 of 64 |
+| its security version | where the files ask for a least one, the report's is not below it |
+| nothing is revoked | NVIDIA's signed answer (OCSP) for each certificate of the GPU and of the two files. Not for the roots, and not for the certificate that the GPU makes for its signing key at each start, which NVIDIA does not know |
+
+NVIDIA's answers on revocation hold for a day. `verify --save DIR` keeps all of it in `nvidia.json` beside the
+evidence, `tie-attest gpu --fetch-certs --save FILE` in a file of its own. So one machine with a network can get it, and another
+without can check: with `--nvidia-collateral FILE`, or with the file beside saved evidence, and after that day with `--at`.
+NVIDIA sees which driver and VBIOS you ask about, and the serial numbers of the GPU's certificates.
+
+What the check does **not** show, and says in its output:
+
 - That confidential mode is on.
 - Which machine the GPU is in, or that it computed any answer.
 
@@ -851,6 +863,10 @@ which is refused), with a made-up GPU inside recorded evidence, and on a real ca
   known to say so.
 - The engine for a card in confidential mode is in no release yet, so a released server answers there from the
   CPU. The engine ran on December 23, 2026 ([GPU-CC.md](GPU-CC.md#the-engine-on-a-card)).
+
+- The three checks with NVIDIA's files: in software with files, certificates and answers of the test's own, one change at a
+  time (`server/internal/nvrim`), and on a driver file that NVIDIA signed. Live on December 23, 2026: that card's recorded report, and
+  the evidence that our system image gave on a G4 the same day, passed.
 
 ## Limits and unknowns
 

@@ -53,6 +53,10 @@ func TestOptionsNeverDropped(t *testing.T) {
 	azure := []string{"offline", "--evidence", testdata + "azure-snp-tls-evidence.json", "--nonce", nonceOf(t, "azure-snp-tls"), "--at", "2026-12-09"}
 	receipt := []string{"receipt", "--receipt", testdata + "aws-snp-receipt-answer.json", "--evidence", testdata + "aws-snp-receipt-evidence.json", "--at", "2026-12-23"}
 	wrong := strings.Repeat("5a", 32)
+	gpu, other := []string{"gpu", "--report", testdata + "google-g4-gpu.json", "--at", "2026-12-23"}, filepath.Join(t.TempDir(), "nvidia.json")
+	if err := os.WriteFile(other, []byte(`{"rims":{"NV_GPU_DRIVER_GH100_550.90.07":"PGEvPg=="}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct {
 		what string
 		base []string
@@ -87,6 +91,11 @@ func TestOptionsNeverDropped(t *testing.T) {
 		{"two collaterals", tdx, []string{"--fetch-certs", "--collateral", testdata + "gcp-tdx-collateral.json"}, 2, "one of them"},
 		{"collateral past its date", append(tdx[:len(tdx)-2:len(tdx)-2], "--at", "2027-03-01"), []string{"--collateral", testdata + "gcp-tdx-collateral.json"}, 1, "ran out on 2027-01-"},
 		{"collateral as of the day it was saved", tdx, []string{"--collateral", testdata + "gcp-tdx-collateral.json"}, 0, "ok   TCB status"},
+		{"NVIDIA's answers for no GPU", aws, []string{"--nvidia-collateral", "nvidia.json"}, 2, "the evidence has no GPU report"},
+		{"NVIDIA's twice", gpu, []string{"--fetch-certs", "--nvidia-collateral", "nvidia.json"}, 2, "one of them"},
+		{"NVIDIA's kept, but not fetched", gpu, []string{"--save", "nvidia.json"}, 2, "--save goes with --fetch-certs"},
+		{"NVIDIA's of another GPU", gpu, []string{"--nvidia-collateral", other}, 1, "(NV_GPU_CC_DRIVER_GB202_595.112.07): not there"},
+		{"NVIDIA's not asked for", gpu, nil, 0, "NOT compared with the values NVIDIA publishes"},
 		{"no nonce", []string{"offline", "--evidence", testdata + "aws-snp-evidence.json"}, nil, 2, "16 to 64 bytes"},
 	} {
 		if code, out := runWith(t, os.Args[0], append(append([]string(nil), c.base...), c.more...)...); code != c.code || !strings.Contains(out, c.want) {

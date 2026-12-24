@@ -17,7 +17,7 @@ no setting changed, a summary without private data, the log in
 | 2 | `python3 gpu/spark/hello.py` | runs one kernel and checks 256 numbers, 100 times |
 | 3 | `python3 gpu/spark/steps.py` | plays the GPU's part of a small Qwen3 and a small Qwen3.5 in exact mode, launch by launch, and checks every byte |
 | 4 | `python3 gpu/spark/ask.py FILE` | asks Qwen3-4B or Qwen3.5-4B four questions, twice, and checks every token against the recorded answers.  With `--fast`: how far fast mode's scores are from exact mode's |
-| 5 | `python3 gpu/spark/pace.py FILE` | Qwen3-4B or Qwen3.5-4B, seven times: how fast with four ways of giving the GPU memory, and what each kernel takes.  With `--kernels`, six times: the engine as it is against the kernels under test; with `--fast`: exact mode against fast mode; with `--tiles`: fast mode against the same with a prompt's matrices cut otherwise; with `--own`: both, and with none of their memory [the GPU's own](#memory) |
+| 5 | `python3 gpu/spark/pace.py FILE` | Qwen3-4B or Qwen3.5-4B, seven times: how fast with four ways of giving the GPU memory, and what each kernel takes.  With `--kernels`, six times: the engine as it is against the kernels under test; with `--fast`: exact mode against fast mode; with `--tiles`: fast mode against the kernels and tiles that the x86-64 engine takes on Blackwell; with `--delta`: Qwen3.5-4B's delta rule in smaller parts; with `--own`: both, and with none of their memory [the GPU's own](#memory) |
 | 6 | `python3 gpu/spark/versus.py FILE ...` | TIE's fast mode and exact mode, llama.cpp and vLLM (with Qwen3-4B) one after the other, as the owner has them installed |
 
 When step 6 ran on December 24, it had only TIE's exact mode to set beside llama.cpp

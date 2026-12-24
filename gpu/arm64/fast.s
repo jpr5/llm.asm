@@ -2,7 +2,10 @@
 // fast.s -- the pack's functions for fast mode in ARM64: what pack.s is for exact
 // mode.  The kernels are upstream's for Blackwell (gen.py takes them out of its
 // build); the writers are the x86-64 pack's, line for line: gpu/bm/kernels/sm86/
-// ops_pack.asm for Qwen3, qwen35_args.inc and sm120_args.inc for Qwen3.5.
+// ops_pack.asm for Qwen3, qwen35_args.inc and sm120_args.inc for Qwen3.5.  What is
+// this engine's alone, for a DGX Spark: the tiles of a prompt's matrices (TILES, turn)
+// and Qwen3's kernels for most of Qwen3.5's matrices (gen.py, MINE; below, "A Spark's").
+// HOW_NEW leaves it out: then every launch is the x86-64 engine's.
 //
 // A shape (x0 = descriptor, x1 = the call, w2 = rows, x3 = the context) goes last: it
 // sets the grid that follows from the rows, or takes a larger tile's kernel.
@@ -259,10 +262,9 @@ s_gy_b: strh    w2, [x0, #GRID_Y]
 s_gx_b: str     w2, [x0, #GRID_X]
         ret
 
-// a K-quant GEMM's tiles: 64 rows by 64 tokens, or by 128 for more than 64 tokens
-// where the small ones would be 160 x 128 or more.  Under test (HOW_NEW): always the
-// small ones, of which Blackwell has room for three on a core and for one of the others
-// (Qwen3.5's: turn)
+// a K-quant GEMM's tiles: 64 rows by 64 tokens.  Blackwell has room for three of them on a
+// core, and for one of 64 by 128, which the x86-64 engine takes for more than 64 tokens where
+// the small ones would be 160 x 128 or more
         .globl  s_gemm_q4k, s_gemm_q6k
 .macro  TILES   small, large
         ENTER
@@ -273,7 +275,7 @@ s_gx_b: str     w2, [x0, #GRID_X]
         cmp     w2, #64
         b.ls    1f
         LDRG    x9, g_new
-        cbnz    x9, 1f
+        cbz     x9, 1f
         mul     w9, w20, w21
         mov     w10, #(160 * 128)
         cmp     w9, w10
@@ -565,10 +567,10 @@ hmma:   str     x10, [x0, #0x160]
         mov     w11, #1
         GRID    w9, w10, w11
         LDRG    x11, g_new
-        cbnz    x11, turn
+        cbz     x11, turn
         ret
-// turn(x3 = slot, w9, w10 = its grid): under test (HOW_NEW), the kernel that takes tokens in x and the
-// weights' rows in y (gen.py, TURNED): the tiles that start together share the weights, not the tokens
+// turn(x3 = slot, w9, w10 = its grid): the kernel that takes tokens in x and the weights' rows in y, where
+// there is one (gen.py, TURNED): the tiles that start together share the weights, not the tokens
 turn:   LDRG    x11, g_code
         ldp     w12, w13, [x3, #(48 * 4)]
         orr     x12, x12, x13, lsl #32
@@ -592,8 +594,7 @@ turn:   LDRG    x11, g_code
 2:      ret
         .section .rodata
         .balign 4
-turns:  .word   KO_q35_k_gemm_q4k_hmma_sm86, KO_q35_k_gemm_q4k_hmma_t, KO_q35_k_gemm_q5k_hmma_sm86, KO_q35_k_gemm_q5k_hmma_t
-        .word   KO_q35_k_gemm_q6k_hmma_sm86, KO_q35_k_gemm_q6k_hmma_t, 0, 0
+turns:  .word   KO_q35_k_gemm_q5k_hmma_sm86, KO_q35_k_gemm_q5k_hmma_t, 0, 0
         .text
         .globl  q_hmma120, q_glu_hmma120, q_glu_small
 q_hmma120:
@@ -655,6 +656,80 @@ glu_f32:                                        // out = up silu(gate), in place
         mov     w11, #1
         GRID    w9, w10, w11
 9:      LEAVE
+// ------------------------------------------------------------------ A Spark's --
+        .globl  q_norm81, a_f16p, q_gemm, q_glu_gemm
+q_norm81:                                       // a_norm_q81, also of a chunk's last row
+        mov     x14, x30
+        bl      a_norm_q81
+        ldr     w10, [x1, #NRA_FLAGS]
+        tst     w10, #NRF_LAST
+        b.eq    1f
+        ldr     x9, [x1, #OPA_IN_VA]
+        ldr     w11, [x1, #OPA_K]
+        ldr     w10, [x2, #OC_CHUNK]
+        sub     w10, w10, #1
+        mul     w10, w10, w11
+        add     x9, x9, x10, lsl #2
+        str     x9, [x0, #0x168]
+1:      ret     x14
+a_f16p:                                         // a chunk's rows into packed f16
+        OQ      0x160, OC_F16P
+        CQ      0x168, OPA_IN_VA
+        CD      0x170, OPA_K
+        ldr     w9, [x1, #OPA_ROWS]
+        mov     w10, #1
+        GRID    w9, w10, w10
+        ret
+gemm:   OQ      0x170, OC_F16P                  // W, OUT, LDY from X9, X10, W11
+        str     x10, [x0, #0x160]
+        ldr     x10, [x2, #OC_STATE]            // (the dense kernels' part of the block: the rows)
+        add     x10, x10, #Q35_STATE
+        str     x10, [x0, #0x178]
+        str     w11, [x0, #0x190]
+        CD      0x180, OPA_M
+        CD      0x184, OPA_K
+        CD      0x188, OPA_WSTRIDE
+        mov     w10, #1                         // tokens in x
+        str     w10, [x0, #0x194]
+        ldr     w9, [x1, #OPA_M]
+        lsr     w9, w9, #6
+        ldr     w11, [x1, #OPA_ROWS]
+        add     w11, w11, #63
+        lsr     w11, w11, #6
+        GRID    w11, w9, w10
+        ret
+q_gemm:
+        mov     x15, x30
+        CD      0x18c, OPA_ADD
+        CQ      0x168, OPA_W
+        ldr     x10, [x1, #OPA_OUT_VA]
+        ldr     w11, [x1, #OPA_LDY]
+        ldr     w12, [x1, #OPA_M]
+        cmp     w11, #0
+        csel    w11, w12, w11, eq
+        bl      gemm
+        ret     x15
+q_glu_gemm:
+        ENTER
+        mov     x19, x1
+        CQ      0x168, OPA_W
+        ldr     x10, [x1, #OPA_A3_VA]
+        ldr     w11, [x1, #OPA_M]
+        bl      gemm
+        FNEW    k_gemm_q4_k_hmma_sm86, 128, 0x4000, 128, 17, 16384
+        cbz     x0, 9f
+        mov     x3, x0
+        add     x0, x0, #CBUF
+        mov     x1, x19
+        LADR    x2, ops_ctx
+        CQ      0x168, OPA_W1
+        ldr     x10, [x1, #OPA_OUT_VA]
+        ldr     w11, [x1, #OPA_M]
+        bl      gemm
+        b       glu_f32
+9:      LEAVE
+
+        .ltorg
 half:   str     x12, [x0, #0x160]
         CQ      0x168, OPA_IN_VA
         str     x13, [x0, #0x170]
@@ -730,6 +805,14 @@ q_delta_pf:                                     // a chunk's gates, then the rul
         add     x0, x3, #SLOT                   // the row's second slot
         IMM     w1, KO_q35_k_delta128_prefill
         mov     w2, #128
+        LDRG    x9, g_delta                     // under test: 4 or 2 columns a warp, not 8
+        cbz     x9, 1f
+        mov     w2, #116
+        IMM     w1, KO_q35_k_delta128_prefill_c4
+        IMM     w10, KO_q35_k_delta128_prefill_c2
+        cmp     x9, #1
+        csel    w1, w1, w10, eq
+1:
         mov     w3, #0x400
         mov     w4, #128
         bl      ops_qmd
@@ -749,7 +832,9 @@ q_delta_pf:                                     // a chunk's gates, then the rul
         str     w9, [x0, #0x19c]
         lsl     w10, w9, #7
         str     w10, [x0, #0x1a0]
-        lsl     w9, w9, #2
+        LDRG    x10, g_delta
+        add     w10, w10, #2
+        lsl     w9, w9, w10
         mov     w10, #1
         GRID    w9, w10, w10
         LEAVE

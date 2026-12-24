@@ -7,7 +7,8 @@ NVIDIA's driver and of a DGX Spark's GPU (gpu/spark/tests/model.py).
     engine_test.py whole [--cpu ENGINE]        small models from file to tokens, the kernels
                                                on the SASS emulator: the CPU engine's scores
     engine_test.py fast [--cpu ENGINE]         the same in fast mode: scores near exact mode's
-    engine_test.py turned                      Qwen3.5's GEMMs with x and y in each other's place write the same
+    engine_test.py turned                      Qwen3.5's Q5_K GEMM with x and y in each other's place writes the same, and
+                                               Qwen3's GEMMs write what Qwen3.5's own do from the same rows
 
 launches: the x86-64 engine's Blackwell build and tie-nv read the same small
 file and the same prompts, in exact mode and in fast mode.  Launch by launch, kernel, grid, block, registers,
@@ -255,7 +256,7 @@ def tracer(a, work, data):
     return exe
 
 
-EXACT, NEW, FAST = (), ("-", "43"), ("-", "51")         # tie-nv's last arguments: HOW
+EXACT, NEW, FAST = (), ("-", "43"), ("-", "59")         # tie-nv's last arguments: HOW (59: fast mode with the x86-64 engine's launches)
 
 
 def one(name, program, image, trace, file, n, steps, context, work, kind, how=EXACT):
@@ -454,10 +455,16 @@ def alone(name, xemu):
 
 def one_kernel(o, name):
     """A kernel's bytes from the x86-64 engine's program"""
-    v = next(v for n, _, v in o.syms if n == name)
-    end = min(x for n, _, x in o.syms if n.startswith(("q35_k_", "q35_sass")) and "." not in n and x > v)
+    sec, v = next((n, v) for s, n, v in o.syms if s == name)
+    end = min([x for s, n, x in o.syms if n == sec and x > v and "." not in s and s.startswith(("k_", "q35_", "sass_", "ma_k_"))])
     s = next(s for s in o.sec if s[3] <= v < s[3] + s[5] and s[1] == 1)
     return o.b[s[4] + v - s[3]:s[4] + end - s[3]]
+
+
+def f16p(xemu):
+    """k_f16p's sm_86 form"""
+    with open(os.path.join(ROOT, "gpu", "arm64", "f16p.asm")) as f:
+        return xemu.assemble(f.read().replace('%include "sass_sm86.inc"\n', ""))[0]
 
 
 def emulator():
@@ -492,7 +499,11 @@ def emulator():
     def work(m, l):
         name = l["name"] = name_at[l["at"]]
         a = at.get(name)
-        if name.endswith("_hmma_t"):                # one of gen.py's TURNED
+        if name == "k_f16p":                        # this engine's own
+            a, s, e = 0, name, None
+            if s not in images:
+                images[s] = xemu.Kernels(f16p(xemu), {})
+        elif name.endswith("_hmma_t"):              # one of gen.py's TURNED
             a, s, e = 0, name, None
             if s not in images:
                 images[s] = xemu.Kernels(gen.turned(one_kernel(obj, name[:-1] + "sm86")), {})
@@ -572,7 +583,8 @@ def whole(a, work):
 def fast(a, work):
     """Fast mode, small models from the file to the scores, against the CPU engine's exact ones.  It keeps no contract:
     the bounds are tests/exact/gpu/fast_prompts.py's.  A score has to be within 0.005 of the scores' spread after a prompt,
-    six times that after a written token, or 8 times what the CPU engine's own --fast is off; the first choice exact mode's,
+    six times that after a written token and for the small Qwen3.5 (there the CPU engine's --fast is 0.016 off on one
+    machine and not at all on another, whose cores have no faster way), or 8 times what the CPU engine's own --fast is off; the first choice exact mode's,
     or no further below it than that"""
     import numpy as np
     program, image = build(os.path.join(work, "b"))
@@ -591,6 +603,10 @@ def fast(a, work):
         got = [int(x) for x in re.search(r", tokens(.*)", out).group(1).split()] if ", tokens" in out else []
         check("%s, fast mode, %d tokens read: %d launches, the program ends well" % (name, prompt, gpu.launches), rc == 0 and not gpu.wrong and len(got) == steps,
               (rc, gpu.wrong, out[-500:]))
+        dense = {l.get("name") for l in gpu.list} & {"k_gemm_q4_k_hmma_sm86", "k_gemm_q6_k_hmma_sm86"}
+        if family == "qwen35" and a.how == "51":
+            check("%s, %d tokens read: a prompt's Q4_K matrices and all Q6_K ones on Qwen3's kernels" % (name, prompt), len(dense) == 2 and not any(
+                l.get("name", "").startswith(("q35_k_gemm_q4k", "q35_k_gemm_q6k", "q35_k_gemv_q6k", "q35_k_matvec_q6")) for l in gpu.list), sorted({l.get("name") for l in gpu.list}))
         for k in range(len(got)):
             f, u = os.path.join(work, "cpu.f32"), {}
             for mode in ("--exact", "--fast"):
@@ -604,14 +620,37 @@ def fast(a, work):
             e, own = (float(np.abs(v[:len(y)] - y).max()) / spread for v in (x, u["--fast"]))
             p, q = (np.exp(v.astype(np.float64) - v.max()) for v in (y, x))
             p, q = p / p.sum(), q / q.sum()
-            lim = max(0.005 if k == 0 else 0.03, 8 * own)
+            lim = max(0.005 if k == 0 and family == "qwen3" else 0.03, 8 * own)
             check("%s, fast mode, %d tokens read, %d written: %.1e of the spread from exact mode's scores (the CPU engine's fast mode %.1e), KL %.1e, first choice %d (%d)" % (
                 name, prompt, k, e, own, float((p * np.log(p / q)).sum()), x.argmax(), y.argmax()),
                 bool(np.isfinite(x).all()) and e <= lim and y.max() - y[x.argmax()] <= lim * spread, "at most %.1e" % lim)
 
 
+def dense_rows(w, block, stride):
+    """A file's Q4_K or Q6_K rows as the dense pack has them (pack.s, cv_q4k and cv_q6k) -> the rows, a row's bytes"""
+    out = []
+    for at in range(0, len(w), stride):
+        row = [w[at + i:at + i + block] for i in range(0, stride, block)]
+        if block == 210:
+            b = b"".join(x[:192] for x in row) + b"".join(x[192:208] for x in row) + b"".join(x[208:] for x in row)
+            out.append(b + bytes(-len(b) % 32))
+            continue
+        groups = b""
+        for x in row:
+            s, m = [], []
+            for i in range(4):
+                s.append(x[4 + i] & 63), m.append(x[8 + i] & 63)
+            for i in range(4):
+                s.append(x[12 + i] & 15 | x[4 + i] >> 6 << 4), m.append(x[12 + i] >> 4 | x[8 + i] >> 6 << 4)
+            for i in range(0, 8, 2):
+                groups += x[:4] + bytes(s[i:i + 2] + m[i:i + 2])
+        out.append(b"".join(x[16:] for x in row) + groups + b"".join(x[:16] for x in row))
+    return b"".join(out), len(out[0])
+
+
 def turned(a, work):
-    """gen.py's TURNED, on the SASS emulator: the same numbers from a grid lying on its other side"""
+    """On the SASS emulator, gen.py's TURNED: the same numbers from a grid lying on its other side.  And for a prompt's Q4_K and
+    Q6_K matrices Qwen3's kernels, by way of k_f16p, against Qwen3.5's own: as near as rounding"""
     import random
     sys.path.insert(0, os.path.join(ROOT, "scripts", "gpu", "xemu"))
     import xemu
@@ -628,15 +667,58 @@ def turned(a, work):
         for at in range(0, len(w), block):
             struct.pack_into("<e" if block == 210 else "<ee", w, at + (208 if block == 210 else 0), *[rnd.random() / 64 for _ in range(1 if block == 210 else 2)])
         x = struct.pack("<%df" % (tokens * k), *(rnd.gauss(0, 1) for _ in range(tokens * k)))
-        for c, grid in ((code, (rows // 64, 2, 1)), (gen.turned(code), (2, rows // 64, 1))):
+        dense = {144: "k_gemm_q4_k_hmma_sm86", 210: "k_gemm_q6_k_hmma_sm86"}.get(block)
+        for c, grid in ((code, (rows // 64, 2, 1)), (one_kernel(o, dense) if dense else gen.turned(code), (2, rows // 64, 1))):
             mem = xemu.Memory()
-            for va, b in ((0x10000000, bytes(w)), (0x20000000, x), (0x30000000, bytes(tokens * rows * 4))):
+            for va, b in ((0x10000000, bytes(w)), (0x20000000, x), (0x30000000, bytes(tokens * rows * 4)), (0x50000000, struct.pack("<IIIIII", 0, 0, 0, 0, tokens, 0))):
                 mem.write(va, b)
             args = struct.pack("<QQQQIIIIII", 0x30000000, 0x10000000, 0x20000000, 0x30000000, rows, k, stride, 0, tokens, 0)
+            if dense and got:                       # packed rows, the number of tokens from the state's block, tokens in x
+                mem.write(0x40000000, bytes(128 * k * 2))
+                xemu.Kernels(f16p(xemu), {"e": 0}).launch("e", (tokens, 1, 1), 256, struct.pack("<QQI", 0x40000000, 0x20000000, k), mem, audit=False)
+                b, wide = dense_rows(bytes(w), block, stride)
+                mem.write(0x60000000, b)
+                args = struct.pack("<QQQQIIIIII", 0x30000000, 0x60000000, 0x40000000, 0x50000000, rows, k, wide, 0, rows, 1)
             xemu.Kernels(c, {"e": 0}).launch("e", grid, 128, args, mem, shmem=0x4000, audit=False)
             got.append(bytes(mem.read(0x30000000, tokens * rows * 4)))
+        if dense:
+            p, q = (struct.unpack("<%df" % (tokens * rows), b) for b in got)
+            off = max(abs(u - v) for u, v in zip(p, q)) / (max(p) - min(p))
+            check("%s from k_f16p's rows: %d numbers, %.1e of their spread from %s's" % (dense, tokens * rows, off, name), off < 1e-3 and max(p) > min(p))
+            continue
         check("%s with x and y in each other's place: the same %d numbers" % (name, tokens * rows), got[0] == got[1] and len(set(got[0][::4])) > 9 and
               all(any(got[0][(t * rows + r) * 4:][:4]) for t in range(0, tokens, 7) for r in range(0, rows, 9)))
+    deltas(xemu, o, rnd)
+
+
+def deltas(xemu, o, rnd):
+    """A prompt's delta rule in parts of eight, four and two columns (HOW_DELTA): the same outputs and states"""
+    d = os.path.join(ROOT, "00-engine", "kernels", "sm86", "qwen35-moe")
+    src = {}
+    for n in ("kernels.asm", "kernels_prefill.asm", "kernels_sm120_prefill.asm"):
+        with open(os.path.join(d, n)) as f:
+            src[n] = f.read()
+    numbers = "".join(re.findall(r"^%define\s+F32_\w+\s+0x\w+[^\n]*\n", src["kernels.asm"] + src["kernels_prefill.asm"], re.M))
+    one, two = src["kernels_prefill.asm"], src["kernels_sm120_prefill.asm"]
+    four = one[one.index("%macro DELTA_READ 3"):one.index("DELTA_PREFILL k_delta128_prefill, 8")] + "DELTA_PREFILL k_c4, 4\n"
+    two = two[two.index("%macro DELTA_READ_C2 3"):]
+    two = two[:two.index("FINISH\n", two.index("KERNEL k_delta128_prefill_c2")) + 7]
+    keys, heads, tokens, got = 2, 4, 5, []
+    rows = [struct.pack("<%df" % n, *(rnd.gauss(0, m) for _ in range(n))) for n, m in (
+        (tokens * keys * 128, 0.1), (tokens * keys * 128, 0.1), (tokens * heads * 128, 1), (heads * 128 * 128, 0.5))]
+    gates = [struct.pack("<%df" % (tokens * heads), *(rnd.random() for _ in range(tokens * heads))) for _ in range(2)]
+    for code, part in ((one_kernel(o, "q35_k_delta128_prefill"), 8), (four, 4), (two, 2)):
+        if part < 8:
+            code = xemu.assemble('%include "sass_qwen35_ext.inc"\n' + numbers + code, extra_inc=[d + "/"])[0]
+        mem = xemu.Memory()
+        at = [0x10000000 + (i << 24) for i in range(7)]         # q, k, v, g, beta, the state, the output
+        for va, b in zip(at, (*rows[:3], *gates, rows[3], bytes(tokens * heads * 512))):
+            mem.write(va, b)
+        args = struct.pack("<7QIIII", *at, keys, heads, heads * 128, tokens)
+        xemu.Kernels(code, {"e": 0}).launch("e", (heads * 32 // part, 1, 1), 128, args, mem, audit=False)
+        got.append((bytes(mem.read(at[5], heads << 16)), bytes(mem.read(at[6], tokens * heads * 512))))
+    check("the delta rule in parts of eight, four and two columns: the same %d outputs and %d values of state" % (tokens * heads * 128, heads << 14),
+          got[0] == got[1] == got[2] and got[0][0] != rows[3] and any(got[0][1]))
 
 
 def main():
@@ -645,7 +727,7 @@ def main():
     ap.add_argument("--trace", type=os.path.abspath)
     ap.add_argument("--cpu", type=os.path.abspath)
     ap.add_argument("--only", help="this file alone")
-    ap.add_argument("--how", default=FAST[1], help="fast: tie-nv's HOW (59: a prompt's matrices cut otherwise)")
+    ap.add_argument("--how", default="51", help="fast: tie-nv's HOW (59: the x86-64 engine's launches)")
     a = ap.parse_args()
     with tempfile.TemporaryDirectory(prefix="arm64-") as work:
         globals()[a.what](a, work)

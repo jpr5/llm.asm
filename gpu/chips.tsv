@@ -31,3 +31,4 @@ ran	sm120-exact-0.1	qwen35	GB203	-	610.43.02	2026-12-22	docs/GPU-OPS.md, "The SM
 ran	sm120-hello	-	GB20B	82009517	580.196.07	2026-12-23	gpu/spark/hello.py on a DGX Spark: one kernel, twice 25,600 numbers
 ran	sm120-exact-0.2	qwen3	GB20B	e5bb8683	580.196.07	2026-12-23	gpu/spark/steps.py on a DGX Spark: a small Qwen3, 12,400 launches, every byte
 ran	sm120-exact-0.2	qwen35	GB20B	e5bb8683	580.196.07	2026-12-23	gpu/spark/steps.py on a DGX Spark: a small Qwen3.5, 25,700 launches, every byte
+ran	sm120-exact-0.2	qwen3	GB20B	a16a5f41	580.196.07	2026-12-23	gpu/spark/ask.py on a DGX Spark: Qwen3-4B, eight recorded answers, every token and probability

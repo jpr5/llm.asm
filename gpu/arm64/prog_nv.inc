@@ -10,6 +10,7 @@
 //   nv_step(w0 = token)                 -> w0 = the next one
 //   nv_logits() -> x0 = the last scores, w1 = how many
 //   nv_reset()                             a new conversation
+//   nv_floor(w0 = launches)                a graph of that many that do next to nothing
 // What can't be done ends the program with a message (die, die2).
 // ============================================================================
         .equ    PH_FID, X_PH_FID
@@ -1441,6 +1442,44 @@ nv_step:
         add     x22, x22, #1
         SETG    x22, g_pos
         bl      out_token
+        UNFRAME
+
+        .globl  nv_floor
+nv_floor:
+        FRAME
+        mov     w19, w0
+        mov     w0, #0
+        mov     w1, #0
+        mov     w2, #1
+        bl      set_state
+        mov     w0, #1
+        bl      acts_mode
+        cbnz    w0, no_row
+        mov     w9, #1
+        SETG    w9, ops_ctx + OC_B
+        LADR    x0, g_prep
+        mov     w1, #GK_DECODE
+        mov     w2, #1
+        bl      ops_begin
+1:      LADR    x0, g_opa                       // 256 numbers from one activation to another
+        bl      opa_clear
+        LADR    x0, g_opa
+        mov     w9, #OP_LAST_ROW
+        str     w9, [x0, #OPA_OP]
+        mov     w9, #256
+        str     w9, [x0, #OPA_K]
+        mov     w9, #1
+        str     w9, [x0, #OPA_ROWS]
+        str     w9, [x0, #OPA_OUT]
+        str     wzr, [x0, #OPA_IN]
+        bl      ops_record
+        cbnz    w0, no_row
+        subs    w19, w19, #1
+        b.ne    1b
+        bl      ops_end
+        cbnz    w0, no_row
+        LADR    x0, g_prep
+        bl      run_graph
         UNFRAME
 
 nv_logits:

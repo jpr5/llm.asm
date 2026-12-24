@@ -3880,6 +3880,9 @@ test-arm64-engine:
 # verdicts, the engine reading a file of that shape against the model
 test-spark-ask:
 	$(PYTHON) -B gpu/spark/ask_test.py
+# How fast, and where the time goes (gpu/spark/pace.py): the job against the model
+test-spark-pace:
+	$(PYTHON) -B gpu/spark/pace_test.py
 test-arm64-engine-emu: build/asm-llm build/asm-llm-qwen35
 	$(PYTHON) -B gpu/arm64/tests/engine_test.py whole --cpu build/asm-llm
 # Replay receipts of the GPU container and the no-OS GPU image without a GPU

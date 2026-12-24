@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""pace_test.py -- pace.py without a GPU (make test-spark-pace): its runs ask for
+memory the way they say, its profile holds every launch, and its verdicts.  As
+ask_test.py: a file of Qwen3-4B's shape, the model of the driver and the GPU, no
+kernel runs."""
+import hashlib
+import math
+import os
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+import ask
+import hello_test as t
+import pace
+
+sys.path.insert(0, os.path.join(ask.ROOT, "gpu", "arm64", "tests"))
+import engine_test as e     # noqa: E402
+
+VOCAB = 151936
+
+
+def main():
+    model, questions = ask.recorded()
+    d = tempfile.mkdtemp()
+    program, image = e.build(os.path.join(d, "b"))
+    file = os.path.join(d, "Qwen3-4B-Q4_K_M.gguf")
+    subprocess.run([sys.executable, os.path.join(ask.ROOT, "00-engine", "tools", "trace", "synth_gguf.py"), "qwen3-4b", file], check=True,
+                   stdout=subprocess.DEVNULL)
+    last = next(a for a, n in e.kernel_names().items() if n == "k_x_argmax_p2")
+    flat = struct.pack("<d", math.log(struct.unpack("<f", struct.pack("<f", 1 / VOCAB))[0]))
+    zeros = [dict(q, lnp=hashlib.sha256(flat * q["n"]).hexdigest()) for q in questions]
+    size = dict(model, bytes=os.path.getsize(file))
+    tokens = [x for q in [next(q for q in questions if q["name"] == n) for n in pace.NAMES] * ask.ROUNDS for x in q["want"]]
+
+    def gpu(tokens=tokens, **kw):
+        left = list(tokens)
+
+        def work(m, l):
+            if l["at"] == last:
+                m.wr(struct.unpack_from("<Q", l["const"], 0x168)[0] + 8, struct.pack("<I", left.pop(0)))
+        return e.Gpu(image, work, **kw)
+    keep = ask.recorded, ask.build, ask.checksum, ask.available
+    ask.build, ask.checksum = lambda folder: program, lambda path: model["sha256"]
+    ask.recorded, ask.available = lambda: (size, zeros), lambda: 110.0
+
+    machines = [gpu() for _ in range(7)]
+    rc, out, log, left = t.job(program, list(machines), pace, [file], 0)
+    print(out)
+    t.check("seven runs, measured", rc == 0 and not left and out.count("answers at") == 5 and "MEASURED" in out, out)
+    how = [{k for k, n in m.how.items() if n > 1 << 30} for m in machines]
+    best = how[6]
+    t.check("memory was asked for as each run says", how[:6] == [{(False, False)}, {(True, False)}, {(True, True)}, {(True, True)},
+                                                               {(False, False)}, {(False, False)}], how)
+    bars = [{l["q"] >> 624 & 3 for l in m.list} for m in machines]
+    t.check("light barriers in the fourth run alone, and never at a graph's end", bars[:6] == [{1}, {1}, {1}, {1, 3}, {1}, {1}] and
+            all(l["q"] >> 624 & 3 == 1 for l in machines[3].list if not l["q"] >> 336 & 1), bars)
+    t.check("the launches are the same in every run", all(
+        [(l["at"], l["grid"]) for l in m.list if l["at"] != last][-3000:] == [(l["at"], l["grid"]) for l in machines[0].list if l["at"] != last][-3000:]
+        for m in machines), [len(m.list) for m in machines])
+    t.check("the profile: a microsecond a launch, as the model's clock has it", out.count("next to nothing: 1.00 us") == (2 if best != how[0] or
+            "with a clock on every launch: the same" in out else 1) and re.search(r"a token written: 0\.\d+ ms on the GPU in (\d+) launches", out), out)
+    t.check("no path in the summary", d not in out + log, out)
+    other = list(tokens)
+    other[50] = 77
+    rc, out, log, left = t.job(program, [gpu(), gpu(other), gpu()], pace, [file], 0)
+    t.check("a wrong token ends it", rc == 1 and "OTHER TOKENS than" in out and len(left) == 1, out)
+    rc, out, log, left = t.job(program, [gpu(), gpu(runs=4000), gpu()], pace, [file], 0)
+    t.check("a GPU that stops ends it", rc == 1 and "NOT RUN TO THE END" in out and "Xid 13" in out and len(left) == 1, out)
+    rc, out, log, left = t.job(program, [gpu(no_huge=True) for _ in range(7)], pace, [file], 0)
+    t.check("a computer without free pages of 2 MiB: said, and it goes on", rc == 0 and "\n  0 of" in out.replace("  0 of", "\n  0 of"), out)
+    ask.recorded, ask.build, ask.checksum, ask.available = keep
+
+    smi = os.path.join(d, "nvidia-smi")
+    with open(smi, "w") as f:
+        f.write("#!/bin/sh\nwhile :; do echo '2418, [N/A], 61.20, 55, 0x0000000000000004'; echo '300, [N/A], 9, 50, 0x0000000000000001'; sleep 0.05; done\n")
+    os.chmod(smi, 0o755)
+    path, os.environ["PATH"] = os.environ["PATH"], d + ":" + os.environ["PATH"]
+    c, t0 = pace.Clocks(), time.time()
+    time.sleep(0.5)
+    said = c.between(t0, time.time())
+    c.end()
+    c.p.wait(5)
+    os.environ["PATH"] = path
+    t.check("the clocks", said == "300 to 2418 MHz, 9 to 61 W, 50 to 55 C, held back: 0x0000000000000004", said)
+    subprocess.run(["rm", "-r", d], check=True)
+    print("pace_test: " + ("%d FAILED" % len(t.bad) if t.bad else "ok"))
+    return 1 if t.bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

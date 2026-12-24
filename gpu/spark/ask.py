@@ -90,6 +90,11 @@ def available():
         return 0
 
 
+def sums(lnp, n):
+    """The record's sum over the first n log-probabilities that the engine printed"""
+    return hashlib.sha256(b"".join(struct.pack("<Q", int(x, 16)) for x in lnp.split()[:n])).hexdigest()
+
+
 def build(folder):
     """-> the engine, or None with the reason said"""
     d = os.path.join(folder, "arm64")
@@ -120,7 +125,7 @@ def judge(questions, lines):
             say(head + "WRONG from token %d on: %s, not %s" % ((at or 0) + 1, got[at or 0], q["want"][at or 0]))
             note("written: %s" % got)
             worst = 2
-        elif hashlib.sha256(b"".join(struct.pack("<Q", int(x, 16)) for x in lnp.split()[:q["n"]])).hexdigest() != q["lnp"]:
+        elif sums(lnp, q["n"]) != q["lnp"]:
             say(head + "the right tokens, but other probabilities than the record's")
             worst = worst or 5
         else:

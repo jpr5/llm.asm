@@ -113,12 +113,20 @@ class Gpu(model.Model):
             self.launches += 1
             if self.work:
                 self.work(self, l)
-            if f(288, 1):
-                if f(289, 2) != 2 or not f(300, 1) or not f(291, 1):
-                    raise Wrong("the release at the end")
-                self.wr(f(480, 40), struct.pack("<II", f(544, 32), f(576, 32)))
+            self.clock += 1000
+            told = False
+            for on, size, bar, wide, at, low in ((288, 289, 291, 300, 480, 544), (304, 305, 307, 316, 768, 832)):
+                if not f(on, 1):
+                    continue
+                if f(size, 2) == 0 and not f(wide, 1):              # four words: a number, the time
+                    self.wr(f(at, 40), struct.pack("<IIQ", f(low, 32), 0, self.clock))
+                elif f(size, 2) == 2 and f(wide, 1) and f(bar, 1) and f(624, 2) == 1:
+                    self.wr(f(at, 40), struct.pack("<II", f(low, 32), f(low + 32, 32)))
+                    told = True
+                else:
+                    raise Wrong("a release of another kind")
             if not f(336, 1):
-                if not f(288, 1):
+                if not told:
                     raise Wrong("a chain that ends without a word")
                 return
             va = f(384, 32) << 8
@@ -133,14 +141,14 @@ def build(folder):
         return os.path.join(folder, "tie-nv"), f.read()
 
 
-def engine(program, gpu, file, ids, n, context, folder, timeout=600, times=1):
+def engine(program, gpu, file, ids, n, context, folder, timeout=600, times=1, more=()):
     """-> status, what it said, the scores"""
     p, s = os.path.join(folder, "ids"), os.path.join(folder, "scores")
     with open(p, "w") as f:
         f.write((" ".join(map(str, [n] + ids)) + "\n") * times)
     if os.path.exists(s):
         os.remove(s)
-    rc, out = model.run(RUN + [program, file, p, str(context), "0", s], gpu, timeout)
+    rc, out = model.run(RUN + [program, file, p, str(context), "0", s, *more], gpu, timeout)
     scores = b""
     if os.path.exists(s):
         with open(s, "rb") as f:

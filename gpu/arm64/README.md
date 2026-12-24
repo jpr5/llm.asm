@@ -4,11 +4,12 @@
 NVIDIA's kernel driver, without CUDA and without a C library.  The first machine
 is a DGX Spark, whose CPU and GPU share one memory.  It reads a GGUF file of the
 Qwen3 or the Qwen3.5 family (without experts) in exact mode, token ids in, token
-ids out.  **It has not run on a GPU yet**:
-what is known comes from the tests below.
+ids out.  On December 23, 2026 it ran on
+one Spark, driver 580.196.07: Qwen3-4B's four recorded questions, twice, every
+token and its probability as recorded.  Qwen3.5 has not run on a GPU here.
 
     sh gpu/arm64/build.sh                   needs as, ld and python3 -> build/arm64/tie-nv
-    build/arm64/tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL]]
+    build/arm64/tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL|- [HOW [PROFILE]]]]
 
 | Part | Where it is | Shared with |
 |---|---|---|
@@ -30,6 +31,11 @@ Where memory is, is the client's business: `mem_new`, `mem_put`, `mem_stage`,
 `mem_sent` and `g_membar` in `nvrm.s`.  On a Spark the CPU writes where the GPU
 reads.  A card with its own memory would need those functions once more, with a
 staging buffer and the copy engine; they are not written.
+
+HOW is how it asks for memory (`HOW_*` in `gpu/spark/spark.inc`; 0 without it).
+PROFILE is a file that gets every launch's kernel, grid and time, by the GPU's own
+clock, and each run's submission and end by the CPU's; `gpu/spark/pace.py` makes a
+table of it.  Without PROFILE no launch differs from the x86-64 engine's.
 
 When it starts, it names the chip, by the driver's architecture and implementation
 number and not by the shader model, and says whether its kernels ever ran right on

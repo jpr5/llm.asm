@@ -1,7 +1,7 @@
 // ============================================================================
 // main.s -- the ARM64 engine for NVIDIA GPUs, token ids in and out:
 //
-//   tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL]]
+//   tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL|- [HOW [PROFILE]]]]
 //
 // PROMPTS: a text file, a line for each: how many tokens to write, then the
 // prompt's ids.  Every prompt is a new conversation; what is written is the token
@@ -9,6 +9,10 @@
 // SCORES: a file that gets the scores each token was chosen from, f32, a row each.
 // SECONDS: how long it may take; then the kernel ends it (0: no limit, on a graph
 // neither).
+// HOW: a number, how the GPU sees memory (HOW_*, gpu/spark/spark.inc).
+// PROFILE: a file that gets each launch's time by the GPU's clock (enc.s;
+// gpu/spark/pace.py reads it).  Before the prompts, FLOOR launches that do next to
+// nothing.
 //
 // It says, for the log too ('#'): the memory it took, each prompt's time, the
 // tokens and their time, and each one's log-probability as docs/EXACT.md defines
@@ -21,6 +25,8 @@
         .equ    TEXT_BYTES, 1 << 20
         .equ    IDS_MAX, 65536
         .equ    N_MAX, 4096
+        .equ    FLOOR, 500
+        .equ    LIGHT_BAR, 0x44030000           // between launches: a barrier for the GPU alone
 
         .bss
         .balign 16
@@ -70,8 +76,21 @@ _start:
         cmp     x9, #7
         b.lo    2f
         ldr     x1, [x28, #40]
+        ldrh    w9, [x1]
+        cmp     w9, #'-'
+        csel    x1, xzr, x1, eq
 2:      mov     x0, x19
         bl      begin
+        ldr     x9, [sp]
+        cmp     x9, #8
+        b.lo    22f
+        ldr     x0, [x28, #48]
+        bl      parse_u64
+        stg     w0, g_mem_how
+        tbz     w0, #2, 22f
+        mov32   w9, LIGHT_BAR
+        stg     w9, g_membar
+22:
         la      x24, program                    // x24: the graph program, by the file's architecture
         la      x9, g_m
         ldr     x9, [x9, #(M_ARCH + 8)]
@@ -100,7 +119,18 @@ _start:
         mrs     x22, cntvct_el0
         bl      enc_init
         cbnz    w0, stopped
-        la      x0, kernels
+        ldr     x9, [sp]
+        cmp     x9, #9
+        b.lo    31f
+        mov     x0, #-100
+        ldr     x1, [x28, #56]
+        mov     x2, #0x241
+        mov     x3, #0644
+        os      SYS_openat
+        tbnz    x0, #63, no_scores
+        mov     x23, x0
+        bl      enc_prof
+31:     la      x0, kernels
         la      x1, kernels_end
         sub     x1, x1, x0
         bl      enc_code
@@ -124,7 +154,17 @@ _start:
         ldg     x0, g_taken
         lsr     x0, x0, #20
         bl      out_dec
-        puts    " MiB\n"
+        puts    " MiB, in pages of 2 MiB: "
+        ldg     x0, g_huge
+        lsr     x0, x0, #20
+        bl      out_dec
+        puts    "\n"
+        ldr     x9, [sp]
+        cmp     x9, #9
+        b.lo    32f
+        mov     w0, #FLOOR
+        bl      nv_floor
+32:
 
         mov     w27, #0                         // w27: the prompt's number
         la      x26, g_text                     // x26: where its line starts
@@ -207,7 +247,7 @@ _start:
         mov     w0, #0
         b       quit
 
-usage:  puts    "tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL]]\n"
+usage:  puts    "tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL|- [HOW [PROFILE]]]]\n"
         mov     w0, #1
         b       quit
 

@@ -1122,7 +1122,11 @@ nv_setup:
         mov     x19, x0
         mov     w27, w1
         LADR    x20, g_m
+        LDRG    x9, g_new                       // 1: the rows under test too, ahead of the others (main.s)
+        cmp     x9, #0
         mov     x9, #PM_EXACT
+        mov     x10, #(PM_EXACT | PM_XTEST)
+        csel    x9, x9, x10, eq
         SETG    x9, ops_mode
         ldr     w9, [x19, #PH_FID]
         SETG    w9, ops_ctx + OC_FAM

@@ -78,17 +78,22 @@
         .equ    KO_k_x_embed_q5kg, 0xc3200
         .equ    KO_k_x_slots, 0xc4600
         .equ    KO_k_x_cvf_iq4xs, 0xc4900
-        .equ    KO_k_moe_rt_rows, 0xc7e00
-        .equ    KO_k_moe_rt_split, 0xc8100
-        .equ    KO_k_gate_add, 0xc8400
-        .equ    KO_k_copy16, 0xc8b00
-        .equ    KO_k_q4_hc_act, 0xc8d00
-        .equ    KO_k_q4_hc_add, 0xc9000
-        .equ    KO_k_q4_gnorm_sig, 0xc9600
-        .equ    KO_k_q4_delta_gates, 0xc9b00
-        .equ    KO_k_q4_mv_bf16, 0xca000
-        .equ    KO_k_q4_fill, 0xca600
-        .equ    KO_k_q4_bucket_slots, 0xca800
+        .equ    KO_k_x_gr_q80, 0xc7e00
+        .equ    KO_k_x_gr_q4k, 0xc9700
+        .equ    KO_k_x_gr_q6k, 0xcb800
+        .equ    KO_k_x_gs_q80, 0xcd800
+        .equ    KO_k_x_gs_q4k, 0xd5400
+        .equ    KO_k_moe_rt_rows, 0xe2500
+        .equ    KO_k_moe_rt_split, 0xe2800
+        .equ    KO_k_gate_add, 0xe2b00
+        .equ    KO_k_copy16, 0xe3200
+        .equ    KO_k_q4_hc_act, 0xe3400
+        .equ    KO_k_q4_hc_add, 0xe3700
+        .equ    KO_k_q4_gnorm_sig, 0xe3d00
+        .equ    KO_k_q4_delta_gates, 0xe4200
+        .equ    KO_k_q4_mv_bf16, 0xe4700
+        .equ    KO_k_q4_fill, 0xe4d00
+        .equ    KO_k_q4_bucket_slots, 0xe4f00
 // Their registers, shared memory and block
         .equ    KR_k_x_argmax_p1, 32
         .equ    KS_k_x_argmax_p1, 0x400
@@ -189,6 +194,21 @@
         .equ    KR_k_x_gnorm35, 72
         .equ    KS_k_x_gnorm35, 0x400
         .equ    KB_k_x_gnorm35, 32
+        .equ    KR_k_x_gr_q4k, 96
+        .equ    KS_k_x_gr_q4k, 0x400
+        .equ    KB_k_x_gr_q4k, 128
+        .equ    KR_k_x_gr_q6k, 96
+        .equ    KS_k_x_gr_q6k, 0x400
+        .equ    KB_k_x_gr_q6k, 128
+        .equ    KR_k_x_gr_q80, 88
+        .equ    KS_k_x_gr_q80, 0x400
+        .equ    KB_k_x_gr_q80, 128
+        .equ    KR_k_x_gs_q4k, 240
+        .equ    KS_k_x_gs_q4k, 0x12000
+        .equ    KB_k_x_gs_q4k, 256
+        .equ    KR_k_x_gs_q80, 240
+        .equ    KS_k_x_gs_q80, 0x12000
+        .equ    KB_k_x_gs_q80, 256
         .equ    KR_k_x_last, 24
         .equ    KS_k_x_last, 0x400
         .equ    KB_k_x_last, 256

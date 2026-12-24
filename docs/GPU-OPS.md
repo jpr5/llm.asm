@@ -366,9 +366,14 @@ eight warps each load and unpack a share of the operands into shared memory, a
 chunk of 256 weights ahead of the products.  In their predecessors, `k_x_gt_*`
 (`exact_gemmt.inc`), each warp read its own operands one step ahead.  On an L4
 those took about 98,000 cycles for two tiles of 32 tokens, most of them spent
-waiting for memory.  A few tokens, and the one of a decode step, take GEMVs with eight lanes a row (`exact_gemvt.inc`:
-`k_x_gv_mx`, `k_x_gv_q80`): each of a token's experts by itself, without the lists,
-gate and up in one launch (`x_ml_few`).
+waiting for memory.  A few tokens, and the one of a decode step, take GEMVs
+(`exact_gemvr.inc`: `k_x_gr_mx`, `k_x_gr_q80`): each of a token's experts by itself,
+without the lists, gate and up in one launch (`x_ml_few`).  A warp has four rows, one
+after another, and asks for 1,024 weights of a row at once, with the next 1,024 on the
+way.  The GEMVs before them (`exact_gemvt.inc`: `k_x_gv_mx`, `k_x_gv_q80`) gave a row
+eight lanes, so a warp's loads were four pieces of 128 or 256 bytes, each from another
+row; they read 217 and 234 GB/s on an L4, and stay until a card has timed both
+(`XGV_Q80`, `XGV_MX` in `tie_rows.inc` choose).
 
 The norms write the matrices' int8 form too, in one launch: `k_x_norm_qf` gives the
 bytes of `k_x_norm_q` for rows of up to 3,072 values.  Its sixteen warps hold the

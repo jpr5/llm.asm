@@ -16,7 +16,7 @@ from test_xk64 import Case, run_gemm, run_gemv, GEMV_CASES
 from test_xmoe import quant_rows
 
 SRC = ('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_cv.inc"\n%include "exact_cv5.inc"\n'
-       '%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gptoss.inc"\n%include "exact_gemms.inc"\n')
+       '%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gemvr.inc"\n%include "exact_gptoss.inc"\n%include "exact_gemms.inc"\n')
 REF_MXFP4 = 5
 
 def mx_rows(rng, n, Kd):
@@ -58,6 +58,8 @@ def t_gemv(K, L, rng):
     ok = True
     for M, Kd, B, E, used, xmode, add in GEMV_CASES:
         ok &= run_gemv(K, Case(L, rng, M, Kd, B, E, used, xmode, mx_rows, REF_MXFP4), "k_x_gv_mx", "gemv mx", add)
+        for kn in ("k_x_gr_mx", "k_x_gr_mxs"):
+            ok &= run_gemv(K, Case(L, rng, M, Kd, B, E, used, xmode, mx_rows, REF_MXFP4), kn, "gemv, rows in turn, " + kn[7:], add)
     return ok
 
 

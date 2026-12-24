@@ -29,6 +29,7 @@ pack_code_start:
 %include "exact_heads.inc"
 %include "exact_gemmt.inc"             ; Q8_0 rows of 128 k + 64 values
 %include "exact_gemvt.inc"             ; ... and the GEMV on them
+%include "exact_gemvr.inc"             ; ... four rows a warp
 %include "heads_fast.inc"
 %include "exact_gptoss.inc"             ; gpt-oss (gptoss_rows.inc)
 %include "exact_gemms.inc"              ; ... and the prompt GEMM with its operands in shared memory

@@ -9,9 +9,9 @@
 ;              (MOF_FUSED); or W0 alone, up without a gate
 ;   activation MOA_ACT (.act): each kernel takes k_x_go_act's bank and grid
 ;   the sum    ascending expert id by fma, with biases or not
-; A few tokens take an eight-lane GEMV for each of their routes instead (x_ml_few)
+; A few tokens take a GEMV for each of their routes instead (x_ml_few)
 ; Steps and arithmetic: docs/EXACT.md; the kernels: exact_gemmt.inc,
-; exact_gemvt.inc, exact_gptoss.inc, exact_moe.inc
+; exact_gemvr.inc, exact_gptoss.inc, exact_moe.inc
 ; ============================================================================
 
 ; ml_stride(eax = K, r8d = weight type) -> eax: a device row's bytes (pack_layouts)
@@ -255,10 +255,10 @@ x_ml_glu:
     sub rsp,8
     cmp dword [rbx+OPA_WT],WT_MXFP4
     je .gvmx
-    QNEW k_x_gv_q80, 88, 0x400, 128, 0, 0
+    QNEW XGV_Q80, XGV_REGS, 0x400, 128, 0, 0
     jmp .gvt
 .gvmx:
-    QNEW k_x_gv_mx, 88, 0x400, 128, 0, 0
+    QNEW XGV_MX, XGV_REGS, 0x400, 128, 0, 0
 .gvt:
     add rsp,8
     mov r15,rax
@@ -360,7 +360,7 @@ x_ml_glu:
     mov rax,r15
     ret
 
-; ---- a few tokens (one while generating): an eight-lane GEMV for each (token,
+; ---- a few tokens (one while generating): a GEMV for each (token,
 ; route) in the lists' place, gate and up in one launch; then as above
 p_ml_few:
     call p_ml_glu

@@ -1277,8 +1277,12 @@ q_new:
 ; CTAs, the tiles past the whole rounds are split over all of them, and the fixup
 ; adds the partial tile of every CTA between a tile's first and last, also of
 ; those that wrote none, which is an earlier launch's. Whole tiles then. Keeps
-; every register but eax, ecx, r9 - r11
+; every register but eax, ecx, r9 - r11. And none at all of a tile of KQ_FEW values or less
+; (whole tiles then): a last wave of such tiles is over at once, and on an L40S 384 tiles of
+; 256 values took 2.1 ms split over 256 CTAs, the partial tiles' sums and all
 kq_ctas:
+    cmp dword [rbx+OPA_K],KQ_FEW
+    jbe .none
     cmp r14d,esi
     jae .lone
     test r14d,r14d
@@ -1295,6 +1299,7 @@ kq_ctas:
     jz .r
     cmp eax,r14d
     jae .r
+.none:
     xor r14d,r14d
     ret
 .lone:

@@ -45,7 +45,10 @@ section .text
 ; ops_init(rsi = staging VA) -> rax 0 | -1
 ops_init:
     mov dword [rel g_nacts],0
+    cmp dword [rel ops_ctx+OC_MAX_CHUNK],0      ; (prog.asm rows_max)
+    jne .rows
     mov dword [rel ops_ctx+OC_MAX_CHUNK],MAX_CHUNK
+.rows:
     jmp enc_init
 
 ops_upload_code:

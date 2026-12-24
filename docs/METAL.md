@@ -757,7 +757,9 @@ as llama.cpp's `--ple`. `gguf.s` maps both files into one read-only range
 indexes the table's tensors after the model's, and the one weights buffer
 covers both. The nextn (MTP) layer is not run.
 
-The full-attention layers attend as Qwen4's QSA does (llama.cpp's
+A context of no more positions than the indexer keeps (`top_k` + 3) attends to all of
+them, so the program leaves the indexer out there.  In a longer one
+the full-attention layers attend as Qwen4's QSA does (llama.cpp's
 `build_qsa_sel` / `build_qsa_mask`): op `qsa_index` (26) normalizes and
 rotates the indexer's queries (4 heads of 128, from the BF16 `q_proj`: the
 BF16 rows `k_mv_bf16`, `k_mm_bf16` / `k_mmf_bf16` are new in the pack), keeps

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""fast_prompts.py TIEOPS CPU MODEL.gguf IDS[:CHUNK][+N] ... [--rows R] [--tol T]
+"""fast_prompts.py TIEOPS CPU MODEL.gguf IDS[:CHUNK][+N] ... [--rows R] [--tol T] [--kl L]
 
 Fast mode's logits of whole prompts and generated tokens against the CPU engine's exact ones, without a GPU: TIEOPS is
 tieops linked against the tracing NVRM with TRACE_DATA=1 (scripts/gpu/trace/link.sh ops), its launches run on the SASS
@@ -13,6 +13,9 @@ token's within 6 T, or either within 8 times what the CPU engine's own --fast is
 first token has to be the exact one's, or one that is no further below it than that. A generated token gets more room
 because the dense kernels for one row read the activations' scales and sums as FP16: on these files, whose Q4_K blocks
 have large minima, that alone moves a matrix's output by 0.01.
+
+With --kl a prompt's KL divergence from the exact logits, over those rows, has to be below L too, a generated token's
+below 10 L.
 """
 import argparse
 import os
@@ -39,6 +42,7 @@ def main():
     ap.add_argument("cases", nargs="+")
     ap.add_argument("--rows", type=int, default=64)
     ap.add_argument("--tol", type=float, default=0.005)
+    ap.add_argument("--kl", type=float)
     a = ap.parse_args()
     bad = 0
     for case in a.cases:
@@ -62,12 +66,15 @@ def main():
                 own = c if k == 0 else np.fromfile(os.path.join(d, "ref" if k == steps else "ref.%d" % (k + 1)), np.float32)
                 x, y = g[:a.rows], own[:a.rows]
                 e, ef = (float(np.abs(u[:a.rows] - v[:a.rows]).max() / (c.max() - c.min())) for u, v in ((x, y), (f, c)))
+                p, q = (u.astype(float) - u.max() - np.log(np.exp(u.astype(float) - u.max()).sum()) for u in (y, x))
+                kl = float((np.exp(p) * (p - q)).sum())
                 lim = max(a.tol if k == 0 else 6 * a.tol, 8 * ef)
                 ok = bool(np.isfinite(x).all() and x.any() and e <= lim and y.max() - y[x.argmax()] <= lim * (c.max() - c.min()))
+                ok = ok and (a.kl is None or kl < a.kl * (1 if k == 0 else 10))
                 bad += not ok
-                print("%s  %s, fast, %d ids%s, %s: %.2e of the spread (the CPU's --fast %.2e), first token %d, the CPU's %d" % (
+                print("%s  %s, fast, %d ids%s, %s: %.2e of the spread (the CPU's --fast %.2e), KL %.1e, first token %d, the CPU's %d" % (
                     "ok  " if ok else "FAIL", os.path.basename(a.model), len(ids) - k, " in chunks of " + chunk if chunk else "", "the prompt" if k == 0 else "generated token %d" % k,
-                    e, ef, x.argmax(), y.argmax()), flush=True)
+                    e, ef, kl, x.argmax(), y.argmax()), flush=True)
                 ids.append(0)
     print("fast_prompts: %s" % ("%d FAILED" % bad if bad else "ok"))
     return 1 if bad else 0

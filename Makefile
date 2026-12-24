@@ -4310,6 +4310,12 @@ test-exact-gpu-prompts-gptoss: $(TARGET)
 test-gpu-prompts-gptoss: $(TARGET)
 	sh scripts/gpu/test_fast_prompts.sh
 
+# Fast mode of the dense families: Qwen3, Llama, Mistral, Qwen2, Phi and Granite (FAMILIES="qwen3 phi3": those alone;
+# CARD=l4 or l40s: as that card)
+.PHONY: test-gpu-prompts-dense
+test-gpu-prompts-dense: $(TARGET)
+	sh scripts/gpu/test_fast_dense.sh $(FAMILIES)
+
 # The same for the hybrids with Mamba-2 mixers: Nemotron 3 Nano 4B's and
 # Granite 4.0-H's shapes (mamba), and Nemotron 3.5 Lightning's and Nemotron 3
 # Nano 30B-A3B's with experts (nmoe)

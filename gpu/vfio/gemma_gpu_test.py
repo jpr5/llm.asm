@@ -99,7 +99,7 @@ def main():
                 last = r.stderr.rstrip("\n").split("\n")[-1]
                 check("%s: does not start" % what, r.returncode == v.REFUSED and why in last, "%d: %s" % (r.returncode, last[:200]))
                 if a.server:
-                    env = dict(os.environ, LISTEN="127.0.0.1:0", MODEL_PATH=path, ENGINE_PATH=prog, ENGINE_ARGS=mode, CTX_LEN="auto", SLOTS="1", WORKERS="1")
+                    env = dict(os.environ, LISTEN="127.0.0.1:0", NO_API_KEY="1", MODEL_PATH=path, ENGINE_PATH=prog, ENGINE_ARGS=mode, CTX_LEN="auto", SLOTS="1", WORKERS="1")
                     r = subprocess.run([a.server], env=env, cwd=td, capture_output=True, text=True, errors="replace", timeout=120)
                     check("%s: the server stops" % what, r.returncode == 1 and "restarting" not in r.stderr, "%d" % r.returncode)
     print("gemma_gpu_test: %s" % ("%d FAILED" % bad if bad else "ok"))

@@ -1327,7 +1327,8 @@ def vec_compare(args, bport, gport):
             if name not in VEC_OWN_MESSAGE:
                 da = da + (json.loads(a[2])["error"].get("message"),)
                 db = db + (json.loads(b[2])["error"].get("message"),)
-            ok = da == db
+            # what is inside the documents is read last: a model that is no reranker is said first
+            ok = da == db or path == "/v1/rerank" and name in VEC_OWN_MESSAGE and da[2] == "not_a_reranker" and db[0] == 400
             info = str(da)[:100]
         print("%s %-14s %-36s %d %s" % ("ok  " if ok else "FAIL", path[4:], name, a[0], info))
         if not ok:

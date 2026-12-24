@@ -204,13 +204,13 @@ ops_entry:
     call eval_scalars
     test rax,rax
     jnz .bad_meta
-    call plan_tensors
-    test rax,rax
-    jnz .bad_tensor
     call q35_untried
     lea rdi,[rel s_q35_untried]
     test eax,eax
     jnz .file
+    call plan_tensors
+    test rax,rax
+    jnz .bad_tensor
     call mark_groups
     call size_context
     call alloc_runtime
@@ -375,12 +375,14 @@ ops_probe:
     jz .no
     mov [rel g_prog],rax
     mov qword [rel g_miss],0
+    call q35_untried                    ; a kind that no card has run: ops_entry says so, and
+    cmp eax,1                           ; the host's other engine does not get it, whatever its
+    je .yes                             ; matrices' types are
+    ja .no                              ; F32 ssm_alpha in another kind: that engine, as before
     call plan_tensors
     test rax,rax
     jnz .no
-    call q35_untried                    ; F32 ssm_alpha in a file of a kind that has run: as
-    cmp eax,2                           ; before, the host's other engine
-    je .no
+.yes:
     xor eax,eax
     jmp .r
 .no:

@@ -33,6 +33,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from unittest import mock
 
 import numpy as np
 
@@ -80,7 +81,11 @@ def main():
         new = os.path.join(td, "q35-27b.gguf")          # Qwen3.8-27B's shape, which no card has run
         with open(new, "wb") as f:
             f.write(gen_fam_gguf.build_q35(np.random.default_rng(7), True))
-        cases += [("Qwen3.8-27B's shape, " + m[2:], new, m, "has not run on a card yet") for m in ("--fast", "--exact")]
+        q3k, g = os.path.join(td, "q35-27b-q3k.gguf"), gen_fam_gguf.g       # the same with a type that no GPU row reads
+        with open(q3k, "wb") as f, mock.patch.object(g, "T_Q4_K", g.T_Q3_K):
+            f.write(gen_fam_gguf.build_q35(np.random.default_rng(7), True))
+        cases += [("Qwen3.8-27B's shape%s, %s" % (w, m[2:]), p, m, "has not run on a card yet")
+                  for w, p in (("", new), (" in Q3_K", q3k)) for m in ("--fast", "--exact")]
         if a.moe:
             cases.append(("experts, exact", a.moe, "--exact", "exact mode was asked for"))
         for name, path, mode, why in cases:

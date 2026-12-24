@@ -340,6 +340,22 @@ jobs:
         env:
           CASES: ${{ matrix.case }}
 
+  draft-switch:
+    name: The drafting switch against wrong values, wrong files and cards without the kernels
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make gcc libc6-dev python3-numpy
+      - run: make test-gpu-draft-switch
+
   prompts-gptoss:
     name: gpt-oss's exact kernels, prompt and decode logits on the SASS emulator against the CPU engine's
     runs-on: ubuntu-latest

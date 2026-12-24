@@ -637,6 +637,21 @@ a_attn_b_common:
     mov [rdi+0x1a0],eax
     mov eax,[rdx+OC_GQA_PAIR]
     mov [rdi+0x1a4],eax
+    ; k_atk_*: the CTAs of a K/V head (two of its heads each, the last one
+    ; when they are odd) and what divides by them
+    push rcx
+    push rdx
+    mov eax,[rdx+OC_GQA_GROUP]
+    mov [rdi+0x1b0],eax
+    lea ecx,[rax+1]
+    shr ecx,1
+    mov [rdi+0x1ac],ecx
+    lea eax,[rcx+65535]
+    xor edx,edx
+    div ecx
+    mov [rdi+0x1a8],eax
+    pop rdx
+    pop rcx
     ret
 a_attn_b_f16p:
     mov rax,[rdx+OC_F16P]
@@ -800,11 +815,22 @@ s_gemm_hmma:
     ret
 
 ; batched attention: the FP32 kernel up to 32 tokens, the HMMA one above
+; (attn_kv.inc's where p_atk says so)
 s_attn_f16p:
+%ifndef SASS_SM120
+    lea r11,[rel k_atk_f16p]
+    call p_atk
+    jc s_atk
+%endif
     lea rax,[rel k_causal_gqa_batch_f16_outf16]
     lea r11,[rel k_causal_gqa_hmma_batch_f16_outf16]
     jmp s_attn
 s_attn_q8:
+%ifndef SASS_SM120
+    lea r11,[rel k_atk_q8]
+    call p_atk
+    jc s_atk
+%endif
     lea rax,[rel k_causal_gqa_batch_f16]
     lea r11,[rel k_causal_gqa_hmma_batch_f16]
 s_attn:
@@ -841,6 +867,47 @@ s_attn:
     call patch_kernel
     pop rbx
     ret
+
+%ifndef SASS_SM120
+; p_atk(edx = B) -> carry: a chunk for attn_kv.inc's kernels, more than 32
+; tokens, on Ada
+p_atk:
+    cmp edx,33
+    jb .no
+    push rax
+    push rcx
+    push r11
+    call kh_sm89
+    pop r11
+    pop rcx
+    cmp eax,1
+    pop rax
+    jne .no
+    stc
+    ret
+.no:
+    clc
+    ret
+
+; s_atk: r11 = k_atk_q8 / k_atk_f16p, a CTA for two heads of a K/V head by 16
+; tokens: grid (n_kv ceil(g / 2), ceil(B / 16))
+s_atk:
+    push rbx
+    mov ebx,[rcx+OC_GQA_GROUP]
+    inc ebx
+    shr ebx,1
+    imul ebx,[rsi+ATA_NKV]
+    lea ecx,[rdx+15]
+    shr ecx,4
+    mov edx,ebx
+    mov rsi,r11
+    mov r8d,0x34444000
+    mov r9d,0x00400030
+    mov r10d,0x0022A801                 ; 168 registers
+    call patch_kernel
+    pop rbx
+    ret
+%endif
 
 ; ---------------------------------------------------------------------------
 ; Layout converters: (rdi = device row, rsi = GGUF row, rdx = columns)

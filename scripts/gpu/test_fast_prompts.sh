@@ -1,9 +1,10 @@
 #!/bin/sh
 # test_fast_prompts.sh -- fast mode's logits for gpt-oss's shapes, from the op
 # runtime's kernels on the SASS emulator, against the CPU engine's exact ones.
-# Fast mode is allowed to differ: every case has to stay within KL 1e-3 of them
-# with the same top token. (Half-precision rounding of the attention alone gives
-# about 1e-4 on these files, at random.) No GPU.
+# Fast mode is allowed to differ: every case has to stay within KL 1e-3 of them,
+# and its top token has to be the CPU's or one the CPU scores less than 0.1 below
+# it. (Half-precision rounding of the attention alone gives about 1e-4 on these
+# files, at random, and moves single logits by 0.05.) No GPU.
 #   synth-gptoss.gguf      3 tokens and a generated one; 20, past the window of 5
 #   synth-gptoss-q8.gguf   (one layer, Q8_0 experts) the same 3 and 1; 40, more
 #                          than the few-token rows take
@@ -39,9 +40,10 @@ import numpy as np
 c, g = (np.fromfile(f, np.float32)[:256].astype(float) for f in sys.argv[1:3])    # (the head's first CTAs)
 lp = lambda z: z - z.max() - np.log(np.exp(z - z.max()).sum())
 kl = float((np.exp(lp(c)) * (lp(c) - lp(g))).sum())
-ok = kl < 1e-3 and c.argmax() == g.argmax()
-print("%s: KL %.1e, furthest logit %.2g off, %s top token: %s" % (
-    sys.argv[3], kl, abs(c - g).max(), "the same" if c.argmax() == g.argmax() else "another", "ok" if ok else "TOO FAR"))
+below = c.max() - c[g.argmax()]
+ok = kl < 1e-3 and below < 0.1
+print("%s: KL %.1e, furthest logit %.2g off, %s: %s" % (
+    sys.argv[3], kl, abs(c - g).max(), "another top token, %.2g below" % below if below else "the same top token", "ok" if ok else "TOO FAR"))
 sys.exit(not ok)
 P
 		s=$s,0; k=$((k + 1))                # (the tracing NVRM reads token 0 back)

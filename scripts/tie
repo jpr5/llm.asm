@@ -34,7 +34,9 @@ scripts/dist/models.tsv) or one of yours (a GGUF file), by the same path.
       L40S, and a V100 or an RTX PRO 6000 Blackwell for some files, which
       the build says; docker run --gpus all) or drives the GPU itself through VFIO
       (nvidia-ga10x, nvidia-ad10x), with no NVIDIA kernel driver, the host
-      mounting NVIDIA's firmware read-only (gpu/README.md). The same GGUFs as
+      mounting NVIDIA's firmware read-only (gpu/README.md). FAMILY amd-v710:
+      Azure's Radeon PRO V710 on TIE's own driver, AMD's firmware in the image;
+      Qwen3-4B and Qwen3-8B (docs/GPU-AMD.md). Else the same GGUFs as
       the disk; the model is one file in the image (no parts, no FAT32 limit).
       --ple FILE: a Qwen4 model's second file, its PLE table (container only)
       --skip-reference: no reference answer (no docker at hand)
@@ -143,6 +145,7 @@ K_TYPES = {"Q2_K", "Q3_K", "Q4_K", "Q5_K", "Q6_K", "IQ4_XS"}
 GPU_FAMILIES = ("nvidia-ga10x", "nvidia-ad10x", "nvidia-gb20x")
 GPU_BLACKWELL = "nvidia-gb20x"  # the disk image alone: no VFIO program
 GPU_LINUX = "nvidia-linux"      # --form container only: NVIDIA's kernel driver on the host
+GPU_AMD = "amd-v710"            # --form container only: Azure's Radeon PRO V710, TIE's own driver
 GPU_DENSE = {"F32", "Q4_K", "Q6_K", "Q8_0"}
 GPU_MOE = {"F32", "Q4_K", "Q5_K", "Q6_K", "Q8_0"}
 Q35_TYPES = {"F32", "F16", "BF16", "Q8_0", "Q4_K", "Q5_K", "Q6_K", "IQ4_XS"}
@@ -896,7 +899,7 @@ def gpu_families(a):
     fams = [x for x in (getattr(a, "gpu", "") or "").split(",") if x]
     takes = GPU_FAMILIES
     if getattr(a, "form", "") == "container":
-        takes = tuple(f for f in GPU_FAMILIES if f != GPU_BLACKWELL) + (GPU_LINUX,)
+        takes = tuple(f for f in GPU_FAMILIES if f != GPU_BLACKWELL) + (GPU_LINUX, GPU_AMD)
     for f in fams:
         if f not in takes:
             raise Refused("--gpu takes %s" % ", ".join(takes))
@@ -1008,6 +1011,32 @@ def gpu_blackwell(report):
     return BLACKWELL_FAST
 
 
+def gpu_v710(report, g):
+    """Why the amd-v710 container does not take this file, or None: it runs the
+    ones that have run on a card, and fine-tunes of them in the same format
+    (the engine checks the same at its start: gpu/bm/amd/family.asm)."""
+    types = {t for t in report["tensor_types"] if t != "F32"}
+    scaled = any(k.startswith("qwen3.rope.scaling") for k in g.kv)
+    q4, q8, dim = types and types <= {"Q4_K", "Q6_K"}, types == {"Q8_0"}, report.get("dim")
+    shape = (report["architecture"], report.get("layers"), report.get("vocab"))
+    if shape == ("qwen3", 36, 151936) and not scaled and ((q4 and dim in (2560, 4096)) or (q8 and dim == 2560)):
+        return None
+    return ("on the Radeon PRO V710 TIE runs Qwen3-4B (Q4_K_M or Q8_0) and Qwen3-8B (Q4_K_M), or a fine-tune of them "
+            "in the same format: this file is another")
+
+
+def amd_firmware_pin():
+    fw = {"source": "linux-firmware", "files": {}}
+    for line in open(os.path.join(REPO, "gpu", "firmware.pins")):
+        f = line.split()
+        if f and f[0] == "amd-commit":
+            fw["commit"] = f[1]
+        elif len(f) >= 4 and f[0] == "amd-file":
+            fw["files"][os.path.basename(f[1])] = f[3]
+    fw["provided_by"] = "the image, at /firmware"
+    return fw
+
+
 def gpu_firmware_pin():
     pins = os.path.join(REPO, "gpu", "firmware.pins")
     fw = {}
@@ -1072,6 +1101,9 @@ def build_gpu_container(rowname, fams, weights, m, out, env, model_name, engine,
         if fam == GPU_LINUX:
             fw = {"provided_by": "NVIDIA's kernel driver on the host"}
             platform = "TIE linux-nvidia (gpu/bm/linux/family.asm): NVIDIA's kernel driver on the host"
+        elif fam == GPU_AMD:
+            fw = amd_firmware_pin()
+            platform = "TIE linux-amdvf (gpu/vfio/amd): TIE's own driver for the Radeon PRO V710 through VFIO, no amdgpu"
         g["gpu"] = {"family": fam, "program_sha256": sha256_of(prog), "firmware": fw,
                     "model_engine": engine, "platform": platform,
                     "front_end": "TIE's Go server (server/), the CPU images' own; the GPU program is its engine worker"}
@@ -1132,6 +1164,8 @@ def build_row(a):
                 raise Refused("row %s: a release file must carry a known chat template as published" % row["row"])
             if form == "gpu":
                 engine = gpu_check(report, disk=(gpu_form != "container"), fams=fams)
+                if GPU_AMD in fams and gpu_v710(report, g):
+                    raise Refused(gpu_v710(report, g))
         elif form == "gpu":
             raise Refused("the GPU image takes a GGUF file (WEIGHTS)")
         else:
@@ -1240,6 +1274,8 @@ def build_user(a):
     for n in report["notes"]:
         say("# note: " + n)
     engine = gpu_check(report, disk=not gpu_container, fams=fams) if fams else None
+    if GPU_AMD in fams and gpu_v710(report, g):
+        raise Refused(gpu_v710(report, g))
     arch = report["architecture"]
     if a.ple and not (gpu_container and arch == "qwen4exp"):
         raise Refused("--ple is a Qwen4 model's second file, for --gpu FAMILY --form container")

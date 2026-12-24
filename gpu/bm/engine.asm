@@ -38,6 +38,10 @@
 ; (GF_PACK). The build of upstream's Qwen3.5 engine here has kernels for
 ; neither, so it does not stand in there. The Blackwell image (BLACKWELL) has
 ; the op runtime with the sm120 pack as its first blob, and no other either.
+; For AMD's V710 (bm.sh amd-v710: NO_BLOB2, FAMILY_CHECK, HOST_LOGITS) there is
+; the op runtime alone, with the gfx11 pack; the family says before the GPU is
+; touched which files and modes it takes; and the logits come back into host
+; memory, since that GPU is given none of it.
 ;
 ; Sampling: temperature 0 is greedy, the GPU's own argmax (llm_ops returns
 ; it). Above 0 the logits of the last position (VRAM, written by the model
@@ -94,6 +98,7 @@
 %endif
 %ifdef BLOB_FAM_SEND                    ; a card in confidential mode (gpu/bm/cc): the
 extern cc_send, cc_back, cc_arm, cc_turn ; op runtime alone, whose calls these are
+%elifdef NO_BLOB2                       ; (scripts/gpu/bm.sh amd-v710)
 %elifndef BLOB2_FILE
 %error "BLOB2_FILE, BLOB2_TEXT_END and BLOB2_* (upstream's Qwen3.5 engine) come from scripts/gpu/bm.sh"
 %endif
@@ -167,6 +172,9 @@ extern plat_alloc, plat_alloc_low, plat_stack_alloc, plat_clock_ns, pt_set
 extern kputs, kputc, kputu, kputx
 extern sample_top_p, all_finite, softmax_avx2, argmax_f32, log_f64
 extern fe_base, fe_q35
+%ifdef FAMILY_CHECK
+extern family_check                     ; (rdi = GGUF, whole; esi = exact) -> rax 0 | why not
+%endif
 
 section .text
 global engine_load, engine_init, engine_info, engine_generate
@@ -276,6 +284,14 @@ engine_init:
     test rax,rax
     jnz .refuse
 .files_ok:
+%ifdef FAMILY_CHECK
+    mov rdi,[rel g_gguf]
+    movzx esi,byte [rel g_exact]
+    call family_check
+    mov rbx,rax
+    test rax,rax
+    jnz .refuse
+%endif
     ; 1. the engine's stack (upstream's driver and engine were written for
     ;    a larger one than the platform's), then the GPU
     mov edi,ES_STACK
@@ -479,10 +495,14 @@ engine_init:
     mov rax,[rel g_vocab]
     lea rdi,[rax*4+4095]
     and rdi,-4096
+%ifdef HOST_LOGITS
+    call plat_alloc                     ; GF_DMA_COPY brings them back there
+%else
     mov esi,2
     lea rax,[rel GPU_FAMILY]
     mov rax,[rax+GF_ALLOC]
     call call_es
+%endif
     test rax,rax
     jz .no_sampler
     mov r15,rax

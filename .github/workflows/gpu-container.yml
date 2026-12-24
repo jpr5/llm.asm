@@ -2,7 +2,8 @@ name: GPU containers
 
 # The GPU container on NVIDIA's kernel driver (gpu/README.md, "The GPU
 # container") for rows of scripts/dist/models.tsv, one image per row for the
-# A10G, L4 and L40S. release.yml calls it for the rows of DIST_GPU_ROWS: on a
+# A10G, L4 and L40S. With family amd-v710, by hand only: the Radeon PRO V710's
+# (docs/GPU-AMD.md, "The container"), tags gpu-amd-v710-ROW-vVERSION. release.yml calls it for the rows of DIST_GPU_ROWS: on a
 # version tag with `push`, and the release is published only once it passed;
 # on a branch (a dry run) without. It can be started by hand too. Without
 # `push` it builds and checks what can be checked without a GPU, and pushes
@@ -30,6 +31,10 @@ on:
         description: "Push and sign gpu-ROW-vVERSION (on a version tag only)"
         type: boolean
         default: false
+      family:
+        description: "nvidia-linux or amd-v710"
+        type: string
+        default: nvidia-linux
     secrets:
       HF_TOKEN:
         required: false
@@ -43,9 +48,13 @@ on:
         description: "Push and sign gpu-ROW-vVERSION (on a version tag only)"
         type: boolean
         default: false
+      family:
+        description: "nvidia-linux or amd-v710"
+        type: string
+        default: nvidia-linux
 
 concurrency:
-  group: gpu-container-${{ github.ref }}
+  group: gpu-container-${{ inputs.family }}-${{ github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -57,6 +66,8 @@ env:
   IMAGE_NAME: ${{ vars.DIST_IMAGE_NAME || vars.DIST_PROJECT }}
   COPYRIGHT_NOTICE: ${{ vars.DIST_COPYRIGHT_NOTICE }}
   SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
+  FAMILY: ${{ inputs.family }}
+  PREFIX: ${{ inputs.family == 'amd-v710' && 'gpu-amd-v710' || 'gpu' }}      # of the tag
 
 jobs:
   plan:
@@ -77,17 +88,19 @@ jobs:
           IN_ROWS: ${{ inputs.rows }}
           IN_PUSH: ${{ inputs.push }}
         run: |
+          case "$FAMILY" in nvidia-linux|amd-v710) ;; *) echo "::error::family is nvidia-linux or amd-v710"; exit 1 ;; esac
           case "$GITHUB_REF_TYPE:$GITHUB_REF_NAME" in
             tag:v[0-9]*.[0-9]*.[0-9]*) VERSION=${GITHUB_REF_NAME#v} ;;
             *) [ "$IN_PUSH" != true ] || { echo "::error::push is for a version tag (v1.2.3), not $GITHUB_REF"; exit 1; }
                VERSION=0.0.0-dev ;;
           esac
           ROWS=$(python3 - "$IN_ROWS" <<'PY'
-          import csv, json, sys
+          import csv, json, os, sys
+          v710 = os.environ["FAMILY"] == "amd-v710"       # (tie build knows which files it takes)
           rows = {r["row"]: r for r in csv.DictReader(open("scripts/dist/models.tsv"), delimiter="\t")}
           out = sys.argv[1].split()
           for r in out:
-              if r not in rows or "gpu-nvidia-" not in rows[r]["forms"]:
+              if r not in rows or not (v710 or "gpu-nvidia-" in rows[r]["forms"]):
                   sys.exit("::error::row %s: not in scripts/dist/models.tsv, or it lists no GPU form" % r)
           if not out:
               sys.exit("::error::no rows")
@@ -134,7 +147,7 @@ jobs:
         id: have
         if: inputs.push && github.ref_type == 'tag'
         run: |
-          REPO="ghcr.io/$OWNER/$IMAGE_NAME" REF="ghcr.io/$OWNER/$IMAGE_NAME:gpu-$ROW-v$VERSION"
+          REPO="ghcr.io/$OWNER/$IMAGE_NAME" REF="ghcr.io/$OWNER/$IMAGE_NAME:$PREFIX-$ROW-v$VERSION"
           if ! D=$(docker buildx imagetools inspect "$REF" --format '{{.Manifest.Digest}}' 2>err.txt); then
             # only a plain "not found" means that the tag is free
             grep -q "$REF: not found" err.txt || { cat err.txt; echo "::error::cannot tell whether $REF exists"; exit 1; }
@@ -170,20 +183,22 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}   # optional; anonymous download works
         run: sh scripts/dist/fetch-weights.sh "$ROW"
 
-      # tie build names it localhost/IMAGE_NAME:gpu-nvidia-linux-ROW-vVERSION
+      # tie build names it localhost/IMAGE_NAME:gpu-FAMILY-ROW-vVERSION
       - name: Build (scripts/tie build)
         if: steps.have.outputs.digest == ''
         run: |
-          python3 scripts/tie build --row "$ROW" --form container --gpu nvidia-linux
-          echo "BUILT=localhost/$IMAGE_NAME:gpu-nvidia-linux-$ROW-v$VERSION" >> "$GITHUB_ENV"
+          python3 scripts/tie build --row "$ROW" --form container --gpu "$FAMILY"
+          echo "BUILT=localhost/$IMAGE_NAME:gpu-$FAMILY-$ROW-v$VERSION" >> "$GITHUB_ENV"
 
       - name: Without a GPU it says so
         if: steps.have.outputs.digest == ''
         run: |
+          SAYS='cannot open /dev/nvidiactl'
+          [ "$FAMILY" != amd-v710 ] || SAYS='cannot open /dev/vfio/vfio'
           docker run -d --name tie-gpu-check --read-only --cap-drop ALL "$BUILT" > /dev/null
-          for _ in $(seq 60); do docker logs tie-gpu-check 2>&1 | grep -q 'cannot open /dev/nvidiactl' && break; sleep 2; done
+          for _ in $(seq 60); do docker logs tie-gpu-check 2>&1 | grep -q "$SAYS" && break; sleep 2; done
           docker logs tie-gpu-check 2>&1 | tail -20
-          docker logs tie-gpu-check 2>&1 | grep -q 'cannot open /dev/nvidiactl'
+          docker logs tie-gpu-check 2>&1 | grep -q "$SAYS"
           docker rm -f tie-gpu-check > /dev/null
 
       - name: Push, sign and verify
@@ -192,7 +207,7 @@ jobs:
           HAVE: ${{ steps.have.outputs.digest }}
           SIGNED: ${{ steps.have.outputs.signed }}
         run: |
-          REF="ghcr.io/$OWNER/$IMAGE_NAME:gpu-$ROW-v$VERSION"
+          REF="ghcr.io/$OWNER/$IMAGE_NAME:$PREFIX-$ROW-v$VERSION"
           if [ -n "$HAVE" ]; then
             DIGEST="ghcr.io/$OWNER/$IMAGE_NAME@$HAVE"
           else

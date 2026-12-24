@@ -3740,6 +3740,15 @@ test-gpu-blackwell:
 .PHONY: test-gpu-gb20x
 test-gpu-gb20x:
 	sh scripts/gpu/test_gb20x.sh
+# The GPU container's engine for the Radeon PRO V710 (scripts/gpu/vfio.sh
+# amd-v710) without the card: what it refuses and takes. V710_OPTS=--emulate:
+# also the whole program on the wave32 emulator against the CPU engine;
+# --images: also the container (needs Docker, and git.kernel.org for AMD's
+# firmware) (x86-64 Linux; needs nasm, GNU ld, go, python3 with numpy)
+V710_OPTS ?=
+.PHONY: test-gpu-v710
+test-gpu-v710:
+	sh scripts/gpu/test_v710.sh $(V710_OPTS)
 # The sm86 exact kernels (gpu/bm/kernels/sm86/exact_*.inc) under upstream's
 # SM86 emulator audit, without a GPU: a static pass over the whole image
 # (every fixed-latency result and predicate against its first reader on every

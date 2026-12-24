@@ -1288,6 +1288,13 @@ signs it.  Any other stops the job, and so the release.
 The runners have no GPU: run the containers of the release's commit on one (13
 exact requests, docs/GPU-OPS.md) before the tag.
 
+**The Radeon PRO V710's container** ([GPU-AMD.md](GPU-AMD.md#the-container)) is
+built by the same workflow, started by hand with `-f family=amd-v710
+-f rows=qwen3-4b-q4_k_m`; with `-f push=true` on a version tag it pushes and signs
+`gpu-amd-v710-ROW-vVERSION`.  The release doesn't call it, and no version is
+published yet.  It carries AMD's firmware from
+linux-firmware with AMD's licence, which `gpu.yml`'s job prints from the pinned file.
+
 **Checking a signature.**  The certificate names `gpu-container.yml` at the
 tag, whether the release called it or it was started by hand: for a called
 workflow GitHub's token, and so the certificate, names the called file.  One

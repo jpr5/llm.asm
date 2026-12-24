@@ -128,7 +128,12 @@ vfio_open:
     LOG "vfio: cannot open /dev/vfio/vfio (modprobe vfio-pci; noiommu: enable_unsafe_noiommu_mode=1)"
     jmp .fail
 .e_group:
+    cmp rax,-16                 ; EBUSY
+    je .e_busy
     LOG "vfio: cannot open the group (bind the VF to vfio-pci first)"
+    jmp .fail
+.e_busy:
+    LOG "vfio: cannot open the group: another program has the card"
     jmp .fail
 .e_setc:
     LOG "vfio: GROUP_SET_CONTAINER failed"
@@ -188,7 +193,9 @@ map_region:
 ; maps BAR0 through VFIO (vfio-pci then claims the region, and the kernel
 ; refuses a second mapping of a claimed range). The CPU still orders its
 ; WC stores before a doorbell or register write with SFENCE (ring_commit,
-; hdp_flush). TIE_AMDVF_WC=0 keeps vfio-pci's uncached mapping.
+; hdp_flush). TIE_AMDVF_WC=0 keeps vfio-pci's uncached mapping. In a container
+; sysfs is read-only: TIE_AMDVF_BAR0 names the file there, resource0_wc mounted
+; at a path of its own.
 map_bar0_wc:
     push rbx
     push r12
@@ -211,7 +218,26 @@ map_bar0_wc:
     lea rsi,[g_wcpath]
     lea rdx,[s_res0_wc]
     call strcpy2
+    cmp qword [g_envp],0
+    je .path
+    lea rdi,[s_env_bar0]
+    call getenv
+    test rax,rax
+    jz .path
+    lea rdi,[g_wcpath3]             ; (128 bytes at most, else the sysfs path)
+    xor ecx,ecx
+.cp:
+    mov dl,[rax+rcx]
+    mov [rdi+rcx],dl
+    test dl,dl
+    jz .open
+    inc ecx
+    cmp ecx,128
+    jb .cp
+.path:
     lea rdi,[g_wcpath2]
+.open:
+    mov [g_wcname],rdi
     mov esi,O_RDWR | 0x101000       ; O_SYNC
     xor edx,edx
     mov eax,SYS_OPEN
@@ -241,14 +267,14 @@ map_bar0_wc:
     mov byte [av_bar0_wc],1
     LOG "vfio: BAR0 mapped write-combined ("
     push rdi
-    lea rdi,[g_wcpath2]
+    mov rdi,[g_wcname]
     call puts
     pop rdi
     LOG ")"
     LOGNL
     jmp .out
 .no:
-    LOG "vfio: BAR0 mapped uncached (vfio-pci)"
+    LOG "vfio: BAR0 mapped uncached (vfio-pci): loading a model is slow"
     LOGNL
     xor eax,eax
 .out:
@@ -296,11 +322,14 @@ s_container: db "/dev/vfio/vfio", 0
 s_sysfs_dev: db "/sys/bus/pci/devices/", 0
 s_res0_wc:   db "/resource0_wc", 0
 s_env_wc:    db "TIE_AMDVF_WC=", 0
+s_env_bar0:  db "TIE_AMDVF_BAR0=", 0
 section .bss
 g_wcpath:       resb 128
 g_wcpath2:      resb 160
+g_wcpath3:      resb 128
 av_bar0_wc:     resb 1
 alignb 8
+g_wcname:       resq 1
 g_container:    resq 1
 g_group:        resq 1
 g_dev:          resq 1

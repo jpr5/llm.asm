@@ -21,6 +21,11 @@
 # driver and an A10G, L4 or L40S, or a V100 (fewer files: gpu/README.md): no
 # firmware, no VFIO, no capability, and the image runs as user 65532. The rest
 # of this comment is VFIO's.
+# FAMILY amd-v710: the Radeon PRO V710 of Azure's NVads V710 v5, on TIE's own
+# driver (gpu/vfio/amd, docs/GPU-AMD.md), through VFIO too, but the GPU is given
+# none of the host's memory. The image carries AMD's firmware in /firmware
+# (scripts/gpu/firmware.sh fetch-amd: pinned, unchanged) with AMD's licence,
+# which allows that, there and in /licenses.
 # On a host without an IOMMU the GPU can read and write all of the host's
 # memory; the worker drives it there only with TIE_GPU_FULL_HOST_ACCESS=1 in
 # the container's environment: for a VM dedicated to TIE only (gpu/README.md).
@@ -38,7 +43,7 @@ top=$(cd "$(dirname "$0")/../.." && pwd)
 die() { echo "container.sh: $*" >&2; exit 1; }
 [ $# -eq 2 ] || die "usage: container.sh FAMILY TAG (WEIGHTS=model.gguf)"
 fam=$1 tag=$2
-case $fam in nvidia-*|null) ;; *) die "FAMILY is a GPU family (nvidia-linux, nvidia-ga10x, nvidia-ad10x)" ;; esac
+case $fam in nvidia-*|amd-v710|null) ;; *) die "FAMILY is a GPU family (nvidia-linux, nvidia-ga10x, nvidia-ad10x, amd-v710)" ;; esac
 : "${WEIGHTS:?WEIGHTS=the model file (GGUF)}" "${HTTP_PORT:=8080}"
 [ -f "$WEIGHTS" ] || die "WEIGHTS=$WEIGHTS is not a file"
 case $WEIGHTS in *.gguf|*.GGUF) ;; *) die "the GPU engine reads GGUF files only" ;; esac
@@ -73,11 +78,26 @@ if [ -n "${LICENSES_DIR:-}" ]; then cp -R "$LICENSES_DIR/." "$ctx/licenses/"; fi
 sha() {
 	if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
 }
+fwcopy=
+if [ "$fam" = amd-v710 ]; then
+	# the pinned files, checked, and no other
+	sh "$top/scripts/gpu/firmware.sh" fetch-amd
+	amdfw=$(sh "$top/scripts/gpu/firmware.sh" dir-amd)
+	mkdir -p "$ctx/firmware"
+	for f in $(awk '$1 == "amd-file" { print $2 }' "$top/gpu/firmware.pins"); do cp "$amdfw/${f##*/}" "$ctx/firmware/"; done
+	cp "$amdfw/LICENSE.amdgpu" "$ctx/licenses/AMD-FIRMWARE.TXT"
+	sed "s|@AMD_COMMIT@|$(awk '$1 == "amd-commit" { print $2 }' "$top/gpu/firmware.pins")|" "$top/licenses/notices/amd-firmware.txt" >> "$ctx/licenses/NOTICE.TXT"
+	fwcopy="COPY --chmod=0555 firmware/ /firmware/"         # (the directory too: root without a capability has to enter it)
+fi
 if [ "$fam" = nvidia-linux ]; then
 	form=gpu-container-linux
 	who='# NVIDIA'"'"'s device nodes are open to every user
 USER 65532:65532'
 	fwenv=
+elif [ "$fam" = amd-v710 ]; then
+	form=gpu-container-amd
+	who="# root: the VFIO group of a machine without an IOMMU is root's only"
+	fwenv=" TIE_FIRMWARE=/firmware TIE_AMDVF_BAR0=/bar0"
 else
 	form=gpu-container
 	who="# root: the VFIO group of a host without an IOMMU is root's only, and the worker reads the hugepage's physical address"
@@ -112,6 +132,7 @@ COPY --from=frontend /out/server /server
 COPY tie-gpu /tie-gpu
 COPY --chmod=0555 model/model.gguf /model/model.gguf
 $plecopy
+$fwcopy
 COPY --chmod=0555 --from=modelcheck /out/model.gguf.crc /model/model.gguf.crc
 COPY licenses/ /licenses/
 $who
@@ -129,6 +150,15 @@ if [ -n "${OCI_OUT:-}" ]; then docker save -o "$OCI_OUT" "$tag"; fi
 echo "container: $tag ($fam, $name, image $(docker image inspect -f '{{.Id}}' "$tag"))"
 if [ "$fam" = nvidia-linux ]; then
 	echo "run it (gpu/README.md, \"The GPU container\"): docker run -d --name tie --gpus all -p $HTTP_PORT:$HTTP_PORT -e API_KEY $tag"
+	exit 0
+fi
+if [ "$fam" = amd-v710 ]; then
+	cat <<EOF
+run it on a V710 machine that scripts/gpu/v710-host.sh has prepared (docs/GPU-AMD.md, "The container"):
+  docker run -d --name tie -p $HTTP_PORT:$HTTP_PORT -e API_KEY --read-only --cap-drop ALL --cap-add SYS_RAWIO \\
+    --device /dev/vfio/vfio --device /dev/vfio/noiommu-0 \\
+    --mount type=bind,source=/sys/bus/pci/devices/0002:00:00.0/resource0_wc,target=/bar0 $tag
+EOF
 	exit 0
 fi
 cat <<EOF

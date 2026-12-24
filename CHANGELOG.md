@@ -9,6 +9,8 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 **Added**
 - Attestation on Google Cloud's g4-standard-48, a Confidential VM with an NVIDIA RTX PRO 6000 ([docs](docs/ATTESTATION.md#google-cloud-with-an-nvidia-gpu)).  `tie verify --attest-platform google-vtpm` checks that Google vouches for the VM and NVIDIA for the GPU.  TIE still computes the answers there on the CPU.
 - The GPU container has kernels for NVIDIA's Blackwell cards, such as the RTX PRO 6000, in fast mode: for Q4_K_M files of Qwen3, Qwen3.5 and Qwen3.5-35B-A3B.  It's the same image as for the A10G, L4, L40S and V100, and it picks the kernels by the card.  Exact mode isn't available there: the container stops and says so.  The container ran on an RTX PRO 4500, not yet on an RTX PRO 6000 ([docs](gpu/README.md#the-gpu-container)).
+- A container for AMD's Radeon PRO V710 on Azure (Standard_NV24ads_V710_v5), with Qwen3-4B or Qwen3-8B, in fast and exact mode.  It ran on such a machine, and exact mode gave the CPU's answers there.  No image is published yet: you build it yourself ([docs](docs/GPU-AMD.md#the-container)).
+- The Helm chart takes a `strategy` for updates, and has example values for the V710.  They haven't run on a cluster yet.
 
 **Changed**
 - Exact mode treats a number inside the model that is too small to matter as 0, by one rule on every chip ([docs](docs/EXACT.md#too-small)).  Ordinary answers stay as they were: all 175 that we recorded with 0.1, from 36 model files, came out the same.

@@ -419,6 +419,7 @@ psp_load_all:
     LOGD qword [av_psp_last_us]
     LOG " us"
     LOGNL
+    mov [av_fw_status],eax          ; the host's answer, for who asks why
     test eax,eax
     jnz .fail
     add r14d,0xFFF
@@ -482,6 +483,7 @@ section .bss
 alignb 8
 av_fb_mc:       resq 1
 av_psp_last_us: resq 1
+av_fw_status:   resd 1              ; the last LOAD_IP_FW's status (0: taken; -1: no answer)
 av_psp_seq:     resd 1
 alignb 8
 fw_len:         resq FW_COUNT

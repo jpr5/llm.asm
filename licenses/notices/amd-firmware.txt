@@ -1,0 +1,9 @@
+
+AMD's firmware for the Radeon PRO V710 (/firmware)
+  License: AMD's own, for redistribution in binary form (LICENSE.amdgpu in
+           /firmware and AMD-FIRMWARE.TXT beside this file), not MIT.  It does
+           not allow reverse engineering, and export laws apply.
+  Source:  linux-firmware, commit
+           @AMD_COMMIT@
+           (https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git),
+           the files gc_11_0_3_*.bin, unchanged

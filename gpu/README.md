@@ -437,6 +437,10 @@ Without a card, `make test-gpu-volta` starts the container's own program as on
 a V100, checks the refusals, and runs its launches on an emulator against the
 CPU engine.  `make test-gpu-sm70` checks the exact kernels' values.
 
+**AMD's Radeon PRO V710** (Azure's NV24ads V710 v5) has a container of its own,
+`scripts/gpu/container.sh amd-v710`, on TIE's own driver: Qwen3-4B and Qwen3-8B, in
+fast and exact mode ([docs/GPU-AMD.md](../docs/GPU-AMD.md#the-container)).
+
 ## The GPU container without NVIDIA's driver (platform linux-vfio)
 
 For a VM of its own, where the GPU is TIE's alone and NVIDIA's kernel driver

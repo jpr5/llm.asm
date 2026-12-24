@@ -62,11 +62,12 @@ nvidia-ga10x) dir=ga10x table=gpu_family_ga10x isa=sm86 chip=GA102 ;;
 nvidia-ad10x) dir=ad10x table=gpu_family_ad10x isa=sm86 chip=AD102 ;;
 nvidia-gb20x) dir=gb20x table=gpu_family_gb20x isa=sm86 chip=GB202 ;;
 null)         dir=null table=gpu_family_null isa=sm86 chip= ;;
-# not an image: the GPU engine for scripts/gpu/vfio.sh nvidia-linux
+# not images: the GPU engine for scripts/gpu/vfio.sh nvidia-linux and amd-v710
 nvidia-linux) dir=linux table=gpu_family_linux isa=sm86 chip= ;;
 # nor this: a Blackwell in confidential mode, for vfio.sh nvidia-cc (docs/GPU-CC.md)
 nvidia-cc)    dir=cc table=gpu_family_cc isa=sm120 chip= ;;
-*) echo "bm.sh: no family $fam (nvidia-ga10x, nvidia-ad10x, nvidia-gb20x, null; nvidia-linux, nvidia-cc for vfio.sh)" >&2; exit 2 ;;
+amd-v710)     dir=amd table=gpu_family_amd isa=gfx11 chip= ;;
+*) echo "bm.sh: no family $fam (nvidia-ga10x, nvidia-ad10x, nvidia-gb20x, null; nvidia-linux, nvidia-cc, amd-v710 for vfio.sh)" >&2; exit 2 ;;
 esac
 out=$top/build/gpu/bm/$fam
 src=$top/build/gpu/bm-src
@@ -85,6 +86,7 @@ bm=$src/00-engine/baremetal
 #      Qwen3.5 files no graph program serves (gpu/bm/engine.asm)
 #    A Blackwell image takes the runtime with the sm120 pack instead
 #    (scripts/gpu/ops_sm120.sh), and refuses what no graph program serves.
+#    amd-v710 has the op runtime alone, with the gfx11 pack (ops_gfx11.sh).
 sym() { # ELF BASE_SYMBOL SYMBOL: offset of a symbol of a blob from its base
 	_b=$(nm "$1" | awk -v s="$2" '$3 == s { print $1; exit }')
 	_a=$(nm "$1" | awk -v s="$3" '$3 == s { print $1; exit }')
@@ -98,12 +100,12 @@ if [ "$dir" = cc ]; then
 	ops=$top/build/gpu/ops_sm120
 else
 	o=ops
-	[ "$dir" != gb20x ] || o=ops_sm120
+	case $dir in gb20x) o=ops_sm120 ;; amd) o=ops_gfx11 ;; esac
 	sh "$top/scripts/gpu/$o.sh" > "$out/ops.log"
 	ops=$top/build/gpu/$o
 fi
 cp "$ops/tops.blob" "$out/tops.blob"
-if [ "$dir" != cc ]; then
+if [ "$dir" != cc ] && [ "$dir" != amd ]; then
 make -s -C "$bm/qwen35" GPU_ISA=$isa build/bm_qwen35_main.o build/kernels.o build/math.o build/tokenizer.o build/pretok.o
 q=$bm/qwen35/build
 ld -static -nostdlib -q -z noexecstack -T "$top/gpu/bm/q35blob.ld" -o "$out/q35.elf" \
@@ -129,6 +131,8 @@ if [ "$dir" = cc ]; then
 	for _s in SEND:g_fam_send BACK:g_fam_back ARM:g_fam_arm TURN:g_fam_turn; do
 		blobsyms="$blobsyms -DBLOB_FAM_${_s%%:*}=$(sym "$ops/tops.elf" ops_entry "${_s#*:}")"
 	done
+elif [ "$dir" = amd ]; then
+	blobsyms="$blobsyms -DNO_BLOB2 -DFAMILY_CHECK -DHOST_LOGITS"
 else
 blobsyms="$blobsyms -DBLOB2_FILE='$out/q35.blob'"
 qe=$out/q35.elf
@@ -171,7 +175,7 @@ elif [ -n "${GB20X_SIM:-}" ] && [ "$dir" = gb20x ]; then
 	gsp=$out/GSP.DAT
 	bmb_image -DBMB_SIM -DBMB_SIM_BLOBS ${GB20X_FAULT:+-DBMB_FAULT=$GB20X_FAULT}
 	famflags="$famflags -DBMB_SIM $(gspflags)"
-elif [ "$dir" != null ] && [ "$dir" != cc ]; then
+elif [ "$dir" != null ] && [ "$dir" != cc ] && [ "$dir" != amd ]; then
 	sh "$top/scripts/gpu/firmware.sh" fetch
 	read -r url n h <<EOF
 $(awk '$1 == "source" { print $2, $3, $4 }' "$pins")
@@ -202,7 +206,8 @@ EOF
 	fi
 	famflags="$famflags $(gspflags)"
 fi
-# BM_FAMFLAGS: test builds only (-DNULL_PCI_ASSIGN_TEST=1 or 2, gpu/bm/null/family.asm)
+# BM_FAMFLAGS: test builds only (-DNULL_PCI_ASSIGN_TEST=1 or 2, gpu/bm/null/family.asm;
+# -DANY_MODEL, gpu/bm/amd/family.asm)
 nasm -f elf64 $famflags ${BM_FAMFLAGS:-} -I"$top/gpu/bm/" -I"$bm/" "$top/gpu/bm/$dir/family.asm" -o "$out/family.o"
 
 # 3. the GPU engine, and the sampler of TIE's CPU engine (shared/math.asm:
@@ -229,7 +234,7 @@ for v in base q35; do
 	objcopy --keep-global-symbol=fe_$v "$out/fe-$v.r.o" "$out/front_$v.o"
 	rm -f $feobjs "$out/fe-$v.r.o"
 done
-case $dir in linux | cc) echo "bm: $out/engine.o ($fam: no image)"; exit 0 ;; esac
+case $dir in linux | cc | amd) echo "bm: $out/engine.o ($fam: no image)"; exit 0 ;; esac
 
 # 4. TIE's platform objects, as make baremetal-x86 builds them, and the image.
 #    main and metadata are built again with ENGINE_LATE: a server asks the

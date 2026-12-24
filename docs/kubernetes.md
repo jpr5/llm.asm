@@ -189,6 +189,24 @@ and answered a chat request. Not run: a V100 node (the container has run on a
 V100 under Docker, with the chart's user and restrictions), a managed cluster,
 more than one GPU or node, time-slicing, MIG.
 
+## AMD Radeon PRO V710
+
+The V710 container ([GPU-AMD.md](GPU-AMD.md#the-container)) on an Azure node of
+size Standard_NV24ads_V710_v5: build the image, push it to a registry of yours,
+prepare each node with `scripts/gpu/v710-host.sh` at every boot, label it, and
+install the chart with [`examples/amd-v710.yaml`](../deploy/helm/tie/examples/amd-v710.yaml):
+
+```bash
+kubectl label node NODE tie.v710=ready
+helm install tie deploy/helm/tie --namespace tie --create-namespace \
+  -f deploy/helm/tie/examples/amd-v710.yaml \
+  --set image.repository=REPOSITORY,image.tag=TAG
+```
+
+The example runs one privileged pod a node, as root: Kubernetes has no device
+plugin that hands out this kind of device.  Keep such nodes for TIE, and the
+namespace has to allow privileged pods.  Not run on a cluster yet; CI renders it.
+
 ## Pinning a release
 
 From the repository, the chart runs the moving `server-<model>` tag. Pin a

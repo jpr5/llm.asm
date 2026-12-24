@@ -95,6 +95,18 @@ func newFakeRegistry(t *testing.T) *fakeRegistry {
 	return s
 }
 
+// set and get are for what the requests change too.
+func (s *fakeRegistry) set(f func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f()
+}
+
+func (s *fakeRegistry) pulled() (n int, logins []string) {
+	s.set(func() { n, logins = s.pulls, slices.Clone(s.logins) })
+	return
+}
+
 func (s *fakeRegistry) host() string { return strings.TrimPrefix(s.URL, "http://") }
 
 // addLayer puts a layer with files into the registry, as buildx makes them.
@@ -110,7 +122,7 @@ func (s *fakeRegistry) addLayer(files ...string) map[string]any {
 	z.Write(flat.Bytes())
 	z.Close()
 	d := "sha256:" + hexSum(packed.Bytes())
-	s.blobs[d] = packed.Bytes()
+	s.set(func() { s.blobs[d] = packed.Bytes() })
 	return map[string]any{"repository": s.host() + "/o/tie", "layer": d, "diff_id": "sha256:" + hexSum(flat.Bytes()), "size": packed.Len(), "sha256": hexSum([]byte(files[1]))}
 }
 
@@ -274,7 +286,7 @@ func TestBuildWithoutDocker(t *testing.T) {
 		}
 		args = append(args, "--skip-reference")
 	}
-	s.fail = 2
+	s.set(func() { s.fail = 2 })
 	code, out := b.run(args...)
 	if code != 0 {
 		t.Fatalf("exit %d\n%s", code, out)
@@ -334,7 +346,7 @@ func TestBuildWithoutDocker(t *testing.T) {
 
 	// again, from the cache alone, and over what is there: the same bytes. A name in the
 	// output folder that leads elsewhere is replaced, not followed
-	pulls := s.pulls
+	pulls, _ := s.pulled()
 	first, _ := os.ReadFile(filepath.Join(o, "my-model-server.oci.tar"))
 	outside := write(t, b.dir, "outside", "untouched")
 	for _, n := range []string{"my-model.gguf", "BUILD-server.json", "my-model-server.oci.tar"} {
@@ -349,7 +361,7 @@ func TestBuildWithoutDocker(t *testing.T) {
 	if second, _ := os.ReadFile(filepath.Join(o, "my-model-server.oci.tar")); !bytes.Equal(first, second) {
 		t.Error("the same input gave another image")
 	}
-	if s.pulls != pulls {
+	if n, _ := s.pulled(); n != pulls {
 		t.Error("fetched again what is in the cache")
 	}
 	if x, _ := os.ReadFile(outside); string(x) != "untouched" {
@@ -479,22 +491,25 @@ func TestBuildPush(t *testing.T) {
 	}
 	os.Mkdir(filepath.Join(b.dir, ".docker"), 0o755)
 	write(t, filepath.Join(b.dir, ".docker"), "config.json", fmt.Sprintf(`{"auths":{%q:{"auth":%q}}}`, s.host(), base64.StdEncoding.EncodeToString([]byte("me:secret"))))
-	s.logins = nil
+	s.set(func() { s.logins = nil })
 	code, out := b.run(model, "--skip-reference", "--push", to)
 	if code != 0 || !strings.Contains(out, "  server image: pushed as "+to+":server-my-model-v9.8.7\n") {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
-	if strings.Contains(out, "secret") || !slices.ContainsFunc(s.logins, func(l string) bool { return strings.HasSuffix(l, " repository:me/mymodel:pull,push") }) {
-		t.Errorf("logins %q\n%s", s.logins, out)
+	_, logins := s.pulled()
+	if strings.Contains(out, "secret") || !slices.ContainsFunc(logins, func(l string) bool { return strings.HasSuffix(l, " repository:me/mymodel:pull,push") }) {
+		t.Errorf("logins %q\n%s", logins, out)
 	}
-	top, files, _ := readImage(t, func(d string) []byte {
+	top, files, _ := readImage(t, func(d string) (b []byte) {
 		if d == "" {
 			d = "server-my-model-v9.8.7"
 		}
-		if x, ok := s.blobs[d]; ok {
-			return x
-		}
-		return s.tags[d]
+		s.set(func() {
+			if b = s.blobs[d]; b == nil {
+				b = s.tags[d]
+			}
+		})
+		return
 	}, "arm64")
 	if raw, _ := os.ReadFile(model); files["model/model.asmbin"] != string(raw) || files["server"] != "server linux/arm64" {
 		t.Error("another image in the registry")
@@ -555,7 +570,7 @@ func TestBuildPartsHeldToTheirDigests(t *testing.T) {
 		}
 	})
 	refused("other bytes from the registry", "the registry gave other bytes", func(l []map[string]any) {
-		s.blobs[l[3]["layer"].(string)] = []byte("other")
+		s.set(func() { s.blobs[l[3]["layer"].(string)] = []byte("other") })
 	})
 	// what is in the cache is held to it too
 	b.parts = s.parts(t, b.dir, nil)

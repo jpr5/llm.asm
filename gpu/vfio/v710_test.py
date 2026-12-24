@@ -238,7 +238,7 @@ def main():
                 check("    its engine is the program tested here", has.get("tie-gpu") == f.read())
             lock = ["--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--memory", "2g"]
             for mode in ("fast", "exact"):
-                box = subprocess.run(["docker", "run", "-d"] + lock + (["-e", "TIE_EXACT=1"] if mode == "exact" else []) + [a.shipped],
+                box = subprocess.run(["docker", "run", "-d", "-e", "NO_API_KEY=1"] + lock + (["-e", "TIE_EXACT=1"] if mode == "exact" else []) + [a.shipped],
                                      capture_output=True, text=True, check=True).stdout.strip()
                 said = ""
                 for _ in range(60):
@@ -259,7 +259,7 @@ def main():
             os.mkdir(fifos)
             log = open(os.path.join(td, "log"), "w+b")
             p = subprocess.Popen(COSIM + ["--max-groups", str(GROUPS), "--", "docker", "run", "--rm", "--name", name, "--memory", "4g", "--read-only", "--cap-drop", "ALL",
-                                          "--security-opt", "no-new-privileges", "-p", "127.0.0.1:%d:8080" % port, "-e", "CTX_LEN=64", "-e", "ENGINE_STARTUP_TIMEOUT=20m",
+                                          "--security-opt", "no-new-privileges", "-p", "127.0.0.1:%d:8080" % port, "-e", "NO_API_KEY=1", "-e", "CTX_LEN=64", "-e", "ENGINE_STARTUP_TIMEOUT=20m",
                                           "-v", fifos + ":/card", "-w", "/card", a.image], cwd=fifos, stdout=log, stderr=log, umask=0)
             url, got = "http://127.0.0.1:%d" % port, []
             try:

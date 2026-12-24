@@ -264,6 +264,7 @@ me_range:   .asciz "error: a value out of range\n"
         .globl g_ctx, g_ld, g_chat_pos, ld_desc, ld_layer_tab, ld_mats, ld_msg
         .globl g_gm_on, g_gm_hdg, g_gm_win, g_gm_ropeff, g_gm_softcap, g_gm_thetag
         .globl g_gm_emb, g_gm_embq4, g_gm_ready, g_gm_s, g_gm_plemb, g_gm_plprj
+        .globl g_mu_on, g_gm_lmq4
         .globl g_gm_plnrm, g_gm_plwt, g_go_win, g_go_yarn, g_go_ready, g_q4_on
         .zerofill __DATA,__bss,g_ctx,CTX_SIZE,6
         .zerofill __DATA,__bss,g_ld,LD_END,6
@@ -274,6 +275,8 @@ me_range:   .asciz "error: a value out of range\n"
         .zerofill __DATA,__bss,ld_mats,(LD_MAX_MATS * 256),6
         .zerofill __DATA,__bss,ld_msg,256,6
         .zerofill __DATA,__bss,g_gm_on,8,3
+        .zerofill __DATA,__bss,g_mu_on,8,3
+        .zerofill __DATA,__bss,g_gm_lmq4,4,2
         .zerofill __DATA,__bss,g_gm_hdg,16,3
         .zerofill __DATA,__bss,g_gm_win,8,3
         .zerofill __DATA,__bss,g_gm_ropeff,8,3

@@ -350,8 +350,8 @@ type chatRequest struct {
 	LogitBias           map[string]*float64 `json:"logit_bias"`
 	ResponseFormat      json.RawMessage     `json:"response_format"`  // structured output (structured.go)
 	Think               *bool               `json:"think"`            // extension: enable Qwen3 thinking
-	ReasoningEffort     *string             `json:"reasoning_effort"` // gpt-oss: low, medium, high
-	PromptDate          *string             `json:"prompt_date"`      // extension, gpt-oss: the date its prompt carries, YYYY-MM-DD (default today)
+	ReasoningEffort     *string             `json:"reasoning_effort"` // gpt-oss: low, medium, high; Muse Glimmer: xhigh too
+	PromptDate          *string             `json:"prompt_date"`      // extension, gpt-oss and Muse Glimmer: the date its prompt carries, YYYY-MM-DD (default today)
 	Receipt             *bool               `json:"receipt"`          // extension: a replay receipt with the answer (receipt.go)
 	ChatTemplateKwargs  *struct {
 		EnableThinking *bool `json:"enable_thinking"`
@@ -588,6 +588,14 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		}
 		info.Arch = &a
 	}
+	if req.ReasoningEffort != nil && info.Arch != nil && info.Arch.Kind == tplMuse {
+		if e := *req.ReasoningEffort; e == "" || museEfforts[e] == "" {
+			return nil, badRequest("reasoning_effort", "invalid_value", "reasoning_effort must be low, medium, high or xhigh")
+		}
+		a := *info.Arch
+		a.Effort = *req.ReasoningEffort
+		info.Arch = &a
+	}
 	if req.ReasoningEffort != nil && info.Arch != nil && info.Arch.Kind == tplGptOss {
 		switch e := *req.ReasoningEffort; e {
 		case "low", "medium", "high":
@@ -599,7 +607,7 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		}
 	}
 	date := ""
-	if info.Arch != nil && info.Arch.Kind == tplGptOss {
+	if info.Arch != nil && info.Arch.hasDate() {
 		a := *info.Arch
 		if req.PromptDate != nil {
 			if _, err := time.Parse(time.DateOnly, *req.PromptDate); err != nil {
@@ -627,7 +635,7 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	}
 	if info.Arch != nil {
 		p.filter = info.Arch.NewFilter(think)
-		if info.Arch.Kind == tplQwen4 || info.Arch.Kind == tplGptOss {
+		if info.Arch.Kind == tplQwen4 || info.Arch.hasDate() {
 			p.effort = info.Arch.effort()
 		}
 	}

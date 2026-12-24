@@ -34,6 +34,8 @@ package main
 //  18 Qwen4       <|im_start|> <|im_end|> <think> </think> (a system turn with the
 //                 reasoning effort, off unless asked; with it off a reply opens with
 //                 <think></think>)
+//  19 Muse Glimmer <|begin_of_text|> <|start|> <|message|> <|eot|> <|eom|> (messages to a
+//                 recipient; a reply ends at <|eot|> or <|end_of_text|>)
 //
 // Special tokens go as token ids, every other piece of the template (role
 // names, newlines, the Llama 3.1 system header text) as its own TEXT segment,
@@ -62,7 +64,11 @@ package main
 // <|start|>role<|message|>content<|end|> for user messages and an
 // assistant's answer as <|start|>assistant<|channel|>final<|message|>...<|end|>
 // without its reasoning (no tools; other roles are left out, as the
-// template leaves later system messages out).
+// template leaves later system messages out); Muse Glimmer writes one system
+// message (the date, a first system message as its instructions, the
+// reasoning strength, the recipients), then <|start|>role<|message|>
+// content<|eot|>, an assistant's to its recipient "user", without its
+// reasoning, and breaks "<|" in every content (museEsc; no tools).
 //
 // Mistral's vocabulary is SentencePiece. llama.cpp tokenizes the rendered
 // template with the special tokens split off and a space in front of every
@@ -100,6 +106,7 @@ const (
 	tplChatMLTh  = 16 // ChatML, an empty system turn, <think></think> opening a reply (Granite 4.2)
 	tplChatMLBos = 17 // 16 after the BOS <s> (Nemotron 3)
 	tplQwen4     = 18 // Qwen4: "Reasoning effort is set to E." first, <think> after the assistant header
+	tplMuse      = 19 // Muse Glimmer: messages to "self", "commentary" and "user"
 )
 
 const (
@@ -113,7 +120,7 @@ const (
 // archIDs: how many special-token ids READY carries for each kind.
 var archIDs = map[uint32]int{tplLlama31: 4, tplLlama30: 4, tplR1: 4, tplR1Think: 5, tplQwen25: 2, tplChatML: 2,
 	tplMistral: 4, tplSmolLM: 2, tplGranite: 3, tplPhi4: 4, tplGemma4: 5, tplGemma4N: 3, tplGptOss: 4,
-	tplGranite4: 3, tplGranite41: 3, tplChatMLTh: 4, tplChatMLBos: 5, tplQwen4: 4}
+	tplGranite4: 3, tplGranite41: 3, tplChatMLTh: 4, tplChatMLBos: 5, tplQwen4: 4, tplMuse: 5}
 
 // archZero: the one id of a kind that may be 0, a token's id and not the
 // padding (Granite's <|end_of_text|>).
@@ -126,9 +133,10 @@ type ArchTemplate struct {
 	IDs  [6]uint32
 	// Effort: gpt-oss's reasoning effort in its system message (low, medium,
 	// high; "" is medium, the template's default); Qwen4's (xhigh, high, low,
-	// off; "" is off)
+	// off; "" is off); Muse Glimmer's (low, medium, high, xhigh; "" is xhigh)
 	Effort string
-	// Date: the date in gpt-oss's system message (YYYY-MM-DD); empty: today's.
+	// Date: the date in gpt-oss's and Muse Glimmer's system message (YYYY-MM-DD);
+	// empty: today's.
 	Date string
 }
 
@@ -172,6 +180,8 @@ func (t *ArchTemplate) EndTexts() []string {
 		return []string{"<turn|>", "<eos>"}
 	case tplGptOss:
 		return []string{"<|return|>", "<|call|>"}
+	case tplMuse:
+		return []string{"<|eot|>", "<|end_of_text|>"}
 	}
 	return []string{"<|im_end|>", "<|endoftext|>"}
 }
@@ -507,6 +517,33 @@ func (t *ArchTemplate) render(b *segBuilder, msgs []Message, openLast bool) {
 				b.tok(end)
 			}
 		}
+	case tplMuse:
+		bos, start, msg, eot := id[0], id[1], id[2], id[3]
+		instr := ""
+		if len(msgs) > 0 && (msgs[0].Role == "system" || msgs[0].Role == "developer") {
+			instr, msgs = msgs[0].Content, msgs[1:]
+		}
+		b.tok(bos, start)
+		b.text("system")
+		b.tok(msg)
+		b.text(museSystem(t.date(), t.Effort, instr))
+		b.tok(eot)
+		for i, m := range msgs {
+			b.tok(start)
+			c := m.Content
+			if m.Role == "assistant" {
+				b.text("assistant to=user")
+				c = stripThink(c)
+			} else {
+				b.text(m.Role)
+			}
+			b.tok(msg)
+			b.text(museEsc.Replace(c))
+			if openLast && i == len(msgs)-1 {
+				break
+			}
+			b.tok(eot)
+		}
 	default: // ChatML
 		ims, ime := id[0], id[1]
 		if (t.Kind == tplQwen25 || t.Kind == tplSmolLM) && (len(msgs) == 0 || msgs[0].Role != "system") {
@@ -562,6 +599,8 @@ func (t *ArchTemplate) closeUser(b *segBuilder) {
 		b.text("\n")
 	case tplGptOss:
 		b.tok(t.IDs[2])
+	case tplMuse:
+		b.tok(t.IDs[3])
 	}
 }
 
@@ -611,6 +650,9 @@ func (t *ArchTemplate) generationPrompt(b *segBuilder) {
 	case tplGptOss:
 		b.tok(t.IDs[0])
 		b.text("assistant")
+	case tplMuse:
+		b.tok(t.IDs[1])
+		b.text("assistant")
 	default:
 		b.tok(t.IDs[0])
 		b.text("assistant\n")
@@ -626,12 +668,17 @@ func (t *ArchTemplate) Prompt(msgs []Message) []Segment {
 }
 
 // OpenPrompt renders the messages with the last (user) message left open,
-// and the segments that close it and start the reply.
+// and the segments that close it and start the reply (Muse Glimmer: the
+// message to the user, whose text comes next).
 func (t *ArchTemplate) OpenPrompt(msgs []Message) (prefix, reply []Segment) {
 	var b, r segBuilder
 	t.render(&b, msgs, true)
 	t.closeUser(&r)
 	t.generationPrompt(&r)
+	if t.Kind == tplMuse {
+		r.text(" to=user")
+		r.tok(t.IDs[2])
+	}
 	return b.done(), r.done()
 }
 
@@ -643,8 +690,17 @@ func (t *ArchTemplate) effort() string {
 		}
 		return t.Effort
 	}
+	if t.Kind == tplMuse {
+		if t.Effort == "" {
+			return "xhigh"
+		}
+		return t.Effort
+	}
 	return t.qwen4Effort()
 }
+
+// hasDate: the prompt carries the date
+func (t *ArchTemplate) hasDate() bool { return t.Kind == tplGptOss || t.Kind == tplMuse }
 
 // qwen4Effort: the reasoning effort Qwen4's system turn names
 func (t *ArchTemplate) qwen4Effort() string {
@@ -680,6 +736,52 @@ func harmonySystem(date, effort string) string {
 		"\n\n# Valid channels: analysis, commentary, final. Channel must be included for every message."
 }
 
+// museEsc breaks what Muse Glimmer's special tokens and media placeholders look
+// like in a caller's text, as the file's template does (its macro esc). A
+// special token's text in a message is never that token anyway: contents go
+// as text.
+var museEsc = strings.NewReplacer("<|", "< |", "<image>", "< image>", "<video>", "< video>")
+
+// museStrength: the words the template puts for "Reasoning effort" in the instructions
+var museStrength = strings.NewReplacer("Reasoning effort", "Reasoning strength", "Reasoning Effort", "Reasoning Strength",
+	"reasoning effort", "reasoning strength", "REASONING EFFORT", "REASONING STRENGTH")
+
+// museEfforts: reasoning_effort as the number the system message names
+var museEfforts = map[string]string{"low": "8", "medium": "32", "high": "256", "xhigh": "512", "": "512"}
+
+// museSystem: Muse Glimmer's system message as its template writes it with no
+// tools: model identity, knowledge cutoff, the date, the instructions, the
+// reasoning strength (unless the instructions name one), the recipients.
+func museSystem(date, effort, instr string) string {
+	s := "You are an open source large language model trained by Meta Superintelligence Labs\n\n" +
+		"Knowledge cutoff: 2026-02-28.\n\nCurrent date: " + date + "."
+	instr = museStrength.Replace(museEsc.Replace(instr))
+	if instr != "" {
+		s += "\n\n" + instr
+	}
+	if !strings.Contains(asciiLower(instr), "reasoning strength:") {
+		s += "\n\nReasoning strength: " + museEfforts[effort] + "."
+	}
+	return s + "\n\nUse the appropriate recipient for each message:\n\n" +
+		"- \"self\": private reasoning and tool planning.\n" +
+		"- \"commentary\": user-visible intermediate updates while the assistant will continue working, " +
+		"including messages sent to the user before or between tool calls.\n" +
+		"- \"user\": messages that end the assistant turn, such as a completed response or clarification question " +
+		"that waits for the user's reply; do not use for pre-tool updates or partial responses.\n\n" +
+		"# Valid recipients: \"self\", \"commentary\", \"user\"."
+}
+
+// asciiLower: s with A-Z in lower case, every other byte as it is
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + 32
+		}
+	}
+	return string(b)
+}
+
 // date: the date the prompt carries
 func (t *ArchTemplate) date() string {
 	if t.Date != "" {
@@ -704,8 +806,11 @@ type replyFilter interface {
 }
 
 // NewFilter: the reply filter of the template, or nil (the text as it is).
-// gpt-oss: harmonyFilter.
+// gpt-oss: harmonyFilter; Muse Glimmer: museFilter.
 func (t *ArchTemplate) NewFilter(think bool) replyFilter {
+	if t.Kind == tplMuse {
+		return &museFilter{start: t.IDs[1], msg: t.IDs[2], eot: t.IDs[3], eom: t.IDs[4], think: think}
+	}
 	if t.Kind != tplGptOss {
 		return nil
 	}
@@ -762,6 +867,55 @@ func (f *harmonyFilter) cut(id uint32, b []byte) []byte {
 		}
 		return nil
 	case 2:
+		return b
+	}
+	return nil
+}
+
+// museFilter: a Muse Glimmer reply is messages, " to=NAME<|message|>TEXT<|eom|>
+// <|start|>assistant to=NAME<|message|>TEXT<|eot|>; the client gets the text of
+// all but those to "self", its reasoning, a blank line between two of them,
+// and with thinking on the reasoning too, framed as harmonyFilter does.
+// Control tokens and headers are never written. The engine's CLI does the
+// same (main go_emit).
+type museFilter struct {
+	start, msg, eot, eom uint32
+	think                bool
+	header               []byte // the message's header so far
+	state                int    // 0 in a header, 2 writing, 3 not writing
+	self, shown          bool   // the message goes to "self"; one to the user has begun
+}
+
+func (f *museFilter) cut(id uint32, b []byte) []byte {
+	switch id {
+	case f.msg:
+		if f.state != 0 {
+			return nil
+		}
+		f.state, f.self = 2, strings.HasSuffix(string(f.header), "to=self")
+		switch {
+		case f.self && f.think:
+			return []byte("<think>\n")
+		case f.self:
+			f.state = 3
+		case f.shown:
+			return []byte("\n\n")
+		default:
+			f.shown = true
+		}
+		return nil
+	case f.start, f.eot, f.eom:
+		var out []byte
+		if f.state == 2 && f.self {
+			out = []byte("\n</think>\n\n")
+		}
+		f.state, f.header = 0, f.header[:0]
+		return out
+	}
+	if f.state == 0 {
+		f.header = append(f.header, b...)
+	}
+	if f.state == 2 {
 		return b
 	}
 	return nil

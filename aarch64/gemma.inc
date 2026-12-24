@@ -11,9 +11,12 @@
 // Layer table (LT_*): slots 0 attn_norm, 1 ffn_norm, 2 q | k | v, 3 attn_output,
 // 4 ffn_gate | ffn_up, 5 ffn_down, 6 attn_q_norm, 7 attn_k_norm,
 // 9 post_attention_norm, 10 post_ffw_norm, 11 layer_output_scale; LT_GM_FL.
+// g_mu_on: Muse Glimmer, the same layers with what shared/gemma.inc names (a
+// gate on the attention output, SiLU, no RoPE in global layers, an LM head).
 // ============================================================================
         .global g_gm_on, g_gm_hdg, g_gm_kvg, g_gm_win, g_gm_softcap
         .global g_gm_thetag, g_gm_ropeff, g_gm_emb, g_gm_embq4, g_gm_ready
+        .global g_mu_on, g_gm_lmq4
         .global g_gm_s, g_gm_plemb, g_gm_plprj, g_gm_plnrm, g_gm_plwt
         .equ    GM_MAX_KX, 16                   // experts per token at most (gguf.s GM_MAX_K)
 
@@ -282,6 +285,68 @@ gm_vmul:
 2:
         ret
         .size gm_vmul, . - gm_vmul
+
+// gm_qkvrow -> x12 = floats of a q | k | v row (the global layers' q rows, twice the
+// larger KV rows, Muse Glimmer's gate rows), x10 = the q rows. Clobbers x9, x11.
+        .type gm_qkvrow, %function
+gm_qkvrow:
+        stp     x29, x30, [sp, #-16]!
+        mov     x29, sp
+        bl      gm_kvrows
+        lsl     x12, x9, #1
+        ldr     x9, [x19, #CTX_N_HEADS]
+        ADDR    x10, g_gm_hdg
+        ldr     x10, [x10]
+        mul     x10, x9, x10
+        add     x12, x12, x10
+        ADDR    x9, g_mu_on
+        ldr     x9, [x9]
+        cbz     x9, 1f
+        add     x12, x12, x10
+1:
+        ldp     x29, x30, [sp], #16
+        ret
+        .size gm_qkvrow, . - gm_qkvrow
+
+// gm_emb_in(x0 x): an embedding row as the first layer reads it: times sqrt(dim), or
+// (Muse Glimmer) its RMSNorm without a weight. x19 = g_ctx.
+        .type gm_emb_in, %function
+gm_emb_in:
+        ldr     x1, [x19, #CTX_DIM]
+        ADDR    x9, g_mu_on
+        ldr     x9, [x9]
+        cbnz    x9, 1f
+        ADDR    x9, g_gm_emb
+        ldr     w2, [x9]
+        b       gm_scale
+1:
+        mov     x3, x1
+        mov     x1, x0
+        ADDR    x9, gm_onesd
+        ldr     x2, [x9]
+        ldr     s0, [x19, #CTX_RMS_EPS]
+        b       rmsnorm_avx2
+        .size gm_emb_in, . - gm_emb_in
+
+// gm_gate(x0 attention row, x1 the row's q): Muse Glimmer's gate, a *= sigmoid(g), g the
+// row's gate rows after its q, k and v. The layer's shape in g_ctx (x19).
+        .type gm_gate, %function
+gm_gate:
+        ldr     x2, [x19, #CTX_Q_DIM]
+        ldr     x9, [x19, #CTX_KV_DIM]
+        add     x9, x2, x9, lsl #1
+        add     x1, x1, x9, lsl #2
+        b       sigmoid_mul_avx2
+        .size gm_gate, . - gm_gate
+
+// gm_act_mul(x0 gate, x1 up, x2 n): gate[i] = gelu(gate[i]) * up[i], or silu's
+        .type gm_act_mul, %function
+gm_act_mul:
+        ADDR    x9, g_mu_on
+        ldr     x9, [x9]
+        cbz     x9, gm_gelu_mul
+        b       silu_mul_avx2
+        .size gm_act_mul, . - gm_act_mul
 
 // gm_kvrows -> x9 = the larger of a sliding and a global layer's KV rows
 // (g_ctx's header shape: x19 = g_ctx). Clobbers x9-x11.
@@ -830,11 +895,23 @@ gm_setup:
         ADDR    x19, g_ctx
         ADDR    x20, g_gm_hdg
         ldr     x20, [x20]
-        bl      gm_kvrows
-        mov     x11, x9                         // KV rows (the larger kind)
+        // the after-norms' eps; Muse Glimmer's scale of the attention scores
+        ldr     s0, [x19, #CTX_RMS_EPS]
+        fmov    s1, #1.0
+        ADDR    x9, g_mu_on
+        ldr     x9, [x9]
+        cbz     x9, 1f
+        ldr     x9, [x19, #CTX_HEAD_DIM]
+        scvtf   s0, x9
+        fsqrt   s0, s0
+        fdiv    s1, s1, s0
+        ADDR    x9, f_mu_epsp
+        ldr     s0, [x9]
+1:
+        ADDR    x9, gm_epsp
+        stp     s0, s1, [x9]                    // gm_epsp, gm_attsc
+        bl      gm_qkvrow                       // x12 floats of a row, x10 q rows
         ldr     x9, [x19, #CTX_N_HEADS]
-        mul     x10, x9, x20                    // q rows
-        add     x12, x10, x11, lsl #1
         lsl     x12, x12, #2
         add     x12, x12, #4095
         and     x12, x12, #~4095                // q | k | v
@@ -900,13 +977,9 @@ gm_setup:
         b.ne    1b
 2:
         // gemma_chunk's rows: x, xb, q | k | v, attention, gate | up, cos | sin
-        bl      gm_kvrows
-        mov     x11, x9
+        bl      gm_qkvrow                       // x12 floats of a row, x10 q rows
+        lsl     x13, x12, #2 + GM_CB_SHIFT      // q | k | v
         ldr     x12, [x19, #CTX_HEAD_DIM]
-        ldr     x9, [x19, #CTX_N_HEADS]
-        mul     x10, x9, x20                    // q rows
-        add     x13, x10, x11, lsl #1
-        lsl     x13, x13, #2 + GM_CB_SHIFT      // q | k | v
         lsl     x14, x10, #2 + GM_CB_SHIFT      // attention
         ldr     x15, [x19, #CTX_DIM]
         lsl     x15, x15, #2 + GM_CB_SHIFT      // x, xb
@@ -980,7 +1053,11 @@ gm_setup2:
         lsl     x22, x20, #GM_CB_SHIFT          // the gate per chunk row
         add     x0, x22, x21, lsl #1
         add     x0, x0, x20
-        mov     x23, #0
+        ADDR    x9, g_mu_on                     // Muse Glimmer: dim ones
+        ldr     x10, [x9]
+        ldr     x23, [x19, #CTX_DIM]
+        cmp     x10, #0
+        csel    x23, x23, xzr, ne
         ADDR    x9, g_gm_ne
         ldr     x10, [x9]
         cbz     x10, 1f
@@ -1068,6 +1145,9 @@ gm_setup2:
         add     x12, x12, #1
         cmp     x12, x11
         b.lo    5b
+        ADDR    x10, g_gm_ne
+        ldr     x10, [x10]
+        cbz     x10, 7f
         add     x0, x0, x11, lsl #2
         str     x0, [x9, #8]                    // gm_xr
         add     x0, x0, x11, lsl #2
@@ -1238,10 +1318,7 @@ gemma_forward:
         ldr     x1, [x19, #CTX_BUF_X]
         bl      gm_emb
         ldr     x0, [x19, #CTX_BUF_X]
-        ldr     x1, [x19, #CTX_DIM]
-        ADDR    x9, g_gm_emb
-        ldr     w2, [x9]
-        bl      gm_scale
+        bl      gm_emb_in
         ADDR    x9, g_gm_ple                    // E2B / E4B: the layers' per-layer inputs
         ldr     x9, [x9]
         cbz     x9, 1f
@@ -1360,6 +1437,12 @@ gemma_forward:
         ldr     x1, [sp, #GF_POS]               // attention
         ldr     x2, [sp, #GF_L]
         bl      gm_row
+        ldr     x9, [x27, #LT_GM_FL]
+        tbz     x9, #4, 1f                      // GMF_GATE
+        ldr     x0, [x19, #CTX_BUF_ATT_OUT]
+        ldr     x1, [x19, #CTX_BUF_Q]
+        bl      gm_gate
+1:
         // x += rmsnorm(W_o a, post_attention_norm)
         SET_WT  LT_WT_OUT                       // Q8_0 or Q4_K rows
         ldr     x0, [x27, #LT_SLOT + 3*8]
@@ -1372,7 +1455,8 @@ gemma_forward:
         mov     x1, x0
         ldr     x2, [x27, #LT_SLOT + 9*8]
         ldr     x3, [x19, #CTX_DIM]
-        ldr     s0, [x19, #CTX_RMS_EPS]
+        ADDR    x9, gm_epsp
+        ldr     s0, [x9]
         bl      rmsnorm_avx2
         ldr     x0, [x19, #CTX_BUF_X]
         ldr     x1, [x19, #CTX_BUF_XB]
@@ -1396,7 +1480,7 @@ gemma_forward:
         ldr     x0, [x19, #CTX_BUF_GATE]
         ldr     x2, [x27, #LT_GM_HID]
         add     x1, x0, x2, lsl #2
-        bl      gm_gelu_mul
+        bl      gm_act_mul
         SET_WT  LT_WT_DOWN                       // Q8_0 or Q4_K rows
         ldr     x0, [x27, #LT_SLOT + 5*8]
         ldr     x1, [x19, #CTX_BUF_GATE]
@@ -1432,7 +1516,8 @@ gemma_forward:
         mov     x1, x0
         ldr     x2, [x27, #LT_SLOT + 10*8]
         ldr     x3, [x19, #CTX_DIM]
-        ldr     s0, [x19, #CTX_RMS_EPS]
+        ADDR    x9, gm_epsp
+        ldr     s0, [x9]
         bl      rmsnorm_avx2
         ldr     x0, [x19, #CTX_BUF_X]
         ldr     x1, [x19, #CTX_BUF_XB]
@@ -1452,11 +1537,15 @@ gemma_forward:
         bl      gm_ple_layer
 1:
         // x *= layer_output_scale
+        ADDR    x9, g_mu_on
+        ldr     x9, [x9]
+        cbnz    x9, 1f
         ldr     x9, [x27, #LT_SLOT + 11*8]
         ldr     w2, [x9]
         ldr     x0, [x19, #CTX_BUF_X]
         ldr     x1, [x19, #CTX_DIM]
         bl      gm_scale
+1:
         ldr     x9, [sp, #GF_L]
         add     x9, x9, #1
         str     x9, [sp, #GF_L]
@@ -1476,15 +1565,20 @@ gemma_forward:
         ldr     x9, [sp, #GF_CL]                // POINT: the final norm's vector
         cmp     x9, #2
         b.eq    .Lgf_done
-        ADDR    x9, g_gm_embq4                  // the LM head: Q8_0 or Q4_K rows
+        ADDR    x9, g_gm_lmq4                   // the LM head: Q8_0 or Q4_K rows
         ldr     w0, [x9]
         bl      lm_set_wq4
-        ldr     x0, [x19, #CTX_EMB_PTR]
+        ldr     x0, [x19, #CTX_LM_PTR]          // Muse Glimmer's, else the embedding
+        ldr     x9, [x19, #CTX_EMB_PTR]
+        cmp     x0, #0
+        csel    x0, x0, x9, ne
         ldr     x1, [x19, #CTX_BUF_X]
         ldr     x2, [x19, #CTX_BUF_LOGITS]
         ldr     x3, [x19, #CTX_VOCAB_SIZE]
         ldr     x4, [x19, #CTX_DIM]
         bl      tp_matmul_q8_0
+        ldr     x0, [x19, #CTX_BUF_LOGITS]
+        bl      arch_logits                     // Muse Glimmer: times logit_scale
         ADDR    x9, g_gm_softcap
         ldr     w9, [x9]
         cbz     w9, .Lgf_done
@@ -1572,6 +1666,9 @@ gm_prep:
         ldr     x22, [sp, #GF_KV]
         ldr     x23, [x27, #LT_SLOT + 7*8]
         GM_HEADS
+        ADDR    x9, g_mu_on
+        ldr     x9, [x9]
+        cbnz    x9, .Lgpr_mu
         ldr     x21, [sp, #GP_V]
         ldr     x22, [sp, #GF_KV]
         ADDR    x23, gm_ones
@@ -1591,6 +1688,7 @@ gm_prep:
         bl      rope_apply_avx2
 
         // K, V at cache[l, kv_h, pos]: layer place l * max_seq * gm_kvlr rows
+.Lgpr_kv:
         ldr     x9, [sp, #GF_L]
         ldr     x10, [x19, #CTX_MAX_SEQ]
         mul     x9, x9, x10
@@ -1643,6 +1741,22 @@ gm_prep:
 .Lgpr_kvh:
         KV_STORE_H
         b       .Lgpr_kv_done
+.Lgpr_mu:                                       // Muse Glimmer: RoPE on pairs in a sliding-window
+        ldr     x9, [x27, #LT_GM_FL]            // layer, else none
+        tbz     x9, #0, .Lgpr_kv
+        ldr     x21, [sp, #GP_Q]                // q's heads, then k's after them
+        ldr     x22, [x19, #CTX_N_HEADS]
+        ldr     x9, [sp, #GF_KV]
+        add     x22, x22, x9
+9:
+        mov     x0, x21
+        ldp     x1, x2, [sp, #GP_COS]
+        ldr     x3, [sp, #GF_HD]
+        add     x21, x21, x3, lsl #2
+        bl      rope_pairs
+        subs    x22, x22, #1
+        b.ne    9b
+        b       .Lgpr_kv
 .Lgpr_q:
         ldr     x21, [sp, #GP_Q]
         ldr     x22, [x19, #CTX_N_HEADS]
@@ -1724,7 +1838,8 @@ gm_attn:
         ldr     x10, [x19, #CTX_N_KV_HEADS]
         udiv    x9, x9, x10
         lsl     x2, x9, #32
-        mov     w9, #0x3F800000                 // 1.0f
+        ADDR    x9, gm_attsc                    // 1.0f, or Muse Glimmer's 1 / sqrtf(head_dim)
+        ldr     w9, [x9]
         orr     x2, x2, x9
         mov     x1, x20
         ldr     x3, [x19, #CTX_N_HEADS]
@@ -1815,16 +1930,12 @@ gemma_chunk:
         mul     x10, x10, x9                    // q rows of the global layers
         lsl     x11, x10, #2
         str     x11, [sp, #GC_ATT]
-        mov     x13, x9
-        mov     x14, x10
-        bl      gm_kvrows                       // KV rows (the larger kind)
-        mov     x11, x9
-        mov     x9, x13
-        mov     x10, x14
+        bl      gm_qkvrow
+        lsl     x12, x12, #2
+        str     x12, [sp, #GC_QKV]
+        ADDR    x9, g_gm_hdg
+        ldr     x9, [x9]
         ldr     x12, [x19, #CTX_HEAD_DIM]
-        add     x10, x10, x11, lsl #1
-        lsl     x10, x10, #2
-        str     x10, [sp, #GC_QKV]
         add     x9, x9, x12
         lsl     x9, x9, #2
         str     x9, [sp, #GC_ROPE]
@@ -1842,10 +1953,7 @@ gemma_chunk:
         mov     x1, x22
         bl      gm_emb
         mov     x0, x22
-        ldr     x1, [x19, #CTX_DIM]
-        ADDR    x9, g_gm_emb
-        ldr     w2, [x9]
-        bl      gm_scale
+        bl      gm_emb_in
         ldr     x9, [sp, #GC_ROPE]
         ADDR    x10, gmc_rope
         ldr     x10, [x10]
@@ -2408,7 +2516,7 @@ gm_xchunk:
 // gm_phase(x0 row b): one row's work between gemma_chunk's matmuls, as
 // gemma_forward does it for one token (x86 gm_phase; gmp_op, gmp_w1, gmp_w2):
 //   GMP_NQ  xb = rmsnorm(x, w1), quantized
-//   GMP_AO  the attention row quantized
+//   GMP_AO  the attention row (Muse Glimmer: times its gate) quantized
 //   GMP_PN  xb = rmsnorm(xb, w1); x += xb; xb = rmsnorm(x, w2), quantized
 //   GMP_GE  gate = gelu(gate) * up, quantized
 //   GMP_PS  xb = rmsnorm(xb, w1); x += xb; x *= *w2
@@ -2454,7 +2562,8 @@ gm_phase:
         mov     x0, x22                         // GMP_PN, GMP_PS, GMP_PA, GMP_PL
         mov     x1, x22
         ldr     x3, [x19, #CTX_DIM]
-        ldr     s0, [x19, #CTX_RMS_EPS]
+        ADDR    x9, gm_epsp
+        ldr     s0, [x9]
         bl      rmsnorm_avx2
         mov     x0, x21
         mov     x1, x22
@@ -2500,6 +2609,9 @@ gm_phase:
         bl      gm_prep
         b       .Lgp_ret
 .Lgp_ps:
+        ADDR    x9, g_mu_on
+        ldr     x9, [x9]
+        cbnz    x9, .Lgp_ret
         ldr     w2, [x2]
         mov     x0, x21
         ldr     x1, [x19, #CTX_DIM]
@@ -2514,6 +2626,18 @@ gm_phase:
         ADDR    x10, gmc_att
         ldr     x10, [x10]
         add     x0, x10, x9, lsl #2
+        ADDR    x9, g_mu_on
+        ldr     x9, [x9]
+        cbz     x9, 3f
+        mov     x21, x0                         // Muse Glimmer: times its gate first
+        ADDR    x9, gmp_ent
+        ldr     x9, [x9, #32]                   // (GMP_RP's row bytes)
+        ADDR    x10, gmc_qkv
+        ldr     x10, [x10]
+        madd    x1, x9, x20, x10
+        bl      gm_gate
+        mov     x0, x21
+3:
         ldr     x1, [x19, #CTX_Q_DIM]
         b       .Lgp_quant
 .Lgp_ge:
@@ -2527,7 +2651,7 @@ gm_phase:
         mov     x0, x21
         add     x1, x21, x9, lsl #2
         mov     x2, x9
-        bl      gm_gelu_mul
+        bl      gm_act_mul
         mov     x0, x21
         ADDR    x9, gmp_hid
         ldr     x1, [x9]
@@ -2669,12 +2793,14 @@ gm_ones:  .rept 512
         .endr
 gm_kc:  .float  1.5957691216057308              // k1 = 2 sqrt(2 / pi)
         .float  0.07135481627159595             // k2 = 0.044715 k1
+f_mu_epsp: .float 1.0e-8                         // Muse Glimmer's after-norms (llama.cpp's constant)
 gm_e_mem: .ascii "error: not enough memory for the Gemma 4 global layers' buffers\n"
 gm_e_mem_end:
 
         .bss
         .balign 8
 g_gm_on:      .skip 8                           // 1: a gemma4 model (gguf.s; model_init clears it)
+g_mu_on:      .skip 8                           // 1: a muse-glimmer model (g_gm_on is 1 too)
 g_gm_hdg:     .skip 8                           // the global layers' head width and KV heads
 g_gm_kvg:     .skip 8                           // (g_gm_kvg follows g_gm_hdg: gemma_forward)
 g_gm_win:     .skip 8                           // attention.sliding_window
@@ -2683,6 +2809,9 @@ g_gm_softcap: .skip 4                           // final_logit_softcapping (f32 
 g_gm_thetag:  .skip 4                           // rope.freq_base (f32 bits)
 g_gm_emb:     .skip 4                           // sqrt(dim) (f32 bits)
 g_gm_embq4:   .skip 4                           // the embedding's rows: 0 Q8_0, 2 Q4_K (gguf.s)
+g_gm_lmq4:    .skip 4                           // the LM head's rows, as g_gm_embq4 (tied: the same)
+gm_epsp:      .skip 4                           // gm_setup: the after-norms' eps, the attention scores'
+gm_attsc:     .skip 4                           // scale (in this order)
 g_gm_ready:   .skip 4                           // gm_setup done for this model
 gm_save:      .skip 96
 gm_sz:        .skip 32

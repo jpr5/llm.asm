@@ -467,7 +467,9 @@ build_generate:
     mov     [rcx + CF_KIND], eax
     mov     qword [rcx + CF_STATE], 0
     xor     edx, edx
-    cmp     eax, 13                     ; (gpt-oss: its prompt has the date)
+    cmp     eax, 13                     ; (gpt-oss, Muse Glimmer: their prompt has the date)
+    cmove   edx, [rel g_day]
+    cmp     eax, 19
     cmove   edx, [rel g_day]
     mov     [rbx + GR_DAY], edx
     mov     rax, [rbx + GR_FLAGS]

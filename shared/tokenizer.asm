@@ -753,7 +753,7 @@ tok_tpl_chat:
     mov     rdi, rbx
     mov     rsi, r12
     lea     rdx, [r13 + r15*4]
-    call    tok_encode_bpe
+    call    tok_user_text
     test    rax, rax
     js      .chat_ret
     add     r15, rax
@@ -848,6 +848,101 @@ tok_tpl_chat:
 .spm_ret:
     add     rsp, 64
     jmp     .chat_ret
+
+; tok_user_text(rdi text, rsi length, rdx out, rcx room) -> rax n: a user's text for the
+; template: tok_encode_bpe, but Muse Glimmer's (19) writes a space into each
+; "<|", "<image>" and "<video>" of a caller's text, after the "<" (server/archtmpl.go
+; museEsc). The word split ends at that "<", so the text goes in pieces: up to it,
+; then from it on with a space in its place, put back after.
+tok_user_text:
+%if ARCH_GG
+    cmp     qword [rel g_tok_tpl], 19
+    jne     tok_encode_bpe
+    push    rbx
+    push    rbp
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 8
+    mov     rbx, rdi                    ; the piece
+    lea     r12, [rdi + rsi]            ; the end
+    mov     r13, rdx                    ; out
+    mov     r14, rcx                    ; room
+    xor     r15d, r15d                  ; n
+    mov     qword [rsp], 0              ; 1: the piece begins with a "<" to put back
+    mov     rbp, rdi                    ; where the next one is looked for
+.scan:
+    lea     rax, [rbp + 2]
+    cmp     rax, r12
+    ja      .last
+    cmp     word [rbp], '<|'
+    je      .cut
+    lea     rax, [rbp + 7]
+    cmp     rax, r12
+    ja      .next
+    cmp     word [rbp + 5], 'e>'
+    jne     .video
+    cmp     dword [rbp], '<ima'
+    jne     .next
+    cmp     byte [rbp + 4], 'g'
+    je      .cut
+    jmp     .next
+.video:
+    cmp     word [rbp + 5], 'o>'
+    jne     .next
+    cmp     dword [rbp], '<vid'
+    jne     .next
+    cmp     byte [rbp + 4], 'e'
+    je      .cut
+.next:
+    inc     rbp
+    jmp     .scan
+.cut:
+    lea     rsi, [rbp + 1]
+    call    .piece
+    js      .ret
+    mov     rbx, rbp
+    mov     byte [rbx], ' '
+    mov     qword [rsp], 1
+    inc     rbp
+    jmp     .scan
+.last:
+    mov     rsi, r12
+    call    .piece
+    js      .ret
+    mov     rax, r15
+.ret:
+    add     rsp, 8
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbp
+    pop     rbx
+    ret
+.piece:                                 ; rbx .. rsi; flags: tok_encode_bpe's rax. Frame 8 deeper
+    sub     rsi, rbx
+    mov     rdi, rbx
+    lea     rdx, [r13 + r15*4]
+    mov     rcx, r14
+    sub     rcx, r15
+    sub     rsp, 8
+    call    tok_encode_bpe
+    add     rsp, 8
+    cmp     qword [rsp + 8], 0
+    je      .kept
+    mov     byte [rbx], '<'
+.kept:
+    test    rax, rax
+    js      .long
+    add     r15, rax
+    test    rax, rax
+.long:
+    ret
+%else
+    jmp     tok_encode_bpe
+%endif
 
 tok_tpl_close:
     mov     rdx, rsi

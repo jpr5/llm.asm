@@ -9,7 +9,7 @@
 ; fit; -1: the template refuses the messages, CR_WHY says why
 ; chat_reply(rdi = CF_*, rsi = bytes, rdx = n, ecx = token id, r8 = READY's ids)
 ; -> rsi, rdx: a token of the reply as the client gets it (server/archtmpl.go
-; harmonyFilter, TrimsReplySpace)
+; harmonyFilter, museFilter, TrimsReplySpace)
 ; chat_name(rdi = kind) -> rax = its family's name, 0: no such kind
 ; ============================================================================
 %define CR_KIND         0               ; READY's kind (0: Qwen3's layout)
@@ -33,7 +33,8 @@
 %define CF_THINK        4               ; u32 thinking is on
 %define CF_STATE        8               ; u8 gpt-oss: 0 outside a message, 1 after <|channel|>, 2 writing, 3 not
 %define CF_CHAN         9               ; u8 the channel: 2 no name yet, 1 final, 0 another
-%define CF_BEGUN        10              ; u8 Mistral: the reply has begun
+%define CF_BEGUN        10              ; u8 Mistral: the reply has begun; Muse Glimmer: a message to the user has
+%define CF_HDR          11              ; u8 Muse Glimmer: how much of "to=self" the header ends with
 %define CF_SIZE         16
 
 %define CM_ROLE         0
@@ -124,7 +125,7 @@ CT_OPS ID, LIT, SEP, CUT, ROLE, BODY, DATE, EACH, NEXT, TAKE, AGAIN, WHEN, END, 
 %rotate 1
 %endrep
 %endmacro
-CT_BODIES RAW, TRIM, AFTER, AFTERTRIM, VISIBLE, REASON, THOUGHTS
+CT_BODIES RAW, TRIM, AFTER, AFTERTRIM, VISIBLE, REASON, THOUGHTS, ESC, ESCVIS, INSTR
 %macro CT_BODY 1
     CT_OP   BODY, CTB_%1
 %endmacro
@@ -152,7 +153,7 @@ CT_BODIES RAW, TRIM, AFTER, AFTERTRIM, VISIBLE, REASON, THOUGHTS
 %endrep
 %endmacro
 CT_CONDS USER, ASST, SYSTEM, NOTASST, ASST_TEXT, FIRSTSYS, NOTFIRSTSYS, FIRSTSYS_TEXT
-CT_CONDS SYS_ID, SYS_TEXT, THINK, NOTHINK, CLOSED, OPENED, TURN, TURNEND
+CT_CONDS SYS_ID, SYS_TEXT, THINK, NOTHINK, CLOSED, OPENED, TURN, TURNEND, NOSTRENGTH
 %macro CT_WHEN 1
     CT_OP   WHEN, CTC_%1
 %endmacro
@@ -333,7 +334,7 @@ align 4
     dd      .w_user - .conds, .w_asst - .conds, .w_sys - .conds, .w_nasst - .conds, .w_asstx - .conds
     dd      .w_sys - .conds, .w_nsys - .conds, .w_sysx - .conds, .w_sysid - .conds, .w_systx - .conds
     dd      .w_think - .conds, .w_nothink - .conds, .w_closed - .conds, .w_opened - .conds
-    dd      .w_turn - .conds, .w_turnend - .conds
+    dd      .w_turn - .conds, .w_turnend - .conds, .w_nostr - .conds
 .w_user:
     cmp     edx, CM_USER
     je      .op
@@ -412,6 +413,32 @@ align 4
     jb      .op
     cmp     qword [r13 + CM_SIZE + CM_ROLE], CM_ASST
     jne     .op
+    jmp     .no
+.ns_n:
+    inc     rsi
+    dec     edx
+    jmp     .ns_at
+.w_nostr:                               ; "reasoning strength:", any case, in the open piece
+    mov     rsi, [rbx + CR_OPEN]
+    mov     edx, [rsi + 4]
+    add     rsi, 8
+    lea     rdi, [rel ct_strength]
+.ns_at:
+    cmp     edx, 19
+    jb      .op
+    xor     ecx, ecx
+.ns_c:
+    movzx   eax, byte [rsi + rcx]
+    lea     r8d, [rax - 'A']
+    cmp     r8d, 26
+    jae     .ns_l
+    add     eax, 32
+.ns_l:
+    cmp     al, [rdi + rcx]
+    jne     .ns_n
+    inc     ecx
+    cmp     ecx, 19
+    jb      .ns_c
 .no:
     movzx   eax, byte [rbp]
     add     rbp, 2
@@ -431,6 +458,29 @@ align 4
 .bodies:
     dd      .piece - .bodies, .b_trim - .bodies, .b_after - .bodies, .b_atrim - .bodies
     dd      .b_visible - .bodies, .b_reason - .bodies, .b_thoughts - .bodies
+    dd      .b_esc - .bodies, .b_escvis - .bodies, .b_instr - .bodies
+.b_instr:
+    mov     r8d, ct_esc_e - ct_esc
+    jmp     .b_rules
+.b_escvis:
+    mov     rdi, rsi
+    call    chat_after
+    cmp     rsi, rdi
+    je      .b_esc
+.b_elf:
+    test    rdx, rdx
+    jz      .op
+    cmp     byte [rsi], 10
+    jne     .b_esc
+    inc     rsi
+    dec     rdx
+    jmp     .b_elf
+.b_esc:
+    mov     r8d, ct_esc_i - ct_esc
+.b_rules:
+    call    chat_esc
+    jc      .long
+    jmp     .op
 .b_after:
     call    chat_after
     jmp     .piece
@@ -583,6 +633,75 @@ chat_text:
     mov     r12, rdi
     clc
 .r: ret
+
+; chat_esc(rsi, rdx, r8d = bytes of ct_esc's rules): the text by those rules, onto the
+; open piece. CF: no room. rbx, r12 as chat_text's; clobbers what it does, r8-r11
+chat_esc:
+    push    r13
+    push    r14
+    push    r15
+    push    rbp
+    mov     r13, rsi                    ; what is not written yet, the end
+    lea     r14, [rsi + rdx]
+    mov     r15, rsi                    ; where a rule is looked for
+    lea     rbp, [rel ct_esc]
+    add     r8, rbp                     ; the rules' end
+.at:
+    cmp     r15, r14
+    jae     .last
+    mov     r9, rbp                     ; a rule: its text, how much of that stays, how
+.rule:                                  ; much goes, what comes in: {n, text}, n, n, {n, text}
+    movzx   ecx, byte [r9]
+    lea     rax, [r15 + rcx]
+    cmp     rax, r14
+    ja      .no
+    xor     eax, eax
+.c: movzx   edx, byte [r9 + rax + 1]
+    cmp     dl, [r15 + rax]
+    jne     .no
+    inc     eax
+    cmp     eax, ecx
+    jb      .c
+    lea     r9, [r9 + rcx + 1]          ; found
+    movzx   eax, byte [r9]
+    add     r15, rax
+    mov     rsi, r13
+    mov     rdx, r15
+    sub     rdx, rsi
+    movzx   eax, byte [r9 + 1]
+    add     r15, rax
+    mov     r13, r15
+    push    r8
+    push    r9
+    call    chat_text
+    pop     r9
+    pop     r8
+    jc      .r
+    movzx   edx, byte [r9 + 2]
+    lea     rsi, [r9 + 3]
+    push    r8
+    call    chat_text
+    pop     r8
+    jc      .r
+    jmp     .at
+.no:
+    lea     r9, [r9 + rcx + 3]
+    movzx   ecx, byte [r9]
+    lea     r9, [r9 + rcx + 1]
+    cmp     r9, r8
+    jb      .rule
+    inc     r15
+    jmp     .at
+.last:
+    mov     rsi, r13
+    mov     rdx, r14
+    sub     rdx, r13
+    call    chat_text
+.r: pop     rbp
+    pop     r15
+    pop     r14
+    pop     r13
+    ret
 
 ; chat_cut(): the open piece of text is complete. Keeps all but rax
 chat_cut:
@@ -740,6 +859,8 @@ chat_reply:
     mov     eax, [rdi + CF_KIND]
     cmp     eax, 13
     je      .harmony
+    cmp     eax, 19
+    je      .muse
     cmp     eax, 7                      ; Mistral: SentencePiece's space in front of a reply
     jne     .r
     test    rdx, rdx
@@ -805,6 +926,66 @@ chat_reply:
     lea     rsi, [rel ct_think_close]
     mov     edx, 11
     ret
+.muse:                                  ; <|start|> 1, <|message|> 2, <|eot|> 3, <|eom|> 4; CF_CHAN
+    cmp     ecx, [r8 + 8]               ; 1: the message is not to "self"
+    je      .mu_message
+    cmp     ecx, [r8 + 4]
+    je      .mu_end
+    cmp     ecx, [r8 + 12]
+    je      .mu_end
+    cmp     ecx, [r8 + 16]
+    je      .mu_end
+    movzx   eax, byte [rdi + CF_STATE]
+    cmp     eax, 2
+    je      .r
+    test    eax, eax
+    jnz     .none
+    movzx   ecx, byte [rdi + CF_HDR]    ; the header: how much of "to=self" it ends with
+    lea     r9, [rel ct_to_self]
+.mu_h:
+    test    rdx, rdx
+    jz      .mu_hd
+    mov     al, [rsi]
+    inc     rsi
+    dec     rdx
+    cmp     al, [r9 + rcx]              ; (its byte 7 is 0)
+    jne     .mu_h0
+    inc     ecx
+    cmp     ecx, 7
+    jbe     .mu_h
+.mu_h0:
+    xor     ecx, ecx
+    cmp     al, 't'
+    sete    cl
+    jmp     .mu_h
+.mu_hd:
+    mov     [rdi + CF_HDR], cl
+    ret
+.mu_message:
+    cmp     byte [rdi + CF_STATE], 0
+    jne     .none
+    mov     byte [rdi + CF_STATE], 2
+    cmp     byte [rdi + CF_HDR], 7
+    sete    al
+    xor     al, 1
+    mov     [rdi + CF_CHAN], al
+    jnz     .mu_user
+    lea     rsi, [rel ct_think_open]
+    mov     edx, 8
+    cmp     dword [rdi + CF_THINK], 0
+    jne     .r
+    mov     byte [rdi + CF_STATE], 3
+    jmp     .none
+.mu_user:                               ; a blank line between two of them
+    lea     rsi, [rel ct_think_close + 9]
+    mov     edx, 2
+    cmp     byte [rdi + CF_BEGUN], 0
+    mov     byte [rdi + CF_BEGUN], 1
+    je      .none
+    ret
+.mu_end:
+    mov     byte [rdi + CF_HDR], 0
+    jmp     .end
 
 chat_name:
     xor     eax, eax
@@ -830,6 +1011,18 @@ ct_progs:
     CT_READ CT_PROGS
 ct_chan_end:    db "<channel|>"
 ct_chan_start:  db "<|channel>"
+ct_esc:                                 ; chat_esc's rules: "<|" and the media placeholders,
+    db 2, "<|", 1, 0, 1, " "
+    db 7, "<image>", 1, 0, 1, " "
+    db 7, "<video>", 1, 0, 1, " "
+ct_esc_i:                               ; then an instruction's reasoning effort
+    db 16, "Reasoning effort", 10, 6, 8, "strength"
+    db 16, "Reasoning Effort", 10, 6, 8, "Strength"
+    db 16, "reasoning effort", 10, 6, 8, "strength"
+    db 16, "REASONING EFFORT", 10, 6, 8, "STRENGTH"
+ct_esc_e:
+ct_strength:    db "reasoning strength:"
+ct_to_self:     db "to=self", 0
 ct_think_open:  db "<think>", 10
 ct_think_close: db 10, "</think>", 10, 10
 ct_why_kind:    db "this image does not have the model's chat template", 0

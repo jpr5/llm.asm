@@ -3820,6 +3820,12 @@ test-exact-gpu-audit:
 .PHONY: test-gpu-kq128
 test-gpu-kq128:
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_kq128.py
+# The Ada rows' prompt attention (gpu/bm/kernels/sm86/attn_kv.inc) on the same
+# emulator: the static pass, then bit for bit against upstream's kernel, with
+# whole and odd groups of heads (needs nasm, python3 with numpy)
+.PHONY: test-gpu-attnkv
+test-gpu-attnkv:
+	$(PYTHON) tests/exact/gpu/test_attnkv.py
 # The sm86 images the pack links (upstream's dense, qwen35-moe and multi-arch
 # kernels, the pack's own), without a GPU: no FMAX / FMIN reads a register
 # less than 5 cycles after the immediate MOV that wrote it, on any path. At 4

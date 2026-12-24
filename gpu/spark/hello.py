@@ -28,10 +28,10 @@ def play(folder):
     program = job.built("hello", folder)
     if not program:
         return 1
-    status, model = job.tries([program], LIMIT)
+    status = job.attempt([program], LIMIT)
     if status == 0:                             # a new client finds the GPU as good as before
         say("a second time:")
-        status, _ = job.attempt([program, model], LIMIT)
+        status = job.attempt([program], LIMIT)
     return status
 
 

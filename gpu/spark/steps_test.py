@@ -121,6 +121,9 @@ def main():
         m, rc, out, n = play(raw, 2)
         t.check("%s: %d launches as on the tape, twice" % (name, n), rc == 0 and not m.wrong and m.launches == 2 * n and
                 "launches: %d in 2 rounds, %d wrote the right bytes" % (2 * n, 2 * n) in out, (rc, m.wrong, out))
+    m, rc, out, n = play(tapes["qwen35"], 9)
+    t.check("%d launches: past the queue's 1,024 entries, twice" % (9 * n), rc == 0 and not m.wrong and m.launches == 9 * n > 2048 and
+            "%d given, %d ended, read pointer 0" % (9 * n + 1, 9 * n + 1) in out, (rc, m.wrong, out[-600:]))
     raw = tapes["qwen3"]
     m, rc, out, n = play(raw, 1, no_images=True)
     t.check("a driver that gives a large buffer as a notifier only", rc == 0 and not m.wrong and "was refused: 0x57" in out, (rc, m.wrong, out))
@@ -161,9 +164,9 @@ def main():
     rc, out, log, left = t.job(p, [new("qwen3"), new("qwen35")], Part)
     print(out)
     t.check("the job: both tapes, every byte right", rc == 0 and "RIGHT: every byte" in out and out.count("wrote the right bytes") == 2 and not left, out)
-    rc, out, log, left = t.job(p, [new("qwen3", sm=0xA05, code=0xA4), new("qwen3", sm=0xA05, code=0xA4), new("qwen35", sm=0xA05, code=0xA4)], Part)
-    t.check("the shader model's other number: found with the first tape, kept for the second", rc == 0 and "again, launched as 0xa4" in out and
-            not left, out)
+    rc, out, log, left = t.job(p, [new("qwen3", runs=5), new("qwen35")], Part)
+    t.check("the first failure ends the job: nothing again, nothing after it", rc == 1 and len(left) == 1 and out.count("gpu: ") == 1 and
+            "Xid 13" in out and "NOT RUN TO THE END" in out, (out, left))
     shutil.rmtree(d)
     print("steps_test: " + ("%d FAILED" % len(t.bad) if t.bad else "ok"))
     return 1 if t.bad else 0

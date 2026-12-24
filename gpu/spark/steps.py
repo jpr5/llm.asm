@@ -9,11 +9,11 @@ exact mode for a small Qwen3 and a small Qwen3.5 with random weights, while
 they read a prompt of 1 and one of 33 tokens and write one more.  After each
 step the bytes in memory are compared with the right ones, which were computed
 without a GPU (tape.py).  Each tape is played up to 100 times, a minute at
-most.
+most; the first failure ends the job, nothing is tried again.
 
 Like hello.py it needs no root, installs nothing, changes no setting, uses no
 network, stops before it opens anything when less than 8 GiB is free (it takes
-about 200 MB) and is over within 10 minutes (usually 2).  The programs are built
+about 200 MB) and is over within 5 minutes (usually 2).  The programs are built
 in ~/tie-spark/build; the log goes to ~/tie-spark/logs.  The summary holds
 nothing private.
 
@@ -35,24 +35,17 @@ def play(folder, tapes=os.path.join(job.HERE, "tapes")):
     program = job.built("steps", folder)
     if not program:
         return 1
-    model, worst = "", 0
     for path in sorted(glob.glob(os.path.join(tapes, "*.xz"))):
         name = os.path.splitext(os.path.basename(path))[0]
         tape = os.path.join(folder, name + ".tape")
         with lzma.open(path) as f, open(tape, "wb") as o:
             o.write(f.read())
         say("%s:" % name)
-        cmd = [program, tape, str(ROUNDS)]
-        if model:
-            status, _ = job.attempt(cmd + [model], LIMIT)
-        else:
-            status, model = job.tries(cmd, LIMIT)
+        status = job.attempt([program, tape, str(ROUNDS)], LIMIT)
         os.remove(tape)
-        if status != 0:
-            worst = status
-            if status != 2:                     # wrong bytes in one say nothing about the other; the rest does
-                break
-    return worst
+        if status != 0:                         # the first failure is the last run
+            return status
+    return 0
 
 
 JOB = ("TIE on a DGX Spark, job 3: two small models, step by step", "j3-steps",

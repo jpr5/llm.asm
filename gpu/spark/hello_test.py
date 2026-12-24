@@ -94,7 +94,7 @@ def main():
 
     m, rc, out = once(p)
     check("R580, shader model 0xa04: 100 launches, 25600 numbers right", rc == 0 and not m.wrong and m.launches == 100 and
-          "launches: 100, 25600 numbers right" in out and "48 cores, shader model 0xa04, launched as 0xa4" in out, (rc, m.wrong, out))
+          "launches: 100, 25600 numbers right" in out and "queue: 101 given, 101 ended, read pointer 0" in out and "48 cores, shader model 0xa04, launched as 0xa4" in out, (rc, m.wrong, out))
     if platform.machine() == "x86_64" and shutil.which("nasm"):
         check("sm120.s is what the sources give", open(gen.OUT).read() == gen.text())
         want = upstream(d, m)
@@ -103,6 +103,8 @@ def main():
         check("the windows in the constants are upstream's", m.last[1][0x18:0x30] == want[1])
     m, rc, out = once(p, params=376, sm=0xA05)
     check("R610's queue parameters, shader model 0xa05", rc == 0 and not m.wrong and m.launches == 100 and "launched as 0xa5" in out, (m.wrong, out))
+    m, rc, out = once(p, get=True)
+    check("a GPU that writes its read pointer back", rc == 0 and "101 ended, read pointer 101" in out and not m.wrong, (m.wrong, out))
     m, rc, out = once(p, ["a5"], code=0xA5)
     check("a shader model given by hand", rc == 0 and "shader model 0xa04, launched as 0xa5" in out, (m.wrong, out))
     m, rc, out = once(p, dma_map=0x40)
@@ -129,11 +131,10 @@ def main():
     print(out)
     check("the job: right, twice, and done", rc == 0 and "RIGHT: this GPU runs our code" in out and "a second time" in out and not left, out)
     check("the log has the steps", "# opening the driver's memory half" in log and "# opening" not in out, log)
-    rc, out, log, left = job(p, [new(sm=0xC01, code=0xA5), new(sm=0xC01, code=0xA5), new(sm=0xC01, code=0xA5)])
-    check("a shader model by another name: the next number is tried", rc == 0 and "again, launched as 0xa5" in out and "Xid 13" in out and not left, out)
-    rc, out, log, left = job(p, [new(runs=0), new(runs=0), new(runs=0)])
-    check("a GPU that refuses the kernel: said, status 1", rc == 1 and len(left) == 1 and "stopped at: the kernel: the GPU did not answer in time" in out and
-          "Xid 13" in out and "NOT RUN TO THE END" in out, (out, left))
+    rc, out, log, left = job(p, [new(runs=0), new(), new()])
+    check("a GPU that refuses the kernel: said, status 1, and nothing is tried again", rc == 1 and len(left) == 2 and
+          "stopped at: the kernel: the GPU did not answer in time" in out and "Xid 13" in out and "2 given, 1 ended" in out and
+          "NOT RUN TO THE END" in out, (out, left))
     rc, out, log, left = job(p, [new(spoil=3)])
     check("a wrong number: said, status 1", rc == 1 and "launch 3 gave 255 right of 256" in out and "WRONG NUMBERS" in out, out)
     rc, out, log, left = job(p, [new(free_kib=5 << 20)])

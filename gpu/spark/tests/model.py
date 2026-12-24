@@ -59,12 +59,13 @@ class Model:
     UVM = {0x30000001: 16, 0x4B: 8, 0x25: 40, 0x19: 32, 0x1B: 56, 0x49: 24, 0x21: 9264}
 
     def __init__(self, kernels, params=368, sm=0xA04, free_kib=60 << 20, dma_map=0, refuse=None, code=None, spoil=None,
-                 runs=None, tpcs=24, no_images=False, mem=256 << 20):
+                 runs=None, tpcs=24, no_images=False, mem=256 << 20, get=False):
         self.kernels, self.params, self.sm, self.free_kib = kernels, params, sm, free_kib
         self.dma_map, self.refuse = dma_map, refuse or {}
         self.code = code if code is not None else (sm & 0xF00) >> 4 | sm & 0xF
         self.spoil, self.runs, self.tpcs = spoil, runs, tpcs
         self.no_images = no_images
+        self.get = get                  # does the GPU write its read pointer back?  The Spark did not while a program ran
         self.mem = Memory(mem)
         self.files, self.nfile = {}, 1000
         self.objects, self.nobj = {}, 0xC1D00001
@@ -427,7 +428,8 @@ class Model:
             va, n = e & 0xFFFFFFFFFC, e >> 42 & 0x1FFFFF
             words = struct.unpack("<%dI" % n, self.rd(va, 4 * n))
             self.got = (self.got + 1) % 1024
-            struct.pack_into(U32, self.mem.map, userd + 136, self.got)
+            if self.get:
+                struct.pack_into(U32, self.mem.map, userd + 136, self.got)
             i = 0
             while i < n:
                 h = words[i]

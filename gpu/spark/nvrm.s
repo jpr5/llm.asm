@@ -41,7 +41,8 @@ g_uuid:         .skip   16              // never printed
 g_va:           .skip   8               // the next free address
 g_door:         .skip   8               // the doorbell's page
 g_ring:         .skip   8
-g_put:          .skip   8
+g_put:          .skip   8               // submissions made, and those whose number came back
+g_ended:        .skip   8
 g_notifier:     .skip   8
 g_seq:          .skip   8               // the last number that a launch writes at its end
 g_local:        .skip   8
@@ -962,10 +963,16 @@ gpu_wait:
         b.lo    1b
         mov     w0, #1
         ret
-2:      mov     w0, #0
+2:      ldg     x10, g_ended
+        add     x10, x10, #1
+        stg     x10, g_ended
+        mov     w0, #0
         ret
 
-// gpu_state(): what the queue took, and the error the driver put beside it
+// gpu_state(): how far the queue got, and the error the driver put beside it.
+// What counts is the numbers that launches write at their end.  The GPU's own
+// read pointer is told for the log and nothing goes by it: on a DGX Spark it was
+// still 0 after 101 submissions had ended (NVIDIA's own clients do not read it).
         .globl  gpu_state
 gpu_state:
         enter
@@ -977,7 +984,10 @@ gpu_state:
         puts    "queue: "
         ldg     x0, g_put
         bl      out_dec
-        puts    " given, the GPU took "
+        puts    " given, "
+        ldg     x0, g_ended
+        bl      out_dec
+        puts    " ended, read pointer "
         ldr     w0, [x19, #USERD_GPGET]
         bl      out_dec
         puts    "\nerror: "

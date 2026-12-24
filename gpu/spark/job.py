@@ -1,6 +1,6 @@
 """job.py -- what the jobs for a DGX Spark that start something on its GPU
 share (hello.py, steps.py): building with the system's as and ld, running with
-a time limit, trying the shader model's other names, the summary and the log.
+a time limit, the summary and the log.  A run that fails is not repeated.
 Nothing private is in either: every line goes through look.py's clean()."""
 import argparse
 import os
@@ -52,7 +52,7 @@ def run(cmd, limit):
 
 
 def attempt(cmd, limit):
-    """One run, its lines said or noted -> status, was it a kernel that failed?"""
+    """One run, its lines said or noted -> status"""
     status, lines = run(cmd, limit)
     steps = [l[2:] for l in lines if l.startswith("# ")]
     for l in lines:
@@ -63,20 +63,7 @@ def attempt(cmd, limit):
     if status is None or status < 0:
         say("stopped: no end within %d seconds, at: %s" % (limit, steps[-1] if steps else "the start"))
     note("status %s" % status)
-    return status, any(re.match("gpu: ", l) for l in lines)
-
-
-def tries(cmd, limit):
-    """attempt(); when the GPU refuses the kernel, again with the shader model's other numbers -> status, the number"""
-    status, kernel = attempt(cmd, limit)
-    for model in ("a5", "a4"):
-        if status != 1 or not kernel:
-            break
-        if not any("launched as 0x%s" % model in l for l in look.LOG):
-            say("again, launched as 0x%s:" % model)
-            status, kernel = attempt(cmd + [model], limit)
-    last = re.findall(r"launched as 0x(\w+)", "\n".join(look.LOG))
-    return status, last[-1] if last else ""
+    return status
 
 
 def main(title, log, about, play, words):

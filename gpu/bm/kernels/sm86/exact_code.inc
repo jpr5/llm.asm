@@ -40,6 +40,7 @@ pack_code_start:
 %include "gemma_moe.inc"
 %include "exact_gptoss.inc"             ; gpt-oss (gptoss_rows.inc)
 %include "exact_gemms.inc"              ; ... and the prompt GEMM with its operands in shared memory
+%include "exact_gemmw.inc"              ; ... in tiles of 128 rows
 %include "muse_kernels.inc"             ; Muse Glimmer (muse_rows.inc)
 %include "exact_nmoe.inc"               ; Nemotron's experts (nmoe_rows.inc)
 %else                                   ; new120_rows.inc

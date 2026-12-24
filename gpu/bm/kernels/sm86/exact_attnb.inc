@@ -41,6 +41,9 @@
 %define XB_ANDN 0x30                    ; LOP3: a & ~b
 %define XB_TILE     0x10000
 %define XB_REC      0x14000
+%ifndef SR_VIRTID
+%define SR_VIRTID   0x03                ; bits 16 .. 24: the SM
+%endif
 %ifndef XB_SHC
 %define XB_SHC      64                  ; chunk records in shared (2048 bytes a warp)
 %endif
@@ -50,6 +53,13 @@
 ; of the tile is d = 32 s + 8 m + l at 4 (xb_nv (8 m + l) + s), s < xb_nv.
 ; The notes give 128's sizes.
 %assign xb_nv 4
+; xb_new: a kernel that keeps its chunks' outputs (XATTNB's keep). The register file has two
+; banks, even and odd: there an operand that the next instruction reads in the same place stays
+; at the FMA (CTRL_KEEP_A, .reuse in NVIDIA's listings), and an output's sum, XB_O(query, value),
+; lies in the other bank than the value
+%assign xb_new 0
+%define XB_O(q, s)  (128 + 4 * (q) + ((s) ^ xb_new))
+%define XB_REUSE(c) ((c) * xb_new * (1 << 58))
 ; XB_LDSN, XB_STSN: xb_nv values of the tile
 %macro XB_LDSN 4
     %if xb_nv == 4
@@ -373,9 +383,9 @@
     %assign _qr (64 + 16 * _q + 4 * _m + _s)
     %endif
     %if _s + _h == 0
-    S_FFMA_R            (_b + 8 * _q + _r), _qr, (32 + 4 * _r + _s), RZ, CTRL_ALU(1)
+    S_FFMA_R            (_b + 8 * _q + _r), _qr, (32 + 4 * _r + _s), RZ, CTRL_ALU(1) | XB_REUSE(_r < 7)
     %else
-    S_FFMA_R            (_b + 8 * _q + _r), _qr, (32 + 4 * _r + _s), (_b + 8 * _q + _r), CTRL_ALU(1)
+    S_FFMA_R            (_b + 8 * _q + _r), _qr, (32 + 4 * _r + _s), (_b + 8 * _q + _r), CTRL_ALU(1) | XB_REUSE(_r < 7)
     %endif
     %assign _r (_r + 1)
     %endrep
@@ -665,7 +675,7 @@
     S_BAR_SYNC          CTRL_ALU(6)
 %endmacro
 
-; XATTNB name, win: k_x_attn_b at heads of 32 xb_nv
+; XATTNB name, win, keep: k_x_attn_b at heads of 32 xb_nv
 ; win (k_x_attn_bw_h64, xb_nv 2 alone: its registers are the ones such a q
 ; leaves free): exact_attn.inc's window and sinks (its _w kernels): positions
 ; from lo = max(n - c0[0x1a0], 0) on (a window of 0: from 0), and c0[0x1a8] f32
@@ -680,7 +690,14 @@
 ; Its tiles take turns in two places of shared memory (R240: 0 or 0x2000), the next
 ; one's rows on the way (XB_ASK) while the warps read this one. A tile has one barrier,
 ; not two: the one before a place is filled again has every warp done reading it
-%macro XATTNB 1-2 0
+; keep (k_x_attn_bk*): one pass over several chunks. A chunk's o_c needs its own M_c and S_c
+; alone, so it waits in device memory until every M_c is known: c0[0x1d0] the memory (0: two
+; passes, as without keep), [0x1d8] bytes a SM, [0x1dc] SMs. A CTA whose chunks don't fit, or
+; on a SM past those, takes two passes. The CTA's shared memory leaves
+; no room for another one on its SM, so the SM's number says which part is the CTA's.
+; R241 1: this CTA keeps them, R242:R243 the lane's part, chunk after chunk 4096 xb_nv bytes apart
+%macro XATTNB 1-3 0, 0
+%assign xb_new %3
 align 256
 %1:
     %if %2                              ; the token's chunks
@@ -806,6 +823,35 @@ align 256
     S_ISETP_U32_I       CMP_GT, P0, R19, 1, CTRL_ALU(1)
     S_MOV_I             R4, 1, CTRL_YLD(13)
     S_SEL_R             R9, R4, RZ, P0, CTRL_ALU(1)            ; a first pass
+    %if %3
+    S_S2R               241, SR_VIRTID, CTRL_WR(2, 1)
+    S_MOV_C0            R32, 0x1d0, CTRL_ALU(1)
+    S_MOV_C0            R33, 0x1d4, CTRL_ALU(1)
+    S_MOV_C0            R34, 0x1d8, CTRL_ALU(1)
+    S_MOV_C0            R35, 0x1dc, CTRL_ALU(1)
+    S_IMAD_I            R36, R1, 32, R0, CTRL_ALU(1)
+    S_NOP               CTRL_WAIT(4, 6)
+    S_SHF_R_U32_I       241, 241, 16, CTRL_ALU(6)
+    S_LOP3_I            241, 241, 0x1ff, LOP3_AND, CTRL_ALU(1) ; the SM
+    S_IMAD_WIDE_U32_I   242, R36, (16 * xb_nv), R32, CTRL_ALU(5)
+    S_IMAD_I            R37, R19, (4096 * xb_nv), RZ, CTRL_ALU(5)
+    S_ISETP_U32_R       CMP_LT, P0, 241, R35, CTRL_ALU(1)
+    S_ISETP_U32_R       CMP_LE, P4, R37, R34, CTRL_ALU(1)      ; and its chunks fit
+    %ifdef XB_CHECK                     ; (a test's: no other CTA has this SM's part meanwhile)
+    S_IMAD_R            R38, R34, R35, RZ, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R38, R38, 1, R32, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   244, 241, 4, R38, CTRL_ALU(1)
+    S_IMAD_I            246, R3, 256, R2, CTRL_ALU(6)
+    S_IADD3_I           246, 246, 0x5a000000, RZ, CTRL_ALU(1)
+    S_ISETP_U32_I       CMP_EQ, P5, R36, 0, CTRL_YLD(13)
+    S_STG_E             244, 0, 246, CTRL_RD(1, 2), PRED_P5
+    S_NOP               CTRL_WAIT(2, 2)
+    %endif
+    S_IMAD_WIDE_U32_R   242, 241, R34, 242, CTRL_YLD(13)
+    S_SEL_R             241, R9, RZ, P0, CTRL_ALU(6)
+    S_SEL_R             241, 241, RZ, P4, CTRL_ALU(6)
+    S_ISUB_R            R9, R9, 241, CTRL_ALU(1)
+    %endif
     S_MOV_I             R15, 0, CTRL_ALU(1)
     %assign _i 0
     %rep 16
@@ -960,7 +1006,12 @@ align 256
     %endif
 
     XB_SOFTMAX
+    %if %3
+    S_LOP3_R            R4, R9, 241, LOP3_OR, CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_EQ, P0, R4, 0, CTRL_YLD(13)
+    %else
     S_ISETP_U32_I       CMP_EQ, P0, R9, 0, CTRL_YLD(13)
+    %endif
     S_BRA               .probs, PRED_P0, CTRL_ALU(5)
     ; the first pass: keep M_c, S_c
     XB_RECA R15
@@ -972,7 +1023,12 @@ align 256
     S_STG_E             R52, 0, R34, CTRL_RD(1, 1), PRED_NP0
     S_STG_E             R52, 16, R36, CTRL_RD(1, 2), PRED_NP0
     S_NOP               CTRL_WAIT(2, 2)
+    %if %3
+    S_ISETP_U32_I       CMP_NE, P0, R9, 0, CTRL_YLD(13)
+    S_BRA               .next, PRED_P0, CTRL_ALU(5)
+    %else
     S_BRA               .next, PRED_PT, CTRL_ALU(5)
+    %endif
 .probs:
     ; ---- p = fl(e fl(1 / S))
     XB_PROBS
@@ -1051,7 +1107,7 @@ align 256
     %rep 4
     %assign _s 0
     %rep xb_nv
-    S_FFMA_R            (128 + 4 * _q + _s), (192 + 4 * _k + _q), (160 + 4 * _k + _s), (128 + 4 * _q + _s), CTRL_ALU(1)
+    S_FFMA_R            XB_O(_q, _s), (192 + 4 * _k + _q), (160 + 4 * _k + _s), XB_O(_q, _s), CTRL_ALU(1) | XB_REUSE(_s < xb_nv - 1)
     %assign _s (_s + 1)
     %endrep
     %assign _q (_q + 1)
@@ -1085,7 +1141,7 @@ align 256
     %rep 4
     %assign _s 0
     %rep xb_nv
-    S_FFMA_R            (128 + 4 * _q + _s), (192 + _q), (160 + _s), (128 + 4 * _q + _s), CTRL_ALU(1)
+    S_FFMA_R            XB_O(_q, _s), (192 + _q), (160 + _s), XB_O(_q, _s), CTRL_ALU(1) | XB_REUSE(_s < xb_nv - 1)
     %assign _s (_s + 1)
     %endrep
     %assign _q (_q + 1)
@@ -1113,21 +1169,39 @@ align 256
     %if %2                              ; fl(c o_i)
     %assign _s 0
     %rep xb_nv
-    S_FMUL_R            (224 + _s), R82, (128 + _s), CTRL_ALU(1)
-    S_FMUL_R            (228 + _s), R83, (132 + _s), CTRL_ALU(1)
-    S_FMUL_R            (232 + _s), R86, (136 + _s), CTRL_ALU(1)
-    S_FMUL_R            (236 + _s), R87, (140 + _s), CTRL_ALU(1)
+    S_FMUL_R            (224 + _s), R82, XB_O(0, _s), CTRL_ALU(1)
+    S_FMUL_R            (228 + _s), R83, XB_O(1, _s), CTRL_ALU(1)
+    S_FMUL_R            (232 + _s), R86, XB_O(2, _s), CTRL_ALU(1)
+    S_FMUL_R            (236 + _s), R87, XB_O(3, _s), CTRL_ALU(1)
     %assign _s (_s + 1)
     %endrep
     %else
     %assign _i 0
     %rep 16
-    S_MOV_R             (224 + _i), (128 + _i), CTRL_ALU(1)
+    S_MOV_R             (224 + _i), XB_O(0, _i), CTRL_ALU(1)
     %assign _i (_i + 1)
     %endrep
     %endif
     S_BRA               .next, PRED_PT, CTRL_ALU(5)
 .merge:
+    %if %3
+    S_ISETP_U32_I       CMP_EQ, P0, 241, 0, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R4, R15, (4096 * xb_nv), 242, CTRL_YLD(13)
+    S_BRA               .two, PRED_P0, CTRL_ALU(5)
+    %assign _q 0
+    %rep 4
+    %if xb_nv == 4
+    S_STG_E_128         R4, (16 * _q), (128 + 4 * _q), CTRL_RD(1, 1)
+    %else
+    S_STG_E_64          R4, (8 * _q), (128 + 4 * _q), CTRL_RD(1, 1)
+    %endif
+    %assign _q (_q + 1)
+    %endrep
+    S_NOP               CTRL_ALU(2)
+    S_NOP               CTRL_WAIT(2, 2)
+    S_BRA               .next, PRED_PT, CTRL_ALU(5)
+.two:
+    %endif
     XB_RECA R15
     S_LDS_128           R40, R4, 0, CTRL_WR(0, 1), PRED_P0
     S_LDG_E_128         R40, R52, 0, CTRL_WR(0, 2), PRED_NP0
@@ -1137,7 +1211,7 @@ align 256
     %rep 4
     %assign _s 0
     %rep xb_nv
-    S_FFMA_R            (224 + 4 * _q + _s), (40 + _q), (128 + 4 * _q + _s), (224 + 4 * _q + _s), CTRL_ALU(1)
+    S_FFMA_R            (224 + 4 * _q + _s), (40 + _q), XB_O(_q, _s), (224 + 4 * _q + _s), CTRL_ALU(1)
     %assign _s (_s + 1)
     %endrep
     %assign _q (_q + 1)
@@ -1146,14 +1220,28 @@ align 256
     S_IADD3_I           R15, R15, 1, RZ, CTRL_ALU(6)
     S_ISETP_U32_R       CMP_LT, P0, R15, R19, CTRL_YLD(13)
     S_BRA               .chunk, PRED_P0, CTRL_ALU(5)
+    %if %3
+    S_LOP3_R            R4, R9, 241, LOP3_OR, CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_EQ, P0, R4, 0, CTRL_YLD(13)
+    %else
     S_ISETP_U32_I       CMP_EQ, P0, R9, 0, CTRL_YLD(13)
+    %endif
     S_BRA               .store, PRED_P0, CTRL_ALU(5)
     S_MOV_I             R9, 0, CTRL_ALU(1)
     S_MOV_I             R15, 0, CTRL_ALU(1)
     ; ---- the end of the first pass: M = max of M_c in order, L = sum of
     ; w_c = fl(exp(fl(M_c - M)) S_c), a_c = fl(w_c / L): a lane a query
+    %if %3
+    S_ISETP_U32_I       CMP_LE, P0, _xbcnt, 1, CTRL_ALU(1)
+    S_ISETP_U32_I       CMP_NE, P4, 241, 0, CTRL_YLD(13)
+    S_BRA               .several, PRED_NP0, CTRL_ALU(5)
+    S_BRA               .store, PRED_P4, CTRL_ALU(5)
+    S_BRA               .chunk, PRED_PT, CTRL_ALU(5)
+.several:
+    %else
     S_ISETP_U32_I       CMP_LE, P0, _xbcnt, 1, CTRL_YLD(13)
     S_BRA               .chunk, PRED_P0, CTRL_ALU(5)
+    %endif
     S_LOP3_I            R32, R0, 3, LOP3_AND, CTRL_ALU(6)
     S_IMAD_I            R33, R32, 4, RZ, CTRL_ALU(1)
     S_NOP               CTRL_WAIT(2, 2)
@@ -1199,11 +1287,59 @@ align 256
     S_IADD3_I           R34, R34, 1, RZ, CTRL_WAIT(2, 6)
     S_ISETP_U32_R       CMP_LT, P0, R34, R8, CTRL_YLD(13)
     S_BRA               .ma_lp, PRED_P0, CTRL_ALU(5)
+    %if %3
+    S_ISETP_U32_I       CMP_EQ, P0, 241, 0, CTRL_YLD(13)
+    S_BRA               .chunk, PRED_P0, CTRL_ALU(5)
+    ; the kept o_c, in chunk order: out_i = fma(a_c, o_c,i, out_i)
+    _xbfst              CTRL_ALU(6)
+.g_lp:
+    XB_RECA R34
+    S_IMAD_WIDE_U32_I   R48, R34, (4096 * xb_nv), 242, CTRL_ALU(6)
+    S_LDS_128           R40, R4, 0, CTRL_WR(0, 1), PRED_P0
+    S_LDG_E_128         R40, R52, 0, CTRL_WR(0, 1), PRED_NP0
+    %assign _q 0
+    %rep 4
+    %if xb_nv == 4
+    S_LDG_E_128         (128 + 4 * _q), R48, (16 * _q), CTRL_WR(1, 1)
+    %else
+    S_LDG_E_64          (128 + 4 * _q), R48, (8 * _q), CTRL_WR(1, 1)
+    %endif
+    %assign _q (_q + 1)
+    %endrep
+    S_NOP               CTRL_ALU(2)
+    S_NOP               CTRL_WAIT(3, 2)
+    %assign _q 0
+    %rep 4
+    %assign _s 0
+    %rep xb_nv
+    S_FFMA_R            (224 + 4 * _q + _s), (40 + _q), XB_O(_q, _s), (224 + 4 * _q + _s), CTRL_ALU(1)
+    %assign _s (_s + 1)
+    %endrep
+    %assign _q (_q + 1)
+    %endrep
+    S_IADD3_I           R34, R34, 1, RZ, CTRL_ALU(6)
+    S_ISETP_U32_R       CMP_LT, P0, R34, R8, CTRL_YLD(13)
+    S_BRA               .g_lp, PRED_P0, CTRL_ALU(5)
+    %else
     S_BRA               .chunk, PRED_PT, CTRL_ALU(5)
+    %endif
 .store:
     S_ISETP_U32_I       CMP_EQ, P0, R7, 0, CTRL_YLD(13)
     S_EXIT              PRED_P0, CTRL_ALU(5)
     S_IMAD_WIDE_U32_I   R4, R0, 4, R28, CTRL_ALU(6)
+    %ifdef XB_CHECK
+    %if %3                              ; two passes, or another CTA's mark: no numbers
+    S_LDG_E             R40, 244, 0, CTRL_WR(0, 2)
+    S_ISETP_U32_I       CMP_GT, P4, R19, 1, CTRL_ALU(1)
+    S_NOP               CTRL_WAIT(1, 2)
+    S_ISETP_U32_R       CMP_NE, P0, R40, 246, CTRL_ALU(1)
+    S_ISETP_U32_I       CMP_EQ, P5, 241, 0, CTRL_YLD(13)
+    S_BRA               .marked, PRED_NP4, CTRL_ALU(5)
+    S_MOV_I             224, 0x7fc00000, CTRL_ALU(1), PRED_P0
+    S_MOV_I             224, 0x7fc00000, CTRL_ALU(6), PRED_P5
+.marked:
+    %endif
+    %endif
     %assign _q 0
     %rep 4
     %assign _s 0
@@ -1215,9 +1351,13 @@ align 256
     %endrep
     S_EXIT              PRED_PT, CTRL_ALU(5)
     S_END_KERNEL
+%assign xb_new 0
 %endmacro
 
 XATTNB k_x_attn_b
+%ifndef X_NO_KEEP
+XATTNB k_x_attn_bk, 0, 1
+%endif
 
 ; ----------------------------------------------------------------------------
 ; k_x_attn_c, k_x_attn_m: one token (decode), a group of 4: every chunk of 512

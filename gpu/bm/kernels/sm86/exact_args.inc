@@ -17,7 +17,12 @@ x_forms:
     mov eax,FMT_Q8E
     ret
 
-extern fam_alloc
+extern fam_alloc, g_max_seq
+section .data
+align 8
+x_kept:         dq 0                    ; k_x_attn_bk's memory, and its bytes for a SM
+x_kept_sm:      dd 0
+section .text
 ; pack_forms_alloc(edi = family, rsi = max K) -> rax 0 | -1: the GGUF-block
 ; IMMA GEMMs' forms (upstream qwen35's sizes) and their stream-K tiles
 pack_forms_alloc:
@@ -105,6 +110,28 @@ pack_forms_alloc:
     call x_moe_alloc                    ; a file with experts: their h rows
     test rax,rax
     jnz .oom
+%endif
+%ifndef X_NO_KEEP
+    ; k_x_attn_bk's memory, for contexts of several chunks: 16 KB a chunk of 512 positions
+    ; (heads of 128, else half) for each SM, 64 of them at most.  Without it: two passes
+    mov eax,[rel ops_ctx+OC_SMS]
+    mov rcx,[rel g_max_seq]
+    add rcx,511
+    shr rcx,9
+    cmp rcx,64
+    jbe .k
+    mov ecx,64
+.k: shl ecx,14
+    cmp ecx,16384
+    jbe .none
+    mov [rel x_kept_sm],ecx
+    imul rcx,rax
+    jz .none
+    lea rdi,[rcx+4096]                  ; (XB_CHECK's marks)
+    xor esi,esi
+    call fam_alloc
+    mov [rel x_kept],rax
+.none:
 %endif
     xor eax,eax
     pop r12
@@ -364,6 +391,18 @@ x_att_groups:
     pop rcx
     ret
 
+a_x_attn_bk:                            ; the same, its chunks' outputs kept in x_kept
+    call a_x_attn_b
+x_keep:
+    mov rax,[rel x_kept]
+    mov [rdi+0x1d0],rax
+    neg rax                             ; CF: there is some
+    mov eax,[rel x_kept_sm]
+    mov [rdi+0x1d8],eax
+    sbb eax,eax
+    and eax,[rel ops_ctx+OC_SMS]
+    mov [rdi+0x1dc],eax
+    ret
 a_x_attn_b:                             ; 8 tokens a CTA, a warp a token
     call a_x_attn
 .b: mov eax,[rsi+OPA_ROWS]

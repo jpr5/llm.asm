@@ -262,6 +262,9 @@ a_x_attn_w:
     mov [rdi+0x1a8],rax
     jmp a_x_attn
 
+a_x_attn_bwk:                           ; ... its chunks' outputs kept
+    call a_x_attn_bw
+    jmp x_keep
 a_x_attn_bw:                            ; the same, 8 tokens a CTA
     call a_x_attn_w
     jmp a_x_attn_b.b

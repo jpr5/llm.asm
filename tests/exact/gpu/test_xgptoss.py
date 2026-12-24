@@ -16,7 +16,7 @@ from test_xk64 import Case, run_gemm, run_gemv, GEMV_CASES
 from test_xmoe import quant_rows
 
 SRC = ('%include "exact_kernels.inc"\n%include "exact_gemm.inc"\n%include "exact_attn.inc"\n%include "exact_cv.inc"\n%include "exact_cv5.inc"\n'
-       '%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gemvr.inc"\n%include "exact_gptoss.inc"\n%include "exact_gemms.inc"\n')
+       '%include "exact_moe.inc"\n%include "exact_gemmg.inc"\n%include "exact_gemvg.inc"\n%include "exact_gemmt.inc"\n%include "exact_gemvt.inc"\n%include "exact_gemvr.inc"\n%include "exact_gptoss.inc"\n%include "exact_gemms.inc"\n%include "exact_gemmw.inc"\n')
 REF_MXFP4 = 5
 
 def mx_rows(rng, n, Kd):
@@ -51,6 +51,18 @@ def t_gemms(K, L, rng):
         for k, rows, ty, t in (("k_x_gs_mx", mx_rows, REF_MXFP4, "gemms mx"), ("k_x_gs_q80", None, None, "gemms q80")):
             c = Case(L, rng, M, Kd, B, E, used, xmode, *((rows, ty) if rows else ()))
             ok &= run_gemm(K, c, k, t, add, tile=64, block=256, shmem=0x12000)
+    return ok
+
+
+def t_gemmw(K, L, rng):
+    """in tiles of 128 rows: one and a half of them, warps without a token, one to eleven groups of 64 a row"""
+    ok = True
+    for M, Kd, B, E, used, xmode, add in [
+            (64, 128, 5, 1, 1, 0, 0), (64, 192, 3, 1, 1, 0, 1), (128, 256, 66, 1, 1, 0, 1), (192, 512, 40, 1, 1, 0, 0), (128, 448, 34, 1, 1, 0, 0),
+            (64, 576, 9, 5, 4, 0, 0), (192, 320, 11, 3, 2, 1, 0), (128, 640, 40, 3, 2, 0, 1), (64, 2880, 1, 2, 1, 0, 0)]:
+        for k, rows, ty, t in (("k_x_gw_mx", mx_rows, REF_MXFP4, "gemmw mx"), ("k_x_gw_q80", None, None, "gemmw q80")):
+            c = Case(L, rng, M, Kd, B, E, used, xmode, *((rows, ty) if rows else ()))
+            ok &= run_gemm(K, c, k, t, add, tile=64, block=256, shmem=0x15800, rtile=128)
     return ok
 
 
@@ -190,7 +202,7 @@ def t_bias(K, L, rng):
     return ok
 
 
-GROUPS = {"gemm": t_gemm, "gemms": t_gemms, "gemv": t_gemv, "act": t_act, "sum": t_sum, "rdots": t_rdots, "norm": t_norm, "bias": t_bias}
+GROUPS = {"gemm": t_gemm, "gemms": t_gemms, "gemmw": t_gemmw, "gemv": t_gemv, "act": t_act, "sum": t_sum, "rdots": t_rdots, "norm": t_norm, "bias": t_bias}
 
 
 def main():

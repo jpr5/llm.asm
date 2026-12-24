@@ -12,7 +12,9 @@
 %define XM_SCALES       (MOE_SLOTS * (XM_MAXF / 32) * 4)
 ; the lists by expert (k_x_bucket): counts, {slot, token} [E][MAX_CHUNK]; the
 ; Q8_0 rows of a Q6_K matrix, or of as many of its experts at a time as fit
-%define XM_LISTS        (MOE_MAX_E * 4 + MOE_MAX_E * MAX_CHUNK * 8)
+%define XM_LISTS        (MOE_MAX_E * 4 + MOE_MAX_E * MAX_CHUNK * 8 + XM_WORDS)
+; and their tiles' words (k_x_tiles)
+%define XM_WORDS        ((MAX_CHUNK * MOE_MAX_K / 64 + MOE_MAX_E) * 4)
 %define XM_CV           (64 << 20)
 ; the router's logits (k_x_rdots)
 %define XM_LOGITS       (MAX_CHUNK * MOE_MAX_E * 4)
@@ -120,6 +122,8 @@ x_moe_alloc:
     add rax,MOE_MAX_E * 4
     mov [rel xm_list],rax
     add rax,MOE_MAX_E * MAX_CHUNK * 8
+    mov [rel xm_tiles],rax
+    add rax,XM_WORDS
     mov [rel xm_logits],rax
     add rax,XM_LOGITS
     mov [rel xm_cv],rax
@@ -212,15 +216,15 @@ a_xgs:                                  ; ... in tiles of 64 tokens: k_x_gs_q80
     ret
 
 ; x_gm_q80, x_gm_q4kg -> rax a launch or 0: the GEMM of a list's tokens or all on Q8_0 rows, on
-; the file's Q4_K rows: k_x_gm_*, or exact_gemms.inc's in the modes of PM_NEW; x_gm_tiles
-; (rbx = OPA) -> ecx: their token tiles; a_xgn: a_xgm for either
+; the file's Q4_K rows: k_x_gm_*, or exact_gemmw.inc's in the modes of PM_NEW; a_xgn: a_xgm for
+; either
 x_gm_q80:
     sub rsp,8
     test dword [rel ops_mode],PM_NEW
     jnz .n
     QNEW k_x_gm_q80, 248, 0x400, 128, 0, 0
     jmp .r
-.n: QNEW k_x_gs_q80, 240, 0x12000, 256, 26, 0
+.n: QNEW k_x_gw_q80, 252, 0x15800, 256, 26, 0
 .r: add rsp,8
     ret
 x_gm_q4kg:
@@ -229,23 +233,95 @@ x_gm_q4kg:
     jnz .n
     QNEW k_x_gm_q4kg, 248, 0x400, 128, 0, 0
     jmp .r
-.n: QNEW k_x_gs_q4kg, 240, 0x12000, 256, 26, 0
+.n: QNEW k_x_gw_q4kg, 252, 0x15800, 256, 26, 0
 .r: add rsp,8
     ret
-x_gm_tiles:
-    mov ecx,[rbx+OPA_ROWS]
+
+; the lists of experts r13d on, ebp of them (rbx = OPA). x_gm_words, before x_gm_q80 or x_gm_q4kg:
+; their tiles' words when the GEMM takes those (x_tiles) -> rax 0: no room for the launch.
+; x_gm_lists, after it (r15 = the launch, edx = an expert's rows): its lists and grid
+x_gm_words:
+    mov eax,1
+    test dword [rel ops_mode],PM_NEW
+    jnz x_tiles
+    ret
+x_gm_lists:
+    lea rdi,[r15+256]
+    mov eax,r13d
+    imul rax,rax,MAX_CHUNK * 8
+    add rax,[rel xm_list]
+    mov [rdi+0x1a8],rax
+    mov dword [rdi+0x1b8],MAX_CHUNK
     test dword [rel ops_mode],PM_NEW
     jnz .n
+    mov eax,r13d
+    shl rax,2
+    add rax,[rel xm_cnt]
+    mov [rdi+0x1b0],rax
+    mov ecx,[rbx+OPA_ROWS]
     add ecx,31
     shr ecx,5
+    shr edx,6
+    QG r15, ecx, edx, ebp
     ret
-.n: add ecx,63
+.n: mov rax,[rel xm_tiles]
+    mov [rdi+0x1b0],rax
+    mov ecx,[rel xm_ntiles]
+    add edx,127
+    shr edx,7
+    QG r15, ecx, edx, 1
+    ret
+
+; x_tiles(r13d = the first expert, ebp = experts, rbx = OPA) -> rax 0: no room: k_x_tiles's
+; words for those lists, at xm_tiles, xm_ntiles of them, unless the op has just made them
+x_tiles:
+    sub rsp,8
+    cmp [rel xm_tiled],r13d
+    jne .m
+    mov eax,1
+    cmp [rel xm_tiled+4],ebp
+    je .r
+.m: mov [rel xm_tiled],r13d
+    mov [rel xm_tiled+4],ebp
+    mov eax,[rbx+OPA_ROWS]              ; at most: every route's 64th, and one an expert
+    lea ecx,[rax+63]
     shr ecx,6
+    imul ecx,ebp
+    imul eax,[rbx+MOA_USED]
+    shr eax,6
+    add eax,ebp
+    cmp eax,ecx
+    cmova eax,ecx
+    mov [rel xm_ntiles],eax
+    QNEW k_x_tiles, 56, 0x400, 32, 0, 0
+    test rax,rax
+    jz .r
+    mov rcx,[rel xm_tiles]
+    mov [rax+256+0x160],rcx
+    mov ecx,r13d
+    shl rcx,2
+    add rcx,[rel xm_cnt]
+    mov [rax+256+0x168],rcx
+    mov [rax+256+0x170],ebp
+    mov ecx,[rel xm_ntiles]
+    mov [rax+256+0x174],ecx
+    QG rax, 1, 1, 1
+.r: add rsp,8
     ret
 a_xgn:
     test dword [rel ops_mode],PM_NEW
-    jnz a_xgs
+    jnz a_xgw
     jmp a_xgm
+a_xgw:                                  ; a_xgm for exact_gemmw.inc's tiles of 128 rows by 64 tokens
+    call a_xgm
+    mov r8d,[rsi+OPA_M]
+    add r8d,127
+    shr r8d,7
+    mov eax,[rsi+OPA_ROWS]
+    add eax,63
+    shr eax,6
+    GRID eax,r8w,1
+    ret
 
 ; ---- and on a Q6_K or Q5_K matrix: its Q8_0 rows made first (k_x_cvf_q6kg,
 ; k_x_cvf_q5kg), then k_x_gm_q80
@@ -477,6 +553,58 @@ P_NEW p_h_gs
 P_NEW p_h_gv64
 P_NEW p_go_few
 P_NEW p_go_norm_qf
+
+; p_gw_fit(rdi = OPA) -> ZF clear: a prompt's matrix takes exact_gemmw.inc's tiles of 128 rows
+; sooner than exact_gemms.inc's of 64, by the rounds in which the SMs, one tile each, are
+; done: a tile of 128 takes 1.54 of the other's time. Keeps the registers but the flags
+p_gw_fit:
+    push rax
+    push rcx
+    push rdx
+    push r8
+    push r9
+    mov r8d,[rdi+OPA_ROWS]
+    add r8d,63
+    shr r8d,6
+    mov r9d,[rel ops_ctx+OC_SMS]
+    test r9d,r9d
+    jz .r
+    mov eax,[rdi+OPA_M]
+    add eax,63
+    shr eax,6
+    imul eax,r8d
+    lea eax,[rax+r9-1]
+    xor edx,edx
+    div r9d
+    imul ecx,eax,13                     ; rounds of 64
+    mov eax,[rdi+OPA_M]
+    add eax,127
+    shr eax,7
+    imul eax,r8d
+    lea eax,[rax+r9-1]
+    xor edx,edx
+    div r9d
+    imul eax,eax,20                     ; ... of 128
+    cmp eax,ecx
+    seta al
+    xor al,1
+.r: pop r9
+    pop r8
+    pop rdx
+    pop rcx
+    pop rax
+    ret
+%macro P_GW 1
+%1_w:
+    call p_gw_fit
+    jnz %1
+    xor eax,eax
+    ret
+%endmacro
+P_GW p_x_mm
+P_GW p_x35_mm
+P_GW p_x35_glub
+P_GW p_h_gs
 %endif
 
 section .data
@@ -608,6 +736,19 @@ p_xmg:
     je .r
     cmp qword [rel xm_q8],0
     setne al
+.r: ret
+
+p_xwv_few:                              ; p_xwv, p_xmg, but no prompt's chunk (p_xgm, p_xmg_grp)
+    call p_xwv
+    jmp p_xmg_few.few
+p_xmg_few:
+    call p_xmg
+.few:
+    test eax,eax
+    jz .r
+    xor eax,eax
+    cmp dword [rdi+OPA_ROWS],XM_GEMM_ROWS
+    setb al
 .r: ret
 
 x_mgr:                                  ; the same with exact_gemvr.inc's kernels (gate and up: the row's)
@@ -884,6 +1025,7 @@ p_xmg_grp:
 
 ; x_mg_lists(rbx = OPA, rdi = k_x_bucket's bank, rcx = its QMD)
 x_mg_lists:
+    mov dword [rel xm_tiled+4],0
     mov rax,[rel xm_cnt]
     mov [rdi+0x160],rax
     mov rax,[rel xm_list]
@@ -986,6 +1128,8 @@ x_mg_grp:
     mov r10,rax
     mov eax,[rbx+OPA_M]
     call x_cvq
+    call .words
+    jz .r
     call x_gm_q80
     test rax,rax
     jz .r
@@ -993,6 +1137,8 @@ x_mg_grp:
     mov rax,[rel xm_cv]
     jmp .dn
 .q4:
+    call .words
+    jz .r
     call x_gm_q4kg
     test rax,rax
     jz .r
@@ -1020,21 +1166,11 @@ x_mg_grp:
     mov [rdi+0x18c],eax                 ; of M
     mov eax,[rsp]
     mov [rdi+0x1a0],eax
-    mov eax,[rsp+16]                    ; the pass's lists
-    mov ecx,eax
-    shl rcx,2
-    add rcx,[rel xm_cnt]
-    mov [rdi+0x1b0],rcx
-    imul rax,rax,MAX_CHUNK * 8
-    add rax,[rel xm_list]
-    mov [rdi+0x1a8],rax
-    mov dword [rdi+0x1b8],MAX_CHUNK
     mov dword [rdi+0x1bc],0             ; the input row is the slot's
-    call x_gm_tiles
-    mov edx,[rbx+OPA_K]
-    shr edx,6
-    mov r8d,[rsp+20]
-    QG r15, ecx, edx, r8d
+    mov edx,[rbx+OPA_K]                 ; the pass's lists
+    mov r13d,[rsp+16]
+    mov ebp,[rsp+20]
+    call x_gm_lists
     mov eax,[rsp+20]
     add [rsp+16],eax
     jmp .pass
@@ -1049,6 +1185,15 @@ x_mg_grp:
     pop r12
     pop rbx
     ret
+; .words -> ZF: no room: the words of the pass's tiles
+.words:
+    mov r13d,[rsp+8+16]
+    mov ebp,[rsp+8+20]
+    sub rsp,8
+    call x_gm_words
+    add rsp,8
+    test rax,rax
+    ret
 ; .gu(rax = the matrix, ecx = its place in a slot of A4) -> rax the launch or 0
 .gu:
     cmp dword [rbx+OPA_WT],WT_IQ4_XS
@@ -1056,7 +1201,13 @@ x_mg_grp:
     push rax
     push rcx
     sub rsp,8
+    xor r13d,r13d                       ; every expert
+    mov ebp,[rbx+MOA_NEXP]
+    call x_gm_words
+    test rax,rax
+    jz .nw
     call x_gm_q4kg
+.nw:
     add rsp,8
     pop rcx
     pop rdx
@@ -1089,17 +1240,9 @@ x_mg_grp:
     mov eax,[rbx+OPA_ROWS]
     XLDB
     mov [rdi+0x1a0],eax
-    mov rax,[rel xm_list]
-    mov [rdi+0x1a8],rax
-    mov rax,[rel xm_cnt]
-    mov [rdi+0x1b0],rax
-    mov dword [rdi+0x1b8],MAX_CHUNK
     mov dword [rdi+0x1bc],1             ; the input row is the token's
-    call x_gm_tiles
     mov edx,[rbx+OPA_M]
-    shr edx,6
-    mov r8d,[rbx+MOA_NEXP]
-    QG r15, ecx, edx, r8d
+    call x_gm_lists
     mov rax,r15
 .gr:
     ret
@@ -1110,8 +1253,12 @@ xm_gr:          resq 1                  ; x_mgr's
 xm_xs:          resq 1
 xm_xsum:        resq 1
 xm_cnt:         resq 1
-xm_tile:        resq 1                  ; the lists' GEMM: tokens a tile
+xm_tile:        resq 1                  ; the lists' GEMM: tokens a tile, rows a tile
+xm_rtile:       resq 1
 xm_list:        resq 1
+xm_tiles:       resq 1                  ; their tiles' words, how many, and the experts they're of
+xm_ntiles:      resq 1
+xm_tiled:       resd 2
 xm_logits:      resq 1
 xm_cv:          resq 1
 section .text

@@ -133,21 +133,28 @@ p_h_att_t:                              ; four or more: K through a shared tile
 
 ; exact, one token: four query heads a KV head, a cache of whole tiles of 32
 ; positions, at most 128 chunks, whose outputs fit FMT_Q8E's rows (p_x_att_c)
+p_h_att_cw:                             ; the same with a window or sinks: groups of 8 too
+    call p_h_att
+    test eax,eax
+    jz p_h_att_c.r
+    cmp ecx,8
+    je p_h_att_c.g
+    jmp p_h_att_c.f
 p_h_att_c:
     call p_h_att
     test eax,eax
     jz .r
-    cmp ecx,4
+.f: cmp ecx,4
     jne .no
-    mov eax,[rdi+ATA_KVSTRIDE]
+.g: mov eax,[rdi+ATA_KVSTRIDE]
     test eax,32 * HD_W * 4 - 1
     jnz .no
     add eax,512 * HD_W * 4 - 1
     shr eax,17                          ; / (512 x 256)
     cmp eax,128
     ja .no
-    imul eax,[rdi+ATA_NKV]
-    imul eax,eax,4 * HD_W * 4 + 32
+    imul eax,[rdi+ATA_NH]
+    imul eax,eax,(4 * HD_W * 4 + 32) / 4
     cmp eax,[rel x_q8e_n]
     ja .no
     mov eax,1
@@ -282,15 +289,28 @@ a_h_attn_q:
 
 ; k_x_attn_c_h64, then k_x_attn_m_h64: a_x_attn_c's launches (exact_args.inc)
 ; with rows of 64 floats
+a_h_attn_cw:                            ; with a window, sinks and groups of 8
+    mov eax,[rsi+ATA_WINDOW]
+    mov [rdi+0x1b8],eax
+    mov rax,[rsi+ATA_SINK]
+    mov [rdi+0x1c0],rax
+    stc
+    jmp a_h_attn_c.w
 a_h_attn_c:
-    call a_x_attn
-    push rbx
+    clc
+.w: push rbx
     push r12
+    push r13
+    sbb r13d,r13d                       ; -1: a window's kernels
+    call a_x_attn
     mov eax,[rsi+ATA_KVSTRIDE]
     add eax,512 * HD_W * 4 - 1
     shr eax,17
     mov [rdi+0x1b0],eax                 ; chunks of the cache
-    mov ebx,[rsi+ATA_NKV]
+    mov r8d,eax
+    call x_att_groups
+    mov ebx,eax
+    mov eax,r8d
     mov dword [rcx+18*4],(128 << 16) | X_QMD_VERSION
     GRID ebx,ax,1
     imul eax,ebx
@@ -300,8 +320,13 @@ a_h_attn_c:
     add r8,rax
     mov [rdi+0x1a8],r8
     mov r12,rdi
+    test r13d,r13d
+    jnz .mw
     QNEW k_x_attn_m_h64, 72, 0x1000, 128, 0, 0
-    test rax,rax
+    jmp .m
+.mw:
+    QNEW k_x_attn_mw_h64, 72, 0x1000, 128, 0, 0
+.m: test rax,rax
     jz .r
     mov rcx,rax
     xor r8d,r8d
@@ -309,9 +334,10 @@ a_h_attn_c:
     mov rdx,[r12+0x160+r8]
     mov [rax+256+0x160+r8],rdx
     add r8d,8
-    cmp r8d,0x58
+    cmp r8d,0x68
     jb .cp
     QG rcx, ebx, 1, 1
-.r: pop r12
+.r: pop r13
+    pop r12
     pop rbx
     ret

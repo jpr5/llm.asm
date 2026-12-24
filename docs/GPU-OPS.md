@@ -106,8 +106,8 @@ of 512 end where they do without a window, so a row's first one may be short
 runtime checks it (`graph.asm`, `feat_ok`), no predicate has to. The rows with
 it are written with `ROWF`, `EROWF`, `XROWF` or `BROWF` (`tie_rows.inc`). The
 sm86 pack has them for heads of 64 in exact mode, under test
-(`k_x_attn_w_h64`, `k_x_attn_tw_h64`, and `k_x_attn_bw_h64` for the prompts of
-groups of 4 and 8). They take sinks too (`sink=`, `ATA_SINK`, `PM_SINK`): one
+(`k_x_attn_w_h64`, `k_x_attn_tw_h64`, and for groups of 4 and 8 `k_x_attn_bw_h64`,
+a prompt's, and `k_x_attn_cw_h64` with `k_x_attn_mw_h64`, one token's). They take sinks too (`sink=`, `ATA_SINK`, `PM_SINK`): one
 f32 a query head, a score without a value.
 
 A pack may serve a pair of consecutive calls with one kernel (`PE_FUSE`: the
@@ -2441,7 +2441,8 @@ which thread holds what:
 - One token (`k_x_attn_c`, `k_x_attn35_c`, then `k_x_attn_m`,
   `k_x_attn35_m`): a CTA a chunk of 512 positions, then a launch that merges
   the chunks in order. Their outputs lie in `FMT_Q8E`'s int8 rows, which
-  nothing reads at that point: no more device memory.
+  nothing reads at that point: no more device memory. `k_x_attn_cw_h64` and
+  `k_x_attn_mw_h64` are the same with a window and sinks.
 
 A10G (g5.xlarge), December 22, 2026, session tie-xattn-gpu1, Q4_K_M files,
 exact mode, main ee41af20 / these kernels:

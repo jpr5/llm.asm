@@ -1731,9 +1731,9 @@ prog_setup:
         ret
 90:     LADR    x0, s_badprog
         bl      die
-91:     LADR    x0, s_noarch
-        LADR    x1, g_m
-        ldr     x1, [x1, #M_ARCH]
+91:     bl      gguf_arch_text
+        mov     x1, x0
+        LADR    x0, s_noarch
         bl      die2
 92:     LADR    x0, s_limits
         bl      die

@@ -290,7 +290,7 @@ func ReadGGUF(path string) (*GGUF, error) {
 	if a, ok := g.kv["general.alignment"]; ok {
 		n, _ := a.v.(int64)
 		if a.kind != 4 || n <= 0 || n&(n-1) != 0 {
-			return nil, refuse("general.alignment is %s: not a power of two", repr(a.v))
+			return nil, refuse("general.alignment is %s: not a power of two below 2^32", repr(a.v))
 		}
 		g.align = n
 	}

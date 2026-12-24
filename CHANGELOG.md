@@ -37,6 +37,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 
 **Fixed**
 - `tie verify` compares a Qwen4 model's PLE table with the build manifest's.  Before, it only compared the receipt's table with the measured one.
+- On NVIDIA GPUs, fast mode gave wrong answers for Qwen3.5-27B, Qwen3.6-27B and other files of that size, without a warning, from v0.8.0 to v0.8.6.  Unsloth's Q4_K_M file of Qwen3.5-27B is one, LM Studio's of Qwen3.6-27B another.  Don't use what it wrote.  It was so on every card, the A10G, L4 and L40S.  The engine now refuses such a file when it starts, and `tie build` refuses it too.  Exact mode always refused it.  Smaller Qwen3.5 files and Qwen3.5-35B-A3B aren't affected, and neither are CPUs and Apple GPUs.
 - On NVIDIA GPUs, a Qwen3 file with YaRN scaling ran without that scaling, in fast and exact mode, up to v0.8.6.  Its answers were wrong, and its receipts don't replay on a CPU.  Files without YaRN aren't affected, and CPUs always applied it.
 - On NVIDIA GPUs, exact mode didn't give the CPU's answers for a file that mixes weight types inside a layer in an unusual way: `attn_q`, `attn_k` and `attn_v` of different types, or `ffn_gate` and `ffn_up`.  The usual Q4_K_M, Q6_K and Q8_0 files were right, and so was fast mode.
 - The GPU containers carry the license of the Go code in their server, in `/licenses`.  It was missing from v0.8.4 to v0.8.6.

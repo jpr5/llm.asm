@@ -69,6 +69,7 @@ type Config struct {
 	TLSReload          time.Duration
 	APIKey             string // the bearer token itself, from -api-key or the file
 	APIKeyFile         string
+	NoAPIKey           bool   // NO_API_KEY: no bearer token, on purpose
 	KevHead            string // head file of a Kev model: enables POST /v1/systemone
 	BuildManifest      string // build manifest of the image (scripts/tie build): served at GET /v1/build
 	Attest             bool   // TIE_ATTEST: measure at start, serve GET /v1/attestation (attest.go)
@@ -94,6 +95,35 @@ var errNoAttest = errors.New("this image was built without attestation; build wi
 
 // errNoReceipts: TIE_RECEIPTS, a setting of old builds.
 var errNoReceipts = errors.New(`TIE_RECEIPTS is no longer a setting: a request asks for its receipt ("receipt": true), and a server with TIE_ATTEST=1 signs it (docs/RECEIPTS.md)`)
+
+// emptyProtection: a setting that protects the server, given but empty (a
+// secret that did not arrive, a variable the shell does not have), is an error
+// and never means "off". Without a bearer token on purpose: NO_API_KEY=1.
+func emptyProtection(c Config, given map[string]bool) error {
+	for _, p := range []struct{ flag, env, v, without string }{
+		{"api-key", "API_KEY", c.APIKey, "set NO_API_KEY=1 to serve everyone who reaches the port"},
+		{"api-key-file", "API_KEY_FILE", c.APIKeyFile, "set NO_API_KEY=1 to serve everyone who reaches the port"},
+		{"tls-cert", "TLS_CERT", c.TLSCert, "leave it out to serve plain HTTP"},
+		{"tls-key", "TLS_KEY", c.TLSKey, "leave it out to serve plain HTTP"},
+		{"tls-client-ca", "TLS_CLIENT_CA", c.TLSClientCA, "leave it out to ask nobody for a client certificate"},
+		{"attest-machine-secret-file", "ATTEST_MACHINE_SECRET_FILE", c.AttestMachineFile, "leave it out to attest without it"},
+	} {
+		if p.v != "" || c.NoAPIKey && (p.env == "API_KEY" || p.env == "API_KEY_FILE") {
+			continue
+		}
+		name := p.env
+		if given[p.flag] {
+			name = "-" + p.flag
+		} else if _, set := os.LookupEnv(p.env); !set {
+			continue
+		}
+		return fmt.Errorf("%s is given but empty, so the server does not start (did a secret not arrive?): give it a value, or %s", name, p.without)
+	}
+	if c.NoAPIKey && (c.APIKey != "" || c.APIKeyFile != "") {
+		return errors.New("NO_API_KEY=1 (-no-api-key) and a token are both given: leave one of them out")
+	}
+	return nil
+}
 
 func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	var c Config
@@ -165,6 +195,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 		c.APIKey = v
 		return nil
 	})
+	fs.BoolVar(&c.NoAPIKey, "no-api-key", envTrue("NO_API_KEY"), "run without a bearer token on purpose: everyone who reaches the port can use the server. An empty API_KEY or API_KEY_FILE stops the start without this (env NO_API_KEY=1)")
 	num(&c.Threads, "threads", "THREADS", 0, "engine threads (-t) per worker, 0 = automatic: one per usable CPU, or per CPU of each worker's group; at most 64")
 	num(&c.Workers, "workers", "WORKERS", 1, "engine workers, each a process pinned to its own share of the usable CPUs; requests run on as many workers at once")
 	num(&c.Slots, "slots", "SLOTS", 4, "requests each worker runs side by side (engine --slots), decoding them together; engines without batched decode (Qwen3.5, 4-bit weights, ARM without i8mm or in exact mode, x86 AVX1) run one. Each busy slot holds a KV cache of up to ctx tokens")
@@ -220,7 +251,12 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	if err := fs.Parse(args); err != nil {
 		return c, false, err
 	}
-	fs.Visit(func(f *flag.Flag) { c.startupSet = c.startupSet || f.Name == "startup-timeout" })
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	c.startupSet = c.startupSet || given["startup-timeout"]
+	if err := emptyProtection(c, given); err != nil {
+		return c, false, err
+	}
 	if fs.NArg() > 0 {
 		return c, false, fmt.Errorf("unexpected arguments: %v", fs.Args())
 	}
@@ -679,6 +715,9 @@ func main() {
 	}
 	log.Info("listening", "addr", ln.Addr().String(), "engine", strings.Join(engineArgvThreads(cfg, plans[0].Threads), " "), "workers", len(plans), "pid1", pid1,
 		"tls", tlsConf != nil, "client_certs", cfg.TLSClientCA != "", "api_key", cfg.APIKey != "")
+	if openToAll(cfg) {
+		log.Warn("no bearer token: everyone who reaches this port can use the server (set API_KEY or API_KEY_FILE, or NO_API_KEY=1 if that is intended)")
+	}
 	if apiKeyInClear(cfg) {
 		log.Warn("the bearer token crosses the network in clear text: API_KEY is set, TLS is off and the listen address is not loopback")
 	}

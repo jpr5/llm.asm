@@ -851,6 +851,7 @@ Every flag has an environment variable; the flag wins.
 | `-kev-head` | `KEV_HEAD` | empty | head file of a Kev decision model (`MODEL.asmbin.kev`, written by the exporter's `--kev`); enables `POST /v1/systemone` |
 | `-api-key` | `API_KEY` | empty | bearer token, see [Bearer token](#bearer-token) |
 | `-api-key-file` | `API_KEY_FILE` | empty | file with the token; not together with `-api-key` / `API_KEY` |
+| `-no-api-key` | `NO_API_KEY` | off | run without a token on purpose (`1`): an empty `API_KEY` or `API_KEY_FILE` is then no error, and there is no warning |
 | `-healthcheck` | | | probe `/readyz` on the listen port (over HTTPS when TLS is on), exit 0 or 1 |
 | | `MODEL_URL` | empty | download the model file to `MODEL_PATH` on first start, see [Model file downloaded at start](#model-file-downloaded-at-start) |
 | | `MODEL_SHA256` | empty | the sha256 the downloaded (or present) file must have; needed with `MODEL_URL` |
@@ -1003,6 +1004,10 @@ curl -H "Authorization: Bearer $(cat /run/secrets/asm-llm-key)" localhost:8080/v
 - `API_KEY_FILE` (or `-api-key-file`) names a file whose first line is the
   token. Giving a token and a file is an error at start, as is an empty or
   unreadable file or a token with blanks. The file is read once, at start.
+- `API_KEY` or `API_KEY_FILE` given but empty is an error at start: a secret
+  that did not arrive must not open the server. `NO_API_KEY=1` (or
+  `-no-api-key`) runs without a token on purpose. Without a token and without
+  `NO_API_KEY=1` the server logs a warning when it starts.
   A flag is visible in the process list; prefer the variable or the file.
 - The token is compared in constant time and is never logged.
 - It works over plain HTTP and over TLS. Over plain HTTP the token crosses

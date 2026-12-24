@@ -12,6 +12,7 @@ memory half mapped and no others, takes a launch descriptor apart by the
 fields of version 5, and computes what the kernel it knows computes.
 
 What it can't tell: whether the real GPU accepts all of this."""
+import importlib.util
 import mmap
 import os
 import re
@@ -545,13 +546,30 @@ def tape(raw):
     return out
 
 
+def whole_kernels():
+    """The pack's kernels by name, whole (gpu/arm64/gen.py's copy)"""
+    d = os.path.join(ROOT, "gpu", "arm64")
+    spec = importlib.util.spec_from_file_location("arm64_gen", os.path.join(d, "gen.py"))
+    gen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gen)
+    with tempfile.TemporaryDirectory() as t:
+        gen.unpack(t)
+        with open(os.path.join(t, "kernels120.bin"), "rb") as f:
+            image = f.read()
+    with open(os.path.join(d, "kernels120.inc")) as f:
+        at = {l.split("KO_")[1].split(",")[0]: int(l.split(",")[1], 0) for l in f if ".equ" in l}
+    ends = sorted(at.values()) + [len(image)]
+    return {n: image[a:next(b for b in ends if b > a)] for n, a in at.items()}
+
+
 class Player:
-    """The GPU's side of a tape: which kernel each launch has to be, with which descriptor and constants.
+    """The GPU's side of a tape: which kernel each launch has to be, with which descriptor and constants.  Each kernel has to
+    be the pack's, and all of it: a real GPU runs into what is missing.
     work(model, name, constants, block, grid, shared) computes it; without one it writes nothing."""
 
     def __init__(self, raw, work=None):
         self.work, self.launches, self.kernels = work, [], []
-        code, last = {}, {}
+        code, last, whole = {}, {}, whole_kernels()
         for kind, a, size, x, b in tape(raw):
             if kind == 1:
                 last[a] = b
@@ -559,6 +577,9 @@ class Player:
                 q = struct.unpack("<64I", b[32:])
                 pc, cva = q[48] | (q[49] & 0x1FFFF) << 32, q[32] | (q[33] & 0x1FFFF) << 32
                 code[pc] = last[pc]
+                name = b[:32].rstrip(b"\0").decode()
+                if last[pc] != whole.get(name):
+                    raise Wrong("%s on the tape is not the pack's: %d bytes, not %d" % (name, len(last[pc]), len(whole.get(name, b""))))
                 self.launches.append({"code": last[pc], "name": b[:32].rstrip(b"\0").decode(), "const": last[cva], "regs": q[20] >> 8 & 0x1FF,
                                       "barriers": q[23] >> 27, "shared": q[17] & 0x3FFFF, "grid": (q[12], q[13] & 0xFFFF, q[14] & 0xFFFF),
                                       "block": (q[18] >> 16, q[19] & 0xFFFF, q[19] >> 16)})

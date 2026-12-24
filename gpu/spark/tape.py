@@ -160,11 +160,10 @@ class Trace:
         i, off = self.where(struct.unpack_from("<I", q, 192)[0] | (struct.unpack_from("<I", q, 196)[0] & 0x1FFFF) << 32)
         n = self.allocs[i][1]
         base, _ = min((m for m in self.images if 0 <= n - m[1] < 0x100000), key=lambda m: n - m[1])
-        k = [a for a, _ in self.syms]
-        j = k.index(base + off)
-        end = next(a for a in k[j:] if a > base + off)
+        # to the next kernel: nm also lists NASM's local labels (k_x_norm_q.yq_lp, ..@1617.ss16), and those are inside one
+        end = next(a for a, s in self.syms if a > base + off and "." not in s)
         # (a kernel may share its address with its image's label)
-        names = [s for a, s in self.syms if a == base + off and not s.endswith("_start")]
+        names = [s for a, s in self.syms if a == base + off and "." not in s and not s.endswith("_start")]
         return i, off, end - base - off, names[0]
 
 
@@ -352,7 +351,7 @@ class Tape:
 
 
 def check():
-    """Every kernel on the tapes is, byte for byte, in the pack as it is now"""
+    """Every kernel on the tapes is, byte for byte, in the pack as it is now, and whole"""
     import model as spark                       # tests/model.py
     d = tempfile.mkdtemp()
     o = os.path.join(d, "ops_pack.o")
@@ -366,7 +365,8 @@ def check():
     bad = 0
     for path in sorted(os.listdir(os.path.join(HERE, "tapes"))):
         with lzma.open(os.path.join(HERE, "tapes", path)) as f:
-            launches = spark.Player(f.read()).launches
+            raw = f.read()
+        launches = spark.Player(raw).launches       # (it stops at a kernel that is not whole)
         old = sorted({l["name"] for l in launches if l["code"] not in pack})
         print("tapes/%s: %d launches of %d kernels, %s" % (path, len(launches), len({l["name"] for l in launches}),
               "NOT today's: %s; make it again" % " ".join(old) if old else "all today's"))

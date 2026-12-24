@@ -125,6 +125,16 @@ def main():
     t.check("%d launches: past the queue's 1,024 entries, twice" % (9 * n), rc == 0 and not m.wrong and m.launches == 9 * n > 2048 and
             "%d given, %d ended, read pointer 0" % (9 * n + 1, 9 * n + 1) in out, (rc, m.wrong, out[-600:]))
     raw = tapes["qwen3"]
+    # a kernel cut off after 576 bytes, as the first tapes had them (up to a local label): a GPU runs into zeros there
+    short, code = raw[:64], next(l["code"] for l in model.Player(raw).launches if l["name"] == "k_x_norm_q")
+    for kind, a, size, x, b in model.tape(raw):
+        b = b[:576] if b == code else b
+        short += struct.pack("<IIQQQ", kind, 0, a, len(b) if kind == 1 else size, x) + b + bytes(-len(b) % 8)
+    try:
+        model.Player(short)
+        t.check("a tape with a cut kernel is refused", False)
+    except model.Wrong as e:
+        t.check("a tape with a cut kernel is refused", "k_x_norm_q on the tape is not the pack's: 576 bytes, not 9984" in str(e), e)
     m, rc, out, n = play(raw, 1, no_images=True)
     t.check("a driver that gives a large buffer as a notifier only", rc == 0 and not m.wrong and "was refused: 0x57" in out, (rc, m.wrong, out))
     # another sum for the last check of the ninth launch

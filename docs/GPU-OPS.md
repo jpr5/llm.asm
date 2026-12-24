@@ -106,8 +106,9 @@ of 512 end where they do without a window, so a row's first one may be short
 runtime checks it (`graph.asm`, `feat_ok`), no predicate has to. The rows with
 it are written with `ROWF`, `EROWF`, `XROWF` or `BROWF` (`tie_rows.inc`). The
 sm86 pack has them for heads of 64 in exact mode, under test
-(`k_x_attn_w_h64`, `k_x_attn_tw_h64`). They take sinks too (`sink=`,
-`ATA_SINK`, `PM_SINK`): one f32 a query head, a score without a value.
+(`k_x_attn_w_h64`, `k_x_attn_tw_h64`, and `k_x_attn_bw_h64` for the prompts of
+groups of 4 and 8). They take sinks too (`sink=`, `ATA_SINK`, `PM_SINK`): one
+f32 a query head, a score without a value.
 
 A pack may serve a pair of consecutive calls with one kernel (`PE_FUSE`: the
 row names the second op, its predicate sees both): the dense decode's
@@ -2429,6 +2430,9 @@ which thread holds what:
   fmas; the queries stay in registers (heads of 256: in shared memory). The
   tree's last three steps go across the threads, each halving the rows a
   thread holds. Past one chunk the scores are still computed twice.
+  `k_x_attn_bw_h64` is the same with a window and sinks: a CTA's tiles go from
+  its first token's first position to its last token's last, and each token
+  takes the positions of its own window from them.
 - One token (`k_x_attn_c`, `k_x_attn35_c`, then `k_x_attn_m`,
   `k_x_attn35_m`): a CTA a chunk of 512 positions, then a launch that merges
   the chunks in order. Their outputs lie in `FMT_Q8E`'s int8 rows, which

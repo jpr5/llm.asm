@@ -110,6 +110,19 @@ p_h_att_b:
     xor eax,eax
 .r: ret
 
+p_h_att_bw:                             ; the same with a window or sinks: groups of 8 too
+    call p_h_att
+    test eax,eax
+    jz .r
+    cmp ecx,8
+    je .c
+    cmp ecx,4
+    sete al
+.c: cmp dword [rdi+ATA_KVSTRIDE],96 * 512 * HD_W * 4
+    jbe .r
+    xor eax,eax
+.r: ret
+
 p_h_att_t:                              ; four or more: K through a shared tile
     call p_h_att
     test eax,eax
@@ -230,6 +243,10 @@ a_x_attn_w:
     mov rax,[rsi+ATA_SINK]
     mov [rdi+0x1a8],rax
     jmp a_x_attn
+
+a_x_attn_bw:                            ; the same, 8 tokens a CTA
+    call a_x_attn_w
+    jmp a_x_attn_b.b
 
 ; k_h_attn, then k_h_quant_q8 on its rows
 a_h_attn_q:

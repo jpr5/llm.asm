@@ -14,6 +14,7 @@ XATTN k_x_attn_w_h64, 0, 64, 1
 XATTN k_x_attn_tw_h64, 1, 64, 1
 %assign xb_nv 2
 XATTNB k_x_attn_b_h64
+XATTNB k_x_attn_bw_h64, 1
 XATTNC k_x_attn_c_h64
 XATTNM k_x_attn_m_h64
 %assign xb_nv 4

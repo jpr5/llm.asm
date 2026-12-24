@@ -6,7 +6,7 @@
 ;   an array of {"type":"text","text":...}), max_tokens,
 ;   max_completion_tokens, temperature, top_p, seed, stream,
 ;   stream_options.include_usage, think, chat_template_kwargs.enable_thinking (else as the
-;   model's template has it), reasoning_effort (refused),
+;   model's template has it), reasoning_effort (none: thinking off; else refused),
 ;   model, receipt; n must be 1; stop, tools and logprobs are refused.
 ;
 ; The request is parsed in place (strings are unescaped where they lie in the
@@ -433,8 +433,18 @@ api_chat:
     lea     rbp, [rel c_stop_bad]
     jmp     .raw
 .k_effort:
-    lea     rbp, [rel c_effort_bad]
-    jmp     .raw
+    call    js_str
+    test    rax, rax
+    jz      .bad_json
+    mov     ecx, 2                      ; a level
+    cmp     rdx, 4
+    jne     .effort_set
+    cmp     dword [rax], 'none'
+    jne     .effort_set
+    mov     ecx, 1
+.effort_set:
+    mov     [rel c_effort], rcx
+    jmp     .next
 .k_tools:
     lea     rbp, [rel c_tools_bad]
 .raw:
@@ -806,18 +816,22 @@ api_chat:
     je      .stop_ok
     FAIL    "invalid_value", "n", "only n = 1 is supported"
 .stop_ok:
-    mov     rax, [rel c_think_kw]       ; the think switch: chat_template_kwargs' before think
+    lea     rcx, [rel s_kwargs]         ; the think switch: chat_template_kwargs', else
+    mov     rax, [rel c_think_kw]       ; think, else reasoning_effort none
     test    rax, rax
-    js      .think_one
-    mov     [rel c_think], rax
-.think_one:
+    jns     .think_one
+    lea     rcx, [rel s_think]
     mov     rax, [rel c_think]
     test    rax, rax
-    js      .think_ok
-    lea     rcx, [rel s_think]
-    lea     rdx, [rel s_kwargs]
-    cmp     qword [rel c_think_kw], 0
-    cmovge  rcx, rdx
+    jns     .think_one
+    cmp     qword [rel c_effort], 1
+    jne     .think_ok
+    test    qword [rel g_engine_info + EI_THINK], 8
+    jnz     .think_ok
+    lea     rcx, [rel s_effort]
+    xor     eax, eax
+.think_one:
+    mov     [rel c_think], rax
     mov     edi, 400
     lea     rdx, [rel s_unsupported]
     lea     r8, [rel s_m_think_off]
@@ -952,9 +966,25 @@ api_chat:
     cmovz   rax, rcx
 .seed_set:
     mov     [rbp + GR_SEED], rax
-    cmp     qword [rel c_effort_bad], 0
-    je      .effort_ok
-    FAIL    "unsupported_parameter", "reasoning_effort", "this model has no reasoning effort"
+    mov     rax, [rel c_effort]
+    test    eax, eax
+    jz      .effort_ok
+    mov     rcx, [rel g_engine_info + EI_THINK]
+    test    ecx, 8
+    jz      .effort_1
+    FAIL    "unsupported_parameter", "reasoning_effort", "reasoning_effort is not supported here"
+.effort_1:
+    cmp     eax, 1
+    jne     .effort_2
+    cmp     qword [rel c_think], 1
+    jne     .effort_ok
+    FAIL    "invalid_value", "reasoning_effort", "reasoning_effort none contradicts the think switch"
+.effort_2:
+    test    ecx, 1
+    jnz     .effort_3
+    FAIL    "unsupported_parameter", "reasoning_effort", "thinking cannot be turned on for this model"
+.effort_3:
+    FAIL    "unsupported_parameter", "reasoning_effort", "this model has no levels of reasoning effort: turn thinking on or off with think"
 .effort_ok:
     mov     rax, [rel c_think]          ; 1, 0, or -1: as the model does without the switch
     test    rax, rax
@@ -2914,6 +2944,7 @@ s_max_ctokens:  db "max_completion_tokens", 0
 s_include_usage: db "include_usage"
 s_enable_thinking: db "enable_thinking"
 s_think:        db "think", 0
+s_effort:       db "reasoning_effort", 0
 s_kwargs:       db "chat_template_kwargs", 0
 s_unsupported:  db "unsupported_parameter", 0
 s_m_think_on:   db "thinking cannot be turned on for this model", 0
@@ -3003,7 +3034,7 @@ c_receipt:      resq 1
 c_n_bad:        resq 1
 c_stop_bad:     resq 1
 c_tools_bad:    resq 1
-c_effort_bad:   resq 1
+c_effort:       resq 1                  ; reasoning_effort: 0 absent, 1 none, 2 a level
 c_model:        resq 1
 c_model_len:    resq 1
 c_rf_on:        resq 1                  ; response_format: present

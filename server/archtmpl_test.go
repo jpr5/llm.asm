@@ -333,6 +333,7 @@ func TestThinkTemplate(t *testing.T) {
 func TestThinkSwitch(t *testing.T) {
 	const on, off = `,"think":true`, `,"think":false`
 	kwOn, kwOff := `,"chat_template_kwargs":{"enable_thinking":true}`, `,"chat_template_kwargs":{"enable_thinking":false}`
+	const none = `,"reasoning_effort":"none"`
 	const js = `,"response_format":{"type":"json_object"}`
 	for _, c := range []struct {
 		kind  uint32 // 0: Qwen3
@@ -348,10 +349,16 @@ func TestThinkSwitch(t *testing.T) {
 		{tplLlama31, "", false, ""}, {tplLlama31, off, false, ""}, {tplLlama31, on, false, "think"}, {tplGemma4, kwOn, false, "chat_template_kwargs"},
 		{tplR1Think, "", true, ""}, {tplR1Think, on, true, ""}, {tplR1Think, js, true, ""}, {tplR1, off, false, "think"},
 		{tplChatMLBos, `,"reasoning_effort":"low"`, false, "reasoning_effort"}, {0, `,"reasoning_effort":"low"`, false, "reasoning_effort"},
-		{tplGptOss, `,"reasoning_effort":"low"`, false, ""},
+		{tplGptOss, `,"reasoning_effort":"low"`, false, ""}, {tplGptOss, none, false, "reasoning_effort"},
+		{tplLlama31, `,"reasoning_effort":"medium"`, false, "reasoning_effort"}, {tplLlama31, none, false, ""},
+		{tplChatMLBos, none, false, ""}, {tplChatMLTh, off + none, false, ""}, {tplChatMLTh, kwOn + none, false, "reasoning_effort"},
+		{0, none, false, ""}, {tplR1Think, none, false, "reasoning_effort"}, {tplQwen4, none, false, ""},
 	} {
 		var info ReadyInfo
-		if c.kind != 0 {
+		if c.kind == tplQwen4 { // (readyArch has no frame of it)
+			info = archInfo(tplChatMLTh)
+			info.Arch.Kind = tplQwen4
+		} else if c.kind != 0 {
 			info = archInfo(c.kind)
 		}
 		var req chatRequest

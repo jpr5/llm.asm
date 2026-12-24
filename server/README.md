@@ -112,8 +112,13 @@ The switch is never ignored. Where a model can't do what it asks, the answer
 is a 400 with the code `unsupported_parameter`: turning thinking on for Llama
 3.x, Mistral, SmolLM2, Qwen2.5, Qwen3-Next Instruct, Granite before 4.2,
 Phi-4-mini and Gemma 4 (whose thinking isn't offered), and turning it off for
-DeepSeek-R1 distills. `reasoning_effort` gets the same answer from every model
-but gpt-oss and Qwen4.
+DeepSeek-R1 distills. Turning it off for a model that never thinks is fine.
+
+`"reasoning_effort": "none"` means thinking off, by the same rule. gpt-oss takes
+`low`, `medium` and `high` (it always reasons, so not `none`), Qwen4 `low`,
+`high`, `xhigh` and `off`. The other models have no levels and answer any
+other value with a 400; use `think` there. `none` together with a switch
+that turns thinking on is a 400 too.
 
 ### Prompt construction
 

@@ -350,7 +350,7 @@ type chatRequest struct {
 	LogitBias           map[string]*float64 `json:"logit_bias"`
 	ResponseFormat      json.RawMessage     `json:"response_format"`  // structured output (structured.go)
 	Think               *bool               `json:"think"`            // extension: thinking on or off
-	ReasoningEffort     *string             `json:"reasoning_effort"` // gpt-oss: low, medium, high
+	ReasoningEffort     *string             `json:"reasoning_effort"` // none: thinking off; gpt-oss: low, medium, high
 	PromptDate          *string             `json:"prompt_date"`      // extension, gpt-oss: the date its prompt carries, YYYY-MM-DD (default today)
 	Receipt             *bool               `json:"receipt"`          // extension: a replay receipt with the answer (receipt.go)
 	ChatTemplateKwargs  *struct {
@@ -499,6 +499,10 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 	if req.ChatTemplateKwargs != nil && req.ChatTemplateKwargs.EnableThinking != nil {
 		asked, switchName = req.ChatTemplateKwargs.EnableThinking, "chat_template_kwargs"
 	}
+	effortNone := req.ReasoningEffort != nil && *req.ReasoningEffort == "none" && !(info.Arch != nil && info.Arch.Kind == tplGptOss)
+	if effortNone && asked == nil { // "none" is thinking off
+		asked, switchName = new(bool), "reasoning_effort"
+	}
 	if asked != nil {
 		think = *asked
 		if think && !canOn {
@@ -588,25 +592,33 @@ func (s *Server) parseChat(req *chatRequest) (*parsedChat, *apiError) {
 		if think {
 			a.Effort = "high"
 		}
-		if req.ReasoningEffort != nil {
+		if req.ReasoningEffort != nil && !effortNone {
 			switch e := *req.ReasoningEffort; e {
 			case "xhigh", "high", "low", "off":
 				a.Effort = e
 			default:
-				return nil, badRequest("reasoning_effort", "invalid_value", "reasoning_effort must be xhigh, high, low or off")
+				return nil, badRequest("reasoning_effort", "invalid_value", "reasoning_effort must be xhigh, high, low, off or none")
 			}
 		}
 		info.Arch = &a
 	}
-	if req.ReasoningEffort != nil && (info.Arch == nil || info.Arch.Kind != tplGptOss && info.Arch.Kind != tplQwen4) {
-		return nil, badRequest("reasoning_effort", "unsupported_parameter", "this model has no reasoning effort")
+	if effortNone && think {
+		return nil, badRequest("reasoning_effort", "invalid_value", "reasoning_effort none contradicts the think switch")
 	}
-	if req.ReasoningEffort != nil && info.Arch.Kind == tplGptOss {
+	if req.ReasoningEffort != nil && !effortNone && (info.Arch == nil || info.Arch.Kind != tplGptOss && info.Arch.Kind != tplQwen4) {
+		if !canOn {
+			return nil, badRequest("reasoning_effort", "unsupported_parameter", "thinking cannot be turned on for this model")
+		}
+		return nil, badRequest("reasoning_effort", "unsupported_parameter", "this model has no levels of reasoning effort: turn thinking on or off with think")
+	}
+	if req.ReasoningEffort != nil && info.Arch != nil && info.Arch.Kind == tplGptOss {
 		switch e := *req.ReasoningEffort; e {
 		case "low", "medium", "high":
 			a := *info.Arch
 			a.Effort = e
 			info.Arch = &a
+		case "none":
+			return nil, badRequest("reasoning_effort", "unsupported_parameter", "this model always reasons: reasoning_effort must be low, medium or high")
 		default:
 			return nil, badRequest("reasoning_effort", "invalid_value", "reasoning_effort must be low, medium or high")
 		}

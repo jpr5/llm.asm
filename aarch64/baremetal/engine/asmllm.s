@@ -394,6 +394,11 @@ engine_info:
         bl      chat_thinks
         mov     x30, x13
         mov     w9, w0
+        LDG     x0, g_kind
+        cmp     x0, #13                         // gpt-oss: it has levels of effort
+        b.ne    1f
+        orr     w9, w9, #8
+1:
         mov     x0, x12
         str     x9, [x0, #EI_THINK]
         ADRL    x10, g_ready                    // READY payload

@@ -9,7 +9,7 @@ What changed for people running TIE, newest first.  Downloads and image ids for 
 - **Run `make tie-attest` again** after you check out this release.  `tie verify` won't use one from another release.
 - **Check signatures with cosign 3.1.3 or newer,** or with 2.6.5 or newer of the 2.x line.  Images, downloads and the Helm chart are now signed with cosign 3, in its new format, and an older cosign may not find or read that.  Signatures of earlier releases stay as they are, and the same commands check them ([docs](docs/DISTRIBUTION.md#what-a-user-runs-to-verify)).
 - **Nemotron 3 and Granite 4.2 now think before they answer,** as their own templates have it.  Their replies start with the reasoning, then `</think>` and the answer.  Give `max_tokens` room for it, or send `"think": false` (`--no-think` on the command line) to get direct answers as before ([docs](server/README.md#thinking)).
-- **A switch that a model can't follow is an error now.**  `"think": true` for a model that can't think, `"think": false` for a DeepSeek-R1 distill, and `reasoning_effort` for any model but gpt-oss and Qwen4 get a 400.  Before, the server ignored them.
+- **A switch that a model can't follow is an error now.**  `"think": true` for a model that can't think, `"think": false` for a DeepSeek-R1 distill, and a `reasoning_effort` level for any model but gpt-oss and Qwen4 get a 400 (`"none"` means thinking off).  Before, the server ignored them.
 - **Ask again if you ran a Qwen3 file with YaRN scaling on an NVIDIA GPU,** such as Unsloth's Qwen3-8B-128K.  The answers were wrong (see Fixed).
 
 **Added**

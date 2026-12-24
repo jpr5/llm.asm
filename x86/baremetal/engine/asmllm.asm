@@ -366,6 +366,10 @@ engine_info:
     mov     rdi, [rel g_kind]
     mov     esi, [rel g_crf]
     call    chat_thinks
+    cmp     dword [rel g_kind], 13      ; gpt-oss: it has levels of effort
+    jne     .thinks
+    or      eax, 8
+.thinks:
     mov     [rbx + EI_THINK], rax
     mov     rdi, rbx
     pop     rbx

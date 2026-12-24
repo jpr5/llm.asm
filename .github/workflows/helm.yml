@@ -105,6 +105,14 @@ jobs:
             | kubectl apply --dry-run=server -f -
           helm template t "$CHART" --set model=qwen3.6-35b-a3b-ud-q4_k_m,networkPolicy.enabled=true \
             | kubectl apply --dry-run=server -f -
+      - name: Without the chart's token the server is told so, unless there's another one
+        run: |
+          helm template t "$CHART" > on.yaml
+          helm template t "$CHART" --set apiKey.enabled=false > off.yaml
+          helm template t "$CHART" --set apiKey.enabled=false,env.API_KEY_FILE=/x > own.yaml
+          helm template t "$CHART" --set 'apiKey.enabled=false,extraEnv[0].name=API_KEY,extraEnv[0].value=x' > extra.yaml
+          for f in on own extra; do grep -q 'name: NO_API_KEY' $f.yaml && { echo "$f: NO_API_KEY beside a token"; exit 1; }; done
+          grep -A 1 'name: NO_API_KEY' off.yaml | grep -q 'value: "1"'
       - name: Install Qwen3-0.6B
         run: |
           # 2 of the runner's 4 CPUs: the cluster's own pods take the rest

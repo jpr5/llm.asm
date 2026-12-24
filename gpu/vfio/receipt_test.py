@@ -45,7 +45,7 @@ class Server:
             self.url = "http://127.0.0.1:%d" % s.getsockname()[1]
         env = {k: v for k, v in os.environ.items() if k not in ("API_KEY", "API_KEY_FILE", "ENGINE_ARGS", "TIE_EXACT")}
         env.update(LISTEN=self.url[7:], MODEL_PATH=os.path.abspath(model), MODEL_NAME="m", ENGINE_PATH=engine, ENGINE_ARGS=mode,
-                   CTX_LEN="2048", SLOTS="1", WORKERS="1")
+                   CTX_LEN="2048", SLOTS="1", WORKERS="1", NO_API_KEY="1")
         self.log = tempfile.TemporaryFile()
         self.p = subprocess.Popen([binary, "-build-manifest", version], env=env, stdout=self.log, stderr=self.log)
         for _ in range(3000):

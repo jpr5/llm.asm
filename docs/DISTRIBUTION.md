@@ -157,7 +157,7 @@ the server's user) and `MODEL_URL`, `MODEL_SHA256`, `MODEL_SIZE`,
 downloads the file, continues a cut transfer, checks size and sha256 and
 only then serves ([server/README.md](../server/README.md#model-file-downloaded-at-start)):
 
-    docker run --rm -p 8080:8080 -v tie-models:/models ghcr.io/jpr5/tie:server-qwen3.6-35b-a3b-ud-q4_k_m
+    docker run --rm -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 -v tie-models:/models ghcr.io/jpr5/tie:server-qwen3.6-35b-a3b-ud-q4_k_m
 
 A Qwen4 model is two files. The second line of its pin file, with `ple` as
 the sixth field, pins the PLE table: any repository, the file with its folder
@@ -1673,13 +1673,20 @@ checks the others.
    out of next.
 5. **Website and model pages.**  The hand-written pages on `gh-pages`, and the
    model pages, which come from `scripts/site/`.  Push them once the release is
-   published: their commands use the newest release's number.
+   published: their commands use the newest release's number.  **For the first
+   release after v0.8.6:** the server doesn't start without a token any more, so
+   every run line there needs `API_KEY` or `NO_API_KEY=1`.  That's ready on the
+   branches `site-api-key` (for `scripts/site/`) and `site-api-key-pages` (for
+   `gh-pages`).
 6. **GPU containers.**  Run the ones of this commit on a GPU, the V710's with
    `scripts/gpu/v710-check.sh` ([GPU containers](#gpu-containers)).
 7. **Real model files.**  `make test-real-models` with files of each family
    ([TESTING.md](TESTING.md)), on an x86-64 and on an ARM64 machine.  No
    workflow runs these.
-8. **Release notes.**  Written from [RELEASE-NOTES.md](RELEASE-NOTES.md), ready
+8. **Security review.**  `docs/ATTACK-SURFACE.md` is checked in CI.  Before version 1,
+   and before a release with a new listening path or file format, also a full pass over
+   it: what came in since the last one, attacked place by place.
+9. **Release notes.**  Written from [RELEASE-NOTES.md](RELEASE-NOTES.md), ready
    to go into the draft release while the workflow runs.  A draft without them
    is published with GitHub's generated notes.
 

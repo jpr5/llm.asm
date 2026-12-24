@@ -88,10 +88,20 @@ func (p *fetchProgress) String() string {
 	return fmt.Sprintf("%d bytes", h)
 }
 
+// shown: the URL as the log may have it. A signed URL has its secret in the query.
+func (s fetchSpec) shown() string {
+	u, err := url.Parse(s.URL)
+	if err != nil {
+		return s.setting("URL")
+	}
+	u.User, u.RawQuery, u.Fragment = nil, "", ""
+	return u.String()
+}
+
 func (s fetchSpec) check() error {
 	u, err := url.Parse(s.URL)
 	if err != nil || u.Scheme != "https" || u.Host == "" {
-		return fmt.Errorf("%s %q: an https:// URL is needed", s.setting("URL"), s.URL)
+		return fmt.Errorf("%s: an https:// URL is needed", s.setting("URL"))
 	}
 	if len(s.SHA256) != 64 || strings.Trim(s.SHA256, "0123456789abcdef") != "" {
 		return fmt.Errorf("%s needs %s: the file's sha256, 64 lower-case hex digits", s.setting("URL"), s.setting("SHA256"))
@@ -162,7 +172,7 @@ func ensureModel(ctx context.Context, s fetchSpec, client *http.Client, log *slo
 		f.Close()
 		os.Remove(f.Name())
 	}
-	log.Info("downloading the "+s.what(), "url", s.URL, "path", s.Path, "bytes", s.Size, "sha256", s.SHA256)
+	log.Info("downloading the "+s.what(), "url", s.shown(), "path", s.Path, "bytes", s.Size, "sha256", s.SHA256)
 	var err error
 	for try, wait := 1, 5*time.Second; ; try, wait = try+1, min(2*wait, 2*time.Minute) {
 		if err = download(ctx, s, client, log, p); err == nil || ctx.Err() != nil || errors.Is(err, errFatal) || try == 8 {
@@ -237,6 +247,10 @@ func download(ctx context.Context, s fetchSpec, client *http.Client, log *slog.L
 		}
 		resp, err := client.Do(req)
 		if err != nil {
+			var ue *url.Error // its text has the whole URL
+			if errors.As(err, &ue) {
+				err = fmt.Errorf("%s: %w", s.shown(), ue.Err)
+			}
 			return err
 		}
 		defer resp.Body.Close()
@@ -264,9 +278,9 @@ func download(ctx context.Context, s fetchSpec, client *http.Client, log *slog.L
 			}
 		case resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests &&
 			resp.StatusCode != http.StatusRequestedRangeNotSatisfiable:
-			return fmt.Errorf("%w: %s answered %s", errFatal, s.URL, resp.Status)
+			return fmt.Errorf("%w: %s answered %s", errFatal, s.shown(), resp.Status)
 		default:
-			return fmt.Errorf("%s answered %s", s.URL, resp.Status)
+			return fmt.Errorf("%s answered %s", s.shown(), resp.Status)
 		}
 		f, err := os.OpenFile(part, flags, 0o644)
 		if err != nil {
@@ -422,7 +436,7 @@ func fetchModel(cfg Config, specs []fetchSpec, tlsConf *tls.Config, log *slog.Lo
 		log.Error("listen", "err", err)
 		return false
 	} else {
-		go serve(hs, ln)
+		go serve(hs, limitConns(ln, cfg.MaxConns))
 	}
 	client := &http.Client{Transport: &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,

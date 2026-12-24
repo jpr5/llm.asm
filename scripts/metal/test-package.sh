@@ -54,6 +54,7 @@ says 1 'no such file' "$D/bin/tie-serve" "$T/missing.gguf"
 head -c 100000 /dev/zero > "$T/broken.gguf"
 export LISTEN="127.0.0.1:$PORT"
 says 1 'not a GGUF file' "$D/bin/tie-serve" "$T/broken.gguf"
+says 2 'no token is set' env LISTEN=":$PORT" "$D/bin/tie-serve" "$T/broken.gguf"
 [ -n "$MODEL" ] || exit 0
 
 r=0; "$D/bin/tie-metal" -m "$MODEL" -c 512 --fast --ids 1,2,3 -n 4 > "$T/out" 2>&1 || r=$?

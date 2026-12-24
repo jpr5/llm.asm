@@ -26,7 +26,7 @@ start_server() { # $1 binary, $2 cpus, $3 port, rest: env assignments
 	if curl -s -o /dev/null 127.0.0.1:$port/healthz 2>/dev/null; then
 		echo "port $port still answers: refusing to start a second server" >&2; exit 1
 	fi
-	env "$@" LISTEN=127.0.0.1:$port ENGINE_PATH="$ENGINE" MODEL_PATH="$MODEL" LOG_FORMAT=json \
+	env "$@" NO_API_KEY=1 LISTEN=127.0.0.1:$port ENGINE_PATH="$ENGINE" MODEL_PATH="$MODEL" LOG_FORMAT=json \
 		taskset -c "$cpus" "$bin" > "$OUT/server-$port.log" 2>&1 &
 	SPID=$!
 	local t0=$(date +%s.%N)

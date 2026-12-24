@@ -49,6 +49,7 @@ type Config struct {
 	Slots              int
 	CtxLen             int
 	QueueSize          int
+	MaxConns           int // open connections (connlimit.go)
 	MaxPending         int // requests that may be read and parsed at once; 0: Workers*Slots+QueueSize
 	RequestTimeout     time.Duration
 	ShutdownTimeout    time.Duration
@@ -195,7 +196,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 		c.APIKey = v
 		return nil
 	})
-	fs.BoolVar(&c.NoAPIKey, "no-api-key", envTrue("NO_API_KEY"), "run without a bearer token on purpose: everyone who reaches the port can use the server. An empty API_KEY or API_KEY_FILE stops the start without this (env NO_API_KEY=1)")
+	fs.BoolVar(&c.NoAPIKey, "no-api-key", envTrue("NO_API_KEY"), "run without a bearer token on purpose: everyone who reaches the port can use the server. Without a token, a client CA or this the server does not start (env NO_API_KEY=1)")
 	num(&c.Threads, "threads", "THREADS", 0, "engine threads (-t) per worker, 0 = automatic: one per usable CPU, or per CPU of each worker's group; at most 64")
 	num(&c.Workers, "workers", "WORKERS", 1, "engine workers, each a process pinned to its own share of the usable CPUs; requests run on as many workers at once")
 	num(&c.Slots, "slots", "SLOTS", 4, "requests each worker runs side by side (engine --slots), decoding them together; engines without batched decode (Qwen3.5, 4-bit weights, ARM without i8mm or in exact mode, x86 AVX1) run one. Each busy slot holds a KV cache of up to ctx tokens")
@@ -204,6 +205,7 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	num(&c.AttestPCR, "attest-pcr", "ATTEST_PCR", 15, "PCR (8..15) that -attest extends with the measurements")
 	num(&c.QueueSize, "queue", "QUEUE_SIZE", 4, "requests that may wait for the engine")
 	num(&c.MaxPending, "max-pending", "MAX_PENDING", 0, "requests whose bodies may be read and parsed at once, before they reach the queue; more are answered 503 unread (0 = workers*slots + queue)")
+	num(&c.MaxConns, "max-connections", "MAX_CONNECTIONS", 2048, "open connections; one more takes the place of the one that has waited longest without a request in work")
 	num(&maxBody, "max-body", "MAX_BODY_BYTES", 1<<20, "maximum request body size")
 	num(&c.MaxMessages, "max-messages", "MAX_MESSAGES", 256, "maximum messages per request")
 	num(&c.DefaultMaxTokens, "default-max-tokens", "DEFAULT_MAX_TOKENS", 512, "max_tokens when the request has none")
@@ -260,6 +262,9 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 	if fs.NArg() > 0 {
 		return c, false, fmt.Errorf("unexpected arguments: %v", fs.Args())
 	}
+	if err := clearSwitches(); err != nil {
+		return c, false, err
+	}
 	c.MaxBodyBytes = int64(maxBody)
 	if c.ModelName == "" {
 		c.ModelName = modelNameFor(c.ModelPath)
@@ -279,6 +284,8 @@ func parseConfig(args []string, out io.Writer) (Config, bool, error) {
 		return c, false, errors.New("draft-p-min must be 0..1")
 	case c.QueueSize < 0:
 		return c, false, errors.New("queue must be >= 0")
+	case c.MaxConns < 1:
+		return c, false, errors.New("max-connections must be >= 1")
 	case c.MaxPending < 0:
 		return c, false, errors.New("max-pending must be >= 0")
 	case c.MaxBodyBytes < 1024:
@@ -521,15 +528,19 @@ func probe(c Config) int {
 	return 0
 }
 
+// readTimeout: a whole request, headers and body, has arrived by then.
+const readTimeout = 60 * time.Second
+
 func newHTTPServer(cfg Config, h http.Handler, tlsConf *tls.Config, baseCtx context.Context, log *slog.Logger) *http.Server {
 	hs := &http.Server{
 		Addr:              cfg.Listen,
 		Handler:           h,
 		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       60 * time.Second,
+		ReadTimeout:       readTimeout,
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    64 << 10,
 		BaseContext:       func(net.Listener) context.Context { return baseCtx },
+		ConnContext:       connContext,
 		TLSConfig:         tlsConf,
 	}
 	if tlsConf != nil {
@@ -549,6 +560,10 @@ func main() {
 	}
 	if healthcheck {
 		os.Exit(probe(cfg))
+	}
+	if err := protected(cfg); err != nil {
+		fmt.Fprintln(os.Stderr, "server:", err)
+		os.Exit(2)
 	}
 	var handler slog.Handler = slog.NewTextHandler(os.Stderr, nil)
 	if cfg.LogFormat == "json" {
@@ -715,14 +730,11 @@ func main() {
 	}
 	log.Info("listening", "addr", ln.Addr().String(), "engine", strings.Join(engineArgvThreads(cfg, plans[0].Threads), " "), "workers", len(plans), "pid1", pid1,
 		"tls", tlsConf != nil, "client_certs", cfg.TLSClientCA != "", "api_key", cfg.APIKey != "")
-	if openToAll(cfg) {
-		log.Warn("no bearer token: everyone who reaches this port can use the server (set API_KEY or API_KEY_FILE, or NO_API_KEY=1 if that is intended)")
-	}
 	if apiKeyInClear(cfg) {
 		log.Warn("the bearer token crosses the network in clear text: API_KEY is set, TLS is off and the listen address is not loopback")
 	}
 	serveErr := make(chan error, 1)
-	go func() { serveErr <- serve(hs, ln) }()
+	go func() { serveErr <- serve(hs, limitConns(ln, cfg.MaxConns)) }()
 
 	sigs := make(chan os.Signal, 2)
 	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)

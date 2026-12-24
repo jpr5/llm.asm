@@ -205,7 +205,7 @@ func TestReceiptOffAndRefused(t *testing.T) {
 		}
 	}
 	ask := `{"messages":[{"role":"user","content":"hi"}],"stream":true,"receipt":true}`
-	eng.prompt = nil // an engine that does not know the flag
+	eng.prompt = nil                                                         // an engine that does not know the flag
 	for _, msg := range []string{"invalid request field", "unknown flags"} { // the CPU engines' and the Metal engine's words
 		eng.err = &EngineError{Code: errField, Msg: msg}
 		if code, got := postRaw(t, ts.URL, ask); code != 400 || !strings.Contains(got, "receipt_unavailable") {

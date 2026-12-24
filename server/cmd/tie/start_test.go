@@ -668,3 +668,40 @@ func TestStartNoOS(t *testing.T) {
 		t.Errorf("no expectation: %v\n%s", ok, errs)
 	}
 }
+
+// A place whose firmware TIE has not seen is named before the question, not after the check.
+func TestStartSaysUntested(t *testing.T) {
+	e, _ := (&verify.ImageExpect{ImageDigest: strings.Repeat("5a", 48), Config: "engine=--exact\n", Manifest: "{}"}).JSON()
+	hex48 := strings.Repeat("5a", 48)
+	for _, c := range []struct {
+		args []string
+		want string // before the question; empty: nothing
+	}{
+		{[]string{"azure"}, ""},
+		{[]string{"azure", "--region", "eastus"}, "NOT TESTED in eastus.  On Azure, TIE has only been tested in westus."},
+		{[]string{"azure", "--region", "eastus", "--snp-measurement", hex48}, ""},
+		{[]string{"google", "--zone", "europe-west4-a"}, ""}, // the container's check takes it, with a warning
+		{[]string{"google", "--no-os"}, ""},
+		{[]string{"google", "--no-os", "--zone", "europe-west4-a"}, "NOT TESTED in europe-west4-a.  On Google Cloud, TIE has only been tested in us-central1-a."},
+		{[]string{"aws"}, ""},
+	} {
+		w := newWorld(t, up)
+		args := append(c.args, "--allow", "203.0.113.5", "--image", "x/y")
+		if slices.Contains(args, "--no-os") {
+			args = append(args, "--expect", w.write("e", string(e)))
+		} else {
+			args = append(args, "--manifest", w.build)
+		}
+		_, _, errs := w.run(cmdStart, "no\n", args...)
+		before, _, asked := strings.Cut(errs, "Create it?")
+		if !asked || c.want == "" && strings.Contains(before, "NOT TESTED") || !strings.Contains(before, c.want) {
+			t.Errorf("%q: want %q before the question\n%s", c.args, c.want, errs)
+		}
+	}
+	w := newWorld(t, up)
+	for _, args := range [][]string{{"--snp-measurement", "5a"}, {"--tdx-measurement", hex48}} {
+		if ok, _, errs := w.run(cmdStart, "", append(w.own("azure", "--dry-run"), args...)...); ok || !strings.Contains(errs, "96 hex digits") {
+			t.Errorf("%q: %v\n%s", args, ok, errs)
+		}
+	}
+}

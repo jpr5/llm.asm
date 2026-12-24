@@ -137,17 +137,19 @@ func (azure) Create(s *Server, init string) ([][]string, error) {
 	}
 	vm := []string{"vm", "create", "-g", s.Name, "-n", s.Name, "-l", s.Region, "--size", s.Size, "--nsg", s.Name, "--public-ip-sku", "Standard", "--storage-sku", "StandardSSD_LRS",
 		"--security-type", "ConfidentialVM", "--os-disk-security-encryption-type", "VMGuestStateOnly", "--enable-vtpm", "true"}
+	// az wants an ssh key for every Linux machine. Neither has a user to log in as, and the
+	// key's private half is gone already.
+	key, err := throwaway()
+	if err != nil {
+		return nil, err
+	}
+	vm = append(vm, "--ssh-key-values", key)
 	if s.Kind == NoOS {
-		// Microsoft's keys didn't sign the image. What booted is in the evidence instead
-		vm = append(vm, "--enable-secure-boot", "false", "--image", s.Image, "--specialized", "--user-data", init)
+		// Microsoft's keys didn't sign the image: what booted is in the evidence instead. And it
+		// drives the ordinary network card only
+		vm = append(vm, "--enable-secure-boot", "false", "--accelerated-networking", "false", "--image", s.Image, "--specialized", "--user-data", init)
 	} else {
-		// Azure wants an account for its Linux machines. cloud-init makes none, and the key's
-		// private half is gone already.
-		key, err := throwaway()
-		if err != nil {
-			return nil, err
-		}
-		vm = append(vm, "--enable-secure-boot", "true", "--image", "Canonical:ubuntu-24_04-lts:cvm:latest", "--custom-data", init, "--admin-username", "tie", "--ssh-key-values", key)
+		vm = append(vm, "--enable-secure-boot", "true", "--image", "Canonical:ubuntu-24_04-lts:cvm:latest", "--custom-data", init, "--admin-username", "tie")
 	}
 	return [][]string{
 		cmd("group", "create", "-n", s.Name, "-l", s.Region, "--tags", Tag+"="+s.Name),

@@ -41,7 +41,7 @@ These are list prices of December 2026, with the disk and the address.  On Azure
 
 Whoever has root in the VM can fake it.  Nobody can log in, but whoever may change machines in your cloud account can get root, and so could someone who changes the machine's disk.  [All limits](ATTESTATION.md#limits-and-unknowns).
 
-On Azure the check fails in a region whose launch measurement TIE has not seen ([the list](ATTESTATION.md#azures-launch-measurements)).  So far that is any but `westus`.
+**On Azure, TIE has only been tested in `westus`.**  Another region can run other firmware, and the check refuses firmware that TIE has not seen ([the list](ATTESTATION.md#azures-launch-measurements)).  `start` says so before it asks.  The check names the firmware's value.  Once [you trust it](ATTESTATION.md#azures-launch-measurements), `--snp-measurement VALUE` accepts it.  The same goes for Google Cloud with `--no-os` outside `us-central1-a`, with `--tdx-measurement`.
 
 ## Without an operating system
 

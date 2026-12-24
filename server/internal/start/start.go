@@ -47,9 +47,12 @@ type Server struct {
 	Image        string `json:"image"`
 	ServerSHA256 string `json:"server_sha256,omitempty"`
 	EngineSHA256 string `json:"engine_sha256,omitempty"`
-	Owner        string `json:"owner,omitempty"`    // AWS: whose AMI Image names
-	ImageID      string `json:"image_id,omitempty"` // AWS: the AMI of that name
-	Machine      string `json:"machine,omitempty"`  // AWS: the instance's id, which its evidence names
+	// SNP and TDX: a launch measurement the user trusts, for firmware TIE has not seen
+	SNP     string `json:"snp_measurement,omitempty"`
+	TDX     string `json:"tdx_measurement,omitempty"`
+	Owner   string `json:"owner,omitempty"`    // AWS: whose AMI Image names
+	ImageID string `json:"image_id,omitempty"` // AWS: the AMI of that name
+	Machine string `json:"machine,omitempty"`  // AWS: the instance's id, which its evidence names
 
 	Allow   string    `json:"allow"` // CIDR that may connect
 	Address string    `json:"address,omitempty"`

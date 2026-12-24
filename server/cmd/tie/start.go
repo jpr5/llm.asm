@@ -23,6 +23,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -43,20 +44,21 @@ var (
 	upWithin     = 25 * time.Minute
 	lookAfter    = time.Minute
 	runner       = &start.Runner{}
-	// acceptOnly: what the evidence has to be
-	acceptOnly = func(s *start.Server) []string {
-		p := "sev-snp"
-		switch {
-		case s.Cloud == "azure":
-			p = "azure-sev-snp"
-		case s.Cloud == "google" && s.Kind == start.NoOS:
-			p = "tdx"
-		case s.Kind == start.GPU:
-			p = "nitrotpm"
-		}
-		return []string{"--attest-platform", p}
-	}
+	acceptOnly   = func(s *start.Server) []string { return []string{"--attest-platform", platform(s)} }
 )
+
+// platform is what the server's evidence has to be.
+func platform(s *start.Server) string {
+	switch {
+	case s.Cloud == "azure":
+		return "azure-sev-snp"
+	case s.Cloud == "google" && s.Kind == start.NoOS:
+		return "tdx"
+	case s.Kind == start.GPU:
+		return "nitrotpm"
+	}
+	return "sev-snp"
+}
 
 // home is where servers are kept: TIE_HOME, or .tie in the user's directory.
 func home() (string, error) {
@@ -215,6 +217,8 @@ func cmdStart(args []string) (bool, error) {
 	manifest := oneOf(fs, "manifest", "with --image: its BUILD.JSON")
 	expect := oneOf(fs, "expect", "with --image and --no-os or --gpu: its IMAGE.img.expect.json")
 	oneVar(fs, &s.ServerSHA256, "server-sha256", "with --image: the sha256 of its /server for x86-64")
+	oneVar(fs, &s.SNP, "snp-measurement", "azure: the launch measurement to accept, where the region's firmware is one TIE has not seen")
+	oneVar(fs, &s.TDX, "tdx-measurement", "google with --no-os: the same")
 	allow := oneOf(fs, "allow", "the IPv4 address or range that may connect; default: this computer's address")
 	ask := oneOf(fs, "ask", "the question to ask; default: "+question)
 	yes := fs.Bool("yes", false, "don't ask before creating; needs --account")
@@ -272,6 +276,11 @@ func cmdStart(args []string) (bool, error) {
 		s.Image, s.ServerSHA256, s.EngineSHA256, s.Owner, should = i.Image, i.ServerSHA256, i.EngineSHA256, i.Owner, []byte(i.Manifest)
 		if s.Kind != start.Container {
 			should = i.Expect
+		}
+	}
+	for _, m := range []struct{ option, v, cloud string }{{"--snp-measurement", s.SNP, "azure"}, {"--tdx-measurement", s.TDX, "google"}} {
+		if b, err := hex.DecodeString(m.v); m.v != "" && (err != nil || len(b) != 48 || id != m.cloud || id == "google" && s.Kind != start.NoOS) {
+			return false, fmt.Errorf("%s %s: 96 hex digits, for %s", m.option, m.v, map[string]string{"azure": "azure", "google": "google with --no-os"}[m.cloud])
 		}
 	}
 	if s.Kind != start.Container {
@@ -336,6 +345,14 @@ func cmdStart(args []string) (bool, error) {
 	say("  all in   %s", map[string]string{"azure": "a resource group of its own, " + s.Name, "google": "a network of its own, " + s.Name,
 		"aws": "your default network, with the tag " + start.Tag + "=" + s.Name}[id])
 	say("  price    %s, until you run: tie stop %s", price, s.Name)
+	if l := verify.Seen(platform(s), s.Kind != start.Container); len(l) > 0 && !slices.Contains(l, where) && s.SNP == "" && s.TDX == "" {
+		option := "--snp-measurement"
+		if s.Cloud == "google" {
+			option = "--tdx-measurement"
+		}
+		say("\nNOT TESTED in %s.  On %s, TIE has only been tested in %s.  Another region can run other firmware, and the check refuses firmware that TIE has not seen."+
+			"  The machine is then deleted, and costs a few cents.  The check names the firmware's value, and %s accepts it.", where, c.Title(), strings.Join(l, ", "), option)
+	}
 
 	b := make([]byte, 24)
 	if _, err := rand.Read(b); err != nil {
@@ -511,6 +528,12 @@ func check(ctx context.Context, c start.Cloud, s *start.Server, ask string) (boo
 		return false, err
 	}
 	expect := append(acceptOnly(s), "--fetch-certs")
+	if s.SNP != "" {
+		expect = append(expect, "--snp-measurement", s.SNP)
+	}
+	if s.TDX != "" {
+		expect = append(expect, "--tdx-measurement", s.TDX)
+	}
 	if s.Kind == start.Container {
 		expect = append(expect, "--manifest", filepath.Join(dir, "BUILD.JSON"))
 	} else {

@@ -192,10 +192,14 @@ has_form() { case ",$R_FORMS," in *",$1,"*) return 0 ;; esac; return 1; }
 sha256_of() { sha256sum "$1" | cut -d ' ' -f 1; }
 
 # tags of one image: T_VERSION is never moved, T_MOVING follow the newest release
+# A row's server image with attestation (ATTEST=1) stands beside the ordinary one, so
+# its tags end in -attest.
 tags() {  # tags KIND
-	T_VERSION="$1-$ROW-v$VERSION"
-	T_MOVING="$1-$ROW"
-	[ "$R_QUANT" = q8_0 ] && T_MOVING="$T_MOVING $1-$R_MODEL"
+	_a=""
+	if [ "${ATTEST:-0}" = 1 ] && [ "$1" = server ] && [ "$R_KIND" != user ]; then _a=-attest; fi
+	T_VERSION="$1-$ROW-v$VERSION$_a"
+	T_MOVING="$1-$ROW$_a"
+	[ "$R_QUANT" = q8_0 ] && T_MOVING="$T_MOVING $1-$R_MODEL$_a"
 	return 0
 }
 

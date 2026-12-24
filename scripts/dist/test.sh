@@ -468,6 +468,7 @@ reset
 bp ATTEST=1
 check "build-push ATTEST=1: built" rc_is 0
 check "build-push ATTEST=1: passed to make" calls_have "ATTEST=1"
+check "build-push ATTEST=1: a tag of its own" grep -q "^label org.opencontainers.image.ref.name=server-.*-attest$" "$STUB/labels"
 check "build-push ATTEST=1: label build.attest=1" grep -qx "label io.github.jpr5.tie.build.attest=1" "$STUB/labels"
 check "build-push ATTEST=1: the notice names go-tpm" grep -q "go-tpm" "$WORK/licenses-server/NOTICE.TXT"
 check "build-push ATTEST=1: the notice has NVIDIA's terms" grep -q "from a description of NVIDIA.s open kernel" "$WORK/licenses-server/NOTICE.TXT"

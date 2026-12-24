@@ -855,7 +855,7 @@ the TPM (`/dev/tpmrm0`), the GPU (`/dev/nvidiactl`, `/dev/nvidia0`), and the fir
 which only root and its group may read:
 
 ```bash
-docker run … -e TIE_ATTEST=1 -e ATTEST_PLATFORM=google-vtpm \
+docker run … -e API_KEY -e TIE_ATTEST=1 -e ATTEST_PLATFORM=google-vtpm \
   --device /dev/tpmrm0 --group-add "$(stat -c %g /dev/tpmrm0)" \
   --device /dev/nvidiactl --device /dev/nvidia0 \
   -v /sys/kernel/security/tpm0:/sys/kernel/security/tpm0:ro --group-add 0

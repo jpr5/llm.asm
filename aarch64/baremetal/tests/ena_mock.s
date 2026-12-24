@@ -19,6 +19,7 @@
 //            llq       it does (answers as a c7g.xlarge did)
 //            llq256    LLQ, but TX queues under 256 entries are refused
 //            llqhost   LLQ offered, every LLQ queue refused: host memory
+//            depthN    every completion queue is made with N entries, whatever was asked for
 // ============================================================================
 
         .arch   armv8.2-a
@@ -343,7 +344,10 @@ ena_wr32:
         LDG     x9, m_ncq
         strh    w9, [x25, #8]                   // cq_idx
         ldrh    w10, [x23, #6]
-        strh    w10, [x25, #10]                 // actual depth = requested
+        LDG     x11, m_depth
+        tst     x11, x11
+        csel    w10, w10, w11, mi
+        strh    w10, [x25, #10]                 // actual depth = requested, or depthN's
         ldr     x11, [x23, #12]
         ldrb    w13, [x23, #5]                  // entry size in words: 2 = TX, 4 = RX
         ADRL    x12, m_txcq
@@ -496,7 +500,19 @@ _start: ldr     x19, [sp]                       // argc
         cmp     x19, #2
         b.lo    1f
         ldrb    w9, [x20]
-        cmp     w9, #'l'
+        cmp     w9, #'d'                        // depthN
+        b.ne    02f
+        mov     x10, #0
+        add     x11, x20, #5
+        mov     x13, #10
+01:     ldrb    w12, [x11], #1
+        cbz     w12, 03f
+        sub     w12, w12, #'0'
+        madd    x10, x10, x13, x12
+        b       01b
+03:     STG     x10, m_depth
+        b       1f
+02:     cmp     w9, #'l'
         cset    x21, eq
         ldrb    w9, [x20, #3]                   // llq256 / llqhost
         cmp     w9, #'2'
@@ -637,6 +653,9 @@ make_frame:
         .balign 2
 lengths:        .short 60, 96, 97, 128, 1514
 
+        .data
+        .balign 8
+m_depth:        .quad -1                        // depthN
         .bss
         .balign 16
 g_ena_regs:     .quad 0

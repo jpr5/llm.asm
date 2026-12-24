@@ -21,7 +21,7 @@ start_server() { # rest: env assignments
 	if curl -s -o /dev/null 127.0.0.1:8080/healthz 2>/dev/null; then
 		echo "port 8080 still answers: refusing to start a second server" >&2; exit 1
 	fi
-	env "$@" LISTEN=127.0.0.1:8080 ENGINE_PATH="$ENGINE" MODEL_PATH="$MODEL" LOG_FORMAT=json QUEUE_SIZE=64 \
+	env "$@" NO_API_KEY=1 LISTEN=127.0.0.1:8080 ENGINE_PATH="$ENGINE" MODEL_PATH="$MODEL" LOG_FORMAT=json QUEUE_SIZE=64 \
 		taskset -c "$SERVER_CPUS" "$SERVER_NEW" > "$OUT/server-$TAG.log" 2>&1 &
 	SPID=$!
 	for i in $(seq 1 900); do

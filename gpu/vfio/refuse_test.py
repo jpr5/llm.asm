@@ -88,7 +88,7 @@ def main():
                                capture_output=True, text=True, timeout=120)
             last = r.stderr.rstrip("\n").split("\n")[-1]
             check("%s: the engine exits %d" % (name, REFUSED), r.returncode == REFUSED and why in last, "%d: %s" % (r.returncode, last))
-            env = dict(os.environ, LISTEN="127.0.0.1:0", MODEL_PATH=path, ENGINE_PATH=a.gpu, ENGINE_ARGS=mode, CTX_LEN="auto",
+            env = dict(os.environ, LISTEN="127.0.0.1:0", NO_API_KEY="1", MODEL_PATH=path, ENGINE_PATH=a.gpu, ENGINE_ARGS=mode, CTX_LEN="auto",
                        SLOTS="1", WORKERS="1")
             r = subprocess.run([a.server], env=env, capture_output=True, text=True, timeout=120)
             end = r.stderr.rstrip("\n").split("\n")[-1]
@@ -109,7 +109,7 @@ def main():
                 t = open(log.name, errors="replace").read()
             return rc, "exact" if "exact mode (the CPU engines' bytes)" in t else "fast" if ", fast mode" in t else "none", t
 
-        image = dict(LISTEN="127.0.0.1:0", MODEL_PATH=good, ENGINE_PATH=a.gpu, ENGINE_DEFAULT_MODE="fast", CTX_LEN="auto", SLOTS="1", WORKERS="1")
+        image = dict(LISTEN="127.0.0.1:0", NO_API_KEY="1", MODEL_PATH=good, ENGINE_PATH=a.gpu, ENGINE_DEFAULT_MODE="fast", CTX_LEN="auto", SLOTS="1", WORKERS="1")
         for name, env, want in (("nothing", {}, "fast"), ("TIE_EXACT=1", dict(TIE_EXACT="1"), "exact"), ("ENGINE_ARGS=--exact", dict(ENGINE_ARGS="--exact"), "exact"),
                                 ("both", dict(TIE_EXACT="1", ENGINE_ARGS="--exact"), "exact"), ("ENGINE_ARGS=--fast", dict(ENGINE_ARGS="--fast"), "fast")):
             rc, got, t = mode(dict(image, **env), [a.server])
@@ -149,7 +149,7 @@ def main():
                     n = max(n + 1, int(m.group(1)) + int(m.group(2)) - 1) if m else n + 1
                 check("too little GPU memory, %s: said at every allocation" % mode_[2:], up and last and not wrong,
                       "; ".join(wrong[:3]) or "%s; starts with %d MiB" % (last, n - 1))
-        env = dict(os.environ, LISTEN="127.0.0.1:0", MODEL_PATH=os.path.join(td, "none.gguf"), ENGINE_PATH=a.gpu, ENGINE_ARGS="--fast",
+        env = dict(os.environ, LISTEN="127.0.0.1:0", NO_API_KEY="1", MODEL_PATH=os.path.join(td, "none.gguf"), ENGINE_PATH=a.gpu, ENGINE_ARGS="--fast",
                    CTX_LEN="auto", SLOTS="1", WORKERS="1")
         with open(os.path.join(td, "log"), "w+") as log:
             p = subprocess.Popen([a.server], env=env, stdout=log, stderr=log)
@@ -165,7 +165,7 @@ def main():
             with socket.socket() as s:
                 s.bind(("127.0.0.1", 0))
                 port = s.getsockname()[1]
-            env = dict(os.environ, LISTEN="127.0.0.1:%d" % port, MODEL_PATH=good, ENGINE_PATH=engine, ENGINE_ARGS=args, CTX_LEN="512",
+            env = dict(os.environ, LISTEN="127.0.0.1:%d" % port, NO_API_KEY="1", MODEL_PATH=good, ENGINE_PATH=engine, ENGINE_ARGS=args, CTX_LEN="512",
                        SLOTS="1", WORKERS="1")
             p = subprocess.Popen([a.server], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             out = []

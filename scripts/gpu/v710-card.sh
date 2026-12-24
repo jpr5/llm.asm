@@ -76,7 +76,7 @@ run() {
 	say "the image is loaded: $IMG, configuration $(python3 -I image_kit.py about kit.tgz | sed -n 's/.*"image": "\(.*\)".*/\1/p')"
 	start() { # [docker's options]
 		docker rm -f tie > /dev/null 2>&1 || true
-		docker run -d --name tie -p 127.0.0.1:8080:8080 --read-only --cap-drop ALL --cap-add SYS_RAWIO \
+		docker run -d --name tie -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 --read-only --cap-drop ALL --cap-add SYS_RAWIO \
 			--device /dev/vfio/vfio --device /dev/vfio/noiommu-0 \
 			--mount "type=bind,source=/sys/bus/pci/devices/$BDF/resource0_wc,target=/bar0" "$@" "$IMG" > /dev/null
 	}
@@ -132,7 +132,7 @@ PY
 	# the CPU engine of the same commit behind the image's own server
 	ok "the CPU engine, built here" make -s -C src build/asm-llm
 	[ -f files/server ] || python3 -I image_kit.py files kit.tgz files
-	LISTEN=127.0.0.1:8090 MODEL_PATH=$W/model.gguf ENGINE_PATH=$W/src/build/asm-llm BUILD_MANIFEST=$W/files/licenses/BUILD.JSON \
+	NO_API_KEY=1 LISTEN=127.0.0.1:8090 MODEL_PATH=$W/model.gguf ENGINE_PATH=$W/src/build/asm-llm BUILD_MANIFEST=$W/files/licenses/BUILD.JSON \
 		TIE_EXACT=1 files/server > cpu.log 2>&1 &
 	cpu=$!
 	ok "the CPU server is ready" ready http://127.0.0.1:8090

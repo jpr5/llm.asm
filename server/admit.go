@@ -15,6 +15,7 @@ import (
 	"io"
 	"net/http"
 	"sync"
+	"time"
 )
 
 type admitKey struct{}
@@ -213,8 +214,19 @@ func jsonDelim(c byte) bool {
 	return false
 }
 
+// A body being read holds one of the few places, so it has to keep coming:
+// bodyGrace, and from then on bodyRate bytes a second on average. The whole
+// request has newHTTPServer's ReadTimeout.
+var (
+	bodyGrace = 10 * time.Second
+	bodyRate  = 64 << 10
+)
+
+var errBodyTooSlow = &apiError{http.StatusRequestTimeout, "invalid_request_error", "body_too_slow", "", "the request body came too slowly"}
+
 // readBody reads the whole body, at most MaxBodyBytes (an *http.MaxBytesError
-// beyond), and checks its shape (a *shapeError).
+// beyond), and checks its shape (a *shapeError). A body that comes too slowly
+// is an os.ErrDeadlineExceeded.
 func (s *Server) readBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 	limit := s.cfg.MaxBodyBytes
 	body := http.MaxBytesReader(w, r.Body, limit)
@@ -223,7 +235,10 @@ func (s *Server) readBody(w http.ResponseWriter, r *http.Request) ([]byte, error
 		n = r.ContentLength + 1 // +1: the read that sees EOF needs no growth
 	}
 	b := make([]byte, 0, n)
+	start, rc := time.Now(), http.NewResponseController(w)
 	for {
+		// The server clears the deadline itself once it has seen the body's end.
+		_ = rc.SetReadDeadline(start.Add(min(readTimeout, bodyGrace+time.Duration(len(b))*time.Second/time.Duration(bodyRate))))
 		if len(b) == cap(b) {
 			b = append(b, 0)[:len(b)]
 		}

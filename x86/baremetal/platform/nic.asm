@@ -25,7 +25,7 @@ extern netvsc_probe, netvsc_tx, netvsc_rx, netvsc_mac
 extern gvnic_probe, gvnic_tx, gvnic_rx, gvnic_mac, gvnic_retry, gvnic_json
 
 %ifdef BM_CVM
-extern g_tdx
+extern g_tdx, g_cvm_iso
 %endif
 
 section .text
@@ -45,6 +45,14 @@ nic_init:
 .drivers:
     lea     rbx, [rel nic_drivers]
 %ifdef BM_CVM
+    cmp     qword [rel g_cvm_iso], 0    ; an Azure confidential VM: the card is on VMBus.
+    je      .open                       ; The other drivers write where a PCI card's BARs
+    add     rbx, 2 * NICD_SIZE          ; say, and such a card would be the host's
+    call    [rbx + NICD_PROBE]
+    test    rax, rax
+    jz      .up
+    jmp     .none
+.open:
 %ifndef BM_TDXSIM                       ; (QEMU has no gVNIC: virtio-net there)
     cmp     qword [rel g_tdx], 0        ; a TDX guest: gVNIC is the one driver whose
     je      .l                          ; buffers are shared with the host

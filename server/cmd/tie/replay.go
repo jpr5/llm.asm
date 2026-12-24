@@ -159,41 +159,47 @@ func firstChanged(have, want []part) string {
 }
 
 // loadReceipt reads the receipt, and what the answer says when the file is the whole answer.
-func loadReceipt(path string) (*object, []part, error) {
+// noWords: the file is an answer, or a part of one, with nothing in it to compare.
+func loadReceipt(path string) (receipt *object, says []part, noWords bool, err error) {
 	var b []byte
-	var err error
 	if path == "-" {
 		b, err = io.ReadAll(os.Stdin)
 	} else {
 		b, err = os.ReadFile(path)
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
-	v, err := readJSON(b)
+	v, err := readOnce(b)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%s: %v", path, err)
+		return nil, nil, false, fmt.Errorf("%s: %v", path, err)
 	}
-	parts := answerParts(v)
+	parts, inAnswer := answerParts(v), false
 	rec, _ := v.(*object)
 	if rec != nil && !slices.Contains(rec.keys, "spec") {
+		for _, k := range rec.keys { // Go's programs read "Choices" as choices, and would show that
+			if k != "choices" && strings.EqualFold(k, "choices") {
+				return nil, nil, false, fmt.Errorf("%s: the answer is under %s, and not under choices", path, dump(k, ", ", ": "))
+			}
+		}
 		rec, _ = rec.get("receipt").(*object)
+		inAnswer = true
 	}
 	if rec == nil || !slices.Contains(rec.keys, "spec") {
-		return nil, nil, fmt.Errorf("%s holds no receipt", path)
+		return nil, nil, false, fmt.Errorf("%s holds no receipt", path)
 	}
 	if spec, ok := rec.get("spec").(string); spec != receiptSpec {
 		if spec = plain(rec.get("spec")); ok {
 			spec = "'" + spec + "'"
 		}
-		return nil, nil, fmt.Errorf("%s: receipt format %s; this tool reads '%s'", path, spec, receiptSpec)
+		return nil, nil, false, fmt.Errorf("%s: receipt format %s; this tool reads '%s'", path, spec, receiptSpec)
 	}
 	for _, f := range receiptFields {
 		if !slices.Contains(receiptMayLack, f) && field(rec, f) == nil {
-			return nil, nil, fmt.Errorf("%s: the receipt has no %s", path, f)
+			return nil, nil, false, fmt.Errorf("%s: the receipt has no %s", path, f)
 		}
 	}
-	return rec, parts, nil
+	return rec, parts, inAnswer && len(parts) == 0, nil
 }
 
 // replayBody is the request again, with every setting as the receipt has it.
@@ -265,8 +271,9 @@ func (a *replayer) local(kv string) (url string, stop func(), err error) {
 	}
 	c.Env = slices.DeleteFunc(os.Environ(), func(e string) bool {
 		k, _, _ := strings.Cut(e, "=")
-		return slices.Contains([]string{"API_KEY", "API_KEY_FILE", "ENGINE_ARGS", "PLE_PATH"}, k)
+		return slices.Contains([]string{"API_KEY", "API_KEY_FILE", "NO_API_KEY", "ENGINE_ARGS", "PLE_PATH"}, k)
 	})
+	c.Env = append(c.Env, "NO_API_KEY=1") // ours alone, on a loopback port, for one request
 	var stderr bytes.Buffer
 	c.Stderr = &stderr
 	if err := c.Start(); err != nil {
@@ -376,7 +383,7 @@ func cmdReplay(args []string) (bool, error) {
 func (a *replayer) run(receipt, request string) (bool, error) {
 	say := func(format string, v ...any) { fmt.Printf(format+"\n", v...) }
 	js := func(v any) string { return dump(v, ", ", ": ") }
-	rec, parts, err := loadReceipt(receipt)
+	rec, parts, noWords, err := loadReceipt(receipt)
 	if err != nil {
 		return false, err
 	}
@@ -472,7 +479,7 @@ func (a *replayer) run(receipt, request string) (bool, error) {
 	}
 	text := ""
 	if len(parts) > 0 {
-		if f := firstChanged(parts, answerParts(answer)); f != "" {
+		if f := printable(firstChanged(parts, answerParts(answer))); f != "" {
 			say("NO MATCH: %s: the replay's tokens are the receipt's, but its %s is not the one in %s", f, f, receipt)
 			say("  the receipt holds the tokens' fingerprint, not the text: the answer was changed after it was made")
 			return false, nil
@@ -480,6 +487,9 @@ func (a *replayer) run(receipt, request string) (bool, error) {
 		text = ", and the same text"
 	}
 	say("MATCH: %s output tokens, sha256 %s%s", plain(field(rec, "output.tokens")), plain(field(rec, "output.sha256")), text)
+	if noWords {
+		say("  note: only the tokens were compared: there is no text in %s", receipt)
+	}
 	asked, _ := readJSON(raw) // replayBody has read it
 	for _, k := range [][2]string{{"temperature", "temperature"}, {"top_p", "top_p"}, {"seed", "seed"}, {"max_tokens", "max_tokens"},
 		{"max_completion_tokens", "max_tokens"}, {"think", "thinking"}, {"prompt_date", "prompt_date"}} {

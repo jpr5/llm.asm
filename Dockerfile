@@ -174,7 +174,7 @@ ENTRYPOINT ["/server"]
 # large to carry in an image. PLE_*: the second file of a Qwen4 model, its
 # PLE table, fetched the same way. CTX_LEN: the image's default context
 # (config.sh, row_ctx). Mount a volume on /models to keep it:
-#   docker run --rm -p 8080:8080 -v tie-models:/models IMAGE
+#   docker run --rm -p 127.0.0.1:8080:8080 -e NO_API_KEY=1 -v tie-models:/models IMAGE
 FROM tools AS fetchdir
 RUN mkdir -p /models /fetch-licenses \
  && cp /usr/share/common-licenses/MPL-2.0 /fetch-licenses/MPL-2.0.TXT \

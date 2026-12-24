@@ -18,6 +18,10 @@ mode, whose answers are the same bytes on every machine.  The questions and the
 right answers are the repository's (tests/exact/answers).  --how 0: without the
 GPU's L2 cache and in small pages, for the case that something is wrong with them.
 --how 11: with the kernels under test (gpu/bm/kernels/sm86/new120_rows.inc).
+--fast: each question once in exact mode, checked as always, and once in fast mode,
+which may round as it likes: how far its scores are from exact mode's after the prompt
+and after each written token, as long as both wrote the same.  The scores take some 100 MB
+in ~/tie-spark/build until the end.
 
 Like hello.py it needs no root, installs nothing, changes no setting and uses no
 network.  It takes 5 to 7 GiB of memory and does not start with less than 16 GiB
@@ -28,8 +32,10 @@ number in it.
 
 Exit status: 0 every token is right, 1 not, 2 this can't run here.
 """
+import array
 import hashlib
 import json
+import math
 import os
 import re
 import struct
@@ -44,6 +50,8 @@ ANSWERS = os.path.join(ROOT, "tests", "exact", "answers", "recorded")
 MODELS = {"qwen3-4b-q4_k_m": 151645, "qwen3.5-4b-q4_k_m": 248046}       # and the token that ends a turn
 LIMIT = 330         # seconds for the engine (it ends itself after 300)
 CONTEXT, ROUNDS = 4096, 2
+EXACT, FAST = 3, 19                     # tie-nv's HOW (gpu/spark/spark.inc)
+NEAR = 0.01                             # fast mode after a prompt: at most this KL divergence from exact mode (docs/GPU-OPS.md has the cards')
 
 
 def recorded(which="qwen3-4b-q4_k_m"):
@@ -123,13 +131,87 @@ def build(folder):
     return os.path.join(d, "tie-nv")
 
 
-def judge(questions, lines):
+def answers(lines):
+    """The engine's lines -> [(tokens read, us)], [(steps, us, tokens, log-probabilities)]"""
+    text = "\n".join(lines)
+    return (re.findall(r"^prompt \d+: (\d+) tokens in (\d+) us", text, re.M),
+            re.findall(r"^answer \d+: (\d+) steps in (\d+) us, tokens((?: \d+)+)\n# lnp((?: [0-9a-f]+)+)", text, re.M))
+
+
+def apart(a, b):
+    """Two rows of scores (f32) -> the KL divergence of B's choice from A's, both first choices"""
+    p, q = array.array("f", a), array.array("f", b)
+    if not all(map(math.isfinite, q)):
+        return math.inf, p.index(max(p)), -1
+    mp, mq = max(p), max(q)
+    x = [math.exp(v - mp) for v in p]
+    lp, lq = math.log(math.fsum(x)), math.log(math.fsum(math.exp(v - mq) for v in q))
+    return max(0.0, math.fsum(e * ((u - mp - lp) - (v - mq - lq)) for e, u, v in zip(x, p, q)) / math.exp(lp)), p.index(mp), q.index(mq)
+
+
+def beside(engine, path, folder, questions):
+    """Exact mode, then fast mode: each question once, and the scores of both"""
+    prompts, files, got = os.path.join(folder, "prompts"), [os.path.join(folder, n) for n in ("scores-exact", "scores-fast")], []
+    try:
+        with open(prompts, "w") as f:
+            for q in questions:
+                f.write(" ".join(map(str, [len(q["want"])] + q["ids"])) + "\n")
+        for how, words, file in ((EXACT, "exact mode", files[0]), (FAST, "fast mode", files[1])):
+            say("")
+            say(words + ":")
+            lines = []
+            status = job.attempt([engine, path, prompts, str(CONTEXT), str(LIMIT - 30), file, "-", str(how)], LIMIT, lines)
+            if status:
+                return status
+            if how == EXACT:
+                worst = judge(questions, lines, 1)
+                if worst:
+                    return worst
+            got.append(answers(lines))
+        reads, wrote = got[1]
+        rows = sum(len(q["want"]) for q in questions)
+        size = os.path.getsize(files[0]) // rows
+        if len(wrote) != len(questions) or os.path.getsize(files[1]) != size * rows or size < 4:
+            say("  fast mode answered %d of %d questions" % (len(wrote), len(questions)))
+            return 1
+        far = 0
+        with open(files[0], "rb") as x, open(files[1], "rb") as y:
+            for q, (_, _, tokens, _) in zip(questions, wrote):
+                mine, same, first, worst = [int(t) for t in tokens.split()], True, None, []
+                for k, want in enumerate(q["want"]):
+                    a, b = x.read(size), y.read(size)
+                    if not same:
+                        continue
+                    kl, one, two = apart(a, b)
+                    note("  %s, %d written: KL %.2e, first choice %d, exact mode's %d" % (q["name"], k, kl, two, one))
+                    first = first or (kl, one == two)
+                    worst.append(kl)
+                    same = mine[k] == want
+                far += first[0] > NEAR or not first[1]
+                at = next((i for i, (a, b) in enumerate(zip(mine, q["want"])) if a != b), None)
+                say("%s: after the prompt KL %.1e, %s first choice; %s; KL at most %.1e over %d tokens" % (
+                    q["name"], first[0], "the same" if first[1] else "ANOTHER", "every token exact mode's" if at is None else
+                    "another token from the %s on" % ("first" if not at else "%d." % (at + 1)), max(worst), len(worst)))
+        say("")
+        pace = []
+        for reads, wrote in got:
+            n, us = max((int(a), int(b)) for a, b in reads)
+            pace += [n * 1e6 / max(us, 1), sum(int(w[0]) for w in wrote) * 1e6 / max(sum(int(w[1]) for w in wrote), 1)]
+        say("speed", "a prompt of %d tokens: exact %.0f, fast %.0f tokens/s; answers: exact %.1f, fast %.1f (one run: pace.py --fast measures)" % (
+            n, pace[0], pace[2], pace[1], pace[3]))
+        return 7 if far else 0
+    finally:
+        for f in [prompts] + files:
+            if os.path.exists(f):
+                os.remove(f)
+
+
+def judge(questions, lines, rounds=ROUNDS):
     """The engine's lines against the record -> status; says each question's verdict and the speeds"""
     text, worst, speed = "\n".join(lines), 0, []
-    reads = re.findall(r"^prompt \d+: (\d+) tokens in (\d+) us", text, re.M)
-    wrote = re.findall(r"^answer \d+: (\d+) steps in (\d+) us, tokens((?: \d+)+)\n# lnp((?: [0-9a-f]+)+)", text, re.M)
-    if len(reads) != len(questions) * ROUNDS or len(wrote) != len(reads):
-        say("the engine answered %d of %d questions" % (len(wrote), len(questions) * ROUNDS))
+    reads, wrote = answers(lines)
+    if len(reads) != len(questions) * rounds or len(wrote) != len(reads):
+        say("the engine answered %d of %d questions" % (len(wrote), len(questions) * rounds))
         return 1
     for k, ((n, us), (steps, step_us, tokens, lnp)) in enumerate(zip(reads, wrote)):
         q = questions[k % len(questions)]
@@ -148,7 +230,7 @@ def judge(questions, lines):
         speed.append((int(n), int(us), int(steps), int(step_us)))
     say("")
     say("chip", re.search(r"^chip: (.*)", text, re.M).group(1))
-    speed = speed[len(questions):]                      # the second time round
+    speed = speed[-len(questions):]                     # the last time round
     n, us = max(s[:2] for s in speed)
     say("speed", "exact mode, first run: a prompt of %d tokens at %.0f tokens/s, answers at %.1f tokens/s" % (
         n, n * 1e6 / max(us, 1), sum(s[2] for s in speed) * 1e6 / max(sum(s[3] for s in speed), 1)))
@@ -157,6 +239,11 @@ def judge(questions, lines):
         say("memory", "%.1f GiB taken, %sin the GPU's L2 cache; the model was ready after %.1f s" % (
             int(m[1].group(1)) / 1024, m[1].group(2) or "", int(m[0].group(1)) / 1000))
     return worst
+
+
+def options(ap):
+    ap.add_argument("--how", type=int, choices=range(16), help="how the engine asks for memory (gpu/spark/spark.inc)")
+    ap.add_argument("--fast", action="store_true", help="fast mode beside exact mode")
 
 
 def play(folder, path, a):
@@ -171,6 +258,8 @@ def play(folder, path, a):
     engine = build(folder)
     if not engine:
         return 1
+    if a.fast:
+        return beside(engine, path, folder, questions)
     prompts = os.path.join(folder, "prompts")
     with open(prompts, "w") as f:
         for q in questions * ROUNDS:
@@ -184,9 +273,10 @@ def play(folder, path, a):
 JOB = ("TIE on a DGX Spark: four questions to a model, twice", "ask",
        "Runs Qwen3-4B or Qwen3.5-4B on a DGX Spark's GPU and compares its answers with the recorded ones.", play,
        {0: "RIGHT: every token and its probability is exact mode's", 2: "OTHER TOKENS than the recorded ones",
-        3: "NOT RUN: too little free memory", 5: "THE RIGHT TOKENS, but other probabilities", 6: "NOT RUN: another file"},
+        3: "NOT RUN: too little free memory", 5: "THE RIGHT TOKENS, but other probabilities", 6: "NOT RUN: another file",
+        7: "FAST MODE IS FURTHER from exact mode than on the other cards"},
        "unsloth's Qwen3-4B-Q4_K_M.gguf (2,497,281,312 bytes) or Qwen3.5-4B-Q4_K_M.gguf (2,740,937,888 bytes)",
-       lambda ap: ap.add_argument("--how", type=int, choices=range(16), help="how the engine asks for memory (gpu/spark/spark.inc)"))
+       options)
 
 if __name__ == "__main__":
     sys.exit(job.main(*JOB))

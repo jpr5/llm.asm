@@ -173,13 +173,13 @@ class Trace:
         return i, off, end - base - off, names[0]
 
 
-def traced(engine, model_file, work, ids, steps, max_seq=4096, new=False):
-    """new: with the kernels under test"""
+def traced(engine, model_file, work, ids, steps, max_seq=4096, new=False, fast=False):
+    """new: with the kernels under test; fast: fast mode"""
     d = tempfile.mkdtemp(dir=work)
     with open(os.path.join(d, "ids"), "w") as f:
         f.write(",".join(map(str, ids)))
     p = subprocess.run([engine, model_file, "ids", "ids", str(steps)], cwd=d, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                       env=dict(os.environ, TIE_EXACT="t" if new else "1", TIE_MAX_SEQ=str(max_seq)))
+                       env=dict(os.environ, TIE_EXACT="0" if fast else "t" if new else "1", TIE_MAX_SEQ=str(max_seq)))
     if p.returncode:
         raise SystemExit("tape.py: %s: %s" % (engine, p.stdout.decode()[-600:]))
     t = Trace(engine, os.path.join(d, "trace.bin"))

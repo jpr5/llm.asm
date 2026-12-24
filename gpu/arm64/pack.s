@@ -13,42 +13,9 @@
 // ============================================================================
         .include "engine.inc"
         .include "kernels120.inc"
+        .include "pack.inc"
 
         .equ    Q35_STATE, 64
-        .equ    ATF_NOT_PLAIN, ATF_BIAS | ATF_QGATE | ATF_GATE | ATF_PAIRS
-
-.macro  CQ      off, field                      // a pointer from the call
-        ldr     x9, [x1, #\field]
-        str     x9, [x0, #\off]
-.endm
-.macro  CD      off, field                      // a number from the call
-        ldr     w9, [x1, #\field]
-        str     w9, [x0, #\off]
-.endm
-.macro  OQ      off, field                      // a pointer from the context
-        ldr     x9, [x2, #\field]
-        str     x9, [x0, #\off]
-.endm
-.macro  GRID    x, y, z
-        str     \x, [x3, #GRID_X]
-        strh    \y, [x3, #GRID_Y]
-        strh    \z, [x3, #GRID_Z]
-.endm
-.macro  OA      off, slot                       // an activation from the call: IN, IN2, OUT, A3 ..
-        CQ      \off, OPA_\slot\()_VA
-.endm
-.macro  QNEW    k, split=0                      // -> x0 = one more launch's slot, or 0
-        IMM     w0, KO_\k
-        mov     w1, #KR_\k
-        IMM     w2, KS_\k
-        mov     w3, #KB_\k
-        mov     w4, #\split
-        bl      q_new
-.endm
-.macro  LDB     r                               // FMT_Q8E's row stride: the rows, to 32
-        add     \r, \r, #31
-        and     \r, \r, #~31
-.endm
 
         .text
 // ------------------------------------------------------------------ writers --

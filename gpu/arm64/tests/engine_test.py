@@ -6,9 +6,10 @@ NVIDIA's driver and of a DGX Spark's GPU (gpu/spark/tests/model.py).
     engine_test.py shape [--trace ENGINE]      the same for files of Qwen3-4B's and Qwen3.5-4B's shape
     engine_test.py whole [--cpu ENGINE]        small models from file to tokens, the kernels
                                                on the SASS emulator: the CPU engine's scores
+    engine_test.py fast [--cpu ENGINE]         the same in fast mode: scores near exact mode's
 
 launches: the x86-64 engine's Blackwell build and tie-nv read the same small
-file and the same prompts.  Launch by launch, kernel, grid, block, registers,
+file and the same prompts, in exact mode and in fast mode.  Launch by launch, kernel, grid, block, registers,
 shared memory, the split of a core's memory, prefetch, barriers and every
 argument are compared; addresses must agree buffer by buffer, and each word of
 the weights that the CPU wrote.  shape: the real models' layers and sizes, their
@@ -207,7 +208,7 @@ def same(trace, gpu):
             return at + "the descriptor from bit %d on" % b
         for k in range(0, 768, 8):
             a, b = (struct.unpack_from("<Q", c, k)[0] for c in (w[2], l["const"]))
-            if a == b:
+            if a == b or name == "k_x_argmax_p2" and k >= 0x170:    # (it has two; the x86-64 engine leaves an earlier launch's after them)
                 continue
             j = trace.where(a)
             if j is None:
@@ -239,7 +240,7 @@ def code(trace, q, size):
 RUNS = (("Q4_K_M", 1, 3, 4096), ("Q4_K_M", 33, 3, 4096), ("Q4_K_M", 600, 2, 1024), ("Q4_K_M", 512, 1, 1000), ("Q4_K_M", 513, 2, 4096),
         ("mixed", 1, 2, 4096), ("mixed", 40, 2, 4096),
         ("Qwen3.5", 1, 3, 4096), ("Qwen3.5", 33, 3, 4096), ("Qwen3.5", 600, 2, 1024), ("Qwen3.5", 513, 2, 4096),
-        ("Qwen3.5", 20, 2, 1000))                               # file, prompt, tokens written, context
+        ("Qwen3.5", 20, 2, 1000), ("Qwen3.5", 1040, 3, 4096))                               # file, prompt, tokens written, context
 
 
 def tracer(a, work, data):
@@ -253,21 +254,28 @@ def tracer(a, work, data):
     return exe
 
 
-def one(name, program, image, trace, file, n, steps, context, work, kind, new=False):
+EXACT, NEW, FAST = (), ("-", "11"), ("-", "19")         # tie-nv's last arguments: HOW
+
+
+def one(name, program, image, trace, file, n, steps, context, work, kind, how=EXACT):
+    new = how == NEW
     ids = [(i * 79 + 13) % 1000 for i in range(n)]
     keep, tape.Trace = tape.Trace, kind
     try:
-        t = tape.traced(trace, file, work, ids, steps, context, new)
+        t = tape.traced(trace, file, work, ids, steps, context, new, how == FAST)
     finally:
         tape.Trace = keep
     gpu = Gpu(image)
-    rc, out, _ = engine(program, gpu, file, ids, steps, context, work, more=("-", "11") if new else ())
+    rc, out, _ = engine(program, gpu, file, ids, steps, context, work, more=how)
     here = {kernel_names()[l["at"]] for l in gpu.list}
-    if rc == 0 and ("k_x_attn_p" in here) != (new and any(k == "k_x_attn_p" for k in (t.kernel(x[1])[3] for x in t.steps if x[0] == "L"))):
+    if how == FAST:
+        if rc == 0 and any(k.startswith("k_x_") and not k.startswith("k_x_argmax") for k in here):
+            return check("%s, %d tokens read, fast mode: no kernels of exact mode's" % (name, n), False, sorted(here))
+    elif rc == 0 and ("k_x_attn_p" in here) != (new and any(k == "k_x_attn_p" for k in (t.kernel(x[1])[3] for x in t.steps if x[0] == "L"))):
         return check("%s, %d tokens read: %s kernels under test" % (name, n, "the" if new else "no"), False, sorted(here))
     r = same(t, gpu) if rc == 0 and not gpu.wrong else (gpu.wrong, out)
     ok = isinstance(r, tuple) and isinstance(r[0], int)
-    check("%s, %d tokens read, %d written, context %d%s%s" % (name, n, steps, context, ", the kernels under test" if new else "", ": %d launches%s as the x86-64 engine's" % (
+    check("%s, %d tokens read, %d written, context %d%s%s" % (name, n, steps, context, ", the kernels under test" if new else ", fast mode" if how == FAST else "", ": %d launches%s as the x86-64 engine's" % (
         r[0], " and %d bytes of weights" % r[1] if r[1] else "") if ok else ""), ok, r)
 
 
@@ -287,7 +295,9 @@ def shape(a, work):
         for n, steps, context in runs:
             one(name, program, image, trace, file, n, steps, context, work, Shapes)
         for n, steps, context in runs[:2]:
-            one(name, program, image, trace, file, n, steps, context, work, Shapes, True)
+            one(name, program, image, trace, file, n, steps, context, work, Shapes, NEW)
+        for n, steps, context in runs:
+            one(name, program, image, trace, file, n, steps, context, work, Shapes, FAST)
 
 
 def qwen35_4b(c, layers, mix):
@@ -325,7 +335,9 @@ def launches(a, work):
         file = os.path.join(work, name + ".gguf")
         one(name, program, image, trace, file, n, steps, context, work, tape.Trace)
         if n in (1, 33, 40, 600):
-            one(name, program, image, trace, file, n, steps, context, work, tape.Trace, True)
+            one(name, program, image, trace, file, n, steps, context, work, tape.Trace, NEW)
+        if name != "mixed":
+            one(name, program, image, trace, file, n, steps, context, work, tape.Trace, FAST)
     # a second conversation in one run starts where the first did
     gen = generator()
     version = gen.exact_version()
@@ -428,6 +440,17 @@ def generator():
     return gen
 
 
+def alone(name, xemu):
+    """A kernel of kernels_sm120_prefill.asm by itself -> its sm_86 form"""
+    d = os.path.join(ROOT, "00-engine", "kernels", "sm86", "qwen35-moe")
+    with open(os.path.join(d, "kernels_sm120_prefill.asm")) as f:
+        t = f.read()
+    t = t[t.index("KERNEL " + name[len("q35_"):] + "\n"):]
+    with open(os.path.join(d, "kernels.asm")) as f:
+        numbers = "".join(re.findall(r"^%define\s+F32_\w+\s+0x\w+[^\n]*\n", f.read(), re.M))
+    return xemu.assemble('%include "sass_qwen35_ext.inc"\n' + numbers + t[:t.index("FINISH\n") + 7], extra_inc=[d + "/"])[0]
+
+
 def emulator():
     """-> work() for Gpu: the sm_86 form of each kernel, by name, on the SASS emulator.  A matrix's groups are
     shared out over this machine's cores."""
@@ -457,15 +480,20 @@ def emulator():
 
     def work(m, l):
         name = l["name"] = name_at[l["at"]]
-        a = at[name]
-        s, e = next((at[x], at[y]) for x, y in replay.IMAGES.items() if x in at and at[x] <= a < at[y])
+        a = at.get(name)
+        if a is None:                               # one that upstream has for Blackwell alone: its source, assembled for sm_86
+            a, s, e = 0, name, None
+            if s not in images:
+                images[s] = xemu.Kernels(alone(name, xemu), {})
+        else:
+            s, e = next((at[x], at[y]) for x, y in replay.IMAGES.items() if x in at and at[x] <= a < at[y])
         if s not in images:
             p = next(p for p in seg if p[0] == 1 and p[3] <= s < p[3] + p[5])
             images[s] = xemu.Kernels(elf[p[2] + s - p[3]:p[2] + e - p[3]], {})
         k, grid, t0 = images[s], l["grid"], time.time()
-        k.syms = {"e": a - s}
+        k.syms = {"e": a - s if e else 0}
         ctas = [(x, y, z) for z in range(grid[2]) for y in range(grid[1]) for x in range(grid[0])]
-        n = os.cpu_count() if name.startswith(("k_x_mv_", "k_x_mm_", "k_x_cv_")) and len(ctas) > 16 else 1
+        n = os.cpu_count() if name.startswith(("k_x_mv_", "k_x_mm_", "k_x_cv_", "k_matvec_", "k_gemm_", "q35_k_gem", "q35_k_matvec_")) and len(ctas) > 16 else 1
 
         def some(c):
             k.launch("e", grid, l["block"][0], bytes(l["const"][0x160:0x300]), Mem(m), shmem=max(l["shared"], 0x400), ctas=c, audit=False)
@@ -526,9 +554,50 @@ def whole(a, work):
             check("%s: %d tokens written, each one and its log-probability the CPU engine's" % (name, steps), want == list(zip(lnp, got)), (want, lnp, got))
 
 
+def fast(a, work):
+    """Fast mode, small models from the file to the scores, against the CPU engine's exact ones.  It keeps no contract:
+    the bounds are tests/exact/gpu/fast_prompts.py's.  A score has to be within 0.005 of the scores' spread after a prompt,
+    six times that after a written token, or 8 times what the CPU engine's own --fast is off; the first choice exact mode's,
+    or no further below it than that"""
+    import numpy as np
+    program, image = build(os.path.join(work, "b"))
+    q4 = tape.g.T_Q4_K
+    for name, family, types, prompt, steps in (("Qwen3", "qwen3", {"blk.0.attn_v.weight": q4, "blk.0.ffn_down.weight": q4}, 9, 3),
+                                               ("Qwen3", "qwen3", (), 40, 1), ("Qwen3", "qwen3", (), 100, 1),
+                                               ("Qwen3.5", "qwen35", (), 9, 3), ("Qwen3.5", "qwen35", (), 32, 2), ("Qwen3.5", "qwen35", (), 41, 2)):
+        if a.only and name != a.only:
+            continue
+        file = os.path.join(work, "model.gguf")
+        tape.model(family, file, types)
+        cpu_engine = a.cpu + ("-qwen35" if family == "qwen35" and not NATIVE else "")
+        ids = [(i * 79 + 13) % 1000 for i in range(prompt)]
+        gpu = Gpu(image, emulator())
+        rc, out, scores = engine(program, gpu, file, ids, steps, 4096, work, None, more=FAST)
+        got = [int(x) for x in re.search(r", tokens(.*)", out).group(1).split()] if ", tokens" in out else []
+        check("%s, fast mode, %d tokens read: %d launches, the program ends well" % (name, prompt, gpu.launches), rc == 0 and not gpu.wrong and len(got) == steps,
+              (rc, gpu.wrong, out[-500:]))
+        for k in range(len(got)):
+            f, u = os.path.join(work, "cpu.f32"), {}
+            for mode in ("--exact", "--fast"):
+                subprocess.run([cpu_engine, "-m", file, "-c", "4096", "--tokens", ",".join(map(str, ids + got[:k])), "-n", "1", mode,
+                                "--dump-logits", f], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                u[mode] = np.fromfile(f, np.float32)
+            y = u["--exact"]
+            x = np.frombuffer(scores, np.float32).reshape(steps, -1)[k][:len(y)]
+            y = y[:len(x)]
+            spread = float(y.max() - y.min())
+            e, own = (float(np.abs(v[:len(y)] - y).max()) / spread for v in (x, u["--fast"]))
+            p, q = (np.exp(v.astype(np.float64) - v.max()) for v in (y, x))
+            p, q = p / p.sum(), q / q.sum()
+            lim = max(0.005 if k == 0 else 0.03, 8 * own)
+            check("%s, fast mode, %d tokens read, %d written: %.1e of the spread from exact mode's scores (the CPU engine's fast mode %.1e), KL %.1e, first choice %d (%d)" % (
+                name, prompt, k, e, own, float((p * np.log(p / q)).sum()), x.argmax(), y.argmax()),
+                bool(np.isfinite(x).all()) and e <= lim and y.max() - y[x.argmax()] <= lim * spread, "at most %.1e" % lim)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", choices=("launches", "shape", "whole"))
+    ap.add_argument("what", choices=("launches", "shape", "whole", "fast"))
     ap.add_argument("--trace", type=os.path.abspath)
     ap.add_argument("--cpu", type=os.path.abspath)
     ap.add_argument("--only", help="this file alone")

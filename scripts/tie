@@ -114,6 +114,7 @@ OWNER, VERSION, COPYRIGHT_NOTICE, ...) are read from the environment as
 there; a build of your own gets defaults for them.
 """
 import argparse
+import functools
 import hashlib
 import json
 import os
@@ -481,6 +482,7 @@ def _conversations():
 TPL_SECONDS, TPL_MEMORY, TPL_TEXT = 30, 1 << 30, 1 << 20      # what a template may use, and write in one test case
 
 
+@functools.lru_cache(maxsize=32)
 def render_all(template):
     """Render the template on every test case, as Hugging Face does (jinja2,
     sandboxed: the template can read the messages and nothing else). A

@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""test_hostile_files.py [--gpu TIE_GPU] [--nv] [--metal TIE_METAL] [--seconds N] [--seed N] FILE.gguf ...
+"""test_hostile_files.py [--gpu TIE_GPU] [--trace TIEOPS] [--nv] [--metal TIE_METAL] [--seconds N] [--seed N] FILE.gguf ...
 
 A model file is hostile: the GPU engines on generated files that contradict themselves, without a GPU (but for Metal).
 
   --gpu      the GPU containers' engine and, the same objects, the no-OS images': built with the null family, which gives
              the GPU's memory from the host's and runs no kernel (scripts/gpu/vfio.sh null; scripts/gpu/null_linux.sh
              makes it an ordinary program: no hugepage, no root), under scripts/guard_run.c
+  --trace    tieops on the tracing driver (scripts/gpu/trace/link.sh ops), the same runtime for the families that the null
+             one has no kernels for (experts, gpt-oss, Qwen4): a prompt of 20 tokens and a decode step are recorded
   --nv       tie-nv (gpu/arm64), built here, against the model of a DGX Spark's driver (gpu/spark/tests/model.py)
   --metal    tie-metal, on a Mac with an Apple GPU
 
@@ -87,6 +89,7 @@ def cases(g):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--gpu", type=os.path.abspath)
+    ap.add_argument("--trace", type=os.path.abspath)
     ap.add_argument("--nv", action="store_true")
     ap.add_argument("--metal", type=os.path.abspath)
     ap.add_argument("--guard", type=os.path.abspath)
@@ -113,6 +116,15 @@ def main():
                                         ["-c", "auto", "-t", "1", "--worker"], 120, env)
                 return rc, err, b"tie-gpu: READY" in err
             engines += [("tie-gpu, fast", lambda g: gpu(g, "--fast"), None), ("tie-gpu, exact", lambda g: gpu(g, "--exact"), None)]
+        if a.trace:
+            ids = os.path.join(td, "ids")
+            open(ids, "w").write(",".join(map(str, range(1, 21))))
+
+            def trace(g, mode):
+                env = dict(os.environ, TIE_MAX_SEQ="1024", **{"TIE_FAST" if mode == "--fast" else "TIE_EXACT": "t"}, **({"TIE_PLE": table} if table and g.arch == "qwen4exp" else {}))
+                rc, out, err = fuzz.run(guard + [a.trace, file, "ids", ids, "2"], 120, env, td)
+                return rc, err, rc == 0
+            engines += [("tieops, " + m[2:], lambda g, m=m: trace(g, m), None) for m in ("--fast", "--exact")]
         if a.nv:
             import engine_test as nv
             program, image = nv.build(os.path.join(td, "nv"))
@@ -158,7 +170,7 @@ def main():
                     if c[2] is False:
                         fuzz.apply(g, [], file)
                         no = run(g)[1]
-                        if name.startswith("tie-gpu") and re.search(b"no kernel|no graph program|has not run on a card", no):
+                        if name.startswith("tie") and "nv" not in name and "metal" not in name and re.search(b"no kernel|no graph program|has not run on a card", no):
                             print("      %s does not run %s: only that it refuses the others too" % (name, g.name)); continue
                     one(*c)
                 rnd, end = random.Random(a.seed), time.time() + a.seconds / max(1, len(files) * len(engines))

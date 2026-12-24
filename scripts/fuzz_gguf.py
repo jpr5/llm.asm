@@ -471,9 +471,9 @@ def options(rnd):
     return a + (["--tokens", rnd.choice(("0", "1,2,3", ",".join(str(i % 250) for i in range(100))))] if rnd.random() < 0.15 else ["-p", rnd.choice(PROMPTS)])
 
 
-def run(cmd, seconds, env=None):
+def run(cmd, seconds, env=None, cwd=None):
     lim = lambda: resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=lim, env=env)
+    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=lim, env=env, cwd=cwd)
     try:
         out, err = p.communicate(timeout=seconds); rc = p.returncode
     except subprocess.TimeoutExpired:

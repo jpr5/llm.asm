@@ -7,6 +7,7 @@
 ; serves both modes
 ; ============================================================================
 BROW OP_ADDTO, WT_NONE, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, 0, 0, k_x_addto, 24, 0x400, 256, 1, a_relu2, 0, 0, 0
+BROWF OP_MOE_ROUTE, WT_F32, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, p_nm_route2, 0, k_x_nm_rdots2, 136, 0x400, 64, 1, a_nm_route, 0, 0, 0, PM_MOEX
 BROWF OP_MOE_ROUTE, WT_F32, LA, ANY, 0, FMT_F32, FMT_F32, PC_ANY, p_nm_route, 0, k_x_nm_rdots, 136, 0x400, 128, 1, a_nm_route, 0, 0, 0, PM_MOEX
 BROWF OP_MOE_GLU, WT_Q4_0, LP, ANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_ml_few, 0, k_x_ge_q40, 88, 0x400, 128, 1, x_ml_few, 0, 0, 0, PM_MOEX
 BROWF OP_MOE_GLU, WT_Q4_0, LP, ANY, 0, FMT_Q8E, FMT_F32, PC_ANY, p_ml_glu, 0, k_x_bucket, 48, 0x400, 128, 1, x_ml_glu, 0, 0, 0, PM_MOEX

@@ -122,6 +122,9 @@ def t_rdots(K, L, rng):
         p = (xemu.Params().q(0x160, Y).q(0x168, mem.put(W)).q(0x170, mem.put(X)).d(0x178, E).d(0x17c, Kd).d(0x180, B).d(0x184, Kd))
         K.launch("k_x_nm_rdots", (E // 8, (B + 3) // 4, 1), 128, p.bytes(), mem)
         ok &= xtest.report("rdots E=%d K=%d B=%d" % (E, Kd, B), mem.get(Y, F, B * E), np.array(want, F))
+        Y = mem.zeros(4 * B * E, 0xA5)
+        K.launch("k_x_nm_rdots2", (E // 4, B, 1), 64, p.q(0x160, Y).bytes(), mem)
+        ok &= xtest.report("rdots2 E=%d K=%d B=%d" % (E, Kd, B), mem.get(Y, F, B * E), np.array(want, F))
     return ok
 
 

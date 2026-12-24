@@ -29,6 +29,15 @@ p_nm_route:
     setz al
 .r: ret
 
+; ... a few tokens, rows of at most 96 steps of 32: k_x_nm_rdots2
+p_nm_route2:
+    xor eax,eax
+    cmp dword [rdi+OPA_ROWS],16
+    ja .r
+    cmp dword [rdi+OPA_K],3072
+    jbe p_nm_route
+.r: ret
+
 a_nm_route:
     push rbx
     mov rbx,rsi
@@ -45,10 +54,18 @@ a_nm_route:
     mov [rdi+0x184],eax                 ; the rows K apart
     mov eax,[rbx+OPA_ROWS]
     mov [rdi+0x180],eax
+    mov edx,[rbx+OPA_M]
+    cmp eax,16                          ; (p_nm_route2's)
+    ja .four
+    cmp dword [rbx+OPA_K],3072
+    ja .four
+    shr edx,2
+    jmp .dots
+.four:
     add eax,3
     shr eax,2
-    mov edx,[rbx+OPA_M]
     shr edx,3
+.dots:
     QG rcx, edx, eax, 1
     QNEW k_x_nm_route, 136, 0x800, 32, 0, 0
     test rax,rax

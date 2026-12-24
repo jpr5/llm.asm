@@ -1,0 +1,202 @@
+package imagebuild
+
+import (
+	"bytes"
+	"context"
+	"crypto/md5"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// The reference answer: the model run once in exact mode by the engine that goes into
+// the image, the same two questions for every model.
+const (
+	refRawPrompt  = "Explain why the sky is blue, briefly."
+	refChatPrompt = "Say hello."
+	refTokens     = 32
+)
+
+// Runner runs an engine. The engine is a Linux program: a container gives it a Linux
+// kernel on any computer, and keeps what a model file could make of it in there. On
+// Linux it can also run as it is.
+type Runner struct {
+	tool string // docker or podman, with its path; "": this Linux machine
+	arch string // what it runs without emulation: arm64 or amd64
+}
+
+// ErrNoRunner: nothing here runs the engine.
+var ErrNoRunner = errors.New("the reference answer needs the engine to run once, and it is a Linux program: " +
+	"start Docker or Podman, or build without that answer (--skip-reference)")
+
+var archNamesOf = map[string]string{"aarch64": "arm64", "x86_64": "amd64", "arm64": "arm64", "amd64": "amd64"}
+
+// NewRunner finds Docker, else Podman, else takes this machine if it is Linux.
+func NewRunner() (*Runner, error) {
+	for _, t := range [][]string{{"docker", "version", "--format", "{{.Server.Arch}}"}, {"podman", "info", "--format", "{{.Host.Arch}}"}} {
+		path, err := exec.LookPath(t[0])
+		if err != nil {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		out, err := exec.CommandContext(ctx, path, t[1:]...).Output()
+		cancel()
+		if a := archNamesOf[strings.TrimSpace(string(out))]; err == nil && a != "" {
+			return &Runner{tool: path, arch: a}, nil
+		}
+	}
+	if a := archNamesOf[runtime.GOARCH]; runtime.GOOS == "linux" && a != "" {
+		return &Runner{arch: a}, nil
+	}
+	return nil, ErrNoRunner
+}
+
+// run gives the exit status and what the engine wrote. dir holds the engine as
+// asm-llm; out is where "/o/" in an argument leads.
+func (r *Runner) run(arch, dir, model, out string, args []string) (int, []byte, string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	var c *exec.Cmd
+	if r.tool == "" {
+		if arch != r.arch {
+			return 0, nil, "", fmt.Errorf("this machine doesn't run the linux/%s engine, and Docker or Podman aren't here (--skip-reference builds without the answer)", arch)
+		}
+		a := []string{"-m", model}
+		for _, x := range args {
+			if s, ok := strings.CutPrefix(x, "/o/"); ok {
+				x = filepath.Join(out, s)
+			}
+			a = append(a, x)
+		}
+		c = exec.CommandContext(ctx, filepath.Join(dir, "asm-llm"), a...)
+		c.Env, c.Dir = []string{}, out // nothing of this user's for a program that reads a stranger's file
+	} else {
+		a := []string{"run", "--rm", "--platform", "linux/" + arch, "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"}
+		for _, m := range [][2]string{{dir, "/e:ro"}, {filepath.Dir(model), "/m:ro"}, {out, "/o"}} {
+			if strings.ContainsAny(m[0], ":,") {
+				return 0, nil, "", fmt.Errorf("%s: a container can't be given a folder with a colon or a comma in its name", m[0])
+			}
+			a = append(a, "-v", m[0]+":"+m[1])
+		}
+		if strings.HasPrefix(filepath.Base(r.tool), "podman") {
+			a = append(a, "--security-opt", "label=disable") // its root is this user
+		} else if runtime.GOOS != "windows" {
+			a = append(a, "-u", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()))
+		}
+		img := os.Getenv("TIE_RUN_IMAGE")
+		if img == "" {
+			img = "docker.io/library/debian:bookworm-slim"
+		}
+		c = exec.CommandContext(ctx, r.tool, append(append(a, img, "/e/asm-llm", "-m", "/m/"+filepath.Base(model)), args...)...)
+	}
+	var stdout, stderr bytes.Buffer
+	c.Stdout, c.Stderr = &stdout, &stderr
+	err := c.Run()
+	if ctx.Err() != nil {
+		return 0, nil, "", errors.New("the engine was still at it after an hour")
+	}
+	if err != nil && !errors.As(err, new(*exec.ExitError)) {
+		return 0, nil, "", err
+	}
+	return c.ProcessState.ExitCode(), stdout.Bytes(), decode(stderr.Bytes()), nil
+}
+
+// lines is the end of what a program wrote, with nothing in it for the terminal to obey.
+func (r *Refused) add(text string, most int) *Refused {
+	if x := []rune(strings.TrimSpace(text)); len(x) > most {
+		text = string(x[len(x)-most:])
+	}
+	for _, l := range strings.Split(strings.TrimSpace(text), "\n") {
+		r.lines = append(r.lines, printable(l))
+	}
+	return r
+}
+
+var (
+	genTokens    = regexp.MustCompile(`GEN_TOKENS:([0-9,]*)`)
+	promptTokens = regexp.MustCompile(`PROMPT_TOKENS:([0-9,]*)`)
+)
+
+func tokenList(m []string) any {
+	if m == nil {
+		return nil
+	}
+	l := []any{}
+	for _, s := range strings.Split(m[1], ",") {
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+			l = append(l, n)
+		}
+	}
+	return l
+}
+
+// reference makes the two runs: raw text (the generated tokens, the logits' md5) and a
+// chat turn, whose text a server in exact mode must give for the same message.
+func (r *Runner) reference(arch, dir, engineSHA, model string) (*Object, error) {
+	out, err := os.MkdirTemp(dir, "ref-")
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(out, 0o777); err != nil {
+		return nil, err
+	}
+	raw := []string{"--raw", "-p", refRawPrompt, "-n", strconv.Itoa(refTokens), "--exact", "--print-tokens"}
+	rc, so, se, err := r.run(arch, dir, model, out, append(raw[:len(raw):len(raw)], "--dump-logits", "/o/raw.logits"))
+	if err != nil {
+		return nil, err
+	}
+	if rc != 0 {
+		return nil, (&Refused{[]string{fmt.Sprintf("the engine refused the model (exit %d):", rc)}}).add(se, 1200)
+	}
+	f, err := os.Open(filepath.Join(out, "raw.logits"))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	h := md5.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(so)
+	ref := (&Object{}).Set("mode", "exact").Set("platform", "linux/"+arch).Set("engine_sha256", engineSHA).
+		Set("raw", (&Object{}).Set("argv", raw).Set("prompt", refRawPrompt).
+			Set("prompt_tokens", tokenList(promptTokens.FindStringSubmatch(se))).Set("tokens", tokenList(genTokens.FindStringSubmatch(se))).
+			Set("text", decode(so)).Set("stdout_sha256", hex.EncodeToString(sum[:])).Set("logits_md5", hex.EncodeToString(h.Sum(nil))))
+	chat := []string{"-p", refChatPrompt, "-n", strconv.Itoa(refTokens), "--exact"}
+	if rc, so, se, err = r.run(arch, dir, model, out, chat); err != nil {
+		return nil, err
+	}
+	if rc != 0 {
+		return nil, (&Refused{[]string{fmt.Sprintf("the engine failed on the chat reference (exit %d):", rc)}}).add(se, 800)
+	}
+	return ref.Set("chat", (&Object{}).Set("argv", chat).
+		Set("messages", []any{(&Object{}).Set("role", "user").Set("content", refChatPrompt)}).
+		// the command line ends its answer with a newline, the API does not
+		Set("max_tokens", refTokens).Set("text", strings.TrimSuffix(decode(so), "\n"))), nil
+}
+
+// loadCheck: the engine's own load checks on a platform, one token.
+func (r *Runner) loadCheck(arch, dir, model string) error {
+	out, err := os.MkdirTemp(dir, "load-")
+	if err != nil {
+		return err
+	}
+	if err := os.Chmod(out, 0o777); err != nil {
+		return err
+	}
+	rc, _, se, err := r.run(arch, dir, model, out, []string{"--raw", "-p", "Hi", "-n", "1", "--exact"})
+	if err == nil && rc != 0 {
+		return (&Refused{[]string{fmt.Sprintf("the linux/%s engine refused the model (exit %d):", arch, rc)}}).add(se, 1200)
+	}
+	return err
+}

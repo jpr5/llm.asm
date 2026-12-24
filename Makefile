@@ -2331,9 +2331,13 @@ image-server-multi: image-multi-check
 # The release scripts (scripts/dist/) against stand-ins for cosign, docker,
 # make, aws: verify.sh's wait for a lagging registry, build-push.sh taking up
 # its own version tag, publish-aws.sh's checks. No registry, no cloud.
-.PHONY: test-dist
+.PHONY: test-dist test-tie-build
 test-dist:
 	sh scripts/dist/test.sh
+
+# tie build and scripts/tie build make the same images of two small models (Docker with buildx, a clean checkout)
+test-tie-build: $(BUILD)/tie $(GGUF_DIR)/gguf.json
+	$(PYTHON) scripts/dist/test_tie_build.py --tie $(BUILD)/tie --dir $(GGUF_DIR)
 
 # Runs the worker and server tests (make test-worker-x86 test-server-x86 or
 # test-worker-a64 test-server) inside a PLATFORM build, on that platform.

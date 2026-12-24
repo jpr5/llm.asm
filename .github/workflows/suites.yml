@@ -125,3 +125,22 @@ jobs:
           name: suites-x86
           path: build/ci-logs/
           if-no-files-found: ignore
+
+  # tie build puts a model beside a release's engine and server, scripts/tie build compiles
+  # them: the images have the same files, settings and labels (scripts/dist/test_tie_build.py)
+  tie-build:
+    name: tie build = scripts/tie build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Install toolchain
+        run: |
+          sudo sh scripts/ci/apt-update.sh
+          sudo apt-get install -y --no-install-recommends nasm binutils make python3-numpy python3-jinja2
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - run: make test-tie-build

@@ -7,6 +7,7 @@
 //	tie verify --attest URL [--token T] [--manifest BUILD.JSON] [--insecure-tls] [--save DIR]
 //	                  [--receipt FILE [--request FILE]] [expectations]
 //	tie replay RECEIPT REQUEST --url URL | --engine ASM-LLM --model FILE     (replay.go)
+//	tie build MODEL.gguf --name NAME --base REPO --license FILE     (build.go)
 //	tie check MODEL.gguf, tie raw-memory MODEL.gguf ARCH     (check.go)
 //	tie offline --evidence FILE --nonce HEX [--tls-key HEX] [--at TIME] [expectations]
 //	tie verify --receipt FILE --evidence DIR [--request FILE] [--at DATE] [expectations]
@@ -361,6 +362,7 @@ func usage() {
   tie replay ANSWER REQUEST --url URL         ask again, and see that the same answer comes
   tie expect --efi FILE --config FILE --manifest FILE    what a no-OS image has to prove, for --expect
   tie offline, tie gpu              check saved evidence, or a GPU's report, on its own
+  tie build MODEL.gguf --name NAME --base REPO --license FILE    a container image of a model of your own
   tie check MODEL.gguf              whether the engine takes a model file, and what is wrong with it
   tie version                       this program's release, and the images it can start
 
@@ -396,6 +398,8 @@ func main() {
 		}
 	case "replay":
 		ok, err = cmdReplay(os.Args[2:])
+	case "build":
+		ok, err = cmdBuild(os.Args[2:])
 	case "check":
 		ok, err = cmdCheck(os.Args[2:])
 	case "raw-memory":

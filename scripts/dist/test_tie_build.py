@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""test_tie_build.py -- scripts/tie build and the compiled tie build make the same images.
+
+  scripts/dist/test_tie_build.py --tie build/tie --dir build/gguf [--work DIR]
+
+scripts/tie compiles the engine and the server with Docker (buildx, a clean checkout). The
+images it makes are then the published ones: this script serves them as a registry on
+127.0.0.1, scripts/dist/parts.py lists their engine and server as a release does, and the
+compiled tie builds the same models from those. Compared for each image and platform:
+  - every file: its bytes, mode and owner;
+  - the settings and the labels;
+  - BUILD.JSON byte for byte, but for the command that it records;
+  - what the two programs print of the check, the reference answer and the result.
+Then the image of the compiled tie serves, and scripts/tie verify passes on it.
+Not compared, because the script's own images differ in them from one build to the next: the
+times, the build records (SBOM and provenance, which only the script's have), the packing.
+"""
+import argparse
+import gzip
+import hashlib
+import http.server
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(HERE))
+FAILS = []
+
+
+def ok(good, what):
+    print("%s %s" % ("PASS" if good else "FAIL", what), flush=True)
+    if not good:
+        FAILS.append(what)
+
+
+def sha(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+class Archive:
+    """An OCI archive: its blobs, the index, and each platform's image."""
+
+    def __init__(self, path):
+        with tarfile.open(path) as t:
+            files = {m.name: t.extractfile(m).read() for m in t if m.isfile()}
+        self.blobs = {"sha256:" + os.path.basename(n): b for n, b in files.items() if n.startswith("blobs/sha256/")}
+        top = json.loads(files["index.json"])["manifests"][0]
+        self.ref, self.index = top["annotations"]["io.containerd.image.name"], self.blobs[top["digest"]]
+        self.images = {}
+        for m in json.loads(self.index)["manifests"]:
+            if m["platform"]["os"] == "linux":
+                self.images["linux/" + m["platform"]["architecture"]] = json.loads(self.blobs[m["digest"]])
+
+    def files(self, platform):
+        out = {}
+        for l in self.images[platform]["layers"]:
+            b = self.blobs[l["digest"]]
+            with tarfile.open(fileobj=io.BytesIO(gzip.decompress(b) if l["mediaType"].endswith("gzip") else b)) as t:
+                for m in t:
+                    name = "/" + m.name.strip("/")
+                    out[name] = (m.type, oct(m.mode), m.uid, m.gid, sha(t.extractfile(m).read()) if m.isfile() else m.linkname)
+        return out
+
+    def read(self, platform, name):
+        for l in reversed(self.images[platform]["layers"]):
+            b = self.blobs[l["digest"]]
+            if len(b) < 1 << 20:
+                with tarfile.open(fileobj=io.BytesIO(gzip.decompress(b) if l["mediaType"].endswith("gzip") else b)) as t:
+                    if name in t.getnames():
+                        return t.extractfile(name).read()
+
+    def config(self, platform):
+        c = json.loads(self.blobs[self.images[platform]["config"]["digest"]])["config"]
+        return c, c.pop("Labels")
+
+
+def registry(archives):
+    """The archives as a registry on 127.0.0.1 -> HOST:PORT/o/tie, their tags."""
+    blobs, tags = {}, {}
+    for a in archives:
+        blobs.update(a.blobs)
+        tags[a.ref.rsplit(":", 1)[1]] = a.index
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            at = self.path.rsplit("/", 1)[1]
+            b = tags.get(at) or blobs.get(at)
+            self.send_response(200 if b else 404)
+            self.send_header("Content-Length", str(len(b or b"")))
+            self.end_headers()
+            self.wfile.write(b or b"")
+
+        def log_message(self, *a):
+            pass
+    s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    return "127.0.0.1:%d/o/tie" % s.server_port, sorted(tags)
+
+
+def build(cmd, model, name, out, options):
+    args = [model, "--name", name, "--base", "Qwen/Qwen3-0.6B@c1899de289a04d12100db370d81485cdf75e47ca",
+            "--license", os.path.join(REPO, "licenses", "Apache-2.0.txt"), "--out", out] + options
+    print("+ %s build %s" % (" ".join(cmd), " ".join(args)), flush=True)
+    r = subprocess.run(cmd + ["build"] + args, stdout=subprocess.PIPE, text=True, cwd=REPO)
+    if r.returncode:
+        sys.exit("%s\nexit %d" % (r.stdout[-4000:], r.returncode))
+    mine = r"# (checking|note|writing \S+ with|reference)|built |  (server|eval) image|  reference|  manifest"
+    return [l.replace(out, "OUT") for l in r.stdout.splitlines() if re.match(mine, l)]
+
+
+def equivalent(src, dst):
+    """The model with a template that is another text and renders the same."""
+    sys.dont_write_bytecode = True
+    import importlib.machinery
+    import importlib.util
+    spec = importlib.util.spec_from_loader("tie", importlib.machinery.SourceFileLoader("tie", os.path.join(REPO, "scripts", "tie")))
+    tie = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tie)
+    g = tie.GGUFHeader(src)
+    t = g.kv["tokenizer.chat_template"]
+    new = t.replace(b"{%- for message in messages %}", b"{#- the same -#}\n{%- for message in messages %}", 1)
+    assert new != t
+    g.write_with(dst, "tokenizer.chat_template", new)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--tie", required=True)
+    ap.add_argument("--dir", required=True, help="the generated models (make build/gguf/gguf.json)")
+    ap.add_argument("--work", default=os.path.join(REPO, "build", "tie-build-test"))
+    a = ap.parse_args()
+    os.environ.setdefault("VERSION", "9.8.7")
+    os.environ["TIE_CACHE"] = os.path.join(a.work, "cache")
+    os.makedirs(a.work, exist_ok=True)
+    tie, script = os.path.abspath(a.tie), [sys.executable, os.path.join(REPO, "scripts", "tie")]
+    notice, fine = os.path.join(a.work, "NOTICE"), os.path.join(a.work, "fine-tune.gguf")
+    with open(notice, "w") as f:
+        f.write("A notice of the owner's.\n")
+    equivalent(os.path.join(a.dir, "synth-g1.gguf"), fine)
+    models = (("plain", fine, ["--eval", "--notice", notice, "--llama-cpp", "b12855"], ("server", "eval")),
+              ("proof", os.path.join(a.dir, "synth-q1.gguf"), ["--attest"], ("server",)))
+    printed, theirs, ours = {}, {}, {}
+    for name, model, options, forms in models:
+        out = os.path.join(a.work, "script-" + name)
+        printed[name] = build(script, model, name, out, options)
+        for form in forms:
+            theirs[name, form] = Archive(os.path.join(out, "%s-%s.oci.tar" % (name, form)))
+    repo, tags = registry(theirs[name, "server"] for name, _, _, _ in models)
+    parts = os.path.join(a.work, "parts.json")
+    subprocess.run([sys.executable, os.path.join(HERE, "parts.py"), "--out", parts] + ["%s:%s" % (repo, t) for t in tags], check=True)
+
+    for name, model, options, forms in models:
+        out = os.path.join(a.work, "tie-" + name)
+        said = build([tie], model, name, out, options + ["--parts", parts])
+        ok(said == printed[name], "%s: both programs print the same" % name)
+        if said != printed[name]:
+            print("scripts/tie:\n  %s\nthe compiled tie:\n  %s" % ("\n  ".join(printed[name]), "\n  ".join(said)))
+        for form in forms:
+            x, y = theirs[name, form], ours.setdefault((name, form), Archive(os.path.join(out, "%s-%s.oci.tar" % (name, form))))
+            ok(x.ref == y.ref and list(x.images) == list(y.images), "%s, %s: the tag and the platforms, %s %s" % (name, form, y.ref, list(y.images)))
+            for p in x.images:
+                fx, fy = x.files(p), y.files(p)
+                bx, by = x.read(p, "licenses/BUILD.JSON"), y.read(p, "licenses/BUILD.JSON")
+                differ = [f for f in sorted(set(fx) | set(fy)) if fx.get(f) != fy.get(f) and f != "/licenses/BUILD.JSON"]
+                ok(not differ, "%s, %s, %s: the same %d files%s" % (name, form, p, len(fy), "".join("\n     %s: %s, %s" % (f, fx.get(f), fy.get(f)) for f in differ)))
+                m = json.loads(by)
+                m["build"]["command"] = json.loads(bx)["build"]["command"]
+                ok((json.dumps(m, indent=1, sort_keys=True, ensure_ascii=False) + "\n").encode() == bx,
+                   "%s, %s, %s: the same BUILD.JSON but for the command" % (name, form, p))
+                (cx, lx), (cy, ly) = x.config(p), y.config(p)
+                for l, b in ((lx, bx), (ly, by)):
+                    k = "io.github.jpr5.tie.build.manifest.sha256"
+                    ok(l.pop(k) == sha(b), "%s, %s, %s: the label with BUILD.JSON's sha256" % (name, form, p))
+                ok(cx == cy, "%s, %s, %s: the same settings%s" % (name, form, p, "" if cx == cy else "\n     %s\n     %s" % (cx, cy)))
+                ok(lx == ly, "%s, %s, %s: the same labels%s" % (name, form, p, "" if lx == ly else "\n     %s\n     %s" % (lx, ly)))
+
+    # it serves, and gives the reference answer
+    arch = {"aarch64": "arm64", "x86_64": "amd64"}[subprocess.run(["docker", "info", "--format", "{{.Architecture}}"], capture_output=True, text=True).stdout.strip()]
+    for name, _, _, _ in models:
+        tag = ours[name, "server"].ref
+        out = os.path.join(a.work, "tie-" + name)
+        r = subprocess.run(["docker", "load", "-i", os.path.join(out, name + "-server.oci.tar")], capture_output=True, text=True)
+        ok(r.returncode == 0, "%s: docker load: %s" % (name, (r.stdout + r.stderr).strip()))
+        r = subprocess.run(["docker", "run", "-d", "--memory", "4g", "-p", "127.0.0.1::8080", "-e", "TIE_EXACT=1", tag], capture_output=True, text=True)
+        cid = r.stdout.strip()
+        try:
+            port = subprocess.run(["docker", "port", cid, "8080"], capture_output=True, text=True).stdout.split(":")[-1].strip()
+            manifest = os.path.join(out, "BUILD-server.json")
+            for _ in range(60):
+                time.sleep(1)
+                if subprocess.run(["curl", "-sf", "http://127.0.0.1:%s/readyz" % port], capture_output=True).returncode == 0:
+                    break
+            r = subprocess.run(script + ["verify", "--url", "http://127.0.0.1:" + port, "--manifest", manifest])
+            ok(r.returncode == 0, "%s: it serves, and gives the reference answer" % name)
+            if r.returncode:
+                subprocess.run(["docker", "logs", cid])
+        finally:
+            subprocess.run(["docker", "rm", "-f", cid], capture_output=True)
+        r = subprocess.run(script + ["verify", "--image", tag, "--platform", "linux/" + arch, "--manifest", manifest, "--rerun"])
+        ok(r.returncode == 0, "%s: scripts/tie verify --image --rerun" % name)
+        subprocess.run(["docker", "rmi", tag], capture_output=True)
+    print("\n%d failed" % len(FAILS))
+    return 1 if FAILS else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

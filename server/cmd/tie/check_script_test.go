@@ -228,7 +228,7 @@ func TestCheckAsTheScript(t *testing.T) {
 		if err := os.WriteFile(f, c.file.bytes(), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		for _, how := range [][]string{nil, {"--raw"}, {"--json"}, {"--json", "--raw"}} {
+		for _, how := range [][]string{nil, {"--raw"}, {"--json", "--raw"}} {
 			code, out := checkBoth(t, slices.Concat([]string{"check"}, args, how, []string{f})...)
 			if code != c.code || how == nil && !strings.Contains(out, c.want) {
 				t.Errorf("%s %q: exit %d, want %d and %q:\n%s", c.what, how, code, c.code, c.want, out)

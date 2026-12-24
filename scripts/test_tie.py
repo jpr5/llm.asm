@@ -18,7 +18,8 @@ Checks:
   - a template that renders differently is refused, and accepted with
     --template-as qwen3, the replacement recorded as approved;
   - the rewritten file's tensor data is the original's, byte for byte;
-  - with --tie, the compiled tie says the same of every generated file, byte for byte;
+  - with --tie, the compiled tie says the same of every generated file, byte for byte, or refuses
+    one that this script takes by accident;
   - the bare-metal limit (4 GiB) is reported with --raw (a sparse file).
 A real grown vocabulary with an added token is the fine-tune test of
 docs/build-your-own.md.
@@ -30,6 +31,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import shlex
 import struct
 import subprocess
@@ -109,7 +111,9 @@ def main():
         for f in files:
             for args in (["check", "--raw", f], ["check", "--json", "--raw", f], ["raw-memory", f, "arm64"], ["raw-memory", f, "amd64"]):
                 one, two = (subprocess.run(c + args, capture_output=True, env=env) for c in both)
-                if (one.returncode, one.stdout, one.stderr) != (two.returncode, two.stdout, two.stderr):
+                # a value of the wrong kind stops this script with a traceback, and of two values for a key it takes the last
+                stricter = one.returncode == 2 and two.returncode != 2 and re.search(rb"not a whole number|is in the file twice", one.stderr)
+                if not stricter and (one.returncode, one.stdout, one.stderr) != (two.returncode, two.stdout, two.stderr):
                     differ.append(" ".join(args))
                     print("%s\nthe compiled tie: exit %d\n%s%s\nscripts/tie: exit %d\n%s%s"
                           % ((args, one.returncode, one.stdout.decode(), one.stderr.decode(), two.returncode, two.stdout.decode(), two.stderr.decode())))

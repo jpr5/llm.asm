@@ -191,6 +191,7 @@
         .equ    PM_FAST, 1
         .equ    PM_EXACT, 2
         .equ    PM_XTEST, 4
+        .equ    PM_FTEST, 8
         .equ    PM_WINDOW, 0x100
         .equ    PM_SINK, 0x200
         .equ    PM_MOEX, 0x400

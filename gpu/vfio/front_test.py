@@ -132,6 +132,7 @@ CHATS = [
     [(U, "a"), (A, ""), (U, "b")],
     [(U, "x"), (S, "late"), (U, "y")],
     [(S, "s1"), (S, "s2"), (U, "both")],
+    [(U, "q"), (A, " one "), (A, "<|channel>thought\nhm<channel|> two\n"), (U, "r"), (A, "a<|channel>b<channel|>c<channel|><|channel>d"), (A, ""), (U, "s")],
 ]
 ROLES = {S: 0, U: 1, A: 2}
 

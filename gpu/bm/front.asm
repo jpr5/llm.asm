@@ -3,10 +3,10 @@
 ; of every family, from the CPU engine's own sources (shared/gguf.asm with
 ; GG_TOK_ONLY, tokenizer.asm, pretok.asm, arch.asm), so a prompt has the ids
 ; the CPU engine gives it. Assembled twice, as the CPU engine is: the default
-; build (fe_base: Qwen3, Llama, Mistral, SmolLM2, Qwen2.5, Granite, Phi) and
-; the Qwen3.5 build (-DQWEN35=1, fe_q35: Qwen3.5, the mixtures of experts,
-; Qwen4). scripts/gpu/bm.sh links each with its objects into one, with only
-; its table global.
+; build (fe_base: Qwen3, Llama, Mistral, SmolLM2, Qwen2.5, Granite, Phi,
+; Gemma 4) and the Qwen3.5 build (-DQWEN35=1, fe_q35: Qwen3.5, the mixtures of
+; experts, Qwen4). scripts/gpu/bm.sh links each with its objects into one, with
+; only its table global.
 ;
 ; What is here: the state the CPU engine keeps in model_init and main.asm (the
 ; tokenizer's part of g_ctx), READY's template block as main.asm sends it, and
@@ -508,6 +508,64 @@ trim:
     pop rbx
     ret
 
+%if ARCH_GG
+; find10(rsi, rdx, rax = a text's first 8 bytes, cx = its last 2) -> r9 = where
+; it first is in rsi's rdx bytes, or rdx
+find10:
+    xor r9d,r9d
+.f: lea r10,[r9+10]
+    cmp r10,rdx
+    ja .no
+    cmp [rsi+r9],rax
+    jne .n
+    cmp [rsi+r9+8],cx
+    je .r
+.n: inc r9
+    jmp .f
+.no:
+    mov r9,rdx
+.r: ret
+
+; b_answer(): message rbx's text into the (empty) piece, without its thought
+; channels, trimmed (archtmpl.go gemmaStripThought): of each part up to a
+; <channel|>, what is before its <|channel>
+b_answer:
+    push r13
+    push r14
+    push r15
+    mov r13,[rbx+MSG_TEXT]
+    mov r14,[rbx+MSG_LEN]
+.part:
+    mov rsi,r13
+    mov rdx,r14
+    mov rax,'<channel'
+    mov ecx,'|>'
+    call find10
+    mov r15,r9
+    mov rdx,r9
+    mov rax,'<|channe'
+    mov ecx,'l>'
+    call find10
+    mov rdx,r9
+    call b_add
+    cmp r15,r14
+    je .all
+    lea rax,[r15+10]
+    add r13,rax
+    sub r14,rax
+    jmp .part
+.all:
+    mov rsi,[rel buf]
+    mov rdx,[rel b_len]
+    call trim
+    mov qword [rel b_len],0
+    call b_add                          ; (down in the same buffer)
+    pop r15
+    pop r14
+    pop r13
+    ret
+%endif
+
 ; ---------------------------------------------------------------------------
 ; fe_chat(rdi = messages, rsi = count, rdx = ids out, rcx = room, r8 = think):
 ; server/template.go's BuildPromptFor. rbx = message, r12 = messages left,
@@ -563,6 +621,9 @@ fe_chat:
     je .granite
     cmp eax,16
     je .chatml16
+    sub eax,11                          ; 11, 12
+    cmp eax,1
+    jbe .gemma
     lea rdx,[rel s_no_tpl]
     jmp .refused
 %endif
@@ -1006,6 +1067,53 @@ fe_chat:
     NEXT .ph_msg
 .ph_gen:
     ID 2
+    jmp .done
+
+; ---- 11 Gemma 4, 12 without the empty thought channel: every content trimmed;
+; answers in a row are one turn
+.gemma:
+    ID 0
+    xor r13d,r13d                       ; 1: the message before is an answer
+    test r12,r12
+    jz .gm_gen
+.gm_msg:
+    cmp qword [rbx+MSG_ROLE],ROLE_USER
+    ja .gm_a
+    ID 1
+    LIT rolename
+    TXT t_nl
+    CONTENT
+    call trim
+    call b_add
+    call b_end
+    xor r13d,r13d
+    jmp .gm_close
+.gm_a:
+    test r13d,r13d
+    jnz .gm_text
+    ID 1
+    TXT t_model_nl
+.gm_text:
+    call b_answer
+    call b_end
+    mov r13d,1
+    cmp r12,1
+    je .gm_close
+    cmp qword [rbx+MSG_SIZE+MSG_ROLE],ROLE_USER
+    ja .gm_next
+.gm_close:
+    ID 2
+    TXT t_nl
+.gm_next:
+    NEXT .gm_msg
+.gm_gen:
+    ID 1
+    TXT t_model_nl
+    cmp dword [rel info+FI_KIND],11
+    jne .done
+    ID 3
+    TXT t_thought_nl
+    ID 4
 %endif
 .done:
     mov rax,[rel o_n]
@@ -1067,6 +1175,8 @@ STR t_sp2,      "  "
 STR t_llama31,  10, 10, "Cutting Knowledge Date: December 2023", 10, "Today Date: 26 Jul 2024", 10, 10
 STR t_qwen25,   "system", 10, "You are Qwen, created by Alibaba Cloud. You are a helpful assistant."
 STR t_smol,     "system", 10, "You are a helpful AI assistant named SmolLM, trained by Hugging Face"
+STR t_model_nl, "model", 10
+STR t_thought_nl, "thought", 10
 STR t_granite3, "Knowledge Cutoff Date: April 2024. You are Granite, developed by IBM. You are a helpful AI assistant."
 STR t_granite4, "You are a helpful assistant. Please ensure responses are professional, accurate, and safe."
 s_no_tpl:       db "this image does not render the model's chat template", 0

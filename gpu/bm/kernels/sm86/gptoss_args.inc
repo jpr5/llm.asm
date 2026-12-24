@@ -178,3 +178,26 @@ a_go_route:
     mov rax,[rsi+MOA_BIAS]
     mov [rdi+0x188],rax
     jmp a_xmr
+
+; ... of a few tokens, rows of at most 96 steps of 32: k_x_go_rdots2 in the first place
+p_go_route2:
+    xor eax,eax
+    cmp dword [rdi+OPA_ROWS],16
+    ja .r
+    cmp dword [rdi+OPA_K],3072
+    jbe p_go_route
+.r: ret
+
+a_go_route2:
+    mov eax,[rsi+OPA_ROWS]
+    mov edx,[rsi+OPA_M]
+    shr edx,2
+    push rcx
+    push rax
+    push rdx
+    call a_go_route
+    pop rdx
+    pop r8
+    pop rcx
+    QG rcx, edx, r8d, 1
+    ret

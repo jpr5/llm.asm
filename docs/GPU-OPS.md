@@ -370,6 +370,8 @@ bytes of `k_x_norm_q` for rows of up to 3,072 values.  Its sixteen warps hold th
 whole row in registers and shared memory, one of them adds up the squares, and the
 divisions and the square root are Newton steps with one fused correction.  A row
 whose values leave the range those are exact in takes the steps of `k_x_norm_q`.
+The router's dots of up to 16 tokens are `k_x_go_rdots2`: two experts a warp, and 36
+steps of a row's chain loaded ahead.
 
 In fast mode the experts and a few tokens' Q8_0 matrices run on the exact rows'
 kernels. Attention has kernels of its own for the window and the sinks

@@ -628,6 +628,127 @@ k_x_go_rdots:
     S_END_KERNEL
 
 ; ----------------------------------------------------------------------------
+; k_x_go_rdots2: k_x_go_rdots for a few tokens, in about a quarter of its time: a warp
+; has two experts, not eight, and 36 steps of its row on the way, not eight. For K
+; up to 3072 (96 steps, unrolled: the addresses are constants).
+;   grid = (E / 4, B), block 64, regs 136; c0: k_x_go_rdots'
+; R8 the row's steps; step s of bank b (six steps, scoreboard b): x at R20 + 18 b +
+; 3 s, the experts' weights after it; R10, R11 the chains
+; ----------------------------------------------------------------------------
+; XR2_PREDS n: P0 + s = the row has step 6 n + s
+%macro XR2_PREDS 1
+    %assign _s 0
+    %rep 6
+    S_ISETP_U32_I       CMP_GT, (P0 + _s), R8, (6 * (%1) + _s), CTRL_ALU(1)
+    %assign _s (_s + 1)
+    %endrep
+    S_NOP               CTRL_YLD(12)
+%endmacro
+; XR2_LOAD n: its steps, into bank n mod 6
+%macro XR2_LOAD 1
+    %assign _bk ((%1) % 6)
+    %assign _s 0
+    %rep 6
+    S_LDG_E             (20 + 18 * _bk + 3 * _s), R2, (128 * (6 * (%1) + _s)), CTRL_WR(_bk, 1), (P0 + _s)
+    S_LDG_E             (21 + 18 * _bk + 3 * _s), R4, (128 * (6 * (%1) + _s)), CTRL_WR(_bk, 1), (P0 + _s)
+    S_LDG_E             (22 + 18 * _bk + 3 * _s), R6, (128 * (6 * (%1) + _s)), CTRL_WR(_bk, (1 + _s / 5)), (P0 + _s)
+    %assign _s (_s + 1)
+    %endrep
+%endmacro
+
+align 256
+k_x_go_rdots2:
+    X_ENTRY
+    S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
+    S_S2R               R13, SR_CTAID_X, CTRL_WR(1, 1)
+    S_S2R               R14, SR_CTAID_Y, CTRL_WR(2, 1)
+    S_MOV_C0            R9, 0x178, CTRL_ALU(1)                 ; E
+    S_MOV_C0            R15, 0x17c, CTRL_ALU(1)                ; K
+    S_MOV_C0            R16, 0x184, CTRL_ALU(1)                ; ldx
+    S_MOV_C0            R2, 0x170, CTRL_ALU(1)
+    S_MOV_C0            R3, 0x174, CTRL_ALU(1)
+    S_MOV_C0            R4, 0x168, CTRL_ALU(1)
+    S_MOV_C0            R5, 0x16c, CTRL_ALU(1)
+    S_MOV_I             R10, 0, CTRL_ALU(1)
+    S_MOV_I             R11, 0, CTRL_ALU(6)
+    S_NOP               CTRL_WAIT(7, 6)
+    S_SHF_R_U32_I       R1, R0, 5, CTRL_ALU(1)                 ; warp
+    S_LOP3_I            R0, R0, 31, LOP3_AND, CTRL_ALU(1)      ; lane
+    S_IMAD_I            R13, R13, 4, RZ, CTRL_ALU(1)
+    S_SHF_R_U32_I       R8, R15, 5, CTRL_ALU(5)                ; K / 32 steps
+    S_IMAD_I            R1, R1, 2, R13, CTRL_ALU(1)            ; the first expert: 4 cx + 2 w
+    S_IMAD_R            R17, R14, R16, R0, CTRL_ALU(6)         ; b ldx + lane
+    S_IMAD_R            R18, R1, R15, R0, CTRL_ALU(1)          ; e K + lane
+    S_IMAD_WIDE_U32_I   R2, R17, 4, R2, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R4, R18, 4, R4, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R6, R15, 4, R4, CTRL_ALU(6)            ; the second's row
+    %assign _n 0
+    %rep 6
+    XR2_PREDS           _n
+    XR2_LOAD            _n
+    %assign _n (_n + 1)
+    %endrep
+    %assign _n 0
+    %rep 16
+    S_ISETP_U32_I       CMP_LE, P6, R8, (6 * _n + 6), CTRL_ALU(1)      ; the last bank
+    XR2_PREDS           _n
+    S_NOP               CTRL_WAIT((1 << (_n % 6)), 2)
+    %assign _bk (_n % 6)
+    %assign _s 0
+    %rep 6
+    S_FFMA_R            R10, (20 + 18 * _bk + 3 * _s), (21 + 18 * _bk + 3 * _s), R10, CTRL_ALU(2), (P0 + _s)
+    S_FFMA_R            R11, (20 + 18 * _bk + 3 * _s), (22 + 18 * _bk + 3 * _s), R11, CTRL_ALU(2), (P0 + _s)
+    %assign _s (_s + 1)
+    %endrep
+    %if _n < 15
+    S_BRA               .sum, PRED_P6, CTRL_ALU(5)
+    %endif
+    %if _n < 10
+    XR2_PREDS           (_n + 6)
+    XR2_LOAD            (_n + 6)
+    %endif
+    %assign _n (_n + 1)
+    %endrep
+.sum:
+    S_NOP               CTRL_ALU(5)
+    %assign _t 0
+    %rep 5
+    %if _t == 0
+    %assign _d 8
+    %elif _t == 1
+    %assign _d 16
+    %elif _t == 2
+    %assign _d 4
+    %elif _t == 3
+    %assign _d 1
+    %else
+    %assign _d 2
+    %endif
+    S_SHFL_BFLY         R20, R10, _d, CTRL_WR(0, 1)
+    S_SHFL_BFLY         R21, R11, _d, CTRL_WR(0, 2)
+    S_FADD_R            R10, R10, R20, CTRL_WAIT(1, 1)
+    S_FADD_R            R11, R11, R21, CTRL_ALU(6)
+    %assign _t (_t + 1)
+    %endrep
+    ; lane 0: the two dots, plus their biases
+    S_ISETP_U32_I       CMP_NE, P0, R0, 0, CTRL_YLD(13)
+    S_EXIT              PRED_P0, CTRL_ALU(5)
+    S_MOV_C0            R4, 0x160, CTRL_ALU(1)
+    S_MOV_C0            R5, 0x164, CTRL_ALU(1)
+    S_MOV_C0            R2, 0x188, CTRL_ALU(1)
+    S_MOV_C0            R3, 0x18c, CTRL_ALU(1)
+    S_IMAD_R            R17, R14, R9, R1, CTRL_ALU(6)          ; b E + e
+    S_IMAD_WIDE_U32_I   R4, R17, 4, R4, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R2, R1, 4, R2, CTRL_ALU(6)
+    S_LDG_E_64          R12, R2, 0, CTRL_WR(0, 2)
+    S_NOP               CTRL_WAIT(1, 6)
+    S_FADD_R            R10, R10, R12, CTRL_ALU(1)
+    S_FADD_R            R11, R11, R13, CTRL_ALU(6)
+    S_STG_E_64          R4, 0, R10, CTRL_ALU(1)
+    S_EXIT              PRED_PT, CTRL_ALU(5)
+    S_END_KERNEL
+
+; ----------------------------------------------------------------------------
 ; k_x_moe_sumb: the routes' sum with each expert's bias (exact_moe.inc XMSUM)
 ; ----------------------------------------------------------------------------
 XMSUM k_x_moe_sumb, 1

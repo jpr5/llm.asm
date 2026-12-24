@@ -103,16 +103,17 @@ def t_sum(K, L, rng):
 
 def t_rdots(K, L, rng):
     ok = True
-    for E, Kd, B in [(8, 32, 1), (32, 2880, 2), (16, 256, 5), (8, 416, 3)]:
+    for E, Kd, B in [(8, 32, 1), (32, 2880, 2), (16, 256, 5), (8, 416, 3), (8, 3072, 1), (8, 192, 1), (8, 224, 2)]:
         x, w = rng.standard_normal((B, Kd)).astype(np.float32), rng.standard_normal((E, Kd)).astype(np.float32)
         bias = rng.standard_normal(E).astype(np.float32)
         want = np.array([[L.ref_dot_f32(xtest.ptr(w[e].copy()), xtest.ptr(x[b].copy()), Kd) for e in range(E)] for b in range(B)], np.float32) + bias
-        mem = xemu.Memory()
-        O = mem.zeros(4 * B * E, 0xA5)
-        p = (xemu.Params().q(0x160, O).q(0x168, mem.put(w)).q(0x170, mem.put(x)).d(0x178, E).d(0x17c, Kd).d(0x180, B).d(0x184, Kd)
-             .q(0x188, mem.put(bias)))
-        K.launch("k_x_go_rdots", (E // 8, (B + 3) // 4, 1), 128, p.bytes(), mem)
-        ok &= xtest.report("rdots E=%d K=%d B=%d" % (E, Kd, B), mem.get(O, np.float32, B * E), want.ravel())
+        for name, grid, block in (("k_x_go_rdots", (E // 8, (B + 3) // 4, 1), 128), ("k_x_go_rdots2", (E // 4, B, 1), 64)):
+            mem = xemu.Memory()
+            O = mem.zeros(4 * B * E, 0xA5)
+            p = (xemu.Params().q(0x160, O).q(0x168, mem.put(w)).q(0x170, mem.put(x)).d(0x178, E).d(0x17c, Kd).d(0x180, B).d(0x184, Kd)
+                 .q(0x188, mem.put(bias)))
+            K.launch(name, grid, block, p.bytes(), mem)
+            ok &= xtest.report("%s E=%d K=%d B=%d" % (name[4:], E, Kd, B), mem.get(O, np.float32, B * E), want.ravel())
     return ok
 
 

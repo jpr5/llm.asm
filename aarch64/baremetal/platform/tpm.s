@@ -147,6 +147,27 @@ crb_wait:
 2:      mov     x0, #0
 3:      LEAVE
 
+// crb_copy(x0 = to, x1 = from, x2 = bytes), one of them the TPM's buffer, both on 4 bytes.
+// The hypervisor may answer each access to that buffer itself.  It learns the register
+// from the fault only for a load or store of one register without writeback, so nothing
+// else may touch the buffer (k_memcpy hung a Graviton3 for good).  Clobbers x9, x10
+crb_copy:
+        mov     x9, #0
+1:      add     x10, x9, #4
+        cmp     x10, x2
+        b.hi    2f
+        ldr     w10, [x1, x9]
+        str     w10, [x0, x9]
+        add     x9, x9, #4
+        b       1b
+2:      cmp     x9, x2
+        b.hs    3f
+        ldrb    w10, [x1, x9]
+        strb    w10, [x0, x9]
+        add     x9, x9, #1
+        b       2b
+3:      ret
+
 // crb_cmd(x0 = command, x1 = length) -> x0 = the TPM response code, or -1
 // (no answer, or a malformed one). The response is copied to g_tpm_rsp, g_tpm_rsplen
 // bytes.
@@ -170,7 +191,7 @@ crb_cmd:
         LDG     x0, g_crb_cmd
         mov     x1, x20
         mov     x2, x21
-        bl      k_memcpy                        // 8 bytes at a time from an aligned start
+        bl      crb_copy
         dsb     sy
         mov     w9, #1
         str     w9, [x19, #CRB_CTRL_START]
@@ -182,7 +203,9 @@ crb_cmd:
         ldr     w9, [x19, #CRB_CTRL_STS]
         tbnz    w9, #0, 8f                      // tpmSts: fatal error
         LDG     x1, g_crb_rsp
-        ldr     x9, [x1]                        // tag, responseSize (read once), code
+        ldr     w9, [x1]                        // tag, responseSize (read once), code
+        ldr     w10, [x1, #4]
+        orr     x9, x9, x10, lsl #32
         lsr     x9, x9, #16
         rev     w9, w9
         cmp     w9, #10
@@ -193,7 +216,7 @@ crb_cmd:
         STG     x9, g_tpm_rsplen
         ADRL    x0, g_tpm_rsp
         mov     x2, x9
-        bl      k_memcpy
+        bl      crb_copy
         ADRL    x9, g_tpm_rsp
         ldur    w0, [x9, #6]
         rev     w0, w0

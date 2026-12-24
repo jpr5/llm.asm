@@ -277,6 +277,14 @@ def launches(a, work):
     rc, out, _ = engine(program, gpu, file, [5, 6, 7], 3, 4096, work, times=2)
     first = next(i for i, l in enumerate(gpu.list) if kernel_names()[l["at"]].startswith("k_x_embed"))
     talk = [(l["at"], l["const"], l["grid"]) for l in gpu.list[first:]]
+    with open(os.path.join(ROOT, "server", "exact.version")) as f, open(os.path.join(ROOT, "gpu", "chips.tsv")) as c:
+        version, record = f.read().strip(), c.read()
+    said = True
+    for chip, name in (((0x1B0, 0xB), "GB20B"), ((0x1B0, 2), "GB202"), ((0x1C0, 1), "unknown (architecture 0x1c0, implementation 0x1)")):
+        rc2, o, _ = engine(program, Gpu(image, chip=chip), file, [5], 1, 512, work)
+        ran = "ran\tsm120-exact-%s\tqwen3\t%s\t" % (version, name) in record
+        said = said and rc2 == 0 and "chip: %s, tie-exact/%s: its sm_120 kernels %s" % (name, version, "ran right" if ran else "are not proven") in o
+    check("the chip is named, and whether it is proven", said, o[:1500])
     check("two prompts in one run: the same launches twice", rc == 0 and not gpu.wrong and talk[:len(talk) // 2] == talk[len(talk) // 2:] and
           out.count(", tokens 0 0 0") == 2, (rc, gpu.wrong, len(talk), out[-500:]))
 

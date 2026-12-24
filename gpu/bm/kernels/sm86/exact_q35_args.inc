@@ -18,6 +18,8 @@ x35_derive:
     jz .r
     test ecx,255
     jnz .r
+    cmp qword [rbx+TR_NE1],X35_ABM      ; (ssm_alpha, ssm_beta: k_x_dot_*)
+    jbe .r
     mov eax,[rbx+TR_TYPE]
     cmp eax,WT_Q4_K
     je .q4
@@ -147,8 +149,8 @@ a_x35_cv:
 
 ; ---- alpha and beta (a row a value head: X35_ABM rows at most) are f32 dots
 ; in the contract, whatever the file's type; every other matrix is an integer
-; product. Q8_0 alone has a row for the first (p_x35_dot), and the integer
-; rows refuse a matrix that small (p_x35_mv, p_xwv): no wrong bytes
+; product. Q8_0, F32 and Q4_K have a row for the first (p_x35_dot), and the
+; integer rows refuse a matrix that small (p_x35_mv, p_xwv): no wrong bytes
 p_x35_mv:
     xor eax,eax
     cmp dword [rdi+OPA_M],X35_ABM
@@ -260,12 +262,8 @@ a_x35_conv:
 ; then a CTA a value head over the chunk's tokens in order
 p_x35_delta:
     xor eax,eax
-    mov ecx,[rdi+DTA_NV]
-    test ecx,ecx
-    jz .r
-    lea r8d,[rcx-1]
-    test ecx,r8d                        ; (k_x_gate35: a power of two)
-    jnz .r
+    cmp dword [rdi+DTA_NV],0
+    je .r
     cmp dword [rdi+DTA_NQK],0
     setne al
 .r: ret
@@ -273,21 +271,7 @@ p_x35_delta:
 a_x35_delta:
     push rbx
     mov rbx,rsi
-    mov rax,[rbx+OPA_A3_VA+8]
-    mov [rdi+0x160],rax
-    mov rax,[rbx+OPA_A3_VA+16]
-    mov [rdi+0x168],rax
-    mov rax,[rbx+OPA_W]
-    mov [rdi+0x170],rax
-    mov rax,[rbx+OPA_W2]
-    mov [rdi+0x178],rax
-    mov eax,[rbx+DTA_NV]
-    mov [rdi+0x184],eax
-    imul eax,[rbx+OPA_ROWS]
-    mov [rdi+0x180],eax
-    add eax,31
-    shr eax,5
-    GRID eax,1,1
+    call a_x35_gate
     QNEW k_x_delta35, 240, 1024, 128, 0, 0
     test rax,rax
     jz .r
@@ -315,6 +299,35 @@ a_x35_delta:
     mov [rdi+0x19c],eax
     QG rcx, eax, 1, 1
 .r: pop rbx
+    ret
+
+; k_x_gate35's bank and grid (rbx = OPA, rdi = cbuf, rcx = its QMD)
+a_x35_gate:
+    mov rax,[rbx+OPA_A3_VA+8]
+    mov [rdi+0x160],rax
+    mov rax,[rbx+OPA_A3_VA+16]
+    mov [rdi+0x168],rax
+    mov rax,[rbx+OPA_W]
+    mov [rdi+0x170],rax
+    mov rax,[rbx+OPA_W2]
+    mov [rdi+0x178],rax
+    push rcx
+    push rdx
+    mov ecx,[rbx+DTA_NV]
+    mov [rdi+0x184],ecx
+    mov eax,0x7fffffff                  ; ceil(2^31 / nv)
+    xor edx,edx
+    add eax,ecx
+    div ecx
+    mov [rdi+0x188],eax
+    pop rdx
+    pop rcx
+    mov eax,[rbx+DTA_NV]
+    imul eax,[rbx+OPA_ROWS]
+    mov [rdi+0x180],eax
+    add eax,31
+    shr eax,5
+    GRID eax,1,1
     ret
 
 ; ---- the norm a head, times silu(z)
@@ -398,10 +411,37 @@ p_x35_att_t:                            ; the tile: a group of 4
     xor eax,eax
     ret
 
-p_x35_att_48:                           ; groups of 4, or of 8 as two of them
-    call x_group48
+p_x35_att_48:                           ; groups of 4, or of 6 to 8 as two of them
+    call x35_ctas
     test eax,eax
     jnz p_x35_att_any
+    ret
+
+; x35_ctas(rdi = OPA) -> eax CTAs of four query heads (x_att_groups), 0: none
+x35_ctas:
+    push rcx
+    push rdx
+    xor eax,eax
+    mov ecx,[rdi+ATA_NKV]
+    test ecx,ecx
+    jz .r
+    mov eax,[rdi+ATA_NH]
+    xor edx,edx
+    div ecx
+    test edx,edx
+    jnz .n
+    cmp eax,4
+    je .r1
+    sub eax,6
+    cmp eax,2
+    ja .n
+    add ecx,ecx
+.r1:
+    mov eax,ecx
+    jmp .r
+.n: xor eax,eax
+.r: pop rdx
+    pop rcx
     ret
 
 p_x35_att_b:                            ; at most 65,536 positions
@@ -418,8 +458,10 @@ p_x35_att_c:                            ; a cache of whole tiles of 32 positions
     shr eax,19
     cmp eax,128
     ja .no
-    imul eax,[rdi+ATA_NH]
-    imul eax,eax,(4096 + 32) / 4
+    mov ecx,eax
+    call x35_ctas
+    imul eax,ecx
+    imul eax,eax,4096 + 32
     cmp eax,[rel x_q8e_n]
     jbe p_x35_att_48
 .no:
@@ -429,7 +471,7 @@ p_x35_att_c:                            ; a cache of whole tiles of 32 positions
 p_x35_att:                              ; heads of 256, a group of 4 at most
     mov r8d,4
     jmp p_x35_att_n
-p_x35_att_any:                          ; (x_group48's: 4 or 8)
+p_x35_att_any:                          ; (x35_ctas', and k_x_attn35 with a warp a query head)
     mov r8d,8
 p_x35_att_n:
     xor eax,eax

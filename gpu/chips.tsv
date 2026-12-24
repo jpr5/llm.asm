@@ -1,0 +1,33 @@
+# Which kernels ran right on which NVIDIA chip.  A chip is what the driver says it is (architecture and implementation,
+# NV2080_CTRL_CMD_MC_GET_ARCH_INFO), not its shader model: chips of one shader model are not one chip.
+#
+#   chip  NAME  ARCHITECTURE  IMPLEMENTATION  CARDS
+#   ran   KERNELS  FAMILY  CHIP  COMMIT  DRIVER  DATE  WHAT
+#
+# KERNELS: the build of the pack and the mode (tie-exact version for exact mode).  A row is written when every byte or token
+# that was compared was right, never for a run that was not made.  No row: not proven there; an engine says so when it starts
+# (gpu/arm64) and runs all the same.  When a chip refuses what another one of its shader model takes, that goes here too, as a
+# row "refused"; so far none has.
+chip	GV100	0x140	0x0	Tesla V100
+chip	GA102	0x170	0x2	A10G
+chip	AD102	0x190	0x2	L40S
+chip	AD104	0x190	0x4	L4
+chip	GB202	0x1b0	0x2	RTX PRO 6000 Blackwell, RTX 5090
+chip	GB203	0x1b0	0x3	RTX PRO 4500 Blackwell
+chip	GB205	0x1b0	0x5	-
+chip	GB206	0x1b0	0x6	-
+chip	GB207	0x1b0	0x7	-
+chip	GB20B	0x1b0	0xb	DGX Spark
+chip	GB20C	0x1b0	0xc	-
+ran	sm70-exact-0.2	qwen3	GV100	5c6728e7	-	2026-12-23	docs/GPU-OPS.md, "tie-exact/0.2 on the cards"
+ran	sm86-exact-0.2	qwen3	AD104	5c6728e7	-	2026-12-23	docs/GPU-OPS.md, "tie-exact/0.2 on the cards"
+ran	sm86-exact-0.2	qwen35	AD104	5c6728e7	-	2026-12-23	docs/GPU-OPS.md, "tie-exact/0.2 on the cards"
+ran	sm86-exact-0.2	qwen3	AD102	5c6728e7	-	2026-12-23	docs/GPU-OPS.md, "tie-exact/0.2 on the cards"
+ran	sm86-exact-0.2	qwen35	AD102	5c6728e7	-	2026-12-23	docs/GPU-OPS.md, "tie-exact/0.2 on the cards"
+ran	sm120-exact-0.2	qwen3	GB202	51c13662	610.43.02	2026-12-23	docs/GPU-OPS.md, "tie-exact/0.2 on the cards"
+ran	sm120-exact-0.2	qwen35	GB202	51c13662	610.43.02	2026-12-23	docs/GPU-OPS.md, "tie-exact/0.2 on the cards"
+ran	sm120-exact-0.1	qwen3	GB203	-	610.43.02	2026-12-22	docs/GPU-OPS.md, "The SM120 build (Blackwell)"
+ran	sm120-exact-0.1	qwen35	GB203	-	610.43.02	2026-12-22	docs/GPU-OPS.md, "The SM120 build (Blackwell)"
+ran	sm120-hello	-	GB20B	82009517	580.196.07	2026-12-23	gpu/spark/hello.py on a DGX Spark: one kernel, twice 25,600 numbers
+ran	sm120-exact-0.2	qwen3	GB20B	e5bb8683	580.196.07	2026-12-23	gpu/spark/steps.py on a DGX Spark: a small Qwen3, 12,400 launches, every byte
+ran	sm120-exact-0.2	qwen35	GB20B	e5bb8683	580.196.07	2026-12-23	gpu/spark/steps.py on a DGX Spark: a small Qwen3.5, 25,700 launches, every byte

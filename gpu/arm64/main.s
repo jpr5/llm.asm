@@ -71,6 +71,8 @@ _start:
         ldr     x1, [x28, #40]
 2:      mov     x0, x19
         bl      begin
+        mov     w0, #0                          // Qwen3's family
+        bl      proven
 
         ldr     x9, [sp]
         cmp     x9, #6
@@ -201,6 +203,44 @@ _start:
 usage:  puts    "tie-nv MODEL.gguf PROMPTS CONTEXT SECONDS [SCORES|- [SHADER-MODEL]]\n"
         mov     w0, #1
         b       quit
+
+// proven(w0 = the family's bit): names the chip, and says whether this pack's
+// exact kernels ever ran right there (gpu/chips.tsv).  It refuses nothing
+proven:
+        enter
+        mov     w19, w0
+        la      x20, chips
+        la      x21, chips_end
+        ldg     x22, g_chip
+        puts    "chip: "
+1:      cmp     x20, x21
+        b.hs    2f
+        ldr     x9, [x20]
+        cmp     x9, x22
+        b.eq    3f
+        add     x20, x20, #24
+        b       1b
+2:      puts    "unknown (architecture 0x"
+        mov     w0, w22
+        bl      out_hex
+        puts    ", implementation 0x"
+        lsr     x0, x22, #32
+        bl      out_hex
+        puts    ")"
+        mov     w23, #0
+        b       4f
+3:      add     x0, x20, #12
+        bl      out_str
+        ldr     w23, [x20, #8]
+4:      puts    ", tie-exact/"
+        la      x0, exact_version
+        bl      out_str
+        lsr     w23, w23, w19
+        tbz     w23, #0, 5f
+        puts    ": its sm_120 kernels ran right on this chip before\n"
+        leave
+5:      puts    ": its sm_120 kernels are not proven on this chip yet\n"
+        leave
 
 // us_since(x0 = a time of cntvct_el0) -> x0 = microseconds
 us_since:

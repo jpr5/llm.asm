@@ -4014,6 +4014,13 @@ test-exact-gpu-audit:
 	$(PYTHON) tests/exact/gpu/test_xregs.py
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_x35.py gate
 	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_xmoe.py route gate
+# Fast mode's gated attention (upstream's Qwen3.5 kernels as the build makes
+# them) on the same emulator, for groups of 1 to 8 query heads a KV head,
+# against binary64 (needs nasm, GNU ld, make, python3 with numpy)
+.PHONY: test-gpu-gated
+test-gpu-gated:
+	sh scripts/gpu/ops.sh > /dev/null
+	XEMU_COLLECT=1 $(PYTHON) tests/exact/gpu/test_gated.py
 # The 128 x 128 prompt GEMMs of the sm86 pack's Ada rows (gpu/bm/kernels/
 # sm86/kq128.inc) on the same emulator: the static pass over their image,
 # then each against upstream's 64 x 128 kernels on the same rows, every
@@ -4131,6 +4138,11 @@ test-exact-gpu-prompts: $(TARGET) $(GGUF_DIR)/gguf.json
 .PHONY: test-exact-gpu-prompts-q35
 test-exact-gpu-prompts-q35: $(Q35_TARGET)
 	sh scripts/gpu/test_exact_prompts.sh q35
+# The same for Qwen3.8-27B's shape, on synth-q35-27b.gguf (6 query heads a KV
+# head, F32 and Q4_K ssm_alpha and ssm_beta, an MTP block)
+.PHONY: test-exact-gpu-prompts-q35-27b
+test-exact-gpu-prompts-q35-27b: $(Q35_TARGET)
+	sh scripts/gpu/test_exact_prompts.sh q35-27b
 # The same for YaRN scaling, and for layers whose q, k and v are of mixed types
 .PHONY: test-exact-gpu-prompts-groups
 test-exact-gpu-prompts-groups: $(TARGET)

@@ -42,7 +42,7 @@ def main():
             for exact in ("t",) if "moe" in name or "gptoss" in name else ("", "t"):
                 wrong, less = [], set()
                 for c in CONTEXTS:
-                    env = dict(os.environ, TIE_MAX_SEQ=str(c), **({"TIE_EXACT": exact} if exact else {}))
+                    env = dict(os.environ, TIE_MAX_SEQ=str(c), **({"TIE_EXACT": exact} if exact else {"TIE_FAST": "t"}))
                     r = subprocess.run([tieops, path, "nullids", ids, "2"], env=env, capture_output=True, timeout=300)
                     t = r.stderr.decode("utf-8", "replace")
                     n += 1

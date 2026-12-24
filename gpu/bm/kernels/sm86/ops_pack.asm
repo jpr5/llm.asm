@@ -1259,8 +1259,31 @@ q_new:
 ; whole tiles). A Q4_K GEMM adds its minimum term for two steps at a time, and
 ; after a lone first step the other half of the product is shared memory the
 ; CTA never wrote, times 0: NaN when the bytes there read as one. Q6_K has no
-; such term. Keeps every register but eax, ecx, r9 - r11
+; such term. And no split with CTAs that get no step of it: with more tiles than
+; CTAs, the tiles past the whole rounds are split over all of them, and the fixup
+; adds the partial tile of every CTA between a tile's first and last, also of
+; those that wrote none, which is an earlier launch's. Whole tiles then. Keeps
+; every register but eax, ecx, r9 - r11
 kq_ctas:
+    cmp r14d,esi
+    jae .lone
+    test r14d,r14d
+    jz .r
+    push rdx
+    mov eax,esi
+    xor edx,edx
+    div r14d
+    mov eax,[rbx+OPA_K]
+    shr eax,6
+    imul eax,edx                        ; the split tiles' steps
+    test edx,edx
+    pop rdx
+    jz .r
+    cmp eax,r14d
+    jae .r
+    xor r14d,r14d
+    ret
+.lone:
     cmp dword [rbx+OPA_WT],WT_Q4_K
     jne .r
     push rdx

@@ -565,7 +565,7 @@ The steps of the website's [Bring your own model](https://trustedinference.ai/mo
 
 The compiled `tie build`, December 24, 2026:
 
-- Against `scripts/tie build` on one GitHub runner (`make test-tie-build`, small generated models): the server images for arm64 and amd64, also with `--attest`, and the `eval` images have the same files (bytes, mode, owner), settings and labels.  So do the files on the disks without an operating system.  `BUILD.JSON` is the same but for the command it records.  Both programs print the same of the check, the reference answer and the result.  `tie build`'s images serve, and `verify --url` and `--image --rerun` pass.  Its disks boot under QEMU on both architectures and answer.
+- Against `scripts/tie build` on one GitHub runner (`make test-tie-build`, small generated models): the server images for arm64 and amd64, also with `--attest`, the `eval` images and the container for NVIDIA GPUs have the same files (bytes, mode, owner), settings and labels.  So do the files on the disks without an operating system.  `BUILD.JSON` is the same but for the command it records.  Both programs print the same of the check, the reference answer and the result.  `tie build`'s images serve, and `verify --url` and `--image --rerun` pass.  Its disks boot under QEMU on both architectures and answer.
 - On an Apple M-series Mac with the engine and the server out of the published images of v0.8.6: Unsloth's Qwen3-0.6B Q4_K_M, given by its address.  The reference answer ran in Docker, the arm64 image loaded and served with `TIE_EXACT=1`, and `tie verify --url`, `--image` and `--model` passed.
 - A disk made by `tie build` has not run on a cloud, and its GPU container not on a GPU.
 

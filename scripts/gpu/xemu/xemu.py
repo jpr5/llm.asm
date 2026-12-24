@@ -976,7 +976,7 @@ class Cta:
 
     def xS_PRMT_R(self, w, a, g):
         x = self.R(w, a[2]) | (self.R(w, a[4]).astype(np.uint64) << np.uint64(32))
-        sel, res = self.R(w, a[3]).astype(np.uint64), np.zeros(self.L, np.uint64)
+        sel, res = self.R(w, a[3]).astype(np.uint64), np.zeros_like(x)
         for i in range(4):
             s = (sel >> np.uint64(4 * i)) & np.uint64(15)
             byte = (x >> ((s & np.uint64(7)) * np.uint64(8))) & np.uint64(0xFF)
@@ -1383,7 +1383,7 @@ class Cta:
 
     def xS_POPC(self, w, a, g):
         v = self.R(w, a[2])
-        self.setr(w, a[1], np.bitwise_count(v).astype(U32), g)
+        self.setr(w, a[1], np.unpackbits(v.view(np.uint8)).reshape(-1, 32).sum(1, dtype=U32), g)
 
     def xS_LDG_E_STRONG_GPU(self, w, a, g):
         self._ldg(w, a, g, 4, False)
